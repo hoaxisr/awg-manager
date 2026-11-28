@@ -1758,14 +1758,14 @@ func (o *Operator) syncTunnelsPrepared(ctx context.Context, synced []Tunnel, ens
 // SyncGroups applies the desired routing groups to fircd and persists them to groups.yaml.
 func (o *Operator) SyncGroups(ctx context.Context, groups []Group) ([]Group, error) {
 	InvalidateOutputRoutingCache()
-	return o.Client().PutGroups(ctx, groups, true)
+	return o.Client().PutGroups(ctx, stripGroupIcons(groups), true)
 }
 
 // SyncGroupsRuntimeOnly applies the desired routing groups to fircd in-memory runtime
 // without overwriting groups.yaml on disk (save=false).
 func (o *Operator) SyncGroupsRuntimeOnly(ctx context.Context, groups []Group) ([]Group, error) {
 	InvalidateOutputRoutingCache()
-	return o.Client().PutGroups(ctx, groups, false)
+	return o.Client().PutGroups(ctx, stripGroupIcons(groups), false)
 }
 
 // TunnelValidationError indicates invalid tunnel source/config input during staging or apply.
@@ -1974,6 +1974,10 @@ func cloneGroups(groups []Group) []Group {
 			cp.Rules = make([]Rule, len(g.Rules))
 			copy(cp.Rules, g.Rules)
 		}
+		if g.IconURL != nil {
+			v := *g.IconURL
+			cp.IconURL = &v
+		}
 		out[i] = cp
 	}
 	return out
@@ -1992,6 +1996,25 @@ func (o *Operator) ApplyGroupsWithLinks(ctx context.Context, groups []Group, lin
 	o.mutationMu.Lock()
 	defer o.mutationMu.Unlock()
 	return o.applyGroupsLocked(ctx, groups, links)
+}
+
+// ApplyGroupsWithLinksAndIcons applies routing groups and proxy-group links transactionally,
+// then synchronizes submitted group icons into awgm-ext.json once the group mutation succeeds.
+func (o *Operator) ApplyGroupsWithLinksAndIcons(ctx context.Context, groups []Group, links map[string]string) ([]Group, error) {
+	if err := validateSubmittedGroupIcons(groups); err != nil {
+		return nil, err
+	}
+	o.mutationMu.Lock()
+	defer o.mutationMu.Unlock()
+	updated, err := o.applyGroupsLocked(ctx, groups, links)
+	if err != nil {
+		return nil, err
+	}
+	icons, iconErr := o.syncGroupIconsLocked(groups, updated)
+	if iconErr != nil && o.log != nil {
+		o.log.Warn("persist group icons after apply failed", "error", iconErr)
+	}
+	return applyGroupIcons(updated, icons), nil
 }
 
 func (o *Operator) applyGroupsLocked(ctx context.Context, groups []Group, links map[string]string) ([]Group, error) {
@@ -2113,7 +2136,29 @@ func (o *Operator) StageGroupsOffline(groups []Group) ([]Group, error) {
 func (o *Operator) StageGroupsOfflineWithLinks(groups []Group, links map[string]string) ([]Group, error) {
 	o.mutationMu.Lock()
 	defer o.mutationMu.Unlock()
+	return o.stageGroupsOfflineLocked(groups, links)
+}
 
+// StageGroupsOfflineWithLinksAndIcons stages routing groups offline along with group links
+// and synchronizes submitted group icons into awgm-ext.json.
+func (o *Operator) StageGroupsOfflineWithLinksAndIcons(groups []Group, links map[string]string) ([]Group, error) {
+	if err := validateSubmittedGroupIcons(groups); err != nil {
+		return nil, err
+	}
+	o.mutationMu.Lock()
+	defer o.mutationMu.Unlock()
+	updated, err := o.stageGroupsOfflineLocked(groups, links)
+	if err != nil {
+		return nil, err
+	}
+	icons, iconErr := o.syncGroupIconsLocked(groups, updated)
+	if iconErr != nil && o.log != nil {
+		o.log.Warn("persist group icons after offline stage failed", "error", iconErr)
+	}
+	return applyGroupIcons(updated, icons), nil
+}
+
+func (o *Operator) stageGroupsOfflineLocked(groups []Group, links map[string]string) ([]Group, error) {
 	if err := o.checkMutationAllowed(); err != nil {
 		return nil, err
 	}

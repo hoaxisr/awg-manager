@@ -37,7 +37,7 @@
 		type BulkGroupAction,
 		type BulkRuleAction,
 	} from '$lib/utils/fircBulkRules';
-	import { ServiceCatalogModal } from '$lib/components/dnsroutes';
+	import { IconPickerModal, ServiceCatalogModal } from '$lib/components/dnsroutes';
 	import { presetCatalog, loadPresetCatalog } from '$lib/stores/presets';
 	import { singboxRouterCatalogPresetFilter } from '$lib/utils/catalog-preset';
 	import type { CatalogPreset } from '$lib/types';
@@ -65,9 +65,9 @@
 		existingCatalogRuleSetTags,
 		filterGroups,
 		groupAccentClass,
+		groupCatalogIconSlug,
 		groupFormFrom,
 		groupFromForm,
-		groupServiceKey,
 		groupsFromPresets,
 		hydrateDraftGroupLinks,
 		isSpecialGroupId,
@@ -159,6 +159,7 @@
 
 	async function refreshProxyGroups(silent = false) {
 		const request = ++proxyGroupRefresh;
+		const reqGroupsEpoch = groupsEpoch;
 		const needFreshGroups = extAppliedReq === 0 && !loading && !reloading;
 		try {
 			const [saved, freshGroups] = await Promise.all([
@@ -176,7 +177,7 @@
 			extConfig = nextExt;
 			extAppliedReq = request;
 			if (!loading && !reloading) {
-				if (!hadExt && freshGroups) {
+				if (!hadExt && freshGroups && groupsEpoch === reqGroupsEpoch) {
 					const freshServer = withGroupLinks(
 						freshGroups.map(normalizeGroup),
 						nextExt.groupLinks,
@@ -291,6 +292,54 @@
 	const listPages = createFircListPages();
 	let openPickerGroupId = $state<string | null>(null);
 	let showOthersMap = $state<Record<string, boolean>>({});
+	let groupsEpoch = 0;
+	let saveGen = 0;
+	const cardIconApplySeq = new Map<string, number>();
+	let pickingIconGroupId = $state<string | null>(null);
+	let pickingIconGroup = $derived(
+		pickingIconGroupId ? (groups.find((g) => g.id === pickingIconGroupId) ?? null) : null,
+	);
+
+	function openGroupIconPicker(groupId: string) {
+		pickingIconGroupId = groupId;
+	}
+
+	async function handleCardIconApply(newUrl: string | null) {
+		const targetId = pickingIconGroupId;
+		pickingIconGroupId = null;
+		if (!targetId) return;
+		const nextIconUrl = newUrl?.trim() ? newUrl.trim() : undefined;
+		const seq = (cardIconApplySeq.get(targetId) ?? 0) + 1;
+		cardIconApplySeq.set(targetId, seq);
+		const reqSaveGen = saveGen;
+		const existsOnServer = baselineGroups.some((b) => b.id === targetId);
+		try {
+			if (existsOnServer) {
+				groupsEpoch++;
+				const res = await api.fircSetGroupIcon(targetId, nextIconUrl ?? '');
+				if (cardIconApplySeq.get(targetId) !== seq) return;
+				if (saveGen !== reqSaveGen) {
+					void loadAll(true);
+					return;
+				}
+				groupsEpoch++;
+				const savedIcon = res?.iconUrl?.trim() ? res.iconUrl.trim() : undefined;
+				groups = groups.map((g) => (g.id === targetId ? { ...g, iconUrl: savedIcon } : g));
+				baselineGroups = baselineGroups.map((b) =>
+					b.id === targetId ? { ...b, iconUrl: savedIcon } : b,
+				);
+				baselineJson = serializeForDiff(baselineGroups);
+			} else {
+				groupsEpoch++;
+				groups = groups.map((g) => (g.id === targetId ? { ...g, iconUrl: nextIconUrl } : g));
+			}
+			notifications.success(nextIconUrl ? m.routing_icon_changed() : m.routing_icon_reset());
+		} catch (e) {
+			if (cardIconApplySeq.get(targetId) !== seq) return;
+			const msg = e instanceof Error ? e.message : '';
+			notifications.error(msg ? `${m.routing_icon_update_failed()}: ${msg}` : m.routing_icon_update_failed());
+		}
+	}
 
 	let stopLivePoll: (() => void) | null = null;
 	let lastHandledMigrationNonce = get(fircMigrationAppliedNonce);
@@ -344,6 +393,8 @@
 
 	/** Сохранённые группы становятся базой сравнения, черновик сбрасывается. */
 	function acceptSavedGroups(normalized: FircGroup[]) {
+		saveGen++;
+		groupsEpoch++;
 		groups = normalized;
 		baselineGroups = normalized.map(normalizeGroup);
 		baselineJson = serializeForDiff(normalized);
@@ -364,6 +415,7 @@
 		if (!silent) loading = true;
 		reloading = true;
 		const extReq = ++proxyGroupRefresh;
+		const reqGroupsEpoch = groupsEpoch;
 		const prevProxyGroups = extConfig.proxyGroups;
 		const prevBaselineGroups = baselineGroups;
 		const hadExt = extAppliedReq > 0;
@@ -388,7 +440,7 @@
 			const effectiveExt = extAppliedReq > extReq ? extConfig : loadedExt;
 			const skipGroupsOnTransientExtError =
 				silent && !knownExt && !effectiveExt && hadBaselineLinks;
-			if (!skipGroupsOnTransientExtError) {
+			if (!skipGroupsOnTransientExtError && groupsEpoch === reqGroupsEpoch) {
 				const prevGroups = groups;
 				const normalized = withGroupLinks(groupsRes.map(normalizeGroup), effectiveExt?.groupLinks);
 				const editedWhileReloading = silent && isDirty;
@@ -598,8 +650,11 @@
 			const prevProxyGroups = extConfig.proxyGroups;
 			const wasDirty = isDirty;
 			const nextExt: FircExtConfig = {
-				...extConfig,
+				globalTarget: extConfig.globalTarget,
 				proxyGroups: pgDraft.map(normalizeProxyGroupForSave),
+				keenDnsCloud: extConfig.keenDnsCloud,
+				serverRouting: extConfig.serverRouting,
+				groupLinks: extConfig.groupLinks,
 			};
 			const saved = await api.fircSaveExt(nextExt);
 			const saveReq = ++proxyGroupRefresh;
@@ -1252,11 +1307,13 @@
 							{group}
 							{orderStr}
 							{rt}
+							iconSlug={groupCatalogIconSlug($presetCatalog, group.list?.url)}
 							probingIfaces={probes.ifaces}
 							probingGroups={probes.groups}
 							selectMode={selection.selectMode}
 							selected={selection.groupIds.has(group.id)}
 							ontoggleSelected={() => selection.toggleGroup(group.id)}
+							onpickicon={() => openGroupIconPicker(group.id)}
 							onprobe={probeFallbackInterfaces}
 							onopenRules={() => openGroupRules(group)}
 							onopenSettings={() => openEditGroupModal(index)}
@@ -1268,7 +1325,7 @@
 							isFirst={index === 0}
 							isLast={index === groups.length - 1}
 							{rt}
-							serviceKey={groupServiceKey($presetCatalog, group)}
+							iconSlug={groupCatalogIconSlug($presetCatalog, group.list?.url)}
 							probingIfaces={probes.ifaces}
 							probingGroups={probes.groups}
 							selectMode={selection.selectMode}
@@ -1278,6 +1335,7 @@
 							pickerOpen={isPickerOpen}
 							showOthers={Boolean(showOthersMap[group.id])}
 							ontoggleSelected={() => selection.toggleGroup(group.id)}
+							onpickicon={() => openGroupIconPicker(group.id)}
 							onmove={(delta) => moveGroup(index, delta)}
 							ontoggleExpand={() => toggleGroupExpand(group)}
 							ontogglePicker={() => {
@@ -1446,6 +1504,14 @@
 	variant="danger"
 	onConfirm={() => runBulkGroupAction({ kind: 'delete' })}
 	onClose={() => (confirmBulkDeleteGroupsOpen = false)}
+/>
+
+<IconPickerModal
+	open={pickingIconGroup !== null}
+	iconUrl={pickingIconGroup?.iconUrl}
+	ruleName={pickingIconGroup?.name ?? ''}
+	onclose={() => (pickingIconGroupId = null)}
+	onapply={handleCardIconApply}
 />
 
 <style>

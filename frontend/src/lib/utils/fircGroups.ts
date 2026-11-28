@@ -99,11 +99,13 @@ export function randomHexId(): string {
 }
 
 export function normalizeGroup(g: FircGroup): FircGroup {
+	const iconUrl = typeof g.iconUrl === 'string' && g.iconUrl.trim() ? g.iconUrl.trim() : undefined;
 	return {
 		id: g.id || randomHexId(),
 		name: g.name ?? '',
 		interface: g.interface || 'block',
 		enable: g.enable ?? true,
+		...(iconUrl ? { iconUrl } : {}),
 		devices: {
 			allow: [...(g.devices?.allow ?? [])],
 			deny: [...(g.devices?.deny ?? [])],
@@ -171,6 +173,7 @@ export function serializeForDiff(list: FircGroup[]): string {
 			interface: g.interface,
 			proxyGroupId: g.proxyGroupId || undefined,
 			enable: g.enable,
+			iconUrl: g.iconUrl?.trim() || undefined,
 			devices: g.devices,
 			rules: g.rules.map((r) => ({
 				id: r.id,
@@ -205,6 +208,7 @@ export function savePayload(list: FircGroup[]): FircGroup[] {
 		...g,
 		proxyGroupId: undefined,
 		name: g.name.trim() || 'group',
+		iconUrl: g.iconUrl ?? '',
 		rules: g.rules.map((r) => ({
 			...r,
 			rule: r.rule.trim(),
@@ -1200,6 +1204,16 @@ export function groupServiceKey(catalog: CatalogPreset[], group: FircGroup): str
 	return group.name.toLowerCase();
 }
 
+export function groupCatalogIconSlug(
+	catalog: CatalogPreset[],
+	listUrl: string | undefined,
+): string | undefined {
+	const url = listUrl?.trim().toLowerCase();
+	if (!url || catalog.length === 0) return undefined;
+	const match = catalog.find((p) => presetSrsUrl(p).trim().toLowerCase() === url);
+	return match ? match.iconSlug || match.id : undefined;
+}
+
 export function existingCatalogNames(groups: FircGroup[], catalog: CatalogPreset[]): string[] {
 	const names = new Set<string>();
 	const urls = new Set<string>();
@@ -1284,6 +1298,7 @@ export function groupsFromPresets(
 export interface GroupForm {
 	name: string;
 	iface: string;
+	iconUrl?: string;
 	/** true, если форма открыта на группе, привязанной к прокси-группе (`iface` стартовал с `pg:<id>`). */
 	openedFromProxyGroup?: boolean;
 	dnsMode: 'auto' | 'own' | 'off';
@@ -1301,6 +1316,7 @@ export function emptyGroupForm(iface: string): GroupForm {
 	return {
 		name: '',
 		iface,
+		iconUrl: undefined,
 		openedFromProxyGroup: false,
 		dnsMode: 'auto',
 		dnsServers: [''],
@@ -1321,6 +1337,7 @@ export function groupFormFrom(g: FircGroup, proxyGroups: FircProxyGroup[] = []):
 	return {
 		name: g.name,
 		iface: hasLinkedPg ? `${PROXY_GROUP_IFACE_PREFIX}${linkedPg!.id}` : primaryIface(g.interface),
+		iconUrl: g.iconUrl,
 		openedFromProxyGroup: hasLinkedPg,
 		dnsMode: !(g.resolve?.tunnel ?? true) ? 'off' : servers.length > 0 ? 'own' : 'auto',
 		dnsServers: servers.length > 0 ? servers : [''],
@@ -1398,6 +1415,7 @@ export function groupFromForm(
 			...cur,
 			name: form.name.trim() || cur.name || 'group',
 			interface: nextIface,
+			iconUrl: form.iconUrl,
 			proxyGroupId,
 			resolve,
 			...(nextCheck ? { check: nextCheck } : {}),
@@ -1417,6 +1435,7 @@ export function groupFromForm(
 			id: randomHexId(),
 			name: form.name.trim() || `group-${groupsCount + 1}`,
 			interface: nextIface,
+			...(form.iconUrl ? { iconUrl: form.iconUrl } : {}),
 			proxyGroupId: pickedPg.id,
 			enable: true,
 			devices: { allow: [], deny: [] },
@@ -1432,6 +1451,7 @@ export function groupFromForm(
 		id: randomHexId(),
 		name: form.name.trim() || `group-${groupsCount + 1}`,
 		interface: stalePgSelection ? '' : form.iface,
+		...(form.iconUrl ? { iconUrl: form.iconUrl } : {}),
 		enable: true,
 		devices: { allow: [], deny: [] },
 		rules: [],

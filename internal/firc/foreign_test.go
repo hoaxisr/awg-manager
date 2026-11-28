@@ -363,9 +363,12 @@ func foreignMutators(sbDir string, inst *OnDemandInstaller) map[string]func(cont
 			_, _, err := o.AddConfirmedCandidate(c, "example.com", "bbbb0001")
 			return err
 		},
-		"ApplyExtConfig":                 func(c context.Context, o *Operator) error { return e(o.ApplyExtConfig(c, ExtConfig{})) },
-		"ApplyGroups":                    func(c context.Context, o *Operator) error { return e(o.ApplyGroups(c, groups)) },
-		"ApplyGroupsWithLinks":           func(c context.Context, o *Operator) error { return e(o.ApplyGroupsWithLinks(c, groups, nil)) },
+		"ApplyExtConfig":       func(c context.Context, o *Operator) error { return e(o.ApplyExtConfig(c, ExtConfig{})) },
+		"ApplyGroups":          func(c context.Context, o *Operator) error { return e(o.ApplyGroups(c, groups)) },
+		"ApplyGroupsWithLinks": func(c context.Context, o *Operator) error { return e(o.ApplyGroupsWithLinks(c, groups, nil)) },
+		"ApplyGroupsWithLinksAndIcons": func(c context.Context, o *Operator) error {
+			return e(o.ApplyGroupsWithLinksAndIcons(c, groups, nil))
+		},
 		"ApplyTunnels":                   func(c context.Context, o *Operator) error { return e(o.ApplyTunnels(c, tunnels, true)) },
 		"CheckRuntimeInstalledForSwitch": func(_ context.Context, o *Operator) error { return o.CheckRuntimeInstalledForSwitch() },
 		"ClearRecovery":                  func(_ context.Context, o *Operator) error { return o.ClearRecovery() },
@@ -408,7 +411,10 @@ func foreignMutators(sbDir string, inst *OnDemandInstaller) map[string]func(cont
 		"SaveMigrationWizardState": func(_ context.Context, o *Operator) error {
 			return o.SaveMigrationWizardState(MigrationWizardState{LastDirection: "x"})
 		},
-		"SaveTunnelsFile":     func(_ context.Context, o *Operator) error { return o.SaveTunnelsFile(tunnels) },
+		"SaveTunnelsFile": func(_ context.Context, o *Operator) error { return o.SaveTunnelsFile(tunnels) },
+		"SetGroupIcon": func(c context.Context, o *Operator) error {
+			return o.SetGroupIcon(c, "cccc0001", "https://example.com/icon.png")
+		},
 		"SetRecoveryRequired": func(_ context.Context, o *Operator) error { return o.SetRecoveryRequired("x") },
 		"SetRecoveryRequiredWithMeta": func(_ context.Context, o *Operator) error {
 			return o.SetRecoveryRequiredWithMeta(RecoveryMarker{Reason: "x"})
@@ -419,6 +425,9 @@ func foreignMutators(sbDir string, inst *OnDemandInstaller) map[string]func(cont
 		"StageGroupsOffline": func(_ context.Context, o *Operator) error { return e(o.StageGroupsOffline(groups)) },
 		"StageGroupsOfflineWithLinks": func(_ context.Context, o *Operator) error {
 			return e(o.StageGroupsOfflineWithLinks(groups, map[string]string{}))
+		},
+		"StageGroupsOfflineWithLinksAndIcons": func(_ context.Context, o *Operator) error {
+			return e(o.StageGroupsOfflineWithLinksAndIcons(groups, map[string]string{}))
 		},
 		"StageTunnelsOffline": func(_ context.Context, o *Operator) error { return e(o.StageTunnelsOffline(tunnels, true)) },
 		"Start":               func(c context.Context, o *Operator) error { return o.Start(c) },
@@ -444,11 +453,13 @@ func foreignSilent(sbDir string) map[string]func(context.Context, *Operator) {
 		"CheckDomainsRouting":              func(c context.Context, o *Operator) { o.CheckDomainsRouting(c, nil) },
 		"CleanupPoolRejectBarrier":         func(c context.Context, o *Operator) { o.CleanupPoolRejectBarrier(c) },
 		"EngageCutoverBarrier":             func(c context.Context, o *Operator) { _ = o.EngageCutoverBarrier(c) },
+		"EnrichGroupsWithIcons":            func(_ context.Context, o *Operator) { _ = o.EnrichGroupsWithIcons([]Group{{ID: "cccc0001"}}) },
 		"FinalizeServerRouting":            func(_ context.Context, o *Operator) { _ = o.FinalizeServerRouting("tx-orphan") },
 		"GetMonitorSnapshot":               func(c context.Context, o *Operator) { o.GetMonitorSnapshot(c, true) },
 		"GetOfflineMonitorSnapshot":        func(c context.Context, o *Operator) { o.GetOfflineMonitorSnapshot(c) },
 		"GetOfflineStatus":                 func(_ context.Context, o *Operator) { o.GetOfflineStatus(false) },
 		"GetStatus":                        func(c context.Context, o *Operator) { o.GetStatus(c, true) },
+		"GroupIconsMap":                    func(_ context.Context, o *Operator) { _ = o.GroupIconsMap() },
 		"GetSystemSnapshotMeta":            func(_ context.Context, o *Operator) { _, _ = o.GetSystemSnapshotMeta("snap-20261101-000000-a") },
 		"IsRunning":                        func(c context.Context, o *Operator) { o.IsRunning(c) },
 		"IsServerRoutingEnabled":           func(_ context.Context, o *Operator) { o.IsServerRoutingEnabled("vless_xhttp_server") },

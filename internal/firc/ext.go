@@ -233,6 +233,7 @@ func normalizeExtConfig(ext ExtConfig) ExtConfig {
 	ext.KeenDNSCloud.LastSyncError = ""
 	ext.KeenDNSCloud.LastSyncAt = 0
 	ext.ServerRouting = normalizeServerRouting(ext.ServerRouting)
+	ext.GroupIcons = normalizeGroupIcons(ext.GroupIcons)
 	ext.AvailableServers = nil
 	return ext
 }
@@ -243,7 +244,9 @@ func extWantsKeenDNS(ext ExtConfig) bool {
 
 func (op *Operator) enrichExtRuntimeStatus(ctx context.Context, ext ExtConfig) ExtConfig {
 	ext.AvailableServers = op.ListAvailableServers(ctx)
-	ext.GroupLinks = op.LoadExtConfig().GroupLinks
+	loaded := op.LoadExtConfig()
+	ext.GroupLinks = loaded.GroupLinks
+	ext.GroupIcons = cloneGroupIcons(loaded.GroupIcons)
 	if extWantsKeenDNS(ext) {
 		lastErr, lastAt := op.keenDNSCloudStatus()
 		ext.KeenDNSCloud.LastSyncError = lastErr
@@ -316,10 +319,16 @@ func (op *Operator) SaveExtConfig(ext ExtConfig) error {
 }
 
 func (op *Operator) saveExtConfigReturningPrev(ext ExtConfig) (ExtConfig, error) {
+	incomingIconsNil := ext.GroupIcons == nil
 	ext = normalizeExtConfig(ext)
 	op.extConfigMu.Lock()
 	saved, _ := op.loadExtConfigUnlocked()
 	ext.GroupLinks = saved.GroupLinks
+	if incomingIconsNil {
+		ext.GroupIcons = cloneGroupIcons(saved.GroupIcons)
+	} else if len(ext.GroupIcons) == 0 {
+		ext.GroupIcons = nil
+	}
 	if err := op.writeExtConfigLocked(ext); err != nil {
 		op.extConfigMu.Unlock()
 		return saved, err

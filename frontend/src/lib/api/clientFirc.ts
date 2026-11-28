@@ -671,6 +671,16 @@ export class FircClient extends WarpScoutClient {
 		});
 	}
 
+	async fircSetGroupIcon(
+		groupId: string,
+		iconUrl: string,
+	): Promise<{ groupId: string; iconUrl: string }> {
+		return this.request<{ groupId: string; iconUrl: string }>('/firc/group-icons', {
+			method: 'PUT',
+			body: JSON.stringify({ groupId, iconUrl }),
+		});
+	}
+
 	async fircGetMonitor(withClients = false): Promise<FircMonitorSnapshot> {
 		return this.request<FircMonitorSnapshot>(withClients ? '/firc/monitor?clients=1' : '/firc/monitor');
 	}
