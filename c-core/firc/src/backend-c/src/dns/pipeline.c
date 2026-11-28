@@ -473,7 +473,7 @@ firc_dns_verdict_t firc_dns_pipeline_cross_answer(firc_dns_pipeline_t *p, firc_d
     }
     const firc_group_snapshot_t *owner =
         firc_ruleset_snapshot_owner(p->snapshot, qname, client, p->policy_fn, p->device_fn, p->policy_ud, NULL);
-    if (owner == NULL || owner->block >= 0 || owner->dns_only) { return FIRC_DNS_PASS; }
+    if (owner == NULL || owner->block >= 0 || owner->dns_only || owner->no_fakeip) { return FIRC_DNS_PASS; }
 
     firc_event_t ev_store;
     firc_event_t *ev = covered(p, client) ? &ev_store : NULL;
@@ -620,6 +620,10 @@ firc_dns_verdict_t firc_dns_pipeline_handle_message_from(firc_dns_pipeline_t *p,
         if (p->unmatched_ttl_secs > 0 && addr_question) {
             if (firc_dns_msg_clamp_ttl(msg, p->unmatched_ttl_secs)) { return FIRC_DNS_RETIMED; }
         }
+        return FIRC_DNS_PASS;
+    }
+    if (owner->no_fakeip) {
+        journal_put(p, ev, FIRC_DNS_PASSED);
         return FIRC_DNS_PASS;
     }
     switch (msg->questions[0].qtype) {

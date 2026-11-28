@@ -222,4 +222,26 @@ describe('DNS группы FIRC', () => {
 		expect(chip.getAttribute('title')).toContain(DOH);
 		expect(document.querySelector('.iface-picker-btn')?.getAttribute('title')).toContain(DOH);
 	});
+
+	it('toggles noFakeip on routed groups and hides it for dns/block groups', async () => {
+		interfaces = [...NEW, { id: 'eth3', role: 'wan' }];
+		groups = [vpn({ interface: 'eth3', resolve: { tunnel: false, server: '' } })];
+		await openSettings();
+		const toggle = screen.getByLabelText<HTMLInputElement>(m.firc_groups_no_fakeip());
+		expect(toggle.checked).toBe(false);
+		await fireEvent.click(toggle);
+		expect(toggle.checked).toBe(true);
+
+		await pickIface('block');
+		expect(screen.queryByLabelText(m.firc_groups_no_fakeip())).toBeNull();
+		await pickIface('dns');
+		expect(screen.queryByLabelText(m.firc_groups_no_fakeip())).toBeNull();
+		await pickIface('eth3');
+		expect(screen.getByLabelText<HTMLInputElement>(m.firc_groups_no_fakeip()).checked).toBe(true);
+		await fireEvent.click(button(m.common_apply()));
+
+		const [saved] = await save();
+		expect(saved.interface).toBe('eth3');
+		expect(saved.resolve).toEqual({ tunnel: false, server: '', noFakeip: true });
+	});
 });

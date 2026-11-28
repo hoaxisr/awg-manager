@@ -1,5 +1,6 @@
 import { api } from '$lib/api/client';
 import { fircStatus } from '$lib/stores/firc';
+import { stripUnconfiguredBypassFields } from './fircGroups';
 import type { FircExtConfig, FircStatus } from '$lib/types/firc';
 
 export type FircInboundServerId =
@@ -77,6 +78,15 @@ export async function setFircServerRoutingEnabled(
 			freeTurnServer: next.includes('freeturn_server'),
 			vlessXhttpServer: next.includes('vless_xhttp_server'),
 		},
+		...(ext?.bypassConfigured
+			? {
+					bypassConfigured: true,
+					...(ext.bypassPresets ? { bypassPresets: [...ext.bypassPresets] } : {}),
+					...(ext.bypassExtraPorts ? { bypassExtraPorts: [...ext.bypassExtraPorts] } : {}),
+					...(ext.bypassExtraSubnets ? { bypassExtraSubnets: [...ext.bypassExtraSubnets] } : {}),
+					...(ext.bypassDomains ? { bypassDomains: [...ext.bypassDomains] } : {}),
+				}
+			: {}),
 	};
-	return await saveFn.call(api, payload);
+	return await saveFn.call(api, stripUnconfiguredBypassFields(payload));
 }

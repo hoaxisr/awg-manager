@@ -173,6 +173,29 @@ describe('dns groups in the panel', () => {
 		expect(groupFromForm({ ...plain, iface: 'dns', dnsServers: [DOH] }, cloudflare, 1).cloudflare).toBeUndefined();
 	});
 
+	it('preserves noFakeip across routed outbound changes and drops it for dns/block', () => {
+		const g = group({ interface: 'eth3', resolve: { tunnel: false, server: '', noFakeip: true } });
+		expect(setPrimaryIface(g, 'nwg0')).toBe(true);
+		expect(g.resolve).toEqual({ tunnel: false, server: '', noFakeip: true });
+
+		applyProxyGroupToGroup(g, { id: 'pg', name: 'PG', interfaces: ['nwg0', 'eth3'] });
+		expect(g.resolve).toEqual({ tunnel: false, server: '', noFakeip: true });
+
+		expect(applyBulkGroupAction([g], new Set(['g1']), { kind: 'setInterface', iface: 'block' }).groups[0].resolve).toEqual({
+			tunnel: false,
+			server: '',
+		});
+		expect(applyBulkGroupAction([g], new Set(['g1']), { kind: 'setInterface', iface: 'dns' }).groups[0].resolve).toEqual({
+			server: '',
+			fallback: true,
+		});
+
+		const form = groupFormFrom(group({ interface: 'eth3', resolve: { tunnel: false, server: '', noFakeip: true } }));
+		expect(form.dnsNoFakeip).toBe(true);
+		expect(groupFromForm(form, g, 1).resolve).toEqual({ tunnel: false, server: '', noFakeip: true });
+		expect(groupFromForm({ ...form, iface: 'block' }, g, 1).resolve).toEqual({ tunnel: false, server: '' });
+	});
+
 	it('is offered as an outbound only with a daemon that knows it', () => {
 		const values = (ifaces: FircInterfaceOption[], selected = '') =>
 			buildAvailableInterfaces(ifaces, selected).filter((o) => o.value === 'dns').map((o) => o.label);

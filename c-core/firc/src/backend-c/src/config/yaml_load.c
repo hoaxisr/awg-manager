@@ -579,6 +579,7 @@ static firc_err_t load_resolve(yaml_document_t *doc, node_t *n, firc_group_resol
     }
     GET_OR_FAIL(get_bool(map_get(doc, res, "tunnel"), &r->tunnel, &err));
     GET_OR_FAIL(get_bool(map_get(doc, res, "fallback"), &r->fallback, &err));
+    GET_OR_FAIL(get_bool(map_get(doc, res, "noFakeip"), &r->no_fakeip, &err));
     GET_OR_FAIL(get_string(map_get(doc, res, "server"), &r->server, &err));
     if (r->server != NULL && r->server[0] != '\0') {
         firc_resolver_list_t l;
@@ -935,6 +936,9 @@ static firc_err_t load_group(yaml_document_t *doc, node_t *n, firc_group_t *g)
     err = check_dns_group(g);
     if (err != FIRC_OK) {
         return err;
+    }
+    if (firc_group_is_dns(g) || firc_group_is_block(g)) {
+        g->resolve.no_fakeip = false;
     }
 
     node_t *list = map_get(doc, n, "list");

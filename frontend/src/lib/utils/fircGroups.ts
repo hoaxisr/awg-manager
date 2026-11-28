@@ -47,10 +47,12 @@ export const MAX_GROUP_IFACES = 4;
 const KEENDNS_GROUP_ID = 'c100d001';
 /** Зарезервированная группа глобальной маршрутизации (globalGroupID в internal/firc). */
 const GLOBAL_GROUP_ID = 'c100d002';
+/** Зарезервированная группа VoWiFi и прямых доменов без FakeIP (VoWiFiGroupID в internal/firc). */
+const VOWIFI_GROUP_ID = 'c100d003';
 
-/** KeenDNS и Global: цепочку и проверку им задают настройки, не правка группы. */
+/** KeenDNS, Global и VoWiFi: цепочку и настройки им задают параметры AWGM Route, не правка группы. */
 export function isSpecialGroupId(id: string): boolean {
-	return id === KEENDNS_GROUP_ID || id === GLOBAL_GROUP_ID;
+	return id === KEENDNS_GROUP_ID || id === GLOBAL_GROUP_ID || id === VOWIFI_GROUP_ID;
 }
 
 export function intervalOptions(): { value: number; label: string }[] {
@@ -131,7 +133,11 @@ export function normalizeGroup(g: FircGroup): FircGroup {
 			: null,
 		resolve: isDnsOnlyGroup(g)
 			? { server: g.resolve?.server ?? '', fallback: g.resolve?.fallback ?? true }
-			: { tunnel: g.resolve?.tunnel ?? true, server: g.resolve?.server ?? '' },
+			: {
+					tunnel: g.resolve?.tunnel ?? true,
+					server: g.resolve?.server ?? '',
+					...(g.resolve?.noFakeip && g.interface !== 'block' ? { noFakeip: true } : {}),
+				},
 		...(g.check
 			? {
 					check: {
@@ -1074,7 +1080,12 @@ function resolverBadge(rt: FircGroupsRuntime, group: FircGroup, show: (server: s
 	const iface = rt.liveMap[group.id]?.active || primaryIface(group.interface);
 	if (iface === 'block') return m.firc_groups_dns_block();
 	const servers = resolverServers(rt, group, iface);
-	return servers.length > 0 ? `DNS: ${servers.map(show).join(', ')}` : m.firc_groups_dns_shared();
+	const noFakeip = Boolean(!isDnsOnlyGroup(group) && group.resolve?.noFakeip);
+	if (servers.length > 0) {
+		const base = `DNS: ${servers.map(show).join(', ')}`;
+		return noFakeip ? `${base} (${m.firc_groups_no_fakeip_suffix()})` : base;
+	}
+	return noFakeip ? m.firc_groups_dns_real_shared() : m.firc_groups_dns_shared();
 }
 
 export function resolverBadgeText(rt: FircGroupsRuntime, group: FircGroup): string {
@@ -1290,6 +1301,8 @@ export interface GroupForm {
 	dnsServers: string[];
 	/** Только у группы «только DNS»: при отказе серверов отвечает общий апстрим. */
 	dnsFallback: boolean;
+	/** Отключает FakeIP для доменов группы (возвращаются реальные DNS-адреса). */
+	dnsNoFakeip: boolean;
 	checkMode: 'none' | 'url' | 'keendns';
 	checkUrl: string;
 	listEnabled: boolean;
@@ -1305,6 +1318,7 @@ export function emptyGroupForm(iface: string): GroupForm {
 		dnsMode: 'auto',
 		dnsServers: [''],
 		dnsFallback: true,
+		dnsNoFakeip: false,
 		checkMode: 'none',
 		checkUrl: '',
 		listEnabled: false,
@@ -1325,6 +1339,7 @@ export function groupFormFrom(g: FircGroup, proxyGroups: FircProxyGroup[] = []):
 		dnsMode: !(g.resolve?.tunnel ?? true) ? 'off' : servers.length > 0 ? 'own' : 'auto',
 		dnsServers: servers.length > 0 ? servers : [''],
 		dnsFallback: g.resolve?.fallback ?? true,
+		dnsNoFakeip: Boolean(g.resolve?.noFakeip),
 		checkMode: g.check?.mode ?? (ifaceCount >= 2 ? (g.id === 'c100d001' ? 'keendns' : 'url') : 'none'),
 		checkUrl: g.check?.url ?? '',
 		listEnabled: Boolean(g.list?.url),
@@ -1341,10 +1356,15 @@ export function groupFromForm(
 	proxyGroups: FircProxyGroup[] = [],
 ): FircGroup {
 	const server = form.dnsServers.map((s) => s.trim()).filter(Boolean).join(', ');
+	const noFakeip = form.dnsNoFakeip && form.iface !== 'block';
 	const resolve =
 		form.iface === DNS_ONLY_IFACE
 			? { server, fallback: form.dnsFallback }
-			: { tunnel: form.dnsMode !== 'off', server: form.dnsMode === 'own' ? server : '' };
+			: {
+					tunnel: form.dnsMode !== 'off',
+					server: form.dnsMode === 'own' ? server : '',
+					...(noFakeip ? { noFakeip: true } : {}),
+				};
 
 	const listObj =
 		form.listEnabled && form.listUrl.trim()
@@ -1465,7 +1485,24 @@ export function normalizeExtConfig(ext: FircExtConfig): FircExtConfig {
 		keenDnsCloud: ext.keenDnsCloud ?? empty.keenDnsCloud,
 		serverRouting: ext.serverRouting ?? empty.serverRouting,
 		groupLinks: ext.groupLinks,
+		...(Array.isArray(ext.bypassPresets) ? { bypassPresets: [...ext.bypassPresets] } : {}),
+		...(Array.isArray(ext.bypassExtraPorts) ? { bypassExtraPorts: [...ext.bypassExtraPorts] } : {}),
+		...(Array.isArray(ext.bypassExtraSubnets) ? { bypassExtraSubnets: [...ext.bypassExtraSubnets] } : {}),
+		...(Array.isArray(ext.bypassDomains) ? { bypassDomains: [...ext.bypassDomains] } : {}),
+		...(ext.bypassConfigured !== undefined ? { bypassConfigured: ext.bypassConfigured } : {}),
 	};
+}
+
+/** Удаляет производные bypass-поля перед сохранением, пока пользователь явно не настраивал обход. */
+export function stripUnconfiguredBypassFields(ext: FircExtConfig): FircExtConfig {
+	if (ext.bypassConfigured) return ext;
+	const copy = { ...ext };
+	delete copy.bypassPresets;
+	delete copy.bypassExtraPorts;
+	delete copy.bypassExtraSubnets;
+	delete copy.bypassDomains;
+	delete copy.bypassConfigured;
+	return copy;
 }
 
 /** Черновик редактора прокси-групп; пустой список — одна заготовка. */

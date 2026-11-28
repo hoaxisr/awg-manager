@@ -73,6 +73,7 @@ static firc_err_t append_group(firc_ruleset_snapshot_t *snap, const firc_group_t
     if (err == FIRC_OK) { b.gs->cloudflare = g->cloudflare; }
     if (err == FIRC_OK) { b.gs->dns_only = firc_group_is_dns(g); }
     if (err == FIRC_OK) { b.gs->no_fallback = b.gs->dns_only && !g->resolve.fallback; }
+    if (err == FIRC_OK) { b.gs->no_fakeip = !b.gs->dns_only && b.gs->block < 0 && g->resolve.no_fakeip; }
     for (size_t j = 0; err == FIRC_OK && j < g->n_rules; j++) {
         const firc_rule_t *r = g->rules[j];
         err = entry_add(&b, r->type, r->rule, r->enable, false);

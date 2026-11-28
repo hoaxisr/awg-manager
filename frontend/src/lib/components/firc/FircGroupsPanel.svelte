@@ -85,6 +85,7 @@
 		proxyGroupFromIfaceValue,
 		proxyGroupsDraft,
 		proxyGroupsDraftError,
+		stripUnconfiguredBypassFields,
 		syncGroupsWithProxyGroupChanges,
 		syncRestoredDraftWithProxyGroups,
 		withGroupLinks,
@@ -601,7 +602,7 @@
 				...extConfig,
 				proxyGroups: pgDraft.map(normalizeProxyGroupForSave),
 			};
-			const saved = await api.fircSaveExt(nextExt);
+			const saved = await api.fircSaveExt(stripUnconfiguredBypassFields(nextExt));
 			const saveReq = ++proxyGroupRefresh;
 			extConfig = normalizeExtConfig(saved);
 			extAppliedReq = saveReq;

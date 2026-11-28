@@ -10,7 +10,9 @@ import (
 // связь значит «проверку группе задала эта прокси-группа» и ведётся по их настройкам.
 // Пишет связи только updateGroupLinks; SaveExtConfig сохраняет лежащие на диске.
 
-func isSpecialGroup(id string) bool { return id == KeenDNSGroupID || id == globalGroupID }
+func isSpecialGroup(id string) bool {
+	return id == KeenDNSGroupID || id == globalGroupID || id == VoWiFiGroupID
+}
 
 // linkedProxyGroupCheck — проверка прокси-группы, с которой группа связана; nil —
 // связи нет, проверка не задана или цепочка группы уже другая.

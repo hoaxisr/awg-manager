@@ -1343,6 +1343,10 @@ func (a *app) syncFircFromRouterSettings(ctx context.Context, prev, next storage
 	}
 
 	if changed && (a.isFircEngineActive() || a.fircOp.ValidateBinaries() == nil) {
+		if !ext.BypassConfigured && len(ext.ServerRouting.EnabledServers) > 0 && len(next.IngressInterfaces) > len(prev.IngressInterfaces) {
+			ext.BypassConfigured = true
+			ext.BypassPresets = []string{"vowifi"}
+		}
 		if a.isFircEngineActive() {
 			_, _ = a.fircOp.ApplyExtConfig(ctx, ext)
 		} else {

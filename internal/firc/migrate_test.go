@@ -2279,3 +2279,194 @@ groups:
 		t.Fatalf("unexpected decoded GroupList: %+v", groups)
 	}
 }
+
+func TestMigrateDirectRulesWithNoFakeIPAndSingboxBypassPresets(t *testing.T) {
+	origDetectWAN := detectFircWANInterfacesFn
+	detectFircWANInterfacesFn = func() []string { return []string{"eth3"} }
+	defer func() { detectFircWANInterfacesFn = origDetectWAN }()
+
+	tmpDir := t.TempDir()
+	awgmDir := filepath.Join(tmpDir, "awg-manager")
+	sbDir := filepath.Join(awgmDir, "config.d")
+	fircDir := filepath.Join(tmpDir, "firc")
+	if err := os.MkdirAll(sbDir, 0755); err != nil {
+		t.Fatalf("mkdir sbDir: %v", err)
+	}
+	if err := os.MkdirAll(fircDir, 0755); err != nil {
+		t.Fatalf("mkdir fircDir: %v", err)
+	}
+
+	settingsJSON := `{
+  "singboxRouter": {
+    "bypassPresets": ["l2tp", "ntp", "bogus_preset"],
+    "bypassExtraPorts": "51820 UDP, 99999 UDP",
+    "bypassExtraSubnets": "192.168.50.0/24, 2001:db8::/32"
+  }
+}`
+	if err := os.WriteFile(filepath.Join(awgmDir, "settings.json"), []byte(settingsJSON), 0644); err != nil {
+		t.Fatalf("write settings.json: %v", err)
+	}
+	tunnelsJSON := `{
+  "outbounds": [
+    {"type": "vless", "tag": "MyVPN", "server": "vpn.example.com", "server_port": 443, "uuid": "11111111-2222-3333-4444-555555555555"}
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(sbDir, "10-tunnels.json"), []byte(tunnelsJSON), 0644); err != nil {
+		t.Fatalf("write 10-tunnels.json: %v", err)
+	}
+	fakeipJSON := `{
+  "dns": {
+    "rules": [
+      {"server": "real", "domain_suffix": ["3gppnetwork.org", "ru"]},
+      {"server": "fakeip", "domain_suffix": ["youtube.com"]}
+    ]
+  },
+  "route": {
+    "rules": [
+      {"outbound": "MyVPN", "domain": ["blocked.example.com"]},
+      {"outbound": "Direct", "domain_suffix": ["gosuslugi.ru"]},
+      {"outbound": "direct", "protocol": ["ntp"]}
+    ],
+    "final": "MyVPN"
+  }
+}`
+	if err := os.WriteFile(filepath.Join(sbDir, "21-fakeip.json"), []byte(fakeipJSON), 0644); err != nil {
+		t.Fatalf("write 21-fakeip.json: %v", err)
+	}
+
+	op := NewOperator(Options{ConfigDir: fircDir, InboundPort: 1099})
+	res, err := op.MigrateFromSingboxWithOptions(t.Context(), sbDir, &MigrationOptions{
+		RouterSource: "fakeip",
+	})
+	if err != nil {
+		t.Fatalf("MigrateFromSingboxWithOptions: %v", err)
+	}
+	if len(res.Groups) != 4 {
+		t.Fatalf("expected 4 migrated groups (VoWiFi + direct:dns + Direct + MyVPN), got %d: %+v", len(res.Groups), res.Groups)
+	}
+	if res.Groups[0].ID != VoWiFiGroupID || !res.Groups[0].Resolve.NoFakeIP {
+		t.Fatalf("expected VoWiFiGroupID at index 0 with noFakeip=true, got %+v", res.Groups[0])
+	}
+	for _, idx := range []int{1, 2} {
+		g := res.Groups[idx]
+		if !equalStringSlices([]string(g.Interface), []string{"eth3"}) {
+			t.Fatalf("expected direct group interface [eth3] at index %d, got %+v", idx, g)
+		}
+		if g.Resolve.Tunnel == nil || *g.Resolve.Tunnel || !g.Resolve.NoFakeIP {
+			t.Fatalf("expected migrated direct group Resolve{Tunnel:false, NoFakeIP:true} at index %d, got %+v", idx, g.Resolve)
+		}
+	}
+	if len(res.Groups[1].Rules)+len(res.Groups[2].Rules) != 3 {
+		t.Fatalf("expected 3 rules across direct groups (3gppnetwork.org, ru, gosuslugi.ru), got g1=%+v g2=%+v", res.Groups[1].Rules, res.Groups[2].Rules)
+	}
+	if !strings.EqualFold(res.Groups[3].Name, "MyVPN") {
+		t.Fatalf("expected MyVPN proxy group ordered after direct groups at index 3, got %+v", res.Groups[3])
+	}
+
+	ext := op.LoadExtConfig()
+	if !equalStringSlices(ext.BypassPresets, []string{"vowifi", "l2tp", "ntp"}) {
+		t.Fatalf("expected migrated BypassPresets [vowifi l2tp ntp], got %v", ext.BypassPresets)
+	}
+	if !equalStringSlices(ext.BypassExtraPorts, []string{"51820 UDP"}) ||
+		!equalStringSlices(ext.BypassExtraSubnets, []string{"192.168.50.0/24"}) {
+		t.Fatalf("unexpected migrated bypass extra fields: %+v", ext)
+	}
+	joinedSkipped := strings.Join(res.Skipped, "\n")
+	if !strings.Contains(joinedSkipped, "bogus_preset") || !strings.Contains(joinedSkipped, "99999 UDP") || !strings.Contains(joinedSkipped, "2001:db8::/32") {
+		t.Fatalf("expected invalid bypass tokens recorded in res.Skipped, got %v", res.Skipped)
+	}
+
+	// Verify rollback restores prior awgm-ext.json if migration fails at hook_groups_yaml after writing awgm-ext.json.
+	origExtBytes, err := os.ReadFile(op.extConfigPath())
+	if err != nil {
+		t.Fatalf("read baseline awgm-ext.json: %v", err)
+	}
+	newSettings := `{"singboxRouter":{"bypassPresets":["netbios-smb"],"bypassExtraPorts":"7777 TCP"}}`
+	if err := os.WriteFile(filepath.Join(awgmDir, "settings.json"), []byte(newSettings), 0644); err != nil {
+		t.Fatalf("write mutated settings.json: %v", err)
+	}
+	op.SetMigrationStepHook(func(_, stage string, _ int, targetPath string) error {
+		if stage == "writing_files" && targetPath == op.GroupsPath() {
+			return errors.New("injected hook failure after ext save")
+		}
+		return nil
+	})
+	defer op.SetMigrationStepHook(nil)
+	if _, err := op.MigrateFromSingboxWithOptions(t.Context(), sbDir, &MigrationOptions{
+		RouterSource: "fakeip",
+	}); err == nil {
+		t.Fatalf("expected MigrateFromSingboxWithOptions to fail on injected groups hook")
+	}
+	restoredExtBytes, err := os.ReadFile(op.extConfigPath())
+	if err != nil || string(restoredExtBytes) != string(origExtBytes) {
+		t.Fatalf("expected awgm-ext.json rolled back byte-for-byte, got:\n%s\nwant:\n%s", string(restoredExtBytes), string(origExtBytes))
+	}
+}
+
+func TestMigratePreservesVoWiFiWhenExtUnchanged(t *testing.T) {
+	origDetectWAN := detectFircWANInterfacesFn
+	detectFircWANInterfacesFn = func() []string { return []string{"eth3"} }
+	defer func() { detectFircWANInterfacesFn = origDetectWAN }()
+
+	tmpDir := t.TempDir()
+	awgmDir := filepath.Join(tmpDir, "awg-manager")
+	sbDir := filepath.Join(awgmDir, "config.d")
+	fircDir := filepath.Join(tmpDir, "firc")
+	if err := os.MkdirAll(sbDir, 0755); err != nil {
+		t.Fatalf("mkdir sbDir: %v", err)
+	}
+	if err := os.MkdirAll(fircDir, 0755); err != nil {
+		t.Fatalf("mkdir fircDir: %v", err)
+	}
+
+	tunnelsJSON := `{"outbounds":[{"type":"vless","tag":"MyVPN","server":"vpn.example.com","server_port":443,"uuid":"11111111-2222-3333-4444-555555555555"}]}`
+	if err := os.WriteFile(filepath.Join(sbDir, "10-tunnels.json"), []byte(tunnelsJSON), 0644); err != nil {
+		t.Fatalf("write 10-tunnels.json: %v", err)
+	}
+	routeJSON := `{"route":{"rules":[{"outbound":"MyVPN","domain":["blocked.example.com"]}],"final":"MyVPN"}}`
+	if err := os.WriteFile(filepath.Join(sbDir, "21-fakeip.json"), []byte(routeJSON), 0644); err != nil {
+		t.Fatalf("write 21-fakeip.json: %v", err)
+	}
+
+	op := NewOperator(Options{ConfigDir: fircDir, InboundPort: 1099})
+	op.ensureDefaultBypassExtConfig() // simulates Start() seeding VoWiFi prior to migration
+
+	res, err := op.MigrateFromSingboxWithOptions(t.Context(), sbDir, &MigrationOptions{
+		RouterSource: "fakeip",
+	})
+	if err != nil {
+		t.Fatalf("migration without settings.json: %v", err)
+	}
+	if len(res.Groups) != 2 || res.Groups[0].ID != VoWiFiGroupID || !res.Groups[0].Resolve.NoFakeIP {
+		t.Fatalf("expected VoWiFiGroupID preserved even when extChanged=false, got %+v", res.Groups)
+	}
+
+	// Mixed-case "Direct" route.final must NOT absorb fakeip proxy domains into a Direct NoFakeIP group,
+	// and mixed-case "Block" / "DNS-Out" route rules must be ignored.
+	finalDirectJSON := `{
+  "dns": {
+    "rules": [
+      {"server": "fakeip", "domain_suffix": ["proxied.example.com"]}
+    ]
+  },
+  "route": {
+    "rules": [
+      {"outbound": "Block", "domain": ["ads.example.com"]},
+      {"outbound": "DNS-Out", "protocol": ["dns"]}
+    ],
+    "final": "Direct"
+  }
+}`
+	if err := os.WriteFile(filepath.Join(sbDir, "21-fakeip.json"), []byte(finalDirectJSON), 0644); err != nil {
+		t.Fatalf("write finalDirect 21-fakeip.json: %v", err)
+	}
+	resDirectFinal, err := op.MigrateFromSingboxWithOptions(t.Context(), sbDir, &MigrationOptions{
+		RouterSource: "fakeip",
+	})
+	if err != nil {
+		t.Fatalf("MigrateFromSingboxWithOptions final Direct: %v", err)
+	}
+	if len(resDirectFinal.Groups) != 1 || resDirectFinal.Groups[0].ID != VoWiFiGroupID {
+		t.Fatalf("expected only VoWiFiGroupID when route.final=Direct and rules=Block/DNS-Out, got %+v", resDirectFinal.Groups)
+	}
+}

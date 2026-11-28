@@ -262,15 +262,17 @@ static firc_err_t resolve_from_req(const cJSON *req, const firc_group_t *existin
     const cJSON *r = cJSON_GetObjectItemCaseSensitive(req, "resolve");
     out->tunnel = true;
     out->fallback = true;
+    out->no_fakeip = false;
     if (r == NULL) {
         if (existing == NULL) { return FIRC_OK; }
         out->tunnel = existing->resolve.tunnel;
         out->fallback = firc_group_is_dns(group) ? existing->resolve.fallback : true;
+        out->no_fakeip = !firc_group_is_block(group) && !firc_group_is_dns(group) && existing->resolve.no_fakeip;
         return firc_strset(&out->server, existing->resolve.server);
     }
     if (cJSON_IsNull(r)) { return FIRC_OK; }
     if (!cJSON_IsObject(r)) {
-        *err_msg = "resolve must be an object of tunnel, server and fallback";
+        *err_msg = "resolve must be an object of tunnel, server, fallback and noFakeip";
         *err_field = "resolve";
         return FIRC_ERR_INVAL;
     }
@@ -282,6 +284,15 @@ static firc_err_t resolve_from_req(const cJSON *req, const firc_group_t *existin
             return FIRC_ERR_INVAL;
         }
         out->tunnel = cJSON_IsTrue(t);
+    }
+    const cJSON *nf = cJSON_GetObjectItemCaseSensitive(r, "noFakeip");
+    if (nf != NULL && !cJSON_IsNull(nf)) {
+        if (!cJSON_IsBool(nf)) {
+            *err_msg = "resolve.noFakeip must be true or false";
+            *err_field = "resolve.noFakeip";
+            return FIRC_ERR_INVAL;
+        }
+        out->no_fakeip = !firc_group_is_block(group) && !firc_group_is_dns(group) && cJSON_IsTrue(nf);
     }
     const cJSON *f = cJSON_GetObjectItemCaseSensitive(r, "fallback");
     if (f == NULL || cJSON_IsNull(f)) {
@@ -800,6 +811,7 @@ cJSON *firc_groups_group_json(firc_app_t *app, const firc_group_t *g, bool with_
     if (!firc_group_is_dns(g)) { cJSON_AddBoolToObject(resolve, "tunnel", g->resolve.tunnel); }
     cJSON_AddStringToObject(resolve, "server", g->resolve.server != NULL ? g->resolve.server : "");
     cJSON_AddBoolToObject(resolve, "fallback", g->resolve.fallback);
+    if (!firc_group_is_dns(g) && !firc_group_is_block(g) && g->resolve.no_fakeip) { cJSON_AddBoolToObject(resolve, "noFakeip", true); }
     cJSON *check = cJSON_AddObjectToObject(obj, "check");
     if (check == NULL ||
         cJSON_AddStringToObject(check, "mode", firc_group_check_mode_name(g->check.mode)) == NULL ||

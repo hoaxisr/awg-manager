@@ -370,9 +370,14 @@ func (o *Operator) MigrateFromSingboxWithOptions(ctx context.Context, singboxCon
 	if err != nil {
 		return nil, fmt.Errorf("snapshot firc.conf: %w", err)
 	}
+	extSnap, err := captureFileSnapshot(o.extConfigPath(), 0644)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot awgm-ext.json: %w", err)
+	}
 
 	var prevTunnels []Tunnel
 	var prevGroups []Group
+	prevExt := o.LoadExtConfig()
 	if running {
 		liveT, err := o.Client().GetTunnels(ctx)
 		if err != nil {
@@ -389,7 +394,7 @@ func (o *Operator) MigrateFromSingboxWithOptions(ctx context.Context, singboxCon
 		prevGroups, _ = o.LoadGroupsFile()
 	}
 
-	journal, jErr := o.beginMigrationJournal("forward_migrate", []fileSnapshot{tunSnap, grpSnap, confSnap})
+	journal, jErr := o.beginMigrationJournal("forward_migrate", []fileSnapshot{tunSnap, grpSnap, confSnap, extSnap})
 	if jErr != nil {
 		return nil, fmt.Errorf("persist durable migration journal before forward_migrate: %w", jErr)
 	}
@@ -400,7 +405,7 @@ func (o *Operator) MigrateFromSingboxWithOptions(ctx context.Context, singboxCon
 			if _, rerr := o.SyncGroupsRuntimeOnly(ctx, prevGroups); rerr != nil {
 				rbErrs = append(rbErrs, fmt.Errorf("restore runtime groups: %w", rerr))
 			}
-			if nfErr := o.ReconcileExtNetfilterStrict(ctx, o.LoadExtConfig(), prevGroups); nfErr != nil {
+			if nfErr := o.ReconcileExtNetfilterStrict(ctx, prevExt, prevGroups); nfErr != nil {
 				rbErrs = append(rbErrs, fmt.Errorf("restore netfilter rules: %w", nfErr))
 			}
 		}
@@ -412,6 +417,13 @@ func (o *Operator) MigrateFromSingboxWithOptions(ctx context.Context, singboxCon
 		if ferr := rollbackMigrationJournalBackups(journal.Backups); ferr != nil {
 			rbErrs = append(rbErrs, ferr)
 		}
+		if extSnap.exists {
+			o.extConfigSaved.Store(true)
+		} else {
+			o.extConfigSaved.Store(false)
+		}
+		o.extConfigGen.Add(1)
+		extNetfilterGen.Add(1)
 		if len(rbErrs) > 0 {
 			reason := fmt.Sprintf("MigrateFromSingbox rollback failed: %v", errors.Join(rbErrs...))
 			persistErr := o.SetRecoveryRequiredWithMeta(RecoveryMarker{
@@ -474,42 +486,73 @@ func (o *Operator) MigrateFromSingboxWithOptions(ctx context.Context, singboxCon
 		}
 	}
 
+	activeExt := prevExt
 	writeGroups := len(res.Groups) > 0 || opts.includeGroups()
+	extChanged := false
+	if opts.includeGroups() {
+		var extSkipped []string
+		var migratedExt ExtConfig
+		migratedExt, extSkipped, extChanged = migrateSingboxBypassIntoExt(singboxConfigDir, prevExt, true)
+		if len(extSkipped) > 0 {
+			res.Skipped = append(res.Skipped, extSkipped...)
+		}
+		if extChanged {
+			if err := o.SaveExtConfig(migratedExt); err != nil {
+				return nil, rollbackAll(fmt.Errorf("save migrated firc bypass settings: %w", err), "save_ext_bypass", writeTunnels, false)
+			}
+			activeExt = migratedExt
+		}
+		if writeGroups || extChanged {
+			baseGroups := res.Groups
+			if !writeGroups {
+				baseGroups = prevGroups
+			}
+			if synced, sChanged := o.syncGroupsWithExt(ctx, baseGroups, activeExt); sChanged {
+				res.Groups = synced
+				writeGroups = true
+			}
+		}
+	}
+
 	if writeGroups {
 		if err := o.advanceMigrationJournal(journal, "writing_files", 1, o.GroupsPath()); err != nil {
-			return nil, rollbackAll(err, "journal_groups_yaml", writeTunnels, false)
+			return nil, rollbackAll(err, "journal_groups_yaml", writeTunnels, extChanged)
 		}
 		if err := o.SaveGroupsFile(res.Groups); err != nil {
-			return nil, rollbackAll(fmt.Errorf("save migrated firc groups: %w", err), "save_groups_yaml", writeTunnels, false)
+			return nil, rollbackAll(fmt.Errorf("save migrated firc groups: %w", err), "save_groups_yaml", writeTunnels, extChanged)
 		}
 		if loadedG, rErr := o.LoadGroupsFile(); rErr != nil || len(loadedG) != len(res.Groups) {
-			return nil, rollbackAll(fmt.Errorf("readback migrated groups.yaml failed: %v", rErr), "readback_groups_yaml", writeTunnels, false)
+			return nil, rollbackAll(fmt.Errorf("readback migrated groups.yaml failed: %v", rErr), "readback_groups_yaml", writeTunnels, extChanged)
 		}
 		if hErr := o.invokeMigrationStepHook("forward_migrate", "writing_files", 1, o.GroupsPath()); hErr != nil {
-			return nil, rollbackAll(hErr, "hook_groups_yaml", writeTunnels, false)
+			return nil, rollbackAll(hErr, "hook_groups_yaml", writeTunnels, extChanged)
 		}
 		if running {
 			updatedGroups, err := o.SyncGroupsRuntimeOnly(ctx, res.Groups)
 			if err != nil {
 				return nil, rollbackAll(fmt.Errorf("sync migrated firc groups: %w", err), "sync_groups", writeTunnels, true)
 			}
-			if nfErr := o.ReconcileExtNetfilterStrict(ctx, o.LoadExtConfig(), updatedGroups); nfErr != nil {
+			if nfErr := o.ReconcileExtNetfilterStrict(ctx, activeExt, updatedGroups); nfErr != nil {
 				return nil, rollbackAll(fmt.Errorf("reconcile migrated firc netfilter: %w", nfErr), "reconcile_netfilter", writeTunnels, true)
 			}
+		}
+	} else if running && extChanged {
+		if nfErr := o.ReconcileExtNetfilterStrict(ctx, activeExt, prevGroups); nfErr != nil {
+			return nil, rollbackAll(fmt.Errorf("reconcile migrated firc netfilter: %w", nfErr), "reconcile_netfilter", writeTunnels, true)
 		}
 	}
 
 	if opts.includeFakeIPConfig() && res.FakeIP != nil && res.FakeIP.Detected {
 		if err := o.advanceMigrationJournal(journal, "writing_files", 2, o.ConfigPath()); err != nil {
-			return nil, rollbackAll(err, "journal_firc_conf", writeTunnels, writeGroups)
+			return nil, rollbackAll(err, "journal_firc_conf", writeTunnels, writeGroups || extChanged)
 		}
 		applied, fErr := o.applyMigratedFakeIPSettings(ctx, res.FakeIP, running)
 		if fErr != nil {
-			return nil, rollbackAll(fErr, "apply_fakeip_settings", writeTunnels, writeGroups)
+			return nil, rollbackAll(fErr, "apply_fakeip_settings", writeTunnels, writeGroups || extChanged)
 		}
 		if applied {
 			if hErr := o.invokeMigrationStepHook("forward_migrate", "writing_files", 2, o.ConfigPath()); hErr != nil {
-				return nil, rollbackAll(hErr, "hook_firc_conf", writeTunnels, writeGroups)
+				return nil, rollbackAll(hErr, "hook_firc_conf", writeTunnels, writeGroups || extChanged)
 			}
 		}
 		res.FakeIP.Applied = applied
@@ -518,7 +561,7 @@ func (o *Operator) MigrateFromSingboxWithOptions(ctx context.Context, singboxCon
 	committed, cErr := o.completeMigrationJournal(journal)
 	if cErr != nil {
 		if !committed {
-			return nil, rollbackAll(cErr, "complete_migration_journal", writeTunnels, writeGroups)
+			return nil, rollbackAll(cErr, "complete_migration_journal", writeTunnels, writeGroups || extChanged)
 		}
 		return nil, cErr
 	}
@@ -1329,17 +1372,39 @@ func migrateSingboxRouterFragment(data []byte, tagToIface map[string]string, com
 
 	groupOrder := []string{}
 	groupsByKey := make(map[string]*Group)
+	directKeys := make(map[string]bool)
 	ruleSetsCount := 0
 
 	ensureGroup := func(key, nameHint, outbound string) *Group {
 		if grp, ok := groupsByKey[key]; ok {
 			return grp
 		}
+		isDirect := strings.EqualFold(strings.TrimSpace(outbound), "direct")
+		if isDirect {
+			directKeys[key] = true
+		}
+		var ifaces GroupInterface
+		if isDirect {
+			wanIfaces := detectFircWANInterfacesFn()
+			if len(wanIfaces) == 0 {
+				wanIfaces = []string{"eth3"}
+			}
+			ifaces = GroupInterface(wanIfaces)
+		} else {
+			ifaces = resolveOutboundInterfaces(outbound, tagToIface, compositeMembers)
+		}
 		grp := &Group{
 			ID:        deterministicHex8ID("grp:" + key),
 			Name:      allocGroupName(nameHint, len(groupOrder)+1),
-			Interface: resolveOutboundInterfaces(outbound, tagToIface, compositeMembers),
+			Interface: ifaces,
 			Enable:    true,
+		}
+		if isDirect {
+			tunnelOff := false
+			grp.Resolve = GroupResolve{
+				Tunnel:   &tunnelOff,
+				NoFakeIP: true,
+			}
 		}
 		groupsByKey[key] = grp
 		groupOrder = append(groupOrder, key)
@@ -1428,30 +1493,49 @@ func migrateSingboxRouterFragment(data []byte, tagToIface map[string]string, com
 		if r.IPIsPrivate != nil && *r.IPIsPrivate {
 			continue
 		}
-		if r.Outbound == "" || r.Outbound == "direct" || r.Outbound == "block" || r.Outbound == "dns-out" {
+		outTag := strings.TrimSpace(r.Outbound)
+		if outTag == "" || strings.EqualFold(outTag, "block") || strings.EqualFold(outTag, "dns-out") {
 			continue
 		}
 
 		var exactDomains, suffixDomains, cidrs, sourceIPs, ruleSets []string
 		collectRuleMatchers(r, &exactDomains, &suffixDomains, &cidrs, &sourceIPs, &ruleSets)
-		applyMatchersToGroup(r.Outbound, exactDomains, suffixDomains, cidrs, sourceIPs, ruleSets)
+		if strings.EqualFold(outTag, "direct") &&
+			len(exactDomains) == 0 && len(suffixDomains) == 0 && len(cidrs) == 0 && len(ruleSets) == 0 {
+			continue
+		}
+		applyMatchersToGroup(outTag, exactDomains, suffixDomains, cidrs, sourceIPs, ruleSets)
 	}
 
 	// In Sing-box FakeIP-TUN mode (21-fakeip.json), domains/rule_sets may be configured in dns.rules
-	// (with server: "fakeip") and routed through route.final (when route.final is a proxy outbound).
+	// (with server: "fakeip") and routed through route.final (when route.final is a proxy outbound),
+	// while server: "real" / "direct" marks domains to bypass FakeIP and resolve via real upstream DNS.
 	finalOutbound := strings.TrimSpace(doc.Route.Final)
-	if finalOutbound != "" && finalOutbound != "direct" && finalOutbound != "block" && finalOutbound != "dns-out" {
-		for _, dr := range doc.DNS.Rules {
-			if dr.Server != "fakeip" {
+	hasFinalProxy := finalOutbound != "" &&
+		!strings.EqualFold(finalOutbound, "direct") &&
+		!strings.EqualFold(finalOutbound, "block") &&
+		!strings.EqualFold(finalOutbound, "dns-out")
+	for _, dr := range doc.DNS.Rules {
+		switch dr.Server {
+		case "fakeip":
+			if !hasFinalProxy {
 				continue
 			}
 			var exactDomains, suffixDomains, cidrs, sourceIPs, ruleSets []string
 			collectRuleMatchers(dr, &exactDomains, &suffixDomains, &cidrs, &sourceIPs, &ruleSets)
 			applyMatchersToGroup(finalOutbound, exactDomains, suffixDomains, cidrs, sourceIPs, ruleSets)
+		case "real", "direct":
+			var exactDomains, suffixDomains, cidrs, sourceIPs, ruleSets []string
+			collectRuleMatchers(dr, &exactDomains, &suffixDomains, &cidrs, &sourceIPs, &ruleSets)
+			if len(exactDomains) == 0 && len(suffixDomains) == 0 && len(ruleSets) == 0 {
+				continue
+			}
+			applyMatchersToGroup("direct", exactDomains, suffixDomains, nil, sourceIPs, ruleSets)
 		}
 	}
 
-	out := make([]Group, 0, len(groupOrder))
+	directOut := make([]Group, 0, 2)
+	proxyOut := make([]Group, 0, len(groupOrder))
 	for _, key := range groupOrder {
 		grp := groupsByKey[key]
 		if len(grp.Rules) == 0 && grp.List == nil && len(grp.Devices.Allow) == 0 {
@@ -1460,9 +1544,129 @@ func migrateSingboxRouterFragment(data []byte, tagToIface map[string]string, com
 		if grp.IsDNSOnly() { // неразрешённый тег "dns" sing-box — не группа «только DNS» FIRC
 			continue
 		}
-		out = append(out, *grp)
+		if directKeys[key] {
+			directOut = append(directOut, *grp)
+		} else {
+			proxyOut = append(proxyOut, *grp)
+		}
 	}
+	out := make([]Group, 0, len(directOut)+len(proxyOut))
+	out = append(out, directOut...)
+	out = append(out, proxyOut...)
 	return out, ruleSetsCount
+}
+
+func extBypassEqual(a, b ExtConfig) bool {
+	na := normalizeExtConfig(a)
+	nb := normalizeExtConfig(b)
+	return na.BypassConfigured == nb.BypassConfigured &&
+		equalStringSlices(na.BypassPresets, nb.BypassPresets) &&
+		equalStringSlices(na.BypassExtraPorts, nb.BypassExtraPorts) &&
+		equalStringSlices(na.BypassExtraSubnets, nb.BypassExtraSubnets) &&
+		equalStringSlices(na.BypassDomains, nb.BypassDomains)
+}
+
+func migrateSingboxBypassIntoExt(singboxConfigDir string, cur ExtConfig, replaceMode bool) (ExtConfig, []string, bool) {
+	settingsPath := findDataFile(singboxConfigDir, "settings.json")
+	if settingsPath == "" {
+		return cur, nil, false
+	}
+	data, err := os.ReadFile(settingsPath)
+	if err != nil {
+		return cur, nil, false
+	}
+	var doc struct {
+		SingboxRouter *struct {
+			BypassPresets      []string `json:"bypassPresets"`
+			BypassExtraPorts   string   `json:"bypassExtraPorts"`
+			BypassExtraSubnets string   `json:"bypassExtraSubnets"`
+		} `json:"singboxRouter"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil || doc.SingboxRouter == nil {
+		return cur, nil, false
+	}
+	sr := doc.SingboxRouter
+	hasAny := len(sr.BypassPresets) > 0 ||
+		strings.TrimSpace(sr.BypassExtraPorts) != "" ||
+		strings.TrimSpace(sr.BypassExtraSubnets) != ""
+	if !hasAny {
+		return cur, nil, false
+	}
+
+	var skipped []string
+	updated := cur
+	updated.BypassConfigured = true
+
+	var presets []string
+	if !replaceMode {
+		presets = append(presets, cur.BypassPresets...)
+	} else if !cur.BypassConfigured || slices.Contains(cur.BypassPresets, "vowifi") {
+		presets = append(presets, "vowifi")
+	}
+	if !replaceMode && !cur.BypassConfigured {
+		presets = append(presets, "vowifi")
+	}
+	for _, rawPreset := range sr.BypassPresets {
+		name := strings.ToLower(strings.TrimSpace(rawPreset))
+		if name == "" {
+			continue
+		}
+		if _, ok := fircBypassPresets[name]; ok {
+			presets = append(presets, name)
+		} else {
+			skipped = append(skipped, fmt.Sprintf("bypassPreset %q: unsupported preset skipped", rawPreset))
+		}
+	}
+	updated.BypassPresets = presets
+
+	if p := strings.TrimSpace(sr.BypassExtraPorts); p != "" {
+		var ports []string
+		if !replaceMode {
+			ports = append(ports, cur.BypassExtraPorts...)
+		}
+		for _, part := range strings.FieldsFunc(p, func(r rune) bool { return r == ',' || r == ';' || r == '\n' }) {
+			tok := strings.TrimSpace(part)
+			if tok == "" {
+				continue
+			}
+			if _, _, perr := parseBypassPorts([]string{tok}); perr == nil {
+				ports = append(ports, tok)
+			} else {
+				skipped = append(skipped, fmt.Sprintf("bypassExtraPorts %q: %v", tok, perr))
+			}
+		}
+		updated.BypassExtraPorts = ports
+	} else if replaceMode {
+		updated.BypassExtraPorts = nil
+	}
+
+	if s := strings.TrimSpace(sr.BypassExtraSubnets); s != "" {
+		var subnets []string
+		if !replaceMode {
+			subnets = append(subnets, cur.BypassExtraSubnets...)
+		}
+		for _, field := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == ';' }) {
+			tok := strings.TrimSpace(field)
+			if tok == "" {
+				continue
+			}
+			if _, serr := resolveBypassSubnets([]string{tok}); serr == nil {
+				subnets = append(subnets, tok)
+			} else {
+				skipped = append(skipped, fmt.Sprintf("bypassExtraSubnets %q: %v", tok, serr))
+			}
+		}
+		updated.BypassExtraSubnets = subnets
+	} else if replaceMode {
+		updated.BypassExtraSubnets = nil
+	}
+
+	normalized := normalizeExtConfig(updated)
+	changed := !cur.BypassConfigured || !extBypassEqual(normalized, cur)
+	if !changed {
+		return cur, skipped, false
+	}
+	return normalized, skipped, true
 }
 
 func migrateClientRoutes(singboxConfigDir string, tagToIface map[string]string, compositeMembers map[string][]string, existingGroups []Group) ([]Group, int) {
