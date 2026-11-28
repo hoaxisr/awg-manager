@@ -4354,3 +4354,548 @@ func TestNormalizeRelayBaseURL_ErrorHidesURL(t *testing.T) {
 		}
 	}
 }
+
+func TestSetLicense_TwoPhaseRecoveryAndErrors(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("PUT успешен, первый GET упал, резервный GET подтвердил WARP+ без повтора PUT", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		var mu sync.Mutex
+		var putCount, directGetCount, fbGetCount int
+		s.d.HTTP = func(string) (*http.Client, error) {
+			return &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method == http.MethodPut {
+					putCount++
+					rec := httptest.NewRecorder()
+					rec.Header().Set("Content-Type", "application/json")
+					_, _ = rec.WriteString(`{"id":"acc-1","premium_data":0,"quota":0,"warp_plus":true}`)
+					return rec.Result(), nil
+				}
+				directGetCount++
+				return nil, errors.New("connection reset by peer")
+			})}, nil
+		}
+		s.d.HTTPFallbacks = func(context.Context) []FallbackClient {
+			return []FallbackClient{{
+				Client: &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					if r.Method == http.MethodPut {
+						putCount++
+						t.Errorf("PUT не должен повторяться после успешного первичного PUT")
+					}
+					fbGetCount++
+					rec := httptest.NewRecorder()
+					rec.Header().Set("Content-Type", "application/json")
+					_, _ = rec.WriteString(`{"account_type":"unlimited","warp_plus":true,"quota":0,"premium_data":0}`)
+					return rec.Result(), nil
+				})},
+			}}
+		}
+
+		acct, err := s.SetLicense(ctx, "plus-key-1")
+		if err != nil {
+			t.Fatalf("SetLicense: %v", err)
+		}
+		if putCount != 1 || directGetCount < 1 || fbGetCount != 1 {
+			t.Fatalf("put=%d directGet=%d fbGet=%d", putCount, directGetCount, fbGetCount)
+		}
+		if !acct.WarpPlus || acct.LicenseUnverified || acct.AccountType != "unlimited" || acct.License != "plus-key-1" {
+			t.Fatalf("unexpected acct: %+v", acct)
+		}
+	})
+
+	t.Run("PUT вернул квоту > 0, все GET упали: WARP+ подтверждён без потери ключа", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		s.d.HTTP = func(string) (*http.Client, error) {
+			return &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPut {
+					rec := httptest.NewRecorder()
+					rec.Header().Set("Content-Type", "application/json")
+					_, _ = rec.WriteString(`{"id":"acc-1","premium_data":1073741824,"quota":1073741824,"warp_plus":true}`)
+					return rec.Result(), nil
+				}
+				return nil, errors.New("i/o timeout")
+			})}, nil
+		}
+
+		acct, err := s.SetLicense(ctx, "quota-key")
+		if err != nil {
+			t.Fatalf("SetLicense: %v", err)
+		}
+		if !acct.WarpPlus || acct.LicenseUnverified || acct.License != "quota-key" {
+			t.Fatalf("unexpected acct: %+v", acct)
+		}
+	})
+
+	t.Run("PUT принят с неоднозначным v0a4005-ответом и все GET упали: ключ сохранён с LicenseUnverified", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := NewStore(dir, plainCipher{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetAccount(&Account{ID: "a1", Token: "tok", PrivateKey: "cHJpdg==", PublicKey: "pub",
+			PeerPublicKey: WarpPeerPublicKey, AddressV4: "172.16.0.2", AccountType: "free"}); err != nil {
+			t.Fatal(err)
+		}
+		log := &captureLog{}
+		s := New(Deps{
+			Store: st,
+			Log:   log,
+			HTTP: func(string) (*http.Client, error) {
+				return &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+					if r.Method == http.MethodPut {
+						rec := httptest.NewRecorder()
+						rec.Header().Set("Content-Type", "application/json")
+						_, _ = rec.WriteString(`{"id":"acc-1","premium_data":0,"quota":0,"warp_plus":true}`)
+						return rec.Result(), nil
+					}
+					return nil, errors.New("tls handshake timeout")
+				})}, nil
+			},
+			WAN: func(context.Context) (string, bool) { return "eth3", true },
+		})
+		t.Cleanup(s.Stop)
+
+		acct, err := s.SetLicense(ctx, "unverified-key")
+		if err != nil {
+			t.Fatalf("SetLicense не должен терять успешный PUT: %v", err)
+		}
+		if acct.WarpPlus || !acct.LicenseUnverified || acct.License != "unverified-key" {
+			t.Fatalf("unexpected acct: %+v", acct)
+		}
+		if !log.has("подтвердить тариф WARP+ не удалось") {
+			t.Fatalf("ожидалось предупреждение в логе: %v", log.msgs)
+		}
+		reloaded, err := NewStore(dir, plainCipher{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := reloaded.Account()
+		if got == nil || !got.LicenseUnverified || got.License != "unverified-key" {
+			t.Fatalf("LicenseUnverified/License не сохранились на диске: %+v", got)
+		}
+	})
+
+	t.Run("403 лимит устройств (code 1014) не перебирает фоллбэки и форматирует понятную ошибку", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		var directCalls, fbCalls int
+		s.d.HTTP = func(string) (*http.Client, error) {
+			return &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+				directCalls++
+				rec := httptest.NewRecorder()
+				rec.WriteHeader(http.StatusForbidden)
+				_, _ = rec.WriteString(`{"result":null,"success":false,"errors":[{"code":1014,"message":"Too many connected devices"}],"messages":[]}`)
+				return rec.Result(), nil
+			})}, nil
+		}
+		s.d.HTTPFallbacks = func(context.Context) []FallbackClient {
+			return []FallbackClient{{
+				Client: &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+					fbCalls++
+					return nil, errors.New("should not be called")
+				})},
+			}}
+		}
+
+		_, err := s.SetLicense(ctx, "full-key")
+		if err == nil {
+			t.Fatal("ожидалась ошибка лимита устройств")
+		}
+		if directCalls != 1 || fbCalls != 0 {
+			t.Fatalf("ожидался 1 вызов без перебора фоллбэков: direct=%d fb=%d", directCalls, fbCalls)
+		}
+		if !strings.Contains(err.Error(), "лимит устройств") || !strings.Contains(err.Error(), "HTTP 403") {
+			t.Fatalf("неожиданный текст ошибки: %v", err)
+		}
+	})
+
+	t.Run("обычный WAF 403 по-прежнему пробует фоллбэк", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		var fbCalls int
+		s.d.HTTP = func(string) (*http.Client, error) {
+			return &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				rec.WriteHeader(http.StatusForbidden)
+				_, _ = rec.WriteString(`<html>Access denied</html>`)
+				return rec.Result(), nil
+			})}, nil
+		}
+		s.d.HTTPFallbacks = func(context.Context) []FallbackClient {
+			return []FallbackClient{{
+				Client: &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+					fbCalls++
+					rec := httptest.NewRecorder()
+					rec.Header().Set("Content-Type", "application/json")
+					if r.Method == http.MethodPut {
+						_, _ = rec.WriteString(`{}`)
+					} else {
+						_, _ = rec.WriteString(`{"account_type":"limited","warp_plus":true,"quota":100}`)
+					}
+					return rec.Result(), nil
+				})},
+			}}
+		}
+
+		acct, err := s.SetLicense(ctx, "ok-key")
+		if err != nil || !acct.WarpPlus || fbCalls == 0 {
+			t.Fatalf("WAF 403 должен был перейти на фоллбэк: acct=%+v err=%v fb=%d", acct, err, fbCalls)
+		}
+	})
+
+	t.Run("пустой ключ отвергается локально как ErrInvalidInput без сетевых вызовов", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		netCalls := 0
+		s.d.HTTP = func(string) (*http.Client, error) {
+			netCalls++
+			return nil, errors.New("should not dial")
+		}
+		if _, err := s.SetLicense(ctx, "   "); !errors.Is(err, ErrInvalidInput) || netCalls != 0 {
+			t.Fatalf("err=%v netCalls=%d", err, netCalls)
+		}
+	})
+
+	t.Run("429 и 403 Too many requests не путаются с лимитом устройств и идут на фоллбэк", func(t *testing.T) {
+		for _, status := range []int{http.StatusTooManyRequests, http.StatusForbidden} {
+			s, _, _, _ := newTestService(t)
+			var fbCalls int
+			s.d.HTTP = func(string) (*http.Client, error) {
+				return &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+					rec := httptest.NewRecorder()
+					rec.WriteHeader(status)
+					_, _ = rec.WriteString(`{"success":false,"errors":[{"code":1015,"message":"Too many requests"}]}`)
+					return rec.Result(), nil
+				})}, nil
+			}
+			s.d.HTTPFallbacks = func(context.Context) []FallbackClient {
+				return []FallbackClient{{
+					Client: &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+						fbCalls++
+						rec := httptest.NewRecorder()
+						rec.Header().Set("Content-Type", "application/json")
+						if r.Method == http.MethodPut {
+							_, _ = rec.WriteString(`{}`)
+						} else {
+							_, _ = rec.WriteString(`{"account_type":"unlimited","warp_plus":true}`)
+						}
+						return rec.Result(), nil
+					})},
+				}}
+			}
+
+			acct, err := s.SetLicense(ctx, "rate-key")
+			if err != nil || !acct.WarpPlus || fbCalls == 0 {
+				t.Fatalf("HTTP %d Too many requests должен уходить на фоллбэк: acct=%+v err=%v fb=%d", status, acct, err, fbCalls)
+			}
+
+			// И если фоллбэков нет, текст ошибки НЕ должен утверждать про лимит устройств WARP+.
+			s.d.HTTPFallbacks = nil
+			_, err = s.SetLicense(ctx, "rate-key")
+			if err == nil || strings.Contains(err.Error(), "лимит устройств") {
+				t.Fatalf("HTTP %d Too many requests ошибочно отформатирован как лимит устройств: %v", status, err)
+			}
+		}
+	})
+
+	t.Run("403 лимит устройств в JSON длиннее 300 байт всё равно разбирается до усечения", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		var fbCalls int
+		pad := strings.Repeat("x", 360)
+		s.d.HTTP = func(string) (*http.Client, error) {
+			return &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				rec.WriteHeader(http.StatusForbidden)
+				_, _ = fmt.Fprintf(rec, `{"result":null,"success":false,"messages":["%s"],"errors":[{"code":1014,"message":"Too many connected devices"}]}`, pad)
+				return rec.Result(), nil
+			})}, nil
+		}
+		s.d.HTTPFallbacks = func(context.Context) []FallbackClient {
+			return []FallbackClient{{
+				Client: &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+					fbCalls++
+					return nil, errors.New("should not retry permanent 403")
+				})},
+			}}
+		}
+
+		_, err := s.SetLicense(ctx, "long-403-key")
+		if err == nil || fbCalls != 0 || !strings.Contains(err.Error(), "лимит устройств") {
+			t.Fatalf("err=%v fbCalls=%d", err, fbCalls)
+		}
+	})
+
+	t.Run("carryLicense через ProxyURL маскирует пароль прокси в verifyErr при сбое GET", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		log := &captureLog{}
+		s.d.Log = log
+		proxyURL := "socks5://alice:topsecretpass@127.0.0.1:1080"
+		s.d.HTTPProxyClient = func(raw string) (*http.Client, error) {
+			return &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPut {
+					rec := httptest.NewRecorder()
+					rec.Header().Set("Content-Type", "application/json")
+					_, _ = rec.WriteString(`{"id":"acc-1","premium_data":0,"quota":0,"warp_plus":true}`)
+					return rec.Result(), nil
+				}
+				return nil, fmt.Errorf("proxyconnect %s: %w", raw, context.Canceled)
+			})}, nil
+		}
+		old := &Account{ID: "old-1", Token: "tok-old", License: "lic-1", WarpPlus: true}
+		fresh := &Account{ID: "new-1", Token: "tok-new"}
+		if ok := s.carryLicense(ctx, RegisterOptions{ProxyURL: proxyURL}, old, fresh); !ok {
+			t.Fatal("carryLicense должен вернуть true после успешного PUT")
+		}
+		if !fresh.LicenseUnverified {
+			t.Fatalf("ожидался LicenseUnverified=true: %+v", fresh)
+		}
+		for _, msg := range log.msgs {
+			if strings.Contains(msg, "topsecretpass") {
+				t.Fatalf("пароль прокси утёк в журнал: %s", msg)
+			}
+		}
+		if !log.has("подтвердить тариф не удалось") {
+			t.Fatalf("ожидалось предупреждение в журнале: %v", log.msgs)
+		}
+	})
+}
+
+func TestRegisterAccount_FreeLicenseNotStoredAndNotCarriedToTunnels(t *testing.T) {
+	ctx := context.Background()
+	s, _, _, _ := newTestService(t)
+	var mu sync.Mutex
+	var putPaths []string
+	s.d.HTTP = func(string) (*http.Client, error) {
+		return &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "application/json")
+			switch r.Method {
+			case http.MethodPost:
+				_, _ = fmt.Fprintf(rec, `{"id":"free-1","token":"tok-1","warp_enabled":true,"account":{"account_type":"free","warp_plus":true,"quota":0,"premium_data":0,"license":"auto-free-key"},"config":{"client_id":"AQID","peers":[{"public_key":%q}],"interface":{"addresses":{"v4":"172.16.0.2"}}}}`, WarpPeerPublicKey)
+			case http.MethodPut:
+				putPaths = append(putPaths, r.URL.Path)
+				_, _ = rec.WriteString(`{}`)
+			default:
+				_, _ = rec.WriteString(`{"account_type":"free","warp_plus":true,"quota":0}`)
+			}
+			return rec.Result(), nil
+		})}, nil
+	}
+
+	// 1. Новая бесплатная регистрация не сохраняет автосгенерированный license.
+	if err := s.d.Store.SetAccount(nil); err != nil {
+		t.Fatal(err)
+	}
+	regAcct, err := s.Register(ctx)
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if regAcct.WarpPlus || regAcct.License != "" {
+		t.Fatalf("бесплатная регистрация не должна хранить автосгенерированный license: %+v", regAcct)
+	}
+
+	// 2. Унаследованная со старой версии бесплатная запись (account_type="free", license!=""):
+	// создание туннеля не отправляет PUT /account и не выдаёт предупреждений.
+	regAcct.License = "legacy-auto-free-key"
+	regAcct.AccountType = "free"
+	regAcct.WarpPlus = false
+	if err := s.d.Store.SetAccount(regAcct); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Apply(ctx, ApplyRequest{
+		Action: "create", Endpoint: "162.159.193.9:2408", Mode: TargetNative,
+	})
+	if err != nil {
+		t.Fatalf("Apply create: %v", err)
+	}
+	if res.LicenseWarning != "" {
+		t.Fatalf("для бесплатной учётки не ожидалось LicenseWarning: %q", res.LicenseWarning)
+	}
+	if len(putPaths) != 0 {
+		t.Fatalf("бесплатный ключ не должен переноситься на туннель: putPaths=%v", putPaths)
+	}
+}
+
+func TestApplyCreate_LicenseWarnings(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("отказ 403 лимит устройств при переносе WARP+ на туннель попадает в ApplyResult.LicenseWarning", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		acct := s.d.Store.Account()
+		acct.License = "plus-key"
+		acct.WarpPlus = true
+		acct.AccountType = "unlimited"
+		if err := s.d.Store.SetAccount(acct); err != nil {
+			t.Fatal(err)
+		}
+		s.d.HTTP = func(string) (*http.Client, error) {
+			return &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				rec.Header().Set("Content-Type", "application/json")
+				switch r.Method {
+				case http.MethodPost:
+					_, _ = fmt.Fprintf(rec, `{"id":"tun-1","token":"tok-t1","warp_enabled":true,"account":{"account_type":"free"},"config":{"client_id":"AQID","peers":[{"public_key":%q}],"interface":{"addresses":{"v4":"172.16.0.2"}}}}`, WarpPeerPublicKey)
+				case http.MethodPut:
+					rec.WriteHeader(http.StatusForbidden)
+					_, _ = rec.WriteString(`{"success":false,"errors":[{"code":1014,"message":"Too many connected devices"}]}`)
+				default:
+					_, _ = rec.WriteString(`{}`)
+				}
+				return rec.Result(), nil
+			})}, nil
+		}
+
+		res, err := s.Apply(ctx, ApplyRequest{
+			Action: "create", Endpoint: "162.159.193.9:2408", Mode: TargetNative,
+		})
+		if err != nil {
+			t.Fatalf("Apply create: %v", err)
+		}
+		if res.Tunnel == nil || !strings.Contains(res.LicenseWarning, "лимит устройств") {
+			t.Fatalf("ожидалось предупреждение о лимите устройств: %+v", res)
+		}
+	})
+
+	t.Run("Cloudflare оставил туннель на free-тарифе при WARP+ основном аккаунте", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		acct := s.d.Store.Account()
+		acct.License = "plus-key"
+		acct.WarpPlus = true
+		acct.AccountType = "unlimited"
+		if err := s.d.Store.SetAccount(acct); err != nil {
+			t.Fatal(err)
+		}
+		s.d.HTTP = func(string) (*http.Client, error) {
+			return &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				rec.Header().Set("Content-Type", "application/json")
+				switch r.Method {
+				case http.MethodPost:
+					_, _ = fmt.Fprintf(rec, `{"id":"tun-2","token":"tok-t2","warp_enabled":true,"account":{"account_type":"free"},"config":{"client_id":"AQID","peers":[{"public_key":%q}],"interface":{"addresses":{"v4":"172.16.0.2"}}}}`, WarpPeerPublicKey)
+				case http.MethodPut:
+					_, _ = rec.WriteString(`{}`)
+				case http.MethodGet:
+					_, _ = rec.WriteString(`{"account_type":"free","warp_plus":true,"quota":0}`)
+				default:
+					_, _ = rec.WriteString(`{}`)
+				}
+				return rec.Result(), nil
+			})}, nil
+		}
+
+		res, err := s.Apply(ctx, ApplyRequest{
+			Action: "create", Endpoint: "162.159.193.9:2408", Mode: TargetNative,
+		})
+		if err != nil {
+			t.Fatalf("Apply create: %v", err)
+		}
+		if !strings.Contains(res.LicenseWarning, "WARP Free") {
+			t.Fatalf("ожидалось предупреждение о free-тарифе: %+v", res)
+		}
+	})
+
+	t.Run("основной аккаунт WARP+ без сохранённого ключа предупреждает пользователя", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		acct := s.d.Store.Account()
+		acct.License = ""
+		acct.WarpPlus = true
+		acct.AccountType = "limited"
+		if err := s.d.Store.SetAccount(acct); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := s.Apply(ctx, ApplyRequest{
+			Action: "create", Endpoint: "162.159.193.9:2408", Mode: TargetNative,
+		})
+		if err != nil {
+			t.Fatalf("Apply create: %v", err)
+		}
+		if !strings.Contains(res.LicenseWarning, "не сохранён") {
+			t.Fatalf("ожидалось предупреждение об отсутствии ключа: %+v", res)
+		}
+	})
+
+	t.Run("ReuseAccount с неподтверждённой лицензией возвращает LicenseWarning", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		acct := s.d.Store.Account()
+		acct.License = "pending-key"
+		acct.WarpPlus = false
+		acct.LicenseUnverified = true
+		if err := s.d.Store.SetAccount(acct); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := s.Apply(ctx, ApplyRequest{
+			Action: "create", Endpoint: "162.159.193.9:2408", Mode: TargetNative, ReuseAccount: true,
+		})
+		if err != nil {
+			t.Fatalf("Apply create reuse: %v", err)
+		}
+		if !res.AccountReused || !strings.Contains(res.LicenseWarning, "не подтверждён") {
+			t.Fatalf("ожидалось предупреждение о неподтверждённом тарифе: %+v", res)
+		}
+	})
+
+	t.Run("основной аккаунт с LicenseUnverified и free-ответом на туннеле возвращает LicenseWarning", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		acct := s.d.Store.Account()
+		acct.License = "pending-key"
+		acct.WarpPlus = false
+		acct.AccountType = ""
+		acct.LicenseUnverified = true
+		if err := s.d.Store.SetAccount(acct); err != nil {
+			t.Fatal(err)
+		}
+		s.d.HTTP = func(string) (*http.Client, error) {
+			return &http.Client{Transport: guardRoundTripper(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				rec.Header().Set("Content-Type", "application/json")
+				switch r.Method {
+				case http.MethodPost:
+					_, _ = fmt.Fprintf(rec, `{"id":"tun-3","token":"tok-t3","warp_enabled":true,"account":{"account_type":"free"},"config":{"client_id":"AQID","peers":[{"public_key":%q}],"interface":{"addresses":{"v4":"172.16.0.2"}}}}`, WarpPeerPublicKey)
+				case http.MethodPut:
+					_, _ = rec.WriteString(`{}`)
+				case http.MethodGet:
+					_, _ = rec.WriteString(`{"account_type":"free","warp_plus":true,"quota":0}`)
+				default:
+					_, _ = rec.WriteString(`{}`)
+				}
+				return rec.Result(), nil
+			})}, nil
+		}
+
+		res, err := s.Apply(ctx, ApplyRequest{
+			Action: "create", Endpoint: "162.159.193.9:2408", Mode: TargetNative,
+		})
+		if err != nil {
+			t.Fatalf("Apply create: %v", err)
+		}
+		if !strings.Contains(res.LicenseWarning, "WARP Free") {
+			t.Fatalf("ожидалось предупреждение о free-тарифе для LicenseUnverified: %+v", res)
+		}
+	})
+
+	t.Run("основной аккаунт с LicenseUnverified и пустым ключом возвращает LicenseWarning", func(t *testing.T) {
+		s, _, _, _ := newTestService(t)
+		acct := s.d.Store.Account()
+		acct.License = ""
+		acct.WarpPlus = false
+		acct.LicenseUnverified = true
+		if err := s.d.Store.SetAccount(acct); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := s.Apply(ctx, ApplyRequest{
+			Action: "create", Endpoint: "162.159.193.9:2408", Mode: TargetNative,
+		})
+		if err != nil {
+			t.Fatalf("Apply create: %v", err)
+		}
+		if !strings.Contains(res.LicenseWarning, "не сохранён") {
+			t.Fatalf("ожидалось предупреждение об отсутствии ключа для LicenseUnverified: %+v", res)
+		}
+	})
+}

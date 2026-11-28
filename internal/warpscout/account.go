@@ -238,6 +238,32 @@ func (m accountMeta) isWarpPlus() bool {
 	}
 }
 
+// definiteTier возвращает статус WARP+, если ответ PUT /reg/{id}/account
+// сам по себе однозначно определяет тариф (есть квота или явный account_type).
+// На v0a4005 ответ PUT часто приходит без account_type и с warp_plus=true даже
+// для бесплатных ключей — в этом случае возвращается known=false.
+func (m accountMeta) definiteTier() (warpPlus bool, known bool) {
+	if m.Quota > 0 || m.PremiumData > 0 {
+		return true, true
+	}
+	switch strings.ToLower(strings.TrimSpace(m.AccountType)) {
+	case "":
+		return false, false
+	case "free":
+		return false, true
+	default:
+		return true, true
+	}
+}
+
+type cfAPIErrorEnvelope struct {
+	Success *bool `json:"success"`
+	Errors  []struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"errors"`
+}
+
 type regResponse struct {
 	ID          string      `json:"id"`
 	Token       string      `json:"token"`
@@ -259,23 +285,98 @@ type regResponse struct {
 
 // apiStatusError — HTTP-ошибка ответа самого сервера Cloudflare (не сбой сети).
 type apiStatusError struct {
-	Code int
-	Body string
+	Code      int
+	Body      string
+	CFCode    int
+	CFMessage string
+}
+
+func parseCFAPIError(raw []byte) (code int, message string, ok bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return 0, "", false
+	}
+	var env cfAPIErrorEnvelope
+	if err := json.Unmarshal(trimmed, &env); err != nil || len(env.Errors) == 0 {
+		return 0, "", false
+	}
+	first := env.Errors[0]
+	msg := strings.TrimSpace(first.Message)
+	if first.Code == 0 && msg == "" {
+		return 0, "", false
+	}
+	return first.Code, msg, true
+}
+
+func (e *apiStatusError) cfError() (code int, message string, ok bool) {
+	if e == nil {
+		return 0, "", false
+	}
+	if e.CFCode != 0 || e.CFMessage != "" {
+		return e.CFCode, e.CFMessage, true
+	}
+	return parseCFAPIError([]byte(e.Body))
+}
+
+func isLicenseDeviceLimitError(code int, msg string) bool {
+	if code == 1014 {
+		return true
+	}
+	low := strings.ToLower(msg)
+	return (strings.Contains(low, "too many") && strings.Contains(low, "device")) ||
+		strings.Contains(low, "device limit") ||
+		strings.Contains(low, "maximum number of devices")
+}
+
+func isInvalidLicenseError(code int, msg string) bool {
+	if code == 1046 {
+		return true
+	}
+	low := strings.ToLower(msg)
+	return strings.Contains(low, "invalid license")
+}
+
+func (e *apiStatusError) isApplicableLicenseStatus() bool {
+	return e != nil && e.Code >= 400 && e.Code < 500 && e.Code != http.StatusTooManyRequests
+}
+
+func (e *apiStatusError) isPermanentLicenseError() bool {
+	if !e.isApplicableLicenseStatus() {
+		return false
+	}
+	code, msg, ok := e.cfError()
+	if !ok {
+		return false
+	}
+	return isLicenseDeviceLimitError(code, msg) || isInvalidLicenseError(code, msg)
 }
 
 func (e *apiStatusError) Error() string {
+	if e.isApplicableLicenseStatus() {
+		if code, msg, ok := e.cfError(); ok {
+			switch {
+			case isLicenseDeviceLimitError(code, msg):
+				return fmt.Sprintf("достигнут лимит устройств по ключу WARP+ (максимум 5) — удалите лишние устройства в приложении 1.1.1.1 (Cloudflare API: HTTP %d)", e.Code)
+			case isInvalidLicenseError(code, msg):
+				return fmt.Sprintf("неверный ключ лицензии WARP+ (Cloudflare API: HTTP %d)", e.Code)
+			}
+		}
+	}
 	return fmt.Sprintf("Cloudflare API: HTTP %d: %s", e.Code, e.Body)
 }
 
 // shouldRetryFallback решает, имеет ли смысл повторять запрос через резервный
 // транспорт (прокси/туннель). Сетевые таймауты, сбросы ТСПУ, 403/429 и 5xx — да;
-// 400/401/404/422 (неверный ключ лицензии и т.п.) — нет.
+// 400/401/404/422, ошибки валидации ввода и явные прикладные отказы по лицензии — нет.
 func shouldRetryFallback(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrInvalidInput) {
 		return false
 	}
 	var se *apiStatusError
 	if errors.As(err, &se) {
+		if se.Code == http.StatusForbidden && se.isPermanentLicenseError() {
+			return false
+		}
 		return se.Code == http.StatusForbidden || se.Code == http.StatusTooManyRequests || se.Code >= 500
 	}
 	return true
@@ -310,12 +411,12 @@ func PublicKeyOf(priv string) (string, error) {
 	return base64.StdEncoding.EncodeToString(k.PublicKey().Bytes()), nil
 }
 
-func apiDo(ctx context.Context, c *http.Client, method, url, token string, body any, out any) error {
+func apiDoBody(ctx context.Context, c *http.Client, method, url, token string, body any) ([]byte, error) {
 	var rdr io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rdr = bytes.NewReader(data)
 	}
@@ -323,7 +424,7 @@ func apiDo(ctx context.Context, c *http.Client, method, url, token string, body 
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, url, rdr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("CF-Client-Version", apiClientVer)
 	req.Header.Set("User-Agent", apiUserAgent)
@@ -335,7 +436,7 @@ func apiDo(ctx context.Context, c *http.Client, method, url, token string, body 
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	if c == nil {
-		return errors.New("HTTP-клиент не настроен")
+		return nil, errors.New("HTTP-клиент не настроен")
 	}
 	client := *c
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
@@ -343,18 +444,27 @@ func apiDo(ctx context.Context, c *http.Client, method, url, token string, body 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("Cloudflare API: %w", err)
+		return nil, fmt.Errorf("Cloudflare API: %w", err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, apiMaxBody))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		cfCode, cfMsg, _ := parseCFAPIError(data)
 		msg := strings.TrimSpace(string(data))
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return &apiStatusError{Code: resp.StatusCode, Body: msg}
+		return nil, &apiStatusError{Code: resp.StatusCode, Body: msg, CFCode: cfCode, CFMessage: cfMsg}
 	}
-	if out != nil && len(data) > 0 {
+	return data, nil
+}
+
+func apiDo(ctx context.Context, c *http.Client, method, url, token string, body any, out any) error {
+	data, err := apiDoBody(ctx, c, method, url, token, body)
+	if err != nil {
+		return err
+	}
+	if out != nil && len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {
 			return fmt.Errorf("Cloudflare API: разбор ответа: %w", err)
 		}
@@ -371,11 +481,19 @@ func accountFromRegResp(r regResponse, priv, pub string) *Account {
 	if v4 == "" {
 		v4 = "172.16.0.2"
 	}
+	isPlus := r.Account.isWarpPlus()
+	// Cloudflare выдаёт случайный ключ license даже бесплатной учётке при POST /reg:
+	// не сохраняем его как пользовательскую лицензию WARP+, чтобы не пытаться
+	// переносить бесплатный ключ на каждый новый туннель.
+	lic := ""
+	if isPlus {
+		lic = strings.TrimSpace(r.Account.License)
+	}
 	return &Account{
 		ID: r.ID, Token: r.Token, PrivateKey: priv, PublicKey: pub,
 		PeerPublicKey: peer, AddressV4: v4, AddressV6: r.Config.Interface.Addresses.V6,
 		ClientID: r.Config.ClientID, AccountType: r.Account.AccountType,
-		WarpPlus: r.Account.isWarpPlus(), License: r.Account.License,
+		WarpPlus: isPlus, License: lic,
 		HasToken:  r.ID != "" && r.Token != "",
 		CreatedAt: time.Now().UTC(),
 	}
@@ -485,9 +603,10 @@ func rotateAccountKeyWithBase(ctx context.Context, c *http.Client, existing *Acc
 	if acct.License == "" {
 		acct.License = existing.License
 	}
-	if r.Account.AccountType == "" {
+	if r.Account.AccountType == "" && r.Account.Quota == 0 && r.Account.PremiumData == 0 {
 		acct.AccountType = existing.AccountType
 		acct.WarpPlus = existing.WarpPlus
+		acct.LicenseUnverified = existing.LicenseUnverified
 	}
 	if acct.ClientID == "" {
 		acct.ClientID = existing.ClientID
@@ -500,22 +619,69 @@ func ApplyLicense(ctx context.Context, c *http.Client, a *Account, license strin
 	return applyLicenseWithBase(ctx, c, a, license, cfAPIBase)
 }
 
+func putLicenseWithBase(ctx context.Context, c *http.Client, a *Account, license, baseURL string) (accountMeta, error) {
+	license = strings.TrimSpace(license)
+	if license == "" {
+		return accountMeta{}, fmt.Errorf("%w: пустой ключ лицензии", ErrInvalidInput)
+	}
+	url := resolveAPIBase(baseURL) + "/reg/" + a.ID + "/account"
+	data, err := apiDoBody(ctx, c, http.MethodPut, url, a.Token, map[string]string{"license": license})
+	if err != nil {
+		return accountMeta{}, err
+	}
+	var putAcc accountMeta
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 {
+		_ = json.Unmarshal(trimmed, &putAcc)
+	}
+	return putAcc, nil
+}
+
+func getAccountMetaWithBase(ctx context.Context, c *http.Client, a *Account, baseURL string) (accountMeta, error) {
+	url := resolveAPIBase(baseURL) + "/reg/" + a.ID + "/account"
+	var acc accountMeta
+	if err := apiDo(ctx, c, http.MethodGet, url, a.Token, nil, &acc); err != nil {
+		return accountMeta{}, err
+	}
+	return acc, nil
+}
+
+// applyLicenseMeta обновляет поля учётной записи после успешного PUT /account.
+// Если последующий GET /account не прошёл, ключ всё равно сохраняется (устройство
+// уже привязано на стороне Cloudflare), а тариф выводится из ответа PUT только
+// при однозначных признаках (квота или явный account_type).
+func applyLicenseMeta(a *Account, license string, putAcc accountMeta, getAcc *accountMeta) {
+	a.License = license
+	if getAcc != nil {
+		a.AccountType = getAcc.AccountType
+		a.WarpPlus = getAcc.isWarpPlus()
+		a.LicenseUnverified = false
+		return
+	}
+	if plus, known := putAcc.definiteTier(); known {
+		a.AccountType = putAcc.AccountType
+		a.WarpPlus = plus
+		a.LicenseUnverified = false
+		return
+	}
+	a.AccountType = ""
+	a.WarpPlus = false
+	a.LicenseUnverified = true
+}
+
 func applyLicenseWithBase(ctx context.Context, c *http.Client, a *Account, license, baseURL string) error {
 	license = strings.TrimSpace(license)
 	if license == "" {
-		return errors.New("пустой ключ лицензии")
+		return fmt.Errorf("%w: пустой ключ лицензии", ErrInvalidInput)
 	}
-	url := resolveAPIBase(baseURL) + "/reg/" + a.ID + "/account"
-	if err := apiDo(ctx, c, http.MethodPut, url, a.Token, map[string]string{"license": license}, nil); err != nil {
+	putAcc, err := putLicenseWithBase(ctx, c, a, license, baseURL)
+	if err != nil {
 		return err
 	}
-	var acc accountMeta
-	if err := apiDo(ctx, c, http.MethodGet, url, a.Token, nil, &acc); err != nil {
-		return err
+	if getAcc, gErr := getAccountMetaWithBase(ctx, c, a, baseURL); gErr == nil {
+		applyLicenseMeta(a, license, putAcc, &getAcc)
+		return nil
 	}
-	a.License = license
-	a.AccountType = acc.AccountType
-	a.WarpPlus = acc.isWarpPlus()
+	applyLicenseMeta(a, license, putAcc, nil)
 	return nil
 }
 

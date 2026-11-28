@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { get } from 'svelte/store';
 import { tick } from 'svelte';
+import { notifications } from '$lib/stores/notifications';
 import type { WarpConfig, WarpFindJunkStatus, WarpProfile, WarpScoutState, WarpSwapEvent } from '$lib/types/warpscout';
 import { warpFindJunkPush, warpScanPush } from '$lib/stores/warpscout';
 import { defaultFilters } from './warpscoutUi';
@@ -24,6 +26,7 @@ const api = vi.hoisted(() => ({
 	warpscoutSaveConfig: vi.fn(),
 	warpscoutRegister: vi.fn(),
 	warpscoutImportAccount: vi.fn(),
+	warpscoutLicense: vi.fn(),
 	warpscoutDeleteAccount: vi.fn(),
 	warpscoutSetAddress: vi.fn(),
 	warpscoutFindJunkStart: vi.fn(),
@@ -106,6 +109,7 @@ function acctState(): WarpScoutState {
 describe('WarpScoutTab', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		notifications.clearAll();
 		warpScanPush.set(null);
 		warpFindJunkPush.set(null);
 	});
@@ -1097,5 +1101,83 @@ describe('WarpScoutTab', () => {
 		await fireEvent.click(chip(container, 0));
 		await screen.findByText('Аккаунт импортирован из .conf без токена Cloudflare — привязка WARP+ недоступна.');
 		expect(container.querySelector('#warp-license')).toBeNull();
+	});
+
+	it('shows warning toast and unverified status when license PUT succeeded but GET could not verify tier', async () => {
+		const initial = acctState();
+		const unverifiedAcct = {
+			...initial.account!,
+			warpPlus: false,
+			accountType: '',
+			licenseUnverified: true,
+		};
+		api.warpscoutLicense.mockResolvedValue(unverifiedAcct);
+
+		const { container } = await mount(initial);
+		api.warpscoutState.mockResolvedValue({ ...initial, account: unverifiedAcct });
+
+		await fireEvent.click(chip(container, 0));
+		const input = await waitFor(() => container.querySelector<HTMLInputElement>('#warp-license')!);
+		await fireEvent.input(input, { target: { value: '1111-2222-3333' } });
+		await fireEvent.click(await screen.findByRole('button', { name: 'Привязать' }));
+
+		await waitFor(() => expect(api.warpscoutLicense).toHaveBeenCalledWith('1111-2222-3333'));
+		await waitFor(() => {
+			const list = get(notifications);
+			expect(list.some((n) => n.type === 'warning' && n.message.includes('подтвердить тариф WARP+ не удалось'))).toBe(true);
+		});
+		await screen.findByText('WARP (проверить)');
+		await screen.findByText('тариф не подтверждён');
+		await screen.findByText(/Ключ лицензии уже отправлен в Cloudflare/);
+	});
+
+	it('shows warning toast when Cloudflare keeps free tier after binding license', async () => {
+		const initial = acctState();
+		api.warpscoutLicense.mockResolvedValue({
+			...initial.account!,
+			warpPlus: false,
+			accountType: 'free',
+			licenseUnverified: false,
+		});
+
+		const { container } = await mount(initial);
+		await fireEvent.click(chip(container, 0));
+		const input = await waitFor(() => container.querySelector<HTMLInputElement>('#warp-license')!);
+		await fireEvent.input(input, { target: { value: 'free-key-1' } });
+		await fireEvent.click(await screen.findByRole('button', { name: 'Привязать' }));
+
+		await waitFor(() => {
+			const list = get(notifications);
+			expect(list.some((n) => n.type === 'warning' && n.message.includes('WARP Free'))).toBe(true);
+		});
+	});
+
+	it('shows WARP+ warning notification when tunnel creation returns licenseWarning', async () => {
+		const initial: WarpScoutState = {
+			...acctState(),
+			scan: {
+				running: false,
+				total: 1,
+				done: 1,
+				hits: [{ endpoint: '162.159.193.9:2408', handshakeMs: 20, pingMs: 42, colo: 'HEL', loc: 'FI', warp: 'on', tgOk: true }],
+			},
+		};
+		api.warpscoutApply.mockResolvedValue({
+			tunnel: { mode: 'kernel', id: 'awg9', name: 'WARP HEL', iface: 'awg9', endpoint: '162.159.193.9:2408', isWarp: true, running: true, protected: false },
+			licenseWarning: 'лицензия WARP+ не применена (туннель создан как WARP Free): достигнут лимит устройств',
+		});
+
+		await mount(initial);
+		const createButtons = await screen.findAllByRole('button', { name: 'Создать' });
+		await fireEvent.click(createButtons[0]);
+		const modalCreateButtons = await screen.findAllByRole('button', { name: 'Создать' });
+		await fireEvent.click(modalCreateButtons.at(-1)!);
+
+		await waitFor(() => expect(api.warpscoutApply).toHaveBeenCalledTimes(1));
+		await waitFor(() => {
+			const list = get(notifications);
+			expect(list.some((n) => n.type === 'success' && n.message.includes('WARP HEL'))).toBe(true);
+			expect(list.some((n) => n.type === 'warning' && n.message.includes('лимит устройств'))).toBe(true);
+		});
 	});
 });

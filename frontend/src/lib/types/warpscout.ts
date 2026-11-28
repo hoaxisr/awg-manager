@@ -14,6 +14,7 @@ export interface WarpAccount {
 	clientId?: string;
 	accountType?: string;
 	warpPlus: boolean;
+	licenseUnverified?: boolean;
 	hasToken?: boolean;
 	imported?: boolean;
 	createdAt: string;
@@ -324,6 +325,7 @@ export interface WarpApplyResult {
 	tunnel: WarpTunnelRef | null;
 	profileId?: string;
 	accountReused?: boolean;
+	licenseWarning?: string;
 }
 
 export interface WarpExportRequest {

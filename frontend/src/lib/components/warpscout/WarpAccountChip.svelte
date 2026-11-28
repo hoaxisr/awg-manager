@@ -101,9 +101,13 @@
 		accountBusy = true;
 		try {
 			const acct = await api.warpscoutLicense(key);
-			notifications.success(
-				acct.warpPlus ? m.warpscout_license_plus_applied() : m.warpscout_license_applied(),
-			);
+			if (acct.warpPlus) {
+				notifications.success(m.warpscout_license_plus_applied());
+			} else if (acct.licenseUnverified) {
+				notifications.warning(m.warpscout_license_unverified());
+			} else {
+				notifications.warning(m.warpscout_license_applied());
+			}
 			license = '';
 			await onchanged();
 		} catch (err) {
@@ -145,7 +149,13 @@
 	<WarpChipPopover title={m.warpscout_acct_pop_title()} width="25.5rem">
 		{#snippet chip()}
 			<span class="chip-dot"></span>
-			<span class="chip-strong">{account.warpPlus ? 'WARP+' : 'WARP Free'}</span>
+			<span class="chip-strong">
+				{account.warpPlus
+					? 'WARP+'
+					: account.licenseUnverified
+						? m.warpscout_acct_plus_unverified_chip()
+						: 'WARP Free'}
+			</span>
 			<span class="chip-sep">·</span>
 			<span class="mono chip-dim">{account.addressV4 || shortId(account.id)}</span>
 		{/snippet}
@@ -155,8 +165,16 @@
 				{#if account.imported}
 					<span class="tier-pill">{m.warpscout_acct_imported_pill()}</span>
 				{/if}
-				<span class="tier-pill" class:plus={account.warpPlus}>
-					{account.warpPlus ? 'WARP+' : account.accountType || 'free'}
+				<span
+					class="tier-pill"
+					class:plus={account.warpPlus}
+					class:warn={account.licenseUnverified && !account.warpPlus}
+				>
+					{account.warpPlus
+						? 'WARP+'
+						: account.licenseUnverified
+							? m.warpscout_acct_unverified_pill()
+							: account.accountType || 'free'}
 				</span>
 			</div>
 		{/snippet}
@@ -176,6 +194,12 @@
 					<span class="v">{m.warpscout_acct_encrypted()}</span>
 				</div>
 			</div>
+
+			{#if account.licenseUnverified && !account.warpPlus}
+				<p class="field-callout-warn">
+					{m.warpscout_license_unverified_hint()}
+				</p>
+			{/if}
 
 			{#if accountKeyInUseBy.trim()}
 				<p class="field-callout-warn">
@@ -372,6 +396,11 @@
 		background: var(--color-accent-tint);
 		border-color: var(--color-accent-border);
 		color: var(--color-accent);
+	}
+	.tier-pill.warn {
+		background: var(--color-warning-tint);
+		border-color: var(--color-warning-border);
+		color: var(--color-warning);
 	}
 	.kv-grid {
 		display: grid;
