@@ -10,10 +10,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/autolistdetect"
 	"github.com/hoaxisr/awg-manager/internal/logging"
+	"github.com/hoaxisr/awg-manager/internal/testutil"
 )
 
 // autolistLogRecorder собирает записи, отправленные в AppLogger, чтобы
@@ -263,18 +263,14 @@ func TestAutolistLogWatcherDeliversAppend(t *testing.T) {
 	}
 
 	appendAutolistLog(t, path, markedAutolistLog("INFO", "live")+"\n")
-	deadline := time.Now().Add(2 * time.Second)
-	for len(rec.lines()) != 2 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.WaitFor(t, func() bool { return len(rec.lines()) == 2 }, "watcher did not deliver appended line")
 	lines := rec.lines()
 	if len(lines) != 2 || lines[1] != journalAutolistMessage("live") {
 		t.Fatalf("append was not delivered by watcher: %v", lines)
 	}
 
-	h.StopLogWatcher()
+	h.StopLogWatcher() // Stop ждёт завершения watcher, поэтому пауза не нужна.
 	appendAutolistLog(t, path, markedAutolistLog("INFO", "after-stop")+"\n")
-	time.Sleep(50 * time.Millisecond)
 	if lines := rec.lines(); len(lines) != 2 {
 		t.Fatalf("watcher delivered after Stop: %v", lines)
 	}
