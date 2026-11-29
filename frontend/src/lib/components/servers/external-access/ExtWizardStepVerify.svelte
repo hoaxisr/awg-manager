@@ -34,6 +34,7 @@
 		effectiveTlsDomain: string;
 		keendnsAvailable: boolean;
 		previewKeenDNSFqdn: string;
+		keendnsSslPort?: number;
 		realityState: XrayRealityState | null;
 		realityInitiallyEnabled: boolean;
 		realityPort: number;
@@ -69,6 +70,7 @@
 		effectiveTlsDomain,
 		keendnsAvailable,
 		previewKeenDNSFqdn,
+		keendnsSslPort,
 		realityState,
 		realityInitiallyEnabled,
 		realityPort,
@@ -114,7 +116,7 @@
 						{m.servers_ext_wiz_s5_publish_title()}
 					</div>
 					<div class="publish-alert-desc">
-						{m.servers_ext_wiz_s5_publish_p1()} <strong class="mono">https://{previewKeenDNSFqdn}</strong> {m.servers_ext_wiz_s5_publish_p2()} (<code>127.0.0.1:{draft.dispatcherPort}</code>) {m.servers_ext_wiz_s5_publish_p3()} (<code>system.configuration.save</code>){m.servers_ext_wiz_s5_publish_p4()}
+						{m.servers_ext_wiz_s5_publish_p1()} <strong class="mono">https://{previewKeenDNSFqdn}{keendnsSslPort && keendnsSslPort !== 443 ? `:${keendnsSslPort}` : ''}</strong> {m.servers_ext_wiz_s5_publish_p2()} (<code>127.0.0.1:{draft.dispatcherPort}</code>) {m.servers_ext_wiz_s5_publish_p3()} (<code>system.configuration.save</code>){m.servers_ext_wiz_s5_publish_p4()}
 					</div>
 				</div>
 			</div>

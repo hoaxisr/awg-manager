@@ -20,6 +20,7 @@ type fakeKeenDNSState struct {
 	status       *ndmsquery.KeenDNSStatus
 	statusErr    error
 	sslEnabled   bool
+	sslPort      string
 	entries      map[string]ndmsquery.HTTPProxyEntry
 	runtime      map[string]ndmsquery.HTTPProxyRuntimeEntry
 	fetchErr     error
@@ -73,6 +74,7 @@ func (f *fakeKeenDNSState) FetchConfigUncached(ctx context.Context) (*ndmsquery.
 	}
 	out := &ndmsquery.HTTPProxyConfigSnapshot{
 		SSLEnabled:    f.sslEnabled,
+		SSLPort:       f.sslPort,
 		PublicEnabled: true,
 	}
 	for _, e := range f.entries {
@@ -1084,5 +1086,59 @@ func TestResolveWANInfo_AndCGNATClassification(t *testing.T) {
 	qNoAddr := ndmsquery.NewQueries(ndmsquery.Deps{Getter: fgNoAddr})
 	if ip, priv := ResolveWANInfo(ctx, qNoAddr); ip != "" || priv {
 		t.Fatalf("expected empty result when WAN has no IPv4 address, got (%q, %v)", ip, priv)
+	}
+
+	// 8. WAN interface with IPv6 address only -> ignored by IPv4 WAN resolver
+	fgV6Only := ndmsquery.NewFakeGetter()
+	fgV6Only.SetJSON("/show/ip/route", `[]`)
+	fgV6Only.SetJSON("/show/interface/", `{
+		"ISP": {
+			"id": "ISP",
+			"interface-name": "eth2",
+			"type": "GigabitEthernet",
+			"security-level": "public",
+			"state": "up",
+			"address": "2001:db8::1",
+			"priority": 700,
+			"summary": {"layer": {"ipv4": "disabled", "conf": "running"}}
+		}
+	}`)
+	qV6Only := ndmsquery.NewQueries(ndmsquery.Deps{Getter: fgV6Only})
+	if ip, priv := ResolveWANInfo(ctx, qV6Only); ip != "" || priv {
+		t.Fatalf("expected empty result when WAN only has IPv6 address, got (%q, %v)", ip, priv)
+	}
+}
+
+func TestNDMSKeenDNSOperator_DiscoverSSLPortAndIPv6Fields(t *testing.T) {
+	ctx := context.Background()
+	state := newFakeKeenDNSState()
+	state.status.Address6 = "2001:db8::10"
+	state.status.Access6 = "direct"
+	op := NewNDMSKeenDNSOperator(state, state, state)
+
+	// Empty sslPort defaults to 443 (cloud-allowed).
+	disc, err := op.Discover(ctx, 9009)
+	if err != nil {
+		t.Fatalf("Discover default ssl port: %v", err)
+	}
+	if disc.SSLPort != 443 || !disc.SSLPortCloudAllowed {
+		t.Fatalf("expected default SSLPort=443 & cloudAllowed=true, got %+v", disc)
+	}
+	if disc.KeenDNSAddress6 != "2001:db8::10" || disc.KeenDNSAccess6 != "direct" {
+		t.Fatalf("expected IPv6 status fields propagated, got %+v", disc)
+	}
+
+	// Cloud-allowed custom HTTPS port (8443).
+	state.sslPort = "8443"
+	disc, err = op.Discover(ctx, 9009)
+	if err != nil || disc.SSLPort != 8443 || !disc.SSLPortCloudAllowed {
+		t.Fatalf("expected SSLPort=8443 & cloudAllowed=true, got %+v err=%v", disc, err)
+	}
+
+	// Non-cloud HTTPS port (4443).
+	state.sslPort = "4443"
+	disc, err = op.Discover(ctx, 9009)
+	if err != nil || disc.SSLPort != 4443 || disc.SSLPortCloudAllowed {
+		t.Fatalf("expected SSLPort=4443 & cloudAllowed=false, got %+v err=%v", disc, err)
 	}
 }

@@ -115,7 +115,7 @@ func isValidISPWANInterface(iface *ndms.Interface) bool {
 		return false
 	}
 	ip := net.ParseIP(addr)
-	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() {
+	if ip == nil || ip.To4() == nil || strings.Contains(addr, ":") || ip.IsUnspecified() || ip.IsLoopback() {
 		return false
 	}
 	return true
@@ -263,6 +263,33 @@ func isEntryCompatibleWithIngress(entry ndmsquery.HTTPProxyEntry, targetPort int
 	return true, ""
 }
 
+// KeenDNSCloudHTTPSPorts lists the HTTPS ports supported by Keenetic's KeenDNS
+// cloud relay. Any other `ip http ssl port` only works in direct mode.
+var KeenDNSCloudHTTPSPorts = []int{443, 5083, 5443, 8083, 8443, 65083}
+
+// IsKeenDNSCloudHTTPSPort reports whether port is allowed for HTTPS via KeenDNS cloud mode.
+func IsKeenDNSCloudHTTPSPort(port int) bool {
+	for _, p := range KeenDNSCloudHTTPSPorts {
+		if p == port {
+			return true
+		}
+	}
+	return false
+}
+
+// EffectiveKeenDNSSSLPort returns the configured Keenetic HTTPS port from
+// `/show/rc/ip/http`, defaulting to 443 when omitted or unparseable.
+func EffectiveKeenDNSSSLPort(snap *ndmsquery.HTTPProxyConfigSnapshot) int {
+	if snap == nil {
+		return 0
+	}
+	p, err := strconv.Atoi(strings.TrimSpace(snap.SSLPort))
+	if err != nil || p < 1 || p > 65535 {
+		return 443
+	}
+	return p
+}
+
 // Discover reads KeenDNS state and existing 4th-level HTTP proxy publications without mutating anything.
 func (op *NDMSKeenDNSOperator) Discover(ctx context.Context, dispatcherPort int) (KeenDNSDiscovery, error) {
 	if dispatcherPort <= 0 {
@@ -305,6 +332,8 @@ func (op *NDMSKeenDNSOperator) Discover(ctx context.Context, dispatcherPort int)
 	out.Zone = strings.TrimSpace(st.Domain)
 	out.AccessMode = st.Mode
 	out.DirectAccess = st.DirectAccessible
+	out.KeenDNSAddress6 = strings.TrimSpace(st.Address6)
+	out.KeenDNSAccess6 = strings.ToLower(strings.TrimSpace(st.Access6))
 
 	if op.proxyReader != nil {
 		snap, err := op.proxyReader.FetchConfigUncached(ctx)
@@ -319,6 +348,8 @@ func (op *NDMSKeenDNSOperator) Discover(ctx context.Context, dispatcherPort int)
 		rtMap, _ := op.proxyReader.FetchRuntimeUncached(ctx)
 		if snap != nil {
 			out.SSLEnabled = snap.SSLEnabled
+			out.SSLPort = EffectiveKeenDNSSSLPort(snap)
+			out.SSLPortCloudAllowed = IsKeenDNSCloudHTTPSPort(out.SSLPort)
 			for _, e := range snap.Entries {
 				portNum, _ := strconv.Atoi(e.UpstreamPort)
 				compat, conflictReason := isEntryCompatibleWithIngress(e, dispatcherPort)

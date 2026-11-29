@@ -478,3 +478,44 @@ func TestLookupIPv4ViaPublicDNS_RejectsNonPublicIPv4(t *testing.T) {
 		t.Fatalf("expected TEST-NET address to pass validation, got=%q err=%v", got, err)
 	}
 }
+
+func TestDialBoundHostOpts_ForceIPv4DisablesAAAAFallback(t *testing.T) {
+	resetResolveCache()
+	origV4, origV6 := lookupIPv4, lookupIPv6
+	t.Cleanup(func() { lookupIPv4, lookupIPv6 = origV4, origV6; resetResolveCache() })
+
+	v4Err := errors.New("ipv4 connect failed")
+	v6Lookups := 0
+	lookupIPv4 = func(context.Context, string, []string, string) (string, error) { return "192.0.2.1", nil }
+	lookupIPv6 = func(context.Context, string, []string, string) (string, error) {
+		v6Lookups++
+		return "2001:db8::1", nil
+	}
+
+	var dialed []string
+	dialFailV4 := func(_ context.Context, network, addr string) (net.Conn, error) {
+		dialed = append(dialed, network+" "+addr)
+		return nil, v4Err
+	}
+
+	if _, err := dialBoundHostOpts(context.Background(), dialFailV4, "a.example", "443", nil, "eth3", true); !errors.Is(err, v4Err) {
+		t.Fatalf("expected IPv4 dial error, got %v", err)
+	}
+	if v6Lookups != 0 {
+		t.Fatalf("ForceIPv4 must not query AAAA, got %d IPv6 lookups", v6Lookups)
+	}
+	if want := []string{"tcp4 192.0.2.1:443"}; !slices.Equal(dialed, want) {
+		t.Fatalf("dialed=%v, want %v", dialed, want)
+	}
+
+	// IPv6-only DNS servers must be rejected when ForceIPv4 is true.
+	if _, err := dialBoundHostOpts(context.Background(), dialFailV4, "a.example", "443", []string{"2001:db8::53"}, "eth3", true); err == nil {
+		t.Fatal("expected error for IPv6-only DNS servers with ForceIPv4")
+	}
+
+	// IPv6 literal must be rejected by buildDialContextOpts when ForceIPv4 is true.
+	dc := buildDialContextOpts("", nil, time.Second, true)
+	if _, err := dc(context.Background(), "tcp", "[2001:db8::1]:443"); err == nil {
+		t.Fatal("expected error for IPv6 literal with ForceIPv4")
+	}
+}

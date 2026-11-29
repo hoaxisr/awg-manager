@@ -152,7 +152,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 {
 		s.setReadDeadline(w)
 	}
-	if r.Host != s.config.PublicHostname && r.Host != s.config.PublicHostname+":443" {
+	if !matchPublicHost(r.Host, s.config.PublicHostname) {
 		s.serveNotFound(w, r)
 		return
 	}
@@ -166,6 +166,32 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.serveNotFound(w, r)
+}
+
+// matchPublicHost accepts exact publicHostname or publicHostname:<port> where
+// <port> is a canonical TCP port (1..65535, no leading zeros). Case-sensitivity
+// and trailing-dot rejection match the original strict hostname check.
+func matchPublicHost(reqHost, publicHostname string) bool {
+	if publicHostname == "" {
+		return false
+	}
+	if reqHost == publicHostname {
+		return true
+	}
+	if !strings.HasPrefix(reqHost, publicHostname+":") {
+		return false
+	}
+	portStr := reqHost[len(publicHostname)+1:]
+	if len(portStr) == 0 || len(portStr) > 5 || portStr[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(portStr); i++ {
+		if portStr[i] < '0' || portStr[i] > '9' {
+			return false
+		}
+	}
+	port, err := strconv.Atoi(portStr)
+	return err == nil && port >= 1 && port <= 65535
 }
 
 func (s *Server) serveBridge(w http.ResponseWriter, r *http.Request, profile *config.Profile) {

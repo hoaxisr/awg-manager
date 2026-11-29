@@ -2,13 +2,17 @@ package serverwizard
 
 import (
 	"context"
+	"crypto/x509"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
+	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
 
 func verifyTgChecks(t *testing.T, svc *WizardService) map[string]VerificationCheck {
@@ -95,4 +99,443 @@ func TestVerify_DirectHostAddressesAgainstWAN(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVerify_DirectHostIPv6WithFirewallAndKeenDNS(t *testing.T) {
+	svc, _, _, tg, _ := setupTestWizard(t)
+	tg.cfg = tgwebproxy.PublicConfig{Enabled: true, Scenario: "direct_fake_tls", DirectHost: "myhome.netcraze.pro", DirectPort: 8443, TlsDomain: "www.google.com"}
+	tg.st = tgwebproxy.Status{DirectOnline: true, DirectPort: 8443}
+	svc.SetLookupHost(func(context.Context, string) ([]string, error) {
+		return []string{"198.51.100.10", "2001:db8::1"}, nil
+	})
+	svc.SetDirectWANFirewallChecker(func(int) (tgwebproxy.DirectWANFirewallState, error) {
+		return tgwebproxy.DirectWANFirewallOpen, nil
+	})
+
+	// 1. When ip6tables WAN rule is Open and IPv6 is not cloud -> no IPv6 warning; firewall OK mentions IPv4 и IPv6.
+	svc.SetDirectWANFirewallV6Checker(func(int) (tgwebproxy.DirectWANFirewallState, error) {
+		return tgwebproxy.DirectWANFirewallOpen, nil
+	})
+	svc.SetKeenDNS(&mockKeenDNSOperator{disc: serveringress.KeenDNSDiscovery{
+		State:           "supported",
+		BaseFQDN:        "myhome.netcraze.pro",
+		AccessMode:      "direct",
+		WANAddress:      "198.51.100.10",
+		KeenDNSAddress6: "2001:db8::1",
+		KeenDNSAccess6:  "direct",
+	}})
+	checks := verifyTgChecks(t, svc)
+	if c, ok := checks["tg_mtproto_dns_ipv6"]; ok {
+		t.Fatalf("expected no tg_mtproto_dns_ipv6 warning when ip6tables is open, got %+v", c)
+	}
+	if fw := checks["tg_mtproto_wan_firewall"]; fw.Status != CheckStatusOK || !strings.Contains(fw.Message, "IPv4 и IPv6") {
+		t.Fatalf("expected WAN firewall OK message mentioning IPv4 и IPv6, got %+v", fw)
+	}
+
+	// 2. When ip6tables rule is NOT open on a KeenDNS domain -> actionable KeenDNS remediation (mentions ip6tables & Keenetic WAN, not "Уберите AAAA-запись").
+	svc.SetDirectWANFirewallV6Checker(func(int) (tgwebproxy.DirectWANFirewallState, error) {
+		return tgwebproxy.DirectWANFirewallNotApplicable, nil
+	})
+	checks = verifyTgChecks(t, svc)
+	v6Chk, ok := checks["tg_mtproto_dns_ipv6"]
+	if !ok || v6Chk.Status != CheckStatusWarning {
+		t.Fatalf("expected tg_mtproto_dns_ipv6 warning when ip6tables absent, got %+v", v6Chk)
+	}
+	if !strings.Contains(v6Chk.Remediation, "ip6tables") || strings.Contains(v6Chk.Remediation, "Уберите AAAA-запись") {
+		t.Fatalf("expected KeenDNS-aware remediation mentioning ip6tables without impossible AAAA deletion advice, got %q", v6Chk.Remediation)
+	}
+
+	// 3. When KeenDNS IPv6 is in cloud mode, still warn even if ip6tables is open.
+	svc.SetDirectWANFirewallV6Checker(func(int) (tgwebproxy.DirectWANFirewallState, error) {
+		return tgwebproxy.DirectWANFirewallOpen, nil
+	})
+	svc.SetKeenDNS(&mockKeenDNSOperator{disc: serveringress.KeenDNSDiscovery{
+		State:          "supported",
+		BaseFQDN:       "myhome.netcraze.pro",
+		AccessMode:     "direct",
+		WANAddress:     "198.51.100.10",
+		KeenDNSAccess6: "cloud",
+	}})
+	checks = verifyTgChecks(t, svc)
+	if c, ok := checks["tg_mtproto_dns_ipv6"]; !ok || c.Status != CheckStatusWarning || !strings.Contains(c.Message, "облачном режиме") {
+		t.Fatalf("expected cloud IPv6 warning, got %+v", c)
+	}
+
+	// 4. Another router's KeenDNS domain must NOT inherit this router's KeenDNSAccess6="cloud" when ip6tables is Open.
+	tg.cfg.DirectHost = "otherrouter.netcraze.pro"
+	checks = verifyTgChecks(t, svc)
+	if c, ok := checks["tg_mtproto_dns_ipv6"]; ok {
+		t.Fatalf("expected foreign KeenDNS host not to inherit this router's KeenDNSAccess6=cloud, got %+v", c)
+	}
+
+	// 5. DirectWANFirewallUnknown (ip6tables binary installed, query failed) must NOT suggest `opkg install ip6tables`.
+	tg.cfg.DirectHost = "myhome.netcraze.pro"
+	svc.SetKeenDNS(&mockKeenDNSOperator{disc: serveringress.KeenDNSDiscovery{
+		State:      "supported",
+		BaseFQDN:   "myhome.netcraze.pro",
+		AccessMode: "direct",
+		WANAddress: "198.51.100.10",
+	}})
+	svc.SetDirectWANFirewallV6Checker(func(int) (tgwebproxy.DirectWANFirewallState, error) {
+		return tgwebproxy.DirectWANFirewallUnknown, nil
+	})
+	checks = verifyTgChecks(t, svc)
+	if c, ok := checks["tg_mtproto_dns_ipv6"]; !ok || strings.Contains(c.Remediation, "opkg install ip6tables") {
+		t.Fatalf("expected sync/restart remediation (not opkg install) for DirectWANFirewallUnknown, got %+v", c)
+	}
+}
+
+func TestPreflightAndVerify_KeenDNSSSLPortDiagnostics(t *testing.T) {
+	ctx := context.Background()
+	svc, _, xray, tg, _ := setupTestWizard(t)
+	svc.SetDialTimeout(func(string, string, time.Duration) (net.Conn, error) { return &mockTestConn{}, nil })
+	svc.SetLookupHost(func(context.Context, string) ([]string, error) { return []string{"198.51.100.10"}, nil })
+	svc.SetHTTPDoer(&mockHTTPDoerFunc{fn: func(req *http.Request) (*http.Response, error) {
+		hdr := http.Header{}
+		if strings.HasPrefix(req.URL.Path, "/cdn-bridge") {
+			hdr.Set("X-CDN-Route", "xray")
+		} else {
+			hdr.Set("X-CDN-Route", "tgwebproxy")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: http.NoBody}, nil
+	}})
+
+	// 1. Preflight: Direct Telegram Web Proxy on KeenDNS when Keenetic SSLPort=8443 -> non-blocking warning.
+	svc.SetKeenDNS(&mockKeenDNSOperator{disc: serveringress.KeenDNSDiscovery{
+		State:               "supported",
+		BaseFQDN:            "home.keenetic.pro",
+		AccessMode:          "cloud",
+		SSLEnabled:          true,
+		SSLPort:             8443,
+		SSLPortCloudAllowed: true,
+	}})
+	pf := svc.Preflight(ctx, WizardPlanRequest{
+		Kind:          "tgwebproxy",
+		Scenario:      "cdn_http",
+		ConnectionWay: "direct",
+		PublicDomain:  "tg.home.keenetic.pro",
+		KeenDNSLabel:  "tg",
+	})
+	if !pf.CanProceed || !pf.HasWarnings {
+		t.Fatalf("expected non-blocking warning in preflight, got canProceed=%v hasWarnings=%v checks=%+v", pf.CanProceed, pf.HasWarnings, pf.Checks)
+	}
+	if !hasPreflightCheck(pf.Checks, "keendns_ssl_port_tg_web", CheckStatusWarning) {
+		t.Fatalf("expected keendns_ssl_port_tg_web warning, got %+v", pf.Checks)
+	}
+
+	// 2. Preflight: External CDN for Telegram Web Proxy with KeenDNS origin on matching port 8443 -> no tg_web or origin mismatch warning.
+	pfCDN := svc.Preflight(ctx, WizardPlanRequest{
+		Kind:          "tgwebproxy",
+		Scenario:      "cdn_http",
+		ConnectionWay: "external_https",
+		PublicDomain:  "tg.example.com",
+		OriginHost:    "tg.home.keenetic.pro",
+		OriginScheme:  "https",
+		OriginPort:    8443,
+		KeenDNSLabel:  "tg",
+	})
+	if hasPreflightCheck(pfCDN.Checks, "keendns_ssl_port_tg_web", CheckStatusWarning) ||
+		hasPreflightCheck(pfCDN.Checks, "keendns_ssl_port_origin_mismatch", CheckStatusWarning) {
+		t.Fatalf("expected no SSL port mismatch for external CDN with originPort=8443, got %+v", pfCDN.Checks)
+	}
+
+	// 3. Preflight: Cloud mode + non-cloud port 4443 + originPort mismatch -> both warnings emitted.
+	svc.SetKeenDNS(&mockKeenDNSOperator{disc: serveringress.KeenDNSDiscovery{
+		State:               "supported",
+		BaseFQDN:            "home.keenetic.pro",
+		AccessMode:          "cloud",
+		SSLEnabled:          true,
+		SSLPort:             4443,
+		SSLPortCloudAllowed: false,
+	}})
+	pfBadCloud := svc.Preflight(ctx, WizardPlanRequest{
+		Kind:          "xray",
+		ConnectionWay: "external_https",
+		PublicDomain:  "vpn.example.com",
+		OriginHost:    "connect.home.keenetic.pro",
+		OriginScheme:  "https",
+		OriginPort:    443,
+		Path:          "/cdn-bridge/",
+	})
+	if !hasPreflightCheck(pfBadCloud.Checks, "keendns_ssl_port_cloud", CheckStatusWarning) ||
+		!hasPreflightCheck(pfBadCloud.Checks, "keendns_ssl_port_origin_mismatch", CheckStatusWarning) {
+		t.Fatalf("expected cloud port + origin mismatch warnings, got %+v", pfBadCloud.Checks)
+	}
+
+	// 3b. Preflight: OriginScheme="" with explicit OriginHost normalizes to HTTP (matches BuildDesiredConfig) -> no HTTPS origin mismatch;
+	//     OriginScheme="https" with OriginPort=0 normalizes to DispatcherPort (9009) -> warns against SSLPort=4443.
+	pfHTTPOrig := svc.Preflight(ctx, WizardPlanRequest{
+		Kind:          "xray",
+		ConnectionWay: "external_https",
+		PublicDomain:  "vpn.example.com",
+		OriginHost:    "connect.home.keenetic.pro",
+		OriginScheme:  "",
+		OriginPort:    9009,
+		Path:          "/cdn-bridge/",
+	})
+	if hasPreflightCheck(pfHTTPOrig.Checks, "keendns_ssl_port_origin_mismatch", CheckStatusWarning) {
+		t.Fatalf("expected no HTTPS origin mismatch when OriginScheme is empty (HTTP), got %+v", pfHTTPOrig.Checks)
+	}
+	pfZeroOrigPort := svc.Preflight(ctx, WizardPlanRequest{
+		Kind:          "xray",
+		ConnectionWay: "external_https",
+		PublicDomain:  "vpn.example.com",
+		OriginHost:    "connect.home.keenetic.pro",
+		OriginScheme:  "https",
+		OriginPort:    0,
+		Path:          "/cdn-bridge/",
+	})
+	if !hasPreflightCheck(pfZeroOrigPort.Checks, "keendns_ssl_port_origin_mismatch", CheckStatusWarning) {
+		t.Fatalf("expected origin mismatch when OriginScheme=https and OriginPort=0 (effective 9009 != 4443), got %+v", pfZeroOrigPort.Checks)
+	}
+
+	// 3c. Preflight: Kind="both" direct on KeenDNS with separate non-KeenDNS TgPublicDomain must NOT emit keendns_ssl_port_tg_web;
+	//     omitted ConnectionWay with non-KeenDNS PublicDomain + KeenDNS HTTPS OriginHost is classified as external CDN (matches verify).
+	pfBothSepTg := svc.Preflight(ctx, WizardPlanRequest{
+		Kind:           "both",
+		Scenario:       "cdn_http",
+		ConnectionWay:  "direct",
+		KeenDNSLabel:   "vless",
+		PublicDomain:   "vless.home.keenetic.pro",
+		PublicPort:     4443,
+		TgPublicDomain: "tg.example.com",
+		Path:           "/cdn-bridge/",
+	})
+	if hasPreflightCheck(pfBothSepTg.Checks, "keendns_ssl_port_tg_web", CheckStatusWarning) {
+		t.Fatalf("expected NO keendns_ssl_port_tg_web when TgPublicDomain is non-KeenDNS, got %+v", pfBothSepTg.Checks)
+	}
+	pfOmittedWay := svc.Preflight(ctx, WizardPlanRequest{
+		Kind:         "xray",
+		PublicDomain: "vpn.example.com",
+		OriginHost:   "vless.home.keenetic.pro",
+		OriginScheme: "https",
+		OriginPort:   443,
+		Path:         "/cdn-bridge/",
+	})
+	if !hasPreflightCheck(pfOmittedWay.Checks, "keendns_ssl_port_origin_mismatch", CheckStatusWarning) {
+		t.Fatalf("expected keendns_ssl_port_origin_mismatch when ConnectionWay omitted for non-KeenDNS domain + KeenDNS HTTPS origin, got %+v", pfOmittedWay.Checks)
+	}
+	pfMixedExt := svc.Preflight(ctx, WizardPlanRequest{
+		Kind:          "xray",
+		ConnectionWay: "external_https",
+		PublicDomain:  "cdn.example.com, vless.home.keenetic.pro",
+		PublicPort:    443,
+		Path:          "/cdn-bridge/",
+	})
+	if !hasPreflightCheck(pfMixedExt.Checks, "keendns_ssl_port_vless_mismatch", CheckStatusWarning) {
+		t.Fatalf("expected keendns_ssl_port_vless_mismatch for mixed KeenDNS PublicDomain even under external_https, got %+v", pfMixedExt.Checks)
+	}
+
+	// 4. Verify: Telegram Web Proxy on KeenDNS with SSLPort=4443 (cloud) emits both warnings; external CDN domain emits none;
+	//    disabled KeenDNS Endpoints[0] is ignored while enabled KeenDNS endpoint (even with empty PublicHostname) is checked.
+	tg.cfg = tgwebproxy.PublicConfig{Enabled: true, Scenario: "cdn_http", ListenPort: 8085, PublicHostname: "tg.home.keenetic.pro"}
+	tg.st = tgwebproxy.Status{WebProxyOnline: true, Port: 8085}
+	checks := verifyTgChecks(t, svc)
+	if checks["tg_web_keendns_ssl_port"].Status != CheckStatusWarning || checks["tg_web_keendns_ssl_port_cloud"].Status != CheckStatusWarning {
+		t.Fatalf("expected tg_web_keendns_ssl_port & cloud warnings, got %+v", checks)
+	}
+	tg.cfg.PublicHostname = "tg.example.com"
+	tg.cfg.Endpoints = nil
+	checks = verifyTgChecks(t, svc)
+	if _, exists := checks["tg_web_keendns_ssl_port"]; exists {
+		t.Fatalf("expected no KeenDNS ssl port warning for external CDN domain, got %+v", checks["tg_web_keendns_ssl_port"])
+	}
+	tg.cfg.PublicHostname = "tg.home.keenetic.pro"
+	tg.cfg.Endpoints = []tgwebproxy.WebProxyEndpoint{
+		{ID: "ep-1", Hostname: "tg.home.keenetic.pro", Enabled: false},
+		{ID: "ep-2", Hostname: "tg.example.com", Enabled: true},
+	}
+	checks = verifyTgChecks(t, svc)
+	if _, exists := checks["tg_web_keendns_ssl_port"]; exists {
+		t.Fatalf("expected disabled KeenDNS Endpoints[0] NOT to trigger warning, got %+v", checks["tg_web_keendns_ssl_port"])
+	}
+	tg.cfg.PublicHostname = ""
+	tg.cfg.Endpoints = []tgwebproxy.WebProxyEndpoint{
+		{ID: "ep-1", Hostname: "tg.example.com", Enabled: true},
+		{ID: "ep-2", Hostname: "tg2.home.keenetic.pro", Enabled: true},
+	}
+	checks = verifyTgChecks(t, svc)
+	if checks["tg_web_keendns_ssl_port"].Status != CheckStatusWarning || checks["tg_web_keendns_ssl_port"].TargetAddress != "tg2.home.keenetic.pro" {
+		t.Fatalf("expected tg_web_keendns_ssl_port warning for secondary KeenDNS endpoint with empty PublicHostname, got %+v", checks["tg_web_keendns_ssl_port"])
+	}
+	tg.cfg.Endpoints = nil
+
+	// 5. Verify: VLESS direct on KeenDNS port mismatch (443 vs 8443) -> warning; matching 8443 -> no warning,
+	//    even when OriginHost/OriginPort carry stale 443 values on a direct endpoint.
+	svc.SetKeenDNS(&mockKeenDNSOperator{disc: serveringress.KeenDNSDiscovery{
+		State:               "supported",
+		BaseFQDN:            "home.keenetic.pro",
+		AccessMode:          "direct",
+		SSLEnabled:          false, // Live KeeneticOS shape: web-UI ssl.enable=false while KeenDNS proxy HTTPS runs on ssl_port!
+		SSLPort:             8443,
+		SSLPortCloudAllowed: true,
+	}})
+	xray.cfg = vlessserver.Config{
+		Enabled:       true,
+		ListenPort:    9008,
+		PublicDomain:  "vless.home.keenetic.pro",
+		PublicPort:    443,
+		ConnectionWay: "direct",
+		OriginHost:    "vless.home.keenetic.pro",
+		OriginScheme:  "https",
+		OriginPort:    443,
+		Path:          "/cdn-bridge/",
+		Clients:       []vlessserver.Client{{ID: "11111111-1111-1111-1111-111111111111", Enabled: true}},
+	}
+	xray.st = vlessserver.Status{Configured: true, Running: true}
+	repX, err := svc.Verify(ctx, "xray")
+	if err != nil {
+		t.Fatalf("Verify xray: %v", err)
+	}
+	if !hasVerifyCheck(repX.Checks, "xray_keendns_ssl_port", CheckStatusWarning) {
+		t.Fatalf("expected xray_keendns_ssl_port warning for 443 vs 8443 even when SSLEnabled=false, got %+v", repX.Checks)
+	}
+	if hasVerifyCheck(repX.Checks, "xray_keendns_origin_port", CheckStatusWarning) {
+		t.Fatalf("expected NO xray_keendns_origin_port warning on direct ConnectionWay, got %+v", repX.Checks)
+	}
+	xray.cfg.PublicPort = 8443
+	repX2, err := svc.Verify(ctx, "xray")
+	if err != nil {
+		t.Fatalf("Verify xray matching port: %v", err)
+	}
+	if hasVerifyCheck(repX2.Checks, "xray_keendns_ssl_port", CheckStatusWarning) ||
+		hasVerifyCheck(repX2.Checks, "xray_keendns_origin_port", CheckStatusWarning) {
+		t.Fatalf("expected no port warnings when direct PublicPort matches SSLPort=8443, got %+v", repX2.Checks)
+	}
+
+	// 6. Verify: external_https VLESS with KeenDNS HTTPS origin and OriginPort=0 (effective 443 != 8443) emits origin port warning.
+	xray.cfg = vlessserver.Config{
+		Enabled:       true,
+		ListenPort:    9008,
+		PublicDomain:  "vpn.example.com",
+		PublicPort:    443,
+		ConnectionWay: "external_https",
+		OriginHost:    "vless.home.keenetic.pro",
+		OriginScheme:  "https",
+		OriginPort:    0,
+		Path:          "/cdn-bridge/",
+		Clients:       []vlessserver.Client{{ID: "11111111-1111-1111-1111-111111111111", Enabled: true}},
+	}
+	repXExt, err := svc.Verify(ctx, "xray")
+	if err != nil {
+		t.Fatalf("Verify xray external_https: %v", err)
+	}
+	if !hasVerifyCheck(repXExt.Checks, "xray_keendns_origin_port", CheckStatusWarning) {
+		t.Fatalf("expected xray_keendns_origin_port warning for external_https originPort=0 (effective 443 != 8443), got %+v", repXExt.Checks)
+	}
+
+	// 6a. Verify: cfg.Endpoints with comma-separated PublicDomain (both orderings) and ep.PublicPort=0 inheriting cfg.PublicPort=8443.
+	for _, csvDom := range []string{"vless.home.keenetic.pro, vpn.example.com", "vpn.example.com, vless.home.keenetic.pro"} {
+		xray.cfg = vlessserver.Config{
+			Enabled:    true,
+			ListenPort: 9008,
+			PublicPort: 443,
+			Path:       "/cdn-bridge/",
+			Clients:    []vlessserver.Client{{ID: "11111111-1111-1111-1111-111111111111", Enabled: true}},
+			Endpoints: []vlessserver.EndpointConfig{
+				{ID: "ep-1", Enabled: true, PublicDomain: csvDom, PublicPort: 0, ConnectionWay: "direct"},
+			},
+		}
+		repCSV, err := svc.Verify(ctx, "xray")
+		if err != nil {
+			t.Fatalf("Verify xray CSV (%q): %v", csvDom, err)
+		}
+		var found *VerificationCheck
+		for i := range repCSV.Checks {
+			if repCSV.Checks[i].ID == "xray_keendns_ssl_port" {
+				found = &repCSV.Checks[i]
+			}
+		}
+		if found == nil || found.Status != CheckStatusWarning || found.TargetAddress != "vless.home.keenetic.pro" {
+			t.Fatalf("CSV %q: expected xray_keendns_ssl_port targeting vless.home.keenetic.pro, got %+v", csvDom, repCSV.Checks)
+		}
+	}
+	xray.cfg = vlessserver.Config{
+		Enabled:    true,
+		ListenPort: 9008,
+		PublicPort: 8443,
+		Path:       "/cdn-bridge/",
+		Clients:    []vlessserver.Client{{ID: "11111111-1111-1111-1111-111111111111", Enabled: true}},
+		Endpoints: []vlessserver.EndpointConfig{
+			{ID: "ep-1", Enabled: true, PublicDomain: "vless.home.keenetic.pro", PublicPort: 0, ConnectionWay: "direct"},
+		},
+	}
+	repInherit, err := svc.Verify(ctx, "xray")
+	if err != nil {
+		t.Fatalf("Verify xray inherit port: %v", err)
+	}
+	if hasVerifyCheck(repInherit.Checks, "xray_keendns_ssl_port", CheckStatusWarning) {
+		t.Fatalf("expected ep.PublicPort=0 to inherit cfg.PublicPort=8443 without warning, got %+v", repInherit.Checks)
+	}
+
+	// 6b. Verify: live KeeneticOS shape (SSLEnabled=false, SSLPort=8443) still triggers Telegram Web Proxy port warning (never suppressed).
+	tg.cfg = tgwebproxy.PublicConfig{Enabled: true, Scenario: "cdn_http", ListenPort: 8085, PublicHostname: "tg.home.keenetic.pro"}
+	checksLiveShape := verifyTgChecks(t, svc)
+	if checksLiveShape["tg_web_keendns_ssl_port"].Status != CheckStatusWarning {
+		t.Fatalf("expected tg_web_keendns_ssl_port warning when SSLEnabled=false and SSLPort=8443, got %+v", checksLiveShape)
+	}
+
+	// 7. probeFQDNCertStatus passes custom SSLPort to SetTLSCertProbeWithPort.
+	var probedPort int
+	svc.SetTLSCertProbeWithPort(func(_ context.Context, fqdn string, port int) (string, error) {
+		probedPort = port
+		return "ready", nil
+	})
+	if st := svc.probeFQDNCertStatus(ctx, "vless.home.keenetic.pro", 8443); st != "ready" || probedPort != 8443 {
+		t.Fatalf("expected probeFQDNCertStatus to pass port 8443 and return ready, got status=%q port=%d", st, probedPort)
+	}
+}
+
+func TestDialAndVerifyFQDNCertificatePort(t *testing.T) {
+	ctx := context.Background()
+
+	if st, err := DialAndVerifyFQDNCertificatePort(ctx, "", 8443, nil); st != "not_checked" || err == nil {
+		t.Fatalf("expected not_checked + err for empty FQDN, got (%q, %v)", st, err)
+	}
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	tcpAddr := ts.Listener.Addr().(*net.TCPAddr)
+	roots := x509.NewCertPool()
+	roots.AddCert(ts.Certificate())
+
+	st, err := DialAndVerifyFQDNCertificatePort(ctx, tcpAddr.IP.String(), tcpAddr.Port, roots)
+	if st != "ready" || err != nil {
+		t.Fatalf("expected ready on non-443 TLS port %d, got (%q, %v)", tcpAddr.Port, st, err)
+	}
+
+	emptyRoots := x509.NewCertPool()
+	stBad, errBad := DialAndVerifyFQDNCertificatePort(ctx, tcpAddr.IP.String(), tcpAddr.Port, emptyRoots)
+	if stBad != "invalid" || errBad == nil {
+		t.Fatalf("expected invalid with untrusted roots on port %d, got (%q, %v)", tcpAddr.Port, stBad, errBad)
+	}
+}
+
+type mockHTTPDoerFunc struct {
+	fn func(req *http.Request) (*http.Response, error)
+}
+
+func (m *mockHTTPDoerFunc) Do(req *http.Request) (*http.Response, error) {
+	return m.fn(req)
+}
+
+func hasPreflightCheck(checks []PreflightCheck, id string, st CheckStatus) bool {
+	for _, c := range checks {
+		if c.ID == id && c.Status == st {
+			return true
+		}
+	}
+	return false
+}
+
+func hasVerifyCheck(checks []VerificationCheck, id string, st CheckStatus) bool {
+	for _, c := range checks {
+		if c.ID == id && c.Status == st {
+			return true
+		}
+	}
+	return false
 }

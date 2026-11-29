@@ -59,6 +59,9 @@ export interface KeenDNSDiscovery {
 	publications: KeenDNSPublication[];
 	wan_ip?: string;
 	wan_ip_private: boolean;
+	ssl_enabled?: boolean;
+	ssl_port?: number;
+	ssl_port_cloud_allowed?: boolean;
 }
 
 export interface EgressOption {

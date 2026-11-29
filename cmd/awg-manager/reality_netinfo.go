@@ -55,7 +55,15 @@ func classifyRealityNetworkInfo(wanAddr, extIP, keenDNSDirect string) vlessserve
 	}
 
 	wanIP := net.ParseIP(info.WANAddress)
+	if wanIP != nil && (wanIP.To4() == nil || strings.Contains(info.WANAddress, ":")) {
+		wanIP = nil
+		info.WANAddress = ""
+	}
 	parsedExtIP := net.ParseIP(info.ExternalIP)
+	if parsedExtIP != nil && (parsedExtIP.To4() == nil || strings.Contains(info.ExternalIP, ":")) {
+		parsedExtIP = nil
+		info.ExternalIP = ""
+	}
 	switch {
 	case wanIP == nil && parsedExtIP == nil:
 		info.Reason = "не удалось определить адрес WAN и внешний IP"

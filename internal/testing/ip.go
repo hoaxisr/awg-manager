@@ -98,9 +98,38 @@ func fetchIP(ctx context.Context, url string, iface string) (string, error) {
 	return "", fmt.Errorf("%s: invalid response %q", url, truncate(ip, 80))
 }
 
+// fetchIPv4 queries a single IP check service strictly over IPv4 and accepts only an IPv4 response.
+func fetchIPv4(ctx context.Context, url string, iface string) (string, error) {
+	res, err := httpclient.DefaultClient.Do(ctx, httpclient.CallConfig{
+		URL:       url,
+		Interface: iface,
+		MaxTime:   perServiceTimeout,
+		ForceIPv4: true,
+	})
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", url, err)
+	}
+
+	ip := strings.TrimSpace(res.Body)
+	if isValidIPv4(ip) {
+		return net.ParseIP(ip).To4().String(), nil
+	}
+
+	return "", fmt.Errorf("%s: invalid IPv4 response %q", url, truncate(ip, 80))
+}
+
 // isValidIP checks if the string is a valid IPv4 or IPv6 address.
 func isValidIP(s string) bool {
 	return net.ParseIP(s) != nil
+}
+
+// isValidIPv4 checks if the string is a valid dotted-quad IPv4 address.
+func isValidIPv4(s string) bool {
+	if strings.Contains(s, ":") {
+		return false
+	}
+	ip := net.ParseIP(s)
+	return ip != nil && ip.To4() != nil
 }
 
 func truncate(s string, n int) string {
@@ -152,12 +181,13 @@ func GetWANIPWithFallback(ctx context.Context, fallback WANIPFallback) (string, 
 	return GetWANIPBound(ctx, "", fallback)
 }
 
-// GetWANIPBound probes external IP check services, optionally binding outbound
-// traffic to a kernel WAN interface (SO_BINDTODEVICE). When iface is empty,
-// the default route is used. On probe failure, fallback (typically the NDMS
-// address on the default-gateway interface) is tried.
+// GetWANIPBound probes external IP check services strictly over IPv4,
+// optionally binding outbound traffic to a kernel WAN interface
+// (SO_BINDTODEVICE). When iface is empty, the default route is used.
+// On probe failure, fallback (typically the NDMS IPv4 address on the
+// default-gateway interface) is tried.
 func GetWANIPBound(ctx context.Context, iface string, fallback WANIPFallback) (string, error) {
-	ip, err := fetchIPAuto(ctx, "", iface)
+	ip, err := fetchIPv4Auto(ctx, "", iface)
 	if err == nil && ip != "" {
 		return ip, nil
 	}
@@ -168,13 +198,17 @@ func GetWANIPBound(ctx context.Context, iface string, fallback WANIPFallback) (s
 		return "", fmt.Errorf("empty WAN IP")
 	}
 	fip, ferr := fallback(ctx)
-	if ferr == nil && fip != "" {
-		return fip, nil
+	fip = strings.TrimSpace(fip)
+	if ferr == nil && isValidIPv4(fip) {
+		return net.ParseIP(fip).To4().String(), nil
 	}
 	if err != nil {
 		return "", err
 	}
-	return "", ferr
+	if ferr != nil {
+		return "", ferr
+	}
+	return "", fmt.Errorf("fallback WAN IP is not IPv4: %q", truncate(fip, 80))
 }
 
 // fetchIPAuto fetches IP using a specific service or falls back through the default list.
@@ -197,4 +231,26 @@ func fetchIPAuto(ctx context.Context, serviceURL string, iface string) (string, 
 		return "", lastErr
 	}
 	return "", fmt.Errorf("all IP services failed")
+}
+
+// fetchIPv4Auto fetches an IPv4 address using a specific service or falls back through the default list.
+func fetchIPv4Auto(ctx context.Context, serviceURL string, iface string) (string, error) {
+	if serviceURL != "" {
+		return fetchIPv4(ctx, serviceURL, iface)
+	}
+
+	var lastErr error
+	for _, svc := range defaultIPCheckServices {
+		ip, err := fetchIPv4(ctx, svc.URL, iface)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return ip, nil
+	}
+
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", fmt.Errorf("all IPv4 IP services failed")
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
 	"github.com/hoaxisr/awg-manager/internal/serverwizard/egress"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
+	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
 
 // TLSCertProbeFunc probes TLS certificate validity (hostname, validity window, chain) for a specific FQDN.
@@ -64,6 +66,19 @@ func VerifyLeafAndChainForFQDN(fqdn string, peerCerts []*x509.Certificate, roots
 		return fmt.Errorf("certificate chain verification failed for %s: %w", fqdn, err)
 	}
 	return nil
+}
+
+// DialAndVerifyFQDNCertificatePort connects to fqdn on port (defaulting to 443)
+// with TLS verification enabled and validates hostname, expiration, and chain.
+func DialAndVerifyFQDNCertificatePort(ctx context.Context, fqdn string, port int, roots *x509.CertPool) (string, error) {
+	fqdn = strings.TrimSpace(strings.TrimSuffix(fqdn, "."))
+	if fqdn == "" {
+		return "not_checked", errors.New("empty FQDN")
+	}
+	if port <= 0 || port > 65535 {
+		port = 443
+	}
+	return DialAndVerifyFQDNCertificate(ctx, fqdn, net.JoinHostPort(fqdn, strconv.Itoa(port)), roots)
 }
 
 // DialAndVerifyFQDNCertificate connects to addr (or fqdn:443 if addr is empty) with TLS verification enabled
@@ -345,8 +360,163 @@ func (s *WizardService) verifyXray(ctx context.Context, checks *[]VerificationCh
 		}
 	}
 
+	// 4b. KeenDNS HTTPS port compatibility check
+	s.verifyXrayKeenDNSSSLPort(ctx, cfg, domains, checks)
+
 	// 5. Egress readiness check
 	s.verifyXrayEgress(ctx, cfg.OutboundMode, cfg.OutboundInterface, checks)
+}
+
+func (s *WizardService) verifyXrayKeenDNSSSLPort(ctx context.Context, cfg vlessserver.Config, domains []string, checks *[]VerificationCheck) {
+	if s.keendns == nil {
+		return
+	}
+	if len(domains) == 0 && strings.TrimSpace(cfg.OriginHost) == "" && len(cfg.Endpoints) == 0 {
+		return
+	}
+	disc := s.DiscoverKeenDNS(ctx)
+	if disc.State != "supported" || disc.SSLPort <= 0 {
+		return
+	}
+
+	type epView struct {
+		publicDomain  string
+		publicPort    int
+		connectionWay string
+		originHost    string
+		originScheme  string
+		originPort    int
+	}
+	var views []epView
+	if len(cfg.Endpoints) > 0 {
+		for _, ep := range cfg.Endpoints {
+			if !ep.Enabled {
+				continue
+			}
+			epPort := ep.PublicPort
+			if epPort <= 0 {
+				epPort = cfg.PublicPort
+			}
+			epDomains := SplitPublicHostnames(ep.PublicDomain)
+			if len(epDomains) > 0 {
+				for _, d := range epDomains {
+					views = append(views, epView{
+						publicDomain:  d,
+						publicPort:    epPort,
+						connectionWay: ep.ConnectionWay,
+						originHost:    ep.OriginHost,
+						originScheme:  ep.OriginScheme,
+						originPort:    ep.OriginPort,
+					})
+				}
+			} else if strings.TrimSpace(ep.OriginHost) != "" {
+				views = append(views, epView{
+					publicPort:    epPort,
+					connectionWay: ep.ConnectionWay,
+					originHost:    ep.OriginHost,
+					originScheme:  ep.OriginScheme,
+					originPort:    ep.OriginPort,
+				})
+			}
+		}
+	} else {
+		for _, d := range domains {
+			views = append(views, epView{
+				publicDomain:  d,
+				publicPort:    cfg.PublicPort,
+				connectionWay: cfg.ConnectionWay,
+				originHost:    cfg.OriginHost,
+				originScheme:  cfg.OriginScheme,
+				originPort:    cfg.OriginPort,
+			})
+		}
+		if len(views) == 0 && strings.TrimSpace(cfg.OriginHost) != "" {
+			views = append(views, epView{
+				connectionWay: cfg.ConnectionWay,
+				originHost:    cfg.OriginHost,
+				originScheme:  cfg.OriginScheme,
+				originPort:    cfg.OriginPort,
+			})
+		}
+	}
+
+	var usesKD bool
+	var directMismatchHost string
+	var directMismatchPort int
+	var originMismatchHost string
+	var originMismatchPort int
+	for _, v := range views {
+		pubIsKD := isRouterKeenDNSHost(v.publicDomain, &disc)
+		cw := strings.ToLower(strings.TrimSpace(v.connectionWay))
+		isExternalCDN := cw == "external_https" || cw == "cdn" || (cw == "" && !pubIsKD)
+		origScheme := strings.ToLower(strings.TrimSpace(v.originScheme))
+		origHTTPS := origScheme == "" || origScheme == "https"
+		origIsKD := isExternalCDN && isRouterKeenDNSHost(v.originHost, &disc) && origHTTPS
+		if !pubIsKD && !origIsKD {
+			continue
+		}
+		usesKD = true
+		if pubIsKD && directMismatchPort == 0 {
+			p := v.publicPort
+			if p <= 0 {
+				p = 443
+			}
+			if p != disc.SSLPort {
+				directMismatchHost = v.publicDomain
+				directMismatchPort = p
+			}
+		}
+		if origIsKD && originMismatchPort == 0 {
+			op := v.originPort
+			if op <= 0 {
+				op = 443
+			}
+			if op != disc.SSLPort {
+				originMismatchHost = v.originHost
+				originMismatchPort = op
+			}
+		}
+	}
+	if !usesKD {
+		return
+	}
+
+	if strings.EqualFold(disc.AccessMode, "cloud") && !serveringress.IsKeenDNSCloudHTTPSPort(disc.SSLPort) {
+		*checks = append(*checks, VerificationCheck{
+			ID:            "xray_keendns_ssl_port_cloud",
+			Service:       "xray",
+			Title:         "Порт HTTPS для облака KeenDNS (VLESS)",
+			Status:        CheckStatusWarning,
+			Category:      VerifyCategoryTLS,
+			Message:       fmt.Sprintf("На Keenetic задан HTTPS-порт %d, но облачный режим KeenDNS поддерживает только порты 443, 5083, 5443, 8083, 8443, 65083", disc.SSLPort),
+			Remediation:   "Задайте в Keenetic один из поддерживаемых HTTPS-портов (рекомендуется 443) или переведите KeenDNS в режим «Прямой доступ».",
+			TargetAddress: disc.BaseFQDN,
+		})
+	}
+	if directMismatchPort > 0 {
+		*checks = append(*checks, VerificationCheck{
+			ID:            "xray_keendns_ssl_port",
+			Service:       "xray",
+			Title:         "Порт VLESS и HTTPS-порт Keenetic",
+			Status:        CheckStatusWarning,
+			Category:      VerifyCategoryTLS,
+			Message:       fmt.Sprintf("В профиле VLESS указан публичный порт %d, а Keenetic принимает HTTPS на порту %d", directMismatchPort, disc.SSLPort),
+			Remediation:   fmt.Sprintf("Укажите публичный порт %d в настройках VLESS или верните HTTPS-порт %d на Keenetic.", disc.SSLPort, directMismatchPort),
+			TargetAddress: directMismatchHost,
+		})
+	}
+	if originMismatchPort > 0 {
+		*checks = append(*checks, VerificationCheck{
+			ID:            "xray_keendns_origin_port",
+			Service:       "xray",
+			Title:         "Порт источника (Origin) и HTTPS-порт Keenetic",
+			Status:        CheckStatusWarning,
+			Category:      VerifyCategoryTLS,
+			Message:       fmt.Sprintf("Порт источника VLESS (%d) не совпадает с HTTPS-портом Keenetic (%d)", originMismatchPort, disc.SSLPort),
+			Remediation:   fmt.Sprintf("Обновите порт источника на %d в настройках CDN и VLESS.", disc.SSLPort),
+			TargetAddress: originMismatchHost,
+		})
+	}
 }
 
 func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]VerificationCheck) {
@@ -368,6 +538,12 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 	scenario := cfg.Scenario
 	if scenario == "" {
 		scenario = "dual"
+	}
+
+	var kdDisc *serveringress.KeenDNSDiscovery
+	if s.keendns != nil {
+		d := s.DiscoverKeenDNS(ctx)
+		kdDisc = &d
 	}
 
 	// 1. MTProto (direct / Fake-TLS) check — independent from Web Proxy
@@ -426,14 +602,10 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 			})
 		}
 
-		var kdDisc *serveringress.KeenDNSDiscovery
-		if s.keendns != nil {
-			d := s.DiscoverKeenDNS(ctx)
-			kdDisc = &d
-		}
-
 		directHost := strings.TrimSpace(cfg.DirectHost)
+		v6FWState := tgwebproxy.DirectWANFirewallNotApplicable
 		if directHost != "" {
+			v6FWState, _ = s.checkDirectWANFirewallV6(directPort)
 			if isCloudKeenDNSHost(directHost, kdDisc) {
 				lookupFn := s.lookupHost
 				if lookupFn == nil {
@@ -472,7 +644,7 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 				if net.ParseIP(directHost) == nil {
 					addrs = s.verifyDomainDNS(ctx, "tg_mtproto_dns", "tg_mtproto", "DNS прямого адреса MTProto", directHost, checks)
 				}
-				verifyDirectHostAddrs(directHost, addrs, kdDisc, checks)
+				verifyDirectHostAddrs(directHost, addrs, kdDisc, v6FWState, checks)
 			}
 		}
 
@@ -494,7 +666,7 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 			})
 		}
 
-		*checks = append(*checks, s.verifyDirectWANFirewall(directHost, directPort, st.DirectWANError))
+		*checks = append(*checks, s.verifyDirectWANFirewall(directHost, directPort, st.DirectWANError, v6FWState))
 	}
 
 	// 2. Web connection (CDN / Web Proxy + :9009 dispatcher) — independent from MTProto
@@ -608,6 +780,23 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 				s.verifyDomainDNS(ctx, dnsID, "tg_web", dnsTitle, pubHost, checks)
 			}
 		}
+
+		var activeTgWebDomains []string
+		if len(cfg.Endpoints) > 0 {
+			for _, ep := range cfg.Endpoints {
+				if !ep.Enabled {
+					continue
+				}
+				for _, h := range SplitPublicHostnames(ep.Hostname) {
+					if !slices.Contains(activeTgWebDomains, h) {
+						activeTgWebDomains = append(activeTgWebDomains, h)
+					}
+				}
+			}
+		} else {
+			activeTgWebDomains = tgDomains
+		}
+		verifyTelegramWebKeenDNSSSLPort(activeTgWebDomains, kdDisc, checks)
 	}
 
 	// 3. Telegram Egress readiness check
@@ -887,7 +1076,7 @@ func (s *WizardService) verifyDomainDNS(ctx context.Context, id, service, title,
 	return addrs
 }
 
-func (s *WizardService) verifyDirectWANFirewall(directHost string, port int, lastSyncErr string) VerificationCheck {
+func (s *WizardService) verifyDirectWANFirewall(directHost string, port int, lastSyncErr string, v6State tgwebproxy.DirectWANFirewallState) VerificationCheck {
 	chk := VerificationCheck{
 		ID:            "tg_mtproto_wan_firewall",
 		Service:       "tg_mtproto",
@@ -903,7 +1092,11 @@ func (s *WizardService) verifyDirectWANFirewall(directHost string, port int, las
 	switch state {
 	case tgwebproxy.DirectWANFirewallOpen:
 		chk.Status = CheckStatusOK
-		chk.Message = fmt.Sprintf("TCP-порт %d открыт в WAN-фаерволе роутера для входящих подключений MTProto", port)
+		if v6State == tgwebproxy.DirectWANFirewallOpen {
+			chk.Message = fmt.Sprintf("TCP-порт %d открыт в WAN-фаерволе роутера для входящих подключений MTProto (IPv4 и IPv6)", port)
+		} else {
+			chk.Message = fmt.Sprintf("TCP-порт %d открыт в WAN-фаерволе роутера для входящих подключений MTProto", port)
+		}
 	case tgwebproxy.DirectWANFirewallNotApplicable:
 		chk.Status = CheckStatusNotApplicable
 		chk.Message = "Проверка WAN-фаервола Keenetic неприменима в этой среде (каталог /opt/etc/ndm/netfilter.d отсутствует)"
@@ -927,33 +1120,70 @@ func (s *WizardService) verifyDirectWANFirewall(directHost string, port int, las
 	return chk
 }
 
-// verifyDirectHostAddrs сверяет адреса прямого хоста с WAN и предупреждает об
-// IPv6: правило файрвола открывает только IPv4. Серый WAN не сверяем — внешний
-// адрес за NAT нам неизвестен, о нём предупреждает tg_mtproto_wan_ip.
-func verifyDirectHostAddrs(host string, addrs []string, disc *serveringress.KeenDNSDiscovery, checks *[]VerificationCheck) {
-	var v4 []string
-	hasV6, isName := false, net.ParseIP(host) == nil
+// verifyDirectHostAddrs сверяет адреса прямого хоста с WAN и проверяет IPv6:
+// если порт на WAN открыт и в ip6tables (и IPv6 KeenDNS не в облачном режиме),
+// предупреждение не требуется; иначе выводится точная рекомендация с учётом KeenDNS.
+func verifyDirectHostAddrs(host string, addrs []string, disc *serveringress.KeenDNSDiscovery, v6FWState tgwebproxy.DirectWANFirewallState, checks *[]VerificationCheck) {
+	var v4, v6 []string
+	isName := net.ParseIP(host) == nil
 	for _, a := range addrs {
 		ip := net.ParseIP(a)
 		switch {
 		case ip == nil:
 		case ip.To4() == nil:
-			hasV6 = true
+			v6 = append(v6, ip.String())
 		default:
 			v4 = append(v4, ip.String())
 		}
 	}
-	if hasV6 {
-		*checks = append(*checks, VerificationCheck{
-			ID:            "tg_mtproto_dns_ipv6",
-			Service:       "tg_mtproto",
-			Title:         "IPv6 прямого адреса MTProto",
-			Status:        CheckStatusWarning,
-			Category:      VerifyCategoryFirewall,
-			Message:       fmt.Sprintf("У прямого адреса %s есть IPv6, а порт на WAN открывается только для IPv4: клиенты с IPv6 могут не подключиться", host),
-			Remediation:   "Уберите AAAA-запись или укажите адрес только с IPv4.",
-			TargetAddress: host,
-		})
+	isRouterKD := isRouterKeenDNSHost(host, disc)
+	isKD := isKeenDNSHost(host, disc)
+	if len(v6) > 0 {
+		switch {
+		case isName && disc != nil && isRouterKD && strings.EqualFold(strings.TrimSpace(disc.KeenDNSAccess6), "cloud"):
+			*checks = append(*checks, VerificationCheck{
+				ID:            "tg_mtproto_dns_ipv6",
+				Service:       "tg_mtproto",
+				Title:         "IPv6 прямого адреса MTProto",
+				Status:        CheckStatusWarning,
+				Category:      VerifyCategoryFirewall,
+				Message:       fmt.Sprintf("Для домена KeenDNS %s IPv6 работает в облачном режиме (только HTTP/HTTPS): прямое подключение MTProto по IPv6 через облако невозможно", host),
+				Remediation:   "Отключите IPv6 на WAN в настройках Keenetic или укажите белый IPv4-адрес роутера напрямую вместо домена.",
+				TargetAddress: host,
+			})
+		case v6FWState == tgwebproxy.DirectWANFirewallOpen:
+			// Dual-stack listener + open ip6tables rule: IPv6 clients can connect directly.
+		case isName && isKD:
+			remediation := "Удалить AAAA-запись у домена KeenDNS вручную нельзя. Перезапустите прокси Telegram для синхронизации правил ip6tables (если провайдер выдаёт рабочий IPv6); иначе отключите IPv6 на WAN в Keenetic или укажите белый IPv4-адрес роутера напрямую."
+			if v6FWState == tgwebproxy.DirectWANFirewallNotApplicable {
+				remediation = "Удалить AAAA-запись у домена KeenDNS вручную нельзя. Если провайдер выдаёт рабочий IPv6 — установите ip6tables (opkg install ip6tables) и перезапустите прокси Telegram; иначе отключите IPv6 на WAN в Keenetic или укажите белый IPv4-адрес роутера напрямую."
+			}
+			*checks = append(*checks, VerificationCheck{
+				ID:            "tg_mtproto_dns_ipv6",
+				Service:       "tg_mtproto",
+				Title:         "IPv6 прямого адреса MTProto",
+				Status:        CheckStatusWarning,
+				Category:      VerifyCategoryFirewall,
+				Message:       fmt.Sprintf("У домена KeenDNS %s есть AAAA-запись (IPv6), но порт на WAN открыт только для IPv4 (нет правила ip6tables): клиенты с IPv6 могут не подключиться", host),
+				Remediation:   remediation,
+				TargetAddress: host,
+			})
+		default:
+			remediation := "Перезапустите прокси Telegram для синхронизации правил ip6tables (если провайдер выдаёт рабочий IPv6); иначе уберите AAAA-запись или укажите адрес только с IPv4."
+			if v6FWState == tgwebproxy.DirectWANFirewallNotApplicable {
+				remediation = "Установите ip6tables (opkg install ip6tables) и перезапустите прокси, если провайдер выдаёт рабочий IPv6; иначе уберите AAAA-запись или укажите адрес только с IPv4."
+			}
+			*checks = append(*checks, VerificationCheck{
+				ID:            "tg_mtproto_dns_ipv6",
+				Service:       "tg_mtproto",
+				Title:         "IPv6 прямого адреса MTProto",
+				Status:        CheckStatusWarning,
+				Category:      VerifyCategoryFirewall,
+				Message:       fmt.Sprintf("У прямого адреса %s есть IPv6, но порт на WAN открыт только для IPv4 (правило ip6tables не активно): клиенты с IPv6 могут не подключиться", host),
+				Remediation:   remediation,
+				TargetAddress: host,
+			})
+		}
 	}
 	if !isName || disc == nil || disc.WANPrivate {
 		return
@@ -972,6 +1202,46 @@ func verifyDirectHostAddrs(host string, addrs []string, disc *serveringress.Keen
 		Remediation:   "Исправьте A-запись. Если трафик намеренно идёт через внешний адрес (VPS, проброс), предупреждение можно не учитывать.",
 		TargetAddress: host,
 	})
+}
+
+func verifyTelegramWebKeenDNSSSLPort(tgDomains []string, disc *serveringress.KeenDNSDiscovery, checks *[]VerificationCheck) {
+	if disc == nil || disc.State != "supported" || disc.SSLPort <= 0 {
+		return
+	}
+	var matchedHost string
+	for _, h := range tgDomains {
+		if isRouterKeenDNSHost(h, disc) {
+			matchedHost = h
+			break
+		}
+	}
+	if matchedHost == "" {
+		return
+	}
+	if strings.EqualFold(disc.AccessMode, "cloud") && !serveringress.IsKeenDNSCloudHTTPSPort(disc.SSLPort) {
+		*checks = append(*checks, VerificationCheck{
+			ID:            "tg_web_keendns_ssl_port_cloud",
+			Service:       "tg_web",
+			Title:         "Порт HTTPS для облака KeenDNS",
+			Status:        CheckStatusWarning,
+			Category:      VerifyCategoryTLS,
+			Message:       fmt.Sprintf("На Keenetic задан HTTPS-порт %d, но облачный режим KeenDNS поддерживает только порты 443, 5083, 5443, 8083, 8443, 65083", disc.SSLPort),
+			Remediation:   "Измените HTTPS-порт Keenetic на 443 (рекомендуется для Telegram Web Proxy) или один из поддерживаемых портов.",
+			TargetAddress: matchedHost,
+		})
+	}
+	if disc.SSLPort != 443 {
+		*checks = append(*checks, VerificationCheck{
+			ID:            "tg_web_keendns_ssl_port",
+			Service:       "tg_web",
+			Title:         "Порт HTTPS Keenetic для Web Proxy Telegram",
+			Status:        CheckStatusWarning,
+			Category:      VerifyCategoryTLS,
+			Message:       fmt.Sprintf("На Keenetic изменён порт HTTPS (%d вместо 443): клиенты Telegram Web Proxy подключаются строго на порт 443 и не смогут подключиться напрямую к %s", disc.SSLPort, matchedHost),
+			Remediation:   fmt.Sprintf("Верните HTTPS-порт 443 в настройках Keenetic (ip http ssl port 443), либо используйте внешний CDN с origin на порт %d, либо переключитесь на прямой MTProto.", disc.SSLPort),
+			TargetAddress: matchedHost,
+		})
+	}
 }
 
 func (s *WizardService) probeTCP(target string) error {

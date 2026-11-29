@@ -279,3 +279,54 @@ func TestKeenDNSGetStatus_OnlyQueriesShowNdns(t *testing.T) {
 		t.Errorf("/show/rc/ndns вызван %d раз, ожидалось 0", n)
 	}
 }
+
+func TestKeenDNSGetStatus_IPv6Fields(t *testing.T) {
+	g := NewFakeGetter()
+	g.SetRaw("/show/ndns", []byte(`{
+		"booked": "myhome",
+		"domain": "netcraze.pro",
+		"address": " 198.51.100.10 ",
+		"address6": " 2001:db8::42 ",
+		"access": "direct",
+		"access6": " Cloud "
+	}`))
+	st, err := NewKeenDNSStore(g, NopLogger()).GetStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if st.Address != "198.51.100.10" || st.Address6 != "2001:db8::42" || st.Access6 != "cloud" {
+		t.Fatalf("unexpected IPv6 status fields: %+v", st)
+	}
+}
+
+func TestQueries_WANInterfaceAddressRejectsIPv6(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name    string
+		addr    string
+		wantIP  string
+		wantErr bool
+	}{
+		{name: "valid IPv4", addr: "198.51.100.10", wantIP: "198.51.100.10"},
+		{name: "pure IPv6", addr: "2001:db8::1", wantErr: true},
+		{name: "IPv4-mapped IPv6", addr: "::ffff:198.51.100.10", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewFakeGetter()
+			g.SetJSON("/show/ip/route", `[{"destination":"0.0.0.0/0","gateway":"198.51.100.1","interface":"ISP"}]`)
+			g.SetJSON("/show/interface/", `{"ISP":{"id":"ISP","type":"GigabitEthernet","state":"up","address":"`+tc.addr+`"}}`)
+			q := NewQueries(Deps{Getter: g})
+			got, err := q.WANInterfaceAddress(ctx)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got %q", tc.addr, got)
+				}
+				return
+			}
+			if err != nil || got != tc.wantIP {
+				t.Fatalf("got (%q, %v), want (%q, nil)", got, err, tc.wantIP)
+			}
+		})
+	}
+}

@@ -96,17 +96,21 @@ type KeenDNSPublicationView struct {
 
 // KeenDNSDiscovery summarizes KeenDNS availability, access mode, and existing 4th-level publications.
 type KeenDNSDiscovery struct {
-	State         string                   `json:"state"` // "supported", "unconfigured", "unsupported", "forbidden", "read_error"
-	StatusMessage string                   `json:"status_message,omitempty"`
-	BaseFQDN      string                   `json:"base_fqdn,omitempty"`
-	Name          string                   `json:"name,omitempty"`
-	Zone          string                   `json:"zone,omitempty"`
-	AccessMode    string                   `json:"access_mode,omitempty"` // "direct", "cloud", "disabled"
-	DirectAccess  bool                     `json:"direct_accessible"`
-	SSLEnabled    bool                     `json:"ssl_enabled"`
-	WANAddress    string                   `json:"wan_address,omitempty"`
-	WANPrivate    bool                     `json:"wan_private,omitempty"`
-	Publications  []KeenDNSPublicationView `json:"publications,omitempty"`
+	State               string                   `json:"state"` // "supported", "unconfigured", "unsupported", "forbidden", "read_error"
+	StatusMessage       string                   `json:"status_message,omitempty"`
+	BaseFQDN            string                   `json:"base_fqdn,omitempty"`
+	Name                string                   `json:"name,omitempty"`
+	Zone                string                   `json:"zone,omitempty"`
+	AccessMode          string                   `json:"access_mode,omitempty"` // "direct", "cloud", "disabled"
+	DirectAccess        bool                     `json:"direct_accessible"`
+	SSLEnabled          bool                     `json:"ssl_enabled"`
+	SSLPort             int                      `json:"ssl_port,omitempty"`
+	SSLPortCloudAllowed bool                     `json:"ssl_port_cloud_allowed"`
+	WANAddress          string                   `json:"wan_address,omitempty"`
+	WANPrivate          bool                     `json:"wan_private,omitempty"`
+	KeenDNSAddress6     string                   `json:"keendns_address6,omitempty"`
+	KeenDNSAccess6      string                   `json:"keendns_access6,omitempty"`
+	Publications        []KeenDNSPublicationView `json:"publications,omitempty"`
 }
 
 // KeenDNSOperator coordinates discovery, transactional preparation, verified apply, and rollback of KeenDNS publications.

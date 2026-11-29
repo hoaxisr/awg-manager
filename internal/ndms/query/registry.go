@@ -3,6 +3,8 @@ package query
 import (
 	"context"
 	"fmt"
+	"net"
+	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/netdev"
 )
@@ -60,10 +62,14 @@ func (q *Queries) WANInterfaceAddress(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("get interface %s: %w", name, err)
 	}
-	if iface == nil || iface.Address == "" {
+	if iface == nil || strings.TrimSpace(iface.Address) == "" {
 		return "", fmt.Errorf("interface %s has no IPv4 address", name)
 	}
-	return iface.Address, nil
+	addr := strings.TrimSpace(iface.Address)
+	if ip := net.ParseIP(addr); ip == nil || ip.To4() == nil || strings.Contains(addr, ":") {
+		return "", fmt.Errorf("interface %s address %q is not IPv4", name, addr)
+	}
+	return addr, nil
 }
 
 // NewQueries constructs the full registry.

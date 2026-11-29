@@ -4,7 +4,10 @@
 	import { Button } from '$lib/components/ui';
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 	import type { XrayRealityState } from '$lib/types/xray';
-	import type { ExternalAccessWizardDraft } from './externalAccessModel';
+	import {
+		isKeenDNSCloudHTTPSPortAllowed,
+		type ExternalAccessWizardDraft,
+	} from './externalAccessModel';
 	import { AlertTriangle, CheckCircle2, HelpCircle, RefreshCw, Zap } from 'lucide-svelte';
 
 	type WizardRealityMode = 'off' | 'also' | 'only';
@@ -30,6 +33,7 @@
 		onswitchtowebbridge: () => void;
 		onswitchtowebonly?: () => void;
 		onswitchtovlessdomain?: () => void;
+		onconnectionwaychange?: (way: 'direct' | 'external_https') => void;
 	}
 
 	let {
@@ -53,6 +57,7 @@
 		onswitchtowebbridge,
 		onswitchtowebonly,
 		onswitchtovlessdomain,
+		onconnectionwaychange,
 	}: Props = $props();
 </script>
 
@@ -213,11 +218,15 @@
 					class="choice-card"
 					class:selected={!isRealityOnly && draft.connectionWay === 'direct'}
 					onclick={() => {
+						const changed = draft.connectionWay !== 'direct' || realityMode === 'only';
 						if (realityMode === 'only') {
 							realityMode = 'off';
 							draft.confirmDirectBehindNAT = false;
 						}
 						draft.connectionWay = 'direct';
+						if (changed) {
+							onconnectionwaychange?.('direct');
+						}
 					}}
 				>
 					<div class="choice-title">{m.servers_ext_model_scheme_router_domain()}</div>
@@ -231,12 +240,16 @@
 					class="choice-card"
 					class:selected={!isRealityOnly && draft.connectionWay === 'external_https'}
 					onclick={() => {
+						const changed = draft.connectionWay !== 'external_https' || realityMode === 'only';
 						if (realityMode === 'only') {
 							realityMode = 'off';
 							draft.confirmDirectBehindNAT = false;
 						}
 						draft.connectionWay = 'external_https';
-						draft.publicPort = 443;
+						if (changed) {
+							draft.publicPort = 443;
+							onconnectionwaychange?.('external_https');
+						}
 					}}
 				>
 					<div class="choice-title">{m.servers_ext_model_scheme_own_domain()}</div>
@@ -430,6 +443,20 @@
 								{m.servers_ext_wiz_s2_facts_not_configured()}
 							{/if}
 						</li>
+						{#if keendnsInfo.ssl_port}
+							<li>
+								<strong>{m.servers_ext_wiz_s2_facts_https()}</strong>
+								<code>{keendnsInfo.ssl_port}</code>
+								{#if keendnsInfo.ssl_port !== 443}
+									— {m.servers_ext_wiz_s2_facts_https_port_custom()}
+								{:else}
+									— {m.servers_ext_wiz_s2_facts_https_port()}
+								{/if}
+								{#if keendnsInfo.mode === 'cloud' && !isKeenDNSCloudHTTPSPortAllowed(keendnsInfo)}
+									({m.servers_ext_wiz_s2_facts_https_port_cloud_bad()})
+								{/if}
+							</li>
+						{/if}
 					</ul>
 					<div class="facts-scope">
 						{m.servers_ext_wiz_s2_facts_note()}

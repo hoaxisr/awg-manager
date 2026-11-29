@@ -20,6 +20,7 @@
 		createInitialWizardDraft,
 		buildPlanRequestFromDraft,
 		doesStep2RequireNATConfirm,
+		getEffectiveKeenDNSSSLPort,
 		isCloudKeenDNSHost,
 		isDraftEgressValid,
 		isGrayIPNetwork,
@@ -75,6 +76,8 @@
 	let capsSeq = 0;
 	let planSeq = 0;
 	let userTouchedTgScenario = false;
+	let userEditedPublicPort = false;
+	let autoFilledKeenDNSPublicPort = false;
 	let showAdvancedAddresses = $state(false);
 	let showTechnicalPlan = $state(false);
 
@@ -223,6 +226,8 @@
 		(keendnsInfo?.publications ?? []).filter((p) => p.compatible)
 	);
 
+	let effectiveKeenDNSSSLPort = $derived(getEffectiveKeenDNSSSLPort(keendnsInfo));
+
 	let keendnsValidation = $derived(validateKeenDNSLabelClient(draft.keendnsLabel));
 
 	let previewKeenDNSFqdn = $derived.by(() => {
@@ -347,6 +352,8 @@
 	async function initWizard(preferredKind?: WizardKind) {
 		const seq = ++initSeq;
 		userTouchedTgScenario = false;
+		userEditedPublicPort = false;
+		autoFilledKeenDNSPublicPort = false;
 		stepIndex = 0;
 		applyPhase = 'review';
 		showAdvancedAddresses = false;
@@ -384,6 +391,7 @@
 				initial.existingClientCount === 0 && !initial.isEditMode
 					? { ...initial, clientRemark: m.servers_ext_wiz_my_phone() }
 					: initial;
+			userEditedPublicPort = draft.isEditMode && draft.vlessInitiallyEnabled;
 			initialEditWasTgDirectOnly = draft.isEditMode && isTgDirectOnlyDraft(draft);
 			realityState = rSt;
 			const rEnabled = Boolean(rSt?.settings?.enabled);
@@ -516,6 +524,7 @@
 			caps = res;
 			if (res.keendns) {
 				keendnsInfo = res.keendns;
+				syncDefaultKeenDNSPortsFromDiscovery(res.keendns);
 			}
 			if (wantTgDirect) {
 				prefillMtprotoDirectHostIfEmpty();
@@ -540,6 +549,9 @@
 		showRouterFacts = true;
 		try {
 			keendnsInfo = await api.getWizardKeenDNS(draft.selectedKind);
+			if (keendnsInfo) {
+				syncDefaultKeenDNSPortsFromDiscovery(keendnsInfo);
+			}
 			if (!draft.isEditMode && keendnsInfo?.wan_ip_private) {
 				draft.originType = 'cloud_address';
 			}
@@ -591,6 +603,16 @@
 		) {
 			prefillMtprotoDirectHostIfEmpty();
 		}
+		if (
+			(kind === 'xray' || kind === 'both') &&
+			draft.connectionWay === 'direct' &&
+			draft.keendnsMode !== 'manual' &&
+			!userEditedPublicPort &&
+			keendnsInfo?.ssl_port
+		) {
+			draft.publicPort = effectiveKeenDNSSSLPort;
+			autoFilledKeenDNSPublicPort = true;
+		}
 		void loadCapabilities(kind);
 	}
 
@@ -638,6 +660,7 @@
 
 	function switchToVlessDomain() {
 		realityMode = 'off';
+		userEditedPublicPort = false;
 		draft.confirmDirectBehindNAT = false;
 		draft.keepExistingConnectionScheme = false;
 		if (keendnsAvailable) {
@@ -654,14 +677,83 @@
 		}
 	}
 
+	function handleConnectionWayChange(way: 'direct' | 'external_https') {
+		userEditedPublicPort = false;
+		autoFilledKeenDNSPublicPort = false;
+		if (way === 'direct') {
+			if (wantXray && keendnsInfo?.ssl_port && draft.keendnsMode !== 'manual') {
+				draft.publicPort = effectiveKeenDNSSSLPort;
+				autoFilledKeenDNSPublicPort = true;
+			}
+		} else {
+			draft.publicPort = 443;
+			if (keendnsInfo?.ssl_port && draft.keendnsMode !== 'manual') {
+				draft.originScheme = 'https';
+				draft.originPort = effectiveKeenDNSSSLPort;
+			}
+		}
+	}
+
+	function syncDefaultKeenDNSPortsFromDiscovery(kd: KeenDNSDiscovery) {
+		if (!kd.ssl_port || draft.keendnsMode === 'manual') return;
+		const port = getEffectiveKeenDNSSSLPort(kd);
+		if (draft.connectionWay === 'direct') {
+			if (wantXray && !userEditedPublicPort) {
+				draft.publicPort = port;
+				autoFilledKeenDNSPublicPort = true;
+			}
+		} else {
+			draft.originScheme = 'https';
+			draft.originPort = port;
+		}
+	}
+
+	function switchToExternalCDNForNonStandardSSLPort() {
+		const currentKDHost =
+			draft.keendnsMode === 'create' && keendnsAvailable
+				? previewKeenDNSFqdn
+				: draft.originHost || draft.publicDomain;
+		userEditedPublicPort = false;
+		autoFilledKeenDNSPublicPort = false;
+		draft.connectionWay = 'external_https';
+		draft.keepExistingConnectionScheme = false;
+		draft.publicPort = 443;
+		draft.publicDomain = '';
+		if (draft.useSeparateTgDomain && keendnsInfo?.domain) {
+			const base = keendnsInfo.domain.trim().toLowerCase().replace(/\.$/, '');
+			const tgHost = draft.tgPublicDomain.trim().toLowerCase().replace(/\.$/, '');
+			if (tgHost === base || tgHost.endsWith('.' + base)) {
+				draft.tgPublicDomain = '';
+			}
+		}
+		draft.originHost = currentKDHost;
+		draft.originScheme = 'https';
+		draft.originPort = effectiveKeenDNSSSLPort;
+	}
+
 	function setKeenDNSActionMode(mode: 'manual' | 'existing' | 'create') {
 		draft.keendnsMode = mode;
+		if (mode === 'manual') {
+			if (
+				draft.connectionWay === 'direct' &&
+				autoFilledKeenDNSPublicPort &&
+				!userEditedPublicPort
+			) {
+				draft.publicPort = 443;
+				autoFilledKeenDNSPublicPort = false;
+			}
+			return;
+		}
 		if (mode === 'existing' && compatibleKeenDNSPublications.length > 0) {
 			const first = compatibleKeenDNSPublications[0];
 			applyExistingPublication(first.label, first.fqdn);
 		} else if (mode === 'create') {
 			if (!draft.keendnsLabel) {
 				draft.keendnsLabel = 'connect';
+			}
+			if (draft.connectionWay === 'direct' && wantXray && !userEditedPublicPort && keendnsInfo?.ssl_port) {
+				draft.publicPort = effectiveKeenDNSSSLPort;
+				autoFilledKeenDNSPublicPort = true;
 			}
 			syncKeenDNSToAddresses();
 		}
@@ -672,10 +764,14 @@
 		if (draft.connectionWay === 'direct') {
 			draft.publicDomain = fqdn;
 			draft.originHost = fqdn;
+			if (wantXray && !userEditedPublicPort && keendnsInfo?.ssl_port) {
+				draft.publicPort = effectiveKeenDNSSSLPort;
+				autoFilledKeenDNSPublicPort = true;
+			}
 		} else {
 			draft.originHost = fqdn;
 			draft.originScheme = 'https';
-			draft.originPort = 443;
+			draft.originPort = effectiveKeenDNSSSLPort;
 		}
 	}
 
@@ -686,10 +782,14 @@
 		if (draft.connectionWay === 'direct') {
 			draft.publicDomain = fqdn;
 			draft.originHost = fqdn;
+			if (wantXray && !userEditedPublicPort && keendnsInfo?.ssl_port) {
+				draft.publicPort = effectiveKeenDNSSSLPort;
+				autoFilledKeenDNSPublicPort = true;
+			}
 		} else {
 			draft.originHost = fqdn;
 			draft.originScheme = 'https';
-			draft.originPort = 443;
+			draft.originPort = effectiveKeenDNSSSLPort;
 		}
 	}
 
@@ -1155,6 +1255,7 @@
 					onswitchtowebbridge={switchToWebBridgeFromCGNAT}
 					onswitchtowebonly={switchToWebBridgeOnly}
 					onswitchtovlessdomain={switchToVlessDomain}
+					onconnectionwaychange={handleConnectionWayChange}
 				/>
 			{:else if stepIndex === 2}
 				<ExtWizardStepAddresses
@@ -1194,6 +1295,11 @@
 					onswitchtowebbridge={switchToWebBridgeFromCGNAT}
 					onswitchtowebonly={switchToWebBridgeOnly}
 					onswitchtovlessdomain={switchToVlessDomain}
+					onswitchtoexternalcdn={switchToExternalCDNForNonStandardSSLPort}
+					onpublicportedit={() => {
+						userEditedPublicPort = true;
+						autoFilledKeenDNSPublicPort = false;
+					}}
 				/>
 			{:else if stepIndex === 3}
 				<ExtWizardStepEgress
@@ -1228,6 +1334,7 @@
 					{effectiveTlsDomain}
 					{keendnsAvailable}
 					{previewKeenDNSFqdn}
+					keendnsSslPort={keendnsInfo?.ssl_port}
 					{realityState}
 					{realityInitiallyEnabled}
 					{realityPort}

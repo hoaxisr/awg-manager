@@ -17,9 +17,11 @@ import {
 	directWanState,
 	doesStep2RequireNATConfirm,
 	draftNeedsWebIngress,
+	getEffectiveKeenDNSSSLPort,
 	isCloudKeenDNSHost,
 	isDraftEgressValid,
 	isGrayIPNetwork,
+	isKeenDNSCloudHTTPSPortAllowed,
 	isTgDirectOnlyDraft,
 	isValidMtprotoDirectPort,
 	pickDefaultKeenDNSActionMode,
@@ -1115,5 +1117,30 @@ describe('externalAccessModel', () => {
 				isTgDirectOnly: true,
 			})
 		).toBe(true);
+	});
+
+	it('resolves Keenetic effective SSL port and cloud-allowed HTTPS port checks', () => {
+		const baseKD = {
+			state: 'ready' as const,
+			enabled: true,
+			domain: 'home.netcraze.pro',
+			mode: 'cloud',
+			cert_ok: false,
+			publications: [],
+			wan_ip_private: true,
+		};
+
+		expect(getEffectiveKeenDNSSSLPort(null)).toBe(443);
+		expect(getEffectiveKeenDNSSSLPort(baseKD)).toBe(443);
+		expect(getEffectiveKeenDNSSSLPort({ ...baseKD, ssl_port: 8443 })).toBe(8443);
+		expect(getEffectiveKeenDNSSSLPort({ ...baseKD, ssl_port: 0 })).toBe(443);
+		expect(getEffectiveKeenDNSSSLPort({ ...baseKD, ssl_port: 70000 })).toBe(443);
+
+		expect(isKeenDNSCloudHTTPSPortAllowed(null)).toBe(true);
+		expect(isKeenDNSCloudHTTPSPortAllowed({ ...baseKD, ssl_port: 443, ssl_port_cloud_allowed: true })).toBe(true);
+		expect(isKeenDNSCloudHTTPSPortAllowed({ ...baseKD, ssl_port: 8443, ssl_port_cloud_allowed: true })).toBe(true);
+		expect(isKeenDNSCloudHTTPSPortAllowed({ ...baseKD, ssl_port: 4443, ssl_port_cloud_allowed: false })).toBe(false);
+		expect(isKeenDNSCloudHTTPSPortAllowed({ ...baseKD, ssl_port: 5443 })).toBe(true);
+		expect(isKeenDNSCloudHTTPSPortAllowed({ ...baseKD, ssl_port: 4443 })).toBe(false);
 	});
 });

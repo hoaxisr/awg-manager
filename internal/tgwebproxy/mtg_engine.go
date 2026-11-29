@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/9seconds/mtg/v2/antireplay"
@@ -224,6 +225,27 @@ func (e *MtgEngine) ConnectedCount() int64 {
 	return e.connected.Load()
 }
 
+// listenDirectDualStack binds the MTProto direct port on wildcard dual-stack
+// (":<port>", which sets IPV6_V6ONLY=0 on Linux and accepts both IPv4 LAN/WAN
+// and IPv6 clients), falling back to IPv4-only ("0.0.0.0:<port>") only when
+// the kernel does not support IPv6 sockets.
+func listenDirectDualStack(port int) (net.Listener, error) {
+	lis, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err == nil {
+		return lis, nil
+	}
+	if !isIPv6UnsupportedListenErr(err) {
+		return nil, err
+	}
+	return net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", port))
+}
+
+func isIPv6UnsupportedListenErr(err error) bool {
+	return errors.Is(err, syscall.EAFNOSUPPORT) ||
+		errors.Is(err, syscall.EPROTONOSUPPORT) ||
+		errors.Is(err, syscall.EADDRNOTAVAIL)
+}
+
 func (e *MtgEngine) startLocked(spec mtgActiveSpec, upstreams []UpstreamSpec) error {
 	var secrets []mtglib.Secret
 	if spec.AllSecretsCSV != "" {
@@ -288,12 +310,11 @@ func (e *MtgEngine) startLocked(spec mtgActiveSpec, upstreams []UpstreamSpec) er
 
 	var directLis net.Listener
 	if spec.DirectEnabled {
-		directAddr := fmt.Sprintf("0.0.0.0:%d", spec.DirectPort)
-		directLis, err = net.Listen("tcp", directAddr)
+		directLis, err = listenDirectDualStack(spec.DirectPort)
 		if err != nil {
 			proxy.Shutdown()
 			evStream.Shutdown()
-			return fmt.Errorf("listen mtg direct on %s: %w", directAddr, err)
+			return fmt.Errorf("listen mtg direct on :%d: %w", spec.DirectPort, err)
 		}
 	}
 

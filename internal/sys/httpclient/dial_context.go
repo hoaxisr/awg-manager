@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"strings"
 	"time"
@@ -23,9 +24,29 @@ func boundNetwork(ip net.IP) string {
 }
 
 func buildDialContext(bindIface string, dnsServers []string, connectTimeout time.Duration) func(context.Context, string, string) (net.Conn, error) {
+	return buildDialContextOpts(bindIface, dnsServers, connectTimeout, false)
+}
+
+func buildDialContextOpts(bindIface string, dnsServers []string, connectTimeout time.Duration, forceIPv4 bool) func(context.Context, string, string) (net.Conn, error) {
 	dialer := bindDialer(bindIface, connectTimeout)
 	bindIface = strings.TrimSpace(bindIface)
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if forceIPv4 {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if ip := net.ParseIP(host); ip != nil {
+				if ip.To4() == nil {
+					return nil, fmt.Errorf("httpclient: IPv6 address %q disallowed when ForceIPv4 is set", host)
+				}
+				return dialer.DialContext(ctx, "tcp4", net.JoinHostPort(ip.To4().String(), port))
+			}
+			if bindIface != "" {
+				return dialBoundHostOpts(ctx, dialer.DialContext, host, port, dnsServers, bindIface, true)
+			}
+			return dialer.DialContext(ctx, "tcp4", addr)
+		}
 		if bindIface != "" {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
@@ -33,7 +54,7 @@ func buildDialContext(bindIface string, dnsServers []string, connectTimeout time
 			}
 			ip := net.ParseIP(host)
 			if ip == nil {
-				return dialBoundHost(ctx, dialer.DialContext, host, port, dnsServers, bindIface)
+				return dialBoundHostOpts(ctx, dialer.DialContext, host, port, dnsServers, bindIface, false)
 			}
 			network = boundNetwork(ip)
 		}
@@ -45,6 +66,21 @@ func buildDialContext(bindIface string, dnsServers []string, connectTimeout time
 // резолва или соединения AAAA. Туннель без IPv4 иначе не проходит проверку (F132).
 func dialBoundHost(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error),
 	host, port string, dnsServers []string, bindIface string) (net.Conn, error) {
+	return dialBoundHostOpts(ctx, dial, host, port, dnsServers, bindIface, false)
+}
+
+func dialBoundHostOpts(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error),
+	host, port string, dnsServers []string, bindIface string, forceIPv4 bool) (net.Conn, error) {
+	if forceIPv4 {
+		if onlyIPv6Servers(dnsServers) {
+			return nil, fmt.Errorf("httpclient: cannot resolve IPv4 for %q using IPv6-only DNS servers", host)
+		}
+		ip4, err := ResolveIPv4Resilient(ctx, host, dnsServers, bindIface)
+		if err != nil {
+			return nil, err
+		}
+		return dial(ctx, "tcp4", net.JoinHostPort(ip4, port))
+	}
 	// DNS туннеля только по IPv6: шаг IPv4 заведомо пуст, а его откат на
 	// системный резолвер увёл бы имя мимо туннеля.
 	if onlyIPv6Servers(dnsServers) {

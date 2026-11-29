@@ -4,8 +4,13 @@
 	// Один блок на обе схемы подключения: прямую ('direct') и через внешний сервис ('ext').
 	import type { Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
+	import { Button } from '$lib/components/ui';
 	import type { KeenDNSDiscovery, KeenDNSPublication } from '$lib/types/serverWizard';
-	import type { validateKeenDNSLabelClient } from './externalAccessModel';
+	import {
+		getEffectiveKeenDNSSSLPort,
+		isKeenDNSCloudHTTPSPortAllowed,
+		type validateKeenDNSLabelClient,
+	} from './externalAccessModel';
 	import { AlertTriangle, Globe, Sparkles } from 'lucide-svelte';
 
 	type KeenDNSMode = 'manual' | 'existing' | 'create';
@@ -20,9 +25,14 @@
 		labelConflict: string;
 		previewFqdn: string;
 		publications: KeenDNSPublication[];
+		wantTgWeb?: boolean;
+		wantXray?: boolean;
+		publicPort?: number;
+		originPort?: number;
 		onsetmode: (mode: KeenDNSMode) => void;
 		onapplypublication: (label: string, fqdn: string) => void;
 		onsync: () => void;
+		onswitchtoexternalcdn?: () => void;
 		manual: Snippet;
 	}
 
@@ -36,13 +46,30 @@
 		labelConflict,
 		previewFqdn,
 		publications,
+		wantTgWeb = false,
+		wantXray = false,
+		publicPort,
+		originPort,
 		onsetmode,
 		onapplypublication,
 		onsync,
+		onswitchtoexternalcdn,
 		manual,
 	}: Props = $props();
 
 	const inputId = $derived(variant === 'direct' ? 'kd-label-direct' : 'kd-label-ext');
+	const effectiveSslPort = $derived(getEffectiveKeenDNSSSLPort(keendnsInfo));
+	const hasNonStandardSslPort = $derived(
+		Boolean(keendnsInfo?.ssl_port && keendnsInfo.ssl_port !== 443)
+	);
+	const cloudPortUnsupported = $derived(
+		Boolean(
+			keendnsInfo?.ssl_port &&
+				keendnsInfo.mode === 'cloud' &&
+				!isKeenDNSCloudHTTPSPortAllowed(keendnsInfo)
+		)
+	);
+	const previewPortSuffix = $derived(hasNonStandardSslPort ? `:${effectiveSslPort}` : '');
 </script>
 
 <div class="origin-box">
@@ -117,7 +144,7 @@
 						<div>
 							<div class="preview-line">
 								{variant === 'direct' ? m.servers_ext_wiz_kd_preview_direct() : m.servers_ext_wiz_kd_preview_ext()}
-								<strong class="mono">https://{previewFqdn}</strong>
+								<strong class="mono">https://{previewFqdn}{previewPortSuffix}</strong>
 							</div>
 							<div class="preview-sub">
 								{m.servers_ext_wiz_kd_preview_note_before()} (<code>system.configuration.save</code>){m.servers_ext_wiz_kd_preview_note_after()}
@@ -159,6 +186,56 @@
 		</div>
 	{:else}
 		{@render manual()}
+	{/if}
+
+	{#if mode !== 'manual' && keendnsAvailable && keendnsInfo}
+		{#if cloudPortUnsupported}
+			<div class="keendns-unavailable-box">
+				<AlertTriangle size={16} class="warn-icon" />
+				<div>
+					<div class="unavail-title">
+						{m.servers_ext_wiz_kd_cloud_port_title({ port: effectiveSslPort })}
+					</div>
+					<div class="unavail-desc">
+						{m.servers_ext_wiz_kd_cloud_port_desc()}
+					</div>
+				</div>
+			</div>
+		{/if}
+		{#if variant === 'direct' && hasNonStandardSslPort && wantTgWeb}
+			<div class="keendns-unavailable-box">
+				<AlertTriangle size={16} class="warn-icon" />
+				<div class="ssl-port-warn-body">
+					<div class="unavail-title">
+						{m.servers_ext_wiz_kd_tg_web_port_title({ port: effectiveSslPort })}
+					</div>
+					<div class="unavail-desc">
+						{m.servers_ext_wiz_kd_tg_web_port_desc({ port: effectiveSslPort })}
+					</div>
+					{#if onswitchtoexternalcdn && !cloudPortUnsupported}
+						<div>
+							<Button variant="secondary" size="sm" onclick={onswitchtoexternalcdn}>
+								{m.servers_ext_wiz_kd_switch_ext_cdn({ port: effectiveSslPort })}
+							</Button>
+						</div>
+					{/if}
+				</div>
+			</div>
+		{:else if variant === 'direct' && hasNonStandardSslPort && wantXray && publicPort === effectiveSslPort}
+			<div class="keendns-preview-box">
+				<Globe size={15} class="icon-info-soft" />
+				<div class="preview-line">
+					{m.servers_ext_wiz_kd_vless_port_note({ port: effectiveSslPort })}
+				</div>
+			</div>
+		{:else if variant === 'ext' && hasNonStandardSslPort && !cloudPortUnsupported && originPort === effectiveSslPort}
+			<div class="keendns-preview-box">
+				<Globe size={15} class="icon-info-soft" />
+				<div class="preview-line">
+					{m.servers_ext_wiz_kd_ext_origin_port_note({ port: effectiveSslPort })}
+				</div>
+			</div>
+		{/if}
 	{/if}
 </div>
 
@@ -277,6 +354,18 @@
 		font-size: 12px;
 		color: var(--color-text-secondary);
 		margin-top: 2px;
+	}
+
+	.ssl-port-warn-body {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		min-width: 0;
+		flex: 1;
+	}
+
+	.ssl-port-warn-body :global(button) {
+		white-space: normal;
 	}
 
 	.existing-pubs-list {

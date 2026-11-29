@@ -57,21 +57,23 @@ type WizardCapabilitiesResponse struct {
 }
 
 type WizardService struct {
-	coord                    CoordinatorBridge
-	xray                     XrayServerComponent
-	tg                       TgWebProxyComponent
-	disp                     DispatcherComponent
-	preflight                *PreflightEngine
-	fingerprint              *FingerprintEngine
-	planStore                *PlanStore
-	jobRunner                *JobRunner
-	egress                   *egress.Adapter
-	keendns                  serveringress.KeenDNSOperator
-	dialTimeout              func(network, address string, timeout time.Duration) (net.Conn, error)
-	httpDoer                 HTTPDoer
-	lookupHost               func(ctx context.Context, host string) ([]string, error)
-	tlsCertProbe             TLSCertProbeFunc
-	directWANFirewallChecker func(port int) (tgwebproxy.DirectWANFirewallState, error)
+	coord                      CoordinatorBridge
+	xray                       XrayServerComponent
+	tg                         TgWebProxyComponent
+	disp                       DispatcherComponent
+	preflight                  *PreflightEngine
+	fingerprint                *FingerprintEngine
+	planStore                  *PlanStore
+	jobRunner                  *JobRunner
+	egress                     *egress.Adapter
+	keendns                    serveringress.KeenDNSOperator
+	dialTimeout                func(network, address string, timeout time.Duration) (net.Conn, error)
+	httpDoer                   HTTPDoer
+	lookupHost                 func(ctx context.Context, host string) ([]string, error)
+	tlsCertProbe               TLSCertProbeFunc
+	tlsCertProbeWithPort       func(ctx context.Context, fqdn string, port int) (string, error)
+	directWANFirewallChecker   func(port int) (tgwebproxy.DirectWANFirewallState, error)
+	directWANFirewallV6Checker func(port int) (tgwebproxy.DirectWANFirewallState, error)
 }
 
 // HTTPDoer abstracts HTTP requests for readiness probing and testing.
@@ -125,9 +127,19 @@ func (s *WizardService) SetTLSCertProbe(fn TLSCertProbeFunc) {
 	s.tlsCertProbe = fn
 }
 
+// SetTLSCertProbeWithPort configures a TLS certificate verification probe that receives the target HTTPS port.
+func (s *WizardService) SetTLSCertProbeWithPort(fn func(ctx context.Context, fqdn string, port int) (string, error)) {
+	s.tlsCertProbeWithPort = fn
+}
+
 // SetDirectWANFirewallChecker configures a custom WAN firewall state probe for testing.
 func (s *WizardService) SetDirectWANFirewallChecker(fn func(port int) (tgwebproxy.DirectWANFirewallState, error)) {
 	s.directWANFirewallChecker = fn
+}
+
+// SetDirectWANFirewallV6Checker configures a custom IPv6 WAN firewall state probe for testing.
+func (s *WizardService) SetDirectWANFirewallV6Checker(fn func(port int) (tgwebproxy.DirectWANFirewallState, error)) {
+	s.directWANFirewallV6Checker = fn
 }
 
 func (s *WizardService) checkDirectWANFirewall(port int) (tgwebproxy.DirectWANFirewallState, error) {
@@ -137,12 +149,28 @@ func (s *WizardService) checkDirectWANFirewall(port int) (tgwebproxy.DirectWANFi
 	return tgwebproxy.CheckDirectWANFirewall(port)
 }
 
-func (s *WizardService) probeFQDNCertStatus(ctx context.Context, fqdn string) string {
+func (s *WizardService) checkDirectWANFirewallV6(port int) (tgwebproxy.DirectWANFirewallState, error) {
+	if s.directWANFirewallV6Checker != nil {
+		return s.directWANFirewallV6Checker(port)
+	}
+	return tgwebproxy.CheckDirectWANFirewallV6(port)
+}
+
+func (s *WizardService) probeFQDNCertStatus(ctx context.Context, fqdn string, sslPort int) string {
 	fqdn = strings.TrimSpace(fqdn)
-	if fqdn == "" || s.tlsCertProbe == nil {
+	if fqdn == "" || (s.tlsCertProbeWithPort == nil && s.tlsCertProbe == nil) {
 		return "not_checked"
 	}
-	status, err := s.tlsCertProbe(ctx, fqdn)
+	if sslPort <= 0 || sslPort > 65535 {
+		sslPort = 443
+	}
+	var status string
+	var err error
+	if s.tlsCertProbeWithPort != nil {
+		status, err = s.tlsCertProbeWithPort(ctx, fqdn, sslPort)
+	} else {
+		status, err = s.tlsCertProbe(ctx, fqdn)
+	}
 	switch status {
 	case "ready":
 		if err == nil {
@@ -1055,7 +1083,7 @@ func (s *WizardService) executeApplyJob(ctx context.Context, jobID string, rec *
 		if disc.BaseFQDN != "" {
 			creds.KeenDNSFQDN = rec.Desired.KeenDNSLabel + "." + disc.BaseFQDN
 		}
-		creds.KeenDNSCertStatus = s.probeFQDNCertStatus(ctx, creds.KeenDNSFQDN)
+		creds.KeenDNSCertStatus = s.probeFQDNCertStatus(ctx, creds.KeenDNSFQDN, disc.SSLPort)
 	}
 
 	// Phase 4: Succeeded (plan was already marked consumed in OnPointOfNoReturn)

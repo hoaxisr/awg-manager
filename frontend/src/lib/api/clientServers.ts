@@ -685,6 +685,16 @@ export class ServersClient extends SystemClient {
 				: Boolean(domain) && state !== 'unconfigured' && state !== 'unsupported' && mode !== 'disabled';
 		// Never infer per-FQDN certificate validity from generic ssl_enabled or acme_v2 flags.
 		const certOk = kd.cert_ok !== undefined ? Boolean(kd.cert_ok) : false;
+		const sslEnabled = kd.ssl_enabled !== undefined ? Boolean(kd.ssl_enabled) : undefined;
+		const rawSslPort = Number(kd.ssl_port);
+		const sslPort =
+			Number.isInteger(rawSslPort) && rawSslPort >= 1 && rawSslPort <= 65535
+				? rawSslPort
+				: undefined;
+		const sslPortCloudAllowed =
+			kd.ssl_port_cloud_allowed !== undefined
+				? Boolean(kd.ssl_port_cloud_allowed)
+				: undefined;
 		const rawPubs: unknown[] = Array.isArray(kd.publications)
 			? kd.publications
 			: Array.isArray(kd.existing_publications)
@@ -732,6 +742,9 @@ export class ServersClient extends SystemClient {
 			wan_ip: str(kd.wan_ip) || str(kd.wan_address),
 			wan_ip_private:
 				kd.wan_ip_private !== undefined ? Boolean(kd.wan_ip_private) : Boolean(kd.wan_private),
+			ssl_enabled: sslEnabled,
+			ssl_port: sslPort,
+			ssl_port_cloud_allowed: sslPortCloudAllowed,
 		};
 	}
 
