@@ -44,7 +44,6 @@ type mockRuntimePackages struct {
 	versions                map[string]string
 	installs, removes       int
 	failInstall, failRemove bool
-	failNextInstall         bool
 	entered, release        chan struct{}
 }
 
@@ -65,10 +64,6 @@ func (m *mockRuntimePackages) Install(ctx context.Context, p string) error {
 	m.mu.Lock()
 	m.installs++
 	fail := m.failInstall
-	if m.failNextInstall {
-		fail = true
-		m.failNextInstall = false
-	}
 	m.mu.Unlock()
 	if m.entered != nil {
 		close(m.entered)
@@ -205,6 +200,15 @@ func runtimeFixture(t *testing.T) (*OnDemandInstaller, *mockRuntimePackages, []b
 	inst.SetDownloader(&mockFircDownloader{blobs: map[string][]byte{spec.PackageURL: b}})
 	inst.SetFreeDiskFn(func(string) (int64, bool) { return 256 << 20, true })
 	return inst, pm, b
+}
+
+func writeFixtureIPK(t *testing.T, blob []byte) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "runtime.ipk")
+	if err := os.WriteFile(p, blob, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func TestOnDemandInstaller_PackagedLifecycle(t *testing.T) {
@@ -444,23 +448,6 @@ func TestOnDemandInstaller_OrphanedLeftoversRepairAndUninstall(t *testing.T) {
 	}
 	if st := instClean.GetInstallStatus(ctx, nil, false); st.State != InstallStateNotInstalled {
 		t.Fatalf("expected State=%q after orphan uninstall, got %+v", InstallStateNotInstalled, st)
-	}
-}
-
-func TestRuntimeUpgradeFailureRestoresPreviousPackage(t *testing.T) {
-	i, pm, _ := runtimeFixture(t)
-	if err := i.Install(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	pm.failNextInstall = true
-	if err := i.Install(context.Background()); err == nil {
-		t.Fatal("expected upgrade failure")
-	}
-	if st := i.GetInstallStatus(context.Background(), nil, false); st.State != InstallStateInstalled || st.InstalledVersion != "0.7.0-1" {
-		t.Fatalf("previous runtime not restored: %+v", st)
-	}
-	if pm.installs != 3 {
-		t.Fatalf("expected initial install, failed upgrade and rollback; got %d", pm.installs)
 	}
 }
 

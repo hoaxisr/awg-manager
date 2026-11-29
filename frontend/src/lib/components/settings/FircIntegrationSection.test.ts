@@ -192,7 +192,7 @@ describe('FIRC runtime settings', () => {
 		await waitFor(() => expect(repairBtn).toBeEnabled());
 		expect(removeBtn).toBeDisabled();
 	});
-	it('keeps both Install FIRC and Remove FIRC disabled when activeEngine is true and cleanly installed', async () => {
+	it('hides Install and keeps Remove disabled when activeEngine is true and cleanly installed', async () => {
 		status.mockResolvedValue({
 			...base,
 			state: 'installed',
@@ -202,10 +202,9 @@ describe('FIRC runtime settings', () => {
 			tunvlessPresent: true,
 		});
 		render(FircIntegrationSection);
-		const installBtn = await screen.findByRole('button', { name: /Установить AWGM Route|Install AWGM Route/ });
-		const removeBtn = screen.getByRole('button', { name: /Удалить AWGM Route|Remove AWGM Route/ });
-		await waitFor(() => expect(installBtn).toBeDisabled());
+		const removeBtn = await screen.findByRole('button', { name: /Удалить AWGM Route|Remove AWGM Route/ });
 		expect(removeBtn).toBeDisabled();
+		expect(screen.queryByRole('button', { name: /Установить AWGM Route|Install AWGM Route/ })).not.toBeInTheDocument();
 	});
 	it('renders action error in alert without disabling retry', async () => {
 		install.mockRejectedValueOnce(new Error('temporary opkg lock'));
@@ -219,7 +218,7 @@ describe('FIRC runtime settings', () => {
 		await waitFor(() => expect(install).toHaveBeenCalledTimes(2));
 	});
 
-	it('confirms active runtime upgrade, displays rollback and dependent services notice, and shows updating progress', async () => {
+	it('confirms active runtime upgrade, displays dependent services notice, and shows updating progress', async () => {
 		status
 			.mockResolvedValueOnce({
 				...base,
@@ -252,7 +251,6 @@ describe('FIRC runtime settings', () => {
 
 		expect(await screen.findByText(/0\.7\.0-1.*0\.8\.0-1/)).toBeInTheDocument();
 		expect(screen.getByText(/Dependent services will briefly reconnect.*awg_server, vless_xhttp_server|Зависимые сервисы ненадолго переподключатся.*awg_server, vless_xhttp_server/)).toBeInTheDocument();
-		expect(screen.getByText(/rollback|откатится/i)).toBeInTheDocument();
 
 		const buttons = screen.getAllByRole('button', { name: /Обновить AWGM Route|Update AWGM Route/ });
 		await fireEvent.click(buttons[buttons.length - 1]);

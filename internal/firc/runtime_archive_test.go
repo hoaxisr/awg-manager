@@ -10,11 +10,11 @@ import (
 )
 
 func TestRuntimeArchiveRejectsOwnershipSideEffects(t *testing.T) {
-	i, _, _ := runtimeFixture(t)
+	i, _, blob := runtimeFixture(t)
 	if err := i.Install(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	pkg := filepath.Join(i.layout.RootDir, "opt/var/cache/awg-manager/firc-runtime/verified.ipk")
+	pkg := writeFixtureIPK(t, blob)
 	raw, err := os.ReadFile(pkg)
 	if err != nil {
 		t.Fatal(err)
@@ -125,28 +125,14 @@ func TestRuntimePackagesAllArchitectures(t *testing.T) {
 	}
 }
 
-func TestRuntimeReinstallWorksFromVerifiedCache(t *testing.T) {
-	i, _, _ := runtimeFixture(t)
-	if err := i.Install(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := i.Uninstall(context.Background(), nil, false, false); err != nil {
-		t.Fatal(err)
-	}
-	i.SetDownloader(nil)
-	if err := i.Install(context.Background()); err != nil {
-		t.Fatalf("offline reinstall: %v", err)
-	}
-}
-
 func TestInstalledRuntimeVerifiedAgainstArtifact(t *testing.T) {
 	for _, rel := range []string{"opt/etc/firc/SHA256SUMS", "opt/etc/init.d/S99firc", "opt/share/licenses/awg-firc-runtime/LICENSE", "opt/etc/ndm/iflayerchanged.d/100-firc"} {
 		t.Run(rel, func(t *testing.T) {
-			i, _, _ := runtimeFixture(t)
+			i, _, blob := runtimeFixture(t)
 			if err := i.Install(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			pkg := filepath.Join(i.layout.RootDir, "opt/var/cache/awg-manager/firc-runtime/verified.ipk")
+			pkg := writeFixtureIPK(t, blob)
 			if err := verifyInstalledRuntime(pkg, i.arch, i.spec.Version, i.layout); err != nil {
 				t.Fatal(err)
 			}
@@ -259,8 +245,8 @@ func TestVerifyRuntimeIPK_LegacyPackageName(t *testing.T) {
 	}
 }
 
-// VerifyRuntimeIPK сверяет скрипты побайтово, а откат обновления ставит IPK прошлой
-// сборки из кэша: правка скрипта оставит без отката всех, у кого рантайм стоит.
+// VerifyRuntimeIPK сверяет скрипты побайтово, а закреплённый выпуск рантайма
+// собран раньше панели: правка скрипта отвергнет уже опубликованный IPK.
 func TestRuntimeLifecycleScripts_Unchanged(t *testing.T) {
 	for name, c := range map[string]struct{ script, sha string }{
 		"postinst": {runtimePostinst, "b9c318b96ad8f053810b160fd3efe683a364e194a5fca13a9c49939256569dfc"},

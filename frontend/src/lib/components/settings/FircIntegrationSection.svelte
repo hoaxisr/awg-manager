@@ -81,8 +81,8 @@
 	const upgradeConfirmSecondary = $derived.by(() => {
 		const baseMsg =
 			status?.activeEngine || status?.state === 'running'
-				? m.firc_runtime_upgrade_confirm_active({ current: installedVersion })
-				: m.firc_runtime_upgrade_confirm_idle({ current: installedVersion });
+				? m.firc_runtime_upgrade_confirm_active()
+				: m.firc_runtime_upgrade_confirm_idle();
 		if (status?.dependentServices?.length) {
 			return `${baseMsg} ${m.firc_runtime_upgrade_confirm_dependents({ services: status.dependentServices.join(', ') })}`;
 		}
@@ -199,7 +199,7 @@
 					<Button size="sm" onclick={() => (confirmUpgrade = true)} disabled={upgradeDisabled}>
 						{m.firc_runtime_upgrade()}
 					</Button>
-				{:else}
+				{:else if status.state !== 'installed' && status.state !== 'running'}
 					<Button size="sm" onclick={() => act('install')} disabled={installDisabled}>
 						{status?.state === 'recovery_required' ? m.firc_runtime_repair() : m.firc_runtime_install()}
 					</Button>

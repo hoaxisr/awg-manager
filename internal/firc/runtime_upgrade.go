@@ -2,15 +2,13 @@ package firc
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 )
 
-// StartUpgrade reserves an asynchronous transactional upgrade of awg-firc-runtime
+// StartUpgrade reserves an asynchronous upgrade of awg-firc-runtime
 // and runs it under the runtime mutation lock so active engines safely restart.
 func (i *OnDemandInstaller) StartUpgrade(op *Operator) error {
 	if err := i.reserve("upgrade"); err != nil {
@@ -19,7 +17,7 @@ func (i *OnDemandInstaller) StartUpgrade(op *Operator) error {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		i.prewarmVerifiedIPK(ctx)
+		i.prewarmIPK(ctx)
 		i.runWithRuntimeLock(op, func() {
 			i.finish(i.upgradeRuntimeLocked(ctx, op))
 		})
@@ -28,13 +26,12 @@ func (i *OnDemandInstaller) StartUpgrade(op *Operator) error {
 }
 
 // Upgrade synchronously upgrades awg-firc-runtime to the configured release spec,
-// downloading and verifying the new package before stopping an active daemon and
-// rolling back to the cached previous package on failure.
+// downloading and verifying the new package before stopping an active daemon.
 func (i *OnDemandInstaller) Upgrade(ctx context.Context, op *Operator) error {
 	if err := i.reserve("upgrade"); err != nil {
 		return err
 	}
-	i.prewarmVerifiedIPK(ctx)
+	i.prewarmIPK(ctx)
 	var err error
 	i.runWithRuntimeLock(op, func() {
 		err = i.upgradeRuntimeLocked(ctx, op)
@@ -72,6 +69,7 @@ func (i *OnDemandInstaller) waitRuntimeStopped(ctx context.Context, op *Operator
 }
 
 func (i *OnDemandInstaller) upgradeRuntimeLocked(ctx context.Context, op *Operator) (result error) {
+	defer i.cleanRuntimeCache()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -136,163 +134,32 @@ func (i *OnDemandInstaller) upgradeRuntimeLocked(ctx context.Context, op *Operat
 		wasDisabled = !os.IsNotExist(statErr)
 	}
 
-	cache := i.rootPath("/opt/var/cache/awg-manager/firc-runtime")
-	previousIPK, backupErr := i.verifyPreviousRuntimeBackup(cache, previousVersion)
-	if backupErr != nil {
-		return fmt.Errorf("%w: %v", ErrUpgradeBackupMissing, backupErr)
-	}
-	previousReceiptBytes, err := os.ReadFile(filepath.Join(cache, "installed.json"))
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUpgradeBackupMissing, err)
-	}
-
-	required := spec.PackageSize*4 + (16 << 20)
-	if i.freeDisk == nil {
-		return errors.New("firc: free-space probe unavailable")
-	}
-	free, ok := i.freeDisk(filepath.Dir(i.layout.FircdBin))
-	if !ok {
-		return errors.New("firc: cannot verify free disk space")
-	}
-	if free < required {
-		return ErrInsufficientDisk
-	}
-
-	if err := os.MkdirAll(cache, 0700); err != nil {
-		return err
-	}
-	i.pruneRuntimeCache(cache)
-	stage, err := os.MkdirTemp(cache, "upgrade-stage-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(stage)
-
-	ipk := filepath.Join(stage, "runtime.ipk")
 	i.setProgress(0.1)
-	if err := i.prepareVerifiedRuntimeIPK(ctx, cache, ipk, spec); err != nil {
-		return err
-	}
-	if spec.Version == previousVersion {
-		return ErrAlreadyUpToDate
-	}
-
-	payload, err := runtimePackageContents(ipk, i.arch, spec.Version)
+	ipk, err := i.prepareVerifiedRuntimeIPK(ctx, spec)
 	if err != nil {
 		return err
-	}
-	var unpacked int64
-	for _, entry := range payload {
-		unpacked += entry.header.Size
-	}
-	free, ok = i.freeDisk(cache)
-	if !ok {
-		return errors.New("cannot verify free space before package upgrade")
-	}
-	if free < unpacked+2*spec.PackageSize+(16<<20) {
-		return ErrInsufficientDisk
 	}
 	i.setProgress(0.35)
 
-	ipkData, err := os.ReadFile(ipk)
-	if err != nil {
-		return err
-	}
-	if err := persistRuntimeIPKCache(cache, ipkData, spec); err != nil {
-		return err
-	}
-
-	if err := i.saveOperation(runtimeOperation{
-		Action:          "upgrade",
-		Pending:         true,
-		PreviousVersion: previousVersion,
-		TargetVersion:   spec.Version,
-	}); err != nil {
-		return err
-	}
-
 	stopped := false
 	mutated := false
-	completed := false
+	verified := false
 	defer func() {
-		if completed {
-			j := runtimeOperation{
-				Action:          "upgrade",
-				Pending:         false,
-				PreviousVersion: previousVersion,
-				TargetVersion:   spec.Version,
-			}
-			if result != nil {
-				j.Error = result.Error()
-			}
-			if saveErr := i.saveOperation(j); saveErr != nil {
-				result = errors.Join(result, fmt.Errorf("persist runtime upgrade journal: %w", saveErr))
-			}
-			return
-		}
-		if result == nil {
-			return
-		}
-
-		rollbackCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-
-		rollbackOK := true
-		if mutated {
-			if op != nil && (i.isCurrentlyRunning(rollbackCtx, op) || i.isTunvlessCurrentlyRunning(rollbackCtx)) {
-				if stopErr := op.stopRuntime(rollbackCtx); stopErr != nil {
-					rollbackOK = false
-					result = errors.Join(result, fmt.Errorf("stop failed upgraded runtime during rollback: %w", stopErr))
-				} else if waitErr := i.waitRuntimeStopped(rollbackCtx, op, 10*time.Second); waitErr != nil {
-					rollbackOK = false
-					result = errors.Join(result, fmt.Errorf("wait stopped upgraded runtime during rollback: %w", waitErr))
-				}
-			}
-			if rollbackOK {
-				if rbErr := i.packages.Install(rollbackCtx, previousIPK); rbErr != nil {
-					rollbackOK = false
-					result = errors.Join(result, fmt.Errorf("runtime rollback failed: %w", rbErr))
-				}
-			}
-			if rollbackOK {
-				v, vErr := i.packages.Version(rollbackCtx, RuntimePackageName)
-				if vErr != nil || v != previousVersion {
-					rollbackOK = false
-					result = errors.Join(result, fmt.Errorf("runtime rollback version verification failed: %q: %v", v, vErr))
-				}
-			}
-			if rollbackOK {
-				if layErr := verifyInstalledRuntime(previousIPK, i.arch, previousVersion, i.layout); layErr != nil {
-					rollbackOK = false
-					result = errors.Join(result, fmt.Errorf("runtime rollback layout verification failed: %w", layErr))
-				}
-			}
-			if rollbackOK {
-				if recErr := atomicWriteYAMLFile(filepath.Join(cache, "installed.json"), previousReceiptBytes, 0600); recErr != nil {
-					rollbackOK = false
-					result = errors.Join(result, fmt.Errorf("restore previous runtime receipt during rollback: %w", recErr))
-				}
+		// Пакет не тронут — возвращаем демон, который сами остановили.
+		if result != nil && !mutated && stopped && !wasDisabled {
+			restartCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if err := op.startRuntime(restartCtx); err != nil {
+				result = errors.Join(result, fmt.Errorf("restart AWGM Route after cancelled upgrade: %w", err))
 			}
 		}
-
-		if rollbackOK && stopped && wasRunning && !wasDisabled && op != nil {
-			if startErr := op.startRuntime(rollbackCtx); startErr != nil {
-				rollbackOK = false
-				result = errors.Join(result, fmt.Errorf("restart previous runtime after rollback: %w", startErr))
-			} else if !i.isCurrentlyRunning(rollbackCtx, op) {
-				rollbackOK = false
-				result = errors.Join(result, errors.New("previous runtime did not become ready after rollback"))
-			}
+		// Незавершённой операция остаётся, только если пакет мог встать не целиком.
+		j := runtimeOperation{Action: "upgrade", Pending: mutated && !verified}
+		if result != nil {
+			j.Error = result.Error()
 		}
-
-		if saveErr := i.saveOperation(runtimeOperation{
-			Action:          "upgrade",
-			Pending:         mutated && !rollbackOK,
-			PreviousVersion: previousVersion,
-			TargetVersion:   spec.Version,
-			Error:           result.Error(),
-		}); saveErr != nil {
-			result = errors.Join(result, fmt.Errorf("persist runtime upgrade rollback journal: %w", saveErr))
+		if err := i.saveOperation(j); err != nil {
+			result = errors.Join(result, fmt.Errorf("persist runtime upgrade journal: %w", err))
 		}
 	}()
 
@@ -314,6 +181,10 @@ func (i *OnDemandInstaller) upgradeRuntimeLocked(ctx context.Context, op *Operat
 		}
 	}
 
+	// Pending — только перед opkg: прерывание раньше пакет не трогает.
+	if err := i.saveOperation(runtimeOperation{Action: "upgrade", Pending: true}); err != nil {
+		return err
+	}
 	mutated = true
 	i.setProgress(0.6)
 	if err := i.packages.Install(ctx, ipk); err != nil {
@@ -331,6 +202,7 @@ func (i *OnDemandInstaller) upgradeRuntimeLocked(ctx context.Context, op *Operat
 	if err := verifyInstalledRuntime(ipk, i.arch, spec.Version, i.layout); err != nil {
 		return fmt.Errorf("%w: %v", ErrLayoutIncomplete, err)
 	}
+	verified = true
 
 	i.setProgress(0.88)
 	if wasRunning && !wasDisabled && op != nil {
@@ -342,14 +214,5 @@ func (i *OnDemandInstaller) upgradeRuntimeLocked(ctx context.Context, op *Operat
 		}
 	}
 
-	receipt, err := json.Marshal(spec)
-	if err != nil {
-		return err
-	}
-	if err := atomicWriteYAMLFile(filepath.Join(cache, "installed.json"), receipt, 0600); err != nil {
-		return err
-	}
-
-	completed = true
 	return nil
 }

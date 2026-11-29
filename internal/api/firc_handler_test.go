@@ -2009,7 +2009,7 @@ func TestFircHandler_UpgradeRuntime_ActiveAndPreconditions(t *testing.T) {
 		t.Fatalf("expected running 0.8.0-awgm.5 with updateAvailable=false, got %+v", stAfter)
 	}
 
-	// 5. Rollback over HTTP when upgraded daemon crashes on boot.
+	// 5. Upgraded daemon crashes on boot: the new package stays, the error is surfaced.
 	specV3, bytesV3 := buildIPK("0.8.0-awgm.6")
 	muxV3, _ := makeHandler(specV3, bytesV3)
 	attempts := 0
@@ -2029,9 +2029,9 @@ func TestFircHandler_UpgradeRuntime_ActiveAndPreconditions(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 upgrade_started for v3, got %d (%s)", rec.Code, rec.Body.String())
 	}
-	stRollback := waitDone(t, muxV3)
-	if stRollback.State != firc.InstallStateRunning || stRollback.InstalledVersion != "0.8.0-awgm.5" || !stRollback.UpdateAvailable || !strings.Contains(stRollback.Error, "v3 boot failure") {
-		t.Fatalf("expected rolled back running 0.8.0-awgm.5 with error surfaced, got %+v", stRollback)
+	stFailed := waitDone(t, muxV3)
+	if stFailed.State != firc.InstallStateInstalled || stFailed.InstalledVersion != "0.8.0-awgm.6" || !strings.Contains(stFailed.Error, "v3 boot failure") {
+		t.Fatalf("expected installed 0.8.0-awgm.6 with error surfaced, got %+v", stFailed)
 	}
 }
 

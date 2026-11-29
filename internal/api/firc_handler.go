@@ -500,7 +500,7 @@ func (h *FircHandler) handleInstall(w http.ResponseWriter, r *http.Request) {
 }
 
 // @Summary Upgrade the installed FIRC runtime package
-// @Description Downloads and verifies the target runtime IPK before restarting an active FIRC daemon and rolling back automatically on failure.
+// @Description Downloads and verifies the target runtime IPK before restarting an active FIRC daemon; a failed package install is fixed by repair.
 // @Tags firc
 // @Produce json
 // @Security CookieAuth
