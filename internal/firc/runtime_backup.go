@@ -2,7 +2,6 @@ package firc
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -21,11 +20,13 @@ func (i *OnDemandInstaller) rootPath(absOrSlash string) string {
 // RecoverPendingOperationOnStartup inspects firc-runtime-operation.json during
 // manager startup before any automatic sing-box migration or FIRC daemon start.
 // If a previous package operation was interrupted:
-// install/uninstall are reconciled against the verified cache/receipt or fail closed.
+// uninstall is completed, an interrupted install/upgrade fails closed until repair.
 func (i *OnDemandInstaller) RecoverPendingOperationOnStartup(ctx context.Context, op *Operator) error {
 	if err := i.reserve("recover_startup"); err != nil {
 		return err
 	}
+	// И копии IPK, оставленные прежними версиями.
+	i.cleanRuntimeCache()
 	var err error
 	func() {
 		if i.lockRuntime != nil {
@@ -81,29 +82,6 @@ func (i *OnDemandInstaller) recoverPendingLocked(ctx context.Context, op *Operat
 		return i.saveOperation(runtimeOperation{Action: "uninstall", Pending: false})
 
 	case "install", "upgrade":
-		if i.packages == nil {
-			return errors.New("runtime package manager unavailable for pending install recovery")
-		}
-		cache := i.rootPath("/opt/var/cache/awg-manager/firc-runtime")
-		receiptBytes, rErr := os.ReadFile(filepath.Join(cache, "installed.json"))
-		if rErr == nil {
-			var receipt FircBinarySpec
-			if json.Unmarshal(receiptBytes, &receipt) == nil && receipt.IsAvailable() {
-				cachedIPK := filepath.Join(cache, "runtime-"+receipt.PackageSHA256+".ipk")
-				if VerifyFileSHA256(cachedIPK, receipt.PackageSHA256) == nil && VerifyRuntimeIPK(cachedIPK, i.arch, receipt.Version) == nil {
-					ver, verErr := i.packages.Version(ctx, RuntimePackageName)
-					if verErr != nil || ver != receipt.Version || verifyInstalledRuntime(cachedIPK, i.arch, receipt.Version, i.layout) != nil {
-						if instErr := i.packages.Install(ctx, cachedIPK); instErr != nil {
-							return fmt.Errorf("reinstall verified runtime package during startup recovery: %w", instErr)
-						}
-						ver, verErr = i.packages.Version(ctx, RuntimePackageName)
-					}
-					if verErr == nil && ver == receipt.Version && verifyInstalledRuntime(cachedIPK, i.arch, receipt.Version, i.layout) == nil {
-						return i.saveOperation(runtimeOperation{Action: priorOp.Action, Pending: false})
-					}
-				}
-			}
-		}
 		return errors.New("interrupted runtime install requires recovery before starting AWGM Route")
 
 	case AbandonedExternalMigration:
@@ -133,7 +111,7 @@ const AbandonedExternalMigration = "migrate_external"
 // ExternalMigrationBackupDir — копия настроек, которую оставил тот переезд. Сам
 // каталог не трогаем: в нём может быть единственный экземпляр настроек.
 func (i *OnDemandInstaller) ExternalMigrationBackupDir() string {
-	return i.rootPath("/opt/var/cache/awg-manager/firc-runtime/external-migration-backup")
+	return i.rootPath(runtimeCacheDir + "/external-migration-backup")
 }
 
 func (i *OnDemandInstaller) isCurrentlyRunning(ctx context.Context, op *Operator) bool {

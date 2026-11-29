@@ -36,8 +36,7 @@ var runtimeVersionPattern = regexp.MustCompile(`^[0-9][A-Za-z0-9.+~_-]{0,95}$`)
 func validRuntimeVersion(s string) bool { return runtimeVersionPattern.MatchString(s) }
 
 type RuntimePackageManager interface {
-	// Refresh обновляет списки пакетов. Зовётся до остановки и снятия рантайма;
-	// откат и восстановление ставят уже стоявшую версию и обходятся без него.
+	// Refresh обновляет списки пакетов. Зовётся до остановки и снятия рантайма.
 	Refresh(context.Context) error
 	Install(context.Context, string) error
 	Remove(context.Context, string) error
@@ -209,11 +208,9 @@ func (i *OnDemandInstaller) operationPath() string {
 }
 
 type runtimeOperation struct {
-	Action          string `json:"action"`
-	Pending         bool   `json:"pending"`
-	PreviousVersion string `json:"previousVersion,omitempty"`
-	TargetVersion   string `json:"targetVersion,omitempty"`
-	Error           string `json:"error,omitempty"`
+	Action  string `json:"action"`
+	Pending bool   `json:"pending"`
+	Error   string `json:"error,omitempty"`
 }
 
 func (i *OnDemandInstaller) readOperation() (runtimeOperation, error) {
@@ -346,34 +343,10 @@ func (i *OnDemandInstaller) isRuntimeMissingOrBroken(ctx context.Context, op *Op
 	return false
 }
 
-func (i *OnDemandInstaller) verifyPreviousRuntimeBackup(cache, previousVersion string) (string, error) {
-	var receipt FircBinarySpec
-	b, err := os.ReadFile(filepath.Join(cache, "installed.json"))
-	if err != nil {
-		return "", fmt.Errorf("verified backup of installed runtime required before upgrade: %w", err)
-	}
-	if err := json.Unmarshal(b, &receipt); err != nil {
-		return "", err
-	}
-	if !receipt.IsAvailable() {
-		return "", errors.New("invalid installed runtime backup receipt")
-	}
-	previousIPK := filepath.Join(cache, "runtime-"+receipt.PackageSHA256+".ipk")
-	if receipt.Version != previousVersion {
-		return "", errors.New("installed runtime backup version mismatch")
-	}
-	if err := VerifyFileSHA256(previousIPK, receipt.PackageSHA256); err != nil {
-		return "", err
-	}
-	if err := VerifyRuntimeIPK(previousIPK, i.arch, previousVersion); err != nil {
-		return "", err
-	}
-	return previousIPK, nil
-}
-
 func (i *OnDemandInstaller) packageOperation(ctx context.Context, action string, op *Operator, selected, purge bool) (result error) {
+	defer i.cleanRuntimeCache()
 	if action == "install" {
-		i.prewarmVerifiedIPK(ctx)
+		i.prewarmIPK(ctx)
 	}
 	if i.lockRuntime != nil {
 		unlock := i.lockRuntime()
@@ -430,13 +403,6 @@ func (i *OnDemandInstaller) packageOperation(ctx context.Context, action string,
 	if journalErr != nil {
 		return fmt.Errorf("cannot read runtime recovery journal: %w", journalErr)
 	}
-	if action == "install" {
-		// До отметки Pending: после неё уборка сочла бы операцию незавершённой.
-		i.pruneRuntimeCache(i.rootPath("/opt/var/cache/awg-manager/firc-runtime"))
-	}
-	if err := i.saveOperation(runtimeOperation{Action: action, Pending: true}); err != nil {
-		return err
-	}
 	mutated := false
 	defer func() {
 		j := runtimeOperation{Action: action, Pending: result != nil && (mutated || priorOperation.Pending)}
@@ -448,6 +414,9 @@ func (i *OnDemandInstaller) packageOperation(ctx context.Context, action string,
 		}
 	}()
 	if action == "uninstall" {
+		if err := i.saveOperation(runtimeOperation{Action: action, Pending: true}); err != nil {
+			return err
+		}
 		mutated = true
 		pkgVer, verErr := i.packages.Version(ctx, RuntimePackageName)
 		if verErr != nil || pkgVer != "" {
@@ -474,86 +443,30 @@ func (i *OnDemandInstaller) packageOperation(ctx context.Context, action string,
 		}
 		return nil
 	}
-	required := spec.PackageSize*4 + (16 << 20)
-	if i.freeDisk == nil {
-		return errors.New("firc: free-space probe unavailable")
-	}
-	free, ok := i.freeDisk(filepath.Dir(i.layout.FircdBin))
-	if !ok {
-		return errors.New("firc: cannot verify free disk space")
-	}
-	if free < required {
-		return ErrInsufficientDisk
-	}
-	cache := filepath.Join(i.layout.RootDir, "/opt/var/cache/awg-manager/firc-runtime")
-	if err := os.MkdirAll(cache, 0700); err != nil {
-		return err
-	}
 	previousVersion, verErr := i.packages.Version(ctx, RuntimePackageName)
-	opkgStatusBroken := false
 	if verErr != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		opkgStatusBroken = true
 		previousVersion = ""
 	}
-	hadPreviousPackage := previousVersion != ""
-	runtimeBroken := priorOperation.Pending || opkgStatusBroken || missingOrBroken
-	previousIPK := ""
-	if previousVersion != "" {
-		var backupErr error
-		previousIPK, backupErr = i.verifyPreviousRuntimeBackup(cache, previousVersion)
-		if backupErr != nil {
-			if !runtimeBroken {
-				return backupErr
-			}
-			previousVersion = ""
-			previousIPK = ""
-		}
-	}
-	stage, err := os.MkdirTemp(cache, "stage-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(stage)
-	ipk := filepath.Join(stage, "runtime.ipk")
 	i.setProgress(.1)
-	if err := i.prepareVerifiedRuntimeIPK(ctx, cache, ipk, spec); err != nil {
-		return err
-	}
-	payload, err := runtimePackageContents(ipk, i.arch, spec.Version)
+	ipk, err := i.prepareVerifiedRuntimeIPK(ctx, spec)
 	if err != nil {
 		return err
-	}
-	var unpacked int64
-	for _, entry := range payload {
-		unpacked += entry.header.Size
-	}
-	free, ok = i.freeDisk(cache)
-	if !ok {
-		return errors.New("cannot verify free space before package activation")
-	}
-	if free < unpacked+2*spec.PackageSize+(16<<20) {
-		return ErrInsufficientDisk
 	}
 	i.setProgress(.5)
-	// Retain an authenticated artifact for offline repair if opkg is interrupted.
-	data, err := os.ReadFile(ipk)
-	if err != nil {
-		return err
-	}
-	if err := persistRuntimeIPKCache(cache, data, spec); err != nil {
-		return err
-	}
 	// Провал не отменяет установку: зависимости могут уже стоять (F933).
 	refreshErr := i.packages.Refresh(ctx)
 	// Загрузка шла минутами: за это время могли поставить сторонний firc.
 	if err := i.checkNotForeign(); err != nil {
 		return err
 	}
+	if err := i.saveOperation(runtimeOperation{Action: action, Pending: true}); err != nil {
+		return err
+	}
 	mutated = true
-	if !hadPreviousPackage {
+	if previousVersion == "" {
 		if err := i.cleanupOrphanedRuntimeFiles(); err != nil {
 			return err
 		}
@@ -561,27 +474,6 @@ func (i *OnDemandInstaller) packageOperation(ctx context.Context, action string,
 			return err
 		}
 	}
-	defer func() {
-		if result == nil || previousVersion == "" {
-			return
-		}
-		rollbackCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-		if err := i.packages.Install(rollbackCtx, previousIPK); err != nil {
-			result = errors.Join(result, fmt.Errorf("runtime rollback failed: %w", err))
-			return
-		}
-		v, err := i.packages.Version(rollbackCtx, RuntimePackageName)
-		if err != nil || v != previousVersion {
-			result = errors.Join(result, fmt.Errorf("runtime rollback version verification failed: %q: %v", v, err))
-			return
-		}
-		if err := verifyInstalledRuntime(previousIPK, i.arch, previousVersion, i.layout); err != nil {
-			result = errors.Join(result, fmt.Errorf("runtime rollback layout verification failed: %w", err))
-			return
-		}
-		mutated = false
-	}()
 	if err := i.packages.Install(ctx, ipk); err != nil {
 		return fmt.Errorf("opkg failed; verified reinstall required: %w", errors.Join(err, refreshErr))
 	}
@@ -595,13 +487,6 @@ func (i *OnDemandInstaller) packageOperation(ctx context.Context, action string,
 	}
 	if err := verifyInstalledRuntime(ipk, i.arch, spec.Version, i.layout); err != nil {
 		return fmt.Errorf("%w: %v", ErrLayoutIncomplete, err)
-	}
-	receipt, err := json.Marshal(spec)
-	if err != nil {
-		return err
-	}
-	if err := atomicWriteYAMLFile(filepath.Join(cache, "installed.json"), receipt, 0600); err != nil {
-		return err
 	}
 	return nil
 }
@@ -632,95 +517,58 @@ func downloadRuntimeArtifact(ctx context.Context, dl Downloader, spec FircBinary
 	return lastErr
 }
 
-// prepareVerifiedRuntimeIPK кладёт проверенный IPK рантайма в ipk: из кэша, если
-// там он же, иначе скачивает.
-func (i *OnDemandInstaller) prepareVerifiedRuntimeIPK(ctx context.Context, cache, ipk string, spec FircBinarySpec) error {
-	verifiedCache := filepath.Join(cache, "verified.ipk")
-	if VerifyFileSHA256(verifiedCache, spec.PackageSHA256) == nil {
-		b, err := os.ReadFile(verifiedCache)
-		if err != nil {
-			return err
+const (
+	runtimeCacheDir   = "/opt/var/cache/awg-manager/firc-runtime"
+	downloadedIPKName = "runtime.ipk"
+)
+
+// prepareVerifiedRuntimeIPK отдаёт путь к проверенному IPK рантайма: скачанный
+// заранее, иначе качает.
+func (i *OnDemandInstaller) prepareVerifiedRuntimeIPK(ctx context.Context, spec FircBinarySpec) (string, error) {
+	cache := i.rootPath(runtimeCacheDir)
+	ipk := filepath.Join(cache, downloadedIPKName)
+	if VerifyFileSHA256(ipk, spec.PackageSHA256) != nil {
+		// Место проверяется до загрузки: сам IPK входит в требование.
+		i.cleanRuntimeCache()
+		if err := i.checkFreeSpace(filepath.Dir(i.layout.FircdBin), requiredInstallBytes(spec)); err != nil {
+			return "", err
 		}
-		if err := os.WriteFile(ipk, b, 0600); err != nil {
-			return err
+		if err := os.MkdirAll(cache, 0700); err != nil {
+			return "", err
 		}
-	} else if err := downloadRuntimeArtifact(ctx, i.downloader, spec, ipk); err != nil {
-		return err
+		if err := downloadRuntimeArtifact(ctx, i.downloader, spec, ipk); err != nil {
+			return "", err
+		}
+		if err := VerifyFileSHA256(ipk, spec.PackageSHA256); err != nil {
+			return "", fmt.Errorf("%w: %v", ErrSHA256Mismatch, err)
+		}
 	}
-	if err := VerifyFileSHA256(ipk, spec.PackageSHA256); err != nil {
-		return fmt.Errorf("%w: %v", ErrSHA256Mismatch, err)
-	}
-	return VerifyRuntimeIPK(ipk, i.arch, spec.Version)
+	return ipk, VerifyRuntimeIPK(ipk, i.arch, spec.Version)
 }
 
-func persistRuntimeIPKCache(cache string, data []byte, spec FircBinarySpec) error {
-	if err := atomicWriteYAMLFile(filepath.Join(cache, "verified.ipk"), data, 0600); err != nil {
-		return err
-	}
-	return atomicWriteYAMLFile(filepath.Join(cache, "runtime-"+spec.PackageSHA256+".ipk"), data, 0600)
-}
-
-// pruneRuntimeCache убирает из кэша рантайма то, что осталось от прошлых
-// операций: IPK прежних версий (каждый до 32 МиБ на /opt) и stage-каталоги
-// оборванных операций. Хранится только IPK установленной версии — его ждёт
-// откат следующего обновления. При незавершённой операции ничего не трогаем:
-// её восстановлению нужен свой IPK. Зовётся под runtime-локом до отметки
-// Pending текущей операции. Каталог кэша при удалении awg-manager не трогаем:
-// рантайм FIRC — отдельный пакет и остаётся, а без installed.json и его IPK
-// не обновится и не откатится.
-func (i *OnDemandInstaller) pruneRuntimeCache(cache string) {
-	if i.PendingOperationAction() != "" {
-		return
-	}
-	keep := ""
-	if b, err := os.ReadFile(filepath.Join(cache, "installed.json")); err == nil {
-		var receipt FircBinarySpec
-		if json.Unmarshal(b, &receipt) == nil {
-			keep = "runtime-" + receipt.PackageSHA256 + ".ipk"
-		}
-	}
+// cleanRuntimeCache стирает всё из каталога загрузки, кроме копии настроек от прежнего переезда: IPK между операциями не храним.
+func (i *OnDemandInstaller) cleanRuntimeCache() {
+	cache := i.rootPath(runtimeCacheDir)
 	entries, err := os.ReadDir(cache)
 	if err != nil {
 		return
 	}
+	backup := filepath.Base(i.ExternalMigrationBackupDir())
 	for _, e := range entries {
-		name := e.Name()
-		switch {
-		case e.IsDir() && (strings.HasPrefix(name, "stage-") || strings.HasPrefix(name, "upgrade-stage-") ||
-			strings.HasPrefix(name, ".firc-runtime-verify-")):
-		case !e.IsDir() && strings.HasPrefix(name, "runtime-") && strings.HasSuffix(name, ".ipk") && name != keep:
-		default:
-			continue
+		if e.Name() != backup {
+			_ = os.RemoveAll(filepath.Join(cache, e.Name()))
 		}
-		_ = os.RemoveAll(filepath.Join(cache, name))
 	}
 }
 
-// prewarmVerifiedIPK скачивает IPK рантайма в verified.ipk ДО runtime-лока:
-// загрузка идёт до 10 минут, и держать на ней лок значило бы блокировать
-// старт/стоп FIRC и правки маршрутизации. От параллельных операций установщика
-// защищает reserve(). Под локом prepareVerifiedRuntimeIPK находит файл по SHA,
-// проверяет его как обычно и не качает заново. Ошибка здесь не важна: путь
-// под локом повторит загрузку и покажет её.
-func (i *OnDemandInstaller) prewarmVerifiedIPK(ctx context.Context) {
+// prewarmIPK скачивает IPK рантайма ДО runtime-лока: загрузка идёт до 10 минут,
+// и держать на ней лок значило бы блокировать старт/стоп FIRC и правки
+// маршрутизации. От параллельных операций установщика защищает reserve().
+// Ошибка здесь не важна: путь под локом повторит загрузку и покажет её.
+func (i *OnDemandInstaller) prewarmIPK(ctx context.Context) {
 	spec := i.spec
 	if !spec.IsAvailable() || i.checkNotForeign() != nil {
 		return
 	}
-	cache := i.rootPath("/opt/var/cache/awg-manager/firc-runtime")
-	verified := filepath.Join(cache, "verified.ipk")
-	if VerifyFileSHA256(verified, spec.PackageSHA256) == nil {
-		return
-	}
-	if os.MkdirAll(cache, 0700) != nil {
-		return
-	}
-	tmp := filepath.Join(cache, ".prewarm.ipk")
-	defer os.Remove(tmp)
-	if downloadRuntimeArtifact(ctx, i.downloader, spec, tmp) != nil {
-		return
-	}
-	if VerifyFileSHA256(tmp, spec.PackageSHA256) == nil {
-		_ = os.Rename(tmp, verified)
-	}
+	_, _ = i.prepareVerifiedRuntimeIPK(ctx, spec)
 }

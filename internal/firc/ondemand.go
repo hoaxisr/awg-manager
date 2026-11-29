@@ -3,6 +3,7 @@ package firc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -191,13 +192,28 @@ var (
 	ErrRuntimeNotInstalled   = errors.New("firc: runtime package is not installed; install it first")
 	ErrAlreadyUpToDate       = errors.New("firc: runtime is already at the latest available version")
 	ErrUpgradeRequiresRepair = errors.New("firc: runtime requires recovery before upgrading; run repair first")
-	ErrUpgradeBackupMissing  = errors.New("firc: verified backup of installed runtime is required before upgrading")
 )
 
-const (
-	diskReserveBytes int64 = 16 << 20
-	downloadMaxBytes int64 = 32 << 20 // 32 MiB per binary max
-)
+const downloadMaxBytes int64 = 32 << 20 // 32 MiB per binary max
+
+// requiredInstallBytes — свободное место, без которого установку не начинаем.
+func requiredInstallBytes(spec FircBinarySpec) int64 {
+	return spec.PackageSize*2 + 2<<20
+}
+
+func (odi *OnDemandInstaller) checkFreeSpace(dir string, need int64) error {
+	if odi.freeDisk == nil {
+		return errors.New("firc: free-space probe unavailable")
+	}
+	free, ok := odi.freeDisk(dir)
+	if !ok {
+		return errors.New("firc: cannot verify free disk space")
+	}
+	if free < need {
+		return fmt.Errorf("%w: need %.1f MiB, free %.1f MiB", ErrInsufficientDisk, float64(need)/(1<<20), float64(free)/(1<<20))
+	}
+	return nil
+}
 
 // GetInstallStatus returns the current FIRC installation status.
 func (odi *OnDemandInstaller) GetInstallStatus(ctx context.Context, op *Operator, isSelected bool) InstallStatus {
@@ -272,7 +288,8 @@ func (odi *OnDemandInstaller) GetInstallStatus(ctx context.Context, op *Operator
 		lastErr = packageErr.Error()
 	} else if journalErr != nil {
 		lastErr = journalErr.Error()
-	} else if journal.Error != "" {
+	} else if journal.Error != "" && lastErr == "" {
+		// Журнал — для ошибок прошлого запуска; ошибка этого запуска свежее.
 		lastErr = journal.Error
 	}
 
@@ -311,6 +328,13 @@ func (odi *OnDemandInstaller) GetInstallStatus(ctx context.Context, op *Operator
 		state = InstallStateInstalled
 	}
 
+	// Неудачная установка устарела, если пакет с тех пор появился (поставили
+	// через opkg): операцию, оставившую след, держит Pending и сюда не пускает.
+	if (state == InstallStateInstalled || state == InstallStateRunning) &&
+		journal.Action == "install" && lastErr == journal.Error {
+		lastErr = ""
+	}
+
 	updateAvailable := available &&
 		(state == InstallStateInstalled || state == InstallStateRunning) &&
 		installedVer != "" &&
@@ -338,8 +362,7 @@ func (odi *OnDemandInstaller) GetInstallStatus(ctx context.Context, op *Operator
 		ForeignConfigDir:  odi.foreignConfigDir(),
 	}
 
-	required := odi.spec.PackageSize*4 + diskReserveBytes
-	status.RequiredDiskBytes = required
+	status.RequiredDiskBytes = requiredInstallBytes(odi.spec)
 	if odi.freeDisk != nil {
 		if free, ok := odi.freeDisk(filepath.Dir(odi.layout.FircdBin)); ok {
 			status.FreeDiskBytes = free

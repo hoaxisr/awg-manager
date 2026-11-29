@@ -12216,7 +12216,7 @@ paths:
   /firc/upgrade:
     post:
       description: Downloads and verifies the target runtime IPK before restarting
-        an active FIRC daemon and rolling back automatically on failure.
+        an active FIRC daemon; a failed package install is fixed by repair.
       produces:
       - application/json
       responses:

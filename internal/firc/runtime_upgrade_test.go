@@ -14,16 +14,15 @@ import (
 )
 
 type upgradeMockPackages struct {
-	mu              sync.Mutex
-	root            string
-	arch            string
-	versions        map[string]string
-	installs        int
-	failInstall     bool
-	failNextInstall bool
-	onInstall       func(ver string)
-	refreshes       int
-	onRefresh       func()
+	mu          sync.Mutex
+	root        string
+	arch        string
+	versions    map[string]string
+	installs    int
+	failInstall bool
+	onInstall   func(ver string)
+	refreshes   int
+	onRefresh   func()
 }
 
 func (m *upgradeMockPackages) Refresh(context.Context) error {
@@ -54,10 +53,6 @@ func (m *upgradeMockPackages) Install(_ context.Context, p string) error {
 	m.mu.Lock()
 	m.installs++
 	fail := m.failInstall
-	if m.failNextInstall {
-		fail = true
-		m.failNextInstall = false
-	}
 	onInstall := m.onInstall
 	m.mu.Unlock()
 
@@ -308,20 +303,16 @@ func TestOnDemandInstaller_UpgradeActiveRunningSuccess(t *testing.T) {
 	}
 }
 
-func TestOnDemandInstaller_UpgradeRollbackOnStartFailure(t *testing.T) {
+func TestOnDemandInstaller_UpgradeStartFailureKeepsNewPackage(t *testing.T) {
 	ctx := context.Background()
 	root, pm, dl, op, running, _, specV2, _, _ := setupUpgradeFixture(t)
 	running.Store(true)
 
 	startAttempts := 0
-	var receiptDuringFirstBoot string
 	op.SetLifecycleHooks(
 		func(context.Context) error {
 			startAttempts++
 			if startAttempts == 1 {
-				if raw, err := os.ReadFile(filepath.Join(root, "opt", "var", "cache", "awg-manager", "firc-runtime", "installed.json")); err == nil {
-					receiptDuringFirstBoot = string(raw)
-				}
 				return errors.New("new fircd crashed on boot")
 			}
 			running.Store(true)
@@ -346,18 +337,14 @@ func TestOnDemandInstaller_UpgradeRollbackOnStartFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "new fircd crashed on boot") {
 		t.Fatalf("expected startup failure error, got %v", err)
 	}
-	if !strings.Contains(receiptDuringFirstBoot, `"0.7.0-1"`) || strings.Contains(receiptDuringFirstBoot, `"0.8.0-1"`) {
-		t.Fatalf("expected installed.json receipt to stay at 0.7.0-1 until post-start health check passes, got %q", receiptDuringFirstBoot)
-	}
-
-	// Посев и само обновление; откат без update.
-	if pm.refreshes != 2 || pm.installs != 3 {
-		t.Fatalf("refreshes=%d installs=%d, want 2 and 3", pm.refreshes, pm.installs)
+	// Прежнюю версию не возвращаем: посев и одно обновление.
+	if pm.installs != 2 {
+		t.Fatalf("installs=%d, want 2", pm.installs)
 	}
 
 	st := inst.GetInstallStatus(ctx, op, true)
-	if st.State != InstallStateRunning || st.InstalledVersion != "0.7.0-1" || !st.UpdateAvailable {
-		t.Fatalf("expected rolled back running 0.7.0-1 with updateAvailable=true, got %+v", st)
+	if st.State != InstallStateInstalled || st.InstalledVersion != "0.8.0-1" || !strings.Contains(st.Error, "new fircd crashed on boot") {
+		t.Fatalf("expected installed 0.8.0-1 with startup error, got %+v", st)
 	}
 	journal, jErr := inst.readOperation()
 	if jErr != nil || journal.Pending || !strings.Contains(journal.Error, "new fircd crashed on boot") {
@@ -398,42 +385,11 @@ func TestOnDemandInstaller_UpgradeDownloadFailureDoesNotStopRunningDaemon(t *tes
 	}
 }
 
-func TestOnDemandInstaller_UpgradeMissingBackupFailsClosedWithoutStopping(t *testing.T) {
-	ctx := context.Background()
-	root, pm, dl, op, running, _, specV2, _, _ := setupUpgradeFixture(t)
-	running.Store(true)
-
-	var stops atomic.Int32
-	op.SetLifecycleHooks(
-		func(context.Context) error { running.Store(true); return nil },
-		func(context.Context) error { stops.Add(1); running.Store(false); return nil },
-	)
-	if err := os.Remove(filepath.Join(root, "opt/var/cache/awg-manager/firc-runtime/installed.json")); err != nil {
-		t.Fatal(err)
-	}
-
-	inst := NewOnDemandInstaller("aarch64-3.10", specV2)
-	inst.SetPackageLayout(DefaultPackageLayout(root))
-	inst.SetPackageManager(pm)
-	inst.SetDownloader(dl)
-	inst.SetFreeDiskFn(func(string) (int64, bool) { return 256 << 20, true })
-	inst.SetEngineActiveChecker(func() bool { return true })
-	inst.SetFircRunningChecker(func(context.Context) bool { return running.Load() })
-	inst.SetTunvlessRunningChecker(func(context.Context) bool { return false })
-
-	if err := inst.Upgrade(ctx, op); !errors.Is(err, ErrUpgradeBackupMissing) {
-		t.Fatalf("expected ErrUpgradeBackupMissing, got %v", err)
-	}
-	if stops.Load() != 0 {
-		t.Fatalf("expected 0 stop calls when backup is missing, got %d", stops.Load())
-	}
-}
-
 func TestOnDemandInstaller_UpgradeInterruptedStartupRecovery(t *testing.T) {
 	ctx := context.Background()
 	root, pm, dl, op, _, _, specV2, _, _ := setupUpgradeFixture(t)
 
-	// Simulate crash mid-upgrade after opkg started mutating files/version, before installed.json updated to 0.8.0-1.
+	// Simulate crash mid-upgrade after opkg started mutating files and version.
 	pm.mu.Lock()
 	pm.version(RuntimePackageName, "0.8.0-1")
 	pm.mu.Unlock()
@@ -446,29 +402,24 @@ func TestOnDemandInstaller_UpgradeInterruptedStartupRecovery(t *testing.T) {
 	inst.SetDownloader(dl)
 	inst.SetFreeDiskFn(func(string) (int64, bool) { return 256 << 20, true })
 
-	if err := inst.saveOperation(runtimeOperation{
-		Action:          "upgrade",
-		Pending:         true,
-		PreviousVersion: "0.7.0-1",
-		TargetVersion:   "0.8.0-1",
-	}); err != nil {
+	if err := inst.saveOperation(runtimeOperation{Action: "upgrade", Pending: true}); err != nil {
 		t.Fatal(err)
 	}
 
 	fresh := NewOnDemandInstaller("aarch64-3.10", specV2)
 	fresh.SetPackageLayout(DefaultPackageLayout(root))
 	fresh.SetPackageManager(pm)
-	if err := fresh.RecoverPendingOperationOnStartup(ctx, op); err != nil {
-		t.Fatalf("RecoverPendingOperationOnStartup failed: %v", err)
+	if err := fresh.RecoverPendingOperationOnStartup(ctx, op); err == nil {
+		t.Fatal("interrupted upgrade must block startup until repair")
 	}
-
-	st := fresh.GetInstallStatus(ctx, op, true)
-	if st.State != InstallStateInstalled || st.InstalledVersion != "0.7.0-1" || !st.UpdateAvailable {
-		t.Fatalf("expected recovered 0.7.0-1 runtime with updateAvailable=true, got %+v", st)
+	if st := fresh.GetInstallStatus(ctx, op, true); st.State != InstallStateRecoveryNeeded {
+		t.Fatalf("expected recovery_required, got %+v", st)
 	}
-	journal, err := fresh.readOperation()
-	if err != nil || journal.Pending || journal.Action != "upgrade" {
-		t.Fatalf("expected cleared upgrade recovery journal, got %+v (err=%v)", journal, err)
+	if err := inst.Install(ctx); err != nil {
+		t.Fatalf("repair: %v", err)
+	}
+	if st := fresh.GetInstallStatus(ctx, op, false); st.State != InstallStateInstalled || st.InstalledVersion != "0.8.0-1" {
+		t.Fatalf("after repair: %+v", st)
 	}
 }
 
@@ -524,5 +475,50 @@ func TestOnDemandInstaller_UpgradePreconditions(t *testing.T) {
 	instDep.SetDependencyChecker(func(context.Context) ([]string, error) { return nil, depErr })
 	if err := instDep.Upgrade(ctx, opDep); !errors.Is(err, depErr) {
 		t.Fatalf("expected dependency probe error, got %v", err)
+	}
+}
+
+// Остановка не удалась — пакет не тронут: демон поднимается обратно, восстановление
+// не требуется. Сбой opkg — требуется, демон не запускаем.
+func TestOnDemandInstaller_UpgradeFailureAroundOpkg(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		failStop, failOpkg bool
+		wantStarts         int32
+		wantPending        bool
+	}{
+		{name: "stop fails", failStop: true, wantStarts: 1},
+		{name: "opkg fails", failOpkg: true, wantPending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, pm, dl, op, running, _, specV2, _, _ := setupUpgradeFixture(t)
+			running.Store(true)
+			pm.failInstall = tc.failOpkg
+			var starts atomic.Int32
+			inst := NewOnDemandInstaller("aarch64-3.10", specV2)
+			inst.SetPackageLayout(DefaultPackageLayout(root))
+			inst.SetPackageManager(pm)
+			inst.SetDownloader(dl)
+			inst.SetFreeDiskFn(func(string) (int64, bool) { return 256 << 20, true })
+			inst.SetFircRunningChecker(func(context.Context) bool { return running.Load() })
+			inst.SetTunvlessRunningChecker(func(context.Context) bool { return false })
+			op.SetLifecycleHooks(
+				func(context.Context) error { starts.Add(1); running.Store(true); return nil },
+				func(context.Context) error {
+					if tc.failStop {
+						return errors.New("stop failed")
+					}
+					running.Store(false)
+					return nil
+				},
+			)
+			if err := inst.Upgrade(context.Background(), op); err == nil {
+				t.Fatal("expected failure")
+			}
+			j, err := inst.readOperation()
+			if err != nil || j.Pending != tc.wantPending || starts.Load() != tc.wantStarts {
+				t.Fatalf("journal %+v (%v), starts %d", j, err, starts.Load())
+			}
+		})
 	}
 }
