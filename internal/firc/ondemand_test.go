@@ -59,6 +59,8 @@ func (m *mockRuntimePackages) Version(_ context.Context, name string) (string, e
 	}
 	return "", nil
 }
+func (m *mockRuntimePackages) Refresh(context.Context) error { return nil }
+
 func (m *mockRuntimePackages) Install(ctx context.Context, p string) error {
 	m.mu.Lock()
 	m.installs++

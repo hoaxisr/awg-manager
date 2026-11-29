@@ -20,6 +20,8 @@ type fakeStartupRuntimeManager struct {
 	ver string
 }
 
+func (f *fakeStartupRuntimeManager) Refresh(context.Context) error { return nil }
+
 func (f *fakeStartupRuntimeManager) Install(context.Context, string) error {
 	f.ver = "0.7.0-1"
 	return nil

@@ -783,6 +783,8 @@ func (m *apiMockPkgMgr) Version(_ context.Context, name string) (string, error) 
 	return "", nil
 }
 
+func (m *apiMockPkgMgr) Refresh(context.Context) error { return nil }
+
 func (m *apiMockPkgMgr) Install(_ context.Context, ipkPath string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
