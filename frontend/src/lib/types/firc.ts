@@ -731,6 +731,8 @@ export interface FircExtConfig {
 	keenDnsCloud: FircKeenDNSCloudConfig;
 	serverRouting: FircServerRoutingConfig;
 	availableServers?: FircInboundServerItem[];
+	/** Подсети, вписанные в devices.allow самим awg-manager (только в ответе). */
+	managedSubnets?: string[];
 	/** Группа → прокси-группа, чью проверку она наследует; меняется сохранением групп. */
 	groupLinks?: Record<string, string> | null;
 }

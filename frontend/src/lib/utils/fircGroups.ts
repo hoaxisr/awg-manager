@@ -1459,6 +1459,8 @@ export function emptyExtConfig(): FircExtConfig {
 /** Ответ fircGetExt с умолчаниями на месте отсутствующих разделов. */
 export function normalizeExtConfig(ext: FircExtConfig): FircExtConfig {
 	const empty = emptyExtConfig();
+	// Подсети пулов системных VPN-серверов зависят от роутера: прячем вместе с постоянными.
+	for (const cidr of ext.managedSubnets ?? []) MANAGED_SERVER_SUBNETS.add(cidr);
 	return {
 		proxyGroups: ext.proxyGroups ?? [],
 		globalTarget: ext.globalTarget,

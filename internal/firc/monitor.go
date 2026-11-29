@@ -138,10 +138,10 @@ type parsedCIDRSource struct {
 }
 
 func buildCIDRSources(sr ServerRoutingConfig) []parsedCIDRSource {
-	return buildCIDRSourcesWithWG(sr, nil, false)
+	return buildCIDRSourcesWithWG(sr, nil, false, defaultPoolSubnets)
 }
 
-func buildCIDRSourcesWithWG(sr ServerRoutingConfig, wgServers []DynamicWGServer, hasProvider bool) []parsedCIDRSource {
+func buildCIDRSourcesWithWG(sr ServerRoutingConfig, wgServers []DynamicWGServer, hasProvider bool, pools map[string][]string) []parsedCIDRSource {
 	type spec struct {
 		cidr string
 		id   string
@@ -165,16 +165,15 @@ func buildCIDRSourcesWithWG(sr ServerRoutingConfig, wgServers []DynamicWGServer,
 			spec{"172.16.6.0/24", "keenetic_wg"},
 		)
 	}
+	for _, id := range []string{"keenetic_sstp", "keenetic_l2tp", "keenetic_ikev2", "keenetic_ikev1", "keenetic_pptp", "keenetic_oc"} {
+		for _, cidr := range pools[id] {
+			specs = append(specs, spec{cidr, id})
+		}
+	}
 	specs = append(specs,
 		spec{"10.66.0.0/16", "wdtt_server"},
 		spec{"10.70.0.0/16", "wdtt_server"},
 		spec{"10.77.0.0/16", "openflux_server"},
-		spec{"172.16.7.0/24", "keenetic_sstp"},
-		spec{"172.16.2.0/24", "keenetic_l2tp"},
-		spec{"172.20.8.0/24", "keenetic_ikev2"},
-		spec{"172.20.0.0/24", "keenetic_ikev1"},
-		spec{"172.16.1.0/24", "keenetic_pptp"},
-		spec{"172.16.3.0/24", "keenetic_oc"},
 		spec{"192.168.0.0/16", "lan_br0"},
 	)
 	var out []parsedCIDRSource
@@ -623,7 +622,7 @@ func (op *Operator) getMonitorSnapshot(ctx context.Context, running, withClients
 			enabledWG[srv.ID] = true
 		}
 	}
-	cidrs := buildCIDRSourcesWithWG(ext.ServerRouting, wgServers, hasWGProvider)
+	cidrs := buildCIDRSourcesWithWG(ext.ServerRouting, wgServers, hasWGProvider, op.cachedPoolSubnets())
 
 	var fextDNS map[string][2]uint64
 	var fircDNS map[string][2]uint64
