@@ -50,7 +50,7 @@ func TestProxyDefaultDeviceID(t *testing.T) {
 	if got := proxyDefaultDeviceID(context.Background(), sysGetter{hang: true}); !random.MatchString(got) {
 		t.Fatalf("hang: ждали случайный id, got %q", got)
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(start); d > 10*time.Second {
 		t.Fatalf("зависший RCI держал %v", d)
 	}
 	a := proxyDefaultDeviceID(context.Background(), sysGetter{})

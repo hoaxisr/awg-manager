@@ -61,7 +61,7 @@ func TestSetOnChange_FiresOnDelete(t *testing.T) {
 	}
 	select {
 	case <-fired:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("onChange не вызван после Delete")
 	}
 }

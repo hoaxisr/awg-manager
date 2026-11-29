@@ -69,7 +69,7 @@ func TestKillPIDFile_ForeignProcess_NoSignal(t *testing.T) {
 // примерно раз на 25 прогонов пакета.
 func waitExeced(t *testing.T, pid int, argv0 string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if childproc.MatchesAnyBinary(pid, argv0) {
 			return
@@ -187,7 +187,7 @@ func TestKillPIDFile_EscalationKillsHelperGroup(t *testing.T) {
 	waitExeced(t, pid, "wdtt-client")
 
 	var helperPID int
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		raw, err := os.ReadFile(helperPidPath)
 		if err == nil && strings.TrimSpace(string(raw)) != "" {
@@ -215,7 +215,7 @@ func TestKillPIDFile_EscalationKillsHelperGroup(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("родительский процесс должен быть убит эскалацией")
 	}
 
@@ -231,7 +231,7 @@ func TestKillPIDFile_EscalationKillsHelperGroup(t *testing.T) {
 	}()
 	select {
 	case <-killed:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("хелпер (pid %d) в той же группе всё ещё жив — group-kill не сработал", helperPID)
 	}
 
@@ -246,6 +246,9 @@ func TestKillPIDFile_EscalationKillsHelperGroup(t *testing.T) {
 // шлёт KILL, который trap не видит. Ровно это раньше не различалось: у
 // одиночного sleep обе формы kill выглядели одинаково.
 func TestKillPIDFile_TerminateReachesHelperGroup(t *testing.T) {
+	wait := orphanKillWait
+	orphanKillWait = 30 * time.Second // эскалация KILL не должна обогнать trap
+	t.Cleanup(func() { orphanKillWait = wait })
 	dir := t.TempDir()
 	helperPidPath := filepath.Join(dir, "helper.pid")
 	markPath := filepath.Join(dir, "helper.term")
@@ -273,7 +276,7 @@ func TestKillPIDFile_TerminateReachesHelperGroup(t *testing.T) {
 	})
 
 	waitExeced(t, pid, "wdtt-client")
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(readyPath); err == nil {
 			break
@@ -287,7 +290,7 @@ func TestKillPIDFile_TerminateReachesHelperGroup(t *testing.T) {
 	}
 	killPIDFile(path, wdttBinaryNames)
 
-	deadline = time.Now().Add(orphanKillWait + 5*time.Second)
+	deadline = time.Now().Add(orphanKillWait + 10*time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(markPath); err == nil {
 			return

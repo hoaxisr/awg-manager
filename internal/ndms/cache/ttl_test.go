@@ -6,7 +6,7 @@ import (
 )
 
 func TestTTL_SetGetFresh(t *testing.T) {
-	c := NewTTL[string, int](50 * time.Millisecond)
+	c := NewTTL[string, int](time.Minute)
 	c.Set("k", 42)
 	v, ok := c.Get("k")
 	if !ok || v != 42 {

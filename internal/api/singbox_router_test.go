@@ -414,7 +414,7 @@ func TestRouterSwitchMode_CallsService(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("want 200, got %d (body: %s)", rr.Code, rr.Body.String())
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if svc.switchedTarget() == "fakeip-tun" {
 			break
@@ -436,7 +436,7 @@ func TestRouterSwitchMode_PolicyTun(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("want 200, got %d (body: %s)", rr.Code, rr.Body.String())
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if svc.switchedTarget() == "policy-tun" {
 			break

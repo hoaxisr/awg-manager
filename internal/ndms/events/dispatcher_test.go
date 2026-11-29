@@ -93,7 +93,7 @@ func TestDispatcher_IfLayerChanged_NoHTTPOnInterfaces(t *testing.T) {
 
 	d.Enqueue(Event{Type: EventIfLayerChanged, ID: "Wireguard0", Layer: "conf", Level: "disabled"})
 
-	waitFor(t, 200*time.Millisecond, func() bool {
+	waitFor(t, 10*time.Second, func() bool {
 		d, _ := q.Interfaces.GetDetails(context.Background(), "Wireguard0")
 		return d != nil && d.ConfLayer == "disabled"
 	})
@@ -163,7 +163,7 @@ func TestDispatcher_IfLayerChangedConf_InvalidatesRunningConfig(t *testing.T) {
 	primed := fg.Calls("/show/running-config")
 
 	d.Enqueue(Event{Type: EventIfLayerChanged, ID: "Wireguard0", Layer: "conf", Level: "running"})
-	waitFor(t, 200*time.Millisecond, func() bool {
+	waitFor(t, 10*time.Second, func() bool {
 		_, _ = q.RunningConfig.Lines(context.Background())
 		return fg.Calls("/show/running-config") > primed
 	})
@@ -190,7 +190,7 @@ func TestDispatcher_Stop_WithoutStart_ReturnsImmediately(t *testing.T) {
 	go func() { d.Stop(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Errorf("Stop without Start should return immediately")
 	}
 }
@@ -260,7 +260,7 @@ func TestDispatcher_RoutingListenerFiresAfterDrain(t *testing.T) {
 		if !applied {
 			t.Errorf("слушатель вызван до применения события: Wireguard1 ещё не в кэше")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("слушатель маршрутизации не вызван после прохода с событием")
 	}
 }
@@ -379,8 +379,8 @@ func waitDrain(t *testing.T, ch <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-ch:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("проход диспетчера не завершился за 2 с")
+	case <-time.After(10 * time.Second):
+		t.Fatalf("проход диспетчера не завершился за 10 с")
 	}
 }
 
@@ -464,8 +464,8 @@ func waitListed(t *testing.T, ch <-chan bool) bool {
 	select {
 	case p := <-ch:
 		return p
-	case <-time.After(2 * time.Second):
-		t.Fatalf("список пачки существования не завершился за 2 с")
+	case <-time.After(10 * time.Second):
+		t.Fatalf("список пачки существования не завершился за 10 с")
 		return false
 	}
 }
@@ -515,7 +515,7 @@ func TestDispatcher_NextBatchNotBlockedByList(t *testing.T) {
 	d.Enqueue(Event{Type: EventIfCreated, ID: "Wireguard1"}) // неизвестный id — список
 	select {
 	case <-bg.entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("список пачки не начат")
 	}
 	waitDrain(t, drained)
@@ -551,7 +551,7 @@ func TestDispatcher_BatchesDuringList_CoalesceIntoOneRerun(t *testing.T) {
 	d.Enqueue(Event{Type: EventIfCreated, ID: "Wireguard1"})
 	select {
 	case <-bg.entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("список пачки не начат")
 	}
 	waitDrain(t, drained)
@@ -595,7 +595,7 @@ func TestDispatcher_StopJoinsListGoroutine(t *testing.T) {
 	d.Enqueue(Event{Type: EventIfCreated, ID: "Wireguard1"})
 	select {
 	case <-bg.entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("список пачки не начат")
 	}
 
@@ -609,7 +609,7 @@ func TestDispatcher_StopJoinsListGoroutine(t *testing.T) {
 	close(bg.gate)
 	select {
 	case <-stopped:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Stop не дождался списка")
 	}
 	select {

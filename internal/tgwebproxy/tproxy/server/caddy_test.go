@@ -352,7 +352,7 @@ func caddyPair(t *testing.T, binary, public, relay string) (string, string, *tls
 	})
 	for _, address := range addresses {
 		ready := false
-		for i := 0; i < 100; i++ {
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
 			connection, err := net.DialTimeout("tcp", address, 50*time.Millisecond)
 			if err == nil {
 				connection.Close()

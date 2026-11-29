@@ -71,7 +71,7 @@ func TestRunnerAliveTrustsOwnChildWithoutProc(t *testing.T) {
 	defer func() { _ = r.Stop(context.Background(), pid) }()
 
 	// Ждём саму подмену: до неё ребёнок ещё sh, и проверка была бы пустой.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for !childproc.MatchesAnyBinary(pid, "sleep") {
 		if time.Now().After(deadline) {
 			t.Fatal("предпосылка теста сломана: argv0 так и не стал sleep")
@@ -98,7 +98,7 @@ func TestRunnerStopKillsGroupAndRemovesPidfile(t *testing.T) {
 	if err := r.Stop(context.Background(), pid); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, ok := r.AlivePID(); !ok {
 			break

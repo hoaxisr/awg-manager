@@ -327,7 +327,7 @@ func waitFor(t *testing.T, cond func() bool, msg string) {
 	// Окно — потолок, а не ожидание: условие проверяется каждые 5 мс и
 	// возвращает сразу. 500 мс не хватало горутине взять лок под -race на
 	// нагруженной машине (F262).
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
@@ -353,7 +353,7 @@ func TestCheckAllNow_SkipsBusyMonitorAndReturnsAtOnce(t *testing.T) {
 	go func() { s.CheckAllNow(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("CheckAllNow обязан вернуться сразу, а не ждать занятый монитор")
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -472,7 +472,7 @@ func TestSensorTick_PublishesInvalidationOnEveryCheck(t *testing.T) {
 	s.sensorTick(m, config)
 
 	got := 0
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for got < 2 {
 		select {
 		case e := <-ch:
@@ -621,7 +621,7 @@ func TestAddLogEntry_SSETimestampMatchesSnapshot(t *testing.T) {
 		if `"`+got+`"` != string(snap) {
 			t.Fatalf("SSE %q ≠ снимок %s", got, snap)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("pingcheck:log не опубликован")
 	}
 }

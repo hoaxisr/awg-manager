@@ -234,7 +234,7 @@ func TestProcess_NormalStartStopUnchanged(t *testing.T) {
 		if !deliberate {
 			t.Fatal("OnExit deliberate=false for our own Stop")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("OnExit not called")
 	}
 }
@@ -299,7 +299,7 @@ func TestProcess_StopDoesNotMarkZombieDeliberate(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cmd.Wait() })
 	pid := cmd.Process.Pid
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for !isZombie(pid) {
 		if time.Now().After(deadline) {
 			t.Fatal("child did not become a zombie")

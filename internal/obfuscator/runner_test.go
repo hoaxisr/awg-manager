@@ -81,7 +81,7 @@ func TestRunner_StartStop(t *testing.T) {
 	if _, err := os.Stat(ConfPath("awg20")); err != nil {
 		t.Fatal("conf missing")
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for !spy.has("--config") && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -245,7 +245,7 @@ func TestRunner_AdoptAllDropsTailOfDeadProcess(t *testing.T) {
 	}
 	pid := r.pid("awg20")
 	_ = childproc.KillGroup(pid)
-	for deadline := time.Now().Add(3 * time.Second); r.Alive("awg20") && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(10 * time.Second); r.Alive("awg20") && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if r.Alive("awg20") {

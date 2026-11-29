@@ -247,7 +247,7 @@ func TestGeositesList_StaleWhileRevalidate(t *testing.T) {
 	}()
 
 	// Дожидаемся, пока refresh займёт inflight-слот.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		h.mu.Lock()
 		busy := h.inflight != nil
@@ -272,7 +272,7 @@ func TestGeositesList_StaleWhileRevalidate(t *testing.T) {
 		if len(data.Names) != 1 || !data.Stale {
 			t.Errorf("expected stale cached copy, got %+v", data)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		close(release)
 		t.Fatal("warm-cache read blocked behind the in-flight fetch")
 	}

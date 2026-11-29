@@ -68,7 +68,7 @@ func TestBoundDNSAndHTTPUseSameSourceAndProvider(t *testing.T) {
 		}
 		return client, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	conn, err := d.dial(ctx, "tcp", "unique-endpoint.invalid:443")
 	if err != nil {

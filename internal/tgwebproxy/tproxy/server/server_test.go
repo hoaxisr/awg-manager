@@ -364,7 +364,7 @@ func TestSessionCapacityOverloadIsRetryable(t *testing.T) {
 		t.Fatalf("session overload response was not retryable: status=%d", overloaded.StatusCode)
 	}
 	first.Session.Close()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for application.manager.Capacity().Sessions != 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("closed session did not release capacity")
@@ -501,7 +501,7 @@ func TestWebSocketCarrierRoundTrip(t *testing.T) {
 		"Origin":          []string{"https://wrong.example"},
 		"X-Forwarded-For": []string{"198.51.100.7"},
 	}
-	wsCtx, wsCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	wsCtx, wsCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer wsCancel()
 	connection, response, err := websocket.Dial(wsCtx, "ws://"+testHost+"/api/v1/ws", &websocket.DialOptions{
 		HTTPClient:   wsClient,
@@ -590,7 +590,7 @@ func TestWebSocketLanesRemainIndependent(t *testing.T) {
 		headers := http.Header{
 			"X-Forwarded-For": []string{"198.51.100.7"},
 		}
-		dialCtx, dialCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		dialCtx, dialCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer dialCancel()
 		connection, response, err := websocket.Dial(dialCtx, "ws://"+testHost+"/api/v1/ws", &websocket.DialOptions{
 			HTTPClient:   laneClient,
@@ -612,7 +612,7 @@ func TestWebSocketLanesRemainIndependent(t *testing.T) {
 	}
 	readPayload := func(connection *websocket.Conn, laneID uint32, expected []byte) {
 		t.Helper()
-		readCtx, readCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		readCtx, readCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer readCancel()
 		var received []byte
 		for !bytes.Equal(received, expected) {
@@ -645,7 +645,7 @@ func TestWebSocketLanesRemainIndependent(t *testing.T) {
 	defer second.CloseNow()
 	firstPayload := []byte("first websocket lane")
 	secondPayload := []byte("second websocket lane")
-	opCtx, opCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	opCtx, opCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer opCancel()
 	if err := first.Write(
 		opCtx,
@@ -835,7 +835,7 @@ func newConfiguredTestServer(
 	value.PublicHostname = testHost
 	value.PublicDir = directory
 	value.Timeouts.LongPoll = config.Duration(500 * time.Millisecond)
-	value.Timeouts.BackendDial = config.Duration(time.Second)
+	value.Timeouts.BackendDial = config.Duration(10 * time.Second)
 	secret, _ := hex.DecodeString("000102030405060708090a0b0c0d0e0f")
 	value.Profiles = []config.Profile{{
 		Name:       "default",

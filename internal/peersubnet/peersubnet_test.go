@@ -107,8 +107,8 @@ func TestExclude_StepBudget(t *testing.T) {
 		if allocs > 200 {
 			t.Fatalf("аллокаций %v — ранний выход обхода потерян", allocs)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Exclude не уложился в 5 с — ранний выход обхода потерян")
+	case <-time.After(10 * time.Second):
+		t.Fatal("Exclude не уложился в 10 с — ранний выход обхода потерян")
 	}
 }
 

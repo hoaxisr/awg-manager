@@ -282,7 +282,7 @@ func TestOnDemandInstaller_AsyncReservation(t *testing.T) {
 	}
 	select {
 	case <-pm.entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("job did not start")
 	}
 	if err := i.StartInstall(); !errors.Is(err, ErrInstallBusy) {
@@ -290,7 +290,7 @@ func TestOnDemandInstaller_AsyncReservation(t *testing.T) {
 		t.Fatalf("second job accepted: %v", err)
 	}
 	close(pm.release)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if !i.GetInstallStatus(context.Background(), nil, false).Busy {
 			return

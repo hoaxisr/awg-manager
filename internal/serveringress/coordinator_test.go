@@ -1436,7 +1436,7 @@ func TestCoordinator_NoDeadlockOnIsRecoveryRequiredUnderLock(t *testing.T) {
 	select {
 	case <-done:
 		// success
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("deadlock detected: WithIngressLock hung when calling IsRecoveryRequired/CanAutoStart")
 	}
 }

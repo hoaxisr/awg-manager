@@ -44,7 +44,7 @@ func TestLimitListener(t *testing.T) {
 	_ = first.Close()
 	select {
 	case <-accepted:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("slot not released on Close")
 	}
 }
@@ -75,7 +75,7 @@ func TestLimitListener_CloseUnblocksAccept(t *testing.T) {
 		if err == nil {
 			t.Fatal("Accept after Close returned a conn")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Accept still blocked after Close")
 	}
 }

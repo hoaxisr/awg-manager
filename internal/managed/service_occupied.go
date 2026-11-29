@@ -380,6 +380,16 @@ func (s *Service) LockPeerSubnets() (unlock func()) {
 	return s.peerSubnetsMu.Unlock
 }
 
+// PeerSubnetsLocked — занята ли блокировка LockPeerSubnets прямо сейчас. Только
+// для тестов: проба «не взял за N мс» на загруженной машине врёт.
+func (s *Service) PeerSubnetsLocked() bool {
+	if !s.peerSubnetsMu.TryLock() {
+		return true
+	}
+	s.peerSubnetsMu.Unlock()
+	return false
+}
+
 // peerRouter — адаптер RCI для peersubnet.Reconcile. Ошибка вместо nil-паники, когда
 // Commands не подключены (харнессы без них сети за клиентом не трогают).
 func (s *Service) peerRouter() (peersubnet.Router, error) {

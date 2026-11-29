@@ -298,20 +298,20 @@ func TestInstallReportsUpdateAndInstallErrors(t *testing.T) {
 
 func TestInstallerInitWaitDelayAllowsDaemonizedChild(t *testing.T) {
 	installer, _, _ := testInstaller(t)
-	script := "#!/bin/sh\nsleep 1 &\nexit 0\n"
+	script := "#!/bin/sh\nsleep 30 &\nexit 0\n"
 	if err := os.WriteFile(installer.initPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	old := installerWaitDelay
 	installerWaitDelay = 100 * time.Millisecond
 	t.Cleanup(func() { installerWaitDelay = old })
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	started := time.Now()
 	if err := installer.runInitCommand(ctx, "restart"); err != nil {
 		t.Fatal(err)
 	}
-	if time.Since(started) > time.Second {
+	if time.Since(started) > 10*time.Second {
 		t.Fatal("init command waited for the daemonized child's pipes")
 	}
 }

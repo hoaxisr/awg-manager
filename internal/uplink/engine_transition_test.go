@@ -69,7 +69,7 @@ func TestEngineTransitionExcludesPolicyMutationsAndSupportsCancellation(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("transition did not release policy mutation")
 	}
 }

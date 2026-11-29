@@ -59,7 +59,7 @@ func TestMigrateLegacyBinaryStopsAndRenames(t *testing.T) {
 
 	select {
 	case <-exited:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("legacy process still running")
 	}
 	if _, err := os.Stat(legacy); !os.IsNotExist(err) {

@@ -88,7 +88,7 @@ func TestUpdate_NativeWGDiffTakesTunnelLock(t *testing.T) {
 	// Короткий дедлайн вместо отмены: чтение состояния по RCI должно успеть
 	// (иначе Update решит, что туннель не запущен, и до замка не дойдёт), а
 	// ожидание занятого замка — упереться в дедлайн, не в tunnelLockTimeout.
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
 	old := &storage.AWGTunnel{

@@ -54,7 +54,7 @@ func TestStopMonitoring_DuringTickDoesNotHang(t *testing.T) {
 		close(stopped)
 	}()
 	// Остановка обнулила поле, пока тик ещё идёт.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		s.mu.RLock()
 		_, alive := s.monitors["awg15"]
@@ -71,7 +71,7 @@ func TestStopMonitoring_DuringTickDoesNotHang(t *testing.T) {
 
 	select {
 	case <-stopped:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("StopMonitoring висит: цикл ждёт на обнулённом stopCh")
 	}
 }

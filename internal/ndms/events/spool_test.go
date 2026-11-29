@@ -32,7 +32,7 @@ func (s *spoolSink) events() []Event {
 
 func (s *spoolSink) waitFor(t *testing.T, n int) []Event {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		got := s.events()
 		if len(got) >= n {
@@ -245,7 +245,7 @@ func TestSpool_OversizedPartialDropped(t *testing.T) {
 	appendLine(t, path, strings.Repeat("x", maxPendingLine+1000))
 	// Хвост без '\n' сброшен ДО прихода остатка строки — остаток ("yyy")
 	// обязан быть пропущен до '\n', а не разобран как строка.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for log.count() == 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("перебор хвоста не сброшен")
@@ -273,7 +273,7 @@ func TestSpool_RotationNotBlockedByPartial(t *testing.T) {
 	sink, _ := startSpool(t, path, 1<<10)
 
 	appendLine(t, path, "type=ifcreated&id="+strings.Repeat("A", 2<<10))
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if _, err := os.Stat(path + ".1"); err == nil {
 			break

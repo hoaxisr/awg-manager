@@ -46,8 +46,8 @@ func TestScenario_ExternalRemoveDelayedHook_DeleteThenHook(t *testing.T) {
 	}
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("проход диспетчера не завершился за 2 с")
+	case <-time.After(10 * time.Second):
+		t.Fatal("проход диспетчера не завершился за 10 с")
 	}
 
 	if got := f.ListCalls() - lists; got != 0 || f.E != 0 {
@@ -126,8 +126,8 @@ func deliverHooks(t *testing.T, q *query.Queries, f *query.FakeNDMS) {
 	}
 	select {
 	case <-wait:
-	case <-time.After(2 * time.Second):
-		t.Fatal("пачка хуков не обработана за 2 с")
+	case <-time.After(10 * time.Second):
+		t.Fatal("пачка хуков не обработана за 10 с")
 	}
 }
 

@@ -222,7 +222,7 @@ func TestCoverageIndexLatestGenerationWins(t *testing.T) {
 		}
 	case err := <-errCh:
 		t.Fatal(err)
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("latest generation did not finish")
 	}
 }
@@ -272,7 +272,7 @@ func TestCoverageIndexUpdatesBeforeChecks(t *testing.T) {
 	}
 	select {
 	case <-secondStarted:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("update did not start")
 	}
 	select {
@@ -357,7 +357,7 @@ func TestCoverageIndexScheduledRefresh(t *testing.T) {
 	if _, err := idx.snapshotRead(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		idx.mu.Lock()
 		ready := !idx.building && idx.generation >= 2 && idx.snapshot != nil

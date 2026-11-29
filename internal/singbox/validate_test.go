@@ -66,7 +66,7 @@ func TestValidator_TimesOutOnHungCheck(t *testing.T) {
 		if !strings.Contains(err.Error(), "не уложился") {
 			t.Errorf("ошибка не про таймаут: %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		// Сторожевой таймер: без таймаута в Validate мы бы висели навсегда,
 		// поэтому мутант «убрать ограничение» падает здесь, а не вешает пакет.
 		t.Fatal("Validate не вернулся — ограничения по времени нет")

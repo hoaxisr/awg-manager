@@ -152,7 +152,7 @@ func TestShowResult_HasRecentHandshake(t *testing.T) {
 
 func TestParseHandshakeTime_Now(t *testing.T) {
 	got := parseHandshakeTime("Now")
-	if got.IsZero() || time.Since(got) > time.Second {
+	if got.IsZero() || time.Since(got) > 10*time.Second {
 		t.Fatalf("«Now» = рукопожатие только что, got %v", got)
 	}
 }

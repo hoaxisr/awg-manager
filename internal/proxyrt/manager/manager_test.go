@@ -885,7 +885,7 @@ func TestStopRunsOutsideManagerLock(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Delete держит m.mu на время Stop — дедлок Щ6")
 	}
 }
@@ -1294,7 +1294,7 @@ func TestBootIsSerializedWithItself(t *testing.T) {
 	close(release)
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("второй Boot не дождался очереди")
 	}
 	// Дождаться обоих обязательно: горутина, пережившая тест, писала бы в уже

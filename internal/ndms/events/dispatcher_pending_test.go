@@ -244,7 +244,7 @@ func TestDispatcher_ExistenceBatch_OneListThenPublish(t *testing.T) {
 
 	select {
 	case <-entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("список пачки не начат")
 	}
 	select {
@@ -257,7 +257,7 @@ func TestDispatcher_ExistenceBatch_OneListThenPublish(t *testing.T) {
 	var publish bool
 	select {
 	case publish = <-got:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("слушатель существования не вызван")
 	}
 	if !publish {

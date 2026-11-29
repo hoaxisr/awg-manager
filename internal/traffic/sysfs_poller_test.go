@@ -204,7 +204,7 @@ func TestSysfsPoller_StopWithoutStart(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Stop() on never-Started poller blocked")
 	}
 }

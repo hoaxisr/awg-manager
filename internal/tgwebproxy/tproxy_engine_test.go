@@ -180,7 +180,7 @@ func TestTproxyEngine_ApplyProfilesUpdateAndStop(t *testing.T) {
 		t.Fatal("expected primary instance to be running")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := engine.CheckPrimaryReady(ctx); err != nil {
 		t.Fatalf("CheckPrimaryReady failed: %v", err)

@@ -145,7 +145,7 @@ func TestGuardLoop_NudgeIsThrottled(t *testing.T) {
 	op, _, _, _ := relayGuardFixture(t)
 
 	op.NudgeEndpointGuard()
-	waitFor(t, 2*time.Second, func() bool { return calls.Load() >= 1 })
+	waitFor(t, 10*time.Second, func() bool { return calls.Load() >= 1 })
 	after := calls.Load()
 
 	op.NudgeEndpointGuard() // сразу следом, внутри выдержки
@@ -163,7 +163,7 @@ func TestGuardLoop_FirstNudgeWakesSweep(t *testing.T) {
 
 	op.NudgeEndpointGuard()
 
-	waitFor(t, 2*time.Second, func() bool { return calls.Load() >= 1 })
+	waitFor(t, 10*time.Second, func() bool { return calls.Load() >= 1 })
 }
 
 // countingGuardLookup — подмена резолва со счётчиком для тестов, где проход

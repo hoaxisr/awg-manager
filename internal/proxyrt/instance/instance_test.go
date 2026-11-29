@@ -64,13 +64,13 @@ func contextWithCancel() (context.Context, context.CancelFunc) {
 // waitFor — поллинг условия со сроком: тест, который «висит», обязан упасть сам.
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if cond() {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("условие не наступило за 2 с")
+			t.Fatal("условие не наступило за 10 с")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

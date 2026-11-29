@@ -280,7 +280,7 @@ func apiOf(t *testing.T) *fakeWarpAPI {
 // waitDeleted ждёт фонового снятия регистраций.
 func (a *fakeWarpAPI) waitDeleted(t *testing.T, want int) []string {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		_, deleted := a.counts()
 		if len(deleted) >= want || time.Now().After(deadline) {
@@ -580,7 +580,7 @@ func TestManualScan_CollectsSortedHits(t *testing.T) {
 	if err := s.StartScan(ScanRequest{Filters: Filters{Protocol: ProtocolWG}}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for s.State().Scan.Running && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1006,7 +1006,7 @@ func TestManualScan_DeadlineFreesEngine(t *testing.T) {
 	if err := s.StartScan(ScanRequest{Filters: Filters{Protocol: ProtocolWG}}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for s.ScanSnapshot().Running && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -1825,7 +1825,7 @@ func TestStartScan_ViaWarpTunnel_UsesInnerAccountAndConcurrency1(t *testing.T) {
 	if err := s.StartScan(ScanRequest{Filters: Filters{Protocol: ProtocolWG}, Ifname: "nwg1", MaxHits: 5}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if !s.ScanSnapshot().Running && s.ScanSnapshot().Done > 0 {
 			break
@@ -3580,7 +3580,7 @@ func TestAccountKeyInUse_BlocksScanReissueDeleteImportAndWatchdog(t *testing.T) 
 	if err := s.StartScan(ScanRequest{Filters: Filters{Protocol: ProtocolWG}}); err != nil {
 		t.Fatalf("expected WAN StartScan with HTTP available to lazily register secondary slot, got %v", err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if !s.ScanSnapshot().Running && s.ScanSnapshot().Done > 0 {
 			break
@@ -4076,10 +4076,10 @@ func TestManualScan_FallsBackToKeyOfSingleTunnel(t *testing.T) {
 	t.Run("регистрация слота не съедает время скана", func(t *testing.T) {
 		s, runner, _, _, _ := legacyKeyService(t)
 		oldDeadline, oldGrace := scanDeadline, scanKillGrace
-		scanDeadline, scanKillGrace = 50*time.Millisecond, 0
+		scanDeadline, scanKillGrace = time.Second, 0
 		t.Cleanup(func() { scanDeadline, scanKillGrace = oldDeadline, oldGrace })
 		s.d.HTTP = func(string) (*http.Client, error) {
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(1500 * time.Millisecond)
 			return nil, errors.New("API недоступен")
 		}
 		if st, err := runScan(t, s, ScanRequest{}); err != nil || st.Error != "" || len(runner.calls) != 1 {

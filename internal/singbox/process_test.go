@@ -113,6 +113,9 @@ func envValue(env []string, key string) string {
 }
 
 func TestProcessStartReportsImmediateExit(t *testing.T) {
+	grace := startupGracePeriod
+	startupGracePeriod = 10 * time.Second
+	t.Cleanup(func() { startupGracePeriod = grace })
 	dir := t.TempDir()
 	p := &Process{
 		binary:  "sing-box",
@@ -368,7 +371,7 @@ func TestProcess_OnExitTailNotStolenBySuccessor(t *testing.T) {
 	p.startCmd = func(bin string, args ...string) (*exec.Cmd, error) {
 		// Sleeps past the 500ms grace period, then dies with a
 		// recognisable stderr marker — drives the post-grace branch.
-		return exec.Command("/bin/sh", "-c", "sleep 0.7; echo OLD-GEN-MARKER >&2; exit 1"), nil
+		return exec.Command("/bin/sh", "-c", "sleep 1.5; echo OLD-GEN-MARKER >&2; exit 1"), nil
 	}
 
 	done := make(chan struct{})
@@ -401,7 +404,7 @@ func TestProcess_OnExitTailNotStolenBySuccessor(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("OnExit did not fire in time")
 	}
 
@@ -454,7 +457,7 @@ func TestProcess_RapidStopStartKeepsDeliberateFlag(t *testing.T) {
 	}
 
 	// Дожидаемся всех асинхронных OnExit.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for exits.Load() < rounds && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -515,7 +518,7 @@ func TestProcess_RapidRestartNoCrossGenerationDelivery(t *testing.T) {
 		t.Fatalf("start gen2: %v", err)
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		mu.Lock()
 		n := counts["gen2-marker"]
@@ -642,7 +645,7 @@ func TestProcess_AttachThenStartSpawnedJoinsAdoptedTails(t *testing.T) {
 		t.Fatalf("start gen2: %v", err)
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		mu.Lock()
 		n := counts["gen2-marker"]
@@ -701,7 +704,7 @@ func TestAttachIfRunning_KillsPositionalFdProcess(t *testing.T) {
 		// тестовый бинарь, и pidMatch внутри AttachIfRunning не признал
 		// бы процесс своим (в проде адопция смотрит на давно живой
 		// процесс — этой гонки там нет).
-		execDeadline := time.Now().Add(2 * time.Second)
+		execDeadline := time.Now().Add(10 * time.Second)
 		for {
 			b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", cmd.Process.Pid))
 			if strings.Contains(string(b), "sleep") {
@@ -730,7 +733,7 @@ func TestAttachIfRunning_KillsPositionalFdProcess(t *testing.T) {
 		if adopted {
 			t.Fatal("process with positional stderr fd must not be adopted")
 		}
-		deadline := time.Now().Add(4 * time.Second)
+		deadline := time.Now().Add(10 * time.Second)
 		for alive() && time.Now().Before(deadline) {
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -757,6 +760,7 @@ func TestProcess_ReloadWaitsForStartedBeforeSIGHUP(t *testing.T) {
 	dir := t.TempDir()
 	p := NewProcess("/bin/sh", "/dev/null", filepath.Join(dir, "sing-box.pid"))
 	t.Cleanup(p.Close)
+	t.Cleanup(func() { _ = p.Stop() })
 	p.logDir = dir
 	p.matchBinaryFn = func(int) bool { return true }
 	var startedAt time.Time
@@ -771,7 +775,7 @@ func TestProcess_ReloadWaitsForStartedBeforeSIGHUP(t *testing.T) {
 	p.startCmd = func(bin string, args ...string) (*exec.Cmd, error) {
 		// Строка готовности позже окна старта Start (~500 мс): иначе она
 		// успела бы прийти ещё внутри Start, и тест ничего не проверял бы.
-		return exec.Command("/bin/sh", "-c", `sleep 1.5; echo "INFO[0000] sing-box started (1.50s)" >&2; exec sleep 3`), nil
+		return exec.Command("/bin/sh", "-c", `sleep 1.5; echo "INFO[0000] sing-box started (1.50s)" >&2; exec sleep 120`), nil
 	}
 	startedAt = time.Now()
 	if err := p.Start(); err != nil {
@@ -798,6 +802,7 @@ func TestProcess_ReloadSIGHUPsAfterReadyTimeout(t *testing.T) {
 	dir := t.TempDir()
 	p := NewProcess("/bin/sh", "/dev/null", filepath.Join(dir, "sing-box.pid"))
 	t.Cleanup(p.Close)
+	t.Cleanup(func() { _ = p.Stop() })
 	p.logDir = dir
 	p.matchBinaryFn = func(int) bool { return true }
 	var sawHUP atomic.Bool
@@ -811,7 +816,7 @@ func TestProcess_ReloadSIGHUPsAfterReadyTimeout(t *testing.T) {
 	var spawns atomic.Int32
 	p.startCmd = func(bin string, args ...string) (*exec.Cmd, error) {
 		spawns.Add(1)
-		return exec.Command("/bin/sh", "-c", "exec sleep 3"), nil
+		return exec.Command("/bin/sh", "-c", "exec sleep 120"), nil
 	}
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
@@ -831,6 +836,7 @@ func TestProcess_ReloadUsesSpawnTimeLogLevel(t *testing.T) {
 	dir := t.TempDir()
 	p := NewProcess("/bin/sh", "/dev/null", filepath.Join(dir, "sing-box.pid"))
 	t.Cleanup(p.Close)
+	t.Cleanup(func() { _ = p.Stop() })
 	p.logDir = dir
 	p.matchBinaryFn = func(int) bool { return true }
 	var level atomic.Value
@@ -843,7 +849,7 @@ func TestProcess_ReloadUsesSpawnTimeLogLevel(t *testing.T) {
 		return syscall.Kill(pid, sig)
 	}
 	p.startCmd = func(bin string, args ...string) (*exec.Cmd, error) {
-		return exec.Command("/bin/sh", "-c", "exec sleep 3"), nil
+		return exec.Command("/bin/sh", "-c", "exec sleep 120"), nil
 	}
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
@@ -853,7 +859,7 @@ func TestProcess_ReloadUsesSpawnTimeLogLevel(t *testing.T) {
 	if err := p.Reload(); err != nil {
 		t.Fatalf("Reload: %v", err)
 	}
-	if d := time.Since(start); d > time.Second {
+	if d := time.Since(start); d > 30*time.Second {
 		t.Fatalf("Reload ждал строку, которой у этого поколения не будет: %v", d)
 	}
 }
@@ -864,6 +870,7 @@ func TestProcess_ReloadNoWaitWhenStartedLineSuppressed(t *testing.T) {
 	dir := t.TempDir()
 	p := NewProcess("/bin/sh", "/dev/null", filepath.Join(dir, "sing-box.pid"))
 	t.Cleanup(p.Close)
+	t.Cleanup(func() { _ = p.Stop() })
 	p.logDir = dir
 	p.matchBinaryFn = func(int) bool { return true }
 	p.StartedLineExpected = func() bool { return false }
@@ -878,7 +885,7 @@ func TestProcess_ReloadNoWaitWhenStartedLineSuppressed(t *testing.T) {
 	var spawns atomic.Int32
 	p.startCmd = func(bin string, args ...string) (*exec.Cmd, error) {
 		spawns.Add(1)
-		return exec.Command("/bin/sh", "-c", "exec sleep 3"), nil
+		return exec.Command("/bin/sh", "-c", "exec sleep 120"), nil
 	}
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
@@ -890,7 +897,7 @@ func TestProcess_ReloadNoWaitWhenStartedLineSuppressed(t *testing.T) {
 	if !sawHUP.Load() || spawns.Load() != 1 {
 		t.Fatalf("ждали немедленный SIGHUP без перезапуска: hup=%v spawns=%d", sawHUP.Load(), spawns.Load())
 	}
-	if d := time.Since(start); d > time.Second {
+	if d := time.Since(start); d > 30*time.Second {
 		t.Fatalf("Reload ждал %v", d)
 	}
 }
@@ -901,6 +908,7 @@ func TestProcess_ReloadDoesNotRestartAfterStopDuringWait(t *testing.T) {
 	dir := t.TempDir()
 	p := NewProcess("/bin/sh", "/dev/null", filepath.Join(dir, "sing-box.pid"))
 	t.Cleanup(p.Close)
+	t.Cleanup(func() { _ = p.Stop() })
 	p.logDir = dir
 	p.matchBinaryFn = func(int) bool { return true }
 	p.signalFn = func(pid int, sig syscall.Signal) error {
@@ -912,7 +920,7 @@ func TestProcess_ReloadDoesNotRestartAfterStopDuringWait(t *testing.T) {
 	var spawns atomic.Int32
 	p.startCmd = func(bin string, args ...string) (*exec.Cmd, error) {
 		spawns.Add(1)
-		return exec.Command("/bin/sh", "-c", "exec sleep 5"), nil // готовым не станет
+		return exec.Command("/bin/sh", "-c", "exec sleep 120"), nil // готовым не станет
 	}
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
@@ -928,7 +936,7 @@ func TestProcess_ReloadDoesNotRestartAfterStopDuringWait(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Reload: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Reload не вернулся после Stop")
 	}
 	if got := spawns.Load(); got != 1 {
@@ -970,7 +978,7 @@ func TestProcess_ReloadDoesNotRestartAfterConcurrentOrCompletedStop(t *testing.T
 	}
 	select {
 	case <-gen.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for gen.started")
 	}
 

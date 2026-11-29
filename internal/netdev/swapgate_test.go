@@ -75,7 +75,7 @@ func TestSwapGate_ReadersWaitForHold(t *testing.T) {
 	}
 	select {
 	case <-read:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Read не прошёл после отпускания барьера")
 	}
 }
@@ -98,7 +98,7 @@ func TestSwapGate_HoldWaitsForInflightReader(t *testing.T) {
 	release()
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("fn не вошла после отпускания читателя")
 	}
 	if err := <-held; err != nil {

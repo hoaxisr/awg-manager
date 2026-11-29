@@ -1136,7 +1136,7 @@ func TestKeenDNSWatchdog_ManualDisableAndContextCancellation(t *testing.T) {
 	op.SetLifecycleHooks(func(context.Context) error { return nil }, func(context.Context) error { srv.Close(); return nil })
 
 	op.startExtWatchdog(10 * time.Millisecond)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && providerCalls.Load() < 3 {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1417,7 +1417,7 @@ func TestKeenDNSDisable_SerializesWithInFlightSyncWhileXHTTPActiveAndReenables(t
 	}
 	select {
 	case <-providerCtxDone:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("expected disabling KeenDNS to cancel in-flight provider context promptly")
 	}
 
@@ -1427,7 +1427,7 @@ func TestKeenDNSDisable_SerializesWithInFlightSyncWhileXHTTPActiveAndReenables(t
 	close(releaseProvider)
 	select {
 	case <-tickDone:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("in-flight watchdog tick did not exit after releasing provider")
 	}
 
@@ -1466,7 +1466,7 @@ func TestKeenDNSDisable_SerializesWithInFlightSyncWhileXHTTPActiveAndReenables(t
 	close(releaseDNS)
 	select {
 	case <-dnsTickDone:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("in-flight DNS watchdog tick did not exit after releasing DNS")
 	}
 

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -111,45 +112,47 @@ func TestListStore_InvalidateAllForcesRefetch(t *testing.T) {
 }
 
 func TestListStore_ConcurrentFetchCoalesces(t *testing.T) {
-	var fetches int32
-	started := make(chan struct{})
-	release := make(chan struct{})
-	s := NewListStore(time.Minute, nil, "test", func(ctx context.Context) ([]int, error) {
-		atomic.AddInt32(&fetches, 1)
-		// First fetch blocks briefly so a second caller enters the
-		// singleflight while we're still inside the closure.
-		close(started)
-		<-release
-		return []int{42}, nil
+	synctest.Test(t, func(t *testing.T) {
+		var fetches int32
+		started := make(chan struct{})
+		release := make(chan struct{})
+		s := NewListStore(time.Minute, nil, "test", func(ctx context.Context) ([]int, error) {
+			atomic.AddInt32(&fetches, 1)
+			// First fetch blocks briefly so a second caller enters the
+			// singleflight while we're still inside the closure.
+			close(started)
+			<-release
+			return []int{42}, nil
+		})
+
+		// Fire first caller.
+		done1 := make(chan error, 1)
+		go func() {
+			_, err := s.List(context.Background())
+			done1 <- err
+		}()
+		<-started
+
+		// Second caller — should coalesce.
+		done2 := make(chan error, 1)
+		go func() {
+			_, err := s.List(context.Background())
+			done2 <- err
+		}()
+		// Release only once done2 is parked inside singleflight.
+		synctest.Wait()
+		close(release)
+
+		if err := <-done1; err != nil {
+			t.Fatalf("first: %v", err)
+		}
+		if err := <-done2; err != nil {
+			t.Fatalf("second: %v", err)
+		}
+		if n := atomic.LoadInt32(&fetches); n != 1 {
+			t.Errorf("fetches = %d, want 1 (singleflight coalesce)", n)
+		}
 	})
-
-	// Fire first caller.
-	done1 := make(chan error, 1)
-	go func() {
-		_, err := s.List(context.Background())
-		done1 <- err
-	}()
-	<-started
-
-	// Second caller — should coalesce.
-	done2 := make(chan error, 1)
-	go func() {
-		_, err := s.List(context.Background())
-		done2 <- err
-	}()
-	// Give done2 a moment to enter singleflight before releasing fetch.
-	time.Sleep(5 * time.Millisecond)
-	close(release)
-
-	if err := <-done1; err != nil {
-		t.Fatalf("first: %v", err)
-	}
-	if err := <-done2; err != nil {
-		t.Fatalf("second: %v", err)
-	}
-	if n := atomic.LoadInt32(&fetches); n != 1 {
-		t.Errorf("fetches = %d, want 1 (singleflight coalesce)", n)
-	}
 }
 
 func contains(s, sub string) bool {
@@ -223,7 +226,7 @@ func TestListStore_FetchSkipsInFlightSingleflight(t *testing.T) {
 	select {
 	case r = <-res:
 		close(release)
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		close(release)
 		r = <-res
 		t.Fatalf("Fetch ждал выборку, начатую до вызова: %v, %v", r.v, r.err)

@@ -150,7 +150,11 @@ func TestDo_DiscardBody(t *testing.T) {
 
 func TestDo_Timeout(t *testing.T) {
 	ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(200 * time.Millisecond)
+		// Ответ заведомо позже дедлайна клиента.
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
 		w.WriteHeader(http.StatusOK)
 	})
 	c := New()

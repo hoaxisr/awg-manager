@@ -27,7 +27,7 @@ func expectInvalidation(t *testing.T, ch <-chan events.Event, res events.Resourc
 		if ev.Type != events.EventResourceInvalidated || data.Resource != res || data.Reason != reason {
 			t.Fatalf("event = %+v, want %s/%s", ev, res, reason)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("no %s/%s event", res, reason)
 	}
 }

@@ -242,7 +242,7 @@ func TestWatchCapEnforcesAndStops(t *testing.T) {
 		close(done)
 	}()
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		st, err := os.Stat(path)
 		if err != nil {
@@ -261,7 +261,7 @@ func TestWatchCapEnforcesAndStops(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("WatchCap не вернулся после отмены контекста")
 	}
 }

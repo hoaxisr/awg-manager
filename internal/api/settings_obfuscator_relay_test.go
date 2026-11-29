@@ -63,7 +63,7 @@ func TestSetObfuscatorRelay(t *testing.T) {
 	}
 	select {
 	case <-calls:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("хук не позван")
 	}
 

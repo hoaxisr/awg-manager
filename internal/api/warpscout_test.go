@@ -706,7 +706,7 @@ func TestWarpScoutHandler_FindJunkEndpoints(t *testing.T) {
 
 	// Завершаем 0-хитовый прогон -> Apply должен вернуть 400 INVALID_INPUT
 	close(runner.gate)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && svc.State().FindJunk.Running {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -729,7 +729,7 @@ func TestWarpScoutHandler_FindJunkEndpoints(t *testing.T) {
 	if rec2Rec.Code != http.StatusOK {
 		t.Fatalf("second FindJunkStart code=%d body=%s", rec2Rec.Code, rec2Rec.Body.String())
 	}
-	deadline = time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && svc.State().FindJunk.Running {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1400,7 +1400,7 @@ func TestWarpScoutHandler_FindJunkApply_BodyAndBackcompat(t *testing.T) {
 	if recStart.Code != http.StatusOK {
 		t.Fatalf("FindJunkStart code=%d body=%s", recStart.Code, recStart.Body.String())
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && svc.State().FindJunk.Running {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1612,7 +1612,7 @@ func TestWarpClientFactories_PostDialProdBranch(t *testing.T) {
 				mu.Lock()
 				seenAddr = addr
 				mu.Unlock()
-				return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", ln.Addr().String())
+				return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", ln.Addr().String())
 			},
 		}, nil
 	}
@@ -1633,7 +1633,7 @@ func TestWarpClientFactories_PostDialProdBranch(t *testing.T) {
 		}
 		select {
 		case <-accepted:
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("%s: expected base DialContext to be invoked", name)
 		}
 		time.Sleep(30 * time.Millisecond)

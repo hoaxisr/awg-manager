@@ -10,7 +10,9 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/childproc"
 )
 
-const orphanKillWait = 3 * time.Second
+// Переменная ради тестов: за 3 с на загруженной машине хелпер не успевает
+// отработать TERM.
+var orphanKillWait = 3 * time.Second
 
 // freeturnBinaryNames/wdttBinaryNames — basenames бинарей, которым может
 // принадлежать freeturn-*/wdtt-* pidfile (см. cmd/awg-manager wiring:

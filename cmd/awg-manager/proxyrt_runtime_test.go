@@ -76,7 +76,7 @@ func TestProxyRemoveRuntimeKillsSurvivor(t *testing.T) {
 	// холостой машине), и fail-closed MatchesBinary объявит ребёнка чужим —
 	// RemoveRuntime, опознающий по /proc, его не тронет. Выживший в сценарии
 	// теста уже работает, поэтому ждём, пока /proc его покажет.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for !childproc.MatchesBinary(child.Process.Pid, "sleep") {
 		if time.Now().After(deadline) {
 			t.Fatal("ребёнок так и не стал опознаваем по /proc")
@@ -95,7 +95,7 @@ func TestProxyRemoveRuntimeKillsSurvivor(t *testing.T) {
 	go func() { done <- child.Wait() }()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("ребёнок пережил удаление инстанса")
 	}
 	if _, err := os.Lstat(p.pid); !os.IsNotExist(err) {

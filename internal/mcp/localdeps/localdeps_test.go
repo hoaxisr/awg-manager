@@ -1078,7 +1078,7 @@ func TestLocal_RunPingCheckDoesNotBlockOnTheSweep(t *testing.T) {
 	}
 	select {
 	case <-pc.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("sweep did not start in the background")
 	}
 	second, err := l.RunPingCheck(ctx)
@@ -1089,7 +1089,7 @@ func TestLocal_RunPingCheckDoesNotBlockOnTheSweep(t *testing.T) {
 		t.Fatal("a sweep is in flight; the second call must not stack another")
 	}
 	close(pc.release)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for l.pingSweep.Load() && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}

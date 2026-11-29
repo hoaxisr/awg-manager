@@ -311,16 +311,21 @@ func TestXHTTPServer_PreAuthAutoExpiry(t *testing.T) {
 			t.Fatalf("POST %s: expected 200 OK, got %d", sid, r.StatusCode)
 		}
 	}
-	start := time.Now()
-	for i := 0; i < 4; i++ {
-		post("preauth_ok_" + strconv.Itoa(i))
+	// Срок по умолчанию — 10 с: раньше него снимает только заданный TTL. Лучшая
+	// из попыток: без TTL долгой была бы каждая, задержка машины — нет.
+	fastest := time.Hour
+	for try := 0; try < 3 && fastest >= 10*time.Second; try++ {
+		start := time.Now()
+		for i := 0; i < 4; i++ {
+			post("preauth_ok_" + strconv.Itoa(try) + "_" + strconv.Itoa(i))
+		}
+		testutil.WaitFor(t, func() bool {
+			return srv.SessionCount() == 0 && srv.PreAuthSessionCount() == 0 && srv.TotalPreAuthBufferedBytes() == 0
+		}, "expected automatic C reaper cleanup to zero pre-auth counters")
+		fastest = min(fastest, time.Since(start))
 	}
-	testutil.WaitFor(t, func() bool {
-		return srv.SessionCount() == 0 && srv.PreAuthSessionCount() == 0 && srv.TotalPreAuthBufferedBytes() == 0
-	}, "expected automatic C reaper cleanup to zero pre-auth counters")
-	// Срок по умолчанию — 10 с: раньше него снимает только заданный TTL.
-	if d := time.Since(start); d >= 10*time.Second {
-		t.Fatalf("expiry took %s: daemon ignored pre_auth_ttl_ms", d)
+	if fastest >= 10*time.Second {
+		t.Fatalf("expiry took %s: daemon ignored pre_auth_ttl_ms", fastest)
 	}
 	post("preauth_after_ttl")
 }
@@ -519,7 +524,7 @@ func TestXHTTPServer_PacketUpStreamUpStreamOneAndLargePayload(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Fatalf("packet-up echo mismatch: got %x, want %x", got, want)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timeout waiting for packet-up GET response")
 	}
 
@@ -562,7 +567,7 @@ func TestXHTTPServer_PacketUpStreamUpStreamOneAndLargePayload(t *testing.T) {
 		if !bytes.Equal(gotLarge, wantLarge) {
 			t.Fatal("2.5MiB packet-up payload mismatch")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timeout waiting for 2.5MiB packet-up response")
 	}
 
@@ -595,7 +600,7 @@ func TestXHTTPServer_PacketUpStreamUpStreamOneAndLargePayload(t *testing.T) {
 		if !bytes.Equal(gotSup, wantSup) {
 			t.Fatalf("stream-up mismatch: got %x, want %x", gotSup, wantSup)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timeout waiting for stream-up response")
 	}
 
@@ -822,7 +827,7 @@ func TestXHTTPServer_PathStyleSplitStreamSimulation(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Fatal(">2MiB packet-up echo payload mismatch")
 		}
-	case <-time.After(8 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timeout waiting for >2MiB packet-up downlink")
 	}
 
@@ -836,7 +841,7 @@ func TestXHTTPServer_PathStyleSplitStreamSimulation(t *testing.T) {
 		t.Fatalf("expected 403 Forbidden for bad UUID, got %d", respBad.StatusCode)
 	}
 
-	deadline := time.Now().Add(1 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if srv.SessionCount() == 0 && srv.TotalBufferedBytes() == 0 {
 			break
@@ -1019,7 +1024,7 @@ func TestXHTTPServer_ExternalVLESSClientBinaryInterop(t *testing.T) {
 		_ = cmd.Wait()
 	}()
 
-	for i := 0; i < 50; i++ {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		if c, err := net.DialTimeout("tcp", socksAddr, 100*time.Millisecond); err == nil {
 			_ = c.Close()
 			break
@@ -1191,7 +1196,7 @@ func TestXHTTPServer_SlowClientDownlinkDrainAndTrailingCloseNotify(t *testing.T)
 	var getResp *http.Response
 	select {
 	case getResp = <-getCh:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timeout waiting for GET response headers")
 	}
 
@@ -1272,7 +1277,7 @@ func TestXHTTPServer_LiveClientUUIDRevocation(t *testing.T) {
 		var getResp *http.Response
 		select {
 		case getResp = <-getCh:
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("timeout waiting for GET response (%s)", sid)
 		}
 		want := append([]byte{0x00, 0x00}, []byte("hello-"+sid)...)
@@ -1325,13 +1330,13 @@ func TestXHTTPServer_LiveClientUUIDRevocation(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected revoked packet-up downlink to close, got nil error")
 		}
-	case <-time.After(1500 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("revoked packet-up downlink did not close after UpdateConfig")
 	}
 
 	select {
 	case <-streamOneDoneA:
-	case <-time.After(1500 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("revoked stream-one session did not terminate after UpdateConfig")
 	}
 

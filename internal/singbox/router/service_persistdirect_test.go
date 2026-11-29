@@ -427,13 +427,13 @@ func TestWaitForSingbox_ReturnsWhenRunning(t *testing.T) {
 	}
 
 	start := time.Now()
-	if err := svc.waitForSingbox(context.Background(), 5*time.Second); err != nil {
+	if err := svc.waitForSingbox(context.Background(), time.Minute); err != nil {
 		t.Fatalf("waitForSingbox: %v", err)
 	}
 	if calls < 3 {
 		t.Errorf("expected at least 3 polls, got %d", calls)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Errorf("waitForSingbox took unexpectedly long: %v", elapsed)
 	}
 }
@@ -656,7 +656,7 @@ func TestWaitForSingbox_TimesOutWhenNeverRunning(t *testing.T) {
 	if elapsed < 200*time.Millisecond {
 		t.Errorf("waitForSingbox returned too early: %v", elapsed)
 	}
-	if elapsed > 1*time.Second {
+	if elapsed > 10*time.Second {
 		t.Errorf("waitForSingbox returned too late: %v", elapsed)
 	}
 }

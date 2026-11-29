@@ -159,7 +159,7 @@ func TestLocal_SwitchSingboxRouterModeRunsInTheBackground(t *testing.T) {
 		if got != "fakeip-tun" {
 			t.Fatalf("mode = %q", got)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("the switch was not started")
 	}
 }

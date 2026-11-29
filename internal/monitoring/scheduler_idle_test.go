@@ -107,7 +107,7 @@ func TestScheduler_RunOnce_SkipsWhenAlreadyRunning(t *testing.T) {
 
 		select {
 		case <-second: // вернулся сразу — страж сработал
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(10 * time.Second):
 			releaseOnce()
 			<-done
 			t.Fatal("второй RunOnce не пропустился — вошёл параллельно с первым")

@@ -22,7 +22,7 @@ func TestLinuxLogWatcher_StartFailureReleasesPipe(t *testing.T) {
 	go func() { w.stop(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("stop() завис после неудачного start")
 	}
 }

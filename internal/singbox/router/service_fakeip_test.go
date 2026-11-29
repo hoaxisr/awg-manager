@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/netdev"
 	"github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
@@ -685,12 +684,12 @@ func TestEnableFakeIPTun_RollbackOnReadinessTimeout(t *testing.T) {
 	// Force the tun carrier to never come up → waitForSingbox never becomes ready
 	// (carrier is now the sole readiness signal; the DNS probe was demoted out of
 	// the gate, so stubbing it false would no longer cause a timeout).
-	stubTunReadyProbe(t, func(string) bool { return false })
-
-	// bootWait is clamped to a 60s floor, so bound the wait via a short ctx;
+	// bootWait is clamped to a 60s floor, so end the wait by cancelling ctx on the
+	// first readiness probe (a timer could expire before enable gets that far);
 	// waitForSingbox returns ctx.Err() on cancellation, which Enable propagates.
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	stubTunReadyProbe(t, func(string) bool { cancel(); return false })
 
 	err := h.svc.enable(ctx)
 	if err == nil {

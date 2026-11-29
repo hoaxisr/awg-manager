@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/testutil"
 )
 
 func newTestOrch(t *testing.T) (*Orchestrator, string) {
@@ -117,7 +119,7 @@ func TestClose_WaitsForInflightCallback(t *testing.T) {
 	close(release)
 	select {
 	case <-closed:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Close не дождался callback")
 	}
 	if got := fp.calls(); !equalStrs(got, []string{"start"}) {
@@ -515,7 +517,8 @@ func TestDebouncerCoalescesMultipleSaves(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Wait past debounce.
+	// Wait for the first reload, then past debounce for extra ones.
+	testutil.WaitFor(t, func() bool { return fp.reloadsN()+fp.startsN() > 0 }, "expected at least one reload to fire")
 	time.Sleep(reloadDebounce + 100*time.Millisecond)
 	reloads := fp.reloadsN()
 	starts := fp.startsN()
@@ -523,9 +526,6 @@ func TestDebouncerCoalescesMultipleSaves(t *testing.T) {
 		// SetEnabled fires once; the 3 saves coalesce into at most one
 		// additional reload. Tolerate <=2 total.
 		t.Errorf("debouncer didn't coalesce; reloads=%d starts=%d", reloads, starts)
-	}
-	if reloads+starts == 0 {
-		t.Errorf("expected at least one reload to fire")
 	}
 }
 
@@ -948,7 +948,7 @@ func TestHoldReloads_SuppressesUntilRelease(t *testing.T) {
 	}
 
 	release()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for len(fp.calls()) == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1250,7 +1250,7 @@ func TestScheduleReload_TimerForgetsItself(t *testing.T) {
 	if err := o.Save(SlotRouter, []byte(tunInboundConfig)); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(4 * reloadDebounce) // даём таймеру выстрелить
+	o.timerWG.Wait() // таймер выстрелил и callback доработал
 
 	o.mu.Lock()
 	stale := o.reloadTimer != nil
@@ -1294,7 +1294,7 @@ func TestSave_IdenticalBytesDoNotScheduleReload(t *testing.T) {
 	if err := o.Save(SlotRouter, []byte(tunInboundConfig)); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(3 * reloadDebounce) // даём первому применению отработать
+	o.timerWG.Wait() // первое применение отработало
 	before := len(fp.calls())
 
 	// Повтор той же записи не должен даже ВЗВОДИТЬ таймер: процесс всё равно
@@ -1322,7 +1322,7 @@ func TestSave_IdenticalBytesDoNotScheduleReload(t *testing.T) {
 	if err := o.Save(SlotRouter, []byte(altTunInboundConfig)); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for len(fp.calls()) == before && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1474,7 +1474,7 @@ func TestReload_InflightColdStartAbortsOnConcurrentCancelAndStop(t *testing.T) {
 
 	select {
 	case <-checked:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for shouldRun check")
 	}
 
@@ -1490,7 +1490,7 @@ func TestReload_InflightColdStartAbortsOnConcurrentCancelAndStop(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Reload returned unexpected error: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for Reload completion")
 	}
 
@@ -1533,7 +1533,7 @@ func TestReload_SuppressAndStopSerializesWithInflightProcStart(t *testing.T) {
 
 	select {
 	case <-enteredStart:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for in-flight Start()")
 	}
 
@@ -1557,7 +1557,7 @@ func TestReload_SuppressAndStopSerializesWithInflightProcStart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SuppressAndStop returned error: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for SuppressAndStop")
 	}
 	select {
@@ -1565,7 +1565,7 @@ func TestReload_SuppressAndStopSerializesWithInflightProcStart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Reload returned error: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for Reload")
 	}
 
@@ -1611,7 +1611,7 @@ func TestReload_TunRestartAbortsOnConcurrentCancelAndStop(t *testing.T) {
 
 	select {
 	case <-checked:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for tun-restart shouldRun check")
 	}
 
@@ -1624,7 +1624,7 @@ func TestReload_TunRestartAbortsOnConcurrentCancelAndStop(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Reload returned unexpected error: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for Reload completion")
 	}
 

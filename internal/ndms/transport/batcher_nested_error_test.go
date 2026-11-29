@@ -45,7 +45,7 @@ func TestBatchNestedStatusErrorIsReported(t *testing.T) {
 	defer srv.Close()
 
 	c := NewWithURL(srv.URL, NewSemaphore(4))
-	c.batcher = newBatcher(c, 200*time.Millisecond, len(paths), 8)
+	c.batcher = newBatcher(c, time.Minute, len(paths), 8)
 	c.batcher.Start()
 	defer c.Close()
 

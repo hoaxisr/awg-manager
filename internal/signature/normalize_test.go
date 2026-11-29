@@ -120,7 +120,7 @@ func TestSplitOversizedTags_LeavesAbsurdSizesAlone(t *testing.T) {
 			if got != in+"|" {
 				t.Errorf("SplitOversizedTags(%q)=%q, want unchanged with empty note", in, got)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("SplitOversizedTags(%q) did not return — missing size ceiling", in)
 		}
 	}

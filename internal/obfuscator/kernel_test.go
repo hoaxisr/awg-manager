@@ -20,6 +20,7 @@ type fakeProc struct {
 	adds    int
 	delErr  error
 	addGate chan struct{} // не nil — add ждёт закрытия
+	addIn   chan struct{} // получает сигнал, что add встал на addGate
 }
 
 func (p *fakeProc) write(path string, b []byte) error {
@@ -31,7 +32,11 @@ func (p *fakeProc) write(path string, b []byte) error {
 	switch {
 	case strings.HasSuffix(path, "/add"):
 		if g := p.addGate; g != nil {
+			in := p.addIn
 			p.mu.Unlock()
+			if in != nil {
+				in <- struct{}{}
+			}
 			<-g
 			p.mu.Lock()
 		}
@@ -160,10 +165,11 @@ func TestKernelRunner_AliveWaitsForStart(t *testing.T) {
 	}
 	p.mu.Lock()
 	p.addGate = make(chan struct{})
+	p.addIn = make(chan struct{}, 1)
 	p.mu.Unlock()
 	done := make(chan error)
 	go func() { done <- k.Start(context.Background(), "a", phobosObf, "198.51.100.2") }()
-	time.Sleep(50 * time.Millisecond) // Start дошёл до add
+	<-p.addIn // Start дошёл до add
 	alive := make(chan bool, 1)
 	go func() { alive <- k.Alive("a") }()
 	select {

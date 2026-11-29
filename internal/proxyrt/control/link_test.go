@@ -114,7 +114,7 @@ func (s *eventSink) log(msg string) {
 
 func (s *eventSink) waitFor(t *testing.T, kind proxyrt.EventKind) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		s.mu.Lock()
 		for _, k := range s.kinds {
@@ -148,7 +148,7 @@ func newLink(t *testing.T, path string, sink *eventSink, alive func(int, string)
 		Binary: "/opt/bin/wt-client",
 		Post:   sink.post, Log: sink.log, Alive: alive,
 		RetryEvery: 10 * time.Millisecond, ConnectDeadline: 300 * time.Millisecond,
-		CallTimeout: time.Second,
+		CallTimeout: 10 * time.Second,
 	})
 	t.Cleanup(l.Close)
 	return l
@@ -293,7 +293,7 @@ func TestLinkEvictedLatch(t *testing.T) {
 	// порядок жёсткий (защёлка, буферизация, следом EOF).
 	select {
 	case <-c.Done():
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("сервер не закрыл вытесненное соединение")
 	}
 	if !c.Evicted() {
@@ -306,7 +306,7 @@ func TestLinkEvictedLatch(t *testing.T) {
 
 	sink.release() // отпустить watch: он разберёт очередь и упрётся в разрыв
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for !l.Evicted() && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -328,10 +328,10 @@ func TestLinkEvictedLatch(t *testing.T) {
 	}
 }
 
-// waitUntil ждёт условия до пяти секунд.
+// waitUntil ждёт условия до десяти секунд.
 func waitUntil(t *testing.T, why string, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if ok() {
 			return
@@ -351,8 +351,8 @@ func newDialCountingLink(t *testing.T, path string, sink *eventSink,
 		Binary: "/opt/bin/wt-client",
 		Post:   sink.post, Log: sink.log, Alive: func(int, string) bool { return true },
 		Dial:       dial,
-		RetryEvery: 10 * time.Millisecond, ConnectDeadline: 5 * time.Second,
-		CallTimeout: 5 * time.Second,
+		RetryEvery: 10 * time.Millisecond, ConnectDeadline: 10 * time.Second,
+		CallTimeout: 10 * time.Second,
 	})
 	t.Cleanup(l.Close)
 	return l
@@ -472,7 +472,7 @@ func TestLinkRetriesStateOnce(t *testing.T) {
 		Post:        func(proxyrt.EventKind) bool { return true },
 		Alive:       func(int, string) bool { return true },
 		RetryEvery:  10 * time.Millisecond,
-		CallTimeout: 100 * time.Millisecond,
+		CallTimeout: 500 * time.Millisecond,
 	})
 	defer l.Close()
 
@@ -596,6 +596,7 @@ func TestLinkSilentProcessFailsNotHangs(t *testing.T) {
 	}()
 
 	l := newLink(t, path, &eventSink{}, func(int, string) bool { return true })
+	l.opts.CallTimeout = time.Second // этот срок здесь и должен истечь
 	done := make(chan error, 1)
 	go func() {
 		_, err := l.State(context.Background())
@@ -609,7 +610,7 @@ func TestLinkSilentProcessFailsNotHangs(t *testing.T) {
 		if !errors.Is(err, ErrNoSocket) {
 			t.Fatalf("ожидали отказ подключения, получили %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("State завис: ожидание hello не ограничено сроком")
 	}
 }
@@ -735,7 +736,7 @@ func TestDialGarbageHelloIsNotProtocolVersion(t *testing.T) {
 	serveRaw(t, path, []byte(
 		`{"event":"hello","impl":"wt-client","role":"client","instance":"default"}`+"\n"))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, err := Dial(ctx, path)
 	if err == nil {
@@ -898,7 +899,7 @@ func TestDialRejectsFirstFrameNotHello(t *testing.T) {
 	}
 	serveRaw(t, path, line)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if _, err := Dial(ctx, path); err == nil {
 		t.Fatal("соединение без hello принято")
@@ -935,7 +936,7 @@ func TestDialRejectsOverlongFrame(t *testing.T) {
 
 	okPath := filepath.Join(t.TempDir(), "ok.sock")
 	serveRaw(t, okPath, []byte(helloHead+"i1"+helloTail))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	link, err := Dial(ctx, okPath)
 	if err != nil {
@@ -1133,8 +1134,8 @@ func TestLinkGivesNewIncarnationItsWindow(t *testing.T) {
 		Log:             sink.log,
 		Alive:           func(pid int, _ string) bool { return pid == newPID },
 		RetryEvery:      10 * time.Millisecond,
-		ConnectDeadline: 3 * time.Second,
-		CallTimeout:     time.Second,
+		ConnectDeadline: 10 * time.Second,
+		CallTimeout:     10 * time.Second,
 	})
 	t.Cleanup(l.Close)
 
@@ -1167,7 +1168,7 @@ func TestLinkGivesNewIncarnationItsWindow(t *testing.T) {
 
 	// Срок наблюдения длиннее задержки подъёма сокета, но не бесконечный:
 	// зависший тест обязан падать, а не висеть.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	st, err := l.State(ctx)
 
@@ -1207,8 +1208,8 @@ func TestLinkKeepsPIDOfLivingIncarnation(t *testing.T) {
 			return Dial(ctx, p)
 		},
 		RetryEvery:      10 * time.Millisecond,
-		ConnectDeadline: 3 * time.Second,
-		CallTimeout:     time.Second,
+		ConnectDeadline: 10 * time.Second,
+		CallTimeout:     10 * time.Second,
 	})
 	t.Cleanup(l.Close)
 
@@ -1225,7 +1226,7 @@ func TestLinkKeepsPIDOfLivingIncarnation(t *testing.T) {
 
 	// Процесс умер в окне переподключения: короткое замыкание обязано сработать.
 	alive.Store(false)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	dials.Store(0)
 	_, err := l.State(ctx)

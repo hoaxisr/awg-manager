@@ -50,7 +50,7 @@ func TestOnState_ClearsEvictedLatch(t *testing.T) {
 		Log:        func(string) {},
 		Alive:      func(int, string) bool { return true },
 		RetryEvery: 10 * time.Millisecond, ConnectDeadline: 300 * time.Millisecond,
-		CallTimeout: time.Second,
+		CallTimeout: 10 * time.Second,
 	})
 	t.Cleanup(link.Close)
 	if _, err := link.State(context.Background()); err != nil {

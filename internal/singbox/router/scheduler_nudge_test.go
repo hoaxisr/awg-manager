@@ -13,8 +13,8 @@ func TestScheduler_NudgeRunsEarlyAndCoalesces(t *testing.T) {
 		stop:      make(chan struct{}),
 		done:      make(chan struct{}),
 		nudge:     make(chan struct{}, 1),
-		every:     time.Hour, // обычный тик в тесте не наступает
-		nudgeWait: 50 * time.Millisecond,
+		every:     time.Hour,   // обычный тик в тесте не наступает
+		nudgeWait: time.Second, // оба повторных Nudge обязаны уложиться в паузу
 		tick:      func(context.Context) { ticks <- struct{}{} },
 	}
 	s.Start()
@@ -24,7 +24,7 @@ func TestScheduler_NudgeRunsEarlyAndCoalesces(t *testing.T) {
 		t.Helper()
 		select {
 		case <-ticks:
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("прохода нет: %s", what)
 		}
 	}
@@ -39,6 +39,6 @@ func TestScheduler_NudgeRunsEarlyAndCoalesces(t *testing.T) {
 	select {
 	case <-ticks:
 		t.Fatal("пачка Nudge'ей дала больше одного прохода")
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(1500 * time.Millisecond): // дольше nudgeWait
 	}
 }

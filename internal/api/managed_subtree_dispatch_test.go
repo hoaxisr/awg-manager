@@ -378,7 +378,7 @@ func TestManagedRestart_FailurePublishesAndWarns(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("ответ %d: %s", rr.Code, rr.Body.String())
 	}
-	if got := p.waitInvalidated(t, 2*time.Second); !slices.Contains(got, "servers/managed-mutation") {
+	if got := p.waitInvalidated(t, 10*time.Second); !slices.Contains(got, "servers/managed-mutation") {
 		t.Fatalf("инвалидация не пришла: %v", got)
 	}
 	if len(spy.entries) != 1 || spy.entries[0] != "server/managed|restart|restart failed: iface busy" {

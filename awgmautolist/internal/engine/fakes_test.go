@@ -474,7 +474,7 @@ func (h *testHarness) candidate(key string) (model.Candidate, bool) {
 
 func (h *testHarness) waitFor(fn func() bool) {
 	h.t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if fn() {
 			return

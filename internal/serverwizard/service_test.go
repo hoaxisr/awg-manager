@@ -396,9 +396,16 @@ func TestReadinessProbe_HTTPRouteIdentity_SharedHostDualPaths(t *testing.T) {
 			svc.SetDialTimeout(func(network, address string, timeout time.Duration) (net.Conn, error) {
 				return &mockTestConn{}, nil
 			})
+			probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
 			svc.SetHTTPDoer(&mockHTTPDoer{
 				doFn: func(req *http.Request) (*http.Response, error) {
-					if strings.Contains(req.URL.Path, "cdn-bridge") {
+					isXray := strings.Contains(req.URL.Path, "cdn-bridge")
+					// Отрицательный случай: после первого плохого ответа повторы не нужны.
+					if tc.wantErr && (!isXray || tc.xrayHeader != "xray") {
+						cancel()
+					}
+					if isXray {
 						resp := &http.Response{
 							StatusCode: http.StatusOK,
 							Header:     make(http.Header),
@@ -424,9 +431,6 @@ func TestReadinessProbe_HTTPRouteIdentity_SharedHostDualPaths(t *testing.T) {
 				},
 			})
 
-			probeCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-			defer cancel()
-
 			err := svc.probeTopologyReadiness(probeCtx, sharedTopo)
 			if tc.wantErr {
 				if err == nil {
@@ -446,13 +450,16 @@ func TestReadinessProbe_HTTPRouteIdentity_SharedHostDualPaths(t *testing.T) {
 
 func TestReadinessProbe_SocketVsHTTPIndependence(t *testing.T) {
 	svc, _, _, _, _ := setupTestWizard(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	// Цикл дозвона до диспетчера выходит только по отмене — отменяем на первом
+	// отказе; срок — на случай, если до него не дойдёт.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	// Socket dialer fails on dispatcher port 9009
 	dialErr := errors.New("connection refused on 9009")
 	svc.SetDialTimeout(func(network, address string, timeout time.Duration) (net.Conn, error) {
 		if strings.Contains(address, "9009") {
+			cancel()
 			return nil, dialErr
 		}
 		return &mockTestConn{}, nil

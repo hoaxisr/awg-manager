@@ -131,7 +131,7 @@ func TestProbeTraversesSOCKSAndRejectsRedirect(t *testing.T) {
 
 func TestSOCKSFailureCannotFallBackDirect(t *testing.T) {
 	port, hosts := localSOCKS(t, "")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := probeSOCKS(ctx, port, "", "", []string{"https://never-resolve.invalid/first", "https://another.invalid/second"}, nil); err == nil {
 		t.Fatal("failed SOCKS path reported healthy")

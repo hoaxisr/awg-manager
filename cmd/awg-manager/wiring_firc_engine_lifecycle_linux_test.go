@@ -773,7 +773,7 @@ func TestFircEngineLifecycle_StopEngineSerializesWithInflightColdStart(t *testin
 
 		select {
 		case <-checked:
-		case <-time.After(5 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("timed out waiting for in-flight sbOrch.Reload() shouldRun check")
 		}
 
@@ -785,7 +785,7 @@ func TestFircEngineLifecycle_StopEngineSerializesWithInflightColdStart(t *testin
 			if err != nil {
 				t.Fatalf("sbOrch.Reload() returned unexpected error: %v", err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("timed out waiting for sbOrch.Reload() completion")
 		}
 

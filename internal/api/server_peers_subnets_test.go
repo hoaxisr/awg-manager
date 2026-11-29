@@ -909,23 +909,28 @@ func TestServersHandler_PeerSubnets_SharedLockWithManaged(t *testing.T) {
 			stubPeerKeygen(t)
 			_ = store.SetServerPeerSecret("Wireguard0", peerFixturePubKey, storage.ServerPeerSecret{PrivateKey: "P", TunnelIP: "10.9.0.2/32"})
 			unlock := h.managedSvc.LockPeerSubnets()
-			done := make(chan int)
+			done := make(chan int, 1)
 			go func() { done <- tc.call(h).Code }()
+			if !tc.waits {
+				defer unlock() // блокировка держится, пока правка не завершится
+				select {
+				case code := <-done:
+					if code != 200 {
+						t.Fatalf("code=%d", code)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("правка без сетей ждала блокировку")
+				}
+				return
+			}
 			select {
 			case code := <-done:
 				unlock()
-				if tc.waits {
-					t.Fatalf("правка прошла мимо общей блокировки: code=%d", code)
-				}
-				return
+				t.Fatalf("правка прошла мимо общей блокировки: code=%d", code)
 			case <-time.After(150 * time.Millisecond):
 			}
 			unlock()
-			code := <-done
-			if !tc.waits {
-				t.Fatal("правка без сетей ждала блокировку")
-			}
-			if code != 200 {
+			if code := <-done; code != 200 {
 				t.Fatalf("code=%d", code)
 			}
 		})
@@ -977,30 +982,19 @@ func TestServersHandler_UpdateServerPeer_ConcurrentOverlap_OneWins(t *testing.T)
 }
 
 // lockStateOfReads — хук на чтения роутера после первого поста мутации:
-// для каждого чтения — была ли блокировка занята (ждём её 100 мс).
+// для каждого чтения — была ли блокировка занята.
 func lockStateOfReads(h *ServersHandler, fg *hookGetter, sim *sysSimRouter) func() []bool {
 	var mu sync.Mutex
 	var armed bool
 	var held []bool
 	sim.fail = func(string) error { mu.Lock(); armed = true; mu.Unlock(); return nil }
 	fg.setHook(func(string) {
+		// mu держится и на пробе: параллельные чтения не видят пробы друг друга.
 		mu.Lock()
-		on := armed
-		mu.Unlock()
-		if !on {
-			return
+		defer mu.Unlock()
+		if armed {
+			held = append(held, h.managedSvc.PeerSubnetsLocked())
 		}
-		free := make(chan struct{})
-		go func() { h.managedSvc.LockPeerSubnets()(); close(free) }()
-		busy := false
-		select {
-		case <-free:
-		case <-time.After(100 * time.Millisecond):
-			busy = true
-		}
-		mu.Lock()
-		held = append(held, busy)
-		mu.Unlock()
 	})
 	return func() []bool { mu.Lock(); defer mu.Unlock(); return slices.Clone(held) }
 }

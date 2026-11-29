@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
@@ -113,15 +112,7 @@ func TestServersHandler_AddServerPeer_KeygenOutsideLock(t *testing.T) {
 	stubPeerKeygen(t)
 	var underLock atomic.Bool
 	genKeyPair = func(context.Context) (string, string, error) {
-		acquired := make(chan func(), 1)
-		go func() { acquired <- h.managedSvc.LockPeerSubnets() }()
-		select {
-		case unlock := <-acquired:
-			unlock()
-		case <-time.After(100 * time.Millisecond):
-			underLock.Store(true)
-			go func() { (<-acquired)() }()
-		}
+		underLock.Store(h.managedSvc.PeerSubnetsLocked())
 		return "PRIV-fixture", peerFixturePubKey, nil
 	}
 	rr := postServerPeer(t, h, `{"description":"Phone","tunnelIP":"10.9.0.7/32","remoteSubnets":["192.168.77.0/24"]}`)

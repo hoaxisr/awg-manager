@@ -50,7 +50,7 @@ func TestNwg_SaveViaCoordinator(t *testing.T) {
 	if err := o.Delete(ctx, st); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for !poster.has(savePayloadJSON) {
 		if time.Now().After(deadline) {
 			t.Fatalf("координатор не сохранил: posts=%v", poster.list())

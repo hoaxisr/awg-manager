@@ -68,7 +68,7 @@ func TestBoundFetchRedactsTransportErrors(t *testing.T) {
 	dial := func(context.Context, string, string) (net.Conn, error) {
 		return nil, errors.New("provider unreachable")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, _, err := fetchWithBinding(ctx, "https://provider.invalid/private-subscription-token?auth=secret", nil, FetchOpts{}, uplink.Binding{Device: "wan0", IPv4: "192.0.2.2"}, dial)
 	if err == nil || !strings.Contains(err.Error(), "provider unreachable") || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "private-subscription-token") {

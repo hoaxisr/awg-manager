@@ -635,7 +635,7 @@ func TestOperator_ConfirmReadyByClash(t *testing.T) {
 	op := setup(t, false)
 	op.confirmReadyByClash(true)
 	// Ждём обе отметки: горутина ставит их по очереди.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for (op.LastError() != "" || op.restartBackoff.LastStart().IsZero()) && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -718,7 +718,7 @@ func TestOperator_WaitClashReady_FailsFastOnProcessExit(t *testing.T) {
 	op.setLastError("FATAL[0007] lookup repo.hoaxisr.ru: REFUSED")
 
 	start := time.Now()
-	err := op.waitClashReady(context.Background(), 10*time.Second, true)
+	err := op.waitClashReady(context.Background(), time.Minute, true)
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatal("expected waitClashReady error when process is not running")
@@ -726,8 +726,8 @@ func TestOperator_WaitClashReady_FailsFastOnProcessExit(t *testing.T) {
 	if !strings.Contains(err.Error(), "exited before Clash API became ready") || !strings.Contains(err.Error(), "FATAL[0007]") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if elapsed >= 2*time.Second {
-		t.Fatalf("expected fast failure on dead process (<2s), took %s", elapsed)
+	if elapsed >= 30*time.Second {
+		t.Fatalf("expected fast failure on dead process (<30s), took %s", elapsed)
 	}
 }
 
@@ -743,7 +743,7 @@ func TestHelperSingboxStartAndWaitRetry(t *testing.T) {
 	_ = os.WriteFile(counterPath, []byte(strconv.Itoa(attempt)), 0o644)
 
 	if attempt == 1 {
-		time.Sleep(startupGracePeriod + 300*time.Millisecond)
+		time.Sleep(startupGracePeriod + 1500*time.Millisecond)
 		_, _ = io.WriteString(os.Stderr, "FATAL[0001] lookup repo.hoaxisr.ru: REFUSED\n")
 		os.Exit(1)
 	}

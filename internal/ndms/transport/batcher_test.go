@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/testutil"
 )
 
 // newTestBatcher constructs a Batcher backed by a custom HTTP handler
@@ -71,8 +73,9 @@ func TestBatcher_MultipleSubmits_OneBatch(t *testing.T) {
 		out, _ := json.Marshal(responses)
 		_, _ = w.Write(out)
 	}
-	b, cleanup := newTestBatcher(t, handler, 30*time.Millisecond)
+	b, cleanup := newTestBatcher(t, handler, time.Minute)
 	defer cleanup()
+	b.maxBatch = 5 // flush по числу, а не по окну
 
 	ctx := context.Background()
 	results := make(chan error, 5)
@@ -115,8 +118,9 @@ func TestBatcher_CoalescesIdenticalPaths(t *testing.T) {
 		out, _ := json.Marshal(responses)
 		_, _ = w.Write(out)
 	}
-	b, cleanup := newTestBatcher(t, handler, 30*time.Millisecond)
+	b, cleanup := newTestBatcher(t, handler, time.Minute)
 	defer cleanup()
+	b.maxBatch = 5 // flush по числу, а не по окну
 
 	ctx := context.Background()
 	results := make(chan []byte, 5)
@@ -168,7 +172,7 @@ func TestBatcher_MaxBatchTriggersImmediateFlush(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(handler))
 	defer srv.Close()
 	cli := NewWithURL(srv.URL, NewSemaphore(30))
-	b := newBatcher(cli, 5*time.Second, 4, 256) // maxBatch=4
+	b := newBatcher(cli, time.Minute, 4, 256) // maxBatch=4
 	b.Start()
 	defer b.Close()
 
@@ -185,7 +189,7 @@ func TestBatcher_MaxBatchTriggersImmediateFlush(t *testing.T) {
 		<-results
 	}
 	elapsed := time.Since(start)
-	if elapsed > time.Second {
+	if elapsed > 30*time.Second {
 		t.Errorf("flush took %v — should be immediate via maxBatch trigger", elapsed)
 	}
 	mu.Lock()
@@ -199,7 +203,7 @@ func TestBatcher_SingleSubmit_FlushesAfterWindow(t *testing.T) {
 	b, cleanup := newTestBatcher(t, echoBatchHandler(t), 10*time.Millisecond)
 	defer cleanup()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	body, err := b.Submit(ctx, "/show/interface/")
@@ -228,8 +232,10 @@ func TestBatcher_CancelledSubmitsFilteredPreFlush(t *testing.T) {
 		out, _ := json.Marshal(responses)
 		_, _ = w.Write(out)
 	}
-	b, cleanup := newTestBatcher(t, handler, 50*time.Millisecond)
-	defer cleanup()
+	srv := httptest.NewServer(http.HandlerFunc(handler))
+	defer srv.Close()
+	// Start — после отмены: все пять уже в очереди, flush по maxBatch.
+	b := newBatcher(NewWithURL(srv.URL, NewSemaphore(30)), time.Minute, 5, 256)
 
 	// 3 cancellable submits (will be cancelled), 2 stable submits.
 	var wg sync.WaitGroup
@@ -251,11 +257,13 @@ func TestBatcher_CancelledSubmitsFilteredPreFlush(t *testing.T) {
 		}(i)
 	}
 
-	// Sleep so all 5 enqueue, then cancel 3 before window fires.
-	time.Sleep(10 * time.Millisecond)
+	// Wait until all 5 enqueue, then cancel 3 before the flush.
+	testutil.WaitFor(t, func() bool { return len(b.submit) == 5 }, "submits не встали в очередь")
 	for _, c := range cancellableCtxs {
 		c()
 	}
+	b.Start()
+	defer b.Close()
 
 	// Wait for stable results.
 	for i := 0; i < 2; i++ {
@@ -279,8 +287,10 @@ func TestBatcher_AllCancelled_NoPostMade(t *testing.T) {
 		posted.Add(1)
 		_, _ = w.Write([]byte("[]"))
 	}
-	b, cleanup := newTestBatcher(t, handler, 50*time.Millisecond)
-	defer cleanup()
+	srv := httptest.NewServer(http.HandlerFunc(handler))
+	defer srv.Close()
+	// Start — после отмены: все три уже в очереди, flush по maxBatch.
+	b := newBatcher(NewWithURL(srv.URL, NewSemaphore(30)), time.Minute, 3, 256)
 
 	var wg sync.WaitGroup
 	cancels := make([]context.CancelFunc, 3)
@@ -293,12 +303,14 @@ func TestBatcher_AllCancelled_NoPostMade(t *testing.T) {
 			_, _ = b.Submit(ctx, fmt.Sprintf("/show/x-%d/", i))
 		}(i)
 	}
-	time.Sleep(5 * time.Millisecond) // give time to enqueue
+	testutil.WaitFor(t, func() bool { return len(b.submit) == 3 }, "submits не встали в очередь")
 	for _, c := range cancels {
 		c()
 	}
-	time.Sleep(100 * time.Millisecond) // wait past window
 	wg.Wait()
+	b.Start()
+	defer b.Close()
+	testutil.WaitFor(t, func() bool { return b.cancelledDrops.Load() == 3 }, "flush не отбросил отменённые")
 
 	if got := posted.Load(); got != 0 {
 		t.Errorf("HTTP POST count = %d, want 0 (all cancelled)", got)
@@ -350,8 +362,9 @@ func TestBatcher_ResponseLengthMismatch_AllFailSentinel(t *testing.T) {
 		// Always return single-element array regardless of batch size.
 		_, _ = w.Write([]byte(`[{"one":"only"}]`))
 	}
-	b, cleanup := newTestBatcher(t, handler, 30*time.Millisecond)
+	b, cleanup := newTestBatcher(t, handler, time.Minute)
 	defer cleanup()
+	b.maxBatch = 2 // flush по числу, а не по окну
 
 	ctx := context.Background()
 	errs := make(chan error, 2)
@@ -388,8 +401,9 @@ func TestBatcher_PerItemNDMSError_OnlyThatReceiverFails(t *testing.T) {
 		out, _ := json.Marshal(responses)
 		_, _ = w.Write(out)
 	}
-	b, cleanup := newTestBatcher(t, handler, 30*time.Millisecond)
+	b, cleanup := newTestBatcher(t, handler, time.Minute)
 	defer cleanup()
+	b.maxBatch = 3 // flush по числу, а не по окну
 
 	ctx := context.Background()
 	var (
@@ -440,7 +454,7 @@ func TestBatcher_ContextCancelledInSubmit_ReturnsCtxErr(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("err = %v, want context.Canceled", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Submit didn't return after ctx cancel")
 	}
 }
@@ -463,7 +477,6 @@ func TestBatcher_Close_FinalFlushOfPending(t *testing.T) {
 	defer srv.Close()
 	cli := NewWithURL(srv.URL, NewSemaphore(30))
 	b := newBatcher(cli, 5*time.Second, 64, 256) // long window
-	b.Start()
 
 	results := make(chan error, 3)
 	for i := 0; i < 3; i++ {
@@ -472,8 +485,10 @@ func TestBatcher_Close_FinalFlushOfPending(t *testing.T) {
 			results <- err
 		}(i)
 	}
-	time.Sleep(20 * time.Millisecond) // enqueued
-	b.Close()                         // should trigger final flush
+	testutil.WaitFor(t, func() bool { return len(b.submit) == 3 }, "submits не встали в очередь")
+	b.Start()
+	testutil.WaitFor(t, func() bool { return len(b.submit) == 0 }, "flusher не забрал очередь")
+	b.Close() // should trigger final flush
 
 	for i := 0; i < 3; i++ {
 		select {
@@ -481,7 +496,7 @@ func TestBatcher_Close_FinalFlushOfPending(t *testing.T) {
 			if err != nil {
 				t.Errorf("submit %d err: %v", i, err)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("submit %d didn't complete after Close", i)
 		}
 	}

@@ -40,7 +40,7 @@ func (r *busRecorder) snapshot() ([]BusEvent, []bool) {
 
 func (r *busRecorder) waitEvents(t *testing.T, n int) []BusEvent {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if ev, _ := r.snapshot(); len(ev) >= n {
 			return ev
@@ -202,7 +202,7 @@ func TestNDMBus_Stop_JoinsGoroutine(t *testing.T) {
 	}
 	c := <-accepted
 	defer c.Close()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for _, st := rec.snapshot(); len(st) == 0 && time.Now().Before(deadline); _, st = rec.snapshot() {
 		time.Sleep(time.Millisecond)
 	}

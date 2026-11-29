@@ -421,7 +421,7 @@ func TestConfDisabled_RunningQueuedBeforeEdge_NotBounce(t *testing.T) {
 	r.o.unlockTunnel("awg10")
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("conf=running не завершился")
 	}
 
@@ -505,7 +505,7 @@ func TestConfDisabled_RecheckUnderTunnelLock_NoGroupedRelock(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("перепроверка не завершилась после освобождения замка")
 	}
 	if n := r.op.stops.Load(); n != 1 {

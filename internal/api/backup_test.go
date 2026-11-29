@@ -345,7 +345,7 @@ func TestBackupSnapshot_DeletePublishesInvalidation(t *testing.T) {
 		if ev.Type != events.EventResourceInvalidated || data.Resource != events.ResourceUpdateSnapshots {
 			t.Fatalf("event = %+v", ev)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("нет события об удалении снимка")
 	}
 }

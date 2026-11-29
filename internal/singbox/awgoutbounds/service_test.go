@@ -202,7 +202,7 @@ func TestSubscribeBus_WakesOnTunnelsNotOnDeadKey(t *testing.T) {
 
 	// Живой ключ будить обязан.
 	bus.PublishInvalidated(events.ResourceTunnels, "test")
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for store.calls.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
