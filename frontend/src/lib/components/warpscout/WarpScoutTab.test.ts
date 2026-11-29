@@ -1164,7 +1164,7 @@ describe('WarpScoutTab', () => {
 		};
 		api.warpscoutApply.mockResolvedValue({
 			tunnel: { mode: 'kernel', id: 'awg9', name: 'WARP HEL', iface: 'awg9', endpoint: '162.159.193.9:2408', isWarp: true, running: true, protected: false },
-			licenseWarning: 'лицензия WARP+ не применена (туннель создан как WARP Free): достигнут лимит устройств',
+			licenseWarning: 'device_limit',
 		});
 
 		await mount(initial);
@@ -1177,7 +1177,7 @@ describe('WarpScoutTab', () => {
 		await waitFor(() => {
 			const list = get(notifications);
 			expect(list.some((n) => n.type === 'success' && n.message.includes('WARP HEL'))).toBe(true);
-			expect(list.some((n) => n.type === 'warning' && n.message.includes('лимит устройств'))).toBe(true);
+			expect(list.some((n) => n.type === 'warning' && n.message.includes('достигнут лимит устройств'))).toBe(true);
 		});
 	});
 });

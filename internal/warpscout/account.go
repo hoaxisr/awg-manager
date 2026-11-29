@@ -256,14 +256,6 @@ func (m accountMeta) definiteTier() (warpPlus bool, known bool) {
 	}
 }
 
-type cfAPIErrorEnvelope struct {
-	Success *bool `json:"success"`
-	Errors  []struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	} `json:"errors"`
-}
-
 type regResponse struct {
 	ID          string      `json:"id"`
 	Token       string      `json:"token"`
@@ -289,35 +281,25 @@ type apiStatusError struct {
 	Body      string
 	CFCode    int
 	CFMessage string
+	License   bool // ответ на привязку ключа лицензии
 }
 
-func parseCFAPIError(raw []byte) (code int, message string, ok bool) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return 0, "", false
+// parseCFAPIError достаёт первую ошибку из конверта errors[] ответа Cloudflare.
+func parseCFAPIError(raw []byte) (code int, message string) {
+	var env struct {
+		Errors []struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"errors"`
 	}
-	var env cfAPIErrorEnvelope
-	if err := json.Unmarshal(trimmed, &env); err != nil || len(env.Errors) == 0 {
-		return 0, "", false
+	if err := json.Unmarshal(raw, &env); err != nil || len(env.Errors) == 0 {
+		return 0, ""
 	}
-	first := env.Errors[0]
-	msg := strings.TrimSpace(first.Message)
-	if first.Code == 0 && msg == "" {
-		return 0, "", false
-	}
-	return first.Code, msg, true
+	return env.Errors[0].Code, strings.TrimSpace(env.Errors[0].Message)
 }
 
-func (e *apiStatusError) cfError() (code int, message string, ok bool) {
-	if e == nil {
-		return 0, "", false
-	}
-	if e.CFCode != 0 || e.CFMessage != "" {
-		return e.CFCode, e.CFMessage, true
-	}
-	return parseCFAPIError([]byte(e.Body))
-}
-
+// isLicenseDeviceLimitError: код 1014 взят из PR #1338 и на настоящем ключе не
+// проверялся, поэтому рядом сверяется и текст.
 func isLicenseDeviceLimitError(code int, msg string) bool {
 	if code == 1014 {
 		return true
@@ -328,38 +310,27 @@ func isLicenseDeviceLimitError(code int, msg string) bool {
 		strings.Contains(low, "maximum number of devices")
 }
 
+// isInvalidLicenseError: HTTP 400, code 1046 «Invalid license» (ответ API 29.11.2026).
 func isInvalidLicenseError(code int, msg string) bool {
-	if code == 1046 {
-		return true
-	}
-	low := strings.ToLower(msg)
-	return strings.Contains(low, "invalid license")
+	return code == 1046 || strings.Contains(strings.ToLower(msg), "invalid license")
 }
 
 func (e *apiStatusError) isApplicableLicenseStatus() bool {
-	return e != nil && e.Code >= 400 && e.Code < 500 && e.Code != http.StatusTooManyRequests
+	return e.License && e.Code >= 400 && e.Code < 500 && e.Code != http.StatusTooManyRequests
 }
 
 func (e *apiStatusError) isPermanentLicenseError() bool {
-	if !e.isApplicableLicenseStatus() {
-		return false
-	}
-	code, msg, ok := e.cfError()
-	if !ok {
-		return false
-	}
-	return isLicenseDeviceLimitError(code, msg) || isInvalidLicenseError(code, msg)
+	return e.isApplicableLicenseStatus() &&
+		(isLicenseDeviceLimitError(e.CFCode, e.CFMessage) || isInvalidLicenseError(e.CFCode, e.CFMessage))
 }
 
 func (e *apiStatusError) Error() string {
 	if e.isApplicableLicenseStatus() {
-		if code, msg, ok := e.cfError(); ok {
-			switch {
-			case isLicenseDeviceLimitError(code, msg):
-				return fmt.Sprintf("достигнут лимит устройств по ключу WARP+ (максимум 5) — удалите лишние устройства в приложении 1.1.1.1 (Cloudflare API: HTTP %d)", e.Code)
-			case isInvalidLicenseError(code, msg):
-				return fmt.Sprintf("неверный ключ лицензии WARP+ (Cloudflare API: HTTP %d)", e.Code)
-			}
+		switch {
+		case isLicenseDeviceLimitError(e.CFCode, e.CFMessage):
+			return fmt.Sprintf("достигнут лимит устройств по ключу WARP+ (максимум 5) — удалите лишние устройства в приложении 1.1.1.1 (Cloudflare API: HTTP %d)", e.Code)
+		case isInvalidLicenseError(e.CFCode, e.CFMessage):
+			return fmt.Sprintf("неверный ключ лицензии WARP+ (Cloudflare API: HTTP %d)", e.Code)
 		}
 	}
 	return fmt.Sprintf("Cloudflare API: HTTP %d: %s", e.Code, e.Body)
@@ -449,7 +420,7 @@ func apiDoBody(ctx context.Context, c *http.Client, method, url, token string, b
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, apiMaxBody))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		cfCode, cfMsg, _ := parseCFAPIError(data)
+		cfCode, cfMsg := parseCFAPIError(data)
 		msg := strings.TrimSpace(string(data))
 		if len(msg) > 300 {
 			msg = msg[:300]
@@ -627,6 +598,10 @@ func putLicenseWithBase(ctx context.Context, c *http.Client, a *Account, license
 	url := resolveAPIBase(baseURL) + "/reg/" + a.ID + "/account"
 	data, err := apiDoBody(ctx, c, http.MethodPut, url, a.Token, map[string]string{"license": license})
 	if err != nil {
+		var se *apiStatusError
+		if errors.As(err, &se) {
+			se.License = true
+		}
 		return accountMeta{}, err
 	}
 	var putAcc accountMeta

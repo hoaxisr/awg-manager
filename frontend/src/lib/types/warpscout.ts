@@ -321,11 +321,19 @@ export interface WarpApplyRequest {
 	reuseAccount?: boolean;
 }
 
+export type WarpLicenseWarning =
+	| 'device_limit'
+	| 'invalid_key'
+	| 'not_applied'
+	| 'unverified'
+	| 'free_tier'
+	| 'no_key';
+
 export interface WarpApplyResult {
 	tunnel: WarpTunnelRef | null;
 	profileId?: string;
 	accountReused?: boolean;
-	licenseWarning?: string;
+	licenseWarning?: WarpLicenseWarning;
 }
 
 export interface WarpExportRequest {

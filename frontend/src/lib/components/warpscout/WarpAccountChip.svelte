@@ -106,7 +106,7 @@
 			} else if (acct.licenseUnverified) {
 				notifications.warning(m.warpscout_license_unverified());
 			} else {
-				notifications.warning(m.warpscout_license_applied());
+				notifications.warning(m.warpscout_license_free_tier());
 			}
 			license = '';
 			await onchanged();

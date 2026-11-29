@@ -4754,7 +4754,7 @@ func TestApplyCreate_LicenseWarnings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Apply create: %v", err)
 		}
-		if res.Tunnel == nil || !strings.Contains(res.LicenseWarning, "лимит устройств") {
+		if res.Tunnel == nil || res.LicenseWarning != LicenseWarnDeviceLimit {
 			t.Fatalf("ожидалось предупреждение о лимите устройств: %+v", res)
 		}
 	})
@@ -4792,7 +4792,7 @@ func TestApplyCreate_LicenseWarnings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Apply create: %v", err)
 		}
-		if !strings.Contains(res.LicenseWarning, "WARP Free") {
+		if res.LicenseWarning != LicenseWarnFreeTier {
 			t.Fatalf("ожидалось предупреждение о free-тарифе: %+v", res)
 		}
 	})
@@ -4813,7 +4813,7 @@ func TestApplyCreate_LicenseWarnings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Apply create: %v", err)
 		}
-		if !strings.Contains(res.LicenseWarning, "не сохранён") {
+		if res.LicenseWarning != LicenseWarnNoKey {
 			t.Fatalf("ожидалось предупреждение об отсутствии ключа: %+v", res)
 		}
 	})
@@ -4834,7 +4834,7 @@ func TestApplyCreate_LicenseWarnings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Apply create reuse: %v", err)
 		}
-		if !res.AccountReused || !strings.Contains(res.LicenseWarning, "не подтверждён") {
+		if !res.AccountReused || res.LicenseWarning != LicenseWarnUnverified {
 			t.Fatalf("ожидалось предупреждение о неподтверждённом тарифе: %+v", res)
 		}
 	})
@@ -4873,7 +4873,7 @@ func TestApplyCreate_LicenseWarnings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Apply create: %v", err)
 		}
-		if !strings.Contains(res.LicenseWarning, "WARP Free") {
+		if res.LicenseWarning != LicenseWarnFreeTier {
 			t.Fatalf("ожидалось предупреждение о free-тарифе для LicenseUnverified: %+v", res)
 		}
 	})
@@ -4894,8 +4894,33 @@ func TestApplyCreate_LicenseWarnings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Apply create: %v", err)
 		}
-		if !strings.Contains(res.LicenseWarning, "не сохранён") {
+		if res.LicenseWarning != LicenseWarnNoKey {
 			t.Fatalf("ожидалось предупреждение об отсутствии ключа для LicenseUnverified: %+v", res)
 		}
 	})
+}
+
+func TestShouldCarryLicense_ImportedWithoutTier(t *testing.T) {
+	priv, _, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := ParseAccountImport("access_token = 'tok-abcdef-123456'\ndevice_id = '11111111-2222-3333-4444-555555555555'\nlicense_key = 'abcd1234-efgh5678-ijkl9012'\nprivate_key = '" + priv + "'\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !shouldCarryLicense(a) {
+		t.Fatalf("ключ из файла без тарифа должен переноситься: type=%q imported=%v", a.AccountType, a.Imported)
+	}
+}
+
+func TestLicenseErrorMapping_OnlyLicenseRequest(t *testing.T) {
+	other := &apiStatusError{Code: http.StatusBadRequest, Body: "x", CFCode: 1046, CFMessage: "Invalid license"}
+	if strings.Contains(other.Error(), "ключ лицензии") || licenseWarningFor(other) != LicenseWarnNotApplied {
+		t.Fatalf("ответ не на привязку ключа не должен толковаться как лицензионный: %v", other)
+	}
+	other.License = true
+	if !strings.Contains(other.Error(), "неверный ключ") || licenseWarningFor(other) != LicenseWarnInvalidKey {
+		t.Fatalf("отказ по ключу не распознан: %v", other)
+	}
 }
