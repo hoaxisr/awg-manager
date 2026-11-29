@@ -211,7 +211,7 @@ func TestDynamicWGServers_InterfacesSubnetsGroupsAndMonitor(t *testing.T) {
 	}
 
 	// Monitor CIDR classification maps client IPs to dynamic IDs and excludes fake hardcoded IDs.
-	cidrs := buildCIDRSourcesWithWG(ext.ServerRouting, dynamicList, true)
+	cidrs := buildCIDRSourcesWithWG(ext.ServerRouting, dynamicList, true, defaultPoolSubnets)
 	if got := classifyClientIP("10.88.0.15", cidrs); got != "managed:Wireguard5" {
 		t.Fatalf("classifyClientIP(10.88.0.15) = %q, want managed:Wireguard5", got)
 	}

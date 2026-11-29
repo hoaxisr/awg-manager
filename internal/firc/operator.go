@@ -218,7 +218,8 @@ type MigrationJournalCommitFaultHooks struct {
 //	mutationMu -> lifecycleMu -> cloudSyncMu -> netfilterMu -> mirrorNetfilterMu -> cloudCommitMu -> pkgCloudIpsetMu
 //
 // Leaf locks (extConfigMu, cloudStateMu, cloudCancelMu, mu, extIpsetMu, extIptablesMu, extCloudDNSMu,
-// extCloudClockMu) must never acquire any lock listed above.
+// extCloudClockMu,
+// poolSubnetsMu) must never acquire any lock listed above.
 type Operator struct {
 	foreign                  *ForeignDetector
 	rci                      RCIReader
@@ -280,6 +281,8 @@ type Operator struct {
 	openfluxStatusFn         func() (bool, string)
 	wgServersProvider        func(ctx context.Context) []DynamicWGServer
 	lastWGServers            []DynamicWGServer
+	lastPoolSubnets          map[string][]string
+	poolSubnetsMu            sync.Mutex
 	routerPoliciesProvider   func(ctx context.Context) (RouterPolicies, bool)
 	lastKeptDenies           []string
 	appLog                   *logging.ScopedLogger

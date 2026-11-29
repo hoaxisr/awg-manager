@@ -2,9 +2,11 @@ package firc
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/bits"
 	"net"
 	"net/http"
 	"os"
@@ -234,6 +236,7 @@ func normalizeExtConfig(ext ExtConfig) ExtConfig {
 	ext.KeenDNSCloud.LastSyncAt = 0
 	ext.ServerRouting = normalizeServerRouting(ext.ServerRouting)
 	ext.AvailableServers = nil
+	ext.ManagedSubnets = nil
 	return ext
 }
 
@@ -243,6 +246,7 @@ func extWantsKeenDNS(ext ExtConfig) bool {
 
 func (op *Operator) enrichExtRuntimeStatus(ctx context.Context, ext ExtConfig) ExtConfig {
 	ext.AvailableServers = op.ListAvailableServers(ctx)
+	ext.ManagedSubnets = op.managedSubnets()
 	ext.GroupLinks = op.LoadExtConfig().GroupLinks
 	if extWantsKeenDNS(ext) {
 		lastErr, lastAt := op.keenDNSCloudStatus()
@@ -406,6 +410,34 @@ func isProcessAlive(substrings ...string) bool {
 	return false
 }
 
+// rciPool — пул адресов VPN-сервера; pool-size NDMS отдаёт строкой.
+type rciPool struct {
+	PoolStart string          `json:"pool-start"`
+	PoolSize  json.RawMessage `json:"pool-size"`
+}
+
+type rciVPNServer struct {
+	Enable bool `json:"enable"`
+	rciPool
+	Config struct {
+		Enable bool `json:"enable"`
+		rciPool
+	} `json:"config"`
+}
+
+// pool: поля пула лежат в config, а где его нет — в самом разделе.
+func (s rciVPNServer) pool() rciPool {
+	if s.Config.PoolStart != "" {
+		return s.Config.rciPool
+	}
+	return s.rciPool
+}
+
+type rciCryptoServer struct {
+	Enable bool `json:"enable"`
+	rciPool
+}
+
 type rciServersSnapshot struct {
 	WireguardServer struct {
 		Config struct {
@@ -413,39 +445,13 @@ type rciServersSnapshot struct {
 			Subnet string `json:"subnet"`
 		} `json:"config"`
 	} `json:"wireguard-server"`
-	SstpServer struct {
-		Config struct {
-			Enable    bool   `json:"enable"`
-			PoolStart string `json:"pool-start"`
-		} `json:"config"`
-	} `json:"sstp-server"`
-	VpnServer struct {
-		Enable bool `json:"enable"`
-		Config struct {
-			Enable    bool   `json:"enable"`
-			PoolStart string `json:"pool-start"`
-		} `json:"config"`
-	} `json:"vpn-server"`
-	OcServer struct {
-		Enable bool `json:"enable"`
-		Config struct {
-			Enable    bool   `json:"enable"`
-			PoolStart string `json:"pool-start"`
-		} `json:"config"`
-	} `json:"oc-server"`
-	Crypto struct {
-		L2tpServer struct {
-			Enable    bool   `json:"enable"`
-			PoolStart string `json:"pool-start"`
-		} `json:"l2tp-server"`
-		VirtualIPServer struct {
-			Enable    bool   `json:"enable"`
-			PoolStart string `json:"pool-start"`
-		} `json:"virtual-ip-server"`
-		VirtualIPServerIkev2 struct {
-			Enable    bool   `json:"enable"`
-			PoolStart string `json:"pool-start"`
-		} `json:"virtual-ip-server-ikev2"`
+	SstpServer rciVPNServer `json:"sstp-server"`
+	VpnServer  rciVPNServer `json:"vpn-server"`
+	OcServer   rciVPNServer `json:"oc-server"`
+	Crypto     struct {
+		L2tpServer           rciCryptoServer `json:"l2tp-server"`
+		VirtualIPServer      rciCryptoServer `json:"virtual-ip-server"`
+		VirtualIPServerIkev2 rciCryptoServer `json:"virtual-ip-server-ikev2"`
 	} `json:"crypto"`
 }
 
@@ -482,6 +488,10 @@ func (op *Operator) fetchRCIServers(ctx context.Context) (rciServersSnapshot, bo
 			return rciServersSnapshot{}, false
 		}
 	}
+	pools := poolSubnets(snap)
+	op.mu.Lock()
+	op.lastPoolSubnets = pools
+	op.mu.Unlock()
 	return snap, true
 }
 
@@ -499,6 +509,131 @@ func normalizeCIDR24(cidrStr, fallback string) string {
 		return fallback
 	}
 	return ipNet.String()
+}
+
+var defaultPoolSubnets = map[string][]string{
+	"keenetic_sstp":  {"172.16.7.0/24"},
+	"keenetic_l2tp":  {"172.16.2.0/24"},
+	"keenetic_ikev2": {"172.20.8.0/24"},
+	"keenetic_ikev1": {"172.20.0.0/24"},
+	"keenetic_pptp":  {"172.16.1.0/24"},
+	"keenetic_oc":    {"172.16.3.0/24"},
+}
+
+// poolSubnets — адреса клиентов системных VPN-серверов по пулам из RCI.
+func poolSubnets(snap rciServersSnapshot) map[string][]string {
+	pools := map[string]rciPool{
+		"keenetic_sstp":  snap.SstpServer.pool(),
+		"keenetic_l2tp":  snap.Crypto.L2tpServer.rciPool,
+		"keenetic_ikev2": snap.Crypto.VirtualIPServerIkev2.rciPool,
+		"keenetic_ikev1": snap.Crypto.VirtualIPServer.rciPool,
+		"keenetic_pptp":  snap.VpnServer.pool(),
+		"keenetic_oc":    snap.OcServer.pool(),
+	}
+	out := make(map[string][]string, len(pools))
+	for id, p := range pools {
+		out[id] = poolCIDRs(p, defaultPoolSubnets[id])
+	}
+	return out
+}
+
+// poolCIDRs раскладывает диапазон [pool-start, pool-start+pool-size) на CIDR без
+// лишних адресов: пул может лежать внутри домашней сети. Без начала или размера
+// пул неизвестен — fallback, а не догадка о подсети.
+func poolCIDRs(p rciPool, fallback []string) []string {
+	ip := net.ParseIP(strings.TrimSpace(p.PoolStart)).To4()
+	if ip == nil {
+		return fallback
+	}
+	size, err := strconv.ParseUint(strings.Trim(string(p.PoolSize), `"`), 10, 16)
+	if err != nil || size == 0 {
+		return fallback
+	}
+	var out []string
+	for next, left := binary.BigEndian.Uint32(ip), uint32(size); left > 0; {
+		host := min(bits.TrailingZeros32(next), bits.Len32(left)-1)
+		addr := binary.BigEndian.AppendUint32(nil, next)
+		out = append(out, fmt.Sprintf("%s/%d", net.IP(addr), 32-host))
+		next += 1 << host
+		left -= 1 << host
+	}
+	return out
+}
+
+// poolDetail — подпись пула в списке серверов: одна подсеть или «первый–последний».
+func poolDetail(cidrs []string) string {
+	if len(cidrs) < 2 {
+		return strings.Join(cidrs, "")
+	}
+	first, _, err1 := net.ParseCIDR(cidrs[0])
+	_, last, err2 := net.ParseCIDR(cidrs[len(cidrs)-1])
+	if err1 != nil || err2 != nil {
+		return strings.Join(cidrs, ", ")
+	}
+	end := slices.Clone(last.IP.To4())
+	for i := range end {
+		end[i] |= ^last.Mask[i]
+	}
+	return first.String() + "–" + end.String()
+}
+
+// cachedPoolSubnets — подсети из последнего удачного чтения RCI, до него дефолты.
+func (op *Operator) cachedPoolSubnets() map[string][]string {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	if op.lastPoolSubnets == nil {
+		return defaultPoolSubnets
+	}
+	return op.lastPoolSubnets
+}
+
+const poolSubnetsFile = "awgm-pool-subnets.json"
+
+// managedSubnets — все подсети пулов, которые мы когда-либо вписывали в группы.
+// По ним записи снимаются после смены пула и рестарта; их же прячет фронтенд.
+func (op *Operator) managedSubnets() []string {
+	op.poolSubnetsMu.Lock()
+	defer op.poolSubnetsMu.Unlock()
+	return op.managedSubnetsLocked()
+}
+
+func (op *Operator) managedSubnetsLocked() []string {
+	var out []string
+	if data, err := os.ReadFile(filepath.Join(op.configDir, poolSubnetsFile)); err == nil && op.configDir != "" {
+		_ = json.Unmarshal(data, &out)
+	}
+	return out
+}
+
+// rememberPoolSubnets дописывает подсети включённых системных серверов и
+// возвращает весь список; файл пишется только при новой записи.
+func (op *Operator) rememberPoolSubnets(sr ServerRoutingConfig, pools map[string][]string) []string {
+	op.poolSubnetsMu.Lock()
+	defer op.poolSubnetsMu.Unlock()
+	out := op.managedSubnetsLocked()
+	known := len(out)
+	for id, cidrs := range pools {
+		if !sr.IsServerEnabled(id) {
+			continue
+		}
+		for _, cidr := range cidrs {
+			if !slices.Contains(out, cidr) {
+				out = append(out, cidr)
+			}
+		}
+	}
+	if len(out) == known || op.configDir == "" {
+		return out
+	}
+	slices.Sort(out)
+	data, err := json.Marshal(out)
+	if err == nil {
+		err = storage.AtomicWritePerm(filepath.Join(op.configDir, poolSubnetsFile), data, 0o644)
+	}
+	if err != nil && op.log != nil {
+		op.log.Warn("не удалось сохранить подсети пулов VPN-серверов", "err", err)
+	}
+	return out
 }
 
 // FormatIPv4SubnetCIDR converts an IPv4 address and mask (dotted like "255.255.255.0" or prefix like "24")
@@ -645,35 +780,24 @@ func (op *Operator) ListAvailableServers(ctx context.Context) []InboundServerIte
 	wgSysUp := isNetInterfaceUp("nwg0")
 	wgSysSubnet := "172.16.6.0/24"
 	sstpUp := false
-	sstpSubnet := "172.16.7.0/24"
 	l2tpUp := false
-	l2tpSubnet := "172.16.2.0/24"
 	ikev2Up := false
-	ikev2Subnet := "172.20.8.0/24"
 	ikev1Up := false
-	ikev1Subnet := "172.20.0.0/24"
 	pptpUp := false
-	pptpSubnet := "172.16.1.0/24"
 	ocUp := false
-	ocSubnet := "172.16.3.0/24"
 
 	if rciOK {
 		wgSysUp = rci.WireguardServer.Config.Enable || wgSysUp
 		wgSysSubnet = normalizeCIDR24(rci.WireguardServer.Config.Subnet, wgSysSubnet)
 		sstpUp = rci.SstpServer.Config.Enable
-		sstpSubnet = poolStartToCIDR24(rci.SstpServer.Config.PoolStart, sstpSubnet)
 		l2tpUp = rci.Crypto.L2tpServer.Enable
-		l2tpSubnet = poolStartToCIDR24(rci.Crypto.L2tpServer.PoolStart, l2tpSubnet)
 		ikev2Up = rci.Crypto.VirtualIPServerIkev2.Enable
-		ikev2Subnet = poolStartToCIDR24(rci.Crypto.VirtualIPServerIkev2.PoolStart, ikev2Subnet)
 		ikev1Up = rci.Crypto.VirtualIPServer.Enable
-		ikev1Subnet = poolStartToCIDR24(rci.Crypto.VirtualIPServer.PoolStart, ikev1Subnet)
 		pptpUp = rci.VpnServer.Enable || rci.VpnServer.Config.Enable
-		pptpSubnet = poolStartToCIDR24(rci.VpnServer.Config.PoolStart, pptpSubnet)
 		ocUp = rci.OcServer.Enable || rci.OcServer.Config.Enable
-		ocSubnet = poolStartToCIDR24(rci.OcServer.Config.PoolStart, ocSubnet)
 	}
 
+	pools := op.cachedPoolSubnets()
 	items := make([]InboundServerItem, 0, len(wgServers)+12)
 	if hasWGProvider {
 		for _, srv := range wgServers {
@@ -789,42 +913,42 @@ func (op *Operator) ListAvailableServers(ctx context.Context) []InboundServerIte
 			Name:     "Keenetic SSTP",
 			Category: "system",
 			Running:  sstpUp,
-			Detail:   "sstp+ · " + sstpSubnet,
+			Detail:   "sstp+ · " + poolDetail(pools["keenetic_sstp"]),
 		},
 		InboundServerItem{
 			ID:       "keenetic_l2tp",
 			Name:     "Keenetic L2TP/IPsec",
 			Category: "system",
 			Running:  l2tpUp,
-			Detail:   "l2tp+ · " + l2tpSubnet,
+			Detail:   "l2tp+ · " + poolDetail(pools["keenetic_l2tp"]),
 		},
 		InboundServerItem{
 			ID:       "keenetic_ikev2",
 			Name:     "Keenetic IKEv2/IPsec",
 			Category: "system",
 			Running:  ikev2Up,
-			Detail:   "xfrms2 · " + ikev2Subnet,
+			Detail:   "xfrms2 · " + poolDetail(pools["keenetic_ikev2"]),
 		},
 		InboundServerItem{
 			ID:       "keenetic_ikev1",
 			Name:     "Keenetic Virtual IP (IKEv1)",
 			Category: "system",
 			Running:  ikev1Up,
-			Detail:   "xfrms1 · " + ikev1Subnet,
+			Detail:   "xfrms1 · " + poolDetail(pools["keenetic_ikev1"]),
 		},
 		InboundServerItem{
 			ID:       "keenetic_pptp",
 			Name:     "Keenetic PPTP",
 			Category: "system",
 			Running:  pptpUp,
-			Detail:   "vpn+ · " + pptpSubnet,
+			Detail:   "vpn+ · " + poolDetail(pools["keenetic_pptp"]),
 		},
 		InboundServerItem{
 			ID:       "keenetic_oc",
 			Name:     "Keenetic OpenConnect",
 			Category: "system",
 			Running:  ocUp,
-			Detail:   "oc+ · " + ocSubnet,
+			Detail:   "oc+ · " + poolDetail(pools["keenetic_oc"]),
 		},
 	)
 	return items
@@ -987,10 +1111,10 @@ func buildKeenDNSGroup(ifaces []string, cloudHealthCheck bool) Group {
 }
 
 func activeServerSubnets(sr ServerRoutingConfig) []string {
-	return activeServerSubnetsWithWG(sr, nil, false)
+	return activeServerSubnetsWithWG(sr, nil, false, defaultPoolSubnets)
 }
 
-func activeServerSubnetsWithWG(sr ServerRoutingConfig, wgServers []DynamicWGServer, hasProvider bool) []string {
+func activeServerSubnetsWithWG(sr ServerRoutingConfig, wgServers []DynamicWGServer, hasProvider bool, pools map[string][]string) []string {
 	var out []string
 	add := func(cidr string) {
 		cidr = strings.TrimSpace(cidr)
@@ -1029,23 +1153,12 @@ func activeServerSubnetsWithWG(sr ServerRoutingConfig, wgServers []DynamicWGServ
 	if sr.IsServerEnabled("openflux_server") {
 		add("10.77.0.0/16")
 	}
-	if sr.IsServerEnabled("keenetic_sstp") {
-		add("172.16.7.0/24")
-	}
-	if sr.IsServerEnabled("keenetic_l2tp") {
-		add("172.16.2.0/24")
-	}
-	if sr.IsServerEnabled("keenetic_ikev2") {
-		add("172.20.8.0/24")
-	}
-	if sr.IsServerEnabled("keenetic_ikev1") {
-		add("172.20.0.0/24")
-	}
-	if sr.IsServerEnabled("keenetic_pptp") {
-		add("172.16.1.0/24")
-	}
-	if sr.IsServerEnabled("keenetic_oc") {
-		add("172.16.3.0/24")
+	for _, id := range []string{"keenetic_sstp", "keenetic_l2tp", "keenetic_ikev2", "keenetic_ikev1", "keenetic_pptp", "keenetic_oc"} {
+		if sr.IsServerEnabled(id) {
+			for _, cidr := range pools[id] {
+				add(cidr)
+			}
+		}
 	}
 	return out
 }
@@ -1059,12 +1172,12 @@ func isManagedServerSubnet(entry string) bool {
 	return false
 }
 
-func isKnownManagedServerSubnet(entry string, wgServers []DynamicWGServer) bool {
+func isKnownManagedServerSubnet(entry string, wgServers []DynamicWGServer, managed []string) bool {
 	norm := strings.TrimSpace(entry)
 	if norm == "" {
 		return false
 	}
-	if isManagedServerSubnet(norm) {
+	if isManagedServerSubnet(norm) || slices.Contains(managed, norm) {
 		return true
 	}
 	for _, srv := range wgServers {
@@ -1078,23 +1191,25 @@ func isKnownManagedServerSubnet(entry string, wgServers []DynamicWGServer) bool 
 // syncGroupsWithExt returns an updated slice of FIRC groups incorporating KeenDNS Cloud
 // and inbound VPN server device subnets, plus a boolean indicating whether any group changed.
 func syncGroupsWithExt(groups []Group, ext ExtConfig) ([]Group, bool) {
-	updated, changed, _ := syncGroupsWithExtWithWG(groups, ext, nil, false, nil)
+	updated, changed, _ := syncGroupsWithExtWithWG(groups, ext, nil, false, nil, defaultPoolSubnets, nil)
 	return updated, changed
 }
 
 func (op *Operator) syncGroupsWithExt(ctx context.Context, groups []Group, ext ExtConfig) ([]Group, bool) {
 	wgServers, hasProvider := op.resolveWGServers(ctx)
 	rp := op.routerPoliciesFor(ctx, groups, ext.ServerRouting)
-	updated, changed, denyRules := syncGroupsWithExtWithWG(groups, ext, wgServers, hasProvider, rp)
+	op.fetchRCIServers(ctx) // освежить подсети пулов; при отказе остаются прежние
+	pools := op.cachedPoolSubnets()
+	updated, changed, denyRules := syncGroupsWithExtWithWG(groups, ext, wgServers, hasProvider, rp, pools, op.rememberPoolSubnets(ext.ServerRouting, pools))
 	if rp != nil {
 		op.warnKeptServerDenies(updated, denyRules)
 	}
 	return updated, changed
 }
 
-func syncGroupsWithExtWithWG(groups []Group, ext ExtConfig, wgServers []DynamicWGServer, hasProvider bool, rp *RouterPolicies) ([]Group, bool, serverDenyRules) {
+func syncGroupsWithExtWithWG(groups []Group, ext ExtConfig, wgServers []DynamicWGServer, hasProvider bool, rp *RouterPolicies, pools map[string][]string, managed []string) ([]Group, bool, serverDenyRules) {
 	changed := false
-	wantedSubnets := activeServerSubnetsWithWG(ext.ServerRouting, wgServers, hasProvider)
+	wantedSubnets := activeServerSubnetsWithWG(ext.ServerRouting, wgServers, hasProvider, pools)
 	denyRules := newServerDenyRules(ext.ServerRouting, wantedSubnets, wgServers, rp)
 	kdIfaces := resolveKeenDNSInterfaces(ext)
 	wantKeenDNS := ext.KeenDNSCloud.Enabled && len(kdIfaces) > 0
@@ -1136,7 +1251,7 @@ func syncGroupsWithExtWithWG(groups []Group, ext ExtConfig, wgServers []DynamicW
 		// (if user devices.allow is empty, fircd already matches all devices).
 		var userAllow []string
 		for _, entry := range g.Devices.Allow {
-			if !isKnownManagedServerSubnet(entry, wgServers) {
+			if !isKnownManagedServerSubnet(entry, wgServers, managed) {
 				userAllow = append(userAllow, entry)
 			}
 		}
