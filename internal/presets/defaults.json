@@ -392,6 +392,25 @@
     }
   },
   {
+    "id": "rknasnblock",
+    "name": "Заблокированные подсети (ASN)",
+    "iconSlug": "rkn",
+    "category": "block",
+    "notice": "Более 50 000 подсетей из списка rknasnblock (legiz-ru/sb-rule-sets). Только IP-адреса, без доменов. Не используйте в режиме FakeIP+tun: каждая подсеть станет отдельным маршрутом роутера.",
+    "origin": "",
+    "engines": {
+      "singbox": {
+        "ruleSets": [
+          {
+            "tag": "rknasnblock",
+            "url": "https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/rknasnblock.srs"
+          }
+        ],
+        "action": "tunnel"
+      }
+    }
+  },
+  {
     "id": "russian-services",
     "name": "Российские сервисы",
     "iconSlug": "rkn",
