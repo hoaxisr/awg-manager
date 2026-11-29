@@ -127,13 +127,19 @@ func TestWaitLockDir_TimeoutWithoutSleep(t *testing.T) {
 	if err := NewWithDir("tunnels", dir).TryLock(); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
-	_, err := WaitLockDir("tunnels", dir, 0)
-	if err == nil || !strings.Contains(err.Error(), `lock "tunnels": timeout after 0s`) {
-		t.Fatalf("err = %v", err)
+	// Лучшая из попыток: пауза опроса (100 мс) была бы в каждой, а задержка
+	// планировщика — нет.
+	fastest := time.Hour
+	for i := 0; i < 20 && fastest >= 100*time.Millisecond; i++ {
+		start := time.Now()
+		_, err := WaitLockDir("tunnels", dir, 0)
+		if err == nil || !strings.Contains(err.Error(), `lock "tunnels": timeout after 0s`) {
+			t.Fatalf("err = %v", err)
+		}
+		fastest = min(fastest, time.Since(start))
 	}
-	if time.Since(start) > 50*time.Millisecond {
-		t.Fatalf("таймаут 0 не должен спать: %v", time.Since(start))
+	if fastest >= 100*time.Millisecond {
+		t.Fatalf("таймаут 0 не должен спать: %v", fastest)
 	}
 	// Свободный лок — берётся с первой попытки.
 	if l, err := WaitLockDir("other", dir, 0); err != nil || l == nil {

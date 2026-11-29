@@ -228,20 +228,20 @@ func TestIPSetBinary_StaleWhileRevalidate(t *testing.T) {
 		if got != bin {
 			t.Fatalf("stale call: expected %q, got %q", bin, got)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("IPSetBinary blocked on the background probe — stale-while-revalidate broken")
 	}
 
 	// Дожидаемся, что фоновый скан реально стартовал, и отпускаем его.
 	select {
 	case <-probeStarted:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("background refresh never started")
 	}
 	close(probeRelease)
 
 	// Публикация фонового вердикта: probing снят, checked освежён.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		ipsetHealth.mu.Lock()
 		fresh := !ipsetHealth.probing && time.Since(ipsetHealth.checked) < time.Minute

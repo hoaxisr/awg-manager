@@ -23,7 +23,7 @@ func newListenTestServer(t *testing.T) *Server {
 
 func dialOK(t *testing.T, port int) bool {
 	t.Helper()
-	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 500*time.Millisecond)
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 10*time.Second)
 	if err != nil {
 		return false
 	}

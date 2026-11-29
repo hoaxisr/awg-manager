@@ -153,7 +153,7 @@ func TestSnapshot_JoinOnlyFlightsAfterDirty(t *testing.T) {
 	run() // B: до метки — присоединяется к A
 	select {
 	case <-lg.joined:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("B не присоединился к списку в полёте")
 	}
 	s.Invalidate("Wireguard0")
@@ -294,7 +294,7 @@ func TestSnapshot_JoinerSurvivesLeaderCancel(t *testing.T) {
 	go func() { _, err := s.Snapshot(context.Background(), SnapshotRecent); joinerErr <- err }()
 	select {
 	case <-lg.joined:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("не присоединился")
 	}
 	cancel()
@@ -333,7 +333,7 @@ func TestSnapshot_JoinersAfterLeaderCancel_OneList(t *testing.T) {
 	for i := 0; i < joiners; i++ {
 		select {
 		case <-lg.joined:
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("присоединились %d из %d", i, joiners)
 		}
 	}

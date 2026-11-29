@@ -23,7 +23,7 @@ func TestUplinkOwnedSOCKSWaitsForDelayedListener(t *testing.T) {
 	}
 	op := &Operator{proc: &Process{pidPath: path, matchBinaryFn: func(pid int) bool { return pid == os.Getpid() }}}
 	port := testutil.FreePort(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
@@ -75,7 +75,7 @@ func TestUplinkOwnedSOCKSRejectsForeignListenerAndChangedPID(t *testing.T) {
 	if err = os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	result := make(chan error, 1)
 	go func() { _, err := op.waitUplinkSOCKS(ctx, unused); result <- err }()

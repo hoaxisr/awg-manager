@@ -336,9 +336,9 @@ func TestFailoverManager_PublishOnlyForAffectedLists(t *testing.T) {
 	// Mark affected tunnel — should publish
 	_ = fm.MarkFailed("tun-affected")
 
-	// Drain events with timeout
+	// Drain events
 	var collected []events.Event
-	timeout := time.After(100 * time.Millisecond)
+	// Публикация синхронна внутри MarkFailed — всё уже в канале.
 	done := false
 	for !done {
 		select {
@@ -346,7 +346,7 @@ func TestFailoverManager_PublishOnlyForAffectedLists(t *testing.T) {
 			if ev.Type == "dnsroute:failover" {
 				collected = append(collected, ev)
 			}
-		case <-timeout:
+		default:
 			done = true
 		}
 	}
@@ -389,7 +389,7 @@ func TestFailoverManager_PublishesErrorOnReconcileFailure(t *testing.T) {
 	_ = fm.MarkFailed("tun1")
 
 	var collected []events.Event
-	timeout := time.After(100 * time.Millisecond)
+	// Публикация синхронна внутри MarkFailed — всё уже в канале.
 	done := false
 	for !done {
 		select {
@@ -397,7 +397,7 @@ func TestFailoverManager_PublishesErrorOnReconcileFailure(t *testing.T) {
 			if ev.Type == "dnsroute:failover" {
 				collected = append(collected, ev)
 			}
-		case <-timeout:
+		default:
 			done = true
 		}
 	}
@@ -430,7 +430,7 @@ func TestFailoverManager_NoPublishOnNoChange(t *testing.T) {
 	_ = fm.MarkFailed("tun1")
 
 	var collected []events.Event
-	timeout := time.After(100 * time.Millisecond)
+	// Публикация синхронна внутри MarkFailed — всё уже в канале.
 	done := false
 	for !done {
 		select {
@@ -438,7 +438,7 @@ func TestFailoverManager_NoPublishOnNoChange(t *testing.T) {
 			if ev.Type == "dnsroute:failover" {
 				collected = append(collected, ev)
 			}
-		case <-timeout:
+		default:
 			done = true
 		}
 	}

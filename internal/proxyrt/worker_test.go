@@ -62,7 +62,7 @@ func TestWorkerSerializesEvents(t *testing.T) {
 	// Дождаться первого ОПУБЛИКОВАННОГО состояния. Stop новой работы не
 	// начинает и прерывает идущую, а прерванный прогон ничего не публикует —
 	// значит утверждать что-либо можно лишь после полностью завершённого.
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		mu.Lock()
 		published := len(phases) > 0
@@ -72,7 +72,7 @@ func TestWorkerSerializesEvents(t *testing.T) {
 		}
 		select {
 		case <-deadline:
-			t.Fatal("воркер не опубликовал состояние за 2 секунды")
+			t.Fatal("воркер не опубликовал состояние за 10 секунд")
 		case <-time.After(time.Millisecond):
 		}
 	}
@@ -117,14 +117,14 @@ func publishedState(t *testing.T, intent func() Intent) InstanceState {
 	w.Post(EventBoot)
 	defer w.Stop()
 
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		if st, ok := store.Get("inst1"); ok {
 			return st
 		}
 		select {
 		case <-deadline:
-			t.Fatal("воркер не опубликовал состояние за 2 секунды")
+			t.Fatal("воркер не опубликовал состояние за 10 секунд")
 		case <-time.After(time.Millisecond):
 		}
 	}
@@ -243,8 +243,8 @@ func TestWorkerStopInterruptsInFlightReconcile(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Stop не вернулся за 2 секунды — идущая реконсиляция не прерывается")
+	case <-time.After(10 * time.Second):
+		t.Fatal("Stop не вернулся за 10 секунд — идущая реконсиляция не прерывается")
 	}
 }
 
@@ -318,7 +318,7 @@ func TestWorkerCoalescesQueuedEvents(t *testing.T) {
 	close(r.release)
 
 	// Дождаться прогона, который разгребает очередь.
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		r.mu.Lock()
 		runs := r.runs
@@ -375,7 +375,7 @@ func TestWorkerArmsRecheckTimer(t *testing.T) {
 	w.Start(ctx)
 	w.Post(EventBoot)
 
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		r.mu.Lock()
 		runs := r.runs
@@ -385,7 +385,7 @@ func TestWorkerArmsRecheckTimer(t *testing.T) {
 		}
 		select {
 		case <-deadline:
-			t.Fatalf("прогонов %d за 2 секунды — таймер подстраховки не заводится", runs)
+			t.Fatalf("прогонов %d за 10 секунд — таймер подстраховки не заводится", runs)
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
@@ -411,7 +411,7 @@ func TestWorkerRecheckWakesThroughQueue(t *testing.T) {
 	w.Post(EventBoot)
 
 	// Дождаться конца первого прогона: иначе проба перехватит собственный boot.
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		r.mu.Lock()
 		runs := r.runs
@@ -421,7 +421,7 @@ func TestWorkerRecheckWakesThroughQueue(t *testing.T) {
 		}
 		select {
 		case <-deadline:
-			t.Fatal("первый прогон не состоялся за 2 секунды")
+			t.Fatal("первый прогон не состоялся за 10 секунд")
 		case <-time.After(time.Millisecond):
 		}
 	}
@@ -434,7 +434,7 @@ func TestWorkerRecheckWakesThroughQueue(t *testing.T) {
 				return
 			}
 			// Свой же boot, если воркер не успел его забрать: ждём дальше.
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			w.Stop()
 			t.Fatal("будильник подстраховки в очередь не попал — таймер зовёт прогон мимо неё")
 		}

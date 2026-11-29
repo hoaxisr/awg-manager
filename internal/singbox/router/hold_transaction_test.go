@@ -130,7 +130,7 @@ func TestDisable_HoldsForeignReloadsUntilDone(t *testing.T) {
 	// debounce-путь (правка чужого продюсера лишь взводит pendingReload), и
 	// до перезапуска демона hold не отпустить. Прямой ReloadNow идёт мимо
 	// счётчика и работает — глухота именно debounce, а не «любого reload».
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for proc.countKind("reload") == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}

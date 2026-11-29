@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/testutil"
 )
 
 // DelayChecker.Check спавнит горутину на туннель — все они дёргают эти
@@ -388,13 +390,10 @@ func TestDelayChecker_Run_ProbesWhenWatched(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go d.Run(ctx)
-	time.Sleep(200 * time.Millisecond)
-	cancel()
-
-	clash.mu.Lock()
-	n := clash.calls["A"]
-	clash.mu.Unlock()
-	if n < 2 {
-		t.Errorf("проб %d, ожидалось ≥2 при открытой панели", n)
-	}
+	defer cancel()
+	testutil.WaitFor(t, func() bool {
+		clash.mu.Lock()
+		defer clash.mu.Unlock()
+		return clash.calls["A"] >= 2
+	}, "при открытой панели ожидалось ≥2 проб")
 }

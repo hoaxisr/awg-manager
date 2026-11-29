@@ -729,7 +729,7 @@ func TestService_SubscribeBus_RouterOutboundsTriggersReconcile(t *testing.T) {
 
 	bus.Publish("singbox-router:outbounds", nil)
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if !store.Get().Enabled {
 			return // reconcile отработал и отключил висячий инстанс
@@ -765,7 +765,7 @@ func TestSubscribeBus_DeadSubscriptionsKeyDoesNotWake(t *testing.T) {
 
 	// Теперь живой — он будить обязан.
 	bus.PublishInvalidated(events.ResourceSingboxTunnels, "test")
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for calls.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -789,7 +789,7 @@ func TestSubscribeBus_ReconcileFailureLogged(t *testing.T) {
 
 	bus.PublishInvalidated(events.ResourceTunnels, "test")
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for rec.count("boom") == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}

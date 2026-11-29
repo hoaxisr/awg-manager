@@ -68,8 +68,8 @@ func newLink(t *testing.T, sock string, post func(proxyrt.EventKind) bool) *cont
 		Path: sock, Impl: "wt-client", Role: "client", Instance: "it",
 		Post: post,
 		// Быстрые сроки: тесты не ждут продовые 20 с.
-		RetryEvery: 20 * time.Millisecond, ConnectDeadline: 2 * time.Second,
-		CallTimeout: time.Second,
+		RetryEvery: 20 * time.Millisecond, ConnectDeadline: 10 * time.Second,
+		CallTimeout: 10 * time.Second,
 	})
 	t.Cleanup(l.Close)
 	return l
@@ -159,7 +159,7 @@ func TestLivePushWakesWorker(t *testing.T) {
 	}
 	srv.Push(awgmproto.Event{Event: awgmproto.EventAddress, Address: "10.70.0.5", MTU: 1300})
 
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		mu.Lock()
 		n := len(kinds)
@@ -248,7 +248,7 @@ func TestLiveEvictionIsTerminalForOldManager(t *testing.T) {
 	// закрыл сокет с непрочитанным кадром клиента в очереди: State из этого
 	// цикла легко попадает в окно между accept второго и close в evict. Данные
 	// до сброса ядро отдаёт всё равно, так что кадр evicted разобран и тут.
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		_, err := first.State(context.Background())
 		if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) {
@@ -263,7 +263,7 @@ func TestLiveEvictionIsTerminalForOldManager(t *testing.T) {
 
 	release() // отпустить наблюдателя: он разберёт очередь и упрётся в разрыв
 
-	deadline = time.After(2 * time.Second)
+	deadline = time.After(10 * time.Second)
 	for !first.Evicted() {
 		select {
 		case <-deadline:
@@ -343,7 +343,7 @@ func TestLiveInstanceStopReleasesLink(t *testing.T) {
 	inst.Stop()
 
 	// Срок обязателен: тест, который «висит», обязан падать сам.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for linkWatchers() > before {
 		if time.Now().After(deadline) {
 			t.Fatal("после Stop наблюдатель связи жив: горутина watch и unix-сокет утекли")

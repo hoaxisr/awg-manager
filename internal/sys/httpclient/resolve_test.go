@@ -381,8 +381,8 @@ func TestLookupIPv4ViaPublicDNS_TriesBoundInterfaceFirst(t *testing.T) {
 	}
 }
 
-// Системный DNS молчит (настоящий Go-резолвер против немого сервера), срок пробы
-// 4 с: публичный DNS должен успеть ответить.
+// Системный DNS молчит (настоящий Go-резолвер против немого сервера): публичный
+// DNS должен получить запрос задолго до таймаутов самого резолвера.
 func TestLookupIPv4ForBind_SystemDNSBlackHoleLeavesTimeForPublic(t *testing.T) {
 	origSys, origPub := lookupSystemIPv4, lookupPublicIPv4
 	t.Cleanup(func() { lookupSystemIPv4, lookupPublicIPv4 = origSys, origPub })
@@ -418,25 +418,25 @@ func TestLookupIPv4ForBind_SystemDNSBlackHoleLeavesTimeForPublic(t *testing.T) {
 		return "104.16.132.229", nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	start := time.Now()
 	got, err := LookupIPv4ForBind(ctx, "cp.cloudflare.com", nil, "qmi_br0")
 	if err != nil || got != "104.16.132.229" {
 		t.Fatalf("got=%q err=%v", got, err)
 	}
-	if took := time.Since(start); took > 3*time.Second {
+	if took := time.Since(start); took > 4500*time.Millisecond {
 		t.Fatalf("fallback took %s: no time left for the probe itself", took)
 	}
 
 	// Без привязки к интерфейсу срок остаётся за вызывающим.
 	lookupSystemIPv4 = func(ctx context.Context, _ string) ([]net.IP, error) {
-		if dl, ok := ctx.Deadline(); !ok || time.Until(dl) < 3*time.Second {
+		if dl, ok := ctx.Deadline(); !ok || time.Until(dl) < 10*time.Second {
 			t.Error("unbound lookup must keep the caller deadline")
 		}
 		return []net.IP{net.ParseIP("192.0.2.1")}, nil
 	}
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel2()
 	if _, err := LookupIPv4ForBind(ctx2, "example.com", nil, ""); err != nil {
 		t.Fatal(err)

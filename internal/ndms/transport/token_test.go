@@ -496,7 +496,7 @@ func TestToken_IssueDoesNotOutliveRequestDeadline(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("err = %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("запрос ждёт ndmc дольше дедлайна")
 	}
 

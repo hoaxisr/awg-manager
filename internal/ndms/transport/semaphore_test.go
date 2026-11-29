@@ -98,7 +98,7 @@ func TestSemaphore_BackstopBoundsDeadlinelessWait(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("ждали DeadlineExceeded от страховки, получили %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("ожидание слота без дедлайна не кончилось: страховки нет")
 	}
 }

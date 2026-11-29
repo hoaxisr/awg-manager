@@ -7,11 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
-// Два приёма, дававших почти все флейки CI. Храповик: накопленное терпим,
+// Три приёма, дававших почти все флейки CI. Храповик: накопленное терпим,
 // новое — нет.
 //
 //  1. Listen(":0") → Close → передать номер дальше: номер эфемерный, его успевает
@@ -19,6 +21,11 @@ import (
 //  2. time.Sleep вне бессчётного цикла опроса и вне пузыря synctest: исход зависит от того,
 //     успела ли горутина. Замены — synctest.Test, WaitFor, канал-событие;
 //     осознанное окно — с пометкой «sleep-ok: почему» в той же строке.
+//  3. case <-time.After(меньше minCeiling) с t.Fatal/t.Error: «не успел» на
+//     загруженной машине ещё не отказ. Потолок — от minCeiling; осознанный
+//     срок — «sleep-ok: почему» в строке case. Видит только эту форму с
+//     литералом N*time.Unit: константы, таймеры, ctx и счётные циклы с
+//     дедлайном остаются на ревью.
 func TestNoNewFlakePatterns(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -32,7 +39,7 @@ func TestNoNewFlakePatterns(t *testing.T) {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case "vendor", "node_modules", ".git", "frontend", "c-core", "kmod":
+			case "vendor", "node_modules", ".git", "frontend", "c-core", "kmod", "build":
 				return filepath.SkipDir
 			}
 			return nil
@@ -58,6 +65,18 @@ func TestNoNewFlakePatterns(t *testing.T) {
 			}
 			return true
 		})
+		ast.Inspect(f, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok && isSel(call.Fun, "synctest", "Test") {
+				return false // виртуальные часы
+			}
+			if c, ok := n.(*ast.CommClause); ok {
+				pos := fset.Position(c.Pos())
+				if d, ok := shortAfter(c); ok && !strings.Contains(lines[pos.Line-1], "sleep-ok:") {
+					t.Errorf("%s: отказ по сроку %s — нужен потолок от %s или ожидание события", pos, d, minCeiling)
+				}
+			}
+			return true
+		})
 		sleeps[filepath.ToSlash(filepath.Dir(rel))] += countSleeps(f, func(p token.Pos) bool {
 			return strings.Contains(lines[fset.Position(p).Line-1], "sleep-ok:")
 		})
@@ -71,6 +90,71 @@ func TestNoNewFlakePatterns(t *testing.T) {
 			t.Errorf("%s: time.Sleep вне цикла и synctest — %d, было %d; нужен synctest.Test, testutil.WaitFor или канал", dir, n, sleepBaseline[dir])
 		}
 	}
+}
+
+const minCeiling = 10 * time.Second
+
+// shortAfter — ветка case <-time.After(короче minCeiling), роняющая тест.
+func shortAfter(c *ast.CommClause) (time.Duration, bool) {
+	st, ok := c.Comm.(*ast.ExprStmt)
+	if !ok {
+		return 0, false
+	}
+	recv, ok := ast.Unparen(st.X).(*ast.UnaryExpr)
+	if !ok || recv.Op != token.ARROW {
+		return 0, false
+	}
+	call, ok := ast.Unparen(recv.X).(*ast.CallExpr)
+	if !ok || !isSel(call.Fun, "time", "After") || len(call.Args) != 1 {
+		return 0, false
+	}
+	d, ok := constDuration(call.Args[0])
+	if !ok || d >= minCeiling {
+		return 0, false
+	}
+	// Только прямой отказ ветки: тик опроса, роняющий тест по другой причине,
+	// сроком не является.
+	for _, s := range c.Body {
+		if e, ok := s.(*ast.ExprStmt); ok {
+			if call, ok := e.X.(*ast.CallExpr); ok && isFail(call.Fun) {
+				return d, true
+			}
+		}
+	}
+	return d, false
+}
+
+// isFail — отказ теста через любой получатель: t, tb, tt.
+func isFail(e ast.Expr) bool {
+	s, ok := e.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	switch s.Sel.Name {
+	case "Fatal", "Fatalf", "Error", "Errorf", "FailNow":
+		return true
+	}
+	return false
+}
+
+// constDuration — time.Unit, N*time.Unit или time.Unit*N.
+func constDuration(e ast.Expr) (time.Duration, bool) {
+	units := map[string]time.Duration{"Nanosecond": time.Nanosecond, "Microsecond": time.Microsecond,
+		"Millisecond": time.Millisecond, "Second": time.Second, "Minute": time.Minute, "Hour": time.Hour}
+	switch e := ast.Unparen(e).(type) {
+	case *ast.SelectorExpr:
+		x, ok := e.X.(*ast.Ident)
+		d, known := units[e.Sel.Name]
+		return d, ok && known && x.Name == "time"
+	case *ast.BasicLit:
+		n, err := strconv.ParseInt(e.Value, 0, 64)
+		return time.Duration(n), err == nil
+	case *ast.BinaryExpr:
+		a, aok := constDuration(e.X)
+		b, bok := constDuration(e.Y)
+		return a * b, e.Op == token.MUL && aok && bok
+	}
+	return 0, false
 }
 
 func isSel(e ast.Expr, pkg, name string) bool {

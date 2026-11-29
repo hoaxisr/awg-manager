@@ -48,7 +48,7 @@ func (p *flightPoster) calls() []time.Time {
 
 func (p *flightPoster) waitCalls(t *testing.T, n int) []time.Time {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if c := p.calls(); len(c) >= n {
 			return c
@@ -84,12 +84,12 @@ func noBusSave(sc *SaveCoordinator) *SaveCoordinator {
 }
 
 // newFlightSC — координатор с подключённой шиной, uptime 100, debounce 0;
-// потолки — 5 с (тест, ждущий потолка, ставит свои). Уборка сжимает потолки,
+// потолки — час (тест, ждущий потолка, ставит свои). Уборка сжимает потолки,
 // гасит таймер и закрывает летящий полёт: горутина fire не переживает тест.
 func newFlightSC(t *testing.T, p Poster) *SaveCoordinator {
 	t.Helper()
 	sc := NewSaveCoordinator(p, nil, 0, time.Hour, 0, nil)
-	sc.SetSaveTimings(5*time.Second, 5*time.Second, 0)
+	sc.SetSaveTimings(time.Hour, time.Hour, 0)
 	sc.SetUptimeReader(func() float64 { return 100 })
 	sc.OnBusState(true)
 	t.Cleanup(func() { drainSC(t, sc) })
@@ -99,7 +99,7 @@ func newFlightSC(t *testing.T, p Poster) *SaveCoordinator {
 func drainSC(t *testing.T, sc *SaveCoordinator) {
 	// Полёт, который откроет fire, уже снятый с таймера, кончится сразу.
 	sc.SetSaveTimings(time.Millisecond, time.Millisecond, 0)
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		sc.mu.Lock()
 		if sc.timer != nil {
@@ -118,13 +118,13 @@ func drainSC(t *testing.T, sc *SaveCoordinator) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Errorf("координатор не освободился за 3 с")
+	t.Errorf("координатор не освободился за 10 с")
 }
 
 // waitFlight ждёт открытого полёта.
 func waitFlight(t *testing.T, sc *SaveCoordinator) *saveFlight {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		sc.mu.Lock()
 		f := sc.cur
@@ -202,7 +202,7 @@ func TestSave_FlightClosesOnEventAfterPostTick(t *testing.T) {
 	sc.OnConfigurationSaved(100.005)
 	requireBlocked(t, ch, 30*time.Millisecond, "событие внутри тика t0")
 	sc.OnConfigurationSaved(100.02)
-	requirePassed(t, ch, time.Second, "событие после тика t0")
+	requirePassed(t, ch, 10*time.Second, "событие после тика t0")
 }
 
 // Удержание ждёт полёт и проходит по его событию.
@@ -215,24 +215,26 @@ func TestSave_HoldWaitsFlight(t *testing.T) {
 	ch := holdAsync(sc, context.Background())
 	requireBlocked(t, ch, 50*time.Millisecond, "полёт открыт")
 	sc.OnConfigurationSaved(104)
-	requirePassed(t, ch, time.Second, "событие пришло")
+	requirePassed(t, ch, 10*time.Second, "событие пришло")
 }
 
 // Событие не пришло — потолок закрывает полёт с Warn.
 // Мутация: без потолка → удержание висит, красный по таймауту.
 func TestSave_FlightCapWarn(t *testing.T) {
-	p := &flightPoster{}
-	sc := newFlightSC(t, p)
-	w := &warnRec{}
-	sc.SetLogger(w)
-	sc.SetSaveTimings(80*time.Millisecond, 5*time.Second, 0)
-	sc.Request()
-	p.waitCalls(t, 1)
-	waitFlight(t, sc)
-	requirePassed(t, holdAsync(sc, context.Background()), time.Second, "потолок")
-	if msgs := w.all(); len(msgs) != 1 || !strings.Contains(msgs[0], "ConfigurationSaved") {
-		t.Fatalf("Warn %q", msgs)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		p := &flightPoster{}
+		sc := newFlightSC(t, p)
+		w := &warnRec{}
+		sc.SetLogger(w)
+		sc.SetSaveTimings(80*time.Millisecond, 5*time.Second, 0)
+		sc.Request()
+		p.waitCalls(t, 1)
+		waitFlight(t, sc)
+		requirePassed(t, holdAsync(sc, context.Background()), time.Second, "потолок")
+		if msgs := w.all(); len(msgs) != 1 || !strings.Contains(msgs[0], "ConfigurationSaved") {
+			t.Fatalf("Warn %q", msgs)
+		}
+	})
 }
 
 // L7: без шины Warn «конец сохранения не виден» — один на отключение, а не
@@ -274,47 +276,51 @@ func TestSave_NoBus_WarnOncePerDisconnect(t *testing.T) {
 func TestSave_BusDownDuringFlight_Fallback(t *testing.T) {
 	p := &flightPoster{}
 	sc := newFlightSC(t, p)
-	sc.SetSaveTimings(5*time.Second, 100*time.Millisecond, 0)
+	sc.SetSaveTimings(time.Hour, 100*time.Millisecond, 0)
 	sc.Request()
 	p.waitCalls(t, 1)
 	waitFlight(t, sc)
 	ch := holdAsync(sc, context.Background())
 	sc.OnBusState(false)
-	requirePassed(t, ch, time.Second, "fallback после обрыва")
+	requirePassed(t, ch, 10*time.Second, "fallback после обрыва")
 }
 
 // Шина отключена при POST — полёт unknown сразу: событие (после
 // переподключения) его не закрывает, закрывает fallback.
 func TestSave_NoBusAtPost_Fallback(t *testing.T) {
-	p := &flightPoster{}
-	sc := newFlightSC(t, p)
-	sc.SetSaveTimings(5*time.Second, 150*time.Millisecond, 0)
-	sc.OnBusState(false)
-	sc.Request()
-	p.waitCalls(t, 1)
-	waitFlight(t, sc)
-	ch := holdAsync(sc, context.Background())
-	sc.OnBusState(true)
-	sc.OnConfigurationSaved(200)
-	requireBlocked(t, ch, 50*time.Millisecond, "unknown-полёт закрыт событием")
-	requirePassed(t, ch, time.Second, "fallback")
+	synctest.Test(t, func(t *testing.T) {
+		p := &flightPoster{}
+		sc := newFlightSC(t, p)
+		sc.SetSaveTimings(5*time.Second, 150*time.Millisecond, 0)
+		sc.OnBusState(false)
+		sc.Request()
+		p.waitCalls(t, 1)
+		waitFlight(t, sc)
+		ch := holdAsync(sc, context.Background())
+		sc.OnBusState(true)
+		sc.OnConfigurationSaved(200)
+		requireBlocked(t, ch, 50*time.Millisecond, "unknown-полёт закрыт событием")
+		requirePassed(t, ch, time.Second, "fallback")
+	})
 }
 
 // Б1: uptime не прочитан (t0 == 0) — полёт unknown, чужое событие raise 1 его
 // не закрывает. Мутация: без проверки t0 == 0 → удержание проходит по
 // первому событию, красный.
 func TestSave_UptimeZero_Unknown(t *testing.T) {
-	p := &flightPoster{}
-	sc := newFlightSC(t, p)
-	sc.SetUptimeReader(func() float64 { return 0 })
-	sc.SetSaveTimings(5*time.Second, 150*time.Millisecond, 0)
-	sc.Request()
-	p.waitCalls(t, 1)
-	waitFlight(t, sc)
-	ch := holdAsync(sc, context.Background())
-	sc.OnConfigurationSaved(1)
-	requireBlocked(t, ch, 50*time.Millisecond, "t0 == 0")
-	requirePassed(t, ch, time.Second, "fallback")
+	synctest.Test(t, func(t *testing.T) {
+		p := &flightPoster{}
+		sc := newFlightSC(t, p)
+		sc.SetUptimeReader(func() float64 { return 0 })
+		sc.SetSaveTimings(5*time.Second, 150*time.Millisecond, 0)
+		sc.Request()
+		p.waitCalls(t, 1)
+		waitFlight(t, sc)
+		ch := holdAsync(sc, context.Background())
+		sc.OnConfigurationSaved(1)
+		requireBlocked(t, ch, 50*time.Millisecond, "t0 == 0")
+		requirePassed(t, ch, time.Second, "fallback")
+	})
 }
 
 // Н5: обрыв позже t0 + fallback — полёт закрыт сразу (отрицательная
@@ -451,8 +457,8 @@ func TestSave_FireNotBefore5sAfterRemoval(t *testing.T) {
 	sc := newFlightSC(t, p)
 	const gap = 150 * time.Millisecond
 	sc.SetSaveTimings(5*time.Second, 5*time.Second, gap)
+	removed := time.Now() // до NoteRemoval: пауза считается от его часов
 	sc.NoteRemoval()
-	removed := time.Now()
 	sc.Request()
 	at := p.waitCalls(t, 1)[0]
 	if d := at.Sub(removed); d < gap {
@@ -562,7 +568,7 @@ func TestSave_FlightOwnership_FireYieldsToFlush(t *testing.T) {
 
 func waitFlightOther(t *testing.T, sc *SaveCoordinator, not *saveFlight) *saveFlight {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		sc.mu.Lock()
 		f := sc.cur
@@ -590,7 +596,7 @@ func TestSave_PostRefused_ClosesFlight(t *testing.T) {
 	ch := holdAsync(sc, context.Background())
 	requireBlocked(t, ch, 20*time.Millisecond, "POST ещё летит")
 	close(gate)
-	requirePassed(t, ch, 200*time.Millisecond, "полёт после отказа")
+	requirePassed(t, ch, 10*time.Second, "полёт после отказа")
 }
 
 // Полёт открывается только при holds == 0 — в той же секции mu, где

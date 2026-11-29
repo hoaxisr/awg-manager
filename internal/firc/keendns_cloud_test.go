@@ -452,7 +452,7 @@ func TestKeenDNSCloud_ConcurrentDisableDuringDNS_AbortsCommit(t *testing.T) {
 
 	select {
 	case <-dnsEntered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		close(releaseDNS)
 		t.Fatal("timed out waiting for in-flight DNS lookup")
 	}
@@ -467,7 +467,7 @@ func TestKeenDNSCloud_ConcurrentDisableDuringDNS_AbortsCommit(t *testing.T) {
 	close(releaseDNS)
 	select {
 	case <-syncDone:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for SyncKeenDNSCloud completion after disable")
 	}
 

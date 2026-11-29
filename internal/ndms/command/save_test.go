@@ -307,7 +307,7 @@ func TestSaveCoordinator_RetryOnFailure(t *testing.T) {
 // успешный вызов. Ожидание СОБЫТИЯ этого не знает.
 func waitCalls(t *testing.T, p *fakePoster, n int32, why string) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if p.Calls() >= n {
 			return
@@ -322,7 +322,7 @@ func waitCalls(t *testing.T, p *fakePoster, n int32, why string) {
 // «подождать миллисекунды» здесь ровно так же не выдерживает нагрузки.
 func waitState(t *testing.T, sc *SaveCoordinator, want SaveState) SaveStatus {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	var st SaveStatus
 	for time.Now().Before(deadline) {
 		if st = sc.Status(); st.State == want {
@@ -657,9 +657,9 @@ func TestSaveCoordinator_Flush_OnSuccess_InvalidatesImmediately(t *testing.T) {
 	poster := &fakePoster{}
 	pub := &fakePublisher{}
 	inv := &mockInvalidator{}
-	// settleDelay 1s, but Flush should invalidate WITHOUT sleep.
+	// settleDelay 1m, but Flush should invalidate WITHOUT sleep.
 	sc := NewSaveCoordinator(poster, pub, 5*time.Millisecond, 100*time.Millisecond,
-		1*time.Second, inv)
+		time.Minute, inv)
 	sc.SetSaveTimings(SaveEventCap, 0, SaveAfterRemoval)
 
 	t0 := time.Now()
@@ -671,8 +671,8 @@ func TestSaveCoordinator_Flush_OnSuccess_InvalidatesImmediately(t *testing.T) {
 	if got := inv.Calls(); got != 1 {
 		t.Errorf("invalidator calls: want 1, got %d", got)
 	}
-	if elapsed >= 500*time.Millisecond {
-		t.Errorf("Flush should not sleep — elapsed %s, want < 500ms", elapsed)
+	if elapsed >= 30*time.Second {
+		t.Errorf("Flush should not sleep — elapsed %s, want < 30s", elapsed)
 	}
 }
 

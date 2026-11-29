@@ -1610,7 +1610,7 @@ func TestFircHandler_InstallAllowedWhileActiveWhenMissingOrBroken(t *testing.T) 
 
 	waitNotBusy := func(t *testing.T) firc.InstallStatus {
 		t.Helper()
-		for range 100 {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 			recSt := httptest.NewRecorder()
 			mux.ServeHTTP(recSt, httptest.NewRequest(http.MethodGet, "/api/firc/install-status", nil))
 			var env struct {
@@ -1939,7 +1939,7 @@ func TestFircHandler_UpgradeRuntime_ActiveAndPreconditions(t *testing.T) {
 
 	waitDone := func(t *testing.T, mux *http.ServeMux) firc.InstallStatus {
 		t.Helper()
-		for range 120 {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 			recSt := httptest.NewRecorder()
 			mux.ServeHTTP(recSt, httptest.NewRequest(http.MethodGet, "/api/firc/install-status", nil))
 			var env struct {

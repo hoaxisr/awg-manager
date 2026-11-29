@@ -101,6 +101,7 @@ func TestClashClient_DelayTestHonorsContext(t *testing.T) {
 	defer close(release)
 
 	c := NewClashClient(strings.TrimPrefix(ts.URL, "http://"))
+	c.http.Timeout = time.Minute // иначе мутант вернулся бы по таймауту клиента
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // отменён ДО вызова
 
@@ -115,7 +116,7 @@ func TestClashClient_DelayTestHonorsContext(t *testing.T) {
 		if err == nil {
 			t.Fatal("проба вернулась без ошибки на отменённом контексте")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("проба не оборвалась по отмене контекста")
 	}
 }

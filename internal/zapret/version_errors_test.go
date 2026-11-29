@@ -21,10 +21,11 @@ func TestDefaultRunVersionReturnsProbeErrors(t *testing.T) {
 
 func TestDefaultRunVersionReturnsTimeout(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "nfqws2")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec /bin/sleep 5\n"), 0o755); err != nil {
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	// Дедлайн должен истечь уже после запуска процесса.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_, err := defaultRunVersion(ctx, binary)
 	if !errors.Is(err, sysexec.ErrTimeout) {

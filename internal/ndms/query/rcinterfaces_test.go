@@ -318,14 +318,14 @@ func TestRCInterfaces_FetchWithinAndInvalidateAll(t *testing.T) {
 	ctx := context.Background()
 	f, q := rcFixture(t)
 
-	tree1, err := q.WGServers.InterfaceRCTreeRecent(ctx, 2*time.Second)
+	tree1, err := q.WGServers.InterfaceRCTreeRecent(ctx, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := tree1["Wireguard1"]; !ok {
 		t.Fatalf("missing Wireguard1 in tree1")
 	}
-	raw, ok, err := q.WGServers.InterfaceRCRawRecent(ctx, "Wireguard1", 2*time.Second)
+	raw, ok, err := q.WGServers.InterfaceRCRawRecent(ctx, "Wireguard1", time.Minute)
 	if err != nil || !ok || len(raw) == 0 {
 		t.Fatalf("InterfaceRCRawRecent = (len=%d, ok=%v, err=%v)", len(raw), ok, err)
 	}
@@ -334,7 +334,7 @@ func TestRCInterfaces_FetchWithinAndInvalidateAll(t *testing.T) {
 	}
 
 	q.WGServers.InvalidateAll()
-	if _, err := q.WGServers.InterfaceRCTreeRecent(ctx, 2*time.Second); err != nil {
+	if _, err := q.WGServers.InterfaceRCTreeRecent(ctx, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.RCListCalls(); got != 2 {

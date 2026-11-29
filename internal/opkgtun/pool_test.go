@@ -345,7 +345,7 @@ func TestReserve_PickReleasedOnEveryFailurePath(t *testing.T) {
 			}()
 			select {
 			case <-done:
-			case <-time.After(2 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("pick не отпущен: следующий Reserve повис")
 			}
 		})

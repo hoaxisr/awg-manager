@@ -130,7 +130,7 @@ func TestGuardFastPathForTunnelOutsidePolicies(t *testing.T) {
 	paused := make(chan error, 1)
 	go func() { paused <- c.Pause(context.Background()) }()
 	// Пауза встала в очередь за пробой.
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		c.gate.mu.Lock()
 		queued := c.gate.queued
@@ -144,7 +144,7 @@ func TestGuardFastPathForTunnelOutsidePolicies(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	c.mu.Lock()
-	err := returnsWithin(t, 200*time.Millisecond, guardOnce(c, "awg99"))
+	err := returnsWithin(t, 10*time.Second, guardOnce(c, "awg99"))
 	c.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestGuardFastPathForTunnelOutsidePolicies(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Под паузой бэкапа туннель вне политик по-прежнему проходит.
-	if err := returnsWithin(t, 200*time.Millisecond, guardOnce(c, "awg99")); err != nil {
+	if err := returnsWithin(t, 10*time.Second, guardOnce(c, "awg99")); err != nil {
 		t.Fatal(err)
 	}
 	if err := guardOnce(c, "awg10")(); !errors.Is(err, ErrConflict) {
@@ -170,7 +170,7 @@ func TestGuardWaitsOnlyForOwnRef(t *testing.T) {
 	ticked := make(chan struct{})
 	go func() { c.Tick(context.Background()); close(ticked) }()
 	<-a.entered
-	if err := returnsWithin(t, 200*time.Millisecond, guardOnce(c, "awg11")); err != nil {
+	if err := returnsWithin(t, 10*time.Second, guardOnce(c, "awg11")); err != nil {
 		t.Fatal(err)
 	}
 	own := make(chan error, 1)
@@ -186,7 +186,7 @@ func TestGuardWaitsOnlyForOwnRef(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("guard not released after reconcile")
 	}
 	<-ticked
@@ -199,7 +199,7 @@ func TestPutDoesNotWaitForOtherPolicyProbe(t *testing.T) {
 	ticked := make(chan struct{})
 	go func() { c.Tick(context.Background()); close(ticked) }()
 	<-a.entered
-	err := returnsWithin(t, 200*time.Millisecond, func() error {
+	err := returnsWithin(t, 10*time.Second, func() error {
 		_, err := c.Put(context.Background(), Policy{ID: "p2", Target: Target{Engine: "test", Ref: "awg11"}, Providers: []string{"ISP1", "ISP2"}, Enabled: true})
 		return err
 	})

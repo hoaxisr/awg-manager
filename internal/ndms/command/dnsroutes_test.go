@@ -202,7 +202,7 @@ func TestDNSRouteCommands_ReplaceRoutes_ZeroInterface_Refused(t *testing.T) {
 func TestFlushPendingSave_ByEpoch(t *testing.T) {
 	poster := &flightPoster{}
 	sc := newFlightSC(t, poster)
-	sc.SetSaveTimings(5*time.Second, 5*time.Second, 0)
+	sc.SetSaveTimings(time.Hour, time.Hour, 0)
 	q := query.NewQueries(query.Deps{Getter: query.NewFakeGetter(), Logger: query.NopLogger(),
 		IsOS5: func() bool { return true }})
 	c := NewDNSRouteCommands(poster, sc, q, func() bool { return true })
@@ -241,7 +241,7 @@ func TestFlushPendingSave_ByEpoch(t *testing.T) {
 
 func waitEpochSaved(t *testing.T, sc *SaveCoordinator, want uint64) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, saved := sc.Epoch(); saved >= want {
 			return

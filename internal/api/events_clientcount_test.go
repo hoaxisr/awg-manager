@@ -25,7 +25,7 @@ func TestEventsStream_ClientCountReleasedOnDisconnect(t *testing.T) {
 		t.Fatalf("подключение: %v", err)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for bus.ClientCount() == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -36,7 +36,7 @@ func TestEventsStream_ClientCountReleasedOnDisconnect(t *testing.T) {
 	cancel()
 	resp.Body.Close()
 
-	deadline = time.Now().Add(3 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for bus.ClientCount() != 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}

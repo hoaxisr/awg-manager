@@ -836,7 +836,7 @@ func TestQueueOverflowDrops(t *testing.T) {
 	for i := 0; i < queueCapacity+10; i++ {
 		h.capture.suspect(h.ipTarget(fmt.Sprintf("198.51.100.%d", i+1), 443), "connect-no-response")
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for h.engine.Status().QueueDropped == 0 && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}

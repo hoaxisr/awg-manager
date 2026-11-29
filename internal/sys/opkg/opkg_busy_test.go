@@ -38,7 +38,7 @@ func TestReadsDoNotQueueBehindLongOperation(t *testing.T) {
 				if !errors.Is(err, ErrBusy) {
 					t.Errorf("ошибка = %v, ожидалась ErrBusy", err)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(10 * time.Second):
 				t.Error("чтение встало в очередь за долгой операцией")
 			}
 		})

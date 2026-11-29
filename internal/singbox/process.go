@@ -196,12 +196,15 @@ func NewProcess(binary, configPath, pidPath string) *Process {
 }
 
 const (
-	startupGracePeriod = 500 * time.Millisecond
-	stderrBufferSize   = 16 * 1024
+	stderrBufferSize = 16 * 1024
 
 	defaultSingboxGOMEMLimit = "128MiB"
 	defaultSingboxGOGC       = "75"
 )
+
+// Переменная ради тестов: «умер сразу» на загруженной машине не укладывается в
+// 500 мс. Досрочный выход Start возвращает не дожидаясь срока.
+var startupGracePeriod = 500 * time.Millisecond
 
 // Start launches sing-box with `sing-box run -c <configPath>` and records PID.
 // Returns within startupGracePeriod. If sing-box exits before the grace

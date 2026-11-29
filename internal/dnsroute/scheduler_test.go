@@ -192,8 +192,8 @@ func TestScheduler_StartStop(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("Stop did not return within 3 seconds")
+	case <-time.After(10 * time.Second):
+		t.Fatal("Stop did not return within 10 seconds")
 	}
 }
 

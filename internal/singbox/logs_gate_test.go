@@ -305,14 +305,14 @@ func TestLogForwarder_RequestCarriesLevel(t *testing.T) {
 		if lvl != "info" {
 			t.Fatalf("запросили level=%q, ожидали info", lvl)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("форвардер не подключился")
 	}
 
 	// Пользователь поднял подробность — поток обязан переоткрыться с новым
 	// уровнем, иначе он живёт со старым, пока жив sing-box.
 	gate.set(logging.LevelDebug)
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		select {
 		case lvl := <-got:
@@ -372,7 +372,7 @@ func TestLogForwarder_WatcherGoroutineStops(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Run не завершился по отмене контекста")
 	}
 	srv.Close()

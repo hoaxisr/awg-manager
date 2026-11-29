@@ -377,7 +377,7 @@ func TestRecheckCancelsInFlightAttempt(t *testing.T) {
 
 	// The stale attempt must leave the active table (cancelled by the
 	// recheck) before the fresh one is admitted.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		h.engine.mu.Lock()
 		_, busy := h.engine.active[key]

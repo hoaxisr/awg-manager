@@ -213,7 +213,7 @@ func TestMonitorCheckDoesNotHoldEngineLocksDuringCapturePause(t *testing.T) {
 	h.probes.setWAN(model.VerdictError)
 	select {
 	case <-pauseStarted:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("engine never called capture.Pause")
 	}
 	// Пока Pause «висит», движок обязан отвечать на вызовы, берущие e.mu:
@@ -222,7 +222,7 @@ func TestMonitorCheckDoesNotHoldEngineLocksDuringCapturePause(t *testing.T) {
 	go func() { statusDone <- eng.Status() }()
 	select {
 	case <-statusDone:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("engine locks are held during capture.Pause (status blocked)")
 	}
 	close(release)

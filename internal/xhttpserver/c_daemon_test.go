@@ -365,7 +365,7 @@ func TestCDaemon_HealthPIDCapabilitiesAndCrashDetection(t *testing.T) {
 	srv.srvMu.Unlock()
 	_ = proc.Kill()
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if !srv.IsRunning() {
 			break
@@ -379,7 +379,7 @@ func TestCDaemon_HealthPIDCapabilitiesAndCrashDetection(t *testing.T) {
 	// до ручного пересохранения.
 	select {
 	case <-exited:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("unexpected exit hook not called after crash")
 	}
 

@@ -188,7 +188,7 @@ func TestMcpKeys_MutationsPublishInvalidation(t *testing.T) {
 			if ev.Type != events.EventResourceInvalidated || data.Resource != events.ResourceMcpKeys || data.Reason != want {
 				t.Fatalf("event = %+v, want %s/%s", ev, events.ResourceMcpKeys, want)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("no %q event", want)
 		}
 	}

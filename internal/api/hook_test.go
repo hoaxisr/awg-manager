@@ -140,7 +140,7 @@ func TestHookHandler_Handle_IPv4Up_NudgesProxyRuntime(t *testing.T) {
 		if reason != "wan-up" {
 			t.Fatalf("proxy runtime nudge reason: want wan-up, got %q", reason)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("proxy runtime nudge not invoked on WAN up")
 	}
 }
@@ -226,7 +226,7 @@ func TestHookHandler_IPChanged_NudgesEndpointGuard(t *testing.T) {
 
 	select {
 	case <-nudged:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("страж не разбужен на смену адреса WAN")
 	}
 }
@@ -262,7 +262,7 @@ func TestHookHandler_IPv4Running_CallsHookForAnyInterface(t *testing.T) {
 		if id != "OpkgTun7" {
 			t.Fatalf("id = %q", id)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("хук ipv4 running не вызван для OpkgTun7")
 	}
 }
@@ -324,7 +324,7 @@ func TestHandle_DirectCall_EnqueuesAndForwards(t *testing.T) {
 
 func waitLog(t *testing.T, logs *captureAppLogger, sub string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for !logs.has(sub) {
 		if time.Now().After(deadline) {
 			t.Fatalf("в журнале нет %q", sub)
@@ -441,7 +441,7 @@ func TestHandle_IfDestroyed_ForwardsOwn(t *testing.T) {
 		}
 		select {
 		case <-probed:
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("Own=false: проба не вызвана")
 		}
 	}

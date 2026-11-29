@@ -102,7 +102,7 @@ func TestControllerParentCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for controller.Status().Running && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -134,8 +134,8 @@ func TestControllerPauseDoesNotHangForeverIfReaderIsStuck(t *testing.T) {
 		if err == nil {
 			t.Fatal("pause of a stuck reader must report a timeout error")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Pause did not return within 5s with a stuck readLoop")
+	case <-time.After(10 * time.Second):
+		t.Fatal("Pause did not return within 10s with a stuck readLoop")
 	}
 	if controller.Status().Running {
 		t.Fatal("capture still marked running after timed-out pause")

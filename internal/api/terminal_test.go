@@ -87,7 +87,7 @@ func TestTerminalWS_KeepalivePings(t *testing.T) {
 	defer srv.Close()
 
 	var pings atomic.Int32
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{
 		OnPingReceived: func(context.Context, []byte) bool {
@@ -122,7 +122,7 @@ func TestTerminalWS_KeepalivePings(t *testing.T) {
 		if string(d) != "hi" {
 			t.Fatalf("echo = %q", d)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("нет эха от fake-ttyd через прокси")
 	}
 
@@ -137,7 +137,7 @@ func TestTerminalWS_KeepalivePings(t *testing.T) {
 		if string(d) != "still-alive" {
 			t.Fatalf("echo = %q", d)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("соединение мертво после пингов")
 	}
 

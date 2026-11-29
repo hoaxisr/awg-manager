@@ -403,7 +403,7 @@ func TestNwgDelta_EscalatesAfterFruitlessRestarts(t *testing.T) {
 		if id != m.tunnelID {
 			t.Fatalf("перезапущен не тот туннель: %s", id)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("эскалации не произошло")
 	}
 	select {
@@ -481,7 +481,7 @@ func TestNwgPublishLog_TimestampMatchesSnapshot(t *testing.T) {
 		if got := ev.Data.(events.PingCheckLogEvent).Timestamp; `"`+got+`"` != string(snap) {
 			t.Fatalf("SSE %q ≠ снимок %s", got, snap)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("pingcheck:log не опубликован")
 	}
 }

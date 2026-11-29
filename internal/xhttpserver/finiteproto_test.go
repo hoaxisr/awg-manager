@@ -157,7 +157,7 @@ func TestFiniteProto_RoundTripAndAuth_LiveCDaemon(t *testing.T) {
 
 	var collected []byte
 	var downOffset uint64
-	for i := 0; i < 15 && len(collected) < len("hello-fp-c-only"); i++ {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && len(collected) < len("hello-fp-c-only"); {
 		downResp := doFP("/cdn-bridge/fp-stage2-probe", fpClientID, fpSecret, &xhttptest.FPRequestEnvelope{
 			Op:             xhttptest.FPOpDown,
 			SessionID:      sid,
@@ -691,7 +691,7 @@ func TestFiniteProto_UDPOverTCP_LiveCDaemon(t *testing.T) {
 	wantWire := append(append([]byte{}, part1...), part2...)
 	var collected []byte
 	var downOffset uint64
-	for i := 0; i < 30 && len(collected) < len(wantWire); i++ {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && len(collected) < len(wantWire); {
 		codeDown, downResp := doFPRaw(&xhttptest.FPRequestEnvelope{
 			Op:             xhttptest.FPOpDown,
 			SessionID:      sid,

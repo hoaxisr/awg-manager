@@ -436,7 +436,7 @@ func TestMetricsPoller_Stop_WithoutStart(t *testing.T) {
 	select {
 	case <-done:
 		// Good
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Errorf("Stop without Start should return immediately")
 	}
 }

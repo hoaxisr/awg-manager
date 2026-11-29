@@ -1031,11 +1031,22 @@ func TestUpdatePeer_EmptyToEmpty_NoLockNoReads(t *testing.T) {
 	sim := newSimRouter(t, fg, poster, `[]`)
 	seedSimPeer(t, store, sim)
 	routeReads := fg.Calls("/show/rc/ip/route")
-	var err error
-	if waitsForLock(t, svc, func() {
-		err = svc.UpdatePeer(context.Background(), "Wireguard1", "PEER1", UpdatePeerRequest{Description: "branch", TunnelIP: "10.66.66.2/32", RemoteSubnets: &[]string{}})
-	}) || err != nil {
-		t.Fatalf("правка без сетей ждала блокировку или отказала: %v", err)
+	// Блокировку держим всю правку: не завершилась за 10 с — ждала её.
+	unlock := svc.LockPeerSubnets()
+	done := make(chan error, 1)
+	go func() {
+		done <- svc.UpdatePeer(context.Background(), "Wireguard1", "PEER1", UpdatePeerRequest{Description: "branch", TunnelIP: "10.66.66.2/32", RemoteSubnets: &[]string{}})
+	}()
+	select {
+	case err := <-done:
+		unlock()
+		if err != nil {
+			t.Fatalf("правка без сетей отказала: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		unlock()
+		<-done
+		t.Fatal("правка без сетей ждала блокировку")
 	}
 	if fg.Calls("/show/rc/ip/route") != routeReads || len(postsJSON(poster)) != 0 {
 		t.Fatalf("чтения/посты при [] → []: reads=%d posts=%v", fg.Calls("/show/rc/ip/route")-routeReads, postsJSON(poster))

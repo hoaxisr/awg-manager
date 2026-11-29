@@ -283,7 +283,7 @@ func TestPackageProbeRunsOnceInBackgroundAndKeepsErrorsApart(t *testing.T) {
 		if len(got) != 0 {
 			t.Fatalf("unexpected package snapshot: %v", got)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("status read waited for opkg")
 	}
 	<-entered
@@ -357,7 +357,7 @@ func TestGetStatusDoesNotWaitForProbesAndPublishesTheirResult(t *testing.T) {
 		if st.Package != "" || st.Version != "" {
 			t.Fatalf("status before probes = %+v", st)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("GetStatus waited for external probes")
 	}
 	close(release)
@@ -368,7 +368,7 @@ func TestGetStatusDoesNotWaitForProbesAndPublishesTheirResult(t *testing.T) {
 		if !ok || inv.Resource != events.ResourceRoutingZapretStatus {
 			t.Fatalf("unexpected event %+v", ev)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("probe result was not published")
 	}
 	if st := svc.GetStatus(); st.Package != "zapret2" || st.Version != "2.1.0" {

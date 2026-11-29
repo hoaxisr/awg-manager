@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/testutil"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/config"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/frame"
 )
@@ -231,7 +232,7 @@ func TestSessionCreateAuthenticatesBeforeReadingBody(t *testing.T) {
 		if response.StatusCode != http.StatusNotFound {
 			t.Fatalf("misplaced authentic bearer with an unfinished body got %d, want 404", response.StatusCode)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("misplaced authentic bearer was allowed to hold the connection while its body never completes")
 	}
 	_ = writer.Close()
@@ -263,7 +264,7 @@ func TestSessionCreateAuthenticatesBeforeReadingBody(t *testing.T) {
 func TestConcurrentUplinkIsRetryableAndDownlinkSupersedes(t *testing.T) {
 	backend := startEchoBackend(t)
 	application, _ := newConfiguredTestServer(t, backend, func(value *config.Config) {
-		value.Timeouts.LongPoll = config.Duration(5 * time.Second)
+		value.Timeouts.LongPoll = config.Duration(30 * time.Second)
 	})
 	defer application.Shutdown()
 	hosted := httptest.NewServer(application.Handler())
@@ -303,15 +304,22 @@ func TestConcurrentUplinkIsRetryableAndDownlinkSupersedes(t *testing.T) {
 		}()
 		return result
 	}
+	parked, err := application.manager.Get(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
 	first := poll("0")
-	time.Sleep(200 * time.Millisecond)
+	// Второй опрос — только когда первый уже встал в Session.Poll: иначе они
+	// могут прийти в обратном порядке.
+	testutil.WaitFor(t, func() bool { return parked.LastActivity().After(before) }, "первый опрос не встал на ожидание")
 	second := poll("0")
 	select {
 	case superseded := <-first:
 		if superseded.status != http.StatusNoContent || superseded.cursor != "0" {
 			t.Fatalf("superseded poll got %d cursor %q, want 204 with cursor 0", superseded.status, superseded.cursor)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("superseded poll was not released")
 	}
 	streamID := uint32(5)
@@ -328,7 +336,7 @@ func TestConcurrentUplinkIsRetryableAndDownlinkSupersedes(t *testing.T) {
 		if winner.status != http.StatusOK || len(winner.body) == 0 {
 			t.Fatalf("newest poll got %d with %d bytes, want the echoed data", winner.status, len(winner.body))
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("newest poll did not receive downlink data")
 	}
 

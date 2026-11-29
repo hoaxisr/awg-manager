@@ -123,7 +123,7 @@ func TestServerListenConfirm_NotifiesListenHook(t *testing.T) {
 	}
 	// Хук зовётся в горутине (notifyListenChanged) — даём ей возможность
 	// выполниться, прежде чем объявлять провал.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		select {
 		case <-calls:

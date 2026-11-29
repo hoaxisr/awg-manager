@@ -293,7 +293,7 @@ func TestStart_ArmsProbeHostThenTearsItDown(t *testing.T) {
 		t.Fatalf("Start обязан завести запись: %v", posts)
 	}
 
-	waitFor(t, time.Second, func() bool {
+	waitFor(t, 10*time.Second, func() bool {
 		p := fake.posts()
 		return len(p) == 2 && isDeletePayload(p[1])
 	}, "таймер обязан снять запись")

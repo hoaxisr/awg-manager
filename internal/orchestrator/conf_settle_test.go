@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
@@ -32,16 +33,18 @@ func confHook(level string) Event {
 // disabled→running within a couple of seconds. Taking the disabled edge at
 // face value stopped the tunnel and tore down its routes.
 func TestConfDisabled_SuppressedWhenNDMSBouncesBackToRunning(t *testing.T) {
-	o := settledTunnel()
+	synctest.Test(t, func(t *testing.T) {
+		o := settledTunnel()
 
-	go func() {
-		time.Sleep(10 * time.Millisecond)
-		_ = o.HandleEvent(context.Background(), confHook("running"))
-	}()
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			_ = o.HandleEvent(context.Background(), confHook("running"))
+		}()
 
-	if o.settleConfDisabled(context.Background(), confHook("disabled")) {
-		t.Fatal("conf=disabled followed by conf=running is an NDMS restart — the stop must be suppressed")
-	}
+		if o.settleConfDisabled(context.Background(), confHook("disabled")) {
+			t.Fatal("conf=disabled followed by conf=running is an NDMS restart — the stop must be suppressed")
+		}
+	})
 }
 
 // A genuine disable from the router web UI has no conf=running behind it and
@@ -125,7 +128,7 @@ func TestConfRunning_WaitsForInFlightStop(t *testing.T) {
 	o.unlockTunnel("awg11")
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("conf=running must proceed once the in-flight operation releases the tunnel")
 	}
 }
@@ -135,12 +138,12 @@ func TestConfRunning_WaitsForInFlightStop(t *testing.T) {
 func TestConfDisabled_NoWaitInsideQuiescence(t *testing.T) {
 	o := settledTunnel()
 	o.state.tunnels["awg11"].quiescentUntil = time.Now().Add(time.Minute)
-	o.confSettleDelay = 5 * time.Second
+	o.confSettleDelay = time.Minute
 
 	start := time.Now()
 	o.settleConfDisabled(context.Background(), confHook("disabled"))
 
-	if elapsed := time.Since(start); elapsed > time.Second {
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("settle must not wait inside the quiescence window, waited %s", elapsed)
 	}
 }
@@ -345,7 +348,7 @@ func TestConfRunning_InFlightStopSkipsProbe(t *testing.T) {
 		if err != nil {
 			t.Fatalf("HandleEvent: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("HandleEvent завис")
 	}
 
@@ -465,7 +468,7 @@ func TestConfDisabled_RunningQueuedOnLockBeforeEdge_NotBounce(t *testing.T) {
 	o.unlockTunnel("awg11")
 	select {
 	case <-runDone:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("conf=running не завершился")
 	}
 

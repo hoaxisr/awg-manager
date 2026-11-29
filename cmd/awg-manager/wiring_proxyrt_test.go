@@ -937,7 +937,7 @@ func TestUpdateAllocatesOutsideStoreTransaction(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Update: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Update завис: выделение пинов идёт под замком транзакции хранилища")
 	}
 

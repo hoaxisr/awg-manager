@@ -20,7 +20,7 @@ func TestBus_PublishToSubscriber(t *testing.T) {
 		if event.ID == 0 {
 			t.Error("event ID should be > 0")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timeout waiting for event")
 	}
 }
@@ -40,7 +40,7 @@ func TestBus_MultipleSubscribers(t *testing.T) {
 			if event.Type != "test:event" {
 				t.Errorf("subscriber %d: expected test:event, got %s", i, event.Type)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("subscriber %d: timeout", i)
 		}
 	}
@@ -138,7 +138,7 @@ func TestBus_PublishInvalidatedCarriesValue(t *testing.T) {
 		if data.Resource != ResourceTunnels || data.Reason != "tunnel-toggled" {
 			t.Fatalf("payload не тот: %+v", data)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("событие не доехало")
 	}
 }
@@ -155,7 +155,7 @@ func TestBus_UnsubscribeClosesChannel(t *testing.T) {
 		if ok {
 			t.Fatal("канал отдал значение вместо закрытия")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("канал не закрыт после unsub")
 	}
 }

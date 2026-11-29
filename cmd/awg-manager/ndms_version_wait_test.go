@@ -61,7 +61,7 @@ func TestWaitForNDMSVersion_WaitsUntilKnown(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("ожидание версии не завершилось после успешной попытки")
 	}
 
@@ -82,7 +82,7 @@ func TestWaitForNDMSVersion_FirstRetryIsImmediate(t *testing.T) {
 	t.Cleanup(ndmsinfo.Reset)
 
 	old := ndmsVersionRetryPeriod
-	ndmsVersionRetryPeriod = 10 * time.Second // пауза, которую нельзя не заметить
+	ndmsVersionRetryPeriod = time.Minute // пауза, которую нельзя не заметить
 	t.Cleanup(func() { ndmsVersionRetryPeriod = old })
 
 	logSvc := logging.NewService(nil)
@@ -94,7 +94,7 @@ func TestWaitForNDMSVersion_FirstRetryIsImmediate(t *testing.T) {
 
 	start := time.Now()
 	a.waitForNDMSVersion(errors.New("первая попытка не удалась"))
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Errorf("первый повтор ждал %v — пауза перед ним обязана быть нулевой", elapsed)
 	}
 }

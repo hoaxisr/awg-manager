@@ -304,7 +304,7 @@ func assertClosed(t *testing.T, r *os.File) {
 		if !errors.Is(err, io.EOF) {
 			t.Fatalf("ожидали EOF после закрытия дескриптора, получили %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("дескриптор не закрыт: EOF не пришёл")
 	}
 }
@@ -743,13 +743,13 @@ func TestExecIsSerializedAcrossConnections(t *testing.T) {
 	close(release)
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("вторая команда не началась после освобождения первой")
 	}
 	for range 2 {
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("dispatch не завершился")
 		}
 	}
@@ -1344,7 +1344,7 @@ func TestServeStopsOnFatalAcceptError(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Serve не вышел на закрытом слушателе: цикл крутится вхолостую")
 	}
 }

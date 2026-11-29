@@ -182,7 +182,7 @@ func TestServiceAppLog_SSETimestampMatchesRESTFormat(t *testing.T) {
 		select {
 		case ev := <-ch:
 			got = append(got, ev.Data.(events.LogEntryEvent))
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("timed out waiting for log:entry event")
 		}
 	}
@@ -229,7 +229,7 @@ func TestAppLog_PublishesOnlyWhenWatched(t *testing.T) {
 
 	select {
 	case <-clientCh:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("с открытой панелью событие не пришло")
 	}
 }

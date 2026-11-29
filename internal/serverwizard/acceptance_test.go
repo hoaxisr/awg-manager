@@ -262,7 +262,7 @@ func setupAcceptanceCoordinatorAndWizard(t *testing.T) (
 
 func TestWizardApplyRealCoordinatorDoesNotDeadlock(t *testing.T) {
 	svc, coord, xray, _, disp, _ := setupAcceptanceCoordinatorAndWizard(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	planRec, err := svc.Plan(ctx, "session-deadlock", WizardPlanRequest{
@@ -1012,7 +1012,7 @@ func TestWizardService_ConsumeErrorAfterCommitBoundary_WithConcurrentCancelReque
 	// 4. Poll job status tightly across the commit boundary until it reaches terminal phase
 	var finalJob JobStatusResponse
 	completed := false
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		job, err := svc.GetJob(ctx, jobID, sessionID)
 		if err == nil && (job.Phase == JobPhaseRecoveryRequired || job.Phase == JobPhaseFailed || job.Phase == JobPhaseSucceeded || job.Phase == JobPhaseCancelled) {

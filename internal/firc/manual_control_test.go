@@ -94,7 +94,7 @@ func TestPackageOperationExcludesStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("start did not resume")
 	}
 }

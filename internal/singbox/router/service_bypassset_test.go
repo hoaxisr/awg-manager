@@ -172,7 +172,7 @@ func setTestBypassTags(t *testing.T, store *storage.SettingsStore, tags []string
 // waitBypassOutcome ждёт, пока фоновая горутина запишет итог наполнения.
 func waitBypassOutcome(t *testing.T, svc *ServiceImpl) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, _, last, _, _ := svc.BypassSetStatus(); last != "" {
 			return
@@ -317,7 +317,7 @@ func TestTriggerBypassSetPopulate_StaleWhenTagsClearedMidRun(t *testing.T) {
 
 	select {
 	case <-torn:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("teardown не вызван — воскрешённый набор остался сиротой")
 	}
 	if _, _, last, _, _ := svc.BypassSetStatus(); last != "" {
@@ -354,7 +354,7 @@ func TestTriggerBypassSetPopulate_RerunsAfterTriggerDuringRun(t *testing.T) {
 
 	select {
 	case <-entered:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("повторный прогон не запущен — триггер проглочен")
 	}
 	waitBypassOutcome(t, svc)
@@ -412,7 +412,7 @@ func TestReconcileInstalled_BypassGeoTagsChanged_ReinstallsAndPopulates(t *testi
 		if !slices.Equal(tags, []string{"ru"}) {
 			t.Fatalf("наполнение получило теги %v", tags)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("наполнение не запущено после установки правил")
 	}
 }

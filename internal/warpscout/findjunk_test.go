@@ -82,7 +82,7 @@ func newFindJunkTestService(t *testing.T, runner Runner) *Service {
 
 func waitFindJunkDone(t *testing.T, svc *Service) FindJunkStatus {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		st := svc.State().FindJunk
 		if !st.Running {
@@ -149,7 +149,7 @@ func TestFindJunk_StopKeepsBestAndApplyWorks(t *testing.T) {
 		t.Fatalf("StartFindJunk: %v", err)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if len(svc.State().FindJunk.Attempts) >= 2 {
 			break

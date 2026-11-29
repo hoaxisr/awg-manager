@@ -153,7 +153,7 @@ func TestWireguardImport_NotListed_DroppedViaMutator(t *testing.T) {
 func TestDeleteInterface_WaitsFlight(t *testing.T) {
 	c, f, _, conf := deleteFixture(t, func(f *query.FakeNDMS, _ *query.Queries) Poster { return f })
 	sc := c.save
-	sc.SetSaveTimings(5*time.Second, 5*time.Second, 0)
+	sc.SetSaveTimings(time.Hour, time.Hour, 0) // потолки здесь не проверяются
 	sc.SetUptimeReader(func() float64 { return 100 })
 	sc.OnBusState(true)
 	t.Cleanup(func() { drainSC(t, sc) })

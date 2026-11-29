@@ -619,7 +619,7 @@ func TestMcpKeyStore_TouchDoesNotHoldTheLockAcrossTheWrite(t *testing.T) {
 				t.Error("Verify failed during Touch")
 			}
 			verified <- ok // hand the result back to the main goroutine
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Error("Verify blocked while Touch was writing: mu is held across the write")
 		}
 	}

@@ -268,9 +268,9 @@ func TestDispatcherReconfigure(t *testing.T) {
 
 	// Traffic should now succeed on addr2
 	var resp2 *http.Response
-	for i := 0; i < 20; i++ {
+	for deadline := time.Now().Add(10 * time.Second); ; {
 		resp2, err = client.Get(fmt.Sprintf("http://%s/cdn-bridge", addr2))
-		if err == nil {
+		if err == nil || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -350,7 +350,7 @@ func TestApplyConfig_TwoPhaseListenerSwitchAndHostnameClear(t *testing.T) {
 	}
 	defer func() { _ = d.Stop() }()
 
-	client := &http.Client{Timeout: 500 * time.Millisecond}
+	client := &http.Client{Timeout: 10 * time.Second}
 
 	// Verify addr1 works
 	resp, err := client.Get(fmt.Sprintf("http://%s/cdn-bridge", addr1))
@@ -374,7 +374,7 @@ func TestApplyConfig_TwoPhaseListenerSwitchAndHostnameClear(t *testing.T) {
 	}
 
 	// Bounded polling for addr2 to become active
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	var newOk bool
 	for time.Now().Before(deadline) {
 		r, err := client.Get(fmt.Sprintf("http://%s/cdn-bridge", addr2))
@@ -1134,7 +1134,7 @@ func TestDispatcher_FullDuplexXrayStreamOneAndNetcrazeKeenDNS(t *testing.T) {
 		t.Fatalf("write open POST: %v", err)
 	}
 
-	_ = conn.SetReadDeadline(time.Now().Add(1200 * time.Millisecond))
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	out := make([]byte, 4096)
 	var acc bytes.Buffer
 	for acc.Len() == 0 || !bytes.Contains(acc.Bytes(), []byte("pong-ok")) {

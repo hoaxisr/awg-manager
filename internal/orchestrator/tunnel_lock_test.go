@@ -34,7 +34,7 @@ func TestLockTunnel_BusyFailsFastOnCtxCancel(t *testing.T) {
 
 	// Release → the tunnel is lockable again (no leaked state).
 	o.unlockTunnel("tun_a")
-	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel2()
 	if err := o.lockTunnel(ctx2, "tun_a", "test"); err != nil {
 		t.Fatalf("relock after unlock: %v", err)
@@ -49,7 +49,7 @@ func TestLockTunnel_IndependentPerTunnel(t *testing.T) {
 		t.Fatalf("lock a: %v", err)
 	}
 	defer o.unlockTunnel("tun_a")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := o.lockTunnel(ctx, "tun_b", "test"); err != nil {
 		t.Fatalf("lock b must not contend with a: %v", err)

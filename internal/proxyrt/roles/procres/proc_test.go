@@ -1197,7 +1197,7 @@ func TestProc_LogWatcherWakesOnFatalError(t *testing.T) {
 	select {
 	case <-wakeCh:
 		// успешно!
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("таймаут ожидания wake при записи фатальной ошибки в лог")
 	}
 }
@@ -1284,7 +1284,7 @@ func TestProcAutoReconnect_EarlyUptimeFailureTriggersRestart(t *testing.T) {
 	// Watcher обязан разбудить воркер
 	select {
 	case <-wakeCh:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("таймаут ожидания wake при сбое на 5-й секунде аптайма")
 	}
 
@@ -1348,7 +1348,7 @@ func TestProcAutoReconnect_AdoptedProcessStartsWatcher(t *testing.T) {
 
 	select {
 	case <-wakeCh:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("таймаут ожидания wake на подхваченном процессе")
 	}
 
@@ -1411,7 +1411,7 @@ func TestProcAutoReconnect_EnabledOnRunningProcess(t *testing.T) {
 
 	select {
 	case <-wakeCh:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("таймаут ожидания wake после включения автопереподключения")
 	}
 
@@ -1541,7 +1541,7 @@ func TestProcAutoReconnect_ConcurrentInotifyAndObserve(t *testing.T) {
 	select {
 	case <-wakeCh:
 	case <-workerFinished:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("сбой не замечен: ни wake, ни fatal_error в Observe")
 	}
 

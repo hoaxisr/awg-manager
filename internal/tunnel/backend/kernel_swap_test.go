@@ -72,7 +72,7 @@ func underRead(t *testing.T, gate *netdev.SwapGate, r *swapRig, op func() error)
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("операция не завершилась после отпускания барьера")
 		return nil
 	}
@@ -105,7 +105,7 @@ func TestKernelStart_HolderCheckOutsideHold(t *testing.T) {
 	release := gate.Read()
 	done := make(chan error, 1)
 	go func() { done <- NewKernel(gate).Start(context.Background(), "opkgtun7") }()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for r.scans() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}

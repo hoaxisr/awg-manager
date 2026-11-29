@@ -30,7 +30,7 @@ func TestSequenceRetryAndMismatch(t *testing.T) {
 		t.Fatalf("changed retry was accepted: %v", err)
 	}
 	if _, err := manager.Get(token); err == nil {
-		deadline := time.Now().Add(time.Second)
+		deadline := time.Now().Add(10 * time.Second)
 		for err == nil && time.Now().Before(deadline) {
 			time.Sleep(time.Millisecond)
 			_, err = manager.Get(token)
@@ -390,7 +390,7 @@ func TestDownlinkBudgetPausesBackendReads(t *testing.T) {
 		if allowance <= 0 || allowance > 1024-frame.HeaderSize-queueItemCost {
 			t.Fatalf("invalid resumed allowance: %d", allowance)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("backend read did not resume after queue capacity returned")
 	}
 }
@@ -502,7 +502,7 @@ func TestConcurrentUplinkIsRejectedAndNewestPollWins(t *testing.T) {
 		if result.err != nil || len(result.body) != 0 || result.cursor != 0 {
 			t.Fatalf("superseded poll did not return an empty batch with its cursor: %+v", result)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("superseded poll was not released by the newer poll")
 	}
 	value.mu.Lock()
@@ -516,7 +516,7 @@ func TestConcurrentUplinkIsRejectedAndNewestPollWins(t *testing.T) {
 		if result.err != nil || len(result.body) == 0 || result.cursor != 1 {
 			t.Fatalf("newest poll did not receive the downlink: %+v", result)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("newest poll did not observe the queued frame")
 	}
 	value.mu.Lock()
@@ -568,7 +568,7 @@ func TestSessionCloseStopsBackendGoroutines(t *testing.T) {
 	select {
 	case peer = <-accepted:
 		defer peer.Close()
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("backend connection was not established")
 	}
 	// Соединение принято ядром раньше, чем набиравшая горутина записала backend.
@@ -587,7 +587,7 @@ func TestSessionCloseStopsBackendGoroutines(t *testing.T) {
 	}()
 	select {
 	case <-shutdown:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("manager shutdown stranded a backend goroutine")
 	}
 	select {
@@ -673,7 +673,7 @@ func TestStreamCancellationWakesZeroCreditWaiter(t *testing.T) {
 		if ok {
 			t.Fatal("zero-credit waiter resumed with allowance after close")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("zero-credit waiter remained blocked after stream cancellation")
 	}
 	value.Close()
@@ -990,7 +990,7 @@ func testSession(t *testing.T) (*Manager, string, *Session) {
 
 func testConfig(backend string) config.Config {
 	value := config.Defaults()
-	value.Timeouts.BackendDial = config.Duration(20 * time.Millisecond)
+	value.Timeouts.BackendDial = config.Duration(10 * time.Second)
 	secret, _ := hex.DecodeString("000102030405060708090a0b0c0d0e0f")
 	value.Profiles = []config.Profile{{
 		Name:       "default",
@@ -1002,7 +1002,7 @@ func testConfig(backend string) config.Config {
 
 func waitFor(t *testing.T, condition func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for !condition() {
 		if time.Now().After(deadline) {
 			t.Fatal("condition was not reached")

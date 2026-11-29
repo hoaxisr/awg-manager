@@ -74,8 +74,9 @@ func TestFastPath_CoalescesCallersOfSamePath(t *testing.T) {
 		mu.Unlock()
 		time.Sleep(5 * time.Millisecond) // окно, в котором копятся остальные
 		_, _ = w.Write([]byte(`{"ok":true}`))
-	}, 20*time.Millisecond)
+	}, time.Minute)
 	defer done()
+	b.maxBatch = 5 // flush по числу, а не по окну
 
 	const callers = 5
 	var wg sync.WaitGroup
@@ -134,8 +135,9 @@ func TestFastPath_MultiplePathsStillGoBatch(t *testing.T) {
 			return
 		}
 		_, _ = w.Write([]byte(`{}`))
-	}, 30*time.Millisecond)
+	}, time.Minute)
 	defer done()
+	b.maxBatch = 2 // flush по числу, а не по окну
 
 	var wg sync.WaitGroup
 	for _, p := range []string{"show/version", "show/interface"} {
@@ -186,8 +188,9 @@ func TestBatch_UnwrapsPathTreeToInnerValue(t *testing.T) {
 			out = append(out, `{}`)
 		}
 		_, _ = w.Write([]byte("[" + strings.Join(out, ",") + "]"))
-	}, 30*time.Millisecond)
+	}, time.Minute)
 	defer done()
+	b.maxBatch = 2 // flush по числу, а не по окну
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex

@@ -42,7 +42,7 @@ func TestUplinkWANChangeNudge_PublishesOnlyForProvider(t *testing.T) {
 		if data.Resource != events.ResourceUplink || data.Reason != "wan-changed" {
 			t.Fatalf("event = %+v", ev)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no uplink event for WAN provider hook")
 	}
 	select {

@@ -29,7 +29,7 @@ func (b *blockingGetter) waitBlocked(t *testing.T) {
 	t.Helper()
 	select {
 	case <-b.entered:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("list request did not reach the getter")
 	}
 }

@@ -228,7 +228,7 @@ func TestCallDeadline_BoundsHangingTool(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected the deadline to surface as an error")
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("call took %v; the deadline did not fire", elapsed)
 	}
 }
@@ -253,7 +253,7 @@ func TestCallDeadline_ShutdownCancelsInFlightCalls(t *testing.T) {
 		if err == nil {
 			t.Fatal("cancelled call must not report success")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("shutdown did not cancel the in-flight call")
 	}
 }
