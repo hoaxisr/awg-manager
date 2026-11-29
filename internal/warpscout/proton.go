@@ -35,8 +35,12 @@ const (
 	ProtonDefaultPort = 51820
 )
 
-// protonAPIBase переопределяется в модульных тестах.
-var protonAPIBase = protonDefaultAPIBase
+// protonAPIBase, protonPingTimeout, protonPingCacheTTL переопределяются в модульных тестах.
+var (
+	protonAPIBase      = protonDefaultAPIBase
+	protonPingTimeout  = 5 * time.Second
+	protonPingCacheTTL = 10 * time.Minute
+)
 
 // ProtonPorts — порты WireGuard, которые принимают серверы ProtonVPN.
 var ProtonPorts = []int{51820, 443, 4500, 500, 1194, 80, 88, 123, 1224, 4569, 5060}
@@ -91,6 +95,7 @@ type ProtonServer struct {
 	Status       int     `json:"status"`
 	EntryIP      string  `json:"entryIp"`
 	PublicKey    string  `json:"publicKey"`
+	PingMs       int     `json:"pingMs,omitempty"`
 }
 
 // ProtonTunnelRecord связывает созданный туннель роутера с ProtonVPN.
@@ -111,6 +116,8 @@ type ProtonState struct {
 	AccountUnreadable bool           `json:"accountUnreadable,omitempty"`
 	Servers           []ProtonServer `json:"servers"`
 	ServersUpdatedAt  time.Time      `json:"serversUpdatedAt,omitzero"`
+	PingIface         string         `json:"pingIface,omitempty"`
+	PingAt            time.Time      `json:"pingAt,omitzero"`
 	Ports             []int          `json:"ports"`
 }
 
@@ -390,6 +397,7 @@ func ProtonFetchServers(ctx context.Context, c *http.Client, session json.RawMes
 		srv.City = strings.TrimSpace(srv.City)
 		srv.EntryIP = strings.TrimSpace(srv.EntryIP)
 		srv.PublicKey = strings.TrimSpace(srv.PublicKey)
+		srv.PingMs = 0
 		if srv.EntryIP == "" || srv.PublicKey == "" {
 			continue
 		}
@@ -421,10 +429,44 @@ func ProtonFetchServers(ctx context.Context, c *http.Client, session json.RawMes
 	return out, nil
 }
 
+func protonLoadPenalty(load int) int {
+	if load < 0 {
+		load = 0
+	}
+	if load > 100 {
+		load = 100
+	}
+	if load <= 75 {
+		return load / 5
+	}
+	if load < 95 {
+		return 15 + (load - 75)
+	}
+	return 35 + (load-95)*10
+}
+
+func protonServerScore(s ProtonServer) int {
+	return s.PingMs + protonLoadPenalty(s.Load)
+}
+
 func sortProtonServers(list []ProtonServer) {
 	sort.SliceStable(list, func(i, j int) bool {
 		if list[i].Status != list[j].Status {
 			return list[i].Status > list[j].Status
+		}
+		hasPingI := list[i].PingMs > 0
+		hasPingJ := list[j].PingMs > 0
+		if hasPingI != hasPingJ {
+			return hasPingI
+		}
+		if hasPingI {
+			si, sj := protonServerScore(list[i]), protonServerScore(list[j])
+			if si != sj {
+				return si < sj
+			}
+			if list[i].PingMs != list[j].PingMs {
+				return list[i].PingMs < list[j].PingMs
+			}
 		}
 		if list[i].Load != list[j].Load {
 			return list[i].Load < list[j].Load
@@ -434,6 +476,54 @@ func sortProtonServers(list []ProtonServer) {
 		}
 		return list[i].Name < list[j].Name
 	})
+}
+
+func applyProtonPingMap(list []ProtonServer, pings map[string]int) int {
+	matched := 0
+	for i := range list {
+		if list[i].Status == 0 {
+			list[i].PingMs = 0
+			continue
+		}
+		if ms := pings[list[i].EntryIP]; ms > 0 {
+			list[i].PingMs = ms
+			matched++
+		} else {
+			list[i].PingMs = 0
+		}
+	}
+	return matched
+}
+
+func hasMeasuredProtonServer(list []ProtonServer) bool {
+	for _, srv := range list {
+		if srv.Status != 0 && srv.PingMs > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// preferProtonMaxRTT поднимает кандидатов с измеренным пингом <= maxRTTMs в начало
+// списка (сохраняя порядок рейтинга), оставляя остальных как резерв на случай,
+// если ICMP недоступен или все узлы временно превышают порог.
+func preferProtonMaxRTT(candidates []ProtonServer, maxRTTMs int) []ProtonServer {
+	if maxRTTMs <= 0 || len(candidates) <= 1 {
+		return candidates
+	}
+	within := make([]ProtonServer, 0, len(candidates))
+	rest := make([]ProtonServer, 0, len(candidates))
+	for _, srv := range candidates {
+		if srv.PingMs > 0 && srv.PingMs <= maxRTTMs {
+			within = append(within, srv)
+		} else {
+			rest = append(rest, srv)
+		}
+	}
+	if len(within) == 0 || len(rest) == 0 {
+		return candidates
+	}
+	return append(within, rest...)
 }
 
 func validProtonPort(port int) int {
@@ -477,7 +567,7 @@ func (s *Service) protonState() ProtonState {
 	if s == nil || s.d.Store == nil {
 		return ProtonState{Servers: []ProtonServer{}, Ports: ports}
 	}
-	servers, updatedAt := s.d.Store.ProtonServers()
+	servers, updatedAt, pingIface, pingAt := s.d.Store.ProtonServersWithPing()
 	if servers == nil {
 		servers = []ProtonServer{}
 	}
@@ -486,6 +576,8 @@ func (s *Service) protonState() ProtonState {
 		AccountUnreadable: s.d.Store.ProtonAccountUnreadable(),
 		Servers:           servers,
 		ServersUpdatedAt:  updatedAt,
+		PingIface:         pingIface,
+		PingAt:            pingAt,
 		Ports:             ports,
 	}
 }
@@ -535,10 +627,16 @@ func (s *Service) primaryProtonClients(ctx context.Context, preferredIface, excl
 }
 
 func (s *Service) doProtonOp(ctx context.Context, preferredIface string, fn func(*http.Client) error) error {
-	return s.doProtonOpExcluding(ctx, preferredIface, "", fn)
+	_, err := s.doProtonOpWithIface(ctx, preferredIface, "", fn)
+	return err
 }
 
 func (s *Service) doProtonOpExcluding(ctx context.Context, preferredIface, excludeIface string, fn func(*http.Client) error) error {
+	_, err := s.doProtonOpWithIface(ctx, preferredIface, excludeIface, fn)
+	return err
+}
+
+func (s *Service) doProtonOpWithIface(ctx context.Context, preferredIface, excludeIface string, fn func(*http.Client) error) (string, error) {
 	primary, triedIfaces := s.primaryProtonClients(ctx, preferredIface, excludeIface)
 	defer func() {
 		for _, c := range primary {
@@ -550,12 +648,15 @@ func (s *Service) doProtonOpExcluding(ctx context.Context, preferredIface, exclu
 	ranAny := false
 	for _, c := range primary {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return "", ctx.Err()
 		}
 		ranAny = true
 		err := fn(c.Client)
-		if err == nil || !shouldRetryProtonFallback(err) {
-			return err
+		if err == nil {
+			return sanitizeIfaceName(c.Iface), nil
+		}
+		if !shouldRetryProtonFallback(err) {
+			return "", err
 		}
 		if firstErr == nil {
 			firstErr = err
@@ -585,24 +686,263 @@ func (s *Service) doProtonOpExcluding(ctx context.Context, preferredIface, exclu
 			triedIfaces[iface] = true
 		}
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return "", ctx.Err()
 		}
 		ranAny = true
 		err := fn(fb.Client)
-		if err == nil || !shouldRetryProtonFallback(err) {
-			return err
+		if err == nil {
+			return sanitizeIfaceName(fb.Iface), nil
+		}
+		if !shouldRetryProtonFallback(err) {
+			return "", err
 		}
 		if firstErr == nil {
 			firstErr = err
 		}
 	}
 	if !ranAny {
-		return errors.New("HTTP-клиент не настроен")
+		return "", errors.New("HTTP-клиент не настроен")
 	}
 	if firstErr != nil {
-		return fmt.Errorf("%w: %w", ErrProtonAPIUnavailable, firstErr)
+		return "", fmt.Errorf("%w: %w", ErrProtonAPIUnavailable, firstErr)
 	}
-	return nil
+	return "", nil
+}
+
+// resolveDirectProtonProbeIface выбирает интерфейс для замера пинга прямого
+// (не каскадного) Proton-туннеля: принимает только живые WAN-маршруты (пропуская
+// VPN/WARP, удалённые интерфейсы и упавшие резервные WAN) и падает на основной WAN.
+func (s *Service) resolveDirectProtonProbeIface(ctx context.Context, preferredIface, excludeIface string) string {
+	excl := sanitizeIfaceName(excludeIface)
+	pref := sanitizeIfaceName(preferredIface)
+	scan := sanitizeIfaceName(s.d.Store.Config().ScanInterface)
+
+	var (
+		routesLoaded bool
+		routes       []RouteRef
+		hasWANRoutes bool
+		hasUpWAN     bool
+		tunnelsOnce  bool
+		tunnelIfaces map[string]bool
+	)
+	isUsableWAN := func(iface string) bool {
+		if iface == "" || iface == excl {
+			return false
+		}
+		if !routesLoaded {
+			routesLoaded = true
+			if s.d.Routes != nil {
+				routes = s.d.Routes(ctx)
+				for _, r := range routes {
+					if r.Kind == "wan" {
+						hasWANRoutes = true
+						if r.Up {
+							hasUpWAN = true
+						}
+					}
+				}
+			}
+		}
+		if hasWANRoutes {
+			for _, r := range routes {
+				if r.Name == iface && r.Kind == "wan" {
+					return !hasUpWAN || r.Up
+				}
+			}
+			return false
+		}
+		if !tunnelsOnce {
+			tunnelsOnce = true
+			tunnelIfaces = map[string]bool{}
+			if s.d.Tunnels != nil {
+				if list, err := s.d.Tunnels.List(ctx); err == nil {
+					for _, t := range list {
+						if t.Iface != "" {
+							tunnelIfaces[t.Iface] = true
+						}
+					}
+				}
+			}
+		}
+		return !tunnelIfaces[iface]
+	}
+
+	if pref != "" && isUsableWAN(pref) {
+		return pref
+	}
+	if scan != "" && scan != pref && isUsableWAN(scan) {
+		return scan
+	}
+	wan, _ := s.d.WAN(ctx)
+	if w := sanitizeIfaceName(wan); w != "" && w != excl {
+		return w
+	}
+	return ""
+}
+
+func (s *Service) resolveProtonProbeIface(ctx context.Context, preferredIface, excludeIface string) string {
+	excl := sanitizeIfaceName(excludeIface)
+	if pref := sanitizeIfaceName(preferredIface); pref != "" && pref != excl {
+		return pref
+	}
+	if scan := sanitizeIfaceName(s.d.Store.Config().ScanInterface); scan != "" && scan != excl {
+		return scan
+	}
+	wan, _ := s.d.WAN(ctx)
+	if w := sanitizeIfaceName(wan); w != "" && w != excl {
+		return w
+	}
+	return ""
+}
+
+func (s *Service) probeProtonIPs(ctx context.Context, probeIface string, servers []ProtonServer) (map[string]int, error) {
+	if s.d.ProtonPinger == nil {
+		return nil, nil
+	}
+	ips := make([]string, 0, len(servers))
+	seen := make(map[string]bool, len(servers))
+	for _, srv := range servers {
+		if srv.Status == 0 || srv.EntryIP == "" || seen[srv.EntryIP] {
+			continue
+		}
+		seen[srv.EntryIP] = true
+		ips = append(ips, srv.EntryIP)
+	}
+	if len(ips) == 0 {
+		return map[string]int{}, nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, protonPingTimeout)
+	defer cancel()
+	pings, err := s.d.ProtonPinger(pctx, sanitizeIfaceName(probeIface), ips)
+	if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		// Внутренний дедлайн замера истёк без ответов при живом контексте запроса —
+		// трактуем как 0 ответов, чтобы не отдавать сырое "context deadline exceeded".
+		return map[string]int{}, nil
+	}
+	return pings, err
+}
+
+func (s *Service) probeAndSortProtonBestEffort(ctx context.Context, preferredIface, usedIface, excludeIface string, servers []ProtonServer) (pingIface string, pingAt time.Time) {
+	if s.d.ProtonPinger == nil || len(servers) == 0 || ctx.Err() != nil {
+		return "", time.Time{}
+	}
+	excl := sanitizeIfaceName(excludeIface)
+	used := sanitizeIfaceName(usedIface)
+	primary := sanitizeIfaceName(preferredIface)
+	if primary == "" || primary == excl {
+		if used != "" && used != excl {
+			primary = used
+		} else {
+			primary = s.resolveProtonProbeIface(ctx, "", excl)
+		}
+	}
+	candidates := []string{primary}
+	if used != "" && used != excl && used != primary {
+		candidates = append(candidates, used)
+	}
+	var lastErr error
+	for _, iface := range candidates {
+		if ctx.Err() != nil {
+			return "", time.Time{}
+		}
+		pings, err := s.probeProtonIPs(ctx, iface, servers)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if len(pings) == 0 {
+			continue
+		}
+		if applyProtonPingMap(servers, pings) > 0 {
+			sortProtonServers(servers)
+			return iface, s.d.Now()
+		}
+	}
+	if lastErr != nil && ctx.Err() == nil {
+		s.logWarn("ping", "proton", "Не удалось замерить пинг серверов ProtonVPN: "+lastErr.Error())
+	}
+	return "", time.Time{}
+}
+
+func protonPingFresh(now, pingAt time.Time, pingIface, targetIface string) bool {
+	if pingAt.IsZero() || sanitizeIfaceName(pingIface) != sanitizeIfaceName(targetIface) {
+		return false
+	}
+	age := now.Sub(pingAt)
+	return age >= 0 && age < protonPingCacheTTL
+}
+
+func (s *Service) maybeProbeProtonCandidates(ctx context.Context, candidates []ProtonServer, probeIface string, persistFull bool, serversAt time.Time, storedPingIface string, storedPingAt time.Time) []ProtonServer {
+	out := append([]ProtonServer(nil), candidates...)
+	probeIface = sanitizeIfaceName(probeIface)
+	storedPingIface = sanitizeIfaceName(storedPingIface)
+	sameIface := storedPingIface == probeIface
+	if protonPingFresh(s.d.Now(), storedPingAt, storedPingIface, probeIface) && hasMeasuredProtonServer(out) {
+		sortProtonServers(out)
+		return out
+	}
+	if !sameIface {
+		for i := range out {
+			out[i].PingMs = 0
+		}
+	}
+	if s.d.ProtonPinger != nil && len(out) > 0 && ctx.Err() == nil {
+		pings, err := s.probeProtonIPs(ctx, probeIface, out)
+		if err == nil && len(pings) > 0 {
+			probed := append([]ProtonServer(nil), out...)
+			if applyProtonPingMap(probed, pings) > 0 {
+				out = probed
+				if persistFull {
+					_, _ = s.d.Store.ApplyProtonPings(pings, probeIface, s.d.Now(), serversAt)
+				}
+			}
+		}
+	}
+	sortProtonServers(out)
+	return out
+}
+
+// ProtonPingServers измеряет ICMP RTT до кэшированных серверов ProtonVPN через выбранный маршрут,
+// пересортировывает кэш по рейтингу (пинг + нагрузка) и возвращает обновлённый снимок.
+func (s *Service) ProtonPingServers(ctx context.Context, preferredIface string) (ProtonState, error) {
+	s.protonMu.Lock()
+	defer s.protonMu.Unlock()
+	if s.d.Store.Frozen != nil && s.d.Store.Frozen() {
+		return ProtonState{}, ErrFrozen
+	}
+	if s.d.Store.ProtonAccount() == nil {
+		return ProtonState{}, ErrNoProtonAccount
+	}
+	servers, serversAt, _, _ := s.d.Store.ProtonServersWithPing()
+	if len(servers) == 0 {
+		return ProtonState{}, ErrProtonServerNotFound
+	}
+	if s.d.ProtonPinger == nil {
+		return ProtonState{}, errors.New("ICMP-пингер недоступен")
+	}
+	probeIface := s.resolveProtonProbeIface(ctx, preferredIface, "")
+	pings, err := s.probeProtonIPs(ctx, probeIface, servers)
+	if err != nil {
+		return ProtonState{}, err
+	}
+	matched := applyProtonPingMap(servers, pings)
+	if matched == 0 {
+		routeHint := ""
+		if probeIface != "" {
+			routeHint = " (" + probeIface + ")"
+		}
+		return ProtonState{}, fmt.Errorf("ни один сервер ProtonVPN не ответил на ICMP-пинг%s", routeHint)
+	}
+	now := s.d.Now()
+	if _, err := s.d.Store.ApplyProtonPings(pings, probeIface, now, serversAt); err != nil {
+		return ProtonState{}, err
+	}
+	routeLabel := probeIface
+	if routeLabel == "" {
+		routeLabel = "default"
+	}
+	s.logInfo("ping", "proton", fmt.Sprintf("Замерен пинг %d серверов ProtonVPN (%s)", matched, routeLabel))
+	return s.protonState(), nil
 }
 
 // ProtonConnect подключает (или восстанавливает) временный аккаунт ProtonVPN Free и загружает серверы.
@@ -692,7 +1032,7 @@ func (s *Service) provisionProtonAccountLocked(ctx context.Context, preferredIfa
 		refresh time.Time
 		servers []ProtonServer
 	)
-	if err := s.doProtonOp(ctx, preferredIface, func(hc *http.Client) error {
+	usedIface, err := s.doProtonOpWithIface(ctx, preferredIface, "", func(hc *http.Client) error {
 		var e error
 		sess, uid, e = ProtonCreateSession(ctx, hc)
 		if e != nil {
@@ -704,7 +1044,8 @@ func (s *Service) provisionProtonAccountLocked(ctx context.Context, preferredIfa
 		}
 		servers, e = ProtonFetchServers(ctx, hc, sess)
 		return e
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
 	if uid == "" {
@@ -725,40 +1066,55 @@ func (s *Service) provisionProtonAccountLocked(ctx context.Context, preferredIfa
 	if err := s.d.Store.SetProtonAccount(acct); err != nil {
 		return nil, err
 	}
-	if err := s.d.Store.SetProtonServers(servers, now); err != nil {
+	pingIface, pingAt := s.probeAndSortProtonBestEffort(ctx, preferredIface, usedIface, "", servers)
+	if err := s.d.Store.SetProtonServersWithPing(servers, now, pingIface, pingAt); err != nil {
 		return nil, err
 	}
 	s.logInfo("register", "proton", fmt.Sprintf("Подключена сессия ProtonVPN Free (%d серверов)", len(servers)))
 	return acct, nil
 }
 
-func (s *Service) refreshProtonServersLocked(ctx context.Context, acct *ProtonAccount, preferredIface string) ([]ProtonServer, error) {
-	return s.refreshProtonServersLockedExcluding(ctx, acct, preferredIface, "")
+type protonServersSnapshot struct {
+	servers   []ProtonServer
+	updatedAt time.Time
+	pingIface string
+	pingAt    time.Time
 }
 
-func (s *Service) refreshProtonServersLockedExcluding(ctx context.Context, acct *ProtonAccount, preferredIface, excludeIface string) ([]ProtonServer, error) {
+func (s *Service) refreshProtonServersLocked(ctx context.Context, acct *ProtonAccount, preferredIface string) ([]ProtonServer, error) {
+	snap, err := s.refreshProtonServersSnapshotLockedExcluding(ctx, acct, preferredIface, "")
+	return snap.servers, err
+}
+
+func (s *Service) refreshProtonServersSnapshotLockedExcluding(ctx context.Context, acct *ProtonAccount, preferredIface, excludeIface string) (protonServersSnapshot, error) {
 	now := s.d.Now()
 	var servers []ProtonServer
 	if acct.SessionFresh(now) {
-		err := s.doProtonOpExcluding(ctx, preferredIface, excludeIface, func(hc *http.Client) error {
+		usedIface, err := s.doProtonOpWithIface(ctx, preferredIface, excludeIface, func(hc *http.Client) error {
 			var e error
 			servers, e = ProtonFetchServers(ctx, hc, acct.Session)
 			return e
 		})
 		if err == nil {
-			if serr := s.d.Store.SetProtonServers(servers, now); serr != nil {
-				return nil, serr
+			pingIface, pingAt := s.probeAndSortProtonBestEffort(ctx, preferredIface, usedIface, excludeIface, servers)
+			if serr := s.d.Store.SetProtonServersWithPing(servers, now, pingIface, pingAt); serr != nil {
+				return protonServersSnapshot{}, serr
 			}
-			return servers, nil
+			return protonServersSnapshot{
+				servers:   servers,
+				updatedAt: now,
+				pingIface: pingIface,
+				pingAt:    pingAt,
+			}, nil
 		}
 		if !errors.Is(err, ErrProtonSessionInvalid) {
-			return nil, err
+			return protonServersSnapshot{}, err
 		}
 	}
 	// Сессия старше 23 ч или отклонена сервером — обновляем сессию и забираем свежий список серверов,
 	// сохраняя действующий 1-летний WireGuard-сертификат и приватный ключ.
 	var newSess json.RawMessage
-	if err := s.doProtonOpExcluding(ctx, preferredIface, excludeIface, func(hc *http.Client) error {
+	usedIface, err := s.doProtonOpWithIface(ctx, preferredIface, excludeIface, func(hc *http.Client) error {
 		var e error
 		newSess, _, e = ProtonCreateSession(ctx, hc)
 		if e != nil {
@@ -766,44 +1122,47 @@ func (s *Service) refreshProtonServersLockedExcluding(ctx context.Context, acct 
 		}
 		servers, e = ProtonFetchServers(ctx, hc, newSess)
 		return e
-	}); err != nil {
-		return nil, err
+	})
+	if err != nil {
+		return protonServersSnapshot{}, err
 	}
 	updated := cloneProtonAccount(acct)
 	updated.Session = newSess
 	updated.SessionCreatedAt = now
 	if err := s.d.Store.SetProtonAccount(updated); err != nil {
-		return nil, err
+		return protonServersSnapshot{}, err
 	}
-	if err := s.d.Store.SetProtonServers(servers, now); err != nil {
-		return nil, err
+	pingIface, pingAt := s.probeAndSortProtonBestEffort(ctx, preferredIface, usedIface, excludeIface, servers)
+	if err := s.d.Store.SetProtonServersWithPing(servers, now, pingIface, pingAt); err != nil {
+		return protonServersSnapshot{}, err
 	}
-	return servers, nil
+	return protonServersSnapshot{
+		servers:   servers,
+		updatedAt: now,
+		pingIface: pingIface,
+		pingAt:    pingAt,
+	}, nil
 }
 
-func (s *Service) ensureProtonServers(ctx context.Context, preferredIface string, maxAge time.Duration) ([]ProtonServer, error) {
-	return s.ensureProtonServersExcluding(ctx, preferredIface, "", maxAge)
-}
-
-func (s *Service) ensureProtonServersExcluding(ctx context.Context, preferredIface, excludeIface string, maxAge time.Duration) ([]ProtonServer, error) {
-	servers, at := s.d.Store.ProtonServers()
+func (s *Service) ensureProtonServersSnapshotExcluding(ctx context.Context, preferredIface, excludeIface string, maxAge time.Duration) (protonServersSnapshot, error) {
+	servers, at, pingIface, pingAt := s.d.Store.ProtonServersWithPing()
 	if len(servers) > 0 && (maxAge <= 0 || s.d.Now().Sub(at) < maxAge) {
-		return servers, nil
+		return protonServersSnapshot{servers: servers, updatedAt: at, pingIface: pingIface, pingAt: pingAt}, nil
 	}
 	s.protonMu.Lock()
 	defer s.protonMu.Unlock()
-	servers, at = s.d.Store.ProtonServers()
+	servers, at, pingIface, pingAt = s.d.Store.ProtonServersWithPing()
 	if len(servers) > 0 && (maxAge <= 0 || s.d.Now().Sub(at) < maxAge) {
-		return servers, nil
+		return protonServersSnapshot{servers: servers, updatedAt: at, pingIface: pingIface, pingAt: pingAt}, nil
 	}
 	acct := s.d.Store.ProtonAccount()
 	if acct == nil || !acct.CertValid(s.d.Now()) {
-		return nil, ErrNoProtonAccount
+		return protonServersSnapshot{}, ErrNoProtonAccount
 	}
-	fresh, err := s.refreshProtonServersLockedExcluding(ctx, acct, preferredIface, excludeIface)
+	fresh, err := s.refreshProtonServersSnapshotLockedExcluding(ctx, acct, preferredIface, excludeIface)
 	if err != nil && len(servers) > 0 {
 		// При временной недоступности warp-api.cfd не блокируем переключение по кэшу серверов.
-		return servers, nil
+		return protonServersSnapshot{servers: servers, updatedAt: at, pingIface: pingIface, pingAt: pingAt}, nil
 	}
 	return fresh, err
 }
@@ -1116,7 +1475,7 @@ func (s *Service) ProtonApply(ctx context.Context, req ProtonApplyRequest) (*App
 			}
 		}
 		var outer *TunnelRef
-		if cur.ViaIface != "" {
+		if cur.ViaIface != "" || strings.TrimSpace(cur.ViaTunnelID) != "" {
 			outer = &TunnelRef{Iface: cur.ViaIface}
 		}
 		candidates, err := s.resolveProtonCandidates(ctx, req, outer, cur.Endpoint, cur.Iface)
@@ -1209,7 +1568,7 @@ func (s *Service) resolveProtonCandidates(ctx context.Context, req ProtonApplyRe
 	if prefIface == "" && outer != nil {
 		prefIface = outer.Iface
 	}
-	servers, err := s.ensureProtonServersExcluding(ctx, prefIface, excludeIface, 12*time.Hour)
+	snap, err := s.ensureProtonServersSnapshotExcluding(ctx, prefIface, excludeIface, 12*time.Hour)
 	if err != nil {
 		return nil, err
 	}
@@ -1225,24 +1584,50 @@ func (s *Service) resolveProtonCandidates(ctx context.Context, req ProtonApplyRe
 	if excludeEp != "" && srvID == "" {
 		excl = append(excl, excludeEp)
 	}
-	candidates := filterProtonCandidates(servers, allowed, excl, srvID)
+	candidates := filterProtonCandidates(snap.servers, allowed, excl, srvID)
 	if len(candidates) == 0 {
 		return nil, ErrProtonServerNotFound
+	}
+	var targetIface string
+	hasTargetIface := true
+	if outer != nil {
+		targetIface = sanitizeIfaceName(outer.Iface)
+		hasTargetIface = targetIface != ""
+	} else {
+		targetIface = s.resolveDirectProtonProbeIface(ctx, req.Ifname, excludeIface)
 	}
 	if srvID != "" {
 		// Если выбран конкретный сервер, оставляем только его — никогда не подменяем другим узлом.
 		for _, c := range candidates {
 			if c.ID == srvID {
+				if !hasTargetIface || !protonPingFresh(s.d.Now(), snap.pingAt, snap.pingIface, targetIface) {
+					c.PingMs = 0
+				}
 				return []ProtonServer{c}, nil
 			}
 		}
 		return nil, ErrProtonServerNotFound
 	}
+	persistFull := len(allowed) == 0 && len(excl) == 0
+	if !hasTargetIface {
+		for i := range candidates {
+			candidates[i].PingMs = 0
+		}
+		sortProtonServers(candidates)
+	} else {
+		candidates = s.maybeProbeProtonCandidates(ctx, candidates, targetIface, persistFull, snap.updatedAt, snap.pingIface, snap.pingAt)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if req.Filters != nil && req.Filters.MaxRTTMs > 0 {
+		candidates = preferProtonMaxRTT(candidates, req.Filters.MaxRTTMs)
+	}
 	return candidates, nil
 }
 
 func (s *Service) finalizeProtonApply(ctx context.Context, ref *TunnelRef, req ProtonApplyRequest, protocol string, chosen ProtonServer, port int) (*ApplyResult, error) {
-	res := &ApplyResult{Tunnel: ref}
+	res := &ApplyResult{Tunnel: ref, PingMs: chosen.PingMs}
 	if req.EnableAutopilot && ref != nil {
 		cfg := s.d.Store.Config()
 		var prevProf *Profile

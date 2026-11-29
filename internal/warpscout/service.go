@@ -117,9 +117,12 @@ type Deps struct {
 	// ProtonHTTPFallbacks — резервные HTTP-клиенты для warp-api.cfd (в первую
 	// очередь активные WARP-туннели, затем прокси/другие VPN).
 	ProtonHTTPFallbacks func(ctx context.Context) []FallbackClient
-	Bus                 Publisher
-	OnWatchChanged      func()
-	Log                 Logger
+	// ProtonPinger измеряет ICMP RTT (мс) до IPv4-адресов серверов ProtonVPN
+	// через указанный интерфейс выхода (пусто — основной маршрут роутера).
+	ProtonPinger   func(ctx context.Context, iface string, ips []string) (map[string]int, error)
+	Bus            Publisher
+	OnWatchChanged func()
+	Log            Logger
 	// SupportsASC3 сообщает, поддерживает ли прошивка NDMS поля AWG 3.0
 	// (ContentPadding/таймеры) на системных/Native интерфейсах.
 	SupportsASC3 func() bool

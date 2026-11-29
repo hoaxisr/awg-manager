@@ -972,6 +972,7 @@ func (s *Server) registerWarpScoutRoutes(mux *http.ServeMux, h *routeHandlers) {
 	mux.HandleFunc("/api/warpscout/history/clear", h.guarded(ws.ClearHistory))
 	mux.HandleFunc("/api/warpscout/proton/connect", h.guarded(ws.ProtonConnect))
 	mux.HandleFunc("/api/warpscout/proton/servers", h.guarded(ws.ProtonServers))
+	mux.HandleFunc("/api/warpscout/proton/ping", h.guarded(ws.ProtonPing))
 	mux.HandleFunc("/api/warpscout/proton/reissue", h.guarded(ws.ProtonReissue))
 	mux.HandleFunc("/api/warpscout/proton/delete", h.guarded(ws.ProtonDelete))
 	mux.HandleFunc("/api/warpscout/proton/apply", h.guarded(ws.ProtonApply))

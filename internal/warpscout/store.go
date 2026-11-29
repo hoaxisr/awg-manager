@@ -64,6 +64,8 @@ type fileState struct {
 	ProtonAccount   *protonAccountDisk      `json:"protonAccount,omitempty"`
 	ProtonServers   []ProtonServer          `json:"protonServers,omitempty"`
 	ProtonServersAt time.Time               `json:"protonServersAt,omitempty"`
+	ProtonPingIface string                  `json:"protonPingIface,omitempty"`
+	ProtonPingAt    time.Time               `json:"protonPingAt,omitempty"`
 	ProtonTunnels   []ProtonTunnelRecord    `json:"protonTunnels,omitempty"`
 	Config          Config                  `json:"config"`
 	History         []SwapEvent             `json:"history,omitempty"`

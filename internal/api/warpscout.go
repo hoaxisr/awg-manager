@@ -2150,6 +2150,21 @@ func (h *WarpScoutHandler) ProtonServers(w http.ResponseWriter, r *http.Request)
 	response.Success(w, st)
 }
 
+// ProtonPing — замер ICMP-пинга кэшированных серверов ProtonVPN через выбранный маршрут.
+func (h *WarpScoutHandler) ProtonPing(w http.ResponseWriter, r *http.Request) {
+	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)
+	if !ok {
+		return
+	}
+	st, err := h.svc.ProtonPingServers(r.Context(), req.Ifname)
+	if err != nil {
+		h.log.Warn("proton", "ping", err.Error())
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, st)
+}
+
 // ProtonReissue — перевыпуск ключей и сертификата ProtonVPN Free.
 func (h *WarpScoutHandler) ProtonReissue(w http.ResponseWriter, r *http.Request) {
 	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)

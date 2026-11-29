@@ -779,6 +779,606 @@ func TestProtonManualSwapOverlap_SerializedAndNotClobbered(t *testing.T) {
 	}
 }
 
+func TestSortProtonServers_LatencyAndLoadRanking(t *testing.T) {
+	// Real-world measurements from home router: nearby EU nodes must outrank low-load distant Americas,
+	// saturated >=95% nodes get penalized, unmeasured come after measured, offline always last.
+	list := []ProtonServer{
+		{ID: "off", Name: "NO-OFF#1", ExitCountry: "NO", Load: 10, PingMs: 40, Status: 0},
+		{ID: "mx", Name: "MX-FREE#13", ExitCountry: "MX", Load: 20, PingMs: 190, Status: 1}, // 190 + 4 = 194
+		{ID: "unm1", Name: "PL-FREE#2", ExitCountry: "PL", Load: 15, PingMs: 0, Status: 1},  // unmeasured
+		{ID: "sat", Name: "DE-FREE#1", ExitCountry: "DE", Load: 99, PingMs: 60, Status: 1},  // 60 + 75 = 135
+		{ID: "ch", Name: "CH-FREE#9", ExitCountry: "CH", Load: 88, PingMs: 92, Status: 1},   // 92 + 28 = 120
+		{ID: "nl", Name: "NL-FREE#57", ExitCountry: "NL", Load: 72, PingMs: 78, Status: 1},  // 78 + 14 = 92
+		{ID: "no", Name: "NO-FREE#1", ExitCountry: "NO", Load: 80, PingMs: 63, Status: 1},   // 63 + 20 = 83
+		{ID: "unm2", Name: "US-FREE#1", ExitCountry: "US", Load: 30, PingMs: 0, Status: 1},  // unmeasured
+	}
+	sortProtonServers(list)
+	want := []string{"no", "nl", "ch", "sat", "mx", "unm1", "unm2", "off"}
+	for i, id := range want {
+		if list[i].ID != id {
+			t.Fatalf("pos %d: got %s (%+v), want %s; full order=%v", i, list[i].ID, list[i], id, list)
+		}
+	}
+
+	// Fallback when no servers have pings: sorts by Load ascending.
+	noPing := []ProtonServer{
+		{ID: "no", Name: "NO-FREE#1", ExitCountry: "NO", Load: 80, Status: 1},
+		{ID: "mx", Name: "MX-FREE#13", ExitCountry: "MX", Load: 20, Status: 1},
+		{ID: "nl", Name: "NL-FREE#57", ExitCountry: "NL", Load: 72, Status: 1},
+	}
+	sortProtonServers(noPing)
+	if noPing[0].ID != "mx" || noPing[1].ID != "nl" || noPing[2].ID != "no" {
+		t.Fatalf("unexpected fallback load order: %+v", noPing)
+	}
+
+	// Extreme remote load values must clamp to 100 without int32 wraparound.
+	if got := protonLoadPenalty(1 << 30); got != protonLoadPenalty(100) || got <= 0 {
+		t.Fatalf("expected extreme load clamped to penalty(100)=%d, got %d", protonLoadPenalty(100), got)
+	}
+}
+
+func TestProtonPingAndLatencyAwareApplyAndWatchdog(t *testing.T) {
+	pkMX := testProtonPubKey(11)
+	pkNO := testProtonPubKey(12)
+	pkNL := testProtonPubKey(13)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/proton/session":
+			_, _ = w.Write([]byte(`{"ok":true,"session":{"uid":"u-ping","accessToken":"tok"}}`))
+		case "/api/proton/certificate":
+			exp := time.Now().Add(365 * 24 * time.Hour).Unix()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":          true,
+				"certificate": map[string]any{"expirationTime": exp, "refreshTime": exp - 3600},
+				"session":     map[string]any{"uid": "u-ping", "accessToken": "tok2"},
+			})
+		case "/api/proton/servers":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"servers": []map[string]any{
+					{"id": "mx-13", "name": "MX-FREE#13", "exitCountry": "MX", "city": "Mexico City", "load": 20, "status": 1, "entryIp": "84.20.27.44", "publicKey": pkMX},
+					{"id": "no-1", "name": "NO-FREE#1", "exitCountry": "NO", "city": "Oslo", "load": 80, "status": 1, "entryIp": "185.107.56.11", "publicKey": pkNO},
+					{"id": "nl-57", "name": "NL-FREE#57", "exitCountry": "NL", "city": "Amsterdam", "load": 72, "status": 1, "entryIp": "185.107.56.22", "publicKey": pkNL},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	prevBase := protonAPIBase
+	protonAPIBase = ts.URL
+	defer func() { protonAPIBase = prevBase }()
+	prevVerify, prevRetry := verifyAfterSwap, verifyRetryDelay
+	verifyAfterSwap, verifyRetryDelay = 0, 0
+	defer func() { verifyAfterSwap, verifyRetryDelay = prevVerify, prevRetry }()
+
+	dir := t.TempDir()
+	store, err := NewStore(dir, NewLocalCipher(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var pingCalls []string
+	pingMode := "warp" // "warp" -> NO=63, NL=78, MX=190; "wan" -> NL=55, NO=110, MX=210; "empty" -> no replies
+	pinger := func(_ context.Context, iface string, ips []string) (map[string]int, error) {
+		mu.Lock()
+		pingCalls = append(pingCalls, iface)
+		mode := pingMode
+		mu.Unlock()
+		if mode == "empty" {
+			return map[string]int{}, nil
+		}
+		if iface == "ppp0" || mode == "wan" {
+			return map[string]int{
+				"84.20.27.44":   210,
+				"185.107.56.11": 110,
+				"185.107.56.22": 55,
+			}, nil
+		}
+		return map[string]int{
+			"84.20.27.44":   190,
+			"185.107.56.11": 63,
+			"185.107.56.22": 78,
+		}, nil
+	}
+
+	outerWarp := TunnelRef{Mode: TargetKernel, ID: "warp11", Name: "WARP HEL", Iface: "opkgtun11", Endpoint: "162.159.192.187:1701", IsWarp: true, Running: true}
+	tunnels := map[string]*TunnelRef{"kernel:warp11": &outerWarp}
+	var lastCreatedEp string
+	var lastSwapEp string
+	ops := &fakeProtonTunnelOps{
+		listFn: func() []TunnelRef {
+			mu.Lock()
+			defer mu.Unlock()
+			out := make([]TunnelRef, 0, len(tunnels))
+			for _, ref := range tunnels {
+				out = append(out, *ref)
+			}
+			return out
+		},
+		getFn: func(mode TargetMode, id string) (*TunnelRef, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			ref, ok := tunnels[string(mode)+":"+id]
+			if !ok {
+				return nil, errors.New("not found")
+			}
+			cp := *ref
+			return &cp, nil
+		},
+		createFn: func(mode TargetMode, name, conf string, opts CreateOptions) (*TunnelRef, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			ep := ""
+			for _, line := range strings.Split(conf, "\n") {
+				if strings.HasPrefix(strings.TrimSpace(line), "Endpoint = ") {
+					ep = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "Endpoint = "))
+				}
+			}
+			lastCreatedEp = ep
+			id := "proton-new"
+			if opts.ViaID == "" {
+				id = "proton-direct"
+			}
+			ref := &TunnelRef{
+				Mode: mode, ID: id, Name: name, Iface: "nwg3",
+				Endpoint: ep, PeerPublicKey: pkNO, IsProton: true, Running: true,
+				ViaMode: opts.ViaMode, ViaTunnelID: opts.ViaID, ViaIface: "opkgtun11", ViaRunning: true,
+			}
+			if opts.ViaID == "" {
+				ref.ViaIface = ""
+			}
+			tunnels[string(mode)+":"+id] = ref
+			cp := *ref
+			return &cp, nil
+		},
+		swapFn: func(mode TargetMode, id, ep string, opts SwapOptions) error {
+			mu.Lock()
+			defer mu.Unlock()
+			lastSwapEp = ep
+			ref := tunnels[string(mode)+":"+id]
+			ref.Endpoint = ep
+			if opts.PeerPublicKey != "" {
+				ref.PeerPublicKey = opts.PeerPublicKey
+			}
+			return nil
+		},
+	}
+	prober := &fakeProtonProber{
+		fn: func(string) (TraceResult, error) {
+			mu.Lock()
+			ep := tunnels["native:proton-new"].Endpoint
+			mu.Unlock()
+			if strings.HasPrefix(ep, "185.107.56.22:") {
+				return TraceResult{IP: "185.107.56.22", Loc: "NL", Colo: "AMS", LatencyMs: 78}, nil
+			}
+			return TraceResult{}, errors.New("current server down")
+		},
+	}
+
+	svc := New(Deps{
+		Store:        store,
+		Tunnels:      ops,
+		Prober:       prober,
+		ProtonPinger: pinger,
+		HTTP:         func(string) (*http.Client, error) { return ts.Client(), nil },
+		WAN:          func(context.Context) (string, bool) { return "ppp0", true },
+	})
+	defer svc.Stop()
+
+	// 1. ProtonConnect over WARP (opkgtun11) automatically probes RTT and ranks NO #1, NL #2, MX #3.
+	st, err := svc.ProtonConnect(context.Background(), "opkgtun11")
+	if err != nil {
+		t.Fatalf("ProtonConnect: %v", err)
+	}
+	if st.PingIface != "opkgtun11" || st.PingAt.IsZero() {
+		t.Fatalf("expected PingIface=opkgtun11 and non-zero PingAt, got iface=%q at=%v", st.PingIface, st.PingAt)
+	}
+	if len(st.Servers) != 3 || st.Servers[0].ID != "no-1" || st.Servers[0].PingMs != 63 || st.Servers[1].ID != "nl-57" || st.Servers[2].ID != "mx-13" {
+		t.Fatalf("expected ranked order NO(63), NL(78), MX(190), got %+v", st.Servers)
+	}
+
+	// 2. Quick-create over WARP opkgtun11 uses cached fresh pings (no extra probe) and picks NO-FREE#1 instead of MX-FREE#13.
+	res, err := svc.ProtonApply(context.Background(), ProtonApplyRequest{
+		Action: "create", Mode: TargetNative, Port: 51820, Protocol: ProtocolAWG,
+		ViaMode: TargetKernel, ViaID: "warp11", EnableAutopilot: true,
+		Filters: &Filters{Protocol: ProtocolAWG, MaxRTTMs: 120},
+	})
+	if err != nil {
+		t.Fatalf("ProtonApply cascade auto-pick: %v", err)
+	}
+	if lastCreatedEp != "185.107.56.11:51820" || res.PingMs != 63 {
+		t.Fatalf("expected cascade quick-create to pick NO-FREE#1 (63ms), got ep=%s pingMs=%d", lastCreatedEp, res.PingMs)
+	}
+	mu.Lock()
+	callsAfterCascade := len(pingCalls)
+	mu.Unlock()
+	if callsAfterCascade != 1 {
+		t.Fatalf("expected cached pings reused on same iface opkgtun11, got %d ping calls: %v", callsAfterCascade, pingCalls)
+	}
+
+	// 3. Direct create (no WARP, WAN=ppp0) detects pingIface mismatch, re-probes on ppp0, and picks NL-FREE#57 (55ms on WAN).
+	resDirect, err := svc.ProtonApply(context.Background(), ProtonApplyRequest{
+		Action: "create", Mode: TargetKernel, Port: 51820, Protocol: ProtocolAWG,
+	})
+	if err != nil {
+		t.Fatalf("ProtonApply direct auto-pick: %v", err)
+	}
+	if lastCreatedEp != "185.107.56.22:51820" || resDirect.PingMs != 55 {
+		t.Fatalf("expected direct quick-create to re-probe on ppp0 and pick NL-FREE#57 (55ms), got ep=%s pingMs=%d", lastCreatedEp, resDirect.PingMs)
+	}
+
+	// 4. Explicit ProtonPingServers with 0 replies returns error and preserves previous cached pings.
+	mu.Lock()
+	pingMode = "empty"
+	mu.Unlock()
+	if _, err := svc.ProtonPingServers(context.Background(), "opkgtun11"); err == nil {
+		t.Fatal("expected error when 0 servers respond to explicit ProtonPingServers")
+	}
+	preserved, _, preservedIface, _ := store.ProtonServersWithPing()
+	if preservedIface != "ppp0" || len(preserved) != 3 || preserved[0].PingMs == 0 {
+		t.Fatalf("expected existing pings preserved after failed ping attempt, got iface=%q srvs=%+v", preservedIface, preserved)
+	}
+
+	// 5. Explicit ProtonPingServers on opkgtun11 restores opkgtun11 pings while preserving ServersUpdatedAt.
+	_, origUpdatedAt := store.ProtonServers()
+	mu.Lock()
+	pingMode = "warp"
+	mu.Unlock()
+	stPing, err := svc.ProtonPingServers(context.Background(), "opkgtun11")
+	if err != nil {
+		t.Fatalf("ProtonPingServers: %v", err)
+	}
+	if stPing.PingIface != "opkgtun11" || !stPing.ServersUpdatedAt.Equal(origUpdatedAt) || stPing.Servers[0].ID != "no-1" {
+		t.Fatalf("unexpected ProtonPingServers result: %+v", stPing)
+	}
+
+	// 6. Watchdog swapProton on proton-new (currently NO-FREE#1, via opkgtun11): must swap to NL-FREE#57 (78ms), NOT MX-FREE#13 (load 20%, 190ms).
+	prof := store.Config().Profiles[0]
+	prof.FailThreshold = 1
+	svc.checkOnce(context.Background(), prof, &watcherState{})
+	mu.Lock()
+	gotSwap := lastSwapEp
+	mu.Unlock()
+	if gotSwap != "185.107.56.22:51820" {
+		t.Fatalf("expected watchdog to swap to NL-FREE#57 (78ms) instead of MX-FREE#13 (190ms), got %s", gotSwap)
+	}
+}
+
+func TestPreferProtonMaxRTT_ReordersAndFallsBack(t *testing.T) {
+	// A has better combined score (110 + 2 = 112) than B (80 + 45 = 125),
+	// but only B satisfies MaxRTTMs=100.
+	a := ProtonServer{ID: "a", Name: "NL-FREE#1", Load: 10, PingMs: 110, Status: 1}
+	b := ProtonServer{ID: "b", Name: "NO-FREE#1", Load: 96, PingMs: 80, Status: 1}
+	c := ProtonServer{ID: "c", Name: "US-FREE#1", Load: 5, PingMs: 0, Status: 1}
+	base := []ProtonServer{a, b, c}
+	sortProtonServers(base)
+	if base[0].ID != "a" || base[1].ID != "b" || base[2].ID != "c" {
+		t.Fatalf("unexpected base order: %+v", base)
+	}
+
+	got := preferProtonMaxRTT(base, 100)
+	if got[0].ID != "b" || got[1].ID != "a" || got[2].ID != "c" {
+		t.Fatalf("expected preferProtonMaxRTT(100) to promote b before a, got %+v", got)
+	}
+
+	// When no server meets threshold, fall back to full ranked order without dropping candidates.
+	fb := preferProtonMaxRTT(base, 50)
+	if len(fb) != 3 || fb[0].ID != "a" || fb[1].ID != "b" || fb[2].ID != "c" {
+		t.Fatalf("expected fallback order [a,b,c] when none <= 50ms, got %+v", fb)
+	}
+}
+
+func TestProtonPingRegressions(t *testing.T) {
+	pk1 := testProtonPubKey(31)
+	pk2 := testProtonPubKey(32)
+
+	// 1. ProtonFetchServers must strip untrusted remote pingMs values from JSON.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"servers": []map[string]any{
+				{"id": "s1", "name": "NL-FREE#1", "exitCountry": "NL", "load": 40, "status": 1, "entryIp": "185.107.56.11", "publicKey": pk1, "pingMs": 5},
+				{"id": "s2", "name": "NO-FREE#1", "exitCountry": "NO", "load": 20, "status": 1, "entryIp": "185.107.56.22", "publicKey": pk2, "pingMs": 999},
+			},
+		})
+	}))
+	defer ts.Close()
+	prevBase := protonAPIBase
+	protonAPIBase = ts.URL
+	defer func() { protonAPIBase = prevBase }()
+
+	fetched, err := ProtonFetchServers(context.Background(), ts.Client(), json.RawMessage(`{"uid":"u"}`))
+	if err != nil || len(fetched) != 2 {
+		t.Fatalf("ProtonFetchServers: len=%d err=%v", len(fetched), err)
+	}
+	for _, s := range fetched {
+		if s.PingMs != 0 {
+			t.Fatalf("expected untrusted remote pingMs stripped to 0, got %+v", s)
+		}
+	}
+
+	// 2. Store.ApplyProtonPings must no-op (applied=false) when 0 online servers match, preserving prior pings.
+	dir := t.TempDir()
+	store, err := NewStore(dir, NewLocalCipher(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	priv, pub, _, _ := GenerateProtonKeyPair()
+	_ = store.SetProtonAccount(&ProtonAccount{
+		ID: "u-reg", PrivateKey: priv, PublicKey: pub,
+		AddressV4: ProtonDefaultIPv4, DNSV4: ProtonDefaultDNS,
+		CertExpiration: now.Add(30 * 24 * time.Hour),
+	})
+	seeded := []ProtonServer{
+		{ID: "s1", Name: "NL-FREE#1", ExitCountry: "NL", Load: 40, Status: 1, EntryIP: "185.107.56.11", PublicKey: pk1, PingMs: 63},
+		{ID: "s2", Name: "NO-FREE#1", ExitCountry: "NO", Load: 20, Status: 1, EntryIP: "185.107.56.22", PublicKey: pk2, PingMs: 95},
+	}
+	if err := store.SetProtonServersWithPing(seeded, now, "opkgtun11", now); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := store.ApplyProtonPings(map[string]int{"9.9.9.9": 12}, "eth3", now.Add(time.Minute), now)
+	if err != nil || applied {
+		t.Fatalf("expected applied=false, err=nil for 0 matched IPs, got applied=%v err=%v", applied, err)
+	}
+	gotSrvs, _, gotIface, _ := store.ProtonServersWithPing()
+	if gotIface != "opkgtun11" || gotSrvs[0].PingMs != 63 {
+		t.Fatalf("ApplyProtonPings corrupted cache on 0-match: iface=%q srvs=%+v", gotIface, gotSrvs)
+	}
+
+	// 3. Direct ProtonApply must ignore WARP/VPN ScanInterface and probe via WAN (while still honoring explicit secondary WAN).
+	_ = store.SetConfig(Config{ScanInterface: "opkgtun11"})
+	var probedIfaces []string
+	var createdCalls int
+	var pingerBehavior string
+	ops := &fakeProtonTunnelOps{
+		listFn: func() []TunnelRef {
+			return []TunnelRef{
+				{Mode: TargetKernel, ID: "warp11", Name: "WARP HEL", Iface: "opkgtun11", IsWarp: true, Running: true},
+			}
+		},
+		createFn: func(mode TargetMode, name, conf string, opts CreateOptions) (*TunnelRef, error) {
+			createdCalls++
+			return &TunnelRef{Mode: mode, ID: "p-dir", Name: name, Iface: "awg9", Endpoint: "185.107.56.22:51820", IsProton: true, Running: true}, nil
+		},
+	}
+	var cancelReq context.CancelFunc
+	svc := New(Deps{
+		Store:   store,
+		Tunnels: ops,
+		WAN:     func(context.Context) (string, bool) { return "ppp0", true },
+		Routes: func(context.Context) []RouteRef {
+			return []RouteRef{
+				{Name: "ppp0", Label: "ISP 1", Kind: "wan", Up: true},
+				{Name: "eth3", Label: "ISP 2", Kind: "wan", Up: true},
+				{Name: "opkgtun11", Label: "WARP HEL", Kind: "warp", Up: true},
+			}
+		},
+		ProtonPinger: func(ctx context.Context, iface string, ips []string) (map[string]int, error) {
+			probedIfaces = append(probedIfaces, iface)
+			switch pingerBehavior {
+			case "timeout":
+				<-ctx.Done()
+				return nil, ctx.Err()
+			case "cancel":
+				cancelReq()
+				return nil, context.Canceled
+			default:
+				return map[string]int{"185.107.56.22": 50, "185.107.56.11": 80}, nil
+			}
+		},
+	})
+	defer svc.Stop()
+
+	if _, err := svc.ProtonApply(context.Background(), ProtonApplyRequest{
+		Action: "create", Mode: TargetKernel, Protocol: ProtocolAWG, Ifname: "opkgtun11",
+	}); err != nil {
+		t.Fatalf("direct ProtonApply with WARP Ifname/ScanInterface: %v", err)
+	}
+	if len(probedIfaces) != 1 || probedIfaces[0] != "ppp0" {
+		t.Fatalf("expected direct ProtonApply to probe WAN ppp0 instead of WARP opkgtun11, got %v", probedIfaces)
+	}
+
+	// Explicit secondary WAN interface (eth3, kind="wan") must be honored.
+	if _, err := svc.ProtonApply(context.Background(), ProtonApplyRequest{
+		Action: "create", Mode: TargetKernel, Protocol: ProtocolAWG, Ifname: "eth3",
+	}); err != nil {
+		t.Fatalf("direct ProtonApply with secondary WAN eth3: %v", err)
+	}
+	if len(probedIfaces) != 2 || probedIfaces[1] != "eth3" {
+		t.Fatalf("expected direct ProtonApply to honor secondary WAN eth3, got %v", probedIfaces)
+	}
+
+	// 4. Internal protonPingTimeout expiry with 0 replies returns clean Russian error (not raw context deadline exceeded).
+	prevTimeout := protonPingTimeout
+	protonPingTimeout = 25 * time.Millisecond
+	defer func() { protonPingTimeout = prevTimeout }()
+	pingerBehavior = "timeout"
+	_, err = svc.ProtonPingServers(context.Background(), "opkgtun11")
+	if err == nil || !strings.Contains(err.Error(), "не ответил на ICMP-пинг") || strings.Contains(err.Error(), "deadline exceeded") {
+		t.Fatalf("expected clean Russian no-reply error on internal probe timeout, got %v", err)
+	}
+
+	// 5. Canceled caller ctx during resolveProtonCandidates probe must abort before Tunnels.Create.
+	protonPingTimeout = 5 * time.Second
+	pingerBehavior = "cancel"
+	createdBefore := createdCalls
+	reqCtx, cancel := context.WithCancel(context.Background())
+	cancelReq = cancel
+	defer cancel()
+	_, err = svc.ProtonApply(reqCtx, ProtonApplyRequest{
+		Action: "create", Mode: TargetKernel, Protocol: ProtocolAWG,
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled when caller cancels during probe, got %v", err)
+	}
+	if createdCalls != createdBefore {
+		t.Fatalf("Tunnels.Create must not be called after canceled probe: calls=%d -> %d", createdBefore, createdCalls)
+	}
+
+	// 6. Explicit ServerID create on a different route must NOT leak cached PingMs from another interface.
+	pingerBehavior = "ok"
+	if err := store.SetProtonServersWithPing(seeded, now, "opkgtun11", now); err != nil {
+		t.Fatal(err)
+	}
+	resExplicit, err := svc.ProtonApply(context.Background(), ProtonApplyRequest{
+		Action: "create", Mode: TargetKernel, Protocol: ProtocolAWG, ServerID: "s1",
+	})
+	if err != nil {
+		t.Fatalf("explicit ServerID direct create: %v", err)
+	}
+	if resExplicit.PingMs != 0 {
+		t.Fatalf("expected PingMs=0 when explicit ServerID route (ppp0) differs from cached pingIface (opkgtun11), got %d", resExplicit.PingMs)
+	}
+
+	// 7. Cascade auto-pick with stopped outer WARP (outer.Iface == "") must clear cached pings,
+	// fall back to load order (s2 load 20 before s1 load 40), and return PingMs == 0.
+	var stoppedCreatedEp string
+	ops.getFn = func(mode TargetMode, id string) (*TunnelRef, error) {
+		if mode == TargetNative && id == "warp-stopped" {
+			return &TunnelRef{Mode: TargetNative, ID: "warp-stopped", Name: "WARP Stopped", Iface: "", IsWarp: true, Running: false}, nil
+		}
+		return nil, errors.New("not found")
+	}
+	ops.createFn = func(mode TargetMode, name, conf string, opts CreateOptions) (*TunnelRef, error) {
+		for _, line := range strings.Split(conf, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "Endpoint = ") {
+				stoppedCreatedEp = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "Endpoint = "))
+			}
+		}
+		return &TunnelRef{Mode: mode, ID: "p-cas", Name: name, Iface: "nwg9", Endpoint: stoppedCreatedEp, IsProton: true, Running: true}, nil
+	}
+	resStoppedOuter, err := svc.ProtonApply(context.Background(), ProtonApplyRequest{
+		Action: "create", Mode: TargetNative, Protocol: ProtocolAWG, ViaMode: TargetNative, ViaID: "warp-stopped",
+	})
+	if err != nil {
+		t.Fatalf("cascade create with empty outer.Iface: %v", err)
+	}
+	if stoppedCreatedEp != "185.107.56.22:51820" || resStoppedOuter.PingMs != 0 {
+		t.Fatalf("expected load fallback to s2 (185.107.56.22:51820) with PingMs=0 when outer.Iface=='', got ep=%s pingMs=%d", stoppedCreatedEp, resStoppedOuter.PingMs)
+	}
+
+	// 8. Backward wall-clock jump (Now earlier than persisted PingAt) must invalidate ping cache and trigger re-probe.
+	futurePingAt := now.Add(2 * time.Hour)
+	if err := store.SetProtonServersWithPing(seeded, now, "ppp0", futurePingAt); err != nil {
+		t.Fatal(err)
+	}
+	probedBefore := len(probedIfaces)
+	svcClock := New(Deps{
+		Store:   store,
+		Tunnels: ops,
+		Now:     func() time.Time { return now },
+		WAN:     func(context.Context) (string, bool) { return "ppp0", true },
+		ProtonPinger: func(ctx context.Context, iface string, ips []string) (map[string]int, error) {
+			probedIfaces = append(probedIfaces, iface)
+			return map[string]int{"185.107.56.22": 45, "185.107.56.11": 75}, nil
+		},
+	})
+	defer svcClock.Stop()
+	resClock, err := svcClock.ProtonApply(context.Background(), ProtonApplyRequest{
+		Action: "create", Mode: TargetKernel, Protocol: ProtocolAWG,
+	})
+	if err != nil {
+		t.Fatalf("direct create after backward clock jump: %v", err)
+	}
+	if len(probedIfaces) != probedBefore+1 || resClock.PingMs != 45 {
+		t.Fatalf("expected re-probe on backward clock jump (Now < PingAt), probes=%d->%d pingMs=%d", probedBefore, len(probedIfaces), resClock.PingMs)
+	}
+
+	// 9. Cascade swap with ViaTunnelID != "" and empty ViaIface must NOT probe WAN or leak cached WAN PingMs.
+	if err := store.SetProtonServersWithPing(seeded, now, "ppp0", now); err != nil {
+		t.Fatal(err)
+	}
+	var swappedEp string
+	ops.getFn = func(mode TargetMode, id string) (*TunnelRef, error) {
+		if mode == TargetNative && id == "p-cas-stopped" {
+			return &TunnelRef{
+				Mode: TargetNative, ID: "p-cas-stopped", Name: "Proton Cas", Iface: "nwg9",
+				Endpoint: "185.107.56.99:51820", IsProton: true, Running: false,
+				ViaMode: TargetNative, ViaTunnelID: "warp-stopped", ViaIface: "",
+			}, nil
+		}
+		return nil, errors.New("not found")
+	}
+	ops.swapFn = func(_ TargetMode, _, ep string, _ SwapOptions) error {
+		swappedEp = ep
+		return nil
+	}
+	probesBeforeSwap := len(probedIfaces)
+	resCasSwapAuto, err := svcClock.ProtonApply(context.Background(), ProtonApplyRequest{
+		Action: "swap", Mode: TargetNative, TargetID: "p-cas-stopped",
+	})
+	if err != nil {
+		t.Fatalf("cascade swap auto-pick with empty ViaIface: %v", err)
+	}
+	if len(probedIfaces) != probesBeforeSwap || swappedEp != "185.107.56.22:51820" || resCasSwapAuto.PingMs != 0 {
+		t.Fatalf("expected no WAN probe and load fallback to s2 with PingMs=0, probes=%d->%d ep=%s pingMs=%d",
+			probesBeforeSwap, len(probedIfaces), swappedEp, resCasSwapAuto.PingMs)
+	}
+	resCasSwapExplicit, err := svcClock.ProtonApply(context.Background(), ProtonApplyRequest{
+		Action: "swap", Mode: TargetNative, TargetID: "p-cas-stopped", ServerID: "s1",
+	})
+	if err != nil {
+		t.Fatalf("cascade swap explicit ServerID with empty ViaIface: %v", err)
+	}
+	if resCasSwapExplicit.PingMs != 0 {
+		t.Fatalf("expected PingMs=0 for explicit ServerID cascade swap with empty ViaIface, got %d", resCasSwapExplicit.PingMs)
+	}
+
+	// 10. Deleted stale ScanInterface and downed secondary WAN must fall back to active WAN (ppp0).
+	_ = store.SetConfig(Config{ScanInterface: "opkgtun99"}) // deleted tunnel absent from Routes/Tunnels
+	var directProbeLog []string
+	svcWanFallback := New(Deps{
+		Store:   store,
+		Tunnels: ops,
+		WAN:     func(context.Context) (string, bool) { return "ppp0", true },
+		Routes: func(context.Context) []RouteRef {
+			return []RouteRef{
+				{Name: "ppp0", Label: "ISP 1", Kind: "wan", Up: true},
+				{Name: "eth3", Label: "ISP 2", Kind: "wan", Up: false},
+			}
+		},
+		ProtonPinger: func(_ context.Context, iface string, _ []string) (map[string]int, error) {
+			directProbeLog = append(directProbeLog, iface)
+			return map[string]int{"185.107.56.22": 48}, nil
+		},
+	})
+	defer svcWanFallback.Stop()
+	if got := svcWanFallback.resolveDirectProtonProbeIface(context.Background(), "", ""); got != "ppp0" {
+		t.Fatalf("expected deleted ScanInterface to fall back to active WAN ppp0, got %q", got)
+	}
+	if got := svcWanFallback.resolveDirectProtonProbeIface(context.Background(), "eth3", ""); got != "ppp0" {
+		t.Fatalf("expected downed secondary WAN eth3 to fall back to active WAN ppp0, got %q", got)
+	}
+
+	// 11. probeAndSortProtonBestEffort falls back to usedIface when preferredIface fails/returns 0 replies.
+	var fallbackTried []string
+	svcFallbackProbe := New(Deps{
+		Store: store,
+		ProtonPinger: func(_ context.Context, iface string, _ []string) (map[string]int, error) {
+			fallbackTried = append(fallbackTried, iface)
+			if iface == "opkgtun-dead" {
+				return nil, errors.New("ENODEV")
+			}
+			return map[string]int{"185.107.56.22": 62, "185.107.56.11": 85}, nil
+		},
+	})
+	defer svcFallbackProbe.Stop()
+	probeList := []ProtonServer{
+		{ID: "s1", Name: "NL-FREE#1", ExitCountry: "NL", Load: 40, Status: 1, EntryIP: "185.107.56.11", PublicKey: pk1},
+		{ID: "s2", Name: "NO-FREE#1", ExitCountry: "NO", Load: 20, Status: 1, EntryIP: "185.107.56.22", PublicKey: pk2},
+	}
+	usedPingIface, usedPingAt := svcFallbackProbe.probeAndSortProtonBestEffort(context.Background(), "opkgtun-dead", "opkgtun11", "", probeList)
+	if usedPingIface != "opkgtun11" || usedPingAt.IsZero() || probeList[0].ID != "s2" || probeList[0].PingMs != 62 {
+		t.Fatalf("expected fallback to usedIface opkgtun11, got iface=%q at=%v tried=%v list=%+v", usedPingIface, usedPingAt, fallbackTried, probeList)
+	}
+}
+
 type fakeProtonTunnelOps struct {
 	listFn   func() []TunnelRef
 	getFn    func(TargetMode, string) (*TunnelRef, error)

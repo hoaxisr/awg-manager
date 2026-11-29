@@ -4,9 +4,11 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/backup"
+	"github.com/hoaxisr/awg-manager/internal/icmpprobe"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/sys/ndmsinfo"
 	"github.com/hoaxisr/awg-manager/internal/warpscout"
@@ -127,6 +129,9 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 		},
 		ProtonHTTPFallbacks: func(ctx context.Context) []warpscout.FallbackClient {
 			return api.ProtonFallbackClients(ctx, s.deviceProxySvc, ops, s.downloadSvc)
+		},
+		ProtonPinger: func(ctx context.Context, iface string, ips []string) (map[string]int, error) {
+			return icmpprobe.BatchByInterface(ctx, iface, ips, 1200*time.Millisecond)
 		},
 		Log: log,
 		WAN: func(context.Context) (string, bool) {

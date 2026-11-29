@@ -332,15 +332,27 @@ func TestWarpScoutHandler_ProtonEndpoints(t *testing.T) {
 	svc := warpscout.New(warpscout.Deps{
 		Store: wsStore,
 		HTTP:  func(string) (*http.Client, error) { return hc, nil },
+		ProtonPinger: func(_ context.Context, iface string, ips []string) (map[string]int, error) {
+			out := make(map[string]int, len(ips))
+			for _, ip := range ips {
+				out[ip] = 64
+			}
+			return out, nil
+		},
 	})
 	t.Cleanup(svc.Stop)
 	h := NewWarpScoutHandler(svc, nil)
 
-	// Export without account -> PROTON_NO_ACCOUNT (409)
+	// Export and Ping without account -> PROTON_NO_ACCOUNT (409)
 	rec := httptest.NewRecorder()
 	h.ProtonExport(rec, httptest.NewRequest(http.MethodPost, "/api/warpscout/proton/export", bytes.NewBufferString(`{"serverId":"srv-nl-1"}`)))
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "PROTON_NO_ACCOUNT") {
 		t.Fatalf("expected 409 PROTON_NO_ACCOUNT, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ProtonPing(rec, httptest.NewRequest(http.MethodPost, "/api/warpscout/proton/ping", nil))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "PROTON_NO_ACCOUNT") {
+		t.Fatalf("expected 409 PROTON_NO_ACCOUNT for ProtonPing, got %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Connect with empty body
@@ -355,6 +367,13 @@ func TestWarpScoutHandler_ProtonEndpoints(t *testing.T) {
 	h.ProtonServers(rec, httptest.NewRequest(http.MethodPost, "/api/warpscout/proton/servers", bytes.NewBufferString(`{}`)))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "185.107.56.10") {
 		t.Fatalf("ProtonServers failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Ping cached servers
+	rec = httptest.NewRecorder()
+	h.ProtonPing(rec, httptest.NewRequest(http.MethodPost, "/api/warpscout/proton/ping", bytes.NewBufferString(`{"ifname":"opkgtun11"}`)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"pingMs":64`) || !strings.Contains(rec.Body.String(), `"pingIface":"opkgtun11"`) {
+		t.Fatalf("ProtonPing failed: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Export valid server

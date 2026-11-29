@@ -151,6 +151,13 @@ export class WarpScoutClient extends Awg3Client {
 		});
 	}
 
+	async warpscoutProtonPing(req: ProtonConnectRequest = {}): Promise<ProtonState> {
+		return this.request<ProtonState>('/warpscout/proton/ping', {
+			method: 'POST',
+			body: JSON.stringify(req),
+		});
+	}
+
 	async warpscoutProtonReissue(req: ProtonConnectRequest = {}): Promise<ProtonState> {
 		return this.request<ProtonState>('/warpscout/proton/reissue', {
 			method: 'POST',

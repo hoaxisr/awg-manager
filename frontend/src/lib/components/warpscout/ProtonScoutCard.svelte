@@ -1,5 +1,6 @@
 ﻿<script lang="ts">
 	import {
+		Activity,
 		AlertTriangle,
 		ChevronDown,
 		Download,
@@ -30,6 +31,7 @@
 		countryFlag,
 		countryNameRu,
 		formatTime,
+		latencyTone,
 		modeLabel,
 		parseGoTime,
 		protonLoadTone,
@@ -78,6 +80,7 @@
 
 	let guideOpen = $state(false);
 	let busy = $state(false);
+	let pinging = $state(false);
 	let confirmReissue = $state(false);
 	let confirmDelete = $state(false);
 
@@ -86,15 +89,30 @@
 	let selectedPort = $state(51820);
 
 	const countries = $derived.by(() => {
-		const counts = new Map<string, number>();
+		const map = new Map<string, { count: number; minPingMs: number }>();
 		for (const s of onlineServers) {
 			const cc = (s.exitCountry || '').toUpperCase();
 			if (!cc) continue;
-			counts.set(cc, (counts.get(cc) ?? 0) + 1);
+			const p = s.pingMs && s.pingMs > 0 ? s.pingMs : 0;
+			const prev = map.get(cc);
+			if (!prev) {
+				map.set(cc, { count: 1, minPingMs: p });
+			} else {
+				prev.count += 1;
+				if (p > 0 && (prev.minPingMs === 0 || p < prev.minPingMs)) {
+					prev.minPingMs = p;
+				}
+			}
 		}
-		return [...counts.entries()]
-			.sort((a, b) => a[0].localeCompare(b[0]))
-			.map(([code, count]) => ({ code, count }));
+		return [...map.entries()]
+			.sort((a, b) => {
+				const pa = a[1].minPingMs;
+				const pb = b[1].minPingMs;
+				if ((pa > 0) !== (pb > 0)) return pa > 0 ? -1 : 1;
+				if (pa > 0 && pb > 0 && pa !== pb) return pa - pb;
+				return a[0].localeCompare(b[0]);
+			})
+			.map(([code, info]) => ({ code, count: info.count, minPingMs: info.minPingMs }));
 	});
 
 	$effect(() => {
@@ -142,6 +160,7 @@
 	}
 
 	async function refreshServers(): Promise<void> {
+		if (busy || pinging) return;
 		busy = true;
 		try {
 			await api.warpscoutProtonServers({ ifname: preferredFetchIface() || undefined });
@@ -154,7 +173,27 @@
 		}
 	}
 
+	async function pingServers(): Promise<void> {
+		if (busy || pinging) return;
+		pinging = true;
+		try {
+			const st = await api.warpscoutProtonPing({ ifname: preferredFetchIface() || undefined });
+			const measured = (st.servers ?? []).filter((s) => s.status !== 0 && (s.pingMs ?? 0) > 0).length;
+			notifications.success(
+				measured > 0
+					? `Пинг замерен для ${measured} серверов ProtonVPN`
+					: 'Замер пинга серверов ProtonVPN выполнен',
+			);
+			await onchanged();
+		} catch (e) {
+			notifications.error(warpErrorMessage(e));
+		} finally {
+			pinging = false;
+		}
+	}
+
 	async function reissueProton(): Promise<void> {
+		if (busy || pinging) return;
 		busy = true;
 		try {
 			await api.warpscoutProtonReissue({ ifname: preferredFetchIface() || undefined });
@@ -169,6 +208,7 @@
 	}
 
 	async function deleteProton(): Promise<void> {
+		if (busy || pinging) return;
 		busy = true;
 		try {
 			await api.warpscoutProtonDelete();
@@ -333,10 +373,11 @@
 				},
 			});
 			const name = res.tunnel?.name || createName;
+			const pingSuffix = res.pingMs && res.pingMs > 0 ? ` (${res.pingMs} мс)` : '';
 			notifications.success(
 				enableAutopilot && res.profileId
-					? `Туннель «${name}» создан, автопилот включён`
-					: `Туннель «${name}» создан`,
+					? `Туннель «${name}» создан${pingSuffix}, автопилот включён`
+					: `Туннель «${name}» создан${pingSuffix}`,
 			);
 			createOpen = false;
 			await Promise.all([onchanged(), ontargetschanged()]);
@@ -428,7 +469,8 @@
 					: undefined,
 			});
 			const nextName = res.tunnel?.name || t.name;
-			notifications.success(`${nextName}: переключено на ${res.tunnel?.endpoint || 'новый сервер ProtonVPN'}`);
+			const pingSuffix = res.pingMs && res.pingMs > 0 ? ` (${res.pingMs} мс)` : '';
+			notifications.success(`${nextName}: переключено на ${res.tunnel?.endpoint || 'новый сервер ProtonVPN'}${pingSuffix}`);
 			swapOpen = false;
 			await Promise.all([onchanged(), ontargetschanged()]);
 		} catch (e) {
@@ -466,9 +508,21 @@
 				<Button
 					size="sm"
 					variant="secondary"
+					loading={pinging}
+					disabled={busy || onlineServers.length === 0}
+					onclick={pingServers}
+					title="Замерить пинг до всех серверов ProtonVPN через выбранный маршрут"
+				>
+					{#snippet iconBefore()}<Activity size={12} />{/snippet}
+					Пинг
+				</Button>
+				<Button
+					size="sm"
+					variant="secondary"
 					loading={busy}
+					disabled={pinging}
 					onclick={refreshServers}
-					title="Обновить список и нагрузку серверов"
+					title="Обновить список, нагрузку и пинг серверов"
 				>
 					{#snippet iconBefore()}<RefreshCcw size={12} />{/snippet}
 					Обновить
@@ -528,15 +582,21 @@
 					<span class="sep">·</span>
 					<span>обновлено {formatTime(proton.serversUpdatedAt)}</span>
 				{/if}
+				{#if parseGoTime(proton.pingAt)}
+					<span class="sep">·</span>
+					<span>
+						пинг {formatTime(proton.pingAt)}{#if proton.pingIface} (<span class="mono">{proton.pingIface}</span>){/if}
+					</span>
+				{/if}
 			</div>
 			<div class="acct-actions">
-				<Button size="sm" variant="ghost" disabled={busy} onclick={() => (confirmReissue = true)}>
+				<Button size="sm" variant="ghost" disabled={busy || pinging} onclick={() => (confirmReissue = true)}>
 					Перевыпустить
 				</Button>
 				<Button
 					size="sm"
 					variant="ghost"
-					disabled={busy}
+					disabled={busy || pinging}
 					onclick={() => (confirmDelete = true)}
 					title="Удалить ключи ProtonVPN"
 				>
@@ -561,12 +621,15 @@
 						type="button"
 						class="country-chip"
 						class:active={countryFilter === c.code}
-						title={countryNameRu(c.code)}
+						title={c.minPingMs > 0 ? `${countryNameRu(c.code)} · от ${c.minPingMs} мс` : countryNameRu(c.code)}
 						onclick={() => (countryFilter = c.code)}
 					>
 						<span>{countryFlag(c.code)}</span>
 						<span class="mono">{c.code}</span>
 						<span class="muted">{c.count}</span>
+						{#if c.minPingMs > 0}
+							<span class="chip-ping mono {latencyTone(c.minPingMs)}">{c.minPingMs} мс</span>
+						{/if}
 					</button>
 				{/each}
 			</div>
@@ -594,7 +657,7 @@
 					size="sm"
 					variant="primary"
 					disabled={filteredServers.length === 0}
-					title="Автоматически выберет наименее нагруженный сервер"
+					title="Автоматически выберет лучший сервер по пингу и нагрузке"
 					onclick={() => openCreate(null)}
 				>
 					{#snippet iconBefore()}<Zap size={13} />{/snippet}
@@ -619,6 +682,7 @@
 							<tr>
 								<th>Сервер</th>
 								<th>Страна</th>
+								<th class="r">Пинг</th>
 								<th class="r">Нагрузка</th>
 								<th class="hide-xs">Endpoint</th>
 								<th></th>
@@ -642,6 +706,14 @@
 											<span class="mono">{srv.exitCountry}</span>
 											<span class="muted hide-xs">{countryNameRu(srv.exitCountry)}</span>
 										</span>
+									</td>
+									<td class="r mono">
+										{#if srv.pingMs && srv.pingMs > 0}
+											{@const pTone = latencyTone(srv.pingMs)}
+											<span class="ping-val {pTone}">{srv.pingMs} мс</span>
+										{:else}
+											<span class="muted">—</span>
+										{/if}
 									</td>
 									<td class="r mono">
 										<span class="load-pill {tone}">
@@ -712,11 +784,11 @@
 
 		{#if createServer}
 			<p class="note">
-				Сервер: <span class="mono">{createServer.name}</span> ({countryFlag(createServer.exitCountry)} {createServer.city || createServer.exitCountry} · нагрузка {createServer.load}%)
+				Сервер: <span class="mono">{createServer.name}</span> ({countryFlag(createServer.exitCountry)} {createServer.city || createServer.exitCountry}{#if createServer.pingMs && createServer.pingMs > 0} · {createServer.pingMs} мс{/if} · нагрузка {createServer.load}%)
 			</p>
 		{:else}
 			<p class="note">
-				Режим: <b>Автовыбор лучшего сервера</b> {createCountry ? `(${countryFlag(createCountry)} ${createCountry})` : '(все страны)'} — будет выбран наименее нагруженный рабочий сервер.
+				Режим: <b>Автовыбор лучшего сервера</b> {createCountry ? `(${countryFlag(createCountry)} ${createCountry})` : '(все страны)'} — будет выбран рабочий сервер с лучшим сочетанием пинга и нагрузки.
 			</p>
 		{/if}
 
@@ -818,7 +890,7 @@
 
 		{#if swapServer}
 			<p class="note">
-				Новый сервер: <span class="mono">{swapServer.name}</span> ({countryFlag(swapServer.exitCountry)} {swapServer.city || swapServer.exitCountry} · {swapServer.entryIp}:{swapPort})
+				Новый сервер: <span class="mono">{swapServer.name}</span> ({countryFlag(swapServer.exitCountry)} {swapServer.city || swapServer.exitCountry}{#if swapServer.pingMs && swapServer.pingMs > 0} · {swapServer.pingMs} мс{/if} · {swapServer.entryIp}:{swapPort})
 			</p>
 		{/if}
 
@@ -1236,6 +1308,25 @@
 	}
 	.load-pill.fail .load-dot {
 		background: var(--latency-color-fail, var(--color-error));
+	}
+	.ping-val {
+		font-weight: 600;
+	}
+	.chip-ping {
+		font-size: 0.68rem;
+		font-weight: 600;
+	}
+	.ping-val.ok,
+	.chip-ping.ok {
+		color: var(--latency-color-ok, var(--color-success));
+	}
+	.ping-val.slow,
+	.chip-ping.slow {
+		color: var(--latency-color-slow, var(--color-warning));
+	}
+	.ping-val.fail,
+	.chip-ping.fail {
+		color: var(--latency-color-fail, var(--color-error));
 	}
 	.r {
 		text-align: right !important;

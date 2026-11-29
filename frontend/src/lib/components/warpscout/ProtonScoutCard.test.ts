@@ -18,6 +18,7 @@ vi.hoisted(() => {
 const api = vi.hoisted(() => ({
 	warpscoutProtonConnect: vi.fn(),
 	warpscoutProtonServers: vi.fn(),
+	warpscoutProtonPing: vi.fn(),
 	warpscoutProtonReissue: vi.fn(),
 	warpscoutProtonDelete: vi.fn(),
 	warpscoutProtonApply: vi.fn(),
@@ -300,6 +301,8 @@ describe('ProtonScoutCard', () => {
 		const zeroState = connectedState();
 		zeroState.account!.certExpiration = '0001-01-01T00:00:00Z';
 		zeroState.serversUpdatedAt = '0001-01-01T00:00:00Z';
+		zeroState.pingAt = '0001-01-01T00:00:00Z';
+		zeroState.pingIface = 'opkgtun11';
 
 		const { container } = render(ProtonScoutCard, {
 			props: {
@@ -314,6 +317,83 @@ describe('ProtonScoutCard', () => {
 		const strip = container.querySelector('.acct-strip')?.textContent ?? '';
 		expect(strip).not.toContain('сертификат до');
 		expect(strip).not.toContain('обновлено');
+		expect(strip).not.toContain('пинг');
+	});
+
+	it('displays server pings, sorts country chips by lowest ping, and calls warpscoutProtonPing', async () => {
+		const onchanged = vi.fn();
+		const state = connectedState();
+		state.servers = [
+			{
+				id: 'no-1',
+				name: 'NO-FREE#1',
+				exitCountry: 'NO',
+				city: 'Oslo',
+				tier: 0,
+				load: 80,
+				pingMs: 63,
+				status: 1,
+				entryIp: '185.107.56.11',
+				publicKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+			},
+			{
+				id: 'nl-1',
+				name: 'NL-FREE#57',
+				exitCountry: 'NL',
+				city: 'Amsterdam',
+				tier: 0,
+				load: 72,
+				pingMs: 78,
+				status: 1,
+				entryIp: '185.107.56.22',
+				publicKey: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
+			},
+			{
+				id: 'jp-1',
+				name: 'JP-FREE#2',
+				exitCountry: 'JP',
+				city: 'Tokyo',
+				tier: 0,
+				load: 30,
+				pingMs: 302,
+				status: 1,
+				entryIp: '185.107.56.33',
+				publicKey: 'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=',
+			},
+		];
+		state.pingIface = 'nwg3';
+		state.pingAt = '2026-11-29T10:05:00Z';
+		api.warpscoutProtonPing.mockResolvedValue(state);
+
+		const { container } = render(ProtonScoutCard, {
+			props: {
+				proton: state,
+				targets: [warpOuter],
+				routes,
+				onchanged,
+				ontargetschanged: vi.fn(),
+			},
+		});
+
+		const strip = container.querySelector('.acct-strip')?.textContent ?? '';
+		expect(strip).toContain('пинг');
+		expect(strip).toContain('nwg3');
+
+		// Country chips after "Все" must be ordered by lowest ping: NO (63) -> NL (78) -> JP (302)
+		const chips = [...container.querySelectorAll<HTMLButtonElement>('.country-chip')].slice(1);
+		expect(chips.map((c) => c.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+			expect.stringContaining('NO 1 63 мс'),
+			expect.stringContaining('NL 1 78 мс'),
+			expect.stringContaining('JP 1 302 мс'),
+		]);
+
+		expect(container.querySelector('tbody')?.textContent).toContain('63 мс');
+
+		const pingBtn = screen.getByRole('button', { name: 'Пинг' });
+		await fireEvent.click(pingBtn);
+
+		await waitFor(() => expect(api.warpscoutProtonPing).toHaveBeenCalledWith({ ifname: 'nwg3' }));
+		expect(onchanged).toHaveBeenCalledTimes(1);
 	});
 
 	it('respects autopilotLocked and blocks create when selected outer WARP disappears', async () => {

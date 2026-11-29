@@ -667,19 +667,37 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 			prefIface, _ = s.d.WAN(ctx)
 		}
 	}
-	servers, err := s.ensureProtonServersExcluding(ctx, prefIface, ref.Iface, time.Hour)
+	snap, err := s.ensureProtonServersSnapshotExcluding(ctx, prefIface, ref.Iface, time.Hour)
 	if err != nil {
 		s.finishSwap(ctx, p, ev, st, err, nil, true, false)
 		return
 	}
-	candidates := filterProtonCandidates(servers, p.Filters.AllowedCountries, []string{ref.Endpoint}, "")
+	candidates := filterProtonCandidates(snap.servers, p.Filters.AllowedCountries, []string{ref.Endpoint}, "")
 	if len(candidates) == 0 {
 		// Если в выбранной стране остался только текущий IP, пробуем альтернативные порты Proton.
-		candidates = filterProtonCandidates(servers, p.Filters.AllowedCountries, nil, "")
+		candidates = filterProtonCandidates(snap.servers, p.Filters.AllowedCountries, nil, "")
 	}
 	if len(candidates) == 0 {
 		s.finishSwap(ctx, p, ev, st, ErrProtonServerNotFound, nil, true, false)
 		return
+	}
+	if strings.TrimSpace(ref.ViaTunnelID) != "" && sanitizeIfaceName(ref.ViaIface) == "" {
+		for i := range candidates {
+			candidates[i].PingMs = 0
+		}
+		sortProtonServers(candidates)
+	} else {
+		probeIface := sanitizeIfaceName(ref.ViaIface)
+		if probeIface == "" {
+			probeIface = s.resolveDirectProtonProbeIface(ctx, prefIface, ref.Iface)
+		}
+		candidates = s.maybeProbeProtonCandidates(ctx, candidates, probeIface, false, snap.updatedAt, snap.pingIface, snap.pingAt)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if p.Filters.MaxRTTMs > 0 {
+		candidates = preferProtonMaxRTT(candidates, p.Filters.MaxRTTMs)
 	}
 
 	awg := s.awgForUse()

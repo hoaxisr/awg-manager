@@ -379,6 +379,7 @@ export interface ProtonServer {
 	status: number;
 	entryIp: string;
 	publicKey: string;
+	pingMs?: number;
 	domain?: string;
 }
 
@@ -387,6 +388,8 @@ export interface ProtonState {
 	accountUnreadable?: boolean;
 	servers: ProtonServer[];
 	serversUpdatedAt?: string;
+	pingIface?: string;
+	pingAt?: string;
 	ports: number[];
 }
 

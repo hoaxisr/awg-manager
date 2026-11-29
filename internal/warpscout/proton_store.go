@@ -135,27 +135,74 @@ func (s *Store) SetProtonAccount(a *ProtonAccount) error {
 
 // ProtonServers возвращает кэшированный список серверов ProtonVPN и время обновления.
 func (s *Store) ProtonServers() ([]ProtonServer, time.Time) {
+	servers, at, _, _ := s.ProtonServersWithPing()
+	return servers, at
+}
+
+// ProtonServersWithPing возвращает кэшированный список серверов ProtonVPN,
+// время загрузки списка, интерфейс и время последнего замера пинга.
+func (s *Store) ProtonServersWithPing() ([]ProtonServer, time.Time, string, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]ProtonServer, len(s.state.ProtonServers))
 	copy(out, s.state.ProtonServers)
-	return out, s.state.ProtonServersAt
+	return out, s.state.ProtonServersAt, s.state.ProtonPingIface, s.state.ProtonPingAt
 }
 
-// SetProtonServers сохраняет кэш серверов ProtonVPN.
+// SetProtonServers сохраняет кэш серверов ProtonVPN и сбрасывает метаданные замера пинга.
 func (s *Store) SetProtonServers(servers []ProtonServer, at time.Time) error {
+	return s.SetProtonServersWithPing(servers, at, "", time.Time{})
+}
+
+// SetProtonServersWithPing атомарно сохраняет кэш серверов ProtonVPN и метаданные замера пинга.
+func (s *Store) SetProtonServersWithPing(servers []ProtonServer, at time.Time, pingIface string, pingAt time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev, prevAt := s.state.ProtonServers, s.state.ProtonServersAt
+	prevPingIface, prevPingAt := s.state.ProtonPingIface, s.state.ProtonPingAt
 	cp := make([]ProtonServer, len(servers))
 	copy(cp, servers)
 	s.state.ProtonServers = cp
 	s.state.ProtonServersAt = at
+	s.state.ProtonPingIface = pingIface
+	s.state.ProtonPingAt = pingAt
 	if err := s.saveLocked(); err != nil {
 		s.state.ProtonServers, s.state.ProtonServersAt = prev, prevAt
+		s.state.ProtonPingIface, s.state.ProtonPingAt = prevPingIface, prevPingAt
 		return err
 	}
 	return nil
+}
+
+// ApplyProtonPings применяет результаты замера RTT к текущему кэшу серверов,
+// пересортировывает его по рейтингу и сохраняет на диск. Если кэш пуст или
+// список серверов успел обновиться (expectedServersAt не совпал), возвращает applied=false.
+func (s *Store) ApplyProtonPings(pings map[string]int, pingIface string, pingAt, expectedServersAt time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.state.ProtonServers) == 0 {
+		return false, nil
+	}
+	if !expectedServersAt.IsZero() && !s.state.ProtonServersAt.Equal(expectedServersAt) {
+		return false, nil
+	}
+	prev := s.state.ProtonServers
+	prevPingIface, prevPingAt := s.state.ProtonPingIface, s.state.ProtonPingAt
+	cp := make([]ProtonServer, len(s.state.ProtonServers))
+	copy(cp, s.state.ProtonServers)
+	if applyProtonPingMap(cp, pings) == 0 {
+		return false, nil
+	}
+	sortProtonServers(cp)
+	s.state.ProtonServers = cp
+	s.state.ProtonPingIface = pingIface
+	s.state.ProtonPingAt = pingAt
+	if err := s.saveLocked(); err != nil {
+		s.state.ProtonServers = prev
+		s.state.ProtonPingIface, s.state.ProtonPingAt = prevPingIface, prevPingAt
+		return false, err
+	}
+	return true, nil
 }
 
 // ProtonTunnels возвращает копию записей о созданных ProtonVPN-туннелях.
