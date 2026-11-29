@@ -209,6 +209,8 @@ type WireguardServerPeerConfig struct {
 	PresharedKey string   `json:"presharedKey"`
 	AllowedIPs   []string `json:"allowedIPs"` // e.g. ["10.0.0.2/32", "0.0.0.0/0"]
 	Address      string   `json:"address"`    // first /32 in AllowedIPs
+	Endpoint     string   `json:"endpoint,omitempty"`
+	Via          string   `json:"via,omitempty"`
 }
 
 // SystemWireguardTunnel is a tunnel-view (single peer) of a WG interface,

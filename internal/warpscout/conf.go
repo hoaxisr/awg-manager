@@ -271,14 +271,22 @@ func BuildConfWithMTU(a *Account, awg AWGParams, protocol, endpoint string, mtu 
 
 // BuildConfWithOptions собирает .conf для туннеля WARP с учётом возможностей целевого режима.
 func BuildConfWithOptions(a *Account, awg AWGParams, protocol, endpoint string, opts ConfOptions) string {
+	peer := a.PeerPublicKey
+	if peer == "" {
+		peer = WarpPeerPublicKey
+	}
+	return buildPeerConf(a.PrivateKey, a.AddressV4, "1.1.1.1, 1.0.0.1", peer, endpoint, awg, protocol, opts)
+}
+
+func buildPeerConf(privKey, addrV4, dns, peerPubKey, endpoint string, awg AWGParams, protocol string, opts ConfOptions) string {
 	mtu := opts.MTU
 	if mtu <= 0 {
 		mtu = DefaultMTU
 	}
 	var b strings.Builder
 	b.WriteString("[Interface]\n")
-	fmt.Fprintf(&b, "PrivateKey = %s\n", a.PrivateKey)
-	addr := strings.TrimSpace(a.AddressV4)
+	fmt.Fprintf(&b, "PrivateKey = %s\n", privKey)
+	addr := strings.TrimSpace(addrV4)
 	if addr == "" {
 		addr = DefaultTunnelIPv4
 	}
@@ -286,13 +294,15 @@ func BuildConfWithOptions(a *Account, awg AWGParams, protocol, endpoint string, 
 		addr += "/32"
 	}
 	fmt.Fprintf(&b, "Address = %s\n", addr)
-	b.WriteString("DNS = 1.1.1.1, 1.0.0.1\n")
+	if strings.TrimSpace(dns) != "" {
+		fmt.Fprintf(&b, "DNS = %s\n", strings.TrimSpace(dns))
+	}
 	fmt.Fprintf(&b, "MTU = %d\n", mtu)
 	if protocol != ProtocolWG {
 		if awg.Jc > 0 {
 			fmt.Fprintf(&b, "Jc = %d\nJmin = %d\nJmax = %d\n", awg.Jc, awg.Jmin, awg.Jmax)
 		}
-		// Серверы WARP — штатный WireGuard: префиксы и типы сообщений
+		// Серверы WARP и ProtonVPN — штатный WireGuard: префиксы и типы сообщений
 		// обязаны оставаться стандартными.
 		b.WriteString("S1 = 0\nS2 = 0\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n")
 		for i, v := range []string{awg.I1, awg.I2, awg.I3, awg.I4, awg.I5} {
@@ -319,11 +329,7 @@ func BuildConfWithOptions(a *Account, awg AWGParams, protocol, endpoint string, 
 		}
 	}
 	b.WriteString("\n[Peer]\n")
-	peer := a.PeerPublicKey
-	if peer == "" {
-		peer = WarpPeerPublicKey
-	}
-	fmt.Fprintf(&b, "PublicKey = %s\n", peer)
+	fmt.Fprintf(&b, "PublicKey = %s\n", peerPubKey)
 	b.WriteString("AllowedIPs = 0.0.0.0/0\n")
 	fmt.Fprintf(&b, "Endpoint = %s\n", endpoint)
 	if protocol != ProtocolWG && opts.IncludeAWG3 && opts.RangeKeepalive && awg.TimingJitter {

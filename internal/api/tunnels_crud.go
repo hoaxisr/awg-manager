@@ -806,10 +806,19 @@ func (h *TunnelsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get tunnel name for logging before delete
-	var tunnelName string
-	if t, err := h.svc.Get(r.Context(), id); err == nil {
+	// Get tunnel name and backend for logging/cleanup before delete
+	var tunnelName, tunnelBackend string
+	if t, err := h.svc.Get(r.Context(), id); err == nil && t != nil {
 		tunnelName = t.Name
+		tunnelBackend = t.Backend
+	}
+	if tunnelBackend == "" {
+		if stored, err := h.store.Get(id); err == nil && stored != nil {
+			tunnelBackend = stored.Backend
+			if tunnelName == "" {
+				tunnelName = stored.Name
+			}
+		}
 	}
 
 	// Route through svc.Delete so the refuse-on-delete check fires
@@ -843,9 +852,12 @@ func (h *TunnelsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Clear traffic history for deleted tunnel
+	// Clear traffic history and Proton metadata for deleted tunnel
 	if h.traffic != nil {
 		h.traffic.Clear(id)
+	}
+	if h.onProtonPurge != nil {
+		h.onProtonPurge(tunnelBackend, id)
 	}
 
 	h.log.Info("delete", tunnelName, "Tunnel deleted")
@@ -1102,6 +1114,10 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 		}
 		response.InternalError(w, err.Error())
 		return
+	}
+
+	if h.onProtonPurge != nil {
+		h.onProtonPurge(stored.Backend, id)
 	}
 
 	// Restart if was running

@@ -4,7 +4,7 @@
 	import type { DropdownOption } from '$lib/components/ui';
 	import type { WarpProfile, WarpTargetMode, WarpTunnelRef } from '$lib/types/warpscout';
 	import WarpFiltersEditor from './WarpFiltersEditor.svelte';
-	import { LIMITS, modeLabel, targetKey, targetOptionDescription, targetSelectable } from './warpscoutUi';
+	import { LIMITS, modeLabel, targetKey, targetOptionDescription, targetSelectableFor } from './warpscoutUi';
 
 	interface Props {
 		profile: WarpProfile;
@@ -23,8 +23,8 @@
 		const opts: DropdownOption[] = sorted.map((t) => ({
 			value: targetKey(t.mode, t.id),
 			label: `${t.name}${t.iface && t.iface !== t.name ? ` (${t.iface})` : ''}`,
-			description: targetOptionDescription(t),
-			disabled: !targetSelectable(t),
+			description: targetOptionDescription(t, 'any'),
+			disabled: !targetSelectableFor(t, 'any'),
 			group: modeLabel(t.mode),
 		}));
 		if (profile.targetId && !targets.some((t) => t.mode === profile.targetMode && t.id === profile.targetId)) {
@@ -41,8 +41,16 @@
 	function setTarget(key: string): void {
 		const ix = key.indexOf(':');
 		if (ix <= 0) return;
-		profile.targetMode = key.slice(0, ix) as WarpTargetMode;
-		profile.targetId = key.slice(ix + 1);
+		const nextMode = key.slice(0, ix) as WarpTargetMode;
+		const nextId = key.slice(ix + 1);
+		profile.targetMode = nextMode;
+		profile.targetId = nextId;
+		const picked = targets.find((t) => t.mode === nextMode && t.id === nextId);
+		if (picked?.isProton && !picked.isWarp) {
+			profile.provider = 'proton';
+		} else {
+			delete profile.provider;
+		}
 	}
 </script>
 

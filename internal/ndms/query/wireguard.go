@@ -107,7 +107,11 @@ type rciRCPeer struct {
 	Key          string `json:"key"`
 	Comment      string `json:"comment"`
 	PresharedKey string `json:"preshared-key"`
-	AllowIPs     []struct {
+	Endpoint     *struct {
+		Address string `json:"address"`
+	} `json:"endpoint"`
+	Connect  json.RawMessage `json:"connect"`
+	AllowIPs []struct {
 		Address string `json:"address"`
 		Mask    string `json:"mask"`
 	} `json:"allow-ips"`
@@ -919,6 +923,17 @@ func rciRCToServerConfig(rc rciRCInterface, publicKey string) ndms.WireguardServ
 				PublicKey:    p.Key,
 				Description:  p.Comment,
 				PresharedKey: p.PresharedKey,
+			}
+			if p.Endpoint != nil {
+				peer.Endpoint = strings.TrimSpace(p.Endpoint.Address)
+			}
+			if len(p.Connect) > 0 {
+				var conn struct {
+					Via string `json:"via"`
+				}
+				if json.Unmarshal(p.Connect, &conn) == nil {
+					peer.Via = strings.TrimSpace(conn.Via)
+				}
 			}
 			for _, aip := range p.AllowIPs {
 				ones := ipMaskToPrefix(aip.Mask)

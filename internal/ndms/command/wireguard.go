@@ -386,6 +386,85 @@ func (c *WireguardCommands) SetPeerConnectVia(ctx context.Context, iface query.C
 		func() { c.invalidateServer(ifaceName) })
 }
 
+// ReplaceClientPeer атомарно заменяет пира клиентского WireGuard-туннеля NDMS
+// (снятие старого ключа + добавление нового в одном POST), сохраняя comment и
+// маршрут подключения (`connect via`), чтобы смена сервера ProtonVPN не теряла
+// каскад через WARP и не оставляла сиротских пиров.
+func (c *WireguardCommands) ReplaceClientPeer(ctx context.Context, iface query.Confirmed, oldPubKey, newPubKey, endpoint, viaInterface string, keepalive int) error {
+	ifaceName := iface.Name()
+	oldKey := strings.TrimSpace(oldPubKey)
+	newKey := strings.TrimSpace(newPubKey)
+	if newKey == "" {
+		return fmt.Errorf("replace client peer %s: empty new public key", ifaceName)
+	}
+	if c.queries == nil || c.queries.WGServers == nil {
+		return fmt.Errorf("replace client peer %s: wireguard server store not wired", ifaceName)
+	}
+	rcPeers, err := c.queries.WGServers.PeersRC(ctx, iface)
+	if err != nil {
+		return fmt.Errorf("replace client peer %s: read existing peers: %w", ifaceName, err)
+	}
+	var desc string
+	var oldVia string
+	if oldKey != "" {
+		peerCfg, err := findPeer(rcPeers, ifaceName, oldKey)
+		if err != nil {
+			return fmt.Errorf("replace client peer %s: read existing peer: %w", ifaceName, err)
+		}
+		if peerCfg != nil {
+			desc = strings.TrimSpace(peerCfg.Description)
+			oldVia = strings.TrimSpace(peerCfg.Via)
+		}
+	} else {
+		switch len(rcPeers) {
+		case 0:
+		case 1:
+			oldKey = strings.TrimSpace(rcPeers[0].PublicKey)
+			desc = strings.TrimSpace(rcPeers[0].Description)
+			oldVia = strings.TrimSpace(rcPeers[0].Via)
+		default:
+			return fmt.Errorf("replace client peer %s: interface has %d peers in running-config and no old key specified", ifaceName, len(rcPeers))
+		}
+	}
+	viaInterface = strings.TrimSpace(viaInterface)
+	if viaInterface == "" {
+		viaInterface = oldVia
+	}
+	if keepalive <= 0 {
+		keepalive = 25
+	}
+	peer := map[string]any{
+		"key":                newKey,
+		"endpoint":           map[string]any{"address": endpoint},
+		"allow-ips":          []map[string]any{{"address": "0.0.0.0", "mask": "0"}},
+		"keepalive-interval": map[string]any{"interval": keepalive},
+	}
+	if desc != "" {
+		peer["comment"] = desc
+	}
+	if viaInterface != "" {
+		peer["connect"] = map[string]any{"via": viaInterface}
+	} else {
+		peer["connect"] = true
+	}
+	var peers []any
+	if oldKey != "" && oldKey != newKey {
+		peers = append(peers, map[string]any{"key": oldKey, "no": true})
+	}
+	peers = append(peers, peer)
+	payload := map[string]any{
+		"interface": map[string]any{
+			ifaceName: map[string]any{
+				"wireguard": map[string]any{
+					"peer": peers,
+				},
+			},
+		},
+	}
+	return postMutationChecked(ctx, c.poster, c.save, payload, "replace client peer "+ifaceName,
+		func() { c.invalidateServer(ifaceName) })
+}
+
 // UpdatePeerAllowIPs removes old /32 and sets a new one. Снятие старого
 // терпит `no such net in peer` (11.A/11.8): /32 уже может не стоять — после
 // отказа отката или правки мимо панели, и смена адреса иначе застревала бы.

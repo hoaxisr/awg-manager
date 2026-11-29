@@ -60,10 +60,14 @@ type fileState struct {
 	InnerAccount  *accountDisk `json:"innerAccount,omitempty"`
 	// TunnelAccounts — по записи на каждый созданный туннель: общий ключ
 	// у нескольких туннелей Cloudflare не обслуживает (#1192).
-	TunnelAccounts []tunnelAccountDisk     `json:"tunnelAccounts,omitempty"`
-	Config         Config                  `json:"config"`
-	History        []SwapEvent             `json:"history,omitempty"`
-	Stats          map[string]ProfileStats `json:"stats,omitempty"`
+	TunnelAccounts  []tunnelAccountDisk     `json:"tunnelAccounts,omitempty"`
+	ProtonAccount   *protonAccountDisk      `json:"protonAccount,omitempty"`
+	ProtonServers   []ProtonServer          `json:"protonServers,omitempty"`
+	ProtonServersAt time.Time               `json:"protonServersAt,omitempty"`
+	ProtonTunnels   []ProtonTunnelRecord    `json:"protonTunnels,omitempty"`
+	Config          Config                  `json:"config"`
+	History         []SwapEvent             `json:"history,omitempty"`
+	Stats           map[string]ProfileStats `json:"stats,omitempty"`
 }
 
 // Store — атомарное хранилище модуля.
@@ -76,10 +80,11 @@ type Store struct {
 	// затёрла бы восстановленный файл. nil — запись разрешена всегда.
 	Frozen func() bool
 
-	mu        sync.Mutex
-	state     fileState
-	acct      *Account // расшифрованная копия основного аккаунта
-	innerAcct *Account // расшифрованная копия 2-го слота для WARP-in-WARP
+	mu         sync.Mutex
+	state      fileState
+	acct       *Account       // расшифрованная копия основного аккаунта
+	innerAcct  *Account       // расшифрованная копия 2-го слота для WARP-in-WARP
+	protonAcct *ProtonAccount // расшифрованная копия аккаунта ProtonVPN Free
 	// tunnelAccts — расшифрованные записи туннелей; нерасшифрованные
 	// остаются только на диске (как и основная после смены секрета).
 	tunnelAccts  []TunnelAccount
@@ -136,6 +141,13 @@ func (s *Store) load() error {
 		d := &st.TunnelAccounts[i]
 		if a, err := s.decryptAccount(&d.accountDisk); err == nil {
 			s.tunnelAccts = append(s.tunnelAccts, TunnelAccount{Account: *a, TunnelMode: d.TunnelMode, TunnelID: d.TunnelID})
+		}
+	}
+	if st.ProtonAccount != nil {
+		if pa, err := s.decryptProtonAccount(st.ProtonAccount); err == nil {
+			s.protonAcct = pa
+		} else {
+			s.protonAcct = nil
 		}
 	}
 	return nil
@@ -521,6 +533,12 @@ func normalizeFilters(f Filters) Filters {
 func normalizeProfile(p Profile) Profile {
 	p.Name = strings.TrimSpace(p.Name)
 	p.TargetID = strings.TrimSpace(p.TargetID)
+	switch strings.ToLower(strings.TrimSpace(p.Provider)) {
+	case ProviderProton:
+		p.Provider = ProviderProton
+	default:
+		p.Provider = ""
+	}
 	p.Filters = normalizeFilters(p.Filters)
 	if p.CheckIntervalSec <= 0 {
 		p.CheckIntervalSec = 60

@@ -212,6 +212,8 @@ export function watchStateView(state: string | undefined): WatchStateView {
 			return { label: m.warpscout_state_protected(), variant: 'error', tone: 'err' };
 		case 'not_warp':
 			return { label: m.warpscout_state_not_warp(), variant: 'error', tone: 'err' };
+		case 'not_proton':
+			return { label: 'Не ProtonVPN', variant: 'error', tone: 'err' };
 		case 'engine_busy':
 			return { label: m.warpscout_state_engine_busy(), variant: 'warning', tone: 'warn' };
 		default:
@@ -261,6 +263,14 @@ function errorLabelByCode(code: string): string | undefined {
 			return m.warpscout_err_protected();
 		case 'WARP_NOT_WARP':
 			return m.warpscout_err_not_warp();
+		case 'PROTON_NO_ACCOUNT':
+			return 'Учётная запись ProtonVPN не подключена';
+		case 'PROTON_NOT_PROTON':
+			return 'Целевой туннель не является туннелем ProtonVPN';
+		case 'PROTON_NO_SERVER':
+			return 'Подходящий сервер ProtonVPN не найден';
+		case 'PROTON_API_UNAVAILABLE':
+			return 'Сервис ProtonVPN API временно недоступен';
 		case 'OPERATION_IN_PROGRESS':
 			return m.warpscout_err_op_in_progress();
 		default:
@@ -380,21 +390,98 @@ export function targetKey(mode: string, id: string): string {
 	return `${mode}:${id}`;
 }
 
-/** Цель доступна для автопилота / подмены. */
-export function targetSelectable(t: WarpTunnelRef): boolean {
-	return t.isWarp && !t.protected;
+/** Цель доступна для автопилота / подмены с учётом провайдера. */
+export function targetSelectableFor(
+	t: WarpTunnelRef,
+	provider: 'warp' | 'proton' | 'any' = 'warp',
+): boolean {
+	if (t.protected) return false;
+	if (provider === 'proton') return Boolean(t.isProton);
+	if (provider === 'any') return Boolean(t.isWarp || t.isProton);
+	return Boolean(t.isWarp);
 }
 
-export function targetDisabledReason(t: WarpTunnelRef): string {
+/** Цель доступна для автопилота / подмены (WARP по умолчанию). */
+export function targetSelectable(t: WarpTunnelRef): boolean {
+	return targetSelectableFor(t, 'warp');
+}
+
+export function targetDisabledReason(
+	t: WarpTunnelRef,
+	provider: 'warp' | 'proton' | 'any' = 'warp',
+): string {
 	if (t.protected) return t.protectReason || m.warpscout_target_protected_short();
+	if (provider === 'proton') {
+		if (!t.isProton) return 'Не ProtonVPN';
+		return '';
+	}
+	if (provider === 'any') {
+		if (!t.isWarp && !t.isProton) return 'Не WARP / Proton';
+		return '';
+	}
 	if (!t.isWarp) return m.warpscout_target_not_warp_short();
 	return '';
 }
 
-export function targetOptionDescription(t: WarpTunnelRef): string {
-	if (!targetSelectable(t)) return targetDisabledReason(t);
+export function targetOptionDescription(
+	t: WarpTunnelRef,
+	provider: 'warp' | 'proton' | 'any' = 'warp',
+): string {
+	if (!targetSelectableFor(t, provider)) return targetDisabledReason(t, provider);
 	const ep = t.endpoint || m.warpscout_target_no_endpoint();
 	return t.running ? ep : m.warpscout_target_desc_stopped({ endpoint: ep });
+}
+
+/** Цветовой уровень нагрузки сервера ProtonVPN (0..100%). */
+export function protonLoadTone(load: number | undefined | null): LatencyTone {
+	if (load === null || load === undefined || load < 0) return 'none';
+	if (load <= 40) return 'ok';
+	if (load <= 75) return 'slow';
+	return 'fail';
+}
+
+const COUNTRY_NAMES_RU: Record<string, string> = {
+	NL: 'Нидерланды',
+	JP: 'Япония',
+	US: 'США',
+	RO: 'Румыния',
+	PL: 'Польша',
+	NO: 'Норвегия',
+	CH: 'Швейцария',
+	DE: 'Германия',
+	FI: 'Финляндия',
+	SE: 'Швеция',
+	GB: 'Великобритания',
+	FR: 'Франция',
+	CA: 'Канада',
+	SG: 'Сингапур',
+	MX: 'Мексика',
+	CZ: 'Чехия',
+	AT: 'Австрия',
+	ES: 'Испания',
+	IT: 'Италия',
+};
+
+let ruRegionNames: Intl.DisplayNames | null | undefined;
+
+export function countryNameRu(code: string | undefined | null): string {
+	const cc = (code ?? '').trim().toUpperCase();
+	if (!cc) return '';
+	if (COUNTRY_NAMES_RU[cc]) return COUNTRY_NAMES_RU[cc];
+	if (/^[A-Z]{2}$/.test(cc)) {
+		if (ruRegionNames === undefined) {
+			try {
+				ruRegionNames = typeof Intl !== 'undefined' && 'DisplayNames' in Intl
+					? new Intl.DisplayNames(['ru'], { type: 'region' })
+					: null;
+			} catch {
+				ruRegionNames = null;
+			}
+		}
+		const name = ruRegionNames?.of(cc);
+		if (name && name !== cc) return name;
+	}
+	return cc;
 }
 
 // ── Числовые поля ────────────────────────────────────────────────
@@ -436,6 +523,8 @@ export function sanitizeConfig(cfg: WarpConfig): WarpConfig {
 	const out = cloneConfig(cfg);
 	out.scanInterface = (out.scanInterface ?? '').trim() || undefined;
 	for (const p of out.profiles) {
+		if (p.provider === 'proton') p.provider = 'proton';
+		else delete p.provider;
 		p.checkIntervalSec = sanitizeInt(p.checkIntervalSec, LIMITS.checkIntervalSec);
 		p.failThreshold = sanitizeInt(p.failThreshold, LIMITS.failThreshold);
 		p.cooldownSec = sanitizeInt(p.cooldownSec, LIMITS.cooldownSec);
@@ -536,14 +625,19 @@ function sectionView(c: WarpConfig, s: ConfigSection): unknown {
 		autoRename: c.autoRename !== false,
 		profileMode: c.profileMode,
 		activeProfileId: c.activeProfileId || undefined,
-		profiles: c.profiles.map((p) => ({
-			...p,
-			filters: {
-				...p.filters,
-				excludeColos: p.filters.excludeColos ?? [],
-				allowedCountries: p.filters.allowedCountries ?? [],
-			},
-		})),
+		profiles: c.profiles.map((p) => {
+			const { provider, ...rest } = p;
+			return {
+				...rest,
+				provider: provider === 'proton' ? 'proton' : undefined,
+				filters: {
+					...p.filters,
+					excludeColos: p.filters.excludeColos ?? [],
+					allowedCountries: p.filters.allowedCountries ?? [],
+					ports: p.filters.ports ?? [],
+				},
+			};
+		}),
 	};
 }
 

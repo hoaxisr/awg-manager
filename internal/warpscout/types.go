@@ -56,6 +56,14 @@ const (
 	// (или задана вручную) и не перегенерируется встроенными пресетами.
 	SignatureCustom = "custom"
 
+	// Provider — провайдер туннеля в профиле автопилота.
+	ProviderWarp   = "warp"
+	ProviderProton = "proton"
+
+	// VerifyMode — режим проверки живого трафика через туннель.
+	VerifyModeWarp   = "warp"
+	VerifyModeProton = "proton"
+
 	DefaultMTU    = 1280
 	NestedWarpMTU = 1220
 )
@@ -158,6 +166,7 @@ type Filters struct {
 type Profile struct {
 	ID               string     `json:"id"`
 	Name             string     `json:"name"`
+	Provider         string     `json:"provider,omitempty"` // "" | "warp" | "proton"
 	Enabled          bool       `json:"enabled"`
 	TargetMode       TargetMode `json:"targetMode"`
 	TargetID         string     `json:"targetId"`
@@ -285,6 +294,9 @@ type TunnelRef struct {
 	LocalPublicKey string     `json:"-"`
 	PeerPublicKey  string     `json:"-"`
 	IsWarp         bool       `json:"isWarp"`
+	IsProton       bool       `json:"isProton,omitempty"`
+	ProtonServer   string     `json:"protonServer,omitempty"`
+	ProtonCountry  string     `json:"protonCountry,omitempty"`
 	Running        bool       `json:"running"`
 	Protected      bool       `json:"protected"`
 	ProtectReason  string     `json:"protectReason,omitempty"`

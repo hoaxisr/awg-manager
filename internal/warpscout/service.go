@@ -36,18 +36,22 @@ const (
 	TopicWatchdog = "warpscout:watchdog"
 )
 
-// CreateOptions — дополнительные параметры создания туннеля (каскад WARP-in-WARP).
+// CreateOptions — дополнительные параметры создания туннеля (каскад WARP-in-WARP / Proton over WARP).
 type CreateOptions struct {
-	ViaMode TargetMode
-	ViaID   string
+	ViaMode    TargetMode
+	ViaID      string
+	VerifyMode string
 }
 
 // SwapOptions — параметры подмены узла: помимо нового endpoint передают
 // протокол ("awg" | "wg") и текущую обфускацию сканера. Если Protocol == "",
-// обфускация туннеля не изменяется.
+// обфускация туннеля не изменяется. PeerPublicKey задаётся при смене сервера
+// ProtonVPN (у каждого узла свой ключ).
 type SwapOptions struct {
-	Protocol string
-	AWG      AWGParams
+	Protocol      string
+	AWG           AWGParams
+	PeerPublicKey string
+	VerifyMode    string
 }
 
 // TunnelKeyRef — облегчённая запись туннеля для проверки занятости ключей.
@@ -109,10 +113,13 @@ type Deps struct {
 	HTTPProxyClient func(proxyURL string) (*http.Client, error)
 	// HTTPFallbacks — резервные HTTP-клиенты (прокси/туннель) на случай
 	// блокировки API регистрации Cloudflare на прямом WAN.
-	HTTPFallbacks  func(ctx context.Context) []FallbackClient
-	Bus            Publisher
-	OnWatchChanged func()
-	Log            Logger
+	HTTPFallbacks func(ctx context.Context) []FallbackClient
+	// ProtonHTTPFallbacks — резервные HTTP-клиенты для warp-api.cfd (в первую
+	// очередь активные WARP-туннели, затем прокси/другие VPN).
+	ProtonHTTPFallbacks func(ctx context.Context) []FallbackClient
+	Bus                 Publisher
+	OnWatchChanged      func()
+	Log                 Logger
 	// SupportsASC3 сообщает, поддерживает ли прошивка NDMS поля AWG 3.0
 	// (ContentPadding/таймеры) на системных/Native интерфейсах.
 	SupportsASC3 func() bool
@@ -128,6 +135,7 @@ type Deps struct {
 type FallbackClient struct {
 	Client *http.Client
 	Close  func()
+	Iface  string
 }
 
 // ScanRequest — параметры ручного скана.
@@ -168,6 +176,7 @@ const (
 	WatchEngineMissing = "engine_missing"
 	WatchProtected     = "protected"
 	WatchNotWarp       = "not_warp"
+	WatchNotProton     = "not_proton"
 	WatchEngineBusy    = "engine_busy"
 )
 
@@ -210,6 +219,7 @@ type State struct {
 	History              []SwapEvent         `json:"history"`
 	SupportsASC3         bool                `json:"supportsAsc3"`
 	SupportsKernelAWG31  bool                `json:"supportsKernelAwg31"`
+	Proton               ProtonState         `json:"proton"`
 }
 
 // ApplyRequest — применить найденный эндпоинт.
@@ -240,6 +250,7 @@ type ApplyResult struct {
 	ProfileID      string         `json:"profileId,omitempty"`
 	AccountReused  bool           `json:"accountReused,omitempty"`
 	LicenseWarning LicenseWarning `json:"licenseWarning,omitempty"`
+	PingMs         int            `json:"pingMs,omitempty"`
 }
 
 // LicenseWarning — почему туннель остался без подтверждённого WARP+. Текст
@@ -302,6 +313,8 @@ type Service struct {
 	// часть: параллельные регистрация и привязка лицензии иначе записали бы
 	// каждая свою копию, и локальный ключ разошёлся бы с ключом у Cloudflare.
 	acctMu       sync.Mutex
+	protonMu     sync.Mutex // сериализует операции с сессией и списком серверов ProtonVPN
+	protonSwapMu sync.Mutex // сериализует мутации/метаданные подмены Proton между ручным swap и сторожем (внутри engineMu, снаружи mu/store.mu)
 	findJunkOpMu sync.Mutex // сериализует StartFindJunk и ApplyFindJunk (всегда снаружи mu)
 
 	mu                  sync.Mutex
@@ -315,6 +328,7 @@ type Service struct {
 	watch               map[string]*WatchStatus
 	stats               map[string]*ProfileStats
 	statsDirty          bool // в stats есть изменения, не дошедшие до диска
+	manualSwapSeq       map[string]uint64
 	watchers            map[string]*watcher
 	rootCtx             context.Context
 	rootCancel          context.CancelFunc
@@ -346,7 +360,7 @@ func New(d Deps) *Service {
 	return &Service{
 		d: d, scan: ScanStatus{Hits: []Hit{}},
 		findJunk: FindJunkStatus{Attempts: []JunkAttempt{}},
-		watch:    map[string]*WatchStatus{}, stats: statsMap, watchers: map[string]*watcher{},
+		watch:    map[string]*WatchStatus{}, stats: statsMap, manualSwapSeq: map[string]uint64{}, watchers: map[string]*watcher{},
 		rootCtx: ctx, rootCancel: cancel,
 	}
 }
@@ -471,6 +485,7 @@ func (s *Service) State() State {
 		History:              s.d.Store.History(),
 		SupportsASC3:         s.supportsASC3(),
 		SupportsKernelAWG31:  s.supportsKernelAWG31(),
+		Proton:               s.protonState(),
 	}
 }
 
@@ -1879,8 +1894,17 @@ func (s *Service) SaveConfig(ctx context.Context, in Config) (Config, error) {
 			if err != nil {
 				return Config{}, fmt.Errorf("профиль %q: %w", p.Name, err)
 			}
-			if err := checkTarget(ref); err != nil {
-				return Config{}, fmt.Errorf("профиль %q: %w", p.Name, err)
+			if p.Provider == "" && ref.IsProton && !ref.IsWarp {
+				p.Provider = ProviderProton
+			}
+			var checkErr error
+			if p.Provider == ProviderProton {
+				checkErr = checkProtonTarget(ref)
+			} else {
+				checkErr = checkTarget(ref)
+			}
+			if checkErr != nil {
+				return Config{}, fmt.Errorf("профиль %q: %w", p.Name, checkErr)
 			}
 		}
 	}
@@ -1998,6 +2022,22 @@ func checkTarget(ref *TunnelRef) error {
 	}
 	if !ref.IsWarp {
 		return ErrNotWarp
+	}
+	return nil
+}
+
+func checkProtonTarget(ref *TunnelRef) error {
+	if ref == nil {
+		return errors.New("туннель не найден")
+	}
+	if ref.Protected {
+		if ref.ProtectReason != "" {
+			return fmt.Errorf("%w: %s", ErrProtected, ref.ProtectReason)
+		}
+		return ErrProtected
+	}
+	if !ref.IsProton {
+		return ErrNotProton
 	}
 	return nil
 }
@@ -2385,11 +2425,25 @@ func (s *Service) syncTunnelColoName(ctx context.Context, mode TargetMode, id, c
 	return newName
 }
 
+func targetManualSwapKey(mode TargetMode, id string) string {
+	return string(mode) + ":" + id
+}
+
+func (s *Service) manualSwapGen(mode TargetMode, targetID string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.manualSwapSeq[targetManualSwapKey(mode, targetID)]
+}
+
 func (s *Service) noteManualSwap(mode TargetMode, targetID, endpoint string) {
 	now := s.d.Now()
 	cfg := s.d.Store.Config()
 	changed := false
 	s.mu.Lock()
+	if s.manualSwapSeq == nil {
+		s.manualSwapSeq = map[string]uint64{}
+	}
+	s.manualSwapSeq[targetManualSwapKey(mode, targetID)]++
 	for _, p := range cfg.Profiles {
 		if p.TargetMode != mode || p.TargetID != targetID {
 			continue

@@ -82,6 +82,37 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 		Tunnels:             h.tunnelsHandler,
 		SupportsASC3:        ndmsinfo.SupportsWireguardASC3,
 		SupportsKernelAWG31: supportsKernelAWG31,
+		ProtonLookup: func(mode warpscout.TargetMode, id, localPubKey, addrV4 string) (bool, string, string) {
+			if addrV4 != "" && addrV4 != warpscout.ProtonDefaultIPv4 {
+				return false, "", ""
+			}
+			if rec, ok := store.FindProtonTunnel(mode, id); ok {
+				if rec.PublicKey != "" && localPubKey != "" && rec.PublicKey != localPubKey {
+					return false, "", ""
+				}
+				if mode != warpscout.TargetSystem && addrV4 != warpscout.ProtonDefaultIPv4 {
+					return false, "", ""
+				}
+				return true, rec.ServerName, rec.ExitCountry
+			}
+			if pa := store.ProtonAccount(); pa != nil && pa.PublicKey != "" && localPubKey == pa.PublicKey && addrV4 == warpscout.ProtonDefaultIPv4 {
+				return true, "", ""
+			}
+			return false, "", ""
+		},
+	}
+	if h.tunnelsHandler != nil {
+		h.tunnelsHandler.SetProtonPurge(func(backend, id string) {
+			switch backend {
+			case "nativewg":
+				_ = store.RemoveProtonTunnel(warpscout.TargetNative, id)
+			case "kernel":
+				_ = store.RemoveProtonTunnel(warpscout.TargetKernel, id)
+			default:
+				_ = store.RemoveProtonTunnel(warpscout.TargetNative, id)
+				_ = store.RemoveProtonTunnel(warpscout.TargetKernel, id)
+			}
+		})
 	}
 	deps := warpscout.Deps{
 		Store:            store,
@@ -93,6 +124,9 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 		HTTPProxyClient:  api.WarpProxyHTTPClient,
 		HTTPFallbacks: func(ctx context.Context) []warpscout.FallbackClient {
 			return api.WarpFallbackClients(ctx, s.deviceProxySvc, s.downloadSvc)
+		},
+		ProtonHTTPFallbacks: func(ctx context.Context) []warpscout.FallbackClient {
+			return api.ProtonFallbackClients(ctx, s.deviceProxySvc, ops, s.downloadSvc)
 		},
 		Log: log,
 		WAN: func(context.Context) (string, bool) {

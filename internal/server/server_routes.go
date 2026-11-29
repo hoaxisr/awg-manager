@@ -970,6 +970,12 @@ func (s *Server) registerWarpScoutRoutes(mux *http.ServeMux, h *routeHandlers) {
 	mux.HandleFunc("/api/warpscout/config", h.guarded(ws.Config))
 	mux.HandleFunc("/api/warpscout/stats/reset", h.guarded(ws.ResetStats))
 	mux.HandleFunc("/api/warpscout/history/clear", h.guarded(ws.ClearHistory))
+	mux.HandleFunc("/api/warpscout/proton/connect", h.guarded(ws.ProtonConnect))
+	mux.HandleFunc("/api/warpscout/proton/servers", h.guarded(ws.ProtonServers))
+	mux.HandleFunc("/api/warpscout/proton/reissue", h.guarded(ws.ProtonReissue))
+	mux.HandleFunc("/api/warpscout/proton/delete", h.guarded(ws.ProtonDelete))
+	mux.HandleFunc("/api/warpscout/proton/apply", h.guarded(ws.ProtonApply))
+	mux.HandleFunc("/api/warpscout/proton/export", h.guarded(ws.ProtonExport))
 }
 
 // wireCrossHandlers — event-bus and cross-handler wiring (no route registrations of its own except hook aliases).

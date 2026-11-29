@@ -55,6 +55,19 @@ type WarpTunnelOps struct {
 	// (`awg set <iface> listen-port 0`), чтобы сбросить блокировку ТСПУ
 	// по паре (IP клиента, исходный UDP-порт). В тестах подменяется.
 	RotateKernelPort func(ctx context.Context, iface string) error
+	// ProtonLookup определяет, принадлежит ли туннель модулю ProtonVPN.
+	ProtonLookup func(mode warpscout.TargetMode, id, localPubKey, addrV4 string) (isProton bool, serverName, exitCountry string)
+}
+
+func (o *WarpTunnelOps) applyProtonMeta(ref *warpscout.TunnelRef) {
+	if o == nil || o.ProtonLookup == nil || ref == nil || ref.Protected || ref.IsWarp {
+		return
+	}
+	if ok, srv, cc := o.ProtonLookup(ref.Mode, ref.ID, ref.LocalPublicKey, ref.AddressV4); ok {
+		ref.IsProton = true
+		ref.ProtonServer = srv
+		ref.ProtonCountry = cc
+	}
 }
 
 func (o *WarpTunnelOps) supportsASC3() bool {
@@ -149,6 +162,7 @@ func (o *WarpTunnelOps) managedRef(ctx context.Context, t *storage.AWGTunnel) (w
 				(t.Enabled && (tw.State == tunnel.StateStarting || tw.State == tunnel.StateBroken))
 		}
 	}
+	o.applyProtonMeta(&ref)
 	return ref, true
 }
 
@@ -208,6 +222,7 @@ func (o *WarpTunnelOps) systemRef(t *ndms.SystemWireguardTunnel) warpscout.Tunne
 	if reason := o.systemProtectReason(t); reason != "" {
 		ref.Protected, ref.ProtectReason = true, reason
 	}
+	o.applyProtonMeta(&ref)
 	return ref
 }
 
@@ -529,10 +544,33 @@ func (o *WarpTunnelOps) Get(ctx context.Context, mode warpscout.TargetMode, id s
 			return nil, fmt.Errorf("системный туннель %s не найден", id)
 		}
 		slice := []warpscout.TunnelRef{o.systemRef(t)}
-		var seedVia map[string]string
-		if t.Peer != nil && strings.TrimSpace(t.Peer.Via) != "" {
-			seedVia = map[string]string{
-				string(warpscout.TargetSystem) + ":" + t.ID: strings.TrimSpace(t.Peer.Via),
+		viaName := ""
+		if t.Peer != nil {
+			viaName = strings.TrimSpace(t.Peer.Via)
+		} else if o.Queries != nil && o.Queries.Interfaces != nil && o.Queries.WGServers != nil {
+			// Остановленный системный интерфейс в NDMS не отдаёт runtime-блок wireguard:
+			// восстанавливаем ключ, endpoint и connect via единственного пира из running-config.
+			if iface, _, present, cerr := o.Queries.Interfaces.Confirm(ctx, t.ID); cerr == nil && present {
+				if rcPeers, perr := o.Queries.WGServers.PeersRC(ctx, iface); perr == nil && len(rcPeers) == 1 {
+					if slice[0].PeerPublicKey == "" {
+						slice[0].PeerPublicKey = strings.TrimSpace(rcPeers[0].PublicKey)
+					}
+					if slice[0].Endpoint == "" {
+						slice[0].Endpoint = strings.TrimSpace(rcPeers[0].Endpoint)
+					}
+					if slice[0].PeerPublicKey == warpscout.WarpPeerPublicKey {
+						slice[0].IsWarp = true
+						slice[0].IsProton = false
+						slice[0].ProtonServer = ""
+						slice[0].ProtonCountry = ""
+					}
+					viaName = strings.TrimSpace(rcPeers[0].Via)
+				}
+			}
+		}
+		if viaName != "" {
+			seedVia := map[string]string{
+				string(warpscout.TargetSystem) + ":" + t.ID: viaName,
 			}
 			o.populateViaInfoSeeded(ctx, slice, seedVia)
 		}
@@ -890,7 +928,11 @@ func (o *WarpTunnelOps) SwapEndpoint(ctx context.Context, mode warpscout.TargetM
 	if ref.Protected {
 		return fmt.Errorf("%w: %s", warpscout.ErrProtected, ref.ProtectReason)
 	}
-	if !ref.IsWarp {
+	if opts.VerifyMode == warpscout.VerifyModeProton {
+		if !ref.IsProton {
+			return warpscout.ErrNotProton
+		}
+	} else if !ref.IsWarp {
 		return warpscout.ErrNotWarp
 	}
 	switch mode {
@@ -902,7 +944,7 @@ func (o *WarpTunnelOps) SwapEndpoint(ctx context.Context, mode warpscout.TargetM
 	return fmt.Errorf("неизвестный тип туннеля %q", mode)
 }
 
-// Rename переименовывает WARP-туннель (карточку и описание интерфейса в NDMS)
+// Rename переименовывает туннель WARP/Proton (карточку и описание интерфейса в NDMS)
 // без пересоздания или рестарта живого соединения.
 func (o *WarpTunnelOps) Rename(ctx context.Context, mode warpscout.TargetMode, id, name string) error {
 	name = strings.TrimSpace(name)
@@ -916,7 +958,7 @@ func (o *WarpTunnelOps) Rename(ctx context.Context, mode warpscout.TargetMode, i
 	if ref.Protected {
 		return fmt.Errorf("%w: %s", warpscout.ErrProtected, ref.ProtectReason)
 	}
-	if !ref.IsWarp {
+	if !ref.IsWarp && !ref.IsProton {
 		return warpscout.ErrNotWarp
 	}
 	if ref.Name == name {
@@ -1077,7 +1119,12 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 	allowAWG31 := (existing.Backend != "nativewg" && o.supportsKernelAWG31()) || (existing.Backend == "nativewg" && o.supportsASC3())
 	desiredObf := desiredWarpObfuscation(existing.Interface.AWGObfuscation, opts, allowAWG3, allowAWG31)
 	desiredKA := desiredKAFor(existing.Peer.PersistentKeepalive, existing.Backend)
-	epChanged := existing.Peer.Endpoint != endpoint
+	desiredPubKey := existing.Peer.PublicKey
+	if pk := strings.TrimSpace(opts.PeerPublicKey); pk != "" {
+		desiredPubKey = pk
+	}
+	peerKeyChanged := existing.Peer.PublicKey != desiredPubKey
+	epChanged := existing.Peer.Endpoint != endpoint || peerKeyChanged
 	obfChanged := existing.Interface.AWGObfuscation != desiredObf
 	kaChanged := existing.Peer.PersistentKeepalive != desiredKA
 	cfgChanged := obfChanged || kaChanged
@@ -1086,6 +1133,9 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 		if _, err := o.Tunnels.EditTunnelWith(ctx, id, func(cur storage.AWGTunnel) (storage.AWGTunnel, error) {
 			peer := cur.Peer
 			peer.Endpoint = endpoint
+			if pk := strings.TrimSpace(opts.PeerPublicKey); pk != "" {
+				peer.PublicKey = pk
+			}
 			peer.PersistentKeepalive = desiredKAFor(cur.Peer.PersistentKeepalive, cur.Backend)
 			curAllowAWG3 := cur.Backend != "nativewg" || o.supportsASC3()
 			curAllowAWG31 := (cur.Backend != "nativewg" && o.supportsKernelAWG31()) || (cur.Backend == "nativewg" && o.supportsASC3())
@@ -1105,6 +1155,7 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 		return nil
 	}
 	needRestart := (cfgChanged && tw.State != tunnel.StateStopped) ||
+		(peerKeyChanged && existing.Backend == "nativewg" && tw.State != tunnel.StateStopped) ||
 		(existing.Backend != "nativewg" && (tw.State == tunnel.StateStarting || tw.State == tunnel.StateBroken))
 	if needRestart {
 		// Рестарт безусловно включает туннель: если его успели остановить
@@ -1113,6 +1164,9 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 			return nil
 		}
 		if err := o.Svc.Restart(ctx, id); err != nil {
+			if peerKeyChanged {
+				return fmt.Errorf("перезапуск туннеля после смены ключа пира: %w", err)
+			}
 			if cfgChanged {
 				return fmt.Errorf("перезапуск туннеля для применения маскировки: %w", err)
 			}
@@ -1203,8 +1257,19 @@ func (o *WarpTunnelOps) swapSystem(ctx context.Context, id string, ref *warpscou
 	if !present {
 		return fmt.Errorf("интерфейс %s не найден в NDMS", id)
 	}
-	if opts.Protocol == "" {
+	newPubKey := strings.TrimSpace(opts.PeerPublicKey)
+	peerKeyChanged := newPubKey != "" && newPubKey != ref.PeerPublicKey
+	applySystemPeer := func() error {
+		if peerKeyChanged {
+			// viaInterface="" — ReplaceClientPeer читает running-config пира и
+			// сохраняет его точный connect via (либо connect:true для прямых туннелей),
+			// не подставляя runtime WAN (PPPoE0/ISP).
+			return o.Commands.Wireguard.ReplaceClientPeer(ctx, iface, ref.PeerPublicKey, newPubKey, endpoint, "", 25)
+		}
 		return o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
+	}
+	if opts.Protocol == "" {
+		return applySystemPeer()
 	}
 
 	desiredExt := ndms.ASCParamsExtended{
@@ -1287,7 +1352,7 @@ func (o *WarpTunnelOps) swapSystem(ctx context.Context, id string, ref *warpscou
 	}
 
 	if !ascChanged {
-		return o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
+		return applySystemPeer()
 	}
 
 	bounced := false
@@ -1307,7 +1372,7 @@ func (o *WarpTunnelOps) swapSystem(ctx context.Context, id string, ref *warpscou
 		applyErr = o.Commands.Wireguard.SetASCParams(ctx, iface, desiredRaw)
 	}
 	if applyErr == nil {
-		applyErr = o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
+		applyErr = applySystemPeer()
 	}
 
 	if bounced {
@@ -1514,6 +1579,71 @@ func WarpFallbackClients(ctx context.Context, dp *deviceproxy.Service, dl *downl
 	return out
 }
 
+// ProtonFallbackClients собирает резервные HTTP-клиенты для warp-api.cfd,
+// в первую очередь используя активные внешние WARP-туннели, затем прокси
+// и другие VPN-туннели.
+func ProtonFallbackClients(ctx context.Context, dp *deviceproxy.Service, ops *WarpTunnelOps, dl *downloader.Service) []warpscout.FallbackClient {
+	var out []warpscout.FallbackClient
+	seenIf := map[string]bool{}
+	closeAll := func() {
+		for _, item := range out {
+			if item.Close != nil {
+				item.Close()
+			} else if item.Client != nil {
+				item.Client.CloseIdleConnections()
+			}
+		}
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil
+	}
+	addIface := func(iface string) {
+		iface = strings.TrimSpace(iface)
+		if iface == "" || seenIf[iface] {
+			return
+		}
+		tr, err := warpNewTransport(httpclient.TransportConfig{Interface: iface, Proxy: httpclient.ProxyDirect})
+		if err != nil {
+			return
+		}
+		tr.DialContext = wrapWarpDialContext(tr.DialContext, true, warpscout.IsDisallowedRelayIP)
+		tr.TLSHandshakeTimeout = 6 * time.Second
+		tr.ResponseHeaderTimeout = 10 * time.Second
+		seenIf[iface] = true
+		c := &http.Client{Transport: tr, Timeout: 14 * time.Second}
+		out = append(out, warpscout.FallbackClient{
+			Client: c,
+			Close:  c.CloseIdleConnections,
+			Iface:  iface,
+		})
+	}
+	var refs []warpscout.TunnelRef
+	if ops != nil {
+		if list, err := ops.List(ctx); err == nil {
+			refs = list
+		}
+	}
+	// 1. Активные внешние WARP-туннели.
+	for _, ref := range refs {
+		if ref.Running && !ref.Protected && ref.IsWarp && ref.ViaIface == "" && ref.Iface != "" {
+			addIface(ref.Iface)
+		}
+	}
+	// 2. Маршрут загрузок и локальные прокси.
+	out = append(out, WarpFallbackClients(ctx, dp, dl)...)
+	// 3. Другие активные не-Proton VPN-туннели.
+	for _, ref := range refs {
+		if ref.Running && !ref.Protected && !ref.IsWarp && !ref.IsProton && ref.Iface != "" {
+			addIface(ref.Iface)
+		}
+	}
+	if ctx != nil && ctx.Err() != nil {
+		closeAll()
+		return nil
+	}
+	return out
+}
+
 func findListeningLocalProxy(port int) string {
 	p := strconv.Itoa(port)
 	candidates := []string{"127.0.0.1:" + p}
@@ -1557,6 +1687,8 @@ func (h *WarpScoutHandler) fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, warpscout.ErrNoAccount):
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "WARP_NO_ACCOUNT")
+	case errors.Is(err, warpscout.ErrNoProtonAccount):
+		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "PROTON_NO_ACCOUNT")
 	case errors.Is(err, warpscout.ErrScanRunning), errors.Is(err, warpscout.ErrEngineBusy):
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "WARP_BUSY")
 	case errors.Is(err, warpscout.ErrEngineMissing):
@@ -1566,6 +1698,12 @@ func (h *WarpScoutHandler) fail(w http.ResponseWriter, err error) {
 		response.ErrorWithStatus(w, http.StatusForbidden, err.Error(), "WARP_PROTECTED")
 	case errors.Is(err, warpscout.ErrNotWarp):
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "WARP_NOT_WARP")
+	case errors.Is(err, warpscout.ErrNotProton):
+		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "PROTON_NOT_PROTON")
+	case errors.Is(err, warpscout.ErrProtonServerNotFound):
+		response.ErrorWithStatus(w, http.StatusNotFound, err.Error(), "PROTON_NO_SERVER")
+	case errors.Is(err, warpscout.ErrProtonAPIUnavailable):
+		response.ErrorWithStatus(w, http.StatusBadGateway, err.Error(), "PROTON_API_UNAVAILABLE")
 	case errors.Is(err, warpscout.ErrInvalidInput):
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_INPUT")
 	case errors.Is(err, tunnel.ErrOperationInProgress):
@@ -1960,6 +2098,108 @@ func (h *WarpScoutHandler) Export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := h.svc.ExportConf(r.Context(), req)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, res)
+}
+
+func parseOptionalJSON[T any](w http.ResponseWriter, r *http.Request) (T, bool) {
+	var req T
+	if r.Method != http.MethodPost {
+		response.MethodNotAllowed(w)
+		return req, false
+	}
+	if r.Body != nil {
+		if err := readJSONBody(w, r, &req); err != nil && !errors.Is(err, errEmptyBody) {
+			response.BadRequest(w, err.Error())
+			return req, false
+		}
+	}
+	return req, true
+}
+
+// ProtonConnect — подключение или восстановление сессии ProtonVPN Free и загрузка серверов.
+func (h *WarpScoutHandler) ProtonConnect(w http.ResponseWriter, r *http.Request) {
+	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)
+	if !ok {
+		return
+	}
+	st, err := h.svc.ProtonConnect(r.Context(), req.Ifname)
+	if err != nil {
+		h.log.Warn("proton", "connect", err.Error())
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, st)
+}
+
+// ProtonServers — обновление списка серверов ProtonVPN.
+func (h *WarpScoutHandler) ProtonServers(w http.ResponseWriter, r *http.Request) {
+	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)
+	if !ok {
+		return
+	}
+	st, err := h.svc.ProtonRefreshServers(r.Context(), req.Ifname)
+	if err != nil {
+		h.log.Warn("proton", "servers", err.Error())
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, st)
+}
+
+// ProtonReissue — перевыпуск ключей и сертификата ProtonVPN Free.
+func (h *WarpScoutHandler) ProtonReissue(w http.ResponseWriter, r *http.Request) {
+	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)
+	if !ok {
+		return
+	}
+	st, err := h.svc.ProtonReissue(r.Context(), req.Ifname)
+	if err != nil {
+		h.log.Warn("proton", "reissue", err.Error())
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, st)
+}
+
+// ProtonDelete — удаление учётной записи ProtonVPN и кэша серверов.
+func (h *WarpScoutHandler) ProtonDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.MethodNotAllowed(w)
+		return
+	}
+	if err := h.svc.ProtonDeleteAccount(); err != nil {
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, map[string]bool{"ok": true})
+}
+
+// ProtonApply — создание или смена сервера ProtonVPN.
+func (h *WarpScoutHandler) ProtonApply(w http.ResponseWriter, r *http.Request) {
+	req, ok := parseJSON[warpscout.ProtonApplyRequest](w, r, http.MethodPost)
+	if !ok {
+		return
+	}
+	res, err := h.svc.ProtonApply(r.Context(), req)
+	if err != nil {
+		h.log.Warn("proton", req.Action, err.Error())
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, res)
+}
+
+// ProtonExport — экспорт .conf для сервера ProtonVPN.
+func (h *WarpScoutHandler) ProtonExport(w http.ResponseWriter, r *http.Request) {
+	req, ok := parseJSON[warpscout.ProtonExportRequest](w, r, http.MethodPost)
+	if !ok {
+		return
+	}
+	res, err := h.svc.ProtonExport(r.Context(), req)
 	if err != nil {
 		h.fail(w, err)
 		return

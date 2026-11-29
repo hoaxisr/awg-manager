@@ -13,6 +13,7 @@
 	import WarpAwgPopover from './WarpAwgPopover.svelte';
 	import WarpRoutePicker from './WarpRoutePicker.svelte';
 	import WarpScannerCard from './WarpScannerCard.svelte';
+	import ProtonScoutCard from './ProtonScoutCard.svelte';
 	import WarpAutopilotCard from './WarpAutopilotCard.svelte';
 	import {
 		isValidContentPadding,
@@ -255,13 +256,30 @@
 	const account = $derived(ws?.account ?? null);
 	const usedIpv4 = $derived(ws?.usedIpv4 ?? []);
 
+	let scannerProvider = $state<'warp' | 'proton'>('warp');
+	const protonServersCount = $derived((ws?.proton?.servers ?? []).filter((s) => s.status !== 0).length);
+	const providerOptions = $derived<SegmentedOption<'warp' | 'proton'>[]>([
+		{ value: 'warp', label: 'WARP (Cloudflare)' },
+		{
+			value: 'proton',
+			label: protonServersCount > 0 ? `Proton через WARP (${protonServersCount})` : 'Proton через WARP',
+		},
+	]);
+
 	let mobileSection = $state<'radar' | 'autopilot'>('radar');
 	const scanHitsCount = $derived(ws?.scan?.hits?.length ?? 0);
 	const activeProfilesCount = $derived((ws?.config?.profiles ?? []).filter((p) => p.enabled).length);
 	const mobileSectionOptions = $derived<SegmentedOption<'radar' | 'autopilot'>[]>([
 		{
 			value: 'radar',
-			label: scanHitsCount > 0 ? `${m.warpscout_radar_title()} (${scanHitsCount})` : m.warpscout_radar_title(),
+			label:
+				scannerProvider === 'proton'
+					? protonServersCount > 0
+						? `ProtonVPN (${protonServersCount})`
+						: 'ProtonVPN'
+					: scanHitsCount > 0
+						? `${m.warpscout_radar_title()} (${scanHitsCount})`
+						: m.warpscout_radar_title(),
 		},
 		{
 			value: 'autopilot',
@@ -372,24 +390,49 @@
 		<!-- Два столбца: слева сканер узлов, справа автопилот с журналом подмен -->
 		<div class="cockpit-grid">
 			<div class="col-scanner" class:mobile-hidden={mobileSection !== 'radar'}>
-				<WarpScannerCard
-					scan={ws.scan}
-					engineAvailable={ws.engine.available}
-					hasAccount={!!account}
-					accountAddressV4={account?.addressV4 ?? ''}
-					{targets}
-					{usedIpv4}
-					{routes}
-					obfuscationSources={ws.obfuscationSources ?? []}
-					globalAwg={ws.config.awg}
-					scanInterface={scanIface}
-					{routeSummary}
-					autoRename={ws.config.autoRename !== false}
-					autopilotLocked={profilesDirty}
-					findJunkRunning={ws.findJunk?.running ?? false}
-					onchanged={refreshNow}
-					ontargetschanged={loadTargets}
-				/>
+				<div class="provider-bar">
+					<SegmentedControl
+						value={scannerProvider}
+						options={providerOptions}
+						ariaLabel="Провайдер сканера"
+						onchange={(v) => (scannerProvider = v)}
+					/>
+				</div>
+				{#if scannerProvider === 'warp'}
+					<WarpScannerCard
+						scan={ws.scan}
+						engineAvailable={ws.engine.available}
+						hasAccount={!!account}
+						accountAddressV4={account?.addressV4 ?? ''}
+						{targets}
+						{usedIpv4}
+						{routes}
+						obfuscationSources={ws.obfuscationSources ?? []}
+						globalAwg={ws.config.awg}
+						scanInterface={scanIface}
+						{routeSummary}
+						autoRename={ws.config.autoRename !== false}
+						autopilotLocked={profilesDirty}
+						findJunkRunning={ws.findJunk?.running ?? false}
+						onchanged={refreshNow}
+						ontargetschanged={loadTargets}
+					/>
+				{:else}
+					<ProtonScoutCard
+						proton={ws.proton ?? { servers: [], ports: [] }}
+						{targets}
+						{routes}
+						{usedIpv4}
+						scanInterface={scanIface}
+						{routeSummary}
+						globalAwg={ws.config.awg}
+						autopilotLocked={profilesDirty}
+						supportsAsc3={ws.supportsAsc3 ?? false}
+						supportsKernelAwg31={ws.supportsKernelAwg31 ?? false}
+						onchanged={refreshNow}
+						ontargetschanged={loadTargets}
+					/>
+				{/if}
 			</div>
 
 			<div class="col-autopilot" class:mobile-hidden={mobileSection !== 'autopilot'}>
@@ -469,6 +512,15 @@
 	.col-scanner,
 	.col-autopilot {
 		min-width: 0;
+	}
+	.col-scanner {
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+	}
+	.provider-bar {
+		display: flex;
+		align-items: center;
 	}
 	.banner {
 		display: flex;
