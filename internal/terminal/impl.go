@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 )
 
 const (
@@ -22,11 +23,10 @@ const (
 	// nechistogo-zавершённых awg-manager runs occupy slots one-by-one,
 	// up to 10 zombies. With a fixed port + killOrphanTtyd at startup,
 	// at most one ttyd process exists at any time.
-	ttydPort       = 7681
-	ttydBinary     = "ttyd"
-	loginBinary    = "login"
-	opkgBinary     = "opkg"
-	installTimeout = 120 * time.Second
+	ttydPort    = 7681
+	ttydBinary  = "ttyd"
+	loginBinary = "login"
+	opkgBinary  = "opkg"
 	// First start after opkg install can be noticeably slower on some Keenetic models.
 	startTimeout = 10 * time.Second
 	// Retry once to hide transient cold-start failures without masking persistent errors.
@@ -53,20 +53,13 @@ func (m *ManagerImpl) IsInstalled(ctx context.Context) bool {
 	return err == nil
 }
 
-// Install runs opkg install ttyd with a timeout.
+// Install runs opkg update and opkg install ttyd.
 func (m *ManagerImpl) Install(ctx context.Context) error {
 	m.log.AppLog(logging.LevelInfo, logGroup, logSubgroup, "install", "ttyd", "installing ttyd via opkg")
-	ctx, cancel := context.WithTimeout(ctx, installTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, opkgBinary, "install", "ttyd")
-	// opkg spawns wget children; without WaitDelay a child surviving the
-	// timeout kill keeps the output pipe open and CombinedOutput never returns.
-	cmd.WaitDelay = 5 * time.Second
-	output, err := cmd.CombinedOutput()
+	output, err := opkg.InstallFresh(ctx, opkgBinary, "ttyd")
 	if err != nil {
-		m.log.AppLog(logging.LevelWarn, logGroup, logSubgroup, "install", "ttyd", fmt.Sprintf("opkg install failed: %s", string(output)))
-		return fmt.Errorf("opkg install ttyd failed: %s: %w", string(output), err)
+		m.log.AppLog(logging.LevelWarn, logGroup, logSubgroup, "install", "ttyd", "opkg install failed: "+output)
+		return fmt.Errorf("opkg install ttyd failed: %w: %.2048s", err, output)
 	}
 	m.log.AppLog(logging.LevelInfo, logGroup, logSubgroup, "install", "ttyd", "ttyd installed successfully")
 	return nil

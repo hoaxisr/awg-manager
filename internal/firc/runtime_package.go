@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 )
 
 // RuntimePackageName — пакет рантайма (AWGM Route).
@@ -34,6 +36,9 @@ var runtimeVersionPattern = regexp.MustCompile(`^[0-9][A-Za-z0-9.+~_-]{0,95}$`)
 func validRuntimeVersion(s string) bool { return runtimeVersionPattern.MatchString(s) }
 
 type RuntimePackageManager interface {
+	// Refresh обновляет списки пакетов. Зовётся до остановки и снятия рантайма;
+	// откат и восстановление ставят уже стоявшую версию и обходятся без него.
+	Refresh(context.Context) error
 	Install(context.Context, string) error
 	Remove(context.Context, string) error
 	Version(context.Context, string) (string, error)
@@ -55,6 +60,8 @@ func (OpkgRuntimeManager) CheckEnvironment() error {
 	}
 	return nil
 }
+
+func (OpkgRuntimeManager) Refresh(ctx context.Context) error { return opkg.Update(ctx, opkgBin) }
 
 func readRuntimeIPKControl(ipkPath string) (name, version string, err error) {
 	raw, err := os.ReadFile(ipkPath)
@@ -539,6 +546,8 @@ func (i *OnDemandInstaller) packageOperation(ctx context.Context, action string,
 	if err := persistRuntimeIPKCache(cache, data, spec); err != nil {
 		return err
 	}
+	// Провал не отменяет установку: зависимости могут уже стоять (F933).
+	refreshErr := i.packages.Refresh(ctx)
 	// Загрузка шла минутами: за это время могли поставить сторонний firc.
 	if err := i.checkNotForeign(); err != nil {
 		return err
@@ -574,7 +583,7 @@ func (i *OnDemandInstaller) packageOperation(ctx context.Context, action string,
 		mutated = false
 	}()
 	if err := i.packages.Install(ctx, ipk); err != nil {
-		return fmt.Errorf("opkg failed; verified reinstall required: %w", err)
+		return fmt.Errorf("opkg failed; verified reinstall required: %w", errors.Join(err, refreshErr))
 	}
 	i.setProgress(.85)
 	version, err := i.packages.Version(ctx, RuntimePackageName)

@@ -108,7 +108,8 @@ func (h *TerminalHandler) Install(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log.AppLog(logging.LevelInfo, "terminal", "", "install", "ttyd", "install requested via API")
-	if err := h.manager.Install(r.Context()); err != nil {
+	// Закрытая вкладка не должна убивать opkg посреди транзакции; таймауты — внутри.
+	if err := h.manager.Install(context.WithoutCancel(r.Context())); err != nil {
 		h.log.AppLog(logging.LevelWarn, "terminal", "", "install", "ttyd", "failed: "+err.Error())
 		response.InternalError(w, err.Error())
 		return
