@@ -1482,6 +1482,13 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		pingSnapshot = h.pingCheckHandler.PublishSnapshot
 	}
 
+	// Interface stays nil without an operator: a typed nil would not be nil.
+	var fircRuntime localdeps.FIRCRuntime
+	if s.fircHandler != nil {
+		if op := s.fircHandler.Operator(); op != nil {
+			fircRuntime = op
+		}
+	}
 	local := localdeps.New(localdeps.Config{
 		Version:         s.config.Version,
 		InstanceID:      s.instanceID,
@@ -1517,6 +1524,8 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		RouterRefs:      routerRefs,
 		Clash:           clashForMcp,
 		SystemInfo:      h.systemHandler.InfoData,
+		FIRC:            fircRuntime,
+		RoutingEngine:   s.settings.CachedRoutingEngine,
 		Resolve:         resolveHost,
 		Bus:             bus,
 

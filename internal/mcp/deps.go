@@ -378,5 +378,10 @@ type Deps interface {
 	// service records it among the rejected entries and returns no error.
 	AddSingboxSubscriptionServer(ctx context.Context, id, shareLink string) (SingboxServerAdded, error)
 
+	// FIRCStatus observes the selected managed runtime, falling back to saved
+	// configuration. A saved row never carries live or active outbound data.
+	// offset is the index of the first group returned.
+	FIRCStatus(ctx context.Context, offset int) (FIRCStatus, error)
+
 	OpenAPISpec() []byte
 }

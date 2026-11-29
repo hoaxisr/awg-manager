@@ -25,6 +25,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/diagnostics"
 	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/firc"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/managed"
 	"github.com/hoaxisr/awg-manager/internal/managed/peerip"
@@ -64,6 +65,15 @@ type (
 		CheckDelay(ctx context.Context, tag string) (int, error)
 		AddTunnels(ctx context.Context, linksText string) ([]singbox.TunnelInfo, []singbox.BatchError, error)
 		RemoveTunnel(ctx context.Context, tag string) error
+	}
+	// FIRCRuntime is the read-only subset of *firc.Operator MCP uses.
+	FIRCRuntime interface {
+		CheckNotForeign() error
+		IsRecoveryRequired() bool
+		IsRestartRequired() bool
+		IsRunning(ctx context.Context) bool
+		Client() *firc.Client
+		LoadGroupsFile() ([]firc.Group, error)
 	}
 	// ManagedServers is the subset of *managed.Service the peer tools use.
 	ManagedServers interface {
@@ -267,6 +277,11 @@ type Config struct {
 	// not answer, makes every RuntimeKnown false.
 	Clash      ClashState
 	SystemInfo func() map[string]interface{}
+	// FIRC and RoutingEngine serve get_firc_status. A nil FIRC makes it
+	// report AWGM Route unavailable (a typed nil is not nil); a nil
+	// RoutingEngine leaves the engine selection unknown.
+	FIRC          FIRCRuntime
+	RoutingEngine func() (string, bool)
 	// Resolve looks a hostname up. Injected rather than called directly so
 	// tests need no network; nil disables explain_route's subnet leg.
 	Resolve func(ctx context.Context, host string) ([]string, error)

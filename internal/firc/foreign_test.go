@@ -480,7 +480,7 @@ func foreignSilent(sbDir string) map[string]func(context.Context, *Operator) {
 var foreignInert = map[string]bool{
 	"CheckNotForeign": true, "Client": true, "ConfigDir": true, "ConfigPath": true, "DNSProxyEndpoint": true,
 	"DefaultEngineHooks": true, "ForeignFirc": true, "GroupsPath": true, "HasProductionEngineHooks": true,
-	"InboundPort": true, "IsRecoveryRequired": true, "KeenCloudProvider": true, "LockRuntimeMutation": true,
+	"InboundPort": true, "IsRecoveryRequired": true, "IsRestartRequired": true, "KeenCloudProvider": true, "LockRuntimeMutation": true,
 	"ManuallyDisabled": true, "MigrationJournalPath": true, "RecoveryInfo": true, "RecoveryMarkerInfo": true,
 	"RecoveryMarkerPath": true, "RecoveryReason": true, "RecoveryTombstonePath": true, "TunnelsPath": true,
 	"SetClient": true, "SetDefaultEngineHooks": true, "SetDirSyncHook": true, "SetForceKernelNetfilter": true,

@@ -20,7 +20,24 @@ type logsOut struct {
 	Entries []LogEntry `json:"entries"`
 }
 
+type fircStatusIn struct {
+	Offset int `json:"offset,omitempty" jsonschema:"index of the first group returned"`
+}
+
 func registerSystemTools(s *mcp.Server, d Deps) {
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "get_firc_status",
+		Description: "Read AWGM Route (FIRC) engine selection, runtime availability and routing groups, up to 32 per call (page with offset). " +
+			"Only activeOutbound confirms an egress. Inspect groupsSource and groupsComplete before concluding a group is absent.",
+		Annotations: readOnly("AWGM Route status"),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in fircStatusIn) (*mcp.CallToolResult, FIRCStatus, error) {
+		if in.Offset < 0 {
+			return nil, FIRCStatus{}, fmt.Errorf("offset must not be negative")
+		}
+		out, err := d.FIRCStatus(ctx, in.Offset)
+		return nil, out, err
+	})
+
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_system_status",
 		Description: "Router and daemon overview: version, boot phase, WAN interfaces, sing-box state, auth mode, and the raw system info (model, firmware, memory, kernel module).",
