@@ -63,20 +63,21 @@ const (
 // Account — учётная запись Cloudflare WARP в открытом виде (в памяти).
 // На диске PrivateKey и Token лежат зашифрованными (см. store.go).
 type Account struct {
-	ID            string    `json:"id"`
-	Token         string    `json:"-"`
-	PrivateKey    string    `json:"-"`
-	PublicKey     string    `json:"publicKey"`
-	PeerPublicKey string    `json:"peerPublicKey"`
-	AddressV4     string    `json:"addressV4"`
-	AddressV6     string    `json:"addressV6,omitempty"`
-	ClientID      string    `json:"clientId,omitempty"` // base64, 3 байта reserved
-	AccountType   string    `json:"accountType,omitempty"`
-	WarpPlus      bool      `json:"warpPlus"`
-	HasToken      bool      `json:"hasToken"`
-	Imported      bool      `json:"imported,omitempty"`
-	License       string    `json:"-"`
-	CreatedAt     time.Time `json:"createdAt"`
+	ID                string    `json:"id"`
+	Token             string    `json:"-"`
+	PrivateKey        string    `json:"-"`
+	PublicKey         string    `json:"publicKey"`
+	PeerPublicKey     string    `json:"peerPublicKey"`
+	AddressV4         string    `json:"addressV4"`
+	AddressV6         string    `json:"addressV6,omitempty"`
+	ClientID          string    `json:"clientId,omitempty"` // base64, 3 байта reserved
+	AccountType       string    `json:"accountType,omitempty"`
+	WarpPlus          bool      `json:"warpPlus"`
+	LicenseUnverified bool      `json:"licenseUnverified,omitempty"`
+	HasToken          bool      `json:"hasToken"`
+	Imported          bool      `json:"imported,omitempty"`
+	License           string    `json:"-"`
+	CreatedAt         time.Time `json:"createdAt"`
 }
 
 // TunnelAccount — учётная запись WARP, заведённая под один туннель.

@@ -31,19 +31,20 @@ type Cipher interface {
 }
 
 type accountDisk struct {
-	ID               string    `json:"id"`
-	TokenCipher      string    `json:"tokenCipher"`
-	PrivateKeyCipher string    `json:"privateKeyCipher"`
-	LicenseCipher    string    `json:"licenseCipher,omitempty"`
-	PublicKey        string    `json:"publicKey"`
-	PeerPublicKey    string    `json:"peerPublicKey"`
-	AddressV4        string    `json:"addressV4"`
-	AddressV6        string    `json:"addressV6,omitempty"`
-	ClientID         string    `json:"clientId,omitempty"`
-	AccountType      string    `json:"accountType,omitempty"`
-	WarpPlus         bool      `json:"warpPlus"`
-	Imported         bool      `json:"imported,omitempty"`
-	CreatedAt        time.Time `json:"createdAt"`
+	ID                string    `json:"id"`
+	TokenCipher       string    `json:"tokenCipher"`
+	PrivateKeyCipher  string    `json:"privateKeyCipher"`
+	LicenseCipher     string    `json:"licenseCipher,omitempty"`
+	PublicKey         string    `json:"publicKey"`
+	PeerPublicKey     string    `json:"peerPublicKey"`
+	AddressV4         string    `json:"addressV4"`
+	AddressV6         string    `json:"addressV6,omitempty"`
+	ClientID          string    `json:"clientId,omitempty"`
+	AccountType       string    `json:"accountType,omitempty"`
+	WarpPlus          bool      `json:"warpPlus"`
+	LicenseUnverified bool      `json:"licenseUnverified,omitempty"`
+	Imported          bool      `json:"imported,omitempty"`
+	CreatedAt         time.Time `json:"createdAt"`
 }
 
 // tunnelAccountDisk — учётная запись, заведённая под один туннель.
@@ -158,7 +159,8 @@ func (s *Store) decryptAccount(d *accountDisk) (*Account, error) {
 		PublicKey: d.PublicKey, PeerPublicKey: d.PeerPublicKey,
 		AddressV4: d.AddressV4, AddressV6: d.AddressV6, ClientID: d.ClientID,
 		AccountType: d.AccountType, WarpPlus: d.WarpPlus,
-		HasToken: d.ID != "" && tok != "", Imported: d.Imported,
+		LicenseUnverified: d.LicenseUnverified,
+		HasToken:          d.ID != "" && tok != "", Imported: d.Imported,
 		CreatedAt: d.CreatedAt,
 	}, nil
 }
@@ -222,7 +224,7 @@ func (s *Store) encryptAccount(a *Account) (*accountDisk, error) {
 		ID: a.ID, TokenCipher: tok, PrivateKeyCipher: pk, LicenseCipher: lic,
 		PublicKey: a.PublicKey, PeerPublicKey: a.PeerPublicKey,
 		AddressV4: a.AddressV4, AddressV6: a.AddressV6, ClientID: a.ClientID,
-		AccountType: a.AccountType, WarpPlus: a.WarpPlus, Imported: a.Imported, CreatedAt: a.CreatedAt,
+		AccountType: a.AccountType, WarpPlus: a.WarpPlus, LicenseUnverified: a.LicenseUnverified, Imported: a.Imported, CreatedAt: a.CreatedAt,
 	}, nil
 }
 

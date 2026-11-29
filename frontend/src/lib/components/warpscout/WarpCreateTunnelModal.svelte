@@ -9,6 +9,7 @@
 		WarpAWGParams,
 		WarpFilters,
 		WarpHit,
+		WarpLicenseWarning,
 		WarpObfuscationSource,
 		WarpProtocol,
 		WarpRouteRef,
@@ -44,6 +45,15 @@
 		onclose: () => void;
 		ondone: () => void | Promise<void>;
 	}
+
+	const licenseWarnReason: Record<WarpLicenseWarning, () => string> = {
+		device_limit: m.warpscout_license_warn_device_limit,
+		invalid_key: m.warpscout_license_warn_invalid_key,
+		not_applied: m.warpscout_license_warn_not_applied,
+		unverified: m.warpscout_license_warn_unverified,
+		free_tier: m.warpscout_license_warn_free_tier,
+		no_key: m.warpscout_license_warn_no_key,
+	};
 
 	let {
 		hit,
@@ -181,6 +191,11 @@
 						? m.warpscout_created_with_auto({ name: created })
 						: m.warpscout_created_ok({ name: created }),
 			);
+			if (res.licenseWarning) {
+				notifications.warning(
+					m.warpscout_created_license_warn({ name: created, reason: licenseWarnReason[res.licenseWarning]() }),
+				);
+			}
 			onclose();
 			await ondone();
 		} catch (e) {
