@@ -22,6 +22,19 @@ type upgradeMockPackages struct {
 	failInstall     bool
 	failNextInstall bool
 	onInstall       func(ver string)
+	refreshes       int
+	onRefresh       func()
+}
+
+func (m *upgradeMockPackages) Refresh(context.Context) error {
+	m.mu.Lock()
+	m.refreshes++
+	onRefresh := m.onRefresh
+	m.mu.Unlock()
+	if onRefresh != nil {
+		onRefresh()
+	}
+	return nil
 }
 
 func (m *upgradeMockPackages) Version(_ context.Context, name string) (string, error) {
@@ -243,6 +256,7 @@ func TestOnDemandInstaller_UpgradeActiveRunningSuccess(t *testing.T) {
 
 	dl.onDownload = func(u string) { record("download:" + u) }
 	pm.onInstall = func(ver string) { record("install:" + ver) }
+	pm.onRefresh = func() { record("update") }
 	op.SetLifecycleHooks(
 		func(context.Context) error {
 			record("start")
@@ -274,7 +288,7 @@ func TestOnDemandInstaller_UpgradeActiveRunningSuccess(t *testing.T) {
 		t.Fatalf("Upgrade failed: %v", err)
 	}
 
-	wantOrder := []string{"download:" + specV2.PackageURL, "stop", "install:0.8.0-1", "start"}
+	wantOrder := []string{"download:" + specV2.PackageURL, "update", "stop", "install:0.8.0-1", "start"}
 	if !slices.Equal(events, wantOrder) {
 		t.Fatalf("unexpected operation sequence: got %v, want %v", events, wantOrder)
 	}
@@ -334,6 +348,11 @@ func TestOnDemandInstaller_UpgradeRollbackOnStartFailure(t *testing.T) {
 	}
 	if !strings.Contains(receiptDuringFirstBoot, `"0.7.0-1"`) || strings.Contains(receiptDuringFirstBoot, `"0.8.0-1"`) {
 		t.Fatalf("expected installed.json receipt to stay at 0.7.0-1 until post-start health check passes, got %q", receiptDuringFirstBoot)
+	}
+
+	// Посев и само обновление; откат без update.
+	if pm.refreshes != 2 || pm.installs != 3 {
+		t.Fatalf("refreshes=%d installs=%d, want 2 and 3", pm.refreshes, pm.installs)
 	}
 
 	st := inst.GetInstallStatus(ctx, op, true)

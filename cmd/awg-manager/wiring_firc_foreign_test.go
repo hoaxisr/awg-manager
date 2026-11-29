@@ -20,6 +20,8 @@ import (
 // countingRuntimeManager ловит обращения к opkg на старте.
 type countingRuntimeManager struct{ installs, removes int }
 
+func (m *countingRuntimeManager) Refresh(context.Context) error { return nil }
+
 func (m *countingRuntimeManager) Install(context.Context, string) error { m.installs++; return nil }
 func (m *countingRuntimeManager) Remove(context.Context, string) error  { m.removes++; return nil }
 func (m *countingRuntimeManager) Version(context.Context, string) (string, error) {
