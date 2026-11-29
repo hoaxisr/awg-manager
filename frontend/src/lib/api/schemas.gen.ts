@@ -1708,8 +1708,10 @@ const api_SingboxRouterDatRuleSetURLResponse: v.GenericSchema = v.looseObject({
 
 const api_SingboxRouterDesyncAdaptiveDTO: v.GenericSchema = v.looseObject({
 	max_attempts: v.optional(v.nullable(v.number())),
+	max_buffer: v.optional(v.nullable(v.number())),
 	max_concurrent: v.optional(v.nullable(v.number())),
 	max_entries: v.optional(v.nullable(v.number())),
+	network_id: v.optional(v.nullable(v.string())),
 	timeout: v.optional(v.nullable(v.string())),
 	ttl: v.optional(v.nullable(v.string())),
 });
@@ -1830,20 +1832,33 @@ const api_SingboxRouterOutboundDTO: v.GenericSchema = v.looseObject({
 	autottl: v.optional(v.nullable(v.boolean())),
 	bind_interface: v.optional(v.nullable(v.string())),
 	default: v.optional(v.nullable(v.string())),
+	fake_delay: v.optional(v.nullable(v.string())),
 	fake_host: v.optional(v.nullable(v.string())),
+	fake_placement: v.optional(v.nullable(v.string())),
 	fake_sni: v.optional(v.nullable(v.string())),
 	fake_sni_pool: v.optional(v.nullable(v.array(v.string()))),
+	fake_tls_random: v.optional(v.nullable(v.boolean())),
+	fake_tls_size: v.optional(v.nullable(v.number())),
+	fake_tls_template: v.optional(v.nullable(v.string())),
 	fooling: v.optional(v.nullable(v.string())),
+	hostfake_mode: v.optional(v.nullable(v.string())),
+	http_mod: v.optional(v.nullable(v.string())),
 	interval: v.optional(v.nullable(v.string())),
 	mode: v.optional(v.nullable(v.string())),
 	outbounds: v.optional(v.nullable(v.array(v.string()))),
 	preset: v.optional(v.nullable(v.string())),
+	quic_desync: v.optional(v.nullable(v.boolean())),
+	quic_order: v.optional(v.nullable(v.string())),
+	quic_repeats: v.optional(v.nullable(v.number())),
+	quic_split_pos: v.optional(v.nullable(v.string())),
 	repeats: v.optional(v.nullable(v.number())),
+	segment_order: v.optional(v.nullable(v.string())),
 	source: v.optional(v.nullable(v.string())),
 	split_pos: v.optional(v.nullable(v.string())),
 	strategy: v.optional(v.nullable(v.string())),
 	tag: v.optional(v.nullable(v.string())),
 	tlsrec_first: v.optional(v.nullable(v.boolean())),
+	tlsrec_pos: v.optional(v.nullable(v.string())),
 	tolerance: v.optional(v.nullable(v.number())),
 	ttl: v.optional(v.nullable(v.number())),
 	type: v.optional(v.nullable(v.string())),
@@ -2956,25 +2971,6 @@ const api_zapretStatusResponse: v.GenericSchema = v.looseObject({
 	zapretStatus: v.optional(v.nullable(v.lazy(() => zapret_Status))),
 });
 
-const autolistdetect_Candidate: v.GenericSchema = v.looseObject({
-	clientIP: v.optional(v.nullable(v.string())),
-	clientMAC: v.optional(v.nullable(v.string())),
-	correlationID: v.optional(v.nullable(v.string())),
-	coverage: v.optional(v.nullable(v.lazy(() => autolistdetect_CoverageEvidence))),
-	direct: v.optional(v.nullable(v.lazy(() => autolistdetect_CheckEvidence))),
-	firstAt: v.optional(v.nullable(v.string())),
-	id: v.optional(v.nullable(v.string())),
-	lastAt: v.optional(v.nullable(v.string())),
-	lastError: v.optional(v.nullable(v.string())),
-	reason: v.optional(v.nullable(v.string())),
-	state: v.optional(v.nullable(v.string())),
-	target: v.optional(v.nullable(v.lazy(() => autolistdetect_Target))),
-	targetInterface: v.optional(v.nullable(v.string())),
-	targetOutbound: v.optional(v.nullable(v.string())),
-	tunnel: v.optional(v.nullable(v.lazy(() => autolistdetect_CheckEvidence))),
-	wan: v.optional(v.nullable(v.lazy(() => autolistdetect_CheckEvidence))),
-});
-
 const autolistdetect_CheckEvidence: v.GenericSchema = v.looseObject({
 	bytes: v.optional(v.nullable(v.number())),
 	checkedAt: v.optional(v.nullable(v.string())),
@@ -2983,41 +2979,14 @@ const autolistdetect_CheckEvidence: v.GenericSchema = v.looseObject({
 	verdict: v.optional(v.nullable(v.string())),
 });
 
-const autolistdetect_CoverageEvidence: v.GenericSchema = v.looseObject({
-	covered: v.optional(v.nullable(v.boolean())),
-	detail: v.optional(v.nullable(v.string())),
-	durationMs: v.optional(v.nullable(v.number())),
-	excluded: v.optional(v.nullable(v.boolean())),
-});
-
-const autolistdetect_HistoryEntry: v.GenericSchema = v.looseObject({
-	action: v.optional(v.nullable(v.string())),
-	at: v.optional(v.nullable(v.string())),
-	clientIP: v.optional(v.nullable(v.string())),
-	clientMAC: v.optional(v.nullable(v.string())),
-	domain: v.optional(v.nullable(v.string())),
-	host: v.optional(v.nullable(v.string())),
-	interface: v.optional(v.nullable(v.string())),
-	ip: v.optional(v.nullable(v.string())),
-	network: v.optional(v.nullable(v.string())),
-	outbound: v.optional(v.nullable(v.string())),
-	port: v.optional(v.nullable(v.number())),
-	reason: v.optional(v.nullable(v.string())),
-	result: v.optional(v.nullable(v.string())),
-	source: v.optional(v.nullable(v.string())),
-	why: v.optional(v.nullable(v.string())),
-});
-
 const autolistdetect_Status: v.GenericSchema = v.looseObject({
 	activeChecks: v.optional(v.nullable(v.number())),
 	addsLimit: v.optional(v.nullable(v.number())),
 	addsUsedHour: v.optional(v.nullable(v.number())),
-	candidates: v.optional(v.nullable(v.array(v.lazy(() => autolistdetect_Candidate)))),
 	captureActive: v.optional(v.nullable(v.boolean())),
 	capturePaused: v.optional(v.nullable(v.boolean())),
 	enabled: v.optional(v.nullable(v.boolean())),
 	hasRemovedBackup: v.optional(v.nullable(v.boolean())),
-	history: v.optional(v.nullable(v.array(v.lazy(() => autolistdetect_HistoryEntry)))),
 	installed: v.optional(v.nullable(v.boolean())),
 	lastError: v.optional(v.nullable(v.string())),
 	lastWAN: v.optional(v.nullable(v.lazy(() => autolistdetect_CheckEvidence))),
@@ -3026,18 +2995,12 @@ const autolistdetect_Status: v.GenericSchema = v.looseObject({
 	queuedChecks: v.optional(v.nullable(v.number())),
 	resolveVia: v.optional(v.nullable(v.string())),
 	running: v.optional(v.nullable(v.boolean())),
+	setupRequired: v.optional(v.nullable(v.boolean())),
 	targetInterface: v.optional(v.nullable(v.string())),
 	targetOutbound: v.optional(v.nullable(v.string())),
 	updateAvailable: v.optional(v.nullable(v.boolean())),
 	version: v.optional(v.nullable(v.string())),
-});
-
-const autolistdetect_Target: v.GenericSchema = v.looseObject({
-	domain: v.optional(v.nullable(v.string())),
-	host: v.optional(v.nullable(v.string())),
-	ip: v.optional(v.nullable(v.string())),
-	network: v.optional(v.nullable(v.string())),
-	port: v.optional(v.nullable(v.number())),
+	waitingCandidates: v.optional(v.nullable(v.number())),
 });
 
 const backup_Snapshot: v.GenericSchema = v.looseObject({

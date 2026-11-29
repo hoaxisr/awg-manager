@@ -25,10 +25,14 @@ type AutolistHandler struct {
 	// nil — поле статуса остаётся false. Ошибка чтения снимка не валит
 	// статус: трактуется как «снимка нет», факт уходит в журнал.
 	hasRemovedBackup func(ctx context.Context) (bool, time.Time, error)
+	// logSync доталкивает журнал сателлита (/tmp/awgmautolist.log) по файловым
+	// событиям; Status остаётся дополнительным безопасным триггером.
+	logSync  *autolistLogSync
+	logWatch autolistLogWatcher
 }
 
 func NewAutolistHandler(svc *autolistdetect.Service) *AutolistHandler {
-	return &AutolistHandler{svc: svc}
+	return &AutolistHandler{svc: svc, logSync: &autolistLogSync{}}
 }
 
 // SetHasRemovedBackupProbe подключает проверку файла снимка удалённых
@@ -40,7 +44,32 @@ func (h *AutolistHandler) SetHasRemovedBackupProbe(fn func(ctx context.Context) 
 
 // SetLogger подключает журнал для диагностики отказов проверки снимка.
 func (h *AutolistHandler) SetLogger(appLogger logging.AppLogger) {
-	h.log = logging.NewScopedLogger(appLogger, logging.GroupRouting, logging.SubSingboxRouter)
+	h.log = logging.NewScopedLogger(appLogger, logging.GroupRouting, logging.SubAutolist)
+}
+
+func (h *AutolistHandler) StartLogWatcher() {
+	if h.logWatch != nil || h.logSync == nil {
+		return
+	}
+	path := h.logSync.path
+	if path == "" {
+		path = autolistLogDefaultPath
+	}
+	watcher := newAutolistLogWatcher(path, h.syncAutolistLog)
+	if err := watcher.start(); err != nil {
+		if h.log != nil {
+			h.log.Warn("autolist-log-watch", "", err.Error())
+		}
+		return
+	}
+	h.logWatch = watcher
+}
+
+func (h *AutolistHandler) StopLogWatcher() {
+	if h.logWatch != nil {
+		h.logWatch.stop()
+		h.logWatch = nil
+	}
 }
 
 // withRemovedBackup помечает статус флагом снимка; любая ошибка чтения —
@@ -65,7 +94,16 @@ type autolistStatusResponse struct {
 }
 
 func emptyAutolistStatus() *autolistdetect.Status {
-	return &autolistdetect.Status{Protocols: []string{}, Candidates: []autolistdetect.Candidate{}, History: []autolistdetect.HistoryEntry{}}
+	return &autolistdetect.Status{Protocols: []string{}}
+}
+
+// syncAutolistLog — best-effort доталкивание журнала сателлита в app-журнал:
+// отсутствие/ошибка файла означают просто «нет событий», статус не валит.
+func (h *AutolistHandler) syncAutolistLog() {
+	if h.logSync == nil {
+		return
+	}
+	h.logSync.sync(h.log)
 }
 
 // AutolistStatus returns process/capture state, candidates and history.
@@ -80,6 +118,7 @@ func (h *AutolistHandler) Status(w http.ResponseWriter, r *http.Request) {
 		response.MethodNotAllowed(w)
 		return
 	}
+	h.syncAutolistLog()
 	if h.svc == nil {
 		response.Success(w, autolistStatusResponse{AutolistStatus: h.withRemovedBackup(r.Context(), emptyAutolistStatus())})
 		return

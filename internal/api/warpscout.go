@@ -1691,6 +1691,9 @@ func (h *WarpScoutHandler) License(w http.ResponseWriter, r *http.Request) {
 	}
 	acct, err := h.svc.SetLicense(r.Context(), req.License)
 	if err != nil {
+		if h.log != nil {
+			h.log.Warn("license", "warp", err.Error())
+		}
 		h.fail(w, err)
 		return
 	}

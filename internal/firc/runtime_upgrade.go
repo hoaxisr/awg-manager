@@ -296,6 +296,9 @@ func (i *OnDemandInstaller) upgradeRuntimeLocked(ctx context.Context, op *Operat
 		}
 	}()
 
+	// До остановки рантайма, чтобы не удлинять простой; провал не отменяет
+	// обновление (F933).
+	refreshErr := i.packages.Refresh(ctx)
 	// Загрузка шла минутами: за это время могли поставить сторонний firc.
 	if err := i.checkNotForeign(); err != nil {
 		return err
@@ -314,7 +317,7 @@ func (i *OnDemandInstaller) upgradeRuntimeLocked(ctx context.Context, op *Operat
 	mutated = true
 	i.setProgress(0.6)
 	if err := i.packages.Install(ctx, ipk); err != nil {
-		return fmt.Errorf("opkg upgrade failed: %w", err)
+		return fmt.Errorf("opkg upgrade failed: %w", errors.Join(err, refreshErr))
 	}
 
 	i.setProgress(0.75)

@@ -17,6 +17,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	sysexec "github.com/hoaxisr/awg-manager/internal/sys/exec"
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
 )
 
@@ -281,11 +282,11 @@ func EnsureXtSetModule(ctx context.Context) error {
 // progressFn (called once per line, nil = silent). Returns the first
 // non-zero exit error, or nil on success.
 func InstallIPSet(ctx context.Context, progressFn func(line string)) error {
-	opkg, err := findOpkg()
+	bin, err := findOpkg()
 	if err != nil {
 		return err
 	}
-	args := []string{"install", "ipset"}
+	args := []string{"ipset"}
 	ipsetHealth.mu.Lock()
 	brokenDetected := ipsetHealth.broken
 	ipsetHealth.mu.Unlock()
@@ -293,25 +294,12 @@ func InstallIPSet(ctx context.Context, progressFn func(line string)) error {
 		// Пакет установлен, но бинарь не исполняется (битая установка
 		// Entware) — голый `opkg install` для установленного пакета no-op,
 		// лечит только переустановка.
-		args = []string{"--force-reinstall", "install", "ipset"}
+		args = []string{"--force-reinstall", "ipset"}
 	}
-	// We use RunWithOptions with a long timeout — opkg downloads packages
-	// and can take 30-60s on slow WAN.
-	res, err := sysexec.RunWithOptions(ctx, opkg, args,
-		sysexec.Options{Timeout: 120e9}) // 120s
-	if res != nil && progressFn != nil {
-		combined := res.Stdout
-		if res.Stderr != "" {
-			combined += res.Stderr
-		}
-		for _, line := range strings.Split(combined, "\n") {
-			if l := strings.TrimSpace(line); l != "" {
-				progressFn(l)
-			}
-		}
-	}
-	if err != nil {
-		return sysexec.FormatError(res, err)
+	// Один update на действие: conntrack ниже ставится по тому же списку.
+	updErr := opkg.Update(ctx, bin)
+	if err := opkgInstall(ctx, bin, progressFn, args...); err != nil {
+		return errors.Join(err, updErr)
 	}
 	// Invalidate the cached result so subsequent IsIPSetAvailable calls
 	// reflect the newly installed binary.
@@ -322,7 +310,7 @@ func InstallIPSet(ctx context.Context, progressFn func(line string)) error {
 	// connections to expire. Failure here is non-fatal — the bypass guard
 	// works without it, just with delayed effect on established flows.
 	if !IsConntrackAvailable() {
-		_ = InstallConntrackTools(ctx, progressFn)
+		_ = installConntrack(ctx, bin, progressFn)
 	}
 	return nil
 }
@@ -355,34 +343,37 @@ func IsConntrackAvailable() bool { return ConntrackBinary() != "" }
 // Keenetic Entware ships it as package "conntrack"; some feeds use
 // "conntrack-tools" instead — we try both.
 func InstallConntrackTools(ctx context.Context, progressFn func(line string)) error {
-	opkg, err := findOpkg()
+	bin, err := findOpkg()
 	if err != nil {
 		return err
 	}
+	updErr := opkg.Update(ctx, bin)
+	if err := installConntrack(ctx, bin, progressFn); err != nil {
+		return errors.Join(err, updErr)
+	}
+	return nil
+}
+
+func installConntrack(ctx context.Context, bin string, progressFn func(line string)) error {
 	for _, pkg := range []string{"conntrack", "conntrack-tools"} {
-		if err := opkgInstall(ctx, opkg, pkg, progressFn); err == nil {
+		if err := opkgInstall(ctx, bin, progressFn, pkg); err == nil {
 			return nil
 		}
 	}
 	return fmt.Errorf("opkg install conntrack: package not found in feed")
 }
 
-func opkgInstall(ctx context.Context, opkg, pkg string, progressFn func(line string)) error {
-	res, err := sysexec.RunWithOptions(ctx, opkg, []string{"install", pkg},
-		sysexec.Options{Timeout: 120e9})
-	if res != nil && progressFn != nil {
-		combined := res.Stdout
-		if res.Stderr != "" {
-			combined += res.Stderr
-		}
-		for _, line := range strings.Split(combined, "\n") {
+func opkgInstall(ctx context.Context, bin string, progressFn func(line string), args ...string) error {
+	out, err := opkg.Install(ctx, bin, args...)
+	if progressFn != nil {
+		for _, line := range strings.Split(out, "\n") {
 			if l := strings.TrimSpace(line); l != "" {
 				progressFn(l)
 			}
 		}
 	}
 	if err != nil {
-		return sysexec.FormatError(res, err)
+		return fmt.Errorf("%w: %.2048s", err, out)
 	}
 	return nil
 }

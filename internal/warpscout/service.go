@@ -236,9 +236,36 @@ type ApplyRequest struct {
 
 // ApplyResult — итог применения.
 type ApplyResult struct {
-	Tunnel        *TunnelRef `json:"tunnel"`
-	ProfileID     string     `json:"profileId,omitempty"`
-	AccountReused bool       `json:"accountReused,omitempty"`
+	Tunnel         *TunnelRef     `json:"tunnel"`
+	ProfileID      string         `json:"profileId,omitempty"`
+	AccountReused  bool           `json:"accountReused,omitempty"`
+	LicenseWarning LicenseWarning `json:"licenseWarning,omitempty"`
+}
+
+// LicenseWarning — почему туннель остался без подтверждённого WARP+. Текст
+// строит UI на языке пользователя; подробности ошибки идут в журнал.
+type LicenseWarning string
+
+const (
+	LicenseWarnDeviceLimit LicenseWarning = "device_limit"
+	LicenseWarnInvalidKey  LicenseWarning = "invalid_key"
+	LicenseWarnNotApplied  LicenseWarning = "not_applied"
+	LicenseWarnUnverified  LicenseWarning = "unverified"
+	LicenseWarnFreeTier    LicenseWarning = "free_tier"
+	LicenseWarnNoKey       LicenseWarning = "no_key"
+)
+
+func licenseWarningFor(err error) LicenseWarning {
+	var se *apiStatusError
+	if errors.As(err, &se) && se.isApplicableLicenseStatus() {
+		switch {
+		case isLicenseDeviceLimitError(se.CFCode, se.CFMessage):
+			return LicenseWarnDeviceLimit
+		case isInvalidLicenseError(se.CFCode, se.CFMessage):
+			return LicenseWarnInvalidKey
+		}
+	}
+	return LicenseWarnNotApplied
 }
 
 // ExportRequest — собрать .conf для найденного эндпоинта без создания туннеля.
@@ -806,7 +833,7 @@ func (s *Service) RegisterWithOptions(ctx context.Context, opts RegisterOptions)
 		return nil, err
 	}
 	keepOld := false
-	if old != nil && old.WarpPlus && acct.ID != old.ID {
+	if old != nil && (old.WarpPlus || old.LicenseUnverified || shouldCarryLicense(old)) && acct.ID != old.ID {
 		keepOld = !s.carryLicense(ctx, opts, old, acct)
 	}
 	if old != nil && strings.TrimSpace(old.AddressV4) != "" && old.AddressV4 != DefaultTunnelIPv4 {
@@ -817,13 +844,88 @@ func (s *Service) RegisterWithOptions(ctx context.Context, opts RegisterOptions)
 	}
 	if old != nil && old.ID != "" && old.Token != "" && old.ID != acct.ID && !oldNotFound {
 		if keepOld {
-			s.logWarn("register", "warp", "Прежняя регистрация с WARP+ у Cloudflare не снята")
+			s.logWarn("register", "warp", "Прежняя регистрация с лицензией у Cloudflare не снята")
 		} else {
 			s.dropRegistration(old)
 		}
 	}
 	s.logInfo("register", "warp", "Зарегистрирована учётная запись Cloudflare WARP")
 	return s.d.Store.Account(), nil
+}
+
+// shouldCarryLicense сообщает, нужно ли переносить сохранённый ключ лицензии
+// основной учётной записи на новую регистрацию.
+func shouldCarryLicense(primary *Account) bool {
+	if primary == nil || strings.TrimSpace(primary.License) == "" {
+		return false
+	}
+	// Imported: в файле (например wgcf-account.toml) тарифа может не быть, и
+	// импорт пишет "free" по умолчанию — это не ответ Cloudflare.
+	if primary.WarpPlus || primary.LicenseUnverified || primary.Imported {
+		return true
+	}
+	// Не переносим автосгенерированный или подтверждённый бесплатный ключ (account_type="free"),
+	// но сохраняем совместимость с записями, где License задана без AccountType.
+	return !strings.EqualFold(strings.TrimSpace(primary.AccountType), "free")
+}
+
+// applyLicenseToAccount выполняет двухфазную привязку ключа лицензии:
+// сначала PUT /reg/{id}/account, затем чтение тарифа GET /reg/{id}/account.
+// При сбое GET после успешного PUT повторяется только GET по резервным маршрутам;
+// даже если GET не прошёл нигде, ключ всё равно сохраняется на записи, чтобы не
+// потерять уже привязанное в Cloudflare устройство.
+func (s *Service) applyLicenseToAccount(ctx context.Context, opts RegisterOptions, a *Account, license string) (verifyErr error, err error) {
+	license = strings.TrimSpace(license)
+	if license == "" {
+		return nil, fmt.Errorf("%w: пустой ключ лицензии", ErrInvalidInput)
+	}
+	var (
+		putAcc  accountMeta
+		getAcc  accountMeta
+		gotMeta bool
+	)
+	putErr := s.doAccountOpWithBase(ctx, opts, func(hc *http.Client, base string) error {
+		meta, pErr := putLicenseWithBase(ctx, hc, a, license, base)
+		if pErr != nil {
+			return pErr
+		}
+		putAcc = meta
+		// PUT уже принят Cloudflare: пробуем сразу прочитать тариф тем же рабочим клиентом.
+		if gm, gErr := getAccountMetaWithBase(ctx, hc, a, base); gErr == nil {
+			getAcc = gm
+			gotMeta = true
+		} else {
+			verifyErr = gErr
+		}
+		return nil
+	})
+	if putErr != nil {
+		return nil, putErr
+	}
+	if !gotMeta && ctx.Err() == nil && shouldRetryFallback(verifyErr) {
+		if retryErr := s.doAccountOpWithBase(ctx, opts, func(hc *http.Client, base string) error {
+			gm, gErr := getAccountMetaWithBase(ctx, hc, a, base)
+			if gErr != nil {
+				return gErr
+			}
+			getAcc = gm
+			gotMeta = true
+			return nil
+		}); retryErr != nil {
+			verifyErr = retryErr
+		} else {
+			verifyErr = nil
+		}
+	}
+	var getPtr *accountMeta
+	if gotMeta {
+		getPtr = &getAcc
+	}
+	applyLicenseMeta(a, license, putAcc, getPtr)
+	if verifyErr != nil && strings.TrimSpace(opts.ProxyURL) != "" {
+		verifyErr = SanitizeProxyError(verifyErr, opts.ProxyURL)
+	}
+	return verifyErr, nil
 }
 
 // carryLicense переносит WARP+ на новую регистрацию; false — перенести не вышло,
@@ -835,15 +937,17 @@ func (s *Service) carryLicense(ctx context.Context, opts RegisterOptions, old, f
 		s.logWarn("register", "warp", "Лицензия WARP+ не перенесена: записи, созданной через relay, её ключ не передаётся")
 		return false
 	}
-	if old.License == "" {
+	if strings.TrimSpace(old.License) == "" {
 		s.logWarn("register", "warp", "Лицензия WARP+ не перенесена: её ключ неизвестен")
 		return false
 	}
-	if err := s.doAccountOpWithBase(ctx, opts, func(hc *http.Client, base string) error {
-		return applyLicenseWithBase(ctx, hc, fresh, old.License, base)
-	}); err != nil {
+	verifyErr, err := s.applyLicenseToAccount(ctx, opts, fresh, old.License)
+	if err != nil {
 		s.logWarn("register", "warp", "Лицензия WARP+ к новой регистрации не применена: "+err.Error())
 		return false
+	}
+	if fresh.LicenseUnverified {
+		s.logWarn("register", "warp", "Лицензия WARP+ отправлена для новой регистрации, но подтвердить тариф не удалось: "+verifyErr.Error())
 	}
 	return true
 }
@@ -900,10 +1004,12 @@ func (s *Service) dropRegistration(prev *Account) {
 // туннель. Общий ключ у нескольких туннелей Cloudflare не обслуживает: при
 // трёх туннелях на ключе рукопожатие проходит, а данные не идут (#1192,
 // стенд 13.11.2026). Лицензия WARP+ основной записи переносится лучшим
-// усилием — у ключа лицензии есть предел устройств.
-func (s *Service) registerTunnelAccount(ctx context.Context, primary *Account) (*Account, error) {
+// усилием — у ключа лицензии есть предел устройств; если перенос не удался или
+// тариф не подтвердился, возвращается непустой код предупреждения для UI.
+func (s *Service) registerTunnelAccount(ctx context.Context) (*Account, LicenseWarning, error) {
 	s.acctMu.Lock()
 	defer s.acctMu.Unlock()
+	primary := s.d.Store.Account()
 	var fresh *Account
 	if err := s.doAccountOpWithBase(ctx, RegisterOptions{}, func(hc *http.Client, base string) error {
 		reg, err := registerAccountWithBase(ctx, hc, base)
@@ -913,16 +1019,28 @@ func (s *Service) registerTunnelAccount(ctx context.Context, primary *Account) (
 		fresh = reg
 		return nil
 	}); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if primary != nil && primary.License != "" {
-		if err := s.doAccountOpWithBase(ctx, RegisterOptions{}, func(hc *http.Client, base string) error {
-			return applyLicenseWithBase(ctx, hc, fresh, primary.License, base)
-		}); err != nil {
+	if shouldCarryLicense(primary) {
+		verifyErr, err := s.applyLicenseToAccount(ctx, RegisterOptions{}, fresh, primary.License)
+		switch {
+		case err != nil:
 			s.logWarn("register", "warp", "Лицензия WARP+ к учётной записи туннеля не применена: "+err.Error())
+			return fresh, licenseWarningFor(err), nil
+		case fresh.LicenseUnverified:
+			s.logWarn("register", "warp", "Лицензия WARP+ для туннеля: ключ отправлен, но подтвердить тариф не удалось: "+verifyErr.Error())
+			return fresh, LicenseWarnUnverified, nil
+		case !fresh.WarpPlus:
+			s.logWarn("register", "warp", "Лицензия WARP+ для туннеля: Cloudflare оставил бесплатный тариф (WARP Free)")
+			return fresh, LicenseWarnFreeTier, nil
 		}
+		return fresh, "", nil
 	}
-	return fresh, nil
+	if primary != nil && (primary.WarpPlus || primary.LicenseUnverified) {
+		s.logWarn("register", "warp", "Лицензия WARP+ к учётной записи туннеля не применена: ключ не сохранён в текущей учётной записи")
+		return fresh, LicenseWarnNoKey, nil
+	}
+	return fresh, "", nil
 }
 
 func (s *Service) isStoredSlotAccount(a *Account) bool {
@@ -1095,6 +1213,10 @@ func (s *Service) collectTunnelAccounts(ctx context.Context) {
 
 // SetLicense привязывает ключ WARP+.
 func (s *Service) SetLicense(ctx context.Context, license string) (*Account, error) {
+	license = strings.TrimSpace(license)
+	if license == "" {
+		return nil, fmt.Errorf("%w: пустой ключ лицензии", ErrInvalidInput)
+	}
 	s.acctMu.Lock()
 	defer s.acctMu.Unlock()
 	acct := s.d.Store.Account()
@@ -1104,15 +1226,18 @@ func (s *Service) SetLicense(ctx context.Context, license string) (*Account, err
 	if acct.ID == "" || acct.Token == "" || !acct.HasToken {
 		return nil, fmt.Errorf("%w: импортированный аккаунт без токена Cloudflare не поддерживает привязку лицензии WARP+ — импортируйте JSON/TOML с токеном или перерегистрируйтесь", ErrInvalidInput)
 	}
-	if err := s.doAccountOpWithBase(ctx, RegisterOptions{}, func(hc *http.Client, base string) error {
-		return applyLicenseWithBase(ctx, hc, acct, license, base)
-	}); err != nil {
+	verifyErr, err := s.applyLicenseToAccount(ctx, RegisterOptions{}, acct, license)
+	if err != nil {
 		return nil, err
 	}
 	if err := s.d.Store.SetAccount(acct); err != nil {
 		return nil, err
 	}
-	s.logInfo("license", "warp", fmt.Sprintf("Лицензия применена: тип %s, WARP+=%v", acct.AccountType, acct.WarpPlus))
+	if acct.LicenseUnverified {
+		s.logWarn("license", "warp", "Ключ лицензии отправлен в Cloudflare, но подтвердить тариф WARP+ не удалось: "+verifyErr.Error())
+	} else {
+		s.logInfo("license", "warp", fmt.Sprintf("Лицензия применена: тип %s, WARP+=%v", acct.AccountType, acct.WarpPlus))
+	}
 	return s.d.Store.Account(), nil
 }
 
@@ -1965,6 +2090,7 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 	}
 	var ref *TunnelRef
 	var accountReused bool
+	var licenseWarning LicenseWarning
 	var createOpts CreateOptions
 	switch req.Action {
 	case "create":
@@ -2105,6 +2231,9 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 					// регистрацию сняли бы после его удаления.
 					s.logWarn("apply", name, "Учётная запись туннеля не сохранена: "+err.Error())
 				}
+				if curAcct.LicenseUnverified {
+					licenseWarning = LicenseWarnUnverified
+				}
 				return created, nil
 			}()
 			if err != nil {
@@ -2113,10 +2242,11 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 			accountReused = true
 		} else {
 			s.collectTunnelAccounts(ctx)
-			regAcct, regErr := s.registerTunnelAccount(ctx, acct)
+			regAcct, licWarn, regErr := s.registerTunnelAccount(ctx)
 			if regErr != nil {
 				return nil, fmt.Errorf("учётная запись WARP для туннеля (если Cloudflare API недоступен, включите опцию «Использовать текущий аккаунт» в окне создания): %w", regErr)
 			}
+			licenseWarning = licWarn
 			created, err := s.d.Tunnels.Create(ctx, req.Mode, name, buildTunConf(regAcct, addrV4), createOpts)
 			if err != nil {
 				s.dropRegistration(regAcct)
@@ -2181,7 +2311,7 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 	default:
 		return nil, fmt.Errorf("%w: action должен быть create или swap", ErrInvalidInput)
 	}
-	res := &ApplyResult{Tunnel: ref, AccountReused: accountReused}
+	res := &ApplyResult{Tunnel: ref, AccountReused: accountReused, LicenseWarning: licenseWarning}
 	if req.EnableAutopilot && ref != nil {
 		cfg := s.d.Store.Config()
 		filters := DefaultFilters()

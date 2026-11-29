@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/ndms/transport"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/cloudagent"
 )
@@ -405,7 +406,7 @@ func isProcessAlive(substrings ...string) bool {
 	return false
 }
 
-type rciRootSnapshot struct {
+type rciServersSnapshot struct {
 	WireguardServer struct {
 		Config struct {
 			Enable bool   `json:"enable"`
@@ -448,24 +449,38 @@ type rciRootSnapshot struct {
 	} `json:"crypto"`
 }
 
-func fetchKeeneticRCISnapshot(ctx context.Context) (rciRootSnapshot, bool) {
-	var snap rciRootSnapshot
+// fetchRCIServers читает только разделы VPN-серверов установленных компонентов
+// (соответствие — из веб-интерфейса прошивки). Всё дерево `GET /rci/` ради них
+// стоило ~0,7 с против ~12 мс на раздел (стенд 5.02.B.5, 28.11.2026).
+func (op *Operator) fetchRCIServers(ctx context.Context) (rciServersSnapshot, bool) {
+	var snap rciServersSnapshot
+	if op.rci == nil {
+		return snap, false
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://127.0.0.1:79/rci/", nil)
-	if err != nil {
-		return snap, false
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return snap, false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return snap, false
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return snap, false
+	for _, s := range []struct {
+		path       string
+		components []string // хватает любого
+		dst        any
+	}{
+		{"/show/rc/wireguard-server", []string{"wireguard-server"}, &snap.WireguardServer},
+		{"/show/rc/sstp-server", []string{"sstp-server"}, &snap.SstpServer},
+		{"/show/rc/vpn-server", []string{"vpnserver"}, &snap.VpnServer},
+		{"/show/rc/oc-server", []string{"ocserver"}, &snap.OcServer},
+		{"/show/rc/crypto", []string{"vpnserver-l2tp", "virtual-ip-server"}, &snap.Crypto},
+	} {
+		if !slices.ContainsFunc(s.components, op.hasComponent) {
+			continue
+		}
+		raw, err := op.rci.GetRaw(reqCtx, s.path)
+		var httpErr *transport.HTTPError
+		if errors.As(err, &httpErr) && httpErr.Status == http.StatusNotFound {
+			continue // раздела нет — остальные от этого не зависят
+		}
+		if err != nil || json.Unmarshal(raw, s.dst) != nil {
+			return rciServersSnapshot{}, false
+		}
 	}
 	return snap, true
 }
@@ -626,7 +641,7 @@ func (op *Operator) ListAvailableServers(ctx context.Context) []InboundServerIte
 		openfluxUp = isProcessAlive("openflux")
 	}
 
-	rci, rciOK := fetchKeeneticRCISnapshot(ctx)
+	rci, rciOK := op.fetchRCIServers(ctx)
 	wgSysUp := isNetInterfaceUp("nwg0")
 	wgSysSubnet := "172.16.6.0/24"
 	sstpUp := false
