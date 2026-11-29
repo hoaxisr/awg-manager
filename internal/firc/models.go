@@ -904,6 +904,7 @@ type Group struct {
 	Interface  GroupInterface    `json:"interface" yaml:"interface"`
 	Enable     bool              `json:"enable" yaml:"enable"`
 	Color      string            `json:"color,omitempty" yaml:"color,omitempty"`
+	IconURL    *string           `json:"iconUrl,omitempty" yaml:"-"`
 	Block      string            `json:"block,omitempty" yaml:"block,omitempty"`
 	Cloudflare bool              `json:"cloudflare,omitempty" yaml:"cloudflare,omitempty"`
 	Live       bool              `json:"live,omitempty" yaml:"-"`
@@ -1276,4 +1277,5 @@ type ExtConfig struct {
 	// GroupLinks — группа → прокси-группа, чью проверку она наследует. nil (null в
 	// файле) — связи ещё не выводились; присланное через PUT /ext не принимается.
 	GroupLinks map[string]string `json:"groupLinks"`
+	GroupIcons map[string]string `json:"groupIcons,omitempty"`
 }

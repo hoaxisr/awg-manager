@@ -312,6 +312,7 @@ func (h *FircHandler) RegisterRoutes(mux *http.ServeMux, auth func(http.HandlerF
 	mux.HandleFunc("POST /api/firc/tunnels/normalize-source", guarded(h.handleNormalizeSource))
 	mux.HandleFunc("GET /api/firc/groups", guarded(h.handleGetGroups))
 	mux.HandleFunc("PUT /api/firc/groups", guarded(h.handlePutGroups))
+	mux.HandleFunc("PUT /api/firc/group-icons", guarded(h.handlePutGroupIcon))
 	mux.HandleFunc("POST /api/firc/migrate", guarded(h.handleMigrate))
 	mux.HandleFunc("GET /api/firc/migrate/state", guarded(h.handleGetMigrateState))
 	mux.HandleFunc("PUT /api/firc/migrate/state", guarded(h.handlePutMigrateState))
@@ -1177,7 +1178,7 @@ func (h *FircHandler) handleGetGroups(w http.ResponseWriter, r *http.Request) {
 	if !h.isExplicitlyUnselected() && h.op.IsRunning(r.Context()) {
 		groups, err := h.op.Client().GetGroups(r.Context(), true)
 		if err == nil {
-			response.Success(w, groups)
+			response.Success(w, h.op.EnrichGroupsWithIcons(groups))
 			return
 		}
 	}
@@ -1189,7 +1190,7 @@ func (h *FircHandler) handleGetGroups(w http.ResponseWriter, r *http.Request) {
 	if groups == nil {
 		groups = []firc.Group{}
 	}
-	response.Success(w, groups)
+	response.Success(w, h.op.EnrichGroupsWithIcons(groups))
 }
 
 func (h *FircHandler) handlePutGroups(w http.ResponseWriter, r *http.Request) {
@@ -1210,13 +1211,17 @@ func (h *FircHandler) handlePutGroups(w http.ResponseWriter, r *http.Request) {
 		err     error
 	)
 	if h.isExplicitlyUnselected() {
-		updated, err = h.op.StageGroupsOfflineWithLinks(payload.Groups, payload.GroupLinks)
+		updated, err = h.op.StageGroupsOfflineWithLinksAndIcons(payload.Groups, payload.GroupLinks)
 	} else {
-		updated, err = h.op.ApplyGroupsWithLinks(r.Context(), payload.Groups, payload.GroupLinks)
+		updated, err = h.op.ApplyGroupsWithLinksAndIcons(r.Context(), payload.Groups, payload.GroupLinks)
 	}
 	if err != nil {
 		if errors.Is(err, firc.ErrRecoveryRequired) {
 			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "RECOVERY_REQUIRED")
+			return
+		}
+		if errors.Is(err, firc.ErrInvalidGroupIcon) {
+			response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "BAD_REQUEST")
 			return
 		}
 		var invalid *firc.GroupValidationError
@@ -1227,7 +1232,50 @@ func (h *FircHandler) handlePutGroups(w http.ResponseWriter, r *http.Request) {
 		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "APPLY_GROUPS_FAILED")
 		return
 	}
+	if updated == nil {
+		updated = []firc.Group{}
+	}
 	response.Success(w, updated)
+}
+
+func (h *FircHandler) handlePutGroupIcon(w http.ResponseWriter, r *http.Request) {
+	if h.op == nil {
+		response.ErrorWithStatus(w, http.StatusServiceUnavailable, "firc operator not initialized", "UNAVAILABLE")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 512*1024)
+	var payload struct {
+		GroupID string `json:"groupId"`
+		IconURL string `json:"iconUrl"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		response.ErrorWithStatus(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
+		return
+	}
+	groupID := strings.TrimSpace(payload.GroupID)
+	if groupID == "" {
+		response.ErrorWithStatus(w, http.StatusBadRequest, "groupId is required", "BAD_REQUEST")
+		return
+	}
+	if err := h.op.SetGroupIcon(r.Context(), groupID, payload.IconURL); err != nil {
+		if writeForeignFirc(w, err) {
+			return
+		}
+		if errors.Is(err, firc.ErrRecoveryRequired) {
+			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "RECOVERY_REQUIRED")
+			return
+		}
+		if errors.Is(err, firc.ErrInvalidGroupIcon) {
+			response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "BAD_REQUEST")
+			return
+		}
+		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "SET_GROUP_ICON_FAILED")
+		return
+	}
+	response.Success(w, map[string]string{
+		"groupId": groupID,
+		"iconUrl": strings.TrimSpace(payload.IconURL),
+	})
 }
 
 func (h *FircHandler) handleMigrate(w http.ResponseWriter, r *http.Request) {
@@ -1904,9 +1952,9 @@ func (h *FircHandler) handleV1Proxy(w http.ResponseWriter, r *http.Request) {
 			err     error
 		)
 		if h.isExplicitlyUnselected() {
-			updated, err = h.op.StageGroupsOfflineWithLinks(payload.Groups, payload.GroupLinks)
+			updated, err = h.op.StageGroupsOfflineWithLinksAndIcons(payload.Groups, payload.GroupLinks)
 		} else {
-			updated, err = h.op.ApplyGroupsWithLinks(r.Context(), payload.Groups, payload.GroupLinks)
+			updated, err = h.op.ApplyGroupsWithLinksAndIcons(r.Context(), payload.Groups, payload.GroupLinks)
 		}
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
@@ -1914,7 +1962,7 @@ func (h *FircHandler) handleV1Proxy(w http.ResponseWriter, r *http.Request) {
 			var invalid *firc.GroupValidationError
 			if errors.Is(err, firc.ErrRecoveryRequired) {
 				status = http.StatusConflict
-			} else if errors.As(err, &invalid) {
+			} else if errors.Is(err, firc.ErrInvalidGroupIcon) || errors.As(err, &invalid) {
 				status = http.StatusBadRequest
 			}
 			w.WriteHeader(status)
@@ -2032,6 +2080,9 @@ func (h *FircHandler) handleV1Proxy(w http.ResponseWriter, r *http.Request) {
 		req.Host = "unix"
 		req.URL.Path = "/api/v1" + cleanSubPath
 		req.URL.RawPath = ""
+		if req.Method == http.MethodGet && cleanSubPath == "/groups" {
+			req.Header.Del("Accept-Encoding")
+		}
 	}
 	if r.Method == http.MethodGet && cleanSubPath == "/system/interfaces" {
 		proxy.ModifyResponse = func(resp *http.Response) error {
@@ -2145,6 +2196,57 @@ func (h *FircHandler) handleV1Proxy(w http.ResponseWriter, r *http.Request) {
 			resp.Header.Set("Content-Length", strconv.Itoa(len(modified)))
 			return nil
 		}
+	} else if r.Method == http.MethodGet && cleanSubPath == "/groups" {
+		proxy.ModifyResponse = func(resp *http.Response) error {
+			if resp.StatusCode != http.StatusOK || resp.Body == nil || h.op == nil {
+				return nil
+			}
+			raw, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil {
+				return err
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				resp.Body = io.NopCloser(bytes.NewReader(raw))
+				return nil
+			}
+			groupsSlice, ok := payload["groups"].([]any)
+			if !ok {
+				resp.Body = io.NopCloser(bytes.NewReader(raw))
+				return nil
+			}
+			icons := h.op.GroupIconsMap()
+			if len(icons) == 0 {
+				resp.Body = io.NopCloser(bytes.NewReader(raw))
+				return nil
+			}
+			changed := false
+			for _, item := range groupsSlice {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				id, _ := m["id"].(string)
+				if icon, has := icons[strings.TrimSpace(id)]; has && icon != "" {
+					m["iconUrl"] = icon
+					changed = true
+				}
+			}
+			if !changed {
+				resp.Body = io.NopCloser(bytes.NewReader(raw))
+				return nil
+			}
+			modified, err := json.Marshal(payload)
+			if err != nil {
+				resp.Body = io.NopCloser(bytes.NewReader(raw))
+				return nil
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(modified))
+			resp.ContentLength = int64(len(modified))
+			resp.Header.Set("Content-Length", strconv.Itoa(len(modified)))
+			return nil
+		}
 	}
 	proxy.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, err error) {
 		rw.Header().Set("Content-Type", "application/json")
@@ -2214,7 +2316,7 @@ func (h *FircHandler) serveOfflineV1Read(w http.ResponseWriter, r *http.Request,
 		if groups == nil {
 			groups = []firc.Group{}
 		}
-		payload = map[string]any{"groups": groups}
+		payload = map[string]any{"groups": h.op.EnrichGroupsWithIcons(groups)}
 	case cleanSubPath == "/groups/list/catalog":
 		payload = map[string]any{
 			"generated": "",

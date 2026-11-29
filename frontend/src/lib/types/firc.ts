@@ -269,6 +269,7 @@ export interface FircGroup {
 	interface: string | string[];
 	enable: boolean;
 	color?: string;
+	iconUrl?: string;
 	devices?: FircDeviceSelector;
 	list?: FircGroupList | null;
 	rules: FircRule[];
@@ -733,6 +734,7 @@ export interface FircExtConfig {
 	availableServers?: FircInboundServerItem[];
 	/** Группа → прокси-группа, чью проверку она наследует; меняется сохранением групп. */
 	groupLinks?: Record<string, string> | null;
+	groupIcons?: Record<string, string>;
 }
 
 export interface FircMonitorDomainStat {

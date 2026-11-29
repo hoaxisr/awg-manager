@@ -2,10 +2,14 @@
 	import { untrack } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { Button, Badge, Toggle, Modal } from '$lib/components/ui';
+	import { IconPickerModal, ServiceIcon } from '$lib/components/dnsroutes';
+	import { presetCatalog } from '$lib/stores/presets';
+	import { formatIconUrlHint } from '$lib/utils/custom-icon';
 	import { LayoutGrid } from 'lucide-svelte';
 	import { searchFircCatalog } from '$lib/utils/fircCatalogSearch';
 	import {
 		PROXY_GROUP_IFACE_PREFIX,
+		groupCatalogIconSlug,
 		intervalOptions,
 		type GroupForm,
 		type ProxyGroupSelectOption,
@@ -70,11 +74,19 @@
 	// Ошибка формы молчит, пока пользователь ничего не изменил и не пробовал применить.
 	let openedForm = $state('');
 	let attempted = $state(false);
+	let iconPickerOpen = $state(false);
 	$effect.pre(() => {
-		if (!open) return;
+		if (!open) {
+			iconPickerOpen = false;
+			return;
+		}
 		openedForm = untrack(() => JSON.stringify(form));
 		attempted = false;
+		iconPickerOpen = false;
 	});
+	let catalogIconSlug = $derived(
+		groupCatalogIconSlug($presetCatalog, form.listEnabled ? form.listUrl : undefined),
+	);
 	let stalePgSelected = $derived(
 		form.iface.startsWith(PROXY_GROUP_IFACE_PREFIX) &&
 			!proxyGroupOptions.some((o) => o.value === form.iface),
@@ -104,6 +116,32 @@
 	size="lg"
 >
 	<div class="modal-form">
+		<div class="field icon-form-group">
+			<!-- svelte-ignore a11y_label_has_associated_control -->
+			<label class="lbl">{m.routing_ip_icon()}</label>
+			<div class="icon-row">
+				<ServiceIcon
+					name={form.name.trim() || m.firc_groups_unnamed()}
+					iconUrl={form.iconUrl}
+					iconSlug={catalogIconSlug}
+					size={40}
+				/>
+				<div class="icon-meta">
+					<div class="icon-src" title={form.iconUrl || undefined}>
+						{form.iconUrl
+							? formatIconUrlHint(form.iconUrl)
+							: catalogIconSlug
+								? m.firc_groups_icon_from_catalog()
+								: m.routing_ip_icon_auto()}
+					</div>
+					<div class="icon-hint">{m.firc_groups_icon_formats_hint()}</div>
+				</div>
+				<Button variant="secondary" size="sm" onclick={() => (iconPickerOpen = true)}>
+					{form.iconUrl ? m.routing_ip_card_change_icon() : m.routing_ip_icon_choose()}
+				</Button>
+			</div>
+		</div>
+
 		<div class="form-grid-2">
 			<div class="field">
 				<label class="lbl" for="firc-gm-name">{m.firc_groups_form_name()}</label>
@@ -281,6 +319,17 @@
 	{/snippet}
 </Modal>
 
+<IconPickerModal
+	open={iconPickerOpen}
+	iconUrl={form.iconUrl}
+	ruleName={form.name.trim() || m.firc_groups_unnamed()}
+	onclose={() => (iconPickerOpen = false)}
+	onapply={(newUrl) => {
+		form.iconUrl = newUrl ?? undefined;
+		iconPickerOpen = false;
+	}}
+/>
+
 <style>
 	.inp {
 		padding: 5px 9px;
@@ -349,6 +398,12 @@
 		font-size: 11.5px;
 		color: var(--text-secondary);
 		font-weight: 500;
+	}
+
+	.icon-form-group .icon-src {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.hint {

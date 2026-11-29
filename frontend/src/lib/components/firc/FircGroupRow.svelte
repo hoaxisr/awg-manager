@@ -16,7 +16,7 @@
 		X,
 		Copy,
 	} from 'lucide-svelte';
-	import ServiceTile from '$lib/components/sb-router/ServiceTile.svelte';
+	import { ServiceIcon } from '$lib/components/dnsroutes';
 	import {
 		devicesBadgeText,
 		formatTimestamp,
@@ -37,7 +37,7 @@
 		isFirst: boolean;
 		isLast: boolean;
 		rt: FircGroupsRuntime;
-		serviceKey: string;
+		iconSlug?: string;
 		probingIfaces: Record<string, boolean>;
 		probingGroups: Record<string, boolean>;
 		selectMode: boolean;
@@ -47,6 +47,7 @@
 		pickerOpen: boolean;
 		showOthers: boolean;
 		ontoggleSelected: () => void;
+		onpickicon: () => void;
 		onmove: (delta: -1 | 1) => void;
 		ontoggleExpand: () => void;
 		ontogglePicker: () => void;
@@ -69,7 +70,7 @@
 		isFirst,
 		isLast,
 		rt,
-		serviceKey,
+		iconSlug,
 		probingIfaces,
 		probingGroups,
 		selectMode,
@@ -79,6 +80,7 @@
 		pickerOpen,
 		showOthers,
 		ontoggleSelected,
+		onpickicon,
 		onmove,
 		ontoggleExpand,
 		ontogglePicker,
@@ -140,11 +142,16 @@
 		<div class="group-head-line">
 			<div class="tile-with-status" title={groupStatusTooltip(rt.liveMap, group)}>
 				<StatusDot variant={groupStatusDotVariant(rt.liveMap, group)} size="sm" />
-				<ServiceTile
-					{serviceKey}
-					name={group.name}
-					sub=""
-				/>
+				<button
+					type="button"
+					class="icon-btn"
+					onclick={onpickicon}
+					title={m.firc_groups_icon_pick_tip()}
+					aria-label={m.firc_groups_icon_pick_aria({ name: group.name })}
+				>
+					<ServiceIcon name={group.name} iconUrl={group.iconUrl} {iconSlug} size={36} />
+				</button>
+				<strong class="group-title-name">{group.name}</strong>
 			</div>
 
 			<div class="group-badges-row">
@@ -347,7 +354,7 @@
 		grid-template-columns: 24px 18px minmax(200px, 1fr) auto;
 		gap: 6px 8px;
 		align-items: center;
-		padding: 7px 10px;
+		padding: 4px 10px;
 		min-width: 0;
 	}
 
@@ -404,6 +411,7 @@
 		flex-direction: column;
 		align-items: flex-start;
 		gap: 4px;
+		padding: 5px 2px 4px;
 		min-width: 0;
 		overflow: hidden;
 	}
@@ -420,10 +428,43 @@
 	.tile-with-status {
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
+		gap: 8px;
 		flex-shrink: 1;
 		min-width: 0;
 		max-width: 100%;
+	}
+
+	.icon-btn {
+		padding: 0;
+		border: 0;
+		background: transparent;
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		border-radius: 10px;
+		flex-shrink: 0;
+		transition: transform 0.14s, filter 0.14s;
+	}
+
+	.icon-btn:hover {
+		transform: translateY(-1px);
+		filter: brightness(1.08);
+	}
+
+	.icon-btn:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+	}
+
+	.group-title-name {
+		font-size: 0.92rem;
+		font-weight: 700;
+		color: var(--text-heading, var(--text-primary));
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		min-width: 0;
 	}
 
 	.group-badges-row {

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { Button, Badge, IconButton, StatusDot } from '$lib/components/ui';
+	import { ServiceIcon } from '$lib/components/dnsroutes';
 	import { ArrowRight, RefreshCw, Zap } from 'lucide-svelte';
 	import { formatProbeLatency, probeLatencyTone } from '$lib/utils/fircFallback';
 	import {
@@ -25,11 +26,13 @@
 		group: FircGroup;
 		orderStr: string;
 		rt: FircGroupsRuntime;
+		iconSlug?: string;
 		probingIfaces: Record<string, boolean>;
 		probingGroups: Record<string, boolean>;
 		selectMode: boolean;
 		selected: boolean;
 		ontoggleSelected: () => void;
+		onpickicon: () => void;
 		onprobe: (ids: string[], opts?: FircProbeOptions) => void;
 		onopenRules: () => void;
 		onopenSettings: () => void;
@@ -39,11 +42,13 @@
 		group,
 		orderStr,
 		rt,
+		iconSlug,
 		probingIfaces,
 		probingGroups,
 		selectMode,
 		selected,
 		ontoggleSelected,
+		onpickicon,
 		onprobe,
 		onopenRules,
 		onopenSettings,
@@ -80,6 +85,15 @@
 			/>
 		{/if}
 		<span class="compact-priority" title={m.firc_groups_rule_priority()}>{orderStr}</span>
+		<button
+			type="button"
+			class="icon-btn"
+			onclick={onpickicon}
+			title={m.firc_groups_icon_pick_tip()}
+			aria-label={m.firc_groups_icon_pick_aria({ name: group.name })}
+		>
+			<ServiceIcon name={group.name} iconUrl={group.iconUrl} {iconSlug} size={32} />
+		</button>
 		<StatusDot variant={groupStatusDotVariant(rt.liveMap, group)} size="sm" />
 		<strong>{group.name}</strong>
 		<Badge variant={group.enable ? 'muted' : 'warning'} size="xs">{group.enable ? m.firc_groups_enabled() : m.firc_groups_disabled()}</Badge>
@@ -190,7 +204,30 @@
 
 	.compact-group-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
 
-	.compact-group-heading strong { overflow-wrap: anywhere; flex: 1; min-width: 100px; }
+	.compact-group-heading strong { overflow-wrap: anywhere; flex: 1; min-width: 80px; }
+
+	.icon-btn {
+		padding: 0;
+		border: 0;
+		background: transparent;
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		border-radius: 10px;
+		flex-shrink: 0;
+		transition: transform 0.14s, filter 0.14s;
+	}
+
+	.icon-btn:hover {
+		transform: translateY(-1px);
+		filter: brightness(1.08);
+	}
+
+	.icon-btn:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+	}
 
 	.compact-priority, .compact-group-meta { font-size: .75rem; color: var(--text-muted); }
 
