@@ -14,7 +14,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/connections"
 	"github.com/hoaxisr/awg-manager/internal/diagnostics"
 	"github.com/hoaxisr/awg-manager/internal/events"
-	"github.com/hoaxisr/awg-manager/internal/firc"
 	"github.com/hoaxisr/awg-manager/internal/ipinspect"
 	"github.com/hoaxisr/awg-manager/internal/mcp"
 	"github.com/hoaxisr/awg-manager/internal/mcp/localdeps"
@@ -1483,13 +1482,14 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		pingSnapshot = h.pingCheckHandler.PublishSnapshot
 	}
 
-	var fircOp *firc.Operator
+	// Interface stays nil without an operator: a typed nil would not be nil.
+	var fircRuntime localdeps.FIRCRuntime
 	if s.fircHandler != nil {
-		fircOp = s.fircHandler.Operator()
+		if op := s.fircHandler.Operator(); op != nil {
+			fircRuntime = op
+		}
 	}
 	local := localdeps.New(localdeps.Config{
-		FIRC:            fircOp,
-		RoutingEngine:   s.settings.CachedRoutingEngine,
 		Version:         s.config.Version,
 		InstanceID:      s.instanceID,
 		BootInProgress:  s.bootStatusFn,
@@ -1524,6 +1524,8 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		RouterRefs:      routerRefs,
 		Clash:           clashForMcp,
 		SystemInfo:      h.systemHandler.InfoData,
+		FIRC:            fircRuntime,
+		RoutingEngine:   s.settings.CachedRoutingEngine,
 		Resolve:         resolveHost,
 		Bus:             bus,
 

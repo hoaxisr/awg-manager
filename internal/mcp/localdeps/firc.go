@@ -12,12 +12,15 @@ import (
 
 const maxFIRCGroups = 32
 
-func (l *Local) FIRCStatus(ctx context.Context) (mcpsrv.FIRCStatus, error) {
+func (l *Local) FIRCStatus(ctx context.Context, offset int) (mcpsrv.FIRCStatus, error) {
 	op := l.c.FIRC
 	if op == nil {
 		return mcpsrv.FIRCStatus{}, errUnavailable("AWGM Route")
 	}
 	if err := op.CheckNotForeign(); err != nil {
+		if errors.Is(err, firc.ErrForeignFirc) {
+			return mcpsrv.FIRCStatus{}, errors.New("a third-party FIRC is installed on this router: it is managed by its own interface, AWGM Route does not report it")
+		}
 		return mcpsrv.FIRCStatus{}, errors.New("could not verify AWGM ownership of the FIRC runtime")
 	}
 
@@ -26,6 +29,7 @@ func (l *Local) FIRCStatus(ctx context.Context) (mcpsrv.FIRCStatus, error) {
 		GroupsSource:     "unknown",
 		Groups:           []mcpsrv.FIRCGroupStatus{},
 		RecoveryRequired: op.IsRecoveryRequired(),
+		RestartRequired:  op.IsRestartRequired(),
 	}
 	if l.c.RoutingEngine != nil {
 		if engine, known := l.c.RoutingEngine(); known {
@@ -61,8 +65,10 @@ func (l *Local) FIRCStatus(ctx context.Context) (mcpsrv.FIRCStatus, error) {
 
 	total := len(groups)
 	out.GroupsTotal = &total
-	out.GroupsComplete = total <= maxFIRCGroups
-	for _, g := range groups[:min(total, maxFIRCGroups)] {
+	start := min(offset, total)
+	end := min(start+maxFIRCGroups, total)
+	out.GroupsComplete = start == 0 && end == total
+	for _, g := range groups[start:end] {
 		out.Groups = append(out.Groups, fircGroupStatus(g, out.GroupsSource == "runtime"))
 	}
 	return out, nil
@@ -82,9 +88,9 @@ func fircGroupStatus(g firc.Group, fromRuntime bool) mcpsrv.FIRCGroupStatus {
 		return row
 	}
 	row.Live = &g.Live
-	// fircd can echo interface[0] as active on a non-live group. The dns
-	// and block targets are actions and have no egress interface.
-	if g.Enable && g.Live && g.Active != "block" && g.Active != firc.DNSOnlyInterface {
+	// fircd can echo interface[0] as active on a non-live group. The dns,
+	// block and blackhole targets are actions and have no egress interface.
+	if g.Enable && g.Live && g.Active != "block" && g.Active != "blackhole" && g.Active != firc.DNSOnlyInterface {
 		row.ActiveOutbound = sanitizeLabel(g.Active)
 	}
 	return row

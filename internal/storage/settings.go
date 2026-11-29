@@ -1140,9 +1140,6 @@ func (s *SettingsStore) Get() (*Settings, error) {
 // CachedRoutingEngine reads the selected engine without triggering Load,
 // which can migrate settings or create a default file.
 func (s *SettingsStore) CachedRoutingEngine() (string, bool) {
-	if s == nil {
-		return "", false
-	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.settings == nil {

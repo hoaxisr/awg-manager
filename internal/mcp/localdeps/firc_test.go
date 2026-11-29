@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -55,7 +56,7 @@ func TestFIRCStatusSources(t *testing.T) {
 			}))
 			defer srv.Close()
 			op.SetClient(firc.NewHTTPClient(srv.URL, srv.Client()))
-			out, err := New(Config{FIRC: op, RoutingEngine: func() (string, bool) { return tc.engine, tc.engine != "" }}).FIRCStatus(t.Context())
+			out, err := New(Config{FIRC: op, RoutingEngine: func() (string, bool) { return tc.engine, tc.engine != "" }}).FIRCStatus(t.Context(), 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -100,7 +101,7 @@ func TestFIRCStatusEmptySavedInventory(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			out, err := New(Config{FIRC: op}).FIRCStatus(t.Context())
+			out, err := New(Config{FIRC: op}).FIRCStatus(t.Context(), 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -120,6 +121,7 @@ func TestFIRCStatusLivePage(t *testing.T) {
 		{ID: "dns", Enable: true, Live: true, Active: "dns", Interface: firc.GroupInterface{"dns"}},
 		{ID: "block", Enable: true, Live: true, Active: "block", Interface: firc.GroupInterface{"block"}},
 		{ID: "no-active", Enable: true, Live: true, Interface: firc.GroupInterface{"tun0"}},
+		{ID: "blackhole", Enable: true, Live: true, Active: "blackhole", Interface: firc.GroupInterface{"blackhole"}},
 	}
 	for len(groups) <= maxFIRCGroups {
 		groups = append(groups, firc.Group{ID: fmt.Sprint(len(groups))})
@@ -133,7 +135,7 @@ func TestFIRCStatusLivePage(t *testing.T) {
 	}))
 	defer srv.Close()
 	op.SetClient(firc.NewHTTPClient(srv.URL, srv.Client()))
-	out, err := New(Config{FIRC: op, RoutingEngine: func() (string, bool) { return "firc", true }}).FIRCStatus(t.Context())
+	out, err := New(Config{FIRC: op, RoutingEngine: func() (string, bool) { return "firc", true }}).FIRCStatus(t.Context(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,14 +145,57 @@ func TestFIRCStatusLivePage(t *testing.T) {
 	for i, want := range []struct {
 		live   *bool
 		active string
-	}{{ptr(true), "tun1"}, {ptr(false), ""}, {nil, ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}} {
+	}{{ptr(true), "tun1"}, {ptr(false), ""}, {nil, ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}} {
 		got := out.Groups[i]
 		if !reflect.DeepEqual(got.Live, want.live) || got.ActiveOutbound != want.active || !reflect.DeepEqual(got.ConfiguredOutbounds, []string(groups[i].Interface)) {
 			t.Errorf("group %+v", got)
 		}
 	}
+	tail, err := New(Config{FIRC: op, RoutingEngine: func() (string, bool) { return "firc", true }}).FIRCStatus(t.Context(), maxFIRCGroups)
+	if err != nil || tail.GroupsComplete || len(tail.Groups) != 1 || tail.Groups[0].ID != groups[maxFIRCGroups].ID {
+		t.Fatalf("second page %+v %v", tail, err)
+	}
+	past, err := New(Config{FIRC: op, RoutingEngine: func() (string, bool) { return "firc", true }}).FIRCStatus(t.Context(), len(groups)+1)
+	if err != nil || len(past.Groups) != 0 {
+		t.Fatalf("page past the end %+v %v", past, err)
+	}
 	data, err := json.Marshal(out)
 	if err != nil || strings.Contains(string(data), "secret.invalid") {
 		t.Fatal("unsafe status output", err)
+	}
+}
+
+func TestFIRCStatusForeignAndRecovery(t *testing.T) {
+	root := t.TempDir()
+	conf := filepath.Join(root, "opt/etc/firc")
+	list := filepath.Join(root, "opt/lib/opkg/info/firc.list")
+	for path, body := range map[string]string{
+		list:                                 "/opt/bin/fircd\n",
+		filepath.Join(root, "opt/bin/fircd"): "elf",
+		filepath.Join(conf, "recovery-state.json"):    `{"required":true,"reason":"old switch","timestampUnixMs":1}`,
+		filepath.Join(conf, "migration-journal.json"): `{"version":1}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	op := firc.NewOperator(firc.Options{ConfigDir: conf, Foreign: firc.NewForeignDetector(root)})
+	local := New(Config{FIRC: op})
+	if _, err := local.FIRCStatus(t.Context(), 0); err == nil || !strings.Contains(err.Error(), "third-party FIRC") {
+		t.Fatalf("foreign runtime: %v", err)
+	}
+	// The third-party package is gone, the daemon has not been restarted.
+	if err := os.Remove(list); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "opt/bin/fircd")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := local.FIRCStatus(t.Context(), 0)
+	if err != nil || !out.RestartRequired || !out.RecoveryRequired {
+		t.Fatalf("deferred recovery %+v %v", out, err)
 	}
 }

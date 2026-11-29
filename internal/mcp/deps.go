@@ -7,9 +7,6 @@ import "context"
 // Implementations return plain errors with user-facing messages: tools
 // forward err.Error() to the model verbatim.
 type Deps interface {
-	// FIRCStatus observes the selected managed runtime, falling back to saved
-	// configuration. A saved row never carries live or active outbound data.
-	FIRCStatus(ctx context.Context) (FIRCStatus, error)
 	SystemStatus(ctx context.Context) (SystemStatus, error)
 
 	ListTunnels(ctx context.Context) ([]TunnelSummary, error)
@@ -380,6 +377,11 @@ type Deps interface {
 	// subscription does not take as a server is an error, even where the
 	// service records it among the rejected entries and returns no error.
 	AddSingboxSubscriptionServer(ctx context.Context, id, shareLink string) (SingboxServerAdded, error)
+
+	// FIRCStatus observes the selected managed runtime, falling back to saved
+	// configuration. A saved row never carries live or active outbound data.
+	// offset is the index of the first group returned.
+	FIRCStatus(ctx context.Context, offset int) (FIRCStatus, error)
 
 	OpenAPISpec() []byte
 }

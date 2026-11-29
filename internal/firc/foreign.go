@@ -303,6 +303,9 @@ func (o *Operator) foreignPresent() bool {
 // каталога: до перезапуска мутации и после ухода стороннего закрыты.
 func (o *Operator) deferRecovery() { o.recoveryDeferred.Store(true) }
 
+// IsRestartRequired — восстановление отложено до перезапуска AWG Manager.
+func (o *Operator) IsRestartRequired() bool { return o.recoveryDeferred.Load() }
+
 // ForeignFirc описывает сторонний firc или возвращает nil.
 func (o *Operator) ForeignFirc() *ForeignFirc {
 	if o == nil {
