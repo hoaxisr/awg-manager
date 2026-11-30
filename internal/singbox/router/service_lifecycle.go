@@ -2009,18 +2009,13 @@ func (s *ServiceImpl) Reconcile(ctx context.Context) error {
 	// Уборка ingress-ссылок на исчезнувшие устройства — до диспатча по режиму:
 	// список общий на fakeip и policy-tun, и мусор в нём одинаково вреден обоим.
 	s.healIngressRefs(sr)
-	// Ручной стоп, процесс не работает и от маршрутизации ничего не поднято (её
-	// сняли при запуске AWGM Route или она не вставала): Enable отсюда ждал бы
-	// выключенный процесс всё окно загрузки на каждом тике. Вернёт её тик после
-	// запуска пользователем.
+	// Ручной стоп, процесс не работает и перехвата нет (его сняли при запуске
+	// AWGM Route или он не вставал): Enable отсюда ждал бы выключенный процесс
+	// всё окно загрузки на каждом тике. Вернёт его тик после запуска
+	// пользователем.
 	if sr.Enabled && settings.SingboxManuallyStopped && s.deps.Singbox != nil {
-		if running, _ := s.deps.Singbox.IsRunning(); !running {
-			s.mu.Lock()
-			idle := !s.hasActiveRouterResourcesLocked(ctx, settings)
-			s.mu.Unlock()
-			if idle {
-				return nil
-			}
+		if running, _ := s.deps.Singbox.IsRunning(); !running && !s.interceptionPresent(ctx, settings) {
+			return nil
 		}
 	}
 	var reconcileErr error
@@ -2070,6 +2065,20 @@ func (s *ServiceImpl) Reconcile(ctx context.Context) error {
 		}
 	}
 	return reconcileErr
+}
+
+// interceptionPresent — стоят ли цепочки перехвата или удержан OpkgTun режима.
+// Обход KeenDNS и слоты сюда не входят: они живут и без перехвата. Неснятое
+// состояние считается «стоят», чтобы reconcile разобрался сам.
+func (s *ServiceImpl) interceptionPresent(ctx context.Context, settings *storage.Settings) bool {
+	if settings.OpkgTun != nil && settings.OpkgTun.Provisioned {
+		return true
+	}
+	if s.deps.IPTables == nil {
+		return false
+	}
+	live, err := s.deps.IPTables.probeAll(ctx)
+	return err != nil || live.anyChain || live.installed
 }
 
 // routerSlotEnabled reports whether 20-router.json currently lives in
