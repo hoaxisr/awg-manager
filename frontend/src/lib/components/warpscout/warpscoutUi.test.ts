@@ -29,6 +29,7 @@ import {
 	routeDisplayLabel,
 	sampleBarHeight,
 	sanitizeConfig,
+	sanitizeFilters,
 	sanitizeInt,
 	sectionEqual,
 	setProfileEnabled,
@@ -591,5 +592,63 @@ describe('warpscoutUi', () => {
 		expect(sectionEqual(def, config({ autoRename: true }), 'profiles')).toBe(true);
 		expect(sectionEqual(def, off, 'profiles')).toBe(false);
 		expect(withSection(def, off, 'profiles').autoRename).toBe(false);
+	});
+
+	it('sanitizes adaptive filter bounds and tracks profile dirty state cleanly', () => {
+		const clampedLow = sanitizeFilters({ ...defaultFilters(0), adaptive: true, searchSeconds: 2 });
+		expect(clampedLow.adaptive).toBe(true);
+		expect(clampedLow.searchSeconds).toBe(12);
+
+		const clampedZero = sanitizeFilters({ ...defaultFilters(0), adaptive: true, searchSeconds: 0 });
+		expect(clampedZero.searchSeconds).toBe(12);
+
+		const clampedHigh = sanitizeFilters({ ...defaultFilters(0), adaptive: true, searchSeconds: 999 });
+		expect(clampedHigh.searchSeconds).toBe(120);
+
+		const defBudget = sanitizeFilters({ ...defaultFilters(0), adaptive: true });
+		expect(defBudget.searchSeconds).toBe(30);
+
+		const wgCleared = sanitizeFilters({ ...defaultFilters(0), protocol: 'wg', adaptive: true, searchSeconds: 45 });
+		expect(wgCleared.adaptive).toBeUndefined();
+		expect(wgCleared.searchSeconds).toBeUndefined();
+
+		const base = config({ profiles: [profile('a')] });
+		const withFalse = config({
+			profiles: [profile('a', { filters: { adaptive: false, searchSeconds: 45, ...defaultFilters(0) } })],
+		});
+		expect(sectionEqual(base, withFalse, 'profiles')).toBe(true);
+
+		const enabled = config({
+			profiles: [profile('a', { filters: { ...defaultFilters(0), adaptive: true, searchSeconds: 30 } })],
+		});
+		// Key order difference (e.g. Go JSON vs UI spread) must not mark profiles dirty.
+		const enabledReordered = config({
+			profiles: [profile('a', { filters: { adaptive: true, searchSeconds: 30, ...defaultFilters(0) } })],
+		});
+		const enabledImplicit = config({
+			profiles: [profile('a', { filters: { ...defaultFilters(0), adaptive: true } })],
+		});
+		const enabledNullSec = config({
+			profiles: [
+				profile('a', {
+					filters: { ...defaultFilters(0), adaptive: true, searchSeconds: null as unknown as number },
+				}),
+			],
+		});
+		expect(sectionEqual(base, enabled, 'profiles')).toBe(false);
+		expect(sectionEqual(enabled, enabledReordered, 'profiles')).toBe(true);
+		expect(sectionEqual(enabled, enabledImplicit, 'profiles')).toBe(true);
+		expect(sectionEqual(enabled, enabledNullSec, 'profiles')).toBe(true);
+
+		// Entering 0 must mark dirty (matching sanitizeInt clamping 0 -> min 12, not silently treating 0 as 30).
+		const zeroBudget = config({
+			profiles: [profile('a', { filters: { ...defaultFilters(0), adaptive: true, searchSeconds: 0 } })],
+		});
+		expect(sectionEqual(enabled, zeroBudget, 'profiles')).toBe(false);
+
+		const changedBudget = config({
+			profiles: [profile('a', { filters: { ...defaultFilters(0), adaptive: true, searchSeconds: 60 } })],
+		});
+		expect(sectionEqual(enabled, changedBudget, 'profiles')).toBe(false);
 	});
 });

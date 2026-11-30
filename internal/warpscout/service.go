@@ -295,6 +295,12 @@ var (
 
 // Service — сервис модуля.
 type Service struct {
+	// Protected by engineMu.
+	lastPoorUntil time.Time
+	lastPoorIface string
+	lastPoorAWG   *AWGParams
+	lastRunRaw    map[string]AWGParams
+
 	d Deps
 
 	engineMu sync.Mutex // один процесс сканера на роутер
@@ -404,8 +410,7 @@ func (s *Service) Engine() EngineInfo {
 func (s *Service) State() State {
 	cfg := s.d.Store.Config()
 	s.mu.Lock()
-	scan := s.scan
-	scan.Hits = append([]Hit{}, s.scan.Hits...)
+	scan := cloneScanStatus(s.scan)
 	findJunk := cloneFindJunkStatus(s.findJunk)
 	watch := make([]WatchStatus, 0, len(cfg.Profiles))
 	stats := make([]ProfileStats, 0, len(cfg.Profiles))
@@ -1754,7 +1759,7 @@ func (s *Service) StartScan(req ScanRequest) error {
 		defer cancelRun()
 		lastPub := time.Time{}
 		if runErr == nil {
-			runErr = s.d.Runner.Run(ctx, params, func(ev EngineEvent) {
+			runErr = s.runCandidates(ctx, params, awg, req.Filters, outer != nil && outer.IsWarp, "", func(ev EngineEvent, used *AWGParams) {
 				s.mu.Lock()
 				switch ev.Type {
 				case "start":
@@ -1762,8 +1767,16 @@ func (s *Service) StartScan(req ScanRequest) error {
 				case "progress":
 					s.scan.Done, s.scan.Total = ev.Done, ev.Total
 				case "hit":
-					s.scan.Hits = append(s.scan.Hits, ev.Hit())
+					hit := ev.Hit()
+					if used != nil {
+						cp := *used
+						hit.AWG = &cp
+					}
+					s.scan.Hits = upsertHit(s.scan.Hits, hit)
 					sortHits(s.scan.Hits)
+					if maxHits > 0 && len(s.scan.Hits) > maxHits {
+						s.scan.Hits = s.scan.Hits[:maxHits]
+					}
 				case "done":
 					s.scan.Done = ev.Scanned
 					s.scan.Aborted = ev.Aborted
@@ -1810,13 +1823,24 @@ func (s *Service) StopScan() {
 	}
 }
 
+func cloneScanStatus(in ScanStatus) ScanStatus {
+	out := in
+	out.Hits = make([]Hit, len(in.Hits))
+	for i, h := range in.Hits {
+		if h.AWG != nil {
+			cp := *h.AWG
+			h.AWG = &cp
+		}
+		out.Hits[i] = h
+	}
+	return out
+}
+
 // ScanSnapshot — состояние ручного скана.
 func (s *Service) ScanSnapshot() ScanStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := s.scan
-	out.Hits = append([]Hit{}, s.scan.Hits...)
-	return out
+	return cloneScanStatus(s.scan)
 }
 
 func sortHits(h []Hit) {

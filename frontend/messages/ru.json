@@ -10728,5 +10728,11 @@
 	"servers_ext_wiz_s2_public_ip_cgnat_mismatch_generic": "Внимание: роутер находится за серым IP / CGNAT. Режим «Белый IP» сработает только при внешнем пробросе портов до роутера.",
 	"servers_ext_wiz_s2_switch_private_ip": "Переключиться на «Серый IP / CGNAT»",
 	"servers_ext_wiz_s2_public_ip_confirm_behind_nat": "У меня настроен внешний проброс портов до роутера (DMZ / роутер выше / VPS) — продолжить в режиме «Белый IP»",
-	"firc_router_view_journal": "Журнал"
+	"firc_router_view_journal": "Журнал",
+	"warpscout_adaptive_label": "Автоподбор обфускации",
+	"warpscout_search_seconds": "Бюджет поиска, с",
+	"warpscout_search_seconds_hint": "Время на перебор вариантов обфускации AWG (от 12 до 120 с, по умолчанию 30 с)",
+	"warpscout_filters_summary_adaptive": "Авто AWG",
+	"warpscout_modal_obf_matched": "Подобранная сканером ({label})",
+	"warpscout_create_obf_matched": "Подобранная маскировка AWG: {profile} · Jc {jc} · {jmin}–{jmax}"
 }
