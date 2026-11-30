@@ -14,7 +14,7 @@
 	import { bindInterfaceLabel, directBindChoices } from '$lib/utils/bindInterface';
 	import DesyncOutboundFields from './DesyncOutboundFields.svelte';
 	import DesyncTools from './DesyncTools.svelte';
-	import { applyDesyncPreset, desyncDraftFrom, desyncFieldsFrom } from './desyncDraft';
+	import { applyDesyncPreset, desyncDraftFrom, desyncOutbound } from './desyncDraft';
 
 	// Only urltest, fallback and selector are offered for new groups —
 	// `loadbalance` was removed in sing-box 1.13+ and FATALs on startup if
@@ -68,7 +68,7 @@
 	}
 	// Одна сборка для save и для пробы: проба гоняет ровно то, что сохранится.
 	function buildDesync(): SingboxRouterOutbound {
-		return { type: 'desync', tag: tag.trim() || 'desync-probe', ...desyncFieldsFrom(desyncDraft) };
+		return desyncOutbound(tag.trim() || 'desync-probe', desyncDraft, outbound);
 	}
 	let bindables = $state<SingboxRouterWANInterface[]>([]);
 	let bindablesLoading = $state(true);

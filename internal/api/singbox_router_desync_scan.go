@@ -107,6 +107,10 @@ func (h *SingboxRouterHandler) runScan(ctx context.Context, run uint64, candidat
 				}
 				res = SingboxRouterDesyncProbeResult{Target: target, Protocol: protocol, Error: err.Error()}
 			}
+			if baseline && !res.Success && res.Stage == "dns" {
+				finish("error", res.Error) // цель не разрешилась — так же упадут все
+				return
+			}
 			row.Result = res
 			if res.Success {
 				row.Successes++

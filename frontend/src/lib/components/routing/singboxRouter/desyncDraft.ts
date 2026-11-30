@@ -1,4 +1,4 @@
-import type { SingboxRouterDesyncFields } from '$lib/types';
+import type { SingboxDesyncScanState, SingboxRouterDesyncFields, SingboxRouterOutbound } from '$lib/types';
 
 // Списки значений — из option/desync.go awgm-box awg-1.15.0-alpha.13. Проверку значений и
 // сочетаний делает sing-box check при сохранении, форма её не дублирует.
@@ -156,11 +156,13 @@ export function desyncFieldsFrom(d: DesyncDraft): DesyncSource {
 	return JSON.parse(JSON.stringify(out));
 }
 
-const UDP_KEYS = ['udp_mode', 'udp_ttl', 'udp_repeats', 'quic_desync', 'quic_repeats', 'quic_split_pos', 'quic_order'] as const;
+const QUIC_KEYS = ['quic_desync', 'quic_repeats', 'quic_split_pos', 'quic_order'] as const;
+const UDP_KEYS = ['udp_mode', 'udp_ttl', 'udp_repeats', ...QUIC_KEYS] as const;
 
 /**
  * Выбор пресета целиком: TCP-поля, Adaptive и strategy сбрасываются (с цепочкой
- * zapret-N форк их отвергает), настройки UDP/QUIC остаются.
+ * zapret-N форк их отвергает), настройки UDP/QUIC остаются — те, что ядро
+ * примет без прежнего пресета.
  */
 export function applyDesyncPreset(
 	d: DesyncDraft,
@@ -168,5 +170,48 @@ export function applyDesyncPreset(
 ): { draft: DesyncDraft; strategyCleared: boolean } {
 	const draft = desyncDraftFrom({ preset: f.preset, mode: f.mode });
 	for (const key of UDP_KEYS) Object.assign(draft, { [key]: d[key] });
+	// GT1…GT4 — это udp_mode=auto с N fake на дейтаграммах 1..N; с новым пресетом
+	// пишем то же явно.
+	const gt = /^GT([1-4])$/.exec(d.preset)?.[1];
+	if (gt && !draft.udp_mode) {
+		draft.udp_mode = 'auto';
+		draft.udp_repeats ||= gt;
+		draft.strategy = `udp_out_range=1:${gt}`;
+	}
+	// UDP-ключи без udp_mode, QUIC-ключи без quic/auto форк отвергает.
+	if (!draft.udp_mode || draft.udp_mode === 'none') {
+		draft.udp_ttl = '';
+		draft.udp_repeats = '';
+	}
+	if (draft.udp_mode !== 'quic' && draft.udp_mode !== 'auto') {
+		for (const key of QUIC_KEYS) Object.assign(draft, { [key]: '' });
+	}
 	return { draft, strategyCleared: d.strategy.trim() !== '' };
+}
+
+/**
+ * Outbound из формы. Привязку и domain_resolver форма не показывает — берём из
+ * редактируемого, иначе сохранение (запись заменяется целиком) их стирает.
+ */
+export function desyncOutbound(tag: string, d: DesyncDraft, source?: SingboxRouterOutbound): SingboxRouterOutbound {
+	const kept: Pick<SingboxRouterOutbound, 'bind_interface' | 'domain_resolver'> = {};
+	if (source?.type === 'desync') {
+		if (source.bind_interface) kept.bind_interface = source.bind_interface;
+		if (source.domain_resolver) kept.domain_resolver = source.domain_resolver;
+	}
+	return { type: 'desync', tag, ...kept, ...desyncFieldsFrom(d) };
+}
+
+/**
+ * Строки подбора для показа: base — все, golden — «без desync» и сработавшие.
+ * Законченный golden без находок показывает последний отказ — его причину.
+ */
+export function desyncScanRows(
+	scan: Pick<SingboxDesyncScanState, 'set' | 'running' | 'rows'>,
+): SingboxDesyncScanState['rows'] {
+	if (scan.set !== 'golden') return scan.rows;
+	const shown = scan.rows.filter((r) => r.label === 'none' || r.successes > 0);
+	const last = scan.rows.at(-1);
+	if (!scan.running && last && !shown.includes(last) && shown.every((r) => r.label === 'none')) shown.push(last);
+	return shown;
 }

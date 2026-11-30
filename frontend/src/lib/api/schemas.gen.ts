@@ -1729,6 +1729,7 @@ const api_SingboxRouterDesyncProbeResult: v.GenericSchema = v.looseObject({
 	latency_ms: v.optional(v.nullable(v.number())),
 	protocol: v.optional(v.nullable(v.string())),
 	redirect_url: v.optional(v.nullable(v.string())),
+	stage: v.optional(v.nullable(v.string())),
 	status: v.optional(v.nullable(v.number())),
 	success: v.optional(v.nullable(v.boolean())),
 	target: v.optional(v.nullable(v.string())),

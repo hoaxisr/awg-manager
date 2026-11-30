@@ -494,6 +494,8 @@ export interface SingboxDesyncProbeResult {
 	error?: string;
 	error_kind?: string;
 	redirect_url?: string;
+	/** Стадия отказа awgm-box; «dns» — цель не разрешилась. */
+	stage?: string;
 }
 
 /** Профиль Zapret, встроенный в awgm-box. */
@@ -554,6 +556,8 @@ export interface SingboxRouterOutbound extends SingboxRouterDesyncFields {
 	type: 'direct' | 'urltest' | 'selector' | 'loadbalance' | 'fallback' | 'desync';
 	tag: string;
 	bind_interface?: string;
+	/** Только у desync: форма не редактирует, но обязана сохранить. */
+	domain_resolver?: SingboxRouterDNSDomainResolver;
 	outbounds?: string[];
 	url?: string;
 	interval?: string;

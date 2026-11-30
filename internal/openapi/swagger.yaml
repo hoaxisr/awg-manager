@@ -4930,6 +4930,9 @@ definitions:
         type: string
       redirect_url:
         type: string
+      stage:
+        example: dns
+        type: string
       status:
         type: integer
       success:

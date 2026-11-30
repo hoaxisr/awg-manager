@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SingboxRouterDesyncFields } from '$lib/types';
-import { applyDesyncPreset, desyncDraftFrom, desyncFieldsFrom, shortStrategy } from './desyncDraft';
+import { applyDesyncPreset, desyncDraftFrom, desyncFieldsFrom, desyncOutbound, desyncScanRows, shortStrategy } from './desyncDraft';
 
 describe('desyncDraft', () => {
 	it('new outbound defaults to preset auto only', () => {
@@ -92,5 +92,66 @@ describe('applyDesyncPreset', () => {
 	it('round-trips a saved zapret profile with UDP settings', () => {
 		const src = { preset: 'zapret-7', udp_mode: 'quic', udp_ttl: 4 };
 		expect(desyncFieldsFrom(desyncDraftFrom(src))).toEqual(src);
+	});
+});
+
+describe('applyDesyncPreset: UDP, который примет ядро', () => {
+	const apply = (src: Parameters<typeof desyncDraftFrom>[0]) =>
+		desyncFieldsFrom(applyDesyncPreset(desyncDraftFrom(src), { preset: 'zapret-7' }).draft);
+
+	// UDP/QUIC-ключи без своего udp_mode ядро отвергает при сохранении.
+	it('drops UDP and QUIC keys that have no UDP mode', () => {
+		expect(apply({ preset: 'auto', udp_ttl: 4, quic_desync: true, quic_split_pos: 'sni+1' }))
+			.toEqual({ preset: 'zapret-7' });
+		expect(apply({ preset: 'auto', udp_mode: 'none', udp_repeats: 2 }))
+			.toEqual({ preset: 'zapret-7', udp_mode: 'none' });
+	});
+
+	it('drops only QUIC keys in stun mode', () => {
+		expect(apply({ preset: 'auto', udp_mode: 'stun', udp_ttl: 4, quic_repeats: 2 }))
+			.toEqual({ preset: 'zapret-7', udp_mode: 'stun', udp_ttl: 4 });
+	});
+
+	it('keeps the UDP desync a GT preset implied', () => {
+		expect(apply({ preset: 'GT3', quic_split_pos: 'sni+1' })).toEqual({
+			preset: 'zapret-7', udp_mode: 'auto', udp_repeats: 3,
+			strategy: 'udp_out_range=1:3', quic_split_pos: 'sni+1',
+		});
+	});
+});
+
+describe('desyncOutbound', () => {
+	// Полей привязки в форме нет — сохранение не должно их терять.
+	it('keeps bind_interface and domain_resolver of the edited outbound', () => {
+		const source = {
+			type: 'desync' as const, tag: 'dpi', preset: 'split',
+			bind_interface: 'nwg0', domain_resolver: { server: 'dns-direct' },
+		};
+		expect(desyncOutbound('dpi2', desyncDraftFrom(source), source)).toEqual({ ...source, tag: 'dpi2' });
+		expect(desyncOutbound('new', desyncDraftFrom())).toEqual({ type: 'desync', tag: 'new', preset: 'auto' });
+		expect(desyncOutbound('x', desyncDraftFrom(), { type: 'direct', tag: 'x', bind_interface: 'nwg0' }))
+			.toEqual({ type: 'desync', tag: 'x', preset: 'auto' });
+	});
+});
+
+describe('desyncScanRows', () => {
+	const row = (label: string, successes: number) => ({
+		label, preset: label, successes, attempts: successes || 1,
+		result: { success: successes === 3, protocol: 'tls', target: 'a:443', latency_ms: 0, duration_ms: 0, bytes: 0 },
+	});
+	const scan = (set: string, running: boolean, rows: ReturnType<typeof row>[]) =>
+		desyncScanRows({ set, running, rows }).map((r) => r.label);
+
+	it('shows every base row and only working golden ones', () => {
+		const rows = [row('none', 0), row('zapret-1', 0), row('zapret-2', 3)];
+		expect(scan('base', false, rows)).toEqual(['none', 'zapret-1', 'zapret-2']);
+		expect(scan('golden', false, rows)).toEqual(['none', 'zapret-2']);
+	});
+
+	// Иначе общая причина отказа (нет прав на raw-пакеты) не видна.
+	it('shows the last failure when a finished golden scan found nothing', () => {
+		const rows = [row('none', 0), row('zapret-1', 0), row('zapret-2', 0)];
+		expect(scan('golden', false, rows)).toEqual(['none', 'zapret-2']);
+		expect(scan('golden', true, rows)).toEqual(['none']);
 	});
 });

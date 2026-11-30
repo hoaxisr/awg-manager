@@ -260,3 +260,18 @@ func TestDesyncSingleProcessSlot(t *testing.T) {
 		cancel()
 	}
 }
+
+// Не разрешилась цель — перебирать нечего: все кандидаты упрутся в тот же DNS.
+func TestDesyncScanStopsOnDNSFailure(t *testing.T) {
+	h, _ := newScan(t, nil)
+	calls := 0
+	h.scan.probe = func(context.Context, router.Outbound, string, string, time.Duration) (SingboxRouterDesyncProbeResult, error) {
+		calls++
+		return SingboxRouterDesyncProbeResult{Protocol: "tls", Stage: "dns", Error: "lookup a: timeout"}, nil
+	}
+	scanCall(t, h, http.MethodPost, scanBody("golden"))
+	s := waitScan(t, h)
+	if s.Outcome != "error" || s.Error != "lookup a: timeout" || calls != 1 {
+		t.Fatalf("calls %d, %+v", calls, s)
+	}
+}

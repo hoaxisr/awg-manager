@@ -3,6 +3,7 @@
 	import { Button, Dropdown, type DropdownOption } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
+	import { desyncScanRows } from './desyncDraft';
 	import type { SingboxDesyncScanSet, SingboxDesyncScanState, SingboxRouterOutbound } from '$lib/types';
 
 	interface Props {
@@ -68,9 +69,7 @@
 		}
 	}
 	const sameInterface = $derived(!scan || scan.bind_interface === formInterface());
-	const rows = $derived(
-		(scan?.rows ?? []).filter((r) => scan?.set !== 'golden' || r.label === 'none' || r.successes > 0),
-	);
+	const rows = $derived(scan ? desyncScanRows({ ...scan, rows: scan.rows ?? [] }) : []);
 	const outcome = $derived.by(() => {
 		switch (scan?.outcome) {
 			case 'direct_ok': return m.routing_desync_scan_direct_ok();
