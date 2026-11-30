@@ -176,6 +176,30 @@ export function shouldShowDashboardSingboxBanner(input: DashboardSingboxBannerIn
 	return true;
 }
 
+export interface DashboardSingboxCreateInput {
+	showSingboxSections: boolean;
+	singboxInstalled: boolean;
+	singboxStatusLoading: boolean;
+	fircOwnsRouting: boolean;
+	fircForeign: boolean;
+}
+
+/**
+ * Decides whether the shared Tunnels dashboard «Create» menu should include
+ * sing-box creation entries (single tunnel, group, URL subscription, AWG3).
+ *
+ * Whenever sing-box is installed (including hybrid routers where AWGM Route
+ * owns routing and already has tunnels), users must still be able to create
+ * sing-box tunnels and subscriptions from the dashboard. While sing-box status
+ * is still loading, hide the items on FIRC-owned routers to avoid flashing
+ * unavailable entries on FIRC-only setups.
+ */
+export function shouldShowDashboardSingboxCreate(input: DashboardSingboxCreateInput): boolean {
+	if (!input.showSingboxSections) return false;
+	if (input.singboxInstalled) return true;
+	return input.singboxStatusLoading && !(input.fircOwnsRouting && !input.fircForeign);
+}
+
 /**
  * Вкладки sing-box «Туннели» и «Подписки»: без установленного sing-box они
  * бесполезны, кроме случая, когда там уже лежат сохранённые записи. Пока

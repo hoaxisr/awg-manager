@@ -11,6 +11,7 @@
 		liveState: FircTunnelState | undefined;
 		diagnostic: FircTunnelDiagnostic | null;
 		busyAction: '' | 'probe' | 'refresh' | 'restart';
+		saving?: boolean;
 		nodeCount: number;
 		onrefresh: () => void;
 		onrestart: () => void;
@@ -21,6 +22,7 @@
 		liveState,
 		diagnostic,
 		busyAction,
+		saving = false,
 		nodeCount,
 		onrefresh,
 		onrestart,
@@ -52,6 +54,7 @@
 				variant="secondary"
 				size="sm"
 				loading={busyAction === 'refresh'}
+				disabled={saving || Boolean(busyAction)}
 				onclick={onrefresh}
 			>
 				{#snippet iconBefore()}<RefreshCw size={13} />{/snippet}
@@ -61,6 +64,7 @@
 				variant="secondary"
 				size="sm"
 				loading={busyAction === 'restart'}
+				disabled={saving || Boolean(busyAction)}
 				onclick={onrestart}
 			>
 				{#snippet iconBefore()}<RotateCw size={13} />{/snippet}

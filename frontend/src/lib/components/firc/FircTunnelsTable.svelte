@@ -15,6 +15,7 @@
 <div class="tunnel-table-wrap">
 	<table class="tunnel-data-table singbox-tunnel-table firc-tunnel-table">
 		<colgroup>
+			<col class="col-toggle" />
 			<col class="col-delay" />
 			<col class="col-name" />
 			<col class="col-protocol" />
@@ -25,6 +26,7 @@
 		</colgroup>
 		<thead>
 			<tr>
+				<th class="col-toggle"></th>
 				<th>Delay</th>
 				<th>{m.tunnels_awg_col_tunnel()}</th>
 				<th>{m.singbox_tabs_col_protocol()}</th>
@@ -47,7 +49,7 @@
 			{/each}
 			{#if tunnels.length === 0 && searchActive}
 				<tr class="tunnel-empty-row">
-					<td colspan="7">{m.firc_search_empty()}</td>
+					<td colspan="8">{m.firc_search_empty()}</td>
 				</tr>
 			{/if}
 		</tbody>

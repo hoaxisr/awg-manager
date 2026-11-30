@@ -30,6 +30,7 @@
 		statusVariant: StatusDotVariant;
 		running: boolean;
 		enabled: boolean;
+		toggleDisabled?: boolean;
 		cardState: SingboxDelayState;
 		latText: string;
 		checking: boolean;
@@ -44,6 +45,8 @@
 		inlineTxRate: number;
 		trafficSparkSeries: { rx: number[]; tx: number[] };
 		deleting: boolean;
+		deleteDisabled?: boolean;
+		editDisabled?: boolean;
 		showEndpoint: boolean;
 		extra: Snippet;
 		onCheck: (silent?: boolean) => void;
@@ -61,6 +64,7 @@
 		statusVariant,
 		running,
 		enabled,
+		toggleDisabled = false,
 		cardState,
 		latText,
 		checking,
@@ -75,6 +79,8 @@
 		inlineTxRate,
 		trafficSparkSeries,
 		deleting,
+		deleteDisabled = false,
+		editDisabled = false,
 		showEndpoint = $bindable(),
 		extra,
 		onCheck,
@@ -141,7 +147,10 @@
 				<Toggle
 					size="sm"
 					spinner="none"
+					controlled
 					checked={enabled}
+					disabled={toggleDisabled}
+					ariaLabel={title || tunnel.device || tunnel.id}
 					onchange={onToggle}
 				/>
 			</div>
@@ -201,12 +210,14 @@
 		<TunnelListActions
 			variant="labeled"
 			onEdit={() => onEdit()}
+			{editDisabled}
 			editLabel={m.common_edit()}
 			{onTest}
 			testDisabled={!tunnel.device}
 			testTitle={m.firc_resource_test_title({ name: title })}
 			{onDelete}
 			{deleting}
+			{deleteDisabled}
 			{extra}
 		/>
 	</div>

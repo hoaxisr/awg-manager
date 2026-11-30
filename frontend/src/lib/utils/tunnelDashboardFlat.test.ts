@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { buildFlatDashboardItems, shouldShowDashboardSingboxBanner, shouldShowSingboxListTab } from './tunnelDashboardFlat';
+import {
+	buildFlatDashboardItems,
+	shouldShowDashboardSingboxBanner,
+	shouldShowDashboardSingboxCreate,
+	shouldShowSingboxListTab,
+} from './tunnelDashboardFlat';
 
 describe('buildFlatDashboardItems', () => {
 	it('keeps category order and sorts alphabetically within each group', () => {
@@ -174,5 +179,76 @@ describe('shouldShowSingboxListTab', () => {
 
 	it('hides on a usage level without sing-box sections', () => {
 		expect(shouldShowSingboxListTab({ ...base, showSingboxTabs: false, savedCount: 2 })).toBe(false);
+	});
+});
+
+describe('shouldShowDashboardSingboxCreate', () => {
+	const base = {
+		showSingboxSections: true,
+		singboxInstalled: false,
+		singboxStatusLoading: false,
+		fircOwnsRouting: false,
+		fircForeign: false,
+	};
+
+	it('hides sing-box create items in basic mode even when sing-box is installed', () => {
+		expect(
+			shouldShowDashboardSingboxCreate({
+				...base,
+				showSingboxSections: false,
+				singboxInstalled: true,
+			}),
+		).toBe(false);
+	});
+
+	it('shows sing-box create items when sing-box is installed even if AWGM Route owns routing', () => {
+		expect(
+			shouldShowDashboardSingboxCreate({
+				...base,
+				singboxInstalled: true,
+				fircOwnsRouting: true,
+			}),
+		).toBe(true);
+	});
+
+	it('hides sing-box create items when sing-box is not installed and status is settled', () => {
+		expect(shouldShowDashboardSingboxCreate(base)).toBe(false);
+		expect(shouldShowDashboardSingboxCreate({ ...base, fircOwnsRouting: true })).toBe(false);
+		expect(
+			shouldShowDashboardSingboxCreate({
+				...base,
+				fircOwnsRouting: true,
+				fircForeign: true,
+			}),
+		).toBe(false);
+	});
+
+	it('avoids flashing sing-box items while loading on FIRC-owned routers without foreign firc', () => {
+		expect(
+			shouldShowDashboardSingboxCreate({
+				...base,
+				singboxStatusLoading: true,
+				fircOwnsRouting: true,
+				fircForeign: false,
+			}),
+		).toBe(false);
+	});
+
+	it('keeps sing-box items visible while loading on standard sing-box or foreign-firc routers', () => {
+		expect(
+			shouldShowDashboardSingboxCreate({
+				...base,
+				singboxStatusLoading: true,
+				fircOwnsRouting: false,
+			}),
+		).toBe(true);
+		expect(
+			shouldShowDashboardSingboxCreate({
+				...base,
+				singboxStatusLoading: true,
+				fircOwnsRouting: true,
+				fircForeign: true,
+			}),
+		).toBe(true);
 	});
 });

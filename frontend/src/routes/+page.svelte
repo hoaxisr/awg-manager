@@ -125,6 +125,7 @@
 	import {
 		buildFlatDashboardItems,
 		shouldShowDashboardSingboxBanner,
+		shouldShowDashboardSingboxCreate,
 		shouldShowSingboxListTab,
 		type TunnelDashboardFlatItem,
 	} from '$lib/utils/tunnelDashboardFlat';
@@ -756,9 +757,13 @@
 		showSingboxTunnelTabs && $fircForeign === null && (fircOwnsRouting || Boolean($fircStatus?.running)),
 	);
 	const showSingboxCreate = $derived(
-		showSingboxSections &&
-			(singboxStatusLoading || singboxInstalled) &&
-			!(fircOwnsRouting && !$fircForeign && (dashboardShowFirc || !singboxInstalled)),
+		shouldShowDashboardSingboxCreate({
+			showSingboxSections,
+			singboxInstalled,
+			singboxStatusLoading,
+			fircOwnsRouting,
+			fircForeign: Boolean($fircForeign),
+		}),
 	);
 	let fircProbeSettled = $state(false);
 	let fircInitialLoadTriggered = false;

@@ -1027,4 +1027,507 @@ describe('FIRC tunnels UI integration', () => {
 		await fireEvent.click(within(dialog).getByRole('button', { name: /^Узлы/ }));
 		expect(await within(dialog).findByText('Germany')).toBeInTheDocument();
 	});
+
+	it('renders enable/disable toggles in table (list) mode, saves state, and rolls back on failure', async () => {
+		const proxyTun = {
+			id: 'dom-fp',
+			device: 'tunvless5',
+			description: 'Дом FiniteProto',
+			enable: true,
+			active: 1,
+			by: 'connection',
+			sources: [{ id: 's1', kind: 'link', name: 'FP', link: 'vless://u@1.2.3.4:443#FP' }],
+			inbounds: [],
+		};
+		const subTun = {
+			id: 'vox-sub',
+			device: 'tunvless4',
+			description: 'VOX',
+			enable: false,
+			active: 1,
+			by: 'connection',
+			sources: [{ id: 's2', kind: 'subscription', name: 'VOX', url: 'https://example.invalid/sub' }],
+			inbounds: [],
+		};
+		fircGetTunnels.mockResolvedValue([proxyTun, subTun]);
+		fircGetTunnelsState.mockResolvedValue([
+			{
+				id: 'dom-fp',
+				device: 'tunvless5',
+				status: 'up',
+				active: ['FP'],
+				nodes: [{ key: 's1:FP', name: 'FP', state: 'active' }],
+				inbounds: [],
+				groups: [],
+				rxBps: 0,
+				txBps: 0,
+				since: 0,
+				backoffS: 0,
+				lastExit: 0,
+				uplinkOk: true,
+				tcpPort: 41005,
+				tcpSkipped: [],
+				tcpOff: '',
+				subscriptions: [],
+			},
+			{
+				id: 'vox-sub',
+				device: 'tunvless4',
+				status: 'stopped',
+				active: [],
+				nodes: [],
+				inbounds: [],
+				groups: [],
+				rxBps: 0,
+				txBps: 0,
+				since: 0,
+				backoffS: 0,
+				lastExit: 0,
+				uplinkOk: true,
+				tcpPort: 0,
+				tcpSkipped: [],
+				tcpOff: '',
+				subscriptions: [],
+			},
+		]);
+
+		const { container } = render(FircTunnelsTabSection, {
+			props: {
+				dashboardMode: true,
+				showTrustTunnels: false,
+				effectiveLayoutOverride: 'list',
+				effectiveRenderModeOverride: 'table',
+			},
+		});
+
+		const proxyToggle = await screen.findByRole('checkbox', { name: 'Дом FiniteProto' });
+		const subToggle = screen.getByRole('checkbox', { name: 'VOX' });
+		expect(proxyToggle).toBeChecked();
+		expect(subToggle).not.toBeChecked();
+
+		// 8 headers and 8 colgroup cols (toggle + delay + name + protocol + run + traffic + ping + actions)
+		expect(container.querySelectorAll('table.firc-tunnel-table thead th')).toHaveLength(8);
+		expect(container.querySelectorAll('table.firc-tunnel-table colgroup col')).toHaveLength(8);
+
+		const rows = container.querySelectorAll('table.firc-tunnel-table tbody tr');
+		expect(rows).toHaveLength(2);
+		expect(rows[0]).not.toHaveClass('stopped');
+		expect(rows[1]).toHaveClass('stopped');
+
+		// Proxy row has 8 <td> cells; subscription row has 7 <td> cells whose colspan sums to 8
+		expect(rows[0].querySelectorAll('td')).toHaveLength(8);
+		const subCells = Array.from(rows[1].querySelectorAll('td'));
+		expect(subCells).toHaveLength(7);
+		expect(subCells.reduce((sum, td) => sum + Number(td.getAttribute('colspan') ?? 1), 0)).toBe(8);
+
+		// Toggle enabled tunnel OFF -> persists enable: false and does not open edit modal
+		fircSaveTunnels.mockResolvedValueOnce({ tunnels: [{ ...proxyTun, enable: false }, subTun] });
+		fircGetTunnels.mockResolvedValueOnce([{ ...proxyTun, enable: false }, subTun]);
+		await fireEvent.click(proxyToggle);
+
+		await waitFor(() => {
+			expect(fircSaveTunnels).toHaveBeenCalledWith(
+				expect.arrayContaining([
+					expect.objectContaining({ id: 'dom-fp', enable: false }),
+					expect.objectContaining({ id: 'vox-sub', enable: false }),
+				]),
+			);
+		});
+		await waitFor(() => {
+			expect(proxyToggle).not.toBeChecked();
+			expect(rows[0]).toHaveClass('stopped');
+		});
+		expect(get(fircEditTunnelId)).toBeNull();
+		expect(notifications.success).toHaveBeenCalledWith(
+			m.firc_resource_disabled({ device: 'tunvless5' }),
+		);
+
+		// Deferred toggle ON: verifies in-flight disabled state, blocks double-click, and rolls back on reject
+		let rejectSave!: (err: Error) => void;
+		fircSaveTunnels.mockImplementationOnce(
+			() =>
+				new Promise((_, reject) => {
+					rejectSave = reject;
+				}),
+		);
+		const callsBefore = fircSaveTunnels.mock.calls.length;
+		await fireEvent.click(subToggle);
+
+		await waitFor(() => {
+			expect(subToggle).toBeDisabled();
+			expect(subToggle).toBeChecked();
+			expect(rows[1]).not.toHaveClass('stopped');
+		});
+		// Second click while in flight must not trigger a duplicate save
+		await fireEvent.click(subToggle);
+		expect(fircSaveTunnels).toHaveBeenCalledTimes(callsBefore + 1);
+
+		rejectSave(new Error('save failed'));
+		await waitFor(() => {
+			expect(notifications.error).toHaveBeenCalledWith('save failed');
+			expect(subToggle).not.toBeDisabled();
+		});
+		expect(subToggle).not.toBeChecked();
+		expect(rows[1]).toHaveClass('stopped');
+		expect(get(fircTunnels).find((t) => t.id === 'vox-sub')?.enable).toBe(false);
+
+		// Post-save reloadFircAll failure must NOT roll back a persisted toggle or emit an error toast
+		vi.mocked(notifications.success).mockClear();
+		vi.mocked(notifications.error).mockClear();
+		fircSaveTunnels.mockResolvedValueOnce({
+			tunnels: [
+				{ ...proxyTun, enable: false },
+				{ ...subTun, enable: true },
+			],
+		});
+		fircGetTunnels.mockRejectedValueOnce(new Error('transient reload error'));
+		await fireEvent.click(subToggle);
+
+		await waitFor(() => {
+			expect(notifications.success).toHaveBeenCalledWith(
+				m.firc_resource_enabled({ device: 'tunvless4' }),
+			);
+		});
+		expect(notifications.error).not.toHaveBeenCalled();
+		expect(subToggle).toBeChecked();
+		expect(get(fircTunnels).find((t) => t.id === 'vox-sub')?.enable).toBe(true);
+	});
+
+	it('serializes cross-row toggles so a failed row save never leaks into a queued row save', async () => {
+		const rowA = {
+			id: 'row-a',
+			device: 'tunvless1',
+			description: 'Row Alpha',
+			enable: true,
+			active: 1,
+			by: 'connection',
+			sources: [{ id: 's1', kind: 'link', name: 'A', link: 'vless://u@1.2.3.1:443#A' }],
+			inbounds: [],
+		};
+		const rowB = {
+			id: 'row-b',
+			device: 'tunvless2',
+			description: 'Row Beta',
+			enable: false,
+			active: 1,
+			by: 'connection',
+			sources: [{ id: 's2', kind: 'link', name: 'B', link: 'vless://u@1.2.3.2:443#B' }],
+			inbounds: [],
+		};
+		fircGetTunnels.mockResolvedValue([rowA, rowB]);
+		fircGetTunnelsState.mockResolvedValue([]);
+
+		render(FircTunnelsTabSection, {
+			props: {
+				dashboardMode: true,
+				showTrustTunnels: false,
+				effectiveLayoutOverride: 'list',
+				effectiveRenderModeOverride: 'table',
+			},
+		});
+
+		const toggleA = await screen.findByRole('checkbox', { name: 'Row Alpha' });
+		const toggleB = screen.getByRole('checkbox', { name: 'Row Beta' });
+
+		let rejectA!: (err: Error) => void;
+		fircSaveTunnels
+			.mockImplementationOnce(
+				() =>
+					new Promise((_, reject) => {
+						rejectA = reject;
+					}),
+			)
+			.mockResolvedValueOnce({ tunnels: [rowA, { ...rowB, enable: true }] });
+		fircGetTunnels.mockResolvedValue([rowA, { ...rowB, enable: true }]);
+
+		// Click Row A OFF, then immediately click Row B ON while Row A is still in flight
+		await fireEvent.click(toggleA);
+		await waitFor(() => expect(fircSaveTunnels).toHaveBeenCalledTimes(1));
+
+		await fireEvent.click(toggleB);
+		// Row B must wait in the serialized queue until Row A settles
+		expect(toggleB).toBeDisabled();
+		expect(fircSaveTunnels).toHaveBeenCalledTimes(1);
+
+		// Row A fails and rolls back -> Row B then saves on top of Row A's rolled-back state (enable: true)
+		rejectA(new Error('row A failed'));
+
+		await waitFor(() => expect(fircSaveTunnels).toHaveBeenCalledTimes(2));
+		expect(fircSaveTunnels).toHaveBeenNthCalledWith(
+			2,
+			expect.arrayContaining([
+				expect.objectContaining({ id: 'row-a', enable: true }),
+				expect.objectContaining({ id: 'row-b', enable: true }),
+			]),
+		);
+		await waitFor(() => {
+			expect(toggleA).not.toBeDisabled();
+			expect(toggleB).not.toBeDisabled();
+		});
+		expect(toggleA).toBeChecked();
+		expect(toggleB).toBeChecked();
+	});
+
+	it('rolls back enable state when restarting a disabled tunnel fails to save', async () => {
+		const disabledTun = {
+			id: 'off-tun',
+			device: 'tunvless9',
+			description: 'Disabled Tun',
+			enable: false,
+			active: 1,
+			by: 'connection',
+			sources: [{ id: 's9', kind: 'link', name: 'D', link: 'vless://u@1.2.3.9:443#D' }],
+			inbounds: [],
+		};
+		fircGetTunnels.mockResolvedValue([disabledTun]);
+		fircGetTunnelsState.mockResolvedValue([]);
+
+		const { container } = render(FircTunnelsTabSection, {
+			props: {
+				dashboardMode: true,
+				showTrustTunnels: false,
+				effectiveLayoutOverride: 'list',
+				effectiveRenderModeOverride: 'table',
+			},
+		});
+
+		const toggle = await screen.findByRole('checkbox', { name: 'Disabled Tun' });
+		const restartBtn = screen.getByRole('button', { name: m.firc_resource_restart_title() });
+		const row = container.querySelector('table.firc-tunnel-table tbody tr')!;
+		expect(toggle).not.toBeChecked();
+		expect(row).toHaveClass('stopped');
+
+		fircSaveTunnels.mockRejectedValueOnce(new Error('restart save failed'));
+		await fireEvent.click(restartBtn);
+
+		await waitFor(() => {
+			expect(notifications.error).toHaveBeenCalledWith('restart save failed');
+		});
+		expect(toggle).not.toBeChecked();
+		expect(row).toHaveClass('stopped');
+		expect(get(fircTunnels).find((t) => t.id === 'off-tun')?.enable).toBe(false);
+	});
+
+	it('commits tunnel removal locally even if post-save reload fails, preventing resurrection on next save', async () => {
+		const keepTun = {
+			id: 'keep-tun',
+			device: 'tunvless1',
+			description: 'Keep Tun',
+			enable: true,
+			active: 1,
+			by: 'connection',
+			sources: [{ id: 's1', kind: 'link', name: 'K', link: 'vless://u@1.2.3.1:443#K' }],
+			inbounds: [],
+		};
+		const delTun = {
+			id: 'del-tun',
+			device: 'tunvless2',
+			description: 'Delete Tun',
+			enable: true,
+			active: 1,
+			by: 'connection',
+			sources: [{ id: 's2', kind: 'link', name: 'D', link: 'vless://u@1.2.3.2:443#D' }],
+			inbounds: [],
+		};
+		fircGetTunnels.mockResolvedValue([keepTun, delTun]);
+		fircGetTunnelsState.mockResolvedValue([]);
+
+		const { container } = render(FircTunnelsTabSection, {
+			props: {
+				dashboardMode: true,
+				showTrustTunnels: false,
+				effectiveLayoutOverride: 'list',
+				effectiveRenderModeOverride: 'table',
+			},
+		});
+
+		await screen.findByRole('checkbox', { name: 'Delete Tun' });
+		const rows = container.querySelectorAll('table.firc-tunnel-table tbody tr');
+		expect(rows).toHaveLength(2);
+
+		// Open delete modal for row 2 ("Delete Tun")
+		await fireEvent.click(within(rows[1] as HTMLElement).getByRole('button', { name: m.common_delete() }));
+		const dialog = await screen.findByRole('dialog');
+
+		// Save succeeds, but post-save reloadFircAll fails transiently
+		fircSaveTunnels.mockResolvedValueOnce({ tunnels: [keepTun] });
+		fircGetTunnels.mockRejectedValueOnce(new Error('reload timeout'));
+
+		await fireEvent.click(within(dialog).getByRole('button', { name: m.common_delete() }));
+
+		await waitFor(() => {
+			expect(notifications.success).toHaveBeenCalledWith(
+				m.firc_resource_deleted({ device: 'tunvless2' }),
+			);
+		});
+		expect(get(fircTunnels).map((t) => t.id)).toEqual(['keep-tun']);
+		expect(screen.queryByRole('checkbox', { name: 'Delete Tun' })).not.toBeInTheDocument();
+
+		// Toggling the remaining row must NOT resurrect the deleted tunnel
+		fircSaveTunnels.mockResolvedValueOnce({ tunnels: [{ ...keepTun, enable: false }] });
+		fircGetTunnels.mockResolvedValueOnce([{ ...keepTun, enable: false }]);
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Keep Tun' }));
+
+		await waitFor(() => expect(fircSaveTunnels).toHaveBeenCalledTimes(2));
+		const secondPayload = fircSaveTunnels.mock.calls[1][0] as Array<{ id: string; enable: boolean }>;
+		expect(secondPayload.map((t) => ({ id: t.id, enable: t.enable }))).toEqual([
+			{ id: 'keep-tun', enable: false },
+		]);
+	});
+
+	it('blocks editing a toggling row and serializes modal saves behind in-flight row toggles', async () => {
+		const rowA = {
+			id: 'row-a',
+			device: 'tunvless1',
+			description: 'Row Alpha',
+			enable: true,
+			active: 1,
+			by: 'connection',
+			sources: [{ id: 's1', kind: 'link', name: 'A', link: 'vless://u@1.2.3.1:443#A' }],
+			inbounds: [],
+		};
+		const rowB = {
+			id: 'row-b',
+			device: 'tunvless2',
+			description: 'Row Beta',
+			enable: true,
+			active: 1,
+			by: 'connection',
+			sources: [{ id: 's2', kind: 'link', name: 'B', link: 'vless://u@1.2.3.2:443#B' }],
+			inbounds: [],
+		};
+		fircGetTunnels.mockResolvedValue([rowA, rowB]);
+		fircGetTunnelsState.mockResolvedValue([]);
+
+		const { container } = render(FircTunnelsTabSection, {
+			props: {
+				dashboardMode: true,
+				showTrustTunnels: false,
+				embedEditModal: true,
+				effectiveLayoutOverride: 'list',
+				effectiveRenderModeOverride: 'table',
+			},
+		});
+
+		const toggleA = await screen.findByRole('checkbox', { name: 'Row Alpha' });
+		const rows = container.querySelectorAll('table.firc-tunnel-table tbody tr');
+		const rowAEl = rows[0] as HTMLElement;
+		const rowBEl = rows[1] as HTMLElement;
+
+		let rejectA!: (err: Error) => void;
+		fircSaveTunnels
+			.mockImplementationOnce(
+				() =>
+					new Promise((_, reject) => {
+						rejectA = reject;
+					}),
+			)
+			.mockResolvedValueOnce({ tunnels: [rowA, { ...rowB, description: 'Row Beta Updated' }] });
+
+		// Start toggle OFF on Row A
+		await fireEvent.click(toggleA);
+		await waitFor(() => expect(fircSaveTunnels).toHaveBeenCalledTimes(1));
+
+		// Row A's Edit button is disabled and clicking its title does not open the edit modal
+		expect(within(rowAEl).getByRole('button', { name: m.common_edit() })).toBeDisabled();
+		await fireEvent.click(within(rowAEl).getByText('Row Alpha'));
+		expect(get(fircEditTunnelId)).toBeNull();
+
+		// Open modal on Row B while Row A is still in flight, edit name so Save is enabled, then save
+		await fireEvent.click(within(rowBEl).getByRole('button', { name: m.common_edit() }));
+		const dialog = await screen.findByRole('dialog');
+		const nameInput = within(dialog).getByPlaceholderText(m.firc_tunnel_edit_name_placeholder());
+		await fireEvent.input(nameInput, { target: { value: 'Row Beta Updated' } });
+		const saveBtn = within(dialog).getByRole('button', { name: m.common_save() });
+		expect(saveBtn).not.toBeDisabled();
+		await fireEvent.click(saveBtn);
+
+		// Modal save must wait in the serialized queue behind Row A, and header/close controls lock while saving
+		expect(fircSaveTunnels).toHaveBeenCalledTimes(1);
+		const footerBar = dialog.querySelector('.modal-footer-bar') as HTMLElement;
+		expect(within(footerBar).getByRole('button', { name: m.common_close() })).toBeDisabled();
+		expect(within(dialog).getByRole('button', { name: m.firc_tunnel_edit_refresh() })).toBeDisabled();
+		expect(within(dialog).getByRole('button', { name: m.servers_card_restart() })).toBeDisabled();
+
+		// Row A fails and rolls back -> Row B modal save runs with Row A's rolled-back enable: true
+		fircGetTunnels.mockResolvedValue([rowA, { ...rowB, description: 'Row Beta Updated' }]);
+		rejectA(new Error('row A toggle failed'));
+		await waitFor(() => expect(fircSaveTunnels).toHaveBeenCalledTimes(2));
+		expect(fircSaveTunnels).toHaveBeenNthCalledWith(
+			2,
+			expect.arrayContaining([
+				expect.objectContaining({ id: 'row-a', enable: true }),
+				expect.objectContaining({ id: 'row-b', enable: true, description: 'Row Beta Updated' }),
+			]),
+		);
+
+		// Close Row B modal and verify Row A title click opens its editor once idle
+		await waitFor(() => expect(within(rowAEl).getByRole('button', { name: m.common_edit() })).not.toBeDisabled());
+		fircEditTunnelId.set(null);
+		await fireEvent.click(within(rowAEl).getByText('Row Alpha'));
+		expect(get(fircEditTunnelId)).toBe('row-a');
+	});
+
+	it('blocks deleting a tunnel referenced in a multi-interface failover group', async () => {
+		const tun = {
+			id: 'failover-tun',
+			device: 'tunvless2',
+			description: 'Failover Tun',
+			enable: true,
+			active: 1,
+			by: 'connection',
+			sources: [{ id: 's2', kind: 'link', name: 'F', link: 'vless://u@1.2.3.2:443#F' }],
+			inbounds: [],
+		};
+		fircGetTunnels.mockResolvedValue([tun]);
+		fircGetGroups.mockResolvedValue([
+			{
+				id: 'g-failover',
+				name: 'Main Failover',
+				enable: true,
+				interface: ['tunvless2', 'eth3'],
+			},
+		]);
+		fircGetTunnelsState.mockResolvedValue([]);
+
+		render(FircTunnelsTabSection, {
+			props: {
+				dashboardMode: true,
+				showTrustTunnels: false,
+				effectiveLayoutOverride: 'list',
+				effectiveRenderModeOverride: 'table',
+			},
+		});
+
+		await screen.findByRole('checkbox', { name: 'Failover Tun' });
+		await fireEvent.click(screen.getByRole('button', { name: m.common_delete() }));
+		const dialog = await screen.findByRole('dialog');
+		await fireEvent.click(within(dialog).getByRole('button', { name: m.common_delete() }));
+
+		await waitFor(() => {
+			expect(notifications.warning).toHaveBeenCalledWith(
+				m.firc_resource_in_use({ device: 'tunvless2', groups: 'Main Failover' }),
+			);
+		});
+		expect(fircSaveTunnels).not.toHaveBeenCalled();
+	});
+
+	it('spans all 8 columns for empty search result row in table mode', async () => {
+		const { container } = render(FircTunnelsTabSection, {
+			props: {
+				dashboardMode: true,
+				showTrustTunnels: false,
+				effectiveLayoutOverride: 'list',
+				effectiveRenderModeOverride: 'table',
+				searchQueryOverride: 'no-such-tunnel-xyz',
+			},
+		});
+
+		const emptyCell = await waitFor(() => {
+			const cell = container.querySelector('table.firc-tunnel-table tbody tr.tunnel-empty-row td');
+			expect(cell).not.toBeNull();
+			return cell!;
+		});
+		expect(emptyCell).toHaveAttribute('colspan', '8');
+	});
 });

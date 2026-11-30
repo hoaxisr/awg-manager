@@ -980,6 +980,29 @@ button.tunnel-list-traffic-cell:focus-visible {
 	font-size: 12px;
 }
 
+.firc-tunnel-table {
+	/* 8 fixed columns (toggle + 7): preserve column widths on 761–875px viewports
+	   so .tunnel-table-wrap scrolls instead of clipping action buttons and sparklines. */
+	min-width: calc(
+		var(--tunnel-list-col-toggle) +
+		var(--tunnel-list-col-delay) +
+		var(--tunnel-list-col-name) +
+		var(--tunnel-list-col-meta-a) +
+		var(--tunnel-list-col-meta-b) +
+		var(--tunnel-list-col-traffic) +
+		var(--tunnel-list-col-ping) +
+		var(--tunnel-list-col-actions)
+	);
+}
+
+.firc-tunnel-table col.col-toggle {
+	width: var(--tunnel-list-col-toggle);
+}
+
+.firc-tunnel-table th.col-toggle {
+	padding-inline: 0;
+}
+
 .singbox-tunnel-table col.col-delay,
 .singbox-sub-table col.col-delay {
 	width: var(--tunnel-list-col-delay);
@@ -991,7 +1014,8 @@ button.tunnel-list-traffic-cell:focus-visible {
 }
 
 .singbox-tunnel-table td.list-cell-name,
-.singbox-tunnel-table th:nth-child(2) {
+.singbox-tunnel-table:not(.firc-tunnel-table) th:nth-child(2),
+.firc-tunnel-table th:nth-child(3) {
 	max-width: var(--tunnel-list-col-name-max);
 	width: var(--tunnel-list-col-name);
 	overflow: hidden;
@@ -1149,10 +1173,12 @@ button.tunnel-list-traffic-cell:focus-visible {
 	min-width: 0;
 }
 
+.tunnel-list-cell--toggle,
 .tunnel-list-cell--delay,
 .tunnel-list-cell--ping,
 .singbox-sub-table .lc-delay,
 .singbox-sub-table .lc-ping-mini,
+.singbox-tunnel-table .list-cell-toggle,
 .singbox-tunnel-table .list-cell-delay,
 .singbox-tunnel-table .list-cell-ping-mini {
 	text-align: center;
@@ -1165,6 +1191,7 @@ button.tunnel-list-traffic-cell:focus-visible {
 .singbox-sub-table td.lc-ping-mini,
 .singbox-sub-table td.lc-actions,
 .singbox-sub-table td.tunnel-list-cell--ping,
+.singbox-tunnel-table td.list-cell-toggle,
 .singbox-tunnel-table td.list-cell-ping-mini,
 .singbox-tunnel-table td.list-cell-actions {
 	padding-inline: 0;
@@ -1381,6 +1408,10 @@ html[data-layout-compact='true'] .awg-list-row {
 	padding-left: 0.625rem !important;
 	padding-right: 0.625rem !important;
 	min-width: 100% !important;
+}
+
+html[data-layout-compact='true'] .firc-tunnel-table {
+	--tunnel-list-col-toggle: 52px;
 }
 
 html[data-layout-compact='true'] .singbox-sub-table .tunnel-list-cell--delay,

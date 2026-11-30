@@ -37,6 +37,7 @@
 		statusVariant: StatusDotVariant;
 		running: boolean;
 		enabled: boolean;
+		toggleDisabled?: boolean;
 		cardState: SingboxDelayState;
 		latText: string;
 		checking: boolean;
@@ -55,6 +56,8 @@
 		rxTotal: number;
 		txTotal: number;
 		deleting: boolean;
+		deleteDisabled?: boolean;
+		editDisabled?: boolean;
 		showEndpoint: boolean;
 		pickerOpen: boolean;
 		extra: Snippet;
@@ -73,6 +76,7 @@
 		statusVariant,
 		running,
 		enabled,
+		toggleDisabled = false,
 		cardState,
 		latText,
 		checking,
@@ -91,6 +95,8 @@
 		rxTotal,
 		txTotal,
 		deleting,
+		deleteDisabled = false,
+		editDisabled = false,
 		showEndpoint = $bindable(),
 		pickerOpen = $bindable(),
 		extra,
@@ -138,7 +144,10 @@
 				<Toggle
 					size="sm"
 					spinner="none"
+					controlled
 					checked={enabled}
+					disabled={toggleDisabled}
+					ariaLabel={title || tunnel.device || tunnel.id}
 					onchange={onToggle}
 				/>
 			</div>
@@ -235,8 +244,10 @@
 						     действия: у Button нет этих атрибутов и вида поля выбора. -->
 						<button
 							class="server-btn"
+							disabled={toggleDisabled}
 							onclick={(e) => {
 								e.stopPropagation();
+								if (toggleDisabled) return;
 								pickerOpen = !pickerOpen;
 							}}
 							aria-haspopup="listbox"
@@ -280,12 +291,14 @@
 		<TunnelListActions
 			variant="labeled"
 			onEdit={() => onEdit()}
+			{editDisabled}
 			editLabel={m.common_edit()}
 			{onTest}
 			testDisabled={!tunnel.device}
 			testTitle={m.firc_resource_test_title({ name: title })}
 			{onDelete}
 			{deleting}
+			{deleteDisabled}
 			{extra}
 		/>
 	</div>
@@ -540,8 +553,12 @@
 		color: var(--color-text-primary);
 		cursor: pointer;
 	}
-	.server-btn:hover {
+	.server-btn:hover:not(:disabled) {
 		border-color: var(--color-accent);
+	}
+	.server-btn:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
 	}
 	.server-text {
 		font-size: var(--sbx-card-value);
