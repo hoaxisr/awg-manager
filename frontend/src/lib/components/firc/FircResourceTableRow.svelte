@@ -5,7 +5,7 @@
 	import type { FircTunnelDiagnostic } from '$lib/utils/fircDiagnostics';
 	import type { FircLinkMeta } from './fircLinkMeta';
 	import type { SingboxDelayState } from '$lib/utils/singboxDelay';
-	import { Badge, TunnelListActions, type StatusDotVariant } from '$lib/components/ui';
+	import { Badge, Toggle, TunnelListActions, type StatusDotVariant } from '$lib/components/ui';
 	import {
 		TunnelDelaySparkBars,
 		TunnelListTrafficCell,
@@ -20,6 +20,8 @@
 		title: string;
 		statusVariant: StatusDotVariant;
 		running: boolean;
+		enabled: boolean;
+		toggleDisabled?: boolean;
 		cardState: SingboxDelayState;
 		latText: string;
 		checking: boolean;
@@ -35,11 +37,14 @@
 		inlineTxRate: number;
 		trafficSparkSeries: { rx: number[]; tx: number[] };
 		deleting: boolean;
+		deleteDisabled?: boolean;
+		editDisabled?: boolean;
 		extra: Snippet;
 		onCheck: (silent?: boolean) => void;
 		onEdit: (e?: MouseEvent | KeyboardEvent) => void;
 		onTest: () => void;
 		onDelete: () => void;
+		onToggle: (next: boolean) => void;
 	}
 
 	let {
@@ -48,6 +53,8 @@
 		title,
 		statusVariant,
 		running,
+		enabled,
+		toggleDisabled = false,
 		cardState,
 		latText,
 		checking,
@@ -63,11 +70,14 @@
 		inlineTxRate,
 		trafficSparkSeries,
 		deleting,
+		deleteDisabled = false,
+		editDisabled = false,
 		extra,
 		onCheck,
 		onEdit,
 		onTest,
 		onDelete,
+		onToggle,
 	}: Props = $props();
 </script>
 
@@ -76,7 +86,21 @@
 	class:ok={cardState === 'ok'}
 	class:slow={cardState === 'slow'}
 	class:fail={cardState === 'fail'}
+	class:stopped={!enabled}
 >
+	<td class="tunnel-list-cell tunnel-list-cell--toggle list-cell list-cell-toggle">
+		<div class="lc lc-toggle">
+			<Toggle
+				size="sm"
+				spinner="none"
+				controlled
+				checked={enabled}
+				disabled={toggleDisabled}
+				ariaLabel={title || tunnel.device || tunnel.id}
+				onchange={onToggle}
+			/>
+		</div>
+	</td>
 	<td class="tunnel-list-cell tunnel-list-cell--delay list-cell list-cell-delay">
 		<div class="lc lc-delay">
 			<TunnelSingboxPingButton
@@ -94,10 +118,13 @@
 				{title}
 				dotVariant={statusVariant}
 				dotPulse={running}
-				onTitleClick={onEdit}
+				onTitleClick={() => onEdit()}
 			>
 				{#snippet badges()}
 					<Badge variant="accent" size="sm">AWGM Route</Badge>
+					{#if kind === 'subscription'}
+						<Badge variant="accent" size="sm">{m.tunnels_kind_subscription()}</Badge>
+					{/if}
 				{/snippet}
 			</TunnelTitleRow>
 			<TunnelMetaText mono>
@@ -131,11 +158,8 @@
 				{/if}
 			</div>
 		</td>
-		<td class="tunnel-list-cell list-cell list-cell-run">
-			<span class="run-pill" class:run-on={running}>{running ? 'running' : 'stopped'}</span>
-		</td>
 	{:else}
-		<td class="tunnel-list-cell list-cell" colspan="2" title={endpointText}>
+		<td class="tunnel-list-cell list-cell list-cell-sub-endpoint" title={endpointText}>
 			<div class="lc lc-endpoint">
 				<div class="lc-endpoint-stack">
 					<span class="lc-endpoint-name" title={preferredNodeName}>
@@ -146,6 +170,9 @@
 			</div>
 		</td>
 	{/if}
+	<td class="tunnel-list-cell list-cell list-cell-run">
+		<span class="run-pill" class:run-on={running}>{running ? 'running' : 'stopped'}</span>
+	</td>
 	<td class="tunnel-list-cell tunnel-list-cell--traffic list-cell list-cell-traffic">
 		<div class="lc lc-traffic">
 			<TunnelListTrafficCell
@@ -165,12 +192,14 @@
 		<div class="lc lc-actions">
 			<TunnelListActions
 				onEdit={() => onEdit()}
+				{editDisabled}
 				editLabel={m.common_edit()}
 				{onTest}
 				testDisabled={!tunnel.device}
 				testTitle={m.firc_resource_test_title({ name: title })}
 				{onDelete}
 				{deleting}
+				{deleteDisabled}
 				{extra}
 			/>
 		</div>
@@ -214,7 +243,7 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		max-width: 340px;
+		max-width: 100%;
 	}
 	.firc-diag-inline.is-error {
 		color: var(--color-error);
@@ -228,8 +257,8 @@
 	}
 
 	/* Table Row */
-	.sbx-sub-active-row {
-		cursor: pointer;
+	.sbx-sub-active-row.stopped td:not(.list-cell-toggle) > * {
+		opacity: 0.72;
 	}
 	.lc {
 		display: flex;
@@ -238,6 +267,9 @@
 		font-size: var(--sbx-card-value);
 		color: var(--color-text-secondary);
 		vertical-align: middle;
+	}
+	.lc-toggle {
+		justify-content: center;
 	}
 	.lc-delay {
 		justify-content: center;
@@ -279,16 +311,19 @@
 	.table-name {
 		display: grid;
 		gap: 2px;
+		min-width: 0;
 	}
 	.run-pill {
 		display: inline-flex;
 		border-radius: 999px;
 		padding: 2px 7px;
-		background: var(--color-muted-bg);
+		background: var(--color-bg-tertiary);
+		color: var(--color-text-muted);
 		font-size: 10px;
+		font-weight: 600;
 	}
 	.run-pill.run-on {
-		background: var(--color-success-bg);
+		background: var(--color-success-tint);
 		color: var(--color-success);
 	}
 </style>

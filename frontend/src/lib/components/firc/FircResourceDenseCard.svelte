@@ -30,6 +30,7 @@
 		statusVariant: StatusDotVariant;
 		running: boolean;
 		enabled: boolean;
+		toggleDisabled?: boolean;
 		cardState: SingboxDelayState;
 		latText: string;
 		checking: boolean;
@@ -44,6 +45,8 @@
 		inlineTxRate: number;
 		trafficSparkSeries: { rx: number[]; tx: number[] };
 		deleting: boolean;
+		deleteDisabled?: boolean;
+		editDisabled?: boolean;
 		showEndpoint: boolean;
 		extra: Snippet;
 		onCheck: (silent?: boolean) => void;
@@ -61,6 +64,7 @@
 		statusVariant,
 		running,
 		enabled,
+		toggleDisabled = false,
 		cardState,
 		latText,
 		checking,
@@ -75,6 +79,8 @@
 		inlineTxRate,
 		trafficSparkSeries,
 		deleting,
+		deleteDisabled = false,
+		editDisabled = false,
 		showEndpoint = $bindable(),
 		extra,
 		onCheck,
@@ -101,14 +107,7 @@
 	<div class="header header-dense">
 		<div class="header-dense-body">
 			<div class="title-row-dense">
-				<TunnelTitleRow {title} dotVariant={statusVariant} dotPulse={running} dense staticTitle>
-					{#snippet badges()}
-						<Badge variant="accent" size="sm">AWGM Route</Badge>
-						{#if kind === 'subscription'}
-							<Badge variant="accent" size="sm">{m.tunnels_kind_subscription()}</Badge>
-						{/if}
-					{/snippet}
-				</TunnelTitleRow>
+				<TunnelTitleRow {title} dotVariant={statusVariant} dotPulse={running} dense staticTitle />
 			</div>
 			<div class="meta-tags-dense">
 				<span class="iface-dense mono">
@@ -117,6 +116,10 @@
 						<span class="meta-dot" aria-hidden="true">·</span><span>{listenPortsText}</span>
 					{/if}
 				</span>
+				<Badge variant="accent" size="sm">AWGM Route</Badge>
+				{#if kind === 'subscription'}
+					<Badge variant="accent" size="sm">{m.tunnels_kind_subscription()}</Badge>
+				{/if}
 				<span class="badge proto">{linkMeta.proto}</span>
 				{#if linkMeta.security}
 					<span class="badge reality">{linkMeta.security}</span>
@@ -130,6 +133,17 @@
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div class="dense-toolbar" onclick={(e) => e.stopPropagation()}>
+			<div class="dense-toolbar-top">
+				<Toggle
+					size="sm"
+					spinner="none"
+					controlled
+					checked={enabled}
+					disabled={toggleDisabled}
+					ariaLabel={title || tunnel.device || tunnel.id}
+					onchange={onToggle}
+				/>
+			</div>
 			<div class="dense-toolbar-bottom">
 				<TunnelSingboxPingButton
 					layout="dense"
@@ -137,12 +151,6 @@
 					state={cardState}
 					{checking}
 					onclick={() => onCheck()}
-				/>
-				<Toggle
-					size="sm"
-					spinner="none"
-					checked={enabled}
-					onchange={onToggle}
 				/>
 			</div>
 		</div>
@@ -201,12 +209,14 @@
 		<TunnelListActions
 			variant="labeled"
 			onEdit={() => onEdit()}
+			{editDisabled}
 			editLabel={m.common_edit()}
 			{onTest}
 			testDisabled={!tunnel.device}
 			testTitle={m.firc_resource_test_title({ name: title })}
 			{onDelete}
 			{deleting}
+			{deleteDisabled}
 			{extra}
 		/>
 	</div>
@@ -366,6 +376,13 @@
 		gap: 3px;
 		min-width: 0;
 	}
+	.meta-tags-dense :global(.badge) {
+		font-size: 9px;
+		padding: 1px 5px;
+		line-height: 1.3;
+		border-radius: var(--radius-sm);
+		flex-shrink: 0;
+	}
 	.iface-dense {
 		display: inline-flex;
 		flex-wrap: wrap;
@@ -380,12 +397,17 @@
 		display: flex;
 		flex-direction: column;
 		align-items: flex-end;
+		gap: 2px;
 		flex-shrink: 0;
+	}
+	.dense-toolbar-top {
+		display: flex;
+		align-items: center;
 	}
 	.dense-toolbar-bottom {
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: 4px;
 	}
 
 	.card.view-dense .details {

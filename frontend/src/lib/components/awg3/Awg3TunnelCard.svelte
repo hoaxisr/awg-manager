@@ -217,7 +217,8 @@
 {:else}
 	<div
 		class="card"
-		class:view-dense={layout === 'dense'}
+		class:view-dense={renderMode !== 'list-card' && layout === 'dense'}
+		class:view-list={renderMode === 'list-card'}
 		class:ok={cardState === 'ok'}
 		class:slow={cardState === 'slow'}
 		class:fail={cardState === 'fail'}
@@ -248,9 +249,11 @@
 			</div>
 		</div>
 
-		<TunnelDelaySparkBars {history} state={cardState} layout="compact" onclick={() => void triggerCheck()} />
+		{#if renderMode !== 'list-card'}
+			<TunnelDelaySparkBars {history} state={cardState} layout="compact" onclick={() => void triggerCheck()} />
+		{/if}
 
-		<div class="card-actions">
+		<div class="actions card-actions">
 			{@render cardActions()}
 		</div>
 	</div>
@@ -280,7 +283,11 @@
 	.card.slow { border-color: var(--color-warning-border); }
 	.card.fail { border-color: var(--color-error-border); }
 	.card.unknown { border-color: var(--color-border); }
-	.card.view-dense { gap: 8px; padding: 10px 12px; }
+	.card.view-dense,
+	.card.view-list {
+		gap: 8px;
+		padding: 10px 12px;
+	}
 
 	.card-head {
 		display: flex;
@@ -345,7 +352,7 @@
 		min-width: 0;
 	}
 
-	.card-actions {
+	.card > .actions.card-actions {
 		display: flex;
 		align-items: center;
 		gap: 6px;

@@ -335,6 +335,10 @@ html[data-layout-compact='true'] .page-container {
   max-width: 100% !important;
 }
 
+body:has([data-feedback-fab='true']) .page-container {
+  padding-bottom: calc(var(--layout-gutter-y-bottom) + 4.25rem);
+}
+
 @media (max-width: 640px) {
   :root {
     --layout-gutter-x: 0.75rem;
@@ -1647,11 +1651,6 @@ input.api-key-input {
 	display: grid;
 	grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
 	gap: 14px;
-}
-/* Medium grid — AWG «Сетка» (compact); used by sing-box tunnels and subscriptions */
-.tunnel-grid.tunnel-grid--compact {
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
-	gap: 12px;
 }
 .tunnel-grid > * {
 	min-width: 0;

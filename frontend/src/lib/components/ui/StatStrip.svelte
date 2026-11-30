@@ -50,35 +50,59 @@
 	}
 
 	@media (max-width: 960px) {
-		.strip {
+		.strip:has(> :global(:nth-child(5))) {
 			grid-template-columns: repeat(3, minmax(0, 1fr));
 		}
 
-		/* Ряды по три: правая граница не нужна у каждой третьей ячейки,
-		   нижняя — у всех, кроме последнего ряда. */
-		.strip > :global(:nth-child(3n)) {
+		/* Ряды по три для широких полос (5+): правая граница у 1-й и 2-й колонок,
+		   у каждой третьей — нет; верхняя — у всех, кроме первого ряда. */
+		.strip:has(> :global(:nth-child(5))) > :global(:not(:nth-child(3n))) {
+			border-right: 1px solid var(--color-border);
+		}
+
+		.strip:has(> :global(:nth-child(5))) > :global(:nth-child(3n)) {
 			border-right: none;
 		}
 
-		.strip > :global(:nth-child(n + 4)) {
+		.strip:has(> :global(:nth-child(5))) > :global(:nth-child(n + 4)) {
+			border-top: 1px solid var(--color-border);
+		}
+	}
+
+	@media (max-width: 760px) {
+		/* 4 стата ниже 760px переходят в сетку 2×2. */
+		.strip:has(> :global(:nth-child(4):last-child)) {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+
+		.strip:has(> :global(:nth-child(4):last-child)) > :global(:nth-child(even)) {
+			border-right: none;
+		}
+
+		.strip:has(> :global(:nth-child(4):last-child)) > :global(:nth-child(odd)) {
+			border-right: 1px solid var(--color-border);
+		}
+
+		.strip:has(> :global(:nth-child(4):last-child)) > :global(:nth-child(n + 3)) {
 			border-top: 1px solid var(--color-border);
 		}
 	}
 
 	@media (max-width: 600px) {
-		.strip {
+		/* 2+ стата на мобильном — сетка по 2; одиночный стат остаётся на всю ширину. */
+		.strip:has(> :global(:nth-child(2))) {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 		}
 
-		.strip > :global(*) {
-			border-right-width: 0;
+		.strip:has(> :global(:nth-child(2))) > :global(:nth-child(even)) {
+			border-right: none;
 		}
 
-		.strip > :global(:nth-child(odd)) {
+		.strip:has(> :global(:nth-child(2))) > :global(:nth-child(odd)) {
 			border-right: 1px solid var(--color-border);
 		}
 
-		.strip > :global(:nth-child(n + 3)) {
+		.strip:has(> :global(:nth-child(2))) > :global(:nth-child(n + 3)) {
 			border-top: 1px solid var(--color-border);
 		}
 	}

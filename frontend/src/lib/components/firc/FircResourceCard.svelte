@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { get } from 'svelte/store';
 	import { m } from '$lib/i18n';
 	import { RefreshCw, RotateCw } from 'lucide-svelte';
 	import { api } from '$lib/api/client';
@@ -20,6 +21,7 @@
 		fircInterfaceProbeResults,
 		openFircTunnelEditor,
 		reloadFircAll,
+		runSerializedFircTunnelsMutation,
 	} from '$lib/stores/firc';
 	import { getFircTunnelDiagnostic } from '$lib/utils/fircDiagnostics';
 	import type { SingboxLayoutMode, TunnelRenderMode } from '$lib/constants/singboxLayout';
@@ -51,6 +53,7 @@
 
 	let checking = $state(false);
 	let deleting = $state(false);
+	let toggling = $state(false);
 	let confirmDeleteOpen = $state(false);
 	let diagnosticsOpen = $state(false);
 	let showEndpoint = $state(false);
@@ -61,6 +64,9 @@
 
 	const title = $derived(stripFircEmojis(tunnel.description || tunnel.id));
 	const enabled = $derived(tunnel.enable !== false);
+	const toggleDisabled = $derived(toggling || deleting || switching || busyExtra === 'restart');
+	const deleteDisabled = $derived(toggling || switching || busyExtra === 'restart');
+	const extraActionDisabled = $derived(Boolean(busyExtra) || toggling || deleting || switching);
 	const live = $derived($fircTunnelsState.find((s) => s.id === tunnel.id));
 	const running = $derived(Boolean(enabled && live?.status === 'up'));
 	const diagnostic = $derived(
@@ -343,42 +349,98 @@
 		return () => clearTimeout(timer);
 	});
 
+	function errorMessageOr(err: unknown, fallback: string): string {
+		return err instanceof Error && err.message ? err.message : fallback;
+	}
+
 	async function handleToggleEnable(nextVal: boolean): Promise<void> {
-		const nextList = $fircTunnels.map((t) =>
-			t.id === tunnel.id ? { ...t, enable: nextVal } : t,
-		);
-		fircTunnels.set(nextList);
+		if (toggleDisabled) return;
+		pickerOpen = false;
+		toggling = true;
 		try {
-			await api.fircSaveTunnels(nextList);
-			await reloadFircAll();
-			notifications.success(
-				nextVal
-					? m.firc_resource_enabled({ device: tunnel.device })
-					: m.firc_resource_disabled({ device: tunnel.device }),
-			);
+			const applied = await runSerializedFircTunnelsMutation(async () => {
+				const current = get(fircTunnels);
+				const existing = current.find((t) => t.id === tunnel.id);
+				if (!existing) return false;
+				const prevEnable = existing.enable;
+				const nextList = current.map((t) =>
+					t.id === tunnel.id ? { ...t, enable: nextVal } : t,
+				);
+				fircTunnels.set(nextList);
+				let saved = false;
+				try {
+					await api.fircSaveTunnels(nextList);
+					saved = true;
+					await reloadFircAll().catch(() => {});
+					return true;
+				} catch (e: unknown) {
+					if (!saved) {
+						fircTunnels.update((list) =>
+							list.map((t) => (t.id === tunnel.id ? { ...t, enable: prevEnable } : t)),
+						);
+					}
+					throw e;
+				}
+			});
+			if (applied) {
+				notifications.success(
+					nextVal
+						? m.firc_resource_enabled({ device: tunnel.device })
+						: m.firc_resource_disabled({ device: tunnel.device }),
+				);
+			}
 		} catch (e: unknown) {
-			notifications.error((e instanceof Error ? e.message : undefined) ?? m.firc_resource_toggle_failed());
+			notifications.error(errorMessageOr(e, m.firc_resource_toggle_failed()));
+		} finally {
+			toggling = false;
 		}
 	}
 
 	async function selectMember(nodeKey: string): Promise<void> {
-		if (!nodeKey || switching) return;
+		if (!nodeKey || switching || toggling || deleting || busyExtra === 'restart') return;
 		switching = true;
+		const targetId = tunnel.id;
 		try {
-			const currentKeys = allNodes.map((n) => n.key);
-			const nextOrder = [nodeKey, ...currentKeys.filter((k) => k !== nodeKey)];
-			const nextList = $fircTunnels.map((t) =>
-				t.id === tunnel.id ? { ...t, order: nextOrder } : t,
-			);
-			fircTunnels.set(nextList);
-			await api.fircSaveTunnels(nextList);
-			await reloadFircAll();
-			const picked = allNodes.find((n) => n.key === nodeKey);
-			notifications.success(m.firc_resource_node_switched({ name: picked?.name || nodeKey }));
+			const applied = await runSerializedFircTunnelsMutation(async () => {
+				const current = get(fircTunnels);
+				const existing = current.find((t) => t.id === targetId);
+				if (!existing) return false;
+				const liveNow = get(fircTunnelsState).find((s) => s.id === targetId);
+				const hiddenKeys = new Set((liveNow?.filteredNodes ?? []).map((n) => n.key));
+				const keySet = new Set<string>();
+				for (const k of existing.order ?? []) {
+					if (!hiddenKeys.has(k)) keySet.add(k);
+				}
+				for (const ln of liveNow?.nodes ?? []) {
+					if (!hiddenKeys.has(ln.key)) keySet.add(ln.key);
+				}
+				const nextOrder = [nodeKey, ...Array.from(keySet).filter((k) => k !== nodeKey)];
+				const prevOrder = existing.order;
+				const nextList = current.map((t) =>
+					t.id === targetId ? { ...t, order: nextOrder } : t,
+				);
+				fircTunnels.set(nextList);
+				let saved = false;
+				try {
+					await api.fircSaveTunnels(nextList);
+					saved = true;
+					await reloadFircAll().catch(() => {});
+					return true;
+				} catch (error) {
+					if (!saved) {
+						fircTunnels.update((list) =>
+							list.map((t) => (t.id === targetId ? { ...t, order: prevOrder } : t)),
+						);
+					}
+					throw error;
+				}
+			});
+			if (applied) {
+				const picked = allNodes.find((n) => n.key === nodeKey);
+				notifications.success(m.firc_resource_node_switched({ name: picked?.name || nodeKey }));
+			}
 		} catch (error) {
-			notifications.error(
-				error instanceof Error ? error.message : m.firc_resource_node_switch_failed(),
-			);
+			notifications.error(errorMessageOr(error, m.firc_resource_node_switch_failed()));
 		} finally {
 			switching = false;
 			pickerOpen = false;
@@ -387,14 +449,14 @@
 
 	async function handleRefresh(e: MouseEvent): Promise<void> {
 		e.stopPropagation();
-		if (busyExtra) return;
+		if (extraActionDisabled) return;
 		busyExtra = 'refresh';
 		try {
 			await api.fircRefreshTunnel(tunnel.id);
-			await reloadFircAll();
+			await runSerializedFircTunnelsMutation(() => reloadFircAll().catch(() => {}));
 			notifications.success(m.firc_resource_refreshed({ device: tunnel.device }));
 		} catch (err: unknown) {
-			notifications.error((err instanceof Error ? err.message : undefined) ?? m.firc_resource_refresh_failed());
+			notifications.error(errorMessageOr(err, m.firc_resource_refresh_failed()));
 		} finally {
 			busyExtra = '';
 		}
@@ -402,56 +464,102 @@
 
 	async function handleRestart(e: MouseEvent): Promise<void> {
 		e.stopPropagation();
-		if (busyExtra) return;
+		if (extraActionDisabled) return;
+		pickerOpen = false;
 		busyExtra = 'restart';
 		try {
-			if (!enabled) {
-				const nextList = $fircTunnels.map((t) =>
-					t.id === tunnel.id ? { ...t, enable: true } : t,
-				);
-				fircTunnels.set(nextList);
-				await api.fircSaveTunnels(nextList);
-			} else {
+			const applied = await runSerializedFircTunnelsMutation(async () => {
+				const current = get(fircTunnels);
+				const existing = current.find((t) => t.id === tunnel.id);
+				if (!existing) return false;
+				if (existing.enable === false) {
+					const prevEnable = existing.enable;
+					const nextList = current.map((t) =>
+						t.id === tunnel.id ? { ...t, enable: true } : t,
+					);
+					fircTunnels.set(nextList);
+					let saved = false;
+					try {
+						await api.fircSaveTunnels(nextList);
+						saved = true;
+						await reloadFircAll().catch(() => {});
+						return true;
+					} catch (err: unknown) {
+						if (!saved) {
+							fircTunnels.update((list) =>
+								list.map((t) => (t.id === tunnel.id ? { ...t, enable: prevEnable } : t)),
+							);
+						}
+						throw err;
+					}
+				}
 				await api.fircRestartTunnel(tunnel.id);
+				await reloadFircAll().catch(() => {});
+				return true;
+			});
+			if (applied) {
+				notifications.success(m.firc_resource_restarted({ device: tunnel.device }));
 			}
-			await reloadFircAll();
-			notifications.success(m.firc_resource_restarted({ device: tunnel.device }));
 		} catch (err: unknown) {
-			notifications.error((err instanceof Error ? err.message : undefined) ?? m.firc_resource_restart_failed());
+			notifications.error(errorMessageOr(err, m.firc_resource_restart_failed()));
 		} finally {
 			busyExtra = '';
 		}
 	}
 
 	async function remove(): Promise<void> {
-		if (deleting) return;
-		const usedIn = $fircGroups
-			.filter((g) => g.interface === tunnel.device)
-			.map((g) => g.name || g.id);
-		if (usedIn.length > 0) {
+		if (deleting || deleteDisabled) return;
+		pickerOpen = false;
+		const targetId = tunnel.id;
+		const device = tunnel.device;
+		const checkUsedIn = () =>
+			get(fircGroups)
+				.filter((g) =>
+					Array.isArray(g.interface) ? g.interface.includes(device) : g.interface === device,
+				)
+				.map((g) => g.name || g.id);
+		const initialUsedIn = checkUsedIn();
+		if (initialUsedIn.length > 0) {
 			notifications.warning(
-				m.firc_resource_in_use({ device: tunnel.device, groups: usedIn.join(', ') }),
+				m.firc_resource_in_use({ device, groups: initialUsedIn.join(', ') }),
 			);
 			confirmDeleteOpen = false;
 			return;
 		}
 		deleting = true;
 		try {
-			const nextList = $fircTunnels.filter((t) => t.id !== tunnel.id);
-			await api.fircSaveTunnels(nextList);
-			await reloadFircAll();
+			const outcome = await runSerializedFircTunnelsMutation(async () => {
+				const current = get(fircTunnels);
+				if (!current.some((t) => t.id === targetId)) {
+					return { kind: 'missing' as const };
+				}
+				const latestUsedIn = checkUsedIn();
+				if (latestUsedIn.length > 0) {
+					return { kind: 'in-use' as const, groups: latestUsedIn };
+				}
+				const nextList = current.filter((t) => t.id !== targetId);
+				await api.fircSaveTunnels(nextList);
+				fircTunnels.set(nextList);
+				await reloadFircAll().catch(() => {});
+				return { kind: 'deleted' as const };
+			});
 			confirmDeleteOpen = false;
-			notifications.success(m.firc_resource_deleted({ device: tunnel.device }));
+			if (outcome.kind === 'in-use') {
+				notifications.warning(
+					m.firc_resource_in_use({ device, groups: outcome.groups.join(', ') }),
+				);
+			} else if (outcome.kind === 'deleted') {
+				notifications.success(m.firc_resource_deleted({ device }));
+			}
 		} catch (error) {
-			notifications.error(
-				error instanceof Error ? error.message : m.firc_resource_delete_failed(),
-			);
+			notifications.error(errorMessageOr(error, m.firc_resource_delete_failed()));
 		} finally {
 			deleting = false;
 		}
 	}
 
 	function handleEdit(e?: MouseEvent | KeyboardEvent): void {
+		if (toggleDisabled) return;
 		if (e && isCardNestedInteraction(e)) return;
 		openFircTunnelEditor(tunnel.id, 'nodes');
 	}
@@ -460,7 +568,7 @@
 {#snippet fircExtraActions()}
 	{#if hasSubscriptionSource}
 		<IconButton
-			disabled={Boolean(busyExtra)}
+			disabled={extraActionDisabled}
 			onclick={handleRefresh}
 			title={m.firc_resource_refresh_title()}
 			ariaLabel={m.firc_resource_refresh_title()}
@@ -469,7 +577,7 @@
 		</IconButton>
 	{/if}
 	<IconButton
-		disabled={Boolean(busyExtra)}
+		disabled={extraActionDisabled}
 		onclick={handleRestart}
 		title={m.firc_resource_restart_title()}
 		ariaLabel={m.firc_resource_restart_title()}
@@ -485,6 +593,8 @@
 		{title}
 		{statusVariant}
 		{running}
+		{enabled}
+		{toggleDisabled}
 		{cardState}
 		{latText}
 		{checking}
@@ -500,11 +610,14 @@
 		{inlineTxRate}
 		{trafficSparkSeries}
 		{deleting}
+		{deleteDisabled}
+		editDisabled={toggleDisabled}
 		extra={fircExtraActions}
 		onCheck={triggerCheck}
 		onEdit={handleEdit}
 		onTest={() => (diagnosticsOpen = true)}
 		onDelete={() => (confirmDeleteOpen = true)}
+		onToggle={handleToggleEnable}
 	/>
 {:else if layout === 'dense' || renderMode === 'list-card'}
 	<FircResourceDenseCard
@@ -515,6 +628,7 @@
 		{statusVariant}
 		{running}
 		{enabled}
+		{toggleDisabled}
 		{cardState}
 		{latText}
 		{checking}
@@ -529,6 +643,8 @@
 		{inlineTxRate}
 		{trafficSparkSeries}
 		{deleting}
+		{deleteDisabled}
+		editDisabled={toggleDisabled}
 		bind:showEndpoint
 		extra={fircExtraActions}
 		onCheck={triggerCheck}
@@ -545,6 +661,7 @@
 		{statusVariant}
 		{running}
 		{enabled}
+		{toggleDisabled}
 		{cardState}
 		{latText}
 		{checking}
@@ -563,6 +680,8 @@
 		{rxTotal}
 		{txTotal}
 		{deleting}
+		{deleteDisabled}
+		editDisabled={toggleDisabled}
 		bind:showEndpoint
 		bind:pickerOpen
 		extra={fircExtraActions}
@@ -588,7 +707,7 @@
 		<Button variant="ghost" disabled={deleting} onclick={() => (confirmDeleteOpen = false)}>
 			{m.common_cancel()}
 		</Button>
-		<Button variant="danger" loading={deleting} onclick={remove}>{m.common_delete()}</Button>
+		<Button variant="danger" disabled={deleteDisabled} loading={deleting} onclick={remove}>{m.common_delete()}</Button>
 	{/snippet}
 </Modal>
 

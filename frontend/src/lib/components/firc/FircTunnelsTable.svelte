@@ -15,6 +15,7 @@
 <div class="tunnel-table-wrap">
 	<table class="tunnel-data-table singbox-tunnel-table firc-tunnel-table">
 		<colgroup>
+			<col class="col-toggle" />
 			<col class="col-delay" />
 			<col class="col-name" />
 			<col class="col-protocol" />
@@ -25,6 +26,7 @@
 		</colgroup>
 		<thead>
 			<tr>
+				<th class="col-toggle"></th>
 				<th>Delay</th>
 				<th>{m.tunnels_awg_col_tunnel()}</th>
 				<th>{m.singbox_tabs_col_protocol()}</th>
@@ -47,7 +49,7 @@
 			{/each}
 			{#if tunnels.length === 0 && searchActive}
 				<tr class="tunnel-empty-row">
-					<td colspan="7">{m.firc_search_empty()}</td>
+					<td colspan="8">{m.firc_search_empty()}</td>
 				</tr>
 			{/if}
 		</tbody>
@@ -55,8 +57,15 @@
 </div>
 
 <style>
-	/* До пяти кнопок действий (у остальных таблиц три) — общие 92px их режут. */
+	/* До пяти кнопок действий (у остальных таблиц три) — общие 92px их режут;
+	   колонки настроены так, чтобы col-name тянулась по оставшейся ширине. */
 	.firc-tunnel-table {
-		--tunnel-list-col-actions: 168px;
+		--tunnel-list-col-toggle: 52px;
+		--tunnel-list-col-delay: 74px;
+		--tunnel-list-col-meta-a: 136px;
+		--tunnel-list-col-meta-b: 78px;
+		--tunnel-list-col-traffic: 126px;
+		--tunnel-list-col-ping: 78px;
+		--tunnel-list-col-actions: 156px;
 	}
 </style>

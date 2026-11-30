@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { get } from 'svelte/store';
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { softCompileGoRegex } from '$lib/utils/subscriptionGroupPreview';
@@ -21,6 +22,7 @@
 		fircEditTunnelSubTab,
 		fircProbeResults,
 		reloadFircAll,
+		runSerializedFircTunnelsMutation,
 	} from '$lib/stores/firc';
 	import { getFircTunnelDiagnostic } from '$lib/utils/fircDiagnostics';
 	import { Button, Modal } from '$lib/components/ui';
@@ -176,34 +178,43 @@
 		fircEditTunnelId.set(null);
 	}
 
-	async function saveDraft(closeAfter = false) {
-		if (!draft || saving) return;
+	async function saveDraft(closeAfter = false): Promise<boolean> {
+		if (!draft || saving) return false;
 		saving = true;
 		try {
 			const updated = cloneTunnel(draft);
 			updated.description = stripFircEmojis(updated.description ?? '');
 			updated.filter = (updated.filter ?? '').trim();
 			updated.filterExclude = (updated.filterExclude ?? '').trim();
-			const nextList = $fircTunnels.map((t) => (t.id === updated.id ? updated : t));
-			if (!nextList.some((t) => t.id === updated.id)) {
-				nextList.push(updated);
-			}
-			const res = await api.fircSaveTunnels(nextList);
-			const finalTunnels = res?.tunnels ?? nextList;
-			fircTunnels.set(finalTunnels);
-			const fresh = finalTunnels.find((t) => t.id === updated.id) ?? updated;
-			draft = cloneTunnel(fresh);
-			baselineJson = JSON.stringify(draft);
-			// Сохранённый туннель показывает живые узлы: предпросмотр, снятый до
-			// скачивания подписки (пустой, без кэша), иначе прятал бы их до закрытия окна.
-			preview = null;
-			await reloadFircAll();
+			await runSerializedFircTunnelsMutation(async () => {
+				const current = get(fircTunnels);
+				const nextList = current.map((t) => (t.id === updated.id ? updated : t));
+				if (!nextList.some((t) => t.id === updated.id)) {
+					nextList.push(updated);
+				}
+				const res = await api.fircSaveTunnels(nextList);
+				const finalTunnels = res?.tunnels ?? nextList;
+				fircTunnels.set(finalTunnels);
+				if (get(fircEditTunnelId) === updated.id) {
+					const fresh = finalTunnels.find((t) => t.id === updated.id) ?? updated;
+					draft = cloneTunnel(fresh);
+					baselineJson = JSON.stringify(draft);
+					// Сохранённый туннель показывает живые узлы: предпросмотр, снятый до
+					// скачивания подписки (пустой, без кэша), иначе прятал бы их до закрытия окна.
+					preview = null;
+				}
+				await reloadFircAll().catch(() => {});
+			});
 			notifications.success(m.firc_tunnel_edit_saved({ device: updated.device }));
-			if (closeAfter) {
+			if (closeAfter && get(fircEditTunnelId) === updated.id) {
 				fircEditTunnelId.set(null);
 			}
+			return true;
 		} catch (e: unknown) {
-			notifications.error((e instanceof Error ? e.message : undefined) ?? m.firc_tunnel_edit_save_error());
+			notifications.error(
+				e instanceof Error && e.message ? e.message : m.firc_tunnel_edit_save_error(),
+			);
+			return false;
 		} finally {
 			saving = false;
 		}
@@ -280,34 +291,49 @@
 	}
 
 	async function handleRefresh() {
-		if (!draft || busyAction) return;
+		if (!draft || busyAction || saving) return;
+		const targetId = draft.id;
+		const targetDev = draft.device;
 		busyAction = 'refresh';
 		try {
 			if (isDirty) {
-				await saveDraft(false);
+				const savedOk = await saveDraft(false);
+				if (!savedOk) return;
 			}
-			await api.fircRefreshTunnel(draft.id);
-			// Обновление только ставит скачивание в очередь: предпросмотр сразу после
-			// него — ещё старые данные. Узлы придут в живом состоянии.
-			preview = null;
-			await reloadFircAll();
-			notifications.success(m.firc_tunnel_edit_refresh_done({ device: draft.device }));
+			await runSerializedFircTunnelsMutation(async () => {
+				await api.fircRefreshTunnel(targetId);
+				// Обновление только ставит скачивание в очередь: предпросмотр сразу после
+				// него — ещё старые данные. Узлы придут в живом состоянии.
+				if (draft && draft.id === targetId && get(fircEditTunnelId) === targetId) {
+					preview = null;
+				}
+				await reloadFircAll().catch(() => {});
+			});
+			notifications.success(m.firc_tunnel_edit_refresh_done({ device: targetDev }));
 		} catch (e: unknown) {
-			notifications.error((e instanceof Error ? e.message : undefined) ?? m.firc_tunnel_edit_refresh_error());
+			notifications.error(
+				e instanceof Error && e.message ? e.message : m.firc_tunnel_edit_refresh_error(),
+			);
 		} finally {
 			busyAction = '';
 		}
 	}
 
 	async function handleRestart() {
-		if (!draft || busyAction) return;
+		if (!draft || busyAction || saving) return;
+		const targetId = draft.id;
+		const targetDev = draft.device;
 		busyAction = 'restart';
 		try {
-			await api.fircRestartTunnel(draft.id);
-			await reloadFircAll();
-			notifications.success(m.firc_tunnel_edit_restart_done({ device: draft.device }));
+			await runSerializedFircTunnelsMutation(async () => {
+				await api.fircRestartTunnel(targetId);
+				await reloadFircAll().catch(() => {});
+			});
+			notifications.success(m.firc_tunnel_edit_restart_done({ device: targetDev }));
 		} catch (e: unknown) {
-			notifications.error((e instanceof Error ? e.message : undefined) ?? m.firc_tunnel_edit_restart_error());
+			notifications.error(
+				e instanceof Error && e.message ? e.message : m.firc_tunnel_edit_restart_error(),
+			);
 		} finally {
 			busyAction = '';
 		}
@@ -419,6 +445,7 @@
 				{liveState}
 				diagnostic={modalDiagnostic}
 				{busyAction}
+				{saving}
 				nodeCount={nodes.length}
 				onrefresh={handleRefresh}
 				onrestart={handleRestart}
@@ -480,12 +507,12 @@
 					{#if isDirty}{m.zapret_hostlist_unsaved_changes()}{:else}{m.firc_tunnel_edit_all_saved()}{/if}
 				</span>
 				<div class="footer-btns">
-					<Button variant="ghost" size="sm" onclick={closeModal}>{m.common_close()}</Button>
+					<Button variant="ghost" size="sm" disabled={saving} onclick={closeModal}>{m.common_close()}</Button>
 					<Button
 						variant="primary"
 						size="sm"
 						loading={saving}
-						disabled={!isDirty}
+						disabled={!isDirty || busyAction === 'refresh' || busyAction === 'restart'}
 						onclick={() => saveDraft(false)}
 					>
 						{m.common_save()}

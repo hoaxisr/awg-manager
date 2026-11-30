@@ -149,6 +149,10 @@
 	min-width: 0;
 }
 
+.awg-list-cell-name {
+	overflow: hidden;
+}
+
 .awg-list-cell-toggle {
 	display: flex;
 	align-items: center;
@@ -217,6 +221,12 @@
 
 .tunnel-list-name-stack > .tunnel-title-row {
 	margin: 0;
+}
+
+.tunnel-list-name-stack > .tunnel-title-row,
+.table-name > .tunnel-title-row {
+	flex-wrap: wrap;
+	row-gap: 0.2rem;
 }
 
 .tunnel-list-name-stack > .tunnel-meta-text,
@@ -575,25 +585,28 @@ button.tunnel-list-traffic-cell:focus-visible {
 /* Equal action columns — mobile list cards and narrow viewports only. */
 @media (max-width: 760px) {
 	.tunnel-list-actions--labeled {
-		display: grid;
-		grid-auto-flow: column;
-		grid-auto-columns: minmax(0, 1fr);
-		justify-content: stretch;
-		width: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
 		flex-wrap: nowrap;
+		width: 100%;
 		gap: 4px;
 	}
 
-	.tunnel-list-actions--labeled .tunnel-list-actions__btn {
-		width: 100%;
+	.tunnel-list-actions--labeled > .tunnel-list-actions__btn {
+		width: auto;
 		min-width: 0;
 		height: auto;
-		flex: unset;
+		flex: 1 1 auto;
 		justify-content: center;
 		gap: 0.25rem;
 		padding: 0.375rem 0.35rem;
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+
+	.tunnel-list-actions--labeled > :not(.tunnel-list-actions__btn) {
+		flex: 0 0 auto;
 	}
 }
 
@@ -602,6 +615,17 @@ button.tunnel-list-traffic-cell:focus-visible {
 	display: flex;
 	align-items: center;
 	gap: var(--tunnel-actions-gap);
+}
+
+@media (min-width: 761px) {
+	.card.view-dense .tunnel-list-actions--labeled {
+		gap: 0.25rem;
+	}
+
+	.card.view-dense .tunnel-list-actions--labeled .tunnel-list-actions__btn {
+		gap: 0.25rem;
+		padding: 0.3rem 0.45rem;
+	}
 }
 
 .card.view-dense .actions,
@@ -713,7 +737,7 @@ button.tunnel-list-traffic-cell:focus-visible {
 	max-width: 100%;
 	/* Бейджи рядом не сжимаются (flex-shrink: 0 ниже), поэтому в узкой ячейке
 	   имя ужималось до нуля и исчезало совсем. Минимум оставляет его читаемым. */
-	min-width: 3.5rem;
+	min-width: min(3.5rem, 100%);
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -736,6 +760,8 @@ button.tunnel-list-traffic-cell:focus-visible {
 	align-items: center;
 	flex-wrap: wrap;
 	gap: 0.25rem;
+	max-width: 100%;
+	min-width: 0;
 	flex-shrink: 0;
 }
 
@@ -898,8 +924,8 @@ button.tunnel-list-traffic-cell:focus-visible {
 
 /* ─── Grid density overrides ─── */
 .tunnel-grid.tunnel-grid--dense {
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 248px), 1fr));
-	gap: 8px;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 296px), 1fr));
+	gap: 10px;
 }
 
 .tunnel-grid.tunnel-grid--dense .tunnel-card-shell,
@@ -937,8 +963,18 @@ button.tunnel-list-traffic-cell:focus-visible {
 }
 
 .tunnel-grid.tunnel-grid--compact {
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
 	gap: 12px;
+}
+
+@media (min-width: 1600px) {
+	.tunnel-grid.tunnel-grid--dense {
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+	}
+
+	.tunnel-grid.tunnel-grid--compact {
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 410px), 1fr));
+	}
 }
 
 /* Mobile list — single column, dense header + actions */
@@ -957,6 +993,40 @@ button.tunnel-list-traffic-cell:focus-visible {
 	border-radius: var(--radius);
 }
 
+@media (min-width: 860px) {
+	.tunnel-grid.tunnel-grid--list .card.view-list {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		column-gap: 1rem;
+		row-gap: 0.375rem;
+	}
+
+	.tunnel-grid.tunnel-grid--list .card.view-list > :not(.actions) {
+		grid-column: 1;
+		min-width: 0;
+	}
+
+	.tunnel-grid.tunnel-grid--list .card.view-list > :is(.firc-diag-banner, .inactive-err) {
+		grid-column: 1 / -1;
+	}
+
+	.tunnel-grid.tunnel-grid--list .card.view-list > .actions {
+		grid-column: 2;
+		grid-row: 1;
+		width: auto;
+		align-items: center;
+		justify-content: flex-end;
+		flex-shrink: 0;
+	}
+
+	.tunnel-grid.tunnel-grid--list .card.view-list > .actions .tunnel-list-actions {
+		width: auto;
+		justify-content: flex-end;
+		flex-wrap: nowrap;
+	}
+}
+
 .tunnel-list-empty {
 	margin: 0.75rem 0 0;
 	text-align: center;
@@ -966,6 +1036,8 @@ button.tunnel-list-traffic-cell:focus-visible {
 
 /* ─── SB list tables ─── */
 .tunnel-table-wrap {
+	min-width: 0;
+	max-width: 100%;
 	overflow-x: auto;
 	margin-top: 0.75rem;
 	border: 1px solid var(--color-border);
@@ -980,6 +1052,20 @@ button.tunnel-list-traffic-cell:focus-visible {
 	font-size: 12px;
 }
 
+.firc-tunnel-table {
+	/* 8 колонок (toggle + 7): фиксируем вспомогательные, оставляя col-name
+	   гибкой (~186px на 886px, >500px на 1280px). */
+	min-width: 886px;
+}
+
+.firc-tunnel-table col.col-toggle {
+	width: var(--tunnel-list-col-toggle);
+}
+
+.firc-tunnel-table th.col-toggle {
+	padding-inline: 0;
+}
+
 .singbox-tunnel-table col.col-delay,
 .singbox-sub-table col.col-delay {
 	width: var(--tunnel-list-col-delay);
@@ -991,10 +1077,21 @@ button.tunnel-list-traffic-cell:focus-visible {
 }
 
 .singbox-tunnel-table td.list-cell-name,
-.singbox-tunnel-table th:nth-child(2) {
+.singbox-tunnel-table:not(.firc-tunnel-table) th:nth-child(2) {
 	max-width: var(--tunnel-list-col-name-max);
 	width: var(--tunnel-list-col-name);
 	overflow: hidden;
+}
+
+.singbox-tunnel-table.firc-tunnel-table col.col-name,
+.singbox-tunnel-table.firc-tunnel-table td.list-cell-name,
+.singbox-tunnel-table.firc-tunnel-table th:nth-child(3) {
+	width: auto;
+	max-width: none;
+}
+
+.singbox-tunnel-table.firc-tunnel-table .tunnel-list-actions {
+	gap: 4px;
 }
 
 .singbox-sub-table col.col-name {
@@ -1149,10 +1246,12 @@ button.tunnel-list-traffic-cell:focus-visible {
 	min-width: 0;
 }
 
+.tunnel-list-cell--toggle,
 .tunnel-list-cell--delay,
 .tunnel-list-cell--ping,
 .singbox-sub-table .lc-delay,
 .singbox-sub-table .lc-ping-mini,
+.singbox-tunnel-table .list-cell-toggle,
 .singbox-tunnel-table .list-cell-delay,
 .singbox-tunnel-table .list-cell-ping-mini {
 	text-align: center;
@@ -1165,6 +1264,7 @@ button.tunnel-list-traffic-cell:focus-visible {
 .singbox-sub-table td.lc-ping-mini,
 .singbox-sub-table td.lc-actions,
 .singbox-sub-table td.tunnel-list-cell--ping,
+.singbox-tunnel-table td.list-cell-toggle,
 .singbox-tunnel-table td.list-cell-ping-mini,
 .singbox-tunnel-table td.list-cell-actions {
 	padding-inline: 0;
@@ -1381,6 +1481,10 @@ html[data-layout-compact='true'] .awg-list-row {
 	padding-left: 0.625rem !important;
 	padding-right: 0.625rem !important;
 	min-width: 100% !important;
+}
+
+html[data-layout-compact='true'] .firc-tunnel-table {
+	--tunnel-list-col-toggle: 52px;
 }
 
 html[data-layout-compact='true'] .singbox-sub-table .tunnel-list-cell--delay,
