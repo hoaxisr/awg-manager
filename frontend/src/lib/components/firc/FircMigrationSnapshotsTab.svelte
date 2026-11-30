@@ -2,27 +2,19 @@
   // Вкладка «Восстановить резервную копию»: ручной снимок, список снимков,
   // двухшаговое восстановление и удаление.
   import { m } from '$lib/i18n';
-  import type { FircInstallStatus, FircSnapshotMeta } from '$lib/types/firc';
+  import type { FircSnapshotMeta } from '$lib/types/firc';
   import { Button, Badge } from '$lib/components/ui';
   import RichText from '$lib/components/ui/RichText.svelte';
-  import { engineLabel, formatTs, snapTriggerLabel, type MigrationEngine } from './fircMigrationNotices';
+  import { formatTs, snapTriggerLabel } from './fircMigrationNotices';
 
   interface Props {
     snapshots: FircSnapshotMeta[];
     isBusy: boolean;
-    singboxMissing: boolean;
-    fircMissing: boolean;
-    installingSingbox: boolean;
-    installingRuntime: boolean;
-    installStatus: FircInstallStatus | null;
     labelInput: string;
     creating: boolean;
     restoringId: string | null;
     deletingId: string | null;
     confirmRestoreId: string | null;
-    missingEngineFor: (snap: FircSnapshotMeta) => MigrationEngine | null;
-    oninstallSingbox: () => void;
-    oninstallFirc: () => void;
     oncreate: () => void;
     onrestore: (snap: FircSnapshotMeta) => void;
     ondelete: (id: string) => void;
@@ -31,19 +23,11 @@
   let {
     snapshots,
     isBusy,
-    singboxMissing,
-    fircMissing,
-    installingSingbox,
-    installingRuntime,
-    installStatus,
     labelInput = $bindable(),
     creating,
     restoringId,
     deletingId,
     confirmRestoreId = $bindable(),
-    missingEngineFor,
-    oninstallSingbox,
-    oninstallFirc,
     oncreate,
     onrestore,
     ondelete,
@@ -57,34 +41,6 @@
       <div class="hint"><RichText text={m.firc_migration_snap_intro()} /></div>
     </div>
   </div>
-
-  {#if singboxMissing || fircMissing}
-    <div class="wiz-runtime-banner">
-      <div class="wiz-runtime-head">
-        <strong>{m.firc_migration_snap_missing_title()}</strong>
-        <Badge variant="warning" size="sm">{m.firc_migration_snap_missing_badge()}</Badge>
-      </div>
-      <div class="hint">{m.firc_migration_snap_missing_desc()}</div>
-      <div class="eng-confirm-btns">
-        {#if singboxMissing}
-          <Button size="sm" variant="primary" loading={installingSingbox} disabled={isBusy} onclick={oninstallSingbox}>
-            {m.firc_migration_install_singbox()}
-          </Button>
-        {/if}
-        {#if fircMissing}
-          <Button
-            size="sm"
-            variant="primary"
-            loading={installingRuntime || Boolean(installStatus?.busy)}
-            disabled={isBusy || installStatus?.available === false}
-            onclick={oninstallFirc}
-          >
-            {installingRuntime || installStatus?.busy ? m.firc_runtime_installing() : m.firc_runtime_install()}
-          </Button>
-        {/if}
-      </div>
-    </div>
-  {/if}
 
   <div class="wiz-box">
     <div class="lbl">{m.firc_migration_snap_create_title()}</div>
@@ -112,7 +68,6 @@
     {:else}
       <div class="snap-list">
         {#each snapshots as snap (snap.id)}
-          {@const missingEng = missingEngineFor(snap)}
           {@const confirming = confirmRestoreId === snap.id}
           <div class="snap-card">
             <div class="snap-card-main">
@@ -136,18 +91,11 @@
                   })}
                 />
               </div>
-              {#if missingEng}
-                <div class="warn-confirm-box" style="margin-top: 6px;">
-                  <RichText
-                    text={m.firc_migration_snap_missing_engine({ engine: missingEng, label: engineLabel(missingEng) })}
-                  />
-                </div>
-              {:else if confirming}
+              {#if confirming}
                 <div class="warn-confirm-box" style="margin-top: 6px;">
                   <RichText
                     text={m.firc_migration_snap_confirm_restore({
                       time: formatTs(snap.createdAt),
-                      engine: snap.activeEngine,
                     })}
                   />
                 </div>
@@ -163,7 +111,7 @@
                 variant={confirming ? 'danger' : 'primary'}
                 size="sm"
                 loading={restoringId === snap.id}
-                disabled={isBusy || missingEng !== null}
+                disabled={isBusy}
                 onclick={() => onrestore(snap)}
               >
                 {confirming ? m.firc_migration_snap_confirm_replace() : m.firc_migration_snap_restore()}

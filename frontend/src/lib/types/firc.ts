@@ -595,7 +595,6 @@ export interface FircSnapshotMeta {
 	fircTunnelsCount: number;
 	fircGroupsCount: number;
 	filesCount: number;
-	postActionApplied?: string;
 	postActionError?: string;
 	recoveryRequired?: boolean;
 }

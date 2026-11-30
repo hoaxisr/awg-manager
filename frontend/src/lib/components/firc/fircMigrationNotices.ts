@@ -79,16 +79,14 @@ export function purgeNotice(engine: MigrationEngine, res: FircEnginePurgeResult,
 
 export function restoreNotice(restored: FircSnapshotMeta): ExecNotice {
 	const err = restored.postActionError;
-	const engine = restored.activeEngine;
-	const applied = restored.postActionApplied;
 	return {
 		kind: err || restored.recoveryRequired ? 'error' : 'success',
 		configStatus: () =>
 			m.firc_migration_restore_config({ label: restored.label || restored.id, count: restored.filesCount }),
 		snapshotStatus: () => m.firc_migration_restore_point({ time: formatTs(restored.createdAt) }),
 		engineStatus: err
-			? () => m.firc_migration_restore_switch_failed({ engine, error: err })
-			: () => m.firc_migration_restore_engine({ engine, action: applied || m.firc_migration_confirmed() }),
+			? () => m.firc_migration_restore_switch_failed({ error: err })
+			: () => m.firc_migration_restore_engine(),
 		recoveryRequired: restored.recoveryRequired,
 	};
 }

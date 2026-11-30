@@ -610,26 +610,16 @@ export class FircClient extends WarpScoutClient {
 		});
 	}
 
-	async fircRestoreSnapshot(id: string, switchEngine = true): Promise<FircSnapshotMeta> {
+	async fircRestoreSnapshot(id: string): Promise<FircSnapshotMeta> {
 		return this.request<FircSnapshotMeta>('/firc/snapshots/restore', {
 			method: 'POST',
-			body: JSON.stringify({ id, switchEngine }),
+			body: JSON.stringify({ id }),
 		});
 	}
 
 	async fircDeleteSnapshot(id: string): Promise<{ deleted: boolean }> {
 		return this.request<{ deleted: boolean }>(`/firc/snapshots?id=${encodeURIComponent(id)}`, {
 			method: 'DELETE',
-		});
-	}
-
-	async fircUpdateSettings(payload: {
-		routingEngine?: string;
-		inboundPort?: number;
-	}): Promise<FircStatus> {
-		return this.request<FircStatus>('/firc/settings', {
-			method: 'PUT',
-			body: JSON.stringify(payload),
 		});
 	}
 

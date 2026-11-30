@@ -203,8 +203,7 @@ describe('FircMigrationWizardModal engine purge & recovery', () => {
 		render(FircMigrationWizardModal);
 		openFircMigrationModal();
 		expect(await screen.findByText(m.firc_foreign_binary({ path: '/opt/bin/fircd' }))).toBeInTheDocument();
-		// sing-box не установлен: уход с движка означает «выключить».
-		expect(screen.getByRole('button', { name: m.firc_foreign_turn_off() })).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: m.firc_foreign_leave() })).toBeInTheDocument();
 		expect(screen.queryByRole('button', { name: m.firc_migration_snap_create() })).not.toBeInTheDocument();
 	});
 
@@ -262,11 +261,10 @@ describe('FircMigrationWizardModal engine purge & recovery', () => {
 		await screen.findByText(/Движок Sing-box и его туннели удалены/i);
 	});
 
-	it('shows auto-pre-purge trigger badge and missing-engine restore guard', async () => {
+	it('копию можно восстановить и без установленного движка, в котором она снята', async () => {
 		fircGetMigrationState.mockResolvedValue(
 			baseOverview({
 				activeEngine: 'firc',
-				fircRunning: true,
 				singboxRunning: false,
 				singboxInstalled: false,
 				snapshots: [
@@ -283,14 +281,17 @@ describe('FircMigrationWizardModal engine purge & recovery', () => {
 				],
 			}),
 		);
+		fircRestoreSnapshot.mockResolvedValue({ id: 'snap-purge-1', label: 'x', filesCount: 6, createdAt: 1 });
 
 		render(FircMigrationWizardModal);
 		openFircMigrationModal();
 
 		await screen.findByText(m.firc_migration_trigger_pre_purge());
-		await screen.findByText(m.firc_migration_snap_missing_title());
 		const restoreBtn = screen.getByRole('button', { name: m.firc_migration_snap_restore() });
-		expect(restoreBtn).toBeDisabled();
+		expect(restoreBtn).not.toBeDisabled();
+		await fireEvent.click(restoreBtn);
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_migration_snap_confirm_replace() }));
+		await waitFor(() => expect(fircRestoreSnapshot).toHaveBeenCalledWith('snap-purge-1'));
 	});
 
 });

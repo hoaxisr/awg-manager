@@ -124,7 +124,7 @@
 	import { createReorderDrag } from '$lib/components/sb-router/reorderDrag.svelte';
 	import {
 		buildFlatDashboardItems,
-		shouldShowDashboardSingboxBanner,
+		tunnelEngineVisibility,
 		shouldShowSingboxListTab,
 		type TunnelDashboardFlatItem,
 	} from '$lib/utils/tunnelDashboardFlat';
@@ -650,7 +650,19 @@
 	// («advanced»+): on «basic» a persisted flag must fall back to tabs
 	// instead of locking the user into a hidden mode.
 	let dashboardOn = $derived($tunnelDashboardMode && isTunnelDashboardAvailable($usageLevel));
-	const showSingboxSections = $derived(isSectionVisible($usageLevel, 'singboxTunnels'));
+	const showSingboxTunnelTabs = $derived(isSectionVisible($usageLevel, 'singboxTunnels'));
+	const sbRouterSettings = singboxRouter.settings;
+	const fircOwnsRouting = $derived(
+		$fircStatus !== null ? Boolean($fircStatus.selected) : $sbRouterSettings?.routingEngine === 'firc',
+	);
+	const engines = $derived(
+		tunnelEngineVisibility({
+			fircSelected: fircOwnsRouting,
+			singboxRunning: Boolean($singboxStatus.data?.running),
+		}),
+	);
+	const showSingboxSections = $derived(showSingboxTunnelTabs && engines.singbox);
+	const showFircSections = $derived(showSingboxTunnelTabs && engines.firc);
 	// Sing-box data is admitted into the dashboard only while its sections are
 	// visible at this usage level AND sing-box is installed (or still probing).
 	const dashboardSingboxVisible = $derived(
@@ -662,7 +674,7 @@
 	// дашборд, иначе туннели видны в табах и пропадают при переключении. Про
 	// usage-level здесь речи нет: sing-box-секции скрыты уже на «Базовом», а
 	// импортированные AWG3-эндпоинты остаются рабочими и там.
-	const awg3Visible = $derived(singboxStatusLoading || singboxInstalled);
+	const awg3Visible = $derived(engines.singbox && (singboxStatusLoading || singboxInstalled));
 	let dashboardEffectiveView = $derived(
 		!showSingboxListOption && $tunnelDashboardView === 'list' ? 'compact' : $tunnelDashboardView,
 	);
@@ -736,11 +748,6 @@
 	}
 
 	// AWG | Sing-box ▾ (Туннели / Подписки / WG endpoints) | FIRC
-	const showSingboxTunnelTabs = $derived(isSectionVisible($usageLevel, 'singboxTunnels'));
-	const sbRouterSettings = singboxRouter.settings;
-	const fircOwnsRouting = $derived(
-		$fircStatus !== null ? Boolean($fircStatus.selected) : $sbRouterSettings?.routingEngine === 'firc',
-	);
 	let fircSingleTunnels = $derived(
 		$fircTunnels.filter((t) => !(t.sources ?? []).some((s) => s.kind === 'subscription')),
 	);
@@ -748,17 +755,15 @@
 		$fircTunnels.filter((t) => (t.sources ?? []).some((s) => s.kind === 'subscription')),
 	);
 	const dashboardShowFirc = $derived(
-		showSingboxTunnelTabs &&
+		showFircSections &&
 			$fircTunnels.length > 0 &&
 			(fircOwnsRouting || Boolean($fircStatus?.running)),
 	);
 	const showFircCreate = $derived(
-		showSingboxTunnelTabs && $fircForeign === null && (fircOwnsRouting || Boolean($fircStatus?.running)),
+		showFircSections && $fircForeign === null && (fircOwnsRouting || Boolean($fircStatus?.running)),
 	);
 	const showSingboxCreate = $derived(
-		showSingboxSections &&
-			(singboxStatusLoading || singboxInstalled) &&
-			!(fircOwnsRouting && !$fircForeign && (dashboardShowFirc || !singboxInstalled)),
+		showSingboxSections && (singboxStatusLoading || singboxInstalled),
 	);
 	let fircProbeSettled = $state(false);
 	let fircInitialLoadTriggered = false;
@@ -772,15 +777,9 @@
 				});
 		}
 	});
+	// Пока неизвестно, кто выбран, баннер sing-box не показываем.
 	const showDashboardSingboxBanner = $derived(
-		shouldShowDashboardSingboxBanner({
-			showSingboxSections,
-			fircSelected: fircOwnsRouting,
-			fircRunning: Boolean($fircStatus?.running),
-			fircPending: $fircStatus === null && $sbRouterSettings === null && !fircProbeSettled,
-			singboxInstalled,
-			singboxRunning: Boolean($singboxStatus.data?.running),
-		}),
+		showSingboxSections && !($fircStatus === null && $sbRouterSettings === null && !fircProbeSettled),
 	);
 	function filterFircForDashboard(list: import('$lib/types/firc').FircTunnel[]) {
 		const q = dashboardSearchQuery.trim().toLowerCase();
@@ -802,7 +801,7 @@
 	// когда там уже лежат сохранённые записи (или они ещё грузятся).
 	const singboxTunnelsTabVisible = $derived(
 		shouldShowSingboxListTab({
-			showSingboxTabs: showSingboxTunnelTabs,
+			showSingboxTabs: showSingboxTunnelTabs && engines.singbox,
 			singboxInstalledOrLoading: awg3Visible,
 			listLoading: singboxTunnelsInitialLoading,
 			savedCount: singboxTunnelsList.length,
@@ -810,7 +809,7 @@
 	);
 	const subscriptionsTabVisible = $derived(
 		shouldShowSingboxListTab({
-			showSingboxTabs: showSingboxTunnelTabs,
+			showSingboxTabs: showSingboxTunnelTabs && engines.singbox,
 			singboxInstalledOrLoading: awg3Visible,
 			listLoading: subscriptionsInitialLoading,
 			savedCount: subscriptionsList.length,
@@ -840,7 +839,7 @@
 							children: singboxMenuChildren,
 						}
 					: null,
-				showSingboxTunnelTabs
+				showFircSections
 					? {
 							id: 'firc',
 							label: m.tunnels_tab_firc(),
@@ -1429,17 +1428,14 @@
 	// sections are visible at this usage level AND sing-box is installed (or
 	// its status is still probing). Hidden/unavailable sections must not leak
 	// into the merged flat list, section headers or counts.
-	let dashboardSingboxActiveGate = $derived(
-		dashboardSingboxVisible && !(dashboardShowFirc && fircOwnsRouting),
-	);
 	let dashboardSingboxTunnels = $derived(
-		dashboardSingboxActiveGate ? sortedFilteredSingboxTunnels : [],
+		dashboardSingboxVisible ? sortedFilteredSingboxTunnels : [],
 	);
 	let dashboardSubscriptionsActive = $derived(
-		dashboardSingboxActiveGate ? sortedFilteredSubscriptionsActiveCards : [],
+		dashboardSingboxVisible ? sortedFilteredSubscriptionsActiveCards : [],
 	);
 	let dashboardSubscriptionsStopped = $derived(
-		dashboardSingboxActiveGate ? sortedFilteredSubscriptionsListRows : [],
+		dashboardSingboxVisible ? sortedFilteredSubscriptionsListRows : [],
 	);
 	let dashboardSubscriptionsCount = $derived(
 		dashboardSubscriptionsActive.length + dashboardSubscriptionsStopped.length,
@@ -1704,8 +1700,8 @@
 	// Sing-box и подписки учитываются только когда их данные допущены в дашборд.
 	let dashboardSummaryStats = $derived.by(() => {
 		if (!dashboardOn) return [];
-		const sb = dashboardSingboxActiveGate ? singboxTunnelListStats : null;
-		const subs = dashboardSingboxActiveGate ? singboxSubscriptionsTrafficStats : null;
+		const sb = dashboardSingboxVisible ? singboxTunnelListStats : null;
+		const subs = dashboardSingboxVisible ? singboxSubscriptionsTrafficStats : null;
 		const fircTotal = dashboardShowFirc ? $fircTunnels.length : 0;
 		const fircActive = dashboardShowFirc
 			? $fircTunnels.filter(

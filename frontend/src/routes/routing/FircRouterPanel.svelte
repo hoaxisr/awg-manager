@@ -37,32 +37,18 @@
 		return acquireFircStatusWatch();
 	});
 
-	async function handleSelectFircEngine() {
-		if (busy) return;
-		busy = true;
-		try {
-			await api.fircUpdateSettings({ routingEngine: 'firc' });
-			await Promise.all([reloadFircAll(), singboxRouterStore.reloadSettings()]);
-			notifications.success(m.firc_router_engine_switched());
-		} catch (e) {
-			notifications.error(m.firc_router_engine_switch_failed({ error: (e as Error).message }));
-		} finally {
-			busy = false;
-		}
-	}
-
 	async function handleToggleFircDaemon() {
 		if (busy) return;
 		busy = true;
 		try {
-			if ($fircStatus?.running) {
+			if ($fircStatus?.selected) {
 				await api.fircStop();
 				notifications.success(m.firc_router_daemon_stopped());
 			} else {
 				await api.fircStart();
 				notifications.success(m.firc_router_daemon_started());
 			}
-			await reloadFircAll();
+			await Promise.all([reloadFircAll(), singboxRouterStore.reloadSettings()]);
 		} catch (e) {
 			notifications.error((e as Error).message || m.firc_router_daemon_control_failed());
 		} finally {
@@ -122,7 +108,7 @@
 	);
 
 	let restartLabel = $derived($fircStatus?.recoveryRequired ? m.firc_router_restart_recover() : m.firc_router_restart());
-	let powerLabel = $derived($fircStatus?.running ? m.firc_router_stop() : m.firc_router_start());
+	let powerLabel = $derived($fircStatus?.selected ? m.firc_router_stop() : m.firc_router_start());
 
 	let statCells = $derived<StatCellData[]>([
 		{
@@ -195,12 +181,6 @@
 
 		<div class="header-tools">
 			{#if !runtimeMissing}
-				{#if !$fircStatus?.selected}
-					<Button variant="primary" size="sm" onclick={handleSelectFircEngine} disabled={busy}>
-						{m.firc_router_make_active()}
-					</Button>
-				{/if}
-
 				<IconButton
 					size="md"
 					onclick={handleRestartFircDaemon}
@@ -211,15 +191,15 @@
 					<RotateCw size={15} />
 				</IconButton>
 
-				<IconButton
-					size="md"
+				<Button
+					variant={$fircStatus?.selected ? 'secondary' : 'primary'}
+					size="sm"
 					onclick={handleToggleFircDaemon}
 					disabled={busy}
-					title={powerLabel}
-					ariaLabel={powerLabel}
 				>
-					<Power size={15} />
-				</IconButton>
+					{#snippet iconBefore()}<Power size={15} />{/snippet}
+					{powerLabel}
+				</Button>
 			{/if}
 
 			<Button variant="outline-primary" size="sm" onclick={() => (settingsDrawerOpen = true)}>

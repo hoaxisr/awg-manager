@@ -170,13 +170,6 @@
     }
   }
 
-  function snapRequiresMissingEngine(snap: FircSnapshotMeta): MigrationEngine | null {
-    const eng = (snap.activeEngine || '').toLowerCase();
-    if (eng === 'sing-box' && singboxMissing) return 'sing-box';
-    if (eng === 'firc' && fircMissing) return 'firc';
-    return null;
-  }
-
   async function handlePurgeInactiveEngine(engine: MigrationEngine) {
     if (isBusy) return;
     if (confirmPurgeEngine !== engine) {
@@ -290,11 +283,6 @@
 
   async function handleRestoreSnapshot(snap: FircSnapshotMeta) {
     if (isBusy) return;
-    const missingEng = snapRequiresMissingEngine(snap);
-    if (missingEng) {
-      notifications.error(m.firc_migration_restore_need_engine({ engine: engineLabel(missingEng) }));
-      return;
-    }
     if (snapConfirmRestoreId !== snap.id) {
       snapConfirmRestoreId = snap.id;
       return;
@@ -302,7 +290,7 @@
     snapRestoringId = snap.id;
     lastExecutionNotice = null;
     try {
-      const restored = await api.fircRestoreSnapshot(snap.id, true);
+      const restored = await api.fircRestoreSnapshot(snap.id);
       snapConfirmRestoreId = null;
       await reloadAfterChange();
       notifyFircMigrationApplied();
@@ -311,14 +299,11 @@
       lastExecutionNotice = restoreNotice(restored);
       if (restored.postActionError || restored.recoveryRequired) {
         notifications.error(
-          m.firc_migration_restore_post_failed({
-            engine: restored.activeEngine,
-            error: restored.postActionError ?? '',
-          }),
+          m.firc_migration_restore_post_failed({ error: restored.postActionError ?? '' }),
         );
       } else {
         notifications.success(
-          m.firc_migration_restore_done({ label: restored.label, engine: restored.activeEngine }),
+          m.firc_migration_restore_done({ label: restored.label }),
         );
       }
     } catch (e: unknown) {
@@ -389,19 +374,11 @@
       <FircMigrationSnapshotsTab
         {snapshots}
         {isBusy}
-        {singboxMissing}
-        {fircMissing}
-        {installingSingbox}
-        {installingRuntime}
-        {installStatus}
         bind:labelInput={snapLabelInput}
         creating={snapCreating}
         restoringId={snapRestoringId}
         deletingId={snapDeletingId}
         bind:confirmRestoreId={snapConfirmRestoreId}
-        missingEngineFor={snapRequiresMissingEngine}
-        oninstallSingbox={installSingboxFromModal}
-        oninstallFirc={installFircRuntimeFromModal}
         oncreate={handleCreateSnapshot}
         onrestore={handleRestoreSnapshot}
         ondelete={handleDeleteSnapshot}
