@@ -276,10 +276,11 @@
 		gap: 0.5rem;
 	}
 
-	/* Mobile: авторазмещение по order, компактно в ≤4 строки —
+	/* Mobile: авторазмещение по order, компактно в 4 строки —
 	   row 1: layout + view 50/50; row 2: order + group 50/50;
-	   row 3: тег-фильтр + actions 50/50 (одиночный растягивается на всю
-	   строку); row 4: search + create 50/50 */
+	   (опционально) тег-фильтр на всю строку;
+	   search на всю строку;
+	   bottom row: actions (экспорт) + create 50/50 */
 	@media (max-width: 760px) {
 		/* Грид ниже раскладывает прямых детей по order — обёртка правой группы
 		   растворяется, иначе actions и create схлопнулись бы в одну ячейку. */
@@ -322,20 +323,29 @@
 
 		.dashboard-toolbar-tag-filter {
 			order: 5;
-			min-width: 0;
-		}
-
-		.dashboard-toolbar-actions {
-			order: 6;
-			width: 100%;
+			grid-column: 1 / -1;
 			min-width: 0;
 		}
 
 		.tunnel-toolbar-search {
-			order: 7;
+			order: 6;
+			grid-column: 1 / -1;
 			min-width: 0;
 			max-width: none;
 			width: 100%;
+		}
+
+		.dashboard-toolbar-actions {
+			order: 7;
+			flex-wrap: wrap;
+			width: 100%;
+			min-width: 0;
+		}
+
+		.dashboard-toolbar-actions :global(.btn) {
+			flex: 1 1 auto;
+			justify-content: center;
+			min-width: 0;
 		}
 
 		.dashboard-toolbar-create {
@@ -349,8 +359,7 @@
 		.dashboard-toolbar:not(:has(.dashboard-toolbar-view)) .dashboard-toolbar-layout,
 		.dashboard-toolbar:not(:has(.dashboard-toolbar-group)) .dashboard-toolbar-order,
 		.dashboard-toolbar:not(:has(.dashboard-toolbar-order)) .dashboard-toolbar-group,
-		.dashboard-toolbar:not(:has(.dashboard-toolbar-actions)) .dashboard-toolbar-tag-filter,
-		.dashboard-toolbar:not(:has(.dashboard-toolbar-tag-filter)) .dashboard-toolbar-actions {
+		.dashboard-toolbar:not(:has(.dashboard-toolbar-actions)) .dashboard-toolbar-create {
 			grid-column: 1 / -1;
 		}
 

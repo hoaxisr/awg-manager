@@ -122,6 +122,9 @@
 			>
 				{#snippet badges()}
 					<Badge variant="accent" size="sm">AWGM Route</Badge>
+					{#if kind === 'subscription'}
+						<Badge variant="accent" size="sm">{m.tunnels_kind_subscription()}</Badge>
+					{/if}
 				{/snippet}
 			</TunnelTitleRow>
 			<TunnelMetaText mono>
@@ -155,11 +158,8 @@
 				{/if}
 			</div>
 		</td>
-		<td class="tunnel-list-cell list-cell list-cell-run">
-			<span class="run-pill" class:run-on={running}>{running ? 'running' : 'stopped'}</span>
-		</td>
 	{:else}
-		<td class="tunnel-list-cell list-cell" colspan="2" title={endpointText}>
+		<td class="tunnel-list-cell list-cell list-cell-sub-endpoint" title={endpointText}>
 			<div class="lc lc-endpoint">
 				<div class="lc-endpoint-stack">
 					<span class="lc-endpoint-name" title={preferredNodeName}>
@@ -170,6 +170,9 @@
 			</div>
 		</td>
 	{/if}
+	<td class="tunnel-list-cell list-cell list-cell-run">
+		<span class="run-pill" class:run-on={running}>{running ? 'running' : 'stopped'}</span>
+	</td>
 	<td class="tunnel-list-cell tunnel-list-cell--traffic list-cell list-cell-traffic">
 		<div class="lc lc-traffic">
 			<TunnelListTrafficCell
@@ -240,7 +243,7 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		max-width: 340px;
+		max-width: 100%;
 	}
 	.firc-diag-inline.is-error {
 		color: var(--color-error);
@@ -254,9 +257,6 @@
 	}
 
 	/* Table Row */
-	.sbx-sub-active-row {
-		cursor: pointer;
-	}
 	.sbx-sub-active-row.stopped td:not(.list-cell-toggle) > * {
 		opacity: 0.72;
 	}
@@ -311,16 +311,19 @@
 	.table-name {
 		display: grid;
 		gap: 2px;
+		min-width: 0;
 	}
 	.run-pill {
 		display: inline-flex;
 		border-radius: 999px;
 		padding: 2px 7px;
-		background: var(--color-muted-bg);
+		background: var(--color-bg-tertiary);
+		color: var(--color-text-muted);
 		font-size: 10px;
+		font-weight: 600;
 	}
 	.run-pill.run-on {
-		background: var(--color-success-bg);
+		background: var(--color-success-tint);
 		color: var(--color-success);
 	}
 </style>

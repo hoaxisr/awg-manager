@@ -1114,11 +1114,13 @@ describe('FIRC tunnels UI integration', () => {
 		expect(rows[0]).not.toHaveClass('stopped');
 		expect(rows[1]).toHaveClass('stopped');
 
-		// Proxy row has 8 <td> cells; subscription row has 7 <td> cells whose colspan sums to 8
+		// Both proxy and subscription rows have 8 <td> cells; Process column stays aligned
 		expect(rows[0].querySelectorAll('td')).toHaveLength(8);
+		expect(rows[0].querySelector('td.list-cell-run')).toHaveTextContent('running');
 		const subCells = Array.from(rows[1].querySelectorAll('td'));
-		expect(subCells).toHaveLength(7);
-		expect(subCells.reduce((sum, td) => sum + Number(td.getAttribute('colspan') ?? 1), 0)).toBe(8);
+		expect(subCells).toHaveLength(8);
+		expect(rows[1].querySelector('td.list-cell-name')).toHaveTextContent(m.tunnels_kind_subscription());
+		expect(rows[1].querySelector('td.list-cell-run')).toHaveTextContent('stopped');
 
 		// Toggle enabled tunnel OFF -> persists enable: false and does not open edit modal
 		fircSaveTunnels.mockResolvedValueOnce({ tunnels: [{ ...proxyTun, enable: false }, subTun] });
@@ -1529,5 +1531,85 @@ describe('FIRC tunnels UI integration', () => {
 			return cell!;
 		});
 		expect(emptyCell).toHaveAttribute('colspan', '8');
+	});
+
+	it('places badges in metadata row and stacks toggle above ping in dense and compact FIRC cards', async () => {
+		const subTun = {
+			id: 'abv-sub',
+			device: 'tunvless0',
+			description: 'ABV Subscription',
+			enable: true,
+			active: 1,
+			by: 'connection',
+			sources: [{ id: 's1', kind: 'subscription', name: 'ABV', url: 'https://example.invalid/sub' }],
+			inbounds: [{ port: 1099, listen: 'br0', node: 's1:NL' }],
+		};
+		fircGetTunnels.mockResolvedValue([subTun]);
+		fircGetTunnelsState.mockResolvedValue([
+			{
+				id: 'abv-sub',
+				device: 'tunvless0',
+				status: 'up',
+				active: ['NL #1'],
+				nodes: [{ key: 's1:NL', name: 'NL #1', state: 'active' }],
+				inbounds: [{ port: 1099, state: 'up' }],
+				groups: [],
+				rxBps: 0,
+				txBps: 0,
+				since: 0,
+				backoffS: 0,
+				lastExit: 0,
+				uplinkOk: true,
+				tcpPort: 41000,
+				tcpSkipped: [],
+				tcpOff: '',
+				subscriptions: [],
+			},
+		]);
+
+		const denseRender = render(FircTunnelsTabSection, {
+			props: {
+				dashboardMode: true,
+				showTrustTunnels: false,
+				effectiveLayoutOverride: 'dense',
+				effectiveRenderModeOverride: 'dense',
+			},
+		});
+
+		await screen.findByText('ABV Subscription');
+		const denseTitleRow = denseRender.container.querySelector('.title-row-dense') as HTMLElement;
+		const denseMetaRow = denseRender.container.querySelector('.meta-tags-dense') as HTMLElement;
+		const denseTopToolbar = denseRender.container.querySelector('.dense-toolbar-top') as HTMLElement;
+		const denseBottomToolbar = denseRender.container.querySelector('.dense-toolbar-bottom') as HTMLElement;
+
+		expect(within(denseTitleRow).queryByText('AWGM Route')).not.toBeInTheDocument();
+		expect(within(denseTitleRow).queryByText(m.tunnels_kind_subscription())).not.toBeInTheDocument();
+		expect(within(denseMetaRow).getByText('AWGM Route')).toBeInTheDocument();
+		expect(within(denseMetaRow).getByText(m.tunnels_kind_subscription())).toBeInTheDocument();
+		expect(within(denseTopToolbar).getByRole('checkbox', { name: 'ABV Subscription' })).toBeInTheDocument();
+		expect(within(denseBottomToolbar).getByTitle(m.ui_ping_refresh_delay())).toBeInTheDocument();
+
+		cleanup();
+
+		const compactRender = render(FircTunnelsTabSection, {
+			props: {
+				dashboardMode: true,
+				showTrustTunnels: false,
+				effectiveLayoutOverride: 'compact',
+				effectiveRenderModeOverride: 'compact',
+			},
+		});
+
+		await screen.findByText('ABV Subscription');
+		const compactTitleRow = compactRender.container.querySelector('.header-compact-main .tunnel-title-row') as HTMLElement;
+		const compactBadges = compactRender.container.querySelector('.header-compact-main .badges') as HTMLElement;
+		const compactAside = compactRender.container.querySelector('.header-compact-aside') as HTMLElement;
+
+		expect(within(compactTitleRow).queryByText('AWGM Route')).not.toBeInTheDocument();
+		expect(within(compactTitleRow).queryByText(m.tunnels_kind_subscription())).not.toBeInTheDocument();
+		expect(within(compactBadges).getByText('AWGM Route')).toBeInTheDocument();
+		expect(within(compactBadges).getByText(m.tunnels_kind_subscription())).toBeInTheDocument();
+		expect(within(compactAside).getByRole('checkbox', { name: 'ABV Subscription' })).toBeInTheDocument();
+		expect(within(compactAside).getByTitle(m.ui_ping_refresh_delay())).toBeInTheDocument();
 	});
 });

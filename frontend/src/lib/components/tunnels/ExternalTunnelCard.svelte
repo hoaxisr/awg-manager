@@ -247,6 +247,17 @@
 		justify-content: center;
 	}
 
+	@media (min-width: 860px) {
+		.ext-card.view-list .actions {
+			width: auto;
+			flex-wrap: nowrap;
+		}
+
+		.ext-card.view-list .actions :global(.btn) {
+			flex: 0 0 auto;
+		}
+	}
+
 	.header.header-dense {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;

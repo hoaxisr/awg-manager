@@ -37,6 +37,7 @@
 	<button
 		type="button"
 		class="fab"
+		data-feedback-fab="true"
 		aria-label={m.layout_feedback_fab_aria()}
 		title={m.layout_feedback_fab_title()}
 		onclick={openModal}

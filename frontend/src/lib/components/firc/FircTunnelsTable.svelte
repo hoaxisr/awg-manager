@@ -57,8 +57,15 @@
 </div>
 
 <style>
-	/* До пяти кнопок действий (у остальных таблиц три) — общие 92px их режут. */
+	/* До пяти кнопок действий (у остальных таблиц три) — общие 92px их режут;
+	   колонки настроены так, чтобы col-name тянулась по оставшейся ширине. */
 	.firc-tunnel-table {
-		--tunnel-list-col-actions: 168px;
+		--tunnel-list-col-toggle: 52px;
+		--tunnel-list-col-delay: 74px;
+		--tunnel-list-col-meta-a: 136px;
+		--tunnel-list-col-meta-b: 78px;
+		--tunnel-list-col-traffic: 126px;
+		--tunnel-list-col-ping: 78px;
+		--tunnel-list-col-actions: 156px;
 	}
 </style>

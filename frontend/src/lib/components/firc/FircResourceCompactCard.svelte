@@ -122,58 +122,59 @@
 	onkeydown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); onEdit(e); } }}
 >
 	<div class="tunnel-card-intro">
-		<div class="title-row">
-			<TunnelTitleRow {title} dotVariant={statusVariant} dotPulse={running} staticTitle>
-				{#snippet badges()}
+		<div class="header-compact">
+			<div class="header-compact-main">
+				<TunnelTitleRow {title} dotVariant={statusVariant} dotPulse={running} staticTitle />
+				<div class="iface">
+					<span>{tunnel.device}</span>
+					{#if listenPortsText}
+						<span class="meta-dot" aria-hidden="true">·</span><span>SOCKS5 {listenPortsText}</span>
+					{/if}
+					<span class="meta-dot" aria-hidden="true">·</span><span>{stateLabel}</span>
+				</div>
+				<div class="badges">
 					<Badge variant="accent" size="sm">AWGM Route</Badge>
 					{#if kind === 'subscription'}
 						<Badge variant="accent" size="sm">{m.tunnels_kind_subscription()}</Badge>
 					{/if}
-				{/snippet}
-			</TunnelTitleRow>
-			<TunnelSingboxPingButton
-				layout="compact"
-				label={latText}
-				state={cardState}
-				{checking}
-				onclick={() => onCheck()}
-			/>
+					<span class="badge proto">{linkMeta.proto}</span>
+					{#if linkMeta.security}
+						<span class="badge reality">{linkMeta.security}</span>
+					{/if}
+					{#if linkMeta.transport}
+						<span class="badge mode">{linkMeta.transport}</span>
+					{/if}
+					<span class="badge mode">
+						{tunnel.by === 'connection'
+							? m.firc_resource_by_connection()
+							: tunnel.by === 'site'
+								? m.firc_resource_by_site()
+								: m.firc_resource_by_site_client()} · ×{tunnel.active || 1}
+					</span>
+				</div>
+			</div>
 			<!-- svelte-ignore a11y_click_events_have_key_events -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
-			<div class="toggle-stop" onclick={(e) => e.stopPropagation()}>
-				<Toggle
-					size="sm"
-					spinner="none"
-					controlled
-					checked={enabled}
-					disabled={toggleDisabled}
-					ariaLabel={title || tunnel.device || tunnel.id}
-					onchange={onToggle}
+			<div class="header-compact-aside" onclick={(e) => e.stopPropagation()}>
+				<div class="toggle-stop">
+					<Toggle
+						size="sm"
+						spinner="none"
+						controlled
+						checked={enabled}
+						disabled={toggleDisabled}
+						ariaLabel={title || tunnel.device || tunnel.id}
+						onchange={onToggle}
+					/>
+				</div>
+				<TunnelSingboxPingButton
+					layout="compact"
+					label={latText}
+					state={cardState}
+					{checking}
+					onclick={() => onCheck()}
 				/>
 			</div>
-		</div>
-		<div class="iface">
-			<span>{tunnel.device}</span>
-			{#if listenPortsText}
-				<span class="meta-dot" aria-hidden="true">·</span><span>SOCKS5 {listenPortsText}</span>
-			{/if}
-			<span class="meta-dot" aria-hidden="true">·</span><span>{stateLabel}</span>
-		</div>
-		<div class="badges">
-			<span class="badge proto">{linkMeta.proto}</span>
-			{#if linkMeta.security}
-				<span class="badge reality">{linkMeta.security}</span>
-			{/if}
-			{#if linkMeta.transport}
-				<span class="badge mode">{linkMeta.transport}</span>
-			{/if}
-			<span class="badge mode">
-				{tunnel.by === 'connection'
-					? m.firc_resource_by_connection()
-					: tunnel.by === 'site'
-						? m.firc_resource_by_site()
-						: m.firc_resource_by_site_client()} · ×{tunnel.active || 1}
-			</span>
 		</div>
 	</div>
 
@@ -373,21 +374,30 @@
 		min-width: 0;
 	}
 
-	.title-row {
+	.header-compact {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: start;
+		gap: 8px;
+		min-width: 0;
+	}
+	.header-compact-main {
 		display: flex;
-		align-items: center;
-		gap: 0.5rem;
+		flex-direction: column;
+		gap: 4px;
 		min-width: 0;
 	}
-	.title-row :global(.tunnel-title-row) {
-		flex: 1;
+	.header-compact-main :global(.tunnel-title-row) {
 		min-width: 0;
 	}
-	.title-row :global(.ping-btn) {
+	.header-compact-aside {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+		gap: 4px;
 		flex-shrink: 0;
-		margin-left: auto;
 	}
-	.title-row :global(.badge) {
+	.header-compact-aside :global(.ping-btn) {
 		flex-shrink: 0;
 	}
 	.toggle-stop {
@@ -411,8 +421,12 @@
 
 	.badges {
 		display: flex;
+		align-items: center;
 		gap: 0.4rem;
 		flex-wrap: wrap;
+	}
+	.badges :global(.badge) {
+		flex-shrink: 0;
 	}
 	.badge {
 		font-size: var(--sbx-card-badge);
