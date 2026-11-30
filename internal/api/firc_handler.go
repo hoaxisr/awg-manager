@@ -641,11 +641,17 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 				h.rejectNotSelected(w)
 				return
 			}
-			if err := h.op.Reload(); err != nil {
-				response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RELOAD_FAILED")
+			err := h.op.Restart(r.Context(), h.buildEngineSwitchHooks())
+			h.publishFirc("control-reload")
+			if err != nil {
+				switch {
+				case errors.Is(err, firc.ErrNotSelected):
+					h.rejectNotSelected(w)
+				case !writeForeignFirc(w, err):
+					response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RELOAD_FAILED")
+				}
 				return
 			}
-			h.publishFirc("control-reload")
 		}
 	case "clear_recovery", "reconcile_recovery":
 		if _, err := h.ReconcileRecovery(r.Context(), strings.TrimSpace(req.Engine)); err != nil {

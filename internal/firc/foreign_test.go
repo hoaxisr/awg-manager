@@ -376,6 +376,10 @@ func foreignMutators(sbDir string, inst *OnDemandInstaller) map[string]func(cont
 				ReleaseSingbox:   func(context.Context) error { return nil },
 			})
 		},
+		"Restart": func(c context.Context, o *Operator) error {
+			cur, released := "firc", 0
+			return o.Restart(c, leaveHooks(&cur, &released))
+		},
 		"CheckRuntimeInstalledForSwitch": func(_ context.Context, o *Operator) error { return o.CheckRuntimeInstalledForSwitch() },
 		"ClearRecovery":                  func(_ context.Context, o *Operator) error { return o.ClearRecovery() },
 		"CommitServerRouting":            func(c context.Context, o *Operator) error { return o.CommitServerRouting(c, "tx-orphan") },
@@ -460,7 +464,6 @@ func foreignSilent(sbDir string) map[string]func(context.Context, *Operator) {
 		"ReconcileExtNetfilterStrict":      func(c context.Context, o *Operator) { _ = o.ReconcileExtNetfilterStrict(c, ExtConfig{}, nil) },
 		"RecoverIncompleteServerRoutingTx": func(c context.Context, o *Operator) { _ = o.RecoverIncompleteServerRoutingTx(c) },
 		"ReleaseCutoverBarrier":            func(c context.Context, o *Operator) { _ = o.ReleaseCutoverBarrier(c) },
-		"Reload":                           func(_ context.Context, o *Operator) { _ = o.Reload() },
 		"RollbackServerRouting":            func(c context.Context, o *Operator) { _ = o.RollbackServerRouting(c, "tx-live") },
 		"RuntimeDependents":                func(_ context.Context, o *Operator) { _, _ = o.RuntimeDependents() },
 		"Stop":                             func(c context.Context, o *Operator) { _ = o.Stop(c) },

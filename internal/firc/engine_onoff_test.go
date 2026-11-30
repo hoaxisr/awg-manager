@@ -13,8 +13,12 @@ type onOffHost struct {
 	engine      string
 	busy        bool
 	startErr    error
+	stopErr     error
+	commitErr   map[string]error
 	parks       int
 	releases    int
+	starts      int
+	stops       int
 	commits     []string
 	runtimeRuns bool
 }
@@ -41,10 +45,18 @@ func newOnOffOperator(t *testing.T, h *onOffHost) *Operator {
 			if h.startErr != nil {
 				return h.startErr
 			}
+			h.starts++
 			setAlive(true)
 			return nil
 		},
-		func(context.Context) error { setAlive(false); return nil },
+		func(context.Context) error {
+			if h.stopErr != nil {
+				return h.stopErr
+			}
+			h.stops++
+			setAlive(false)
+			return nil
+		},
 	)
 	if err := op.StopByUser(context.Background()); err != nil {
 		t.Fatalf("StopByUser: %v", err)
@@ -52,6 +64,9 @@ func newOnOffOperator(t *testing.T, h *onOffHost) *Operator {
 	op.SetDefaultEngineHooks(EngineSwitchHooks{
 		GetCurrentEngine: func(context.Context) (string, error) { return h.engine, nil },
 		CommitSettings: func(_ context.Context, engine string) error {
+			if err := h.commitErr[engine]; err != nil {
+				return err
+			}
 			h.commits = append(h.commits, engine)
 			h.engine = engine
 			return nil
@@ -233,5 +248,82 @@ func TestReconcileRecovery_FailureLeavesStopped(t *testing.T) {
 	}
 	if !op.ManuallyDisabled() {
 		t.Fatal("метка остановки потеряна")
+	}
+}
+
+// Откат не смог остановить демон: AWGM Route остаётся включённым — в панели
+// есть «Стоп», а sing-box не остаётся заблокированным без способа это снять.
+func TestEnable_FailedRollbackStaysEnabled(t *testing.T) {
+	h := &onOffHost{engine: "sing-box"}
+	op := newOnOffOperator(t, h)
+	boom := errors.New("netfilter failed")
+	op.SetNetfilterStrictHook(func(context.Context, ExtConfig, []Group) error { return boom })
+	stuck := errors.New("daemon would not stop")
+	h.stopErr = stuck
+
+	err := op.Enable(context.Background())
+	if !errors.Is(err, boom) || !errors.Is(err, stuck) {
+		t.Fatalf("err = %v", err)
+	}
+	if h.engine != "firc" || h.releases != 0 {
+		t.Fatalf("после неудачного отката: %+v", h)
+	}
+}
+
+// Откат дошёл до отпускания sing-box и не записал выбор: AWGM Route остаётся
+// включённым, значит sing-box обязан быть заблокирован снова.
+func TestEnable_FailedRollbackCommitParksSingboxAgain(t *testing.T) {
+	boom := errors.New("disk full")
+	h := &onOffHost{engine: "sing-box", startErr: errors.New("start"), commitErr: map[string]error{"sing-box": boom}}
+	op := newOnOffOperator(t, h)
+
+	if err := op.Enable(context.Background()); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	if h.engine != "firc" || h.releases != 1 || h.parks != 2 {
+		t.Fatalf("после отката: %+v", h)
+	}
+}
+
+// Уже включённый AWGM Route сбой запуска не выключает.
+func TestEnable_FailureKeepsAlreadyEnabled(t *testing.T) {
+	h := &onOffHost{engine: "firc", startErr: errors.New("boom")}
+	op := newOnOffOperator(t, h)
+
+	if err := op.Enable(context.Background()); err == nil {
+		t.Fatal("ожидался отказ")
+	}
+	if h.engine != "firc" || h.releases != 0 {
+		t.Fatalf("после сбоя: %+v", h)
+	}
+}
+
+// «Перезапустить» перезапускает и работающий демон: SIGHUP под init-скриптом
+// не делал ничего.
+func TestRestart_RestartsRunningDaemon(t *testing.T) {
+	h := &onOffHost{engine: "sing-box"}
+	op := newOnOffOperator(t, h)
+	if err := op.Enable(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h.stops, h.starts = 0, 0
+	if err := op.Restart(context.Background()); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	if h.stops != 1 || h.starts != 1 || !h.runtimeRuns || op.ManuallyDisabled() || h.parks != 2 {
+		t.Fatalf("после перезапуска: %+v", h)
+	}
+}
+
+// Опоздавший «Перезапустить» не включает то, что уже остановили.
+func TestRestart_RefusesAfterStop(t *testing.T) {
+	h := &onOffHost{engine: "sing-box"}
+	op := newOnOffOperator(t, h)
+
+	if err := op.Restart(context.Background()); !errors.Is(err, ErrNotSelected) {
+		t.Fatalf("err = %v, want ErrNotSelected", err)
+	}
+	if h.runtimeRuns || !op.ManuallyDisabled() || h.parks != 0 {
+		t.Fatalf("отказ изменил состояние: %+v", h)
 	}
 }

@@ -1567,17 +1567,6 @@ func (o *Operator) StopDirectChild() {
 	}
 }
 
-// Reload sends SIGHUP to fircd or triggers config reload.
-func (o *Operator) Reload() error {
-	InvalidateOutputRoutingCache()
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.cmd != nil && o.cmd.Process != nil {
-		return o.cmd.Process.Signal(syscall.SIGHUP)
-	}
-	return nil
-}
-
 // EnsureInboundPort1099 guarantees that at least one enabled tunnel exposes the local
 // SOCKS5 inbound on port 1099 (unless already present on one of the tunnels).
 func EnsureInboundPort1099(tunnels []Tunnel, port uint16) []Tunnel {

@@ -14,6 +14,9 @@ const rollbackTimeout = 30 * time.Second
 // ErrSingboxActive — sing-box работает: AWGM Route рядом с ним не запускается.
 var ErrSingboxActive = errors.New("firc: sing-box is active")
 
+// ErrNotSelected — действие требует включённого AWGM Route.
+var ErrNotSelected = errors.New("firc: AWGM Route is not enabled")
+
 // engineOnOff — хуки Enable/Disable, собранные и проверенные до первого действия.
 func (o *Operator) engineOnOff(overrides []EngineSwitchHooks) (EngineSwitchHooks, error) {
 	hooks := o.DefaultEngineHooks()
@@ -86,6 +89,8 @@ func (o *Operator) Enable(ctx context.Context, overrides ...EngineSwitchHooks) e
 		return ErrSingboxActive
 	}
 
+	// Уже включён (перезапуск упавшего демона): сбой его не выключает.
+	wasEnabled := engine == "firc"
 	err = func() error {
 		// sing-box не работает, но от него могли остаться правила, ProxyN и
 		// право на автозапуск — всё это снимается до старта.
@@ -100,11 +105,27 @@ func (o *Operator) Enable(ctx context.Context, overrides ...EngineSwitchHooks) e
 		}
 		return nil
 	}()
+	if err != nil && wasEnabled {
+		return err
+	}
 	if err != nil {
 		// Откат не должен зависеть от отменённого запроса.
 		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 		defer cancel()
-		return errors.Join(err, o.disableLocked(rbCtx, hooks, true))
+		rbErr := o.disableLocked(rbCtx, hooks, true)
+		if rbErr != nil {
+			// Откат не доделан: оставляем AWGM Route включённым — тогда в панели
+			// есть «Стоп», а sing-box не заблокирован без способа это снять.
+			if cerr := hooks.CommitSettings(rbCtx, "firc"); cerr != nil {
+				rbErr = errors.Join(rbErr, fmt.Errorf("commit routing engine: %w", cerr))
+			}
+			// Откат мог успеть отпустить sing-box — при включённом AWGM Route
+			// он обязан оставаться заблокированным.
+			if perr := hooks.StopEngine(rbCtx, "sing-box"); perr != nil {
+				rbErr = errors.Join(rbErr, fmt.Errorf("park sing-box: %w", perr))
+			}
+		}
+		return errors.Join(err, rbErr)
 	}
 	return nil
 }
@@ -132,6 +153,45 @@ func (o *Operator) Disable(ctx context.Context, overrides ...EngineSwitchHooks) 
 		return err
 	}
 	return o.disableLocked(ctx, hooks, engine == "firc")
+}
+
+// Restart перезапускает демон включённого AWGM Route — работающий или упавший.
+// Выбор проверяется под тем же локом, что и у Disable: опоздавший перезапуск не
+// включает остановленное. Сбой AWGM Route не выключает.
+func (o *Operator) Restart(ctx context.Context, overrides ...EngineSwitchHooks) error {
+	hooks, err := o.engineOnOff(overrides)
+	if err != nil {
+		return err
+	}
+	guard, err := acquireTransition(ctx, hooks)
+	if err != nil {
+		return err
+	}
+	if guard != nil {
+		defer guard.Release()
+	}
+	o.mutationMu.Lock()
+	defer o.mutationMu.Unlock()
+
+	if err := o.checkMutationAllowed(); err != nil {
+		return err
+	}
+	engine, err := currentEngine(ctx, hooks)
+	if err != nil {
+		return err
+	}
+	if engine != "firc" {
+		return ErrNotSelected
+	}
+	if err := hooks.StopEngine(ctx, "sing-box"); err != nil {
+		return fmt.Errorf("park sing-box: %w", err)
+	}
+	if o.IsRunning(ctx) {
+		if err := o.Stop(ctx); err != nil {
+			return fmt.Errorf("stop fircd: %w", err)
+		}
+	}
+	return o.startAndSyncLocked(ctx)
 }
 
 // disableLocked: release=false — выбран sing-box, и останавливается только
