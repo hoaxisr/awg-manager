@@ -19,7 +19,6 @@
     proxyGroupsDraftError,
     type FircGroupsRuntime,
   } from '$lib/utils/fircGroups';
-  import { openFircMigrationModal } from '$lib/stores/fircMigrationModal';
   import { Button } from '$lib/components/ui';
   import { notifications } from '$lib/stores/notifications';
   import FircSettingsServiceBar from './FircSettingsServiceBar.svelte';
@@ -256,7 +255,7 @@
     }
   }
 
-  async function handleControl(action: 'start' | 'stop' | 'restart' | 'migrate' | 'restartV1') {
+  async function handleControl(action: 'start' | 'stop' | 'restart' | 'restartV1') {
     busyAction = action;
     try {
       if (action === 'start') {
@@ -273,8 +272,6 @@
         await api.fircRestartDaemonV1();
         pendingRestart = [];
         notifications.success(m.firc_settings_daemon_restarted_params());
-      } else if (action === 'migrate') {
-        openFircMigrationModal('forward');
       }
       await loadAll(true);
     } catch (e: unknown) {

@@ -105,36 +105,6 @@ func TestFircHandler_EndToEnd(t *testing.T) {
 		t.Fatalf("POST /api/firc/tunnels/preview status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 3a. POST /api/firc/migrate?dry_run=1 (must not write tunnels.yaml)
-	req = httptest.NewRequest(http.MethodPost, "/api/firc/migrate?dry_run=1", bytes.NewReader([]byte(`{}`)))
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/firc/migrate?dry_run=1 status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if _, err := os.Stat(op.TunnelsPath()); !os.IsNotExist(err) {
-		t.Fatalf("expected dry_run migration not to write tunnels.yaml, stat err=%v", err)
-	}
-
-	// 3b. POST /api/firc/migrate (live migration)
-	req = httptest.NewRequest(http.MethodPost, "/api/firc/migrate", bytes.NewReader([]byte(`{}`)))
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/firc/migrate status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	// 4. GET /api/firc/tunnels (verify migrated tunnel)
-	req = httptest.NewRequest(http.MethodGet, "/api/firc/tunnels", nil)
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/firc/tunnels status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if !bytes.Contains(rec.Body.Bytes(), []byte("vless-test")) {
-		t.Fatalf("expected migrated tunnel vless-test in response, got: %s", rec.Body.String())
-	}
-
 	// 5. PUT /api/firc/groups (create routing group)
 	groupBody, _ := json.Marshal(map[string]interface{}{
 		"groups": []firc.Group{

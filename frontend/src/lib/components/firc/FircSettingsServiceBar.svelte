@@ -4,7 +4,7 @@
   import { openFircMigrationModal } from '$lib/stores/fircMigrationModal';
   import { StatusDot, Badge, Button } from '$lib/components/ui';
 
-  type ControlAction = 'start' | 'stop' | 'restart' | 'migrate' | 'restartV1';
+  type ControlAction = 'start' | 'stop' | 'restart' | 'restartV1';
 
   interface Props {
     status: FircStatus | null;
@@ -70,15 +70,7 @@
       <Button
         variant="secondary"
         size="sm"
-        loading={busyAction === 'migrate'}
-        onclick={() => openFircMigrationModal('forward')}
-      >
-        {m.firc_migration_btn()}
-      </Button>
-      <Button
-        variant="secondary"
-        size="sm"
-        onclick={() => openFircMigrationModal('snapshots')}
+        onclick={() => openFircMigrationModal()}
       >
         {m.firc_settings_snapshots()}
       </Button>

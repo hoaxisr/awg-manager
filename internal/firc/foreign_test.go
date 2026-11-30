@@ -376,10 +376,6 @@ func foreignMutators(sbDir string, inst *OnDemandInstaller) map[string]func(cont
 		"ForceClearRecoveryAdmin": func(_ context.Context, o *Operator) error {
 			return o.ForceClearRecoveryAdmin("FORCE_CLEAR_UNVERIFIED", BreakGlassOptions{Actor: "test"})
 		},
-		"MigrateFromSingbox": func(c context.Context, o *Operator) error { return e(o.MigrateFromSingboxWithOptions(c, sbDir, nil)) },
-		"MigrateFromSingboxWithOptions": func(c context.Context, o *Operator) error {
-			return e(o.MigrateFromSingboxWithOptions(c, sbDir, &MigrationOptions{}))
-		},
 		"PrepareServerRouting": func(c context.Context, o *Operator) error {
 			return e(o.PrepareServerRouting(c, "tx-new", "vless_xhttp_server", true))
 		},
@@ -404,10 +400,7 @@ func foreignMutators(sbDir string, inst *OnDemandInstaller) map[string]func(cont
 		"SaveExtConfig": func(_ context.Context, o *Operator) error {
 			return o.SaveExtConfig(ExtConfig{GlobalTarget: "iface:br0"})
 		},
-		"SaveGroupsFile": func(_ context.Context, o *Operator) error { return o.SaveGroupsFile(groups) },
-		"SaveMigrationWizardState": func(_ context.Context, o *Operator) error {
-			return o.SaveMigrationWizardState(MigrationWizardState{LastDirection: "x"})
-		},
+		"SaveGroupsFile":      func(_ context.Context, o *Operator) error { return o.SaveGroupsFile(groups) },
 		"SaveTunnelsFile":     func(_ context.Context, o *Operator) error { return o.SaveTunnelsFile(tunnels) },
 		"SetRecoveryRequired": func(_ context.Context, o *Operator) error { return o.SetRecoveryRequired("x") },
 		"SetRecoveryRequiredWithMeta": func(_ context.Context, o *Operator) error {
@@ -457,14 +450,10 @@ func foreignSilent(sbDir string) map[string]func(context.Context, *Operator) {
 		"LoadExtConfig":                    func(_ context.Context, o *Operator) { o.LoadExtConfig() },
 		"LoadExtConfigWithStatus":          func(c context.Context, o *Operator) { o.LoadExtConfigWithStatus(c) },
 		"LoadGroupsFile":                   func(_ context.Context, o *Operator) { _, _ = o.LoadGroupsFile() },
-		"LoadMigrationWizardState":         func(_ context.Context, o *Operator) { o.LoadMigrationWizardState() },
 		"LoadTunnelsFile":                  func(_ context.Context, o *Operator) { _, _ = o.LoadTunnelsFile() },
-		"PreviewFromSingbox":               func(_ context.Context, o *Operator) { _, _ = o.PreviewFromSingbox(sbDir) },
-		"PreviewFromSingboxWithOptions":    func(_ context.Context, o *Operator) { _, _ = o.PreviewFromSingboxWithOptions(sbDir, nil) },
 		"ReconcileExt":                     func(c context.Context, o *Operator) { _ = o.ReconcileExt(c) },
 		"ReconcileExtNetfilter":            func(c context.Context, o *Operator) { o.ReconcileExtNetfilter(c, ExtConfig{}, nil) },
 		"ReconcileExtNetfilterStrict":      func(c context.Context, o *Operator) { _ = o.ReconcileExtNetfilterStrict(c, ExtConfig{}, nil) },
-		"RecordMigrationPostAction":        func(_ context.Context, o *Operator) { o.RecordMigrationPostAction("switch_to_singbox") },
 		"RecoverIncompleteServerRoutingTx": func(c context.Context, o *Operator) { _ = o.RecoverIncompleteServerRoutingTx(c) },
 		"ReleaseCutoverBarrier":            func(c context.Context, o *Operator) { _ = o.ReleaseCutoverBarrier(c) },
 		"Reload":                           func(_ context.Context, o *Operator) { _ = o.Reload() },

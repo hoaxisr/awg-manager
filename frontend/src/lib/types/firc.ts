@@ -586,40 +586,12 @@ export interface FircEnginePurgeResult {
 	preservedSnapshots: number;
 }
 
-export interface FircMigrationOptions {
-	routerSource?: 'auto' | 'tproxy' | 'fakeip' | 'both';
-	includeTunnels?: boolean;
-	includeSubscriptions?: boolean;
-	includeGroups?: boolean;
-	includeClientRoutes?: boolean;
-	includeFakeIPConfig?: boolean;
-	selectedTunnelIds?: string[];
-	selectedGroupIds?: string[];
-	postSingboxAction?: 'switch_standby' | 'switch_and_stop' | 'switch_and_uninstall' | 'keep_current';
-}
-
-export interface FircFakeIPMigrationInfo {
-	detected: boolean;
-	sourceFile?: string;
-	slotFile?: string;
-	inet4Range?: string;
-	inet6Range?: string;
-	realDns?: string;
-	routeFinal?: string;
-	finalOutbound?: string;
-	dnsRulesCount?: number;
-	applied?: boolean;
-}
-
 export interface FircSnapshotMeta {
 	id: string;
 	createdAt: number;
 	label: string;
 	trigger: 'auto-pre-migrate' | 'auto-pre-reverse' | 'auto-pre-purge' | 'manual' | string;
 	activeEngine: string;
-	singboxTunnelsCount: number;
-	singboxSubscriptionsCount: number;
-	singboxGroupsCount: number;
 	fircTunnelsCount: number;
 	fircGroupsCount: number;
 	filesCount: number;
@@ -628,18 +600,7 @@ export interface FircSnapshotMeta {
 	recoveryRequired?: boolean;
 }
 
-export interface FircMigrationWizardState {
-	dismissedAutoPopup: boolean;
-	dismissedAt?: number;
-	lastMigratedAt?: number;
-	lastDirection?: string;
-	lastSnapshotId?: string;
-	lastPostAction?: string;
-}
-
 export interface FircMigrationOverview {
-	shouldShowPopup: boolean;
-	wizardState: FircMigrationWizardState;
 	activeEngine: string;
 	fircRunning: boolean;
 	fircInstalled?: boolean;
@@ -650,32 +611,6 @@ export interface FircMigrationOverview {
 	fircTunnelsCount?: number;
 	fircGroupsCount?: number;
 	snapshots: FircSnapshotMeta[];
-	forwardPreview?: FircMigrationSummary;
-}
-
-export interface FircMigrationSummary {
-	tunnels?: FircTunnel[];
-	groups?: FircGroup[];
-	skipped?: string[];
-	tunnelsCreated?: number;
-	subscriptionsMigrated?: number;
-	groupsCreated?: number;
-	rulesMigrated?: number;
-	ruleSetsMigrated?: number;
-	clientRoutesMigrated?: number;
-	routerSourcesUsed?: string[];
-	fakeip?: FircFakeIPMigrationInfo;
-	snapshotCreated?: FircSnapshotMeta;
-	configMigrated?: boolean;
-	fircStarted?: boolean;
-	engineSwitched?: boolean;
-	startError?: string;
-	switchError?: string;
-	postActionApplied?: string;
-	postActionError?: string;
-	removedEngine?: FircEnginePurgeResult;
-	recoveryRequired?: boolean;
-	warnings?: string[];
 }
 
 export interface FircProxyGroup {

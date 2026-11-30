@@ -1,6 +1,6 @@
 /*
- * Классы, общие для частей мастера миграции Sing-box ⇄ FIRC (вкладки,
- * карточки, списки). Действуют только внутри .firc-mig-body; :where() держит
+ * Классы, общие для частей окна движков и резервных копий (карточки,
+ * списки). Действуют только внутри .firc-mig-body; :where() держит
  * специфичность на (0,1,0), чтобы scoped-стили самих частей их перекрывали.
  */
 :where(.firc-mig-body) .wiz-section {
@@ -57,30 +57,6 @@
 	gap: 8px;
 }
 
-:where(.firc-mig-body) .action-cards {
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-}
-
-:where(.firc-mig-body) .field-grid-2 {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	gap: 10px;
-}
-
-@media (max-width: 580px) {
-	:where(.firc-mig-body) .field-grid-2 {
-		grid-template-columns: minmax(0, 1fr);
-	}
-}
-
-:where(.firc-mig-body) .field {
-	display: flex;
-	flex-direction: column;
-	gap: 4px;
-}
-
 :where(.firc-mig-body) .lbl {
 	font-size: 12px;
 	font-weight: 600;
@@ -114,21 +90,6 @@
 	justify-content: space-between;
 	gap: 8px;
 	flex-wrap: wrap;
-}
-
-:where(.firc-mig-body) .check-row {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	font-size: 12px;
-	color: var(--text-primary);
-	cursor: pointer;
-}
-
-/* Флажок — flex-элемент рядом с длинным текстом: без запрета сжатия на узком
-   экране его ужимает до точки. */
-:where(.firc-mig-body) .check-row > input {
-	flex-shrink: 0;
 }
 
 :where(.firc-mig-body) .eng-confirm-btns {

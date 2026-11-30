@@ -27,7 +27,6 @@ var ErrSingboxValidatorUnavailable = errors.New("firc: sing-box candidate valida
 
 const (
 	maxStoredSnapshots  = 10
-	wizardStateFileName = "awgm-migration-state.json"
 	snapshotsSubdirName = "snapshots"
 )
 
@@ -63,77 +62,22 @@ type SystemSnapshot struct {
 	Files []SnapshotFileEntry `json:"files"`
 }
 
-// MigrationWizardState persists user preferences and history for the FIRC migration popup wizard.
-type MigrationWizardState struct {
-	DismissedAutoPopup bool   `json:"dismissedAutoPopup"`
-	DismissedAt        int64  `json:"dismissedAt,omitempty"`
-	LastMigratedAt     int64  `json:"lastMigratedAt,omitempty"`
-	LastDirection      string `json:"lastDirection,omitempty"` // "singbox-to-firc" | "snapshot-restore"; "firc-to-singbox" — в старом состоянии
-	LastSnapshotID     string `json:"lastSnapshotId,omitempty"`
-	LastPostAction     string `json:"lastPostAction,omitempty"`
-}
-
-// MigrationOverviewResponse is returned by GET /api/firc/migrate/state for the startup popup and wizard modal.
+// MigrationOverviewResponse is returned by GET /api/firc/migrate/state for the engines and backups modal.
 type MigrationOverviewResponse struct {
-	ShouldShowPopup           bool                 `json:"shouldShowPopup"`
-	WizardState               MigrationWizardState `json:"wizardState"`
-	ActiveEngine              string               `json:"activeEngine"`
-	FircRunning               bool                 `json:"fircRunning"`
-	FircInstalled             bool                 `json:"fircInstalled"`
-	SingboxRunning            bool                 `json:"singboxRunning"`
-	SingboxInstalled          bool                 `json:"singboxInstalled"`
-	SingboxTunnelsCount       int                  `json:"singboxTunnelsCount"`
-	SingboxSubscriptionsCount int                  `json:"singboxSubscriptionsCount"`
-	FircTunnelsCount          int                  `json:"fircTunnelsCount"`
-	FircGroupsCount           int                  `json:"fircGroupsCount"`
-	Snapshots                 []SnapshotMeta       `json:"snapshots"`
-	ForwardPreview            *MigrationResult     `json:"forwardPreview,omitempty"`
-}
-
-func (o *Operator) wizardStatePath() string {
-	return filepath.Join(o.configDir, wizardStateFileName)
+	ActiveEngine              string         `json:"activeEngine"`
+	FircRunning               bool           `json:"fircRunning"`
+	FircInstalled             bool           `json:"fircInstalled"`
+	SingboxRunning            bool           `json:"singboxRunning"`
+	SingboxInstalled          bool           `json:"singboxInstalled"`
+	SingboxTunnelsCount       int            `json:"singboxTunnelsCount"`
+	SingboxSubscriptionsCount int            `json:"singboxSubscriptionsCount"`
+	FircTunnelsCount          int            `json:"fircTunnelsCount"`
+	FircGroupsCount           int            `json:"fircGroupsCount"`
+	Snapshots                 []SnapshotMeta `json:"snapshots"`
 }
 
 func (o *Operator) snapshotsDir() string {
 	return filepath.Join(o.configDir, snapshotsSubdirName)
-}
-
-// LoadMigrationWizardState loads the persisted migration wizard state from disk.
-func (o *Operator) LoadMigrationWizardState() MigrationWizardState {
-	data, err := os.ReadFile(o.wizardStatePath())
-	if err != nil || len(data) == 0 {
-		return MigrationWizardState{}
-	}
-	var st MigrationWizardState
-	if err := json.Unmarshal(data, &st); err != nil {
-		return MigrationWizardState{}
-	}
-	return st
-}
-
-// SaveMigrationWizardState persists the migration wizard state atomically.
-func (o *Operator) SaveMigrationWizardState(st MigrationWizardState) error {
-	if err := o.CheckNotForeign(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(o.configDir, 0755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return err
-	}
-	return atomicWriteYAMLFile(o.wizardStatePath(), data, 0644)
-}
-
-// RecordMigrationPostAction records the post-action in MigrationWizardState only after confirmed success.
-func (o *Operator) RecordMigrationPostAction(action string) {
-	if strings.TrimSpace(action) == "" {
-		return
-	}
-	st := o.LoadMigrationWizardState()
-	st.LastPostAction = strings.TrimSpace(action)
-	_ = o.SaveMigrationWizardState(st)
 }
 
 func resolveAwgmDataDir(singboxConfigDir string) string {
@@ -1144,30 +1088,19 @@ func (o *Operator) CreateSystemSnapshot(singboxConfigDir, label, trigger, active
 	}
 
 	// Compute summary counts
-	var sbTunnels, sbSubs, sbGroups int
-	if singboxConfigDir != "" {
-		if preview, err := MigrateFromSingboxConfigDir(singboxConfigDir); err == nil && preview != nil {
-			sbTunnels = len(preview.Tunnels)
-			sbSubs = preview.SubscriptionsMigrated
-			sbGroups = len(preview.Groups)
-		}
-	}
 	fircTunnels, _ := o.LoadTunnelsFile()
 	fircGroups, _ := o.LoadGroupsFile()
 
 	snap := SystemSnapshot{
 		SnapshotMeta: SnapshotMeta{
-			ID:                        snapID,
-			CreatedAt:                 now.Unix(),
-			Label:                     label,
-			Trigger:                   trigger,
-			ActiveEngine:              activeEngine,
-			SingboxTunnelsCount:       sbTunnels,
-			SingboxSubscriptionsCount: sbSubs,
-			SingboxGroupsCount:        sbGroups,
-			FircTunnelsCount:          len(fircTunnels),
-			FircGroupsCount:           len(fircGroups),
-			FilesCount:                len(files),
+			ID:               snapID,
+			CreatedAt:        now.Unix(),
+			Label:            label,
+			Trigger:          trigger,
+			ActiveEngine:     activeEngine,
+			FircTunnelsCount: len(fircTunnels),
+			FircGroupsCount:  len(fircGroups),
+			FilesCount:       len(files),
 		},
 		Files: files,
 	}
@@ -1964,17 +1897,10 @@ func (o *Operator) RestoreSystemSnapshotWithRollback(ctx context.Context, id str
 	}
 
 	reconcileFirc := !switchEngine || strings.EqualFold(strings.TrimSpace(snap.ActiveEngine), "firc")
-	wizSnap, wizErr := captureFileSnapshot(o.wizardStatePath(), 0644)
 	var backupSnaps []fileSnapshot
 	if _, err := o.applySnapshotFilesTransactionalWithBackups(ctx, "snapshot_restore", singboxConfigDir, snap.Files, reconcileFirc, snap.ActiveEngine, &backupSnaps); err != nil {
 		return nil, nil, err
 	}
-
-	st := o.LoadMigrationWizardState()
-	st.LastMigratedAt = time.Now().Unix()
-	st.LastDirection = "snapshot-restore"
-	st.LastSnapshotID = snap.ID
-	_ = o.SaveMigrationWizardState(st)
 
 	rollbackFn := func(rbCtx context.Context) error {
 		o.mutationMu.Lock()
@@ -1983,11 +1909,6 @@ func (o *Operator) RestoreSystemSnapshotWithRollback(ctx context.Context, id str
 		for _, s := range backupSnaps {
 			if rErr := restoreFileSnapshot(s); rErr != nil {
 				errs = append(errs, rErr)
-			}
-		}
-		if wizErr == nil {
-			if wErr := restoreFileSnapshot(wizSnap); wErr != nil {
-				errs = append(errs, wErr)
 			}
 		}
 		if len(errs) == 0 && o.IsRunning(rbCtx) {

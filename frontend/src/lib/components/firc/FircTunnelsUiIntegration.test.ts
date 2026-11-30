@@ -109,7 +109,6 @@ import { singboxRouter } from '$lib/stores/singboxRouter';
 import {
 	closeFircMigrationModal,
 	fircMigrationModalOpen,
-	fircMigrationModalTab,
 	notifyFircMigrationApplied,
 } from '$lib/stores/fircMigrationModal';
 import type { SingboxTunnel } from '$lib/types';
@@ -241,14 +240,6 @@ describe('FIRC tunnels UI integration', () => {
 		});
 	});
 
-	it('opens migration wizard from FIRC tunnels tab button', async () => {
-		render(FircTunnelsTabSection, { props: { dashboardMode: false, showTrustTunnels: false } });
-		const btn = await screen.findByRole('button', { name: m.firc_migration_btn() });
-		await fireEvent.click(btn);
-		expect(get(fircMigrationModalOpen)).toBe(true);
-		expect(get(fircMigrationModalTab)).toBe('forward');
-	});
-
 	it('marks saved sing-box configs as Saved rather than Running when FIRC owns routing', async () => {
 		const sampleTunnel: SingboxTunnel = {
 			tag: 'lat-sb',
@@ -303,7 +294,6 @@ describe('FIRC tunnels UI integration', () => {
 		const migBtn = screen.getByRole('button', { name: m.singbox_saved_migrate_btn() });
 		await fireEvent.click(migBtn);
 		expect(get(fircMigrationModalOpen)).toBe(true);
-		expect(get(fircMigrationModalTab)).toBe('snapshots');
 	});
 
 	it('renders FircResourceCard UI parity with TrustTunnel/Hysteria2 badges, StatStrip, Test modal, and Edit modal', async () => {

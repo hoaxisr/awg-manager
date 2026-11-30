@@ -173,7 +173,7 @@ func fircRoutes(t *testing.T) [][2]string {
 			out = append(out, [2]string{m[1], m[2]})
 		}
 	}
-	if len(out) < 40 {
+	if len(out) < 35 {
 		t.Fatalf("маршрутов найдено %d — разбор исходника сломан", len(out))
 	}
 	return out

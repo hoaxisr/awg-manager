@@ -1,13 +1,10 @@
-// Тексты итогов мастера миграции Sing-box ⇄ FIRC. Итог хранится в $state,
+// Тексты итогов окна движков и резервных копий. Итог хранится в $state,
 // поэтому поля — UiText: сообщение i18n вычисляется при показе и следует за
 // языком, а значения от бэкенда (id, ошибки, коды действий) подставляются как есть.
 import { m, formatLocale, type UiText } from '$lib/i18n';
 import type {
 	FircEnginePurgeResult,
-	FircGroup,
-	FircMigrationSummary,
 	FircSnapshotMeta,
-	FircTunnel,
 } from '$lib/types/firc';
 
 export type MigrationEngine = 'sing-box' | 'firc';
@@ -22,19 +19,6 @@ export interface ExecNotice {
 }
 
 export const engineLabel = (engine: MigrationEngine): string => (engine === 'sing-box' ? 'Sing-box' : 'AWGM Route');
-
-export function isSubscriptionTunnel(tun: FircTunnel): boolean {
-	return (tun.sources ?? []).some((s) => s.kind === 'subscription');
-}
-
-export function isClientRouteGroup(grp: FircGroup): boolean {
-	return (grp.devices?.allow?.length ?? 0) > 0 && grp.id.startsWith('cr');
-}
-
-/** Добавляет id в выбор или убирает его оттуда. */
-export function toggleId(list: string[], id: string): string[] {
-	return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
-}
 
 export function formatTs(unixSec?: number): string {
 	if (!unixSec) return '—';
@@ -89,67 +73,8 @@ export function purgeNotice(engine: MigrationEngine, res: FircEnginePurgeResult,
 			m.firc_migration_purge_engine({
 				engine: activeEngine,
 				label,
-				tab: m.firc_migration_tab_snapshots(),
 			}),
 	};
-}
-
-// Снимок перед импортом обязателен: без подтверждённого id это ошибка, а не выбор пользователя.
-function snapshotStatus(createdId: string | undefined): UiText {
-	if (createdId) return () => m.firc_migration_snap_created({ id: createdId });
-	return () => m.firc_migration_snap_unconfirmed_error();
-}
-
-type FwdPostAction = 'switch_standby' | 'switch_and_stop' | 'switch_and_uninstall' | 'keep_current';
-
-export function forwardNotice(
-	res: FircMigrationSummary,
-	opts: { postAction: FwdPostAction; activeEngine: string; hasPostErr: boolean },
-): ExecNotice {
-	const tunnels = res.tunnels?.length ?? res.tunnelsCreated ?? 0;
-	const groups = res.groups?.length ?? res.groupsCreated ?? 0;
-	const startError = res.startError;
-	let fircStartStatus: UiText;
-	if (opts.postAction === 'keep_current') {
-		fircStartStatus = res.fircStarted ? () => m.firc_migration_fwd_start_already() : () => m.firc_migration_fwd_start_skipped();
-	} else if (startError) {
-		fircStartStatus = () => m.firc_migration_fwd_start_failed({ error: startError });
-	} else {
-		fircStartStatus = res.fircStarted === false ? () => m.firc_migration_fwd_start_not_running() : () => m.firc_migration_fwd_start_running();
-	}
-	const switchErr = res.switchError || res.postActionError;
-	const removed = res.removedEngine;
-	const applied = res.postActionApplied ?? '';
-	let engineStatus: UiText;
-	if (switchErr) engineStatus = () => m.firc_migration_fwd_switch_failed({ error: switchErr });
-	else if (applied === 'keep_current') engineStatus = () => m.firc_migration_fwd_not_switched({ engine: opts.activeEngine });
-	else if (removed)
-		engineStatus = () =>
-			m.firc_migration_fwd_switched_removed({ tunnels: removed.tunnelsRemoved, subs: removed.subscriptionsRemoved ?? 0 });
-	else engineStatus = () => m.firc_migration_fwd_switched({ action: applied });
-	return {
-		kind: opts.hasPostErr || res.recoveryRequired ? 'error' : 'success',
-		configStatus:
-			res.configMigrated === false
-				? () => m.firc_migration_fwd_config_not_migrated()
-				: () => m.firc_migration_fwd_config_saved({ tunnels, groups }),
-		snapshotStatus: snapshotStatus(res.snapshotCreated?.id),
-		fircStartStatus,
-		engineStatus,
-		recoveryRequired: res.recoveryRequired,
-	};
-}
-
-export function forwardDoneText(res: FircMigrationSummary): string {
-	const tunnels = res.tunnels?.length ?? res.tunnelsCreated ?? 0;
-	const groups = res.groups?.length ?? res.groupsCreated ?? 0;
-	const id = res.snapshotCreated?.id;
-	if (id) {
-		return res.removedEngine
-			? m.firc_migration_fwd_done_snap_removed({ tunnels, groups, id })
-			: m.firc_migration_fwd_done_snap({ tunnels, groups, id });
-	}
-	return res.removedEngine ? m.firc_migration_fwd_done_removed({ tunnels, groups }) : m.firc_migration_fwd_done({ tunnels, groups });
 }
 
 export function restoreNotice(restored: FircSnapshotMeta): ExecNotice {

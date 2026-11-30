@@ -131,9 +131,6 @@
               <div class="hint">
                 <RichText
                   text={m.firc_migration_snap_scope({
-                    sbTunnels: snap.singboxTunnelsCount,
-                    sbSubs: snap.singboxSubscriptionsCount,
-                    sbGroups: snap.singboxGroupsCount,
                     fircTunnels: snap.fircTunnelsCount,
                     fircGroups: snap.fircGroupsCount,
                   })}

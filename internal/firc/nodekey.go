@@ -1,9 +1,6 @@
 package firc
 
-import (
-	"fmt"
-	"strings"
-)
+import "strings"
 
 const (
 	// C tunvless VLESS_CTL_NAME_MAX (include/vlink.h) caps display names at 100 UTF-8-safe bytes.
@@ -11,9 +8,6 @@ const (
 	// C tunnodes.c uses `encode_name(enc, sizeof enc - 9 - KEY_SUFFIX_ROOM, c->row.name)` with
 	// enc[192] and KEY_SUFFIX_ROOM=8, giving cap=175 (at most 174 encoded bytes before nul).
 	fircNodeKeyBaseMax = 175
-	// C tunnodes.c `snprintf(c->row.key, sizeof c->row.key, "%.183s%.8s", c->base, suffix)` with
-	// FIRC_TUN_KEY_MAX = 191 caps the `<8hex>:<enc>` base before `#<k>` duplicate suffix at 183 bytes.
-	fircNodeBaseWithSrcMax = 183
 	// C sublink.c sl_set_pct decodes inside a 512-byte scratch buffer (`char tmp[512]`) before
 	// copying up to 127 bytes and passing through vless_name_cut (100 bytes).
 	fircPctDecodeScratchMax = 511
@@ -177,27 +171,6 @@ func CanonicalFircNodeKeyFromLink(srcID, link string) string {
 	return CanonicalFircNodeKeyFromName(srcID, ExtractLinkDisplayName(link))
 }
 
-// CanonicalFircSourceNodeKeys assigns runtime node keys to an ordered slice of candidate
-// names within a single source, appending `#2`, `#3`, ... on base collisions just like `number_source`.
-func CanonicalFircSourceNodeKeys(srcID string, rawNames []string) []string {
-	keys := make([]string, len(rawNames))
-	counts := make(map[string]int, len(rawNames))
-	for i, name := range rawNames {
-		base := CanonicalFircNodeKeyFromName(srcID, name)
-		counts[base]++
-		k := counts[base]
-		if k == 1 {
-			keys[i] = base
-			continue
-		}
-		if len(base) > fircNodeBaseWithSrcMax {
-			base = base[:fircNodeBaseWithSrcMax]
-		}
-		keys[i] = fmt.Sprintf("%s#%d", base, k)
-	}
-	return keys
-}
-
 func canonicalLinkKeysBySource(t Tunnel) (bySource map[string]string, allKeys map[string]bool) {
 	bySource = make(map[string]string, len(t.Sources))
 	allKeys = make(map[string]bool, len(t.Sources))
@@ -301,77 +274,6 @@ func NormalizeTunnelNodeRefs(t *Tunnel) {
 			t.Inbounds[i].Node = NormalizeFircNodeRef(t.Inbounds[i].Node, *t)
 		}
 	}
-}
-
-// verifyMigratedTunnelsResolved statically verifies that every configured inbound and priority/exclude
-// rule referencing a direct link source uses a canonical key that exists on that tunnel.
-func verifyMigratedTunnelsResolved(tunnels []Tunnel) error {
-	for _, t := range tunnels {
-		if !t.Enable {
-			continue
-		}
-		linkKeys := make(map[string]map[string]bool)
-		subIDs := make(map[string]bool)
-		for _, s := range t.Sources {
-			srcID := strings.ToLower(strings.TrimSpace(s.ID))
-			if srcID == "" {
-				continue
-			}
-			if s.Kind == "subscription" || (s.Kind == "" && strings.TrimSpace(s.URL) != "") {
-				subIDs[srcID] = true
-				continue
-			}
-			if strings.TrimSpace(s.Link) != "" {
-				if linkKeys[srcID] == nil {
-					linkKeys[srcID] = make(map[string]bool)
-				}
-				linkKeys[srcID][CanonicalFircNodeKeyFromLink(srcID, s.Link)] = true
-			}
-		}
-
-		checkKey := func(ref, field string) error {
-			ref = strings.TrimSpace(ref)
-			if ref == "" {
-				return fmt.Errorf("tunnel %q has empty %s", t.ID, field)
-			}
-			if ref == TunnelNodePool || ref == "default" {
-				return nil
-			}
-			colon := strings.IndexByte(ref, ':')
-			if colon <= 0 || !isLowerOrMixedHex8(ref[:colon]) {
-				return fmt.Errorf("tunnel %q %s %q lacks valid <srcID>: prefix", t.ID, field, ref)
-			}
-			srcID := strings.ToLower(ref[:colon])
-			if subIDs[srcID] {
-				return nil
-			}
-			validSet, ok := linkKeys[srcID]
-			if !ok {
-				return fmt.Errorf("tunnel %q %s %q references unknown source %q", t.ID, field, ref, srcID)
-			}
-			if !validSet[ref] {
-				return fmt.Errorf("tunnel %q %s %q does not match canonical link key in source %q", t.ID, field, ref, srcID)
-			}
-			return nil
-		}
-
-		for _, inb := range t.Inbounds {
-			if err := checkKey(inb.Node, fmt.Sprintf("inbound[%d].node", inb.Port)); err != nil {
-				return err
-			}
-		}
-		for _, k := range t.Order {
-			if err := checkKey(k, "order"); err != nil {
-				return err
-			}
-		}
-		for _, k := range t.Exclude {
-			if err := checkKey(k, "exclude"); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func defaultTunnelNodeKey(t Tunnel) string {

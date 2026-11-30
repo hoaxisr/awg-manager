@@ -34,9 +34,6 @@ func (g *EngineTransition) CheckTarget(engine string) error {
 			continue
 		}
 		if p.Enabled && p.Target.Engine != engine {
-			if engine == "" {
-				return fmt.Errorf("%w: disable uplink policy %q before migrating engine configuration; policy target migration must be explicit", ErrConflict, p.ID)
-			}
 			return fmt.Errorf("%w: policy %q protects %s/%s; disable it before switching to %s (automatic policy migration is unavailable)", ErrConflict, p.ID, p.Target.Engine, p.Target.Ref, engine)
 		}
 	}

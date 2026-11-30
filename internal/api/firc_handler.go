@@ -312,9 +312,7 @@ func (h *FircHandler) RegisterRoutes(mux *http.ServeMux, auth func(http.HandlerF
 	mux.HandleFunc("POST /api/firc/tunnels/normalize-source", guarded(h.handleNormalizeSource))
 	mux.HandleFunc("GET /api/firc/groups", guarded(h.handleGetGroups))
 	mux.HandleFunc("PUT /api/firc/groups", guarded(h.handlePutGroups))
-	mux.HandleFunc("POST /api/firc/migrate", guarded(h.handleMigrate))
 	mux.HandleFunc("GET /api/firc/migrate/state", guarded(h.handleGetMigrateState))
-	mux.HandleFunc("PUT /api/firc/migrate/state", guarded(h.handlePutMigrateState))
 	mux.HandleFunc("GET /api/firc/snapshots", guarded(h.handleListSnapshots))
 	mux.HandleFunc("POST /api/firc/snapshots", guarded(h.handleCreateSnapshot))
 	mux.HandleFunc("POST /api/firc/snapshots/restore", guarded(h.handleRestoreSnapshot))
@@ -1228,149 +1226,6 @@ func (h *FircHandler) handlePutGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Success(w, updated)
-}
-
-func (h *FircHandler) handleMigrate(w http.ResponseWriter, r *http.Request) {
-	if h.op == nil {
-		response.ErrorWithStatus(w, http.StatusServiceUnavailable, "firc operator not initialized", "UNAVAILABLE")
-		return
-	}
-	if h.singboxConfigDir == "" {
-		response.ErrorWithStatus(w, http.StatusBadRequest, "sing-box config directory not configured", "BAD_REQUEST")
-		return
-	}
-	dryRun := r.URL.Query().Get("dry_run") == "1" || strings.EqualFold(r.URL.Query().Get("dry_run"), "true")
-	var reqBody struct {
-		DryRun      bool `json:"dry_run"`
-		DryRunCamel bool `json:"dryRun"`
-		firc.MigrationOptions
-	}
-	if rs := strings.TrimSpace(r.URL.Query().Get("router_source")); rs != "" {
-		reqBody.RouterSource = rs
-	}
-	var opts *firc.MigrationOptions
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil && err != io.EOF {
-			response.ErrorWithStatus(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
-			return
-		}
-		if reqBody.DryRun || reqBody.DryRunCamel {
-			dryRun = true
-		}
-	}
-	if reqBody.RouterSource != "" ||
-		reqBody.IncludeTunnels != nil || reqBody.IncludeSubscriptions != nil ||
-		reqBody.IncludeGroups != nil || reqBody.IncludeClientRoutes != nil ||
-		reqBody.IncludeFakeIPConfig != nil || reqBody.SelectedTunnelIDs != nil ||
-		reqBody.SelectedGroupIDs != nil || reqBody.PostSingboxAction != "" {
-		opts = &reqBody.MigrationOptions
-	}
-	if opts != nil {
-		postAction := strings.ToLower(strings.TrimSpace(opts.PostSingboxAction))
-		if !dryRun && (postAction == "switch_standby" || postAction == "switch_and_stop" || postAction == "switch_and_uninstall") {
-			if rerr := h.op.CheckRuntimeInstalledForSwitch(); rerr != nil {
-				response.ErrorWithStatus(w, http.StatusConflict, rerr.Error(), "FIRC_RUNTIME_NOT_INSTALLED")
-				return
-			}
-		}
-	}
-	var (
-		res *firc.MigrationResult
-		err error
-	)
-	if dryRun {
-		res, err = h.op.PreviewFromSingboxWithOptions(h.singboxConfigDir, opts)
-	} else {
-		res, err = h.op.MigrateFromSingboxWithOptions(r.Context(), h.singboxConfigDir, opts)
-		if err == nil && res != nil {
-			res.ConfigMigrated = true
-			res.FircStarted = h.op.IsRunning(r.Context())
-			if opts != nil {
-				switch strings.ToLower(strings.TrimSpace(opts.PostSingboxAction)) {
-				case "switch_standby":
-					if serr := h.SwitchEngineWithOptions(r.Context(), "firc", firc.EngineSwitchOptions{
-						SingboxStandby:         true,
-						AuthorizeDisabledStart: true,
-					}); serr != nil {
-						res.PostActionError = serr.Error()
-						res.SwitchError = serr.Error()
-						res.FircStarted = h.op.IsRunning(r.Context())
-						if !res.FircStarted || strings.Contains(serr.Error(), "firc candidate start failed") {
-							res.StartError = serr.Error()
-						}
-						res.EngineSwitched = false
-						res.RecoveryRequired = h.op.IsRecoveryRequired()
-					} else {
-						res.FircStarted = true
-						res.EngineSwitched = true
-						res.PostActionApplied = "switch_standby"
-						h.op.RecordMigrationPostAction("switch_standby")
-					}
-				case "switch_and_stop":
-					if serr := h.SwitchEngineWithOptions(r.Context(), "firc", firc.EngineSwitchOptions{
-						SingboxStandby:         false,
-						AuthorizeDisabledStart: true,
-					}); serr != nil {
-						res.PostActionError = serr.Error()
-						res.SwitchError = serr.Error()
-						res.FircStarted = h.op.IsRunning(r.Context())
-						if !res.FircStarted || strings.Contains(serr.Error(), "firc candidate start failed") {
-							res.StartError = serr.Error()
-						}
-						res.EngineSwitched = false
-						res.RecoveryRequired = h.op.IsRecoveryRequired()
-					} else {
-						res.FircStarted = true
-						res.EngineSwitched = true
-						res.PostActionApplied = "switch_and_stop"
-						h.op.RecordMigrationPostAction("switch_and_stop")
-					}
-				case "switch_and_uninstall":
-					if serr := h.SwitchEngineWithOptions(r.Context(), "firc", firc.EngineSwitchOptions{
-						SingboxStandby:         false,
-						AuthorizeDisabledStart: true,
-					}); serr != nil {
-						res.PostActionError = serr.Error()
-						res.SwitchError = serr.Error()
-						res.FircStarted = h.op.IsRunning(r.Context())
-						if !res.FircStarted || strings.Contains(serr.Error(), "firc candidate start failed") {
-							res.StartError = serr.Error()
-						}
-						res.EngineSwitched = false
-						res.RecoveryRequired = h.op.IsRecoveryRequired()
-					} else {
-						res.FircStarted = true
-						res.EngineSwitched = true
-						purgeRes, perr := h.op.PurgeSingboxAndTunnels(
-							r.Context(),
-							h.singboxConfigDir,
-							"firc",
-							res.SnapshotCreated,
-							firc.EnginePurgeHooks{PurgeSingbox: h.integrationHooks.PurgeSingbox},
-						)
-						if perr != nil {
-							res.PostActionError = perr.Error()
-							res.RecoveryRequired = h.op.IsRecoveryRequired()
-						} else {
-							res.RemovedEngine = purgeRes
-							res.PostActionApplied = "switch_and_uninstall"
-							h.op.RecordMigrationPostAction("switch_and_uninstall")
-							h.publishEngineInvalidations("purge-singbox")
-						}
-					}
-				case "keep_current":
-					res.PostActionApplied = "keep_current"
-					res.EngineSwitched = false
-					h.op.RecordMigrationPostAction("keep_current")
-				}
-			}
-		}
-	}
-	if err != nil {
-		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "MIGRATE_FAILED")
-		return
-	}
-	response.Success(w, res)
 }
 
 func (h *FircHandler) handleGetEvents(w http.ResponseWriter, r *http.Request) {
@@ -2919,12 +2774,7 @@ func (h *FircHandler) handleGetMigrateState(w http.ResponseWriter, r *http.Reque
 		st = h.op.GetStatus(r.Context(), h.isSelected())
 	}
 	fircInstalled := h.op.ValidateBinaries() == nil
-	wiz := h.op.LoadMigrationWizardState()
 	snapshots, _ := h.op.ListSystemSnapshots()
-	var fwdPreview *firc.MigrationResult
-	if h.singboxConfigDir != "" {
-		fwdPreview, _ = h.op.PreviewFromSingboxWithOptions(h.singboxConfigDir, nil)
-	}
 
 	sbRunning := false
 	if h.integrationHooks.IsSingboxRunning != nil {
@@ -2937,19 +2787,11 @@ func (h *FircHandler) handleGetMigrateState(w http.ResponseWriter, r *http.Reque
 	var sbTunnelsCount, sbSubsCount int
 	if h.integrationHooks.GetSingboxCounts != nil {
 		sbTunnelsCount, sbSubsCount = h.integrationHooks.GetSingboxCounts()
-	} else if fwdPreview != nil {
-		sbTunnelsCount = len(fwdPreview.Tunnels)
-		sbSubsCount = fwdPreview.SubscriptionsMigrated
 	}
 	fircTunnelsList, _ := h.op.LoadTunnelsFile()
 	fircGroupsList, _ := h.op.LoadGroupsFile()
 
-	hasMigratableSingbox := fwdPreview != nil && (len(fwdPreview.Tunnels) > 0 || len(fwdPreview.Groups) > 0)
-	shouldShowPopup := st.FircdInstalled && !wiz.DismissedAutoPopup && wiz.LastMigratedAt == 0 && hasMigratableSingbox
-
 	response.Success(w, firc.MigrationOverviewResponse{
-		ShouldShowPopup:           shouldShowPopup,
-		WizardState:               wiz,
 		ActiveEngine:              h.currentEngine(),
 		FircRunning:               st.Running,
 		FircInstalled:             fircInstalled,
@@ -2960,36 +2802,7 @@ func (h *FircHandler) handleGetMigrateState(w http.ResponseWriter, r *http.Reque
 		FircTunnelsCount:          len(fircTunnelsList),
 		FircGroupsCount:           len(fircGroupsList),
 		Snapshots:                 snapshots,
-		ForwardPreview:            fwdPreview,
 	})
-}
-
-func (h *FircHandler) handlePutMigrateState(w http.ResponseWriter, r *http.Request) {
-	if h.op == nil {
-		response.ErrorWithStatus(w, http.StatusServiceUnavailable, "firc operator not initialized", "UNAVAILABLE")
-		return
-	}
-	var req struct {
-		DismissedAutoPopup *bool `json:"dismissedAutoPopup"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		response.ErrorWithStatus(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
-		return
-	}
-	wiz := h.op.LoadMigrationWizardState()
-	if req.DismissedAutoPopup != nil {
-		wiz.DismissedAutoPopup = *req.DismissedAutoPopup
-		if wiz.DismissedAutoPopup {
-			wiz.DismissedAt = 1
-		} else {
-			wiz.DismissedAt = 0
-		}
-	}
-	if err := h.op.SaveMigrationWizardState(wiz); err != nil {
-		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "SAVE_WIZARD_STATE_FAILED")
-		return
-	}
-	response.Success(w, wiz)
 }
 
 func (h *FircHandler) handlePurgeEngine(w http.ResponseWriter, r *http.Request) {
@@ -3168,7 +2981,6 @@ func (h *FircHandler) handleRestoreSnapshot(w http.ResponseWriter, r *http.Reque
 			meta.RecoveryRequired = h.op.IsRecoveryRequired()
 		} else {
 			meta.PostActionApplied = "switch_to_" + targetEng
-			h.op.RecordMigrationPostAction(meta.PostActionApplied)
 		}
 	}
 	h.publishEngineInvalidations("snapshot-restore")
