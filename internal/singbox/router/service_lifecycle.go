@@ -2067,9 +2067,10 @@ func (s *ServiceImpl) Reconcile(ctx context.Context) error {
 	return reconcileErr
 }
 
-// interceptionPresent — стоят ли цепочки перехвата или удержан OpkgTun режима.
-// Обход KeenDNS и слоты сюда не входят: они живут и без перехвата. Неснятое
-// состояние считается «стоят», чтобы reconcile разобрался сам.
+// interceptionPresent — стоят ли наши цепочки (включая несвёрнутые cloud) или
+// удержан OpkgTun режима. Адреса обхода KeenDNS в памяти и слоты не в счёт: они
+// живут и без перехвата. Неснятое состояние считается «стоят», чтобы reconcile
+// разобрался сам.
 func (s *ServiceImpl) interceptionPresent(ctx context.Context, settings *storage.Settings) bool {
 	if settings.OpkgTun != nil && settings.OpkgTun.Provisioned {
 		return true

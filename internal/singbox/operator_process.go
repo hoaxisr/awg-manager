@@ -744,10 +744,12 @@ var ErrStoppedByEngine = errors.New("sing-box is blocked: AWGM Route is enabled"
 // ProxyN, погашенные при запуске AWGM Route, ещё не созданные (туннели и
 // подписки, добавленные при нём) и хук после старта.
 func (o *Operator) resumeAfterUserStart(ctx context.Context) {
+	// Сначала хук (будит перехват): досоздание ProxyN может надолго встать на
+	// обновляющейся подписке.
+	o.runAfterStartHook(ctx)
 	if err := o.ReconcileRestoredProxies(ctx); err != nil && o.runtimeLogger != nil {
 		o.runtimeLogger.Warn("control", "", "restore NDMS proxies: "+err.Error())
 	}
-	o.runAfterStartHook(ctx)
 }
 
 // Control starts/stops/restarts the sing-box daemon; the API handler

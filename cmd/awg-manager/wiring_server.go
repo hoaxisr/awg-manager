@@ -614,7 +614,13 @@ func (a *app) setupRouter() {
 
 	a.singboxOp.SetOutboundReferenceRenamer(routerSvc)
 	a.singboxOp.SetBeforeStop(routerSvc.DetachCloudOutput)
-	a.singboxOp.SetAfterStart(routerSvc.ReconcileCloudOutput)
+	// Планировщик роутера создаётся ниже; к первому запуску по кнопке он есть.
+	a.singboxOp.SetAfterStart(func(ctx context.Context) error {
+		if a.routerScheduler != nil {
+			a.routerScheduler.Wake()
+		}
+		return routerSvc.ReconcileCloudOutput(ctx)
+	})
 	a.tunnelService.SetAWGSyncer(a.awgoutboundsSvc)
 	a.tunnelService.SetDeviceProxyRefChecker(a.deviceProxySvc)
 	a.tunnelService.SetRouterRefChecker(routerSvc)
