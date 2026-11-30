@@ -23,6 +23,17 @@ firc_err_t firc_redir_build_rules(firc_ipt_t *ipt4, const char *chain_prefix, co
         if (err != FIRC_OK) { return err; }
     }
 
+    /* REDIRECT rewrites to the address of the interface the packet came in on, and the kernel drops what came in
+       on one without an IPv4 address. The firmware's IPsec virtual-IP servers (IKEv1 on xfrms1, IKEv2 on xfrms2)
+       hand their clients addresses but keep none on the interface, so their TCP stays on the TUN, as an ACL segment's
+       does. Named in full: firc writes -i with an exact mask. */
+    static const char *const k_addressless[] = {"xfrms1", "xfrms2"};
+    for (size_t i = 0; i < sizeof(k_addressless) / sizeof(k_addressless[0]); i++) {
+        const char *ret[] = {"-i", k_addressless[i], "-j", "RETURN"};
+        err = firc_ipt_append(ipt4, "nat", chain, ret, 4);
+        if (err != FIRC_OK) { return err; }
+    }
+
     for (size_t i = 0; i < n; i++) {
         char mark[32], port[8];
         snprintf(mark, sizeof(mark), "0x%x/0x%x", g[i].mark, FIRC_MARK_WRITE_MASK);
