@@ -46,11 +46,12 @@ var (
 var ProtonPorts = []int{51820, 443, 4500, 500, 1194, 80, 88, 123, 1224, 4569, 5060}
 
 var (
-	ErrNoProtonAccount      = errors.New("учётная запись ProtonVPN не подключена")
-	ErrProtonSessionInvalid = errors.New("сессия ProtonVPN устарела")
-	ErrNotProton            = errors.New("целевой туннель не является туннелем ProtonVPN")
-	ErrProtonServerNotFound = errors.New("подходящий сервер ProtonVPN не найден")
-	ErrProtonAPIUnavailable = errors.New("API ProtonVPN временно недоступен")
+	ErrNoProtonAccount       = errors.New("учётная запись ProtonVPN не подключена")
+	ErrNoProtonCustomConfigs = errors.New("личные конфиги ProtonVPN не добавлены")
+	ErrProtonSessionInvalid  = errors.New("сессия ProtonVPN устарела")
+	ErrNotProton             = errors.New("целевой туннель не является туннелем ProtonVPN")
+	ErrProtonServerNotFound  = errors.New("подходящий сервер ProtonVPN не найден")
+	ErrProtonAPIUnavailable  = errors.New("API ProtonVPN временно недоступен")
 )
 
 // ProtonAccount — учётные данные и ключи ProtonVPN Free.
@@ -100,25 +101,29 @@ type ProtonServer struct {
 
 // ProtonTunnelRecord связывает созданный туннель роутера с ProtonVPN.
 type ProtonTunnelRecord struct {
-	TunnelMode  TargetMode `json:"tunnelMode"`
-	TunnelID    string     `json:"tunnelId"`
-	PublicKey   string     `json:"publicKey,omitempty"`
-	ServerID    string     `json:"serverId,omitempty"`
-	ServerName  string     `json:"serverName,omitempty"`
-	ExitCountry string     `json:"exitCountry,omitempty"`
-	Port        int        `json:"port,omitempty"`
-	Protocol    string     `json:"protocol,omitempty"`
+	TunnelMode     TargetMode `json:"tunnelMode"`
+	TunnelID       string     `json:"tunnelId"`
+	Source         string     `json:"source,omitempty"` // "free" | "custom"
+	CustomConfigID string     `json:"customConfigId,omitempty"`
+	PublicKey      string     `json:"publicKey,omitempty"`
+	ServerID       string     `json:"serverId,omitempty"`
+	ServerName     string     `json:"serverName,omitempty"`
+	ExitCountry    string     `json:"exitCountry,omitempty"`
+	Port           int        `json:"port,omitempty"`
+	Protocol       string     `json:"protocol,omitempty"`
 }
 
 // ProtonState — снимок состояния ProtonVPN для UI.
 type ProtonState struct {
-	Account           *ProtonAccount `json:"account"`
-	AccountUnreadable bool           `json:"accountUnreadable,omitempty"`
-	Servers           []ProtonServer `json:"servers"`
-	ServersUpdatedAt  time.Time      `json:"serversUpdatedAt,omitzero"`
-	PingIface         string         `json:"pingIface,omitempty"`
-	PingAt            time.Time      `json:"pingAt,omitzero"`
-	Ports             []int          `json:"ports"`
+	Account           *ProtonAccount       `json:"account"`
+	AccountUnreadable bool                 `json:"accountUnreadable,omitempty"`
+	Servers           []ProtonServer       `json:"servers"`
+	ServersUpdatedAt  time.Time            `json:"serversUpdatedAt,omitzero"`
+	PingIface         string               `json:"pingIface,omitempty"`
+	PingAt            time.Time            `json:"pingAt,omitzero"`
+	CustomConfigs     []ProtonCustomConfig `json:"customConfigs"`
+	CustomUnreadable  bool                 `json:"customUnreadable,omitempty"`
+	Ports             []int                `json:"ports"`
 }
 
 // ProtonConnectRequest — параметры подключения или обновления списка серверов ProtonVPN.
@@ -128,7 +133,9 @@ type ProtonConnectRequest struct {
 
 // ProtonApplyRequest — создание или переключение сервера ProtonVPN.
 type ProtonApplyRequest struct {
-	Action          string     `json:"action"` // "create" | "swap"
+	Action          string     `json:"action"`           // "create" | "swap"
+	Source          string     `json:"source,omitempty"` // "" | "free" | "custom"
+	CustomConfigID  string     `json:"customConfigId,omitempty"`
 	ServerID        string     `json:"serverId,omitempty"`
 	ServerName      string     `json:"serverName,omitempty"`
 	ExitCountry     string     `json:"exitCountry,omitempty"`
@@ -149,14 +156,16 @@ type ProtonApplyRequest struct {
 
 // ProtonExportRequest — экспорт .conf для выбранного сервера ProtonVPN.
 type ProtonExportRequest struct {
-	ServerID      string     `json:"serverId,omitempty"`
-	ServerName    string     `json:"serverName,omitempty"`
-	Endpoint      string     `json:"endpoint,omitempty"`
-	PeerPublicKey string     `json:"peerPublicKey,omitempty"`
-	Port          int        `json:"port,omitempty"`
-	Protocol      string     `json:"protocol,omitempty"`
-	MTU           int        `json:"mtu,omitempty"`
-	AWG           *AWGParams `json:"awg,omitempty"`
+	Source         string     `json:"source,omitempty"` // "" | "free" | "custom"
+	CustomConfigID string     `json:"customConfigId,omitempty"`
+	ServerID       string     `json:"serverId,omitempty"`
+	ServerName     string     `json:"serverName,omitempty"`
+	Endpoint       string     `json:"endpoint,omitempty"`
+	PeerPublicKey  string     `json:"peerPublicKey,omitempty"`
+	Port           int        `json:"port,omitempty"`
+	Protocol       string     `json:"protocol,omitempty"`
+	MTU            int        `json:"mtu,omitempty"`
+	AWG            *AWGParams `json:"awg,omitempty"`
 }
 
 // GenerateProtonKeyPair создаёт Ed25519-ключ (PEM SPKI для сертификата ProtonVPN)
@@ -565,11 +574,15 @@ func BuildProtonConf(acct *ProtonAccount, peerPubKey, endpoint string, awg AWGPa
 func (s *Service) protonState() ProtonState {
 	ports := append([]int(nil), ProtonPorts...)
 	if s == nil || s.d.Store == nil {
-		return ProtonState{Servers: []ProtonServer{}, Ports: ports}
+		return ProtonState{Servers: []ProtonServer{}, CustomConfigs: []ProtonCustomConfig{}, Ports: ports}
 	}
 	servers, updatedAt, pingIface, pingAt := s.d.Store.ProtonServersWithPing()
 	if servers == nil {
 		servers = []ProtonServer{}
+	}
+	customs := s.d.Store.ProtonCustomConfigs()
+	if customs == nil {
+		customs = []ProtonCustomConfig{}
 	}
 	return ProtonState{
 		Account:           s.d.Store.ProtonAccount(),
@@ -578,6 +591,8 @@ func (s *Service) protonState() ProtonState {
 		ServersUpdatedAt:  updatedAt,
 		PingIface:         pingIface,
 		PingAt:            pingAt,
+		CustomConfigs:     customs,
+		CustomUnreadable:  s.d.Store.ProtonCustomUnreadable(),
 		Ports:             ports,
 	}
 }
@@ -1218,8 +1233,110 @@ func filterProtonCandidates(servers []ProtonServer, allowedCountries []string, e
 	return out
 }
 
-// ProtonExport формирует .conf для выбранного сервера ProtonVPN без создания туннеля.
+func resolveProtonSourceForExport(req ProtonExportRequest, s *Service) string {
+	switch strings.ToLower(strings.TrimSpace(req.Source)) {
+	case ProtonSourceCustom:
+		return ProtonSourceCustom
+	case ProtonSourceFree:
+		return ProtonSourceFree
+	}
+	if strings.TrimSpace(req.CustomConfigID) != "" {
+		return ProtonSourceCustom
+	}
+	if acct := s.d.Store.ProtonAccount(); acct == nil || acct.PrivateKey == "" {
+		if len(s.d.Store.ProtonCustomConfigs()) > 0 {
+			return ProtonSourceCustom
+		}
+	}
+	return ProtonSourceFree
+}
+
+func sanitizeProtonExportFilename(raw, fallback string) string {
+	clean := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		if r == '#' || r == ' ' {
+			return '_'
+		}
+		return -1
+	}, strings.TrimSpace(raw))
+	if clean == "" {
+		return fallback
+	}
+	return clean
+}
+
+// ProtonExport формирует .conf для выбранного сервера или личного конфига ProtonVPN без создания туннеля.
 func (s *Service) ProtonExport(_ context.Context, req ProtonExportRequest) (*ExportResult, error) {
+	protocol := strings.ToLower(strings.TrimSpace(req.Protocol))
+	if protocol != ProtocolWG {
+		protocol = ProtocolAWG
+	}
+	mtu := req.MTU
+	if mtu < 576 || mtu > 1500 {
+		mtu = DefaultMTU
+	}
+	awg := s.awgForUse()
+	if req.AWG != nil {
+		var err error
+		awg, err = validateOverrideAWG(*req.AWG)
+		if err != nil {
+			return nil, err
+		}
+	}
+	confOpts := ConfOptions{
+		MTU:            mtu,
+		IncludeAWG3:    true,
+		IncludeAWG31:   true,
+		RangeKeepalive: true,
+	}
+
+	if resolveProtonSourceForExport(req, s) == ProtonSourceCustom {
+		customs := s.d.Store.ProtonCustomConfigs()
+		if len(customs) == 0 {
+			return nil, ErrNoProtonCustomConfigs
+		}
+		var chosen *ProtonCustomConfig
+		cid := strings.TrimSpace(req.CustomConfigID)
+		if cid != "" {
+			for i := range customs {
+				if customs[i].ID == cid {
+					chosen = &customs[i]
+					break
+				}
+			}
+			if chosen == nil {
+				return nil, fmt.Errorf("%w: личный конфиг %s не найден", ErrNotFound, cid)
+			}
+		} else {
+			chosen = &customs[0]
+		}
+		port := validProtonPort(chosen.Port)
+		if req.Port > 0 {
+			port = validProtonPort(req.Port)
+		}
+		endpoint := strings.TrimSpace(req.Endpoint)
+		if endpoint == "" {
+			endpoint = net.JoinHostPort(chosen.EntryIP, strconv.Itoa(port))
+		} else if p := endpointPortInt(endpoint); p > 0 {
+			port = p
+		}
+		if err := validEndpoint(endpoint); err != nil {
+			return nil, err
+		}
+		content := BuildCustomProtonConf(*chosen, endpoint, awg, protocol, confOpts)
+		label := chosen.Name
+		if strings.TrimSpace(req.ServerName) != "" {
+			label = req.ServerName
+		}
+		baseName := sanitizeProtonExportFilename(label, "proton-custom")
+		return &ExportResult{
+			Filename: fmt.Sprintf("%s-%d.conf", baseName, port),
+			Content:  content,
+		}, nil
+	}
+
 	acct := s.d.Store.ProtonAccount()
 	if acct == nil || acct.PrivateKey == "" || !acct.CertValid(s.d.Now()) {
 		return nil, ErrNoProtonAccount
@@ -1230,9 +1347,10 @@ func (s *Service) ProtonExport(_ context.Context, req ProtonExportRequest) (*Exp
 			port = p
 		}
 	}
-	endpoint := strings.TrimSpace(req.Endpoint)
 	peerKey := strings.TrimSpace(req.PeerPublicKey)
+	endpoint := strings.TrimSpace(req.Endpoint)
 	serverName := strings.TrimSpace(req.ServerName)
+
 	if endpoint == "" || peerKey == "" {
 		servers, _ := s.d.Store.ProtonServers()
 		srvID := strings.TrimSpace(req.ServerID)
@@ -1267,43 +1385,8 @@ func (s *Service) ProtonExport(_ context.Context, req ProtonExportRequest) (*Exp
 		return nil, fmt.Errorf("%w: укажите публичный ключ сервера ProtonVPN", ErrInvalidInput)
 	}
 	peerKey = canonKey
-	protocol := req.Protocol
-	if protocol != ProtocolWG {
-		protocol = ProtocolAWG
-	}
-	mtu := req.MTU
-	if mtu < 576 || mtu > 1500 {
-		mtu = DefaultMTU
-	}
-	awg := s.awgForUse()
-	if req.AWG != nil {
-		var err error
-		awg, err = validateOverrideAWG(*req.AWG)
-		if err != nil {
-			return nil, err
-		}
-	}
-	content := BuildProtonConf(acct, peerKey, endpoint, awg, protocol, ConfOptions{
-		MTU:            mtu,
-		IncludeAWG3:    true,
-		IncludeAWG31:   true,
-		RangeKeepalive: true,
-	})
-	baseName := "proton"
-	if serverName != "" {
-		clean := strings.Map(func(r rune) rune {
-			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-				return r
-			}
-			if r == '#' || r == ' ' {
-				return '_'
-			}
-			return -1
-		}, serverName)
-		if clean != "" {
-			baseName = clean
-		}
-	}
+	content := BuildProtonConf(acct, peerKey, endpoint, awg, protocol, confOpts)
+	baseName := sanitizeProtonExportFilename(serverName, "proton")
 	return &ExportResult{
 		Filename: fmt.Sprintf("%s-%d.conf", baseName, port),
 		Content:  content,
@@ -1322,8 +1405,314 @@ func protonTunnelDisplayName(srv ProtonServer) string {
 	return "ProtonVPN"
 }
 
+type protonAttemptCandidate struct {
+	Source         string
+	CustomConfigID string
+	Server         ProtonServer
+	Endpoint       string
+	Port           int
+	PrivateKey     string
+	LocalPublicKey string
+	PresharedKey   string
+	SetPSK         bool
+	AddressV4      string
+	DNSV4          string
+	AllowedIPs     []string
+	Keepalive      int
+}
+
+func freeServerToCandidate(srv ProtonServer, ep string, port int, acct *ProtonAccount, setPSK bool) protonAttemptCandidate {
+	cand := protonAttemptCandidate{
+		Source:   ProtonSourceFree,
+		Server:   srv,
+		Endpoint: ep,
+		Port:     port,
+		SetPSK:   setPSK,
+	}
+	if acct != nil {
+		cand.PrivateKey = acct.PrivateKey
+		cand.LocalPublicKey = acct.PublicKey
+		cand.AddressV4 = acct.AddressV4
+		cand.DNSV4 = acct.DNSV4
+	}
+	return cand
+}
+
+func customConfigToCandidate(cc ProtonCustomConfig, port int, ep string) protonAttemptCandidate {
+	return protonAttemptCandidate{
+		Source:         ProtonSourceCustom,
+		CustomConfigID: cc.ID,
+		Server: ProtonServer{
+			ID:          cc.ID,
+			Name:        cc.DisplayServerName(),
+			ExitCountry: cc.ExitCountry,
+			EntryIP:     cc.EntryIP,
+			PublicKey:   cc.PeerPublicKey,
+			Status:      1,
+		},
+		Endpoint:       ep,
+		Port:           port,
+		PrivateKey:     cc.PrivateKey,
+		LocalPublicKey: cc.PublicKey,
+		PresharedKey:   cc.PresharedKey,
+		SetPSK:         strings.TrimSpace(cc.PresharedKey) != "",
+		AddressV4:      cc.AddressV4,
+		DNSV4:          cc.DNSV4,
+		AllowedIPs:     cc.AllowedIPs,
+		Keepalive:      cc.Keepalive,
+	}
+}
+
+func (s *Service) resolveProtonSource(req ProtonApplyRequest, cur *TunnelRef) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(req.Source)) {
+	case "":
+	case ProtonSourceFree:
+		return ProtonSourceFree, nil
+	case ProtonSourceCustom:
+		return ProtonSourceCustom, nil
+	default:
+		return "", fmt.Errorf("%w: неизвестный источник ProtonVPN %q", ErrInvalidInput, req.Source)
+	}
+	if strings.TrimSpace(req.CustomConfigID) != "" {
+		return ProtonSourceCustom, nil
+	}
+	if strings.TrimSpace(req.ServerID) != "" {
+		return ProtonSourceFree, nil
+	}
+	if req.Action == "swap" && cur != nil {
+		if rec, ok := s.d.Store.FindProtonTunnel(req.Mode, req.TargetID); ok && rec.Source == ProtonSourceCustom {
+			return ProtonSourceCustom, nil
+		}
+		if _, ok := s.d.Store.FindProtonCustomByPublicKey(cur.LocalPublicKey); ok && s.d.Store.ProtonAccount() == nil {
+			return ProtonSourceCustom, nil
+		}
+		return ProtonSourceFree, nil
+	}
+	if s.d.Store.ProtonAccount() == nil && len(s.d.Store.ProtonCustomConfigs()) > 0 {
+		return ProtonSourceCustom, nil
+	}
+	return ProtonSourceFree, nil
+}
+
+func normalizeAddrCIDR(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, "/") {
+		s += "/32"
+	}
+	return s
+}
+
+func applyProtonCandidateSwapOpts(base SwapOptions, cand protonAttemptCandidate, cur *TunnelRef, prev protonSecretsSnapshot, mode TargetMode) (SwapOptions, error) {
+	opts := base
+	opts.VerifyMode = VerifyModeProton
+	opts.PeerPublicKey = cand.Server.PublicKey
+	prevAddr := prev.AddressV4
+	if prevAddr == "" && cur != nil {
+		prevAddr = cur.AddressV4
+	}
+	keyChanged := cand.PrivateKey != "" && cand.LocalPublicKey != "" && (cur == nil || cand.LocalPublicKey != cur.LocalPublicKey)
+	if keyChanged {
+		if mode == TargetSystem && prev.PrivateKey == "" {
+			return SwapOptions{}, fmt.Errorf("%w: нельзя сменить приватный ключ системного интерфейса без исходного конфига — используйте Native WG или создайте новый туннель из «Моих конфигов»", ErrInvalidInput)
+		}
+		opts.PrivateKey = cand.PrivateKey
+		opts.PrevPrivateKey = prev.PrivateKey
+	}
+	addrDiffers := cand.AddressV4 != "" && (prevAddr == "" || normalizeAddrCIDR(cand.AddressV4) != normalizeAddrCIDR(prevAddr))
+	if keyChanged || addrDiffers || cand.Source == ProtonSourceCustom {
+		if cand.AddressV4 != "" {
+			opts.AddressV4 = cand.AddressV4
+			opts.PrevAddressV4 = prevAddr
+		}
+	}
+	if keyChanged || cand.Source == ProtonSourceCustom || (prev.DNSV4 != "" && cand.DNSV4 != prev.DNSV4) {
+		if cand.DNSV4 != "" || prev.DNSV4 != "" {
+			opts.DNSV4 = cand.DNSV4
+			opts.SetDNS = true
+			opts.PrevDNSV4 = prev.DNSV4
+		}
+	}
+	peerSwitched := cur != nil && cur.PeerPublicKey != "" && cur.PeerPublicKey != cand.Server.PublicKey
+	if keyChanged || cand.SetPSK || prev.PresharedKey != cand.PresharedKey ||
+		((cand.Source == ProtonSourceFree || cand.Source == ProtonSourceCustom) && peerSwitched) {
+		opts.PresharedKey = cand.PresharedKey
+		opts.SetPresharedKey = cand.SetPSK || cand.Source == ProtonSourceFree || (cand.Source == ProtonSourceCustom && (keyChanged || peerSwitched)) || prev.PresharedKey != ""
+		opts.PrevPresharedKey = prev.PresharedKey
+	}
+	if keyChanged || cand.Source == ProtonSourceCustom || cand.Keepalive > 0 || prev.Keepalive > 0 {
+		opts.Keepalive = cand.Keepalive
+		opts.PrevKeepalive = prev.Keepalive
+	}
+	return opts, nil
+}
+
+func (s *Service) resolveProtonCustomCandidates(req ProtonApplyRequest, cur *TunnelRef) ([]protonAttemptCandidate, error) {
+	customs := s.d.Store.ProtonCustomConfigs()
+	if len(customs) == 0 {
+		return nil, ErrNoProtonCustomConfigs
+	}
+	var allowed []string
+	if req.Filters != nil {
+		allowed = append(allowed, req.Filters.AllowedCountries...)
+	}
+	if len(allowed) == 0 && strings.TrimSpace(req.ExitCountry) != "" {
+		allowed = []string{strings.ToUpper(strings.TrimSpace(req.ExitCountry))}
+	}
+	cid := strings.TrimSpace(req.CustomConfigID)
+	var exclude []string
+	if cur != nil && cur.Endpoint != "" && cid == "" {
+		exclude = append(exclude, cur.Endpoint)
+	}
+	matched := filterProtonCustomConfigs(customs, allowed, exclude, cid)
+	if len(matched) == 0 && len(exclude) > 0 {
+		// Единственный сервер/IP — оставляем его, чтобы перебрать альтернативные порты.
+		matched = filterProtonCustomConfigs(customs, allowed, nil, cid)
+	}
+	if len(matched) == 0 {
+		if cid != "" {
+			return nil, fmt.Errorf("%w: личный конфиг %s не найден", ErrNotFound, cid)
+		}
+		return nil, ErrProtonServerNotFound
+	}
+
+	if cid != "" || strings.TrimSpace(req.Endpoint) != "" {
+		cc := matched[0]
+		port := validProtonPort(cc.Port)
+		if req.Port > 0 {
+			port = validProtonPort(req.Port)
+		}
+		ep := strings.TrimSpace(req.Endpoint)
+		if ep == "" {
+			ep = net.JoinHostPort(cc.EntryIP, strconv.Itoa(port))
+		} else {
+			if err := validEndpoint(ep); err != nil {
+				return nil, err
+			}
+			if p := endpointPortInt(ep); p > 0 {
+				port = p
+			}
+		}
+		return []protonAttemptCandidate{customConfigToCandidate(cc, port, ep)}, nil
+	}
+
+	var attempts []protonAttemptCandidate
+	seenEp := map[string]bool{}
+	if req.Action == "swap" && cur != nil && cur.Endpoint != "" {
+		seenEp[cur.Endpoint] = true
+	}
+	addCand := func(cc ProtonCustomConfig, port int) {
+		if len(attempts) >= 5 {
+			return
+		}
+		ep := net.JoinHostPort(cc.EntryIP, strconv.Itoa(port))
+		if seenEp[ep] {
+			return
+		}
+		seenEp[ep] = true
+		attempts = append(attempts, customConfigToCandidate(cc, port, ep))
+	}
+
+	if req.Action == "create" {
+		for _, cc := range matched {
+			port := validProtonPort(cc.Port)
+			if req.Port > 0 {
+				port = validProtonPort(req.Port)
+			}
+			addCand(cc, port)
+			if len(attempts) >= 3 {
+				break
+			}
+		}
+		return attempts, nil
+	}
+
+	curPort := 0
+	if cur != nil {
+		curPort = endpointPortInt(cur.Endpoint)
+	}
+	var reqPorts []int
+	if req.Filters != nil {
+		reqPorts = req.Filters.Ports
+	}
+	appendCustomSwapCandidates(matched, reqPorts, req.Port, func() string {
+		if cur != nil {
+			return cur.Endpoint
+		}
+		return ""
+	}(), curPort, addCand)
+	if len(attempts) == 0 {
+		// Единственный личный конфиг на единственном доступном порте: разрешаем явное переприменение.
+		cc := matched[0]
+		port := validProtonPort(cc.Port)
+		if req.Port > 0 {
+			port = validProtonPort(req.Port)
+		} else if len(reqPorts) > 0 {
+			port = validProtonPort(reqPorts[0])
+		}
+		attempts = append(attempts, customConfigToCandidate(cc, port, net.JoinHostPort(cc.EntryIP, strconv.Itoa(port))))
+	}
+	return attempts, nil
+}
+
+// appendCustomSwapCandidates наполняет попытки ротации для личных .conf-конфигов.
+// В режиме «Авто» резервирует слоты не только под основной порт разных серверов, но и под
+// резервные порты (443, 4500, 500), чтобы при >=5 конфигах на 51820 блокировка UDP 51820 обходилась.
+func appendCustomSwapCandidates(
+	matched []ProtonCustomConfig,
+	filterPorts []int,
+	explicitPort int,
+	curEndpoint string,
+	curPort int,
+	add func(ProtonCustomConfig, int),
+) {
+	if len(matched) == 0 {
+		return
+	}
+	effectiveFilter := filterPorts
+	if explicitPort > 0 {
+		effectiveFilter = []int{validProtonPort(explicitPort)}
+	}
+	ports := protonSwapPorts(effectiveFilter, curPort)
+	curHost := endpointHost(curEndpoint)
+	if len(effectiveFilter) == 0 && len(ports) > 1 {
+		primaryTried := 0
+		for _, cc := range matched {
+			if curHost == "" || curHost != cc.EntryIP {
+				add(cc, validProtonPort(cc.Port))
+				primaryTried++
+				if primaryTried >= 2 {
+					break
+				}
+			}
+		}
+		for pi := 1; pi < len(ports); pi++ {
+			cc := matched[(pi-1)%len(matched)]
+			add(cc, ports[pi])
+		}
+		for _, cc := range matched {
+			if curHost == "" || curHost != cc.EntryIP {
+				add(cc, validProtonPort(cc.Port))
+			}
+		}
+		for _, port := range ports {
+			for _, cc := range matched {
+				add(cc, port)
+			}
+		}
+		return
+	}
+	for _, port := range ports {
+		for _, cc := range matched {
+			add(cc, port)
+		}
+	}
+}
+
 // ProtonApply создаёт новый туннель ProtonVPN (в т.ч. каскад через внешний WARP)
-// или подменяет сервер (ключ пира + endpoint) в существующем Proton-туннеле.
+// или подменяет сервер/личный конфиг в существующем Proton-туннеле.
 func (s *Service) ProtonApply(ctx context.Context, req ProtonApplyRequest) (*ApplyResult, error) {
 	if s.d.Tunnels == nil {
 		return nil, errors.New("операции с туннелями недоступны")
@@ -1331,10 +1720,36 @@ func (s *Service) ProtonApply(ctx context.Context, req ProtonApplyRequest) (*App
 	if !req.Mode.Valid() {
 		return nil, fmt.Errorf("%w: тип туннеля", ErrInvalidInput)
 	}
-	acct := s.d.Store.ProtonAccount()
-	if acct == nil || acct.PrivateKey == "" {
-		return nil, ErrNoProtonAccount
+	var cur *TunnelRef
+	var err error
+	if req.Action == "swap" {
+		req.TargetID = strings.TrimSpace(req.TargetID)
+		if req.TargetID == "" {
+			return nil, fmt.Errorf("%w: укажите целевой туннель ProtonVPN", ErrInvalidInput)
+		}
+		cur, err = s.d.Tunnels.Get(ctx, req.Mode, req.TargetID)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkProtonTarget(cur); err != nil {
+			return nil, err
+		}
+	} else if req.Action != "create" {
+		return nil, fmt.Errorf("%w: action должен быть create или swap", ErrInvalidInput)
 	}
+
+	source, err := s.resolveProtonSource(req, cur)
+	if err != nil {
+		return nil, err
+	}
+	var acct *ProtonAccount
+	if source == ProtonSourceFree {
+		acct = s.d.Store.ProtonAccount()
+		if acct == nil || acct.PrivateKey == "" {
+			return nil, ErrNoProtonAccount
+		}
+	}
+
 	port := validProtonPort(req.Port)
 	if req.Endpoint != "" {
 		if p := endpointPortInt(req.Endpoint); p > 0 {
@@ -1344,7 +1759,7 @@ func (s *Service) ProtonApply(ctx context.Context, req ProtonApplyRequest) (*App
 
 	switch req.Action {
 	case "create":
-		if !acct.CertValid(s.d.Now()) {
+		if source == ProtonSourceFree && !acct.CertValid(s.d.Now()) {
 			return nil, ErrNoProtonAccount
 		}
 		protocol := req.Protocol
@@ -1356,7 +1771,6 @@ func (s *Service) ProtonApply(ctx context.Context, req ProtonApplyRequest) (*App
 		}
 		awg := s.awgForUse()
 		if req.AWG != nil {
-			var err error
 			awg, err = validateOverrideAWG(*req.AWG)
 			if err != nil {
 				return nil, err
@@ -1384,7 +1798,6 @@ func (s *Service) ProtonApply(ctx context.Context, req ProtonApplyRequest) (*App
 			if !viaMode.Valid() {
 				return nil, fmt.Errorf("%w: не указан тип внешнего туннеля", ErrInvalidInput)
 			}
-			var err error
 			outer, err = s.d.Tunnels.Get(ctx, viaMode, viaID)
 			if err != nil {
 				return nil, err
@@ -1405,61 +1818,69 @@ func (s *Service) ProtonApply(ctx context.Context, req ProtonApplyRequest) (*App
 			createOpts.ViaID = outer.ID
 		}
 
-		candidates, err := s.resolveProtonCandidates(ctx, req, outer, "", "")
-		if err != nil {
-			return nil, err
-		}
-		chosen := candidates[0]
-		ep := net.JoinHostPort(chosen.EntryIP, strconv.Itoa(port))
-		if strings.TrimSpace(req.Endpoint) != "" {
-			ep = strings.TrimSpace(req.Endpoint)
+		var chosen protonAttemptCandidate
+		if source == ProtonSourceCustom {
+			candidates, cerr := s.resolveProtonCustomCandidates(req, nil)
+			if cerr != nil {
+				return nil, cerr
+			}
+			chosen = candidates[0]
+		} else {
+			servers, serr := s.resolveProtonCandidates(ctx, req, outer, "", "")
+			if serr != nil {
+				return nil, serr
+			}
+			srv := servers[0]
+			ep := net.JoinHostPort(srv.EntryIP, strconv.Itoa(port))
+			if strings.TrimSpace(req.Endpoint) != "" {
+				ep = strings.TrimSpace(req.Endpoint)
+			}
+			chosen = freeServerToCandidate(srv, ep, port, acct, false)
 		}
 		name := strings.TrimSpace(req.Name)
 		if name == "" {
-			name = protonTunnelDisplayName(chosen)
+			if chosen.Source == ProtonSourceCustom {
+				name = customTunnelDisplayName(ProtonCustomConfig{Name: chosen.Server.Name, ExitCountry: chosen.Server.ExitCountry})
+			} else {
+				name = protonTunnelDisplayName(chosen.Server)
+			}
 		}
 		includeAWG3 := req.Mode == TargetKernel || s.supportsASC3()
 		includeAWG31 := (req.Mode == TargetKernel && s.supportsKernelAWG31()) || (req.Mode != TargetKernel && s.supportsASC3())
-		conf := BuildProtonConf(acct, chosen.PublicKey, ep, awg, protocol, ConfOptions{
+		conf := buildPeerConf(chosen.PrivateKey, chosen.AddressV4, chosen.DNSV4, chosen.Server.PublicKey, chosen.Endpoint, awg, protocol, ConfOptions{
 			MTU:            mtu,
 			IncludeAWG3:    includeAWG3,
 			IncludeAWG31:   includeAWG31,
 			RangeKeepalive: req.Mode == TargetKernel,
+			PresharedKey:   chosen.PresharedKey,
+			AllowedIPs:     chosen.AllowedIPs,
+			Keepalive:      chosen.Keepalive,
 		})
 		created, err := s.d.Tunnels.Create(ctx, req.Mode, name, conf, createOpts)
 		if err != nil {
 			return nil, err
 		}
 		if err := s.d.Store.UpsertProtonTunnel(ProtonTunnelRecord{
-			TunnelMode:  created.Mode,
-			TunnelID:    created.ID,
-			PublicKey:   acct.PublicKey,
-			ServerID:    chosen.ID,
-			ServerName:  chosen.Name,
-			ExitCountry: chosen.ExitCountry,
-			Port:        port,
-			Protocol:    protocol,
+			TunnelMode:     created.Mode,
+			TunnelID:       created.ID,
+			Source:         chosen.Source,
+			CustomConfigID: chosen.CustomConfigID,
+			PublicKey:      chosen.LocalPublicKey,
+			ServerID:       chosen.Server.ID,
+			ServerName:     chosen.Server.Name,
+			ExitCountry:    chosen.Server.ExitCountry,
+			Port:           chosen.Port,
+			Protocol:       protocol,
 		}); err != nil {
 			s.logWarn("apply", name, "Метаданные ProtonVPN не сохранены: "+err.Error())
 		}
 		created.IsProton = true
-		created.ProtonServer = chosen.Name
-		created.ProtonCountry = chosen.ExitCountry
-		s.logInfo("apply", name, fmt.Sprintf("Создан туннель ProtonVPN (%s, %s)", chosen.Name, ep))
-		return s.finalizeProtonApply(ctx, created, req, protocol, chosen, port)
+		created.ProtonServer = chosen.Server.Name
+		created.ProtonCountry = chosen.Server.ExitCountry
+		s.logInfo("apply", name, fmt.Sprintf("Создан туннель ProtonVPN (%s, %s)", chosen.Server.Name, chosen.Endpoint))
+		return s.finalizeProtonApply(ctx, created, req, protocol, chosen)
 
 	case "swap":
-		req.TargetID = strings.TrimSpace(req.TargetID)
-		if req.TargetID == "" {
-			return nil, fmt.Errorf("%w: укажите целевой туннель ProtonVPN", ErrInvalidInput)
-		}
-		cur, err := s.d.Tunnels.Get(ctx, req.Mode, req.TargetID)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkProtonTarget(cur); err != nil {
-			return nil, err
-		}
 		protocol := req.Protocol
 		if protocol != "" && protocol != ProtocolWG {
 			protocol = ProtocolAWG
@@ -1478,29 +1899,45 @@ func (s *Service) ProtonApply(ctx context.Context, req ProtonApplyRequest) (*App
 		if cur.ViaIface != "" || strings.TrimSpace(cur.ViaTunnelID) != "" {
 			outer = &TunnelRef{Iface: cur.ViaIface}
 		}
-		candidates, err := s.resolveProtonCandidates(ctx, req, outer, cur.Endpoint, cur.Iface)
-		if err != nil {
-			return nil, err
+		var chosen protonAttemptCandidate
+		if source == ProtonSourceCustom {
+			candidates, cerr := s.resolveProtonCustomCandidates(req, cur)
+			if cerr != nil {
+				return nil, cerr
+			}
+			chosen = candidates[0]
+		} else {
+			servers, serr := s.resolveProtonCandidates(ctx, req, outer, cur.Endpoint, cur.Iface)
+			if serr != nil {
+				return nil, serr
+			}
+			srv := servers[0]
+			ep := net.JoinHostPort(srv.EntryIP, strconv.Itoa(port))
+			if strings.TrimSpace(req.Endpoint) != "" {
+				ep = strings.TrimSpace(req.Endpoint)
+			}
+			chosen = freeServerToCandidate(srv, ep, port, acct, false)
 		}
-		chosen := candidates[0]
-		ep := net.JoinHostPort(chosen.EntryIP, strconv.Itoa(port))
-		if strings.TrimSpace(req.Endpoint) != "" {
-			ep = strings.TrimSpace(req.Endpoint)
-		}
-		var swapOpts SwapOptions
+		var baseOpts SwapOptions
 		if protocol != "" {
-			swapOpts, err = buildSwapOptions(protocol, awg, cur.ViaIface != "")
+			baseOpts, err = buildSwapOptions(protocol, awg, cur.ViaIface != "")
 			if err != nil {
 				return nil, err
 			}
 		}
-		swapOpts.PeerPublicKey = chosen.PublicKey
-		swapOpts.VerifyMode = VerifyModeProton
+		prevRec, _ := s.d.Store.FindProtonTunnel(req.Mode, req.TargetID)
+		prevSecrets := s.lookupCurrentProtonSecrets(cur, prevRec)
+		swapOpts, err := applyProtonCandidateSwapOpts(baseOpts, chosen, cur, prevSecrets, req.Mode)
+		if err != nil {
+			return nil, err
+		}
 		s.protonSwapMu.Lock()
-		swapErr := s.d.Tunnels.SwapEndpoint(ctx, req.Mode, req.TargetID, ep, swapOpts)
+		swapErr := s.d.Tunnels.SwapEndpoint(ctx, req.Mode, req.TargetID, chosen.Endpoint, swapOpts)
 		if swapErr == nil {
-			prevRec, _ := s.d.Store.FindProtonTunnel(req.Mode, req.TargetID)
-			localPubKey := strings.TrimSpace(cur.LocalPublicKey)
+			localPubKey := strings.TrimSpace(chosen.LocalPublicKey)
+			if localPubKey == "" {
+				localPubKey = strings.TrimSpace(cur.LocalPublicKey)
+			}
 			if localPubKey == "" {
 				localPubKey = prevRec.PublicKey
 			}
@@ -1509,37 +1946,37 @@ func (s *Service) ProtonApply(ctx context.Context, req ProtonApplyRequest) (*App
 				recProtocol = prevRec.Protocol
 			}
 			if err := s.d.Store.UpsertProtonTunnel(ProtonTunnelRecord{
-				TunnelMode:  req.Mode,
-				TunnelID:    req.TargetID,
-				PublicKey:   localPubKey,
-				ServerID:    chosen.ID,
-				ServerName:  chosen.Name,
-				ExitCountry: chosen.ExitCountry,
-				Port:        port,
-				Protocol:    recProtocol,
+				TunnelMode:     req.Mode,
+				TunnelID:       req.TargetID,
+				Source:         chosen.Source,
+				CustomConfigID: chosen.CustomConfigID,
+				PublicKey:      localPubKey,
+				ServerID:       chosen.Server.ID,
+				ServerName:     chosen.Server.Name,
+				ExitCountry:    chosen.Server.ExitCountry,
+				Port:           chosen.Port,
+				Protocol:       recProtocol,
 			}); err != nil {
 				s.logWarn("apply", cur.Name, "Метаданные ProtonVPN не обновлены: "+err.Error())
 			}
-			s.noteManualSwap(req.Mode, req.TargetID, ep)
+			s.noteManualSwap(req.Mode, req.TargetID, chosen.Endpoint)
 		}
 		s.protonSwapMu.Unlock()
 		if swapErr != nil {
 			return nil, swapErr
 		}
-		s.logInfo("apply", cur.Name, fmt.Sprintf("Сервер ProtonVPN заменён: %s → %s (%s)", cur.Endpoint, chosen.Name, ep))
+		s.logInfo("apply", cur.Name, fmt.Sprintf("Сервер ProtonVPN заменён: %s → %s (%s)", cur.Endpoint, chosen.Server.Name, chosen.Endpoint))
 		ref, _ := s.d.Tunnels.Get(ctx, req.Mode, req.TargetID)
 		if ref == nil {
 			ref = cur
-			ref.Endpoint = ep
+			ref.Endpoint = chosen.Endpoint
 		}
 		ref.IsProton = true
-		ref.ProtonServer = chosen.Name
-		ref.ProtonCountry = chosen.ExitCountry
-		return s.finalizeProtonApply(ctx, ref, req, protocol, chosen, port)
-
-	default:
-		return nil, fmt.Errorf("%w: action должен быть create или swap", ErrInvalidInput)
+		ref.ProtonServer = chosen.Server.Name
+		ref.ProtonCountry = chosen.Server.ExitCountry
+		return s.finalizeProtonApply(ctx, ref, req, protocol, chosen)
 	}
+	return nil, fmt.Errorf("%w: action должен быть create или swap", ErrInvalidInput)
 }
 
 func (s *Service) resolveProtonCandidates(ctx context.Context, req ProtonApplyRequest, outer *TunnelRef, excludeEp, excludeIface string) ([]ProtonServer, error) {
@@ -1626,8 +2063,8 @@ func (s *Service) resolveProtonCandidates(ctx context.Context, req ProtonApplyRe
 	return candidates, nil
 }
 
-func (s *Service) finalizeProtonApply(ctx context.Context, ref *TunnelRef, req ProtonApplyRequest, protocol string, chosen ProtonServer, port int) (*ApplyResult, error) {
-	res := &ApplyResult{Tunnel: ref, PingMs: chosen.PingMs}
+func (s *Service) finalizeProtonApply(ctx context.Context, ref *TunnelRef, req ProtonApplyRequest, protocol string, chosen protonAttemptCandidate) (*ApplyResult, error) {
+	res := &ApplyResult{Tunnel: ref, PingMs: chosen.Server.PingMs}
 	if req.EnableAutopilot && ref != nil {
 		cfg := s.d.Store.Config()
 		var prevProf *Profile
@@ -1660,21 +2097,28 @@ func (s *Service) finalizeProtonApply(ctx context.Context, ref *TunnelRef, req P
 			}
 		}
 		filters.ExcludeColos = nil
-		explicitScope := req.Filters == nil || strings.TrimSpace(req.ServerID) != "" || strings.TrimSpace(req.ExitCountry) != ""
-		if len(filters.AllowedCountries) == 0 && chosen.ExitCountry != "" && explicitScope {
-			filters.AllowedCountries = []string{strings.ToUpper(chosen.ExitCountry)}
-		}
-		if len(filters.Ports) == 0 {
-			filters.Ports = []int{port}
+		if chosen.Source == ProtonSourceCustom {
+			if len(filters.AllowedCountries) == 0 && chosen.Server.ExitCountry != "" && len(s.d.Store.ProtonCustomConfigs()) <= 1 {
+				filters.AllowedCountries = []string{strings.ToUpper(chosen.Server.ExitCountry)}
+			}
+		} else {
+			explicitScope := req.Filters == nil || strings.TrimSpace(req.ServerID) != "" || strings.TrimSpace(req.ExitCountry) != ""
+			if len(filters.AllowedCountries) == 0 && chosen.Server.ExitCountry != "" && explicitScope {
+				filters.AllowedCountries = []string{strings.ToUpper(chosen.Server.ExitCountry)}
+			}
+			if len(filters.Ports) == 0 && chosen.Port > 0 {
+				filters.Ports = []int{chosen.Port}
+			}
 		}
 		p := Profile{
-			ID:         newID(),
-			Name:       ref.Name,
-			Provider:   ProviderProton,
-			Enabled:    true,
-			TargetMode: req.Mode,
-			TargetID:   ref.ID,
-			Filters:    filters,
+			ID:           newID(),
+			Name:         ref.Name,
+			Provider:     ProviderProton,
+			ProtonSource: chosen.Source,
+			Enabled:      true,
+			TargetMode:   req.Mode,
+			TargetID:     ref.ID,
+			Filters:      filters,
 		}
 		cfg.Profiles = append(kept, p)
 		if cfg.ProfileMode == ProfileModeSingle {
@@ -1689,6 +2133,28 @@ func (s *Service) finalizeProtonApply(ctx context.Context, ref *TunnelRef, req P
 			s.logWarn("apply", ref.Name, "Туннель ProtonVPN готов, но автопилот не включён: "+err.Error())
 		} else {
 			res.ProfileID = p.ID
+		}
+	} else if req.Action == "swap" && ref != nil {
+		// При явном переключении источника вручную (Free <-> Мои конфиги) синхронизируем существующий профиль автопилота.
+		cfg := s.d.Store.Config()
+		changed := false
+		for i := range cfg.Profiles {
+			pr := &cfg.Profiles[i]
+			if pr.TargetMode == req.Mode && pr.TargetID == ref.ID &&
+				(pr.Provider == "" || pr.Provider == ProviderProton) {
+				if pr.ProtonSource != chosen.Source {
+					pr.Provider = ProviderProton
+					pr.ProtonSource = chosen.Source
+					changed = true
+				}
+				if req.Filters != nil && len(req.Filters.Ports) > 0 {
+					pr.Filters.Ports = normalizeFilters(*req.Filters).Ports
+					changed = true
+				}
+			}
+		}
+		if changed {
+			_, _ = s.SaveConfig(ctx, cfg)
 		}
 	}
 	return res, nil

@@ -258,11 +258,13 @@
 
 	let scannerProvider = $state<'warp' | 'proton'>('warp');
 	const protonServersCount = $derived((ws?.proton?.servers ?? []).filter((s) => s.status !== 0).length);
+	const protonCustomCount = $derived(ws?.proton?.customConfigs?.length ?? 0);
+	const protonSummaryCount = $derived(protonServersCount || protonCustomCount);
 	const providerOptions = $derived<SegmentedOption<'warp' | 'proton'>[]>([
 		{ value: 'warp', label: 'WARP (Cloudflare)' },
 		{
 			value: 'proton',
-			label: protonServersCount > 0 ? `Proton через WARP (${protonServersCount})` : 'Proton через WARP',
+			label: protonSummaryCount > 0 ? `Proton через WARP (${protonSummaryCount})` : 'Proton через WARP',
 		},
 	]);
 
@@ -274,8 +276,8 @@
 			value: 'radar',
 			label:
 				scannerProvider === 'proton'
-					? protonServersCount > 0
-						? `ProtonVPN (${protonServersCount})`
+					? protonSummaryCount > 0
+						? `ProtonVPN (${protonSummaryCount})`
 						: 'ProtonVPN'
 					: scanHitsCount > 0
 						? `${m.warpscout_radar_title()} (${scanHitsCount})`
@@ -419,7 +421,7 @@
 					/>
 				{:else}
 					<ProtonScoutCard
-						proton={ws.proton ?? { servers: [], ports: [] }}
+						proton={ws.proton ?? { account: null, servers: [], customConfigs: [], ports: [] }}
 						{targets}
 						{routes}
 						{usedIpv4}
@@ -443,6 +445,8 @@
 					stats={ws.stats ?? []}
 					{history}
 					savedProfilesCount={ws.config.profiles.length}
+					hasProtonFree={!!ws.proton?.account}
+					protonCustomCount={protonCustomCount}
 					dirty={profilesDirty}
 					{saving}
 					onsave={async () => {

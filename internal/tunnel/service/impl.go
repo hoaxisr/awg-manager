@@ -445,12 +445,12 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 
 	// Below this point we only act on the running interface. Skip if not.
 	if !shouldSyncRuntime(newStored, stateInfo) {
-		// Ключ и пир NativeWG живут в конфигурации интерфейса NDMS, а Start
-		// их не шлёт (только адрес, DNS, ASC, endpoint) — правка на
-		// остановленном туннеле иначе осталась бы только в записи (F650).
+		// Ключ, адрес, DNS и пир NativeWG живут в конфигурации интерфейса NDMS, а Start
+		// их частично или вовсе не шлёт (например PrivateKey и пересоздание Peer при смене PSK) —
+		// правка на остановленном или зависшем туннеле иначе осталась бы только в записи (F650).
 		if s.isNativeWG(newStored) && s.nwgOperator != nil {
 			if err := s.withTunnelLock(ctx, tunnelID, "update", func() error {
-				return s.syncKeyAndPeer(ctx, oldStored, newStored)
+				return s.syncStoppedNWGUpdate(ctx, oldStored, newStored)
 			}); err != nil {
 				return err
 			}
@@ -670,6 +670,17 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 			}
 			return err
 		}
+		if !obfuscator.Equal(oldStored.Obfuscator, newStored.Obfuscator) {
+			ip, err := s.nwgOperator.SyncObfuscator(ctx, newStored)
+			if ip != "" {
+				newStored.ResolvedEndpointIP = ip
+				s.persistObfuscatorTargetIP(tunnelID, ip)
+			}
+			if err != nil {
+				s.logWarn("update", tunnelID, "Failed to sync obfuscator on path switch: "+err.Error())
+				return fmt.Errorf("sync obfuscator on path switch: %w", err)
+			}
+		}
 		if err := s.nwgOperator.Start(ctx, newStored); err != nil {
 			s.logWarn("update", tunnelID, "Failed to start on path switch: "+err.Error())
 			return fmt.Errorf("start on path switch: %w", err)
@@ -721,7 +732,8 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 	}
 
 	if peerChanged {
-		if err := s.nwgOperator.SyncPeer(ctx, iface, newStored, oldStored.Peer.PublicKey); err != nil {
+		forceReplace := oldStored.Peer.PresharedKey != newStored.Peer.PresharedKey
+		if err := s.nwgOperator.SyncPeerReplace(ctx, iface, newStored, oldStored.Peer.PublicKey, forceReplace); err != nil {
 			s.logWarn("update", tunnelID, "Failed to sync NWG peer: "+err.Error())
 			errs = append(errs, fmt.Errorf("sync peer: %w", err))
 		}
@@ -812,7 +824,8 @@ func (s *ServiceImpl) syncKeyAndPeer(ctx context.Context, oldStored, newStored *
 	// запись не расходятся. Сбой самого RCI-батча после этого может оставить
 	// частичное состояние, как и в посинхронной правке.
 	if peerChanged {
-		if err := s.nwgOperator.SyncPeer(ctx, iface, newStored, oldStored.Peer.PublicKey); err != nil {
+		forceReplace := oldStored.Peer.PresharedKey != newStored.Peer.PresharedKey
+		if err := s.nwgOperator.SyncPeerReplace(ctx, iface, newStored, oldStored.Peer.PublicKey, forceReplace); err != nil {
 			s.logWarn("update", newStored.ID, "Failed to sync NWG peer: "+err.Error())
 			return fmt.Errorf("sync peer: %w", err)
 		}
@@ -821,6 +834,51 @@ func (s *ServiceImpl) syncKeyAndPeer(ctx context.Context, oldStored, newStored *
 		if err := s.nwgOperator.SyncPrivateKey(ctx, iface, newStored); err != nil {
 			s.logWarn("update", newStored.ID, "Failed to sync NWG private-key: "+err.Error())
 			return fmt.Errorf("sync private-key: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *ServiceImpl) syncStoppedNWGUpdate(ctx context.Context, oldStored, newStored *storage.AWGTunnel) error {
+	keyChanged := oldStored.Interface.PrivateKey != newStored.Interface.PrivateKey
+	addrChanged := oldStored.Interface.Address != newStored.Interface.Address || oldStored.Interface.MTU != newStored.Interface.MTU
+	dnsChanged := oldStored.Interface.DNS != newStored.Interface.DNS
+	peerChanged := !awgPeerEqual(oldStored.Peer, newStored.Peer)
+	if !keyChanged && !addrChanged && !dnsChanged && !peerChanged {
+		return nil
+	}
+	iface, err := s.nwgOperator.RequireIface(ctx, newStored)
+	if errors.Is(err, tunnel.ErrInterfaceGone) {
+		s.logInfo("update", newStored.ID, "NDMS sync skipped: interface absent")
+		return nil
+	}
+	if err != nil {
+		s.logWarn("update", newStored.ID, "NDMS sync: "+err.Error())
+		return err
+	}
+	if peerChanged {
+		forceReplace := oldStored.Peer.PresharedKey != newStored.Peer.PresharedKey
+		if err := s.nwgOperator.SyncPeerReplace(ctx, iface, newStored, oldStored.Peer.PublicKey, forceReplace); err != nil {
+			s.logWarn("update", newStored.ID, "Failed to sync NWG peer: "+err.Error())
+			return fmt.Errorf("sync peer: %w", err)
+		}
+	}
+	if dnsChanged {
+		if err := s.nwgOperator.SyncDNS(ctx, iface, tunnel.ParseDNSList(oldStored.Interface.DNS), tunnel.ParseDNSList(newStored.Interface.DNS)); err != nil {
+			s.logWarn("update", newStored.ID, "Failed to sync NWG DNS: "+err.Error())
+			return fmt.Errorf("sync DNS: %w", err)
+		}
+	}
+	if keyChanged {
+		if err := s.nwgOperator.SyncPrivateKey(ctx, iface, newStored); err != nil {
+			s.logWarn("update", newStored.ID, "Failed to sync NWG private-key: "+err.Error())
+			return fmt.Errorf("sync private-key: %w", err)
+		}
+	}
+	if addrChanged {
+		if err := s.nwgOperator.SyncAddressMTU(ctx, iface, newStored); err != nil {
+			s.logWarn("update", newStored.ID, "Failed to sync NWG address/MTU: "+err.Error())
+			return fmt.Errorf("sync address/MTU: %w", err)
 		}
 	}
 	return nil
@@ -1330,11 +1388,12 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 	// new conf carries a different PublicKey — without this the interface
 	// ends up with both old and new peers (NDMS indexes by key).
 	oldPublicKey := stored.Peer.PublicKey
+	oldPresharedKey := stored.Peer.PresharedKey
 
-	// Capture old DNS for the non-running sync branch below — handler skips
-	// Stop+Start when the tunnel isn't running, leaving NDMS DNS entries
-	// orphaned (pointing to the previous conf's servers).
+	// Capture old DNS/Obfuscator before overwriting stored fields: both Stop (running)
+	// and non-running DNS sync need oldDNS so previous DNS servers are cleared from NDMS.
 	oldDNS := stored.Interface.DNS
+	oldObf := stored.Obfuscator
 
 	// Replace Interface + Peer entirely
 	stored.Interface = parsed.Interface
@@ -1409,7 +1468,10 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 	// is rebuilt from the new peer config.
 	if s.nwgOperator != nil && s.isNativeWG(stored) {
 		if wasNativeRunning {
-			if err := s.nwgOperator.Stop(ctx, stored); err != nil {
+			stopTarget := *stored
+			stopTarget.Interface.DNS = oldDNS
+			stopTarget.Obfuscator = oldObf
+			if err := s.nwgOperator.Stop(ctx, &stopTarget); err != nil {
 				s.logWarn("replace-config", tunnelID, "Stop before peer sync failed: "+err.Error())
 			}
 		}
@@ -1432,7 +1494,7 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 			if err := s.nwgOperator.SyncPrivateKey(ctx, iface, stored); err != nil {
 				s.logWarn("replace-config", tunnelID, "SyncPrivateKey failed: "+err.Error())
 			}
-			if err := s.nwgOperator.SyncPeer(ctx, iface, stored, oldPublicKey); err != nil {
+			if err := s.nwgOperator.SyncPeerReplace(ctx, iface, stored, oldPublicKey, oldPresharedKey != stored.Peer.PresharedKey); err != nil {
 				s.logWarn("replace-config", tunnelID, "SyncPeer failed: "+err.Error())
 			}
 			if err := s.nwgOperator.SyncAddressMTU(ctx, iface, stored); err != nil {

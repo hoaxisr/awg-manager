@@ -1,6 +1,10 @@
 package payloads
 
-import "github.com/hoaxisr/awg-manager/internal/ndms/query"
+import (
+	"strings"
+
+	"github.com/hoaxisr/awg-manager/internal/ndms/query"
+)
 
 // PeerConfig holds WireGuard peer parameters for CmdWireguardPeer.
 type PeerConfig struct {
@@ -117,8 +121,13 @@ func CmdWireguardPeerEndpoint(c query.Confirmed, publicKey, endpoint string) any
 }
 
 func CmdWireguardPeerConnect(c query.Confirmed, publicKey, viaInterface string) any {
+	via := strings.TrimSpace(viaInterface)
+	var connect any = true
+	if via != "" {
+		connect = map[string]any{"via": via}
+	}
 	return map[string]any{"interface": map[string]any{"name": c.Name(), "wireguard": map[string]any{
-		"peer": map[string]any{"key": publicKey, "connect": map[string]any{"via": viaInterface}},
+		"peer": map[string]any{"key": publicKey, "connect": connect},
 	}}}
 }
 

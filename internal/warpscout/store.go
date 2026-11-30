@@ -60,16 +60,17 @@ type fileState struct {
 	InnerAccount  *accountDisk `json:"innerAccount,omitempty"`
 	// TunnelAccounts — по записи на каждый созданный туннель: общий ключ
 	// у нескольких туннелей Cloudflare не обслуживает (#1192).
-	TunnelAccounts  []tunnelAccountDisk     `json:"tunnelAccounts,omitempty"`
-	ProtonAccount   *protonAccountDisk      `json:"protonAccount,omitempty"`
-	ProtonServers   []ProtonServer          `json:"protonServers,omitempty"`
-	ProtonServersAt time.Time               `json:"protonServersAt,omitempty"`
-	ProtonPingIface string                  `json:"protonPingIface,omitempty"`
-	ProtonPingAt    time.Time               `json:"protonPingAt,omitempty"`
-	ProtonTunnels   []ProtonTunnelRecord    `json:"protonTunnels,omitempty"`
-	Config          Config                  `json:"config"`
-	History         []SwapEvent             `json:"history,omitempty"`
-	Stats           map[string]ProfileStats `json:"stats,omitempty"`
+	TunnelAccounts      []tunnelAccountDisk      `json:"tunnelAccounts,omitempty"`
+	ProtonAccount       *protonAccountDisk       `json:"protonAccount,omitempty"`
+	ProtonServers       []ProtonServer           `json:"protonServers,omitempty"`
+	ProtonServersAt     time.Time                `json:"protonServersAt,omitempty"`
+	ProtonPingIface     string                   `json:"protonPingIface,omitempty"`
+	ProtonPingAt        time.Time                `json:"protonPingAt,omitempty"`
+	ProtonTunnels       []ProtonTunnelRecord     `json:"protonTunnels,omitempty"`
+	ProtonCustomConfigs []protonCustomConfigDisk `json:"protonCustomConfigs,omitempty"`
+	Config              Config                   `json:"config"`
+	History             []SwapEvent              `json:"history,omitempty"`
+	Stats               map[string]ProfileStats  `json:"stats,omitempty"`
 }
 
 // Store — атомарное хранилище модуля.
@@ -89,8 +90,10 @@ type Store struct {
 	protonAcct *ProtonAccount // расшифрованная копия аккаунта ProtonVPN Free
 	// tunnelAccts — расшифрованные записи туннелей; нерасшифрованные
 	// остаются только на диске (как и основная после смены секрета).
-	tunnelAccts  []TunnelAccount
-	testSaveHook func() error
+	tunnelAccts          []TunnelAccount
+	protonCustom         []ProtonCustomConfig // расшифрованные личные конфиги ProtonVPN
+	protonCustomBadCount int
+	testSaveHook         func() error
 }
 
 // ErrFrozen — запись отклонена: идёт восстановление из резервной копии.
@@ -150,6 +153,13 @@ func (s *Store) load() error {
 			s.protonAcct = pa
 		} else {
 			s.protonAcct = nil
+		}
+	}
+	for i := range st.ProtonCustomConfigs {
+		if cc, err := s.decryptProtonCustomConfig(&st.ProtonCustomConfigs[i]); err != nil {
+			s.protonCustomBadCount++
+		} else {
+			s.protonCustom = append(s.protonCustom, cc)
 		}
 	}
 	return nil
@@ -538,8 +548,17 @@ func normalizeProfile(p Profile) Profile {
 	switch strings.ToLower(strings.TrimSpace(p.Provider)) {
 	case ProviderProton:
 		p.Provider = ProviderProton
+		switch strings.ToLower(strings.TrimSpace(p.ProtonSource)) {
+		case ProtonSourceFree:
+			p.ProtonSource = ProtonSourceFree
+		case ProtonSourceCustom:
+			p.ProtonSource = ProtonSourceCustom
+		default:
+			p.ProtonSource = ""
+		}
 	default:
 		p.Provider = ""
+		p.ProtonSource = ""
 	}
 	p.Filters = normalizeFilters(p.Filters)
 	if p.CheckIntervalSec <= 0 {

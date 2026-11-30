@@ -52,6 +52,7 @@ func TestCmd_Confirmed_Payloads(t *testing.T) {
 		{"Peer", CmdWireguardPeer(c, peer), `{"interface":{"name":"Wireguard0","wireguard":{"peer":{"allow-ips":[{"address":"0.0.0.0","mask":"0"}],"endpoint":{"address":"1.2.3.4:51820"},"keepalive-interval":{"interval":25},"key":"pk","preshared-key":"psk"}}}}`},
 		{"PeerEndpoint", CmdWireguardPeerEndpoint(c, "pk", "1.2.3.4:51820"), `{"interface":{"name":"Wireguard0","wireguard":{"peer":{"endpoint":{"address":"1.2.3.4:51820"},"key":"pk"}}}}`},
 		{"PeerConnect", CmdWireguardPeerConnect(c, "pk", "PPPoE0"), `{"interface":{"name":"Wireguard0","wireguard":{"peer":{"connect":{"via":"PPPoE0"},"key":"pk"}}}}`},
+		{"PeerConnectDirect", CmdWireguardPeerConnect(c, "pk", ""), `{"interface":{"name":"Wireguard0","wireguard":{"peer":{"connect":true,"key":"pk"}}}}`},
 		{"PeerDisconnect", CmdWireguardPeerDisconnect(c, "pk"), `{"interface":{"name":"Wireguard0","wireguard":{"peer":{"connect":{"no":true},"key":"pk"}}}}`},
 		{"PeerNo", CmdWireguardPeerNo(c, "pk"), `{"interface":{"name":"Wireguard0","wireguard":{"peer":{"key":"pk","no":true}}}}`},
 	}

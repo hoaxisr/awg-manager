@@ -14,6 +14,37 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/warpscout"
 )
 
+func matchProtonTunnel(store *warpscout.Store, mode warpscout.TargetMode, id, localPubKey, addrV4 string) (bool, string, string) {
+	if store == nil {
+		return false, "", ""
+	}
+	if rec, ok := store.FindProtonTunnel(mode, id); ok {
+		if rec.PublicKey != "" && localPubKey != "" && rec.PublicKey != localPubKey {
+			return false, "", ""
+		}
+		if rec.Source == warpscout.ProtonSourceCustom || rec.CustomConfigID != "" {
+			if cc, ok2 := store.FindProtonCustomConfig(rec.CustomConfigID); ok2 && addrV4 != "" {
+				wantIP, _, _ := strings.Cut(cc.AddressV4, "/")
+				if wantIP != "" && wantIP != addrV4 {
+					return false, "", ""
+				}
+			}
+			return true, rec.ServerName, rec.ExitCountry
+		}
+		if mode != warpscout.TargetSystem && addrV4 != warpscout.ProtonDefaultIPv4 {
+			return false, "", ""
+		}
+		return true, rec.ServerName, rec.ExitCountry
+	}
+	if cc, ok := store.FindProtonCustomByKeyAndAddress(localPubKey, addrV4); ok {
+		return true, cc.DisplayServerName(), cc.ExitCountry
+	}
+	if pa := store.ProtonAccount(); pa != nil && pa.PublicKey != "" && localPubKey == pa.PublicKey && addrV4 == warpscout.ProtonDefaultIPv4 {
+		return true, "", ""
+	}
+	return false, "", ""
+}
+
 func kmodVersionAtLeast(ver string, wantMaj, wantMin int) bool {
 	s := strings.TrimSpace(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ver)), "v"))
 	if s == "" {
@@ -85,22 +116,7 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 		SupportsASC3:        ndmsinfo.SupportsWireguardASC3,
 		SupportsKernelAWG31: supportsKernelAWG31,
 		ProtonLookup: func(mode warpscout.TargetMode, id, localPubKey, addrV4 string) (bool, string, string) {
-			if addrV4 != "" && addrV4 != warpscout.ProtonDefaultIPv4 {
-				return false, "", ""
-			}
-			if rec, ok := store.FindProtonTunnel(mode, id); ok {
-				if rec.PublicKey != "" && localPubKey != "" && rec.PublicKey != localPubKey {
-					return false, "", ""
-				}
-				if mode != warpscout.TargetSystem && addrV4 != warpscout.ProtonDefaultIPv4 {
-					return false, "", ""
-				}
-				return true, rec.ServerName, rec.ExitCountry
-			}
-			if pa := store.ProtonAccount(); pa != nil && pa.PublicKey != "" && localPubKey == pa.PublicKey && addrV4 == warpscout.ProtonDefaultIPv4 {
-				return true, "", ""
-			}
-			return false, "", ""
+			return matchProtonTunnel(store, mode, id, localPubKey, addrV4)
 		},
 	}
 	if h.tunnelsHandler != nil {

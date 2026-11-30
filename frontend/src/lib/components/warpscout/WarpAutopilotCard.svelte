@@ -22,6 +22,8 @@
 		stats?: WarpProfileStats[];
 		history: WarpSwapEvent[];
 		savedProfilesCount?: number;
+		hasProtonFree?: boolean;
+		protonCustomCount?: number;
 		dirty: boolean;
 		saving: boolean;
 		onsave: () => void | Promise<void>;
@@ -37,6 +39,8 @@
 		stats = [],
 		history,
 		savedProfilesCount = 0,
+		hasProtonFree = false,
+		protonCustomCount = 0,
 		dirty,
 		saving,
 		onsave,
@@ -157,6 +161,8 @@
 					watch={watchById.get(p.id)}
 					stats={statsById.get(p.id)}
 					idPrefix={`profile-${i}`}
+					{hasProtonFree}
+					{protonCustomCount}
 					onenable={(on) => setProfileEnabled(config, p.id, on)}
 					ondelete={() => (deleteId = p.id)}
 					onresetstats={onresetstats ? () => (resetStatsId = p.id) : undefined}

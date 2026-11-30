@@ -728,6 +728,16 @@ func (s *InterfaceStore) snapshotLocked() *Snapshot {
 	return snap
 }
 
+// CachedRaw возвращает последний известный raw JSON интерфейса из памяти без
+// обращения к роутеру и без сброса dirtyAt (для чтения неизменяемых при Stop
+// полей вроде proxy listen-порта внутри уже подтверждённого батча).
+func (s *InterfaceStore) CachedRaw(name string) (json.RawMessage, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	raw, ok := s.raw[name]
+	return raw, ok
+}
+
 // DetailsRecent — Details(name) по памяти не старше SnapshotRecent;
 // (nil, nil) — записи нет (запроса по имени нет вовсе).
 func (s *InterfaceStore) DetailsRecent(ctx context.Context, name string) (*ndms.InterfaceDetails, error) {

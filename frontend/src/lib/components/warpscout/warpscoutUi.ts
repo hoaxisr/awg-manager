@@ -265,6 +265,8 @@ function errorLabelByCode(code: string): string | undefined {
 			return m.warpscout_err_not_warp();
 		case 'PROTON_NO_ACCOUNT':
 			return 'Учётная запись ProtonVPN не подключена';
+		case 'PROTON_NO_CUSTOM_CONFIGS':
+			return 'Сначала добавьте хотя бы один личный .conf файл ProtonVPN';
 		case 'PROTON_NOT_PROTON':
 			return 'Целевой туннель не является туннелем ProtonVPN';
 		case 'PROTON_NO_SERVER':
@@ -523,8 +525,15 @@ export function sanitizeConfig(cfg: WarpConfig): WarpConfig {
 	const out = cloneConfig(cfg);
 	out.scanInterface = (out.scanInterface ?? '').trim() || undefined;
 	for (const p of out.profiles) {
-		if (p.provider === 'proton') p.provider = 'proton';
-		else delete p.provider;
+		if (p.provider === 'proton') {
+			p.provider = 'proton';
+			if (p.protonSource !== 'free' && p.protonSource !== 'custom') {
+				delete p.protonSource;
+			}
+		} else {
+			delete p.provider;
+			delete p.protonSource;
+		}
 		p.checkIntervalSec = sanitizeInt(p.checkIntervalSec, LIMITS.checkIntervalSec);
 		p.failThreshold = sanitizeInt(p.failThreshold, LIMITS.failThreshold);
 		p.cooldownSec = sanitizeInt(p.cooldownSec, LIMITS.cooldownSec);
@@ -626,10 +635,14 @@ function sectionView(c: WarpConfig, s: ConfigSection): unknown {
 		profileMode: c.profileMode,
 		activeProfileId: c.activeProfileId || undefined,
 		profiles: c.profiles.map((p) => {
-			const { provider, ...rest } = p;
+			const { provider, protonSource, ...rest } = p;
 			return {
 				...rest,
 				provider: provider === 'proton' ? 'proton' : undefined,
+				protonSource:
+					provider === 'proton' && (protonSource === 'free' || protonSource === 'custom')
+						? protonSource
+						: undefined,
 				filters: {
 					...p.filters,
 					excludeColos: p.filters.excludeColos ?? [],

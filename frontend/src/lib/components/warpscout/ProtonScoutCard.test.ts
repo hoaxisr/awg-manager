@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { notifications } from '$lib/stores/notifications';
-import type { ProtonState, WarpRouteRef, WarpTunnelRef } from '$lib/types/warpscout';
+import type { ProtonState, WarpProfile, WarpRouteRef, WarpTunnelRef } from '$lib/types/warpscout';
+import { defaultFilters } from './warpscoutUi';
 
 vi.hoisted(() => {
 	Object.defineProperty(globalThis, 'ResizeObserver', {
@@ -23,10 +24,14 @@ const api = vi.hoisted(() => ({
 	warpscoutProtonDelete: vi.fn(),
 	warpscoutProtonApply: vi.fn(),
 	warpscoutProtonExport: vi.fn(),
+	warpscoutProtonCustomImport: vi.fn(),
+	warpscoutProtonCustomUpdate: vi.fn(),
+	warpscoutProtonCustomDelete: vi.fn(),
 }));
 vi.mock('$lib/api/client', () => ({ api }));
 
 import ProtonScoutCard from './ProtonScoutCard.svelte';
+import WarpProfileEditor from './WarpProfileEditor.svelte';
 
 function connectedState(): ProtonState {
 	return {
@@ -460,5 +465,241 @@ describe('ProtonScoutCard', () => {
 				}),
 			),
 		);
+	});
+
+	it('imports custom .conf without free account, warns on IP collision, and applies/swaps custom config', async () => {
+		const importedState: ProtonState = {
+			account: null,
+			servers: [],
+			ports: [51820, 443, 4500],
+			customConfigs: [
+				{
+					id: 'c1',
+					name: 'NL Plus #14',
+					serverName: 'NL#14',
+					exitCountry: 'NL',
+					hasPresharedKey: true,
+					publicKey: 'pub-custom-1',
+					addressV4: '10.2.0.2/32',
+					peerPublicKey: 'peer-custom-1',
+					endpoint: '185.10.1.1:51820',
+					entryIp: '185.10.1.1',
+					port: 51820,
+					createdAt: '2026-11-30T10:00:00Z',
+				},
+			],
+		};
+		api.warpscoutProtonCustomImport.mockResolvedValue(importedState);
+		api.warpscoutProtonApply.mockResolvedValue({ tunnel: protonExisting, profileId: 'wp-custom' });
+
+		const onchanged = vi.fn();
+		const ontargetschanged = vi.fn();
+		const view = render(ProtonScoutCard, {
+			proton: { account: null, servers: [], ports: [51820, 443, 4500], customConfigs: [] },
+			targets: [warpOuter, protonExisting],
+			routes,
+			autopilotLocked: false,
+			onchanged,
+			ontargetschanged,
+		});
+
+		await fireEvent.click(screen.getByText('Мои конфиги (Plus / свой)'));
+
+		const nameInput = view.container.querySelector<HTMLInputElement>('input[placeholder*="NL Plus"]')!;
+		const countryInput = view.container.querySelector<HTMLInputElement>('input[placeholder="NL / DE / US"]')!;
+		const confArea = view.container.querySelector<HTMLTextAreaElement>('textarea.conf-textarea')!;
+		await fireEvent.input(nameInput, { target: { value: 'NL Plus #14' } });
+		await fireEvent.input(countryInput, { target: { value: 'nl' } });
+		const sampleConf = '[Interface]\nPrivateKey = AAAA\nAddress = 10.2.0.2/32\n\n[Peer]\nPublicKey = BBBB\nEndpoint = 185.10.1.1:51820\n';
+		await fireEvent.input(confArea, { target: { value: sampleConf } });
+
+		await fireEvent.click(screen.getByText('Импортировать текст .conf'));
+		await waitFor(() =>
+			expect(api.warpscoutProtonCustomImport).toHaveBeenCalledWith({
+				items: [{ name: 'NL Plus #14', exitCountry: 'NL', conf: sampleConf.trim() }],
+			}),
+		);
+
+		await view.rerender({
+			proton: importedState,
+			targets: [warpOuter, protonExisting],
+			routes,
+			autopilotLocked: false,
+			onchanged,
+			ontargetschanged,
+		});
+
+		expect(view.container.textContent).toContain('PSK');
+		expect(view.container.textContent).toContain('10.2.0.2/32');
+
+		// Finding #7: when search filters the table to a secondary non-colliding config (c2),
+		// quick-create must still evaluate collision against customConfigs matching createCountry (c1 = 10.2.0.2).
+		const multiCustomState: ProtonState = {
+			account: null,
+			servers: [],
+			ports: [51820, 443, 4500],
+			customConfigs: [
+				importedState.customConfigs![0],
+				{
+					id: 'c2',
+					name: 'DE Plus #7',
+					serverName: 'DE#7',
+					exitCountry: 'DE',
+					hasPresharedKey: false,
+					publicKey: 'pub-custom-2',
+					addressV4: '10.8.0.2/32',
+					peerPublicKey: 'peer-custom-2',
+					endpoint: '185.10.2.2:443',
+					entryIp: '185.10.2.2',
+					port: 443,
+					createdAt: '2026-11-30T10:01:00Z',
+				},
+			],
+		};
+		await view.rerender({
+			proton: multiCustomState,
+			targets: [warpOuter, protonExisting],
+			routes,
+			autopilotLocked: false,
+			onchanged,
+			ontargetschanged,
+		});
+		const searchCustom = view.container.querySelector<HTMLInputElement>(
+			'input[placeholder="Название, страна, IP или адрес…"]',
+		)!;
+		await fireEvent.input(searchCustom, { target: { value: 'DE' } });
+		const quickCreateCustomBtn = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(
+			(b) => b.textContent?.includes('Быстро создать лучший'),
+		)!;
+		await fireEvent.click(quickCreateCustomBtn);
+		const quickDialog = await waitFor(() => {
+			const el = document.body.querySelector('[role="dialog"]');
+			expect(el).not.toBeNull();
+			return el!;
+		});
+		expect(quickDialog.textContent).toContain('На роутере уже есть туннель с адресом');
+		expect(quickDialog.textContent).toContain('10.2.0.2');
+		const quickCancel = quickDialog.querySelector<HTMLButtonElement>('footer button, .modal-footer button');
+		expect(quickCancel).not.toBeNull();
+		await fireEvent.click(quickCancel!);
+		await waitFor(() => expect(document.body.querySelector('[role="dialog"]')).toBeNull());
+		await fireEvent.input(searchCustom, { target: { value: '' } });
+
+		const createCustomBtn = view.container.querySelector<HTMLButtonElement>(
+			'tbody tr button[title="Создать новый туннель из этого конфига"]',
+		);
+		expect(createCustomBtn).not.toBeNull();
+		await fireEvent.click(createCustomBtn!);
+
+		const createDialog = await waitFor(() => {
+			const el = document.body.querySelector('[role="dialog"]');
+			expect(el).not.toBeNull();
+			return el!;
+		});
+		expect(createDialog.textContent).toContain('На роутере уже есть туннель с адресом');
+		expect(createDialog.textContent).toContain('10.2.0.2');
+
+		const createSubmit = [...createDialog.querySelectorAll<HTMLButtonElement>('footer button, .modal-footer button')].at(-1)!;
+		await fireEvent.click(createSubmit);
+		await waitFor(() =>
+			expect(api.warpscoutProtonApply).toHaveBeenCalledWith(
+				expect.objectContaining({
+					action: 'create',
+					source: 'custom',
+					customConfigId: 'c1',
+					enableAutopilot: true,
+				}),
+			),
+		);
+
+		const swapCustomBtn = [...view.container.querySelectorAll<HTMLButtonElement>('tbody tr button')].find(
+			(btn) => btn.textContent?.includes('Подменить'),
+		);
+		expect(swapCustomBtn).not.toBeUndefined();
+		await fireEvent.click(swapCustomBtn!);
+
+		const swapDialog = await waitFor(() => {
+			const el = document.body.querySelector('[role="dialog"]');
+			expect(el).not.toBeNull();
+			return el!;
+		});
+		const swapSubmit = [...swapDialog.querySelectorAll<HTMLButtonElement>('footer button, .modal-footer button')].at(-1)!;
+		await fireEvent.click(swapSubmit);
+		await waitFor(() =>
+			expect(api.warpscoutProtonApply).toHaveBeenCalledWith(
+				expect.objectContaining({
+					action: 'swap',
+					source: 'custom',
+					customConfigId: 'c1',
+				}),
+			),
+		);
+	});
+});
+
+describe('WarpProfileEditor Proton source', () => {
+	it('switches protonSource between Free and Мои конфиги', async () => {
+		const prof: WarpProfile = {
+			id: 'p1',
+			name: 'Proton',
+			provider: 'proton',
+			protonSource: 'free',
+			enabled: true,
+			targetMode: 'native',
+			targetId: 'proton1',
+			filters: defaultFilters(0),
+			checkIntervalSec: 60,
+			failThreshold: 2,
+			cooldownSec: 120,
+		};
+
+		const view = render(WarpProfileEditor, {
+			profile: prof,
+			targets: [protonExisting],
+			idPrefix: 'p1',
+			hasProtonFree: true,
+			protonCustomCount: 2,
+		});
+
+		expect(view.container.textContent).toContain('Используется автоматическая ротация серверов ProtonVPN Free.');
+		await fireEvent.click(screen.getByText('Мои конфиги'));
+		await waitFor(() => expect(prof.protonSource).toBe('custom'));
+		await view.rerender({
+			profile: { ...prof },
+			targets: [protonExisting],
+			idPrefix: 'p1',
+			hasProtonFree: true,
+			protonCustomCount: 2,
+		});
+		expect(view.container.textContent).toContain('Загружено личных конфигов: 2.');
+	});
+
+	it('shows source control on legacy profile without provider when target isProton and backfills provider', async () => {
+		const legacyProf: WarpProfile = {
+			id: 'p-legacy',
+			name: 'Legacy Proton',
+			enabled: true,
+			targetMode: 'native',
+			targetId: 'proton1',
+			filters: defaultFilters(0),
+			checkIntervalSec: 60,
+			failThreshold: 2,
+			cooldownSec: 120,
+		};
+
+		const view = render(WarpProfileEditor, {
+			profile: legacyProf,
+			targets: [protonExisting],
+			idPrefix: 'p-legacy',
+			hasProtonFree: false,
+			protonCustomCount: 1,
+		});
+
+		expect(view.container.textContent).toContain('Источник ProtonVPN');
+		await fireEvent.click(screen.getByText('Мои конфиги'));
+		await waitFor(() => {
+			expect(legacyProf.provider).toBe('proton');
+			expect(legacyProf.protonSource).toBe('custom');
+		});
 	});
 });

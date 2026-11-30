@@ -4,6 +4,7 @@
 export type WarpTargetMode = 'system' | 'native' | 'kernel';
 export type WarpProfileMode = 'single' | 'multi';
 export type WarpProtocol = 'awg' | 'wg';
+export type ProtonSource = 'free' | 'custom';
 
 export interface WarpAccount {
 	id: string;
@@ -60,6 +61,7 @@ export interface WarpProfile {
 	id: string;
 	name: string;
 	provider?: 'warp' | 'proton';
+	protonSource?: ProtonSource;
 	enabled: boolean;
 	targetMode: WarpTargetMode;
 	targetId: string;
@@ -383,6 +385,46 @@ export interface ProtonServer {
 	domain?: string;
 }
 
+export interface ProtonCustomConfig {
+	id: string;
+	name: string;
+	serverName?: string;
+	exitCountry?: string;
+	hasPresharedKey?: boolean;
+	publicKey: string;
+	addressV4: string;
+	dnsV4?: string;
+	peerPublicKey: string;
+	endpoint: string;
+	entryIp: string;
+	port: number;
+	allowedIps?: string[];
+	keepalive?: number;
+	createdAt: string;
+}
+
+export interface ProtonCustomImportItem {
+	name?: string;
+	exitCountry?: string;
+	filename?: string;
+	conf: string;
+}
+
+export interface ProtonCustomImportRequest {
+	items: ProtonCustomImportItem[];
+}
+
+export interface ProtonCustomUpdateRequest {
+	id: string;
+	name?: string;
+	exitCountry?: string;
+}
+
+export interface ProtonCustomDeleteRequest {
+	id?: string;
+	clearUnreadable?: boolean;
+}
+
 export interface ProtonState {
 	account?: ProtonAccount | null;
 	accountUnreadable?: boolean;
@@ -390,6 +432,8 @@ export interface ProtonState {
 	serversUpdatedAt?: string;
 	pingIface?: string;
 	pingAt?: string;
+	customConfigs?: ProtonCustomConfig[];
+	customUnreadable?: boolean;
 	ports: number[];
 }
 
@@ -399,6 +443,8 @@ export interface ProtonConnectRequest {
 
 export interface ProtonApplyRequest {
 	action: 'create' | 'swap';
+	source?: ProtonSource | '';
+	customConfigId?: string;
 	serverId?: string;
 	serverName?: string;
 	exitCountry?: string;
@@ -418,6 +464,8 @@ export interface ProtonApplyRequest {
 }
 
 export interface ProtonExportRequest {
+	source?: ProtonSource | '';
+	customConfigId?: string;
 	serverId?: string;
 	serverName?: string;
 	endpoint?: string;

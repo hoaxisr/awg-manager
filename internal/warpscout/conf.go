@@ -247,6 +247,9 @@ type ConfOptions struct {
 	IncludeAWG3    bool
 	IncludeAWG31   bool
 	RangeKeepalive bool
+	PresharedKey   string
+	AllowedIPs     []string
+	Keepalive      int
 }
 
 // BuildConf собирает .conf для туннеля WARP со стандартным MTU 1280.
@@ -330,12 +333,31 @@ func buildPeerConf(privKey, addrV4, dns, peerPubKey, endpoint string, awg AWGPar
 	}
 	b.WriteString("\n[Peer]\n")
 	fmt.Fprintf(&b, "PublicKey = %s\n", peerPubKey)
-	b.WriteString("AllowedIPs = 0.0.0.0/0\n")
+	if psk := strings.TrimSpace(opts.PresharedKey); psk != "" {
+		fmt.Fprintf(&b, "PresharedKey = %s\n", psk)
+	}
+	allowed := "0.0.0.0/0"
+	if len(opts.AllowedIPs) > 0 {
+		var clean []string
+		for _, ip := range opts.AllowedIPs {
+			if s := strings.TrimSpace(ip); s != "" {
+				clean = append(clean, s)
+			}
+		}
+		if len(clean) > 0 {
+			allowed = strings.Join(clean, ", ")
+		}
+	}
+	fmt.Fprintf(&b, "AllowedIPs = %s\n", allowed)
 	fmt.Fprintf(&b, "Endpoint = %s\n", endpoint)
 	if protocol != ProtocolWG && opts.IncludeAWG3 && opts.RangeKeepalive && awg.TimingJitter {
 		fmt.Fprintf(&b, "PersistentKeepalive = %s\n", WarpJitterKeepalive)
 	} else {
-		b.WriteString("PersistentKeepalive = 25\n")
+		ka := opts.Keepalive
+		if ka <= 0 {
+			ka = 25
+		}
+		fmt.Fprintf(&b, "PersistentKeepalive = %d\n", ka)
 	}
 	return b.String()
 }

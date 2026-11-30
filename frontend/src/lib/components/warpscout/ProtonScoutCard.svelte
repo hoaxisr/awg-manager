@@ -2,15 +2,19 @@
 	import {
 		Activity,
 		AlertTriangle,
+		Check,
 		ChevronDown,
 		Download,
 		HelpCircle,
+		KeyRound,
+		Pencil,
 		Plus,
 		RefreshCcw,
 		Repeat,
 		Search,
 		Shield,
 		Trash2,
+		X,
 		Zap,
 	} from 'lucide-svelte';
 	import { api } from '$lib/api/client';
@@ -18,7 +22,10 @@
 	import type { DropdownOption, SegmentedOption } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type {
+		ProtonCustomConfig,
+		ProtonCustomImportItem,
 		ProtonServer,
+		ProtonSource,
 		ProtonState,
 		WarpAWGParams,
 		WarpProtocol,
@@ -77,21 +84,52 @@
 	const servers = $derived(proton.servers ?? []);
 	const onlineServers = $derived(servers.filter((s) => s.status !== 0));
 	const account = $derived(proton.account ?? null);
+	const customConfigs = $derived(proton.customConfigs ?? []);
+
+	let selectedSourceTab = $state<ProtonSource | null>(null);
+	const sourceTab = $derived<ProtonSource>(
+		selectedSourceTab ?? (!account && customConfigs.length > 0 ? 'custom' : 'free'),
+	);
+	const sourceTabOptions = $derived<SegmentedOption<ProtonSource>[]>([
+		{ value: 'free', label: account ? `Бесплатный (Free · ${onlineServers.length})` : 'Бесплатный (Free)' },
+		{
+			value: 'custom',
+			label: customConfigs.length > 0 ? `Мои конфиги (${customConfigs.length})` : 'Мои конфиги (Plus / свой)',
+		},
+	]);
+
+	function selectSourceTab(next: ProtonSource): void {
+		selectedSourceTab = next;
+	}
 
 	let guideOpen = $state(false);
 	let busy = $state(false);
 	let pinging = $state(false);
 	let confirmReissue = $state(false);
 	let confirmDelete = $state(false);
+	let confirmDeleteCustom = $state<ProtonCustomConfig | null>(null);
 
 	let countryFilter = $state('ALL');
 	let searchQuery = $state('');
 	let selectedPort = $state(51820);
 
+	let customImportOpen = $state(false);
+	let customPasteName = $state('');
+	let customPasteCountry = $state('');
+	let customPasteConf = $state('');
+	let importingCustom = $state(false);
+	let fileInputEl = $state<HTMLInputElement | null>(null);
+	let customCountryFilter = $state('ALL');
+	let customSearchQuery = $state('');
+	let editingCustomId = $state('');
+	let editCustomName = $state('');
+	let editCustomCountry = $state('');
+	let savingCustomId = $state('');
+
 	const countries = $derived.by(() => {
 		const map = new Map<string, { count: number; minPingMs: number }>();
 		for (const s of onlineServers) {
-			const cc = (s.exitCountry || '').toUpperCase();
+			const cc = (s.exitCountry || '').trim().toUpperCase();
 			if (!cc) continue;
 			const p = s.pingMs && s.pingMs > 0 ? s.pingMs : 0;
 			const prev = map.get(cc);
@@ -115,9 +153,27 @@
 			.map(([code, info]) => ({ code, count: info.count, minPingMs: info.minPingMs }));
 	});
 
+	const customCountries = $derived.by(() => {
+		const counts = new Map<string, number>();
+		for (const c of customConfigs) {
+			const cc = (c.exitCountry || '').trim().toUpperCase();
+			if (!cc) continue;
+			counts.set(cc, (counts.get(cc) ?? 0) + 1);
+		}
+		return [...counts.entries()]
+			.sort((a, b) => a[0].localeCompare(b[0]))
+			.map(([code, count]) => ({ code, count }));
+	});
+
 	$effect(() => {
 		if (countryFilter !== 'ALL' && !countries.some((c) => c.code === countryFilter)) {
 			countryFilter = 'ALL';
+		}
+	});
+
+	$effect(() => {
+		if (customCountryFilter !== 'ALL' && !customCountries.some((c) => c.code === customCountryFilter)) {
+			customCountryFilter = 'ALL';
 		}
 	});
 
@@ -133,12 +189,22 @@
 		});
 	});
 
+	const filteredCustomConfigs = $derived.by(() => {
+		const q = customSearchQuery.trim().toLowerCase();
+		return customConfigs.filter((cc) => {
+			const code = (cc.exitCountry || '').toUpperCase();
+			if (customCountryFilter !== 'ALL' && code !== customCountryFilter) return false;
+			if (q) {
+				const hay = `${cc.name} ${cc.serverName ?? ''} ${code} ${code ? countryNameRu(code) : ''} ${cc.entryIp} ${cc.addressV4}`.toLowerCase();
+				if (!hay.includes(q)) return false;
+			}
+			return true;
+		});
+	});
+
 	const outerWarpTargets = $derived(targets.filter((t) => t.isWarp && !t.protected && !t.viaIface));
 	const protonTargets = $derived(targets.filter((t) => targetSelectableFor(t, 'proton')));
 	const anyProtonTarget = $derived(protonTargets.length > 0);
-	const hasAddressCollision = $derived(
-		usedIpv4.includes('10.2.0.2') || targets.some((t) => (t.addressV4 ?? '').split('/')[0] === '10.2.0.2'),
-	);
 
 	function preferredFetchIface(): string {
 		if (scanInterface.trim()) return scanInterface.trim();
@@ -224,30 +290,170 @@
 
 	let exportingId = $state('');
 
+	function triggerConfDownload(filename: string, content: string): void {
+		const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = filename || 'proton.conf';
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		URL.revokeObjectURL(url);
+		notifications.success(`Скачан ${filename || 'proton.conf'}`);
+	}
+
 	async function exportServerConf(srv: ProtonServer): Promise<void> {
 		if (exportingId) return;
 		exportingId = srv.id;
 		try {
 			const res = await api.warpscoutProtonExport({
+				source: 'free',
 				serverId: srv.id,
 				serverName: srv.name,
 				port: selectedPort,
 				protocol: 'awg',
 			});
-			const blob = new Blob([res.content], { type: 'text/plain;charset=utf-8' });
-			const url = URL.createObjectURL(blob);
-			const a = document.createElement('a');
-			a.href = url;
-			a.download = res.filename || 'proton.conf';
-			document.body.appendChild(a);
-			a.click();
-			a.remove();
-			URL.revokeObjectURL(url);
-			notifications.success(`Скачан ${res.filename}`);
+			triggerConfDownload(res.filename, res.content);
 		} catch (e) {
 			notifications.error(warpErrorMessage(e));
 		} finally {
 			exportingId = '';
+		}
+	}
+
+	async function exportCustomConf(cc: ProtonCustomConfig): Promise<void> {
+		if (exportingId) return;
+		exportingId = cc.id;
+		try {
+			const res = await api.warpscoutProtonExport({
+				source: 'custom',
+				customConfigId: cc.id,
+				port: cc.port || selectedPort,
+				protocol: 'awg',
+				mtu: 1220,
+			});
+			triggerConfDownload(res.filename, res.content);
+		} catch (e) {
+			notifications.error(warpErrorMessage(e));
+		} finally {
+			exportingId = '';
+		}
+	}
+
+	async function importCustomItems(items: ProtonCustomImportItem[]): Promise<boolean> {
+		if (items.length === 0) return false;
+		importingCustom = true;
+		try {
+			await api.warpscoutProtonCustomImport({ items });
+			selectedSourceTab = 'custom';
+			customImportOpen = false;
+			notifications.success(
+				items.length === 1 ? 'Личный конфиг ProtonVPN добавлен' : `Добавлено личных конфигов: ${items.length}`,
+			);
+			await onchanged();
+			return true;
+		} catch (e) {
+			notifications.error(warpErrorMessage(e));
+			return false;
+		} finally {
+			importingCustom = false;
+		}
+	}
+
+	async function onCustomFilesSelected(e: Event): Promise<void> {
+		const input = e.currentTarget as HTMLInputElement;
+		const files = input.files;
+		if (!files || files.length === 0) return;
+		try {
+			const items: ProtonCustomImportItem[] = await Promise.all(
+				Array.from(files).map(async (file) => ({
+					filename: file.name,
+					conf: await file.text(),
+				})),
+			);
+			await importCustomItems(items);
+		} finally {
+			input.value = '';
+		}
+	}
+
+	async function submitCustomPaste(): Promise<void> {
+		const conf = customPasteConf.trim();
+		if (!conf) {
+			notifications.error('Вставьте содержимое WireGuard .conf файла');
+			return;
+		}
+		const ok = await importCustomItems([
+			{
+				name: customPasteName.trim() || undefined,
+				exitCountry: customPasteCountry.trim().toUpperCase() || undefined,
+				conf,
+			},
+		]);
+		if (ok) {
+			customPasteName = '';
+			customPasteCountry = '';
+			customPasteConf = '';
+		}
+	}
+
+	function startEditCustom(cc: ProtonCustomConfig): void {
+		editingCustomId = cc.id;
+		editCustomName = cc.name;
+		editCustomCountry = cc.exitCountry || '';
+	}
+
+	function cancelEditCustom(): void {
+		editingCustomId = '';
+		editCustomName = '';
+		editCustomCountry = '';
+	}
+
+	async function saveEditCustom(cc: ProtonCustomConfig): Promise<void> {
+		if (savingCustomId) return;
+		savingCustomId = cc.id;
+		try {
+			await api.warpscoutProtonCustomUpdate({
+				id: cc.id,
+				name: editCustomName.trim() || cc.name,
+				exitCountry: editCustomCountry.trim().toUpperCase(),
+			});
+			notifications.success('Конфиг обновлён');
+			cancelEditCustom();
+			await onchanged();
+		} catch (e) {
+			notifications.error(warpErrorMessage(e));
+		} finally {
+			savingCustomId = '';
+		}
+	}
+
+	async function deleteCustomConfig(): Promise<void> {
+		if (!confirmDeleteCustom) return;
+		busy = true;
+		try {
+			await api.warpscoutProtonCustomDelete({ id: confirmDeleteCustom.id });
+			notifications.success('Личный конфиг удалён');
+			confirmDeleteCustom = null;
+			await onchanged();
+		} catch (e) {
+			notifications.error(warpErrorMessage(e));
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function clearUnreadableCustomConfigs(): Promise<void> {
+		busy = true;
+		try {
+			await api.warpscoutProtonCustomDelete({ clearUnreadable: true });
+			notifications.success('Повреждённые записи очищены');
+			await onchanged();
+		} catch (e) {
+			notifications.error(warpErrorMessage(e));
+		} finally {
+			busy = false;
 		}
 	}
 
@@ -257,15 +463,39 @@
 
 	// Модалка создания
 	let createOpen = $state(false);
+	let createSource = $state<ProtonSource>('free');
 	let createServer = $state<ProtonServer | null>(null);
+	let createCustom = $state<ProtonCustomConfig | null>(null);
 	let createCountry = $state('');
 	let createName = $state('');
 	let createPort = $state(51820);
+	let createPinPort = $state(false);
 	let createVia = $state('');
 	let createMode = $state<WarpTargetMode>('native');
 	let createProtocol = $state<WarpProtocol>('awg');
 	let createMaxRttMs = $state(0);
 	let createAutopilot = $state(true);
+	const createPortOptions = $derived(
+		createPort > 0 && !ports.includes(createPort) ? [createPort, ...ports] : ports,
+	);
+	const matchingCustomForCreate = $derived(
+		createCustom
+			? createCustom
+			: customConfigs.find(
+					(c) =>
+						!createCountry ||
+						(c.exitCountry || '').toUpperCase() === createCountry.toUpperCase(),
+				) ?? customConfigs[0],
+	);
+	const targetAddressV4 = $derived(
+		(createSource === 'custom' ? matchingCustomForCreate?.addressV4 : account?.addressV4) ||
+			'10.2.0.2',
+	);
+	const targetIpOnly = $derived(targetAddressV4.split('/')[0]);
+	const hasAddressCollision = $derived(
+		Boolean(targetIpOnly) &&
+			(usedIpv4.includes(targetIpOnly) || targets.some((t) => (t.addressV4 ?? '').split('/')[0] === targetIpOnly)),
+	);
 
 	const createViaOptions = $derived<DropdownOption[]>([
 		...outerWarpTargets.map((t) => ({
@@ -321,18 +551,13 @@
 		return outerWarpTargets[0] ? targetKey(outerWarpTargets[0].mode, outerWarpTargets[0].id) : '';
 	}
 
-	function openCreate(srv: ProtonServer | null): void {
+	function initCreateDefaults(cc: string, port: number, defaultName: string): void {
 		createOpen = true;
-		createServer = srv;
 		applyError = '';
-		createPort = selectedPort;
-		const cc = srv ? srv.exitCountry : countryFilter !== 'ALL' ? countryFilter : '';
+		createPort = port;
+		createPinPort = false;
 		createCountry = cc;
-		createName = srv
-			? `Proton ${srv.name.replace('-FREE#', ' ')}`
-			: cc
-				? `Proton ${cc}`
-				: 'ProtonVPN';
+		createName = defaultName;
 		createVia = pickDefaultOuterWarp();
 		if (createVia) {
 			createMode = 'native';
@@ -345,16 +570,55 @@
 		createAutopilot = !autopilotLocked;
 	}
 
+	function openCreate(srv: ProtonServer | null): void {
+		createSource = 'free';
+		createServer = srv;
+		createCustom = null;
+		const cc = srv ? srv.exitCountry : countryFilter !== 'ALL' ? countryFilter : '';
+		const name = srv
+			? `Proton ${srv.name.replace('-FREE#', ' ')}`
+			: cc
+				? `Proton ${cc}`
+				: 'ProtonVPN';
+		initCreateDefaults(cc, selectedPort, name);
+	}
+
+	function openCreateCustom(cc: ProtonCustomConfig | null): void {
+		createSource = 'custom';
+		createServer = null;
+		createCustom = cc;
+		const code = cc ? cc.exitCountry || '' : customCountryFilter !== 'ALL' ? customCountryFilter : '';
+		const name = cc ? cc.name : code ? `Proton ${code}` : 'ProtonVPN';
+		initCreateDefaults(code, cc?.port || selectedPort, name);
+	}
+
 	async function submitCreate(): Promise<void> {
 		if (viaLost) return;
 		applying = true;
 		applyError = '';
 		const enableAutopilot = createAutopilot && !autopilotLocked;
 		try {
+			const allowedCountries =
+				createSource === 'custom'
+					? createCustom
+						? customCountryFilter !== 'ALL'
+							? [customCountryFilter]
+							: []
+						: createCountry
+							? [createCountry]
+							: []
+					: createCountry
+						? [createCountry]
+						: [];
 			const res = await api.warpscoutProtonApply({
 				action: 'create',
-				serverId: createServer?.id || undefined,
-				exitCountry: createServer?.exitCountry || createCountry || undefined,
+				source: createSource,
+				customConfigId: createSource === 'custom' ? createCustom?.id || undefined : undefined,
+				serverId: createSource === 'free' ? createServer?.id || undefined : undefined,
+				exitCountry:
+					createSource === 'custom'
+						? createCustom?.exitCountry || createCountry || undefined
+						: createServer?.exitCountry || createCountry || undefined,
 				port: createPort,
 				mode: createMode,
 				name: createName.trim() || undefined,
@@ -366,10 +630,10 @@
 				filters: {
 					protocol: createProtocol,
 					excludeColos: [],
-					allowedCountries: createCountry ? [createCountry] : [],
+					allowedCountries,
 					maxRttMs: sanitizeInt(createMaxRttMs, LIMITS.maxRttMs),
 					requireTelegram: false,
-					ports: [createPort],
+					ports: enableAutopilot && createPinPort ? [createPort] : [],
 				},
 			});
 			const name = res.tunnel?.name || createName;
@@ -398,11 +662,17 @@
 	];
 
 	let swapOpen = $state(false);
+	let swapSource = $state<ProtonSource>('free');
 	let swapServer = $state<ProtonServer | null>(null);
+	let swapCustom = $state<ProtonCustomConfig | null>(null);
 	let swapTarget = $state('');
 	let swapPort = $state(51820);
+	let swapPinPort = $state(false);
 	let swapProtocol = $state<SwapProtocolChoice>('keep');
 	let swapAutopilot = $state(false);
+	const swapPortOptions = $derived(
+		swapPort > 0 && !ports.includes(swapPort) ? [swapPort, ...ports] : ports,
+	);
 
 	const swapOptions = $derived<DropdownOption[]>(
 		targets.map((t) => ({
@@ -427,15 +697,29 @@
 		swapProtocol === 'wg' && selectedSwapTarget?.mode === 'native',
 	);
 
-	function openSwap(srv: ProtonServer | null): void {
+	function initSwapDefaults(port: number): void {
 		swapOpen = true;
-		swapServer = srv;
 		applyError = '';
-		swapPort = selectedPort;
+		swapPort = port;
+		swapPinPort = false;
 		const first = protonTargets[0];
 		swapTarget = first ? targetKey(first.mode, first.id) : '';
 		swapProtocol = 'keep';
 		swapAutopilot = false;
+	}
+
+	function openSwap(srv: ProtonServer | null): void {
+		swapSource = 'free';
+		swapServer = srv;
+		swapCustom = null;
+		initSwapDefaults(selectedPort);
+	}
+
+	function openSwapCustom(cc: ProtonCustomConfig | null): void {
+		swapSource = 'custom';
+		swapServer = null;
+		swapCustom = cc;
+		initSwapDefaults(cc?.port || selectedPort);
 	}
 
 	async function submitSwap(): Promise<void> {
@@ -447,10 +731,27 @@
 		const enableAutopilot = swapAutopilot && !autopilotLocked;
 		const protoReq: WarpProtocol | undefined = swapProtocol === 'keep' ? undefined : swapProtocol;
 		try {
-			const cc = swapServer?.exitCountry || (countryFilter !== 'ALL' ? countryFilter : '');
+			const cc =
+				swapSource === 'custom'
+					? swapCustom?.exitCountry || (customCountryFilter !== 'ALL' ? customCountryFilter : '')
+					: swapServer?.exitCountry || (countryFilter !== 'ALL' ? countryFilter : '');
+			const allowedCountries =
+				swapSource === 'custom'
+					? swapCustom
+						? customCountryFilter !== 'ALL'
+							? [customCountryFilter]
+							: []
+						: cc
+							? [cc]
+							: []
+					: cc
+						? [cc]
+						: [];
 			const res = await api.warpscoutProtonApply({
 				action: 'swap',
-				serverId: swapServer?.id || undefined,
+				source: swapSource,
+				customConfigId: swapSource === 'custom' ? swapCustom?.id || undefined : undefined,
+				serverId: swapSource === 'free' ? swapServer?.id || undefined : undefined,
 				exitCountry: cc || undefined,
 				port: swapPort,
 				mode: t.mode,
@@ -461,10 +762,10 @@
 					? {
 							protocol: protoReq,
 							excludeColos: [],
-							allowedCountries: cc ? [cc] : [],
+							allowedCountries,
 							maxRttMs: 0,
 							requireTelegram: false,
-							ports: [swapPort],
+							ports: swapPinPort ? [swapPort] : [],
 						}
 					: undefined,
 			});
@@ -492,6 +793,12 @@
 					<span>Free · {onlineServers.length} серв.</span>
 				</span>
 			{/if}
+			{#if customConfigs.length > 0}
+				<span class="acct-pill">
+					<span class="dot ok"></span>
+					<span>Мои · {customConfigs.length}</span>
+				</span>
+			{/if}
 		</div>
 		<div class="toolbar-right">
 			<button
@@ -504,7 +811,7 @@
 				<span>Как это работает</span>
 				<span class="chev" class:open={guideOpen}><ChevronDown size={13} /></span>
 			</button>
-			{#if account}
+			{#if sourceTab === 'free' && account}
 				<Button
 					size="sm"
 					variant="secondary"
@@ -527,8 +834,33 @@
 					{#snippet iconBefore()}<RefreshCcw size={12} />{/snippet}
 					Обновить
 				</Button>
+			{:else if sourceTab === 'custom' && customConfigs.length > 0}
+				<Button
+					size="sm"
+					variant={customImportOpen ? 'ghost' : 'secondary'}
+					onclick={() => (customImportOpen = !customImportOpen)}
+				>
+					{#snippet iconBefore()}<Plus size={12} />{/snippet}
+					{customImportOpen ? 'Скрыть импорт' : 'Добавить .conf'}
+				</Button>
 			{/if}
 		</div>
+	</div>
+
+	<div class="source-strip">
+		<SegmentedControl
+			value={sourceTab}
+			options={sourceTabOptions}
+			ariaLabel="Источник конфигов ProtonVPN"
+			onchange={selectSourceTab}
+		/>
+		<span class="source-note">
+			{#if sourceTab === 'custom'}
+				Свои WireGuard <span class="mono">.conf</span> (Plus / Unlimited / личный Free) с автоподбором портов и ротацией.
+			{:else}
+				Бесплатный пул серверов и 1-летний сертификат через <span class="mono">warp-api.cfd</span>.
+			{/if}
+		</span>
 	</div>
 
 	{#if guideOpen}
@@ -537,9 +869,10 @@
 				<b>Зачем связка WARP → Proton:</b> внешний WARP-туннель обходит блокировки провайдера (ТСПУ), а внутренний ProtonVPN выводит трафик через выбранную страну (Нидерланды, Япония, США и др.).
 			</p>
 			<ul>
-				<li><b>Аккаунт и ключи:</b> создаются автоматически и бесплатно через сторонний прокси-сервис <span class="mono">warp-api.cfd</span> (сертификат на 1 год, логин и пароль не нужны).</li>
-				<li><b>Если уже есть WARP-туннель:</b> при создании Proton он подставится как внешний маршрут автоматически (<span class="mono">MTU 1220</span>, режим <span class="mono">Native WG</span> или <span class="mono">Системный</span>).</li>
-				<li><b>Если нужно сменить страну:</b> у всех Proton-туннелей фиксированный внутренний IP <span class="mono">10.2.0.2</span>, поэтому удобнее нажать <b>«Подменить»</b> на существующем Proton-туннеле вместо запуска двух сразу.</li>
+				<li><b>Бесплатный (Free):</b> ключи, 1-летний сертификат и каталог серверов создаются автоматически через <span class="mono">warp-api.cfd</span> — логин и пароль не нужны.</li>
+				<li><b>Мои конфиги (Plus / свой .conf, Вариант 1):</b> скачайте <span class="mono">.conf</span> в <span class="mono">account.protonvpn.com → Downloads → WireGuard configuration</span> и загрузите сюда — при создании через WARP автоматически ставится <span class="mono">MTU 1220</span>, режим <span class="mono">Native WG</span> (с лёгкой обфускацией) или <span class="mono">Системный</span>, а при сбое перебираются резервные порты Proton.</li>
+				<li><b>Несколько своих конфигов (Вариант 2):</b> загрузите несколько <span class="mono">.conf</span> из разных стран — автопилот и кнопка «Подменить» умеют переключаться между ними целиком (с заменой клиентского ключа, IP, DNS и PSK) и откатываются при ошибке.</li>
+				<li><b>Коллизия внутреннего IP:</b> у большинства конфигов Proton локальный IP <span class="mono">10.2.0.2</span>, поэтому не включайте два Proton-туннеля с одинаковым IP одновременно — для смены страны используйте «Подменить».</li>
 			</ul>
 		</div>
 	{/if}
@@ -547,11 +880,22 @@
 	{#if proton.accountUnreadable}
 		<div class="warn-strip">
 			<AlertTriangle size={14} />
-			<span>Сохранённые ключи ProtonVPN не удалось расшифровать — переподключите сессию.</span>
+			<span>Сохранённые ключи ProtonVPN Free не удалось расшифровать — переподключите сессию.</span>
 		</div>
 	{/if}
 
-	{#if !account}
+	{#if proton.customUnreadable}
+		<div class="warn-strip">
+			<AlertTriangle size={14} />
+			<span>Часть сохранённых личных конфигов ProtonVPN не удалось расшифровать — импортируйте эти <span class="mono">.conf</span> повторно.</span>
+			<Button size="sm" variant="ghost" disabled={busy} onclick={clearUnreadableCustomConfigs}>
+				Очистить повреждённые
+			</Button>
+		</div>
+	{/if}
+
+	{#if sourceTab === 'free'}
+		{#if !account}
 		<div class="empty-wrap">
 			<div class="empty-state">
 				<div class="empty-icon"><Shield size={20} /></div>
@@ -762,6 +1106,242 @@
 				</div>
 			{/if}
 		</div>
+		{/if}
+	{:else}
+		{#if customImportOpen || customConfigs.length === 0}
+			<div class="custom-import-wrap">
+				<div class="custom-import-box">
+					<div class="custom-import-head">
+						<div class="empty-icon"><KeyRound size={18} /></div>
+						<div class="empty-body">
+							<div class="empty-title">
+								{customConfigs.length === 0 ? 'Добавьте свой WireGuard .conf ProtonVPN' : 'Импорт дополнительных .conf конфигов'}
+							</div>
+							<p class="note">
+								Скачайте один или несколько WireGuard <span class="mono">.conf</span> в <span class="mono">account.protonvpn.com</span> (Plus / Unlimited / Free). Ключи шифруются в хранилище роутера и не передаются наружу.
+							</p>
+						</div>
+					</div>
+
+					<div class="custom-file-row">
+						<input
+							bind:this={fileInputEl}
+							type="file"
+							accept=".conf,.txt"
+							multiple
+							class="sr-file-input"
+							aria-label="Выбрать .conf файлы ProtonVPN"
+							onchange={onCustomFilesSelected}
+						/>
+						<Button size="sm" variant="primary" loading={importingCustom} onclick={() => fileInputEl?.click()}>
+							{#snippet iconBefore()}<Plus size={12} />{/snippet}
+							Выбрать .conf файлы (можно несколько)
+						</Button>
+						<span class="hint">Страна и сервер определятся автоматически по имени файла или комментариям Proton.</span>
+					</div>
+
+					<div class="custom-paste-form">
+						<div class="row-2">
+							<label class="stack">
+								<span class="label">Название (необязательно)</span>
+								<input class="text" type="text" bind:value={customPasteName} maxlength={64} placeholder="Например, NL Plus #14" />
+							</label>
+							<label class="stack">
+								<span class="label">Страна ISO-2 (необязательно)</span>
+								<input class="text mono" type="text" bind:value={customPasteCountry} maxlength={2} placeholder="NL / DE / US" />
+							</label>
+						</div>
+						<label class="stack">
+							<span class="label">Или вставьте текст [Interface] … [Peer] …</span>
+							<textarea
+								class="conf-textarea mono"
+								rows="5"
+								bind:value={customPasteConf}
+								placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.2.0.2/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = 1.2.3.4:51820"
+							></textarea>
+						</label>
+						<div class="custom-paste-actions">
+							{#if customConfigs.length > 0}
+								<Button size="sm" variant="ghost" disabled={importingCustom} onclick={() => (customImportOpen = false)}>
+									Закрыть
+								</Button>
+							{/if}
+							<Button size="sm" variant="secondary" loading={importingCustom} disabled={!customPasteConf.trim()} onclick={submitCustomPaste}>
+								Импортировать текст .conf
+							</Button>
+						</div>
+					</div>
+				</div>
+			</div>
+		{/if}
+
+		{#if customConfigs.length > 0}
+			<div class="filter-strip">
+				<div class="country-chips" role="group" aria-label="Фильтр личных конфигов по стране">
+					<button
+						type="button"
+						class="country-chip"
+						class:active={customCountryFilter === 'ALL'}
+						onclick={() => (customCountryFilter = 'ALL')}
+					>
+						Все ({customConfigs.length})
+					</button>
+					{#each customCountries as c (c.code)}
+						<button
+							type="button"
+							class="country-chip"
+							class:active={customCountryFilter === c.code}
+							title={countryNameRu(c.code)}
+							onclick={() => (customCountryFilter = c.code)}
+						>
+							<span>{countryFlag(c.code)}</span>
+							<span class="mono">{c.code}</span>
+							<span class="muted">{c.count}</span>
+						</button>
+					{/each}
+				</div>
+
+				<div class="controls-row">
+					<label class="search-box">
+						<Search size={13} />
+						<input
+							type="text"
+							placeholder="Название, страна, IP или адрес…"
+							bind:value={customSearchQuery}
+						/>
+					</label>
+
+					<label class="port-box">
+						<span>Порт</span>
+						<select class="select-sm mono" bind:value={selectedPort}>
+							{#each ports as pt (pt)}
+								<option value={pt}>{pt}</option>
+							{/each}
+						</select>
+					</label>
+
+					<Button
+						size="sm"
+						variant="primary"
+						disabled={filteredCustomConfigs.length === 0}
+						title="Автоматически подберёт рабочий личный конфиг и включит ротацию"
+						onclick={() => openCreateCustom(null)}
+					>
+						{#snippet iconBefore()}<Zap size={13} />{/snippet}
+						Быстро создать лучший
+					</Button>
+				</div>
+			</div>
+
+			<div class="results-area">
+				{#if filteredCustomConfigs.length === 0}
+					<div class="empty-state">
+						<div class="empty-icon"><KeyRound size={20} /></div>
+						<div class="empty-body">
+							<div class="empty-title">Подходящие личные конфиги не найдены</div>
+							<p class="note">Сбросьте фильтр по стране или поиск, либо добавьте ещё <span class="mono">.conf</span>.</p>
+						</div>
+					</div>
+				{:else}
+					<div class="table-wrap">
+						<table class="servers">
+							<thead>
+								<tr>
+									<th>Конфиг</th>
+									<th>Страна</th>
+									<th class="hide-xs">Локальный IP</th>
+									<th class="hide-xs">Endpoint</th>
+									<th></th>
+								</tr>
+							</thead>
+							<tbody>
+								{#each filteredCustomConfigs as cc, i (cc.id)}
+									{@const editing = editingCustomId === cc.id}
+									<tr class:top-hit={i === 0}>
+										<td>
+											{#if editing}
+												<div class="custom-edit-cell">
+													<input class="edit-input" type="text" maxlength={64} bind:value={editCustomName} aria-label="Название конфига" />
+												</div>
+											{:else}
+												<div class="srv-main">
+													<span class="srv-name">
+														{cc.name}
+														{#if cc.hasPresharedKey}<span class="psk-tag mono" title="Содержит PresharedKey">PSK</span>{/if}
+													</span>
+													{#if cc.serverName && cc.serverName !== cc.name}
+														<span class="srv-city mono">{cc.serverName}</span>
+													{/if}
+												</div>
+											{/if}
+										</td>
+										<td>
+											{#if editing}
+												<input class="edit-country mono" type="text" maxlength={2} bind:value={editCustomCountry} placeholder="NL" aria-label="Код страны ISO-2" />
+											{:else if cc.exitCountry}
+												<span class="geo">
+													<span>{countryFlag(cc.exitCountry)}</span>
+													<span class="mono">{cc.exitCountry}</span>
+													<span class="muted hide-xs">{countryNameRu(cc.exitCountry)}</span>
+												</span>
+											{:else}
+												<span class="muted">—</span>
+											{/if}
+										</td>
+										<td class="mono muted hide-xs">{cc.addressV4}</td>
+										<td class="mono muted hide-xs">{cc.endpoint}</td>
+										<td class="actions-cell">
+											<div class="row-actions">
+												{#if editing}
+													<Button
+														size="sm"
+														variant="primary"
+														title="Сохранить"
+														loading={savingCustomId === cc.id}
+														onclick={() => saveEditCustom(cc)}
+													>
+														<Check size={12} />
+													</Button>
+													<Button size="sm" variant="ghost" title="Отмена" onclick={cancelEditCustom}>
+														<X size={12} />
+													</Button>
+												{:else}
+													{#if anyProtonTarget}
+														<Button size="sm" variant="secondary" title="Переключить существующий Proton-туннель на этот конфиг" onclick={() => openSwapCustom(cc)}>
+															{#snippet iconBefore()}<Repeat size={12} />{/snippet}
+															Подменить
+														</Button>
+													{/if}
+													<Button size="sm" variant="outline-primary" title="Создать новый туннель из этого конфига" onclick={() => openCreateCustom(cc)}>
+														{#snippet iconBefore()}<Plus size={12} />{/snippet}
+														{anyProtonTarget ? 'Создать' : 'Туннель'}
+													</Button>
+													<Button
+														size="sm"
+														variant="ghost"
+														title="Скачать адаптированный .conf с MTU 1220"
+														loading={exportingId === cc.id}
+														onclick={() => exportCustomConf(cc)}
+													>
+														<Download size={12} />
+													</Button>
+													<Button size="sm" variant="ghost" title="Переименовать или указать страну" onclick={() => startEditCustom(cc)}>
+														<Pencil size={12} />
+													</Button>
+													<Button size="sm" variant="ghost" title="Удалить личный конфиг" onclick={() => (confirmDeleteCustom = cc)}>
+														<Trash2 size={12} />
+													</Button>
+												{/if}
+											</div>
+										</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				{/if}
+			</div>
+		{/if}
 	{/if}
 </section>
 
@@ -782,7 +1362,19 @@
 		{/if}
 		{#if applyError}<p class="apply-error" role="alert">{applyError}</p>{/if}
 
-		{#if createServer}
+		{#if createSource === 'custom' && createCustom}
+			<p class="note">
+				Личный конфиг: <b>{createCustom.name}</b>
+				{#if createCustom.exitCountry}
+					({countryFlag(createCustom.exitCountry)} {countryNameRu(createCustom.exitCountry)})
+				{/if}
+				· <span class="mono">{createCustom.entryIp}:{createPort}</span> · IP <span class="mono">{createCustom.addressV4}</span>
+			</p>
+		{:else if createSource === 'custom'}
+			<p class="note">
+				Режим: <b>Автовыбор из личных конфигов</b> {createCountry ? `(${countryFlag(createCountry)} ${createCountry})` : '(все загруженные страны)'} — выберет подходящий личный <span class="mono">.conf</span>.
+			</p>
+		{:else if createServer}
 			<p class="note">
 				Сервер: <span class="mono">{createServer.name}</span> ({countryFlag(createServer.exitCountry)} {createServer.city || createServer.exitCountry}{#if createServer.pingMs && createServer.pingMs > 0} · {createServer.pingMs} мс{/if} · нагрузка {createServer.load}%)
 			</p>
@@ -795,7 +1387,7 @@
 		{#if hasAddressCollision}
 			<div class="warn-box">
 				<AlertTriangle size={14} />
-				<span>На роутере уже есть туннель с адресом <span class="mono">10.2.0.2</span>. У ProtonVPN этот адрес фиксирован — не запускайте два Proton-туннеля одновременно (для смены страны удобнее использовать «Подменить»).</span>
+				<span>На роутере уже есть туннель с адресом <span class="mono">{targetIpOnly}</span>. Не запускайте два Proton-туннеля с одинаковым IP одновременно (для смены страны удобнее использовать «Подменить»).</span>
 			</div>
 		{/if}
 
@@ -829,7 +1421,7 @@
 			<label class="stack">
 				<span class="label">Порт Endpoint</span>
 				<select class="text mono" bind:value={createPort}>
-					{#each ports as pt (pt)}
+					{#each createPortOptions as pt (pt)}
 						<option value={pt}>{pt}</option>
 					{/each}
 				</select>
@@ -860,6 +1452,12 @@
 				<input type="checkbox" bind:checked={createAutopilot} disabled={autopilotLocked} />
 				<span>Сразу включить автопилот (автосмена сервера Proton при падении)</span>
 			</label>
+			{#if createAutopilot && !autopilotLocked}
+				<label class="check">
+					<input type="checkbox" bind:checked={createPinPort} />
+					<span>Закрепить этот порт в автопилоте (иначе перебирает 51820 → 443 → 4500 → 500)</span>
+				</label>
+			{/if}
 			{#if autopilotLocked}
 				<span class="hint">Сохраните или отмените несохранённые правки автопилота, чтобы включить его отсюда.</span>
 			{/if}
@@ -888,7 +1486,15 @@
 		{/if}
 		{#if applyError}<p class="apply-error" role="alert">{applyError}</p>{/if}
 
-		{#if swapServer}
+		{#if swapSource === 'custom' && swapCustom}
+			<p class="note">
+				Новый личный конфиг: <b>{swapCustom.name}</b>
+				{#if swapCustom.exitCountry}
+					({countryFlag(swapCustom.exitCountry)} {swapCustom.exitCountry})
+				{/if}
+				· <span class="mono">{swapCustom.entryIp}:{swapPort}</span>
+			</p>
+		{:else if swapServer}
 			<p class="note">
 				Новый сервер: <span class="mono">{swapServer.name}</span> ({countryFlag(swapServer.exitCountry)} {swapServer.city || swapServer.exitCountry}{#if swapServer.pingMs && swapServer.pingMs > 0} · {swapServer.pingMs} мс{/if} · {swapServer.entryIp}:{swapPort})
 			</p>
@@ -918,7 +1524,7 @@
 			<label class="stack">
 				<span class="label">Порт Endpoint</span>
 				<select class="text mono" bind:value={swapPort}>
-					{#each ports as pt (pt)}
+					{#each swapPortOptions as pt (pt)}
 						<option value={pt}>{pt}</option>
 					{/each}
 				</select>
@@ -934,6 +1540,12 @@
 				<input type="checkbox" bind:checked={swapAutopilot} disabled={autopilotLocked} />
 				<span>Включить автопилот для этого туннеля</span>
 			</label>
+			{#if swapAutopilot && !autopilotLocked}
+				<label class="check">
+					<input type="checkbox" bind:checked={swapPinPort} />
+					<span>Закрепить этот порт в автопилоте (иначе перебирает 51820 → 443 → 4500 → 500)</span>
+				</label>
+			{/if}
 			{#if autopilotLocked}
 				<span class="hint">Сохраните или отмените несохранённые правки автопилота, чтобы включить его отсюда.</span>
 			{/if}
@@ -967,6 +1579,18 @@
 	{busy}
 	onConfirm={deleteProton}
 	onClose={() => (confirmDelete = false)}
+/>
+
+<ConfirmModal
+	open={!!confirmDeleteCustom}
+	title="Удалить личный конфиг?"
+	message={confirmDeleteCustom ? `Конфиг «${confirmDeleteCustom.name}» (${confirmDeleteCustom.endpoint}) будет удалён из хранилища.` : ''}
+	secondary="Уже созданные на роутере туннели удалены не будут."
+	confirmLabel="Удалить"
+	variant="danger"
+	{busy}
+	onConfirm={deleteCustomConfig}
+	onClose={() => (confirmDeleteCustom = null)}
 />
 
 <style>
@@ -1432,6 +2056,103 @@
 	}
 	.muted {
 		color: var(--color-text-muted);
+	}
+	.source-strip {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem 0.75rem;
+		padding: 0.48rem 0.85rem;
+		border-bottom: 1px solid var(--color-border);
+		background: var(--color-bg-primary);
+		flex-wrap: wrap;
+	}
+	.source-note {
+		font-size: 0.73rem;
+		color: var(--color-text-muted);
+	}
+	.custom-import-wrap {
+		padding: 0.65rem 0.85rem 0.2rem;
+	}
+	.custom-import-box {
+		display: flex;
+		flex-direction: column;
+		gap: 0.6rem;
+		padding: 0.75rem 0.85rem;
+		border: 1px dashed var(--color-border);
+		border-radius: var(--radius-sm);
+		background: color-mix(in srgb, var(--color-bg-primary) 70%, transparent);
+	}
+	.custom-import-head {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.65rem;
+	}
+	.custom-file-row {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		flex-wrap: wrap;
+	}
+	.sr-file-input {
+		display: none;
+	}
+	.custom-paste-form {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+		padding-top: 0.45rem;
+		border-top: 1px dashed var(--color-border);
+	}
+	.conf-textarea {
+		width: 100%;
+		box-sizing: border-box;
+		padding: 0.45rem 0.55rem;
+		font-size: 0.74rem;
+		line-height: 1.38;
+		background: var(--color-bg-tertiary);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text-primary);
+		resize: vertical;
+	}
+	.custom-paste-actions {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 0.4rem;
+	}
+	.psk-tag {
+		display: inline-block;
+		margin-left: 0.35rem;
+		padding: 0.05rem 0.3rem;
+		border-radius: 999px;
+		font-size: 0.62rem;
+		font-weight: 600;
+		background: var(--color-accent-tint);
+		color: var(--color-accent);
+		vertical-align: middle;
+	}
+	.custom-edit-cell {
+		min-width: 140px;
+	}
+	.edit-input,
+	.edit-country {
+		height: 28px;
+		padding: 0.15rem 0.4rem;
+		font-size: 0.76rem;
+		background: var(--color-bg-tertiary);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text-primary);
+		box-sizing: border-box;
+	}
+	.edit-input {
+		width: 100%;
+	}
+	.edit-country {
+		width: 52px;
+		text-transform: uppercase;
 	}
 	@media (max-width: 640px) {
 		.hide-xs {

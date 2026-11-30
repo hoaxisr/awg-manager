@@ -2,6 +2,9 @@ import { Awg3Client } from './clientAwg3';
 import type {
 	ProtonApplyRequest,
 	ProtonConnectRequest,
+	ProtonCustomDeleteRequest,
+	ProtonCustomImportRequest,
+	ProtonCustomUpdateRequest,
 	ProtonExportRequest,
 	ProtonState,
 	WarpAccount,
@@ -181,6 +184,28 @@ export class WarpScoutClient extends Awg3Client {
 
 	async warpscoutProtonExport(req: ProtonExportRequest): Promise<WarpExportResult> {
 		return this.request<WarpExportResult>('/warpscout/proton/export', {
+			method: 'POST',
+			body: JSON.stringify(req),
+		});
+	}
+
+	async warpscoutProtonCustomImport(req: ProtonCustomImportRequest): Promise<ProtonState> {
+		return this.request<ProtonState>('/warpscout/proton/custom/import', {
+			method: 'POST',
+			body: JSON.stringify(req),
+			signal: AbortSignal.timeout(60000),
+		});
+	}
+
+	async warpscoutProtonCustomUpdate(req: ProtonCustomUpdateRequest): Promise<ProtonState> {
+		return this.request<ProtonState>('/warpscout/proton/custom/update', {
+			method: 'POST',
+			body: JSON.stringify(req),
+		});
+	}
+
+	async warpscoutProtonCustomDelete(req: ProtonCustomDeleteRequest): Promise<ProtonState> {
+		return this.request<ProtonState>('/warpscout/proton/custom/delete', {
 			method: 'POST',
 			body: JSON.stringify(req),
 		});

@@ -629,4 +629,30 @@ describe('warpscoutUi', () => {
 		pReordered.profiles[0].provider = 'proton';
 		expect(sectionEqual(pCfg, pReordered, 'profiles')).toBe(true);
 	});
+
+	it('normalizes protonSource and tracks provider/protonSource dirty state cleanly', () => {
+		const pCfg = config({
+			profiles: [profile('p', { provider: 'proton', protonSource: 'custom' })],
+		});
+		expect(sanitizeConfig(pCfg).profiles[0].protonSource).toBe('custom');
+
+		const pDefaultProton = config({
+			profiles: [profile('p', { provider: 'proton' })],
+		});
+		expect(sanitizeConfig(pDefaultProton).profiles[0].protonSource).toBeUndefined();
+		expect(sectionEqual(pCfg, pDefaultProton, 'profiles')).toBe(false);
+
+		const warpWithLeftover = config({
+			profiles: [profile('w', { protonSource: 'custom' })],
+		});
+		expect(sanitizeConfig(warpWithLeftover).profiles[0].protonSource).toBeUndefined();
+		const noCustomErr = Object.assign(new Error(''), { code: 'PROTON_NO_CUSTOM_CONFIGS' });
+		expect(warpErrorMessage(noCustomErr)).toContain('.conf');
+
+		// Property insertion-order invariance for provider after delete + re-set
+		const pReordered = structuredClone(pCfg);
+		delete pReordered.profiles[0].provider;
+		pReordered.profiles[0].provider = 'proton';
+		expect(sectionEqual(pCfg, pReordered, 'profiles')).toBe(true);
+	});
 });

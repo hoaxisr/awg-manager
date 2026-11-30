@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
+	"github.com/hoaxisr/awg-manager/internal/ndms/payloads"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/peersubnet"
 )
@@ -386,11 +387,25 @@ func (c *WireguardCommands) SetPeerConnectVia(ctx context.Context, iface query.C
 		func() { c.invalidateServer(ifaceName) })
 }
 
+// SetPrivateKey обновляет приватный ключ WireGuard-интерфейса в NDMS.
+func (c *WireguardCommands) SetPrivateKey(ctx context.Context, iface query.Confirmed, privateKey string) error {
+	ifaceName := iface.Name()
+	payload := payloads.CmdWireguardPrivateKey(iface, privateKey)
+	return postMutationChecked(ctx, c.poster, c.save, payload, "set wireguard private-key "+ifaceName,
+		func() { c.invalidateServer(ifaceName) })
+}
+
 // ReplaceClientPeer атомарно заменяет пира клиентского WireGuard-туннеля NDMS
 // (снятие старого ключа + добавление нового в одном POST), сохраняя comment и
 // маршрут подключения (`connect via`), чтобы смена сервера ProtonVPN не теряла
 // каскад через WARP и не оставляла сиротских пиров.
 func (c *WireguardCommands) ReplaceClientPeer(ctx context.Context, iface query.Confirmed, oldPubKey, newPubKey, endpoint, viaInterface string, keepalive int) error {
+	return c.ReplaceClientPeerWithPSK(ctx, iface, oldPubKey, newPubKey, "", endpoint, viaInterface, keepalive, false)
+}
+
+// ReplaceClientPeerWithPSK атомарно переназначает пира системного клиентского
+// WireGuard-интерфейса с опциональным PresharedKey и принудительной переустановкой при смене PSK.
+func (c *WireguardCommands) ReplaceClientPeerWithPSK(ctx context.Context, iface query.Confirmed, oldPubKey, newPubKey, presharedKey, endpoint, viaInterface string, keepalive int, forceReplace bool) error {
 	ifaceName := iface.Name()
 	oldKey := strings.TrimSpace(oldPubKey)
 	newKey := strings.TrimSpace(newPubKey)
@@ -439,6 +454,9 @@ func (c *WireguardCommands) ReplaceClientPeer(ctx context.Context, iface query.C
 		"allow-ips":          []map[string]any{{"address": "0.0.0.0", "mask": "0"}},
 		"keepalive-interval": map[string]any{"interval": keepalive},
 	}
+	if psk := strings.TrimSpace(presharedKey); psk != "" {
+		peer["preshared-key"] = psk
+	}
 	if desc != "" {
 		peer["comment"] = desc
 	}
@@ -448,7 +466,7 @@ func (c *WireguardCommands) ReplaceClientPeer(ctx context.Context, iface query.C
 		peer["connect"] = true
 	}
 	var peers []any
-	if oldKey != "" && oldKey != newKey {
+	if oldKey != "" && (oldKey != newKey || forceReplace) {
 		peers = append(peers, map[string]any{"key": oldKey, "no": true})
 	}
 	peers = append(peers, peer)

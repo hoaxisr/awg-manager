@@ -301,19 +301,48 @@ func evaluateFor(tr TraceResult, err error, f Filters, verifyMode string) (reaso
 	return "", false
 }
 
+func (s *Service) resolveProtonProfileSource(p Profile) string {
+	switch p.ProtonSource {
+	case ProtonSourceCustom:
+		return ProtonSourceCustom
+	case ProtonSourceFree:
+		return ProtonSourceFree
+	}
+	if rec, ok := s.d.Store.FindProtonTunnel(p.TargetMode, p.TargetID); ok && rec.Source == ProtonSourceCustom {
+		return ProtonSourceCustom
+	}
+	return ProtonSourceFree
+}
+
+func (s *Service) checkProtonProfileReady(ctx context.Context, p Profile, now time.Time) bool {
+	if s.resolveProtonProfileSource(p) == ProtonSourceCustom {
+		if len(s.d.Store.ProtonCustomConfigs()) == 0 {
+			s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
+				ws.State, ws.Message, ws.LastCheck = WatchNoAccount, "добавьте личные конфиги ProtonVPN", now
+			})
+			return false
+		}
+		return true
+	}
+	if s.d.Store.ProtonAccount() == nil {
+		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
+			ws.State, ws.Message, ws.LastCheck = WatchNoAccount, "подключите учётную запись ProtonVPN", now
+		})
+		return false
+	}
+	return true
+}
+
 func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 	now := s.d.Now()
 	isProton := p.Provider == ProviderProton
 	verifyMode := VerifyModeWarp
 	if isProton {
 		verifyMode = VerifyModeProton
-		if s.d.Store.ProtonAccount() == nil {
-			s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
-				ws.State, ws.Message, ws.LastCheck = WatchNoAccount, "подключите учётную запись ProtonVPN", now
-			})
+		if !s.checkProtonProfileReady(ctx, p, now) {
 			return
 		}
-	} else if s.d.Store.Account() == nil && s.d.Store.ProtonAccount() == nil {
+	} else if s.d.Store.Account() == nil && s.d.Store.ProtonAccount() == nil && len(s.d.Store.ProtonCustomConfigs()) == 0 {
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
 			ws.State, ws.Message, ws.LastCheck = WatchNoAccount, "зарегистрируйте учётную запись WARP", now
 		})
@@ -341,10 +370,7 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 	if !isProton && p.Provider == "" && ref.IsProton && !ref.IsWarp {
 		isProton = true
 		verifyMode = VerifyModeProton
-		if s.d.Store.ProtonAccount() == nil {
-			s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
-				ws.State, ws.Message, ws.LastCheck = WatchNoAccount, "подключите учётную запись ProtonVPN", now
-			})
+		if !s.checkProtonProfileReady(ctx, p, now) {
 			return
 		}
 	} else if !isProton && s.d.Store.Account() == nil {
@@ -636,11 +662,25 @@ func protonSwapPorts(configured []int, currentPort int) []int {
 
 func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, reason string, st *watcherState) {
 	p.Name = s.liveProfileName(p.ID, p.Name)
-	if s.d.Store.ProtonAccount() == nil {
-		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
-			ws.State, ws.Message = WatchNoAccount, "подключите учётную запись ProtonVPN"
-		})
-		return
+	source := s.resolveProtonProfileSource(p)
+	var freeAcct *ProtonAccount
+	var customs []ProtonCustomConfig
+	if source == ProtonSourceCustom {
+		customs = s.d.Store.ProtonCustomConfigs()
+		if len(customs) == 0 {
+			s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
+				ws.State, ws.Message = WatchNoAccount, "добавьте личные конфиги ProtonVPN"
+			})
+			return
+		}
+	} else {
+		freeAcct = s.d.Store.ProtonAccount()
+		if freeAcct == nil {
+			s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
+				ws.State, ws.Message = WatchNoAccount, "подключите учётную запись ProtonVPN"
+			})
+			return
+		}
 	}
 	if !s.engineMu.TryLock() {
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
@@ -660,54 +700,6 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 		Reason: reason, OldEndpoint: ref.Endpoint,
 	}
 
-	prefIface := ref.ViaIface
-	if prefIface == "" {
-		prefIface = s.d.Store.Config().ScanInterface
-		if prefIface != "" && ref.Iface != "" && prefIface == ref.Iface {
-			prefIface, _ = s.d.WAN(ctx)
-		}
-	}
-	snap, err := s.ensureProtonServersSnapshotExcluding(ctx, prefIface, ref.Iface, time.Hour)
-	if err != nil {
-		s.finishSwap(ctx, p, ev, st, err, nil, true, false)
-		return
-	}
-	candidates := filterProtonCandidates(snap.servers, p.Filters.AllowedCountries, []string{ref.Endpoint}, "")
-	if len(candidates) == 0 {
-		// Если в выбранной стране остался только текущий IP, пробуем альтернативные порты Proton.
-		candidates = filterProtonCandidates(snap.servers, p.Filters.AllowedCountries, nil, "")
-	}
-	if len(candidates) == 0 {
-		s.finishSwap(ctx, p, ev, st, ErrProtonServerNotFound, nil, true, false)
-		return
-	}
-	if strings.TrimSpace(ref.ViaTunnelID) != "" && sanitizeIfaceName(ref.ViaIface) == "" {
-		for i := range candidates {
-			candidates[i].PingMs = 0
-		}
-		sortProtonServers(candidates)
-	} else {
-		probeIface := sanitizeIfaceName(ref.ViaIface)
-		if probeIface == "" {
-			probeIface = s.resolveDirectProtonProbeIface(ctx, prefIface, ref.Iface)
-		}
-		candidates = s.maybeProbeProtonCandidates(ctx, candidates, probeIface, false, snap.updatedAt, snap.pingIface, snap.pingAt)
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	if p.Filters.MaxRTTMs > 0 {
-		candidates = preferProtonMaxRTT(candidates, p.Filters.MaxRTTMs)
-	}
-
-	awg := s.awgForUse()
-	baseOpts, err := buildSwapOptions(p.Filters.Protocol, awg, ref.ViaIface != "")
-	if err != nil {
-		s.finishSwap(ctx, p, ev, st, fmt.Errorf("параметры обфускации: %w", err), nil, false, false)
-		return
-	}
-	baseOpts.VerifyMode = VerifyModeProton
-
 	rec, _ := s.d.Store.FindProtonTunnel(p.TargetMode, p.TargetID)
 	curPort := rec.Port
 	if curPort <= 0 {
@@ -715,79 +707,147 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 	}
 	ports := protonSwapPorts(p.Filters.Ports, curPort)
 
-	type protonAttempt struct {
-		srv  ProtonServer
-		port int
-		ep   string
-	}
-	var attempts []protonAttempt
+	var attempts []protonAttemptCandidate
 	seenEp := map[string]bool{ref.Endpoint: true}
-	addAttempt := func(srv ProtonServer, port int) bool {
-		if len(attempts) >= 5 {
-			return false
+
+	if source == ProtonSourceCustom {
+		matched := filterProtonCustomConfigs(customs, p.Filters.AllowedCountries, []string{ref.Endpoint}, "")
+		if len(matched) == 0 {
+			matched = filterProtonCustomConfigs(customs, p.Filters.AllowedCountries, nil, "")
 		}
-		ep := net.JoinHostPort(srv.EntryIP, strconv.Itoa(port))
-		if seenEp[ep] {
+		if len(matched) == 0 {
+			s.finishSwap(ctx, p, ev, st, ErrProtonServerNotFound, nil, true, false)
+			return
+		}
+		addCustom := func(cc ProtonCustomConfig, port int) {
+			if len(attempts) >= 5 {
+				return
+			}
+			ep := net.JoinHostPort(cc.EntryIP, strconv.Itoa(port))
+			if seenEp[ep] {
+				return
+			}
+			seenEp[ep] = true
+			attempts = append(attempts, customConfigToCandidate(cc, port, ep))
+		}
+		appendCustomSwapCandidates(matched, p.Filters.Ports, 0, ref.Endpoint, curPort, addCustom)
+	} else {
+		prefIface := ref.ViaIface
+		if prefIface == "" {
+			prefIface = s.d.Store.Config().ScanInterface
+			if prefIface != "" && ref.Iface != "" && prefIface == ref.Iface {
+				prefIface, _ = s.d.WAN(ctx)
+			}
+		}
+		snap, err := s.ensureProtonServersSnapshotExcluding(ctx, prefIface, ref.Iface, time.Hour)
+		if err != nil {
+			s.finishSwap(ctx, p, ev, st, err, nil, true, false)
+			return
+		}
+		candidates := filterProtonCandidates(snap.servers, p.Filters.AllowedCountries, []string{ref.Endpoint}, "")
+		if len(candidates) == 0 {
+			// Если в выбранной стране остался только текущий IP, пробуем альтернативные порты Proton.
+			candidates = filterProtonCandidates(snap.servers, p.Filters.AllowedCountries, nil, "")
+		}
+		if len(candidates) == 0 {
+			s.finishSwap(ctx, p, ev, st, ErrProtonServerNotFound, nil, true, false)
+			return
+		}
+		if strings.TrimSpace(ref.ViaTunnelID) != "" && sanitizeIfaceName(ref.ViaIface) == "" {
+			for i := range candidates {
+				candidates[i].PingMs = 0
+			}
+			sortProtonServers(candidates)
+		} else {
+			probeIface := sanitizeIfaceName(ref.ViaIface)
+			if probeIface == "" {
+				probeIface = s.resolveDirectProtonProbeIface(ctx, prefIface, ref.Iface)
+			}
+			candidates = s.maybeProbeProtonCandidates(ctx, candidates, probeIface, false, snap.updatedAt, snap.pingIface, snap.pingAt)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if p.Filters.MaxRTTMs > 0 {
+			candidates = preferProtonMaxRTT(candidates, p.Filters.MaxRTTMs)
+		}
+		addFree := func(srv ProtonServer, port int) bool {
+			if len(attempts) >= 5 {
+				return false
+			}
+			ep := net.JoinHostPort(srv.EntryIP, strconv.Itoa(port))
+			if seenEp[ep] {
+				return true
+			}
+			seenEp[ep] = true
+			attempts = append(attempts, freeServerToCandidate(srv, ep, port, freeAcct, false))
 			return true
 		}
-		seenEp[ep] = true
-		attempts = append(attempts, protonAttempt{srv: srv, port: port, ep: ep})
-		return true
-	}
-	if len(ports) == 1 {
-		for _, srv := range candidates {
-			if !addAttempt(srv, ports[0]) {
-				break
-			}
-		}
-	} else {
-		// Сначала пробуем до 2 серверов на предпочтительном порту, затем
-		// резервные порты (443, 4500, 500...) на лучших серверах, и добираем
-		// остаток бюджета (5 попыток), чтобы блокировка одного UDP-порта не
-		// съедала все слоты.
-		primaryLimit := 2
-		if len(ports) == 2 {
-			primaryLimit = 3
-		}
-		for _, srv := range candidates {
-			if len(attempts) >= primaryLimit {
-				break
-			}
-			if !addAttempt(srv, ports[0]) {
-				break
-			}
-		}
-		for pi, port := range ports[1:] {
-			before := len(attempts)
-			n := len(candidates)
-			for j := 0; j < n; j++ {
-				srv := candidates[(pi+1+j)%n]
-				if !addAttempt(srv, port) {
-					break
-				}
-				if len(attempts) > before {
-					break
-				}
-			}
-			if len(attempts) >= 5 {
-				break
-			}
-		}
-		for _, port := range ports {
+		if len(ports) == 1 {
 			for _, srv := range candidates {
-				if !addAttempt(srv, port) {
+				if !addFree(srv, ports[0]) {
 					break
 				}
 			}
-			if len(attempts) >= 5 {
-				break
+		} else {
+			// Сначала пробуем до 2 серверов на предпочтительном порту, затем
+			// резервные порты (443, 4500, 500...) на лучших серверах, и добираем
+			// остаток бюджета (5 попыток), чтобы блокировка одного UDP-порта не
+			// съедала все слоты.
+			primaryLimit := 2
+			if len(ports) == 2 {
+				primaryLimit = 3
+			}
+			for _, srv := range candidates {
+				if len(attempts) >= primaryLimit {
+					break
+				}
+				if !addFree(srv, ports[0]) {
+					break
+				}
+			}
+			for pi, port := range ports[1:] {
+				before := len(attempts)
+				n := len(candidates)
+				for j := 0; j < n; j++ {
+					srv := candidates[(pi+1+j)%n]
+					if !addFree(srv, port) {
+						break
+					}
+					if len(attempts) > before {
+						break
+					}
+				}
+				if len(attempts) >= 5 {
+					break
+				}
+			}
+			for _, port := range ports {
+				for _, srv := range candidates {
+					if !addFree(srv, port) {
+						break
+					}
+				}
 			}
 		}
 	}
+
+	protocol := p.Filters.Protocol
+	if p.TargetMode == TargetNative {
+		protocol = ProtocolAWG
+	}
+	awg := s.awgForUse()
+	baseOpts, err := buildSwapOptions(protocol, awg, ref.ViaIface != "")
+	if err != nil {
+		s.finishSwap(ctx, p, ev, st, fmt.Errorf("параметры обфускации: %w", err), nil, false, false)
+		return
+	}
+	baseOpts.VerifyMode = VerifyModeProton
 	if len(attempts) == 0 {
 		s.finishSwap(ctx, p, ev, st, ErrProtonServerNotFound, nil, true, false)
 		return
 	}
+	prevSecrets, baselineKnown := s.lookupBaselineProtonSecrets(ctx, ref, rec)
 
 	startGen := s.manualSwapGen(p.TargetMode, p.TargetID)
 	yieldToManual := func() {
@@ -800,11 +860,40 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 	}
 	attemptedEps := map[string]bool{}
 	attemptedKeys := map[string]bool{}
+	attemptedLocalKeys := map[string]bool{}
+	seenDNS := map[string]bool{}
+	var attemptedDNS []string
+	recordDNS := func(raw string) {
+		for _, tok := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+			if tok != "" && !seenDNS[tok] {
+				seenDNS[tok] = true
+				attemptedDNS = append(attemptedDNS, tok)
+			}
+		}
+	}
+	curRef := *ref
+	curSecrets := prevSecrets
 	var lastErr error
+	var lastCommittedOpts SwapOptions
+	var lastAttemptedOpts SwapOptions
+	var lastAttemptedEp string
+	var lastAttemptedLocalPub string
+	hasCommitted := false
+	anySetPSK := false
+	anySetDNS := false
 	attemptedSwap := false
 	for _, att := range attempts {
-		opts := baseOpts
-		opts.PeerPublicKey = att.srv.PublicKey
+		opts, oerr := applyProtonCandidateSwapOpts(baseOpts, att, &curRef, curSecrets, p.TargetMode)
+		if oerr != nil {
+			lastErr = oerr
+			continue
+		}
+		if (!baselineKnown || prevSecrets.PrivateKey == "") &&
+			(opts.PrivateKey != "" || opts.SetPresharedKey || opts.SetDNS ||
+				(opts.AddressV4 != "" && (ref.AddressV4 == "" || normalizeAddrCIDR(opts.AddressV4) != normalizeAddrCIDR(ref.AddressV4)))) {
+			lastErr = fmt.Errorf("исходный конфиг для безопасного отката %s не найден — пересоздайте или выберите конфиг вручную", att.Server.Name)
+			continue
+		}
 
 		s.protonSwapMu.Lock()
 		if ctx.Err() != nil || s.manualSwapGen(p.TargetMode, p.TargetID) != startGen {
@@ -812,15 +901,59 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 			break
 		}
 		attemptedSwap = true
-		attemptedEps[att.ep] = true
-		if att.srv.PublicKey != "" {
-			attemptedKeys[att.srv.PublicKey] = true
+		lastAttemptedOpts = opts
+		lastAttemptedEp = att.Endpoint
+		lastAttemptedLocalPub = ""
+		if opts.SetPresharedKey {
+			anySetPSK = true
 		}
-		swapErr := s.d.Tunnels.SwapEndpoint(ctx, p.TargetMode, p.TargetID, att.ep, opts)
+		if opts.SetDNS {
+			anySetDNS = true
+			recordDNS(opts.DNSV4)
+		}
+		attemptedEps[att.Endpoint] = true
+		if att.Server.PublicKey != "" {
+			attemptedKeys[att.Server.PublicKey] = true
+		}
+		if lp := strings.TrimSpace(att.LocalPublicKey); lp != "" {
+			attemptedLocalKeys[lp] = true
+			lastAttemptedLocalPub = lp
+		} else if opts.PrivateKey != "" {
+			if lp, err := PublicKeyOf(opts.PrivateKey); err == nil && lp != "" {
+				attemptedLocalKeys[lp] = true
+				lastAttemptedLocalPub = lp
+			}
+		}
+		swapErr := s.d.Tunnels.SwapEndpoint(ctx, p.TargetMode, p.TargetID, att.Endpoint, opts)
 		s.protonSwapMu.Unlock()
 		if swapErr != nil {
-			lastErr = fmt.Errorf("подмена сервера %s: %w", att.srv.Name, swapErr)
+			lastErr = fmt.Errorf("подмена сервера %s: %w", att.Server.Name, swapErr)
 			continue
+		}
+		lastCommittedOpts = opts
+		hasCommitted = true
+		curRef.Endpoint = att.Endpoint
+		if att.Server.PublicKey != "" {
+			curRef.PeerPublicKey = att.Server.PublicKey
+		}
+		if lastAttemptedLocalPub != "" {
+			curRef.LocalPublicKey = lastAttemptedLocalPub
+		}
+		if att.AddressV4 != "" {
+			curRef.AddressV4 = att.AddressV4
+			curSecrets.AddressV4 = att.AddressV4
+		}
+		if att.PrivateKey != "" {
+			curSecrets.PrivateKey = att.PrivateKey
+		}
+		if opts.SetPresharedKey {
+			curSecrets.PresharedKey = opts.PresharedKey
+		}
+		if opts.SetDNS {
+			curSecrets.DNSV4 = opts.DNSV4
+		}
+		if opts.Keepalive > 0 {
+			curSecrets.Keepalive = opts.Keepalive
 		}
 		select {
 		case <-ctx.Done():
@@ -833,9 +966,9 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 		cur, gerr := s.d.Tunnels.Get(ctx, p.TargetMode, p.TargetID)
 		if gerr != nil || cur == nil || !cur.Running {
 			if gerr != nil {
-				lastErr = fmt.Errorf("после подмены %s: %w", att.srv.Name, gerr)
+				lastErr = fmt.Errorf("после подмены %s: %w", att.Server.Name, gerr)
 			} else {
-				lastErr = fmt.Errorf("после подмены %s: туннель выключен", att.srv.Name)
+				lastErr = fmt.Errorf("после подмены %s: туннель выключен", att.Server.Name)
 			}
 			continue
 		}
@@ -854,13 +987,13 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 			break
 		}
 		if r, _ := evaluateFor(tr, terr, p.Filters, VerifyModeProton); r != "" {
-			lastErr = fmt.Errorf("%s (%s): %s", att.srv.Name, att.ep, r)
+			lastErr = fmt.Errorf("%s (%s): %s", att.Server.Name, att.Endpoint, r)
 			continue
 		}
 		verified := tr
-		ev.NewEndpoint, ev.Colo, ev.Loc, ev.PingMs = att.ep, tr.Colo, tr.Loc, tr.LatencyMs
+		ev.NewEndpoint, ev.Colo, ev.Loc, ev.PingMs = att.Endpoint, tr.Colo, tr.Loc, tr.LatencyMs
 		if ev.Loc == "" {
-			ev.Loc = att.srv.ExitCountry
+			ev.Loc = att.Server.ExitCountry
 		}
 		s.protonSwapMu.Lock()
 		if ctx.Err() != nil || s.manualSwapGen(p.TargetMode, p.TargetID) != startGen {
@@ -871,23 +1004,31 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 			return
 		}
 		prevRec, _ := s.d.Store.FindProtonTunnel(p.TargetMode, p.TargetID)
-		localPubKey := strings.TrimSpace(cur.LocalPublicKey)
-		if localPubKey == "" {
-			localPubKey = prevRec.PublicKey
+		nextPub := strings.TrimSpace(att.LocalPublicKey)
+		if nextPub == "" {
+			nextPub = strings.TrimSpace(cur.LocalPublicKey)
+		}
+		if nextPub == "" {
+			nextPub = strings.TrimSpace(ref.LocalPublicKey)
+		}
+		if nextPub == "" {
+			nextPub = prevRec.PublicKey
 		}
 		recProtocol := p.Filters.Protocol
 		if recProtocol == "" {
 			recProtocol = prevRec.Protocol
 		}
 		_ = s.d.Store.UpsertProtonTunnel(ProtonTunnelRecord{
-			TunnelMode:  p.TargetMode,
-			TunnelID:    p.TargetID,
-			PublicKey:   localPubKey,
-			ServerID:    att.srv.ID,
-			ServerName:  att.srv.Name,
-			ExitCountry: att.srv.ExitCountry,
-			Port:        att.port,
-			Protocol:    recProtocol,
+			TunnelMode:     p.TargetMode,
+			TunnelID:       p.TargetID,
+			Source:         att.Source,
+			CustomConfigID: att.CustomConfigID,
+			PublicKey:      nextPub,
+			ServerID:       att.Server.ID,
+			ServerName:     att.Server.Name,
+			ExitCountry:    att.Server.ExitCountry,
+			Port:           att.Port,
+			Protocol:       recProtocol,
 		})
 		s.protonSwapMu.Unlock()
 		s.finishSwap(ctx, p, ev, st, nil, &verified, false, true)
@@ -905,10 +1046,54 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 		}
 		rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		cur, gerr := s.d.Tunnels.Get(rbCtx, p.TargetMode, p.TargetID)
-		ours := gerr != nil || cur == nil || attemptedEps[cur.Endpoint] || attemptedKeys[cur.PeerPublicKey]
-		changed := cur == nil || cur.Endpoint != ref.Endpoint || cur.PeerPublicKey != ref.PeerPublicKey
+		ours := gerr != nil || cur == nil || attemptedEps[cur.Endpoint] || attemptedKeys[cur.PeerPublicKey] ||
+			(cur.LocalPublicKey != "" && attemptedLocalKeys[cur.LocalPublicKey]) ||
+			(cur.AddressV4 != "" && cur.AddressV4 != ref.AddressV4 && lastAttemptedOpts.AddressV4 != "" &&
+				normalizeAddrCIDR(cur.AddressV4) == normalizeAddrCIDR(lastAttemptedOpts.AddressV4))
+		localKeyChanged := cur != nil && cur.LocalPublicKey != "" && ref.LocalPublicKey != "" && cur.LocalPublicKey != ref.LocalPublicKey
+		baselineAddr := prevSecrets.AddressV4
+		if baselineAddr == "" {
+			baselineAddr = ref.AddressV4
+		}
+		addrChanged := cur != nil && baselineAddr != "" && cur.AddressV4 != "" &&
+			normalizeAddrCIDR(cur.AddressV4) != normalizeAddrCIDR(baselineAddr)
+		changed := cur == nil || cur.Endpoint != ref.Endpoint || cur.PeerPublicKey != ref.PeerPublicKey || localKeyChanged || addrChanged
 		if ours && changed {
-			rbOpts := SwapOptions{PeerPublicKey: ref.PeerPublicKey, VerifyMode: VerifyModeProton}
+			peerFromLastAttempt := !hasCommitted || (cur != nil && cur.Endpoint == lastAttemptedEp)
+			peerOpts := lastCommittedOpts
+			if peerFromLastAttempt {
+				peerOpts = lastAttemptedOpts
+			}
+			idFromLastAttempt := !hasCommitted || (cur != nil && lastAttemptedLocalPub != "" && cur.LocalPublicKey == lastAttemptedLocalPub)
+			idOpts := lastCommittedOpts
+			if idFromLastAttempt {
+				idOpts = lastAttemptedOpts
+			}
+			rbAddr := baselineAddr
+			prevAddrNow := idOpts.AddressV4
+			if cur != nil && strings.TrimSpace(cur.AddressV4) != "" {
+				prevAddrNow = cur.AddressV4
+			}
+			rbPrevDNS := strings.Join(attemptedDNS, ",")
+			if rbPrevDNS == "" {
+				rbPrevDNS = idOpts.DNSV4
+			}
+			rbOpts := SwapOptions{
+				PeerPublicKey:    ref.PeerPublicKey,
+				VerifyMode:       VerifyModeProton,
+				PrivateKey:       prevSecrets.PrivateKey,
+				AddressV4:        rbAddr,
+				PresharedKey:     prevSecrets.PresharedKey,
+				SetPresharedKey:  anySetPSK || prevSecrets.PresharedKey != "",
+				DNSV4:            prevSecrets.DNSV4,
+				SetDNS:           anySetDNS || prevSecrets.DNSV4 != "",
+				PrevDNSV4:        rbPrevDNS,
+				Keepalive:        prevSecrets.Keepalive,
+				PrevKeepalive:    peerOpts.Keepalive,
+				PrevPrivateKey:   idOpts.PrivateKey,
+				PrevPresharedKey: peerOpts.PresharedKey,
+				PrevAddressV4:    prevAddrNow,
+			}
 			if rbErr := s.d.Tunnels.SwapEndpoint(rbCtx, p.TargetMode, p.TargetID, ref.Endpoint, rbOpts); rbErr != nil {
 				s.logWarn("autopilot", p.Name, "Не удалось откатить сервер ProtonVPN: "+rbErr.Error())
 			}

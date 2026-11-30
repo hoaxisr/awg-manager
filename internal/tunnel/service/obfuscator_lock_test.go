@@ -8,14 +8,17 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/ndms/command"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/ndms/transport"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/sys/ndmsinfo"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 )
@@ -107,6 +110,83 @@ func TestUpdate_NativeWGDiffTakesTunnelLock(t *testing.T) {
 	}
 	if !errors.Is(err, tunnel.ErrOperationInProgress) {
 		t.Fatalf("ждали отказ по замку, получили: %v", err)
+	}
+}
+
+func TestUpdate_NativeWGStalledOrStoppedPeerKeyChangeSyncsPeer(t *testing.T) {
+	var mu sync.Mutex
+	var batches []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/show/interface/" {
+			_, _ = w.Write([]byte(`{"Wireguard0":{"id":"Wireguard0","type":"Wireguard"}}`))
+			return
+		}
+		if r.Method == http.MethodPost {
+			var buf strings.Builder
+			tmp := make([]byte, 4096)
+			for {
+				n, err := r.Body.Read(tmp)
+				if n > 0 {
+					buf.Write(tmp[:n])
+				}
+				if err != nil {
+					break
+				}
+			}
+			body := buf.String()
+			var cmds []json.RawMessage
+			if json.Unmarshal([]byte(body), &cmds) == nil {
+				mu.Lock()
+				batches = append(batches, body)
+				mu.Unlock()
+				_, _ = w.Write([]byte("[" + strings.TrimSuffix(strings.Repeat("{},", len(cmds)), ",") + "]"))
+				return
+			}
+			if !strings.Contains(body, `"show"`) {
+				mu.Lock()
+				batches = append(batches, body)
+				mu.Unlock()
+				_, _ = w.Write([]byte("{}"))
+				return
+			}
+		}
+		// Зависший интерфейс без рукопожатия (conf=running, online=false -> StateBroken/StateStarting).
+		_, _ = w.Write([]byte(`{"show":{"interface":{"id":"Wireguard0","link":"down","state":"up",
+			"summary":{"layer":{"conf":"running","link":"down"}},
+			"wireguard":{"status":"up","peer":[{"online":false}]}}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	tr := transport.NewWithURL(srv.URL, transport.NewSemaphore(2))
+	q := query.NewQueries(query.Deps{Getter: tr, Logger: query.NopLogger(), IsOS5: func() bool { return true }})
+	sc := command.NewSaveCoordinator(tr, nopPublisher{}, 500*time.Millisecond, 5*time.Second, 0, nil)
+	cmds := command.NewCommands(command.Deps{Poster: tr, Save: sc, Queries: q, IsOS5: func() bool { return true }})
+	op := nwg.NewOperator(q, cmds, tr, nil)
+	t.Cleanup(func() { op.Close(); tr.Close() })
+
+	s := &ServiceImpl{state: NewMockStateManager(), nwgOperator: op}
+	s.SetOrchestrator(orchestrator.New(nil, nil, nil, nil, nil, nil))
+
+	oldKey := "oldkey0000000000000000000000000000000000000Y="
+	newKey := "newkey0000000000000000000000000000000000000c="
+	old := &storage.AWGTunnel{
+		ID: "awg20", Backend: "nativewg",
+		Interface: storage.AWGInterface{Address: "10.2.0.2/32", MTU: 1220},
+		Peer:      storage.AWGPeer{PublicKey: oldKey, Endpoint: "185.1.1.1:51820", AllowedIPs: []string{"0.0.0.0/0"}},
+	}
+	updated := &storage.AWGTunnel{
+		ID: "awg20", Backend: "nativewg",
+		Interface: storage.AWGInterface{Address: "10.2.0.2/32", MTU: 1220},
+		Peer:      storage.AWGPeer{PublicKey: newKey, Endpoint: "185.2.2.2:443", AllowedIPs: []string{"0.0.0.0/0"}},
+	}
+
+	if err := s.Update(context.Background(), old, updated); err != nil {
+		t.Fatalf("Update stalled nativewg peer key: %v", err)
+	}
+	mu.Lock()
+	joined := strings.Join(batches, "\n")
+	mu.Unlock()
+	if !strings.Contains(joined, oldKey) || !strings.Contains(joined, `"no":true`) || !strings.Contains(joined, newKey) {
+		t.Fatalf("при смене Peer.PublicKey на зависшем NativeWG обязан вызываться SyncPeer (peer-no + новый пир), batches=%s", joined)
 	}
 }
 
@@ -266,5 +346,449 @@ obfuscate-bytes = 16
 	}
 	if saved.ResolvedEndpointIP != "203.0.113.10" {
 		t.Fatalf("адрес нового target'а не сохранён: %q", saved.ResolvedEndpointIP)
+	}
+}
+
+func TestServiceUpdate_BrokenNativeWGSyncsPrivateKeyDNSAndMTU(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		batches []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/show/interface/" {
+			_, _ = w.Write([]byte(`{"Wireguard0":{"id":"Wireguard0","type":"Wireguard"}}`))
+			return
+		}
+		if r.Method == http.MethodPost {
+			var buf strings.Builder
+			tmp := make([]byte, 4096)
+			for {
+				n, err := r.Body.Read(tmp)
+				if n > 0 {
+					buf.Write(tmp[:n])
+				}
+				if err != nil {
+					break
+				}
+			}
+			body := buf.String()
+			var cmds []json.RawMessage
+			if json.Unmarshal([]byte(body), &cmds) == nil {
+				mu.Lock()
+				batches = append(batches, body)
+				mu.Unlock()
+				_, _ = w.Write([]byte("[" + strings.TrimSuffix(strings.Repeat("{},", len(cmds)), ",") + "]"))
+				return
+			}
+			if !strings.Contains(body, `"show"`) {
+				mu.Lock()
+				batches = append(batches, body)
+				mu.Unlock()
+				_, _ = w.Write([]byte("{}"))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"show":{"interface":{"id":"Wireguard0","link":"down","state":"up",
+			"summary":{"layer":{"conf":"running","link":"down"}},
+			"wireguard":{"status":"up","peer":[{"online":false}]}}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	tr := transport.NewWithURL(srv.URL, transport.NewSemaphore(2))
+	q := query.NewQueries(query.Deps{Getter: tr, Logger: query.NopLogger(), IsOS5: func() bool { return true }})
+	sc := command.NewSaveCoordinator(tr, nopPublisher{}, 500*time.Millisecond, 5*time.Second, 0, nil)
+	cmds := command.NewCommands(command.Deps{Poster: tr, Save: sc, Queries: q, IsOS5: func() bool { return true }})
+	op := nwg.NewOperator(q, cmds, tr, nil)
+	t.Cleanup(func() { op.Close(); tr.Close() })
+
+	s := &ServiceImpl{state: NewMockStateManager(), nwgOperator: op}
+	s.SetOrchestrator(orchestrator.New(nil, nil, nil, nil, nil, nil))
+
+	old := &storage.AWGTunnel{
+		ID: "awg20", Backend: "nativewg",
+		Interface: storage.AWGInterface{PrivateKey: "oldpriv=", Address: "10.2.0.2/32", DNS: "10.2.0.1", MTU: 1220},
+		Peer:      storage.AWGPeer{PublicKey: "oldpeer=", Endpoint: "185.1.1.1:51820", AllowedIPs: []string{"0.0.0.0/0"}},
+	}
+	updated := &storage.AWGTunnel{
+		ID: "awg20", Backend: "nativewg",
+		Interface: storage.AWGInterface{PrivateKey: "newpriv=", Address: "10.9.0.2/32", DNS: "10.9.0.1", MTU: 1280},
+		Peer:      storage.AWGPeer{PublicKey: "newpeer=", Endpoint: "185.2.2.2:443", AllowedIPs: []string{"0.0.0.0/0"}},
+	}
+	if err := s.Update(context.Background(), old, updated); err != nil {
+		t.Fatalf("Update broken nativewg full swap: %v", err)
+	}
+	mu.Lock()
+	joined := strings.Join(batches, "\n")
+	mu.Unlock()
+	for _, want := range []string{"newpriv=", "10.9.0.2", "10.9.0.1", "1280", "newpeer=", `"no":true`} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("Broken NativeWG обязан синхронизировать %q при полном свапе, batches=%s", want, joined)
+		}
+	}
+}
+
+func TestServiceUpdate_NativeWGClearingPresharedKeyForcesPeerReplace(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		link    = "up"
+		confSt  = "running"
+		linkSt  = "running"
+		wgSt    = "up"
+		online  = true
+		batches []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/show/interface/" {
+			_, _ = w.Write([]byte(`{"Wireguard0":{"id":"Wireguard0","type":"Wireguard"}}`))
+			return
+		}
+		if r.Method == http.MethodPost {
+			var buf strings.Builder
+			tmp := make([]byte, 4096)
+			for {
+				n, err := r.Body.Read(tmp)
+				if n > 0 {
+					buf.Write(tmp[:n])
+				}
+				if err != nil {
+					break
+				}
+			}
+			body := buf.String()
+			var cmds []json.RawMessage
+			if json.Unmarshal([]byte(body), &cmds) == nil {
+				mu.Lock()
+				batches = append(batches, body)
+				mu.Unlock()
+				_, _ = w.Write([]byte("[" + strings.TrimSuffix(strings.Repeat("{},", len(cmds)), ",") + "]"))
+				return
+			}
+		}
+		mu.Lock()
+		l, c, ls, wg, on := link, confSt, linkSt, wgSt, online
+		mu.Unlock()
+		resp, _ := json.Marshal(map[string]any{
+			"show": map[string]any{
+				"interface": map[string]any{
+					"id":      "Wireguard0",
+					"link":    l,
+					"state":   "up",
+					"summary": map[string]any{"layer": map[string]any{"conf": c, "link": ls}},
+					"wireguard": map[string]any{
+						"status": wg,
+						"peer":   []map[string]any{{"online": on}},
+					},
+				},
+			},
+		})
+		_, _ = w.Write(resp)
+	}))
+	t.Cleanup(srv.Close)
+	tr := transport.NewWithURL(srv.URL, transport.NewSemaphore(2))
+	q := query.NewQueries(query.Deps{Getter: tr, Logger: query.NopLogger(), IsOS5: func() bool { return true }})
+	sc := command.NewSaveCoordinator(tr, nopPublisher{}, 500*time.Millisecond, 5*time.Second, 0, nil)
+	cmds := command.NewCommands(command.Deps{Poster: tr, Save: sc, Queries: q, IsOS5: func() bool { return true }})
+	op := nwg.NewOperator(q, cmds, tr, nil)
+	t.Cleanup(func() { op.Close(); tr.Close() })
+
+	s := &ServiceImpl{state: NewMockStateManager(), nwgOperator: op}
+	s.SetOrchestrator(orchestrator.New(nil, nil, nil, nil, nil, nil))
+
+	samePeerKey := "c2FtZS1wZWVyLXB1YmxpYy1rZXktMzItYnl0ZXMtb2s="
+	old := &storage.AWGTunnel{
+		ID: "awg20", Backend: "nativewg",
+		Interface: storage.AWGInterface{PrivateKey: "priv=", Address: "10.2.0.2/32", MTU: 1220},
+		Peer:      storage.AWGPeer{PublicKey: samePeerKey, PresharedKey: "cHNrLXNlY3JldC0zMi1ieXRlcy1wYWRkaW5nLXh4eHg=", Endpoint: "185.1.1.1:51820", AllowedIPs: []string{"0.0.0.0/0"}},
+	}
+	clearedSameEP := &storage.AWGTunnel{
+		ID: "awg20", Backend: "nativewg",
+		Interface: storage.AWGInterface{PrivateKey: "priv=", Address: "10.2.0.2/32", MTU: 1220},
+		Peer:      storage.AWGPeer{PublicKey: samePeerKey, PresharedKey: "", Endpoint: "185.1.1.1:51820", AllowedIPs: []string{"0.0.0.0/0"}},
+	}
+	if err := s.Update(context.Background(), old, clearedSameEP); err != nil {
+		t.Fatalf("Update running clearing PSK failed: %v", err)
+	}
+	mu.Lock()
+	runningJoined := strings.Join(batches, "\n")
+	batches = nil
+	link, linkSt, online = "down", "down", false
+	mu.Unlock()
+	if !strings.Contains(runningJoined, `"no":true`) || !strings.Contains(runningJoined, samePeerKey) || strings.Contains(runningJoined, `"preshared-key"`) {
+		t.Fatalf("running NativeWG: удаление PresharedKey без смены Peer.PublicKey обязано отправлять no:true и не содержать preshared-key, batches=%s", runningJoined)
+	}
+
+	clearedNewEP := &storage.AWGTunnel{
+		ID: "awg20", Backend: "nativewg",
+		Interface: storage.AWGInterface{PrivateKey: "priv=", Address: "10.2.0.2/32", MTU: 1220},
+		Peer:      storage.AWGPeer{PublicKey: samePeerKey, PresharedKey: "", Endpoint: "185.2.2.2:443", AllowedIPs: []string{"0.0.0.0/0"}},
+	}
+	if err := s.Update(context.Background(), old, clearedNewEP); err != nil {
+		t.Fatalf("Update broken clearing PSK failed: %v", err)
+	}
+	mu.Lock()
+	brokenJoined := strings.Join(batches, "\n")
+	mu.Unlock()
+	if !strings.Contains(brokenJoined, `"no":true`) || !strings.Contains(brokenJoined, samePeerKey) || strings.Contains(brokenJoined, `"preshared-key"`) {
+		t.Fatalf("broken NativeWG: удаление PresharedKey обязано отправлять no:true и пересоздавать пир без preshared-key, batches=%s", brokenJoined)
+	}
+}
+
+func TestServiceUpdate_ProxyPathPreserve127001AndBrokenKeepaliveAllowedIPsAndReplaceDNS(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		link     = "up"
+		linkSt   = "running"
+		online   = true
+		rciPeerE = `"remote-endpoint-address":"127.0.0.1","remote-port":49495`
+		batches  []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/show/interface/" {
+			mu.Lock()
+			l, ls, on, ep := link, linkSt, online, rciPeerE
+			mu.Unlock()
+			onStr := "false"
+			if on {
+				onStr = "true"
+			}
+			_, _ = w.Write([]byte(`{"Wireguard0":{"id":"Wireguard0","type":"Wireguard","link":"` + l + `","state":"up",
+				"summary":{"layer":{"conf":"running","link":"` + ls + `"}},
+				"wireguard":{"status":"up","peer":[{"public-key":"c2FtZS1wZWVyLXB1YmxpYy1rZXktMzItYnl0ZXMtb2s=","online":` + onStr + `,` + ep + `}]}}}`))
+			return
+		}
+		if r.Method == http.MethodPost {
+			var buf strings.Builder
+			tmp := make([]byte, 4096)
+			for {
+				n, err := r.Body.Read(tmp)
+				if n > 0 {
+					buf.Write(tmp[:n])
+				}
+				if err != nil {
+					break
+				}
+			}
+			body := buf.String()
+			var cmds []json.RawMessage
+			if json.Unmarshal([]byte(body), &cmds) == nil {
+				mu.Lock()
+				batches = append(batches, body)
+				mu.Unlock()
+				_, _ = w.Write([]byte("[" + strings.TrimSuffix(strings.Repeat("{},", len(cmds)), ",") + "]"))
+				return
+			}
+			if !strings.Contains(body, `"show"`) {
+				mu.Lock()
+				batches = append(batches, body)
+				mu.Unlock()
+				_, _ = w.Write([]byte("{}"))
+				return
+			}
+		}
+		mu.Lock()
+		l, ls, on, ep := link, linkSt, online, rciPeerE
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"show":{"interface":{"id":"Wireguard0","link":"` + l + `","state":"up",
+			"summary":{"layer":{"conf":"running","link":"` + ls + `"}},
+			"wireguard":{"status":"up","peer":[{"public-key":"c2FtZS1wZWVyLXB1YmxpYy1rZXktMzItYnl0ZXMtb2s=","online":` + func() string {
+			if on {
+				return "true"
+			}
+			return "false"
+		}() + `,` + ep + `}]}}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	tr := transport.NewWithURL(srv.URL, transport.NewSemaphore(2))
+	q := query.NewQueries(query.Deps{Getter: tr, Logger: query.NopLogger(), IsOS5: func() bool { return false }})
+	sc := command.NewSaveCoordinator(tr, nopPublisher{}, 500*time.Millisecond, 5*time.Second, 0, nil)
+	cmds := command.NewCommands(command.Deps{Poster: tr, Save: sc, Queries: q, IsOS5: func() bool { return false }})
+	op := nwg.NewOperator(q, cmds, tr, nil)
+	t.Cleanup(func() { op.Close(); tr.Close() })
+
+	store := storage.NewAWGTunnelStoreWithLockDir(t.TempDir(), filepath.Join(t.TempDir(), "locks"))
+	samePeerKey := "c2FtZS1wZWVyLXB1YmxpYy1rZXktMzItYnl0ZXMtb2s="
+	base := &storage.AWGTunnel{
+		ID: "awg20", Name: "NWG Proxy", Backend: "nativewg",
+		Interface: storage.AWGInterface{PrivateKey: "gZwP6wviWSsSUhp4AbX0iLuzKKVVTwlB5asMAQ+BWBE=", Address: "10.2.0.2/32", DNS: "10.2.0.1", MTU: 1220},
+		Peer:      storage.AWGPeer{PublicKey: samePeerKey, PresharedKey: "cHNrLXNlY3JldC0zMi1ieXRlcy1wYWRkaW5nLXh4eHg=", Endpoint: "185.1.1.1:51820", AllowedIPs: []string{"0.0.0.0/0"}, PersistentKeepalive: "25"},
+	}
+	if err := store.Create(base); err != nil {
+		t.Fatal(err)
+	}
+	s := &ServiceImpl{store: store, state: NewMockStateManager(), nwgOperator: op}
+	s.SetOrchestrator(orchestrator.New(store, nil, op, nil, nil, nil))
+
+	// R2 #1: на proxy-пути (!useASC) при очистке PresharedKey без смены endpoint сохраняется 127.0.0.1:49495.
+	cleared := *base
+	cleared.Peer.PresharedKey = ""
+	if err := s.Update(context.Background(), base, &cleared); err != nil {
+		t.Fatalf("proxy Update clearing PSK failed: %v", err)
+	}
+	mu.Lock()
+	joinedProxy := strings.Join(batches, "\n")
+	batches = nil
+	link, linkSt, online = "down", "down", false
+	mu.Unlock()
+	if !strings.Contains(joinedProxy, `"no":true`) || !strings.Contains(joinedProxy, `"address":"127.0.0.1:49495"`) {
+		t.Fatalf("proxy SyncPeerReplace обязан сохранять 127.0.0.1:49495 при пересоздании пира: %s", joinedProxy)
+	}
+	if strings.Contains(joinedProxy, `"via":""`) || !strings.Contains(joinedProxy, `"connect":true`) {
+		t.Fatalf("direct SyncPeerReplace обязан отправлять connect:true вместо пустого via: %s", joinedProxy)
+	}
+
+	// R2 #5: на Broken NativeWG при неизменных PublicKey/PresharedKey синхронизируются Keepalive и AllowedIPs.
+	changedKA := cleared
+	changedKA.Peer.PersistentKeepalive = "15"
+	changedKA.Peer.AllowedIPs = []string{"10.0.0.0/8"}
+	if err := s.Update(context.Background(), &cleared, &changedKA); err != nil {
+		t.Fatalf("broken Update keepalive/allowedIPs failed: %v", err)
+	}
+	mu.Lock()
+	joinedBroken := strings.Join(batches, "\n")
+	batches = nil
+	link, linkSt, online = "up", "running", true
+	mu.Unlock()
+	if !strings.Contains(joinedBroken, `"interval":15`) || !strings.Contains(joinedBroken, `"10.0.0.0"`) {
+		t.Fatalf("broken NativeWG обязан синхронизировать PersistentKeepalive=15 и AllowedIPs=10.0.0.0/8: %s", joinedBroken)
+	}
+
+	// R2 #6: ReplaceConfig на живом NativeWG при Stop обязан снимать ПРЕЖНИЙ DNS (10.2.0.1), а не новый (10.9.0.1).
+	replaceConf := "[Interface]\nPrivateKey = gZwP6wviWSsSUhp4AbX0iLuzKKVVTwlB5asMAQ+BWBE=\nAddress = 10.9.0.2/32\nDNS = 10.9.0.1\n\n[Peer]\nPublicKey = " + samePeerKey + "\nAllowedIPs = 0.0.0.0/0\nEndpoint = 185.2.2.2:443\n"
+	_ = s.ReplaceConfig(context.Background(), "awg20", replaceConf, "")
+	mu.Lock()
+	joinedReplace := strings.Join(batches, "\n")
+	mu.Unlock()
+	if !strings.Contains(joinedReplace, `"no":true`) || !strings.Contains(joinedReplace, `10.2.0.1`) {
+		t.Fatalf("ReplaceConfig на живом NativeWG обязан очистить прежний DNS 10.2.0.1 в Stop: %s", joinedReplace)
+	}
+
+	// R3 #1: на не-ASC прошивке для обфусцированного туннеля (Obfuscator != nil,
+	// Peer.Endpoint = 127.0.0.1:<LocalPort>) пересоздание пира при очистке PSK
+	// обязано сохранять 127.0.0.1:<LocalPort> в RCI.
+	obfOld := &storage.AWGTunnel{
+		ID: "awg21", Name: "NWG Obf", Backend: "nativewg",
+		Interface:  storage.AWGInterface{PrivateKey: "gZwP6wviWSsSUhp4AbX0iLuzKKVVTwlB5asMAQ+BWBE=", Address: "10.2.0.2/32", MTU: 1220},
+		Peer:       storage.AWGPeer{PublicKey: samePeerKey, PresharedKey: "cHNrLXNlY3JldC0zMi1ieXRlcy1wYWRkaW5nLXh4eHg=", Endpoint: "127.0.0.1:41234", AllowedIPs: []string{"0.0.0.0/0"}, PersistentKeepalive: "25"},
+		Obfuscator: &storage.Obfuscator{Flavor: "relay", Target: "185.1.1.1:51820", LocalPort: 41234},
+	}
+	obfNew := *obfOld
+	obfNew.Peer.PresharedKey = ""
+	mu.Lock()
+	batches = nil
+	mu.Unlock()
+	if err := s.Update(context.Background(), obfOld, &obfNew); err != nil {
+		t.Fatalf("obfuscated Update clearing PSK failed: %v", err)
+	}
+	mu.Lock()
+	joinedObf := strings.Join(batches, "\n")
+	mu.Unlock()
+	if !strings.Contains(joinedObf, `"no":true`) || !strings.Contains(joinedObf, `"address":"127.0.0.1:41234"`) {
+		t.Fatalf("obfuscated SyncPeerReplace на non-ASC обязан сохранять 127.0.0.1:41234: %s", joinedObf)
+	}
+}
+
+func TestServiceUpdate_ProxyPathSwitchSyncsPrivateKeyAndPeer(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		batches []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/show/interface/" {
+			_, _ = w.Write([]byte(`{"Wireguard0":{"id":"Wireguard0","type":"Wireguard"}}`))
+			return
+		}
+		if r.Method == http.MethodPost {
+			var buf strings.Builder
+			tmp := make([]byte, 4096)
+			for {
+				n, err := r.Body.Read(tmp)
+				if n > 0 {
+					buf.Write(tmp[:n])
+				}
+				if err != nil {
+					break
+				}
+			}
+			body := buf.String()
+			var cmds []json.RawMessage
+			if json.Unmarshal([]byte(body), &cmds) == nil {
+				mu.Lock()
+				batches = append(batches, body)
+				mu.Unlock()
+				_, _ = w.Write([]byte("[" + strings.TrimSuffix(strings.Repeat("{},", len(cmds)), ",") + "]"))
+				return
+			}
+			if !strings.Contains(body, `"show"`) {
+				mu.Lock()
+				batches = append(batches, body)
+				mu.Unlock()
+				_, _ = w.Write([]byte("{}"))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"show":{"interface":{"id":"Wireguard0","link":"up","state":"up",
+			"summary":{"layer":{"conf":"running","link":"running"}},
+			"wireguard":{"status":"up","peer":[{"online":true}]}}}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	tr := transport.NewWithURL(srv.URL, transport.NewSemaphore(2))
+	q := query.NewQueries(query.Deps{Getter: tr, Logger: query.NopLogger(), IsOS5: func() bool { return true }})
+	// Имитируем KeenOS 5.01 (ASC 2.0 без ASC 3.0): CPS/I1 требует awg_proxy, а обычный AWG 2.0 идёт нативным ASC.
+	q.SystemInfo.Adopt(ndms.Version{Release: "5.01.03.0-0"}, "test")
+	if err := ndmsinfo.Init(context.Background(), q.SystemInfo, time.Second); err != nil {
+		t.Fatalf("ndmsinfo.Init: %v", err)
+	}
+	t.Cleanup(ndmsinfo.Reset)
+
+	sc := command.NewSaveCoordinator(tr, nopPublisher{}, 500*time.Millisecond, 5*time.Second, 0, nil)
+	cmds := command.NewCommands(command.Deps{Poster: tr, Save: sc, Queries: q, IsOS5: func() bool { return true }})
+	op := nwg.NewOperator(q, cmds, tr, nil)
+	t.Cleanup(func() { op.Close(); tr.Close() })
+
+	s := &ServiceImpl{state: NewMockStateManager(), nwgOperator: op}
+	s.SetOrchestrator(orchestrator.New(nil, nil, op, nil, nil, nil))
+
+	oldPeerKey := "b2xkLXBlZXIta2V5LTMyLWJ5dGVzLXBhZGRpbmctMDE="
+	newPeerKey := "bmV3LXBlZXIta2V5LTMyLWJ5dGVzLXBhZGRpbmctMDI="
+	newPrivKey := "bmV3LXByaXYta2V5LTMyLWJ5dGVzLXBhZGRpbmctMDM="
+	newPSK := "bmV3LXBzay1rZXktMzItYnl0ZXMtcGFkZGluZy0wMDA0="
+
+	// old: I1 задан -> UsesProxyPath=true на 5.01.
+	old := &storage.AWGTunnel{
+		ID: "awg20", Name: "Proxy->ASC", Backend: "nativewg",
+		Interface: storage.AWGInterface{
+			PrivateKey:     "b2xkLXByaXYta2V5LTMyLWJ5dGVzLXBhZGRpbmctMDA=",
+			Address:        "10.2.0.2/32",
+			MTU:            1220,
+			AWGObfuscation: storage.AWGObfuscation{Jc: 3, Jmin: 20, Jmax: 50, H1: "1", H2: "2", H3: "3", H4: "4", I1: "<b 0102>"},
+		},
+		Peer: storage.AWGPeer{PublicKey: oldPeerKey, Endpoint: "185.1.1.1:51820", AllowedIPs: []string{"0.0.0.0/0"}},
+	}
+	// updated: I1 снят -> UsesProxyPath=false на 5.01 (ASC 2.0), при этом меняются PrivateKey, Peer.PublicKey и PSK.
+	updated := &storage.AWGTunnel{
+		ID: "awg20", Name: "Proxy->ASC", Backend: "nativewg",
+		Interface: storage.AWGInterface{
+			PrivateKey:     newPrivKey,
+			Address:        "10.9.0.2/32",
+			DNS:            "10.9.0.1",
+			MTU:            1220,
+			AWGObfuscation: storage.AWGObfuscation{Jc: 3, Jmin: 20, Jmax: 50, H1: "1", H2: "2", H3: "3", H4: "4"},
+		},
+		Peer: storage.AWGPeer{PublicKey: newPeerKey, PresharedKey: newPSK, Endpoint: "185.2.2.2:443", AllowedIPs: []string{"0.0.0.0/0"}},
+	}
+	if err := s.Update(context.Background(), old, updated); err != nil {
+		t.Fatalf("Update across UsesProxyPath flip failed: %v", err)
+	}
+	mu.Lock()
+	joined := strings.Join(batches, "\n")
+	mu.Unlock()
+	for _, want := range []string{newPrivKey, `"no":true`, oldPeerKey, newPeerKey, newPSK, "185.2.2.2:443", "10.9.0.2", "10.9.0.1"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("переход UsesProxyPath (awg_proxy -> ASC) обязан синхронизировать %q до Start: batches=%s", want, joined)
+		}
 	}
 }

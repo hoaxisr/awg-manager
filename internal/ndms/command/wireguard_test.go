@@ -508,3 +508,33 @@ func TestReplaceClientPeer_DirectTunnelKeepsConnectTrueAndFailsClosedOnRCError(t
 		t.Fatalf("expected 0 RCI POSTs on multi-peer refusal, got %d", len(posterMulti.Payloads()))
 	}
 }
+
+func TestWireguardCommands_SetPrivateKeyAndReplaceClientPeerWithPSK(t *testing.T) {
+	fg := query.NewFakeGetter()
+	fg.SetJSON("/show/interface/", `{"Wireguard6":{"id":"Wireguard6","type":"Wireguard"}}`)
+	fg.SetRC("Wireguard6", `{"wireguard":{"peer":[{"key":"SAME_PEER=","endpoint":{"address":"185.1.1.1:51820"},"connect":{"via":"Wireguard3"}}]}}`)
+	q := query.NewQueries(query.Deps{Getter: fg, Logger: query.NopLogger()})
+	poster := &fakePoster{}
+	sc := NewSaveCoordinator(poster, &fakePublisher{}, time.Hour, time.Hour, 0, nil)
+	cmds := NewWireguardCommands(poster, sc, q)
+
+	if err := cmds.SetPrivateKey(context.Background(), confirmed(t, "Wireguard6"), "NEW_PRIV_KEY="); err != nil {
+		t.Fatalf("SetPrivateKey: %v", err)
+	}
+	rawPK, _ := json.Marshal(poster.Payloads()[0])
+	if !strings.Contains(string(rawPK), `"private-key":"NEW_PRIV_KEY="`) {
+		t.Fatalf("SetPrivateKey payload некорректен: %s", rawPK)
+	}
+
+	// forceReplace=true должен удалять и пересоздавать пира с preshared-key даже если public key не изменился.
+	if err := cmds.ReplaceClientPeerWithPSK(context.Background(), confirmed(t, "Wireguard6"), "SAME_PEER=", "SAME_PEER=", "PSK_SECRET=", "185.2.2.2:443", "", 15, true); err != nil {
+		t.Fatalf("ReplaceClientPeerWithPSK: %v", err)
+	}
+	rawPeer, _ := json.Marshal(poster.Payloads()[len(poster.Payloads())-1])
+	sp := string(rawPeer)
+	for _, want := range []string{`"no":true`, `"preshared-key":"PSK_SECRET="`, `"address":"185.2.2.2:443"`, `"via":"Wireguard3"`, `"interval":15`} {
+		if !strings.Contains(sp, want) {
+			t.Fatalf("ReplaceClientPeerWithPSK не содержит %s: %s", want, sp)
+		}
+	}
+}

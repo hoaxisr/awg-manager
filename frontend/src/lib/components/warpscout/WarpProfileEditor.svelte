@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { Dropdown } from '$lib/components/ui';
-	import type { DropdownOption } from '$lib/components/ui';
-	import type { WarpProfile, WarpTargetMode, WarpTunnelRef } from '$lib/types/warpscout';
+	import { Dropdown, SegmentedControl } from '$lib/components/ui';
+	import type { DropdownOption, SegmentedOption } from '$lib/components/ui';
+	import type { ProtonSource, WarpProfile, WarpTargetMode, WarpTunnelRef } from '$lib/types/warpscout';
 	import WarpFiltersEditor from './WarpFiltersEditor.svelte';
 	import { LIMITS, modeLabel, targetKey, targetOptionDescription, targetSelectableFor } from './warpscoutUi';
 
@@ -10,9 +10,22 @@
 		profile: WarpProfile;
 		targets: WarpTunnelRef[];
 		idPrefix: string;
+		hasProtonFree?: boolean;
+		protonCustomCount?: number;
 	}
 
-	let { profile = $bindable(), targets, idPrefix }: Props = $props();
+	let {
+		profile = $bindable(),
+		targets,
+		idPrefix,
+		hasProtonFree = false,
+		protonCustomCount = 0,
+	}: Props = $props();
+
+	const protonSourceOptions: SegmentedOption<ProtonSource>[] = [
+		{ value: 'free', label: 'Бесплатный (Free)' },
+		{ value: 'custom', label: 'Мои конфиги' },
+	];
 
 	const MODE_ORDER: WarpTargetMode[] = ['kernel', 'native', 'system'];
 
@@ -48,10 +61,26 @@
 		const picked = targets.find((t) => t.mode === nextMode && t.id === nextId);
 		if (picked?.isProton && !picked.isWarp) {
 			profile.provider = 'proton';
+			if (!profile.protonSource) {
+				profile.protonSource = protonCustomCount > 0 && !hasProtonFree ? 'custom' : 'free';
+			}
+			profile.filters.excludeColos = [];
 		} else {
 			delete profile.provider;
+			delete profile.protonSource;
+			profile.filters.ports = [];
 		}
 	}
+	const selectedTarget = $derived(
+		targets.find(
+			(t) =>
+				targetKey(t.mode, t.id) ===
+				(profile.targetId ? targetKey(profile.targetMode, profile.targetId) : ''),
+		),
+	);
+	const isProtonProfile = $derived(
+		profile.provider === 'proton' || Boolean(selectedTarget?.isProton && !selectedTarget?.isWarp),
+	);
 </script>
 
 <div class="editor-drawer">
@@ -107,6 +136,38 @@
 			/>
 		</label>
 	</div>
+
+	{#if isProtonProfile}
+		<div class="proton-source-box">
+			<div class="proton-source-head">
+				<span class="proton-source-label">Источник ProtonVPN</span>
+				<SegmentedControl
+					value={profile.protonSource || 'free'}
+					options={protonSourceOptions}
+					ariaLabel="Источник ProtonVPN"
+					onchange={(v) => {
+						if (selectedTarget?.isProton && !selectedTarget?.isWarp) {
+							profile.provider = 'proton';
+						}
+						profile.protonSource = v;
+					}}
+				/>
+			</div>
+			<p class="proton-source-hint">
+				{#if (profile.protonSource || 'free') === 'custom'}
+					{#if protonCustomCount > 0}
+						Загружено личных конфигов: <b>{protonCustomCount}</b>. Автопилот переключает сохранённые .conf (включая ключи и адреса) и резервные порты Proton.
+					{:else}
+						Личные .conf не добавлены — загрузите их в блоке «ProtonVPN через WARP → Мои конфиги».
+					{/if}
+				{:else if !hasProtonFree}
+					Free-сессия не подключена — подключите её в блоке «ProtonVPN через WARP» или выберите «Мои конфиги».
+				{:else}
+					Используется автоматическая ротация серверов ProtonVPN Free.
+				{/if}
+			</p>
+		</div>
+	{/if}
 
 	<div class="editor-filters">
 		<WarpFiltersEditor bind:filters={profile.filters} {idPrefix} />
@@ -166,5 +227,32 @@
 		.target-col {
 			grid-column: 1 / -1;
 		}
+	}
+	.proton-source-box {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		padding: 0.45rem 0.6rem;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-sm);
+		background: var(--color-bg-primary);
+	}
+	.proton-source-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+	}
+	.proton-source-label {
+		font-size: 0.74rem;
+		font-weight: 500;
+		color: var(--color-text-secondary);
+	}
+	.proton-source-hint {
+		margin: 0;
+		font-size: 0.72rem;
+		line-height: 1.35;
+		color: var(--color-text-muted);
 	}
 </style>

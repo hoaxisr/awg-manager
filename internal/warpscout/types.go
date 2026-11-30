@@ -60,6 +60,10 @@ const (
 	ProviderWarp   = "warp"
 	ProviderProton = "proton"
 
+	// ProtonSource — источник конфигов для профиля ProtonVPN автопилота.
+	ProtonSourceFree   = "free"
+	ProtonSourceCustom = "custom"
+
 	// VerifyMode — режим проверки живого трафика через туннель.
 	VerifyModeWarp   = "warp"
 	VerifyModeProton = "proton"
@@ -166,7 +170,8 @@ type Filters struct {
 type Profile struct {
 	ID               string     `json:"id"`
 	Name             string     `json:"name"`
-	Provider         string     `json:"provider,omitempty"` // "" | "warp" | "proton"
+	Provider         string     `json:"provider,omitempty"`     // "" | "warp" | "proton"
+	ProtonSource     string     `json:"protonSource,omitempty"` // "" | "free" | "custom"
 	Enabled          bool       `json:"enabled"`
 	TargetMode       TargetMode `json:"targetMode"`
 	TargetID         string     `json:"targetId"`

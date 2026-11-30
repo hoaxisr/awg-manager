@@ -45,13 +45,25 @@ type CreateOptions struct {
 
 // SwapOptions — параметры подмены узла: помимо нового endpoint передают
 // протокол ("awg" | "wg") и текущую обфускацию сканера. Если Protocol == "",
-// обфускация туннеля не изменяется. PeerPublicKey задаётся при смене сервера
-// ProtonVPN (у каждого узла свой ключ).
+// обфускация туннеля не изменяется. При смене сервера Proton передаётся PeerPublicKey,
+// а при переключении между личными конфигами Proton могут меняться PrivateKey/Address/DNS/PresharedKey.
 type SwapOptions struct {
-	Protocol      string
-	AWG           AWGParams
-	PeerPublicKey string
-	VerifyMode    string
+	Protocol         string
+	AWG              AWGParams
+	PeerPublicKey    string
+	VerifyMode       string
+	PrivateKey       string
+	PresharedKey     string
+	SetPresharedKey  bool
+	AddressV4        string
+	DNSV4            string
+	SetDNS           bool
+	Keepalive        int
+	PrevPrivateKey   string
+	PrevPresharedKey string
+	PrevAddressV4    string
+	PrevDNSV4        string
+	PrevKeepalive    int
 }
 
 // TunnelKeyRef — облегчённая запись туннеля для проверки занятости ключей.
@@ -84,6 +96,22 @@ type TunnelOps interface {
 	SwapEndpoint(ctx context.Context, mode TargetMode, id, endpoint string, opts SwapOptions) error
 	// Rename переименовывает туннель (карточку и описание интерфейса в NDMS).
 	Rename(ctx context.Context, mode TargetMode, id, name string) error
+}
+
+// ProtonTunnelSecrets — клиентские секреты существующего туннеля для безопасного отката.
+type ProtonTunnelSecrets struct {
+	PrivateKey   string
+	PresharedKey string
+	AddressV4    string
+	DNSV4        string
+	Keepalive    int
+}
+
+// ProtonSecretReader — необязательный интерфейс TunnelOps для чтения локальных
+// секретов управляемого туннеля (Native WG / Kernel) напрямую из стора роутера,
+// чтобы автопилот мог откатить ключи/PSK/DNS даже после удаления исходного .conf.
+type ProtonSecretReader interface {
+	ReadProtonSecrets(ctx context.Context, mode TargetMode, id string) (ProtonTunnelSecrets, bool)
 }
 
 // WANResolver — имя ядра физического WAN по умолчанию; up=false — линк упал.
@@ -305,6 +333,7 @@ var (
 	ErrNotWarp      = errors.New("целевой туннель не является туннелем Cloudflare WARP")
 	ErrProtected    = errors.New("этот интерфейс защищён от изменений автопилотом")
 	ErrInvalidInput = errors.New("некорректные параметры")
+	ErrNotFound     = errors.New("не найдено")
 )
 
 // Service — сервис модуля.
@@ -1324,10 +1353,23 @@ func endpointHost(ep string) string {
 	if ep == "" {
 		return ""
 	}
-	if host, _, ok := strings.Cut(ep, ":"); ok {
-		return strings.TrimSpace(host)
+	if host, _, err := net.SplitHostPort(ep); err == nil {
+		h := strings.Trim(strings.TrimSpace(host), "[]")
+		if ip, perr := netip.ParseAddr(h); perr == nil {
+			return ip.String()
+		}
+		return h
 	}
-	return ep
+	if strings.Count(ep, ":") == 1 {
+		if host, _, ok := strings.Cut(ep, ":"); ok {
+			return strings.TrimSpace(host)
+		}
+	}
+	h := strings.Trim(ep, "[]")
+	if ip, perr := netip.ParseAddr(h); perr == nil {
+		return ip.String()
+	}
+	return h
 }
 
 // endpointIPv4 — адрес узла для exclude_endpoints сканера: тот принимает
@@ -1885,6 +1927,16 @@ func (s *Service) SaveConfig(ctx context.Context, in Config) (Config, error) {
 			p.Name = string(p.TargetMode) + ":" + p.TargetID
 		}
 		if !p.Enabled {
+			if p.Provider == "" && s.d.Tunnels != nil {
+				if ref, err := s.d.Tunnels.Get(ctx, p.TargetMode, p.TargetID); err == nil && ref != nil && ref.IsProton && !ref.IsWarp {
+					p.Provider = ProviderProton
+				}
+			}
+			if p.Provider == ProviderProton && p.ProtonSource == "" {
+				if rec, ok := s.d.Store.FindProtonTunnel(p.TargetMode, p.TargetID); ok && rec.Source != "" {
+					p.ProtonSource = rec.Source
+				}
+			}
 			continue
 		}
 		key := string(p.TargetMode) + "/" + p.TargetID
@@ -1901,6 +1953,11 @@ func (s *Service) SaveConfig(ctx context.Context, in Config) (Config, error) {
 				p.Provider = ProviderProton
 			}
 			var checkErr error
+			if p.Provider == ProviderProton && p.ProtonSource == "" {
+				if rec, ok := s.d.Store.FindProtonTunnel(p.TargetMode, p.TargetID); ok && rec.Source != "" {
+					p.ProtonSource = rec.Source
+				}
+			}
 			if p.Provider == ProviderProton {
 				checkErr = checkProtonTarget(ref)
 			} else {

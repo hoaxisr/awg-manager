@@ -17,6 +17,8 @@
 		watch?: WarpWatchStatus;
 		stats?: WarpProfileStats;
 		idPrefix: string;
+		hasProtonFree?: boolean;
+		protonCustomCount?: number;
 		onenable: (on: boolean) => void;
 		ondelete: () => void;
 		onresetstats?: () => void;
@@ -29,6 +31,8 @@
 		watch,
 		stats,
 		idPrefix,
+		hasProtonFree = false,
+		protonCustomCount = 0,
 		onenable,
 		ondelete,
 		onresetstats,
@@ -61,7 +65,7 @@
 				<span class="led {ledTone}" class:pulse={profile.enabled && view.tone === 'ok'} title={view.label}></span>
 				<span class="prof-name">{profile.name || m.warpscout_unnamed()}</span>
 				{#if isProtonProfile}
-					<Badge variant="info" size="xs">Proton</Badge>
+					<Badge variant="info" size="xs">{profile.protonSource === 'custom' ? 'Proton · Мои' : 'Proton'}</Badge>
 				{/if}
 
 				{#if tgt}
@@ -182,7 +186,7 @@
 	{/if}
 
 	{#if expanded}
-		<WarpProfileEditor bind:profile {targets} {idPrefix} />
+		<WarpProfileEditor bind:profile {targets} {idPrefix} {hasProtonFree} {protonCustomCount} />
 	{/if}
 </div>
 
