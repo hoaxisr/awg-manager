@@ -2619,3 +2619,35 @@ func TestKeenDNSCheckFollowsProxyGroupWithoutCloudHealthCheck(t *testing.T) {
 		t.Fatalf("expected KeenDNS check to follow the proxy group, got %+v", got)
 	}
 }
+
+// #1344: REDIRECT DNS с xfrms (без адреса) роняется ядром — такие интерфейсы в FEXT_DNS не идут,
+// а правило xfrms, оставшееся от прошлой версии демона, снимается при сборке цепочки.
+func TestServerDNSRedirectDropsXfrm(t *testing.T) {
+	iptSt := newFakeIptablesState()
+	SetExtIptablesRunner(iptSt.runner)
+	defer SetExtIptablesRunner(nil)
+	InvalidateOutputRoutingCache()
+	stale := "-i xfrms2 -p udp -m udp --dport 53 -j REDIRECT --to-ports 3553"
+	iptSt.mu.Lock()
+	iptSt.natChains["PREROUTING"] = []string{"-j FEXT_DNS"}
+	iptSt.natChains["FEXT_DNS"] = []string{stale}
+	iptSt.mu.Unlock()
+
+	in := []string{"xfrms2", "sstp+", "xfrms1"}
+	if err := reconcileServerDNSRedirect(context.Background(), in); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	iptSt.mu.Lock()
+	got := slices.Clone(iptSt.natChains["FEXT_DNS"])
+	iptSt.mu.Unlock()
+	want := []string{
+		"-i sstp+ -p udp -m udp --dport 53 -j REDIRECT --to-ports 3553",
+		"-i sstp+ -p tcp -m tcp --dport 53 -j REDIRECT --to-ports 3553",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("FEXT_DNS = %q, want %q", got, want)
+	}
+	if !slices.Equal(in, []string{"xfrms2", "sstp+", "xfrms1"}) {
+		t.Fatalf("input mutated: %v", in)
+	}
+}

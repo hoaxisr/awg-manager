@@ -702,12 +702,6 @@ func (op *Operator) getMonitorSnapshot(ctx context.Context, running, withClients
 		case "keenetic_l2tp":
 			c := fextDNS["l2tp+"]
 			return c[0], c[1]
-		case "keenetic_ikev2":
-			c := fextDNS["xfrms2"]
-			return c[0], c[1]
-		case "keenetic_ikev1":
-			c := fextDNS["xfrms1"]
-			return c[0], c[1]
 		case "keenetic_pptp":
 			c := fextDNS["vpn+"]
 			return c[0], c[1]

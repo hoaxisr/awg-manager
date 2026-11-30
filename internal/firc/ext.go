@@ -2753,7 +2753,16 @@ func ensureIptablesRule(ctx context.Context, table, chain string, ruleArgs ...st
 	return nil
 }
 
+// redirectableDNSIfaces отбрасывает интерфейсы без своего IPv4: REDIRECT подставляет адрес
+// входного интерфейса, а без адреса ядро пакет роняет. Это xfrms1/xfrms2 серверов IPsec
+// прошивки. DNS их клиентов на адрес из link (br0) перехватывает FIRC_DNSOR — на стенде
+// 5.02.B.4 сервер IKEv2 выдавал клиенту именно его; запрос на чужой DNS не перехватывается.
+func redirectableDNSIfaces(ifaces []string) []string {
+	return slices.DeleteFunc(slices.Clone(ifaces), func(i string) bool { return i == "xfrms1" || i == "xfrms2" })
+}
+
 func reconcileServerDNSRedirect(ctx context.Context, ifaces []string) error {
+	ifaces = redirectableDNSIfaces(ifaces)
 	var recErr error
 	hookExists, hookErr := checkIptablesRuleExists(ctx, "nat", "PREROUTING", "-j", "FEXT_DNS")
 	recErr = errors.Join(recErr, hookErr)
@@ -2789,6 +2798,11 @@ func reconcileServerDNSRedirect(ctx context.Context, ifaces []string) error {
 	}
 
 	if err := runIptables(ctx, "-t", "nat", "-N", "FEXT_DNS"); err != nil {
+		return errors.Join(recErr, err)
+	}
+	// Цепочка собирается заново: правила интерфейса, выбывшего из списка (в том числе
+	// оставшиеся от прошлой версии демона), иначе переживают смену состава.
+	if err := runIptables(ctx, "-t", "nat", "-F", "FEXT_DNS"); err != nil {
 		return errors.Join(recErr, err)
 	}
 	for _, iface := range ifaces {
