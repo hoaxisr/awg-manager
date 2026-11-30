@@ -14,7 +14,7 @@ func TestReconcile_ManualStopWithoutInterceptionDoesNotEnable(t *testing.T) {
 	store := storage.NewSettingsStore(t.TempDir())
 	if err := store.Update(func(s *storage.Settings) error {
 		s.SingboxManuallyStopped = true
-		s.SingboxRouter = storage.SingboxRouterSettings{Enabled: true, RoutingMode: "tproxy", DeviceMode: "all"}
+		s.SingboxRouter = storage.SingboxRouterSettings{Enabled: true, RoutingMode: "tproxy", DeviceMode: "all", WANAutoDetect: true}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
