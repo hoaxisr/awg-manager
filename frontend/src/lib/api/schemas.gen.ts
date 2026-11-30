@@ -1736,6 +1736,17 @@ const api_SingboxRouterDesyncProbeResult: v.GenericSchema = v.looseObject({
 	tls_version: v.optional(v.nullable(v.number())),
 });
 
+const api_SingboxRouterDesyncProfile: v.GenericSchema = v.looseObject({
+	name: v.optional(v.nullable(v.string())),
+	number: v.optional(v.nullable(v.number())),
+	preset: v.optional(v.nullable(v.string())),
+});
+
+const api_SingboxRouterDesyncProfilesResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.array(v.lazy(() => api_SingboxRouterDesyncProfile)))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
 const api_SingboxRouterDesyncScanResponse: v.GenericSchema = v.looseObject({
 	data: v.optional(v.nullable(v.array(v.lazy(() => api_SingboxRouterDesyncScanRow)))),
 	success: v.optional(v.nullable(v.boolean())),
@@ -3903,6 +3914,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /singbox/router/bypass-set/status": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_BypassSetStatusData))),
 })]),
+	"GET /singbox/router/desync/profiles": v.lazy(() => api_SingboxRouterDesyncProfilesResponse),
 	"GET /singbox/router/dns/chain-preset": v.lazy(() => api_SingboxDNSChainPresetResponse),
 	"GET /singbox/router/dns/globals": v.lazy(() => api_SingboxDNSGlobalsResponse),
 	"GET /singbox/router/dns/rewrites/list": v.lazy(() => api_SingboxDNSRewritesListResponse),

@@ -556,6 +556,19 @@ type SingboxRouterDesyncProbeResponse struct {
 	Data    SingboxRouterDesyncProbeResult `json:"data"`
 }
 
+// SingboxRouterDesyncProfile — профиль Zapret из `awgm-box desync profiles`.
+type SingboxRouterDesyncProfile struct {
+	Number int    `json:"number" example:"1"`
+	Name   string `json:"name" example:"TLS fake + multisplit"`
+	Preset string `json:"preset" example:"zapret-1"`
+}
+
+// SingboxRouterDesyncProfilesResponse is the envelope for GET /singbox/router/desync/profiles.
+type SingboxRouterDesyncProfilesResponse struct {
+	Success bool                         `json:"success" example:"true"`
+	Data    []SingboxRouterDesyncProfile `json:"data"`
+}
+
 // SingboxRouterDesyncScanRow — одна строка серии «Подобрать».
 type SingboxRouterDesyncScanRow struct {
 	Label  string                         `json:"label" example:"split"`

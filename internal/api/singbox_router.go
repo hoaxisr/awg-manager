@@ -30,6 +30,7 @@ type SingboxRouterHandler struct {
 	// teardown объектов при работающем сателлите отвечают 409.
 	autolistRunning func(r *http.Request) bool
 	bus             *events.Bus
+	profiles        desyncProfileCache
 }
 
 // SetEventBus wires the SSE event bus. Нужен странице серверов: она читает

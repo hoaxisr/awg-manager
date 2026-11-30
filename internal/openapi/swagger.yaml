@@ -4941,6 +4941,28 @@ definitions:
       tls_version:
         type: integer
     type: object
+  api.SingboxRouterDesyncProfile:
+    properties:
+      name:
+        example: TLS fake + multisplit
+        type: string
+      number:
+        example: 1
+        type: integer
+      preset:
+        example: zapret-1
+        type: string
+    type: object
+  api.SingboxRouterDesyncProfilesResponse:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/api.SingboxRouterDesyncProfile'
+        type: array
+      success:
+        example: true
+        type: boolean
+    type: object
   api.SingboxRouterDesyncScanResponse:
     properties:
       data:
@@ -17841,6 +17863,31 @@ paths:
       security:
       - CookieAuth: []
       summary: Probe a desync strategy
+      tags:
+      - singbox-router
+  /singbox/router/desync/profiles:
+    get:
+      description: Number, name and preset of every profile from `awgm-box desync
+        profiles`. Cached until the binary changes. 500 when the core has no such
+        command or is not installed.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SingboxRouterDesyncProfilesResponse'
+        "405":
+          description: Method Not Allowed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: List desync Zapret profiles
       tags:
       - singbox-router
   /singbox/router/desync/scan:
