@@ -258,7 +258,7 @@ static firc_dns_msg_t *empty_a(void) {
     return msg;
 }
 
-static firc_dns_msg_t *follow_up(const uint8_t *addr, uint32_t ttl) {
+static firc_dns_msg_t *follow_up_for(const char *const *q, size_t nq, const uint8_t *addr, uint32_t ttl) {
     uint8_t buf[512];
     size_t p = 0;
     buf[p++] = 0x12; buf[p++] = 0x34;
@@ -267,11 +267,11 @@ static firc_dns_msg_t *follow_up(const uint8_t *addr, uint32_t ttl) {
     buf[p++] = 0x00; buf[p++] = (uint8_t)(addr != NULL ? 1 : 0);
     buf[p++] = 0x00; buf[p++] = 0x00;
     buf[p++] = 0x00; buf[p++] = 0x00;
-    p = put_name(buf, p, k_ntc, 3);
+    p = put_name(buf, p, q, nq);
     buf[p++] = 0x00; buf[p++] = FIRC_DNS_TYPE_AAAA;
     buf[p++] = 0x00; buf[p++] = 0x01;
     if (addr != NULL) {
-        p = put_name(buf, p, k_ntc, 3);
+        p = put_name(buf, p, q, nq);
         buf[p++] = 0x00; buf[p++] = FIRC_DNS_TYPE_AAAA;
         buf[p++] = 0x00; buf[p++] = 0x01;
         buf[p++] = (uint8_t)(ttl >> 24); buf[p++] = (uint8_t)(ttl >> 16);
@@ -283,6 +283,10 @@ static firc_dns_msg_t *follow_up(const uint8_t *addr, uint32_t ttl) {
     firc_dns_msg_t *msg = NULL;
     if (firc_dns_msg_parse(buf, p, &msg) != FIRC_OK) { abort(); }
     return msg;
+}
+
+static firc_dns_msg_t *follow_up(const uint8_t *addr, uint32_t ttl) {
+    return follow_up_for(k_ntc, 3, addr, ttl);
 }
 
 static bool cross_for(void *ud, firc_id_t group_id) {
@@ -471,6 +475,64 @@ TEST servfails_for_a_dns_owner_never_count_as_an_upstream_outage(void) {
     PASS();
 }
 
+TEST a_no_fakeip_owner_returns_real_answer_without_minting(void) {
+    firc_event_reset_for_test();
+    firc_config_t cfg = make_cfg();
+    add_group(&cfg, 5, "vowifi", FIRC_RULE_NAMESPACE, "3gppnetwork.org");
+    cfg.groups[0]->resolve.tunnel = false;
+    cfg.groups[0]->resolve.no_fakeip = true;
+    /* Lower catch-all group matching the same domain must never intercept it. */
+    add_group(&cfg, 6, "global", FIRC_RULE_NAMESPACE, "3gppnetwork.org");
+    /* Control routed group with no_fakeip=false so tap coverage check proves positive baseline. */
+    add_group(&cfg, 7, "proxy", FIRC_RULE_NAMESPACE, "example.com");
+    rw_fixture_t f;
+    rw_up_cfg(&f, cfg, 64);
+    firc_ip_t client = {{10, 10, 0, 2}, 4};
+    static const char *const k_vowifi[] = {"epdg", "epc", "mnc001", "mcc250", "pub", "3gppnetwork", "org"};
+    firc_dns_msg_t *msg = plain_answer(k_vowifi, 7, 0);
+    ASSERT(msg != NULL);
+    bool changed = true;
+    ASSERT_EQ((int)FIRC_DNS_PASS,
+              (int)firc_dns_pipeline_handle_message_from(f.p, msg, 1000, &client,
+                                                         FIRC_DNS_RESOLVER_UPSTREAM, &changed));
+    ASSERT_FALSE(changed);
+    ASSERT_MEM_EQ("\x5d\xb8\xd8\x22", msg->answers[0].rdata, 4);
+    seen_t seen;
+    seen_from(f.pool, &seen);
+    ASSERT_EQ_FMT((size_t)0, seen.n, "%zu");
+    firc_dns_msg_free(msg);
+
+    /* Cross-answer for no_fakeip group also skips FakeIP issuance. */
+    firc_dns_msg_t *empty = plain_answer(k_vowifi, 7, 0);
+    free(empty->answers[0].rdata);
+    empty->n_answers = 0;
+    firc_dns_msg_t *aaaa = follow_up_for(k_vowifi, 7, k_ntc_v6, 600);
+    changed = true;
+    ASSERT_EQ((int)FIRC_DNS_PASS,
+              (int)firc_dns_pipeline_cross_answer(f.p, empty, aaaa, 1000, &client,
+                                                  FIRC_DNS_RESOLVER_UPSTREAM, &changed));
+    ASSERT_FALSE(changed);
+    ASSERT_EQ_FMT((size_t)0, empty->n_answers, "%zu");
+    seen_from(f.pool, &seen);
+    ASSERT_EQ_FMT((size_t)0, seen.n, "%zu");
+    firc_dns_msg_free(empty);
+    firc_dns_msg_free(aaaa);
+
+    /* Tap judge must never emit a FakeIP bypass finding for a no_fakeip group. */
+    firc_tap_ctx_t tap = {
+        .snap = firc_dns_pipeline_snapshot(f.p),
+        .pipeline = f.p,
+        .recall = firc_dns_pipeline_recall(f.p),
+    };
+    firc_ip_t real_dst = {{93, 184, 216, 34}, 4};
+    firc_tap_find_t tap_find;
+    ASSERT_FALSE(firc_tap_judge_sni(&tap, &client, &real_dst,
+                                    "epdg.epc.mnc001.mcc250.pub.3gppnetwork.org", &tap_find));
+    ASSERT(firc_tap_judge_sni(&tap, &client, &real_dst, "www.example.com", &tap_find));
+    rw_down(&f);
+    PASS();
+}
+
 int main(int argc, char **argv)
 {
     GREATEST_MAIN_BEGIN();
@@ -481,5 +543,6 @@ int main(int argc, char **argv)
     RUN_TEST(a_dns_owners_nxdomain_is_journalled_dns_only);
     RUN_TEST(a_cross_answer_for_a_dns_owner_issues_no_fake);
     RUN_TEST(servfails_for_a_dns_owner_never_count_as_an_upstream_outage);
+    RUN_TEST(a_no_fakeip_owner_returns_real_answer_without_minting);
     GREATEST_MAIN_END();
 }

@@ -41,6 +41,10 @@ var ErrCandidateDomainRequired = errors.New("firc: candidate domain is required"
 // ErrCandidateGroupDNSOnly is returned when the target group of a candidate answers DNS only: there is no outbound to route into.
 var ErrCandidateGroupDNSOnly = errors.New("firc: the group only answers DNS: nothing to route its names into")
 
+// ErrCandidateGroupIneligible is returned when the target group cannot accept autolist rules
+// (managed VoWiFi bypass group, noFakeip group, or DNS block group).
+var ErrCandidateGroupIneligible = errors.New("firc: target group cannot accept autolist rules (VoWiFi, noFakeip, or block)")
+
 // ErrCandidateGroupRequired is returned when adding a confirmed autolist candidate without an explicit target group.
 var ErrCandidateGroupRequired = errors.New("firc: target groupId is required for confirmed candidate add")
 
@@ -1229,6 +1233,10 @@ func (o *Operator) EnsureConfigFiles() error {
 	if _, err := os.Stat(confPath); err == nil {
 		return nil
 	}
+	listenAddr := o.dnsProxyAddr
+	if listenAddr == "" || listenAddr == DefaultDNSProxyAddr {
+		listenAddr = "[::]"
+	}
 	content := fmt.Sprintf(`version: "1.0"
 app:
   logLevel: info
@@ -1239,12 +1247,12 @@ app:
       port: 8880
   dnsProxy:
     host:
-      address: %s
+      address: %q
       port: %d
     disableRemap53: false
   fakeip:
     v4Pool: 198.18.0.0/15
-`, o.dnsProxyAddr, o.dnsProxyPort)
+`, listenAddr, o.dnsProxyPort)
 	return atomicWriteYAMLFile(confPath, []byte(content), 0644)
 }
 
@@ -1463,21 +1471,50 @@ func (o *Operator) startRuntime(ctx context.Context) error {
 		return startHook(ctx)
 	}
 
-	if o.IsRunning(ctx) {
-		o.ensureExtWatchdog()
-		rCtx, cancel := context.WithTimeout(o.extWatchdogContext(), 15*time.Second)
-		err := o.reconcileExtOnStartLocked(rCtx)
-		cancel()
-		if err != nil {
-			return err
-		}
-		return nil
-	}
+	o.ensureDefaultBypassExtConfig()
+
 	if err := o.EnsureConfigFiles(); err != nil {
 		return err
 	}
-	if err := o.ensureRemapListenAddr(); err != nil {
+	upgradedWildcard, err := o.ensureRemapListenAddrWithStatus()
+	if err != nil {
 		o.log.Warn("firc: remap53 listen address check failed", "error", err)
+	}
+	confBytes, _ := os.ReadFile(o.ConfigPath())
+	remapDisabled := isRemap53DisabledInConf(confBytes)
+
+	if o.IsRunning(ctx) {
+		needWildcardRestart := upgradedWildcard && !remapDisabled
+		wantWildcard := o.dnsProxyAddr == "" || o.dnsProxyAddr == DefaultDNSProxyAddr
+		if !needWildcardRestart && wantWildcard && !remapDisabled {
+			if st, sErr := o.Client().GetSettings(ctx); sErr == nil && st != nil {
+				if addr, ok := st.Settings["app.dnsProxy.host.address"].(string); ok && isLoopbackListen(addr) {
+					needWildcardRestart = true
+				}
+			}
+		}
+		if needWildcardRestart {
+			if o.ValidateBinaries() == nil {
+				o.log.Info("restarting running fircd after upgrading dnsProxy bind address to [::]")
+				_ = o.stopRuntime(ctx)
+			} else {
+				_, _ = o.Client().PutSettings(ctx, map[string]interface{}{"app.dnsProxy.host.address": remapListenAddr})
+				o.ensureExtWatchdog()
+				rCtx, cancel := context.WithTimeout(o.extWatchdogContext(), 15*time.Second)
+				err := o.reconcileExtOnStartLocked(rCtx)
+				cancel()
+				return err
+			}
+		} else {
+			o.ensureExtWatchdog()
+			rCtx, cancel := context.WithTimeout(o.extWatchdogContext(), 15*time.Second)
+			err := o.reconcileExtOnStartLocked(rCtx)
+			cancel()
+			if err != nil {
+				return err
+			}
+			return nil
+		}
 	}
 
 	var initOut []byte
@@ -2027,12 +2064,59 @@ func (o *Operator) applyGroupsWithPrevLocked(ctx context.Context, groups []Group
 	ext = withNextGroupLinks(ext, groups, prevGroups, links)
 	groups = keepOmittedFallback(groups, prevGroups)
 	groups, _ = o.syncGroupsWithExt(ctx, groups, ext)
+	return o.applyGroupsWithExtTransactionLocked(ctx, groups, prevGroups, running, links, ext, ext, nil)
+}
 
+// applyGroupsWithExtTransactionLocked persists groups.yaml and reconciles runtime fircd groups and netfilter
+// under mutationMu, rolling back groups.yaml, runtime groups, netfilter (with prevExt), and optional
+// awgm-ext.json snapshot on failure.
+func (o *Operator) applyGroupsWithExtTransactionLocked(
+	ctx context.Context,
+	groups []Group,
+	prevGroups []Group,
+	running bool,
+	links map[string]string,
+	ext ExtConfig,
+	prevExt ExtConfig,
+	extRollbackFn func(full bool) error,
+) ([]Group, error) {
+	restoreExt := func(full bool) error {
+		if extRollbackFn == nil {
+			return nil
+		}
+		return extRollbackFn(full)
+	}
 	snap, err := captureFileSnapshot(o.GroupsPath(), 0644)
 	if err != nil {
+		if rbErr := restoreExt(false); rbErr != nil {
+			reason := fmt.Sprintf("ApplyGroups snapshot rollback failed (ext=%v)", rbErr)
+			persistErr := o.SetRecoveryRequiredWithMeta(RecoveryMarker{
+				Reason:         reason,
+				TransitionID:   fmt.Sprintf("apply-groups-%d", time.Now().UnixNano()),
+				TargetEngine:   "firc",
+				PreviousEngine: "firc",
+				FailedStep:     "snapshot_groups_yaml_rollback",
+				LastCompleted:  "save_ext_json",
+			})
+			return nil, errors.Join(fmt.Errorf("snapshot groups.yaml: %w", err), fmt.Errorf("%w: %s", ErrRecoveryRequired, reason), rbErr, persistErr)
+		}
 		return nil, fmt.Errorf("snapshot groups.yaml: %w", err)
 	}
 	if err := o.SaveGroupsFile(groups); err != nil {
+		fileErr := restoreFileSnapshot(snap)
+		extErr := restoreExt(false)
+		if fileErr != nil || extErr != nil {
+			reason := fmt.Sprintf("ApplyGroups save rollback failed (file=%v, ext=%v)", fileErr, extErr)
+			persistErr := o.SetRecoveryRequiredWithMeta(RecoveryMarker{
+				Reason:         reason,
+				TransitionID:   fmt.Sprintf("apply-groups-%d", time.Now().UnixNano()),
+				TargetEngine:   "firc",
+				PreviousEngine: "firc",
+				FailedStep:     "save_groups_yaml_rollback",
+				LastCompleted:  "snapshot_groups_yaml",
+			})
+			return nil, errors.Join(fmt.Errorf("save groups.yaml: %w", err), fmt.Errorf("%w: %s", ErrRecoveryRequired, reason), fileErr, extErr, persistErr)
+		}
 		return nil, fmt.Errorf("save groups.yaml: %w", err)
 	}
 	if running {
@@ -2051,10 +2135,11 @@ func (o *Operator) applyGroupsWithPrevLocked(ctx context.Context, groups []Group
 				causeErr = fmt.Errorf("sync groups with fircd: %w", syncErr)
 			}
 			_, rtErr := o.SyncGroupsRuntimeOnly(ctx, prevGroups)
-			nfRbErr := o.ReconcileExtNetfilterStrict(ctx, ext, prevGroups)
+			nfRbErr := o.ReconcileExtNetfilterStrict(ctx, prevExt, prevGroups)
 			fileErr := restoreFileSnapshot(snap)
-			if fileErr != nil || rtErr != nil || nfRbErr != nil {
-				reason := fmt.Sprintf("ApplyGroups rollback failed (file=%v, runtime=%v, netfilter=%v)", fileErr, rtErr, nfRbErr)
+			extErr := restoreExt(true)
+			if fileErr != nil || rtErr != nil || nfRbErr != nil || extErr != nil {
+				reason := fmt.Sprintf("ApplyGroups rollback failed (file=%v, ext=%v, runtime=%v, netfilter=%v)", fileErr, extErr, rtErr, nfRbErr)
 				persistErr := o.SetRecoveryRequiredWithMeta(RecoveryMarker{
 					Reason:         reason,
 					TransitionID:   fmt.Sprintf("apply-groups-%d", time.Now().UnixNano()),
@@ -2067,6 +2152,7 @@ func (o *Operator) applyGroupsWithPrevLocked(ctx context.Context, groups []Group
 					causeErr,
 					fmt.Errorf("%w: %s", ErrRecoveryRequired, reason),
 					fileErr,
+					extErr,
 					rtErr,
 					nfRbErr,
 					persistErr,
@@ -2077,10 +2163,11 @@ func (o *Operator) applyGroupsWithPrevLocked(ctx context.Context, groups []Group
 		if len(updated) > 0 {
 			if saveErr := o.SaveGroupsFile(updated); saveErr != nil {
 				_, rtErr := o.SyncGroupsRuntimeOnly(ctx, prevGroups)
-				nfRbErr := o.ReconcileExtNetfilterStrict(ctx, ext, prevGroups)
+				nfRbErr := o.ReconcileExtNetfilterStrict(ctx, prevExt, prevGroups)
 				fileErr := restoreFileSnapshot(snap)
-				if fileErr != nil || rtErr != nil || nfRbErr != nil {
-					reason := fmt.Sprintf("ApplyGroups post-sync save rollback failed (file=%v, runtime=%v, netfilter=%v)", fileErr, rtErr, nfRbErr)
+				extErr := restoreExt(true)
+				if fileErr != nil || rtErr != nil || nfRbErr != nil || extErr != nil {
+					reason := fmt.Sprintf("ApplyGroups post-sync save rollback failed (file=%v, ext=%v, runtime=%v, netfilter=%v)", fileErr, extErr, rtErr, nfRbErr)
 					persistErr := o.SetRecoveryRequiredWithMeta(RecoveryMarker{
 						Reason:         reason,
 						TransitionID:   fmt.Sprintf("apply-groups-%d", time.Now().UnixNano()),
@@ -2093,6 +2180,7 @@ func (o *Operator) applyGroupsWithPrevLocked(ctx context.Context, groups []Group
 						fmt.Errorf("save canonical groups.yaml after sync: %w", saveErr),
 						fmt.Errorf("%w: %s", ErrRecoveryRequired, reason),
 						fileErr,
+						extErr,
 						rtErr,
 						nfRbErr,
 						persistErr,
@@ -2191,6 +2279,9 @@ func (o *Operator) AddConfirmedCandidate(ctx context.Context, domain, groupID st
 
 	if groups[targetIdx].IsDNSOnly() {
 		return nil, "", fmt.Errorf("%w: %s", ErrCandidateGroupDNSOnly, groupID)
+	}
+	if !IsGroupAutolistEligible(groups[targetIdx]) {
+		return nil, "", fmt.Errorf("%w: %s", ErrCandidateGroupIneligible, groupID)
 	}
 
 	resolvedGroupID := groups[targetIdx].ID

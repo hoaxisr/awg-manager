@@ -141,8 +141,8 @@
         id="firc-dns-host-addr"
         class="inp mono"
         type="text"
-        placeholder="0.0.0.0"
-        value={strVal('app.dnsProxy.host.address', '0.0.0.0')}
+        placeholder="[::]"
+        value={strVal('app.dnsProxy.host.address', '[::]')}
         oninput={(e) => setField('app.dnsProxy.host.address', (e.currentTarget as HTMLInputElement).value)}
       />
     </div>

@@ -17,6 +17,7 @@
     normalizeProxyGroupForSave,
     proxyGroupsDraft,
     proxyGroupsDraftError,
+    stripUnconfiguredBypassFields,
     type FircGroupsRuntime,
   } from '$lib/utils/fircGroups';
   import { openFircMigrationModal } from '$lib/stores/fircMigrationModal';
@@ -25,6 +26,7 @@
   import FircSettingsServiceBar from './FircSettingsServiceBar.svelte';
   import FircSettingsKeenDnsSection from './FircSettingsKeenDnsSection.svelte';
   import FircSettingsInboundServers from './FircSettingsInboundServers.svelte';
+  import FircSettingsBypassSection from './FircSettingsBypassSection.svelte';
   import FircSettingsDaemonSections from './FircSettingsDaemonSections.svelte';
   import FircProxyGroupsModal from './FircProxyGroupsModal.svelte';
   import { createFircProbes } from './fircProbes.svelte';
@@ -39,6 +41,11 @@
       freeTurnServer: false,
       vlessXhttpServer: false,
     },
+    bypassPresets: [],
+    bypassExtraPorts: [],
+    bypassExtraSubnets: [],
+    bypassDomains: [],
+    bypassConfigured: false,
   };
 
   let status = $state<FircStatus | null>(null);
@@ -117,6 +124,11 @@
         freeTurnServer: enabled.includes('freeturn_server'),
         vlessXhttpServer: enabled.includes('vless_xhttp_server'),
       },
+      bypassPresets: Array.isArray(raw.bypassPresets) ? [...raw.bypassPresets] : [],
+      bypassExtraPorts: Array.isArray(raw.bypassExtraPorts) ? [...raw.bypassExtraPorts] : [],
+      bypassExtraSubnets: Array.isArray(raw.bypassExtraSubnets) ? [...raw.bypassExtraSubnets] : [],
+      bypassDomains: Array.isArray(raw.bypassDomains) ? [...raw.bypassDomains] : [],
+      bypassConfigured: Boolean(raw.bypassConfigured),
     };
   }
 
@@ -239,7 +251,7 @@
         pendingRestart = res?.pendingRestart ?? [];
       }
       if (extDirty) {
-        const savedExt = await api.fircSaveExt(extConfig);
+        const savedExt = await api.fircSaveExt(stripUnconfiguredBypassFields(extConfig));
         if (Array.isArray(savedExt.availableServers) && savedExt.availableServers.length > 0) {
           availableServers = savedExt.availableServers;
         }
@@ -305,6 +317,8 @@
         enabledServers={extConfig.serverRouting.enabledServers ?? []}
         ontoggle={toggleInboundServer}
       />
+
+      <FircSettingsBypassSection bind:extConfig />
 
       <FircSettingsDaemonSections {settings} onfield={setField} />
     </div>

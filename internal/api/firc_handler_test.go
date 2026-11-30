@@ -2532,3 +2532,211 @@ func TestFircV1Proxy_SystemInterfaces_EnrichesWANAndNamesFromNDMS(t *testing.T) 
 		t.Fatalf("expected fail-open 200 when ListNDMSInterfaces fails, got %d: %s", recErr.Code, recErr.Body.String())
 	}
 }
+
+func TestFircHandler_ExtBypassAndNoFakeIPRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	op := firc.NewOperator(firc.Options{ConfigDir: dir, InboundPort: 1099})
+	op.SetNetfilterStrictHook(func(context.Context, firc.ExtConfig, []firc.Group) error { return nil })
+
+	h := NewFircHandler(op)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux, func(next http.HandlerFunc) http.HandlerFunc { return next })
+
+	// 1. GET /api/firc/ext without saved bypass reports inactive bypass aligned with runtime.
+	getExt := httptest.NewRecorder()
+	mux.ServeHTTP(getExt, httptest.NewRequest(http.MethodGet, "/api/firc/ext", nil))
+	if getExt.Code != http.StatusOK {
+		t.Fatalf("GET /api/firc/ext status=%d body=%s", getExt.Code, getExt.Body.String())
+	}
+	var extEnv struct {
+		Data firc.ExtConfig `json:"data"`
+	}
+	if err := json.Unmarshal(getExt.Body.Bytes(), &extEnv); err != nil {
+		t.Fatalf("unmarshal GET /api/firc/ext: %v", err)
+	}
+	if len(extEnv.Data.BypassPresets) != 0 || extEnv.Data.BypassConfigured {
+		t.Fatalf("expected unconfigured GET /api/firc/ext to report inactive bypass, got %+v", extEnv.Data)
+	}
+
+	// 1b. PUT /api/firc/ext rejects invalid bypass port (400).
+	badPortRec := httptest.NewRecorder()
+	mux.ServeHTTP(badPortRec, httptest.NewRequest(http.MethodPut, "/api/firc/ext", strings.NewReader(`{"bypassConfigured":true,"bypassExtraPorts":["99999 UDP"]}`)))
+	if badPortRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid bypassExtraPorts, got %d (%s)", badPortRec.Code, badPortRec.Body.String())
+	}
+
+	// 2. PUT /api/firc/ext persists custom bypass fields and triggers VoWiFi group creation.
+	putBody := `{
+  "proxyGroups": [],
+  "keenDnsCloud": {"enabled": false},
+  "serverRouting": {"enabledServers": ["awg_server"], "awgServer": true},
+  "bypassConfigured": true,
+  "bypassPresets": ["vowifi", "ntp"],
+  "bypassExtraPorts": ["51820 UDP"],
+  "bypassExtraSubnets": ["192.168.50.0/24"],
+  "bypassDomains": ["ims.example.com"]
+}`
+	putExt := httptest.NewRecorder()
+	mux.ServeHTTP(putExt, httptest.NewRequest(http.MethodPut, "/api/firc/ext", strings.NewReader(putBody)))
+	if putExt.Code != http.StatusOK {
+		t.Fatalf("PUT /api/firc/ext status=%d body=%s", putExt.Code, putExt.Body.String())
+	}
+
+	// 3. PUT & GET /api/firc/groups round-trips resolve.noFakeip and preserves VoWiFi group at index 0.
+	putGrps := `{
+  "groups": [
+    {
+      "id": "aabbccdd",
+      "name": "DirectCustom",
+      "interface": "eth3",
+      "enable": true,
+      "resolve": {"tunnel": false, "noFakeip": true},
+      "rules": [{"id": "11223344", "type": "namespace", "rule": "direct.example.com", "enable": true}]
+    }
+  ]
+}`
+	grpRec := httptest.NewRecorder()
+	mux.ServeHTTP(grpRec, httptest.NewRequest(http.MethodPut, "/api/firc/groups", strings.NewReader(putGrps)))
+	if grpRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/firc/groups status=%d body=%s", grpRec.Code, grpRec.Body.String())
+	}
+	var grpEnv struct {
+		Data []firc.Group `json:"data"`
+	}
+	if err := json.Unmarshal(grpRec.Body.Bytes(), &grpEnv); err != nil {
+		t.Fatalf("unmarshal PUT /api/firc/groups: %v", err)
+	}
+	if len(grpEnv.Data) != 2 || grpEnv.Data[0].ID != firc.VoWiFiGroupID || !grpEnv.Data[0].Resolve.NoFakeIP {
+		t.Fatalf("expected managed VoWiFi group with noFakeip=true at index 0, got %+v", grpEnv.Data)
+	}
+	if !grpEnv.Data[1].Resolve.NoFakeIP {
+		t.Fatalf("expected custom group resolve.noFakeip=true preserved, got %+v", grpEnv.Data[1].Resolve)
+	}
+
+	// 4. PUT /api/firc/ext returns 409 Conflict when recovery_required is set.
+	recDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(recDir, "recovery-state.json"), []byte(`{"required":true,"reason":"locked"}`), 0644); err != nil {
+		t.Fatalf("write recovery-state.json: %v", err)
+	}
+	recH := NewFircHandler(firc.NewOperator(firc.Options{ConfigDir: recDir}))
+	recMux := http.NewServeMux()
+	recH.RegisterRoutes(recMux, func(next http.HandlerFunc) http.HandlerFunc { return next })
+	confRec := httptest.NewRecorder()
+	recMux.ServeHTTP(confRec, httptest.NewRequest(http.MethodPut, "/api/firc/ext", strings.NewReader(`{"bypassConfigured":true,"bypassPresets":["vowifi"]}`)))
+	if confRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on PUT /api/firc/ext during recovery_required, got %d (%s)", confRec.Code, confRec.Body.String())
+	}
+}
+
+func TestFircHandler_AutolistSkipsVoWiFiAndNoFakeIP(t *testing.T) {
+	dir := t.TempDir()
+	tunnelOff := false
+	tunnelOn := true
+	ineligible := []firc.Group{
+		{ID: firc.VoWiFiGroupID, Name: "VoWiFi", Interface: firc.GroupInterface{"eth3"}, Enable: true, Resolve: firc.GroupResolve{Tunnel: &tunnelOff, NoFakeIP: true}},
+		{ID: "aabbccdd", Name: "DirectCustom", Interface: firc.GroupInterface{"eth3"}, Enable: true, Resolve: firc.GroupResolve{Tunnel: &tunnelOff, NoFakeIP: true}},
+		{ID: "aabbccde", Name: "AdsBlock", Interface: firc.GroupInterface{"block"}, Enable: true, Block: "null"},
+	}
+	groups := ineligible
+	var savedAutolistGroup string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/system" || r.URL.Path == "/api/v1/system/netfilter"):
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/groups"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"groups": groups})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/system/settings":
+			_, _ = w.Write([]byte(`{"settings":{"app.dnsProxy.unmatchedTtl":300}}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/system/settings":
+			var body struct {
+				Settings map[string]any `json:"settings"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if g, ok := body.Settings["app.autolist.group"].(string); ok {
+				savedAutolistGroup = g
+			}
+			_, _ = w.Write([]byte(`{"applied":["app.autolist.enabled"]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/system/autolist":
+			_, _ = w.Write([]byte(`{"enabled":true,"group":"` + savedAutolistGroup + `","candidates":[],"addresses":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	op := firc.NewOperator(firc.Options{ConfigDir: dir, InboundPort: 1099})
+	op.SetClient(firc.NewHTTPClient(srv.URL, srv.Client()))
+	if err := op.SaveGroupsFile(groups); err != nil {
+		t.Fatalf("SaveGroupsFile: %v", err)
+	}
+	h := NewFircHandler(op)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux, func(next http.HandlerFunc) http.HandlerFunc { return next })
+
+	// 1. Auto-selection refuses when only VoWiFi, noFakeip, and block groups exist, and GET /api/firc/autolist does not fall back to them.
+	getEmpty := httptest.NewRecorder()
+	mux.ServeHTTP(getEmpty, httptest.NewRequest(http.MethodGet, "/api/firc/autolist", nil))
+	if getEmpty.Code != http.StatusOK {
+		t.Fatalf("GET /api/firc/autolist status=%d body=%s", getEmpty.Code, getEmpty.Body.String())
+	}
+	var alEmpty struct {
+		Data struct {
+			GroupID   string `json:"groupId"`
+			Group     string `json:"group"`
+			GroupName string `json:"groupName"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(getEmpty.Body.Bytes(), &alEmpty); err != nil {
+		t.Fatalf("unmarshal GET /api/firc/autolist (empty): %v", err)
+	}
+	if alEmpty.Data.GroupID != "" || alEmpty.Data.Group != "" || alEmpty.Data.GroupName != "" {
+		t.Fatalf("expected empty autolist target when only ineligible groups exist, got %+v", alEmpty.Data)
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/firc/autolist/config", strings.NewReader(`{"enabled":true}`)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "GROUP_REQUIRED") {
+		t.Fatalf("expected 400 GROUP_REQUIRED without eligible groups, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Explicit selection and candidate add reject VoWiFiGroupID and noFakeip groups.
+	for _, gid := range []string{firc.VoWiFiGroupID, "aabbccdd", "aabbccde"} {
+		cfgRec := httptest.NewRecorder()
+		mux.ServeHTTP(cfgRec, httptest.NewRequest(http.MethodPut, "/api/firc/autolist/config", strings.NewReader(`{"enabled":true,"groupId":"`+gid+`"}`)))
+		if cfgRec.Code != http.StatusBadRequest || !strings.Contains(cfgRec.Body.String(), "GROUP_INELIGIBLE") {
+			t.Fatalf("expected 400 GROUP_INELIGIBLE for %s configure, got %d: %s", gid, cfgRec.Code, cfgRec.Body.String())
+		}
+		candRec := httptest.NewRecorder()
+		mux.ServeHTTP(candRec, httptest.NewRequest(http.MethodPost, "/api/firc/autolist/candidate", strings.NewReader(`{"domain":"blocked.example.com","action":"add","groupId":"`+gid+`","confirmed":true}`)))
+		if candRec.Code != http.StatusBadRequest || !strings.Contains(candRec.Body.String(), "GROUP_INELIGIBLE") {
+			t.Fatalf("expected 400 GROUP_INELIGIBLE for %s candidate add, got %d: %s", gid, candRec.Code, candRec.Body.String())
+		}
+	}
+
+	// 3. When an eligible proxy group exists alongside VoWiFi/noFakeip, both GET /api/firc/autolist
+	// (even with an ineligible group at the tail) and auto-selection pick the eligible one.
+	groups = []firc.Group{
+		ineligible[0],
+		{ID: "11223344", Name: "Proxy", Interface: firc.GroupInterface{"tunvless0"}, Enable: false, Resolve: firc.GroupResolve{Tunnel: &tunnelOn}},
+		ineligible[1],
+	}
+	getEligible := httptest.NewRecorder()
+	mux.ServeHTTP(getEligible, httptest.NewRequest(http.MethodGet, "/api/firc/autolist", nil))
+	var alEligible struct {
+		Data struct {
+			GroupID string `json:"groupId"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(getEligible.Body.Bytes(), &alEligible); err != nil {
+		t.Fatalf("unmarshal GET /api/firc/autolist (eligible): %v", err)
+	}
+	if alEligible.Data.GroupID != "11223344" {
+		t.Fatalf("expected GET /api/firc/autolist to pick eligible 11223344 over tail ineligible group, got %+v", alEligible.Data)
+	}
+	okRec := httptest.NewRecorder()
+	mux.ServeHTTP(okRec, httptest.NewRequest(http.MethodPut, "/api/firc/autolist/config", strings.NewReader(`{"enabled":true}`)))
+	if okRec.Code != http.StatusOK || savedAutolistGroup != "11223344" {
+		t.Fatalf("expected auto-select to pick eligible group 11223344, got status=%d group=%q body=%s", okRec.Code, savedAutolistGroup, okRec.Body.String())
+	}
+}

@@ -1,6 +1,8 @@
 package firc
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -46,5 +48,33 @@ func TestFixRemapListenAddr(t *testing.T) {
 		if strings.Contains(c.conf, "port: 3553") && got.App.DNSProxy.Host.Port != 3553 {
 			t.Fatalf("%s: port lost\n%s", c.name, out)
 		}
+	}
+}
+
+func TestEnsureConfigFilesAndRemapListenAddrWithStatus(t *testing.T) {
+	dir := t.TempDir()
+	op := NewOperator(Options{ConfigDir: dir})
+	if err := op.EnsureConfigFiles(); err != nil {
+		t.Fatalf("EnsureConfigFiles: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "firc.conf"))
+	if err != nil {
+		t.Fatalf("read firc.conf: %v", err)
+	}
+	if !strings.Contains(string(raw), `address: "[::]"`) {
+		t.Fatalf("expected fresh firc.conf to listen on [::], got:\n%s", string(raw))
+	}
+
+	legacyConf := "version: \"1.0\"\napp:\n  dnsProxy:\n    host:\n      address: 127.0.0.1\n      port: 3553\n"
+	if err := os.WriteFile(op.ConfigPath(), []byte(legacyConf), 0644); err != nil {
+		t.Fatalf("write legacy firc.conf: %v", err)
+	}
+	upgraded, err := op.ensureRemapListenAddrWithStatus()
+	if err != nil || !upgraded {
+		t.Fatalf("ensureRemapListenAddrWithStatus() = (%v, %v), want (true, nil)", upgraded, err)
+	}
+	upgradedAgain, err := op.ensureRemapListenAddrWithStatus()
+	if err != nil || upgradedAgain {
+		t.Fatalf("second ensureRemapListenAddrWithStatus() = (%v, %v), want (false, nil)", upgradedAgain, err)
 	}
 }

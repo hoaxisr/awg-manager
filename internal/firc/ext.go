@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -235,6 +236,7 @@ func normalizeExtConfig(ext ExtConfig) ExtConfig {
 	ext.KeenDNSCloud.LastSyncError = ""
 	ext.KeenDNSCloud.LastSyncAt = 0
 	ext.ServerRouting = normalizeServerRouting(ext.ServerRouting)
+	ext = normalizeExtBypassConfig(ext)
 	ext.AvailableServers = nil
 	ext.ManagedSubnets = nil
 	return ext
@@ -361,7 +363,14 @@ func (op *Operator) writeExtConfigLocked(ext ExtConfig) error {
 	if err := op.CheckNotForeign(); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(ext, "", "  ")
+	toPersist := ext
+	if !toPersist.BypassConfigured {
+		toPersist.BypassPresets = nil
+		toPersist.BypassExtraPorts = nil
+		toPersist.BypassExtraSubnets = nil
+		toPersist.BypassDomains = nil
+	}
+	data, err := json.MarshalIndent(toPersist, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -373,6 +382,103 @@ func (op *Operator) writeExtConfigLocked(ext ExtConfig) error {
 	}
 	op.extConfigSaved.Store(true)
 	return nil
+}
+
+func (op *Operator) restoreExtSnapshotLocked(prev ExtConfig) error {
+	op.extConfigMu.Lock()
+	defer op.extConfigMu.Unlock()
+	if !prev.savedMarkerPresent() && !op.hasPersistedExtConfig() {
+		return nil
+	}
+	toRestore := normalizeExtConfig(prev)
+	if err := op.writeExtConfigLocked(toRestore); err != nil {
+		return err
+	}
+	op.extConfigGen.Add(1)
+	extNetfilterGen.Add(1)
+	return nil
+}
+
+func (op *Operator) restoreExtBypassAndProxyGroups(prev ExtConfig, restoreProxy, restoreBypass bool) error {
+	if !restoreProxy && !restoreBypass {
+		return nil
+	}
+	op.extConfigMu.Lock()
+	defer op.extConfigMu.Unlock()
+	if !prev.savedMarkerPresent() && !op.hasPersistedExtConfig() {
+		return nil
+	}
+	data, err := os.ReadFile(op.extConfigPath())
+	if err != nil {
+		return err
+	}
+	var cur ExtConfig
+	if err := json.Unmarshal(data, &cur); err != nil {
+		return err
+	}
+	if restoreProxy {
+		cur.ProxyGroups = slices.Clone(prev.ProxyGroups)
+	}
+	if restoreBypass {
+		cur.BypassConfigured = prev.BypassConfigured
+		cur.BypassPresets = slices.Clone(prev.BypassPresets)
+		cur.BypassExtraPorts = slices.Clone(prev.BypassExtraPorts)
+		cur.BypassExtraSubnets = slices.Clone(prev.BypassExtraSubnets)
+		cur.BypassDomains = slices.Clone(prev.BypassDomains)
+	}
+	cur = normalizeExtConfig(cur)
+	if err := op.writeExtConfigLocked(cur); err != nil {
+		return err
+	}
+	op.extConfigGen.Add(1)
+	extNetfilterGen.Add(1)
+	return nil
+}
+
+func (e ExtConfig) savedMarkerPresent() bool {
+	return e.BypassConfigured || len(e.ProxyGroups) > 0 || len(e.GlobalTarget) > 0 || e.KeenDNSCloud.Enabled || len(e.ServerRouting.EnabledServers) > 0
+}
+
+func extBypassFieldsChanged(a, b ExtConfig) bool {
+	na := normalizeExtConfig(a)
+	nb := normalizeExtConfig(b)
+	return na.BypassConfigured != nb.BypassConfigured ||
+		!equalStringSlices(na.BypassPresets, nb.BypassPresets) ||
+		!equalStringSlices(na.BypassExtraPorts, nb.BypassExtraPorts) ||
+		!equalStringSlices(na.BypassExtraSubnets, nb.BypassExtraSubnets) ||
+		!equalStringSlices(na.BypassDomains, nb.BypassDomains)
+}
+
+// ensureDefaultBypassExtConfig seeds default VoWiFi bypass preset on router runtime start
+// if awgm-ext.json has not explicitly configured bypass settings yet.
+func (op *Operator) ensureDefaultBypassExtConfig() {
+	if op.CheckNotForeign() != nil || op.IsRecoveryRequired() {
+		return
+	}
+	op.extConfigMu.Lock()
+	defer op.extConfigMu.Unlock()
+	data, err := os.ReadFile(op.extConfigPath())
+	var cur ExtConfig
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return
+		}
+		cur = ExtConfig{GroupLinks: map[string]string{}}
+	} else if jsonErr := json.Unmarshal(data, &cur); jsonErr != nil {
+		return
+	}
+	cur = normalizeExtConfig(cur)
+	if cur.BypassConfigured {
+		return
+	}
+	cur.BypassConfigured = true
+	if len(cur.BypassPresets) == 0 {
+		cur.BypassPresets = []string{"vowifi"}
+	}
+	if err := op.writeExtConfigLocked(cur); err == nil {
+		op.extConfigGen.Add(1)
+		extNetfilterGen.Add(1)
+	}
 }
 
 func isNetInterfaceUp(name string) bool {
@@ -1213,11 +1319,23 @@ func syncGroupsWithExtWithWG(groups []Group, ext ExtConfig, wgServers []DynamicW
 	denyRules := newServerDenyRules(ext.ServerRouting, wantedSubnets, wgServers, rp)
 	kdIfaces := resolveKeenDNSInterfaces(ext)
 	wantKeenDNS := ext.KeenDNSCloud.Enabled && len(kdIfaces) > 0
+	bypassDomains := collectBypassDomains(ext)
+	wantVoWiFi := len(bypassDomains) > 0
+
+	var wanIfaces []string
+	if wantVoWiFi {
+		wanIfaces = detectFircWANInterfacesFn()
+		if len(wanIfaces) == 0 {
+			wanIfaces = []string{"eth3"}
+		}
+	}
 
 	var filtered []Group
 	global, wantGlobal := globalGroup(ext)
 	foundGlobal := false
 	foundKeenDNS := false
+	foundVoWiFi := false
+	var voGroup Group
 	for _, g := range groups {
 		if g.ID == globalGroupID {
 			foundGlobal = true
@@ -1244,6 +1362,21 @@ func syncGroupsWithExtWithWG(groups []Group, ext ExtConfig, wgServers []DynamicW
 				changed = true
 			}
 			filtered = append([]Group{kdGroup}, filtered...)
+			continue
+		}
+		if g.ID == VoWiFiGroupID {
+			if !wantVoWiFi {
+				changed = true
+				continue
+			}
+			foundVoWiFi = true
+			voGroup = buildVoWiFiGroup(wanIfaces, bypassDomains)
+			if !equalStringSlices([]string(g.Interface), wanIfaces) ||
+				!g.Enable ||
+				!groupResolveEqual(g.Resolve, voGroup.Resolve) ||
+				!keenDNSRulesEqual(g.Rules, voGroup.Rules) {
+				changed = true
+			}
 			continue
 		}
 
@@ -1304,13 +1437,23 @@ func syncGroupsWithExtWithWG(groups []Group, ext ExtConfig, wgServers []DynamicW
 		changed = true
 	}
 
-	if wantGlobal {
-		index := 0
-		if len(filtered) > 0 && filtered[0].ID == KeenDNSGroupID {
-			index = 1
+	nextSysIdx := 0
+	if len(filtered) > 0 && filtered[0].ID == KeenDNSGroupID {
+		nextSysIdx = 1
+	}
+	if wantVoWiFi {
+		if !foundVoWiFi {
+			voGroup = buildVoWiFiGroup(wanIfaces, bypassDomains)
 		}
-		filtered = slices.Insert(filtered, index, global)
-		if !foundGlobal || index >= len(groups) || groups[index].ID != globalGroupID {
+		filtered = slices.Insert(filtered, nextSysIdx, voGroup)
+		if !foundVoWiFi || nextSysIdx >= len(groups) || groups[nextSysIdx].ID != VoWiFiGroupID {
+			changed = true
+		}
+		nextSysIdx++
+	}
+	if wantGlobal {
+		filtered = slices.Insert(filtered, nextSysIdx, global)
+		if !foundGlobal || nextSysIdx >= len(groups) || groups[nextSysIdx].ID != globalGroupID {
 			changed = true
 		}
 	}
@@ -1367,6 +1510,108 @@ func (op *Operator) ApplyExtConfig(ctx context.Context, ext ExtConfig) (ExtConfi
 	return op.enrichExtRuntimeStatus(ctx, ext), err
 }
 
+func (op *Operator) prepareExtConfigForWriteLocked(ext ExtConfig) (ExtConfig, ExtConfig, bool, error) {
+	op.migrateGroupLinks()
+	op.keepOmittedProxyGroupChecks(ext)
+	cur := op.LoadExtConfig()
+	if !hasExplicitBypassFields(ext) {
+		if cur.BypassConfigured {
+			ext.BypassPresets = append([]string(nil), cur.BypassPresets...)
+			ext.BypassExtraPorts = append([]string(nil), cur.BypassExtraPorts...)
+			ext.BypassExtraSubnets = append([]string(nil), cur.BypassExtraSubnets...)
+			ext.BypassDomains = append([]string(nil), cur.BypassDomains...)
+			ext.BypassConfigured = true
+		} else {
+			ext.BypassPresets = nil
+			ext.BypassExtraPorts = nil
+			ext.BypassExtraSubnets = nil
+			ext.BypassDomains = nil
+			ext.BypassConfigured = false
+		}
+	} else {
+		ext.BypassConfigured = true
+	}
+	if err := ValidateExtBypassConfig(ext); err != nil {
+		return ext, ExtConfig{}, false, err
+	}
+	hadExtFile := op.hasPersistedExtConfig()
+	ext = normalizeExtConfig(ext)
+	prevExt, err := op.saveExtConfigReturningPrev(ext)
+	if err != nil {
+		return ext, prevExt, false, err
+	}
+	ext.GroupLinks = prevExt.GroupLinks
+	return ext, prevExt, hadExtFile, nil
+}
+
+func onlyGlobalTargetChanged(a, b ExtConfig) bool {
+	na := normalizeExtConfig(a)
+	nb := normalizeExtConfig(b)
+	if na.GlobalTarget == nb.GlobalTarget {
+		return false
+	}
+	na.GlobalTarget = ""
+	nb.GlobalTarget = ""
+	na.AvailableServers = nil
+	nb.AvailableServers = nil
+	na.GroupLinks = nil
+	nb.GroupLinks = nil
+	return reflect.DeepEqual(na, nb)
+}
+
+func (op *Operator) rollbackExtChanges(prevExt, ext ExtConfig, hadExtFile, restoreFull bool) error {
+	restoreProxy := proxyGroupInterfacesChanged(prevExt.ProxyGroups, ext.ProxyGroups)
+	restoreBypass := extBypassFieldsChanged(prevExt, ext)
+	if !hadExtFile && (restoreFull || restoreProxy || restoreBypass) {
+		// Remove newly created awgm-ext.json when there was no file before this failed mutation
+		// on full rollback or if only proxy/bypass fields changed.
+		if restoreFull || (prevExt.GlobalTarget == ext.GlobalTarget && !ext.KeenDNSCloud.Enabled && len(ext.ServerRouting.EnabledServers) == 0) {
+			op.extConfigMu.Lock()
+			rmErr := os.Remove(op.extConfigPath())
+			if os.IsNotExist(rmErr) {
+				rmErr = nil
+			}
+			if rmErr == nil {
+				op.extConfigSaved.Store(false)
+				op.extConfigGen.Add(1)
+				extNetfilterGen.Add(1)
+			}
+			op.extConfigMu.Unlock()
+			return rmErr
+		}
+	}
+	if restoreFull {
+		return op.restoreExtSnapshotLocked(prevExt)
+	}
+	return op.restoreExtBypassAndProxyGroups(prevExt, restoreProxy, restoreBypass)
+}
+
+func (op *Operator) applyExtOfflineRollback(ctx context.Context, prevExt, ext ExtConfig, hadExtFile bool) error {
+	restoreFull := !onlyGlobalTargetChanged(prevExt, ext)
+	groups, loadErr := op.LoadGroupsFile()
+	if loadErr != nil {
+		if rbErr := op.rollbackExtChanges(prevExt, ext, hadExtFile, restoreFull); rbErr != nil {
+			return errors.Join(loadErr, rbErr)
+		}
+		return loadErr
+	}
+	groups, ifaceChanged := syncLinkedProxyGroupInterfaces(groups, prevExt, ext)
+	updated, changed := op.syncGroupsWithExt(ctx, groups, ext)
+	if ifaceChanged || changed {
+		if saveErr := op.SaveGroupsFile(updated); saveErr != nil {
+			if rbErr := op.rollbackExtChanges(prevExt, ext, hadExtFile, restoreFull); rbErr != nil {
+				return errors.Join(saveErr, rbErr)
+			}
+			return saveErr
+		}
+	}
+	if err := op.refreshGroupLinks(ext); err != nil {
+		_ = op.rollbackExtChanges(prevExt, ext, hadExtFile, restoreFull)
+		return err
+	}
+	return nil
+}
+
 func (op *Operator) applyExtConfigMutation(ctx context.Context, ext ExtConfig) (ExtConfig, error) {
 	op.mutationMu.Lock()
 	defer op.mutationMu.Unlock()
@@ -1374,38 +1619,17 @@ func (op *Operator) applyExtConfigMutation(ctx context.Context, ext ExtConfig) (
 	if err := op.checkMutationAllowed(); err != nil {
 		return ext, err
 	}
-	op.migrateGroupLinks()
-	op.keepOmittedProxyGroupChecks(ext)
-	ext = normalizeExtConfig(ext)
-	prevExt, err := op.saveExtConfigReturningPrev(ext)
+	ext, prevExt, hadExtFile, err := op.prepareExtConfigForWriteLocked(ext)
 	if err != nil {
 		return ext, err
 	}
-	ext.GroupLinks = prevExt.GroupLinks
 	if op.ManuallyDisabled() {
-		groups, loadErr := op.LoadGroupsFile()
-		if loadErr != nil {
-			if proxyGroupInterfacesChanged(prevExt.ProxyGroups, ext.ProxyGroups) {
-				op.restoreProxyGroups(prevExt.ProxyGroups)
-			}
-			return ext, loadErr
-		}
-		groups, ifaceChanged := syncLinkedProxyGroupInterfaces(groups, prevExt, ext)
-		updated, changed := op.syncGroupsWithExt(ctx, groups, ext)
-		if ifaceChanged || changed {
-			if saveErr := op.SaveGroupsFile(updated); saveErr != nil {
-				if ifaceChanged {
-					op.restoreProxyGroups(prevExt.ProxyGroups)
-				}
-				return ext, saveErr
-			}
-		}
-		if err := op.refreshGroupLinks(ext); err != nil {
+		if err := op.applyExtOfflineRollback(ctx, prevExt, ext, hadExtFile); err != nil {
 			return ext, err
 		}
 		return ext, nil
 	}
-	if err := op.reconcileExtLocked(ctx, &prevExt); err != nil {
+	if err := op.reconcileExtLockedWithRollback(ctx, &prevExt, hadExtFile); err != nil {
 		return ext, err
 	}
 	return ext, nil
@@ -1428,32 +1652,11 @@ func (op *Operator) stageExtConfigOfflineMutation(ctx context.Context, ext ExtCo
 	if err := op.checkMutationAllowed(); err != nil {
 		return ext, err
 	}
-	op.migrateGroupLinks()
-	op.keepOmittedProxyGroupChecks(ext)
-	ext = normalizeExtConfig(ext)
-	prevExt, err := op.saveExtConfigReturningPrev(ext)
+	ext, prevExt, hadExtFile, err := op.prepareExtConfigForWriteLocked(ext)
 	if err != nil {
 		return ext, err
 	}
-	ext.GroupLinks = prevExt.GroupLinks
-	groups, err := op.LoadGroupsFile()
-	if err != nil {
-		if proxyGroupInterfacesChanged(prevExt.ProxyGroups, ext.ProxyGroups) {
-			op.restoreProxyGroups(prevExt.ProxyGroups)
-		}
-		return ext, err
-	}
-	groups, ifaceChanged := syncLinkedProxyGroupInterfaces(groups, prevExt, ext)
-	updated, changed := op.syncGroupsWithExt(ctx, groups, ext)
-	if ifaceChanged || changed {
-		if err := op.SaveGroupsFile(updated); err != nil {
-			if ifaceChanged {
-				op.restoreProxyGroups(prevExt.ProxyGroups)
-			}
-			return ext, err
-		}
-	}
-	if err := op.refreshGroupLinks(ext); err != nil {
+	if err := op.applyExtOfflineRollback(ctx, prevExt, ext, hadExtFile); err != nil {
 		return ext, err
 	}
 	return ext, nil
@@ -1467,6 +1670,10 @@ func (op *Operator) ReconcileExt(ctx context.Context) error {
 }
 
 func (op *Operator) reconcileExtLocked(ctx context.Context, prevExt *ExtConfig) error {
+	return op.reconcileExtLockedWithRollback(ctx, prevExt, prevExt != nil)
+}
+
+func (op *Operator) reconcileExtLockedWithRollback(ctx context.Context, prevExt *ExtConfig, hadExtFile bool) error {
 	if op.ManuallyDisabled() {
 		return nil
 	}
@@ -1481,8 +1688,19 @@ func (op *Operator) reconcileExtLocked(ctx context.Context, prevExt *ExtConfig) 
 		prevGroups, err = op.LoadGroupsFile()
 	}
 	if err != nil {
-		if prevExt != nil && proxyGroupInterfacesChanged(prevExt.ProxyGroups, ext.ProxyGroups) {
-			op.restoreProxyGroups(prevExt.ProxyGroups)
+		if prevExt != nil {
+			if rbErr := op.rollbackExtChanges(*prevExt, ext, hadExtFile, !onlyGlobalTargetChanged(*prevExt, ext)); rbErr != nil {
+				reason := fmt.Sprintf("ReconcileExt load groups rollback failed (ext=%v)", rbErr)
+				persistErr := op.SetRecoveryRequiredWithMeta(RecoveryMarker{
+					Reason:         reason,
+					TransitionID:   fmt.Sprintf("reconcile-ext-%d", time.Now().UnixNano()),
+					TargetEngine:   "firc",
+					PreviousEngine: "firc",
+					FailedStep:     "reconcile_ext_load_groups_rollback",
+					LastCompleted:  "save_ext_json",
+				})
+				return errors.Join(err, fmt.Errorf("%w: %s", ErrRecoveryRequired, reason), rbErr, persistErr)
+			}
 		}
 		return err
 	}
@@ -1492,10 +1710,13 @@ func (op *Operator) reconcileExtLocked(ctx context.Context, prevExt *ExtConfig) 
 		groups, ifaceChanged = syncLinkedProxyGroupInterfaces(groups, *prevExt, ext)
 	}
 	updated, changed := op.syncGroupsWithExt(ctx, groups, ext)
+	var groupsSnap *fileSnapshot
 	if ifaceChanged || changed {
 		if err := op.checkMutationAllowed(); err != nil {
-			if ifaceChanged && prevExt != nil {
-				op.restoreProxyGroups(prevExt.ProxyGroups)
+			if prevExt != nil {
+				if rbErr := op.rollbackExtChanges(*prevExt, ext, hadExtFile, !onlyGlobalTargetChanged(*prevExt, ext)); rbErr != nil {
+					return errors.Join(err, rbErr)
+				}
 			}
 			return err
 		}
@@ -1503,15 +1724,27 @@ func (op *Operator) reconcileExtLocked(ctx context.Context, prevExt *ExtConfig) 
 		if ifaceChanged {
 			applyLinks = ext.GroupLinks
 		}
-		res, applyErr := op.applyGroupsWithPrevLocked(ctx, updated, prevGroups, running, applyLinks)
-		if applyErr != nil {
-			if ifaceChanged && prevExt != nil && res == nil && !errors.Is(applyErr, ErrRecoveryRequired) {
-				op.restoreProxyGroups(prevExt.ProxyGroups)
+		if s, sErr := captureFileSnapshot(op.GroupsPath(), 0644); sErr == nil {
+			groupsSnap = &s
+		}
+		rollbackExt := ext
+		var extRbFn func(bool) error
+		if prevExt != nil {
+			rollbackExt = *prevExt
+			restoreFullOnGroupFail := !onlyGlobalTargetChanged(*prevExt, ext)
+			extRbFn = func(forceFull bool) error {
+				return op.rollbackExtChanges(*prevExt, ext, hadExtFile, forceFull || restoreFullOnGroupFail)
 			}
+		}
+		res, applyErr := op.applyGroupsWithExtTransactionLocked(ctx, updated, prevGroups, running, applyLinks, ext, rollbackExt, extRbFn)
+		if applyErr != nil {
 			return applyErr
 		}
 		groups = res
 	} else if err := op.refreshGroupLinks(ext); err != nil {
+		if prevExt != nil {
+			_ = op.rollbackExtChanges(*prevExt, ext, hadExtFile, !onlyGlobalTargetChanged(*prevExt, ext))
+		}
 		return err
 	}
 	wantKeenDNS := extWantsKeenDNS(ext)
@@ -1522,7 +1755,37 @@ func (op *Operator) reconcileExtLocked(ctx context.Context, prevExt *ExtConfig) 
 	} else {
 		op.abortKeenDNSCloudSync()
 	}
-	return op.reconcileExtNetfilterStrictForCfgGen(ctx, ext, groups, cfgGen)
+	if nfErr := op.reconcileExtNetfilterStrictForCfgGen(ctx, ext, groups, cfgGen); nfErr != nil {
+		if prevExt != nil {
+			var rtRbErr, fileRbErr error
+			if ifaceChanged || changed {
+				if running {
+					_, rtRbErr = op.SyncGroupsRuntimeOnly(ctx, prevGroups)
+				}
+				if groupsSnap != nil {
+					fileRbErr = restoreFileSnapshot(*groupsSnap)
+				} else {
+					fileRbErr = op.SaveGroupsFile(prevGroups)
+				}
+			}
+			extErr := op.rollbackExtChanges(*prevExt, ext, hadExtFile, true)
+			nfRbErr := op.ReconcileExtNetfilterStrict(ctx, *prevExt, prevGroups)
+			if extErr != nil || nfRbErr != nil || rtRbErr != nil || fileRbErr != nil {
+				reason := fmt.Sprintf("ReconcileExt netfilter rollback failed (ext=%v, netfilter=%v, runtime=%v, file=%v)", extErr, nfRbErr, rtRbErr, fileRbErr)
+				persistErr := op.SetRecoveryRequiredWithMeta(RecoveryMarker{
+					Reason:         reason,
+					TransitionID:   fmt.Sprintf("reconcile-ext-%d", time.Now().UnixNano()),
+					TargetEngine:   "firc",
+					PreviousEngine: "firc",
+					FailedStep:     "reconcile_ext_netfilter_rollback",
+					LastCompleted:  "save_ext_json",
+				})
+				return errors.Join(nfErr, fmt.Errorf("%w: %s", ErrRecoveryRequired, reason), extErr, nfRbErr, rtRbErr, fileRbErr, persistErr)
+			}
+		}
+		return nfErr
+	}
+	return nil
 }
 
 func (op *Operator) reconcileExtOnStartLocked(ctx context.Context) error {
@@ -1886,6 +2149,10 @@ filter)
   "$IPT" -w -t filter -C OUTPUT -o tunvless+ -p udp -m udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || "$IPT" -w -t filter -I OUTPUT 1 -o tunvless+ -p udp -m udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null
   ;;
 mangle)
+  if "$IPT" -w -t mangle -nL FEXT_BYPASS >/dev/null 2>&1; then
+    while "$IPT" -w -t mangle -D PREROUTING -j FEXT_BYPASS 2>/dev/null; do :; done
+    "$IPT" -w -t mangle -I PREROUTING 1 -j FEXT_BYPASS 2>/dev/null
+  fi
   if "$IPT" -w -t mangle -nL FEXT_MSS >/dev/null 2>&1; then
     "$IPT" -w -t mangle -C FORWARD -j FEXT_MSS 2>/dev/null || "$IPT" -w -t mangle -I FORWARD 1 -j FEXT_MSS 2>/dev/null
   fi
@@ -1938,6 +2205,7 @@ func cleanupExtNetfilterRules(ctx context.Context) {
 		{"nat", "OUTPUT", "FEXT_NOUT"},
 		{"mangle", "OUTPUT", "FEXT_OUT"},
 		{"mangle", "FORWARD", "FEXT_MSS"},
+		{"mangle", "PREROUTING", "FEXT_BYPASS"},
 	} {
 		for range 8 {
 			if err := runIptables(ctx, "-t", h.table, "-D", h.parent, "-j", h.chain); err != nil {
@@ -2473,6 +2741,11 @@ func (op *Operator) reconcileExtNetfilterOnceLockedWithCfgGen(ctx context.Contex
 		reconcileNDMNetfilterHook(true)
 	}
 
+	// 0. Reconcile bypass mark rules in mangle FEXT_BYPASS (PREROUTING 1) for VoWiFi / L2TP / NTP / SMB / custom bypass.
+	if err := reconcileBypassNetfilter(ctx, ext); err != nil {
+		errs = append(errs, err)
+	}
+
 	// 1. Reconcile DNS redirection in nat FEXT_DNS and TCPMSS clamping in mangle FEXT_MSS for inbound VPN server interfaces.
 	if err := reconcileServerDNSRedirect(ctx, ifaces); err != nil {
 		errs = append(errs, err)
@@ -2605,6 +2878,7 @@ func InvalidateOutputRoutingCache() uint64 {
 	gen := fircMirrorGen.Add(1)
 	lastDNSRedirectSig = ""
 	lastMSSClampSig = ""
+	lastFextBypassSig = ""
 	lastFextOutSig = ""
 	lastFextNoutSig = ""
 	lastGroupChainSigs = make(map[string]string)
@@ -2858,7 +3132,7 @@ func reconcileServerDeviceChains(ctx context.Context, ifaces []string, groups []
 	}
 	var recErr error
 	for _, g := range groups {
-		if !g.Enable || g.ID == "" || g.ID == KeenDNSGroupID || (len(g.Devices.Allow) == 0 && len(g.Devices.Deny) == 0) {
+		if !g.Enable || g.ID == "" || g.ID == KeenDNSGroupID || g.ID == VoWiFiGroupID || g.ID == globalGroupID || (len(g.Devices.Allow) == 0 && len(g.Devices.Deny) == 0) {
 			continue
 		}
 		chainD := "FIRC_" + g.ID + "D"
@@ -3443,7 +3717,7 @@ func (op *Operator) reconcileOutputRouting(ctx context.Context, ext ExtConfig, g
 
 	if needXHTTP {
 		for _, g := range groups {
-			if !g.Enable || g.ID == "" || g.ID == KeenDNSGroupID || g.ID == globalGroupID {
+			if !g.Enable || g.ID == "" || g.ID == KeenDNSGroupID || g.ID == VoWiFiGroupID || g.ID == globalGroupID {
 				continue
 			}
 			chain := "FIRC_" + g.ID

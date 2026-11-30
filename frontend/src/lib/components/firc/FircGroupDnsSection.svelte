@@ -132,6 +132,19 @@
 		<p class="hint">{m.firc_resolve_hint_downgrade()}</p>
 	{/if}
 {/if}
+{#if !dnsOnly && form.iface !== 'block'}
+	<div class="toggle-row">
+		<div>
+			<div class="title">{m.firc_groups_no_fakeip()}</div>
+			<p class="hint">{m.firc_groups_no_fakeip_hint()}</p>
+		</div>
+		<Toggle
+			checked={form.dnsNoFakeip}
+			onchange={(v) => (form.dnsNoFakeip = v)}
+			ariaLabel={m.firc_groups_no_fakeip()}
+		/>
+	</div>
+{/if}
 {#if !dohSupported}
 	<p class="hint">{m.firc_dns_only_need_update()}</p>
 {/if}

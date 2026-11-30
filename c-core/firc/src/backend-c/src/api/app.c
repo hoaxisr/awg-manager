@@ -3904,11 +3904,15 @@ static firc_ruleset_t *autolist_target_rs(const firc_app_t *app) {
 static const char *autolist_target_off(const firc_app_t *app) {
     firc_ruleset_t *rs = autolist_target_rs(app);
     if (rs == NULL) { return "the group it adds to does not exist; choose one in the settings"; }
-    if (firc_group_is_block(firc_ruleset_group(rs))) {
+    const firc_group_t *g = firc_ruleset_group(rs);
+    if (firc_group_is_block(g)) {
         return "the group blocks by DNS: nothing to route its names into";
     }
-    if (firc_group_is_dns(firc_ruleset_group(rs))) {
+    if (firc_group_is_dns(g)) {
         return "the group only answers DNS: nothing to route its names into";
+    }
+    if (g->resolve.no_fakeip) {
+        return "the group disables FakeIP: autolist cannot route its names";
     }
     return NULL;
 }
@@ -3927,7 +3931,7 @@ static int64_t autolist_now(const firc_app_t *app) { return app->wall_s(); }
 static bool autolist_eligible(void *ud, const firc_ip_t *client) {
     firc_app_t *app = ud;
     const firc_group_snapshot_t *g = autolist_target(app);
-    if (g == NULL || g->block >= 0 || g->dns_only) { return false; }
+    if (g == NULL || g->block >= 0 || g->dns_only || g->no_fakeip) { return false; }
     if (g->devices == NULL) { return true; }
     return firc_devsel_allows(g->devices, client, app->tap_policy, app->tap_device, app->tap_resolver_ud);
 }
@@ -4026,7 +4030,8 @@ static firc_rule_t *autolist_rule_named(const firc_group_t *g, const char *domai
 
 static firc_err_t autolist_add_rule(firc_app_t *app, const char *domain, const char *host, firc_al_why_t why) {
     firc_ruleset_t *rs = autolist_target_rs(app);
-    if (rs == NULL || firc_group_is_block(firc_ruleset_group(rs)) || firc_group_is_dns(firc_ruleset_group(rs))) {
+    if (rs == NULL || firc_group_is_block(firc_ruleset_group(rs)) ||
+        firc_group_is_dns(firc_ruleset_group(rs)) || firc_ruleset_group(rs)->resolve.no_fakeip) {
         return FIRC_ERR_STATE;
     }
     firc_group_t *g = firc_ruleset_group_mut(rs);
@@ -4163,7 +4168,7 @@ static bool autolist_counts(const firc_app_t *app, const firc_ip_t *client, cons
     const firc_ruleset_snapshot_t *snap = firc_dns_pipeline_snapshot(app->pipeline);
     const firc_group_snapshot_t *owner = firc_ruleset_snapshot_owner(snap, name, client, app->tap_policy,
                                                                      app->tap_device, app->tap_resolver_ud, NULL);
-    if (owner == NULL || owner->block >= 0 || owner->dns_only) { return false; }
+    if (owner == NULL || owner->block >= 0 || owner->dns_only || owner->no_fakeip) { return false; }
     firc_id_format(owner->id, group);
     return true;
 }
@@ -4768,7 +4773,7 @@ firc_err_t firc_app_autolist_apply(firc_app_t *app) {
 }
 
 static bool autolist_admits_all(const firc_app_t *app, const firc_group_snapshot_t *g, const firc_autolist_addr_t *a) {
-    if (g->block >= 0 || g->dns_only) { return false; }
+    if (g->block >= 0 || g->dns_only || g->no_fakeip) { return false; }
     for (uint8_t i = 0; g->devices != NULL && i < a->n_clients; i++) {
         if (!firc_devsel_allows(g->devices, &a->clients[i], app->tap_policy, app->tap_device, app->tap_resolver_ud)) {
             return false;

@@ -217,9 +217,10 @@ static void emit_resolve(emitter_ctx_t *ctx, const firc_group_t *g)
 {
     const firc_group_resolve_t *r = &g->resolve;
     bool dns = firc_group_is_dns(g);
+    bool no_fakeip = !dns && !firc_group_is_block(g) && r->no_fakeip;
     bool has_server = r->server != NULL && r->server[0] != '\0';
-    bool tunnel_written = !dns && (!r->tunnel || has_server);
-    if (!tunnel_written && !has_server && r->fallback) {
+    bool tunnel_written = !dns && (!r->tunnel || has_server || no_fakeip);
+    if (!tunnel_written && !has_server && r->fallback && !no_fakeip) {
         return;
     }
     emit_plain(ctx, "resolve");
@@ -235,6 +236,10 @@ static void emit_resolve(emitter_ctx_t *ctx, const firc_group_t *g)
     if (!r->fallback) {
         emit_plain(ctx, "fallback");
         emit_bool(ctx, false);
+    }
+    if (no_fakeip) {
+        emit_plain(ctx, "noFakeip");
+        emit_bool(ctx, true);
     }
     map_end(ctx);
 }

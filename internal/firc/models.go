@@ -734,6 +734,8 @@ type GroupResolve struct {
 	Server string `json:"server,omitempty" yaml:"server,omitempty"`
 	// Fallback — при отказе серверов отвечает общий апстрим. Выключается только у группы «только DNS».
 	Fallback *bool `json:"fallback,omitempty" yaml:"fallback,omitempty"`
+	// NoFakeIP disables FakeIP minting for rules in this group (replies with real upstream IPs).
+	NoFakeIP bool `json:"noFakeip,omitempty" yaml:"noFakeip,omitempty"`
 }
 
 // MarshalYAML пишет fallback только выключенным, как fircd: старый демон ключа не знает.
@@ -753,13 +755,19 @@ func normalizeGroupResolve(groups []Group) []Group {
 		r := &out[i].Resolve
 		if out[i].IsDNSOnly() {
 			r.Tunnel = nil
+			r.NoFakeIP = false
 			if r.Fallback == nil {
 				on := true
 				r.Fallback = &on
 			}
-		} else if r.Tunnel == nil {
-			on := true
-			r.Tunnel = &on
+		} else {
+			if out[i].IsBlock() {
+				r.NoFakeIP = false
+			}
+			if r.Tunnel == nil {
+				on := true
+				r.Tunnel = &on
+			}
 		}
 	}
 	return out
@@ -895,6 +903,11 @@ const DNSOnlyInterface = "dns"
 // IsDNSOnly reports whether the group answers DNS only and routes nothing.
 func (g Group) IsDNSOnly() bool {
 	return len(g.Interface) == 1 && g.Interface[0] == DNSOnlyInterface
+}
+
+// IsBlock reports whether the group blocks matched traffic instead of routing it.
+func (g Group) IsBlock() bool {
+	return len(g.Interface) == 1 && g.Interface[0] == "block"
 }
 
 // Group represents a routing group in groups.yaml / /api/v1/groups.
@@ -1277,5 +1290,10 @@ type ExtConfig struct {
 	ManagedSubnets []string `json:"managedSubnets,omitempty"`
 	// GroupLinks — группа → прокси-группа, чью проверку она наследует. nil (null в
 	// файле) — связи ещё не выводились; присланное через PUT /ext не принимается.
-	GroupLinks map[string]string `json:"groupLinks"`
+	GroupLinks         map[string]string `json:"groupLinks"`
+	BypassPresets      []string          `json:"bypassPresets,omitempty"`
+	BypassExtraPorts   []string          `json:"bypassExtraPorts,omitempty"`
+	BypassExtraSubnets []string          `json:"bypassExtraSubnets,omitempty"`
+	BypassDomains      []string          `json:"bypassDomains,omitempty"`
+	BypassConfigured   bool              `json:"bypassConfigured,omitempty"`
 }

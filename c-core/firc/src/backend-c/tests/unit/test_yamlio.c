@@ -202,6 +202,48 @@ TEST cloudflare_on_a_dns_group_fails_the_load(void)
     PASS();
 }
 
+TEST no_fakeip_round_trips_in_yaml(void)
+{
+    static const char doc[] =
+        "groups:\n"
+        "  - id: 0000af10\n"
+        "    name: VoWiFi\n"
+        "    interface: eth3\n"
+        "    resolve:\n"
+        "      tunnel: false\n"
+        "      noFakeip: true\n"
+        "  - id: 0000af11\n"
+        "    name: Plain\n"
+        "    interface: nwg0\n"
+        "  - id: 0000af12\n"
+        "    name: Blocked\n"
+        "    interface: block\n"
+        "    resolve:\n"
+        "      noFakeip: true\n";
+    firc_config_t cfg;
+    ASSERT_EQ(FIRC_OK, firc_config_init_defaults(&cfg));
+    ASSERT_EQ(FIRC_OK, load_str(&cfg, doc));
+    ASSERT_FALSE(cfg.groups[0]->resolve.tunnel);
+    ASSERT(cfg.groups[0]->resolve.no_fakeip);
+    ASSERT_FALSE(cfg.groups[1]->resolve.no_fakeip);
+    ASSERT_FALSE(cfg.groups[2]->resolve.no_fakeip);
+    char *out = save_groups(&cfg);
+    ASSERT(out != NULL);
+    const char *first = strstr(out, "noFakeip: true\n");
+    ASSERT(first != NULL);
+    ASSERT_EQ(NULL, strstr(first + 1, "noFakeip"));
+    firc_config_t back;
+    ASSERT_EQ(FIRC_OK, firc_config_init_defaults(&back));
+    ASSERT_EQ(FIRC_OK, load_str(&back, out));
+    ASSERT(back.groups[0]->resolve.no_fakeip);
+    ASSERT_FALSE(back.groups[1]->resolve.no_fakeip);
+    ASSERT_FALSE(back.groups[2]->resolve.no_fakeip);
+    free(out);
+    firc_config_clear(&back);
+    firc_config_clear(&cfg);
+    PASS();
+}
+
 GREATEST_MAIN_DEFS();
 
 int main(int argc, char **argv)
@@ -216,5 +258,6 @@ int main(int argc, char **argv)
     RUN_TEST(fallback_off_on_a_routed_group_fails_the_load);
     RUN_TEST(cloudflare_on_a_dns_group_fails_the_load);
     RUN_TEST(a_group_resolver_may_be_a_doh_url);
+    RUN_TEST(no_fakeip_round_trips_in_yaml);
     GREATEST_MAIN_END();
 }

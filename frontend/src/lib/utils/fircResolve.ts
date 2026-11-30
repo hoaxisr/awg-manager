@@ -133,6 +133,10 @@ export function fitGroupToOutbound(group: FircGroup) {
 		group.cloudflare = undefined;
 		if (group.check) group.check = { ...group.check, mode: 'none' };
 	} else if (group.resolve) {
-		group.resolve = { tunnel: group.resolve.tunnel ?? true, server };
+		group.resolve = {
+			tunnel: group.resolve.tunnel ?? true,
+			server,
+			...(group.resolve.noFakeip && group.interface !== 'block' ? { noFakeip: true } : {}),
+		};
 	}
 }

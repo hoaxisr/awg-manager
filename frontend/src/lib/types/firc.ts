@@ -229,6 +229,8 @@ export interface FircGroupResolve {
 	server: string;
 	/** При отказе серверов отвечает общий апстрим; выключается только у группы «только DNS». */
 	fallback?: boolean;
+	/** Отключает выдачу FakeIP для доменов группы (возвращаются реальные IP). */
+	noFakeip?: boolean;
 }
 
 export interface FircGroupResolverHealth {
@@ -735,6 +737,11 @@ export interface FircExtConfig {
 	managedSubnets?: string[];
 	/** Группа → прокси-группа, чью проверку она наследует; меняется сохранением групп. */
 	groupLinks?: Record<string, string> | null;
+	bypassPresets?: string[];
+	bypassExtraPorts?: string[];
+	bypassExtraSubnets?: string[];
+	bypassDomains?: string[];
+	bypassConfigured?: boolean;
 }
 
 export interface FircMonitorDomainStat {

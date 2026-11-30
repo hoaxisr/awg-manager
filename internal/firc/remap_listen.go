@@ -20,20 +20,37 @@ const remapListenAddr = "[::]"
 // ensureRemapListenAddr rewrites app.dnsProxy.host.address in firc.conf to
 // [::] when port-53 remap is on and the listener is loopback-only.
 func (o *Operator) ensureRemapListenAddr() error {
+	_, err := o.ensureRemapListenAddrWithStatus()
+	return err
+}
+
+func (o *Operator) ensureRemapListenAddrWithStatus() (bool, error) {
 	path := o.ConfigPath()
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	out, changed, err := fixRemapListenAddr(raw)
 	if err != nil || !changed {
-		return err
+		return false, err
 	}
 	if err := atomicWriteYAMLFile(path, out, 0644); err != nil {
-		return err
+		return false, err
 	}
 	o.log.Warn("firc: dnsProxy listened on loopback with remap53 on, switched listen address", "address", remapListenAddr)
-	return nil
+	return true, nil
+}
+
+func isRemap53DisabledInConf(raw []byte) bool {
+	var doc yaml.Node
+	if yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) == 0 {
+		return false
+	}
+	dp := yamlMapGet(yamlMapGet(doc.Content[0], "app"), "dnsProxy")
+	if v := yamlMapGet(dp, "disableRemap53"); v != nil && v.Value == "true" {
+		return true
+	}
+	return false
 }
 
 func fixRemapListenAddr(raw []byte) ([]byte, bool, error) {

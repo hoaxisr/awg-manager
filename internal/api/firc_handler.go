@@ -2333,11 +2333,14 @@ func (h *FircHandler) handlePutExt(w http.ResponseWriter, r *http.Request) {
 		ext, err = h.op.ApplyExtConfig(r.Context(), req)
 	}
 	if err != nil {
-		if errors.Is(err, firc.ErrRecoveryRequired) {
+		switch {
+		case errors.Is(err, firc.ErrRecoveryRequired):
 			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "RECOVERY_REQUIRED")
-			return
+		case errors.Is(err, firc.ErrInvalidBypassConfig):
+			response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "BAD_REQUEST")
+		default:
+			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "APPLY_EXT_FAILED")
 		}
-		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "APPLY_EXT_FAILED")
 		return
 	}
 	if h.onExtChanged != nil {
@@ -2518,26 +2521,15 @@ func (h *FircHandler) enrichAutolistStatus(ctx context.Context, st *firc.Autolis
 		}
 	}
 	if !matchedGroup && len(groups) > 0 {
-		for i := len(groups) - 1; i >= 0; i-- {
-			g := groups[i]
-			if g.Enable && g.Block == "" && !g.IsDNSOnly() {
-				st.GroupID = g.ID
-				st.Group = g.ID
-				st.GroupName = g.Name
-				if g.Active != "" {
-					st.Interface = g.Active
-				} else if len(g.Interface) > 0 {
-					st.Interface = g.Interface[0]
-				}
-				matchedGroup = true
-				break
-			}
-		}
-		if !matchedGroup {
-			g := groups[len(groups)-1]
+		if g, ok := pickDefaultAutolistTarget(groups); ok {
 			st.GroupID = g.ID
 			st.Group = g.ID
 			st.GroupName = g.Name
+			if g.Active != "" {
+				st.Interface = g.Active
+			} else if len(g.Interface) > 0 {
+				st.Interface = g.Interface[0]
+			}
 		}
 	} else if st.GroupID == "" && target != "" {
 		st.GroupID = target
@@ -2613,6 +2605,20 @@ func (h *FircHandler) handleGetAutolist(w http.ResponseWriter, r *http.Request) 
 	response.Success(w, st)
 }
 
+func pickDefaultAutolistTarget(groups []firc.Group) (firc.Group, bool) {
+	for i := len(groups) - 1; i >= 0; i-- {
+		if g := groups[i]; g.Enable && firc.IsGroupAutolistEligible(g) {
+			return g, true
+		}
+	}
+	for i := len(groups) - 1; i >= 0; i-- {
+		if firc.IsGroupAutolistEligible(groups[i]) {
+			return groups[i], true
+		}
+	}
+	return firc.Group{}, false
+}
+
 func (h *FircHandler) handleConfigureAutolist(w http.ResponseWriter, r *http.Request) {
 	if h.op == nil {
 		response.ErrorWithStatus(w, http.StatusServiceUnavailable, "firc operator not initialized", "UNAVAILABLE")
@@ -2650,20 +2656,17 @@ func (h *FircHandler) handleConfigureAutolist(w http.ResponseWriter, r *http.Req
 				response.ErrorWithStatus(w, http.StatusBadRequest, firc.ErrCandidateGroupDNSOnly.Error(), "GROUP_DNS_ONLY")
 				return
 			}
+			if req.Enabled && !firc.IsGroupAutolistEligible(g) {
+				response.ErrorWithStatus(w, http.StatusBadRequest, firc.ErrCandidateGroupIneligible.Error(), "GROUP_INELIGIBLE")
+				return
+			}
 			resolvedGroupID = g.ID
 			break
 		}
 	}
 	if resolvedGroupID == "" && req.Enabled && len(groups) > 0 {
-		for i := len(groups) - 1; i >= 0; i-- {
-			g := groups[i]
-			if g.Enable && g.Block == "" && !g.IsDNSOnly() {
-				resolvedGroupID = g.ID
-				break
-			}
-		}
-		if last := groups[len(groups)-1]; resolvedGroupID == "" && !last.IsDNSOnly() {
-			resolvedGroupID = last.ID
+		if g, ok := pickDefaultAutolistTarget(groups); ok {
+			resolvedGroupID = g.ID
 		}
 	}
 	if req.Enabled && resolvedGroupID == "" {
@@ -2791,6 +2794,10 @@ func (h *FircHandler) execConfirmedAutolistCandidateAdd(w http.ResponseWriter, r
 		}
 		if errors.Is(err, firc.ErrCandidateGroupDNSOnly) {
 			response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "GROUP_DNS_ONLY")
+			return
+		}
+		if errors.Is(err, firc.ErrCandidateGroupIneligible) {
+			response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "GROUP_INELIGIBLE")
 			return
 		}
 		if errors.Is(err, firc.ErrCandidateGroupRequired) {

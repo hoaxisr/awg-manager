@@ -45,6 +45,7 @@ typedef struct firc_group_resolve {
     bool tunnel;
     char *server; /* NULL/"" means the firmware's own resolvers for this interface; else "addr[:port]" */
     bool fallback;
+    bool no_fakeip; /* return real upstream answers without issuing FakeIP pool entries */
 } firc_group_resolve_t;
 
 #define FIRC_GROUP_IFACES_MAX 4
