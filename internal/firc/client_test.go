@@ -295,7 +295,7 @@ func TestClientAndOperatorSync(t *testing.T) {
 	}
 }
 
-func TestTransactionalRollbackAndSwitchEngine(t *testing.T) {
+func TestTransactionalApplyRollback(t *testing.T) {
 	mockSrv, handler := newMockFircHandler()
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
@@ -379,308 +379,6 @@ func TestTransactionalRollbackAndSwitchEngine(t *testing.T) {
 		t.Fatalf("expected runtime groups in fircd to roll back to initial-grp, got: %+v", mGrps)
 	}
 	mockSrv.mu.Unlock()
-
-	// 4. SwitchEngine saga fault injection:
-	mockSrv.mu.Lock()
-	mockSrv.failHealth = true
-	mockSrv.mu.Unlock()
-
-	currentEngine := "sing-box"
-	singboxRunning := true
-	var failStopSingbox bool
-	var failStartSingbox bool
-
-	hooks := EngineSwitchHooks{
-		GetCurrentEngine: func(_ context.Context) (string, error) {
-			return currentEngine, nil
-		},
-		StartTarget: func(_ context.Context, target string) error {
-			if target == "sing-box" {
-				if failStartSingbox {
-					return errors.New("failed to restart sing-box")
-				}
-				singboxRunning = true
-			}
-			return nil
-		},
-		StopEngine: func(_ context.Context, engine string) error {
-			if engine == "sing-box" {
-				singboxRunning = false
-				if failStopSingbox {
-					return errors.New("failed to stop sing-box cleanly")
-				}
-			}
-			return nil
-		},
-		CommitSettings: func(_ context.Context, target string) error {
-			currentEngine = target
-			return nil
-		},
-	}
-	op.SetDefaultEngineHooks(hooks)
-
-	// 4a. GetCurrentEngine error fails closed without guessing sing-box
-	if err := op.SwitchEngine(ctx, "firc", EngineSwitchHooks{
-		GetCurrentEngine: func(_ context.Context) (string, error) {
-			return "", errors.New("settings store corrupted")
-		},
-	}); err == nil {
-		t.Fatal("expected SwitchEngine to fail closed when GetCurrentEngine returns error")
-	}
-
-	// 4b. Missing binary when daemon is down -> fails closed before committing settings
-	if err := op.SwitchEngine(ctx, "firc"); err == nil {
-		t.Fatal("expected SwitchEngine to fail when fircd is down and binaries are missing")
-	}
-	if currentEngine != "sing-box" || !singboxRunning {
-		t.Fatalf("expected sing-box to remain active and running, got engine=%q running=%v", currentEngine, singboxRunning)
-	}
-
-	// 4c. Candidate starts, but SyncTunnels fails -> candidate is stopped and settings stay sing-box
-	var stopCalls int
-	op.SetLifecycleHooks(
-		func(_ context.Context) error {
-			mockSrv.mu.Lock()
-			mockSrv.failHealth = false
-			mockSrv.mu.Unlock()
-			return nil
-		},
-		func(_ context.Context) error {
-			stopCalls++
-			mockSrv.mu.Lock()
-			mockSrv.failHealth = true
-			mockSrv.mu.Unlock()
-			return nil
-		},
-	)
-	mockSrv.mu.Lock()
-	mockSrv.failTunnelsOnce = true
-	mockSrv.mu.Unlock()
-
-	if err := op.SwitchEngine(ctx, "firc"); err == nil {
-		t.Fatal("expected SwitchEngine to fail when SyncTunnels fails")
-	}
-	if currentEngine != "sing-box" || !singboxRunning {
-		t.Fatalf("expected engine to remain sing-box when SyncTunnels fails, got %q", currentEngine)
-	}
-	if stopCalls != 1 {
-		t.Fatalf("expected candidate fircd to be stopped on SyncTunnels failure, stopCalls=%d", stopCalls)
-	}
-
-	// 4d. StopEngine("sing-box") fails after CommitSettings -> saga restarts sing-box, restores settings, and stops candidate fircd
-	failStopSingbox = true
-	if err := op.SwitchEngine(ctx, "firc"); err == nil {
-		t.Fatal("expected SwitchEngine to fail when StopEngine(sing-box) fails")
-	}
-	failStopSingbox = false
-	if currentEngine != "sing-box" {
-		t.Fatalf("expected settings to roll back to sing-box when StopEngine fails, got %q", currentEngine)
-	}
-	if !singboxRunning {
-		t.Fatal("expected saga rollback to restart sing-box after failed StopEngine")
-	}
-	if stopCalls != 2 {
-		t.Fatalf("expected saga rollback to stop candidate fircd after failed StopEngine, stopCalls=%d", stopCalls)
-	}
-
-	// 4e. If restarting previous engine fails during rollback -> sets ErrRecoveryRequired
-	failStopSingbox = true
-	failStartSingbox = true
-	err = op.SwitchEngine(ctx, "firc")
-	if !errors.Is(err, ErrRecoveryRequired) {
-		t.Fatalf("expected ErrRecoveryRequired when rollback fails to restart sing-box, got: %v", err)
-	}
-	failStopSingbox = false
-	failStartSingbox = false
-	if req, _ := op.RecoveryInfo(); !req {
-		t.Fatal("expected RecoveryInfo() == true after failed saga rollback")
-	}
-	op.ClearRecovery()
-	singboxRunning = true
-
-	// 4f. Healthy switch sing-box -> firc -> sing-box succeeds and starts/stops both engines
-	if err := op.SwitchEngine(ctx, "firc"); err != nil {
-		t.Fatalf("expected healthy SwitchEngine to firc to succeed, got: %v", err)
-	}
-	if currentEngine != "firc" || singboxRunning {
-		t.Fatalf("expected currentEngine == firc and singboxRunning == false, got %q / %v", currentEngine, singboxRunning)
-	}
-	if err := op.SwitchEngine(ctx, "sing-box"); err != nil {
-		t.Fatalf("expected healthy SwitchEngine back to sing-box to succeed, got: %v", err)
-	}
-	if currentEngine != "sing-box" || !singboxRunning {
-		t.Fatalf("expected currentEngine == sing-box and singboxRunning == true, got %q / %v", currentEngine, singboxRunning)
-	}
-}
-
-func TestCandidatePartialStartCleanupAndSafeRollbackOrder(t *testing.T) {
-	mockSrv, handler := newMockFircHandler()
-	srv := httptest.NewServer(handler)
-	defer srv.Close()
-
-	tmpDir := t.TempDir()
-	op := NewOperator(Options{
-		ConfigDir:   tmpDir,
-		FircdBinary: filepath.Join(tmpDir, "fircd"),
-		TunvlessBin: filepath.Join(tmpDir, "tunvless"),
-		InitScript:  filepath.Join(tmpDir, "S99firc"),
-		InboundPort: 1099,
-	})
-	op.SetClient(NewHTTPClient(srv.URL, srv.Client()))
-	ctx := context.Background()
-
-	// Seed a tunnel so startAndSyncFirc performs SyncTunnels
-	_ = op.SaveTunnelsFile([]Tunnel{{ID: "t1", Device: "firc0", Enable: true}})
-
-	currentEngine := "sing-box"
-	singboxRunning := true
-	singboxPartiallyStarted := false
-	fircRunning := false
-	var failStartSingbox bool
-	var failStopSingbox bool
-	var failCommit bool
-	var trace []string
-
-	op.SetLifecycleHooks(
-		func(_ context.Context) error {
-			fircRunning = true
-			mockSrv.mu.Lock()
-			mockSrv.failHealth = false
-			mockSrv.mu.Unlock()
-			trace = append(trace, "start_candidate_firc")
-			return nil
-		},
-		func(_ context.Context) error {
-			fircRunning = false
-			mockSrv.mu.Lock()
-			mockSrv.failHealth = true
-			mockSrv.mu.Unlock()
-			trace = append(trace, "stop_candidate_firc")
-			return nil
-		},
-	)
-
-	op.SetDefaultEngineHooks(EngineSwitchHooks{
-		GetCurrentEngine: func(_ context.Context) (string, error) {
-			return currentEngine, nil
-		},
-		StartTarget: func(_ context.Context, target string) error {
-			if target == "sing-box" {
-				if failStartSingbox {
-					// Simulate partial start (daemon spawned, then readiness / sync failed)
-					singboxPartiallyStarted = true
-					trace = append(trace, "partial_start_sing-box")
-					return errors.New("sing-box readiness probe failed after process spawn")
-				}
-				singboxRunning = true
-				trace = append(trace, "restart_previous_sing-box")
-			}
-			return nil
-		},
-		StopEngine: func(_ context.Context, engine string) error {
-			if engine == "sing-box" {
-				if singboxPartiallyStarted {
-					trace = append(trace, "stop_candidate_sing-box")
-					if failStopSingbox {
-						return errors.New("stop sing-box failed during partial-start cleanup")
-					}
-					singboxPartiallyStarted = false
-					return nil
-				}
-				singboxRunning = false
-				trace = append(trace, "stop_previous_sing-box")
-				if failStopSingbox {
-					return errors.New("stop sing-box failed")
-				}
-			}
-			return nil
-		},
-		CommitSettings: func(_ context.Context, target string) error {
-			if failCommit && target != currentEngine {
-				trace = append(trace, "fail_commit_"+target)
-				return errors.New("disk full writing settings.json")
-			}
-			if target == "sing-box" && currentEngine != "sing-box" {
-				trace = append(trace, "restore_settings_sing-box")
-			} else {
-				trace = append(trace, "commit_settings_"+target)
-			}
-			currentEngine = target
-			return nil
-		},
-	})
-
-	// 0. Target "mihomo" MUST be rejected immediately as an unsupported target routing engine
-	if err := op.SwitchEngine(ctx, "mihomo"); err == nil {
-		t.Fatal("expected SwitchEngine(mihomo) to be rejected as unsupported target engine")
-	}
-
-	// 1. P0.2: StartTarget("sing-box") partially starts sing-box when switching firc -> sing-box and returns error ->
-	//    StopEngine("sing-box") MUST run to clean up the partially started candidate!
-	currentEngine = "firc"
-	failStartSingbox = true
-	trace = nil
-	if err := op.SwitchEngine(ctx, "sing-box"); err == nil {
-		t.Fatal("expected SwitchEngine(sing-box) to fail on StartTarget error")
-	}
-	if singboxPartiallyStarted {
-		t.Fatal("P0.2 regression: partially started sing-box candidate was NOT stopped on StartTarget error")
-	}
-	wantTrace1 := []string{"partial_start_sing-box", "stop_candidate_sing-box"}
-	if !reflect.DeepEqual(trace, wantTrace1) {
-		t.Fatalf("expected partial-start cleanup trace %v, got %v", wantTrace1, trace)
-	}
-
-	// 2. P0.2: If StopEngine("sing-box") ALSO fails during partial-start cleanup -> sets recovery_required
-	failStopSingbox = true
-	err := op.SwitchEngine(ctx, "sing-box")
-	if !errors.Is(err, ErrRecoveryRequired) {
-		t.Fatalf("expected ErrRecoveryRequired when candidate partial-start cleanup fails, got: %v", err)
-	}
-	failStartSingbox = false
-	failStopSingbox = false
-	singboxPartiallyStarted = false
-	currentEngine = "sing-box"
-	op.ClearRecovery()
-
-	// 3. Step 2 fault injection: CommitSettings fails after candidate firc started -> Phase R1 stops candidate firc
-	trace = nil
-	failCommit = true
-	if err := op.SwitchEngine(ctx, "firc"); err == nil {
-		t.Fatal("expected SwitchEngine(firc) to fail when CommitSettings fails")
-	}
-	failCommit = false
-	if fircRunning {
-		t.Fatal("expected candidate firc to be stopped when CommitSettings fails")
-	}
-	wantTrace2 := []string{"start_candidate_firc", "fail_commit_firc", "stop_candidate_firc"}
-	if !reflect.DeepEqual(trace, wantTrace2) {
-		t.Fatalf("expected CommitSettings failure trace %v, got %v", wantTrace2, trace)
-	}
-
-	// 4. P1.3: Step 3 fault injection: StopEngine(sing-box) fails after candidate firc started and settings committed ->
-	//    Rollback MUST execute in deterministic safe order:
-	//    Phase R1 (stop_candidate_firc) -> Phase R2 (restore_settings_sing-box) -> Phase R3 (restart_previous_sing-box)
-	trace = nil
-	failStopSingbox = true
-	if err := op.SwitchEngine(ctx, "firc"); err == nil {
-		t.Fatal("expected SwitchEngine(firc) to fail when StopEngine(sing-box) fails")
-	}
-	failStopSingbox = false
-	wantTrace3 := []string{
-		"start_candidate_firc",
-		"commit_settings_firc",
-		"stop_previous_sing-box",
-		"stop_candidate_firc",
-		"restore_settings_sing-box",
-		"restart_previous_sing-box",
-	}
-	if !reflect.DeepEqual(trace, wantTrace3) {
-		t.Fatalf("P1.3 rollback order mismatch:\ngot:  %v\nwant: %v", trace, wantTrace3)
-	}
-	if fircRunning || !singboxRunning || currentEngine != "sing-box" {
-		t.Fatalf("unexpected post-rollback state: fircRunning=%v singboxRunning=%v currentEngine=%q", fircRunning, singboxRunning, currentEngine)
-	}
 }
 
 func TestDurableRecoveryStateAndVerifiedReconcile(t *testing.T) {
@@ -703,23 +401,13 @@ func TestDurableRecoveryStateAndVerifiedReconcile(t *testing.T) {
 	_ = op.SaveGroupsFile([]Group{{ID: "g-durable", Name: "Durable", Interface: GroupInterface{"firc0"}, Enable: true}})
 
 	currentEngine := "sing-box"
-	op.SetLifecycleHooks(
-		func(_ context.Context) error { return nil },
-		func(_ context.Context) error { return errors.New("stop candidate firc failed") },
-	)
-	op.SetDefaultEngineHooks(EngineSwitchHooks{
-		GetCurrentEngine: func(_ context.Context) (string, error) { return currentEngine, nil },
-		StartTarget:      func(_ context.Context, _ string) error { return nil },
-		StopEngine:       func(_ context.Context, _ string) error { return nil },
-		CommitSettings: func(_ context.Context, _ string) error {
-			return errors.New("commit failed")
-		},
-	})
-
-	// Trigger rollback failure -> persists recovery-state.json
-	err := op.SwitchEngine(ctx, "firc")
-	if !errors.Is(err, ErrRecoveryRequired) {
-		t.Fatalf("expected ErrRecoveryRequired, got: %v", err)
+	if err := op.SetRecoveryRequiredWithMeta(RecoveryMarker{
+		Reason:         "simulated rollback failure",
+		TransitionID:   "tx-durable",
+		TargetEngine:   "firc",
+		PreviousEngine: "sing-box",
+	}); err != nil {
+		t.Fatalf("SetRecoveryRequiredWithMeta: %v", err)
 	}
 	if _, statErr := os.Stat(op.RecoveryMarkerPath()); statErr != nil {
 		t.Fatalf("expected durable recovery-state.json at %s, statErr=%v", op.RecoveryMarkerPath(), statErr)
@@ -746,8 +434,14 @@ func TestDurableRecoveryStateAndVerifiedReconcile(t *testing.T) {
 	if _, err := opRestarted.ApplyTunnels(ctx, nil, false); !errors.Is(err, ErrRecoveryRequired) {
 		t.Fatalf("expected ApplyTunnels blocked after restart, got: %v", err)
 	}
-	if err := opRestarted.SwitchEngine(ctx, "sing-box"); !errors.Is(err, ErrRecoveryRequired) {
-		t.Fatalf("expected SwitchEngine blocked after restart, got: %v", err)
+	if err := opRestarted.Enable(ctx, EngineSwitchHooks{
+		GetCurrentEngine: func(context.Context) (string, error) { return currentEngine, nil },
+		CommitSettings:   func(context.Context, string) error { return nil },
+		StopEngine:       func(context.Context, string) error { return nil },
+		SingboxBusy:      func(context.Context) bool { return false },
+		ReleaseSingbox:   func(context.Context) error { return nil },
+	}); !errors.Is(err, ErrRecoveryRequired) {
+		t.Fatalf("expected Enable blocked after restart, got: %v", err)
 	}
 
 	// P0.3: Test ReconcileRecovery when non-target stop or target verification fails -> MUST NOT clear recovery_required
@@ -834,7 +528,7 @@ func TestFailClosedLiveSnapshotAndUnifiedMutationLock(t *testing.T) {
 	}
 
 	// 1. P1.1: When fircd is running and GET /api/v1/tunnels or GET /api/v1/groups fails,
-	//    ApplyTunnels, ApplyGroups, and MigrateFromSingbox MUST fail closed BEFORE writing disk or calling PUT!
+	//    ApplyTunnels and ApplyGroups MUST fail closed BEFORE writing disk or calling PUT!
 	mockSrv.mu.Lock()
 	mockSrv.failGetTunnels = true
 	mockSrv.failGetGroups = true
@@ -865,7 +559,7 @@ func TestFailClosedLiveSnapshotAndUnifiedMutationLock(t *testing.T) {
 		t.Fatalf("P1.1 regression: disk tunnels.yaml was modified despite failed live snapshot: %+v", diskTuns)
 	}
 
-	// 2. P1.2: Concurrent SwitchEngine, ApplyTunnels, ApplyGroups, and MigrateFromSingbox MUST serialize under mutationMu
+	// 2. P1.2: Concurrent Enable, ApplyTunnels and ApplyGroups MUST serialize under mutationMu
 	var inFlight atomic.Int32
 	var maxConcurrent atomic.Int32
 	recordEnter := func() {
@@ -920,7 +614,10 @@ func TestFailClosedLiveSnapshotAndUnifiedMutationLock(t *testing.T) {
 		}(i)
 		go func(idx int) {
 			defer wg.Done()
-			_ = op.SwitchEngine(ctx, "firc")
+			_ = op.Enable(ctx, EngineSwitchHooks{
+				SingboxBusy:    func(context.Context) bool { return false },
+				ReleaseSingbox: func(context.Context) error { return nil },
+			})
 		}(i)
 	}
 	wg.Wait()
@@ -953,20 +650,9 @@ func TestRecoveryMarkerPersistenceAndClearFaultInjection(t *testing.T) {
 		t.Fatalf("create blocker dir: %v", err)
 	}
 
-	op.SetLifecycleHooks(
-		func(_ context.Context) error { return nil },
-		func(_ context.Context) error { return errors.New("stop candidate failed") },
-	)
-	op.SetDefaultEngineHooks(EngineSwitchHooks{
-		GetCurrentEngine: func(_ context.Context) (string, error) { return "sing-box", nil },
-		StartTarget:      func(_ context.Context, _ string) error { return nil },
-		StopEngine:       func(_ context.Context, _ string) error { return nil },
-		CommitSettings:   func(_ context.Context, _ string) error { return errors.New("commit failed") },
-	})
-
-	swErr := op.SwitchEngine(ctx, "firc")
-	if !errors.Is(swErr, ErrRecoveryRequired) || !errors.Is(swErr, ErrRecoveryPersistFailed) {
-		t.Fatalf("P0.1 regression: expected joined ErrRecoveryRequired + ErrRecoveryPersistFailed when marker write fails, got: %v", swErr)
+	swErr := op.SetRecoveryRequiredWithMeta(RecoveryMarker{Reason: "simulated rollback failure", TargetEngine: "firc", PreviousEngine: "sing-box"})
+	if !errors.Is(swErr, ErrRecoveryPersistFailed) {
+		t.Fatalf("P0.1 regression: expected ErrRecoveryPersistFailed when marker write fails, got: %v", swErr)
 	}
 	// Even when disk persistence fails, in-memory recovery_required MUST stay true to block all further mutations
 	if !op.IsRecoveryRequired() {
@@ -1300,7 +986,6 @@ func TestReconcileRecoveryPreflightCompensationAndTargetResolution(t *testing.T)
 	}
 	// Simulate partial mutation where settings.json was changed to "firc", but rollback failed so PreviousEngine is "sing-box"
 	currentEngine := "firc"
-	xhttpEnabled := true
 
 	if err := op.SetRecoveryRequiredWithMeta(RecoveryMarker{
 		Reason:         "switch sing-box -> firc failed after settings commit",
@@ -1344,9 +1029,6 @@ func TestReconcileRecoveryPreflightCompensationAndTargetResolution(t *testing.T)
 				currentEngine = eng
 				return nil
 			},
-			OnSwitched: func(fircSelected bool) {
-				xhttpEnabled = fircSelected
-			},
 		})
 	}
 
@@ -1360,8 +1042,8 @@ func TestReconcileRecoveryPreflightCompensationAndTargetResolution(t *testing.T)
 	if rep.TargetEngine != "sing-box" || rep.TargetResolutionSource != "recovery_marker_previous" {
 		t.Fatalf("P1.1 regression: expected targetEngine=sing-box and source=recovery_marker_previous, got: %+v", rep)
 	}
-	if currentEngine != "sing-box" || !runningEngines["sing-box"] || runningEngines["firc"] || xhttpEnabled {
-		t.Fatalf("P1.1 regression: unexpected post-reconcile state: current=%s running=%v xhttp=%v", currentEngine, runningEngines, xhttpEnabled)
+	if currentEngine != "sing-box" || !runningEngines["sing-box"] || runningEngines["firc"] {
+		t.Fatalf("P1.1 regression: unexpected post-reconcile state: current=%s running=%v", currentEngine, runningEngines)
 	}
 
 	// Re-seed recovery marker for P0.2 tests
@@ -1517,9 +1199,6 @@ func TestReconcileRecoveryPreflightCompensationAndTargetResolution(t *testing.T)
 			}
 			return nil
 		},
-		OnSwitched: func(fircSelected bool) {
-			xhttpEnabled = fircSelected
-		},
 	})
 
 	// 6a. ReconcileRecovery with partially successful CommitSettings("firc")
@@ -1531,20 +1210,6 @@ func TestReconcileRecoveryPreflightCompensationAndTargetResolution(t *testing.T)
 	}
 	if !runningEngines["sing-box"] || runningEngines["firc"] {
 		t.Fatalf("P0.3 regression in ReconcileRecovery: unexpected runningEngines=%v", runningEngines)
-	}
-
-	// 6b. SwitchEngine with partially successful CommitSettings("firc")
-	if err := opPartial.ClearRecovery(); err != nil {
-		t.Fatalf("ClearRecovery before 6b: %v", err)
-	}
-	if err := opPartial.SwitchEngine(ctx, "firc"); err == nil {
-		t.Fatal("P0.3: expected SwitchEngine to fail on partial CommitSettings error")
-	}
-	if currentEngine != "sing-box" {
-		t.Fatalf("P0.3 regression in SwitchEngine: partially mutated currentEngine was NOT restored to sing-box (got %q)", currentEngine)
-	}
-	if !runningEngines["sing-box"] || runningEngines["firc"] {
-		t.Fatalf("P0.3 regression in SwitchEngine: unexpected runningEngines=%v", runningEngines)
 	}
 }
 

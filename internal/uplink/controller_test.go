@@ -21,10 +21,14 @@ type testAdapter struct {
 	activated          []string
 	applyError         error
 	validateError      error
+	observeError       error
 }
 
 func (a *testAdapter) Validate(context.Context, Target) error { return a.validateError }
 func (a *testAdapter) Observe(context.Context, Target) (Observation, error) {
+	if a.observeError != nil {
+		return Observation{}, a.observeError
+	}
 	return Observation{Device: a.device, Enabled: a.enabled, NeedsRebind: a.needsRebind}, nil
 }
 func (a *testAdapter) Activate(_ context.Context, _ Target, expected, device string) error {
@@ -164,6 +168,19 @@ func TestStoppedTunnelNotResurrected(t *testing.T) {
 	c.Tick(context.Background())
 	if state(c).Phase != "stopped" || len(a.activated) != 0 {
 		t.Fatal(state(c))
+	}
+}
+
+// Движок выключили при включённой политике: адаптер отказывает, контроллер
+// ничего не переключает и остаётся жив.
+func TestInactiveEngineNeverActivates(t *testing.T) {
+	c, a, _, now := fixture(t)
+	a.observeError = errors.New("AWGM Route is not the active engine")
+	for range 5 {
+		advance(c, now)
+	}
+	if len(a.activated) != 0 || state(c).Phase == "healthy" {
+		t.Fatal(a.activated, state(c))
 	}
 }
 

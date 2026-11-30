@@ -363,10 +363,19 @@ func foreignMutators(sbDir string, inst *OnDemandInstaller) map[string]func(cont
 			_, _, err := o.AddConfirmedCandidate(c, "example.com", "bbbb0001")
 			return err
 		},
-		"ApplyExtConfig":                 func(c context.Context, o *Operator) error { return e(o.ApplyExtConfig(c, ExtConfig{})) },
-		"ApplyGroups":                    func(c context.Context, o *Operator) error { return e(o.ApplyGroups(c, groups)) },
-		"ApplyGroupsWithLinks":           func(c context.Context, o *Operator) error { return e(o.ApplyGroupsWithLinks(c, groups, nil)) },
-		"ApplyTunnels":                   func(c context.Context, o *Operator) error { return e(o.ApplyTunnels(c, tunnels, true)) },
+		"ApplyExtConfig":       func(c context.Context, o *Operator) error { return e(o.ApplyExtConfig(c, ExtConfig{})) },
+		"ApplyGroups":          func(c context.Context, o *Operator) error { return e(o.ApplyGroups(c, groups)) },
+		"ApplyGroupsWithLinks": func(c context.Context, o *Operator) error { return e(o.ApplyGroupsWithLinks(c, groups, nil)) },
+		"ApplyTunnels":         func(c context.Context, o *Operator) error { return e(o.ApplyTunnels(c, tunnels, true)) },
+		"Enable": func(c context.Context, o *Operator) error {
+			return o.Enable(c, EngineSwitchHooks{
+				GetCurrentEngine: func(context.Context) (string, error) { return "sing-box", nil },
+				CommitSettings:   func(context.Context, string) error { return nil },
+				StopEngine:       func(context.Context, string) error { return nil },
+				SingboxBusy:      func(context.Context) bool { return false },
+				ReleaseSingbox:   func(context.Context) error { return nil },
+			})
+		},
 		"CheckRuntimeInstalledForSwitch": func(_ context.Context, o *Operator) error { return o.CheckRuntimeInstalledForSwitch() },
 		"ClearRecovery":                  func(_ context.Context, o *Operator) error { return o.ClearRecovery() },
 		"CommitServerRouting":            func(c context.Context, o *Operator) error { return o.CommitServerRouting(c, "tx-orphan") },
@@ -393,10 +402,6 @@ func foreignMutators(sbDir string, inst *OnDemandInstaller) map[string]func(cont
 		"RestoreSystemSnapshot": func(c context.Context, o *Operator) error {
 			return e(o.RestoreSystemSnapshot(c, "snap-20261101-000000-a", sbDir))
 		},
-		"RestoreSystemSnapshotWithRollback": func(c context.Context, o *Operator) error {
-			_, _, err := o.RestoreSystemSnapshotWithRollback(c, "snap-20261101-000000-a", sbDir, true)
-			return err
-		},
 		"SaveExtConfig": func(_ context.Context, o *Operator) error {
 			return o.SaveExtConfig(ExtConfig{GlobalTarget: "iface:br0"})
 		},
@@ -413,14 +418,9 @@ func foreignMutators(sbDir string, inst *OnDemandInstaller) map[string]func(cont
 		"StageGroupsOfflineWithLinks": func(_ context.Context, o *Operator) error {
 			return e(o.StageGroupsOfflineWithLinks(groups, map[string]string{}))
 		},
-		"StageTunnelsOffline": func(_ context.Context, o *Operator) error { return e(o.StageTunnelsOffline(tunnels, true)) },
-		"Start":               func(c context.Context, o *Operator) error { return o.Start(c) },
-		"StartByUser":         func(c context.Context, o *Operator) error { return o.StartByUser(c) },
-		"StopByUser":          func(c context.Context, o *Operator) error { return o.StopByUser(c) },
-		"SwitchEngine":        func(c context.Context, o *Operator) error { return o.SwitchEngine(c, "firc") },
-		"SwitchEngineWithOptions": func(c context.Context, o *Operator) error {
-			return o.SwitchEngineWithOptions(c, "firc", EngineSwitchOptions{AuthorizeDisabledStart: true})
-		},
+		"StageTunnelsOffline":   func(_ context.Context, o *Operator) error { return e(o.StageTunnelsOffline(tunnels, true)) },
+		"Start":                 func(c context.Context, o *Operator) error { return o.Start(c) },
+		"StopByUser":            func(c context.Context, o *Operator) error { return o.StopByUser(c) },
 		"SyncGroups":            func(c context.Context, o *Operator) error { return e(o.SyncGroups(c, groups)) },
 		"SyncGroupsRuntimeOnly": func(c context.Context, o *Operator) error { return e(o.SyncGroupsRuntimeOnly(c, groups)) },
 		"SyncKeenDNSCloud":      func(c context.Context, o *Operator) error { return o.SyncKeenDNSCloud(c, true) },
@@ -433,10 +433,14 @@ func foreignMutators(sbDir string, inst *OnDemandInstaller) map[string]func(cont
 // «нечего делать»), но и следов они оставить не должны.
 func foreignSilent(sbDir string) map[string]func(context.Context, *Operator) {
 	return map[string]func(context.Context, *Operator){
-		"CheckDomainRouting":               func(c context.Context, o *Operator) { _, _ = o.CheckDomainRouting(c, "") },
-		"CheckDomainsRouting":              func(c context.Context, o *Operator) { o.CheckDomainsRouting(c, nil) },
-		"CleanupPoolRejectBarrier":         func(c context.Context, o *Operator) { o.CleanupPoolRejectBarrier(c) },
-		"EngageCutoverBarrier":             func(c context.Context, o *Operator) { _ = o.EngageCutoverBarrier(c) },
+		"CheckDomainRouting":       func(c context.Context, o *Operator) { _, _ = o.CheckDomainRouting(c, "") },
+		"CheckDomainsRouting":      func(c context.Context, o *Operator) { o.CheckDomainsRouting(c, nil) },
+		"CleanupPoolRejectBarrier": func(c context.Context, o *Operator) { o.CleanupPoolRejectBarrier(c) },
+		"EngageCutoverBarrier":     func(c context.Context, o *Operator) { _ = o.EngageCutoverBarrier(c) },
+		"Disable": func(c context.Context, o *Operator) {
+			cur, released := "firc", 0
+			_ = o.Disable(c, leaveHooks(&cur, &released))
+		},
 		"FinalizeServerRouting":            func(_ context.Context, o *Operator) { _ = o.FinalizeServerRouting("tx-orphan") },
 		"GetMonitorSnapshot":               func(c context.Context, o *Operator) { o.GetMonitorSnapshot(c, true) },
 		"GetOfflineMonitorSnapshot":        func(c context.Context, o *Operator) { o.GetOfflineMonitorSnapshot(c) },
@@ -572,7 +576,6 @@ func TestForeignFirc_InternalWritersRefuse(t *testing.T) {
 	before := treeDigest(t, root)
 	op, _ := newForeignOperator(t, root)
 	for name, err := range map[string]error{
-		"restoreDisabledMarker":    op.restoreDisabledMarker(),
 		"writeMigrationJournal":    op.writeMigrationJournal(&MigrationJournal{Version: 1, Operation: "x", Stage: "prepared"}),
 		"saveUplinkInboundRecords": op.saveUplinkInboundRecords(map[string]uint16{"x": 1}),
 		"startRuntime":             op.startRuntime(context.Background()),
@@ -617,8 +620,6 @@ func TestForeignFirc_ReadsShowNothing(t *testing.T) {
 	}
 }
 
-// Движок FIRC был выбран, потом поставили сторонний firc: уйти на sing-box можно
-// даже с меткой восстановления и недописанным журналом, чужого не трогая.
 func TestForeignFirc_LeavingFircEngine(t *testing.T) {
 	ctx := context.Background()
 	root := foreignTree(t)
@@ -628,52 +629,35 @@ func TestForeignFirc_LeavingFircEngine(t *testing.T) {
 	if !op.IsRecoveryRequired() {
 		t.Fatal("метка восстановления должна читаться")
 	}
-	cur, sbRunning, parked := "firc", false, true
-	hooks := newSection3TestSwitchHooks(&cur, &sbRunning, &parked, nil, nil)
-	if err := op.SwitchEngine(ctx, "sing-box", hooks); err != nil {
+	cur, released := "firc", 0
+	hooks := leaveHooks(&cur, &released)
+	if err := op.Disable(ctx, hooks); err != nil {
 		t.Fatalf("уход с FIRC: %v", err)
 	}
-	if cur != "sing-box" || !sbRunning || parked {
-		t.Fatalf("движок не переключён: cur=%s running=%v parked=%v", cur, sbRunning, parked)
+	if cur != "sing-box" || released != 1 {
+		t.Fatalf("sing-box не отпущен: cur=%s released=%d", cur, released)
 	}
-	assertTreeUntouched(t, "SwitchEngine", before, treeDigest(t, root))
-	probe.assertForeignRulesUntouched(t, "SwitchEngine")
+	assertTreeUntouched(t, "Disable", before, treeDigest(t, root))
+	probe.assertForeignRulesUntouched(t, "Disable")
 	probe.mu.Lock()
 	cmds := strings.Join(probe.cmds, "\n")
 	probe.mu.Unlock()
 	if !strings.Contains(cmds, "-X FEXT_DNS") || strings.Contains(cmds, "-N "+cutoverGuardChain) {
 		t.Errorf("свои цепочки должны сниматься, барьер — не ставиться:\n%s", cmds)
 	}
-	if err := op.SwitchEngine(ctx, "firc", hooks); !errors.Is(err, ErrForeignFirc) || cur != "sing-box" {
+	if err := op.Enable(ctx, hooks); !errors.Is(err, ErrForeignFirc) || cur != "sing-box" {
 		t.Fatalf("возврат на FIRC = %v, движок %s", err, cur)
 	}
 }
 
-// Сорванный уход не должен ни поднимать чужой демон, ни требовать восстановления.
-func TestForeignFirc_LeavingFircEngineRollback(t *testing.T) {
-	root := foreignTree(t)
-	if err := os.Remove(filepath.Join(root, "opt/etc/firc/recovery-state.json")); err != nil {
-		t.Fatal(err)
+func leaveHooks(cur *string, released *int) EngineSwitchHooks {
+	return EngineSwitchHooks{
+		GetCurrentEngine: func(context.Context) (string, error) { return *cur, nil },
+		CommitSettings:   func(_ context.Context, engine string) error { *cur = engine; return nil },
+		StopEngine:       func(context.Context, string) error { return nil },
+		SingboxBusy:      func(context.Context) bool { return false },
+		ReleaseSingbox:   func(context.Context) error { *released++; return nil },
 	}
-	before := treeDigest(t, root)
-	op, probe := newForeignOperator(t, root)
-	cur, sbRunning, parked := "firc", false, true
-	hooks := newSection3TestSwitchHooks(&cur, &sbRunning, &parked, nil, nil)
-	boom := errors.New("activate failed")
-	hooks.ActivateTarget = func(_ context.Context, target string) error {
-		if target == "sing-box" {
-			return boom
-		}
-		return nil
-	}
-	if err := op.SwitchEngine(context.Background(), "sing-box", hooks); !errors.Is(err, boom) || errors.Is(err, ErrRecoveryRequired) {
-		t.Fatalf("SwitchEngine = %v", err)
-	}
-	if cur != "firc" || op.IsRecoveryRequired() {
-		t.Fatalf("после отката: движок %s, recovery=%v", cur, op.IsRecoveryRequired())
-	}
-	assertTreeUntouched(t, "rollback", before, treeDigest(t, root))
-	probe.assertForeignRulesUntouched(t, "rollback")
 }
 
 // Сервер с выходом «правила FIRC» остаётся настраиваемым: отключение — не отказ.
@@ -788,33 +772,16 @@ func TestForeignUnknown_OwnRuntimeStopsAndLeaves(t *testing.T) {
 		}
 		stopped(t, root, probe)
 	})
-	t.Run("SwitchEngine", func(t *testing.T) {
+	t.Run("Disable", func(t *testing.T) {
 		op, probe, root := newOp(t)
-		barrier := false
-		SetExtIptablesRunner(func(_ context.Context, args ...string) ([]byte, error) {
-			barrier = barrier || strings.Contains(strings.Join(args, " "), "-N "+cutoverGuardChain)
-			return nil, nil
-		})
-		cur, sbRunning, parked := "firc", false, true
-		hooks := newSection3TestSwitchHooks(&cur, &sbRunning, &parked, nil, nil)
-		if err := op.SwitchEngine(ctx, "sing-box", hooks); err != nil || cur != "sing-box" {
-			t.Fatalf("SwitchEngine = %v, движок %s", err, cur)
-		}
-		if !barrier {
-			t.Error("барьер переключения не ставился")
+		cur, released := "firc", 0
+		hooks := leaveHooks(&cur, &released)
+		if err := op.Disable(ctx, hooks); err != nil || cur != "sing-box" || released != 1 {
+			t.Fatalf("Disable = %v, движок %s, released=%d", err, cur, released)
 		}
 		stopped(t, root, probe)
-		if err := op.SwitchEngine(ctx, "firc", hooks); !errors.Is(err, ErrForeignUnknown) {
+		if err := op.Enable(ctx, hooks); !errors.Is(err, ErrForeignUnknown) {
 			t.Fatalf("выбор FIRC = %v, want ErrForeignUnknown", err)
-		}
-	})
-	t.Run("метка восстановления уходу мешает, как обычно", func(t *testing.T) {
-		op, _, _ := newOp(t)
-		op.recoveryRequired = true
-		cur, sbRunning, parked := "firc", false, true
-		err := op.SwitchEngine(ctx, "sing-box", newSection3TestSwitchHooks(&cur, &sbRunning, &parked, nil, nil))
-		if !errors.Is(err, ErrRecoveryRequired) || cur != "firc" {
-			t.Fatalf("SwitchEngine = %v, движок %s", err, cur)
 		}
 	})
 	t.Run("сторож", func(t *testing.T) {

@@ -889,6 +889,12 @@ func (o *Operator) IsManuallyStopped() bool {
 	return o.manuallyStopped.Load()
 }
 
+// SetManuallyStopped выставляет и сохраняет ручную паузу без обращения к
+// процессу.
+func (o *Operator) SetManuallyStopped(v bool) error {
+	return o.setManualStop(v)
+}
+
 // IsStoppedByEngine reports whether another routing engine (e.g. FIRC)
 // currently holds sing-box stopped.
 func (o *Operator) IsStoppedByEngine() bool {

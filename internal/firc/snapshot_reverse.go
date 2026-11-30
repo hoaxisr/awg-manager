@@ -40,20 +40,16 @@ type SnapshotFileEntry struct {
 
 // SnapshotMeta describes a saved system state snapshot for UI listing and restore.
 type SnapshotMeta struct {
-	ID                        string `json:"id"`
-	CreatedAt                 int64  `json:"createdAt"`
-	Label                     string `json:"label"`
-	Trigger                   string `json:"trigger"` // "auto-pre-migrate" | "auto-pre-purge" | "manual"; "auto-pre-reverse" — у старых снимков
-	ActiveEngine              string `json:"activeEngine"`
-	SingboxTunnelsCount       int    `json:"singboxTunnelsCount"`
-	SingboxSubscriptionsCount int    `json:"singboxSubscriptionsCount"`
-	SingboxGroupsCount        int    `json:"singboxGroupsCount"`
-	FircTunnelsCount          int    `json:"fircTunnelsCount"`
-	FircGroupsCount           int    `json:"fircGroupsCount"`
-	FilesCount                int    `json:"filesCount"`
-	PostActionApplied         string `json:"postActionApplied,omitempty"`
-	PostActionError           string `json:"postActionError,omitempty"`
-	RecoveryRequired          bool   `json:"recoveryRequired,omitempty"`
+	ID               string `json:"id"`
+	CreatedAt        int64  `json:"createdAt"`
+	Label            string `json:"label"`
+	Trigger          string `json:"trigger"` // "auto-pre-migrate" | "auto-pre-purge" | "manual"; "auto-pre-reverse" — у старых снимков
+	ActiveEngine     string `json:"activeEngine"`
+	FircTunnelsCount int    `json:"fircTunnelsCount"`
+	FircGroupsCount  int    `json:"fircGroupsCount"`
+	FilesCount       int    `json:"filesCount"`
+	PostActionError  string `json:"postActionError,omitempty"`
+	RecoveryRequired bool   `json:"recoveryRequired,omitempty"`
 }
 
 // SystemSnapshot is the full persisted snapshot bundle stored on disk.
@@ -1857,73 +1853,36 @@ func (o *Operator) applySnapshotFilesTransactionalWithBackups(
 // RestoreSystemSnapshot restores all Sing-box, AWGM, and FIRC configuration files from a snapshot
 // and reconciles the live FIRC daemon if running.
 func (o *Operator) RestoreSystemSnapshot(ctx context.Context, id string, singboxConfigDir string) (*SnapshotMeta, error) {
-	meta, _, err := o.RestoreSystemSnapshotWithRollback(ctx, id, singboxConfigDir, false)
-	return meta, err
-}
-
-// RestoreSystemSnapshotWithRollback restores snapshot configuration files and returns
-// an idempotent rollback closure that restores every modified/deleted/created file
-// back to its exact pre-restore state if a subsequent engine switch fails cleanly.
-// When switchEngine is true for a non-FIRC snapshot (e.g. activeEngine="sing-box"),
-// live fircd runtime sync is skipped because SwitchEngineWithOptions will immediately
-// switch away from and stop FIRC — preventing stale FIRC files inside a sing-box
-// snapshot from rejecting the restore while fircd is still shutting down.
-func (o *Operator) RestoreSystemSnapshotWithRollback(ctx context.Context, id string, singboxConfigDir string, switchEngine bool) (*SnapshotMeta, func(context.Context) error, error) {
 	o.mutationMu.Lock()
 	defer o.mutationMu.Unlock()
 
 	if err := o.checkMutationAllowed(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	trimmed := strings.TrimSpace(id)
 	if !isValidSnapshotID(trimmed) {
-		return nil, nil, fmt.Errorf("invalid snapshot id %q", id)
+		return nil, fmt.Errorf("invalid snapshot id %q", id)
 	}
 	path := filepath.Join(o.snapshotsDir(), trimmed+".json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read snapshot %q: %w", trimmed, err)
+		return nil, fmt.Errorf("read snapshot %q: %w", trimmed, err)
 	}
 	var snap SystemSnapshot
 	if err := json.Unmarshal(raw, &snap); err != nil {
-		return nil, nil, fmt.Errorf("decode snapshot %q: %w", trimmed, err)
+		return nil, fmt.Errorf("decode snapshot %q: %w", trimmed, err)
 	}
 	if snap.ID != "" && snap.ID != trimmed {
-		return nil, nil, fmt.Errorf("snapshot metadata id %q does not match requested id %q", snap.ID, trimmed)
+		return nil, fmt.Errorf("snapshot metadata id %q does not match requested id %q", snap.ID, trimmed)
 	}
 	if snap.ID == "" {
 		snap.ID = trimmed
 	}
 
-	reconcileFirc := !switchEngine || strings.EqualFold(strings.TrimSpace(snap.ActiveEngine), "firc")
 	var backupSnaps []fileSnapshot
-	if _, err := o.applySnapshotFilesTransactionalWithBackups(ctx, "snapshot_restore", singboxConfigDir, snap.Files, reconcileFirc, snap.ActiveEngine, &backupSnaps); err != nil {
-		return nil, nil, err
+	if _, err := o.applySnapshotFilesTransactionalWithBackups(ctx, "snapshot_restore", singboxConfigDir, snap.Files, true, snap.ActiveEngine, &backupSnaps); err != nil {
+		return nil, err
 	}
-
-	rollbackFn := func(rbCtx context.Context) error {
-		o.mutationMu.Lock()
-		defer o.mutationMu.Unlock()
-		var errs []error
-		for _, s := range backupSnaps {
-			if rErr := restoreFileSnapshot(s); rErr != nil {
-				errs = append(errs, rErr)
-			}
-		}
-		if len(errs) == 0 && o.IsRunning(rbCtx) {
-			if tuns, tErr := o.LoadTunnelsFile(); tErr == nil {
-				_, _ = o.SyncTunnels(rbCtx, tuns, false)
-			}
-			if grps, gErr := o.LoadGroupsFile(); gErr == nil {
-				ext := o.LoadExtConfig()
-				grps, _ = o.syncGroupsWithExt(rbCtx, grps, ext)
-				updated, _ := o.SyncGroupsRuntimeOnly(rbCtx, grps)
-				_ = o.ReconcileExtNetfilterStrict(rbCtx, ext, updated)
-			}
-		}
-		return errors.Join(errs...)
-	}
-
-	return &snap.SnapshotMeta, rollbackFn, nil
+	return &snap.SnapshotMeta, nil
 }

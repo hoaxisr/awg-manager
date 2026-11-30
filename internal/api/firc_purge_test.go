@@ -197,7 +197,7 @@ func setupPurgeTestHarness(t *testing.T, installFircBins bool) (
 }
 
 func TestHandlePurgeEngine_EndpointAndRestoreGuards(t *testing.T) {
-	_, mux, op, settingsStore, _, fircAlive, sbRunning, purgeCalls, sbInstalled, events := setupPurgeTestHarness(t, true)
+	_, mux, op, settingsStore, _, fircAlive, sbRunning, purgeCalls, _, events := setupPurgeTestHarness(t, true)
 	op.SetSingboxValidator(func(context.Context, string) error { return nil })
 	_ = os.WriteFile(op.TunnelsPath(), []byte("tunnels:\n  - id: ft1\n    device: tunvless0\n    enable: true\n"), 0644)
 	_ = os.WriteFile(op.GroupsPath(), []byte("groups: []\n"), 0644)
@@ -253,68 +253,20 @@ func TestHandlePurgeEngine_EndpointAndRestoreGuards(t *testing.T) {
 		t.Fatalf("expected 200 & purgeCalls=1 for inactive sing-box, got %d (%s) purgeCalls=%d", rec.Code, rec.Body.String(), purgeCalls.Load())
 	}
 
-	// 4. Snapshot restore preflight checks missing sing-box binary when switchEngine=true -> 409 SINGBOX_NOT_INSTALLED.
-	restoreBody, _ := json.Marshal(map[string]any{"id": sbSnap.ID, "switchEngine": true})
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/firc/snapshots/restore", bytes.NewReader(restoreBody)))
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "SINGBOX_NOT_INSTALLED") {
-		t.Fatalf("expected 409 SINGBOX_NOT_INSTALLED on snapshot restore when sing-box absent, got %d %s", rec.Code, rec.Body.String())
-	}
-
-	// 5. After reinstalling sing-box, restoring sbSnap while current engine is "firc" stops "firc" (via preRestoreEngine),
-	// calls PostRestoreSync, and starts "sing-box".
-	sbInstalled.Store(true)
+	// 4. Восстановление копии движок не переключает и не требует его установки.
+	restoreBody, _ := json.Marshal(map[string]any{"id": sbSnap.ID})
 	*events = (*events)[:0]
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/firc/snapshots/restore", bytes.NewReader(restoreBody)))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "postActionError") {
 		t.Fatalf("restore sbSnap failed: %d %s", rec.Code, rec.Body.String())
 	}
-	var snapResp struct {
-		Data firc.SnapshotMeta `json:"data"`
+	if sbRunning.Load() || !fircAlive.Load() {
+		t.Fatalf("restore must not switch engines; sb=%v firc=%v", sbRunning.Load(), fircAlive.Load())
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &snapResp); err != nil {
-		t.Fatalf("decode restore meta: %v", err)
-	}
-	if snapResp.Data.PostActionApplied != "switch_to_sing-box" || snapResp.Data.PostActionError != "" {
-		t.Fatalf("unexpected restore postAction: %+v", snapResp.Data)
-	}
-	if !sbRunning.Load() || fircAlive.Load() {
-		t.Fatalf("expected sing-box running and firc stopped after restore; sb=%v firc=%v", sbRunning.Load(), fircAlive.Load())
-	}
-	sawStopFirc, sawPostSync, sawStartSb := false, false, false
 	for _, ev := range *events {
-		switch ev {
-		case "stopFirc":
-			sawStopFirc = true
-		case "postRestoreSync":
-			sawPostSync = true
-		case "startOther:sing-box":
-			sawStartSb = true
+		if ev == "stopFirc" || ev == "startOther:sing-box" {
+			t.Fatalf("restore switched engines: %v", *events)
 		}
-	}
-	if !sawStopFirc || !sawPostSync || !sawStartSb {
-		t.Fatalf("expected stopFirc, postRestoreSync, and startOther:sing-box in events, got %v", *events)
-	}
-
-	// 6. Snapshot restore preflight checks missing FIRC runtime when activeEngine=="firc" -> 409 FIRC_RUNTIME_NOT_INSTALLED.
-	fircSnap, err := op.CreateSystemSnapshot(filepath.Join(filepath.Dir(op.ConfigDir()), "awg-manager", "singbox", "config.d"), "firc-snap", "manual", "firc")
-	if err != nil {
-		t.Fatalf("CreateSystemSnapshot firc: %v", err)
-	}
-	opNoRuntime := firc.NewOperator(firc.Options{
-		ConfigDir:   op.ConfigDir(),
-		FircdBinary: filepath.Join(t.TempDir(), "missing", "fircd"),
-		TunvlessBin: filepath.Join(t.TempDir(), "missing", "tunvless"),
-		InboundPort: 1099,
-	})
-	hNoRuntime := NewFircHandler(opNoRuntime)
-	muxNoRuntime := http.NewServeMux()
-	hNoRuntime.RegisterRoutes(muxNoRuntime, func(next http.HandlerFunc) http.HandlerFunc { return next })
-	fircRestoreBody, _ := json.Marshal(map[string]any{"id": fircSnap.ID, "switchEngine": true})
-	rec = httptest.NewRecorder()
-	muxNoRuntime.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/firc/snapshots/restore", bytes.NewReader(fircRestoreBody)))
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "FIRC_RUNTIME_NOT_INSTALLED") {
-		t.Fatalf("expected 409 FIRC_RUNTIME_NOT_INSTALLED on firc snapshot restore, got %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -1,0 +1,189 @@
+package firc
+
+import (
+	"context"
+	"errors"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+type onOffHost struct {
+	engine      string
+	busy        bool
+	startErr    error
+	parks       int
+	releases    int
+	commits     []string
+	runtimeRuns bool
+}
+
+func newOnOffOperator(t *testing.T, h *onOffHost) *Operator {
+	t.Helper()
+	mock, handler := newMockFircHandler()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	mock.mu.Lock()
+	mock.failHealth = true
+	mock.mu.Unlock()
+	setAlive := func(alive bool) {
+		mock.mu.Lock()
+		mock.failHealth = !alive
+		mock.mu.Unlock()
+		h.runtimeRuns = alive
+	}
+
+	op := NewOperator(Options{ConfigDir: t.TempDir()})
+	op.SetClient(NewHTTPClient(srv.URL, srv.Client()))
+	op.SetLifecycleHooks(
+		func(context.Context) error {
+			if h.startErr != nil {
+				return h.startErr
+			}
+			setAlive(true)
+			return nil
+		},
+		func(context.Context) error { setAlive(false); return nil },
+	)
+	if err := op.StopByUser(context.Background()); err != nil {
+		t.Fatalf("StopByUser: %v", err)
+	}
+	op.SetDefaultEngineHooks(EngineSwitchHooks{
+		GetCurrentEngine: func(context.Context) (string, error) { return h.engine, nil },
+		CommitSettings: func(_ context.Context, engine string) error {
+			h.commits = append(h.commits, engine)
+			h.engine = engine
+			return nil
+		},
+		StopEngine:     func(context.Context, string) error { h.parks++; return nil },
+		SingboxBusy:    func(context.Context) bool { return h.busy },
+		ReleaseSingbox: func(context.Context) error { h.releases++; return nil },
+	})
+	return op
+}
+
+type refusingGuard struct{ err error }
+
+func (g refusingGuard) CheckTarget(string) error { return g.err }
+func (refusingGuard) Release()                   {}
+
+func TestEnable_RefusesWhenSingboxBusy(t *testing.T) {
+	h := &onOffHost{engine: "sing-box", busy: true}
+	op := newOnOffOperator(t, h)
+
+	if err := op.Enable(context.Background()); !errors.Is(err, ErrSingboxActive) {
+		t.Fatalf("err = %v, want ErrSingboxActive", err)
+	}
+	if h.parks != 0 || len(h.commits) != 0 || h.runtimeRuns || !op.ManuallyDisabled() {
+		t.Fatalf("refusal changed state: %+v disabled=%v", h, op.ManuallyDisabled())
+	}
+}
+
+func TestEnable_RefusesUplinkPolicyOfOtherEngine(t *testing.T) {
+	h := &onOffHost{engine: "sing-box"}
+	op := newOnOffOperator(t, h)
+	conflict := errors.New("policy protects sing-box")
+
+	err := op.Enable(context.Background(), EngineSwitchHooks{
+		AcquireTransition: func(context.Context) (EngineTransitionGuard, error) { return refusingGuard{conflict}, nil },
+	})
+	if !errors.Is(err, conflict) {
+		t.Fatalf("err = %v, want %v", err, conflict)
+	}
+	if h.parks != 0 || len(h.commits) != 0 || h.runtimeRuns {
+		t.Fatalf("refusal changed state: %+v", h)
+	}
+}
+
+func TestEnable_StartsAndCommits(t *testing.T) {
+	h := &onOffHost{engine: "sing-box"}
+	op := newOnOffOperator(t, h)
+
+	if err := op.Enable(context.Background()); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	if h.engine != "firc" || !h.runtimeRuns || h.parks != 1 || op.ManuallyDisabled() {
+		t.Fatalf("after enable: %+v disabled=%v", h, op.ManuallyDisabled())
+	}
+}
+
+// Включённый, но упавший демон поднимается той же кнопкой: занятость sing-box
+// при engine=firc не спрашивается — он и так заблокирован.
+func TestEnable_RestartsWhenAlreadySelected(t *testing.T) {
+	h := &onOffHost{engine: "firc", busy: true}
+	op := newOnOffOperator(t, h)
+
+	if err := op.Enable(context.Background()); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	if !h.runtimeRuns || op.ManuallyDisabled() {
+		t.Fatalf("after enable: %+v", h)
+	}
+}
+
+func TestEnable_FailureRollsBackToDisabled(t *testing.T) {
+	h := &onOffHost{engine: "sing-box", startErr: errors.New("boom")}
+	op := newOnOffOperator(t, h)
+
+	err := op.Enable(context.Background())
+	if !errors.Is(err, h.startErr) {
+		t.Fatalf("err = %v, want boom", err)
+	}
+	if h.engine != "sing-box" || h.releases != 1 || !op.ManuallyDisabled() {
+		t.Fatalf("rollback: %+v disabled=%v", h, op.ManuallyDisabled())
+	}
+}
+
+func TestDisable_StopsAndReleases(t *testing.T) {
+	h := &onOffHost{engine: "sing-box"}
+	op := newOnOffOperator(t, h)
+	if err := op.Enable(context.Background()); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+
+	if err := op.Disable(context.Background()); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if h.engine != "sing-box" || h.releases != 1 || h.runtimeRuns || !op.ManuallyDisabled() {
+		t.Fatalf("after disable: %+v disabled=%v", h, op.ManuallyDisabled())
+	}
+}
+
+// Стоп при выбранном sing-box не трогает его: иначе «Стоп» лишнего демона
+// ставил бы работающий sing-box на ручную паузу.
+func TestDisable_NotSelectedLeavesSingboxAlone(t *testing.T) {
+	h := &onOffHost{engine: "sing-box"}
+	op := newOnOffOperator(t, h)
+
+	if err := op.Disable(context.Background()); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if h.releases != 0 || len(h.commits) != 0 {
+		t.Fatalf("sing-box touched: %+v", h)
+	}
+}
+
+func TestDisable_ForeignFircLeavesFiles(t *testing.T) {
+	h := &onOffHost{engine: "firc"}
+	op := newOnOffOperator(t, h)
+	if err := os.Remove(op.disabledPath()); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "opt/bin/fircd")
+	if err := os.MkdirAll(filepath.Dir(bin), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("elf"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	op.foreign = NewForeignDetector(root)
+
+	if err := op.Disable(context.Background()); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if h.engine != "sing-box" || h.releases != 1 || op.ManuallyDisabled() {
+		t.Fatalf("after disable: %+v disabled=%v", h, op.ManuallyDisabled())
+	}
+}

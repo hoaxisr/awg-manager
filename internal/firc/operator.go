@@ -79,19 +79,19 @@ type RCIReader interface {
 	GetRaw(ctx context.Context, path string) ([]byte, error)
 }
 
-// EngineSwitchHooks defines the callbacks used by SwitchEngine to coordinate
-// transactional engine switching across settings stores and sing-box/firc services.
+// EngineSwitchHooks — связка с settings.json и sing-box для Enable, Disable и
+// восстановления после сбоя.
 type EngineSwitchHooks struct {
-	AcquireTransition    func(ctx context.Context) (EngineTransitionGuard, error)
-	GetCurrentEngine     func(ctx context.Context) (string, error)
-	ValidateMutation     func(ctx context.Context, prevEngine, targetEngine string) error
-	CaptureState         func(ctx context.Context) (restore func(ctx context.Context) error, err error)
-	StartTarget          func(ctx context.Context, targetEngine string) error
-	StopEngine           func(ctx context.Context, engine string) error
-	ParkEngineForStandby func(ctx context.Context, engine string) error
-	ActivateTarget       func(ctx context.Context, targetEngine string) error
-	CommitSettings       func(ctx context.Context, targetEngine string) error
-	OnSwitched           func(fircSelected bool)
+	AcquireTransition func(ctx context.Context) (EngineTransitionGuard, error)
+	GetCurrentEngine  func(ctx context.Context) (string, error)
+	StartTarget       func(ctx context.Context, targetEngine string) error
+	StopEngine        func(ctx context.Context, engine string) error
+	ActivateTarget    func(ctx context.Context, targetEngine string) error
+	CommitSettings    func(ctx context.Context, targetEngine string) error
+	// SingboxBusy — sing-box работает или запустится сам.
+	SingboxBusy func(ctx context.Context) bool
+	// ReleaseSingbox отпускает sing-box после выключения AWGM Route, не запуская его.
+	ReleaseSingbox func(ctx context.Context) error
 }
 
 // EngineTransitionGuard is acquired before mutationMu: the uplink controller
@@ -102,58 +102,6 @@ type EngineTransitionGuard interface {
 	Release()
 }
 
-// EngineSwitchOptions parameterizes non-default engine transition behavior.
-type EngineSwitchOptions struct {
-	// SingboxStandby keeps sing-box alive in standby when non-router work exists
-	// instead of stopping the daemon and setting SingboxStoppedByEngine=true.
-	SingboxStandby bool
-	// AuthorizeDisabledStart allows an explicit user/wizard engine switch to "firc"
-	// to clear .awgm-disabled after transaction prechecks succeed, restoring the
-	// disabled intent automatically if any step in the switch fails. Internal
-	// autostart paths leave this false so manual stop remains sticky.
-	AuthorizeDisabledStart bool
-}
-
-type turnOffCtxKey struct{}
-
-// WithTurnOff помечает явный уход пользователя с движка: если целевой движок не
-// установлен, маршрутизация панели просто выключается. Без метки переход на
-// неустановленный движок отказывает — миграция и снимки не должны терять её молча.
-func WithTurnOff(ctx context.Context) context.Context {
-	return context.WithValue(ctx, turnOffCtxKey{}, true)
-}
-
-// TurnOffRequested — есть ли в ctx метка WithTurnOff.
-func TurnOffRequested(ctx context.Context) bool {
-	v, _ := ctx.Value(turnOffCtxKey{}).(bool)
-	return v
-}
-
-type switchPrevEngineCtxKey struct{}
-
-// WithSwitchPreviousEngine attaches the authoritative pre-switch engine name
-// to ctx so CaptureState hooks know the pre-switch owner even when settings on
-// disk were already replaced (for example during snapshot restore).
-func WithSwitchPreviousEngine(ctx context.Context, engine string) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, switchPrevEngineCtxKey{}, strings.TrimSpace(engine))
-}
-
-// SwitchPreviousEngineFromContext retrieves the pre-switch engine name
-// attached by WithSwitchPreviousEngine, if present and non-empty.
-func SwitchPreviousEngineFromContext(ctx context.Context) (string, bool) {
-	if ctx == nil {
-		return "", false
-	}
-	v, ok := ctx.Value(switchPrevEngineCtxKey{}).(string)
-	if !ok || strings.TrimSpace(v) == "" {
-		return "", false
-	}
-	return strings.TrimSpace(v), true
-}
-
 func mergeEngineSwitchHooks(base, override EngineSwitchHooks) EngineSwitchHooks {
 	out := base
 	if override.AcquireTransition != nil {
@@ -162,20 +110,11 @@ func mergeEngineSwitchHooks(base, override EngineSwitchHooks) EngineSwitchHooks 
 	if override.GetCurrentEngine != nil {
 		out.GetCurrentEngine = override.GetCurrentEngine
 	}
-	if override.ValidateMutation != nil {
-		out.ValidateMutation = override.ValidateMutation
-	}
-	if override.CaptureState != nil {
-		out.CaptureState = override.CaptureState
-	}
 	if override.StartTarget != nil {
 		out.StartTarget = override.StartTarget
 	}
 	if override.StopEngine != nil {
 		out.StopEngine = override.StopEngine
-	}
-	if override.ParkEngineForStandby != nil {
-		out.ParkEngineForStandby = override.ParkEngineForStandby
 	}
 	if override.ActivateTarget != nil {
 		out.ActivateTarget = override.ActivateTarget
@@ -183,8 +122,11 @@ func mergeEngineSwitchHooks(base, override EngineSwitchHooks) EngineSwitchHooks 
 	if override.CommitSettings != nil {
 		out.CommitSettings = override.CommitSettings
 	}
-	if override.OnSwitched != nil {
-		out.OnSwitched = override.OnSwitched
+	if override.SingboxBusy != nil {
+		out.SingboxBusy = override.SingboxBusy
+	}
+	if override.ReleaseSingbox != nil {
+		out.ReleaseSingbox = override.ReleaseSingbox
 	}
 	return out
 }
@@ -558,7 +500,9 @@ func (o *Operator) HasProductionEngineHooks() bool {
 	return o.defaultHooks.GetCurrentEngine != nil &&
 		o.defaultHooks.StartTarget != nil &&
 		o.defaultHooks.StopEngine != nil &&
-		o.defaultHooks.CommitSettings != nil
+		o.defaultHooks.CommitSettings != nil &&
+		o.defaultHooks.SingboxBusy != nil &&
+		o.defaultHooks.ReleaseSingbox != nil
 }
 
 // RecoveryInfo returns whether the operator is in recovery_required state and why.
@@ -2326,354 +2270,6 @@ func normalizeCurrentEngineName(engine string) (string, error) {
 	return norm, nil
 }
 
-// SwitchEngine executes a serialized, saga-compensated routing engine transition:
-//  1. Acquires the unified mutation lock and verifies recovery_required is clear.
-//  2. Fail-closed resolves the current engine and validates target engine + required lifecycle hooks.
-//  3. Starts the candidate engine and verifies its readiness probe (and syncs tunnels/groups for firc).
-//  4. Atomically commits the new engine selection to persistent settings.
-//  5. Stops the previous engine and toggles the built-in VLESS XHTTP server.
-//  6. On any failure, executes a deterministic safe rollback sequence:
-//     Phase R1 (stop_candidate) -> Phase R2 (restore_settings) -> Phase R3 (restart_previous).
-//     If any rollback step fails, persists recovery-state.json and sets recovery_required.
-func (o *Operator) SwitchEngine(ctx context.Context, targetEngine string, overrideHooks ...EngineSwitchHooks) error {
-	return o.SwitchEngineWithOptions(ctx, targetEngine, EngineSwitchOptions{}, overrideHooks...)
-}
-
-// SwitchEngineWithOptions executes a transactional routing engine switch with explicit
-// stop-vs-standby options and full state capture/rollback support.
-func (o *Operator) SwitchEngineWithOptions(ctx context.Context, targetEngine string, opts EngineSwitchOptions, overrideHooks ...EngineSwitchHooks) error {
-	hooks := o.DefaultEngineHooks()
-	for _, ov := range overrideHooks {
-		hooks = mergeEngineSwitchHooks(hooks, ov)
-	}
-	var guard EngineTransitionGuard
-	if hooks.AcquireTransition != nil {
-		var err error
-		guard, err = hooks.AcquireTransition(ctx)
-		if err != nil {
-			return err
-		}
-		if guard == nil {
-			return errors.New("engine transition guard unavailable")
-		}
-		defer guard.Release()
-	}
-
-	o.mutationMu.Lock()
-	defer o.mutationMu.Unlock()
-
-	normTarget, err := normalizeTargetEngineName(targetEngine)
-	if err != nil {
-		return err
-	}
-	// Уйти с FIRC при стороннем firc можно всегда: метка восстановления и
-	// журнал относились к нашему рантайму, а файлов firc уход не пишет.
-	if normTarget == "firc" {
-		if err := o.checkMutationAllowed(); err != nil {
-			return err
-		}
-	} else if !o.foreignPresent() {
-		if err := o.checkRecoveryClear(); err != nil {
-			return err
-		}
-	}
-	if guard != nil {
-		if err := guard.CheckTarget(normTarget); err != nil {
-			return err
-		}
-	}
-
-	if hooks.GetCurrentEngine == nil {
-		return errors.New("engine switch failed: GetCurrentEngine hook is not configured")
-	}
-	rawCur, err := hooks.GetCurrentEngine(ctx)
-	if err != nil {
-		return fmt.Errorf("engine switch failed: determine current routing engine: %w", err)
-	}
-	prevEngine, err := normalizeCurrentEngineName(rawCur)
-	if err != nil {
-		return fmt.Errorf("engine switch failed: current routing engine invalid: %w", err)
-	}
-
-	if hooks.CommitSettings == nil {
-		return errors.New("engine switch failed: CommitSettings hook is not configured")
-	}
-	if normTarget != "firc" && hooks.StartTarget == nil {
-		return fmt.Errorf("engine switch failed: StartTarget hook is not configured for %s", normTarget)
-	}
-	if prevEngine != normTarget {
-		if prevEngine != "firc" && prevEngine != "mihomo" && (hooks.StopEngine == nil || hooks.StartTarget == nil) {
-			return fmt.Errorf("engine switch failed: StopEngine/StartTarget hooks are not configured for previous engine %s", prevEngine)
-		}
-		if normTarget != "firc" && hooks.StopEngine == nil {
-			return fmt.Errorf("engine switch failed: StopEngine hook is not configured for candidate engine %s", normTarget)
-		}
-	}
-
-	if hooks.ValidateMutation != nil {
-		if err := hooks.ValidateMutation(ctx, prevEngine, normTarget); err != nil {
-			return err
-		}
-	}
-
-	var restoreCapturedState func(ctx context.Context) error
-	if hooks.CaptureState != nil {
-		fn, cerr := hooks.CaptureState(WithSwitchPreviousEngine(ctx, prevEngine))
-		if cerr != nil {
-			return fmt.Errorf("engine switch failed: capture state: %w", cerr)
-		}
-		restoreCapturedState = fn
-	}
-
-	transitionID := fmt.Sprintf("tx-%d", time.Now().UnixNano())
-	lastCompleted := "precheck"
-	candidateStartAttempted := false
-	disabledClearedBySwitch := false
-	settingsCommitAttempted := false
-	settingsCommitted := false
-	previousStopAttempted := false
-	onSwitchedCalled := false
-
-	cutoverBarrierEngaged := false
-	if prevEngine != normTarget {
-		if err := o.EngageCutoverBarrier(ctx); err != nil {
-			return fmt.Errorf("engine switch failed: engage cutover barrier: %w", err)
-		}
-		cutoverBarrierEngaged = true
-	}
-	releaseCutoverBarrierBestEffort := func() {
-		if !cutoverBarrierEngaged {
-			return
-		}
-		relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer relCancel()
-		_ = o.ReleaseCutoverBarrier(relCtx)
-	}
-
-	startAndSyncFirc := func(allowClearDisabled bool) error {
-		cleared, err := o.startRuntimeAuthorized(ctx, allowClearDisabled)
-		if cleared {
-			disabledClearedBySwitch = true
-		}
-		if err != nil {
-			return err
-		}
-		tunnels, err := o.LoadTunnelsFile()
-		if err != nil {
-			return fmt.Errorf("load firc tunnels.yaml: %w", err)
-		}
-		if len(tunnels) > 0 {
-			if _, err := o.SyncTunnels(ctx, tunnels, true); err != nil {
-				return fmt.Errorf("firc tunnel sync failed: %w", err)
-			}
-		}
-		groups, err := o.LoadGroupsFile()
-		if err != nil {
-			return fmt.Errorf("load firc groups.yaml: %w", err)
-		}
-		if len(groups) > 0 {
-			if _, err := o.SyncGroups(ctx, groups); err != nil {
-				return fmt.Errorf("firc group sync failed: %w", err)
-			}
-		}
-		if err := o.ReconcileExtNetfilterStrict(ctx, o.LoadExtConfig(), groups); err != nil {
-			return fmt.Errorf("firc ext netfilter reconciliation failed: %w", err)
-		}
-		return nil
-	}
-
-	// Deterministic safe rollback sequence (P0.2, P0.3, P1.3):
-	// Phase R1: Always isolate/stop the candidate engine first if its start was attempted.
-	// Phase R2: Restore persistent settings (and OnSwitched state) to prevEngine if committed or partially mutated.
-	// Phase R3: Restart and verify prevEngine only after candidate is stopped and settings are restored.
-	runSafeRollback := func(failedStep string, primaryErr error) error {
-		var rbErrs []error
-
-		// Phase R1: stop_candidate
-		if candidateStartAttempted && (prevEngine != normTarget || disabledClearedBySwitch) {
-			if normTarget == "firc" {
-				if cerr := o.Stop(ctx); cerr != nil {
-					rbErrs = append(rbErrs, fmt.Errorf("rollback step \"stop_candidate_firc\": %w", cerr))
-				}
-				o.CleanupPoolRejectBarrier(ctx)
-				if disabledClearedBySwitch {
-					if rerr := o.restoreDisabledMarker(); rerr != nil {
-						rbErrs = append(rbErrs, fmt.Errorf("rollback step \"restore_disabled_firc\": %w", rerr))
-					}
-				}
-			} else if restoreCapturedState == nil {
-				if cerr := hooks.StopEngine(ctx, normTarget); cerr != nil {
-					rbErrs = append(rbErrs, fmt.Errorf("rollback step \"stop_candidate_%s\": %w", normTarget, cerr))
-				}
-			}
-		}
-
-		// Phase R2: restore_settings (P0.3: also compensates partially successful CommitSettings)
-		if (settingsCommitted || settingsCommitAttempted) && prevEngine != normTarget {
-			needRestore := settingsCommitted
-			if !needRestore {
-				curRaw, gerr := hooks.GetCurrentEngine(ctx)
-				if gerr != nil {
-					needRestore = true
-				} else if normCur, nerr := normalizeCurrentEngineName(curRaw); nerr != nil || normCur != prevEngine {
-					needRestore = true
-				}
-			}
-			if needRestore {
-				if cerr := hooks.CommitSettings(ctx, prevEngine); cerr != nil {
-					rbErrs = append(rbErrs, fmt.Errorf("rollback step \"restore_settings_%s\": %w", prevEngine, cerr))
-				}
-			}
-			if (onSwitchedCalled || needRestore) && hooks.OnSwitched != nil {
-				hooks.OnSwitched(prevEngine == "firc")
-			}
-		}
-
-		// When rolling back to firc, restore captured sing-box/router parked state BEFORE restarting firc.
-		if restoreCapturedState != nil && prevEngine == "firc" {
-			if rerr := restoreCapturedState(ctx); rerr != nil {
-				rbErrs = append(rbErrs, fmt.Errorf("rollback step \"restore_state_%s\": %w", prevEngine, rerr))
-			}
-		}
-
-		// Phase R3: restart_previous
-		if previousStopAttempted && prevEngine != normTarget && prevEngine != "mihomo" &&
-			(prevEngine != "firc" || !o.foreignPresent()) {
-			var cerr error
-			if prevEngine == "firc" {
-				cerr = startAndSyncFirc(false)
-			} else {
-				cerr = hooks.StartTarget(ctx, prevEngine)
-			}
-			if cerr != nil {
-				rbErrs = append(rbErrs, fmt.Errorf("rollback step \"restart_previous_%s\": %w", prevEngine, cerr))
-			}
-		}
-
-		// When rolling back to a non-firc engine, restore exact captured state (SingboxStoppedByEngine + router)
-		// after settings and previous target start are restored.
-		if restoreCapturedState != nil && prevEngine != "firc" {
-			if rerr := restoreCapturedState(ctx); rerr != nil {
-				rbErrs = append(rbErrs, fmt.Errorf("rollback step \"restore_state_%s\": %w", prevEngine, rerr))
-			}
-		} else if restoreCapturedState == nil && previousStopAttempted && prevEngine != normTarget && prevEngine != "firc" && prevEngine != "mihomo" && hooks.ActivateTarget != nil {
-			if aerr := hooks.ActivateTarget(ctx, prevEngine); aerr != nil {
-				rbErrs = append(rbErrs, fmt.Errorf("rollback step \"activate_previous_%s\": %w", prevEngine, aerr))
-			}
-		}
-
-		if len(rbErrs) > 0 {
-			reason := fmt.Sprintf("switch %s -> %s failed at %s and rollback failed: %v", prevEngine, normTarget, failedStep, errors.Join(rbErrs...))
-			persistErr := o.SetRecoveryRequiredWithMeta(RecoveryMarker{
-				Reason:         reason,
-				TransitionID:   transitionID,
-				TargetEngine:   normTarget,
-				PreviousEngine: prevEngine,
-				FailedStep:     failedStep,
-				LastCompleted:  lastCompleted,
-			})
-			return errors.Join(
-				primaryErr,
-				fmt.Errorf("%w: %s", ErrRecoveryRequired, reason),
-				errors.Join(rbErrs...),
-				persistErr,
-			)
-		}
-		releaseCutoverBarrierBestEffort()
-		return primaryErr
-	}
-
-	// Step 1: Start candidate engine and verify readiness BEFORE committing settings.
-	// Even if StartTarget fails partway through, candidateStartAttempted is true so
-	// Phase R1 (stop_candidate) always runs to clean up partial candidate state (P0.2).
-	candidateStartAttempted = true
-	if normTarget == "firc" {
-		if err := startAndSyncFirc(opts.AuthorizeDisabledStart); err != nil {
-			return runSafeRollback("start_candidate_firc", fmt.Errorf("firc candidate start failed: %w", err))
-		}
-	} else {
-		if err := hooks.StartTarget(ctx, normTarget); err != nil {
-			return runSafeRollback("start_candidate_"+normTarget, fmt.Errorf("candidate engine %s start failed: %w", normTarget, err))
-		}
-	}
-	lastCompleted = "start_candidate_" + normTarget
-	if cutoverBarrierEngaged {
-		if err := o.EngageCutoverBarrier(ctx); err != nil {
-			return runSafeRollback("reanchor_cutover_guard_"+normTarget, fmt.Errorf("re-anchor cutover barrier failed: %w", err))
-		}
-	}
-
-	// Step 2: Commit RoutingEngine setting atomically
-	settingsCommitAttempted = true
-	if err := hooks.CommitSettings(ctx, normTarget); err != nil {
-		return runSafeRollback("commit_settings_"+normTarget, fmt.Errorf("commit routing engine %s failed: %w", normTarget, err))
-	}
-	settingsCommitted = true
-	lastCompleted = "commit_settings_" + normTarget
-
-	// Step 3: Stop or standby-park previous engine if different (legacy "mihomo" settings value has no managed runtime)
-	if prevEngine != normTarget && prevEngine != "mihomo" {
-		previousStopAttempted = true
-		if prevEngine == "firc" {
-			if err := o.Stop(ctx); err != nil {
-				return runSafeRollback("stop_previous_firc", fmt.Errorf("stop previous firc engine failed: %w", err))
-			}
-			o.CleanupPoolRejectBarrier(ctx)
-		} else if opts.SingboxStandby && hooks.ParkEngineForStandby != nil {
-			if err := hooks.ParkEngineForStandby(ctx, prevEngine); err != nil {
-				return runSafeRollback("park_standby_"+prevEngine, fmt.Errorf("park previous engine %s for standby failed: %w", prevEngine, err))
-			}
-		} else {
-			if err := hooks.StopEngine(ctx, prevEngine); err != nil {
-				return runSafeRollback("stop_previous_"+prevEngine, fmt.Errorf("stop previous engine %s failed: %w", prevEngine, err))
-			}
-		}
-		lastCompleted = "stop_previous_" + prevEngine
-	} else if normTarget == "firc" {
-		// Same-engine convergence (already firc): apply requested stop vs standby policy consistently.
-		if opts.SingboxStandby && hooks.ParkEngineForStandby != nil {
-			if err := hooks.ParkEngineForStandby(ctx, "sing-box"); err != nil {
-				return runSafeRollback("park_standby_sing-box", fmt.Errorf("park sing-box for standby failed: %w", err))
-			}
-		} else if !opts.SingboxStandby && hooks.StopEngine != nil {
-			if err := hooks.StopEngine(ctx, "sing-box"); err != nil {
-				return runSafeRollback("stop_sing-box", fmt.Errorf("stop sing-box failed: %w", err))
-			}
-		}
-	}
-
-	// Step 4: Activate target routing path after previous engine released resources
-	if hooks.ActivateTarget != nil {
-		if err := hooks.ActivateTarget(ctx, normTarget); err != nil {
-			return runSafeRollback("activate_target_"+normTarget, fmt.Errorf("activate target engine %s failed: %w", normTarget, err))
-		}
-		lastCompleted = "activate_target_" + normTarget
-	}
-	if normTarget == "firc" {
-		groups, gerr := o.LoadGroupsFile()
-		if gerr != nil {
-			return runSafeRollback("reconcile_netfilter_firc", fmt.Errorf("load firc groups.yaml failed: %w", gerr))
-		}
-		if err := o.ReconcileExtNetfilterStrict(ctx, o.LoadExtConfig(), groups); err != nil {
-			return runSafeRollback("reconcile_netfilter_firc", fmt.Errorf("reconcile firc ext netfilter failed: %w", err))
-		}
-		if cutoverBarrierEngaged {
-			if err := o.EngageCutoverBarrier(ctx); err != nil {
-				return runSafeRollback("reanchor_cutover_guard_post_"+normTarget, fmt.Errorf("re-anchor cutover barrier failed: %w", err))
-			}
-		}
-	}
-
-	// Step 5: Toggle built-in VLESS XHTTP server / post-switch notifications
-	if hooks.OnSwitched != nil {
-		onSwitchedCalled = true
-		hooks.OnSwitched(normTarget == "firc")
-	}
-	releaseCutoverBarrierBestEffort()
-	lastCompleted = "completed"
-	return nil
-}
-
 // ReconcileRecovery performs a verified recovery reconciliation workflow (P0.1, P0.2, P1.1):
 //  1. Acquires the unified mutation lock.
 //  2. Determines the authoritative target engine with explicit priority (P1.1):
@@ -2827,7 +2423,6 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 		targetStartAttempted    bool
 		settingsCommitAttempted bool
 		settingsCommitted       bool
-		onSwitchedCalled        bool
 	)
 
 	startAndVerifyFirc := func() error {
@@ -2904,9 +2499,6 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 					if cerr := hooks.CommitSettings(ctx, fallbackEngine); cerr != nil {
 						compErrs = append(compErrs, fmt.Errorf("compensate restore_settings_%s: %w", fallbackEngine, cerr))
 					}
-				}
-				if (onSwitchedCalled || settingsCommitted || settingsCommitAttempted) && hooks.OnSwitched != nil {
-					hooks.OnSwitched(fallbackEngine == "firc")
 				}
 			}
 		}
@@ -3002,10 +2594,6 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 		if err := hooks.ActivateTarget(ctx, targetEngine); err != nil {
 			return compensateAndFail("activate_target_"+targetEngine, err)
 		}
-	}
-	if hooks.OnSwitched != nil {
-		onSwitchedCalled = true
-		hooks.OnSwitched(targetEngine == "firc")
 	}
 
 	// Step 4: Clear durable recovery marker on disk FIRST and in memory ONLY after disk removal succeeds (P0.1)

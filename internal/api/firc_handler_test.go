@@ -65,23 +65,12 @@ func TestFircHandler_EndToEnd(t *testing.T) {
 	h.SetSettingsStore(settingsStore)
 	h.SetSingboxConfigDir(sbDir)
 
-	var selectedState bool
-	h.SetOnSelectEngine(func(selected bool) {
-		selectedState = selected
+	op.SetDefaultEngineHooks(firc.EngineSwitchHooks{
+		SingboxBusy:    func(context.Context) bool { return false },
+		ReleaseSingbox: func(context.Context) error { return nil },
 	})
-
-	var startedOther []string
-	var stoppedOther []string
-	h.SetOtherEngineLifecycle(
-		func(_ context.Context, engine string) error {
-			startedOther = append(startedOther, engine)
-			return nil
-		},
-		func(_ context.Context, engine string) error {
-			stoppedOther = append(stoppedOther, engine)
-			return nil
-		},
-	)
+	nop := func(context.Context, string) error { return nil }
+	h.SetOtherEngineLifecycle(nop, nop)
 
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux, func(next http.HandlerFunc) http.HandlerFunc { return next })
@@ -123,19 +112,18 @@ func TestFircHandler_EndToEnd(t *testing.T) {
 		t.Fatalf("PUT /api/firc/groups status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 6a. Fault injection: selecting firc when fircd start fails MUST fail and leave RoutingEngine untouched
+	// 6a. Запуск при неудачном старте fircd оставляет выбранным sing-box.
 	op.SetLifecycleHooks(
 		func(_ context.Context) error { return errors.New("fircd binary failed to start") },
 		func(_ context.Context) error { return nil },
 	)
-	settingsBody, _ := json.Marshal(map[string]interface{}{
-		"selected": true,
-	})
-	req = httptest.NewRequest(http.MethodPut, "/api/firc/settings", bytes.NewReader(settingsBody))
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code == http.StatusOK {
-		t.Fatalf("expected PUT /api/firc/settings to fail when fircd start fails, got 200")
+	control := func(action string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/firc/control", strings.NewReader(`{"action":"`+action+`"}`)))
+		return rec
+	}
+	if rec = control("start"); rec.Code == http.StatusOK {
+		t.Fatalf("expected start to fail when fircd start fails, got 200")
 	}
 	cur, _ := settingsStore.Get()
 	if cur.SingboxRouter.RoutingEngine == "firc" {
@@ -143,8 +131,13 @@ func TestFircHandler_EndToEnd(t *testing.T) {
 	}
 
 	// 6b. Healthy fircd daemon: selecting firc succeeds and commits RoutingEngine = "firc"
+	var daemonUp atomic.Bool
 	mockFircMux := http.NewServeMux()
 	mockFircMux.HandleFunc("/api/v1/system/netfilter", func(w http.ResponseWriter, _ *http.Request) {
+		if !daemonUp.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(firc.NetfilterHealth{Ok: true})
 	})
 	mockFircMux.HandleFunc("/api/v1/tunnels", func(w http.ResponseWriter, _ *http.Request) {
@@ -160,74 +153,45 @@ func TestFircHandler_EndToEnd(t *testing.T) {
 	defer mockSrv.Close()
 	op.SetClient(firc.NewHTTPClient(mockSrv.URL, mockSrv.Client()))
 	op.SetLifecycleHooks(
-		func(_ context.Context) error { return nil },
-		func(_ context.Context) error { return nil },
+		func(_ context.Context) error { daemonUp.Store(true); return nil },
+		func(_ context.Context) error { daemonUp.Store(false); return nil },
 	)
 
-	settingsBody2, _ := json.Marshal(map[string]interface{}{
-		"inboundPort": 1099,
-		"selected":    true,
-	})
-	req = httptest.NewRequest(http.MethodPut, "/api/firc/settings", bytes.NewReader(settingsBody2))
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT /api/firc/settings status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if !selectedState {
-		t.Fatalf("expected SetOnSelectEngine callback to receive true")
+	if rec = control("start"); rec.Code != http.StatusOK {
+		t.Fatalf("start status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	cur, err := settingsStore.Get()
 	if err != nil || cur.SingboxRouter.RoutingEngine != "firc" {
 		t.Fatalf("expected RoutingEngine == firc, got %q (err=%v)", cur.SingboxRouter.RoutingEngine, err)
 	}
-	if len(stoppedOther) != 1 || stoppedOther[0] != "sing-box" {
-		t.Fatalf("expected unified coordinator to stop previous engine sing-box, got %v", stoppedOther)
-	}
-
-	// 7a. Target "mihomo" MUST be rejected (Mihomo runtime removed)
-	mihomoBody, _ := json.Marshal(map[string]string{"engine": "mihomo"})
-	req = httptest.NewRequest(http.MethodPost, "/api/firc/engine/switch", bytes.NewReader(mihomoBody))
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code == http.StatusOK {
-		t.Fatalf("expected POST /api/firc/engine/switch (to mihomo) to fail, got 200 body=%s", rec.Body.String())
-	}
-
-	// 7b. Unified switch via POST /api/firc/engine/switch (firc -> sing-box)
-	reBody, _ := json.Marshal(map[string]string{"engine": "sing-box"})
-	req = httptest.NewRequest(http.MethodPost, "/api/firc/engine/switch", bytes.NewReader(reBody))
+	settingsBody, _ := json.Marshal(map[string]interface{}{"inboundPort": 1099})
+	req = httptest.NewRequest(http.MethodPut, "/api/firc/settings", bytes.NewReader(settingsBody))
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/firc/engine/switch (to sing-box) status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("PUT /api/firc/settings status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Стоп возвращает выбор на sing-box.
+	if rec = control("stop"); rec.Code != http.StatusOK {
+		t.Fatalf("stop status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	cur, _ = settingsStore.Get()
 	if cur.SingboxRouter.RoutingEngine != "sing-box" {
-		t.Fatalf("expected RoutingEngine == sing-box after /api/firc/engine/switch, got %q", cur.SingboxRouter.RoutingEngine)
-	}
-	if len(startedOther) != 1 || startedOther[0] != "sing-box" {
-		t.Fatalf("expected unified coordinator to start sing-box, got %v", startedOther)
-	}
-	if selectedState {
-		t.Fatalf("expected SetOnSelectEngine callback to receive false when switching away from firc")
+		t.Fatalf("expected RoutingEngine == sing-box after stop, got %q", cur.SingboxRouter.RoutingEngine)
 	}
 
-	// 8. Legacy migration switch: settings.json with legacy "mihomo" -> POST /api/firc/engine/switch (to firc) succeeds
+	// 8. Наследное "mihomo" в settings.json не мешает запуску.
 	_ = settingsStore.Update(func(s *storage.Settings) error {
 		s.SingboxRouter.RoutingEngine = "mihomo"
 		return nil
 	})
-	swBody, _ := json.Marshal(map[string]string{"engine": "firc"})
-	req = httptest.NewRequest(http.MethodPost, "/api/firc/engine/switch", bytes.NewReader(swBody))
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/firc/engine/switch (legacy mihomo -> firc) status=%d body=%s", rec.Code, rec.Body.String())
+	if rec = control("start"); rec.Code != http.StatusOK {
+		t.Fatalf("start from legacy mihomo status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	cur, _ = settingsStore.Get()
 	if cur.SingboxRouter.RoutingEngine != "firc" {
-		t.Fatalf("expected RoutingEngine == firc after legacy migration switch, got %q", cur.SingboxRouter.RoutingEngine)
+		t.Fatalf("expected RoutingEngine == firc after legacy start, got %q", cur.SingboxRouter.RoutingEngine)
 	}
 
 	// 9. P0.3 & P1.2: Verified recovery reconciliation and hardened break-glass forceAdminClear
@@ -1042,6 +1006,13 @@ func TestFircHandler_UnselectedAndStoppedNeverStartsDaemonOrMutatesNetfilter(t *
 	)
 
 	h := NewFircHandler(op)
+	op.SetDefaultEngineHooks(firc.EngineSwitchHooks{
+		GetCurrentEngine: func(context.Context) (string, error) { return "sing-box", nil },
+		CommitSettings:   func(context.Context, string) error { return nil },
+		StopEngine:       func(context.Context, string) error { return nil },
+		SingboxBusy:      func(context.Context) bool { return false },
+		ReleaseSingbox:   func(context.Context) error { return nil },
+	})
 	h.SetSettingsStore(store)
 	h.SetSingboxConfigDir(sbDir)
 	mux := http.NewServeMux()
@@ -1157,7 +1128,6 @@ func TestFircHandler_UnselectedAndStoppedNeverStartsDaemonOrMutatesNetfilter(t *
 		path   string
 		body   string
 	}{
-		{http.MethodPost, "/api/firc/control", `{"action":"start"}`},
 		{http.MethodPost, "/api/firc/control", `{"action":"reload"}`},
 		{http.MethodPost, "/api/firc/tunnels/probe", `{"name":"tun0"}`},
 		{http.MethodPut, "/api/firc/settings", `{"failThreshold":5,"failTime":30,"retransThreshold":5}`},

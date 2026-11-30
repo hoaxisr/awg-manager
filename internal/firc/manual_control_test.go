@@ -38,7 +38,7 @@ func TestManualStopSurvivesOperatorRestart(t *testing.T) {
 	if starts != 0 {
 		t.Fatal("disabled core launched")
 	}
-	if err := fresh.StartByUser(context.Background()); err != nil {
+	if _, err := fresh.startRuntimeAuthorized(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
 	if fresh.ManuallyDisabled() || starts != 1 {
@@ -56,7 +56,7 @@ func TestFailedManualStopKeepsDisabledIntent(t *testing.T) {
 		t.Fatal("intent lost")
 	}
 	op.SetLifecycleHooks(func(context.Context) error { return errors.New("start failed") }, nil)
-	if err := op.StartByUser(context.Background()); err == nil {
+	if _, err := op.startRuntimeAuthorized(context.Background(), true); err == nil {
 		t.Fatal("expected start error")
 	}
 	if !op.ManuallyDisabled() {

@@ -2009,6 +2009,20 @@ func (s *ServiceImpl) Reconcile(ctx context.Context) error {
 	// Уборка ingress-ссылок на исчезнувшие устройства — до диспатча по режиму:
 	// список общий на fakeip и policy-tun, и мусор в нём одинаково вреден обоим.
 	s.healIngressRefs(sr)
+	// Ручной стоп, процесс не работает и от маршрутизации ничего не поднято (её
+	// сняли при запуске AWGM Route или она не вставала): Enable отсюда ждал бы
+	// выключенный процесс всё окно загрузки на каждом тике. Вернёт её тик после
+	// запуска пользователем.
+	if sr.Enabled && settings.SingboxManuallyStopped && s.deps.Singbox != nil {
+		if running, _ := s.deps.Singbox.IsRunning(); !running {
+			s.mu.Lock()
+			idle := !s.hasActiveRouterResourcesLocked(ctx, settings)
+			s.mu.Unlock()
+			if idle {
+				return nil
+			}
+		}
+	}
 	var reconcileErr error
 	var ranModeReconcile bool
 	// fakeip-tun installs NO iptables, so the tproxy switch below (keyed on

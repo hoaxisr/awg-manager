@@ -672,9 +672,6 @@ func (a *app) setupRouter() {
 		})
 	}
 	a.wireFircEngineCoordinator()
-	if a.fircHandler != nil {
-		singboxRouterHandler.SetEngineSwitcher(a.fircHandler.SwitchEngine)
-	}
 	singboxRouterHandler.SetOnSettingsUpdated(a.syncFircFromRouterSettings)
 	a.srv.SetSingboxRouterHandler(singboxRouterHandler)
 	// Атрибуция tproxy-потоков на странице соединений: connmark == PolicyMark
