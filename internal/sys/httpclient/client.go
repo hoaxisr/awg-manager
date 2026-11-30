@@ -269,7 +269,7 @@ func (c *Client) buildTransport(cfg CallConfig, parsedProxy *url.URL) *http.Tran
 	if connectTimeout == 0 {
 		connectTimeout = 5 * time.Second
 	}
-	t.DialContext = buildDialContextOpts(cfg.Interface, cfg.DNSServers, connectTimeout, cfg.ForceIPv4)
+	t.DialContext = buildDialContext(cfg.Interface, cfg.DNSServers, connectTimeout, cfg.ForceIPv4)
 
 	// Set up proxy. Explicit URL wins; otherwise honour HTTP_PROXY/HTTPS_PROXY
 	// for direct (unbound) egress. Bind mode must not use env proxy — traffic

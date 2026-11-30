@@ -278,8 +278,6 @@ export function pickDefaultKeenDNSActionMode(opts: {
 	return 'manual';
 }
 
-export const KEENDNS_CLOUD_HTTPS_PORTS = [443, 5083, 5443, 8083, 8443, 65083] as const;
-
 export function getEffectiveKeenDNSSSLPort(kd?: KeenDNSDiscovery | null): number {
 	const p = kd?.ssl_port;
 	if (typeof p === 'number' && Number.isInteger(p) && p >= 1 && p <= 65535) {
@@ -290,8 +288,7 @@ export function getEffectiveKeenDNSSSLPort(kd?: KeenDNSDiscovery | null): number
 
 export function isKeenDNSCloudHTTPSPortAllowed(kd?: KeenDNSDiscovery | null): boolean {
 	if (!kd || !kd.ssl_port) return true;
-	if (kd.ssl_port_cloud_allowed !== undefined) return kd.ssl_port_cloud_allowed;
-	return (KEENDNS_CLOUD_HTTPS_PORTS as readonly number[]).includes(kd.ssl_port);
+	return kd.ssl_port_cloud_allowed !== false;
 }
 
 export function resolveEffectiveMtprotoDirectHost(

@@ -56,8 +56,7 @@ var (
 		}
 		return cmd.CombinedOutput()
 	}
-	directWANIptablesBin  = resolveDirectWANIptablesBin
-	directWANIp6tablesBin = resolveDirectWANIp6tablesBin
+	directWANIptablesBin = resolveDirectWANIptablesBin
 )
 
 // DirectWANFirewallState describes the probe outcome of Keenetic's WAN firewall
@@ -138,9 +137,6 @@ func SyncDirectWANFirewall(port int, enabled bool) error {
 		if err := os.Remove(directWANHookPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			removeErr = fmt.Errorf("remove hook %s: %w", directWANHookPath, err)
 		}
-		if ip6t := directWANIp6tablesBin(); ip6t != "" {
-			_ = cleanupDirectWANRulesForBin(ip6t, 0, nil)
-		}
 		return errors.Join(portErr, removeErr, cleanupDirectWANRules(0, nil))
 	}
 
@@ -169,43 +165,19 @@ func SyncDirectWANFirewall(port int, enabled bool) error {
 			execErr = ErrDirectWANNoChain
 		}
 	}
-	syncDirectWANFirewallV6(port)
 	return errors.Join(ndmErr, cleanupErr, execErr)
 }
 
-// syncDirectWANFirewallV6 applies best-effort ip6tables rules for direct MTProto
-// on routers with ip6tables and IPv6 WAN interfaces. Missing ip6tables, missing
-// chains, or absence of IPv6 WAN never fail IPv4 firewall synchronization.
-func syncDirectWANFirewallV6(port int) {
-	ip6t := directWANIp6tablesBin()
-	if ip6t == "" {
-		return
-	}
-	var keepWANIfacesV6 map[string]struct{}
-	if outNDM6, err := runDirectWANIptables(ip6t, "-S", "_NDM_INPUT"); err == nil {
-		keepWANIfacesV6 = sliceToSet(parsePublicWANIfaces(string(outNDM6)))
-	}
-	_ = cleanupDirectWANRulesForBin(ip6t, port, keepWANIfacesV6)
-	if len(keepWANIfacesV6) == 0 {
-		return
-	}
-	_, _ = directWANExecOutput(directWANHookEnvForType("ip6tables"), "/bin/sh", directWANHookPath)
-}
-
 func directWANHookEnv() []string {
-	return directWANHookEnvForType("iptables")
-}
-
-func directWANHookEnvForType(hookType string) []string {
 	base := os.Environ()
 	env := make([]string, 0, len(base)+3)
 	for _, kv := range base {
-		if strings.HasPrefix(kv, "type=") || strings.HasPrefix(kv, "table=") || strings.HasPrefix(kv, directWANSyncEnv+"=") {
+		if strings.HasPrefix(kv, "type=") || strings.HasPrefix(kv, "table=") {
 			continue
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "type="+hookType, "table=filter", directWANSyncEnv+"=1")
+	env = append(env, "type=iptables", "table=filter", directWANSyncEnv+"=1")
 	return env
 }
 
@@ -373,34 +345,7 @@ func CheckDirectWANFirewall(port int) (DirectWANFirewallState, error) {
 		return DirectWANFirewallUnknown, fmt.Errorf("%s is not a directory", directWANNetfilterDir)
 	}
 
-	return checkDirectWANFirewallWithBin(directWANIptablesBin(), port)
-}
-
-// CheckDirectWANFirewallV6 inspects Keenetic's IPv6 WAN firewall (ip6tables)
-// for the direct MTProto TCP port. Returns NotApplicable when netfilter.d or
-// ip6tables is absent.
-func CheckDirectWANFirewallV6(port int) (DirectWANFirewallState, error) {
-	if port <= 0 || port > 65535 {
-		return DirectWANFirewallClosed, ErrInvalidDirectPort
-	}
-	st, err := directWANStat(directWANNetfilterDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return DirectWANFirewallNotApplicable, nil
-		}
-		return DirectWANFirewallUnknown, fmt.Errorf("stat %s: %w", directWANNetfilterDir, err)
-	}
-	if !st.IsDir() {
-		return DirectWANFirewallUnknown, fmt.Errorf("%s is not a directory", directWANNetfilterDir)
-	}
-	ip6t := directWANIp6tablesBin()
-	if ip6t == "" {
-		return DirectWANFirewallNotApplicable, nil
-	}
-	return checkDirectWANFirewallWithBin(ip6t, port)
-}
-
-func checkDirectWANFirewallWithBin(ipt string, port int) (DirectWANFirewallState, error) {
+	ipt := directWANIptablesBin()
 	outPub, err := runDirectWANIptables(ipt, "-S", "_NDM_IP_PUBLIC")
 	if err != nil {
 		if isIptablesNoSuchChain(outPub, err) {
@@ -440,16 +385,6 @@ func resolveDirectWANIptablesBin() string {
 		return "/opt/sbin/iptables"
 	}
 	return "iptables"
-}
-
-func resolveDirectWANIp6tablesBin() string {
-	if st, err := os.Stat("/opt/sbin/ip6tables"); err == nil && !st.IsDir() {
-		return "/opt/sbin/ip6tables"
-	}
-	if p, err := exec.LookPath("ip6tables"); err == nil && p != "" {
-		return p
-	}
-	return ""
 }
 
 func directChainAcceptsTCPPort(rulesOut string, port int, allowedWANIfaces map[string]struct{}) bool {
@@ -505,7 +440,7 @@ func directChainAcceptsTCPPort(rulesOut string, port int, allowedWANIfaces map[s
 			case "-s", "--source":
 				if i+1 < len(fields) {
 					val := strings.ToLower(strings.Trim(fields[i+1], "\""))
-					if neg || (val != "0.0.0.0/0" && val != "0.0.0.0/0.0.0.0" && val != "::/0") {
+					if neg || (val != "0.0.0.0/0" && val != "0.0.0.0/0.0.0.0") {
 						ruleDisqualified = true
 					}
 					i++
@@ -572,23 +507,12 @@ func extractRulePortAndInIface(fields []string) (port int, inIf string, hasNegIf
 func renderDirectWANHook(port int) string {
 	return fmt.Sprintf(`#!/bin/sh
 # Managed by awg-manager (Telegram MTProto direct ingress). Do not edit.
-case "$type" in
-    ""|iptables|ip6tables) ;;
-    *) exit 0 ;;
-esac
+[ "$type" = "ip6tables" ] && exit 0
 [ "$table" = "filter" ] || [ -z "$table" ] || exit 0
 PORT="%d"
 CMT="%s"
-IS_V6=0
-if [ "$type" = "ip6tables" ]; then
-    IS_V6=1
-    IPTABLES=/opt/sbin/ip6tables
-    [ -x "$IPTABLES" ] || IPTABLES="$(command -v ip6tables 2>/dev/null || true)"
-    [ -n "$IPTABLES" ] || exit 0
-else
-    IPTABLES=/opt/sbin/iptables
-    [ -x "$IPTABLES" ] || IPTABLES=iptables
-fi
+IPTABLES=/opt/sbin/iptables
+[ -x "$IPTABLES" ] || IPTABLES=iptables
 KREL="$(uname -r 2>/dev/null || true)"
 if [ -n "$KREL" ] && ! grep -q "^xt_comment " /proc/modules 2>/dev/null; then
     for p in "/lib/modules/${KREL}/xt_comment.ko" "/lib/modules/${KREL}/kernel/net/netfilter/xt_comment.ko"; do
@@ -602,10 +526,8 @@ run() { "$IPTABLES" -w 5 "$@" 2>/dev/null || "$IPTABLES" -w "$@" 2>/dev/null || 
 
 # Открывать пока некуда: файрвол ещё не собран или WAN не поднят. Для ndm это
 # не сбой — он позовёт хук снова на следующей пересборке; awg-manager же ждёт
-# результата и получает причину. Для ip6tables отсутствие цепочки или IPv6 WAN
-# — штатная ситуация на роутерах без IPv6 (best-effort).
+# результата и получает причину.
 not_ready() {
-    [ "$IS_V6" = "1" ] && exit 0
     [ -n "$AWGM_SYNC" ] || exit 0
     echo "$1"
     exit 1
@@ -660,10 +582,6 @@ for ifc in $WAN_IFACES; do
 done
 
 if [ "$ok" != "1" ]; then
-    if [ "$IS_V6" = "1" ]; then
-        logger -t awgm-tg-mtproto-wan "WARN: failed to apply IPv6 WAN firewall rule for tcp/${PORT}" 2>/dev/null || true
-        exit 0
-    fi
     logger -t awgm-tg-mtproto-wan "FAILED to apply WAN firewall rule for tcp/${PORT}" 2>/dev/null || true
     exit 1
 fi
@@ -672,10 +590,7 @@ exit 0
 }
 
 func cleanupDirectWANRules(keepPort int, keepWANIfaces map[string]struct{}) error {
-	return cleanupDirectWANRulesForBin(directWANIptablesBin(), keepPort, keepWANIfaces)
-}
-
-func cleanupDirectWANRulesForBin(ipt string, keepPort int, keepWANIfaces map[string]struct{}) error {
+	ipt := directWANIptablesBin()
 	var errs []error
 
 	for _, chain := range []string{"INPUT", "_NDM_IP_PUBLIC"} {

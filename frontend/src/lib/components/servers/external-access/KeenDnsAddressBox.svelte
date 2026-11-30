@@ -59,9 +59,7 @@
 
 	const inputId = $derived(variant === 'direct' ? 'kd-label-direct' : 'kd-label-ext');
 	const effectiveSslPort = $derived(getEffectiveKeenDNSSSLPort(keendnsInfo));
-	const hasNonStandardSslPort = $derived(
-		Boolean(keendnsInfo?.ssl_port && keendnsInfo.ssl_port !== 443)
-	);
+	const hasNonStandardSslPort = $derived(effectiveSslPort !== 443);
 	const cloudPortUnsupported = $derived(
 		Boolean(
 			keendnsInfo?.ssl_port &&
@@ -221,7 +219,7 @@
 					{/if}
 				</div>
 			</div>
-		{:else if variant === 'direct' && hasNonStandardSslPort && wantXray && publicPort === effectiveSslPort}
+		{:else if variant === 'direct' && hasNonStandardSslPort && !cloudPortUnsupported && wantXray && publicPort === effectiveSslPort}
 			<div class="keendns-preview-box">
 				<Globe size={15} class="icon-info-soft" />
 				<div class="preview-line">

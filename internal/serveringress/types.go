@@ -108,7 +108,6 @@ type KeenDNSDiscovery struct {
 	SSLPortCloudAllowed bool                     `json:"ssl_port_cloud_allowed"`
 	WANAddress          string                   `json:"wan_address,omitempty"`
 	WANPrivate          bool                     `json:"wan_private,omitempty"`
-	KeenDNSAddress6     string                   `json:"keendns_address6,omitempty"`
 	KeenDNSAccess6      string                   `json:"keendns_access6,omitempty"`
 	Publications        []KeenDNSPublicationView `json:"publications,omitempty"`
 }

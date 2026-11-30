@@ -247,7 +247,6 @@
 						}
 						draft.connectionWay = 'external_https';
 						if (changed) {
-							draft.publicPort = 443;
 							onconnectionwaychange?.('external_https');
 						}
 					}}

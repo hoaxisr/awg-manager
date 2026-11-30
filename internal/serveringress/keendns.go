@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -114,8 +115,8 @@ func isValidISPWANInterface(iface *ndms.Interface) bool {
 	if addr == "" {
 		return false
 	}
-	ip := net.ParseIP(addr)
-	if ip == nil || ip.To4() == nil || strings.Contains(addr, ":") || ip.IsUnspecified() || ip.IsLoopback() {
+	ip, err := netip.ParseAddr(addr)
+	if err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsLoopback() {
 		return false
 	}
 	return true
@@ -332,7 +333,6 @@ func (op *NDMSKeenDNSOperator) Discover(ctx context.Context, dispatcherPort int)
 	out.Zone = strings.TrimSpace(st.Domain)
 	out.AccessMode = st.Mode
 	out.DirectAccess = st.DirectAccessible
-	out.KeenDNSAddress6 = strings.TrimSpace(st.Address6)
 	out.KeenDNSAccess6 = strings.ToLower(strings.TrimSpace(st.Access6))
 
 	if op.proxyReader != nil {

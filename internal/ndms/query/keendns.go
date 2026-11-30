@@ -47,7 +47,6 @@ type KeenDNSStatus struct {
 	Domain           string `json:"domain"`
 	FQDN             string `json:"fqdn"`
 	Address          string `json:"address,omitempty"`
-	Address6         string `json:"address6,omitempty"`
 	Access6          string `json:"access6,omitempty"`
 	DirectAccessible bool   `json:"directAccessible"`
 	Mode             string `json:"mode"` // "direct", "cloud", or "disabled"
@@ -120,7 +119,6 @@ func (s *KeenDNSStore) GetStatus(ctx context.Context) (*KeenDNSStatus, error) {
 		Booked           string `json:"booked"`
 		Domain           string `json:"domain"`
 		Address          string `json:"address"`
-		Address6         string `json:"address6"`
 		Access           string `json:"access"`
 		Access6          string `json:"access6"`
 		DirectAccessible *bool  `json:"direct-accessible"`
@@ -155,7 +153,6 @@ func (s *KeenDNSStore) GetStatus(ctx context.Context) (*KeenDNSStatus, error) {
 		Domain:           zone,
 		FQDN:             name + "." + zone,
 		Address:          strings.TrimSpace(rt.Address),
-		Address6:         strings.TrimSpace(rt.Address6),
 		Access6:          strings.ToLower(strings.TrimSpace(rt.Access6)),
 		DirectAccessible: direct,
 		Mode:             mode,

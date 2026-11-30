@@ -25,7 +25,6 @@ func stubDirectWANSeams(t *testing.T, netfilterDir, hookPath string, execFn func
 	origStat := directWANStat
 	origExec := directWANExecOutput
 	origIpt := directWANIptablesBin
-	origIp6t := directWANIp6tablesBin
 
 	directWANNetfilterDir = netfilterDir
 	directWANHookPath = hookPath
@@ -34,7 +33,6 @@ func stubDirectWANSeams(t *testing.T, netfilterDir, hookPath string, execFn func
 		directWANExecOutput = execFn
 	}
 	directWANIptablesBin = func() string { return "iptables" }
-	directWANIp6tablesBin = func() string { return "" }
 
 	t.Cleanup(func() {
 		directWANNetfilterDir = origDir
@@ -42,7 +40,6 @@ func stubDirectWANSeams(t *testing.T, netfilterDir, hookPath string, execFn func
 		directWANStat = origStat
 		directWANExecOutput = origExec
 		directWANIptablesBin = origIpt
-		directWANIp6tablesBin = origIp6t
 	})
 }
 
@@ -51,8 +48,7 @@ func TestRenderDirectWANHook(t *testing.T) {
 	for _, want := range []string{
 		`PORT="8443"`,
 		`CMT="AWGM_TG_MTPROTO_WAN"`,
-		`""|iptables|ip6tables`,
-		`IPTABLES=/opt/sbin/ip6tables`,
+		`[ "$type" = "ip6tables" ] && exit 0`,
 		`[ "$table" = "filter" ] || [ -z "$table" ] || exit 0`,
 		`xt_comment.ko`,
 		`insmod`,

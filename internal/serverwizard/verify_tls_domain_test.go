@@ -35,7 +35,7 @@ func TestVerifyTelegram_EmptyTlsDomainUsesDefaultYaRu(t *testing.T) {
 	defer func() { _ = tgSvc.Stop() }()
 
 	var checks []VerificationCheck
-	wiz.verifyTelegram(context.Background(), &checks)
+	wiz.verifyTelegram(context.Background(), wiz.newKeenDNSDiscoverCache(context.Background()), &checks)
 
 	foundListenerOK := false
 	for _, ch := range checks {

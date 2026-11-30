@@ -294,7 +294,7 @@ func TestKeenDNSGetStatus_IPv6Fields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetStatus: %v", err)
 	}
-	if st.Address != "198.51.100.10" || st.Address6 != "2001:db8::42" || st.Access6 != "cloud" {
+	if st.Address != "198.51.100.10" || st.Access6 != "cloud" {
 		t.Fatalf("unexpected IPv6 status fields: %+v", st)
 	}
 }

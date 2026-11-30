@@ -1141,6 +1141,5 @@ describe('externalAccessModel', () => {
 		expect(isKeenDNSCloudHTTPSPortAllowed({ ...baseKD, ssl_port: 8443, ssl_port_cloud_allowed: true })).toBe(true);
 		expect(isKeenDNSCloudHTTPSPortAllowed({ ...baseKD, ssl_port: 4443, ssl_port_cloud_allowed: false })).toBe(false);
 		expect(isKeenDNSCloudHTTPSPortAllowed({ ...baseKD, ssl_port: 5443 })).toBe(true);
-		expect(isKeenDNSCloudHTTPSPortAllowed({ ...baseKD, ssl_port: 4443 })).toBe(false);
 	});
 });

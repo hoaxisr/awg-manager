@@ -2,10 +2,8 @@ package serverwizard
 
 import (
 	"context"
-	"crypto/x509"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -101,7 +99,7 @@ func TestVerify_DirectHostAddressesAgainstWAN(t *testing.T) {
 	}
 }
 
-func TestVerify_DirectHostIPv6WithFirewallAndKeenDNS(t *testing.T) {
+func TestVerify_DirectHostIPv6WithKeenDNS(t *testing.T) {
 	svc, _, _, tg, _ := setupTestWizard(t)
 	tg.cfg = tgwebproxy.PublicConfig{Enabled: true, Scenario: "direct_fake_tls", DirectHost: "myhome.netcraze.pro", DirectPort: 8443, TlsDomain: "www.google.com"}
 	tg.st = tgwebproxy.Status{DirectOnline: true, DirectPort: 8443}
@@ -112,43 +110,24 @@ func TestVerify_DirectHostIPv6WithFirewallAndKeenDNS(t *testing.T) {
 		return tgwebproxy.DirectWANFirewallOpen, nil
 	})
 
-	// 1. When ip6tables WAN rule is Open and IPv6 is not cloud -> no IPv6 warning; firewall OK mentions IPv4 и IPv6.
-	svc.SetDirectWANFirewallV6Checker(func(int) (tgwebproxy.DirectWANFirewallState, error) {
-		return tgwebproxy.DirectWANFirewallOpen, nil
-	})
+	// 1. Direct KeenDNS domain with AAAA -> actionable KeenDNS remediation (never suggests impossible "Уберите AAAA-запись").
 	svc.SetKeenDNS(&mockKeenDNSOperator{disc: serveringress.KeenDNSDiscovery{
-		State:           "supported",
-		BaseFQDN:        "myhome.netcraze.pro",
-		AccessMode:      "direct",
-		WANAddress:      "198.51.100.10",
-		KeenDNSAddress6: "2001:db8::1",
-		KeenDNSAccess6:  "direct",
+		State:          "supported",
+		BaseFQDN:       "myhome.netcraze.pro",
+		AccessMode:     "direct",
+		WANAddress:     "198.51.100.10",
+		KeenDNSAccess6: "direct",
 	}})
 	checks := verifyTgChecks(t, svc)
-	if c, ok := checks["tg_mtproto_dns_ipv6"]; ok {
-		t.Fatalf("expected no tg_mtproto_dns_ipv6 warning when ip6tables is open, got %+v", c)
-	}
-	if fw := checks["tg_mtproto_wan_firewall"]; fw.Status != CheckStatusOK || !strings.Contains(fw.Message, "IPv4 и IPv6") {
-		t.Fatalf("expected WAN firewall OK message mentioning IPv4 и IPv6, got %+v", fw)
-	}
-
-	// 2. When ip6tables rule is NOT open on a KeenDNS domain -> actionable KeenDNS remediation (mentions ip6tables & Keenetic WAN, not "Уберите AAAA-запись").
-	svc.SetDirectWANFirewallV6Checker(func(int) (tgwebproxy.DirectWANFirewallState, error) {
-		return tgwebproxy.DirectWANFirewallNotApplicable, nil
-	})
-	checks = verifyTgChecks(t, svc)
 	v6Chk, ok := checks["tg_mtproto_dns_ipv6"]
 	if !ok || v6Chk.Status != CheckStatusWarning {
-		t.Fatalf("expected tg_mtproto_dns_ipv6 warning when ip6tables absent, got %+v", v6Chk)
+		t.Fatalf("expected tg_mtproto_dns_ipv6 warning for KeenDNS AAAA, got %+v", v6Chk)
 	}
-	if !strings.Contains(v6Chk.Remediation, "ip6tables") || strings.Contains(v6Chk.Remediation, "Уберите AAAA-запись") {
-		t.Fatalf("expected KeenDNS-aware remediation mentioning ip6tables without impossible AAAA deletion advice, got %q", v6Chk.Remediation)
+	if !strings.Contains(v6Chk.Remediation, "KeenDNS") || strings.Contains(v6Chk.Remediation, "Уберите AAAA-запись") {
+		t.Fatalf("expected KeenDNS-aware remediation without impossible AAAA deletion advice, got %q", v6Chk.Remediation)
 	}
 
-	// 3. When KeenDNS IPv6 is in cloud mode, still warn even if ip6tables is open.
-	svc.SetDirectWANFirewallV6Checker(func(int) (tgwebproxy.DirectWANFirewallState, error) {
-		return tgwebproxy.DirectWANFirewallOpen, nil
-	})
+	// 2. When KeenDNS IPv6 is in cloud mode -> specifically explains cloud-only IPv6.
 	svc.SetKeenDNS(&mockKeenDNSOperator{disc: serveringress.KeenDNSDiscovery{
 		State:          "supported",
 		BaseFQDN:       "myhome.netcraze.pro",
@@ -161,27 +140,19 @@ func TestVerify_DirectHostIPv6WithFirewallAndKeenDNS(t *testing.T) {
 		t.Fatalf("expected cloud IPv6 warning, got %+v", c)
 	}
 
-	// 4. Another router's KeenDNS domain must NOT inherit this router's KeenDNSAccess6="cloud" when ip6tables is Open.
+	// 3. Another router's KeenDNS domain must NOT inherit this router's KeenDNSAccess6="cloud",
+	//    but still receives KeenDNS remediation (not manual AAAA deletion).
 	tg.cfg.DirectHost = "otherrouter.netcraze.pro"
 	checks = verifyTgChecks(t, svc)
-	if c, ok := checks["tg_mtproto_dns_ipv6"]; ok {
-		t.Fatalf("expected foreign KeenDNS host not to inherit this router's KeenDNSAccess6=cloud, got %+v", c)
+	if c, ok := checks["tg_mtproto_dns_ipv6"]; !ok || strings.Contains(c.Message, "облачном режиме") || strings.Contains(c.Remediation, "Уберите AAAA-запись") {
+		t.Fatalf("expected generic KeenDNS AAAA warning for foreign KeenDNS host, got %+v", c)
 	}
 
-	// 5. DirectWANFirewallUnknown (ip6tables binary installed, query failed) must NOT suggest `opkg install ip6tables`.
-	tg.cfg.DirectHost = "myhome.netcraze.pro"
-	svc.SetKeenDNS(&mockKeenDNSOperator{disc: serveringress.KeenDNSDiscovery{
-		State:      "supported",
-		BaseFQDN:   "myhome.netcraze.pro",
-		AccessMode: "direct",
-		WANAddress: "198.51.100.10",
-	}})
-	svc.SetDirectWANFirewallV6Checker(func(int) (tgwebproxy.DirectWANFirewallState, error) {
-		return tgwebproxy.DirectWANFirewallUnknown, nil
-	})
+	// 4. Custom non-KeenDNS domain with AAAA still gets standard AAAA removal advice.
+	tg.cfg.DirectHost = "mtproto.example.com"
 	checks = verifyTgChecks(t, svc)
-	if c, ok := checks["tg_mtproto_dns_ipv6"]; !ok || strings.Contains(c.Remediation, "opkg install ip6tables") {
-		t.Fatalf("expected sync/restart remediation (not opkg install) for DirectWANFirewallUnknown, got %+v", c)
+	if c, ok := checks["tg_mtproto_dns_ipv6"]; !ok || !strings.Contains(c.Remediation, "Уберите AAAA-запись") {
+		t.Fatalf("expected standard AAAA removal advice for non-KeenDNS host, got %+v", c)
 	}
 }
 
@@ -403,7 +374,8 @@ func TestPreflightAndVerify_KeenDNSSSLPortDiagnostics(t *testing.T) {
 		t.Fatalf("expected no port warnings when direct PublicPort matches SSLPort=8443, got %+v", repX2.Checks)
 	}
 
-	// 6. Verify: external_https VLESS with KeenDNS HTTPS origin and OriginPort=0 (effective 443 != 8443) emits origin port warning.
+	// 6. Verify: external_https VLESS with KeenDNS HTTPS origin and OriginPort=0 (effective dispPort 9009 != 8443) emits origin port warning;
+	//    empty OriginScheme with explicit OriginHost normalizes to HTTP (matching Preflight/BuildDesiredConfig) -> no HTTPS origin warning.
 	xray.cfg = vlessserver.Config{
 		Enabled:       true,
 		ListenPort:    9008,
@@ -421,7 +393,16 @@ func TestPreflightAndVerify_KeenDNSSSLPortDiagnostics(t *testing.T) {
 		t.Fatalf("Verify xray external_https: %v", err)
 	}
 	if !hasVerifyCheck(repXExt.Checks, "xray_keendns_origin_port", CheckStatusWarning) {
-		t.Fatalf("expected xray_keendns_origin_port warning for external_https originPort=0 (effective 443 != 8443), got %+v", repXExt.Checks)
+		t.Fatalf("expected xray_keendns_origin_port warning for external_https originPort=0 (effective 9009 != 8443), got %+v", repXExt.Checks)
+	}
+	xray.cfg.OriginScheme = ""
+	xray.cfg.OriginPort = 9009
+	repXExtHTTP, err := svc.Verify(ctx, "xray")
+	if err != nil {
+		t.Fatalf("Verify xray external_https HTTP origin: %v", err)
+	}
+	if hasVerifyCheck(repXExtHTTP.Checks, "xray_keendns_origin_port", CheckStatusWarning) {
+		t.Fatalf("expected NO xray_keendns_origin_port warning when OriginScheme is empty (HTTP), got %+v", repXExtHTTP.Checks)
 	}
 
 	// 6a. Verify: cfg.Endpoints with comma-separated PublicDomain (both orderings) and ep.PublicPort=0 inheriting cfg.PublicPort=8443.
@@ -475,43 +456,88 @@ func TestPreflightAndVerify_KeenDNSSSLPortDiagnostics(t *testing.T) {
 		t.Fatalf("expected tg_web_keendns_ssl_port warning when SSLEnabled=false and SSLPort=8443, got %+v", checksLiveShape)
 	}
 
-	// 7. probeFQDNCertStatus passes custom SSLPort to SetTLSCertProbeWithPort.
-	var probedPort int
-	svc.SetTLSCertProbeWithPort(func(_ context.Context, fqdn string, port int) (string, error) {
-		probedPort = port
-		return "ready", nil
+	// 7. Verify("both") reads KeenDNS RCI only once across both xray and telegram checks.
+	countingKD := &countingKeenDNSOperator{
+		mockKeenDNSOperator: mockKeenDNSOperator{disc: serveringress.KeenDNSDiscovery{
+			State:               "supported",
+			BaseFQDN:            "home.keenetic.pro",
+			AccessMode:          "direct",
+			SSLPort:             8443,
+			SSLPortCloudAllowed: true,
+		}},
+	}
+	svc.SetKeenDNS(countingKD)
+	if _, err := svc.Verify(ctx, "both"); err != nil {
+		t.Fatalf("Verify both: %v", err)
+	}
+	if countingKD.discoverCalls != 1 {
+		t.Fatalf("Verify(both) called KeenDNS Discover %d times, want 1", countingKD.discoverCalls)
+	}
+
+	// Local-only direct_fake_tls (empty DirectHost) must not trigger KeenDNS RCI reads at all.
+	countingKD.discoverCalls = 0
+	tg.cfg = tgwebproxy.PublicConfig{Enabled: true, Scenario: "direct_fake_tls", DirectHost: "", DirectPort: 8443, TlsDomain: "www.google.com"}
+	if _, err := svc.Verify(ctx, "tgwebproxy"); err != nil {
+		t.Fatalf("Verify local direct_fake_tls: %v", err)
+	}
+	if countingKD.discoverCalls != 0 {
+		t.Fatalf("Verify(tgwebproxy) with empty DirectHost called KeenDNS Discover %d times, want 0", countingKD.discoverCalls)
+	}
+
+	// All-disabled VLESS cfg.Endpoints must not trigger KeenDNS RCI reads.
+	countingKD.discoverCalls = 0
+	xray.cfg = vlessserver.Config{
+		Enabled:    true,
+		ListenPort: 9008,
+		Path:       "/cdn-bridge/",
+		Clients:    []vlessserver.Client{{ID: "11111111-1111-1111-1111-111111111111", Enabled: true}},
+		Endpoints: []vlessserver.EndpointConfig{
+			{ID: "ep-1", Enabled: false, PublicDomain: "vless.home.keenetic.pro", PublicPort: 443, ConnectionWay: "direct"},
+		},
+	}
+	if _, err := svc.Verify(ctx, "xray"); err != nil {
+		t.Fatalf("Verify xray all-disabled endpoints: %v", err)
+	}
+	if countingKD.discoverCalls != 0 {
+		t.Fatalf("Verify(xray) with all-disabled endpoints called KeenDNS Discover %d times, want 0", countingKD.discoverCalls)
+	}
+
+	// Preflight("tgwebproxy" dual) reads KeenDNS RCI only once across checkTelegram and checkKeenDNSSSLPort.
+	countingKD.discoverCalls = 0
+	_ = svc.Preflight(ctx, WizardPlanRequest{
+		Kind:          "tgwebproxy",
+		Scenario:      "dual",
+		ConnectionWay: "direct",
+		DirectHost:    "198.51.100.10",
+		DirectPort:    8443,
+		TlsDomain:     "www.google.com",
+		PublicDomain:  "tg.home.keenetic.pro",
 	})
-	if st := svc.probeFQDNCertStatus(ctx, "vless.home.keenetic.pro", 8443); st != "ready" || probedPort != 8443 {
-		t.Fatalf("expected probeFQDNCertStatus to pass port 8443 and return ready, got status=%q port=%d", st, probedPort)
+	if countingKD.discoverCalls != 1 {
+		t.Fatalf("Preflight(dual) called KeenDNS Discover %d times, want 1", countingKD.discoverCalls)
+	}
+
+	// Kind="tgwebproxy" must ignore stale TgPublicDomain and evaluate PublicDomain (parity with BuildDesiredConfig).
+	repTgStale := svc.Preflight(ctx, WizardPlanRequest{
+		Kind:           "tgwebproxy",
+		Scenario:       "cdn_http",
+		ConnectionWay:  "direct",
+		PublicDomain:   "tg.home.keenetic.pro",
+		TgPublicDomain: "tg.example.com",
+	})
+	if !hasPreflightCheck(repTgStale.Checks, "keendns_ssl_port_tg_web", CheckStatusWarning) {
+		t.Fatalf("expected keendns_ssl_port_tg_web warning for Kind=tgwebproxy ignoring stale TgPublicDomain, got %+v", repTgStale.Checks)
 	}
 }
 
-func TestDialAndVerifyFQDNCertificatePort(t *testing.T) {
-	ctx := context.Background()
+type countingKeenDNSOperator struct {
+	mockKeenDNSOperator
+	discoverCalls int
+}
 
-	if st, err := DialAndVerifyFQDNCertificatePort(ctx, "", 8443, nil); st != "not_checked" || err == nil {
-		t.Fatalf("expected not_checked + err for empty FQDN, got (%q, %v)", st, err)
-	}
-
-	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer ts.Close()
-
-	tcpAddr := ts.Listener.Addr().(*net.TCPAddr)
-	roots := x509.NewCertPool()
-	roots.AddCert(ts.Certificate())
-
-	st, err := DialAndVerifyFQDNCertificatePort(ctx, tcpAddr.IP.String(), tcpAddr.Port, roots)
-	if st != "ready" || err != nil {
-		t.Fatalf("expected ready on non-443 TLS port %d, got (%q, %v)", tcpAddr.Port, st, err)
-	}
-
-	emptyRoots := x509.NewCertPool()
-	stBad, errBad := DialAndVerifyFQDNCertificatePort(ctx, tcpAddr.IP.String(), tcpAddr.Port, emptyRoots)
-	if stBad != "invalid" || errBad == nil {
-		t.Fatalf("expected invalid with untrusted roots on port %d, got (%q, %v)", tcpAddr.Port, stBad, errBad)
-	}
+func (c *countingKeenDNSOperator) Discover(ctx context.Context, dispatcherPort int) (serveringress.KeenDNSDiscovery, error) {
+	c.discoverCalls++
+	return c.mockKeenDNSOperator.Discover(ctx, dispatcherPort)
 }
 
 type mockHTTPDoerFunc struct {

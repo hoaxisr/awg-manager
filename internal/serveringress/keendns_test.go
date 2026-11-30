@@ -1112,7 +1112,6 @@ func TestResolveWANInfo_AndCGNATClassification(t *testing.T) {
 func TestNDMSKeenDNSOperator_DiscoverSSLPortAndIPv6Fields(t *testing.T) {
 	ctx := context.Background()
 	state := newFakeKeenDNSState()
-	state.status.Address6 = "2001:db8::10"
 	state.status.Access6 = "direct"
 	op := NewNDMSKeenDNSOperator(state, state, state)
 
@@ -1124,7 +1123,7 @@ func TestNDMSKeenDNSOperator_DiscoverSSLPortAndIPv6Fields(t *testing.T) {
 	if disc.SSLPort != 443 || !disc.SSLPortCloudAllowed {
 		t.Fatalf("expected default SSLPort=443 & cloudAllowed=true, got %+v", disc)
 	}
-	if disc.KeenDNSAddress6 != "2001:db8::10" || disc.KeenDNSAccess6 != "direct" {
+	if disc.KeenDNSAccess6 != "direct" {
 		t.Fatalf("expected IPv6 status fields propagated, got %+v", disc)
 	}
 

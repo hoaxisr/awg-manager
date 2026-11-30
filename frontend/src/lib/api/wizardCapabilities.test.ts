@@ -179,11 +179,10 @@ describe('ServersClient getWizardCapabilities normalization (Phase 0)', () => {
 		const res = await client.getWizardCapabilities('xray');
 		expect(res.keendns).toBeDefined();
 		expect(res.keendns?.cert_ok).toBe(false);
-		expect(res.keendns?.ssl_enabled).toBe(true);
 		expect(res.keendns?.ssl_port).toBeUndefined();
 	});
 
-	it('normalizes keendns ssl_enabled, ssl_port, and ssl_port_cloud_allowed', async () => {
+	it('normalizes keendns ssl_port and ssl_port_cloud_allowed', async () => {
 		vi.spyOn(asRequestable(client), 'request').mockResolvedValue({
 			kind: 'tgwebproxy',
 			keendns: {
@@ -198,7 +197,6 @@ describe('ServersClient getWizardCapabilities normalization (Phase 0)', () => {
 		});
 
 		const res = await client.getWizardCapabilities('tgwebproxy');
-		expect(res.keendns?.ssl_enabled).toBe(true);
 		expect(res.keendns?.ssl_port).toBe(8443);
 		expect(res.keendns?.ssl_port_cloud_allowed).toBe(true);
 		expect(res.keendns?.cert_ok).toBe(false);

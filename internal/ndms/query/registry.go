@@ -3,7 +3,7 @@ package query
 import (
 	"context"
 	"fmt"
-	"net"
+	"net/netip"
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/netdev"
@@ -66,7 +66,7 @@ func (q *Queries) WANInterfaceAddress(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("interface %s has no IPv4 address", name)
 	}
 	addr := strings.TrimSpace(iface.Address)
-	if ip := net.ParseIP(addr); ip == nil || ip.To4() == nil || strings.Contains(addr, ":") {
+	if ip, err := netip.ParseAddr(addr); err != nil || !ip.Is4() {
 		return "", fmt.Errorf("interface %s address %q is not IPv4", name, addr)
 	}
 	return addr, nil
