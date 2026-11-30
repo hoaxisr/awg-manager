@@ -741,10 +741,11 @@ func (o *Operator) QuiesceStop(_ context.Context) error {
 var ErrStoppedByEngine = errors.New("sing-box is blocked: AWGM Route is enabled")
 
 // resumeAfterUserStart — всё, что должно ожить вслед за запуском по кнопке:
-// ProxyN, погашенные при запуске AWGM Route, и хук после старта.
+// ProxyN, погашенные при запуске AWGM Route, ещё не созданные (туннели и
+// подписки, добавленные при нём) и хук после старта.
 func (o *Operator) resumeAfterUserStart(ctx context.Context) {
-	if err := o.ResumeOwnedNDMSProxies(ctx); err != nil && o.runtimeLogger != nil {
-		o.runtimeLogger.Warn("control", "", "resume NDMS proxies: "+err.Error())
+	if err := o.ReconcileRestoredProxies(ctx); err != nil && o.runtimeLogger != nil {
+		o.runtimeLogger.Warn("control", "", "restore NDMS proxies: "+err.Error())
 	}
 	o.runAfterStartHook(ctx)
 }

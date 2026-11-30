@@ -857,6 +857,14 @@ func TestFircEngineLifecycle_Proxy0AndConfigsPreservedAcrossFircStartAndRestart(
 	if code, body := h2.postSingboxControl("start"); code != http.StatusConflict || !strings.Contains(body, "FIRC_ACTIVE") {
 		t.Fatalf("want 409 FIRC_ACTIVE, got %d %s", code, body)
 	}
+	// Туннель, добавленный при включённом AWGM Route, свой ProxyN ещё не получил.
+	if err := sbCfg.AddTunnelWithListenPort("tun-b", "vless", "198.51.100.11", 443, 1081, json.RawMessage(`{"type":"vless","tag":"tun-b","server":"198.51.100.11","server_port":443}`)); err != nil {
+		t.Fatalf("AddTunnelWithListenPort(tun-b): %v", err)
+	}
+	if err := sbCfg.Save(tunnelsPath); err != nil {
+		t.Fatalf("save tun-b: %v", err)
+	}
+
 	// Стоп и явный запуск sing-box возвращают Proxy0.
 	if code, body := h2.postFircControl("stop"); code != http.StatusOK {
 		t.Fatalf("firc stop: HTTP %d: %s", code, body)
@@ -867,6 +875,9 @@ func TestFircEngineLifecycle_Proxy0AndConfigsPreservedAcrossFircStartAndRestart(
 	}
 	assertProxyState(h2.app.ndmsQueries, "Proxy0", "up")
 	assertProxyState(h2.app.ndmsQueries, "Proxy5", "up")
+	if !fakeNDMS.Has("Proxy1") {
+		t.Fatal("ProxyN туннеля, добавленного при AWGM Route, не создан после запуска sing-box")
+	}
 }
 
 func TestFircSnapshotRestore_KeepsEngineSelection(t *testing.T) {
