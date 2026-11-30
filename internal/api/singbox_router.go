@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -123,6 +124,17 @@ func (h *SingboxRouterHandler) SwitchMode(w http.ResponseWriter, r *http.Request
 		return
 	}
 	mode := body.Mode
+	if mode != "off" {
+		sr, err := h.svc.GetSettings(r.Context())
+		if err != nil {
+			h.handleErr(w, "mode-switch", err)
+			return
+		}
+		if strings.EqualFold(sr.RoutingEngine, "firc") {
+			h.handleErr(w, "mode-switch", router.ErrExternalRoutingEngineActive)
+			return
+		}
+	}
 	go func() {
 		if err := h.svc.SwitchRoutingMode(context.Background(), mode); err != nil {
 			// Terminal errors are also emitted as singbox-router:transition SSE
