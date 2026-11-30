@@ -236,6 +236,16 @@ func writeForeignFirc(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+// writeSingboxActive отвечает отказом запуска при работающем sing-box. false —
+// err о другом.
+func writeSingboxActive(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, firc.ErrSingboxActive) {
+		return false
+	}
+	response.ErrorWithStatus(w, http.StatusConflict, "Работает sing-box. Остановите его, чтобы запустить AWGM Route, или оставайтесь на sing-box.", "SINGBOX_ACTIVE")
+	return true
+}
+
 // rejectForeign отвечает отказом, если FIRC на роутере не наш.
 func (h *FircHandler) rejectForeign(w http.ResponseWriter) bool {
 	return h.op != nil && writeForeignFirc(w, h.op.CheckNotForeign())
@@ -598,8 +608,7 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := h.op.Enable(r.Context(), h.buildEngineSwitchHooks()); err != nil {
 			switch {
-			case errors.Is(err, firc.ErrSingboxActive):
-				response.ErrorWithStatus(w, http.StatusConflict, "Работает sing-box. Остановите его, чтобы запустить AWGM Route, или оставайтесь на sing-box.", "SINGBOX_ACTIVE")
+			case writeSingboxActive(w, err):
 			case errors.Is(err, uplink.ErrConflict):
 				response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "UPLINK_POLICY_CONFLICT")
 			case !writeForeignFirc(w, err):
@@ -622,7 +631,9 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 	case "reload":
 		if h.op.IsRecoveryRequired() {
 			if _, err := h.ReconcileRecovery(r.Context(), "firc"); err != nil {
-				response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+				if !writeSingboxActive(w, err) {
+					response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+				}
 				return
 			}
 		} else {
@@ -638,7 +649,9 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 		}
 	case "clear_recovery", "reconcile_recovery":
 		if _, err := h.ReconcileRecovery(r.Context(), strings.TrimSpace(req.Engine)); err != nil {
-			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+			if !writeSingboxActive(w, err) {
+				response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+			}
 			return
 		}
 	default:
@@ -1286,7 +1299,9 @@ func (h *FircHandler) handleReconcileRecovery(w http.ResponseWriter, r *http.Req
 	}
 	report, err := h.ReconcileRecovery(r.Context(), target)
 	if err != nil {
-		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+		if !writeSingboxActive(w, err) {
+			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+		}
 		return
 	}
 	response.Success(w, map[string]interface{}{
@@ -1347,7 +1362,9 @@ func (h *FircHandler) handleClearRecovery(w http.ResponseWriter, r *http.Request
 	}
 	report, err := h.ReconcileRecovery(r.Context(), target)
 	if err != nil {
-		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+		if !writeSingboxActive(w, err) {
+			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+		}
 		return
 	}
 	response.Success(w, map[string]interface{}{

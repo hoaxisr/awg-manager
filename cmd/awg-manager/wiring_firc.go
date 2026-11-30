@@ -408,6 +408,19 @@ func (a *app) syncStoresAfterRestore(ctx context.Context, restoredSingbox, resto
 	return errors.Join(errs...)
 }
 
+// singboxWantsToRun — у sing-box есть работа: включённые слоты или включённая
+// маршрутизация (её слоты при AWGM Route запаркованы и в первое не входят).
+func (a *app) singboxWantsToRun() bool {
+	if a.sbOrch != nil && a.sbOrch.HasActiveWork() {
+		return true
+	}
+	if a.settingsStore == nil {
+		return false
+	}
+	st, err := a.settingsStore.Get()
+	return err == nil && st != nil && st.SingboxRouter.Enabled
+}
+
 // singboxBusy — sing-box работает или запустится сам: пока это так, AWGM Route
 // не запускается.
 func (a *app) singboxBusy(_ context.Context) bool {
@@ -417,19 +430,25 @@ func (a *app) singboxBusy(_ context.Context) bool {
 	if running, _ := a.singboxOp.IsRunning(); running {
 		return true
 	}
-	return a.singboxOp.IsPresent() && !a.singboxOp.IsManuallyStopped() && a.sbOrch != nil && a.sbOrch.HasActiveWork()
+	return a.singboxOp.IsPresent() && !a.singboxOp.IsManuallyStopped() && a.singboxWantsToRun()
 }
 
 // releaseSingbox отпускает sing-box после выключения AWGM Route. Сам он не
-// стартует: настроенная работа ставится на ручную паузу, запуск — за
-// пользователем. Пауза пишется до снятия блокировки, иначе в зазоре успел бы
-// сработать сторож.
+// стартует: настроенная работа ставится на ручную паузу, работающий (прежний
+// standby) останавливается, запуск — за пользователем. Пауза пишется до снятия
+// блокировки, иначе в зазоре успел бы сработать сторож.
 func (a *app) releaseSingbox(_ context.Context) error {
 	if a.singboxOp == nil {
 		return nil
 	}
-	if a.sbOrch != nil && a.sbOrch.HasActiveWork() {
+	running, _ := a.singboxOp.IsRunning()
+	if running || a.singboxWantsToRun() {
 		if err := a.singboxOp.SetManuallyStopped(true); err != nil {
+			return err
+		}
+	}
+	if running {
+		if err := a.suppressAndStopSingbox(2 * time.Second); err != nil {
 			return err
 		}
 	}

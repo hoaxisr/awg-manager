@@ -2354,6 +2354,12 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 		}
 	}
 
+	// Восстановление в сторону AWGM Route включает его — запрет тот же, что у
+	// Enable, и отказ до любых изменений.
+	if targetEngine == "firc" && prevSettingsEngine != "firc" && hooks.SingboxBusy != nil && hooks.SingboxBusy(ctx) {
+		return nil, ErrSingboxActive
+	}
+
 	fallbackEngine := ""
 	if prevMarker != nil && strings.TrimSpace(prevMarker.PreviousEngine) != "" {
 		if normPrev, nerr := normalizeTargetEngineName(prevMarker.PreviousEngine); nerr == nil {
@@ -2423,10 +2429,15 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 		targetStartAttempted    bool
 		settingsCommitAttempted bool
 		settingsCommitted       bool
+		clearedDisabled         bool
 	)
 
 	startAndVerifyFirc := func() error {
-		if err := o.Start(ctx); err != nil {
+		// Явное действие пользователя: метка «Стопа» снимается, иначе после него
+		// из recovery_required не выйти.
+		cleared, err := o.startRuntimeAuthorized(ctx, true)
+		clearedDisabled = clearedDisabled || cleared
+		if err != nil {
 			return fmt.Errorf("start_firc: %w", err)
 		}
 		if len(preflightTunnels) > 0 {
@@ -2476,6 +2487,13 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 				if cerr := hooks.StopEngine(ctx, targetEngine); cerr != nil {
 					compErrs = append(compErrs, fmt.Errorf("compensate stop_target_%s: %w", targetEngine, cerr))
 				}
+			}
+		}
+
+		// Снятую здесь метку остановки вернуть: восстановление не удалось.
+		if clearedDisabled {
+			if cerr := o.stopByUserLocked(ctx); cerr != nil {
+				compErrs = append(compErrs, fmt.Errorf("compensate restore_disabled_firc: %w", cerr))
 			}
 		}
 

@@ -187,3 +187,51 @@ func TestDisable_ForeignFircLeavesFiles(t *testing.T) {
 		t.Fatalf("after disable: %+v disabled=%v", h, op.ManuallyDisabled())
 	}
 }
+
+func requireRecovery(t *testing.T, op *Operator) {
+	t.Helper()
+	if err := op.SetRecoveryRequiredWithMeta(RecoveryMarker{Reason: "x", TargetEngine: "firc", PreviousEngine: "firc"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// «Стоп» разрешён и при recovery_required; «Восстановить» после него обязано
+// снять и метку остановки, иначе выхода из восстановления нет.
+func TestReconcileRecovery_AfterStopEnablesAgain(t *testing.T) {
+	h := &onOffHost{engine: "sing-box"}
+	op := newOnOffOperator(t, h)
+	requireRecovery(t, op)
+
+	if _, err := op.ReconcileRecovery(context.Background(), "firc"); err != nil {
+		t.Fatalf("ReconcileRecovery: %v", err)
+	}
+	if op.IsRecoveryRequired() || op.ManuallyDisabled() || h.engine != "firc" || !h.runtimeRuns {
+		t.Fatalf("after reconcile: recovery=%v disabled=%v %+v", op.IsRecoveryRequired(), op.ManuallyDisabled(), h)
+	}
+}
+
+func TestReconcileRecovery_RefusesWhileSingboxBusy(t *testing.T) {
+	h := &onOffHost{engine: "sing-box", busy: true}
+	op := newOnOffOperator(t, h)
+	requireRecovery(t, op)
+
+	if _, err := op.ReconcileRecovery(context.Background(), "firc"); !errors.Is(err, ErrSingboxActive) {
+		t.Fatalf("err = %v, want ErrSingboxActive", err)
+	}
+	if h.parks != 0 || h.runtimeRuns || !op.ManuallyDisabled() || !op.IsRecoveryRequired() {
+		t.Fatalf("refusal changed state: %+v", h)
+	}
+}
+
+func TestReconcileRecovery_FailureLeavesStopped(t *testing.T) {
+	h := &onOffHost{engine: "sing-box", startErr: errors.New("boom")}
+	op := newOnOffOperator(t, h)
+	requireRecovery(t, op)
+
+	if _, err := op.ReconcileRecovery(context.Background(), "firc"); err == nil {
+		t.Fatal("ожидался отказ")
+	}
+	if !op.ManuallyDisabled() {
+		t.Fatal("метка остановки потеряна")
+	}
+}

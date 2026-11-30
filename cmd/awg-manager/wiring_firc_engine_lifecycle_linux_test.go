@@ -606,6 +606,57 @@ func TestFircStartup_ReleasesStaleSingboxBlock(t *testing.T) {
 	}
 }
 
+// Обновление: у sing-box настроена только маршрутизация, а останавливал его
+// флаг движка без ручной паузы. «Стоп» не должен вернуть её сам.
+func TestFircLifecycle_StopHoldsRouterOnlySingbox(t *testing.T) {
+	ctx := context.Background()
+	clashPort := testutil.FreePort(t)
+	dataDir, singboxDir := seedLifecycleDiskState(t, t.TempDir(), clashPort)
+	if err := os.Remove(filepath.Join(singboxDir, "config.d", "10-tunnels.json")); err != nil {
+		t.Fatal(err)
+	}
+	sharedFirc := &atomic.Bool{}
+	h := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
+	if err := h.app.settingsStore.Update(func(s *storage.Settings) error {
+		s.SingboxRouter.RoutingEngine = "firc"
+		s.SingboxStoppedByEngine = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.Close(false)
+	h2 := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
+	h2.app.completeFircStartup()
+
+	if code, body := h2.postFircControl("stop"); code != http.StatusOK {
+		t.Fatalf("firc stop: HTTP %d: %s", code, body)
+	}
+	h2.assertEngine("sing-box", false, true)
+	h2.assertSingboxStaysDown(ctx)
+}
+
+// Прежний standby при остановленном AWGM Route: после обновления sing-box не
+// должен остаться работающим под ручной паузой.
+func TestFircStartup_SelectedButStoppedStopsStandbySingbox(t *testing.T) {
+	ctx := context.Background()
+	h, _, _, _, _ := newLifecycle(t)
+	if err := h.app.settingsStore.Update(func(s *storage.Settings) error {
+		s.SingboxRouter.RoutingEngine = "firc"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.app.fircOp.StopByUser(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.app.completeFircStartup()
+	if running, _ := h.app.singboxOp.IsRunning(); running {
+		t.Fatal("sing-box остался работать под ручной паузой")
+	}
+	h.assertEngine("sing-box", false, true)
+	h.assertSingboxStaysDown(ctx)
+}
+
 // Прежний standby: AWGM Route включён, а sing-box работал ради прокси. Теперь
 // работает только одно из двух.
 func TestFircStartup_SelectedAndEnabledStopsStandbySingbox(t *testing.T) {
