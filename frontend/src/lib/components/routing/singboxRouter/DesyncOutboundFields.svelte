@@ -1,18 +1,41 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { Dropdown, type DropdownOption } from '$lib/components/ui';
+	import { api } from '$lib/api/client';
+	import type { SingboxDesyncProfile } from '$lib/types';
 	import { DESYNC_FOOLING, DESYNC_MODES, DESYNC_PRESETS, DESYNC_UDP_MODES, type DesyncDraft } from './desyncDraft';
 
 	interface Props {
 		draft: DesyncDraft;
+		/** Выбран профиль Zapret: форма сбрасывает несовместимые поля. */
+		onProfile: (preset: string) => void;
+		/** Предупреждение, что выбор очистил strategy. */
+		strategyCleared?: boolean;
 	}
-	let { draft = $bindable() }: Props = $props();
+	let { draft = $bindable(), onProfile, strategyCleared = false }: Props = $props();
+
+	// Пусто — ядро без списка профилей или не установлено: поле скрыто.
+	let profiles = $state<SingboxDesyncProfile[]>([]);
+	$effect(() => {
+		api.singboxRouterDesyncProfiles()
+			.then((list) => (profiles = list))
+			.catch(() => (profiles = []));
+	});
+	const profile = $derived(draft.preset.startsWith('zapret-') ? draft.preset : '');
+
+	function pickProfile(e: Event & { currentTarget: HTMLInputElement }): void {
+		const value = e.currentTarget.value.trim();
+		if (profiles.some((p) => p.preset === value)) onProfile(value);
+		else if (!value && profile) draft.preset = '';
+		else e.currentTarget.value = profile;
+	}
 
 	// Пустое значение = ключ не пишется, действует пресет.
 	function opts(values: string[]): DropdownOption[] {
 		return [{ value: '', label: m.routing_desync_by_preset() }, ...values.map((v) => ({ value: v, label: v }))];
 	}
-	const presetOptions = opts(DESYNC_PRESETS);
+	// Сохранённого zapret-N в списке пресетов нет — добавляем текущий.
+	const presetOptions = $derived(opts(profile ? [...DESYNC_PRESETS, profile] : DESYNC_PRESETS));
 	const modeOptions = opts(DESYNC_MODES);
 	const foolingOptions = opts(DESYNC_FOOLING);
 	const udpModeOptions = opts(DESYNC_UDP_MODES);
@@ -31,6 +54,20 @@
 	<Dropdown bind:value={draft.preset} options={presetOptions} fullWidth />
 	<div class="type-hint">{m.routing_desync_preset_hint()}</div>
 </div>
+
+{#if profiles.length}
+	<label class="field">
+		<div class="lbl">{m.routing_desync_profile()}</div>
+		<input list="desync-profiles" value={profile} onchange={pickProfile} placeholder="zapret-1" />
+		<datalist id="desync-profiles">
+			{#each profiles as p (p.preset)}
+				<option value={p.preset}>{p.number}. {p.name}</option>
+			{/each}
+		</datalist>
+		<div class="type-hint">{profiles.find((p) => p.preset === profile)?.name ?? m.routing_desync_profile_hint()}</div>
+	</label>
+{/if}
+{#if strategyCleared}<div class="type-hint">{m.routing_desync_strategy_cleared()}</div>{/if}
 
 <div class="form-section form-section-divided"><div class="section-label">TCP</div></div>
 <div class="row2">

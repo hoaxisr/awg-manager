@@ -4921,9 +4921,17 @@ definitions:
         type: number
       error:
         type: string
+      error_kind:
+        example: timeout
+        type: string
       latency_ms:
         type: number
       protocol:
+        type: string
+      redirect_url:
+        type: string
+      stage:
+        example: dns
         type: string
       status:
         type: integer
@@ -4936,29 +4944,109 @@ definitions:
       tls_version:
         type: integer
     type: object
-  api.SingboxRouterDesyncScanResponse:
+  api.SingboxRouterDesyncProfile:
+    properties:
+      name:
+        example: TLS fake + multisplit
+        type: string
+      number:
+        example: 1
+        type: integer
+      preset:
+        example: zapret-1
+        type: string
+    type: object
+  api.SingboxRouterDesyncProfilesResponse:
     properties:
       data:
         items:
-          $ref: '#/definitions/api.SingboxRouterDesyncScanRow'
+          $ref: '#/definitions/api.SingboxRouterDesyncProfile'
         type: array
+      success:
+        example: true
+        type: boolean
+    type: object
+  api.SingboxRouterDesyncScanRequest:
+    properties:
+      outbound:
+        $ref: '#/definitions/api.SingboxRouterOutboundDTO'
+      protocol:
+        enum:
+        - tls
+        - http
+        example: tls
+        type: string
+      set:
+        enum:
+        - base
+        - golden
+        example: golden
+        type: string
+      target:
+        example: example.org:443
+        type: string
+    type: object
+  api.SingboxRouterDesyncScanResponse:
+    properties:
+      data:
+        $ref: '#/definitions/api.SingboxRouterDesyncScanState'
       success:
         example: true
         type: boolean
     type: object
   api.SingboxRouterDesyncScanRow:
     properties:
+      attempts:
+        example: 3
+        type: integer
       label:
-        example: split
+        example: zapret-7
         type: string
       mode:
         example: none
         type: string
       preset:
-        example: split
+        example: zapret-7
         type: string
       result:
         $ref: '#/definitions/api.SingboxRouterDesyncProbeResult'
+      successes:
+        example: 3
+        type: integer
+    type: object
+  api.SingboxRouterDesyncScanState:
+    properties:
+      bind_interface:
+        type: string
+      done:
+        type: integer
+      error:
+        type: string
+      found:
+        type: integer
+      outcome:
+        enum:
+        - ""
+        - direct_ok
+        - found
+        - exhausted
+        - stopped
+        - error
+        type: string
+      protocol:
+        type: string
+      rows:
+        items:
+          $ref: '#/definitions/api.SingboxRouterDesyncScanRow'
+        type: array
+      running:
+        type: boolean
+      set:
+        type: string
+      target:
+        type: string
+      total:
+        type: integer
     type: object
   api.SingboxRouterInspectDNSData:
     properties:
@@ -17838,21 +17926,46 @@ paths:
       summary: Probe a desync strategy
       tags:
       - singbox-router
+  /singbox/router/desync/profiles:
+    get:
+      description: Number, name and preset of every profile from `awgm-box desync
+        profiles`. Cached until the binary changes. 500 when the core has no such
+        command or is not installed.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SingboxRouterDesyncProfilesResponse'
+        "405":
+          description: Method Not Allowed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: List desync Zapret profiles
+      tags:
+      - singbox-router
   /singbox/router/desync/scan:
-    post:
+    delete:
       consumes:
       - application/json
-      description: Runs `awgm-box desync probe` for each candidate (no desync, split,
-        tlsrec, disorder, fake, fake_split, oob) one after another. Only target and
-        protocol (and bind_interface of outbound) are used. A candidate the platform
-        rejects comes back with success=false and the reason.
+      description: 'POST starts the scan (set base = preset modes, golden = zapret-1..45;
+        TLS or https only for golden): "no desync" first, then candidates one by one,
+        3 of 3 successful probes count as found, stops at 3 found. Only bind_interface
+        of outbound is used. GET returns the state, DELETE stops. Progress is announced
+        by resource:invalidated singbox.router.desyncScan.'
       parameters:
-      - description: Target (outbound fields other than bind_interface are ignored)
+      - description: POST only
         in: body
         name: body
-        required: true
         schema:
-          $ref: '#/definitions/api.SingboxRouterDesyncProbeRequest'
+          $ref: '#/definitions/api.SingboxRouterDesyncScanRequest'
       produces:
       - application/json
       responses:
@@ -17868,9 +17981,101 @@ paths:
           description: Method Not Allowed
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: Scan desync modes against a target
+      summary: Background desync strategy scan
+      tags:
+      - singbox-router
+    get:
+      consumes:
+      - application/json
+      description: 'POST starts the scan (set base = preset modes, golden = zapret-1..45;
+        TLS or https only for golden): "no desync" first, then candidates one by one,
+        3 of 3 successful probes count as found, stops at 3 found. Only bind_interface
+        of outbound is used. GET returns the state, DELETE stops. Progress is announced
+        by resource:invalidated singbox.router.desyncScan.'
+      parameters:
+      - description: POST only
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/api.SingboxRouterDesyncScanRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SingboxRouterDesyncScanResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "405":
+          description: Method Not Allowed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Background desync strategy scan
+      tags:
+      - singbox-router
+    post:
+      consumes:
+      - application/json
+      description: 'POST starts the scan (set base = preset modes, golden = zapret-1..45;
+        TLS or https only for golden): "no desync" first, then candidates one by one,
+        3 of 3 successful probes count as found, stops at 3 found. Only bind_interface
+        of outbound is used. GET returns the state, DELETE stops. Progress is announced
+        by resource:invalidated singbox.router.desyncScan.'
+      parameters:
+      - description: POST only
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/api.SingboxRouterDesyncScanRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SingboxRouterDesyncScanResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "405":
+          description: Method Not Allowed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Background desync strategy scan
       tags:
       - singbox-router
   /singbox/router/dns/chain-preset:

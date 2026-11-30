@@ -546,6 +546,9 @@ type SingboxRouterDesyncProbeResult struct {
 	Status        int     `json:"status,omitempty"`
 	TLSVersion    int     `json:"tls_version,omitempty"`
 	Error         string  `json:"error,omitempty"`
+	ErrorKind     string  `json:"error_kind,omitempty" example:"timeout"`
+	RedirectURL   string  `json:"redirect_url,omitempty"`
+	Stage         string  `json:"stage,omitempty" example:"dns"`
 }
 
 // SingboxRouterDesyncProbeResponse is the envelope for POST /singbox/router/desync/probe.
@@ -554,18 +557,56 @@ type SingboxRouterDesyncProbeResponse struct {
 	Data    SingboxRouterDesyncProbeResult `json:"data"`
 }
 
-// SingboxRouterDesyncScanRow — одна строка серии «Подобрать».
-type SingboxRouterDesyncScanRow struct {
-	Label  string                         `json:"label" example:"split"`
-	Preset string                         `json:"preset" example:"split"`
-	Mode   string                         `json:"mode,omitempty" example:"none"`
-	Result SingboxRouterDesyncProbeResult `json:"result"`
+// SingboxRouterDesyncProfile — профиль Zapret из `awgm-box desync profiles`.
+type SingboxRouterDesyncProfile struct {
+	Number int    `json:"number" example:"1"`
+	Name   string `json:"name" example:"TLS fake + multisplit"`
+	Preset string `json:"preset" example:"zapret-1"`
 }
 
-// SingboxRouterDesyncScanResponse is the envelope for POST /singbox/router/desync/scan.
+// SingboxRouterDesyncProfilesResponse is the envelope for GET /singbox/router/desync/profiles.
+type SingboxRouterDesyncProfilesResponse struct {
+	Success bool                         `json:"success" example:"true"`
+	Data    []SingboxRouterDesyncProfile `json:"data"`
+}
+
+// SingboxRouterDesyncScanRequest — тело POST /singbox/router/desync/scan.
+type SingboxRouterDesyncScanRequest struct {
+	Outbound SingboxRouterOutboundDTO `json:"outbound"`
+	Target   string                   `json:"target" example:"example.org:443"`
+	Protocol string                   `json:"protocol" example:"tls" enums:"tls,http"`
+	Set      string                   `json:"set" example:"golden" enums:"base,golden"`
+}
+
+// SingboxRouterDesyncScanRow — кандидат подбора и итог его проб.
+type SingboxRouterDesyncScanRow struct {
+	Label     string                         `json:"label" example:"zapret-7"`
+	Preset    string                         `json:"preset" example:"zapret-7"`
+	Mode      string                         `json:"mode,omitempty" example:"none"`
+	Successes int                            `json:"successes" example:"3"`
+	Attempts  int                            `json:"attempts" example:"3"`
+	Result    SingboxRouterDesyncProbeResult `json:"result"`
+}
+
+// SingboxRouterDesyncScanState — состояние фоновой задачи подбора.
+type SingboxRouterDesyncScanState struct {
+	Running       bool                         `json:"running"`
+	Set           string                       `json:"set"`
+	Target        string                       `json:"target"`
+	Protocol      string                       `json:"protocol"`
+	BindInterface string                       `json:"bind_interface"`
+	Done          int                          `json:"done"`
+	Total         int                          `json:"total"`
+	Found         int                          `json:"found"`
+	Rows          []SingboxRouterDesyncScanRow `json:"rows"`
+	Outcome       string                       `json:"outcome" enums:",direct_ok,found,exhausted,stopped,error"`
+	Error         string                       `json:"error,omitempty"`
+}
+
+// SingboxRouterDesyncScanResponse is the envelope for /singbox/router/desync/scan.
 type SingboxRouterDesyncScanResponse struct {
 	Success bool                         `json:"success" example:"true"`
-	Data    []SingboxRouterDesyncScanRow `json:"data"`
+	Data    SingboxRouterDesyncScanState `json:"data"`
 }
 
 type SingboxRouterOutboundUpdateRequest struct {

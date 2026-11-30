@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,39 +20,39 @@ import (
 // Потолок probe у awgm-box — 15 с; свой срок с запасом на старт процесса.
 const desyncProbeTimeout = 10 * time.Second
 
-// Срок одной пробы в серии «Подобрать»: кандидатов семь, идут по очереди
-// (параллельно семь процессов awgm-box по ~40 МБ роутеру не по памяти).
+// Срок одной пробы подбора.
 const desyncScanProbeTimeout = 6 * time.Second
+
+// desyncSlot — один процесс awgm-box probe|check за раз: каждый ~40 МБ.
+var desyncSlot = make(chan struct{}, 1)
+
+// acquireDesyncSlot ждёт слот; ожидание в срок самого процесса не входит.
+func acquireDesyncSlot(ctx context.Context) (func(), error) {
+	select {
+	case desyncSlot <- struct{}{}:
+		return func() { <-desyncSlot }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 // DNS пробы — DoH: UDP-запросы к публичным резолверам провайдеры в РФ
 // подменяют заглушками (стенд 27.11: rutor.info → адреса провайдера,
 // youtube.com → NXDOMAIN даже у 1.1.1.1), и проба проверяла бы заглушку.
 const desyncProbeDNS = "https://1.1.1.1/dns-query"
 
-// desyncScanCandidates — что перебирает «Подобрать»: без desync (понять, нужен
-// ли он вообще) и пресеты TCP-режимов. Пресет целиком, без полей формы:
-// fake-поля при не-fake режиме форк отвергает.
-var desyncScanCandidates = []struct {
-	Label  string
-	Fields router.DesyncFields
-}{
-	{"none", router.DesyncFields{Preset: "custom", Mode: "none"}},
-	{"split", router.DesyncFields{Preset: "split"}},
-	{"tlsrec", router.DesyncFields{Preset: "tlsrec"}},
-	{"disorder", router.DesyncFields{Preset: "disorder"}},
-	{"fake", router.DesyncFields{Preset: "fake"}},
-	{"fake_split", router.DesyncFields{Preset: "fake_split"}},
-	{"oob", router.DesyncFields{Preset: "oob"}},
-}
-
-// errProbeInput — awgm-box отверг аргументы или стратегию (ненулевой выход);
-// сетевой отказ он отдаёт как success:false с кодом 0.
+// errProbeInput — awgm-box отверг аргументы или стратегию: ненулевой выход без
+// отчёта. Сетевой отказ приходит отчётом с success:false.
 type errProbeInput struct{ msg string }
 
 func (e errProbeInput) Error() string { return e.msg }
 
 func runDesyncProbe(ctx context.Context, o router.Outbound, target, protocol string, timeout time.Duration) (SingboxRouterDesyncProbeResult, error) {
 	var res SingboxRouterDesyncProbeResult
+	// Проба меряет саму стратегию. Ядро 48 выключало Adaptive в probe само,
+	// новое — нет: «успех» значил бы «прошло хоть что-то».
+	off := false
+	o.AutoTune, o.Adaptive = &off, nil
 	opts, err := desyncProbeOptions(o)
 	if err != nil {
 		return res, errProbeInput{err.Error()}
@@ -68,20 +69,40 @@ func runDesyncProbe(ctx context.Context, o router.Outbound, target, protocol str
 	if err != nil {
 		return res, err
 	}
+	release, err := acquireDesyncSlot(ctx)
+	if err != nil {
+		return res, err
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, singbox.DefaultBinaryPath(), "desync", "probe",
+	args := []string{"--disable-color", "desync", "probe",
 		"--options", f.Name(), "--target", target, "--protocol", protocol,
-		"--timeout", timeout.String(), "--dns-server", desyncProbeDNS)
+		"--timeout", timeout.String(), "--dns-server", desyncProbeDNS}
+	if o.BindInterface != "" {
+		args = append(args, "--interface", o.BindInterface)
+	}
+	cmd := exec.CommandContext(ctx, desyncBinary(), args...)
 	cmd.WaitDelay = time.Second
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
-		return res, errProbeInput{probeErrorText(stderr.String(), err)}
+	if ctx.Err() != nil {
+		return res, ctx.Err() // убит по сроку: обрывок stdout — не результат
 	}
-	if err := json.Unmarshal(out, &res); err != nil {
-		return res, fmt.Errorf("decode probe output: %w", err)
+	// Новый probe при сетевом отказе печатает отчёт и выходит с кодом 1,
+	// поэтому отчёт читается раньше кода выхода.
+	decodeErr := json.Unmarshal(out, &res)
+	if decodeErr != nil || res.Protocol == "" {
+		if err != nil {
+			return SingboxRouterDesyncProbeResult{}, errProbeInput{probeErrorText(stderr.String(), err)}
+		}
+		return SingboxRouterDesyncProbeResult{}, fmt.Errorf("decode probe output: %w", cmp.Or(decodeErr, errors.New("no report")))
+	}
+	// Новый probe считает любой 3xx отказом. На https сертификат проверен —
+	// ответил сам сайт; на http так же выглядит заглушка провайдера.
+	if res.ErrorKind == "redirect" && strings.HasPrefix(strings.ToLower(target), "https://") {
+		res.Success, res.Error = true, ""
 	}
 	return res, nil
 }
@@ -90,6 +111,7 @@ type desyncProbeBody struct {
 	Outbound router.Outbound `json:"outbound"`
 	Target   string          `json:"target"`
 	Protocol string          `json:"protocol"`
+	Set      string          `json:"set"` // только подбор
 }
 
 // decodeDesyncProbe читает и проверяет тело пробы; false — ответ уже записан.
@@ -147,39 +169,6 @@ func (h *SingboxRouterHandler) DesyncProbe(w http.ResponseWriter, r *http.Reques
 	}
 }
 
-// DesyncScan probes the target once per candidate mode, sequentially.
-//
-//	@Summary		Scan desync modes against a target
-//	@Description	Runs `awgm-box desync probe` for each candidate (no desync, split, tlsrec, disorder, fake, fake_split, oob) one after another. Only target and protocol (and bind_interface of outbound) are used. A candidate the platform rejects comes back with success=false and the reason.
-//	@Tags			singbox-router
-//	@Accept			json
-//	@Produce		json
-//	@Security		CookieAuth
-//	@Param			body	body		SingboxRouterDesyncProbeRequest	true	"Target (outbound fields other than bind_interface are ignored)"
-//	@Success		200		{object}	SingboxRouterDesyncScanResponse
-//	@Failure		400		{object}	APIErrorEnvelope
-//	@Failure		405		{object}	APIErrorEnvelope
-//	@Router			/singbox/router/desync/scan [post]
-func (h *SingboxRouterHandler) DesyncScan(w http.ResponseWriter, r *http.Request) {
-	body, ok := decodeDesyncProbe(w, r)
-	if !ok {
-		return
-	}
-	out := make([]SingboxRouterDesyncScanRow, 0, len(desyncScanCandidates))
-	for _, c := range desyncScanCandidates {
-		o := router.Outbound{Type: "desync", Tag: "scan", BindInterface: body.Outbound.BindInterface, DesyncFields: c.Fields}
-		res, err := runDesyncProbe(r.Context(), o, body.Target, body.Protocol, desyncScanProbeTimeout)
-		if r.Context().Err() != nil {
-			return // вкладку закрыли — остальные пробы не нужны
-		}
-		if err != nil {
-			res = SingboxRouterDesyncProbeResult{Target: body.Target, Protocol: body.Protocol, Error: err.Error()}
-		}
-		out = append(out, SingboxRouterDesyncScanRow{Label: c.Label, Preset: c.Fields.Preset, Mode: c.Fields.Mode, Result: res})
-	}
-	response.Success(w, out)
-}
-
 // checkDesyncOutbound прогоняет поля desync-outbound через `awgm-box desync
 // check` — валидатор самого форка. Без этого неверное значение (опечатка в
 // режиме, ttl вне 1..255) сохранится в выключенный слот, а sing-box check
@@ -192,9 +181,14 @@ func checkDesyncOutbound(ctx context.Context, o router.Outbound) error {
 	if err != nil {
 		return err
 	}
+	release, err := acquireDesyncSlot(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, singbox.DefaultBinaryPath(), "desync", "check")
+	cmd := exec.CommandContext(ctx, desyncBinary(), "--disable-color", "desync", "check")
 	cmd.Stdin = strings.NewReader(string(opts))
 	cmd.WaitDelay = time.Second
 	var stderr strings.Builder
@@ -205,25 +199,30 @@ func checkDesyncOutbound(ctx context.Context, o router.Outbound) error {
 	return nil
 }
 
-// probeErrorText — строка «Error: …» из stderr cobra без следующей за ней
-// справки по флагам; иначе stderr целиком.
+// probeErrorText — строка «Error: …» cobra (без справки по флагам) или
+// «FATAL[…] …» logger'а awgm-box; иначе stderr целиком.
 func probeErrorText(stderr string, err error) string {
 	for _, line := range strings.Split(stderr, "\n") {
 		if msg, ok := strings.CutPrefix(line, "Error: "); ok {
 			return msg
 		}
+		if rest, ok := strings.CutPrefix(line, "FATAL["); ok {
+			if _, msg, ok := strings.Cut(rest, "] "); ok {
+				return msg
+			}
+		}
 	}
 	return strings.TrimSpace(stderr + " " + err.Error())
 }
 
-// desyncProbeOptions — JSON стратегии для --options: поля outbound без type/tag
-// (DesyncOptions форка отвергает незнакомые ключи) и без domain_resolver —
-// в отдельном Box пробы тегов DNS-серверов роутера нет.
+// desyncProbeOptions — JSON стратегии для check и --options: только поля
+// стратегии, прочие ключи форк отвергает. Интерфейс проба получает флагом,
+// domain_resolver не нужен — в отдельном Box тегов DNS-серверов роутера нет.
 func desyncProbeOptions(o router.Outbound) ([]byte, error) {
 	if o.Type != "desync" {
 		return nil, fmt.Errorf("outbound type must be desync")
 	}
-	o.DomainResolver = nil
+	o.DomainResolver, o.BindInterface = nil, ""
 	raw, err := json.Marshal(o)
 	if err != nil {
 		return nil, err
@@ -236,3 +235,6 @@ func desyncProbeOptions(o router.Outbound) ([]byte, error) {
 	delete(m, "tag")
 	return json.Marshal(m)
 }
+
+// desyncBinary — путь к awgm-box; подменяется в тестах.
+var desyncBinary = singbox.DefaultBinaryPath

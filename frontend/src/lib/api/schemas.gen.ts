@@ -1725,8 +1725,11 @@ const api_SingboxRouterDesyncProbeResult: v.GenericSchema = v.looseObject({
 	bytes: v.optional(v.nullable(v.number())),
 	duration_ms: v.optional(v.nullable(v.number())),
 	error: v.optional(v.nullable(v.string())),
+	error_kind: v.optional(v.nullable(v.string())),
 	latency_ms: v.optional(v.nullable(v.number())),
 	protocol: v.optional(v.nullable(v.string())),
+	redirect_url: v.optional(v.nullable(v.string())),
+	stage: v.optional(v.nullable(v.string())),
 	status: v.optional(v.nullable(v.number())),
 	success: v.optional(v.nullable(v.boolean())),
 	target: v.optional(v.nullable(v.string())),
@@ -1734,16 +1737,43 @@ const api_SingboxRouterDesyncProbeResult: v.GenericSchema = v.looseObject({
 	tls_version: v.optional(v.nullable(v.number())),
 });
 
+const api_SingboxRouterDesyncProfile: v.GenericSchema = v.looseObject({
+	name: v.optional(v.nullable(v.string())),
+	number: v.optional(v.nullable(v.number())),
+	preset: v.optional(v.nullable(v.string())),
+});
+
+const api_SingboxRouterDesyncProfilesResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.array(v.lazy(() => api_SingboxRouterDesyncProfile)))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
 const api_SingboxRouterDesyncScanResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.array(v.lazy(() => api_SingboxRouterDesyncScanRow)))),
+	data: v.optional(v.nullable(v.lazy(() => api_SingboxRouterDesyncScanState))),
 	success: v.optional(v.nullable(v.boolean())),
 });
 
 const api_SingboxRouterDesyncScanRow: v.GenericSchema = v.looseObject({
+	attempts: v.optional(v.nullable(v.number())),
 	label: v.optional(v.nullable(v.string())),
 	mode: v.optional(v.nullable(v.string())),
 	preset: v.optional(v.nullable(v.string())),
 	result: v.optional(v.nullable(v.lazy(() => api_SingboxRouterDesyncProbeResult))),
+	successes: v.optional(v.nullable(v.number())),
+});
+
+const api_SingboxRouterDesyncScanState: v.GenericSchema = v.looseObject({
+	bind_interface: v.optional(v.nullable(v.string())),
+	done: v.optional(v.nullable(v.number())),
+	error: v.optional(v.nullable(v.string())),
+	found: v.optional(v.nullable(v.number())),
+	outcome: v.optional(v.nullable(v.string())),
+	protocol: v.optional(v.nullable(v.string())),
+	rows: v.optional(v.nullable(v.array(v.lazy(() => api_SingboxRouterDesyncScanRow)))),
+	running: v.optional(v.nullable(v.boolean())),
+	set: v.optional(v.nullable(v.string())),
+	target: v.optional(v.nullable(v.string())),
+	total: v.optional(v.nullable(v.number())),
 });
 
 const api_SingboxRouterInspectDNSData: v.GenericSchema = v.looseObject({
@@ -3785,6 +3815,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"DELETE /servers/{name}/peers/{pubkey}": v.lazy(() => api_ServersAllResponse),
 	"DELETE /servers/mark": v.lazy(() => api_ServersAllResponse),
 	"DELETE /singbox/router/autolist/backup": v.lazy(() => api_OkResponse),
+	"DELETE /singbox/router/desync/scan": v.lazy(() => api_SingboxRouterDesyncScanResponse),
 	"DELETE /singbox/subscriptions/delete": v.lazy(() => api_APIEnvelope),
 	"DELETE /singbox/subscriptions/happ-keys": v.lazy(() => api_APIEnvelope),
 	"DELETE /singbox/tunnels": v.lazy(() => api_SingboxTunnelsResponse),
@@ -3901,6 +3932,8 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /singbox/router/bypass-set/status": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_BypassSetStatusData))),
 })]),
+	"GET /singbox/router/desync/profiles": v.lazy(() => api_SingboxRouterDesyncProfilesResponse),
+	"GET /singbox/router/desync/scan": v.lazy(() => api_SingboxRouterDesyncScanResponse),
 	"GET /singbox/router/dns/chain-preset": v.lazy(() => api_SingboxDNSChainPresetResponse),
 	"GET /singbox/router/dns/globals": v.lazy(() => api_SingboxDNSGlobalsResponse),
 	"GET /singbox/router/dns/rewrites/list": v.lazy(() => api_SingboxDNSRewritesListResponse),

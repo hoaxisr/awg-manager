@@ -492,14 +492,44 @@ export interface SingboxDesyncProbeResult {
 	status?: number;
 	tls_version?: number;
 	error?: string;
+	error_kind?: string;
+	redirect_url?: string;
+	/** Стадия отказа awgm-box; «dns» — цель не разрешилась. */
+	stage?: string;
 }
 
-/** Строка серии «Подобрать»: кандидат и результат его пробы. */
+/** Профиль Zapret, встроенный в awgm-box. */
+export interface SingboxDesyncProfile {
+	number: number;
+	name: string;
+	preset: string;
+}
+
+export type SingboxDesyncScanSet = 'base' | 'golden';
+
+/** Кандидат подбора и итог его проб; «найден» — successes === 3. */
 export interface SingboxDesyncScanRow {
 	label: string;
 	preset: string;
 	mode?: string;
+	successes: number;
+	attempts: number;
 	result: SingboxDesyncProbeResult;
+}
+
+/** Состояние фоновой задачи подбора. */
+export interface SingboxDesyncScanState {
+	running: boolean;
+	set: string;
+	target: string;
+	protocol: string;
+	bind_interface: string;
+	done: number;
+	total: number;
+	found: number;
+	rows: SingboxDesyncScanRow[];
+	outcome: '' | 'direct_ok' | 'found' | 'exhausted' | 'stopped' | 'error';
+	error?: string;
 }
 
 /** Секция одного outbound'а в GET /desync Clash API (awgm-box). */
@@ -526,6 +556,8 @@ export interface SingboxRouterOutbound extends SingboxRouterDesyncFields {
 	type: 'direct' | 'urltest' | 'selector' | 'loadbalance' | 'fallback' | 'desync';
 	tag: string;
 	bind_interface?: string;
+	/** Только у desync: форма не редактирует, но обязана сохранить. */
+	domain_resolver?: SingboxRouterDNSDomainResolver;
 	outbounds?: string[];
 	url?: string;
 	interval?: string;

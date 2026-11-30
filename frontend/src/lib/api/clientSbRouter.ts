@@ -25,7 +25,9 @@ import type {
 	SingboxRouterOutbound,
 	SingboxDesyncProbeResult,
 	SingboxDesyncDiagnostics,
-	SingboxDesyncScanRow,
+	SingboxDesyncProfile,
+	SingboxDesyncScanSet,
+	SingboxDesyncScanState,
 	SingboxRouterPreset,
 	SingboxRouterRule,
 	SingboxRouterRuleSet,
@@ -196,15 +198,28 @@ export class SbRouterClient extends SingboxClient {
 		});
 	}
 
-	async singboxRouterDesyncScan(
+	async singboxRouterDesyncProfiles(): Promise<SingboxDesyncProfile[]> {
+		return this.request('/singbox/router/desync/profiles');
+	}
+
+	async singboxRouterDesyncScanState(): Promise<SingboxDesyncScanState> {
+		return this.request('/singbox/router/desync/scan');
+	}
+
+	async singboxRouterDesyncScanStart(
 		outbound: SingboxRouterOutbound,
 		target: string,
 		protocol: 'tls' | 'http',
-	): Promise<SingboxDesyncScanRow[]> {
+		set: SingboxDesyncScanSet,
+	): Promise<SingboxDesyncScanState> {
 		return this.request('/singbox/router/desync/scan', {
 			method: 'POST',
-			body: JSON.stringify({ outbound, target, protocol }),
+			body: JSON.stringify({ outbound, target, protocol, set }),
 		});
+	}
+
+	async singboxRouterDesyncScanStop(): Promise<SingboxDesyncScanState> {
+		return this.request('/singbox/router/desync/scan', { method: 'DELETE' });
 	}
 
 	// Clash API awgm-box через ClashProxy — ответ без конверта. null — outbound
