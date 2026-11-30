@@ -85,3 +85,47 @@ func TestRunDesyncProbe(t *testing.T) {
 		}
 	})
 }
+
+// Новое ядро принимает в --options только поля стратегии: интерфейс идёт флагом.
+func TestDesyncBindInterface(t *testing.T) {
+	// Скрипт повторяет отказ ядра и требует --interface у probe, но не у check.
+	fakeDesyncBinary(t, `
+args=" $* "
+case "$args" in
+*" check "*) opts=$(cat)
+	case "$args" in *" --interface "*) echo 'FATAL[0000] unexpected --interface' >&2; exit 1;; esac ;;
+*) opts=$(cat "$(printf '%s' "$args" | sed 's/.*--options \([^ ]*\).*/\1/')")
+	case "$args" in *" --interface nwg0 "*) ;; *) echo 'FATAL[0000] no --interface' >&2; exit 1;; esac ;;
+esac
+case "$opts" in *bind_interface*) echo 'FATAL[0000] bind_interface is not a strategy parameter' >&2; exit 1;; esac
+echo '{"success":true,"protocol":"tls"}'`)
+	o := router.Outbound{Type: "desync", Tag: "t", BindInterface: "nwg0", DesyncFields: router.DesyncFields{Preset: "split"}}
+	if err := checkDesyncOutbound(context.Background(), o); err != nil {
+		t.Errorf("check: %v", err)
+	}
+	if _, err := runDesyncProbe(context.Background(), o, "a:443", "tls", 5*time.Second); err != nil {
+		t.Errorf("probe: %v", err)
+	}
+}
+
+// «Проверить» меряет показанную стратегию: новое ядро само Adaptive не выключает.
+func TestDesyncProbeDisablesAdaptive(t *testing.T) {
+	fakeDesyncBinary(t, `
+args=" $* "
+opts=$(cat "$(printf '%s' "$args" | sed 's/.*--options \([^ ]*\).*/\1/')")
+case "$opts" in
+*'"adaptive"'*) echo 'FATAL[0000] adaptive left' >&2; exit 1;;
+*'"auto_tune":false'*) echo '{"success":true,"protocol":"tls"}';;
+*) echo 'FATAL[0000] adaptive on' >&2; exit 1;;
+esac`)
+	on := true
+	o := router.Outbound{Type: "desync", Tag: "t", DesyncFields: router.DesyncFields{
+		Preset: "auto", AutoTune: &on, Adaptive: &router.DesyncAdaptive{MaxAttempts: 3},
+	}}
+	if _, err := runDesyncProbe(context.Background(), o, "a:443", "tls", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if o.AutoTune == nil || !*o.AutoTune || o.Adaptive == nil {
+		t.Fatal("caller's outbound must not change")
+	}
+}

@@ -53,6 +53,10 @@ func (e errProbeInput) Error() string { return e.msg }
 
 func runDesyncProbe(ctx context.Context, o router.Outbound, target, protocol string, timeout time.Duration) (SingboxRouterDesyncProbeResult, error) {
 	var res SingboxRouterDesyncProbeResult
+	// Проба меряет саму стратегию. Ядро 48 выключало Adaptive в probe само,
+	// новое — нет: «успех» значил бы «прошло хоть что-то».
+	off := false
+	o.AutoTune, o.Adaptive = &off, nil
 	opts, err := desyncProbeOptions(o)
 	if err != nil {
 		return res, errProbeInput{err.Error()}
@@ -71,9 +75,13 @@ func runDesyncProbe(ctx context.Context, o router.Outbound, target, protocol str
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, desyncBinary(), "--disable-color", "desync", "probe",
+	args := []string{"--disable-color", "desync", "probe",
 		"--options", f.Name(), "--target", target, "--protocol", protocol,
-		"--timeout", timeout.String(), "--dns-server", desyncProbeDNS)
+		"--timeout", timeout.String(), "--dns-server", desyncProbeDNS}
+	if o.BindInterface != "" {
+		args = append(args, "--interface", o.BindInterface)
+	}
+	cmd := exec.CommandContext(ctx, desyncBinary(), args...)
 	cmd.WaitDelay = time.Second
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -233,14 +241,14 @@ func probeErrorText(stderr string, err error) string {
 	return strings.TrimSpace(stderr + " " + err.Error())
 }
 
-// desyncProbeOptions — JSON стратегии для --options: поля outbound без type/tag
-// (DesyncOptions форка отвергает незнакомые ключи) и без domain_resolver —
-// в отдельном Box пробы тегов DNS-серверов роутера нет.
+// desyncProbeOptions — JSON стратегии для check и --options: только поля
+// стратегии, прочие ключи форк отвергает. Интерфейс проба получает флагом,
+// domain_resolver не нужен — в отдельном Box тегов DNS-серверов роутера нет.
 func desyncProbeOptions(o router.Outbound) ([]byte, error) {
 	if o.Type != "desync" {
 		return nil, fmt.Errorf("outbound type must be desync")
 	}
-	o.DomainResolver = nil
+	o.DomainResolver, o.BindInterface = nil, ""
 	raw, err := json.Marshal(o)
 	if err != nil {
 		return nil, err
