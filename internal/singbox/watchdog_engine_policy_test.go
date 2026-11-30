@@ -119,7 +119,7 @@ func TestOperator_StoppedByEngine_SuppressesReconcileAndCrashRestartAcrossTicks(
 	}
 }
 
-func TestOperator_StoppedByEngine_IndependentOfManualStopAndClearedByExplicitStart(t *testing.T) {
+func TestOperator_StoppedByEngine_IndependentOfManualStopAndBlocksExplicitStart(t *testing.T) {
 	var manualPersist []bool
 	var enginePersist []bool
 	var failEnginePersist error
@@ -202,9 +202,16 @@ func TestOperator_StoppedByEngine_IndependentOfManualStopAndClearedByExplicitSta
 	}
 	failEnginePersist = nil
 
-	// Re-apply manual stop, then explicit Control("start") clears BOTH flags and starts sing-box.
+	// Явный Control("start") под блокировкой отклоняется; после её снятия —
+	// запускает и снимает ручную паузу.
 	if err := op.Control(ctx, "stop"); err != nil {
 		t.Fatalf("Control(stop) 2: %v", err)
+	}
+	if err := op.Control(ctx, "start"); !errors.Is(err, ErrStoppedByEngine) || procStarts != 0 {
+		t.Fatalf("Control(start) под блокировкой = %v, запусков %d", err, procStarts)
+	}
+	if err := op.SetStoppedByEngine(false); err != nil {
+		t.Fatal(err)
 	}
 	if err := op.Control(ctx, "start"); err != nil {
 		t.Fatalf("Control(start): %v", err)

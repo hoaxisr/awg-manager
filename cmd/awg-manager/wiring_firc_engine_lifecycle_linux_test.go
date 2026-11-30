@@ -590,6 +590,22 @@ func TestFircStartup_SelectedButStoppedBecomesOff(t *testing.T) {
 	h2.assertSingboxStaysDown(ctx)
 }
 
+func TestFircStartup_ReleasesStaleSingboxBlock(t *testing.T) {
+	h, dataDir, singboxDir, clashPort, sharedFirc := newLifecycle(t)
+	if err := h.app.settingsStore.Update(func(s *storage.Settings) error {
+		s.SingboxStoppedByEngine = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.Close(false)
+	h2 := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
+	h2.app.completeFircStartup()
+	if h2.app.singboxOp.IsStoppedByEngine() {
+		t.Fatal("блокировка sing-box осталась без включённого AWGM Route")
+	}
+}
+
 // Прежний standby: AWGM Route включён, а sing-box работал ради прокси. Теперь
 // работает только одно из двух.
 func TestFircStartup_SelectedAndEnabledStopsStandbySingbox(t *testing.T) {
@@ -784,6 +800,21 @@ func TestFircEngineLifecycle_Proxy0AndConfigsPreservedAcrossFircStartAndRestart(
 	h2.app.completeFircStartup()
 	h2.assertSingboxStaysDown(ctx)
 	assertProxyState(h2.app.ndmsQueries, "Proxy0", "down")
+	assertProxyState(h2.app.ndmsQueries, "Proxy5", "up")
+
+	// Пока AWGM Route включён, запуск sing-box отклоняется.
+	if code, body := h2.postSingboxControl("start"); code != http.StatusConflict || !strings.Contains(body, "FIRC_ACTIVE") {
+		t.Fatalf("want 409 FIRC_ACTIVE, got %d %s", code, body)
+	}
+	// Стоп и явный запуск sing-box возвращают Proxy0.
+	if code, body := h2.postFircControl("stop"); code != http.StatusOK {
+		t.Fatalf("firc stop: HTTP %d: %s", code, body)
+	}
+	assertProxyState(h2.app.ndmsQueries, "Proxy0", "down")
+	if code, body := h2.postSingboxControl("start"); code != http.StatusOK {
+		t.Fatalf("sing-box start: HTTP %d: %s", code, body)
+	}
+	assertProxyState(h2.app.ndmsQueries, "Proxy0", "up")
 	assertProxyState(h2.app.ndmsQueries, "Proxy5", "up")
 }
 

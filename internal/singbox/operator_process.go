@@ -470,9 +470,6 @@ func (o *Operator) confirmReadyByClash(spawned bool) {
 // version of the internal startAndWait — used by router.ServiceImpl.enable
 // when sing-box wasn't already running.
 func (o *Operator) Start() error {
-	if o.IsStoppedByEngine() {
-		return nil
-	}
 	_, err := o.startSpawned()
 	return err
 }
@@ -483,6 +480,9 @@ func (o *Operator) Start() error {
 // сдвигал lastStart вперёд и лишал следующий crash «здорового» сброса
 // счётчиков (issue #456 FIX-I).
 func (o *Operator) startSpawned() (bool, error) {
+	if o.IsStoppedByEngine() {
+		return false, nil
+	}
 	if err := o.preflightConfigDir(); err != nil {
 		return false, err
 	}
@@ -737,6 +737,18 @@ func (o *Operator) QuiesceStop(_ context.Context) error {
 	return o.stopProc()
 }
 
+// ErrStoppedByEngine — запуск запрещён, пока включён AWGM Route.
+var ErrStoppedByEngine = errors.New("sing-box is blocked: AWGM Route is enabled")
+
+// resumeAfterUserStart — всё, что должно ожить вслед за запуском по кнопке:
+// ProxyN, погашенные при запуске AWGM Route, и хук после старта.
+func (o *Operator) resumeAfterUserStart(ctx context.Context) {
+	if err := o.ResumeOwnedNDMSProxies(ctx); err != nil && o.runtimeLogger != nil {
+		o.runtimeLogger.Warn("control", "", "resume NDMS proxies: "+err.Error())
+	}
+	o.runAfterStartHook(ctx)
+}
+
 // Control starts/stops/restarts the sing-box daemon; the API handler
 // dispatches by action name. "start" is a no-op for the process when already running; "stop" is
 // a no-op for the process when already stopped; "restart" is stop + start
@@ -775,13 +787,13 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 		}
 		return fmt.Errorf("sing-box is not installed")
 	}
+	if (action == "start" || action == "restart") && o.IsStoppedByEngine() {
+		return ErrStoppedByEngine
+	}
 	running, _ := o.IsRunning()
 	switch action {
 	case "start":
 		if err := o.setManualStop(false); err != nil {
-			return err
-		}
-		if err := o.SetStoppedByEngine(false); err != nil {
 			return err
 		}
 		// Явное намерение пользователя обнуляет анти-crash-loop backoff:
@@ -791,7 +803,7 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 			if o.runtimeLogger != nil {
 				o.runtimeLogger.Info("control", "", "start skipped: already running")
 			}
-			o.runAfterStartHook(ctx)
+			o.resumeAfterUserStart(ctx)
 			return nil
 		}
 		if _, err := o.startAndWait(ctx); err != nil {
@@ -800,7 +812,7 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 			}
 			return err
 		}
-		o.runAfterStartHook(ctx)
+		o.resumeAfterUserStart(ctx)
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Info("control", "", "start done")
 		}
@@ -847,9 +859,6 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 		if err := o.setManualStop(false); err != nil {
 			return err
 		}
-		if err := o.SetStoppedByEngine(false); err != nil {
-			return err
-		}
 		// Ручной «Перезапустить» — escape hatch из подавленного
 		// авто-перезапуска: сбрасываем backoff и действуем немедленно.
 		o.restartBackoff.Reset()
@@ -868,7 +877,7 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 			}
 			return err
 		}
-		o.runAfterStartHook(ctx)
+		o.resumeAfterUserStart(ctx)
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Info("control", "", "restart done")
 		}
@@ -1001,6 +1010,11 @@ func (o *Operator) setManualStop(v bool) error {
 // spawned reports whether a NEW process was actually forked (false =
 // no-op: уже работал) — нужен честной атрибуции backoff-бюджета (FIX-E/I).
 func (o *Operator) startAndWait(ctx context.Context) (spawned bool, err error) {
+	// Единая точка запрета: пока включён AWGM Route, процесс не порождает ни
+	// один внутренний путь (установка, обновление, сторож, перезагрузка).
+	if o.IsStoppedByEngine() {
+		return false, nil
+	}
 	if o.runtimeLogger != nil {
 		o.runtimeLogger.Info("start-and-wait", "", "starting sing-box process")
 	}

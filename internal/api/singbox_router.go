@@ -271,6 +271,8 @@ func (h *SingboxRouterHandler) PolicyTunNATPreview(w http.ResponseWriter, r *htt
 func (h *SingboxRouterHandler) handleErr(w http.ResponseWriter, action string, err error) {
 	h.log.Warn(action, "", err.Error())
 	switch {
+	case errors.Is(err, router.ErrExternalRoutingEngineActive):
+		response.ErrorWithStatus(w, http.StatusConflict, stopFircFirst, "FIRC_ACTIVE")
 	case errors.Is(err, router.ErrNetfilterComponentMissing),
 		errors.Is(err, router.ErrIPTablesModTProxyMissing):
 		response.Error(w, err.Error(), "NETFILTER_MISSING")

@@ -675,6 +675,13 @@ func (a *app) runFircStartupRecoveryGate() bool {
 }
 
 func (a *app) completeFircStartup() {
+	// Блокировка sing-box без выбранного AWGM Route — след прежнего выбора
+	// ядра: снять её больше нечем, кнопка запуска от неё отказывает.
+	if !a.isFircEngineActive() && a.singboxOp != nil && a.singboxOp.IsStoppedByEngine() {
+		if err := a.singboxOp.SetStoppedByEngine(false); err != nil && a.bootLog != nil {
+			a.bootLog.Warn("firc-startup", "release-singbox", err.Error())
+		}
+	}
 	if err := a.fircOp.CheckNotForeign(); err != nil {
 		a.completeForeignFircStartup(err)
 		a.recoverOrphanServerRoutingTx() // под чужим каталогом только отмечает отложенное
