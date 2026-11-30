@@ -1498,7 +1498,9 @@
 		border-color: var(--border-hover);
 	}
 
-	.card-wrap.disabled-card {
+	/* С открытым выбором выхода не гасим: прозрачность карточки наследует и
+	   выпадающий список — сквозь него читается страница. */
+	.card-wrap.disabled-card:not(.picker-open-card) {
 		opacity: 0.68;
 	}
 

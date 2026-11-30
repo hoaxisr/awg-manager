@@ -11,7 +11,8 @@
     FircProxyGroup,
     FircInboundServerItem,
   } from '$lib/types/firc';
-  import { fircInterfaceProbeResults, fircProbeResults, fircTunnelsState } from '$lib/stores/firc';
+  import { fircInterfaceProbeResults, fircProbeResults, fircTunnelsState, reloadFircAll } from '$lib/stores/firc';
+  import { singboxRouter } from '$lib/stores/singboxRouter';
   import { friendlyIfaceLabel } from '$lib/utils/fircFallback';
   import {
     normalizeProxyGroupForSave,
@@ -274,6 +275,8 @@
         notifications.success(m.firc_settings_daemon_restarted_params());
       }
       await loadAll(true);
+      // Шапка вкладки и разделы sing-box читают общие сторы, а не копию окна.
+      await Promise.allSettled([reloadFircAll(), singboxRouter.reloadSettings()]);
     } catch (e: unknown) {
       notifications.error((e instanceof Error ? e.message : undefined) ?? m.firc_settings_control_error());
     } finally {

@@ -40,7 +40,7 @@
     </div>
 
     <div class="service-actions">
-      {#if status?.running}
+      {#if status?.selected}
         <Button
           variant="secondary"
           size="sm"
