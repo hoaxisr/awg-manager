@@ -569,18 +569,43 @@ type SingboxRouterDesyncProfilesResponse struct {
 	Data    []SingboxRouterDesyncProfile `json:"data"`
 }
 
-// SingboxRouterDesyncScanRow — одна строка серии «Подобрать».
-type SingboxRouterDesyncScanRow struct {
-	Label  string                         `json:"label" example:"split"`
-	Preset string                         `json:"preset" example:"split"`
-	Mode   string                         `json:"mode,omitempty" example:"none"`
-	Result SingboxRouterDesyncProbeResult `json:"result"`
+// SingboxRouterDesyncScanRequest — тело POST /singbox/router/desync/scan.
+type SingboxRouterDesyncScanRequest struct {
+	Outbound SingboxRouterOutboundDTO `json:"outbound"`
+	Target   string                   `json:"target" example:"example.org:443"`
+	Protocol string                   `json:"protocol" example:"tls" enums:"tls,http"`
+	Set      string                   `json:"set" example:"golden" enums:"base,golden"`
 }
 
-// SingboxRouterDesyncScanResponse is the envelope for POST /singbox/router/desync/scan.
+// SingboxRouterDesyncScanRow — кандидат подбора и итог его проб.
+type SingboxRouterDesyncScanRow struct {
+	Label     string                         `json:"label" example:"zapret-7"`
+	Preset    string                         `json:"preset" example:"zapret-7"`
+	Mode      string                         `json:"mode,omitempty" example:"none"`
+	Successes int                            `json:"successes" example:"3"`
+	Attempts  int                            `json:"attempts" example:"3"`
+	Result    SingboxRouterDesyncProbeResult `json:"result"`
+}
+
+// SingboxRouterDesyncScanState — состояние фоновой задачи подбора.
+type SingboxRouterDesyncScanState struct {
+	Running       bool                         `json:"running"`
+	Set           string                       `json:"set"`
+	Target        string                       `json:"target"`
+	Protocol      string                       `json:"protocol"`
+	BindInterface string                       `json:"bind_interface"`
+	Done          int                          `json:"done"`
+	Total         int                          `json:"total"`
+	Found         int                          `json:"found"`
+	Rows          []SingboxRouterDesyncScanRow `json:"rows"`
+	Outcome       string                       `json:"outcome" enums:",direct_ok,found,exhausted,stopped,error"`
+	Error         string                       `json:"error,omitempty"`
+}
+
+// SingboxRouterDesyncScanResponse is the envelope for /singbox/router/desync/scan.
 type SingboxRouterDesyncScanResponse struct {
 	Success bool                         `json:"success" example:"true"`
-	Data    []SingboxRouterDesyncScanRow `json:"data"`
+	Data    SingboxRouterDesyncScanState `json:"data"`
 }
 
 type SingboxRouterOutboundUpdateRequest struct {

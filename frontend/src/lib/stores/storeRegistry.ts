@@ -39,7 +39,8 @@ export type ResourceKey =
 	| 'bypass-set'                  // публикуется после наполнения AWGM-BYPASS (storeBypassSetOutcome)
 	| 'firc'                        // ResourceFirc — состояние/настройки FIRC, установка рантайма
 	| 'servers.ingress'             // ResourceServersIngress — VLESS, Telegram-прокси, CDN-диспетчер
-	| 'uplink';                     // ResourceUplink — политики Multi-WAN и их состояние
+	| 'uplink'                      // ResourceUplink — политики Multi-WAN и их состояние
+	| 'singbox.router.desyncScan';  // ResourceSingboxDesyncScan — ход подбора desync
 
 /**
  * Resource key → list of polling stores. Multiple stores can register under

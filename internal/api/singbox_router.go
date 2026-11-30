@@ -31,6 +31,7 @@ type SingboxRouterHandler struct {
 	autolistRunning func(r *http.Request) bool
 	bus             *events.Bus
 	profiles        desyncProfileCache
+	scan            desyncScanJob
 }
 
 // SetEventBus wires the SSE event bus. Нужен странице серверов: она читает

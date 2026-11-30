@@ -59,6 +59,8 @@ const (
 	ResourceServersIngress Resource = "servers.ingress"
 	// ResourceUplink — политики Multi-WAN и их наблюдаемое состояние.
 	ResourceUplink Resource = "uplink"
+	// ResourceSingboxDesyncScan — ход фонового подбора desync-стратегии.
+	ResourceSingboxDesyncScan Resource = "singbox.router.desyncScan"
 )
 
 // AllResources — перечень всего набора для сверки с фронтом.
@@ -93,6 +95,7 @@ var AllResources = []Resource{
 	ResourceFirc,
 	ResourceServersIngress,
 	ResourceUplink,
+	ResourceSingboxDesyncScan,
 }
 
 // Publisher — минимум шины, которого хватает для подсказки инвалидации.
