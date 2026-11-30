@@ -546,6 +546,8 @@ type SingboxRouterDesyncProbeResult struct {
 	Status        int     `json:"status,omitempty"`
 	TLSVersion    int     `json:"tls_version,omitempty"`
 	Error         string  `json:"error,omitempty"`
+	ErrorKind     string  `json:"error_kind,omitempty" example:"timeout"`
+	RedirectURL   string  `json:"redirect_url,omitempty"`
 }
 
 // SingboxRouterDesyncProbeResponse is the envelope for POST /singbox/router/desync/probe.

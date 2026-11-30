@@ -4921,9 +4921,14 @@ definitions:
         type: number
       error:
         type: string
+      error_kind:
+        example: timeout
+        type: string
       latency_ms:
         type: number
       protocol:
+        type: string
+      redirect_url:
         type: string
       status:
         type: integer

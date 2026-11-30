@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,8 +45,8 @@ var desyncScanCandidates = []struct {
 	{"oob", router.DesyncFields{Preset: "oob"}},
 }
 
-// errProbeInput — awgm-box отверг аргументы или стратегию (ненулевой выход);
-// сетевой отказ он отдаёт как success:false с кодом 0.
+// errProbeInput — awgm-box отверг аргументы или стратегию: ненулевой выход без
+// отчёта. Сетевой отказ приходит отчётом с success:false.
 type errProbeInput struct{ msg string }
 
 func (e errProbeInput) Error() string { return e.msg }
@@ -70,18 +71,29 @@ func runDesyncProbe(ctx context.Context, o router.Outbound, target, protocol str
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, singbox.DefaultBinaryPath(), "desync", "probe",
+	cmd := exec.CommandContext(ctx, desyncBinary(), "--disable-color", "desync", "probe",
 		"--options", f.Name(), "--target", target, "--protocol", protocol,
 		"--timeout", timeout.String(), "--dns-server", desyncProbeDNS)
 	cmd.WaitDelay = time.Second
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
-		return res, errProbeInput{probeErrorText(stderr.String(), err)}
+	if ctx.Err() != nil {
+		return res, ctx.Err() // убит по сроку: обрывок stdout — не результат
 	}
-	if err := json.Unmarshal(out, &res); err != nil {
-		return res, fmt.Errorf("decode probe output: %w", err)
+	// Новый probe при сетевом отказе печатает отчёт и выходит с кодом 1,
+	// поэтому отчёт читается раньше кода выхода.
+	decodeErr := json.Unmarshal(out, &res)
+	if decodeErr != nil || res.Protocol == "" {
+		if err != nil {
+			return SingboxRouterDesyncProbeResult{}, errProbeInput{probeErrorText(stderr.String(), err)}
+		}
+		return SingboxRouterDesyncProbeResult{}, fmt.Errorf("decode probe output: %w", cmp.Or(decodeErr, errors.New("no report")))
+	}
+	// Новый probe считает любой 3xx отказом. На https сертификат проверен —
+	// ответил сам сайт; на http так же выглядит заглушка провайдера.
+	if res.ErrorKind == "redirect" && strings.HasPrefix(strings.ToLower(target), "https://") {
+		res.Success, res.Error = true, ""
 	}
 	return res, nil
 }
@@ -194,7 +206,7 @@ func checkDesyncOutbound(ctx context.Context, o router.Outbound) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, singbox.DefaultBinaryPath(), "desync", "check")
+	cmd := exec.CommandContext(ctx, desyncBinary(), "--disable-color", "desync", "check")
 	cmd.Stdin = strings.NewReader(string(opts))
 	cmd.WaitDelay = time.Second
 	var stderr strings.Builder
@@ -205,12 +217,17 @@ func checkDesyncOutbound(ctx context.Context, o router.Outbound) error {
 	return nil
 }
 
-// probeErrorText — строка «Error: …» из stderr cobra без следующей за ней
-// справки по флагам; иначе stderr целиком.
+// probeErrorText — строка «Error: …» cobra (без справки по флагам) или
+// «FATAL[…] …» logger'а awgm-box; иначе stderr целиком.
 func probeErrorText(stderr string, err error) string {
 	for _, line := range strings.Split(stderr, "\n") {
 		if msg, ok := strings.CutPrefix(line, "Error: "); ok {
 			return msg
+		}
+		if rest, ok := strings.CutPrefix(line, "FATAL["); ok {
+			if _, msg, ok := strings.Cut(rest, "] "); ok {
+				return msg
+			}
 		}
 	}
 	return strings.TrimSpace(stderr + " " + err.Error())
@@ -236,3 +253,6 @@ func desyncProbeOptions(o router.Outbound) ([]byte, error) {
 	delete(m, "tag")
 	return json.Marshal(m)
 }
+
+// desyncBinary — путь к awgm-box; подменяется в тестах.
+var desyncBinary = singbox.DefaultBinaryPath

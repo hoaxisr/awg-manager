@@ -492,6 +492,8 @@ export interface SingboxDesyncProbeResult {
 	status?: number;
 	tls_version?: number;
 	error?: string;
+	error_kind?: string;
+	redirect_url?: string;
 }
 
 /** Строка серии «Подобрать»: кандидат и результат его пробы. */
