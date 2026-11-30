@@ -21,6 +21,7 @@ type fakeICMPPacket struct {
 type fakePacketConn struct {
 	mu       sync.Mutex
 	onWrite  func(b []byte, addr net.Addr, reply func([]byte, net.Addr))
+	onRead   func(n int, from net.Addr)
 	writeErr error
 	rx       chan fakeICMPPacket
 	deadline time.Time
@@ -61,6 +62,9 @@ func (c *fakePacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 				timer.Stop()
 			}
 			n := copy(p, pkt.data)
+			if c.onRead != nil {
+				c.onRead(n, pkt.from)
+			}
 			return n, pkt.from, nil
 		case <-timerCh:
 			return 0, nil, context.DeadlineExceeded
@@ -152,14 +156,14 @@ func TestBatchOnConn_MeasuresRetriesAndFiltersForeignReplies(t *testing.T) {
 
 		// 10.0.0.2 drops pass 1, replies on pass 2 after 15ms.
 		if dst == "10.0.0.2" && att == 2 {
-			go func() {
-				time.Sleep(15 * time.Millisecond)
-				good, _ := (&icmp.Message{
-					Type: ipv4.ICMPTypeEchoReply,
-					Body: &icmp.Echo{ID: echo.ID, Seq: echo.Seq, Data: echo.Data},
-				}).Marshal(nil)
+			good, _ := (&icmp.Message{
+				Type: ipv4.ICMPTypeEchoReply,
+				Body: &icmp.Echo{ID: echo.ID, Seq: echo.Seq, Data: echo.Data},
+			}).Marshal(nil)
+			tm := time.AfterFunc(15*time.Millisecond, func() {
 				reply(good, addr)
-			}()
+			})
+			t.Cleanup(func() { tm.Stop() })
 		}
 		// 10.0.0.3 never replies (timeout).
 	})
@@ -186,14 +190,14 @@ func TestBatchOnConn_MeasuresRetriesAndFiltersForeignReplies(t *testing.T) {
 }
 
 func TestBatchOnConn_CancelReturnsPromptly(t *testing.T) {
-	conn := newFakePacketConn(nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	conn := newFakePacketConn(func([]byte, net.Addr, func([]byte, net.Addr)) {
+		cancel()
+	})
 	defer conn.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
-	}()
 	start := time.Now()
 	_, err := batchOnConn(ctx, conn, []netip.Addr{netip.MustParseAddr("10.0.0.1")}, 5*time.Second, time.Millisecond, 50*time.Millisecond)
 	if !errors.Is(err, context.Canceled) {
@@ -208,6 +212,7 @@ func TestBatchOnConn_CancelWithPartialRepliesReturnsCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	var cancelOnce sync.Once
 	conn := newFakePacketConn(func(b []byte, addr net.Addr, reply func([]byte, net.Addr)) {
 		msg, err := icmp.ParseMessage(protoICMPv4, b)
 		if err != nil {
@@ -223,12 +228,13 @@ func TestBatchOnConn_CancelWithPartialRepliesReturnsCanceled(t *testing.T) {
 				Body: &icmp.Echo{ID: echo.ID, Seq: echo.Seq, Data: echo.Data},
 			}).Marshal(nil)
 			reply(good, addr)
-			go func() {
-				time.Sleep(15 * time.Millisecond)
-				cancel()
-			}()
 		}
 	})
+	conn.onRead = func(_ int, from net.Addr) {
+		if from.(*net.IPAddr).IP.String() == "10.0.0.1" {
+			cancelOnce.Do(cancel)
+		}
+	}
 	defer conn.Close()
 
 	ips := []netip.Addr{netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("10.0.0.2")}

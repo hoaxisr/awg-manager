@@ -65,7 +65,11 @@
 				<span class="led {ledTone}" class:pulse={profile.enabled && view.tone === 'ok'} title={view.label}></span>
 				<span class="prof-name">{profile.name || m.warpscout_unnamed()}</span>
 				{#if isProtonProfile}
-					<Badge variant="info" size="xs">{profile.protonSource === 'custom' ? 'Proton · Мои' : 'Proton'}</Badge>
+					<Badge variant="info" size="xs">
+						{profile.protonSource === 'custom'
+							? m.warpscout_proton_badge_custom()
+							: m.warpscout_proton_badge()}
+					</Badge>
 				{/if}
 
 				{#if tgt}

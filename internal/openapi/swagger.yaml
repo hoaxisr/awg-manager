@@ -24150,6 +24150,174 @@ paths:
       summary: Clear WARP autopilot swap history
       tags:
       - warpscout
+  /warpscout/proton/apply:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Create or switch ProtonVPN tunnel server
+      tags:
+      - warpscout
+  /warpscout/proton/connect:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Connect ProtonVPN Free session and fetch servers
+      tags:
+      - warpscout
+  /warpscout/proton/custom/delete:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Delete personal ProtonVPN .conf config
+      tags:
+      - warpscout
+  /warpscout/proton/custom/import:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Import personal ProtonVPN .conf configs
+      tags:
+      - warpscout
+  /warpscout/proton/custom/update:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Update personal ProtonVPN .conf config metadata
+      tags:
+      - warpscout
+  /warpscout/proton/delete:
+    post:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Delete ProtonVPN account and cached servers
+      tags:
+      - warpscout
+  /warpscout/proton/export:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Export ProtonVPN server .conf
+      tags:
+      - warpscout
+  /warpscout/proton/ping:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Ping cached ProtonVPN servers via ICMP
+      tags:
+      - warpscout
+  /warpscout/proton/reissue:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Reissue ProtonVPN Free keys and certificate
+      tags:
+      - warpscout
+  /warpscout/proton/servers:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Refresh ProtonVPN Free server list
+      tags:
+      - warpscout
   /warpscout/scan/start:
     post:
       consumes:

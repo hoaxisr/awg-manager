@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { flushSync } from 'svelte';
+import { locale } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import type { ProtonState, WarpProfile, WarpRouteRef, WarpTunnelRef } from '$lib/types/warpscout';
 import { defaultFilters } from './warpscoutUi';
@@ -121,7 +123,11 @@ describe('ProtonScoutCard', () => {
 		vi.clearAllMocks();
 		notifications.clearAll();
 	});
-	afterEach(cleanup);
+	afterEach(() => {
+		cleanup();
+		locale.set('ru');
+		localStorage.clear();
+	});
 
 	it('connects free ProtonVPN account using active WARP route by default', async () => {
 		const onchanged = vi.fn();
@@ -701,5 +707,51 @@ describe('WarpProfileEditor Proton source', () => {
 			expect(legacyProf.provider).toBe('proton');
 			expect(legacyProf.protonSource).toBe('custom');
 		});
+	});
+
+	it('reactively switches ProtonScoutCard and WarpProfileEditor labels to English', () => {
+		const view = render(ProtonScoutCard, {
+			props: {
+				proton: connectedState(),
+				targets: [warpOuter, protonExisting],
+				routes,
+				onchanged: vi.fn(),
+				ontargetschanged: vi.fn(),
+			},
+		});
+
+		expect(view.container.textContent).toContain('ProtonVPN через WARP');
+		expect(view.container.textContent).toContain('Нидерланды');
+
+		locale.set('en');
+		flushSync();
+
+		expect(view.container.textContent).toContain('ProtonVPN over WARP');
+		expect(view.container.textContent).toContain('Netherlands');
+		expect(screen.getByRole('button', { name: 'Ping' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Quick create best' })).toBeTruthy();
+
+		const edProf: WarpProfile = {
+			id: 'p-en',
+			name: 'Proton',
+			provider: 'proton',
+			protonSource: 'free',
+			enabled: true,
+			targetMode: 'native',
+			targetId: 'proton1',
+			filters: defaultFilters(0),
+			checkIntervalSec: 60,
+			failThreshold: 2,
+			cooldownSec: 120,
+		};
+		const ed = render(WarpProfileEditor, {
+			profile: edProf,
+			targets: [protonExisting],
+			idPrefix: 'p-en',
+			hasProtonFree: true,
+			protonCustomCount: 2,
+		});
+		expect(ed.container.textContent).toContain('ProtonVPN source');
+		expect(ed.container.textContent).toContain('Automatic rotation of ProtonVPN Free servers is enabled.');
 	});
 });

@@ -1,7 +1,7 @@
 // Вспомогательные функции вкладки «WARP Сканер»: флаги, подписи
 // состояний автопилота, разбор ошибок API и форматирование времени.
 import type { BadgeVariant } from '$lib/components/ui';
-import { m } from '$lib/i18n';
+import { locale, m } from '$lib/i18n';
 import type {
 	WarpAWGParams,
 	WarpCheckSample,
@@ -213,7 +213,7 @@ export function watchStateView(state: string | undefined): WatchStateView {
 		case 'not_warp':
 			return { label: m.warpscout_state_not_warp(), variant: 'error', tone: 'err' };
 		case 'not_proton':
-			return { label: 'Не ProtonVPN', variant: 'error', tone: 'err' };
+			return { label: m.warpscout_state_not_proton(), variant: 'error', tone: 'err' };
 		case 'engine_busy':
 			return { label: m.warpscout_state_engine_busy(), variant: 'warning', tone: 'warn' };
 		default:
@@ -264,15 +264,15 @@ function errorLabelByCode(code: string): string | undefined {
 		case 'WARP_NOT_WARP':
 			return m.warpscout_err_not_warp();
 		case 'PROTON_NO_ACCOUNT':
-			return 'Учётная запись ProtonVPN не подключена';
+			return m.warpscout_err_proton_no_account();
 		case 'PROTON_NO_CUSTOM_CONFIGS':
-			return 'Сначала добавьте хотя бы один личный .conf файл ProtonVPN';
+			return m.warpscout_err_proton_no_custom_configs();
 		case 'PROTON_NOT_PROTON':
-			return 'Целевой туннель не является туннелем ProtonVPN';
+			return m.warpscout_err_proton_not_proton();
 		case 'PROTON_NO_SERVER':
-			return 'Подходящий сервер ProtonVPN не найден';
+			return m.warpscout_err_proton_no_server();
 		case 'PROTON_API_UNAVAILABLE':
-			return 'Сервис ProtonVPN API временно недоступен';
+			return m.warpscout_err_proton_api_unavailable();
 		case 'OPERATION_IN_PROGRESS':
 			return m.warpscout_err_op_in_progress();
 		default:
@@ -414,11 +414,11 @@ export function targetDisabledReason(
 ): string {
 	if (t.protected) return t.protectReason || m.warpscout_target_protected_short();
 	if (provider === 'proton') {
-		if (!t.isProton) return 'Не ProtonVPN';
+		if (!t.isProton) return m.warpscout_target_not_proton_short();
 		return '';
 	}
 	if (provider === 'any') {
-		if (!t.isWarp && !t.isProton) return 'Не WARP / Proton';
+		if (!t.isWarp && !t.isProton) return m.warpscout_target_not_any_short();
 		return '';
 	}
 	if (!t.isWarp) return m.warpscout_target_not_warp_short();
@@ -442,48 +442,35 @@ export function protonLoadTone(load: number | undefined | null): LatencyTone {
 	return 'fail';
 }
 
-const COUNTRY_NAMES_RU: Record<string, string> = {
-	NL: 'Нидерланды',
-	JP: 'Япония',
-	US: 'США',
-	RO: 'Румыния',
-	PL: 'Польша',
-	NO: 'Норвегия',
-	CH: 'Швейцария',
-	DE: 'Германия',
-	FI: 'Финляндия',
-	SE: 'Швеция',
-	GB: 'Великобритания',
-	FR: 'Франция',
-	CA: 'Канада',
-	SG: 'Сингапур',
-	MX: 'Мексика',
-	CZ: 'Чехия',
-	AT: 'Австрия',
-	ES: 'Испания',
-	IT: 'Италия',
-};
+const regionNamesCache: Partial<Record<string, Intl.DisplayNames | null>> = {};
 
-let ruRegionNames: Intl.DisplayNames | null | undefined;
+function getRegionDisplayNames(lang: string): Intl.DisplayNames | null {
+	if (lang in regionNamesCache) return regionNamesCache[lang] ?? null;
+	let dn: Intl.DisplayNames | null = null;
+	try {
+		dn = typeof Intl !== 'undefined' && 'DisplayNames' in Intl
+			? new Intl.DisplayNames([lang], { type: 'region' })
+			: null;
+	} catch {
+		dn = null;
+	}
+	regionNamesCache[lang] = dn;
+	return dn;
+}
 
-export function countryNameRu(code: string | undefined | null): string {
+/** Локализованное название страны по ISO 3166-1 alpha-2 с учётом текущей локали. */
+export function countryName(code: string | undefined | null, lang = locale.current): string {
 	const cc = (code ?? '').trim().toUpperCase();
 	if (!cc) return '';
-	if (COUNTRY_NAMES_RU[cc]) return COUNTRY_NAMES_RU[cc];
 	if (/^[A-Z]{2}$/.test(cc)) {
-		if (ruRegionNames === undefined) {
-			try {
-				ruRegionNames = typeof Intl !== 'undefined' && 'DisplayNames' in Intl
-					? new Intl.DisplayNames(['ru'], { type: 'region' })
-					: null;
-			} catch {
-				ruRegionNames = null;
-			}
-		}
-		const name = ruRegionNames?.of(cc);
+		const name = getRegionDisplayNames(lang)?.of(cc);
 		if (name && name !== cc) return name;
 	}
 	return cc;
+}
+
+export function countryNameRu(code: string | undefined | null): string {
+	return countryName(code, 'ru');
 }
 
 // ── Числовые поля ────────────────────────────────────────────────

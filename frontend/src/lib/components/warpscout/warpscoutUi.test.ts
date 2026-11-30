@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { locale } from '$lib/i18n';
 import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef } from '$lib/types/warpscout';
 import {
 	LIMITS,
@@ -8,6 +9,7 @@ import {
 	buildSparkBars,
 	canApplyFindJunk,
 	countryFlag,
+	countryName,
 	countryNameRu,
 	defaultFilters,
 	findJunkSummaryText,
@@ -654,5 +656,34 @@ describe('warpscoutUi', () => {
 		delete pReordered.profiles[0].provider;
 		pReordered.profiles[0].provider = 'proton';
 		expect(sectionEqual(pCfg, pReordered, 'profiles')).toBe(true);
+	});
+
+	it('localizes ProtonVPN states, errors and country names on locale switch', () => {
+		try {
+			expect(countryName('NL')).toBe('Нидерланды');
+			expect(watchStateView('not_proton').label).toBe('Не ProtonVPN');
+
+			locale.set('en');
+			expect(countryName('NL')).toBe('Netherlands');
+			expect(countryName('JP')).toBe('Japan');
+			expect(watchStateView('not_proton').label).toBe('Not ProtonVPN');
+			const noAcct = Object.assign(new Error(''), { code: 'PROTON_NO_ACCOUNT' });
+			expect(warpErrorMessage(noAcct)).toBe('ProtonVPN account is not connected');
+			const warpRef = {
+				mode: 'native' as const,
+				id: 'w1',
+				name: 'WARP',
+				iface: 'nwg1',
+				endpoint: '',
+				running: true,
+				isWarp: true,
+				isProton: false,
+				protected: false,
+			};
+			expect(targetDisabledReason(warpRef, 'proton')).toBe('not ProtonVPN');
+		} finally {
+			locale.set('ru');
+			localStorage.clear();
+		}
 	});
 });

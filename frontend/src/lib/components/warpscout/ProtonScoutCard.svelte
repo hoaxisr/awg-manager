@@ -18,7 +18,9 @@
 		Zap,
 	} from 'lucide-svelte';
 	import { api } from '$lib/api/client';
+	import { m } from '$lib/i18n';
 	import { Button, ConfirmModal, Dropdown, Modal, SegmentedControl } from '$lib/components/ui';
+	import RichText from '$lib/components/ui/RichText.svelte';
 	import type { DropdownOption, SegmentedOption } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type {
@@ -36,7 +38,7 @@
 	import {
 		LIMITS,
 		countryFlag,
-		countryNameRu,
+		countryName,
 		formatTime,
 		latencyTone,
 		modeLabel,
@@ -70,7 +72,7 @@
 		routes = [],
 		usedIpv4 = [],
 		scanInterface = '',
-		routeSummary = 'Основной WAN',
+		routeSummary = '',
 		globalAwg,
 		autopilotLocked = false,
 		supportsAsc3 = false,
@@ -79,6 +81,7 @@
 		ontargetschanged,
 	}: Props = $props();
 
+	const effectiveRouteSummary = $derived(routeSummary || m.warpscout_route_main_wan());
 	const DEFAULT_PORTS = [51820, 443, 4500, 500, 1194, 80, 88, 123, 1224, 4569, 5060];
 	const ports = $derived(proton.ports?.length ? proton.ports : DEFAULT_PORTS);
 	const servers = $derived(proton.servers ?? []);
@@ -91,10 +94,18 @@
 		selectedSourceTab ?? (!account && customConfigs.length > 0 ? 'custom' : 'free'),
 	);
 	const sourceTabOptions = $derived<SegmentedOption<ProtonSource>[]>([
-		{ value: 'free', label: account ? `Бесплатный (Free · ${onlineServers.length})` : 'Бесплатный (Free)' },
+		{
+			value: 'free',
+			label: account
+				? m.warpscout_proton_tab_free_count({ count: onlineServers.length })
+				: m.warpscout_proton_tab_free(),
+		},
 		{
 			value: 'custom',
-			label: customConfigs.length > 0 ? `Мои конфиги (${customConfigs.length})` : 'Мои конфиги (Plus / свой)',
+			label:
+				customConfigs.length > 0
+					? m.warpscout_proton_tab_custom_count({ count: customConfigs.length })
+					: m.warpscout_proton_tab_custom_empty(),
 		},
 	]);
 
@@ -182,7 +193,7 @@
 		return onlineServers.filter((s) => {
 			if (countryFilter !== 'ALL' && s.exitCountry.toUpperCase() !== countryFilter) return false;
 			if (q) {
-				const hay = `${s.name} ${s.city ?? ''} ${s.exitCountry} ${countryNameRu(s.exitCountry)} ${s.entryIp}`.toLowerCase();
+				const hay = `${s.name} ${s.city ?? ''} ${s.exitCountry} ${countryName(s.exitCountry)} ${s.entryIp}`.toLowerCase();
 				if (!hay.includes(q)) return false;
 			}
 			return true;
@@ -195,7 +206,7 @@
 			const code = (cc.exitCountry || '').toUpperCase();
 			if (customCountryFilter !== 'ALL' && code !== customCountryFilter) return false;
 			if (q) {
-				const hay = `${cc.name} ${cc.serverName ?? ''} ${code} ${code ? countryNameRu(code) : ''} ${cc.entryIp} ${cc.addressV4}`.toLowerCase();
+				const hay = `${cc.name} ${cc.serverName ?? ''} ${code} ${code ? countryName(code) : ''} ${cc.entryIp} ${cc.addressV4}`.toLowerCase();
 				if (!hay.includes(q)) return false;
 			}
 			return true;
@@ -216,7 +227,7 @@
 		busy = true;
 		try {
 			await api.warpscoutProtonConnect({ ifname: preferredFetchIface() || undefined });
-			notifications.success('ProtonVPN Free подключён, серверы загружены');
+			notifications.success(m.warpscout_proton_connect_ok());
 			await onchanged();
 		} catch (e) {
 			notifications.error(warpErrorMessage(e));
@@ -230,7 +241,7 @@
 		busy = true;
 		try {
 			await api.warpscoutProtonServers({ ifname: preferredFetchIface() || undefined });
-			notifications.success('Список серверов ProtonVPN обновлён');
+			notifications.success(m.warpscout_proton_servers_ok());
 			await onchanged();
 		} catch (e) {
 			notifications.error(warpErrorMessage(e));
@@ -247,8 +258,8 @@
 			const measured = (st.servers ?? []).filter((s) => s.status !== 0 && (s.pingMs ?? 0) > 0).length;
 			notifications.success(
 				measured > 0
-					? `Пинг замерен для ${measured} серверов ProtonVPN`
-					: 'Замер пинга серверов ProtonVPN выполнен',
+					? m.warpscout_proton_ping_measured_ok({ count: measured })
+					: m.warpscout_proton_ping_done_ok(),
 			);
 			await onchanged();
 		} catch (e) {
@@ -263,7 +274,7 @@
 		busy = true;
 		try {
 			await api.warpscoutProtonReissue({ ifname: preferredFetchIface() || undefined });
-			notifications.success('Ключи и сертификат ProtonVPN перевыпущены');
+			notifications.success(m.warpscout_proton_reissue_ok());
 			confirmReissue = false;
 			await onchanged();
 		} catch (e) {
@@ -278,7 +289,7 @@
 		busy = true;
 		try {
 			await api.warpscoutProtonDelete();
-			notifications.success('Учётная запись ProtonVPN удалена');
+			notifications.success(m.warpscout_proton_delete_ok());
 			confirmDelete = false;
 			await onchanged();
 		} catch (e) {
@@ -300,7 +311,7 @@
 		a.click();
 		a.remove();
 		URL.revokeObjectURL(url);
-		notifications.success(`Скачан ${filename || 'proton.conf'}`);
+		notifications.success(m.warpscout_proton_downloaded_ok({ filename: filename || 'proton.conf' }));
 	}
 
 	async function exportServerConf(srv: ProtonServer): Promise<void> {
@@ -349,7 +360,9 @@
 			selectedSourceTab = 'custom';
 			customImportOpen = false;
 			notifications.success(
-				items.length === 1 ? 'Личный конфиг ProtonVPN добавлен' : `Добавлено личных конфигов: ${items.length}`,
+				items.length === 1
+					? m.warpscout_proton_custom_added_one()
+					: m.warpscout_proton_custom_added_many({ count: items.length }),
 			);
 			await onchanged();
 			return true;
@@ -381,7 +394,7 @@
 	async function submitCustomPaste(): Promise<void> {
 		const conf = customPasteConf.trim();
 		if (!conf) {
-			notifications.error('Вставьте содержимое WireGuard .conf файла');
+			notifications.error(m.warpscout_proton_custom_paste_empty());
 			return;
 		}
 		const ok = await importCustomItems([
@@ -419,7 +432,7 @@
 				name: editCustomName.trim() || cc.name,
 				exitCountry: editCustomCountry.trim().toUpperCase(),
 			});
-			notifications.success('Конфиг обновлён');
+			notifications.success(m.warpscout_proton_custom_updated_ok());
 			cancelEditCustom();
 			await onchanged();
 		} catch (e) {
@@ -434,7 +447,7 @@
 		busy = true;
 		try {
 			await api.warpscoutProtonCustomDelete({ id: confirmDeleteCustom.id });
-			notifications.success('Личный конфиг удалён');
+			notifications.success(m.warpscout_proton_custom_deleted_ok());
 			confirmDeleteCustom = null;
 			await onchanged();
 		} catch (e) {
@@ -448,7 +461,7 @@
 		busy = true;
 		try {
 			await api.warpscoutProtonCustomDelete({ clearUnreadable: true });
-			notifications.success('Повреждённые записи очищены');
+			notifications.success(m.warpscout_proton_clear_unreadable_ok());
 			await onchanged();
 		} catch (e) {
 			notifications.error(warpErrorMessage(e));
@@ -500,13 +513,16 @@
 	const createViaOptions = $derived<DropdownOption[]>([
 		...outerWarpTargets.map((t) => ({
 			value: targetKey(t.mode, t.id),
-			label: `Через WARP «${t.name}»${t.iface ? ` (${t.iface})` : ''} — каскад`,
-			description: `${t.endpoint || 'endpoint не задан'}${t.running ? '' : ' · выключен'} · MTU 1220`,
+			label: m.warpscout_proton_via_warp_label({
+				name: t.name,
+				iface: t.iface ? ` (${t.iface})` : '',
+			}),
+			description: `${t.endpoint || m.warpscout_proton_ep_unset()}${t.running ? '' : m.warpscout_proton_stopped_suffix()} · MTU 1220`,
 		})),
 		{
 			value: '',
-			label: 'Напрямую через провайдера (без WARP)',
-			description: 'Использует AWG-маскировку для обхода ТСПУ · MTU 1280',
+			label: m.warpscout_proton_via_direct_label(),
+			description: m.warpscout_proton_via_direct_desc(),
 		},
 	]);
 
@@ -518,7 +534,7 @@
 	const modeOptions = $derived<SegmentedOption<WarpTargetMode>[]>([
 		{ value: 'kernel', label: 'Kernel AWG', disabled: createVia !== '' },
 		{ value: 'native', label: 'Native WG', disabled: createProtocol === 'wg' },
-		{ value: 'system', label: 'Системный' },
+		{ value: 'system', label: m.warpscout_mode_system_short() },
 	]);
 
 	const protocolOptions: SegmentedOption<WarpProtocol>[] = [
@@ -637,11 +653,11 @@
 				},
 			});
 			const name = res.tunnel?.name || createName;
-			const pingSuffix = res.pingMs && res.pingMs > 0 ? ` (${res.pingMs} мс)` : '';
+			const pingSuffix = res.pingMs && res.pingMs > 0 ? ` (${m.warpscout_ms({ ms: res.pingMs })})` : '';
 			notifications.success(
 				enableAutopilot && res.profileId
-					? `Туннель «${name}» создан${pingSuffix}, автопилот включён`
-					: `Туннель «${name}» создан${pingSuffix}`,
+					? m.warpscout_proton_create_ok_auto({ name, ping: pingSuffix })
+					: m.warpscout_proton_create_ok({ name, ping: pingSuffix }),
 			);
 			createOpen = false;
 			await Promise.all([onchanged(), ontargetschanged()]);
@@ -655,11 +671,11 @@
 
 	// Модалка подмены сервера
 	type SwapProtocolChoice = 'keep' | WarpProtocol;
-	const swapProtocolOptions: SegmentedOption<SwapProtocolChoice>[] = [
-		{ value: 'keep', label: 'Как сейчас' },
+	const swapProtocolOptions = $derived<SegmentedOption<SwapProtocolChoice>[]>([
+		{ value: 'keep', label: m.warpscout_proton_proto_keep() },
 		{ value: 'awg', label: 'AmneziaWG' },
 		{ value: 'wg', label: 'WireGuard' },
-	];
+	]);
 
 	let swapOpen = $state(false);
 	let swapSource = $state<ProtonSource>('free');
@@ -679,7 +695,7 @@
 			value: targetKey(t.mode, t.id),
 			label: `${t.name}${t.iface ? ` (${t.iface})` : ''}`,
 			description: targetSelectableFor(t, 'proton')
-				? `${t.endpoint || 'endpoint не задан'}${t.viaLabel ? ` · через ${t.viaLabel}` : ''}${t.running ? '' : ' · выключен'}`
+				? `${t.endpoint || m.warpscout_proton_ep_unset()}${t.viaLabel ? m.warpscout_proton_via_suffix({ via: t.viaLabel }) : ''}${t.running ? '' : m.warpscout_proton_stopped_suffix()}`
 				: targetDisabledReason(t, 'proton'),
 			disabled: !targetSelectableFor(t, 'proton'),
 			group: modeLabel(t.mode),
@@ -770,8 +786,14 @@
 					: undefined,
 			});
 			const nextName = res.tunnel?.name || t.name;
-			const pingSuffix = res.pingMs && res.pingMs > 0 ? ` (${res.pingMs} мс)` : '';
-			notifications.success(`${nextName}: переключено на ${res.tunnel?.endpoint || 'новый сервер ProtonVPN'}${pingSuffix}`);
+			const pingSuffix = res.pingMs && res.pingMs > 0 ? ` (${m.warpscout_ms({ ms: res.pingMs })})` : '';
+			notifications.success(
+				m.warpscout_proton_swap_ok({
+					name: nextName,
+					endpoint: res.tunnel?.endpoint || m.warpscout_proton_new_server_fallback(),
+					ping: pingSuffix,
+				}),
+			);
 			swapOpen = false;
 			await Promise.all([onchanged(), ontargetschanged()]);
 		} catch (e) {
@@ -786,17 +808,17 @@
 <section class="proton-card">
 	<div class="proton-toolbar">
 		<div class="toolbar-left">
-			<h3>ProtonVPN через WARP</h3>
+			<h3>{m.warpscout_proton_title()}</h3>
 			{#if account}
 				<span class="acct-pill">
 					<span class="dot ok"></span>
-					<span>Free · {onlineServers.length} серв.</span>
+					<span>{m.warpscout_proton_pill_free_count({ count: onlineServers.length })}</span>
 				</span>
 			{/if}
 			{#if customConfigs.length > 0}
 				<span class="acct-pill">
 					<span class="dot ok"></span>
-					<span>Мои · {customConfigs.length}</span>
+					<span>{m.warpscout_proton_pill_custom_count({ count: customConfigs.length })}</span>
 				</span>
 			{/if}
 		</div>
@@ -808,7 +830,7 @@
 				onclick={() => (guideOpen = !guideOpen)}
 			>
 				<HelpCircle size={13} />
-				<span>Как это работает</span>
+				<span>{m.warpscout_proton_guide_toggle()}</span>
 				<span class="chev" class:open={guideOpen}><ChevronDown size={13} /></span>
 			</button>
 			{#if sourceTab === 'free' && account}
@@ -818,10 +840,10 @@
 					loading={pinging}
 					disabled={busy || onlineServers.length === 0}
 					onclick={pingServers}
-					title="Замерить пинг до всех серверов ProtonVPN через выбранный маршрут"
+					title={m.warpscout_proton_ping_title()}
 				>
 					{#snippet iconBefore()}<Activity size={12} />{/snippet}
-					Пинг
+					{m.warpscout_proton_ping_btn()}
 				</Button>
 				<Button
 					size="sm"
@@ -829,10 +851,10 @@
 					loading={busy}
 					disabled={pinging}
 					onclick={refreshServers}
-					title="Обновить список, нагрузку и пинг серверов"
+					title={m.warpscout_proton_refresh_title()}
 				>
 					{#snippet iconBefore()}<RefreshCcw size={12} />{/snippet}
-					Обновить
+					{m.common_refresh()}
 				</Button>
 			{:else if sourceTab === 'custom' && customConfigs.length > 0}
 				<Button
@@ -841,7 +863,7 @@
 					onclick={() => (customImportOpen = !customImportOpen)}
 				>
 					{#snippet iconBefore()}<Plus size={12} />{/snippet}
-					{customImportOpen ? 'Скрыть импорт' : 'Добавить .conf'}
+					{customImportOpen ? m.warpscout_proton_hide_import() : m.warpscout_proton_add_conf()}
 				</Button>
 			{/if}
 		</div>
@@ -851,28 +873,26 @@
 		<SegmentedControl
 			value={sourceTab}
 			options={sourceTabOptions}
-			ariaLabel="Источник конфигов ProtonVPN"
+			ariaLabel={m.warpscout_proton_source_aria()}
 			onchange={selectSourceTab}
 		/>
 		<span class="source-note">
 			{#if sourceTab === 'custom'}
-				Свои WireGuard <span class="mono">.conf</span> (Plus / Unlimited / личный Free) с автоподбором портов и ротацией.
+				<RichText text={m.warpscout_proton_source_note_custom()} />
 			{:else}
-				Бесплатный пул серверов и 1-летний сертификат через <span class="mono">warp-api.cfd</span>.
+				<RichText text={m.warpscout_proton_source_note_free()} />
 			{/if}
 		</span>
 	</div>
 
 	{#if guideOpen}
 		<div class="guide-box">
-			<p>
-				<b>Зачем связка WARP → Proton:</b> внешний WARP-туннель обходит блокировки провайдера (ТСПУ), а внутренний ProtonVPN выводит трафик через выбранную страну (Нидерланды, Япония, США и др.).
-			</p>
+			<p><RichText text={m.warpscout_proton_guide_intro()} /></p>
 			<ul>
-				<li><b>Бесплатный (Free):</b> ключи, 1-летний сертификат и каталог серверов создаются автоматически через <span class="mono">warp-api.cfd</span> — логин и пароль не нужны.</li>
-				<li><b>Мои конфиги (Plus / свой .conf, Вариант 1):</b> скачайте <span class="mono">.conf</span> в <span class="mono">account.protonvpn.com → Downloads → WireGuard configuration</span> и загрузите сюда — при создании через WARP автоматически ставится <span class="mono">MTU 1220</span>, режим <span class="mono">Native WG</span> (с лёгкой обфускацией) или <span class="mono">Системный</span>, а при сбое перебираются резервные порты Proton.</li>
-				<li><b>Несколько своих конфигов (Вариант 2):</b> загрузите несколько <span class="mono">.conf</span> из разных стран — автопилот и кнопка «Подменить» умеют переключаться между ними целиком (с заменой клиентского ключа, IP, DNS и PSK) и откатываются при ошибке.</li>
-				<li><b>Коллизия внутреннего IP:</b> у большинства конфигов Proton локальный IP <span class="mono">10.2.0.2</span>, поэтому не включайте два Proton-туннеля с одинаковым IP одновременно — для смены страны используйте «Подменить».</li>
+				<li><RichText text={m.warpscout_proton_guide_free()} /></li>
+				<li><RichText text={m.warpscout_proton_guide_custom_1()} /></li>
+				<li><RichText text={m.warpscout_proton_guide_custom_2()} /></li>
+				<li><RichText text={m.warpscout_proton_guide_collision()} /></li>
 			</ul>
 		</div>
 	{/if}
@@ -880,16 +900,16 @@
 	{#if proton.accountUnreadable}
 		<div class="warn-strip">
 			<AlertTriangle size={14} />
-			<span>Сохранённые ключи ProtonVPN Free не удалось расшифровать — переподключите сессию.</span>
+			<span>{m.warpscout_proton_acct_unreadable()}</span>
 		</div>
 	{/if}
 
 	{#if proton.customUnreadable}
 		<div class="warn-strip">
 			<AlertTriangle size={14} />
-			<span>Часть сохранённых личных конфигов ProtonVPN не удалось расшифровать — импортируйте эти <span class="mono">.conf</span> повторно.</span>
+			<span><RichText text={m.warpscout_proton_custom_unreadable()} /></span>
 			<Button size="sm" variant="ghost" disabled={busy} onclick={clearUnreadableCustomConfigs}>
-				Очистить повреждённые
+				{m.warpscout_proton_clear_unreadable()}
 			</Button>
 		</div>
 	{/if}
@@ -900,13 +920,13 @@
 			<div class="empty-state">
 				<div class="empty-icon"><Shield size={20} /></div>
 				<div class="empty-body">
-					<div class="empty-title">Подключите бесплатный доступ ProtonVPN</div>
+					<div class="empty-title">{m.warpscout_proton_connect_title()}</div>
 					<p class="note">
-						Будут сгенерированы ключи WireGuard, 1-летний сертификат и загружен список серверов по странам через <span class="mono">warp-api.cfd</span> (маршрут: <b>{routeSummary}</b> или активный WARP).
+						<RichText text={m.warpscout_proton_connect_desc({ route: effectiveRouteSummary })} />
 					</p>
 					<div class="empty-actions">
 						<Button variant="primary" size="sm" loading={busy} onclick={connectProton}>
-							Подключить ProtonVPN Free
+							{m.warpscout_proton_connect_btn()}
 						</Button>
 					</div>
 				</div>
@@ -920,59 +940,61 @@
 				<span>DNS <span class="mono">{account.dnsV4}</span></span>
 				{#if parseGoTime(account.certExpiration)}
 					<span class="sep">·</span>
-					<span>сертификат до {formatTime(account.certExpiration)}</span>
+					<span>{m.warpscout_proton_cert_until({ time: formatTime(account.certExpiration) })}</span>
 				{/if}
 				{#if parseGoTime(proton.serversUpdatedAt)}
 					<span class="sep">·</span>
-					<span>обновлено {formatTime(proton.serversUpdatedAt)}</span>
+					<span>{m.warpscout_proton_updated_at({ time: formatTime(proton.serversUpdatedAt) })}</span>
 				{/if}
 				{#if parseGoTime(proton.pingAt)}
 					<span class="sep">·</span>
 					<span>
-						пинг {formatTime(proton.pingAt)}{#if proton.pingIface} (<span class="mono">{proton.pingIface}</span>){/if}
+						{m.warpscout_proton_ping_at({ time: formatTime(proton.pingAt) })}{#if proton.pingIface} (<span class="mono">{proton.pingIface}</span>){/if}
 					</span>
 				{/if}
 			</div>
 			<div class="acct-actions">
 				<Button size="sm" variant="ghost" disabled={busy || pinging} onclick={() => (confirmReissue = true)}>
-					Перевыпустить
+					{m.warpscout_proton_reissue_btn()}
 				</Button>
 				<Button
 					size="sm"
 					variant="ghost"
 					disabled={busy || pinging}
 					onclick={() => (confirmDelete = true)}
-					title="Удалить ключи ProtonVPN"
+					title={m.warpscout_proton_delete_title()}
 				>
 					{#snippet iconBefore()}<Trash2 size={12} />{/snippet}
-					Удалить
+					{m.common_delete()}
 				</Button>
 			</div>
 		</div>
 
 		<div class="filter-strip">
-			<div class="country-chips" role="group" aria-label="Фильтр по стране">
+			<div class="country-chips" role="group" aria-label={m.warpscout_proton_country_filter_aria()}>
 				<button
 					type="button"
 					class="country-chip"
 					class:active={countryFilter === 'ALL'}
 					onclick={() => (countryFilter = 'ALL')}
 				>
-					Все ({onlineServers.length})
+					{m.warpscout_proton_all_count({ count: onlineServers.length })}
 				</button>
 				{#each countries as c (c.code)}
 					<button
 						type="button"
 						class="country-chip"
 						class:active={countryFilter === c.code}
-						title={c.minPingMs > 0 ? `${countryNameRu(c.code)} · от ${c.minPingMs} мс` : countryNameRu(c.code)}
+						title={c.minPingMs > 0
+							? m.warpscout_proton_chip_from_ms({ name: countryName(c.code), ms: c.minPingMs })
+							: countryName(c.code)}
 						onclick={() => (countryFilter = c.code)}
 					>
 						<span>{countryFlag(c.code)}</span>
 						<span class="mono">{c.code}</span>
 						<span class="muted">{c.count}</span>
 						{#if c.minPingMs > 0}
-							<span class="chip-ping mono {latencyTone(c.minPingMs)}">{c.minPingMs} мс</span>
+							<span class="chip-ping mono {latencyTone(c.minPingMs)}">{m.warpscout_ms({ ms: c.minPingMs })}</span>
 						{/if}
 					</button>
 				{/each}
@@ -983,13 +1005,13 @@
 					<Search size={13} />
 					<input
 						type="text"
-						placeholder="Город, страна или имя сервера…"
+						placeholder={m.warpscout_proton_search_ph()}
 						bind:value={searchQuery}
 					/>
 				</label>
 
 				<label class="port-box">
-					<span>Порт</span>
+					<span>{m.warpscout_proton_port_label()}</span>
 					<select class="select-sm mono" bind:value={selectedPort}>
 						{#each ports as pt (pt)}
 							<option value={pt}>{pt}</option>
@@ -1001,11 +1023,11 @@
 					size="sm"
 					variant="primary"
 					disabled={filteredServers.length === 0}
-					title="Автоматически выберет лучший сервер по пингу и нагрузке"
+					title={m.warpscout_proton_quick_create_title()}
 					onclick={() => openCreate(null)}
 				>
 					{#snippet iconBefore()}<Zap size={13} />{/snippet}
-					Быстро создать лучший
+					{m.warpscout_proton_quick_create_btn()}
 				</Button>
 			</div>
 		</div>
@@ -1015,19 +1037,19 @@
 				<div class="empty-state">
 					<div class="empty-icon"><Shield size={20} /></div>
 					<div class="empty-body">
-						<div class="empty-title">Серверы не найдены</div>
-						<p class="note">Сбросьте фильтр поиска или нажмите «Обновить» для загрузки списка.</p>
+						<div class="empty-title">{m.warpscout_proton_no_servers_title()}</div>
+						<p class="note">{m.warpscout_proton_no_servers_hint()}</p>
 					</div>
 				</div>
 			{:else}
-				<div class="table-wrap">
+				<div class="proton-table-wrap">
 					<table class="servers">
 						<thead>
 							<tr>
-								<th>Сервер</th>
-								<th>Страна</th>
-								<th class="r">Пинг</th>
-								<th class="r">Нагрузка</th>
+								<th>{m.warpscout_proton_col_server()}</th>
+								<th>{m.warpscout_proton_col_country()}</th>
+								<th class="r">{m.warpscout_proton_col_ping()}</th>
+								<th class="r">{m.warpscout_proton_col_load()}</th>
 								<th class="hide-xs">Endpoint</th>
 								<th></th>
 							</tr>
@@ -1048,13 +1070,13 @@
 										<span class="geo">
 											<span>{countryFlag(srv.exitCountry)}</span>
 											<span class="mono">{srv.exitCountry}</span>
-											<span class="muted hide-xs">{countryNameRu(srv.exitCountry)}</span>
+											<span class="muted hide-xs">{countryName(srv.exitCountry)}</span>
 										</span>
 									</td>
 									<td class="r mono">
 										{#if srv.pingMs && srv.pingMs > 0}
 											{@const pTone = latencyTone(srv.pingMs)}
-											<span class="ping-val {pTone}">{srv.pingMs} мс</span>
+											<span class="ping-val {pTone}">{m.warpscout_ms({ ms: srv.pingMs })}</span>
 										{:else}
 											<span class="muted">—</span>
 										{/if}
@@ -1072,26 +1094,26 @@
 												<Button
 													size="sm"
 													variant="secondary"
-													title="Переключить существующий Proton-туннель на этот сервер"
+													title={m.warpscout_proton_swap_row_title()}
 													onclick={() => openSwap(srv)}
 												>
 													{#snippet iconBefore()}<Repeat size={12} />{/snippet}
-													Подменить
+													{m.warpscout_proton_swap_btn()}
 												</Button>
 											{/if}
 											<Button
 												size="sm"
 												variant="outline-primary"
-												title="Создать новый туннель с этим сервером"
+												title={m.warpscout_proton_create_row_title()}
 												onclick={() => openCreate(srv)}
 											>
 												{#snippet iconBefore()}<Plus size={12} />{/snippet}
-												{anyProtonTarget ? 'Создать' : 'Туннель'}
+												{anyProtonTarget ? m.common_create() : m.warpscout_proton_tunnel_btn()}
 											</Button>
 											<Button
 												size="sm"
 												variant="ghost"
-												title="Скачать .conf файл"
+												title={m.warpscout_proton_download_conf_title()}
 												loading={exportingId === srv.id}
 												onclick={() => exportServerConf(srv)}
 											>
@@ -1115,10 +1137,12 @@
 						<div class="empty-icon"><KeyRound size={18} /></div>
 						<div class="empty-body">
 							<div class="empty-title">
-								{customConfigs.length === 0 ? 'Добавьте свой WireGuard .conf ProtonVPN' : 'Импорт дополнительных .conf конфигов'}
+								{customConfigs.length === 0
+									? m.warpscout_proton_custom_add_title()
+									: m.warpscout_proton_custom_import_more_title()}
 							</div>
 							<p class="note">
-								Скачайте один или несколько WireGuard <span class="mono">.conf</span> в <span class="mono">account.protonvpn.com</span> (Plus / Unlimited / Free). Ключи шифруются в хранилище роутера и не передаются наружу.
+								<RichText text={m.warpscout_proton_custom_import_desc()} />
 							</p>
 						</div>
 					</div>
@@ -1130,29 +1154,29 @@
 							accept=".conf,.txt"
 							multiple
 							class="sr-file-input"
-							aria-label="Выбрать .conf файлы ProtonVPN"
+							aria-label={m.warpscout_proton_custom_files_aria()}
 							onchange={onCustomFilesSelected}
 						/>
 						<Button size="sm" variant="primary" loading={importingCustom} onclick={() => fileInputEl?.click()}>
 							{#snippet iconBefore()}<Plus size={12} />{/snippet}
-							Выбрать .conf файлы (можно несколько)
+							{m.warpscout_proton_custom_files_btn()}
 						</Button>
-						<span class="hint">Страна и сервер определятся автоматически по имени файла или комментариям Proton.</span>
+						<span class="hint">{m.warpscout_proton_custom_files_hint()}</span>
 					</div>
 
 					<div class="custom-paste-form">
 						<div class="row-2">
 							<label class="stack">
-								<span class="label">Название (необязательно)</span>
-								<input class="text" type="text" bind:value={customPasteName} maxlength={64} placeholder="Например, NL Plus #14" />
+								<span class="field-label">{m.warpscout_proton_custom_name_label()}</span>
+								<input class="text" type="text" bind:value={customPasteName} maxlength={64} placeholder={m.warpscout_proton_custom_name_ph()} />
 							</label>
 							<label class="stack">
-								<span class="label">Страна ISO-2 (необязательно)</span>
+								<span class="field-label">{m.warpscout_proton_custom_country_label()}</span>
 								<input class="text mono" type="text" bind:value={customPasteCountry} maxlength={2} placeholder="NL / DE / US" />
 							</label>
 						</div>
 						<label class="stack">
-							<span class="label">Или вставьте текст [Interface] … [Peer] …</span>
+							<span class="field-label">{m.warpscout_proton_custom_paste_label()}</span>
 							<textarea
 								class="conf-textarea mono"
 								rows="5"
@@ -1163,11 +1187,11 @@
 						<div class="custom-paste-actions">
 							{#if customConfigs.length > 0}
 								<Button size="sm" variant="ghost" disabled={importingCustom} onclick={() => (customImportOpen = false)}>
-									Закрыть
+									{m.common_close()}
 								</Button>
 							{/if}
 							<Button size="sm" variant="secondary" loading={importingCustom} disabled={!customPasteConf.trim()} onclick={submitCustomPaste}>
-								Импортировать текст .conf
+								{m.warpscout_proton_custom_paste_btn()}
 							</Button>
 						</div>
 					</div>
@@ -1177,21 +1201,21 @@
 
 		{#if customConfigs.length > 0}
 			<div class="filter-strip">
-				<div class="country-chips" role="group" aria-label="Фильтр личных конфигов по стране">
+				<div class="country-chips" role="group" aria-label={m.warpscout_proton_custom_filter_aria()}>
 					<button
 						type="button"
 						class="country-chip"
 						class:active={customCountryFilter === 'ALL'}
 						onclick={() => (customCountryFilter = 'ALL')}
 					>
-						Все ({customConfigs.length})
+						{m.warpscout_proton_all_count({ count: customConfigs.length })}
 					</button>
 					{#each customCountries as c (c.code)}
 						<button
 							type="button"
 							class="country-chip"
 							class:active={customCountryFilter === c.code}
-							title={countryNameRu(c.code)}
+							title={countryName(c.code)}
 							onclick={() => (customCountryFilter = c.code)}
 						>
 							<span>{countryFlag(c.code)}</span>
@@ -1206,13 +1230,13 @@
 						<Search size={13} />
 						<input
 							type="text"
-							placeholder="Название, страна, IP или адрес…"
+							placeholder={m.warpscout_proton_custom_search_ph()}
 							bind:value={customSearchQuery}
 						/>
 					</label>
 
 					<label class="port-box">
-						<span>Порт</span>
+						<span>{m.warpscout_proton_port_label()}</span>
 						<select class="select-sm mono" bind:value={selectedPort}>
 							{#each ports as pt (pt)}
 								<option value={pt}>{pt}</option>
@@ -1224,11 +1248,11 @@
 						size="sm"
 						variant="primary"
 						disabled={filteredCustomConfigs.length === 0}
-						title="Автоматически подберёт рабочий личный конфиг и включит ротацию"
+						title={m.warpscout_proton_custom_quick_title()}
 						onclick={() => openCreateCustom(null)}
 					>
 						{#snippet iconBefore()}<Zap size={13} />{/snippet}
-						Быстро создать лучший
+						{m.warpscout_proton_quick_create_btn()}
 					</Button>
 				</div>
 			</div>
@@ -1238,18 +1262,18 @@
 					<div class="empty-state">
 						<div class="empty-icon"><KeyRound size={20} /></div>
 						<div class="empty-body">
-							<div class="empty-title">Подходящие личные конфиги не найдены</div>
-							<p class="note">Сбросьте фильтр по стране или поиск, либо добавьте ещё <span class="mono">.conf</span>.</p>
+							<div class="empty-title">{m.warpscout_proton_custom_empty_title()}</div>
+							<p class="note"><RichText text={m.warpscout_proton_custom_empty_hint()} /></p>
 						</div>
 					</div>
 				{:else}
-					<div class="table-wrap">
+					<div class="proton-table-wrap">
 						<table class="servers">
 							<thead>
 								<tr>
-									<th>Конфиг</th>
-									<th>Страна</th>
-									<th class="hide-xs">Локальный IP</th>
+									<th>{m.warpscout_proton_col_config()}</th>
+									<th>{m.warpscout_proton_col_country()}</th>
+									<th class="hide-xs">{m.warpscout_proton_col_local_ip()}</th>
 									<th class="hide-xs">Endpoint</th>
 									<th></th>
 								</tr>
@@ -1261,13 +1285,13 @@
 										<td>
 											{#if editing}
 												<div class="custom-edit-cell">
-													<input class="edit-input" type="text" maxlength={64} bind:value={editCustomName} aria-label="Название конфига" />
+													<input class="edit-input" type="text" maxlength={64} bind:value={editCustomName} aria-label={m.warpscout_proton_edit_name_aria()} />
 												</div>
 											{:else}
 												<div class="srv-main">
 													<span class="srv-name">
 														{cc.name}
-														{#if cc.hasPresharedKey}<span class="psk-tag mono" title="Содержит PresharedKey">PSK</span>{/if}
+														{#if cc.hasPresharedKey}<span class="psk-tag mono" title={m.warpscout_proton_psk_title()}>PSK</span>{/if}
 													</span>
 													{#if cc.serverName && cc.serverName !== cc.name}
 														<span class="srv-city mono">{cc.serverName}</span>
@@ -1277,12 +1301,12 @@
 										</td>
 										<td>
 											{#if editing}
-												<input class="edit-country mono" type="text" maxlength={2} bind:value={editCustomCountry} placeholder="NL" aria-label="Код страны ISO-2" />
+												<input class="edit-country mono" type="text" maxlength={2} bind:value={editCustomCountry} placeholder="NL" aria-label={m.warpscout_proton_edit_country_aria()} />
 											{:else if cc.exitCountry}
 												<span class="geo">
 													<span>{countryFlag(cc.exitCountry)}</span>
 													<span class="mono">{cc.exitCountry}</span>
-													<span class="muted hide-xs">{countryNameRu(cc.exitCountry)}</span>
+													<span class="muted hide-xs">{countryName(cc.exitCountry)}</span>
 												</span>
 											{:else}
 												<span class="muted">—</span>
@@ -1296,39 +1320,39 @@
 													<Button
 														size="sm"
 														variant="primary"
-														title="Сохранить"
+														title={m.common_save()}
 														loading={savingCustomId === cc.id}
 														onclick={() => saveEditCustom(cc)}
 													>
 														<Check size={12} />
 													</Button>
-													<Button size="sm" variant="ghost" title="Отмена" onclick={cancelEditCustom}>
+													<Button size="sm" variant="ghost" title={m.common_cancel()} onclick={cancelEditCustom}>
 														<X size={12} />
 													</Button>
 												{:else}
 													{#if anyProtonTarget}
-														<Button size="sm" variant="secondary" title="Переключить существующий Proton-туннель на этот конфиг" onclick={() => openSwapCustom(cc)}>
+														<Button size="sm" variant="secondary" title={m.warpscout_proton_custom_swap_title()} onclick={() => openSwapCustom(cc)}>
 															{#snippet iconBefore()}<Repeat size={12} />{/snippet}
-															Подменить
+															{m.warpscout_proton_swap_btn()}
 														</Button>
 													{/if}
-													<Button size="sm" variant="outline-primary" title="Создать новый туннель из этого конфига" onclick={() => openCreateCustom(cc)}>
+													<Button size="sm" variant="outline-primary" title={m.warpscout_proton_custom_create_title()} onclick={() => openCreateCustom(cc)}>
 														{#snippet iconBefore()}<Plus size={12} />{/snippet}
-														{anyProtonTarget ? 'Создать' : 'Туннель'}
+														{anyProtonTarget ? m.common_create() : m.warpscout_proton_tunnel_btn()}
 													</Button>
 													<Button
 														size="sm"
 														variant="ghost"
-														title="Скачать адаптированный .conf с MTU 1220"
+														title={m.warpscout_proton_custom_download_title()}
 														loading={exportingId === cc.id}
 														onclick={() => exportCustomConf(cc)}
 													>
 														<Download size={12} />
 													</Button>
-													<Button size="sm" variant="ghost" title="Переименовать или указать страну" onclick={() => startEditCustom(cc)}>
+													<Button size="sm" variant="ghost" title={m.warpscout_proton_custom_edit_title()} onclick={() => startEditCustom(cc)}>
 														<Pencil size={12} />
 													</Button>
-													<Button size="sm" variant="ghost" title="Удалить личный конфиг" onclick={() => (confirmDeleteCustom = cc)}>
+													<Button size="sm" variant="ghost" title={m.warpscout_proton_custom_delete_title()} onclick={() => (confirmDeleteCustom = cc)}>
 														<Trash2 size={12} />
 													</Button>
 												{/if}
@@ -1347,7 +1371,7 @@
 
 <Modal
 	open={createOpen}
-	title="Создать туннель ProtonVPN"
+	title={m.warpscout_proton_modal_create_title()}
 	size="md"
 	onclose={() => {
 		if (!applying) createOpen = false;
@@ -1356,70 +1380,97 @@
 	<div class="modal-body">
 		{#if applying}
 			<div class="apply-progress" role="status" aria-live="polite">
-				<strong>Создаю и запускаю туннель ProtonVPN…</strong>
-				<p class="note">Импортирую конфигурацию и настраиваю маршрут на роутере.</p>
+				<strong>{m.warpscout_proton_modal_creating()}</strong>
+				<p class="note">{m.warpscout_proton_modal_creating_note()}</p>
 			</div>
 		{/if}
 		{#if applyError}<p class="apply-error" role="alert">{applyError}</p>{/if}
 
 		{#if createSource === 'custom' && createCustom}
 			<p class="note">
-				Личный конфиг: <b>{createCustom.name}</b>
-				{#if createCustom.exitCountry}
-					({countryFlag(createCustom.exitCountry)} {countryNameRu(createCustom.exitCountry)})
-				{/if}
-				· <span class="mono">{createCustom.entryIp}:{createPort}</span> · IP <span class="mono">{createCustom.addressV4}</span>
+				<RichText
+					text={m.warpscout_proton_modal_custom_summary({
+						name: createCustom.name,
+						country: createCustom.exitCountry
+							? ` (${countryFlag(createCustom.exitCountry)} ${countryName(createCustom.exitCountry)})`
+							: '',
+						endpoint: `${createCustom.entryIp}:${createPort}`,
+						ip: createCustom.addressV4,
+					})}
+				/>
 			</p>
 		{:else if createSource === 'custom'}
 			<p class="note">
-				Режим: <b>Автовыбор из личных конфигов</b> {createCountry ? `(${countryFlag(createCountry)} ${createCountry})` : '(все загруженные страны)'} — выберет подходящий личный <span class="mono">.conf</span>.
+				<RichText
+					text={m.warpscout_proton_modal_custom_auto({
+						scope: createCountry
+							? `(${countryFlag(createCountry)} ${createCountry})`
+							: m.warpscout_proton_modal_custom_all_countries(),
+					})}
+				/>
 			</p>
 		{:else if createServer}
 			<p class="note">
-				Сервер: <span class="mono">{createServer.name}</span> ({countryFlag(createServer.exitCountry)} {createServer.city || createServer.exitCountry}{#if createServer.pingMs && createServer.pingMs > 0} · {createServer.pingMs} мс{/if} · нагрузка {createServer.load}%)
+				<RichText
+					text={m.warpscout_proton_modal_free_server({
+						name: createServer.name,
+						geo: `${countryFlag(createServer.exitCountry)} ${createServer.city || createServer.exitCountry}`,
+						ping:
+							createServer.pingMs && createServer.pingMs > 0
+								? ` · ${m.warpscout_ms({ ms: createServer.pingMs })}`
+								: '',
+						load: createServer.load,
+					})}
+				/>
 			</p>
 		{:else}
 			<p class="note">
-				Режим: <b>Автовыбор лучшего сервера</b> {createCountry ? `(${countryFlag(createCountry)} ${createCountry})` : '(все страны)'} — будет выбран рабочий сервер с лучшим сочетанием пинга и нагрузки.
+				<RichText
+					text={m.warpscout_proton_modal_free_auto({
+						scope: createCountry
+							? `(${countryFlag(createCountry)} ${createCountry})`
+							: m.warpscout_proton_modal_all_countries(),
+					})}
+				/>
 			</p>
 		{/if}
 
 		{#if hasAddressCollision}
 			<div class="warn-box">
 				<AlertTriangle size={14} />
-				<span>На роутере уже есть туннель с адресом <span class="mono">{targetIpOnly}</span>. Не запускайте два Proton-туннеля с одинаковым IP одновременно (для смены страны удобнее использовать «Подменить»).</span>
+				<span><RichText text={m.warpscout_proton_ip_collision({ ip: targetIpOnly })} /></span>
 			</div>
 		{/if}
 
 		<label class="stack">
-			<span class="label">Название туннеля</span>
+			<span class="field-label">{m.warpscout_proton_tunnel_name()}</span>
 			<input class="text" type="text" bind:value={createName} maxlength={64} />
 		</label>
 
 		<div class="stack">
 			<Dropdown
-				label="Маршрут подключения"
+				label={m.warpscout_proton_route_label()}
 				value={createVia}
 				options={createViaOptions}
 				fullWidth
 				onchange={onCreateViaChange}
 			/>
 			{#if viaLost}
-				<p class="note warn">Выбранный внешний WARP-туннель больше недоступен — выберите другой маршрут или прямое подключение.</p>
+				<p class="note warn">{m.warpscout_proton_via_lost()}</p>
 			{:else if createVia}
-				<span class="hint">Каскад WARP → Proton · MTU 1220 · трафик Proton идёт внутри зашифрованного WARP</span>
+				<span class="hint">{m.warpscout_proton_via_cascade_hint()}</span>
 			{:else if outerWarpTargets.length === 0}
-				<span class="hint">Активных внешних WARP-туннелей нет — подключение пойдёт напрямую через провайдера с AWG-маскировкой.</span>
+				<span class="hint">{m.warpscout_proton_via_no_warp_hint()}</span>
 			{/if}
 		</div>
 
 		<div class="row-2">
 			<div class="stack">
-				<span class="label">Тип туннеля</span>
-				<SegmentedControl value={createMode} options={modeOptions} ariaLabel="Тип туннеля" onchange={(v) => (createMode = v)} />
+				<span class="field-label">{m.warpscout_proton_mode_label()}</span>
+				<SegmentedControl value={createMode} options={modeOptions} ariaLabel={m.warpscout_proton_mode_label()} onchange={(v) => (createMode = v)} />
 			</div>
 			<label class="stack">
-				<span class="label">Порт Endpoint</span>
+				<span class="field-label">{m.warpscout_proton_port_ep_label()}</span>
 				<select class="text mono" bind:value={createPort}>
 					{#each createPortOptions as pt (pt)}
 						<option value={pt}>{pt}</option>
@@ -1429,49 +1480,49 @@
 		</div>
 
 		<div class="stack">
-			<span class="label">Протокол</span>
-			<SegmentedControl value={createProtocol} options={protocolOptions} ariaLabel="Протокол" onchange={onCreateProtocolChange} />
+			<span class="field-label">{m.warpscout_proton_proto_label()}</span>
+			<SegmentedControl value={createProtocol} options={protocolOptions} ariaLabel={m.warpscout_proton_proto_label()} onchange={onCreateProtocolChange} />
 			{#if createVia && createMode === 'native'}
-				<span class="hint">Native WG использует лёгкую AWG-обфускацию ({globalAwg?.jc ?? 4} мусорных пакетов, S1/S2=0, H1–H4=1–4), совместимую с ProtonVPN.</span>
+				<span class="hint">{m.warpscout_proton_native_obf_hint({ jc: globalAwg?.jc ?? 4 })}</span>
 			{/if}
 		</div>
 
 		{#if createProtocol === 'awg' && !supportsAsc3 && createMode !== 'kernel'}
-			<span class="hint">Для {createMode === 'native' ? 'Native WG' : 'Системного'} на этой прошивке используется ASC 2.0.</span>
+			<span class="hint">{m.warpscout_proton_asc2_hint({ mode: createMode === 'native' ? 'Native WG' : m.warpscout_mode_system_short() })}</span>
 		{:else if createProtocol === 'awg' && createMode === 'kernel' && !supportsKernelAwg31 && (globalAwg?.randomTrailers || globalAwg?.disableCookies)}
-			<span class="hint">Модуль ядра &lt; 3.1: флаги AWG 3.1 на интерфейсе будут пропущены.</span>
+			<span class="hint">{m.warpscout_proton_kernel31_hint()}</span>
 		{/if}
 
 		<label class="stack">
-			<span class="label">Макс. пинг, мс (0 = без лимита)</span>
+			<span class="field-label">{m.warpscout_proton_max_rtt_label()}</span>
 			<input class="text mono" type="number" min={LIMITS.maxRttMs.min} max={LIMITS.maxRttMs.max} step="10" bind:value={createMaxRttMs} />
 		</label>
 
 		<div class="stack">
 			<label class="check" class:disabled={autopilotLocked}>
 				<input type="checkbox" bind:checked={createAutopilot} disabled={autopilotLocked} />
-				<span>Сразу включить автопилот (автосмена сервера Proton при падении)</span>
+				<span>{m.warpscout_proton_create_autopilot()}</span>
 			</label>
 			{#if createAutopilot && !autopilotLocked}
 				<label class="check">
 					<input type="checkbox" bind:checked={createPinPort} />
-					<span>Закрепить этот порт в автопилоте (иначе перебирает 51820 → 443 → 4500 → 500)</span>
+					<span>{m.warpscout_proton_pin_port()}</span>
 				</label>
 			{/if}
 			{#if autopilotLocked}
-				<span class="hint">Сохраните или отмените несохранённые правки автопилота, чтобы включить его отсюда.</span>
+				<span class="hint">{m.warpscout_proton_autopilot_locked()}</span>
 			{/if}
 		</div>
 	</div>
 	{#snippet actions()}
-		<Button variant="ghost" onclick={() => (createOpen = false)} disabled={applying}>Отмена</Button>
-		<Button variant="primary" loading={applying} disabled={viaLost} onclick={submitCreate}>Создать</Button>
+		<Button variant="ghost" onclick={() => (createOpen = false)} disabled={applying}>{m.common_cancel()}</Button>
+		<Button variant="primary" loading={applying} disabled={viaLost} onclick={submitCreate}>{m.common_create()}</Button>
 	{/snippet}
 </Modal>
 
 <Modal
 	open={swapOpen}
-	title="Переключить сервер ProtonVPN"
+	title={m.warpscout_proton_modal_swap_title()}
 	size="md"
 	onclose={() => {
 		if (!applying) swapOpen = false;
@@ -1480,28 +1531,42 @@
 	<div class="modal-body">
 		{#if applying}
 			<div class="apply-progress" role="status" aria-live="polite">
-				<strong>Переключаю сервер ProtonVPN…</strong>
-				<p class="note">Обновляю ключ пира и endpoint на интерфейсе роутера.</p>
+				<strong>{m.warpscout_proton_modal_swapping()}</strong>
+				<p class="note">{m.warpscout_proton_modal_swapping_note()}</p>
 			</div>
 		{/if}
 		{#if applyError}<p class="apply-error" role="alert">{applyError}</p>{/if}
 
 		{#if swapSource === 'custom' && swapCustom}
 			<p class="note">
-				Новый личный конфиг: <b>{swapCustom.name}</b>
-				{#if swapCustom.exitCountry}
-					({countryFlag(swapCustom.exitCountry)} {swapCustom.exitCountry})
-				{/if}
-				· <span class="mono">{swapCustom.entryIp}:{swapPort}</span>
+				<RichText
+					text={m.warpscout_proton_modal_swap_custom({
+						name: swapCustom.name,
+						country: swapCustom.exitCountry
+							? ` (${countryFlag(swapCustom.exitCountry)} ${swapCustom.exitCountry})`
+							: '',
+						endpoint: `${swapCustom.entryIp}:${swapPort}`,
+					})}
+				/>
 			</p>
 		{:else if swapServer}
 			<p class="note">
-				Новый сервер: <span class="mono">{swapServer.name}</span> ({countryFlag(swapServer.exitCountry)} {swapServer.city || swapServer.exitCountry}{#if swapServer.pingMs && swapServer.pingMs > 0} · {swapServer.pingMs} мс{/if} · {swapServer.entryIp}:{swapPort})
+				<RichText
+					text={m.warpscout_proton_modal_swap_server({
+						name: swapServer.name,
+						geo: `${countryFlag(swapServer.exitCountry)} ${swapServer.city || swapServer.exitCountry}`,
+						ping:
+							swapServer.pingMs && swapServer.pingMs > 0
+								? ` · ${m.warpscout_ms({ ms: swapServer.pingMs })}`
+								: '',
+						endpoint: `${swapServer.entryIp}:${swapPort}`,
+					})}
+				/>
 			</p>
 		{/if}
 
 		<Dropdown
-			label="Целевой Proton-туннель"
+			label={m.warpscout_proton_swap_target_label()}
 			value={swapTarget}
 			options={swapOptions}
 			fullWidth
@@ -1513,16 +1578,16 @@
 		/>
 
 		{#if !anyProtonTarget}
-			<p class="note warn">Сначала создайте хотя бы один ProtonVPN-туннель.</p>
+			<p class="note warn">{m.warpscout_proton_swap_no_targets()}</p>
 		{:else if swapTargetLost}
-			<p class="note warn">Выбранный Proton-туннель больше недоступен для подмены — выберите другой.</p>
+			<p class="note warn">{m.warpscout_proton_swap_target_lost()}</p>
 		{:else if swapProtoIncompatible}
-			<p class="note warn">Native WG требует протокол AmneziaWG.</p>
+			<p class="note warn">{m.warpscout_proton_swap_proto_incompat()}</p>
 		{/if}
 
 		<div class="row-2">
 			<label class="stack">
-				<span class="label">Порт Endpoint</span>
+				<span class="field-label">{m.warpscout_proton_port_ep_label()}</span>
 				<select class="text mono" bind:value={swapPort}>
 					{#each swapPortOptions as pt (pt)}
 						<option value={pt}>{pt}</option>
@@ -1530,39 +1595,39 @@
 				</select>
 			</label>
 			<div class="stack">
-				<span class="label">Протокол</span>
-				<SegmentedControl value={swapProtocol} options={swapProtocolOptions} ariaLabel="Протокол" onchange={(v) => (swapProtocol = v)} />
+				<span class="field-label">{m.warpscout_proton_proto_label()}</span>
+				<SegmentedControl value={swapProtocol} options={swapProtocolOptions} ariaLabel={m.warpscout_proton_proto_label()} onchange={(v) => (swapProtocol = v)} />
 			</div>
 		</div>
 
 		<div class="stack">
 			<label class="check" class:disabled={autopilotLocked}>
 				<input type="checkbox" bind:checked={swapAutopilot} disabled={autopilotLocked} />
-				<span>Включить автопилот для этого туннеля</span>
+				<span>{m.warpscout_proton_swap_autopilot()}</span>
 			</label>
 			{#if swapAutopilot && !autopilotLocked}
 				<label class="check">
 					<input type="checkbox" bind:checked={swapPinPort} />
-					<span>Закрепить этот порт в автопилоте (иначе перебирает 51820 → 443 → 4500 → 500)</span>
+					<span>{m.warpscout_proton_pin_port()}</span>
 				</label>
 			{/if}
 			{#if autopilotLocked}
-				<span class="hint">Сохраните или отмените несохранённые правки автопилота, чтобы включить его отсюда.</span>
+				<span class="hint">{m.warpscout_proton_autopilot_locked()}</span>
 			{/if}
 		</div>
 	</div>
 	{#snippet actions()}
-		<Button variant="ghost" onclick={() => (swapOpen = false)} disabled={applying}>Отмена</Button>
-		<Button variant="primary" loading={applying} disabled={!swapTargetSelectable || !anyProtonTarget || swapProtoIncompatible} onclick={submitSwap}>Подменить</Button>
+		<Button variant="ghost" onclick={() => (swapOpen = false)} disabled={applying}>{m.common_cancel()}</Button>
+		<Button variant="primary" loading={applying} disabled={!swapTargetSelectable || !anyProtonTarget || swapProtoIncompatible} onclick={submitSwap}>{m.warpscout_proton_swap_btn()}</Button>
 	{/snippet}
 </Modal>
 
 <ConfirmModal
 	open={confirmReissue}
-	title="Перевыпустить ключи ProtonVPN?"
-	message="Будет сгенерирована новая пара ключей и сертификат через warp-api.cfd."
-	secondary="Существующие Proton-туннели со старым ключом могут перестать подключаться."
-	confirmLabel="Перевыпустить"
+	title={m.warpscout_proton_confirm_reissue_title()}
+	message={m.warpscout_proton_confirm_reissue_msg()}
+	secondary={m.warpscout_proton_confirm_reissue_sec()}
+	confirmLabel={m.warpscout_proton_reissue_btn()}
 	variant="danger"
 	{busy}
 	onConfirm={reissueProton}
@@ -1571,10 +1636,10 @@
 
 <ConfirmModal
 	open={confirmDelete}
-	title="Удалить учётную запись ProtonVPN?"
-	message="Ключи и кэш серверов ProtonVPN будут удалены с роутера."
-	secondary="Уже созданные туннели останутся в списке туннелей."
-	confirmLabel="Удалить"
+	title={m.warpscout_proton_confirm_delete_title()}
+	message={m.warpscout_proton_confirm_delete_msg()}
+	secondary={m.warpscout_proton_confirm_delete_sec()}
+	confirmLabel={m.common_delete()}
 	variant="danger"
 	{busy}
 	onConfirm={deleteProton}
@@ -1583,10 +1648,15 @@
 
 <ConfirmModal
 	open={!!confirmDeleteCustom}
-	title="Удалить личный конфиг?"
-	message={confirmDeleteCustom ? `Конфиг «${confirmDeleteCustom.name}» (${confirmDeleteCustom.endpoint}) будет удалён из хранилища.` : ''}
-	secondary="Уже созданные на роутере туннели удалены не будут."
-	confirmLabel="Удалить"
+	title={m.warpscout_proton_confirm_delete_custom_title()}
+	message={confirmDeleteCustom
+		? m.warpscout_proton_confirm_delete_custom_msg({
+				name: confirmDeleteCustom.name,
+				endpoint: confirmDeleteCustom.endpoint,
+			})
+		: ''}
+	secondary={m.warpscout_proton_confirm_delete_custom_sec()}
+	confirmLabel={m.common_delete()}
 	variant="danger"
 	{busy}
 	onConfirm={deleteCustomConfig}
@@ -1846,7 +1916,7 @@
 		color: var(--color-text-primary);
 		font-size: 0.78rem;
 	}
-	.table-wrap {
+	.proton-table-wrap {
 		max-height: 22rem;
 		overflow: auto;
 		border: 1px solid var(--color-border);
@@ -1984,7 +2054,7 @@
 		opacity: 0.6;
 		cursor: not-allowed;
 	}
-	.label {
+	.field-label {
 		font-size: 0.74rem;
 		font-weight: 500;
 		color: var(--color-text-secondary);

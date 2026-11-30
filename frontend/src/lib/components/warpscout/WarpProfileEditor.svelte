@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { Dropdown, SegmentedControl } from '$lib/components/ui';
+	import RichText from '$lib/components/ui/RichText.svelte';
 	import type { DropdownOption, SegmentedOption } from '$lib/components/ui';
 	import type { ProtonSource, WarpProfile, WarpTargetMode, WarpTunnelRef } from '$lib/types/warpscout';
 	import WarpFiltersEditor from './WarpFiltersEditor.svelte';
@@ -22,10 +23,10 @@
 		protonCustomCount = 0,
 	}: Props = $props();
 
-	const protonSourceOptions: SegmentedOption<ProtonSource>[] = [
-		{ value: 'free', label: 'Бесплатный (Free)' },
-		{ value: 'custom', label: 'Мои конфиги' },
-	];
+	const protonSourceOptions = $derived<SegmentedOption<ProtonSource>[]>([
+		{ value: 'free', label: m.warpscout_proton_source_free() },
+		{ value: 'custom', label: m.warpscout_proton_source_custom() },
+	]);
 
 	const MODE_ORDER: WarpTargetMode[] = ['kernel', 'native', 'system'];
 
@@ -140,11 +141,11 @@
 	{#if isProtonProfile}
 		<div class="proton-source-box">
 			<div class="proton-source-head">
-				<span class="proton-source-label">Источник ProtonVPN</span>
+				<span class="proton-source-label">{m.warpscout_proton_source_label()}</span>
 				<SegmentedControl
 					value={profile.protonSource || 'free'}
 					options={protonSourceOptions}
-					ariaLabel="Источник ProtonVPN"
+					ariaLabel={m.warpscout_proton_source_label()}
 					onchange={(v) => {
 						if (selectedTarget?.isProton && !selectedTarget?.isWarp) {
 							profile.provider = 'proton';
@@ -156,14 +157,14 @@
 			<p class="proton-source-hint">
 				{#if (profile.protonSource || 'free') === 'custom'}
 					{#if protonCustomCount > 0}
-						Загружено личных конфигов: <b>{protonCustomCount}</b>. Автопилот переключает сохранённые .conf (включая ключи и адреса) и резервные порты Proton.
+						<RichText text={m.warpscout_proton_source_hint_custom_loaded({ count: protonCustomCount })} />
 					{:else}
-						Личные .conf не добавлены — загрузите их в блоке «ProtonVPN через WARP → Мои конфиги».
+						{m.warpscout_proton_source_hint_custom_empty()}
 					{/if}
 				{:else if !hasProtonFree}
-					Free-сессия не подключена — подключите её в блоке «ProtonVPN через WARP» или выберите «Мои конфиги».
+					{m.warpscout_proton_source_hint_free_missing()}
 				{:else}
-					Используется автоматическая ротация серверов ProtonVPN Free.
+					{m.warpscout_proton_source_hint_free_ok()}
 				{/if}
 			</p>
 		</div>

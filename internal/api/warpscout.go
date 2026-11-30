@@ -2445,6 +2445,14 @@ func parseOptionalJSON[T any](w http.ResponseWriter, r *http.Request) (T, bool) 
 }
 
 // ProtonConnect — подключение или восстановление сессии ProtonVPN Free и загрузка серверов.
+//
+//	@Summary	Connect ProtonVPN Free session and fetch servers
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/proton/connect [post]
 func (h *WarpScoutHandler) ProtonConnect(w http.ResponseWriter, r *http.Request) {
 	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)
 	if !ok {
@@ -2460,6 +2468,14 @@ func (h *WarpScoutHandler) ProtonConnect(w http.ResponseWriter, r *http.Request)
 }
 
 // ProtonServers — обновление списка серверов ProtonVPN.
+//
+//	@Summary	Refresh ProtonVPN Free server list
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/proton/servers [post]
 func (h *WarpScoutHandler) ProtonServers(w http.ResponseWriter, r *http.Request) {
 	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)
 	if !ok {
@@ -2475,6 +2491,14 @@ func (h *WarpScoutHandler) ProtonServers(w http.ResponseWriter, r *http.Request)
 }
 
 // ProtonPing — замер ICMP-пинга кэшированных серверов ProtonVPN через выбранный маршрут.
+//
+//	@Summary	Ping cached ProtonVPN servers via ICMP
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/proton/ping [post]
 func (h *WarpScoutHandler) ProtonPing(w http.ResponseWriter, r *http.Request) {
 	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)
 	if !ok {
@@ -2490,6 +2514,14 @@ func (h *WarpScoutHandler) ProtonPing(w http.ResponseWriter, r *http.Request) {
 }
 
 // ProtonReissue — перевыпуск ключей и сертификата ProtonVPN Free.
+//
+//	@Summary	Reissue ProtonVPN Free keys and certificate
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/proton/reissue [post]
 func (h *WarpScoutHandler) ProtonReissue(w http.ResponseWriter, r *http.Request) {
 	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)
 	if !ok {
@@ -2505,6 +2537,13 @@ func (h *WarpScoutHandler) ProtonReissue(w http.ResponseWriter, r *http.Request)
 }
 
 // ProtonDelete — удаление учётной записи ProtonVPN и кэша серверов.
+//
+//	@Summary	Delete ProtonVPN account and cached servers
+//	@Tags		warpscout
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/proton/delete [post]
 func (h *WarpScoutHandler) ProtonDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.MethodNotAllowed(w)
@@ -2518,6 +2557,14 @@ func (h *WarpScoutHandler) ProtonDelete(w http.ResponseWriter, r *http.Request) 
 }
 
 // ProtonApply — создание или смена сервера ProtonVPN.
+//
+//	@Summary	Create or switch ProtonVPN tunnel server
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/proton/apply [post]
 func (h *WarpScoutHandler) ProtonApply(w http.ResponseWriter, r *http.Request) {
 	req, ok := parseJSON[warpscout.ProtonApplyRequest](w, r, http.MethodPost)
 	if !ok {
@@ -2533,6 +2580,14 @@ func (h *WarpScoutHandler) ProtonApply(w http.ResponseWriter, r *http.Request) {
 }
 
 // ProtonExport — экспорт .conf для сервера ProtonVPN.
+//
+//	@Summary	Export ProtonVPN server .conf
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/proton/export [post]
 func (h *WarpScoutHandler) ProtonExport(w http.ResponseWriter, r *http.Request) {
 	req, ok := parseJSON[warpscout.ProtonExportRequest](w, r, http.MethodPost)
 	if !ok {
@@ -2547,6 +2602,14 @@ func (h *WarpScoutHandler) ProtonExport(w http.ResponseWriter, r *http.Request) 
 }
 
 // ProtonCustomImport — импорт одного или нескольких личных .conf конфигов ProtonVPN.
+//
+//	@Summary	Import personal ProtonVPN .conf configs
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/proton/custom/import [post]
 func (h *WarpScoutHandler) ProtonCustomImport(w http.ResponseWriter, r *http.Request) {
 	req, ok := parseJSON[warpscout.ProtonCustomImportRequest](w, r, http.MethodPost)
 	if !ok {
@@ -2561,6 +2624,14 @@ func (h *WarpScoutHandler) ProtonCustomImport(w http.ResponseWriter, r *http.Req
 }
 
 // ProtonCustomUpdate — переименование или смена страны личного .conf конфига ProtonVPN.
+//
+//	@Summary	Update personal ProtonVPN .conf config metadata
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/proton/custom/update [post]
 func (h *WarpScoutHandler) ProtonCustomUpdate(w http.ResponseWriter, r *http.Request) {
 	req, ok := parseJSON[warpscout.ProtonCustomUpdateRequest](w, r, http.MethodPost)
 	if !ok {
@@ -2575,6 +2646,14 @@ func (h *WarpScoutHandler) ProtonCustomUpdate(w http.ResponseWriter, r *http.Req
 }
 
 // ProtonCustomDelete — удаление личного .conf конфига ProtonVPN из пула или сброс повреждённых записей.
+//
+//	@Summary	Delete personal ProtonVPN .conf config
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/proton/custom/delete [post]
 func (h *WarpScoutHandler) ProtonCustomDelete(w http.ResponseWriter, r *http.Request) {
 	req, ok := parseJSON[warpscout.ProtonCustomDeleteRequest](w, r, http.MethodPost)
 	if !ok {

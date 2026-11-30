@@ -264,7 +264,10 @@
 		{ value: 'warp', label: 'WARP (Cloudflare)' },
 		{
 			value: 'proton',
-			label: protonSummaryCount > 0 ? `Proton через WARP (${protonSummaryCount})` : 'Proton через WARP',
+			label:
+				protonSummaryCount > 0
+					? m.warpscout_provider_proton_count({ count: protonSummaryCount })
+					: m.warpscout_provider_proton(),
 		},
 	]);
 
@@ -277,8 +280,8 @@
 			label:
 				scannerProvider === 'proton'
 					? protonSummaryCount > 0
-						? `ProtonVPN (${protonSummaryCount})`
-						: 'ProtonVPN'
+						? m.warpscout_mobile_proton_count({ count: protonSummaryCount })
+						: m.warpscout_mobile_proton()
 					: scanHitsCount > 0
 						? `${m.warpscout_radar_title()} (${scanHitsCount})`
 						: m.warpscout_radar_title(),
@@ -396,7 +399,7 @@
 					<SegmentedControl
 						value={scannerProvider}
 						options={providerOptions}
-						ariaLabel="Провайдер сканера"
+						ariaLabel={m.warpscout_provider_aria()}
 						onchange={(v) => (scannerProvider = v)}
 					/>
 				</div>
