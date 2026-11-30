@@ -14,7 +14,7 @@
 	import { bindInterfaceLabel, directBindChoices } from '$lib/utils/bindInterface';
 	import DesyncOutboundFields from './DesyncOutboundFields.svelte';
 	import DesyncTools from './DesyncTools.svelte';
-	import { desyncDraftFrom, desyncFieldsFrom } from './desyncDraft';
+	import { applyDesyncPreset, desyncDraftFrom, desyncFieldsFrom } from './desyncDraft';
 
 	// Only urltest, fallback and selector are offered for new groups —
 	// `loadbalance` was removed in sing-box 1.13+ and FATALs on startup if
@@ -60,6 +60,12 @@
 	let desyncDraft = $state(desyncDraftFrom(outbound?.type === 'desync' ? outbound : undefined));
 	// svelte-ignore state_referenced_locally
 	const initialDesync = JSON.stringify(desyncDraft);
+	let strategyCleared = $state(false);
+	function applyPreset(f: { preset: string; mode?: string }): void {
+		const r = applyDesyncPreset(desyncDraft, f);
+		desyncDraft = r.draft;
+		strategyCleared = r.strategyCleared;
+	}
 	// Одна сборка для save и для пробы: проба гоняет ровно то, что сохранится.
 	function buildDesync(): SingboxRouterOutbound {
 		return { type: 'desync', tag: tag.trim() || 'desync-probe', ...desyncFieldsFrom(desyncDraft) };
@@ -448,11 +454,15 @@
 		{/if}
 
 		{#if type === 'desync'}
-			<DesyncOutboundFields bind:draft={desyncDraft} />
+			<DesyncOutboundFields
+				bind:draft={desyncDraft}
+				onProfile={(preset) => applyPreset({ preset })}
+				{strategyCleared}
+			/>
 			<DesyncTools
 				build={buildDesync}
 				savedTag={outbound?.type === 'desync' ? outbound.tag : undefined}
-				onApply={(f) => (desyncDraft = desyncDraftFrom(f))}
+				onApply={applyPreset}
 			/>
 		{/if}
 

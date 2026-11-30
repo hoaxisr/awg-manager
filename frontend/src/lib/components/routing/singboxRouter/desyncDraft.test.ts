@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SingboxRouterDesyncFields } from '$lib/types';
-import { desyncDraftFrom, desyncFieldsFrom, shortStrategy } from './desyncDraft';
+import { applyDesyncPreset, desyncDraftFrom, desyncFieldsFrom, shortStrategy } from './desyncDraft';
 
 describe('desyncDraft', () => {
 	it('new outbound defaults to preset auto only', () => {
@@ -62,5 +62,35 @@ describe('shortStrategy', () => {
 	it('укорачивает хеш и не трогает прочее', () => {
 		expect(shortStrategy('multi_split:0123456789abcdef0123456789abcdef')).toBe('multi_split·012345');
 		expect(shortStrategy('split')).toBe('split');
+	});
+});
+
+describe('applyDesyncPreset', () => {
+	const udp = {
+		udp_mode: 'quic', udp_ttl: 4, udp_repeats: 2, quic_desync: false,
+		quic_repeats: 0, quic_split_pos: 'sni+1', quic_order: 'reverse',
+	};
+
+	// Цепочка профиля несовместима с TCP-полями формы, Adaptive и strategy.
+	it('keeps only UDP and QUIC settings', () => {
+		const draft = desyncDraftFrom({
+			preset: 'auto', mode: 'fake_split', split_pos: 'midsld', fake_sni: 'a.ru', ttl: 4,
+			repeats: 2, fooling: 'badseq', autottl: true, tlsrec_first: true, auto_tune: true,
+			adaptive: { max_attempts: 3 }, strategy: 'seqovl=1', http_mod: 'hcsmix', ...udp,
+		});
+		const r = applyDesyncPreset(draft, { preset: 'zapret-7' });
+		expect(desyncFieldsFrom(r.draft)).toEqual({ preset: 'zapret-7', ...udp });
+		expect(r.strategyCleared).toBe(true);
+	});
+
+	it('keeps the mode of a scan row and reports nothing without strategy', () => {
+		const r = applyDesyncPreset(desyncDraftFrom(), { preset: 'custom', mode: 'none' });
+		expect(desyncFieldsFrom(r.draft)).toEqual({ preset: 'custom', mode: 'none' });
+		expect(r.strategyCleared).toBe(false);
+	});
+
+	it('round-trips a saved zapret profile with UDP settings', () => {
+		const src = { preset: 'zapret-7', udp_mode: 'quic', udp_ttl: 4 };
+		expect(desyncFieldsFrom(desyncDraftFrom(src))).toEqual(src);
 	});
 });

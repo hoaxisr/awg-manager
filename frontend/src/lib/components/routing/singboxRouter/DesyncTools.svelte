@@ -4,15 +4,16 @@
 	import { api } from '$lib/api/client';
 	import { formatRelativeTime } from '$lib/utils/format';
 	import { shortStrategy } from './desyncDraft';
-	import type { SingboxDesyncDiagnostics, SingboxDesyncProbeResult, SingboxDesyncScanRow, SingboxRouterDesyncFields, SingboxRouterOutbound } from '$lib/types';
+	import DesyncScan from './DesyncScan.svelte';
+	import type { SingboxDesyncDiagnostics, SingboxDesyncProbeResult, SingboxRouterOutbound } from '$lib/types';
 
 	interface Props {
 		/** Outbound из текущей формы (несохранённой); бросает на неверном вводе. */
 		build: () => SingboxRouterOutbound;
 		/** Тег сохранённого outbound'а — для диагностики обучения в работающем sing-box. */
 		savedTag?: string;
-		/** Подставить в форму режим, выбранный по итогам «Подобрать». */
-		onApply: (fields: SingboxRouterDesyncFields) => void;
+		/** Подставить в форму пресет, выбранный по итогам «Подобрать». */
+		onApply: (fields: { preset: string; mode?: string }) => void;
 	}
 	let { build, savedTag, onApply }: Props = $props();
 
@@ -36,22 +37,6 @@
 			probeError = (e as Error).message;
 		} finally {
 			probing = false;
-		}
-	}
-
-	let scanning = $state(false);
-	let scan = $state<SingboxDesyncScanRow[] | null>(null);
-
-	async function runScan(): Promise<void> {
-		scanning = true;
-		probeError = '';
-		scan = null;
-		try {
-			scan = await api.singboxRouterDesyncScan(build(), target.trim(), protocol);
-		} catch (e) {
-			probeError = (e as Error).message;
-		} finally {
-			scanning = false;
 		}
 	}
 
@@ -101,11 +86,8 @@
 		</div>
 	</div>
 	<div class="probe-actions">
-		<Button variant="secondary" size="sm" onclick={runProbe} disabled={probing || scanning || !target.trim()} loading={probing} type="button">
+		<Button variant="secondary" size="sm" onclick={runProbe} disabled={probing || !target.trim()} loading={probing} type="button">
 			{m.routing_desync_probe_run()}
-		</Button>
-		<Button variant="secondary" size="sm" onclick={runScan} disabled={probing || scanning || !target.trim()} loading={scanning} type="button">
-			{m.routing_desync_scan_run()}
 		</Button>
 	</div>
 	{#if probeError}<div class="error">{probeError}</div>{/if}
@@ -117,37 +99,13 @@
 			{:else}
 				{m.routing_desync_probe_fail({ error: probe.error ?? '' })}
 			{/if}
+			{#if probe.redirect_url}· → {probe.redirect_url}{/if}
 		</div>
-	{/if}
-	{#if scan}
-		<table class="diag-table">
-			<thead>
-				<tr><th>{m.routing_desync_scan_mode()}</th><th>{m.routing_desync_scan_result()}</th><th></th></tr>
-			</thead>
-			<tbody>
-				{#each scan as row (row.label)}
-					<tr>
-						<td class="mono">{row.label}</td>
-						<td class:ok-text={row.result.success} class:fail-text={!row.result.success}>
-							{row.result.success
-								? `${row.result.latency_ms.toFixed(0)} ${m.routing_desync_ms()}${row.result.status ? ` · HTTP ${row.result.status}` : ''}`
-								: row.result.error}
-						</td>
-						<td class="apply-cell">
-							{#if row.result.success}
-								<Button variant="ghost" size="sm" type="button" onclick={() => onApply({ preset: row.preset, ...(row.mode ? { mode: row.mode } : {}) })}>
-									{m.routing_desync_scan_apply()}
-								</Button>
-							{/if}
-						</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
-		<div class="type-hint">{m.routing_desync_scan_hint()}</div>
 	{/if}
 	<div class="type-hint">{m.routing_desync_probe_hint()}</div>
 </div>
+
+<DesyncScan {build} target={target.trim()} {protocol} {onApply} />
 
 {#if savedTag}
 	<div class="form-section form-section-divided">
@@ -219,19 +177,6 @@
 		display: flex;
 		gap: 0.5rem;
 		flex-wrap: wrap;
-	}
-
-	.ok-text {
-		color: var(--color-success);
-	}
-
-	.fail-text {
-		color: var(--color-error);
-	}
-
-	.apply-cell {
-		width: 7rem;
-		text-align: right;
 	}
 
 	.diag-summary {

@@ -155,3 +155,18 @@ export function desyncFieldsFrom(d: DesyncDraft): DesyncSource {
 	// undefined при JSON.stringify выпадает сам; чистим и для сравнения черновиков.
 	return JSON.parse(JSON.stringify(out));
 }
+
+const UDP_KEYS = ['udp_mode', 'udp_ttl', 'udp_repeats', 'quic_desync', 'quic_repeats', 'quic_split_pos', 'quic_order'] as const;
+
+/**
+ * Выбор пресета целиком: TCP-поля, Adaptive и strategy сбрасываются (с цепочкой
+ * zapret-N форк их отвергает), настройки UDP/QUIC остаются.
+ */
+export function applyDesyncPreset(
+	d: DesyncDraft,
+	f: { preset: string; mode?: string },
+): { draft: DesyncDraft; strategyCleared: boolean } {
+	const draft = desyncDraftFrom({ preset: f.preset, mode: f.mode });
+	for (const key of UDP_KEYS) Object.assign(draft, { [key]: d[key] });
+	return { draft, strategyCleared: d.strategy.trim() !== '' };
+}
