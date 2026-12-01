@@ -1956,6 +1956,12 @@ func (s *ServiceImpl) disableTProxyLocked(ctx context.Context, persistDisabled b
 }
 
 func (s *ServiceImpl) Reconcile(ctx context.Context) error {
+	_, err := s.reconcileIfIdle(ctx)
+	return err
+}
+
+// reconcileIfIdle — проход Reconcile; ran=false: идёт чужой переход, пропущен.
+func (s *ServiceImpl) reconcileIfIdle(ctx context.Context) (bool, error) {
 	// A routing-mode switch (SwitchRoutingMode) holds transitionMu across its
 	// Disable→persist→Enable sequence, during which the persisted state is
 	// transiently half-flipped. Reconcile is a periodic heal — if a switch is in
@@ -1963,10 +1969,14 @@ func (s *ServiceImpl) Reconcile(ctx context.Context) error {
 	// switch's own (possibly rolling-back) Enable/Disable. TryLock: never block the
 	// scheduler; just defer the heal one tick.
 	if !s.transitionMu.TryLock() {
-		return nil
+		return false, nil
 	}
 	defer s.transitionMu.Unlock()
+	return true, s.reconcileLocked(ctx)
+}
 
+// reconcileLocked — тело Reconcile. Вызывать под transitionMu.
+func (s *ServiceImpl) reconcileLocked(ctx context.Context) error {
 	// Get, а не Load: Reconcile зовётся планировщиком раз в 30 с, а Load
 	// читает файл с флеша под пишущим локом. Читаем поле-структуру, map-полей
 	// живого объекта не касаемся.
