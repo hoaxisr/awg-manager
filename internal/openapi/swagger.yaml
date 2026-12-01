@@ -8551,6 +8551,8 @@ definitions:
           PackageVersion is the installed opkg package version; UpdateAvailable
           means it is below the awg-manager version the satellite ships with.
         type: string
+      pauseReason:
+        type: string
       protocols:
         items:
           type: string

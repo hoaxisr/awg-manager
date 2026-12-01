@@ -220,6 +220,19 @@ func TestGetStatusIgnoresSatelliteTables(t *testing.T) {
 	}
 }
 
+func TestGetStatusParsesPauseReason(t *testing.T) {
+	sat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"captureActive":false,"capturePaused":true,"pauseReason":"sing-box"}`))
+	}))
+	defer sat.Close()
+	s, _ := testService(t)
+	s.statusAddr = strings.TrimPrefix(sat.URL, "http://")
+	st := s.GetStatus(context.Background())
+	if !st.CapturePaused || st.PauseReason != "sing-box" {
+		t.Fatalf("pause status=%+v", st)
+	}
+}
+
 func TestGetStatusSetupRequired(t *testing.T) {
 	sat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"setupRequired":true}`))

@@ -131,6 +131,7 @@ type Status struct {
 
 	CaptureActive bool     `json:"captureActive,omitempty"`
 	CapturePaused bool     `json:"capturePaused,omitempty"`
+	PauseReason   string   `json:"pauseReason,omitempty"`
 	Protocols     []string `json:"protocols"`
 
 	// TargetInterface is the shared interface of tunnel probes and new
@@ -168,6 +169,7 @@ type satelliteSnapshot struct {
 	Version           string        `json:"version"`
 	CaptureActive     bool          `json:"captureActive"`
 	CapturePaused     bool          `json:"capturePaused"`
+	PauseReason       string        `json:"pauseReason"`
 	Protocols         []string      `json:"protocols"`
 	TargetInterface   string        `json:"targetInterface"`
 	TargetOutbound    string        `json:"targetOutbound"`
@@ -507,6 +509,7 @@ func (s *Service) GetStatus(ctx context.Context) Status {
 		st.Version = snap.Version
 		st.CaptureActive = snap.CaptureActive
 		st.CapturePaused = snap.CapturePaused
+		st.PauseReason = snap.PauseReason
 		st.Protocols = nonNil(snap.Protocols)
 		st.TargetInterface = snap.TargetInterface
 		st.TargetOutbound = snap.TargetOutbound

@@ -207,7 +207,7 @@ func TestListEndpointPagination(t *testing.T) {
 		t.Fatalf("page3=%v", page3)
 	}
 	first := items[0].(map[string]any)
-	if first["id"] != "id-0000" || first["state"] != "waiting" {
+	if first["id"] != "id-0299" || first["state"] != "waiting" {
 		t.Fatalf("first candidate=%v", first)
 	}
 

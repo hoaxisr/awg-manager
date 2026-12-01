@@ -31,6 +31,27 @@ func TestClientEnvelopeAndBearer(t *testing.T) {
 	}
 }
 
+func TestSingboxStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/singbox/status" {
+			t.Errorf("path=%s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data":    map[string]bool{"installed": true, "running": true},
+		})
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := client.SingboxStatus(context.Background())
+	if err != nil || !status.Installed || !status.Running {
+		t.Fatalf("status=%+v err=%v", status, err)
+	}
+}
+
 func TestClientPreservesAWGMError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusConflict)

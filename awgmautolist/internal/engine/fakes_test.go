@@ -19,6 +19,34 @@ import (
 	"github.com/hoaxisr/awg-manager/awgmautolist/internal/store"
 )
 
+// fakeSingbox provides deterministic dependency states to the monitor.
+type fakeSingbox struct {
+	mu     sync.Mutex
+	status awgm.SingboxStatus
+	err    error
+	calls  int
+}
+
+func (f *fakeSingbox) SingboxStatus(context.Context) (awgm.SingboxStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.status, f.err
+}
+
+func (f *fakeSingbox) set(status awgm.SingboxStatus) {
+	f.mu.Lock()
+	f.status = status
+	f.err = nil
+	f.mu.Unlock()
+}
+
+func (f *fakeSingbox) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
 // fakeCapture records lifecycle transitions; Start is counted so tests can
 // assert fresh generations after pause/resume.
 type fakeCapture struct {
@@ -373,9 +401,9 @@ type testHarness struct {
 	writer   *fakeWriter
 }
 
-func newHarness(t *testing.T, configure func(*config.Config)) *testHarness {
+func newHarness(t *testing.T, configure func(*config.Config), singbox ...Singbox) *testHarness {
 	t.Helper()
-	return newHarnessWithTunnel(t, configure, true)
+	return newHarnessWithTunnel(t, configure, true, singbox...)
 }
 
 // newSetupHarness builds an engine whose config has no targetInterface: Start
@@ -385,7 +413,7 @@ func newSetupHarness(t *testing.T, configure func(*config.Config)) *testHarness 
 	return newHarnessWithTunnel(t, configure, false)
 }
 
-func newHarnessWithTunnel(t *testing.T, configure func(*config.Config), testTunnel bool) *testHarness {
+func newHarnessWithTunnel(t *testing.T, configure func(*config.Config), testTunnel bool, singbox ...Singbox) *testHarness {
 	t.Helper()
 	cfgStore := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
 	if _, err := cfgStore.Load(); err != nil {
@@ -430,6 +458,9 @@ func newHarnessWithTunnel(t *testing.T, configure func(*config.Config), testTunn
 			return cap
 		},
 		Logger: log.New(&discardWriter{}, "", 0),
+	}
+	if len(singbox) > 0 {
+		engineDeps.Singbox = singbox[0]
 	}
 	eng := New(engineDeps)
 	if err := eng.Start(context.Background()); err != nil {

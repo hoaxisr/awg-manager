@@ -49,6 +49,10 @@ type Routes interface {
 	Resolve(context.Context) (awgm.DirectPath, error)
 }
 
+type Singbox interface {
+	SingboxStatus(context.Context) (awgm.SingboxStatus, error)
+}
+
 type Capture interface {
 	Start(context.Context) error
 	Pause() error
@@ -64,6 +68,7 @@ type Dependencies struct {
 	Coverage       Coverage
 	Probes         Probes
 	Routes         Routes
+	Singbox        Singbox
 	Writer         Writer
 	CaptureFactory CaptureFactory
 	Logger         *log.Logger
