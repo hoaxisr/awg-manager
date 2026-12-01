@@ -10612,5 +10612,21 @@
 	"servers_ext_wiz_s2_public_ip_cgnat_mismatch_generic": "Внимание: роутер находится за серым IP / CGNAT. Режим «Белый IP» сработает только при внешнем пробросе портов до роутера.",
 	"servers_ext_wiz_s2_switch_private_ip": "Переключиться на «Серый IP / CGNAT»",
 	"servers_ext_wiz_s2_public_ip_confirm_behind_nat": "У меня настроен внешний проброс портов до роутера (DMZ / роутер выше / VPS) — продолжить в режиме «Белый IP»",
-	"firc_router_view_journal": "Журнал"
+	"firc_router_view_journal": "Журнал",
+	"diag_tab_keendns": "KeenDNS",
+	"keendns_cloud_title": "Облако Keenetic через туннель",
+	"keendns_cloud_hint": "Облачный трафик самого роутера — удалённый доступ по имени KeenDNS в облачном режиме, приложение, обновления — идёт через выбранный туннель. Устройства сети это не затрагивает.",
+	"keendns_cloud_iface_label": "Туннель",
+	"keendns_cloud_iface_placeholder": "— Выберите туннель —",
+	"keendns_cloud_iface_down": "не подключён",
+	"keendns_cloud_pick_first": "Сначала выберите туннель",
+	"keendns_cloud_reconnect_hint": "Облако переподключится. Доступ по имени KeenDNS может вернуться через несколько минут.",
+	"keendns_cloud_state": "Состояние",
+	"keendns_cloud_state_off": "Выключено",
+	"keendns_cloud_state_active": "Через туннель",
+	"keendns_cloud_state_fallback": "Туннель не подключён — напрямую",
+	"keendns_cloud_addresses": "Адресов облака",
+	"keendns_cloud_updated": "Обновлено",
+	"keendns_cloud_error": "Ошибка",
+	"keendns_cloud_fallback_note": "Если туннель отключится, облако пойдёт основным каналом и вернётся в туннель, когда он поднимется. Туннель, который подключён, но не пропускает трафик, так не распознаётся."
 }

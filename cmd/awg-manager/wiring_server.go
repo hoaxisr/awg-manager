@@ -897,6 +897,7 @@ func (a *app) setupShutdown() {
 	a.monitoringService.Start(a.shutdownCtx)
 	a.startIngressRuntimeWatch(a.shutdownCtx)
 	a.retireLegacyUplink()
+	a.setupKeenDNSCloud()
 	// Прокси-рантайм. Точка встраивания выбрана здесь, а не сразу за
 	// присвоением a.routerSvc: ingress-адаптер сервера действительно требует
 	// готового router-сервиса, но замыкания проводки держат ДОЛГОЖИВУЩИЙ

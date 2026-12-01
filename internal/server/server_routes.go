@@ -893,6 +893,9 @@ func (s *Server) registerDiagnosticsRoutes(mux *http.ServeMux, h *routeHandlers)
 	mux.HandleFunc("/api/diagnostics/result", h.guarded(h.diagHandler.Result))
 	mux.HandleFunc("/api/diagnostics/stream", h.guarded(h.diagHandler.Stream))
 	mux.HandleFunc("/api/tunnels/orphans/delete", h.guarded(h.orphanIfaceHandler.Delete))
+	if s.keendnsCloudHandler != nil {
+		mux.HandleFunc("/api/keendns-cloud", h.guarded(s.keendnsCloudHandler.Handle))
+	}
 	if h.foreignIfaceHandler != nil {
 		mux.HandleFunc("/api/interfaces/foreign/candidates", h.guarded(h.foreignIfaceHandler.Candidates))
 		mux.HandleFunc("/api/interfaces/foreign/mark", h.guarded(h.foreignIfaceHandler.Mark))

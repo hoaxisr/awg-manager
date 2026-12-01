@@ -10208,5 +10208,21 @@
 	"servers_ext_wiz_s2_public_ip_cgnat_mismatch_generic": "Warning: the router is behind a private IP / CGNAT. Public IP mode works only if ports are forwarded to the router upstream.",
 	"servers_ext_wiz_s2_switch_private_ip": "Switch to \"Private IP / CGNAT\"",
 	"servers_ext_wiz_s2_public_ip_confirm_behind_nat": "I have external port forwarding configured to the router (DMZ / upstream router / VPS) — continue in Public IP mode",
-	"firc_router_view_journal": "Journal"
+	"firc_router_view_journal": "Journal",
+	"diag_tab_keendns": "KeenDNS",
+	"keendns_cloud_title": "Keenetic cloud via tunnel",
+	"keendns_cloud_hint": "The router's own cloud traffic — KeenDNS remote access in cloud mode, the app, updates — goes through the selected tunnel. Devices on the network are not affected.",
+	"keendns_cloud_iface_label": "Tunnel",
+	"keendns_cloud_iface_placeholder": "— Select a tunnel —",
+	"keendns_cloud_iface_down": "not connected",
+	"keendns_cloud_pick_first": "Select a tunnel first",
+	"keendns_cloud_reconnect_hint": "The cloud reconnects. KeenDNS remote access may take a few minutes to come back.",
+	"keendns_cloud_state": "State",
+	"keendns_cloud_state_off": "Off",
+	"keendns_cloud_state_active": "Via tunnel",
+	"keendns_cloud_state_fallback": "Tunnel down — direct",
+	"keendns_cloud_addresses": "Cloud addresses",
+	"keendns_cloud_updated": "Updated",
+	"keendns_cloud_error": "Error",
+	"keendns_cloud_fallback_note": "If the tunnel goes down, the cloud uses the main connection and returns to the tunnel when it is back up. A tunnel that is connected but passes no traffic is not detected."
 }

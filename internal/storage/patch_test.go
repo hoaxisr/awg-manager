@@ -330,6 +330,9 @@ func containsSubstr(s, sub string) bool {
 var nonPatchableSettings = map[string]struct{}{
 	"serverInterfaceMeta": {},
 	"serverPeerSecrets":   {},
+	// keenDnsCloud правится только через PUT /api/keendns-cloud: сохранение
+	// без применения правил оставило бы роутер в другом состоянии.
+	"keenDnsCloud": {},
 	// fakeip is backend-managed fakeip-tun operational state written ONLY via
 	// SettingsStore.SetOpkgTunState (the single-writer lifecycle). Exposing it on
 	// the generic PATCH surface would let an authenticated client PUT clobber

@@ -57,6 +57,8 @@ const (
 	// конфиг и рантайм. Отдельно от ResourceServers, который приходит на
 	// каждый такт метрик WG-серверов.
 	ResourceServersIngress Resource = "servers.ingress"
+	// ResourceKeenDNSCloud — настройка и состояние модуля KeenDNS Cloud.
+	ResourceKeenDNSCloud Resource = "keendnsCloud"
 	// ResourceSingboxDesyncScan — ход фонового подбора desync-стратегии.
 	ResourceSingboxDesyncScan Resource = "singbox.router.desyncScan"
 )
@@ -92,6 +94,7 @@ var AllResources = []Resource{
 	ResourceDeviceProxyRuntime,
 	ResourceFirc,
 	ResourceServersIngress,
+	ResourceKeenDNSCloud,
 	ResourceSingboxDesyncScan,
 }
 

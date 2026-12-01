@@ -64,6 +64,8 @@ type Settings struct {
 	ManagedPolicies           []string              `json:"managedPolicies,omitempty"`
 	MonitoringExcludedTunnels []string              `json:"monitoringExcludedTunnels,omitempty"`
 	SingboxRouter             SingboxRouterSettings `json:"singboxRouter"`
+	// KeenDNSCloud — облачный трафик роутера через выбранный интерфейс (модуль keendnscloud).
+	KeenDNSCloud *KeenDNSCloudSettings `json:"keenDnsCloud,omitempty"`
 	// SingboxManuallyStopped is the sticky-stop intent: when true, the
 	// daemon stays down even though tunnels are configured. Watchdog
 	// reconciles only when this is false. Cleared by Control("start")
@@ -815,4 +817,11 @@ func (k Keepalive) MarshalJSON() ([]byte, error) {
 		return json.Marshal(n)
 	}
 	return json.Marshal(string(k))
+}
+
+// KeenDNSCloudSettings — настройка модуля KeenDNS Cloud: выход — имя
+// интерфейса ядра (opkgtunN, nwgN, tunvlessN, t2sN).
+type KeenDNSCloudSettings struct {
+	Enabled   bool   `json:"enabled"`
+	Interface string `json:"interface,omitempty"`
 }

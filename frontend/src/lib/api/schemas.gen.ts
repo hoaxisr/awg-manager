@@ -700,6 +700,32 @@ const api_IPServicesResponse: v.GenericSchema = v.looseObject({
 	success: v.optional(v.nullable(v.boolean())),
 });
 
+const api_KeenDNSCloudCandidate: v.GenericSchema = v.looseObject({
+	iface: v.optional(v.nullable(v.string())),
+	label: v.optional(v.nullable(v.string())),
+	up: v.optional(v.nullable(v.boolean())),
+});
+
+const api_KeenDNSCloudData: v.GenericSchema = v.looseObject({
+	candidates: v.optional(v.nullable(v.array(v.lazy(() => api_KeenDNSCloudCandidate)))),
+	enabled: v.optional(v.nullable(v.boolean())),
+	interface: v.optional(v.nullable(v.string())),
+	status: v.optional(v.nullable(v.lazy(() => api_KeenDNSCloudStatus))),
+});
+
+const api_KeenDNSCloudResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => api_KeenDNSCloudData))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
+const api_KeenDNSCloudStatus: v.GenericSchema = v.looseObject({
+	active: v.optional(v.nullable(v.boolean())),
+	addresses: v.optional(v.nullable(v.number())),
+	enabled: v.optional(v.nullable(v.boolean())),
+	error: v.optional(v.nullable(v.string())),
+	updatedAt: v.optional(v.nullable(v.number())),
+});
+
 const api_LANSegmentEntryDTO: v.GenericSchema = v.looseObject({
 	label: v.optional(v.nullable(v.string())),
 	name: v.optional(v.nullable(v.string())),
@@ -3746,6 +3772,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /interfaces/foreign/candidates": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.array(v.lazy(() => api_ForeignIfaceCandidate)))),
 })]),
+	"GET /keendns-cloud": v.lazy(() => api_KeenDNSCloudResponse),
 	"GET /logs": v.lazy(() => api_LogsResponseEnvelope),
 	"GET /logs/subgroups": v.lazy(() => api_SubgroupsResponseEnvelope),
 	"GET /managed-servers": v.lazy(() => api_ManagedServersListResponse),
@@ -4196,6 +4223,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /zapret/control": v.lazy(() => api_zapretStatusResponse),
 	"POST /zapret/hostlist/save": v.lazy(() => api_zapretHostlistResponse),
 	"POST /zapret/strategies/reorder": v.lazy(() => zapret_Strategies),
+	"PUT /keendns-cloud": v.lazy(() => api_KeenDNSCloudResponse),
 	"PUT /managed-servers/{id}": v.lazy(() => api_ServersAllResponse),
 	"PUT /managed-servers/{id}/asc": v.lazy(() => api_ASCParamsResponse),
 	"PUT /managed-servers/{id}/peers/{pubkey}": v.lazy(() => api_ServersAllResponse),

@@ -2020,6 +2020,69 @@ definitions:
       wdttClientId:
         type: string
     type: object
+  api.KeenDNSCloudCandidate:
+    properties:
+      iface:
+        example: opkgtun10
+        type: string
+      label:
+        example: WARP HEL
+        type: string
+      up:
+        example: true
+        type: boolean
+    type: object
+  api.KeenDNSCloudData:
+    properties:
+      candidates:
+        items:
+          $ref: '#/definitions/api.KeenDNSCloudCandidate'
+        type: array
+      enabled:
+        example: true
+        type: boolean
+      interface:
+        example: opkgtun10
+        type: string
+      status:
+        $ref: '#/definitions/api.KeenDNSCloudStatus'
+    type: object
+  api.KeenDNSCloudRequest:
+    properties:
+      enabled:
+        example: true
+        type: boolean
+      interface:
+        example: opkgtun10
+        type: string
+    type: object
+  api.KeenDNSCloudResponse:
+    properties:
+      data:
+        $ref: '#/definitions/api.KeenDNSCloudData'
+      success:
+        example: true
+        type: boolean
+    type: object
+  api.KeenDNSCloudStatus:
+    properties:
+      active:
+        description: Active — облако сейчас идёт через туннель; false при включённом
+          модуле — резерв на основной канал.
+        example: true
+        type: boolean
+      addresses:
+        example: 17
+        type: integer
+      enabled:
+        example: true
+        type: boolean
+      error:
+        type: string
+      updatedAt:
+        example: 1796143558
+        type: integer
+    type: object
   api.LANSegmentEntryDTO:
     properties:
       label:
@@ -12411,6 +12474,69 @@ paths:
       summary: Снять отметку стороннего интерфейса
       tags:
       - interfaces
+  /keendns-cloud:
+    get:
+      consumes:
+      - application/json
+      description: Облачный трафик роутера через выбранный интерфейс. GET — настройка,
+        состояние и интерфейсы для выбора; PUT — сохранить и применить.
+      parameters:
+      - description: Только для PUT
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/api.KeenDNSCloudRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.KeenDNSCloudResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: KeenDNS Cloud
+      tags:
+      - keendns
+    put:
+      consumes:
+      - application/json
+      description: Облачный трафик роутера через выбранный интерфейс. GET — настройка,
+        состояние и интерфейсы для выбора; PUT — сохранить и применить.
+      parameters:
+      - description: Только для PUT
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/api.KeenDNSCloudRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.KeenDNSCloudResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: KeenDNS Cloud
+      tags:
+      - keendns
   /logs:
     get:
       description: Returns log entries from the selected bucket. `bucket=app` (default)

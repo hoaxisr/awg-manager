@@ -1,0 +1,292 @@
+package keendnscloud
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Config — настройка модуля: выход — имя сетевого интерфейса ядра.
+type Config struct {
+	Enabled   bool   `json:"enabled"`
+	Interface string `json:"interface"`
+}
+
+// Status — наблюдаемое состояние для интерфейса.
+type Status struct {
+	Enabled bool `json:"enabled"`
+	// Active — трафик облака сейчас идёт через выход; false при включённом
+	// модуле — выход лёг и работает резерв на основной канал.
+	Active    bool   `json:"active"`
+	Addresses int    `json:"addresses"`
+	UpdatedAt int64  `json:"updatedAt,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// Deps — всё, что модуль делает снаружи; подменяется в тестах.
+type Deps struct {
+	Run        func(ctx context.Context, stdin, name string, args ...string) error
+	Relays     func(ctx context.Context) ([]netip.Addr, error)
+	Lookup     func(ctx context.Context, host string) ([]netip.Addr, error)
+	ResetAgent func(ctx context.Context)
+	IfaceUp    func(name string) bool
+	// HookPath — хук netfilter.d; пусто — хук не пишется (тесты).
+	HookPath string
+	Warn     func(msg string)
+}
+
+const (
+	addrRefresh = 10 * time.Minute
+	tick        = 10 * time.Second
+	verifyEvery = 6 // тиков между полной сверкой маршрута
+)
+
+// Manager применяет настройку и следит за выходом.
+type Manager struct {
+	d Deps
+
+	mu        sync.Mutex
+	cfg       Config
+	installed string // выход, под который стоят правила; "" — не стоят
+	active    bool
+	addrs     []string
+	updatedAt time.Time
+	lastErr   string
+	ticks     int
+}
+
+func New(d Deps) *Manager { return &Manager{d: d} }
+
+func (m *Manager) ipt(ctx context.Context, args ...string) error {
+	return m.d.Run(ctx, "", "/opt/sbin/iptables", append([]string{"-w"}, args...)...)
+}
+
+func (m *Manager) ip(ctx context.Context, args ...string) error {
+	return m.d.Run(ctx, "", "/opt/sbin/ip", args...)
+}
+
+// Apply ставит или снимает правила под cfg.
+func (m *Manager) Apply(ctx context.Context, cfg Config) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg.Interface = strings.TrimSpace(cfg.Interface)
+	m.cfg = cfg
+	if !cfg.Enabled || cfg.Interface == "" {
+		if m.installed == "" {
+			return nil
+		}
+		m.teardownLocked(ctx)
+		m.resetFlowsLocked(ctx)
+		return nil
+	}
+	if err := m.refreshAddrsLocked(ctx); err != nil {
+		return m.fail(err)
+	}
+	if err := m.installLocked(ctx, cfg.Interface); err != nil {
+		return m.fail(err)
+	}
+	m.syncRouteLocked(ctx, true)
+	m.lastErr = ""
+	return nil
+}
+
+func (m *Manager) fail(err error) error {
+	m.lastErr = err.Error()
+	return err
+}
+
+// Teardown снимает всё, что ставил модуль, независимо от настройки.
+func (m *Manager) Teardown(ctx context.Context) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.teardownLocked(ctx)
+}
+
+func (m *Manager) installLocked(ctx context.Context, iface string) error {
+	changed := m.installed != iface
+	for _, table := range []string{"mangle", "nat"} {
+		for _, j := range jumps {
+			if j.table != table {
+				continue
+			}
+			chain := j.args[1]
+			_ = m.ipt(ctx, "-t", table, "-N", chain)
+			if err := m.ipt(ctx, "-t", table, "-F", chain); err != nil {
+				return err
+			}
+			for _, r := range rules(iface) {
+				if r.table == table && r.chain == chain {
+					if err := m.ipt(ctx, append([]string{"-t", table, "-A", chain}, r.args...)...); err != nil {
+						return err
+					}
+				}
+			}
+			if m.ipt(ctx, append([]string{"-t", table, "-C", j.chain}, j.args...)...) != nil {
+				if err := m.ipt(ctx, append([]string{"-t", table, "-I", j.chain, "1"}, j.args...)...); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for range 8 { // одно правило, без дублей от прошлых запусков
+		if m.ip(ctx, "-4", "rule", "del", "pref", Priority, "fwmark", markMatch, "lookup", Table) != nil {
+			break
+		}
+	}
+	if err := m.ip(ctx, "-4", "rule", "add", "pref", Priority, "fwmark", markMatch, "lookup", Table); err != nil {
+		return err
+	}
+	if m.d.HookPath != "" {
+		if err := os.WriteFile(m.d.HookPath, []byte(hookScript(iface)), 0o755); err != nil {
+			return fmt.Errorf("хук netfilter: %w", err)
+		}
+	}
+	if changed {
+		m.installed = iface
+		m.active = false // syncRoute решит заново и сбросит потоки
+	}
+	return nil
+}
+
+func (m *Manager) teardownLocked(ctx context.Context) {
+	if m.d.HookPath != "" {
+		_ = os.Remove(m.d.HookPath)
+	}
+	for _, j := range jumps {
+		for range 8 {
+			if m.ipt(ctx, append([]string{"-t", j.table, "-D", j.chain}, j.args...)...) != nil {
+				break
+			}
+		}
+		_ = m.ipt(ctx, "-t", j.table, "-F", j.args[1])
+		_ = m.ipt(ctx, "-t", j.table, "-X", j.args[1])
+	}
+	for range 8 {
+		if m.ip(ctx, "-4", "rule", "del", "pref", Priority, "fwmark", markMatch, "lookup", Table) != nil {
+			break
+		}
+	}
+	_ = m.ip(ctx, "-4", "route", "flush", "table", Table)
+	_ = m.d.Run(ctx, "", "/opt/sbin/ipset", "destroy", SetName)
+	m.installed, m.active = "", false
+}
+
+// syncRouteLocked держит маршрут через выход, пока он поднят. Смена «через
+// выход / резерв» сбрасывает потоки облака, чтобы они не ждали тайм-аутов.
+func (m *Manager) syncRouteLocked(ctx context.Context, force bool) {
+	if m.installed == "" {
+		return
+	}
+	up := m.d.IfaceUp(m.installed)
+	if up && (force || !m.active || m.ticks%verifyEvery == 0) {
+		if err := m.ip(ctx, "-4", "route", "replace", "default", "dev", m.installed, "table", Table); err != nil {
+			up = false
+		}
+	}
+	if up != m.active {
+		m.active = up
+		m.resetFlowsLocked(ctx)
+	}
+}
+
+// resetFlowsLocked сбрасывает conntrack до адресов облака и будит агент облака.
+func (m *Manager) resetFlowsLocked(ctx context.Context) {
+	for _, a := range m.addrs {
+		if p, err := netip.ParsePrefix(a); err == nil {
+			_ = m.d.Run(ctx, "", "/opt/sbin/conntrack", "-D", "-d", p.Addr().String(), "--mask-dst", prefixMask(p.Bits()).String())
+		} else {
+			_ = m.d.Run(ctx, "", "/opt/sbin/conntrack", "-D", "-d", a)
+		}
+	}
+	if m.d.ResetAgent != nil {
+		m.d.ResetAgent(ctx)
+	}
+}
+
+func prefixMask(bits int) netip.Addr {
+	v := ^uint32(0) << (32 - bits)
+	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
+}
+
+func (m *Manager) refreshAddrsLocked(ctx context.Context) error {
+	var extra []netip.Addr
+	if m.d.Relays != nil {
+		if r, err := m.d.Relays(ctx); err == nil {
+			extra = append(extra, r...)
+		}
+	}
+	if m.d.Lookup != nil {
+		for _, h := range baseDomains {
+			lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			if ips, err := m.d.Lookup(lctx, h); err == nil {
+				extra = append(extra, ips...)
+			}
+			cancel()
+		}
+	}
+	next := addresses(extra)
+	if slices.Equal(next, m.addrs) && m.installed != "" {
+		m.updatedAt = time.Now()
+		return nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "create %s hash:net -exist\nflush %s\n", stagingSet, stagingSet)
+	for _, a := range next {
+		fmt.Fprintf(&b, "add %s %s\n", stagingSet, a)
+	}
+	if err := m.d.Run(ctx, b.String(), "/opt/sbin/ipset", "restore", "-exist"); err != nil {
+		return fmt.Errorf("ipset: %w", err)
+	}
+	_ = m.d.Run(ctx, "", "/opt/sbin/ipset", "create", SetName, "hash:net", "-exist")
+	if err := m.d.Run(ctx, "", "/opt/sbin/ipset", "swap", stagingSet, SetName); err != nil {
+		return fmt.Errorf("ipset swap: %w", err)
+	}
+	_ = m.d.Run(ctx, "", "/opt/sbin/ipset", "destroy", stagingSet)
+	m.addrs, m.updatedAt = next, time.Now()
+	return nil
+}
+
+// Run следит за выходом и обновляет адреса облака, пока ctx жив.
+func (m *Manager) Run(ctx context.Context) {
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	last := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		m.mu.Lock()
+		if m.installed != "" {
+			m.ticks++
+			if time.Since(last) >= addrRefresh {
+				last = time.Now()
+				if err := m.refreshAddrsLocked(ctx); err != nil && m.d.Warn != nil {
+					m.d.Warn(err.Error())
+				}
+			}
+			m.syncRouteLocked(ctx, false)
+		}
+		m.mu.Unlock()
+	}
+}
+
+func (m *Manager) Status() Status {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := Status{Enabled: m.installed != "", Active: m.active, Addresses: len(m.addrs), Error: m.lastErr}
+	if !m.updatedAt.IsZero() {
+		s.UpdatedAt = m.updatedAt.Unix()
+	}
+	return s
+}
+
+// ErrNoInterface — включение без выбранного выхода.
+var ErrNoInterface = errors.New("выберите туннель для облака")
