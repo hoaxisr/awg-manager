@@ -226,6 +226,9 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	if s.connectionsMarkProvider != nil {
 		h.connectionsService.SetSingboxMarkProvider(s.connectionsMarkProvider)
 	}
+	if s.connectionsFircGroups != nil {
+		h.connectionsService.SetFircGroupsProvider(s.connectionsFircGroups)
+	}
 	h.connectionsHandler = api.NewConnectionsHandler(h.connectionsService)
 
 	h.signatureHandler = api.NewSignatureHandler()

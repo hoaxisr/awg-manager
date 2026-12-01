@@ -649,6 +649,16 @@ func (a *app) setupRouter() {
 		}
 		return st.PolicyMark, true
 	})
+	a.srv.SetConnectionsFircGroupsProvider(func(ctx context.Context) map[uint32]string {
+		if a.fircOp == nil || !a.fircOp.IsRunning(ctx) {
+			return nil
+		}
+		marks, err := a.fircOp.Client().GetGroupMarks(ctx)
+		if err != nil {
+			return nil
+		}
+		return marks
+	})
 	a.srv.SetSingboxFakeIPConfigHandler(api.NewSingboxFakeIPConfigHandler(routerSvc, a.loggingService))
 	mergedAWGOutbounds := &awg3MergedAWGOutbounds{inner: a.awgoutboundsSvc, awg3: a.awg3Svc}
 	a.srv.SetAWGOutboundsHandler(api.NewAWGOutboundsHandler(mergedAWGOutbounds))

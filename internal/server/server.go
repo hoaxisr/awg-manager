@@ -127,6 +127,7 @@ type Server struct {
 	singboxConnsHandler        *api.SingboxConnectionsHandler
 	singboxRouterHandler       *api.SingboxRouterHandler
 	connectionsMarkProvider    func(context.Context) (string, bool)
+	connectionsFircGroups      func(context.Context) map[uint32]string
 	singboxFakeIPConfigHandler *api.SingboxFakeIPConfigHandler
 	singboxConfigHandler       *api.SingboxConfigHandler
 	singboxConfigEditorHandler *api.SingboxConfigEditorHandler
@@ -429,6 +430,11 @@ func (s *Server) SetSingboxRouterHandler(h *api.SingboxRouterHandler) {
 // wiring до Start(): buildRouteHandlers читает поле при регистрации роутов.
 func (s *Server) SetConnectionsMarkProvider(fn func(ctx context.Context) (string, bool)) {
 	s.connectionsMarkProvider = fn
+}
+
+// SetConnectionsFircGroupsProvider подключает метки групп firc к странице соединений.
+func (s *Server) SetConnectionsFircGroupsProvider(fn func(ctx context.Context) map[uint32]string) {
+	s.connectionsFircGroups = fn
 }
 
 // SetSingboxFakeIPConfigHandler wires the fakeip-tun config CRUD handler so

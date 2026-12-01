@@ -166,6 +166,8 @@ export interface ConntrackConnection {
 	clientMac: string;
 	clientName: string;
 	rules?: RuleHit[];
+	/** Группа AWGM Route, по которой пошло соединение (по метке conntrack). */
+	fircGroup?: string;
 }
 
 export interface ConnectionStats {

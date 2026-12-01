@@ -446,6 +446,32 @@ func (c *Client) GetGroups(ctx context.Context, withRules bool) ([]Group, error)
 	return out.Groups, nil
 }
 
+// GetGroupMarks — метка, которую демон пишет соединениям группы, → имя группы.
+// Поле mark отдаёт mt-c только группам с выделенной меткой; без него карта пуста.
+func (c *Client) GetGroupMarks(ctx context.Context) (map[uint32]string, error) {
+	var out struct {
+		Groups []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Mark uint32 `json:"mark"`
+		} `json:"groups"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/groups", nil, &out); err != nil {
+		return nil, err
+	}
+	marks := make(map[uint32]string, len(out.Groups))
+	for _, g := range out.Groups {
+		if g.Mark == 0 {
+			continue
+		}
+		if g.Name == "" {
+			g.Name = g.ID
+		}
+		marks[g.Mark] = g.Name
+	}
+	return marks, nil
+}
+
 // PutGroups atomically replaces all routing groups via PUT /api/v1/groups.
 func (c *Client) PutGroups(ctx context.Context, groups []Group, save bool) ([]Group, error) {
 	if groups == nil {

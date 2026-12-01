@@ -6757,6 +6757,7 @@
 	"connections_col_source": "Источник",
 	"connections_col_client": "Клиент",
 	"connections_col_dst": "Назначение",
+	"connections_firc_group": "Группа AWGM Route",
 	"connections_col_rule": "Правило",
 	"connections_col_route": "Маршрут",
 	"connections_col_state": "Состояние",
