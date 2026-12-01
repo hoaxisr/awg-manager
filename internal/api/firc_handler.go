@@ -324,6 +324,15 @@ func (h *FircHandler) isExplicitlyUnselected() bool {
 	return h.settingsStore != nil && !h.isSelected()
 }
 
+// unselectedStatus — статус при невыбранном AWGM Route: IPC не трогается, но
+// демон виден по процессу, иначе его не остановить из панели. Чужой или
+// неизвестного владельца своим не показывается.
+func (h *FircHandler) unselectedStatus() firc.Status {
+	st := h.op.GetOfflineStatus(false)
+	st.Running = h.op.CheckNotForeign() == nil && h.op.DaemonProcessAlive()
+	return st
+}
+
 func (h *FircHandler) rejectNotSelected(w http.ResponseWriter) {
 	response.ErrorWithStatus(w, http.StatusConflict, "AWGM Route engine is not selected", "FIRC_NOT_SELECTED")
 }
@@ -361,7 +370,7 @@ func (h *FircHandler) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.isExplicitlyUnselected() {
-		response.Success(w, h.op.GetOfflineStatus(false))
+		response.Success(w, h.unselectedStatus())
 		return
 	}
 	st := h.op.GetStatus(r.Context(), h.isSelected())
@@ -666,7 +675,7 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 	}
 	// start/stop/reconcile публикуют сами — второй подсказки здесь не шлём.
 	if h.isExplicitlyUnselected() {
-		response.Success(w, h.op.GetOfflineStatus(false))
+		response.Success(w, h.unselectedStatus())
 		return
 	}
 	response.Success(w, h.op.GetStatus(r.Context(), h.isSelected()))
@@ -2656,7 +2665,7 @@ func (h *FircHandler) handleGetMigrateState(w http.ResponseWriter, r *http.Reque
 	}
 	var st firc.Status
 	if h.isExplicitlyUnselected() {
-		st = h.op.GetOfflineStatus(false)
+		st = h.unselectedStatus()
 	} else {
 		st = h.op.GetStatus(r.Context(), h.isSelected())
 	}

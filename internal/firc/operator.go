@@ -1286,6 +1286,24 @@ func (o *Operator) GetStatus(ctx context.Context, selected bool) Status {
 	return o.getStatus(ctx, selected, true)
 }
 
+// DaemonProcessAlive — есть ли процесс fircd; IPC не трогает. Сверяется argv[0]:
+// в строке запуска logger и init-скрипта имя демона тоже встречается.
+func (o *Operator) DaemonProcessAlive() bool {
+	name := filepath.Base(o.fircdBinary)
+	cmdlines, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, p := range cmdlines {
+		raw, err := os.ReadFile(p)
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		argv0, _, _ := strings.Cut(string(raw), "\x00")
+		if filepath.Base(argv0) == name {
+			return true
+		}
+	}
+	return false
+}
+
 // GetOfflineStatus returns disk-backed FIRC status without probing fircd IPC
 // or starting any daemon. Used when FIRC is explicitly not selected.
 func (o *Operator) GetOfflineStatus(selected bool) Status {
