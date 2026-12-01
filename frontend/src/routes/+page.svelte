@@ -43,7 +43,6 @@
 	import FircTunnelsTabSection from '$lib/components/firc/FircTunnelsTabSection.svelte';
 	import FircTunnelEditModal from '$lib/components/firc/FircTunnelEditModal.svelte';
 	import AwgTunnelsTabSection from '$lib/components/tunnels/AwgTunnelsTabSection.svelte';
-	import UplinkTab from '$lib/components/uplink/UplinkTab.svelte';
 	import {
 		createAndOpenFircTunnel,
 		fircForeign,
@@ -137,7 +136,7 @@
 		type SubscriptionSortKey,
 	} from '$lib/stores/tunnelTableSort';
 
-	type TunnelTab = 'awg' | 'singbox' | 'subscriptions' | 'awg3' | 'firc' | 'uplink';
+	type TunnelTab = 'awg' | 'singbox' | 'subscriptions' | 'awg3' | 'firc';
 	type AwgTunnelViewMode = 'cards' | 'compact' | 'list';
 	type TunnelSurfaceLayout = SingboxLayoutMode | 'cards';
 
@@ -605,7 +604,6 @@
 
 	// Tabs
 	let activeTab = $state<TunnelTab>('awg');
-	let uplinkCount = $state(0);
 	let awgViewMode = $state<AwgTunnelViewMode>('compact');
 	let awgViewModeReady = false;
 	let isAwgMobile = $state(readTunnelMobileLayout());
@@ -847,12 +845,6 @@
 							separatorBefore: true,
 						}
 					: null,
-				{
-					id: 'uplink',
-					label: m.tunnels_tab_uplink(),
-					badge: uplinkCount,
-					separatorBefore: true,
-				},
 			] as ({
 				id: string;
 				label: string;
@@ -892,9 +884,6 @@
 			awgViewMode = stored;
 		}
 		awgViewModeReady = true;
-		void api.uplinkSnapshot().then((s) => {
-			uplinkCount = s.entries?.length ?? 0;
-		}).catch(() => {});
 
 		// Backward compatible migration:
 		// if per-tab keys are missing, fall back to the old shared sing-box layout key.
@@ -1663,10 +1652,6 @@
 		(!dashboardOn && activeTab === 'firc') ||
 			(dashboardTypeSections && dashboardFircCount > 0),
 	);
-	let showUplinkBlock = $derived(
-		(!dashboardOn && activeTab === 'uplink') ||
-			(dashboardTypeSections && uplinkCount > 0),
-	);
 
 	// Единый класс сетки для сплошного и тегового карточных видов — классы
 	// плотности не могут разъехаться между двумя разметками.
@@ -2066,15 +2051,6 @@
 				effectiveRenderModeOverride={dashboardOn ? effectiveSingboxTunnelsRenderMode : undefined}
 				searchQueryOverride={dashboardOn ? dashboardSearchQuery : undefined}
 			/>
-		{/if}
-		{#if dashboardTypeSections && uplinkCount > 0}
-			<TunnelSectionHeader
-				title={m.tunnels_tab_uplink()}
-				count={uplinkCount}
-			/>
-		{/if}
-		{#if showUplinkBlock}
-			<UplinkTab onCountChange={(n) => (uplinkCount = n)} />
 		{/if}
 	{/if}
 </PageContainer>
