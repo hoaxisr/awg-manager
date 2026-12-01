@@ -12,7 +12,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox"
 	"github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/storage"
-	"github.com/hoaxisr/awg-manager/internal/uplink/sbconfig"
 )
 
 // SlotSubscriptionsMeta is the SlotMeta registered on startup.
@@ -72,10 +71,9 @@ type ClashSelector interface {
 // The adapter is safe for concurrent use — a single mutex guards all
 // state reads and writes.
 type OperatorAdapter struct {
-	uplinkBindingsFn func() []sbconfig.Spec
-	orch             *orchestrator.Orchestrator
-	pm               ProxyRegistrar
-	clash            ClashSelector
+	orch  *orchestrator.Orchestrator
+	pm    ProxyRegistrar
+	clash ClashSelector
 
 	// singboxFeaturesFn, when non-nil, is called once per flush() Pass 1 to
 	// fetch the current installed sing-box build tags (from
@@ -742,42 +740,7 @@ func (a *OperatorAdapter) flush() error {
 	if a.loadErr != nil {
 		return fmt.Errorf("%w: слот подписок не прочитан при старте (%v) — запись запрещена, иначе она стёрла бы подписки, которых нет в памяти", ErrValidation, a.loadErr)
 	}
-	if a.uplinkBindingsFn != nil {
-		specs := a.uplinkBindingsFn()
-		managed := len(specs) > 0
-		if servers, ok := a.cfg.DNS["servers"].([]any); ok {
-			for _, v := range servers {
-				if server, ok := v.(map[string]any); ok {
-					tag, _ := server["tag"].(string)
-					if strings.HasPrefix(tag, sbconfig.DNSPrefix) {
-						managed = true
-						break
-					}
-				}
-			}
-		}
-		if managed {
-			present := map[string]bool{}
-			for _, v := range a.cfg.Outbounds {
-				if ob, ok := v.(map[string]any); ok {
-					t, _ := ob["tag"].(string)
-					present[t] = true
-				}
-			}
-			active := make([]sbconfig.Spec, 0, len(specs))
-			for _, spec := range specs {
-				if present[spec.Tag] {
-					active = append(active, spec)
-				}
-			}
-			doc, err := sbconfig.Apply(map[string]any{"outbounds": a.cfg.Outbounds, "dns": a.cfg.DNS}, active)
-			if err != nil {
-				return fmt.Errorf("strict subscription uplink: %w", err)
-			}
-			a.cfg.Outbounds, _ = doc["outbounds"].([]any)
-			a.cfg.DNS, _ = doc["dns"].(map[string]any)
-		}
-	}
+	stripLegacyWANDNS(a.cfg.DNS)
 	dropped := append([]DropReason(nil), a.preFlushDropped...)
 	a.preFlushDropped = nil
 

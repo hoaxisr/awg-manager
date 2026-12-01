@@ -78,11 +78,6 @@ func newOnOffOperator(t *testing.T, h *onOffHost) *Operator {
 	return op
 }
 
-type refusingGuard struct{ err error }
-
-func (g refusingGuard) CheckTarget(string) error { return g.err }
-func (refusingGuard) Release()                   {}
-
 func TestEnable_RefusesWhenSingboxBusy(t *testing.T) {
 	h := &onOffHost{engine: "sing-box", busy: true}
 	op := newOnOffOperator(t, h)
@@ -92,22 +87,6 @@ func TestEnable_RefusesWhenSingboxBusy(t *testing.T) {
 	}
 	if h.parks != 0 || len(h.commits) != 0 || h.runtimeRuns || !op.ManuallyDisabled() {
 		t.Fatalf("refusal changed state: %+v disabled=%v", h, op.ManuallyDisabled())
-	}
-}
-
-func TestEnable_RefusesUplinkPolicyOfOtherEngine(t *testing.T) {
-	h := &onOffHost{engine: "sing-box"}
-	op := newOnOffOperator(t, h)
-	conflict := errors.New("policy protects sing-box")
-
-	err := op.Enable(context.Background(), EngineSwitchHooks{
-		AcquireTransition: func(context.Context) (EngineTransitionGuard, error) { return refusingGuard{conflict}, nil },
-	})
-	if !errors.Is(err, conflict) {
-		t.Fatalf("err = %v, want %v", err, conflict)
-	}
-	if h.parks != 0 || len(h.commits) != 0 || h.runtimeRuns {
-		t.Fatalf("refusal changed state: %+v", h)
 	}
 }
 

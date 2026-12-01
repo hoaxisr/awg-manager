@@ -26,7 +26,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox"
 	sysports "github.com/hoaxisr/awg-manager/internal/sys/ports"
 	tunnelservice "github.com/hoaxisr/awg-manager/internal/tunnel/service"
-	"github.com/hoaxisr/awg-manager/internal/uplink"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -378,17 +377,9 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.ipv4RunningHook != nil {
 		h.hookHandler.SetIPv4RunningHook(s.ipv4RunningHook)
 	}
-	if s.uplinkHandler != nil && s.uplinkHandler.Controller != nil {
-		h.hookHandler.SetUplinkWANChangeNudge(uplinkWANChangeNudge(s.bus, s.uplinkHandler.Controller))
-	}
 
 	// WAN status (protected) — event ingress is the NDMS hook spool.
 	mux.HandleFunc("/api/wan/status", h.guarded(h.wanHandler.GetStatus))
-	if s.uplinkHandler != nil {
-		mux.HandleFunc("/api/uplink/policies", h.guarded(s.uplinkHandler.Policies))
-		mux.HandleFunc("/api/uplink/dns", h.guarded(s.uplinkHandler.DNS))
-		mux.HandleFunc("/api/uplink/switch", h.guarded(s.uplinkHandler.Switch))
-	}
 
 }
 
@@ -1775,20 +1766,4 @@ func (s *Server) listFircEgressTunnels(ctx context.Context) []routing.TunnelEntr
 		})
 	}
 	return entries
-}
-
-// uplinkWANChangeNudge будит контроллер Multi-WAN на хук интерфейса и шлёт
-// подсказку uplink — только если интерфейс оказался WAN-провайдером и один
-// раз за хук: хук приходит и на каждый наш туннель (ifcreated, ipchanged…),
-// и подсказка на каждый был бы шумом.
-func uplinkWANChangeNudge(bus *events.Bus, c *uplink.Controller) func(ndmsID, kernel string) {
-	return func(ndmsID, kernel string) {
-		for _, provider := range c.Providers() {
-			if (ndmsID != "" && provider.ID == ndmsID) || (kernel != "" && provider.Device == kernel) {
-				c.NotifyWANChange(provider.ID)
-				bus.PublishInvalidated(events.ResourceUplink, "wan-changed")
-				return
-			}
-		}
-	}
 }

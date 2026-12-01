@@ -26,7 +26,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/httpclient"
-	"github.com/hoaxisr/awg-manager/internal/uplink"
 )
 
 // OtherEngineIntegrationHooks supplies read/purge/reload callbacks for the sibling
@@ -618,8 +617,6 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 		if err := h.op.Enable(r.Context(), h.buildEngineSwitchHooks()); err != nil {
 			switch {
 			case writeSingboxActive(w, err):
-			case errors.Is(err, uplink.ErrConflict):
-				response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "UPLINK_POLICY_CONFLICT")
 			case !writeForeignFirc(w, err):
 				response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "START_FAILED")
 			}

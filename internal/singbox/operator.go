@@ -388,10 +388,7 @@ type Operator struct {
 	restoreCtx    context.Context
 	restoreCancel context.CancelFunc
 
-	outboundRefs            outboundReferenceRenamer
-	targetRenameCoordinator func(context.Context, string, string, func() error) error
-	targetRenameMu          sync.Mutex
-	managedUplinkConfig     func(context.Context, map[string]any) (map[string]any, error)
+	outboundRefs outboundReferenceRenamer
 }
 
 type outboundReferenceRenamer interface {
