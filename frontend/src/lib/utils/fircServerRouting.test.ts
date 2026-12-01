@@ -25,7 +25,7 @@ describe('setFircServerRoutingEnabled', () => {
 
 	it('сбой запроса статуса операцию не роняет', async () => {
 		fircGetStatus.mockRejectedValue(new Error('сеть'));
-		fircGetExt.mockResolvedValue({ proxyGroups: [], keenDnsCloud: { enabled: false, proxyGroupId: '', interfaces: [] }, serverRouting: { enabledServers: [] } });
+		fircGetExt.mockResolvedValue({ proxyGroups: [], serverRouting: { enabledServers: [] } });
 		fircSaveExt.mockImplementation(async (cfg) => cfg);
 		expect(await setFircServerRoutingEnabled('managed:Wireguard5', true)).not.toBeNull();
 		expect(fircSaveExt).toHaveBeenCalledTimes(1);
@@ -37,11 +37,10 @@ describe('setFircServerRoutingEnabled', () => {
 		expect(fircSaveExt).not.toHaveBeenCalled();
 	});
 
-	it('enabling managed:Wireguard5 preserves globalTarget, proxyGroups, keenDnsCloud, and appends managed:Wireguard5', async () => {
+	it('enabling managed:Wireguard5 preserves globalTarget, proxyGroups and appends managed:Wireguard5', async () => {
 		const initial: FircExtConfig = {
 			globalTarget: 'tunvless0',
 			proxyGroups: [{ id: 'pg1', name: 'Main', interfaces: ['tunvless0', 'eth3'] }],
-			keenDnsCloud: { enabled: true, proxyGroupId: 'pg1', interfaces: ['tunvless0', 'eth3'] },
 			serverRouting: {
 				enabledServers: ['wdtt_server'],
 				wdttServer: true,
@@ -56,7 +55,6 @@ describe('setFircServerRoutingEnabled', () => {
 		const payload = fircSaveExt.mock.calls[0][0];
 		expect(payload.globalTarget).toBe('tunvless0');
 		expect(payload.proxyGroups).toEqual(initial.proxyGroups);
-		expect(payload.keenDnsCloud).toEqual(initial.keenDnsCloud);
 		expect(payload.serverRouting.enabledServers).toEqual(['wdtt_server', 'managed:Wireguard5']);
 		expect(saved).toEqual(payload);
 	});
@@ -65,7 +63,6 @@ describe('setFircServerRoutingEnabled', () => {
 		const initial: FircExtConfig = {
 			globalTarget: '',
 			proxyGroups: [],
-			keenDnsCloud: { enabled: false, proxyGroupId: '', interfaces: [] },
 			serverRouting: {
 				enabledServers: ['managed:Wireguard5', 'awg_server', 'wdtt_server'],
 				awgServer: true,
@@ -88,7 +85,6 @@ describe('setFircServerRoutingEnabled', () => {
 		const initial: FircExtConfig = {
 			globalTarget: 'tunvless0',
 			proxyGroups: [],
-			keenDnsCloud: { enabled: false, proxyGroupId: '', interfaces: [] },
 			serverRouting: {
 				enabledServers: ['managed:Wireguard5', 'wg:Wireguard2', 'keenetic_wg', 'keenetic_sstp'],
 			},

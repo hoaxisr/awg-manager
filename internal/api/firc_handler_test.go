@@ -1081,10 +1081,6 @@ func TestFircHandler_UnselectedAndStoppedNeverStartsDaemonOrMutatesNetfilter(t *
 		ProxyGroups: []firc.ProxyGroup{
 			{ID: "ext1", Name: "Ext1", Interfaces: []string{"awg0"}},
 		},
-		KeenDNSCloud: firc.KeenDNSCloudConfig{
-			Enabled:      false,
-			ProxyGroupID: "ext1",
-		},
 		ServerRouting: firc.ServerRoutingConfig{
 			EnabledServers: []string{},
 		},

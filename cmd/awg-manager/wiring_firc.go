@@ -601,49 +601,8 @@ func (a *app) setupFirc() {
 		a.vlessServerService.SetFircRoutingOverride(a.fircOp.LoadExtConfig().ServerRouting.IsServerEnabled("vless_xhttp_server"))
 	}
 	a.migrateLegacyFircServerRouting(context.Background())
-	a.wireFircKeenDNSCloudProvider()
 	a.wireFircEngineCoordinator()
 	a.completeFircStartup()
-}
-
-// wireFircKeenDNSCloudProvider registers a narrow RCI relay provider backed by NDMS /show/ndns
-// queries so FIRC cloud routing stays decoupled from legacy router packages.
-func (a *app) wireFircKeenDNSCloudProvider() {
-	if a.fircOp == nil || a.ndmsQueries == nil || a.ndmsQueries.KeenDNS == nil {
-		return
-	}
-	kd := a.ndmsQueries.KeenDNS
-	a.fircOp.SetKeenCloudProvider(func(ctx context.Context) (firc.KeenCloudRelaySnapshot, error) {
-		info, ndnsErr := kd.Get(ctx)
-		cloudIPs, _ := kd.GetCloudTargets(ctx)
-		if ndnsErr != nil && len(cloudIPs) == 0 {
-			return firc.KeenCloudRelaySnapshot{}, ndnsErr
-		}
-		seen := make(map[string]struct{})
-		var mergedIPs []string
-		addIP := func(ip string) {
-			if ip == "" {
-				return
-			}
-			if _, ok := seen[ip]; !ok {
-				seen[ip] = struct{}{}
-				mergedIPs = append(mergedIPs, ip)
-			}
-		}
-		snap := firc.KeenCloudRelaySnapshot{}
-		if info != nil {
-			snap.Enabled = info.Enabled
-			snap.RelayDomains = append([]string(nil), info.RelayDomains...)
-			for _, ip := range info.RelayIPs {
-				addIP(ip)
-			}
-		}
-		for _, ip := range cloudIPs {
-			addIP(ip)
-		}
-		snap.RelayIPs = mergedIPs
-		return snap, nil
-	})
 }
 
 // runFircStartupRecoveryGate enforces both the Operator's recovery marker and the

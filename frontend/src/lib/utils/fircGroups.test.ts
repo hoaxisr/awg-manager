@@ -215,13 +215,6 @@ describe('proxy group check helpers', () => {
 		expect(inferDraftProxyGroupCheck(pg(), [group('g1'), group('g2', { mode: 'none' })])?.mode).toBe('none');
 	});
 
-	it('uses the KeenDNS group only to confirm agreement', () => {
-		const kd = group('c100d001', { mode: 'keendns', timeoutMs: 5000 });
-		expect(inferDraftProxyGroupCheck(pg(), [kd])).toBeUndefined();
-		expect(inferDraftProxyGroupCheck(pg(), [kd, group('g1', FULL)])).toBeUndefined();
-		expect(inferDraftProxyGroupCheck(pg(), [kd, group('g1', { mode: 'keendns' })])?.mode).toBe('keendns');
-	});
-
 	it('carries every check field through draft, save and group', () => {
 		expect(inferDraftProxyGroupCheck(pg(FULL), [])).toEqual(FULL);
 		expect(normalizeProxyGroupForSave(pg(FULL)).check).toEqual(FULL);
@@ -496,35 +489,6 @@ describe('proxy group check helpers', () => {
 		expect(restored[3].interface).toEqual(['tunvless0', 'eth3']);
 		expect(restored[3].proxyGroupId).toBe('pg');
 
-		// Спецгруппа KeenDNS (c100d001): при сужении PG до 1 интерфейса связь снимается, как на бэкенде.
-		const kdDraft = { ...group('c100d001', FULL, CHAIN), proxyGroupId: 'pg' };
-		const kdShrunk = syncGroupsWithProxyGroupChanges([kdDraft], [prevPg], [pg({ mode: 'none' }, ['eth3'])]);
-		expect(kdShrunk.groups[0].interface).toBe('eth3');
-		expect(kdShrunk.groups[0].proxyGroupId).toBeUndefined();
-
-		const kdRestored = syncRestoredDraftWithProxyGroups(
-			[kdDraft],
-			[group('c100d001', { mode: 'none' }, 'eth3')],
-			[pg({ mode: 'none' }, ['eth3'])],
-		);
-		expect(kdRestored[0].interface).toBe('eth3');
-		expect(kdRestored[0].proxyGroupId).toBeUndefined();
-
-		// Спецгруппа KeenDNS без proxyGroupId (cloudHealthCheck или рост 1 → 2):
-		// подхватывает актуальную цепочку, связь и проверку с сервера без фантомного diff.
-		const kdCloudDraft = group('c100d001', { mode: 'keendns', timeoutMs: 5000 }, CHAIN);
-		const kdCloudServer = group('c100d001', { mode: 'keendns', timeoutMs: 5000 }, ['tunvless0', 'eth3']);
-		const kdCloudRestored = syncRestoredDraftWithProxyGroups([kdCloudDraft], [kdCloudServer], [reorderedPg]);
-		expect(kdCloudRestored[0].interface).toEqual(['tunvless0', 'eth3']);
-		expect(kdCloudRestored[0].proxyGroupId).toBeUndefined();
-
-		const kdSingleDraft = group('c100d001', { mode: 'none' }, 'eth3');
-		const kdGrownServer = { ...group('c100d001', FULL, CHAIN), proxyGroupId: 'pg' };
-		const kdGrownRestored = syncRestoredDraftWithProxyGroups([kdSingleDraft], [kdGrownServer], [prevPg]);
-		expect(kdGrownRestored[0].interface).toEqual(CHAIN);
-		expect(kdGrownRestored[0].proxyGroupId).toBe('pg');
-		expect(kdGrownRestored[0].check).toEqual(FULL);
-
 		// Global (c100d002): при сужении PG до 1 интерфейса с check:{mode:'none'} связь сохраняется,
 		// как в backend specialGroupLinks, а при снятии ссылки на сервере унаследованный check очищается.
 		const globalDraft = { ...group('c100d002', FULL, CHAIN), proxyGroupId: 'pg' };
@@ -542,66 +506,34 @@ describe('proxy group check helpers', () => {
 		expect(globalRestored[0].proxyGroupId).toBeUndefined();
 		expect(globalRestored[0].check).toEqual({ mode: 'none', url: '' });
 
-		// Смонтированный черновик: спецгруппы KeenDNS (cloudHealthCheck без proxyGroupId) и Global (на PG без check)
-		// тоже обновляют порядок туннелей при передаче nextExt.
+		// Смонтированный черновик: спецгруппа Global (на PG без check) тоже обновляет
+		// порядок туннелей при передаче nextExt.
 		const nextSpecialExt = {
 			proxyGroups: [reorderedPg],
 			globalTarget: 'pg:pg',
-			keenDnsCloud: { enabled: true, cloudHealthCheck: true, proxyGroupId: 'pg', interfaces: ['tunvless0', 'eth3'] },
 			serverRouting: { enabledServers: [] },
 			groupLinks: {},
 		};
 		const specialSynced = syncGroupsWithProxyGroupChanges(
-			[
-				group('c100d001', { mode: 'keendns', timeoutMs: 5000 }, CHAIN),
-				group('c100d002', { mode: 'none' }, CHAIN),
-			],
+			[group('c100d002', { mode: 'none' }, CHAIN)],
 			[prevPg],
 			[reorderedPg],
 			nextSpecialExt,
 		);
 		expect(specialSynced.changed).toBe(true);
 		expect(specialSynced.groups[0].interface).toEqual(['tunvless0', 'eth3']);
-		expect(specialSynced.groups[1].interface).toEqual(['tunvless0', 'eth3']);
 
-		// KeenDNS с cloudHealthCheck: рост PG 1 -> 2 интерфейса выставляет check:{mode:'keendns',timeoutMs:5000},
-		// а внешнее включение cloudHealthCheck на PG-связанной KeenDNS снимает proxyGroupId и включает keendns-проверку.
-		const kdGrown = syncGroupsWithProxyGroupChanges(
-			[group('c100d001', { mode: 'none' }, 'eth3')],
-			[pg({ mode: 'none' }, ['eth3'])],
-			[reorderedPg],
-			nextSpecialExt,
-		);
-		expect(kdGrown.changed).toBe(true);
-		expect(kdGrown.groups[0].interface).toEqual(['tunvless0', 'eth3']);
-		expect(kdGrown.groups[0].proxyGroupId).toBeUndefined();
-		expect(kdGrown.groups[0].check).toEqual({ mode: 'keendns', url: '', timeoutMs: 5000 });
-
-		const kdCloudToggled = syncGroupsWithProxyGroupChanges(
-			[{ ...group('c100d001', FULL, ['tunvless0', 'eth3']), proxyGroupId: 'pg' }],
-			[reorderedPg],
-			[reorderedPg],
-			nextSpecialExt,
-		);
-		expect(kdCloudToggled.changed).toBe(true);
-		expect(kdCloudToggled.groups[0].proxyGroupId).toBeUndefined();
-		expect(kdCloudToggled.groups[0].check).toEqual({ mode: 'keendns', url: '', timeoutMs: 5000 });
-
-		// Смена цели спецгрупп Global/KeenDNS на прокси-группу без check или одиночный интерфейс:
+		// Смена цели спецгруппы Global на прокси-группу без check или одиночный интерфейс:
 		// устаревший proxyGroupId и унаследованный check сбрасываются, чтобы сохранение черновика их не воскрешало.
 		const checklessPg2: FircProxyGroup = { id: 'pg2', name: 'PG2', interfaces: ['eth3', 'tunvless9'] };
 		const switchedExt = {
 			proxyGroups: [reorderedPg, checklessPg2],
 			globalTarget: 'pg:pg2',
-			keenDnsCloud: { enabled: true, cloudHealthCheck: false, proxyGroupId: 'pg2', interfaces: [] },
 			serverRouting: { enabledServers: [] },
 			groupLinks: {},
 		};
 		const specialRetargeted = syncGroupsWithProxyGroupChanges(
-			[
-				{ ...group('c100d001', FULL, ['tunvless0', 'eth3']), proxyGroupId: 'pg' },
-				{ ...group('c100d002', FULL, ['tunvless0', 'eth3']), proxyGroupId: 'pg' },
-			],
+			[{ ...group('c100d002', FULL, ['tunvless0', 'eth3']), proxyGroupId: 'pg' }],
 			[reorderedPg, checklessPg2],
 			[reorderedPg, checklessPg2],
 			switchedExt,
@@ -610,40 +542,24 @@ describe('proxy group check helpers', () => {
 		expect(specialRetargeted.groups[0].interface).toEqual(['eth3', 'tunvless9']);
 		expect(specialRetargeted.groups[0].proxyGroupId).toBeUndefined();
 		expect(specialRetargeted.groups[0].check).toEqual({ mode: 'none', url: '' });
-		expect(specialRetargeted.groups[1].interface).toEqual(['eth3', 'tunvless9']);
-		expect(specialRetargeted.groups[1].proxyGroupId).toBeUndefined();
-		expect(specialRetargeted.groups[1].check).toEqual({ mode: 'none', url: '' });
 
-		// Global переключён на iface:<id>, а у KeenDNS выключен cloudHealthCheck на PG без check.
-		const globalIfaceAndCloudOffExt = {
+		// Global переключён на iface:<id>.
+		const globalIfaceExt = {
 			proxyGroups: [reorderedPg, checklessPg2],
 			globalTarget: 'iface:tunvless2',
-			keenDnsCloud: { enabled: true, cloudHealthCheck: false, proxyGroupId: 'pg2', interfaces: [] },
 			serverRouting: { enabledServers: [] },
 			groupLinks: {},
 		};
 		const specialOff = syncGroupsWithProxyGroupChanges(
-			[
-				group('c100d001', { mode: 'keendns', url: '', timeoutMs: 5000 }, ['eth3', 'tunvless9']),
-				{ ...group('c100d002', FULL, ['tunvless0', 'eth3']), proxyGroupId: 'pg' },
-			],
+			[{ ...group('c100d002', FULL, ['tunvless0', 'eth3']), proxyGroupId: 'pg' }],
 			[reorderedPg, checklessPg2],
 			[reorderedPg, checklessPg2],
-			globalIfaceAndCloudOffExt,
+			globalIfaceExt,
 		);
 		expect(specialOff.changed).toBe(true);
+		expect(specialOff.groups[0].interface).toBe('tunvless2');
+		expect(specialOff.groups[0].proxyGroupId).toBeUndefined();
 		expect(specialOff.groups[0].check).toEqual({ mode: 'none', url: '' });
-		expect(specialOff.groups[1].interface).toBe('tunvless2');
-		expect(specialOff.groups[1].proxyGroupId).toBeUndefined();
-		expect(specialOff.groups[1].check).toEqual({ mode: 'none', url: '' });
-
-		// syncRestoredDraftWithProxyGroups также сбрасывает keendns-проверку при выключении cloudHealthCheck.
-		const kdCloudOffRestored = syncRestoredDraftWithProxyGroups(
-			[group('c100d001', { mode: 'keendns', url: '', timeoutMs: 5000 }, ['eth3', 'tunvless9'])],
-			[group('c100d001', { mode: 'none', url: '' }, ['eth3', 'tunvless9'])],
-			[checklessPg2],
-		);
-		expect(kdCloudOffRestored[0].check).toEqual({ mode: 'none', url: '' });
 	});
 });
 

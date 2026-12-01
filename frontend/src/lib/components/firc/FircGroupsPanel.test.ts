@@ -23,7 +23,6 @@ const groups: FircGroup[] = [
 ];
 const ext: FircExtConfig = {
 	proxyGroups: [{ id: 'pg', name: 'PG', interfaces: ['eth3', 'tunvless0'], check: { mode: 'url', url: 'https://pg.example/204' } }],
-	keenDnsCloud: { enabled: false, interfaces: [] },
 	serverRouting: { enabledServers: [] },
 	groupLinks: { g1: 'pg' },
 };

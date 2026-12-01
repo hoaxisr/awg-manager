@@ -1161,17 +1161,6 @@ type ProxyGroup struct {
 	Check      *GroupCheck `json:"check,omitempty"`
 }
 
-// KeenDNSCloudConfig controls routing Keenetic Cloud / KeenDNS traffic through FIRC.
-// LastSyncError and LastSyncAt are transient runtime status fields stripped before persistence.
-type KeenDNSCloudConfig struct {
-	Enabled          bool     `json:"enabled"`
-	CloudHealthCheck bool     `json:"cloudHealthCheck,omitempty"`
-	ProxyGroupID     string   `json:"proxyGroupId,omitempty"`
-	Interfaces       []string `json:"interfaces,omitempty"`
-	LastSyncError    string   `json:"lastSyncError,omitempty"`
-	LastSyncAt       int64    `json:"lastSyncAt,omitempty"`
-}
-
 // InboundServerItem describes a selectable AWGM or Keenetic system VPN server and its live status.
 type InboundServerItem struct {
 	ID       string `json:"id"`
@@ -1266,11 +1255,10 @@ type ServerRoutingTxFaultHooks struct {
 	BeforeRollback  func(txID string) error
 }
 
-// ExtConfig stores AWGM extensions for FIRC (Fallback Proxy Groups, KeenDNS Cloud, Inbound VPN Servers).
+// ExtConfig stores AWGM extensions for FIRC (Fallback Proxy Groups, Inbound VPN Servers).
 type ExtConfig struct {
 	GlobalTarget     string              `json:"globalTarget,omitempty"`
 	ProxyGroups      []ProxyGroup        `json:"proxyGroups"`
-	KeenDNSCloud     KeenDNSCloudConfig  `json:"keenDnsCloud"`
 	ServerRouting    ServerRoutingConfig `json:"serverRouting"`
 	AvailableServers []InboundServerItem `json:"availableServers,omitempty"`
 	// ManagedSubnets — только в ответе: записи devices, вписанные нами.

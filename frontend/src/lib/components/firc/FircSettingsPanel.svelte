@@ -8,30 +8,19 @@
     FircSettingValue,
     FircExtConfig,
     FircInterfaceOption,
-    FircProxyGroup,
     FircInboundServerItem,
   } from '$lib/types/firc';
-  import { fircInterfaceProbeResults, fircProbeResults, fircTunnelsState, reloadFircAll } from '$lib/stores/firc';
+  import { reloadFircAll } from '$lib/stores/firc';
   import { singboxRouter } from '$lib/stores/singboxRouter';
-  import { friendlyIfaceLabel } from '$lib/utils/fircFallback';
-  import {
-    normalizeProxyGroupForSave,
-    proxyGroupsDraft,
-    proxyGroupsDraftError,
-    type FircGroupsRuntime,
-  } from '$lib/utils/fircGroups';
   import { Button } from '$lib/components/ui';
   import { notifications } from '$lib/stores/notifications';
   import FircSettingsServiceBar from './FircSettingsServiceBar.svelte';
-  import FircSettingsKeenDnsSection from './FircSettingsKeenDnsSection.svelte';
+  import FircSettingsGlobalSection from './FircSettingsGlobalSection.svelte';
   import FircSettingsInboundServers from './FircSettingsInboundServers.svelte';
   import FircSettingsDaemonSections from './FircSettingsDaemonSections.svelte';
-  import FircProxyGroupsModal from './FircProxyGroupsModal.svelte';
-  import { createFircProbes } from './fircProbes.svelte';
 
   const defaultExt: FircExtConfig = {
     proxyGroups: [],
-    keenDnsCloud: { enabled: false, cloudHealthCheck: false, proxyGroupId: '', interfaces: [] },
     serverRouting: {
       enabledServers: [],
       awgServer: false,
@@ -46,27 +35,10 @@
   let originalSettings = $state<string>('{}');
   let extConfig = $state<FircExtConfig>(structuredClone(defaultExt));
   let originalExt = $state<string>(JSON.stringify(defaultExt));
-  let keenDnsSyncError = $state('');
   // null — каталог от бэкенда ещё не пришёл, FircSettingsInboundServers
   // показывает встроенный.
   let availableServers = $state<FircInboundServerItem[] | null>(null);
   let interfaces = $state<FircInterfaceOption[]>([]);
-  let pgModalOpen = $state(false);
-  let pgDraft = $state<FircProxyGroup[]>([]);
-  const probes = createFircProbes((id) => friendlyIfaceLabel(id, interfaces, $fircTunnelsState));
-  // Групп маршрутизации и их живого состояния здесь нет: активный интерфейс
-  // цепочки определяется только по замерам, как и раньше в этой панели.
-  let pgRt = $derived<FircGroupsRuntime>({
-    groups: [],
-    liveMap: {},
-    tunnelsState: $fircTunnelsState,
-    interfaces,
-    resolvers: [],
-    proxyGroups: extConfig.proxyGroups,
-    ifaceProbes: $fircInterfaceProbeResults,
-    tunnelProbes: $fircProbeResults,
-  });
-  let destroyed = false;
   let pendingRestart = $state<string[]>([]);
   let loading = $state(true);
   let saving = $state(false);
@@ -104,12 +76,6 @@
     return {
       proxyGroups: raw.proxyGroups ?? [],
       globalTarget: raw.globalTarget ?? '',
-      keenDnsCloud: {
-        enabled: Boolean(raw.keenDnsCloud?.enabled),
-        cloudHealthCheck: Boolean(raw.keenDnsCloud?.cloudHealthCheck),
-        proxyGroupId: raw.keenDnsCloud?.proxyGroupId ?? '',
-        interfaces: raw.keenDnsCloud?.interfaces ?? [],
-      },
       serverRouting: {
         enabledServers: enabled,
         awgServer: enabled.includes('awg_server'),
@@ -154,7 +120,6 @@
         if (Array.isArray(extRes.availableServers)) {
           availableServers = extRes.availableServers;
         }
-        keenDnsSyncError = extRes.keenDnsCloud?.enabled ? (extRes.keenDnsCloud?.lastSyncError ?? '') : '';
         if (!extDirty) {
           const normalizedExt = normalizeExtFromApi(extRes);
           extConfig = normalizedExt;
@@ -168,38 +133,8 @@
     }
   }
 
-  async function openPgModal() {
-    // Без списка групп черновик не выводит проверку: чужие настройки не затираются.
-    const groups = await api.fircGetGroups().catch(() => []);
-    if (destroyed) return;
-    pgDraft = proxyGroupsDraft(extConfig.proxyGroups, groups);
-    pgModalOpen = true;
-  }
-
-  function applyPgModal() {
-    const draftErr = proxyGroupsDraftError(pgDraft, extConfig.proxyGroups);
-    if (draftErr) {
-      notifications.error(draftErr);
-      return;
-    }
-    extConfig.proxyGroups = pgDraft.map(normalizeProxyGroupForSave);
-    if (!extConfig.keenDnsCloud.proxyGroupId && extConfig.proxyGroups.length > 0) {
-      extConfig.keenDnsCloud.proxyGroupId = extConfig.proxyGroups[0].id;
-      extConfig.keenDnsCloud.interfaces = [...extConfig.proxyGroups[0].interfaces];
-    }
-    pgModalOpen = false;
-  }
-
   onMount(() => {
     loadAll();
-    if ($fircTunnelsState.length === 0) {
-      void api
-        .fircGetTunnelsState()
-        .then((st) => {
-          if (!destroyed && st) fircTunnelsState.set(st);
-        })
-        .catch(() => {});
-    }
     // Статус, настройки демона и ext перечитываем по подсказке firc
     // (мутации FIRC и смена живости демона, замеченная сторожем) — без
     // 4-секундного таймера. Несохранённые правки loadAll не затирает.
@@ -207,8 +142,6 @@
   });
 
   onDestroy(() => {
-    destroyed = true;
-    probes.destroy();
     unsubFirc?.();
   });
 
@@ -222,15 +155,6 @@
   }
 
   async function saveAll() {
-    if (extConfig.keenDnsCloud.enabled) {
-      const hasTarget =
-        Boolean(extConfig.keenDnsCloud.proxyGroupId) ||
-        (extConfig.keenDnsCloud.interfaces?.length ?? 0) > 0;
-      if (!hasTarget) {
-        notifications.error(m.firc_settings_keendns_target_required());
-        return;
-      }
-    }
     saving = true;
     try {
       if (settingsDirty) {
@@ -243,7 +167,6 @@
         if (Array.isArray(savedExt.availableServers) && savedExt.availableServers.length > 0) {
           availableServers = savedExt.availableServers;
         }
-        keenDnsSyncError = savedExt.keenDnsCloud?.enabled ? (savedExt.keenDnsCloud?.lastSyncError ?? '') : '';
         const normalizedExt = normalizeExtFromApi(savedExt);
         extConfig = normalizedExt;
         originalExt = JSON.stringify(normalizedExt);
@@ -293,12 +216,7 @@
     <div class="loading-box">{m.firc_settings_loading()}</div>
   {:else}
     <div class="sections-grid">
-      <FircSettingsKeenDnsSection
-        bind:extConfig
-        bind:keenDnsSyncError
-        {interfaces}
-        onopenproxygroups={openPgModal}
-      />
+      <FircSettingsGlobalSection bind:extConfig {interfaces} />
 
       <FircSettingsInboundServers
         {availableServers}
@@ -330,18 +248,6 @@
     </div>
   {/if}
 </div>
-
-<FircProxyGroupsModal
-  open={pgModalOpen}
-  bind:draft={pgDraft}
-  rt={pgRt}
-  probingIfaces={probes.ifaces}
-  probingGroups={probes.groups}
-  deferredSave
-  onprobe={probes.probe}
-  onclose={() => (pgModalOpen = false)}
-  onsave={applyPgModal}
-/>
 
 <style>
   .settings-panel {

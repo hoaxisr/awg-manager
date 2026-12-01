@@ -69,7 +69,6 @@ export async function setFircServerRoutingEnabled(
 	const payload: FircExtConfig = {
 		globalTarget: ext?.globalTarget,
 		proxyGroups: ext?.proxyGroups ?? [],
-		keenDnsCloud: ext?.keenDnsCloud ?? { enabled: false, proxyGroupId: '', interfaces: [] },
 		serverRouting: {
 			enabledServers: next,
 			awgServer: next.includes('awg_server'),

@@ -151,82 +151,64 @@ type MigrationJournalCommitFaultHooks struct {
 // extCloudClockMu,
 // poolSubnetsMu) must never acquire any lock listed above.
 type Operator struct {
-	foreign                  *ForeignDetector
-	rci                      RCIReader
-	hasComponent             func(name string) bool
-	foreignTicks             atomic.Int32
-	recoveryDeferred         atomic.Bool
-	runtimeObs               runtimeObserver
-	mu                       sync.Mutex
-	mutationMu               sync.Mutex
-	lifecycleMu              sync.Mutex
-	netfilterMu              sync.Mutex
-	extConfigMu              sync.RWMutex
-	extConfigGen             atomic.Uint64
-	extConfigSaved           atomic.Bool
-	extLoopStarted           bool
-	extLoopCtx               context.Context
-	extLoopCancel            context.CancelFunc
-	extLoopDone              chan struct{}
-	keenCloudProvider        KeenCloudRelayProvider
-	cloudSyncMu              sync.Mutex
-	cloudCommitMu            sync.Mutex
-	cloudCancelMu            sync.Mutex
-	cloudEpoch               uint64
-	cloudActiveID            uint64
-	cloudActiveCancel        context.CancelFunc
-	cloudStateMu             sync.RWMutex
-	cloudSetReady            bool
-	cloudLastAttemptAt       time.Time
-	cloudLastSyncAt          time.Time
-	cloudLastSyncErr         string
-	cloudLastEntries         []string
-	cloudSourceCache         map[string]*cloudSourceEntry
-	cloudNegBackoff          map[string]cloudNegBackoffEntry
-	keenDNSSyncedActiveIface string
-	keenDNSLastAgentResetAt  time.Time
-	resetCloudAgentFn        func(context.Context) (int, error)
-	log                      *slog.Logger
-	configDir                string
-	socketPath               string
-	fircdBinary              string
-	tunvlessBin              string
-	initScript               string
-	lastOutPath              string
-	dnsProxyAddr             string
-	dnsProxyPort             int
-	inboundPort              uint16
-	startTimeout             time.Duration
-	conntrackPath            string
-	client                   *Client
-	cmd                      *exec.Cmd
-	startHook                func(ctx context.Context) error
-	stopHook                 func(ctx context.Context) error
-	dirSyncHook              func(dir string) error
-	clearFaultHooks          RecoveryClearFaultHooks
-	srTxFaultHooks           ServerRoutingTxFaultHooks
-	defaultHooks             EngineSwitchHooks
-	xhttpStatusFn            func() bool
-	openfluxStatusFn         func() (bool, string)
-	wgServersProvider        func(ctx context.Context) []DynamicWGServer
-	lastWGServers            []DynamicWGServer
-	lastPoolSubnets          map[string][]string
-	poolSubnetsMu            sync.Mutex
-	routerPoliciesProvider   func(ctx context.Context) (RouterPolicies, bool)
-	lastKeptDenies           []string
-	appLog                   *logging.ScopedLogger
-	singboxBinary            string
-	singboxCheckFn           func(ctx context.Context, stagedConfigDir string) error
-	singboxStageCopyHook     func(relPath string) error
-	varLibDir                string
-	migrationStepHook        func(operation, stage string, stepIndex int, targetPath string) error
-	journalCommitHooks       MigrationJournalCommitFaultHooks
-	groupsSaveFaultHook      func(groups []Group) error
-	netfilterStrictHook      func(ctx context.Context, ext ExtConfig, groups []Group) error
-	forceKernelNetfilter     atomic.Bool
-	recoveryRequired         bool
-	recoveryReason           string
-	recoveryMarker           *RecoveryMarker
+	foreign                *ForeignDetector
+	rci                    RCIReader
+	hasComponent           func(name string) bool
+	foreignTicks           atomic.Int32
+	recoveryDeferred       atomic.Bool
+	runtimeObs             runtimeObserver
+	mu                     sync.Mutex
+	mutationMu             sync.Mutex
+	lifecycleMu            sync.Mutex
+	netfilterMu            sync.Mutex
+	extConfigMu            sync.RWMutex
+	extConfigGen           atomic.Uint64
+	extConfigSaved         atomic.Bool
+	extLoopStarted         bool
+	extLoopCtx             context.Context
+	extLoopCancel          context.CancelFunc
+	extLoopDone            chan struct{}
+	log                    *slog.Logger
+	configDir              string
+	socketPath             string
+	fircdBinary            string
+	tunvlessBin            string
+	initScript             string
+	lastOutPath            string
+	dnsProxyAddr           string
+	dnsProxyPort           int
+	inboundPort            uint16
+	startTimeout           time.Duration
+	conntrackPath          string
+	client                 *Client
+	cmd                    *exec.Cmd
+	startHook              func(ctx context.Context) error
+	stopHook               func(ctx context.Context) error
+	dirSyncHook            func(dir string) error
+	clearFaultHooks        RecoveryClearFaultHooks
+	srTxFaultHooks         ServerRoutingTxFaultHooks
+	defaultHooks           EngineSwitchHooks
+	xhttpStatusFn          func() bool
+	openfluxStatusFn       func() (bool, string)
+	wgServersProvider      func(ctx context.Context) []DynamicWGServer
+	lastWGServers          []DynamicWGServer
+	lastPoolSubnets        map[string][]string
+	poolSubnetsMu          sync.Mutex
+	routerPoliciesProvider func(ctx context.Context) (RouterPolicies, bool)
+	lastKeptDenies         []string
+	appLog                 *logging.ScopedLogger
+	singboxBinary          string
+	singboxCheckFn         func(ctx context.Context, stagedConfigDir string) error
+	singboxStageCopyHook   func(relPath string) error
+	varLibDir              string
+	migrationStepHook      func(operation, stage string, stepIndex int, targetPath string) error
+	journalCommitHooks     MigrationJournalCommitFaultHooks
+	groupsSaveFaultHook    func(groups []Group) error
+	netfilterStrictHook    func(ctx context.Context, ext ExtConfig, groups []Group) error
+	forceKernelNetfilter   atomic.Bool
+	recoveryRequired       bool
+	recoveryReason         string
+	recoveryMarker         *RecoveryMarker
 }
 
 // NewOperator creates a new firc Operator with sensible defaults for Keenetic Entware.
@@ -291,7 +273,6 @@ func NewOperator(opts Options) *Operator {
 		hasComponent:  ndmsinfo.HasComponent,
 		client:        NewClient(opts.SocketPath),
 		singboxBinary: "/opt/bin/sing-box",
-		cloudEpoch:    1,
 	}
 	if op.isSystemConfigDir() {
 		op.lastOutPath = "/tmp/firc-init/fircd.last"
@@ -1497,7 +1478,6 @@ func (o *Operator) Stop(ctx context.Context) error {
 func (o *Operator) stopRuntime(ctx context.Context) error {
 	extNetfilterGen.Add(1)
 	o.cancelExtWatchdog()
-	o.abortKeenDNSCloudSync()
 	InvalidateOutputRoutingCache()
 	runCleanup := func() {
 		if o.isSystemConfigDir() {
@@ -1557,7 +1537,6 @@ func (o *Operator) stopRuntime(ctx context.Context) error {
 func (o *Operator) StopDirectChild() {
 	extNetfilterGen.Add(1)
 	o.cancelExtWatchdog()
-	o.abortKeenDNSCloudSync()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.cmd != nil && o.cmd.Process != nil {

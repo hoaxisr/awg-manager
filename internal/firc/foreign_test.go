@@ -425,7 +425,6 @@ func foreignMutators(sbDir string, inst *OnDemandInstaller) map[string]func(cont
 		"StopByUser":            func(c context.Context, o *Operator) error { return o.StopByUser(c) },
 		"SyncGroups":            func(c context.Context, o *Operator) error { return e(o.SyncGroups(c, groups)) },
 		"SyncGroupsRuntimeOnly": func(c context.Context, o *Operator) error { return e(o.SyncGroupsRuntimeOnly(c, groups)) },
-		"SyncKeenDNSCloud":      func(c context.Context, o *Operator) error { return o.SyncKeenDNSCloud(c, true) },
 		"SyncTunnels":           func(c context.Context, o *Operator) error { return e(o.SyncTunnels(c, tunnels, true)) },
 		"ValidateBinaries":      func(_ context.Context, o *Operator) error { return o.ValidateBinaries() },
 	}
@@ -476,11 +475,11 @@ func foreignSilent(sbDir string) map[string]func(context.Context, *Operator) {
 var foreignInert = map[string]bool{
 	"CheckNotForeign": true, "Client": true, "ConfigDir": true, "ConfigPath": true, "DNSProxyEndpoint": true,
 	"DefaultEngineHooks": true, "ForeignFirc": true, "GroupsPath": true, "HasProductionEngineHooks": true,
-	"InboundPort": true, "IsRecoveryRequired": true, "IsRestartRequired": true, "KeenCloudProvider": true, "LockRuntimeMutation": true,
+	"InboundPort": true, "IsRecoveryRequired": true, "IsRestartRequired": true, "LockRuntimeMutation": true,
 	"ManuallyDisabled": true, "MigrationJournalPath": true, "RecoveryInfo": true, "RecoveryMarkerInfo": true,
 	"RecoveryMarkerPath": true, "RecoveryReason": true, "RecoveryTombstonePath": true, "TunnelsPath": true,
 	"SetClient": true, "SetDefaultEngineHooks": true, "SetDirSyncHook": true, "SetForceKernelNetfilter": true,
-	"SetGroupsSaveFaultHook": true, "SetKeenCloudProvider": true, "SetLifecycleHooks": true,
+	"SetGroupsSaveFaultHook": true, "SetLifecycleHooks": true,
 	"SetMigrationJournalCommitFaultHooks": true, "SetMigrationStepHook": true, "SetNetfilterStrictHook": true,
 	"SetOnRuntimeChange": true, "SetRecoveryClearFaultHooks": true, "SetRouterPoliciesProvider": true,
 	"SetServerRoutingTxFaultHooks": true, "SetServerStatusCallbacks": true, "SetSingboxBinary": true,
