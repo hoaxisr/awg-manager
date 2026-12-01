@@ -480,13 +480,10 @@ func (o *Operator) Start() error {
 // сдвигал lastStart вперёд и лишал следующий crash «здорового» сброса
 // счётчиков (issue #456 FIX-I).
 func (o *Operator) startSpawned() (bool, error) {
-	if o.IsStoppedByEngine() {
+	spawned, err := o.spawnUnlessStopped(o.preflightConfigDir)
+	if errors.Is(err, ErrStoppedByEngine) {
 		return false, nil
 	}
-	if err := o.preflightConfigDir(); err != nil {
-		return false, err
-	}
-	spawned, err := o.proc.StartSpawned()
 	if err != nil {
 		return false, err
 	}
@@ -730,6 +727,7 @@ func (o *Operator) hasCrashSince(t time.Time) bool {
 // flag in settings. Used before full data-dir backup/restore so the archive is
 // taken while sing-box is not writing config.
 func (o *Operator) QuiesceStop(_ context.Context) error {
+	o.cancelProxyRestore()
 	running, _ := o.IsRunning()
 	if !running {
 		return nil
@@ -740,21 +738,45 @@ func (o *Operator) QuiesceStop(_ context.Context) error {
 // ErrStoppedByEngine — запуск запрещён, пока включён AWGM Route.
 var ErrStoppedByEngine = errors.New("sing-box is blocked: AWGM Route is enabled")
 
-// proxyRestoreTimeout — сколько даётся фоновому досозданию ProxyN.
-const proxyRestoreTimeout = 5 * time.Minute
+// spawnUnlessStopped — preflight и порождение процесса, пока запрет AWGM Route
+// не может появиться.
+func (o *Operator) spawnUnlessStopped(preflight func() error) (bool, error) {
+	o.engineMu.Lock()
+	defer o.engineMu.Unlock()
+	if o.IsStoppedByEngine() {
+		return false, ErrStoppedByEngine
+	}
+	if err := preflight(); err != nil {
+		return false, err
+	}
+	return o.proc.StartSpawned()
+}
+
+const (
+	// proxyRestoreTimeout — сколько даётся фоновому досозданию ProxyN.
+	proxyRestoreTimeout = 5 * time.Minute
+	// proxyReparkTimeout — отдельный срок: досоздание могло исчерпать свой.
+	proxyReparkTimeout = 30 * time.Second
+)
 
 // resumeAfterUserStart — всё, что должно ожить вслед за запуском по кнопке:
-// ProxyN, погашенные при запуске AWGM Route, хук после старта и в фоне — ещё не
-// созданные ProxyN (туннели и подписки, добавленные при AWGM Route).
-func (o *Operator) resumeAfterUserStart(ctx context.Context) {
+// хук после старта, ProxyN, погашенные при запуске AWGM Route, и в фоне — ещё не
+// созданные ProxyN (туннели и подписки, добавленные при AWGM Route). Включённый
+// за время запуска AWGM Route — ErrStoppedByEngine.
+func (o *Operator) resumeAfterUserStart(ctx context.Context) error {
+	if o.IsStoppedByEngine() {
+		return ErrStoppedByEngine
+	}
 	o.runAfterStartHook(ctx)
-	if err := o.ResumeOwnedNDMSProxies(ctx); err != nil {
+	if err := o.resumeProxiesUnlessStopped(ctx); errors.Is(err, ErrStoppedByEngine) {
+		return err
+	} else if err != nil {
 		o.warnProxyRestore(err)
-		return
+		return nil
 	}
 	// Досоздание ждёт локи подписок, а обновляющаяся подписка держит их, пока
 	// не скачается: запрос запуска этого не ждёт.
-	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), proxyRestoreTimeout)
+	bg, cancel := context.WithTimeout(o.proxyRestoreBase(), proxyRestoreTimeout)
 	o.proxyRestore.Add(1)
 	go func() {
 		defer o.proxyRestore.Done()
@@ -762,14 +784,54 @@ func (o *Operator) resumeAfterUserStart(ctx context.Context) {
 		if err := o.recreateMissingProxies(bg); err != nil {
 			o.warnProxyRestore(err)
 		}
-		// AWGM Route могли включить, пока шло досоздание: созданное после
-		// парковки поднято, гасим снова.
-		if o.AreProxiesParked() {
-			if err := o.ParkOwnedNDMSProxies(bg); err != nil {
-				o.warnProxyRestore(err)
-			}
-		}
+		o.reparkProxies()
 	}()
+	return nil
+}
+
+func (o *Operator) resumeProxiesUnlessStopped(ctx context.Context) error {
+	o.engineMu.Lock()
+	defer o.engineMu.Unlock()
+	if o.IsStoppedByEngine() {
+		return ErrStoppedByEngine
+	}
+	return o.ResumeOwnedNDMSProxies(ctx)
+}
+
+// reparkProxies: AWGM Route могли включить, пока шло досоздание, — созданное
+// после парковки поднято, гасим снова. Под engineMu, чтобы не разойтись со
+// снятием запрета.
+func (o *Operator) reparkProxies() {
+	o.engineMu.Lock()
+	defer o.engineMu.Unlock()
+	if !o.AreProxiesParked() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), proxyReparkTimeout)
+	defer cancel()
+	if err := o.parkOwnedProxies(ctx); err != nil {
+		o.warnProxyRestore(err)
+	}
+}
+
+func (o *Operator) proxyRestoreBase() context.Context {
+	o.restoreMu.Lock()
+	defer o.restoreMu.Unlock()
+	if o.restoreCtx == nil {
+		o.restoreCtx, o.restoreCancel = context.WithCancel(context.Background())
+	}
+	return o.restoreCtx
+}
+
+// cancelProxyRestore отменяет идущие досоздания ProxyN: их снимок туннелей и
+// подписок вот-вот устареет.
+func (o *Operator) cancelProxyRestore() {
+	o.restoreMu.Lock()
+	defer o.restoreMu.Unlock()
+	if o.restoreCancel != nil {
+		o.restoreCancel()
+		o.restoreCtx, o.restoreCancel = nil, nil
+	}
 }
 
 func (o *Operator) warnProxyRestore(err error) {
@@ -832,8 +894,7 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 			if o.runtimeLogger != nil {
 				o.runtimeLogger.Info("control", "", "start skipped: already running")
 			}
-			o.resumeAfterUserStart(ctx)
-			return nil
+			return o.resumeAfterUserStart(ctx)
 		}
 		if _, err := o.startAndWait(ctx); err != nil {
 			if o.runtimeLogger != nil {
@@ -841,7 +902,9 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 			}
 			return err
 		}
-		o.resumeAfterUserStart(ctx)
+		if err := o.resumeAfterUserStart(ctx); err != nil {
+			return err
+		}
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Info("control", "", "start done")
 		}
@@ -906,7 +969,9 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 			}
 			return err
 		}
-		o.resumeAfterUserStart(ctx)
+		if err := o.resumeAfterUserStart(ctx); err != nil {
+			return err
+		}
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Info("control", "", "restart done")
 		}
@@ -948,6 +1013,9 @@ func (o *Operator) IsAutoStartSuppressed() bool {
 // SetStoppedByEngine updates the in-memory engine-stop policy and persists it
 // through to settings.json cleanly, rolling back in-memory state on persist error.
 func (o *Operator) SetStoppedByEngine(v bool) error {
+	// Ждёт идущий запуск: после запрета процесс либо уже виден, либо не появится.
+	o.engineMu.Lock()
+	defer o.engineMu.Unlock()
 	prev := o.stoppedByEngine.Swap(v)
 	if o.persistStoppedByEngine == nil {
 		return nil
@@ -1047,8 +1115,9 @@ func (o *Operator) startAndWait(ctx context.Context) (spawned bool, err error) {
 	if o.runtimeLogger != nil {
 		o.runtimeLogger.Info("start-and-wait", "", "starting sing-box process")
 	}
-	if err = o.preflightStatic(); err == nil {
-		spawned, err = o.proc.StartSpawned()
+	spawned, err = o.spawnUnlessStopped(o.preflightStatic)
+	if errors.Is(err, ErrStoppedByEngine) {
+		return false, nil
 	}
 	if err != nil {
 		safeErr := sanitizeSingboxLogText(err.Error())

@@ -372,8 +372,16 @@ type Operator struct {
 	// with the new mode.
 	migrationMu sync.Mutex
 
-	// proxyRestore — досоздания ProxyN, идущие после ответа на запуск.
-	proxyRestore sync.WaitGroup
+	// engineMu связывает запрет AWGM Route с порождением процесса и подъёмом
+	// ProxyN: проверка запрета и действие идут под одним локом.
+	engineMu sync.Mutex
+
+	// proxyRestore — досоздания ProxyN, идущие после ответа на запуск;
+	// restoreCtx под restoreMu — их общая отмена.
+	proxyRestore  sync.WaitGroup
+	restoreMu     sync.Mutex
+	restoreCtx    context.Context
+	restoreCancel context.CancelFunc
 
 	outboundRefs            outboundReferenceRenamer
 	targetRenameCoordinator func(context.Context, string, string, func() error) error

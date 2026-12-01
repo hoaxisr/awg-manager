@@ -408,6 +408,7 @@ func (o *Operator) Uninstall(ctx context.Context) error {
 	}
 	defer o.installBusy.Store(false)
 
+	o.cancelProxyRestore()
 	if err := o.removeEngineProxies(ctx); err != nil {
 		return err
 	}
