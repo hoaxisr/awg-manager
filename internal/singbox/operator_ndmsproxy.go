@@ -454,6 +454,10 @@ func (o *Operator) deferLeftProxy(name, desc, alt string) {
 	o.markProxy(name, desc, alt, true)
 }
 
+// proxiesHeldDown — движок остановлен вручную: настроенные ProxyN не
+// поднимаются (переименование, обновление подписки), их поднимет запуск.
+func (o *Operator) proxiesHeldDown() bool { return o.IsManuallyStopped() }
+
 // bareMarked — есть метка голой записи (name, ""): мы её создали (F577 R1).
 func (o *Operator) bareMarked(name string) bool {
 	o.deferredProxyMu.Lock()
@@ -582,7 +586,8 @@ func (o *Operator) parkOwnedProxies(ctx context.Context) error {
 // returning routing control to sing-box (only if CreateNDMSProxyForSingbox is enabled).
 func (o *Operator) ResumeOwnedNDMSProxies(ctx context.Context) error {
 	o.proxiesParked.Store(false)
-	if !o.isNDMSProxyEnabled() || !o.proxyMgrReady() {
+	// При ручном стопе поднимать нечему: их вернёт запуск.
+	if o.IsManuallyStopped() || !o.isNDMSProxyEnabled() || !o.proxyMgrReady() {
 		return nil
 	}
 	marks, err := o.ownedProxyMarks(ctx)

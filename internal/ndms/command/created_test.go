@@ -32,7 +32,7 @@ func TestCreate_LateRecord_Confirms(t *testing.T) {
 			return conf.Name(), err
 		},
 		"proxy": func(c *Commands) (string, error) {
-			conf, _, err := c.Proxies.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, false)
+			conf, _, err := c.Proxies.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, false, true)
 			return conf.Name(), err
 		},
 	}
@@ -161,7 +161,7 @@ func TestCreateProxy_ExistingUnlisted_NoDrop(t *testing.T) {
 	q.Interfaces.SetCreatedBackoff(time.Millisecond)
 	hiddenForeign(f, "Proxy0", "Proxy")
 	q.Interfaces.OnLayerChanged("Proxy0", "ctrl", "") // след: NDMS запись знает
-	_, reply, err := cmds.Proxies.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, false)
+	_, reply, err := cmds.Proxies.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, false, true)
 	if err == nil || reply.Proven() {
 		t.Fatalf("reply=%v err=%v", reply, err)
 	}

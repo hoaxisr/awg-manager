@@ -294,6 +294,9 @@ type Operator struct {
 	// nil means "treat as enabled" for back-compat (pre-dates this field).
 	ndmsProxyEnabledFn func() bool
 
+	// manualParked — ProxyN уже погашены под текущий ручной стоп.
+	manualParked atomic.Bool
+
 	// proxiesParked is true while an external routing engine (FIRC) owns traffic
 	// routing so managed ProxyN/t2sN interfaces remain parked (`up: false`) without
 	// deleting their NDMS configs or letting watchdog SyncProxies bring them back up.
