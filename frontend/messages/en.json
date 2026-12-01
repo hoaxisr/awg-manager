@@ -7567,6 +7567,8 @@
 	"autolist_version": "Version",
 	"autolist_capture_active": "Active",
 	"autolist_capture_paused": "Paused (no internet)",
+	"autolist_capture_paused_singbox": "Paused (sing-box unavailable)",
+	"autolist_capture_paused_singbox_hint": "Traffic monitoring, checks and rule changes are paused until sing-box starts.",
 	"autolist_capture_paused_hint": "With the internet check on, the Autolist stops while there is no network. New sites will not appear in it.",
 	"autolist_monitor": "Traffic monitoring",
 	"autolist_protocols": "Protocols",

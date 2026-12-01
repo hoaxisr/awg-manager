@@ -7961,6 +7961,8 @@
 	"autolist_version": "Версия",
 	"autolist_capture_active": "Активно",
 	"autolist_capture_paused": "Пауза (нет интернета)",
+	"autolist_capture_paused_singbox": "Пауза (sing-box недоступен)",
+	"autolist_capture_paused_singbox_hint": "Наблюдение, проверки и операции с правилами приостановлены до запуска sing-box.",
 	"autolist_capture_paused_hint": "Если включена проверка интернета, автолист остановится, пока нет сети. Новые сайты в него не попадут.",
 	"autolist_monitor": "Наблюдение за трафиком",
 	"autolist_protocols": "Протоколы",

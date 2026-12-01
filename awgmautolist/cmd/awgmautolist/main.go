@@ -130,6 +130,7 @@ func main() {
 		Coverage: coverageService,
 		Probes:   probe.PackageFuncs{},
 		Routes:   routes,
+		Singbox:  client,
 		Writer:   writer,
 		CaptureFactory: func(udpAll bool, emit func(capture.Suspect)) engine.Capture {
 			return capture.NewController(interfaces, udpAll, emit, func(err error) {

@@ -63,17 +63,18 @@ func (e *Engine) stopMonitorLocked() {
 }
 
 // monitorCheck выполняет одну периодическую проверку WAN и применяет переход:
-// третья подряд неудачная проверка ставит capture на паузу, инвалидирует
-// in-flight решения и блокирует коммиты; первая удачная проверка возобновляет
-// capture с чистым состоянием потоков. Переходы логируются один раз при смене
-// состояния. Выключенный монитор (или остановленный движок) ничего не
-// применяет.
+// третья подряд неудачная проверка ставит capture на паузу и инвалидирует
+// in-flight решения; первая удачная снимает WAN-причину паузы и возобновляет
+// capture, если sing-box доступен. Выключенный монитор ничего не применяет.
 //
 // Блокирующие capture.Pause()/Start() выполняются ТОЛЬКО после снятия
 // commitMu и mu (см. pauseCaptureLocked): под локами они дедлочат — Pause
 // ждёт закрытия поколения сокетов, а readLoop в это время сидит в
 // emit→enqueue на e.mu. Порядок локов всюду: commitMu перед mu.
 func (e *Engine) monitorCheck(ctx context.Context) {
+	if e.singboxUnavailable() != nil {
+		return
+	}
 	url := e.deps.Config.Config().WANCheckURL
 	var result probe.Result
 	path, err := e.deps.Routes.Resolve(ctx)
@@ -117,8 +118,8 @@ type captureAction struct {
 // о паузе/возобновлении и возвращает действие для блокирующего исполнения
 // вне локов (ref==nil — операция не требуется). Неудача — любой вердикт
 // кроме reachable: первые две подряд только логируются, третья ставит
-// capture на паузу; любая удачная проверка сбрасывает счётчик. Уже
-// запаузенный capture возобновляется первой же удачной проверкой.
+// capture на паузу; любая удачная проверка сбрасывает счётчик. WAN-пауза
+// снимается первой же удачной проверкой, без отмены паузы по sing-box.
 // Требует commitMu и mu; вызывается только из monitorCheck.
 func (e *Engine) applyWANVerdictLocked(result probe.Result) captureAction {
 	e.lastWAN = model.CheckEvidence{
@@ -130,13 +131,14 @@ func (e *Engine) applyWANVerdictLocked(result probe.Result) captureAction {
 	if result.Verdict == model.VerdictReachable {
 		e.wanFailures = 0
 		e.setLastErrorLocked("")
-		if e.capturePaused {
+		if e.wanPaused {
+			e.wanPaused = false
 			return e.resumeCaptureLocked("WAN reachable again")
 		}
 		return captureAction{}
 	}
 	e.setLastErrorLocked("WAN " + string(result.Verdict) + ": " + result.Detail)
-	if e.capturePaused {
+	if e.wanPaused {
 		return captureAction{} // уже на паузе — повторять Pause нечего
 	}
 	e.wanFailures++
@@ -145,7 +147,9 @@ func (e *Engine) applyWANVerdictLocked(result probe.Result) captureAction {
 		return captureAction{} // серия продолжается, capture работает как обычно
 	}
 	e.wanFailures = 0
-	return e.pauseCaptureLocked(string(result.Verdict))
+	e.wanPaused = true
+	e.logf("WAN error: pausing capture: %s", result.Verdict)
+	return e.pauseCaptureLocked(pauseReasonWAN)
 }
 
 // wanRetryDue сообщает, что серия неудач (без паузы) ждёт повторного тика
@@ -158,32 +162,45 @@ func (e *Engine) wanRetryDue() bool {
 	return !e.capturePaused && e.wanFailures > 0
 }
 
-// pauseCaptureLocked фиксирует решение о паузе под локами: лог решения,
-// флаги, дренаж очереди и инвалидацию. Отложенные подозреваемые до паузы
-// устарели и не должны создавать решений. Сам блокирующий capture.Pause()
-// вызывающая сторона обязана выполнить ПОСЛЕ снятия commitMu и mu
-// (runCaptureAction): Pause ждёт закрытия текущего поколения сокетов, а
-// readLoop в этот момент может сидеть в emit→enqueue на e.mu — вызов под
-// локами дедлочит. In-flight решения инвалидируются при уже удержанном
-// commitMu.
+// pauseCaptureLocked фиксирует общую паузу и инвалидирует текущие решения.
+// Причины паузы независимы: повторный вход при уже остановленном capture лишь
+// обновляет отображаемую причину, не требуя второго Capture.Pause.
 func (e *Engine) pauseCaptureLocked(reason string) captureAction {
-	e.logf("WAN error: pausing capture: %s", reason)
+	if e.singboxPaused {
+		reason = pauseReasonSingbox
+	}
+	e.pauseReason = reason
+	if e.capturePaused {
+		return captureAction{}
+	}
 	e.captureRunning = false
 	e.capturePaused = true
 	e.drainQueueLocked()
-	e.invalidateLocked("WAN unavailable")
+	e.invalidateLocked("capture paused: " + reason)
 	return captureAction{ref: e.capture, gen: e.captureGen, pause: true}
 }
 
-// resumeCaptureLocked фиксирует решение о возобновлении под локами и
-// возвращает действие Start вне локов (runCaptureAction). Флаг
-// captureRunning ставится оптимистично и уточняется после Start. Гонка
-// «resume монитора против recoverCapture» безопасна: оба идут через
-// commitMu, а двойной Start сериализуется opMu контроллера capture и для
-// уже работающего поколения возвращается без новой генерации.
+func (e *Engine) remainingPauseReasonLocked() string {
+	if e.singboxPaused {
+		return pauseReasonSingbox
+	}
+	if e.wanPaused {
+		return pauseReasonWAN
+	}
+	return ""
+}
+
+// resumeCaptureLocked снимает общую паузу только после исчезновения всех её
+// причин. Capture.Start выполняется вне локов через runCaptureAction.
 func (e *Engine) resumeCaptureLocked(reason string) captureAction {
-	e.logf("WAN monitor: resuming capture: %s", reason)
+	if remaining := e.remainingPauseReasonLocked(); remaining != "" {
+		e.capturePaused = true
+		e.pauseReason = remaining
+		return captureAction{}
+	}
+	e.logf("resuming capture: %s", reason)
 	e.capturePaused = false
+	e.pauseReason = ""
 	if e.capture == nil {
 		return captureAction{}
 	}
@@ -248,9 +265,9 @@ func (e *Engine) runCaptureAction(action captureAction) {
 		return
 	}
 	if action.pause {
-		e.logf("WAN monitor: capture paused in %dms", took)
+		e.logf("capture paused in %dms", took)
 	} else {
-		e.logf("WAN monitor: capture resumed in %dms", took)
+		e.logf("capture resumed in %dms", took)
 	}
 }
 

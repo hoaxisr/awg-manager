@@ -93,14 +93,14 @@ func TestListCandidatesPagesOf128(t *testing.T) {
 		t.Fatalf("page3=%+v", page3)
 	}
 
-	// Pages concatenate into exactly the seeded (FirstAt ASC, ID ASC) order.
+	// Pages concatenate into exactly the seeded (FirstAt DESC, ID DESC) order.
 	seen := append(append(candidateIDs(page1), candidateIDs(page2)...), candidateIDs(page3)...)
 	if len(seen) != total {
 		t.Fatalf("seen=%d", len(seen))
 	}
 	for i, id := range seen {
-		if id != seeded[i].ID {
-			t.Fatalf("position %d: got %s want %s", i, id, seeded[i].ID)
+		if want := seeded[total-1-i].ID; id != want {
+			t.Fatalf("position %d: got %s want %s", i, id, want)
 		}
 	}
 }
@@ -126,6 +126,32 @@ func TestListCandidatesLimitIsClamped(t *testing.T) {
 	}
 }
 
+func TestListCandidatesNewestFirstWithTieBreaker(t *testing.T) {
+	store := New("")
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	if err := store.Update(false, func(state *State) {
+		for _, id := range []string{"a", "b", "c"} {
+			state.Candidates[id] = model.Candidate{ID: id, State: model.CandidateWaiting, FirstAt: at}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := store.ListCandidates("", "", "", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(candidateIDs(page), ","); got != "c,b" {
+		t.Fatalf("first page=%s, want c,b", got)
+	}
+	next, err := store.ListCandidates("", "", page.NextCursor, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(candidateIDs(next), ","); got != "a" || next.HasMore {
+		t.Fatalf("second page=%q hasMore=%v, want a without continuation", got, next.HasMore)
+	}
+}
+
 func TestListCandidatesStateFilter(t *testing.T) {
 	store := New("")
 	seedCandidates(t, store, 10)
@@ -138,9 +164,9 @@ func TestListCandidatesStateFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	for state, wantIDs := range map[string][]string{
-		"":         {"id-0000", "id-0001", "id-0002", "id-0003", "id-0004", "id-0005", "id-0006", "id-0007", "id-0008", "id-0009"},
-		"active":   {"id-0001", "id-0003", "id-0004", "id-0005", "id-0006", "id-0007", "id-0008", "id-0009"},
-		"waiting":  {"id-0003", "id-0004", "id-0005", "id-0006", "id-0007", "id-0008", "id-0009"},
+		"":         {"id-0009", "id-0008", "id-0007", "id-0006", "id-0005", "id-0004", "id-0003", "id-0002", "id-0001", "id-0000"},
+		"active":   {"id-0009", "id-0008", "id-0007", "id-0006", "id-0005", "id-0004", "id-0003", "id-0001"},
+		"waiting":  {"id-0009", "id-0008", "id-0007", "id-0006", "id-0005", "id-0004", "id-0003"},
 		"added":    {"id-0000"},
 		"checking": {"id-0001"},
 		"rejected": {"id-0002"},
@@ -164,7 +190,7 @@ func withState(candidate model.Candidate, state model.CandidateState) model.Cand
 func TestListCandidatesSearchBeyondFirstPage(t *testing.T) {
 	store := New("")
 	seedCandidates(t, store, 400)
-	// Only candidates ranked after the first 128 carry the needle in Host.
+	// The newest 150 candidates carry the needle, so search still needs two pages.
 	err := store.Update(false, func(state *State) {
 		for i := 250; i < 400; i++ {
 			candidate := state.Candidates[fmt.Sprintf("id-%04d", i)]
@@ -219,7 +245,7 @@ func TestListCandidatesSearchMatchesFlatFields(t *testing.T) {
 }
 
 // New candidates appended between page requests must not re-issue rows the
-// caller already saw: the keyset cursor pins the position, appends land after it.
+// caller already saw: newest-first appends land before the pinned cursor.
 func TestListCandidatesAppendBetweenPages(t *testing.T) {
 	store := New("")
 	seeded := seedCandidates(t, store, 300)
@@ -261,6 +287,10 @@ func TestListCandidatesAppendBetweenPages(t *testing.T) {
 func TestListCandidatesRejectsBadCursor(t *testing.T) {
 	store := New("")
 	seedCandidates(t, store, 10)
+	legacy := encodeCursor(candidateCursor{V: 1, K: cursorKindCandidates, FA: time.Now(), ID: "id-0009"})
+	if _, err := store.ListCandidates("", "", legacy, 128); err == nil {
+		t.Fatal("ascending-order cursor must be rejected")
+	}
 	if _, err := store.ListCandidates("", "", "not-base64!!!", 128); err == nil {
 		t.Fatal("garbage cursor must be rejected")
 	}

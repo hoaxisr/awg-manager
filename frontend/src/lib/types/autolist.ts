@@ -172,8 +172,10 @@ export interface AutolistStatus {
 	updateAvailable?: boolean;
 	/** AF_PACKET принимает пакеты. */
 	captureActive: boolean;
-	/** Захват на паузе из-за недоступного WAN (периодический WAN-check включён). */
+	/** Захват и активные операции на паузе. */
 	capturePaused: boolean;
+	/** Независимая причина паузы: WAN или недоступный sing-box. */
+	pauseReason?: 'wan' | 'sing-box';
 	/** Наблюдаемые протоколы, например ['tcp/443', 'dns/53', 'stun/turn']. */
 	protocols?: string[];
 	/** Интерфейс tunnel-пробы и новых правил; обязателен для работы engine. */

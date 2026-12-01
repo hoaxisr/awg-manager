@@ -70,6 +70,7 @@
 	let loading = $derived($autolistStatus.lastFetchedAt === 0 && $autolistStatus.status !== 'error');
 	let running = $derived(status?.running === true);
 	let capturePaused = $derived(status?.capturePaused === true);
+	let singboxPaused = $derived(capturePaused && status?.pauseReason === 'sing-box');
 	let captureActive = $derived(status?.captureActive === true && !capturePaused);
 	/** Туннель первоначальной настройки не выбран: только setup card + wizard. */
 	let setupRequired = $derived(status?.setupRequired === true);
@@ -1313,7 +1314,7 @@
 		<!-- Главный экран: состояние мониторинга и бюджет -->
 		<StatStrip>
 			<Stat
-				value={capturePaused ? m.autolist_capture_paused() : m.autolist_capture_active()}
+				value={singboxPaused ? m.autolist_capture_paused_singbox() : capturePaused ? m.autolist_capture_paused() : m.autolist_capture_active()}
 				label={m.autolist_monitor()}
 				sub={m.autolist_protocols() + ': ' + protocolsText(status?.protocols)}
 			/>
@@ -1598,7 +1599,9 @@
 		{/if}
 
 		{#if status?.capturePaused}
-			<p class="text-xs opacity-60">{m.autolist_capture_paused_hint()}</p>
+			<p class="text-xs opacity-60">
+				{singboxPaused ? m.autolist_capture_paused_singbox_hint() : m.autolist_capture_paused_hint()}
+			</p>
 		{/if}
 		{#if status?.lastError}
 			<div class="text-xs text-error break-all">

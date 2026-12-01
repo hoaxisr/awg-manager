@@ -87,7 +87,7 @@ func TestMonitorWANUsesResolvedDirectPath(t *testing.T) {
 // для тестов серии неудач: тики и повторы по 5 мс. Монитор включается через
 // PatchConfig ПОСЛЕ настройки фейков: иначе первая проверка монитора
 // стартует ещё в newHarness и успевает увидеть вердикт до setWAN.
-func wanSeriesHarness(t *testing.T, configure func(*config.Config)) *testHarness {
+func wanSeriesHarness(t *testing.T, configure func(*config.Config), singbox ...Singbox) *testHarness {
 	t.Helper()
 	oldInterval := monitorInterval
 	oldRetry := wanRetryInterval
@@ -97,7 +97,7 @@ func wanSeriesHarness(t *testing.T, configure func(*config.Config)) *testHarness
 		monitorInterval = oldInterval
 		wanRetryInterval = oldRetry
 	})
-	h := newHarness(t, configure)
+	h := newHarness(t, configure, singbox...)
 	if _, err := h.engine.PatchConfig([]byte(`{"wanMonitorEnabled":true}`)); err != nil {
 		t.Fatal(err)
 	}
