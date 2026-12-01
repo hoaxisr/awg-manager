@@ -171,6 +171,23 @@ func (s *Service) proxyEnabled() bool {
 	return s.ndmsProxyEnabled()
 }
 
+// errProxySyncOff — пока SyncProxies ждал лок, режим NDMS Proxy выключили или
+// проход отменили.
+var errProxySyncOff = errors.New("proxy sync is off")
+
+// afterWait перечитывает подписку после ожидания локов: nil без ошибки — её
+// уже удалили.
+func (s *Service) afterWait(ctx context.Context, id string) (*Subscription, error) {
+	if ctx.Err() != nil || !s.proxyEnabled() {
+		return nil, errProxySyncOff
+	}
+	sub, err := s.store.Get(id)
+	if err != nil {
+		return nil, nil
+	}
+	return sub, nil
+}
+
 // proxySkippable — в проходе SyncProxies запись на индексе чужая или
 // созданное осталось на роутере (метку отложенного сноса уже поставил
 // ProxyManager): Warn и следующий элемент — обрыв лишил бы обслуживания все
@@ -213,8 +230,15 @@ func (s *Service) SyncProxies(ctx context.Context) error {
 		err := func() error {
 			mu.Lock()
 			defer mu.Unlock()
-			return s.mutator.EnsureProxy(ctx, sub.ProxyIndex, int(sub.ListenPort), sub.Label, sub.Label)
+			cur, err := s.afterWait(ctx, sub.ID)
+			if err != nil || cur == nil || cur.ListenPort == 0 || cur.ProxyIndex < 0 {
+				return err
+			}
+			return s.mutator.EnsureProxy(ctx, cur.ProxyIndex, int(cur.ListenPort), cur.Label, cur.Label)
 		}()
+		if errors.Is(err, errProxySyncOff) {
+			return ctx.Err()
+		}
 		if proxySkippable(err) {
 			// Чужая запись на индексе — постоянное состояние: обрыв прохода
 			// лишил бы обслуживания все следующие подписки (F577).
@@ -233,6 +257,9 @@ func (s *Service) SyncProxies(ctx context.Context) error {
 	for _, g := range groups {
 		if g.ListenPort == 0 || g.ProxyIndex < 0 {
 			continue
+		}
+		if ctx.Err() != nil || !s.proxyEnabled() {
+			return ctx.Err()
 		}
 		err := s.mutator.EnsureProxy(ctx, g.ProxyIndex, int(g.ListenPort), g.Label, g.Label)
 		if proxySkippable(err) {
@@ -254,11 +281,15 @@ func (s *Service) SyncProxies(ctx context.Context) error {
 		err := func() error {
 			mu.Lock()
 			defer mu.Unlock()
+			cur, err := s.afterWait(ctx, sub.ID)
+			if err != nil || cur == nil || cur.ListenPort == 0 || cur.ProxyIndex >= 0 {
+				return err
+			}
 			idx, err := s.mutator.AllocProxyIndex(ctx)
 			if err != nil {
 				return fmt.Errorf("alloc proxy index: %w", err)
 			}
-			if err := s.mutator.EnsureProxy(ctx, idx, int(sub.ListenPort), sub.Label, sub.Label); err != nil {
+			if err := s.mutator.EnsureProxy(ctx, idx, int(cur.ListenPort), cur.Label, cur.Label); err != nil {
 				return fmt.Errorf("ensure proxy: %w", err)
 			}
 			if err := s.store.SetProxyIndex(sub.ID, idx); err != nil {
@@ -266,6 +297,9 @@ func (s *Service) SyncProxies(ctx context.Context) error {
 			}
 			return nil
 		}()
+		if errors.Is(err, errProxySyncOff) {
+			return ctx.Err()
+		}
 		if proxySkippable(err) {
 			s.logWarn("subscription-sync-proxies", sub.ID, "skipped: "+err.Error())
 			continue
@@ -278,6 +312,9 @@ func (s *Service) SyncProxies(ctx context.Context) error {
 	for _, g := range groups {
 		if g.ListenPort == 0 || g.ProxyIndex >= 0 {
 			continue
+		}
+		if ctx.Err() != nil || !s.proxyEnabled() {
+			return ctx.Err()
 		}
 		idx, err := s.mutator.AllocProxyIndex(ctx)
 		if err != nil {

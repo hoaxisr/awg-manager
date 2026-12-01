@@ -4,10 +4,10 @@ import { reloadFircAll } from '$lib/stores/firc';
 import { notifications } from '$lib/stores/notifications';
 import { singboxRouter } from '$lib/stores/singboxRouter';
 
-/** Уйти с движка AWGM Route: на sing-box, а без него — выключить маршрутизацию панели. */
+/** Остановить AWGM Route: демон и автостарт. sing-box при этом не запускается. */
 export async function leaveFircEngine(): Promise<void> {
 	try {
-		await api.fircUpdateSettings({ routingEngine: 'sing-box' });
+		await api.fircStop();
 		await Promise.all([reloadFircAll(), singboxRouter.reloadSettings()]);
 		notifications.success(m.firc_foreign_left());
 	} catch (e) {

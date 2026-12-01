@@ -87,16 +87,7 @@ func TestOperator_Control_Stop_BeforeStopErrorDoesNotBlockStop(t *testing.T) {
 
 func TestOperator_Control_StartAndRestart_RunLifecycleHooks(t *testing.T) {
 	op := newTestOperator(t, nil)
-	if err := os.WriteFile(op.binary, []byte("#!/bin/sh\ncase \"$1\" in\n  check|version) exit 0;;\n  *) exec sleep 30;;\nesac\n"), 0o755); err != nil {
-		t.Fatalf("write sleeping fake binary: %v", err)
-	}
-	op.proc = NewProcess(op.binary, op.configPath, op.pidPath)
-	op.proc.logDir = t.TempDir()
-	op.proc.matchBinaryFn = func(int) bool { return true }
-	t.Cleanup(func() {
-		_ = op.proc.Stop()
-		op.proc.Close()
-	})
+	sleepingBinary(t, op)
 
 	var order []string
 	op.SetBeforeStop(func(context.Context) error {
@@ -135,4 +126,20 @@ func TestOperator_Control_StartAndRestart_RunLifecycleHooks(t *testing.T) {
 			t.Fatalf("order[%d] = %q, want %q (full=%v)", i, order[i], want[i], order)
 		}
 	}
+}
+
+// sleepingBinary подменяет бинарь на живущий до сигнала и подключает настоящий
+// Process.
+func sleepingBinary(t *testing.T, op *Operator) {
+	t.Helper()
+	if err := os.WriteFile(op.binary, []byte("#!/bin/sh\ncase \"$1\" in\n  check|version) exit 0;;\n  *) exec sleep 30;;\nesac\n"), 0o755); err != nil {
+		t.Fatalf("write sleeping fake binary: %v", err)
+	}
+	op.proc = NewProcess(op.binary, op.configPath, op.pidPath)
+	op.proc.logDir = t.TempDir()
+	op.proc.matchBinaryFn = func(int) bool { return true }
+	t.Cleanup(func() {
+		_ = op.proc.Stop()
+		op.proc.Close()
+	})
 }

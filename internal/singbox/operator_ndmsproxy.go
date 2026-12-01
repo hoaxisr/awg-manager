@@ -557,6 +557,11 @@ func (o *Operator) proxyMgrReady() bool {
 // policies for return. Foreign KeenOS proxies (description mismatch) are untouched.
 func (o *Operator) ParkOwnedNDMSProxies(ctx context.Context) error {
 	o.proxiesParked.Store(true)
+	return o.parkOwnedProxies(ctx)
+}
+
+// parkOwnedProxies гасит наши ProxyN, не трогая флаг парковки.
+func (o *Operator) parkOwnedProxies(ctx context.Context) error {
 	if !o.proxyMgrReady() {
 		return nil
 	}
@@ -601,6 +606,12 @@ func (o *Operator) ReconcileRestoredProxies(ctx context.Context) error {
 	if err := o.ResumeOwnedNDMSProxies(ctx); err != nil {
 		return err
 	}
+	return o.recreateMissingProxies(ctx)
+}
+
+// recreateMissingProxies досоздаёт ProxyN туннелей и подписок. Флаг парковки
+// не трогает.
+func (o *Operator) recreateMissingProxies(ctx context.Context) error {
 	if !o.isNDMSProxyEnabled() || !o.proxyMgrReady() {
 		return nil
 	}
@@ -608,6 +619,10 @@ func (o *Operator) ReconcileRestoredProxies(ctx context.Context) error {
 	func() {
 		o.migrationMu.Lock()
 		defer o.migrationMu.Unlock()
+		// Пока ждали лок, режим могли выключить, а досоздание — отменить.
+		if ctx.Err() != nil || !o.isNDMSProxyEnabled() {
+			return
+		}
 		cfg, err := o.loadConfig()
 		if err != nil && !os.IsNotExist(err) {
 			errs = append(errs, fmt.Errorf("load tunnels for proxy sync: %w", err))

@@ -109,7 +109,6 @@ import { singboxRouter } from '$lib/stores/singboxRouter';
 import {
 	closeFircMigrationModal,
 	fircMigrationModalOpen,
-	fircMigrationModalTab,
 	notifyFircMigrationApplied,
 } from '$lib/stores/fircMigrationModal';
 import type { SingboxTunnel } from '$lib/types';
@@ -239,71 +238,6 @@ describe('FIRC tunnels UI integration', () => {
 			expect(fircGetTunnels.mock.calls.length).toBeGreaterThan(beforeCalls);
 			expect(screen.getByTestId('firc-runtime-strip')).toHaveTextContent(m.firc_inbound_up());
 		});
-	});
-
-	it('opens migration wizard from FIRC tunnels tab button', async () => {
-		render(FircTunnelsTabSection, { props: { dashboardMode: false, showTrustTunnels: false } });
-		const btn = await screen.findByRole('button', { name: m.firc_migration_btn() });
-		await fireEvent.click(btn);
-		expect(get(fircMigrationModalOpen)).toBe(true);
-		expect(get(fircMigrationModalTab)).toBe('forward');
-	});
-
-	it('marks saved sing-box configs as Saved rather than Running when FIRC owns routing', async () => {
-		const sampleTunnel: SingboxTunnel = {
-			tag: 'lat-sb',
-			protocol: 'vless',
-			server: '1.2.3.4',
-			port: 443,
-			security: 'reality',
-			transport: 'tcp',
-			listenPort: 0,
-			proxyInterface: 'via sing-box',
-			connectivity: { connected: false, latency: null },
-			running: false,
-		};
-		render(SingboxTunnelCard, {
-			props: { tunnel: sampleTunnel, layout: 'compact', renderMode: 'compact' },
-		});
-		expect(screen.getByText(m.singbox_saved_pill())).toBeInTheDocument();
-		expect(screen.queryByText(m.singbox_running_pill())).not.toBeInTheDocument();
-
-		cleanup();
-		render(SingboxTunnelsTabSection, {
-			props: {
-				dashboardOn: false,
-				dashboardSingboxTunnels: [],
-				singboxTunnelsList: [sampleTunnel],
-				sortedFilteredSingboxTunnels: [sampleTunnel],
-				singboxTunnelListStats: {
-					count: 1,
-					running: 0,
-					stopped: 1,
-					down: 0,
-					up: 0,
-					avgDelayMs: null,
-					leaderBytes: 0,
-					leaderName: '—',
-				},
-				singboxTunnelsSourceRowCount: 1,
-				singboxTunnelsSearchEmpty: false,
-				singboxAutoDelayCheckNonce: 0,
-				showSingboxGridListToggle: true,
-				effectiveSingboxTunnelsEffectiveLayout: 'compact',
-				effectiveSingboxTunnelsRenderMode: 'compact',
-				subscriptionsActiveCards: [],
-				singboxTunnelsSearchQuery: '',
-				singboxTunnelsLayoutMode: 'compact',
-				handleSingboxTunnelSortChange: vi.fn(),
-				openSingboxDetail: vi.fn(),
-				openWizard: vi.fn(),
-			},
-		});
-		expect(screen.getByText(m.singbox_saved_banner())).toBeInTheDocument();
-		const migBtn = screen.getByRole('button', { name: m.singbox_saved_migrate_btn() });
-		await fireEvent.click(migBtn);
-		expect(get(fircMigrationModalOpen)).toBe(true);
-		expect(get(fircMigrationModalTab)).toBe('snapshots');
 	});
 
 	it('renders FircResourceCard UI parity with TrustTunnel/Hysteria2 badges, StatStrip, Test modal, and Edit modal', async () => {

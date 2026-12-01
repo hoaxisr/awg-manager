@@ -1,13 +1,12 @@
 <!--
   Пояснение вместо разделов FIRC, когда на роутере сторонний firc: панель им не
   управляет и его состояние не показывает. Если движок FIRC был выбран раньше —
-  ещё и единственное доступное действие: уйти с него.
+  ещё и единственное доступное действие: остановить его.
 -->
 <script lang="ts">
 	import { ExternalLink, Info } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
 	import { Button } from '$lib/components/ui';
-	import { singboxStatus } from '$lib/stores/singbox';
 	import { leaveFircEngine } from '$lib/utils/fircLeave';
 	import { fircForeignWebUrl, type FircForeign } from '$lib/types/firc';
 
@@ -22,7 +21,6 @@
 	let { foreign, selected = false, bare = false }: Props = $props();
 
 	const webUrl = $derived(fircForeignWebUrl(foreign, window.location));
-	const singboxAbsent = $derived($singboxStatus.data?.installed === false);
 	let leaving = $state(false);
 
 	async function leaveEngine() {
@@ -54,7 +52,7 @@
 		<div class="actions">
 			{#if selected}
 				<Button variant="primary" size="sm" onclick={leaveEngine} disabled={leaving}>
-					{singboxAbsent ? m.firc_foreign_turn_off() : m.firc_foreign_leave()}
+					{m.firc_foreign_leave()}
 				</Button>
 			{/if}
 			{#if webUrl}

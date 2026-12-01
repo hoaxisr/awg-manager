@@ -150,30 +150,16 @@ export function buildFlatDashboardItems(input: {
 	return items.sort(compareFlatDashboardItems);
 }
 
-export interface DashboardSingboxBannerInput {
-	showSingboxSections: boolean;
-	fircSelected: boolean;
-	fircRunning: boolean;
-	fircPending: boolean;
-	singboxInstalled: boolean;
-	singboxRunning: boolean;
-}
-
 /**
- * Decides whether the shared Tunnels dashboard should render SingboxInstallBanner.
- *
- * When FIRC owns routing (or is running), prompting to install or update an
- * uninstalled or stopped sing-box engine on the unified dashboard is misleading;
- * only show sing-box notices there if sing-box is installed AND actively running
- * (hybrid setup). Dedicated Sing-box tabs still show their own install banner.
+ * Работает только один из движков, и «Туннели» показывают только его разделы.
+ * Пока не работает ни один — оба набора: из чего-то надо выбрать.
  */
-export function shouldShowDashboardSingboxBanner(input: DashboardSingboxBannerInput): boolean {
-	if (!input.showSingboxSections) return false;
-	if (input.fircPending) return false;
-	if (input.fircSelected || input.fircRunning) {
-		return input.singboxInstalled && input.singboxRunning;
-	}
-	return true;
+export function tunnelEngineVisibility(input: { fircSelected: boolean; singboxRunning: boolean }): {
+	singbox: boolean;
+	firc: boolean;
+} {
+	if (input.fircSelected) return { singbox: false, firc: true };
+	return { singbox: true, firc: !input.singboxRunning };
 }
 
 /**

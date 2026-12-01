@@ -101,104 +101,6 @@ func (a *app) buildProductionEngineSwitchHooks() firc.EngineSwitchHooks {
 		return eng, nil
 	}
 
-	validateMutation := func(_ context.Context, _, _ string) error {
-		return nil
-	}
-
-	captureState := func(ctx context.Context) (func(ctx context.Context) error, error) {
-		prevStoppedByEngine := false
-		prevManuallyStopped := false
-		prevProxiesParked := false
-		prevRunning := false
-		if a.singboxOp != nil {
-			prevStoppedByEngine = a.singboxOp.IsStoppedByEngine()
-			prevManuallyStopped = a.singboxOp.IsManuallyStopped()
-			prevProxiesParked = a.singboxOp.AreProxiesParked()
-			prevRunning, _ = a.singboxOp.IsRunning()
-		}
-		prevEngine, _ := getCurrent(ctx)
-		if overridePrev, ok := firc.SwitchPreviousEngineFromContext(ctx); ok {
-			prevEngine = overridePrev
-		}
-		return func(rctx context.Context) error {
-			var errs []error
-			if a.singboxOp != nil {
-				if err := a.singboxOp.SetStoppedByEngine(prevStoppedByEngine); err != nil {
-					errs = append(errs, err)
-				}
-			}
-			if prevEngine == "firc" {
-				if a.singboxOp != nil {
-					if err := a.singboxOp.ParkOwnedNDMSProxies(rctx); err != nil {
-						errs = append(errs, err)
-					}
-				}
-				if rl := a.routerLifecycle(); rl != nil {
-					if err := rl.ParkForExternalEngine(rctx); err != nil {
-						errs = append(errs, err)
-					}
-				}
-				if a.singboxOp != nil {
-					running, _ := a.singboxOp.IsRunning()
-					wantRunning := prevRunning && !prevStoppedByEngine && !prevManuallyStopped
-					if !wantRunning && running {
-						if err := a.singboxOp.Stop(); err != nil {
-							errs = append(errs, err)
-						}
-					} else if wantRunning && !running && (a.sbOrch == nil || a.sbOrch.HasActiveWork()) {
-						if err := a.singboxOp.Start(); err != nil {
-							errs = append(errs, err)
-						}
-					}
-				}
-				return errors.Join(errs...)
-			}
-			if prevStoppedByEngine || prevManuallyStopped {
-				if a.singboxOp != nil {
-					if running, _ := a.singboxOp.IsRunning(); running {
-						if err := a.singboxOp.Stop(); err != nil {
-							errs = append(errs, err)
-						}
-					}
-					a.singboxOp.SetProxiesParked(prevProxiesParked)
-					if !prevProxiesParked {
-						if err := a.singboxOp.ResumeOwnedNDMSProxies(rctx); err != nil {
-							errs = append(errs, err)
-						}
-					}
-				}
-				if rl := a.routerLifecycle(); rl != nil {
-					if err := rl.ResumeFromExternalEngine(rctx); err != nil {
-						errs = append(errs, err)
-					}
-				}
-				return errors.Join(errs...)
-			}
-			if rl := a.routerLifecycle(); rl != nil {
-				if err := rl.ResumeFromExternalEngine(rctx); err != nil {
-					errs = append(errs, err)
-				}
-			}
-			if a.singboxOp != nil {
-				a.singboxOp.SetProxiesParked(prevProxiesParked)
-				if !prevProxiesParked {
-					if err := a.singboxOp.ResumeOwnedNDMSProxies(rctx); err != nil {
-						errs = append(errs, err)
-					}
-				}
-			}
-			if a.singboxOp != nil && prevRunning {
-				running, _ := a.singboxOp.IsRunning()
-				if !running && (a.sbOrch == nil || a.sbOrch.HasActiveWork()) {
-					if err := a.singboxOp.Start(); err != nil {
-						errs = append(errs, err)
-					}
-				}
-			}
-			return errors.Join(errs...)
-		}, nil
-	}
-
 	startTarget := func(ctx context.Context, targetEngine string) error {
 		switch targetEngine {
 		case "sing-box":
@@ -206,9 +108,6 @@ func (a *app) buildProductionEngineSwitchHooks() firc.EngineSwitchHooks {
 				return errors.New("sing-box operator is not initialized")
 			}
 			if !a.singboxOp.IsPresent() {
-				if a.leavingWithoutSingbox(ctx) {
-					return a.singboxOp.SetStoppedByEngine(false)
-				}
 				return errors.New("sing-box binary is not installed; install sing-box first")
 			}
 			a.singboxOp.EnsureConfigDirInitialized()
@@ -293,54 +192,9 @@ func (a *app) buildProductionEngineSwitchHooks() firc.EngineSwitchHooks {
 		}
 	}
 
-	parkStandby := func(ctx context.Context, engine string) error {
-		switch engine {
-		case "sing-box":
-			if rl := a.routerLifecycle(); rl != nil {
-				if err := rl.ParkForExternalEngine(ctx); err != nil {
-					return fmt.Errorf("park sing-box router: %w", err)
-				}
-			} else {
-				parkSingboxSlotsFallback()
-			}
-			if a.singboxOp != nil {
-				if err := a.singboxOp.ParkOwnedNDMSProxies(ctx); err != nil {
-					return fmt.Errorf("park sing-box NDMS proxies: %w", err)
-				}
-				if err := a.singboxOp.SetStoppedByEngine(false); err != nil {
-					return fmt.Errorf("clear singboxStoppedByEngine: %w", err)
-				}
-				running, _ := a.singboxOp.IsRunning()
-				hasNonRouterWork := a.sbOrch == nil || a.sbOrch.HasActiveWork()
-				if a.singboxOp.IsManuallyStopped() || !hasNonRouterWork {
-					if err := a.suppressAndStopSingbox(0); err != nil {
-						return fmt.Errorf("stop idle sing-box after standby park: %w", err)
-					}
-				} else if a.sbOrch != nil {
-					if err := a.sbOrch.ReloadNow(); err != nil {
-						return fmt.Errorf("reload standby sing-box: %w", err)
-					}
-				} else if !running {
-					if err := a.singboxOp.Start(); err != nil {
-						return fmt.Errorf("start standby sing-box: %w", err)
-					}
-				} else {
-					_ = a.singboxOp.Reload()
-				}
-			}
-			return nil
-
-		default:
-			return fmt.Errorf("unsupported non-firc engine %q for ParkEngineForStandby", engine)
-		}
-	}
-
 	activateTarget := func(ctx context.Context, targetEngine string) error {
 		switch targetEngine {
 		case "sing-box":
-			if a.singboxOp != nil && !a.singboxOp.IsPresent() && a.leavingWithoutSingbox(ctx) {
-				return nil // ушли с FIRC без sing-box (см. startTarget): поднимать нечего
-			}
 			if a.singboxOp != nil {
 				a.singboxOp.EnsureConfigDirInitialized()
 				if err := a.singboxOp.ReconcileRestoredProxies(ctx); err != nil {
@@ -375,8 +229,6 @@ func (a *app) buildProductionEngineSwitchHooks() firc.EngineSwitchHooks {
 		})
 	}
 
-	onSwitched := func(_ bool) {}
-
 	return firc.EngineSwitchHooks{
 		AcquireTransition: func(ctx context.Context) (firc.EngineTransitionGuard, error) {
 			controller := a.uplinkController.Load()
@@ -393,15 +245,13 @@ func (a *app) buildProductionEngineSwitchHooks() firc.EngineSwitchHooks {
 			}
 			return controller.AcquireEngineTransition(ctx)
 		},
-		GetCurrentEngine:     getCurrent,
-		ValidateMutation:     validateMutation,
-		CaptureState:         captureState,
-		StartTarget:          startTarget,
-		StopEngine:           stopEngine,
-		ParkEngineForStandby: parkStandby,
-		ActivateTarget:       activateTarget,
-		CommitSettings:       commitSettings,
-		OnSwitched:           onSwitched,
+		GetCurrentEngine: getCurrent,
+		StartTarget:      startTarget,
+		StopEngine:       stopEngine,
+		ActivateTarget:   activateTarget,
+		CommitSettings:   commitSettings,
+		SingboxBusy:      a.singboxBusy,
+		ReleaseSingbox:   a.releaseSingbox,
 	}
 }
 
@@ -558,11 +408,55 @@ func (a *app) syncStoresAfterRestore(ctx context.Context, restoredSingbox, resto
 	return errors.Join(errs...)
 }
 
-// leavingWithoutSingbox — с движка FIRC уходят и без установленного sing-box, и
-// маршрутизация панели просто выключается: так решил пользователь либо FIRC всё
-// равно недоступен из-за стороннего firc.
-func (a *app) leavingWithoutSingbox(ctx context.Context) bool {
-	return firc.TurnOffRequested(ctx) || errors.Is(a.fircOp.CheckNotForeign(), firc.ErrForeignFirc)
+// singboxWantsToRun — у sing-box есть работа: включённые слоты или включённая
+// маршрутизация (её слоты при AWGM Route запаркованы и в первое не входят).
+func (a *app) singboxWantsToRun() bool {
+	if a.sbOrch != nil && a.sbOrch.HasActiveWork() {
+		return true
+	}
+	if a.settingsStore == nil {
+		return false
+	}
+	st, err := a.settingsStore.Get()
+	return err == nil && st != nil && st.SingboxRouter.Enabled
+}
+
+// singboxBusy — sing-box работает или запустится сам: пока это так, AWGM Route
+// не запускается.
+func (a *app) singboxBusy(_ context.Context) bool {
+	if a.singboxOp == nil {
+		return false
+	}
+	if running, _ := a.singboxOp.IsRunning(); running {
+		return true
+	}
+	return a.singboxOp.IsPresent() && !a.singboxOp.IsManuallyStopped() && a.singboxWantsToRun()
+}
+
+// releaseSingbox отпускает sing-box после выключения AWGM Route. Сам он не
+// стартует: настроенная работа ставится на ручную паузу, работающий (прежний
+// standby) останавливается, запуск — за пользователем. Пауза пишется до снятия
+// блокировки, иначе в зазоре успел бы сработать сторож.
+func (a *app) releaseSingbox(_ context.Context) error {
+	if a.singboxOp == nil {
+		return nil
+	}
+	running, _ := a.singboxOp.IsRunning()
+	if running || a.singboxWantsToRun() {
+		if err := a.singboxOp.SetManuallyStopped(true); err != nil {
+			return err
+		}
+	}
+	if running {
+		if err := a.suppressAndStopSingbox(2 * time.Second); err != nil {
+			return err
+		}
+	}
+	if err := a.singboxOp.SetStoppedByEngine(false); err != nil {
+		return err
+	}
+	a.singboxOp.SetProxiesParked(false)
+	return nil
 }
 
 // wireFircEngineCoordinator registers the authoritative EngineSwitchHooks on both
@@ -614,8 +508,7 @@ func (a *app) wireFircEngineCoordinator() {
 
 	if a.fircHandler != nil {
 		a.fircHandler.SetOtherEngineLifecycle(hooks.StartTarget, hooks.StopEngine)
-		a.fircHandler.SetOtherEngineRoutingHooks(hooks.CaptureState, hooks.ParkEngineForStandby, hooks.ActivateTarget)
-		a.fircHandler.SetOnSelectEngine(hooks.OnSwitched)
+		a.fircHandler.SetOtherEngineActivate(hooks.ActivateTarget)
 		a.fircHandler.SetInstaller(installer)
 		a.fircHandler.SetOtherEngineIntegrationHooks(api.OtherEngineIntegrationHooks{
 			IsSingboxRunning: func() bool {
@@ -801,6 +694,13 @@ func (a *app) runFircStartupRecoveryGate() bool {
 }
 
 func (a *app) completeFircStartup() {
+	// Блокировка sing-box без выбранного AWGM Route — след прежнего выбора
+	// ядра: снять её больше нечем, кнопка запуска от неё отказывает.
+	if !a.isFircEngineActive() && a.singboxOp != nil && a.singboxOp.IsStoppedByEngine() {
+		if err := a.singboxOp.SetStoppedByEngine(false); err != nil && a.bootLog != nil {
+			a.bootLog.Warn("firc-startup", "release-singbox", err.Error())
+		}
+	}
 	if err := a.fircOp.CheckNotForeign(); err != nil {
 		a.completeForeignFircStartup(err)
 		a.recoverOrphanServerRoutingTx() // под чужим каталогом только отмечает отложенное
@@ -811,8 +711,16 @@ func (a *app) completeFircStartup() {
 	}
 
 	if a.isFircEngineActive() {
-		a.parkSingboxForFirc()
-		if !a.fircOp.ManuallyDisabled() {
+		if a.fircOp.ManuallyDisabled() {
+			// Выбран, но остановлен (так оставляли прежние версии): это
+			// «выключен». sing-box при этом сам не стартует.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := a.fircOp.Disable(ctx); err != nil && a.bootLog != nil {
+				a.bootLog.Warn("firc", "disable", err.Error())
+			}
+		} else {
+			a.parkSingboxForFirc()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if err := a.fircOp.Start(ctx); err != nil {
@@ -828,10 +736,13 @@ func (a *app) completeFircStartup() {
 	a.recoverOrphanServerRoutingTx()
 }
 
-// parkSingboxForFirc паркует sing-box на старте, когда выбран движок FIRC.
+// parkSingboxForFirc на старте с выбранным AWGM Route блокирует запуск
+// sing-box, снимает его маршрутизацию и ProxyN и останавливает процесс.
 func (a *app) parkSingboxForFirc() {
-	stopByEngine := a.singboxOp != nil && a.singboxOp.IsStoppedByEngine()
 	if a.singboxOp != nil {
+		if err := a.singboxOp.SetStoppedByEngine(true); err != nil && a.bootLog != nil {
+			a.bootLog.Warn("firc-startup", "hold-singbox", err.Error())
+		}
 		a.singboxOp.SetProxiesParked(true)
 		parkCtx, parkCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		if err := a.singboxOp.ParkOwnedNDMSProxies(parkCtx); err != nil && a.bootLog != nil {
@@ -840,7 +751,7 @@ func (a *app) parkSingboxForFirc() {
 		parkCancel()
 	}
 	var releaseHold func()
-	if stopByEngine && a.sbOrch != nil {
+	if a.sbOrch != nil {
 		releaseHold = a.sbOrch.HoldReloads()
 	}
 	if rl := a.routerLifecycle(); rl != nil {
@@ -850,12 +761,14 @@ func (a *app) parkSingboxForFirc() {
 		}
 		parkCancel()
 	}
-	if stopByEngine {
-		if a.sbOrch != nil {
-			a.sbOrch.CancelPendingReload()
-			releaseHold()
+	if a.sbOrch != nil {
+		a.sbOrch.CancelPendingReload()
+		releaseHold()
+	}
+	if a.singboxOp != nil {
+		if err := a.suppressAndStopSingbox(0); err != nil && a.bootLog != nil {
+			a.bootLog.Warn("firc-startup", "stop-singbox", err.Error())
 		}
-		_ = a.suppressAndStopSingbox(0)
 	}
 }
 

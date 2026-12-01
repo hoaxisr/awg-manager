@@ -17,10 +17,7 @@ import {
 	type FircInterfacesProbeRes,
 	type FircListPreviewRes,
 	type FircListRulesPage,
-	type FircMigrationOptions,
 	type FircMigrationOverview,
-	type FircMigrationSummary,
-	type FircMigrationWizardState,
 	type FircSnapshotMeta,
 	type FircPolicy,
 	type FircSettingsRes,
@@ -590,32 +587,8 @@ export class FircClient extends WarpScoutClient {
 
 	// ── AWG Manager FIRC Engine & Migration ──
 
-	async fircMigrateFromSingbox(
-		dryRun = false,
-		options?: FircMigrationOptions,
-	): Promise<FircMigrationSummary> {
-		const query = dryRun ? '?dry_run=1' : '';
-		return this.request<FircMigrationSummary>(`/firc/migrate${query}`, {
-			method: 'POST',
-			body: JSON.stringify({
-				dry_run: dryRun,
-				dryRun,
-				...(options ?? {}),
-			}),
-		});
-	}
-
 	async fircGetMigrationState(): Promise<FircMigrationOverview> {
 		return this.request<FircMigrationOverview>('/firc/migrate/state');
-	}
-
-	async fircUpdateMigrationState(payload: {
-		dismissedAutoPopup?: boolean;
-	}): Promise<FircMigrationWizardState> {
-		return this.request<FircMigrationWizardState>('/firc/migrate/state', {
-			method: 'PUT',
-			body: JSON.stringify(payload),
-		});
 	}
 
 	async fircPurgeEngine(engine: 'sing-box' | 'firc'): Promise<FircEnginePurgeResult> {
@@ -637,26 +610,16 @@ export class FircClient extends WarpScoutClient {
 		});
 	}
 
-	async fircRestoreSnapshot(id: string, switchEngine = true): Promise<FircSnapshotMeta> {
+	async fircRestoreSnapshot(id: string): Promise<FircSnapshotMeta> {
 		return this.request<FircSnapshotMeta>('/firc/snapshots/restore', {
 			method: 'POST',
-			body: JSON.stringify({ id, switchEngine }),
+			body: JSON.stringify({ id }),
 		});
 	}
 
 	async fircDeleteSnapshot(id: string): Promise<{ deleted: boolean }> {
 		return this.request<{ deleted: boolean }>(`/firc/snapshots?id=${encodeURIComponent(id)}`, {
 			method: 'DELETE',
-		});
-	}
-
-	async fircUpdateSettings(payload: {
-		routingEngine?: string;
-		inboundPort?: number;
-	}): Promise<FircStatus> {
-		return this.request<FircStatus>('/firc/settings', {
-			method: 'PUT',
-			body: JSON.stringify(payload),
 		});
 	}
 

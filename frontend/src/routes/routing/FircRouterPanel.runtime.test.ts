@@ -46,15 +46,21 @@ describe('вкладка AWGM Route без рантайма', () => {
 			'href',
 			'/settings?tab=components',
 		);
-		expect(screen.queryByText(m.firc_router_make_active())).not.toBeInTheDocument();
 		expect(screen.queryByRole('button', { name: m.firc_router_start() })).not.toBeInTheDocument();
 	});
 
-	it('рантайм установлен — кнопка «Сделать активным ядром» на месте', () => {
+	it('выключен — кнопка «Запустить», выбран — «Стоп»', () => {
 		setStatus({ fircdInstalled: true, running: false, selected: false });
-		render(FircRouterPanel);
-		expect(screen.getByText(m.firc_router_make_active())).toBeInTheDocument();
+		const { unmount } = render(FircRouterPanel);
+		expect(screen.getByRole('button', { name: m.firc_router_start() })).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: m.firc_router_stop() })).not.toBeInTheDocument();
 		expect(screen.queryByText(m.firc_router_not_installed_title())).not.toBeInTheDocument();
+		unmount();
+		// Демон упал, но AWGM Route включён: выключить его можно.
+		setStatus({ fircdInstalled: true, running: false, selected: true });
+		render(FircRouterPanel);
+		expect(screen.getByRole('button', { name: m.firc_router_stop() })).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: m.firc_router_start() })).not.toBeInTheDocument();
 	});
 
 	it('восстановление без бинаря — панель починки, не установка', () => {

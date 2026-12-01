@@ -353,15 +353,6 @@ func TestAddConfirmedCandidate_RefusesDNSOnlyGroup(t *testing.T) {
 	}
 }
 
-// Тег "dns" sing-box без туннеля не превращается в группу «только DNS».
-func TestMigration_SkipsDNSOnlyGroups(t *testing.T) {
-	groups, _ := migrateSingboxRouterFragment([]byte(`{"route":{"rules":[{"domain":["a.example"],"outbound":"dns"},{"domain":["b.example"],"outbound":"vpn"}]}}`),
-		map[string]string{"vpn": "tunvless0"}, nil)
-	if len(groups) != 1 || groups[0].Interface[0] != "tunvless0" {
-		t.Errorf("migrated=%+v", groups)
-	}
-}
-
 func TestValidateFircGroupsYAML_RefusesInvalidDNSGroup(t *testing.T) {
 	if _, err := validateFircGroupsYAML([]byte("groups:\n  - id: g\n    name: g\n    interface: dns\n"), nil); err == nil {
 		t.Fatal("a dns group without resolve.server was accepted")

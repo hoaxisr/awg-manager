@@ -524,6 +524,10 @@ func (h *SingboxHandler) Control(w http.ResponseWriter, r *http.Request) {
 	}
 	h.log.Info("single-control", "", "requested action="+req.Action)
 	if err := h.op.Control(r.Context(), req.Action); err != nil {
+		if errors.Is(err, singbox.ErrStoppedByEngine) {
+			response.ErrorWithStatus(w, http.StatusConflict, stopFircFirst, "FIRC_ACTIVE")
+			return
+		}
 		response.Error(w, err.Error(), "SINGBOX_CONTROL_ERROR")
 		return
 	}
@@ -531,6 +535,9 @@ func (h *SingboxHandler) Control(w http.ResponseWriter, r *http.Request) {
 	h.bus.PublishInvalidated(events.ResourceSingboxStatus, "control-"+req.Action)
 	response.Success(w, singboxStatusData(s))
 }
+
+// stopFircFirst — отказ запуска sing-box, пока включён AWGM Route.
+const stopFircFirst = "Сначала остановите AWGM Route."
 
 // ListTunnels handles GET /api/singbox/tunnels.
 // Returns all tunnels enriched with per-tunnel connectivity from the Clash API.

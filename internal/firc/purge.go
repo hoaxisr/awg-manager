@@ -108,11 +108,6 @@ func (o *Operator) PurgeSingboxAndTunnels(
 		return nil, fmt.Errorf("purge sing-box runtime and tunnels: %w", err)
 	}
 
-	st := o.LoadMigrationWizardState()
-	st.LastDirection = "purge-singbox"
-	st.LastSnapshotID = snap.ID
-	_ = o.SaveMigrationWizardState(st)
-
 	snaps, _ := o.ListSystemSnapshots()
 	return &EnginePurgeResult{
 		Engine:               "sing-box",
@@ -285,11 +280,6 @@ func (o *Operator) PurgeFircAndTunnels(
 		o.extConfigSaved.Store(false)
 		o.extConfigGen.Add(1)
 		o.extConfigMu.Unlock()
-
-		st := o.LoadMigrationWizardState()
-		st.LastDirection = "purge-firc"
-		st.LastSnapshotID = snap.ID
-		_ = o.SaveMigrationWizardState(st)
 		return nil
 	}(); err != nil {
 		return nil, err

@@ -380,17 +380,10 @@ func (h *lifecycleHarness) runWatchdogTick(ctx context.Context) {
 	wd.Run(wCtx)
 }
 
-func (h *lifecycleHarness) postSwitchEngine(engine string, standby bool) (int, string) {
+func (h *lifecycleHarness) postFircControl(action string) (int, string) {
 	h.t.Helper()
-	body, err := json.Marshal(map[string]any{
-		"engine":         engine,
-		"singboxStandby": standby,
-	})
-	if err != nil {
-		h.t.Fatalf("marshal switch request: %v", err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/api/firc/engine/switch", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
+	body := strings.NewReader(`{"action":"` + action + `"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/firc/control", body)
 	rec := httptest.NewRecorder()
 	h.mux.ServeHTTP(rec, req)
 	return rec.Code, rec.Body.String()
@@ -438,308 +431,252 @@ func (h *lifecycleHarness) bootstrapRunningSingboxWithActiveRouter(ctx context.C
 	}
 }
 
-func TestFircEngineLifecycle_SwitchAndStop_SurvivesWatchdogTicksAndDaemonRestart(t *testing.T) {
-	ctx := context.Background()
-	clashPort := testutil.FreePort(t)
-	dataDir, singboxDir := seedLifecycleDiskState(t, t.TempDir(), clashPort)
-
-	sharedFirc := &atomic.Bool{}
-	h := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
-	h.bootstrapRunningSingboxWithActiveRouter(ctx)
-
-	if code, body := h.postSwitchEngine("firc", false); code != http.StatusOK {
-		t.Fatalf("switch_and_stop failed: HTTP %d: %s", code, body)
+// startFircAfterSingboxStop — обычный путь пользователя: остановить sing-box,
+// затем запустить AWGM Route.
+func (h *lifecycleHarness) startFircAfterSingboxStop() {
+	h.t.Helper()
+	if code, body := h.postSingboxControl("stop"); code != http.StatusOK {
+		h.t.Fatalf("sing-box stop: HTTP %d: %s", code, body)
 	}
+	if code, body := h.postFircControl("start"); code != http.StatusOK {
+		h.t.Fatalf("firc start: HTTP %d: %s", code, body)
+	}
+}
 
-	if !sharedFirc.Load() {
-		t.Fatalf("expected fircd running after switch_and_stop")
+func (h *lifecycleHarness) assertEngine(engine string, byEngine, manual bool) {
+	h.t.Helper()
+	s := h.loadSettings()
+	if s.SingboxRouter.RoutingEngine != engine || s.SingboxStoppedByEngine != byEngine || s.SingboxManuallyStopped != manual {
+		h.t.Fatalf("settings: engine=%q byEngine=%v manual=%v, want %q/%v/%v",
+			s.SingboxRouter.RoutingEngine, s.SingboxStoppedByEngine, s.SingboxManuallyStopped, engine, byEngine, manual)
+	}
+}
+
+func (h *lifecycleHarness) assertSingboxStaysDown(ctx context.Context) {
+	h.t.Helper()
+	h.runWatchdogTick(ctx)
+	if err := h.app.singboxOp.Reconcile(ctx); err != nil {
+		h.t.Fatalf("singbox Reconcile: %v", err)
+	}
+	if err := h.app.routerSvc.Reconcile(ctx); err != nil {
+		h.t.Fatalf("router Reconcile: %v", err)
 	}
 	if running, _ := h.app.singboxOp.IsRunning(); running {
-		t.Fatalf("expected sing-box stopped after switch_and_stop")
+		h.t.Fatal("sing-box поднялся сам")
 	}
-	if !h.app.singboxOp.IsStoppedByEngine() || h.app.singboxOp.IsManuallyStopped() || !h.app.singboxOp.IsAutoStartSuppressed() {
-		t.Fatalf("unexpected singbox flags after switch_and_stop: byEngine=%v manual=%v suppressed=%v",
-			h.app.singboxOp.IsStoppedByEngine(), h.app.singboxOp.IsManuallyStopped(), h.app.singboxOp.IsAutoStartSuppressed())
+}
+
+func newLifecycle(t *testing.T) (*lifecycleHarness, string, string, int, *atomic.Bool) {
+	t.Helper()
+	clashPort := testutil.FreePort(t)
+	dataDir, singboxDir := seedLifecycleDiskState(t, t.TempDir(), clashPort)
+	sharedFirc := &atomic.Bool{}
+	h := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
+	h.bootstrapRunningSingboxWithActiveRouter(context.Background())
+	return h, dataDir, singboxDir, clashPort, sharedFirc
+}
+
+func TestFircLifecycle_StartRefusedWhileSingboxRuns(t *testing.T) {
+	ctx := context.Background()
+	h, _, _, _, sharedFirc := newLifecycle(t)
+
+	if code, body := h.postFircControl("start"); code != http.StatusConflict || !strings.Contains(body, "SINGBOX_ACTIVE") {
+		t.Fatalf("want 409 SINGBOX_ACTIVE, got %d %s", code, body)
 	}
-	s := h.loadSettings()
-	if s.SingboxRouter.RoutingEngine != "firc" || !s.SingboxStoppedByEngine || s.SingboxManuallyStopped {
-		t.Fatalf("unexpected persisted settings after switch_and_stop: engine=%q byEngine=%v manual=%v",
-			s.SingboxRouter.RoutingEngine, s.SingboxStoppedByEngine, s.SingboxManuallyStopped)
+	if sharedFirc.Load() {
+		t.Fatal("fircd запущен несмотря на отказ")
 	}
+	h.assertEngine("sing-box", false, false)
 	st, err := h.app.routerSvc.GetStatus(ctx)
-	if err != nil {
-		t.Fatalf("GetStatus after switch_and_stop: %v", err)
+	if err != nil || !st.Active || st.ParkedByExternalEngine {
+		t.Fatalf("маршрутизация sing-box задета отказом: %+v %v", st, err)
 	}
-	if !st.ParkedByExternalEngine || st.Active || st.RoutingEngine != "firc" {
-		t.Fatalf("expected router parked on firc, got %+v", st)
-	}
+}
 
-	// Watchdog ticks & router/singbox reconciles must not revive sing-box or unpark router.
-	for i := 0; i < 3; i++ {
-		h.runWatchdogTick(ctx)
-		if err := h.app.singboxOp.Reconcile(ctx); err != nil {
-			t.Fatalf("singbox Reconcile[%d]: %v", i, err)
-		}
-		if err := h.app.routerSvc.Reconcile(ctx); err != nil {
-			t.Fatalf("router Reconcile[%d]: %v", i, err)
-		}
-		if running, _ := h.app.singboxOp.IsRunning(); running {
-			t.Fatalf("watchdog/reconcile[%d] cold-started sing-box while stopped by engine", i)
-		}
-		st, err = h.app.routerSvc.GetStatus(ctx)
-		if err != nil {
-			t.Fatalf("GetStatus[%d]: %v", i, err)
-		}
-		if !st.ParkedByExternalEngine || st.Active {
-			t.Fatalf("reconcile[%d] unparked router while engine is firc: %+v", i, st)
-		}
+// Упавший, но настроенный sing-box тоже занят: сторож поднял бы его рядом.
+func TestFircLifecycle_StartRefusedWhileSingboxWouldAutostart(t *testing.T) {
+	h, _, _, _, _ := newLifecycle(t)
+	if err := h.app.singboxOp.Stop(); err != nil {
+		t.Fatal(err)
 	}
+	if code, body := h.postFircControl("start"); code != http.StatusConflict || !strings.Contains(body, "SINGBOX_ACTIVE") {
+		t.Fatalf("want 409 SINGBOX_ACTIVE, got %d %s", code, body)
+	}
+}
 
-	// Simulate full awg-manager daemon restart on the same persisted dataDir/singboxDir.
+func TestFircLifecycle_StartHoldsSingboxAcrossRestart(t *testing.T) {
+	ctx := context.Background()
+	h, dataDir, singboxDir, clashPort, sharedFirc := newLifecycle(t)
+	h.startFircAfterSingboxStop()
+	if !sharedFirc.Load() {
+		t.Fatal("fircd не запущен")
+	}
+	h.assertEngine("firc", true, true)
+	h.assertSingboxStaysDown(ctx)
+
 	h.Close(false)
 	h2 := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
-	if !h2.app.singboxOp.IsStoppedByEngine() || h2.app.singboxOp.IsManuallyStopped() || !h2.app.singboxOp.IsAutoStartSuppressed() {
-		t.Fatalf("flags lost across daemon restart: byEngine=%v manual=%v suppressed=%v",
-			h2.app.singboxOp.IsStoppedByEngine(), h2.app.singboxOp.IsManuallyStopped(), h2.app.singboxOp.IsAutoStartSuppressed())
-	}
-	h2.runWatchdogTick(ctx)
-	if err := h2.app.singboxOp.Reconcile(ctx); err != nil {
-		t.Fatalf("post-restart singbox Reconcile: %v", err)
-	}
-	if err := h2.app.routerSvc.Reconcile(ctx); err != nil {
-		t.Fatalf("post-restart router Reconcile: %v", err)
-	}
-	if running, _ := h2.app.singboxOp.IsRunning(); running {
-		t.Fatalf("post-restart watchdog cold-started sing-box while SingboxStoppedByEngine=true")
-	}
-	st2, err := h2.app.routerSvc.GetStatus(ctx)
-	if err != nil {
-		t.Fatalf("post-restart router GetStatus: %v", err)
-	}
-	if !st2.ParkedByExternalEngine || st2.Active || st2.RoutingEngine != "firc" {
-		t.Fatalf("expected post-restart router parked on firc, got %+v", st2)
-	}
+	h2.app.completeFircStartup()
+	h2.assertEngine("firc", true, true)
+	h2.assertSingboxStaysDown(ctx)
 }
 
-func TestFircEngineLifecycle_SwitchStandby_KeepsNonRouterSingboxWhileRouterParked(t *testing.T) {
+func TestFircLifecycle_StopLeavesSingboxStoppedUntilUserStartsIt(t *testing.T) {
 	ctx := context.Background()
-	clashPort := testutil.FreePort(t)
-	dataDir, singboxDir := seedLifecycleDiskState(t, t.TempDir(), clashPort)
+	h, _, _, _, sharedFirc := newLifecycle(t)
+	h.startFircAfterSingboxStop()
 
-	sharedFirc := &atomic.Bool{}
-	h := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
-	h.bootstrapRunningSingboxWithActiveRouter(ctx)
+	if code, body := h.postFircControl("stop"); code != http.StatusOK {
+		t.Fatalf("firc stop: HTTP %d: %s", code, body)
+	}
+	if sharedFirc.Load() || !h.app.fircOp.ManuallyDisabled() {
+		t.Fatalf("fircd running=%v disabled=%v", sharedFirc.Load(), h.app.fircOp.ManuallyDisabled())
+	}
+	h.assertEngine("sing-box", false, true)
+	h.assertSingboxStaysDown(ctx)
 
-	if code, body := h.postSwitchEngine("firc", true); code != http.StatusOK {
-		t.Fatalf("switch_standby failed: HTTP %d: %s", code, body)
-	}
-
-	if !sharedFirc.Load() {
-		t.Fatalf("expected fircd running after switch_standby")
-	}
-	if running, _ := h.app.singboxOp.IsRunning(); !running {
-		t.Fatalf("expected sing-box kept running in standby mode")
-	}
-	if h.app.singboxOp.IsStoppedByEngine() {
-		t.Fatalf("expected SingboxStoppedByEngine=false in standby mode")
-	}
-	st, err := h.app.routerSvc.GetStatus(ctx)
-	if err != nil {
-		t.Fatalf("GetStatus in standby: %v", err)
-	}
-	if !st.ParkedByExternalEngine || st.Active || st.RoutingEngine != "firc" {
-		t.Fatalf("expected router parked while sing-box in standby, got %+v", st)
-	}
-
-	// Reconcile/watchdog keep standby sing-box alive and keep router parked.
-	h.runWatchdogTick(ctx)
-	if err := h.app.routerSvc.Reconcile(ctx); err != nil {
-		t.Fatalf("standby router Reconcile: %v", err)
-	}
-	st, _ = h.app.routerSvc.GetStatus(ctx)
-	if !st.ParkedByExternalEngine || st.Active {
-		t.Fatalf("router failed to stay parked on standby reconcile: %+v", st)
-	}
-	if running, _ := h.app.singboxOp.IsRunning(); !running {
-		t.Fatalf("standby sing-box stopped unexpectedly")
-	}
-
-	// Same-engine convergence: switch to firc with singboxStandby=false stops sing-box.
-	if code, body := h.postSwitchEngine("firc", false); code != http.StatusOK {
-		t.Fatalf("same-engine switch_and_stop failed: HTTP %d: %s", code, body)
-	}
-	if running, _ := h.app.singboxOp.IsRunning(); running {
-		t.Fatalf("expected sing-box stopped after same-engine switch_and_stop")
-	}
-	if !h.app.singboxOp.IsStoppedByEngine() {
-		t.Fatalf("expected SingboxStoppedByEngine=true after same-engine switch_and_stop")
-	}
-}
-
-func TestFircEngineLifecycle_ReturnToSingbox_And_ManualControlIsolation(t *testing.T) {
-	ctx := context.Background()
-	clashPort := testutil.FreePort(t)
-	dataDir, singboxDir := seedLifecycleDiskState(t, t.TempDir(), clashPort)
-
-	sharedFirc := &atomic.Bool{}
-	h := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
-	h.bootstrapRunningSingboxWithActiveRouter(ctx)
-
-	// Part A: switch_and_stop -> firc, then switch back -> sing-box resumes both process and router.
-	if code, body := h.postSwitchEngine("firc", false); code != http.StatusOK {
-		t.Fatalf("switch_and_stop to firc failed: HTTP %d: %s", code, body)
-	}
-	if code, body := h.postSwitchEngine("sing-box", false); code != http.StatusOK {
-		t.Fatalf("return to sing-box failed: HTTP %d: %s", code, body)
-	}
-	if sharedFirc.Load() {
-		t.Fatalf("expected fircd stopped after returning to sing-box")
-	}
-	if running, _ := h.app.singboxOp.IsRunning(); !running {
-		t.Fatalf("expected sing-box resumed after returning from switch_and_stop")
-	}
-	if h.app.singboxOp.IsStoppedByEngine() || h.app.singboxOp.IsManuallyStopped() {
-		t.Fatalf("unexpected stop flags after return to sing-box: byEngine=%v manual=%v",
-			h.app.singboxOp.IsStoppedByEngine(), h.app.singboxOp.IsManuallyStopped())
-	}
-	st, err := h.app.routerSvc.GetStatus(ctx)
-	if err != nil {
-		t.Fatalf("GetStatus after return: %v", err)
-	}
-	if st.ParkedByExternalEngine || !st.Active || st.RoutingEngine != "sing-box" {
-		t.Fatalf("expected router resumed and active after return to sing-box, got %+v", st)
-	}
-
-	// Part B: Manual stop isolation — manual stop must remain honored across firc round-trip,
-	// while engine return must not clear SingboxManuallyStopped.
-	if code, body := h.postSingboxControl("stop"); code != http.StatusOK {
-		t.Fatalf("manual control stop failed: HTTP %d: %s", code, body)
-	}
-	if !h.app.singboxOp.IsManuallyStopped() || h.app.singboxOp.IsStoppedByEngine() {
-		t.Fatalf("expected manual=true, byEngine=false after Control(stop); got manual=%v byEngine=%v",
-			h.app.singboxOp.IsManuallyStopped(), h.app.singboxOp.IsStoppedByEngine())
-	}
-	if code, body := h.postSwitchEngine("firc", false); code != http.StatusOK {
-		t.Fatalf("switch to firc while manually stopped failed: HTTP %d: %s", code, body)
-	}
-	if !h.app.singboxOp.IsManuallyStopped() {
-		t.Fatalf("switching to firc clobbered SingboxManuallyStopped")
-	}
-	if code, body := h.postSwitchEngine("sing-box", false); code != http.StatusOK {
-		t.Fatalf("return to sing-box while manually stopped failed: HTTP %d: %s", code, body)
-	}
-	if !h.app.singboxOp.IsManuallyStopped() {
-		t.Fatalf("returning to sing-box cleared SingboxManuallyStopped")
-	}
-	if h.app.singboxOp.IsStoppedByEngine() {
-		t.Fatalf("expected SingboxStoppedByEngine=false after returning to sing-box")
-	}
-	h.runWatchdogTick(ctx)
-	if running, _ := h.app.singboxOp.IsRunning(); running {
-		t.Fatalf("manually stopped sing-box started despite SingboxManuallyStopped=true")
-	}
-
-	// Explicit manual start restores process and clears SingboxManuallyStopped.
 	if code, body := h.postSingboxControl("start"); code != http.StatusOK {
-		t.Fatalf("manual control start failed: HTTP %d: %s", code, body)
-	}
-	if running, _ := h.app.singboxOp.IsRunning(); !running {
-		t.Fatalf("expected sing-box running after manual Control(start)")
-	}
-	if h.app.singboxOp.IsManuallyStopped() {
-		t.Fatalf("expected SingboxManuallyStopped cleared after manual Control(start)")
-	}
-}
-
-func TestFircEngineLifecycle_BidirectionalRollback_RestoresExactState(t *testing.T) {
-	ctx := context.Background()
-	clashPort := testutil.FreePort(t)
-	dataDir, singboxDir := seedLifecycleDiskState(t, t.TempDir(), clashPort)
-
-	sharedFirc := &atomic.Bool{}
-	h := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
-	h.bootstrapRunningSingboxWithActiveRouter(ctx)
-
-	// Direction 1A: sing-box -> firc fails after CommitSettings & sing-box stop when router ParkForExternalEngine fails.
-	h.routerFault.failPark.Store(true)
-	if code, _ := h.postSwitchEngine("firc", false); code == http.StatusOK {
-		t.Fatalf("expected switch sing-box -> firc to fail on injected park error")
-	}
-	h.routerFault.failPark.Store(false)
-
-	if sharedFirc.Load() {
-		t.Fatalf("rollback failed to stop candidate fircd")
-	}
-	s := h.loadSettings()
-	if s.SingboxRouter.RoutingEngine != "sing-box" || s.SingboxStoppedByEngine || s.SingboxManuallyStopped {
-		t.Fatalf("rollback failed to restore sing-box settings: engine=%q byEngine=%v manual=%v",
-			s.SingboxRouter.RoutingEngine, s.SingboxStoppedByEngine, s.SingboxManuallyStopped)
-	}
-	if running, _ := h.app.singboxOp.IsRunning(); !running {
-		t.Fatalf("rollback failed to restore running sing-box")
-	}
-	st, err := h.app.routerSvc.GetStatus(ctx)
-	if err != nil {
-		t.Fatalf("GetStatus after sing-box -> firc rollback: %v", err)
-	}
-	if st.ParkedByExternalEngine || !st.Active {
-		t.Fatalf("rollback failed to keep router active & unparked: %+v", st)
-	}
-
-	// Direction 1B: Manual-stop state preserved on rollback from sing-box -> firc.
-	if code, body := h.postSingboxControl("stop"); code != http.StatusOK {
-		t.Fatalf("manual stop before rollback check failed: HTTP %d: %s", code, body)
-	}
-	h.routerFault.failPark.Store(true)
-	if code, _ := h.postSwitchEngine("firc", true); code == http.StatusOK {
-		t.Fatalf("expected switch_standby to fail on injected park error")
-	}
-	h.routerFault.failPark.Store(false)
-
-	s = h.loadSettings()
-	if s.SingboxRouter.RoutingEngine != "sing-box" || s.SingboxStoppedByEngine || !s.SingboxManuallyStopped {
-		t.Fatalf("rollback failed to preserve manual-stop state: engine=%q byEngine=%v manual=%v",
-			s.SingboxRouter.RoutingEngine, s.SingboxStoppedByEngine, s.SingboxManuallyStopped)
-	}
-	if running, _ := h.app.singboxOp.IsRunning(); running {
-		t.Fatalf("rollback unexpectedly started manually stopped sing-box")
-	}
-
-	// Restore running sing-box, switch cleanly to firc with switch_and_stop, then test Direction 2: firc -> sing-box rollback.
-	if code, body := h.postSingboxControl("start"); code != http.StatusOK {
-		t.Fatalf("control start failed: HTTP %d: %s", code, body)
+		t.Fatalf("sing-box start: HTTP %d: %s", code, body)
 	}
 	if err := h.app.routerSvc.Reconcile(ctx); err != nil {
-		t.Fatalf("reconcile before clean firc switch: %v", err)
+		t.Fatal(err)
 	}
-	if code, body := h.postSwitchEngine("firc", false); code != http.StatusOK {
-		t.Fatalf("clean switch_and_stop to firc failed: HTTP %d: %s", code, body)
+	st, err := h.app.routerSvc.GetStatus(ctx)
+	if err != nil || !st.Active || st.ParkedByExternalEngine {
+		t.Fatalf("маршрутизация sing-box не вернулась: %+v %v", st, err)
 	}
+}
 
-	h.routerFault.failResume.Store(true)
-	if code, _ := h.postSwitchEngine("sing-box", false); code == http.StatusOK {
-		t.Fatalf("expected switch firc -> sing-box to fail on injected resume error")
+func TestFircLifecycle_FailedStartLeavesEverythingOff(t *testing.T) {
+	ctx := context.Background()
+	h, _, _, _, sharedFirc := newLifecycle(t)
+	if code, body := h.postSingboxControl("stop"); code != http.StatusOK {
+		t.Fatalf("sing-box stop: HTTP %d: %s", code, body)
 	}
-	h.routerFault.failResume.Store(false)
+	h.failFircStart.Store(true)
+	if code, _ := h.postFircControl("start"); code == http.StatusOK {
+		t.Fatal("ожидался отказ запуска")
+	}
+	if sharedFirc.Load() || !h.app.fircOp.ManuallyDisabled() {
+		t.Fatalf("fircd running=%v disabled=%v", sharedFirc.Load(), h.app.fircOp.ManuallyDisabled())
+	}
+	h.assertEngine("sing-box", false, true)
+	h.assertSingboxStaysDown(ctx)
+}
 
+// Обновление с версии, где ядро выбиралось: выбран, но остановлен — выключен,
+// и sing-box сам не стартует.
+func TestFircStartup_SelectedButStoppedBecomesOff(t *testing.T) {
+	ctx := context.Background()
+	h, dataDir, singboxDir, clashPort, sharedFirc := newLifecycle(t)
+	if err := h.app.singboxOp.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.app.settingsStore.Update(func(s *storage.Settings) error {
+		s.SingboxRouter.RoutingEngine = "firc"
+		s.SingboxStoppedByEngine = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.app.fircOp.StopByUser(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.Close(false)
+
+	h2 := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
+	h2.app.completeFircStartup()
+	h2.assertEngine("sing-box", false, true)
+	h2.assertSingboxStaysDown(ctx)
+}
+
+func TestFircStartup_ReleasesStaleSingboxBlock(t *testing.T) {
+	h, dataDir, singboxDir, clashPort, sharedFirc := newLifecycle(t)
+	if err := h.app.settingsStore.Update(func(s *storage.Settings) error {
+		s.SingboxStoppedByEngine = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.Close(false)
+	h2 := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
+	h2.app.completeFircStartup()
+	if h2.app.singboxOp.IsStoppedByEngine() {
+		t.Fatal("блокировка sing-box осталась без включённого AWGM Route")
+	}
+}
+
+// Обновление: у sing-box настроена только маршрутизация, а останавливал его
+// флаг движка без ручной паузы. «Стоп» не должен вернуть её сам.
+func TestFircLifecycle_StopHoldsRouterOnlySingbox(t *testing.T) {
+	ctx := context.Background()
+	clashPort := testutil.FreePort(t)
+	dataDir, singboxDir := seedLifecycleDiskState(t, t.TempDir(), clashPort)
+	if err := os.Remove(filepath.Join(singboxDir, "config.d", "10-tunnels.json")); err != nil {
+		t.Fatal(err)
+	}
+	sharedFirc := &atomic.Bool{}
+	h := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
+	if err := h.app.settingsStore.Update(func(s *storage.Settings) error {
+		s.SingboxRouter.RoutingEngine = "firc"
+		s.SingboxStoppedByEngine = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.Close(false)
+	h2 := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
+	h2.app.completeFircStartup()
+
+	if code, body := h2.postFircControl("stop"); code != http.StatusOK {
+		t.Fatalf("firc stop: HTTP %d: %s", code, body)
+	}
+	h2.assertEngine("sing-box", false, true)
+	h2.assertSingboxStaysDown(ctx)
+}
+
+// Прежний standby при остановленном AWGM Route: после обновления sing-box не
+// должен остаться работающим под ручной паузой.
+func TestFircStartup_SelectedButStoppedStopsStandbySingbox(t *testing.T) {
+	ctx := context.Background()
+	h, _, _, _, _ := newLifecycle(t)
+	if err := h.app.settingsStore.Update(func(s *storage.Settings) error {
+		s.SingboxRouter.RoutingEngine = "firc"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.app.fircOp.StopByUser(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.app.completeFircStartup()
+	if running, _ := h.app.singboxOp.IsRunning(); running {
+		t.Fatal("sing-box остался работать под ручной паузой")
+	}
+	h.assertEngine("sing-box", false, true)
+	h.assertSingboxStaysDown(ctx)
+}
+
+// Прежний standby: AWGM Route включён, а sing-box работал ради прокси. Теперь
+// работает только одно из двух.
+func TestFircStartup_SelectedAndEnabledStopsStandbySingbox(t *testing.T) {
+	ctx := context.Background()
+	h, _, _, _, sharedFirc := newLifecycle(t)
+	if err := h.app.settingsStore.Update(func(s *storage.Settings) error {
+		s.SingboxRouter.RoutingEngine = "firc"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.app.completeFircStartup()
 	if !sharedFirc.Load() {
-		t.Fatalf("rollback failed to restart previous fircd")
-	}
-	s = h.loadSettings()
-	if s.SingboxRouter.RoutingEngine != "firc" || !s.SingboxStoppedByEngine || s.SingboxManuallyStopped {
-		t.Fatalf("rollback failed to restore firc + stopped-by-engine state: engine=%q byEngine=%v manual=%v",
-			s.SingboxRouter.RoutingEngine, s.SingboxStoppedByEngine, s.SingboxManuallyStopped)
+		t.Fatal("fircd не запущен на старте")
 	}
 	if running, _ := h.app.singboxOp.IsRunning(); running {
-		t.Fatalf("rollback left candidate sing-box running")
+		t.Fatal("sing-box остался работать рядом с AWGM Route")
 	}
-	st, err = h.app.routerSvc.GetStatus(ctx)
-	if err != nil {
-		t.Fatalf("GetStatus after firc -> sing-box rollback: %v", err)
-	}
-	if !st.ParkedByExternalEngine || st.Active || st.RoutingEngine != "firc" {
-		t.Fatalf("rollback failed to keep router parked on firc: %+v", st)
-	}
+	h.assertEngine("firc", true, false)
+	h.assertSingboxStaysDown(ctx)
 }
 
 func TestFircEngineLifecycle_StopEngineSerializesWithInflightColdStart(t *testing.T) {
@@ -806,17 +743,6 @@ func TestFircEngineLifecycle_StopEngineSerializesWithInflightColdStart(t *testin
 			}
 		})
 	})
-
-	t.Run("switch_and_stop_http_versus_inflight_cold_start", func(t *testing.T) {
-		runScenario(t, func(_ context.Context, h *lifecycleHarness) {
-			if code, body := h.postSwitchEngine("firc", false); code != http.StatusOK {
-				t.Fatalf("postSwitchEngine(firc, false) failed: HTTP %d: %s", code, body)
-			}
-			if !h.fircRunning.Load() {
-				t.Fatalf("expected fircd started after engine switch")
-			}
-		})
-	})
 }
 
 func TestFircEngineLifecycle_AwgOutboundsReloadDoesNotColdStartStoppedSingbox(t *testing.T) {
@@ -828,11 +754,9 @@ func TestFircEngineLifecycle_AwgOutboundsReloadDoesNotColdStartStoppedSingbox(t 
 	h := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
 	h.bootstrapRunningSingboxWithActiveRouter(ctx)
 
-	if code, body := h.postSwitchEngine("firc", false); code != http.StatusOK {
-		t.Fatalf("switch_and_stop failed: HTTP %d: %s", code, body)
-	}
+	h.startFircAfterSingboxStop()
 	if running, _ := h.app.singboxOp.IsRunning(); running {
-		t.Fatalf("expected sing-box stopped after switch_and_stop")
+		t.Fatalf("expected sing-box stopped after firc start")
 	}
 
 	// Check BOTH sbOrch-wired and fallback Operator.Reload paths, plus direct Operator.Start().
@@ -863,7 +787,7 @@ func TestFircEngineLifecycle_AwgOutboundsReloadDoesNotColdStartStoppedSingbox(t 
 	}
 }
 
-func TestFircEngineLifecycle_Proxy0AndConfigsPreservedAcrossStopStandbyAndReturn(t *testing.T) {
+func TestFircEngineLifecycle_Proxy0AndConfigsPreservedAcrossFircStartAndRestart(t *testing.T) {
 	ndmsinfo.Reset()
 	t.Cleanup(ndmsinfo.Reset)
 	infoStore := query.NewSystemInfoStore(nil, nil)
@@ -911,62 +835,52 @@ func TestFircEngineLifecycle_Proxy0AndConfigsPreservedAcrossStopStandbyAndReturn
 		}
 	}
 
-	// 1. switch_and_stop -> sing-box stopped, Proxy0 parked down (config preserved), Proxy5 untouched, 10-tunnels.json preserved.
-	if code, body := h.postSwitchEngine("firc", false); code != http.StatusOK {
-		t.Fatalf("switch_and_stop failed: HTTP %d: %s", code, body)
-	}
+	// Запуск AWGM Route: Proxy0 погашен (конфиг цел), чужой Proxy5 не тронут.
+	h.startFircAfterSingboxStop()
 	assertProxyState(h.app.ndmsQueries, "Proxy0", "down")
 	assertProxyState(h.app.ndmsQueries, "Proxy5", "up")
 	if _, err := os.Stat(tunnelsPath); err != nil {
-		t.Fatalf("10-tunnels.json removed on switch_and_stop: %v", err)
+		t.Fatalf("10-tunnels.json removed on firc start: %v", err)
 	}
 	h.runWatchdogTick(ctx)
-	if running, _ := h.app.singboxOp.IsRunning(); running {
-		t.Fatalf("watchdog restarted sing-box after switch_and_stop")
-	}
 	assertProxyState(h.app.ndmsQueries, "Proxy0", "down")
 
-	// Restart daemon and run watchdog ticks: awgm-box stays off and Proxy0 stays down.
+	// Перезапуск панели: sing-box не поднимается, Proxy0 остаётся погашен.
 	h.Close(false)
 	h2 := startLifecycleAppWithNDMS(t, dataDir, singboxDir, clashPort, sharedFirc, fakeNDMS)
-	h2.runWatchdogTick(ctx)
-	if running, _ := h2.app.singboxOp.IsRunning(); running {
-		t.Fatalf("post-restart watchdog restarted sing-box after switch_and_stop")
-	}
-	assertProxyState(h2.app.ndmsQueries, "Proxy0", "down")
-
-	// 2. switch_standby -> sing-box kept running for non-router work, router parked, Proxy0 STILL parked down across watchdog!
-	if code, body := h2.postSwitchEngine("firc", true); code != http.StatusOK {
-		t.Fatalf("switch_standby failed: HTTP %d: %s", code, body)
-	}
-	if running, _ := h2.app.singboxOp.IsRunning(); !running {
-		t.Fatalf("expected sing-box running for non-router work in standby mode")
-	}
-	st, err := h2.app.routerSvc.GetStatus(ctx)
-	if err != nil || !st.ParkedByExternalEngine || st.Active {
-		t.Fatalf("expected router parked in standby (no double routing), got st=%+v err=%v", st, err)
-	}
-	h2.runWatchdogTick(ctx)
-	_ = h2.app.singboxOp.Reconcile(ctx)
+	h2.app.completeFircStartup()
+	h2.assertSingboxStaysDown(ctx)
 	assertProxyState(h2.app.ndmsQueries, "Proxy0", "down")
 	assertProxyState(h2.app.ndmsQueries, "Proxy5", "up")
 
-	// 3. Return to sing-box -> Proxy0 resumed UP, sing-box & router active, 10-tunnels.json intact.
-	if code, body := h2.postSwitchEngine("sing-box", false); code != http.StatusOK {
-		t.Fatalf("return to sing-box failed: HTTP %d: %s", code, body)
+	// Пока AWGM Route включён, запуск sing-box отклоняется.
+	if code, body := h2.postSingboxControl("start"); code != http.StatusConflict || !strings.Contains(body, "FIRC_ACTIVE") {
+		t.Fatalf("want 409 FIRC_ACTIVE, got %d %s", code, body)
+	}
+	// Туннель, добавленный при включённом AWGM Route, свой ProxyN ещё не получил.
+	if err := sbCfg.AddTunnelWithListenPort("tun-b", "vless", "198.51.100.11", 443, 1081, json.RawMessage(`{"type":"vless","tag":"tun-b","server":"198.51.100.11","server_port":443}`)); err != nil {
+		t.Fatalf("AddTunnelWithListenPort(tun-b): %v", err)
+	}
+	if err := sbCfg.Save(tunnelsPath); err != nil {
+		t.Fatalf("save tun-b: %v", err)
+	}
+
+	// Стоп и явный запуск sing-box возвращают Proxy0.
+	if code, body := h2.postFircControl("stop"); code != http.StatusOK {
+		t.Fatalf("firc stop: HTTP %d: %s", code, body)
+	}
+	assertProxyState(h2.app.ndmsQueries, "Proxy0", "down")
+	if code, body := h2.postSingboxControl("start"); code != http.StatusOK {
+		t.Fatalf("sing-box start: HTTP %d: %s", code, body)
 	}
 	assertProxyState(h2.app.ndmsQueries, "Proxy0", "up")
 	assertProxyState(h2.app.ndmsQueries, "Proxy5", "up")
-	if running, _ := h2.app.singboxOp.IsRunning(); !running {
-		t.Fatalf("expected sing-box running after return")
-	}
-	st, _ = h2.app.routerSvc.GetStatus(ctx)
-	if st.ParkedByExternalEngine || !st.Active || st.RoutingEngine != "sing-box" {
-		t.Fatalf("expected router resumed active on sing-box, got %+v", st)
+	if !fakeNDMS.Has("Proxy1") {
+		t.Fatal("ProxyN туннеля, добавленного при AWGM Route, не создан после запуска sing-box")
 	}
 }
 
-func TestFircSnapshotRestoreRollback_NoRecoveryRequired(t *testing.T) {
+func TestFircSnapshotRestore_KeepsEngineSelection(t *testing.T) {
 	ctx := context.Background()
 	clashPort := testutil.FreePort(t)
 	dataDir, singboxDir := seedLifecycleDiskState(t, t.TempDir(), clashPort)
@@ -1012,267 +926,20 @@ func TestFircSnapshotRestoreRollback_NoRecoveryRequired(t *testing.T) {
 		t.Fatalf("decode create snapshot response: err=%v body=%s", err, createRec.Body.String())
 	}
 
-	if code, body := h.postSwitchEngine("firc", false); code != http.StatusOK {
-		t.Fatalf("initial switch to firc failed: HTTP %d: %s", code, body)
+	h.startFircAfterSingboxStop()
+
+	restoreBody, _ := json.Marshal(map[string]any{"id": createEnv.Data.ID})
+	req := httptest.NewRequest(http.MethodPost, "/api/firc/snapshots/restore", bytes.NewReader(restoreBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "postActionError") {
+		t.Fatalf("restore: HTTP %d: %s", rec.Code, rec.Body.String())
 	}
+	// Копия снята при sing-box, но восстановление движок не переключает.
 	if !sharedFirc.Load() {
-		t.Fatal("expected firc active before snapshot restore test")
+		t.Fatal("fircd остановлен восстановлением")
 	}
-
-	// Inject failure in ActivateTarget("sing-box") via router ResumeFromExternalEngine
-	// after RestoreSystemSnapshot has already written RoutingEngine="sing-box" to disk.
-	h.routerFault.failResume.Store(true)
-
-	restoreBody, _ := json.Marshal(map[string]any{
-		"id":           createEnv.Data.ID,
-		"switchEngine": true,
-	})
-	req := httptest.NewRequest(http.MethodPost, "/api/firc/snapshots/restore", bytes.NewReader(restoreBody))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	h.mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected HTTP 200 on restore with rollback, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var env struct {
-		Success bool `json:"success"`
-		Data    struct {
-			PostActionError  string `json:"postActionError"`
-			RecoveryRequired bool   `json:"recoveryRequired"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
-		t.Fatalf("decode restore response: %v", err)
-	}
-	if env.Data.PostActionError == "" {
-		t.Fatalf("expected postActionError from injected resume failure, got %s", rec.Body.String())
-	}
-	if h.app.fircOp.IsRecoveryRequired() || env.Data.RecoveryRequired {
-		t.Fatalf("expected clean rollback without recovery_required, err=%q", env.Data.PostActionError)
-	}
-	if !sharedFirc.Load() {
-		t.Fatal("expected FIRC restored active after rollback")
-	}
-	if !h.app.singboxOp.IsStoppedByEngine() {
-		t.Fatal("expected singboxStoppedByEngine restored to true after rollback")
-	}
-	loaded, err := h.app.settingsStore.Load()
-	if err != nil {
-		t.Fatalf("settingsStore.Load: %v", err)
-	}
-	if loaded.SingboxRouter.RoutingEngine != "firc" {
-		t.Fatalf("expected settings RoutingEngine rolled back to firc, got %q", loaded.SingboxRouter.RoutingEngine)
-	}
-}
-
-func TestFircSnapshotRestoreRollback_SingboxToFircStartFailure_NoRecoveryRequired(t *testing.T) {
-	ctx := context.Background()
-	clashPort := testutil.FreePort(t)
-	dataDir, singboxDir := seedLifecycleDiskState(t, t.TempDir(), clashPort)
-
-	sharedFirc := &atomic.Bool{}
-	h := startLifecycleAppWithNDMS(t, dataDir, singboxDir, clashPort, sharedFirc, nil)
-	h.app.fircOp.SetSingboxBinary(filepath.Join(singboxDir, "awgm-box"))
-	writeTunnels := func(tag string) {
-		if err := os.WriteFile(filepath.Join(singboxDir, "config.d", "10-tunnels.json"),
-			[]byte(fmt.Sprintf(`{"outbounds":[{"type":"vless","tag":%q,"server":"198.51.100.10","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"}]}`+"\n", tag)),
-			0o600,
-		); err != nil {
-			t.Fatalf("write 10-tunnels.json (%s): %v", tag, err)
-		}
-	}
-	writeTunnels("tun-snap")
-	if err := os.WriteFile(filepath.Join(dataDir, "firc", "tunnels.yaml"),
-		[]byte("configVersion: 0.7.0\ntunnels:\n  - id: firc-tun\n    device: tunvless0\n    enable: true\n    sources:\n      - id: s1\n        kind: link\n        name: Node1\n        link: vless://11111111-2222-3333-4444-555555555555@198.51.100.20:443?security=tls&sni=example.com#Node1\n"),
-		0o600,
-	); err != nil {
-		t.Fatalf("write valid firc tunnels.yaml: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dataDir, "firc", "groups.yaml"),
-		[]byte("configVersion: 0.7.0\ngroups:\n  - id: 11223344\n    name: Grp1\n    interface:\n      - tunvless0\n    enable: true\n    rules:\n      - id: r1\n        type: domain\n        rule: example.com\n        enable: true\n"),
-		0o644,
-	); err != nil {
-		t.Fatalf("write valid firc groups.yaml: %v", err)
-	}
-	h.bootstrapRunningSingboxWithActiveRouter(ctx)
-
-	// Switch to firc and capture a firc snapshot (whose settings.json has routingEngine="firc" and tun-snap).
-	if code, body := h.postSwitchEngine("firc", false); code != http.StatusOK {
-		t.Fatalf("switch to firc failed: HTTP %d: %s", code, body)
-	}
-	createReq := httptest.NewRequest(http.MethodPost, "/api/firc/snapshots", bytes.NewReader([]byte(`{"label":"firc-snap"}`)))
-	createReq.Header.Set("Content-Type", "application/json")
-	createRec := httptest.NewRecorder()
-	h.mux.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusOK {
-		t.Fatalf("create firc snapshot failed: HTTP %d: %s", createRec.Code, createRec.Body.String())
-	}
-	var createEnv struct {
-		Data struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(createRec.Body.Bytes(), &createEnv); err != nil || createEnv.Data.ID == "" {
-		t.Fatalf("decode create snapshot response: err=%v body=%s", err, createRec.Body.String())
-	}
-
-	// Switch back to sing-box and mutate live sing-box config (tun-live) so we can verify
-	// a failed snapshot restore neither loses live files nor leaves settings on "firc".
-	if code, body := h.postSwitchEngine("sing-box", false); code != http.StatusOK {
-		t.Fatalf("switch back to sing-box failed: HTTP %d: %s", code, body)
-	}
-	writeTunnels("tun-live")
-	if err := h.app.sbOrch.ReloadNow(); err != nil {
-		t.Fatalf("reload live sing-box config: %v", err)
-	}
-
-	// Inject FIRC startup failure (simulating e.g. fircd rejecting an unsupported tunnel scheme on start).
-	h.failFircStart.Store(true)
-
-	restoreBody, _ := json.Marshal(map[string]any{
-		"id":           createEnv.Data.ID,
-		"switchEngine": true,
-	})
-	req := httptest.NewRequest(http.MethodPost, "/api/firc/snapshots/restore", bytes.NewReader(restoreBody))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	h.mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected HTTP 200 on restore with rollback, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var env struct {
-		Data struct {
-			PostActionError  string `json:"postActionError"`
-			RecoveryRequired bool   `json:"recoveryRequired"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
-		t.Fatalf("decode restore response: %v", err)
-	}
-	if env.Data.PostActionError == "" {
-		t.Fatalf("expected postActionError from injected firc start failure, got %s", rec.Body.String())
-	}
-	if h.app.fircOp.IsRecoveryRequired() || env.Data.RecoveryRequired {
-		t.Fatalf("expected clean rollback without recovery_required, err=%q", env.Data.PostActionError)
-	}
-	if sharedFirc.Load() {
-		t.Fatal("expected FIRC stopped/inactive after failed switch rollback")
-	}
-	loaded, err := h.app.settingsStore.Load()
-	if err != nil {
-		t.Fatalf("settingsStore.Load: %v", err)
-	}
-	if loaded.SingboxRouter.RoutingEngine != "sing-box" {
-		t.Fatalf("expected settings RoutingEngine preserved/restored to sing-box, got %q", loaded.SingboxRouter.RoutingEngine)
-	}
-	rawTunnels, err := os.ReadFile(filepath.Join(singboxDir, "config.d", "10-tunnels.json"))
-	if err != nil {
-		t.Fatalf("read 10-tunnels.json after rollback: %v", err)
-	}
-	if !strings.Contains(string(rawTunnels), "tun-live") {
-		t.Fatalf("expected pre-restore 10-tunnels.json restored after failed snapshot switch, got %s", string(rawTunnels))
-	}
-	if running, pid := h.app.singboxOp.IsRunning(); !running || pid <= 0 {
-		t.Fatalf("expected sing-box still running after rollback: running=%v pid=%d", running, pid)
-	}
-	st, err := h.app.routerSvc.GetStatus(ctx)
-	if err != nil || !st.Active || st.ParkedByExternalEngine || st.RoutingEngine != "sing-box" {
-		t.Fatalf("expected router resumed and active for sing-box after rollback: st=%+v err=%v", st, err)
-	}
-}
-
-func TestFircSnapshotRestore_SingboxSnapshotWhileFircActive_SkipsFircdSync(t *testing.T) {
-	ctx := context.Background()
-	clashPort := testutil.FreePort(t)
-	dataDir, singboxDir := seedLifecycleDiskState(t, t.TempDir(), clashPort)
-
-	sharedFirc := &atomic.Bool{}
-	var rejectTunnelWrites atomic.Bool
-	h := startLifecycleAppWithNDMS(t, dataDir, singboxDir, clashPort, sharedFirc, nil)
-	baseHandler := h.fircSrv.Config.Handler
-	h.fircSrv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if rejectTunnelWrites.Load() && r.Method == http.MethodPut && r.URL.Path == "/api/v1/tunnels" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"unsupported legacy tunnel scheme in fircd"}`))
-			return
-		}
-		baseHandler.ServeHTTP(w, r)
-	})
-	h.app.fircOp.SetSingboxBinary(filepath.Join(singboxDir, "awgm-box"))
-	if err := os.WriteFile(filepath.Join(singboxDir, "config.d", "10-tunnels.json"),
-		[]byte(`{"outbounds":[{"type":"vless","tag":"tun-sb","server":"198.51.100.10","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"}]}`+"\n"),
-		0o600,
-	); err != nil {
-		t.Fatalf("write 10-tunnels.json: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dataDir, "firc", "tunnels.yaml"),
-		[]byte("configVersion: 0.7.0\ntunnels:\n  - id: firc-tun\n    device: tunvless0\n    enable: true\n    sources:\n      - id: s1\n        kind: link\n        name: Node1\n        link: vless://11111111-2222-3333-4444-555555555555@198.51.100.20:443?security=tls&sni=example.com#Node1\n"),
-		0o600,
-	); err != nil {
-		t.Fatalf("write firc tunnels.yaml: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dataDir, "firc", "groups.yaml"),
-		[]byte("configVersion: 0.7.0\ngroups:\n  - id: 11223344\n    name: Grp1\n    interface:\n      - tunvless0\n    enable: true\n    rules:\n      - id: r1\n        type: domain\n        rule: example.com\n        enable: true\n"),
-		0o644,
-	); err != nil {
-		t.Fatalf("write firc groups.yaml: %v", err)
-	}
-	h.bootstrapRunningSingboxWithActiveRouter(ctx)
-
-	// Capture a sing-box snapshot while activeEngine is "sing-box" (which also carries firc/tunnels.yaml).
-	createReq := httptest.NewRequest(http.MethodPost, "/api/firc/snapshots", bytes.NewReader([]byte(`{"label":"sb-with-stale-firc"}`)))
-	createReq.Header.Set("Content-Type", "application/json")
-	createRec := httptest.NewRecorder()
-	h.mux.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusOK {
-		t.Fatalf("create snapshot failed: HTTP %d: %s", createRec.Code, createRec.Body.String())
-	}
-	var createEnv struct {
-		Data struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(createRec.Body.Bytes(), &createEnv); err != nil || createEnv.Data.ID == "" {
-		t.Fatalf("decode create snapshot response: err=%v body=%s", err, createRec.Body.String())
-	}
-
-	// Switch to firc, then simulate active fircd rejecting old firc tunnels from the sing-box snapshot.
-	if code, body := h.postSwitchEngine("firc", false); code != http.StatusOK {
-		t.Fatalf("switch to firc failed: HTTP %d: %s", code, body)
-	}
-	rejectTunnelWrites.Store(true)
-
-	restoreBody, _ := json.Marshal(map[string]any{
-		"id":           createEnv.Data.ID,
-		"switchEngine": true,
-	})
-	req := httptest.NewRequest(http.MethodPost, "/api/firc/snapshots/restore", bytes.NewReader(restoreBody))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	h.mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected HTTP 200 restoring sing-box snapshot while firc active, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var env struct {
-		Data struct {
-			PostActionApplied string `json:"postActionApplied"`
-			PostActionError   string `json:"postActionError"`
-			RecoveryRequired  bool   `json:"recoveryRequired"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
-		t.Fatalf("decode restore response: %v", err)
-	}
-	if env.Data.PostActionError != "" || env.Data.RecoveryRequired || env.Data.PostActionApplied != "switch_to_sing-box" {
-		t.Fatalf("unexpected restore response: %+v", env.Data)
-	}
-	if sharedFirc.Load() {
-		t.Fatal("expected fircd stopped after switching to sing-box")
-	}
-	loaded, err := h.app.settingsStore.Load()
-	if err != nil || loaded.SingboxRouter.RoutingEngine != "sing-box" {
-		t.Fatalf("expected RoutingEngine=sing-box, loaded=%+v err=%v", loaded, err)
-	}
+	h.assertEngine("firc", true, true)
+	h.assertSingboxStaysDown(ctx)
 }

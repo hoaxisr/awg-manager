@@ -117,10 +117,6 @@ func TestPurgeFircAndTunnels_FullPurgeAndSnapshotRestore(t *testing.T) {
 		},
 	)
 
-	if err := op.SaveMigrationWizardState(MigrationWizardState{DismissedAutoPopup: true, LastDirection: "singbox->firc"}); err != nil {
-		t.Fatalf("SaveMigrationWizardState: %v", err)
-	}
-
 	onBeforeCalls := 0
 	res, err := op.PurgeFircAndTunnels(ctx, sbDir, "sing-box", inst, nil, EnginePurgeHooks{
 		OnBeforeRemoveFircRuntime: func(context.Context) {
@@ -166,7 +162,6 @@ func TestPurgeFircAndTunnels_FullPurgeAndSnapshotRestore(t *testing.T) {
 
 	preservedPaths := []string{
 		filepath.Join(fircDir, snapshotsSubdirName, res.SnapshotCreated.ID+".json"),
-		filepath.Join(fircDir, wizardStateFileName),
 		filepath.Join(sbDir, "10-tunnels.json"),
 		filepath.Join(awgmDir, "subscriptions.json"),
 		filepath.Join(awgmDir, "subscription-groups.json"),

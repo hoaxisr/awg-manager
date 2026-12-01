@@ -25,6 +25,7 @@ type Scheduler struct {
 	stop            chan struct{}
 	done            chan struct{}
 	nudge           chan struct{}
+	urgent          chan struct{}
 	wg              sync.WaitGroup
 	cloudWatchEvery time.Duration
 
@@ -41,6 +42,7 @@ func NewScheduler(svc *ServiceImpl, settings *storage.SettingsStore) *Scheduler 
 		stop:            make(chan struct{}),
 		done:            make(chan struct{}),
 		nudge:           make(chan struct{}, 1),
+		urgent:          make(chan struct{}, 1),
 		cloudWatchEvery: cloudOutboundWatchEvery,
 		initialDelay:    schedulerInitialDelay,
 		every:           schedulerTick,
@@ -56,6 +58,16 @@ func NewScheduler(svc *ServiceImpl, settings *storage.SettingsStore) *Scheduler 
 func (s *Scheduler) Nudge() {
 	select {
 	case s.nudge <- struct{}{}:
+	default:
+	}
+}
+
+// Wake просит проход сейчас, в том числе внутри стартовой задержки: sing-box
+// запущен пользователем, и перехвата ждут сразу. Nudge задержку на загрузке
+// обходить не должен — поэтому каналов два.
+func (s *Scheduler) Wake() {
+	select {
+	case s.urgent <- struct{}{}:
 	default:
 	}
 }
@@ -96,6 +108,7 @@ func (s *Scheduler) run() {
 
 	select {
 	case <-time.After(s.initialDelay):
+	case <-s.urgent:
 	case <-s.stop:
 		return
 	}
@@ -118,6 +131,7 @@ func (s *Scheduler) run() {
 			case <-s.nudge:
 			default:
 			}
+		case <-s.urgent:
 		case <-s.stop:
 			return
 		}

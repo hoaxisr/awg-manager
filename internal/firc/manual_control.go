@@ -31,6 +31,11 @@ func (o *Operator) ManuallyDisabled() bool {
 func (o *Operator) StopByUser(ctx context.Context) error {
 	o.mutationMu.Lock()
 	defer o.mutationMu.Unlock()
+	return o.stopByUserLocked(ctx)
+}
+
+// stopByUserLocked — StopByUser для вызывающих, уже держащих mutationMu.
+func (o *Operator) stopByUserLocked(ctx context.Context) error {
 	o.lifecycleMu.Lock()
 	defer o.lifecycleMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -61,7 +66,7 @@ func (o *Operator) StopByUser(ctx context.Context) error {
 }
 
 // startRuntimeAuthorized acquires lifecycleMu (never mutationMu) so callers that
-// already hold mutationMu (such as SwitchEngineWithOptions) can clear an explicit
+// already hold mutationMu (such as Enable) can clear an explicit
 // .awgm-disabled marker only after preflight checks succeed, and roll back cleanly.
 func (o *Operator) startRuntimeAuthorized(ctx context.Context, authorizeDisabled bool) (clearedDisabled bool, err error) {
 	o.lifecycleMu.Lock()
@@ -109,32 +114,4 @@ func (o *Operator) startRuntimeAuthorized(ctx context.Context, authorizeDisabled
 		return false, errors.Join(err, restoreErr, cleanupErr)
 	}
 	return true, nil
-}
-
-func (o *Operator) restoreDisabledMarker() error {
-	o.lifecycleMu.Lock()
-	defer o.lifecycleMu.Unlock()
-	if err := o.CheckNotForeign(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(o.configDir, 0700); err != nil {
-		return err
-	}
-	o.mu.Lock()
-	dirSyncHook := o.dirSyncHook
-	o.mu.Unlock()
-	return atomicWriteYAMLFileWithSyncHook(o.disabledPath(), []byte("disabled by user\n"), 0600, dirSyncHook)
-}
-
-func (o *Operator) StartByUser(ctx context.Context) error {
-	o.mutationMu.Lock()
-	defer o.mutationMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := o.checkMutationAllowed(); err != nil {
-		return err
-	}
-	_, err := o.startRuntimeAuthorized(ctx, true)
-	return err
 }

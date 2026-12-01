@@ -153,37 +153,22 @@ func TestCompleteFircStartup_ForeignFircLeftAlone(t *testing.T) {
 
 // Движок FIRC был выбран без sing-box: при стороннем firc уйти всё равно можно,
 // а без стороннего отказ прежний — маршрутизация не должна пропасть молча.
-func TestEngineHooks_LeavingFircWithoutSingbox(t *testing.T) {
+// Стоп при стороннем firc и без установленного sing-box: выбор снимается,
+// блокировка sing-box тоже.
+func TestDisable_ForeignFircWithoutSingbox(t *testing.T) {
 	a, root, _, _ := newForeignFircApp(t, "firc")
 	a.singboxOp = singbox.NewOperator(singbox.OperatorDeps{
 		Dir: filepath.Join(a.dataDir, "singbox"), Binary: filepath.Join(root, "absent"), InitialStoppedByEngine: true,
 	})
 	a.routerCoord = &failingRouterLifecycle{}
-	if err := a.fircOp.SwitchEngine(context.Background(), "sing-box", a.buildProductionEngineSwitchHooks()); err != nil {
-		t.Fatalf("уход с FIRC: %v", err)
+	if err := a.fircOp.Disable(context.Background(), a.buildProductionEngineSwitchHooks()); err != nil {
+		t.Fatalf("стоп: %v", err)
 	}
 	if a.isFircEngineActive() || a.singboxOp.IsStoppedByEngine() {
-		t.Fatalf("движок FIRC всё ещё выбран (%v) или sing-box помечен остановленным им (%v)", a.isFircEngineActive(), a.singboxOp.IsStoppedByEngine())
+		t.Fatalf("движок FIRC всё ещё выбран (%v) или sing-box заблокирован (%v)", a.isFircEngineActive(), a.singboxOp.IsStoppedByEngine())
 	}
-	if err := a.fircOp.SwitchEngine(context.Background(), "firc", a.buildProductionEngineSwitchHooks()); !errors.Is(err, firc.ErrForeignFirc) {
-		t.Fatalf("выбор FIRC = %v, want ErrForeignFirc", err)
-	}
-	if err := os.Remove(filepath.Join(root, "opt/lib/opkg/info/firc.list")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(root, "opt/bin/fircd")); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.buildProductionEngineSwitchHooks().StartTarget(context.Background(), "sing-box"); err == nil {
-		t.Fatal("без стороннего firc переход на неустановленный sing-box должен отказать")
-	}
-	off := firc.WithTurnOff(context.Background())
-	hooks := a.buildProductionEngineSwitchHooks()
-	if err := hooks.StartTarget(off, "sing-box"); err != nil {
-		t.Fatalf("явный уход без sing-box: %v", err)
-	}
-	if err := hooks.ActivateTarget(off, "sing-box"); err != nil {
-		t.Fatalf("явный уход без sing-box, активация: %v", err)
+	if err := a.fircOp.Enable(context.Background(), a.buildProductionEngineSwitchHooks()); !errors.Is(err, firc.ErrForeignFirc) {
+		t.Fatalf("запуск = %v, want ErrForeignFirc", err)
 	}
 }
 

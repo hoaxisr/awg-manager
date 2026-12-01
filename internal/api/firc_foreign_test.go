@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"net"
@@ -25,8 +24,6 @@ type foreignFircFixture struct {
 	mux   *http.ServeMux
 	store *storage.SettingsStore
 	hits  *atomic.Int32
-	// turnOff — переход на sing-box пришёл с меткой firc.WithTurnOff.
-	turnOff bool
 }
 
 // newForeignFircFixture — роутер с пакетом firc и живым демоном на сокете;
@@ -101,10 +98,11 @@ func newForeignFircFixture(t *testing.T, engine string) *foreignFircFixture {
 	h.SetSingboxConfigDir(filepath.Join(root, "sb/config.d"))
 	nop := func(context.Context, string) error { return nil }
 	f := &foreignFircFixture{root: root, store: store, hits: hits}
-	h.SetOtherEngineLifecycle(func(ctx context.Context, _ string) error {
-		f.turnOff = firc.TurnOffRequested(ctx)
-		return nil
-	}, nop)
+	h.SetOtherEngineLifecycle(nop, nop)
+	op.SetDefaultEngineHooks(firc.EngineSwitchHooks{
+		SingboxBusy:    func(context.Context) bool { return false },
+		ReleaseSingbox: func(context.Context) error { return nil },
+	})
 	f.mux = http.NewServeMux()
 	h.RegisterRoutes(f.mux, func(next http.HandlerFunc) http.HandlerFunc { return next })
 	return f
@@ -173,7 +171,7 @@ func fircRoutes(t *testing.T) [][2]string {
 			out = append(out, [2]string{m[1], m[2]})
 		}
 	}
-	if len(out) < 40 {
+	if len(out) < 35 {
 		t.Fatalf("маршрутов найдено %d — разбор исходника сломан", len(out))
 	}
 	return out
@@ -195,20 +193,20 @@ func TestFircForeign_EveryMutationRefusedWithoutTrace(t *testing.T) {
 		calls = append(calls, [3]string{sub[0], "/api/firc/v1" + sub[1], `{"tunnels":[],"groups":[],"confirmed":true,"groupId":"foreign1"}`})
 	}
 	// Ручки ухода с движка: всё, кроме самого ухода, закрыто.
-	for _, action := range []string{"start", "stop", "reload", "clear_recovery", "reconcile_recovery"} {
+	for _, action := range []string{"start", "reload", "clear_recovery", "reconcile_recovery"} {
 		calls = append(calls, [3]string{"POST", "/api/firc/control", `{"action":"` + action + `"}`})
 	}
 	calls = append(calls,
-		[3]string{"POST", "/api/firc/control", `{"action":"select"}`},
-		[3]string{"POST", "/api/firc/control", `{"action":"select","engine":"firc"}`},
-		[3]string{"POST", "/api/firc/engine/switch", `{"engine":"firc"}`},
-		[3]string{"PUT", "/api/firc/settings", `{"routingEngine":"firc"}`},
-		[3]string{"PUT", "/api/firc/settings", `{"selected":true}`},
 		[3]string{"PUT", "/api/firc/settings", `{"app.dnsProxy.host.port":53}`},
 	)
 	for _, engine := range []string{"sing-box", "firc"} {
 		f := newForeignFircFixture(t, engine)
 		before := f.digest(t)
+		calls := calls
+		// Стоп выбранного AWGM Route — уход с него, он разрешён.
+		if engine == "sing-box" {
+			calls = append(calls, [3]string{"POST", "/api/firc/control", `{"action":"stop"}`})
+		}
 		for _, c := range calls {
 			what := engine + ": " + c[0] + " " + c[1] + " " + c[2]
 			rec := f.do(c[0], c[1], c[2])
@@ -263,41 +261,14 @@ func TestFircForeign_ReadsShowNothingOfForeign(t *testing.T) {
 	}
 }
 
-func TestFircForeign_LeavingEngineAllowed(t *testing.T) {
-	for _, c := range [][3]string{
-		{"POST", "/api/firc/engine/switch", `{"engine":"sing-box"}`},
-		{"POST", "/api/firc/control", `{"action":"select","engine":"sing-box"}`},
-		{"PUT", "/api/firc/settings", `{"routingEngine":"sing-box"}`},
-		{"PUT", "/api/firc/settings", `{"selected":false}`},
-	} {
-		t.Run(c[1]+c[2], func(t *testing.T) {
-			f := newForeignFircFixture(t, "firc")
-			before := f.digest(t)
-			rec := f.do(c[0], c[1], c[2])
-			if rec.Code != http.StatusOK || f.engine() != "sing-box" {
-				t.Fatalf("= %d %s, движок %s", rec.Code, rec.Body.String(), f.engine())
-			}
-			if !f.turnOff {
-				t.Error("явный уход без метки WithTurnOff: без sing-box с движка не уйти")
-			}
-			f.assertUntouched(t, "уход с движка", before)
-		})
+func TestFircForeign_StopLeavesEngine(t *testing.T) {
+	f := newForeignFircFixture(t, "firc")
+	before := f.digest(t)
+	rec := f.do("POST", "/api/firc/control", `{"action":"stop"}`)
+	if rec.Code != http.StatusOK || f.engine() != "sing-box" {
+		t.Fatalf("= %d %s, движок %s", rec.Code, rec.Body.String(), f.engine())
 	}
-}
-
-// Настройки роутера sing-box тоже умеют менять движок — отказ там тот же.
-func TestFircForeign_SingboxRouterSwitchRefused(t *testing.T) {
-	h := NewSingboxRouterHandler(nil, nil)
-	rec := httptest.NewRecorder()
-	h.handleErr(rec, "engine-switch", fmt.Errorf("switch: %w", firc.ErrForeignFirc))
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "FIRC_FOREIGN") {
-		t.Fatalf("= %d %s", rec.Code, rec.Body.String())
-	}
-	rec = httptest.NewRecorder()
-	h.handleErr(rec, "engine-switch", errors.New("другое"))
-	if strings.Contains(rec.Body.String(), "FIRC_FOREIGN") {
-		t.Fatalf("посторонняя ошибка выдана за сторонний firc: %s", rec.Body.String())
-	}
+	f.assertUntouched(t, "уход с движка", before)
 }
 
 // Владельца firc не узнать: свой выбранный рантайм останавливается, остальное
@@ -316,7 +287,6 @@ func TestFircForeignUnknown_StopOwnAllowedRestExplained(t *testing.T) {
 	f := unknown(t, "firc")
 	for _, c := range [][3]string{
 		{"PUT", "/api/firc/v1/groups", `{}`}, {"POST", "/api/firc/install", `{}`}, {"POST", "/api/firc/control", `{"action":"start"}`},
-		{"POST", "/api/firc/engine/switch", `{"engine":"firc"}`},
 	} {
 		rec := f.do(c[0], c[1], c[2])
 		if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "FIRC_OWNER_UNKNOWN") ||
