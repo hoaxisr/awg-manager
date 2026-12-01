@@ -614,6 +614,7 @@ func (a *app) setupRouter() {
 
 	a.singboxOp.SetOutboundReferenceRenamer(routerSvc)
 	a.singboxOp.SetBeforeStop(routerSvc.DetachCloudOutput)
+	a.singboxOp.SetAfterStop(routerSvc.ParkIfManuallyStopped)
 	// Планировщик роутера создаётся ниже; к первому запуску по кнопке он есть.
 	a.singboxOp.SetAfterStart(singboxAfterStart(routerSvc.ReconcileCloudOutput, func() {
 		if a.routerScheduler != nil {

@@ -1625,7 +1625,10 @@ func (s *ServiceImpl) GetStatus(ctx context.Context) (Status, error) {
 	if !fircActive && sr.Enabled && sr.RoutingMode != "fakeip-tun" && jumps && s.deps.Singbox != nil {
 		if running, _ := s.deps.Singbox.IsRunning(); !running {
 			msg := "Движок остановлен, но перехват трафика активен — трафик политик не ходит."
-			if !suppressedUntil.IsZero() {
+			if settings != nil && settings.SingboxManuallyStopped {
+				// Виден, только пока перехват после ручного стопа не снят.
+				msg += " Остановка ручная — перехват будет снят."
+			} else if !suppressedUntil.IsZero() {
 				msg += fmt.Sprintf(" Автоперезапуск приостановлен до %s (падений за 10 мин: %d).",
 					suppressedUntil.Local().Format("15:04"), crashCount)
 			} else {
@@ -2015,18 +2018,17 @@ func (s *ServiceImpl) reconcileLocked(ctx context.Context) error {
 		s.appLog.Warn("fakeip-reap", "", err.Error())
 	}
 
-	s.syncKeenDNSPreset(ctx, sr)
+	// До синка пресета KeenDNS: при ручном стопе он снят вместе с перехватом, и
+	// тик не должен включать его обратно.
+	stopped, parkErr := s.parkManualStopLocked(ctx, settings, sr)
+	if !stopped {
+		s.syncKeenDNSPreset(ctx, sr)
+	}
 	// Уборка ingress-ссылок на исчезнувшие устройства — до диспатча по режиму:
 	// список общий на fakeip и policy-tun, и мусор в нём одинаково вреден обоим.
 	s.healIngressRefs(sr)
-	// Ручной стоп, процесс не работает и перехвата нет (его сняли при запуске
-	// AWGM Route или он не вставал): Enable отсюда ждал бы выключенный процесс
-	// всё окно загрузки на каждом тике. Вернёт его тик после запуска
-	// пользователем.
-	if sr.Enabled && settings.SingboxManuallyStopped && s.deps.Singbox != nil {
-		if running, _ := s.deps.Singbox.IsRunning(); !running && !s.interceptionPresent(ctx, settings) {
-			return nil
-		}
+	if stopped {
+		return parkErr
 	}
 	var reconcileErr error
 	var ranModeReconcile bool

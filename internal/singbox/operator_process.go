@@ -943,10 +943,24 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 			}
 			return nil
 		}
+		var err error
 		if o.orch != nil {
-			return o.orch.SuppressAndStop(stopIfRunning)
+			err = o.orch.SuppressAndStop(stopIfRunning)
+		} else {
+			err = stopIfRunning()
 		}
-		return stopIfRunning()
+		if err != nil {
+			return err
+		}
+		if o.afterStop != nil {
+			// Процесс остановлен: сбой уборки не делает стоп неудачным, её
+			// доделает reconcile роутера.
+			// Отвалившийся клиент не должен оставить перехват снятым наполовину.
+			if err := o.afterStop(context.WithoutCancel(ctx)); err != nil {
+				o.log.Warn("after-stop hook failed", "err", err)
+			}
+		}
+		return nil
 	case "restart":
 		if err := o.setManualStop(false); err != nil {
 			return err

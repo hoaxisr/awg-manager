@@ -181,15 +181,17 @@
 
 		<div class="header-tools">
 			{#if !runtimeMissing}
-				<IconButton
-					size="md"
-					onclick={handleRestartFircDaemon}
-					disabled={busy}
-					title={restartLabel}
-					ariaLabel={restartLabel}
-				>
-					<RotateCw size={15} />
-				</IconButton>
+				{#if $fircStatus?.selected || $fircStatus?.recoveryRequired}
+					<IconButton
+						size="md"
+						onclick={handleRestartFircDaemon}
+						disabled={busy}
+						title={restartLabel}
+						ariaLabel={restartLabel}
+					>
+						<RotateCw size={15} />
+					</IconButton>
+				{/if}
 
 				<Button
 					variant={$fircStatus?.selected ? 'secondary' : 'primary'}

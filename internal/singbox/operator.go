@@ -223,6 +223,8 @@ type Operator struct {
 	// afterStart, when wired, runs after Control("start") or Control("restart")
 	// ensures sing-box is running (e.g. re-attaching KeenDNS Cloud interception).
 	afterStart func(context.Context) error
+	// afterStop, when wired, runs after Control("stop") has stopped the daemon.
+	afterStop func(context.Context) error
 
 	// processLogger forwards sing-box stdout/stderr lines into the app
 	// log under singbox/process so users can see daemon output at
@@ -622,6 +624,9 @@ func (o *Operator) SetBeforeStop(fn func(context.Context) error) { o.beforeStop 
 
 // SetAfterStart wires a hook invoked synchronously after Control("start") or Control("restart") brings sing-box up. nil-safe.
 func (o *Operator) SetAfterStart(fn func(context.Context) error) { o.afterStart = fn }
+
+// SetAfterStop wires a hook invoked synchronously after Control("stop") has stopped sing-box. nil-safe.
+func (o *Operator) SetAfterStop(fn func(context.Context) error) { o.afterStop = fn }
 
 // SetOutboundReferenceRenamer wires the singbox-router reference updater.
 // Optional: when nil, RenameTunnel only updates 10-tunnels.json.
