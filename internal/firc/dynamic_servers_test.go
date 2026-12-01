@@ -192,33 +192,4 @@ func TestDynamicWGServers_InterfacesSubnetsGroupsAndMonitor(t *testing.T) {
 	if err := op.SaveExtConfig(ExtConfig{ServerRouting: legacyExt}); err != nil {
 		t.Fatalf("SaveExtConfig: %v", err)
 	}
-	snap := op.GetOfflineMonitorSnapshot(ctx)
-	snapByID := make(map[string]MonitorServerRow, len(snap.Servers))
-	for _, row := range snap.Servers {
-		snapByID[row.ID] = row
-	}
-	if _, bad := snapByID["awg_server"]; bad {
-		t.Fatalf("did not expect hardcoded awg_server in monitor snapshot: %+v", snapByID["awg_server"])
-	}
-	if _, bad := snapByID["keenetic_wg"]; bad {
-		t.Fatalf("did not expect hardcoded keenetic_wg in monitor snapshot: %+v", snapByID["keenetic_wg"])
-	}
-	if r, ok := snapByID["managed:Wireguard5"]; !ok || !r.RoutingEnabled {
-		t.Fatalf("expected managed:Wireguard5 with RoutingEnabled=true in monitor snapshot, got %+v (ok=%v)", r, ok)
-	}
-	if r, ok := snapByID["wg:Wireguard2"]; !ok || !r.RoutingEnabled {
-		t.Fatalf("expected wg:Wireguard2 with RoutingEnabled=true in monitor snapshot, got %+v (ok=%v)", r, ok)
-	}
-
-	// Monitor CIDR classification maps client IPs to dynamic IDs and excludes fake hardcoded IDs.
-	cidrs := buildCIDRSourcesWithWG(ext.ServerRouting, dynamicList, true, defaultPoolSubnets)
-	if got := classifyClientIP("10.88.0.15", cidrs); got != "managed:Wireguard5" {
-		t.Fatalf("classifyClientIP(10.88.0.15) = %q, want managed:Wireguard5", got)
-	}
-	if got := classifyClientIP("172.31.0.7", cidrs); got != "wg:Wireguard2" {
-		t.Fatalf("classifyClientIP(172.31.0.7) = %q, want wg:Wireguard2", got)
-	}
-	if got := classifyClientIP("172.16.6.10", cidrs); got != "lan_br0" {
-		t.Fatalf("expected 172.16.6.10 not to hit removed keenetic_wg hardcode, got %q", got)
-	}
 }

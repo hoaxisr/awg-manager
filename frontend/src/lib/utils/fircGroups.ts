@@ -43,14 +43,12 @@ import type {
 
 export const PAGE_SIZE = 50;
 export const MAX_GROUP_IFACES = 4;
-/** Зарезервированная группа облака Keenetic (KeenDNSGroupID в internal/firc). */
-const KEENDNS_GROUP_ID = 'c100d001';
 /** Зарезервированная группа глобальной маршрутизации (globalGroupID в internal/firc). */
 const GLOBAL_GROUP_ID = 'c100d002';
 
-/** KeenDNS и Global: цепочку и проверку им задают настройки, не правка группы. */
+/** Global: цепочку и проверку ему задают настройки, не правка группы. */
 export function isSpecialGroupId(id: string): boolean {
-	return id === KEENDNS_GROUP_ID || id === GLOBAL_GROUP_ID;
+	return id === GLOBAL_GROUP_ID;
 }
 
 export function intervalOptions(): { value: number; label: string }[] {
@@ -274,7 +272,7 @@ export function ensureDefaultGroupCheck(group: FircGroup, wasChain: boolean) {
 		if (!group.check || (group.check.mode === 'none' && !wasChain)) {
 			group.check = {
 				...group.check,
-				mode: group.id === KEENDNS_GROUP_ID ? 'keendns' : 'url',
+				mode: 'url',
 				url: group.check?.url ?? '',
 			};
 		}
@@ -337,8 +335,7 @@ function sameChain(a: string[], b: string[]): boolean {
 
 /**
  * Проверка прокси-группы для черновика. Без своей — общая проверка групп этой цепочки;
- * разошлись или групп нет — undefined, группы живут со своими. Группа KeenDNS лишь
- * подтверждает совпадение: её проверкой управляет переключатель облака.
+ * разошлись или групп нет — undefined, группы живут со своими.
  */
 export function inferDraftProxyGroupCheck(
 	pg: FircProxyGroup,
@@ -349,7 +346,7 @@ export function inferDraftProxyGroupCheck(
 	if (ifaces.length < 2) return { mode: 'url', url: '' };
 	if (pg.check) return normalizeGroupCheck(pg.check);
 	const matching = groups.filter((g) => sameChain(normalizeIfaceList(g.interface), ifaces));
-	const source = matching.find((g) => g.id !== KEENDNS_GROUP_ID);
+	const source = matching[0];
 	if (!source || matching.some((g) => checkKey(g.check) !== checkKey(source.check))) return undefined;
 	return normalizeGroupCheck(source.check ?? { mode: 'none' });
 }
@@ -756,16 +753,7 @@ function syncSpecialGroupWithExt(
 	let targetIfaces: string[] = [];
 	let desiredPgId: string | undefined;
 
-	if (g.id === KEENDNS_GROUP_ID) {
-		const kd = nextExt.keenDnsCloud;
-		targetPg = kd.proxyGroupId
-			? nextProxyGroups.find((p) => p.id === kd.proxyGroupId && (p.interfaces?.length ?? 0) > 0)
-			: undefined;
-		targetIfaces = targetPg ? targetPg.interfaces : (kd.interfaces ?? []).filter(Boolean);
-		if (kd.enabled && !kd.cloudHealthCheck && targetPg && targetPg.interfaces.length >= 2 && targetPg.check) {
-			desiredPgId = targetPg.id;
-		}
-	} else if (g.id === GLOBAL_GROUP_ID) {
+	if (g.id === GLOBAL_GROUP_ID) {
 		const rawTarget = nextExt.globalTarget ?? '';
 		if (rawTarget.startsWith(PROXY_GROUP_IFACE_PREFIX)) {
 			const pgId = rawTarget.slice(PROXY_GROUP_IFACE_PREFIX.length);
@@ -802,12 +790,10 @@ function syncSpecialGroupWithExt(
 		if (updated.check && updated.check.mode !== 'none') {
 			desiredCheck = { mode: 'none', url: '' };
 		}
-	} else if (g.id === KEENDNS_GROUP_ID && nextExt.keenDnsCloud.cloudHealthCheck) {
-		desiredCheck = { mode: 'keendns', url: '', timeoutMs: 5000 };
 	} else if (targetPg?.check) {
 		desiredCheck = buildGroupCheckFromProxyGroup(targetPg);
 	} else if (
-		(g.proxyGroupId || (g.id === KEENDNS_GROUP_ID && g.check?.mode === 'keendns')) &&
+		g.proxyGroupId &&
 		updated.check &&
 		updated.check.mode !== 'none'
 	) {
@@ -822,7 +808,7 @@ function syncSpecialGroupWithExt(
 
 /**
  * Переносит изменения цепочки/проверки прокси-групп в локальный черновик правил.
- * Обновляются группы с явной связью `proxyGroupId` (и спецгруппы KeenDNS/Global по их
+ * Обновляются группы с явной связью `proxyGroupId` (и спецгруппа Global по её
  * актуальным настройкам в `nextExt`), чья цепочка совпадала с прежней цепочкой
  * прокси-группы; удалённая прокси-группа снимает связь.
  */
@@ -873,8 +859,8 @@ export function syncGroupsWithProxyGroupChanges(
 		}
 		if (
 			updated.proxyGroupId &&
-			((updated.id === KEENDNS_GROUP_ID && (newPg.interfaces.length < 2 || !newPg.check)) ||
-				(updated.id === GLOBAL_GROUP_ID && !newPg.check))
+			updated.id === GLOBAL_GROUP_ID &&
+			!newPg.check
 		) {
 			const { proxyGroupId: _dropped, ...rest } = updated;
 			updated = rest;
@@ -941,7 +927,6 @@ export function syncRestoredDraftWithProxyGroups(
 				(g.proxyGroupId ||
 					srv.proxyGroupId ||
 					srv.check?.mode === 'keendns' ||
-					(g.id === KEENDNS_GROUP_ID && g.check?.mode === 'keendns') ||
 					normalizeIfaceList(srv.interface).length < 2) &&
 				checkKey(srv.check) !== checkKey(updated.check)
 			) {
@@ -1325,7 +1310,7 @@ export function groupFormFrom(g: FircGroup, proxyGroups: FircProxyGroup[] = []):
 		dnsMode: !(g.resolve?.tunnel ?? true) ? 'off' : servers.length > 0 ? 'own' : 'auto',
 		dnsServers: servers.length > 0 ? servers : [''],
 		dnsFallback: g.resolve?.fallback ?? true,
-		checkMode: g.check?.mode ?? (ifaceCount >= 2 ? (g.id === 'c100d001' ? 'keendns' : 'url') : 'none'),
+		checkMode: g.check?.mode ?? (ifaceCount >= 2 ? 'url' : 'none'),
 		checkUrl: g.check?.url ?? '',
 		listEnabled: Boolean(g.list?.url),
 		listUrl: g.list?.url ?? '',
@@ -1445,7 +1430,6 @@ export function groupFromForm(
 export function emptyExtConfig(): FircExtConfig {
 	return {
 		proxyGroups: [],
-		keenDnsCloud: { enabled: false, interfaces: [] },
 		serverRouting: {
 			enabledServers: [],
 			awgServer: false,
@@ -1464,7 +1448,6 @@ export function normalizeExtConfig(ext: FircExtConfig): FircExtConfig {
 	return {
 		proxyGroups: ext.proxyGroups ?? [],
 		globalTarget: ext.globalTarget,
-		keenDnsCloud: ext.keenDnsCloud ?? empty.keenDnsCloud,
 		serverRouting: ext.serverRouting ?? empty.serverRouting,
 		groupLinks: ext.groupLinks,
 	};

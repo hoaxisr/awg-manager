@@ -287,29 +287,6 @@ describe('importConfig: тело запроса — объект целиком'
 	});
 });
 
-describe('fircGetMonitor', () => {
-	const originalFetch = globalThis.fetch;
-
-	afterEach(() => {
-		globalThis.fetch = originalFetch;
-	});
-
-	it('просит списки клиентов только по запросу', async () => {
-		const fetchMock = vi.fn().mockImplementation(
-			async () =>
-				new Response(JSON.stringify({ success: true, data: {} }), {
-					headers: { 'Content-Type': 'application/json' },
-				}),
-		);
-		globalThis.fetch = fetchMock;
-
-		await api.fircGetMonitor();
-		await api.fircGetMonitor(true);
-
-		expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(['/api/firc/monitor', '/api/firc/monitor?clients=1']);
-	});
-});
-
 describe('ошибки /firc/v1', () => {
 	const originalFetch = globalThis.fetch;
 

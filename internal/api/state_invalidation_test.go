@@ -13,7 +13,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/firc"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
 	"github.com/hoaxisr/awg-manager/internal/storage"
-	"github.com/hoaxisr/awg-manager/internal/uplink"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
 
@@ -85,36 +84,6 @@ func TestIngressDispatcherHandler_UpdatePublishesIngress(t *testing.T) {
 		t.Fatalf("PUT: %d %s", rec.Code, rec.Body.String())
 	}
 	expectInvalidation(t, ch, events.ResourceServersIngress, "dispatcher-config-updated")
-}
-
-func TestUplinkHandler_MutationPublishesUplink(t *testing.T) {
-	store, err := uplink.OpenStore(filepath.Join(t.TempDir(), "policies.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := uplink.New(store, dnsTestProviders{}, nil)
-	if c.WANDNS, err = uplink.OpenWANDNS(filepath.Join(t.TempDir(), "dns.json")); err != nil {
-		t.Fatal(err)
-	}
-	h := &UplinkHandler{Controller: c}
-	bus := events.NewBus()
-	h.SetEventBus(bus)
-	_, ch, unsub := bus.Subscribe()
-	defer unsub()
-
-	put := func(body string) int {
-		rec := httptest.NewRecorder()
-		h.DNS(rec, httptest.NewRequest(http.MethodPut, "/api/uplink/dns", strings.NewReader(body)))
-		return rec.Code
-	}
-	if code := put(`{"provider":"OTHER","revision":0,"servers":["1.1.1.1"]}`); code != http.StatusBadRequest {
-		t.Fatalf("invalid provider: %d", code)
-	}
-	expectNoEvent(t, ch)
-	if code := put(`{"provider":"ISP","revision":0,"servers":["1.1.1.1"]}`); code != http.StatusOK {
-		t.Fatalf("valid: %d", code)
-	}
-	expectInvalidation(t, ch, events.ResourceUplink, "wan-dns-updated")
 }
 
 func TestFircHandler_ExtUpdatePublishesFirc(t *testing.T) {

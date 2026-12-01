@@ -31,8 +31,6 @@ import {
 	type FircTunnelProbeRow,
 	type FircTunnelState,
 	type FircExtConfig,
-	type FircMonitorSnapshot,
-	type FircDomainCheckResult,
 	type FircAutolistStatus,
 	type FircAutolistProbes,
 	type FircInstallStatus,
@@ -631,17 +629,6 @@ export class FircClient extends WarpScoutClient {
 		return this.request<FircExtConfig>('/firc/ext', {
 			method: 'PUT',
 			body: JSON.stringify(ext),
-		});
-	}
-
-	async fircGetMonitor(withClients = false): Promise<FircMonitorSnapshot> {
-		return this.request<FircMonitorSnapshot>(withClients ? '/firc/monitor?clients=1' : '/firc/monitor');
-	}
-
-	async fircCheckDomain(domain: string): Promise<FircDomainCheckResult> {
-		return this.request<FircDomainCheckResult>('/firc/monitor/check', {
-			method: 'POST',
-			body: JSON.stringify({ domain }),
 		});
 	}
 

@@ -99,7 +99,7 @@ func (s *ServiceImpl) parkForExternalEngineLocked(ctx context.Context, settings 
 	// Ensure all router-owned orchestrator slots are parked even in partial or cross-mode states.
 	slotsParked := false
 	if s.deps.Orch != nil {
-		for _, slot := range []orchestrator.Slot{orchestrator.SlotGlobal, orchestrator.SlotKeenDNSCloud, orchestrator.SlotRouter, orchestrator.SlotFakeIP} {
+		for _, slot := range []orchestrator.Slot{orchestrator.SlotGlobal, orchestrator.SlotRouter, orchestrator.SlotFakeIP} {
 			if s.slotEnabled(slot) {
 				if err := s.deps.Orch.SetEnabled(slot, false); err != nil {
 					s.appLog.Warn("park-external", string(slot), "disable slot: "+err.Error())
@@ -193,11 +193,7 @@ func (s *ServiceImpl) ResumeFromExternalEngine(ctx context.Context) error {
 	}
 
 	s.syncKeenDNSPreset(ctx, sr)
-	if err := s.enableLocked(ctx, false); err != nil {
-		return err
-	}
-	s.reconcileCloudOutputFromStoreLocked(ctx, "resume-external")
-	return nil
+	return s.enableLocked(ctx, false)
 }
 
 func (s *ServiceImpl) hasActiveRouterResourcesLocked(ctx context.Context, settings *storage.Settings) bool {
@@ -205,7 +201,7 @@ func (s *ServiceImpl) hasActiveRouterResourcesLocked(ctx context.Context, settin
 		return true
 	}
 	if s.deps.Orch != nil {
-		if s.slotEnabled(orchestrator.SlotGlobal) || s.slotEnabled(orchestrator.SlotKeenDNSCloud) || s.slotEnabled(orchestrator.SlotRouter) || s.slotEnabled(orchestrator.SlotFakeIP) || s.slotEnabled(orchestrator.SlotQoSRoutes) {
+		if s.slotEnabled(orchestrator.SlotGlobal) || s.slotEnabled(orchestrator.SlotRouter) || s.slotEnabled(orchestrator.SlotFakeIP) || s.slotEnabled(orchestrator.SlotQoSRoutes) {
 			return true
 		}
 	}

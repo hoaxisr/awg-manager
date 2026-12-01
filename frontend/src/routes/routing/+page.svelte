@@ -50,12 +50,7 @@
     let unsubFircStatus: (() => void) | null = null;
 
     onMount(() => {
-        // Legacy URL: Multi-WAN moved to Туннели (/?tab=uplink).
         const sp = new URLSearchParams($page.url.search);
-        if (sp.get('tab') === 'uplink') {
-            void goto('/?tab=uplink', { replaceState: true });
-            return;
-        }
         // Legacy URL: standalone «Прокси для устройств» → Expert Inbounds в Sing-box Router.
         if (sp.get('tab') === 'deviceproxy') {
             sp.set('tab', 'singbox');
@@ -81,9 +76,7 @@
     $effect(() => {
         if (!browser) return;
         const tab = $page.url.searchParams.get('tab');
-        if (tab === 'uplink') {
-            void goto('/?tab=uplink', { replaceState: true });
-        } else if (tab !== null && !(ROUTING_TABS as readonly string[]).includes(tab)) {
+        if (tab !== null && !(ROUTING_TABS as readonly string[]).includes(tab)) {
             // Закладка на снятую вкладку (hrneo): пока параметр в адресе, Tabs
             // ждёт её появления и выбор пользователя в адрес не пишет.
             const url = new URL($page.url);

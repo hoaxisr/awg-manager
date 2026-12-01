@@ -2,24 +2,18 @@ package main
 
 import (
 	"context"
-	"errors"
-	"slices"
 	"testing"
 )
 
-// Разбуженный проход берёт тот же лок, что и cloud-reconcile, и под занятым
-// локом молча пропускается: будить планировщик можно только после него.
-func TestSingboxAfterStart_WakesAfterCloudReconcile(t *testing.T) {
-	fail := errors.New("cloud")
-	var calls []string
-	hook := singboxAfterStart(
-		func(context.Context) error { calls = append(calls, "cloud"); return fail },
-		func() { calls = append(calls, "wake") },
-	)
-	if err := hook(context.Background()); !errors.Is(err, fail) {
+// Ручной запуск sing-box будит планировщик роутера: перехват ждут сразу, а не
+// после стартовой задержки.
+func TestSingboxAfterStart_Wakes(t *testing.T) {
+	woken := 0
+	hook := singboxAfterStart(func() { woken++ })
+	if err := hook(context.Background()); err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	if want := []string{"cloud", "wake"}; !slices.Equal(calls, want) {
-		t.Fatalf("calls = %v, want %v", calls, want)
+	if woken != 1 {
+		t.Fatalf("wake calls = %d, want 1", woken)
 	}
 }

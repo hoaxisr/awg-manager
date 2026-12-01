@@ -634,15 +634,6 @@ export interface FircInterfacesProbeRes {
 	results: Record<string, FircInterfaceProbeResult>;
 }
 
-export interface FircKeenDNSCloudConfig {
-	enabled: boolean;
-	cloudHealthCheck?: boolean;
-	proxyGroupId?: string;
-	interfaces?: string[];
-	lastSyncError?: string;
-	lastSyncAt?: number;
-}
-
 export interface FircInboundServerItem {
 	id: string;
 	name: string;
@@ -662,118 +653,12 @@ export interface FircServerRoutingConfig {
 export interface FircExtConfig {
 	globalTarget?: string;
 	proxyGroups: FircProxyGroup[];
-	keenDnsCloud: FircKeenDNSCloudConfig;
 	serverRouting: FircServerRoutingConfig;
 	availableServers?: FircInboundServerItem[];
 	/** Подсети, вписанные в devices.allow самим awg-manager (только в ответе). */
 	managedSubnets?: string[];
 	/** Группа → прокси-группа, чью проверку она наследует; меняется сохранением групп. */
 	groupLinks?: Record<string, string> | null;
-}
-
-export interface FircMonitorDomainStat {
-	domain: string;
-	queries: number;
-	lastAt?: number;
-}
-
-export interface FircMonitorClientStat {
-	ip: string;
-	sourceId?: string;
-	sourceName?: string;
-	conns: number;
-	txBytes: number;
-	rxBytes: number;
-	groups?: string[];
-}
-
-export interface FircMonitorServerRow {
-	id: string;
-	name: string;
-	category: 'awgm' | 'system' | 'lan';
-	detail: string;
-	running: boolean;
-	routingEnabled: boolean;
-	dnsPackets: number;
-	dnsBytes: number;
-	matchedQueries: number;
-	activeConns: number;
-	activeClients?: number;
-	clients?: FircMonitorClientStat[];
-	txBytes: number;
-	rxBytes: number;
-	lastDomain?: string;
-	lastGroup?: string;
-	lastOutbound?: string;
-	lastOutboundLabel?: string;
-	lastAt?: number;
-}
-
-export interface FircMonitorGroupRow {
-	id: string;
-	name: string;
-	activeOutbound: string;
-	activeOutboundLabel?: string;
-	live: boolean;
-	mark?: string;
-	fakeSubnet?: string;
-	rulesTotal?: number;
-	subnetRules?: number;
-	matchedPackets: number;
-	matchedBytes: number;
-	activeConns: number;
-	activeClients?: number;
-	clients?: FircMonitorClientStat[];
-	connTxBytes: number;
-	connRxBytes: number;
-	matchedQueries: number;
-	uniqueDomains?: number;
-	topDomains?: FircMonitorDomainStat[];
-	lastDomain?: string;
-	lastAt?: number;
-}
-
-export interface FircMonitorMatchEvent {
-	seq: number;
-	at: number;
-	clientIp: string;
-	sourceId: string;
-	sourceName: string;
-	domain: string;
-	fakeIp?: string;
-	realIp?: string;
-	groupId: string;
-	groupName: string;
-	outbound: string;
-	outboundLabel?: string;
-}
-
-export interface FircMonitorSnapshot {
-	timestamp: number;
-	running: boolean;
-	totalConns: number;
-	totalClients?: number;
-	clients?: FircMonitorClientStat[];
-	totalTxBytes?: number;
-	totalRxBytes?: number;
-	totalDns: number;
-	totalMatched: number;
-	servers: FircMonitorServerRow[];
-	groups: FircMonitorGroupRow[];
-	recentMatches: FircMonitorMatchEvent[];
-}
-
-export interface FircDomainCheckResult {
-	domain: string;
-	routed: boolean;
-	fakeIp?: string;
-	realIp?: string;
-	groupId?: string;
-	groupName?: string;
-	outbound: string;
-	outboundLabel?: string;
-	latencyMs: number;
-	error?: string;
 }
 
 export interface FircAutolistAddressGroup {

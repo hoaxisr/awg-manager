@@ -2,17 +2,13 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sync/atomic"
 	"testing"
 
 	"github.com/hoaxisr/awg-manager/internal/firc"
 	"github.com/hoaxisr/awg-manager/internal/logging"
-	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -146,83 +142,4 @@ func TestFircStartupRecoveryGate_BlocksOnCorruptPendingMigrationAndRespectsManua
 			t.Fatalf("expected manually disabled FIRC not to auto-start on boot, got starts=%d", started.Load())
 		}
 	})
-}
-
-type stubNDMSGetter struct {
-	payload []byte
-	err     error
-}
-
-func (s stubNDMSGetter) Get(ctx context.Context, path string, dst any) error {
-	raw, err := s.GetRaw(ctx, path)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(raw, dst)
-}
-
-func (s stubNDMSGetter) GetRaw(_ context.Context, path string) ([]byte, error) {
-	if s.err != nil {
-		return nil, s.err
-	}
-	if path == "/show/ndns" {
-		return s.payload, nil
-	}
-	return nil, errors.New("unexpected path: " + path)
-}
-
-func (s stubNDMSGetter) Post(context.Context, any) (json.RawMessage, error) {
-	return nil, errors.New("not implemented")
-}
-
-func TestWiringFircKeenDNSCloudProvider_FromNDMSQueries(t *testing.T) {
-	payload := []byte(`{
-		"booked": "myrouter",
-		"domain": "keenetic.pro",
-		"access": "cloud",
-		"ttp": {
-			"tunnel": [
-				{"target": "relay1.keenetic.net:443", "target-remote": "91.92.241.80:443"},
-				{"target": "relay2.keenetic.cloud", "target-remote": "185.162.93.42"}
-			]
-		}
-	}`)
-	a := &app{
-		ndmsQueries: ndmsquery.NewQueries(ndmsquery.Deps{Getter: stubNDMSGetter{payload: payload}}),
-		fircOp: firc.NewOperator(firc.Options{
-			ConfigDir: t.TempDir(),
-		}),
-	}
-	a.wireFircKeenDNSCloudProvider()
-
-	prov := a.fircOp.KeenCloudProvider()
-	if prov == nil {
-		t.Fatal("expected wireFircKeenDNSCloudProvider to register KeenCloudProvider on fircOp")
-	}
-	snap, err := prov(context.Background())
-	if err != nil {
-		t.Fatalf("unexpected provider error: %v", err)
-	}
-	if !snap.Enabled {
-		t.Fatal("expected snap.Enabled=true")
-	}
-	wantIPs := []string{"91.92.241.80", "185.162.93.42"}
-	if !reflect.DeepEqual(snap.RelayIPs, wantIPs) {
-		t.Fatalf("RelayIPs mismatch: got %v want %v", snap.RelayIPs, wantIPs)
-	}
-	wantDomains := []string{"relay1.keenetic.net", "relay2.keenetic.cloud"}
-	if !reflect.DeepEqual(snap.RelayDomains, wantDomains) {
-		t.Fatalf("RelayDomains mismatch: got %v want %v", snap.RelayDomains, wantDomains)
-	}
-
-	// Verify RCI errors propagate rather than returning a false-empty snapshot.
-	wantErr := errors.New("ndms timeout")
-	aErr := &app{
-		ndmsQueries: ndmsquery.NewQueries(ndmsquery.Deps{Getter: stubNDMSGetter{err: wantErr}}),
-		fircOp:      firc.NewOperator(firc.Options{ConfigDir: t.TempDir()}),
-	}
-	aErr.wireFircKeenDNSCloudProvider()
-	if _, err := aErr.fircOp.KeenCloudProvider()(context.Background()); !errors.Is(err, wantErr) {
-		t.Fatalf("expected error %v to propagate from NDMS KeenDNS store, got %v", wantErr, err)
-	}
 }

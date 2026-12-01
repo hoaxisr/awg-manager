@@ -4,100 +4,14 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
-	"strconv"
 	"testing"
 )
-
-func startDummyRunningSingbox(t *testing.T, op *Operator) int {
-	t.Helper()
-	cmd := exec.Command("/bin/sh", "-c", "sleep 30")
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start dummy sleep process: %v", err)
-	}
-	pid := cmd.Process.Pid
-	waitCh := make(chan struct{})
-	go func() {
-		defer close(waitCh)
-		_ = cmd.Wait()
-	}()
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		<-waitCh
-	})
-	op.proc = &Process{pidPath: op.pidPath}
-	if err := os.WriteFile(op.pidPath, []byte(strconv.Itoa(pid)), 0o644); err != nil {
-		t.Fatalf("write pid file: %v", err)
-	}
-	return pid
-}
-
-func TestOperator_Control_Stop_RunsBeforeStopHookWhileRunning(t *testing.T) {
-	op := newTestOperator(t, nil)
-	startDummyRunningSingbox(t, op)
-
-	if running, _ := op.IsRunning(); !running {
-		t.Fatal("precondition: expected dummy sing-box process to be running")
-	}
-
-	hookCalls := 0
-	runningDuringHook := false
-	op.SetBeforeStop(func(context.Context) error {
-		hookCalls++
-		runningDuringHook, _ = op.IsRunning()
-		return nil
-	})
-
-	if err := op.Control(context.Background(), "stop"); err != nil {
-		t.Fatalf("Control(stop): %v", err)
-	}
-	if hookCalls != 1 {
-		t.Fatalf("beforeStop calls = %d, want 1", hookCalls)
-	}
-	if !runningDuringHook {
-		t.Fatal("beforeStop must run while sing-box is still running")
-	}
-	if running, _ := op.IsRunning(); running {
-		t.Fatal("expected sing-box to be stopped after Control(stop)")
-	}
-}
-
-func TestOperator_Control_Stop_BeforeStopErrorDoesNotBlockStop(t *testing.T) {
-	op := newTestOperator(t, nil)
-	startDummyRunningSingbox(t, op)
-
-	hookCalls := 0
-	op.SetBeforeStop(func(context.Context) error {
-		hookCalls++
-		return errors.New("netfilter detach warning")
-	})
-
-	if err := op.Control(context.Background(), "stop"); err != nil {
-		t.Fatalf("Control(stop) returned error on beforeStop warning: %v", err)
-	}
-	if hookCalls != 1 {
-		t.Fatalf("beforeStop calls = %d, want 1", hookCalls)
-	}
-	if running, _ := op.IsRunning(); running {
-		t.Fatal("expected sing-box to be stopped even when beforeStop returns an error")
-	}
-}
 
 func TestOperator_Control_StartAndRestart_RunLifecycleHooks(t *testing.T) {
 	op := newTestOperator(t, nil)
 	sleepingBinary(t, op)
 
 	var order []string
-	op.SetBeforeStop(func(context.Context) error {
-		runningNow, _ := op.IsRunning()
-		if !runningNow {
-			t.Fatal("beforeStop must observe sing-box still running")
-		}
-		order = append(order, "beforeStop")
-		return nil
-	})
 	op.SetAfterStart(func(context.Context) error {
 		runningNow, _ := op.IsRunning()
 		if !runningNow {
@@ -117,7 +31,7 @@ func TestOperator_Control_StartAndRestart_RunLifecycleHooks(t *testing.T) {
 	if err := op.Control(context.Background(), "restart"); err != nil {
 		t.Fatalf("Control(restart): %v", err)
 	}
-	want := []string{"afterStart", "beforeStop", "afterStart"}
+	want := []string{"afterStart", "afterStart"}
 	if len(order) != len(want) {
 		t.Fatalf("after Control(restart) order = %v, want %v", order, want)
 	}

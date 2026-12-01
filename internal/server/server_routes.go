@@ -26,7 +26,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox"
 	sysports "github.com/hoaxisr/awg-manager/internal/sys/ports"
 	tunnelservice "github.com/hoaxisr/awg-manager/internal/tunnel/service"
-	"github.com/hoaxisr/awg-manager/internal/uplink"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -378,17 +377,9 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.ipv4RunningHook != nil {
 		h.hookHandler.SetIPv4RunningHook(s.ipv4RunningHook)
 	}
-	if s.uplinkHandler != nil && s.uplinkHandler.Controller != nil {
-		h.hookHandler.SetUplinkWANChangeNudge(uplinkWANChangeNudge(s.bus, s.uplinkHandler.Controller))
-	}
 
 	// WAN status (protected) — event ingress is the NDMS hook spool.
 	mux.HandleFunc("/api/wan/status", h.guarded(h.wanHandler.GetStatus))
-	if s.uplinkHandler != nil {
-		mux.HandleFunc("/api/uplink/policies", h.guarded(s.uplinkHandler.Policies))
-		mux.HandleFunc("/api/uplink/dns", h.guarded(s.uplinkHandler.DNS))
-		mux.HandleFunc("/api/uplink/switch", h.guarded(s.uplinkHandler.Switch))
-	}
 
 }
 
@@ -902,6 +893,9 @@ func (s *Server) registerDiagnosticsRoutes(mux *http.ServeMux, h *routeHandlers)
 	mux.HandleFunc("/api/diagnostics/result", h.guarded(h.diagHandler.Result))
 	mux.HandleFunc("/api/diagnostics/stream", h.guarded(h.diagHandler.Stream))
 	mux.HandleFunc("/api/tunnels/orphans/delete", h.guarded(h.orphanIfaceHandler.Delete))
+	if s.keendnsCloudHandler != nil {
+		mux.HandleFunc("/api/keendns-cloud", h.guarded(s.keendnsCloudHandler.Handle))
+	}
 	if h.foreignIfaceHandler != nil {
 		mux.HandleFunc("/api/interfaces/foreign/candidates", h.guarded(h.foreignIfaceHandler.Candidates))
 		mux.HandleFunc("/api/interfaces/foreign/mark", h.guarded(h.foreignIfaceHandler.Mark))
@@ -915,14 +909,9 @@ func (s *Server) registerDiagnosticsRoutes(mux *http.ServeMux, h *routeHandlers)
 		mux.HandleFunc("/api/diagnostics/dns-proxy", h.guarded(dnsProxyInfoHandler.Get))
 	}
 
-	// On-demand IP inspector (PTR + Team Cymru DNS ASN/BGP prefix) & page resource scanner
-	ipInspectSvc := ipinspect.NewService()
-	ipInspectHandler := api.NewIPInspectHandler(ipInspectSvc)
+	// On-demand IP inspector (PTR + Team Cymru DNS ASN/BGP prefix)
+	ipInspectHandler := api.NewIPInspectHandler(ipinspect.NewService())
 	mux.HandleFunc("/api/diagnostics/ip-inspect", h.guarded(ipInspectHandler.Get))
-
-	pageScanHandler := s.buildPageScan(ipInspectSvc)
-	mux.HandleFunc("/api/diagnostics/page-scan/options", h.guarded(pageScanHandler.GetOptions))
-	mux.HandleFunc("/api/diagnostics/page-scan", h.guarded(pageScanHandler.Post))
 
 	// Connections viewer (protected)
 	mux.HandleFunc("/api/connections", h.guarded(func(w http.ResponseWriter, r *http.Request) {
@@ -1775,20 +1764,4 @@ func (s *Server) listFircEgressTunnels(ctx context.Context) []routing.TunnelEntr
 		})
 	}
 	return entries
-}
-
-// uplinkWANChangeNudge будит контроллер Multi-WAN на хук интерфейса и шлёт
-// подсказку uplink — только если интерфейс оказался WAN-провайдером и один
-// раз за хук: хук приходит и на каждый наш туннель (ifcreated, ipchanged…),
-// и подсказка на каждый был бы шумом.
-func uplinkWANChangeNudge(bus *events.Bus, c *uplink.Controller) func(ndmsID, kernel string) {
-	return func(ndmsID, kernel string) {
-		for _, provider := range c.Providers() {
-			if (ndmsID != "" && provider.ID == ndmsID) || (kernel != "" && provider.Device == kernel) {
-				c.NotifyWANChange(provider.ID)
-				bus.PublishInvalidated(events.ResourceUplink, "wan-changed")
-				return
-			}
-		}
-	}
 }

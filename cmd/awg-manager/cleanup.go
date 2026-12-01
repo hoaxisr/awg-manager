@@ -16,6 +16,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/dnscheck"
 	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/keendnscloud"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/managed"
 	ndmscommand "github.com/hoaxisr/awg-manager/internal/ndms/command"
@@ -30,6 +31,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/env"
+	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 	"github.com/hoaxisr/awg-manager/internal/sys/kmod"
 	"github.com/hoaxisr/awg-manager/internal/sys/ndmsinfo"
 	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
@@ -235,6 +237,16 @@ func runCleanup(dataDir string) {
 	nfCtx, nfCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer nfCancel()
 	router.ReleaseNetfilterForRemoval(nfCtx, router.Deps{AppLog: loggingService})
+	// Облако KeenDNS: правила и хук модуля и следы прежних реализаций.
+	fmt.Println("  Removing KeenDNS cloud routing...")
+	keendnscloud.New(keendnscloud.Deps{
+		Run: func(ctx context.Context, _ string, name string, args ...string) error {
+			_, err := exec.Run(ctx, name, args...)
+			return err
+		},
+		HookPath: keendnsCloudHookPath,
+	}).Teardown(nfCtx)
+	_ = teardownLegacyKeenDNS(nfCtx)
 
 	// Открытые нами порты на WAN: правила живут в ядре и переживают удаление
 	// пакета, снятие хуков их не убирает.
