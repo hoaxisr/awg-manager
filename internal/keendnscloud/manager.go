@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -22,7 +23,7 @@ type Config struct {
 type Status struct {
 	Enabled bool `json:"enabled"`
 	// Active — трафик облака сейчас идёт через выход; false при включённом
-	// модуле — выход лёг и работает резерв на основной канал.
+	// модуле — выход недоступен и работает резерв на основной канал.
 	Active    bool   `json:"active"`
 	Addresses int    `json:"addresses"`
 	UpdatedAt int64  `json:"updatedAt,omitempty"`
@@ -32,10 +33,12 @@ type Status struct {
 // Deps — всё, что модуль делает снаружи; подменяется в тестах.
 type Deps struct {
 	Run        func(ctx context.Context, stdin, name string, args ...string) error
+	Output     func(ctx context.Context, name string, args ...string) (string, error)
 	Relays     func(ctx context.Context) ([]netip.Addr, error)
 	Lookup     func(ctx context.Context, host string) ([]netip.Addr, error)
 	ResetAgent func(ctx context.Context)
-	IfaceUp    func(name string) bool
+	// Usable — выход поднят и у него есть IPv4: без адреса NAT подставить нечего.
+	Usable func(name string) bool
 	// HookPath — хук netfilter.d; пусто — хук не пишется (тесты).
 	HookPath string
 	Warn     func(msg string)
@@ -44,16 +47,28 @@ type Deps struct {
 const (
 	addrRefresh = 10 * time.Minute
 	tick        = 10 * time.Second
-	verifyEvery = 6 // тиков между полной сверкой маршрута
+	verifyEvery = 6 // тиков между полной сверкой правила и маршрута
 )
+
+// ErrNoInterface — включение без выбранного выхода.
+var ErrNoInterface = errors.New("выберите туннель для облака")
+
+// ErrBadInterface — имя выхода не похоже на имя интерфейса ядра. Имя попадает в
+// правила и в скрипт хука, поэтому принимается только безопасная форма.
+var ErrBadInterface = errors.New("недопустимое имя интерфейса")
+
+var ifaceName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,15}$`)
+
+// ValidInterface — имя пригодно для выхода.
+func ValidInterface(name string) bool { return ifaceName.MatchString(name) }
 
 // Manager применяет настройку и следит за выходом.
 type Manager struct {
 	d Deps
 
 	mu        sync.Mutex
-	cfg       Config
 	installed string // выход, под который стоят правила; "" — не стоят
+	cleaned   bool   // после старта уже снимали возможные следы
 	active    bool
 	addrs     []string
 	updatedAt time.Time
@@ -73,24 +88,36 @@ func (m *Manager) ip(ctx context.Context, args ...string) error {
 
 // Apply ставит или снимает правила под cfg.
 func (m *Manager) Apply(ctx context.Context, cfg Config) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	cfg.Interface = strings.TrimSpace(cfg.Interface)
-	m.cfg = cfg
 	if !cfg.Enabled || cfg.Interface == "" {
-		if m.installed == "" {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		// Первое выключение после старта снимает и следы прошлого запуска:
+		// установленный выход помнится только в памяти.
+		if m.installed == "" && m.cleaned {
 			return nil
 		}
+		hadRules := m.installed != ""
 		m.teardownLocked(ctx)
-		m.resetFlowsLocked(ctx)
+		m.cleaned = true
+		if hadRules {
+			m.resetFlowsLocked(ctx)
+		}
 		return nil
 	}
-	if err := m.refreshAddrsLocked(ctx); err != nil {
+	if !ValidInterface(cfg.Interface) {
+		return ErrBadInterface
+	}
+	next := m.collect(ctx) // DNS и RCI — без блокировки
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.applySetLocked(ctx, next); err != nil {
 		return m.fail(err)
 	}
 	if err := m.installLocked(ctx, cfg.Interface); err != nil {
 		return m.fail(err)
 	}
+	m.cleaned = true
 	m.syncRouteLocked(ctx, true)
 	m.lastErr = ""
 	return nil
@@ -109,7 +136,19 @@ func (m *Manager) Teardown(ctx context.Context) {
 }
 
 func (m *Manager) installLocked(ctx context.Context, iface string) error {
-	changed := m.installed != iface
+	if m.installed == "" && m.d.HookPath != "" {
+		// Правила прошлого запуска под тот же выход: не дёргать облако заново.
+		if cur, err := os.ReadFile(m.d.HookPath); err == nil && string(cur) == hookScript(iface) {
+			m.installed = iface
+			m.active = m.d.Usable(iface)
+		}
+	}
+	if m.installed != iface {
+		// Маршрут прежнего выхода снимается до смены NAT: иначе меченые
+		// соединения ушли бы в него без подмены адреса.
+		_ = m.ip(ctx, "-4", "route", "flush", "table", Table)
+		m.installed, m.active = "", false
+	}
 	for _, table := range []string{"mangle", "nat"} {
 		for _, j := range jumps {
 			if j.table != table {
@@ -134,12 +173,7 @@ func (m *Manager) installLocked(ctx context.Context, iface string) error {
 			}
 		}
 	}
-	for range 8 { // одно правило, без дублей от прошлых запусков
-		if m.ip(ctx, "-4", "rule", "del", "pref", Priority, "fwmark", markMatch, "lookup", Table) != nil {
-			break
-		}
-	}
-	if err := m.ip(ctx, "-4", "rule", "add", "pref", Priority, "fwmark", markMatch, "lookup", Table); err != nil {
+	if err := m.ensureRuleLocked(ctx); err != nil {
 		return err
 	}
 	if m.d.HookPath != "" {
@@ -147,11 +181,24 @@ func (m *Manager) installLocked(ctx context.Context, iface string) error {
 			return fmt.Errorf("хук netfilter: %w", err)
 		}
 	}
-	if changed {
-		m.installed = iface
-		m.active = false // syncRoute решит заново и сбросит потоки
-	}
+	m.installed = iface
 	return nil
+}
+
+// ensureRuleLocked держит ровно одно правило pref 1095.
+func (m *Manager) ensureRuleLocked(ctx context.Context) error {
+	if m.d.Output != nil {
+		if out, err := m.d.Output(ctx, "/opt/sbin/ip", "-4", "rule", "show", "pref", Priority); err == nil &&
+			strings.Count(out, "lookup "+Table) == 1 {
+			return nil
+		}
+	}
+	for range 8 {
+		if m.ip(ctx, "-4", "rule", "del", "pref", Priority, "fwmark", markMatch, "lookup", Table) != nil {
+			break
+		}
+	}
+	return m.ip(ctx, "-4", "rule", "add", "pref", Priority, "fwmark", markMatch, "lookup", Table)
 }
 
 func (m *Manager) teardownLocked(ctx context.Context) {
@@ -177,16 +224,27 @@ func (m *Manager) teardownLocked(ctx context.Context) {
 	m.installed, m.active = "", false
 }
 
-// syncRouteLocked держит маршрут через выход, пока он поднят. Смена «через
-// выход / резерв» сбрасывает потоки облака, чтобы они не ждали тайм-аутов.
+// syncRouteLocked держит маршрут через выход, пока он пригоден, и снимает его,
+// когда нет: ядро удаляет маршрут само только при выключенном интерфейсе.
+// Смена «через выход / резерв» сбрасывает потоки облака, чтобы они не ждали
+// тайм-аутов.
 func (m *Manager) syncRouteLocked(ctx context.Context, force bool) {
 	if m.installed == "" {
 		return
 	}
-	up := m.d.IfaceUp(m.installed)
-	if up && (force || !m.active || m.ticks%verifyEvery == 0) {
+	up := m.d.Usable(m.installed)
+	verify := force || m.ticks%verifyEvery == 0
+	if up && (verify || !m.active) {
 		if err := m.ip(ctx, "-4", "route", "replace", "default", "dev", m.installed, "table", Table); err != nil {
 			up = false
+		}
+	}
+	if !up && (verify || m.active) {
+		_ = m.ip(ctx, "-4", "route", "flush", "table", Table)
+	}
+	if verify {
+		if err := m.ensureRuleLocked(ctx); err != nil && m.d.Warn != nil {
+			m.d.Warn("правило маршрутизации: " + err.Error())
 		}
 	}
 	if up != m.active {
@@ -214,7 +272,8 @@ func prefixMask(bits int) netip.Addr {
 	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
 }
 
-func (m *Manager) refreshAddrsLocked(ctx context.Context) error {
+// collect собирает адреса облака; медленные запросы — без блокировки модуля.
+func (m *Manager) collect(ctx context.Context) []string {
 	var extra []netip.Addr
 	if m.d.Relays != nil {
 		if r, err := m.d.Relays(ctx); err == nil {
@@ -230,7 +289,10 @@ func (m *Manager) refreshAddrsLocked(ctx context.Context) error {
 			cancel()
 		}
 	}
-	next := addresses(extra)
+	return addresses(extra)
+}
+
+func (m *Manager) applySetLocked(ctx context.Context, next []string) error {
 	if slices.Equal(next, m.addrs) && m.installed != "" {
 		m.updatedAt = time.Now()
 		return nil
@@ -263,12 +325,16 @@ func (m *Manager) Run(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		var next []string
+		if time.Since(last) >= addrRefresh && m.Status().Enabled {
+			last = time.Now()
+			next = m.collect(ctx)
+		}
 		m.mu.Lock()
 		if m.installed != "" {
 			m.ticks++
-			if time.Since(last) >= addrRefresh {
-				last = time.Now()
-				if err := m.refreshAddrsLocked(ctx); err != nil && m.d.Warn != nil {
+			if next != nil {
+				if err := m.applySetLocked(ctx, next); err != nil && m.d.Warn != nil {
 					m.d.Warn(err.Error())
 				}
 			}
@@ -287,6 +353,3 @@ func (m *Manager) Status() Status {
 	}
 	return s
 }
-
-// ErrNoInterface — включение без выбранного выхода.
-var ErrNoInterface = errors.New("выберите туннель для облака")

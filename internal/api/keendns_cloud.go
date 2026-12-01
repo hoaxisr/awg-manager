@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/keendnscloud"
@@ -105,6 +106,10 @@ func (h *KeenDNSCloudHandler) Handle(w http.ResponseWriter, r *http.Request) {
 			response.ErrorWithStatus(w, http.StatusBadRequest, keendnscloud.ErrNoInterface.Error(), "NO_INTERFACE")
 			return
 		}
+		if req.Interface != "" && !keendnscloud.ValidInterface(req.Interface) {
+			response.ErrorWithStatus(w, http.StatusBadRequest, keendnscloud.ErrBadInterface.Error(), "BAD_INTERFACE")
+			return
+		}
 		cfg := storage.KeenDNSCloudSettings{Enabled: req.Enabled, Interface: req.Interface}
 		if err := h.settings.Update(func(s *storage.Settings) error {
 			if s.KeenDNSCloud != nil && *s.KeenDNSCloud == cfg {
@@ -116,7 +121,10 @@ func (h *KeenDNSCloudHandler) Handle(w http.ResponseWriter, r *http.Request) {
 			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "SAVE_FAILED")
 			return
 		}
-		applyErr := h.manager.Apply(r.Context(), keendnscloud.Config{Enabled: cfg.Enabled, Interface: cfg.Interface})
+		// Обрыв запроса не должен прервать применение посередине.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Minute)
+		applyErr := h.manager.Apply(ctx, keendnscloud.Config{Enabled: cfg.Enabled, Interface: cfg.Interface})
+		cancel()
 		if h.bus != nil {
 			h.bus.PublishInvalidated(events.ResourceKeenDNSCloud, "updated")
 		}

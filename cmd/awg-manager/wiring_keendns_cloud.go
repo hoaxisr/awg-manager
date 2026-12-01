@@ -61,9 +61,25 @@ func (a *app) setupKeenDNSCloud() {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
 		},
 		ResetAgent: func(ctx context.Context) { _, _ = cloudagent.Reset(ctx) },
-		IfaceUp: func(name string) bool {
+		Output: func(ctx context.Context, name string, args ...string) (string, error) {
+			res, err := exec.Run(ctx, name, args...)
+			if res == nil {
+				return "", err
+			}
+			return res.Stdout, err
+		},
+		Usable: func(name string) bool {
 			i, err := net.InterfaceByName(name)
-			return err == nil && i.Flags&net.FlagUp != 0 && i.Flags&net.FlagRunning != 0
+			if err != nil || i.Flags&net.FlagUp == 0 || i.Flags&net.FlagRunning == 0 {
+				return false
+			}
+			addrs, _ := i.Addrs()
+			for _, a := range addrs {
+				if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
+					return true
+				}
+			}
+			return false
 		},
 		HookPath: hook,
 		Warn: func(msg string) {

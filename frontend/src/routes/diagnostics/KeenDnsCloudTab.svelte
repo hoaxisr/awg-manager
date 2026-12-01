@@ -37,13 +37,18 @@
 		}
 	}
 
-	const options = $derived(
-		(data?.candidates ?? []).map((c) => ({
+	const options = $derived.by(() => {
+		const list = (data?.candidates ?? []).map((c) => ({
 			value: c.iface,
 			label: c.label,
 			description: c.up ? c.iface : `${c.iface} · ${m.keendns_cloud_iface_down()}`,
-		})),
-	);
+		}));
+		// Выход sing-box/AWGM Route пропадает из списка, пока движок стоит.
+		if (iface && !list.some((o) => o.value === iface)) {
+			list.push({ value: iface, label: iface, description: m.keendns_cloud_iface_down() });
+		}
+		return list;
+	});
 
 	const stateText = $derived.by(() => {
 		const s = data?.status;

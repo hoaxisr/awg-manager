@@ -2202,7 +2202,7 @@ func (op *Operator) reconcileExtNetfilterOnceLockedWithCfgGen(ctx context.Contex
 		errs = append(errs, err)
 	}
 
-	// 3. Reconcile router OUTPUT routing in mangle FEXT_OUT & nat FEXT_NOUT for KeenDNS Cloud and VLESS XHTTP server.
+	// 3. Reconcile router OUTPUT routing in mangle FEXT_OUT & nat FEXT_NOUT for the VLESS XHTTP server.
 	if err := op.reconcileOutputRouting(ctx, ext, groups); err != nil {
 		errs = append(errs, err)
 	}

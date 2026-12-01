@@ -37,7 +37,7 @@ func (f *fakeHost) deps(hook string) Deps {
 			return []netip.Addr{netip.MustParseAddr("82.202.219.1"), netip.MustParseAddr("10.0.0.1")}, nil
 		},
 		ResetAgent: func(context.Context) { f.resets++ },
-		IfaceUp:    func(n string) bool { return f.up[n] },
+		Usable:     func(n string) bool { return f.up[n] },
 		HookPath:   hook,
 	}
 }
@@ -155,5 +155,82 @@ func TestHookScript(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("hook lacks %q:\n%s", want, s)
 		}
+	}
+}
+
+// Выход потерял пригодность, оставаясь поднятым: маршрут снимает сам модуль.
+func TestSyncRoute_FlushesRouteWhenUnusable(t *testing.T) {
+	f := &fakeHost{up: map[string]bool{"nwg1": true}}
+	m := New(f.deps(""))
+	if err := m.Apply(context.Background(), Config{Enabled: true, Interface: "nwg1"}); err != nil {
+		t.Fatal(err)
+	}
+	f.up["nwg1"], f.cmds = false, nil
+	m.mu.Lock()
+	m.ticks = 1 // не тик сверки
+	m.syncRouteLocked(context.Background(), false)
+	m.mu.Unlock()
+	f.has(t, "ip -4 route flush table 1095")
+}
+
+// Смена выхода на лежащий: маршрут прежнего снят до смены NAT.
+func TestApply_SwitchToDownIfaceDropsOldRoute(t *testing.T) {
+	f := &fakeHost{up: map[string]bool{"nwg1": true}}
+	m := New(f.deps(""))
+	ctx := context.Background()
+	if err := m.Apply(ctx, Config{Enabled: true, Interface: "nwg1"}); err != nil {
+		t.Fatal(err)
+	}
+	f.cmds = nil
+	if err := m.Apply(ctx, Config{Enabled: true, Interface: "nwg2"}); err != nil {
+		t.Fatal(err)
+	}
+	flush := slices.Index(f.cmds, "ip -4 route flush table 1095")
+	nat := slices.IndexFunc(f.cmds, func(c string) bool { return strings.Contains(c, "-A AWGM_KDNS_NAT -o nwg2") })
+	if flush < 0 || nat < 0 || flush > nat {
+		t.Errorf("flush=%d nat=%d\n%s", flush, nat, strings.Join(f.cmds, "\n"))
+	}
+	if slices.ContainsFunc(f.cmds, func(c string) bool { return strings.Contains(c, "route replace") }) {
+		t.Error("route to a down exit")
+	}
+}
+
+// Выключение сразу после старта снимает следы прошлого запуска.
+func TestApply_DisableAfterRestartTearsDown(t *testing.T) {
+	f := &fakeHost{}
+	m := New(f.deps(""))
+	if err := m.Apply(context.Background(), Config{}); err != nil {
+		t.Fatal(err)
+	}
+	f.has(t, "iptables -w -t mangle -D OUTPUT -j AWGM_KDNS")
+	f.has(t, "ipset destroy AWGM_KDNS")
+}
+
+func TestApply_RejectsBadInterface(t *testing.T) {
+	f := &fakeHost{}
+	m := New(f.deps(""))
+	for _, name := range []string{"a;reboot", "eth0 ", "x$(id)", "toolongname12345"} {
+		if err := m.Apply(context.Background(), Config{Enabled: true, Interface: name + "x"}); !errors.Is(err, ErrBadInterface) {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	if len(f.cmds) != 0 {
+		t.Errorf("touched the router: %v", f.cmds)
+	}
+}
+
+// Перезапуск панели с тем же выходом не сбрасывает облако.
+func TestApply_RestartSameIfaceKeepsFlows(t *testing.T) {
+	hook := filepath.Join(t.TempDir(), "hook.sh")
+	if err := os.WriteFile(hook, []byte(hookScript("nwg1")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeHost{up: map[string]bool{"nwg1": true}}
+	m := New(f.deps(hook))
+	if err := m.Apply(context.Background(), Config{Enabled: true, Interface: "nwg1"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.resets != 0 || slices.ContainsFunc(f.cmds, func(c string) bool { return strings.HasPrefix(c, "conntrack") }) {
+		t.Errorf("flows reset on restart: resets=%d", f.resets)
 	}
 }

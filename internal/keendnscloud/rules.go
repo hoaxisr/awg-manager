@@ -55,6 +55,9 @@ func hookScript(iface string) string {
 	b.WriteString("#!/bin/sh\n# AWG Manager: KeenDNS Cloud через выбранный туннель.\n")
 	b.WriteString("[ \"$type\" = \"ip6tables\" ] && exit 0\n")
 	b.WriteString("IPT=/opt/sbin/iptables\n[ -x \"$IPT\" ] || IPT=iptables\n")
+	// До запуска панели набора ещё нет: правило с -m set не встало бы, а без
+	// него цепочка вышла бы неполной. Панель поставит всё сама.
+	fmt.Fprintf(&b, "/opt/sbin/ipset -n list %s >/dev/null 2>&1 || exit 0\n", SetName)
 	b.WriteString("case \"$table\" in\n")
 	for _, table := range []string{"mangle", "nat"} {
 		fmt.Fprintf(&b, "%s)\n", table)
