@@ -43,6 +43,8 @@ func newTestOperator(t *testing.T, persist func(bool) error) *Operator {
 		persistManualStop: persist,
 	}
 	t.Cleanup(op.proc.Close)
+	// Фоновое досоздание ProxyN после запуска не переживает свой тест.
+	t.Cleanup(op.proxyRestore.Wait)
 	return op
 }
 
