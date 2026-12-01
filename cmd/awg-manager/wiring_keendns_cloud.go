@@ -73,6 +73,8 @@ func (a *app) setupKeenDNSCloud() {
 		},
 	})
 	a.srv.SetKeenDNSCloudHandler(api.NewKeenDNSCloudHandler(a.settingsStore, m, a.keendnsCloudCandidates))
+	// Переезд — до запуска sing-box: прежний слот облака не должен попасть в его конфиг.
+	legacyLeft := a.migrateLegacyKeenDNS(a.shutdownCtx)
 	go func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
@@ -81,6 +83,11 @@ func (a *app) setupKeenDNSCloud() {
 			case <-a.shutdownCtx.Done():
 				return
 			case <-ticker.C:
+			}
+		}
+		if legacyLeft && runtime.GOOS == "linux" {
+			if err := teardownLegacyKeenDNS(a.shutdownCtx); err != nil && a.bootLog != nil {
+				a.bootLog.Warn("keendns-cloud", "", "правила прежнего KeenDNS сняты не полностью: "+err.Error())
 			}
 		}
 		if st, err := a.settingsStore.Get(); err == nil && st.KeenDNSCloud != nil {

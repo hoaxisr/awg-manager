@@ -79,6 +79,9 @@ func isMissingIpsetError(out []byte, err error) bool {
 	return strings.Contains(s, "does not exist") || strings.Contains(s, "no such set") || strings.Contains(s, "cannot find")
 }
 
+// TeardownLegacyKeenDNS — то же для переезда в модуль keendnscloud.
+func TeardownLegacyKeenDNS(ctx context.Context) error { return teardownLegacyKeenDNS(ctx) }
+
 // teardownLegacyKeenDNS снимает цепочку FEXT_c100d001 и ipset прежнего KeenDNS.
 // Набор уничтожается только после цепочки: на занятый набор ipset отказывает.
 func teardownLegacyKeenDNS(ctx context.Context) error {

@@ -355,6 +355,10 @@ type SingboxRouterSettings struct {
 	SSTPIngress bool `json:"sstpIngress,omitempty"`
 	// RoutingEngine: "sing-box" (default) or "firc".
 	RoutingEngine string `json:"routingEngine,omitempty"`
+	// LegacyKeenDNSCloudOutbound — выход прежнего облака KeenDNS в sing-box.
+	// Только для переезда в модуль keendnscloud: поле держит значение, пока
+	// переезд его не прочёл и не очистил.
+	LegacyKeenDNSCloudOutbound string `json:"keenDNSCloudOutbound,omitempty"`
 }
 
 // Значения SingboxRouterSettings.CacheFileLocation.

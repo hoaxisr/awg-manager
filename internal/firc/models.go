@@ -1266,4 +1266,14 @@ type ExtConfig struct {
 	// GroupLinks — группа → прокси-группа, чью проверку она наследует. nil (null в
 	// файле) — связи ещё не выводились; присланное через PUT /ext не принимается.
 	GroupLinks map[string]string `json:"groupLinks"`
+	// LegacyKeenDNSCloud — настройка прежнего KeenDNS в AWGM Route. Только для
+	// переезда в модуль keendnscloud: держит значение, пока переезд не очистит.
+	LegacyKeenDNSCloud *LegacyKeenDNSCloud `json:"keenDnsCloud,omitempty"`
+}
+
+// LegacyKeenDNSCloud — поля прежней настройки, нужные переезду.
+type LegacyKeenDNSCloud struct {
+	Enabled      bool     `json:"enabled"`
+	ProxyGroupID string   `json:"proxyGroupId,omitempty"`
+	Interfaces   []string `json:"interfaces,omitempty"`
 }
