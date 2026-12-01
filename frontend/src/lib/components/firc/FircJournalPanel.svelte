@@ -8,13 +8,18 @@
 		FircCaptureLast,
 		FircGroup,
 	} from '$lib/types/firc';
-	import { m } from '$lib/i18n';
+	import { m, formatLocale } from '$lib/i18n';
 	import { Badge } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import { Search } from 'lucide-svelte';
 	import { DNS_ONLY_IFACE } from '$lib/utils/fircResolve';
-	import { formatTime } from './fircMonitorFormat';
 	import FircJournalToolbar from './FircJournalToolbar.svelte';
+
+	function formatTime(ts?: number): string {
+		if (!ts) return '—';
+		const ms = ts > 1e12 ? ts : ts * 1000;
+		return new Date(ms).toLocaleTimeString(formatLocale(), { hour12: false });
+	}
 
 	type JournalSubTab = 'events' | 'dns' | 'capture';
 

@@ -11,7 +11,6 @@
 	import FircForeignNotice from '$lib/components/firc/FircForeignNotice.svelte';
 	import FircGroupsPanel from '$lib/components/firc/FircGroupsPanel.svelte';
 	import FircSettingsPanel from '$lib/components/firc/FircSettingsPanel.svelte';
-	import FircMonitorPanel from '$lib/components/firc/FircMonitorPanel.svelte';
 	import FircJournalPanel from '$lib/components/firc/FircJournalPanel.svelte';
 	import { Settings, RotateCw, Power, AlertTriangle } from 'lucide-svelte';
 	import { settingsTabHref } from '$lib/utils/settingsLink';
@@ -19,7 +18,7 @@
 	let settingsDrawerOpen = $state(false);
 	let settingsHasUnsaved = $state(false);
 	let confirmCloseSettingsOpen = $state(false);
-	let activeView = $state<'rules' | 'monitor' | 'journal'>('rules');
+	let activeView = $state<'rules' | 'journal'>('rules');
 	let busy = $state(false);
 
 	function requestCloseSettingsDrawer() {
@@ -255,12 +254,9 @@
 
 	<nav class="firc-views" aria-label={m.firc_router_views()}>
 		<button type="button" class:active={activeView === 'rules'} aria-pressed={activeView === 'rules'} onclick={() => (activeView = 'rules')}>{m.firc_global_mode_rules()}</button>
-		<button type="button" class:active={activeView === 'monitor'} aria-pressed={activeView === 'monitor'} onclick={() => (activeView = 'monitor')}>{m.firc_router_view_monitor()}</button>
 		<button type="button" class:active={activeView === 'journal'} aria-pressed={activeView === 'journal'} onclick={() => (activeView = 'journal')}>{m.firc_router_view_journal()}</button>
 	</nav>
-	{#if activeView === 'monitor'}
-		<FircMonitorPanel />
-	{:else if activeView === 'journal'}
+	{#if activeView === 'journal'}
 		<FircJournalPanel />
 	{/if}
 

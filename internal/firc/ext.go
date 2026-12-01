@@ -83,22 +83,7 @@ func (op *Operator) resolveWGServers(ctx context.Context) ([]DynamicWGServer, bo
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	list := fn(ctx)
-	op.mu.Lock()
-	op.lastWGServers = slices.Clone(list)
-	op.mu.Unlock()
-	return list, true
-}
-
-func (op *Operator) cachedWGServers() ([]DynamicWGServer, bool) {
-	if op == nil {
-		return nil, false
-	}
-	op.mu.Lock()
-	hasProvider := op.wgServersProvider != nil
-	cached := slices.Clone(op.lastWGServers)
-	op.mu.Unlock()
-	return cached, hasProvider
+	return fn(ctx), true
 }
 
 func (op *Operator) extConfigPath() string {
@@ -411,14 +396,6 @@ func (op *Operator) fetchRCIServers(ctx context.Context) (rciServersSnapshot, bo
 	op.lastPoolSubnets = pools
 	op.mu.Unlock()
 	return snap, true
-}
-
-func poolStartToCIDR24(ipStr, fallback string) string {
-	ip := net.ParseIP(strings.TrimSpace(ipStr)).To4()
-	if ip == nil {
-		return fallback
-	}
-	return fmt.Sprintf("%d.%d.%d.0/24", ip[0], ip[1], ip[2])
 }
 
 func normalizeCIDR24(cidrStr, fallback string) string {

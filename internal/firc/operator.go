@@ -191,7 +191,6 @@ type Operator struct {
 	xhttpStatusFn          func() bool
 	openfluxStatusFn       func() (bool, string)
 	wgServersProvider      func(ctx context.Context) []DynamicWGServer
-	lastWGServers          []DynamicWGServer
 	lastPoolSubnets        map[string][]string
 	poolSubnetsMu          sync.Mutex
 	routerPoliciesProvider func(ctx context.Context) (RouterPolicies, bool)

@@ -23,7 +23,6 @@ vi.mock('$lib/stores/firc', async () => {
 });
 vi.mock('$lib/components/firc/FircGroupsPanel.svelte', () => ({ default: () => {} }));
 vi.mock('$lib/components/firc/FircSettingsPanel.svelte', () => ({ default: () => {} }));
-vi.mock('$lib/components/firc/FircMonitorPanel.svelte', () => ({ default: () => { throw new Error('FircMonitorPanel отрисован'); } }));
 vi.mock('$lib/components/firc/FircJournalPanel.svelte', () => ({ default: () => { throw new Error('FircJournalPanel отрисован'); } }));
 
 import FircRouterPanel from './FircRouterPanel.svelte';

@@ -287,8 +287,6 @@ func (h *FircHandler) RegisterRoutes(mux *http.ServeMux, auth func(http.HandlerF
 	mux.HandleFunc("PUT /api/firc/settings", guarded(h.handlePutSettings))
 	mux.HandleFunc("GET /api/firc/ext", guarded(h.handleGetExt))
 	mux.HandleFunc("PUT /api/firc/ext", guarded(h.handlePutExt))
-	mux.HandleFunc("GET /api/firc/monitor", guarded(h.handleGetMonitor))
-	mux.HandleFunc("POST /api/firc/monitor/check", guarded(h.handleCheckDomain))
 	mux.HandleFunc("GET /api/firc/autolist", guarded(h.handleGetAutolist))
 	mux.HandleFunc("PUT /api/firc/autolist/config", guarded(h.handleConfigureAutolist))
 	mux.HandleFunc("POST /api/firc/autolist/check", guarded(h.handleRecheckAutolist))
@@ -2093,48 +2091,6 @@ func (h *FircHandler) handlePutExt(w http.ResponseWriter, r *http.Request) {
 	}
 	h.publishFirc("ext-updated")
 	response.Success(w, ext)
-}
-
-func (h *FircHandler) handleGetMonitor(w http.ResponseWriter, r *http.Request) {
-	if h.op == nil {
-		response.ErrorWithStatus(w, http.StatusServiceUnavailable, "firc operator not initialized", "UNAVAILABLE")
-		return
-	}
-	if h.isExplicitlyUnselected() {
-		response.Success(w, h.op.GetOfflineMonitorSnapshot(r.Context()))
-		return
-	}
-	// Списки клиентов растут с числом устройств, поэтому уходят только по запросу.
-	withClients := r.URL.Query().Get("clients") == "1"
-	response.Success(w, h.op.GetMonitorSnapshot(r.Context(), withClients))
-}
-
-func (h *FircHandler) handleCheckDomain(w http.ResponseWriter, r *http.Request) {
-	if h.op == nil {
-		response.ErrorWithStatus(w, http.StatusServiceUnavailable, "firc operator not initialized", "UNAVAILABLE")
-		return
-	}
-	var req struct {
-		Domain string `json:"domain"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		response.ErrorWithStatus(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
-		return
-	}
-	if h.isExplicitlyUnselected() {
-		h.rejectNotSelected(w)
-		return
-	}
-	if !h.op.IsRunning(r.Context()) {
-		response.ErrorWithStatus(w, http.StatusServiceUnavailable, "fircd is not running", "NOT_RUNNING")
-		return
-	}
-	res, err := h.op.CheckDomainRouting(r.Context(), req.Domain)
-	if err != nil {
-		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "CHECK_DOMAIN_FAILED")
-		return
-	}
-	response.Success(w, res)
 }
 
 var autolistGenericSLDs = map[string]bool{

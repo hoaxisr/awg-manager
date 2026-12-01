@@ -434,8 +434,6 @@ func foreignMutators(sbDir string, inst *OnDemandInstaller) map[string]func(cont
 // «нечего делать»), но и следов они оставить не должны.
 func foreignSilent(sbDir string) map[string]func(context.Context, *Operator) {
 	return map[string]func(context.Context, *Operator){
-		"CheckDomainRouting":       func(c context.Context, o *Operator) { _, _ = o.CheckDomainRouting(c, "") },
-		"CheckDomainsRouting":      func(c context.Context, o *Operator) { o.CheckDomainsRouting(c, nil) },
 		"CleanupPoolRejectBarrier": func(c context.Context, o *Operator) { o.CleanupPoolRejectBarrier(c) },
 		"DaemonProcessAlive":       func(_ context.Context, o *Operator) { o.DaemonProcessAlive() },
 		"EngageCutoverBarrier":     func(c context.Context, o *Operator) { _ = o.EngageCutoverBarrier(c) },
@@ -445,8 +443,6 @@ func foreignSilent(sbDir string) map[string]func(context.Context, *Operator) {
 			_ = o.Disable(c, leaveHooks(&cur, &released))
 		},
 		"FinalizeServerRouting":            func(_ context.Context, o *Operator) { _ = o.FinalizeServerRouting("tx-orphan") },
-		"GetMonitorSnapshot":               func(c context.Context, o *Operator) { o.GetMonitorSnapshot(c, true) },
-		"GetOfflineMonitorSnapshot":        func(c context.Context, o *Operator) { o.GetOfflineMonitorSnapshot(c) },
 		"GetOfflineStatus":                 func(_ context.Context, o *Operator) { o.GetOfflineStatus(false) },
 		"GetStatus":                        func(c context.Context, o *Operator) { o.GetStatus(c, true) },
 		"GetSystemSnapshotMeta":            func(_ context.Context, o *Operator) { _, _ = o.GetSystemSnapshotMeta("snap-20261101-000000-a") },
@@ -615,9 +611,6 @@ func TestForeignFirc_ReadsShowNothing(t *testing.T) {
 		SocketPath: op.socketPath, DNSProxyEndpoint: op.DNSProxyEndpoint(), InboundPort: op.InboundPort()}
 	if !reflect.DeepEqual(st, want) {
 		t.Errorf("GetStatus = %+v, want %+v", st, want)
-	}
-	if snap := op.GetMonitorSnapshot(ctx, true); snap.Running || len(snap.Groups) != 0 {
-		t.Errorf("монитор показывает стороннего: %+v", snap)
 	}
 }
 

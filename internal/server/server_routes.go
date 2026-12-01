@@ -909,14 +909,9 @@ func (s *Server) registerDiagnosticsRoutes(mux *http.ServeMux, h *routeHandlers)
 		mux.HandleFunc("/api/diagnostics/dns-proxy", h.guarded(dnsProxyInfoHandler.Get))
 	}
 
-	// On-demand IP inspector (PTR + Team Cymru DNS ASN/BGP prefix) & page resource scanner
-	ipInspectSvc := ipinspect.NewService()
-	ipInspectHandler := api.NewIPInspectHandler(ipInspectSvc)
+	// On-demand IP inspector (PTR + Team Cymru DNS ASN/BGP prefix)
+	ipInspectHandler := api.NewIPInspectHandler(ipinspect.NewService())
 	mux.HandleFunc("/api/diagnostics/ip-inspect", h.guarded(ipInspectHandler.Get))
-
-	pageScanHandler := s.buildPageScan(ipInspectSvc)
-	mux.HandleFunc("/api/diagnostics/page-scan/options", h.guarded(pageScanHandler.GetOptions))
-	mux.HandleFunc("/api/diagnostics/page-scan", h.guarded(pageScanHandler.Post))
 
 	// Connections viewer (protected)
 	mux.HandleFunc("/api/connections", h.guarded(func(w http.ResponseWriter, r *http.Request) {

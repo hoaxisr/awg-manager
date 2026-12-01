@@ -21,16 +21,6 @@ func TestServerPoolSubnetFromRCI(t *testing.T) {
 	if !slices.Equal(synced[0].Devices.Allow, want) {
 		t.Fatalf("allow = %v, want %v", synced[0].Devices.Allow, want)
 	}
-	cidrs := buildCIDRSourcesWithWG(on.ServerRouting, nil, false, op.cachedPoolSubnets())
-	for ip, id := range map[string]string{
-		"192.168.1.199": "lan_br0", "192.168.1.200": "keenetic_sstp",
-		"192.168.1.209": "keenetic_sstp", "192.168.1.210": "lan_br0",
-	} {
-		if got := classifyClientIP(ip, cidrs); got != id {
-			t.Fatalf("classify(%s) = %q, want %q", ip, got, id)
-		}
-	}
-
 	// Отказ RCI не откатывает подсеть на дефолт.
 	rci.err = context.DeadlineExceeded
 	if again, changed := op.syncGroupsWithExt(context.Background(), synced, on); changed {
