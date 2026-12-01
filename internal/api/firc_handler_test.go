@@ -2472,3 +2472,166 @@ func TestFircV1Proxy_SystemInterfaces_EnrichesWANAndNamesFromNDMS(t *testing.T) 
 		t.Fatalf("expected fail-open 200 when ListNDMSInterfaces fails, got %d: %s", recErr.Code, recErr.Body.String())
 	}
 }
+
+func TestFircHandler_LifecycleDetachesFromClientDisconnect(t *testing.T) {
+	tmpDir := t.TempDir()
+	fircDir := filepath.Join(tmpDir, "firc")
+	sbDir := filepath.Join(tmpDir, "sing-box", "config.d")
+	if err := os.MkdirAll(sbDir, 0755); err != nil {
+		t.Fatalf("mkdir sing-box config.d: %v", err)
+	}
+
+	settingsStore := storage.NewSettingsStore(tmpDir)
+	_, _ = settingsStore.Load()
+
+	var daemonUp atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !daemonUp.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/system/netfilter":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/api/v1/tunnels":
+			_, _ = w.Write([]byte(`{"tunnels":[]}`))
+		case "/api/v1/groups":
+			_, _ = w.Write([]byte(`{"groups":[]}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	op := firc.NewOperator(firc.Options{
+		ConfigDir:   fircDir,
+		InboundPort: 1099,
+	})
+	op.SetClient(firc.NewHTTPClient(srv.URL, srv.Client()))
+	h := NewFircHandler(op)
+	h.SetSettingsStore(settingsStore)
+	h.SetSingboxConfigDir(sbDir)
+
+	var (
+		cancelReq   context.CancelFunc
+		sawAliveCtx atomic.Bool
+		sawDeadline atomic.Bool
+	)
+	checkDetached := func(ctx context.Context) error {
+		if cancelReq != nil {
+			cancelReq()
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, ok := ctx.Deadline(); ok {
+			sawDeadline.Store(true)
+		}
+		sawAliveCtx.Store(true)
+		return nil
+	}
+
+	op.SetLifecycleHooks(
+		func(ctx context.Context) error {
+			if err := checkDetached(ctx); err != nil {
+				return err
+			}
+			daemonUp.Store(true)
+			return nil
+		},
+		func(ctx context.Context) error {
+			if err := checkDetached(ctx); err != nil {
+				return err
+			}
+			daemonUp.Store(false)
+			return nil
+		},
+	)
+	op.SetDefaultEngineHooks(firc.EngineSwitchHooks{
+		SingboxBusy:    func(context.Context) bool { return false },
+		ReleaseSingbox: checkDetached,
+	})
+	h.SetOtherEngineLifecycle(
+		func(ctx context.Context, _ string) error { return checkDetached(ctx) },
+		func(ctx context.Context, _ string) error { return checkDetached(ctx) },
+	)
+	h.SetOtherEngineIntegrationHooks(OtherEngineIntegrationHooks{
+		PurgeSingbox: func(ctx context.Context) (int, int, error) { return 0, 0, checkDetached(ctx) },
+	})
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux, func(next http.HandlerFunc) http.HandlerFunc { return next })
+
+	// 1. POST /api/firc/recovery/reconcile must survive client HTTP disconnect.
+	if err := op.SetRecoveryRequiredWithMeta(firc.RecoveryMarker{
+		Reason:         "interrupted switch",
+		TargetEngine:   "firc",
+		PreviousEngine: "sing-box",
+	}); err != nil {
+		t.Fatalf("SetRecoveryRequiredWithMeta: %v", err)
+	}
+	reqCtx, cancel := context.WithCancel(context.Background())
+	cancelReq = cancel
+	req := httptest.NewRequest(http.MethodPost, "/api/firc/recovery/reconcile", strings.NewReader(`{"engine":"firc"}`)).WithContext(reqCtx)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	cancel()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reconcile failed after client disconnect: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if op.IsRecoveryRequired() {
+		t.Fatal("expected recovery cleared despite client disconnect")
+	}
+	if !sawAliveCtx.Load() || !sawDeadline.Load() {
+		t.Fatalf("expected detached ctx with deadline: alive=%v deadline=%v", sawAliveCtx.Load(), sawDeadline.Load())
+	}
+
+	// 2. POST /api/firc/control (stop + start) must survive client HTTP disconnect.
+	for _, action := range []string{"stop", "start"} {
+		sawAliveCtx.Store(false)
+		sawDeadline.Store(false)
+		cCtx, cCancel := context.WithCancel(context.Background())
+		cancelReq = cCancel
+		body := `{"action":"` + action + `"}`
+		cReq := httptest.NewRequest(http.MethodPost, "/api/firc/control", strings.NewReader(body)).WithContext(cCtx)
+		cRec := httptest.NewRecorder()
+		mux.ServeHTTP(cRec, cReq)
+		cCancel()
+		if cRec.Code != http.StatusOK {
+			t.Fatalf("control action=%s failed after client disconnect: status=%d body=%s", action, cRec.Code, cRec.Body.String())
+		}
+		if !sawAliveCtx.Load() || !sawDeadline.Load() {
+			t.Fatalf("control action=%s expected detached ctx with deadline: alive=%v deadline=%v", action, sawAliveCtx.Load(), sawDeadline.Load())
+		}
+		if action == "start" {
+			var resp struct {
+				Data struct {
+					Running bool `json:"running"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(cRec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode start status response: %v body=%s", err, cRec.Body.String())
+			}
+			if !resp.Data.Running {
+				t.Fatalf("expected running=true in start response via detached opCtx, got body=%s", cRec.Body.String())
+			}
+		}
+	}
+
+	// 3. POST /api/firc/engine/purge must survive client HTTP disconnect.
+	sawAliveCtx.Store(false)
+	sawDeadline.Store(false)
+	pCtx, pCancel := context.WithCancel(context.Background())
+	cancelReq = pCancel
+	pReq := httptest.NewRequest(http.MethodPost, "/api/firc/engine/purge", strings.NewReader(`{"engine":"sing-box"}`)).WithContext(pCtx)
+	pRec := httptest.NewRecorder()
+	mux.ServeHTTP(pRec, pReq)
+	pCancel()
+	if pRec.Code != http.StatusOK {
+		t.Fatalf("purge failed after client disconnect: status=%d body=%s", pRec.Code, pRec.Body.String())
+	}
+	if !sawAliveCtx.Load() || !sawDeadline.Load() {
+		t.Fatalf("purge expected detached ctx with deadline: alive=%v deadline=%v", sawAliveCtx.Load(), sawDeadline.Load())
+	}
+}

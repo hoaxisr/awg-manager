@@ -706,6 +706,12 @@ func (a *app) completeFircStartup() {
 		a.recoverOrphanServerRoutingTx() // под чужим каталогом только отмечает отложенное
 		return
 	}
+	// A cutover barrier only guards an active ReconcileRecovery transition; if an older
+	// version or power loss left 05-awgm-cutover-guard.sh on disk, clear it on startup
+	// so the router does not stay with LAN DNS/forwarding permanently blocked.
+	relCtx, relCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	_ = a.fircOp.ReleaseCutoverBarrier(relCtx)
+	relCancel()
 	if !a.runFircStartupRecoveryGate() {
 		return
 	}

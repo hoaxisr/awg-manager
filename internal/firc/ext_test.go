@@ -2571,3 +2571,275 @@ func TestServerDNSRedirectDropsXfrm(t *testing.T) {
 		t.Fatalf("input mutated: %v", in)
 	}
 }
+
+func TestReconcileRecovery_CanceledContextCompensatesAndReleasesCutoverBarrier(t *testing.T) {
+	iptSt := newFakeIptablesState()
+	SetExtIptablesRunner(func(ctx context.Context, args ...string) ([]byte, error) {
+		if ctx.Err() != nil {
+			t.Errorf("iptables invoked with canceled/expired ctx (%v): %v", ctx.Err(), args)
+			return nil, ctx.Err()
+		}
+		return iptSt.runner(ctx, args...)
+	})
+	defer SetExtIptablesRunner(nil)
+	InvalidateOutputRoutingCache()
+
+	assertCutoverState := func(stage string, wantEngaged bool) {
+		t.Helper()
+		iptSt.mu.Lock()
+		defer iptSt.mu.Unlock()
+		fwd := slices.Contains(iptSt.mangleChain["FORWARD"], "-j "+cutoverGuardChain)
+		pre := slices.Contains(iptSt.mangleChain["PREROUTING"], "-j "+cutoverGuardPreChain)
+		flt := slices.Contains(iptSt.filterChains["FORWARD"], "-j "+cutoverGuardFwdChain)
+		_, hasFwd := iptSt.mangleChain[cutoverGuardChain]
+		_, hasPre := iptSt.mangleChain[cutoverGuardPreChain]
+		_, hasFlt := iptSt.filterChains[cutoverGuardFwdChain]
+		if wantEngaged {
+			if !fwd || !pre || !flt || !hasFwd || !hasPre || !hasFlt {
+				t.Fatalf("%s: expected cutover barrier engaged, got fwd=%v/%v pre=%v/%v flt=%v/%v", stage, fwd, hasFwd, pre, hasPre, flt, hasFlt)
+			}
+		} else {
+			if fwd || pre || flt || hasFwd || hasPre || hasFlt {
+				t.Fatalf("%s: expected cutover barrier released, got fwd=%v/%v pre=%v/%v flt=%v/%v", stage, fwd, hasFwd, pre, hasPre, flt, hasFlt)
+			}
+		}
+	}
+
+	var (
+		cancelMu      sync.Mutex
+		cancelPrimary context.CancelFunc
+	)
+	setCancelPrimary := func(fn context.CancelFunc) {
+		cancelMu.Lock()
+		cancelPrimary = fn
+		cancelMu.Unlock()
+	}
+	triggerCancelPrimary := func() {
+		cancelMu.Lock()
+		fn := cancelPrimary
+		cancelMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+	releaseSrv := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/system/netfilter":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/tunnels":
+			triggerCancelPrimary()
+			// Block until request context cancels or test finishes, reproducing sync_tunnels context canceled.
+			select {
+			case <-r.Context().Done():
+			case <-releaseSrv:
+			}
+			w.WriteHeader(http.StatusRequestTimeout)
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+	defer close(releaseSrv)
+
+	cfgDir := t.TempDir()
+	op := NewOperator(Options{
+		ConfigDir:   cfgDir,
+		InboundPort: 1099,
+	})
+	op.SetClient(NewHTTPClient(srv.URL, srv.Client()))
+	if err := op.SaveTunnelsFile([]Tunnel{{
+		ID:      "tun-1",
+		Device:  "tunvless0",
+		Enable:  true,
+		Sources: []TunnelSource{{ID: "s1", Kind: "link", Link: "vless://11111111-2222-3333-4444-555555555555@example.com:443?security=tls&sni=example.com#t1"}},
+	}}); err != nil {
+		t.Fatalf("SaveTunnelsFile: %v", err)
+	}
+	if err := op.SetRecoveryRequiredWithMeta(RecoveryMarker{
+		Reason:         "previous failure",
+		TargetEngine:   "firc",
+		PreviousEngine: "sing-box",
+	}); err != nil {
+		t.Fatalf("SetRecoveryRequiredWithMeta: %v", err)
+	}
+
+	var (
+		fircStoppedDuringComp bool
+		singboxRestarted      bool
+		singboxActivated      bool
+		currentEngine         = "sing-box"
+		failSingboxRestart    atomic.Bool
+	)
+	op.SetLifecycleHooks(
+		func(ctx context.Context) error { return ctx.Err() },
+		func(ctx context.Context) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			assertCutoverState("compensate_stop_firc", true)
+			fircStoppedDuringComp = true
+			return nil
+		},
+	)
+
+	hooks := EngineSwitchHooks{
+		GetCurrentEngine: func(ctx context.Context) (string, error) {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return currentEngine, nil
+		},
+		StopEngine: func(ctx context.Context, engine string) error {
+			return ctx.Err()
+		},
+		StartTarget: func(ctx context.Context, target string) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if target == "sing-box" {
+				assertCutoverState("compensate_restart_singbox", true)
+				if failSingboxRestart.Load() {
+					return errors.New("sing-box restart failed")
+				}
+				singboxRestarted = true
+			}
+			return nil
+		},
+		ActivateTarget: func(ctx context.Context, target string) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if target == "sing-box" {
+				singboxActivated = true
+			}
+			return nil
+		},
+		CommitSettings: func(ctx context.Context, target string) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			currentEngine = target
+			return nil
+		},
+	}
+
+	// Case 1: Primary ctx cancels mid-sync_tunnels -> compensation runs on detached rbCtx,
+	// stops firc, restores sing-box cleanly, and releases AWGM_CUTOVER_GUARD on exit.
+	ctx, cancel := context.WithCancel(context.Background())
+	setCancelPrimary(cancel)
+	defer cancel()
+
+	_, err := op.ReconcileRecovery(ctx, "firc", hooks)
+	if err == nil {
+		t.Fatal("expected ReconcileRecovery error on canceled sync_tunnels")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled in error, got: %v", err)
+	}
+	if !fircStoppedDuringComp || !singboxRestarted || !singboxActivated {
+		t.Fatalf("expected full compensation on detached rbCtx: fircStopped=%v singboxRestarted=%v singboxActivated=%v err=%v",
+			fircStoppedDuringComp, singboxRestarted, singboxActivated, err)
+	}
+	if strings.Contains(err.Error(), "compensate ") {
+		t.Fatalf("expected zero compensation errors when primary ctx canceled, got: %v", err)
+	}
+	assertCutoverState("after_failed_reconcile_with_rollback", false)
+
+	// Case 2: Double fault (sync_tunnels canceled AND fallback sing-box restart fails) ->
+	// cutover barrier MUST still be released so LAN DNS/forwarding are not left bricked.
+	failSingboxRestart.Store(true)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	setCancelPrimary(cancel2)
+	defer cancel2()
+
+	if _, err := op.ReconcileRecovery(ctx2, "firc", hooks); err == nil || !strings.Contains(err.Error(), "sing-box restart failed") {
+		t.Fatalf("expected ReconcileRecovery double-fault error containing fallback failure, got: %v", err)
+	}
+	assertCutoverState("after_double_fault_reconcile", false)
+}
+
+func TestEngageCutoverBarrier_CanceledContextRollsBackPartialChains(t *testing.T) {
+	iptSt := newFakeIptablesState()
+	InvalidateOutputRoutingCache()
+
+	// 1. Pre-canceled context returns immediately without touching iptables.
+	preCtx, preCancel := context.WithCancel(context.Background())
+	preCancel()
+	SetExtIptablesRunner(func(rctx context.Context, args ...string) ([]byte, error) {
+		t.Fatalf("unexpected iptables call on pre-canceled ctx: %v", args)
+		return nil, nil
+	})
+	defer SetExtIptablesRunner(nil)
+	op := NewOperator(Options{ConfigDir: t.TempDir()})
+	if err := op.EngageCutoverBarrier(preCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled for pre-canceled ctx, got: %v", err)
+	}
+
+	// 2. Cancellation during filter/FORWARD rolls back immediately without attempting mangle/FORWARD.
+	fltCtx, fltCancel := context.WithCancel(context.Background())
+	defer fltCancel()
+	var canceledOnFlt atomic.Bool
+	SetExtIptablesRunner(func(rctx context.Context, args ...string) ([]byte, error) {
+		cmd := strings.Join(args, " ")
+		if strings.Contains(cmd, "-t mangle -N "+cutoverGuardChain) || strings.Contains(cmd, "-t mangle -A "+cutoverGuardChain) {
+			t.Errorf("mangle/FORWARD should not be installed after filter/FORWARD cancellation: %v", args)
+		}
+		if strings.Contains(cmd, "-t filter -A "+cutoverGuardFwdChain) && canceledOnFlt.CompareAndSwap(false, true) {
+			fltCancel()
+			return nil, rctx.Err()
+		}
+		if rctx.Err() != nil {
+			t.Errorf("iptables cleanup invoked with canceled/expired ctx (%v): %v", rctx.Err(), args)
+			return nil, rctx.Err()
+		}
+		return iptSt.runner(rctx, args...)
+	})
+	if err := op.EngageCutoverBarrier(fltCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from filter/FORWARD cancellation, got: %v", err)
+	}
+	iptSt.mu.Lock()
+	if _, exists := iptSt.filterChains[cutoverGuardFwdChain]; exists || slices.Contains(iptSt.filterChains["FORWARD"], "-j "+cutoverGuardFwdChain) {
+		iptSt.mu.Unlock()
+		t.Fatalf("expected partial %s cleaned up on filter/FORWARD cancellation", cutoverGuardFwdChain)
+	}
+	iptSt.mu.Unlock()
+
+	// 3. Cancellation during mangle/PREROUTING rolls back all partial chains via detached cleanup ctx.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var canceledOnPre atomic.Bool
+	SetExtIptablesRunner(func(rctx context.Context, args ...string) ([]byte, error) {
+		cmd := strings.Join(args, " ")
+		if strings.Contains(cmd, "-t mangle -A "+cutoverGuardPreChain) && canceledOnPre.CompareAndSwap(false, true) {
+			cancel()
+			return nil, rctx.Err()
+		}
+		if rctx.Err() != nil {
+			t.Errorf("iptables cleanup invoked with canceled/expired ctx (%v): %v", rctx.Err(), args)
+			return nil, rctx.Err()
+		}
+		return iptSt.runner(rctx, args...)
+	})
+
+	err := op.EngageCutoverBarrier(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from EngageCutoverBarrier, got: %v", err)
+	}
+
+	iptSt.mu.Lock()
+	_, hasMangleFwd := iptSt.mangleChain[cutoverGuardChain]
+	_, hasFilterFwd := iptSt.filterChains[cutoverGuardFwdChain]
+	_, hasPre := iptSt.mangleChain[cutoverGuardPreChain]
+	linkedMangleFwd := slices.Contains(iptSt.mangleChain["FORWARD"], "-j "+cutoverGuardChain)
+	linkedFilterFwd := slices.Contains(iptSt.filterChains["FORWARD"], "-j "+cutoverGuardFwdChain)
+	linkedPre := slices.Contains(iptSt.mangleChain["PREROUTING"], "-j "+cutoverGuardPreChain)
+	iptSt.mu.Unlock()
+
+	if hasMangleFwd || hasFilterFwd || hasPre || linkedMangleFwd || linkedFilterFwd || linkedPre {
+		t.Fatalf("expected all partial cutover chains removed after canceled EngageCutoverBarrier: exists=(%v,%v,%v) linked=(%v,%v,%v)",
+			hasMangleFwd, hasFilterFwd, hasPre, linkedMangleFwd, linkedFilterFwd, linkedPre)
+	}
+}

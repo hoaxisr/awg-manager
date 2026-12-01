@@ -2219,8 +2219,15 @@ func (op *Operator) EngageCutoverBarrier(ctx context.Context) error {
 	if !op.shouldManageKernelNetfilter() {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	op.netfilterMu.Lock()
 	defer op.netfilterMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	if op.isSystemConfigDir() {
 		dir := filepath.Dir(cutoverGuardHookPath)
@@ -2231,17 +2238,29 @@ func (op *Operator) EngageCutoverBarrier(ctx context.Context) error {
 		}
 	}
 
+	rollbackPartial := func() {
+		relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer relCancel()
+		op.releaseCutoverBarrierChainsLocked(relCtx)
+	}
+
 	filterFwdReady := true
 	if err := ensureCutoverChain(ctx, "filter", "FORWARD", cutoverGuardFwdChain, cutoverGuardFwdRules(), []string{"-j", "DROP"}); err != nil {
-		releaseCutoverChain(ctx, "filter", "FORWARD", cutoverGuardFwdChain)
+		if ctx.Err() != nil {
+			rollbackPartial()
+			return err
+		}
+		relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		releaseCutoverChain(relCtx, "filter", "FORWARD", cutoverGuardFwdChain)
+		relCancel()
 		filterFwdReady = false
 	}
 	if err := ensureCutoverChain(ctx, "mangle", "FORWARD", cutoverGuardChain, cutoverGuardMangleRules(filterFwdReady), []string{"-j", "DROP"}); err != nil {
-		op.releaseCutoverBarrierChainsLocked(ctx)
+		rollbackPartial()
 		return err
 	}
 	if err := ensureCutoverChain(ctx, "mangle", "PREROUTING", cutoverGuardPreChain, cutoverGuardPreRules(), cutoverGuardPreRules()[0]); err != nil {
-		op.releaseCutoverBarrierChainsLocked(ctx)
+		rollbackPartial()
 		return err
 	}
 	return nil
