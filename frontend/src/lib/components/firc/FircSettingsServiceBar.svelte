@@ -49,14 +49,6 @@
         >
           {m.common_restart()}
         </Button>
-        <Button
-          variant="danger"
-          size="sm"
-          loading={busyAction === 'stop'}
-          onclick={() => oncontrol('stop')}
-        >
-          {m.common_stop()}
-        </Button>
       {:else}
         <Button
           variant="primary"
@@ -65,6 +57,17 @@
           onclick={() => oncontrol('start')}
         >
           {m.common_start()}
+        </Button>
+      {/if}
+      <!-- Демон без выбранного AWGM Route (недоделанный откат) тоже останавливается. -->
+      {#if status?.selected || status?.running}
+        <Button
+          variant="danger"
+          size="sm"
+          loading={busyAction === 'stop'}
+          onclick={() => oncontrol('stop')}
+        >
+          {m.common_stop()}
         </Button>
       {/if}
       <Button

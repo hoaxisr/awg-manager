@@ -493,7 +493,8 @@ func (o *Operator) SetManagedUplinkConfig(fn func(context.Context, []Tunnel) ([]
 }
 
 // HasProductionEngineHooks reports whether all required production engine-switch hooks
-// (GetCurrentEngine, StartTarget, StopEngine, CommitSettings) are wired.
+// (GetCurrentEngine, StartTarget, StopEngine, CommitSettings, SingboxBusy,
+// ReleaseSingbox) are wired.
 func (o *Operator) HasProductionEngineHooks() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()

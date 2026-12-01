@@ -22,6 +22,12 @@ describe('FircSettingsServiceBar', () => {
 		expect(screen.queryByRole('button', { name: m.common_start() })).not.toBeInTheDocument();
 	});
 
+	it('выключен, но демон работает — есть и «Запустить», и «Стоп»', () => {
+		bar({ selected: false, running: true });
+		expect(screen.getByRole('button', { name: m.common_start() })).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: m.common_stop() })).toBeInTheDocument();
+	});
+
 	it('выключен — только «Запустить»', () => {
 		bar({ selected: false, running: false });
 		expect(screen.getByRole('button', { name: m.common_start() })).toBeInTheDocument();
