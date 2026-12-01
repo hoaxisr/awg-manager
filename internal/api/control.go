@@ -129,15 +129,8 @@ func (h *ControlHandler) publishRoutingTunnels(_ context.Context) {
 	h.bus.PublishInvalidated(events.ResourceRoutingTunnels, "state-changed")
 }
 
-// lifecycleEvent — событие жизненного цикла под стражем uplink, как у
-// service.Start/Stop/Restart. Страж снимается до возврата: следом может
-// идти svc.SetEnabled, который берёт его сам.
+// lifecycleEvent — событие жизненного цикла туннеля.
 func (h *ControlHandler) lifecycleEvent(ctx context.Context, typ orchestrator.EventType, id string) error {
-	release, err := h.svc.GuardUplinkMutation(ctx, id, "lifecycle")
-	if err != nil {
-		return err
-	}
-	defer release()
 	return h.orch.HandleEvent(ctx, orchestrator.Event{Type: typ, Tunnel: id})
 }
 

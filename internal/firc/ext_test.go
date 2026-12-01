@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"slices"
 	"sort"
 	"strconv"
@@ -15,7 +14,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 type fakeIptablesState struct {
@@ -472,13 +470,12 @@ func TestReviewNoutFlushAndLegacyJumpFailureMustNotCommit(t *testing.T) {
 }
 
 type fakeIpsetState struct {
-	mu           sync.Mutex
-	sets         map[string]map[string]bool
-	ipt          *fakeIptablesState
-	failOp       string
-	sawEmptySwap bool
-	swapCount    int
-	ops          []string
+	mu        sync.Mutex
+	sets      map[string]map[string]bool
+	ipt       *fakeIptablesState
+	failOp    string
+	swapCount int
+	ops       []string
 }
 
 func newFakeIpsetState(ipt *fakeIptablesState) *fakeIpsetState {
@@ -582,12 +579,8 @@ func (s *fakeIpsetState) runner(_ context.Context, stdin string, args ...string)
 	case "flush":
 		s.ops = append(s.ops, strings.Join(args[:min(2, len(args))], " "))
 		setName := args[1]
-		m, ok := s.sets[setName]
-		if !ok {
+		if _, ok := s.sets[setName]; !ok {
 			return []byte("ipset v7.15: The set with the given name does not exist"), errors.New("exit status 1")
-		}
-		if setName == FextCloudIpsetName && len(m) > 0 {
-			s.sawEmptySwap = true
 		}
 		s.sets[setName] = make(map[string]bool)
 		return nil, nil
@@ -604,16 +597,10 @@ func (s *fakeIpsetState) runner(_ context.Context, stdin string, args ...string)
 					s.sets[fields[1]] = make(map[string]bool)
 				}
 			case "flush":
-				if fields[1] == FextCloudIpsetName && len(s.sets[fields[1]]) > 0 {
-					s.sawEmptySwap = true
-				}
 				s.sets[fields[1]] = make(map[string]bool)
 			case "add":
 				if _, ok := s.sets[fields[1]]; !ok {
 					return []byte("set does not exist"), errors.New("exit status 1")
-				}
-				if _, ok := ValidateCloudIPv4Entry(fields[2]); !ok {
-					return []byte("invalid ipv4 entry: " + fields[2]), errors.New("exit status 1")
 				}
 				s.sets[fields[1]][fields[2]] = true
 			}
@@ -626,9 +613,6 @@ func (s *fakeIpsetState) runner(_ context.Context, stdin string, args ...string)
 		mTo, ok2 := s.sets[to]
 		if !ok1 || !ok2 {
 			return []byte("ipset v7.15: The set with the given name does not exist"), errors.New("exit status 1")
-		}
-		if to == FextCloudIpsetName && len(mFrom) == 0 {
-			s.sawEmptySwap = true
 		}
 		s.sets[to] = mFrom
 		s.sets[from] = mTo
@@ -648,6 +632,15 @@ func (s *fakeIpsetState) runner(_ context.Context, stdin string, args ...string)
 	default:
 		return nil, nil
 	}
+}
+
+// resetExtRunnerHooks возвращает штатные запуски iptables/ipset после теста.
+func resetExtRunnerHooks(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		SetExtIpsetRunner(nil)
+		SetExtIptablesRunner(nil)
+	})
 }
 
 func startMockRunningFircServer(t *testing.T, op *Operator, groupsMu *sync.Mutex, groups *[]Group, iptablesSt *fakeIptablesState) *httptest.Server {
@@ -673,18 +666,8 @@ func startMockRunningFircServer(t *testing.T, op *Operator, groupsMu *sync.Mutex
 			groupsMu.Unlock()
 			if iptablesSt != nil {
 				iptablesSt.mu.Lock()
-				hasKD := false
 				for _, g := range req.Groups {
-					if g.ID == KeenDNSGroupID && g.Enable {
-						hasKD = true
-						iptablesSt.mangleChain["FIRC_"+KeenDNSGroupID] = []string{
-							"-m set --match-set firc_" + KeenDNSGroupID + " dst -j FIRC_" + KeenDNSGroupID + "D",
-							"-d 185.162.93.0/24 -j FIRC_" + KeenDNSGroupID + "D",
-						}
-						iptablesSt.mangleChain["FIRC_"+KeenDNSGroupID+"D"] = []string{
-							"-j MARK --set-xmark 0x40010000/0x40ff0000",
-						}
-					} else if g.Enable && g.ID != "" {
+					if g.Enable && g.ID != "" {
 						iptablesSt.mangleChain["FIRC_"+g.ID] = []string{
 							"-m set --match-set firc_" + g.ID + " dst -j FIRC_" + g.ID + "D",
 						}
@@ -692,10 +675,6 @@ func startMockRunningFircServer(t *testing.T, op *Operator, groupsMu *sync.Mutex
 							"-j MARK --set-xmark 0x40020000/0x40ff0000",
 						}
 					}
-				}
-				if !hasKD {
-					delete(iptablesSt.mangleChain, "FIRC_"+KeenDNSGroupID)
-					delete(iptablesSt.mangleChain, "FIRC_"+KeenDNSGroupID+"D")
 				}
 				iptablesSt.mu.Unlock()
 			}
@@ -709,7 +688,7 @@ func startMockRunningFircServer(t *testing.T, op *Operator, groupsMu *sync.Mutex
 	return srv
 }
 
-func TestKeenDNSCloudSync_CreationUpdateAndStrictValidation(t *testing.T) {
+func TestXHTTPOutputRouting_ConnmarkRestoreSaveDisableAndReenable(t *testing.T) {
 	iptSt := newFakeIptablesState()
 	ipsetSt := newFakeIpsetState(iptSt)
 	SetExtIptablesRunner(iptSt.runner)
@@ -718,803 +697,57 @@ func TestKeenDNSCloudSync_CreationUpdateAndStrictValidation(t *testing.T) {
 	defer SetExtIpsetRunner(nil)
 	InvalidateOutputRoutingCache()
 	defer InvalidateOutputRoutingCache()
-	defer SetExtDNSLookupIPv4(nil)
-
-	SetExtDNSLookupIPv4(func(_ context.Context, host string) ([]netip.Addr, error) {
-		switch host {
-		case "broker.keenetic.cloud":
-			return []netip.Addr{
-				netip.MustParseAddr("95.213.212.88"),
-				netip.MustParseAddr("2001:db8::1"),    // IPv6 must be rejected
-				netip.MustParseAddr("198.18.0.10"),    // FakeIP must be rejected
-				netip.MustParseAddr("127.0.0.1"),      // loopback must be rejected
-				netip.MustParseAddr("192.168.1.1"),    // RFC1918 must be rejected
-				netip.MustParseAddr("::ffff:8.8.4.4"), // v4-mapped IPv6 rejected by !Is4In6
-			}, nil
-		case "relay1.keenetic.net":
-			return []netip.Addr{netip.MustParseAddr("185.162.93.99")}, nil
-		default:
-			return []netip.Addr{netip.MustParseAddr("82.202.218.55")}, nil
-		}
-	})
 
 	op := NewOperator(Options{ConfigDir: t.TempDir(), InboundPort: 1099})
-	op.SetKeenCloudProvider(func(_ context.Context) (KeenCloudRelaySnapshot, error) {
-		return KeenCloudRelaySnapshot{
-			Enabled: true,
-			RelayIPs: []string{
-				"91.92.241.12",
-				"198.18.1.5",        // FakeIP
-				"100.64.1.2",        // CGNAT
-				"10.0.0.5",          // RFC1918
-				"0.0.0.0/0",         // /0 rejected
-				"8.8.8.8; rm -rf /", // shell injection rejected
-				"::1",               // IPv6 rejected
-			},
-			RelayDomains: []string{"relay1.keenetic.net", "bad host;id"},
-		}, nil
-	})
-
-	var groupsMu sync.Mutex
-	groups := []Group{{ID: "11112222", Name: "Default", Interface: []string{"tunvless0"}, Enable: true}}
-	srv := startMockRunningFircServer(t, op, &groupsMu, &groups, iptSt)
-	defer srv.Close()
-
-	extCfg := ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{
-			Enabled:    true,
-			Interfaces: []string{"tunvless0"},
-		},
-	}
-	res, err := op.ApplyExtConfig(context.Background(), extCfg)
-	if err != nil {
-		t.Fatalf("ApplyExtConfig failed: %v", err)
-	}
-	if res.KeenDNSCloud.LastSyncError != "" || res.KeenDNSCloud.LastSyncAt == 0 {
-		t.Fatalf("expected clean LastSyncError and non-zero LastSyncAt, got err=%q at=%d", res.KeenDNSCloud.LastSyncError, res.KeenDNSCloud.LastSyncAt)
-	}
-
-	if ipsetSt.sawEmptySwap {
-		t.Fatal("observed empty FEXT_CLOUD state during atomic swap")
-	}
-	if !ipsetSt.hasSet(FextCloudIpsetName) || ipsetSt.hasSet(fextCloudStagingIpsetName) {
-		t.Fatalf("expected FEXT_CLOUD present and FEXT_CLOUD_TMP destroyed, hasCloud=%v hasTmp=%v",
-			ipsetSt.hasSet(FextCloudIpsetName), ipsetSt.hasSet(fextCloudStagingIpsetName))
-	}
-
-	gotSet := ipsetSt.snapshot(FextCloudIpsetName)
-	for _, want := range []string{"95.213.212.88", "91.92.241.12", "185.162.93.99", "82.202.218.55", "185.162.93.0/24", "31.135.14.0/24"} {
-		if !slices.Contains(gotSet, want) {
-			t.Fatalf("FEXT_CLOUD missing expected entry %q (got %v)", want, gotSet)
-		}
-	}
-	for _, forbidden := range []string{"2001:db8::1", "198.18.0.10", "198.18.1.5", "198.51.100.11", "127.0.0.1", "192.168.1.1", "100.64.1.2", "10.0.0.5", "8.8.4.4", "0.0.0.0/0", "::1"} {
-		if slices.Contains(gotSet, forbidden) {
-			t.Fatalf("FEXT_CLOUD must reject forbidden entry %q (got %v)", forbidden, gotSet)
-		}
-	}
-	if _, ok := ValidateCloudIPv4Entry("198.51.100.11"); ok {
-		t.Fatal("ValidateCloudIPv4Entry must reject 198.51.100.0/24 local KeenDNS portal range")
-	}
-
-	// Verify no lo:53 -> fircd:3553 DNS redirect loop was created.
-	iptSt.mu.Lock()
-	for _, table := range []map[string][]string{iptSt.natChains, iptSt.mangleChain} {
-		for chain, rules := range table {
-			for _, r := range rules {
-				if strings.Contains(r, "lo") && strings.Contains(r, "3553") {
-					iptSt.mu.Unlock()
-					t.Fatalf("unexpected lo:53 -> 3553 redirect rule in chain %s: %s", chain, r)
-				}
-			}
-		}
-	}
-	iptSt.mu.Unlock()
-}
-
-func TestKeenDNSCloudSync_ErrorsConfirmedEmptyAndStaleTTL(t *testing.T) {
-	iptSt := newFakeIptablesState()
-	ipsetSt := newFakeIpsetState(iptSt)
-	SetExtIptablesRunner(iptSt.runner)
-	defer SetExtIptablesRunner(nil)
-	SetExtIpsetRunner(ipsetSt.runner)
-	defer SetExtIpsetRunner(nil)
-	InvalidateOutputRoutingCache()
-	defer InvalidateOutputRoutingCache()
-	defer SetExtDNSLookupIPv4(nil)
-	defer setExtCloudNow(nil)
-
-	now := time.Unix(1_700_000_000, 0)
-	setExtCloudNow(func() time.Time { return now })
-
-	op := NewOperator(Options{ConfigDir: t.TempDir(), InboundPort: 1099})
-	relayIP := "91.92.241.50"
-	rciErr := error(nil)
-	rciEnabled := true
-	op.SetKeenCloudProvider(func(_ context.Context) (KeenCloudRelaySnapshot, error) {
-		if rciErr != nil {
-			return KeenCloudRelaySnapshot{}, rciErr
-		}
-		if !rciEnabled {
-			return KeenCloudRelaySnapshot{Enabled: false}, nil
-		}
-		return KeenCloudRelaySnapshot{Enabled: true, RelayIPs: []string{relayIP}}, nil
-	})
-
-	dnsFailHost := ""
-	dnsFailAll := false
-	brokerIP := "95.213.212.101"
-	SetExtDNSLookupIPv4(func(_ context.Context, host string) ([]netip.Addr, error) {
-		if dnsFailAll || (dnsFailHost != "" && host == dnsFailHost) {
-			return nil, errors.New("dns timeout")
-		}
-		if host == "broker.keenetic.cloud" {
-			return []netip.Addr{netip.MustParseAddr(brokerIP)}, nil
-		}
-		return []netip.Addr{netip.MustParseAddr("82.202.218.10")}, nil
-	})
-
-	// 1. Initial clean sync.
-	if err := op.SyncKeenDNSCloud(context.Background(), true); err != nil {
-		t.Fatalf("initial sync failed: %v", err)
-	}
-	initialSet := ipsetSt.snapshot(FextCloudIpsetName)
-	initialSwaps := ipsetSt.swapCount
-	if !slices.Contains(initialSet, relayIP) || !slices.Contains(initialSet, brokerIP) {
-		t.Fatalf("missing initial relay/broker IPs in %v", initialSet)
-	}
-
-	// 2. Transient RCI error must return error, surface LastSyncError, and NOT touch FEXT_CLOUD.
-	rciErr = errors.New("rci 503 unavailable")
-	if err := op.SyncKeenDNSCloud(context.Background(), true); err == nil {
-		t.Fatal("expected error when RCI provider fails")
-	}
-	lastErr, _ := op.keenDNSCloudStatus()
-	if !strings.Contains(lastErr, "rci 503 unavailable") {
-		t.Fatalf("expected surfaced RCI sync error, got %q", lastErr)
-	}
-	if ipsetSt.swapCount != initialSwaps || !equalStringSlices(ipsetSt.snapshot(FextCloudIpsetName), initialSet) {
-		t.Fatalf("RCI error mutated existing FEXT_CLOUD (swaps %d vs %d)", ipsetSt.swapCount, initialSwaps)
-	}
-	rciErr = nil
-
-	// 3. Total DNS outage (with confirmed empty relayIPs) must preserve last working set intact.
-	rciEnabled = false
-	dnsFailAll = true
-	if err := op.SyncKeenDNSCloud(context.Background(), true); err == nil {
-		t.Fatal("expected error on total DNS outage")
-	}
-	lastErr, _ = op.keenDNSCloudStatus()
-	if !strings.Contains(lastErr, "dns timeout") {
-		t.Fatalf("expected DNS sync error surfaced, got %q", lastErr)
-	}
-	if ipsetSt.swapCount != initialSwaps || !equalStringSlices(ipsetSt.snapshot(FextCloudIpsetName), initialSet) {
-		t.Fatal("total DNS outage overwrote last working FEXT_CLOUD")
-	}
-	dnsFailAll = false
-
-	// 4. Confirmed empty RCI result + healthy DNS succeeds with LastSyncError cleared, while keeping
-	// previously seen dynamic entries within the 30m stale TTL.
-	now = now.Add(5 * time.Minute)
-	if err := op.SyncKeenDNSCloud(context.Background(), true); err != nil {
-		t.Fatalf("confirmed empty RCI sync failed: %v", err)
-	}
-	if lastErr, _ := op.keenDNSCloudStatus(); lastErr != "" {
-		t.Fatalf("expected cleared LastSyncError on confirmed empty RCI success, got %q", lastErr)
-	}
-	if !slices.Contains(ipsetSt.snapshot(FextCloudIpsetName), relayIP) {
-		t.Fatalf("expected dynamic relay IP %q retained within 30m TTL window", relayIP)
-	}
-
-	// 5. Partial DNS failure: broker.keenetic.cloud fails even after >30m -> paused eviction preserves brokerIP AND returns error.
-	now = now.Add(35 * time.Minute)
-	dnsFailHost = "broker.keenetic.cloud"
-	if err := op.SyncKeenDNSCloud(context.Background(), true); err == nil {
-		t.Fatal("expected error on partial DNS failure")
-	}
-	if !slices.Contains(ipsetSt.snapshot(FextCloudIpsetName), brokerIP) {
-		t.Fatalf("partial DNS failure dropped cached IP %q", brokerIP)
-	}
-	dnsFailHost = ""
-
-	// 6. ipset swap failure returns error and keeps last FEXT_CLOUD state intact.
-	ipsetSt.mu.Lock()
-	ipsetSt.failOp = "swap"
-	ipsetSt.mu.Unlock()
-	prevSet := ipsetSt.snapshot(FextCloudIpsetName)
-	if err := op.SyncKeenDNSCloud(context.Background(), true); err == nil {
-		t.Fatal("expected error on ipset swap failure")
-	}
-	if !equalStringSlices(ipsetSt.snapshot(FextCloudIpsetName), prevSet) || ipsetSt.hasSet(fextCloudStagingIpsetName) {
-		t.Fatal("ipset swap error left staging set behind or corrupted FEXT_CLOUD")
-	}
-
-	// 7. Advancing beyond stale TTL on a clean sync retires expired dynamic IP (relayIP).
-	brokerIP = "95.213.212.202"
-	now = now.Add(31 * time.Minute)
-	if err := op.SyncKeenDNSCloud(context.Background(), true); err != nil {
-		t.Fatalf("clean post-TTL sync failed: %v", err)
-	}
-	finalSet := ipsetSt.snapshot(FextCloudIpsetName)
-	if slices.Contains(finalSet, relayIP) {
-		t.Fatalf("expected expired relay IP %q to be pruned after stale TTL", relayIP)
-	}
-	if !slices.Contains(finalSet, brokerIP) {
-		t.Fatalf("expected fresh broker IP %q in %v", brokerIP, finalSet)
-	}
-}
-
-func TestKeenDNSAndXHTTPMatrix_ConnmarkSaveRestoreDisableAndReenable(t *testing.T) {
-	iptSt := newFakeIptablesState()
-	ipsetSt := newFakeIpsetState(iptSt)
-	SetExtIptablesRunner(iptSt.runner)
-	defer SetExtIptablesRunner(nil)
-	SetExtIpsetRunner(ipsetSt.runner)
-	defer SetExtIpsetRunner(nil)
-	InvalidateOutputRoutingCache()
-	defer InvalidateOutputRoutingCache()
-	defer SetExtDNSLookupIPv4(nil)
-
-	SetExtDNSLookupIPv4(func(_ context.Context, _ string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("95.213.212.111")}, nil
-	})
-
-	op := NewOperator(Options{ConfigDir: t.TempDir(), InboundPort: 1099})
-	op.SetKeenCloudProvider(func(_ context.Context) (KeenCloudRelaySnapshot, error) {
-		return KeenCloudRelaySnapshot{Enabled: true, RelayIPs: []string{"91.92.241.111"}}, nil
-	})
 	var groupsMu sync.Mutex
 	groups := []Group{{ID: "22223333", Name: "XHTTPGroup", Interface: []string{"tunvless0"}, Enable: true}}
 	srv := startMockRunningFircServer(t, op, &groupsMu, &groups, iptSt)
 	defer srv.Close()
-
-	saveMarkRule := fircSaveMarkRule
-	restoreMarkRule := fircRestoreMarkRule
-	kdJumpRule := fircNewFlowMatch + " -j FEXT_" + KeenDNSGroupID
-	kdUDPJumpRule := fircUnmarkedUDPMatch + " -j FEXT_" + KeenDNSGroupID
-	cloudIpsetRule := "-m set --match-set " + FextCloudIpsetName + " dst " + fircNewFlowMatch + " -j MARK --set-xmark 0x40010000/0x40ff0000"
-	cloudUDPSetRule := "-p udp -m set --match-set " + FextCloudIpsetName + " dst " + fircOrigUnmarkedMatch + " -j MARK --set-xmark 0x40010000/0x40ff0000"
-	staticCIDRRule := "-d 185.162.93.0/24 " + fircNewFlowMatch + " -j MARK --set-xmark 0x40010000/0x40ff0000"
-
-	// A. KeenDNS ON, XHTTP OFF -> CONNMARK --restore-mark and --save-mark with exact mask 0x40ff0000 MUST be present.
-	if _, err := op.ApplyExtConfig(context.Background(), ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{Enabled: true, Interfaces: []string{"tunvless0"}},
-	}); err != nil {
-		t.Fatalf("KD=on/XHTTP=off ApplyExtConfig failed: %v", err)
-	}
-
+	// Группы не меняются, PUT в fircd не уходит: цепочки группы — как их уже держит fircd.
 	iptSt.mu.Lock()
-	kdChain := append([]string(nil), iptSt.mangleChain["FEXT_"+KeenDNSGroupID]...)
-	outRules := append([]string(nil), iptSt.mangleChain["FEXT_OUT"]...)
-	iptSt.mu.Unlock()
-	if !slices.Contains(kdChain, cloudIpsetRule) {
-		t.Fatalf("FEXT_c100d001 missing FEXT_CLOUD match rule: %v", kdChain)
-	}
-	if !slices.Contains(kdChain, cloudUDPSetRule) {
-		t.Fatalf("FEXT_c100d001 missing FEXT_CLOUD unmarked UDP rule: %v", kdChain)
-	}
-	if !slices.Contains(kdChain, staticCIDRRule) {
-		t.Fatalf("FEXT_c100d001 missing static CIDR NEW match rule: %v", kdChain)
-	}
-	wantKDOnlyOut := []string{restoreMarkRule, kdJumpRule, kdUDPJumpRule, saveMarkRule}
-	if !equalStringSlices(outRules, wantKDOnlyOut) {
-		t.Fatalf("KD=on/XHTTP=off FEXT_OUT mismatch:\ngot:  %v\nwant: %v", outRules, wantKDOnlyOut)
-	}
-
-	// B. KeenDNS ON, XHTTP ON -> restore -> KeenDNS -> XHTTP -> save order in FEXT_OUT.
-	if _, err := op.ApplyExtConfig(context.Background(), ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{Enabled: true, Interfaces: []string{"tunvless0"}},
-		ServerRouting: ServerRoutingConfig{
-			EnabledServers:   []string{"vless_xhttp_server"},
-			VlessXhttpServer: true,
-		},
-	}); err != nil {
-		t.Fatalf("KD=on/XHTTP=on ApplyExtConfig failed: %v", err)
-	}
-	iptSt.mu.Lock()
-	outBoth := append([]string(nil), iptSt.mangleChain["FEXT_OUT"]...)
-	iptSt.mu.Unlock()
-	if len(outBoth) < 5 || outBoth[0] != restoreMarkRule || outBoth[1] != kdJumpRule || outBoth[len(outBoth)-1] != saveMarkRule {
-		t.Fatalf("KD=on/XHTTP=on FEXT_OUT unexpected: %v", outBoth)
-	}
-
-	// C. Disable KeenDNS while XHTTP stays ON -> jump removed first, FEXT_c100d001 flushed, FEXT_CLOUD destroyed, XHTTP intact.
-	if _, err := op.ApplyExtConfig(context.Background(), ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{Enabled: false, Interfaces: []string{"tunvless0"}},
-		ServerRouting: ServerRoutingConfig{
-			EnabledServers:   []string{"vless_xhttp_server"},
-			VlessXhttpServer: true,
-		},
-	}); err != nil {
-		t.Fatalf("KD=off/XHTTP=on ApplyExtConfig failed: %v", err)
-	}
-	if ipsetSt.hasSet(FextCloudIpsetName) {
-		t.Fatal("expected FEXT_CLOUD destroyed when KeenDNS disabled")
-	}
-	iptSt.mu.Lock()
-	_, kdChainStillExists := iptSt.mangleChain["FEXT_"+KeenDNSGroupID]
-	outXhttpOnly := append([]string(nil), iptSt.mangleChain["FEXT_OUT"]...)
-	xhttpGrp := append([]string(nil), iptSt.mangleChain["FEXT_22223333"]...)
-	iptSt.mu.Unlock()
-	if kdChainStillExists {
-		t.Fatal("expected FEXT_c100d001 deleted on KeenDNS disable")
-	}
-	if slices.Contains(outXhttpOnly, kdJumpRule) || len(xhttpGrp) == 0 || outXhttpOnly[0] != restoreMarkRule || outXhttpOnly[len(outXhttpOnly)-1] != saveMarkRule {
-		t.Fatalf("XHTTP rules broken after KeenDNS disable: FEXT_OUT=%v FEXT_22223333=%v", outXhttpOnly, xhttpGrp)
-	}
-
-	// D. Re-enable KeenDNS (with XHTTP on) -> cleanly restores FEXT_CLOUD, FEXT_c100d001, and FEXT_OUT restore+jump.
-	if _, err := op.ApplyExtConfig(context.Background(), ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{Enabled: true, Interfaces: []string{"tunvless0"}},
-		ServerRouting: ServerRoutingConfig{
-			EnabledServers:   []string{"vless_xhttp_server"},
-			VlessXhttpServer: true,
-		},
-	}); err != nil {
-		t.Fatalf("re-enable KeenDNS failed: %v", err)
-	}
-	if !ipsetSt.hasSet(FextCloudIpsetName) {
-		t.Fatal("expected FEXT_CLOUD recreated on KeenDNS re-enable")
-	}
-	iptSt.mu.Lock()
-	outReenabled := append([]string(nil), iptSt.mangleChain["FEXT_OUT"]...)
-	kdChainReenabled := append([]string(nil), iptSt.mangleChain["FEXT_"+KeenDNSGroupID]...)
-	iptSt.mu.Unlock()
-	if len(outReenabled) < 5 || outReenabled[0] != restoreMarkRule || outReenabled[1] != kdJumpRule || !slices.Contains(kdChainReenabled, cloudIpsetRule) {
-		t.Fatalf("KeenDNS restore failed: out=%v chain=%v", outReenabled, kdChainReenabled)
-	}
-}
-
-func TestKeenDNSWatchdog_ManualDisableAndContextCancellation(t *testing.T) {
-	iptSt := newFakeIptablesState()
-	ipsetSt := newFakeIpsetState(iptSt)
-	SetExtIptablesRunner(iptSt.runner)
-	defer SetExtIptablesRunner(nil)
-	SetExtIpsetRunner(ipsetSt.runner)
-	defer SetExtIpsetRunner(nil)
-	InvalidateOutputRoutingCache()
-	defer InvalidateOutputRoutingCache()
-	defer SetExtDNSLookupIPv4(nil)
-
-	var fakeNow atomic.Int64
-	fakeNow.Store(time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC).Unix())
-	setExtCloudNow(func() time.Time { return time.Unix(fakeNow.Load(), 0) })
-	defer setExtCloudNow(nil)
-
-	var providerCalls atomic.Int32
-	inFlightEntered := make(chan struct{}, 1)
-	releaseInFlight := make(chan struct{})
-	op := NewOperator(Options{ConfigDir: t.TempDir(), InboundPort: 1099})
-	op.SetKeenCloudProvider(func(ctx context.Context) (KeenCloudRelaySnapshot, error) {
-		if providerCalls.Add(1) == 1 {
-			select {
-			case inFlightEntered <- struct{}{}:
-			default:
-			}
-			select {
-			case <-ctx.Done():
-				return KeenCloudRelaySnapshot{}, ctx.Err()
-			case <-releaseInFlight:
-			}
-		}
-		fakeNow.Add(int64((keenCloudSyncInterval + 10*time.Second) / time.Second))
-		return KeenCloudRelaySnapshot{Enabled: true, RelayIPs: []string{"91.92.241.77"}}, nil
-	})
-	SetExtDNSLookupIPv4(func(_ context.Context, _ string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("95.213.212.12")}, nil
-	})
-
-	// 1. Mid-flight context cancellation aborts sync before creating/swapping FEXT_CLOUD.
-	cancelCtx, cancel := context.WithCancel(context.Background())
-	syncErrCh := make(chan error, 1)
-	go func() {
-		syncErrCh <- op.SyncKeenDNSCloud(cancelCtx, true)
-	}()
-	<-inFlightEntered
-	cancel()
-	if err := <-syncErrCh; !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled on aborted sync, got %v", err)
-	}
-	if ipsetSt.hasSet(FextCloudIpsetName) {
-		t.Fatal("aborted sync must not create FEXT_CLOUD")
-	}
-	close(releaseInFlight)
-	op.clearKeenDNSCloudSyncState()
-
-	// 2. Start watchdog with KeenDNS enabled, wait for at least two periodic watchdog syncs,
-	// then invoke StopByUser -> watchdog must stop and issue 0 further RCI calls.
-	var groupsMu sync.Mutex
-	groups := []Group{{ID: KeenDNSGroupID, Name: "KD", Interface: []string{"tunvless0"}, Enable: true}}
-	srv := startMockRunningFircServer(t, op, &groupsMu, &groups, iptSt)
-	defer srv.Close()
-
-	if err := op.SaveExtConfig(ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{Enabled: true, Interfaces: []string{"tunvless0"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	op.SetLifecycleHooks(func(context.Context) error { return nil }, func(context.Context) error { srv.Close(); return nil })
-
-	op.startExtWatchdog(10 * time.Millisecond)
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) && providerCalls.Load() < 3 {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if providerCalls.Load() < 3 {
-		t.Fatalf("expected watchdog to invoke KeenCloudProvider >=2 times after initial cancel (total >=3), got %d calls", providerCalls.Load())
-	}
-
-	if err := op.StopByUser(context.Background()); err != nil {
-		t.Fatalf("StopByUser: %v", err)
-	}
-	callsAtStop := providerCalls.Load()
-	time.Sleep(80 * time.Millisecond)
-	if after := providerCalls.Load(); after != callsAtStop {
-		t.Fatalf("watchdog continued running after StopByUser: calls went from %d to %d", callsAtStop, after)
-	}
-	if err := op.SyncKeenDNSCloud(context.Background(), true); !errors.Is(err, ErrManuallyDisabled) {
-		t.Fatalf("expected ErrManuallyDisabled from direct sync after StopByUser, got %v", err)
-	}
-}
-
-func TestKeenDNSTeardown_PreservesForeignResourcesAndIdempotent(t *testing.T) {
-	iptSt := newFakeIptablesState()
-	ipsetSt := newFakeIpsetState(iptSt)
-	SetExtIptablesRunner(iptSt.runner)
-	defer SetExtIptablesRunner(nil)
-	SetExtIpsetRunner(ipsetSt.runner)
-	defer SetExtIpsetRunner(nil)
-	InvalidateOutputRoutingCache()
-	defer InvalidateOutputRoutingCache()
-	defer SetExtDNSLookupIPv4(nil)
-
-	SetExtDNSLookupIPv4(func(_ context.Context, _ string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("95.213.212.66")}, nil
-	})
-
-	// Pre-populate foreign ipsets, foreign chains/marks, and a legacy AWGM-CLOUD rule in FEXT_c100d001.
-	ipsetSt.mu.Lock()
-	ipsetSt.sets["AWGM-CLOUD"] = map[string]bool{"198.51.100.77": true}
-	ipsetSt.sets["AWGM-BYPASS"] = map[string]bool{"8.8.8.8": true}
-	ipsetSt.mu.Unlock()
-
-	iptSt.mu.Lock()
-	iptSt.mangleChain["FOREIGN_CHAIN"] = []string{"-d 198.51.100.1/32 -j MARK --set-xmark 0x1234/0xffff"}
-	iptSt.mangleChain["OUTPUT"] = []string{"-j FOREIGN_CHAIN"}
-	iptSt.mangleChain["FEXT_"+KeenDNSGroupID] = []string{
-		"-m set --match-set AWGM-CLOUD dst -j MARK --set-xmark 0x40010000/0x40ff0000",
-	}
+	iptSt.mangleChain["FIRC_22223333"] = []string{"-m set --match-set firc_22223333 dst -j FIRC_22223333D"}
+	iptSt.mangleChain["FIRC_22223333D"] = []string{"-j MARK --set-xmark 0x40020000/0x40ff0000"}
 	iptSt.mu.Unlock()
 
-	op := NewOperator(Options{ConfigDir: t.TempDir(), InboundPort: 1099})
-	op.SetKeenCloudProvider(func(_ context.Context) (KeenCloudRelaySnapshot, error) {
-		return KeenCloudRelaySnapshot{Enabled: true, RelayIPs: []string{"91.92.241.66"}}, nil
-	})
-	var groupsMu sync.Mutex
-	groups := []Group{}
-	srv := startMockRunningFircServer(t, op, &groupsMu, &groups, iptSt)
-	defer srv.Close()
-
-	// Reconcile while KeenDNS enabled -> migrates FEXT_c100d001 away from legacy AWGM-CLOUD to FEXT_CLOUD without touching AWGM-CLOUD.
-	if _, err := op.ApplyExtConfig(context.Background(), ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{Enabled: true, Interfaces: []string{"tunvless0"}},
-	}); err != nil {
-		t.Fatalf("ApplyExtConfig enable failed: %v", err)
-	}
-	if !equalStringSlices(ipsetSt.snapshot("AWGM-CLOUD"), []string{"198.51.100.77"}) {
-		t.Fatalf("foreign AWGM-CLOUD mutated during FIRC reconcile: %v", ipsetSt.snapshot("AWGM-CLOUD"))
-	}
-
-	// Disable KeenDNS, then run cleanupExtNetfilterRules 3x -> idempotent and preserves foreign resources.
-	if _, err := op.ApplyExtConfig(context.Background(), ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{Enabled: false},
-	}); err != nil {
-		t.Fatalf("ApplyExtConfig disable failed: %v", err)
-	}
-	for i := 0; i < 3; i++ {
-		cleanupExtNetfilterRules(context.Background())
-		if err := teardownKeenDNSCloudChainAndSet(context.Background()); err != nil {
-			t.Fatalf("repeated teardown #%d failed: %v", i+1, err)
-		}
-	}
-
-	if ipsetSt.hasSet(FextCloudIpsetName) || ipsetSt.hasSet(fextCloudStagingIpsetName) {
-		t.Fatal("FIRC-owned cloud ipsets still present after cleanup")
-	}
-	if !equalStringSlices(ipsetSt.snapshot("AWGM-CLOUD"), []string{"198.51.100.77"}) {
-		t.Fatalf("foreign AWGM-CLOUD altered or destroyed: %v", ipsetSt.snapshot("AWGM-CLOUD"))
-	}
-	if !equalStringSlices(ipsetSt.snapshot("AWGM-BYPASS"), []string{"8.8.8.8"}) {
-		t.Fatalf("foreign AWGM-BYPASS altered or destroyed: %v", ipsetSt.snapshot("AWGM-BYPASS"))
-	}
-	iptSt.mu.Lock()
-	foreignChain := append([]string(nil), iptSt.mangleChain["FOREIGN_CHAIN"]...)
-	outputChain := append([]string(nil), iptSt.mangleChain["OUTPUT"]...)
-	_, fextKdStillPresent := iptSt.mangleChain["FEXT_"+KeenDNSGroupID]
-	iptSt.mu.Unlock()
-	if fextKdStillPresent {
-		t.Fatal("FEXT_c100d001 still present after cleanup")
-	}
-	if !equalStringSlices(foreignChain, []string{"-d 198.51.100.1/32 -j MARK --set-xmark 0x1234/0xffff"}) {
-		t.Fatalf("foreign chain modified: %v", foreignChain)
-	}
-	if !equalStringSlices(outputChain, []string{"-j FOREIGN_CHAIN"}) {
-		t.Fatalf("foreign OUTPUT jump removed: %v", outputChain)
-	}
-}
-
-func TestKeenDNSDisable_SerializesWithInFlightSyncWhileXHTTPActiveAndReenables(t *testing.T) {
-	iptSt := newFakeIptablesState()
-	ipsetSt := newFakeIpsetState(iptSt)
-	SetExtIptablesRunner(iptSt.runner)
-	defer SetExtIptablesRunner(nil)
-	SetExtIpsetRunner(ipsetSt.runner)
-	defer SetExtIpsetRunner(nil)
-	InvalidateOutputRoutingCache()
-	defer InvalidateOutputRoutingCache()
-	defer SetExtDNSLookupIPv4(nil)
-	defer setExtCloudNow(nil)
-
-	var fakeNow atomic.Int64
-	fakeNow.Store(time.Date(2026, 11, 14, 15, 0, 0, 0, time.UTC).Unix())
-	setExtCloudNow(func() time.Time { return time.Unix(fakeNow.Load(), 0) })
-
-	op := NewOperator(Options{ConfigDir: t.TempDir(), InboundPort: 1099})
-
-	var (
-		gateMu          sync.Mutex
-		blockProvider   bool
-		providerEntered chan struct{}
-		providerCtxDone chan struct{}
-		releaseProvider chan struct{}
-		relayIPToReturn = "91.92.241.201"
-
-		blockDNS   bool
-		dnsEntered chan struct{}
-		releaseDNS chan struct{}
-		dnsIPToRet = "95.213.212.201"
-	)
-
-	op.SetKeenCloudProvider(func(rciCtx context.Context) (KeenCloudRelaySnapshot, error) {
-		gateMu.Lock()
-		blk := blockProvider
-		entered := providerEntered
-		ctxDone := providerCtxDone
-		rel := releaseProvider
-		ip := relayIPToReturn
-		if blk {
-			blockProvider = false
-		}
-		gateMu.Unlock()
-
-		if blk {
-			close(entered)
-			select {
-			case <-rciCtx.Done():
-				close(ctxDone)
-			case <-time.After(3 * time.Second):
-			}
-			<-rel
-		}
-		return KeenCloudRelaySnapshot{Enabled: true, RelayIPs: []string{ip}}, nil
-	})
-
-	SetExtDNSLookupIPv4(func(_ context.Context, host string) ([]netip.Addr, error) {
-		gateMu.Lock()
-		blk := blockDNS && host == "broker.keenetic.cloud"
-		entered := dnsEntered
-		rel := releaseDNS
-		ip := dnsIPToRet
-		if blk {
-			blockDNS = false
-		}
-		gateMu.Unlock()
-
-		if blk {
-			close(entered)
-			<-rel
-		}
-		return []netip.Addr{netip.MustParseAddr(ip)}, nil
-	})
-
-	var groupsMu sync.Mutex
-	groups := []Group{{ID: "22223333", Name: "XHTTPGroup", Interface: []string{"tunvless0"}, Enable: true}}
-	srv := startMockRunningFircServer(t, op, &groupsMu, &groups, iptSt)
-	defer srv.Close()
-
-	saveMarkRule := "-m mark --mark 0x40000000/0x40000000 -j CONNMARK --save-mark --nfmask 0x40ff0000 --ctmask 0x40ff0000"
-	xhttpCfg := ServerRoutingConfig{
+	xhttpOn := ExtConfig{ServerRouting: ServerRoutingConfig{
 		EnabledServers:   []string{"vless_xhttp_server"},
 		VlessXhttpServer: true,
-	}
-	cfgEnabled := ExtConfig{
-		KeenDNSCloud:  KeenDNSCloudConfig{Enabled: true, Interfaces: []string{"tunvless0"}},
-		ServerRouting: xhttpCfg,
-	}
-	cfgDisabled := ExtConfig{
-		KeenDNSCloud:  KeenDNSCloudConfig{Enabled: false, Interfaces: []string{"tunvless0"}},
-		ServerRouting: xhttpCfg,
-	}
-
-	assertXHTTPIntactKDDisabled := func(stage string) {
+	}}
+	assertXHTTPOut := func(stage string) {
 		t.Helper()
-		if ipsetSt.hasSet(FextCloudIpsetName) || ipsetSt.hasSet(fextCloudStagingIpsetName) {
-			t.Fatalf("%s: expected FEXT_CLOUD and FEXT_CLOUD_TMP absent", stage)
-		}
 		iptSt.mu.Lock()
-		_, kdChainExists := iptSt.mangleChain["FEXT_"+KeenDNSGroupID]
-		outRules := append([]string(nil), iptSt.mangleChain["FEXT_OUT"]...)
-		xhttpChain := append([]string(nil), iptSt.mangleChain["FEXT_22223333"]...)
+		out := append([]string(nil), iptSt.mangleChain["FEXT_OUT"]...)
+		grp := append([]string(nil), iptSt.mangleChain["FEXT_22223333"]...)
+		hook := slices.Contains(iptSt.mangleChain["OUTPUT"], "-j FEXT_OUT")
 		iptSt.mu.Unlock()
-		if kdChainExists {
-			t.Fatalf("%s: expected FEXT_%s deleted", stage, KeenDNSGroupID)
-		}
-		for _, r := range outRules {
-			if strings.Contains(r, "-j FEXT_"+KeenDNSGroupID) {
-				t.Fatalf("%s: unexpected jump to FEXT_%s in FEXT_OUT: %v", stage, KeenDNSGroupID, outRules)
-			}
-		}
-		hasXhttpJump := false
-		hasFakeIPMark := false
-		for _, r := range outRules {
-			if strings.Contains(r, "-j FEXT_22223333") {
-				hasXhttpJump = true
-			}
-			if strings.Contains(r, "-d 198.18.0.0/15 ") {
-				hasFakeIPMark = true
-			}
-		}
-		if !hasXhttpJump || !hasFakeIPMark || len(xhttpChain) == 0 || len(outRules) == 0 || outRules[len(outRules)-1] != saveMarkRule {
-			t.Fatalf("%s: XHTTP rules damaged after KeenDNS disable: FEXT_OUT=%v FEXT_22223333=%v", stage, outRules, xhttpChain)
-		}
-		lastErr, lastAt := op.keenDNSCloudStatus()
-		op.cloudStateMu.RLock()
-		setReady := op.cloudSetReady
-		op.cloudStateMu.RUnlock()
-		statusView := op.LoadExtConfigWithStatus(context.Background())
-		if lastErr != "" || lastAt != 0 || setReady || statusView.KeenDNSCloud.LastSyncError != "" || statusView.KeenDNSCloud.LastSyncAt != 0 {
-			t.Fatalf("%s: stale status published after disable: lastErr=%q lastAt=%d setReady=%v view=(%q,%d)",
-				stage, lastErr, lastAt, setReady, statusView.KeenDNSCloud.LastSyncError, statusView.KeenDNSCloud.LastSyncAt)
+		if !hook || len(grp) == 0 || len(out) < 3 || out[0] != fircRestoreMarkRule || out[len(out)-1] != fircSaveMarkRule {
+			t.Fatalf("%s: XHTTP output routing broken: hook=%v FEXT_OUT=%v FEXT_22223333=%v", stage, hook, out, grp)
 		}
 	}
 
-	// 1. Initial enable of KeenDNS + XHTTP.
-	res1, err := op.ApplyExtConfig(context.Background(), cfgEnabled)
-	if err != nil {
-		t.Fatalf("initial ApplyExtConfig enable failed: %v", err)
+	// A. XHTTP ON -> restore first, save last, group mirror chain populated, OUTPUT hook present.
+	if _, err := op.ApplyExtConfig(context.Background(), xhttpOn); err != nil {
+		t.Fatalf("XHTTP=on ApplyExtConfig failed: %v", err)
 	}
-	if res1.KeenDNSCloud.LastSyncAt == 0 || res1.KeenDNSCloud.LastSyncError != "" || !ipsetSt.hasSet(FextCloudIpsetName) {
-		t.Fatalf("initial enable incomplete: res=(%q,%d) hasSet=%v",
-			res1.KeenDNSCloud.LastSyncError, res1.KeenDNSCloud.LastSyncAt, ipsetSt.hasSet(FextCloudIpsetName))
-	}
+	assertXHTTPOut("enable")
 
-	// 2. Start in-flight watchdog tick, block inside KeenCloudRelayProvider on a channel,
-	// disable KeenDNS (keeping XHTTP enabled), wait for disable to return, then release provider
-	// with a non-error snapshot and verify zero late ipset/iptables/status writes.
-	fakeNow.Add(int64((keenCloudSyncInterval + 10*time.Second) / time.Second))
-	gateMu.Lock()
-	blockProvider = true
-	providerEntered = make(chan struct{})
-	providerCtxDone = make(chan struct{})
-	releaseProvider = make(chan struct{})
-	relayIPToReturn = "91.92.241.202"
-	gateMu.Unlock()
-
-	tickDone := make(chan struct{})
-	go func() {
-		op.runExtWatchdogTick(context.Background())
-		close(tickDone)
-	}()
-	<-providerEntered
-
-	resOff, err := op.ApplyExtConfig(context.Background(), cfgDisabled)
-	if err != nil {
-		t.Fatalf("ApplyExtConfig disable while provider blocked failed: %v", err)
-	}
-	if resOff.KeenDNSCloud.LastSyncAt != 0 || resOff.KeenDNSCloud.LastSyncError != "" {
-		t.Fatalf("expected cleared status from ApplyExtConfig disable, got (%q, %d)",
-			resOff.KeenDNSCloud.LastSyncError, resOff.KeenDNSCloud.LastSyncAt)
-	}
-	select {
-	case <-providerCtxDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("expected disabling KeenDNS to cancel in-flight provider context promptly")
-	}
-
-	assertXHTTPIntactKDDisabled("right-after-disable")
-	ipsetSt.resetOps()
-
-	close(releaseProvider)
-	select {
-	case <-tickDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("in-flight watchdog tick did not exit after releasing provider")
-	}
-
-	if lateOps := ipsetSt.opsSnapshot(); len(lateOps) != 0 {
-		t.Fatalf("unexpected late ipset operations after KeenDNS disable: %v", lateOps)
-	}
-	assertXHTTPIntactKDDisabled("after-provider-release")
-
-	// 3. Repeat race with blocking inside DNS lookup (post-provider) so stale resolved results
-	// also cannot create/swap FEXT_CLOUD, mutate FEXT_OUT, or publish status after disable.
-	if _, err := op.ApplyExtConfig(context.Background(), cfgEnabled); err != nil {
-		t.Fatalf("re-enable before DNS race failed: %v", err)
-	}
-	fakeNow.Add(int64((keenCloudSyncInterval + 10*time.Second) / time.Second))
-	gateMu.Lock()
-	blockDNS = true
-	dnsEntered = make(chan struct{})
-	releaseDNS = make(chan struct{})
-	relayIPToReturn = "91.92.241.203"
-	dnsIPToRet = "95.213.212.203"
-	gateMu.Unlock()
-
-	dnsTickDone := make(chan struct{})
-	go func() {
-		op.runExtWatchdogTick(context.Background())
-		close(dnsTickDone)
-	}()
-	<-dnsEntered
-
-	if _, err := op.ApplyExtConfig(context.Background(), cfgDisabled); err != nil {
-		t.Fatalf("ApplyExtConfig disable during DNS resolve failed: %v", err)
-	}
-	assertXHTTPIntactKDDisabled("right-after-dns-disable")
-	ipsetSt.resetOps()
-
-	close(releaseDNS)
-	select {
-	case <-dnsTickDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("in-flight DNS watchdog tick did not exit after releasing DNS")
-	}
-
-	if lateOps := ipsetSt.opsSnapshot(); len(lateOps) != 0 {
-		t.Fatalf("unexpected late ipset operations after DNS release post-disable: %v", lateOps)
-	}
-	assertXHTTPIntactKDDisabled("after-dns-release")
-
-	// 4. Directly verify stale ExtConfig generation guard drops an outdated ExtConfig pass under netfilterMu.
-	staleGen := op.currentExtConfigGen() - 1
-	staleNfGen := extNetfilterGen.Load() - 1
-	_ = op.reconcileExtNetfilterLockedWithCfgGen(context.Background(), cfgEnabled, groups, staleNfGen, staleGen, true, true)
-	assertXHTTPIntactKDDisabled("after-stale-cfgGen-reconcile")
-
-	// 5. Re-enable KeenDNS cleanly recreates FEXT_CLOUD, FEXT_c100d001, -j FEXT_c100d001, and LastSyncAt > 0.
-	gateMu.Lock()
-	relayIPToReturn = "91.92.241.204"
-	dnsIPToRet = "95.213.212.204"
-	gateMu.Unlock()
-	fakeNow.Add(5)
-
-	resReenable, err := op.ApplyExtConfig(context.Background(), cfgEnabled)
-	if err != nil {
-		t.Fatalf("final re-enable ApplyExtConfig failed: %v", err)
-	}
-	if resReenable.KeenDNSCloud.LastSyncAt == 0 || resReenable.KeenDNSCloud.LastSyncError != "" {
-		t.Fatalf("expected clean LastSyncAt > 0 after re-enable, got err=%q at=%d",
-			resReenable.KeenDNSCloud.LastSyncError, resReenable.KeenDNSCloud.LastSyncAt)
-	}
-	if !ipsetSt.hasSet(FextCloudIpsetName) || ipsetSt.hasSet(fextCloudStagingIpsetName) {
-		t.Fatalf("expected FEXT_CLOUD present and FEXT_CLOUD_TMP absent after re-enable, hasCloud=%v hasTmp=%v",
-			ipsetSt.hasSet(FextCloudIpsetName), ipsetSt.hasSet(fextCloudStagingIpsetName))
-	}
-	gotSet := ipsetSt.snapshot(FextCloudIpsetName)
-	if !slices.Contains(gotSet, "91.92.241.204") || !slices.Contains(gotSet, "95.213.212.204") {
-		t.Fatalf("FEXT_CLOUD missing expected re-enabled entries in %v", gotSet)
+	// B. XHTTP OFF -> OUTPUT hook removed, FEXT_OUT emptied.
+	if _, err := op.ApplyExtConfig(context.Background(), ExtConfig{}); err != nil {
+		t.Fatalf("XHTTP=off ApplyExtConfig failed: %v", err)
 	}
 	iptSt.mu.Lock()
-	outReenabled := append([]string(nil), iptSt.mangleChain["FEXT_OUT"]...)
-	kdChainReenabled := append([]string(nil), iptSt.mangleChain["FEXT_"+KeenDNSGroupID]...)
+	outOff := append([]string(nil), iptSt.mangleChain["FEXT_OUT"]...)
+	hookOff := slices.Contains(iptSt.mangleChain["OUTPUT"], "-j FEXT_OUT")
 	iptSt.mu.Unlock()
-	if len(outReenabled) < 2 || outReenabled[0] != fircRestoreMarkRule || !strings.Contains(outReenabled[1], "-j FEXT_"+KeenDNSGroupID) || outReenabled[len(outReenabled)-1] != saveMarkRule {
-		t.Fatalf("unexpected FEXT_OUT after KeenDNS re-enable matrix: %v", outReenabled)
+	if hookOff || len(outOff) != 0 {
+		t.Fatalf("XHTTP=off must drop output routing: hook=%v FEXT_OUT=%v", hookOff, outOff)
 	}
-	cloudIpsetRule := "-m set --match-set " + FextCloudIpsetName + " dst " + fircNewFlowMatch + " -j MARK --set-xmark 0x40010000/0x40ff0000"
-	if !slices.Contains(kdChainReenabled, cloudIpsetRule) {
-		t.Fatalf("FEXT_%s missing FEXT_CLOUD rule after re-enable: %v", KeenDNSGroupID, kdChainReenabled)
+
+	// C. XHTTP ON again -> rules restored.
+	if _, err := op.ApplyExtConfig(context.Background(), xhttpOn); err != nil {
+		t.Fatalf("XHTTP re-enable ApplyExtConfig failed: %v", err)
 	}
+	assertXHTTPOut("re-enable")
 }
 
 func TestCutoverBarrier_RetentionAndRecovery(t *testing.T) {
@@ -1955,149 +1188,6 @@ func TestPoolRejectAndFextChainTeardown_OwnershipVsManualStop(t *testing.T) {
 	}
 }
 
-func TestSyncGroupsWithExt_KeenDNSCheckMode(t *testing.T) {
-	singleOff := buildKeenDNSGroup([]string{"tunvless0"}, false)
-	if singleOff.Check == nil || singleOff.Check.Mode != "none" {
-		t.Fatalf("single-iface KeenDNS group (check off) should set Check.Mode=none, got %+v", singleOff.Check)
-	}
-	singleOn := buildKeenDNSGroup([]string{"tunvless0"}, true)
-	if singleOn.Check == nil || singleOn.Check.Mode != "none" {
-		t.Fatalf("single-iface KeenDNS group (check on) should set Check.Mode=none, got %+v", singleOn.Check)
-	}
-
-	// Default (CloudHealthCheck=false): multi-iface group uses standard fallback liveness (Check.Mode == "none").
-	multiDefault := buildKeenDNSGroup([]string{"eth3", "tunvless0"}, false)
-	if multiDefault.Check == nil || multiDefault.Check.Mode != "none" {
-		t.Fatalf("default multi-iface KeenDNS group (CloudHealthCheck=false) must set Check.Mode=none, got %+v", multiDefault.Check)
-	}
-
-	// Opt-in (CloudHealthCheck=true): multi-iface group enables keendns check.
-	multi := buildKeenDNSGroup([]string{"eth3", "tunvless0"}, true)
-	if multi.Check == nil || multi.Check.Mode != "keendns" || multi.Check.TimeoutMs != 5000 {
-		t.Fatalf("opt-in multi-iface KeenDNS group must set mode=keendns timeoutMs=5000, got %+v", multi.Check)
-	}
-
-	// Sync with CloudHealthCheck=false on group with Check.Mode=none or Check=nil should report changed=false.
-	_, defaultChanged := syncGroupsWithExt([]Group{multiDefault}, ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{
-			Enabled:    true,
-			Interfaces: []string{"eth3", "tunvless0"},
-		},
-	})
-	if defaultChanged {
-		t.Fatal("expected syncGroupsWithExt to keep Check.Mode=none and report changed=false when CloudHealthCheck=false")
-	}
-
-	multiNilCheck := multiDefault
-	multiNilCheck.Check = nil
-	_, nilCheckChanged := syncGroupsWithExt([]Group{multiNilCheck}, ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{
-			Enabled:    true,
-			Interfaces: []string{"eth3", "tunvless0"},
-		},
-	})
-	if nilCheckChanged {
-		t.Fatal("expected syncGroupsWithExt to report changed=false when live group has Check=nil and CloudHealthCheck=false")
-	}
-
-	// Simulate enabling strict KeenDNS healthcheck on an existing 2-iface group.
-	updated, changed := syncGroupsWithExt([]Group{multiDefault}, ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{
-			Enabled:          true,
-			CloudHealthCheck: true,
-			Interfaces:       []string{"eth3", "tunvless0"},
-		},
-	})
-	if !changed {
-		t.Fatal("expected syncGroupsWithExt to mark changed when enabling CloudHealthCheck on multi-iface KeenDNS group")
-	}
-	if len(updated) != 1 || updated[0].Check == nil || updated[0].Check.Mode != "keendns" {
-		t.Fatalf("unexpected upgraded KeenDNS group: %+v", updated)
-	}
-
-	// Second sync with identical CloudHealthCheck=true should report changed=false.
-	_, changedAgain := syncGroupsWithExt(updated, ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{
-			Enabled:          true,
-			CloudHealthCheck: true,
-			Interfaces:       []string{"eth3", "tunvless0"},
-		},
-	})
-	if changedAgain {
-		t.Fatal("expected idempotent syncGroupsWithExt to report changed=false when keendns check already present")
-	}
-
-	// Disabling CloudHealthCheck sets Check.Mode="none", marks changed=true, and marshals explicit check field.
-	downgraded, downgradedChanged := syncGroupsWithExt(updated, ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{
-			Enabled:          true,
-			CloudHealthCheck: false,
-			Interfaces:       []string{"eth3", "tunvless0"},
-		},
-	})
-	if !downgradedChanged || len(downgraded) != 1 || downgraded[0].Check == nil || downgraded[0].Check.Mode != "none" {
-		t.Fatalf("expected disabling CloudHealthCheck to set Check.Mode=none and report changed=true, changed=%v group=%+v", downgradedChanged, downgraded)
-	}
-	rawDowngraded, err := json.Marshal(downgraded[0])
-	if err != nil {
-		t.Fatalf("json.Marshal(downgraded[0]): %v", err)
-	}
-	if !strings.Contains(string(rawDowngraded), `"check":{"mode":"none"}`) {
-		t.Fatalf("expected marshaled downgraded KeenDNS group to contain explicit \"check\":{\"mode\":\"none\"}, got %s", string(rawDowngraded))
-	}
-
-	// Verify my.keenetic.net and my.netcraze.net are excluded from c100d001 namespace rules
-	// and legacy keenetic.net / netcraze.net rules migrate cleanly.
-	var hasLegacyNet, hasCloudNet bool
-	for _, r := range multi.Rules {
-		if r.Type == "namespace" && (r.Rule == "keenetic.net" || r.Rule == "netcraze.net") {
-			hasLegacyNet = true
-		}
-		if r.Type == "namespace" && (r.Rule == "cloud.keenetic.net" || r.Rule == "cloud.netcraze.net") {
-			hasCloudNet = true
-		}
-	}
-	if hasLegacyNet || !hasCloudNet {
-		t.Fatalf("c100d001 rules must use cloud.keenetic.net/cloud.netcraze.net instead of broad *.net: legacy=%v cloud=%v", hasLegacyNet, hasCloudNet)
-	}
-	legacyGroup := buildKeenDNSGroup([]string{"eth3", "tunvless0"}, true)
-	for i := range legacyGroup.Rules {
-		if legacyGroup.Rules[i].Rule == "cloud.keenetic.net" {
-			legacyGroup.Rules[i].Rule = "keenetic.net"
-		}
-		if legacyGroup.Rules[i].Rule == "cloud.netcraze.net" {
-			legacyGroup.Rules[i].Rule = "netcraze.net"
-		}
-	}
-	migrated, migratedChanged := syncGroupsWithExt([]Group{legacyGroup}, ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{
-			Enabled:          true,
-			CloudHealthCheck: true,
-			Interfaces:       []string{"eth3", "tunvless0"},
-		},
-	})
-	if !migratedChanged || !keenDNSRulesEqual(migrated[0].Rules, multi.Rules) {
-		t.Fatalf("expected syncGroupsWithExt to migrate legacy keenetic.net/netcraze.net rules, changed=%v", migratedChanged)
-	}
-
-	// Explicit user-configured url check on c100d001 is preserved when CloudHealthCheck is false.
-	explicitURLGroup := buildKeenDNSGroup([]string{"eth3", "tunvless0"}, false)
-	explicitURLGroup.Check = &GroupCheck{Mode: "url", URL: "https://example.test/204"}
-	preserved, preservedChanged := syncGroupsWithExt([]Group{explicitURLGroup}, ExtConfig{
-		KeenDNSCloud: KeenDNSCloudConfig{
-			Enabled:          true,
-			CloudHealthCheck: false,
-			Interfaces:       []string{"eth3", "tunvless0"},
-		},
-	})
-	if preservedChanged {
-		t.Fatalf("expected syncGroupsWithExt to preserve explicit Check.Mode=url without marking changed")
-	}
-	if preserved[0].Check == nil || preserved[0].Check.Mode != "url" || preserved[0].Check.URL != "https://example.test/204" {
-		t.Fatalf("expected explicit url check preserved, got %+v", preserved[0].Check)
-	}
-}
-
 func TestSyncGroupsWithExt_ProxyGroupCheckNormalizationAndPropagation(t *testing.T) {
 	norm := normalizeExtConfig(ExtConfig{
 		ProxyGroups: []ProxyGroup{
@@ -2137,30 +1227,6 @@ func TestSyncGroupsWithExt_ProxyGroupCheckNormalizationAndPropagation(t *testing
 	}
 	if off := norm.ProxyGroups[3].Check; off == nil || off.Mode != "none" || off.URL != "" || off.TimeoutMs != 1234 {
 		t.Fatalf("unknown PG check mode must become none and keep thresholds, got %+v", off)
-	}
-
-	// KeenDNS inherits PG check when CloudHealthCheck is false, while CloudHealthCheck=true still enforces keendns.
-	kdFromPGExt := ExtConfig{
-		ProxyGroups: []ProxyGroup{{
-			ID:         "pg_kd",
-			Name:       "KeenDNS Chain",
-			Interfaces: []string{"eth3", "tunvless0"},
-			Check:      &GroupCheck{Mode: "url", URL: "https://cloud-probe.example/204"},
-		}},
-		KeenDNSCloud: KeenDNSCloudConfig{
-			Enabled:          true,
-			CloudHealthCheck: false,
-			ProxyGroupID:     "pg_kd",
-		},
-	}
-	groups, changed := syncGroupsWithExt(nil, kdFromPGExt)
-	if !changed || len(groups) != 1 || groups[0].Check == nil || groups[0].Check.Mode != "url" || groups[0].Check.URL != "https://cloud-probe.example/204" {
-		t.Fatalf("KeenDNS must inherit PG url check when CloudHealthCheck=false, got changed=%v groups=%+v", changed, groups)
-	}
-	kdFromPGExt.KeenDNSCloud.CloudHealthCheck = true
-	groups, changed = syncGroupsWithExt(groups, kdFromPGExt)
-	if !changed || groups[0].Check == nil || groups[0].Check.Mode != "keendns" || groups[0].Check.TimeoutMs != 5000 {
-		t.Fatalf("CloudHealthCheck=true must enforce mode=keendns, got changed=%v check=%+v", changed, groups[0].Check)
 	}
 
 	// Regular user routing groups inherit the linked PG.Check, while legacy nil Check and unrelated chains stay untouched.
@@ -2252,17 +1318,14 @@ func TestStageExtConfigOffline_OmittedProxyGroupCheckKeepsSaved(t *testing.T) {
 }
 
 func TestReconcileExtNetfilterStrictRetriesTransientFlush(t *testing.T) {
-	resetKeenCloudTestHooks(t)
+	resetExtRunnerHooks(t)
 	InvalidateOutputRoutingCache()
 
 	iptSt := newFakeIptablesState()
 	ipsetSt := newFakeIpsetState(iptSt)
 	iptSt.mu.Lock()
-	iptSt.mangleChain["FIRC_c100d001"] = []string{"-d 198.18.0.0/24 -j MARK --set-xmark 0x40010000/0x40ff0000"}
+	iptSt.mangleChain["FIRC_22223333"] = []string{"-d 198.18.0.0/24 -j MARK --set-xmark 0x40020000/0x40ff0000"}
 	iptSt.mu.Unlock()
-	ipsetSt.mu.Lock()
-	ipsetSt.sets[FextCloudIpsetName] = map[string]bool{"192.0.2.10/32": true}
-	ipsetSt.mu.Unlock()
 
 	var flushedOnce atomic.Bool
 	SetExtIptablesRunner(func(ctx context.Context, args ...string) ([]byte, error) {
@@ -2280,11 +1343,14 @@ func TestReconcileExtNetfilterStrictRetriesTransientFlush(t *testing.T) {
 
 	op := NewOperator(Options{ConfigDir: t.TempDir()})
 	var groupsMu sync.Mutex
-	groups := []Group{{ID: KeenDNSGroupID, Name: "KeenDNS", Interface: []string{"eth3", "tunvless1"}, Enable: true}}
+	groups := []Group{{ID: "22223333", Name: "XHTTPGroup", Interface: []string{"eth3", "tunvless1"}, Enable: true}}
 	srv := startMockRunningFircServer(t, op, &groupsMu, &groups, iptSt)
 	defer srv.Close()
 
-	extCfg := ExtConfig{KeenDNSCloud: KeenDNSCloudConfig{Enabled: true, Interfaces: []string{"eth3", "tunvless1"}}}
+	extCfg := ExtConfig{ServerRouting: ServerRoutingConfig{
+		EnabledServers:   []string{"vless_xhttp_server"},
+		VlessXhttpServer: true,
+	}}
 	if err := op.ReconcileExtNetfilterStrict(context.Background(), extCfg, groups); err != nil {
 		t.Fatalf("ReconcileExtNetfilterStrict failed after transient NDM flush: %v", err)
 	}
@@ -2299,18 +1365,18 @@ func TestReconcileExtNetfilterStrictRetriesTransientFlush(t *testing.T) {
 }
 
 func TestStopSweepsOrphanFircIpsetsAndReleasesFextFirst(t *testing.T) {
-	resetKeenCloudTestHooks(t)
+	resetExtRunnerHooks(t)
 	InvalidateOutputRoutingCache()
 
 	iptSt := newFakeIptablesState()
 	ipsetSt := newFakeIpsetState(iptSt)
 	iptSt.mu.Lock()
 	iptSt.mangleChain["OUTPUT"] = []string{"-j FEXT_OUT"}
-	iptSt.mangleChain["FEXT_OUT"] = []string{"-j FEXT_c100d001"}
-	iptSt.mangleChain["FEXT_c100d001"] = []string{"-m set --match-set FIRC_c100d001S4 dst -j MARK --set-xmark 0x40010000/0x40ff0000"}
+	iptSt.mangleChain["FEXT_OUT"] = []string{"-j FEXT_22223333"}
+	iptSt.mangleChain["FEXT_22223333"] = []string{"-m set --match-set FIRC_22223333S4 dst -j MARK --set-xmark 0x40010000/0x40ff0000"}
 	iptSt.mu.Unlock()
 	ipsetSt.mu.Lock()
-	ipsetSt.sets["FIRC_c100d001S4"] = map[string]bool{"95.213.212.50": true}
+	ipsetSt.sets["FIRC_22223333S4"] = map[string]bool{"192.0.2.50": true}
 	ipsetSt.sets["FIRC_orphanS6"] = map[string]bool{"192.0.2.1": true}
 	ipsetSt.sets["FOREIGN_SET"] = map[string]bool{"198.51.100.99": true}
 	ipsetSt.mu.Unlock()
@@ -2323,8 +1389,8 @@ func TestStopSweepsOrphanFircIpsetsAndReleasesFextFirst(t *testing.T) {
 	op.SetLifecycleHooks(
 		func(_ context.Context) error { return nil },
 		func(ctx context.Context) error {
-			// When fircd shuts down, FEXT_c100d001 must already be gone so destroying FIRC_c100d001S4 does not fail EBUSY.
-			_, stopDestroyErr = runExtIpset(ctx, "", "destroy", "FIRC_c100d001S4")
+			// When fircd shuts down, FEXT_22223333 must already be gone so destroying FIRC_22223333S4 does not fail EBUSY.
+			_, stopDestroyErr = runExtIpset(ctx, "", "destroy", "FIRC_22223333S4")
 			return nil
 		},
 	)
@@ -2333,85 +1399,16 @@ func TestStopSweepsOrphanFircIpsetsAndReleasesFextFirst(t *testing.T) {
 		t.Fatalf("Operator.Stop failed: %v", err)
 	}
 	if stopDestroyErr != nil {
-		t.Fatalf("fircd stopHook failed destroying FIRC_c100d001S4 (FEXT reference still held): %v", stopDestroyErr)
+		t.Fatalf("fircd stopHook failed destroying FIRC_22223333S4 (FEXT reference still held): %v", stopDestroyErr)
 	}
-	if ipsetSt.hasSet("FIRC_c100d001S4") {
-		t.Fatal("expected FIRC_c100d001S4 destroyed")
+	if ipsetSt.hasSet("FIRC_22223333S4") {
+		t.Fatal("expected FIRC_22223333S4 destroyed")
 	}
 	if ipsetSt.hasSet("FIRC_orphanS6") {
 		t.Fatal("expected orphan FIRC_orphanS6 swept after stop")
 	}
 	if !ipsetSt.hasSet("FOREIGN_SET") {
 		t.Fatal("FOREIGN_SET must not be modified by FIRC stop cleanup")
-	}
-}
-
-func TestKeenDNSCloudAgentResetOnSwitch(t *testing.T) {
-	resetKeenCloudTestHooks(t)
-	now := time.Unix(1700000000, 0)
-	setExtCloudNow(func() time.Time { return now })
-	defer setExtCloudNow(nil)
-
-	op := NewOperator(Options{ConfigDir: t.TempDir()})
-	var resets int
-	op.resetCloudAgentFn = func(context.Context) (int, error) {
-		resets++
-		return 1, nil
-	}
-
-	ctx := context.Background()
-	makeGroups := func(active string) []Group {
-		return []Group{{ID: KeenDNSGroupID, Enable: true, Active: active}}
-	}
-
-	// 1. First observation records baseline without resetting coalagent.
-	op.maybeResetCloudAgentOnKeenDNSSwitch(ctx, true, makeGroups("eth3"))
-	if resets != 0 {
-		t.Fatalf("first observation triggered reset (%d)", resets)
-	}
-
-	// 2. Empty Active (or transient group miss) preserves previous baseline without reset.
-	op.maybeResetCloudAgentOnKeenDNSSwitch(ctx, true, makeGroups(""))
-	op.maybeResetCloudAgentOnKeenDNSSwitch(ctx, true, makeGroups("eth3"))
-	if resets != 0 {
-		t.Fatalf("empty active caused spurious reset: %d", resets)
-	}
-
-	// 3. Failover eth3 -> tunvless1 triggers 1 reset.
-	op.maybeResetCloudAgentOnKeenDNSSwitch(ctx, true, makeGroups("tunvless1"))
-	if resets != 1 {
-		t.Fatalf("failover expected 1 reset, got %d", resets)
-	}
-
-	// 4. Failback inside 30s cooldown is deferred and fires once cooldown expires.
-	now = now.Add(10 * time.Second)
-	op.maybeResetCloudAgentOnKeenDNSSwitch(ctx, true, makeGroups("eth3"))
-	if resets != 1 {
-		t.Fatalf("switch inside 30s cooldown triggered early reset: %d", resets)
-	}
-	now = now.Add(21 * time.Second)
-	op.maybeResetCloudAgentOnKeenDNSSwitch(ctx, true, makeGroups("eth3"))
-	if resets != 2 {
-		t.Fatalf("deferred switch after cooldown expected 2 resets, got %d", resets)
-	}
-
-	// 5. Round-trip eth3 -> tunvless1 -> eth3 completely within cooldown triggers zero extra resets.
-	now = now.Add(5 * time.Second)
-	op.maybeResetCloudAgentOnKeenDNSSwitch(ctx, true, makeGroups("tunvless1"))
-	now = now.Add(5 * time.Second)
-	op.maybeResetCloudAgentOnKeenDNSSwitch(ctx, true, makeGroups("eth3"))
-	now = now.Add(25 * time.Second)
-	op.maybeResetCloudAgentOnKeenDNSSwitch(ctx, true, makeGroups("eth3"))
-	if resets != 2 {
-		t.Fatalf("round-trip inside cooldown triggered unexpected reset: %d", resets)
-	}
-
-	// 6. Disabling wantKeenDNS clears baseline so re-enable first sample does not reset.
-	op.maybeResetCloudAgentOnKeenDNSSwitch(ctx, false, nil)
-	now = now.Add(40 * time.Second)
-	op.maybeResetCloudAgentOnKeenDNSSwitch(ctx, true, makeGroups("tunvless1"))
-	if resets != 2 {
-		t.Fatalf("re-enable baseline sample triggered reset: %d", resets)
 	}
 }
 
@@ -2443,11 +1440,6 @@ func TestProxyGroupCheckIntervalSecPreservedAndPropagated(t *testing.T) {
 			},
 		},
 		GlobalTarget: "pg:pg1",
-		KeenDNSCloud: KeenDNSCloudConfig{
-			Enabled:          true,
-			ProxyGroupID:     "pg1",
-			CloudHealthCheck: true,
-		},
 		GroupLinks: map[string]string{
 			"abcd0001": "pg1",
 		},
@@ -2487,9 +1479,6 @@ func TestProxyGroupCheckIntervalSecPreservedAndPropagated(t *testing.T) {
 	if got := byID[globalGroupID].Check; got == nil || got.IntervalSec != 120 {
 		t.Fatalf("unexpected synced global group check: %+v", got)
 	}
-	if got := byID[KeenDNSGroupID].Check; got == nil || got.Mode != "keendns" || got.IntervalSec != 120 {
-		t.Fatalf("unexpected synced KeenDNS group check: %+v", got)
-	}
 
 	// A second pass over already synced groups must be a no-op (no reconcile churn).
 	if _, again := syncGroupsWithExt(synced, ext); again {
@@ -2521,22 +1510,6 @@ func TestGroupCheckBoundsClampedForEveryGroup(t *testing.T) {
 	}
 	if got := synced[0].Check; got.IntervalSec != 3600 || got.FailThreshold != 20 {
 		t.Fatalf("unexpected clamped manual check: %+v", got)
-	}
-}
-
-func TestKeenDNSCheckFollowsProxyGroupWithoutCloudHealthCheck(t *testing.T) {
-	ext := normalizeExtConfig(ExtConfig{
-		ProxyGroups: []ProxyGroup{{
-			ID:         "pg1",
-			Name:       "Primary",
-			Interfaces: []string{"tunvless0", "eth3"},
-			Check:      &GroupCheck{Mode: "url", URL: "https://example.com/204", IntervalSec: 45, FailThreshold: 3},
-		}},
-		KeenDNSCloud: KeenDNSCloudConfig{Enabled: true, ProxyGroupID: "pg1"},
-	})
-	got := resolveKeenDNSCheck(ext, []string{"tunvless0", "eth3"}, nil)
-	if got.Mode != "url" || got.IntervalSec != 45 || got.FailThreshold != 3 || got.URL != "https://example.com/204" {
-		t.Fatalf("expected KeenDNS check to follow the proxy group, got %+v", got)
 	}
 }
 

@@ -172,19 +172,6 @@ func TestDisable_ForeignFircWithoutSingbox(t *testing.T) {
 	}
 }
 
-func TestUplinkCatalog_ForeignFircTargetsHidden(t *testing.T) {
-	a, _, _, _ := newForeignFircApp(t, "firc")
-	list, err := a.uplinkCatalog(context.Background())
-	if err != nil {
-		t.Fatalf("каталог не должен сообщать о недоступности FIRC: %v", err)
-	}
-	for _, it := range list {
-		if it.Target.Engine == "firc" {
-			t.Errorf("цель стороннего firc в каталоге: %+v", it)
-		}
-	}
-}
-
 // Чей firc — неизвестно: старт не останавливает демон и не снимает правила —
 // работать может наш рантайм.
 func TestCompleteFircStartup_UnknownOwnerKeepsRuntime(t *testing.T) {

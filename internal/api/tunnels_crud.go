@@ -622,13 +622,9 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 	if routeChanged {
 		stateInfo := h.svc.GetState(ctx, id)
 		if stateInfo.State == tunnel.StateRunning {
-			release, err := h.svc.GuardUplinkMutation(ctx, id, "lifecycle")
-			if err == nil {
-				err = h.orch.HandleEvent(ctx, orchestrator.Event{
-					Type: orchestrator.EventRestart, Tunnel: id,
-				})
-				release()
-			}
+			err := h.orch.HandleEvent(ctx, orchestrator.Event{
+				Type: orchestrator.EventRestart, Tunnel: id,
+			})
 			if err != nil {
 				h.log.Warn("update", merged.Name, "Restart for routing changes failed: "+err.Error())
 			} else {

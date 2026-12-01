@@ -30,19 +30,6 @@ func (o *Operator) engineOnOff(overrides []EngineSwitchHooks) (EngineSwitchHooks
 	return hooks, nil
 }
 
-// acquireTransition исключает пробы и переключения uplink на время смены
-// жизненного цикла. Берётся до mutationMu: тот же порядок у контроллера.
-func acquireTransition(ctx context.Context, hooks EngineSwitchHooks) (EngineTransitionGuard, error) {
-	if hooks.AcquireTransition == nil {
-		return nil, nil
-	}
-	guard, err := hooks.AcquireTransition(ctx)
-	if err == nil && guard == nil {
-		err = errors.New("engine transition guard unavailable")
-	}
-	return guard, err
-}
-
 func currentEngine(ctx context.Context, hooks EngineSwitchHooks) (string, error) {
 	raw, err := hooks.GetCurrentEngine(ctx)
 	if err != nil {
@@ -63,23 +50,11 @@ func (o *Operator) Enable(ctx context.Context, overrides ...EngineSwitchHooks) e
 	if err != nil {
 		return err
 	}
-	guard, err := acquireTransition(ctx, hooks)
-	if err != nil {
-		return err
-	}
-	if guard != nil {
-		defer guard.Release()
-	}
 	o.mutationMu.Lock()
 	defer o.mutationMu.Unlock()
 
 	if err := o.checkMutationAllowed(); err != nil {
 		return err
-	}
-	if guard != nil {
-		if err := guard.CheckTarget("firc"); err != nil {
-			return err
-		}
 	}
 	engine, err := currentEngine(ctx, hooks)
 	if err != nil {
@@ -131,19 +106,11 @@ func (o *Operator) Enable(ctx context.Context, overrides ...EngineSwitchHooks) e
 }
 
 // Disable выключает AWGM Route: останавливает демон, снимает автостарт и
-// отпускает sing-box, не запуская его. Политики uplink и состояние sing-box
-// остановке не мешают.
+// отпускает sing-box, не запуская его. Состояние sing-box остановке не мешает.
 func (o *Operator) Disable(ctx context.Context, overrides ...EngineSwitchHooks) error {
 	hooks, err := o.engineOnOff(overrides)
 	if err != nil {
 		return err
-	}
-	guard, err := acquireTransition(ctx, hooks)
-	if err != nil {
-		return err
-	}
-	if guard != nil {
-		defer guard.Release()
 	}
 	o.mutationMu.Lock()
 	defer o.mutationMu.Unlock()
@@ -162,13 +129,6 @@ func (o *Operator) Restart(ctx context.Context, overrides ...EngineSwitchHooks) 
 	hooks, err := o.engineOnOff(overrides)
 	if err != nil {
 		return err
-	}
-	guard, err := acquireTransition(ctx, hooks)
-	if err != nil {
-		return err
-	}
-	if guard != nil {
-		defer guard.Release()
 	}
 	o.mutationMu.Lock()
 	defer o.mutationMu.Unlock()

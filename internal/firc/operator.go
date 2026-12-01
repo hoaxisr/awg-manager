@@ -82,31 +82,19 @@ type RCIReader interface {
 // EngineSwitchHooks — связка с settings.json и sing-box для Enable, Disable и
 // восстановления после сбоя.
 type EngineSwitchHooks struct {
-	AcquireTransition func(ctx context.Context) (EngineTransitionGuard, error)
-	GetCurrentEngine  func(ctx context.Context) (string, error)
-	StartTarget       func(ctx context.Context, targetEngine string) error
-	StopEngine        func(ctx context.Context, engine string) error
-	ActivateTarget    func(ctx context.Context, targetEngine string) error
-	CommitSettings    func(ctx context.Context, targetEngine string) error
+	GetCurrentEngine func(ctx context.Context) (string, error)
+	StartTarget      func(ctx context.Context, targetEngine string) error
+	StopEngine       func(ctx context.Context, engine string) error
+	ActivateTarget   func(ctx context.Context, targetEngine string) error
+	CommitSettings   func(ctx context.Context, targetEngine string) error
 	// SingboxBusy — sing-box работает или запустится сам.
 	SingboxBusy func(ctx context.Context) bool
 	// ReleaseSingbox отпускает sing-box после выключения AWGM Route, не запуская его.
 	ReleaseSingbox func(ctx context.Context) error
 }
 
-// EngineTransitionGuard is acquired before mutationMu: the uplink controller
-// takes the same lock order when it activates FIRC. Implementations must release
-// on every return path.
-type EngineTransitionGuard interface {
-	CheckTarget(string) error
-	Release()
-}
-
 func mergeEngineSwitchHooks(base, override EngineSwitchHooks) EngineSwitchHooks {
 	out := base
-	if override.AcquireTransition != nil {
-		out.AcquireTransition = override.AcquireTransition
-	}
 	if override.GetCurrentEngine != nil {
 		out.GetCurrentEngine = override.GetCurrentEngine
 	}
@@ -163,83 +151,64 @@ type MigrationJournalCommitFaultHooks struct {
 // extCloudClockMu,
 // poolSubnetsMu) must never acquire any lock listed above.
 type Operator struct {
-	foreign                  *ForeignDetector
-	rci                      RCIReader
-	hasComponent             func(name string) bool
-	foreignTicks             atomic.Int32
-	recoveryDeferred         atomic.Bool
-	runtimeObs               runtimeObserver
-	mu                       sync.Mutex
-	mutationMu               sync.Mutex
-	lifecycleMu              sync.Mutex
-	netfilterMu              sync.Mutex
-	extConfigMu              sync.RWMutex
-	extConfigGen             atomic.Uint64
-	extConfigSaved           atomic.Bool
-	extLoopStarted           bool
-	extLoopCtx               context.Context
-	extLoopCancel            context.CancelFunc
-	extLoopDone              chan struct{}
-	keenCloudProvider        KeenCloudRelayProvider
-	cloudSyncMu              sync.Mutex
-	cloudCommitMu            sync.Mutex
-	cloudCancelMu            sync.Mutex
-	cloudEpoch               uint64
-	cloudActiveID            uint64
-	cloudActiveCancel        context.CancelFunc
-	cloudStateMu             sync.RWMutex
-	cloudSetReady            bool
-	cloudLastAttemptAt       time.Time
-	cloudLastSyncAt          time.Time
-	cloudLastSyncErr         string
-	cloudLastEntries         []string
-	cloudSourceCache         map[string]*cloudSourceEntry
-	cloudNegBackoff          map[string]cloudNegBackoffEntry
-	keenDNSSyncedActiveIface string
-	keenDNSLastAgentResetAt  time.Time
-	resetCloudAgentFn        func(context.Context) (int, error)
-	log                      *slog.Logger
-	configDir                string
-	socketPath               string
-	fircdBinary              string
-	tunvlessBin              string
-	initScript               string
-	lastOutPath              string
-	dnsProxyAddr             string
-	dnsProxyPort             int
-	inboundPort              uint16
-	startTimeout             time.Duration
-	conntrackPath            string
-	client                   *Client
-	cmd                      *exec.Cmd
-	startHook                func(ctx context.Context) error
-	stopHook                 func(ctx context.Context) error
-	dirSyncHook              func(dir string) error
-	clearFaultHooks          RecoveryClearFaultHooks
-	srTxFaultHooks           ServerRoutingTxFaultHooks
-	defaultHooks             EngineSwitchHooks
-	managedUplinkConfig      func(context.Context, []Tunnel) ([]Tunnel, error)
-	xhttpStatusFn            func() bool
-	openfluxStatusFn         func() (bool, string)
-	wgServersProvider        func(ctx context.Context) []DynamicWGServer
-	lastWGServers            []DynamicWGServer
-	lastPoolSubnets          map[string][]string
-	poolSubnetsMu            sync.Mutex
-	routerPoliciesProvider   func(ctx context.Context) (RouterPolicies, bool)
-	lastKeptDenies           []string
-	appLog                   *logging.ScopedLogger
-	singboxBinary            string
-	singboxCheckFn           func(ctx context.Context, stagedConfigDir string) error
-	singboxStageCopyHook     func(relPath string) error
-	varLibDir                string
-	migrationStepHook        func(operation, stage string, stepIndex int, targetPath string) error
-	journalCommitHooks       MigrationJournalCommitFaultHooks
-	groupsSaveFaultHook      func(groups []Group) error
-	netfilterStrictHook      func(ctx context.Context, ext ExtConfig, groups []Group) error
-	forceKernelNetfilter     atomic.Bool
-	recoveryRequired         bool
-	recoveryReason           string
-	recoveryMarker           *RecoveryMarker
+	foreign                *ForeignDetector
+	rci                    RCIReader
+	hasComponent           func(name string) bool
+	foreignTicks           atomic.Int32
+	recoveryDeferred       atomic.Bool
+	runtimeObs             runtimeObserver
+	mu                     sync.Mutex
+	mutationMu             sync.Mutex
+	lifecycleMu            sync.Mutex
+	netfilterMu            sync.Mutex
+	extConfigMu            sync.RWMutex
+	extConfigGen           atomic.Uint64
+	extConfigSaved         atomic.Bool
+	extLoopStarted         bool
+	extLoopCtx             context.Context
+	extLoopCancel          context.CancelFunc
+	extLoopDone            chan struct{}
+	log                    *slog.Logger
+	configDir              string
+	socketPath             string
+	fircdBinary            string
+	tunvlessBin            string
+	initScript             string
+	lastOutPath            string
+	dnsProxyAddr           string
+	dnsProxyPort           int
+	inboundPort            uint16
+	startTimeout           time.Duration
+	conntrackPath          string
+	client                 *Client
+	cmd                    *exec.Cmd
+	startHook              func(ctx context.Context) error
+	stopHook               func(ctx context.Context) error
+	dirSyncHook            func(dir string) error
+	clearFaultHooks        RecoveryClearFaultHooks
+	srTxFaultHooks         ServerRoutingTxFaultHooks
+	defaultHooks           EngineSwitchHooks
+	xhttpStatusFn          func() bool
+	openfluxStatusFn       func() (bool, string)
+	wgServersProvider      func(ctx context.Context) []DynamicWGServer
+	lastWGServers          []DynamicWGServer
+	lastPoolSubnets        map[string][]string
+	poolSubnetsMu          sync.Mutex
+	routerPoliciesProvider func(ctx context.Context) (RouterPolicies, bool)
+	lastKeptDenies         []string
+	appLog                 *logging.ScopedLogger
+	singboxBinary          string
+	singboxCheckFn         func(ctx context.Context, stagedConfigDir string) error
+	singboxStageCopyHook   func(relPath string) error
+	varLibDir              string
+	migrationStepHook      func(operation, stage string, stepIndex int, targetPath string) error
+	journalCommitHooks     MigrationJournalCommitFaultHooks
+	groupsSaveFaultHook    func(groups []Group) error
+	netfilterStrictHook    func(ctx context.Context, ext ExtConfig, groups []Group) error
+	forceKernelNetfilter   atomic.Bool
+	recoveryRequired       bool
+	recoveryReason         string
+	recoveryMarker         *RecoveryMarker
 }
 
 // NewOperator creates a new firc Operator with sensible defaults for Keenetic Entware.
@@ -304,7 +273,6 @@ func NewOperator(opts Options) *Operator {
 		hasComponent:  ndmsinfo.HasComponent,
 		client:        NewClient(opts.SocketPath),
 		singboxBinary: "/opt/bin/sing-box",
-		cloudEpoch:    1,
 	}
 	if op.isSystemConfigDir() {
 		op.lastOutPath = "/tmp/firc-init/fircd.last"
@@ -484,12 +452,6 @@ func (o *Operator) DefaultEngineHooks() EngineSwitchHooks {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.defaultHooks
-}
-
-func (o *Operator) SetManagedUplinkConfig(fn func(context.Context, []Tunnel) ([]Tunnel, error)) {
-	o.mu.Lock()
-	o.managedUplinkConfig = fn
-	o.mu.Unlock()
 }
 
 // HasProductionEngineHooks reports whether all required production engine-switch hooks
@@ -1516,7 +1478,6 @@ func (o *Operator) Stop(ctx context.Context) error {
 func (o *Operator) stopRuntime(ctx context.Context) error {
 	extNetfilterGen.Add(1)
 	o.cancelExtWatchdog()
-	o.abortKeenDNSCloudSync()
 	InvalidateOutputRoutingCache()
 	runCleanup := func() {
 		if o.isSystemConfigDir() {
@@ -1576,7 +1537,6 @@ func (o *Operator) stopRuntime(ctx context.Context) error {
 func (o *Operator) StopDirectChild() {
 	extNetfilterGen.Add(1)
 	o.cancelExtWatchdog()
-	o.abortKeenDNSCloudSync()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.cmd != nil && o.cmd.Process != nil {
@@ -1598,8 +1558,7 @@ func EnsureInboundPort1099(tunnels []Tunnel, port uint16) []Tunnel {
 	for i := range tunnels {
 		NormalizeTunnelNodeRefs(&tunnels[i])
 		for j := range tunnels[i].Inbounds {
-			// Пустой и 127.0.0.1 fircd отвергает. "lo" допустим и остаётся как есть:
-			// на нём живёт служебный вход без пароля (PrepareUplink), в LAN ему нельзя.
+			// Пустой и 127.0.0.1 fircd отвергает. "lo" допустим и остаётся как есть.
 			if tunnels[i].Inbounds[j].Listen == "" || tunnels[i].Inbounds[j].Listen == "127.0.0.1" {
 				tunnels[i].Inbounds[j].Listen = "br0"
 			}
@@ -1670,28 +1629,7 @@ func (o *Operator) SyncTunnels(ctx context.Context, tunnels []Tunnel, ensureInbo
 	if ensureInbound1099 {
 		synced = EnsureInboundPort1099(synced, o.inboundPort)
 	}
-	prepared, err := o.materializeManagedUplinks(ctx, synced)
-	if err != nil {
-		return nil, err
-	}
-	return o.syncTunnelsPrepared(ctx, prepared, ensureInbound1099)
-}
-
-func (o *Operator) materializeManagedUplinks(ctx context.Context, tunnels []Tunnel) ([]Tunnel, error) {
-	o.mu.Lock()
-	materialize := o.managedUplinkConfig
-	o.mu.Unlock()
-	if materialize != nil {
-		prepared, err := materialize(ctx, tunnels)
-		if err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return prepared, nil
-	}
-	return tunnels, nil
+	return o.syncTunnelsPrepared(ctx, synced, ensureInbound1099)
 }
 
 func (o *Operator) syncTunnelsPrepared(ctx context.Context, synced []Tunnel, ensureInbound1099 bool) (*PutTunnelsResponse, error) {
@@ -1774,7 +1712,7 @@ func (o *Operator) ApplyTunnels(ctx context.Context, tunnels []Tunnel, ensureInb
 	return o.applyTunnelsLocked(ctx, tunnels, ensureInbound1099)
 }
 
-// applyTunnelsLocked allows an atomic read-modify-apply of a single uplink.
+// applyTunnelsLocked allows an atomic read-modify-apply of the tunnels.
 // Caller holds mutationMu, including while capturing the fresh live snapshot.
 func (o *Operator) applyTunnelsLocked(ctx context.Context, tunnels []Tunnel, ensureInbound1099 bool) (*PutTunnelsResponse, error) {
 	if err := o.checkMutationAllowed(); err != nil {
@@ -1798,8 +1736,8 @@ func (o *Operator) applyTunnelsLocked(ctx context.Context, tunnels []Tunnel, ens
 		prevTunnels, _ = o.LoadTunnelsFile()
 	}
 	// Older editors do not round-trip newly introduced DNS metadata. Omission
-	// preserves an existing explicit binding; [] explicitly clears it. Auto is
-	// an intentional exit from strict uplink ownership.
+	// preserves an existing explicit binding; [] explicitly clears it. Auto
+	// drops it.
 	for i := range tunnels {
 		if tunnels[i].EndpointDNS != nil {
 			continue
@@ -1816,12 +1754,6 @@ func (o *Operator) applyTunnelsLocked(ctx context.Context, tunnels []Tunnel, ens
 			break
 		}
 	}
-
-	prepared, err := o.materializeManagedUplinks(ctx, tunnels)
-	if err != nil {
-		return nil, err
-	}
-	tunnels = prepared
 
 	snap, err := captureFileSnapshot(o.TunnelsPath(), 0600)
 	if err != nil {

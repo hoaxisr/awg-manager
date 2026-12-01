@@ -120,7 +120,6 @@ type Server struct {
 	exposureGuardStop          context.CancelFunc
 	singboxHandler             *api.SingboxHandler
 	fircHandler                *api.FircHandler
-	uplinkHandler              *api.UplinkHandler
 	vlessServerService         *vlessserver.Service
 	tgWebProxyService          *tgwebproxy.Service
 	cdnDispatcher              *cdndispatcher.Dispatcher
@@ -135,6 +134,7 @@ type Server struct {
 	singboxProxiesHandler      *api.SingboxProxiesHandler
 	bypassSetHandler           *api.BypassSetHandler
 	awgOutboundsHandler        *api.AWGOutboundsHandler
+	keendnsCloudHandler        *api.KeenDNSCloudHandler
 	subscriptionHandler        *api.SubscriptionHandler
 	dnsRewritesHandler         *api.DNSRewritesHandler
 	awg3Handler                *api.Awg3Handler
@@ -441,6 +441,12 @@ func (s *Server) SetSingboxFakeIPConfigHandler(h *api.SingboxFakeIPConfigHandler
 // so /api/singbox/awg-outbounds/tags can be registered.
 func (s *Server) SetAWGOutboundsHandler(h *api.AWGOutboundsHandler) {
 	s.awgOutboundsHandler = h
+}
+
+// SetKeenDNSCloudHandler injects the KeenDNS Cloud module handler.
+func (s *Server) SetKeenDNSCloudHandler(h *api.KeenDNSCloudHandler) {
+	h.SetEventBus(s.bus)
+	s.keendnsCloudHandler = h
 }
 
 // SetSingboxConfigHandler injects the read-only config-preview handler.

@@ -102,7 +102,6 @@ func TestMigrateGroupLinks(t *testing.T) {
 		chainGroup("no_pg_check", []string{"eth3", "tunvless2"}, nil),
 		chainGroup("single", []string{"eth3"}, nil),
 		chainGroup(globalGroupID, chainA, &checkA),
-		chainGroup(KeenDNSGroupID, chainA, &checkA), // без прокси-группы в настройках облака
 	}
 	if err := op.SaveGroupsFile(groups); err != nil {
 		t.Fatal(err)
@@ -187,7 +186,7 @@ func TestStageGroupsOfflineWithLinks(t *testing.T) {
 	op := newOp(t)
 	groups, err := op.StageGroupsOfflineWithLinks(
 		[]Group{chainGroup("g1", chainA, nil), chainGroup("g2", chainA, nil), chainGroup("g3", chainB, nil)},
-		map[string]string{"g1": "pgA", "g3": "pgB", "g2": "unknown", "absent": "pgA", KeenDNSGroupID: "pgA"})
+		map[string]string{"g1": "pgA", "g3": "pgB", "g2": "unknown", "absent": "pgA"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,10 +298,6 @@ func TestExtConfigSave_OwnsNoGroupLinks(t *testing.T) {
 func TestSpecialGroups_InheritedCheckLeavesWithProxyGroup(t *testing.T) {
 	own := GroupCheck{Mode: "url", URL: "https://own.example/204"}
 	for name, target := range map[string]func(ext *ExtConfig, pgID string) string{
-		"KeenDNS": func(ext *ExtConfig, pgID string) string {
-			ext.KeenDNSCloud = KeenDNSCloudConfig{Enabled: true, ProxyGroupID: pgID, Interfaces: chainB}
-			return KeenDNSGroupID
-		},
 		"Global": func(ext *ExtConfig, pgID string) string {
 			ext.GlobalTarget = "pg:" + pgID
 			return globalGroupID
@@ -342,7 +337,7 @@ func TestSpecialGroups_InheritedCheckLeavesWithProxyGroup(t *testing.T) {
 						groups[i].Check = &own
 					}
 				}
-				// Связь KeenDNS и Global клиент не задаёт.
+				// Связь Global клиент не задаёт.
 				if _, err := op.StageGroupsOfflineWithLinks(groups, map[string]string{id: "with"}); err != nil {
 					t.Fatal(err)
 				}
@@ -362,7 +357,7 @@ func TestSpecialGroups_InheritedCheckLeavesWithProxyGroup(t *testing.T) {
 // Работающий fircd: связь пишется только после применения, и сорванное применение
 // не превращает унаследованную проверку в свою.
 func TestGroupLinks_RunningFircd(t *testing.T) {
-	resetKeenCloudTestHooks(t)
+	resetExtRunnerHooks(t)
 	InvalidateOutputRoutingCache()
 	iptSt := newFakeIptablesState()
 	ipsetSt := newFakeIpsetState(iptSt)
@@ -554,7 +549,7 @@ func TestProxyGroupChainEditPropagatesToLinkedGroups_Offline(t *testing.T) {
 }
 
 func TestProxyGroupChainEditPropagatesToLinkedGroups_RunningFircd(t *testing.T) {
-	resetKeenCloudTestHooks(t)
+	resetExtRunnerHooks(t)
 	InvalidateOutputRoutingCache()
 	iptSt := newFakeIptablesState()
 	ipsetSt := newFakeIpsetState(iptSt)

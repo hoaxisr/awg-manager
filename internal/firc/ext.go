@@ -22,69 +22,19 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/ndms/transport"
 	"github.com/hoaxisr/awg-manager/internal/storage"
-	"github.com/hoaxisr/awg-manager/internal/sys/cloudagent"
 )
 
 const (
-	// KeenDNSGroupID is the reserved 8-hex FIRC group ID managed for KeenDNS / Keenetic Cloud routing.
-	KeenDNSGroupID = "c100d001"
-
-	fircCloudAgentResetCooldown = 30 * time.Second
-
 	// XHTTPServerFircMark is the socket mark set by xhttpserver when outbound_mode == "router"
 	// so router-originated VLESS XHTTP server traffic is matched by FIRC groups in mangle OUTPUT.
 	XHTTPServerFircMark = 0xf1ec
 
 	// FIRC owns bits 0x40ff0000 (0x40000000 handled + 0x00ff0000 group/tunnel uplink mark).
 	// Foreign marks (e.g. XHTTP 0xf1ec, NDMS policies) live outside 0x40ff0000 and must be preserved.
-	fircNewFlowMatch      = "-m conntrack --ctstate NEW --ctdir ORIGINAL -m mark --mark 0x0/0x40ff0000"
-	fircOrigUnmarkedMatch = "-m conntrack --ctdir ORIGINAL -m mark --mark 0x0/0x40ff0000"
-	fircUnmarkedUDPMatch  = "-p udp " + fircOrigUnmarkedMatch
-	fircRestoreMarkRule   = "-m conntrack --ctdir ORIGINAL -m mark --mark 0x0/0x40ff0000 -m connmark --mark 0x40000000/0x40000000 -j CONNMARK --restore-mark --nfmask 0x40ff0000 --ctmask 0x40ff0000"
-	fircSaveMarkRule      = "-m mark --mark 0x40000000/0x40000000 -j CONNMARK --save-mark --nfmask 0x40ff0000 --ctmask 0x40ff0000"
+	fircNewFlowMatch    = "-m conntrack --ctstate NEW --ctdir ORIGINAL -m mark --mark 0x0/0x40ff0000"
+	fircRestoreMarkRule = "-m conntrack --ctdir ORIGINAL -m mark --mark 0x0/0x40ff0000 -m connmark --mark 0x40000000/0x40000000 -j CONNMARK --restore-mark --nfmask 0x40ff0000 --ctmask 0x40ff0000"
+	fircSaveMarkRule    = "-m mark --mark 0x40000000/0x40000000 -j CONNMARK --save-mark --nfmask 0x40ff0000 --ctmask 0x40ff0000"
 )
-
-var keenDNSCloudDomains = []string{
-	"keenetic.com",
-	"keenetic.io",
-	"cloud.keenetic.net",
-	"keenetic.ru",
-	"keenetic.pro",
-	"keenetic.link",
-	"keenetic.name",
-	"keenetic.cloud",
-	"netcraze.io",
-	"cloud.netcraze.net",
-	"netcraze.pro",
-	"netcraze.ru",
-	"netcraze.com",
-	"netcraze.cloud",
-	"crazedns.ru",
-	"crazedns.com",
-	"crazedns.net",
-	"omni.ru",
-	"knt9.xyz",
-}
-
-var keenDNSCloudSubnets = []string{
-	"185.162.93.0/24",
-	"95.213.212.0/24",
-	"95.213.181.0/24",
-	"87.228.71.0/24",
-	"91.92.241.0/24",
-	"193.107.216.0/24",
-	"178.250.154.0/24",
-	"178.72.134.0/24",
-	"85.198.119.0/24",
-	"37.0.127.0/24",
-	"5.35.2.0/24",
-	"84.38.177.0/24",
-	"49.12.59.0/24",
-	"167.233.7.0/24",
-	"82.202.218.0/24",
-	"82.202.0.0/16",
-	"31.135.14.0/24",
-}
 
 // allManagedServerSubnets lists all subnets automatically injected into devices.allow when
 // inbound VPN server routing selections are active.
@@ -218,44 +168,16 @@ func normalizeExtConfig(ext ExtConfig) ExtConfig {
 		pg.Interfaces = cleaned
 		pg.Check = normalizeProxyGroupCheck(pg.Check, len(cleaned))
 	}
-	var kdIfaces []string
-	seenKD := make(map[string]bool)
-	for _, iface := range ext.KeenDNSCloud.Interfaces {
-		iface = strings.TrimSpace(iface)
-		if iface != "" && iface != DNSOnlyInterface && !seenKD[iface] && len(kdIfaces) < 4 {
-			seenKD[iface] = true
-			kdIfaces = append(kdIfaces, iface)
-		}
-	}
-	if kdIfaces == nil {
-		kdIfaces = []string{}
-	}
-	ext.KeenDNSCloud.Interfaces = kdIfaces
-	ext.KeenDNSCloud.ProxyGroupID = strings.TrimSpace(ext.KeenDNSCloud.ProxyGroupID)
-	ext.KeenDNSCloud.LastSyncError = ""
-	ext.KeenDNSCloud.LastSyncAt = 0
 	ext.ServerRouting = normalizeServerRouting(ext.ServerRouting)
 	ext.AvailableServers = nil
 	ext.ManagedSubnets = nil
 	return ext
 }
 
-func extWantsKeenDNS(ext ExtConfig) bool {
-	return ext.KeenDNSCloud.Enabled && len(resolveKeenDNSInterfaces(ext)) > 0
-}
-
 func (op *Operator) enrichExtRuntimeStatus(ctx context.Context, ext ExtConfig) ExtConfig {
 	ext.AvailableServers = op.ListAvailableServers(ctx)
 	ext.ManagedSubnets = op.managedSubnets()
 	ext.GroupLinks = op.LoadExtConfig().GroupLinks
-	if extWantsKeenDNS(ext) {
-		lastErr, lastAt := op.keenDNSCloudStatus()
-		ext.KeenDNSCloud.LastSyncError = lastErr
-		ext.KeenDNSCloud.LastSyncAt = lastAt
-	} else {
-		ext.KeenDNSCloud.LastSyncError = ""
-		ext.KeenDNSCloud.LastSyncAt = 0
-	}
 	return ext
 }
 
@@ -331,10 +253,6 @@ func (op *Operator) saveExtConfigReturningPrev(ext ExtConfig) (ExtConfig, error)
 	op.extConfigGen.Add(1)
 	extNetfilterGen.Add(1)
 	op.extConfigMu.Unlock()
-
-	if !extWantsKeenDNS(ext) {
-		op.abortKeenDNSCloudSync()
-	}
 	return saved, nil
 }
 
@@ -1025,91 +943,6 @@ func (op *Operator) keepOmittedProxyGroupChecks(ext ExtConfig) {
 	}
 }
 
-func resolveKeenDNSCheck(ext ExtConfig, kdIfaces []string, existingCheck *GroupCheck) *GroupCheck {
-	if len(kdIfaces) < 2 {
-		return &GroupCheck{Mode: "none"}
-	}
-	if ext.KeenDNSCloud.CloudHealthCheck {
-		// The cloud probe has its own fixed timeout and thresholds; only the cadence
-		// follows the linked proxy group, so the KeenDNS group stays in phase with it.
-		out := &GroupCheck{Mode: "keendns", TimeoutMs: 5000}
-		if pg, ok := findProxyGroupByID(ext, ext.KeenDNSCloud.ProxyGroupID); ok && pg.Check != nil && pg.Check.IntervalSec > 0 {
-			out.IntervalSec = clampGroupCheckBounds(*pg.Check).IntervalSec
-		}
-		return out
-	}
-	if pg, ok := findProxyGroupByID(ext, ext.KeenDNSCloud.ProxyGroupID); ok && pg.Check != nil {
-		return normalizeProxyGroupCheck(pg.Check, len(kdIfaces))
-	}
-	// Связь — прежнюю проверку задала прокси-группа: она уходит вместе с ней.
-	if ext.GroupLinks[KeenDNSGroupID] == "" && existingCheck != nil && strings.TrimSpace(existingCheck.Mode) == "url" {
-		preserved := clampGroupCheckBounds(*existingCheck)
-		return &preserved
-	}
-	return &GroupCheck{Mode: "none"}
-}
-
-func resolveKeenDNSInterfaces(ext ExtConfig) []string {
-	if ext.KeenDNSCloud.ProxyGroupID != "" {
-		for _, pg := range ext.ProxyGroups {
-			if pg.ID == ext.KeenDNSCloud.ProxyGroupID && len(pg.Interfaces) > 0 {
-				return append([]string(nil), pg.Interfaces...)
-			}
-		}
-	}
-	if len(ext.KeenDNSCloud.Interfaces) > 0 {
-		return append([]string(nil), ext.KeenDNSCloud.Interfaces...)
-	}
-	return nil
-}
-
-func buildKeenDNSGroup(ifaces []string, cloudHealthCheck bool) Group {
-	rules := make([]Rule, 0, len(keenDNSCloudDomains)+len(keenDNSCloudSubnets))
-	idx := 1
-	for _, dom := range keenDNSCloudDomains {
-		rules = append(rules, Rule{
-			ID:     fmt.Sprintf("c1%06x", idx),
-			Type:   "namespace",
-			Rule:   dom,
-			Enable: true,
-		})
-		idx++
-	}
-	for _, cidr := range keenDNSCloudSubnets {
-		rules = append(rules, Rule{
-			ID:     fmt.Sprintf("c1%06x", idx),
-			Type:   "subnet",
-			Rule:   cidr,
-			Enable: true,
-		})
-		idx++
-	}
-	resolveTunnel := true
-	// Always populate Check explicitly (mode "none" when disabled) so PUT /api/v1/groups
-	// actively clears any previously persisted check in fircd (omitting "check" tells fircd
-	// to preserve existing->check).
-	check := &GroupCheck{Mode: "none"}
-	if cloudHealthCheck && len(ifaces) >= 2 {
-		check = &GroupCheck{Mode: "keendns", TimeoutMs: 5000}
-	}
-	return Group{
-		ID:        KeenDNSGroupID,
-		Name:      "KeenDNS / Облако Keenetic",
-		Interface: GroupInterface(ifaces),
-		Enable:    true,
-		Color:     "#38bdf8",
-		Devices: GroupDevices{
-			Allow: []string{},
-			Deny:  []string{},
-		},
-		Resolve: GroupResolve{
-			Tunnel: &resolveTunnel,
-		},
-		Check: check,
-		Rules: rules,
-	}
-}
-
 func activeServerSubnets(sr ServerRoutingConfig) []string {
 	return activeServerSubnetsWithWG(sr, nil, false, defaultPoolSubnets)
 }
@@ -1211,13 +1044,10 @@ func syncGroupsWithExtWithWG(groups []Group, ext ExtConfig, wgServers []DynamicW
 	changed := false
 	wantedSubnets := activeServerSubnetsWithWG(ext.ServerRouting, wgServers, hasProvider, pools)
 	denyRules := newServerDenyRules(ext.ServerRouting, wantedSubnets, wgServers, rp)
-	kdIfaces := resolveKeenDNSInterfaces(ext)
-	wantKeenDNS := ext.KeenDNSCloud.Enabled && len(kdIfaces) > 0
 
 	var filtered []Group
 	global, wantGlobal := globalGroup(ext)
 	foundGlobal := false
-	foundKeenDNS := false
 	for _, g := range groups {
 		if g.ID == globalGroupID {
 			foundGlobal = true
@@ -1227,23 +1057,14 @@ func syncGroupsWithExtWithWG(groups []Group, ext ExtConfig, wgServers []DynamicW
 					global.Check = &GroupCheck{Mode: "none"}
 				}
 			}
-			if !wantGlobal || !g.Enable || !slices.Equal(g.Interface, global.Interface) || !keenDNSRulesEqual(g.Rules, global.Rules) || !groupCheckEqual(g.Check, global.Check) {
+			if !wantGlobal || !g.Enable || !slices.Equal(g.Interface, global.Interface) || !rulesEqual(g.Rules, global.Rules) || !groupCheckEqual(g.Check, global.Check) {
 				changed = true
 			}
 			continue
 		}
 		if g.ID == KeenDNSGroupID {
-			if !wantKeenDNS {
-				changed = true
-				continue
-			}
-			foundKeenDNS = true
-			kdGroup := buildKeenDNSGroup(kdIfaces, ext.KeenDNSCloud.CloudHealthCheck)
-			kdGroup.Check = resolveKeenDNSCheck(ext, kdIfaces, g.Check)
-			if !equalStringSlices([]string(g.Interface), kdIfaces) || !g.Enable || !keenDNSRulesEqual(g.Rules, kdGroup.Rules) || !groupCheckEqual(g.Check, kdGroup.Check) {
-				changed = true
-			}
-			filtered = append([]Group{kdGroup}, filtered...)
+			// Группа прежнего KeenDNS: его заменил модуль keendnscloud.
+			changed = true
 			continue
 		}
 
@@ -1297,18 +1118,8 @@ func syncGroupsWithExtWithWG(groups []Group, ext ExtConfig, wgServers []DynamicW
 		filtered = append(filtered, g)
 	}
 
-	if wantKeenDNS && !foundKeenDNS {
-		kdGroup := buildKeenDNSGroup(kdIfaces, ext.KeenDNSCloud.CloudHealthCheck)
-		kdGroup.Check = resolveKeenDNSCheck(ext, kdIfaces, nil)
-		filtered = append([]Group{kdGroup}, filtered...)
-		changed = true
-	}
-
 	if wantGlobal {
 		index := 0
-		if len(filtered) > 0 && filtered[0].ID == KeenDNSGroupID {
-			index = 1
-		}
 		filtered = slices.Insert(filtered, index, global)
 		if !foundGlobal || index >= len(groups) || groups[index].ID != globalGroupID {
 			changed = true
@@ -1329,7 +1140,7 @@ func equalStringSlices(a, b []string) bool {
 	return true
 }
 
-func keenDNSRulesEqual(a, b []Rule) bool {
+func rulesEqual(a, b []Rule) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -1358,7 +1169,7 @@ func groupCheckEqual(a, b *GroupCheck) bool {
 	return normalizeGroupCheck(a) == normalizeGroupCheck(b)
 }
 
-// ApplyExtConfig saves the new ExtConfig, synchronizes FIRC groups (KeenDNS Cloud + server subnets),
+// ApplyExtConfig saves the new ExtConfig, synchronizes FIRC groups (server subnets),
 // and reconciles iptables hooks for server DNS redirection and OUTPUT chain routing.
 func (op *Operator) ApplyExtConfig(ctx context.Context, ext ExtConfig) (ExtConfig, error) {
 	// Обогащение рантайм-статусом (RCI, провайдер WG-серверов до 2 с) — вне
@@ -1514,14 +1325,6 @@ func (op *Operator) reconcileExtLocked(ctx context.Context, prevExt *ExtConfig) 
 	} else if err := op.refreshGroupLinks(ext); err != nil {
 		return err
 	}
-	wantKeenDNS := extWantsKeenDNS(ext)
-	if wantKeenDNS {
-		if op.IsRunning(ctx) && !op.ManuallyDisabled() && isCloudIpsetRuntimeEnabled(op) {
-			_ = op.syncKeenDNSCloudWithGen(ctx, true, cfgGen, true)
-		}
-	} else {
-		op.abortKeenDNSCloudSync()
-	}
 	return op.reconcileExtNetfilterStrictForCfgGen(ctx, ext, groups, cfgGen)
 }
 
@@ -1551,14 +1354,6 @@ func (op *Operator) reconcileExtOnStartLocked(ctx context.Context) error {
 		}
 	}
 	_ = op.refreshGroupLinks(ext)
-	wantKeenDNS := extWantsKeenDNS(ext)
-	if wantKeenDNS {
-		if op.IsRunning(ctx) && !op.ManuallyDisabled() && isCloudIpsetRuntimeEnabled(op) {
-			_ = op.syncKeenDNSCloudWithGen(ctx, true, cfgGen, true)
-		}
-	} else {
-		op.abortKeenDNSCloudSync()
-	}
 	return op.reconcileExtNetfilterStrictForCfgGen(ctx, ext, groups, cfgGen)
 }
 
@@ -1683,8 +1478,7 @@ func (op *Operator) runExtWatchdogTick(loopCtx context.Context) {
 	// Отменённый такт (остановка сторожа) — не наблюдение: «не запущен»
 	// здесь значит лишь, что пинг прервали.
 	if loopCtx.Err() == nil {
-		kdErr, _ := op.keenDNSCloudStatus()
-		op.noteRuntimeState(running, kdErr)
+		op.noteRuntimeState(running)
 	}
 	if !running || op.ManuallyDisabled() {
 		return
@@ -1692,18 +1486,11 @@ func (op *Operator) runExtWatchdogTick(loopCtx context.Context) {
 
 	nfGen := extNetfilterGen.Load()
 	ext, cfgGen := op.loadExtConfigWithGen()
-	wantKeenDNS := extWantsKeenDNS(ext)
-	if wantKeenDNS && isCloudIpsetRuntimeEnabled(op) {
-		_ = op.syncKeenDNSCloudWithGen(ctx, false, cfgGen, true)
-	} else if !wantKeenDNS && op.currentExtConfigGen() == cfgGen {
-		op.abortKeenDNSCloudSync()
-	}
 	if ctx.Err() != nil || op.ManuallyDisabled() || op.currentExtConfigGen() != cfgGen || extNetfilterGen.Load() != nfGen {
 		return
 	}
 
 	groups, err := op.Client().GetGroups(ctx, false)
-	groupsLive := err == nil
 	if err != nil {
 		groups, _ = op.LoadGroupsFile()
 	}
@@ -1711,12 +1498,7 @@ func (op *Operator) runExtWatchdogTick(loopCtx context.Context) {
 		return
 	}
 	_ = op.reconcileExtNetfilterLockedWithCfgGen(ctx, ext, groups, nfGen, cfgGen, true, false)
-	// Итог синхронизации KeenDNS этого такта — тоже наблюдение.
-	kdErr, _ := op.keenDNSCloudStatus()
-	op.noteRuntimeState(true, kdErr)
-	if !wantKeenDNS || groupsLive {
-		op.maybeResetCloudAgentOnKeenDNSSwitch(ctx, wantKeenDNS, groups)
-	}
+	op.noteRuntimeState(true)
 }
 
 // releaseExtForForeign снимает свои цепочки FEXT_* и хук, когда под работающим
@@ -1739,72 +1521,6 @@ func (op *Operator) releaseExtForForeign(ctx context.Context) {
 		cleanupExtNetfilter(ctx, "")
 	} else if op.managesKernelNetfilter() {
 		cleanupExtNetfilterRules(ctx)
-	}
-}
-
-func (op *Operator) resetKeeneticCloudAgent(ctx context.Context) (int, error) {
-	if op.resetCloudAgentFn != nil {
-		return op.resetCloudAgentFn(ctx)
-	}
-	if !hasCustomExtIptablesRunner() && !hasCustomExtIpsetRunner() && runtime.GOOS == "linux" && op.isSystemConfigDir() {
-		return cloudagent.Reset(ctx)
-	}
-	return 0, nil
-}
-
-// maybeResetCloudAgentOnKeenDNSSwitch detects when fircd switches the active
-// interface for group c100d001 and resets coalagent so cloud connections drop
-// stale NAT/UDP state immediately, using a deferred 30s cooldown.
-func (op *Operator) maybeResetCloudAgentOnKeenDNSSwitch(ctx context.Context, wantKeenDNS bool, groups []Group) {
-	if op == nil {
-		return
-	}
-	if !wantKeenDNS {
-		op.cloudStateMu.Lock()
-		op.keenDNSSyncedActiveIface = ""
-		op.cloudStateMu.Unlock()
-		return
-	}
-	active := ""
-	for _, g := range groups {
-		if g.ID == KeenDNSGroupID {
-			active = strings.TrimSpace(g.Active)
-			break
-		}
-	}
-	if active == "" {
-		return
-	}
-
-	op.cloudStateMu.Lock()
-	if op.keenDNSSyncedActiveIface == "" {
-		op.keenDNSSyncedActiveIface = active
-		op.cloudStateMu.Unlock()
-		return
-	}
-	if op.keenDNSSyncedActiveIface == active {
-		op.cloudStateMu.Unlock()
-		return
-	}
-	now := cloudNow()
-	if !op.keenDNSLastAgentResetAt.IsZero() && now.Sub(op.keenDNSLastAgentResetAt) < fircCloudAgentResetCooldown {
-		op.cloudStateMu.Unlock()
-		return
-	}
-	prev := op.keenDNSSyncedActiveIface
-	op.keenDNSSyncedActiveIface = active
-	op.keenDNSLastAgentResetAt = now
-	op.cloudStateMu.Unlock()
-
-	n, err := op.resetKeeneticCloudAgent(ctx)
-	if err != nil {
-		if op.log != nil {
-			op.log.Warn("firc keendns cloud agent reset failed", "from", prev, "to", active, "error", err)
-		}
-		return
-	}
-	if op.log != nil {
-		op.log.Info("firc keendns active interface switched; signaled coalagent", "from", prev, "to", active, "signaled", n)
 	}
 }
 
@@ -1954,7 +1670,7 @@ func cleanupExtNetfilterRules(ctx context.Context) {
 		_ = runIptables(ctx, "-t", h.table, "-F", h.chain)
 		_ = runIptables(ctx, "-t", h.table, "-X", h.chain)
 	}
-	_ = teardownKeenDNSCloudChainAndSet(ctx)
+	_ = teardownLegacyKeenDNS(ctx)
 	for _, table := range []string{"mangle", "nat"} {
 		out, err := runExtIptablesOutput(ctx, "-w", "-t", table, "-S")
 		if err != nil {
@@ -2486,7 +2202,7 @@ func (op *Operator) reconcileExtNetfilterOnceLockedWithCfgGen(ctx context.Contex
 		errs = append(errs, err)
 	}
 
-	// 3. Reconcile router OUTPUT routing in mangle FEXT_OUT & nat FEXT_NOUT for KeenDNS Cloud and VLESS XHTTP server.
+	// 3. Reconcile router OUTPUT routing in mangle FEXT_OUT & nat FEXT_NOUT for the VLESS XHTTP server.
 	if err := op.reconcileOutputRouting(ctx, ext, groups); err != nil {
 		errs = append(errs, err)
 	}
@@ -2872,7 +2588,7 @@ func reconcileServerDeviceChains(ctx context.Context, ifaces []string, groups []
 	}
 	var recErr error
 	for _, g := range groups {
-		if !g.Enable || g.ID == "" || g.ID == KeenDNSGroupID || (len(g.Devices.Allow) == 0 && len(g.Devices.Deny) == 0) {
+		if !g.Enable || g.ID == "" || (len(g.Devices.Allow) == 0 && len(g.Devices.Deny) == 0) {
 			continue
 		}
 		chainD := "FIRC_" + g.ID + "D"
@@ -3345,9 +3061,8 @@ func reconcileOutputRouting(ctx context.Context, ext ExtConfig, groups []Group) 
 }
 
 func (op *Operator) reconcileOutputRouting(ctx context.Context, ext ExtConfig, groups []Group) error {
-	needKeenDNS := extWantsKeenDNS(ext)
 	needXHTTP := ext.ServerRouting.IsServerEnabled("vless_xhttp_server")
-	needOutput := needKeenDNS || needXHTTP
+	needOutput := needXHTTP
 
 	reconcileFakeIPOutputRoute(ctx, needOutput)
 
@@ -3381,7 +3096,6 @@ func (op *Operator) reconcileOutputRouting(ctx context.Context, ext ExtConfig, g
 			}
 		}
 		if disableErr == nil {
-			disableErr = errors.Join(disableErr, op.teardownKeenDNSCloudChainAndSet(ctx))
 			if mExists, mErr := checkIptablesRuleExists(ctx, "mangle", "OUTPUT", "-j", "FEXT_OUT"); mErr != nil {
 				disableErr = errors.Join(disableErr, mErr)
 			} else if mExists {
@@ -3397,54 +3111,6 @@ func (op *Operator) reconcileOutputRouting(ctx context.Context, ext ExtConfig, g
 	}
 
 	var recErr error
-	var kdMirrorReady bool
-	if needKeenDNS {
-		srcChain := "FIRC_" + KeenDNSGroupID
-		fextChain := "FEXT_" + KeenDNSGroupID
-		if out, err := runExtIptablesOutput(ctx, "-w", "-t", "mangle", "-S", srcChain); err == nil {
-			kdMark := extractGroupMarkFromChain(ctx, srcChain+"D")
-			if kdMark == "" {
-				kdMark = extractGroupMarkFromChain(ctx, srcChain)
-			}
-			if kdMark != "" {
-				raw := string(out)
-				cloudReady := cloudIpsetExists(ctx)
-				var extraRules []string
-				if cloudReady {
-					extraRules = append(extraRules,
-						fmt.Sprintf("-m set --match-set %s dst %s -j MARK --set-xmark %s", FextCloudIpsetName, fircNewFlowMatch, kdMark),
-						fmt.Sprintf("-p udp -m set --match-set %s dst %s -j MARK --set-xmark %s", FextCloudIpsetName, fircOrigUnmarkedMatch, kdMark),
-					)
-				}
-				grpSig := fmt.Sprintf("%s;ct=new-orig+udp;cloud=%v;%s", kdMark, cloudReady, raw)
-				cloudRuleMissing := false
-				if cloudReady && lastGroupChainSigs[KeenDNSGroupID] == grpSig {
-					for _, er := range extraRules {
-						if exists, cErr := checkIptablesRuleExists(ctx, "mangle", fextChain, strings.Fields(er)...); cErr != nil || !exists {
-							cloudRuleMissing = true
-							break
-						}
-					}
-				}
-				var mErr error
-				if lastGroupChainSigs[KeenDNSGroupID] != grpSig || !hasChainRules(ctx, "mangle", fextChain) || cloudRuleMissing {
-					mErr = syncGroupMirrorChain(ctx, fextChain, srcChain, kdMark, raw, extraRules...)
-					if mErr == nil {
-						lastGroupChainSigs[KeenDNSGroupID] = grpSig
-					} else {
-						delete(lastGroupChainSigs, KeenDNSGroupID)
-						recErr = errors.Join(recErr, mErr)
-					}
-				}
-				if mErr == nil || hasChainRules(ctx, "mangle", fextChain) {
-					kdMirrorReady = true
-				}
-			}
-		} else if !isMissingIptablesChain(ctx, "mangle", srcChain, out, err) {
-			recErr = errors.Join(recErr, fmt.Errorf("read %s: %w", srcChain, err))
-		}
-	}
-
 	type groupChainSpec struct {
 		id        string
 		chain     string
@@ -3453,11 +3119,11 @@ func (op *Operator) reconcileOutputRouting(ctx context.Context, ext ExtConfig, g
 	}
 	var activeSpecs []groupChainSpec
 	var outSigBuilder strings.Builder
-	fmt.Fprintf(&outSigBuilder, "kd=%v;xhttp=%v;", kdMirrorReady, needXHTTP)
+	fmt.Fprintf(&outSigBuilder, "xhttp=%v;", needXHTTP)
 
 	if needXHTTP {
 		for _, g := range groups {
-			if !g.Enable || g.ID == "" || g.ID == KeenDNSGroupID || g.ID == globalGroupID {
+			if !g.Enable || g.ID == "" || g.ID == globalGroupID {
 				continue
 			}
 			chain := "FIRC_" + g.ID
@@ -3505,17 +3171,11 @@ func (op *Operator) reconcileOutputRouting(ctx context.Context, ext ExtConfig, g
 	unclassifiedMarkStr := fmt.Sprintf("0x%x/0x40ffffff", XHTTPServerFircMark)
 
 	var desiredOutRules []string
-	if kdMirrorReady || needXHTTP {
+	if needXHTTP {
 		// Restore FIRC connmark bits (0x40ff0000) before any NEW-only classification so
-		// packet 2+ of already-proxied flows keeps routing even when XHTTP is disabled,
-		// while preserving foreign mark bits and skipping tunnel uplink/bypass marks.
+		// packet 2+ of already-proxied flows keeps routing, while preserving foreign
+		// mark bits and skipping tunnel uplink/bypass marks.
 		desiredOutRules = append(desiredOutRules, fircRestoreMarkRule)
-	}
-	if kdMirrorReady {
-		desiredOutRules = append(desiredOutRules,
-			fircNewFlowMatch+" -j FEXT_"+KeenDNSGroupID,
-			fircUnmarkedUDPMatch+" -j FEXT_"+KeenDNSGroupID,
-		)
 	}
 	if needXHTTP {
 		for _, spec := range activeSpecs {
@@ -3560,9 +3220,6 @@ func (op *Operator) reconcileOutputRouting(ctx context.Context, ext ExtConfig, g
 		}
 	}
 	recErr = errors.Join(recErr, outErr)
-	if !needKeenDNS && outErr == nil {
-		recErr = errors.Join(recErr, op.teardownKeenDNSCloudChainAndSet(ctx))
-	}
 
 	hasRedir, redirErr := syncNatMirrorChain(ctx, "FEXT_REDIR", "FIRC_REDIR")
 	hasDnat, dnatErr := syncNatMirrorChain(ctx, "FEXT_DNAT", "FIRC_DNAT")

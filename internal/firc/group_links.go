@@ -6,11 +6,11 @@ import (
 )
 
 // Связи групп с прокси-группами (ExtConfig.GroupLinks): чью проверку наследует
-// группа. Хранятся у нас: fircd незнакомых полей группы не держит. У KeenDNS и Global
+// группа. Хранятся у нас: fircd незнакомых полей группы не держит. У Global
 // связь значит «проверку группе задала эта прокси-группа» и ведётся по их настройкам.
 // Пишет связи только updateGroupLinks; SaveExtConfig сохраняет лежащие на диске.
 
-func isSpecialGroup(id string) bool { return id == KeenDNSGroupID || id == globalGroupID }
+func isSpecialGroup(id string) bool { return id == globalGroupID }
 
 // linkedProxyGroupCheck — проверка прокси-группы, с которой группа связана; nil —
 // связи нет, проверка не задана или цепочка группы уже другая.
@@ -76,14 +76,9 @@ func proxyGroupInterfacesChanged(prev, next []ProxyGroup) bool {
 	return false
 }
 
-// specialGroupLinks — прокси-группы, задающие проверку KeenDNS и Global.
+// specialGroupLinks — прокси-группа, задающая проверку Global.
 func specialGroupLinks(ext ExtConfig) map[string]string {
 	links := map[string]string{}
-	kd := ext.KeenDNSCloud
-	if pg, ok := findProxyGroupByID(ext, kd.ProxyGroupID); ok && pg.Check != nil &&
-		kd.Enabled && !kd.CloudHealthCheck && len(pg.Interfaces) >= 2 {
-		links[KeenDNSGroupID] = pg.ID
-	}
 	if g, ok := globalGroup(ext); ok && g.Check != nil {
 		links[globalGroupID] = ext.GlobalTarget[len("pg:"):]
 	}

@@ -634,15 +634,6 @@ export interface FircInterfacesProbeRes {
 	results: Record<string, FircInterfaceProbeResult>;
 }
 
-export interface FircKeenDNSCloudConfig {
-	enabled: boolean;
-	cloudHealthCheck?: boolean;
-	proxyGroupId?: string;
-	interfaces?: string[];
-	lastSyncError?: string;
-	lastSyncAt?: number;
-}
-
 export interface FircInboundServerItem {
 	id: string;
 	name: string;
@@ -662,7 +653,6 @@ export interface FircServerRoutingConfig {
 export interface FircExtConfig {
 	globalTarget?: string;
 	proxyGroups: FircProxyGroup[];
-	keenDnsCloud: FircKeenDNSCloudConfig;
 	serverRouting: FircServerRoutingConfig;
 	availableServers?: FircInboundServerItem[];
 	/** Подсети, вписанные в devices.allow самим awg-manager (только в ответе). */

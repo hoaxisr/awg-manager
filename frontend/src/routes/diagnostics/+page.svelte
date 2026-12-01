@@ -15,9 +15,10 @@
 	import AwgConfigAnalyzerTab from './AwgConfigAnalyzerTab.svelte';
 	import AboutDeviceTab from './AboutDeviceTab.svelte';
 	import DnsInfoTab from './DnsInfoTab.svelte';
+	import KeenDnsCloudTab from './KeenDnsCloudTab.svelte';
 	import { MonitoringTab } from '$lib/components/pingcheck';
 
-	type ActiveTab = 'logs' | 'monitoring' | 'connections' | 'checks' | 'about' | 'warpscout' | 'awgConfig' | 'dns' | 'system';
+	type ActiveTab = 'logs' | 'monitoring' | 'connections' | 'checks' | 'about' | 'warpscout' | 'awgConfig' | 'dns' | 'system' | 'keendns';
 
 	function initialDiagnosticsTab(): ActiveTab {
 		const tab = $page.url.searchParams.get('tab');
@@ -30,6 +31,7 @@
 		if (tab === 'awgConfig') return 'awgConfig';
 		if (tab === 'dns') return 'dns';
 		if (tab === 'system') return 'system';
+		if (tab === 'keendns') return 'keendns';
 
 		// legacy aliases, чтобы первый render тоже сразу попадал в checks
 		if (tab === 'tests' || tab === 'dnscheck') return 'checks';
@@ -58,6 +60,7 @@
 		awgConfig: m.diag_tab_awg_config(),
 		dns: m.diag_tab_dns(),
 		system: m.diag_tab_system(),
+		keendns: m.diag_tab_keendns(),
 	});
 
 	const diagnosticsTabs = $derived.by((): { id: ActiveTab; label: string }[] => {
@@ -68,6 +71,7 @@
 			{ id: 'checks', label: tabLabels.checks },
 			{ id: 'about', label: tabLabels.about },
 			{ id: 'warpscout', label: tabLabels.warpscout },
+			{ id: 'keendns', label: tabLabels.keendns },
 		];
 		if ($usageLevel === 'expert') {
 			base.push({ id: 'awgConfig', label: tabLabels.awgConfig });
@@ -219,6 +223,8 @@
 		{/await}
 	{:else if activeTab === 'awgConfig'}
 		<AwgConfigAnalyzerTab />
+	{:else if activeTab === 'keendns'}
+		<KeenDnsCloudTab />
 	{:else if activeTab === 'dns'}
 		<DnsInfoTab />
 	{:else if activeTab === 'system'}

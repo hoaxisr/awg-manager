@@ -326,20 +326,16 @@ func TestApplyGroups_KeepsOmittedFallback(t *testing.T) {
 	})
 }
 
-// «dns» в настройках не попадает туда, где нужен выход: Global, KeenDNS, прокси-группы.
+// «dns» в настройках не попадает туда, где нужен выход: Global, прокси-группы.
 func TestExtConfig_DropsDNSOnlyInterface(t *testing.T) {
 	if _, ok := globalGroup(ExtConfig{GlobalTarget: "iface:dns"}); ok {
 		t.Error("Global built on a dns group")
 	}
 	ext := normalizeExtConfig(ExtConfig{
-		ProxyGroups:  []ProxyGroup{{ID: "pg", Interfaces: []string{"dns", "nwg0"}}},
-		KeenDNSCloud: KeenDNSCloudConfig{Enabled: true, Interfaces: []string{"dns"}},
+		ProxyGroups: []ProxyGroup{{ID: "pg", Interfaces: []string{"dns", "nwg0"}}},
 	})
 	if got := ext.ProxyGroups[0].Interfaces; len(got) != 1 || got[0] != "nwg0" {
 		t.Errorf("proxy group interfaces=%v", got)
-	}
-	if extWantsKeenDNS(ext) {
-		t.Errorf("KeenDNS interfaces=%v", ext.KeenDNSCloud.Interfaces)
 	}
 }
 
