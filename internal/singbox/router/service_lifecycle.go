@@ -168,18 +168,16 @@ func (s *ServiceImpl) ReapOrphanedFakeIPTun(ctx context.Context) error {
 	// висеть на настроенном префиксе до ручного удаления (F11).
 	cfgPool4 := s.resolveFakeIPParams(sr).Inet4Range
 	// Владелец — ОДНО чтение ОДНОЙ записи. owned/ownedPolicy нужны только для
-	// exclusion в description-сканах своего режима: у fakeip владение гейтится
-	// на Provisioned, у policy-tun НЕТ — выключение интерфейс не удаляет, а
-	// удерживает вместе с индексом (holdOpkgTun), и удержанный интерфейс наш.
-	// Владение отменяет смена режима (персист-реап ниже).
+	// exclusion в description-сканах своего режима. Provisioned не проверяется:
+	// выключение интерфейс не удаляет, а удерживает вместе с индексом
+	// (holdOpkgTun), и удержанный интерфейс наш. Владение отменяет смена режима
+	// (персист-реап ниже).
 	st := settings.OpkgTun
 	owned, ownedPolicy := "", ""
 	if st != nil {
 		switch st.Mode {
 		case storage.OpkgTunModeFakeIP:
-			if st.Provisioned {
-				owned = tunNDMSName(st.Index)
-			}
+			owned = tunNDMSName(st.Index)
 		case storage.OpkgTunModePolicyTun:
 			ownedPolicy = tunNDMSName(st.Index)
 		}

@@ -83,11 +83,23 @@ func TestManualStop_ParkAndStartRoundTrip_AllModes(t *testing.T) {
 				engine.isRunningFn = func() (bool, int) { return running, 1234 }
 			}
 
+			before, _ := store.Load()
+			held := -1
+			if before.OpkgTun != nil {
+				held = before.OpkgTun.Index
+			}
+
 			setManual(true, false)
-			if err := svc.Reconcile(ctx); err != nil {
-				t.Fatalf("Reconcile after stop: %v", err)
+			// Второй тик: реап не должен снести удержанный интерфейс.
+			for range 2 {
+				if err := svc.Reconcile(ctx); err != nil {
+					t.Fatalf("Reconcile after stop: %v", err)
+				}
 			}
 			st, _ := store.Get()
+			if mode != stateTProxy && (st.OpkgTun == nil || st.OpkgTun.Mode != mode || st.OpkgTun.Index != held) {
+				t.Fatalf("интерфейс не удержан (был индекс %d): %+v", held, st.OpkgTun)
+			}
 			if (st.OpkgTun != nil && st.OpkgTun.Provisioned) || svc.routerSlotEnabled() || svc.slotEnabled(orchestrator.SlotFakeIP) {
 				t.Fatalf("режим не снят: opkgtun=%+v router=%v fakeip=%v", st.OpkgTun, svc.routerSlotEnabled(), svc.slotEnabled(orchestrator.SlotFakeIP))
 			}
@@ -108,7 +120,7 @@ func TestManualStop_ParkAndStartRoundTrip_AllModes(t *testing.T) {
 				t.Fatalf("режим не восстановлен: %+v err=%v", status, err)
 			}
 			st, _ = store.Get()
-			if mode != stateTProxy && (st.OpkgTun == nil || !st.OpkgTun.Provisioned) {
+			if mode != stateTProxy && (st.OpkgTun == nil || !st.OpkgTun.Provisioned || st.OpkgTun.Index != held) {
 				t.Fatalf("tun не поднят: %+v", st.OpkgTun)
 			}
 		})

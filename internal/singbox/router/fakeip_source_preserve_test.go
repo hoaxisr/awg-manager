@@ -116,8 +116,8 @@ func TestFakeIPDisable_RestoresSegmentNAT(t *testing.T) {
 		t.Fatalf("сегмент не возвращён: %v", h.log.calls)
 	}
 	all, _ := h.store.Load()
-	if all.OpkgTun != nil {
-		t.Fatalf("запись осталась: %+v", all.OpkgTun)
+	if all.OpkgTun == nil || all.OpkgTun.Provisioned || len(natSegmentsOf(all.OpkgTun)) != 0 {
+		t.Fatalf("ждали удержанную запись без NAT: %+v", all.OpkgTun)
 	}
 }
 

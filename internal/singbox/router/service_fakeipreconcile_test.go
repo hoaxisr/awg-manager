@@ -115,8 +115,8 @@ func TestReconcileFakeIPTun_DisabledDisables(t *testing.T) {
 	if !h.log.has("RemoveRoute:198.18.0.0:OpkgTun0") {
 		t.Errorf("disabled reconcile must run teardown, got %v", h.log.calls)
 	}
-	if st := h.loadFakeIP(t); st != nil {
-		t.Errorf("FakeIP persist = %+v, want nil after teardown", st)
+	if st := h.loadFakeIP(t); st == nil || st.Provisioned {
+		t.Errorf("FakeIP persist = %+v, want held after teardown", st)
 	}
 }
 
