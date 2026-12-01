@@ -250,11 +250,16 @@ func (h *FircHandler) rejectForeign(w http.ResponseWriter) bool {
 	return h.op != nil && writeForeignFirc(w, h.op.CheckNotForeign())
 }
 
-// refuseForeign закрывает все мутации /api/firc/*, включая прокси /v1. Чтения
-// проходят: оператор при стороннем firc отдаёт пустое состояние.
+// refuseForeign закрывает мутации /api/firc/* при стороннем firc. Чтения
+// проходят: оператор при стороннем firc отдаёт пустое состояние. Прокси /v1 к
+// пакету firc открыт: это публичный API демона, и запрос уходит ему как есть.
 func (h *FircHandler) refuseForeign(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		read := r.Method == http.MethodGet || r.Method == http.MethodHead
+		if strings.HasPrefix(r.URL.Path, "/api/firc/v1/") && h.foreignPackage() {
+			next(w, r)
+			return
+		}
 		if !read && !fircEngineExitPaths[r.URL.Path] && h.rejectForeign(w) {
 			return
 		}
@@ -1513,6 +1518,30 @@ func (w *fircV1StatusWriter) Flush() {
 
 func (w *fircV1StatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// foreignPackage — на роутере установлен пакет firc, а не рантайм панели.
+func (h *FircHandler) foreignPackage() bool {
+	return h.op != nil && errors.Is(h.op.CheckNotForeign(), firc.ErrForeignFirc)
+}
+
+// passthroughForeignV1 отдаёт запрос пакету firc без перехватов панели: те
+// пишут файлы в формате рантайма панели, который пакет не читает.
+// ponytail: перехваты /v1 уйдут вместе с рантаймом панели (фаза 3), тогда этот путь станет единственным.
+func (h *FircHandler) passthroughForeignV1(w http.ResponseWriter, r *http.Request, subPath string) {
+	sock := firc.DefaultSocketPath
+	if c := h.op.Client(); c != nil && c.SocketPath() != "" {
+		sock = c.SocketPath()
+	}
+	proxy := &httputil.ReverseProxy{
+		Transport:     h.getV1ProxyTransport(sock),
+		FlushInterval: -1,
+		Director: func(req *http.Request) {
+			req.URL.Scheme, req.URL.Host, req.Host = "http", "unix", "unix"
+			req.URL.Path, req.URL.RawPath = "/api/v1"+subPath, ""
+		},
+	}
+	proxy.ServeHTTP(w, r)
+}
+
 func (h *FircHandler) handleV1Proxy(w http.ResponseWriter, r *http.Request) {
 	if h.op == nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -1523,6 +1552,10 @@ func (h *FircHandler) handleV1Proxy(w http.ResponseWriter, r *http.Request) {
 	cleanSubPath, ok := canonicalizeFircV1SubPath(r)
 	if !ok {
 		response.ErrorWithStatus(w, http.StatusBadRequest, "invalid firc api path", "INVALID_PATH")
+		return
+	}
+	if h.foreignPackage() {
+		h.passthroughForeignV1(w, r, cleanSubPath)
 		return
 	}
 	if !isAllowedFircV1Route(r.Method, cleanSubPath) {

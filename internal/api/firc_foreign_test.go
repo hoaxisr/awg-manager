@@ -177,20 +177,14 @@ func fircRoutes(t *testing.T) [][2]string {
 	return out
 }
 
+// Прокси /v1 к пакету firc открыт (TestFircForeign_V1ProxyPassesThrough); всё
+// остальное, что пишет файлы в формате рантайма панели, закрыто.
 func TestFircForeign_EveryMutationRefusedWithoutTrace(t *testing.T) {
 	var calls [][3]string
 	for _, rt := range fircRoutes(t) {
 		if rt[0] != http.MethodGet && !fircEngineExitPaths[rt[1]] {
 			calls = append(calls, [3]string{rt[0], rt[1], `{}`})
 		}
-	}
-	for _, sub := range [][2]string{
-		{"PUT", "/tunnels"}, {"PUT", "/groups"}, {"PUT", "/system/settings"}, {"POST", "/system/restart"},
-		{"POST", "/tunnels/probe"}, {"POST", "/tunnels/preview"}, {"POST", "/system/capture"}, {"DELETE", "/system/capture"},
-		{"POST", "/tunnels/foreign-tunnel/refresh"}, {"POST", "/tunnels/foreign-tunnel/restart"}, {"POST", "/groups/foreign1/move-up"},
-		{"POST", "/groups/foreign1/list/sync"}, {"PATCH", "/groups/foreign1/list/rules"}, {"POST", "/system/autolist/candidates/example.com/add"},
-	} {
-		calls = append(calls, [3]string{sub[0], "/api/firc/v1" + sub[1], `{"tunnels":[],"groups":[],"confirmed":true,"groupId":"foreign1"}`})
 	}
 	// Ручки ухода с движка: всё, кроме самого ухода, закрыто.
 	for _, action := range []string{"start", "reload", "clear_recovery", "reconcile_recovery"} {
@@ -226,13 +220,39 @@ func TestFircForeign_EveryMutationRefusedWithoutTrace(t *testing.T) {
 	}
 }
 
-func TestFircForeign_ReadsShowNothingOfForeign(t *testing.T) {
-	paths := []string{
-		"/api/firc/v1/tunnels", "/api/firc/v1/tunnels/state", "/api/firc/v1/tunnels/probe", "/api/firc/v1/groups",
-		"/api/firc/v1/groups/foreign1/list/rules", "/api/firc/v1/system/settings", "/api/firc/v1/system/events",
-		"/api/firc/v1/system/netfilter", "/api/firc/v1/system/dnsstats", "/api/firc/v1/system/autolist", "/api/firc/v1/system/interfaces",
+// Прокси /v1 к пакету firc отдаёт запрос демону как есть — чтения и мутации,
+// при любом движке — и не трогает файлов: пишет только сам демон.
+func TestFircForeign_V1ProxyPassesThrough(t *testing.T) {
+	for _, engine := range []string{"sing-box", "firc"} {
+		f := newForeignFircFixture(t, engine)
+		before := f.digest(t)
+		for _, c := range [][2]string{
+			{"GET", "/groups"}, {"GET", "/system/dnsstats?limit=1"}, {"PUT", "/groups"}, {"PUT", "/tunnels"},
+			{"POST", "/groups/foreign1/move-up"}, {"POST", "/system/restart"}, {"GET", "/system/bypass"},
+		} {
+			rec := f.do(c[0], "/api/firc/v1"+c[1], `{"groups":[]}`)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "foreign-group") {
+				t.Errorf("%s: %s %s = %d %s", engine, c[0], c[1], rec.Code, rec.Body.String())
+			}
+		}
+		if n := f.hits.Load(); n != 7 {
+			t.Errorf("%s: %d обращений к демону, want 7", engine, n)
+		}
+		if after := f.digest(t); after != before {
+			t.Errorf("%s: панель изменила файлы firc", engine)
+		}
+		if f.engine() != engine {
+			t.Errorf("%s: движок стал %s", engine, f.engine())
+		}
 	}
+}
+
+func TestFircForeign_ReadsShowNothingOfForeign(t *testing.T) {
+	var paths []string
 	for _, rt := range fircRoutes(t) {
+		if strings.HasPrefix(rt[1], "/api/firc/v1/") {
+			continue
+		}
 		if rt[0] == http.MethodGet {
 			paths = append(paths, rt[1])
 		}
