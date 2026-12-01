@@ -1579,8 +1579,7 @@ func EnsureInboundPort1099(tunnels []Tunnel, port uint16) []Tunnel {
 	for i := range tunnels {
 		NormalizeTunnelNodeRefs(&tunnels[i])
 		for j := range tunnels[i].Inbounds {
-			// Пустой и 127.0.0.1 fircd отвергает. "lo" допустим и остаётся как есть:
-			// на нём живёт служебный вход без пароля (PrepareUplink), в LAN ему нельзя.
+			// Пустой и 127.0.0.1 fircd отвергает. "lo" допустим и остаётся как есть.
 			if tunnels[i].Inbounds[j].Listen == "" || tunnels[i].Inbounds[j].Listen == "127.0.0.1" {
 				tunnels[i].Inbounds[j].Listen = "br0"
 			}
@@ -1734,7 +1733,7 @@ func (o *Operator) ApplyTunnels(ctx context.Context, tunnels []Tunnel, ensureInb
 	return o.applyTunnelsLocked(ctx, tunnels, ensureInbound1099)
 }
 
-// applyTunnelsLocked allows an atomic read-modify-apply of a single uplink.
+// applyTunnelsLocked allows an atomic read-modify-apply of the tunnels.
 // Caller holds mutationMu, including while capturing the fresh live snapshot.
 func (o *Operator) applyTunnelsLocked(ctx context.Context, tunnels []Tunnel, ensureInbound1099 bool) (*PutTunnelsResponse, error) {
 	if err := o.checkMutationAllowed(); err != nil {
@@ -1758,8 +1757,8 @@ func (o *Operator) applyTunnelsLocked(ctx context.Context, tunnels []Tunnel, ens
 		prevTunnels, _ = o.LoadTunnelsFile()
 	}
 	// Older editors do not round-trip newly introduced DNS metadata. Omission
-	// preserves an existing explicit binding; [] explicitly clears it. Auto is
-	// an intentional exit from strict uplink ownership.
+	// preserves an existing explicit binding; [] explicitly clears it. Auto
+	// drops it.
 	for i := range tunnels {
 		if tunnels[i].EndpointDNS != nil {
 			continue

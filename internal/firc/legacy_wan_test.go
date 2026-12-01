@@ -15,7 +15,7 @@ func TestReleaseLegacyWANTunnels(t *testing.T) {
 		{ID: "user", Uplink: TunnelUplink{Kind: "iface", Ref: "eth3"}},
 	}
 	records := map[string]uint16{"a": 42000}
-	if !releaseLegacyWANTunnels(tunnels, map[string]bool{"a": true, "b": true}, records, 1099) {
+	if !releaseLegacyWANTunnels(tunnels, map[string]bool{"a": true, "b": true}, records) {
 		t.Fatal("changed = false")
 	}
 	a := tunnels[0]
@@ -26,15 +26,15 @@ func TestReleaseLegacyWANTunnels(t *testing.T) {
 	if len(a.Inbounds) != 2 || a.Inbounds[0].Port != 1099 || a.Inbounds[1].Port != 41000 {
 		t.Errorf("a inbounds = %+v", a.Inbounds)
 	}
-	// Без записи — вход пула на lo, кроме входа панели.
+	// Без записи входы не трогаются: вход пула на lo может быть пользовательским.
 	b := tunnels[1]
-	if len(b.Inbounds) != 1 || b.Inbounds[0].Port != 1099 {
+	if len(b.Inbounds) != 2 {
 		t.Errorf("b inbounds = %+v", b.Inbounds)
 	}
 	if tunnels[2].Uplink.Kind != "iface" {
 		t.Error("tunnel outside the policies was reset")
 	}
-	if releaseLegacyWANTunnels(tunnels, map[string]bool{"a": true, "b": true}, records, 1099) {
+	if releaseLegacyWANTunnels(tunnels, map[string]bool{"a": true, "b": true}, records) {
 		t.Error("second pass reports a change")
 	}
 }

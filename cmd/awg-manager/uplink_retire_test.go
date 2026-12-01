@@ -3,11 +3,17 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hoaxisr/awg-manager/internal/peersubnet"
+	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
+	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/tunnel"
 )
 
 type retireRecorder struct {
@@ -33,6 +39,7 @@ func newTestRetire(t *testing.T, dir string, r *retireRecorder) *legacyUplinkRet
 		resetSingbox: func(_ context.Context, refs []string) error { return r.do("singbox:" + strings.Join(refs, ",")) },
 		resetSub:     func(_ context.Context, ref string) error { return r.do("sub:" + ref) },
 		resetFirc:    func(_ context.Context, refs []string) error { return r.do("firc:" + strings.Join(refs, ",")) },
+		ifaceExists:  func(name string) bool { return name != "gone0" },
 		run: func(_ context.Context, name string, args ...string) error {
 			return r.do(name + " " + strings.Join(args, " "))
 		},
@@ -79,9 +86,9 @@ func TestLegacyUplinkRetire_ResetsEveryTargetAndRemovesFiles(t *testing.T) {
 	for _, want := range []string{
 		"kernel:awg1", "native:awg2", "system:Wireguard3:PEERKEY", "sub:sub1", "singbox:out", "firc:t1",
 		"/opt/sbin/awg set opkgtun1 fwmark off",
-		"ip -4 rule del pref 20 fwmark 0x1000 lookup 120",
-		"ip -6 route flush table 120 proto 196",
-		"ip -4 rule del pref 22 fwmark 0x1002 lookup 122",
+		"/opt/sbin/ip -4 rule del pref 20 fwmark 0x1000 lookup 120",
+		"/opt/sbin/ip -6 route flush table 120 proto 196",
+		"/opt/sbin/ip -4 rule del pref 22 fwmark 0x1002 lookup 122",
 	} {
 		if !slices.Contains(r.calls, want) {
 			t.Errorf("missing %q in %q", want, r.calls)
@@ -108,8 +115,59 @@ func TestLegacyUplinkRetire_FailureKeepsFilesAndOtherTargets(t *testing.T) {
 	if !slices.Contains(r.calls, "firc:t1") || !slices.Contains(r.calls, "sub:sub1") {
 		t.Errorf("a failing target stopped the others: %v", r.calls)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "uplink-policies.json")); err != nil {
-		t.Errorf("policies removed after a failure: %v", err)
+	raw, err := os.ReadFile(filepath.Join(dir, "uplink-policies.json"))
+	if err != nil {
+		t.Fatalf("policies removed after a failure: %v", err)
+	}
+	if !strings.Contains(string(raw), `"awg2"`) || strings.Contains(string(raw), `"awg1"`) || strings.Contains(string(raw), `"t1"`) {
+		t.Errorf("policies after a failure must keep only the failed target: %s", raw)
+	}
+	// Повтор трогает только не прошедшую цель.
+	r.calls, r.fail = nil, nil
+	if err := m.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range r.calls {
+		if strings.HasPrefix(c, "kernel:") || strings.HasPrefix(c, "sub:") || c == "firc:t1" {
+			t.Errorf("retry reset a target that already succeeded: %q", c)
+		}
+	}
+	if !slices.Contains(r.calls, "native:awg2") {
+		t.Errorf("retry skipped the failed target: %v", r.calls)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("leftovers after a successful retry: %v", entries)
+	}
+}
+
+func TestLegacyUplinkRetire_FwmarkOnlyOnExistingInterface(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "uplink-kernel-amneziawg"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "uplink-kernel-amneziawg", "uplink-wireguard.json"),
+		[]byte(`{"profiles":{"a":{"Ref":"a","Interface":"gone0","Mark":1,"Table":100,"Priority":1}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &retireRecorder{}
+	if err := newTestRetire(t, dir, r).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range r.calls {
+		if strings.Contains(c, "fwmark off") {
+			t.Errorf("fwmark on a missing interface: %q", c)
+		}
+	}
+}
+
+func TestLegacyUplinkDone(t *testing.T) {
+	for _, err := range []error{storage.ErrNotFound, tunnel.ErrInterfaceGone, peersubnet.ErrPeerNotFound, &subscription.NotFoundError{ID: "x"}} {
+		if legacyUplinkDone(fmt.Errorf("wrap: %w", err)) != nil {
+			t.Errorf("%v must count as done", err)
+		}
+	}
+	if legacyUplinkDone(errors.New("rci timeout")) == nil {
+		t.Error("a real failure must be kept")
 	}
 }
 

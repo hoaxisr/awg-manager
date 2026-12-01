@@ -106,8 +106,7 @@ func (o *Operator) Enable(ctx context.Context, overrides ...EngineSwitchHooks) e
 }
 
 // Disable выключает AWGM Route: останавливает демон, снимает автостарт и
-// отпускает sing-box, не запуская его. Политики uplink и состояние sing-box
-// остановке не мешают.
+// отпускает sing-box, не запуская его. Состояние sing-box остановке не мешает.
 func (o *Operator) Disable(ctx context.Context, overrides ...EngineSwitchHooks) error {
 	hooks, err := o.engineOnOff(overrides)
 	if err != nil {

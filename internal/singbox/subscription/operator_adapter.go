@@ -740,7 +740,7 @@ func (a *OperatorAdapter) flush() error {
 	if a.loadErr != nil {
 		return fmt.Errorf("%w: слот подписок не прочитан при старте (%v) — запись запрещена, иначе она стёрла бы подписки, которых нет в памяти", ErrValidation, a.loadErr)
 	}
-	stripLegacyWANDNS(a.cfg.DNS)
+	stripLegacyWANDNS(a.cfg.DNS, a.cfg.Outbounds)
 	dropped := append([]DropReason(nil), a.preFlushDropped...)
 	a.preFlushDropped = nil
 

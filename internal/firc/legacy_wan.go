@@ -43,7 +43,7 @@ func (o *Operator) ReleaseLegacyWAN(ctx context.Context, refs []string) error {
 		if err != nil {
 			return err
 		}
-		if releaseLegacyWANTunnels(tunnels, want, records, o.inboundPort) {
+		if releaseLegacyWANTunnels(tunnels, want, records) {
 			if _, err := o.applyTunnelsLocked(ctx, tunnels, false); err != nil {
 				return err
 			}
@@ -57,7 +57,7 @@ func (o *Operator) ReleaseLegacyWAN(ctx context.Context, refs []string) error {
 	return nil
 }
 
-func releaseLegacyWANTunnels(tunnels []Tunnel, want map[string]bool, records map[string]uint16, inboundPort uint16) bool {
+func releaseLegacyWANTunnels(tunnels []Tunnel, want map[string]bool, records map[string]uint16) bool {
 	changed := false
 	for i := range tunnels {
 		t := &tunnels[i]
@@ -75,7 +75,7 @@ func releaseLegacyWANTunnels(tunnels []Tunnel, want map[string]bool, records map
 		}
 		kept := t.Inbounds[:0:0]
 		for _, in := range t.Inbounds {
-			if legacyWANInbound(in, records[t.ID], inboundPort) {
+			if legacyWANInbound(in, records[t.ID]) {
 				changed = true
 				continue
 			}
@@ -86,14 +86,10 @@ func releaseLegacyWANTunnels(tunnels []Tunnel, want map[string]bool, records map
 	return changed
 }
 
-// legacyWANInbound опознаёт служебный вход Multi-WAN: по записанному порту, а без
-// записи — только вход пула на lo, не совпадающий с входами панели.
-func legacyWANInbound(in TunnelInbound, recorded, inboundPort uint16) bool {
-	if in.Port == 0 || in.Node != TunnelNodePool || in.User != "" || in.Password != "" {
-		return false
-	}
-	if recorded != 0 {
-		return in.Port == recorded && (in.Listen == "lo" || in.Listen == "127.0.0.1" || in.Listen == "br0")
-	}
-	return in.Listen == "lo" && in.Port != DefaultMixedInboundPort && in.Port != inboundPort
+// legacyWANInbound опознаёт служебный вход Multi-WAN только по записанному порту:
+// вход пула на lo без записи может быть пользовательским. Прежние версии
+// переносили служебный вход с lo на br0 — порт тот же.
+func legacyWANInbound(in TunnelInbound, recorded uint16) bool {
+	return recorded != 0 && in.Port == recorded && in.Node == TunnelNodePool && in.User == "" && in.Password == "" &&
+		(in.Listen == "lo" || in.Listen == "127.0.0.1" || in.Listen == "br0")
 }

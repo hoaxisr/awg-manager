@@ -2,6 +2,8 @@ package singbox
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strings"
 )
 
@@ -15,6 +17,9 @@ func (o *Operator) ReleaseLegacyWAN(ctx context.Context, tags []string) error {
 	o.migrationMu.Lock()
 	defer o.migrationMu.Unlock()
 	cfg, err := o.loadConfig()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // туннелей sing-box нет: снимать нечего
+	}
 	if err != nil {
 		return err
 	}

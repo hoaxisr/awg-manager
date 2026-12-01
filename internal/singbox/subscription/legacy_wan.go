@@ -39,17 +39,28 @@ func stripLegacyWANDialFields(ob map[string]any) map[string]any {
 	return out
 }
 
-// stripLegacyWANDNS убирает из слота подписок DNS-записи Multi-WAN: ссылки на них
-// снимает stripLegacyWANDialFields при пересборке членов.
-func stripLegacyWANDNS(dns map[string]any) {
+// stripLegacyWANDNS убирает из слота подписок DNS-записи Multi-WAN, на которые
+// больше не ссылается ни один outbound: ссылки снимает stripLegacyWANDialFields
+// при пересборке членов, а запись со ссылкой оставлять обязательно.
+func stripLegacyWANDNS(dns map[string]any, outbounds []any) {
 	servers, ok := dns["servers"].([]any)
 	if !ok {
 		return
 	}
+	used := map[string]bool{}
+	for _, v := range outbounds {
+		if ob, ok := v.(map[string]any); ok {
+			if r, ok := ob["domain_resolver"].(map[string]any); ok {
+				if s, _ := r["server"].(string); s != "" {
+					used[s] = true
+				}
+			}
+		}
+	}
 	kept := servers[:0:0]
 	for _, v := range servers {
 		if s, ok := v.(map[string]any); ok {
-			if tag, _ := s["tag"].(string); strings.HasPrefix(tag, legacyWANDNSPrefix) {
+			if tag, _ := s["tag"].(string); strings.HasPrefix(tag, legacyWANDNSPrefix) && !used[tag] {
 				continue
 			}
 		}
