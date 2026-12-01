@@ -5204,7 +5204,6 @@
 	"sb_router_status_udp_nat_max": "Потолок UDP-сессий",
 	"sb_router_status_udp_nat_max_hint": "Сколько UDP-сессий движок держит одновременно; при переполнении вытесняется самая старая. Уменьшите на роутере с малой памятью, если sing-box растёт под UDP-нагрузкой.",
 	"sb_router_status_sec_bypass": "Исключения",
-	"sb_router_status_keendns_cloud": "Маршрутизировать облако KeenDNS через sing-box",
 	"sb_router_status_keendns_cloud_off": "Выключено",
 	"sb_router_status_extra_ports": "Доп. порты",
 	"sb_router_status_ports_hint_pre": "Эти порты пойдут мимо sing-box (прямо в WAN). Полезно для L2TP/NTP/SMB не ломая LAN-сервисы. Поддерживаются одиночные порты (",

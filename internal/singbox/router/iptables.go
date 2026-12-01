@@ -1859,17 +1859,14 @@ func (it *IPTables) probeAll(ctx context.Context) (iptState, error) {
 	}
 	mChain, mJump := scanChain(mangleDump, ChainName)
 	bChain, bJump := scanChain(mangleDump, BlackholeChain)
-	cloudMangleChain, _ := scanChain(mangleDump, cloudOutputMangleChain)
-	cloudPreChain, _ := scanChain(mangleDump, cloudOutputPreChain)
 	natDump, err := it.runIPTablesOut(ctx, "-t", "nat", "-S")
 	if err != nil {
 		return iptState{}, err
 	}
 	nChain, nJump := scanChain(natDump, RedirectChain)
-	cloudChain, _ := scanChain(natDump, cloudOutputChain)
 	return iptState{
 		installed: mChain && nChain,
-		anyChain:  mChain || nChain || cloudChain || cloudMangleChain || cloudPreChain,
+		anyChain:  mChain || nChain,
 		jumps:     mChain && nChain && mJump && nJump,
 		blackhole: bChain && bJump,
 	}, nil

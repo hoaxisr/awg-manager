@@ -929,7 +929,6 @@ func (s *ServiceImpl) enableLocked(ctx context.Context, clearManualStop bool) er
 	// Слот 20 снова активен — зависимые продюсеры (device-proxy) должны
 	// перегенерировать свои слоты (вернуть ссылки на композиты) ДО reload.
 	s.notifyRoutingSlotsChanged()
-	s.stageCloudOutputSlotBeforeEnable(ctx, sr)
 	if err := s.orchestratorApplyNow(); err != nil {
 		return fmt.Errorf("orchestrator reload after enable: %w", err)
 	}
@@ -1885,9 +1884,6 @@ func (s *ServiceImpl) disable(ctx context.Context) error {
 }
 
 func (s *ServiceImpl) disableTProxyLocked(ctx context.Context, persistDisabled bool) error {
-	if err := s.detachCloudOutputLocked(ctx, true); err != nil {
-		s.appLog.Warn("keendns-cloud", "disable-tproxy", err.Error())
-	}
 	if s.deps.IPTables != nil {
 		s.deps.IPTables.Uninstall(ctx)
 		// v6-слой сносится вместе с v4 и так же безусловно, включая набор
@@ -1996,11 +1992,6 @@ func (s *ServiceImpl) reconcileLocked(ctx context.Context) error {
 	if err := s.reconcileGlobal(sr, settings.SingboxManuallyStopped); err != nil {
 		s.appLog.Warn("global", "", err.Error())
 	}
-	if !sr.Enabled || settings.SingboxManuallyStopped {
-		if err := s.reconcileCloudOutput(ctx, sr, settings.SingboxManuallyStopped); err != nil {
-			s.appLog.Warn("keendns-cloud", "", err.Error())
-		}
-	}
 
 	// Однократная зачистка наследия выпиленного селектива (файлы config.d +
 	// managed-правила в применённом конфиге). Под transitionMu: пишет тот же
@@ -2029,7 +2020,6 @@ func (s *ServiceImpl) reconcileLocked(ctx context.Context) error {
 		return parkErr
 	}
 	var reconcileErr error
-	var ranModeReconcile bool
 	// fakeip-tun installs NO iptables, so the tproxy switch below (keyed on
 	// живом состоянии перехвата) would always read "not installed" and route
 	// every tick to Enable. Dispatch by mode FIRST — ветка tproxy ниже
@@ -2037,12 +2027,10 @@ func (s *ServiceImpl) reconcileLocked(ctx context.Context) error {
 	switch {
 	case sr.RoutingMode == "fakeip-tun":
 		reconcileErr = s.reconcileFakeIPTun(ctx, sr)
-		ranModeReconcile = true
 	case sr.RoutingMode == statePolicyTun:
 		// policy-tun — по той же причине: основных iptables нет, installed всегда
 		// false, и switch ниже гнал бы Enable каждый тик.
 		reconcileErr = s.reconcilePolicyTun(ctx, sr)
-		ranModeReconcile = true
 	default:
 		live, err := s.deps.IPTables.probeAll(ctx)
 		if err != nil {
@@ -2060,24 +2048,16 @@ func (s *ServiceImpl) reconcileLocked(ctx context.Context) error {
 			// Drift-heal, NOT user-initiated: must honour a prior master-Stop, so
 			// do not clear the sticky intent (clearManualStop=false).
 			reconcileErr = s.enableLocked(ctx, false)
-			ranModeReconcile = true
 		case !sr.Enabled && installedAny:
 			reconcileErr = s.disable(ctx)
-			ranModeReconcile = true
 		case sr.Enabled && installedComplete:
 			reconcileErr = s.reconcileInstalled(ctx, sr)
-			ranModeReconcile = true
-		}
-	}
-	if ranModeReconcile && sr.Enabled && !settings.SingboxManuallyStopped {
-		if err := s.reconcileCloudOutput(ctx, sr, false); err != nil {
-			s.appLog.Warn("keendns-cloud", "", err.Error())
 		}
 	}
 	return reconcileErr
 }
 
-// interceptionPresent — стоят ли наши цепочки (включая несвёрнутые cloud) или
+// interceptionPresent — стоят ли наши цепочки или
 // удержан OpkgTun режима. Адреса обхода KeenDNS в памяти и слоты не в счёт: они
 // живут и без перехвата. Неснятое состояние считается «стоят», чтобы reconcile
 // разобрался сам.

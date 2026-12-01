@@ -4898,7 +4898,6 @@
 	"sb_router_status_udp_nat_max": "UDP session limit",
 	"sb_router_status_udp_nat_max_hint": "How many UDP sessions the engine keeps at once; when full, the oldest is evicted. Reduce it on a router with little memory if sing-box memory usage grows under UDP load.",
 	"sb_router_status_sec_bypass": "Exclusions",
-	"sb_router_status_keendns_cloud": "Route KeenDNS Cloud through sing-box",
 	"sb_router_status_keendns_cloud_off": "Off",
 	"sb_router_status_extra_ports": "Extra ports",
 	"sb_router_status_ports_hint_pre": "These ports bypass sing-box (straight to the WAN). Useful for L2TP/NTP/SMB without breaking LAN services. Single ports are supported (",
