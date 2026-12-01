@@ -52,7 +52,7 @@ func (s *ServiceImpl) parkForExternalEngineLocked(ctx context.Context, settings 
 		return nil
 	}
 
-	s.appLog.Info("park-external", "", "парковка маршрутизации sing-box под внешний движок")
+	s.appLog.Info("park-external", "", "снятие маршрутизации sing-box (внешний движок или ручной стоп)")
 
 	mode := settings.SingboxRouter.RoutingMode
 	st := settings.OpkgTun
@@ -124,6 +124,45 @@ func (s *ServiceImpl) parkForExternalEngineLocked(ctx context.Context, settings 
 	s.tunDownStrikes = 0
 	s.emitStatus(ctx)
 	return firstErr
+}
+
+// ParkIfManuallyStopped снимает перехват после ручного стопа: трафик политики
+// идёт напрямую, а не в остановленный движок. Падение движка сюда не относится —
+// там перехват остаётся (fail-closed). Настройки роутера не меняются: перехват
+// вернёт проход после запуска пользователем.
+func (s *ServiceImpl) ParkIfManuallyStopped(ctx context.Context) error {
+	s.transitionMu.Lock()
+	defer s.transitionMu.Unlock()
+
+	settings, err := s.deps.Settings.Load()
+	if err != nil {
+		return err
+	}
+	sr, err := NormalizeSingboxRouterSettings(settings.SingboxRouter)
+	if err != nil {
+		return err
+	}
+	if isFircRoutingEngine(sr) {
+		return nil
+	}
+	_, err = s.parkManualStopLocked(ctx, settings, sr)
+	return err
+}
+
+// parkManualStopLocked: stopped=true — движок остановлен вручную и не работает,
+// проходу reconcile дальше делать нечего (Enable ждал бы выключенный процесс всё
+// окно загрузки). Вызывать под transitionMu.
+func (s *ServiceImpl) parkManualStopLocked(ctx context.Context, settings *storage.Settings, sr storage.SingboxRouterSettings) (bool, error) {
+	if !sr.Enabled || !settings.SingboxManuallyStopped || s.deps.Singbox == nil {
+		return false, nil
+	}
+	if running, _ := s.deps.Singbox.IsRunning(); running {
+		return false, nil
+	}
+	if !s.interceptionPresent(ctx, settings) {
+		return true, nil
+	}
+	return true, s.parkForExternalEngineLocked(ctx, settings, true)
 }
 
 // ResumeFromExternalEngine restores sing-box router interception after control

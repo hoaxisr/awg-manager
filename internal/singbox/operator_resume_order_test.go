@@ -11,6 +11,8 @@ type parkSpyProxies struct {
 	fakeProxies
 	parked  chan string
 	resumed int
+
+	failParks, parkCalls int
 }
 
 func (f *parkSpyProxies) ResumeProxy(context.Context, string, string) (MarkedOutcome, error) {
@@ -25,6 +27,10 @@ func (f *parkSpyProxies) OwnedProxies(context.Context, map[string]string, map[st
 func (f *parkSpyProxies) ParkProxy(ctx context.Context, name, _, _ string) (MarkedOutcome, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
+	}
+	f.parkCalls++
+	if f.parkCalls <= f.failParks {
+		return 0, errors.New("rci")
 	}
 	f.parked <- name
 	return MarkedAdopted, nil
@@ -188,5 +194,99 @@ func TestOperator_SetStoppedByEngine_WaitsForSpawnInFlight(t *testing.T) {
 	}
 	if err := <-started; err != nil {
 		t.Fatalf("Start: %v", err)
+	}
+}
+
+// Ручной стоп гасит наши ProxyN (политика уходит на следующее подключение),
+// запуск поднимает их обратно; перезапуск не гасит.
+func TestOperator_Control_StopParksProxies_StartResumes(t *testing.T) {
+	op := newTestOperator(t, nil)
+	sleepingBinary(t, op)
+	spy := &parkSpyProxies{parked: make(chan string, 4)}
+	op.proxyMgr = spy
+	control := func(action string) {
+		t.Helper()
+		if err := op.Control(context.Background(), action); err != nil {
+			t.Fatalf("Control(%s): %v", action, err)
+		}
+		op.proxyRestore.Wait()
+	}
+
+	control("start")
+	control("restart")
+	if len(spy.parked) != 0 {
+		t.Fatalf("ProxyN погашены без стопа: %d", len(spy.parked))
+	}
+	control("stop")
+	if len(spy.parked) != 1 {
+		t.Fatalf("после стопа: parked=%d", len(spy.parked))
+	}
+	// Пока движок остановлен вручную, поднять их нечему.
+	before := spy.resumed
+	if err := op.ResumeOwnedNDMSProxies(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if spy.resumed != before {
+		t.Fatal("ProxyN подняты при остановленном вручную движке")
+	}
+	control("start")
+	if spy.resumed != before+1 {
+		t.Fatalf("после запуска: resumed=%d", spy.resumed)
+	}
+}
+
+// Стоп посреди фонового досоздания отменяет его.
+func TestOperator_Stop_CancelsProxyRestore(t *testing.T) {
+	op, spy, release := startWithStuckSubscriptions(t)
+	if err := op.Control(context.Background(), "stop"); err != nil {
+		t.Fatalf("Control(stop): %v", err)
+	}
+	if len(spy.parked) != 1 {
+		release()
+		t.Fatalf("парковок после стопа: %d", len(spy.parked))
+	}
+	if err := release(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("досоздание не отменено: %v", err)
+	}
+	op.proxyRestore.Wait()
+}
+
+// Не погашенные при стопе (отказ RCI) и поднятые на момент загрузки ProxyN
+// гасит тик сторожа — до первого успеха, дальше без повторов.
+func TestOperator_Reconcile_ParksProxiesUntilSuccess(t *testing.T) {
+	op := newTestOperator(t, nil)
+	spy := &parkSpyProxies{parked: make(chan string, 8), failParks: 1}
+	op.proxyMgr = spy
+	op.manuallyStopped.Store(true) // так поднимается после загрузки
+	for range 3 {
+		if err := op.Reconcile(context.Background()); err != nil {
+			t.Fatalf("Reconcile: %v", err)
+		}
+	}
+	if spy.parkCalls != 2 || len(spy.parked) != 1 {
+		t.Fatalf("попыток=%d успехов=%d, ждали 2 и 1", spy.parkCalls, len(spy.parked))
+	}
+}
+
+// Явное включение роутера (смена режима) снимает ручную паузу мимо «Запустить»:
+// погашенные ProxyN поднимаются и там.
+func TestOperator_ClearManualStop_ResumesProxies(t *testing.T) {
+	op := newTestOperator(t, nil)
+	spy := &parkSpyProxies{parked: make(chan string, 4)}
+	op.proxyMgr = spy
+	if err := op.ClearManualStop(); err != nil {
+		t.Fatal(err)
+	}
+	op.proxyRestore.Wait()
+	if spy.resumed != 0 {
+		t.Fatalf("без паузы поднимать нечего: %d", spy.resumed)
+	}
+	op.manuallyStopped.Store(true)
+	if err := op.ClearManualStop(); err != nil {
+		t.Fatal(err)
+	}
+	op.proxyRestore.Wait()
+	if spy.resumed != 1 {
+		t.Fatalf("resumed = %d", spy.resumed)
 	}
 }

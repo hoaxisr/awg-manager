@@ -875,9 +875,9 @@ func TestFircEngineLifecycle_Proxy0AndConfigsPreservedAcrossFircStartAndRestart(
 	}
 	assertProxyState(h2.app.ndmsQueries, "Proxy0", "up")
 	assertProxyState(h2.app.ndmsQueries, "Proxy5", "up")
-	if !fakeNDMS.Has("Proxy1") {
-		t.Fatal("ProxyN туннеля, добавленного при AWGM Route, не создан после запуска sing-box")
-	}
+	// ProxyN досоздаётся в фоне: ответ на запуск его не ждёт.
+	testutil.WaitFor(t, func() bool { return fakeNDMS.Has("Proxy1") },
+		"ProxyN туннеля, добавленного при AWGM Route, не создан после запуска sing-box")
 }
 
 func TestFircSnapshotRestore_KeepsEngineSelection(t *testing.T) {

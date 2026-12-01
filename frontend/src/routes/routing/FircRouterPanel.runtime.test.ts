@@ -63,6 +63,16 @@ describe('вкладка AWGM Route без рантайма', () => {
 		expect(screen.queryByRole('button', { name: m.firc_router_start() })).not.toBeInTheDocument();
 	});
 
+	it('перезагрузка — только у включённого: демон без выбора останавливают в параметрах', () => {
+		setStatus({ fircdInstalled: true, running: true, selected: false });
+		const { unmount } = render(FircRouterPanel);
+		expect(screen.queryByRole('button', { name: m.firc_router_restart() })).not.toBeInTheDocument();
+		unmount();
+		setStatus({ fircdInstalled: true, running: false, selected: true });
+		render(FircRouterPanel);
+		expect(screen.getByRole('button', { name: m.firc_router_restart() })).toBeInTheDocument();
+	});
+
 	it('восстановление без бинаря — панель починки, не установка', () => {
 		setStatus({ fircdInstalled: false, running: false, selected: true, recoveryRequired: true });
 		render(FircRouterPanel);

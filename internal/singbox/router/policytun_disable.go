@@ -235,41 +235,7 @@ func (s *ServiceImpl) disablePolicyTunLocked(ctx context.Context, settings *stor
 	// Автоматического повтора у неё НЕТ — в выключенном состоянии
 	// reconcilePolicyTun выходит рано; запись отработает на следующем включении,
 	// смене режима или реапе.
-	// Доказанно чужой интерфейс на нашем индексе не удерживаем, а запись СНИМАЕМ:
-	// удержание существует ради permit'а пользователя, привязанного к имени, но
-	// стенд 2026-08-18 показал, что NDMS стирает запись permit'а вместе с
-	// интерфейсом и пересоздание одноимённого её НЕ воскрешает. Наш интерфейс
-	// мёртв → permit уже испарился, беречь нечего, а держаться за чужой номер
-	// значило бы навсегда запретить себе аллокацию. Индекс не течёт: аллокатор
-	// live-sourced. Профиль потерь тот же, что у персист-реапа (там запись тоже
-	// снимается на пропуске чужого).
-	// Скан упал — ни удержания, ни снятия: запись остаётся Provisioned, и
-	// следующий тик повторит выключение с новым вердиктом (F518).
-	switch {
-	case ownership == ownershipForeign:
-		if err := s.deps.Settings.SetOpkgTunState(nil); err != nil {
-			s.appLog.Warn("policy-tun-disable", iface, "clear policy-tun persist: "+err.Error())
-		}
-	case ownership == ownershipUnknown:
-		// Запись не трогаем: Provisioned=true — сигнал повтора (см. вердикт).
-	default:
-		if err := s.holdOpkgTun(ctx, ndmsName, "policy-tun-disable"); err == nil {
-			// Описания переживают удержание: интерфейс остаётся под
-			// применённым (или ожидаемым) именем, и без них владение не
-			// признало бы его на следующем включении, если имя в настройках
-			// сменят до того.
-			held := &storage.OpkgTunState{
-				Mode: storage.OpkgTunModePolicyTun, Index: st.Index,
-				Description: st.Description, PendingDescription: st.PendingDescription,
-			}
-			if !natRestored {
-				held.PolicyTun = &storage.OpkgTunPolicyData{NATSegments: natSegmentsOf(st)}
-			}
-			if err := s.deps.Settings.SetOpkgTunState(held); err != nil {
-				s.appLog.Warn("policy-tun-disable", iface, "hold policy-tun persist: "+err.Error())
-			}
-		}
-	}
+	s.holdOrDropOpkgTun(ctx, st, ownership, natRestored, "policy-tun-disable")
 
 	if !s.deferPolicyWANForTransition {
 		s.restorePolicyWANOnDisable(ctx, settings.SingboxRouter)

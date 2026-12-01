@@ -81,10 +81,16 @@ type proxyMarks interface {
 	deferLeftProxy(name, desc, alt string)
 	bareMarked(name string) bool
 	clearBareMark(name string)
+	proxiesHeldDown() bool
 }
 
 func (pm *ProxyManager) bareMarked(name string) bool {
 	return pm.marks != nil && pm.marks.bareMarked(name)
+}
+
+// raise — поднимать ли настраиваемый ProxyN: при ручном стопе движка нет.
+func (pm *ProxyManager) raise() bool {
+	return pm.marks == nil || !pm.marks.proxiesHeldDown()
 }
 
 // adopted — запись name настроена нами: метка голой записи больше не нужна.
@@ -148,7 +154,7 @@ func (pm *ProxyManager) ensureProxy(ctx context.Context, index, port int, descri
 	if iface == nil || iface.Description != ownedDesc && iface.Description != description && !pm.bareOurs(iface) {
 		return foreignProxy(name, iface, ownedDesc)
 	}
-	if err := pm.commands.Proxies.ConfigureProxy(ctx, c, description, "127.0.0.1", port, true); err != nil {
+	if err := pm.commands.Proxies.ConfigureProxy(ctx, c, description, "127.0.0.1", port, true, pm.raise()); err != nil {
 		return err
 	}
 	pm.adopted(name)
@@ -171,7 +177,7 @@ func (pm *ProxyManager) CreateProxy(ctx context.Context, index, port int, descri
 		return false, ErrProxyComponentMissing
 	}
 	name := fmt.Sprintf("%s%d", proxyIfacePrefix, index)
-	_, reply, err := pm.commands.Proxies.CreateProxy(ctx, name, description, "127.0.0.1", port, true)
+	_, reply, err := pm.commands.Proxies.CreateProxy(ctx, name, description, "127.0.0.1", port, true, pm.raise())
 	// Созданное и оставленное на роутере — в метку отложенного сноса с
 	// description, который у записи там; на любом пути создания (F577 N1).
 	var left *command.LeftCreatedError
@@ -345,7 +351,7 @@ func (pm *ProxyManager) AdoptBareProxy(ctx context.Context, name string, port in
 	if iface == nil || iface.Description != "" {
 		return MarkedForeign, nil
 	}
-	if err := pm.commands.Proxies.ConfigureProxy(ctx, c, description, "127.0.0.1", port, true); err != nil {
+	if err := pm.commands.Proxies.ConfigureProxy(ctx, c, description, "127.0.0.1", port, true, pm.raise()); err != nil {
 		return 0, err
 	}
 	return MarkedAdopted, nil
@@ -521,7 +527,7 @@ func (pm *ProxyManager) SyncProxies(ctx context.Context, tunnels []TunnelInfo) e
 		if info.Description == "" && pm.bareMarked(t.ProxyInterface) {
 			// Наша голая сирота (метка (name, "")) — настраивается и
 			// становится обычной записью туннеля (F577 R1).
-			if err := pm.commands.Proxies.ConfigureProxy(ctx, c, t.Tag, "127.0.0.1", t.ListenPort, true); err != nil {
+			if err := pm.commands.Proxies.ConfigureProxy(ctx, c, t.Tag, "127.0.0.1", t.ListenPort, true, pm.raise()); err != nil {
 				return err
 			}
 			pm.adopted(t.ProxyInterface)
@@ -531,7 +537,7 @@ func (pm *ProxyManager) SyncProxies(ctx context.Context, tunnels []TunnelInfo) e
 			slog.Warn("sync proxy: slot taken by foreign record", "tag", t.Tag, "iface", t.ProxyInterface, "description", info.Description)
 			continue
 		}
-		if !info.Up {
+		if !info.Up && pm.raise() {
 			if err := pm.commands.Proxies.ProxyUp(ctx, c); err != nil {
 				return err
 			}

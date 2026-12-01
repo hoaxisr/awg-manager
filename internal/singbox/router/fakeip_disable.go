@@ -42,7 +42,7 @@ var fakeIPLinkDelete = func(ctx context.Context, gate *netdev.SwapGate, iface st
 // Порядок:
 //  1. ничего не поднято → только записать Enabled=false (идемпотентно);
 //  2. снять маршруты пула v4 и v6, ingress-заворот, остановить sing-box;
-//  3. снять интерфейс и CIDR-маршруты, очистить запись владения;
+//  3. снять CIDR-маршруты и удержать интерфейс (holdOrDropOpkgTun);
 //  4. записать выключение.
 //
 // В отличие от Enable (откат по первой ошибке) выключение идёт до конца:
@@ -73,12 +73,12 @@ func (s *ServiceImpl) disableFakeIPTunLocked(ctx context.Context, settings *stor
 		return nil
 	}
 
-	iface := tunIfaceName(st.Index)   // kernel name: log labels only here
-	ndmsName := tunNDMSName(st.Index) // NDMS RCI name: pool routes + iface delete
+	iface := tunIfaceName(st.Index)   // kernel name: метки логов и список маршрутов
+	ndmsName := tunNDMSName(st.Index) // NDMS RCI name: маршруты и удержание
 
 	// Derive the v4 pool network + dotted mask (Masked, mirroring Enable). If the
 	// persisted range is malformed we cannot address the v4 route; log and skip it
-	// (the rest of the teardown — stop sing-box, delete iface, clear persist — still
+	// (the rest of the teardown — stop sing-box, hold iface — still
 	// runs).
 	var inet4Range, inet6Range string
 	if st.FakeIP != nil {
@@ -95,8 +95,19 @@ func (s *ServiceImpl) disableFakeIPTunLocked(ctx context.Context, settings *stor
 	haveV4 := poolNet4 != "" && poolMask4 != ""
 	haveV6 := inet6Range != ""
 
-	// (2) Снять маршруты пула, пока интерфейс жив и адресует их. Сбой не критичен:
-	// удаление интерфейса уносит маршрут, остаток добирает реап на старте.
+	// Один скан на всё выключение: адреса чужого интерфейса на нашем номере и
+	// маршруты, которых нет ни в пуле, ни в конфиге, не трогаем.
+	ownership := s.opkgTunOwnership(ctx, ndmsName, fakeIPTunDescription)
+	switch ownership {
+	case ownershipForeign:
+		s.appLog.Warn("fakeip-disable", ndmsName, "на этом номере нет нашего OpkgTun — интерфейс не трогаем")
+		s.warnPermitIndexChange("fakeip-disable", ndmsName)
+	case ownershipUnknown:
+		s.appLog.Warn("fakeip-disable", ndmsName, "скан владения NDMS недоступен — интерфейс не трогаем, повтор следующим тиком")
+	}
+
+	// (2) Снять маршруты пула, пока интерфейс их адресует. Сбой не критичен:
+	// остаток на опущенном интерфейсе неактивен, включение ставит маршрут заново.
 	if haveV4 {
 		if err := s.deps.StaticRoutes.RemoveStaticRoute(ctx, StaticRouteSpec{
 			Network: poolNet4, Mask: poolMask4, Interface: ndmsName,
@@ -131,33 +142,21 @@ func (s *ServiceImpl) disableFakeIPTunLocked(ctx context.Context, settings *stor
 	}
 	s.releaseTunNow("fakeip-disable", iface)
 
-	// (3) Tear the iface down (delete; on delete failure — clear the configured
-	// addresses, then down, see teardownOpkgTun) — NDMS name. Best-effort: a failed
-	// delete is retried by the periodic reap scan.
-	//
-	// Гейт общий с (3a): доказанно чужой интерфейс на нашем индексе не сносим
-	// НИ на уровне NDMS, ни добивающим `ip link delete` — пропустив первое и
-	// выполнив второе, мы убили бы посторонний туннель наполовину. Цена гейта
-	// честная: kernel-сироту без NDMS-объекта скан тоже не видит, поэтому её
-	// уборка здесь пропускается (индекс не течёт — аллокатор live-sourced).
-	// Скан упал — тоже пропуск (F493): запись всё равно снимается на шаге (5),
-	// а интерфейс с нашим описанием добирает reapOrphansByDescription, когда
-	// скан заработает. Ошибку гейта не возвращаем: выключение обязано дойти
-	// до персиста.
-	if proceed, gateErr := s.teardownGate(ctx, ndmsName, "fakeip-disable", fakeIPTunDescription); proceed {
-		// (3a) Уборку осиротевшего kernel-netdev делает сам teardownOpkgTun —
-		// он же нужен откатам и реап-ретраям, которые ходят туда напрямую.
-		_ = s.teardownOpkgTun(ctx, ndmsName, "fakeip-disable")
-	} else if gateErr == nil {
-		s.warnPermitIndexChange("fakeip-disable", ndmsName)
-	}
-
 	// Remove specific CIDR routes on disable. After fakeip is off these
 	// destinations correctly fall back to the normal WAN exit (direct).
-	// Best-effort, logged. Must run while the config is still loadable.
+	// Best-effort, logged. Список ядра читается до удержания: пока интерфейс
+	// поднят, в нём есть и маршруты remote-наборов, которых нет в конфиге.
+	liveRoutes, lerr := fakeIPTunRoutes(iface)
+	if lerr != nil {
+		s.appLog.Warn("fakeip-disable", iface, "list tun routes: "+lerr.Error())
+	}
+	p := s.resolveFakeIPParams(settings.SingboxRouter)
+	keep := []string{inet4Range, inet6Range, p.TunAddr4, p.TunAddr6} // пул снят выше
+	var cfgV4, cfgV6 []string
 	if cfg, cerr := s.loadFakeIPConfig(); cerr == nil {
 		cfg = s.ruleSetMaterializer().restoreConfig(cfg)
 		dV4, dV6 := desiredTunCIDRs(cfg)
+		cfgV4, cfgV6 = dV4, dV6
 		// Одно подтверждение на оба цикла (F546); интерфейса нет — снимать нечего.
 		if len(dV4)+len(dV6) > 0 {
 			rt, e := s.cidrRoutes(ctx, ndmsName)()
@@ -180,11 +179,6 @@ func (s *ServiceImpl) disableFakeIPTunLocked(ctx context.Context, settings *stor
 		}
 	}
 
-	// (3b) Clear the ownership record — MANDATORY (push through even if a step
-	// above errored). A stale record would make the startup reap chase a gone
-	// iface. Исключение — NAT-записи (source-preserve, #1160), которые не удалось
-	// вернуть: это единственный след того, каким сегмент был до нас, и повторит
-	// восстановление реап.
 	natRestored := true
 	if segs := natSegmentsOf(st); len(segs) > 0 {
 		if err := s.restorePolicyTunNAT(ctx, segs); err != nil {
@@ -192,11 +186,27 @@ func (s *ServiceImpl) disableFakeIPTunLocked(ctx context.Context, settings *stor
 			natRestored = false
 		}
 	}
-	if natRestored {
-		if err := s.deps.Settings.SetOpkgTunState(nil); err != nil {
-			s.appLog.Warn("fakeip-disable", iface, "clear opkgtun persist: "+err.Error())
+
+	// Интерфейс удерживается, поэтому остальное тоже снимаем сами: раньше это
+	// уносило его удаление. Чужой интерфейс на нашем номере не трогаем.
+	if ownership == ownershipOurs || ownership == ownershipNoScan {
+		rt := s.cidrRoutes(ctx, ndmsName)
+		for _, pfx := range staleTunCIDRs(liveRoutes, prefixSet(keep, cfgV4, cfgV6)) {
+			bound, e := rt()
+			if e != nil {
+				if !errors.Is(e, ErrIfaceAbsent) {
+					s.appLog.Warn("fakeip-disable", iface, "remove tun routes: "+e.Error())
+				}
+				break
+			}
+			if e := s.removeCIDRRoute(ctx, bound, ndmsName, pfx.String(), pfx.Addr().Is6()); e != nil {
+				s.appLog.Warn("fakeip-disable", iface, "remove tun route "+pfx.String()+": "+e.Error())
+			}
 		}
 	}
+
+	// (3) Удержать интерфейс — после снятия маршрутов.
+	s.holdOrDropOpkgTun(ctx, st, ownership, natRestored, "fakeip-disable")
 
 	// (4) Persist disabled — MANDATORY on normal disable, skipped when parking for external engine.
 	if persistDisabled {
@@ -210,6 +220,46 @@ func (s *ServiceImpl) disableFakeIPTunLocked(ctx context.Context, settings *stor
 
 	s.emitStatus(ctx)
 	return nil
+}
+
+// holdOrDropOpkgTun — конец выключения tun-режима, общий для fakeip-tun и
+// policy-tun.
+//
+// Свой интерфейс удерживается: индекс закреплён за режимом, объект NDMS не
+// пересоздаётся при каждом стопе. Доказанно чужой на нашем номере не
+// удерживаем, а запись СНИМАЕМ: удержание существует ради permit'а, привязанного
+// к имени, а стенд 2026-08-18 показал, что NDMS стирает его вместе с
+// интерфейсом — наш мёртв, беречь нечего, а держаться за чужой номер значило бы
+// навсегда запретить себе аллокацию. Скан упал или удержание не удалось —
+// запись остаётся Provisioned, и следующий тик повторит выключение (F518).
+//
+// Удержанная запись несёт описания (без них владение не признало бы интерфейс,
+// если имя в настройках сменят), диапазоны fakeip (детектор протухшего кэша) и
+// невосстановленный NAT сегментов — единственный след того, каким он был до нас.
+func (s *ServiceImpl) holdOrDropOpkgTun(ctx context.Context, st *storage.OpkgTunState, ownership opkgTunOwnership, natRestored bool, scope string) {
+	iface := tunIfaceName(st.Index)
+	switch ownership {
+	case ownershipForeign:
+		if err := s.deps.Settings.SetOpkgTunState(nil); err != nil {
+			s.appLog.Warn(scope, iface, "clear opkgtun persist: "+err.Error())
+		}
+	case ownershipUnknown:
+		// Запись не трогаем: Provisioned=true — сигнал повтора.
+	default:
+		if err := s.holdOpkgTun(ctx, tunNDMSName(st.Index), scope); err != nil {
+			return
+		}
+		held := &storage.OpkgTunState{
+			Mode: st.Mode, Index: st.Index, FakeIP: st.FakeIP,
+			Description: st.Description, PendingDescription: st.PendingDescription,
+		}
+		if !natRestored {
+			held.PolicyTun = &storage.OpkgTunPolicyData{NATSegments: natSegmentsOf(st)}
+		}
+		if err := s.deps.Settings.SetOpkgTunState(held); err != nil {
+			s.appLog.Warn(scope, iface, "hold opkgtun persist: "+err.Error())
+		}
+	}
 }
 
 // holdOpkgTun — выключение БЕЗ удаления интерфейса: индекс закреплён за
@@ -315,8 +365,8 @@ func (s *ServiceImpl) teardownOpkgTun(ctx context.Context, ndmsName, scope strin
 		// сноса интерфейса). NDMS про него больше не знает, а /sys — знает, и
 		// аллокатор индексов (union kernel+NDMS) считает номер занятым НАВСЕГДА:
 		// стенд 2026-08-24, прежний пул 0..9 вычерпан за десяток переходов до «нет
-		// свободного OpkgTun-индекса». disableFakeIPTun это уже делал у себя —
-		// здесь тот же приём для откатов и реап-ретраев, которые ходят сюда.
+		// свободного OpkgTun-индекса». Сюда ходят реап, откаты и удаление
+		// пакета.
 		iface := strings.ToLower(ndmsName)
 		if fakeIPLinkPresent(ctx, iface) {
 			if e := fakeIPLinkDelete(ctx, s.deps.SwapGate, iface); e != nil {

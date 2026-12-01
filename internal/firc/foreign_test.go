@@ -440,6 +440,7 @@ func foreignSilent(sbDir string) map[string]func(context.Context, *Operator) {
 		"CheckDomainRouting":       func(c context.Context, o *Operator) { _, _ = o.CheckDomainRouting(c, "") },
 		"CheckDomainsRouting":      func(c context.Context, o *Operator) { o.CheckDomainsRouting(c, nil) },
 		"CleanupPoolRejectBarrier": func(c context.Context, o *Operator) { o.CleanupPoolRejectBarrier(c) },
+		"DaemonProcessAlive":       func(_ context.Context, o *Operator) { o.DaemonProcessAlive() },
 		"EngageCutoverBarrier":     func(c context.Context, o *Operator) { _ = o.EngageCutoverBarrier(c) },
 		"Disable": func(c context.Context, o *Operator) {
 			cur, released := "firc", 0

@@ -93,6 +93,7 @@ func f562Stand(t *testing.T) (*Operator, *Watchdog, *query.FakeNDMS, *refusingPo
 	pm.marks = op
 	op.proxyMgr = pm
 	op.manuallyStopped.Store(true)
+	op.manualParked.Store(true) // ProxyN уже погашены стопом
 	w := NewWatchdog(op, nil, nil)
 	w.swept.Store(true)
 	return op, w, f, p
@@ -622,5 +623,41 @@ func TestDeferLeftProxy_FreshDescriptionReplacesBareMark(t *testing.T) {
 	d := op.deferredProxies["Proxy5"]
 	if d == nil || d.desc != "labelB" || d.alt != "" {
 		t.Fatalf("%+v", d)
+	}
+}
+
+// При ручном стопе переименование перенастраивает ProxyN, но не поднимает его:
+// политика не должна вернуться на остановленный движок.
+func TestScenario_RenameTunnel_ManualStopKeepsProxyDown(t *testing.T) {
+	withProxy501(t)
+	op, _, _, _ := f562Stand(t)
+	ctx := context.Background()
+	if !op.IsManuallyStopped() {
+		t.Fatal("стенд сценария ждёт ручной стоп")
+	}
+	op.parkProxiesAfterStop(ctx)
+	if err := op.RenameTunnel(ctx, "A", "A2"); err != nil {
+		t.Fatal(err)
+	}
+	_, rec, ok, err := op.proxyMgr.(*ProxyManager).queries.Interfaces.Confirm(ctx, "Proxy3")
+	if err != nil || !ok || rec.Description != "A2" || rec.State != "down" {
+		t.Fatalf("Proxy3: rec=%+v ok=%v err=%v", rec, ok, err)
+	}
+}
+
+// Туннель, добавленный при ручном стопе, получает опущенный ProxyN: команды up
+// не уходит вовсе.
+func TestScenario_AddTunnel_ManualStopNeverUps(t *testing.T) {
+	withProxy501(t)
+	op, _, f, _ := f562Stand(t)
+	f.Posts = nil
+	added, errs, err := op.AddTunnels(context.Background(), f577Link)
+	if err != nil || len(added) != 1 || len(errs) != 0 {
+		t.Fatalf("added=%+v errs=%+v err=%v", added, errs, err)
+	}
+	for _, p := range f.Posts {
+		if strings.Contains(p, `"up":true`) {
+			t.Fatalf("ProxyN поднят: %v", f.Posts)
+		}
 	}
 }

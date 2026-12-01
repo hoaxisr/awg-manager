@@ -17,6 +17,8 @@ const (
 	// собрал бы исключения WAN-адреса без нового адреса. Промах не страшен —
 	// его догонит обычный тик.
 	schedulerNudgeDelay = 3 * time.Second
+	// schedulerBusyRetry — повтор прохода, пропущенного под чужим переходом.
+	schedulerBusyRetry = time.Second
 )
 
 type Scheduler struct {
@@ -165,7 +167,12 @@ func (s *Scheduler) tickPolicySync(ctx context.Context) {
 		}
 		return
 	}
-	if err := s.svc.Reconcile(ctx); err != nil {
+	ran, err := s.svc.reconcileIfIdle(ctx)
+	if !ran {
+		// Идёт чужой переход: проход, возможно запрошенный Wake, не теряется.
+		time.AfterFunc(schedulerBusyRetry, s.Wake)
+	}
+	if err != nil {
 		s.svc.appLog.Warn("scheduler-policy-sync", "", err.Error())
 	}
 }

@@ -168,18 +168,16 @@ func (s *ServiceImpl) ReapOrphanedFakeIPTun(ctx context.Context) error {
 	// висеть на настроенном префиксе до ручного удаления (F11).
 	cfgPool4 := s.resolveFakeIPParams(sr).Inet4Range
 	// Владелец — ОДНО чтение ОДНОЙ записи. owned/ownedPolicy нужны только для
-	// exclusion в description-сканах своего режима: у fakeip владение гейтится
-	// на Provisioned, у policy-tun НЕТ — выключение интерфейс не удаляет, а
-	// удерживает вместе с индексом (holdOpkgTun), и удержанный интерфейс наш.
-	// Владение отменяет смена режима (персист-реап ниже).
+	// exclusion в description-сканах своего режима. Provisioned не проверяется:
+	// выключение интерфейс не удаляет, а удерживает вместе с индексом
+	// (holdOpkgTun), и удержанный интерфейс наш. Владение отменяет смена режима
+	// (персист-реап ниже).
 	st := settings.OpkgTun
 	owned, ownedPolicy := "", ""
 	if st != nil {
 		switch st.Mode {
 		case storage.OpkgTunModeFakeIP:
-			if st.Provisioned {
-				owned = tunNDMSName(st.Index)
-			}
+			owned = tunNDMSName(st.Index)
 		case storage.OpkgTunModePolicyTun:
 			ownedPolicy = tunNDMSName(st.Index)
 		}
@@ -1625,7 +1623,10 @@ func (s *ServiceImpl) GetStatus(ctx context.Context) (Status, error) {
 	if !fircActive && sr.Enabled && sr.RoutingMode != "fakeip-tun" && jumps && s.deps.Singbox != nil {
 		if running, _ := s.deps.Singbox.IsRunning(); !running {
 			msg := "Движок остановлен, но перехват трафика активен — трафик политик не ходит."
-			if !suppressedUntil.IsZero() {
+			if settings != nil && settings.SingboxManuallyStopped {
+				// Виден, только пока перехват после ручного стопа не снят.
+				msg += " Остановка ручная — перехват будет снят."
+			} else if !suppressedUntil.IsZero() {
 				msg += fmt.Sprintf(" Автоперезапуск приостановлен до %s (падений за 10 мин: %d).",
 					suppressedUntil.Local().Format("15:04"), crashCount)
 			} else {
@@ -1956,6 +1957,12 @@ func (s *ServiceImpl) disableTProxyLocked(ctx context.Context, persistDisabled b
 }
 
 func (s *ServiceImpl) Reconcile(ctx context.Context) error {
+	_, err := s.reconcileIfIdle(ctx)
+	return err
+}
+
+// reconcileIfIdle — проход Reconcile; ran=false: идёт чужой переход, пропущен.
+func (s *ServiceImpl) reconcileIfIdle(ctx context.Context) (bool, error) {
 	// A routing-mode switch (SwitchRoutingMode) holds transitionMu across its
 	// Disable→persist→Enable sequence, during which the persisted state is
 	// transiently half-flipped. Reconcile is a periodic heal — if a switch is in
@@ -1963,10 +1970,14 @@ func (s *ServiceImpl) Reconcile(ctx context.Context) error {
 	// switch's own (possibly rolling-back) Enable/Disable. TryLock: never block the
 	// scheduler; just defer the heal one tick.
 	if !s.transitionMu.TryLock() {
-		return nil
+		return false, nil
 	}
 	defer s.transitionMu.Unlock()
+	return true, s.reconcileLocked(ctx)
+}
 
+// reconcileLocked — тело Reconcile. Вызывать под transitionMu.
+func (s *ServiceImpl) reconcileLocked(ctx context.Context) error {
 	// Get, а не Load: Reconcile зовётся планировщиком раз в 30 с, а Load
 	// читает файл с флеша под пишущим локом. Читаем поле-структуру, map-полей
 	// живого объекта не касаемся.
@@ -2005,18 +2016,17 @@ func (s *ServiceImpl) Reconcile(ctx context.Context) error {
 		s.appLog.Warn("fakeip-reap", "", err.Error())
 	}
 
-	s.syncKeenDNSPreset(ctx, sr)
+	// До синка пресета KeenDNS: при ручном стопе он снят вместе с перехватом, и
+	// тик не должен включать его обратно.
+	stopped, parkErr := s.parkManualStopLocked(ctx, settings, sr)
+	if !stopped {
+		s.syncKeenDNSPreset(ctx, sr)
+	}
 	// Уборка ingress-ссылок на исчезнувшие устройства — до диспатча по режиму:
 	// список общий на fakeip и policy-tun, и мусор в нём одинаково вреден обоим.
 	s.healIngressRefs(sr)
-	// Ручной стоп, процесс не работает и перехвата нет (его сняли при запуске
-	// AWGM Route или он не вставал): Enable отсюда ждал бы выключенный процесс
-	// всё окно загрузки на каждом тике. Вернёт его тик после запуска
-	// пользователем.
-	if sr.Enabled && settings.SingboxManuallyStopped && s.deps.Singbox != nil {
-		if running, _ := s.deps.Singbox.IsRunning(); !running && !s.interceptionPresent(ctx, settings) {
-			return nil
-		}
+	if stopped {
+		return parkErr
 	}
 	var reconcileErr error
 	var ranModeReconcile bool

@@ -182,8 +182,8 @@ type OpkgTunPolicyData struct {
 // lifecycle'ом через SetOpkgTunState / SetOpkgTunNATSegments /
 // SetOpkgTunDescription. Инварианты:
 //   - Mode ∈ {OpkgTunModeFakeIP, OpkgTunModePolicyTun};
-//   - Provisioned=false при непустой записи — hold (штатно только у
-//     policy-tun: индекс удержан ради permit'а в политике);
+//   - Provisioned=false при непустой записи — hold: режим выключен, интерфейс
+//     и индекс удержаны;
 //   - persist-before-create: запись кладётся ДО CreateOpkgTun (журнал
 //     намерения, не результата);
 //   - payload чужого Mode допустим ТОЛЬКО как артефакт миграции v34 —

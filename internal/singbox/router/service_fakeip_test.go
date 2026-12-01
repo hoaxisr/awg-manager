@@ -1100,30 +1100,30 @@ func stubOrphanNetdev(t *testing.T, present bool) func() int {
 	return func() int { return deletes }
 }
 
-// TestDisableFakeIPTun_OrphanNetdevDeleted asserts that when a DOWN orphan netdev
+// TestTeardownOpkgTun_OrphanNetdevDeleted asserts that when a DOWN orphan netdev
 // lingers after DeleteOpkgTun, the teardown reaps it via `ip link delete`.
-func TestDisableFakeIPTun_OrphanNetdevDeleted(t *testing.T) {
+func TestTeardownOpkgTun_OrphanNetdevDeleted(t *testing.T) {
 	h := newFakeIPEnableHarness(t, "")
 	provisionForDisable(t, h)
 	deletes := stubOrphanNetdev(t, true) // orphan present
 
-	if err := h.svc.disable(context.Background()); err != nil {
-		t.Fatalf("Disable: %v", err)
+	if err := h.svc.teardownOpkgTun(context.Background(), "OpkgTun0", "test"); err != nil {
+		t.Fatalf("teardown: %v", err)
 	}
 	if got := deletes(); got != 1 {
 		t.Errorf("orphan netdev present → fakeIPLinkDelete calls = %d, want 1", got)
 	}
 }
 
-// TestDisableFakeIPTun_NoOrphanNoDelete asserts that when the kernel netdev is
+// TestTeardownOpkgTun_NoOrphanNoDelete asserts that when the kernel netdev is
 // already gone (NDMS cleaned it up), no `ip link delete` is attempted.
-func TestDisableFakeIPTun_NoOrphanNoDelete(t *testing.T) {
+func TestTeardownOpkgTun_NoOrphanNoDelete(t *testing.T) {
 	h := newFakeIPEnableHarness(t, "")
 	provisionForDisable(t, h)
 	deletes := stubOrphanNetdev(t, false) // netdev absent
 
-	if err := h.svc.disable(context.Background()); err != nil {
-		t.Fatalf("Disable: %v", err)
+	if err := h.svc.teardownOpkgTun(context.Background(), "OpkgTun0", "test"); err != nil {
+		t.Fatalf("teardown: %v", err)
 	}
 	if got := deletes(); got != 0 {
 		t.Errorf("no orphan → fakeIPLinkDelete calls = %d, want 0", got)
@@ -1133,6 +1133,7 @@ func TestDisableFakeIPTun_NoOrphanNoDelete(t *testing.T) {
 func TestDisableFakeIPTun_Ordering(t *testing.T) {
 	h := newFakeIPEnableHarness(t, "")
 	provisionForDisable(t, h)
+	stubOrphanNetdev(t, true) // устройство на месте: hold его настраивает
 
 	// NDMS RCI ops + the route Interface take the CamelCase OpkgTun0; the kernel
 	// name is unused on the teardown path (no flush on disable).
@@ -1161,8 +1162,12 @@ func TestDisableFakeIPTun_Ordering(t *testing.T) {
 	if first := h.log.calls[0]; first != rmPool {
 		t.Errorf("first call = %q, want %q", first, rmPool)
 	}
-	mustOrder(rmPool, "Delete:"+ndmsName)
-	mustOrder("RemoveRoute6:fc00::/18:"+ndmsName, "Delete:"+ndmsName)
+	mustOrder(rmPool, "ClearAddress:"+ndmsName)
+	mustOrder("RemoveRoute6:fc00::/18:"+ndmsName, "ClearAddress:"+ndmsName)
+	// Интерфейс удерживается, а не удаляется.
+	if h.log.has("Delete:" + ndmsName) {
+		t.Errorf("выключение удалило интерфейс: %v", h.log.calls)
+	}
 
 	// F758: выключение не ставит маршрутов — reject застревает в ядре до
 	// перезагрузки, и снять его через NDMS уже нельзя.
@@ -1172,9 +1177,9 @@ func TestDisableFakeIPTun_Ordering(t *testing.T) {
 		}
 	}
 
-	// persist: FakeIP cleared, Enabled=false.
-	if st := h.loadFakeIP(t); st != nil {
-		t.Errorf("FakeIP persist = %+v, want nil after Disable", st)
+	// persist: FakeIP held, Enabled=false.
+	if st := h.loadFakeIP(t); st == nil || st.Provisioned {
+		t.Errorf("FakeIP persist = %+v, want held after Disable", st)
 	}
 	all, _ := h.store.Load()
 	if all.SingboxRouter.Enabled {
@@ -1185,13 +1190,13 @@ func TestDisableFakeIPTun_Ordering(t *testing.T) {
 // Happy-path teardown (delete succeeds) must NOT issue the address clears —
 // they exist only to defuse the ndm nginx-reload loop when the delete fails,
 // and on the normal path they would be wasted RCI round-trips.
-func TestDisableFakeIPTun_NoAddressClearsOnHappyPath(t *testing.T) {
+func TestTeardownOpkgTun_NoAddressClearsOnHappyPath(t *testing.T) {
 	h := newFakeIPEnableHarness(t, "")
 	provisionForDisable(t, h)
 
 	const ndmsName = "OpkgTun0"
-	if err := h.svc.disable(context.Background()); err != nil {
-		t.Fatalf("Disable(fakeip-tun): %v", err)
+	if err := h.svc.teardownOpkgTun(context.Background(), ndmsName, "test"); err != nil {
+		t.Fatalf("teardown: %v", err)
 	}
 	if h.log.has("ClearAddress:" + ndmsName) {
 		t.Errorf("happy path must not clear the address (delete removes it): %v", h.log.calls)
@@ -1212,14 +1217,14 @@ func TestDisableFakeIPTun_NoAddressClearsOnHappyPath(t *testing.T) {
 // addresses: a leftover `ip address` on a kernel-less OpkgTun sends ndm's
 // nginx into an endless reload loop, stalling all RCI (stand-verified
 // 2026-07-15).
-func TestDisableFakeIPTun_DeleteFailureClearsAddresses(t *testing.T) {
+func TestTeardownOpkgTun_DeleteFailureClearsAddresses(t *testing.T) {
 	h := newFakeIPEnableHarness(t, "")
 	provisionForDisable(t, h)
 	h.svc.deps.OpkgTun = &recOpkgTun{log: h.log, failAt: "Delete"}
 
 	const ndmsName = "OpkgTun0"
-	if err := h.svc.disable(context.Background()); err != nil {
-		t.Fatalf("Disable(fakeip-tun): %v", err)
+	if err := h.svc.teardownOpkgTun(context.Background(), ndmsName, "test"); err == nil {
+		t.Fatal("teardown: ждали ошибку удаления")
 	}
 	mustOrder := func(a, b string) {
 		ia, ib := h.log.idxOf(a), h.log.idxOf(b)
@@ -1288,21 +1293,22 @@ func TestEnableFakeIPTun_RollbackSurvivesCtxCancel(t *testing.T) {
 	}
 }
 
-// Сбой снятия маршрута пула не прерывает выключение: снос идёт до конца
-// (асимметрия с откатом Enable), запись владения очищается, режим выключается.
+// Сбой снятия маршрута пула не прерывает выключение: оно идёт до конца
+// (асимметрия с откатом Enable), интерфейс удерживается, режим выключается.
 func TestDisableFakeIPTun_BestEffort(t *testing.T) {
 	h := newFakeIPEnableHarness(t, "")
 	provisionForDisable(t, h)
+	stubOrphanNetdev(t, true) // устройство на месте: hold его настраивает
 	h.routes.failAt = "RemoveRoute"
 
 	if err := h.svc.disable(context.Background()); err != nil {
 		t.Fatalf("Disable must push through best-effort errors, got: %v", err)
 	}
-	if !h.log.has("Delete:OpkgTun0") {
-		t.Errorf("teardown must reach iface delete: %v", h.log.calls)
+	if !h.log.has("ClearAddress:OpkgTun0") {
+		t.Errorf("teardown must reach iface hold: %v", h.log.calls)
 	}
-	if st := h.loadFakeIP(t); st != nil {
-		t.Errorf("FakeIP persist = %+v, want nil (push-through must clear)", st)
+	if st := h.loadFakeIP(t); st == nil || st.Provisioned {
+		t.Errorf("FakeIP persist = %+v, want held (push-through)", st)
 	}
 	all, _ := h.store.Load()
 	if all.SingboxRouter.Enabled {
@@ -1398,8 +1404,8 @@ func TestDisableFakeIPTun_DispatchOnRawModeDespiteNormalizeError(t *testing.T) {
 	if !h.log.has("RemoveRoute:198.18.0.0:OpkgTun0") {
 		t.Errorf("raw-mode dispatch failed: fakeip teardown not run, got %v", h.log.calls)
 	}
-	if st := h.loadFakeIP(t); st != nil {
-		t.Errorf("FakeIP persist = %+v, want nil (fakeip teardown must clear it)", st)
+	if st := h.loadFakeIP(t); st == nil || st.Provisioned {
+		t.Errorf("FakeIP persist = %+v, want held after fakeip teardown", st)
 	}
 }
 
@@ -1799,19 +1805,20 @@ func stubReleaseTunApply(t *testing.T, log *callLog) {
 	t.Cleanup(func() { releaseTunApply = old })
 }
 
-// Конфиг без tun-инбаунда применяется ДО сноса OpkgTun: под HoldReloads
+// Конфиг без tun-инбаунда применяется ДО того, как NDMS трогает OpkgTun: под HoldReloads
 // перехода reload иначе копится до выхода, и NDMS удаляет устройство, которое
 // держит sing-box — C 0xcffd003b и «connection reset by peer» (F447/F638).
-func TestDisableFakeIPTun_ReleasesTunBeforeDelete(t *testing.T) {
+func TestDisableFakeIPTun_ReleasesTunBeforeHold(t *testing.T) {
 	h := newFakeIPEnableHarness(t, "")
 	provisionForDisable(t, h)
+	stubOrphanNetdev(t, true) // устройство на месте: hold его настраивает
 	stubReleaseTunApply(t, h.log)
 
 	if err := h.svc.disable(context.Background()); err != nil {
 		t.Fatalf("Disable(fakeip-tun): %v", err)
 	}
-	ia, id := h.log.idxOf("ApplyNow"), h.log.idxOf("Delete:OpkgTun0")
+	ia, id := h.log.idxOf("ApplyNow"), h.log.idxOf("ClearAddress:OpkgTun0")
 	if ia < 0 || id < 0 || ia > id {
-		t.Fatalf("ApplyNow (#%d) обязан идти до Delete:OpkgTun0 (#%d): %v", ia, id, h.log.calls)
+		t.Fatalf("ApplyNow (#%d) обязан идти до ClearAddress:OpkgTun0 (#%d): %v", ia, id, h.log.calls)
 	}
 }

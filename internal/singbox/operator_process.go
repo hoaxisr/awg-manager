@@ -517,6 +517,11 @@ func isExecutable(path string) bool {
 // needsOrphanCleanup делает тик сторожа (orphanCleanupIfFlagged).
 func (o *Operator) Reconcile(ctx context.Context) error {
 	defer perftrace.LogDuration(o.runtimeLogger, "perf", "Reconcile", "total", time.Now())
+	// ProxyN при ручном стопе: гашение при стопе могло не удаться, а после
+	// загрузки или обновления его ещё не было.
+	if o.IsManuallyStopped() && !o.manualParked.Load() {
+		o.parkProxiesAfterStop(ctx)
+	}
 	if o.IsAutoStartSuppressed() {
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Debug("reconcile", "", fmt.Sprintf("skipped: auto-start suppressed (manual=%v engine=%v)", o.manuallyStopped.Load(), o.stoppedByEngine.Load()))
@@ -776,17 +781,31 @@ func (o *Operator) resumeAfterUserStart(ctx context.Context) error {
 	}
 	// Досоздание ждёт локи подписок, а обновляющаяся подписка держит их, пока
 	// не скачается: запрос запуска этого не ждёт.
+	o.restoreProxiesInBackground(false)
+	return nil
+}
+
+// restoreProxiesInBackground досоздаёт ProxyN туннелей и подписок; resume —
+// сперва поднять погашенные.
+func (o *Operator) restoreProxiesInBackground(resume bool) {
 	bg, cancel := context.WithTimeout(o.proxyRestoreBase(), proxyRestoreTimeout)
 	o.proxyRestore.Add(1)
 	go func() {
 		defer o.proxyRestore.Done()
 		defer cancel()
+		if resume {
+			if err := o.resumeProxiesUnlessStopped(bg); errors.Is(err, ErrStoppedByEngine) {
+				return
+			} else if err != nil {
+				o.warnProxyRestore(err)
+				return
+			}
+		}
 		if err := o.recreateMissingProxies(bg); err != nil {
 			o.warnProxyRestore(err)
 		}
 		o.reparkProxies()
 	}()
-	return nil
 }
 
 func (o *Operator) resumeProxiesUnlessStopped(ctx context.Context) error {
@@ -796,6 +815,27 @@ func (o *Operator) resumeProxiesUnlessStopped(ctx context.Context) error {
 		return ErrStoppedByEngine
 	}
 	return o.ResumeOwnedNDMSProxies(ctx)
+}
+
+// parkProxiesAfterStop гасит наши ProxyN после ручного стопа: политика,
+// выходящая через них, переходит на следующее подключение. Конфиг и разрешения
+// в политиках целы, запуск поднимает их обратно.
+func (o *Operator) parkProxiesAfterStop(ctx context.Context) {
+	o.cancelProxyRestore()
+	o.engineMu.Lock()
+	defer o.engineMu.Unlock()
+	if !o.IsManuallyStopped() {
+		return // уже запустили снова
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), proxyReparkTimeout)
+	defer cancel()
+	if err := o.parkOwnedProxies(ctx); err != nil {
+		if o.runtimeLogger != nil {
+			o.runtimeLogger.Warn("control", "", "park NDMS proxies: "+err.Error())
+		}
+		return // повторит тик сторожа
+	}
+	o.manualParked.Store(true)
 }
 
 // reparkProxies: AWGM Route могли включить, пока шло досоздание, — созданное
@@ -943,10 +983,25 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 			}
 			return nil
 		}
+		var err error
 		if o.orch != nil {
-			return o.orch.SuppressAndStop(stopIfRunning)
+			err = o.orch.SuppressAndStop(stopIfRunning)
+		} else {
+			err = stopIfRunning()
 		}
-		return stopIfRunning()
+		if err != nil {
+			return err
+		}
+		o.parkProxiesAfterStop(ctx)
+		if o.afterStop != nil {
+			// Процесс остановлен: сбой уборки не делает стоп неудачным, её
+			// доделает reconcile роутера.
+			// Отвалившийся клиент не должен оставить перехват снятым наполовину.
+			if err := o.afterStop(context.WithoutCancel(ctx)); err != nil {
+				o.log.Warn("after-stop hook failed", "err", err)
+			}
+		}
+		return nil
 	case "restart":
 		if err := o.setManualStop(false); err != nil {
 			return err
@@ -1078,7 +1133,12 @@ func (o *Operator) ClearManualStop() error {
 	if o.runtimeLogger != nil {
 		o.runtimeLogger.Info("clear-manual-stop", "", "clearing sticky manual-stop intent on explicit router enable")
 	}
-	return o.setManualStop(false)
+	if err := o.setManualStop(false); err != nil {
+		return err
+	}
+	// Вызывающий держит локи роутера — подъём ProxyN его не задерживает.
+	o.restoreProxiesInBackground(true)
+	return nil
 }
 
 // setManualStop updates the in-memory sticky-stop flag and persists it
@@ -1089,6 +1149,9 @@ func (o *Operator) ClearManualStop() error {
 // and disk consistent.
 func (o *Operator) setManualStop(v bool) error {
 	prev := o.manuallyStopped.Swap(v)
+	if !v {
+		o.manualParked.Store(false)
+	}
 	if o.persistManualStop == nil {
 		return nil
 	}

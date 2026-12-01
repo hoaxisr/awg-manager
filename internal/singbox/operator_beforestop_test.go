@@ -143,3 +143,43 @@ func sleepingBinary(t *testing.T, op *Operator) {
 		op.proc.Close()
 	})
 }
+
+// afterStop видит уже остановленный процесс и зовётся только ручным стопом,
+// не перезапуском.
+func TestOperator_Control_AfterStopOnlyOnStop(t *testing.T) {
+	op := newTestOperator(t, nil)
+	sleepingBinary(t, op)
+
+	calls := 0
+	reqCtx, disconnect := context.WithCancel(context.Background())
+	defer disconnect()
+	op.SetAfterStop(func(ctx context.Context) error {
+		calls++
+		// Клиент отвалился посреди уборки — она не обрывается.
+		disconnect()
+		if ctx.Err() != nil {
+			t.Error("afterStop must outlive the request")
+		}
+		if running, _ := op.IsRunning(); running {
+			t.Error("afterStop must observe sing-box stopped")
+		}
+		if !op.IsManuallyStopped() {
+			t.Error("afterStop must observe the manual-stop intent")
+		}
+		return errors.New("park warning")
+	})
+	for _, action := range []string{"start", "restart"} {
+		if err := op.Control(context.Background(), action); err != nil {
+			t.Fatalf("Control(%s): %v", action, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("calls after start/restart = %d", calls)
+	}
+	if err := op.Control(reqCtx, "stop"); err != nil {
+		t.Fatalf("Control(stop) returned error on hook warning: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls after stop = %d", calls)
+	}
+}

@@ -457,9 +457,9 @@ func TestF576_ProvisionForeignRecordRefusesWithoutCommands(t *testing.T) {
 	o.clean(t)
 }
 
-// fakeip делит provisionOpkgTun: его выключение запись сносит, поэтому
-// повторное включение — снова создание F569, без E/C/фантомов.
-func TestF576_FakeIPReenableRecreates(t *testing.T) {
+// fakeip делит provisionOpkgTun: выключение запись удерживает, поэтому
+// повторное включение её переиспользует — без создания, E/C и фантомов.
+func TestF576_FakeIPReenableReusesHeld(t *testing.T) {
 	h := newFakeIPEnableHarness(t, "")
 	o := newOracleOpkg(t, query.NewFakeNDMS())
 	h.svc.deps.OpkgTun = o
@@ -481,15 +481,14 @@ func TestF576_FakeIPReenableRecreates(t *testing.T) {
 	if err := h.svc.disable(ctx); err != nil {
 		t.Fatalf("Disable: %v", err)
 	}
-	if o.f.Has("OpkgTun0") {
-		t.Fatal("выключение fakeip запись сносит")
+	if !o.f.Has("OpkgTun0") {
+		t.Fatal("выключение fakeip запись удерживает")
 	}
-	o.f.ExpectCreate("OpkgTun0") // повторное создание того же имени — намеренное
 	if err := h.svc.enable(ctx); err != nil {
 		t.Fatalf("Enable #2: %v", err)
 	}
-	if len(o.f.Created) != 2 {
-		t.Fatalf("создания = %v, want 2", o.f.Created)
+	if len(o.f.Created) != 1 {
+		t.Fatalf("создания = %v, want 1", o.f.Created)
 	}
 	if st := h.loadFakeIP(t); st == nil || !st.Provisioned {
 		t.Fatalf("persist = %+v, want provisioned", st)

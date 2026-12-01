@@ -223,6 +223,8 @@ type Operator struct {
 	// afterStart, when wired, runs after Control("start") or Control("restart")
 	// ensures sing-box is running (e.g. re-attaching KeenDNS Cloud interception).
 	afterStart func(context.Context) error
+	// afterStop, when wired, runs after Control("stop") has stopped the daemon.
+	afterStop func(context.Context) error
 
 	// processLogger forwards sing-box stdout/stderr lines into the app
 	// log under singbox/process so users can see daemon output at
@@ -291,6 +293,9 @@ type Operator struct {
 	// ndmsProxyEnabledFn is the late-bound closure from OperatorDeps.IsNDMSProxyEnabled.
 	// nil means "treat as enabled" for back-compat (pre-dates this field).
 	ndmsProxyEnabledFn func() bool
+
+	// manualParked — ProxyN уже погашены под текущий ручной стоп.
+	manualParked atomic.Bool
 
 	// proxiesParked is true while an external routing engine (FIRC) owns traffic
 	// routing so managed ProxyN/t2sN interfaces remain parked (`up: false`) without
@@ -622,6 +627,9 @@ func (o *Operator) SetBeforeStop(fn func(context.Context) error) { o.beforeStop 
 
 // SetAfterStart wires a hook invoked synchronously after Control("start") or Control("restart") brings sing-box up. nil-safe.
 func (o *Operator) SetAfterStart(fn func(context.Context) error) { o.afterStart = fn }
+
+// SetAfterStop wires a hook invoked synchronously after Control("stop") has stopped sing-box. nil-safe.
+func (o *Operator) SetAfterStop(fn func(context.Context) error) { o.afterStop = fn }
 
 // SetOutboundReferenceRenamer wires the singbox-router reference updater.
 // Optional: when nil, RenameTunnel only updates 10-tunnels.json.
