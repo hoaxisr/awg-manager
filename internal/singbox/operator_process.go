@@ -740,14 +740,40 @@ func (o *Operator) QuiesceStop(_ context.Context) error {
 // ErrStoppedByEngine — запуск запрещён, пока включён AWGM Route.
 var ErrStoppedByEngine = errors.New("sing-box is blocked: AWGM Route is enabled")
 
+// proxyRestoreTimeout — сколько даётся фоновому досозданию ProxyN.
+const proxyRestoreTimeout = 5 * time.Minute
+
 // resumeAfterUserStart — всё, что должно ожить вслед за запуском по кнопке:
-// ProxyN, погашенные при запуске AWGM Route, ещё не созданные (туннели и
-// подписки, добавленные при нём) и хук после старта.
+// ProxyN, погашенные при запуске AWGM Route, хук после старта и в фоне — ещё не
+// созданные ProxyN (туннели и подписки, добавленные при AWGM Route).
 func (o *Operator) resumeAfterUserStart(ctx context.Context) {
-	// Сначала хук (будит перехват): досоздание ProxyN может надолго встать на
-	// обновляющейся подписке.
 	o.runAfterStartHook(ctx)
-	if err := o.ReconcileRestoredProxies(ctx); err != nil && o.runtimeLogger != nil {
+	if err := o.ResumeOwnedNDMSProxies(ctx); err != nil {
+		o.warnProxyRestore(err)
+		return
+	}
+	// Досоздание ждёт локи подписок, а обновляющаяся подписка держит их, пока
+	// не скачается: запрос запуска этого не ждёт.
+	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), proxyRestoreTimeout)
+	o.proxyRestore.Add(1)
+	go func() {
+		defer o.proxyRestore.Done()
+		defer cancel()
+		if err := o.recreateMissingProxies(bg); err != nil {
+			o.warnProxyRestore(err)
+		}
+		// AWGM Route могли включить, пока шло досоздание: созданное после
+		// парковки поднято, гасим снова.
+		if o.AreProxiesParked() {
+			if err := o.ParkOwnedNDMSProxies(bg); err != nil {
+				o.warnProxyRestore(err)
+			}
+		}
+	}()
+}
+
+func (o *Operator) warnProxyRestore(err error) {
+	if o.runtimeLogger != nil {
 		o.runtimeLogger.Warn("control", "", "restore NDMS proxies: "+err.Error())
 	}
 }

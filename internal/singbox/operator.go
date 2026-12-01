@@ -372,6 +372,9 @@ type Operator struct {
 	// with the new mode.
 	migrationMu sync.Mutex
 
+	// proxyRestore — досоздания ProxyN, идущие после ответа на запуск.
+	proxyRestore sync.WaitGroup
+
 	outboundRefs            outboundReferenceRenamer
 	targetRenameCoordinator func(context.Context, string, string, func() error) error
 	targetRenameMu          sync.Mutex

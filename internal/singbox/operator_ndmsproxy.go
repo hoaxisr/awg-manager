@@ -601,6 +601,12 @@ func (o *Operator) ReconcileRestoredProxies(ctx context.Context) error {
 	if err := o.ResumeOwnedNDMSProxies(ctx); err != nil {
 		return err
 	}
+	return o.recreateMissingProxies(ctx)
+}
+
+// recreateMissingProxies досоздаёт ProxyN туннелей и подписок. Флаг парковки
+// не трогает.
+func (o *Operator) recreateMissingProxies(ctx context.Context) error {
 	if !o.isNDMSProxyEnabled() || !o.proxyMgrReady() {
 		return nil
 	}
