@@ -32,14 +32,12 @@ func (r *retireRecorder) do(name string) error {
 func newTestRetire(t *testing.T, dir string, r *retireRecorder) *legacyUplinkRetire {
 	t.Helper()
 	return &legacyUplinkRetire{
-		dir:          dir,
-		resetKernel:  func(_ context.Context, ref string) error { return r.do("kernel:" + ref) },
-		resetNative:  func(_ context.Context, ref string) error { return r.do("native:" + ref) },
-		resetSystem:  func(_ context.Context, ref, peer string) error { return r.do("system:" + ref + ":" + peer) },
-		resetSingbox: func(_ context.Context, refs []string) error { return r.do("singbox:" + strings.Join(refs, ",")) },
-		resetSub:     func(_ context.Context, ref string) error { return r.do("sub:" + ref) },
-		resetFirc:    func(_ context.Context, refs []string) error { return r.do("firc:" + strings.Join(refs, ",")) },
-		ifaceExists:  func(name string) bool { return name != "gone0" },
+		dir:           dir,
+		restartKernel: func(_ context.Context, ref string) error { return r.do("kernel:" + ref) },
+		resetSingbox:  func(_ context.Context, refs []string) error { return r.do("singbox:" + strings.Join(refs, ",")) },
+		resetSub:      func(_ context.Context, ref string) error { return r.do("sub:" + ref) },
+		resetFirc:     func(_ context.Context, refs []string) error { return r.do("firc:" + strings.Join(refs, ",")) },
+		ifaceExists:   func(name string) bool { return name != "gone0" },
 		run: func(_ context.Context, name string, args ...string) error {
 			return r.do(name + " " + strings.Join(args, " "))
 		},
@@ -75,7 +73,7 @@ func writeRetireFixture(t *testing.T, dir string) {
 	}
 }
 
-func TestLegacyUplinkRetire_ResetsEveryTargetAndRemovesFiles(t *testing.T) {
+func TestLegacyUplinkRetire_DropsMachineryAndRemovesFiles(t *testing.T) {
 	dir := t.TempDir()
 	writeRetireFixture(t, dir)
 	r := &retireRecorder{}
@@ -84,7 +82,7 @@ func TestLegacyUplinkRetire_ResetsEveryTargetAndRemovesFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"kernel:awg1", "native:awg2", "system:Wireguard3:PEERKEY", "sub:sub1", "singbox:out", "firc:t1",
+		"kernel:awg1", "sub:sub1", "singbox:out", "firc:t1",
 		"/opt/sbin/awg set opkgtun1 fwmark off",
 		"/opt/sbin/ip -4 rule del pref 20 fwmark 0x1000 lookup 120",
 		"/opt/sbin/ip -6 route flush table 120 proto 196",
@@ -92,6 +90,12 @@ func TestLegacyUplinkRetire_ResetsEveryTargetAndRemovesFiles(t *testing.T) {
 	} {
 		if !slices.Contains(r.calls, want) {
 			t.Errorf("missing %q in %q", want, r.calls)
+		}
+	}
+	// NativeWG и системный туннель: connect via остаётся, действий над ними нет.
+	for _, c := range r.calls {
+		if strings.Contains(c, "awg2") || strings.Contains(c, "Wireguard3") {
+			t.Errorf("connect via target touched: %q", c)
 		}
 	}
 	entries, _ := os.ReadDir(dir)
@@ -107,7 +111,7 @@ func TestLegacyUplinkRetire_ResetsEveryTargetAndRemovesFiles(t *testing.T) {
 func TestLegacyUplinkRetire_FailureKeepsFilesAndOtherTargets(t *testing.T) {
 	dir := t.TempDir()
 	writeRetireFixture(t, dir)
-	r := &retireRecorder{fail: map[string]bool{"native:awg2": true}}
+	r := &retireRecorder{fail: map[string]bool{"kernel:awg1": true}}
 	m := newTestRetire(t, dir, r)
 	if err := m.Run(context.Background()); err == nil {
 		t.Fatal("error expected")
@@ -119,7 +123,7 @@ func TestLegacyUplinkRetire_FailureKeepsFilesAndOtherTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("policies removed after a failure: %v", err)
 	}
-	if !strings.Contains(string(raw), `"awg2"`) || strings.Contains(string(raw), `"awg1"`) || strings.Contains(string(raw), `"t1"`) {
+	if !strings.Contains(string(raw), `"awg1"`) || strings.Contains(string(raw), `"awg2"`) || strings.Contains(string(raw), `"t1"`) {
 		t.Errorf("policies after a failure must keep only the failed target: %s", raw)
 	}
 	// Повтор трогает только не прошедшую цель.
@@ -128,11 +132,11 @@ func TestLegacyUplinkRetire_FailureKeepsFilesAndOtherTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range r.calls {
-		if strings.HasPrefix(c, "kernel:") || strings.HasPrefix(c, "sub:") || c == "firc:t1" {
+		if strings.HasPrefix(c, "sub:") || c == "firc:t1" {
 			t.Errorf("retry reset a target that already succeeded: %q", c)
 		}
 	}
-	if !slices.Contains(r.calls, "native:awg2") {
+	if !slices.Contains(r.calls, "kernel:awg1") {
 		t.Errorf("retry skipped the failed target: %v", r.calls)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {

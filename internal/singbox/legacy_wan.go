@@ -51,7 +51,9 @@ func stripLegacyWAN(raw map[string]any, tags map[string]bool) bool {
 		if !tags[tag] {
 			continue
 		}
-		for _, k := range []string{"bind_interface", "inet4_bind_address", "inet6_bind_address"} {
+		// bind_interface — выбор выхода (via), его оставляем. Адреса — снимок адреса
+		// WAN, который обновлял Multi-WAN: после смены адреса выход бы сломался.
+		for _, k := range []string{"inet4_bind_address", "inet6_bind_address"} {
 			if _, ok := ob[k]; ok {
 				delete(ob, k)
 				changed = true

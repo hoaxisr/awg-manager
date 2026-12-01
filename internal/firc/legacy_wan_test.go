@@ -19,8 +19,9 @@ func TestReleaseLegacyWANTunnels(t *testing.T) {
 		t.Fatal("changed = false")
 	}
 	a := tunnels[0]
-	if a.Uplink != (TunnelUplink{Kind: "auto"}) || a.EndpointDNS == nil || len(a.EndpointDNS) != 0 {
-		t.Errorf("a not reset: %+v %v", a.Uplink, a.EndpointDNS)
+	// Выход и endpointDns — настройки fircd: остаются.
+	if a.Uplink != (TunnelUplink{Kind: "iface", Ref: "ppp0"}) || len(a.EndpointDNS) != 1 {
+		t.Errorf("a uplink changed: %+v %v", a.Uplink, a.EndpointDNS)
 	}
 	// С записью опознаётся только записанный порт (в том числе перенесённый на br0).
 	if len(a.Inbounds) != 2 || a.Inbounds[0].Port != 1099 || a.Inbounds[1].Port != 41000 {
@@ -30,9 +31,6 @@ func TestReleaseLegacyWANTunnels(t *testing.T) {
 	b := tunnels[1]
 	if len(b.Inbounds) != 2 {
 		t.Errorf("b inbounds = %+v", b.Inbounds)
-	}
-	if tunnels[2].Uplink.Kind != "iface" {
-		t.Error("tunnel outside the policies was reset")
 	}
 	if releaseLegacyWANTunnels(tunnels, map[string]bool{"a": true, "b": true}, records) {
 		t.Error("second pass reports a change")

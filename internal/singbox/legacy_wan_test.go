@@ -24,10 +24,13 @@ func TestStripLegacyWAN(t *testing.T) {
 	}
 	obs := raw["outbounds"].([]any)
 	managed := obs[0].(map[string]any)
-	for _, k := range []string{"bind_interface", "inet4_bind_address", "domain_resolver"} {
+	for _, k := range []string{"inet4_bind_address", "domain_resolver"} {
 		if _, ok := managed[k]; ok {
 			t.Errorf("managed outbound keeps %s", k)
 		}
+	}
+	if managed["bind_interface"] != "ppp0" {
+		t.Error("via (bind_interface) of a managed outbound removed")
 	}
 	if obs[1].(map[string]any)["bind_interface"] != "eth3" {
 		t.Error("bind_interface of an unmanaged outbound removed")

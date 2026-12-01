@@ -11,8 +11,9 @@ import (
 // Multi-WAN для проверки туннеля через выбранный WAN.
 const legacyWANInboundsFile = ".awgm-uplink-inbounds.json"
 
-// ReleaseLegacyWAN возвращает туннели refs на «Авто» и убирает служебные входы,
-// оставленные удалённым Multi-WAN. Сторонний firc не наш: трогать нечего.
+// ReleaseLegacyWAN убирает служебные входы, оставленные удалённым Multi-WAN.
+// Выход туннеля (uplink) и его endpointDns — настройки fircd, они остаются.
+// Сторонний firc не наш: трогать нечего.
 func (o *Operator) ReleaseLegacyWAN(ctx context.Context, refs []string) error {
 	if o == nil || o.CheckNotForeign() != nil {
 		return nil
@@ -63,15 +64,6 @@ func releaseLegacyWANTunnels(tunnels []Tunnel, want map[string]bool, records map
 		t := &tunnels[i]
 		if !want[t.ID] {
 			continue
-		}
-		if t.Uplink.Kind != "auto" || t.Uplink.Ref != "" {
-			t.Uplink = TunnelUplink{Kind: "auto"}
-			changed = true
-		}
-		if len(t.EndpointDNS) > 0 || t.EndpointDNS == nil {
-			// Пустой список, а не nil: nil при сохранении сохраняет прежний endpointDns.
-			t.EndpointDNS = []string{}
-			changed = true
 		}
 		kept := t.Inbounds[:0:0]
 		for _, in := range t.Inbounds {

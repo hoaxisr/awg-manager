@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -21,10 +20,10 @@ import (
 )
 
 // Удалённый Multi-WAN (Uplink) привязывал туннели к выбранному WAN. Разовая
-// миграция возвращает каждую его цель на «Авто» — системный маршрут по
-// умолчанию — и убирает его файлы и правила маршрутизации. Цели берутся из его
-// политик, в том числе выключенных: выключение оставляло последнюю привязку.
-// Выбор пользователя и выбор Multi-WAN в хранилище неразличимы — сбрасываются оба.
+// миграция убирает только его собственную механику: файлы, правила и маршруты,
+// fwmark kernel-туннелей, служебные входы firc, адрес и DNS WAN у sing-box.
+// Выход туннеля (connect via, ISPInterface, bind_interface, uplink fircd) не
+// меняется: выбор пользователя и выбор Multi-WAN в записи неразличимы.
 // ponytail: миграцию можно удалить, когда версии с Multi-WAN уйдут из обращения.
 
 // legacyUplinkRouteProto — протокол маршрутов, которые ставил Multi-WAN.
@@ -55,15 +54,13 @@ type legacyUplinkProfile struct {
 type legacyUplinkRetire struct {
 	dir string
 
-	resetKernel  func(ctx context.Context, ref string) error
-	resetNative  func(ctx context.Context, ref string) error
-	resetSystem  func(ctx context.Context, ref, peer string) error
-	resetSingbox func(ctx context.Context, refs []string) error
-	resetSub     func(ctx context.Context, ref string) error
-	resetFirc    func(ctx context.Context, refs []string) error
-	ifaceExists  func(name string) bool
-	run          func(ctx context.Context, name string, args ...string) error
-	warn         func(target, msg string)
+	restartKernel func(ctx context.Context, ref string) error
+	resetSingbox  func(ctx context.Context, refs []string) error
+	resetSub      func(ctx context.Context, ref string) error
+	resetFirc     func(ctx context.Context, refs []string) error
+	ifaceExists   func(name string) bool
+	run           func(ctx context.Context, name string, args ...string) error
+	warn          func(target, msg string)
 }
 
 func (m *legacyUplinkRetire) policiesPath() string {
@@ -101,9 +98,8 @@ func (m *legacyUplinkRetire) pending() bool {
 	return false
 }
 
-// Run возвращает цели на «Авто». Политики прошедших целей вычёркиваются сразу:
-// повтор на следующем старте трогает только не прошедшие, а не сбрасывает
-// заново то, что пользователь мог уже настроить.
+// Run снимает механику Multi-WAN с его целей. Политики прошедших целей
+// вычёркиваются сразу: повтор на следующем старте трогает только не прошедшие.
 func (m *legacyUplinkRetire) Run(ctx context.Context) error {
 	if !m.pending() {
 		return nil
@@ -153,16 +149,10 @@ func (m *legacyUplinkRetire) Run(ctx context.Context) error {
 		var err error
 		switch {
 		case t.Engine == "kernel-amneziawg":
-			err = m.resetKernel(ctx, t.Ref)
-		case t.Engine == "wireguard":
-			err = m.resetNative(ctx, t.Ref)
-		case t.Engine == "system-wireguard":
-			peer := profiles["system-wireguard"][t.Ref].Peer
-			if peer == "" {
-				m.warn(name, "ключ пира не записан, connect via не снят")
-				continue
-			}
-			err = m.resetSystem(ctx, t.Ref, peer)
+			// Без таблицы Multi-WAN маршрут к серверу ставит сам туннель.
+			err = m.restartKernel(ctx, t.Ref)
+		case t.Engine == "wireguard" || t.Engine == "system-wireguard":
+			continue // connect via остаётся в NDMS, свои правила сняты выше
 		case t.Engine == "sing-box" && t.Kind == "subscription":
 			err = m.resetSub(ctx, t.Ref)
 		case t.Engine == "sing-box":
@@ -302,21 +292,8 @@ func (a *app) retireLegacyUplink() {
 			_, err := exec.Run(ctx, name, args...)
 			return err
 		},
-		resetKernel: func(ctx context.Context, ref string) error {
-			return legacyUplinkDone(a.resetTunnelToAuto(ctx, ref))
-		},
-		resetNative: func(ctx context.Context, ref string) error {
-			// Перезапуск отправляет connect без via и заново выбирает WAN.
-			return legacyUplinkDone(a.resetTunnelToAuto(ctx, ref))
-		},
-		resetSystem: func(ctx context.Context, ref, peer string) error {
-			n, err := strconv.Atoi(strings.TrimPrefix(ref, "Wireguard"))
-			if err != nil || a.nwgOp == nil {
-				return nil // не системный туннель: возвращать нечего
-			}
-			t := &storage.AWGTunnel{ID: ref, Backend: "systemwg", NWGIndex: n}
-			t.Peer.PublicKey = peer
-			return legacyUplinkDone(a.nwgOp.ClearConnectVia(ctx, t))
+		restartKernel: func(ctx context.Context, ref string) error {
+			return legacyUplinkDone(a.restartRunningTunnel(ctx, ref))
 		},
 		resetSingbox: func(ctx context.Context, refs []string) error {
 			if a.singboxOp == nil {
@@ -364,20 +341,8 @@ func (a *app) retireLegacyUplink() {
 
 // resetTunnelToAuto снимает выбор WAN у туннеля и, если он работает,
 // перезапускает его, чтобы маршрут к серверу пошёл системным маршрутом.
-func (a *app) resetTunnelToAuto(ctx context.Context, ref string) error {
-	if a.awgStore == nil {
-		return nil
-	}
-	err := a.awgStore.Update(ref, func(t *storage.AWGTunnel) error {
-		if t.ISPInterface == "" && t.ISPInterfaceLabel == "" {
-			return storage.ErrNoChange
-		}
-		t.ISPInterface, t.ISPInterfaceLabel = "", ""
-		return nil
-	})
-	if err != nil {
-		return err
-	}
+// restartRunningTunnel перезапускает работающий туннель, не меняя его настроек.
+func (a *app) restartRunningTunnel(ctx context.Context, ref string) error {
 	if a.orch != nil {
 		a.orch.RefreshTunnelState(ref)
 	}

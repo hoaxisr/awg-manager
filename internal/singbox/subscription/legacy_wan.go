@@ -8,14 +8,13 @@ import (
 // legacyWANDNSPrefix — теги DNS-записей, которые ставил удалённый Multi-WAN.
 const legacyWANDNSPrefix = "awgm-uplink-dns-"
 
-// ReleaseLegacyWAN возвращает подписку на системный маршрут: снимает привязку
-// к WAN, которую ставил удалённый Multi-WAN, у неё и у всех её членов.
+// ReleaseLegacyWAN снимает с членов подписки то, что Multi-WAN обновлял сам:
+// адрес WAN и его DNS. Выход подписки (BindInterface) остаётся как был.
 func (s *Service) ReleaseLegacyWAN(ctx context.Context, id string) error {
 	mu := s.lockSub(id)
 	mu.Lock()
 	defer mu.Unlock()
-	empty := ""
-	sub, err := s.store.Update(id, UpdatePatch{BindInterface: &empty})
+	sub, err := s.store.Get(id)
 	if err != nil {
 		return err
 	}
@@ -23,7 +22,7 @@ func (s *Service) ReleaseLegacyWAN(ctx context.Context, id string) error {
 }
 
 // stripLegacyWANDialFields снимает с члена адреса источника и резолвер, которые
-// ставил Multi-WAN; bind_interface снимает materializeMemberOutbound.
+// ставил Multi-WAN; bind_interface ставит materializeMemberOutbound из BindInterface.
 func stripLegacyWANDialFields(ob map[string]any) map[string]any {
 	out := make(map[string]any, len(ob))
 	for k, v := range ob {

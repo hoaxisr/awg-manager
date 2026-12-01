@@ -1,6 +1,9 @@
 package subscription
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestStripLegacyWANDNS_KeepsReferenced(t *testing.T) {
 	dns := map[string]any{"servers": []any{
@@ -27,5 +30,30 @@ func TestStripLegacyWANDialFields(t *testing.T) {
 	}
 	if _, ok := ob["inet4_bind_address"]; !ok {
 		t.Error("input mutated")
+	}
+	if out["bind_interface"] != "ppp0" {
+		t.Error("bind_interface removed")
+	}
+}
+
+// Снятие механики Multi-WAN не меняет выход подписки (via).
+func TestService_ReleaseLegacyWAN_KeepsBindInterface(t *testing.T) {
+	withFakeIface(t, "eth3")
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	sub, err := svc.Create(ctx, CreateInput{Label: "i", Inline: inlineSeedURL, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bind := "eth3"
+	if sub, err = svc.Update(sub.ID, UpdatePatch{BindInterface: &bind}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReleaseLegacyWAN(ctx, sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.store.Get(sub.ID)
+	if err != nil || got.BindInterface != "eth3" {
+		t.Fatalf("BindInterface = %q, %v", got.BindInterface, err)
 	}
 }
