@@ -1726,6 +1726,34 @@ definitions:
         example: true
         type: boolean
     type: object
+  api.FircStatus:
+    properties:
+      conflict:
+        type: boolean
+      minVersion:
+        type: string
+      op:
+        $ref: '#/definitions/fircpkg.OpStatus'
+      reason:
+        type: string
+      running:
+        type: boolean
+      selected:
+        type: boolean
+      state:
+        type: string
+      version:
+        type: string
+      webUi:
+        $ref: '#/definitions/api.FircWebUIStatus'
+    type: object
+  api.FircWebUIStatus:
+    properties:
+      enabled:
+        type: boolean
+      port:
+        type: integer
+    type: object
   api.ForeignIfaceCandidate:
     properties:
       kind:
@@ -8287,9 +8315,15 @@ definitions:
           объекты будет не из чего (снос при этом выполнен).
         type: boolean
     type: object
-  api.fircUninstallRequest:
+  api.fircPkgControlRequest:
     properties:
-      purgeConfigs:
+      action:
+        description: start | stop | restart | keep-firc | keep-singbox
+        type: string
+    type: object
+  api.fircPkgWebUIRequest:
+    properties:
+      enabled:
         type: boolean
     type: object
   api.killListenerRequest:
@@ -8590,6 +8624,17 @@ definitions:
         type: string
       size:
         type: integer
+    type: object
+  fircpkg.OpStatus:
+    properties:
+      busy:
+        type: boolean
+      busyAction:
+        type: string
+      error:
+        type: string
+      progress:
+        type: number
     type: object
   ftlink.DecodeResponse:
     properties:
@@ -11857,65 +11902,31 @@ paths:
       summary: Adopt external tunnel
       tags:
       - tunnels
-  /firc/install:
+  /firc/control:
     post:
-      description: Accepts an asynchronous operation. Poll install-status for completion.
-      produces:
+      consumes:
       - application/json
-      responses:
-        "202":
-          description: Accepted
-          schema:
-            $ref: '#/definitions/api.APIEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "503":
-          description: Service Unavailable
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Install the verified FIRC runtime package
-      tags:
-      - firc
-  /firc/install-status:
-    get:
+      description: 'Actions: start, stop, restart, keep-firc (stop sing-box), keep-singbox
+        (stop AWGM Route).'
+      parameters:
+      - description: Action
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/api.fircPkgControlRequest'
       produces:
       - application/json
       responses:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/api.APIEnvelope'
-        "503":
-          description: Service Unavailable
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Get FIRC runtime installation status
-      tags:
-      - firc
-  /firc/uninstall:
-    post:
-      consumes:
-      - application/json
-      description: Accepts an asynchronous operation. Configuration purge is not supported.
-      parameters:
-      - description: Removal options; purgeConfigs must be false
-        in: body
-        name: request
-        schema:
-          $ref: '#/definitions/api.fircUninstallRequest'
-      produces:
-      - application/json
-      responses:
-        "202":
-          description: Accepted
-          schema:
-            $ref: '#/definitions/api.APIEnvelope'
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.FircStatus'
+              type: object
         "400":
           description: Bad Request
           schema:
@@ -11924,19 +11935,18 @@ paths:
           description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
-        "503":
-          description: Service Unavailable
+        "500":
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: Remove the FIRC runtime while preserving configuration
+      summary: Start, stop or restart AWGM Route, or resolve the start-up conflict
       tags:
       - firc
-  /firc/upgrade:
+  /firc/install:
     post:
-      description: Downloads and verifies the target runtime IPK before restarting
-        an active FIRC daemon; a failed package install is fixed by repair.
+      description: Asynchronous; progress and result are in status.op.
       produces:
       - application/json
       responses:
@@ -11948,13 +11958,292 @@ paths:
           description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
-        "503":
-          description: Service Unavailable
+        "500":
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: Upgrade the installed FIRC runtime package
+      summary: Install the firc package from the panel repository
+      tags:
+      - firc
+  /firc/status:
+    get:
+      description: Package state, versions, AWGM Route selection, daemon, web UI,
+        package operation progress and start-up conflict.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.FircStatus'
+              type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Get firc package status
+      tags:
+      - firc
+  /firc/uninstall:
+    post:
+      description: Asynchronous; refused while AWGM Route is enabled. Configuration
+        stays.
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/api.APIEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Remove the firc package
+      tags:
+      - firc
+  /firc/upgrade:
+    post:
+      description: Asynchronous; progress and result are in status.op.
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/api.APIEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Upgrade the firc package
+      tags:
+      - firc
+  /firc/v1/{path}:
+    delete:
+      description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
+        its unix socket: method, query, body, headers, status and streamed body unchanged,
+        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
+        only when the package state is ready.'
+      parameters:
+      - description: Daemon API path after /api/v1/
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: Daemon response, passed through
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "502":
+          description: Daemon socket unreachable
+      security:
+      - CookieAuth: []
+      summary: Transparent proxy to the firc daemon API
+      tags:
+      - firc
+    get:
+      description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
+        its unix socket: method, query, body, headers, status and streamed body unchanged,
+        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
+        only when the package state is ready.'
+      parameters:
+      - description: Daemon API path after /api/v1/
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: Daemon response, passed through
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "502":
+          description: Daemon socket unreachable
+      security:
+      - CookieAuth: []
+      summary: Transparent proxy to the firc daemon API
+      tags:
+      - firc
+    patch:
+      description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
+        its unix socket: method, query, body, headers, status and streamed body unchanged,
+        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
+        only when the package state is ready.'
+      parameters:
+      - description: Daemon API path after /api/v1/
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: Daemon response, passed through
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "502":
+          description: Daemon socket unreachable
+      security:
+      - CookieAuth: []
+      summary: Transparent proxy to the firc daemon API
+      tags:
+      - firc
+    post:
+      description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
+        its unix socket: method, query, body, headers, status and streamed body unchanged,
+        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
+        only when the package state is ready.'
+      parameters:
+      - description: Daemon API path after /api/v1/
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: Daemon response, passed through
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "502":
+          description: Daemon socket unreachable
+      security:
+      - CookieAuth: []
+      summary: Transparent proxy to the firc daemon API
+      tags:
+      - firc
+    put:
+      description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
+        its unix socket: method, query, body, headers, status and streamed body unchanged,
+        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
+        only when the package state is ready.'
+      parameters:
+      - description: Daemon API path after /api/v1/
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: Daemon response, passed through
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "502":
+          description: Daemon socket unreachable
+      security:
+      - CookieAuth: []
+      summary: Transparent proxy to the firc daemon API
+      tags:
+      - firc
+  /firc/webui:
+    put:
+      consumes:
+      - application/json
+      description: Restarts a running daemon to apply the change.
+      parameters:
+      - description: Web UI switch
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/api.fircPkgWebUIRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.FircStatus'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Enable or disable the firc web UI
       tags:
       - firc
   /geo/expand:

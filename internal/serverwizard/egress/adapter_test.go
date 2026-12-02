@@ -53,8 +53,8 @@ func TestAdapter_ListOptions(t *testing.T) {
 		t.Errorf("expected direct first, got %+v", opts[0])
 	}
 	// FIRC router outbound second
-	if opts[1].Kind != EgressKindRouterOutbound || opts[1].ID != "firc:router" || opts[1].Owner != "firc" {
-		t.Errorf("expected firc:router second, got %+v", opts[1])
+	if opts[1].Kind != EgressKindRouterOutbound || opts[1].ID != "firc:router" || opts[1].Owner != "firc" || opts[1].Available {
+		t.Errorf("expected unavailable firc:router second, got %+v", opts[1])
 	}
 
 	// Never offer mihomo:1099 in ListOptions
@@ -242,30 +242,11 @@ func TestAdapter_Resolve(t *testing.T) {
 		t.Fatalf("expected direct resolve, got: %+v, %v", res, err)
 	}
 
-	// 2. FIRC Router Outbound without provider -> Fail-closed!
+	// 2. Выход по правилам AWGM Route снят: отказ, без тихого перехода на direct
 	_, err = adapter.Resolve(ctx, ResolveRequest{ServerKind: "xray", EgressID: "firc:router"})
 	if err == nil {
-		t.Fatalf("expected firc:router resolve to fail-closed when no provider is configured")
+		t.Fatalf("expected firc:router resolve to fail: server routing through AWGM Route is retired")
 	}
-
-	// 2a. FIRC Router Outbound with active provider -> OK
-	adapter.SetFircStateProvider(func(ctx context.Context) (bool, string) {
-		return true, ""
-	})
-	res, err = adapter.Resolve(ctx, ResolveRequest{ServerKind: "xray", EgressID: "firc:router"})
-	if err != nil || res.Mode != "router" {
-		t.Fatalf("expected firc:router resolve for xray when provider is healthy, got: %+v, %v", res, err)
-	}
-
-	// 2b. FIRC Router Outbound when FIRC is unavailable (e.g. fircd stopped or settings error) -> Error (never silently fallback)
-	adapter.SetFircStateProvider(func(ctx context.Context) (bool, string) {
-		return false, "Служба маршрутизации fircd не запущена"
-	})
-	_, err = adapter.Resolve(ctx, ResolveRequest{ServerKind: "xray", EgressID: "firc:router"})
-	if err == nil {
-		t.Fatalf("expected firc:router resolve to fail when FIRC is unavailable")
-	}
-	adapter.SetFircStateProvider(nil)
 
 	// 3. FIRC Router Outbound for Telegram -> Error!
 	_, err = adapter.Resolve(ctx, ResolveRequest{ServerKind: "tgwebproxy", EgressID: "firc:router"})

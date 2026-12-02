@@ -2,69 +2,47 @@ package server
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"sync/atomic"
+	"errors"
 	"testing"
 
-	"github.com/hoaxisr/awg-manager/internal/api"
-	"github.com/hoaxisr/awg-manager/internal/firc"
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/routing"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
+type fakeFircReader struct {
+	tunnels  []fircpkg.Tunnel
+	states   []fircpkg.TunnelState
+	err      error
+	stateErr error
+	hits     int
+}
+
+func (f *fakeFircReader) Tunnels(context.Context) ([]fircpkg.Tunnel, error) {
+	f.hits++
+	return f.tunnels, f.err
+}
+
+func (f *fakeFircReader) TunnelsState(context.Context) ([]fircpkg.TunnelState, error) {
+	f.hits++
+	return f.states, f.stateErr
+}
+
+func (f *fakeFircReader) Groups(context.Context) ([]fircpkg.GroupBrief, error) {
+	f.hits++
+	return nil, f.err
+}
+
 func TestServerListFircEgressTunnels(t *testing.T) {
-	var hits atomic.Int32
-	mockFirc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/tunnels":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tunnels": []firc.Tunnel{
-					{
-						ID:          "t1",
-						Device:      "tunvless0",
-						Description: "Vless DE",
-						Enable:      true,
-					},
-					{
-						ID:          "t2",
-						Device:      "tunvless1",
-						Description: "Disabled NL",
-						Enable:      false,
-					},
-					{
-						ID:     "t3",
-						Device: "tunvless2",
-						Enable: true,
-					},
-					{
-						ID:          "t4",
-						Device:      "   ",
-						Description: "Missing device",
-						Enable:      true,
-					},
-				},
-			})
-		case "/api/v1/tunnels/state":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tunnels": []firc.TunnelState{
-					{
-						ID:     "t1",
-						Device: "tunvless0",
-						Status: "UP",
-					},
-				},
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer mockFirc.Close()
+	reader := &fakeFircReader{
+		tunnels: []fircpkg.Tunnel{
+			{ID: "t1", Device: "tunvless0", Description: "Vless DE", Enable: true},
+			{ID: "t2", Device: "tunvless1", Description: "Disabled NL", Enable: false},
+			{ID: "t3", Device: "tunvless2", Enable: true},
+			{ID: "t4", Device: "   ", Description: "Missing device", Enable: true},
+		},
+		states: []fircpkg.TunnelState{{ID: "t1", Device: "tunvless0", Status: "UP"}},
+	}
 
 	settings := storage.NewSettingsStore(t.TempDir())
 	if err := settings.Update(func(st *storage.Settings) error {
@@ -73,20 +51,14 @@ func TestServerListFircEgressTunnels(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("settings.Update(sing-box): %v", err)
 	}
-
-	fircOp := firc.NewOperator(firc.Options{ConfigDir: t.TempDir()})
-	fircOp.SetClient(firc.NewHTTPClient(mockFirc.URL, mockFirc.Client()))
-	srv := &Server{
-		settings:    settings,
-		fircHandler: api.NewFircHandler(fircOp),
-	}
+	srv := &Server{settings: settings, fircReader: reader}
 
 	ctx := context.Background()
 	if got := srv.listFircEgressTunnels(ctx); got != nil {
 		t.Fatalf("expected nil entries when routingEngine=sing-box, got %+v", got)
 	}
-	if hits.Load() != 0 {
-		t.Fatalf("expected 0 HTTP calls when routingEngine=sing-box, got %d", hits.Load())
+	if reader.hits != 0 {
+		t.Fatalf("expected no daemon reads when routingEngine=sing-box, got %d", reader.hits)
 	}
 
 	if err := settings.Update(func(st *storage.Settings) error {
@@ -98,32 +70,10 @@ func TestServerListFircEgressTunnels(t *testing.T) {
 
 	got := srv.listFircEgressTunnels(ctx)
 	want := []routing.TunnelEntry{
-		{
-			ID:        "firc:tunvless0",
-			Name:      "Vless DE",
-			Iface:     "tunvless0",
-			Type:      "firc",
-			Status:    "up",
-			Available: true,
-		},
-		{
-			ID:        "firc:tunvless1",
-			Name:      "Disabled NL",
-			Iface:     "tunvless1",
-			Type:      "firc",
-			Status:    "off",
-			Available: false,
-		},
-		{
-			ID:        "firc:tunvless2",
-			Name:      "tunvless2",
-			Iface:     "tunvless2",
-			Type:      "firc",
-			Status:    "unknown",
-			Available: false,
-		},
+		{ID: "firc:tunvless0", Name: "Vless DE", Iface: "tunvless0", Type: "firc", Status: "up", Available: true},
+		{ID: "firc:tunvless1", Name: "Disabled NL", Iface: "tunvless1", Type: "firc", Status: "off", Available: false},
+		{ID: "firc:tunvless2", Name: "tunvless2", Iface: "tunvless2", Type: "firc", Status: "unknown", Available: false},
 	}
-
 	if len(got) != len(want) {
 		t.Fatalf("expected %d entries, got %d: %+v", len(want), len(got), got)
 	}
@@ -132,14 +82,16 @@ func TestServerListFircEgressTunnels(t *testing.T) {
 			t.Errorf("entry[%d] mismatch:\n  got:  %+v\n  want: %+v", i, got[i], want[i])
 		}
 	}
+
+	// Без состояния туннели всё равно перечисляются.
+	reader.stateErr = errors.New("state unavailable")
+	if got := srv.listFircEgressTunnels(ctx); len(got) != 3 || got[0].Status != "unknown" || got[0].Available {
+		t.Fatalf("entries without state: %+v", got)
+	}
 }
 
-func TestFircEgressState_ForeignFirc(t *testing.T) {
-	root := t.TempDir()
-	info := filepath.Join(root, "opt/lib/opkg/info")
-	if err := os.MkdirAll(info, 0o755); err != nil {
-		t.Fatal(err)
-	}
+// Пакет не в ready или демон не отвечает — пустой список.
+func TestServerListFircEgressTunnels_ReaderErrorIsEmpty(t *testing.T) {
 	settings := storage.NewSettingsStore(t.TempDir())
 	if err := settings.Update(func(st *storage.Settings) error {
 		st.SingboxRouter.RoutingEngine = "firc"
@@ -147,18 +99,12 @@ func TestFircEgressState_ForeignFirc(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"ok":true}`)) }))
-	defer daemon.Close()
-	op := firc.NewOperator(firc.Options{ConfigDir: t.TempDir(), Foreign: firc.NewForeignDetector(root)})
-	op.SetClient(firc.NewHTTPClient(daemon.URL, daemon.Client()))
-	srv := &Server{settings: settings, fircHandler: api.NewFircHandler(op)}
-	if ok, why := srv.fircEgressState(context.Background()); !ok || why != "" {
-		t.Fatalf("без стороннего: %v %q", ok, why)
+	reader := &fakeFircReader{tunnels: []fircpkg.Tunnel{{ID: "t1", Device: "tunvless0", Enable: true}}, err: errors.New("not ready")}
+	srv := &Server{settings: settings, fircReader: reader}
+	if got := srv.listFircEgressTunnels(context.Background()); got != nil {
+		t.Fatalf("expected nil entries on reader error, got %+v", got)
 	}
-	if err := os.WriteFile(filepath.Join(info, "firc.list"), []byte("/opt/bin/fircd\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if ok, why := srv.fircEgressState(context.Background()); ok || why != firc.ErrForeignFirc.Error() {
-		t.Fatalf("при стороннем: %v %q", ok, why)
+	if got := (&Server{settings: settings}).listFircEgressTunnels(context.Background()); got != nil {
+		t.Fatalf("expected nil entries without reader, got %+v", got)
 	}
 }

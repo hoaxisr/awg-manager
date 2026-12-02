@@ -390,6 +390,9 @@ var nonPatchableSettings = map[string]struct{}{
 	// singboxStoppedByEngine — внутреннее состояние владения движком
 	// маршрутизации; пишется ТОЛЬКО координатором через SetSingboxStoppedByEngine.
 	"singboxStoppedByEngine": {},
+	// fircWebUiOffByPanel — отметка ядра firc (markWebUIOff Manager'а); пишется
+	// ТОЛЬКО проводкой пакета firc.
+	"fircWebUiOffByPanel": {},
 }
 
 // TestSettingsPatch_ExcludesServerSecrets pins the intentional exclusion: a

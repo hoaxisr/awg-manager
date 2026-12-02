@@ -135,55 +135,6 @@ func (s *Service) Orchestrator() *orchestrator.Orchestrator {
 	return s.orch
 }
 
-func (s *Service) SetFircRoutingOverride(enabled bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.fircRoutingOverride = enabled
-	if s.config.Enabled && ((s.daemon != nil && s.daemon.IsRunning()) || (s.realitySrv != nil && s.realitySrv.IsRunning())) {
-		_ = s.syncDaemonLocked()
-	}
-}
-
-// SyncFircServerRouting synchronizes the persisted VLESS OutboundMode with FIRC's
-// vless_xhttp_server toggle ("router" <-> "direct") and updates live awgm-xhttpd egress.
-func (s *Service) SyncFircServerRouting(enabled bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.fircRoutingOverride = enabled
-	changed := false
-	if enabled {
-		if s.config.OutboundMode != "router" {
-			s.config.OutboundMode = "router"
-			s.config.OutboundInterface = ""
-			s.config.OutboundSocksPort = 0
-			changed = true
-		}
-	} else {
-		if s.config.OutboundMode == "router" {
-			s.config.OutboundMode = "direct"
-			changed = true
-		}
-	}
-	var saveErr error
-	if changed {
-		saveErr = s.saveConfig()
-	}
-	if s.config.Enabled {
-		_ = s.syncDaemonLocked() // свою ошибку кладёт в lastRuntimeErr
-	}
-	// Режим в памяти уже сменён, а на диск не лёг: после рестарта он вернётся.
-	// Показываем это в статусе, а не теряем молча.
-	if saveErr != nil {
-		s.lastRuntimeErr = "save outbound mode: " + saveErr.Error()
-	}
-}
-
-func (s *Service) FircRoutingOverride() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.fircRoutingOverride
-}
-
 func buildXHTTPServerConfig(cfg Config) xhttpserver.Config {
 	listenAddr := strings.TrimSpace(cfg.ListenAddress)
 	if listenAddr == "" {

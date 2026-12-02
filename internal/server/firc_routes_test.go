@@ -11,9 +11,8 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 )
 
-// Оба обработчика firc заняты одними путями: регистрируется один, иначе mux
-// паникует на повторе.
-func TestRegisterSingboxRoutes_FircPkgHandlerReplacesOld(t *testing.T) {
+// Маршруты /api/firc/* отдаёт обработчик пакета firc.
+func TestRegisterSingboxRoutes_FircPkgHandler(t *testing.T) {
 	root := t.TempDir()
 	det := fircpkg.NewDetector(root)
 	d := fircpkg.NewInitDaemon(root, nil, func() string { return fircpkg.FlagPath })
@@ -22,7 +21,6 @@ func TestRegisterSingboxRoutes_FircPkgHandlerReplacesOld(t *testing.T) {
 	})
 	mgr := fircpkg.NewManager(eng, det, d, nil, "", nil, nil)
 	s := &Server{
-		fircHandler:    api.NewFircHandler(nil),
 		fircPkgHandler: api.NewFircPkgHandler(det, eng, mgr, d, "", ""),
 	}
 	mux := http.NewServeMux()

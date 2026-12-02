@@ -114,9 +114,6 @@ func setupTestWizardHandler(t *testing.T) (*ServerWizardHandler, *auth.SessionSt
 	}
 	coord := &mockCoordBridge{}
 	egressAdp := egress.NewAdapter(&mockCatalogEmpty{})
-	egressAdp.SetFircStateProvider(func(ctx context.Context) (bool, string) {
-		return true, ""
-	})
 	rec := &mockCoordBridge{}
 
 	procDir := t.TempDir()
@@ -379,29 +376,7 @@ func TestServerWizardHandler_CompositeBothAndVerify(t *testing.T) {
 		t.Fatalf("expected 200 on capabilities for both, got %d: %s", wCaps.Code, wCaps.Body.String())
 	}
 
-	// 2a. Plan for "both" with firc:router egress WITHOUT tg_upstream_device MUST be rejected (no silent direct fallback)
-	missingTgBody, _ := json.Marshal(serverwizard.WizardPlanRequest{
-		Kind:           "both",
-		Scenario:       "dual",
-		PublicDomain:   "shared.example.test",
-		Path:           "/cdn-bridge/",
-		CdnProfileID:   "cdn_get",
-		Mode:           "xhttp_get",
-		DirectHost:     "direct.example.test",
-		DirectPort:     8443,
-		TlsDomain:      "gateway.icloud.com",
-		UpstreamDevice: "firc:router",
-		ClientRemark:   "Unified Device",
-	})
-	reqMissingTg := httptest.NewRequest(http.MethodPost, "/api/servers/both/wizard/plan", bytes.NewReader(missingTgBody))
-	reqMissingTg.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionID})
-	wMissingTg := httptest.NewRecorder()
-	handler.Plan(wMissingTg, reqMissingTg, "both")
-	if wMissingTg.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 when both+firc:router is requested without tg_upstream_device, got %d: %s", wMissingTg.Code, wMissingTg.Body.String())
-	}
-
-	// 2b. Plan for "both" with firc:router egress AND explicit tg_upstream_device succeeds
+	// 2. Plan for "both" with explicit egress for both services succeeds
 	planBody, _ := json.Marshal(serverwizard.WizardPlanRequest{
 		Kind:             "both",
 		Scenario:         "dual",
@@ -412,7 +387,7 @@ func TestServerWizardHandler_CompositeBothAndVerify(t *testing.T) {
 		DirectHost:       "direct.example.test",
 		DirectPort:       8443,
 		TlsDomain:        "gateway.icloud.com",
-		UpstreamDevice:   "firc:router",
+		UpstreamDevice:   "direct",
 		TgUpstreamDevice: "direct",
 		ClientRemark:     "Unified Device",
 	})

@@ -119,8 +119,8 @@ type Server struct {
 	exposureGuard              *api.ExposureGuard
 	exposureGuardStop          context.CancelFunc
 	singboxHandler             *api.SingboxHandler
-	fircHandler                *api.FircHandler
 	fircPkgHandler             *api.FircPkgHandler
+	fircReader                 FircReader
 	vlessServerService         *vlessserver.Service
 	tgWebProxyService          *tgwebproxy.Service
 	cdnDispatcher              *cdndispatcher.Dispatcher
@@ -249,8 +249,8 @@ type Deps struct {
 	// в момент вызова (как ForeignIfaces.boundBy).
 	AutolistRemovedBackupProbe func(ctx context.Context) (bool, time.Time, error)
 	SingboxHandler             *api.SingboxHandler
-	FircHandler                *api.FircHandler
 	FircPkgHandler             *api.FircPkgHandler
+	FircReader                 FircReader
 	VlessServerService         *vlessserver.Service
 	TgWebProxyService          *tgwebproxy.Service
 	CDNDispatcher              *cdndispatcher.Dispatcher
@@ -338,8 +338,8 @@ func New(cfg Config, deps Deps) *Server {
 		orch:                       deps.Orch,
 		bus:                        deps.Bus,
 		singboxHandler:             deps.SingboxHandler,
-		fircHandler:                deps.FircHandler,
 		fircPkgHandler:             deps.FircPkgHandler,
+		fircReader:                 deps.FircReader,
 		vlessServerService:         deps.VlessServerService,
 		tgWebProxyService:          deps.TgWebProxyService,
 		cdnDispatcher:              deps.CDNDispatcher,

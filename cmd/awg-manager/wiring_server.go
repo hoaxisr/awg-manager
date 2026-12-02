@@ -96,9 +96,6 @@ func (a *app) setupServer() {
 	// independent of whether FIRC or Sing-box is selected as the outbound routing engine.
 	a.vlessServerService = vlessserver.New(a.dataDir, onReload)
 	a.vlessServerService.SetRealityNetworkInfoProvider(a.realityNetworkInfo)
-	if a.fircOp != nil {
-		a.vlessServerService.SetFircRoutingOverride(a.fircOp.LoadExtConfig().ServerRouting.IsServerEnabled("vless_xhttp_server"))
-	}
 	if a.sbOrch != nil {
 		a.vlessServerService.SetOrchestrator(a.sbOrch)
 	}
@@ -107,9 +104,6 @@ func (a *app) setupServer() {
 
 	// Cross-Component Ingress Coordinator and Crash Recovery
 	a.ingressCoordinator = serveringress.New(a.dataDir, a.vlessServerService, a.cdnDispatcher, a.tgWebProxyService)
-	if a.fircOp != nil {
-		a.ingressCoordinator.SetFircRouting(a.fircOp)
-	}
 	recoveryErr := a.ingressCoordinator.StartupRecovery(context.Background())
 	if recoveryErr != nil {
 		a.bootLog.Error("ingress_coordinator", "startup_recovery", recoveryErr.Error())
@@ -218,7 +212,8 @@ func (a *app) setupServer() {
 				return a.routerSvc.AutolistBackupInfo(ctx)
 			},
 			SingboxHandler:           a.singboxHandler,
-			FircHandler:              a.fircHandler,
+			FircPkgHandler:           a.fircPkgHandler,
+			FircReader:               a.fircReader,
 			VlessServerService:       a.vlessServerService,
 			TgWebProxyService:        a.tgWebProxyService,
 			CDNDispatcher:            a.cdnDispatcher,
@@ -632,8 +627,6 @@ func (a *app) setupRouter() {
 			return a.autolistService.GetStatus(r.Context()).Running
 		})
 	}
-	a.wireFircEngineCoordinator()
-	singboxRouterHandler.SetOnSettingsUpdated(a.syncFircFromRouterSettings)
 	a.srv.SetSingboxRouterHandler(singboxRouterHandler)
 	// Атрибуция tproxy-потоков на странице соединений: connmark == PolicyMark
 	// активной sb-router-политики. Кэшируется внутри connections.Service (60s).
@@ -650,12 +643,24 @@ func (a *app) setupRouter() {
 		return st.PolicyMark, true
 	})
 	a.srv.SetConnectionsFircGroupsProvider(func(ctx context.Context) map[uint32]string {
-		if a.fircOp == nil || !a.fircOp.IsRunning(ctx) {
+		if a.fircReader == nil {
 			return nil
 		}
-		marks, err := a.fircOp.Client().GetGroupMarks(ctx)
+		groups, err := a.fircReader.Groups(ctx)
 		if err != nil {
 			return nil
+		}
+		// Метку демон отдаёт только группам с выделенной меткой.
+		marks := make(map[uint32]string, len(groups))
+		for _, g := range groups {
+			if g.Mark == 0 {
+				continue
+			}
+			name := g.Name
+			if name == "" {
+				name = g.ID
+			}
+			marks[g.Mark] = name
 		}
 		return marks
 	})
@@ -741,22 +746,9 @@ func (a *app) setupRouter() {
 
 }
 
-func assertProductionWiring(a *app) error {
-	if a.fircOp != nil && !a.fircOp.HasProductionEngineHooks() {
-		return errors.New("fircOp production engine-switch hooks must be configured before serving routes")
-	}
-	if a.fircHandler != nil && !a.fircHandler.HasInstaller() {
-		return errors.New("fircHandler OnDemandInstaller must be configured before serving routes")
-	}
-	return nil
-}
-
 // setupListen wires DNS rewrites, selects the HTTP port, applies the
 // listen spec and logs startup.
 func (a *app) setupListen() {
-	if err := assertProductionWiring(a); err != nil {
-		panic(err)
-	}
 	// DNS Rewrites — sing-box slot 17-dns-rewrites.json.
 	dnsRewriteStorePath := filepath.Join(a.dataDir, "dns_rewrites.json")
 	dnsRewriteStore := storage.NewDNSRewriteStore(dnsRewriteStorePath)

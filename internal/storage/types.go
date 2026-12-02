@@ -76,6 +76,9 @@ type Settings struct {
 	// Kept distinct from SingboxManuallyStopped so returning to sing-box
 	// resumes sing-box unless the user explicitly stopped it themselves.
 	SingboxStoppedByEngine bool `json:"singboxStoppedByEngine,omitempty"`
+	// FircWebUIOffByPanel — веб-интерфейс пакета firc выключила панель (первая
+	// установка или переключатель), а не человек в файле пакета.
+	FircWebUIOffByPanel bool `json:"fircWebUiOffByPanel,omitempty"`
 	// CreateNDMSProxyForSingbox controls whether NDMS ProxyN/t2sN
 	// interfaces are created per sing-box tunnel. When false, sing-box
 	// works only through its internal router engine (deviceproxy / TUN /

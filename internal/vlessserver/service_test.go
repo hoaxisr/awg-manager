@@ -390,16 +390,6 @@ func TestService_Transactions_CAS_Rollback_AndSlotCleanup(t *testing.T) {
 	if got := svc.GetConfig().PublicDomain; got != "first.example.com" {
 		t.Fatalf("expected rollback to restore domain first.example.com, got %q", got)
 	}
-
-	// 3. FIRC routing sync
-	svc.SyncFircServerRouting(true)
-	if got := svc.GetConfig().OutboundMode; got != "router" {
-		t.Fatalf("OutboundMode after SyncFircServerRouting(true) = %q, want router", got)
-	}
-	svc.SyncFircServerRouting(false)
-	if got := svc.GetConfig().OutboundMode; got != "direct" {
-		t.Fatalf("OutboundMode after SyncFircServerRouting(false) = %q, want direct", got)
-	}
 }
 
 func TestService_LiveRealCDaemon(t *testing.T) {

@@ -92,16 +92,15 @@ type Resolver interface {
 }
 
 type Adapter struct {
-	catalog           TunnelCatalog
-	generation        atomic.Uint64
-	socksCacheMu      sync.Mutex
-	socksCachedAt     time.Time
-	socksAvailable    bool
-	dialTimeout       func(network, address string, timeout time.Duration) (net.Conn, error)
-	ifaceLinkUp       func(iface string) (up bool, checked bool)
-	fircMu            sync.RWMutex
-	fircStateProvider func(ctx context.Context) (available bool, degradedMsg string)
-	fircTunnels       func(ctx context.Context) []routing.TunnelEntry
+	catalog        TunnelCatalog
+	generation     atomic.Uint64
+	socksCacheMu   sync.Mutex
+	socksCachedAt  time.Time
+	socksAvailable bool
+	dialTimeout    func(network, address string, timeout time.Duration) (net.Conn, error)
+	ifaceLinkUp    func(iface string) (up bool, checked bool)
+	fircMu         sync.RWMutex
+	fircTunnels    func(ctx context.Context) []routing.TunnelEntry
 }
 
 func NewAdapter(catalog TunnelCatalog) *Adapter {
@@ -111,13 +110,6 @@ func NewAdapter(catalog TunnelCatalog) *Adapter {
 	}
 	a.generation.Store(1)
 	return a
-}
-
-// SetFircStateProvider configures how the adapter checks FIRC availability.
-func (a *Adapter) SetFircStateProvider(fn func(ctx context.Context) (available bool, degradedMsg string)) {
-	a.fircMu.Lock()
-	defer a.fircMu.Unlock()
-	a.fircStateProvider = fn
 }
 
 // SetFircTunnels configures an optional provider of FIRC egress tunnels.
@@ -178,15 +170,10 @@ func (a *Adapter) checkKernelLinkUp(ifaceName string) (up bool, checked bool) {
 	return (ifi.Flags & net.FlagUp) != 0, true
 }
 
-func (a *Adapter) checkFircAvailable(ctx context.Context) (bool, string) {
-	a.fircMu.RLock()
-	fn := a.fircStateProvider
-	a.fircMu.RUnlock()
-	if fn == nil {
-		return false, "Провайдер состояния AWGM Route не подключён"
-	}
-	return fn(ctx)
-}
+// fircRouterRetired — почему выход «по правилам роутера» недоступен: пакет
+// firc не маршрутизирует трафик серверов панели (выход серверов через правила
+// AWGM Route снят вместе с прежним рантаймом).
+const fircRouterRetired = "Выход по правилам AWGM Route больше не поддерживается"
 
 // IsLegacyEgress returns true if the given egress ID or mode refers to the deprecated Mihomo SOCKS (:1099) path.
 func IsLegacyEgress(idOrMode string) bool {
@@ -296,17 +283,10 @@ func (a *Adapter) ListOptionsForServerWithCurrent(ctx context.Context, serverKin
 
 	// 2. FIRC Routing Rules (supported for VLESS XHTTP server, not for standalone tgwebproxy)
 	if serverKind != "tgwebproxy" {
-		fircOk, fircDegraded := a.checkFircAvailable(ctx)
-		if !fircOk && fircDegraded == "" {
-			fircDegraded = "Маршрутизация AWGM Route недоступна"
-		}
-		state := EgressStateAvailable
-		if !fircOk {
-			state = EgressStateUnavailable
-		}
+		fircDegraded := fircRouterRetired
 		isCurrent := currentSet["firc:router"] || currentSet["router"]
-		if !fircOk && isCurrent {
-			fircDegraded = fmt.Sprintf("Текущий выход недоступен — выберите другой или восстановите маршрутизацию (%s)", fircDegraded)
+		if isCurrent {
+			fircDegraded = fmt.Sprintf("Текущий выход недоступен — выберите другой (%s)", fircDegraded)
 		}
 		options = append(options, EgressOption{
 			ID:                "firc:router",
@@ -315,10 +295,10 @@ func (a *Adapter) ListOptionsForServerWithCurrent(ctx context.Context, serverKin
 			Kind:              EgressKindRouterOutbound,
 			Owner:             "firc",
 			SupportedServices: []string{"xray"},
-			State:             state,
+			State:             EgressStateUnavailable,
 			UnavailableReason: fircDegraded,
 			Current:           isCurrent,
-			Available:         fircOk,
+			Available:         false,
 			DegradedMsg:       fircDegraded,
 			SupportsTCP:       true,
 			SupportsUDP:       true,
@@ -540,14 +520,7 @@ func (a *Adapter) Resolve(ctx context.Context, req ResolveRequest) (ResolvedEgre
 		if serverKind == "tgwebproxy" {
 			return ResolvedEgress{}, errors.New("Telegram Proxy does not support AWGM Route policy routing; choose direct or a tunnel interface")
 		}
-		fircOk, fircDegraded := a.checkFircAvailable(ctx)
-		if !fircOk {
-			if fircDegraded == "" {
-				fircDegraded = "AWGM Route routing is not available"
-			}
-			return ResolvedEgress{}, fmt.Errorf("egress firc:router is unavailable: %s", fircDegraded)
-		}
-		return ResolvedEgress{Mode: "router"}, nil
+		return ResolvedEgress{}, fmt.Errorf("egress firc:router is unavailable: %s", fircRouterRetired)
 	}
 
 	if IsLegacyEgress(egressID) {

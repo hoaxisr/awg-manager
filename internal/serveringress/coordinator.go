@@ -58,14 +58,6 @@ type TgWebProxyComponent interface {
 	FinalizePrepared(txID string) error
 }
 
-type FircRoutingComponent interface {
-	IsServerRoutingEnabled(serverID string) bool
-	PrepareServerRouting(ctx context.Context, txID string, serverID string, enabled bool) (string, error)
-	CommitServerRouting(ctx context.Context, txID string) error
-	RollbackServerRouting(ctx context.Context, txID string) error
-	FinalizeServerRouting(txID string) error
-}
-
 type Coordinator struct {
 	mu               sync.Mutex
 	txMu             sync.Mutex
@@ -73,7 +65,6 @@ type Coordinator struct {
 	xraySvc          XrayComponent
 	dispatcher       DispatcherComponent
 	tgSvc            TgWebProxyComponent
-	fircRouting      FircRoutingComponent
 	keendns          KeenDNSOperator
 	lock             IngressLocker
 	recoveryNeeded   bool
@@ -104,13 +95,6 @@ func (c *Coordinator) SetLock(l IngressLocker) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.lock = l
-}
-
-// SetFircRouting wires the FIRC server routing transactional participant.
-func (c *Coordinator) SetFircRouting(f FircRoutingComponent) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.fircRouting = f
 }
 
 // SetKeenDNS wires the KeenDNS publication transactional participant.
@@ -243,11 +227,6 @@ func (c *Coordinator) computeFingerprints() map[string]string {
 		h := sha256.Sum256(data)
 		fp["tgwebproxy"] = hex.EncodeToString(h[:])
 	}
-	if c.fircRouting != nil {
-		data := []byte(fmt.Sprintf("vless_xhttp_server:%t", c.fircRouting.IsServerRoutingEnabled("vless_xhttp_server")))
-		h := sha256.Sum256(data)
-		fp["firc"] = hex.EncodeToString(h[:])
-	}
 	return fp
 }
 
@@ -334,10 +313,6 @@ func (c *Coordinator) getCurrentTopology() IngressTopology {
 		}
 	}
 
-	if c.fircRouting != nil {
-		topo.FircServerRouting = c.fircRouting.IsServerRoutingEnabled("vless_xhttp_server")
-	}
-
 	return topo
 }
 
@@ -355,10 +330,6 @@ func (c *Coordinator) calculateAffected(prev, desired IngressTopology) []string 
 
 	if xrayChanged {
 		affected = append(affected, "xray")
-	}
-
-	if c.fircRouting != nil && (prev.FircServerRouting != desired.FircServerRouting || prev.XrayOutboundMode != desired.XrayOutboundMode || desired.XrayOutboundMode == "router") {
-		affected = append(affected, "firc")
 	}
 
 	tgChanged := prev.TgEnabled != desired.TgEnabled ||
@@ -483,13 +454,6 @@ func (c *Coordinator) recoverIngressJournalLocked(ctx context.Context) error {
 				finErrs = append(finErrs, err)
 			}
 		}
-		if c.fircRouting != nil {
-			if fircTxID := j.ComponentTransactionIDs["firc"]; fircTxID != "" {
-				if err := c.fircRouting.FinalizeServerRouting(fircTxID); err != nil {
-					finErrs = append(finErrs, err)
-				}
-			}
-		}
 		if len(finErrs) > 0 {
 			c.setRecovery(true, fmt.Sprintf("recovery finalize in PhaseCommitted failed: %v", errors.Join(finErrs...)))
 			return fmt.Errorf("%w: recovery finalize in PhaseCommitted failed: %v", ErrRecoveryRequired, errors.Join(finErrs...))
@@ -530,13 +494,6 @@ func (c *Coordinator) recoverIngressJournalLocked(ctx context.Context) error {
 			}
 			if err := c.dispatcher.FinalizePrepared(dispTxID); err != nil {
 				finErrs = append(finErrs, fmt.Errorf("finalize dispatcher (%s): %w", dispTxID, err))
-			}
-		}
-		if c.fircRouting != nil {
-			if fircTxID := j.ComponentTransactionIDs["firc"]; fircTxID != "" {
-				if err := c.fircRouting.FinalizeServerRouting(fircTxID); err != nil {
-					finErrs = append(finErrs, fmt.Errorf("finalize firc (%s): %w", fircTxID, err))
-				}
 			}
 		}
 
@@ -702,11 +659,6 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 	}
 	if candidateXray != nil && len(candidateXray.Endpoints) > 0 && c.dispatcher != nil && !contains(affected, "dispatcher") {
 		affected = append(affected, "dispatcher")
-	}
-	if candidateXray != nil && c.fircRouting != nil && !contains(affected, "firc") {
-		if candidateXray.OutboundMode == "router" || prev.FircServerRouting != desired.FircServerRouting {
-			affected = append(affected, "firc")
-		}
 	}
 	if candidateTg != nil && !contains(affected, "tgwebproxy") {
 		affected = append(affected, "tgwebproxy")
@@ -901,18 +853,6 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 		}
 	}
 
-	if contains(affected, "firc") && c.fircRouting != nil {
-		fircTxID, err := c.fircRouting.PrepareServerRouting(ctx, txID, "vless_xhttp_server", desired.FircServerRouting)
-		if err != nil {
-			return c.failAndRollback(journal, fmt.Errorf("prepare firc server routing: %w", err))
-		}
-		journal.ComponentTransactionIDs["firc"] = fircTxID
-		journal.Checksum = computeJournalChecksum(journal)
-		if err := c.writeJournal(jPath, journal); err != nil {
-			return c.failAndRollback(journal, fmt.Errorf("write staged journal with firc tx id: %w", err))
-		}
-	}
-
 	// Step 2: Candidate Activation (CommitPrepared)
 	if contains(affected, "xray") && c.xraySvc != nil {
 		xrayTxID := journal.ComponentTransactionIDs["xray"]
@@ -937,15 +877,6 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 		if dispTxID != "" {
 			if err := c.dispatcher.CommitPrepared(dispTxID); err != nil {
 				return c.failAndRollback(journal, fmt.Errorf("activate dispatcher candidate: %w", err))
-			}
-		}
-	}
-
-	if contains(affected, "firc") && c.fircRouting != nil {
-		fircTxID := journal.ComponentTransactionIDs["firc"]
-		if fircTxID != "" {
-			if err := c.fircRouting.CommitServerRouting(ctx, fircTxID); err != nil {
-				return c.failAndRollback(journal, fmt.Errorf("activate firc server routing: %w", err))
 			}
 		}
 	}
@@ -996,13 +927,6 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 			}
 		}
 	}
-	if contains(affected, "firc") && c.fircRouting != nil {
-		if id := journal.ComponentTransactionIDs["firc"]; id != "" {
-			if err := c.fircRouting.FinalizeServerRouting(id); err != nil {
-				finErrs = append(finErrs, fmt.Errorf("finalize firc: %w", err))
-			}
-		}
-	}
 	if len(finErrs) > 0 {
 		c.setRecovery(true, fmt.Sprintf("finalize components failed: %v", errors.Join(finErrs...)))
 		return fmt.Errorf("%w: finalize components failed: %v", ErrRecoveryRequired, errors.Join(finErrs...))
@@ -1046,12 +970,6 @@ func (c *Coordinator) failAndRollback(j *TransactionJournal, origErr error) erro
 	if contains(j.Affected, "keendns") && j.Desired.KeenDNS != nil && c.keendns != nil {
 		if err := c.keendns.RollbackPublication(context.Background(), *j.Desired.KeenDNS); err != nil {
 			rollbackErrs = append(rollbackErrs, fmt.Errorf("rollback keendns (%s): %w", j.Desired.KeenDNS.Label, err))
-		}
-	}
-
-	if fircTxID := j.ComponentTransactionIDs["firc"]; fircTxID != "" && c.fircRouting != nil {
-		if err := c.fircRouting.RollbackServerRouting(context.Background(), fircTxID); err != nil {
-			rollbackErrs = append(rollbackErrs, fmt.Errorf("rollback firc (%s): %w", fircTxID, err))
 		}
 	}
 
@@ -1841,11 +1759,6 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 		if params.Xray != nil && !contains(affected, "xray") {
 			affected = append(affected, "xray")
 		}
-		if params.Xray != nil && c.fircRouting != nil && !contains(affected, "firc") {
-			if desiredTopo.XrayOutboundMode == "router" || prevTopo.FircServerRouting != desiredTopo.FircServerRouting {
-				affected = append(affected, "firc")
-			}
-		}
 		if params.Telegram != nil && !contains(affected, "tgwebproxy") {
 			affected = append(affected, "tgwebproxy")
 		}
@@ -1973,18 +1886,6 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 			}
 		}
 
-		if contains(affected, "firc") && c.fircRouting != nil {
-			fircTxID, err := c.fircRouting.PrepareServerRouting(ctx, txID, "vless_xhttp_server", desiredTopo.FircServerRouting)
-			if err != nil {
-				return c.failAndRollback(journal, fmt.Errorf("prepare firc server routing: %w", err))
-			}
-			journal.ComponentTransactionIDs["firc"] = fircTxID
-			journal.Checksum = computeJournalChecksum(journal)
-			if err := c.writeJournal(jPath, journal); err != nil {
-				return c.failAndRollback(journal, fmt.Errorf("write staged journal with firc tx id: %w", err))
-			}
-		}
-
 		// Activate candidates (CommitPrepared) BEFORE PhaseCandidateActive and BEFORE ReadinessProbe!
 		if contains(affected, "xray") && c.xraySvc != nil {
 			xrayTxID := journal.ComponentTransactionIDs["xray"]
@@ -2009,15 +1910,6 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 			if dispTxID != "" {
 				if err := c.dispatcher.CommitPrepared(dispTxID); err != nil {
 					return c.failAndRollback(journal, fmt.Errorf("activate dispatcher candidate: %w", err))
-				}
-			}
-		}
-
-		if contains(affected, "firc") && c.fircRouting != nil {
-			fircTxID := journal.ComponentTransactionIDs["firc"]
-			if fircTxID != "" {
-				if err := c.fircRouting.CommitServerRouting(ctx, fircTxID); err != nil {
-					return c.failAndRollback(journal, fmt.Errorf("activate firc server routing: %w", err))
 				}
 			}
 		}
@@ -2149,13 +2041,6 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 					finErrs = append(finErrs, fmt.Errorf("finalize dispatcher: %w", err))
 				} else {
 					_ = c.saveDispatcherConfigLocked(c.dispatcher.GetConfig())
-				}
-			}
-		}
-		if contains(affected, "firc") && c.fircRouting != nil {
-			if id := journal.ComponentTransactionIDs["firc"]; id != "" {
-				if err := c.fircRouting.FinalizeServerRouting(id); err != nil {
-					finErrs = append(finErrs, fmt.Errorf("finalize firc: %w", err))
 				}
 			}
 		}
@@ -2817,22 +2702,6 @@ func (c *Coordinator) ResetVless(ctx context.Context, opts ResetOptions) (ResetR
 
 		if err := resetter.FactoryReset(ctx); err != nil {
 			return err
-		}
-
-		c.mu.Lock()
-		firc := c.fircRouting
-		c.mu.Unlock()
-
-		if firc != nil && firc.IsServerRoutingEnabled("vless_xhttp_server") {
-			fircTxID := txID + "-firc"
-			if _, prepErr := firc.PrepareServerRouting(ctx, fircTxID, "vless_xhttp_server", false); prepErr != nil {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("не удалось отключить маршрутизацию VLESS в AWGM Route: %v", prepErr))
-			} else if commitErr := firc.CommitServerRouting(ctx, fircTxID); commitErr != nil {
-				_ = firc.RollbackServerRouting(ctx, fircTxID)
-				res.Warnings = append(res.Warnings, fmt.Sprintf("не удалось применить сброс маршрутизации VLESS в AWGM Route: %v", commitErr))
-			} else if finErr := firc.FinalizeServerRouting(fircTxID); finErr != nil {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("ошибка финализации сброса AWGM Route: %v", finErr))
-			}
 		}
 
 		tgNeedsDisp := c.tgSvc != nil && tgCfg.Enabled && tgCfg.Scenario != tgwebproxy.ScenarioDirectFakeTLS

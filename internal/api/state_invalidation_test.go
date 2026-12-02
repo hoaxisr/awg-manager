@@ -3,16 +3,13 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
 	"github.com/hoaxisr/awg-manager/internal/events"
-	"github.com/hoaxisr/awg-manager/internal/firc"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
-	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
 
@@ -84,85 +81,6 @@ func TestIngressDispatcherHandler_UpdatePublishesIngress(t *testing.T) {
 		t.Fatalf("PUT: %d %s", rec.Code, rec.Body.String())
 	}
 	expectInvalidation(t, ch, events.ResourceServersIngress, "dispatcher-config-updated")
-}
-
-func TestFircHandler_ExtUpdatePublishesFirc(t *testing.T) {
-	tmp := t.TempDir()
-	op := firc.NewOperator(firc.Options{ConfigDir: filepath.Join(tmp, "firc")})
-	store := storage.NewSettingsStore(tmp)
-	if _, err := store.Load(); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Update(func(s *storage.Settings) error {
-		s.SingboxRouter.RoutingEngine = "sing-box" // офлайн-путь: демон не трогаем
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	h := NewFircHandler(op)
-	h.SetSettingsStore(store)
-	bus := events.NewBus()
-	h.SetEventBus(bus)
-	_, ch, unsub := bus.Subscribe()
-	defer unsub()
-	mux := http.NewServeMux()
-	h.RegisterRoutes(mux, func(next http.HandlerFunc) http.HandlerFunc { return next })
-
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/firc/ext", strings.NewReader("{")))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("bad body: %d", rec.Code)
-	}
-	expectNoEvent(t, ch)
-
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/firc/ext", strings.NewReader(`{}`)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT ext: %d %s", rec.Code, rec.Body.String())
-	}
-	expectInvalidation(t, ch, events.ResourceFirc, "ext-updated")
-}
-
-// Правки групп/туннелей через /v1 — тоже мутации FIRC; GET и чтения-POST
-// (preview) подсказок не шлют.
-func TestFircHandler_V1MutationPublishesFirc(t *testing.T) {
-	tmp := t.TempDir()
-	op := firc.NewOperator(firc.Options{ConfigDir: filepath.Join(tmp, "firc")})
-	store := storage.NewSettingsStore(tmp)
-	if _, err := store.Load(); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Update(func(s *storage.Settings) error {
-		s.SingboxRouter.RoutingEngine = "sing-box" // офлайн-стейджинг, демон не нужен
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	h := NewFircHandler(op)
-	h.SetSettingsStore(store)
-	bus := events.NewBus()
-	h.SetEventBus(bus)
-	_, ch, unsub := bus.Subscribe()
-	defer unsub()
-	mux := http.NewServeMux()
-	h.RegisterRoutes(mux, func(next http.HandlerFunc) http.HandlerFunc { return next })
-	do := func(method, path, body string) int {
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
-		return rec.Code
-	}
-
-	if code := do(http.MethodGet, "/api/firc/v1/groups", ""); code != http.StatusOK {
-		t.Fatalf("GET groups: %d", code)
-	}
-	if code := do(http.MethodPut, "/api/firc/v1/groups", "{"); code != http.StatusBadRequest {
-		t.Fatalf("bad PUT: %d", code)
-	}
-	expectNoEvent(t, ch)
-	if code := do(http.MethodPut, "/api/firc/v1/groups", `{"groups":[]}`); code != http.StatusOK {
-		t.Fatalf("PUT groups: %d", code)
-	}
-	expectInvalidation(t, ch, events.ResourceFirc, "v1-groups")
 }
 
 // Страница серверов читает ingressInterfaces из настроек роутера.

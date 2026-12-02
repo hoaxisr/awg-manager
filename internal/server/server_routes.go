@@ -14,6 +14,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/connections"
 	"github.com/hoaxisr/awg-manager/internal/diagnostics"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/ipinspect"
 	"github.com/hoaxisr/awg-manager/internal/mcp"
 	"github.com/hoaxisr/awg-manager/internal/mcp/localdeps"
@@ -260,13 +261,8 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	}
 	if s.vlessServerService != nil || s.tgWebProxyService != nil {
 		egressAdp := egress.NewAdapter(s.catalog)
-		if s.fircHandler != nil && s.fircHandler.Operator() != nil {
-			fircOp := s.fircHandler.Operator()
-			if s.serverIngressCoordinator != nil {
-				s.serverIngressCoordinator.SetFircRouting(fircOp)
-			}
+		if s.fircReader != nil {
 			egressAdp.SetFircTunnels(s.listFircEgressTunnels)
-			egressAdp.SetFircStateProvider(s.fircEgressState)
 		}
 		preflight := serverwizard.NewPreflightEngine(s.vlessServerService, s.cdnDispatcher, s.tgWebProxyService, s.serverIngressCoordinator, egressAdp)
 		fingerprint := serverwizard.NewFingerprintEngine(s.vlessServerService, s.cdnDispatcher, s.tgWebProxyService, s.serverIngressCoordinator, egressAdp)
@@ -1082,12 +1078,8 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.singboxInboundsHandler != nil {
 		mux.HandleFunc("/api/singbox/inbounds", h.guarded(s.singboxInboundsHandler.List))
 	}
-	// Те же пути у прежнего обработчика: регистрируется один из двух. Прежний
-	// и эта ветка уходят в Task 9, когда проводка передаст FircPkgHandler.
 	if s.fircPkgHandler != nil {
 		s.fircPkgHandler.RegisterRoutes(mux, h.guarded)
-	} else if s.fircHandler != nil {
-		s.fircHandler.RegisterRoutes(mux, h.guarded)
 	}
 	if s.clashProxy != nil {
 		mux.HandleFunc("/api/singbox/clash/", h.guarded(s.clashProxy.ServeHTTP))
@@ -1479,12 +1471,10 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		pingSnapshot = h.pingCheckHandler.PublishSnapshot
 	}
 
-	// Interface stays nil without an operator: a typed nil would not be nil.
+	// Interface stays nil without a reader: a typed nil would not be nil.
 	var fircRuntime localdeps.FIRCRuntime
-	if s.fircHandler != nil {
-		if op := s.fircHandler.Operator(); op != nil {
-			fircRuntime = op
-		}
+	if s.fircReader != nil {
+		fircRuntime = s.fircReader
 	}
 	local := localdeps.New(localdeps.Config{
 		Version:         s.config.Version,
@@ -1663,37 +1653,16 @@ func (l *lazyHandler) handler() http.Handler {
 	return l.h
 }
 
-// fircEgressState — доступны ли правила FIRC как выход серверов, и почему нет.
-func (s *Server) fircEgressState(ctx context.Context) (bool, string) {
-	fircOp := s.fircHandler.Operator()
-	if err := fircOp.CheckNotForeign(); err != nil {
-		return false, err.Error()
-	}
-	if fircOp.IsRecoveryRequired() {
-		return false, "Маршрутизация AWGM Route требует восстановления: " + fircOp.RecoveryReason()
-	}
-	if s.settings == nil {
-		return false, "Хранилище настроек недоступно для проверки движка маршрутизации"
-	}
-	st, err := s.settings.Get()
-	if err != nil || st == nil {
-		return false, "Не удалось прочитать настройки маршрутизации"
-	}
-	eng := strings.TrimSpace(st.SingboxRouter.RoutingEngine)
-	if eng == "" {
-		eng = "sing-box"
-	}
-	if eng != "firc" {
-		return false, "Правила AWGM Route неактивны (выбран движок " + eng + ")"
-	}
-	if !fircOp.IsRunning(ctx) {
-		return false, "Служба маршрутизации fircd не запущена"
-	}
-	return true, ""
+// FircReader — чтение демона firc. Вне состояния ready или при неработающем
+// демоне — ошибка, и читатели отдают пустой результат.
+type FircReader interface {
+	Tunnels(ctx context.Context) ([]fircpkg.Tunnel, error)
+	TunnelsState(ctx context.Context) ([]fircpkg.TunnelState, error)
+	Groups(ctx context.Context) ([]fircpkg.GroupBrief, error)
 }
 
 func (s *Server) listFircEgressTunnels(ctx context.Context) []routing.TunnelEntry {
-	if s == nil || s.fircHandler == nil || s.fircHandler.Operator() == nil || s.settings == nil {
+	if s == nil || s.fircReader == nil || s.settings == nil {
 		return nil
 	}
 	st, err := s.settings.Get()
@@ -1703,23 +1672,18 @@ func (s *Server) listFircEgressTunnels(ctx context.Context) []routing.TunnelEntr
 	if strings.TrimSpace(st.SingboxRouter.RoutingEngine) != "firc" {
 		return nil
 	}
-	client := s.fircHandler.Operator().Client()
-	if client == nil {
-		return nil
-	}
-
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	tunnels, err := client.GetTunnels(probeCtx)
+	tunnels, err := s.fircReader.Tunnels(probeCtx)
 	if err != nil || len(tunnels) == 0 {
 		return nil
 	}
 
-	states, statesErr := client.GetTunnelsState(probeCtx)
+	states, statesErr := s.fircReader.TunnelsState(probeCtx)
 	stateByID := make(map[string]string, len(states))
 	stateByDevice := make(map[string]string, len(states))
 	if statesErr == nil {

@@ -15,7 +15,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -23,7 +22,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/events"
-	"github.com/hoaxisr/awg-manager/internal/firc"
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/ndms/command"
@@ -137,6 +136,58 @@ func (f *faultyRouterCoord) ResumeFromExternalEngine(ctx context.Context) error 
 	return f.inner.ResumeFromExternalEngine(ctx)
 }
 
+// fakeFircd — демон пакета firc: работает ли (общее между перезапусками
+// панели) и метка «выключено» файлом в каталоге данных.
+type fakeFircd struct {
+	running   *atomic.Bool
+	failStart *atomic.Bool
+	flag      string
+}
+
+func (d *fakeFircd) Start(context.Context) error {
+	if d.failStart.Load() {
+		return errors.New("injected firc start failure")
+	}
+	if err := d.SetAutostart(true); err != nil {
+		return err
+	}
+	d.running.Store(true)
+	return nil
+}
+
+func (d *fakeFircd) Stop(context.Context) error {
+	d.running.Store(false)
+	return nil
+}
+
+func (d *fakeFircd) Running(context.Context) bool { return d.running.Load() }
+
+func (d *fakeFircd) SetAutostart(on bool) error {
+	if on {
+		if err := os.Remove(d.flag); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return os.WriteFile(d.flag, nil, 0o600)
+}
+
+func (d *fakeFircd) Autostart() bool {
+	_, err := os.Lstat(d.flag)
+	return os.IsNotExist(err)
+}
+
+// stopByUser — «Стоп» прежних версий: демон остановлен, метка стоит.
+func (d *fakeFircd) stopByUser(t *testing.T) {
+	t.Helper()
+	if err := d.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetAutostart(false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type lifecycleHarness struct {
 	t             *testing.T
 	dataDir       string
@@ -144,7 +195,7 @@ type lifecycleHarness struct {
 	clashPort     int
 	app           *app
 	singboxH      *api.SingboxHandler
-	fircSrv       *httptest.Server
+	fircd         *fakeFircd
 	fircRunning   *atomic.Bool
 	failFircStart atomic.Bool
 	routerFault   *faultyRouterCoord
@@ -280,68 +331,22 @@ func startLifecycleAppWithNDMS(t *testing.T, dataDir, singboxDir string, clashPo
 		routerFault: rc,
 	}
 
-	var fircMu sync.Mutex
-	var extCfg firc.ExtConfig
-	h.fircSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !h.fircRunning.Load() {
-			http.Error(w, "fircd stopped", http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/system/netfilter":
-			_, _ = w.Write([]byte(`{"available":true,"chainsPresent":true,"rulesCount":1}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tunnels":
-			_, _ = w.Write([]byte(`{"tunnels":[]}`))
-		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/tunnels":
-			_, _ = w.Write([]byte(`{"tunnels":[],"applied":0}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/groups":
-			_, _ = w.Write([]byte(`{"groups":[]}`))
-		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/groups":
-			_, _ = w.Write([]byte(`{"groups":[]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/system/settings":
-			_, _ = w.Write([]byte(`{"settings":{}}`))
-		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/system/settings":
-			_, _ = w.Write([]byte(`{"applied":[],"pendingRestart":[]}`))
-		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/ext"):
-			fircMu.Lock()
-			_ = json.NewDecoder(r.Body).Decode(&extCfg)
-			fircMu.Unlock()
-			_, _ = w.Write([]byte(`{"ok":true}`))
-		default:
-			_, _ = w.Write([]byte(`{}`))
-		}
-	}))
-
-	a.fircOp = firc.NewOperator(firc.Options{
-		ConfigDir:   filepath.Join(dataDir, "firc"),
-		InboundPort: firc.DefaultMixedInboundPort,
-	})
-	a.fircOp.SetClient(firc.NewHTTPClient(h.fircSrv.URL, h.fircSrv.Client()))
-	a.fircOp.SetLifecycleHooks(
-		func(_ context.Context) error {
-			if h.failFircStart.Load() {
-				return errors.New("injected firc start failure")
-			}
-			h.fircRunning.Store(true)
-			return nil
-		},
-		func(_ context.Context) error {
-			h.fircRunning.Store(false)
-			return nil
-		},
-	)
-
-	a.fircHandler = api.NewFircHandler(a.fircOp)
-	a.fircHandler.SetSettingsStore(settingsStore)
-	a.fircHandler.SetEventBus(a.eventBus)
-	a.fircHandler.SetSingboxConfigDir(filepath.Join(singboxDir, "config.d"))
-	a.wireFircEngineCoordinator()
+	// Пакет firc стоит (ready): состояние читается с диска под своим корнем.
+	fircRoot := filepath.Join(dataDir, "fircroot")
+	control := filepath.Join(fircRoot, "opt/lib/opkg/info/firc.control")
+	if err := os.MkdirAll(filepath.Dir(control), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(control, []byte("Package: firc\nVersion: 1.2.3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.fircd = &fakeFircd{running: h.fircRunning, failStart: &h.failFircStart, flag: filepath.Join(dataDir, "firc-disabled")}
+	a.wireFircPkg(fircpkg.NewDetector(fircRoot), h.fircd, nil, filepath.Join(fircRoot, "firc.conf"), filepath.Join(fircRoot, "firc.sock"))
 	a.completeFircStartup()
 
 	h.mux = http.NewServeMux()
 	passthrough := func(fn http.HandlerFunc) http.HandlerFunc { return fn }
-	a.fircHandler.RegisterRoutes(h.mux, passthrough)
+	a.fircPkgHandler.RegisterRoutes(h.mux, passthrough)
 	h.mux.HandleFunc("POST /api/singbox/control", h.singboxH.Control)
 
 	t.Cleanup(func() {
@@ -366,9 +371,6 @@ func (h *lifecycleHarness) Close(stopChild bool) {
 	}
 	if h.app != nil && h.app.loggingService != nil {
 		h.app.loggingService.Stop()
-	}
-	if h.fircSrv != nil {
-		h.fircSrv.Close()
 	}
 }
 
@@ -529,8 +531,8 @@ func TestFircLifecycle_StopLeavesSingboxStoppedUntilUserStartsIt(t *testing.T) {
 	if code, body := h.postFircControl("stop"); code != http.StatusOK {
 		t.Fatalf("firc stop: HTTP %d: %s", code, body)
 	}
-	if sharedFirc.Load() || !h.app.fircOp.ManuallyDisabled() {
-		t.Fatalf("fircd running=%v disabled=%v", sharedFirc.Load(), h.app.fircOp.ManuallyDisabled())
+	if sharedFirc.Load() || h.fircd.Autostart() {
+		t.Fatalf("fircd running=%v disabled=%v", sharedFirc.Load(), !h.fircd.Autostart())
 	}
 	h.assertEngine("sing-box", false, true)
 	h.assertSingboxStaysDown(ctx)
@@ -557,8 +559,8 @@ func TestFircLifecycle_FailedStartLeavesEverythingOff(t *testing.T) {
 	if code, _ := h.postFircControl("start"); code == http.StatusOK {
 		t.Fatal("ожидался отказ запуска")
 	}
-	if sharedFirc.Load() || !h.app.fircOp.ManuallyDisabled() {
-		t.Fatalf("fircd running=%v disabled=%v", sharedFirc.Load(), h.app.fircOp.ManuallyDisabled())
+	if sharedFirc.Load() || h.fircd.Autostart() {
+		t.Fatalf("fircd running=%v disabled=%v", sharedFirc.Load(), !h.fircd.Autostart())
 	}
 	h.assertEngine("sing-box", false, true)
 	h.assertSingboxStaysDown(ctx)
@@ -579,9 +581,7 @@ func TestFircStartup_SelectedButStoppedBecomesOff(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.app.fircOp.StopByUser(ctx); err != nil {
-		t.Fatal(err)
-	}
+	h.fircd.stopByUser(t)
 	h.Close(false)
 
 	h2 := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
@@ -646,9 +646,7 @@ func TestFircStartup_SelectedButStoppedStopsStandbySingbox(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.app.fircOp.StopByUser(ctx); err != nil {
-		t.Fatal(err)
-	}
+	h.fircd.stopByUser(t)
 	h.app.completeFircStartup()
 	if running, _ := h.app.singboxOp.IsRunning(); running {
 		t.Fatal("sing-box остался работать под ручной паузой")
@@ -666,6 +664,11 @@ func TestFircStartup_SelectedAndEnabledStopsStandbySingbox(t *testing.T) {
 		s.SingboxRouter.RoutingEngine = "firc"
 		return nil
 	}); err != nil {
+		t.Fatal(err)
+	}
+	// Включённый AWGM Route метки не имеет; её поставила первая сверка
+	// харнесса, прошедшая при выбранном sing-box.
+	if err := h.fircd.SetAutostart(true); err != nil {
 		t.Fatal(err)
 	}
 	h.app.completeFircStartup()
@@ -878,68 +881,4 @@ func TestFircEngineLifecycle_Proxy0AndConfigsPreservedAcrossFircStartAndRestart(
 	// ProxyN досоздаётся в фоне: ответ на запуск его не ждёт.
 	testutil.WaitFor(t, func() bool { return fakeNDMS.Has("Proxy1") },
 		"ProxyN туннеля, добавленного при AWGM Route, не создан после запуска sing-box")
-}
-
-func TestFircSnapshotRestore_KeepsEngineSelection(t *testing.T) {
-	ctx := context.Background()
-	clashPort := testutil.FreePort(t)
-	dataDir, singboxDir := seedLifecycleDiskState(t, t.TempDir(), clashPort)
-
-	sharedFirc := &atomic.Bool{}
-	h := startLifecycleAppWithNDMS(t, dataDir, singboxDir, clashPort, sharedFirc, nil)
-	h.app.fircOp.SetSingboxBinary(filepath.Join(singboxDir, "awgm-box"))
-	if err := os.WriteFile(filepath.Join(singboxDir, "config.d", "10-tunnels.json"),
-		[]byte(`{"outbounds":[{"type":"vless","tag":"tun-a","server":"198.51.100.10","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"}]}`+"\n"),
-		0o600,
-	); err != nil {
-		t.Fatalf("write valid 10-tunnels.json: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dataDir, "firc", "tunnels.yaml"),
-		[]byte("configVersion: 0.7.0\ntunnels:\n  - id: firc-tun\n    device: tunvless0\n    enable: true\n    sources:\n      - id: s1\n        kind: link\n        name: Node1\n        link: vless://11111111-2222-3333-4444-555555555555@198.51.100.20:443?security=tls&sni=example.com#Node1\n"),
-		0o600,
-	); err != nil {
-		t.Fatalf("write valid firc tunnels.yaml: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dataDir, "firc", "groups.yaml"),
-		[]byte("configVersion: 0.7.0\ngroups:\n  - id: 11223344\n    name: Grp1\n    interface:\n      - tunvless0\n    enable: true\n    rules:\n      - id: r1\n        type: domain\n        rule: example.com\n        enable: true\n"),
-		0o644,
-	); err != nil {
-		t.Fatalf("write valid firc groups.yaml: %v", err)
-	}
-	h.bootstrapRunningSingboxWithActiveRouter(ctx)
-
-	// Capture a snapshot while activeEngine is "sing-box".
-	createReq := httptest.NewRequest(http.MethodPost, "/api/firc/snapshots", bytes.NewReader([]byte(`{"label":"pre-firc-snap"}`)))
-	createReq.Header.Set("Content-Type", "application/json")
-	createRec := httptest.NewRecorder()
-	h.mux.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusOK {
-		t.Fatalf("create snapshot failed: HTTP %d: %s", createRec.Code, createRec.Body.String())
-	}
-	var createEnv struct {
-		Success bool `json:"success"`
-		Data    struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(createRec.Body.Bytes(), &createEnv); err != nil || createEnv.Data.ID == "" {
-		t.Fatalf("decode create snapshot response: err=%v body=%s", err, createRec.Body.String())
-	}
-
-	h.startFircAfterSingboxStop()
-
-	restoreBody, _ := json.Marshal(map[string]any{"id": createEnv.Data.ID})
-	req := httptest.NewRequest(http.MethodPost, "/api/firc/snapshots/restore", bytes.NewReader(restoreBody))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	h.mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "postActionError") {
-		t.Fatalf("restore: HTTP %d: %s", rec.Code, rec.Body.String())
-	}
-	// Копия снята при sing-box, но восстановление движок не переключает.
-	if !sharedFirc.Load() {
-		t.Fatal("fircd остановлен восстановлением")
-	}
-	h.assertEngine("firc", true, true)
-	h.assertSingboxStaysDown(ctx)
 }

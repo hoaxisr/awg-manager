@@ -6,16 +6,14 @@ import "time"
 // daemon's storage/service types so localdeps can convert by JSON
 // round-trip; the fake and cmd/mcp-dev use them directly.
 
-// FIRCStatus describes one group inventory, taken from fircd or from disk.
+// FIRCStatus describes the group inventory reported by fircd.
 type FIRCStatus struct {
-	Selected         *bool             `json:"selected,omitempty" jsonschema:"whether AWGM Route is the selected routing engine; omitted until settings are known"`
-	Runtime          string            `json:"runtime" jsonschema:"responding if fircd answered this call; unknown when unobserved or unreachable"`
-	RecoveryRequired bool              `json:"recoveryRequired" jsonschema:"the AWGM operator has flagged recovery as required"`
-	RestartRequired  bool              `json:"restartRequired" jsonschema:"recovery was deferred at startup: changes are refused until AWG Manager is restarted"`
-	GroupsSource     string            `json:"groupsSource" jsonschema:"runtime for the fircd group inventory, saved for groups.yaml, unknown if neither was readable"`
-	GroupsTotal      *int              `json:"groupsTotal,omitempty" jsonschema:"group count in this source before the output cap; omitted if unknown"`
-	GroupsComplete   bool              `json:"groupsComplete" jsonschema:"this response includes every group from groupsSource; a complete saved list describes only saved configuration"`
-	Groups           []FIRCGroupStatus `json:"groups"`
+	Selected       *bool             `json:"selected,omitempty" jsonschema:"whether AWGM Route is the selected routing engine; omitted until settings are known"`
+	Runtime        string            `json:"runtime" jsonschema:"responding if fircd answered this call; unknown when unobserved or unreachable"`
+	GroupsSource   string            `json:"groupsSource" jsonschema:"runtime for the fircd group inventory, unknown if fircd did not report it"`
+	GroupsTotal    *int              `json:"groupsTotal,omitempty" jsonschema:"group count in this source before the output cap; omitted if unknown"`
+	GroupsComplete bool              `json:"groupsComplete" jsonschema:"this response includes every group from groupsSource"`
+	Groups         []FIRCGroupStatus `json:"groups"`
 }
 
 type FIRCGroupStatus struct {

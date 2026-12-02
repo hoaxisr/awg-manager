@@ -9,10 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hoaxisr/awg-manager/internal/api"
-	"github.com/hoaxisr/awg-manager/internal/firc"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
-	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
@@ -84,39 +81,6 @@ func TestWiringServer_ShutdownHookPreservesEnabledState(t *testing.T) {
 	defer reloadedTG.Close()
 	if !reloadedTG.GetConfig().Enabled {
 		t.Errorf("expected persistent on-disk tgwebproxy Enabled to remain true across shutdown/reload")
-	}
-}
-
-func TestWiring_AssertProductionWiring_RequiresFircEngineCoordinator(t *testing.T) {
-	aNil := &app{}
-	if err := assertProductionWiring(aNil); err != nil {
-		t.Fatalf("expected nil error for nil fircOp, got: %v", err)
-	}
-
-	// Firc Operator without production engine-switch hooks must fail
-	fop := firc.NewOperator(firc.Options{ConfigDir: t.TempDir()})
-	aFircUnwired := &app{
-		fircOp:      fop,
-		fircHandler: api.NewFircHandler(fop),
-	}
-	if err := assertProductionWiring(aFircUnwired); err == nil {
-		t.Fatal("expected error when fircOp has no production engine-switch hooks")
-	}
-
-	// Wire production engine coordinator -> assertProductionWiring must pass
-	aFircUnwired.settingsStore = storage.NewSettingsStore(t.TempDir())
-	aFircUnwired.wireFircEngineCoordinator()
-	if err := assertProductionWiring(aFircUnwired); err != nil {
-		t.Fatalf("expected nil error after wireFircEngineCoordinator, got: %v", err)
-	}
-	if !aFircUnwired.fircHandler.HasInstaller() || aFircUnwired.fircInstaller == nil {
-		t.Fatal("expected fircHandler to have wired OnDemandInstaller after wireFircEngineCoordinator")
-	}
-
-	// Unset installer explicitly -> assertProductionWiring must fail
-	aFircUnwired.fircHandler.SetInstaller(nil)
-	if err := assertProductionWiring(aFircUnwired); err == nil {
-		t.Fatal("expected error when fircHandler has nil installer")
 	}
 }
 

@@ -16,7 +16,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/events"
-	"github.com/hoaxisr/awg-manager/internal/firc"
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/geodata"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/managed"
@@ -211,10 +211,14 @@ type app struct {
 	awg3Svc             *awg3endpoint.Service
 	downloadSvc         *downloader.Service
 
-	// firc (C core)
-	fircOp        *firc.Operator
-	fircHandler   *api.FircHandler
-	fircInstaller *firc.OnDemandInstaller
+	// пакет firc (AWGM Route)
+	fircDetector   *fircpkg.Detector
+	fircDaemon     fircpkg.Daemon
+	fircEngine     *fircpkg.Engine
+	fircManager    *fircpkg.Manager
+	fircClient     *fircpkg.Client
+	fircReader     server.FircReader
+	fircPkgHandler *api.FircPkgHandler
 	// legacyFircHold — проверка «прежний рантайм на месте, переезд не идёт» для
 	// снятия Multi-WAN; nil — состояние неизвестно, уборка firc откладывается.
 	legacyFircHold legacyFircHold

@@ -572,6 +572,23 @@ const api_ExternalTunnelsResponse: v.GenericSchema = v.looseObject({
 	success: v.optional(v.nullable(v.boolean())),
 });
 
+const api_FircStatus: v.GenericSchema = v.looseObject({
+	conflict: v.optional(v.nullable(v.boolean())),
+	minVersion: v.optional(v.nullable(v.string())),
+	op: v.optional(v.nullable(v.lazy(() => fircpkg_OpStatus))),
+	reason: v.optional(v.nullable(v.string())),
+	running: v.optional(v.nullable(v.boolean())),
+	selected: v.optional(v.nullable(v.boolean())),
+	state: v.optional(v.nullable(v.string())),
+	version: v.optional(v.nullable(v.string())),
+	webUi: v.optional(v.nullable(v.lazy(() => api_FircWebUIStatus))),
+});
+
+const api_FircWebUIStatus: v.GenericSchema = v.looseObject({
+	enabled: v.optional(v.nullable(v.boolean())),
+	port: v.optional(v.nullable(v.number())),
+});
+
 const api_ForeignIfaceCandidate: v.GenericSchema = v.looseObject({
 	kind: v.optional(v.nullable(v.string())),
 	label: v.optional(v.nullable(v.string())),
@@ -3058,6 +3075,13 @@ const files_Entry: v.GenericSchema = v.looseObject({
 	size: v.optional(v.nullable(v.number())),
 });
 
+const fircpkg_OpStatus: v.GenericSchema = v.looseObject({
+	busy: v.optional(v.nullable(v.boolean())),
+	busyAction: v.optional(v.nullable(v.string())),
+	error: v.optional(v.nullable(v.string())),
+	progress: v.optional(v.nullable(v.number())),
+});
+
 const ftlink_DecodeResponse: v.GenericSchema = v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => ftlink_LinkPayload))),
 	success: v.optional(v.nullable(v.boolean())),
@@ -3701,7 +3725,9 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /dns-routes/list": v.lazy(() => api_DnsRoutesListResponse),
 	"GET /download/outbounds": v.lazy(() => api_DownloadOutboundsResponse),
 	"GET /external-tunnels": v.lazy(() => api_ExternalTunnelsResponse),
-	"GET /firc/install-status": v.lazy(() => api_APIEnvelope),
+	"GET /firc/status": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => api_FircStatus))),
+})]),
 	"GET /geo/expand": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_GeoExpandData))),
 })]),
@@ -3925,6 +3951,9 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /dns-routes/set-enabled": v.lazy(() => api_APIEnvelope),
 	"POST /dns-routes/update": v.lazy(() => api_DnsRouteResponse),
 	"POST /external-tunnels/adopt": v.lazy(() => api_APIEnvelope),
+	"POST /firc/control": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => api_FircStatus))),
+})]),
 	"POST /firc/install": v.lazy(() => api_APIEnvelope),
 	"POST /firc/uninstall": v.lazy(() => api_APIEnvelope),
 	"POST /firc/upgrade": v.lazy(() => api_APIEnvelope),
@@ -4161,6 +4190,9 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /zapret/control": v.lazy(() => api_zapretStatusResponse),
 	"POST /zapret/hostlist/save": v.lazy(() => api_zapretHostlistResponse),
 	"POST /zapret/strategies/reorder": v.lazy(() => zapret_Strategies),
+	"PUT /firc/webui": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => api_FircStatus))),
+})]),
 	"PUT /keendns-cloud": v.lazy(() => api_KeenDNSCloudResponse),
 	"PUT /managed-servers/{id}": v.lazy(() => api_ServersAllResponse),
 	"PUT /managed-servers/{id}/asc": v.lazy(() => api_ASCParamsResponse),
