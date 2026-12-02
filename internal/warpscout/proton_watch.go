@@ -21,7 +21,9 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 	if a == nil {
 		return
 	}
-	s.setWatch(ctx, p.ID, func(ws *WatchStatus) { ws.State, ws.Message = WatchSwapping, "смена сервера ProtonVPN: "+reason })
+	s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
+		ws.State, ws.Message = WatchSwapping, "смена сервера ProtonVPN: "+reason
+	})
 	s.logWarn("autopilot", p.Name, "Смена сервера ProtonVPN: "+reason)
 	ev := SwapEvent{At: s.d.Now(), ProfileID: p.ID, ProfileName: p.Name, TargetMode: p.TargetMode,
 		TargetID: p.TargetID, Reason: reason, OldEndpoint: ref.Endpoint}

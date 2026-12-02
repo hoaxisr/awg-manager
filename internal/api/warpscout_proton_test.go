@@ -49,7 +49,10 @@ func TestWarpOps_ProtonSwapChangesPeerKey(t *testing.T) {
 		t.Fatalf("смена ключа при прежнем endpoint не применена: %v", err)
 	}
 	// Туннель WARP на другом локальном ключе ключ сервера Proton не получает.
-	if err := store.Update("awg11", func(t *storage.AWGTunnel) error { t.Interface.PrivateKey = "YFmVSyo8bxtcEEd5mPZtOIEMT2x9HIQSRx2LXVW58GA="; return nil }); err != nil {
+	if err := store.Update("awg11", func(t *storage.AWGTunnel) error {
+		t.Interface.PrivateKey = "YFmVSyo8bxtcEEd5mPZtOIEMT2x9HIQSRx2LXVW58GA="
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg11", "103.125.235.18:51820", opts); !errors.Is(err, warpscout.ErrNotProton) {

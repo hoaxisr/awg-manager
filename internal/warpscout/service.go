@@ -1890,7 +1890,11 @@ func (s *Service) SaveConfig(ctx context.Context, in Config) (Config, error) {
 			if err != nil {
 				return Config{}, fmt.Errorf("профиль %q: %w", p.Name, err)
 			}
-			if err := checkTarget(ref); err != nil {
+			check := checkTarget
+			if p.Provider == ProviderProton {
+				check = checkProtonTarget
+			}
+			if err := check(ref); err != nil {
 				return Config{}, fmt.Errorf("профиль %q: %w", p.Name, err)
 			}
 		}

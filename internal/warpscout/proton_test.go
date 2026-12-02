@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -239,9 +240,15 @@ func TestApply_ProtonCreateAndSwap(t *testing.T) {
 	tun.onCreate = func(r *TunnelRef) { r.IsWarp, r.IsProton, r.LocalPublicKey = false, true, pub }
 
 	res, err := s.Apply(ctx, ApplyRequest{Action: "create", Provider: ProviderProton, Mode: TargetNative,
-		Endpoint: "203.0.113.20:51820", ViaID: "awg10", AddressV4: "10.9.9.9"})
+		Endpoint: "203.0.113.20:51820", ViaID: "awg10", AddressV4: "10.9.9.9", EnableAutopilot: true})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if res.ProfileID == "" {
+		t.Fatal("автопилот туннеля Proton не включён")
+	}
+	if p := s.d.Store.Config().Profiles; p[len(p)-1].Provider != ProviderProton || len(p[len(p)-1].Filters.ExcludeColos) != 0 {
+		t.Fatalf("профиль без provider: %+v", p[len(p)-1])
 	}
 	conf := tun.created[0]
 	for _, want := range []string{"PrivateKey = " + priv, "Address = 10.2.0.2/32", "PublicKey = " + testKey(2), "Endpoint = 203.0.113.20:51820", "MTU = 1220"} {
@@ -325,5 +332,23 @@ func TestWatchdog_ProtonSwapsToNextServer(t *testing.T) {
 	s.checkOnce(context.Background(), p, st)
 	if len(tun.swaps) != 2 {
 		t.Fatalf("исправный туннель Proton заменён: %v", tun.swaps)
+	}
+}
+
+// Адрес, который не отвечает, не валит запрос: берётся следующий адрес хоста.
+func TestProtonDo_TriesNextAddress(t *testing.T) {
+	newFakeProtonAPI(t)
+	_, port, _ := strings.Cut(strings.TrimPrefix(protonAPIBase, "http://"), ":")
+	protonAPIBase = "http://api.proton.test:" + port
+	origLookup := protonLookup
+	t.Cleanup(func() { protonLookup = origLookup })
+	var asked []string
+	protonLookup = func(_ context.Context, _, host string) ([]net.IP, error) {
+		asked = append(asked, host)
+		return []net.IP{net.ParseIP("127.0.0.2"), net.ParseIP("127.0.0.1")}, nil // первый не слушает
+	}
+	list, err := protonFetchServers(context.Background(), http.DefaultClient, &protonSecrets{})
+	if err != nil || len(list) != 3 || len(asked) != 1 || asked[0] != "api.proton.test" {
+		t.Fatalf("перебор адресов: err=%v servers=%d asked=%v", err, len(list), asked)
 	}
 }

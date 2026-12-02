@@ -543,6 +543,9 @@ func normalizeProfile(p Profile) Profile {
 	if p.CooldownSec > maxProfileSec {
 		p.CooldownSec = maxProfileSec
 	}
+	if p.Provider == ProviderProton {
+		p.Filters.ExcludeColos = nil // дата-центры Cloudflare к Proton не относятся
+	}
 	if p.Provider != ProviderProton {
 		p.Provider = ""
 	}

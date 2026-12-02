@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -158,37 +159,96 @@ func readLimited(r io.Reader) ([]byte, error) {
 	return data, err
 }
 
+// protonLookup — адреса хоста API (переменная для тестов).
+var protonLookup = net.DefaultResolver.LookupIP
+
 // protonDo — запрос к API Proton с сессией sec (nil — без сессии).
+// Адреса хоста перебираются по очереди: у api.protonvpn.ch бывает адрес,
+// который принимает TCP, но молчит на TLS (стенд 02.12: 3.66.189.153 на любом
+// маршруте), а сам Go после установленного соединения к другому адресу не
+// переходит и сортирует их всегда одинаково.
 func protonDo(ctx context.Context, c *http.Client, method, path string, sec *protonSecrets, body, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, protonReqTimeout)
 	defer cancel()
-	var rd io.Reader
+	var raw []byte
 	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
+		var err error
+		if raw, err = json.Marshal(body); err != nil {
 			return err
 		}
-		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, protonAPIBase+path, rd)
+	u, err := url.Parse(protonAPIBase + path)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("x-pm-appversion", protonAppVersion)
-	req.Header.Set("Accept", "application/vnd.protonmail.v1+json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if sec != nil && sec.UID != "" {
-		req.Header.Set("x-pm-uid", sec.UID)
-		if sec.AccessToken != "" {
-			req.Header.Set("Authorization", "Bearer "+sec.AccessToken)
+	ips := []string{""} // "" — как резолвит сам клиент
+	if net.ParseIP(u.Hostname()) == nil {
+		if addrs, lerr := protonLookup(ctx, "ip4", u.Hostname()); lerr == nil && len(addrs) > 0 {
+			ips = ips[:0]
+			for _, a := range addrs {
+				ips = append(ips, a.String())
+			}
 		}
 	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return fmt.Errorf("API Proton: %w", err)
+	var lastErr error
+	for _, ip := range ips {
+		req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(raw))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("x-pm-appversion", protonAppVersion)
+		req.Header.Set("Accept", "application/vnd.protonmail.v1+json")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if sec != nil && sec.UID != "" {
+			req.Header.Set("x-pm-uid", sec.UID)
+			if sec.AccessToken != "" {
+				req.Header.Set("Authorization", "Bearer "+sec.AccessToken)
+			}
+		}
+		resp, err := protonClientVia(c, ip).Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("API Proton: %w", err)
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		return protonReadResponse(resp, out)
 	}
+	return lastErr
+}
+
+// protonClientVia — клиент c, который соединяется с адресом ip вместо
+// резолва хоста (SNI и Host остаются прежними).
+func protonClientVia(c *http.Client, ip string) *http.Client {
+	rt := c.Transport
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	tr, ok := rt.(*http.Transport)
+	if ip == "" || !ok {
+		return c
+	}
+	t2 := tr.Clone()
+	dial := t2.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	t2.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		_, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		return dial(ctx, network, net.JoinHostPort(ip, port))
+	}
+	c2 := *c
+	c2.Transport = t2
+	return &c2
+}
+
+func protonReadResponse(resp *http.Response, out any) error {
 	defer resp.Body.Close()
 	data, err := readLimited(resp.Body)
 	if err != nil {
