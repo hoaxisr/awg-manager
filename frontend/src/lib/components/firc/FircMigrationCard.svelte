@@ -72,7 +72,10 @@
 		if (!r) return [];
 		const out: string[] = [];
 		if (r.lostGlobal) out.push(m.firc_mig_lost_global());
-		for (const d of r.droppedGroups ?? []) out.push(m.firc_mig_dropped_group({ name: d.name }));
+		// Группа Global и прежний globalTarget — одна потеря: строка одна.
+		for (const d of r.droppedGroups ?? []) {
+			if (!(r.lostGlobal && d.why === 'global')) out.push(m.firc_mig_dropped_group({ name: d.name }));
+		}
 		if (has(r.lostProxyGroups)) out.push(m.firc_mig_lost_proxy_groups({ names: names(r.lostProxyGroups) }));
 		if (has(r.lostGroupChecks)) out.push(m.firc_mig_lost_checks({ names: names(r.lostGroupChecks) }));
 		if (has(r.lostFilterExclude)) out.push(m.firc_mig_lost_filter_exclude({ names: names(r.lostFilterExclude) }));
@@ -120,7 +123,7 @@
 
 		{#if r}
 			<section class="mig-section">
-				<h4 class="mig-section-title">{m.firc_mig_moves_title()}</h4>
+				<h4 class="mig-section-title">{done ? m.firc_mig_moved_title() : m.firc_mig_moves_title()}</h4>
 				<ul class="mig-list">
 					<li>{m.firc_mig_moves_all()}</li>
 					{#if r.listsConverted > 0}<li>{m.firc_mig_lists_converted({ count: r.listsConverted })}</li>{/if}
@@ -128,7 +131,7 @@
 				</ul>
 			</section>
 			<section class="mig-section">
-				<h4 class="mig-section-title">{m.firc_mig_lost_title()}</h4>
+				<h4 class="mig-section-title">{done ? m.firc_mig_lost_done_title() : m.firc_mig_lost_title()}</h4>
 				{#if lost.length === 0}
 					<p class="mig-muted">{m.firc_mig_lost_nothing()}</p>
 				{:else}

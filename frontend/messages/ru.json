@@ -9636,5 +9636,7 @@
 	"firc_mig_srv_vless": "сервер VLESS (XHTTP)",
 	"firc_mig_srv_keenetic": "встроенный WireGuard-сервер Keenetic",
 	"firc_mig_srv_managed": "сервер панели {name}",
-	"firc_mig_srv_wg": "WireGuard-сервер {name}"
+	"firc_mig_srv_wg": "WireGuard-сервер {name}",
+	"firc_mig_moved_title": "Перенесено",
+	"firc_mig_lost_done_title": "Потеряно"
 }

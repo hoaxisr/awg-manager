@@ -145,6 +145,9 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(api.fircControl).toHaveBeenLastCalledWith('keep-firc');
 		await fireEvent.click(screen.getByRole('button', { name: m.firc_pkg_keep_singbox() }));
 		expect(api.fircControl).toHaveBeenLastCalledWith('keep-singbox');
+		// Только выбор из двух: ни «Запустить», ни переключателя веб-интерфейса.
+		expect(screen.queryByRole('button', { name: m.firc_router_start() })).not.toBeInTheDocument();
+		expect(screen.queryByRole('checkbox', { name: m.firc_pkg_webui() })).not.toBeInTheDocument();
 	});
 
 	it('статус не загрузился — текст ошибки и «Повторить» вместо вечного спиннера', async () => {

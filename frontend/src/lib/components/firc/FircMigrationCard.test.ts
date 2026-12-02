@@ -151,5 +151,22 @@ describe('карточка переезда на пакет firc', () => {
 		].join(', ');
 		expect(screen.getByText(m.firc_mig_servers_not_found({ names }))).toBeInTheDocument();
 	});
+
+	it('Global — одной строкой, даже если он и в droppedGroups', () => {
+		show(mig({ report: { ...emptyReport, lostGlobal: true, droppedGroups: [{ name: 'Global', why: 'global' }] } }));
+		expect(screen.getByText(m.firc_mig_lost_global())).toBeInTheDocument();
+		expect(screen.queryByText(m.firc_mig_dropped_group({ name: 'Global' }))).not.toBeInTheDocument();
+	});
+
+	it('план — в будущем времени, готовый отчёт — в прошедшем', () => {
+		show(mig({ phase: 'fetch' }));
+		expect(screen.getByText(m.firc_mig_moves_title())).toBeInTheDocument();
+		expect(screen.getByText(m.firc_mig_lost_title())).toBeInTheDocument();
+		cleanup();
+		show(mig({ phase: 'done', stamp: 's', copyPath: '/c/s' }));
+		expect(screen.getByText(m.firc_mig_moved_title())).toBeInTheDocument();
+		expect(screen.getByText(m.firc_mig_lost_done_title())).toBeInTheDocument();
+		expect(screen.queryByText(m.firc_mig_moves_title())).not.toBeInTheDocument();
+	});
 });
 

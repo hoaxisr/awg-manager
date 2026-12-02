@@ -47,7 +47,7 @@
 		{/if}
 
 		{#if status.op.busy}
-			<progress class="state-progress" max="1" value={status.op.progress} aria-label={opLabel}></progress>
+			<progress class="op-progress" max="1" value={status.op.progress} aria-label={opLabel}></progress>
 		{/if}
 		{#if status.op.error}<p class="state-text state-error" role="alert">{status.op.error}</p>{/if}
 
@@ -99,10 +99,6 @@
 
 	.state-error {
 		color: var(--danger, #f7768e);
-	}
-
-	.state-progress {
-		width: 100%;
 	}
 
 	.state-actions {

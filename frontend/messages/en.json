@@ -9240,5 +9240,7 @@
 	"firc_mig_srv_vless": "VLESS (XHTTP) server",
 	"firc_mig_srv_keenetic": "built-in Keenetic WireGuard server",
 	"firc_mig_srv_managed": "panel server {name}",
-	"firc_mig_srv_wg": "WireGuard server {name}"
+	"firc_mig_srv_wg": "WireGuard server {name}",
+	"firc_mig_moved_title": "Transferred",
+	"firc_mig_lost_done_title": "Lost"
 }

@@ -73,7 +73,7 @@
 			{/if}
 		</div>
 		{#if st?.op.busy}
-			<div class="setting-row"><progress class="firc-progress" max="1" value={st.op.progress} aria-label={stateLabel}></progress></div>
+			<div class="setting-row"><progress class="op-progress" max="1" value={st.op.progress} aria-label={stateLabel}></progress></div>
 		{/if}
 		{#if actionError || st?.op.error}
 			<div class="setting-row text-danger" role="alert">{actionError || st?.op.error}</div>
@@ -129,9 +129,5 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.5rem;
-	}
-
-	.firc-progress {
-		width: 100%;
 	}
 </style>
