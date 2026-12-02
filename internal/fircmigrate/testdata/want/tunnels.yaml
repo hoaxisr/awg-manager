@@ -73,3 +73,39 @@ tunnels:
     ca: ""
     fingerprint: ""
     kernelTcp: true
+- id: "pcre"
+  device: "tunvless4"
+  description: "Фильтр PCRE"
+  enable: true
+  uplink: "auto"
+  sources:
+  - link: "vless://00000000-0000-4000-8000-000000000005@fourteen.example.invalid:443?security=tls#NL-4"
+  - id: "0000004b"
+    link: "vless://00000000-0000-4000-8000-000000000006@fifteen.example.invalid:443?security=tls#NL-5"
+  active: 1
+  by: "connection"
+  interval: 60s
+  silence: 20s
+  advanced:
+    timeout: 8s
+    insecure: false
+    ca: ""
+    fingerprint: ""
+    kernelTcp: true
+- id: "chained"
+  device: "tunvless5"
+  description: "Цепочка через снятый"
+  enable: true
+  sources:
+  - id: "0000005a"
+    link: "hy2://fake-pass-0004@sixteen.example.invalid:443#DE-2"
+  active: 1
+  by: "connection"
+  interval: 60s
+  silence: 20s
+  advanced:
+    timeout: 8s
+    insecure: false
+    ca: ""
+    fingerprint: ""
+    kernelTcp: true

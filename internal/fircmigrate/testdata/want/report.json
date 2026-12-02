@@ -17,10 +17,15 @@
     {"name": "Global", "why": "global"}
   ],
   "droppedLists": [
-    {"name": "Без адреса", "why": "no url"}
+    {"name": "Без адреса", "why": "no url"},
+    {"name": "Оба ключа", "why": "lists"}
+  ],
+  "droppedUplinks": [
+    {"name": "Цепочка через снятый", "why": "gone"}
   ],
   "lostGroupChecks": ["С проверкой"],
   "lostFilterExclude": ["Основной"],
+  "lostFilters": ["Фильтр PCRE"],
   "lostProxyGroups": ["Резерв NL"],
   "lostGlobal": true,
   "lostRouterTraffic": true,
