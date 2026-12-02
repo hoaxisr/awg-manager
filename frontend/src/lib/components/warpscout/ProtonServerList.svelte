@@ -56,7 +56,7 @@
 	<div class="field-hint">{m.proton_tunnel_exists({ name: tunnel.name, endpoint: tunnel.endpoint || '—' })}</div>
 {/if}
 
-<div class="table-wrap">
+<div class="proton-table-wrap">
 	<table>
 		<thead>
 			<tr>
@@ -93,7 +93,8 @@
 		gap: 0.6rem;
 		align-items: flex-end;
 	}
-	.table-wrap {
+	.proton-table-wrap {
+		width: 100%;
 		max-height: 24rem;
 		overflow: auto;
 		border: 1px solid var(--color-border);
