@@ -1,0 +1,33 @@
+{
+  "droppedTunnels": [
+    {"name": "Только снятые", "why": "no supported sources"}
+  ],
+  "droppedSources": [
+    {"name": "Смешанный", "why": "trojan"},
+    {"name": "Смешанный", "why": "disabled"},
+    {"name": "Снятые и tt", "why": "ss"},
+    {"name": "Снятые и tt", "why": "vmess"},
+    {"name": "Снятые и tt", "why": "naive+https"},
+    {"name": "Снятые и tt", "why": "socks5"},
+    {"name": "Снятые и tt", "why": "finiteproto"},
+    {"name": "Только снятые", "why": "mieru"},
+    {"name": "Только снятые", "why": "anytls"}
+  ],
+  "droppedGroups": [
+    {"name": "Global", "why": "global"}
+  ],
+  "droppedLists": [
+    {"name": "Без адреса", "why": "no url"}
+  ],
+  "lostGroupChecks": ["С проверкой"],
+  "lostFilterExclude": ["Основной"],
+  "lostProxyGroups": ["Резерв NL"],
+  "lostGlobal": true,
+  "lostRouterTraffic": true,
+  "linkAdded": ["nwg5"],
+  "serversNotFound": ["wg:Wireguard9"],
+  "groupsUsingDroppedTunnels": [
+    {"name": "На снятом туннеле", "why": "tunvless3"}
+  ],
+  "listsConverted": 1
+}

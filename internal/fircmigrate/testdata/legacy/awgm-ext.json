@@ -1,0 +1,25 @@
+{
+  "globalTarget": "pg:pg-a1",
+  "proxyGroups": [
+    {
+      "id": "pg-a1",
+      "name": "Резерв NL",
+      "interfaces": ["nwg0", "tunvless1"],
+      "check": {
+        "mode": "url",
+        "url": "https://check.example.invalid/generate_204",
+        "intervalSec": 30
+      }
+    }
+  ],
+  "serverRouting": {
+    "enabledServers": ["managed:Wireguard5", "vless_xhttp_server", "wg:Wireguard9"],
+    "awgServer": false,
+    "wdttServer": false,
+    "freeTurnServer": false,
+    "vlessXhttpServer": true
+  },
+  "groupLinks": {
+    "a1b2c304": "pg-a1"
+  }
+}
