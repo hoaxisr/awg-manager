@@ -60,6 +60,17 @@ type RouterStatus struct {
 	Final string `json:"final"`
 }
 
+type SingboxStatus struct {
+	Installed bool `json:"installed"`
+	Running   bool `json:"running"`
+}
+
+func (c *Client) SingboxStatus(ctx context.Context) (SingboxStatus, error) {
+	var status SingboxStatus
+	err := c.get(ctx, "/api/singbox/status", &status)
+	return status, err
+}
+
 func (c *Client) RouterStatus(ctx context.Context) (RouterStatus, error) {
 	var status RouterStatus
 	err := c.get(ctx, "/api/singbox/router/status", &status)

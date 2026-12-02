@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -24,7 +25,6 @@ type SingboxRouterHandler struct {
 	log               *logging.ScopedLogger
 	deviceProxyRefs   tunnelservice.DeviceProxyRefChecker
 	routerRefs        tunnelservice.RouterRefChecker
-	switchEngine      func(ctx context.Context, targetEngine string) error
 	onSettingsUpdated func(ctx context.Context, prev, next storage.SingboxRouterSettings)
 	// autolistRunning — «сателлит Autolist сейчас работает» (опционально):
 	// teardown объектов при работающем сателлите отвечают 409.
@@ -50,11 +50,6 @@ func NewSingboxRouterHandler(svc router.Service, appLogger logging.AppLogger) *S
 		svc: svc,
 		log: logging.NewScopedLogger(appLogger, logging.GroupRouting, logging.SubSingboxRouter),
 	}
-}
-
-// SetEngineSwitcher wires the unified transactional routing-engine switch coordinator.
-func (h *SingboxRouterHandler) SetEngineSwitcher(fn func(ctx context.Context, targetEngine string) error) {
-	h.switchEngine = fn
 }
 
 // SetOnSettingsUpdated registers a hook invoked after SingboxRouterSettings are persisted.
@@ -129,6 +124,17 @@ func (h *SingboxRouterHandler) SwitchMode(w http.ResponseWriter, r *http.Request
 		return
 	}
 	mode := body.Mode
+	if mode != "off" {
+		sr, err := h.svc.GetSettings(r.Context())
+		if err != nil {
+			h.handleErr(w, "mode-switch", err)
+			return
+		}
+		if strings.EqualFold(sr.RoutingEngine, "firc") {
+			h.handleErr(w, "mode-switch", router.ErrExternalRoutingEngineActive)
+			return
+		}
+	}
 	go func() {
 		if err := h.svc.SwitchRoutingMode(context.Background(), mode); err != nil {
 			// Terminal errors are also emitted as singbox-router:transition SSE
@@ -228,12 +234,6 @@ func (h *SingboxRouterHandler) PutSettings(w http.ResponseWriter, r *http.Reques
 	if body.FakeIPTunAddr4 != nil {
 		sr.FakeIPTunAddr4 = *body.FakeIPTunAddr4
 	}
-	if h.switchEngine != nil && sr.RoutingEngine != "" && sr.RoutingEngine != cur.RoutingEngine {
-		if err := h.switchEngine(r.Context(), sr.RoutingEngine); err != nil {
-			h.handleErr(w, "engine-switch", err)
-			return
-		}
-	}
 	if err := h.svc.UpdateSettings(r.Context(), sr); err != nil {
 		h.handleErr(w, "request", err)
 		return
@@ -241,7 +241,6 @@ func (h *SingboxRouterHandler) PutSettings(w http.ResponseWriter, r *http.Reques
 	if h.onSettingsUpdated != nil {
 		h.onSettingsUpdated(r.Context(), cur, sr)
 	}
-	// Смену движка уже публикует свитчер (firc); здесь — только входы.
 	if !slices.Equal(cur.IngressInterfaces, sr.IngressInterfaces) {
 		h.bus.PublishInvalidated(events.ResourceServersIngress, "ingress-interfaces-changed")
 	}
@@ -283,10 +282,9 @@ func (h *SingboxRouterHandler) PolicyTunNATPreview(w http.ResponseWriter, r *htt
 
 func (h *SingboxRouterHandler) handleErr(w http.ResponseWriter, action string, err error) {
 	h.log.Warn(action, "", err.Error())
-	if writeForeignFirc(w, err) {
-		return
-	}
 	switch {
+	case errors.Is(err, router.ErrExternalRoutingEngineActive):
+		response.ErrorWithStatus(w, http.StatusConflict, stopFircFirst, "FIRC_ACTIVE")
 	case errors.Is(err, router.ErrNetfilterComponentMissing),
 		errors.Is(err, router.ErrIPTablesModTProxyMissing):
 		response.Error(w, err.Error(), "NETFILTER_MISSING")

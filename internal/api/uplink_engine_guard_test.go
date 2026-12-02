@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,7 +11,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/uplink"
 )
 
-func TestFircEngineSwitchRejectsProtectedUplinkWithConflict(t *testing.T) {
+func TestStartFircRejectsProtectedUplinkWithConflict(t *testing.T) {
 	dir := t.TempDir()
 	store, err := uplink.OpenStore(filepath.Join(dir, "policies.json"))
 	if err != nil {
@@ -26,12 +25,17 @@ func TestFircEngineSwitchRejectsProtectedUplinkWithConflict(t *testing.T) {
 	op := firc.NewOperator(firc.Options{ConfigDir: dir})
 	// Рантайм «установлен»: проверяется конфликт uplink, а не отказ без fircd.
 	op.SetLifecycleHooks(func(context.Context) error { return nil }, func(context.Context) error { return nil })
-	op.SetDefaultEngineHooks(firc.EngineSwitchHooks{AcquireTransition: func(ctx context.Context) (firc.EngineTransitionGuard, error) {
-		return controller.AcquireEngineTransition(ctx)
-	}})
-	handler := NewFircHandler(op)
-	response := httptest.NewRecorder()
-	handler.handleSwitchEngine(response, httptest.NewRequest(http.MethodPost, "/api/firc/engine/switch", strings.NewReader(`{"engine":"firc"}`)))
+	op.SetDefaultEngineHooks(firc.EngineSwitchHooks{
+		AcquireTransition: func(ctx context.Context) (firc.EngineTransitionGuard, error) {
+			return controller.AcquireEngineTransition(ctx)
+		},
+		GetCurrentEngine: func(context.Context) (string, error) { return "sing-box", nil },
+		CommitSettings:   func(context.Context, string) error { return nil },
+		StopEngine:       func(context.Context, string) error { return nil },
+		SingboxBusy:      func(context.Context) bool { return false },
+		ReleaseSingbox:   func(context.Context) error { return nil },
+	})
+	response := startFirc(op)
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "vpn-fallback") || !strings.Contains(response.Body.String(), "UPLINK_POLICY_CONFLICT") {
 		t.Fatal(response.Code, response.Body.String())
 	}

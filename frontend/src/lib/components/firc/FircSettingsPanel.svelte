@@ -11,7 +11,8 @@
     FircProxyGroup,
     FircInboundServerItem,
   } from '$lib/types/firc';
-  import { fircInterfaceProbeResults, fircProbeResults, fircTunnelsState } from '$lib/stores/firc';
+  import { fircInterfaceProbeResults, fircProbeResults, fircTunnelsState, reloadFircAll } from '$lib/stores/firc';
+  import { singboxRouter } from '$lib/stores/singboxRouter';
   import { friendlyIfaceLabel } from '$lib/utils/fircFallback';
   import {
     normalizeProxyGroupForSave,
@@ -19,7 +20,6 @@
     proxyGroupsDraftError,
     type FircGroupsRuntime,
   } from '$lib/utils/fircGroups';
-  import { openFircMigrationModal } from '$lib/stores/fircMigrationModal';
   import { Button } from '$lib/components/ui';
   import { notifications } from '$lib/stores/notifications';
   import FircSettingsServiceBar from './FircSettingsServiceBar.svelte';
@@ -256,7 +256,7 @@
     }
   }
 
-  async function handleControl(action: 'start' | 'stop' | 'restart' | 'migrate' | 'restartV1') {
+  async function handleControl(action: 'start' | 'stop' | 'restart' | 'restartV1') {
     busyAction = action;
     try {
       if (action === 'start') {
@@ -273,10 +273,10 @@
         await api.fircRestartDaemonV1();
         pendingRestart = [];
         notifications.success(m.firc_settings_daemon_restarted_params());
-      } else if (action === 'migrate') {
-        openFircMigrationModal('forward');
       }
       await loadAll(true);
+      // Шапка вкладки и разделы sing-box читают общие сторы, а не копию окна.
+      await Promise.allSettled([reloadFircAll(), singboxRouter.reloadSettings()]);
     } catch (e: unknown) {
       notifications.error((e instanceof Error ? e.message : undefined) ?? m.firc_settings_control_error());
     } finally {

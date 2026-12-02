@@ -563,11 +563,9 @@ func foreignTeardownCases(description, id string) []struct {
 	}
 }
 
-// Слепой снос по индексу (предсуществующее, не регресс ветки): гард
-// provenForeignOpkgTun защищал от ПРИСВОЕНИЯ чужого интерфейса, но не от его
-// УДАЛЕНИЯ. Выключение fakeip сносит OpkgTun по индексу из записи владения —
-// если наш умер, а индекс занял посторонний, удалялся чужой (и NDMS-объект, и
-// добивающий kernel-девайс `ip link delete`).
+// Выключение fakeip трогает по индексу из записи владения только свой OpkgTun:
+// свой (или без скана) удерживается, чужой не трогается и запись снимается, при
+// упавшем скане запись остаётся поднятой — выключение повторит тик (F493/F518).
 func TestFakeIPDisable_SparesForeignInterfaceOnPersistedIndex(t *testing.T) {
 	for _, tc := range foreignTeardownCases(fakeIPTunDescription, "OpkgTun0") {
 		t.Run(tc.name, func(t *testing.T) {
@@ -580,22 +578,26 @@ func TestFakeIPDisable_SparesForeignInterfaceOnPersistedIndex(t *testing.T) {
 				t.Fatalf("Disable(fakeip): %v", err)
 			}
 
-			if got := h.log.has("Delete:OpkgTun0"); got != tc.wantDel {
-				t.Errorf("Delete:OpkgTun0 = %v, want %v: %v", got, tc.wantDel, h.log.calls)
+			if h.log.has("Delete:OpkgTun0") || deletes() != 0 {
+				t.Errorf("выключение не удаляет интерфейс: %v", h.log.calls)
 			}
-			wantLink := 0
-			if tc.wantDel {
-				wantLink = 1
+			if got := h.log.has("ClearAddress:OpkgTun0"); got != tc.wantDel {
+				t.Errorf("ClearAddress = %v, want %v: %v", got, tc.wantDel, h.log.calls)
 			}
-			if got := deletes(); got != wantLink {
-				t.Errorf("ip link delete calls = %d, want %d", got, wantLink)
-			}
-			// Выключение — долговечная правда «режим выключен»: запись снимается
-			// при ЛЮБОМ вердикте, иначе следующий Enable увидел бы
-			// Provisioned+live и no-op'нулся на разобранных маршрутах. Хвост
-			// при упавшем скане добирает description-реап (см. handover-тест).
-			if got := loadFakeIP(t, h.store); got != nil {
-				t.Errorf("запись после Disable = %+v, want nil", got)
+			got := loadFakeIP(t, h.store)
+			switch {
+			case tc.unknown:
+				if got == nil || !got.Provisioned {
+					t.Errorf("при упавшем скане запись = %+v, want Provisioned", got)
+				}
+			case tc.wantDel:
+				if got == nil || got.Provisioned {
+					t.Errorf("свой интерфейс не удержан: %+v", got)
+				}
+			default:
+				if got != nil {
+					t.Errorf("запись о чужом = %+v, want nil", got)
+				}
 			}
 		})
 	}

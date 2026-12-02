@@ -4,7 +4,7 @@
   import { openFircMigrationModal } from '$lib/stores/fircMigrationModal';
   import { StatusDot, Badge, Button } from '$lib/components/ui';
 
-  type ControlAction = 'start' | 'stop' | 'restart' | 'migrate' | 'restartV1';
+  type ControlAction = 'start' | 'stop' | 'restart' | 'restartV1';
 
   interface Props {
     status: FircStatus | null;
@@ -40,7 +40,7 @@
     </div>
 
     <div class="service-actions">
-      {#if status?.running}
+      {#if status?.selected}
         <Button
           variant="secondary"
           size="sm"
@@ -48,14 +48,6 @@
           onclick={() => oncontrol('restart')}
         >
           {m.common_restart()}
-        </Button>
-        <Button
-          variant="danger"
-          size="sm"
-          loading={busyAction === 'stop'}
-          onclick={() => oncontrol('stop')}
-        >
-          {m.common_stop()}
         </Button>
       {:else}
         <Button
@@ -67,18 +59,21 @@
           {m.common_start()}
         </Button>
       {/if}
+      <!-- Демон без выбранного AWGM Route (недоделанный откат) тоже останавливается. -->
+      {#if status?.selected || status?.running}
+        <Button
+          variant="danger"
+          size="sm"
+          loading={busyAction === 'stop'}
+          onclick={() => oncontrol('stop')}
+        >
+          {m.common_stop()}
+        </Button>
+      {/if}
       <Button
         variant="secondary"
         size="sm"
-        loading={busyAction === 'migrate'}
-        onclick={() => openFircMigrationModal('forward')}
-      >
-        {m.firc_migration_btn()}
-      </Button>
-      <Button
-        variant="secondary"
-        size="sm"
-        onclick={() => openFircMigrationModal('snapshots')}
+        onclick={() => openFircMigrationModal()}
       >
         {m.firc_settings_snapshots()}
       </Button>

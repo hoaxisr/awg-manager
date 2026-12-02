@@ -3,8 +3,8 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { fircForeignWebUrl } from '$lib/types/firc';
 
-const { fircUpdateSettings } = vi.hoisted(() => ({ fircUpdateSettings: vi.fn() }));
-vi.mock('$lib/api/client', () => ({ api: { fircUpdateSettings } }));
+const { fircStop } = vi.hoisted(() => ({ fircStop: vi.fn() }));
+vi.mock('$lib/api/client', () => ({ api: { fircStop } }));
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('$lib/stores/firc', () => ({ reloadFircAll: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('$lib/stores/singboxRouter', () => ({ singboxRouter: { reloadSettings: vi.fn().mockResolvedValue(undefined) } }));
@@ -34,16 +34,16 @@ describe('FircForeignNotice', () => {
 		expect(screen.queryByRole('link')).not.toBeInTheDocument();
 	});
 
-	it('движок FIRC выбран — уход на sing-box и перечитывание статуса', async () => {
-		fircUpdateSettings.mockResolvedValue({});
+	it('AWGM Route выбран — стоп и перечитывание статуса', async () => {
+		fircStop.mockResolvedValue({});
 		render(FircForeignNotice, { foreign: { package: 'firc' }, selected: true });
 		await fireEvent.click(screen.getByRole('button', { name: m.firc_foreign_leave() }));
 		await waitFor(() => expect(reloadFircAll).toHaveBeenCalled());
-		expect(fircUpdateSettings).toHaveBeenCalledWith({ routingEngine: 'sing-box' });
+		expect(fircStop).toHaveBeenCalled();
 	});
 
-	it('сорванный уход показывает причину', async () => {
-		fircUpdateSettings.mockRejectedValue(new Error('политика Multi-WAN'));
+	it('сорванный стоп показывает причину', async () => {
+		fircStop.mockRejectedValue(new Error('политика Multi-WAN'));
 		render(FircForeignNotice, { foreign: { package: 'firc' }, selected: true });
 		await fireEvent.click(screen.getByRole('button', { name: m.firc_foreign_leave() }));
 		await waitFor(() =>

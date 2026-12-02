@@ -31,7 +31,7 @@ func NewProxyCommands(p Poster, s *SaveCoordinator, q *query.Queries) *ProxyComm
 // ошибка *LeftCreatedError с именем и description записи на роутере:
 // вызывающий отдаёт её отложенному сносу (F562), иначе голая сирота
 // навсегда чужая для владения по description.
-func (c *ProxyCommands) CreateProxy(ctx context.Context, name, description, upstreamHost string, upstreamPort int, socks5UDP bool) (query.Confirmed, CreateReply, error) {
+func (c *ProxyCommands) CreateProxy(ctx context.Context, name, description, upstreamHost string, upstreamPort int, socks5UDP, up bool) (query.Confirmed, CreateReply, error) {
 	create := map[string]any{"interface": map[string]any{name: map[string]any{}}}
 	conf, reply, err := c.createInterface(ctx, create, name, false,
 		c.save.Request, c.queries.RunningConfig.InvalidateAll)
@@ -44,7 +44,7 @@ func (c *ProxyCommands) CreateProxy(ctx context.Context, name, description, upst
 		}
 		return query.Confirmed{}, reply, err
 	}
-	if err := c.ConfigureProxy(ctx, conf, description, upstreamHost, upstreamPort, socks5UDP); err != nil {
+	if err := c.ConfigureProxy(ctx, conf, description, upstreamHost, upstreamPort, socks5UDP, up); err != nil {
 		// Запись без нашего description и upstream — сирота, которую ни
 		// владение по description, ни слот не узнают. Создана этой командой
 		// (CreateInterface иначе уже вернул бы ErrNotCreated) — сносим.
@@ -87,14 +87,18 @@ func (c *ProxyCommands) leftConfigured(ctx context.Context, name, description st
 
 // ConfigureProxy пишет настройки подтверждённого ProxyN: description,
 // upstream socks5, ip global, затем up — отдельной командой единого пути
-// setUp (кредит своей грани conf, R68-1). Владение записью проверяет
+// setUp (кредит своей грани conf, R68-1). up=false — команды up нет: движок
+// остановлен, интерфейс остаётся опущенным. Владение записью проверяет
 // вызывающий.
-func (c *ProxyCommands) ConfigureProxy(ctx context.Context, iface query.Confirmed, description, upstreamHost string, upstreamPort int, socks5UDP bool) error {
+func (c *ProxyCommands) ConfigureProxy(ctx context.Context, iface query.Confirmed, description, upstreamHost string, upstreamPort int, socks5UDP, up bool) error {
 	name := iface.Name()
 	if err := postMutationChecked(ctx, c.poster, c.save, proxyPayload(name, description, upstreamHost, upstreamPort, socks5UDP), "configure proxy "+name,
 		func() { c.queries.Interfaces.Invalidate(name) },
 		c.queries.RunningConfig.InvalidateAll); err != nil {
 		return err
+	}
+	if !up {
+		return nil
 	}
 	return c.ProxyUp(ctx, iface)
 }

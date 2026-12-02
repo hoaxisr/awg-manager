@@ -41,7 +41,6 @@
 	} from '$lib/stores/firc';
 	import {
 		fircMigrationAppliedNonce,
-		openFircMigrationModal,
 	} from '$lib/stores/fircMigrationModal';
 	import { formatBytes } from '$lib/utils/format';
 
@@ -379,13 +378,6 @@
 					{/snippet}
 				</TunnelToolbarViewRow>
 				<Button
-					variant="secondary"
-					size="md"
-					onclick={() => openFircMigrationModal('forward')}
-				>
-					{m.firc_migration_btn()}
-				</Button>
-				<Button
 					variant="primary"
 					size="md"
 					onclick={() => void createAndOpenFircTunnel('link')}
@@ -414,13 +406,6 @@
 			<div class="empty-title">{m.firc_empty_title()}</div>
 			<div class="empty-sub">{m.firc_empty_desc()}</div>
 			<div class="toolbar-actions">
-				<Button
-					variant="secondary"
-					size="md"
-					onclick={() => openFircMigrationModal('forward')}
-				>
-					{m.firc_migration_btn()}
-				</Button>
 				<Button
 					variant="primary"
 					size="md"

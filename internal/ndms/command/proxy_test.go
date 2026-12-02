@@ -33,7 +33,7 @@ func newTestProxyCommandsWithGetter() (*ProxyCommands, *fakePoster, *SaveCoordin
 func TestProxyCommands_CreateProxy_SOCKS5(t *testing.T) {
 	cmds, poster, _ := newTestProxyCommands(t)
 	poster.SetResponse(`{"status":[{"status":"message","code":"6553601","message":"\"Proxy0\" interface created."}]}`)
-	if _, _, err := cmds.CreateProxy(context.Background(), "Proxy0", "sing-box", "127.0.0.1", 1080, true); err != nil {
+	if _, _, err := cmds.CreateProxy(context.Background(), "Proxy0", "sing-box", "127.0.0.1", 1080, true, true); err != nil {
 		t.Fatalf("CreateProxy: %v", err)
 	}
 	// F577: создание голое, настройки — отдельным POST.
@@ -64,7 +64,7 @@ func TestProxyCommands_CreateProxy_SOCKS5(t *testing.T) {
 func TestProxyCommands_CreateProxy_NoUDP(t *testing.T) {
 	cmds, poster, _ := newTestProxyCommands(t)
 	poster.SetResponse(`{"status":[{"status":"message","code":"6553601","message":"\"Proxy1\" interface created."}]}`)
-	_, _, _ = cmds.CreateProxy(context.Background(), "Proxy1", "", "127.0.0.1", 1081, false)
+	_, _, _ = cmds.CreateProxy(context.Background(), "Proxy1", "", "127.0.0.1", 1081, false, true)
 	p := poster.Payloads()[1].(map[string]any)
 	proxy := p["interface"].(map[string]any)["Proxy1"].(map[string]any)["proxy"].(map[string]any)
 	if _, ok := proxy["socks5-udp"]; ok {
@@ -143,7 +143,7 @@ func TestProxyCommands_ProxyDown_UsesUpFalse(t *testing.T) {
 func TestCreateProxy_ReturnsConfirmed(t *testing.T) {
 	cmds, f, q := newOracleCommands(t, nil)
 	f.ExpectCreate("Proxy0")
-	c, _, err := cmds.Proxies.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, false)
+	c, _, err := cmds.Proxies.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, false, true)
 	if err != nil || c.Name() != "Proxy0" {
 		t.Fatalf("c=%v err=%v", c, err)
 	}
@@ -201,7 +201,7 @@ func TestCreateProxy_SettingsRejected_Dropped(t *testing.T) {
 	f.ExpectCreate("Proxy0")
 	p := rejectProxySettings{FakeNDMS: f}
 	cmds := NewProxyCommands(p, noBusSave(NewSaveCoordinator(f, &fakePublisher{}, time.Hour, time.Hour, 0, nil)), q)
-	_, _, err := cmds.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, true)
+	_, _, err := cmds.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, true, true)
 	if err == nil || f.Has("Proxy0") || !hasDrop(f.Posts, "Proxy0") {
 		t.Fatalf("err=%v has=%v posts=%v", err, f.Has("Proxy0"), f.Posts)
 	}
@@ -219,7 +219,7 @@ func TestCreateProxy_HiddenForeign_NoSettingsNoDrop(t *testing.T) {
 	f.Add(ndms.Interface{ID: "Proxy0", Type: "Proxy", Description: "Work"})
 	f.HideCreated(0)
 	posts := len(f.Posts)
-	_, reply, err := cmds.Proxies.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, true)
+	_, reply, err := cmds.Proxies.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, true, true)
 	if !errors.Is(err, ErrNotCreated) || reply.Proven() {
 		t.Fatalf("reply=%v err=%v", reply, err)
 	}
@@ -243,7 +243,7 @@ func TestCreateProxy_LeftOnRouter(t *testing.T) {
 		f.ExpectCreate("Proxy0")
 		q.Interfaces.SetCreatedBackoff(time.Millisecond)
 		f.HideCreated(100)
-		_, _, err := cmds.Proxies.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, true)
+		_, _, err := cmds.Proxies.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, true, true)
 		var left *LeftCreatedError
 		if errors.As(err, &left) || !errors.Is(err, query.ErrNotListed) {
 			t.Fatalf("err=%v left=%+v", err, left)
@@ -259,7 +259,7 @@ func TestCreateProxy_LeftOnRouter(t *testing.T) {
 		f.HideCreated(100)
 		p := rejectProxySettings{FakeNDMS: f, refuseDrop: true}
 		cmds := NewProxyCommands(p, noBusSave(NewSaveCoordinator(f, &fakePublisher{}, time.Hour, time.Hour, 0, nil)), q)
-		_, _, err := cmds.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, true)
+		_, _, err := cmds.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, true, true)
 		var left *LeftCreatedError
 		if !errors.As(err, &left) || left.Desc != "" || !errors.Is(err, ErrLeftOnRouter) {
 			t.Fatalf("err=%v left=%+v", err, left)
@@ -270,7 +270,7 @@ func TestCreateProxy_LeftOnRouter(t *testing.T) {
 		f.ExpectCreate("Proxy0")
 		p := rejectProxySettings{FakeNDMS: f, refuseDrop: true}
 		cmds := NewProxyCommands(p, noBusSave(NewSaveCoordinator(f, &fakePublisher{}, time.Hour, time.Hour, 0, nil)), q)
-		_, _, err := cmds.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, true)
+		_, _, err := cmds.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, true, true)
 		var left *LeftCreatedError
 		if !errors.As(err, &left) || left.Name != "Proxy0" || left.Desc != "d" || !f.Has("Proxy0") {
 			t.Fatalf("err=%v left=%+v has=%v", err, left, f.Has("Proxy0"))
@@ -280,7 +280,7 @@ func TestCreateProxy_LeftOnRouter(t *testing.T) {
 		_, f, q := newOracleCommands(t, nil)
 		f.ExpectCreate("Proxy0")
 		cmds := NewProxyCommands(rejectProxySettings{FakeNDMS: f}, noBusSave(NewSaveCoordinator(f, &fakePublisher{}, time.Hour, time.Hour, 0, nil)), q)
-		_, _, err := cmds.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, true)
+		_, _, err := cmds.CreateProxy(context.Background(), "Proxy0", "d", "127.0.0.1", 1080, true, true)
 		var left *LeftCreatedError
 		if err == nil || errors.As(err, &left) {
 			t.Fatalf("снесено — оставленного нет: err=%v", err)

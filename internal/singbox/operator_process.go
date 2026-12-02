@@ -470,9 +470,6 @@ func (o *Operator) confirmReadyByClash(spawned bool) {
 // version of the internal startAndWait — used by router.ServiceImpl.enable
 // when sing-box wasn't already running.
 func (o *Operator) Start() error {
-	if o.IsStoppedByEngine() {
-		return nil
-	}
 	_, err := o.startSpawned()
 	return err
 }
@@ -483,10 +480,10 @@ func (o *Operator) Start() error {
 // сдвигал lastStart вперёд и лишал следующий crash «здорового» сброса
 // счётчиков (issue #456 FIX-I).
 func (o *Operator) startSpawned() (bool, error) {
-	if err := o.preflightConfigDir(); err != nil {
-		return false, err
+	spawned, err := o.spawnUnlessStopped(o.preflightConfigDir)
+	if errors.Is(err, ErrStoppedByEngine) {
+		return false, nil
 	}
-	spawned, err := o.proc.StartSpawned()
 	if err != nil {
 		return false, err
 	}
@@ -520,6 +517,11 @@ func isExecutable(path string) bool {
 // needsOrphanCleanup делает тик сторожа (orphanCleanupIfFlagged).
 func (o *Operator) Reconcile(ctx context.Context) error {
 	defer perftrace.LogDuration(o.runtimeLogger, "perf", "Reconcile", "total", time.Now())
+	// ProxyN при ручном стопе: гашение при стопе могло не удаться, а после
+	// загрузки или обновления его ещё не было.
+	if o.IsManuallyStopped() && !o.manualParked.Load() {
+		o.parkProxiesAfterStop(ctx)
+	}
 	if o.IsAutoStartSuppressed() {
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Debug("reconcile", "", fmt.Sprintf("skipped: auto-start suppressed (manual=%v engine=%v)", o.manuallyStopped.Load(), o.stoppedByEngine.Load()))
@@ -730,11 +732,152 @@ func (o *Operator) hasCrashSince(t time.Time) bool {
 // flag in settings. Used before full data-dir backup/restore so the archive is
 // taken while sing-box is not writing config.
 func (o *Operator) QuiesceStop(_ context.Context) error {
+	o.cancelProxyRestore()
 	running, _ := o.IsRunning()
 	if !running {
 		return nil
 	}
 	return o.stopProc()
+}
+
+// ErrStoppedByEngine — запуск запрещён, пока включён AWGM Route.
+var ErrStoppedByEngine = errors.New("sing-box is blocked: AWGM Route is enabled")
+
+// spawnUnlessStopped — preflight и порождение процесса, пока запрет AWGM Route
+// не может появиться.
+func (o *Operator) spawnUnlessStopped(preflight func() error) (bool, error) {
+	o.engineMu.Lock()
+	defer o.engineMu.Unlock()
+	if o.IsStoppedByEngine() {
+		return false, ErrStoppedByEngine
+	}
+	if err := preflight(); err != nil {
+		return false, err
+	}
+	return o.proc.StartSpawned()
+}
+
+const (
+	// proxyRestoreTimeout — сколько даётся фоновому досозданию ProxyN.
+	proxyRestoreTimeout = 5 * time.Minute
+	// proxyReparkTimeout — отдельный срок: досоздание могло исчерпать свой.
+	proxyReparkTimeout = 30 * time.Second
+)
+
+// resumeAfterUserStart — всё, что должно ожить вслед за запуском по кнопке:
+// хук после старта, ProxyN, погашенные при запуске AWGM Route, и в фоне — ещё не
+// созданные ProxyN (туннели и подписки, добавленные при AWGM Route). Включённый
+// за время запуска AWGM Route — ErrStoppedByEngine.
+func (o *Operator) resumeAfterUserStart(ctx context.Context) error {
+	if o.IsStoppedByEngine() {
+		return ErrStoppedByEngine
+	}
+	o.runAfterStartHook(ctx)
+	if err := o.resumeProxiesUnlessStopped(ctx); errors.Is(err, ErrStoppedByEngine) {
+		return err
+	} else if err != nil {
+		o.warnProxyRestore(err)
+		return nil
+	}
+	// Досоздание ждёт локи подписок, а обновляющаяся подписка держит их, пока
+	// не скачается: запрос запуска этого не ждёт.
+	o.restoreProxiesInBackground(false)
+	return nil
+}
+
+// restoreProxiesInBackground досоздаёт ProxyN туннелей и подписок; resume —
+// сперва поднять погашенные.
+func (o *Operator) restoreProxiesInBackground(resume bool) {
+	bg, cancel := context.WithTimeout(o.proxyRestoreBase(), proxyRestoreTimeout)
+	o.proxyRestore.Add(1)
+	go func() {
+		defer o.proxyRestore.Done()
+		defer cancel()
+		if resume {
+			if err := o.resumeProxiesUnlessStopped(bg); errors.Is(err, ErrStoppedByEngine) {
+				return
+			} else if err != nil {
+				o.warnProxyRestore(err)
+				return
+			}
+		}
+		if err := o.recreateMissingProxies(bg); err != nil {
+			o.warnProxyRestore(err)
+		}
+		o.reparkProxies()
+	}()
+}
+
+func (o *Operator) resumeProxiesUnlessStopped(ctx context.Context) error {
+	o.engineMu.Lock()
+	defer o.engineMu.Unlock()
+	if o.IsStoppedByEngine() {
+		return ErrStoppedByEngine
+	}
+	return o.ResumeOwnedNDMSProxies(ctx)
+}
+
+// parkProxiesAfterStop гасит наши ProxyN после ручного стопа: политика,
+// выходящая через них, переходит на следующее подключение. Конфиг и разрешения
+// в политиках целы, запуск поднимает их обратно.
+func (o *Operator) parkProxiesAfterStop(ctx context.Context) {
+	o.cancelProxyRestore()
+	o.engineMu.Lock()
+	defer o.engineMu.Unlock()
+	if !o.IsManuallyStopped() {
+		return // уже запустили снова
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), proxyReparkTimeout)
+	defer cancel()
+	if err := o.parkOwnedProxies(ctx); err != nil {
+		if o.runtimeLogger != nil {
+			o.runtimeLogger.Warn("control", "", "park NDMS proxies: "+err.Error())
+		}
+		return // повторит тик сторожа
+	}
+	o.manualParked.Store(true)
+}
+
+// reparkProxies: AWGM Route могли включить, пока шло досоздание, — созданное
+// после парковки поднято, гасим снова. Под engineMu, чтобы не разойтись со
+// снятием запрета.
+func (o *Operator) reparkProxies() {
+	o.engineMu.Lock()
+	defer o.engineMu.Unlock()
+	if !o.AreProxiesParked() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), proxyReparkTimeout)
+	defer cancel()
+	if err := o.parkOwnedProxies(ctx); err != nil {
+		o.warnProxyRestore(err)
+	}
+}
+
+func (o *Operator) proxyRestoreBase() context.Context {
+	o.restoreMu.Lock()
+	defer o.restoreMu.Unlock()
+	if o.restoreCtx == nil {
+		o.restoreCtx, o.restoreCancel = context.WithCancel(context.Background())
+	}
+	return o.restoreCtx
+}
+
+// cancelProxyRestore отменяет идущие досоздания ProxyN: их снимок туннелей и
+// подписок вот-вот устареет.
+func (o *Operator) cancelProxyRestore() {
+	o.restoreMu.Lock()
+	defer o.restoreMu.Unlock()
+	if o.restoreCancel != nil {
+		o.restoreCancel()
+		o.restoreCtx, o.restoreCancel = nil, nil
+	}
+}
+
+func (o *Operator) warnProxyRestore(err error) {
+	if o.runtimeLogger != nil {
+		o.runtimeLogger.Warn("control", "", "restore NDMS proxies: "+err.Error())
+	}
 }
 
 // Control starts/stops/restarts the sing-box daemon; the API handler
@@ -775,13 +918,13 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 		}
 		return fmt.Errorf("sing-box is not installed")
 	}
+	if (action == "start" || action == "restart") && o.IsStoppedByEngine() {
+		return ErrStoppedByEngine
+	}
 	running, _ := o.IsRunning()
 	switch action {
 	case "start":
 		if err := o.setManualStop(false); err != nil {
-			return err
-		}
-		if err := o.SetStoppedByEngine(false); err != nil {
 			return err
 		}
 		// Явное намерение пользователя обнуляет анти-crash-loop backoff:
@@ -791,8 +934,7 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 			if o.runtimeLogger != nil {
 				o.runtimeLogger.Info("control", "", "start skipped: already running")
 			}
-			o.runAfterStartHook(ctx)
-			return nil
+			return o.resumeAfterUserStart(ctx)
 		}
 		if _, err := o.startAndWait(ctx); err != nil {
 			if o.runtimeLogger != nil {
@@ -800,7 +942,9 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 			}
 			return err
 		}
-		o.runAfterStartHook(ctx)
+		if err := o.resumeAfterUserStart(ctx); err != nil {
+			return err
+		}
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Info("control", "", "start done")
 		}
@@ -839,15 +983,27 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 			}
 			return nil
 		}
+		var err error
 		if o.orch != nil {
-			return o.orch.SuppressAndStop(stopIfRunning)
+			err = o.orch.SuppressAndStop(stopIfRunning)
+		} else {
+			err = stopIfRunning()
 		}
-		return stopIfRunning()
-	case "restart":
-		if err := o.setManualStop(false); err != nil {
+		if err != nil {
 			return err
 		}
-		if err := o.SetStoppedByEngine(false); err != nil {
+		o.parkProxiesAfterStop(ctx)
+		if o.afterStop != nil {
+			// Процесс остановлен: сбой уборки не делает стоп неудачным, её
+			// доделает reconcile роутера.
+			// Отвалившийся клиент не должен оставить перехват снятым наполовину.
+			if err := o.afterStop(context.WithoutCancel(ctx)); err != nil {
+				o.log.Warn("after-stop hook failed", "err", err)
+			}
+		}
+		return nil
+	case "restart":
+		if err := o.setManualStop(false); err != nil {
 			return err
 		}
 		// Ручной «Перезапустить» — escape hatch из подавленного
@@ -868,7 +1024,9 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 			}
 			return err
 		}
-		o.runAfterStartHook(ctx)
+		if err := o.resumeAfterUserStart(ctx); err != nil {
+			return err
+		}
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Info("control", "", "restart done")
 		}
@@ -889,6 +1047,12 @@ func (o *Operator) IsManuallyStopped() bool {
 	return o.manuallyStopped.Load()
 }
 
+// SetManuallyStopped выставляет и сохраняет ручную паузу без обращения к
+// процессу.
+func (o *Operator) SetManuallyStopped(v bool) error {
+	return o.setManualStop(v)
+}
+
 // IsStoppedByEngine reports whether another routing engine (e.g. FIRC)
 // currently holds sing-box stopped.
 func (o *Operator) IsStoppedByEngine() bool {
@@ -904,6 +1068,9 @@ func (o *Operator) IsAutoStartSuppressed() bool {
 // SetStoppedByEngine updates the in-memory engine-stop policy and persists it
 // through to settings.json cleanly, rolling back in-memory state on persist error.
 func (o *Operator) SetStoppedByEngine(v bool) error {
+	// Ждёт идущий запуск: после запрета процесс либо уже виден, либо не появится.
+	o.engineMu.Lock()
+	defer o.engineMu.Unlock()
 	prev := o.stoppedByEngine.Swap(v)
 	if o.persistStoppedByEngine == nil {
 		return nil
@@ -966,7 +1133,12 @@ func (o *Operator) ClearManualStop() error {
 	if o.runtimeLogger != nil {
 		o.runtimeLogger.Info("clear-manual-stop", "", "clearing sticky manual-stop intent on explicit router enable")
 	}
-	return o.setManualStop(false)
+	if err := o.setManualStop(false); err != nil {
+		return err
+	}
+	// Вызывающий держит локи роутера — подъём ProxyN его не задерживает.
+	o.restoreProxiesInBackground(true)
+	return nil
 }
 
 // setManualStop updates the in-memory sticky-stop flag and persists it
@@ -977,6 +1149,9 @@ func (o *Operator) ClearManualStop() error {
 // and disk consistent.
 func (o *Operator) setManualStop(v bool) error {
 	prev := o.manuallyStopped.Swap(v)
+	if !v {
+		o.manualParked.Store(false)
+	}
 	if o.persistManualStop == nil {
 		return nil
 	}
@@ -995,11 +1170,17 @@ func (o *Operator) setManualStop(v bool) error {
 // spawned reports whether a NEW process was actually forked (false =
 // no-op: уже работал) — нужен честной атрибуции backoff-бюджета (FIX-E/I).
 func (o *Operator) startAndWait(ctx context.Context) (spawned bool, err error) {
+	// Единая точка запрета: пока включён AWGM Route, процесс не порождает ни
+	// один внутренний путь (установка, обновление, сторож, перезагрузка).
+	if o.IsStoppedByEngine() {
+		return false, nil
+	}
 	if o.runtimeLogger != nil {
 		o.runtimeLogger.Info("start-and-wait", "", "starting sing-box process")
 	}
-	if err = o.preflightStatic(); err == nil {
-		spawned, err = o.proc.StartSpawned()
+	spawned, err = o.spawnUnlessStopped(o.preflightStatic)
+	if errors.Is(err, ErrStoppedByEngine) {
+		return false, nil
 	}
 	if err != nil {
 		safeErr := sanitizeSingboxLogText(err.Error())

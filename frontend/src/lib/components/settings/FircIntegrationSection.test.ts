@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-const { status, install, upgrade, uninstall, updateSettings } = vi.hoisted(() => ({
+const { status, install, upgrade, uninstall, stop } = vi.hoisted(() => ({
 	status: vi.fn(),
 	install: vi.fn(),
 	upgrade: vi.fn(),
 	uninstall: vi.fn(),
-	updateSettings: vi.fn(),
+	stop: vi.fn(),
 }));
 vi.mock('$lib/api/client', () => ({
 	api: {
@@ -14,7 +14,7 @@ vi.mock('$lib/api/client', () => ({
 		fircInstall: install,
 		fircUpgrade: upgrade,
 		fircUninstall: uninstall,
-		fircUpdateSettings: updateSettings,
+		fircStop: stop,
 	},
 }));
 vi.mock('$lib/stores/firc', async () => {
@@ -41,25 +41,22 @@ beforeEach(() => {
 	install.mockResolvedValue({ ok: true });
 	upgrade.mockResolvedValue({ ok: true });
 	uninstall.mockResolvedValue({ ok: true });
-	updateSettings.mockResolvedValue({});
+	stop.mockResolvedValue({});
 });
 afterEach(cleanup);
 
 describe('FIRC runtime settings', () => {
-	it('движок отключается отсюда, только если sing-box не установлен', async () => {
-		const store = singboxStatus as unknown as { set: (v: unknown) => void };
-		status.mockResolvedValue({ ...base, state: 'running', activeEngine: true, fircdPresent: true });
-		store.set({ data: { installed: true } });
+	it('включённый AWGM Route останавливается отсюда, выключенный — нет', async () => {
+		status.mockResolvedValue({ ...base, state: 'installed', activeEngine: false, fircdPresent: true });
 		const { unmount } = render(FircIntegrationSection);
 		await screen.findByRole('button', { name: m.firc_runtime_remove() });
-		expect(screen.queryByRole('button', { name: m.firc_foreign_turn_off() })).toBeNull();
+		expect(screen.queryByRole('button', { name: m.firc_foreign_leave() })).toBeNull();
 		unmount();
 
-		store.set({ data: { installed: false } });
+		status.mockResolvedValue({ ...base, state: 'running', activeEngine: true, fircdPresent: true });
 		render(FircIntegrationSection);
-		await fireEvent.click(await screen.findByRole('button', { name: m.firc_foreign_turn_off() }));
-		await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ routingEngine: 'sing-box' }));
-		store.set({ data: null });
+		await fireEvent.click(await screen.findByRole('button', { name: m.firc_foreign_leave() }));
+		await waitFor(() => expect(stop).toHaveBeenCalled());
 	});
 	it('показывает, куда отложена конфигурация прежнего firc', async () => {
 		status.mockResolvedValue({ ...base, foreignConfigDir: '/opt/etc/firc/firc-config-1' });
@@ -167,7 +164,7 @@ describe('FIRC runtime settings', () => {
 		expect(screen.getAllByRole('button')).toEqual([leave]);
 		expect(screen.getByText(m.firc_foreign_conflict())).toBeInTheDocument();
 		await fireEvent.click(leave);
-		await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ routingEngine: 'sing-box' }));
+		await waitFor(() => expect(stop).toHaveBeenCalled());
 	});
 	it('enables Install FIRC when activeEngine is true, stopped, and state is not_installed', async () => {
 		status

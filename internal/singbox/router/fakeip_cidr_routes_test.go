@@ -996,3 +996,42 @@ func TestReconcileFakeIPTun_CIDRInBothTiersAddedOnce(t *testing.T) {
 		t.Fatalf("маршрут поставлен %d раз, want 1; calls=%v", n, h.log.calls)
 	}
 }
+
+// Выключение удерживает интерфейс, поэтому снимает с него все маршруты, в том
+// числе remote-наборов, которых нет в конфиге: раньше их уносило удаление.
+// Маршруты чужого интерфейса на нашем номере не трогаются.
+func TestFakeIPDisable_RemovesAllTunRoutes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		foreign bool
+		want    bool
+	}{"наш": {false, true}, "чужой": {true, false}} {
+		t.Run(name, func(t *testing.T) {
+			h := newFakeIPEnableHarness(t, "")
+			provisionForDisable(t, h)
+			stubOrphanNetdev(t, true)
+			old := fakeIPTunRoutes
+			fakeIPTunRoutes = func(string) ([]netip.Prefix, error) {
+				return []netip.Prefix{netip.MustParsePrefix("93.184.216.0/24"), netip.MustParsePrefix("198.18.0.0/15")}, nil
+			}
+			t.Cleanup(func() { fakeIPTunRoutes = old })
+			if tc.foreign {
+				h.svc.deps.OpkgTunScan = scanNone()
+			}
+			if err := h.svc.disable(context.Background()); err != nil {
+				t.Fatalf("disable: %v", err)
+			}
+			if got := h.log.has("RemoveRoute:93.184.216.0:OpkgTun0"); got != tc.want {
+				t.Fatalf("remote-маршрут снят=%v, want %v: %v", got, tc.want, h.log.calls)
+			}
+			pool := 0
+			for _, c := range h.log.calls {
+				if c == "RemoveRoute:198.18.0.0:OpkgTun0" {
+					pool++
+				}
+			}
+			if pool != 1 {
+				t.Fatalf("пул снят %d раз: %v", pool, h.log.calls)
+			}
+		})
+	}
+}

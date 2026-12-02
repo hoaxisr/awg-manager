@@ -3021,6 +3021,7 @@ const autolistdetect_Status: v.GenericSchema = v.looseObject({
 	lastError: v.optional(v.nullable(v.string())),
 	lastWAN: v.optional(v.nullable(v.lazy(() => autolistdetect_CheckEvidence))),
 	packageVersion: v.optional(v.nullable(v.string())),
+	pauseReason: v.optional(v.nullable(v.string())),
 	protocols: v.optional(v.nullable(v.array(v.string()))),
 	queuedChecks: v.optional(v.nullable(v.number())),
 	resolveVia: v.optional(v.nullable(v.string())),

@@ -5,7 +5,6 @@ import {
 	stripFircEmojis,
 	type FircGroup,
 	type FircInterfaceProbeResult,
-	type FircMigrationSummary,
 	type FircStatus,
 	type FircTunnel,
 	type FircTunnelProbeRow,
@@ -198,14 +197,4 @@ export function acquireFircTunnelsStatePoll(): () => void {
 			stopTunnelsStatePoll = null;
 		}
 	};
-}
-
-export async function previewFircMigration(): Promise<FircMigrationSummary> {
-	return api.fircMigrateFromSingbox(true);
-}
-
-export async function executeFircMigration(): Promise<FircMigrationSummary> {
-	const summary = await api.fircMigrateFromSingbox(false);
-	await reloadFircAll();
-	return summary;
 }

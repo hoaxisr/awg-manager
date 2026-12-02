@@ -2,7 +2,6 @@ package firc
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,26 +120,6 @@ func TestRestoreSnapshot_AllowsTrustTunnelAndXHTTP(t *testing.T) {
 	}
 	if !strings.Contains(string(restoredDisabled), `"http_clients"`) || !strings.Contains(string(restoredDisabled), `"default_http_client"`) {
 		t.Fatalf("expected restored disabled/20-router.json to preserve http_clients/default_http_client, got %s", string(restoredDisabled))
-	}
-}
-
-func TestMigrationResult_SerializesFalseBooleansExplicitly(t *testing.T) {
-	res := MigrationResult{
-		Tunnels:        []Tunnel{},
-		Groups:         []Group{},
-		ConfigMigrated: true,
-		FircStarted:    false,
-		EngineSwitched: false,
-	}
-	raw, err := json.Marshal(res)
-	if err != nil {
-		t.Fatalf("json.Marshal: %v", err)
-	}
-	s := string(raw)
-	for _, want := range []string{`"configMigrated":true`, `"fircStarted":false`, `"engineSwitched":false`} {
-		if !strings.Contains(s, want) {
-			t.Fatalf("expected %s in %s", want, s)
-		}
 	}
 }
 

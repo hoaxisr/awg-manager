@@ -266,13 +266,24 @@ describe('AutolistTab — main screen', () => {
 	});
 
 	it('marks the capture as paused when the WAN monitor holds it', async () => {
-		vi.spyOn(api, 'getAutolistStatus').mockResolvedValue({ ...runningStatus, captureActive: false, capturePaused: true });
+		vi.spyOn(api, 'getAutolistStatus').mockResolvedValue({ ...runningStatus, captureActive: false, capturePaused: true, pauseReason: 'wan' });
 		mockCandidateList([candidate()]);
 
 		render(AutolistTab);
 		await screen.findByText('example.com');
 
 		expect(screen.getByText(m.autolist_capture_paused())).toBeTruthy();
+	});
+
+	it('shows sing-box dependency pause in the traffic monitoring stat', async () => {
+		vi.spyOn(api, 'getAutolistStatus').mockResolvedValue({ ...runningStatus, captureActive: false, capturePaused: true, pauseReason: 'sing-box' });
+		mockCandidateList([candidate()]);
+
+		render(AutolistTab);
+		await screen.findByText('example.com');
+
+		expect(screen.getByText(m.autolist_capture_paused_singbox())).toBeTruthy();
+		expect(screen.getByText(m.autolist_capture_paused_singbox_hint())).toBeTruthy();
 	});
 });
 

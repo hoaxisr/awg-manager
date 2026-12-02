@@ -1517,7 +1517,7 @@ func TestKeenDNSDisable_SerializesWithInFlightSyncWhileXHTTPActiveAndReenables(t
 	}
 }
 
-func TestCutoverBarrier_OrderSuccessRollbackFailureRetentionAndRecovery(t *testing.T) {
+func TestCutoverBarrier_RetentionAndRecovery(t *testing.T) {
 	iptSt := newFakeIptablesState()
 	SetExtIptablesRunner(iptSt.runner)
 	defer SetExtIptablesRunner(nil)
@@ -1663,15 +1663,6 @@ func TestCutoverBarrier_OrderSuccessRollbackFailureRetentionAndRecovery(t *testi
 			}
 			return nil
 		},
-		ParkEngineForStandby: func(_ context.Context, eng string) error {
-			orderLog = append(orderLog, "park_standby:"+eng)
-			if expectCutoverGuard {
-				assertCutoverEngagedLocked("park_standby:" + eng)
-			} else {
-				assertCutoverAbsent("park_standby:" + eng)
-			}
-			return nil
-		},
 		ActivateTarget: func(_ context.Context, target string) error {
 			orderLog = append(orderLog, "activate:"+target)
 			if expectCutoverGuard {
@@ -1689,88 +1680,17 @@ func TestCutoverBarrier_OrderSuccessRollbackFailureRetentionAndRecovery(t *testi
 			currentEngine = target
 			return nil
 		},
-		OnSwitched: func(selected bool) {
-			if selected {
-				orderLog = append(orderLog, "on_switched:firc")
-			} else {
-				orderLog = append(orderLog, "on_switched:sing-box")
-			}
-			// Cutover barrier must remain engaged until OnSwitched finishes.
-			if expectCutoverGuard {
-				assertCutoverEngagedLocked("on_switched")
-			} else {
-				assertCutoverAbsent("on_switched")
-			}
-		},
 	}
 
 	ctx := context.Background()
 
-	// 1. Cross-engine switch sing-box -> firc: barrier engages before candidate start/park and releases after completion.
-	if err := op.SwitchEngineWithOptions(ctx, "firc", EngineSwitchOptions{SingboxStandby: true}, hooks); err != nil {
-		t.Fatalf("SwitchEngineWithOptions(sing-box->firc) failed: %v", err)
+	// RecoveryRequired retains AWGM_CUTOVER_GUARD until ReconcileRecovery clears it,
+	// and ReconcileRecovery NEVER flushes AWGM_CUTOVER_GUARD while already engaged.
+	if err := op.SetRecoveryRequiredWithMeta(RecoveryMarker{Reason: "double fault", TargetEngine: "sing-box"}); err != nil {
+		t.Fatalf("SetRecoveryRequiredWithMeta: %v", err)
 	}
-	assertCutoverAbsent("after_switch_to_firc")
-
-	// 2. Same-engine convergence firc -> firc MUST NOT install AWGM_CUTOVER_GUARD.
-	iptSt.mu.Lock()
-	iptSt.cmdLog = nil
-	iptSt.mu.Unlock()
-	expectCutoverGuard = false
-	if err := op.SwitchEngineWithOptions(ctx, "firc", EngineSwitchOptions{}, hooks); err != nil {
-		t.Fatalf("same-engine SwitchEngineWithOptions(firc) failed: %v", err)
-	}
-	expectCutoverGuard = true
-	iptSt.mu.Lock()
-	for _, cmd := range iptSt.cmdLog {
-		if strings.Contains(cmd, cutoverGuardChain) {
-			iptSt.mu.Unlock()
-			t.Fatalf("same-engine switch unexpectedly touched %s: %s", cutoverGuardChain, cmd)
-		}
-	}
-	iptSt.mu.Unlock()
-
-	// 3. Cross-engine switch firc -> sing-box: removes AWGM_CUTOVER_GUARD and cleans FIRC_POOLREJECT.
-	if err := op.SwitchEngineWithOptions(ctx, "sing-box", EngineSwitchOptions{}, hooks); err != nil {
-		t.Fatalf("SwitchEngineWithOptions(firc->sing-box) failed: %v", err)
-	}
-	assertCutoverAbsent("after_switch_to_singbox")
-	iptSt.mu.Lock()
-	_, poolExists := iptSt.filterChains["FIRC_POOLREJECT"]
-	poolJumped := slices.Contains(iptSt.filterChains["FORWARD"], "-j FIRC_POOLREJECT")
-	iptSt.mu.Unlock()
-	if poolExists || poolJumped {
-		t.Fatalf("expected FIRC_POOLREJECT removed on handoff to sing-box, exists=%v jumped=%v", poolExists, poolJumped)
-	}
-
-	// 4. Clean rollback on failed sing-box -> firc ActivateTarget releases AWGM_CUTOVER_GUARD and removes FIRC_POOLREJECT.
-	failActivate.Store(true)
-	if err := op.SwitchEngineWithOptions(ctx, "firc", EngineSwitchOptions{}, hooks); err == nil {
-		t.Fatal("expected SwitchEngineWithOptions(sing-box->firc) to fail at ActivateTarget")
-	}
-	if op.IsRecoveryRequired() {
-		t.Fatalf("expected clean rollback without recovery_required")
-	}
-	assertCutoverAbsent("after_clean_rollback")
-	iptSt.mu.Lock()
-	_, poolExists = iptSt.filterChains["FIRC_POOLREJECT"]
-	poolJumped = slices.Contains(iptSt.filterChains["FORWARD"], "-j FIRC_POOLREJECT")
-	iptSt.mu.Unlock()
-	if poolExists || poolJumped {
-		t.Fatalf("expected FIRC_POOLREJECT removed after clean rollback, exists=%v jumped=%v", poolExists, poolJumped)
-	}
-
-	// 5. Rollback failure -> RecoveryRequired retains AWGM_CUTOVER_GUARD until ReconcileRecovery clears it,
-	//    and ReconcileRecovery NEVER flushes AWGM_CUTOVER_GUARD while already engaged.
-	failActivate.Store(false)
-	if err := op.SwitchEngineWithOptions(ctx, "firc", EngineSwitchOptions{}, hooks); err != nil {
-		t.Fatalf("setup switch to firc failed: %v", err)
-	}
-	failActivate.Store(true)
-	failFircStart.Store(true)
-	err := op.SwitchEngineWithOptions(ctx, "sing-box", EngineSwitchOptions{}, hooks)
-	if err == nil || !errors.Is(err, ErrRecoveryRequired) || !op.IsRecoveryRequired() {
-		t.Fatalf("expected ErrRecoveryRequired on double fault, got err=%v req=%v", err, op.IsRecoveryRequired())
+	if err := op.EngageCutoverBarrier(ctx); err != nil {
+		t.Fatalf("EngageCutoverBarrier: %v", err)
 	}
 	assertCutoverEngagedLocked("during_recovery_required")
 
@@ -2617,5 +2537,37 @@ func TestKeenDNSCheckFollowsProxyGroupWithoutCloudHealthCheck(t *testing.T) {
 	got := resolveKeenDNSCheck(ext, []string{"tunvless0", "eth3"}, nil)
 	if got.Mode != "url" || got.IntervalSec != 45 || got.FailThreshold != 3 || got.URL != "https://example.com/204" {
 		t.Fatalf("expected KeenDNS check to follow the proxy group, got %+v", got)
+	}
+}
+
+// #1344: REDIRECT DNS с xfrms (без адреса) роняется ядром — такие интерфейсы в FEXT_DNS не идут,
+// а правило xfrms, оставшееся от прошлой версии демона, снимается при сборке цепочки.
+func TestServerDNSRedirectDropsXfrm(t *testing.T) {
+	iptSt := newFakeIptablesState()
+	SetExtIptablesRunner(iptSt.runner)
+	defer SetExtIptablesRunner(nil)
+	InvalidateOutputRoutingCache()
+	stale := "-i xfrms2 -p udp -m udp --dport 53 -j REDIRECT --to-ports 3553"
+	iptSt.mu.Lock()
+	iptSt.natChains["PREROUTING"] = []string{"-j FEXT_DNS"}
+	iptSt.natChains["FEXT_DNS"] = []string{stale}
+	iptSt.mu.Unlock()
+
+	in := []string{"xfrms2", "sstp+", "xfrms1"}
+	if err := reconcileServerDNSRedirect(context.Background(), in); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	iptSt.mu.Lock()
+	got := slices.Clone(iptSt.natChains["FEXT_DNS"])
+	iptSt.mu.Unlock()
+	want := []string{
+		"-i sstp+ -p udp -m udp --dport 53 -j REDIRECT --to-ports 3553",
+		"-i sstp+ -p tcp -m tcp --dport 53 -j REDIRECT --to-ports 3553",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("FEXT_DNS = %q, want %q", got, want)
+	}
+	if !slices.Equal(in, []string{"xfrms2", "sstp+", "xfrms1"}) {
+		t.Fatalf("input mutated: %v", in)
 	}
 }

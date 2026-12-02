@@ -614,7 +614,13 @@ func (a *app) setupRouter() {
 
 	a.singboxOp.SetOutboundReferenceRenamer(routerSvc)
 	a.singboxOp.SetBeforeStop(routerSvc.DetachCloudOutput)
-	a.singboxOp.SetAfterStart(routerSvc.ReconcileCloudOutput)
+	a.singboxOp.SetAfterStop(routerSvc.ParkIfManuallyStopped)
+	// Планировщик роутера создаётся ниже; к первому запуску по кнопке он есть.
+	a.singboxOp.SetAfterStart(singboxAfterStart(routerSvc.ReconcileCloudOutput, func() {
+		if a.routerScheduler != nil {
+			a.routerScheduler.Wake()
+		}
+	}))
 	a.tunnelService.SetAWGSyncer(a.awgoutboundsSvc)
 	a.tunnelService.SetDeviceProxyRefChecker(a.deviceProxySvc)
 	a.tunnelService.SetRouterRefChecker(routerSvc)
@@ -672,9 +678,6 @@ func (a *app) setupRouter() {
 		})
 	}
 	a.wireFircEngineCoordinator()
-	if a.fircHandler != nil {
-		singboxRouterHandler.SetEngineSwitcher(a.fircHandler.SwitchEngine)
-	}
 	singboxRouterHandler.SetOnSettingsUpdated(a.syncFircFromRouterSettings)
 	a.srv.SetSingboxRouterHandler(singboxRouterHandler)
 	// Атрибуция tproxy-потоков на странице соединений: connmark == PolicyMark
@@ -996,4 +999,13 @@ func (a *app) startIngressServices(recoveryReq bool, recoveryReason string, vles
 		a.bootLog.Info("ingress", "autostart", "ingress services started successfully")
 	}
 	_ = a.ingressCoordinator.SyncWANIngressFirewall() // ошибку пишет в журнал и статус сам сервис
+}
+
+// singboxAfterStart — хук после ручного запуска sing-box. Планировщик будится
+// после cloud-reconcile: тот держит лок, под которым проход молча пропускается.
+func singboxAfterStart(reconcileCloud func(context.Context) error, wake func()) func(context.Context) error {
+	return func(ctx context.Context) error {
+		defer wake()
+		return reconcileCloud(ctx)
+	}
 }

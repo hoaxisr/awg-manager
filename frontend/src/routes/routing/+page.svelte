@@ -35,10 +35,11 @@
     import { modeSwitch, modeSwitchBusy } from '$lib/stores/modeSwitch';
     import GeoDataTab from './GeoDataTab.svelte';
     import FircRouterPanel from './FircRouterPanel.svelte';
-    import { fircForeign, refreshFircStatus, reloadFircAll } from '$lib/stores/firc';
+    import { fircForeign, fircStatus, refreshFircStatus, reloadFircAll } from '$lib/stores/firc';
     import { routingStartTab, restoresRoutingTab } from '$lib/utils/routingStartTab';
     import { readTabMemory, tabMemoryKey } from '$lib/components/ui/tab-memory';
     import { LoadingSpinner } from '$lib/components/layout';
+    import { onResourceInvalidated } from '$lib/stores/storeRegistry';
     import { fircHasDraft, clearFircGroupsDraft } from '$lib/stores/fircDraft';
     import { isRoutingSubTabVisible, type RoutingSubTab, type UsageLevel } from '$lib/types/usageLevel';
     import { usageLevel, settings, settingsUnavailable } from '$lib/stores/settings';
@@ -46,6 +47,7 @@
     // Per-section polling stores — subscribe here so all 8 fetch while
     // the routing page is open. Unsubscribed on destroy to stop polling.
     let unsubRouting: (() => void) | null = null;
+    let unsubFircStatus: (() => void) | null = null;
 
     onMount(() => {
         // Legacy URL: Multi-WAN moved to Туннели (/?tab=uplink).
@@ -62,6 +64,9 @@
             goto(`?${sp.toString()}`, { replaceState: true });
         }
         unsubRouting = subscribeRouting();
+        // Включить или остановить AWGM Route могут из другой вкладки: без
+        // подсказки разделы sing-box прятались бы по старому статусу.
+        unsubFircStatus = onResourceInvalidated('firc', () => void refreshFircStatus().catch(() => undefined));
         // Prime sing-box router status so the tab badge count is correct
         // immediately on page load instead of waiting for the next polling
         // tick after the user actually clicks into the sing-box sub-tab.
@@ -88,6 +93,7 @@
     });
     onDestroy(() => {
         unsubRouting?.();
+        unsubFircStatus?.();
     });
 
     const ROUTING_TABS = ['geodata', 'dns', 'ip', 'policy', 'clientvpn', 'firc', 'singbox', 'fakeip', 'zapret', 'autolist'] as const;
@@ -253,7 +259,7 @@
         if (!singboxInstalled) return;
         if (fakeipAutoSelected) return;
         fakeipAutoSelected = true;
-        if ($singboxSettings.routingMode === 'fakeip-tun') {
+        if ($singboxSettings.routingMode === 'fakeip-tun' && $singboxSettings.routingEngine !== 'firc') {
             const explicitTab = new URL(window.location.href).searchParams.get('tab');
             // Явно выбранная любимая вкладка важнее автовыбора.
             if (!explicitTab && savedFavoriteTab === null) {
@@ -356,13 +362,26 @@
     const singboxRouterStatus = singboxRouterStore.status;
     let singboxRuleCount = $derived($singboxRouterStatus?.ruleCount ?? 0);
 
-    const showSingboxTproxy = $derived(singboxInstalled && tabVisible('singbox'));
+    // Работает только один из движков: при включённом AWGM Route разделы
+    // sing-box (TProxy, FakeIP, Автолист) не показываем.
+    const fircOwnsRouting = $derived(
+        $fircStatus !== null ? Boolean($fircStatus.selected) : $singboxSettings?.routingEngine === 'firc',
+    );
+    const singboxSectionsVisible = $derived(singboxInstalled && !fircOwnsRouting);
+    // Пока движок неизвестен или выбран AWGM Route, разделы sing-box не
+    // монтируем: их запросы ушли бы к выключенному движку.
+    const singboxContentHeld = $derived(
+        (activeTab === 'singbox' || activeTab === 'fakeip' || activeTab === 'autolist') &&
+            (fircOwnsRouting || ($fircStatus === null && $singboxSettings === null)),
+    );
+
+    const showSingboxTproxy = $derived(singboxSectionsVisible && tabVisible('singbox'));
     // FakeIP is expert-gated (mirrors the 'singbox' tab's 'expert' level) BUT
     // stays visible whenever the engine is actually in fakeip-tun mode — that's
     // the in-use case the auto-select effect lands on, and hiding the chip there
     // would strand activeTab on a tab with no chip to navigate back from.
     const showSingboxFakeip = $derived(
-        singboxInstalled && (tabVisible('singbox') || $singboxSettings?.routingMode === 'fakeip-tun'),
+        singboxSectionsVisible && (tabVisible('singbox') || $singboxSettings?.routingMode === 'fakeip-tun'),
     );
     const singboxMenuChildren = $derived(
         (
@@ -373,7 +392,7 @@
                 showSingboxFakeip ? { id: 'fakeip', label: 'FakeIP' } : null,
                 // Автолист работает с маршрутизацией sing-box, поэтому его
                 // вкладка живёт в той же группе: Sing-box · Автолист.
-                autolistAvailable
+                autolistAvailable && !fircOwnsRouting
                     ? { id: 'autolist', label: m.routing_page_tab_autolist(), badge: autolistWaitingCount }
                     : null,
             ] as (TabChildItem | null)[]
@@ -594,6 +613,8 @@
         <GeoDataTab />
     {:else if activeTab === 'firc'}
         <FircRouterPanel />
+    {:else if singboxContentHeld}
+        <LoadingSpinner />
     {:else if activeTab === 'singbox'}
         <SingboxRouterRedesignPage />
     {:else if activeTab === 'fakeip'}

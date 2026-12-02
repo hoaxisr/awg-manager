@@ -277,8 +277,8 @@ func TestSwitch_FakeIPToOff(t *testing.T) {
 	if enabled {
 		t.Fatalf("expected disabled after →off")
 	}
-	if all, _ := h.store.Load(); all.OpkgTun != nil {
-		t.Fatalf("fakeip persist not cleared: %+v", all.OpkgTun)
+	if all, _ := h.store.Load(); all.OpkgTun == nil || all.OpkgTun.Provisioned {
+		t.Fatalf("fakeip persist not held: %+v", all.OpkgTun)
 	}
 	want := []string{"start:current", "teardown:current", "teardown:done", "ready:done"}
 	assertSteps(t, h.steps(), want)

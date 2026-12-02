@@ -52,12 +52,13 @@ const wanFailThreshold = 3
 
 // Errors reported by user actions and gates.
 var (
-	ErrStopped      = errors.New("engine is stopped")
-	ErrNotFound     = errors.New("candidate not found")
-	ErrNoTunnel     = errors.New("no tunnel interface is available")
-	ErrInvalidState = errors.New("candidate state does not allow this action")
-	ErrAddLimit     = errors.New("rolling hourly addition limit reached")
-	ErrNoWriter     = errors.New("AWGM rule writer is unavailable")
+	ErrStopped            = errors.New("engine is stopped")
+	ErrNotFound           = errors.New("candidate not found")
+	ErrNoTunnel           = errors.New("no tunnel interface is available")
+	ErrInvalidState       = errors.New("candidate state does not allow this action")
+	ErrAddLimit           = errors.New("rolling hourly addition limit reached")
+	ErrNoWriter           = errors.New("AWGM rule writer is unavailable")
+	ErrSingboxUnavailable = errors.New("sing-box is unavailable")
 )
 
 // attempt is one in-flight decision. It stays authoritative only while its
@@ -95,6 +96,10 @@ type Engine struct {
 	captureGen      uint64 // поколение capture: растёт при пересоздании, гасит устаревшие pause/resume
 	captureRunning  bool
 	capturePaused   bool
+	wanPaused       bool
+	singboxPaused   bool
+	singboxDetail   string
+	pauseReason     string
 	wanFailures     int // подряд идущие неудачные WAN-проверки, под commitMu+mu
 	lastWAN         model.CheckEvidence
 	lastError       string
@@ -118,11 +123,10 @@ func New(deps Dependencies) *Engine {
 	return &Engine{deps: deps, active: map[string]*attempt{}}
 }
 
-// Start launches capture, the optional WAN monitor and the workers — but
-// only when the tunnel was chosen explicitly: an empty targetInterface means
-// the initial setup is not finished, so the engine stays idle (Status
-// reports setupRequired) while the HTTP API keeps serving the wizard.
-// It is idempotent.
+// Start launches dependency monitors, capture and workers only with an
+// explicitly selected tunnel. Without one, Status reports setupRequired while
+// the HTTP API serves the wizard. Capture also waits for the first running
+// sing-box status when that dependency is configured. Start is idempotent.
 func (e *Engine) Start(ctx context.Context) error {
 	if e.Running() {
 		return nil
@@ -149,11 +153,21 @@ func (e *Engine) Start(ctx context.Context) error {
 	e.stopCh = make(chan struct{})
 	e.queue = make(chan capture.Suspect, queueCapacity)
 	e.queued = make(map[string]struct{})
+	if e.deps.Singbox != nil {
+		e.singboxPaused = true
+		e.singboxDetail = "pending"
+		e.capturePaused = true
+		e.pauseReason = pauseReasonSingbox
+	}
 	e.startCaptureLocked(cfg.UDPEnabled)
+	e.running = true
+	if e.deps.Singbox != nil {
+		e.monitor.Add(1)
+		go e.superviseSingbox(e.baseCtx)
+	}
 	if cfg.WANMonitorEnabled {
 		e.startMonitorLocked()
 	}
-	e.running = true
 	for i := 0; i < workerCount; i++ {
 		e.workers.Add(1)
 		go e.worker()
@@ -225,9 +239,9 @@ func (e *Engine) Stop() {
 // PatchConfig persists a configuration merge patch and applies the
 // operational consequences: every in-flight decision is invalidated, a UDP
 // mode change rebuilds the capture and monitor changes start or stop the
-// periodic WAN check. Disabling the monitor while paused resumes the capture,
-// because a disabled monitor never pauses anything. The configuration store
-// itself already forces autoAdd off when tunnelProbe is off.
+// periodic WAN check. Disabling the WAN monitor clears only the WAN pause;
+// an unavailable sing-box keeps capture and active operations paused. The
+// configuration store itself already forces autoAdd off when tunnelProbe is off.
 //
 // Tunnel lifecycle (BACKLOG section 3): the engine runs only with an
 // explicitly chosen tunnel. empty->explicit starts it, explicit->empty stops
@@ -279,9 +293,9 @@ func (e *Engine) PatchConfig(data []byte) (config.Config, error) {
 			e.startMonitorLocked()
 		} else {
 			e.stopMonitorLocked()
-			// Монитор выключен — паузить нечему; первая удачная проверка
-			// больше не придёт, снимаем паузу без Start: capture
-			// пересоздаётся только в UDP-ветке выше.
+			e.wanPaused = false
+			// Монитор выключен — его причина паузы снята; capture запускается,
+			// только если sing-box тоже доступен.
 			e.resumeCaptureLocked("WAN monitor disabled")
 		}
 	}
@@ -517,7 +531,7 @@ func (e *Engine) process(suspect capture.Suspect, recheckState model.CandidateSt
 	}()
 
 	if e.paused() {
-		cand.LastError = "capture is paused because WAN is unavailable"
+		cand.LastError = "capture is paused"
 		return // paused capture must not create deferred work
 	}
 	cfg := e.deps.Config.Config()
@@ -657,6 +671,10 @@ func (e *Engine) debugf(format string, args ...any) {
 	e.logAt("DEBUG", format, args...)
 }
 
+func (e *Engine) warnf(format string, args ...any) {
+	e.logAt("WARN", format, args...)
+}
+
 func (e *Engine) errorf(format string, args ...any) {
 	e.logAt("ERROR", format, args...)
 }
@@ -673,6 +691,7 @@ type Status struct {
 	SetupRequired     bool                `json:"setupRequired"`
 	CaptureRunning    bool                `json:"captureActive"`
 	CapturePaused     bool                `json:"capturePaused"`
+	PauseReason       string              `json:"pauseReason,omitempty"`
 	Protocols         []string            `json:"protocols"`
 	UDPEnabled        bool                `json:"udpEnabled"`
 	TargetInterface   string              `json:"targetInterface,omitempty"`
@@ -694,6 +713,7 @@ func (e *Engine) Status() Status {
 		Running:         e.running,
 		CaptureRunning:  e.captureRunning,
 		CapturePaused:   e.capturePaused,
+		PauseReason:     e.pauseReason,
 		LastWAN:         e.lastWAN,
 		LastError:       e.lastError,
 		QueueDepth:      len(e.queue),

@@ -277,6 +277,9 @@ func (e *Engine) ClearHistory() error {
 // previous state with the error on the card; a retry completes the same
 // operation idempotently.
 func (e *Engine) Add(ctx context.Context, id string) error {
+	if err := e.singboxUnavailable(); err != nil {
+		return err
+	}
 	return e.userAction(ctx, id, "added", false, func(cand model.Candidate) (model.Candidate, string, bool, error) {
 		if cand.State == model.CandidateAdded {
 			return cand, "", false, nil // already routed: no second write
@@ -340,6 +343,9 @@ func (e *Engine) Dismiss(id string) error {
 // Delete forgets a candidate and removes an owned rule only if this module
 // added it. Idempotent: deleting an already removed candidate does nothing.
 func (e *Engine) Delete(ctx context.Context, id string) error {
+	if err := e.singboxUnavailable(); err != nil {
+		return err
+	}
 	return e.userAction(ctx, id, "removed", true, func(cand model.Candidate) (model.Candidate, string, bool, error) {
 		if cand.State == model.CandidateAdded {
 			if e.deps.Writer == nil {
@@ -385,6 +391,9 @@ func (e *Engine) Restore(id string) error {
 // always writes its outcome, so the store is never left with a card stuck in
 // checking because the UI closed.
 func (e *Engine) Recheck(ctx context.Context, id string) error {
+	if err := e.singboxUnavailable(); err != nil {
+		return err
+	}
 	if !e.Running() {
 		return ErrStopped
 	}

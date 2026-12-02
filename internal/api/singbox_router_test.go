@@ -448,6 +448,21 @@ func TestRouterSwitchMode_PolicyTun(t *testing.T) {
 	}
 }
 
+// Отказ при включённом AWGM Route виден в ответе, а не только в журнале:
+// переход асинхронный, и «ok» оставлял бы пользователя ждать.
+func TestRouterSwitchMode_RefusedWhileFircEnabled(t *testing.T) {
+	svc := &mockRouterSvc{settings: storage.SingboxRouterSettings{RoutingEngine: "firc"}}
+	h := newMockRouterHandler(svc)
+	rr := httptest.NewRecorder()
+	h.SwitchMode(rr, httptest.NewRequest(http.MethodPost, "/api/singbox/router/mode", strings.NewReader(`{"mode":"tproxy"}`)))
+	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "FIRC_ACTIVE") {
+		t.Fatalf("want 409 FIRC_ACTIVE, got %d %s", rr.Code, rr.Body.String())
+	}
+	if got := svc.switchedTarget(); got != "" {
+		t.Fatalf("переход запущен: %q", got)
+	}
+}
+
 func TestRouterSwitchMode_BadMode_Returns400(t *testing.T) {
 	svc := &mockRouterSvc{}
 	h := newMockRouterHandler(svc)

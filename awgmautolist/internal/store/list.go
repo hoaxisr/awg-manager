@@ -72,7 +72,7 @@ func decodeCursor(raw string, out any) error {
 	}
 	switch c := out.(type) {
 	case *candidateCursor:
-		if c.V != 1 || c.K != cursorKindCandidates {
+		if c.V != 2 || c.K != cursorKindCandidates {
 			return errors.New("invalid cursor: not a candidates cursor")
 		}
 	case *historyCursor:
@@ -123,12 +123,12 @@ func historyMatchesQuery(entry model.HistoryEntry, needle string) bool {
 }
 
 // candidateKeyAfter reports whether candidate sorts strictly after the cursor
-// key in the (FirstAt ASC, ID ASC) order.
+// key in the (FirstAt DESC, ID DESC) order.
 func candidateKeyAfter(candidate model.Candidate, cursor candidateCursor) bool {
 	if candidate.FirstAt.Equal(cursor.FA) {
-		return candidate.ID > cursor.ID
+		return candidate.ID < cursor.ID
 	}
-	return candidate.FirstAt.After(cursor.FA)
+	return candidate.FirstAt.Before(cursor.FA)
 }
 
 // historyKeyAfter reports whether the entry at the given append ordinal sorts
@@ -154,7 +154,7 @@ func (s *Store) CountCandidates(state string) int {
 }
 
 // ListCandidates returns one page of candidates filtered by state and q,
-// sorted by (FirstAt, ID), plus the total number of rows after the filters.
+// sorted newest first by (FirstAt DESC, ID DESC), plus the filtered total.
 // The query runs under the store lock and materializes only the filtered set,
 // never a full snapshot of the state.
 func (s *Store) ListCandidates(state, q, cursor string, limit int) (Page[model.Candidate], error) {
@@ -183,9 +183,9 @@ func (s *Store) ListCandidates(state, q, cursor string, limit int) (Page[model.C
 	}
 	sort.Slice(matched, func(i, j int) bool {
 		if matched[i].FirstAt.Equal(matched[j].FirstAt) {
-			return matched[i].ID < matched[j].ID
+			return matched[i].ID > matched[j].ID
 		}
-		return matched[i].FirstAt.Before(matched[j].FirstAt)
+		return matched[i].FirstAt.After(matched[j].FirstAt)
 	})
 
 	total := len(matched)
@@ -206,7 +206,7 @@ func (s *Store) ListCandidates(state, q, cursor string, limit int) (Page[model.C
 	page := Page[model.Candidate]{Items: items, Total: total, HasMore: end < len(matched)}
 	if page.HasMore && end > start {
 		last := items[len(items)-1]
-		page.NextCursor = encodeCursor(candidateCursor{V: 1, K: cursorKindCandidates, FA: last.FirstAt, ID: last.ID})
+		page.NextCursor = encodeCursor(candidateCursor{V: 2, K: cursorKindCandidates, FA: last.FirstAt, ID: last.ID})
 	}
 	return page, nil
 }

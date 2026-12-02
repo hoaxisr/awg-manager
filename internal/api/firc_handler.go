@@ -48,13 +48,10 @@ type FircHandler struct {
 	settingsStore       *storage.SettingsStore
 	bus                 *events.Bus
 	singboxConfigDir    string
-	onSelectEngine      func(selected bool)
 	onExtChanged        func(ext firc.ExtConfig)
 	startOtherEngine    func(ctx context.Context, engine string) error
 	stopOtherEngine     func(ctx context.Context, engine string) error
-	standbyOtherEngine  func(ctx context.Context, engine string) error
 	activateOtherEngine func(ctx context.Context, engine string) error
-	captureOtherEngine  func(ctx context.Context) (func(ctx context.Context) error, error)
 	integrationHooks    OtherEngineIntegrationHooks
 	v1TransportMu       sync.Mutex
 	v1TransportSocket   string
@@ -107,11 +104,6 @@ func (h *FircHandler) SetSingboxConfigDir(dir string) {
 	h.singboxConfigDir = dir
 }
 
-// SetOnSelectEngine sets a callback invoked when RoutingEngine is switched to or from "firc".
-func (h *FircHandler) SetOnSelectEngine(fn func(selected bool)) {
-	h.onSelectEngine = fn
-}
-
 // SetOnExtChanged sets a callback invoked when the AWGM FIRC extension config is updated.
 func (h *FircHandler) SetOnExtChanged(fn func(ext firc.ExtConfig)) {
 	h.onExtChanged = fn
@@ -123,20 +115,14 @@ func (h *FircHandler) SetOtherEngineLifecycle(startFn, stopFn func(ctx context.C
 	h.stopOtherEngine = stopFn
 }
 
-// SetOtherEngineRoutingHooks wires state-capture, standby-parking, and target-activation hooks
-// for transactional sing-box <-> firc engine switches.
-func (h *FircHandler) SetOtherEngineRoutingHooks(
-	captureFn func(ctx context.Context) (func(ctx context.Context) error, error),
-	standbyFn, activateFn func(ctx context.Context, engine string) error,
-) {
-	h.captureOtherEngine = captureFn
-	h.standbyOtherEngine = standbyFn
-	h.activateOtherEngine = activateFn
-}
-
 // SetInstaller wires the on-demand FIRC installer for install/uninstall endpoints.
 func (h *FircHandler) SetInstaller(inst *firc.OnDemandInstaller) {
 	h.installer = inst
+}
+
+// SetOtherEngineActivate wires the hook that brings sing-box routing back during recovery.
+func (h *FircHandler) SetOtherEngineActivate(fn func(ctx context.Context, engine string) error) {
+	h.activateOtherEngine = fn
 }
 
 // SetOtherEngineIntegrationHooks wires sing-box status, purge, and post-restore reload hooks.
@@ -208,44 +194,16 @@ func (h *FircHandler) buildEngineSwitchHooks() firc.EngineSwitchHooks {
 			})
 		}
 	}
-	if h.captureOtherEngine != nil {
-		override.CaptureState = h.captureOtherEngine
-	}
 	if h.startOtherEngine != nil {
 		override.StartTarget = h.startOtherEngine
 	}
 	if h.stopOtherEngine != nil {
 		override.StopEngine = h.stopOtherEngine
 	}
-	if h.standbyOtherEngine != nil {
-		override.ParkEngineForStandby = h.standbyOtherEngine
-	}
 	if h.activateOtherEngine != nil {
 		override.ActivateTarget = h.activateOtherEngine
 	}
-	if h.onSelectEngine != nil {
-		override.OnSwitched = func(fircSelected bool) {
-			h.onSelectEngine(fircSelected)
-		}
-	}
 	return override
-}
-
-// SwitchEngine executes a transactional routing engine switch via Operator.SwitchEngine.
-func (h *FircHandler) SwitchEngine(ctx context.Context, targetEngine string) error {
-	return h.SwitchEngineWithOptions(ctx, targetEngine, firc.EngineSwitchOptions{})
-}
-
-// SwitchEngineWithOptions executes a transactional routing engine switch with explicit
-// stop-vs-standby semantics.
-func (h *FircHandler) SwitchEngineWithOptions(ctx context.Context, targetEngine string, opts firc.EngineSwitchOptions) error {
-	if h.op == nil {
-		return http.ErrNotSupported
-	}
-	// Публикуем и на ошибке: сорванная смена движка оставляет метку
-	// восстановления, и её страница должна увидеть сразу.
-	defer h.publishFirc("engine-switch")
-	return h.op.SwitchEngineWithOptions(ctx, targetEngine, opts, h.buildEngineSwitchHooks())
 }
 
 // ReconcileRecovery executes a verified recovery reconciliation workflow via Operator.ReconcileRecovery.
@@ -261,9 +219,7 @@ func (h *FircHandler) ReconcileRecovery(ctx context.Context, preferredEngine str
 // fircEngineExitPaths — ручки, которыми при стороннем firc с движка FIRC уходят:
 // сам уход разрешён, остальное в них отказывает обработчик.
 var fircEngineExitPaths = map[string]bool{
-	"/api/firc/engine/switch": true,
-	"/api/firc/control":       true,
-	"/api/firc/settings":      true,
+	"/api/firc/control": true,
 }
 
 // writeForeignFirc отвечает отказом при стороннем firc или неизвестном владельце
@@ -277,6 +233,16 @@ func writeForeignFirc(w http.ResponseWriter, err error) bool {
 	default:
 		return false
 	}
+	return true
+}
+
+// writeSingboxActive отвечает отказом запуска при работающем sing-box. false —
+// err о другом.
+func writeSingboxActive(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, firc.ErrSingboxActive) {
+		return false
+	}
+	response.ErrorWithStatus(w, http.StatusConflict, "Работает sing-box. Остановите его, чтобы запустить AWGM Route, или оставайтесь на sing-box.", "SINGBOX_ACTIVE")
 	return true
 }
 
@@ -312,9 +278,7 @@ func (h *FircHandler) RegisterRoutes(mux *http.ServeMux, auth func(http.HandlerF
 	mux.HandleFunc("POST /api/firc/tunnels/normalize-source", guarded(h.handleNormalizeSource))
 	mux.HandleFunc("GET /api/firc/groups", guarded(h.handleGetGroups))
 	mux.HandleFunc("PUT /api/firc/groups", guarded(h.handlePutGroups))
-	mux.HandleFunc("POST /api/firc/migrate", guarded(h.handleMigrate))
 	mux.HandleFunc("GET /api/firc/migrate/state", guarded(h.handleGetMigrateState))
-	mux.HandleFunc("PUT /api/firc/migrate/state", guarded(h.handlePutMigrateState))
 	mux.HandleFunc("GET /api/firc/snapshots", guarded(h.handleListSnapshots))
 	mux.HandleFunc("POST /api/firc/snapshots", guarded(h.handleCreateSnapshot))
 	mux.HandleFunc("POST /api/firc/snapshots/restore", guarded(h.handleRestoreSnapshot))
@@ -332,7 +296,6 @@ func (h *FircHandler) RegisterRoutes(mux *http.ServeMux, auth func(http.HandlerF
 	mux.HandleFunc("POST /api/firc/autolist/probe", guarded(h.handleProbeAutolist))
 	mux.HandleFunc("POST /api/firc/autolist/candidate", guarded(h.handleAutolistCandidate))
 	mux.HandleFunc("POST /api/firc/autolist/address/dismiss", guarded(h.handleDismissAutolistAddress))
-	mux.HandleFunc("POST /api/firc/engine/switch", guarded(h.handleSwitchEngine))
 	mux.HandleFunc("POST /api/firc/engine/purge", guarded(h.handlePurgeEngine))
 	mux.HandleFunc("POST /api/firc/recovery/reconcile", guarded(h.handleReconcileRecovery))
 	mux.HandleFunc("POST /api/firc/recovery/clear", guarded(h.handleClearRecovery))
@@ -361,17 +324,23 @@ func (h *FircHandler) isExplicitlyUnselected() bool {
 	return h.settingsStore != nil && !h.isSelected()
 }
 
+// unselectedStatus — статус при невыбранном AWGM Route: IPC не трогается, но
+// демон виден по процессу, иначе его не остановить из панели. Чужой или
+// неизвестного владельца своим не показывается.
+func (h *FircHandler) unselectedStatus() firc.Status {
+	st := h.op.GetOfflineStatus(false)
+	st.Running = h.op.CheckNotForeign() == nil && h.op.DaemonProcessAlive()
+	return st
+}
+
 func (h *FircHandler) rejectNotSelected(w http.ResponseWriter) {
 	response.ErrorWithStatus(w, http.StatusConflict, "AWGM Route engine is not selected", "FIRC_NOT_SELECTED")
 }
 
-// rejectFircRuntimeMissing — смена ядра на AWGM Route без рантайма. Без проверки
-// смена доходила до запуска кандидата и падала на «fircd binary missing»; как и
-// миграция с восстановлением снимка, отказываем до любых изменений.
-func (h *FircHandler) rejectFircRuntimeMissing(w http.ResponseWriter, target string) bool {
-	if !strings.EqualFold(strings.TrimSpace(target), "firc") {
-		return false
-	}
+// rejectFircRuntimeMissing — запуск AWGM Route без рантайма. Без проверки он
+// доходил до старта демона и падал на «fircd binary missing»; отказываем до
+// любых изменений.
+func (h *FircHandler) rejectFircRuntimeMissing(w http.ResponseWriter) bool {
 	if writeForeignFirc(w, h.op.CheckNotForeign()) {
 		return true
 	}
@@ -401,7 +370,7 @@ func (h *FircHandler) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.isExplicitlyUnselected() {
-		response.Success(w, h.op.GetOfflineStatus(false))
+		response.Success(w, h.unselectedStatus())
 		return
 	}
 	st := h.op.GetStatus(r.Context(), h.isSelected())
@@ -620,7 +589,7 @@ func (h *FircHandler) handleUninstall(w http.ResponseWriter, r *http.Request) {
 }
 
 type fircControlRequest struct {
-	Action string `json:"action"` // "start" | "stop" | "reload" | "select"
+	Action string `json:"action"` // "start" | "stop" | "reload" | "clear_recovery" | "reconcile_recovery"
 	Engine string `json:"engine,omitempty"`
 }
 
@@ -638,36 +607,42 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 	// Остановку выбранного движка проверяет оператор: при неизвестном владельце
 	// свой рантайм останавливается как обычно.
 	stopOwn := action == "stop" && !h.isExplicitlyUnselected()
-	if action != "select" && !stopOwn && h.rejectForeign(w) {
+	if !stopOwn && h.rejectForeign(w) {
 		return
 	}
 	switch action {
 	case "start":
-		if h.isExplicitlyUnselected() {
-			h.rejectNotSelected(w)
+		if h.rejectFircRuntimeMissing(w) {
 			return
 		}
-		if err := h.op.StartByUser(r.Context()); err != nil {
-			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "START_FAILED")
+		if err := h.op.Enable(r.Context(), h.buildEngineSwitchHooks()); err != nil {
+			switch {
+			case writeSingboxActive(w, err):
+			case errors.Is(err, uplink.ErrConflict):
+				response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "UPLINK_POLICY_CONFLICT")
+			case !writeForeignFirc(w, err):
+				response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "START_FAILED")
+			}
+			h.publishEngineInvalidations("control-start")
 			return
 		}
-		h.publishFirc("control-start")
+		h.publishEngineInvalidations("control-start")
 	case "stop":
-		if err := h.op.StopByUser(r.Context()); err != nil {
+		err := h.op.Disable(r.Context(), h.buildEngineSwitchHooks())
+		h.publishEngineInvalidations("control-stop")
+		if err != nil {
 			if writeForeignFirc(w, err) {
 				return
 			}
 			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "STOP_FAILED")
 			return
 		}
-		if h.isExplicitlyUnselected() {
-			h.op.CleanupPoolRejectBarrier(r.Context())
-		}
-		h.publishFirc("control-stop")
 	case "reload":
 		if h.op.IsRecoveryRequired() {
 			if _, err := h.ReconcileRecovery(r.Context(), "firc"); err != nil {
-				response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+				if !writeSingboxActive(w, err) {
+					response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+				}
 				return
 			}
 		} else {
@@ -675,39 +650,32 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 				h.rejectNotSelected(w)
 				return
 			}
-			if err := h.op.Reload(); err != nil {
-				response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RELOAD_FAILED")
+			err := h.op.Restart(r.Context(), h.buildEngineSwitchHooks())
+			h.publishFirc("control-reload")
+			if err != nil {
+				switch {
+				case errors.Is(err, firc.ErrNotSelected):
+					h.rejectNotSelected(w)
+				case !writeForeignFirc(w, err):
+					response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RELOAD_FAILED")
+				}
 				return
 			}
-			h.publishFirc("control-reload")
 		}
 	case "clear_recovery", "reconcile_recovery":
 		if _, err := h.ReconcileRecovery(r.Context(), strings.TrimSpace(req.Engine)); err != nil {
-			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
-			return
-		}
-	case "select":
-		target := strings.TrimSpace(req.Engine)
-		if target == "" {
-			target = "firc"
-		}
-		if err := h.SwitchEngineWithOptions(firc.WithTurnOff(r.Context()), target, firc.EngineSwitchOptions{
-			AuthorizeDisabledStart: strings.EqualFold(target, "firc"),
-		}); err != nil {
-			if writeForeignFirc(w, err) {
-				return
+			if !writeSingboxActive(w, err) {
+				response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
 			}
-			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "SWITCH_ENGINE_FAILED")
 			return
 		}
 	default:
 		response.ErrorWithStatus(w, http.StatusBadRequest, "unsupported action: "+action, "BAD_REQUEST")
 		return
 	}
-	// select/reconcile публикуют сами (SwitchEngineWithOptions,
-	// ReconcileRecovery) — второй подсказки здесь не шлём.
+	// start/stop/reconcile публикуют сами — второй подсказки здесь не шлём.
 	if h.isExplicitlyUnselected() {
-		response.Success(w, h.op.GetOfflineStatus(false))
+		response.Success(w, h.unselectedStatus())
 		return
 	}
 	response.Success(w, h.op.GetStatus(r.Context(), h.isSelected()))
@@ -1230,149 +1198,6 @@ func (h *FircHandler) handlePutGroups(w http.ResponseWriter, r *http.Request) {
 	response.Success(w, updated)
 }
 
-func (h *FircHandler) handleMigrate(w http.ResponseWriter, r *http.Request) {
-	if h.op == nil {
-		response.ErrorWithStatus(w, http.StatusServiceUnavailable, "firc operator not initialized", "UNAVAILABLE")
-		return
-	}
-	if h.singboxConfigDir == "" {
-		response.ErrorWithStatus(w, http.StatusBadRequest, "sing-box config directory not configured", "BAD_REQUEST")
-		return
-	}
-	dryRun := r.URL.Query().Get("dry_run") == "1" || strings.EqualFold(r.URL.Query().Get("dry_run"), "true")
-	var reqBody struct {
-		DryRun      bool `json:"dry_run"`
-		DryRunCamel bool `json:"dryRun"`
-		firc.MigrationOptions
-	}
-	if rs := strings.TrimSpace(r.URL.Query().Get("router_source")); rs != "" {
-		reqBody.RouterSource = rs
-	}
-	var opts *firc.MigrationOptions
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil && err != io.EOF {
-			response.ErrorWithStatus(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
-			return
-		}
-		if reqBody.DryRun || reqBody.DryRunCamel {
-			dryRun = true
-		}
-	}
-	if reqBody.RouterSource != "" ||
-		reqBody.IncludeTunnels != nil || reqBody.IncludeSubscriptions != nil ||
-		reqBody.IncludeGroups != nil || reqBody.IncludeClientRoutes != nil ||
-		reqBody.IncludeFakeIPConfig != nil || reqBody.SelectedTunnelIDs != nil ||
-		reqBody.SelectedGroupIDs != nil || reqBody.PostSingboxAction != "" {
-		opts = &reqBody.MigrationOptions
-	}
-	if opts != nil {
-		postAction := strings.ToLower(strings.TrimSpace(opts.PostSingboxAction))
-		if !dryRun && (postAction == "switch_standby" || postAction == "switch_and_stop" || postAction == "switch_and_uninstall") {
-			if rerr := h.op.CheckRuntimeInstalledForSwitch(); rerr != nil {
-				response.ErrorWithStatus(w, http.StatusConflict, rerr.Error(), "FIRC_RUNTIME_NOT_INSTALLED")
-				return
-			}
-		}
-	}
-	var (
-		res *firc.MigrationResult
-		err error
-	)
-	if dryRun {
-		res, err = h.op.PreviewFromSingboxWithOptions(h.singboxConfigDir, opts)
-	} else {
-		res, err = h.op.MigrateFromSingboxWithOptions(r.Context(), h.singboxConfigDir, opts)
-		if err == nil && res != nil {
-			res.ConfigMigrated = true
-			res.FircStarted = h.op.IsRunning(r.Context())
-			if opts != nil {
-				switch strings.ToLower(strings.TrimSpace(opts.PostSingboxAction)) {
-				case "switch_standby":
-					if serr := h.SwitchEngineWithOptions(r.Context(), "firc", firc.EngineSwitchOptions{
-						SingboxStandby:         true,
-						AuthorizeDisabledStart: true,
-					}); serr != nil {
-						res.PostActionError = serr.Error()
-						res.SwitchError = serr.Error()
-						res.FircStarted = h.op.IsRunning(r.Context())
-						if !res.FircStarted || strings.Contains(serr.Error(), "firc candidate start failed") {
-							res.StartError = serr.Error()
-						}
-						res.EngineSwitched = false
-						res.RecoveryRequired = h.op.IsRecoveryRequired()
-					} else {
-						res.FircStarted = true
-						res.EngineSwitched = true
-						res.PostActionApplied = "switch_standby"
-						h.op.RecordMigrationPostAction("switch_standby")
-					}
-				case "switch_and_stop":
-					if serr := h.SwitchEngineWithOptions(r.Context(), "firc", firc.EngineSwitchOptions{
-						SingboxStandby:         false,
-						AuthorizeDisabledStart: true,
-					}); serr != nil {
-						res.PostActionError = serr.Error()
-						res.SwitchError = serr.Error()
-						res.FircStarted = h.op.IsRunning(r.Context())
-						if !res.FircStarted || strings.Contains(serr.Error(), "firc candidate start failed") {
-							res.StartError = serr.Error()
-						}
-						res.EngineSwitched = false
-						res.RecoveryRequired = h.op.IsRecoveryRequired()
-					} else {
-						res.FircStarted = true
-						res.EngineSwitched = true
-						res.PostActionApplied = "switch_and_stop"
-						h.op.RecordMigrationPostAction("switch_and_stop")
-					}
-				case "switch_and_uninstall":
-					if serr := h.SwitchEngineWithOptions(r.Context(), "firc", firc.EngineSwitchOptions{
-						SingboxStandby:         false,
-						AuthorizeDisabledStart: true,
-					}); serr != nil {
-						res.PostActionError = serr.Error()
-						res.SwitchError = serr.Error()
-						res.FircStarted = h.op.IsRunning(r.Context())
-						if !res.FircStarted || strings.Contains(serr.Error(), "firc candidate start failed") {
-							res.StartError = serr.Error()
-						}
-						res.EngineSwitched = false
-						res.RecoveryRequired = h.op.IsRecoveryRequired()
-					} else {
-						res.FircStarted = true
-						res.EngineSwitched = true
-						purgeRes, perr := h.op.PurgeSingboxAndTunnels(
-							r.Context(),
-							h.singboxConfigDir,
-							"firc",
-							res.SnapshotCreated,
-							firc.EnginePurgeHooks{PurgeSingbox: h.integrationHooks.PurgeSingbox},
-						)
-						if perr != nil {
-							res.PostActionError = perr.Error()
-							res.RecoveryRequired = h.op.IsRecoveryRequired()
-						} else {
-							res.RemovedEngine = purgeRes
-							res.PostActionApplied = "switch_and_uninstall"
-							h.op.RecordMigrationPostAction("switch_and_uninstall")
-							h.publishEngineInvalidations("purge-singbox")
-						}
-					}
-				case "keep_current":
-					res.PostActionApplied = "keep_current"
-					res.EngineSwitched = false
-					h.op.RecordMigrationPostAction("keep_current")
-				}
-			}
-		}
-	}
-	if err != nil {
-		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "MIGRATE_FAILED")
-		return
-	}
-	response.Success(w, res)
-}
-
 func (h *FircHandler) handleGetEvents(w http.ResponseWriter, r *http.Request) {
 	if h.op == nil {
 		response.ErrorWithStatus(w, http.StatusServiceUnavailable, "firc operator not initialized", "UNAVAILABLE")
@@ -1424,39 +1249,6 @@ func (h *FircHandler) handlePutSettings(w http.ResponseWriter, r *http.Request) 
 		response.ErrorWithStatus(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
 		return
 	}
-	if eng, ok := payload["routingEngine"].(string); ok && strings.TrimSpace(eng) != "" {
-		delete(payload, "routingEngine")
-		if h.rejectFircRuntimeMissing(w, eng) {
-			return
-		}
-		if err := h.SwitchEngineWithOptions(firc.WithTurnOff(r.Context()), eng, firc.EngineSwitchOptions{
-			AuthorizeDisabledStart: strings.EqualFold(strings.TrimSpace(eng), "firc"),
-		}); err != nil {
-			if writeForeignFirc(w, err) {
-				return
-			}
-			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "SWITCH_ENGINE_FAILED")
-			return
-		}
-	} else if sel, ok := payload["selected"].(bool); ok {
-		delete(payload, "selected")
-		targetEngine := "sing-box"
-		if sel {
-			targetEngine = "firc"
-		}
-		if h.rejectFircRuntimeMissing(w, targetEngine) {
-			return
-		}
-		if err := h.SwitchEngineWithOptions(firc.WithTurnOff(r.Context()), targetEngine, firc.EngineSwitchOptions{
-			AuthorizeDisabledStart: sel,
-		}); err != nil {
-			if writeForeignFirc(w, err) {
-				return
-			}
-			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "SWITCH_ENGINE_FAILED")
-			return
-		}
-	}
 	if len(payload) == 0 {
 		response.Success(w, map[string]interface{}{
 			"selected": h.isSelected(),
@@ -1481,51 +1273,6 @@ func (h *FircHandler) handlePutSettings(w http.ResponseWriter, r *http.Request) 
 	}
 	h.publishFirc("settings-updated")
 	response.Success(w, res)
-}
-
-func (h *FircHandler) handleSwitchEngine(w http.ResponseWriter, r *http.Request) {
-	if h.op == nil {
-		response.ErrorWithStatus(w, http.StatusServiceUnavailable, "firc operator not initialized", "UNAVAILABLE")
-		return
-	}
-	var req struct {
-		Engine         string `json:"engine"`
-		RoutingEngine  string `json:"routingEngine"`
-		SingboxStandby bool   `json:"singboxStandby,omitempty"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		response.ErrorWithStatus(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
-		return
-	}
-	target := strings.TrimSpace(req.Engine)
-	if target == "" {
-		target = strings.TrimSpace(req.RoutingEngine)
-	}
-	if target == "" {
-		response.ErrorWithStatus(w, http.StatusBadRequest, "engine is required", "BAD_REQUEST")
-		return
-	}
-	if h.rejectFircRuntimeMissing(w, target) {
-		return
-	}
-	if err := h.SwitchEngineWithOptions(firc.WithTurnOff(r.Context()), target, firc.EngineSwitchOptions{
-		SingboxStandby:         req.SingboxStandby,
-		AuthorizeDisabledStart: strings.EqualFold(target, "firc"),
-	}); err != nil {
-		if errors.Is(err, uplink.ErrConflict) {
-			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "UPLINK_POLICY_CONFLICT")
-			return
-		}
-		if writeForeignFirc(w, err) {
-			return
-		}
-		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "SWITCH_ENGINE_FAILED")
-		return
-	}
-	response.Success(w, map[string]interface{}{
-		"routingEngine": target,
-		"selected":      h.isSelected(),
-	})
 }
 
 type fircRecoveryRequest struct {
@@ -1567,7 +1314,9 @@ func (h *FircHandler) handleReconcileRecovery(w http.ResponseWriter, r *http.Req
 	}
 	report, err := h.ReconcileRecovery(r.Context(), target)
 	if err != nil {
-		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+		if !writeSingboxActive(w, err) {
+			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+		}
 		return
 	}
 	response.Success(w, map[string]interface{}{
@@ -1628,7 +1377,9 @@ func (h *FircHandler) handleClearRecovery(w http.ResponseWriter, r *http.Request
 	}
 	report, err := h.ReconcileRecovery(r.Context(), target)
 	if err != nil {
-		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+		if !writeSingboxActive(w, err) {
+			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
+		}
 		return
 	}
 	response.Success(w, map[string]interface{}{
@@ -2914,17 +2665,12 @@ func (h *FircHandler) handleGetMigrateState(w http.ResponseWriter, r *http.Reque
 	}
 	var st firc.Status
 	if h.isExplicitlyUnselected() {
-		st = h.op.GetOfflineStatus(false)
+		st = h.unselectedStatus()
 	} else {
 		st = h.op.GetStatus(r.Context(), h.isSelected())
 	}
 	fircInstalled := h.op.ValidateBinaries() == nil
-	wiz := h.op.LoadMigrationWizardState()
 	snapshots, _ := h.op.ListSystemSnapshots()
-	var fwdPreview *firc.MigrationResult
-	if h.singboxConfigDir != "" {
-		fwdPreview, _ = h.op.PreviewFromSingboxWithOptions(h.singboxConfigDir, nil)
-	}
 
 	sbRunning := false
 	if h.integrationHooks.IsSingboxRunning != nil {
@@ -2937,19 +2683,11 @@ func (h *FircHandler) handleGetMigrateState(w http.ResponseWriter, r *http.Reque
 	var sbTunnelsCount, sbSubsCount int
 	if h.integrationHooks.GetSingboxCounts != nil {
 		sbTunnelsCount, sbSubsCount = h.integrationHooks.GetSingboxCounts()
-	} else if fwdPreview != nil {
-		sbTunnelsCount = len(fwdPreview.Tunnels)
-		sbSubsCount = fwdPreview.SubscriptionsMigrated
 	}
 	fircTunnelsList, _ := h.op.LoadTunnelsFile()
 	fircGroupsList, _ := h.op.LoadGroupsFile()
 
-	hasMigratableSingbox := fwdPreview != nil && (len(fwdPreview.Tunnels) > 0 || len(fwdPreview.Groups) > 0)
-	shouldShowPopup := st.FircdInstalled && !wiz.DismissedAutoPopup && wiz.LastMigratedAt == 0 && hasMigratableSingbox
-
 	response.Success(w, firc.MigrationOverviewResponse{
-		ShouldShowPopup:           shouldShowPopup,
-		WizardState:               wiz,
 		ActiveEngine:              h.currentEngine(),
 		FircRunning:               st.Running,
 		FircInstalled:             fircInstalled,
@@ -2960,36 +2698,7 @@ func (h *FircHandler) handleGetMigrateState(w http.ResponseWriter, r *http.Reque
 		FircTunnelsCount:          len(fircTunnelsList),
 		FircGroupsCount:           len(fircGroupsList),
 		Snapshots:                 snapshots,
-		ForwardPreview:            fwdPreview,
 	})
-}
-
-func (h *FircHandler) handlePutMigrateState(w http.ResponseWriter, r *http.Request) {
-	if h.op == nil {
-		response.ErrorWithStatus(w, http.StatusServiceUnavailable, "firc operator not initialized", "UNAVAILABLE")
-		return
-	}
-	var req struct {
-		DismissedAutoPopup *bool `json:"dismissedAutoPopup"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		response.ErrorWithStatus(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
-		return
-	}
-	wiz := h.op.LoadMigrationWizardState()
-	if req.DismissedAutoPopup != nil {
-		wiz.DismissedAutoPopup = *req.DismissedAutoPopup
-		if wiz.DismissedAutoPopup {
-			wiz.DismissedAt = 1
-		} else {
-			wiz.DismissedAt = 0
-		}
-	}
-	if err := h.op.SaveMigrationWizardState(wiz); err != nil {
-		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "SAVE_WIZARD_STATE_FAILED")
-		return
-	}
-	response.Success(w, wiz)
 }
 
 func (h *FircHandler) handlePurgeEngine(w http.ResponseWriter, r *http.Request) {
@@ -3099,30 +2808,25 @@ func (h *FircHandler) handleRestoreSnapshot(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		ID           string `json:"id"`
-		SwitchEngine *bool  `json:"switchEngine"`
+		ID string `json:"id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.ID) == "" {
 		response.ErrorWithStatus(w, http.StatusBadRequest, "snapshot id is required", "BAD_REQUEST")
 		return
 	}
-	wantSwitch := req.SwitchEngine == nil || *req.SwitchEngine
-	if wantSwitch {
-		if snapMeta, mErr := h.op.GetSystemSnapshotMeta(req.ID); mErr == nil && snapMeta != nil {
-			targetEng := strings.ToLower(strings.TrimSpace(snapMeta.ActiveEngine))
-			if targetEng == "firc" {
-				if rerr := h.op.CheckRuntimeInstalledForSwitch(); rerr != nil {
-					response.ErrorWithStatus(w, http.StatusConflict, rerr.Error(), "FIRC_RUNTIME_NOT_INSTALLED")
-					return
-				}
-			} else if targetEng == "sing-box" && h.integrationHooks.IsSingboxInstalled != nil && !h.integrationHooks.IsSingboxInstalled() {
-				response.ErrorWithStatus(w, http.StatusConflict, "Бинарный файл Sing-box не установлен. Установите Sing-box перед восстановлением этого снимка.", "SINGBOX_NOT_INSTALLED")
-				return
-			}
+	// Копия возвращает файлы, но не переключает движок и ничего не запускает:
+	// выбор и запреты запуска остаются текущими.
+	var keep *storage.Settings
+	if h.settingsStore != nil {
+		cur, err := h.settingsStore.Get()
+		if err != nil {
+			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RESTORE_SNAPSHOT_FAILED")
+			return
 		}
+		cp := *cur
+		keep = &cp
 	}
-	preRestoreEngine := h.currentEngine()
-	meta, rollbackFiles, err := h.op.RestoreSystemSnapshotWithRollback(r.Context(), req.ID, h.singboxConfigDir, wantSwitch)
+	meta, err := h.op.RestoreSystemSnapshot(r.Context(), req.ID, h.singboxConfigDir)
 	if err != nil {
 		if errors.Is(err, firc.ErrSingboxValidatorUnavailable) {
 			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "SINGBOX_NOT_INSTALLED")
@@ -3131,46 +2835,21 @@ func (h *FircHandler) handleRestoreSnapshot(w http.ResponseWriter, r *http.Reque
 		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RESTORE_SNAPSHOT_FAILED")
 		return
 	}
-	h.runPostRestoreSync(r.Context(), true, true)
-	if wantSwitch && meta != nil && strings.TrimSpace(meta.ActiveEngine) != "" {
-		targetEng := strings.TrimSpace(meta.ActiveEngine)
-		hooks := h.buildEngineSwitchHooks()
-		if preRestoreEngine != "" && !strings.EqualFold(preRestoreEngine, targetEng) {
-			// RestoreSystemSnapshotWithRollback wrote settings.json from the snapshot before
-			// validating/starting targetEng. Keep stored engine aligned with the still-running
-			// preRestoreEngine until SwitchEngineWithOptions commits targetEng so Phase R3
-			// (e.g. ResumeFromExternalEngine) never fails with ErrExternalRoutingEngineActive.
-			if hooks.CommitSettings != nil {
-				_ = hooks.CommitSettings(r.Context(), preRestoreEngine)
-			}
-			hooks.GetCurrentEngine = func(context.Context) (string, error) {
-				return preRestoreEngine, nil
-			}
-		} else if preRestoreEngine != "" {
-			hooks.GetCurrentEngine = func(context.Context) (string, error) {
-				return preRestoreEngine, nil
-			}
+	if keep != nil {
+		_, err := h.settingsStore.Load()
+		if err == nil {
+			err = h.settingsStore.Update(func(st *storage.Settings) error {
+				st.SingboxRouter.RoutingEngine = keep.SingboxRouter.RoutingEngine
+				st.SingboxStoppedByEngine = keep.SingboxStoppedByEngine
+				st.SingboxManuallyStopped = keep.SingboxManuallyStopped
+				return nil
+			})
 		}
-		if serr := h.op.SwitchEngineWithOptions(r.Context(), targetEng, firc.EngineSwitchOptions{
-			AuthorizeDisabledStart: strings.EqualFold(targetEng, "firc"),
-		}, hooks); serr != nil {
-			meta.PostActionError = serr.Error()
-			if !h.op.IsRecoveryRequired() && rollbackFiles != nil {
-				if rbErr := rollbackFiles(r.Context()); rbErr != nil {
-					meta.PostActionError = fmt.Sprintf("%s; rollback pre-restore files failed: %v", serr.Error(), rbErr)
-				} else {
-					h.runPostRestoreSync(r.Context(), true, true)
-					if hooks.ActivateTarget != nil {
-						_ = hooks.ActivateTarget(r.Context(), preRestoreEngine)
-					}
-				}
-			}
-			meta.RecoveryRequired = h.op.IsRecoveryRequired()
-		} else {
-			meta.PostActionApplied = "switch_to_" + targetEng
-			h.op.RecordMigrationPostAction(meta.PostActionApplied)
+		if err != nil {
+			meta.PostActionError = fmt.Sprintf("restore routing engine selection: %v", err)
 		}
 	}
+	h.runPostRestoreSync(r.Context(), true, true)
 	h.publishEngineInvalidations("snapshot-restore")
 	response.Success(w, meta)
 }

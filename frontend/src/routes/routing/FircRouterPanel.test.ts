@@ -46,6 +46,5 @@ describe('вкладка FIRC при стороннем firc', () => {
 		render(FircRouterPanel);
 		expect(screen.getByText(m.firc_foreign_conflict())).toBeInTheDocument();
 		expect(screen.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual([m.firc_foreign_leave()]);
-		expect(screen.queryByText(m.firc_router_make_active())).not.toBeInTheDocument();
 	});
 });
