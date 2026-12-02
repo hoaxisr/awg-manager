@@ -55,6 +55,14 @@ type WarpTunnelOps struct {
 	// (`awg set <iface> listen-port 0`), чтобы сбросить блокировку ТСПУ
 	// по паре (IP клиента, исходный UDP-порт). В тестах подменяется.
 	RotateKernelPort func(ctx context.Context, iface string) error
+	// ProtonKey — открытый ключ подключённой учётной записи ProtonVPN ("" — нет).
+	ProtonKey func() string
+}
+
+// isProtonKey — туннель с локальным ключом pub работает на учётной записи ProtonVPN.
+func (o *WarpTunnelOps) isProtonKey(pub string) bool {
+	pub = strings.TrimSpace(pub)
+	return pub != "" && o.ProtonKey != nil && pub == o.ProtonKey()
 }
 
 func (o *WarpTunnelOps) supportsASC3() bool {
@@ -135,6 +143,7 @@ func (o *WarpTunnelOps) managedRef(ctx context.Context, t *storage.AWGTunnel) (w
 		LocalPublicKey: pub,
 		PeerPublicKey:  t.Peer.PublicKey,
 		IsWarp:         strings.TrimSpace(t.Peer.PublicKey) == warpscout.WarpPeerPublicKey,
+		IsProton:       o.isProtonKey(pub),
 	}
 	if reason := managedProtectReason(t); reason != "" {
 		ref.Protected, ref.ProtectReason = true, reason
@@ -195,6 +204,7 @@ func (o *WarpTunnelOps) systemRef(t *ndms.SystemWireguardTunnel) warpscout.Tunne
 		Mode: warpscout.TargetSystem, ID: t.ID, Name: t.Description, Iface: t.InterfaceName,
 		AddressV4:      bareIPv4(t.Address),
 		LocalPublicKey: strings.TrimSpace(t.PublicKey),
+		IsProton:       o.isProtonKey(t.PublicKey),
 		Running:        t.Status == "up",
 	}
 	if ref.Name == "" {
@@ -890,7 +900,11 @@ func (o *WarpTunnelOps) SwapEndpoint(ctx context.Context, mode warpscout.TargetM
 	if ref.Protected {
 		return fmt.Errorf("%w: %s", warpscout.ErrProtected, ref.ProtectReason)
 	}
-	if !ref.IsWarp {
+	// Ключ сервера меняется только у туннеля Proton; endpoint WARP — только у WARP.
+	if opts.PeerPublicKey != "" && !ref.IsProton {
+		return warpscout.ErrNotProton
+	}
+	if opts.PeerPublicKey == "" && !ref.IsWarp {
 		return warpscout.ErrNotWarp
 	}
 	switch mode {
@@ -1077,7 +1091,8 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 	allowAWG31 := (existing.Backend != "nativewg" && o.supportsKernelAWG31()) || (existing.Backend == "nativewg" && o.supportsASC3())
 	desiredObf := desiredWarpObfuscation(existing.Interface.AWGObfuscation, opts, allowAWG3, allowAWG31)
 	desiredKA := desiredKAFor(existing.Peer.PersistentKeepalive, existing.Backend)
-	epChanged := existing.Peer.Endpoint != endpoint
+	epChanged := existing.Peer.Endpoint != endpoint ||
+		(opts.PeerPublicKey != "" && existing.Peer.PublicKey != opts.PeerPublicKey)
 	obfChanged := existing.Interface.AWGObfuscation != desiredObf
 	kaChanged := existing.Peer.PersistentKeepalive != desiredKA
 	cfgChanged := obfChanged || kaChanged
@@ -1086,6 +1101,9 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 		if _, err := o.Tunnels.EditTunnelWith(ctx, id, func(cur storage.AWGTunnel) (storage.AWGTunnel, error) {
 			peer := cur.Peer
 			peer.Endpoint = endpoint
+			if opts.PeerPublicKey != "" {
+				peer.PublicKey = opts.PeerPublicKey
+			}
 			peer.PersistentKeepalive = desiredKAFor(cur.Peer.PersistentKeepalive, cur.Backend)
 			curAllowAWG3 := cur.Backend != "nativewg" || o.supportsASC3()
 			curAllowAWG31 := (cur.Backend != "nativewg" && o.supportsKernelAWG31()) || (cur.Backend == "nativewg" && o.supportsASC3())
@@ -1202,6 +1220,11 @@ func (o *WarpTunnelOps) swapSystem(ctx context.Context, id string, ref *warpscou
 	}
 	if !present {
 		return fmt.Errorf("интерфейс %s не найден в NDMS", id)
+	}
+	if opts.PeerPublicKey != "" {
+		// Туннели Proton создаются только Native/Kernel; замену пира в
+		// системном интерфейсе не поддерживаем.
+		return fmt.Errorf("%w: смена сервера ProtonVPN в системном туннеле не поддерживается", warpscout.ErrInvalidInput)
 	}
 	if opts.Protocol == "" {
 		return o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)

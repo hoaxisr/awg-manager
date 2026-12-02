@@ -260,10 +260,19 @@ func (s *Service) recordSwapResult(ctx context.Context, id string, now time.Time
 }
 
 func evaluate(tr TraceResult, err error, f Filters) (reason string, coloBad bool) {
+	return evaluateFor(tr, err, f, false)
+}
+
+// evaluateFor — evaluate; proton: колокейшн Cloudflare и признак warp у
+// туннеля Proton не значат ничего, страна выхода — значит.
+func evaluateFor(tr TraceResult, err error, f Filters, proton bool) (reason string, coloBad bool) {
 	if err != nil {
 		return "нет связи через туннель: " + err.Error(), false
 	}
 	for _, c := range f.ExcludeColos {
+		if proton {
+			break
+		}
 		if strings.EqualFold(c, tr.Colo) {
 			return "узел переехал в запрещённый колокейшн " + tr.Colo, true
 		}
@@ -280,7 +289,7 @@ func evaluate(tr TraceResult, err error, f Filters) (reason string, coloBad bool
 			return "страна выхода " + tr.Loc + " не из разрешённых", true
 		}
 	}
-	if tr.Warp != "" && tr.Warp != "on" && tr.Warp != "plus" {
+	if !proton && tr.Warp != "" && tr.Warp != "on" && tr.Warp != "plus" {
 		return "трафик идёт мимо WARP (warp=" + tr.Warp + ")", false
 	}
 	if f.MaxRTTMs > 0 && tr.LatencyMs > f.MaxRTTMs {
@@ -291,7 +300,14 @@ func evaluate(tr TraceResult, err error, f Filters) (reason string, coloBad bool
 
 func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 	now := s.d.Now()
-	if s.d.Store.Account() == nil {
+	proton := p.Provider == ProviderProton
+	if proton && s.d.Store.Proton() == nil {
+		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
+			ws.State, ws.Message, ws.LastCheck = WatchNoAccount, "подключите ProtonVPN", now
+		})
+		return
+	}
+	if !proton && s.d.Store.Account() == nil {
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
 			ws.State, ws.Message, ws.LastCheck = WatchNoAccount, "зарегистрируйте учётную запись WARP", now
 		})
@@ -316,7 +332,11 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 		})
 		return
 	}
-	if err := checkTarget(ref); err != nil {
+	check := checkTarget
+	if proton {
+		check = checkProtonTarget
+	}
+	if err := check(ref); err != nil {
 		state := WatchNotWarp
 		if errors.Is(err, ErrProtected) {
 			state = WatchProtected
@@ -343,8 +363,11 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 		return
 	}
 
+	if proton {
+		s.protonMaintain(ctx, ref.ViaIface)
+	}
 	tr, terr := s.d.Prober.Trace(ctx, ref.Iface)
-	reason, coloBad := evaluate(tr, terr, p.Filters)
+	reason, coloBad := evaluateFor(tr, terr, p.Filters, proton)
 	if reason != "" && coloBad {
 		// Колокейшн мог мигнуть на одном запросе — подтверждаем вторым.
 		select {
@@ -353,7 +376,7 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 		case <-time.After(colorecheckDelay):
 		}
 		tr2, terr2 := s.d.Prober.Trace(ctx, ref.Iface)
-		if r2, bad2 := evaluate(tr2, terr2, p.Filters); r2 == "" || !bad2 {
+		if r2, bad2 := evaluateFor(tr2, terr2, p.Filters, proton); r2 == "" || !bad2 {
 			reason, coloBad, tr, terr = r2, false, tr2, terr2
 		}
 	}
@@ -385,6 +408,10 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 		return
 	}
 	if now.Before(st.nextSwap) {
+		return
+	}
+	if proton {
+		s.swapProton(ctx, p, ref, reason, st)
 		return
 	}
 	s.swap(ctx, p, ref, reason, st)

@@ -385,6 +385,11 @@ export function targetSelectable(t: WarpTunnelRef): boolean {
 	return t.isWarp && !t.protected;
 }
 
+/** Цель профиля автопилота: туннель WARP или ProtonVPN. */
+export function profileTargetSelectable(t: WarpTunnelRef): boolean {
+	return (t.isWarp || !!t.isProton) && !t.protected;
+}
+
 export function targetDisabledReason(t: WarpTunnelRef): string {
 	if (t.protected) return t.protectReason || m.warpscout_target_protected_short();
 	if (!t.isWarp) return m.warpscout_target_not_warp_short();
@@ -393,6 +398,15 @@ export function targetDisabledReason(t: WarpTunnelRef): string {
 
 export function targetOptionDescription(t: WarpTunnelRef): string {
 	if (!targetSelectable(t)) return targetDisabledReason(t);
+	return targetEndpointDescription(t);
+}
+
+export function profileTargetDescription(t: WarpTunnelRef): string {
+	if (!profileTargetSelectable(t)) return targetDisabledReason(t);
+	return targetEndpointDescription(t);
+}
+
+function targetEndpointDescription(t: WarpTunnelRef): string {
 	const ep = t.endpoint || m.warpscout_target_no_endpoint();
 	return t.running ? ep : m.warpscout_target_desc_stopped({ endpoint: ep });
 }

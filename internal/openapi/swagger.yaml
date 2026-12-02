@@ -24152,6 +24152,89 @@ paths:
       summary: Clear WARP autopilot swap history
       tags:
       - warpscout
+  /warpscout/proton/connect:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Connect ProtonVPN Free
+      tags:
+      - warpscout
+  /warpscout/proton/delete:
+    post:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Delete ProtonVPN account
+      tags:
+      - warpscout
+  /warpscout/proton/import:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Import own ProtonVPN configs
+      tags:
+      - warpscout
+  /warpscout/proton/ping:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Ping ProtonVPN servers
+      tags:
+      - warpscout
+  /warpscout/proton/refresh:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Refresh ProtonVPN servers and certificate
+      tags:
+      - warpscout
   /warpscout/scan/start:
     post:
       consumes:
