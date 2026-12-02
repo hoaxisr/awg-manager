@@ -8580,6 +8580,7 @@
 	"warpscout_awg_synced": "Параметры синхронизированы",
 	"warpscout_awg_unsaved": "Есть несохранённые изменения",
 	"warpscout_mobile_tabs_aria": "Раздел WARP Сканера",
+	"warpscout_source_aria": "Источник серверов",
 	"warpscout_filters_toggle": "Фильтры",
 	"warpscout_filters_none": "без ограничений",
 	"warpscout_filters_summary_excl": "исключ. {list}",

@@ -664,10 +664,23 @@ describe('WarpScoutTab', () => {
 			);
 		expect(hidden()).toEqual([false, true]);
 		const buttons = container.querySelectorAll<HTMLButtonElement>('.mobile-section-bar button');
-		await fireEvent.click(buttons[1]);
+		await fireEvent.click(buttons[2]);
 		expect(hidden()).toEqual([true, false]);
 		await fireEvent.click(buttons[0]);
 		expect(hidden()).toEqual([false, true]);
+	});
+
+	it('switches the left column between WARP scanner and ProtonVPN', async () => {
+		const { container } = await mount(acctState());
+		const proton = () => [...container.querySelectorAll('h3')].some((h) => h.textContent?.trim() === 'ProtonVPN');
+		expect(proton()).toBe(false);
+		const mobile = container.querySelectorAll<HTMLButtonElement>('.mobile-section-bar button');
+		await fireEvent.click(mobile[1]);
+		expect(proton()).toBe(true);
+		const source = container.querySelectorAll<HTMLButtonElement>('.source-bar button');
+		await fireEvent.click(source[0]);
+		expect(proton()).toBe(false);
+		expect(container.querySelector('.col-scanner')!.classList.contains('mobile-hidden')).toBe(false);
 	});
 
 	it('displays AWG 3.1 badge when DisableCookies toggle is enabled', async () => {

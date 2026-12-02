@@ -8186,6 +8186,7 @@
 	"warpscout_awg_synced": "Parameters synced",
 	"warpscout_awg_unsaved": "Unsaved changes",
 	"warpscout_mobile_tabs_aria": "WARP Scanner section",
+	"warpscout_source_aria": "Server source",
 	"warpscout_filters_toggle": "Filters",
 	"warpscout_filters_none": "no limits",
 	"warpscout_filters_summary_excl": "excl. {list}",
