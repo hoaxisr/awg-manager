@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
+	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -57,10 +61,26 @@ func fircFlagPath(det *fircpkg.Detector) func() string {
 // запускает startFircInBackground: запуск демона ждёт до ControlTimeout.
 func (a *app) setupFirc() {
 	det := fircpkg.NewDetector("")
-	a.wireFircPkg(det,
-		fircpkg.NewInitDaemon("", fircExecRunner, fircFlagPath(det)),
-		fircpkg.NewOpkg("", fircOpkgBin, fircExecRunner),
-		fircConfPath, fircSocketPath)
+	daemon := fircpkg.NewInitDaemon("", fircExecRunner, fircFlagPath(det))
+	o := fircpkg.NewOpkg("", fircOpkgBin, fircExecRunner)
+	a.wireFircPkg(det, daemon, o, fircConfPath, fircSocketPath)
+	a.wireFircMigration(fircmigrate.JournalPath, fircmigrate.LiveDir,
+		func(stamp string) string { return fircmigrate.CopyConfigDir("", stamp) },
+		fircmigrate.NewOSSteps(fircmigrate.OSConfig{
+			Opkg:              o,
+			Daemon:            daemon,
+			API:               a.fircClient,
+			Run:               fircExecRunner,
+			Enable:            a.fircEngine.EnableHeld,
+			DisableAndRelease: a.fircEngine.DisableHeld,
+			MarkWebUIOff:      a.markFircWebUIOff,
+			VlessToDirect:     a.vlessRouterToDirect,
+			Warn: func(msg string) {
+				if a.bootLog != nil {
+					a.bootLog.Warn("firc-migration", "vless", msg)
+				}
+			},
+		}))
 	// Снять устаревшую блокировку надо до бута sing-box, не дожидаясь сверки.
 	a.releaseStaleSingboxBlock()
 }
@@ -130,10 +150,14 @@ func (a *app) releaseStaleSingboxBlock() {
 	}
 }
 
-// startFircInBackground — сверка на старте в фоне, чтобы HTTP-сервер не ждал
-// запуска демона; ctx — жизнь демона панели.
+// startFircInBackground — сверка на старте и за ней переезд на пакет firc, в
+// фоне, чтобы HTTP-сервер не ждал запуска демона; ctx — жизнь демона панели.
+// Одна горутина: переезд не спорит со сверкой за лок ядра.
 func (a *app) startFircInBackground(ctx context.Context) {
-	go a.completeFircStartup(ctx)
+	go func() {
+		a.completeFircStartup(ctx)
+		a.runFircMigration(ctx)
+	}()
 }
 
 // completeFircStartup — сверка AWGM Route на старте панели (Engine.Startup).
@@ -143,8 +167,6 @@ func (a *app) completeFircStartup(ctx context.Context) {
 	defer cancel()
 	err := a.fircEngine.Startup(ctx)
 	if errors.Is(err, fircpkg.ErrBusy) {
-		// Лок держит переезд. Крючок Task 12: переезд по завершении повторяет
-		// сверку сам; до него переезда нет, и лок на старте свободен.
 		err = errors.New("сверка AWGM Route отложена: идёт операция с пакетом firc")
 	}
 	if err != nil && a.bootLog != nil {
@@ -192,4 +214,219 @@ func (r fircReadyReader) Groups(ctx context.Context) ([]fircpkg.GroupBrief, erro
 		return nil, err
 	}
 	return r.c.Groups(ctx)
+}
+
+// wireFircMigration собирает переезд с прежнего рантайма (тесты подставляют
+// свои пути и шаги). Ядро уже собрано wireFircPkg.
+func (a *app) wireFircMigration(journal, liveDir string, copyDir func(string) string, steps fircmigrate.Steps) {
+	a.fircRunner = fircmigrate.NewRunner(fircmigrate.Deps{
+		JournalPath: journal,
+		Read:        a.readLegacyFirc,
+		LiveDir:     liveDir,
+		CopyDir:     copyDir,
+		Steps:       steps,
+		WasEnabled:  func() bool { return a.fircEngine.Selected(context.Background()) },
+		Supported: func(v string) (string, bool) {
+			return fircpkg.MinVersion, fircpkg.Supported(v, fircpkg.MinVersion)
+		},
+		TryLock: a.fircEngine.TryLock,
+	})
+	a.fircMigration = fircmigrate.NewAuto(a.fircRunner, a.fircLegacy, time.After, a.onFircMigrationChange)
+}
+
+// fircLegacy — стоит прежний рантайм. Состояние не прочитано — нет: переезд
+// не начинается вслепую, незаконченный журнал Loop продолжает и так.
+func (a *app) fircLegacy() bool {
+	info, err := a.fircDetector.Detect()
+	return err == nil && info.State == fircpkg.StateLegacy
+}
+
+// runFircMigration — переезд после сверки на старте и после миграций: KeenDNS
+// переносится до serve (setupShutdown), уборка Multi-WAN идёт в фоне — её ждём.
+// Доведённый переезд повторяет сверку: теперь на пакете firc.
+func (a *app) runFircMigration(ctx context.Context) {
+	if a.fircMigration == nil {
+		return
+	}
+	if a.uplinkRetired != nil {
+		select {
+		case <-a.uplinkRetired:
+		case <-ctx.Done():
+			return
+		}
+	}
+	before := a.fircRunner.Journal().Phase
+	a.fircMigration.Loop(ctx)
+	if ctx.Err() == nil && before != fircmigrate.PhaseDone && a.fircRunner.Journal().Phase == fircmigrate.PhaseDone {
+		a.completeFircStartup(ctx)
+	}
+}
+
+// fircMigrationLog — последняя записанная в журнал приложения фаза и причина:
+// время следующей попытки само по себе строку не пишет.
+type fircMigrationLog struct {
+	mu   sync.Mutex
+	last string
+}
+
+// onFircMigrationChange — смена журнала переезда: строка в журнал приложения
+// и подсказка вкладке.
+func (a *app) onFircMigrationChange() {
+	j := a.fircRunner.Journal()
+	a.fircMigLog.mu.Lock()
+	key := string(j.Phase) + "\x00" + j.Error
+	fresh := key != a.fircMigLog.last
+	a.fircMigLog.last = key
+	a.fircMigLog.mu.Unlock()
+	if fresh && a.bootLog != nil {
+		switch {
+		case j.Error != "":
+			a.bootLog.Warn("firc-migration", string(j.Phase), j.Error)
+		case j.Phase == fircmigrate.PhaseDone:
+			a.bootLog.Info("firc-migration", string(j.Phase), "переезд на пакет firc завершён")
+		default:
+			a.bootLog.Info("firc-migration", string(j.Phase), "переезд на пакет firc: шаг "+string(j.Phase))
+		}
+	}
+	a.eventBus.PublishInvalidated(events.ResourceFirc, "migration")
+}
+
+// readLegacyFirc — конфигурация прежнего рантайма и состояние панели, нужное
+// конвертации. Серверы собираются при первом обращении: без awgm-ext.json не нужны.
+func (a *app) readLegacyFirc(dir string) (fircmigrate.Legacy, error) {
+	leg, err := fircmigrate.ReadLegacy(dir)
+	if err != nil {
+		return leg, err
+	}
+	var once sync.Once
+	var servers fircServerSet
+	leg.ServerIface = func(id string) ([]string, bool) {
+		once.Do(func() { servers = a.collectFircServers() })
+		return servers.iface(id)
+	}
+	leg.VlessRouterMode = a.vlessServerService != nil && a.vlessServerService.GetConfig().OutboundMode == "router"
+	return leg, nil
+}
+
+// fircServerSet — серверы VPN панели для app.link (решение Task 2): managed —
+// NDMS-имена managed-серверов, builtin и wdtt — интерфейсы ядра.
+type fircServerSet struct {
+	managed, builtin, wdtt []string
+}
+
+// iface — интерфейсы ядра сервера по id из awgm-ext.json прежнего рантайма.
+// freeturn_server интерфейса не имеет: не найден.
+func (s fircServerSet) iface(id string) ([]string, bool) {
+	var out []string
+	switch {
+	case strings.HasPrefix(id, "managed:"):
+		if name := strings.TrimPrefix(id, "managed:"); slices.Contains(s.managed, name) {
+			out = kernelNames(name)
+		}
+	case strings.HasPrefix(id, "wg:"):
+		out = kernelNames(strings.TrimPrefix(id, "wg:"))
+	case id == "awg_server":
+		// Как прежний рантайм: Wireguard2, а без него — все managed-серверы.
+		names := s.managed
+		for _, n := range s.managed {
+			if strings.EqualFold(n, "Wireguard2") {
+				names = []string{n}
+				break
+			}
+		}
+		out = kernelNames(names...)
+	case id == "keenetic_wg":
+		out = s.builtin
+	case id == "wdtt_server":
+		out = s.wdtt
+	}
+	return out, len(out) > 0
+}
+
+func kernelNames(ndmsNames ...string) []string {
+	var out []string
+	for _, n := range ndmsNames {
+		if k, ok := ndms.KernelName(n); ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// kernelOr — интерфейс ядра: записанный, иначе выведенный из NDMS-имени.
+func kernelOr(kernel, ndmsName string) string {
+	if k := strings.TrimSpace(kernel); k != "" {
+		return k
+	}
+	k, _ := ndms.KernelName(ndmsName)
+	return k
+}
+
+// collectFircServers собирает серверы из настроек, NDMS и прокси-рантайма.
+// Недоступный источник — его серверы не найдены и попадут в отчёт.
+func (a *app) collectFircServers() fircServerSet {
+	var s fircServerSet
+	if a.settingsStore != nil {
+		for _, ms := range a.settingsStore.GetManagedServers() {
+			if n := strings.TrimSpace(ms.InterfaceName); n != "" {
+				s.managed = append(s.managed, n)
+			}
+		}
+	}
+	if a.ndmsQueries != nil && a.ndmsQueries.WGServers != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		list, err := a.ndmsQueries.WGServers.List(ctx)
+		cancel()
+		if err == nil {
+			for _, w := range list {
+				if w.Description == ndms.BuiltInVPNServerDescription {
+					if k := kernelOr(w.InterfaceName, w.ID); k != "" {
+						s.builtin = append(s.builtin, k)
+					}
+				}
+			}
+		}
+	}
+	if a.proxyStore != nil {
+		if st, err := a.proxyStore.Load(); err == nil {
+			for _, rec := range st.Records {
+				if w := rec.WdttServer; w != nil {
+					for _, k := range []string{kernelOr(w.WgIface, w.NdmsIface), kernelOr(w.RawIface, w.RawNdmsIface)} {
+						if k != "" {
+							s.wdtt = append(s.wdtt, k)
+						}
+					}
+				}
+			}
+		}
+	}
+	return s
+}
+
+// vlessRouterToDirect — VLESS-сервер с выходом «через роутер» переводится на
+// прямой: пакет firc трафик сервера не направляет (решение владельца 02.12).
+// Тем же путём, что сохранение настроек сервера в панели.
+func (a *app) vlessRouterToDirect(ctx context.Context) error {
+	if a.vlessServerService == nil {
+		return nil
+	}
+	cfg := a.vlessServerService.GetConfig()
+	if cfg.OutboundMode != "router" {
+		return nil
+	}
+	cfg.OutboundMode = "direct"
+	var err error
+	if a.ingressCoordinator != nil {
+		err = a.ingressCoordinator.ApplyXrayConfig(ctx, cfg)
+	} else {
+		err = a.vlessServerService.UpdateConfig(cfg)
+	}
+	if err != nil {
+		return err
+	}
+	a.eventBus.PublishInvalidated(events.ResourceServersIngress, "vless-config-updated")
+	if a.bootLog != nil {
+		a.bootLog.Info("firc-migration", "vless", "VLESS-сервер переведён на прямой выход: пакет firc его трафик не направляет")
+	}
+	return nil
 }

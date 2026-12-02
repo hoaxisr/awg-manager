@@ -16,6 +16,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/geodata"
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -221,6 +222,13 @@ type app struct {
 	// legacyFircHold — проверка «прежний рантайм на месте, переезд не идёт» для
 	// снятия Multi-WAN; nil — состояние неизвестно, уборка firc откладывается.
 	legacyFircHold legacyFircHold
+	// переезд с прежнего рантайма на пакет firc: одна задача на процесс
+	fircRunner    *fircmigrate.Runner
+	fircMigration *fircmigrate.Auto
+	// uplinkRetired закрывается, когда фоновая уборка Multi-WAN кончилась
+	// (или её нет); nil — не заводилась. Переезд firc ждёт её.
+	uplinkRetired chan struct{}
+	fircMigLog    fircMigrationLog
 
 	// прокси-рантайм
 	//

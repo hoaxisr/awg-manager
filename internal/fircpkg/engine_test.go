@@ -332,6 +332,26 @@ func TestDisableHeld_DoesNotTakeLock(t *testing.T) {
 	}
 }
 
+// Переезд держит лок сам и включает AWGM Route после установки пакета.
+func TestEnableHeld_DoesNotTakeLock(t *testing.T) {
+	h := &engineHost{engine: "sing-box"}
+	e := newTestEngine(t, StateReady, h)
+	unlock, ok := e.TryLock()
+	if !ok {
+		t.Fatal("TryLock on idle engine failed")
+	}
+	defer unlock()
+	if err := e.EnableHeld(context.Background()); err != nil {
+		t.Fatalf("EnableHeld: %v", err)
+	}
+	if h.engine != "firc" || !h.running {
+		t.Errorf("engine=%q running=%v", h.engine, h.running)
+	}
+	if _, ok := e.TryLock(); ok {
+		t.Error("EnableHeld отпустил чужой лок")
+	}
+}
+
 func TestStartup_OffSetsFlag(t *testing.T) {
 	h := &engineHost{engine: "sing-box", autostart: true}
 	e := newTestEngine(t, StateReady, h)

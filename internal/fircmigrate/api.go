@@ -85,7 +85,8 @@ type Report struct {
 type Steps interface {
 	Fetch(ctx context.Context) (version, pkgPath string, err error)
 	Copy(ctx context.Context, stamp string, m Manifest) error
-	Cutover(ctx context.Context, c Converted) error // метка «выключено» ставится всегда
+	// Cutover: stamp — копия, из которой возвращается hwid; метка «выключено» ставится всегда.
+	Cutover(ctx context.Context, stamp string, c Converted) error
 	Install(ctx context.Context, pkgPath string) error
 	Enable(ctx context.Context) (enabled bool, err error) // sing-box занят → (false, nil)
 	Verify(ctx context.Context, groups, tunnels int) error
@@ -103,40 +104,3 @@ type Deps struct {
 	Supported   func(version string) (min string, ok bool) // min — для текста «нужна Y»
 	TryLock     func() (unlock func(), ok bool)
 }
-
-type Runner struct{}
-
-func NewRunner(d Deps) *Runner { panic("Task 12") }
-
-func (r *Runner) Plan() (Report, error) { panic("Task 12") }
-
-// Attempt — одна попытка: с начала или с фазы журнала.
-func (r *Runner) Attempt(ctx context.Context) error { panic("Task 12") }
-
-func (r *Runner) Journal() Journal { panic("Task 12") }
-
-// Unfinished — в журнале фаза от cutover до verify.
-func (r *Runner) Unfinished() bool { panic("Task 12") }
-
-// Dismiss — только после done; ставит Dismissed.
-func (r *Runner) Dismiss() error { panic("Task 12") }
-
-// DeleteCopy — только после done; Steps.DropCopy(stamp), ставит CopyDeleted.
-func (r *Runner) DeleteCopy() error { panic("Task 12") }
-
-func Backoff(attempt int) time.Duration { panic("Task 12") }
-
-type Auto struct{}
-
-func NewAuto(r *Runner, isLegacy func() bool, after func(time.Duration) <-chan time.Time, onChange func()) *Auto {
-	panic("Task 12")
-}
-
-// Loop запускается один раз на процесс.
-func (a *Auto) Loop(ctx context.Context) { panic("Task 12") }
-
-// Kick — «Повторить».
-func (a *Auto) Kick() { panic("Task 12") }
-
-// Running — идёт попытка сейчас.
-func (a *Auto) Running() bool { panic("Task 12") }

@@ -278,6 +278,8 @@ func legacyUplinkDone(err error) error {
 // retireLegacyUplink собирает миграцию из сервисов приложения и запускает её
 // в фоне после загрузки: ей нужны готовые NDMS, туннели, sing-box и fircd.
 func (a *app) retireLegacyUplink() {
+	retired := make(chan struct{})
+	a.uplinkRetired = retired
 	m := &legacyUplinkRetire{
 		dir: a.dataDir,
 		warn: func(target, msg string) {
@@ -318,9 +320,11 @@ func (a *app) retireLegacyUplink() {
 		},
 	}
 	if !m.pending() {
+		close(retired)
 		return
 	}
 	go func() {
+		defer close(retired)
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for atomic.LoadInt32(&a.bootDone) == 0 {

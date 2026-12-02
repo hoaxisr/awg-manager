@@ -119,7 +119,11 @@ func (e *Engine) Enable(ctx context.Context) error {
 		return ErrBusy
 	}
 	defer unlock()
+	return e.EnableHeld(ctx)
+}
 
+// EnableHeld — Enable для того, кто уже держит лок TryLock (переезд).
+func (e *Engine) EnableHeld(ctx context.Context) error {
 	if err := e.requireState(StateReady); err != nil {
 		return err
 	}

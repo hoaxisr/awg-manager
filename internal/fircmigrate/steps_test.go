@@ -1,0 +1,599 @@
+package fircmigrate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
+)
+
+// stepLog — общий журнал событий поддельных зависимостей шагов: по нему видно порядок.
+type stepLog struct {
+	mu sync.Mutex
+	ev []string
+}
+
+func (l *stepLog) add(e string) {
+	l.mu.Lock()
+	l.ev = append(l.ev, e)
+	l.mu.Unlock()
+}
+
+func (l *stepLog) events() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.ev)
+}
+
+type fakeOpkg struct {
+	log         *stepLog
+	removeErr   error
+	installErr  error
+	downloadErr error
+	updateErr   error
+	installed   []string
+	removed     []string
+	downloadDir string
+	onRemove    func(name string)
+}
+
+func (o *fakeOpkg) Update(context.Context) error { o.log.add("opkg update"); return o.updateErr }
+
+func (o *fakeOpkg) Install(_ context.Context, target string) error {
+	o.log.add("opkg install " + target)
+	o.installed = append(o.installed, target)
+	return o.installErr
+}
+
+func (o *fakeOpkg) Upgrade(context.Context, string) error { return errors.New("не ждали") }
+
+func (o *fakeOpkg) Remove(_ context.Context, name string) error {
+	o.log.add("opkg remove " + name)
+	if o.onRemove != nil {
+		o.onRemove(name)
+	}
+	o.removed = append(o.removed, name)
+	return o.removeErr
+}
+
+func (o *fakeOpkg) Download(_ context.Context, name, dir string) (string, string, error) {
+	o.log.add("opkg download " + name)
+	o.downloadDir = dir
+	if o.downloadErr != nil {
+		return "", "", o.downloadErr
+	}
+	p := filepath.Join(dir, name+"_0.7.0_mipsel-3.4.ipk")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", "", err
+	}
+	return p, "0.7.0", os.WriteFile(p, []byte("ipk"), 0o644)
+}
+
+type fakeDaemon struct {
+	log     *stepLog
+	stopErr error
+}
+
+func (d *fakeDaemon) Start(context.Context) error { d.log.add("daemon start"); return nil }
+func (d *fakeDaemon) Stop(context.Context) error  { d.log.add("daemon stop"); return d.stopErr }
+func (d *fakeDaemon) Running(context.Context) bool {
+	return false
+}
+func (d *fakeDaemon) SetAutostart(bool) error {
+	return errors.New("метку ставит шаг, не демон")
+}
+func (d *fakeDaemon) Autostart() bool { return false }
+
+type fakeAPI struct {
+	groups, tunnels int
+	err             error
+}
+
+func (a fakeAPI) Groups(context.Context) ([]fircpkg.GroupBrief, error) {
+	return make([]fircpkg.GroupBrief, a.groups), a.err
+}
+
+func (a fakeAPI) Tunnels(context.Context) ([]fircpkg.Tunnel, error) {
+	return make([]fircpkg.Tunnel, a.tunnels), a.err
+}
+
+type osRig struct {
+	t      *testing.T
+	root   string
+	log    *stepLog
+	opkg   *fakeOpkg
+	daemon *fakeDaemon
+	cfg    OSConfig
+	warns  []string
+	webui  []bool
+}
+
+func newOSRig(t *testing.T) *osRig {
+	t.Helper()
+	log := &stepLog{}
+	rig := &osRig{t: t, root: t.TempDir(), log: log, opkg: &fakeOpkg{log: log}, daemon: &fakeDaemon{log: log}}
+	sweepSeen := false
+	rig.cfg = OSConfig{
+		Root:   rig.root,
+		Opkg:   rig.opkg,
+		Daemon: rig.daemon,
+		API:    fakeAPI{},
+		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if !sweepSeen {
+				sweepSeen = true
+				log.add("sweep")
+			}
+			return nil, nil // чистый роутер: читать нечего
+		},
+		Enable:            func(context.Context) error { log.add("enable"); return nil },
+		DisableAndRelease: func(context.Context) error { log.add("disable"); return nil },
+		MarkWebUIOff: func(off bool) error {
+			log.add("webui-off")
+			rig.webui = append(rig.webui, off)
+			return nil
+		},
+		VlessToDirect: func(context.Context) error { log.add("vless-direct"); return nil },
+		Warn:          func(msg string) { rig.warns = append(rig.warns, msg) },
+	}
+	return rig
+}
+
+func (r *osRig) steps() Steps { return NewOSSteps(r.cfg) }
+
+func (r *osRig) path(p string) string { return filepath.Join(r.root, p) }
+
+func (r *osRig) write(p, body string) {
+	r.t.Helper()
+	full := r.path(p)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *osRig) read(p string) string {
+	r.t.Helper()
+	b, err := os.ReadFile(r.path(p))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return string(b)
+}
+
+func (r *osRig) exists(p string) bool {
+	_, err := os.Lstat(r.path(p))
+	return err == nil
+}
+
+func TestFetch_ReturnsVersionAndKeepsFileInCache(t *testing.T) {
+	rig := newOSRig(t)
+	rig.write(PkgCacheDir+"/firc_0.6.9_mipsel-3.4.ipk", "old") // прежняя попытка
+	version, pkgPath, err := rig.steps().Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if version != "0.7.0" {
+		t.Errorf("version = %q", version)
+	}
+	if want := rig.path(PkgCacheDir); rig.opkg.downloadDir != want || filepath.Dir(pkgPath) != want {
+		t.Errorf("каталог загрузки %q, файл %q, want в %q", rig.opkg.downloadDir, pkgPath, want)
+	}
+	if _, err := os.Stat(pkgPath); err != nil {
+		t.Errorf("файл пакета не остался в кэше: %v", err)
+	}
+	if rig.exists(PkgCacheDir + "/firc_0.6.9_mipsel-3.4.ipk") {
+		t.Error("файл прежней попытки остался в кэше")
+	}
+	if ev := rig.log.events(); !slices.Equal(ev, []string{"opkg update", "opkg download firc"}) {
+		t.Errorf("события %v", ev)
+	}
+}
+
+func TestFetch_UpdateFailureIsNotFatalButNamedOnDownloadFailure(t *testing.T) {
+	rig := newOSRig(t)
+	rig.opkg.updateErr = errors.New("no wan")
+	if _, _, err := rig.steps().Fetch(context.Background()); err != nil {
+		t.Fatalf("сбой opkg update при удачной загрузке: %v", err)
+	}
+	rig.opkg.downloadErr = errors.New("404")
+	_, _, err := rig.steps().Fetch(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "no wan") || !strings.Contains(err.Error(), "404") {
+		t.Errorf("err = %v, want обе причины", err)
+	}
+}
+
+func seedLegacyConfig(rig *osRig) {
+	rig.write(LiveDir+"/groups.yaml", "groups: []\n")
+	rig.write(LiveDir+"/tunnels.yaml", "tunnels: []\n")
+	rig.write(LiveDir+"/firc.conf", "app: {}\n")
+	rig.write(LiveDir+"/awgm-ext.json", "{}")
+	rig.write(LiveDir+"/snapshots/1/groups.yaml", "snap")
+	rig.write(hwidPath, "HWID-1")
+}
+
+func TestCopy_WholeDirHwidManifest_Mode0700(t *testing.T) {
+	rig := newOSRig(t)
+	seedLegacyConfig(rig)
+	m := Manifest{Version: "0.7.0", WasEnabled: true, Report: Report{LostGlobal: true}}
+	if err := rig.steps().Copy(context.Background(), testStamp, m); err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	base := filepath.Join(CopiesDir, testStamp)
+	for _, f := range []string{"groups.yaml", "tunnels.yaml", "firc.conf", "awgm-ext.json", "snapshots/1/groups.yaml"} {
+		if got, want := rig.read(base+"/firc/"+f), rig.read(LiveDir+"/"+f); got != want {
+			t.Errorf("%s в копии = %q, want %q", f, got, want)
+		}
+	}
+	if got := rig.read(base + "/hwid"); got != "HWID-1" {
+		t.Errorf("hwid в копии = %q", got)
+	}
+	var got Manifest
+	if err := json.Unmarshal([]byte(rig.read(base+"/manifest.json")), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != "0.7.0" || !got.WasEnabled || !got.Report.LostGlobal {
+		t.Errorf("manifest = %+v", got)
+	}
+	st, err := os.Stat(rig.path(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o700 {
+		t.Errorf("режим копии %o, want 700", st.Mode().Perm())
+	}
+	if CopyConfigDir(rig.root, testStamp) != rig.path(base+"/firc") {
+		t.Errorf("CopyConfigDir = %q", CopyConfigDir(rig.root, testStamp))
+	}
+}
+
+func TestCopy_FailureLeavesNoPartialDir(t *testing.T) {
+	rig := newOSRig(t)
+	seedLegacyConfig(rig)
+	// hwid — каталог: прочитать его как файл нельзя, копия падает посередине.
+	if err := os.Remove(rig.path(hwidPath)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rig.path(hwidPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.steps().Copy(context.Background(), testStamp, Manifest{}); err == nil {
+		t.Fatal("Copy без ошибки")
+	}
+	entries, err := os.ReadDir(rig.path(CopiesDir))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("после сбоя в каталоге копий осталось %v", entries)
+	}
+}
+
+func TestReadLegacy_ReadsFilesMissingIsNil(t *testing.T) {
+	rig := newOSRig(t)
+	rig.write(LiveDir+"/groups.yaml", "g")
+	rig.write(LiveDir+"/awgm-ext.json", "e")
+	leg, err := ReadLegacy(rig.path(LiveDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(leg.Groups) != "g" || string(leg.Ext) != "e" || leg.Tunnels != nil || leg.Conf != nil {
+		t.Errorf("legacy = %+v", leg)
+	}
+}
+
+// legacyLeftovers — остатки прежнего рантайма из п. 7.2 и п. 8 спеки.
+var legacyLeftovers = []string{
+	LiveDir + "/SHA256SUMS",
+	LiveDir + "/.awgm-disabled",
+	LiveDir + "/awgm-ext.json",
+	LiveDir + "/awgm-ext.json.bak",
+	LiveDir + "/awgm-pool-subnets.json",
+	LiveDir + "/.awgm-uplink-inbounds.json",
+	LiveDir + "/recovery-state.json",
+	LiveDir + "/recovery-state.json.tmp",
+	LiveDir + "/migration-journal.json",
+	LiveDir + "/snapshots/1/groups.yaml",
+	LiveDir + "/sr-tx/tx1.json",
+	LiveDir + "/firc-config-20260101.tar",
+	"/opt/var/lib/firc/lists/a.lst",
+	"/opt/sbin/fircd",
+	"/opt/sbin/tunvless",
+}
+
+func cutoverConverted() Converted {
+	return Converted{Groups: []byte("groups: [new]\n"), Tunnels: []byte("tunnels: [new]\n"), Conf: []byte("app: {new: true}\n")}
+}
+
+func seedCutover(rig *osRig) {
+	seedLegacyConfig(rig)
+	rig.write("/opt/lib/opkg/info/awgm-route.list", "/opt/sbin/fircd\n")
+	rig.write(filepath.Join(CopiesDir, testStamp, "hwid"), "HWID-COPY")
+	for _, p := range legacyLeftovers {
+		rig.write(p, "x")
+	}
+	if err := os.MkdirAll(rig.path("/opt/bin"), 0o755); err != nil {
+		rig.t.Fatal(err)
+	}
+	if err := os.Symlink("/opt/sbin/fircd", rig.path("/opt/bin/fircd")); err != nil {
+		rig.t.Fatal(err)
+	}
+}
+
+func TestCutover_Order(t *testing.T) {
+	rig := newOSRig(t)
+	seedCutover(rig)
+	rig.opkg.onRemove = func(string) {
+		// prerm прежнего пакета удаляет hwid
+		_ = os.Remove(rig.path(hwidPath))
+		if rig.read(LiveDir+"/groups.yaml") != "groups: []\n" {
+			t.Error("файлы записаны до opkg remove")
+		}
+	}
+	rig.cfg.MarkWebUIOff = func(off bool) error {
+		rig.log.add("webui-off")
+		if rig.exists("/opt/sbin/fircd") || rig.exists(LiveDir+"/awgm-ext.json") {
+			t.Error("отметка веб-интерфейса до удаления остатков")
+		}
+		if rig.read(LiveDir+"/groups.yaml") != "groups: []\n" {
+			t.Error("файлы записаны до отметки веб-интерфейса")
+		}
+		return nil
+	}
+	rig.cfg.VlessToDirect = func(context.Context) error {
+		rig.log.add("vless-direct")
+		if !rig.exists(fircpkg.FlagPath) || rig.read(hwidPath) != "HWID-COPY" {
+			t.Error("VLESS переведён до записи файлов, hwid и метки")
+		}
+		return nil
+	}
+	c := cutoverConverted()
+	if err := rig.steps().Cutover(context.Background(), testStamp, c); err != nil {
+		t.Fatalf("Cutover: %v", err)
+	}
+	want := []string{"daemon stop", "sweep", "opkg remove awgm-route", "webui-off", "vless-direct"}
+	if ev := rig.log.events(); !slices.Equal(ev, want) {
+		t.Errorf("события %v, want %v", ev, want)
+	}
+	for name, body := range map[string][]byte{"groups.yaml": c.Groups, "tunnels.yaml": c.Tunnels, "firc.conf": c.Conf} {
+		p := LiveDir + "/" + name
+		if got := rig.read(p); got != string(body) {
+			t.Errorf("%s = %q, want %q", name, got, body)
+		}
+		st, err := os.Stat(rig.path(p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Errorf("%s режим %o, want 600", name, st.Mode().Perm())
+		}
+	}
+	if got := rig.read(hwidPath); got != "HWID-COPY" {
+		t.Errorf("hwid = %q, want из копии", got)
+	}
+	if !rig.exists(fircpkg.FlagPath) {
+		t.Error("метки disabled нет: postinst пакета поднял бы демон")
+	}
+}
+
+func TestCutover_NilFileIsNotWritten(t *testing.T) {
+	rig := newOSRig(t)
+	seedCutover(rig)
+	c := cutoverConverted()
+	c.Tunnels = nil
+	if err := rig.steps().Cutover(context.Background(), testStamp, c); err != nil {
+		t.Fatalf("Cutover: %v", err)
+	}
+	if got := rig.read(LiveDir + "/tunnels.yaml"); got != "tunnels: []\n" {
+		t.Errorf("tunnels.yaml = %q, want нетронутый", got)
+	}
+}
+
+func TestCutover_RemovesLegacyLeftoverFiles(t *testing.T) {
+	rig := newOSRig(t)
+	seedCutover(rig)
+	rig.write("/opt/etc/firc/custom.txt", "чужой файл")
+	if err := rig.steps().Cutover(context.Background(), testStamp, cutoverConverted()); err != nil {
+		t.Fatalf("Cutover: %v", err)
+	}
+	for _, p := range append(slices.Clone(legacyLeftovers), "/opt/bin/fircd", LiveDir+"/snapshots", LiveDir+"/sr-tx", "/opt/var/lib/firc/lists") {
+		if rig.exists(p) {
+			t.Errorf("остаток %s не удалён", p)
+		}
+	}
+	if !rig.exists("/opt/etc/firc/custom.txt") {
+		t.Error("удалён файл, которого нет в списке остатков")
+	}
+}
+
+func TestCutover_KeepsRegularFircdBinary(t *testing.T) {
+	rig := newOSRig(t)
+	seedLegacyConfig(rig)
+	rig.write("/opt/bin/fircd", "elf")
+	if err := rig.steps().Cutover(context.Background(), testStamp, cutoverConverted()); err != nil {
+		t.Fatalf("Cutover: %v", err)
+	}
+	if !rig.exists("/opt/bin/fircd") {
+		t.Error("удалён /opt/bin/fircd-файл: так бинарь кладёт пакет firc")
+	}
+}
+
+func TestCutover_RemovesEveryInstalledLegacyPackage(t *testing.T) {
+	rig := newOSRig(t)
+	seedLegacyConfig(rig)
+	rig.write("/opt/lib/opkg/info/awgm-route.list", "")
+	rig.write("/opt/lib/opkg/info/awg-firc-runtime.list", "")
+	if err := rig.steps().Cutover(context.Background(), testStamp, cutoverConverted()); err != nil {
+		t.Fatalf("Cutover: %v", err)
+	}
+	if !slices.Equal(rig.opkg.removed, []string{"awgm-route", "awg-firc-runtime"}) {
+		t.Errorf("opkg remove %v", rig.opkg.removed)
+	}
+}
+
+func TestCutover_RepeatAfterPartialRun(t *testing.T) {
+	rig := newOSRig(t)
+	// Пакет уже снят, остатки частично убраны, копия на месте.
+	rig.write(LiveDir+"/groups.yaml", "groups: [new]\n")
+	rig.write(LiveDir+"/SHA256SUMS", "x")
+	rig.write(filepath.Join(CopiesDir, testStamp, "hwid"), "HWID-COPY")
+	if err := rig.steps().Cutover(context.Background(), testStamp, cutoverConverted()); err != nil {
+		t.Fatalf("повтор Cutover: %v", err)
+	}
+	if len(rig.opkg.removed) != 0 {
+		t.Errorf("opkg remove %v при уже снятом пакете", rig.opkg.removed)
+	}
+	if rig.exists(LiveDir+"/SHA256SUMS") || !rig.exists(fircpkg.FlagPath) || rig.read(hwidPath) != "HWID-COPY" {
+		t.Error("повтор не доделал шаг")
+	}
+}
+
+func TestCutover_StopFailureStopsBeforeAnyChange(t *testing.T) {
+	rig := newOSRig(t)
+	seedCutover(rig)
+	rig.daemon.stopErr = errors.New("stuck")
+	if err := rig.steps().Cutover(context.Background(), testStamp, cutoverConverted()); err == nil {
+		t.Fatal("Cutover без ошибки")
+	}
+	if ev := rig.log.events(); !slices.Equal(ev, []string{"daemon stop"}) {
+		t.Errorf("события %v", ev)
+	}
+}
+
+func TestCutover_MarksWebUIOffByPanel(t *testing.T) {
+	rig := newOSRig(t)
+	seedCutover(rig)
+	if err := rig.steps().Cutover(context.Background(), testStamp, cutoverConverted()); err != nil {
+		t.Fatalf("Cutover: %v", err)
+	}
+	if !slices.Equal(rig.webui, []bool{true}) {
+		t.Errorf("markWebUIOff = %v, want [true]", rig.webui)
+	}
+}
+
+func TestCutover_VlessToDirectFailureOnlyWarns(t *testing.T) {
+	rig := newOSRig(t)
+	seedCutover(rig)
+	rig.cfg.VlessToDirect = func(context.Context) error { return errors.New("ingress busy") }
+	if err := rig.steps().Cutover(context.Background(), testStamp, cutoverConverted()); err != nil {
+		t.Fatalf("сбой смены режима VLESS валит переезд: %v", err)
+	}
+	if len(rig.warns) != 1 || !strings.Contains(rig.warns[0], "ingress busy") {
+		t.Errorf("warns = %v", rig.warns)
+	}
+}
+
+func TestInstall_FromFetchedFileNoNetwork(t *testing.T) {
+	rig := newOSRig(t)
+	rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", "ipk")
+	pkg := rig.path(PkgCacheDir + "/firc_0.7.0_mipsel-3.4.ipk")
+	if err := rig.steps().Install(context.Background(), pkg); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if ev := rig.log.events(); !slices.Equal(ev, []string{"opkg install " + pkg}) {
+		t.Errorf("события %v, want только opkg install файла", ev)
+	}
+
+	t.Run("MissingFile", func(t *testing.T) {
+		rig := newOSRig(t)
+		if err := rig.steps().Install(context.Background(), rig.path(PkgCacheDir+"/gone.ipk")); err == nil {
+			t.Fatal("Install без файла без ошибки")
+		}
+		if len(rig.opkg.installed) != 0 {
+			t.Errorf("opkg install %v без файла", rig.opkg.installed)
+		}
+	})
+}
+
+func TestEnable_SingboxBusyStaysOff(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		want    bool
+		wantErr bool
+	}{
+		{"ok", nil, true, false},
+		{"singbox", fircpkg.ErrSingboxActive, false, false},
+		{"fail", errBoom, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newOSRig(t)
+			rig.cfg.Enable = func(context.Context) error { return tc.err }
+			got, err := rig.steps().Enable(context.Background())
+			if got != tc.want || (err != nil) != tc.wantErr {
+				t.Errorf("Enable = (%v, %v), want (%v, err=%v)", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDisableAndRelease_WritesFlagEvenOnFailure(t *testing.T) {
+	rig := newOSRig(t)
+	rig.cfg.DisableAndRelease = func(context.Context) error { return errBoom }
+	if err := rig.steps().DisableAndRelease(context.Background()); !errors.Is(err, errBoom) {
+		t.Errorf("err = %v, want boom", err)
+	}
+	if !rig.exists(fircpkg.FlagPath) {
+		t.Error("метки disabled нет")
+	}
+}
+
+func TestVerify_CountsMismatchIsError(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		api     fakeAPI
+		wantErr string
+	}{
+		{"equal", fakeAPI{groups: 3, tunnels: 2}, ""},
+		{"groups", fakeAPI{groups: 2, tunnels: 2}, "2"},
+		{"tunnels", fakeAPI{groups: 3, tunnels: 0}, "0"},
+		{"down", fakeAPI{err: errors.New("dial unix")}, "dial unix"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newOSRig(t)
+			rig.cfg.API = tc.api
+			err := rig.steps().Verify(context.Background(), 3, 2)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Verify: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("err = %v, want с %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDropCopy_OnlyInsideMigrationDir(t *testing.T) {
+	rig := newOSRig(t)
+	rig.write(filepath.Join(CopiesDir, testStamp, "firc/groups.yaml"), "x")
+	rig.write(filepath.Join(CopiesDir, "."+testStamp+".partial/hwid"), "x")
+	rig.write("/opt/etc/awg-manager/settings.json", "{}")
+	for _, bad := range []string{"", ".", "..", "../", "a/b", "../awg-manager", testStamp + "/..", "/" + testStamp} {
+		if err := rig.steps().DropCopy(bad); err == nil {
+			t.Errorf("DropCopy(%q) без ошибки", bad)
+		}
+	}
+	if !rig.exists("/opt/etc/awg-manager/settings.json") || !rig.exists(filepath.Join(CopiesDir, testStamp)) {
+		t.Fatal("DropCopy вышел за каталог копий")
+	}
+	if err := rig.steps().DropCopy(testStamp); err != nil {
+		t.Fatalf("DropCopy: %v", err)
+	}
+	if rig.exists(filepath.Join(CopiesDir, testStamp)) || rig.exists(filepath.Join(CopiesDir, "."+testStamp+".partial")) {
+		t.Error("копия не удалена")
+	}
+	if err := rig.steps().DropCopy(testStamp); err != nil {
+		t.Errorf("повтор DropCopy: %v", err)
+	}
+}

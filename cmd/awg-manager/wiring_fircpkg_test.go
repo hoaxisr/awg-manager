@@ -2,15 +2,23 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/testutil"
+	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
 
 func writeFircState(t *testing.T, root string, state fircpkg.State) {
@@ -203,5 +211,287 @@ func TestFircReadyReader_EmptyOutsideReady(t *testing.T) {
 	}
 	if _, err := a.fircReader.Tunnels(context.Background()); !errors.Is(err, errFircNotReady) {
 		t.Fatalf("Tunnels err = %v, want errFircNotReady", err)
+	}
+}
+
+// fakeMigrationSteps — шаги переезда для проводки: записывают вызовы.
+type fakeMigrationSteps struct {
+	mu       sync.Mutex
+	calls    []string
+	fetchErr error
+}
+
+func (s *fakeMigrationSteps) rec(name string) {
+	s.mu.Lock()
+	s.calls = append(s.calls, name)
+	s.mu.Unlock()
+}
+
+func (s *fakeMigrationSteps) snapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.calls)
+}
+
+func (s *fakeMigrationSteps) Fetch(context.Context) (string, string, error) {
+	s.rec("Fetch")
+	return "9.9.9", "/cache/firc.ipk", s.fetchErr
+}
+func (s *fakeMigrationSteps) Copy(context.Context, string, fircmigrate.Manifest) error {
+	s.rec("Copy")
+	return nil
+}
+func (s *fakeMigrationSteps) Cutover(context.Context, string, fircmigrate.Converted) error {
+	s.rec("Cutover")
+	return nil
+}
+func (s *fakeMigrationSteps) Install(context.Context, string) error { s.rec("Install"); return nil }
+func (s *fakeMigrationSteps) Enable(context.Context) (bool, error) {
+	s.rec("Enable")
+	return true, nil
+}
+func (s *fakeMigrationSteps) Verify(context.Context, int, int) error { s.rec("Verify"); return nil }
+func (s *fakeMigrationSteps) DisableAndRelease(context.Context) error {
+	s.rec("DisableAndRelease")
+	return nil
+}
+func (s *fakeMigrationSteps) DropCopy(string) error { s.rec("DropCopy"); return nil }
+
+// gatedFircd — демон, чей запуск ждёт release; считает запуски.
+type gatedFircd struct {
+	release chan struct{}
+	mu      sync.Mutex
+	starts  int
+}
+
+func (d *gatedFircd) Start(ctx context.Context) error {
+	d.mu.Lock()
+	d.starts++
+	d.mu.Unlock()
+	select {
+	case <-d.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (d *gatedFircd) Stop(context.Context) error   { return nil }
+func (d *gatedFircd) Running(context.Context) bool { return false }
+func (d *gatedFircd) SetAutostart(bool) error      { return nil }
+func (d *gatedFircd) Autostart() bool              { return true }
+func (d *gatedFircd) startCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.starts
+}
+
+// wireTestMigration: seed не nil — журнал прерванного переезда до сборки.
+func wireTestMigration(t *testing.T, a *app, steps fircmigrate.Steps, seed *fircmigrate.Journal) {
+	t.Helper()
+	dir := t.TempDir()
+	journal := filepath.Join(dir, "firc-migration.json")
+	if seed != nil {
+		b, err := json.Marshal(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(journal, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.wireFircMigration(journal, filepath.Join(dir, "live"), func(s string) string { return filepath.Join(dir, "copies", s) }, steps)
+}
+
+// migrationApp — ready, AWGM Route выбран, журнал прерван на install; сверка на
+// старте ждёт d.release.
+func migrationApp(t *testing.T) (*app, *gatedFircd, *fakeMigrationSteps) {
+	t.Helper()
+	d := &gatedFircd{release: make(chan struct{})}
+	a := wiredFircAppWith(t, fircpkg.StateReady, d)
+	if err := a.settingsStore.Update(func(s *storage.Settings) error {
+		s.SingboxRouter.RoutingEngine = "firc"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	steps := &fakeMigrationSteps{}
+	wireTestMigration(t, a, steps, &fircmigrate.Journal{Phase: fircmigrate.PhaseInstall, Stamp: "20261202T101500Z", PkgPath: "/cache/firc.ipk", Attempts: 1, Error: "прервано"})
+	a.uplinkRetired = make(chan struct{})
+	return a, d, steps
+}
+
+// untouched — журнал как засеян: переезд ещё не пробовал (и не упёрся в лок).
+func untouched(t *testing.T, a *app, steps *fakeMigrationSteps, when string) {
+	t.Helper()
+	if c := steps.snapshot(); len(c) != 0 {
+		t.Fatalf("переезд пошёл %s: %v", when, c)
+	}
+	if j := a.fircRunner.Journal(); j.Error != "прервано" || j.Attempts != 1 {
+		t.Fatalf("переезд пробовал %s: %+v", when, j)
+	}
+}
+
+// Переезд стартует после сверки на старте (она держит лок ядра) и после фоновой
+// уборки Multi-WAN; доведённый переезд повторяет сверку уже на пакете firc.
+func TestMigrationStart_AfterUplinkAndKeenDNSMigrations(t *testing.T) {
+	t.Run("AfterStartup", func(t *testing.T) {
+		a, d, steps := migrationApp(t)
+		close(a.uplinkRetired)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		a.startFircInBackground(ctx)
+		testutil.WaitFor(t, func() bool { return d.startCount() == 1 }, "запуск демона сверки")
+		time.Sleep(100 * time.Millisecond) // sleep-ok: окно отрицательной проверки «переезд не пошёл»
+		untouched(t, a, steps, "во время сверки на старте")
+		close(d.release)
+		testutil.WaitFor(t, func() bool { return a.fircRunner.Journal().Phase == fircmigrate.PhaseDone }, "переезд доведён")
+		if c := steps.snapshot(); !slices.Equal(c, []string{"Install"}) {
+			t.Errorf("шаги %v, want [Install]", c)
+		}
+		testutil.WaitFor(t, func() bool { return d.startCount() == 2 }, "повторная сверка после переезда")
+	})
+
+	t.Run("AfterUplink", func(t *testing.T) {
+		a, d, steps := migrationApp(t)
+		close(d.release)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		a.startFircInBackground(ctx)
+		testutil.WaitFor(t, func() bool { return d.startCount() >= 1 }, "сверка на старте")
+		time.Sleep(100 * time.Millisecond) // sleep-ok: окно отрицательной проверки «переезд не пошёл»
+		untouched(t, a, steps, "до конца уборки Multi-WAN")
+		close(a.uplinkRetired)
+		testutil.WaitFor(t, func() bool { return a.fircRunner.Journal().Phase == fircmigrate.PhaseDone }, "переезд доведён")
+	})
+
+	// KeenDNS переносится синхронно в setupShutdown; Multi-WAN там же заводит канал.
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(src)
+	shut, bg := strings.Index(body, "a.setupShutdown()"), strings.Index(body, "a.startFircInBackground(a.shutdownCtx)")
+	if shut < 0 || bg < 0 || shut > bg {
+		t.Fatalf("setupShutdown (переезды KeenDNS и Multi-WAN) не раньше переезда firc: %d, %d", shut, bg)
+	}
+}
+
+func TestMigrationStart_LoopStartedOnce(t *testing.T) {
+	a := wiredFircApp(t, fircpkg.StateLegacy)
+	steps := &fakeMigrationSteps{fetchErr: errors.New("нет сети")}
+	wireTestMigration(t, a, steps, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		a.runFircMigration(ctx)
+		close(done)
+	}()
+	testutil.WaitFor(t, func() bool { return len(steps.snapshot()) == 1 }, "первая попытка")
+	second := make(chan struct{})
+	go func() {
+		a.runFircMigration(ctx)
+		close(second)
+	}()
+	select {
+	case <-second:
+	case <-time.After(10 * time.Second):
+		t.Fatal("второй запуск не вернулся")
+	}
+	if c := steps.snapshot(); !slices.Equal(c, []string{"Fetch"}) {
+		t.Errorf("шаги %v: второй запуск начал свою попытку", c)
+	}
+	cancel()
+	<-done
+}
+
+// --cleanup (удаление панели) переезд не продолжает: main выходит раньше сборки
+// ядра, а уборка переезд не запускает.
+func TestMigrationStart_NotStartedInCleanupMode(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(src)
+	cleanup, firc := strings.Index(body, "runCleanup(*dataDir)"), strings.Index(body, "a.setupFirc()")
+	if cleanup < 0 || firc < 0 || cleanup > firc || !strings.Contains(body[cleanup:firc], "os.Exit(0)") {
+		t.Fatal("ветка --cleanup не выходит до сборки ядра firc")
+	}
+	cl, err := os.ReadFile("cleanup.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"fircMigration", "runFircMigration", "startFircInBackground"} {
+		if strings.Contains(string(cl), s) {
+			t.Errorf("cleanup.go зовёт %s", s)
+		}
+	}
+}
+
+func TestMigrationChange_PublishesFirc(t *testing.T) {
+	a := wiredFircApp(t, fircpkg.StateLegacy)
+	wireTestMigration(t, a, &fakeMigrationSteps{}, nil)
+	_, ch, unsub := a.eventBus.Subscribe()
+	defer unsub()
+	a.onFircMigrationChange()
+	select {
+	case ev := <-ch:
+		if !strings.Contains(fmt.Sprint(ev), "firc") || !strings.Contains(fmt.Sprint(ev), "migration") {
+			t.Errorf("событие %v", ev)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("подсказки нет")
+	}
+}
+
+func TestFircServerSet_Iface(t *testing.T) {
+	s := fircServerSet{
+		managed: []string{"Wireguard3", "Wireguard2"},
+		builtin: []string{"nwg0"},
+		wdtt:    []string{"opkgtun17", "opkgtun18"},
+	}
+	for _, tc := range []struct {
+		id   string
+		want []string
+		ok   bool
+	}{
+		{"managed:Wireguard3", []string{"nwg3"}, true},
+		{"managed:Wireguard7", nil, false},
+		{"wg:Wireguard9", []string{"nwg9"}, true},
+		{"wg:Bogus", nil, false},
+		{"awg_server", []string{"nwg2"}, true},
+		{"keenetic_wg", []string{"nwg0"}, true},
+		{"wdtt_server", []string{"opkgtun17", "opkgtun18"}, true},
+		{"freeturn_server", nil, false},
+		{"unknown", nil, false},
+	} {
+		got, ok := s.iface(tc.id)
+		if ok != tc.ok || !slices.Equal(got, tc.want) {
+			t.Errorf("%s = %v %v, want %v %v", tc.id, got, ok, tc.want, tc.ok)
+		}
+	}
+	if got, ok := (fircServerSet{managed: []string{"Wireguard3", "Wireguard4"}}).iface("awg_server"); !ok || !slices.Equal(got, []string{"nwg3", "nwg4"}) {
+		t.Errorf("awg_server без Wireguard2 = %v %v, want все managed", got, ok)
+	}
+	if _, ok := (fircServerSet{}).iface("awg_server"); ok {
+		t.Error("awg_server без серверов найден")
+	}
+}
+
+func TestVlessRouterToDirect(t *testing.T) {
+	for _, tc := range []struct{ mode, want string }{{"router", "direct"}, {"socks", "socks"}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			svc := vlessserver.New(t.TempDir(), nil)
+			if err := svc.UpdateConfig(vlessserver.Config{OutboundMode: tc.mode}); err != nil {
+				t.Fatal(err)
+			}
+			a := &app{vlessServerService: svc, eventBus: events.NewBus()}
+			if err := a.vlessRouterToDirect(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := svc.GetConfig().OutboundMode; got != tc.want {
+				t.Errorf("OutboundMode = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

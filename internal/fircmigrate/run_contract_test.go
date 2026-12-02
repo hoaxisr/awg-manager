@@ -16,8 +16,6 @@ import (
 // Контракт Runner/Auto (спека п. 7.1) на поддельном Steps. Реализация — Task 12:
 // Task 12 снимает Skip и усиливает проверки, где отмечено.
 
-const skipReason = "реализация — Task 12"
-
 const (
 	testVersion    = "0.7.0"
 	testMinVersion = "0.6.4"
@@ -31,6 +29,33 @@ const (
 )
 
 var errBoom = errors.New("boom")
+
+// Конфигурация, которую отдаёт поддельный Read: после конвертации 2 группы и 1 туннель
+// (Global c100d002 и туннель без поддерживаемых источников снимаются) — числа для Verify.
+var (
+	testGroups = []byte(`groups:
+- id: "c100d002"
+  name: "Global"
+  interface: [nwg0]
+- id: "a1b2c301"
+  name: "g1"
+  interface: [opkgtun0]
+- id: "a1b2c302"
+  name: "g2"
+  interface: [nwg1]
+`)
+	testTunnels = []byte(`tunnels:
+- id: "main"
+  device: "opkgtun0"
+  sources:
+  - link: "vless://00000000-0000-4000-8000-000000000001@one.example.invalid:443#NL-1"
+- id: "old"
+  device: "opkgtun1"
+  sources:
+  - link: "ss://bad@two.example.invalid:8388#X"
+`)
+	wantVerify = [2]int{2, 1}
+)
 
 // fakeLock — неповторный лок, как у ядра: второй захват при взятом отказывает.
 type fakeLock struct {
@@ -81,6 +106,7 @@ type fakeSteps struct {
 	calls       []string
 	heldAt      map[string]bool
 	copyStamp   string
+	cutStamps   []string
 	manifest    Manifest
 	installArgs []string
 	verifyArgs  [][2]int
@@ -128,9 +154,10 @@ func (s *fakeSteps) Copy(ctx context.Context, stamp string, m Manifest) error {
 	return nth(s.copyErrs, n)
 }
 
-func (s *fakeSteps) Cutover(ctx context.Context, c Converted) error {
+func (s *fakeSteps) Cutover(ctx context.Context, stamp string, c Converted) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.cutStamps = append(s.cutStamps, stamp)
 	return nth(s.cutoverErrs, s.record("Cutover"))
 }
 
@@ -249,7 +276,7 @@ func (h *harness) deps() Deps {
 			h.steps.mu.Lock()
 			h.steps.record("Read")
 			h.steps.mu.Unlock()
-			return Legacy{}, err
+			return Legacy{Groups: testGroups, Tunnels: testTunnels}, err
 		},
 		LiveDir: h.liveDir(),
 		CopyDir: h.copyDir,
@@ -342,8 +369,6 @@ func wantNotCalled(t *testing.T, s *fakeSteps, names ...string) {
 // --- Runner ---
 
 func TestRun_FailureBeforeCutoverChangesNothing(t *testing.T) {
-	t.Skip(skipReason)
-
 	t.Run("Fetch", func(t *testing.T) {
 		h := newHarness(t)
 		h.steps.fetchErrs = []error{errBoom}
@@ -381,7 +406,6 @@ func TestRun_FailureBeforeCutoverChangesNothing(t *testing.T) {
 }
 
 func TestRun_InterruptedCopyIsDroppedOnRetry(t *testing.T) {
-	t.Skip(skipReason)
 	// Процесс оборвался посреди copy: журнал на copy со штампом, недописанная копия лежит.
 	h := newHarness(t)
 	h.seed(Journal{Phase: PhaseCopy, Stamp: testStamp, WasEnabled: true, Version: testVersion, PkgPath: testPkgPath})
@@ -406,7 +430,6 @@ func TestRun_InterruptedCopyIsDroppedOnRetry(t *testing.T) {
 }
 
 func TestRun_OldVersionInRepoStopsBeforeCopy(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.steps.version = "0.6.0"
 	h.supported = false
@@ -435,7 +458,6 @@ func TestRun_OldVersionInRepoStopsBeforeCopy(t *testing.T) {
 }
 
 func TestRun_FailureAfterCutoverKeepsJournal(t *testing.T) {
-	t.Skip(skipReason)
 	for _, tc := range []struct {
 		phase Phase
 		arm   func(s *fakeSteps)
@@ -475,7 +497,6 @@ func TestRun_FailureAfterCutoverKeepsJournal(t *testing.T) {
 }
 
 func TestRun_ResumesAfterRestartAtEveryPhase(t *testing.T) {
-	t.Skip(skipReason)
 	// Возобновление с verify снова включает движок: после сбоя verify его выключил DisableAndRelease.
 	for _, tc := range []struct {
 		phase Phase
@@ -496,6 +517,14 @@ func TestRun_ResumesAfterRestartAtEveryPhase(t *testing.T) {
 				t.Fatalf("Attempt: %v", err)
 			}
 			wantCalls(t, h.steps.stepsOnly(), tc.want...)
+			if !slices.Equal(h.steps.verifyArgs, [][2]int{wantVerify}) {
+				t.Errorf("Verify(groups, tunnels) = %v, want [%v] — числа из копии", h.steps.verifyArgs, wantVerify)
+			}
+			for _, s := range h.steps.cutStamps {
+				if s != testStamp {
+					t.Errorf("Cutover(stamp %q), want %q — hwid берётся из копии журнала", s, testStamp)
+				}
+			}
 			j := r.Journal()
 			if j.Phase != PhaseDone || j.Stamp != testStamp {
 				t.Errorf("журнал = {phase %q, stamp %q}, want {done, %s}", j.Phase, j.Stamp, testStamp)
@@ -508,7 +537,6 @@ func TestRun_ResumesAfterRestartAtEveryPhase(t *testing.T) {
 }
 
 func TestRun_VerifyFailureLeavesEngineOff(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.steps.verifyErrs = []error{errBoom}
 	r := h.runner()
@@ -529,7 +557,6 @@ func TestRun_VerifyFailureLeavesEngineOff(t *testing.T) {
 }
 
 func TestRun_EnableFailureLeavesEngineOff(t *testing.T) {
-	t.Skip(skipReason)
 	// Сбой Enable — как сбой verify: демон установлен и не поднялся, нужен человек.
 	h := newHarness(t)
 	h.steps.enableErrs = []error{errBoom}
@@ -552,8 +579,6 @@ func TestRun_EnableFailureLeavesEngineOff(t *testing.T) {
 }
 
 func TestRun_WasEnabledFixedAtCopy(t *testing.T) {
-	t.Skip(skipReason)
-
 	t.Run("CopyRetryReadsAgain", func(t *testing.T) {
 		h := newHarness(t)
 		h.steps.fetchErrs = []error{errBoom}
@@ -596,7 +621,6 @@ func TestRun_WasEnabledFixedAtCopy(t *testing.T) {
 }
 
 func TestRun_NotEnabledCutsOverDisabled(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.wasEnabled = false
 	r := h.runner()
@@ -610,16 +634,15 @@ func TestRun_NotEnabledCutsOverDisabled(t *testing.T) {
 }
 
 func TestRun_EnabledAfterInstallGoesThroughEnable(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	r := h.runner()
 	if err := r.Attempt(context.Background()); err != nil {
 		t.Fatalf("Attempt: %v", err)
 	}
 	wantCalls(t, h.steps.stepsOnly(), "Fetch", "Copy", "Cutover", "Install", "Enable", "Verify")
-	// Legacy пока пустой (поля — Task 11): посчитано 0 групп и 0 туннелей.
-	if !slices.Equal(h.steps.verifyArgs, [][2]int{{0, 0}}) {
-		t.Errorf("Verify(groups, tunnels) = %v, want [[0 0]]", h.steps.verifyArgs)
+	// Числа — из конвертации копии, а не константы.
+	if !slices.Equal(h.steps.verifyArgs, [][2]int{wantVerify}) {
+		t.Errorf("Verify(groups, tunnels) = %v, want [%v]", h.steps.verifyArgs, wantVerify)
 	}
 	if j := r.Journal(); j.Phase != PhaseDone || j.Error != "" {
 		t.Errorf("журнал = {phase %q, error %q}, want {done, \"\"}", j.Phase, j.Error)
@@ -627,7 +650,6 @@ func TestRun_EnabledAfterInstallGoesThroughEnable(t *testing.T) {
 }
 
 func TestRun_EnableRefusedBySingboxStaysOff(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.steps.enableRefused = true
 	r := h.runner()
@@ -644,7 +666,6 @@ func TestRun_EnableRefusedBySingboxStaysOff(t *testing.T) {
 }
 
 func TestRun_ResumeReadsFromCopy(t *testing.T) {
-	t.Skip(skipReason)
 	for _, p := range []Phase{PhaseCutover, PhaseInstall, PhaseVerify} {
 		t.Run(string(p), func(t *testing.T) {
 			h := newHarness(t)
@@ -697,7 +718,6 @@ func TestRun_ResumeReadsFromCopy(t *testing.T) {
 }
 
 func TestRun_InstallUsesJournalPkgPath(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	const cached = "/opt/var/cache/awg-manager/firc_0.7.0_aarch64-3.10.ipk"
 	h.seed(Journal{Phase: PhaseInstall, Stamp: testStamp, WasEnabled: true, Version: testVersion, PkgPath: cached})
@@ -722,7 +742,6 @@ func TestRun_InstallUsesJournalPkgPath(t *testing.T) {
 }
 
 func TestRun_CopyGetsManifest(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.steps.version, h.steps.pkgPath = "0.7.1", "/opt/var/cache/awg-manager/firc_0.7.1.ipk"
 	r := h.runner()
@@ -742,8 +761,6 @@ func TestRun_CopyGetsManifest(t *testing.T) {
 }
 
 func TestRun_LockHeldFromCopy(t *testing.T) {
-	t.Skip(skipReason)
-
 	t.Run("HeldFromCopyReleasedAfter", func(t *testing.T) {
 		h := newHarness(t)
 		if err := h.runner().Attempt(context.Background()); err != nil {
@@ -790,6 +807,7 @@ func TestRun_LockHeldFromCopy(t *testing.T) {
 	t.Run("BusyResume", func(t *testing.T) {
 		h := newHarness(t)
 		h.seedAt(PhaseInstall)
+		h.lock.busy = true
 		r := h.runner()
 		if err := r.Attempt(context.Background()); err == nil {
 			t.Fatal("Attempt при занятом локе без ошибки")
@@ -804,7 +822,6 @@ func TestRun_LockHeldFromCopy(t *testing.T) {
 }
 
 func TestRun_DisableAndReleaseDoesNotRelock(t *testing.T) {
-	t.Skip(skipReason)
 	for _, tc := range []struct {
 		name string
 		arm  func(s *fakeSteps)
@@ -831,7 +848,6 @@ func TestRun_DisableAndReleaseDoesNotRelock(t *testing.T) {
 }
 
 func TestRun_DoneKeepsReportUntilDismissed(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	r := h.runner()
 	if err := r.Attempt(context.Background()); err != nil {
@@ -856,8 +872,6 @@ func TestRun_DoneKeepsReportUntilDismissed(t *testing.T) {
 }
 
 func TestRun_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
-	t.Skip(skipReason)
-
 	t.Run("NoJournal", func(t *testing.T) {
 		h := newHarness(t)
 		r := h.runner()
@@ -909,7 +923,6 @@ func TestRun_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 }
 
 func TestBackoff_Ladder(t *testing.T) {
-	t.Skip(skipReason)
 	want := []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, 30 * time.Minute}
 	for i, w := range want {
 		if got := Backoff(i + 1); got != w {
@@ -922,7 +935,6 @@ func TestBackoff_Ladder(t *testing.T) {
 }
 
 func TestJournal_JSONFieldNames(t *testing.T) {
-	t.Skip(skipReason)
 	d := []Dropped{{Name: "n", Why: "w"}}
 	s := []string{"x"}
 	j := Journal{
@@ -970,7 +982,7 @@ func TestJournal_JSONFieldNames(t *testing.T) {
 		"droppedGroups", "droppedLists", "droppedSources", "droppedTunnels", "droppedUplinks",
 		"groupsUsingDroppedTunnels", "linkAdded", "listsConverted",
 		"lostFilterExclude", "lostFilters", "lostGlobal", "lostGroupChecks", "lostProxyGroups", "lostRouterTraffic",
-		"serversNotFound",
+		"serversNotFound", "vlessServerToDirect",
 	}
 	if got := keys(rep); !slices.Equal(got, wantRep) {
 		t.Errorf("ключи отчёта = %v, want %v", got, wantRep)
@@ -1120,7 +1132,6 @@ func (rig *autoRig) staysIdle(t *testing.T) {
 }
 
 func TestAuto_NotStartedWhenNotLegacy(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	rig := newAuto(h, false)
 	rig.start(t)
@@ -1141,7 +1152,6 @@ func TestAuto_NotStartedWhenNotLegacy(t *testing.T) {
 }
 
 func TestAuto_FetchFailureWaitsAndRetries(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.steps.fetchErrs = []error{errBoom, errBoom}
 	rig := newAuto(h, true)
@@ -1168,7 +1178,6 @@ func TestAuto_FetchFailureWaitsAndRetries(t *testing.T) {
 }
 
 func TestAuto_NothingTouchedBeforeFetchSucceeds(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.steps.fetchErrs = []error{errBoom, errBoom, errBoom}
 	rig := newAuto(h, true)
@@ -1195,7 +1204,6 @@ func TestAuto_NothingTouchedBeforeFetchSucceeds(t *testing.T) {
 }
 
 func TestAuto_KickSkipsTheWait(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.steps.fetchErrs = []error{errBoom}
 	rig := newAuto(h, true)
@@ -1208,7 +1216,6 @@ func TestAuto_KickSkipsTheWait(t *testing.T) {
 }
 
 func TestAuto_ResumesUnfinishedWithoutLegacyState(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.seedAt(PhaseInstall)
 	rig := newAuto(h, false) // пакет awgm-route уже снят
@@ -1218,7 +1225,6 @@ func TestAuto_ResumesUnfinishedWithoutLegacyState(t *testing.T) {
 }
 
 func TestAuto_VerifyFailureWaitsForKick(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.steps.verifyErrs = []error{errBoom}
 	rig := newAuto(h, true)
@@ -1235,7 +1241,6 @@ func TestAuto_VerifyFailureWaitsForKick(t *testing.T) {
 }
 
 func TestAuto_VerifyFailureAfterRestartWaitsForKick(t *testing.T) {
-	t.Skip(skipReason)
 	// Панель перезапустилась после сбоя verify (или Enable): журнал незакончен, но сам
 	// повтор не идёт (п. 7.1) — Loop ждёт Kick.
 	h := newHarness(t)
@@ -1256,7 +1261,6 @@ func TestAuto_VerifyFailureAfterRestartWaitsForKick(t *testing.T) {
 }
 
 func TestAuto_RunningDuringAttempt(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	gate := make(chan struct{})
 	h.steps.installGate = gate
@@ -1282,7 +1286,6 @@ func TestAuto_RunningDuringAttempt(t *testing.T) {
 }
 
 func TestAuto_PlanParseFailureWaitsForKick(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.readErr = errors.New("groups.yaml: yaml: line 3: mapping values are not allowed")
 	rig := newAuto(h, true)
@@ -1299,7 +1302,6 @@ func TestAuto_PlanParseFailureWaitsForKick(t *testing.T) {
 }
 
 func TestAuto_SecondLoopIsNoop(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.steps.fetchErrs = []error{errBoom}
 	rig := newAuto(h, true)
@@ -1325,7 +1327,6 @@ func TestAuto_SecondLoopIsNoop(t *testing.T) {
 }
 
 func TestAuto_OnChangeAtEveryPhase(t *testing.T) {
-	t.Skip(skipReason)
 	h := newHarness(t)
 	h.steps.fetchErrs = []error{errBoom}
 	h.steps.installErrs = []error{errBoom}
