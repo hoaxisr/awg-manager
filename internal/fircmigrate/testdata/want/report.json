@@ -29,8 +29,8 @@
   "lostProxyGroups": ["Резерв NL"],
   "lostGlobal": true,
   "lostRouterTraffic": true,
-  "linkAdded": ["nwg5", "nwg2"],
-  "serversNotFound": ["wg:Wireguard9", "wdtt_server"],
+  "linkAdded": ["nwg5"],
+  "serversNotFound": ["wg:Wireguard9"],
   "groupsUsingDroppedTunnels": [
     {"name": "На снятом туннеле", "why": "tunvless3"}
   ],

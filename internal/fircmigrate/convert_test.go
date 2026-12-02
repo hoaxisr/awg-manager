@@ -136,6 +136,7 @@ func TestConvert_TunnelWithoutSupportedSourcesIsDropped(t *testing.T) {
   interface:
   - "tunvless1"
   - "tunvless3"
+  - "tunvless3"
 - id: "a0000002"
   name: "Прямо"
   interface: "tunvless3"
@@ -242,8 +243,8 @@ func TestConvert_KeepsRouterPolicies(t *testing.T) {
 
 func TestConvert_LinkDeduplicated(t *testing.T) {
 	conf := "app:\n  link:\n  - br0\n"
-	ext := `{"serverRouting":{"enabledServers":["a","b","a"],"awgServer":true}}`
-	ifaces := map[string][]string{"a": {"br0", "nwg1"}, "b": {"nwg1", "nwg2", "nwg2"}, "awg_server": {"nwg2"}}
+	ext := `{"serverRouting":{"enabledServers":["a","b","a","c"]}}`
+	ifaces := map[string][]string{"a": {"br0", "nwg1"}, "b": {"nwg1", "", "nwg2", "nwg2"}, "c": {""}}
 	c, r := mustConvert(t, Legacy{Conf: []byte(conf), Ext: []byte(ext), ServerIface: func(id string) ([]string, bool) {
 		v, ok := ifaces[id]
 		return v, ok
@@ -257,6 +258,109 @@ func TestConvert_LinkDeduplicated(t *testing.T) {
 	}
 	if want := []string{"nwg1", "nwg2"}; !slices.Equal(r.LinkAdded, want) {
 		t.Errorf("LinkAdded = %v, want %v", r.LinkAdded, want)
+	}
+	if want := []string{"c"}; !slices.Equal(r.ServersNotFound, want) {
+		t.Errorf("ServersNotFound = %v, want %v", r.ServersNotFound, want)
+	}
+}
+
+// Как normalizeServerRouting прежнего рантайма: есть список (хоть пустой) — флаги
+// не считаются; списка нет — считаются флаги.
+func TestConvert_ServerRoutingListOrFlags(t *testing.T) {
+	ifaces := map[string][]string{"awg_server": {"nwg2"}, "wdtt_server": {"nwg3"}, "s": {"nwg7"}}
+	lookup := func(id string) ([]string, bool) {
+		v, ok := ifaces[id]
+		return v, ok
+	}
+	const flags = `"awgServer":true,"wdttServer":true,"freeTurnServer":true,"vlessXhttpServer":true`
+	cases := []struct {
+		name, ext    string
+		link, absent []string
+		routerLost   bool
+	}{
+		{"пустой список", `{"serverRouting":{"enabledServers":[],` + flags + `}}`, nil, nil, false},
+		{"список без флаговых id", `{"serverRouting":{"enabledServers":["s"],` + flags + `}}`, []string{"nwg7"}, nil, false},
+		{"xhttp в списке", `{"serverRouting":{"enabledServers":["vless_xhttp_server"]}}`, nil, nil, true},
+		{"списка нет", `{"serverRouting":{` + flags + `}}`, []string{"nwg2", "nwg3"}, []string{"freeturn_server"}, true},
+		{"списка нет, флаги сняты", `{"serverRouting":{"awgServer":false}}`, nil, nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, r := mustConvert(t, Legacy{Ext: []byte(tc.ext), ServerIface: lookup})
+			if !slices.Equal(r.LinkAdded, tc.link) || !slices.Equal(r.ServersNotFound, tc.absent) ||
+				r.LostRouterTraffic != tc.routerLost {
+				t.Errorf("LinkAdded=%v ServersNotFound=%v LostRouterTraffic=%v, want %v %v %v",
+					r.LinkAdded, r.ServersNotFound, r.LostRouterTraffic, tc.link, tc.absent, tc.routerLost)
+			}
+		})
+	}
+}
+
+func TestConvert_SourceEnabledMustBeTrue(t *testing.T) {
+	for value, keep := range map[string]bool{
+		"true": true, "": true, "false": false, "null": false, `"false"`: false, `"true"`: false, "1": false, "yes": false,
+	} {
+		src := "  - link: \"vless://u@a.example.invalid:443#A\"\n"
+		if value != "" {
+			src += "    enabled: " + value + "\n"
+		}
+		in := "tunnels:\n- id: \"t\"\n  device: \"tunvless1\"\n  sources:\n" + src +
+			"  - link: \"tt://u:p@b.example.invalid:443#B\"\n"
+		c, r := mustConvert(t, Legacy{Tunnels: []byte(in)})
+		kept := strings.Contains(string(c.Tunnels), "a.example.invalid")
+		if kept != keep || strings.Contains(string(c.Tunnels), "enabled") {
+			t.Errorf("enabled: %q → оставлен=%v, want %v:\n%s", value, kept, keep, c.Tunnels)
+		}
+		if dropped := slices.Equal(r.DroppedSources, []Dropped{{"tunvless1", "disabled"}}); dropped == keep {
+			t.Errorf("enabled: %q → DroppedSources=%v", value, r.DroppedSources)
+		}
+	}
+}
+
+func TestConvert_LostFiltersOnlyForKeptTunnels(t *testing.T) {
+	in := `tunnels:
+- id: "gone"
+  device: "tunvless3"
+  filter: "(?i)nl"
+  filterExclude: "x"
+  sources:
+  - link: "trojan://p@b.example.invalid:443#B"
+`
+	_, r := mustConvert(t, Legacy{Tunnels: []byte(in)})
+	if r.LostFilters != nil || r.LostFilterExclude != nil || len(r.DroppedTunnels) != 1 {
+		t.Errorf("LostFilters=%v LostFilterExclude=%v DroppedTunnels=%v", r.LostFilters, r.LostFilterExclude, r.DroppedTunnels)
+	}
+}
+
+// Загрузчик mt-c отвергает элемент-не-словарь в groups, tunnels и sources целиком
+// (load_group, tconfig.c): такие элементы снимаются и не считаются.
+func TestConvert_NonMappingEntriesDropped(t *testing.T) {
+	groups := "groups:\n- \"junk\"\n- id: \"a0000001\"\n  name: \"Г\"\n"
+	tunnels := "tunnels:\n- 42\n- id: \"t\"\n  device: \"tunvless1\"\n  sources:\n  - \"junk\"\n" +
+		"  - link: \"tt://u:p@a.example.invalid:443#A\"\n"
+	c, _ := mustConvert(t, Legacy{Groups: []byte(groups), Tunnels: []byte(tunnels)})
+	if c.GroupCount != 1 || c.TunnelCount != 1 {
+		t.Errorf("GroupCount=%d TunnelCount=%d", c.GroupCount, c.TunnelCount)
+	}
+	if strings.Contains(string(c.Groups), "junk") || strings.Contains(string(c.Tunnels), "junk") ||
+		strings.Contains(string(c.Tunnels), "42") {
+		t.Errorf("не-словари остались:\n%s\n%s", c.Groups, c.Tunnels)
+	}
+}
+
+func TestConvert_ReportNameFallback(t *testing.T) {
+	groups := "groups:\n- id: \"a0000009\"\n  interface: \"tunvless3\"\n  check:\n    mode: \"url\"\n"
+	tunnels := "tunnels:\n- id: \"noname\"\n  sources:\n  - link: \"trojan://p@b.example.invalid:443#B\"\n" +
+		"- id: \"t3\"\n  device: \"tunvless3\"\n  sources:\n  - link: \"trojan://p@c.example.invalid:443#C\"\n"
+	_, r := mustConvert(t, Legacy{Groups: []byte(groups), Tunnels: []byte(tunnels)})
+	if want := []Dropped{{"noname", "no supported sources"}, {"tunvless3", "no supported sources"}}; !reflect.DeepEqual(r.DroppedTunnels, want) {
+		t.Errorf("DroppedTunnels = %v", r.DroppedTunnels)
+	}
+	if !slices.Equal(r.LostGroupChecks, []string{"a0000009"}) {
+		t.Errorf("LostGroupChecks = %v", r.LostGroupChecks)
+	}
+	if want := []Dropped{{"a0000009", "tunvless3"}}; !reflect.DeepEqual(r.GroupsUsingDroppedTunnels, want) {
+		t.Errorf("GroupsUsingDroppedTunnels = %v", r.GroupsUsingDroppedTunnels)
 	}
 }
 
@@ -318,16 +422,21 @@ func TestConvert_MissingExtAndTunnels(t *testing.T) {
 }
 
 func TestConvert_MalformedYamlIsErrorNamingFile(t *testing.T) {
-	bad := []byte("a: [\n")
+	const marker = "SECRETMARK"
+	bad := []byte("a: [" + marker + "\n")
 	for name, in := range map[string]Legacy{
 		"groups.yaml":   {Groups: bad},
 		"tunnels.yaml":  {Tunnels: bad},
 		"firc.conf":     {Conf: bad},
-		"awgm-ext.json": {Ext: []byte("{")},
+		"awgm-ext.json": {Ext: []byte(`{"k":` + marker + `}`)},
 	} {
 		_, _, err := Convert(in)
 		if err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: err = %v", name, err)
+			continue
+		}
+		if strings.Contains(err.Error(), marker) {
+			t.Errorf("%s: ошибка несёт содержимое файла: %v", name, err)
 		}
 	}
 }

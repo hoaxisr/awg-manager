@@ -77,14 +77,16 @@ type legacyExt struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"proxyGroups"`
-	GroupLinks    map[string]string `json:"groupLinks"`
-	ServerRouting struct {
-		EnabledServers   []string `json:"enabledServers"`
-		AWGServer        bool     `json:"awgServer"`
-		WDTTServer       bool     `json:"wdttServer"`
-		FreeTurnServer   bool     `json:"freeTurnServer"`
-		VlessXHTTPServer bool     `json:"vlessXhttpServer"`
-	} `json:"serverRouting"`
+	GroupLinks    map[string]string   `json:"groupLinks"`
+	ServerRouting legacyServerRouting `json:"serverRouting"`
+}
+
+type legacyServerRouting struct {
+	EnabledServers   []string `json:"enabledServers"` // nil — ключа нет, [] — пустой список
+	AWGServer        bool     `json:"awgServer"`
+	WDTTServer       bool     `json:"wdttServer"`
+	FreeTurnServer   bool     `json:"freeTurnServer"`
+	VlessXHTTPServer bool     `json:"vlessXhttpServer"`
 }
 
 // parseYAML: nil или пустой файл — nil; корень обязан быть словарём.
@@ -126,13 +128,18 @@ func convertTunnels(doc *yaml.Node, r *Report) (dropped []string, count int) {
 	if list == nil || list.Kind != yaml.SequenceNode {
 		return nil, 0
 	}
+	// Элемент-не-словарь загрузчик mt-c отвергает вместе со всем файлом.
 	kept := list.Content[:0:0]
 	for _, t := range list.Content {
 		if t.Kind != yaml.MappingNode {
-			kept = append(kept, t)
 			continue
 		}
 		name := tunnelName(t)
+		if convertSources(t, name, r) == 0 {
+			r.DroppedTunnels = append(r.DroppedTunnels, Dropped{Name: name, Why: "no supported sources"})
+			dropped = append(dropped, scalar(mapValue(t, "device")))
+			continue
+		}
 		if v := mapValue(t, "filterExclude"); v != nil {
 			deleteKey(t, "filterExclude")
 			if scalar(v) != "" {
@@ -143,11 +150,6 @@ func convertTunnels(doc *yaml.Node, r *Report) (dropped []string, count int) {
 		if f := mapValue(t, "filter"); f != nil && !portableFilter(scalar(f)) {
 			deleteKey(t, "filter")
 			r.LostFilters = append(r.LostFilters, name)
-		}
-		if convertSources(t, name, r) == 0 {
-			r.DroppedTunnels = append(r.DroppedTunnels, Dropped{Name: name, Why: "no supported sources"})
-			dropped = append(dropped, scalar(mapValue(t, "device")))
-			continue
 		}
 		kept = append(kept, t)
 	}
@@ -166,11 +168,18 @@ func convertTunnels(doc *yaml.Node, r *Report) (dropped []string, count int) {
 	return dropped, len(kept)
 }
 
+// tunnelName — имя туннеля в отчёте: description, иначе device, иначе id.
 func tunnelName(t *yaml.Node) string {
-	if d := scalar(mapValue(t, "description")); d != "" {
-		return d
+	return firstNonEmpty(t, "description", "device", "id")
+}
+
+func firstNonEmpty(m *yaml.Node, keys ...string) string {
+	for _, k := range keys {
+		if v := scalar(mapValue(m, k)); v != "" {
+			return v
+		}
 	}
-	return scalar(mapValue(t, "device"))
+	return ""
 }
 
 // convertSources снимает выключенные источники и ссылки чужих протоколов,
@@ -183,15 +192,12 @@ func convertSources(t *yaml.Node, name string, r *Report) int {
 	kept := seq.Content[:0:0]
 	for _, s := range seq.Content {
 		if s.Kind != yaml.MappingNode {
-			kept = append(kept, s)
 			continue
 		}
-		if en := mapValue(s, "enabled"); en != nil {
-			var on bool
-			if en.Decode(&on) == nil && !on {
-				r.DroppedSources = append(r.DroppedSources, Dropped{Name: name, Why: "disabled"})
-				continue
-			}
+		// Включён только явный !!bool true: прочее без ключа у mt-c включилось бы.
+		if en := mapValue(s, "enabled"); en != nil && !isTrue(en) {
+			r.DroppedSources = append(r.DroppedSources, Dropped{Name: name, Why: "disabled"})
+			continue
 		}
 		if l := mapValue(s, "link"); l != nil {
 			link, scheme := normalizeLink(l.Value)
@@ -211,6 +217,11 @@ func convertSources(t *yaml.Node, name string, r *Report) int {
 	}
 	seq.Content = kept
 	return len(kept)
+}
+
+func isTrue(n *yaml.Node) bool {
+	var on bool
+	return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!bool" && n.Decode(&on) == nil && on
 }
 
 // normalizeLink обрезает пробелы по краям и приводит схему к нижнему регистру.
@@ -314,10 +325,9 @@ func convertGroups(doc *yaml.Node, droppedDevices []string, r *Report) int {
 	kept := list.Content[:0:0]
 	for _, g := range list.Content {
 		if g.Kind != yaml.MappingNode {
-			kept = append(kept, g)
-			continue
+			continue // load_group mt-c отвергает не-словарь вместе с файлом
 		}
-		name := scalar(mapValue(g, "name"))
+		name := firstNonEmpty(g, "name", "id")
 		switch scalar(mapValue(g, "id")) {
 		case legacyGlobalGroupID:
 			r.DroppedGroups = append(r.DroppedGroups, Dropped{Name: name, Why: "global"})
@@ -330,8 +340,10 @@ func convertGroups(doc *yaml.Node, droppedDevices []string, r *Report) int {
 			r.LostGroupChecks = append(r.LostGroupChecks, name)
 		}
 		convertGroupList(g, name, r)
+		var hit []string
 		for _, dev := range groupInterfaces(g) {
-			if slices.Contains(droppedDevices, dev) {
+			if slices.Contains(droppedDevices, dev) && !slices.Contains(hit, dev) {
+				hit = append(hit, dev)
 				r.GroupsUsingDroppedTunnels = append(r.GroupsUsingDroppedTunnels, Dropped{Name: name, Why: dev})
 			}
 		}
@@ -402,26 +414,7 @@ func convertConf(doc *yaml.Node, ext legacyExt, serverIface func(string) ([]stri
 		have[scalar(n)] = true
 	}
 
-	sr := ext.ServerRouting
-	var ids []string
-	add := func(id string) {
-		if id = strings.TrimSpace(id); id != "" && !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
-	for _, id := range sr.EnabledServers {
-		add(id)
-	}
-	for _, f := range []struct {
-		on bool
-		id string
-	}{{sr.AWGServer, "awg_server"}, {sr.WDTTServer, "wdtt_server"}, {sr.FreeTurnServer, "freeturn_server"}} {
-		if f.on {
-			add(f.id)
-		}
-	}
-	r.LostRouterTraffic = sr.VlessXHTTPServer
-	for _, id := range ids {
+	for _, id := range enabledServers(ext.ServerRouting) {
 		if id == legacyXHTTPServerID {
 			r.LostRouterTraffic = true
 			continue
@@ -431,6 +424,7 @@ func convertConf(doc *yaml.Node, ext legacyExt, serverIface func(string) ([]stri
 		if serverIface != nil {
 			ifaces, ok = serverIface(id)
 		}
+		ifaces = slices.DeleteFunc(slices.Clone(ifaces), func(s string) bool { return s == "" })
 		if !ok || len(ifaces) == 0 {
 			r.ServersNotFound = append(r.ServersNotFound, id)
 			continue
@@ -470,6 +464,36 @@ func convertConf(doc *yaml.Node, ext legacyExt, serverIface func(string) ([]stri
 			r.LostProxyGroups = append(r.LostProxyGroups, n)
 		}
 	}
+}
+
+// enabledServers — включённые серверы так, как их видел прежний рантайм после
+// normalizeServerRouting (internal/firc/ext.go): есть список, хоть пустой, —
+// считается только он; нет списка — флаги.
+func enabledServers(sr legacyServerRouting) []string {
+	var ids []string
+	add := func(id string) {
+		if id = strings.TrimSpace(id); id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if sr.EnabledServers != nil {
+		for _, id := range sr.EnabledServers {
+			add(id)
+		}
+		return ids
+	}
+	for _, f := range []struct {
+		on bool
+		id string
+	}{
+		{sr.AWGServer, "awg_server"}, {sr.WDTTServer, "wdtt_server"},
+		{sr.FreeTurnServer, "freeturn_server"}, {sr.VlessXHTTPServer, legacyXHTTPServerID},
+	} {
+		if f.on {
+			add(f.id)
+		}
+	}
+	return ids
 }
 
 func keyIndex(m *yaml.Node, key string) int {
