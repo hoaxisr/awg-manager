@@ -54,6 +54,8 @@ export interface WarpFilters {
 	requireTelegram: boolean;
 	maxCandidates?: number;
 	ports?: number[];
+	adaptive?: boolean;
+	searchSeconds?: number;
 }
 
 export interface WarpProfile {
@@ -99,6 +101,7 @@ export interface WarpObfuscationSource {
 }
 
 export interface WarpHit {
+	awg?: WarpAWGParams;
 	endpoint: string;
 	handshakeMs: number;
 	pingMs: number;

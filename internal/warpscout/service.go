@@ -413,8 +413,7 @@ func (s *Service) Engine() EngineInfo {
 func (s *Service) State() State {
 	cfg := s.d.Store.Config()
 	s.mu.Lock()
-	scan := s.scan
-	scan.Hits = append([]Hit{}, s.scan.Hits...)
+	scan := cloneScanStatus(s.scan)
 	findJunk := cloneFindJunkStatus(s.findJunk)
 	watch := make([]WatchStatus, 0, len(cfg.Profiles))
 	stats := make([]ProfileStats, 0, len(cfg.Profiles))
@@ -1761,11 +1760,12 @@ func (s *Service) StartScan(req ScanRequest) error {
 		// Зависший процесс сканера иначе держал бы engineMu, а автопилот сидел бы
 		// в engine_busy до ручного «Стоп». Отсчёт идёт после выбора записи:
 		// регистрация слота при заблокированном API съела бы время скана.
-		ctx, cancelRun := context.WithTimeout(ctx, time.Duration(params.DeadlineMs)*time.Millisecond+scanKillGrace)
+		nested := outer != nil && outer.IsWarp
+		ctx, cancelRun := context.WithTimeout(ctx, time.Duration(params.DeadlineMs)*time.Millisecond+adaptiveBudget(req.Filters, nested)+scanKillGrace)
 		defer cancelRun()
 		lastPub := time.Time{}
 		if runErr == nil {
-			runErr = s.d.Runner.Run(ctx, params, func(ev EngineEvent) {
+			runErr = s.runCandidates(ctx, params, awg, req.Filters, nested, func(ev EngineEvent, used *AWGParams) {
 				s.mu.Lock()
 				switch ev.Type {
 				case "start":
@@ -1773,7 +1773,12 @@ func (s *Service) StartScan(req ScanRequest) error {
 				case "progress":
 					s.scan.Done, s.scan.Total = ev.Done, ev.Total
 				case "hit":
-					s.scan.Hits = append(s.scan.Hits, ev.Hit())
+					hit := ev.Hit()
+					if used != nil {
+						cp := *used
+						hit.AWG = &cp
+					}
+					s.scan.Hits = append(s.scan.Hits, hit)
 					sortHits(s.scan.Hits)
 				case "done":
 					s.scan.Done = ev.Scanned
@@ -1821,13 +1826,24 @@ func (s *Service) StopScan() {
 	}
 }
 
+func cloneScanStatus(in ScanStatus) ScanStatus {
+	out := in
+	out.Hits = make([]Hit, len(in.Hits))
+	for i, h := range in.Hits {
+		if h.AWG != nil {
+			cp := *h.AWG
+			h.AWG = &cp
+		}
+		out.Hits[i] = h
+	}
+	return out
+}
+
 // ScanSnapshot — состояние ручного скана.
 func (s *Service) ScanSnapshot() ScanStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := s.scan
-	out.Hits = append([]Hit{}, s.scan.Hits...)
-	return out
+	return cloneScanStatus(s.scan)
 }
 
 func sortHits(h []Hit) {

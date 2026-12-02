@@ -499,6 +499,13 @@ const maxProfileSec = 86400
 func normalizeFilters(f Filters) Filters {
 	if f.Protocol != ProtocolWG {
 		f.Protocol = ProtocolAWG
+	} else {
+		f.Adaptive = false
+	}
+	if !f.Adaptive {
+		f.SearchSeconds = 0
+	} else {
+		f.SearchSeconds = adaptiveSearchSeconds(f)
 	}
 	f.ExcludeColos = normCodes(f.ExcludeColos)
 	f.AllowedCountries = normCodes(f.AllowedCountries)

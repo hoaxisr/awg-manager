@@ -10772,5 +10772,11 @@
 	"proton_col_ping": "Пинг",
 	"proton_create": "Создать туннель",
 	"proton_switch": "Переключить",
-	"proton_current": "Текущий"
+	"proton_current": "Текущий",
+	"warpscout_adaptive_label": "Автоподбор обфускации",
+	"warpscout_search_seconds": "Бюджет поиска, с",
+	"warpscout_search_seconds_hint": "Если текущая маскировка AWG не нашла ни одного узла, перебрать запасные (QUIC, DNS, STUN, DTLS, SIP) за это время: от 12 до 120 с, по умолчанию 30 с",
+	"warpscout_filters_summary_adaptive": "Авто AWG",
+	"warpscout_modal_obf_matched": "Подобранная сканером ({label})",
+	"warpscout_create_obf_matched": "Подобранная маскировка AWG: {profile} · Jc {jc} · {jmin}–{jmax}"
 }

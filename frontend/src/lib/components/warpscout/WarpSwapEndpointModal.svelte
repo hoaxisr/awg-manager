@@ -10,6 +10,7 @@
 		awg3SummaryTag,
 		countryFlag,
 		modeLabel,
+		sanitizeFilters,
 		signatureProfileLabel,
 		targetKey,
 		targetOptionDescription,
@@ -54,6 +55,7 @@
 		}),
 	);
 	const selectedTarget = $derived(targets.find((x) => targetKey(x.mode, x.id) === target));
+	const effectiveAwg = $derived(hit.awg ?? globalAwg);
 	const protoIncompatible = $derived(filters.protocol === 'wg' && selectedTarget?.mode === 'native');
 	let autopilot = $state(false);
 	let applying = $state(false);
@@ -71,8 +73,9 @@
 				mode: t.mode,
 				targetId: t.id,
 				protocol: filters.protocol,
+				awg: filters.protocol === 'awg' ? hit.awg : undefined,
 				enableAutopilot,
-				filters: enableAutopilot ? { ...filters } : undefined,
+				filters: enableAutopilot ? sanitizeFilters(filters) : undefined,
 			});
 			notifications.success(m.warpscout_swapped_ok({ name: t.name, endpoint: hit.endpoint }));
 			onclose();
@@ -94,15 +97,15 @@
 		</p>
 		{#if filters.protocol === 'wg'}
 			<p class="note">{m.warpscout_swap_obf_wg()}</p>
-		{:else if globalAwg}
-			{@const awg3Tag = awg3SummaryTag(globalAwg)}
+		{:else if effectiveAwg}
+			{@const awg3Tag = awg3SummaryTag(effectiveAwg)}
 			<p class="note">
 				{m.warpscout_swap_obf_awg({
-					profile: signatureProfileLabel(globalAwg.signatureProfile),
-					jc: String(globalAwg.jc),
-					jmin: String(globalAwg.jmin),
-					jmax: String(globalAwg.jmax),
-				})}{#if globalAwg.generatedDomain} · <span class="mono">{globalAwg.generatedDomain}</span>{/if}{#if awg3Tag} · {awg3Tag}{/if}
+					profile: signatureProfileLabel(effectiveAwg.signatureProfile),
+					jc: String(effectiveAwg.jc),
+					jmin: String(effectiveAwg.jmin),
+					jmax: String(effectiveAwg.jmax),
+				})}{#if effectiveAwg.generatedDomain} · <span class="mono">{effectiveAwg.generatedDomain}</span>{/if}{#if awg3Tag} · {awg3Tag}{/if}
 			</p>
 		{/if}
 		{#if targets.length === 0}

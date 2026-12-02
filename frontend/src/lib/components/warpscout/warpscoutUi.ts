@@ -429,6 +429,7 @@ export const LIMITS = {
 	failThreshold: { def: 2, min: 1, max: 100 },
 	cooldownSec: { def: 120, min: 1, max: 86400 },
 	maxRttMs: { def: 0, min: 0, max: 10000 },
+	searchSeconds: { def: 30, min: 12, max: 120 },
 	jc: { def: 4, min: 0, max: 128 },
 	jmin: { def: 40, min: 0, max: 1280 },
 	jmax: { def: 70, min: 0, max: 1280 },
@@ -445,6 +446,24 @@ export function sanitizeInt(v: unknown, lim: NumLimit): number {
 	return Math.min(lim.max, Math.max(lim.min, n));
 }
 
+/** Фильтры в нормализованном виде перед отправкой на сервер. */
+export function sanitizeFilters(f: WarpFilters): WarpFilters {
+	const out: WarpFilters = {
+		...f,
+		excludeColos: [...(f.excludeColos ?? [])],
+		allowedCountries: [...(f.allowedCountries ?? [])],
+		maxRttMs: sanitizeInt(f.maxRttMs, LIMITS.maxRttMs),
+	};
+	if (out.protocol === 'awg' && out.adaptive) {
+		out.adaptive = true;
+		out.searchSeconds = sanitizeInt(out.searchSeconds, LIMITS.searchSeconds);
+	} else {
+		delete out.adaptive;
+		delete out.searchSeconds;
+	}
+	return out;
+}
+
 /** Конфигурация в том виде, в каком её можно отправлять на сервер. */
 export function sanitizeConfig(cfg: WarpConfig): WarpConfig {
 	const out = cloneConfig(cfg);
@@ -453,9 +472,7 @@ export function sanitizeConfig(cfg: WarpConfig): WarpConfig {
 		p.checkIntervalSec = sanitizeInt(p.checkIntervalSec, LIMITS.checkIntervalSec);
 		p.failThreshold = sanitizeInt(p.failThreshold, LIMITS.failThreshold);
 		p.cooldownSec = sanitizeInt(p.cooldownSec, LIMITS.cooldownSec);
-		p.filters.maxRttMs = sanitizeInt(p.filters.maxRttMs, LIMITS.maxRttMs);
-		p.filters.excludeColos ??= [];
-		p.filters.allowedCountries ??= [];
+		p.filters = sanitizeFilters(p.filters);
 	}
 	out.awg.jc = sanitizeInt(out.awg.jc, LIMITS.jc);
 	out.awg.jmin = sanitizeInt(out.awg.jmin, LIMITS.jmin);
@@ -500,6 +517,27 @@ export function sanitizeConfig(cfg: WarpConfig): WarpConfig {
  */
 export type ConfigSection = 'profiles' | 'awg';
 const SECTIONS: ConfigSection[] = ['profiles', 'awg'];
+
+function canonicalFiltersView(f: WarpFilters): Record<string, unknown> {
+	const adaptive = f.protocol === 'awg' && Boolean(f.adaptive);
+	const rawSec = f.searchSeconds as unknown;
+	const searchSeconds = !adaptive
+		? 0
+		: rawSec === null || rawSec === undefined || rawSec === ''
+			? LIMITS.searchSeconds.def
+			: Number(rawSec);
+	return {
+		protocol: f.protocol,
+		excludeColos: f.excludeColos ?? [],
+		allowedCountries: f.allowedCountries ?? [],
+		maxRttMs: f.maxRttMs,
+		requireTelegram: Boolean(f.requireTelegram),
+		maxCandidates: f.maxCandidates || undefined,
+		ports: f.ports && f.ports.length > 0 ? f.ports : undefined,
+		adaptive,
+		searchSeconds,
+	};
+}
 
 // Форма для сравнения: сервер опускает пустой activeProfileId (omitempty),
 // а пустые списки фильтров может отдать как null.
@@ -552,11 +590,7 @@ function sectionView(c: WarpConfig, s: ConfigSection): unknown {
 		activeProfileId: c.activeProfileId || undefined,
 		profiles: c.profiles.map((p) => ({
 			...p,
-			filters: {
-				...p.filters,
-				excludeColos: p.filters.excludeColos ?? [],
-				allowedCountries: p.filters.allowedCountries ?? [],
-			},
+			filters: canonicalFiltersView(p.filters),
 		})),
 	};
 }

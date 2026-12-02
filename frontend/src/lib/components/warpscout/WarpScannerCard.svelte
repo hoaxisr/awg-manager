@@ -9,6 +9,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import type {
 		WarpAWGParams,
+		WarpExportRequest,
 		WarpFilters,
 		WarpHit,
 		WarpObfuscationSource,
@@ -26,6 +27,7 @@
 		defaultFilters,
 		formatElapsed,
 		parseGoTime,
+		sanitizeFilters,
 		sanitizeInt,
 		sortHits,
 		warpErrorMessage,
@@ -91,6 +93,9 @@
 		if (filters.requireTelegram) {
 			out.push(m.warpscout_filters_summary_tg());
 		}
+		if (filters.protocol === 'awg' && filters.adaptive) {
+			out.push(m.warpscout_filters_summary_adaptive());
+		}
 		if (out.length === 0) out.push(m.warpscout_filters_none());
 		return out;
 	});
@@ -154,7 +159,7 @@
 		starting = true;
 		try {
 			await api.warpscoutScanStart({
-				filters: { ...filters, maxRttMs: sanitizeInt(filters.maxRttMs, LIMITS.maxRttMs) },
+				filters: sanitizeFilters(filters),
 				maxHits: clampedHits,
 				maxCandidates: 0,
 				ifname: scanInterface.trim() || undefined,
@@ -189,11 +194,15 @@
 		if (exportingEp) return;
 		exportingEp = h.endpoint;
 		try {
-			const res = await api.warpscoutExport({
+			const req: WarpExportRequest = {
 				endpoint: h.endpoint,
 				colo: h.colo || undefined,
 				protocol: filters.protocol,
-			});
+			};
+			if (filters.protocol === 'awg' && h.awg) {
+				req.awg = h.awg;
+			}
+			const res = await api.warpscoutExport(req);
 			const blob = new Blob([res.content], { type: 'text/plain;charset=utf-8' });
 			const url = URL.createObjectURL(blob);
 			const a = document.createElement('a');

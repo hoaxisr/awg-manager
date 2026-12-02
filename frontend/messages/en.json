@@ -10368,5 +10368,11 @@
 	"proton_col_ping": "Ping",
 	"proton_create": "Create tunnel",
 	"proton_switch": "Switch",
-	"proton_current": "Current"
+	"proton_current": "Current",
+	"warpscout_adaptive_label": "Automatic obfuscation selection",
+	"warpscout_search_seconds": "Search budget, s",
+	"warpscout_search_seconds_hint": "If the current AWG mask finds no endpoints, try fallback masks (QUIC, DNS, STUN, DTLS, SIP) within this time: 12 to 120 s, default 30 s",
+	"warpscout_filters_summary_adaptive": "Auto AWG",
+	"warpscout_modal_obf_matched": "Matched by scanner ({label})",
+	"warpscout_create_obf_matched": "Matched AWG obfuscation: {profile} · Jc {jc} · {jmin}–{jmax}"
 }

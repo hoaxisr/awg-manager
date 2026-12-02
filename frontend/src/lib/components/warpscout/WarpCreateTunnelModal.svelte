@@ -21,6 +21,7 @@
 		awg3SummaryTag,
 		countryFlag,
 		parseTunnelIpv4,
+		sanitizeFilters,
 		signatureProfileLabel,
 		suggestFreeTunnelIpv4,
 		warpErrorMessage,
@@ -101,11 +102,12 @@
 			label: m.warpscout_modal_via_warp({ name: r.label || r.name, iface: r.name }),
 		})),
 	]);
+	const effectiveAwg = $derived(hit.awg ?? globalAwg);
 	const obfOptions = $derived<DropdownOption[]>([
 		{
 			value: '',
-			label: m.warpscout_modal_obf_global({
-				label: `${signatureProfileLabel(globalAwg?.signatureProfile)} · Jc ${globalAwg?.jc ?? 0}${globalAwg?.generatedDomain ? ` · ${globalAwg.generatedDomain}` : ''}${awg3SummaryTag(globalAwg) ? ` · ${awg3SummaryTag(globalAwg)}` : ''}`,
+			label: (hit.awg ? m.warpscout_modal_obf_matched : m.warpscout_modal_obf_global)({
+				label: `${signatureProfileLabel(effectiveAwg?.signatureProfile)} · Jc ${effectiveAwg?.jc ?? 0}${effectiveAwg?.generatedDomain ? ` · ${effectiveAwg.generatedDomain}` : ''}${awg3SummaryTag(effectiveAwg) ? ` · ${awg3SummaryTag(effectiveAwg)}` : ''}`,
 			}),
 		},
 		...obfuscationSources.map((s) => {
@@ -178,9 +180,9 @@
 				protocol,
 				viaMode: viaRoute?.tunnelMode,
 				viaId: viaRoute?.tunnelId,
-				awg: protocol === 'awg' && selectedObf ? selectedObf.awg : undefined,
+				awg: protocol === 'awg' ? (selectedObf ? selectedObf.awg : hit.awg) : undefined,
 				enableAutopilot,
-				filters: enableAutopilot ? { ...filters, protocol } : undefined,
+				filters: enableAutopilot ? sanitizeFilters({ ...filters, protocol }) : undefined,
 				reuseAccount: reuseAccount || undefined,
 			});
 			const created = res.tunnel?.name || res.tunnel?.id || name;
@@ -292,6 +294,16 @@
 				fullWidth
 				onchange={(v) => (obfSourceKey = v)}
 			/>
+		{:else if protocol === 'awg' && hit.awg}
+			{@const awg3Tag = awg3SummaryTag(hit.awg)}
+			<p class="note">
+				{m.warpscout_create_obf_matched({
+					profile: signatureProfileLabel(hit.awg.signatureProfile),
+					jc: String(hit.awg.jc),
+					jmin: String(hit.awg.jmin),
+					jmax: String(hit.awg.jmax),
+				})}{#if hit.awg.generatedDomain} · <span class="mono">{hit.awg.generatedDomain}</span>{/if}{#if awg3Tag} · {awg3Tag}{/if}
+			</p>
 		{/if}
 		<Toggle
 			checked={autopilot && !autopilotLocked}

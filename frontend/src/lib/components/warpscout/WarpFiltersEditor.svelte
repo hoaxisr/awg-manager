@@ -103,13 +103,49 @@
 
 	<div class="filters-bar">
 		{#if !proton}
-			<Toggle
-				checked={filters.requireTelegram}
-				size="sm"
-				label={m.warpscout_require_tg()}
-				{disabled}
-				onchange={(v) => (filters.requireTelegram = v)}
-			/>
+			<div class="bar-toggles">
+				<Toggle
+					checked={filters.requireTelegram}
+					size="sm"
+					label={m.warpscout_require_tg()}
+					{disabled}
+					onchange={(v) => (filters.requireTelegram = v)}
+				/>
+				{#if filters.protocol === 'awg'}
+					<Toggle
+						checked={Boolean(filters.adaptive)}
+						size="sm"
+						label={m.warpscout_adaptive_label()}
+						{disabled}
+						onchange={(v) => {
+							filters.adaptive = v;
+							if (v && !filters.searchSeconds) {
+								filters.searchSeconds = LIMITS.searchSeconds.def;
+							}
+						}}
+					/>
+					{#if filters.adaptive}
+						<label
+							class="budget-field"
+							for={`${idPrefix}-search-sec`}
+							title={m.warpscout_search_seconds_hint()}
+						>
+							<span class="ws-label">{m.warpscout_search_seconds()}</span>
+							<input
+								id={`${idPrefix}-search-sec`}
+								class="field-input compact mono budget-input"
+								type="number"
+								min={LIMITS.searchSeconds.min}
+								max={LIMITS.searchSeconds.max}
+								step="1"
+								placeholder={String(LIMITS.searchSeconds.def)}
+								bind:value={filters.searchSeconds}
+								{disabled}
+							/>
+						</label>
+					{/if}
+				{/if}
+			</div>
 		{/if}
 		{#if actions}
 			<div class="bar-actions">
@@ -190,6 +226,22 @@
 		justify-content: space-between;
 		gap: 0.5rem 0.75rem;
 		flex-wrap: wrap;
+	}
+	.bar-toggles {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem 0.9rem;
+		flex-wrap: wrap;
+	}
+	.budget-field {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+		white-space: nowrap;
+	}
+	.budget-input {
+		width: 4.1rem;
+		text-align: center;
 	}
 	.bar-actions {
 		display: flex;

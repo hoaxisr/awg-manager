@@ -7,7 +7,7 @@
 	import type { WarpHit } from '$lib/types/warpscout';
 	import WarpHitActions from './WarpHitActions.svelte';
 	import WarpHitRowMenu from './WarpHitRowMenu.svelte';
-	import { countryFlag, latencyTone } from './warpscoutUi';
+	import { countryFlag, latencyTone, signatureProfileLabel } from './warpscoutUi';
 
 	interface Props {
 		/** Уже отсортированные результаты: первая строка получает метку TOP. */
@@ -24,6 +24,9 @@
 	let rowMenuIndex = $state(-1);
 	let rowMenuPos = $state({ top: 0, right: 16 });
 	let rowMenuTriggerEl = $state<HTMLButtonElement | null>(null);
+	const activeMenuHit = $derived(
+		rowMenuHit ? (hits.find((item) => item.endpoint === rowMenuHit?.endpoint) ?? null) : null,
+	);
 
 	function toggleRowMenu(h: WarpHit, e: MouseEvent): void {
 		e.stopPropagation();
@@ -103,6 +106,15 @@
 							{#if h.loc}<span class="flag">{countryFlag(h.loc)}</span>{/if}
 							<span class="mono colo-cell">{h.colo || h.loc || '—'}</span>
 							{#if h.colo && h.loc}<span class="mono muted">· {h.loc}</span>{/if}
+							{#if h.awg}
+								{@const awgLabel = h.awg.generatedDomain || signatureProfileLabel(h.awg.signatureProfile)}
+								<span
+									class="awg-pill mono"
+									title={`${signatureProfileLabel(h.awg.signatureProfile)} · Jc ${h.awg.jc} · ${h.awg.jmin}–${h.awg.jmax}${h.awg.generatedDomain ? ` · ${h.awg.generatedDomain}` : ''}`}
+								>
+									{awgLabel}
+								</span>
+							{/if}
 						</span>
 					</td>
 					<td
@@ -140,7 +152,7 @@
 </div>
 
 <WarpHitRowMenu
-	hit={rowMenuHit}
+	hit={activeMenuHit}
 	pos={rowMenuPos}
 	{onexport}
 	oncopy={(ep) => void copyEndpoint(ep)}
@@ -209,6 +221,22 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.28rem;
+		flex-wrap: wrap;
+	}
+	.awg-pill {
+		display: inline-block;
+		vertical-align: middle;
+		max-width: 9.5rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		padding: 0.04rem 0.35rem;
+		border-radius: 999px;
+		border: 1px solid var(--color-border);
+		background: var(--color-bg-tertiary);
+		color: var(--color-text-secondary);
+		font-size: 0.66rem;
+		line-height: 1.3;
 	}
 	.lat-pill {
 		display: inline-flex;
