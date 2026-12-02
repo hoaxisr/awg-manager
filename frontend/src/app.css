@@ -759,36 +759,36 @@ body:has(> .modal-backdrop) .toast-container {
 	background: var(--color-settings-surface-bg);
 }
 
-.settings-layout .card > .settings-section-label.header + /* Полоса хода операции: нативный <progress> в токенах темы (иначе зелёный/серый браузера). */
+.settings-layout .card > .settings-section-label.header + .setting-row {
+	padding-top: 0;
+}
+
+/* Полоса хода операции: нативный <progress> в токенах темы (иначе зелёный/серый браузера). */
 .op-progress {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 100%;
-  height: 6px;
-  border: none;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--bg-secondary);
-  accent-color: var(--accent);
+	appearance: none;
+	-webkit-appearance: none;
+	width: 100%;
+	height: 6px;
+	border: none;
+	border-radius: 999px;
+	overflow: hidden;
+	background: var(--bg-secondary);
+	accent-color: var(--accent);
 }
 
 .op-progress::-webkit-progress-bar {
-  background: var(--bg-secondary);
-  border-radius: 999px;
+	background: var(--bg-secondary);
+	border-radius: 999px;
 }
 
 .op-progress::-webkit-progress-value {
-  background: var(--accent);
-  border-radius: 999px;
+	background: var(--accent);
+	border-radius: 999px;
 }
 
 .op-progress::-moz-progress-bar {
-  background: var(--accent);
-  border-radius: 999px;
-}
-
-.setting-row {
-	padding-top: 0;
+	background: var(--accent);
+	border-radius: 999px;
 }
 
 .settings-layout {
