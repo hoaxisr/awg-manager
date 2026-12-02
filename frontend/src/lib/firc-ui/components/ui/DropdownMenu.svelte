@@ -17,6 +17,8 @@
 
 <DropdownMenu.Root>
   <DropdownMenu.Trigger>{@render trigger()}</DropdownMenu.Trigger>
+  <!-- awgm: портал — в слой копии, над вкладками панели -->
+  <DropdownMenu.Portal>
   <DropdownMenu.Content alignOffset={0} align="end" collisionPadding={{ left: 10, right: 10 }}>
     {#each items as item, index}
       <DropdownMenu.Item>
@@ -24,6 +26,7 @@
       </DropdownMenu.Item>
     {/each}
   </DropdownMenu.Content>
+  </DropdownMenu.Portal>
 </DropdownMenu.Root>
 
 <style>

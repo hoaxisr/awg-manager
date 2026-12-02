@@ -27,3 +27,15 @@
 :where(.firc-ui) :is(.chip, .label, .checkbox, .kbd, .placeholder, .table, .del):not(html) {
 	all: revert;
 }
+
+/* awgm: слой плавающих элементов копии — см. FircUiRoot. Сам клики не ловит,
+   его содержимое (оверлеи, диалоги, поповеры) — ловит. */
+.firc-ui-layer {
+	position: fixed;
+	inset: 0;
+	z-index: var(--z-modal);
+	pointer-events: none;
+}
+.firc-ui-layer > * {
+	pointer-events: auto;
+}

@@ -2,23 +2,11 @@ import { m } from '$lib/i18n';
 import { WarpScoutClient } from './clientWarpScout';
 import {
 	stripFircEmojis,
-	type FircCatalog,
 	type FircEnginePurgeResult,
 	type FircGroup,
-	type FircGroupIfaceState,
-	type FircGroupLive,
-	type FircGroupResolver,
-	type FircGroupsStateRes,
-	type FircHost,
-	type FircInterfaceOption,
-	type FircInterfacesProbeRes,
-	type FircListPreviewRes,
-	type FircListRulesPage,
 	type FircMigrationOverview,
 	type FircSnapshotMeta,
-	type FircPolicy,
 	type FircStatus,
-	type FircSystemResolver,
 	type FircTunnel,
 	type FircTunnelState,
 	type FircExtConfig,
@@ -181,18 +169,6 @@ export class FircClient extends WarpScoutClient {
 		}
 	}
 
-	async fircSaveTunnels(
-		tunnels: FircTunnel[],
-	): Promise<{ tunnels: FircTunnel[]; restarted?: string[]; updated?: string[] }> {
-		return this.requestV1<{ tunnels: FircTunnel[]; restarted?: string[]; updated?: string[] }>(
-			'/tunnels',
-			{
-				method: 'PUT',
-				body: JSON.stringify({ tunnels }),
-			},
-		);
-	}
-
 	async fircGetTunnelsState(): Promise<FircTunnelState[]> {
 		const res = await this.requestV1<{ tunnels?: FircTunnelState[] }>('/tunnels/state');
 		return (res?.tunnels ?? []).map((st) => ({
@@ -213,21 +189,6 @@ export class FircClient extends WarpScoutClient {
 				name: stripFircEmojis(sub.name),
 			})),
 		}));
-	}
-
-	async fircProbeInterfaces(
-		interfaces: string[],
-		url?: string,
-	): Promise<FircInterfacesProbeRes> {
-		const trimmed = interfaces.map((s) => s.trim()).filter((s) => s.length > 0);
-		const body: { interfaces: string[]; url?: string } = { interfaces: trimmed };
-		if (url && url.trim()) {
-			body.url = url.trim();
-		}
-		return this.request<FircInterfacesProbeRes>('/firc/interfaces/probe', {
-			method: 'POST',
-			body: JSON.stringify(body),
-		});
 	}
 
 	// ── Groups & Rules (v1 native daemon) ──
@@ -255,51 +216,6 @@ export class FircClient extends WarpScoutClient {
 		});
 	}
 
-	async fircGetGroupsState(): Promise<FircGroupsStateRes> {
-		const [groupsRes, nfRes] = await Promise.all([
-			this.requestV1<{
-				groups?: Array<{
-					id: string;
-					live?: boolean;
-					liveReason?: string;
-					active?: string;
-					interfaces?: FircGroupIfaceState[];
-					resolver?: FircGroupResolver;
-					list?: FircGroup['list'];
-				}>;
-			}>('/groups'),
-			this.requestV1<{
-				ok?: boolean;
-				firstWritePending?: boolean;
-				error?: string;
-				since?: number;
-			}>('/system/netfilter').catch(
-				(): { ok?: boolean; firstWritePending?: boolean; error?: string; since?: number } => ({
-					ok: true,
-				}),
-			),
-		]);
-		const map: Record<string, FircGroupLive> = {};
-		for (const g of groupsRes?.groups ?? []) {
-			map[g.id] = {
-				live: g.live !== false,
-				active: g.active,
-				reason: g.liveReason,
-				interfaces: g.interfaces,
-				resolver: g.resolver,
-				list: g.list ?? null,
-			};
-		}
-		return {
-			groups: map,
-			netfilter: {
-				dirty: Boolean(nfRes?.firstWritePending || nfRes?.error),
-				since: nfRes?.since,
-				error: nfRes?.error,
-			},
-		};
-	}
-
 	async fircMoveUpGroup(groupId: string): Promise<void> {
 		await this.requestV1(`/groups/${encodeURIComponent(groupId)}/move-up`, {
 			method: 'POST',
@@ -307,76 +223,7 @@ export class FircClient extends WarpScoutClient {
 		});
 	}
 
-	async fircSyncGroupList(
-		groupId: string,
-		url?: string,
-	): Promise<{ list?: { url?: string; sync?: FircGroup['list'] } }> {
-		return this.requestV1(`/groups/${encodeURIComponent(groupId)}/list/sync`, {
-			method: 'POST',
-			body: JSON.stringify(url ? { url } : {}),
-		});
-	}
-
-	async fircGetGroupListRules(
-		groupId: string,
-		offset = 0,
-		limit = 50,
-		q = '',
-	): Promise<FircListRulesPage> {
-		const qParam = q.trim() ? `&q=${encodeURIComponent(q.trim())}` : '';
-		return this.requestV1<FircListRulesPage>(
-			`/groups/${encodeURIComponent(groupId)}/list/rules?offset=${offset}&limit=${limit}${qParam}`,
-		);
-	}
-
-	async fircUpdateGroupListRules(
-		groupId: string,
-		rules: { id: string; type?: string; enable?: boolean }[],
-		save = true,
-	): Promise<void> {
-		await this.requestV1(
-			`/groups/${encodeURIComponent(groupId)}/list/rules?save=${save ? 'true' : 'false'}`,
-			{
-				method: 'PATCH',
-				body: JSON.stringify({ rules }),
-			},
-		);
-	}
-
-	async fircGetListCatalog(): Promise<FircCatalog> {
-		return this.requestV1<FircCatalog>('/groups/list/catalog');
-	}
-
-	async fircPreviewGroupList(url: string): Promise<FircListPreviewRes> {
-		return this.requestV1<FircListPreviewRes>(
-			`/groups/list/preview?url=${encodeURIComponent(url.trim())}`,
-		);
-	}
-
 	// ── System Metadata (interfaces, hosts, policies, resolvers) ──
-
-	async fircGetInterfaces(): Promise<FircInterfaceOption[]> {
-		const res = await this.requestV1<{ interfaces?: FircInterfaceOption[] }>('/system/interfaces');
-		return (res?.interfaces ?? []).map((i) => ({
-			...i,
-			name: i.name ? stripFircEmojis(i.name) : i.name,
-		}));
-	}
-
-	async fircGetHosts(): Promise<FircHost[]> {
-		const res = await this.requestV1<{ hosts?: FircHost[] }>('/system/hosts');
-		return res?.hosts ?? [];
-	}
-
-	async fircGetPolicies(): Promise<FircPolicy[]> {
-		const res = await this.requestV1<{ policies?: FircPolicy[] }>('/system/policies');
-		return res?.policies ?? [];
-	}
-
-	async fircGetResolvers(): Promise<FircSystemResolver[]> {
-		const res = await this.requestV1<{ resolvers?: FircSystemResolver[] }>('/system/resolvers');
-		return res?.resolvers ?? [];
-	}
 
 	// ── AWG Manager FIRC Engine & Migration ──
 

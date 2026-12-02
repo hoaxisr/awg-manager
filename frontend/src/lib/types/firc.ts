@@ -86,8 +86,6 @@ export type FircTunnelStatus =
 	| 'uplink_down'
 	| 'router';
 
-export const FIRC_TUNNEL_NODE_POOL = '*';
-
 export interface FircTunnelNodeState {
 	key: string;
 	name: string;
@@ -142,24 +140,7 @@ export interface FircTunnelState {
 	inbounds: FircTunnelInboundState[];
 }
 
-export interface FircTunnelProbeRow {
-	key: string;
-	ok: boolean;
-	why: string;
-	handshakeMs: number | null;
-	firstByteMs: number | null;
-}
-
 export type FircRuleType = 'namespace' | 'wildcard' | 'domain' | 'regex' | 'subnet' | 'subnet6';
-
-export const FIRC_RULE_TYPES: { value: FircRuleType; label: string }[] = [
-	{ value: 'namespace', label: 'Namespace' },
-	{ value: 'wildcard', label: 'Wildcard' },
-	{ value: 'domain', label: 'Domain' },
-	{ value: 'regex', label: 'Regex' },
-	{ value: 'subnet', label: 'IPv4 CIDR' },
-	{ value: 'subnet6', label: 'IPv6 CIDR' },
-];
 
 export interface FircRule {
 	id: string;
@@ -172,15 +153,6 @@ export interface FircRule {
 	comment?: string;
 	autolist?: string;
 	autolistByDomain?: boolean;
-}
-
-export interface FircListRule {
-	id: string;
-	rule: string;
-	type: string;
-	enable: boolean;
-	proto?: string;
-	ports?: string;
 }
 
 export interface FircSyncState {
@@ -257,61 +229,6 @@ export interface FircGroup {
 	proxyGroupId?: string;
 }
 
-export interface FircGroupIfaceState {
-	name: string;
-	state: 'alive' | 'dead' | 'unknown';
-	since: number;
-	error: string;
-}
-
-export interface FircGroupLive {
-	live: boolean;
-	active?: string;
-	reason?: string;
-	detail?: string;
-	since?: number;
-	interfaces?: FircGroupIfaceState[];
-	resolver?: FircGroupResolver;
-	list?: FircGroupList | null;
-}
-
-export interface FircGroupsStateRes {
-	groups: Record<string, FircGroupLive>;
-	netfilter?: {
-		dirty: boolean;
-		since?: number;
-		error?: string;
-	};
-}
-
-export interface FircListRulesPage {
-	total: number;
-	matched: number;
-	offset: number;
-	rules: FircListRule[];
-}
-
-export interface FircListPreviewRes {
-	rules: FircListRule[];
-	total?: number;
-	byType?: Record<string, number>;
-	dropped?: number;
-	unconstrained?: number;
-}
-
-export interface FircCatalogSource {
-	id: string;
-	url: string;
-	names: string[];
-}
-
-export interface FircCatalog {
-	generated: string;
-	fetchedAt: number;
-	stale: boolean;
-	sources: FircCatalogSource[];
-}
-
 export interface FircInterfaceOption {
 	id: string;
 	name?: string;
@@ -319,28 +236,6 @@ export interface FircInterfaceOption {
 	role?: 'tunnel' | 'wan' | 'lan' | 'other';
 	up?: boolean;
 	awgmSingboxProxy?: boolean;
-}
-
-export interface FircHost {
-	name: string;
-	mac: string;
-	ip: string;
-	ip6: string[];
-	online?: boolean;
-	active?: boolean;
-	segment?: string;
-	policy?: string;
-}
-
-export interface FircPolicy {
-	name: string;
-	description?: string;
-	devices: number;
-}
-
-export interface FircSystemResolver {
-	interface: string;
-	servers: string[];
 }
 
 export interface FircRecoveryMarker {
@@ -479,21 +374,6 @@ export interface FircProxyGroup {
 	check?: FircGroupCheck;
 }
 
-export interface FircInterfaceProbeResult {
-	interface: string;
-	ok: boolean;
-	latencyMs: number;
-	httpCode?: number;
-	error?: string;
-	checkedAt?: number;
-}
-
-export interface FircInterfacesProbeRes {
-	url: string;
-	checkedAt: number;
-	results: Record<string, FircInterfaceProbeResult>;
-}
-
 export interface FircInboundServerItem {
 	id: string;
 	name: string;
@@ -599,65 +479,3 @@ export interface FircAutolistStatus {
 	probes?: FircAutolistProbes;
 }
 
-export interface FircExtractedDomains {
-	domains: string[];
-	lines: string[];
-	text: string;
-	skippedRulesCount: number;
-	skippedRegexOrCidr: number;
-	listGroupsCount: number;
-	skippedRemoteLists: number;
-}
-
-/**
- * Extracts enabled domain/wildcard/namespace rules from selected FIRC groups (or all groups),
- * deduplicating them in order while separating regex, CIDR, and external rule-list counts.
- */
-export function extractFircGroupDomainLines(
-	groups: FircGroup[],
-	selectedGroupIds?: Iterable<string>,
-): FircExtractedDomains {
-	const arrIds = selectedGroupIds ? Array.from(selectedGroupIds) : [];
-	const selectedSet = arrIds.length > 0 ? new Set(arrIds) : null;
-	const seen = new Set<string>();
-	const domains: string[] = [];
-	let skippedRulesCount = 0;
-	let listGroupsCount = 0;
-
-	for (const g of groups ?? []) {
-		if (selectedSet ? !selectedSet.has(g.id) : !g.enable) continue;
-		if (g.list?.url?.trim()) {
-			listGroupsCount++;
-		}
-		for (const r of g.rules ?? []) {
-			if (!r.enable) continue;
-			const val = (r.rule ?? '').trim();
-			if (!val) continue;
-			const t = (r.type ?? 'domain').trim();
-			if (
-				t === 'domain' ||
-				t === 'wild' ||
-				t === 'DotWild' ||
-				t === 'wildcard' ||
-				t === 'namespace'
-			) {
-				if (!seen.has(val)) {
-					seen.add(val);
-					domains.push(val);
-				}
-			} else {
-				skippedRulesCount++;
-			}
-		}
-	}
-
-	return {
-		domains,
-		lines: domains,
-		text: domains.join('\n'),
-		skippedRulesCount,
-		skippedRegexOrCidr: skippedRulesCount,
-		listGroupsCount,
-		skippedRemoteLists: listGroupsCount,
-	};
-}

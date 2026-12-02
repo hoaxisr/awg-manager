@@ -40,7 +40,6 @@
     import { readTabMemory, tabMemoryKey } from '$lib/components/ui/tab-memory';
     import { LoadingSpinner } from '$lib/components/layout';
     import { onResourceInvalidated } from '$lib/stores/storeRegistry';
-    import { fircHasDraft, clearFircGroupsDraft } from '$lib/stores/fircDraft';
     import { isRoutingSubTabVisible, type RoutingSubTab, type UsageLevel } from '$lib/types/usageLevel';
     import { usageLevel, settings, settingsUnavailable } from '$lib/stores/settings';
 
@@ -190,14 +189,13 @@
     function requestTab(id: string): void {
         if (modeSwitchBusy(get(modeSwitch))) return;
         const hasDraft = get(singboxRouterStore.staging)?.hasDraft ?? false;
-        if ((activeTab === 'singbox' && id !== 'singbox' && hasDraft) || (activeTab === 'firc' && id !== 'firc' && get(fircHasDraft))) {
+        if (activeTab === 'singbox' && id !== 'singbox' && hasDraft) {
             pendingTab = id;
             return;
         }
         activeTab = id as typeof activeTab;
     }
     function confirmLeave(): void {
-        if (activeTab === 'firc') clearFircGroupsDraft();
         if (pendingTab) activeTab = pendingTab as typeof activeTab;
         pendingTab = null;
     }
@@ -397,8 +395,6 @@
             {
                 id: 'firc',
                 label: 'AWGM Route',
-                badge: $fircHasDraft ? '•' : undefined,
-                badgeTone: $fircHasDraft ? 'warning' : undefined,
             },
             // Sing-box modes as one dropdown chip (same pattern as tunnels page).
             singboxMenuChildren.length > 0

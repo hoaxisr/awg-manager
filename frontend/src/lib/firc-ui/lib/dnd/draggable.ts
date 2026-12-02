@@ -74,7 +74,7 @@ function buildChip(d: Drag): HTMLElement {
     chip.appendChild(span);
   }
   // awgm: внутри корня копии — там её токены (--accent…)
-  (document.querySelector(".firc-ui") ?? document.body).appendChild(chip);
+  (document.querySelector(".firc-ui-layer") ?? document.body).appendChild(chip);
   return chip;
 }
 

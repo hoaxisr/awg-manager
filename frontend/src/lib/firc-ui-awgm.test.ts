@@ -1,9 +1,20 @@
 // Правки панели в вендор-копии фронта mt-c (src/lib/firc-ui, метки awgm:).
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { api } from '$lib/api/client';
 import { fetcher } from '$lib/firc-ui/utils/fetcher';
 import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
+
+// import.meta.glob с ?raw отдаёт CSS в vitest пустой строкой — читаем с диска.
+const COPY = resolve(process.cwd(), 'src/lib/firc-ui');
+const copyCss = (): Record<string, string> =>
+	Object.fromEntries(
+		(readdirSync(COPY, { recursive: true }) as string[])
+			.filter((f) => f.endsWith('.css'))
+			.map((f) => [f, readFileSync(join(COPY, f), 'utf8')]),
+	);
 
 function jsonResponse(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -15,6 +26,7 @@ describe('firc-ui: правки панели', () => {
 	beforeEach(() => {
 		fetchMock = vi.fn(async () => jsonResponse({}));
 		vi.stubGlobal('fetch', fetchMock);
+		vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
 		vi.stubGlobal(
 			'ResizeObserver',
 			class {
@@ -52,16 +64,17 @@ describe('firc-ui: правки панели', () => {
 	});
 
 	it('css копии не трогает :root, html и body', () => {
-		const sheets: Record<string, string> = import.meta.glob('./firc-ui/**/*.css', { query: '?raw', import: 'default', eager: true });
+		const sheets = copyCss();
 		expect(Object.keys(sheets).length).toBeGreaterThan(0);
 		for (const [path, css] of Object.entries(sheets)) {
+			expect(css.length, path).toBeGreaterThan(0);
 			// html.dnd-dragging ставит библиотека перетаскивания на время жеста — допустимо.
-			const global = css.match(/(^|[\s,}]):root\b|(^|[\s,}])(html|body)\b(?!\.dnd-dragging)/m);
+			const global = css.replace(/\/\*[\s\S]*?\*\//g, '').match(/(^|[\s,}]):root\b|(^|[\s,}])(html|body)\b(?!\.dnd-dragging)/m);
 			expect(global, path).toBeNull();
 		}
 	});
 
-	it('поповеры копии открываются внутри .firc-ui (там её токены)', async () => {
+	it('поповеры копии открываются в слое .firc-ui-layer: токены копии и уровень модалок панели', async () => {
 		render(FircUiRoot, { props: { tab: 'logs', tabs: ['logs'] } });
 		await fireEvent.click(await screen.findByRole('button', { name: /Фильтр|Filter/ }));
 		const content = await waitFor(() => {
@@ -69,7 +82,30 @@ describe('firc-ui: правки панели', () => {
 			if (!el) throw new Error('нет поповера');
 			return el;
 		});
-		expect(content.closest('.firc-ui')).not.toBeNull();
+		expect(content.closest('.firc-ui-layer')).not.toBeNull();
+	});
+
+	it('диалог группы открывается в слое, а не на месте под вкладками панели', async () => {
+		const pool = { entries: 0, limit: 0, blocks: 0, blocksTotal: 0, now: 0, samples: [], groups: [] };
+		fetchMock.mockImplementation(async (url: string) =>
+			jsonResponse(
+				String(url).includes('/system/pool') ? pool
+				: String(url).includes('/interfaces') ? { interfaces: [] }
+				: String(url).includes('/groups') ? { groups: [] }
+				: {},
+			),
+		);
+		render(FircUiRoot, { props: { tab: 'groups', tabs: ['groups', 'logs'] } });
+		const add = await screen.findByRole('button', { name: /Добавить группу|Add group/ });
+		await waitFor(() => expect(add.classList.contains('inactive')).toBe(false));
+		await fireEvent.click(add);
+		const dialog = await screen.findByRole('dialog');
+		expect(dialog.closest('.firc-ui-layer')).not.toBeNull();
+	});
+
+	it('слой копии стоит на уровне модалок панели и не перехватывает клики', () => {
+		const css = copyCss()['awgm-tokens.css'];
+		expect(css).toMatch(/\.firc-ui-layer\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*var\(--z-modal\)[^}]*pointer-events:\s*none/);
 	});
 
 	it('настройки открываются без самообновления mt-c (обновляет установщик панели)', async () => {
@@ -81,6 +117,26 @@ describe('firc-ui: правки панели', () => {
 	it('в каталоге настроек нет проверки обновлений mt-c', async () => {
 		const { FIELDS } = await import('$lib/firc-ui/modules/settings/catalogue');
 		expect(Object.keys(FIELDS).filter((k) => k.startsWith('app.update'))).toEqual([]);
+	});
+
+	it('поток синхронизации списков идёт через прокси панели без токена', async () => {
+		const { ListsController } = await import('$lib/firc-ui/modules/groups/lists.svelte');
+		fetchMock.mockResolvedValueOnce(new Response('', { status: 401 }));
+		const expired = vi.spyOn(api, 'notifyUnauthorized');
+		const lists = new ListsController(() => ({ id: 'g1', lists: [] }) as never, {
+			listGroups: () => [],
+			isOpen: () => false,
+			query: () => '',
+			acknowledgeListSaved: () => {},
+			isSaved: () => true,
+			pageLoaded: () => {},
+		});
+		await lists.followSync('g1');
+		lists.destroy();
+		const [url, opts] = fetchMock.mock.calls[0] as [string, RequestInit];
+		expect(url).toBe('/api/firc/v1/groups/g1/sync/events');
+		expect(JSON.stringify(opts.headers ?? {})).not.toContain('X-Firc-Token');
+		expect(expired).toHaveBeenCalledOnce();
 	});
 
 	it('опросы останавливаются после unmount', async () => {

@@ -302,6 +302,6 @@ describe('ошибки /firc/v1', () => {
 		globalThis.fetch = vi.fn().mockResolvedValue(
 			new Response(JSON.stringify(body), { status: 409, headers: { 'Content-Type': 'application/json' } }),
 		);
-		await expect(api.fircSaveTunnels([])).rejects.toMatchObject({ message: want, status: 409 });
+		await expect(api.fircSaveGroups([])).rejects.toMatchObject({ message: want, status: 409 });
 	});
 });

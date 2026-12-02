@@ -9,12 +9,11 @@
 	import { Button, IconButton, StatusDot, Badge } from '$lib/components/ui';
 	import StatStrip, { type StatCellData } from '$lib/components/sb-router/StatStrip.svelte';
 	import FircForeignNotice from '$lib/components/firc/FircForeignNotice.svelte';
-	import FircGroupsPanel from '$lib/components/firc/FircGroupsPanel.svelte';
 	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
 	import { RotateCw, Power, AlertTriangle } from 'lucide-svelte';
 	import { settingsTabHref } from '$lib/utils/settingsLink';
 
-	let fircUiTab = $state<'groups' | 'tunnels' | 'logs' | 'settings'>('logs');
+	let fircUiTab = $state<'groups' | 'tunnels' | 'logs' | 'settings'>('groups');
 	let busy = $state(false);
 
 	onMount(() => {
@@ -144,7 +143,7 @@
 {:else if $fircForeign}
 <FircForeignNotice foreign={$fircForeign} selected={$fircStatus?.selected} />
 <!-- Пакет firc: его же интерфейс через прокси /api/firc/v1 (фаза 3 — единственный путь). -->
-<FircUiRoot bind:tab={fircUiTab} tabs={['tunnels', 'logs', 'settings']} />
+<FircUiRoot bind:tab={fircUiTab} tabs={['groups', 'tunnels', 'logs', 'settings']} />
 {:else}
 <div class="sb-shell">
 	<header class="sb-header">
@@ -237,10 +236,6 @@
 			{$fircStatus.lastError}
 		</div>
 	{/if}
-
-	<div class="sb-body">
-		<FircGroupsPanel />
-	</div>
 </div>
 {/if}
 
@@ -370,9 +365,5 @@
 
 	.firc-recovery-banner .recovery-actions {
 		flex-shrink: 0;
-	}
-
-	.sb-body {
-		width: 100%;
 	}
 </style>

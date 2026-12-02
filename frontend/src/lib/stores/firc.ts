@@ -3,10 +3,8 @@ import { api } from '$lib/api/client';
 import { startVisiblePoll } from '$lib/utils/visiblePoll';
 import {
 	type FircGroup,
-	type FircInterfaceProbeResult,
 	type FircStatus,
 	type FircTunnel,
-	type FircTunnelProbeRow,
 	type FircTunnelState,
 } from '$lib/types/firc';
 
@@ -19,8 +17,6 @@ export const fircGroups = writable<FircGroup[]>([]);
 export const fircLoading = writable<boolean>(false);
 export const fircSyncNonce = writable<number>(0);
 
-export const fircProbeResults = writable<Record<string, Record<string, FircTunnelProbeRow>>>({});
-export const fircInterfaceProbeResults = writable<Record<string, FircInterfaceProbeResult>>({});
 
 let statusInflight: Promise<void> | null = null;
 

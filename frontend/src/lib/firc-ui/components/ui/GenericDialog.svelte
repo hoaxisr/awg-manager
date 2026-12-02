@@ -17,6 +17,8 @@
 </script>
 
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
+  <!-- awgm: портал — в слой копии; на месте диалог оказывается под вкладками панели -->
+  <Dialog.Portal>
   <Dialog.Overlay />
   <Dialog.Content
     class="dialog"
@@ -44,6 +46,7 @@
       </div>
     {/snippet}
   </Dialog.Content>
+  </Dialog.Portal>
 </Dialog.Root>
 
 <style>

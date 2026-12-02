@@ -2,24 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { m } from '$lib/i18n';
 import type { FircGroup, FircInterfaceOption } from '$lib/types/firc';
 import { applyBulkGroupAction } from './fircBulkRules';
-import { getEffectiveInterfaceProbe, isSelectableFircFallbackInterface, isSpecialFircIface } from './fircFallback';
-import {
-	applyProxyGroupToGroup,
-	buildAvailableInterfaces,
-	buildBulkInterfaces,
-	buildCatalogTunnelOptions,
-	formatIfaceButtonText,
-	getPickerGroups,
-	groupFormFrom,
-	groupFromForm,
-	groupStatusTooltip,
-	normalizeGroup,
-	resolverBadgeText,
-	resolverBadgeTitle,
-	setPrimaryIface,
-	toggleBackupIface,
-	type FircGroupsRuntime,
-} from './fircGroups';
 import {
 	DOH_PRESETS,
 	dnsOnlyBlocker,
@@ -35,20 +17,13 @@ const OLD: FircInterfaceOption[] = [{ id: 'block' }, { id: 'nwg0', role: 'tunnel
 const NEW: FircInterfaceOption[] = [{ id: 'block' }, { id: 'dns' }, { id: 'nwg0', role: 'tunnel' }];
 
 function group(over: Partial<FircGroup> = {}): FircGroup {
-	return normalizeGroup({ id: 'g1', name: 'G', interface: 'nwg0', enable: true, rules: [], ...over });
+	return { id: 'g1', name: 'G', interface: 'nwg0', enable: true, rules: [], resolve: { tunnel: true, server: '' }, ...over };
 }
 
 const dnsGroup = (over: Partial<FircGroup> = {}) =>
 	group({ interface: 'dns', resolve: { server: DOH, fallback: false }, ...over });
 
 const subnetRule = { id: 'r1', type: 'subnet' as const, rule: '10.0.0.0/8', enable: true };
-
-function runtime(interfaces = NEW): FircGroupsRuntime {
-	return {
-		groups: [], liveMap: {}, tunnelsState: [], interfaces, resolvers: [], proxyGroups: [],
-		ifaceProbes: {}, tunnelProbes: {},
-	};
-}
 
 describe('serverError', () => {
 	// Случаи — из test_resolver_addr.c демона.
@@ -119,69 +94,11 @@ describe('groupResolveError', () => {
 });
 
 describe('dns groups in the panel', () => {
-	it('keeps fallback and drops what a dns group has not', () => {
-		expect(dnsGroup().resolve).toEqual({ server: DOH, fallback: false });
-		expect(dnsGroup({ resolve: { server: DOH } }).resolve).toEqual({ server: DOH, fallback: true });
-		// Обычная группа не несёт fallback: старому демону уходит прежняя форма.
-		expect(group({ resolve: { tunnel: false, server: '', fallback: true } }).resolve).toEqual({ tunnel: false, server: '' });
-		expect(group().resolve).toEqual({ tunnel: true, server: '' });
-	});
-
-	it('refits the group when its outbound changes', () => {
-		const g = group({
-			interface: ['nwg0', 'eth3'], cloudflare: true, check: { mode: 'url', url: 'https://a.example' },
-			resolve: { tunnel: false, server: DOH },
-		});
-		expect(setPrimaryIface(g, 'dns')).toBe(true);
-		expect(g.interface).toBe('dns');
-		expect(g.resolve).toEqual({ server: DOH, fallback: true });
-		expect(g.cloudflare).toBeUndefined();
-		expect(g.check?.mode).toBe('none');
-
-		toggleBackupIface(g, 'dns');
-		expect(g.interface).toBe('dns');
-
-		const back = dnsGroup();
-		toggleBackupIface(back, 'nwg0');
-		expect(back.interface).toBe('nwg0');
-		expect(back.resolve).toEqual({ tunnel: true, server: DOH });
-
-		const viaPg = dnsGroup();
-		applyProxyGroupToGroup(viaPg, { id: 'pg', name: 'PG', interfaces: ['nwg0', 'eth3'] });
-		expect(viaPg.resolve).toEqual({ tunnel: true, server: DOH });
-
+	it('bulk outbound change refits the resolver', () => {
 		const bulk = (iface: string, g: FircGroup) =>
 			applyBulkGroupAction([g], new Set(['g1']), { kind: 'setInterface', iface }).groups[0].resolve;
 		expect(bulk('nwg0', dnsGroup())).toEqual({ tunnel: true, server: DOH });
 		expect(bulk('dns', group({ resolve: { tunnel: true, server: DOH } }))).toEqual({ server: DOH, fallback: true });
-	});
-
-	it('round-trips through the settings form', () => {
-		const form = groupFormFrom(dnsGroup({ resolve: { server: `1.1.1.1, ${DOH}`, fallback: false } }));
-		expect(form).toMatchObject({ iface: 'dns', dnsServers: ['1.1.1.1', DOH], dnsFallback: false });
-		expect(groupFromForm(form, dnsGroup(), 1).resolve).toEqual({ server: `1.1.1.1, ${DOH}`, fallback: false });
-
-		// Со сменой выхода запасной DNS группе больше не положен.
-		expect(groupFromForm({ ...form, iface: 'nwg0' }, dnsGroup(), 1).resolve).toEqual({ tunnel: true, server: `1.1.1.1, ${DOH}` });
-
-		const plain = groupFormFrom(group());
-		expect(plain).toMatchObject({ dnsMode: 'auto', dnsServers: [''] });
-		const created = groupFromForm({ ...plain, iface: 'dns', dnsServers: [DOH, ' '], dnsFallback: false }, undefined, 0);
-		expect(created.resolve).toEqual({ server: DOH, fallback: false });
-		expect(groupFromForm({ ...plain, dnsMode: 'off', dnsServers: [DOH] }, group(), 1).resolve).toEqual({ tunnel: false, server: '' });
-		const cloudflare = group({ cloudflare: true });
-		expect(groupFromForm({ ...plain, iface: 'dns', dnsServers: [DOH] }, cloudflare, 1).cloudflare).toBeUndefined();
-	});
-
-	it('is offered as an outbound only with a daemon that knows it', () => {
-		const values = (ifaces: FircInterfaceOption[], selected = '') =>
-			buildAvailableInterfaces(ifaces, selected).filter((o) => o.value === 'dns').map((o) => o.label);
-		expect(values(NEW)).toEqual([m.firc_dns_only()]);
-		expect(values(OLD)).toEqual([]);
-		expect(values(OLD, 'dns')).toEqual([m.firc_dns_only()]);
-		expect(buildCatalogTunnelOptions(NEW).map((o) => o.value)).not.toContain('dns');
-		expect(getPickerGroups(NEW, group()).others).toEqual([]);
-		expect(getPickerGroups(NEW, dnsGroup()).tunnels.map((t) => t.id)).toEqual(['nwg0']);
 	});
 
 	it('explains why a group cannot become dns only', () => {
@@ -191,34 +108,11 @@ describe('dns groups in the panel', () => {
 		expect(dnsOnlyBlocker(group(), NEW)).toBe(m.firc_dns_only_need_server());
 		expect(dnsOnlyBlocker({ ...ready, rules: [subnetRule] }, NEW)).toBe(m.firc_dns_only_no_subnets());
 		expect(dnsOnlyBlocker(dnsGroup(), OLD)).toBe('');
-
-		const bulk = (selected: FircGroup[], ifaces = NEW) =>
-			buildBulkInterfaces(ifaces, selected).filter((o) => o.value === 'dns');
-		expect(bulk([ready, dnsGroup()])).toEqual([{ value: 'dns', label: m.firc_dns_only(), disabled: false }]);
-		expect(bulk([ready, group()])).toEqual([
-			{ value: 'dns', label: m.firc_dns_only_blocked({ reason: m.firc_dns_only_need_server() }), disabled: true },
-		]);
-		expect(bulk([ready], OLD)[0].disabled).toBe(true);
 	});
 
-	it('never takes part in fallback chains and probes', () => {
-		expect(isSpecialFircIface('dns')).toBe(true);
-		expect(isSelectableFircFallbackInterface({ id: 'dns' })).toBe(false);
-		expect(getEffectiveInterfaceProbe('dns', { dns: { interface: 'dns', ok: true, latencyMs: 1 } })).toBeNull();
-	});
-
-	it('shows readable labels', () => {
-		const rt = runtime();
-		expect(formatIfaceButtonText(rt, dnsGroup())).toBe(m.firc_dns_only());
-		expect(groupStatusTooltip({ g1: { live: true } }, dnsGroup())).toBe(m.firc_dns_only_live());
+	it('shows readable server labels', () => {
 		expect(shortServer('https://dns.example:8443/account-id/q')).toBe('dns.example:8443');
 		expect(shortServer('1.1.1.1:53')).toBe('1.1.1.1:53');
 		expect(splitServers(' 1.1.1.1 ,, 2.2.2.2')).toEqual(['1.1.1.1', '2.2.2.2']);
-		const mixed = dnsGroup({ resolve: { server: `${DOH}, 1.1.1.1` } });
-		expect(resolverBadgeText(rt, mixed)).toBe('DNS: 9.9.9.9, 1.1.1.1');
-		expect(resolverBadgeTitle(rt, mixed)).toBe(`DNS: ${DOH}, 1.1.1.1`);
-		expect(resolverBadgeText(rt, group({ resolve: { tunnel: false, server: '' } }))).toBe(m.firc_groups_dns_shared());
-		const live = { ...rt, liveMap: { g1: { live: true, resolver: { source: 'group' as const, servers: [DOH] } } } };
-		expect(resolverBadgeText(live, group())).toBe('DNS: 9.9.9.9');
 	});
 });

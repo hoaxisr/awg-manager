@@ -42,8 +42,12 @@
   };
   const tabItems = $derived(tabs.map((id) => ({ id, label: t(TITLES[id]) })));
   let journalView = $state<JournalViewId>("events");
-  // Порталы bits-ui (поповеры, меню, диалоги) — внутрь корня: в body токенов копии нет.
-  let root = $state<HTMLElement>();
+  // Плавающие слои копии (порталы bits-ui, оверлеи, подсказки, dnd-плашка) — в
+  // свой слой: в body нет токенов копии, а внутри страницы z-index mt-c (15–51)
+  // проигрывает вкладкам (41) и шапке (80) панели. Слой — на уровне её модалок.
+  // Компоненты mt-c без портала (GenericDialog, DropdownMenu) обёрнуты в него
+  // правкой awgm:, иначе рисуются на месте, под вкладками панели.
+  const LAYER = ".firc-ui-layer";
 
   const show = (id: TabId) => {
     if (tabs.includes(id)) tab = id;
@@ -96,14 +100,17 @@
   });
 </script>
 
-<div class="firc-ui" bind:this={root}>
-<BitsConfig defaultPortalTo={root}>
+<div class="firc-ui">
+  <div class="firc-ui-layer">
+    <Overlay />
+    {#if settings.overlay}
+      <RestartOverlay />
+    {/if}
+    <TooltipLayer />
+  </div>
+<BitsConfig defaultPortalTo={LAYER}>
   <ConfirmDialog />
   <DnsProxyWarning />
-  <Overlay />
-  {#if settings.overlay}
-    <RestartOverlay />
-  {/if}
 
   {#if tabs.length > 1}
     <Tabs tabs={tabItems} active={tab} onchange={(id) => show(id as TabId)} />
@@ -119,6 +126,5 @@
     <SettingsView active />
   {/if}
 
-  <TooltipLayer />
 </BitsConfig>
 </div>
