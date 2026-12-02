@@ -353,7 +353,11 @@ func (h *FircPkgHandler) handleWebUI(w http.ResponseWriter, r *http.Request) {
 		response.ErrorWithStatus(w, http.StatusBadRequest, "enabled is required", "BAD_REQUEST")
 		return
 	}
-	err := h.mgr.SetWebUI(r.Context(), *req.Enabled)
+	// Правка останавливает и запускает демон: ушедший браузер не должен
+	// оставить его лежать посередине.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), fircpkg.ControlTimeout)
+	defer cancel()
+	err := h.mgr.SetWebUI(ctx, *req.Enabled)
 	if err != nil && writeFircPkgRefusal(w, err) {
 		return
 	}

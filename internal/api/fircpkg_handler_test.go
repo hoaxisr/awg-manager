@@ -693,3 +693,27 @@ func TestWebUI_Put(t *testing.T) {
 	g := newPkgFixture(t, fircpkg.StateLegacy, "")
 	expectRefusal(t, g.serve(http.MethodPut, "/api/firc/webui", `{"enabled":true}`), "FIRC_NOT_READY", "")
 }
+
+// Браузер ушёл посреди переключения веб-интерфейса: демон, остановленный ради
+// правки, запускается снова, а не остаётся лежать.
+func TestWebUI_PutSurvivesDroppedRequest(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateReady, "")
+	f.write("opt/etc/firc/firc.conf", "app:\n  httpWeb:\n    enabled: true\n")
+	f.set("firc", false, true)
+	mux := http.NewServeMux()
+	f.h.RegisterRoutes(mux, func(h http.HandlerFunc) http.HandlerFunc { return h })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodPut, "/api/firc/webui", strings.NewReader(`{"enabled":false}`)).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("webui with dropped request: %d %s", rec.Code, rec.Body.String())
+	}
+	if !f.daemon.Running(context.Background()) || f.daemon.starts != 1 {
+		t.Fatalf("демон не поднят после правки: running=%v starts=%d", f.daemon.Running(context.Background()), f.daemon.starts)
+	}
+	if d := f.daemon.startDeadline; d <= fircpkg.ControlTimeout-5*time.Second || d > fircpkg.ControlTimeout {
+		t.Fatalf("срок запуска %s, want ~%s", d, fircpkg.ControlTimeout)
+	}
+}
