@@ -20,10 +20,6 @@ import {
 	type FircStatus,
 	type FircSystemResolver,
 	type FircTunnel,
-	type FircTunnelSource,
-	type FircTunnelPreview,
-	type FircTunnelProbeProgress,
-	type FircTunnelProbeRow,
 	type FircTunnelState,
 	type FircExtConfig,
 	type FircAutolistStatus,
@@ -217,124 +213,6 @@ export class FircClient extends WarpScoutClient {
 				name: stripFircEmojis(sub.name),
 			})),
 		}));
-	}
-
-	async fircRefreshTunnel(id: string): Promise<{ queued?: boolean }> {
-		return this.requestV1<{ queued?: boolean }>(
-			`/tunnels/${encodeURIComponent(id)}/refresh`,
-			{ method: 'POST', body: '{}' },
-		);
-	}
-
-	async fircRestartTunnel(id: string): Promise<void> {
-		await this.requestV1(`/tunnels/${encodeURIComponent(id)}/restart`, {
-			method: 'POST',
-			body: '{}',
-		});
-	}
-
-	async fircPreviewTunnel(tunnel: FircTunnel, signal?: AbortSignal): Promise<FircTunnelPreview> {
-		const res = await this.requestV1<FircTunnelPreview>('/tunnels/preview', {
-			method: 'POST',
-			body: JSON.stringify({ tunnel }),
-			signal,
-		});
-		return {
-			total: res?.total ?? 0,
-			matched: res?.matched ?? 0,
-			subscriptions: res?.subscriptions ?? [],
-			nodes: (res?.nodes ?? []).map((n) => ({
-				...n,
-				name: stripFircEmojis(n.name),
-				source: stripFircEmojis(n.source),
-			})),
-			filteredNodes: (res?.filteredNodes ?? []).map((n) => ({
-				...n,
-				name: stripFircEmojis(n.name),
-				source: stripFircEmojis(n.source),
-			})),
-		};
-	}
-
-	async fircNormalizeSource(payload: {
-		input: string;
-		name?: string;
-		interval?: number;
-		headers?: Record<string, string>;
-	}): Promise<{ sources: FircTunnelSource[] }> {
-		return this.request<{ sources: FircTunnelSource[] }>('/firc/tunnels/normalize-source', {
-			method: 'POST',
-			body: JSON.stringify(payload),
-		});
-	}
-
-	private fircProbeQueue: Promise<unknown> = Promise.resolve();
-
-	async fircGetTunnelProbeProgress(): Promise<FircTunnelProbeProgress> {
-		const res = await this.requestV1<{ total?: number; nodes?: FircTunnelProbeRow[] }>(
-			'/tunnels/probe',
-		);
-		return {
-			total: res?.total ?? 0,
-			nodes: res?.nodes ?? [],
-		};
-	}
-
-	async fircProbeTunnel(
-		payload: { id?: string; tunnel?: FircTunnel; keys?: string[] },
-		options?: {
-			onProgress?: (rows: FircTunnelProbeRow[], total: number) => void;
-			pollIntervalMs?: number;
-		},
-	): Promise<FircTunnelProbeRow[]> {
-		const run = async (): Promise<FircTunnelProbeRow[]> => {
-			let running = true;
-			let pollTimer: ReturnType<typeof setTimeout> | null = null;
-			const pollEveryMs = options?.pollIntervalMs ?? 800;
-
-			if (options?.onProgress) {
-				const schedulePoll = () => {
-					if (!running) return;
-					pollTimer = setTimeout(async () => {
-						if (!running) return;
-						const got = await this.fircGetTunnelProbeProgress().catch(() => null);
-						if (running && got && got.total > 0) {
-							options.onProgress?.(got.nodes ?? [], got.total);
-						}
-						if (running) schedulePoll();
-					}, pollEveryMs);
-				};
-				schedulePoll();
-			}
-
-			try {
-				for (let attempt = 0; attempt < 4; attempt++) {
-					try {
-						const res = await this.requestV1<{ nodes?: FircTunnelProbeRow[] }>('/tunnels/probe', {
-							method: 'POST',
-							body: JSON.stringify(payload),
-						});
-						return res?.nodes ?? [];
-					} catch (err) {
-						const msg = err instanceof Error ? err.message.toLowerCase() : '';
-						if (msg.includes('already running') && attempt < 3) {
-							await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
-							continue;
-						}
-						throw err;
-					}
-				}
-				return [];
-			} finally {
-				running = false;
-				if (pollTimer !== null) {
-					clearTimeout(pollTimer);
-				}
-			}
-		};
-		const next = this.fircProbeQueue.then(run, run);
-		this.fircProbeQueue = next.catch(() => {});
-		return next;
 	}
 
 	async fircProbeInterfaces(

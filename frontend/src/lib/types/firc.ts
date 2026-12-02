@@ -142,36 +142,12 @@ export interface FircTunnelState {
 	inbounds: FircTunnelInboundState[];
 }
 
-export interface FircTunnelPreviewRow {
-	key: string;
-	name: string;
-	source: string;
-	isNew: boolean;
-	missing: boolean;
-	excluded: boolean;
-	overCap: boolean;
-	skipReason?: string;
-}
-
-export interface FircTunnelPreview {
-	total: number;
-	matched: number;
-	nodes: FircTunnelPreviewRow[];
-	filteredNodes?: FircTunnelFilteredNode[];
-	subscriptions: { name: string; cached: boolean }[];
-}
-
 export interface FircTunnelProbeRow {
 	key: string;
 	ok: boolean;
 	why: string;
 	handshakeMs: number | null;
 	firstByteMs: number | null;
-}
-
-export interface FircTunnelProbeProgress {
-	total: number;
-	nodes: FircTunnelProbeRow[];
 }
 
 export type FircRuleType = 'namespace' | 'wildcard' | 'domain' | 'regex' | 'subnet' | 'subnet6';

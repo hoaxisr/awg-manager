@@ -144,7 +144,7 @@
 {:else if $fircForeign}
 <FircForeignNotice foreign={$fircForeign} selected={$fircStatus?.selected} />
 <!-- Пакет firc: его же интерфейс через прокси /api/firc/v1 (фаза 3 — единственный путь). -->
-<FircUiRoot bind:tab={fircUiTab} tabs={['logs', 'settings']} />
+<FircUiRoot bind:tab={fircUiTab} tabs={['tunnels', 'logs', 'settings']} />
 {:else}
 <div class="sb-shell">
 	<header class="sb-header">
