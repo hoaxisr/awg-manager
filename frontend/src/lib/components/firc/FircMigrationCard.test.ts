@@ -34,6 +34,7 @@ const mig = (over: Partial<FircMigrationStatus>): FircMigrationStatus => ({
 	copyDeleted: false,
 	dismissed: false,
 	report: emptyReport,
+	copiesDir: '/opt/etc/awg-manager/firc-migration',
 	...over,
 });
 
@@ -95,7 +96,7 @@ describe('карточка переезда на пакет firc', () => {
 		expect(screen.getByText(m.firc_mig_lost_filters({ names: 'T1' }))).toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_dropped_uplink({ name: 'T2', id: 'gone' }))).toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_dropped_list_nourl({ name: 'G1' }))).toBeInTheDocument();
-		expect(screen.getByText(m.firc_mig_servers_not_found({ names: 'freeturn_server' }))).toBeInTheDocument();
+		expect(screen.getByText(m.firc_mig_servers_not_found({ names: m.firc_mig_srv_freeturn() }))).toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_freeturn())).toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_vless_direct())).toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_lost_global())).toBeInTheDocument();
@@ -131,4 +132,24 @@ describe('карточка переезда на пакет firc', () => {
 		expect(screen.queryByRole('button', { name: m.firc_mig_delete_copy() })).not.toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_copy_deleted())).toBeInTheDocument();
 	});
+
+	it('до копии — каталог копий из статуса', () => {
+		show(mig({ phase: 'fetch', copiesDir: '/data/copies' }));
+		expect(screen.getByText(m.firc_mig_copy_will({ path: '/data/copies' }))).toBeInTheDocument();
+	});
+
+	it('ненайденные серверы — по-человечески, неизвестные как есть', () => {
+		show(mig({ report: { ...emptyReport, serversNotFound: ['awg_server', 'managed:Wireguard3', 'wg:Wireguard9', 'wdtt_server', 'vless_xhttp_server', 'keenetic_wg', 'strange'] } }));
+		const names = [
+			m.firc_mig_srv_awg(),
+			m.firc_mig_srv_managed({ name: 'Wireguard3' }),
+			m.firc_mig_srv_wg({ name: 'Wireguard9' }),
+			m.firc_mig_srv_wdtt(),
+			m.firc_mig_srv_vless(),
+			m.firc_mig_srv_keenetic(),
+			'strange',
+		].join(', ');
+		expect(screen.getByText(m.firc_mig_servers_not_found({ names }))).toBeInTheDocument();
+	});
 });
+

@@ -741,7 +741,7 @@ type migFake struct {
 	running   atomic.Bool
 }
 
-func (m *migFake) Plan() (fircmigrate.Report, error) {
+func (m *migFake) PlanCached() (fircmigrate.Report, error) {
 	m.planCalls.Add(1)
 	return m.plan, nil
 }
@@ -841,7 +841,7 @@ func TestStatus_ShowsUnfinishedMigrationAfterRestart(t *testing.T) {
 	if mig == nil || mig.Phase != "install" || mig.Error != "opkg install: сбой" || mig.Stamp != "20261202T200000Z" {
 		t.Fatalf("migration %+v", mig)
 	}
-	if mig.CopyPath != fircmigrate.CopiesDir+"/20261202T200000Z" {
+	if mig.CopyPath != fircmigrate.CopiesDir+"/20261202T200000Z" || mig.CopiesDir != fircmigrate.CopiesDir {
 		t.Fatalf("copyPath %q", mig.CopyPath)
 	}
 	if mig.Report == nil || !mig.Report.VlessServerToDirect {
@@ -942,4 +942,9 @@ func TestMigration_NoRunAction(t *testing.T) {
 	if m.kicks.Load() != 0 {
 		t.Fatalf("kicks %d", m.kicks.Load())
 	}
+}
+
+func TestMigration_NotWiredIsConflict(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateLegacy, "")
+	expectRefusal(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"retry"}`), "FIRC_MIGRATION_UNAVAILABLE", "")
 }

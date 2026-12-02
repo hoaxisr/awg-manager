@@ -9183,7 +9183,7 @@
 	"firc_pkg_legacy_settings_note": "The previous AWGM Route runtime is installed: the move to the firc package runs by itself, progress is on the Routing → AWGM Route tab.",
 	"firc_mig_title": "Moving to the firc package",
 	"firc_mig_done_title": "Moved to the firc package",
-	"firc_mig_pending": "The move runs by itself, no action needed. The rule screens appear after it.",
+	"firc_mig_pending": "The move runs by itself and retries on schedule. Retry starts an attempt now. The rule screens appear after the move.",
 	"firc_mig_running": "Step in progress: {step}",
 	"firc_mig_waiting_repo": "The move to the firc package is waiting for the repository",
 	"firc_mig_waiting": "The move is waiting at step “{step}”",
@@ -9232,5 +9232,13 @@
 	"firc_mig_dropped_uplink": "Tunnel “{name}”: uplink through the removed tunnel {id}",
 	"firc_mig_group_uses_dropped": "Group “{name}” routes into the removed tunnel {device}",
 	"servers_card_ingress_firc_hint": "Routing runs through AWGM Route: to route this server's clients by its rules, add the server interface to Settings → Segments on the AWGM Route tab.",
-	"servers_xray_egress_router_retired": "The saved “by AWGM Route rules” egress is no longer supported. Choose another one."
+	"servers_xray_egress_router_retired": "The saved “by AWGM Route rules” egress is no longer supported. Choose another one.",
+	"firc_router_load_failed": "Could not load the AWGM Route status: {error}",
+	"firc_mig_srv_awg": "panel AWG server",
+	"firc_mig_srv_wdtt": "WDTT server",
+	"firc_mig_srv_freeturn": "FreeTURN server",
+	"firc_mig_srv_vless": "VLESS (XHTTP) server",
+	"firc_mig_srv_keenetic": "built-in Keenetic WireGuard server",
+	"firc_mig_srv_managed": "panel server {name}",
+	"firc_mig_srv_wg": "WireGuard server {name}"
 }

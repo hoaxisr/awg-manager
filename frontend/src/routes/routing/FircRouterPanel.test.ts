@@ -22,12 +22,12 @@ vi.mock('$lib/stores/notifications', () => ({ notifications: { success: vi.fn(),
 vi.mock('$lib/stores/singboxRouter', () => ({ singboxRouter: { reloadSettings: vi.fn() } }));
 vi.mock('$lib/stores/firc', async () => {
 	const { writable } = await import('svelte/store');
-	return { fircStatus: writable(null), watchFircStatus: () => () => {} };
+	return { fircStatus: writable(null), fircStatusError: writable(null), watchFircStatus: () => () => {}, refreshFircStatus: vi.fn().mockResolvedValue(undefined) };
 });
 vi.mock('$lib/firc-ui/FircUiRoot.svelte', () => ({ default: fircUiRoot }));
 
 import FircRouterPanel from './FircRouterPanel.svelte';
-import { fircStatus } from '$lib/stores/firc';
+import { fircStatus, fircStatusError, refreshFircStatus } from '$lib/stores/firc';
 import { m } from '$lib/i18n';
 
 const setStatus = (v: FircStatus | null) => (fircStatus as never as { set(v: unknown): void }).set(v);
@@ -49,6 +49,7 @@ const migration = (over: Partial<FircMigrationStatus>): FircMigrationStatus => (
 	attempts: 0,
 	copyDeleted: false,
 	dismissed: false,
+	copiesDir: '/opt/etc/awg-manager/firc-migration',
 	...over,
 });
 
@@ -63,6 +64,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	setStatus(null);
+	(fircStatusError as never as { set(v: unknown): void }).set(null);
 	vi.unstubAllGlobals();
 });
 
@@ -144,4 +146,23 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		await fireEvent.click(screen.getByRole('button', { name: m.firc_pkg_keep_singbox() }));
 		expect(api.fircControl).toHaveBeenLastCalledWith('keep-singbox');
 	});
+
+	it('статус не загрузился — текст ошибки и «Повторить» вместо вечного спиннера', async () => {
+		(fircStatusError as never as { set(v: unknown): void }).set('сеть недоступна');
+		const { container } = render(FircRouterPanel);
+		expect(container.querySelector('.animate-spin')).toBeNull();
+		expect(screen.getByText(m.firc_router_load_failed({ error: 'сеть недоступна' }))).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: m.common_retry() }));
+		expect(refreshFircStatus).toHaveBeenCalled();
+	});
+
+	it('незаконченный переезд в ready: без «Запустить» и переключателя веб-интерфейса', () => {
+		setStatus(base({ state: 'ready', migration: migration({ phase: 'verify', error: 'групп 3, ожидалось 4' }) }));
+		render(FircRouterPanel);
+		expect(screen.queryByRole('button', { name: m.firc_router_start() })).not.toBeInTheDocument();
+		expect(screen.queryByRole('checkbox', { name: m.firc_pkg_webui() })).not.toBeInTheDocument();
+		expect(screen.getByRole('button', { name: m.firc_mig_retry() })).toBeInTheDocument();
+		expect(fircUiRoot).not.toHaveBeenCalled();
+	});
 });
+

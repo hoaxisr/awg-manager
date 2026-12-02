@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -564,5 +565,27 @@ func TestOpkgDownload_FallbackRejectsPathInFilename(t *testing.T) {
 	}
 	if _, _, err := NewOpkg(root, fakeOpkgBin(t, true), run).Download(context.Background(), "firc", t.TempDir()); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+// Ход операции уходит подсказкой не чаще раза в секунду, кроме шага ≥10%.
+func TestManager_ProgressPublishThrottled(t *testing.T) {
+	m := NewManager(nil, nil, nil, nil, "", nil, nil)
+	now := time.Unix(1000, 0)
+	m.now = func() time.Time { return now }
+	var pubs []float64
+	m.SetOnProgress(func() { pubs = append(pubs, m.Status().Progress) })
+	step := func(d time.Duration, p float64) {
+		now = now.Add(d)
+		m.setProgress(p)
+	}
+	step(0, 0.1)                     // шаг 10% от нуля
+	step(100*time.Millisecond, 0.15) // мелко и рано
+	step(100*time.Millisecond, 0.17) // мелко и рано
+	step(time.Second, 0.18)          // мелко, но прошла секунда
+	step(10*time.Millisecond, 0.5)   // рано, но крупный шаг
+	want := []float64{0.1, 0.18, 0.5}
+	if fmt.Sprint(pubs) != fmt.Sprint(want) {
+		t.Fatalf("подсказки на %v, want %v", pubs, want)
 	}
 }

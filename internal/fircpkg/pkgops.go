@@ -50,17 +50,32 @@ type Manager struct {
 	conf         string
 	markWebUIOff func(bool) error
 	onFinished   func()
+	onProgress   func()
+	now          func() time.Time
 
 	mu sync.Mutex
 	st OpStatus
+	// Последняя ушедшая подсказка хода: время и доля.
+	pubAt time.Time
+	pubP  float64
 }
+
+// Подсказка хода — не чаще progressEvery, кроме шага от progressStep.
+const (
+	progressEvery = time.Second
+	progressStep  = 0.1
+)
 
 // NewManager: confPath — firc.conf пакета; markWebUIOff пишет в settings.json
 // отметку «веб-интерфейс выключила панель»; onFinished зовётся после каждой
 // операции с любым исходом.
 func NewManager(e *Engine, det *Detector, d Daemon, o Opkg, confPath string, markWebUIOff func(bool) error, onFinished func()) *Manager {
-	return &Manager{e: e, det: det, d: d, o: o, conf: confPath, markWebUIOff: markWebUIOff, onFinished: onFinished}
+	return &Manager{e: e, det: det, d: d, o: o, conf: confPath, markWebUIOff: markWebUIOff, onFinished: onFinished, now: time.Now}
 }
+
+// SetOnProgress — подсказка при смене хода операции, с прореживанием: вкладка
+// видит ход без опроса.
+func (m *Manager) SetOnProgress(fn func()) { m.onProgress = fn }
 
 // Status — ход текущей или итог последней операции.
 func (m *Manager) Status() OpStatus {
@@ -72,7 +87,15 @@ func (m *Manager) Status() OpStatus {
 func (m *Manager) setProgress(p float64) {
 	m.mu.Lock()
 	m.st.Progress = p
+	now := m.now()
+	pub := m.onProgress != nil && (now.Sub(m.pubAt) >= progressEvery || p-m.pubP >= progressStep)
+	if pub {
+		m.pubAt, m.pubP = now, p
+	}
 	m.mu.Unlock()
+	if pub {
+		m.onProgress()
+	}
 }
 
 // need — состояние пакета одно из allowed.
@@ -143,6 +166,7 @@ func (m *Manager) start(action string, check, run func(context.Context) error) e
 	}
 	m.mu.Lock()
 	m.st = OpStatus{Busy: true, Action: action}
+	m.pubAt, m.pubP = time.Time{}, 0
 	m.mu.Unlock()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), opTimeout)

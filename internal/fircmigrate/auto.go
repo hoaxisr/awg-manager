@@ -99,9 +99,19 @@ func (a *Auto) wait(ctx context.Context, d time.Duration) bool {
 
 func (a *Auto) attempt(ctx context.Context) error {
 	a.drainKick()
-	a.running.Store(true)
-	defer a.running.Store(false)
+	a.setRunning(true)
+	defer a.setRunning(false)
 	return a.r.Attempt(ctx)
+}
+
+// setRunning — «идёт шаг» тоже состояние вкладки: начало и конец попытки
+// уведомляют, иначе сбой без записи журнала после него (plan, verify) или done
+// оставили бы running:true до следующей смены.
+func (a *Auto) setRunning(on bool) {
+	a.running.Store(on)
+	if a.r.notify != nil {
+		a.r.notify()
+	}
 }
 
 func (a *Auto) drainKick() {

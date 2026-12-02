@@ -1484,3 +1484,39 @@ func TestAuto_CutoverFailureLadderGrows(t *testing.T) {
 	}
 	rig.untilDone(t)
 }
+
+// Конец попытки — тоже смена для вкладки: после сбоя, ждущего Kick, и после done
+// последнее уведомление видит Running()==false (иначе «идёт шаг» висит до перезапуска).
+func TestAuto_NotifiesWhenAttemptEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		readErr error
+	}{
+		{"plan failure", errors.New("groups.yaml: битый")},
+		{"done", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.readErr = tc.readErr
+			rig := newAuto(h, true)
+			running := make(chan bool, 256)
+			rig.a = NewAuto(rig.r, func() (bool, error) { return true, nil }, rig.clock.after, func() {
+				running <- rig.a.Running()
+			})
+			rig.start(t)
+			sawRunning := false
+			deadline := time.After(waitLimit)
+			for {
+				select {
+				case r := <-running:
+					sawRunning = sawRunning || r
+					if sawRunning && !r && !rig.a.Running() {
+						return
+					}
+				case <-deadline:
+					t.Fatalf("нет уведомления с Running()==false после попытки (видели running=%v)", sawRunning)
+				}
+			}
+		})
+	}
+}

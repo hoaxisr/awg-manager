@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,6 +44,9 @@ type Runner struct {
 
 	mu sync.Mutex
 	j  Journal
+	// План для вкладки и снимок файлов, по которому он посчитан.
+	planKey string
+	plan    *Report
 }
 
 // NewRunner читает журнал. Нечитаемый журнал — как отсутствующий: после
@@ -114,6 +119,41 @@ func (r *Runner) failAfter(ctx context.Context, p Phase, err error) error {
 func (r *Runner) Plan() (Report, error) {
 	_, rep, err := r.convert(r.d.LiveDir)
 	return rep, err
+}
+
+// PlanCached — Plan для статуса: пересчёт, только когда меняется время или
+// размер одного из файлов прежнего рантайма. Серверы NDMS, нужные отчёту,
+// входят в тот же снимок. Неудача не запоминается.
+func (r *Runner) PlanCached() (Report, error) {
+	key := liveFilesKey(r.d.LiveDir)
+	r.mu.Lock()
+	if r.plan != nil && r.planKey == key {
+		rep := *r.plan
+		r.mu.Unlock()
+		return rep, nil
+	}
+	r.mu.Unlock()
+	rep, err := r.Plan()
+	if err != nil {
+		return rep, err
+	}
+	r.mu.Lock()
+	r.planKey, r.plan = key, &rep
+	r.mu.Unlock()
+	return rep, nil
+}
+
+// liveFilesKey — время и размер файлов, которые читает ReadLegacy.
+func liveFilesKey(dir string) string {
+	var b strings.Builder
+	for _, name := range legacyConfigFiles {
+		if fi, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			fmt.Fprintf(&b, "%s:%d:%d;", name, fi.ModTime().UnixNano(), fi.Size())
+		} else {
+			fmt.Fprintf(&b, "%s:-;", name)
+		}
+	}
+	return b.String()
 }
 
 func (r *Runner) convert(dir string) (Converted, Report, error) {

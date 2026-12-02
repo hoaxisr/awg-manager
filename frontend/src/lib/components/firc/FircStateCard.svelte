@@ -47,8 +47,7 @@
 		{/if}
 
 		{#if status.op.busy}
-			<!-- Ход без процентов: подсказки приходят на начало и конец операции, опроса нет. -->
-			<progress class="state-progress" aria-label={opLabel}></progress>
+			<progress class="state-progress" max="1" value={status.op.progress} aria-label={opLabel}></progress>
 		{/if}
 		{#if status.op.error}<p class="state-text state-error" role="alert">{status.op.error}</p>{/if}
 

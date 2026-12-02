@@ -13,10 +13,6 @@
 
 	let { migration, busy = false, onaction }: Props = $props();
 
-	// Каталог копий — fircmigrate.CopiesDir бэкенда; путь своей копии приходит
-	// в copyPath, когда она снята.
-	const COPIES_DIR = '/opt/etc/awg-manager/firc-migration/';
-
 	let confirmDelete = $state(false);
 
 	const STEP: Record<FircMigrationPhase, () => string> = {
@@ -45,6 +41,21 @@
 
 	const r = $derived(migration.report);
 	const names = (list: string[] | null | undefined) => (list ?? []).join(', ');
+
+	// id серверов из awgm-ext.json прежнего рантайма; незнакомый — как есть.
+	const SERVER: Record<string, () => string> = {
+		awg_server: m.firc_mig_srv_awg,
+		wdtt_server: m.firc_mig_srv_wdtt,
+		freeturn_server: m.firc_mig_srv_freeturn,
+		vless_xhttp_server: m.firc_mig_srv_vless,
+		keenetic_wg: m.firc_mig_srv_keenetic,
+	};
+	function serverLabel(id: string): string {
+		if (SERVER[id]) return SERVER[id]();
+		if (id.startsWith('managed:')) return m.firc_mig_srv_managed({ name: id.slice(8) });
+		if (id.startsWith('wg:')) return m.firc_mig_srv_wg({ name: id.slice(3) });
+		return id;
+	}
 	const has = (list: unknown[] | null | undefined) => (list?.length ?? 0) > 0;
 
 	function sourceLine(d: FircDropped): string {
@@ -73,7 +84,7 @@
 		for (const d of r.groupsUsingDroppedTunnels ?? []) out.push(m.firc_mig_group_uses_dropped({ name: d.name, device: d.why }));
 		for (const d of r.droppedUplinks ?? []) out.push(m.firc_mig_dropped_uplink({ name: d.name, id: d.why }));
 		for (const d of r.droppedLists ?? []) out.push(listLine(d));
-		if (has(r.serversNotFound)) out.push(m.firc_mig_servers_not_found({ names: names(r.serversNotFound) }));
+		if (has(r.serversNotFound)) out.push(m.firc_mig_servers_not_found({ names: (r.serversNotFound ?? []).map(serverLabel).join(', ') }));
 		if (r.serversNotFound?.includes('freeturn_server')) out.push(m.firc_mig_freeturn());
 		return out;
 	});
@@ -81,7 +92,7 @@
 	const copyLine = $derived.by(() => {
 		if (migration.copyDeleted) return m.firc_mig_copy_deleted();
 		if (migration.copyPath) return m.firc_mig_copy_at({ path: migration.copyPath });
-		return m.firc_mig_copy_will({ path: COPIES_DIR });
+		return m.firc_mig_copy_will({ path: migration.copiesDir });
 	});
 </script>
 

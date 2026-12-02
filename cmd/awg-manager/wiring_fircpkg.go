@@ -95,6 +95,7 @@ func (a *app) wireFircPkg(det *fircpkg.Detector, daemon fircpkg.Daemon, o fircpk
 	a.fircManager = fircpkg.NewManager(a.fircEngine, det, daemon, o, confPath, a.markFircWebUIOff, func() {
 		a.eventBus.PublishInvalidated(events.ResourceFirc, "package-operation-finished")
 	})
+	a.fircManager.SetOnProgress(func() { a.eventBus.PublishInvalidated(events.ResourceFirc, "op") })
 	a.fircClient = fircpkg.NewClient(socket)
 	a.fircReader = &fircReadyReader{det: det, c: a.fircClient}
 	a.fircPkgHandler = api.NewFircPkgHandler(det, a.fircEngine, a.fircManager, daemon, confPath, socket)

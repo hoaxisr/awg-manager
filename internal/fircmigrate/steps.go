@@ -85,6 +85,9 @@ func CopyConfigDir(root, stamp string) string {
 
 // ReadLegacy читает конфигурацию прежнего рантайма из dir; нет файла — nil.
 // ServerIface и VlessRouterMode заполняет вызывающий: это состояние панели.
+// legacyConfigFiles — файлы прежнего рантайма, которые читает ReadLegacy (в его порядке).
+var legacyConfigFiles = []string{"groups.yaml", "tunnels.yaml", "firc.conf", "awgm-ext.json"}
+
 func ReadLegacy(dir string) (Legacy, error) {
 	var l Legacy
 	for _, f := range []struct {

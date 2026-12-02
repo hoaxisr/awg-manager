@@ -50,7 +50,7 @@ type fircPkgDaemon interface {
 // «Повторить» и «идёт шаг» — Auto.
 type fircPkgMigration interface {
 	Journal() fircmigrate.Journal
-	Plan() (fircmigrate.Report, error)
+	PlanCached() (fircmigrate.Report, error)
 	Unfinished() bool
 	Dismiss() error
 	DeleteCopy() error
@@ -68,6 +68,7 @@ type FircMigrationStatus struct {
 	NextAttempt *time.Time `json:"nextAttempt,omitempty"`
 	Stamp       string     `json:"stamp,omitempty"`
 	CopyPath    string     `json:"copyPath,omitempty"`
+	CopiesDir   string     `json:"copiesDir"` // куда ляжет копия до copy
 	CopyDeleted bool       `json:"copyDeleted"`
 	Version     string     `json:"version,omitempty"`
 	// Report — до copy план по живой конфигурации, дальше — из журнала.
@@ -251,6 +252,7 @@ func (h *FircPkgHandler) migrationStatus(state fircpkg.State) *FircMigrationStat
 	m := &FircMigrationStatus{
 		Phase: string(j.Phase), Running: h.mig.Running(), Error: j.Error, Attempts: j.Attempts,
 		Stamp: j.Stamp, CopyDeleted: j.CopyDeleted, Version: j.Version, Report: j.Report, Dismissed: j.Dismissed,
+		CopiesDir: fircmigrate.CopiesDir,
 	}
 	if m.Phase == "" {
 		m.Phase = string(fircmigrate.PhasePlan)
@@ -265,7 +267,7 @@ func (h *FircPkgHandler) migrationStatus(state fircpkg.State) *FircMigrationStat
 	// План читает живой /opt/etc/firc: только пока прежний рантайм на месте и
 	// отчёта в журнале ещё нет (до copy).
 	if m.Report == nil && legacy {
-		if rep, err := h.mig.Plan(); err == nil {
+		if rep, err := h.mig.PlanCached(); err == nil {
 			m.Report = &rep
 		} else if m.Error == "" {
 			m.Error = err.Error()
@@ -459,6 +461,10 @@ func (h *FircPkgHandler) handleWebUI(w http.ResponseWriter, r *http.Request) {
 // @Failure 500 {object} APIErrorEnvelope
 // @Router /firc/migration [post]
 func (h *FircPkgHandler) handleMigration(w http.ResponseWriter, r *http.Request) {
+	if h.mig == nil {
+		response.ErrorWithStatus(w, http.StatusConflict, "Переезд не подключён.", "FIRC_MIGRATION_UNAVAILABLE")
+		return
+	}
 	var req fircPkgMigrationRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
 		response.ErrorWithStatus(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")

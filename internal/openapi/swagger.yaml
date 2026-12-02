@@ -1730,6 +1730,9 @@ definitions:
     properties:
       attempts:
         type: integer
+      copiesDir:
+        description: куда ляжет копия до copy
+        type: string
       copyDeleted:
         type: boolean
       copyPath:

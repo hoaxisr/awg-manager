@@ -4,7 +4,7 @@
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
-	import { fircStatus, watchFircStatus } from '$lib/stores/firc';
+	import { fircStatus, fircStatusError, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { LoadingSpinner } from '$lib/components/layout';
 	import { Badge, Button, IconButton, StatusDot, Toggle } from '$lib/components/ui';
 	import { FircMigrationCard, FircStateCard, type FircStateCardAction } from '$lib/components/firc';
@@ -25,7 +25,8 @@
 	const ready = $derived(st?.state === 'ready' && !migrating);
 	// Запуск — только пакета firc; стоп и перезапуск — ещё прежнего рантайма и
 	// неподдерживаемой версии (иначе sing-box не разблокировать).
-	const canStart = $derived(st?.state === 'ready' && !st.selected);
+	// Пока переезд не закончен, AWGM Route включает только он сам (п. 7.1).
+	const canStart = $derived(st?.state === 'ready' && !st.selected && !migrating);
 	const canStop = $derived(st?.state === 'ready' || st?.state === 'legacy' ? !!st?.selected : st?.state === 'unsupported' && (st.running || st.selected));
 	const canRestart = $derived((st?.state === 'ready' || st?.state === 'legacy') && !!st?.selected);
 	const webUrl = $derived(st ? fircWebUiUrl(st.webUi.port, window.location) : null);
@@ -70,7 +71,12 @@
 	const setWebUi = (on: boolean) => run(() => api.fircSetWebUi(on));
 </script>
 
-{#if !st}
+{#if !st && $fircStatusError}
+	<div class="firc-load-error" role="alert">
+		<span>{m.firc_router_load_failed({ error: $fircStatusError })}</span>
+		<Button size="sm" variant="secondary" onclick={() => void refreshFircStatus().catch(() => undefined)}>{m.common_retry()}</Button>
+	</div>
+{:else if !st}
 	<LoadingSpinner />
 {:else}
 	<div class="firc-panel">
@@ -106,7 +112,7 @@
 					</Button>
 				{/if}
 			</div>
-			{#if st.state === 'ready'}
+			{#if ready}
 				<div class="firc-webui">
 					<Toggle checked={st.webUi.enabled} onchange={setWebUi} disabled={busy} label={m.firc_pkg_webui()} ariaLabel={m.firc_pkg_webui()} size="sm" />
 					{#if !st.webUi.enabled}
@@ -198,6 +204,16 @@
 		gap: 0.5rem 0.75rem;
 		flex-basis: 100%;
 		min-width: 0;
+	}
+
+	.firc-load-error {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0.75rem;
+		margin-top: 0.25rem;
+		font-size: var(--fs-sm, 0.8125rem);
+		color: var(--danger, #f7768e);
 	}
 
 	.firc-webui-hint {

@@ -135,6 +135,8 @@ export interface FircMigrationStatus {
 	nextAttempt?: string;
 	stamp?: string;
 	copyPath?: string;
+	/** Каталог копий: туда ляжет копия, пока её ещё нет. */
+	copiesDir: string;
 	copyDeleted: boolean;
 	version?: string;
 	report?: FircMigrationReport | null;

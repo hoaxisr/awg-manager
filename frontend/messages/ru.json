@@ -9579,7 +9579,7 @@
 	"firc_pkg_legacy_settings_note": "Стоит прежний рантайм AWGM Route: переезд на пакет firc идёт сам, ход — на вкладке «Маршрутизация → AWGM Route».",
 	"firc_mig_title": "Переезд на пакет firc",
 	"firc_mig_done_title": "Переезд на пакет firc завершён",
-	"firc_mig_pending": "Переезд идёт сам, кнопок не нужно. Экраны правил появятся после него.",
+	"firc_mig_pending": "Переезд идёт сам и повторяется по расписанию. «Повторить» начинает попытку сейчас. Экраны правил появятся после переезда.",
 	"firc_mig_running": "Идёт шаг: {step}",
 	"firc_mig_waiting_repo": "Переезд на пакет firc ждёт репозитория",
 	"firc_mig_waiting": "Переезд ждёт на шаге «{step}»",
@@ -9628,5 +9628,13 @@
 	"firc_mig_dropped_uplink": "Туннель «{name}»: аплинк через снятый туннель {id}",
 	"firc_mig_group_uses_dropped": "Группа «{name}» ведёт в снятый туннель {device}",
 	"servers_card_ingress_firc_hint": "Маршрутизация включена через AWGM Route: чтобы клиенты сервера шли по его правилам, добавьте интерфейс сервера в «Настройки → Сегменты» на вкладке AWGM Route.",
-	"servers_xray_egress_router_retired": "Сохранённый выход «по правилам AWGM Route» больше не поддерживается. Выберите другой."
+	"servers_xray_egress_router_retired": "Сохранённый выход «по правилам AWGM Route» больше не поддерживается. Выберите другой.",
+	"firc_router_load_failed": "Не удалось загрузить статус AWGM Route: {error}",
+	"firc_mig_srv_awg": "AWG-сервер панели",
+	"firc_mig_srv_wdtt": "сервер WDTT",
+	"firc_mig_srv_freeturn": "сервер FreeTURN",
+	"firc_mig_srv_vless": "сервер VLESS (XHTTP)",
+	"firc_mig_srv_keenetic": "встроенный WireGuard-сервер Keenetic",
+	"firc_mig_srv_managed": "сервер панели {name}",
+	"firc_mig_srv_wg": "WireGuard-сервер {name}"
 }

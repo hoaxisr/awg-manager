@@ -83,4 +83,18 @@ describe('карточка пакета firc в «Компонентах»', () 
 		expect(screen.getByRole('alert')).toHaveTextContent('opkg: сбой');
 		for (const b of screen.getAllByRole('button')) expect(b).toBeDisabled();
 	});
+
+	it('незаконченный переезд (пакета ещё нет) — установки нет', () => {
+		setStatus(st({ state: 'absent', version: undefined, migration: { phase: 'install', running: false, attempts: 1, copyDeleted: false, dismissed: false, copiesDir: '/c' } }));
+		render(FircIntegrationSection);
+		expect(screen.queryByRole('button', { name: m.firc_runtime_install() })).not.toBeInTheDocument();
+		expect(screen.getByText(m.firc_pkg_legacy_settings_note())).toBeInTheDocument();
+	});
+
+	it('ход операции — по op.progress', () => {
+		setStatus(st({ op: { busy: true, busyAction: 'install', progress: 0.5 } }));
+		const { container } = render(FircIntegrationSection);
+		expect(container.querySelector('progress')?.getAttribute('value')).toBe('0.5');
+	});
 });
+

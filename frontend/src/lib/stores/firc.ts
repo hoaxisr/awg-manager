@@ -4,14 +4,34 @@ import { onResourceInvalidated } from './storeRegistry';
 import type { FircStatus } from '$lib/types/firc';
 
 export const fircStatus = writable<FircStatus | null>(null);
+/** Текст последнего сбоя загрузки статуса; null — последняя загрузка удалась. */
+export const fircStatusError = writable<string | null>(null);
 
 let statusInflight: Promise<void> | null = null;
+let statusDirty = false;
 
-/** Перечитать статус пакета firc; одновременные вызовы делят один запрос. */
+/**
+ * Перечитать статус пакета firc. Вызов во время запроса не теряется и не
+ * плодит запросы: после текущего уйдёт ещё один (подсказка могла прийти после
+ * того, как сервер собрал ответ).
+ */
 export function refreshFircStatus(): Promise<void> {
-	statusInflight ??= (async () => {
+	if (statusInflight) {
+		statusDirty = true;
+		return statusInflight;
+	}
+	statusInflight = (async () => {
 		try {
-			fircStatus.set(await api.fircGetStatus());
+			do {
+				statusDirty = false;
+				try {
+					fircStatus.set(await api.fircGetStatus());
+					fircStatusError.set(null);
+				} catch (e) {
+					fircStatusError.set((e as Error).message || String(e));
+					if (!statusDirty) throw e;
+				}
+			} while (statusDirty);
 		} finally {
 			statusInflight = null;
 		}
