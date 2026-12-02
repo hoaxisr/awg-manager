@@ -77,35 +77,6 @@ func (s *Store) loadLocked() error {
 	return nil
 }
 
-// Reload resets in-memory subscriptions and re-reads subscriptions.json from disk.
-// A missing file yields an empty store without error.
-func (s *Store) Reload() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.data = make(map[string]*Subscription)
-	if err := s.loadLocked(); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if s.onChange != nil {
-		s.onChange()
-	}
-	return nil
-}
-
-// Clear removes subscriptions.json from disk and clears all in-memory subscriptions.
-func (s *Store) Clear() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := os.Remove(s.path); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove subscriptions store: %w", err)
-	}
-	s.data = make(map[string]*Subscription)
-	if s.onChange != nil {
-		s.onChange()
-	}
-	return nil
-}
-
 func sanitizeLegacySubscriptionLastError(sub *Subscription) bool {
 	if sub == nil {
 		return false

@@ -56,7 +56,6 @@ type ndmsProxies interface {
 	NextFreeIndex(ctx context.Context, reserved map[int]bool) (int, error)
 	RemoveProxy(ctx context.Context, index int, desc string) error
 	OwnedProxies(ctx context.Context, tunnelProxies, subProxies map[string]string) ([]ProxyMark, error)
-	OwnedProxyKernelNames(ctx context.Context, tunnelTags map[string]bool, subLabels map[int][]string) ([]string, error)
 	RemoveMarkedProxy(ctx context.Context, m ProxyMark) (MarkedOutcome, error)
 	AdoptBareProxy(ctx context.Context, name string, port int, description string) (MarkedOutcome, error)
 	ListNativeProxies(ctx context.Context, tunnelTags map[string]bool, subLabels map[int][]string) ([]string, error)
@@ -414,12 +413,6 @@ func (pm *ProxyManager) ResumeProxy(ctx context.Context, name, desc string) (Mar
 // только скрывает кандидатов, ничего не сносит.
 func (pm *ProxyManager) ListNativeProxies(ctx context.Context, tunnelTags map[string]bool, subLabels map[int][]string) ([]string, error) {
 	return pm.proxyKernelNames(ctx, tunnelTags, subLabels, false)
-}
-
-// OwnedProxyKernelNames — дополнение ListNativeProxies: имена ядра наших ProxyN
-// (их прячет выбор выхода FIRC). Правило владения то же.
-func (pm *ProxyManager) OwnedProxyKernelNames(ctx context.Context, tunnelTags map[string]bool, subLabels map[int][]string) ([]string, error) {
-	return pm.proxyKernelNames(ctx, tunnelTags, subLabels, true)
 }
 
 func (pm *ProxyManager) proxyKernelNames(ctx context.Context, tunnelTags map[string]bool, subLabels map[int][]string, ours bool) ([]string, error) {

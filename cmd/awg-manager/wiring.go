@@ -78,7 +78,6 @@ import (
 // bridge.
 type routerExternalEngineLifecycle interface {
 	ParkForExternalEngine(ctx context.Context) error
-	ResumeFromExternalEngine(ctx context.Context) error
 }
 
 type app struct {

@@ -165,37 +165,6 @@ func (s *ServiceImpl) parkManualStopLocked(ctx context.Context, settings *storag
 	return true, s.parkForExternalEngineLocked(ctx, settings, true)
 }
 
-// ResumeFromExternalEngine restores sing-box router interception after control
-// returns from an external routing engine (e.g. firc -> sing-box). It honours
-// SingboxRouter.Enabled and SingboxManuallyStopped without clearing manual stop.
-func (s *ServiceImpl) ResumeFromExternalEngine(ctx context.Context) error {
-	s.transitionMu.Lock()
-	defer s.transitionMu.Unlock()
-
-	if s.deps.Orch != nil {
-		defer s.deps.Orch.HoldReloads()()
-	}
-
-	settings, err := s.deps.Settings.Load()
-	if err != nil {
-		return err
-	}
-	sr, err := NormalizeSingboxRouterSettings(settings.SingboxRouter)
-	if err != nil {
-		return err
-	}
-	if isFircRoutingEngine(sr) {
-		return ErrExternalRoutingEngineActive
-	}
-	if !sr.Enabled || settings.SingboxManuallyStopped {
-		s.emitStatus(ctx)
-		return nil
-	}
-
-	s.syncKeenDNSPreset(ctx, sr)
-	return s.enableLocked(ctx, false)
-}
-
 func (s *ServiceImpl) hasActiveRouterResourcesLocked(ctx context.Context, settings *storage.Settings) bool {
 	if settings != nil && settings.OpkgTun != nil && settings.OpkgTun.Provisioned {
 		return true

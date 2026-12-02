@@ -1079,33 +1079,6 @@ func (o *Operator) SyncStopPolicyFromSettings(stoppedByEngine, manualStop bool) 
 	o.manuallyStopped.Store(manualStop)
 }
 
-// StartAndWait cold-starts sing-box and waits for Clash API readiness (when
-// configured), retrying once if an initial cold start exits prematurely (e.g.
-// due to a transient remote rule-set DNS resolution error during engine cutover).
-func (o *Operator) StartAndWait(ctx context.Context) error {
-	if o.IsStoppedByEngine() {
-		return nil
-	}
-	if err := o.preflightConfigDir(); err != nil {
-		return err
-	}
-	o.restartBackoff.Reset()
-	if _, err := o.startAndWait(ctx); err != nil {
-		if o.runtimeLogger != nil {
-			o.runtimeLogger.Warn("start-and-wait", "", "initial cold start failed, retrying once: "+err.Error())
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
-		}
-		if _, retryErr := o.startAndWait(ctx); retryErr != nil {
-			return retryErr
-		}
-	}
-	return nil
-}
-
 // ClearManualStop clears the sticky manual-stop intent (in-memory mirror +
 // persisted settings) so the orchestrator's cold-start is no longer
 // suppressed. Invoked by an EXPLICIT router enable: enabling the router is an

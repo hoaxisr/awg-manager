@@ -31,7 +31,6 @@ type Service interface {
 	// fakeip-tun) with directional fail-closed rollback and progress events.
 	SwitchRoutingMode(ctx context.Context, target string) error
 	ParkForExternalEngine(ctx context.Context) error
-	ResumeFromExternalEngine(ctx context.Context) error
 	GetStatus(ctx context.Context) (Status, error)
 	GetSettings(ctx context.Context) (storage.SingboxRouterSettings, error)
 	UpdateSettings(ctx context.Context, s storage.SingboxRouterSettings) error

@@ -117,9 +117,8 @@ func (lifecycleNoopWANCollector) Collect(_ context.Context) ([]string, error) {
 }
 
 type faultyRouterCoord struct {
-	inner      *router.ServiceImpl
-	failPark   atomic.Bool
-	failResume atomic.Bool
+	inner    *router.ServiceImpl
+	failPark atomic.Bool
 }
 
 func (f *faultyRouterCoord) ParkForExternalEngine(ctx context.Context) error {
@@ -127,13 +126,6 @@ func (f *faultyRouterCoord) ParkForExternalEngine(ctx context.Context) error {
 		return errors.New("injected router park failure")
 	}
 	return f.inner.ParkForExternalEngine(ctx)
-}
-
-func (f *faultyRouterCoord) ResumeFromExternalEngine(ctx context.Context) error {
-	if f.failResume.Load() {
-		return errors.New("injected router resume failure")
-	}
-	return f.inner.ResumeFromExternalEngine(ctx)
 }
 
 // fakeFircd — демон пакета firc: работает ли (общее между перезапусками
