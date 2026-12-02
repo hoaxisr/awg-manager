@@ -10,8 +10,6 @@ import {
 	type FircTunnel,
 	type FircTunnelState,
 	type FircExtConfig,
-	type FircAutolistStatus,
-	type FircAutolistProbes,
 	type FircInstallStatus,
 } from '$lib/types/firc';
 
@@ -136,13 +134,6 @@ export class FircClient extends WarpScoutClient {
 		});
 	}
 
-	async fircClearRecovery(): Promise<unknown> {
-		return this.request('/firc/control', {
-			method: 'POST',
-			body: JSON.stringify({ action: 'reconcile_recovery', engine: 'firc' }),
-		});
-	}
-
 	// ── Tunnels (v1 native daemon + fallback) ──
 
 	async fircGetTunnels(): Promise<FircTunnel[]> {
@@ -216,13 +207,6 @@ export class FircClient extends WarpScoutClient {
 		});
 	}
 
-	async fircMoveUpGroup(groupId: string): Promise<void> {
-		await this.requestV1(`/groups/${encodeURIComponent(groupId)}/move-up`, {
-			method: 'POST',
-			body: '{}',
-		});
-	}
-
 	// ── System Metadata (interfaces, hosts, policies, resolvers) ──
 
 	// ── AWG Manager FIRC Engine & Migration ──
@@ -236,11 +220,6 @@ export class FircClient extends WarpScoutClient {
 			method: 'POST',
 			body: JSON.stringify({ engine }),
 		});
-	}
-
-	async fircListSnapshots(): Promise<FircSnapshotMeta[]> {
-		const res = await this.request<{ snapshots?: FircSnapshotMeta[] }>('/firc/snapshots');
-		return res?.snapshots ?? [];
 	}
 
 	async fircCreateSnapshot(label?: string): Promise<FircSnapshotMeta> {
@@ -271,64 +250,6 @@ export class FircClient extends WarpScoutClient {
 		return this.request<FircExtConfig>('/firc/ext', {
 			method: 'PUT',
 			body: JSON.stringify(ext),
-		});
-	}
-
-	async fircGetAutolist(): Promise<FircAutolistStatus> {
-		try {
-			return await this.request<FircAutolistStatus>('/firc/autolist');
-		} catch {
-			return this.requestV1<FircAutolistStatus>('/system/autolist');
-		}
-	}
-
-	async fircConfigureAutolist(payload: {
-		enabled: boolean;
-		groupId?: string;
-	}): Promise<FircAutolistStatus> {
-		return this.request<FircAutolistStatus>('/firc/autolist/config', {
-			method: 'PUT',
-			body: JSON.stringify(payload),
-		});
-	}
-
-	async fircRecheckAutolist(): Promise<{ ok: boolean }> {
-		return this.request<{ ok: boolean }>('/firc/autolist/check', {
-			method: 'POST',
-			body: '{}',
-		});
-	}
-
-	async fircProbeAutolistHost(host: string): Promise<FircAutolistProbes> {
-		return this.request<FircAutolistProbes>('/firc/autolist/probe', {
-			method: 'POST',
-			body: JSON.stringify({ host: host.trim() }),
-		});
-	}
-
-	async fircAutolistCandidateAction(payload: {
-		domain: string;
-		action: 'add' | 'dismiss';
-		groupId?: string;
-		confirmed?: boolean;
-	}): Promise<{ ok: boolean; domain: string; groupId?: string; groups?: FircGroup[] }> {
-		return this.request<{ ok: boolean; domain: string; groupId?: string; groups?: FircGroup[] }>(
-			'/firc/autolist/candidate',
-			{
-				method: 'POST',
-				body: JSON.stringify(payload),
-			},
-		);
-	}
-
-	async fircDismissAutolistAddress(payload: {
-		address: string;
-		proto: string;
-		port: number;
-	}): Promise<{ ok: boolean }> {
-		return this.request<{ ok: boolean }>('/firc/autolist/address/dismiss', {
-			method: 'POST',
-			body: JSON.stringify(payload),
 		});
 	}
 }

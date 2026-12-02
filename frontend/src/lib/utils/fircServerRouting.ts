@@ -37,14 +37,6 @@ export async function getFircEnabledServers(): Promise<string[] | null> {
 	}
 }
 
-export async function isFircServerRoutingEnabled(
-	serverId: FircInboundServerId,
-): Promise<boolean | null> {
-	const list = await getFircEnabledServers();
-	if (list === null) return null;
-	return list.includes(serverId);
-}
-
 export async function setFircServerRoutingEnabled(
 	serverId: FircInboundServerId,
 	enabled: boolean,
