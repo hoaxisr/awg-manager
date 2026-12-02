@@ -33,6 +33,8 @@ func (r *scriptRunner) Run(ctx context.Context, p ScanParams, on func(EngineEven
 		on(EngineEvent{Type: "hit", Endpoint: "162.159.192.7:2408", PingMs: 30, Colo: "HEL", Loc: "FI", Warp: "on"})
 	} else if r.block {
 		<-ctx.Done()
+		// Настоящий сканер на SIGTERM печатает done с aborted и выходит.
+		on(EngineEvent{Type: "done", Scanned: 3, Aborted: true})
 		return ctx.Err()
 	}
 	on(EngineEvent{Type: "done", Scanned: 10})
@@ -42,18 +44,20 @@ func (r *scriptRunner) Run(ctx context.Context, p ScanParams, on func(EngineEven
 type adaptiveRun struct {
 	hits  []*AWGParams
 	dones int
+	done  EngineEvent
 	err   error
 }
 
 func runAdaptive(t *testing.T, s *Service, ctx context.Context, f Filters, nested bool) adaptiveRun {
 	t.Helper()
 	var out adaptiveRun
-	out.err = s.runCandidates(ctx, ScanParams{MaxHits: 3, DeadlineMs: 120000}, s.awgForUse(), f, nested, func(e EngineEvent, a *AWGParams) {
+	out.err = s.runCandidates(ctx, ScanParams{MaxHits: 3, DeadlineMs: 120000, MaxCandidates: 1500}, s.awgForUse(), f, nested, func(e EngineEvent, a *AWGParams) {
 		switch e.Type {
 		case "hit":
 			out.hits = append(out.hits, a)
 		case "done":
 			out.dones++
+			out.done = e
 		}
 	})
 	return out
@@ -94,7 +98,7 @@ func TestAdaptive_CurrentMaskWorks_NoAlternatives(t *testing.T) {
 	if got.err != nil || len(r.calls) != 1 || len(got.hits) != 1 || got.hits[0] != nil || got.dones != 1 {
 		t.Fatalf("err=%v calls=%d hits=%v dones=%d", got.err, len(r.calls), got.hits, got.dones)
 	}
-	if r.calls[0].DeadlineMs != 120000 || r.calls[0].MaxHits != 3 {
+	if r.calls[0].DeadlineMs != 120000 || r.calls[0].MaxHits != 3 || r.calls[0].MaxCandidates != 1500 {
 		t.Fatalf("current-mask pass must keep normal scan params: %+v", r.calls[0])
 	}
 }
@@ -135,7 +139,7 @@ func TestAdaptive_AllBlocked_TriesEveryProfileWithinBudget(t *testing.T) {
 	s, _, _, _ := newTestService(t)
 	r := &scriptRunner{}
 	s.d.Runner = r
-	err := s.runCandidates(context.Background(), ScanParams{DeadlineMs: 120000}, s.awgForUse(), adaptiveOn, false, func(EngineEvent, *AWGParams) {})
+	err := s.runCandidates(context.Background(), ScanParams{DeadlineMs: 120000, MaxCandidates: 1500}, s.awgForUse(), adaptiveOn, false, func(EngineEvent, *AWGParams) {})
 	if err != nil || len(r.calls) != 1+len(adaptiveCandidates) {
 		t.Fatalf("err=%v calls=%d", err, len(r.calls))
 	}
@@ -149,6 +153,10 @@ func TestAdaptive_AllBlocked_TriesEveryProfileWithinBudget(t *testing.T) {
 	for _, p := range r.calls[1:] {
 		if p.DeadlineMs > budgetMs {
 			t.Fatalf("alternative deadline %d exceeds budget %d", p.DeadlineMs, budgetMs)
+		}
+		// Сканер отдаёт узлы только в хвосте списка: список должен пройти за срок.
+		if limit := max(adaptiveMinCandidates, p.DeadlineMs*adaptiveCandidatesPerSec/1000); p.MaxCandidates > limit {
+			t.Fatalf("alternative gets %d candidates for %d ms, at most %d fit", p.MaxCandidates, p.DeadlineMs, limit)
 		}
 		seen[p.AWG.I] = true
 	}
@@ -167,8 +175,8 @@ func TestAdaptive_BudgetExpiry_StopsWithoutError(t *testing.T) {
 	s.d.Runner = r
 	start := time.Now()
 	got := runAdaptive(t, s, context.Background(), adaptiveOn, false)
-	if got.err != nil || len(got.hits) != 0 || got.dones != 1 || len(r.calls) < 2 {
-		t.Fatalf("budget expiry must not be an error: err=%v hits=%d dones=%d calls=%d", got.err, len(got.hits), got.dones, len(r.calls))
+	if got.err != nil || len(got.hits) != 0 || got.dones != 1 || len(r.calls) < 2 || got.done.Aborted {
+		t.Fatalf("budget expiry is not an error nor an abort: err=%v hits=%d dones=%d calls=%d done=%+v", got.err, len(got.hits), got.dones, len(r.calls), got.done)
 	}
 	if el := time.Since(start); el > 2*time.Second {
 		t.Fatalf("search ran past its budget: %v", el)

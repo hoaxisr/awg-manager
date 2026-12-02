@@ -12,6 +12,14 @@ const (
 	adaptiveSearchMinSec     = 12
 	adaptiveSearchMaxSec     = 120
 	adaptiveMinTrialMs       = 2500
+	// adaptiveCandidatesPerSec — сколько кандидатов сканер проходит за секунду
+	// (стенд KN-1810, 02.12: 139 за 6,7 с, 389 за 15,9 с, 1487 за 56 с; взято с запасом).
+	// Узлы сканер отдаёт только в хвосте списка, когда кандидатов в работе
+	// становится мало: пока их 48 разом с одним ключом, сессии на PoP
+	// перебивают друг друга. Поэтому список прогона обязан пройти целиком за
+	// его срок, иначе находок не будет даже у рабочей маскировки.
+	adaptiveCandidatesPerSec = 20
+	adaptiveMinCandidates    = 50
 )
 
 // adaptiveCandidates — запасные маскировки, которые перебираются, только если
@@ -72,7 +80,9 @@ func (s *Service) runCandidates(
 		return s.d.Runner.Run(ctx, params, func(e EngineEvent) { emit(e, nil) })
 	}
 
-	// Итоговый done отдаём один раз — от последнего прогона.
+	// Итоговый done отдаём один раз — от последнего прогона, но со временем
+	// всего поиска; «прервано» — только по отмене снаружи, не по концу бюджета.
+	started := time.Now()
 	var done *EngineEvent
 	run := func(ctx context.Context, p ScanParams, used *AWGParams) (bool, error) {
 		found := false
@@ -95,6 +105,8 @@ func (s *Service) runCandidates(
 	}
 	finish := func(err error) error {
 		if done != nil {
+			done.Aborted = ctx.Err() != nil
+			done.ElapsedMs = int(time.Since(started).Milliseconds())
 			emit(*done, nil)
 		}
 		return err
@@ -131,6 +143,10 @@ func (s *Service) runCandidates(
 		p.AWG = EngineAWG{Jc: cand.Jc, Jmin: cand.Jmin, Jmax: cand.Jmax, I: sig}
 		// Не дробим остаток на отрезки короче одной проверки узла на стойкость.
 		p.DeadlineMs = max(remMs/(len(adaptiveCandidates)-i), min(remMs, adaptiveMinTrialMs))
+		p.MaxCandidates = max(adaptiveMinCandidates, p.DeadlineMs*adaptiveCandidatesPerSec/1000)
+		if params.MaxCandidates > 0 {
+			p.MaxCandidates = min(p.MaxCandidates, params.MaxCandidates)
+		}
 		found, err := run(budgetCtx, p, &cand)
 		if found {
 			return finish(nil)
