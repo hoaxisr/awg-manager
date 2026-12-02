@@ -34,5 +34,6 @@
   "groupsUsingDroppedTunnels": [
     {"name": "На снятом туннеле", "why": "tunvless3"}
   ],
-  "listsConverted": 1
+  "listsConverted": 1,
+  "vlessServerToDirect": false
 }

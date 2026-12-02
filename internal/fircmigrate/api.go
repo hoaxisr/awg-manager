@@ -40,11 +40,20 @@ type Manifest struct {
 	Report     Report `json:"report"`
 }
 
-// Legacy — прочитанная конфигурация старого рантайма. Поля — Task 11.
-type Legacy struct{}
+// Legacy — прочитанная конфигурация старого рантайма; nil — файла нет.
+type Legacy struct {
+	Groups, Tunnels, Conf, Ext []byte
+	// ServerIface — интерфейсы ядра сервера VPN по id из awgm-ext.json, без повторов.
+	ServerIface func(id string) (ifaces []string, ok bool)
+	// VlessRouterMode — VLESS-сервер панели выходит «через роутер».
+	VlessRouterMode bool
+}
 
-// Converted — конфигурация для mt-c. Поля — Task 11.
-type Converted struct{}
+// Converted — конфигурация для mt-c; nil — файл не пишется.
+type Converted struct {
+	Groups, Tunnels, Conf   []byte
+	GroupCount, TunnelCount int
+}
 
 // Dropped — снятая сущность и причина.
 type Dropped struct {
@@ -69,6 +78,7 @@ type Report struct {
 	LostRouterTraffic         bool      `json:"lostRouterTraffic"`
 	GroupsUsingDroppedTunnels []Dropped `json:"groupsUsingDroppedTunnels"`
 	ListsConverted            int       `json:"listsConverted"`
+	VlessServerToDirect       bool      `json:"vlessServerToDirect"`
 }
 
 // Steps — по одному методу на шаг; ядро и ОС — за ним.
