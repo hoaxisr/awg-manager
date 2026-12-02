@@ -1,4 +1,8 @@
 @import 'tailwindcss';
+/* Вендор-копия фронта mt-c: её имена классов (chip, label, checkbox…) — не
+   утилиты Tailwind/Skeleton; без исключения Tailwind генерирует под них CSS и он
+   ложится на элементы копии поверх её scoped-стилей. */
+@source not './lib/firc-ui';
 @import '@skeletonlabs/skeleton';
 @import './lib/styles/route-actions.css';
 @import './lib/styles/tunnel-layout.css';

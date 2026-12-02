@@ -1,0 +1,18 @@
+#!/bin/sh
+# Переносит изменения фронта mt-c между коммитом копии и <to> в frontend/src/lib/firc-ui.
+# Конфликты с правками awgm: остаются маркерами --3way — разрешить руками.
+set -eu
+TO=${1:?usage: sync-firc-ui.sh <mt-c commit>}
+MTC=${MTC:-$HOME/buthole/mt-c}
+README=frontend/src/lib/firc-ui/README.md
+FROM=$(sed -n 's/^Источник: .*коммит \*\*\([0-9a-f]*\)\*\*.*/\1/p' "$README")
+EXCLUDE="App.svelte main.ts vite-env.d.ts components/AuthPage.svelte components/InfoDialog.svelte
+components/layout/AppLayout.svelte components/layout/HeaderSettings.svelte components/layout/ShortcutsSheet.svelte
+components/feedback/SnowField.svelte components/feedback/ScrollToTop.svelte components/feedback/Toast.svelte
+data/auth.svelte.ts utils/browser-locale.ts utils/overlay-scrollbar.ts assets"
+set --
+for p in $EXCLUDE; do set -- "$@" ":(exclude)src/frontend/src/$p"; done
+git -C "$MTC" diff --binary "$FROM" "$TO" -- src/frontend/src "$@" |
+	git apply --3way -p4 --directory=frontend/src/lib/firc-ui
+sed -i "s/коммит \*\*$FROM\*\*/коммит **$(git -C "$MTC" rev-parse --short=8 "$TO")**/" "$README"
+echo "firc-ui: $FROM → $TO; проверь новые совпадения с Skeleton (npm test) и метки awgm:"

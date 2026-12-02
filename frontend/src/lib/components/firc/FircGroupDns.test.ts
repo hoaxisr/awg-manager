@@ -15,7 +15,6 @@ const { api } = vi.hoisted(() => {
 vi.mock('$lib/api/client', () => ({ api }));
 
 import FircGroupsPanel from './FircGroupsPanel.svelte';
-import FircJournalPanel from './FircJournalPanel.svelte';
 import QuickAddRouteModal from '$lib/components/diagnostics/QuickAddRouteModal.svelte';
 
 const DOH = 'https://9.9.9.9/dns-query';
@@ -173,20 +172,6 @@ describe('DNS группы FIRC', () => {
 		render(FircGroupsPanel);
 		expect(await screen.findByText(m.firc_dns_only(), { selector: '.compact-out-name' })).toBeTruthy();
 		expect(document.querySelector('.compact-group-output .iface-dot')).toBeNull();
-	});
-
-	it('names the dns outbound in the journal', async () => {
-		groups = [];
-		const event = { seq: 1, at: 1, kind: 'dns', client: '192.168.1.2', name: 'a.example', qtype: 'A', rcode: 'NOERROR', decision: 'dns-only', reals: [] };
-		api.fircGetEvents.mockImplementation(async (since: number) => ({ events: since ? [] : [event], next: 1 }));
-		api.fircGetDnsStats.mockImplementation(async () => ({
-			rows: [{ name: 'a.example', queries: 1, last: 1, clients: [], owner: { id: 'g1', name: 'DoH', interface: 'dns', blocked: false } }],
-		}));
-		api.fircGetCapture.mockImplementation(async () => ({ running: false }));
-		render(FircJournalPanel);
-		expect((await screen.findByText(/a\.example/)).textContent).toContain(`[${m.firc_dns_only()}]`);
-		await fireEvent.click(screen.getByRole('button', { name: m.firc_journal_tab_dns({ n: 1 }) }));
-		expect(await screen.findByText(m.firc_dns_only(), { selector: 'td' })).toBeTruthy();
 	});
 
 	it('does not offer a dns group as a destination for a subnet', async () => {

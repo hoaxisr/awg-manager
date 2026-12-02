@@ -2,11 +2,8 @@ import { m } from '$lib/i18n';
 import { WarpScoutClient } from './clientWarpScout';
 import {
 	stripFircEmojis,
-	type FircCaptureRes,
 	type FircCatalog,
-	type FircDnsStatsRes,
 	type FircEnginePurgeResult,
-	type FircEventsRes,
 	type FircGroup,
 	type FircGroupIfaceState,
 	type FircGroupLive,
@@ -522,65 +519,6 @@ export class FircClient extends WarpScoutClient {
 
 	async fircRestartDaemonV1(): Promise<void> {
 		await this.requestV1('/system/restart', { method: 'POST' });
-	}
-
-	// ── Journal, DNS Stats & Capture (v1 /system/*) ──
-
-	async fircGetEvents(since = 0): Promise<FircEventsRes> {
-		let cur = since;
-		let boot = '';
-		let dropped = 0;
-		let next = since;
-		let allEvents: FircEventsRes['events'] = [];
-		for (let page = 0; page < 16; page++) {
-			const res = await this.requestV1<FircEventsRes>(`/system/events?since=${cur}`);
-			boot = res?.boot ?? boot;
-			dropped += res?.dropped ?? 0;
-			next = res?.next ?? cur;
-			const batch = (res?.events ?? []).map((ev) =>
-				ev.kind === 'log' ? { ...ev, message: stripFircEmojis(ev.message) } : ev,
-			);
-			allEvents = allEvents.concat(batch);
-			if (allEvents.length > 1000) {
-				allEvents = allEvents.slice(-1000);
-			}
-			if (batch.length < 1024 || next <= cur) break;
-			cur = next;
-		}
-		return {
-			boot,
-			dropped,
-			next,
-			events: allEvents,
-		};
-	}
-
-	async fircGetDnsStats(params?: {
-		limit?: number;
-		device?: string;
-		q?: string;
-		arpa?: boolean;
-	}): Promise<FircDnsStatsRes> {
-		const sp = new URLSearchParams({ limit: String(params?.limit ?? 500) });
-		if (params?.device) sp.set('device', params.device);
-		if (params?.q?.trim()) sp.set('q', params.q.trim());
-		if (params?.arpa) sp.set('arpa', '1');
-		return this.requestV1<FircDnsStatsRes>(`/system/dnsstats?${sp}`);
-	}
-
-	async fircGetCapture(): Promise<FircCaptureRes> {
-		return this.requestV1<FircCaptureRes>('/system/capture');
-	}
-
-	async fircStartCapture(): Promise<FircCaptureRes> {
-		return this.requestV1<FircCaptureRes>('/system/capture', { method: 'POST' });
-	}
-
-	async fircStopCapture(token: string): Promise<FircCaptureRes> {
-		return this.requestV1<FircCaptureRes>(
-			`/system/capture?token=${encodeURIComponent(token)}`,
-			{ method: 'DELETE' },
-		);
 	}
 
 	// ── AWG Manager FIRC Engine & Migration ──

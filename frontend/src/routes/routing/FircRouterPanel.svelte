@@ -11,14 +11,14 @@
 	import FircForeignNotice from '$lib/components/firc/FircForeignNotice.svelte';
 	import FircGroupsPanel from '$lib/components/firc/FircGroupsPanel.svelte';
 	import FircSettingsPanel from '$lib/components/firc/FircSettingsPanel.svelte';
-	import FircJournalPanel from '$lib/components/firc/FircJournalPanel.svelte';
+	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
 	import { Settings, RotateCw, Power, AlertTriangle } from 'lucide-svelte';
 	import { settingsTabHref } from '$lib/utils/settingsLink';
 
 	let settingsDrawerOpen = $state(false);
 	let settingsHasUnsaved = $state(false);
 	let confirmCloseSettingsOpen = $state(false);
-	let activeView = $state<'rules' | 'journal'>('rules');
+	let fircUiTab = $state<'groups' | 'tunnels' | 'logs' | 'settings'>('logs');
 	let busy = $state(false);
 
 	function requestCloseSettingsDrawer() {
@@ -155,6 +155,8 @@
 <LoadingSpinner />
 {:else if $fircForeign}
 <FircForeignNotice foreign={$fircForeign} selected={$fircStatus?.selected} />
+<!-- Пакет firc: его же интерфейс через прокси /api/firc/v1 (фаза 3 — единственный путь). -->
+<FircUiRoot bind:tab={fircUiTab} tabs={['logs']} />
 {:else}
 <div class="sb-shell">
 	<header class="sb-header">
@@ -252,16 +254,7 @@
 		</div>
 	{/if}
 
-	<nav class="firc-views" aria-label={m.firc_router_views()}>
-		<button type="button" class:active={activeView === 'rules'} aria-pressed={activeView === 'rules'} onclick={() => (activeView = 'rules')}>{m.firc_global_mode_rules()}</button>
-		<button type="button" class:active={activeView === 'journal'} aria-pressed={activeView === 'journal'} onclick={() => (activeView = 'journal')}>{m.firc_router_view_journal()}</button>
-	</nav>
-	{#if activeView === 'journal'}
-		<FircJournalPanel />
-	{/if}
-
-	<!-- Keep the editor mounted: changing the view must not discard unsaved rules. -->
-	<div class="sb-body" hidden={activeView !== 'rules'}>
+	<div class="sb-body">
 		<FircGroupsPanel />
 	</div>
 </div>
@@ -294,10 +287,6 @@
 />
 
 <style>
-	.firc-views { display: flex; gap: .5rem; margin: .75rem 0; }
-	.firc-views button { padding: .45rem 1rem; background: var(--bg-secondary); color: var(--text-secondary); border: 1px solid var(--border); border-radius: 6px; font: inherit; cursor: pointer; }
-	.firc-views button.active { border-color: var(--accent); color: var(--text-primary); background: var(--color-accent-tint, var(--bg-tertiary)); }
-	.firc-views button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.sb-shell {
 		display: flex;
 		flex-direction: column;
