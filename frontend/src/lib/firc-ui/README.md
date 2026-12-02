@@ -10,7 +10,8 @@
 `components/layout/HeaderSettings.svelte`, `components/layout/ShortcutsSheet.svelte`,
 `components/feedback/SnowField.svelte`, `components/feedback/ScrollToTop.svelte`,
 `components/feedback/Toast.svelte`, `data/auth.svelte.ts`, `utils/browser-locale.ts`,
-`utils/overlay-scrollbar.ts`, `assets/` — список синхронизирован с `EXCLUDE` в скрипте.
+`utils/overlay-scrollbar.ts`, `modules/settings/UpdatePopover.svelte`,
+`modules/settings/UpdateLogDialog.svelte`, `assets/` — список синхронизирован с `EXCLUDE` в скрипте.
 
 ## Правки панели (`awgm:`)
 
@@ -20,6 +21,7 @@
 - `utils/fetcher.ts` — база `/api/firc/v1`, без `X-Firc-Token`, 401 → `api.notifyUnauthorized()`.
 - `modules/groups/lists.svelte.ts` — поток синхронизации без токена, 401 → сессия панели.
 - `data/locale.svelte.ts` — язык из настройки панели.
+- `modules/settings/catalogue.ts` — без секции «Обновления»: firc обновляет установщик панели.
 - `app.css` — токены на `.firc-ui` вместо `:root`; правила `html`/`body` и
   самодельный скроллбар убраны; шрифты — панели; поиск без крестика только в копии.
 

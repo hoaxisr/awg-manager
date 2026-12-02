@@ -17,8 +17,6 @@ import {
 	type FircMigrationOverview,
 	type FircSnapshotMeta,
 	type FircPolicy,
-	type FircSettingsRes,
-	type FircSettingValue,
 	type FircStatus,
 	type FircSystemResolver,
 	type FircTunnel,
@@ -500,25 +498,6 @@ export class FircClient extends WarpScoutClient {
 	async fircGetResolvers(): Promise<FircSystemResolver[]> {
 		const res = await this.requestV1<{ resolvers?: FircSystemResolver[] }>('/system/resolvers');
 		return res?.resolvers ?? [];
-	}
-
-	// ── Daemon Settings (v1 /system/settings) ──
-
-	async fircGetDaemonSettings(): Promise<FircSettingsRes> {
-		return this.requestV1<FircSettingsRes>('/system/settings');
-	}
-
-	async fircSaveDaemonSettings(
-		settings: Record<string, FircSettingValue>,
-	): Promise<{ pendingRestart: string[] }> {
-		return this.requestV1<{ pendingRestart: string[] }>('/system/settings', {
-			method: 'PUT',
-			body: JSON.stringify({ settings }),
-		});
-	}
-
-	async fircRestartDaemonV1(): Promise<void> {
-		await this.requestV1('/system/restart', { method: 'POST' });
 	}
 
 	// ── AWG Manager FIRC Engine & Migration ──

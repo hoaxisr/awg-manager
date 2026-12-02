@@ -9,7 +9,8 @@ FROM=$(sed -n 's/^Источник: .*коммит \*\*\([0-9a-f]*\)\*\*.*/\1/p'
 EXCLUDE="App.svelte main.ts vite-env.d.ts components/AuthPage.svelte components/InfoDialog.svelte
 components/layout/AppLayout.svelte components/layout/HeaderSettings.svelte components/layout/ShortcutsSheet.svelte
 components/feedback/SnowField.svelte components/feedback/ScrollToTop.svelte components/feedback/Toast.svelte
-data/auth.svelte.ts utils/browser-locale.ts utils/overlay-scrollbar.ts assets"
+data/auth.svelte.ts utils/browser-locale.ts utils/overlay-scrollbar.ts assets
+modules/settings/UpdatePopover.svelte modules/settings/UpdateLogDialog.svelte"
 set --
 for p in $EXCLUDE; do set -- "$@" ":(exclude)src/frontend/src/$p"; done
 git -C "$MTC" diff --binary "$FROM" "$TO" -- src/frontend/src "$@" |

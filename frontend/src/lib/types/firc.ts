@@ -367,17 +367,6 @@ export interface FircSystemResolver {
 	servers: string[];
 }
 
-export type FircSettingValue = string | number | boolean | string[];
-export type FircSettingClass = 'live' | 'restart';
-
-export interface FircSettingsRes {
-	settings: Record<string, FircSettingValue>;
-	classes: Record<string, FircSettingClass>;
-	boot: string;
-	pendingRestart: string[];
-	restarting?: boolean;
-}
-
 export interface FircRecoveryMarker {
 	reason?: string;
 	transitionId?: string;

@@ -515,23 +515,7 @@ export const SECTIONS: Section[] = [
       ),
     ],
   },
-  {
-    id: "updates",
-    title: () => t("Updates"),
-    rows: [
-      row(
-        () => t("Check for updates daily"),
-        () => t("Asks GitHub once a day; off by default"),
-        [
-          {
-            key: "app.update.check",
-            label: () => t("Check for updates daily"),
-            control: { kind: "switch" },
-          },
-        ],
-      ),
-    ],
-  },
+  // awgm: секция «Обновления» (app.update.check) убрана — firc обновляет установщик панели (opkg).
 ];
 
 export const FIELDS: Record<string, Field> = Object.fromEntries(

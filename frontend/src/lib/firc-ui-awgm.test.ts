@@ -72,6 +72,17 @@ describe('firc-ui: правки панели', () => {
 		expect(content.closest('.firc-ui')).not.toBeNull();
 	});
 
+	it('настройки открываются без самообновления mt-c (обновляет установщик панели)', async () => {
+		render(FircUiRoot, { props: { tab: 'settings', tabs: ['logs', 'settings'] } });
+		await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).startsWith('/api/firc/v1/system/settings'))).toBe(true));
+		expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/system/update'))).toBe(false);
+	});
+
+	it('в каталоге настроек нет проверки обновлений mt-c', async () => {
+		const { FIELDS } = await import('$lib/firc-ui/modules/settings/catalogue');
+		expect(Object.keys(FIELDS).filter((k) => k.startsWith('app.update'))).toEqual([]);
+	});
+
 	it('опросы останавливаются после unmount', async () => {
 		vi.useFakeTimers();
 		const { unmount } = render(FircUiRoot, { props: { tab: 'logs', tabs: ['logs'] } });

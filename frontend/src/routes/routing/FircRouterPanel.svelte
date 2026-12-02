@@ -6,28 +6,16 @@
 	import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
 	import { acquireFircStatusWatch, fircForeign, fircStatus, fircGroups, fircTunnels, fircTunnelsState, reloadFircAll } from '$lib/stores/firc';
 	import { LoadingSpinner } from '$lib/components/layout';
-	import { Button, IconButton, StatusDot, Badge, SideDrawer, ConfirmModal } from '$lib/components/ui';
+	import { Button, IconButton, StatusDot, Badge } from '$lib/components/ui';
 	import StatStrip, { type StatCellData } from '$lib/components/sb-router/StatStrip.svelte';
 	import FircForeignNotice from '$lib/components/firc/FircForeignNotice.svelte';
 	import FircGroupsPanel from '$lib/components/firc/FircGroupsPanel.svelte';
-	import FircSettingsPanel from '$lib/components/firc/FircSettingsPanel.svelte';
 	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
-	import { Settings, RotateCw, Power, AlertTriangle } from 'lucide-svelte';
+	import { RotateCw, Power, AlertTriangle } from 'lucide-svelte';
 	import { settingsTabHref } from '$lib/utils/settingsLink';
 
-	let settingsDrawerOpen = $state(false);
-	let settingsHasUnsaved = $state(false);
-	let confirmCloseSettingsOpen = $state(false);
 	let fircUiTab = $state<'groups' | 'tunnels' | 'logs' | 'settings'>('logs');
 	let busy = $state(false);
-
-	function requestCloseSettingsDrawer() {
-		if (settingsHasUnsaved) {
-			confirmCloseSettingsOpen = true;
-			return;
-		}
-		settingsDrawerOpen = false;
-	}
 
 	onMount(() => {
 		void reloadFircAll().catch((e) => {
@@ -156,7 +144,7 @@
 {:else if $fircForeign}
 <FircForeignNotice foreign={$fircForeign} selected={$fircStatus?.selected} />
 <!-- Пакет firc: его же интерфейс через прокси /api/firc/v1 (фаза 3 — единственный путь). -->
-<FircUiRoot bind:tab={fircUiTab} tabs={['logs']} />
+<FircUiRoot bind:tab={fircUiTab} tabs={['logs', 'settings']} />
 {:else}
 <div class="sb-shell">
 	<header class="sb-header">
@@ -205,10 +193,6 @@
 				</Button>
 			{/if}
 
-			<Button variant="outline-primary" size="sm" onclick={() => (settingsDrawerOpen = true)}>
-				{#snippet iconBefore()}<Settings size={16} />{/snippet}
-				{m.firc_router_params()}
-			</Button>
 		</div>
 	</header>
 
@@ -259,32 +243,6 @@
 	</div>
 </div>
 {/if}
-
-<SideDrawer
-	open={settingsDrawerOpen && !$fircForeign}
-	title={m.firc_router_params()}
-	width={460}
-	onClose={requestCloseSettingsDrawer}
->
-	<FircSettingsPanel bind:hasUnsaved={settingsHasUnsaved} />
-</SideDrawer>
-
-<ConfirmModal
-	open={confirmCloseSettingsOpen}
-	title={m.firc_router_unsaved_title()}
-	message={m.firc_router_unsaved_message()}
-	confirmLabel={m.firc_router_unsaved_discard()}
-	cancelLabel={m.firc_router_unsaved_stay()}
-	variant="danger"
-	onConfirm={() => {
-		confirmCloseSettingsOpen = false;
-		settingsHasUnsaved = false;
-		settingsDrawerOpen = false;
-	}}
-	onClose={() => {
-		confirmCloseSettingsOpen = false;
-	}}
-/>
 
 <style>
 	.sb-shell {
