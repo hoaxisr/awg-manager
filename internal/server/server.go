@@ -120,7 +120,6 @@ type Server struct {
 	exposureGuardStop          context.CancelFunc
 	singboxHandler             *api.SingboxHandler
 	fircHandler                *api.FircHandler
-	uplinkHandler              *api.UplinkHandler
 	vlessServerService         *vlessserver.Service
 	tgWebProxyService          *tgwebproxy.Service
 	cdnDispatcher              *cdndispatcher.Dispatcher

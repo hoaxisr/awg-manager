@@ -15,8 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/hoaxisr/awg-manager/internal/uplink"
 )
 
 func writeTree(t *testing.T, root string, files map[string]string) {
@@ -442,6 +440,7 @@ func foreignSilent(sbDir string) map[string]func(context.Context, *Operator) {
 		"CleanupPoolRejectBarrier": func(c context.Context, o *Operator) { o.CleanupPoolRejectBarrier(c) },
 		"DaemonProcessAlive":       func(_ context.Context, o *Operator) { o.DaemonProcessAlive() },
 		"EngageCutoverBarrier":     func(c context.Context, o *Operator) { _ = o.EngageCutoverBarrier(c) },
+		"ReleaseLegacyWAN":         func(c context.Context, o *Operator) { _ = o.ReleaseLegacyWAN(c, []string{"aaaa0001"}) },
 		"Disable": func(c context.Context, o *Operator) {
 			cur, released := "firc", 0
 			_ = o.Disable(c, leaveHooks(&cur, &released))
@@ -481,7 +480,7 @@ var foreignInert = map[string]bool{
 	"ManuallyDisabled": true, "MigrationJournalPath": true, "RecoveryInfo": true, "RecoveryMarkerInfo": true,
 	"RecoveryMarkerPath": true, "RecoveryReason": true, "RecoveryTombstonePath": true, "TunnelsPath": true,
 	"SetClient": true, "SetDefaultEngineHooks": true, "SetDirSyncHook": true, "SetForceKernelNetfilter": true,
-	"SetGroupsSaveFaultHook": true, "SetKeenCloudProvider": true, "SetLifecycleHooks": true, "SetManagedUplinkConfig": true,
+	"SetGroupsSaveFaultHook": true, "SetKeenCloudProvider": true, "SetLifecycleHooks": true,
 	"SetMigrationJournalCommitFaultHooks": true, "SetMigrationStepHook": true, "SetNetfilterStrictHook": true,
 	"SetOnRuntimeChange": true, "SetRecoveryClearFaultHooks": true, "SetRouterPoliciesProvider": true,
 	"SetServerRoutingTxFaultHooks": true, "SetServerStatusCallbacks": true, "SetSingboxBinary": true,
@@ -580,9 +579,8 @@ func TestForeignFirc_InternalWritersRefuse(t *testing.T) {
 	before := treeDigest(t, root)
 	op, _ := newForeignOperator(t, root)
 	for name, err := range map[string]error{
-		"writeMigrationJournal":    op.writeMigrationJournal(&MigrationJournal{Version: 1, Operation: "x", Stage: "prepared"}),
-		"saveUplinkInboundRecords": op.saveUplinkInboundRecords(map[string]uint16{"x": 1}),
-		"startRuntime":             op.startRuntime(context.Background()),
+		"writeMigrationJournal": op.writeMigrationJournal(&MigrationJournal{Version: 1, Operation: "x", Stage: "prepared"}),
+		"startRuntime":          op.startRuntime(context.Background()),
 	} {
 		if !errors.Is(err, ErrForeignFirc) {
 			t.Errorf("%s = %v, want ErrForeignFirc", name, err)
@@ -1018,28 +1016,4 @@ func TestForeignFirc_AppearsDuringUpgrade(t *testing.T) {
 	if stops != 0 || pm.installs != installs {
 		t.Fatalf("остановок %d, установок %d", stops, pm.installs-installs)
 	}
-}
-
-func TestForeignFirc_UplinkAdapter(t *testing.T) {
-	ctx := context.Background()
-	target := uplink.Target{Engine: "firc", Ref: "aaaa0001"}
-	root := foreignTree(t)
-	before := treeDigest(t, root)
-	op, probe := newForeignOperator(t, root)
-	a := &UplinkAdapter{Operator: op, Active: func() bool { return true }}
-	for name, err := range map[string]error{
-		"Validate":      a.Validate(ctx, target),
-		"PrepareUplink": a.PrepareUplink(ctx, target),
-		"Activate":      a.Activate(ctx, target, "", "lo"),
-	} {
-		if err == nil {
-			t.Errorf("%s прошёл при стороннем firc", name)
-		}
-	}
-	// Отвязать Multi-WAN можно: иначе политика держала бы движок FIRC.
-	if err := a.ReleaseUplink(ctx, target); err != nil {
-		t.Errorf("ReleaseUplink = %v", err)
-	}
-	assertTreeUntouched(t, "uplink", before, treeDigest(t, root))
-	probe.assertForeignRulesUntouched(t, "uplink")
 }

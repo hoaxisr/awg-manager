@@ -24,12 +24,12 @@ describe('onResourceInvalidated', () => {
 
 	it('не зовёт отписавшегося и чужой ключ', () => {
 		const fn = vi.fn();
-		const unsub = onResourceInvalidated('uplink', fn);
+		const unsub = onResourceInvalidated('servers.ingress', fn);
 		invalidateResource('firc', 'x');
 		vi.advanceTimersByTime(LISTENER_COALESCE_MS);
 		expect(fn).not.toHaveBeenCalled();
 		unsub();
-		invalidateResource('uplink', 'y');
+		invalidateResource('servers.ingress', 'y');
 		vi.advanceTimersByTime(LISTENER_COALESCE_MS);
 		expect(fn).not.toHaveBeenCalled();
 	});

@@ -57,8 +57,6 @@ const (
 	// конфиг и рантайм. Отдельно от ResourceServers, который приходит на
 	// каждый такт метрик WG-серверов.
 	ResourceServersIngress Resource = "servers.ingress"
-	// ResourceUplink — политики Multi-WAN и их наблюдаемое состояние.
-	ResourceUplink Resource = "uplink"
 	// ResourceSingboxDesyncScan — ход фонового подбора desync-стратегии.
 	ResourceSingboxDesyncScan Resource = "singbox.router.desyncScan"
 )
@@ -94,7 +92,6 @@ var AllResources = []Resource{
 	ResourceDeviceProxyRuntime,
 	ResourceFirc,
 	ResourceServersIngress,
-	ResourceUplink,
 	ResourceSingboxDesyncScan,
 }
 
