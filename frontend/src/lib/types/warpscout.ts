@@ -123,9 +123,6 @@ export interface WarpScanStatus {
 }
 
 export interface WarpSwapEvent {
-	searchMs?: number;
-	scanInterface?: string;
-	awg?: WarpAWGParams;
 	at: string;
 	profileId: string;
 	profileName: string;

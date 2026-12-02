@@ -466,40 +466,25 @@ func (s *Service) swap(ctx context.Context, p Profile, ref *TunnelRef, reason st
 	}
 	defer s.releaseScanKey()
 	awg := s.awgForUse()
-	swapMaxHits := swapScanMaxHits
-	if p.Filters.Adaptive && p.Filters.Protocol != ProtocolWG {
-		swapMaxHits = 1
-		for _, previous := range s.d.Store.History() {
-			if previous.ProfileID == p.ID && previous.OK && previous.TargetID == p.TargetID && previous.TargetMode == p.TargetMode {
-				if previous.AWG != nil && previous.NewEndpoint == ref.Endpoint {
-					awg = preserveAWG3Flags(*previous.AWG, awg)
-				}
-				break
-			}
-		}
-	}
-	params, err := s.buildParams(ctx, swapAcct, awg, p.Filters, swapMaxHits, 0, nil, exclude, scanOverride, outerRef)
+	params, err := s.buildParams(ctx, swapAcct, awg, p.Filters, swapScanMaxHits, 0, nil, exclude, scanOverride, outerRef)
 	if err != nil {
 		s.finishSwap(ctx, p, ev, st, err, nil, false, false)
 		return
 	}
-	ev.ScanInterface = params.Ifname
 	params.DeadlineMs = int(swapScanDeadline / time.Millisecond)
 	nested := ref.ViaIface != "" || (outerRef != nil && outerRef.IsWarp)
-	searchStarted := time.Now()
 	var hits []Hit
-	scanCtx, cancel := context.WithTimeout(ctx, swapScanDeadline+scanKillGrace)
-	runErr := s.runCandidates(scanCtx, params, awg, p.Filters, nested, p.ID, func(e EngineEvent, used *AWGParams) {
+	scanCtx, cancel := context.WithTimeout(ctx, swapScanDeadline+adaptiveBudget(p.Filters, nested)+scanKillGrace)
+	runErr := s.runCandidates(scanCtx, params, awg, p.Filters, nested, func(e EngineEvent, used *AWGParams) {
 		if e.Type == "hit" {
 			h := e.Hit()
 			if used != nil {
 				cp := *used
 				h.AWG = &cp
 			}
-			hits = upsertHit(hits, h)
+			hits = append(hits, h)
 		}
 	})
-	ev.SearchMs = int(time.Since(searchStarted).Milliseconds())
 	cancel()
 	if ctx.Err() != nil {
 		return
@@ -514,9 +499,7 @@ func (s *Service) swap(ctx context.Context, p Profile, ref *TunnelRef, reason st
 	sortHits(hits)
 	best := hits[0]
 	if best.AWG != nil {
-		cp := *best.AWG
-		awg = cp
-		ev.AWG = &cp
+		awg = *best.AWG
 	}
 	ev.NewEndpoint, ev.Colo, ev.Loc, ev.PingMs = best.Endpoint, best.Colo, best.Loc, best.PingMs
 	if err := validEndpoint(best.Endpoint); err != nil {
@@ -580,19 +563,6 @@ func (s *Service) swap(ctx context.Context, p Profile, ref *TunnelRef, reason st
 			if tr.Colo != "" {
 				curName = s.syncTunnelColoName(ctx, p.TargetMode, p.TargetID, curName, tr.Colo)
 			}
-		}
-	}
-	if best.AWG != nil {
-		poorKey := *best.AWG
-		if raw, ok := s.lastRunRaw[best.Endpoint]; ok {
-			poorKey = raw
-		}
-		if verifyErr != nil && ctx.Err() == nil {
-			s.lastPoorIface = params.Ifname
-			s.lastPoorAWG = &poorKey
-			s.lastPoorUntil = s.d.Now().Add(adaptivePoorTTL)
-		} else if verifyErr == nil && s.lastPoorIface == params.Ifname && s.lastPoorAWG != nil && (*s.lastPoorAWG == poorKey || *s.lastPoorAWG == *best.AWG) {
-			s.lastPoorAWG = nil
 		}
 	}
 	if p.Name == ref.Name && curName != ref.Name {

@@ -382,28 +382,13 @@ func (s *Store) SyncProfileTargetName(mode TargetMode, targetID, oldName, newNam
 func (s *Store) History() []SwapEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.state.History) == 0 {
-		return nil
-	}
-	out := make([]SwapEvent, len(s.state.History))
-	for i, ev := range s.state.History {
-		if ev.AWG != nil {
-			cp := *ev.AWG
-			ev.AWG = &cp
-		}
-		out[i] = ev
-	}
-	return out
+	return append([]SwapEvent(nil), s.state.History...)
 }
 
 // AppendHistory добавляет запись в начало журнала.
 func (s *Store) AppendHistory(ev SwapEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ev.AWG != nil {
-		cp := *ev.AWG
-		ev.AWG = &cp
-	}
 	s.state.History = append([]SwapEvent{ev}, s.state.History...)
 	if len(s.state.History) > maxHistory {
 		s.state.History = s.state.History[:maxHistory]

@@ -295,12 +295,6 @@ var (
 
 // Service — сервис модуля.
 type Service struct {
-	// Protected by engineMu.
-	lastPoorUntil time.Time
-	lastPoorIface string
-	lastPoorAWG   *AWGParams
-	lastRunRaw    map[string]AWGParams
-
 	d Deps
 
 	engineMu sync.Mutex // один процесс сканера на роутер
@@ -1755,11 +1749,12 @@ func (s *Service) StartScan(req ScanRequest) error {
 		// Зависший процесс сканера иначе держал бы engineMu, а автопилот сидел бы
 		// в engine_busy до ручного «Стоп». Отсчёт идёт после выбора записи:
 		// регистрация слота при заблокированном API съела бы время скана.
-		ctx, cancelRun := context.WithTimeout(ctx, time.Duration(params.DeadlineMs)*time.Millisecond+scanKillGrace)
+		nested := outer != nil && outer.IsWarp
+		ctx, cancelRun := context.WithTimeout(ctx, time.Duration(params.DeadlineMs)*time.Millisecond+adaptiveBudget(req.Filters, nested)+scanKillGrace)
 		defer cancelRun()
 		lastPub := time.Time{}
 		if runErr == nil {
-			runErr = s.runCandidates(ctx, params, awg, req.Filters, outer != nil && outer.IsWarp, "", func(ev EngineEvent, used *AWGParams) {
+			runErr = s.runCandidates(ctx, params, awg, req.Filters, nested, func(ev EngineEvent, used *AWGParams) {
 				s.mu.Lock()
 				switch ev.Type {
 				case "start":
@@ -1772,11 +1767,8 @@ func (s *Service) StartScan(req ScanRequest) error {
 						cp := *used
 						hit.AWG = &cp
 					}
-					s.scan.Hits = upsertHit(s.scan.Hits, hit)
+					s.scan.Hits = append(s.scan.Hits, hit)
 					sortHits(s.scan.Hits)
-					if maxHits > 0 && len(s.scan.Hits) > maxHits {
-						s.scan.Hits = s.scan.Hits[:maxHits]
-					}
 				case "done":
 					s.scan.Done = ev.Scanned
 					s.scan.Aborted = ev.Aborted
