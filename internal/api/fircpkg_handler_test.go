@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 )
 
@@ -715,5 +716,230 @@ func TestWebUI_PutSurvivesDroppedRequest(t *testing.T) {
 	}
 	if d := f.daemon.startDeadline; d <= fircpkg.ControlTimeout-5*time.Second || d > fircpkg.ControlTimeout {
 		t.Fatalf("срок запуска %s, want ~%s", d, fircpkg.ControlTimeout)
+	}
+}
+
+// migSteps — шаги переезда: обработчику нужен только DropCopy.
+type migSteps struct {
+	fircmigrate.Steps
+	dropped []string
+}
+
+func (s *migSteps) DropCopy(stamp string) error {
+	s.dropped = append(s.dropped, stamp)
+	return nil
+}
+
+// migFake — настоящий Runner на журнале во временном каталоге; план, Kick и
+// «идёт шаг» подделаны.
+type migFake struct {
+	*fircmigrate.Runner
+	steps     *migSteps
+	plan      fircmigrate.Report
+	planCalls atomic.Int32
+	kicks     atomic.Int32
+	running   atomic.Bool
+}
+
+func (m *migFake) Plan() (fircmigrate.Report, error) {
+	m.planCalls.Add(1)
+	return m.plan, nil
+}
+func (m *migFake) Kick()         { m.kicks.Add(1) }
+func (m *migFake) Running() bool { return m.running.Load() }
+
+// withMigration подключает переезд с журналом j (nil — журнала нет); Runner
+// читает его с диска, как после перезапуска панели.
+func (f *pkgFixture) withMigration(j *fircmigrate.Journal) *migFake {
+	f.t.Helper()
+	path := filepath.Join(f.root, "firc-migration.json")
+	if j != nil {
+		b, err := json.Marshal(j)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		f.write("firc-migration.json", string(b))
+	}
+	m := &migFake{steps: &migSteps{}, plan: fircmigrate.Report{LostGlobal: true, LostGroupChecks: []string{"plan"}}}
+	m.Runner = fircmigrate.NewRunner(fircmigrate.Deps{JournalPath: path, Steps: m.steps})
+	f.h.SetMigration(m)
+	return m
+}
+
+func decodeMigration(t *testing.T, rec *httptest.ResponseRecorder) *FircMigrationStatus {
+	t.Helper()
+	st, _ := decodePkgStatus(t, rec)
+	return st.Migration
+}
+
+func TestStatus_MigrationWaitingShowsReasonAndNextAttempt(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateLegacy, "")
+	next := time.Date(2026, 12, 2, 20, 15, 0, 0, time.UTC)
+	m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseFetch, Error: "нет сети", Attempts: 2, NextAttempt: next})
+	m.running.Store(false)
+
+	mig := decodeMigration(t, f.serve(http.MethodGet, "/api/firc/status", ""))
+	if mig == nil {
+		t.Fatal("no migration")
+	}
+	if mig.Phase != "fetch" || mig.Error != "нет сети" || mig.Attempts != 2 || mig.Running {
+		t.Fatalf("migration %+v", mig)
+	}
+	if mig.NextAttempt == nil || !mig.NextAttempt.Equal(next) {
+		t.Fatalf("nextAttempt %v, want %v", mig.NextAttempt, next)
+	}
+	if mig.Report == nil || !mig.Report.LostGlobal {
+		t.Fatalf("plan not shown while waiting: %+v", mig.Report)
+	}
+}
+
+func TestStatus_MigrationPlanShownBeforeCutover(t *testing.T) {
+	t.Run("no journal yet", func(t *testing.T) {
+		f := newPkgFixture(t, fircpkg.StateLegacy, "")
+		m := f.withMigration(nil)
+		m.running.Store(true)
+		mig := decodeMigration(t, f.serve(http.MethodGet, "/api/firc/status", ""))
+		if mig == nil || mig.Phase != "plan" || !mig.Running || mig.NextAttempt != nil {
+			t.Fatalf("migration %+v", mig)
+		}
+		if mig.Report == nil || len(mig.Report.LostGroupChecks) != 1 || mig.Report.LostGroupChecks[0] != "plan" {
+			t.Fatalf("report %+v", mig.Report)
+		}
+	})
+	t.Run("from copy the journal report wins", func(t *testing.T) {
+		f := newPkgFixture(t, fircpkg.StateLegacy, "")
+		m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseCopy, Stamp: "20261202T200000Z",
+			Report: &fircmigrate.Report{LostGroupChecks: []string{"journal"}}})
+		mig := decodeMigration(t, f.serve(http.MethodGet, "/api/firc/status", ""))
+		if mig == nil || mig.Report == nil || mig.Report.LostGroupChecks[0] != "journal" {
+			t.Fatalf("migration %+v", mig)
+		}
+		if m.planCalls.Load() != 0 {
+			t.Fatalf("Plan read the live config after copy: %d", m.planCalls.Load())
+		}
+	})
+	t.Run("no migration outside legacy without journal", func(t *testing.T) {
+		f := newPkgFixture(t, fircpkg.StateReady, "")
+		m := f.withMigration(nil)
+		_, raw := decodePkgStatus(t, f.serve(http.MethodGet, "/api/firc/status", ""))
+		if _, ok := raw["migration"]; ok {
+			t.Fatalf("migration in %v", raw)
+		}
+		if m.planCalls.Load() != 0 {
+			t.Fatal("Plan called outside legacy")
+		}
+	})
+}
+
+func TestStatus_ShowsUnfinishedMigrationAfterRestart(t *testing.T) {
+	// После cutover прежнего пакета нет, нового ещё нет: состояние absent.
+	f := newPkgFixture(t, fircpkg.StateAbsent, "")
+	m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseInstall, Stamp: "20261202T200000Z",
+		Error: "opkg install: сбой", Attempts: 1, Report: &fircmigrate.Report{VlessServerToDirect: true}})
+
+	mig := decodeMigration(t, f.serve(http.MethodGet, "/api/firc/status", ""))
+	if mig == nil || mig.Phase != "install" || mig.Error != "opkg install: сбой" || mig.Stamp != "20261202T200000Z" {
+		t.Fatalf("migration %+v", mig)
+	}
+	if mig.CopyPath != fircmigrate.CopiesDir+"/20261202T200000Z" {
+		t.Fatalf("copyPath %q", mig.CopyPath)
+	}
+	if mig.Report == nil || !mig.Report.VlessServerToDirect {
+		t.Fatalf("report %+v", mig.Report)
+	}
+	if m.planCalls.Load() != 0 {
+		t.Fatal("Plan called after cutover")
+	}
+}
+
+func TestMigration_RetryKicks(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state fircpkg.State
+		j     *fircmigrate.Journal
+	}{
+		{"legacy without journal", fircpkg.StateLegacy, nil},
+		{"legacy waiting for repository", fircpkg.StateLegacy, &fircmigrate.Journal{Phase: fircmigrate.PhaseFetch, Error: "нет сети"}},
+		{"unfinished after cutover", fircpkg.StateAbsent, &fircmigrate.Journal{Phase: fircmigrate.PhaseVerify, Error: "verify"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPkgFixture(t, tc.state, "")
+			m := f.withMigration(tc.j)
+			rec := f.serve(http.MethodPost, "/api/firc/migration", `{"action":"retry"}`)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+			}
+			if m.kicks.Load() != 1 {
+				t.Fatalf("kicks %d", m.kicks.Load())
+			}
+			if !hasInvalidation(f.drain(), events.ResourceFirc, "migration-retry") {
+				t.Fatal("no firc invalidation")
+			}
+		})
+	}
+}
+
+func TestMigration_RetryRefusedWhenNothingToDo(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state fircpkg.State
+		j     *fircmigrate.Journal
+	}{
+		{"done", fircpkg.StateReady, &fircmigrate.Journal{Phase: fircmigrate.PhaseDone, Stamp: "s"}},
+		{"ready without journal", fircpkg.StateReady, nil},
+		{"absent without journal", fircpkg.StateAbsent, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPkgFixture(t, tc.state, "")
+			m := f.withMigration(tc.j)
+			expectRefusal(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"retry"}`), "FIRC_NOTHING_TO_MIGRATE", "")
+			if m.kicks.Load() != 0 {
+				t.Fatalf("kicks %d", m.kicks.Load())
+			}
+		})
+	}
+}
+
+func TestMigration_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
+	t.Run("before done", func(t *testing.T) {
+		f := newPkgFixture(t, fircpkg.StateAbsent, "")
+		m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseInstall, Stamp: "s1"})
+		for _, a := range []string{"dismiss", "delete-copy"} {
+			expectRefusal(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"`+a+`"}`), "FIRC_MIGRATION_NOT_DONE", "")
+		}
+		if len(m.steps.dropped) != 0 || m.Journal().Dismissed {
+			t.Fatalf("dropped %v journal %+v", m.steps.dropped, m.Journal())
+		}
+	})
+	t.Run("after done", func(t *testing.T) {
+		f := newPkgFixture(t, fircpkg.StateReady, "")
+		m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseDone, Stamp: "s1", Report: &fircmigrate.Report{}})
+
+		mig := decodeMigration(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"delete-copy"}`))
+		if len(m.steps.dropped) != 1 || m.steps.dropped[0] != "s1" || mig == nil || !mig.CopyDeleted {
+			t.Fatalf("dropped %v migration %+v", m.steps.dropped, mig)
+		}
+		mig = decodeMigration(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"dismiss"}`))
+		if mig == nil || !mig.Dismissed || mig.Phase != "done" {
+			t.Fatalf("migration %+v", mig)
+		}
+		evs := f.drain()
+		if !hasInvalidation(evs, events.ResourceFirc, "migration-dismiss") || !hasInvalidation(evs, events.ResourceFirc, "migration-delete-copy") {
+			t.Fatalf("invalidations %v", evs)
+		}
+	})
+}
+
+func TestMigration_NoRunAction(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateLegacy, "")
+	m := f.withMigration(nil)
+	for _, body := range []string{`{"action":"run"}`, `{"action":""}`, `not json`} {
+		rec := f.serve(http.MethodPost, "/api/firc/migration", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status %d", body, rec.Code)
+		}
+	}
+	if m.kicks.Load() != 0 {
+		t.Fatalf("kicks %d", m.kicks.Load())
 	}
 }

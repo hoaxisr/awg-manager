@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
@@ -427,6 +430,25 @@ func TestMigrationStart_NotStartedInCleanupMode(t *testing.T) {
 		if strings.Contains(string(cl), s) {
 			t.Errorf("cleanup.go зовёт %s", s)
 		}
+	}
+}
+
+// Переезд, собранный после ядра, виден в статусе API firc.
+func TestWireFircMigration_StatusShowsJournal(t *testing.T) {
+	a := wiredFircApp(t, fircpkg.StateReady)
+	wireTestMigration(t, a, &fakeMigrationSteps{}, &fircmigrate.Journal{Phase: fircmigrate.PhaseInstall, Stamp: "s", Error: "opkg"})
+	mux := http.NewServeMux()
+	a.fircPkgHandler.RegisterRoutes(mux, func(h http.HandlerFunc) http.HandlerFunc { return h })
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/firc/status", nil))
+	var env struct {
+		Data api.FircStatus `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if m := env.Data.Migration; m == nil || m.Phase != "install" || m.Error != "opkg" {
+		t.Fatalf("migration %+v: %s", m, rec.Body.String())
 	}
 }
 

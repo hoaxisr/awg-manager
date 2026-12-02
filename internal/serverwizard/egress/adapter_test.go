@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,17 +45,23 @@ func TestAdapter_ListOptions(t *testing.T) {
 	ctx := context.Background()
 
 	opts := adapter.ListOptions(ctx)
-	if len(opts) != 4 { // direct + firc:router + 2 tunnels
-		t.Fatalf("expected 4 options, got %d", len(opts))
+	if len(opts) != 3 { // direct + 2 tunnels; retired firc:router is not offered
+		t.Fatalf("expected 3 options, got %d", len(opts))
 	}
 
 	// Direct should be first
 	if opts[0].Kind != EgressKindDirect || opts[0].ID != "direct" {
 		t.Errorf("expected direct first, got %+v", opts[0])
 	}
-	// FIRC router outbound second
-	if opts[1].Kind != EgressKindRouterOutbound || opts[1].ID != "firc:router" || opts[1].Owner != "firc" || opts[1].Available {
-		t.Errorf("expected unavailable firc:router second, got %+v", opts[1])
+	for _, o := range opts {
+		if o.ID == "firc:router" {
+			t.Errorf("retired firc:router must not be offered: %+v", o)
+		}
+	}
+	// A server with the saved router egress sees it unavailable, with the reason.
+	cur := adapter.ListOptionsForServerWithCurrent(ctx, "xray", "router")
+	if len(cur) < 2 || cur[1].ID != "firc:router" || cur[1].Available || !cur[1].Current || !strings.Contains(cur[1].UnavailableReason, FircRouterRetired) {
+		t.Errorf("expected current firc:router unavailable with reason, got %+v", cur)
 	}
 
 	// Never offer mihomo:1099 in ListOptions

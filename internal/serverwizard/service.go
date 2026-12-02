@@ -541,10 +541,7 @@ func (s *WizardService) buildXrayPlan(desired DesiredWizardConfig, fp string) Ch
 
 	outboundDesc := "Прямой выход в интернет (WAN)"
 	outboundVal := "direct"
-	if desired.OutboundMode == "router" {
-		outboundDesc = "Маршрутизация исходящего трафика VLESS через правила маршрутизации (AWGM Route)"
-		outboundVal = "firc:router"
-	} else if desired.OutboundMode == "socks" {
+	if desired.OutboundMode == "socks" {
 		outboundDesc = egress.LegacyEgressLabel()
 		outboundVal = "127.0.0.1:1099"
 	} else if desired.OutboundMode == "interface" && desired.OutboundInterface != "" {

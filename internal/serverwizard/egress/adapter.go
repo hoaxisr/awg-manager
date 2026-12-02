@@ -2,7 +2,6 @@ package egress
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -170,10 +169,16 @@ func (a *Adapter) checkKernelLinkUp(ifaceName string) (up bool, checked bool) {
 	return (ifi.Flags & net.FlagUp) != 0, true
 }
 
-// fircRouterRetired — почему выход «по правилам роутера» недоступен: пакет
+// FircRouterRetired — почему выход «по правилам роутера» недоступен: пакет
 // firc не маршрутизирует трафик серверов панели (выход серверов через правила
-// AWGM Route снят вместе с прежним рантаймом).
-const fircRouterRetired = "Выход по правилам AWGM Route больше не поддерживается"
+// AWGM Route снят вместе с прежним рантаймом). Выбрать его нельзя; сервер с
+// сохранённым выходом видит его недоступным с этой причиной.
+const FircRouterRetired = "Выход по правилам AWGM Route больше не поддерживается"
+
+// IsFircRouterEgress — снятый выход «по правилам роутера» (id мастера или режим VLESS).
+func IsFircRouterEgress(idOrMode string) bool {
+	return idOrMode == "firc:router" || idOrMode == "router"
+}
 
 // IsLegacyEgress returns true if the given egress ID or mode refers to the deprecated Mihomo SOCKS (:1099) path.
 func IsLegacyEgress(idOrMode string) bool {
@@ -222,7 +227,7 @@ func (a *Adapter) BumpGeneration() uint64 {
 	return a.generation.Add(1)
 }
 
-// ListOptions aggregates all system, FIRC policy, and tunnel egress possibilities.
+// ListOptions aggregates all system and tunnel egress possibilities.
 func (a *Adapter) ListOptions(ctx context.Context) []EgressOption {
 	return a.ListOptionsForServer(ctx, "")
 }
@@ -281,13 +286,9 @@ func (a *Adapter) ListOptionsForServerWithCurrent(ctx context.Context, serverKin
 		Generation:        gen,
 	})
 
-	// 2. FIRC Routing Rules (supported for VLESS XHTTP server, not for standalone tgwebproxy)
-	if serverKind != "tgwebproxy" {
-		fircDegraded := fircRouterRetired
-		isCurrent := currentSet["firc:router"] || currentSet["router"]
-		if isCurrent {
-			fircDegraded = fmt.Sprintf("Текущий выход недоступен — выберите другой (%s)", fircDegraded)
-		}
+	// 2. Снятый выход «по правилам роутера» — только у сервера, где он сохранён.
+	if serverKind != "tgwebproxy" && (currentSet["firc:router"] || currentSet["router"]) {
+		fircDegraded := fmt.Sprintf("Текущий выход недоступен — выберите другой (%s)", FircRouterRetired)
 		options = append(options, EgressOption{
 			ID:                "firc:router",
 			Name:              "По правилам роутера",
@@ -297,7 +298,7 @@ func (a *Adapter) ListOptionsForServerWithCurrent(ctx context.Context, serverKin
 			SupportedServices: []string{"xray"},
 			State:             EgressStateUnavailable,
 			UnavailableReason: fircDegraded,
-			Current:           isCurrent,
+			Current:           true,
 			Available:         false,
 			DegradedMsg:       fircDegraded,
 			SupportsTCP:       true,
@@ -498,33 +499,29 @@ func (a *Adapter) EgressSummary(ctx context.Context) string {
 // ResolveRequest represents a typed egress resolution request.
 type ResolveRequest struct {
 	ServerKind string `json:"server_kind"` // "xray", "tgwebproxy", or "both"
-	EgressID   string `json:"egress_id"`   // "direct", "firc:router", "nwg1", etc.
+	EgressID   string `json:"egress_id"`   // "direct", "nwg1", etc.
 }
 
 // ResolvedEgress holds normalized outbound mode and target parameters.
 type ResolvedEgress struct {
-	Mode      string `json:"mode"`       // "direct", "router", "interface"
+	Mode      string `json:"mode"`       // "direct", "socks", "interface"
 	Interface string `json:"interface"`  // e.g. "nwg1"
 	SocksPort int    `json:"socks_port"` // legacy compatibility only
 }
 
 // Resolve resolves an egress request for a target server kind into concrete outbound parameters.
 func (a *Adapter) Resolve(ctx context.Context, req ResolveRequest) (ResolvedEgress, error) {
-	serverKind := req.ServerKind
 	egressID := req.EgressID
 	if egressID == "" || egressID == "direct" {
 		return ResolvedEgress{Mode: "direct"}, nil
 	}
 
-	if egressID == "firc:router" || egressID == "router" {
-		if serverKind == "tgwebproxy" {
-			return ResolvedEgress{}, errors.New("Telegram Proxy does not support AWGM Route policy routing; choose direct or a tunnel interface")
-		}
-		return ResolvedEgress{}, fmt.Errorf("egress firc:router is unavailable: %s", fircRouterRetired)
+	if IsFircRouterEgress(egressID) {
+		return ResolvedEgress{}, fmt.Errorf("egress firc:router is unavailable: %s", FircRouterRetired)
 	}
 
 	if IsLegacyEgress(egressID) {
-		return ResolvedEgress{}, fmt.Errorf("%s (%s): выберите прямой выход (WAN), конкретный туннель или правила маршрутизации (AWGM Route)", LegacyEgressLabel(), egressID)
+		return ResolvedEgress{}, fmt.Errorf("%s (%s): выберите прямой выход (WAN) или конкретный туннель", LegacyEgressLabel(), egressID)
 	}
 
 	if tunnels := a.tunnelEntries(ctx); len(tunnels) != 0 {

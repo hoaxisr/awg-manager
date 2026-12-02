@@ -627,15 +627,26 @@ func (s *WizardService) verifyXrayEgress(ctx context.Context, mode, iface string
 			Status:      CheckStatusBlocked,
 			Category:    VerifyCategoryEgress,
 			Message:     egress.LegacyEgressLabel(),
-			Remediation: "Выберите прямой выход (WAN), конкретный туннель или правила маршрутизации (AWGM Route).",
+			Remediation: "Выберите прямой выход (WAN) или конкретный туннель.",
+		})
+		return
+	}
+	// Сохранённый выход «по правилам роутера» снят и не проверяется.
+	if egress.IsFircRouterEgress(mode) {
+		*checks = append(*checks, VerificationCheck{
+			ID:          "xray_egress",
+			Service:     "egress",
+			Title:       "Маршрут выхода трафика VLESS",
+			Status:      CheckStatusBlocked,
+			Category:    VerifyCategoryEgress,
+			Message:     egress.FircRouterRetired,
+			Remediation: "Выберите прямой выход (WAN) или конкретный туннель.",
 		})
 		return
 	}
 
 	egressID := "direct"
-	if mode == "router" {
-		egressID = "firc:router"
-	} else if mode == "interface" && iface != "" {
+	if mode == "interface" && iface != "" {
 		egressID = iface
 	}
 
@@ -652,14 +663,12 @@ func (s *WizardService) verifyXrayEgress(ctx context.Context, mode, iface string
 				Status:      CheckStatusBlocked,
 				Category:    VerifyCategoryEgress,
 				Message:     fmt.Sprintf("Маршрут выхода недоступен: %v", err),
-				Remediation: "Проверьте активность выбранного туннеля или правил маршрутизации (AWGM Route).",
+				Remediation: "Проверьте активность выбранного туннеля.",
 			})
 			return
 		}
 		msg := "Прямой выход в интернет (WAN) активен"
-		if res.Mode == "router" {
-			msg = "Используются правила маршрутизации (AWGM Route)"
-		} else if res.Mode == "interface" {
+		if res.Mode == "interface" {
 			msg = fmt.Sprintf("Используется туннельный интерфейс %s", res.Interface)
 		}
 		*checks = append(*checks, VerificationCheck{
@@ -668,19 +677,6 @@ func (s *WizardService) verifyXrayEgress(ctx context.Context, mode, iface string
 			Title:   "Маршрут выхода трафика VLESS",
 			Status:  CheckStatusOK,
 			Message: msg,
-		})
-		return
-	}
-
-	if mode == "router" && s.egress == nil {
-		*checks = append(*checks, VerificationCheck{
-			ID:          "xray_egress",
-			Service:     "egress",
-			Title:       "Маршрут выхода трафика VLESS",
-			Status:      CheckStatusBlocked,
-			Category:    VerifyCategoryEgress,
-			Message:     "Невозможно подтвердить готовность правил маршрутизации (AWGM Route): провайдер состояния не подключён",
-			Remediation: "Проверьте работу службы AWGM Route или выберите прямой выход (WAN).",
 		})
 		return
 	}

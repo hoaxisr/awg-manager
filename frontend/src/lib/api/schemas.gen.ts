@@ -572,8 +572,23 @@ const api_ExternalTunnelsResponse: v.GenericSchema = v.looseObject({
 	success: v.optional(v.nullable(v.boolean())),
 });
 
+const api_FircMigrationStatus: v.GenericSchema = v.looseObject({
+	attempts: v.optional(v.nullable(v.number())),
+	copyDeleted: v.optional(v.nullable(v.boolean())),
+	copyPath: v.optional(v.nullable(v.string())),
+	dismissed: v.optional(v.nullable(v.boolean())),
+	error: v.optional(v.nullable(v.string())),
+	nextAttempt: v.optional(v.nullable(v.string())),
+	phase: v.optional(v.nullable(v.string())),
+	report: v.optional(v.nullable(v.lazy(() => fircmigrate_Report))),
+	running: v.optional(v.nullable(v.boolean())),
+	stamp: v.optional(v.nullable(v.string())),
+	version: v.optional(v.nullable(v.string())),
+});
+
 const api_FircStatus: v.GenericSchema = v.looseObject({
 	conflict: v.optional(v.nullable(v.boolean())),
+	migration: v.optional(v.nullable(v.lazy(() => api_FircMigrationStatus))),
 	minVersion: v.optional(v.nullable(v.string())),
 	op: v.optional(v.nullable(v.lazy(() => fircpkg_OpStatus))),
 	reason: v.optional(v.nullable(v.string())),
@@ -3075,6 +3090,30 @@ const files_Entry: v.GenericSchema = v.looseObject({
 	size: v.optional(v.nullable(v.number())),
 });
 
+const fircmigrate_Dropped: v.GenericSchema = v.looseObject({
+	name: v.optional(v.nullable(v.string())),
+	why: v.optional(v.nullable(v.string())),
+});
+
+const fircmigrate_Report: v.GenericSchema = v.looseObject({
+	droppedGroups: v.optional(v.nullable(v.array(v.lazy(() => fircmigrate_Dropped)))),
+	droppedLists: v.optional(v.nullable(v.array(v.lazy(() => fircmigrate_Dropped)))),
+	droppedSources: v.optional(v.nullable(v.array(v.lazy(() => fircmigrate_Dropped)))),
+	droppedTunnels: v.optional(v.nullable(v.array(v.lazy(() => fircmigrate_Dropped)))),
+	droppedUplinks: v.optional(v.nullable(v.array(v.lazy(() => fircmigrate_Dropped)))),
+	groupsUsingDroppedTunnels: v.optional(v.nullable(v.array(v.lazy(() => fircmigrate_Dropped)))),
+	linkAdded: v.optional(v.nullable(v.array(v.string()))),
+	listsConverted: v.optional(v.nullable(v.number())),
+	lostFilterExclude: v.optional(v.nullable(v.array(v.string()))),
+	lostFilters: v.optional(v.nullable(v.array(v.string()))),
+	lostGlobal: v.optional(v.nullable(v.boolean())),
+	lostGroupChecks: v.optional(v.nullable(v.array(v.string()))),
+	lostProxyGroups: v.optional(v.nullable(v.array(v.string()))),
+	lostRouterTraffic: v.optional(v.nullable(v.boolean())),
+	serversNotFound: v.optional(v.nullable(v.array(v.string()))),
+	vlessServerToDirect: v.optional(v.nullable(v.boolean())),
+});
+
 const fircpkg_OpStatus: v.GenericSchema = v.looseObject({
 	busy: v.optional(v.nullable(v.boolean())),
 	busyAction: v.optional(v.nullable(v.string())),
@@ -3955,6 +3994,9 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	data: v.optional(v.nullable(v.lazy(() => api_FircStatus))),
 })]),
 	"POST /firc/install": v.lazy(() => api_APIEnvelope),
+	"POST /firc/migration": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => api_FircStatus))),
+})]),
 	"POST /firc/uninstall": v.lazy(() => api_APIEnvelope),
 	"POST /firc/upgrade": v.lazy(() => api_APIEnvelope),
 	"POST /geo/files/add": v.lazy(() => api_GeoFileResponse),

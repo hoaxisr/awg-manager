@@ -1726,10 +1726,39 @@ definitions:
         example: true
         type: boolean
     type: object
+  api.FircMigrationStatus:
+    properties:
+      attempts:
+        type: integer
+      copyDeleted:
+        type: boolean
+      copyPath:
+        type: string
+      dismissed:
+        type: boolean
+      error:
+        type: string
+      nextAttempt:
+        type: string
+      phase:
+        type: string
+      report:
+        allOf:
+        - $ref: '#/definitions/fircmigrate.Report'
+        description: Report — до copy план по живой конфигурации, дальше — из журнала.
+      running:
+        type: boolean
+      stamp:
+        type: string
+      version:
+        type: string
+    type: object
   api.FircStatus:
     properties:
       conflict:
         type: boolean
+      migration:
+        $ref: '#/definitions/api.FircMigrationStatus'
       minVersion:
         type: string
       op:
@@ -8321,6 +8350,12 @@ definitions:
         description: start | stop | restart | keep-firc | keep-singbox
         type: string
     type: object
+  api.fircPkgMigrationRequest:
+    properties:
+      action:
+        description: retry | dismiss | delete-copy
+        type: string
+    type: object
   api.fircPkgWebUIRequest:
     properties:
       enabled:
@@ -8624,6 +8659,72 @@ definitions:
         type: string
       size:
         type: integer
+    type: object
+  fircmigrate.Dropped:
+    properties:
+      name:
+        type: string
+      why:
+        type: string
+    type: object
+  fircmigrate.Report:
+    properties:
+      droppedGroups:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      droppedLists:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      droppedSources:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      droppedTunnels:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      droppedUplinks:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      groupsUsingDroppedTunnels:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      linkAdded:
+        items:
+          type: string
+        type: array
+      listsConverted:
+        type: integer
+      lostFilterExclude:
+        items:
+          type: string
+        type: array
+      lostFilters:
+        items:
+          type: string
+        type: array
+      lostGlobal:
+        type: boolean
+      lostGroupChecks:
+        items:
+          type: string
+        type: array
+      lostProxyGroups:
+        items:
+          type: string
+        type: array
+      lostRouterTraffic:
+        type: boolean
+      serversNotFound:
+        items:
+          type: string
+        type: array
+      vlessServerToDirect:
+        type: boolean
     type: object
   fircpkg.OpStatus:
     properties:
@@ -11965,6 +12066,50 @@ paths:
       security:
       - CookieAuth: []
       summary: Install the firc package from the panel repository
+      tags:
+      - firc
+  /firc/migration:
+    post:
+      consumes:
+      - application/json
+      description: 'Actions: retry (wake the migration task now), dismiss (close the
+        report), delete-copy (remove the pre-migration copy). The migration itself
+        starts only by the panel. dismiss and delete-copy are allowed only after the
+        migration is done.'
+      parameters:
+      - description: Action
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/api.fircPkgMigrationRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.FircStatus'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Retry the migration to the firc package, or close its report
       tags:
       - firc
   /firc/status:

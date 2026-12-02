@@ -233,6 +233,10 @@ func (a *app) wireFircMigration(journal, liveDir string, copyDir func(string) st
 		TryLock: a.fircEngine.TryLock,
 	})
 	a.fircMigration = fircmigrate.NewAuto(a.fircRunner, a.fircLegacy, time.After, a.onFircMigrationChange)
+	a.fircPkgHandler.SetMigration(struct {
+		*fircmigrate.Runner
+		*fircmigrate.Auto
+	}{a.fircRunner, a.fircMigration})
 }
 
 // fircLegacy — стоит прежний рантайм; ошибка — состояние не прочитано (Loop

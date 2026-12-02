@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/response"
 )
@@ -45,6 +46,35 @@ type fircPkgDaemon interface {
 	Running(ctx context.Context) bool
 }
 
+// fircPkgMigration — переезд с прежнего рантайма: журнал и план — Runner,
+// «Повторить» и «идёт шаг» — Auto.
+type fircPkgMigration interface {
+	Journal() fircmigrate.Journal
+	Plan() (fircmigrate.Report, error)
+	Unfinished() bool
+	Dismiss() error
+	DeleteCopy() error
+	Kick()
+	Running() bool
+}
+
+// FircMigrationStatus — переезд на пакет firc для вкладки. Конец переезда —
+// phase == "done", а не наличие report: отчёт в журнале есть уже с copy.
+type FircMigrationStatus struct {
+	Phase       string     `json:"phase"`
+	Running     bool       `json:"running"`
+	Error       string     `json:"error,omitempty"`
+	Attempts    int        `json:"attempts"`
+	NextAttempt *time.Time `json:"nextAttempt,omitempty"`
+	Stamp       string     `json:"stamp,omitempty"`
+	CopyPath    string     `json:"copyPath,omitempty"`
+	CopyDeleted bool       `json:"copyDeleted"`
+	Version     string     `json:"version,omitempty"`
+	// Report — до copy план по живой конфигурации, дальше — из журнала.
+	Report    *fircmigrate.Report `json:"report,omitempty"`
+	Dismissed bool                `json:"dismissed"`
+}
+
 // FircWebUIStatus — веб-интерфейс firc по firc.conf пакета.
 type FircWebUIStatus struct {
 	Enabled bool `json:"enabled"`
@@ -52,21 +82,26 @@ type FircWebUIStatus struct {
 }
 
 // FircStatus — тело GET /api/firc/status. Поле selected читает
-// fircOwnsRouting фронта. Состояние переезда (migration) добавит Task 13.
+// fircOwnsRouting фронта. Migration — в legacy и пока есть журнал переезда.
 type FircStatus struct {
-	State      string           `json:"state"`
-	Version    string           `json:"version,omitempty"`
-	MinVersion string           `json:"minVersion"`
-	Reason     string           `json:"reason,omitempty"`
-	Selected   bool             `json:"selected"`
-	Running    bool             `json:"running"`
-	Conflict   bool             `json:"conflict,omitempty"`
-	WebUI      FircWebUIStatus  `json:"webUi"`
-	Op         fircpkg.OpStatus `json:"op"`
+	State      string               `json:"state"`
+	Version    string               `json:"version,omitempty"`
+	MinVersion string               `json:"minVersion"`
+	Reason     string               `json:"reason,omitempty"`
+	Selected   bool                 `json:"selected"`
+	Running    bool                 `json:"running"`
+	Conflict   bool                 `json:"conflict,omitempty"`
+	WebUI      FircWebUIStatus      `json:"webUi"`
+	Op         fircpkg.OpStatus     `json:"op"`
+	Migration  *FircMigrationStatus `json:"migration,omitempty"`
 }
 
 type fircPkgControlRequest struct {
 	Action string `json:"action"` // start | stop | restart | keep-firc | keep-singbox
+}
+
+type fircPkgMigrationRequest struct {
+	Action string `json:"action"` // retry | dismiss | delete-copy
 }
 
 type fircPkgWebUIRequest struct {
@@ -83,6 +118,7 @@ type FircPkgHandler struct {
 	confPath string
 	proxy    *httputil.ReverseProxy
 	bus      *events.Bus
+	mig      fircPkgMigration
 }
 
 // NewFircPkgHandler: confPath — firc.conf пакета, socket — сокет демона.
@@ -118,8 +154,10 @@ func NewFircPkgHandler(det fircPkgDetector, engine fircPkgEngine, mgr fircPkgMan
 // SetEventBus подключает шину для подсказок инвалидации.
 func (h *FircPkgHandler) SetEventBus(bus *events.Bus) { h.bus = bus }
 
-// RegisterRoutes регистрирует маршруты п. 6.6 спеки фазы 3, кроме
-// /api/firc/migration (Task 13).
+// SetMigration подключает переезд: он собирается после ядра.
+func (h *FircPkgHandler) SetMigration(m fircPkgMigration) { h.mig = m }
+
+// RegisterRoutes регистрирует маршруты п. 6.6 спеки фазы 3.
 func (h *FircPkgHandler) RegisterRoutes(mux *http.ServeMux, auth func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/firc/status", auth(h.handleStatus))
 	mux.HandleFunc("POST /api/firc/control", auth(h.handleControl))
@@ -127,6 +165,7 @@ func (h *FircPkgHandler) RegisterRoutes(mux *http.ServeMux, auth func(http.Handl
 	mux.HandleFunc("POST /api/firc/upgrade", auth(h.handleUpgrade))
 	mux.HandleFunc("POST /api/firc/uninstall", auth(h.handleUninstall))
 	mux.HandleFunc("PUT /api/firc/webui", auth(h.handleWebUI))
+	mux.HandleFunc("POST /api/firc/migration", auth(h.handleMigration))
 	mux.HandleFunc("/api/firc/v1/", auth(h.handleV1Proxy))
 }
 
@@ -195,7 +234,44 @@ func (h *FircPkgHandler) status(ctx context.Context) (FircStatus, error) {
 			st.WebUI = FircWebUIStatus{Enabled: on, Port: port}
 		}
 	}
+	st.Migration = h.migrationStatus(info.State)
 	return st, nil
+}
+
+// migrationStatus — переезд для вкладки; nil — переезда не было и не будет.
+func (h *FircPkgHandler) migrationStatus(state fircpkg.State) *FircMigrationStatus {
+	if h.mig == nil {
+		return nil
+	}
+	j := h.mig.Journal()
+	legacy := state == fircpkg.StateLegacy
+	if j.Phase == "" && !legacy {
+		return nil
+	}
+	m := &FircMigrationStatus{
+		Phase: string(j.Phase), Running: h.mig.Running(), Error: j.Error, Attempts: j.Attempts,
+		Stamp: j.Stamp, CopyDeleted: j.CopyDeleted, Version: j.Version, Report: j.Report, Dismissed: j.Dismissed,
+	}
+	if m.Phase == "" {
+		m.Phase = string(fircmigrate.PhasePlan)
+	}
+	if !j.NextAttempt.IsZero() {
+		next := j.NextAttempt
+		m.NextAttempt = &next
+	}
+	if j.Stamp != "" {
+		m.CopyPath = path.Join(fircmigrate.CopiesDir, j.Stamp)
+	}
+	// План читает живой /opt/etc/firc: только пока прежний рантайм на месте и
+	// отчёта в журнале ещё нет (до copy).
+	if m.Report == nil && legacy {
+		if rep, err := h.mig.Plan(); err == nil {
+			m.Report = &rep
+		} else if m.Error == "" {
+			m.Error = err.Error()
+		}
+	}
+	return m
 }
 
 func (h *FircPkgHandler) writeStatus(w http.ResponseWriter, r *http.Request) {
@@ -367,6 +443,59 @@ func (h *FircPkgHandler) handleWebUI(w http.ResponseWriter, r *http.Request) {
 		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "FIRC_WEBUI_FAILED")
 		return
 	}
+	h.writeStatus(w, r)
+}
+
+// @Summary Retry the migration to the firc package, or close its report
+// @Description Actions: retry (wake the migration task now), dismiss (close the report), delete-copy (remove the pre-migration copy). The migration itself starts only by the panel. dismiss and delete-copy are allowed only after the migration is done.
+// @Tags firc
+// @Accept json
+// @Produce json
+// @Security CookieAuth
+// @Param request body fircPkgMigrationRequest true "Action"
+// @Success 200 {object} APIEnvelope{data=FircStatus}
+// @Failure 400 {object} APIErrorEnvelope
+// @Failure 409 {object} APIErrorEnvelope
+// @Failure 500 {object} APIErrorEnvelope
+// @Router /firc/migration [post]
+func (h *FircPkgHandler) handleMigration(w http.ResponseWriter, r *http.Request) {
+	var req fircPkgMigrationRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
+		response.ErrorWithStatus(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
+		return
+	}
+	var err error
+	switch req.Action {
+	case "retry":
+		info, derr := h.det.Detect()
+		if derr != nil {
+			response.ErrorWithStatus(w, http.StatusInternalServerError, derr.Error(), "FIRC_STATE_FAILED")
+			return
+		}
+		// Задача переезда жива, пока стоит прежний рантайм или журнал не
+		// закончен; иначе будить некого.
+		if info.State != fircpkg.StateLegacy && !h.mig.Unfinished() {
+			response.ErrorWithStatus(w, http.StatusConflict, "Переезжать нечего.", "FIRC_NOTHING_TO_MIGRATE")
+			return
+		}
+		h.mig.Kick()
+	case "dismiss":
+		err = h.mig.Dismiss()
+	case "delete-copy":
+		err = h.mig.DeleteCopy()
+	default:
+		response.ErrorWithStatus(w, http.StatusBadRequest, "unsupported action: "+req.Action, "BAD_REQUEST")
+		return
+	}
+	if err != nil {
+		if h.mig.Journal().Phase != fircmigrate.PhaseDone {
+			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_MIGRATION_NOT_DONE")
+		} else {
+			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "FIRC_MIGRATION_FAILED")
+		}
+		return
+	}
+	h.bus.PublishInvalidated(events.ResourceFirc, "migration-"+req.Action)
 	h.writeStatus(w, r)
 }
 
