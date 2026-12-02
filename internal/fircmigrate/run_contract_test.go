@@ -14,7 +14,7 @@ import (
 )
 
 // Контракт Runner/Auto (спека п. 7.1) на поддельном Steps. Реализация — Task 12:
-// она снимает Skip, тела тестов не меняются.
+// Task 12 снимает Skip и усиливает проверки, где отмечено.
 
 const skipReason = "реализация — Task 12"
 
@@ -75,6 +75,8 @@ type fakeSteps struct {
 	cutoverErrs      []error
 	installErrs      []error
 	verifyErrs       []error
+	enableErrs       []error
+	installGate      chan struct{} // не nil — Install ждёт его закрытия (попытка «идёт»)
 
 	calls       []string
 	heldAt      map[string]bool
@@ -137,13 +139,21 @@ func (s *fakeSteps) Install(ctx context.Context, pkgPath string) error {
 	defer s.mu.Unlock()
 	n := s.record("Install")
 	s.installArgs = append(s.installArgs, pkgPath)
-	return nth(s.installErrs, n)
+	gate, err := s.installGate, nth(s.installErrs, n)
+	s.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	s.mu.Lock()
+	return err
 }
 
 func (s *fakeSteps) Enable(ctx context.Context) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.record("Enable")
+	if err := nth(s.enableErrs, s.record("Enable")); err != nil {
+		return false, err
+	}
 	return !s.enableRefused, nil
 }
 
@@ -364,7 +374,35 @@ func TestRun_FailureBeforeCutoverChangesNothing(t *testing.T) {
 		if r.Unfinished() {
 			t.Error("Unfinished()==true после сбоя Copy")
 		}
+		if h.lock.isHeld() {
+			t.Error("лок не отпущен после сбоя Copy")
+		}
 	})
+}
+
+func TestRun_InterruptedCopyIsDroppedOnRetry(t *testing.T) {
+	t.Skip(skipReason)
+	// Процесс оборвался посреди copy: журнал на copy со штампом, недописанная копия лежит.
+	h := newHarness(t)
+	h.seed(Journal{Phase: PhaseCopy, Stamp: testStamp, WasEnabled: true, Version: testVersion, PkgPath: testPkgPath})
+	r := h.runner()
+	if r.Unfinished() {
+		t.Error("Unfinished()==true на журнале с фазой copy: точка невозврата не пройдена")
+	}
+	if err := r.Attempt(context.Background()); err != nil {
+		t.Fatalf("Attempt: %v", err)
+	}
+	calls := h.steps.stepsOnly()
+	dropAt, copyAt := slices.Index(calls, "DropCopy"), slices.Index(calls, "Copy")
+	if dropAt < 0 || copyAt < 0 || dropAt > copyAt {
+		t.Fatalf("вызовы = %v, want DropCopy до Copy", calls)
+	}
+	if !slices.Equal(h.steps.dropped, []string{testStamp}) {
+		t.Errorf("DropCopy = %v, want [%s] — старая копия", h.steps.dropped, testStamp)
+	}
+	if j := r.Journal(); j.Phase != PhaseDone || j.Stamp != h.steps.copyStamp {
+		t.Errorf("журнал = {phase %q, stamp %q}, want {done, %q}", j.Phase, j.Stamp, h.steps.copyStamp)
+	}
 }
 
 func TestRun_OldVersionInRepoStopsBeforeCopy(t *testing.T) {
@@ -462,6 +500,9 @@ func TestRun_ResumesAfterRestartAtEveryPhase(t *testing.T) {
 			if j.Phase != PhaseDone || j.Stamp != testStamp {
 				t.Errorf("журнал = {phase %q, stamp %q}, want {done, %s}", j.Phase, j.Stamp, testStamp)
 			}
+			if j.Error != "" {
+				t.Errorf("journal.Error = %q на done, want стёрт (засеян «прервано»)", j.Error)
+			}
 		})
 	}
 }
@@ -484,6 +525,29 @@ func TestRun_VerifyFailureLeavesEngineOff(t *testing.T) {
 	}
 	if !r.Unfinished() {
 		t.Error("Unfinished()==false после сбоя Verify")
+	}
+}
+
+func TestRun_EnableFailureLeavesEngineOff(t *testing.T) {
+	t.Skip(skipReason)
+	// Сбой Enable — как сбой verify: демон установлен и не поднялся, нужен человек.
+	h := newHarness(t)
+	h.steps.enableErrs = []error{errBoom}
+	r := h.runner()
+	if err := r.Attempt(context.Background()); err == nil {
+		t.Fatal("Attempt: сбой Enable без ошибки")
+	}
+	calls := h.steps.stepsOnly()
+	if len(calls) < 2 || calls[len(calls)-2] != "Enable" || calls[len(calls)-1] != "DisableAndRelease" {
+		t.Fatalf("вызовы = %v, want … Enable, DisableAndRelease", calls)
+	}
+	wantNotCalled(t, h.steps, "Verify", "DropCopy")
+	j, _ := h.fileJournal()
+	if j.Phase != PhaseVerify || !strings.Contains(j.Error, "boom") {
+		t.Errorf("журнал = {phase %q, error %q}, want {verify, …boom…}", j.Phase, j.Error)
+	}
+	if !r.Unfinished() {
+		t.Error("Unfinished()==false после сбоя Enable")
 	}
 }
 
@@ -581,7 +645,7 @@ func TestRun_EnableRefusedBySingboxStaysOff(t *testing.T) {
 
 func TestRun_ResumeReadsFromCopy(t *testing.T) {
 	t.Skip(skipReason)
-	for _, p := range []Phase{PhaseCutover, PhaseInstall} {
+	for _, p := range []Phase{PhaseCutover, PhaseInstall, PhaseVerify} {
 		t.Run(string(p), func(t *testing.T) {
 			h := newHarness(t)
 			h.seedAt(p)
@@ -606,13 +670,14 @@ func TestRun_ResumeReadsFromCopy(t *testing.T) {
 			t.Fatalf("Attempt: %v", err)
 		}
 		calls := h.steps.snapshot()
-		copyAt := slices.Index(calls, "Copy")
+		copyAt, cutAt := slices.Index(calls, "Copy"), slices.Index(calls, "Cutover")
 		dirs := h.readDirs()
 		if len(dirs) == 0 || dirs[0] != h.liveDir() {
 			t.Fatalf("Read = %v, want первым %q (plan)", dirs, h.liveDir())
 		}
-		// i-й "Read" в calls соответствует dirs[i].
-		ri := 0
+		// i-й "Read" в calls соответствует dirs[i]. Converted для cutover считается из копии:
+		// между Copy и Cutover обязателен Read(CopyDir(stamp)).
+		ri, copyRead := 0, false
 		for i, c := range calls {
 			if c != "Read" {
 				continue
@@ -620,7 +685,13 @@ func TestRun_ResumeReadsFromCopy(t *testing.T) {
 			if i > copyAt && dirs[ri] == h.liveDir() {
 				t.Errorf("Read(LiveDir) после Copy: %v", calls)
 			}
+			if i > copyAt && i < cutAt && dirs[ri] == h.copyDir(h.steps.copyStamp) {
+				copyRead = true
+			}
 			ri++
+		}
+		if !copyRead {
+			t.Errorf("между Copy и Cutover нет Read(%q): вызовы %v, каталоги %v", h.copyDir(h.steps.copyStamp), calls, dirs)
 		}
 	})
 }
@@ -807,7 +878,7 @@ func TestRun_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 			t.Error("DeleteCopy до done без ошибки: копия нужна для повтора")
 		}
 		wantNotCalled(t, h.steps, "DropCopy")
-		if j, _ := h.fileJournal(); j.Dismissed || j.Phase != PhaseInstall {
+		if j, _ := h.fileJournal(); j.Dismissed || j.CopyDeleted || j.Phase != PhaseInstall {
 			t.Errorf("журнал изменён: %+v", j)
 		}
 	})
@@ -824,6 +895,9 @@ func TestRun_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 		}
 		if !slices.Equal(h.steps.dropped, []string{stamp}) {
 			t.Errorf("DropCopy = %v, want [%s]", h.steps.dropped, stamp)
+		}
+		if j, _ := h.fileJournal(); !j.CopyDeleted {
+			t.Error("CopyDeleted=false в журнале после DeleteCopy: вкладка покажет путь к удалённой копии")
 		}
 		if err := r.Dismiss(); err != nil {
 			t.Fatalf("Dismiss: %v", err)
@@ -853,7 +927,7 @@ func TestJournal_JSONFieldNames(t *testing.T) {
 	s := []string{"x"}
 	j := Journal{
 		Phase: PhaseDone, Stamp: testStamp, WasEnabled: true, Version: testVersion, PkgPath: testPkgPath,
-		Error: "e", Attempts: 1, NextAttempt: time.Unix(1, 0), Dismissed: true,
+		Error: "e", Attempts: 1, NextAttempt: time.Unix(1, 0), Dismissed: true, CopyDeleted: true,
 		Report: &Report{
 			DroppedTunnels: d, DroppedSources: d, DroppedGroups: d, DroppedLists: d, DroppedUplinks: d,
 			LostGroupChecks: s, LostFilterExclude: s, LostFilters: s, LostProxyGroups: s, LinkAdded: s, ServersNotFound: s,
@@ -876,9 +950,17 @@ func TestJournal_JSONFieldNames(t *testing.T) {
 		slices.Sort(k)
 		return k
 	}
-	wantTop := []string{"attempts", "dismissed", "error", "nextAttempt", "phase", "pkgPath", "report", "stamp", "version", "wasEnabled"}
+	wantTop := []string{"attempts", "copyDeleted", "dismissed", "error", "nextAttempt", "phase", "pkgPath", "report", "stamp", "version", "wasEnabled"}
 	if got := keys(top); !slices.Equal(got, wantTop) {
 		t.Errorf("ключи журнала = %v, want %v", got, wantTop)
+	}
+	// Нулевое время не пишется: иначе вкладка покажет «следующая попытка 0001-01-01».
+	zb, err := json.Marshal(Journal{Phase: PhaseDone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(zb), "nextAttempt") {
+		t.Errorf("нулевой nextAttempt сериализован: %s", zb)
 	}
 	var rep map[string]json.RawMessage
 	if err := json.Unmarshal(top["report"], &rep); err != nil {
@@ -1005,6 +1087,17 @@ func (rig *autoRig) waitCall(t *testing.T, name string) {
 			}
 		case <-deadline:
 			t.Fatalf("не дождались вызова %s; вызовы %v", name, rig.steps.snapshot())
+		}
+	}
+}
+
+// drain выбрасывает уже пришедшие события без ожидания: попытка может звать Read не один раз.
+func (rig *autoRig) drain() {
+	for {
+		select {
+		case <-rig.steps.ev:
+		default:
+			return
 		}
 	}
 }
@@ -1141,6 +1234,53 @@ func TestAuto_VerifyFailureWaitsForKick(t *testing.T) {
 	rig.untilDone(t)
 }
 
+func TestAuto_VerifyFailureAfterRestartWaitsForKick(t *testing.T) {
+	t.Skip(skipReason)
+	// Панель перезапустилась после сбоя verify (или Enable): журнал незакончен, но сам
+	// повтор не идёт (п. 7.1) — Loop ждёт Kick.
+	h := newHarness(t)
+	h.seed(Journal{Phase: PhaseVerify, Stamp: testStamp, WasEnabled: true, Version: testVersion, PkgPath: testPkgPath, Attempts: 1, Error: "boom"})
+	rig := newAuto(h, false) // awgm-route уже снят
+	if !rig.r.Unfinished() {
+		t.Fatal("Unfinished()==false: вкладка не покажет незаконченный переезд")
+	}
+	rig.start(t)
+	rig.staysIdle(t)
+	if !rig.r.Unfinished() {
+		t.Error("Unfinished()==false во время ожидания Kick")
+	}
+	rig.a.Kick()
+	rig.waitCall(t, "Verify")
+	rig.untilDone(t)
+	wantCalls(t, h.steps.stepsOnly(), "Enable", "Verify")
+}
+
+func TestAuto_RunningDuringAttempt(t *testing.T) {
+	t.Skip(skipReason)
+	h := newHarness(t)
+	gate := make(chan struct{})
+	h.steps.installGate = gate
+	rig := newAuto(h, true)
+	if rig.a.Running() {
+		t.Error("Running()==true до Loop")
+	}
+	rig.start(t)
+	rig.waitCall(t, "Install")
+	if !rig.a.Running() {
+		t.Error("Running()==false, пока Install не вернулся")
+	}
+	close(gate)
+	rig.untilDone(t)
+	// Снимок done пишется ещё внутри попытки; ждём её конца без привязки ко времени.
+	deadline := time.Now().Add(waitLimit)
+	for rig.a.Running() {
+		if time.Now().After(deadline) {
+			t.Fatal("Running()==true после done")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestAuto_PlanParseFailureWaitsForKick(t *testing.T) {
 	t.Skip(skipReason)
 	h := newHarness(t)
@@ -1149,6 +1289,7 @@ func TestAuto_PlanParseFailureWaitsForKick(t *testing.T) {
 	rig.start(t)
 	rig.waitCall(t, "Read")
 	rig.until(t, "сбой plan в журнале", func(j Journal) bool { return j.Error != "" })
+	rig.drain()
 	rig.staysIdle(t)
 	wantNotCalled(t, h.steps, "Fetch")
 	h.set(func(h *harness) { h.readErr = nil }) // пользователь поправил файл руками

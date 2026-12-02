@@ -27,9 +27,10 @@ type Journal struct {
 	PkgPath     string    `json:"pkgPath,omitempty"` // путь к .ipk в кэше, пишется на fetch
 	Error       string    `json:"error,omitempty"`
 	Attempts    int       `json:"attempts"`
-	NextAttempt time.Time `json:"nextAttempt,omitempty"`
+	NextAttempt time.Time `json:"nextAttempt,omitzero"` // omitempty у time.Time не срабатывает
 	Report      *Report   `json:"report,omitempty"`
 	Dismissed   bool      `json:"dismissed"`
+	CopyDeleted bool      `json:"copyDeleted"` // ставит DeleteCopy
 }
 
 // Manifest — содержимое manifest.json копии.
@@ -110,7 +111,7 @@ func (r *Runner) Unfinished() bool { panic("Task 12") }
 // Dismiss — только после done; ставит Dismissed.
 func (r *Runner) Dismiss() error { panic("Task 12") }
 
-// DeleteCopy — только после done; Steps.DropCopy(stamp).
+// DeleteCopy — только после done; Steps.DropCopy(stamp), ставит CopyDeleted.
 func (r *Runner) DeleteCopy() error { panic("Task 12") }
 
 func Backoff(attempt int) time.Duration { panic("Task 12") }
