@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -42,12 +44,7 @@ func Update(ctx context.Context, bin string) error {
 // Install — `opkg install <args>`. Весь вывод opkg — в первом значении, в
 // ошибке его нет.
 func Install(ctx context.Context, bin string, args ...string) (string, error) {
-	res, err := exec.RunWithOptions(ctx, bin, append([]string{"install"}, args...), exec.Options{Timeout: installTimeout})
-	var out string
-	if res != nil {
-		out = strings.TrimSpace(strings.TrimSpace(res.Stdout) + "\n" + res.Stderr)
-	}
-	return out, err
+	return runOut(ctx, bin, "", append([]string{"install"}, args...)...)
 }
 
 // InstallFresh — Update и Install одним вызовом.
@@ -56,6 +53,62 @@ func InstallFresh(ctx context.Context, bin string, args ...string) (string, erro
 	out, err := Install(ctx, bin, args...)
 	if err != nil {
 		err = errors.Join(err, updErr)
+	}
+	return out, err
+}
+
+// Upgrade — `opkg upgrade <name>`. Вывод — как у Install.
+func Upgrade(ctx context.Context, bin, name string) (string, error) {
+	return runOut(ctx, bin, "", "upgrade", name)
+}
+
+// Remove — `opkg remove <name>`. Вывод — как у Install.
+func Remove(ctx context.Context, bin, name string) (string, error) {
+	return runOut(ctx, bin, "", "remove", name)
+}
+
+// Download — `opkg download <name>` в каталог dir (opkg кладёт файл в текущий
+// каталог); отдаёт путь скачанного .ipk. Прежние <name>_*.ipk в dir убираются
+// до загрузки, чтобы найденный файл был именно скачанным.
+func Download(ctx context.Context, bin, name, dir string) (string, error) {
+	pattern := filepath.Join(dir, name+"_*.ipk")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if err := removeGlob(pattern); err != nil {
+		return "", err
+	}
+	if out, err := runOut(ctx, bin, dir, "download", name); err != nil {
+		return "", fmt.Errorf("opkg download %s: %w: %.512s", name, err, out)
+	}
+	got, err := filepath.Glob(pattern)
+	if err != nil {
+		return "", err
+	}
+	if len(got) != 1 {
+		return "", fmt.Errorf("opkg download %s: в %s %d файлов %s_*.ipk, ждали один", name, dir, len(got), name)
+	}
+	return got[0], nil
+}
+
+func removeGlob(pattern string) error {
+	old, err := filepath.Glob(pattern)
+	if err != nil {
+		return err
+	}
+	for _, p := range old {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func runOut(ctx context.Context, bin, dir string, args ...string) (string, error) {
+	res, err := exec.RunWithOptions(ctx, bin, args, exec.Options{Timeout: installTimeout, Dir: dir})
+	var out string
+	if res != nil {
+		out = strings.TrimSpace(strings.TrimSpace(res.Stdout) + "\n" + res.Stderr)
 	}
 	return out, err
 }
