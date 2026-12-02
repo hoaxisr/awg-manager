@@ -629,3 +629,21 @@ func TestDropPackage_OnlyFromCacheWarnsOnFailure(t *testing.T) {
 		t.Errorf("warns = %v, want 2 (вне кэша, сбой удаления)", rig.warns)
 	}
 }
+
+func TestDropPackage_CleanPathAndIpkOnly(t *testing.T) {
+	rig := newOSRig(t)
+	rig.write(PkgCacheDir+"/notes.txt", "x")
+	rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", "ipk")
+	steps := rig.steps()
+	steps.DropPackage(rig.path(PkgCacheDir + "/notes.txt"))
+	if !rig.exists(PkgCacheDir + "/notes.txt") {
+		t.Error("удалён файл не .ipk")
+	}
+	steps.DropPackage(rig.path(PkgCacheDir) + "/./sub/../firc_0.7.0_mipsel-3.4.ipk")
+	if rig.exists(PkgCacheDir + "/firc_0.7.0_mipsel-3.4.ipk") {
+		t.Error("неочищенный путь в кэш не принят")
+	}
+	if len(rig.warns) != 1 {
+		t.Errorf("warns = %v, want 1 (не .ipk)", rig.warns)
+	}
+}

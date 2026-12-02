@@ -231,9 +231,13 @@ func (r *Runner) tail(ctx context.Context, from Phase, conv Converted) error {
 		return f(sctx)
 	}
 	if from == PhaseCutover {
-		// Лестница после точки невозврата начинается заново.
+		// Лестница после точки невозврата начинается заново — только при первом
+		// входе из copy: повтор упавшего cutover её продолжает.
 		if err := r.update(func(j *Journal) {
-			j.Phase, j.Error, j.NextAttempt, j.Attempts = PhaseCutover, "", time.Time{}, 0
+			if j.Phase != PhaseCutover {
+				j.Attempts = 0
+			}
+			j.Phase, j.Error, j.NextAttempt = PhaseCutover, "", time.Time{}
 		}); err != nil {
 			return err
 		}

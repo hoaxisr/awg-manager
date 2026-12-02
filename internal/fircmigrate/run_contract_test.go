@@ -1468,3 +1468,19 @@ func TestAuto_DetectErrorRetries(t *testing.T) {
 	w.fire <- time.Now()
 	rig.untilDone(t)
 }
+
+func TestAuto_CutoverFailureLadderGrows(t *testing.T) {
+	// Сбой cutover без конца: повторы не каждую минуту, лестница растёт.
+	h := newHarness(t)
+	h.steps.cutoverErrs = []error{errBoom, errBoom, errBoom}
+	rig := newAuto(h, true)
+	rig.start(t)
+	for _, want := range []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute} {
+		w := rig.clock.next(t)
+		if w.d != want {
+			t.Errorf("ожидание %v, want %v", w.d, want)
+		}
+		w.fire <- time.Now()
+	}
+	rig.untilDone(t)
+}

@@ -498,6 +498,18 @@ func TestFircServerSet_Iface(t *testing.T) {
 	}
 }
 
+// Встроенный сервер виден и без настроек панели — как у прежнего кода.
+func TestFircSystemFromList_BuiltInWithoutSettings(t *testing.T) {
+	a := &app{}
+	got := a.fircSystemFromList([]ndms.WireguardServer{
+		{ID: "Wireguard0", InterfaceName: "nwg0", Description: ndms.BuiltInVPNServerDescription},
+		{ID: "Wireguard9", InterfaceName: "nwg9"},
+	}, nil)
+	if want := []fircSystemServer{{id: "Wireguard0", kernel: "nwg0", builtIn: true}}; !slices.Equal(got, want) {
+		t.Errorf("system = %+v, want %+v", got, want)
+	}
+}
+
 func TestVlessRouterToDirect(t *testing.T) {
 	for _, tc := range []struct{ mode, want string }{{"router", "direct"}, {"socks", "socks"}} {
 		t.Run(tc.mode, func(t *testing.T) {

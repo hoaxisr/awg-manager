@@ -413,8 +413,8 @@ func (a *app) collectFircServers() fircServerSet {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		list, err := a.ndmsQueries.WGServers.List(ctx)
 		cancel()
-		if err == nil && a.settingsStore != nil {
-			s.system = fircSystemServers(list, a.settingsStore.GetServerInterfaces(), s.managed, a.outgoingNativeWG())
+		if err == nil {
+			s.system = a.fircSystemFromList(list, s.managed)
 		}
 	}
 	if a.proxyStore != nil {
@@ -459,6 +459,16 @@ func (a *app) vlessRouterToDirect(ctx context.Context) error {
 		a.bootLog.Info("firc-migration", "vless", "VLESS-сервер переведён на прямой выход: пакет firc его трафик не направляет")
 	}
 	return nil
+}
+
+// fircSystemFromList — отбор системных серверов; без настроек панели помеченных
+// нет, встроенный остаётся.
+func (a *app) fircSystemFromList(list []ndms.WireguardServer, managed []string) []fircSystemServer {
+	var marked []string
+	if a.settingsStore != nil {
+		marked = a.settingsStore.GetServerInterfaces()
+	}
+	return fircSystemServers(list, marked, managed, a.outgoingNativeWG())
 }
 
 // outgoingNativeWG — NDMS-имена исходящих NativeWG-туннелей панели.

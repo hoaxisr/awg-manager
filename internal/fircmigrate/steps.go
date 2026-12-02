@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/storage"
@@ -359,7 +360,8 @@ func (s osSteps) DisableAndRelease(ctx context.Context) error {
 
 // DropPackage удаляет скачанный пакет: флеш маленький. Только из кэша панели.
 func (s osSteps) DropPackage(pkgPath string) {
-	if filepath.Dir(pkgPath) != s.path(PkgCacheDir) {
+	pkgPath = filepath.Clean(pkgPath)
+	if filepath.Dir(pkgPath) != s.path(PkgCacheDir) || !strings.HasSuffix(pkgPath, ".ipk") {
 		s.c.Warn("скачанный пакет вне кэша, не удалён: " + pkgPath)
 		return
 	}
