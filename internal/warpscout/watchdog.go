@@ -472,11 +472,17 @@ func (s *Service) swap(ctx context.Context, p Profile, ref *TunnelRef, reason st
 		return
 	}
 	params.DeadlineMs = int(swapScanDeadline / time.Millisecond)
+	nested := ref.ViaIface != "" || (outerRef != nil && outerRef.IsWarp)
 	var hits []Hit
-	scanCtx, cancel := context.WithTimeout(ctx, swapScanDeadline+scanKillGrace)
-	runErr := s.d.Runner.Run(scanCtx, params, func(e EngineEvent) {
+	scanCtx, cancel := context.WithTimeout(ctx, swapScanDeadline+adaptiveBudget(p.Filters, nested)+scanKillGrace)
+	runErr := s.runCandidates(scanCtx, params, awg, p.Filters, nested, func(e EngineEvent, used *AWGParams) {
 		if e.Type == "hit" {
-			hits = append(hits, e.Hit())
+			h := e.Hit()
+			if used != nil {
+				cp := *used
+				h.AWG = &cp
+			}
+			hits = append(hits, h)
 		}
 	})
 	cancel()
@@ -492,12 +498,15 @@ func (s *Service) swap(ctx context.Context, p Profile, ref *TunnelRef, reason st
 	}
 	sortHits(hits)
 	best := hits[0]
+	if best.AWG != nil {
+		awg = *best.AWG
+	}
 	ev.NewEndpoint, ev.Colo, ev.Loc, ev.PingMs = best.Endpoint, best.Colo, best.Loc, best.PingMs
 	if err := validEndpoint(best.Endpoint); err != nil {
 		s.finishSwap(ctx, p, ev, st, fmt.Errorf("сканер вернул узел %q: %w", best.Endpoint, err), nil, false, false)
 		return
 	}
-	swapOpts, err := buildSwapOptions(p.Filters.Protocol, awg, ref.ViaIface != "" || (outerRef != nil && outerRef.IsWarp))
+	swapOpts, err := buildSwapOptions(p.Filters.Protocol, awg, nested)
 	if err != nil {
 		s.finishSwap(ctx, p, ev, st, fmt.Errorf("параметры обфускации: %w", err), nil, false, false)
 		return

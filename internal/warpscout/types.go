@@ -152,6 +152,8 @@ type Filters struct {
 	RequireTelegram  bool     `json:"requireTelegram"`
 	MaxCandidates    int      `json:"maxCandidates,omitempty"`
 	Ports            []int    `json:"ports,omitempty"`
+	Adaptive         bool     `json:"adaptive,omitempty"`
+	SearchSeconds    int      `json:"searchSeconds,omitempty"`
 }
 
 // Profile — правило автопилота для одного туннеля.
@@ -208,13 +210,14 @@ type RouteRef struct {
 
 // Hit — найденный рабочий эндпоинт.
 type Hit struct {
-	Endpoint    string `json:"endpoint"`
-	HandshakeMs int    `json:"handshakeMs"`
-	PingMs      int    `json:"pingMs"`
-	Colo        string `json:"colo"`
-	Loc         string `json:"loc"`
-	Warp        string `json:"warp"`
-	TgOK        bool   `json:"tgOk"`
+	AWG         *AWGParams `json:"awg,omitempty"`
+	Endpoint    string     `json:"endpoint"`
+	HandshakeMs int        `json:"handshakeMs"`
+	PingMs      int        `json:"pingMs"`
+	Colo        string     `json:"colo"`
+	Loc         string     `json:"loc"`
+	Warp        string     `json:"warp"`
+	TgOK        bool       `json:"tgOk"`
 }
 
 // SwapEvent — запись журнала автоподмен.
