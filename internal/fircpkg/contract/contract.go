@@ -18,15 +18,15 @@ type Harness struct {
 	DaemonRunning func() bool
 	Autostart     func() bool // метки «выключено» нет
 
-	SingboxParked        func() int // сколько раз звали StopEngine("sing-box")
+	SingboxParked        func() int // сколько раз звали StopEngine (старая заглушка считает любой аргумент)
 	SingboxStartupParked func() int // сколько раз выполнена стартовая парковка sing-box
 	SingboxReleased      func() int
 
 	SetSingboxBusy func(bool)
-	FailStart      func(error) // следующий запуск демона вернёт ошибку
+	FailStart      func(error) // запуск демона вернёт ошибку (в старом харнессе — и все последующие)
 	KillDaemon     func()      // демон упал сам
 	// Preset — состояние, оставленное до старта панели: выбранный движок и
-	// автостарт; демон не запущен.
+	// автостарт; демон не запущен. Вызывается только на свежем Harness.
 	Preset func(engine string, autostart bool)
 
 	IsSingboxActive, IsNotSelected func(error) bool
@@ -146,6 +146,7 @@ func Run(t *testing.T, mk func(t *testing.T) *Harness) {
 	t.Run("RestartRestartsEnabled", func(t *testing.T) {
 		h := mk(t)
 		mustEnable(t, h)
+		h.KillDaemon()
 		if err := h.Restart(ctx); err != nil {
 			t.Fatalf("Restart: %v", err)
 		}
