@@ -292,8 +292,6 @@ func TestSweep_RemovesEveryRowOfDesignTable(t *testing.T) {
 		noLineContains(t, r.ipt["4/mangle"], "FEXT_")
 	})
 	t.Run("cutover guards", func(t *testing.T) { noLineContains(t, r.allLines(), "AWGM_CUTOVER_GUARD") })
-	t.Run("FIRC_POOLREJECT v4", func(t *testing.T) { noLineContains(t, r.ipt["4/filter"], "FIRC_POOLREJECT") })
-	t.Run("FIRC_POOLREJECT v6", func(t *testing.T) { noLineContains(t, r.ipt["6/filter"], "FIRC_POOLREJECT") })
 	t.Run("QUIC reject on tunvless in FORWARD and OUTPUT", func(t *testing.T) {
 		noLineContains(t, r.ipt["4/filter"], "tunvless+")
 	})
@@ -339,17 +337,21 @@ func TestSweep_TouchesNoFircChains(t *testing.T) {
 	if err := SweepLegacy(context.Background(), r.run, root); err != nil {
 		t.Fatalf("SweepLegacy: %v", err)
 	}
-	if !slices.ContainsFunc(r.calls, func(c []string) bool { return slices.Contains(c, "FIRC_POOLREJECT") }) {
-		t.Fatal("FIRC_POOLREJECT not touched: the guard below proves nothing")
+	if !slices.ContainsFunc(r.calls, func(c []string) bool { return slices.Contains(c, "-X") }) {
+		t.Fatal("no chain removed: the guard below proves nothing")
 	}
 	for _, c := range r.calls {
 		for _, a := range c {
-			if strings.Contains(a, "FIRC_") && a != "FIRC_POOLREJECT" {
+			if strings.Contains(a, "FIRC_") {
 				t.Errorf("command touches daemon object: %v", c)
 			}
 		}
 	}
-	for _, want := range []string{"4/filter -N FIRC_OUT", "4/filter -A FORWARD -j FIRC_OUT", "4/mangle -A PREROUTING -j FIRC_MARK", "4/mangle -A FIRC_MARK -j RETURN"} {
+	for _, want := range []string{
+		"4/filter -N FIRC_OUT", "4/filter -A FORWARD -j FIRC_OUT", "4/mangle -A PREROUTING -j FIRC_MARK", "4/mangle -A FIRC_MARK -j RETURN",
+		"4/filter -N FIRC_POOLREJECT", "4/filter -A FORWARD -j FIRC_POOLREJECT",
+		"6/filter -N FIRC_POOLREJECT", "6/filter -A FORWARD -j FIRC_POOLREJECT",
+	} {
 		if !slices.Contains(r.allLines(), want) {
 			t.Errorf("%q removed", want)
 		}
@@ -436,8 +438,8 @@ func TestSweep_NoIp6tablesBinary(t *testing.T) {
 			t.Fatalf("ip6tables called without binary: %v", c)
 		}
 	}
-	noLineContains(t, r.ipt["4/filter"], "FIRC_POOLREJECT")
-	if !slices.Contains(r.ipt["6/filter"], "-N FIRC_POOLREJECT") {
+	noLineContains(t, r.ipt["4/filter"], "AWGM_CUTOVER_GUARD_FWD")
+	if !slices.Contains(r.ipt["6/filter"], "-N AWGM_CUTOVER_GUARD_FWD") {
 		t.Error("v6 state changed without ip6tables")
 	}
 }
@@ -467,8 +469,8 @@ func TestLegacyLeft_ListsEachLeftover(t *testing.T) {
 		"iptables -t mangle: FEXT_a1b2c3d4",
 		"iptables -t mangle: FEXT_c100d001",
 		"iptables -t mangle: AWGM_CUTOVER_GUARD_PRE",
-		"iptables -t filter: FIRC_POOLREJECT",
-		"ip6tables -t filter: FIRC_POOLREJECT",
+		"iptables -t filter: AWGM_CUTOVER_GUARD_FWD",
+		"ip6tables -t filter: AWGM_CUTOVER_GUARD_FWD",
 		"iptables -t filter: -A OUTPUT " + quicReject,
 		"fwmark 0xf1ec/0xffff lookup 3553",
 		"iif lo lookup 3553",
@@ -480,7 +482,77 @@ func TestLegacyLeft_ListsEachLeftover(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, joined)
 		}
 	}
-	noLineContains(t, left, "FIRC_OUT", "FIRC_MARK", "FIRC_a1b2c3d4S4", "50-awgm-tproxy", "lookup main", "other")
+	noLineContains(t, left, "FIRC_", "50-awgm-tproxy", "lookup main", "other")
+}
+
+func TestIsMissing(t *testing.T) {
+	exit1, exit4 := errors.New("exit status 1"), errors.New("exit status 4")
+	for _, c := range []struct {
+		out  string
+		err  error
+		want bool
+	}{
+		{"iptables: No chain/target/match by that name.", exit1, true},
+		{"iptables: Bad rule (does a matching rule exist in that chain?).", exit1, true},
+		{"ipset v7.11: The set with the given name does not exist", exit1, true},
+		{"RTNETLINK answers: No such file or directory", exit1, true},
+		{"iptables: No chain/target/match by that name.", exit4, false},
+		{"Fatal: can't open lock file /run/xtables.lock: No such file or directory", exit1, false},
+		{"Another app is currently holding the xtables lock: Resource temporarily unavailable; chain does not exist", exit1, false},
+		{"iptables: Bad rule. Permission denied (you must be root)", exit1, false},
+		{"access denied: no such file or directory", exit1, false},
+		{"iptables: Too many links.", exit1, false},
+	} {
+		if got := isMissing(c.out, c.err); got != c.want {
+			t.Errorf("isMissing(%q, %v) = %v, want %v", c.out, c.err, got, c.want)
+		}
+	}
+}
+
+func TestSweep_LockedRemovalIsAnError(t *testing.T) {
+	r, root := dirtyRouter(t)
+	run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "iptables" && slices.Contains(args, "-X") && slices.Contains(args, "FEXT_OUT") {
+			return []byte("iptables: No chain/target/match by that name."), errors.New("exit status 4")
+		}
+		return r.run(ctx, name, args...)
+	}
+	if err := SweepLegacy(context.Background(), run, root); err == nil || !strings.Contains(err.Error(), "FEXT_OUT") {
+		t.Fatalf("want error naming FEXT_OUT, got %v", err)
+	}
+}
+
+func TestSweep_Ip6tablesRead(t *testing.T) {
+	t.Run("table absent is skipped", func(t *testing.T) {
+		r, root := dirtyRouter(t)
+		delete(r.ipt, "6/mangle")
+		if err := SweepLegacy(context.Background(), r.run, root); err != nil {
+			t.Fatalf("SweepLegacy: %v", err)
+		}
+		noLineContains(t, r.ipt["6/filter"], "AWGM_CUTOVER_GUARD")
+		if left := LegacyLeft(context.Background(), r.run, root); len(left) != 0 {
+			t.Fatalf("left: %v", left)
+		}
+	})
+	t.Run("other read failure is reported", func(t *testing.T) {
+		r, root := dirtyRouter(t)
+		run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if strings.HasSuffix(name, "/ip6tables") && slices.Contains(args, "-S") && slices.Contains(args, "mangle") {
+				return fail("ip6tables v1.8.7: can't initialize ip6tables table `mangle': Permission denied (you must be root)")
+			}
+			return r.run(ctx, name, args...)
+		}
+		if err := SweepLegacy(context.Background(), run, root); err == nil || !strings.Contains(err.Error(), "ip6tables") {
+			t.Fatalf("want ip6tables read error, got %v", err)
+		}
+		noLineContains(t, r.ipt["6/filter"], "AWGM_CUTOVER_GUARD")
+		left := LegacyLeft(context.Background(), run, root)
+		if !slices.ContainsFunc(left, func(s string) bool {
+			return strings.HasPrefix(s, "unreadable: ") && strings.Contains(s, "ip6tables -t mangle")
+		}) {
+			t.Fatalf("v6 read failure not reported: %v", left)
+		}
+	})
 }
 
 func TestLegacyLeft_RegularFircdIsNotLegacy(t *testing.T) {

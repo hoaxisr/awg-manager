@@ -38,11 +38,11 @@ var (
 	ip6tablesPaths = []string{"/opt/sbin/ip6tables", "/usr/sbin/ip6tables", "/sbin/ip6tables"}
 )
 
-// isLegacyChain: цепочки FIRC_* принадлежат демону, кроме барьера FIRC_POOLREJECT,
-// который ставила панель.
+// isLegacyChain: цепочки FIRC_* (и FIRC_POOLREJECT тоже) принадлежат демону —
+// их снимает fircd --purge, панель их не трогает (спека п. 8).
 func isLegacyChain(name string) bool {
 	switch name {
-	case "AWGM_CUTOVER_GUARD", "AWGM_CUTOVER_GUARD_PRE", "AWGM_CUTOVER_GUARD_FWD", "FIRC_POOLREJECT":
+	case "AWGM_CUTOVER_GUARD", "AWGM_CUTOVER_GUARD_PRE", "AWGM_CUTOVER_GUARD_FWD":
 		return true
 	}
 	return strings.HasPrefix(name, "FEXT_")
@@ -106,9 +106,9 @@ func parseIptables(out string) (refs [][]string, chains []string) {
 	return refs, chains
 }
 
-// readIptables читает таблицы v4 и, если есть бинарь, v6. Отказ чтения v6 не
-// ошибка: прежний рантайм тоже трогал v6 по возможности (runBestEffortIP6Tables),
-// а таблицы mangle в v6 на части прошивок нет.
+// readIptables читает таблицы v4 и, если есть бинарь, v6. В v6 пропускается
+// только отсутствующая таблица (mangle v6 есть не на всех прошивках); прочие
+// отказы чтения — ошибки, как и в v4.
 func readIptables(ctx context.Context, run Cmd, root string) ([]iptTable, []error) {
 	type src struct {
 		bin    string
@@ -127,7 +127,9 @@ func readIptables(ctx context.Context, run Cmd, root string) ([]iptTable, []erro
 		for _, table := range s.tables {
 			out, err := run(ctx, s.bin, "-w", "-t", table, "-S")
 			if err != nil {
-				if s.bin == "iptables" {
+				absent := errors.Is(err, exec.ErrNotFound) ||
+					strings.Contains(strings.ToLower(string(out)), "table does not exist")
+				if s.bin == "iptables" || !absent {
 					errs = append(errs, cmdErr(s.bin+" -t "+table+" -S", out, err))
 				}
 				continue
@@ -185,7 +187,7 @@ func readCloudIpsets(ctx context.Context, run Cmd) ([]string, error) {
 }
 
 // SweepLegacy снимает всё, что оставил прежний рантайм awgm-route (спека п. 8):
-// хуки, цепочки FEXT_*/AWGM_CUTOVER_GUARD*/FIRC_POOLREJECT с прыжками в них, REJECT
+// хуки, цепочки FEXT_*/AWGM_CUTOVER_GUARD* с прыжками в них, REJECT
 // udp/443 на tunvless+, ip rule и таблицу 3553, ipset FEXT_CLOUD*, файлы состояния.
 // Идемпотентна: снимается только найденное, а исчезнувшее между чтением и
 // снятием ошибкой не считается. Прочие отказы собираются, уборка идёт дальше.
@@ -203,7 +205,7 @@ func SweepLegacy(ctx context.Context, run Cmd, root string) error {
 	for _, t := range tables {
 		ipt := func(op string, args ...string) {
 			full := append([]string{"-w", "-t", t.table, op}, args...)
-			if out, err := run(ctx, t.bin, full...); err != nil && !isMissing(out) {
+			if out, err := run(ctx, t.bin, full...); err != nil && !isMissing(string(out), err) {
 				errs = append(errs, cmdErr(t.bin+" "+strings.Join(full[1:], " "), out, err))
 			}
 		}
@@ -223,7 +225,7 @@ func SweepLegacy(ctx context.Context, run Cmd, root string) error {
 	errs = append(errs, ruleErrs...)
 	for range rules {
 		args := []string{"-4", "rule", "del", "pref", legacyFakeIPPref, "lookup", legacyFakeIPTable}
-		if out, err := run(ctx, "ip", args...); err != nil && !isMissing(out) {
+		if out, err := run(ctx, "ip", args...); err != nil && !isMissing(string(out), err) {
 			errs = append(errs, cmdErr("ip "+strings.Join(args, " "), out, err))
 		}
 	}
@@ -240,7 +242,7 @@ func SweepLegacy(ctx context.Context, run Cmd, root string) error {
 		errs = append(errs, err)
 	}
 	for _, s := range sets {
-		if out, err := run(ctx, "ipset", "destroy", s); err != nil && !isMissing(out) {
+		if out, err := run(ctx, "ipset", "destroy", s); err != nil && !isMissing(string(out), err) {
 			errs = append(errs, cmdErr("ipset destroy "+s, out, err))
 		}
 	}
@@ -292,9 +294,15 @@ func LegacyLeft(ctx context.Context, run Cmd, root string) []string {
 }
 
 // isMissing — «такого нет»: правило, цепочка, ip rule или набор уже сняты.
-// По isMissingIptablesRuleError и isMissingIpsetError из internal/firc.
-func isMissing(out []byte) bool {
-	s := strings.ToLower(string(out))
+// По isMissingIptablesRuleError и isMissingIpsetError из internal/firc: блокировка,
+// нехватка прав и exit status 4 (ресурс занят) «такого нет» не означают никогда.
+func isMissing(out string, err error) bool {
+	s := strings.ToLower(out)
+	if strings.Contains(s, "lock") || strings.Contains(s, "permission") || strings.Contains(s, "denied") ||
+		strings.Contains(s, "resource temporarily unavailable") ||
+		(err != nil && strings.Contains(err.Error(), "exit status 4")) {
+		return false
+	}
 	for _, m := range []string{
 		"no chain/target/match", "does a matching rule exist", "bad rule",
 		"does not exist", "no such file or directory", "no such set",
