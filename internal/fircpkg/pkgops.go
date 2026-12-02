@@ -2,10 +2,13 @@ package fircpkg
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -114,7 +117,13 @@ func (m *Manager) StartUninstall() error {
 		if err := m.needPackage(); err != nil {
 			return err
 		}
-		if m.e.Selected(ctx) {
+		// Не Selected: тот считает нечитаемые настройки «выключено», а удалять
+		// при неизвестном движке нельзя.
+		engine, err := m.e.currentEngine(ctx)
+		if err != nil {
+			return err
+		}
+		if engine == "firc" {
 			return ErrFircActive
 		}
 		return nil
@@ -178,20 +187,29 @@ func (m *Manager) install(ctx context.Context) error {
 	}
 	m.setProgress(.85)
 	if err := m.checkInstalled(ctx); err != nil {
+		// Старая версия стоит, демон остановлен: интерфейс выключается и здесь.
+		if fresh {
+			err = errors.Join(err, m.webUIOff())
+		}
 		return err
 	}
 	if fresh {
-		// Отметка — первой: при сбое правки ниже она лишь заставит панель при
-		// своём удалении «включить» и так включённый интерфейс; обратный
-		// порядок оставил бы выключенный интерфейс без отметки.
-		if err := m.markWebUIOff(true); err != nil {
-			return err
-		}
-		if err := SetWebUIEnabled(m.conf, false); err != nil {
+		if err := m.webUIOff(); err != nil {
 			return err
 		}
 	}
 	return m.startIfSelected(ctx, selected)
+}
+
+// webUIOff выключает веб-интерфейс в firc.conf. Отметка — первой: при сбое
+// правки она лишь заставит панель при своём удалении «включить» и так
+// включённый интерфейс; обратный порядок оставил бы выключенный интерфейс без
+// отметки.
+func (m *Manager) webUIOff() error {
+	if err := m.markWebUIOff(true); err != nil {
+		return err
+	}
+	return SetWebUIEnabled(m.conf, false)
 }
 
 // upgrade: prerm пакета останавливает демон, postinst запускает, если нет метки.
@@ -254,7 +272,15 @@ func opkgErr(what, out string, err error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("opkg %s: %w: %.2048s", what, err, out)
+	return fmt.Errorf("opkg %s: %w: %s", what, err, clip(out, 2048))
+}
+
+// clip — не длиннее n байт, без разрезанного символа UTF-8.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "")
 }
 
 func (o opkgCLI) Update(ctx context.Context) error { return opkg.Update(ctx, o.bin) }
@@ -275,12 +301,19 @@ func (o opkgCLI) Remove(ctx context.Context, name string) error {
 }
 
 // Download — opkg download; если не вышло (команды может не быть в сборке
-// opkg), файл берётся из фидов по Filename из opkg info.
+// opkg), файл берётся из фидов по Filename из opkg info и сверяется с SHA256sum
+// и Size той же записи. Не прошедший сверку файл удаляется, пробуется
+// следующий фид. Версия, которую не прочесть, — ошибка, файл удаляется.
+// Уборка каталога dir после установки — за вызывающим.
 func (o opkgCLI) Download(ctx context.Context, name, dir string) (string, string, error) {
 	path, err := opkg.Download(ctx, o.bin, name, dir)
 	if err == nil {
 		v, verr := versionFromFilename(name, filepath.Base(path))
-		return path, v, verr
+		if verr != nil {
+			_ = os.Remove(path)
+			return "", "", verr
+		}
+		return path, v, nil
 	}
 	path, v, ferr := o.downloadByFilename(ctx, name, dir)
 	if ferr != nil {
@@ -303,12 +336,25 @@ func versionFromFilename(name, file string) (string, error) {
 func (o opkgCLI) downloadByFilename(ctx context.Context, name, dir string) (string, string, error) {
 	out, err := o.run(ctx, o.bin, "info", name)
 	if err != nil {
-		return "", "", fmt.Errorf("opkg info %s: %w: %.512s", name, err, out)
+		return "", "", fmt.Errorf("opkg info %s: %w: %s", name, err, clip(string(out), 512))
 	}
-	file, version := newestRecord(string(out), name)
+	rec := newestRecord(string(out), name)
+	file, version, sum := rec["Filename"], rec["Version"], strings.ToLower(rec["SHA256sum"])
 	// Имя файла приходит из фида: путь в нём вывел бы запись из dir.
 	if file == "" || filepath.Base(file) != file || !strings.HasPrefix(file, name+"_") || !strings.HasSuffix(file, ".ipk") {
 		return "", "", fmt.Errorf("opkg info %s: нет годного Filename (%q)", name, file)
+	}
+	if version == "" {
+		return "", "", fmt.Errorf("opkg info %s: нет Version", name)
+	}
+	if sum == "" {
+		return "", "", fmt.Errorf("opkg info %s: нет SHA256sum", name)
+	}
+	size := int64(-1)
+	if rec["Size"] != "" {
+		if size, err = strconv.ParseInt(rec["Size"], 10, 64); err != nil {
+			return "", "", fmt.Errorf("opkg info %s: Size %q: %w", name, rec["Size"], err)
+		}
 	}
 	feeds, err := o.feeds()
 	if err != nil {
@@ -325,17 +371,36 @@ func (o opkgCLI) downloadByFilename(ctx context.Context, name, dir string) (stri
 	for _, feed := range feeds {
 		url := strings.TrimRight(feed, "/") + "/" + file
 		out, err := o.run(ctx, "wget", "-q", "-O", dst, url)
-		if err == nil {
+		if err != nil {
+			err = fmt.Errorf("%w: %s", err, clip(string(out), 256))
+		} else if err = checkFile(dst, sum, size); err == nil {
 			return dst, version, nil
 		}
 		_ = os.Remove(dst)
-		errs = append(errs, fmt.Errorf("%s: %w: %.256s", url, err, out))
+		errs = append(errs, fmt.Errorf("%s: %w", url, err))
 	}
 	return "", "", errors.Join(errs...)
 }
 
-// newestRecord — Filename и Version самой новой записи пакета в выводе opkg info.
-func newestRecord(info, name string) (file, version string) {
+// checkFile — файл совпадает с записью фида по SHA256 и, если size >= 0, по размеру.
+func checkFile(path, sum string, size int64) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if size >= 0 && int64(len(raw)) != size {
+		return fmt.Errorf("размер %d, в фиде %d", len(raw), size)
+	}
+	h := sha256.Sum256(raw)
+	if got := hex.EncodeToString(h[:]); got != sum {
+		return fmt.Errorf("SHA256 %s, в фиде %s", got, sum)
+	}
+	return nil
+}
+
+// newestRecord — поля самой новой записи пакета с Filename в выводе opkg info.
+func newestRecord(info, name string) map[string]string {
+	var best map[string]string
 	for _, block := range strings.Split(strings.ReplaceAll(info, "\r\n", "\n"), "\n\n") {
 		fields := map[string]string{}
 		for _, line := range strings.Split(block, "\n") {
@@ -346,11 +411,11 @@ func newestRecord(info, name string) (file, version string) {
 		if fields["Package"] != name || fields["Filename"] == "" {
 			continue
 		}
-		if file == "" || compareVersions(fields["Version"], version) > 0 {
-			file, version = fields["Filename"], fields["Version"]
+		if best == nil || compareVersions(fields["Version"], best["Version"]) > 0 {
+			best = fields
 		}
 	}
-	return file, version
+	return best
 }
 
 // feeds — адреса фидов из /opt/etc/opkg.conf и /opt/etc/opkg/*.conf по порядку.

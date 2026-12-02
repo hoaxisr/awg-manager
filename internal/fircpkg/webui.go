@@ -219,8 +219,9 @@ func blockOf(lines []string, i, indent int) (end, child int) {
 
 // SetWebUI включает или выключает веб-интерфейс firc: останавливает работающий
 // демон, правит строку и запускает его снова — даже при сбое правки, чтобы
-// маршрутизация не осталась лежать. Включение снимает отметку «веб-интерфейс
-// выключила панель»: дальше это выбор человека.
+// маршрутизация не осталась лежать. Выключение ставит отметку «веб-интерфейс
+// выключила панель» (при удалении панели интерфейс включается обратно, п. 8
+// спеки), включение её снимает.
 func (m *Manager) SetWebUI(ctx context.Context, on bool) error {
 	unlock, ok := m.e.TryLock()
 	if !ok {
@@ -236,7 +237,15 @@ func (m *Manager) SetWebUI(ctx context.Context, on bool) error {
 			return err
 		}
 	}
-	err := SetWebUIEnabled(m.conf, on)
+	// Выключение отмечается первым (см. webUIOff), включение снимает отметку
+	// после правки.
+	var err error
+	if !on {
+		err = m.markWebUIOff(true)
+	}
+	if err == nil {
+		err = SetWebUIEnabled(m.conf, on)
+	}
 	if err == nil && on {
 		err = m.markWebUIOff(false)
 	}

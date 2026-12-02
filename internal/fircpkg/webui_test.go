@@ -187,15 +187,15 @@ func TestSetWebUI_StopsEditsStartsOnlyIfWasRunning(t *testing.T) {
 			if on, _, _ := WebUIEnabled(h.conf); on {
 				t.Fatal("web UI still enabled")
 			}
-			if len(h.marks) != 0 {
-				t.Errorf("marks on turning off = %v", h.marks)
+			if !slices.Equal(h.marks, []bool{true}) {
+				t.Errorf("marks on turning off = %v, want [true]", h.marks)
 			}
 			h.onStop = nil
 			if err := m.SetWebUI(context.Background(), true); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(h.marks, []bool{false}) {
-				t.Errorf("marks = %v, want [false]", h.marks)
+			if !slices.Equal(h.marks, []bool{true, false}) {
+				t.Errorf("marks = %v, want [true false]", h.marks)
 			}
 		})
 	}
@@ -210,6 +210,15 @@ func TestSetWebUI_EditFailureStillRestarts(t *testing.T) {
 	}
 	if !slices.Equal(h.calls, []string{"stop", "start"}) {
 		t.Fatalf("calls = %v", h.calls)
+	}
+}
+
+func TestClip_KeepsValidUTF8(t *testing.T) {
+	if got := clip("abж", 3); got != "ab" {
+		t.Fatalf("clip = %q", got)
+	}
+	if got := clip("abc", 5); got != "abc" {
+		t.Fatalf("clip = %q", got)
 	}
 }
 

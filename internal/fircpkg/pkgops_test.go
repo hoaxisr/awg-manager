@@ -2,6 +2,8 @@ package fircpkg
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,6 +20,7 @@ type opsHost struct {
 	root, conf string
 	engine     *Engine
 	engineName string
+	engineErr  error
 
 	running, autostart bool
 	installVersion     string
@@ -42,7 +45,7 @@ func newOpsHost(t *testing.T, s State) *opsHost {
 		finished:       make(chan struct{}, 4),
 	}
 	h.engine = NewEngine(NewDetector(root), h, Hooks{
-		GetCurrentEngine: func(context.Context) (string, error) { return h.engineName, nil },
+		GetCurrentEngine: func(context.Context) (string, error) { return h.engineName, h.engineErr },
 	})
 	return h
 }
@@ -290,6 +293,10 @@ func TestInstall_VersionBelowMinReportsUnsupportedAndStaysDown(t *testing.T) {
 	if info := detect(t, h.root); info.State != StateUnsupported {
 		t.Fatalf("state = %v", info.State)
 	}
+	// Первая установка: веб-интерфейс выключен и при отказе по версии.
+	if on, _, err := WebUIEnabled(h.conf); err != nil || on || !slices.Equal(h.marks, []bool{true}) {
+		t.Fatalf("web UI on=%v err=%v marks=%v", on, err, h.marks)
+	}
 }
 
 func TestUpgrade_SyncsFlagToEngineStateFirst(t *testing.T) {
@@ -336,6 +343,18 @@ func TestUninstall_RefusedWhileEnabled(t *testing.T) {
 		t.Fatal("lock held after refusal")
 	}
 	unlock()
+}
+
+func TestUninstall_RefusedWhenEngineUnknown(t *testing.T) {
+	h := newOpsHost(t, StateReady)
+	h.engineErr = errors.New("settings unreadable")
+	m := h.manager()
+	if err := m.StartUninstall(); err == nil || !strings.Contains(err.Error(), "settings unreadable") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(h.calls) != 0 || m.Status().Busy {
+		t.Fatalf("calls = %v status = %+v", h.calls, m.Status())
+	}
 }
 
 func TestUninstall_KeepsConfigs(t *testing.T) {
@@ -468,11 +487,13 @@ func TestOpkgDownload_FallbackByFilename(t *testing.T) {
 		switch {
 		case name == bin && slices.Equal(args, []string{"info", "firc"}):
 			return []byte("Package: firc\nVersion: 0.8.9-1\nFilename: firc_0.8.9-1_mipsel-3.4.ipk\n\n" +
-				"Package: firc\nVersion: 0.9.0-1\nFilename: firc_0.9.0-1_mipsel-3.4.ipk\n"), nil
+				"Package: firc\nVersion: 0.9.0-1\nFilename: firc_0.9.0-1_mipsel-3.4.ipk\n" +
+				"Size: 3\nSHA256sum: " + sumOf("ipk") + "\n"), nil
 		case name == "wget" && strings.HasPrefix(args[len(args)-1], "http://repo.hoaxisr.ru/"):
 			return nil, os.WriteFile(args[2], []byte("ipk"), 0o644)
 		case name == "wget":
-			return []byte("404"), errors.New("exit 1")
+			// Другой файл под тем же именем: сумма не сойдётся.
+			return nil, os.WriteFile(args[2], []byte("xyz"), 0o644)
 		}
 		t.Fatalf("unexpected %s %v", name, args)
 		return nil, nil
@@ -488,6 +509,47 @@ func TestOpkgDownload_FallbackByFilename(t *testing.T) {
 	}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("calls = %q", calls)
+	}
+}
+
+func sumOf(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+// Файл без суммы в записи или с несошедшейся суммой не принимается и не остаётся в dir.
+func TestOpkgDownload_FallbackChecksSum(t *testing.T) {
+	for name, extra := range map[string]string{
+		"no sum":     "Size: 3\n",
+		"wrong sum":  "Size: 3\nSHA256sum: " + sumOf("other") + "\n",
+		"wrong size": "Size: 4\nSHA256sum: " + sumOf("ipk") + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, root, "opt/etc/opkg.conf", "src/gz a http://a.invalid\nsrc/gz b http://b.invalid\n")
+			dir := t.TempDir()
+			wgets := 0
+			run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "wget" {
+					wgets++
+					return nil, os.WriteFile(args[2], []byte("ipk"), 0o644)
+				}
+				return []byte("Package: firc\nVersion: 1\nFilename: firc_1_all.ipk\n" + extra), nil
+			}
+			if _, _, err := NewOpkg(root, fakeOpkgBin(t, true), run).Download(context.Background(), "firc", dir); err == nil {
+				t.Fatal("want error")
+			}
+			if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+				t.Fatalf("left in dir: %v", ents)
+			}
+			want := 2 // каждый фид
+			if name == "no sum" {
+				want = 0 // сверять не с чем — не качаем
+			}
+			if wgets != want {
+				t.Fatalf("wgets = %d, want %d", wgets, want)
+			}
+		})
 	}
 }
 
