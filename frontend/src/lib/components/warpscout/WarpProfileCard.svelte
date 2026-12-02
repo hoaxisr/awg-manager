@@ -17,8 +17,6 @@
 		watch?: WarpWatchStatus;
 		stats?: WarpProfileStats;
 		idPrefix: string;
-		hasProtonFree?: boolean;
-		protonCustomCount?: number;
 		onenable: (on: boolean) => void;
 		ondelete: () => void;
 		onresetstats?: () => void;
@@ -31,8 +29,6 @@
 		watch,
 		stats,
 		idPrefix,
-		hasProtonFree = false,
-		protonCustomCount = 0,
 		onenable,
 		ondelete,
 		onresetstats,
@@ -52,7 +48,6 @@
 	const trace = $derived(watch?.trace);
 	const ep = $derived(watch?.endpoint || tgt?.endpoint || stats?.currentEndpoint || '');
 	const sameTargetName = $derived(!!tgt && !!profile.name && profile.name.trim() === tgt.name.trim());
-	const isProtonProfile = $derived(profile.provider === 'proton' || Boolean(tgt?.isProton && !tgt.isWarp));
 	const ledTone = $derived(!profile.enabled ? 'muted' : view.tone);
 	const hasStats = $derived(!!stats && (stats.checksTotal > 0 || stats.swapsOk > 0 || stats.swapsFail > 0));
 </script>
@@ -64,13 +59,6 @@
 			<div class="tel-title-line">
 				<span class="led {ledTone}" class:pulse={profile.enabled && view.tone === 'ok'} title={view.label}></span>
 				<span class="prof-name">{profile.name || m.warpscout_unnamed()}</span>
-				{#if isProtonProfile}
-					<Badge variant="info" size="xs">
-						{profile.protonSource === 'custom'
-							? m.warpscout_proton_badge_custom()
-							: m.warpscout_proton_badge()}
-					</Badge>
-				{/if}
 
 				{#if tgt}
 					{#if sameTargetName}
@@ -106,7 +94,7 @@
 						<span class="live-colo mono">
 							{trace.colo || '—'}
 							{#if trace.loc}· {countryFlag(trace.loc)} {trace.loc}{/if}
-							{#if trace.warp && !isProtonProfile}· warp={trace.warp}{/if}
+							{#if trace.warp}· warp={trace.warp}{/if}
 						</span>
 					</div>
 				{:else if profile.enabled || watch}
@@ -190,7 +178,7 @@
 	{/if}
 
 	{#if expanded}
-		<WarpProfileEditor bind:profile {targets} {idPrefix} {hasProtonFree} {protonCustomCount} />
+		<WarpProfileEditor bind:profile {targets} {idPrefix} />
 	{/if}
 </div>
 

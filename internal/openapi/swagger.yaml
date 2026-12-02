@@ -24152,23 +24152,6 @@ paths:
       summary: Clear WARP autopilot swap history
       tags:
       - warpscout
-  /warpscout/proton/apply:
-    post:
-      consumes:
-      - application/json
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            additionalProperties: true
-            type: object
-      security:
-      - CookieAuth: []
-      summary: Create or switch ProtonVPN tunnel server
-      tags:
-      - warpscout
   /warpscout/proton/connect:
     post:
       consumes:
@@ -24183,58 +24166,7 @@ paths:
             type: object
       security:
       - CookieAuth: []
-      summary: Connect ProtonVPN Free session and fetch servers
-      tags:
-      - warpscout
-  /warpscout/proton/custom/delete:
-    post:
-      consumes:
-      - application/json
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            additionalProperties: true
-            type: object
-      security:
-      - CookieAuth: []
-      summary: Delete personal ProtonVPN .conf config
-      tags:
-      - warpscout
-  /warpscout/proton/custom/import:
-    post:
-      consumes:
-      - application/json
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            additionalProperties: true
-            type: object
-      security:
-      - CookieAuth: []
-      summary: Import personal ProtonVPN .conf configs
-      tags:
-      - warpscout
-  /warpscout/proton/custom/update:
-    post:
-      consumes:
-      - application/json
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            additionalProperties: true
-            type: object
-      security:
-      - CookieAuth: []
-      summary: Update personal ProtonVPN .conf config metadata
+      summary: Connect ProtonVPN Free
       tags:
       - warpscout
   /warpscout/proton/delete:
@@ -24249,10 +24181,10 @@ paths:
             type: object
       security:
       - CookieAuth: []
-      summary: Delete ProtonVPN account and cached servers
+      summary: Delete ProtonVPN account
       tags:
       - warpscout
-  /warpscout/proton/export:
+  /warpscout/proton/import:
     post:
       consumes:
       - application/json
@@ -24266,7 +24198,7 @@ paths:
             type: object
       security:
       - CookieAuth: []
-      summary: Export ProtonVPN server .conf
+      summary: Import own ProtonVPN configs
       tags:
       - warpscout
   /warpscout/proton/ping:
@@ -24283,10 +24215,10 @@ paths:
             type: object
       security:
       - CookieAuth: []
-      summary: Ping cached ProtonVPN servers via ICMP
+      summary: Ping ProtonVPN servers
       tags:
       - warpscout
-  /warpscout/proton/reissue:
+  /warpscout/proton/refresh:
     post:
       consumes:
       - application/json
@@ -24300,24 +24232,7 @@ paths:
             type: object
       security:
       - CookieAuth: []
-      summary: Reissue ProtonVPN Free keys and certificate
-      tags:
-      - warpscout
-  /warpscout/proton/servers:
-    post:
-      consumes:
-      - application/json
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            additionalProperties: true
-            type: object
-      security:
-      - CookieAuth: []
-      summary: Refresh ProtonVPN Free server list
+      summary: Refresh ProtonVPN servers and certificate
       tags:
       - warpscout
   /warpscout/scan/start:

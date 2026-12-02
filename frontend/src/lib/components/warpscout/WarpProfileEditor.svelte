@@ -1,32 +1,18 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { Dropdown, SegmentedControl } from '$lib/components/ui';
-	import RichText from '$lib/components/ui/RichText.svelte';
-	import type { DropdownOption, SegmentedOption } from '$lib/components/ui';
-	import type { ProtonSource, WarpProfile, WarpTargetMode, WarpTunnelRef } from '$lib/types/warpscout';
+	import { Dropdown } from '$lib/components/ui';
+	import type { DropdownOption } from '$lib/components/ui';
+	import type { WarpProfile, WarpTargetMode, WarpTunnelRef } from '$lib/types/warpscout';
 	import WarpFiltersEditor from './WarpFiltersEditor.svelte';
-	import { LIMITS, modeLabel, targetKey, targetOptionDescription, targetSelectableFor } from './warpscoutUi';
+	import { LIMITS, modeLabel, profileTargetDescription, profileTargetSelectable, targetKey } from './warpscoutUi';
 
 	interface Props {
 		profile: WarpProfile;
 		targets: WarpTunnelRef[];
 		idPrefix: string;
-		hasProtonFree?: boolean;
-		protonCustomCount?: number;
 	}
 
-	let {
-		profile = $bindable(),
-		targets,
-		idPrefix,
-		hasProtonFree = false,
-		protonCustomCount = 0,
-	}: Props = $props();
-
-	const protonSourceOptions = $derived<SegmentedOption<ProtonSource>[]>([
-		{ value: 'free', label: m.warpscout_proton_source_free() },
-		{ value: 'custom', label: m.warpscout_proton_source_custom() },
-	]);
+	let { profile = $bindable(), targets, idPrefix }: Props = $props();
 
 	const MODE_ORDER: WarpTargetMode[] = ['kernel', 'native', 'system'];
 
@@ -37,8 +23,8 @@
 		const opts: DropdownOption[] = sorted.map((t) => ({
 			value: targetKey(t.mode, t.id),
 			label: `${t.name}${t.iface && t.iface !== t.name ? ` (${t.iface})` : ''}`,
-			description: targetOptionDescription(t, 'any'),
-			disabled: !targetSelectableFor(t, 'any'),
+			description: profileTargetDescription(t),
+			disabled: !profileTargetSelectable(t),
 			group: modeLabel(t.mode),
 		}));
 		if (profile.targetId && !targets.some((t) => t.mode === profile.targetMode && t.id === profile.targetId)) {
@@ -55,33 +41,13 @@
 	function setTarget(key: string): void {
 		const ix = key.indexOf(':');
 		if (ix <= 0) return;
-		const nextMode = key.slice(0, ix) as WarpTargetMode;
-		const nextId = key.slice(ix + 1);
-		profile.targetMode = nextMode;
-		profile.targetId = nextId;
-		const picked = targets.find((t) => t.mode === nextMode && t.id === nextId);
-		if (picked?.isProton && !picked.isWarp) {
-			profile.provider = 'proton';
-			if (!profile.protonSource) {
-				profile.protonSource = protonCustomCount > 0 && !hasProtonFree ? 'custom' : 'free';
-			}
-			profile.filters.excludeColos = [];
-		} else {
-			delete profile.provider;
-			delete profile.protonSource;
-			profile.filters.ports = [];
-		}
+		profile.targetMode = key.slice(0, ix) as WarpTargetMode;
+		profile.targetId = key.slice(ix + 1);
+		// Тип профиля — по туннелю: у ProtonVPN автопилот меняет сервер, а не узел WARP.
+		const t = targets.find((x) => x.mode === profile.targetMode && x.id === profile.targetId);
+		if (t?.isProton) profile.provider = 'proton';
+		else delete profile.provider;
 	}
-	const selectedTarget = $derived(
-		targets.find(
-			(t) =>
-				targetKey(t.mode, t.id) ===
-				(profile.targetId ? targetKey(profile.targetMode, profile.targetId) : ''),
-		),
-	);
-	const isProtonProfile = $derived(
-		profile.provider === 'proton' || Boolean(selectedTarget?.isProton && !selectedTarget?.isWarp),
-	);
 </script>
 
 <div class="editor-drawer">
@@ -138,40 +104,8 @@
 		</label>
 	</div>
 
-	{#if isProtonProfile}
-		<div class="proton-source-box">
-			<div class="proton-source-head">
-				<span class="proton-source-label">{m.warpscout_proton_source_label()}</span>
-				<SegmentedControl
-					value={profile.protonSource || 'free'}
-					options={protonSourceOptions}
-					ariaLabel={m.warpscout_proton_source_label()}
-					onchange={(v) => {
-						if (selectedTarget?.isProton && !selectedTarget?.isWarp) {
-							profile.provider = 'proton';
-						}
-						profile.protonSource = v;
-					}}
-				/>
-			</div>
-			<p class="proton-source-hint">
-				{#if (profile.protonSource || 'free') === 'custom'}
-					{#if protonCustomCount > 0}
-						<RichText text={m.warpscout_proton_source_hint_custom_loaded({ count: protonCustomCount })} />
-					{:else}
-						{m.warpscout_proton_source_hint_custom_empty()}
-					{/if}
-				{:else if !hasProtonFree}
-					{m.warpscout_proton_source_hint_free_missing()}
-				{:else}
-					{m.warpscout_proton_source_hint_free_ok()}
-				{/if}
-			</p>
-		</div>
-	{/if}
-
 	<div class="editor-filters">
-		<WarpFiltersEditor bind:filters={profile.filters} {idPrefix} />
+		<WarpFiltersEditor bind:filters={profile.filters} {idPrefix} proton={profile.provider === 'proton'} />
 	</div>
 </div>
 
@@ -228,32 +162,5 @@
 		.target-col {
 			grid-column: 1 / -1;
 		}
-	}
-	.proton-source-box {
-		display: flex;
-		flex-direction: column;
-		gap: 0.35rem;
-		padding: 0.45rem 0.6rem;
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		background: var(--color-bg-primary);
-	}
-	.proton-source-head {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.5rem;
-		flex-wrap: wrap;
-	}
-	.proton-source-label {
-		font-size: 0.74rem;
-		font-weight: 500;
-		color: var(--color-text-secondary);
-	}
-	.proton-source-hint {
-		margin: 0;
-		font-size: 0.72rem;
-		line-height: 1.35;
-		color: var(--color-text-muted);
 	}
 </style>

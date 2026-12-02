@@ -299,17 +299,4 @@ func TestSyncPeer_DifferentPreviousKey_RemovesOldPeer(t *testing.T) {
 		t.Errorf("expected peer-no BEFORE peer-add in batch (noIdx=%d, addIdx=%d):\n%s",
 			noIdx, addIdx, body)
 	}
-	if strings.Contains(body, `"via":""`) || !strings.Contains(body, `"connect":true`) {
-		t.Errorf("direct peer replace must emit connect:true instead of empty via:\n%s", body)
-	}
-
-	// With explicit ISPInterface, connect restore must emit {"via":"PPPoE0"}.
-	cs.bodies = nil
-	stored.ISPInterface = "PPPoE0"
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, oldKey); err != nil {
-		t.Fatalf("SyncPeer via PPPoE0: %v", err)
-	}
-	if len(cs.bodies) != 1 || !strings.Contains(cs.bodies[0], `"connect":{"via":"PPPoE0"}`) {
-		t.Errorf("expected connect via PPPoE0 in batch, got %v", cs.bodies)
-	}
 }

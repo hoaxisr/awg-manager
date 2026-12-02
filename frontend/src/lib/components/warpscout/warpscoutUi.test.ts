@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { locale } from '$lib/i18n';
 import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef } from '$lib/types/warpscout';
 import {
 	LIMITS,
@@ -9,8 +8,6 @@ import {
 	buildSparkBars,
 	canApplyFindJunk,
 	countryFlag,
-	countryName,
-	countryNameRu,
 	defaultFilters,
 	findJunkSummaryText,
 	findTunnelIpv4Conflict,
@@ -27,7 +24,6 @@ import {
 	latencyTone,
 	parseGoTime,
 	parseTunnelIpv4,
-	protonLoadTone,
 	resolveSelectedJunkAttempt,
 	routeChipText,
 	routeDisplayLabel,
@@ -40,9 +36,7 @@ import {
 	sortHits,
 	suggestFreeTunnelIpv4,
 	syncDraft,
-	targetDisabledReason,
 	targetSelectable,
-	targetSelectableFor,
 	topColos,
 	warpErrorMessage,
 	watchStateView,
@@ -597,93 +591,5 @@ describe('warpscoutUi', () => {
 		expect(sectionEqual(def, config({ autoRename: true }), 'profiles')).toBe(true);
 		expect(sectionEqual(def, off, 'profiles')).toBe(false);
 		expect(withSection(def, off, 'profiles').autoRename).toBe(false);
-	});
-
-	it('supports ProtonVPN targets, load tones, country names and provider normalization', () => {
-		const base = { mode: 'native' as const, id: 'p1', name: 'Proton NL', iface: 'nwg4', endpoint: '', running: true };
-		const protonRef = { ...base, isWarp: false, isProton: true, protected: false };
-		const warpRef = { ...base, isWarp: true, isProton: false, protected: false };
-		const otherRef = { ...base, isWarp: false, isProton: false, protected: false };
-
-		expect(targetSelectableFor(protonRef, 'proton')).toBe(true);
-		expect(targetSelectableFor(protonRef, 'any')).toBe(true);
-		expect(targetSelectableFor(protonRef, 'warp')).toBe(false);
-		expect(targetSelectableFor(warpRef, 'proton')).toBe(false);
-		expect(targetSelectableFor(otherRef, 'any')).toBe(false);
-		expect(targetDisabledReason(warpRef, 'proton')).toContain('Proton');
-
-		expect(protonLoadTone(20)).toBe('ok');
-		expect(protonLoadTone(60)).toBe('slow');
-		expect(protonLoadTone(90)).toBe('fail');
-		expect(countryNameRu('NL')).toBe('Нидерланды');
-		expect(watchStateView('not_proton').tone).toBe('err');
-
-		const noAcct = Object.assign(new Error(''), { code: 'PROTON_NO_ACCOUNT' });
-		expect(warpErrorMessage(noAcct)).toContain('ProtonVPN');
-
-		const pCfg = config({ profiles: [profile('p1', { provider: 'proton' })] });
-		expect(sanitizeConfig(pCfg).profiles[0].provider).toBe('proton');
-		expect(sectionEqual(pCfg, config({ profiles: [profile('p1')] }), 'profiles')).toBe(false);
-
-		// Property insertion-order invariance for provider after delete + re-set
-		const pReordered = structuredClone(pCfg);
-		delete pReordered.profiles[0].provider;
-		pReordered.profiles[0].provider = 'proton';
-		expect(sectionEqual(pCfg, pReordered, 'profiles')).toBe(true);
-	});
-
-	it('normalizes protonSource and tracks provider/protonSource dirty state cleanly', () => {
-		const pCfg = config({
-			profiles: [profile('p', { provider: 'proton', protonSource: 'custom' })],
-		});
-		expect(sanitizeConfig(pCfg).profiles[0].protonSource).toBe('custom');
-
-		const pDefaultProton = config({
-			profiles: [profile('p', { provider: 'proton' })],
-		});
-		expect(sanitizeConfig(pDefaultProton).profiles[0].protonSource).toBeUndefined();
-		expect(sectionEqual(pCfg, pDefaultProton, 'profiles')).toBe(false);
-
-		const warpWithLeftover = config({
-			profiles: [profile('w', { protonSource: 'custom' })],
-		});
-		expect(sanitizeConfig(warpWithLeftover).profiles[0].protonSource).toBeUndefined();
-		const noCustomErr = Object.assign(new Error(''), { code: 'PROTON_NO_CUSTOM_CONFIGS' });
-		expect(warpErrorMessage(noCustomErr)).toContain('.conf');
-
-		// Property insertion-order invariance for provider after delete + re-set
-		const pReordered = structuredClone(pCfg);
-		delete pReordered.profiles[0].provider;
-		pReordered.profiles[0].provider = 'proton';
-		expect(sectionEqual(pCfg, pReordered, 'profiles')).toBe(true);
-	});
-
-	it('localizes ProtonVPN states, errors and country names on locale switch', () => {
-		try {
-			expect(countryName('NL')).toBe('Нидерланды');
-			expect(watchStateView('not_proton').label).toBe('Не ProtonVPN');
-
-			locale.set('en');
-			expect(countryName('NL')).toBe('Netherlands');
-			expect(countryName('JP')).toBe('Japan');
-			expect(watchStateView('not_proton').label).toBe('Not ProtonVPN');
-			const noAcct = Object.assign(new Error(''), { code: 'PROTON_NO_ACCOUNT' });
-			expect(warpErrorMessage(noAcct)).toBe('ProtonVPN account is not connected');
-			const warpRef = {
-				mode: 'native' as const,
-				id: 'w1',
-				name: 'WARP',
-				iface: 'nwg1',
-				endpoint: '',
-				running: true,
-				isWarp: true,
-				isProton: false,
-				protected: false,
-			};
-			expect(targetDisabledReason(warpRef, 'proton')).toBe('not ProtonVPN');
-		} finally {
-			locale.set('ru');
-			localStorage.clear();
-		}
 	});
 });

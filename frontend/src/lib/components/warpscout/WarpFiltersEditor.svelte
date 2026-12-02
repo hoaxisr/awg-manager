@@ -11,6 +11,8 @@
 		filters: WarpFilters;
 		disabled?: boolean;
 		hideProtocol?: boolean;
+		/** Профиль ProtonVPN: колокейшны, протокол и Telegram к нему не относятся. */
+		proton?: boolean;
 		idPrefix: string;
 		actions?: Snippet;
 	}
@@ -19,6 +21,7 @@
 		filters = $bindable(),
 		disabled = false,
 		hideProtocol = false,
+		proton = false,
 		idPrefix,
 		actions,
 	}: Props = $props();
@@ -30,8 +33,8 @@
 </script>
 
 <div class="filters-root">
-	<div class="filters-grid" class:no-proto={hideProtocol}>
-		{#if !hideProtocol}
+	<div class="filters-grid" class:no-proto={hideProtocol || proton}>
+		{#if !hideProtocol && !proton}
 			<div class="field field-proto">
 				<div class="field-head">
 					<span class="ws-label">{m.warpscout_proto_label()}</span>
@@ -48,19 +51,21 @@
 			</div>
 		{/if}
 
-		<div class="field field-iata">
-			<ChipCodesEditor
-				label={m.warpscout_exclude_colos()}
-				values={filters.excludeColos ?? []}
-				codeLength={3}
-				quick={QUICK_COLOS}
-				placeholder={m.warpscout_iata_placeholder()}
-				emptyLabel={m.warpscout_empty_none()}
-				ariaLabel={m.warpscout_exclude_colos_aria()}
-				{disabled}
-				onchange={(next) => (filters.excludeColos = next)}
-			/>
-		</div>
+		{#if !proton}
+			<div class="field field-iata">
+				<ChipCodesEditor
+					label={m.warpscout_exclude_colos()}
+					values={filters.excludeColos ?? []}
+					codeLength={3}
+					quick={QUICK_COLOS}
+					placeholder={m.warpscout_iata_placeholder()}
+					emptyLabel={m.warpscout_empty_none()}
+					ariaLabel={m.warpscout_exclude_colos_aria()}
+					{disabled}
+					onchange={(next) => (filters.excludeColos = next)}
+				/>
+			</div>
+		{/if}
 
 		<div class="field field-iso">
 			<ChipCodesEditor
@@ -97,13 +102,15 @@
 	</div>
 
 	<div class="filters-bar">
-		<Toggle
-			checked={filters.requireTelegram}
-			size="sm"
-			label={m.warpscout_require_tg()}
-			{disabled}
-			onchange={(v) => (filters.requireTelegram = v)}
-		/>
+		{#if !proton}
+			<Toggle
+				checked={filters.requireTelegram}
+				size="sm"
+				label={m.warpscout_require_tg()}
+				{disabled}
+				onchange={(v) => (filters.requireTelegram = v)}
+			/>
+		{/if}
 		{#if actions}
 			<div class="bar-actions">
 				{@render actions()}

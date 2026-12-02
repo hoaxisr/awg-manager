@@ -14,37 +14,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/warpscout"
 )
 
-func matchProtonTunnel(store *warpscout.Store, mode warpscout.TargetMode, id, localPubKey, addrV4 string) (bool, string, string) {
-	if store == nil {
-		return false, "", ""
-	}
-	if rec, ok := store.FindProtonTunnel(mode, id); ok {
-		if rec.PublicKey != "" && localPubKey != "" && rec.PublicKey != localPubKey {
-			return false, "", ""
-		}
-		if rec.Source == warpscout.ProtonSourceCustom || rec.CustomConfigID != "" {
-			if cc, ok2 := store.FindProtonCustomConfig(rec.CustomConfigID); ok2 && addrV4 != "" {
-				wantIP, _, _ := strings.Cut(cc.AddressV4, "/")
-				if wantIP != "" && wantIP != addrV4 {
-					return false, "", ""
-				}
-			}
-			return true, rec.ServerName, rec.ExitCountry
-		}
-		if mode != warpscout.TargetSystem && addrV4 != warpscout.ProtonDefaultIPv4 {
-			return false, "", ""
-		}
-		return true, rec.ServerName, rec.ExitCountry
-	}
-	if cc, ok := store.FindProtonCustomByKeyAndAddress(localPubKey, addrV4); ok {
-		return true, cc.DisplayServerName(), cc.ExitCountry
-	}
-	if pa := store.ProtonAccount(); pa != nil && pa.PublicKey != "" && localPubKey == pa.PublicKey && addrV4 == warpscout.ProtonDefaultIPv4 {
-		return true, "", ""
-	}
-	return false, "", ""
-}
-
 func kmodVersionAtLeast(ver string, wantMaj, wantMin int) bool {
 	s := strings.TrimSpace(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ver)), "v"))
 	if s == "" {
@@ -115,39 +84,26 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 		Tunnels:             h.tunnelsHandler,
 		SupportsASC3:        ndmsinfo.SupportsWireguardASC3,
 		SupportsKernelAWG31: supportsKernelAWG31,
-		ProtonLookup: func(mode warpscout.TargetMode, id, localPubKey, addrV4 string) (bool, string, string) {
-			return matchProtonTunnel(store, mode, id, localPubKey, addrV4)
+		ProtonKey: func() string {
+			if a := store.Proton(); a != nil {
+				return a.PublicKey
+			}
+			return ""
 		},
 	}
-	if h.tunnelsHandler != nil {
-		h.tunnelsHandler.SetProtonPurge(func(backend, id string) {
-			switch backend {
-			case "nativewg":
-				_ = store.RemoveProtonTunnel(warpscout.TargetNative, id)
-			case "kernel":
-				_ = store.RemoveProtonTunnel(warpscout.TargetKernel, id)
-			default:
-				_ = store.RemoveProtonTunnel(warpscout.TargetNative, id)
-				_ = store.RemoveProtonTunnel(warpscout.TargetKernel, id)
-			}
-		})
-	}
 	deps := warpscout.Deps{
-		Store:            store,
-		Runner:           &warpscout.BinaryRunner{},
-		Tunnels:          ops,
-		Prober:           &warpscout.HTTPTraceProber{},
+		Store:   store,
+		Runner:  &warpscout.BinaryRunner{},
+		Tunnels: ops,
+		Prober:  &warpscout.HTTPTraceProber{},
+		ProtonPinger: func(ctx context.Context, iface string, ips []string) (map[string]int, error) {
+			return icmpprobe.BatchByInterface(ctx, iface, ips, 2*time.Second)
+		},
 		HTTP:             api.WarpHTTPClientFactory,
 		HTTPDirectBypass: api.WarpSplitTLSClientFactory,
 		HTTPProxyClient:  api.WarpProxyHTTPClient,
 		HTTPFallbacks: func(ctx context.Context) []warpscout.FallbackClient {
 			return api.WarpFallbackClients(ctx, s.deviceProxySvc, s.downloadSvc)
-		},
-		ProtonHTTPFallbacks: func(ctx context.Context) []warpscout.FallbackClient {
-			return api.ProtonFallbackClients(ctx, s.deviceProxySvc, ops, s.downloadSvc)
-		},
-		ProtonPinger: func(ctx context.Context, iface string, ips []string) (map[string]int, error) {
-			return icmpprobe.BatchByInterface(ctx, iface, ips, 1200*time.Millisecond)
 		},
 		Log: log,
 		WAN: func(context.Context) (string, bool) {

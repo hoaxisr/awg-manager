@@ -4,7 +4,6 @@
 export type WarpTargetMode = 'system' | 'native' | 'kernel';
 export type WarpProfileMode = 'single' | 'multi';
 export type WarpProtocol = 'awg' | 'wg';
-export type ProtonSource = 'free' | 'custom';
 
 export interface WarpAccount {
 	id: string;
@@ -60,8 +59,6 @@ export interface WarpFilters {
 export interface WarpProfile {
 	id: string;
 	name: string;
-	provider?: 'warp' | 'proton';
-	protonSource?: ProtonSource;
 	enabled: boolean;
 	targetMode: WarpTargetMode;
 	targetId: string;
@@ -69,6 +66,8 @@ export interface WarpProfile {
 	checkIntervalSec: number;
 	failThreshold: number;
 	cooldownSec: number;
+	/** 'proton' — автопилот меняет сервер ProtonVPN; нет — WARP. */
+	provider?: 'proton';
 }
 
 export interface WarpConfig {
@@ -188,7 +187,6 @@ export type WarpWatchState =
 	| 'engine_missing'
 	| 'protected'
 	| 'not_warp'
-	| 'not_proton'
 	| 'engine_busy';
 
 export interface WarpWatchStatus {
@@ -227,7 +225,27 @@ export interface WarpScoutState {
 	history: WarpSwapEvent[] | null;
 	supportsAsc3?: boolean;
 	supportsKernelAwg31?: boolean;
-	proton?: ProtonState;
+	proton?: ProtonAccount | null;
+	protonUnreadable?: boolean;
+}
+
+export interface ProtonServer {
+	name: string;
+	country: string;
+	city?: string;
+	load?: number;
+	endpoint: string;
+	publicKey: string;
+	pingMs?: number;
+}
+
+export interface ProtonAccount {
+	source: 'free' | 'custom';
+	publicKey: string;
+	certExpires?: string;
+	certRefresh?: string;
+	servers: ProtonServer[] | null;
+	serversAt?: string;
 }
 
 export interface WarpFindJunkRequest {
@@ -292,8 +310,6 @@ export interface WarpTunnelRef {
 	addressV4?: string;
 	isWarp: boolean;
 	isProton?: boolean;
-	protonServer?: string;
-	protonCountry?: string;
 	running: boolean;
 	protected: boolean;
 	protectReason?: string;
@@ -327,6 +343,7 @@ export interface WarpApplyRequest {
 	enableAutopilot: boolean;
 	filters?: WarpFilters;
 	reuseAccount?: boolean;
+	provider?: 'proton';
 }
 
 export type WarpLicenseWarning =
@@ -342,7 +359,6 @@ export interface WarpApplyResult {
 	profileId?: string;
 	accountReused?: boolean;
 	licenseWarning?: WarpLicenseWarning;
-	pingMs?: number;
 }
 
 export interface WarpExportRequest {
@@ -356,122 +372,4 @@ export interface WarpExportRequest {
 export interface WarpExportResult {
 	filename: string;
 	content: string;
-}
-
-export interface ProtonAccount {
-	id: string;
-	publicKey: string;
-	addressV4: string;
-	dnsV4: string;
-	certExpiration?: string;
-	certRefresh?: string;
-	sessionCreatedAt?: string;
-	createdAt?: string;
-}
-
-export interface ProtonServer {
-	id: string;
-	name: string;
-	exitCountry: string;
-	entryCountry?: string;
-	city?: string;
-	tier: number;
-	load: number;
-	score?: number;
-	status: number;
-	entryIp: string;
-	publicKey: string;
-	pingMs?: number;
-	domain?: string;
-}
-
-export interface ProtonCustomConfig {
-	id: string;
-	name: string;
-	serverName?: string;
-	exitCountry?: string;
-	hasPresharedKey?: boolean;
-	publicKey: string;
-	addressV4: string;
-	dnsV4?: string;
-	peerPublicKey: string;
-	endpoint: string;
-	entryIp: string;
-	port: number;
-	allowedIps?: string[];
-	keepalive?: number;
-	createdAt: string;
-}
-
-export interface ProtonCustomImportItem {
-	name?: string;
-	exitCountry?: string;
-	filename?: string;
-	conf: string;
-}
-
-export interface ProtonCustomImportRequest {
-	items: ProtonCustomImportItem[];
-}
-
-export interface ProtonCustomUpdateRequest {
-	id: string;
-	name?: string;
-	exitCountry?: string;
-}
-
-export interface ProtonCustomDeleteRequest {
-	id?: string;
-	clearUnreadable?: boolean;
-}
-
-export interface ProtonState {
-	account?: ProtonAccount | null;
-	accountUnreadable?: boolean;
-	servers: ProtonServer[];
-	serversUpdatedAt?: string;
-	pingIface?: string;
-	pingAt?: string;
-	customConfigs?: ProtonCustomConfig[];
-	customUnreadable?: boolean;
-	ports: number[];
-}
-
-export interface ProtonConnectRequest {
-	ifname?: string;
-}
-
-export interface ProtonApplyRequest {
-	action: 'create' | 'swap';
-	source?: ProtonSource | '';
-	customConfigId?: string;
-	serverId?: string;
-	serverName?: string;
-	exitCountry?: string;
-	endpoint?: string;
-	peerPublicKey?: string;
-	port?: number;
-	mode: WarpTargetMode;
-	targetId?: string;
-	name?: string;
-	protocol?: WarpProtocol;
-	viaMode?: WarpTargetMode;
-	viaId?: string;
-	ifname?: string;
-	awg?: WarpAWGParams;
-	enableAutopilot: boolean;
-	filters?: Omit<WarpFilters, 'protocol'> & { protocol?: WarpProtocol };
-}
-
-export interface ProtonExportRequest {
-	source?: ProtonSource | '';
-	customConfigId?: string;
-	serverId?: string;
-	serverName?: string;
-	endpoint?: string;
-	peerPublicKey?: string;
-	port?: number;
-	protocol?: WarpProtocol;
-	mtu?: number;
-	awg?: WarpAWGParams;
 }

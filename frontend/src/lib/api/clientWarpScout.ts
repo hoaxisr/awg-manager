@@ -1,12 +1,6 @@
 import { Awg3Client } from './clientAwg3';
 import type {
-	ProtonApplyRequest,
-	ProtonConnectRequest,
-	ProtonCustomDeleteRequest,
-	ProtonCustomImportRequest,
-	ProtonCustomUpdateRequest,
-	ProtonExportRequest,
-	ProtonState,
+	ProtonAccount,
 	WarpAccount,
 	WarpApplyRequest,
 	WarpApplyResult,
@@ -140,74 +134,29 @@ export class WarpScoutClient extends Awg3Client {
 		});
 	}
 
-	async warpscoutProtonConnect(req: ProtonConnectRequest = {}): Promise<ProtonState> {
-		return this.request<ProtonState>('/warpscout/proton/connect', {
+	async protonConnect(acceptThirdParty: boolean): Promise<ProtonAccount> {
+		return this.request<ProtonAccount>('/warpscout/proton/connect', {
 			method: 'POST',
-			body: JSON.stringify(req),
+			body: JSON.stringify({ acceptThirdParty }),
 		});
 	}
 
-	async warpscoutProtonServers(req: ProtonConnectRequest = {}): Promise<ProtonState> {
-		return this.request<ProtonState>('/warpscout/proton/servers', {
+	async protonImport(confs: string[]): Promise<ProtonAccount> {
+		return this.request<ProtonAccount>('/warpscout/proton/import', {
 			method: 'POST',
-			body: JSON.stringify(req),
+			body: JSON.stringify({ confs }),
 		});
 	}
 
-	async warpscoutProtonPing(req: ProtonConnectRequest = {}): Promise<ProtonState> {
-		return this.request<ProtonState>('/warpscout/proton/ping', {
-			method: 'POST',
-			body: JSON.stringify(req),
-		});
+	async protonRefresh(): Promise<ProtonAccount> {
+		return this.request<ProtonAccount>('/warpscout/proton/refresh', { method: 'POST', body: '{}' });
 	}
 
-	async warpscoutProtonReissue(req: ProtonConnectRequest = {}): Promise<ProtonState> {
-		return this.request<ProtonState>('/warpscout/proton/reissue', {
-			method: 'POST',
-			body: JSON.stringify(req),
-		});
+	async protonPing(): Promise<ProtonAccount> {
+		return this.request<ProtonAccount>('/warpscout/proton/ping', { method: 'POST', body: '{}' });
 	}
 
-	async warpscoutProtonDelete(): Promise<{ ok: boolean }> {
-		return this.request<{ ok: boolean }>('/warpscout/proton/delete', {
-			method: 'POST',
-			body: JSON.stringify({}),
-		});
-	}
-
-	async warpscoutProtonApply(req: ProtonApplyRequest): Promise<WarpApplyResult> {
-		return this.request<WarpApplyResult>('/warpscout/proton/apply', {
-			method: 'POST',
-			body: JSON.stringify(req),
-		});
-	}
-
-	async warpscoutProtonExport(req: ProtonExportRequest): Promise<WarpExportResult> {
-		return this.request<WarpExportResult>('/warpscout/proton/export', {
-			method: 'POST',
-			body: JSON.stringify(req),
-		});
-	}
-
-	async warpscoutProtonCustomImport(req: ProtonCustomImportRequest): Promise<ProtonState> {
-		return this.request<ProtonState>('/warpscout/proton/custom/import', {
-			method: 'POST',
-			body: JSON.stringify(req),
-			signal: AbortSignal.timeout(60000),
-		});
-	}
-
-	async warpscoutProtonCustomUpdate(req: ProtonCustomUpdateRequest): Promise<ProtonState> {
-		return this.request<ProtonState>('/warpscout/proton/custom/update', {
-			method: 'POST',
-			body: JSON.stringify(req),
-		});
-	}
-
-	async warpscoutProtonCustomDelete(req: ProtonCustomDeleteRequest): Promise<ProtonState> {
-		return this.request<ProtonState>('/warpscout/proton/custom/delete', {
-			method: 'POST',
-			body: JSON.stringify(req),
-		});
+	async protonDelete(): Promise<{ ok: boolean }> {
+		return this.request<{ ok: boolean }>('/warpscout/proton/delete', { method: 'POST', body: '{}' });
 	}
 }

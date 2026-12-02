@@ -158,10 +158,7 @@ func (f *fakeTunnels) Create(_ context.Context, m TargetMode, name, conf string,
 	id := "new" + string(rune('0'+len(f.created)))
 	f.created = append(f.created, conf)
 	f.createdOpts = append(f.createdOpts, opts)
-	r := &TunnelRef{Mode: m, ID: id, Name: name, Iface: "nwg9", IsWarp: opts.VerifyMode != VerifyModeProton, IsProton: opts.VerifyMode == VerifyModeProton, Running: true}
-	if opts.ViaID != "" {
-		r.ViaMode, r.ViaTunnelID, r.ViaIface = opts.ViaMode, opts.ViaID, opts.ViaID
-	}
+	r := &TunnelRef{Mode: m, ID: id, Name: name, Iface: "nwg9", IsWarp: true, Running: true}
 	f.refs[key(m, id)] = r
 	if f.onCreate != nil {
 		f.onCreate(r)
@@ -178,9 +175,6 @@ func (f *fakeTunnels) SwapEndpoint(_ context.Context, m TargetMode, id, ep strin
 		return errors.New("нет")
 	}
 	r.Endpoint = ep
-	if opts.PeerPublicKey != "" {
-		r.PeerPublicKey = opts.PeerPublicKey
-	}
 	f.swaps = append(f.swaps, ep)
 	f.swapOpts = append(f.swapOpts, opts)
 	if f.onSwap != nil {
@@ -206,30 +200,20 @@ type fakeProber struct {
 	queue []TraceResult
 	def   TraceResult
 	err   error
-	fn    func(string) (TraceResult, error)
 }
 
-func (p *fakeProber) Trace(_ context.Context, iface string) (TraceResult, error) {
+func (p *fakeProber) Trace(context.Context, string) (TraceResult, error) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.err != nil {
-		err := p.err
-		p.mu.Unlock()
-		return TraceResult{}, err
+		return TraceResult{}, p.err
 	}
 	if len(p.queue) > 0 {
 		t := p.queue[0]
 		p.queue = p.queue[1:]
-		p.mu.Unlock()
 		return t, nil
 	}
-	if p.fn != nil {
-		fn := p.fn
-		p.mu.Unlock()
-		return fn(iface)
-	}
-	def := p.def
-	p.mu.Unlock()
-	return def, nil
+	return p.def, nil
 }
 
 // fakeWarpAPI — подмена API Cloudflare: каждая регистрация получает свой id,

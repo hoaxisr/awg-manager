@@ -81,7 +81,6 @@ type TunnelsHandler struct {
 	proxyRecords ProxyRecordLister
 
 	warpAutopilot WarpAutopilotProvider
-	onProtonPurge func(backend, id string)
 
 	// buildTunnelsSnapshot (optional) assembles the composite
 	// {tunnels, external, system} payload used by GetAll and by
@@ -149,9 +148,4 @@ type WarpAutopilotProvider func() map[string]ndms.WarpAutopilotInfo
 // SetWarpAutopilotProvider подключает источник статусов автопилота WARP.
 func (h *TunnelsHandler) SetWarpAutopilotProvider(p WarpAutopilotProvider) {
 	h.warpAutopilot = p
-}
-
-// SetProtonPurge регистрирует хук очистки метаданных ProtonVPN при удалении или замене конфига туннеля.
-func (h *TunnelsHandler) SetProtonPurge(fn func(backend, id string)) {
-	h.onProtonPurge = fn
 }

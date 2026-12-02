@@ -60,17 +60,11 @@ type fileState struct {
 	InnerAccount  *accountDisk `json:"innerAccount,omitempty"`
 	// TunnelAccounts — по записи на каждый созданный туннель: общий ключ
 	// у нескольких туннелей Cloudflare не обслуживает (#1192).
-	TunnelAccounts      []tunnelAccountDisk      `json:"tunnelAccounts,omitempty"`
-	ProtonAccount       *protonAccountDisk       `json:"protonAccount,omitempty"`
-	ProtonServers       []ProtonServer           `json:"protonServers,omitempty"`
-	ProtonServersAt     time.Time                `json:"protonServersAt,omitempty"`
-	ProtonPingIface     string                   `json:"protonPingIface,omitempty"`
-	ProtonPingAt        time.Time                `json:"protonPingAt,omitempty"`
-	ProtonTunnels       []ProtonTunnelRecord     `json:"protonTunnels,omitempty"`
-	ProtonCustomConfigs []protonCustomConfigDisk `json:"protonCustomConfigs,omitempty"`
-	Config              Config                   `json:"config"`
-	History             []SwapEvent              `json:"history,omitempty"`
-	Stats               map[string]ProfileStats  `json:"stats,omitempty"`
+	TunnelAccounts []tunnelAccountDisk     `json:"tunnelAccounts,omitempty"`
+	Config         Config                  `json:"config"`
+	History        []SwapEvent             `json:"history,omitempty"`
+	Stats          map[string]ProfileStats `json:"stats,omitempty"`
+	Proton         *protonDisk             `json:"proton,omitempty"`
 }
 
 // Store — атомарное хранилище модуля.
@@ -83,17 +77,15 @@ type Store struct {
 	// затёрла бы восстановленный файл. nil — запись разрешена всегда.
 	Frozen func() bool
 
-	mu         sync.Mutex
-	state      fileState
-	acct       *Account       // расшифрованная копия основного аккаунта
-	innerAcct  *Account       // расшифрованная копия 2-го слота для WARP-in-WARP
-	protonAcct *ProtonAccount // расшифрованная копия аккаунта ProtonVPN Free
+	mu        sync.Mutex
+	state     fileState
+	acct      *Account // расшифрованная копия основного аккаунта
+	innerAcct *Account // расшифрованная копия 2-го слота для WARP-in-WARP
 	// tunnelAccts — расшифрованные записи туннелей; нерасшифрованные
 	// остаются только на диске (как и основная после смены секрета).
-	tunnelAccts          []TunnelAccount
-	protonCustom         []ProtonCustomConfig // расшифрованные личные конфиги ProtonVPN
-	protonCustomBadCount int
-	testSaveHook         func() error
+	tunnelAccts  []TunnelAccount
+	proton       *ProtonAccount // расшифрованная копия; nil при сменившемся секрете
+	testSaveHook func() error
 }
 
 // ErrFrozen — запись отклонена: идёт восстановление из резервной копии.
@@ -142,24 +134,11 @@ func (s *Store) load() error {
 			s.innerAcct = inner
 		}
 	}
+	s.proton = s.decryptProton(st.Proton)
 	for i := range st.TunnelAccounts {
 		d := &st.TunnelAccounts[i]
 		if a, err := s.decryptAccount(&d.accountDisk); err == nil {
 			s.tunnelAccts = append(s.tunnelAccts, TunnelAccount{Account: *a, TunnelMode: d.TunnelMode, TunnelID: d.TunnelID})
-		}
-	}
-	if st.ProtonAccount != nil {
-		if pa, err := s.decryptProtonAccount(st.ProtonAccount); err == nil {
-			s.protonAcct = pa
-		} else {
-			s.protonAcct = nil
-		}
-	}
-	for i := range st.ProtonCustomConfigs {
-		if cc, err := s.decryptProtonCustomConfig(&st.ProtonCustomConfigs[i]); err != nil {
-			s.protonCustomBadCount++
-		} else {
-			s.protonCustom = append(s.protonCustom, cc)
 		}
 	}
 	return nil
@@ -545,21 +524,6 @@ func normalizeFilters(f Filters) Filters {
 func normalizeProfile(p Profile) Profile {
 	p.Name = strings.TrimSpace(p.Name)
 	p.TargetID = strings.TrimSpace(p.TargetID)
-	switch strings.ToLower(strings.TrimSpace(p.Provider)) {
-	case ProviderProton:
-		p.Provider = ProviderProton
-		switch strings.ToLower(strings.TrimSpace(p.ProtonSource)) {
-		case ProtonSourceFree:
-			p.ProtonSource = ProtonSourceFree
-		case ProtonSourceCustom:
-			p.ProtonSource = ProtonSourceCustom
-		default:
-			p.ProtonSource = ""
-		}
-	default:
-		p.Provider = ""
-		p.ProtonSource = ""
-	}
 	p.Filters = normalizeFilters(p.Filters)
 	if p.CheckIntervalSec <= 0 {
 		p.CheckIntervalSec = 60
@@ -578,6 +542,9 @@ func normalizeProfile(p Profile) Profile {
 	}
 	if p.CooldownSec > maxProfileSec {
 		p.CooldownSec = maxProfileSec
+	}
+	if p.Provider != ProviderProton {
+		p.Provider = ""
 	}
 	return p
 }

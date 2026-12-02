@@ -26,7 +26,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 	"github.com/hoaxisr/awg-manager/internal/sys/httpclient"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
-	"github.com/hoaxisr/awg-manager/internal/tunnel/config"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/systemtunnel"
 	"github.com/hoaxisr/awg-manager/internal/warpscout"
@@ -56,19 +55,14 @@ type WarpTunnelOps struct {
 	// (`awg set <iface> listen-port 0`), чтобы сбросить блокировку ТСПУ
 	// по паре (IP клиента, исходный UDP-порт). В тестах подменяется.
 	RotateKernelPort func(ctx context.Context, iface string) error
-	// ProtonLookup определяет, принадлежит ли туннель модулю ProtonVPN.
-	ProtonLookup func(mode warpscout.TargetMode, id, localPubKey, addrV4 string) (isProton bool, serverName, exitCountry string)
+	// ProtonKey — открытый ключ подключённой учётной записи ProtonVPN ("" — нет).
+	ProtonKey func() string
 }
 
-func (o *WarpTunnelOps) applyProtonMeta(ref *warpscout.TunnelRef) {
-	if o == nil || o.ProtonLookup == nil || ref == nil || ref.Protected || ref.IsWarp {
-		return
-	}
-	if ok, srv, cc := o.ProtonLookup(ref.Mode, ref.ID, ref.LocalPublicKey, ref.AddressV4); ok {
-		ref.IsProton = true
-		ref.ProtonServer = srv
-		ref.ProtonCountry = cc
-	}
+// isProtonKey — туннель с локальным ключом pub работает на учётной записи ProtonVPN.
+func (o *WarpTunnelOps) isProtonKey(pub string) bool {
+	pub = strings.TrimSpace(pub)
+	return pub != "" && o.ProtonKey != nil && pub == o.ProtonKey()
 }
 
 func (o *WarpTunnelOps) supportsASC3() bool {
@@ -149,6 +143,7 @@ func (o *WarpTunnelOps) managedRef(ctx context.Context, t *storage.AWGTunnel) (w
 		LocalPublicKey: pub,
 		PeerPublicKey:  t.Peer.PublicKey,
 		IsWarp:         strings.TrimSpace(t.Peer.PublicKey) == warpscout.WarpPeerPublicKey,
+		IsProton:       o.isProtonKey(pub),
 	}
 	if reason := managedProtectReason(t); reason != "" {
 		ref.Protected, ref.ProtectReason = true, reason
@@ -163,7 +158,6 @@ func (o *WarpTunnelOps) managedRef(ctx context.Context, t *storage.AWGTunnel) (w
 				(t.Enabled && (tw.State == tunnel.StateStarting || tw.State == tunnel.StateBroken))
 		}
 	}
-	o.applyProtonMeta(&ref)
 	return ref, true
 }
 
@@ -210,6 +204,7 @@ func (o *WarpTunnelOps) systemRef(t *ndms.SystemWireguardTunnel) warpscout.Tunne
 		Mode: warpscout.TargetSystem, ID: t.ID, Name: t.Description, Iface: t.InterfaceName,
 		AddressV4:      bareIPv4(t.Address),
 		LocalPublicKey: strings.TrimSpace(t.PublicKey),
+		IsProton:       o.isProtonKey(t.PublicKey),
 		Running:        t.Status == "up",
 	}
 	if ref.Name == "" {
@@ -223,7 +218,6 @@ func (o *WarpTunnelOps) systemRef(t *ndms.SystemWireguardTunnel) warpscout.Tunne
 	if reason := o.systemProtectReason(t); reason != "" {
 		ref.Protected, ref.ProtectReason = true, reason
 	}
-	o.applyProtonMeta(&ref)
 	return ref
 }
 
@@ -545,59 +539,16 @@ func (o *WarpTunnelOps) Get(ctx context.Context, mode warpscout.TargetMode, id s
 			return nil, fmt.Errorf("системный туннель %s не найден", id)
 		}
 		slice := []warpscout.TunnelRef{o.systemRef(t)}
-		viaName := ""
-		if t.Peer != nil {
-			viaName = strings.TrimSpace(t.Peer.Via)
-		} else if o.Queries != nil && o.Queries.Interfaces != nil && o.Queries.WGServers != nil {
-			// Остановленный системный интерфейс в NDMS не отдаёт runtime-блок wireguard:
-			// восстанавливаем ключ, endpoint и connect via единственного пира из running-config.
-			if iface, _, present, cerr := o.Queries.Interfaces.Confirm(ctx, t.ID); cerr == nil && present {
-				if rcPeers, perr := o.Queries.WGServers.PeersRC(ctx, iface); perr == nil && len(rcPeers) == 1 {
-					if slice[0].PeerPublicKey == "" {
-						slice[0].PeerPublicKey = strings.TrimSpace(rcPeers[0].PublicKey)
-					}
-					if slice[0].Endpoint == "" {
-						slice[0].Endpoint = strings.TrimSpace(rcPeers[0].Endpoint)
-					}
-					if slice[0].PeerPublicKey == warpscout.WarpPeerPublicKey {
-						slice[0].IsWarp = true
-						slice[0].IsProton = false
-						slice[0].ProtonServer = ""
-						slice[0].ProtonCountry = ""
-					}
-					viaName = strings.TrimSpace(rcPeers[0].Via)
-				}
-			}
-		}
-		if viaName != "" {
-			seedVia := map[string]string{
-				string(warpscout.TargetSystem) + ":" + t.ID: viaName,
+		var seedVia map[string]string
+		if t.Peer != nil && strings.TrimSpace(t.Peer.Via) != "" {
+			seedVia = map[string]string{
+				string(warpscout.TargetSystem) + ":" + t.ID: strings.TrimSpace(t.Peer.Via),
 			}
 			o.populateViaInfoSeeded(ctx, slice, seedVia)
 		}
 		return &slice[0], nil
 	}
 	return nil, fmt.Errorf("неизвестный тип туннеля %q", mode)
-}
-
-// ReadProtonSecrets читает актуальные клиентские секреты управляемого туннеля
-// из стора, чтобы автопилот мог безопасно откатывать смену ключей/PSK/DNS после удаления .conf.
-func (o *WarpTunnelOps) ReadProtonSecrets(_ context.Context, mode warpscout.TargetMode, id string) (warpscout.ProtonTunnelSecrets, bool) {
-	if o == nil || o.Store == nil || (mode != warpscout.TargetKernel && mode != warpscout.TargetNative) {
-		return warpscout.ProtonTunnelSecrets{}, false
-	}
-	t, err := o.Store.Get(id)
-	if err != nil || t == nil || strings.TrimSpace(t.Interface.PrivateKey) == "" {
-		return warpscout.ProtonTunnelSecrets{}, false
-	}
-	ka, _ := strconv.Atoi(strings.TrimSpace(string(t.Peer.PersistentKeepalive)))
-	return warpscout.ProtonTunnelSecrets{
-		PrivateKey:   t.Interface.PrivateKey,
-		PresharedKey: t.Peer.PresharedKey,
-		AddressV4:    t.Interface.Address,
-		DNSV4:        t.Interface.DNS,
-		Keepalive:    ka,
-	}, true
 }
 
 func (o *WarpTunnelOps) resolveOuterNDMS(ctx context.Context, viaMode warpscout.TargetMode, viaID string) (ndmsName, label string, err error) {
@@ -949,11 +900,11 @@ func (o *WarpTunnelOps) SwapEndpoint(ctx context.Context, mode warpscout.TargetM
 	if ref.Protected {
 		return fmt.Errorf("%w: %s", warpscout.ErrProtected, ref.ProtectReason)
 	}
-	if opts.VerifyMode == warpscout.VerifyModeProton {
-		if !ref.IsProton {
-			return warpscout.ErrNotProton
-		}
-	} else if !ref.IsWarp {
+	// Ключ сервера меняется только у туннеля Proton; endpoint WARP — только у WARP.
+	if opts.PeerPublicKey != "" && !ref.IsProton {
+		return warpscout.ErrNotProton
+	}
+	if opts.PeerPublicKey == "" && !ref.IsWarp {
 		return warpscout.ErrNotWarp
 	}
 	switch mode {
@@ -965,7 +916,7 @@ func (o *WarpTunnelOps) SwapEndpoint(ctx context.Context, mode warpscout.TargetM
 	return fmt.Errorf("неизвестный тип туннеля %q", mode)
 }
 
-// Rename переименовывает туннель WARP/Proton (карточку и описание интерфейса в NDMS)
+// Rename переименовывает WARP-туннель (карточку и описание интерфейса в NDMS)
 // без пересоздания или рестарта живого соединения.
 func (o *WarpTunnelOps) Rename(ctx context.Context, mode warpscout.TargetMode, id, name string) error {
 	name = strings.TrimSpace(name)
@@ -979,7 +930,7 @@ func (o *WarpTunnelOps) Rename(ctx context.Context, mode warpscout.TargetMode, i
 	if ref.Protected {
 		return fmt.Errorf("%w: %s", warpscout.ErrProtected, ref.ProtectReason)
 	}
-	if !ref.IsWarp && !ref.IsProton {
+	if !ref.IsWarp {
 		return warpscout.ErrNotWarp
 	}
 	if ref.Name == name {
@@ -1123,10 +1074,6 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 	}
 	tw, _ := o.Svc.Get(ctx, id)
 	desiredKAFor := func(curKA storage.Keepalive, backend string) storage.Keepalive {
-		isKernelJitter := backend != "nativewg" && opts.Protocol == warpscout.ProtocolAWG && opts.AWG.TimingJitter
-		if opts.Keepalive > 0 && !isKernelJitter {
-			return storage.Keepalive(strconv.Itoa(opts.Keepalive))
-		}
 		if backend != "nativewg" && opts.Protocol != "" {
 			if opts.Protocol == warpscout.ProtocolWG {
 				return "25"
@@ -1144,240 +1091,31 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 	allowAWG31 := (existing.Backend != "nativewg" && o.supportsKernelAWG31()) || (existing.Backend == "nativewg" && o.supportsASC3())
 	desiredObf := desiredWarpObfuscation(existing.Interface.AWGObfuscation, opts, allowAWG3, allowAWG31)
 	desiredKA := desiredKAFor(existing.Peer.PersistentKeepalive, existing.Backend)
-	desiredPubKey := existing.Peer.PublicKey
-	if pk := strings.TrimSpace(opts.PeerPublicKey); pk != "" {
-		desiredPubKey = pk
-	}
-	desiredPSK := existing.Peer.PresharedKey
-	if opts.SetPresharedKey {
-		desiredPSK = strings.TrimSpace(opts.PresharedKey)
-	}
-	desiredPrivKey := existing.Interface.PrivateKey
-	if pk := strings.TrimSpace(opts.PrivateKey); pk != "" {
-		desiredPrivKey = pk
-	}
-	desiredAddr := existing.Interface.Address
-	if addr := strings.TrimSpace(opts.AddressV4); addr != "" {
-		if !strings.Contains(addr, "/") {
-			addr += "/32"
-		}
-		desiredAddr = addr
-	}
-	desiredDNS := existing.Interface.DNS
-	if opts.SetDNS {
-		desiredDNS = strings.TrimSpace(opts.DNSV4)
-	}
-	peerKeyChanged := existing.Peer.PublicKey != desiredPubKey
-	identityChanged := existing.Peer.PresharedKey != desiredPSK ||
-		existing.Interface.PrivateKey != desiredPrivKey ||
-		existing.Interface.Address != desiredAddr ||
-		existing.Interface.DNS != desiredDNS
-	epChanged := existing.Peer.Endpoint != endpoint || peerKeyChanged || identityChanged
+	epChanged := existing.Peer.Endpoint != endpoint ||
+		(opts.PeerPublicKey != "" && existing.Peer.PublicKey != opts.PeerPublicKey)
 	obfChanged := existing.Interface.AWGObfuscation != desiredObf
 	kaChanged := existing.Peer.PersistentKeepalive != desiredKA
 	cfgChanged := obfChanged || kaChanged
-	kernelAddrSwap := existing.Backend != "nativewg" && desiredAddr != existing.Interface.Address
-	clearingPSK := opts.SetPresharedKey && desiredPSK == "" && existing.Peer.PresharedKey != ""
-	wasActive := tw != nil && (tw.State == tunnel.StateRunning || tw.State == tunnel.StateStarting || tw.State == tunnel.StateBroken)
 
 	if epChanged || cfgChanged {
-		if kernelAddrSwap {
-			merged := *existing
-			merged.Peer.AllowedIPs = append([]string(nil), existing.Peer.AllowedIPs...)
-			merged.Peer.Endpoint = endpoint
-			merged.Peer.PublicKey = desiredPubKey
-			merged.Peer.PresharedKey = desiredPSK
-			merged.Peer.PersistentKeepalive = desiredKA
-			merged.Interface.PrivateKey = desiredPrivKey
-			merged.Interface.Address = desiredAddr
-			merged.Interface.DNS = desiredDNS
-			merged.Interface.AWGObfuscation = desiredObf
-			if wasActive {
-				if err := o.Svc.Stop(ctx, id); err != nil {
-					if errors.Is(err, tunnel.ErrOperationInProgress) {
-						return fmt.Errorf("остановка kernel-туннеля для смены IP: %w", err)
-					}
-					// При не-lock ошибке Stop оркестратор продолжает до ActionPersistStopped
-					// (Enabled=false), оставляя работавший туннель выключенным. Восстанавливаем
-					// Enabled=true и прежний туннель через Restart, как в TunnelsHandler.ReplaceConfig.
-					if existing.Enabled {
-						undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-						_ = o.Store.Update(id, func(t *storage.AWGTunnel) error {
-							t.Enabled = true
-							return nil
-						})
-						_ = o.Svc.Restart(undoCtx, id)
-						if o.Tunnels != nil {
-							if o.Tunnels.orch != nil {
-								o.Tunnels.orch.RefreshTunnelState(id)
-							}
-							o.Tunnels.publishTunnelList(undoCtx)
-						}
-						cancel()
-					}
-					return fmt.Errorf("остановка kernel-туннеля для смены IP: %w", err)
-				}
+		if _, err := o.Tunnels.EditTunnelWith(ctx, id, func(cur storage.AWGTunnel) (storage.AWGTunnel, error) {
+			peer := cur.Peer
+			peer.Endpoint = endpoint
+			if opts.PeerPublicKey != "" {
+				peer.PublicKey = opts.PeerPublicKey
 			}
-			// Kernel-туннель с уже созданным OpkgTun отклоняет смену Address в Update;
-			// ReplaceConfig перезаписывает store + .conf при остановленном интерфейсе,
-			// а Start ниже применяет новый IP через ColdStart (SetAddress + ip address).
-			restoreKernelSwap := func() {
-				undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-				defer cancel()
-				if curSt, serr := o.Svc.Get(undoCtx, id); serr == nil && curSt != nil &&
-					(curSt.State == tunnel.StateRunning || curSt.State == tunnel.StateStarting || curSt.State == tunnel.StateBroken) {
-					_ = o.Svc.Stop(undoCtx, id)
-				}
-				_ = o.Svc.ReplaceConfig(undoCtx, id, config.GenerateForExport(existing), "")
-				if wasActive && existing.Enabled {
-					_ = o.Store.Update(id, func(t *storage.AWGTunnel) error {
-						t.Enabled = true
-						return nil
-					})
-					_ = o.Svc.Start(undoCtx, id)
-				}
-				if o.Tunnels != nil {
-					if o.Tunnels.orch != nil {
-						o.Tunnels.orch.RefreshTunnelState(id)
-					}
-					o.Tunnels.publishTunnelList(undoCtx)
-				}
-			}
-			if err := o.Svc.ReplaceConfig(ctx, id, config.GenerateForExport(&merged), ""); err != nil {
-				restoreKernelSwap()
-				return err
-			}
-			if err := o.Store.Update(id, func(t *storage.AWGTunnel) error {
-				t.Peer.Endpoint = endpoint
-				t.Peer.PublicKey = desiredPubKey
-				t.Peer.PresharedKey = desiredPSK
-				t.Interface.PrivateKey = desiredPrivKey
-				t.Interface.Address = desiredAddr
-				t.Interface.DNS = desiredDNS
-				if kaChanged {
-					t.Peer.PersistentKeepalive = desiredKA
-				}
-				if obfChanged {
-					t.Interface.AWGObfuscation = desiredObf
-				}
-				t.ResolvedEndpointIP = ""
-				t.ActiveWAN = ""
-				if wasActive && existing.Enabled {
-					t.Enabled = true
-				}
-				return nil
-			}); err != nil {
-				restoreKernelSwap()
-				return err
-			}
-			if cur, gerr := o.Store.Get(id); gerr == nil && cur != nil && cur.Enabled && (wasActive || tw == nil) {
-				if err := o.Svc.Start(ctx, id); err != nil {
-					restoreKernelSwap()
-					return err
-				}
-			}
-			if o.Tunnels != nil {
-				if o.Tunnels.orch != nil {
-					o.Tunnels.orch.RefreshTunnelState(id)
-				}
-				o.Tunnels.publishTunnelList(ctx)
-			}
-			return nil
-		} else if clearingPSK {
-			merged := *existing
-			merged.Peer.AllowedIPs = append([]string(nil), existing.Peer.AllowedIPs...)
-			merged.Peer.Endpoint = endpoint
-			merged.Peer.PublicKey = desiredPubKey
-			merged.Peer.PresharedKey = ""
-			merged.Peer.PersistentKeepalive = desiredKA
-			merged.Interface.PrivateKey = desiredPrivKey
-			merged.Interface.Address = desiredAddr
-			merged.Interface.DNS = desiredDNS
-			merged.Interface.AWGObfuscation = desiredObf
-			if existing.Peer.Endpoint != endpoint {
-				merged.ResolvedEndpointIP = ""
-				merged.ActiveWAN = ""
-			}
-			if err := o.Svc.Update(ctx, existing, &merged); err != nil {
-				return err
-			}
-			if err := o.Store.Update(id, func(t *storage.AWGTunnel) error {
-				t.Peer.Endpoint = endpoint
-				t.Peer.PublicKey = desiredPubKey
-				t.Peer.PresharedKey = ""
-				t.Interface.PrivateKey = desiredPrivKey
-				t.Interface.Address = desiredAddr
-				t.Interface.DNS = desiredDNS
-				if kaChanged {
-					t.Peer.PersistentKeepalive = desiredKA
-				}
-				if obfChanged {
-					t.Interface.AWGObfuscation = desiredObf
-				}
-				if merged.ResolvedEndpointIP != "" {
-					t.ResolvedEndpointIP = merged.ResolvedEndpointIP
-				} else if existing.Peer.Endpoint != endpoint {
-					t.ResolvedEndpointIP = ""
-				}
-				if merged.ActiveWAN != "" {
-					t.ActiveWAN = merged.ActiveWAN
-				} else if existing.Peer.Endpoint != endpoint {
-					t.ActiveWAN = ""
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
-			if o.Tunnels != nil {
-				if o.Tunnels.orch != nil {
-					o.Tunnels.orch.RefreshTunnelState(id)
-				}
-				o.Tunnels.publishTunnelList(ctx)
-			}
-		} else {
-			if _, err := o.Tunnels.EditTunnelWith(ctx, id, func(cur storage.AWGTunnel) (storage.AWGTunnel, error) {
-				peer := cur.Peer
-				peer.Endpoint = endpoint
-				if pk := strings.TrimSpace(opts.PeerPublicKey); pk != "" {
-					peer.PublicKey = pk
-				}
-				if opts.SetPresharedKey && strings.TrimSpace(opts.PresharedKey) != "" {
-					peer.PresharedKey = strings.TrimSpace(opts.PresharedKey)
-				}
-				peer.PersistentKeepalive = desiredKAFor(cur.Peer.PersistentKeepalive, cur.Backend)
-				curAllowAWG3 := cur.Backend != "nativewg" || o.supportsASC3()
-				curAllowAWG31 := (cur.Backend != "nativewg" && o.supportsKernelAWG31()) || (cur.Backend == "nativewg" && o.supportsASC3())
-				curDesired := desiredWarpObfuscation(cur.Interface.AWGObfuscation, opts, curAllowAWG3, curAllowAWG31)
+			peer.PersistentKeepalive = desiredKAFor(cur.Peer.PersistentKeepalive, cur.Backend)
+			curAllowAWG3 := cur.Backend != "nativewg" || o.supportsASC3()
+			curAllowAWG31 := (cur.Backend != "nativewg" && o.supportsKernelAWG31()) || (cur.Backend == "nativewg" && o.supportsASC3())
+			curDesired := desiredWarpObfuscation(cur.Interface.AWGObfuscation, opts, curAllowAWG3, curAllowAWG31)
+			if cur.Interface.AWGObfuscation != curDesired {
 				iface := cur.Interface
-				ifaceChanged := false
-				if pk := strings.TrimSpace(opts.PrivateKey); pk != "" && pk != cur.Interface.PrivateKey {
-					iface.PrivateKey = pk
-					ifaceChanged = true
-				}
-				if addr := strings.TrimSpace(opts.AddressV4); addr != "" {
-					if !strings.Contains(addr, "/") {
-						addr += "/32"
-					}
-					if addr != cur.Interface.Address {
-						iface.Address = addr
-						ifaceChanged = true
-					}
-				}
-				if opts.SetDNS && strings.TrimSpace(opts.DNSV4) != cur.Interface.DNS {
-					iface.DNS = strings.TrimSpace(opts.DNSV4)
-					ifaceChanged = true
-				}
-				if cur.Interface.AWGObfuscation != curDesired {
-					iface.AWGObfuscation = curDesired
-					ifaceChanged = true
-				}
-				if ifaceChanged {
-					return storage.AWGTunnel{Interface: iface, Peer: peer}, nil
-				}
-				return storage.AWGTunnel{Peer: peer}, nil
-			}); err != nil {
-				return err
+				iface.AWGObfuscation = curDesired
+				return storage.AWGTunnel{Interface: iface, Peer: peer}, nil
 			}
+			return storage.AWGTunnel{Peer: peer}, nil
+		}); err != nil {
+			return err
 		}
 	}
 
@@ -1385,7 +1123,6 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 		return nil
 	}
 	needRestart := (cfgChanged && tw.State != tunnel.StateStopped) ||
-		((peerKeyChanged || identityChanged) && existing.Backend == "nativewg" && tw.State != tunnel.StateStopped) ||
 		(existing.Backend != "nativewg" && (tw.State == tunnel.StateStarting || tw.State == tunnel.StateBroken))
 	if needRestart {
 		// Рестарт безусловно включает туннель: если его успели остановить
@@ -1394,9 +1131,6 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 			return nil
 		}
 		if err := o.Svc.Restart(ctx, id); err != nil {
-			if peerKeyChanged {
-				return fmt.Errorf("перезапуск туннеля после смены ключа пира: %w", err)
-			}
 			if cfgChanged {
 				return fmt.Errorf("перезапуск туннеля для применения маскировки: %w", err)
 			}
@@ -1476,25 +1210,6 @@ func ascParamsAWG3Equal(a, b ndms.ASCParamsAWG3) bool {
 
 const swapSystemRecoverTimeout = 20 * time.Second
 
-func splitCIDRMask(raw string) (ipStr, maskStr string, ok bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", "", false
-	}
-	if !strings.Contains(trimmed, "/") {
-		trimmed += "/32"
-	}
-	ip, ipNet, err := net.ParseCIDR(trimmed)
-	if err != nil || ip == nil || ip.To4() == nil {
-		return "", "", false
-	}
-	m := ipNet.Mask
-	if len(m) != 4 {
-		return "", "", false
-	}
-	return ip.To4().String(), fmt.Sprintf("%d.%d.%d.%d", m[0], m[1], m[2], m[3]), true
-}
-
 func (o *WarpTunnelOps) swapSystem(ctx context.Context, id string, ref *warpscout.TunnelRef, endpoint string, opts warpscout.SwapOptions) error {
 	if o.Commands == nil || o.Commands.Wireguard == nil || o.Queries == nil || o.Queries.Interfaces == nil {
 		return errors.New("NDMS недоступен")
@@ -1506,168 +1221,96 @@ func (o *WarpTunnelOps) swapSystem(ctx context.Context, id string, ref *warpscou
 	if !present {
 		return fmt.Errorf("интерфейс %s не найден в NDMS", id)
 	}
-	newPubKey := strings.TrimSpace(opts.PeerPublicKey)
-	peerKeyChanged := newPubKey != "" && newPubKey != ref.PeerPublicKey
-	newLocalPub, _ := warpscout.PublicKeyOf(opts.PrivateKey)
-	privKeyChanged := strings.TrimSpace(opts.PrivateKey) != "" && newLocalPub != "" && newLocalPub != ref.LocalPublicKey
-	newAddr, newMask, hasNewAddr := splitCIDRMask(opts.AddressV4)
-	var st *ndms.SystemWireguardTunnel
-	if (privKeyChanged || hasNewAddr) && o.Queries != nil && o.Queries.WGServers != nil {
-		if got, err := o.Queries.WGServers.GetSystemTunnel(ctx, id); err == nil {
-			st = got
-		}
+	if opts.PeerPublicKey != "" {
+		// Туннели Proton создаются только Native/Kernel; замену пира в
+		// системном интерфейсе не поддерживаем.
+		return fmt.Errorf("%w: смена сервера ProtonVPN в системном туннеле не поддерживается", warpscout.ErrInvalidInput)
 	}
-	var oldIP, oldMask string
-	var hasOldAddr bool
-	if st != nil {
-		oldIP, oldMask, hasOldAddr = splitCIDRMask(st.Address)
-		if hasOldAddr && st.Mask != "" && !strings.Contains(st.Address, "/") {
-			oldMask = strings.TrimSpace(st.Mask)
-		}
-	}
-	if opts.PrevAddressV4 != "" {
-		if pIP, pMask, ok := splitCIDRMask(opts.PrevAddressV4); ok {
-			if !hasOldAddr || oldIP == pIP {
-				oldIP = pIP
-				hasOldAddr = true
-				if strings.Contains(opts.PrevAddressV4, "/") || oldMask == "" {
-					oldMask = pMask
-				}
-			}
-		}
-	}
-	if !hasOldAddr {
-		oldIP, oldMask, _ = splitCIDRMask(ref.AddressV4)
-	}
-	addrChanged := hasNewAddr && newAddr != "" && (newAddr != oldIP || newMask != oldMask)
-	oldKeepalive := opts.PrevKeepalive
-	if oldKeepalive <= 0 {
-		oldKeepalive = 25
-	}
-	keepaliveChanged := opts.Keepalive > 0 && opts.Keepalive != oldKeepalive
-	applySystemPeer := func() error {
-		targetPeer := ref.PeerPublicKey
-		if newPubKey != "" {
-			targetPeer = newPubKey
-		}
-		if peerKeyChanged || opts.SetPresharedKey || keepaliveChanged {
-			// viaInterface="" — ReplaceClientPeerWithPSK читает running-config пира и
-			// сохраняет его точный connect via (либо connect:true для прямых туннелей),
-			// не подставляя runtime WAN (PPPoE0/ISP).
-			return o.Commands.Wireguard.ReplaceClientPeerWithPSK(ctx, iface, ref.PeerPublicKey, targetPeer, opts.PresharedKey, endpoint, "", opts.Keepalive, opts.SetPresharedKey)
-		}
+	if opts.Protocol == "" {
 		return o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
 	}
-	applyClientIdentity := func() error {
-		if privKeyChanged {
-			if err := o.Commands.Wireguard.SetPrivateKey(ctx, iface, strings.TrimSpace(opts.PrivateKey)); err != nil {
-				return err
-			}
-		}
-		if addrChanged && o.Commands.Interfaces != nil {
-			if err := o.Commands.Interfaces.SetAddress(ctx, iface, newAddr, newMask); err != nil {
-				return err
-			}
-		}
-		if opts.SetDNS && o.Commands.Interfaces != nil {
-			oldDNS := tunnel.ParseDNSList(opts.PrevDNSV4)
-			newDNS := tunnel.ParseDNSList(opts.DNSV4)
-			if len(oldDNS) > 0 {
-				_ = o.Commands.Interfaces.ClearDNS(ctx, iface, oldDNS)
-			}
-			if len(newDNS) > 0 {
-				if err := o.Commands.Interfaces.SetDNS(ctx, iface, newDNS); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+
+	desiredExt := ndms.ASCParamsExtended{
+		ASCParams: ndms.ASCParams{
+			Jc:   opts.AWG.Jc,
+			Jmin: opts.AWG.Jmin,
+			Jmax: opts.AWG.Jmax,
+			S1:   0, S2: 0,
+			H1: "1", H2: "2", H3: "3", H4: "4",
+		},
+		S3: 0, S4: 0,
+		I1: strings.TrimSpace(opts.AWG.I1),
+		I2: strings.TrimSpace(opts.AWG.I2),
+		I3: strings.TrimSpace(opts.AWG.I3),
+		I4: strings.TrimSpace(opts.AWG.I4),
+		I5: strings.TrimSpace(opts.AWG.I5),
 	}
-	needIdentityBounce := privKeyChanged || addrChanged || opts.SetDNS
 
 	var ascChanged bool
 	var desiredRaw json.RawMessage
-	if opts.Protocol != "" {
-		desiredExt := ndms.ASCParamsExtended{
-			ASCParams: ndms.ASCParams{
-				Jc:   opts.AWG.Jc,
-				Jmin: opts.AWG.Jmin,
-				Jmax: opts.AWG.Jmax,
-				S1:   0, S2: 0,
-				H1: "1", H2: "2", H3: "3", H4: "4",
-			},
-			S3: 0, S4: 0,
-			I1: strings.TrimSpace(opts.AWG.I1),
-			I2: strings.TrimSpace(opts.AWG.I2),
-			I3: strings.TrimSpace(opts.AWG.I3),
-			I4: strings.TrimSpace(opts.AWG.I4),
-			I5: strings.TrimSpace(opts.AWG.I5),
+	if o.supportsASC3() {
+		var curAWG3 ndms.ASCParamsAWG3
+		haveCur := false
+		if o.System != nil {
+			if curRaw, err := o.System.GetASCParams(ctx, id); err == nil && len(curRaw) > 0 {
+				if json.Unmarshal(curRaw, &curAWG3) == nil {
+					haveCur = true
+				}
+			}
 		}
-
-		if o.supportsASC3() {
-			var curAWG3 ndms.ASCParamsAWG3
-			haveCur := false
-			if o.System != nil {
-				if curRaw, err := o.System.GetASCParams(ctx, id); err == nil && len(curRaw) > 0 {
-					if json.Unmarshal(curRaw, &curAWG3) == nil {
-						haveCur = true
-					}
-				}
-			}
-			if opts.Protocol == warpscout.ProtocolWG {
-				ascChanged = !haveCur || ascParamsAWG3HasObfuscation(curAWG3)
-			} else {
-				cpStart, cpEnd := parseU16Pair(opts.AWG.ContentPadding)
-				desired := ndms.ASCParamsAWG3{
-					ASCParamsExtended:   desiredExt,
-					ContentPaddingStart: cpStart,
-					ContentPaddingEnd:   cpEnd,
-					RandomTrailers:      boolToInt(opts.AWG.RandomTrailers),
-					DisableCookies:      boolToInt(opts.AWG.DisableCookies),
-				}
-				if opts.AWG.TimingJitter {
-					desired.RekeyAfterTimeStart, desired.RekeyAfterTimeEnd = 100, 120
-					desired.RekeyTimeoutStart, desired.RekeyTimeoutEnd = 3, 7
-					desired.RejectAfterTimeStart, desired.RejectAfterTimeEnd = 150, 180
-					desired.KeepaliveTimeoutStart, desired.KeepaliveTimeoutEnd = 5, 15
-					desired.MaxHandshakeAttemptsStart, desired.MaxHandshakeAttemptsEnd = 15, 20
-				}
-				ascChanged = !haveCur || !ascParamsAWG3Equal(curAWG3, desired)
-				if ascChanged {
-					raw, err := encodeASCJSON(desired)
-					if err != nil {
-						return err
-					}
-					desiredRaw = raw
-				}
-			}
+		if opts.Protocol == warpscout.ProtocolWG {
+			ascChanged = !haveCur || ascParamsAWG3HasObfuscation(curAWG3)
 		} else {
-			var curASC ndms.ASCParamsExtended
-			haveCur := false
-			if o.System != nil {
-				if curRaw, err := o.System.GetASCParams(ctx, id); err == nil && len(curRaw) > 0 {
-					if json.Unmarshal(curRaw, &curASC) == nil {
-						haveCur = true
-					}
+			cpStart, cpEnd := parseU16Pair(opts.AWG.ContentPadding)
+			desired := ndms.ASCParamsAWG3{
+				ASCParamsExtended:   desiredExt,
+				ContentPaddingStart: cpStart,
+				ContentPaddingEnd:   cpEnd,
+				RandomTrailers:      boolToInt(opts.AWG.RandomTrailers),
+				DisableCookies:      boolToInt(opts.AWG.DisableCookies),
+			}
+			if opts.AWG.TimingJitter {
+				desired.RekeyAfterTimeStart, desired.RekeyAfterTimeEnd = 100, 120
+				desired.RekeyTimeoutStart, desired.RekeyTimeoutEnd = 3, 7
+				desired.RejectAfterTimeStart, desired.RejectAfterTimeEnd = 150, 180
+				desired.KeepaliveTimeoutStart, desired.KeepaliveTimeoutEnd = 5, 15
+				desired.MaxHandshakeAttemptsStart, desired.MaxHandshakeAttemptsEnd = 15, 20
+			}
+			ascChanged = !haveCur || !ascParamsAWG3Equal(curAWG3, desired)
+			if ascChanged {
+				raw, err := encodeASCJSON(desired)
+				if err != nil {
+					return err
+				}
+				desiredRaw = raw
+			}
+		}
+	} else {
+		var curASC ndms.ASCParamsExtended
+		haveCur := false
+		if o.System != nil {
+			if curRaw, err := o.System.GetASCParams(ctx, id); err == nil && len(curRaw) > 0 {
+				if json.Unmarshal(curRaw, &curASC) == nil {
+					haveCur = true
 				}
 			}
-			if opts.Protocol == warpscout.ProtocolWG {
-				ascChanged = !haveCur || ascParamsHasObfuscation(curASC)
-			} else {
-				ascChanged = !haveCur || !ascParamsEqual(curASC, desiredExt)
-				if ascChanged {
-					raw, err := encodeASCJSON(desiredExt)
-					if err != nil {
-						return err
-					}
-					desiredRaw = raw
+		}
+		if opts.Protocol == warpscout.ProtocolWG {
+			ascChanged = !haveCur || ascParamsHasObfuscation(curASC)
+		} else {
+			ascChanged = !haveCur || !ascParamsEqual(curASC, desiredExt)
+			if ascChanged {
+				raw, err := encodeASCJSON(desiredExt)
+				if err != nil {
+					return err
 				}
+				desiredRaw = raw
 			}
 		}
 	}
 
-	if !ascChanged && !needIdentityBounce {
-		return applySystemPeer()
+	if !ascChanged {
+		return o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
 	}
 
 	bounced := false
@@ -1679,20 +1322,15 @@ func (o *WarpTunnelOps) swapSystem(ctx context.Context, id string, ref *warpscou
 	}
 
 	var applyErr error
-	if needIdentityBounce {
-		applyErr = applyClientIdentity()
-	}
-	if applyErr == nil && ascChanged {
-		if opts.Protocol == warpscout.ProtocolWG {
-			applyErr = o.Commands.Wireguard.ResetASCParams(ctx, iface)
-		} else if o.System != nil {
-			applyErr = o.System.SetASCParams(ctx, id, desiredRaw)
-		} else {
-			applyErr = o.Commands.Wireguard.SetASCParams(ctx, iface, desiredRaw)
-		}
+	if opts.Protocol == warpscout.ProtocolWG {
+		applyErr = o.Commands.Wireguard.ResetASCParams(ctx, iface)
+	} else if o.System != nil {
+		applyErr = o.System.SetASCParams(ctx, id, desiredRaw)
+	} else {
+		applyErr = o.Commands.Wireguard.SetASCParams(ctx, iface, desiredRaw)
 	}
 	if applyErr == nil {
-		applyErr = applySystemPeer()
+		applyErr = o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
 	}
 
 	if bounced {
@@ -1899,71 +1537,6 @@ func WarpFallbackClients(ctx context.Context, dp *deviceproxy.Service, dl *downl
 	return out
 }
 
-// ProtonFallbackClients собирает резервные HTTP-клиенты для warp-api.cfd,
-// в первую очередь используя активные внешние WARP-туннели, затем прокси
-// и другие VPN-туннели.
-func ProtonFallbackClients(ctx context.Context, dp *deviceproxy.Service, ops *WarpTunnelOps, dl *downloader.Service) []warpscout.FallbackClient {
-	var out []warpscout.FallbackClient
-	seenIf := map[string]bool{}
-	closeAll := func() {
-		for _, item := range out {
-			if item.Close != nil {
-				item.Close()
-			} else if item.Client != nil {
-				item.Client.CloseIdleConnections()
-			}
-		}
-	}
-	if ctx != nil && ctx.Err() != nil {
-		return nil
-	}
-	addIface := func(iface string) {
-		iface = strings.TrimSpace(iface)
-		if iface == "" || seenIf[iface] {
-			return
-		}
-		tr, err := warpNewTransport(httpclient.TransportConfig{Interface: iface, Proxy: httpclient.ProxyDirect})
-		if err != nil {
-			return
-		}
-		tr.DialContext = wrapWarpDialContext(tr.DialContext, true, warpscout.IsDisallowedRelayIP)
-		tr.TLSHandshakeTimeout = 6 * time.Second
-		tr.ResponseHeaderTimeout = 10 * time.Second
-		seenIf[iface] = true
-		c := &http.Client{Transport: tr, Timeout: 14 * time.Second}
-		out = append(out, warpscout.FallbackClient{
-			Client: c,
-			Close:  c.CloseIdleConnections,
-			Iface:  iface,
-		})
-	}
-	var refs []warpscout.TunnelRef
-	if ops != nil {
-		if list, err := ops.List(ctx); err == nil {
-			refs = list
-		}
-	}
-	// 1. Активные внешние WARP-туннели.
-	for _, ref := range refs {
-		if ref.Running && !ref.Protected && ref.IsWarp && ref.ViaIface == "" && ref.Iface != "" {
-			addIface(ref.Iface)
-		}
-	}
-	// 2. Маршрут загрузок и локальные прокси.
-	out = append(out, WarpFallbackClients(ctx, dp, dl)...)
-	// 3. Другие активные не-Proton VPN-туннели.
-	for _, ref := range refs {
-		if ref.Running && !ref.Protected && !ref.IsWarp && !ref.IsProton && ref.Iface != "" {
-			addIface(ref.Iface)
-		}
-	}
-	if ctx != nil && ctx.Err() != nil {
-		closeAll()
-		return nil
-	}
-	return out
-}
-
 func findListeningLocalProxy(port int) string {
 	p := strconv.Itoa(port)
 	candidates := []string{"127.0.0.1:" + p}
@@ -2007,12 +1580,6 @@ func (h *WarpScoutHandler) fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, warpscout.ErrNoAccount):
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "WARP_NO_ACCOUNT")
-	case errors.Is(err, warpscout.ErrNoProtonAccount):
-		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "PROTON_NO_ACCOUNT")
-	case errors.Is(err, warpscout.ErrNoProtonCustomConfigs):
-		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "PROTON_NO_CUSTOM_CONFIGS")
-	case errors.Is(err, warpscout.ErrNotFound):
-		response.ErrorWithStatus(w, http.StatusNotFound, err.Error(), "NOT_FOUND")
 	case errors.Is(err, warpscout.ErrScanRunning), errors.Is(err, warpscout.ErrEngineBusy):
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "WARP_BUSY")
 	case errors.Is(err, warpscout.ErrEngineMissing):
@@ -2022,12 +1589,6 @@ func (h *WarpScoutHandler) fail(w http.ResponseWriter, err error) {
 		response.ErrorWithStatus(w, http.StatusForbidden, err.Error(), "WARP_PROTECTED")
 	case errors.Is(err, warpscout.ErrNotWarp):
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "WARP_NOT_WARP")
-	case errors.Is(err, warpscout.ErrNotProton):
-		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "PROTON_NOT_PROTON")
-	case errors.Is(err, warpscout.ErrProtonServerNotFound):
-		response.ErrorWithStatus(w, http.StatusNotFound, err.Error(), "PROTON_NO_SERVER")
-	case errors.Is(err, warpscout.ErrProtonAPIUnavailable):
-		response.ErrorWithStatus(w, http.StatusBadGateway, err.Error(), "PROTON_API_UNAVAILABLE")
 	case errors.Is(err, warpscout.ErrInvalidInput):
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_INPUT")
 	case errors.Is(err, tunnel.ErrOperationInProgress):
@@ -2427,242 +1988,4 @@ func (h *WarpScoutHandler) Export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Success(w, res)
-}
-
-func parseOptionalJSON[T any](w http.ResponseWriter, r *http.Request) (T, bool) {
-	var req T
-	if r.Method != http.MethodPost {
-		response.MethodNotAllowed(w)
-		return req, false
-	}
-	if r.Body != nil {
-		if err := readJSONBody(w, r, &req); err != nil && !errors.Is(err, errEmptyBody) {
-			response.BadRequest(w, err.Error())
-			return req, false
-		}
-	}
-	return req, true
-}
-
-// ProtonConnect — подключение или восстановление сессии ProtonVPN Free и загрузка серверов.
-//
-//	@Summary	Connect ProtonVPN Free session and fetch servers
-//	@Tags		warpscout
-//	@Accept		json
-//	@Produce	json
-//	@Security	CookieAuth
-//	@Success	200	{object}	map[string]interface{}
-//	@Router		/warpscout/proton/connect [post]
-func (h *WarpScoutHandler) ProtonConnect(w http.ResponseWriter, r *http.Request) {
-	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)
-	if !ok {
-		return
-	}
-	st, err := h.svc.ProtonConnect(r.Context(), req.Ifname)
-	if err != nil {
-		h.log.Warn("proton", "connect", err.Error())
-		h.fail(w, err)
-		return
-	}
-	response.Success(w, st)
-}
-
-// ProtonServers — обновление списка серверов ProtonVPN.
-//
-//	@Summary	Refresh ProtonVPN Free server list
-//	@Tags		warpscout
-//	@Accept		json
-//	@Produce	json
-//	@Security	CookieAuth
-//	@Success	200	{object}	map[string]interface{}
-//	@Router		/warpscout/proton/servers [post]
-func (h *WarpScoutHandler) ProtonServers(w http.ResponseWriter, r *http.Request) {
-	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)
-	if !ok {
-		return
-	}
-	st, err := h.svc.ProtonRefreshServers(r.Context(), req.Ifname)
-	if err != nil {
-		h.log.Warn("proton", "servers", err.Error())
-		h.fail(w, err)
-		return
-	}
-	response.Success(w, st)
-}
-
-// ProtonPing — замер ICMP-пинга кэшированных серверов ProtonVPN через выбранный маршрут.
-//
-//	@Summary	Ping cached ProtonVPN servers via ICMP
-//	@Tags		warpscout
-//	@Accept		json
-//	@Produce	json
-//	@Security	CookieAuth
-//	@Success	200	{object}	map[string]interface{}
-//	@Router		/warpscout/proton/ping [post]
-func (h *WarpScoutHandler) ProtonPing(w http.ResponseWriter, r *http.Request) {
-	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)
-	if !ok {
-		return
-	}
-	st, err := h.svc.ProtonPingServers(r.Context(), req.Ifname)
-	if err != nil {
-		h.log.Warn("proton", "ping", err.Error())
-		h.fail(w, err)
-		return
-	}
-	response.Success(w, st)
-}
-
-// ProtonReissue — перевыпуск ключей и сертификата ProtonVPN Free.
-//
-//	@Summary	Reissue ProtonVPN Free keys and certificate
-//	@Tags		warpscout
-//	@Accept		json
-//	@Produce	json
-//	@Security	CookieAuth
-//	@Success	200	{object}	map[string]interface{}
-//	@Router		/warpscout/proton/reissue [post]
-func (h *WarpScoutHandler) ProtonReissue(w http.ResponseWriter, r *http.Request) {
-	req, ok := parseOptionalJSON[warpscout.ProtonConnectRequest](w, r)
-	if !ok {
-		return
-	}
-	st, err := h.svc.ProtonReissue(r.Context(), req.Ifname)
-	if err != nil {
-		h.log.Warn("proton", "reissue", err.Error())
-		h.fail(w, err)
-		return
-	}
-	response.Success(w, st)
-}
-
-// ProtonDelete — удаление учётной записи ProtonVPN и кэша серверов.
-//
-//	@Summary	Delete ProtonVPN account and cached servers
-//	@Tags		warpscout
-//	@Produce	json
-//	@Security	CookieAuth
-//	@Success	200	{object}	map[string]interface{}
-//	@Router		/warpscout/proton/delete [post]
-func (h *WarpScoutHandler) ProtonDelete(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		response.MethodNotAllowed(w)
-		return
-	}
-	if err := h.svc.ProtonDeleteAccount(); err != nil {
-		h.fail(w, err)
-		return
-	}
-	response.Success(w, map[string]bool{"ok": true})
-}
-
-// ProtonApply — создание или смена сервера ProtonVPN.
-//
-//	@Summary	Create or switch ProtonVPN tunnel server
-//	@Tags		warpscout
-//	@Accept		json
-//	@Produce	json
-//	@Security	CookieAuth
-//	@Success	200	{object}	map[string]interface{}
-//	@Router		/warpscout/proton/apply [post]
-func (h *WarpScoutHandler) ProtonApply(w http.ResponseWriter, r *http.Request) {
-	req, ok := parseJSON[warpscout.ProtonApplyRequest](w, r, http.MethodPost)
-	if !ok {
-		return
-	}
-	res, err := h.svc.ProtonApply(r.Context(), req)
-	if err != nil {
-		h.log.Warn("proton", req.Action, err.Error())
-		h.fail(w, err)
-		return
-	}
-	response.Success(w, res)
-}
-
-// ProtonExport — экспорт .conf для сервера ProtonVPN.
-//
-//	@Summary	Export ProtonVPN server .conf
-//	@Tags		warpscout
-//	@Accept		json
-//	@Produce	json
-//	@Security	CookieAuth
-//	@Success	200	{object}	map[string]interface{}
-//	@Router		/warpscout/proton/export [post]
-func (h *WarpScoutHandler) ProtonExport(w http.ResponseWriter, r *http.Request) {
-	req, ok := parseJSON[warpscout.ProtonExportRequest](w, r, http.MethodPost)
-	if !ok {
-		return
-	}
-	res, err := h.svc.ProtonExport(r.Context(), req)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	response.Success(w, res)
-}
-
-// ProtonCustomImport — импорт одного или нескольких личных .conf конфигов ProtonVPN.
-//
-//	@Summary	Import personal ProtonVPN .conf configs
-//	@Tags		warpscout
-//	@Accept		json
-//	@Produce	json
-//	@Security	CookieAuth
-//	@Success	200	{object}	map[string]interface{}
-//	@Router		/warpscout/proton/custom/import [post]
-func (h *WarpScoutHandler) ProtonCustomImport(w http.ResponseWriter, r *http.Request) {
-	req, ok := parseJSON[warpscout.ProtonCustomImportRequest](w, r, http.MethodPost)
-	if !ok {
-		return
-	}
-	st, err := h.svc.ProtonImportCustomConfigs(req)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	response.Success(w, st)
-}
-
-// ProtonCustomUpdate — переименование или смена страны личного .conf конфига ProtonVPN.
-//
-//	@Summary	Update personal ProtonVPN .conf config metadata
-//	@Tags		warpscout
-//	@Accept		json
-//	@Produce	json
-//	@Security	CookieAuth
-//	@Success	200	{object}	map[string]interface{}
-//	@Router		/warpscout/proton/custom/update [post]
-func (h *WarpScoutHandler) ProtonCustomUpdate(w http.ResponseWriter, r *http.Request) {
-	req, ok := parseJSON[warpscout.ProtonCustomUpdateRequest](w, r, http.MethodPost)
-	if !ok {
-		return
-	}
-	st, err := h.svc.ProtonUpdateCustomConfig(req)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	response.Success(w, st)
-}
-
-// ProtonCustomDelete — удаление личного .conf конфига ProtonVPN из пула или сброс повреждённых записей.
-//
-//	@Summary	Delete personal ProtonVPN .conf config
-//	@Tags		warpscout
-//	@Accept		json
-//	@Produce	json
-//	@Security	CookieAuth
-//	@Success	200	{object}	map[string]interface{}
-//	@Router		/warpscout/proton/custom/delete [post]
-func (h *WarpScoutHandler) ProtonCustomDelete(w http.ResponseWriter, r *http.Request) {
-	req, ok := parseJSON[warpscout.ProtonCustomDeleteRequest](w, r, http.MethodPost)
-	if !ok {
-		return
-	}
-	st, err := h.svc.ProtonDeleteCustomConfig(req)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	response.Success(w, st)
 }

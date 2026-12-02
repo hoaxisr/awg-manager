@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
-	"github.com/hoaxisr/awg-manager/internal/ndms/payloads"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/peersubnet"
 )
@@ -384,102 +383,6 @@ func (c *WireguardCommands) SetPeerConnectVia(ctx context.Context, iface query.C
 		},
 	}
 	return postMutationChecked(ctx, c.poster, c.save, payload, "set peer connect via "+ifaceName,
-		func() { c.invalidateServer(ifaceName) })
-}
-
-// SetPrivateKey обновляет приватный ключ WireGuard-интерфейса в NDMS.
-func (c *WireguardCommands) SetPrivateKey(ctx context.Context, iface query.Confirmed, privateKey string) error {
-	ifaceName := iface.Name()
-	payload := payloads.CmdWireguardPrivateKey(iface, privateKey)
-	return postMutationChecked(ctx, c.poster, c.save, payload, "set wireguard private-key "+ifaceName,
-		func() { c.invalidateServer(ifaceName) })
-}
-
-// ReplaceClientPeer атомарно заменяет пира клиентского WireGuard-туннеля NDMS
-// (снятие старого ключа + добавление нового в одном POST), сохраняя comment и
-// маршрут подключения (`connect via`), чтобы смена сервера ProtonVPN не теряла
-// каскад через WARP и не оставляла сиротских пиров.
-func (c *WireguardCommands) ReplaceClientPeer(ctx context.Context, iface query.Confirmed, oldPubKey, newPubKey, endpoint, viaInterface string, keepalive int) error {
-	return c.ReplaceClientPeerWithPSK(ctx, iface, oldPubKey, newPubKey, "", endpoint, viaInterface, keepalive, false)
-}
-
-// ReplaceClientPeerWithPSK атомарно переназначает пира системного клиентского
-// WireGuard-интерфейса с опциональным PresharedKey и принудительной переустановкой при смене PSK.
-func (c *WireguardCommands) ReplaceClientPeerWithPSK(ctx context.Context, iface query.Confirmed, oldPubKey, newPubKey, presharedKey, endpoint, viaInterface string, keepalive int, forceReplace bool) error {
-	ifaceName := iface.Name()
-	oldKey := strings.TrimSpace(oldPubKey)
-	newKey := strings.TrimSpace(newPubKey)
-	if newKey == "" {
-		return fmt.Errorf("replace client peer %s: empty new public key", ifaceName)
-	}
-	if c.queries == nil || c.queries.WGServers == nil {
-		return fmt.Errorf("replace client peer %s: wireguard server store not wired", ifaceName)
-	}
-	rcPeers, err := c.queries.WGServers.PeersRC(ctx, iface)
-	if err != nil {
-		return fmt.Errorf("replace client peer %s: read existing peers: %w", ifaceName, err)
-	}
-	var desc string
-	var oldVia string
-	if oldKey != "" {
-		peerCfg, err := findPeer(rcPeers, ifaceName, oldKey)
-		if err != nil {
-			return fmt.Errorf("replace client peer %s: read existing peer: %w", ifaceName, err)
-		}
-		if peerCfg != nil {
-			desc = strings.TrimSpace(peerCfg.Description)
-			oldVia = strings.TrimSpace(peerCfg.Via)
-		}
-	} else {
-		switch len(rcPeers) {
-		case 0:
-		case 1:
-			oldKey = strings.TrimSpace(rcPeers[0].PublicKey)
-			desc = strings.TrimSpace(rcPeers[0].Description)
-			oldVia = strings.TrimSpace(rcPeers[0].Via)
-		default:
-			return fmt.Errorf("replace client peer %s: interface has %d peers in running-config and no old key specified", ifaceName, len(rcPeers))
-		}
-	}
-	viaInterface = strings.TrimSpace(viaInterface)
-	if viaInterface == "" {
-		viaInterface = oldVia
-	}
-	if keepalive <= 0 {
-		keepalive = 25
-	}
-	peer := map[string]any{
-		"key":                newKey,
-		"endpoint":           map[string]any{"address": endpoint},
-		"allow-ips":          []map[string]any{{"address": "0.0.0.0", "mask": "0"}},
-		"keepalive-interval": map[string]any{"interval": keepalive},
-	}
-	if psk := strings.TrimSpace(presharedKey); psk != "" {
-		peer["preshared-key"] = psk
-	}
-	if desc != "" {
-		peer["comment"] = desc
-	}
-	if viaInterface != "" {
-		peer["connect"] = map[string]any{"via": viaInterface}
-	} else {
-		peer["connect"] = true
-	}
-	var peers []any
-	if oldKey != "" && (oldKey != newKey || forceReplace) {
-		peers = append(peers, map[string]any{"key": oldKey, "no": true})
-	}
-	peers = append(peers, peer)
-	payload := map[string]any{
-		"interface": map[string]any{
-			ifaceName: map[string]any{
-				"wireguard": map[string]any{
-					"peer": peers,
-				},
-			},
-		},
-	}
-	return postMutationChecked(ctx, c.poster, c.save, payload, "replace client peer "+ifaceName,
 		func() { c.invalidateServer(ifaceName) })
 }
 

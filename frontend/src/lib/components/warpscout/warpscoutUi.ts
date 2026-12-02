@@ -1,7 +1,7 @@
 // Вспомогательные функции вкладки «WARP Сканер»: флаги, подписи
 // состояний автопилота, разбор ошибок API и форматирование времени.
 import type { BadgeVariant } from '$lib/components/ui';
-import { locale, m } from '$lib/i18n';
+import { m } from '$lib/i18n';
 import type {
 	WarpAWGParams,
 	WarpCheckSample,
@@ -212,8 +212,6 @@ export function watchStateView(state: string | undefined): WatchStateView {
 			return { label: m.warpscout_state_protected(), variant: 'error', tone: 'err' };
 		case 'not_warp':
 			return { label: m.warpscout_state_not_warp(), variant: 'error', tone: 'err' };
-		case 'not_proton':
-			return { label: m.warpscout_state_not_proton(), variant: 'error', tone: 'err' };
 		case 'engine_busy':
 			return { label: m.warpscout_state_engine_busy(), variant: 'warning', tone: 'warn' };
 		default:
@@ -263,16 +261,6 @@ function errorLabelByCode(code: string): string | undefined {
 			return m.warpscout_err_protected();
 		case 'WARP_NOT_WARP':
 			return m.warpscout_err_not_warp();
-		case 'PROTON_NO_ACCOUNT':
-			return m.warpscout_err_proton_no_account();
-		case 'PROTON_NO_CUSTOM_CONFIGS':
-			return m.warpscout_err_proton_no_custom_configs();
-		case 'PROTON_NOT_PROTON':
-			return m.warpscout_err_proton_not_proton();
-		case 'PROTON_NO_SERVER':
-			return m.warpscout_err_proton_no_server();
-		case 'PROTON_API_UNAVAILABLE':
-			return m.warpscout_err_proton_api_unavailable();
 		case 'OPERATION_IN_PROGRESS':
 			return m.warpscout_err_op_in_progress();
 		default:
@@ -392,85 +380,35 @@ export function targetKey(mode: string, id: string): string {
 	return `${mode}:${id}`;
 }
 
-/** Цель доступна для автопилота / подмены с учётом провайдера. */
-export function targetSelectableFor(
-	t: WarpTunnelRef,
-	provider: 'warp' | 'proton' | 'any' = 'warp',
-): boolean {
-	if (t.protected) return false;
-	if (provider === 'proton') return Boolean(t.isProton);
-	if (provider === 'any') return Boolean(t.isWarp || t.isProton);
-	return Boolean(t.isWarp);
-}
-
-/** Цель доступна для автопилота / подмены (WARP по умолчанию). */
+/** Цель доступна для автопилота / подмены. */
 export function targetSelectable(t: WarpTunnelRef): boolean {
-	return targetSelectableFor(t, 'warp');
+	return t.isWarp && !t.protected;
 }
 
-export function targetDisabledReason(
-	t: WarpTunnelRef,
-	provider: 'warp' | 'proton' | 'any' = 'warp',
-): string {
+/** Цель профиля автопилота: туннель WARP или ProtonVPN. */
+export function profileTargetSelectable(t: WarpTunnelRef): boolean {
+	return (t.isWarp || !!t.isProton) && !t.protected;
+}
+
+export function targetDisabledReason(t: WarpTunnelRef): string {
 	if (t.protected) return t.protectReason || m.warpscout_target_protected_short();
-	if (provider === 'proton') {
-		if (!t.isProton) return m.warpscout_target_not_proton_short();
-		return '';
-	}
-	if (provider === 'any') {
-		if (!t.isWarp && !t.isProton) return m.warpscout_target_not_any_short();
-		return '';
-	}
 	if (!t.isWarp) return m.warpscout_target_not_warp_short();
 	return '';
 }
 
-export function targetOptionDescription(
-	t: WarpTunnelRef,
-	provider: 'warp' | 'proton' | 'any' = 'warp',
-): string {
-	if (!targetSelectableFor(t, provider)) return targetDisabledReason(t, provider);
+export function targetOptionDescription(t: WarpTunnelRef): string {
+	if (!targetSelectable(t)) return targetDisabledReason(t);
+	return targetEndpointDescription(t);
+}
+
+export function profileTargetDescription(t: WarpTunnelRef): string {
+	if (!profileTargetSelectable(t)) return targetDisabledReason(t);
+	return targetEndpointDescription(t);
+}
+
+function targetEndpointDescription(t: WarpTunnelRef): string {
 	const ep = t.endpoint || m.warpscout_target_no_endpoint();
 	return t.running ? ep : m.warpscout_target_desc_stopped({ endpoint: ep });
-}
-
-/** Цветовой уровень нагрузки сервера ProtonVPN (0..100%). */
-export function protonLoadTone(load: number | undefined | null): LatencyTone {
-	if (load === null || load === undefined || load < 0) return 'none';
-	if (load <= 40) return 'ok';
-	if (load <= 75) return 'slow';
-	return 'fail';
-}
-
-const regionNamesCache: Partial<Record<string, Intl.DisplayNames | null>> = {};
-
-function getRegionDisplayNames(lang: string): Intl.DisplayNames | null {
-	if (lang in regionNamesCache) return regionNamesCache[lang] ?? null;
-	let dn: Intl.DisplayNames | null = null;
-	try {
-		dn = typeof Intl !== 'undefined' && 'DisplayNames' in Intl
-			? new Intl.DisplayNames([lang], { type: 'region' })
-			: null;
-	} catch {
-		dn = null;
-	}
-	regionNamesCache[lang] = dn;
-	return dn;
-}
-
-/** Локализованное название страны по ISO 3166-1 alpha-2 с учётом текущей локали. */
-export function countryName(code: string | undefined | null, lang = locale.current): string {
-	const cc = (code ?? '').trim().toUpperCase();
-	if (!cc) return '';
-	if (/^[A-Z]{2}$/.test(cc)) {
-		const name = getRegionDisplayNames(lang)?.of(cc);
-		if (name && name !== cc) return name;
-	}
-	return cc;
-}
-
-export function countryNameRu(code: string | undefined | null): string {
-	return countryName(code, 'ru');
 }
 
 // ── Числовые поля ────────────────────────────────────────────────
@@ -512,15 +450,6 @@ export function sanitizeConfig(cfg: WarpConfig): WarpConfig {
 	const out = cloneConfig(cfg);
 	out.scanInterface = (out.scanInterface ?? '').trim() || undefined;
 	for (const p of out.profiles) {
-		if (p.provider === 'proton') {
-			p.provider = 'proton';
-			if (p.protonSource !== 'free' && p.protonSource !== 'custom') {
-				delete p.protonSource;
-			}
-		} else {
-			delete p.provider;
-			delete p.protonSource;
-		}
 		p.checkIntervalSec = sanitizeInt(p.checkIntervalSec, LIMITS.checkIntervalSec);
 		p.failThreshold = sanitizeInt(p.failThreshold, LIMITS.failThreshold);
 		p.cooldownSec = sanitizeInt(p.cooldownSec, LIMITS.cooldownSec);
@@ -621,23 +550,14 @@ function sectionView(c: WarpConfig, s: ConfigSection): unknown {
 		autoRename: c.autoRename !== false,
 		profileMode: c.profileMode,
 		activeProfileId: c.activeProfileId || undefined,
-		profiles: c.profiles.map((p) => {
-			const { provider, protonSource, ...rest } = p;
-			return {
-				...rest,
-				provider: provider === 'proton' ? 'proton' : undefined,
-				protonSource:
-					provider === 'proton' && (protonSource === 'free' || protonSource === 'custom')
-						? protonSource
-						: undefined,
-				filters: {
-					...p.filters,
-					excludeColos: p.filters.excludeColos ?? [],
-					allowedCountries: p.filters.allowedCountries ?? [],
-					ports: p.filters.ports ?? [],
-				},
-			};
-		}),
+		profiles: c.profiles.map((p) => ({
+			...p,
+			filters: {
+				...p.filters,
+				excludeColos: p.filters.excludeColos ?? [],
+				allowedCountries: p.filters.allowedCountries ?? [],
+			},
+		})),
 	};
 }
 

@@ -13,8 +13,8 @@
 	import WarpAwgPopover from './WarpAwgPopover.svelte';
 	import WarpRoutePicker from './WarpRoutePicker.svelte';
 	import WarpScannerCard from './WarpScannerCard.svelte';
-	import ProtonScoutCard from './ProtonScoutCard.svelte';
 	import WarpAutopilotCard from './WarpAutopilotCard.svelte';
+	import ProtonCard from './ProtonCard.svelte';
 	import {
 		isValidContentPadding,
 		isValidDomainListInput,
@@ -256,35 +256,13 @@
 	const account = $derived(ws?.account ?? null);
 	const usedIpv4 = $derived(ws?.usedIpv4 ?? []);
 
-	let scannerProvider = $state<'warp' | 'proton'>('warp');
-	const protonServersCount = $derived((ws?.proton?.servers ?? []).filter((s) => s.status !== 0).length);
-	const protonCustomCount = $derived(ws?.proton?.customConfigs?.length ?? 0);
-	const protonSummaryCount = $derived(protonServersCount || protonCustomCount);
-	const providerOptions = $derived<SegmentedOption<'warp' | 'proton'>[]>([
-		{ value: 'warp', label: 'WARP (Cloudflare)' },
-		{
-			value: 'proton',
-			label:
-				protonSummaryCount > 0
-					? m.warpscout_provider_proton_count({ count: protonSummaryCount })
-					: m.warpscout_provider_proton(),
-		},
-	]);
-
 	let mobileSection = $state<'radar' | 'autopilot'>('radar');
 	const scanHitsCount = $derived(ws?.scan?.hits?.length ?? 0);
 	const activeProfilesCount = $derived((ws?.config?.profiles ?? []).filter((p) => p.enabled).length);
 	const mobileSectionOptions = $derived<SegmentedOption<'radar' | 'autopilot'>[]>([
 		{
 			value: 'radar',
-			label:
-				scannerProvider === 'proton'
-					? protonSummaryCount > 0
-						? m.warpscout_mobile_proton_count({ count: protonSummaryCount })
-						: m.warpscout_mobile_proton()
-					: scanHitsCount > 0
-						? `${m.warpscout_radar_title()} (${scanHitsCount})`
-						: m.warpscout_radar_title(),
+			label: scanHitsCount > 0 ? `${m.warpscout_radar_title()} (${scanHitsCount})` : m.warpscout_radar_title(),
 		},
 		{
 			value: 'autopilot',
@@ -395,49 +373,24 @@
 		<!-- Два столбца: слева сканер узлов, справа автопилот с журналом подмен -->
 		<div class="cockpit-grid">
 			<div class="col-scanner" class:mobile-hidden={mobileSection !== 'radar'}>
-				<div class="provider-bar">
-					<SegmentedControl
-						value={scannerProvider}
-						options={providerOptions}
-						ariaLabel={m.warpscout_provider_aria()}
-						onchange={(v) => (scannerProvider = v)}
-					/>
-				</div>
-				{#if scannerProvider === 'warp'}
-					<WarpScannerCard
-						scan={ws.scan}
-						engineAvailable={ws.engine.available}
-						hasAccount={!!account}
-						accountAddressV4={account?.addressV4 ?? ''}
-						{targets}
-						{usedIpv4}
-						{routes}
-						obfuscationSources={ws.obfuscationSources ?? []}
-						globalAwg={ws.config.awg}
-						scanInterface={scanIface}
-						{routeSummary}
-						autoRename={ws.config.autoRename !== false}
-						autopilotLocked={profilesDirty}
-						findJunkRunning={ws.findJunk?.running ?? false}
-						onchanged={refreshNow}
-						ontargetschanged={loadTargets}
-					/>
-				{:else}
-					<ProtonScoutCard
-						proton={ws.proton ?? { account: null, servers: [], customConfigs: [], ports: [] }}
-						{targets}
-						{routes}
-						{usedIpv4}
-						scanInterface={scanIface}
-						{routeSummary}
-						globalAwg={ws.config.awg}
-						autopilotLocked={profilesDirty}
-						supportsAsc3={ws.supportsAsc3 ?? false}
-						supportsKernelAwg31={ws.supportsKernelAwg31 ?? false}
-						onchanged={refreshNow}
-						ontargetschanged={loadTargets}
-					/>
-				{/if}
+				<WarpScannerCard
+					scan={ws.scan}
+					engineAvailable={ws.engine.available}
+					hasAccount={!!account}
+					accountAddressV4={account?.addressV4 ?? ''}
+					{targets}
+					{usedIpv4}
+					{routes}
+					obfuscationSources={ws.obfuscationSources ?? []}
+					globalAwg={ws.config.awg}
+					scanInterface={scanIface}
+					{routeSummary}
+					autoRename={ws.config.autoRename !== false}
+					autopilotLocked={profilesDirty}
+					findJunkRunning={ws.findJunk?.running ?? false}
+					onchanged={refreshNow}
+					ontargetschanged={loadTargets}
+				/>
 			</div>
 
 			<div class="col-autopilot" class:mobile-hidden={mobileSection !== 'autopilot'}>
@@ -448,8 +401,6 @@
 					stats={ws.stats ?? []}
 					{history}
 					savedProfilesCount={ws.config.profiles.length}
-					hasProtonFree={!!ws.proton?.account}
-					protonCustomCount={protonCustomCount}
 					dirty={profilesDirty}
 					{saving}
 					onsave={async () => {
@@ -461,6 +412,15 @@
 				/>
 			</div>
 		</div>
+
+		<ProtonCard
+			account={ws.proton ?? null}
+			unreadable={ws.protonUnreadable ?? false}
+			{targets}
+			{routeSummary}
+			onchanged={refreshNow}
+			ontargetschanged={loadTargets}
+		/>
 	{/if}
 </div>
 
@@ -519,15 +479,6 @@
 	.col-scanner,
 	.col-autopilot {
 		min-width: 0;
-	}
-	.col-scanner {
-		display: flex;
-		flex-direction: column;
-		gap: 0.55rem;
-	}
-	.provider-bar {
-		display: flex;
-		align-items: center;
 	}
 	.banner {
 		display: flex;

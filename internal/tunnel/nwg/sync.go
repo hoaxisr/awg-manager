@@ -149,21 +149,8 @@ func (o *OperatorNativeWG) SyncPrivateKey(ctx context.Context, iface query.Confi
 // ends up with an orphan from the previous config. Pass "" when there
 // is no previous peer to remove (e.g. fresh tunnel start).
 func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, stored *storage.AWGTunnel, previousPublicKey string) error {
-	return o.SyncPeerReplace(ctx, iface, stored, previousPublicKey, false)
-}
-
-// SyncPeerReplace синхронизирует параметры пира в NDMS и при forceReplace=true
-// принудительно пересоздаёт пира (нужно при изменении/очистке PresharedKey с тем же PublicKey).
-func (o *OperatorNativeWG) SyncPeerReplace(ctx context.Context, iface query.Confirmed, stored *storage.AWGTunnel, previousPublicKey string, forceReplace bool) error {
 	ndmsName := iface.Name()
 	o.appLog.Full("replace-config", stored.Name, "Syncing peer parameters to NDMS")
-	peerRemoveKey := ""
-	if previousPublicKey != "" && (previousPublicKey != stored.Peer.PublicKey || forceReplace) {
-		peerRemoveKey = previousPublicKey
-	} else if forceReplace && stored.Peer.PublicKey != "" {
-		peerRemoveKey = stored.Peer.PublicKey
-	}
-	peerReplaced := peerRemoveKey != ""
 
 	// NDMS отвергает IPv6-endpoint в peer-командах: в RCI уходит заглушка,
 	// реальный endpoint живёт в ядре (wg set ниже + endpoint-страж).
@@ -200,7 +187,7 @@ func (o *OperatorNativeWG) SyncPeerReplace(ctx context.Context, iface query.Conf
 				// см. общее правило ниже. Неудача резолва здесь ничего
 				// не решает, ошибку не поднимаем.
 				rciEndpoint = ""
-			} else if peerReplaced {
+			} else if previousPublicKey != "" && previousPublicKey != stored.Peer.PublicKey {
 				// Особый угол: ключ пира сменился, значит батч ниже
 				// УДАЛИТ старого пира (CmdWireguardPeerNo) и создаст
 				// нового. Опустить endpoint здесь нельзя — прежнего
@@ -247,35 +234,8 @@ func (o *OperatorNativeWG) SyncPeerReplace(ctx context.Context, iface query.Conf
 	// Раньше сюда уходило доменное имя, и правка полей пира, которых нет
 	// в kmodShapingChanged (AllowedIPs, keepalive, preshared-key), уводила
 	// ядро слать хендшейки мимо прокси — без обфускации и без лечения.
-	if !o.useASC(&stored.Interface) && stored.Obfuscator == nil {
+	if !o.useASC(&stored.Interface) {
 		rciEndpoint = ""
-		// При пересоздании пира (peerReplaced, напр. смена/очистка PresharedKey
-		// с прежним PublicKey и неизменном shaping) SyncKmodSlot не запускается,
-		// поэтому сохраняем текущий 127.0.0.1:<listenPort> прокси-слота в RCI.
-		if peerReplaced {
-			if o.kmod != nil {
-				if port, ok := o.kmod.GetListenPort(stored.ID); ok && port > 0 {
-					rciEndpoint = fmt.Sprintf("127.0.0.1:%d", port)
-				}
-			}
-			if rciEndpoint == "" && o.queries != nil && o.queries.Interfaces != nil {
-				var body []byte
-				var ferr error
-				if cached, ok := o.queries.Interfaces.CachedRaw(ndmsName); ok {
-					body = cached
-				} else {
-					body, ferr = o.fetchInterfaceRCI(ctx, ndmsName, query.SnapshotRecent)
-				}
-				if ferr == nil {
-					if rciState, perr := parseRCIInterfaceResponse(body); perr == nil &&
-						rciState.PeerRemoteAddr == "127.0.0.1" && rciState.PeerRemotePort > 0 {
-						rciEndpoint = fmt.Sprintf("127.0.0.1:%d", rciState.PeerRemotePort)
-					}
-				}
-			}
-		}
-	} else if stored.Obfuscator != nil && peerReplaced && rciEndpoint == "" && stored.Obfuscator.LocalPort > 0 {
-		rciEndpoint = fmt.Sprintf("127.0.0.1:%d", stored.Obfuscator.LocalPort)
 	}
 	peerCfg := payloads.PeerConfig{
 		PublicKey: stored.Peer.PublicKey,
@@ -323,21 +283,16 @@ func (o *OperatorNativeWG) SyncPeerReplace(ctx context.Context, iface query.Conf
 	}
 
 	cmds := make([]any, 0, 3)
-	if peerReplaced {
-		cmds = append(cmds, payloads.CmdWireguardPeerNo(iface, peerRemoveKey))
+	if previousPublicKey != "" && previousPublicKey != stored.Peer.PublicKey {
+		cmds = append(cmds, payloads.CmdWireguardPeerNo(iface, previousPublicKey))
 	}
 	cmds = append(cmds, payloads.CmdWireguardPeer(iface, peerCfg))
-	if peerReplaced {
-		// Удаление старого пира и добавление нового не включает connect на пире в NDMS:
-		// явно восстанавливаем connect (via или true) до сохранения батча.
-		cmds = append(cmds, payloads.CmdWireguardPeerConnect(iface, stored.Peer.PublicKey, stored.ISPInterface))
-	}
 	_, err := o.postIfaceBatchSaved(ctx, iface, cmds)
 	if err != nil {
 		return fmt.Errorf("sync peer: %w", err)
 	}
 
-	if !peerReplaced && stored.ISPInterface != "" {
+	if stored.ISPInterface != "" {
 		if _, err := o.transport.Post(ctx, payloads.CmdWireguardPeerConnect(iface, stored.Peer.PublicKey, stored.ISPInterface)); err != nil {
 			o.appLog.Warn("sync-peer", ndmsName, "peer connect via: "+err.Error())
 		}
