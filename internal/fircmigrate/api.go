@@ -89,7 +89,7 @@ type Deps struct {
 	CopyDir     func(stamp string) string
 	Steps       Steps
 	WasEnabled  func() bool
-	Supported   func(version string) bool
+	Supported   func(version string) (min string, ok bool) // min — для текста «нужна Y»
 	TryLock     func() (unlock func(), ok bool)
 }
 

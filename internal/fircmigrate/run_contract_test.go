@@ -19,9 +19,10 @@ import (
 const skipReason = "реализация — Task 12"
 
 const (
-	testVersion = "0.7.0"
-	testPkgPath = "/opt/var/cache/awg-manager/firc_0.7.0_mipsel-3.4.ipk"
-	testStamp   = "20261202T101500Z"
+	testVersion    = "0.7.0"
+	testMinVersion = "0.6.4"
+	testPkgPath    = "/opt/var/cache/awg-manager/firc_0.7.0_mipsel-3.4.ipk"
+	testStamp      = "20261202T101500Z"
 	// waitLimit — предел ожидания события от горутины Loop; срабатывает только на зависании.
 	waitLimit = 5 * time.Second
 	// quietWindow — окно отрицательной проверки «за это время шагов не было». Это не время
@@ -249,10 +250,10 @@ func (h *harness) deps() Deps {
 			h.wasEnabledCalls++
 			return h.wasEnabled
 		},
-		Supported: func(string) bool {
+		Supported: func(string) (string, bool) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			return h.supported
+			return testMinVersion, h.supported
 		},
 		TryLock: h.lock.TryLock,
 	}
@@ -377,13 +378,14 @@ func TestRun_OldVersionInRepoStopsBeforeCopy(t *testing.T) {
 	if err == nil {
 		t.Fatal("Attempt: неподдерживаемая версия без ошибки")
 	}
-	// Спека п. 7.1: «в репозитории версия X, нужна Y». Минимальная версия Runner'у в Deps не
-	// передаётся (только Supported) — вторая половина проверки ждёт решения по интерфейсу.
-	if !strings.Contains(err.Error(), "0.6.0") {
-		t.Errorf("ошибка %q не называет версию из репозитория", err)
-	}
-	if j := r.Journal(); !strings.Contains(j.Error, "0.6.0") {
-		t.Errorf("journal.Error = %q, не называет версию из репозитория", j.Error)
+	// Спека п. 7.1: «в репозитории версия X, нужна Y».
+	for _, v := range []string{"0.6.0", testMinVersion} {
+		if !strings.Contains(err.Error(), v) {
+			t.Errorf("ошибка %q не называет версию %s", err, v)
+		}
+		if j := r.Journal(); !strings.Contains(j.Error, v) {
+			t.Errorf("journal.Error = %q, не называет версию %s", j.Error, v)
+		}
 	}
 	wantNotCalled(t, h.steps, "Copy", "Cutover", "DisableAndRelease")
 	if h.lock.tries != 0 {
