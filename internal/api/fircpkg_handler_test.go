@@ -266,20 +266,31 @@ const singboxActiveText = "Работает sing-box. Остановите ег�
 
 func TestStatus_ShapePerState(t *testing.T) {
 	cases := []struct {
+		name    string
 		state   fircpkg.State
 		version string
 		reason  bool
 		running bool
 		webUI   bool
+		oldPkg  bool // пакет firc ниже MinVersion
 	}{
-		{fircpkg.StateAbsent, "", false, false, false},
-		{fircpkg.StateLegacy, "", false, true, false},
-		{fircpkg.StateReady, "1.2.3", false, true, true},
-		{fircpkg.StateUnsupported, "", true, true, false},
+		{"absent", fircpkg.StateAbsent, "", false, false, false, false},
+		{"legacy", fircpkg.StateLegacy, "", false, true, false, false},
+		{"ready", fircpkg.StateReady, "1.2.3", false, true, true, false},
+		{"unsupported fircd without package", fircpkg.StateUnsupported, "", true, true, false, false},
+		{"unsupported package older than MinVersion", fircpkg.StateUnsupported, "1.2.3", true, true, false, true},
 	}
 	for _, tc := range cases {
-		t.Run(string(tc.state), func(t *testing.T) {
-			f := newPkgFixture(t, tc.state, "")
+		t.Run(tc.name, func(t *testing.T) {
+			var f *pkgFixture
+			if tc.oldPkg {
+				prev := fircpkg.MinVersion
+				fircpkg.MinVersion = "2.0"
+				t.Cleanup(func() { fircpkg.MinVersion = prev })
+				f = newPkgFixture(t, fircpkg.StateReady, "")
+			} else {
+				f = newPkgFixture(t, tc.state, "")
+			}
 			f.write("opt/etc/firc/firc.conf", "app:\n  httpWeb:\n    enabled: true\n    host:\n      port: 667\n")
 			f.set("firc", false, tc.running)
 
@@ -518,6 +529,29 @@ func TestV1Proxy_PassesBodyAndStatusUntouched(t *testing.T) {
 	}
 	if rec.Code != http.StatusTeapot || rec.Body.String() != "daemon says no" || rec.Header().Get("X-Daemon") != "yes" || rec.Header().Get("Content-Type") != "text/plain" {
 		t.Fatalf("panel answered %d %q %v", rec.Code, rec.Body.String(), rec.Header())
+	}
+}
+
+func TestV1Proxy_StripsPanelCookie(t *testing.T) {
+	var cookie, other string
+	d := startFakeFircd(t, func(w http.ResponseWriter, r *http.Request) {
+		cookie, other = r.Header.Get("Cookie"), r.Header.Get("X-Test")
+		w.Header().Set("Set-Cookie", "fircsid=1; Path=/")
+		w.Header().Set("X-Daemon", "yes")
+		w.WriteHeader(http.StatusOK)
+	})
+	f := newPkgFixture(t, fircpkg.StateReady, d.sock)
+	req := httptest.NewRequest(http.MethodGet, "/api/firc/v1/groups", nil)
+	req.Header.Set("Cookie", "session=panel-secret")
+	req.Header.Set("X-Test", "abc")
+	rec := httptest.NewRecorder()
+	f.h.handleV1Proxy(rec, req)
+
+	if cookie != "" || other != "abc" {
+		t.Fatalf("daemon got Cookie=%q X-Test=%q", cookie, other)
+	}
+	if rec.Header().Get("Set-Cookie") != "" || rec.Header().Get("X-Daemon") != "yes" {
+		t.Fatalf("panel answered headers %v", rec.Header())
 	}
 }
 

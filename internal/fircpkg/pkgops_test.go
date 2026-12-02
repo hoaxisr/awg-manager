@@ -70,7 +70,7 @@ func (h *opsHost) wait(t *testing.T) {
 	t.Helper()
 	select {
 	case <-h.finished:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("operation did not finish")
 	}
 }

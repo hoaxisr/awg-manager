@@ -102,8 +102,14 @@ func NewFircPkgHandler(det fircPkgDetector, engine fircPkgEngine, mgr fircPkgMan
 			Transport:     transport,
 			FlushInterval: -1,
 			// Путь к демону ставит handleV1Proxy (его канонический вид).
+			// Сессия панели демону не нужна, а его cookie браузеру панели.
 			Director: func(req *http.Request) {
 				req.URL.Scheme, req.URL.Host, req.Host = "http", "unix", "unix"
+				req.Header.Del("Cookie")
+			},
+			ModifyResponse: func(resp *http.Response) error {
+				resp.Header.Del("Set-Cookie")
+				return nil
 			},
 		},
 	}
@@ -427,6 +433,23 @@ func (w *fircPkgStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWr
 
 // handleV1Proxy отдаёт запрос демону как есть: метод, тело, заголовки, код и
 // поток ответа. Открыт только в ready — иначе запрос до сокета не доходит.
+// Cookie панели демону не уходит, Set-Cookie демона браузеру не отдаётся.
+//
+// @Summary Transparent proxy to the firc daemon API
+// @Description Passes /api/firc/v1/{path} to the daemon's /api/v1/{path} on its unix socket: method, query, body, headers, status and streamed body unchanged, except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open only when the package state is ready.
+// @Tags firc
+// @Security CookieAuth
+// @Param path path string true "Daemon API path after /api/v1/"
+// @Success 200 "Daemon response, passed through"
+// @Failure 400 {object} APIErrorEnvelope
+// @Failure 409 {object} APIErrorEnvelope
+// @Failure 500 {object} APIErrorEnvelope
+// @Failure 502 "Daemon socket unreachable"
+// @Router /firc/v1/{path} [get]
+// @Router /firc/v1/{path} [post]
+// @Router /firc/v1/{path} [put]
+// @Router /firc/v1/{path} [patch]
+// @Router /firc/v1/{path} [delete]
 func (h *FircPkgHandler) handleV1Proxy(w http.ResponseWriter, r *http.Request) {
 	sub, ok := fircPkgV1SubPath(r)
 	if !ok {
