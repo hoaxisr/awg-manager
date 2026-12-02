@@ -19,7 +19,7 @@ func Backoff(attempt int) time.Duration {
 // Auto — фоновая задача переезда: одна на процесс.
 type Auto struct {
 	r        *Runner
-	isLegacy func() bool
+	isLegacy func() (bool, error)
 	after    func(time.Duration) <-chan time.Time
 
 	kick    chan struct{}
@@ -27,9 +27,10 @@ type Auto struct {
 	running atomic.Bool
 }
 
-// NewAuto: onChange зовётся после каждой записи журнала (смена фазы, неудача,
-// время следующей попытки).
-func NewAuto(r *Runner, isLegacy func() bool, after func(time.Duration) <-chan time.Time, onChange func()) *Auto {
+// NewAuto: isLegacy — стоит прежний рантайм; ошибка — состояние не прочитано.
+// onChange зовётся после каждой записи журнала (смена фазы, неудача, время
+// следующей попытки).
+func NewAuto(r *Runner, isLegacy func() (bool, error), after func(time.Duration) <-chan time.Time, onChange func()) *Auto {
 	r.notify = onChange
 	return &Auto{r: r, isLegacy: isLegacy, after: after, kick: make(chan struct{}, 1)}
 }
@@ -44,6 +45,7 @@ func (a *Auto) Loop(ctx context.Context) {
 	// Сбой verify до перезапуска панели сам не повторяется.
 	j := a.r.Journal()
 	manual := j.Phase == PhaseVerify && j.Error != ""
+	detectFails := 0
 	for {
 		if manual {
 			select {
@@ -52,9 +54,21 @@ func (a *Auto) Loop(ctx context.Context) {
 				return
 			}
 		}
-		if !a.isLegacy() && !a.r.Unfinished() {
-			return
+		if !a.r.Unfinished() {
+			legacy, err := a.isLegacy()
+			if err != nil {
+				// Состояние не прочитано — не «переезжать нечего»: повтор по лестнице.
+				detectFails++
+				if !a.wait(ctx, Backoff(detectFails)) {
+					return
+				}
+				continue
+			}
+			if !legacy {
+				return
+			}
 		}
+		detectFails = 0
 		err := a.attempt(ctx)
 		if err == nil || ctx.Err() != nil {
 			return
@@ -66,13 +80,21 @@ func (a *Auto) Loop(ctx context.Context) {
 		}
 		d := Backoff(a.r.Journal().Attempts)
 		_ = a.r.update(func(j *Journal) { j.NextAttempt = time.Now().Add(d) })
-		select {
-		case <-a.after(d):
-		case <-a.kick:
-		case <-ctx.Done():
+		if !a.wait(ctx, d) {
 			return
 		}
 	}
+}
+
+// wait — ожидание повтора или Kick; false — ctx отменён.
+func (a *Auto) wait(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-a.after(d):
+	case <-a.kick:
+	case <-ctx.Done():
+		return false
+	}
+	return true
 }
 
 func (a *Auto) attempt(ctx context.Context) error {

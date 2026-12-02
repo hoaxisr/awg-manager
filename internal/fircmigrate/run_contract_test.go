@@ -111,6 +111,8 @@ type fakeSteps struct {
 	installArgs []string
 	verifyArgs  [][2]int
 	dropped     []string
+	droppedPkgs []string        // DropPackage — вне calls: порядок шагов не меняет
+	installCtx  context.Context // ctx последнего Install
 }
 
 func (s *fakeSteps) record(name string) int {
@@ -166,6 +168,7 @@ func (s *fakeSteps) Install(ctx context.Context, pkgPath string) error {
 	defer s.mu.Unlock()
 	n := s.record("Install")
 	s.installArgs = append(s.installArgs, pkgPath)
+	s.installCtx = ctx
 	gate, err := s.installGate, nth(s.installErrs, n)
 	s.mu.Unlock()
 	if gate != nil {
@@ -205,6 +208,12 @@ func (s *fakeSteps) DropCopy(stamp string) error {
 	s.record("DropCopy")
 	s.dropped = append(s.dropped, stamp)
 	return nil
+}
+
+func (s *fakeSteps) DropPackage(pkgPath string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.droppedPkgs = append(s.droppedPkgs, pkgPath)
 }
 
 func (s *fakeSteps) snapshot() []string {
@@ -1032,7 +1041,9 @@ type autoRig struct {
 	clock   *fakeAfter
 	changes chan Journal // снимок журнала с диска на каждый onChange
 	legacy  bool
-	exited  chan struct{}
+	// detectErrs — столько первых проверок состояния пакета отказывают (под harness.mu).
+	detectErrs int
+	exited     chan struct{}
 }
 
 // newAuto собирает Auto; onChange читает журнал с диска, а не r.Journal(): так видно, что
@@ -1040,7 +1051,15 @@ type autoRig struct {
 func newAuto(h *harness, legacy bool) *autoRig {
 	rig := &autoRig{harness: h, clock: newFakeAfter(), changes: make(chan Journal, 256), legacy: legacy}
 	rig.r = h.runner()
-	rig.a = NewAuto(rig.r, func() bool { return rig.legacy }, rig.clock.after, func() {
+	rig.a = NewAuto(rig.r, func() (bool, error) {
+		rig.mu.Lock()
+		defer rig.mu.Unlock()
+		if rig.detectErrs > 0 {
+			rig.detectErrs--
+			return false, errBoom
+		}
+		return rig.legacy, nil
+	}, rig.clock.after, func() {
 		j, _ := h.fileJournal()
 		rig.changes <- j
 	})
@@ -1369,4 +1388,83 @@ func TestAuto_OnChangeAtEveryPhase(t *testing.T) {
 	if i != len(want) {
 		t.Errorf("фазы в onChange = %v, want подпоследовательность %v", phases, want)
 	}
+}
+
+func TestRun_AttemptsResetAtCutover(t *testing.T) {
+	// Неудачи до точки невозврата не должны растягивать лестницу после неё.
+	h := newHarness(t)
+	h.steps.fetchErrs = []error{errBoom, errBoom}
+	h.steps.installErrs = []error{errBoom}
+	r := h.runner()
+	for range 3 {
+		_ = r.Attempt(context.Background())
+	}
+	if j, _ := h.fileJournal(); j.Phase != PhaseInstall || j.Attempts != 1 {
+		t.Errorf("журнал = {phase %q, attempts %d}, want {install, 1}", j.Phase, j.Attempts)
+	}
+}
+
+func TestRun_StepsAfterCutoverSurviveCancel(t *testing.T) {
+	// Останов панели посреди install не должен обрывать opkg.
+	h := newHarness(t)
+	gate := make(chan struct{})
+	h.steps.installGate = gate
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.runner().Attempt(ctx) }()
+	deadline := time.After(waitLimit)
+	for c := ""; c != "Install"; {
+		select {
+		case c = <-h.steps.ev:
+		case <-deadline:
+			t.Fatal("Install не вызван")
+		}
+	}
+	cancel()
+	h.steps.mu.Lock()
+	ictx := h.steps.installCtx
+	h.steps.mu.Unlock()
+	if ictx.Err() != nil {
+		t.Errorf("ctx Install отменён вместе с попыткой: %v", ictx.Err())
+	}
+	if _, ok := ictx.Deadline(); !ok {
+		t.Error("у ctx Install нет срока")
+	}
+	close(gate)
+	if err := <-done; err != nil {
+		t.Fatalf("Attempt: %v", err)
+	}
+}
+
+func TestRun_DoneDropsPackage(t *testing.T) {
+	h := newHarness(t)
+	h.steps.installErrs = []error{errBoom}
+	r := h.runner()
+	_ = r.Attempt(context.Background())
+	if len(h.steps.droppedPkgs) != 0 {
+		t.Fatalf("пакет удалён до done: %v — повтору install он нужен", h.steps.droppedPkgs)
+	}
+	if err := r.Attempt(context.Background()); err != nil {
+		t.Fatalf("Attempt: %v", err)
+	}
+	if !slices.Equal(h.steps.droppedPkgs, []string{testPkgPath}) {
+		t.Errorf("DropPackage = %v, want [%s]", h.steps.droppedPkgs, testPkgPath)
+	}
+}
+
+func TestAuto_DetectErrorRetries(t *testing.T) {
+	// Разовый отказ чтения состояния пакета на старте — не «переезжать нечего».
+	h := newHarness(t)
+	rig := newAuto(h, true)
+	rig.detectErrs = 1
+	rig.start(t)
+	w := rig.clock.next(t)
+	if w.d != time.Minute {
+		t.Errorf("ожидание %v, want 1m", w.d)
+	}
+	if c := h.steps.snapshot(); len(c) != 0 {
+		t.Fatalf("при неизвестном состоянии вызваны %v", c)
+	}
+	w.fire <- time.Now()
+	rig.untilDone(t)
 }

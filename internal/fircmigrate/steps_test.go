@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
+	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
 // stepLog — общий журнал событий поддельных зависимостей шагов: по нему видно порядок.
@@ -356,10 +357,16 @@ func TestCutover_Order(t *testing.T) {
 		return nil
 	}
 	c := cutoverConverted()
-	if err := rig.steps().Cutover(context.Background(), testStamp, c); err != nil {
+	steps := rig.steps().(osSteps)
+	steps.write = func(path string, data []byte, perm os.FileMode) error {
+		rig.log.add("write " + filepath.Base(path))
+		return storage.AtomicWritePerm(path, data, perm)
+	}
+	if err := steps.Cutover(context.Background(), testStamp, c); err != nil {
 		t.Fatalf("Cutover: %v", err)
 	}
-	want := []string{"daemon stop", "sweep", "opkg remove awgm-route", "webui-off", "vless-direct"}
+	want := []string{"daemon stop", "sweep", "opkg remove awgm-route", "webui-off",
+		"write groups.yaml", "write tunnels.yaml", "write firc.conf", "write hwid", "write disabled", "vless-direct"}
 	if ev := rig.log.events(); !slices.Equal(ev, want) {
 		t.Errorf("события %v, want %v", ev, want)
 	}
@@ -595,5 +602,30 @@ func TestDropCopy_OnlyInsideMigrationDir(t *testing.T) {
 	}
 	if err := rig.steps().DropCopy(testStamp); err != nil {
 		t.Errorf("повтор DropCopy: %v", err)
+	}
+}
+
+func TestDropPackage_OnlyFromCacheWarnsOnFailure(t *testing.T) {
+	rig := newOSRig(t)
+	rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", "ipk")
+	rig.write("/opt/etc/awg-manager/settings.json", "{}")
+	steps := rig.steps()
+	steps.DropPackage(rig.path(PkgCacheDir + "/firc_0.7.0_mipsel-3.4.ipk"))
+	if rig.exists(PkgCacheDir + "/firc_0.7.0_mipsel-3.4.ipk") {
+		t.Error("пакет не удалён из кэша")
+	}
+	steps.DropPackage(rig.path(PkgCacheDir + "/firc_0.7.0_mipsel-3.4.ipk")) // уже нет — не беда
+	if len(rig.warns) != 0 {
+		t.Errorf("warns = %v", rig.warns)
+	}
+	steps.DropPackage(rig.path("/opt/etc/awg-manager/settings.json"))
+	if !rig.exists("/opt/etc/awg-manager/settings.json") {
+		t.Fatal("удалён файл вне кэша пакета")
+	}
+	// Каталог на месте файла: удалить нельзя — только строка в журнал.
+	rig.write(PkgCacheDir+"/dir.ipk/x", "x")
+	steps.DropPackage(rig.path(PkgCacheDir + "/dir.ipk"))
+	if len(rig.warns) != 2 {
+		t.Errorf("warns = %v, want 2 (вне кэша, сбой удаления)", rig.warns)
 	}
 }

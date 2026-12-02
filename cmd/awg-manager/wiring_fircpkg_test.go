@@ -16,6 +16,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
+	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/testutil"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
@@ -256,6 +257,7 @@ func (s *fakeMigrationSteps) DisableAndRelease(context.Context) error {
 	return nil
 }
 func (s *fakeMigrationSteps) DropCopy(string) error { s.rec("DropCopy"); return nil }
+func (s *fakeMigrationSteps) DropPackage(string)    {}
 
 // gatedFircd — демон, чей запуск ждёт release; считает запуски.
 type gatedFircd struct {
@@ -445,10 +447,18 @@ func TestMigrationChange_PublishesFirc(t *testing.T) {
 }
 
 func TestFircServerSet_Iface(t *testing.T) {
+	managed := []string{"Wireguard3", "Wireguard2"}
 	s := fircServerSet{
-		managed: []string{"Wireguard3", "Wireguard2"},
-		builtin: []string{"nwg0"},
-		wdtt:    []string{"opkgtun17", "opkgtun18"},
+		managed: managed,
+		system: fircSystemServers([]ndms.WireguardServer{
+			{ID: "Wireguard0", InterfaceName: "nwg0", Description: ndms.BuiltInVPNServerDescription},
+			{ID: "Wireguard9", InterfaceName: "nwg9"}, // помечен сервером
+			{ID: "Wireguard8", InterfaceName: "nwg8"}, // не помечен
+			{ID: "Wireguard3", InterfaceName: "nwg3"}, // managed
+			{ID: "Wireguard5", InterfaceName: "nwg5"}, // исходящий NativeWG панели
+			{ID: "Wireguard6"}, // без kernel-имени в ответе
+		}, []string{"Wireguard9", "Wireguard3", "Wireguard5", "Wireguard6"}, managed, []string{"Wireguard5"}),
+		wdtt: []string{"opkgtun17", "opkgtun18"},
 	}
 	for _, tc := range []struct {
 		id   string
@@ -458,6 +468,12 @@ func TestFircServerSet_Iface(t *testing.T) {
 		{"managed:Wireguard3", []string{"nwg3"}, true},
 		{"managed:Wireguard7", nil, false},
 		{"wg:Wireguard9", []string{"nwg9"}, true},
+		{"wg:Wireguard0", []string{"nwg0"}, true},
+		{"wg:Wireguard6", []string{"nwg6"}, true},
+		{"wg:Wireguard8", nil, false},
+		{"wg:Wireguard3", nil, false},
+		{"wg:Wireguard5", nil, false},
+		{"wg:Wireguard4", nil, false},
 		{"wg:Bogus", nil, false},
 		{"awg_server", []string{"nwg2"}, true},
 		{"keenetic_wg", []string{"nwg0"}, true},
@@ -469,6 +485,10 @@ func TestFircServerSet_Iface(t *testing.T) {
 		if ok != tc.ok || !slices.Equal(got, tc.want) {
 			t.Errorf("%s = %v %v, want %v %v", tc.id, got, ok, tc.want, tc.ok)
 		}
+	}
+	// Список NDMS недоступен: системные серверы не найдены.
+	if _, ok := (fircServerSet{}).iface("wg:Wireguard9"); ok {
+		t.Error("wg: найден без списка NDMS")
 	}
 	if got, ok := (fircServerSet{managed: []string{"Wireguard3", "Wireguard4"}}).iface("awg_server"); !ok || !slices.Equal(got, []string{"nwg3", "nwg4"}) {
 		t.Errorf("awg_server без Wireguard2 = %v %v, want все managed", got, ok)

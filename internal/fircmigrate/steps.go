@@ -69,10 +69,13 @@ type OSConfig struct {
 	Warn          func(msg string)
 }
 
-type osSteps struct{ c OSConfig }
+type osSteps struct {
+	c     OSConfig
+	write func(path string, data []byte, perm os.FileMode) error // запись в /opt/etc/firc и hwid
+}
 
 // NewOSSteps — шаги переезда на роутере.
-func NewOSSteps(c OSConfig) Steps { return osSteps{c: c} }
+func NewOSSteps(c OSConfig) Steps { return osSteps{c: c, write: storage.AtomicWritePerm} }
 
 // CopyConfigDir — каталог копии с содержимым /opt/etc/firc; Deps.CopyDir.
 func CopyConfigDir(root, stamp string) string {
@@ -257,7 +260,7 @@ func (s osSteps) Cutover(ctx context.Context, stamp string, c Converted) error {
 		if f.data == nil {
 			continue
 		}
-		if err := storage.AtomicWritePerm(s.path(filepath.Join(LiveDir, f.name)), f.data, configPerm); err != nil {
+		if err := s.write(s.path(filepath.Join(LiveDir, f.name)), f.data, configPerm); err != nil {
 			return err
 		}
 	}
@@ -307,11 +310,11 @@ func (s osSteps) restoreHwid(stamp string) error {
 	if err != nil {
 		return err
 	}
-	return storage.AtomicWritePerm(s.path(hwidPath), b, configPerm)
+	return s.write(s.path(hwidPath), b, configPerm)
 }
 
 func (s osSteps) writeFlag() error {
-	return storage.AtomicWritePerm(s.path(fircpkg.FlagPath), nil, storage.FilePermission)
+	return s.write(s.path(fircpkg.FlagPath), nil, storage.FilePermission)
 }
 
 // Install ставит скачанный на fetch файл: сети не нужно. Метка уже стоит —
@@ -352,6 +355,17 @@ func (s osSteps) Verify(ctx context.Context, groups, tunnels int) error {
 // firc в любом случае: у DisableHeld в legacy метка — прежнего рантайма.
 func (s osSteps) DisableAndRelease(ctx context.Context) error {
 	return errors.Join(s.c.DisableAndRelease(ctx), s.writeFlag())
+}
+
+// DropPackage удаляет скачанный пакет: флеш маленький. Только из кэша панели.
+func (s osSteps) DropPackage(pkgPath string) {
+	if filepath.Dir(pkgPath) != s.path(PkgCacheDir) {
+		s.c.Warn("скачанный пакет вне кэша, не удалён: " + pkgPath)
+		return
+	}
+	if err := os.Remove(pkgPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.c.Warn("скачанный пакет не удалён: " + err.Error())
+	}
 }
 
 func (s osSteps) DropCopy(stamp string) error {

@@ -12,9 +12,17 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
-// releaseTimeout — срок DisableAndRelease после сбоя: он не должен зависеть от
-// отменённой попытки (останов панели посреди install).
-const releaseTimeout = 2 * time.Minute
+// Шаги за точкой невозврата идут на ctx, отвязанном от попытки: останов панели
+// посреди opkg remove/install не должен обрывать opkg. Срок — свой у каждого шага.
+const (
+	stepTimeout    = 10 * time.Minute // opkg и запуск демона
+	releaseTimeout = 2 * time.Minute  // DisableAndRelease после сбоя
+)
+
+// detached — ctx шага за точкой невозврата.
+func detached(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), d)
+}
 
 var errBusy = errors.New("идёт операция с пакетом firc")
 
@@ -97,7 +105,7 @@ func (r *Runner) fail(p Phase, err error) error {
 
 // failAfter — неудача за точкой невозврата: AWGM Route выключен, sing-box отпущен.
 func (r *Runner) failAfter(ctx context.Context, p Phase, err error) error {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	rctx, cancel := detached(ctx, releaseTimeout)
 	defer cancel()
 	return r.fail(p, errors.Join(err, r.d.Steps.DisableAndRelease(rctx)))
 }
@@ -217,11 +225,19 @@ func (r *Runner) resume(ctx context.Context) error {
 // Лок держит вызывающий.
 func (r *Runner) tail(ctx context.Context, from Phase, conv Converted) error {
 	j := r.Journal()
+	step := func(f func(context.Context) error) error {
+		sctx, cancel := detached(ctx, stepTimeout)
+		defer cancel()
+		return f(sctx)
+	}
 	if from == PhaseCutover {
-		if err := r.start(PhaseCutover); err != nil {
+		// Лестница после точки невозврата начинается заново.
+		if err := r.update(func(j *Journal) {
+			j.Phase, j.Error, j.NextAttempt, j.Attempts = PhaseCutover, "", time.Time{}, 0
+		}); err != nil {
 			return err
 		}
-		if err := r.d.Steps.Cutover(ctx, j.Stamp, conv); err != nil {
+		if err := step(func(c context.Context) error { return r.d.Steps.Cutover(c, j.Stamp, conv) }); err != nil {
 			return r.failAfter(ctx, PhaseCutover, err)
 		}
 		from = PhaseInstall
@@ -230,7 +246,7 @@ func (r *Runner) tail(ctx context.Context, from Phase, conv Converted) error {
 		if err := r.start(PhaseInstall); err != nil {
 			return err
 		}
-		if err := r.d.Steps.Install(ctx, j.PkgPath); err != nil {
+		if err := step(func(c context.Context) error { return r.d.Steps.Install(c, j.PkgPath) }); err != nil {
 			return r.failAfter(ctx, PhaseInstall, err)
 		}
 	}
@@ -238,17 +254,24 @@ func (r *Runner) tail(ctx context.Context, from Phase, conv Converted) error {
 		if err := r.start(PhaseVerify); err != nil {
 			return err
 		}
-		enabled, err := r.d.Steps.Enable(ctx)
-		if err == nil && enabled {
-			err = r.d.Steps.Verify(ctx, conv.GroupCount, conv.TunnelCount)
-		}
+		err := step(func(c context.Context) error {
+			enabled, err := r.d.Steps.Enable(c)
+			if err == nil && enabled {
+				err = r.d.Steps.Verify(c, conv.GroupCount, conv.TunnelCount)
+			}
+			return err
+		})
 		if err != nil {
 			return r.failAfter(ctx, PhaseVerify, waitKickError{err})
 		}
 	}
-	return r.update(func(j *Journal) {
+	if err := r.update(func(j *Journal) {
 		j.Phase, j.Error, j.NextAttempt, j.Attempts = PhaseDone, "", time.Time{}, 0
-	})
+	}); err != nil {
+		return err
+	}
+	r.d.Steps.DropPackage(j.PkgPath)
+	return nil
 }
 
 // Dismiss — только после done; ставит Dismissed.

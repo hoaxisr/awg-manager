@@ -15,6 +15,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 )
 
 const (
@@ -77,7 +78,7 @@ func (a *app) setupFirc() {
 			VlessToDirect:     a.vlessRouterToDirect,
 			Warn: func(msg string) {
 				if a.bootLog != nil {
-					a.bootLog.Warn("firc-migration", "vless", msg)
+					a.bootLog.Warn("firc-migration", "", msg)
 				}
 			},
 		}))
@@ -234,11 +235,14 @@ func (a *app) wireFircMigration(journal, liveDir string, copyDir func(string) st
 	a.fircMigration = fircmigrate.NewAuto(a.fircRunner, a.fircLegacy, time.After, a.onFircMigrationChange)
 }
 
-// fircLegacy — стоит прежний рантайм. Состояние не прочитано — нет: переезд
-// не начинается вслепую, незаконченный журнал Loop продолжает и так.
-func (a *app) fircLegacy() bool {
+// fircLegacy — стоит прежний рантайм; ошибка — состояние не прочитано (Loop
+// повторит проверку по лестнице).
+func (a *app) fircLegacy() (bool, error) {
 	info, err := a.fircDetector.Detect()
-	return err == nil && info.State == fircpkg.StateLegacy
+	if err != nil {
+		return false, err
+	}
+	return info.State == fircpkg.StateLegacy, nil
 }
 
 // runFircMigration — переезд после сверки на старте и после миграций: KeenDNS
@@ -309,9 +313,33 @@ func (a *app) readLegacyFirc(dir string) (fircmigrate.Legacy, error) {
 }
 
 // fircServerSet — серверы VPN панели для app.link (решение Task 2): managed —
-// NDMS-имена managed-серверов, builtin и wdtt — интерфейсы ядра.
+// NDMS-имена managed-серверов, system — системные WG-серверы, wdtt — интерфейсы ядра.
 type fircServerSet struct {
-	managed, builtin, wdtt []string
+	managed []string
+	system  []fircSystemServer
+	wdtt    []string
+}
+
+// fircSystemServer — системный WG-сервер, который прежний рантайм звал wg:<id>.
+type fircSystemServer struct {
+	id, kernel string
+	builtIn    bool
+}
+
+// fircSystemServers — отбор как у прежнего listDynamicFircWGServers: встроенный
+// или помеченный сервером, не managed и не исходящий NativeWG панели.
+func fircSystemServers(list []ndms.WireguardServer, marked, managed, outgoing []string) []fircSystemServer {
+	var out []fircSystemServer
+	for _, w := range list {
+		builtIn := w.Description == ndms.BuiltInVPNServerDescription
+		if slices.Contains(managed, w.ID) || slices.Contains(outgoing, w.ID) || (!builtIn && !slices.Contains(marked, w.ID)) {
+			continue
+		}
+		if k := kernelOr(w.InterfaceName, w.ID); k != "" {
+			out = append(out, fircSystemServer{id: w.ID, kernel: k, builtIn: builtIn})
+		}
+	}
+	return out
 }
 
 // iface — интерфейсы ядра сервера по id из awgm-ext.json прежнего рантайма.
@@ -324,7 +352,11 @@ func (s fircServerSet) iface(id string) ([]string, bool) {
 			out = kernelNames(name)
 		}
 	case strings.HasPrefix(id, "wg:"):
-		out = kernelNames(strings.TrimPrefix(id, "wg:"))
+		for _, srv := range s.system {
+			if srv.id == strings.TrimPrefix(id, "wg:") {
+				out = []string{srv.kernel}
+			}
+		}
 	case id == "awg_server":
 		// Как прежний рантайм: Wireguard2, а без него — все managed-серверы.
 		names := s.managed
@@ -336,7 +368,11 @@ func (s fircServerSet) iface(id string) ([]string, bool) {
 		}
 		out = kernelNames(names...)
 	case id == "keenetic_wg":
-		out = s.builtin
+		for _, srv := range s.system {
+			if srv.builtIn {
+				out = append(out, srv.kernel)
+			}
+		}
 	case id == "wdtt_server":
 		out = s.wdtt
 	}
@@ -377,14 +413,8 @@ func (a *app) collectFircServers() fircServerSet {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		list, err := a.ndmsQueries.WGServers.List(ctx)
 		cancel()
-		if err == nil {
-			for _, w := range list {
-				if w.Description == ndms.BuiltInVPNServerDescription {
-					if k := kernelOr(w.InterfaceName, w.ID); k != "" {
-						s.builtin = append(s.builtin, k)
-					}
-				}
-			}
+		if err == nil && a.settingsStore != nil {
+			s.system = fircSystemServers(list, a.settingsStore.GetServerInterfaces(), s.managed, a.outgoingNativeWG())
 		}
 	}
 	if a.proxyStore != nil {
@@ -429,4 +459,22 @@ func (a *app) vlessRouterToDirect(ctx context.Context) error {
 		a.bootLog.Info("firc-migration", "vless", "VLESS-сервер переведён на прямой выход: пакет firc его трафик не направляет")
 	}
 	return nil
+}
+
+// outgoingNativeWG — NDMS-имена исходящих NativeWG-туннелей панели.
+func (a *app) outgoingNativeWG() []string {
+	if a.awgStore == nil {
+		return nil
+	}
+	tunnels, err := a.awgStore.List()
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, t := range tunnels {
+		if t.Backend == "nativewg" {
+			names = append(names, nwg.NewNWGNames(t.NWGIndex).NDMSName)
+		}
+	}
+	return names
 }
