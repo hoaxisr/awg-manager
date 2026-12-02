@@ -31,6 +31,10 @@ const (
 	dialTimeout  = time.Second
 )
 
+// ControlTimeout — срок запуска, остановки и сверки AWGM Route: запуск ждёт
+// сокета до START_BUDGET S99firc (60 с) и ещё readyTimeout своего ожидания.
+const ControlTimeout = 60*time.Second + readyTimeout
+
 // ErrForeignDaemon — fircd работает, а скрипта пакета нет: остановить его
 // панели нечем.
 var ErrForeignDaemon = errors.New("fircd запущен не из пакета firc — остановите его вручную")

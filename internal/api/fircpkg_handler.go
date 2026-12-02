@@ -237,7 +237,10 @@ func (h *FircPkgHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 		response.ErrorWithStatus(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
 		return
 	}
-	ctx := r.Context()
+	// Запуск ждёт сокета до ControlTimeout: ушедший браузер не должен
+	// оборвать его посередине и откатить включение.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), fircpkg.ControlTimeout)
+	defer cancel()
 	var err error
 	switch req.Action {
 	case "start":

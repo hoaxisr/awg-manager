@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"sync"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/api"
@@ -16,9 +17,6 @@ const (
 	fircConfPath   = "/opt/etc/firc/firc.conf"
 	fircSocketPath = "/tmp/firc/firc.sock"
 	fircOpkgBin    = "/opt/bin/opkg"
-	// fircStartupTimeout — запуск демона ждёт сокета до START_BUDGET S99firc
-	// (60 с) и ещё 65 с своего ожидания: меньший срок оборвал бы законный старт.
-	fircStartupTimeout = 125 * time.Second
 )
 
 // fircExecRunner — боевой fircpkg.Runner. fircd, запущенный скриптом, может
@@ -35,24 +33,36 @@ func fircExecRunner(ctx context.Context, name string, args ...string) ([]byte, e
 }
 
 // fircFlagPath — путь метки «выключено» по состоянию пакета: у прежнего
-// рантайма своя метка. Состояние не прочитано — метка пакета firc.
+// рантайма своя метка. Состояние не прочитано — метка прежнего успешного
+// чтения (первое делается сразу); не было ни одного — метка пакета firc.
 func fircFlagPath(det *fircpkg.Detector) func() string {
-	return func() string {
-		if info, err := det.Detect(); err == nil && info.State == fircpkg.StateLegacy {
-			return fircpkg.LegacyFlagPath
+	var mu sync.Mutex
+	last := fircpkg.FlagPath
+	flag := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		if info, err := det.Detect(); err == nil {
+			last = fircpkg.FlagPath
+			if info.State == fircpkg.StateLegacy {
+				last = fircpkg.LegacyFlagPath
+			}
 		}
-		return fircpkg.FlagPath
+		return last
 	}
+	flag()
+	return flag
 }
 
-// setupFirc собирает ядро пакета firc на самом роутере и сверяет его на старте.
+// setupFirc собирает ядро пакета firc на самом роутере. Сверку на старте
+// запускает startFircInBackground: запуск демона ждёт до ControlTimeout.
 func (a *app) setupFirc() {
 	det := fircpkg.NewDetector("")
 	a.wireFircPkg(det,
 		fircpkg.NewInitDaemon("", fircExecRunner, fircFlagPath(det)),
 		fircpkg.NewOpkg("", fircOpkgBin, fircExecRunner),
 		fircConfPath, fircSocketPath)
-	a.completeFircStartup()
+	// Снять устаревшую блокировку надо до бута sing-box, не дожидаясь сверки.
+	a.releaseStaleSingboxBlock()
 }
 
 // wireFircPkg собирает ядро, его API и читателя демона из готовых состояния,
@@ -109,16 +119,27 @@ func newLegacyFircHold(engine *fircpkg.Engine, det *fircpkg.Detector) legacyFirc
 	}
 }
 
-// completeFircStartup — сверка AWGM Route на старте панели (Engine.Startup).
-func (a *app) completeFircStartup() {
-	// Блокировка sing-box без выбранного AWGM Route — след прежнего выбора
-	// ядра: снять её больше нечем, кнопка запуска от неё отказывает.
+// releaseStaleSingboxBlock — блокировка sing-box без выбранного AWGM Route —
+// след прежнего выбора ядра: снять её больше нечем, кнопка запуска от неё
+// отказывает.
+func (a *app) releaseStaleSingboxBlock() {
 	if !a.isFircEngineActive() && a.singboxOp != nil && a.singboxOp.IsStoppedByEngine() {
 		if err := a.singboxOp.SetStoppedByEngine(false); err != nil && a.bootLog != nil {
 			a.bootLog.Warn("firc-startup", "release-singbox", err.Error())
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), fircStartupTimeout)
+}
+
+// startFircInBackground — сверка на старте в фоне, чтобы HTTP-сервер не ждал
+// запуска демона; ctx — жизнь демона панели.
+func (a *app) startFircInBackground(ctx context.Context) {
+	go a.completeFircStartup(ctx)
+}
+
+// completeFircStartup — сверка AWGM Route на старте панели (Engine.Startup).
+func (a *app) completeFircStartup(ctx context.Context) {
+	a.releaseStaleSingboxBlock()
+	ctx, cancel := context.WithTimeout(ctx, fircpkg.ControlTimeout)
 	defer cancel()
 	err := a.fircEngine.Startup(ctx)
 	if errors.Is(err, fircpkg.ErrBusy) {

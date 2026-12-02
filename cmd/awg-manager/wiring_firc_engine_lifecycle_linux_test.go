@@ -342,7 +342,7 @@ func startLifecycleAppWithNDMS(t *testing.T, dataDir, singboxDir string, clashPo
 	}
 	h.fircd = &fakeFircd{running: h.fircRunning, failStart: &h.failFircStart, flag: filepath.Join(dataDir, "firc-disabled")}
 	a.wireFircPkg(fircpkg.NewDetector(fircRoot), h.fircd, nil, filepath.Join(fircRoot, "firc.conf"), filepath.Join(fircRoot, "firc.sock"))
-	a.completeFircStartup()
+	a.completeFircStartup(context.Background())
 
 	h.mux = http.NewServeMux()
 	passthrough := func(fn http.HandlerFunc) http.HandlerFunc { return fn }
@@ -518,7 +518,7 @@ func TestFircLifecycle_StartHoldsSingboxAcrossRestart(t *testing.T) {
 
 	h.Close(false)
 	h2 := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
-	h2.app.completeFircStartup()
+	h2.app.completeFircStartup(context.Background())
 	h2.assertEngine("firc", true, true)
 	h2.assertSingboxStaysDown(ctx)
 }
@@ -585,7 +585,7 @@ func TestFircStartup_SelectedButStoppedBecomesOff(t *testing.T) {
 	h.Close(false)
 
 	h2 := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
-	h2.app.completeFircStartup()
+	h2.app.completeFircStartup(context.Background())
 	h2.assertEngine("sing-box", false, true)
 	h2.assertSingboxStaysDown(ctx)
 }
@@ -600,7 +600,7 @@ func TestFircStartup_ReleasesStaleSingboxBlock(t *testing.T) {
 	}
 	h.Close(false)
 	h2 := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
-	h2.app.completeFircStartup()
+	h2.app.completeFircStartup(context.Background())
 	if h2.app.singboxOp.IsStoppedByEngine() {
 		t.Fatal("блокировка sing-box осталась без включённого AWGM Route")
 	}
@@ -626,7 +626,7 @@ func TestFircLifecycle_StopHoldsRouterOnlySingbox(t *testing.T) {
 	}
 	h.Close(false)
 	h2 := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
-	h2.app.completeFircStartup()
+	h2.app.completeFircStartup(context.Background())
 
 	if code, body := h2.postFircControl("stop"); code != http.StatusOK {
 		t.Fatalf("firc stop: HTTP %d: %s", code, body)
@@ -647,7 +647,7 @@ func TestFircStartup_SelectedButStoppedStopsStandbySingbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.fircd.stopByUser(t)
-	h.app.completeFircStartup()
+	h.app.completeFircStartup(context.Background())
 	if running, _ := h.app.singboxOp.IsRunning(); running {
 		t.Fatal("sing-box остался работать под ручной паузой")
 	}
@@ -671,7 +671,7 @@ func TestFircStartup_SelectedAndEnabledStopsStandbySingbox(t *testing.T) {
 	if err := h.fircd.SetAutostart(true); err != nil {
 		t.Fatal(err)
 	}
-	h.app.completeFircStartup()
+	h.app.completeFircStartup(context.Background())
 	if !sharedFirc.Load() {
 		t.Fatal("fircd не запущен на старте")
 	}
@@ -851,7 +851,7 @@ func TestFircEngineLifecycle_Proxy0AndConfigsPreservedAcrossFircStartAndRestart(
 	// Перезапуск панели: sing-box не поднимается, Proxy0 остаётся погашен.
 	h.Close(false)
 	h2 := startLifecycleAppWithNDMS(t, dataDir, singboxDir, clashPort, sharedFirc, fakeNDMS)
-	h2.app.completeFircStartup()
+	h2.app.completeFircStartup(context.Background())
 	h2.assertSingboxStaysDown(ctx)
 	assertProxyState(h2.app.ndmsQueries, "Proxy0", "down")
 	assertProxyState(h2.app.ndmsQueries, "Proxy5", "up")

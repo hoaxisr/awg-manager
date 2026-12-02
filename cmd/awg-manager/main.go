@@ -105,5 +105,6 @@ func main() {
 		}
 	})
 	a.startBootSequence()
+	a.startFircInBackground(a.shutdownCtx)
 	a.serve()
 }

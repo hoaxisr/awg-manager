@@ -23,16 +23,24 @@ import (
 
 // pkgDaemon — поддельный демон пакета firc.
 type pkgDaemon struct {
-	mu        sync.Mutex
-	running   bool
-	autostart bool
-	starts    int
-	stops     int
+	mu            sync.Mutex
+	running       bool
+	autostart     bool
+	starts        int
+	stops         int
+	startDeadline time.Duration // сколько оставалось до срока ctx при Start
 }
 
-func (d *pkgDaemon) Start(context.Context) error {
+// Start, как настоящий демон, ждёт сокета под ctx: отменённый ctx — сбой.
+func (d *pkgDaemon) Start(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if dl, ok := ctx.Deadline(); ok {
+		d.startDeadline = time.Until(dl)
+	}
 	d.starts++
 	d.running, d.autostart = true, true
 	return nil
@@ -415,6 +423,30 @@ func TestControl_KeepFircAndKeepSingbox(t *testing.T) {
 			t.Fatal("state changed without a conflict")
 		}
 	})
+}
+
+// Браузер ушёл посреди запуска: запуск доводится до конца, а не откатывается.
+func TestControl_StartSurvivesDroppedRequest(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateReady, "")
+	mux := http.NewServeMux()
+	f.h.RegisterRoutes(mux, func(h http.HandlerFunc) http.HandlerFunc { return h })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodPost, "/api/firc/control", strings.NewReader(`{"action":"start"}`)).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("start with dropped request: %d %s", rec.Code, rec.Body.String())
+	}
+	f.mu.Lock()
+	routing := f.routing
+	f.mu.Unlock()
+	if routing != "firc" || !f.daemon.Running(context.Background()) {
+		t.Fatalf("Enable откатился: routing=%q running=%v", routing, f.daemon.Running(context.Background()))
+	}
+	if d := f.daemon.startDeadline; d <= fircpkg.ControlTimeout-5*time.Second || d > fircpkg.ControlTimeout {
+		t.Fatalf("срок запуска %s, want ~%s", d, fircpkg.ControlTimeout)
+	}
 }
 
 func TestControl_PublishesInvalidation(t *testing.T) {
