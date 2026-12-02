@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/peersubnet"
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
 	"github.com/hoaxisr/awg-manager/internal/storage"
@@ -307,11 +308,13 @@ func (a *app) retireLegacyUplink() {
 			}
 			return legacyUplinkDone(a.subSvc.ReleaseLegacyWAN(ctx, ref))
 		},
-		resetFirc: func(ctx context.Context, refs []string) error {
-			if a.fircOp == nil {
-				return nil
-			}
-			return a.fircOp.ReleaseLegacyWAN(ctx, refs)
+		resetFirc: func(_ context.Context, refs []string) error {
+			return releaseLegacyFircWAN(a.legacyFircHold, fircmigrate.LegacyTunnelsPath, fircmigrate.LegacyWANInboundsPath, refs,
+				func(msg string) {
+					if a.bootLog != nil {
+						a.bootLog.Info("multiwan-retire", "firc", msg)
+					}
+				})
 		},
 	}
 	if !m.pending() {
@@ -337,6 +340,37 @@ func (a *app) retireLegacyUplink() {
 			a.bootLog.Info("multiwan-retire", "", "туннели Multi-WAN возвращены на системный маршрут")
 		}
 	}()
+}
+
+// legacyFircHold сообщает, стоит ли прежний рантайм firc (состояние legacy), и при
+// legacy держит общий лок пакета и переезда, пока не вызван unlock. err — состояние
+// не определить сейчас (лок занят, ошибка детектора): повтор на следующем старте.
+type legacyFircHold func() (unlock func(), legacy bool, err error)
+
+// releaseLegacyFircWAN снимает служебные входы Multi-WAN в файлах прежнего
+// рантайма. Те же пути после переезда принадлежат демону пакета firc, поэтому
+// запись — только при legacy и под локом. Не legacy — снимать нечего, уборка
+// считается сделанной. Без hold состояние неизвестно: отказ, чтобы ни записать
+// в файлы нового демона, ни отметить уборку сделанной при живом прежнем рантайме.
+func releaseLegacyFircWAN(hold legacyFircHold, tunnelsPath, inboundsPath string, refs []string, note func(msg string)) error {
+	if len(refs) == 0 {
+		if _, err := os.Lstat(inboundsPath); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+	if hold == nil {
+		return errors.New("состояние пакета firc не определено")
+	}
+	unlock, legacy, err := hold()
+	if err != nil {
+		return err
+	}
+	if !legacy {
+		note("прежний рантайм firc не установлен: служебные входы Multi-WAN снимать не у кого")
+		return nil
+	}
+	defer unlock()
+	return fircmigrate.ReleaseLegacyWAN(tunnelsPath, inboundsPath, refs)
 }
 
 // resetTunnelToAuto снимает выбор WAN у туннеля и, если он работает,

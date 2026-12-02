@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/firc"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 )
@@ -38,25 +39,12 @@ func chooseLegacyKeenDNS(engine, fircIface, singboxIface string) storage.KeenDNS
 }
 
 // legacyFircKeenDNSIface — первый интерфейс прежней цепочки KeenDNS в AWGM Route.
-func legacyFircKeenDNSIface(ext firc.ExtConfig) string {
-	l := ext.LegacyKeenDNSCloud
-	if l == nil || !l.Enabled {
-		return ""
+func legacyFircKeenDNSIface(extPath string) (string, error) {
+	enabled, _, ifaces, err := fircmigrate.ReadLegacyKeenDNS(extPath)
+	if err != nil || !enabled || len(ifaces) == 0 {
+		return "", err
 	}
-	ifaces := l.Interfaces
-	if l.ProxyGroupID != "" {
-		for _, pg := range ext.ProxyGroups {
-			if pg.ID == l.ProxyGroupID {
-				ifaces = pg.Interfaces
-			}
-		}
-	}
-	for _, i := range ifaces {
-		if i = strings.TrimSpace(i); i != "" && i != firc.DNSOnlyInterface {
-			return i
-		}
-	}
-	return ""
+	return ifaces[0], nil
 }
 
 // singboxIfaceForTag — интерфейс ProxyN туннеля или подписки sing-box.
@@ -88,9 +76,13 @@ func (a *app) migrateLegacyKeenDNS(ctx context.Context) bool {
 	if err != nil || st == nil || st.KeenDNSCloud != nil {
 		return false
 	}
-	var ext firc.ExtConfig
-	if a.fircOp != nil {
-		ext = a.fircOp.LoadExtConfig()
+	// Нечитаемая прежняя настройка: переезд необратим, поэтому откладывается.
+	fircIface, err := legacyFircKeenDNSIface(fircmigrate.LegacyExtPath)
+	if err != nil {
+		if a.bootLog != nil {
+			a.bootLog.Warn("keendns-cloud", "", "прежняя настройка AWGM Route не прочитана, переезд отложен: "+err.Error())
+		}
+		return false
 	}
 	sbTag := strings.TrimSpace(st.SingboxRouter.LegacyKeenDNSCloudOutbound)
 	sbIface := ""
@@ -99,7 +91,7 @@ func (a *app) migrateLegacyKeenDNS(ctx context.Context) bool {
 			a.bootLog.Warn("keendns-cloud", sbTag, "выход прежнего облака KeenDNS не найден, модуль выключен: выберите туннель в «Инструменты → KeenDNS»")
 		}
 	}
-	cfg := chooseLegacyKeenDNS(st.SingboxRouter.RoutingEngine, legacyFircKeenDNSIface(ext), sbIface)
+	cfg := chooseLegacyKeenDNS(st.SingboxRouter.RoutingEngine, fircIface, sbIface)
 	if err := a.settingsStore.Update(func(s *storage.Settings) error {
 		s.KeenDNSCloud = &cfg
 		s.SingboxRouter.LegacyKeenDNSCloudOutbound = ""
@@ -110,9 +102,8 @@ func (a *app) migrateLegacyKeenDNS(ctx context.Context) bool {
 		}
 		return false
 	}
-	if ext.LegacyKeenDNSCloud != nil {
-		ext.LegacyKeenDNSCloud = nil
-		_ = a.fircOp.SaveExtConfig(ext)
+	if err := fircmigrate.ClearLegacyKeenDNS(fircmigrate.LegacyExtPath); err != nil && a.bootLog != nil {
+		a.bootLog.Warn("keendns-cloud", "", "прежняя настройка AWGM Route не очищена: "+err.Error())
 	}
 	if a.singboxOp != nil {
 		dir := a.singboxOp.ConfigDir()

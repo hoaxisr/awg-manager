@@ -181,3 +181,91 @@ func TestLegacyUplinkRetire_NothingToDo(t *testing.T) {
 		t.Errorf("err=%v calls=%v", err, r.calls)
 	}
 }
+
+func legacyFircFixture(t *testing.T, records string) (tunnelsPath, inboundsPath, body string) {
+	t.Helper()
+	dir := t.TempDir()
+	tunnelsPath = filepath.Join(dir, "tunnels.yaml")
+	inboundsPath = filepath.Join(dir, ".awgm-uplink-inbounds.json")
+	body = "tunnels:\n    - id: t1\n      inbounds:\n        - port: 1099\n          listen: br0\n          node: '*'\n        - port: 42000\n          listen: lo\n          node: '*'\n"
+	if err := os.WriteFile(tunnelsPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if records != "" {
+		if err := os.WriteFile(inboundsPath, []byte(records), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tunnelsPath, inboundsPath, body
+}
+
+func TestReleaseLegacyFircWAN_NothingToDoSkipsGuard(t *testing.T) {
+	tp, ip, _ := legacyFircFixture(t, "")
+	if err := releaseLegacyFircWAN(nil, tp, ip, nil, func(string) { t.Error("note") }); err != nil {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestReleaseLegacyFircWAN_UnwiredGuardKeepsPending(t *testing.T) {
+	tp, ip, body := legacyFircFixture(t, `{"t1":42000}`)
+	if err := releaseLegacyFircWAN(nil, tp, ip, []string{"t1"}, func(string) {}); err == nil {
+		t.Error("без проверки состояния уборка не может считаться сделанной")
+	}
+	if b, _ := os.ReadFile(tp); string(b) != body {
+		t.Error("tunnels.yaml тронут без проверки состояния")
+	}
+	if _, err := os.Stat(ip); err != nil {
+		t.Errorf("файл записей удалён: %v", err)
+	}
+}
+
+func TestReleaseLegacyFircWAN_GuardErrorKeepsPending(t *testing.T) {
+	tp, ip, body := legacyFircFixture(t, `{"t1":42000}`)
+	hold := func() (func(), bool, error) { return nil, false, errors.New("busy") }
+	if err := releaseLegacyFircWAN(hold, tp, ip, []string{"t1"}, func(string) {}); err == nil {
+		t.Error("err = nil")
+	}
+	if b, _ := os.ReadFile(tp); string(b) != body {
+		t.Error("tunnels.yaml тронут при занятом локе")
+	}
+}
+
+func TestReleaseLegacyFircWAN_NotLegacyIsDoneWithoutWriting(t *testing.T) {
+	tp, ip, body := legacyFircFixture(t, `{"t1":42000}`)
+	hold := func() (func(), bool, error) { return nil, false, nil }
+	noted := false
+	if err := releaseLegacyFircWAN(hold, tp, ip, []string{"t1"}, func(string) { noted = true }); err != nil {
+		t.Errorf("err = %v", err)
+	}
+	if !noted {
+		t.Error("пропуск не записан в журнал")
+	}
+	if b, _ := os.ReadFile(tp); string(b) != body {
+		t.Error("tunnels.yaml нового демона тронут")
+	}
+	if _, err := os.Stat(ip); err != nil {
+		t.Errorf("файл записей удалён: %v", err)
+	}
+}
+
+func TestReleaseLegacyFircWAN_LegacyReleasesUnderHold(t *testing.T) {
+	tp, ip, _ := legacyFircFixture(t, `{"t1":42000}`)
+	held := false
+	hold := func() (func(), bool, error) {
+		held = true
+		return func() { held = false }, true, nil
+	}
+	if err := releaseLegacyFircWAN(hold, tp, ip, []string{"t1"}, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if held {
+		t.Error("лок не отпущен")
+	}
+	b, _ := os.ReadFile(tp)
+	if strings.Contains(string(b), "42000") || !strings.Contains(string(b), "1099") {
+		t.Errorf("tunnels.yaml:\n%s", b)
+	}
+	if _, err := os.Stat(ip); !os.IsNotExist(err) {
+		t.Errorf("файл записей не удалён: %v", err)
+	}
+}

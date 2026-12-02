@@ -215,6 +215,9 @@ type app struct {
 	fircOp        *firc.Operator
 	fircHandler   *api.FircHandler
 	fircInstaller *firc.OnDemandInstaller
+	// legacyFircHold — проверка «прежний рантайм на месте, переезд не идёт» для
+	// снятия Multi-WAN; nil — состояние неизвестно, уборка firc откладывается.
+	legacyFircHold legacyFircHold
 
 	// прокси-рантайм
 	//

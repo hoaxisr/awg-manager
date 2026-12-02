@@ -1,9 +1,10 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
-	"github.com/hoaxisr/awg-manager/internal/firc"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -26,20 +27,30 @@ func TestChooseLegacyKeenDNS(t *testing.T) {
 }
 
 func TestLegacyFircKeenDNSIface(t *testing.T) {
-	ext := firc.ExtConfig{
-		ProxyGroups:        []firc.ProxyGroup{{ID: "pg1", Interfaces: []string{"nwg1", "eth3"}}},
-		LegacyKeenDNSCloud: &firc.LegacyKeenDNSCloud{Enabled: true, ProxyGroupID: "pg1", Interfaces: []string{"tunvless0"}},
+	p := filepath.Join(t.TempDir(), "awgm-ext.json")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got := legacyFircKeenDNSIface(ext); got != "nwg1" {
-		t.Errorf("proxy group chain: got %q", got)
+	if got, err := legacyFircKeenDNSIface(p); err != nil || got != "" {
+		t.Errorf("no file: got %q, %v", got, err)
 	}
-	ext.LegacyKeenDNSCloud.ProxyGroupID = ""
-	ext.LegacyKeenDNSCloud.Interfaces = []string{firc.DNSOnlyInterface, "tunvless0"}
-	if got := legacyFircKeenDNSIface(ext); got != "tunvless0" {
-		t.Errorf("interfaces: got %q", got)
+	write(`{"proxyGroups":[{"id":"pg1","interfaces":["nwg1","eth3"]}],"keenDnsCloud":{"enabled":true,"proxyGroupId":"pg1","interfaces":["tunvless0"]}}`)
+	if got, err := legacyFircKeenDNSIface(p); err != nil || got != "nwg1" {
+		t.Errorf("proxy group chain: got %q, %v", got, err)
 	}
-	ext.LegacyKeenDNSCloud.Enabled = false
-	if got := legacyFircKeenDNSIface(ext); got != "" {
-		t.Errorf("disabled: got %q", got)
+	write(`{"keenDnsCloud":{"enabled":true,"interfaces":["dns","tunvless0"]}}`)
+	if got, err := legacyFircKeenDNSIface(p); err != nil || got != "tunvless0" {
+		t.Errorf("interfaces: got %q, %v", got, err)
+	}
+	write(`{"keenDnsCloud":{"enabled":false,"interfaces":["tunvless0"]}}`)
+	if got, err := legacyFircKeenDNSIface(p); err != nil || got != "" {
+		t.Errorf("disabled: got %q, %v", got, err)
+	}
+	write(`{"keenDnsCloud":`)
+	if _, err := legacyFircKeenDNSIface(p); err == nil {
+		t.Error("corrupt: err = nil")
 	}
 }
