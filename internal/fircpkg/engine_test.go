@@ -18,6 +18,7 @@ type engineHost struct {
 	running      bool
 	autostart    bool
 	startErr     error
+	stopErr      error
 	parks        int // StopEngine
 	startupParks int // ParkForStartup
 	releases     int
@@ -35,6 +36,9 @@ func (h *engineHost) Start(context.Context) error {
 
 func (h *engineHost) Stop(context.Context) error {
 	h.calls = append(h.calls, "stop")
+	if h.stopErr != nil {
+		return h.stopErr
+	}
 	h.running = false
 	return nil
 }
@@ -182,6 +186,9 @@ func TestRestart_AllowedInLegacyWhenSelected(t *testing.T) {
 	if !h.running {
 		t.Error("daemon not running after restart")
 	}
+	if want := []string{"stop-engine", "start"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
+	}
 }
 
 func TestStartup_LegacyTouchesNothingButParksSingboxWhenSelected(t *testing.T) {
@@ -236,8 +243,9 @@ func TestStartup_RunningFircFreeSingboxIsAdopted(t *testing.T) {
 	if h.startupParks != 1 || !h.autostart || !h.running || e.Conflict() {
 		t.Errorf("parks=%d autostart=%v running=%v conflict=%v", h.startupParks, h.autostart, h.running, e.Conflict())
 	}
-	if slices.Contains(h.calls, "stop") || slices.Contains(h.calls, "start") {
-		t.Errorf("daemon touched: %v", h.calls)
+	// Выбор фиксируется первым; демон не перезапускается.
+	if want := []string{"commit:firc", "park-startup", "autostart:on"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
 	}
 }
 
@@ -321,5 +329,69 @@ func TestDisableHeld_DoesNotTakeLock(t *testing.T) {
 	}
 	if h.engine != "sing-box" || h.running || h.autostart {
 		t.Errorf("engine=%q running=%v autostart=%v", h.engine, h.running, h.autostart)
+	}
+}
+
+func TestStartup_OffSetsFlag(t *testing.T) {
+	h := &engineHost{engine: "sing-box", autostart: true}
+	e := newTestEngine(t, StateReady, h)
+	if err := e.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup: %v", err)
+	}
+	if want := []string{"autostart:off"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
+	}
+}
+
+func TestEnable_RollbackFailureStaysEnabledAndReparks(t *testing.T) {
+	boom, stuck := errors.New("boom"), errors.New("stuck")
+	h := &engineHost{engine: "sing-box", startErr: boom, stopErr: stuck}
+	e := newTestEngine(t, StateReady, h)
+	err := e.Enable(context.Background())
+	if !errors.Is(err, boom) || !errors.Is(err, stuck) {
+		t.Fatalf("Enable err = %v, want boom and stuck", err)
+	}
+	want := []string{"stop-engine", "start", "stop", "commit:firc", "stop-engine"}
+	if !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
+	}
+	if h.engine != "firc" || h.releases != 0 {
+		t.Errorf("engine=%q releases=%d, want firc and 0", h.engine, h.releases)
+	}
+}
+
+func TestStartup_AbsentWhileSelectedFallsBackToSingbox(t *testing.T) {
+	h := &engineHost{engine: "firc", autostart: true}
+	e := newTestEngine(t, StateAbsent, h)
+	if err := e.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup: %v", err)
+	}
+	if want := []string{"release", "commit:sing-box"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
+	}
+}
+
+func TestDisable_ForeignDaemonKeepsSingboxBlocked(t *testing.T) {
+	h := &engineHost{engine: "firc", running: true, autostart: true, stopErr: ErrForeignDaemon}
+	e := newTestEngine(t, StateUnsupported, h)
+	if err := e.Disable(context.Background()); !errors.Is(err, ErrForeignDaemon) {
+		t.Fatalf("Disable err = %v, want ErrForeignDaemon", err)
+	}
+	if h.releases != 0 || h.engine != "firc" {
+		t.Errorf("releases=%d engine=%q, want 0 and firc", h.releases, h.engine)
+	}
+}
+
+func TestResolve_KeepFircStartsStoppedDaemon(t *testing.T) {
+	e, h := conflictEngine(t)
+	h.running = false
+	if err := e.Resolve(context.Background(), "firc"); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if want := []string{"stop-engine", "autostart:on", "commit:firc", "start"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
+	}
+	if !h.running {
+		t.Error("daemon not running")
 	}
 }

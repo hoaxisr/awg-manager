@@ -257,8 +257,30 @@ func TestInitDaemon_Stop(t *testing.T) {
 		root := t.TempDir()
 		listen(t, root)
 		d := newTestDaemon(t, root, noRun(t), FlagPath)
-		if err := d.Stop(context.Background()); err == nil {
-			t.Error("Stop: want error")
+		if err := d.Stop(context.Background()); !errors.Is(err, ErrForeignDaemon) {
+			t.Errorf("Stop err = %v, want ErrForeignDaemon", err)
 		}
 	})
+}
+
+func TestInitDaemon_StartRestoresFlagWhenRemovalFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory without the read bit")
+	}
+	root := t.TempDir()
+	flag := filepath.Join(root, FlagPath)
+	touch(t, flag)
+	dir := filepath.Dir(flag)
+	// Без бита чтения каталога файл удаляется, а синк каталога падает.
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	d := newTestDaemon(t, root, noRun(t), FlagPath)
+	if err := d.Start(context.Background()); err == nil {
+		t.Fatal("Start: want error")
+	}
+	if !exists(t, flag) {
+		t.Error("flag lost after failed removal")
+	}
 }

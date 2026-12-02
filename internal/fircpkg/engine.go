@@ -252,8 +252,9 @@ func (e *Engine) Restart(ctx context.Context) error {
 }
 
 // Startup — сверка на старте панели (completeFircStartup и п. 6.5 спеки).
-// Вне ready демон не трогается: при включённом AWGM Route только паркуется
-// sing-box (legacy — переезд, absent/unsupported — «Стоп» остаётся доступен).
+// Вне ready демон не трогается. При включённом AWGM Route: в absent пакета нет —
+// возврат на sing-box; в legacy (переезд) и unsupported («Стоп» доступен)
+// только паркуется sing-box.
 func (e *Engine) Startup(ctx context.Context) error {
 	unlock, ok := e.TryLock()
 	if !ok {
@@ -266,6 +267,15 @@ func (e *Engine) Startup(ctx context.Context) error {
 		return err
 	}
 	info, derr := e.det.Detect()
+	if derr == nil && info.State == StateAbsent && engine == "firc" {
+		if err := e.h.ReleaseSingbox(ctx); err != nil {
+			return fmt.Errorf("release sing-box: %w", err)
+		}
+		if err := e.h.CommitSettings(ctx, "sing-box"); err != nil {
+			return fmt.Errorf("commit routing engine: %w", err)
+		}
+		return nil
+	}
 	if derr != nil || info.State != StateReady {
 		if engine == "firc" {
 			return errors.Join(derr, e.h.ParkForStartup(ctx))
@@ -288,7 +298,9 @@ func (e *Engine) Startup(ctx context.Context) error {
 	}
 
 	if !e.d.Running(ctx) {
-		return nil
+		// Выключен: метка, иначе после перезагрузки rc.unslung поднимет
+		// fircd рядом с sing-box.
+		return e.d.SetAutostart(false)
 	}
 	// Работающий firc при выбранном sing-box (поставлен мимо панели).
 	if e.h.SingboxBusy(ctx) {
@@ -325,6 +337,12 @@ func (e *Engine) Resolve(ctx context.Context, keep string) error {
 		}
 		if err := e.h.CommitSettings(ctx, "firc"); err != nil {
 			return fmt.Errorf("commit routing engine: %w", err)
+		}
+		// Демон мог упасть, пока висел выбор.
+		if !e.d.Running(ctx) {
+			if err := e.d.Start(ctx); err != nil {
+				return err
+			}
 		}
 	case "sing-box":
 		if err := e.disable(ctx, false); err != nil {

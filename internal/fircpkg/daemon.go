@@ -31,6 +31,10 @@ const (
 	dialTimeout  = time.Second
 )
 
+// ErrForeignDaemon — fircd работает, а скрипта пакета нет: остановить его
+// панели нечем.
+var ErrForeignDaemon = errors.New("fircd запущен не из пакета firc — остановите его вручную")
+
 // Daemon — демон пакета firc и его автостарт.
 type Daemon interface {
 	// Start снимает метку, запускает демон и ждёт сокета; при сбое метка,
@@ -108,13 +112,16 @@ func removeFlag(p string) error {
 func (d *initDaemon) Start(ctx context.Context) error {
 	p := d.flagPath()
 	had := flagged(p)
-	if had {
-		if err := removeFlag(p); err != nil {
-			return err
+	err := func() error {
+		if had {
+			if err := removeFlag(p); err != nil {
+				return err
+			}
 		}
-	}
-	err := d.start(ctx)
-	if err != nil && had {
+		return d.start(ctx)
+	}()
+	// Любой сбой после снятия метки (в том числе синка каталога) её возвращает.
+	if err != nil && had && !flagged(p) {
 		if rerr := storage.AtomicWritePerm(p, nil, storage.FilePermission); rerr != nil {
 			err = errors.Join(err, fmt.Errorf("вернуть метку %s: %w", p, rerr))
 		}
@@ -149,7 +156,7 @@ func (d *initDaemon) Stop(ctx context.Context) error {
 	if _, err := os.Stat(script); errors.Is(err, os.ErrNotExist) {
 		// Пакета нет — останавливать нечем; работающий без скрипта демон не наш.
 		if d.Running(ctx) {
-			return fmt.Errorf("%s нет, а %s работает", script, daemonName)
+			return ErrForeignDaemon
 		}
 		return nil
 	}
