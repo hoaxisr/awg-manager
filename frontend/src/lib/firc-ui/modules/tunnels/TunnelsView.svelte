@@ -8,12 +8,14 @@
   import TunnelCard from "./components/TunnelCard.svelte";
   import { speedtest } from "./speedtest.svelte";
   import { TunnelsStore } from "./tunnels.svelte";
+  import { tunnelsBridge } from "../../data/tunnels-bridge.svelte"; // awgm: охрана ухода со вкладки в панели
 
   import { RotateCw } from "../../components/ui/icons";
 
   let { active }: { active: boolean } = $props();
 
   const store = new TunnelsStore();
+  tunnelsBridge.store = store; // awgm:
   let open = $state<Record<string, boolean>>({});
   let pageEl = $state<HTMLElement>();
 
@@ -51,6 +53,7 @@
 
   onMount(() => window.addEventListener("keydown", store.handleSaveShortcut));
   onDestroy(() => {
+    if (tunnelsBridge.store === store) tunnelsBridge.store = null; // awgm:
     window.removeEventListener("keydown", store.handleSaveShortcut);
     store.destroy();
     speedtest.setActive(false);

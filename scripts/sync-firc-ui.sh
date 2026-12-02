@@ -13,7 +13,14 @@ data/auth.svelte.ts utils/browser-locale.ts utils/overlay-scrollbar.ts assets
 modules/settings/UpdatePopover.svelte modules/settings/UpdateLogDialog.svelte"
 set --
 for p in $EXCLUDE; do set -- "$@" ":(exclude)src/frontend/src/$p"; done
+# --3way берёт исходный блоб из своей базы объектов; правленых awgm: файлов mt-c
+# в ней нет — подключаем объекты mt-c на время apply. Результат слияния --3way
+# кладёт в индекс.
 git -C "$MTC" diff --binary "$FROM" "$TO" -- src/frontend/src "$@" |
-	git apply --3way -p4 --directory=frontend/src/lib/firc-ui
+	GIT_ALTERNATE_OBJECT_DIRECTORIES="$(git -C "$MTC" rev-parse --path-format=absolute --git-common-dir)/objects" \
+		git apply --3way -p4 --directory=frontend/src/lib/firc-ui ||
+	# Конфликт — патч применён, маркеры в файлах; иначе — настоящая ошибка.
+	git diff --name-only --diff-filter=U | grep -q . || exit 1
 sed -i "s/коммит \*\*$FROM\*\*/коммит **$(git -C "$MTC" rev-parse --short=8 "$TO")**/" "$README"
 echo "firc-ui: $FROM → $TO; проверь новые совпадения с Skeleton (npm test) и метки awgm:"
+git diff --name-only --diff-filter=U | sed 's/^/конфликт: /'

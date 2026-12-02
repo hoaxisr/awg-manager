@@ -3386,6 +3386,7 @@
 	"routing_page_unsaved_pre": "The sing-box changes are saved as a draft but",
 	"routing_page_unsaved_strong": "have not been applied yet",
 	"routing_page_unsaved_post": "If you leave the tab, routing will not change until you click “Apply”.",
+	"routing_page_unsaved_firc": "Unsaved AWGM Route group and tunnel changes will be lost if you leave this tab.",
 	"routing_page_stay": "Stay",
 	"routing_page_leave": "Leave anyway",
 	"routing_page_search_title": "Search NDMS routing rules",

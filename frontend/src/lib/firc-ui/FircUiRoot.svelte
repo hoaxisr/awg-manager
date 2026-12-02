@@ -1,5 +1,16 @@
 <!-- awgm: корень копии вместо App.svelte + AppLayout.svelte mt-c: без входа,
      шапки и истории браузера; вкладки — canonical Tabs панели. -->
+<script lang="ts" module>
+  import { groupsBridge } from "./data/groups-bridge.svelte";
+  import { tunnelsBridge } from "./data/tunnels-bridge.svelte";
+
+  /** Несохранённые правки групп или туннелей: панель спрашивает перед уходом с
+   *  вкладки AWGM Route — размонтирование копии их теряет (у mt-c только beforeunload). */
+  export function hasUnsavedFircUi(): boolean {
+    return !!(groupsBridge.store?.canSave || tunnelsBridge.store?.canSave);
+  }
+</script>
+
 <script lang="ts">
   import "./app.css";
   import "./awgm-tokens.css";
@@ -14,7 +25,6 @@
   import Overlay from "./components/feedback/Overlay.svelte";
   import DnsProxyWarning from "./components/DnsProxyWarning.svelte";
   import { dnsProxy, loadDnsProxy } from "./data/dns-proxy.svelte";
-  import { groupsBridge } from "./data/groups-bridge.svelte";
   import { fetchInterfaces } from "./data/interfaces.svelte";
   import { journalFocus } from "./data/journal-focus.svelte";
   import { t } from "./data/locale.svelte";
@@ -116,14 +126,21 @@
     <Tabs tabs={tabItems} active={tab} onchange={(id) => show(id as TabId)} />
   {/if}
 
-  {#if tab === "groups"}
-    <GroupsView />
-  {:else if tab === "tunnels"}
-    <TunnelsView active />
-  {:else if tab === "logs"}
-    <JournalView active bind:view={journalView} />
-  {:else if tab === "settings"}
-    <SettingsView active />
+  <!-- Как Tabs.Content в AppLayout mt-c: виды смонтированы всегда, неактивные
+       скрыты. На этом держатся несохранённые правки групп и туннелей при смене
+       вкладки, переходы «к правилу»/«в журнал» (groupsBridge, journalFocus) и
+       действия журнала над группами; опросы гасит проп active. -->
+  {#if tabs.includes("groups")}
+    <div hidden={tab !== "groups"}><GroupsView /></div>
+  {/if}
+  {#if tabs.includes("tunnels")}
+    <div hidden={tab !== "tunnels"}><TunnelsView active={tab === "tunnels"} /></div>
+  {/if}
+  {#if tabs.includes("logs")}
+    <div hidden={tab !== "logs"}><JournalView active={tab === "logs"} bind:view={journalView} /></div>
+  {/if}
+  {#if tabs.includes("settings")}
+    <div hidden={tab !== "settings"}><SettingsView active={tab === "settings"} /></div>
   {/if}
 
 </BitsConfig>

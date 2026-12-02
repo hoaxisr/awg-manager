@@ -104,4 +104,32 @@ describe('scoped-стили не определяют классы с имена
 		expect(names.length).toBeGreaterThan(0);
 		expect([...new Set(names)].filter((n) => !covered.has(n))).toEqual([]);
 	});
+
+	// Общие классы панели (app.css и lib/styles) — глобальные правила без области:
+	// .bulk-bar ставит панель массовых действий копии столбцом, .card даёт отступ
+	// таблицам журнала. spin — то же вращение, что и в mt-c: сброс его остановил бы.
+	it('копия mt-c: каждое совпадение с общим классом панели снято сбросом', () => {
+		const SAME_MEANING = new Set(['spin']);
+		const reset = readFileSync(join(srcDir, FIRC_UI, 'awgm-tokens.css'), 'utf8').match(/:is\(([^)]*)\):not\(html\)/)?.[1] ?? '';
+		const covered = new Set(reset.split(',').map((c) => c.trim().replace(/^\./, '')));
+		const panelCss = ['app.css', ...readdirSync(join(srcDir, 'lib/styles')).filter((f) => f.endsWith('.css')).map((f) => `lib/styles/${f}`)]
+			.map((f) => readFileSync(join(srcDir, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''))
+			.join('\n');
+		const panelClasses = new Set(
+			[...panelCss.matchAll(/(?:^|[{},])\s*\.([a-zA-Z][\w-]*)/g)].map((m) => m[1]),
+		);
+		const used = new Set(
+			allSvelte
+				.filter((f) => f.startsWith(FIRC_UI))
+				.flatMap((f) => {
+					const markup = readFileSync(join(srcDir, f), 'utf8').replace(/<style[^>]*>[\s\S]*?<\/style>/g, '');
+					return [
+						...[...markup.matchAll(/\bclass="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)),
+						...[...markup.matchAll(/\bclass:([\w-]+)/g)].map((m) => m[1]),
+					];
+				}),
+		);
+		expect(panelClasses.has('card')).toBe(true);
+		expect([...used].filter((c) => panelClasses.has(c) && !covered.has(c) && !SAME_MEANING.has(c)).sort()).toEqual([]);
+	});
 });

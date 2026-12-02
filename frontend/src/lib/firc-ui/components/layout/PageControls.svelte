@@ -110,7 +110,7 @@
     padding: 0.3rem 0rem;
     margin-bottom: 1rem;
     position: sticky;
-    top: 0;
+    top: 56px; /* awgm: под липкой шапкой панели (AppHeader, 56px), как её StagingBanner */
     z-index: 5;
     background: color-mix(in oklab, var(--bg-dark) 92%, var(--bg-dark-extra) 8%);
   }

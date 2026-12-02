@@ -5,7 +5,6 @@ import { toast } from "../../utils/events";
 import { fetcher, HttpError } from "../../utils/fetcher";
 import {
   changedKeys,
-  followUrl,
   putBody,
   rebaseDraft,
   restartFailure,
@@ -227,7 +226,9 @@ async function waitForPage(url: string): Promise<void> {
 const RESTART_UNDER_WAY = "a restart is already under way";
 
 export async function restartDaemon(): Promise<void> {
-  const target = followUrl(location, settings.saved, settings.pendingRestart);
+  // awgm: копия живёт на порту панели — новый порт веба firc её адрес не меняет,
+  // ждём демон через прокси панели, а не уходим на страницу firc.
+  const target: string | null = null;
   const bootBefore = settings.boot;
   openRestartOverlay();
   try {

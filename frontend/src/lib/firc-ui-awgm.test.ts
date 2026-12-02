@@ -16,6 +16,8 @@ const copyCss = (): Record<string, string> =>
 			.map((f) => [f, readFileSync(join(COPY, f), 'utf8')]),
 	);
 
+const POOL = { entries: 0, limit: 0, blocks: 0, blocksTotal: 0, now: 0, samples: [], groups: [] };
+
 function jsonResponse(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
@@ -86,10 +88,9 @@ describe('firc-ui: правки панели', () => {
 	});
 
 	it('диалог группы открывается в слое, а не на месте под вкладками панели', async () => {
-		const pool = { entries: 0, limit: 0, blocks: 0, blocksTotal: 0, now: 0, samples: [], groups: [] };
 		fetchMock.mockImplementation(async (url: string) =>
 			jsonResponse(
-				String(url).includes('/system/pool') ? pool
+				String(url).includes('/system/pool') ? POOL
 				: String(url).includes('/interfaces') ? { interfaces: [] }
 				: String(url).includes('/groups') ? { groups: [] }
 				: {},
@@ -101,6 +102,68 @@ describe('firc-ui: правки панели', () => {
 		await fireEvent.click(add);
 		const dialog = await screen.findByRole('dialog');
 		expect(dialog.closest('.firc-ui-layer')).not.toBeNull();
+	});
+
+	it('виды остаются смонтированными: переход из журнала «к правилу» подставляет поиск в группы', async () => {
+		const { groupsBridge } = await import('$lib/firc-ui/data/groups-bridge.svelte');
+		const { tabRequest } = await import('$lib/firc-ui/data/tab-request.svelte');
+		fetchMock.mockImplementation(async (url: string) =>
+			jsonResponse(
+				String(url).includes('/system/pool') ? POOL
+				: String(url).includes('/interfaces') ? { interfaces: [] }
+				: String(url).includes('/groups') ? { groups: [] }
+				: {},
+			),
+		);
+		render(FircUiRoot, { props: { tab: 'logs', tabs: ['groups', 'logs'] } });
+		await waitFor(() => expect(groupsBridge.store).not.toBeNull());
+		tabRequest.open('groups', 'example.com');
+		await waitFor(() => expect(groupsBridge.store?.searchValue).toBe('example.com'));
+	});
+
+	it('несохранённые группы и туннели видны панели — охрана ухода со вкладки AWGM Route', async () => {
+		const { hasUnsavedFircUi } = await import('$lib/firc-ui/FircUiRoot.svelte');
+		const { groupsBridge } = await import('$lib/firc-ui/data/groups-bridge.svelte');
+		const { tunnelsBridge } = await import('$lib/firc-ui/data/tunnels-bridge.svelte');
+		fetchMock.mockImplementation(async (url: string) =>
+			jsonResponse(
+				String(url).includes('/system/pool') ? POOL
+				: String(url).includes('/interfaces') ? { interfaces: [] }
+				: String(url).includes('/tunnels') ? { tunnels: [] }
+				: {},
+			),
+		);
+		const { unmount } = render(FircUiRoot, { props: { tab: 'tunnels', tabs: ['groups', 'tunnels'] } });
+		await waitFor(() => expect(tunnelsBridge.store).not.toBeNull());
+		expect(hasUnsavedFircUi()).toBe(false);
+		const saved = { groups: groupsBridge.store, tunnels: tunnelsBridge.store };
+		tunnelsBridge.store = { canSave: true } as never;
+		expect(hasUnsavedFircUi()).toBe(true);
+		tunnelsBridge.store = saved.tunnels;
+		groupsBridge.store = { canSave: true } as never;
+		expect(hasUnsavedFircUi()).toBe(true);
+		groupsBridge.store = saved.groups;
+		unmount();
+		expect(tunnelsBridge.store).toBeNull();
+	});
+
+	it('перезапуск после смены веб-порта firc ждёт демон через панель, а не уводит браузер на порт firc', async () => {
+		const { settings, restartDaemon } = await import('$lib/firc-ui/modules/settings/settings.svelte');
+		const { WEB_PORT } = await import('$lib/firc-ui/modules/settings/settings');
+		const before = JSON.parse(JSON.stringify(settings));
+		settings.saved = { ...settings.saved, [WEB_PORT]: 9999 };
+		settings.pendingRestart = [WEB_PORT];
+		settings.boot = 'b1';
+		fetchMock.mockImplementation(async () => jsonResponse({ boot: 'b2', settings: {}, classes: {}, pendingRestart: [] }));
+		vi.useFakeTimers();
+		const done = restartDaemon();
+		await vi.advanceTimersByTimeAsync(5_000);
+		const urls = fetchMock.mock.calls.map(([u]) => String(u));
+		expect(urls.some((u) => u.includes(':9999'))).toBe(false);
+		expect(urls.some((u) => u.startsWith('/api/firc/v1/system/settings'))).toBe(true);
+		await vi.advanceTimersByTimeAsync(60_000);
+		await done;
+		Object.assign(settings, before);
 	});
 
 	it('слой копии стоит на уровне модалок панели и не перехватывает клики', () => {

@@ -3482,6 +3482,7 @@
 	"routing_page_unsaved_pre": "Правки sing-box сохранены как черновик, но",
 	"routing_page_unsaved_strong": "ещё не применены",
 	"routing_page_unsaved_post": "Если уйти с вкладки — маршрутизация не изменится, пока вы не нажмёте «Применить».",
+	"routing_page_unsaved_firc": "Несохранённые правки групп и туннелей AWGM Route пропадут, если уйти с вкладки.",
 	"routing_page_stay": "Остаться",
 	"routing_page_leave": "Уйти всё равно",
 	"routing_page_search_title": "Поиск по правилам маршрутизации NDMS",

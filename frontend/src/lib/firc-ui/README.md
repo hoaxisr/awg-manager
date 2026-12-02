@@ -20,6 +20,13 @@
   → переменные панели, сброс классов, совпавших с утилитами Skeleton, слой
   `.firc-ui-layer` (fixed, `--z-modal`) для порталов bits-ui, оверлеев и подсказок:
   z-index mt-c (15–51) внутри страницы проигрывает вкладкам и шапке панели.
+- `data/tunnels-bridge.svelte.ts` (свой файл) и `modules/tunnels/TunnelsView.svelte` — стор
+  туннелей в мост, как у групп: панель спрашивает о несохранённых правках перед уходом
+  с вкладки (`hasUnsavedFircUi` в `FircUiRoot`).
+- `modules/settings/settings.svelte.ts` — перезапуск после смены веб-порта firc ждёт
+  демон через прокси, а не уводит браузер на страницу firc.
+- `components/layout/PageControls.svelte`, `modules/settings/SettingsView.svelte` — липкая
+  панель `top: 56px`, под шапкой панели.
 - `lib/dnd/draggable.ts` — плашка перетаскивания в `.firc-ui-layer`, а не в body.
 - `components/ui/GenericDialog.svelte`, `components/ui/DropdownMenu.svelte` — обёрнуты
   в `Portal` (в mt-c рисуются на месте).
@@ -29,6 +36,10 @@
 - `modules/settings/catalogue.ts` — без секции «Обновления»: firc обновляет установщик панели.
 - `app.css` — токены на `.firc-ui` вместо `:root`; правила `html`/`body` и
   самодельный скроллбар убраны; шрифты — панели; поиск без крестика только в копии.
+
+Глобальные правила копии (`:global(...)`, её `.css`) после сборки привязываются к
+`.firc-ui` плагином PostCSS `src/lib/firc-ui-scope.ts` (`vite.config.ts`) — иначе
+`.confirm`, `.footer`… перекрашивают одноимённые классы панели.
 
 Копия не линтится (`eslint.config.js`) и не сканируется Tailwind (`@source not` в `src/app.css`).
 Прирост сборки при снятии: +273 КБ gz (+929 КБ несжато).

@@ -35,6 +35,7 @@
     import { modeSwitch, modeSwitchBusy } from '$lib/stores/modeSwitch';
     import GeoDataTab from './GeoDataTab.svelte';
     import FircRouterPanel from './FircRouterPanel.svelte';
+    import { hasUnsavedFircUi } from '$lib/firc-ui/FircUiRoot.svelte';
     import { fircForeign, fircStatus, refreshFircStatus, reloadFircAll } from '$lib/stores/firc';
     import { routingStartTab, restoresRoutingTab } from '$lib/utils/routingStartTab';
     import { readTabMemory, tabMemoryKey } from '$lib/components/ui/tab-memory';
@@ -189,7 +190,7 @@
     function requestTab(id: string): void {
         if (modeSwitchBusy(get(modeSwitch))) return;
         const hasDraft = get(singboxRouterStore.staging)?.hasDraft ?? false;
-        if (activeTab === 'singbox' && id !== 'singbox' && hasDraft) {
+        if ((activeTab === 'singbox' && id !== 'singbox' && hasDraft) || (activeTab === 'firc' && id !== 'firc' && hasUnsavedFircUi())) {
             pendingTab = id;
             return;
         }
@@ -395,6 +396,8 @@
             {
                 id: 'firc',
                 label: 'AWGM Route',
+                badge: hasUnsavedFircUi() ? '•' : undefined,
+                badgeTone: hasUnsavedFircUi() ? 'warning' : undefined,
             },
             // Sing-box modes as one dropdown chip (same pattern as tunnels page).
             singboxMenuChildren.length > 0
@@ -624,7 +627,11 @@
     size="sm"
     onclose={() => (pendingTab = null)}
 >
-    <p>{m.routing_page_unsaved_pre()} <strong>{m.routing_page_unsaved_strong()}</strong>. {m.routing_page_unsaved_post()}</p>
+    {#if activeTab === 'firc'}
+        <p>{m.routing_page_unsaved_firc()}</p>
+    {:else}
+        <p>{m.routing_page_unsaved_pre()} <strong>{m.routing_page_unsaved_strong()}</strong>. {m.routing_page_unsaved_post()}</p>
+    {/if}
     {#snippet actions()}
         <Button variant="ghost" size="md" onclick={() => (pendingTab = null)}>{m.routing_page_stay()}</Button>
         <Button variant="primary" size="md" onclick={confirmLeave}>{m.routing_page_leave()}</Button>

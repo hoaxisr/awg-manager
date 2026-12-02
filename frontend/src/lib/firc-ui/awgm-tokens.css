@@ -20,11 +20,12 @@
 }
 
 /* awgm: имена классов mt-c совпадают с утилитами Skeleton (@layer utilities) и
-   с .chip панели (app.css). Внутри копии чужие правила снимаются до умолчаний
-   браузера — под них mt-c и свёрстан. Специфичность (0,1,1): выше .chip панели
-   (0,1,0), ниже scoped-стилей копии (.chip.svelte-xxx — 0,2,0). Список — по
-   skeletonClassGuard.test.ts; новое совпадение после синхронизации — дописать. */
-:where(.firc-ui) :is(.chip, .label, .checkbox, .kbd, .placeholder, .table, .del):not(html) {
+   с общими классами панели (app.css, lib/styles). Внутри копии чужие правила
+   снимаются до умолчаний браузера — под них mt-c и свёрстан. Специфичность
+   (0,1,1): выше классов панели (0,1,0), ниже scoped-стилей копии
+   (.chip.svelte-xxx — 0,2,0). Список — по skeletonClassGuard.test.ts; новое
+   совпадение после синхронизации — дописать. */
+:where(.firc-ui) :is(.chip, .label, .checkbox, .kbd, .placeholder, .table, .del, .card, .badge, .bulk-bar, .bulk-count, .empty-state):not(html) {
 	all: revert;
 }
 
