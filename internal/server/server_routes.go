@@ -1082,7 +1082,11 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.singboxInboundsHandler != nil {
 		mux.HandleFunc("/api/singbox/inbounds", h.guarded(s.singboxInboundsHandler.List))
 	}
-	if s.fircHandler != nil {
+	// Те же пути у прежнего обработчика: регистрируется один из двух. Прежний
+	// и эта ветка уходят в Task 9, когда проводка передаст FircPkgHandler.
+	if s.fircPkgHandler != nil {
+		s.fircPkgHandler.RegisterRoutes(mux, h.guarded)
+	} else if s.fircHandler != nil {
 		s.fircHandler.RegisterRoutes(mux, h.guarded)
 	}
 	if s.clashProxy != nil {
