@@ -4,37 +4,46 @@
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
-	import { acquireFircStatusWatch, fircForeign, fircStatus, fircGroups, fircTunnels, fircTunnelsState, reloadFircAll } from '$lib/stores/firc';
+	import { fircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { LoadingSpinner } from '$lib/components/layout';
-	import { Button, IconButton, StatusDot, Badge } from '$lib/components/ui';
-	import StatStrip, { type StatCellData } from '$lib/components/sb-router/StatStrip.svelte';
-	import FircForeignNotice from '$lib/components/firc/FircForeignNotice.svelte';
+	import { Badge, Button, IconButton, StatusDot, Toggle } from '$lib/components/ui';
+	import { FircMigrationCard, FircStateCard, type FircStateCardAction } from '$lib/components/firc';
 	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
-	import { RotateCw, Power, AlertTriangle } from 'lucide-svelte';
-	import { settingsTabHref } from '$lib/utils/settingsLink';
+	import { RotateCw, Power } from 'lucide-svelte';
+	import { fircWebUiUrl, type FircControlAction, type FircMigrationAction, type FircStatus } from '$lib/types/firc';
 
 	let fircUiTab = $state<'groups' | 'tunnels' | 'logs' | 'settings'>('groups');
 	let busy = $state(false);
 
-	onMount(() => {
-		void reloadFircAll().catch((e) => {
-			notifications.error(m.firc_router_load_failed({ error: (e as Error).message }));
-		});
-		return acquireFircStatusWatch();
-	});
+	onMount(() => watchFircStatus());
 
-	async function handleToggleFircDaemon() {
+	const st = $derived($fircStatus);
+	const mig = $derived(st?.migration ?? null);
+	// Переезд не закончен: в legacy и после точки невозврата, пока пакета нет.
+	const migrating = $derived(!!mig && mig.phase !== 'done');
+	const showReport = $derived(!!mig && mig.phase === 'done' && !mig.dismissed);
+	const ready = $derived(st?.state === 'ready' && !migrating);
+	// Запуск — только пакета firc; стоп и перезапуск — ещё прежнего рантайма и
+	// неподдерживаемой версии (иначе sing-box не разблокировать).
+	const canStart = $derived(st?.state === 'ready' && !st.selected);
+	const canStop = $derived(st?.state === 'ready' || st?.state === 'legacy' ? !!st?.selected : st?.state === 'unsupported' && (st.running || st.selected));
+	const canRestart = $derived((st?.state === 'ready' || st?.state === 'legacy') && !!st?.selected);
+	const webUrl = $derived(st ? fircWebUiUrl(st.webUi.port, window.location) : null);
+
+	const STATE_LABEL: Record<FircStatus['state'], (s: FircStatus) => string> = {
+		absent: () => m.firc_pkg_state_absent(),
+		legacy: () => m.firc_pkg_state_legacy(),
+		ready: (s) => m.firc_pkg_state_ready({ version: s.version ?? '' }),
+		unsupported: () => m.firc_pkg_state_unsupported(),
+	};
+
+	async function run(fn: () => Promise<FircStatus | void>, ok?: string) {
 		if (busy) return;
 		busy = true;
 		try {
-			if ($fircStatus?.selected) {
-				await api.fircStop();
-				notifications.success(m.firc_router_daemon_stopped());
-			} else {
-				await api.fircStart();
-				notifications.success(m.firc_router_daemon_started());
-			}
-			await Promise.all([reloadFircAll(), singboxRouterStore.reloadSettings()]);
+			const next = await fn();
+			if (next) fircStatus.set(next);
+			if (ok) notifications.success(ok);
 		} catch (e) {
 			notifications.error((e as Error).message || m.firc_router_daemon_control_failed());
 		} finally {
@@ -42,231 +51,121 @@
 		}
 	}
 
-	async function handleRestartFircDaemon() {
-		if (busy) return;
-		busy = true;
-		try {
-			if ($fircStatus?.recoveryRequired) {
-				await api.fircReconcileRecovery('firc');
-				await reloadFircAll();
-				notifications.success(m.firc_router_recovered_synced());
-			} else {
-				await api.fircRestart();
-				await reloadFircAll();
-				notifications.success(m.firc_router_config_reloaded());
-			}
-		} catch (e) {
-			notifications.error((e as Error).message || m.firc_router_restart_failed());
-		} finally {
-			busy = false;
-		}
+	function control(action: FircControlAction) {
+		const ok = action === 'start' ? m.firc_router_daemon_started() : action === 'stop' ? m.firc_router_daemon_stopped() : undefined;
+		return run(async () => {
+			const next = await api.fircControl(action);
+			// Смена движка меняет и настройки sing-box: их стор подсказок не слушает.
+			if (action !== 'restart') void singboxRouterStore.reloadSettings();
+			return next;
+		}, ok);
 	}
 
-	async function handleReconcileRecovery() {
-		if (busy) return;
-		busy = true;
-		try {
-			await api.fircReconcileRecovery('firc');
-			await reloadFircAll();
-			notifications.success(m.firc_router_recovered_chains());
-		} catch (e) {
-			notifications.error((e as Error).message || m.firc_router_recovery_failed());
-		} finally {
-			busy = false;
-		}
+	function stateCardAction(action: FircStateCardAction) {
+		if (action === 'install' || action === 'upgrade') return run(() => api.fircPackageOp(action));
+		return control(action);
 	}
 
-	let totalGroups = $derived($fircGroups.length);
-	let enabledGroups = $derived($fircGroups.filter((g) => g.enable !== false).length);
-	let totalRules = $derived(
-		$fircGroups.reduce((acc, g) => acc + (g.rules?.length ?? 0) + (g.list?.rulesTotal ?? 0), 0),
-	);
-	let totalTunnels = $derived($fircTunnels.length);
-	let runningTunnels = $derived(
-		$fircTunnelsState.filter((s) => s.status === 'up').length ||
-			$fircTunnels.filter((t) => t.enable !== false).length,
-	);
-
-	// Без рантайма кнопки ядра ведут только к «fircd binary missing». При
-	// восстановлении (ядро выбрано, бинаря нет) панель остаётся: там починка.
-	let runtimeMissing = $derived(
-		!!$fircStatus && !$fircStatus.fircdInstalled && !$fircStatus.selected && !$fircStatus.recoveryRequired,
-	);
-
-	let restartLabel = $derived($fircStatus?.recoveryRequired ? m.firc_router_restart_recover() : m.firc_router_restart());
-	let powerLabel = $derived($fircStatus?.selected ? m.firc_router_stop() : m.firc_router_start());
-
-	let statCells = $derived<StatCellData[]>([
-		{
-			label: m.firc_router_stat_engine(),
-			value: $fircStatus?.recoveryRequired ? m.firc_router_stat_engine_recovery() : ($fircStatus?.running ? m.firc_router_stat_engine_active() : m.firc_daemon_stopped()),
-			tone: $fircStatus?.recoveryRequired ? 'error' : ($fircStatus?.running ? 'success' : 'error'),
-			helpTitle: m.firc_router_stat_engine_help_title(),
-			helpText: $fircStatus?.recoveryRequired
-				? m.firc_router_stat_engine_help_recovery()
-				: m.firc_router_stat_engine_help(),
-		},
-		{
-			label: m.firc_router_stat_groups(),
-			value: `${enabledGroups}/${totalGroups}`,
-			tone: enabledGroups > 0 ? 'default' : 'muted',
-			helpTitle: m.firc_router_stat_groups_help_title(),
-			helpText: m.firc_router_stat_groups_help(),
-		},
-		{
-			label: m.firc_router_stat_rules(),
-			value: String(totalRules),
-			tone: totalRules > 0 ? 'default' : 'muted',
-			helpTitle: m.firc_router_stat_rules_help_title(),
-			helpText: m.firc_router_stat_rules_help(),
-		},
-		{
-			label: m.firc_router_stat_tunnels(),
-			value: `${runningTunnels}/${totalTunnels}`,
-			tone: runningTunnels > 0 ? 'success' : 'muted',
-			helpTitle: m.firc_router_stat_tunnels_help_title(),
-			helpText: m.firc_router_stat_tunnels_help(),
-		},
-		{
-			label: m.firc_router_stat_ports(),
-			value: `:${$fircStatus?.dnsPort || 3553} · :${$fircStatus?.inboundPort || 1099}`,
-			compact: true,
-			tone: 'default',
-			helpTitle: m.firc_router_stat_ports_help_title(),
-			helpText: m.firc_router_stat_ports_help(),
-		},
-	]);
+	const migrationAction = (action: FircMigrationAction) => run(() => api.fircMigrationAction(action));
+	const setWebUi = (on: boolean) => run(() => api.fircSetWebUi(on));
 </script>
 
-{#if $fircForeign === undefined}
-<LoadingSpinner />
-{:else if $fircForeign}
-<FircForeignNotice foreign={$fircForeign} selected={$fircStatus?.selected} />
-<!-- Пакет firc: его же интерфейс через прокси /api/firc/v1 (фаза 3 — единственный путь). -->
-<FircUiRoot bind:tab={fircUiTab} tabs={['groups', 'tunnels', 'logs', 'settings']} />
+{#if !st}
+	<LoadingSpinner />
 {:else}
-<div class="sb-shell">
-	<header class="sb-header">
-		<div class="title-block">
-			<div class="title-row">
+	<div class="firc-panel">
+		<header class="firc-strip">
+			<div class="firc-strip-title">
 				<h1 class="title">{m.firc_router_title()}</h1>
-				<span
-					class="status-pill"
-					class:is-running={$fircStatus?.running && !$fircStatus?.recoveryRequired}
-					class:is-recovery={$fircStatus?.recoveryRequired}
-				>
-					<StatusDot variant={$fircStatus?.recoveryRequired ? 'error' : ($fircStatus?.running ? 'success' : 'muted')} size="sm" />
-					<span>{$fircStatus?.recoveryRequired ? m.firc_router_pill_recovery() : ($fircStatus?.running ? m.firc_router_pill_running() : m.firc_router_pill_stopped())}</span>
-				</span>
-				{#if $fircStatus?.selected}
-					<Badge variant="accent" size="xs">{m.firc_router_active_engine()}</Badge>
+				<Badge variant={st.state === 'ready' ? 'default' : st.state === 'unsupported' ? 'warning' : 'muted'} size="xs" mono>
+					{STATE_LABEL[st.state](st)}
+				</Badge>
+				{#if st.state !== 'absent'}
+					<span class="firc-run">
+						<StatusDot variant={st.running ? 'success' : 'muted'} size="sm" />
+						{st.running ? m.firc_daemon_running() : m.firc_daemon_stopped()}
+					</span>
 				{/if}
+				{#if st.selected}<Badge variant="accent" size="xs">{m.firc_router_active_engine()}</Badge>{/if}
 			</div>
-			<div class="subtitle">
-				{m.firc_router_subtitle()}
-			</div>
-		</div>
-
-		<div class="header-tools">
-			{#if !runtimeMissing}
-				{#if $fircStatus?.selected || $fircStatus?.recoveryRequired}
-					<IconButton
-						size="md"
-						onclick={handleRestartFircDaemon}
-						disabled={busy}
-						title={restartLabel}
-						ariaLabel={restartLabel}
-					>
+			<div class="firc-strip-tools">
+				{#if canRestart}
+					<IconButton size="md" onclick={() => control('restart')} disabled={busy} title={m.firc_router_restart()} ariaLabel={m.firc_router_restart()}>
 						<RotateCw size={15} />
 					</IconButton>
 				{/if}
-
-				<Button
-					variant={$fircStatus?.selected ? 'secondary' : 'primary'}
-					size="sm"
-					onclick={handleToggleFircDaemon}
-					disabled={busy}
-				>
-					{#snippet iconBefore()}<Power size={15} />{/snippet}
-					{powerLabel}
-				</Button>
+				{#if canStop}
+					<Button variant="secondary" size="sm" onclick={() => control('stop')} disabled={busy}>
+						{#snippet iconBefore()}<Power size={15} />{/snippet}
+						{m.firc_router_stop()}
+					</Button>
+				{:else if canStart}
+					<Button variant="primary" size="sm" onclick={() => control('start')} disabled={busy}>
+						{#snippet iconBefore()}<Power size={15} />{/snippet}
+						{m.firc_router_start()}
+					</Button>
+				{/if}
+			</div>
+			{#if st.state === 'ready'}
+				<div class="firc-webui">
+					<Toggle checked={st.webUi.enabled} onchange={setWebUi} disabled={busy} label={m.firc_pkg_webui()} ariaLabel={m.firc_pkg_webui()} size="sm" />
+					{#if !st.webUi.enabled}
+						<span class="firc-webui-hint">{m.firc_pkg_webui_off_hint()}</span>
+					{:else if webUrl}
+						<a class="firc-webui-hint" href={webUrl} target="_blank" rel="noopener noreferrer">{m.firc_pkg_webui_open({ port: st.webUi.port ?? 0 })}</a>
+					{/if}
+				</div>
 			{/if}
+		</header>
 
-		</div>
-	</header>
+		{#if st.conflict}
+			<FircStateCard kind="conflict" status={st} {busy} onaction={stateCardAction} />
+		{/if}
 
-	<StatStrip cells={statCells} />
+		{#if migrating && mig}
+			<FircMigrationCard migration={mig} {busy} onaction={migrationAction} />
+		{:else if st.state === 'absent'}
+			<FircStateCard kind="absent" status={st} {busy} onaction={stateCardAction} />
+		{:else if st.state === 'unsupported'}
+			<FircStateCard kind="unsupported" status={st} {busy} onaction={stateCardAction} />
+		{/if}
 
-	{#if runtimeMissing}
-		<div class="firc-recovery-banner" role="status">
-			<div class="recovery-content">
-				<div class="recovery-title">
-					<AlertTriangle size={16} />
-					<span>{m.firc_router_not_installed_title()}</span>
-				</div>
-				<div class="recovery-text">{m.firc_router_not_installed_text()}</div>
-			</div>
-			<div class="recovery-actions">
-				<Button variant="primary" size="sm" href={settingsTabHref('components')}>
-					{m.firc_router_not_installed_action()}
-				</Button>
-			</div>
-		</div>
-	{:else if $fircStatus?.restartRequired}
-		<div class="firc-error-banner" role="alert">{m.firc_foreign_restart_required()}</div>
-	{:else if $fircStatus?.recoveryRequired}
-		<div class="firc-recovery-banner" role="alert">
-			<div class="recovery-content">
-				<div class="recovery-title">
-					<AlertTriangle size={16} />
-					<span>{m.firc_router_recovery_title()}</span>
-				</div>
-				<div class="recovery-text">
-					{$fircStatus.recoveryReason || m.firc_router_recovery_text()}
-				</div>
-			</div>
-			<div class="recovery-actions">
-				<Button variant="danger" size="sm" onclick={handleReconcileRecovery} disabled={busy}>
-					{m.firc_runtime_repair()}
-				</Button>
-			</div>
-		</div>
-	{:else if $fircStatus?.lastError}
-		<div class="firc-error-banner">
-			{$fircStatus.lastError}
-		</div>
-	{/if}
-</div>
+		{#if showReport && mig}
+			<FircMigrationCard migration={mig} {busy} onaction={migrationAction} />
+		{/if}
+
+		{#if ready}
+			<FircUiRoot bind:tab={fircUiTab} tabs={['groups', 'tunnels', 'logs', 'settings']} />
+		{/if}
+	</div>
 {/if}
 
 <style>
-	.sb-shell {
+	.firc-panel {
 		display: flex;
 		flex-direction: column;
+		gap: 0.75rem;
 		margin-top: 0.25rem;
 		min-width: 0;
 		max-width: 100%;
 	}
 
-	.sb-header {
+	.firc-strip {
 		display: flex;
 		align-items: center;
-		gap: var(--sp-4, 1rem);
+		flex-wrap: wrap;
+		gap: 0.5rem var(--sp-4, 1rem);
 		padding-bottom: var(--sp-3, 0.75rem);
 		border-bottom: 1px solid var(--border);
-		flex-wrap: wrap;
 	}
 
-	.title-block {
-		flex: 1 1 auto;
-		min-width: 0;
-	}
-
-	.title-row {
+	.firc-strip-title {
 		display: flex;
 		align-items: center;
-		gap: 0.625rem;
 		flex-wrap: wrap;
+		gap: 0.5rem;
+		flex: 1 1 auto;
+		min-width: 0;
 	}
 
 	.title {
@@ -277,93 +176,33 @@
 		line-height: 1.25;
 	}
 
-	.status-pill {
+	.firc-run {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.375rem;
-		padding: 0.15rem 0.55rem;
-		border-radius: 999px;
-		font-family: var(--font-mono);
-		font-size: 0.72rem;
-		background: var(--bg-secondary);
-		border: 1px solid var(--border);
+		font-size: 0.75rem;
 		color: var(--text-muted);
 	}
 
-	.status-pill.is-running {
-		color: var(--color-success, #9ece6a);
-		border-color: color-mix(in srgb, var(--color-success, #9ece6a) 35%, var(--border));
-		background: color-mix(in srgb, var(--color-success, #9ece6a) 10%, var(--bg-secondary));
+	.firc-strip-tools {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px;
 	}
 
-	.status-pill.is-recovery {
-		color: var(--danger, #f7768e);
-		border-color: color-mix(in srgb, var(--danger, #f7768e) 40%, var(--border));
-		background: color-mix(in srgb, var(--danger, #f7768e) 12%, var(--bg-secondary));
+	.firc-webui {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0.5rem 0.75rem;
+		flex-basis: 100%;
+		min-width: 0;
 	}
 
-	.subtitle {
-		margin-top: 3px;
+	.firc-webui-hint {
 		font-size: var(--fs-sm, 0.8125rem);
 		color: var(--text-muted);
-	}
-
-	.header-tools {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		flex-wrap: wrap;
-		min-width: 0;
-		max-width: 100%;
-	}
-
-	.firc-error-banner {
-		padding: 0.65rem 0.9rem;
-		margin-bottom: 0.75rem;
-		border-radius: 8px;
-		background: rgba(247, 118, 142, 0.12);
-		border: 1px solid rgba(247, 118, 142, 0.35);
-		color: var(--danger, #f7768e);
-		font-size: 0.8125rem;
-	}
-
-	.firc-recovery-banner {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 1rem;
-		padding: 0.75rem 1rem;
-		margin-bottom: 0.75rem;
-		border-radius: 8px;
-		background: rgba(247, 118, 142, 0.12);
-		border: 1px solid rgba(247, 118, 142, 0.4);
-		color: var(--text-primary);
-		font-size: 0.8125rem;
-	}
-
-	.firc-recovery-banner .recovery-content {
-		display: flex;
-		flex-direction: column;
-		gap: 0.25rem;
-		min-width: 0;
-	}
-
-	.firc-recovery-banner .recovery-title {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		font-weight: 600;
-		color: var(--danger, #f7768e);
-	}
-
-	.firc-recovery-banner .recovery-text {
-		color: var(--text-secondary);
-		font-size: 0.75rem;
-		line-height: 1.35;
-		word-break: break-word;
-	}
-
-	.firc-recovery-banner .recovery-actions {
-		flex-shrink: 0;
+		overflow-wrap: anywhere;
 	}
 </style>

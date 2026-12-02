@@ -998,12 +998,6 @@ export function isDraftEgressValid(
 			reason: m.servers_ext_model_egress_tg_required(),
 		};
 	}
-	if (draft.tgUpstreamDevice === 'firc:router') {
-		return {
-			valid: false,
-			reason: m.servers_ext_model_egress_tg_no_firc(),
-		};
-	}
 	const tgUnavail = checkOptionAvailability(draft.tgUpstreamDevice, 'Telegram');
 	if (tgUnavail) {
 		return { valid: false, reason: tgUnavail };

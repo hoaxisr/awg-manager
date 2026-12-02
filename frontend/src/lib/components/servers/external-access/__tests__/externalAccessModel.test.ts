@@ -378,7 +378,7 @@ describe('externalAccessModel', () => {
 		expect(buildPlanRequestFromDraft(draftNoOrigin).origin_host).toBeUndefined();
 	});
 
-	it('does NOT silently replace legacy socks/mihomo:1099 egress with direct on open and enforces explicit Telegram egress for both+firc', () => {
+	it('does NOT silently replace legacy socks/mihomo:1099 egress with direct on open', () => {
 		const legacyXray: XrayConfig = {
 			enabled: true,
 			listen_address: '127.0.0.1',
@@ -401,15 +401,6 @@ describe('externalAccessModel', () => {
 		expect(draft.upstreamDevice).toBe('mihomo:1099');
 		expect(draft.legacyXrayEgress).toBe(true);
 		expect(isDraftEgressValid(draft).valid).toBe(false);
-
-		// Switching to 'both' + 'firc:router' requires explicit non-FIRC tgUpstreamDevice
-		draft.selectedKind = 'both';
-		draft.upstreamDevice = 'firc:router';
-		draft.tgUpstreamDevice = 'firc:router';
-		expect(isDraftEgressValid(draft).valid).toBe(false);
-
-		draft.tgUpstreamDevice = 'direct';
-		expect(isDraftEgressValid(draft).valid).toBe(true);
 	});
 
 	it('computes effective verify kind based on enabled/configured services', () => {

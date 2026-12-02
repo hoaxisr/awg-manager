@@ -296,12 +296,22 @@ describe('ошибки /firc/v1', () => {
 
 	// F913: обёртка панели шлёт error:true, текст — в message.
 	it.each([
-		['обёртка панели', { error: true, message: 'на роутере установлен firc', code: 'FIRC_FOREIGN' }, 'на роутере установлен firc'],
+		['обёртка панели', { error: true, message: 'Пакет firc не готов', code: 'FIRC_NOT_READY' }, 'Пакет firc не готов'],
 		['ответ fircd', { error: 'unknown key', tunnel: 't1' }, 'unknown key'],
 	])('%s: в ошибке текст', async (_name, body, want) => {
 		globalThis.fetch = vi.fn().mockResolvedValue(
 			new Response(JSON.stringify(body), { status: 409, headers: { 'Content-Type': 'application/json' } }),
 		);
-		await expect(api.fircSaveGroups([])).rejects.toMatchObject({ message: want, status: 409 });
+		await expect(api.fircAddGroupRule('g1', { type: 'domain', rule: 'a.example', enable: true })).rejects.toMatchObject({ message: want, status: 409 });
+	});
+
+	it('правило в группу — POST /api/firc/v1/groups/{id}/rules с сохранением', async () => {
+		const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+		globalThis.fetch = fetchMock;
+		await api.fircAddGroupRule('0a1b2c3d', { type: 'subnet', rule: '9.9.9.9/32', enable: true });
+		const [url, init] = fetchMock.mock.calls[0];
+		expect(url).toBe('/api/firc/v1/groups/0a1b2c3d/rules?save=true');
+		expect(init.method).toBe('POST');
+		expect(JSON.parse(init.body)).toEqual({ type: 'subnet', rule: '9.9.9.9/32', enable: true });
 	});
 });

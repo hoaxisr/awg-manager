@@ -33,8 +33,6 @@
 		persistActiveId,
 	} from '$lib/components/servers/serverRailItems';
 	import type { XrayStatus, TgWebProxyStatus, CDNDispatcherConfig } from '$lib/types';
-	import { fircForeign, fircStatus } from '$lib/stores/firc';
-	import { extractFircEnabledServers, getFircEnabledServers, setFircServerRoutingEnabled, type FircInboundServerId } from '$lib/utils/fircServerRouting';
 	import { createIngressMutationLock } from '$lib/utils/ingressMutation';
 	import { serversSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
 
@@ -80,8 +78,8 @@
 		loadTgStatus();
 		loadDispatcherStatus();
 		// Вместо таймера — подсказки: servers.ingress приходит на правки
-		// VLESS/Telegram/диспетчера и на смену их рантайма, firc — на правку
-		// маршрутизации серверов через FIRC.
+		// VLESS/Telegram/диспетчера и на смену их рантайма, firc — на смену
+		// движка маршрутизации (AWGM Route ⇄ sing-box).
 		unsubIngress = onResourceInvalidated('servers.ingress', () => {
 			loadXrayStatus();
 			loadTgStatus();
@@ -106,7 +104,6 @@
 	let createManagedOpen = $state(false);
 
 	let ingressRefs = $state<string[]>([]);
-	let fircEnabledServers = $state<string[]>([]);
 	let lanSegmentOptions = $state<{ value: string; label: string }[]>([]);
 	let activeEngine = $state<'sing-box' | 'firc'>('sing-box');
 
@@ -119,27 +116,13 @@
 
 	async function loadIngressRefs() {
 		try {
-			const [s, fircIds, status] = await Promise.all([
-				api.singboxRouterGetSettings(),
-				getFircEnabledServers(),
-				api.fircGetStatus().catch(() => null),
-			]);
-			if (status) fircStatus.set(status); // окно выхода VLESS: правила FIRC при стороннем firc недоступны
+			const s = await api.singboxRouterGetSettings();
 			ingressRefs = s.ingressInterfaces ?? [];
-			fircEnabledServers = fircIds ?? [];
 			activeEngine = s.routingEngine === 'firc' ? 'firc' : 'sing-box';
 		} catch (e) {
 			ingressRefs = [];
 			notifications.error(e instanceof Error ? e.message : m.servers_page_egress_load_failed());
 		}
-	}
-
-	function isLegacyAwgMatch(interfaceName: string): boolean {
-		const target = interfaceName.toLowerCase();
-		if (managedServers.some((m) => m.interfaceName.toLowerCase() === 'wireguard2')) {
-			return target === 'wireguard2';
-		}
-		return true;
 	}
 
 	async function handleToggleManagedIngress(interfaceName: string, enabled: boolean) {
@@ -151,17 +134,7 @@
 			else set.delete(ref);
 			const next = [...set];
 			await api.singboxRouterPutSettings({ ...s, ingressInterfaces: next });
-			const fircId = `managed:${interfaceName}` as FircInboundServerId;
-			const clearLegacy = !enabled && isLegacyAwgMatch(interfaceName) ? ['awg_server'] : [];
-			const savedExt = await setFircServerRoutingEnabled(fircId, enabled, clearLegacy);
 			ingressRefs = next;
-			if (savedExt) {
-				fircEnabledServers = extractFircEnabledServers(savedExt);
-			} else if (!$fircForeign) {
-				fircEnabledServers = enabled
-					? [...new Set([...fircEnabledServers, fircId])]
-					: fircEnabledServers.filter((id) => id !== fircId && !clearLegacy.includes(id));
-			}
 		});
 	}
 
@@ -174,19 +147,7 @@
 			else set.delete(ref);
 			const next = [...set];
 			await api.singboxRouterPutSettings({ ...s, ingressInterfaces: next });
-			const srv = serverList.find((x) => x.interfaceName === interfaceName || x.id === interfaceName);
-			const fircId = `wg:${srv?.id || interfaceName}` as FircInboundServerId;
-			const isBuiltIn = srv ? !isMarkedSystemServer(srv) : false;
-			const clearLegacy = !enabled && isBuiltIn ? ['keenetic_wg'] : [];
-			const savedExt = await setFircServerRoutingEnabled(fircId, enabled, clearLegacy);
 			ingressRefs = next;
-			if (savedExt) {
-				fircEnabledServers = extractFircEnabledServers(savedExt);
-			} else if (!$fircForeign) {
-				fircEnabledServers = enabled
-					? [...new Set([...fircEnabledServers, fircId])]
-					: fircEnabledServers.filter((id) => id !== fircId && !clearLegacy.includes(id));
-			}
 		});
 	}
 
@@ -332,7 +293,7 @@
 						stats={activeManagedStats}
 						{routerIP}
 						onOpenASC={() => openManagedASC(activeManaged!.interfaceName)}
-						ingressEnabled={ingressRefs.includes(`managed:${activeManaged.interfaceName}`) || (activeEngine === 'firc' && (fircEnabledServers.includes(`managed:${activeManaged.interfaceName}`) || (isLegacyAwgMatch(activeManaged.interfaceName) && fircEnabledServers.includes('awg_server'))))}
+						ingressEnabled={ingressRefs.includes(`managed:${activeManaged.interfaceName}`)}
 						onToggleIngress={handleToggleManagedIngress}
 						{lanSegmentOptions}
 						{activeEngine}
@@ -342,7 +303,7 @@
 					server={activeServer}
 					isMarked={isMarkedSystemServer(activeServer)}
 					onUnmark={unmarkServer}
-					ingressEnabled={ingressRefs.includes(`iface:${activeServer.interfaceName}`) || ingressRefs.includes(`iface:${activeServer.id}`) || (activeEngine === 'firc' && (fircEnabledServers.includes(`wg:${activeServer.id}`) || (!isMarkedSystemServer(activeServer) && fircEnabledServers.includes('keenetic_wg'))))}
+					ingressEnabled={ingressRefs.includes(`iface:${activeServer.interfaceName}`) || ingressRefs.includes(`iface:${activeServer.id}`)}
 					onToggleIngress={handleToggleSystemIngress}
 					{activeEngine}
 					{routerIP}

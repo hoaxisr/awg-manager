@@ -268,6 +268,8 @@
 		)
 	);
 
+	// router — сохранённый выход «по правилам AWGM Route»: снят, карточки у него нет,
+	// причину называет проверка черновика.
 	let xrayEgressCategory = $derived<'direct' | 'router' | 'tunnel'>(
 		draft.upstreamDevice === 'direct'
 			? 'direct'
@@ -287,8 +289,6 @@
 			(o) => o.id === draft.upstreamDevice || o.iface === draft.upstreamDevice
 		)
 	);
-
-	let xrayRouterOption = $derived(allEgressOptions.find((o) => o.id === 'firc:router'));
 
 	let currentTgEgressOption = $derived(
 		allEgressOptions.find(
@@ -693,12 +693,10 @@
 		}
 	}
 
-	function selectXrayCategory(cat: 'direct' | 'router' | 'tunnel') {
+	function selectXrayCategory(cat: 'direct' | 'tunnel') {
 		draft.legacyXrayEgress = false;
 		if (cat === 'direct') {
 			draft.upstreamDevice = 'direct';
-		} else if (cat === 'router') {
-			draft.upstreamDevice = 'firc:router';
 		} else {
 			const firstAvail =
 				xrayTunnelOptions.find((t) => t.available) || xrayTunnelOptions[0];
@@ -1203,7 +1201,6 @@
 					{egressValidation}
 					{currentXrayEgressOption}
 					{currentTgEgressOption}
-					{xrayRouterOption}
 					{xrayEgressCategory}
 					{tgEgressCategory}
 					{xrayTunnelOptions}

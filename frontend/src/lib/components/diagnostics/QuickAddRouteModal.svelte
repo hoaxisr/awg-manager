@@ -3,13 +3,10 @@
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import type { DnsRoute, StaticRouteList } from '$lib/types';
-	import type { FircGroup, FircRule } from '$lib/types/firc';
+	import type { FircGroup } from '$lib/types/firc';
 	import { Badge, Button, Modal } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
-	import { fircSyncNonce } from '$lib/stores/firc';
 	import { dnsRoutesStore, staticRoutesStore } from '$lib/stores/routing';
-	import { isDnsOnlyGroup } from '$lib/utils/fircResolve';
-	import { detectFircRuleType } from '$lib/utils/fircBulkRules';
 	import { detectIpFamily, extractRootDomain, ipToHostCidr } from '$lib/utils/domainUtils';
 
 	interface Props {
@@ -98,8 +95,8 @@
 	);
 
 	let compatibleFirc = $derived<DestOption[]>(
-		// Подсети группе «только DNS» не положены: выхода у неё нет.
-		fircGroups.filter((g) => activeTarget?.kind === 'domain' || !isDnsOnlyGroup(g)).map((g) => ({
+		// Подсети группе «только DNS» (интерфейс dns) не положены: выхода у неё нет.
+		fircGroups.filter((g) => activeTarget?.kind === 'domain' || g.interface !== 'dns').map((g) => ({
 			key: `firc:${g.id}`,
 			label: g.name || g.id,
 		})),
@@ -129,7 +126,7 @@
 		loadingTargets = true;
 		try {
 			const [fgRes, dnsRes, staticRes] = await Promise.allSettled([
-				typeof api.fircGetGroups === 'function' ? api.fircGetGroups() : Promise.resolve([]),
+				loadFircGroups(),
 				typeof api.listDnsRoutes === 'function' ? api.listDnsRoutes() : Promise.resolve([]),
 				typeof api.listStaticRoutes === 'function'
 					? api.listStaticRoutes()
@@ -168,11 +165,10 @@
 		}
 	});
 
-	function makeRuleId(): string {
-		const rand = Math.floor(Math.random() * 0xfffffff)
-			.toString(36)
-			.padStart(5, '0');
-		return `rule_${Date.now().toString(36)}_${rand}`;
+	// Группы AWGM Route — у демона пакета firc; вне ready прокси к нему закрыт.
+	async function loadFircGroups(): Promise<FircGroup[]> {
+		const st = await api.fircGetStatus();
+		return st.state === 'ready' ? api.fircGetGroups() : [];
 	}
 
 	async function handleSubmit(): Promise<void> {
@@ -189,7 +185,7 @@
 				const group = fircGroups[idx];
 				const destName = group.name || group.id;
 				const ruleType =
-					activeTarget.kind === 'domain' ? 'namespace' : detectFircRuleType(value);
+					activeTarget.kind === 'domain' ? 'namespace' : value.includes(':') ? 'subnet6' : 'subnet';
 				const valLower = value.toLowerCase();
 				const exists = (group.rules ?? []).some(
 					(r) => r.type === ruleType && r.rule.trim().toLowerCase() === valLower,
@@ -201,18 +197,7 @@
 					onclose();
 					return;
 				}
-				const newRule: FircRule = {
-					id: makeRuleId(),
-					type: ruleType,
-					rule: value,
-					enable: true,
-				};
-				const nextGroups = fircGroups.map((g, i) =>
-					i === idx ? { ...g, rules: [newRule, ...(g.rules ?? [])] } : g,
-				);
-				await api.fircSaveGroups(nextGroups, true);
-				fircGroups = nextGroups;
-				fircSyncNonce.update((n) => n + 1);
+				await api.fircAddGroupRule(groupId, { type: ruleType, rule: value, enable: true });
 				notifications.success(m.ip_inspect_quick_add_added({ value, dest: destName }));
 				onadded?.(destName, value);
 				onclose();

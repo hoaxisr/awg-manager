@@ -34,21 +34,14 @@
 	import { awg3Tunnels } from '$lib/stores/awg3';
 	import { Awg3TunnelsSection, Awg3ImportModal } from '$lib/components/awg3';
 	import { getTrafficRates, getTrafficSparklineSeries, subscribeTraffic } from '$lib/stores/traffic';
-	import { usageLevel, settings, reloadSettings } from '$lib/stores/settings';
+	import { usageLevel, settings } from '$lib/stores/settings';
 	import { isSectionVisible, isTunnelDashboardAvailable } from '$lib/types/usageLevel';
-	import { subscriptionsStore, subscriptionGroupsStore } from '$lib/stores/subscriptions';
+	import { subscriptionsStore } from '$lib/stores/subscriptions';
 	import SubscriptionsTabSection from '$lib/components/subscriptions/SubscriptionsTabSection.svelte';
 	import SingboxTunnelsTabSection from '$lib/components/singbox/SingboxTunnelsTabSection.svelte';
-	import FircForeignNotice from '$lib/components/firc/FircForeignNotice.svelte';
 	import AwgTunnelsTabSection from '$lib/components/tunnels/AwgTunnelsTabSection.svelte';
-	import {
-		fircForeign,
-		fircStatus,
-		reloadFircAll,
-		acquireFircStatusWatch,
-	} from '$lib/stores/firc';
+	import { fircOwnsRouting as engineIsFirc, fircStatus, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
-	import { fircMigrationAppliedNonce } from '$lib/stores/fircMigrationModal';
 	import DashboardFlatSection from '$lib/components/tunnels/DashboardFlatSection.svelte';
 	import TunnelPageModals from '$lib/components/tunnels/TunnelPageModals.svelte';
 	import type { DashboardFlatContext } from '$lib/components/tunnels/dashboardFlatContext';
@@ -159,7 +152,7 @@
 	});
 	$effect(() => {
 		if (!isSectionVisible($usageLevel, 'singboxTunnels')) return;
-		return acquireFircStatusWatch();
+		return watchFircStatus();
 	});
 
 	let trafficTick = $state(0);
@@ -633,9 +626,7 @@
 	let dashboardOn = $derived($tunnelDashboardMode && isTunnelDashboardAvailable($usageLevel));
 	const showSingboxTunnelTabs = $derived(isSectionVisible($usageLevel, 'singboxTunnels'));
 	const sbRouterSettings = singboxRouter.settings;
-	const fircOwnsRouting = $derived(
-		$fircStatus !== null ? Boolean($fircStatus.selected) : $sbRouterSettings?.routingEngine === 'firc',
-	);
+	const fircOwnsRouting = $derived(engineIsFirc($fircStatus, $sbRouterSettings?.routingEngine));
 	const engines = $derived(
 		tunnelEngineVisibility({
 			fircSelected: fircOwnsRouting,
@@ -735,7 +726,7 @@
 	$effect(() => {
 		if (showSingboxTunnelTabs && !fircInitialLoadTriggered) {
 			fircInitialLoadTriggered = true;
-			void reloadFircAll()
+			void refreshFircStatus()
 				.catch(() => {})
 				.finally(() => {
 					fircProbeSettled = true;
@@ -1566,22 +1557,6 @@
 	// AWG3 — секция с собственным тулбаром/импортом. В сплошном/теговом дашборде
 	// карточки AWG3 приходят через плоский поток (buildFlatDashboardItems); в
 	// секциях «по типу» рендерится эта секция с подавленным тулбаром, как sing-box.
-	let lastMigrationNonce = 0;
-	$effect(() => {
-		const nonce = $fircMigrationAppliedNonce;
-		if (nonce > lastMigrationNonce) {
-			lastMigrationNonce = nonce;
-			void Promise.allSettled([
-				reloadFircAll(),
-				reloadSettings(),
-				singboxStatus.refetch(),
-				singboxTunnels.refetch(),
-				subscriptionsStore.refetch(),
-				subscriptionGroupsStore.refetch(),
-				tunnels.refetch(),
-			]);
-		}
-	});
 
 	let showAwg3Block = $derived(
 		(!dashboardOn && activeTab === 'awg3') ||
@@ -1843,9 +1818,6 @@
 		/>
 	{:else}
 		{#if dashboardOn}
-			{#if $fircForeign && fircOwnsRouting}
-				<div class="dashboard-foreign"><FircForeignNotice foreign={$fircForeign} selected /></div>
-			{/if}
 			<DashboardFlatSection ctx={dashboardFlatCtx} />
 		{:else}
 			<Tabs
@@ -2010,10 +1982,6 @@
 {/if}
 
 <style>
-	.dashboard-foreign {
-		margin-bottom: 0.75rem;
-	}
-
 	/* Ghost-токен drag-переупорядочивания: бейдж вида + имя. */
 	.drag-ghost-token {
 		display: flex;

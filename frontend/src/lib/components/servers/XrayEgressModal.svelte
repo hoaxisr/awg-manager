@@ -3,7 +3,6 @@
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
-	import { fircForeign } from '$lib/stores/firc';
 	import { Button, Modal } from '$lib/components/ui';
 	import type { XrayConfig } from '$lib/types';
 	import type { EgressOption } from '$lib/types/serverWizard';
@@ -30,6 +29,7 @@
 		onsaved,
 	}: Props = $props();
 
+	// router — сохранённый выход «по правилам AWGM Route»: снят, выбрать его нельзя.
 	let egressMode = $state<'direct' | 'router' | 'interface' | 'socks'>('direct');
 	let egressInterface = $state('');
 	let egressSocksPort = $state(1099);
@@ -77,7 +77,7 @@
 		}
 	}
 
-	function selectEgressMode(mode: 'direct' | 'router' | 'interface' | 'socks') {
+	function selectEgressMode(mode: 'direct' | 'interface' | 'socks') {
 		egressMode = mode;
 		if (mode === 'interface' && !egressInterface && tunnelInterfaces.length > 0) {
 			egressInterface = tunnelInterfaces[0].iface || '';
@@ -146,16 +146,6 @@
 			<button
 				type="button"
 				class="preset-tab"
-				class:active={egressMode === 'router'}
-				disabled={Boolean($fircForeign)}
-				onclick={() => selectEgressMode('router')}
-			>
-				<div class="preset-name">{EXTERNAL_ACCESS_LABELS.egressFirc}</div>
-				<div class="preset-desc">{$fircForeign ? m.firc_foreign_egress() : m.servers_xray_egress_router_desc()}</div>
-			</button>
-			<button
-				type="button"
-				class="preset-tab"
 				class:active={egressMode === 'interface'}
 				onclick={() => selectEgressMode('interface')}
 			>
@@ -163,6 +153,10 @@
 				<div class="preset-desc">{m.servers_xray_egress_tunnel_desc()}</div>
 			</button>
 		</div>
+
+		{#if egressMode === 'router'}
+			<div class="field-warn">{m.servers_xray_egress_router_retired()}</div>
+		{/if}
 
 		{#if egressMode === 'interface'}
 			<div class="egress-detail-box">
@@ -222,7 +216,7 @@
 
 	{#snippet actions()}
 		<Button variant="secondary" onclick={() => (open = false)}>{m.common_cancel()}</Button>
-		<Button variant="primary" onclick={saveEgress} disabled={egressSaving || (egressMode === 'router' && Boolean($fircForeign))}>
+		<Button variant="primary" onclick={saveEgress} disabled={egressSaving || egressMode === 'router'}>
 			{egressSaving ? m.common_saving() : m.common_save()}
 		</Button>
 	{/snippet}

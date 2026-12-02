@@ -7,16 +7,18 @@ import type { FircGroup } from '$lib/types/firc';
 
 const {
 	inspectIpMock,
+	fircGetStatusMock,
 	fircGetGroupsMock,
-	fircSaveGroupsMock,
+	fircAddGroupRuleMock,
 	listDnsRoutesMock,
 	updateDnsRouteMock,
 	listStaticRoutesMock,
 	updateStaticRouteMock,
 } = vi.hoisted(() => ({
 	inspectIpMock: vi.fn<(ip: string) => Promise<IpInspectResult>>(),
+	fircGetStatusMock: vi.fn(),
 	fircGetGroupsMock: vi.fn<() => Promise<FircGroup[]>>(),
-	fircSaveGroupsMock: vi.fn(),
+	fircAddGroupRuleMock: vi.fn(),
 	listDnsRoutesMock: vi.fn(),
 	updateDnsRouteMock: vi.fn(),
 	listStaticRoutesMock: vi.fn<() => Promise<StaticRouteList[]>>(),
@@ -26,8 +28,9 @@ const {
 vi.mock('$lib/api/client', () => ({
 	api: {
 		inspectIp: inspectIpMock,
+		fircGetStatus: fircGetStatusMock,
 		fircGetGroups: fircGetGroupsMock,
-		fircSaveGroups: fircSaveGroupsMock,
+		fircAddGroupRule: fircAddGroupRuleMock,
 		listDnsRoutes: listDnsRoutesMock,
 		updateDnsRoute: updateDnsRouteMock,
 		listStaticRoutes: listStaticRoutesMock,
@@ -124,8 +127,9 @@ describe('QuickAddRouteModal', () => {
 				rules: [{ id: 'existing-1', type: 'namespace', rule: 'openai.com', enable: true }],
 			},
 		];
+		fircGetStatusMock.mockResolvedValue({ state: 'ready' });
 		fircGetGroupsMock.mockResolvedValue(groups);
-		fircSaveGroupsMock.mockResolvedValue({ groups });
+		fircAddGroupRuleMock.mockResolvedValue(undefined);
 		listDnsRoutesMock.mockResolvedValue([]);
 		listStaticRoutesMock.mockResolvedValue([]);
 
@@ -147,17 +151,14 @@ describe('QuickAddRouteModal', () => {
 		);
 		await fireEvent.click(screen.getByRole('button', { name: m.ip_inspect_quick_add_submit() }));
 
-		await waitFor(() => expect(fircSaveGroupsMock).toHaveBeenCalledTimes(1));
-		const savedGroups = fircSaveGroupsMock.mock.calls[0][0] as FircGroup[];
-		expect(savedGroups[0].rules[0]).toMatchObject({
-			type: 'namespace',
-			rule: 'anthropic.com',
-			enable: true,
-		});
+		await waitFor(() => expect(fircAddGroupRuleMock).toHaveBeenCalledTimes(1));
+		expect(fircAddGroupRuleMock).toHaveBeenCalledWith('g-ai', { type: 'namespace', rule: 'anthropic.com', enable: true });
 		expect(onadded).toHaveBeenCalledWith('AI Services', 'anthropic.com');
 
 		// Duplicate attempt closes cleanly without calling save.
-		fircGetGroupsMock.mockResolvedValue(savedGroups);
+		fircGetGroupsMock.mockResolvedValue([
+			{ ...groups[0], rules: [{ id: 'r2', type: 'namespace', rule: 'anthropic.com', enable: true }, ...groups[0].rules] },
+		]);
 		await view.rerender({
 			open: false,
 			ip: '104.18.32.7',
@@ -179,7 +180,7 @@ describe('QuickAddRouteModal', () => {
 		);
 		await fireEvent.click(screen.getByRole('button', { name: m.ip_inspect_quick_add_submit() }));
 		await waitFor(() => expect(onclose).toHaveBeenCalledTimes(2));
-		expect(fircSaveGroupsMock).toHaveBeenCalledTimes(1);
+		expect(fircAddGroupRuleMock).toHaveBeenCalledTimes(1);
 	});
 
 	it('preserves all existing fields when adding a CIDR prefix to StaticRouteList', async () => {
