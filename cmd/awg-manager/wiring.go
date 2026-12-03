@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
 
 	"github.com/hoaxisr/awg-manager/internal/accesspolicy"
@@ -32,9 +31,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/pingcheck"
 	"github.com/hoaxisr/awg-manager/internal/presets"
-	"github.com/hoaxisr/awg-manager/internal/proxyrt/exitreg"
-	"github.com/hoaxisr/awg-manager/internal/proxyrt/instancestore"
-	"github.com/hoaxisr/awg-manager/internal/proxyrt/manager"
 	"github.com/hoaxisr/awg-manager/internal/routing"
 	"github.com/hoaxisr/awg-manager/internal/server"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
@@ -100,8 +96,6 @@ type app struct {
 	// process state
 	uptime   float64
 	bootDone int32 // 0 = booting, 1 = done (atomic; /api/system/info)
-	// proxyColdBooted закрывается концом cold-boot-нуджа прокси-рантайма (F304).
-	proxyColdBooted chan struct{}
 
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
@@ -141,7 +135,7 @@ type app struct {
 	tunnelService *service.ServiceImpl
 
 	// obfDispatcher — выбор бэкенда релея обфускатора (ядро/процесс); ставит
-	// wireProxyrt, читает хук выключателя (только после srv.Start).
+	// wireObfuscator, читает хук выключателя (только после srv.Start).
 	obfDispatcher *obfuscator.Dispatcher
 	// obfKmodTripped — сторож выключил kernel-релей в этой жизни демона
 	// (§4.9); снимается только явным возвратом пользователя к ядру.
@@ -152,15 +146,9 @@ type app struct {
 	opkgTunOwners opkgTunOwners
 	// opkgPool — общий пул номеров OpkgTun, ОДИН на процесс: второй экземпляр
 	// означал бы две очереди на выбор, то есть отсутствие атомарности.
-	opkgPool     *opkgtun.Pool
-	catalog      *routing.CatalogImpl
-	exitRegistry *exitreg.Registry
-	// exitMirror — зеркальные записи tunnel-store реестра выходов. Держится
-	// полем, а не локальной: одноразовые шаги посева (обнуление протухших
-	// адресов) ходят в ту же ведомость, а второй экземпляр значил бы двух
-	// владельцев одного файла.
-	exitMirror *exitreg.StoreMirror
-	orch       *orchestrator.Orchestrator
+	opkgPool *opkgtun.Pool
+	catalog  *routing.CatalogImpl
+	orch     *orchestrator.Orchestrator
 
 	// routing / aux services
 	zapretService       *zapret.Service
@@ -220,20 +208,6 @@ type app struct {
 	fircOp        *firc.Operator
 	fircHandler   *api.FircHandler
 	fircInstaller *firc.OnDemandInstaller
-
-	// прокси-рантайм
-	//
-	// proxyStore — ОДИН экземпляр владельца proxy-instances.json на процесс:
-	// читают его и потребители вне рантайма (подбор listen-порта старого
-	// мира, импорт связанного туннеля), а второй экземпляр развёл бы
-	// сериализацию записи по разным замкам.
-	proxyStore *instancestore.Store
-	proxyMgr   *manager.Manager
-
-	// binariesRetryOnce — цикл повтора бута после ErrBinariesPending (F98)
-	// заводится один раз на процесс: нуджей много (проводка, фазы бута,
-	// WAN-хук), а ждущий загрузки цикл нужен один.
-	binariesRetryOnce sync.Once
 
 	// HTTP
 	srv *server.Server

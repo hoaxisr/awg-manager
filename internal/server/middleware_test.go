@@ -126,8 +126,7 @@ func TestLoggingMiddleware_QuietWithoutPanic(t *testing.T) {
 }
 
 // ErrAbortHandler — штатный обрыв обработчика, а не авария: им прерывается
-// httputil.ReverseProxy, когда клиент ушёл после отдачи заголовков (у нас так
-// смонтирован прокси капчи). net/http свою панику этим значением из
+// httputil.ReverseProxy, когда клиент ушёл после отдачи заголовков. net/http свою панику этим значением из
 // логирования стека исключает; мы обязаны делать то же, иначе закрытая вкладка
 // пишет в кольцо журнала пару килобайт стека на каждый обрыв.
 func TestLoggingMiddleware_AbortHandlerIsNotLogged(t *testing.T) {
@@ -138,7 +137,7 @@ func TestLoggingMiddleware_AbortHandlerIsNotLogged(t *testing.T) {
 	}))
 
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/proxyrt/instances/x/captcha/", nil))
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/x", nil))
 
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("код = %d, want %d — обработка обрыва не должна была измениться", w.Code, http.StatusInternalServerError)

@@ -72,7 +72,7 @@ func TestReserve_OrderByRequester(t *testing.T) {
 	t.Run("нижняя половина позже своего окна", func(t *testing.T) {
 		busy := Taken{}
 		for n := kernelWindowStart; n <= 16; n++ {
-			busy[n] = ProxyHolder("wdtt:x", "raw", "x")
+			busy[n] = ProxyHolder("owner:x", "raw", "x")
 		}
 		p := poolOf(t, 16, busy)
 		res := mustReserve(t, p, Want(TunnelHolder("", "новый")))
@@ -83,7 +83,7 @@ func TestReserve_OrderByRequester(t *testing.T) {
 	t.Run("пол: 0 и 1 не достаются никому, кроме режимов роутера", func(t *testing.T) {
 		busy := Taken{}
 		for n := 2; n <= 16; n++ {
-			busy[n] = ProxyHolder("wdtt:x", "raw", "x")
+			busy[n] = ProxyHolder("owner:x", "raw", "x")
 		}
 		p := poolOf(t, 16, busy)
 		if _, err := p.Reserve(context.Background(), Want(TunnelHolder("", "новый"))); !errors.Is(err, ErrExhausted) {
@@ -97,7 +97,7 @@ func TestReserve_OrderByRequester(t *testing.T) {
 }
 
 func TestReserve_PinRules(t *testing.T) {
-	self := ProxyHolder("wdtt:vk", "raw", "vk")
+	self := ProxyHolder("owner:vk", "raw", "vk")
 	cases := []struct {
 		name string
 		take Taken
@@ -109,7 +109,7 @@ func TestReserve_PinRules(t *testing.T) {
 		{"выше потолка", nil, 17, nil, -1},
 		{"ниже нуля", nil, -1, nil, -1},
 		{"аноним отдаётся", Taken{12: AnonHolder("живой интерфейс opkgtun12")}, 12, nil, 12},
-		{"свой ключ отдаётся", Taken{12: ProxyHolder("wdtt:vk", "raw", "vk")}, 12, nil, 12},
+		{"свой ключ отдаётся", Taken{12: ProxyHolder("owner:vk", "raw", "vk")}, 12, nil, 12},
 		{"чужой заявленный не отдаётся", Taken{12: TunnelHolder("awg12", "дом")}, 12, nil, -1},
 		{"вето выше пина", nil, 12, Taken{12: SystemTunnelHolder("awg12", "легаси")}, -1},
 	}
@@ -135,10 +135,10 @@ func TestReserve_PinRules(t *testing.T) {
 // третьему значит назначить победителя жребием.
 func TestReserve_ConflictedPinGrantedToNobody(t *testing.T) {
 	a := &src{name: "записи", take: Taken{12: TunnelHolder("awg12", "дом")}}
-	b := &src{name: "прокси", take: Taken{12: ProxyHolder("wdtt:vk", "raw", "vk")}}
+	b := &src{name: "прокси", take: Taken{12: ProxyHolder("owner:vk", "raw", "vk")}}
 	p := NewPool(16, a.source(), b.source())
 
-	res := mustReserve(t, p, WantPinned(ProxyHolder("wdtt:other", "raw", "o"), 12))
+	res := mustReserve(t, p, WantPinned(ProxyHolder("owner:other", "raw", "o"), 12))
 	if got := res.Numbers()[0]; got == 12 {
 		t.Fatal("спорный номер выдан пину")
 	}
@@ -168,7 +168,7 @@ func TestReserve_PinsBeforeUnpinned(t *testing.T) {
 			p := poolOf(t, 16, nil)
 			res := mustReserve(t, p,
 				Want(c.self),
-				WantPinned(ProxyHolder("wdtt:vk", "raw", "vk"), c.pinnedB))
+				WantPinned(ProxyHolder("owner:vk", "raw", "vk"), c.pinnedB))
 			got := res.Numbers()
 			if got[0] != c.wantA || got[1] != c.pinnedB {
 				t.Fatalf("Numbers() = %v, want [%d %d]", got, c.wantA, c.pinnedB)
@@ -209,8 +209,8 @@ func TestReserve_GrantedInThisCallIsBusy(t *testing.T) {
 	t.Run("два одинаковых пина разных владельцев", func(t *testing.T) {
 		p := poolOf(t, 16, nil)
 		got := mustReserve(t, p,
-			WantPinned(ProxyHolder("wdtt:a", "wg", "a"), 12),
-			WantPinned(ProxyHolder("wdtt:a", "raw", "a"), 12)).Numbers()
+			WantPinned(ProxyHolder("owner:a", "wg", "a"), 12),
+			WantPinned(ProxyHolder("owner:a", "raw", "a"), 12)).Numbers()
 		if got[0] != 12 {
 			t.Fatalf("первый пин = %d, want 12", got[0])
 		}
@@ -239,7 +239,7 @@ func TestReserve_DuplicateKeyPanicsBeforePick(t *testing.T) {
 				t.Fatal("ждали панику на дубле ключа")
 			}
 		}()
-		self := ProxyHolder("wdtt:vk", "raw", "vk")
+		self := ProxyHolder("owner:vk", "raw", "vk")
 		_, _ = p.Reserve(context.Background(), Want(self), Want(self))
 	}()
 	if _, err := p.Reserve(context.Background(), Want(TunnelHolder("", "после"))); err != nil {
@@ -302,7 +302,7 @@ func TestReserve_SourceFailureGrantsNothing(t *testing.T) {
 func TestReserve_PickReleasedOnEveryFailurePath(t *testing.T) {
 	full := Taken{}
 	for n := 0; n <= 16; n++ {
-		full[n] = ProxyHolder("wdtt:x", "raw", "x")
+		full[n] = ProxyHolder("owner:x", "raw", "x")
 	}
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -410,7 +410,7 @@ func TestReserve_EarlySnapshotSurvivesConcurrentClose(t *testing.T) {
 	}}
 	p := NewPool(16, gate)
 
-	held := mustReserve(t, p, WantPinned(ProxyHolder("wdtt:vk", "raw", "vk"), 10))
+	held := mustReserve(t, p, WantPinned(ProxyHolder("owner:vk", "raw", "vk"), 10))
 
 	var got []int
 	done := make(chan struct{})
@@ -461,7 +461,7 @@ func TestReservation_Close(t *testing.T) {
 		// Две резервации ОДНОГО владельца на разных номерах: поздний Close
 		// первой не должен снять номер, выданный второй.
 		p := poolOf(t, 16, nil)
-		self := ProxyHolder("wdtt:vk", "raw", "vk")
+		self := ProxyHolder("owner:vk", "raw", "vk")
 		first := mustReserve(t, p, WantPinned(self, 10))
 		first.Close()
 		second := mustReserve(t, p, WantPinned(self, 10))
@@ -493,7 +493,7 @@ func TestReserve_OpenReservationIsBusyForOthers(t *testing.T) {
 func TestReserve_AllOrNothing(t *testing.T) {
 	busy := Taken{}
 	for n := 2; n <= 16; n++ {
-		busy[n] = ProxyHolder("wdtt:x", "raw", "x")
+		busy[n] = ProxyHolder("owner:x", "raw", "x")
 	}
 	delete(busy, 5) // ровно один свободный номер на две заявки
 	p := poolOf(t, 16, busy)
@@ -514,13 +514,13 @@ func TestReserve_AllOrNothing(t *testing.T) {
 
 func TestExhausted_Message(t *testing.T) {
 	take := Taken{
-		2:  ProxyHolder("wdtt:a", "raw", "a"),
-		3:  ProxyHolder("wdtt:b", "raw", "b"),
+		2:  ProxyHolder("owner:a", "raw", "a"),
+		3:  ProxyHolder("owner:b", "raw", "b"),
 		4:  RouterModeHolder("fakeip"),
 		5:  AnonHolder("живой интерфейс opkgtun5"),
-		6:  ProxyHolder("wdtt:c", "raw", "c"),
-		7:  ProxyHolder("wdtt:d", "raw", "d"),
-		8:  ProxyHolder("wdtt:e", "raw", "e"),
+		6:  ProxyHolder("owner:c", "raw", "c"),
+		7:  ProxyHolder("owner:d", "raw", "d"),
+		8:  ProxyHolder("owner:e", "raw", "e"),
 		9:  TunnelHolder("awg9", "свой"),
 		10: TunnelHolder("awg10", "тоже свой"),
 	}
@@ -529,9 +529,9 @@ func TestExhausted_Message(t *testing.T) {
 		floor:     2,
 		ceiling:   10,
 		taken:     take,
-		reserved:  Taken{11: ProxyHolder("wdtt:f", "raw", "f")},
+		reserved:  Taken{11: ProxyHolder("owner:f", "raw", "f")},
 		veto:      Taken{6: SystemTunnelHolder("awg6", "легаси")},
-		conflicts: Conflicts{{Index: 4, A: RouterModeHolder("fakeip"), B: ProxyHolder("wdtt:g", "raw", "g")}},
+		conflicts: Conflicts{{Index: 4, A: RouterModeHolder("fakeip"), B: ProxyHolder("owner:g", "raw", "g")}},
 	}
 	got := e.Error()
 	want := "нет свободного номера OpkgTun в диапазоне 2..10. " +
@@ -556,7 +556,7 @@ func TestExhausted_VetoReportedSeparately(t *testing.T) {
 		self:    TunnelHolder("", "новый"),
 		floor:   2,
 		ceiling: 3,
-		taken:   Taken{2: ProxyHolder("wdtt:a", "raw", "a")},
+		taken:   Taken{2: ProxyHolder("owner:a", "raw", "a")},
 		veto:    Taken{3: SystemTunnelHolder("awg3", "легаси")},
 	}
 	got := e.Error()
@@ -601,7 +601,7 @@ func TestReserve_PinDoesNotTakeOpenReservation(t *testing.T) {
 	defer held.Close()
 	busy := held.Numbers()[0]
 
-	got := mustReserve(t, p, WantPinned(ProxyHolder("wdtt:vk", "raw", "vk"), busy)).Numbers()[0]
+	got := mustReserve(t, p, WantPinned(ProxyHolder("owner:vk", "raw", "vk"), busy)).Numbers()[0]
 	if got == busy {
 		t.Fatalf("пин забрал номер %d из незакрытой резервации соседа", busy)
 	}
@@ -632,7 +632,7 @@ func itoa(n int) string { return strconv.Itoa(n) }
 func TestReserve_ReachesUpperWindowOnArm(t *testing.T) {
 	busy := Taken{}
 	for n := 2; n <= 16; n++ {
-		busy[n] = ProxyHolder("wdtt:x"+itoa(n), "", "x")
+		busy[n] = ProxyHolder("owner:x"+itoa(n), "", "x")
 	}
 	p := poolOf(t, 49, busy)
 
@@ -648,7 +648,7 @@ func TestReserve_ReachesUpperWindowOnArm(t *testing.T) {
 func TestReserve_ExhaustsWholeArmWindow(t *testing.T) {
 	busy := Taken{}
 	for n := 2; n <= 49; n++ {
-		busy[n] = ProxyHolder("wdtt:x"+itoa(n), "", "x")
+		busy[n] = ProxyHolder("owner:x"+itoa(n), "", "x")
 	}
 	p := poolOf(t, 49, busy)
 
@@ -670,7 +670,7 @@ func TestReserve_ExhaustsWholeArmWindow(t *testing.T) {
 func TestReserve_RouterModeRisesAboveLowerWindow(t *testing.T) {
 	busy := Taken{}
 	for n := 0; n <= 9; n++ {
-		busy[n] = ProxyHolder("wdtt:x"+itoa(n), "", "x")
+		busy[n] = ProxyHolder("owner:x"+itoa(n), "", "x")
 	}
 	p := poolOf(t, 49, busy)
 
@@ -721,7 +721,7 @@ func TestReserve_StrictPinTakesOwnNumber(t *testing.T) {
 func TestReserve_NeverIssuesAboveCeiling(t *testing.T) {
 	for _, ceiling := range []int{0, 1, 2, 3, 5, 8, 9, 16} {
 		for _, self := range []Holder{
-			ProxyHolder("wdtt-client:x", "", "x"),
+			ProxyHolder("owner:x", "", "x"),
 			TunnelHolder("", "новый"),
 			RouterModeHolder("fakeip-tun"),
 		} {
@@ -797,7 +797,7 @@ func TestForeignHolder_ProtectsNumber(t *testing.T) {
 	take := Taken{12: ForeignHolder("opkgtun12")}
 	for _, r := range []Request{
 		WantPinned(TunnelHolder("awg12", "дом"), 12),
-		WantPinned(ProxyHolder("wdtt:x", "raw", "x"), 12),
+		WantPinned(ProxyHolder("owner:x", "raw", "x"), 12),
 		WantPinnedStrict(TunnelHolder("awg12", "дом"), 12),
 		Want(TunnelHolder("", "новый")),
 	} {
@@ -821,7 +821,7 @@ func TestForeignHolder_ConflictWithTunnelGrantedToNobody(t *testing.T) {
 	a := &src{name: "записи", take: Taken{12: TunnelHolder("awg12", "дом")}}
 	b := &src{name: "сторонние", take: Taken{12: ForeignHolder("opkgtun12")}}
 	p := NewPool(16, a.source(), b.source())
-	res := mustReserve(t, p, WantPinned(ProxyHolder("wdtt:x", "raw", "x"), 12))
+	res := mustReserve(t, p, WantPinned(ProxyHolder("owner:x", "raw", "x"), 12))
 	if res.Numbers()[0] == 12 {
 		t.Fatal("спорный номер выдан")
 	}

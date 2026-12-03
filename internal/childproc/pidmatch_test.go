@@ -15,7 +15,7 @@ func TestMatchesBinary(t *testing.T) {
 	if !MatchesBinary(pid, "/opt/bin/"+filepath.Base(os.Args[0])) {
 		t.Fatal("сверка идёт по имени бинаря, а не по полному пути")
 	}
-	if MatchesBinary(pid, "/opt/bin/freeturn-client") {
+	if MatchesBinary(pid, "/opt/bin/fake-client") {
 		t.Fatal("посторонний процесс не должен считаться нашим")
 	}
 	if !MatchesBinary(pid, "") {
@@ -30,10 +30,10 @@ func TestMatchesAnyBinary(t *testing.T) {
 	pid := os.Getpid()
 	self := filepath.Base(os.Args[0])
 
-	if !MatchesAnyBinary(pid, "freeturn-client", self, "wdtt-server") {
+	if !MatchesAnyBinary(pid, "fake-client", self, "fake-server") {
 		t.Fatal("должно совпасть по одному из перечисленных имён")
 	}
-	if MatchesAnyBinary(pid, "freeturn-client", "wdtt-server") {
+	if MatchesAnyBinary(pid, "fake-client", "fake-server") {
 		t.Fatal("посторонний список имён не должен совпадать")
 	}
 	if MatchesAnyBinary(-1, self) {

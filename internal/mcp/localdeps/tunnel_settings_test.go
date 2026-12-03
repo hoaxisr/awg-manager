@@ -135,9 +135,6 @@ func TestLocal_UpdateTunnelSettingsRefusals(t *testing.T) {
 		t.Fatalf("the card's refusal must come back in its own words: %v", err)
 	}
 	called = false
-	if _, _, err := l.UpdateTunnelSettings(ctx, mcpsrv.TunnelSettingsInput{TunnelID: "tn-raw", MTU: ptr(1400)}); err == nil || called {
-		t.Fatalf("a wdtt-raw tunnel takes no MTU, and EditTunnel would drop it silently: %v", err)
-	}
 	for _, v := range []string{"tunnel:tn-1", "tunnel:system:Proxy0", "tunnel:wan:ppp0"} {
 		if _, _, err := l.UpdateTunnelSettings(ctx, mcpsrv.TunnelSettingsInput{TunnelID: "tn-1", ISPInterface: ptr(v)}); err == nil || called {
 			t.Fatalf("%s: a chain goes through another managed tunnel only: %v", v, err)

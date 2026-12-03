@@ -148,18 +148,12 @@ func buildCIDRSourcesWithWG(sr ServerRoutingConfig, wgServers []DynamicWGServer,
 	}
 	var specs []spec
 	if hasProvider {
-		if sr.IsServerEnabled("freeturn_server") {
-			specs = append(specs, spec{"10.10.0.2/32", "freeturn_server"})
-		}
 		for _, srv := range wgServers {
 			if sub := strings.TrimSpace(srv.Subnet); sub != "" {
 				specs = append(specs, spec{sub, srv.ID})
 			}
 		}
 	} else {
-		if sr.IsServerEnabled("freeturn_server") || !sr.IsServerEnabled("awg_server") {
-			specs = append(specs, spec{"10.10.0.2/32", "freeturn_server"})
-		}
 		specs = append(specs,
 			spec{"10.10.0.0/24", "awg_server"},
 			spec{"172.16.6.0/24", "keenetic_wg"},
@@ -171,8 +165,6 @@ func buildCIDRSourcesWithWG(sr ServerRoutingConfig, wgServers []DynamicWGServer,
 		}
 	}
 	specs = append(specs,
-		spec{"10.66.0.0/16", "wdtt_server"},
-		spec{"10.70.0.0/16", "wdtt_server"},
 		spec{"10.77.0.0/16", "openflux_server"},
 		spec{"192.168.0.0/16", "lan_br0"},
 	)
@@ -666,22 +658,11 @@ func (op *Operator) getMonitorSnapshot(ctx context.Context, running, withClients
 				}
 				return 0, 0
 			}
-			if srvID == "freeturn_server" {
-				if kIface := findFreeTurnDetailIface(wgServers); kIface != "" {
-					c := fextDNS[kIface]
-					return c[0], c[1]
-				}
-				return 0, 0
-			}
 		}
 		switch srvID {
-		case "awg_server", "freeturn_server":
+		case "awg_server":
 			c := fextDNS["nwg2"]
 			return c[0], c[1]
-		case "wdtt_server":
-			c17 := fextDNS["opkgtun17"]
-			c19 := fextDNS["opkgtun19"]
-			return c17[0] + c19[0], c17[1] + c19[1]
 		case "openflux_server":
 			op.mu.Lock()
 			fn := op.openfluxStatusFn

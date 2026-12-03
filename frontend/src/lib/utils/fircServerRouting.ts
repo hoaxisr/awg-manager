@@ -6,8 +6,6 @@ export type FircInboundServerId =
 	| `managed:${string}`
 	| `wg:${string}`
 	| 'awg_server'
-	| 'wdtt_server'
-	| 'freeturn_server'
 	| 'vless_xhttp_server'
 	| 'openflux_server'
 	| 'keenetic_wg'
@@ -20,8 +18,6 @@ export function extractFircEnabledServers(ext: FircExtConfig | null | undefined)
 	}
 	const list: string[] = [];
 	if (ext.serverRouting.awgServer) list.push('awg_server');
-	if (ext.serverRouting.wdttServer) list.push('wdtt_server');
-	if (ext.serverRouting.freeTurnServer) list.push('freeturn_server');
 	if (ext.serverRouting.vlessXhttpServer) list.push('vless_xhttp_server');
 	return list;
 }
@@ -73,8 +69,6 @@ export async function setFircServerRoutingEnabled(
 		serverRouting: {
 			enabledServers: next,
 			awgServer: next.includes('awg_server'),
-			wdttServer: next.includes('wdtt_server'),
-			freeTurnServer: next.includes('freeturn_server'),
 			vlessXhttpServer: next.includes('vless_xhttp_server'),
 		},
 	};

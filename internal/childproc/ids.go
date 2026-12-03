@@ -1,8 +1,7 @@
 // Package childproc holds the process-management primitives shared by the
-// freeturn and wdtt daemons: instance-id generation, a stderr ring buffer,
+// child-process managers: instance-id generation, a stderr ring buffer,
 // platform-specific signal/liveness helpers, and a download+verify+install
-// helper. Domain-specific lifecycle (startup grace, stale-pidfile handling,
-// registry role naming) stays in each package.
+// helper. Domain-specific lifecycle stays in each package.
 package childproc
 
 import (

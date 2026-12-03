@@ -155,8 +155,6 @@ export interface ImportConfRequest {
 	content?: string;
 	name?: string;
 	backend?: string;
-	freeTurnClientId?: string;
-	wdttClientId?: string;
 	installUrl?: string;
 	obfuscator?: Omit<TunnelObfuscator, 'localPort' | 'flavor'> & { flavor?: ObfuscatorFlavor };
 }
@@ -184,9 +182,7 @@ export interface AWGTunnel {
 	pingCheck?: TunnelPingCheck;
 	connectivityCheck?: ConnectivityCheckConfig;
 	warnings?: string[];
-	backend?: 'nativewg' | 'kernel' | 'wdtt-raw';
-	freeTurnClientId?: string;
-	wdttClientId?: string;
+	backend?: 'nativewg' | 'kernel';
 	obfuscator?: TunnelObfuscator;
 	warpAutopilot?: WarpAutopilotInfo;
 }
@@ -213,12 +209,8 @@ export interface TunnelListItem {
 	awgVersion?: AwgVersionId;
 	mtu?: number;
 	startedAt?: string;
-	backend?: 'nativewg' | 'kernel' | 'wdtt-raw';
+	backend?: 'nativewg' | 'kernel';
 	connectivityCheck?: ConnectivityCheckConfig;
-	/** id WDTT-клиента, для которого создан туннель (пусто у прочих). */
-	wdttClientId?: string;
-	/** То же для FreeTurn-клиента: пара к wdttClientId. */
-	freeTurnClientId?: string;
 	pingCheck: {
 		status: 'alive' | 'recovering' | 'disabled';
 		restartCount: number;

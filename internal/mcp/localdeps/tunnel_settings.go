@@ -32,10 +32,6 @@ func (l *Local) UpdateTunnelSettings(ctx context.Context, in mcpsrv.TunnelSettin
 		return mcpsrv.TunnelDetail{}, nil, fmt.Errorf("tunnel %q not found (use list_tunnels)", in.TunnelID)
 	}
 	interfaceEdit := in.MTU != nil || in.DNS != nil || in.AWG != nil
-	if (interfaceEdit || in.PersistentKeepalive != nil || in.ISPInterface != nil) && stored.Backend == "wdtt-raw" {
-		return mcpsrv.TunnelDetail{}, nil, fmt.Errorf("tunnel %q is a proxy-backed (wdtt-raw) tunnel: only connectivityCheck can be changed here; the rest is set on the WDTT instance", in.TunnelID)
-	}
-
 	var isp, ispLabel string
 	if in.ISPInterface != nil {
 		// Asks the routing catalog, so it runs before the edit, not inside it.

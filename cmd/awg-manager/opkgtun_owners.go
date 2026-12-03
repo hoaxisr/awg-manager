@@ -6,13 +6,13 @@ import (
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/opkgtun"
-	"github.com/hoaxisr/awg-manager/internal/proxyrt/instancestore"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/sysinfo"
 )
 
-// opkgTunOwners — шесть поставщиков занятости пула OpkgTun и ЕДИНСТВЕННОЕ
+// opkgTunOwners — пять поставщиков занятости пула OpkgTun и ЕДИНСТВЕННОЕ
 // место, где собирается их состав.
 //
 // Состав — контракт для всех, кто выдаёт номера, а не деталь одного
@@ -30,21 +30,19 @@ type opkgTunOwners struct {
 	tunnels  opkgtun.Source
 	settings opkgtun.Source
 	ndms     opkgtun.Source
-	proxy    opkgtun.Source
 	live     opkgtun.Source
 	foreign  opkgtun.Source
 }
 
 // newOpkgTunOwners. Две половины, зависящие от роутера, приходят готовыми
-// источниками: тестам нужно подставить их, оставив остальные три настоящими, —
+// источниками: тестам нужно подставить их, оставив остальные настоящими, —
 // а состав обязан оставаться ОДИН, иначе проверенным окажется не он.
 func newOpkgTunOwners(ndms, live opkgtun.Source, awg *storage.AWGTunnelStore,
-	settings *storage.SettingsStore, store *instancestore.Store,
+	settings *storage.SettingsStore,
 ) opkgTunOwners {
 	return opkgTunOwners{
 		tunnels:  opkgtun.Source{Name: "записи туннелей", Read: tunnelHolders(awg)},
 		settings: opkgtun.Source{Name: "запись режима роутера", Read: routerModeHolders(settings)},
-		proxy:    opkgtun.Source{Name: "записи прокси", Read: proxyHolders(store)},
 		foreign:  opkgtun.Source{Name: "сторонние интерфейсы", Read: foreignHolders(settings)},
 		ndms:     ndms,
 		live:     live,
@@ -60,7 +58,7 @@ func liveSource(a *routerOpkgTunIndexAdapter) opkgtun.Source {
 	return opkgtun.Source{Name: "живые интерфейсы", Read: liveHolders(a)}
 }
 
-// all — состав для тех, кто выдаёт номера: все шестеро, и он ОДИН на всех.
+// all — состав для тех, кто выдаёт номера: все пятеро, и он ОДИН на всех.
 //
 // Вычитать из него собственную запись просителя не нужно: владелец узнаёт свой
 // номер по ключу держателя, и пул отдаёт его пину по совпадению ключа. Прежде
@@ -72,14 +70,14 @@ func liveSource(a *routerOpkgTunIndexAdapter) opkgtun.Source {
 // NDMS), потому что при слиянии заявленный бьёт анонима, а два заявленных на
 // одном номере дают конфликт, и в занятости остаётся первый.
 func (o opkgTunOwners) all() []opkgtun.Source {
-	return []opkgtun.Source{o.tunnels, o.settings, o.proxy, o.foreign, o.ndms, o.live}
+	return []opkgtun.Source{o.tunnels, o.settings, o.foreign, o.ndms, o.live}
 }
 
-// ownedIndices — номера НАШИХ владельцев (туннели, режим роутера, прокси) для
+// ownedIndices — номера НАШИХ владельцев (туннели, режим роутера) для
 // каталога маршрутизации (F496). Сторонние и анонимы нашими не считаются.
 func (o opkgTunOwners) ownedIndices(ctx context.Context) (map[int]bool, error) {
 	out := map[int]bool{}
-	for _, s := range []opkgtun.Source{o.tunnels, o.settings, o.proxy} {
+	for _, s := range []opkgtun.Source{o.tunnels, o.settings} {
 		got, err := s.Read(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", s.Name, err)
@@ -138,29 +136,6 @@ func routerModeHolders(settings *storage.SettingsStore) func(context.Context) (o
 			return opkgtun.Taken{}, nil
 		}
 		return opkgtun.Taken{st.Index: opkgtun.RouterModeHolder(st.Mode)}, nil
-	}
-}
-
-// proxyHolders — записи прокси-инстансов. У сервера две половины на одной
-// записи, и каждая держит свой номер, поэтому ключ владельца — запись плюс
-// поле; у клиента поле пустое и ключ голый.
-func proxyHolders(store *instancestore.Store) func(context.Context) (opkgtun.Taken, error) {
-	return func(context.Context) (opkgtun.Taken, error) {
-		st, err := store.Load()
-		if err != nil {
-			return nil, err
-		}
-		out := opkgtun.Taken{}
-		for _, rec := range st.Records {
-			for _, half := range proxyRecordIfaces(rec) {
-				idx, ok := opkgtun.IndexOf(half.iface)
-				if !ok {
-					continue
-				}
-				out[idx] = opkgtun.ProxyHolder(rec.Key(), half.field, rec.Name)
-			}
-		}
-		return out, nil
 	}
 }
 
@@ -251,3 +226,7 @@ func foreignHolders(settings *storage.SettingsStore) func(context.Context) (opkg
 		return out, nil
 	}
 }
+
+// opkgTunSupported — поддерживает ли прошивка интерфейсы OpkgTun. Источник
+// один, osdetect.Is5: на 4.x запрос даёт «unsupported interface type».
+func opkgTunSupported() bool { return osdetect.Is5() }

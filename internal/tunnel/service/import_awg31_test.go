@@ -68,33 +68,6 @@ func TestImportAcceptsValidAWG31Conf(t *testing.T) {
 	}
 }
 
-// PF21: связь прокси-подсистемы обязана лежать в записи СРАЗУ после Import —
-// значит она уехала в тот же store.Create, что и сам туннель. Дописанная
-// вторым шагом, она оставляла окно, в котором туннель уже создан, а уборка
-// связанных его не видит: такой сироты не снять уже ничем, кроме ручного
-// удаления карточки.
-func TestImportWritesOwnershipLinkWithTheRecord(t *testing.T) {
-	s, _, _ := serviceForImport(t)
-
-	res, err := s.Import(context.Background(), awg31Conf("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", 12), "t", "kernel",
-		ImportLink{WdttClientID: "  default  "})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stored, err := s.store.Get(res.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Подрезка входа здесь же: связь ищут строгим сравнением
-	// (`proxyTunnelLinkedTo`), и " default " не совпал бы с "default".
-	if stored.WdttClientID != "default" {
-		t.Fatalf("связь не легла в запись: %q", stored.WdttClientID)
-	}
-	if stored.FreeTurnClientID != "" {
-		t.Fatalf("чужая связь проставлена: %q", stored.FreeTurnClientID)
-	}
-}
-
 // serviceForImport — сервис над временным стором и каталогом .conf; оператор —
 // голый MockOperator: импорт ресурсы NDMS не создаёт, их поднимает Start.
 func serviceForImport(t *testing.T) (*ServiceImpl, string, string) {

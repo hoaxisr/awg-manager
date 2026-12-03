@@ -125,8 +125,6 @@ func managedProtectReason(t *storage.AWGTunnel) string {
 		return "туннель защищён от изменений (замок на карточке)"
 	case t.Obfuscator != nil:
 		return "endpoint обфусцированного туннеля не правится"
-	case strings.TrimSpace(t.WdttClientID) != "", strings.TrimSpace(t.FreeTurnClientID) != "":
-		return "туннель принадлежит прокси-клиенту"
 	}
 	return ""
 }
@@ -182,9 +180,6 @@ func (o *WarpTunnelOps) systemForeignReason(t *ndms.SystemWireguardTunnel) strin
 	}
 	if t.External != "" {
 		return "интерфейс стороннего установщика (" + t.External + ")"
-	}
-	if strings.HasPrefix(t.Description, "AWGM WDTT") {
-		return "служебный интерфейс WDTT"
 	}
 	if o.Settings != nil {
 		if o.Settings.IsServerInterface(t.ID) {
@@ -777,8 +772,7 @@ func (o *WarpTunnelOps) ObfuscationSources(ctx context.Context) []warpscout.Obfu
 		if list, err := o.Store.List(); err == nil {
 			for i := range list {
 				t := &list[i]
-				if t.Obfuscator != nil || strings.TrimSpace(t.WdttClientID) != "" ||
-					strings.TrimSpace(t.FreeTurnClientID) != "" {
+				if t.Obfuscator != nil {
 					continue
 				}
 				hasJitter := strings.TrimSpace(t.Interface.RekeyAfterTime) != "" ||

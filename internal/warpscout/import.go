@@ -96,7 +96,7 @@ func parseJSONAccount(raw string) (importedFields, error) {
 	}
 	var out importedFields
 
-	// Формат wdtt: {"data": {...}, "config": {...}} — разворачиваем сначала data, затем корень/config.
+	// Формат {"data": {...}, "config": {...}} — разворачиваем сначала data, затем корень/config.
 	if dataRaw, ok := top["data"]; ok && len(dataRaw) > 0 {
 		var nested map[string]json.RawMessage
 		if err := json.Unmarshal(dataRaw, &nested); err == nil {

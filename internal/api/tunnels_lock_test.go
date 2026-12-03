@@ -160,49 +160,40 @@ func assertLockedRefusal(t *testing.T, rec *httptest.ResponseRecorder) {
 }
 
 // controlWithLockedTunnel собирает ControlHandler над реальным стором с одной
-// защищённой зеркальной записью. Зеркальная она нарочно: если гард снять,
-// вызов уйдёт в путь прокси-рантайма и тест увидит 200 плюс дёрнутый enabler,
-// а не панику на неподключённом оркестраторе.
-func controlWithLockedTunnel(t *testing.T, en ProxyInstanceEnabler) *ControlHandler {
+// защищённой записью.
+func controlWithLockedTunnel(t *testing.T) *ControlHandler {
 	t.Helper()
 	dir := t.TempDir()
 	store := storage.NewAWGTunnelStoreWithLockDir(dir, filepath.Join(dir, "locks"))
 	seedTunnel(t, store, &storage.AWGTunnel{
-		ID:           "wdttraw-nl",
-		Name:         "NL",
-		Backend:      backendWdttRaw,
-		WdttClientID: "nl",
-		Locked:       true,
+		ID:      "awg7",
+		Name:    "NL",
+		Backend: "kernel",
+		Locked:  true,
 	})
-	h := NewControlHandler(&stubTunnelSvc{}, store, nil)
-	h.SetProxyControl(en)
-	return h
+	return NewControlHandler(&stubTunnelSvc{}, store, nil)
 }
 
 func TestControlStopRefusesLockedTunnel(t *testing.T) {
-	en := &spyProxyEnabler{}
-	h := controlWithLockedTunnel(t, en)
+	h := controlWithLockedTunnel(t)
 
 	rec := httptest.NewRecorder()
-	h.Stop(rec, httptest.NewRequest(http.MethodPost, "/api/control/stop?id=wdttraw-nl", nil))
+	h.Stop(rec, httptest.NewRequest(http.MethodPost, "/api/control/stop?id=awg7", nil))
 
 	assertLockedRefusal(t, rec)
-	if len(en.calls) != 0 {
-		t.Fatalf("защищённый туннель всё-таки останавливали: %v", en.calls)
-	}
 }
 
 func TestControlToggleEnabledRefusesLockedTunnel(t *testing.T) {
-	h := controlWithLockedTunnel(t, &spyProxyEnabler{})
+	h := controlWithLockedTunnel(t)
 
 	rec := httptest.NewRecorder()
-	h.ToggleEnabled(rec, httptest.NewRequest(http.MethodPost, "/api/control/toggle-enabled?id=wdttraw-nl", nil))
+	h.ToggleEnabled(rec, httptest.NewRequest(http.MethodPost, "/api/control/toggle-enabled?id=awg7", nil))
 
 	assertLockedRefusal(t, rec)
 }
 
 func TestControlToggleDefaultRouteRefusesLockedTunnel(t *testing.T) {
-	h := controlWithLockedTunnel(t, &spyProxyEnabler{})
+	h := controlWithLockedTunnel(t)
 	// Без getFn stubTunnelSvc.Get отвечает ошибкой, и SetDefaultRoute не
 	// дошло бы даже при снятом гарде — проверка счётчика была бы беззубой.
 	stub := h.svc.(*stubTunnelSvc)
@@ -210,31 +201,11 @@ func TestControlToggleDefaultRouteRefusesLockedTunnel(t *testing.T) {
 		return &service.TunnelWithStatus{ID: id, Name: "NL"}, nil
 	}
 	rec := httptest.NewRecorder()
-	h.ToggleDefaultRoute(rec, httptest.NewRequest(http.MethodPost, "/api/control/toggle-default-route?id=wdttraw-nl", nil))
+	h.ToggleDefaultRoute(rec, httptest.NewRequest(http.MethodPost, "/api/control/toggle-default-route?id=awg7", nil))
 	assertLockedRefusal(t, rec)
 	// гард стоит ДО побочного действия
 	if n := len(stub.setDefaultRouteCalls); n != 0 {
 		t.Fatalf("SetDefaultRoute вызван %d раз при 403", n)
-	}
-}
-
-// Гард замка не зависит от проводки прокси: store — параметр конструктора,
-// «забыли SetProxyControl» не превращает 403 в 200. Красный без гарда у Stop
-// приходит ПАНИКОЙ на nil-оркестраторе (control.go → orchestrator.HandleEvent),
-// как у controlWithRawTunnel (control_wdtt_raw_test.go:29-32) — это ожидаемо.
-func TestControlHandlerLockGuardsDoNotDependOnProxyWiring(t *testing.T) {
-	stub := &stubTunnelSvc{}
-	_, store := newTunnelsUpdateHarness(t, stub)
-	seedTunnel(t, store, &storage.AWGTunnel{ID: "awg7", Name: "t7", Enabled: true, Locked: true}) // обычная (не зеркальная) запись
-	h := NewControlHandler(stub, store, nil)                                                      // без SetProxyControl
-	for name, call := range map[string]func(http.ResponseWriter, *http.Request){
-		"Stop": h.Stop, "ToggleEnabled": h.ToggleEnabled, "ToggleDefaultRoute": h.ToggleDefaultRoute,
-	} {
-		rec := httptest.NewRecorder()
-		call(rec, httptest.NewRequest(http.MethodPost, "/api/control/x?id=awg7", nil))
-		if rec.Code != http.StatusForbidden {
-			t.Errorf("%s: код %d, ждали 403", name, rec.Code)
-		}
 	}
 }
 
@@ -297,40 +268,5 @@ func TestTunnelReplaceConfRefusesLockedTunnel(t *testing.T) {
 	}
 	if saved, err := store.Get("awg1"); err != nil || saved.Name != "t1" {
 		t.Fatalf("запись изменена: %+v (err=%v)", saved, err)
-	}
-}
-
-// ── замок на зеркальной записи wdtt-raw (F95) ────────────────────
-
-// Замок на зеркальной записи отвергается так же, как её удаление: галка,
-// которая ничего не держит, хуже отсутствующей.
-func TestSetLock_WdttRawRefusedWhileInstanceAlive(t *testing.T) {
-	h, store := rawDeleteEnv(t, "de")
-	rec := lockPost(t, h, "id=wdttraw-de&locked=true")
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("код %d, ожидали 409 (тело %s)", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "WDTT_RAW_OWNED") {
-		t.Fatalf("ожидали код WDTT_RAW_OWNED, тело %s", rec.Body.String())
-	}
-	if saved, err := store.Get("wdttraw-de"); err != nil || saved.Locked {
-		t.Fatalf("запись всё-таки замкнута: %+v (err=%v)", saved, err)
-	}
-}
-
-// Снятие замка с зеркала не отвергается: иначе запись, защищённая до этой
-// правки, не разомкнётся ничем — гарды #818 держат Stop/Update/Delete, а
-// глиф на карточке зеркала скрыт.
-func TestSetLock_WdttRawUnlockAllowed(t *testing.T) {
-	h, store := rawDeleteEnv(t, "de")
-	if err := store.Update("wdttraw-de", func(x *storage.AWGTunnel) error { x.Locked = true; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	rec := lockPost(t, h, "id=wdttraw-de&locked=false")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("код %d, ожидали 200 (тело %s)", rec.Code, rec.Body.String())
-	}
-	if saved, err := store.Get("wdttraw-de"); err != nil || saved.Locked {
-		t.Fatalf("замок не снят: %+v (err=%v)", saved, err)
 	}
 }

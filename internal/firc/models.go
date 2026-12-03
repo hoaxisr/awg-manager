@@ -1199,8 +1199,6 @@ type DynamicWGServer struct {
 type ServerRoutingConfig struct {
 	EnabledServers   []string `json:"enabledServers"`
 	AwgServer        bool     `json:"awgServer"`
-	WdttServer       bool     `json:"wdttServer"`
-	FreeTurnServer   bool     `json:"freeTurnServer"`
 	VlessXhttpServer bool     `json:"vlessXhttpServer"`
 }
 
@@ -1214,10 +1212,6 @@ func (sr ServerRoutingConfig) IsServerEnabled(id string) bool {
 	switch id {
 	case "awg_server":
 		return sr.AwgServer
-	case "wdtt_server":
-		return sr.WdttServer
-	case "freeturn_server":
-		return sr.FreeTurnServer
 	case "vless_xhttp_server":
 		return sr.VlessXhttpServer
 	}
@@ -1249,10 +1243,6 @@ func (sr *ServerRoutingConfig) SetServerEnabled(id string, enabled bool) {
 	switch id {
 	case "awg_server":
 		sr.AwgServer = enabled
-	case "wdtt_server":
-		sr.WdttServer = enabled
-	case "freeturn_server":
-		sr.FreeTurnServer = enabled
 	case "vless_xhttp_server":
 		sr.VlessXhttpServer = enabled
 	}

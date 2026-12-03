@@ -48,9 +48,7 @@ const policyTunDescriptionMaxRunes = 32
 
 // policyTunReservedPrefix — префикс служебных описаний awg-manager: штампы
 // режимов роутера ("awgm fakeip-tun", "awgm policy-tun"), интерфейсы
-// прокси-рантайма ("AWGM WDTT …") и managed-сервера ("AWGM WG Server").
-// Интерфейсы прокси-рантайма уборщик находит по ПРЕФИКСУ описания, так что
-// policy-tun под таким именем он принял бы за свою сироту и снёс.
+// managed-сервера ("AWGM WG Server").
 const policyTunReservedPrefix = "awgm "
 
 // normalizePolicyTunDescription приводит sr.PolicyTunDescription к хранимой

@@ -21,10 +21,9 @@ func TestIdentifierHolders(t *testing.T) {
 	got := identifierHolders([]storage.AWGTunnel{
 		{ID: "awg10", Name: "Amsterdam", Backend: "kernel"},
 		{ID: "awg12", Name: "Work", Backend: "nativewg"},
-		{ID: "awg13"}, // легаси без имени и бэкенда
-		{ID: "wdttraw-home", Backend: "wdtt-raw"}, // номер живёт в своей подсистеме
-		{ID: "awgm5", Backend: "kernel"},          // OS 4.x, NDMS-имени нет
-		{ID: "awg-5", Backend: "kernel"},          // Atoi принял бы как −5
+		{ID: "awg13"},                    // легаси без имени и бэкенда
+		{ID: "awgm5", Backend: "kernel"}, // OS 4.x, NDMS-имени нет
+		{ID: "awg-5", Backend: "kernel"}, // Atoi принял бы как −5
 	})
 
 	want := map[int]string{

@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wan"
 )
@@ -46,23 +45,3 @@ func (listOnlyTunnelService) Restart(context.Context, string) error          { r
 func (listOnlyTunnelService) SetEnabled(context.Context, string, bool) error { return nil }
 func (listOnlyTunnelService) WANModel() *wan.Model                           { return nil }
 func (listOnlyTunnelService) GetResolvedISP(string) string                   { return "" }
-
-// F588: зеркальная запись wdtt-raw в разделе туннелей не появляется — иначе
-// её проверки читали бы opkgtun0, интерфейс чужого туннеля.
-func TestCollectTunnels_SkipsWdttRawMirror(t *testing.T) {
-	r := &Runner{deps: Deps{
-		TunnelService: listOnlyTunnelService{list: []service.TunnelWithStatus{
-			{ID: "awg0", Backend: "kernel"},
-			{ID: "wdttraw-de", Backend: "wdtt-raw"},
-		}},
-		TunnelStore: storage.NewAWGTunnelStore(t.TempDir()),
-	}}
-	infos := r.collectTunnels(context.Background())
-	if len(infos) != 1 || infos[0].ID != "awg0" {
-		ids := make([]string, 0, len(infos))
-		for _, ti := range infos {
-			ids = append(ids, ti.ID)
-		}
-		t.Fatalf("tunnels in report = %v, want only awg0", ids)
-	}
-}

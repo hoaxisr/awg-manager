@@ -21,7 +21,7 @@ func TestApplyLANSegments_NeverTouchesForeignPermitAll(t *testing.T) {
 		name  string
 		apply func(*Service) error
 	}{
-		{"фасад ndms_access роли wdtt", func(svc *Service) error {
+		{"фасад ndms_access", func(svc *Service) error {
 			return svc.ApplyLANSegmentsToInterface(context.Background(), "Wireguard0", "10.66.66.1", "255.255.255.0", []string{"Home"})
 		}},
 		{"карточка встроенного сервера", func(svc *Service) error {

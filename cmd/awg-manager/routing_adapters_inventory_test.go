@@ -51,14 +51,14 @@ func TestToNDMSRoute_FieldInventoryMirrors(t *testing.T) {
 func TestStoreAdapter_Get_ProjectsFourFields(t *testing.T) {
 	dir := t.TempDir()
 	store := storage.NewAWGTunnelStoreWithLockDir(dir, filepath.Join(dir, "locks"))
-	if err := store.Create(&storage.AWGTunnel{ID: "awg7", Backend: "nativewg", NWGIndex: 3, RawKernelIface: "opkgtun9", RawNdmsIface: "OpkgTun9"}); err != nil {
+	if err := store.Create(&storage.AWGTunnel{ID: "awg7", Backend: "nativewg", NWGIndex: 3}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := (&storeAdapter{store: store}).Get("awg7")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := routing.StoreEntry{Backend: "nativewg", NWGIndex: 3, RawKernelIface: "opkgtun9", RawNdmsIface: "OpkgTun9"}
+	want := routing.StoreEntry{Backend: "nativewg", NWGIndex: 3}
 	if got != want {
 		t.Fatalf("= %+v, want %+v", got, want)
 	}

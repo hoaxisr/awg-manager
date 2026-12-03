@@ -17,7 +17,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/opkgtun"
 	"github.com/hoaxisr/awg-manager/internal/pingcheck"
 	"github.com/hoaxisr/awg-manager/internal/presets"
-	"github.com/hoaxisr/awg-manager/internal/proxyrt/exitreg"
 	"github.com/hoaxisr/awg-manager/internal/routing"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/env"
@@ -78,6 +77,9 @@ func (a *app) setupTunnels() {
 		IsOS5:   osdetect.Is5,
 	})
 
+	// До первого чтения стора туннелей оркестратором и мониторингом.
+	a.cleanRemovedIntegrations(context.Background())
+
 	a.operator = ops.NewOperator(a.ndmsQueries, a.ndmsCommands, a.wgClient, a.backendImpl, firewallMgr)
 
 	// Create NativeWG operator
@@ -104,11 +106,11 @@ func (a *app) setupTunnels() {
 	// Create the main tunnel service
 	a.tunnelService = service.New(a.awgStore, a.nwgOp, a.operator, a.stateMgr, a.wanModel, a.loggingService)
 
-	// Шесть владельцев пула OpkgTun собираются ЗДЕСЬ и раздаются готовыми:
+	// Пять владельцев пула OpkgTun собираются ЗДЕСЬ и раздаются готовыми:
 	// состав общий на всех, кто выдаёт номера (opkgTunOwners).
 	opkgIndices := &routerOpkgTunIndexAdapter{store: a.ndmsQueries.Interfaces}
 	a.opkgTunOwners = newOpkgTunOwners(ndmsSource(opkgIndices, a.settingsStore), liveSource(opkgIndices),
-		a.awgStore, a.settingsStore, a.proxyStore)
+		a.awgStore, a.settingsStore)
 	// Пул собирается ОДИН на процесс и тем же составом: второй экземпляр
 	// означал бы две очереди на выбор, то есть отсутствие атомарности.
 	a.opkgPool = opkgtun.NewPool(opkgtun.CeilingForHost(), a.opkgTunOwners.all()...)
@@ -118,26 +120,11 @@ func (a *app) setupTunnels() {
 	a.tunnelService.MigrateISPInterfaceNone()
 	a.tunnelService.MigrateEmptyBackend()
 
-	// Реестр выходов прокси-рантайма (§5). Единственный писатель (G1) —
-	// manager.Boot (SetDeclared/MarkSeeded, ниже по этому файлу), а он идёт
-	// горутиной после старта HTTP и на холодном старте роутера ждёт RCI до
-	// ~2 минут (boot.go, Phase 1). До первого успешного Boot реестр пуст, и
-	// каталог маршрутизации использует фолбэк на зеркальную запись
-	// (routing/catalog.go, backendWdttRaw) — это страховка того же окна, а
-	// не временный мост. Имена этих двух методов здесь не пишутся намеренно:
-	// ворота плана грепают их по прод-коду подстрокой.
-	a.exitMirror = exitreg.NewStoreMirror(a.awgStore, a.eventBus)
-	a.exitRegistry = exitreg.New(
-		a.exitMirror,
-		logging.NewScopedLogger(a.loggingService, logging.GroupTunnel, logging.SubLifecycle),
-	)
-
 	// Routing catalog — unified tunnel listing for all routing subsystems
 	a.catalog = routing.NewCatalog(
 		&tunnelProviderAdapter{svc: a.tunnelService, store: a.awgStore},
 		a.ndmsQueries.Interfaces,
 		&storeAdapter{store: a.awgStore},
-		exitRegistryAdapter{reg: a.exitRegistry},
 		a.loggingService,
 	)
 	a.catalog.SetOwnedOpkgTun(a.opkgTunOwners.ownedIndices)

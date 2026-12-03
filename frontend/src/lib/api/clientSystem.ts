@@ -23,6 +23,8 @@ import type {
 	McpKey,
 	McpKeyCreated,
 	MonitoringSnapshot,
+	ObfuscatorInstallStatus,
+	ObfuscatorSubsystem,
 	PageScanFetchMode,
 	PageScanOptions,
 	PageScanParams,
@@ -268,6 +270,19 @@ export class SystemClient extends TunnelsClient {
 	// снимало бы срабатывание сторожа).
 	async setObfuscatorRelay(process: boolean): Promise<Settings> {
 		return this.request('/settings/obfuscator-relay', { method: 'POST', body: JSON.stringify({ process }) });
+	}
+
+	async obfuscatorInstallStatus(subsystem: ObfuscatorSubsystem): Promise<ObfuscatorInstallStatus> {
+		return this.request<ObfuscatorInstallStatus>(`/obfuscator/install/status?subsystem=${subsystem}`);
+	}
+
+	async obfuscatorInstall(subsystem: ObfuscatorSubsystem): Promise<void> {
+		await this.request('/obfuscator/install', { method: 'POST', body: JSON.stringify({ subsystem }) });
+	}
+
+	/** Снять бинарь. Отклоняется, пока есть туннели с этим обфускатором. */
+	async obfuscatorUninstall(subsystem: ObfuscatorSubsystem): Promise<void> {
+		await this.request('/obfuscator/install/uninstall', { method: 'POST', body: JSON.stringify({ subsystem }) });
 	}
 
 	// #endregion

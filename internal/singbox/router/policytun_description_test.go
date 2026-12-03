@@ -70,7 +70,7 @@ func TestNormalizePolicyTunDescription(t *testing.T) {
 		// Служебный префикс: чужой штамп режима и метки прокси-рантайма,
 		// которые уборщик ищет по префиксу.
 		{in: "awgm fakeip-tun", wantErr: true},
-		{in: "AWGM WDTT", wantErr: true},
+		{in: "AWGM Foo", wantErr: true},
 		{in: "Awgm x", wantErr: true},
 		// Без пробела — не служебная метка.
 		{in: "AWGM-tun", want: "AWGM-tun"},
@@ -100,7 +100,7 @@ func TestNormalizeSingboxRouterSettings_PolicyTunDescription(t *testing.T) {
 	base := storage.SingboxRouterSettings{WANAutoDetect: true}
 
 	sr := base
-	sr.PolicyTunDescription = "AWGM WDTT Raw"
+	sr.PolicyTunDescription = "AWGM Foo Raw"
 	if _, err := NormalizeSingboxRouterSettings(sr); err == nil {
 		t.Error("служебный префикс обязан отвергаться")
 	}

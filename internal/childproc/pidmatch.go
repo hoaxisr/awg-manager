@@ -10,11 +10,10 @@ import (
 
 // MatchesBinary reports whether pid's /proc cmdline actually names binary.
 //
-// Pid-файлы freeturn/wdtt лежат в /opt/etc/awg-manager/run — на персистентной
-// флешке, поэтому переживают перезагрузку роутера, а PID после ребута
-// переиспользуется произвольным процессом. Без этой сверки IsRunning считает
-// прокси живым (автостарт молча не срабатывает), а Stop шлёт SIGTERM/SIGKILL
-// постороннему процессу. Тот же приём в internal/singbox.Process.matchesBinary.
+// Pid-файлы лежат на персистентной флешке и переживают перезагрузку роутера,
+// а PID после ребута переиспользуется произвольным процессом. Без этой сверки
+// IsRunning считает процесс живым (автостарт молча не срабатывает), а Stop
+// шлёт SIGTERM/SIGKILL постороннему процессу. Тот же приём в internal/singbox.Process.matchesBinary.
 func MatchesBinary(pid int, binary string) bool {
 	if binary == "" {
 		return true // тесты конструируют процесс без бинаря
@@ -32,7 +31,7 @@ func MatchesBinary(pid int, binary string) bool {
 		// всё это время /proc/<pid>/cmdline читается нулевой длины.
 		// Опознавать этой функцией СВОЕГО только что порождённого ребёнка
 		// поэтому нельзя — своего опознают по pid из Start, пока reaper его
-		// не схоронил (см. procres.Runner.AlivePID, wdtt.process.pidIsOurs).
+		// не схоронил.
 		return false
 	}
 	return base == filepath.Base(binary)
@@ -42,8 +41,8 @@ func MatchesBinary(pid int, binary string) bool {
 // one of basenames (сравнение тоже по basename — симметрично MatchesBinary,
 // полный путь в basenames не молча проваливает сверку). Для случаев, когда
 // известен только класс процесса (одна из нескольких известных программ), а
-// не единственный ожидаемый путь — например, сирота-pidfile
-// freeturn-*/wdtt-*, который может принадлежать либо клиенту, либо серверу.
+// не единственный ожидаемый путь — например, сирота-pidfile,
+// который может принадлежать либо клиенту, либо серверу.
 // Как и MatchesBinary, fail-closed: недоступный или пустой cmdline — не
 // совпадение.
 func MatchesAnyBinary(pid int, basenames ...string) bool {

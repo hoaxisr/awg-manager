@@ -15,7 +15,6 @@
   const label = $derived.by(() => {
     if (kind === 'backend') {
       if (value === 'nativewg') return 'NativeWG';
-      if (value === 'wdtt-raw') return 'WDTT Raw';
       return 'Kernel';
     }
     return ({
@@ -28,7 +27,7 @@
     } as Record<string, string>)[value as string] ?? '';
   });
 
-  const tone = $derived(kind === 'awg' && value !== 'wg' ? 'accent' : kind === 'backend' && value === 'wdtt-raw' ? 'accent' : 'muted');
+  const tone = $derived(kind === 'awg' && value !== 'wg' ? 'accent' : 'muted');
 </script>
 
 {#if label}

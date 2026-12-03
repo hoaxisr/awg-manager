@@ -15,19 +15,12 @@ type RouterPolicy struct {
 	Description string
 }
 
-// WDTTServerPolicy — политика WDTT-сервера и NDMS-имена его интерфейсов.
-type WDTTServerPolicy struct {
-	Policy     string
-	Interfaces []string
-}
-
 // RouterPolicies — политики роутера и их состав: по ним решается, можно ли
 // снять с группы исключение политики включённого сервера.
 type RouterPolicies struct {
 	Policies   []RouterPolicy    // в порядке /show/rc/ip/policy, как их читает fircd
 	Interfaces map[string]string // NDMS-интерфейс → политика (`ip hotspot`)
 	Hosts      map[string]string // MAC → политика (`ip hotspot`)
-	WDTT       []WDTTServerPolicy
 }
 
 // SetRouterPoliciesProvider задаёт источник политик роутера; false — данных нет.
@@ -115,12 +108,6 @@ func newServerDenyRules(sr ServerRoutingConfig, subnets []string, wgServers []Dy
 	for _, srv := range matchEnabledWGServers(sr, wgServers) {
 		names = append(names, srv.Policy)
 		ifaces = append(ifaces, srv.NDMSName)
-	}
-	if sr.IsServerEnabled("wdtt_server") {
-		for _, srv := range rp.WDTT {
-			names = append(names, srv.Policy)
-			ifaces = append(ifaces, srv.Interfaces...)
-		}
 	}
 	for _, name := range names {
 		if name = strings.TrimSpace(name); name != "" && name != "none" {

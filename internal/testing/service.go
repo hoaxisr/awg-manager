@@ -82,14 +82,11 @@ func (s *Service) CheckTunnelRunning(id string) error {
 }
 
 // resolveIfaceName returns the kernel interface name for a tunnel,
-// using NativeWG names (nwgN) for nativewg backend, wdtt-raw live iface otherwise.
+// using NativeWG names (nwgN) for nativewg backend.
 func (s *Service) resolveIfaceName(id string) string {
 	if stored := s.GetAWG(id); stored != nil {
 		if stored.Backend == "nativewg" {
 			return nwg.NewNWGNames(stored.NWGIndex).IfaceName
-		}
-		if stored.Backend == "wdtt-raw" && strings.TrimSpace(stored.RawKernelIface) != "" {
-			return strings.TrimSpace(stored.RawKernelIface)
 		}
 	}
 	return tunnel.NewNames(id).IfaceName
@@ -97,13 +94,7 @@ func (s *Service) resolveIfaceName(id string) string {
 
 // isManagedTestTunnel reports whether id refers to an AWG-manager tunnel we can test.
 func (s *Service) isManagedTestTunnel(id string) bool {
-	if IsAWGID(id) {
-		return true
-	}
-	if stored := s.GetAWG(id); stored != nil && stored.Backend == "wdtt-raw" {
-		return true
-	}
-	return false
+	return IsAWGID(id)
 }
 
 // GetWANInterface returns the active WAN kernel interface for a tunnel.

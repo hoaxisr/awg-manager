@@ -52,21 +52,8 @@ export function isInternalServerFircInterface(
 ): boolean {
 	const rawName = (opt.name || opt.ndmsName || '').trim();
 	const lower = rawName.toLowerCase();
-	// Preserve WDTT client tunnels ("AWGM WDTT Raw Client: ...", "AWGM WDTT client").
-	if (lower.startsWith('awgm wdtt raw client') || lower.startsWith('awgm wdtt client')) {
-		return false;
-	}
-	// Hide WDTT / AWG / VPN server ingress interfaces only.
-	if (
-		lower === 'awgm wdtt' ||
-		lower === 'awgm wdtt raw' ||
-		lower.includes('wdtt server') ||
-		lower.includes('vpn server') ||
-		rawName === 'AWGM'
-	) {
-		return true;
-	}
-	return false;
+	// Hide AWG / VPN server ingress interfaces only.
+	return lower.includes('vpn server') || rawName === 'AWGM';
 }
 
 /** Прокси sing-box (t2s*), который панель создала сама: в выбор выхода FIRC не идёт. */

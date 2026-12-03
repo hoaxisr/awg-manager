@@ -900,8 +900,8 @@ func TestSetupEndpointRoute_NonPreferredWANUsesInterfaceTable(t *testing.T) {
 	}
 }
 
-// F117: до петли хост-маршрут не нужен. Связанные туннели wdtt/freeturn в
-// WG-режиме несут endpoint 127.0.0.1:<порт> — релей слушает на самом роутере.
+// F117: до петли хост-маршрут не нужен. Endpoint 127.0.0.1:<порт> —
+// релей слушает на самом роутере.
 // Роутер такую команду ПРИНИМАЕТ (стенд 5.01): в ядре оседает
 // `127.0.0.1 dev ppp0`, в конфиге NDMS — host-route `127.0.0.1/32`.
 //
@@ -910,7 +910,7 @@ func TestSetupEndpointRoute_NonPreferredWANUsesInterfaceTable(t *testing.T) {
 // обфусцированные туннели, а они всегда nativewg и сюда не приходят.)
 func TestSetupEndpointRoute_SkipsUnroutableEndpoint(t *testing.T) {
 	for _, tc := range []struct{ endpoint, del string }{
-		{"127.0.0.1:51820", "/opt/sbin/ip route del 127.0.0.1/32"},     // связанный wdtt/freeturn
+		{"127.0.0.1:51820", "/opt/sbin/ip route del 127.0.0.1/32"},
 		{"127.0.0.5:1234", "/opt/sbin/ip route del 127.0.0.5/32"},      // вся /8, а не один адрес
 		{"[::1]:51820", "/opt/sbin/ip -6 route del ::1/128"},           // v6-петля
 		{"0.0.0.0:51820", "/opt/sbin/ip route del 0.0.0.0/32"},         // «неуказанный»
@@ -1132,7 +1132,7 @@ func TestCleanupEndpointRoute_UntrackedTunnelIsNoop(t *testing.T) {
 // отсюда, а из гарда SetupEndpointRoute и из Delete по записи туннеля.
 func TestRestoreEndpointTracking_SkipsUnroutableEndpoint(t *testing.T) {
 	for _, endpoint := range []string{
-		"127.0.0.1:51820",  // связанный wdtt/freeturn
+		"127.0.0.1:51820",
 		"127.0.0.5:1234",   // вся /8
 		"[::1]:51820",      // v6-петля
 		"0.0.0.0:51820",    // «неуказанный»: фильтрующий DNS на заблокированный домен

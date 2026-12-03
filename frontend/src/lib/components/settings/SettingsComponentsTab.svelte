@@ -7,8 +7,8 @@
 	import { isSectionVisible } from '$lib/types/usageLevel';
 	import FircIntegrationSection from './FircIntegrationSection.svelte';
 	import NdmsProxyRow from './NdmsProxyRow.svelte';
+	import ObfuscatorBinariesSection from './ObfuscatorBinariesSection.svelte';
 	import ObfuscatorRelayRow from './ObfuscatorRelayRow.svelte';
-	import ProxyBinariesSection from './ProxyBinariesSection.svelte';
 	import SingboxSection from './SingboxSection.svelte';
 	import ZapretCard from './ZapretCard.svelte';
 	import { backendErrorOr, type SettingsEditor } from './settingsEditor.svelte';
@@ -51,7 +51,7 @@
 		{/if}
 	</div>
 	<div class="settings-column">
-		<ProxyBinariesSection phobosKernel={isExpert ? phobosKernel : undefined} />
+		<ObfuscatorBinariesSection phobosKernel={isExpert ? phobosKernel : undefined} />
 		{#if singboxTall}
 			<FircIntegrationSection />
 		{/if}

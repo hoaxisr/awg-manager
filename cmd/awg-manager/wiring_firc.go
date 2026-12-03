@@ -813,15 +813,6 @@ func (a *app) recoverOrphanServerRoutingTx() {
 	}
 }
 
-func isWdttServerIngressRef(ref string) bool {
-	switch ref {
-	case "iface:wdtt0", "iface:wdttraw0", "iface:opkgtun17", "iface:opkgtun18", "iface:opkgtun19":
-		return true
-	default:
-		return false
-	}
-}
-
 func hasAnyRef(refs []string, match func(string) bool) bool {
 	for _, r := range refs {
 		if match(r) {
@@ -980,7 +971,7 @@ func (a *app) listDynamicFircWGServersWithStatus(ctx context.Context) ([]firc.Dy
 // Исключение снимается безвозвратно, поэтому чтение мимо кэша (Fetch), а любой
 // отказ — «данных нет».
 func (a *app) fircRouterPolicies(ctx context.Context) (firc.RouterPolicies, bool) {
-	if a.ndmsQueries == nil || a.ndmsQueries.Policies == nil || a.ndmsQueries.RunningConfig == nil || a.proxyStore == nil {
+	if a.ndmsQueries == nil || a.ndmsQueries.Policies == nil || a.ndmsQueries.RunningConfig == nil {
 		return firc.RouterPolicies{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -993,10 +984,6 @@ func (a *app) fircRouterPolicies(ctx context.Context) (firc.RouterPolicies, bool
 	if err != nil {
 		return firc.RouterPolicies{}, false
 	}
-	st, err := a.proxyStore.Load()
-	if err != nil {
-		return firc.RouterPolicies{}, false
-	}
 
 	var rp firc.RouterPolicies
 	rp.Interfaces, rp.Hosts = ndmsquery.HotspotPolicies(lines)
@@ -1004,15 +991,6 @@ func (a *app) fircRouterPolicies(ctx context.Context) (firc.RouterPolicies, bool
 	slices.SortFunc(policies, func(x, y ndms.Policy) int { return x.RCOrder - y.RCOrder })
 	for _, p := range policies {
 		rp.Policies = append(rp.Policies, firc.RouterPolicy{Name: p.Name, Description: p.Description})
-	}
-	for _, rec := range st.Records {
-		if rec.WdttServer == nil {
-			continue
-		}
-		rp.WDTT = append(rp.WDTT, firc.WDTTServerPolicy{
-			Policy:     rec.WdttServer.Policy,
-			Interfaces: []string{rec.WdttServer.NdmsIface, rec.WdttServer.RawNdmsIface},
-		})
 	}
 	return rp, true
 }
@@ -1168,15 +1146,6 @@ func (a *app) syncRouterSettingsFromFircExt(ext firc.ExtConfig) {
 			}
 		}
 
-		// 2. WDTT Server
-		if ext.ServerRouting.IsServerEnabled("wdtt_server") {
-			if !hasAnyRef(refs, isWdttServerIngressRef) {
-				addUnique("iface:wdtt0", "iface:wdttraw0", "iface:opkgtun17", "iface:opkgtun19")
-			}
-		} else {
-			removeMatching(isWdttServerIngressRef)
-		}
-
 		s.SingboxRouter.IngressInterfaces = refs
 		s.SingboxRouter.SSTPIngress = ext.ServerRouting.IsServerEnabled("keenetic_sstp")
 		return nil
@@ -1184,15 +1153,13 @@ func (a *app) syncRouterSettingsFromFircExt(ext firc.ExtConfig) {
 }
 
 // syncFircFromRouterSettings propagates ingress toggle changes made on individual
-// server cards (managed AWG, built-in/marked WG, WDTT, SSTP) into FIRC's awgm-ext.json.
+// server cards (managed AWG, built-in/marked WG, SSTP) into FIRC's awgm-ext.json.
 func (a *app) syncFircFromRouterSettings(ctx context.Context, prev, next storage.SingboxRouterSettings) {
 	if a.fircOp == nil {
 		return
 	}
 
 	wgServers := a.listDynamicFircWGServers(ctx)
-	prevWdtt := hasAnyRef(prev.IngressInterfaces, isWdttServerIngressRef)
-	nextWdtt := hasAnyRef(next.IngressInterfaces, isWdttServerIngressRef)
 
 	ext := a.fircOp.LoadExtConfig()
 	changed := false
@@ -1248,9 +1215,6 @@ func (a *app) syncFircFromRouterSettings(ctx context.Context, prev, next storage
 		}
 	}
 
-	if prevWdtt != nextWdtt {
-		setIfDiff("wdtt_server", nextWdtt)
-	}
 	if prev.SSTPIngress != next.SSTPIngress {
 		setIfDiff("keenetic_sstp", next.SSTPIngress)
 	}

@@ -14,44 +14,6 @@ func newTunnelStore(t *testing.T) *storage.AWGTunnelStore {
 	return storage.NewAWGTunnelStoreWithLockDir(dir, filepath.Join(dir, "locks"))
 }
 
-// Требование 8: health бьёт по живому интерфейсу зеркальной записи. Id
-// raw-записи цифр не несёт, поэтому общий резолв даёт для неё opkgtun0 —
-// чужой существующий интерфейс, а не безобидный промах.
-func TestResolveIfaceName_WdttRawUsesLiveIface(t *testing.T) {
-	store := newTunnelStore(t)
-	if err := store.Create(&storage.AWGTunnel{
-		ID:             "wdttraw-de",
-		Name:           "Германия",
-		Backend:        "wdtt-raw",
-		RawKernelIface: "opkgtun18",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	s := &Service{tunnels: store}
-
-	if got := s.resolveIfaceName("wdttraw-de"); got != "opkgtun18" {
-		t.Fatalf("resolveIfaceName = %q, want opkgtun18", got)
-	}
-}
-
-// Запись без живого имени интерфейса (инстанс ещё не поднялся) остаётся на
-// общем резолве — ветка не должна возвращать пустую строку.
-func TestResolveIfaceName_WdttRawWithoutLiveIface(t *testing.T) {
-	store := newTunnelStore(t)
-	if err := store.Create(&storage.AWGTunnel{
-		ID:      "wdttraw-de",
-		Name:    "Германия",
-		Backend: "wdtt-raw",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	s := &Service{tunnels: store}
-
-	if got := s.resolveIfaceName("wdttraw-de"); got != "opkgtun0" {
-		t.Fatalf("resolveIfaceName = %q, want opkgtun0", got)
-	}
-}
-
 // Kernel-запись общий резолв не трогает.
 func TestResolveIfaceName_KernelUnchanged(t *testing.T) {
 	store := newTunnelStore(t)
@@ -59,8 +21,6 @@ func TestResolveIfaceName_KernelUnchanged(t *testing.T) {
 		ID:      "awg3",
 		Name:    "Kernel",
 		Backend: "kernel",
-		// Поле заполнено нарочно: kernel-ветка обязана его игнорировать.
-		RawKernelIface: "opkgtun18",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -71,31 +31,29 @@ func TestResolveIfaceName_KernelUnchanged(t *testing.T) {
 	}
 }
 
-// Живой монитор бывает не только у kernel-туннеля: зеркальную запись
-// прокси-выхода первый цикл GetStatus тоже перечисляет, и зашитое
-// "kernel" врало о её природе.
+// Живой монитор бывает не только у kernel-туннеля: nativewg-запись первый
+// цикл GetStatus тоже перечисляет, и зашитое "kernel" врало о её природе.
 func TestGetStatus_ReportsRecordBackend(t *testing.T) {
 	store := newTunnelStore(t)
 	if err := store.Create(&storage.AWGTunnel{
-		ID:             "wdttraw-de",
-		Name:           "Германия",
-		Backend:        "wdtt-raw",
-		RawKernelIface: "opkgtun18",
-		PingCheck:      &storage.TunnelPingCheck{Enabled: true, Method: "http", Interval: 30, FailThreshold: 3},
+		ID:        "awg5",
+		Name:      "Native",
+		Backend:   "nativewg",
+		PingCheck: &storage.TunnelPingCheck{Enabled: true, Method: "http", Interval: 30, FailThreshold: 3},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	s := &Service{
 		tunnels:  store,
-		monitors: map[string]*tunnelMonitor{"wdttraw-de": {tunnelID: "wdttraw-de", tunnelName: "Германия"}},
+		monitors: map[string]*tunnelMonitor{"awg5": {tunnelID: "awg5", tunnelName: "Native"}},
 	}
 
 	got := s.GetStatus()
 	if len(got) != 1 {
 		t.Fatalf("статусов = %d, ожидали 1: %+v", len(got), got)
 	}
-	if got[0].Backend != "wdtt-raw" {
-		t.Fatalf("backend = %q, want wdtt-raw", got[0].Backend)
+	if got[0].Backend != "nativewg" {
+		t.Fatalf("backend = %q, want nativewg", got[0].Backend)
 	}
 }
 
@@ -202,21 +160,18 @@ func TestIfaceUpDefault_ReadsSysfsFlags(t *testing.T) {
 }
 
 // Карточка туннеля и страница мониторинга оценивают монитор одинаково:
-// окно лечения у kernel — «recovering» в обоих; у зеркала wdtt-raw порог
-// счётчика лечением не является.
+// окно лечения у kernel — «recovering» в обоих.
 func TestGetTunnelPingStatus_MatchesGetStatus(t *testing.T) {
 	store := newTunnelStore(t)
 	for _, tn := range []*storage.AWGTunnel{
 		{ID: "awg3", Name: "Kernel", PingCheck: &storage.TunnelPingCheck{Enabled: true, Method: "http", Interval: 30, FailThreshold: 3}},
-		{ID: "wdttraw-de", Name: "Зеркало", Backend: "wdtt-raw", RawKernelIface: "opkgtun18", PingCheck: &storage.TunnelPingCheck{Enabled: true, Method: "http", Interval: 30, FailThreshold: 3}},
 	} {
 		if err := store.Create(tn); err != nil {
 			t.Fatal(err)
 		}
 	}
 	s := &Service{tunnels: store, monitors: map[string]*tunnelMonitor{
-		"awg3":       {tunnelID: "awg3", failCount: 3, failThreshold: 3},
-		"wdttraw-de": {tunnelID: "wdttraw-de", failCount: 7, failThreshold: 3},
+		"awg3": {tunnelID: "awg3", failCount: 3, failThreshold: 3},
 	}}
 	old := ifaceUp
 	t.Cleanup(func() { ifaceUp = old })
@@ -225,11 +180,8 @@ func TestGetTunnelPingStatus_MatchesGetStatus(t *testing.T) {
 	if got := s.GetTunnelPingStatus("awg3").Status; got != "recovering" {
 		t.Fatalf("карточка kernel в окне лечения: %q, want recovering", got)
 	}
-	if got := s.GetTunnelPingStatus("wdttraw-de").Status; got != "alive" {
-		t.Fatalf("карточка зеркала за порогом: %q, want alive (лечения нет)", got)
-	}
 	for _, st := range s.GetStatus() {
-		want := map[string]string{"awg3": "recovering", "wdttraw-de": "alive"}[st.TunnelID]
+		want := map[string]string{"awg3": "recovering"}[st.TunnelID]
 		if st.Status != want {
 			t.Fatalf("мониторинг %s: %q, want %q", st.TunnelID, st.Status, want)
 		}

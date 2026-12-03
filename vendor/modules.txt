@@ -46,9 +46,6 @@ github.com/enfein/mieru/v3/pkg/metrics/metricspb
 # github.com/google/jsonschema-go v0.4.3
 ## explicit; go 1.23.0
 github.com/google/jsonschema-go/jsonschema
-# github.com/hoaxisr/awg-manager/awgmproto v0.1.2
-## explicit; go 1.25.0
-github.com/hoaxisr/awg-manager/awgmproto
 # github.com/juju/ratelimit v1.0.2
 ## explicit
 github.com/juju/ratelimit

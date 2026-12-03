@@ -274,57 +274,7 @@ describe('fircFallback', () => {
 		expect(formatProbeLatency({ interface: 'a', ok: true, latencyMs: 118.4 })).toBe('118 мс');
 	});
 
-	it('includes wdtt client tunnels while hiding only internal server interfaces', () => {
-		expect(
-			isInternalServerFircInterface({
-				id: 'opkgtun18',
-				name: 'AWGM WDTT Raw Client: Дом',
-				ndmsName: 'OpkgTun18',
-			}),
-		).toBe(false);
-		expect(
-			isInternalServerFircInterface({
-				id: 'opkgtun17',
-				name: 'AWGM WDTT Raw Client',
-			}),
-		).toBe(false);
-		expect(
-			isInternalServerFircInterface({
-				id: 'opkgtun19',
-				name: 'AWGM WDTT client',
-			}),
-		).toBe(false);
-		expect(
-			isInternalServerFircInterface({
-				id: 'opkgtun17',
-				name: 'Дача WDTT',
-			}),
-		).toBe(false);
-		expect(
-			isInternalServerFircInterface({
-				id: 'wdttraw0',
-				name: 'WDTT DE',
-			}),
-		).toBe(false);
-
-		expect(
-			isInternalServerFircInterface({
-				id: 'opkgtun17',
-				name: 'AWGM WDTT',
-			}),
-		).toBe(true);
-		expect(
-			isInternalServerFircInterface({
-				id: 'opkgtun19',
-				ndmsName: 'AWGM WDTT Raw',
-			}),
-		).toBe(true);
-		expect(
-			isInternalServerFircInterface({
-				id: 'opkgtun20',
-				name: 'AWGM WDTT Server',
-			}),
-		).toBe(true);
+	it('hides only internal server interfaces', () => {
 		expect(
 			isInternalServerFircInterface({
 				id: 'nwg2',
@@ -338,27 +288,6 @@ describe('fircFallback', () => {
 			}),
 		).toBe(true);
 
-		expect(
-			isSelectableFircFallbackInterface({
-				id: 'opkgtun18',
-				name: 'AWGM WDTT Raw Client: Дом',
-				role: 'tunnel',
-			}),
-		).toBe(true);
-		expect(
-			isSelectableFircFallbackInterface({
-				id: 'opkgtun19',
-				name: 'AWGM WDTT Raw Client: Дом',
-				role: 'tunnel',
-			}),
-		).toBe(true);
-		expect(
-			isSelectableFircFallbackInterface({
-				id: 'wdttraw0',
-				name: 'wdttraw0',
-				role: 'tunnel',
-			}),
-		).toBe(true);
 		expect(
 			isSelectableFircFallbackInterface({
 				id: 't2s0',
@@ -430,8 +359,8 @@ describe('fircFallback', () => {
 		).toBe(true);
 		expect(
 			isSelectableFircFallbackInterface({
-				id: 'opkgtun17',
-				name: 'AWGM WDTT',
+				id: 'nwg2',
+				name: 'AWGM',
 				role: 'tunnel',
 			}),
 		).toBe(false);

@@ -10,29 +10,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
-// F16: номер, который держит запись прокси-инстанса без живого интерфейса и без
-// записи NDMS, обязан считаться занятым И у выдающих номера туннелей, И у
-// роутерных режимов — на mips/mipsel пулы всех троих пересекаются.
-
-// noNDMSPins — «записей NDMS нет»: половина занятости, зависящая от роутера.
-func noNDMSPins(context.Context) (map[int]string, error) { return nil, nil }
-
-func TestOwnersAll_SeesProxyRecordPin(t *testing.T) {
-	e := newOccEnv(t)
-	e.putRecord(t, rawClientRecord("de", "OpkgTun12", "opkgtun12"))
-
-	// Проверяется исходом выдачи: номер, который держит запись прокси, не
-	// достаётся ни пину, ни перебору.
-	got, err := reserveAll(e.pool(t, nil, noNDMSPins),
-		[]proxyReq{{key: "wdtt-client:другой", pinned: 12, havePin: true}})
-	if err != nil {
-		t.Fatalf("выдача: %v", err)
-	}
-	if got[0] == 12 {
-		t.Error("выдан номер 12, который держит запись другого прокси-инстанса")
-	}
-}
-
 // Состав — контракт: выпавший поставщик не ломает ни сборку, ни прогон, он
 // просто отдаёт чужой занятый номер как свободный. Инвентарь ловит и выпадение,
 // и молча добавленного лишнего.
@@ -47,38 +24,10 @@ func TestOwnersInventory(t *testing.T) {
 		}
 		return out
 	}
-	wantAll := []string{"записи туннелей", "запись режима роутера", "записи прокси",
+	wantAll := []string{"записи туннелей", "запись режима роутера",
 		"сторонние интерфейсы", "записи NDMS", "живые интерфейсы"}
 	if got := names(owners.all()); !equalStrings(got, wantAll) {
 		t.Errorf("состав all() = %v, want %v", got, wantAll)
-	}
-}
-
-// Ключ владельца у ПОСТАВЩИКА занятости и у ПРОСИТЕЛЯ обязан вычисляться одной
-// функцией: разойдясь, владелец не узнает собственный пин и уедет с номера,
-// оборвав permit'ы пользователя. Здесь проверяется, что поставщик прокси
-// ключует записи ровно тем, чем их ключует проситель.
-func TestProxyHoldersKeyMatchesRequester(t *testing.T) {
-	e := newOccEnv(t)
-	e.putRecord(t, rawClientRecord("cl", "OpkgTun12", "opkgtun12"))
-	e.putRecord(t, serverRecord("sv", "OpkgTun13", "opkgtun13", "OpkgTun14", "opkgtun14"))
-
-	got := readHolders(t, opkgtun.Source{Name: "прокси", Read: proxyHolders(e.store)})
-
-	// Проситель строит ключ теми же конструкторами (ensurePins, посев).
-	want := map[int]opkgtun.Holder{
-		12: opkgtun.ProxyHolder("wdtt-client:cl", "", ""),
-		13: opkgtun.ProxyHolder("wdtt-server:sv", "wg", ""),
-		14: opkgtun.ProxyHolder("wdtt-server:sv", "raw", ""),
-	}
-	for idx, w := range want {
-		h, busy := got[idx]
-		if !busy {
-			t.Fatalf("номер %d свободен, ждали держателя", idx)
-		}
-		if !sameOwnerForTest(h, w) {
-			t.Errorf("держатель %d = %q, ключ не совпал с тем, что построит проситель", idx, h)
-		}
 	}
 }
 
@@ -176,15 +125,17 @@ func TestPoolIsBuiltFromFullOwnerSet(t *testing.T) {
 		Mode: storage.OpkgTunModePolicyTun, Index: 10}); err != nil {
 		t.Fatal(err)
 	}
-	e.putRecord(t, rawClientRecord("de", "OpkgTun11", "opkgtun11"))
+	if err := e.awg.Create(&storage.AWGTunnel{ID: "awg11", Name: "dom"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.awg.Create(&storage.AWGTunnel{ID: "awg12", Name: "vpn"}); err != nil {
 		t.Fatal(err)
 	}
 
 	// Проситель не из режимов роутера: окно 10..16, первые три номера держат
-	// три РАЗНЫХ поставщика. Выпади любой — выдача сядет на его номер.
+	// два РАЗНЫХ поставщика. Выпади любой — выдача сядет на его номер.
 	got, err := reserveAll(e.pool(t, nil, noNDMSPins),
-		[]proxyReq{{key: "wdtt-client:новый"}})
+		[]numberReq{{key: "новый"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,15 +237,6 @@ func TestOwnerKeyIsPinnedForEverySource(t *testing.T) {
 			self: opkgtun.RouterModeHolder(storage.OpkgTunModeFakeIP),
 			want: relSelf,
 			why:  "потеряв ключ, режим роутера не узнаёт СВОЮ удерживающую запись и уезжает с номера, обрывая permit'ы",
-		},
-		{
-			name:  "записи прокси",
-			setup: func(e *occEnv) { e.putRecord(t, rawClientRecord("cl", "OpkgTun5", "opkgtun5")) },
-			src:   func(e *occEnv) opkgtun.Source { return opkgtun.Source{Name: "p", Read: proxyHolders(e.store)} },
-			idx:   5,
-			self:  opkgtun.ProxyHolder("wdtt-client:cl", "", ""),
-			want:  relSelf,
-			why:   "потеряв ключ, инстанс уезжает со своего номера",
 		},
 		{
 			name:  "записи NDMS",
