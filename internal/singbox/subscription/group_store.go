@@ -39,6 +39,8 @@ type AggregateGroup struct {
 	DirectFirst        bool     `json:"directFirst,omitempty"`
 	FilterInclude      string   `json:"filterInclude,omitempty"`
 	FilterExclude      string   `json:"filterExclude,omitempty"`
+	BindInterface      string   `json:"bindInterface,omitempty"`
+	Detour             string   `json:"detour,omitempty"`
 	Enabled            bool     `json:"enabled"`
 }
 
@@ -83,6 +85,8 @@ type GroupCreateInput struct {
 	DirectFirst        bool
 	FilterInclude      string
 	FilterExclude      string
+	BindInterface      string
+	Detour             string
 	Enabled            bool
 }
 
@@ -95,6 +99,8 @@ type GroupUpdatePatch struct {
 	DirectFirst        *bool
 	FilterInclude      *string
 	FilterExclude      *string
+	BindInterface      *string
+	Detour             *string
 	Enabled            *bool
 }
 
@@ -253,6 +259,8 @@ func (s *GroupStore) Create(in GroupCreateInput) (*AggregateGroup, error) {
 		DirectFirst:        in.DirectFirst,
 		FilterInclude:      in.FilterInclude,
 		FilterExclude:      in.FilterExclude,
+		BindInterface:      strings.TrimSpace(in.BindInterface),
+		Detour:             strings.TrimSpace(in.Detour),
 		Enabled:            in.Enabled,
 	}
 	s.mu.Lock()
@@ -344,6 +352,12 @@ func applyGroupPatch(g *AggregateGroup, patch GroupUpdatePatch) {
 	}
 	if patch.FilterExclude != nil {
 		g.FilterExclude = *patch.FilterExclude
+	}
+	if patch.BindInterface != nil {
+		g.BindInterface = strings.TrimSpace(*patch.BindInterface)
+	}
+	if patch.Detour != nil {
+		g.Detour = strings.TrimSpace(*patch.Detour)
 	}
 	if patch.Enabled != nil {
 		g.Enabled = *patch.Enabled

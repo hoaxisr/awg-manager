@@ -138,7 +138,16 @@ func (h *SubscriptionHandler) GetStream(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
-	metaJSON, _ := json.Marshal(buildSubscriptionMetaDTO(*sub, h.ndmsProxyEnabled()))
+	metaDTO := buildSubscriptionMetaDTO(*sub, h.ndmsProxyEnabled())
+	if metaDTO.Detour != "" {
+		if h.svc != nil {
+			metaDTO.CascadeDegraded, metaDTO.CascadeDegradedReason = h.svc.EgressStatus(r.Context(), *sub)
+		}
+		if h.cascadeIface != nil {
+			metaDTO.CascadeIface = h.cascadeIface(r.Context(), metaDTO.Detour)
+		}
+	}
+	metaJSON, _ := json.Marshal(metaDTO)
 	fmt.Fprintf(w, "event: meta\ndata: %s\n\n", metaJSON)
 	flusher.Flush()
 
@@ -235,7 +244,7 @@ func (h *SubscriptionHandler) RejectedToInfo(w http.ResponseWriter, r *http.Requ
 		}
 		return
 	}
-	response.Success(w, toSubscriptionDTO(*sub, h.ndmsProxyEnabled()))
+	response.Success(w, h.toSubscriptionDTO(r.Context(), *sub))
 }
 
 // InfoRemove handles POST /api/singbox/subscriptions/info/remove?id=
@@ -267,7 +276,7 @@ func (h *SubscriptionHandler) InfoRemove(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	response.Success(w, toSubscriptionDTO(*sub, h.ndmsProxyEnabled()))
+	response.Success(w, h.toSubscriptionDTO(r.Context(), *sub))
 }
 
 // AddMember handles POST /api/singbox/subscriptions/members/add?id=
@@ -314,7 +323,7 @@ func (h *SubscriptionHandler) AddMember(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	response.Success(w, toSubscriptionDTO(*sub, h.ndmsProxyEnabled()))
+	response.Success(w, h.toSubscriptionDTO(r.Context(), *sub))
 }
 
 // RemoveMember handles POST /api/singbox/subscriptions/members/remove?id=
@@ -372,7 +381,7 @@ func (h *SubscriptionHandler) RemoveMember(w http.ResponseWriter, r *http.Reques
 	}
 	resp := RemoveMemberResponseData{Deleted: sub == nil}
 	if sub != nil {
-		dto := toSubscriptionDTO(*sub, h.ndmsProxyEnabled())
+		dto := h.toSubscriptionDTO(r.Context(), *sub)
 		resp.Subscription = &dto
 	}
 	response.Success(w, resp)
@@ -416,7 +425,7 @@ func (h *SubscriptionHandler) ExcludeMembers(w http.ResponseWriter, r *http.Requ
 		h.respondServiceError(w, "subscription-exclude-members", err)
 		return
 	}
-	response.Success(w, toSubscriptionDTO(*sub, h.ndmsProxyEnabled()))
+	response.Success(w, h.toSubscriptionDTO(r.Context(), *sub))
 }
 
 // RestoreMembers handles POST /api/singbox/subscriptions/members/restore?id=
@@ -455,7 +464,7 @@ func (h *SubscriptionHandler) RestoreMembers(w http.ResponseWriter, r *http.Requ
 		h.respondServiceError(w, "subscription-restore-members", err)
 		return
 	}
-	response.Success(w, toSubscriptionDTO(*sub, h.ndmsProxyEnabled()))
+	response.Success(w, h.toSubscriptionDTO(r.Context(), *sub))
 }
 
 // CreateTunnelFromMember handles POST /api/singbox/subscriptions/members/to-tunnel?id=

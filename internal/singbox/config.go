@@ -231,6 +231,8 @@ func (c *Config) Tunnels() []TunnelInfo {
 			SNI:             detectSNI(ob),
 			Fingerprint:     detectFingerprint(ob),
 			Username:        strOr(ob["username"], ""),
+			BindInterface:   strOr(ob["bind_interface"], ""),
+			Detour:          strOr(ob["detour"], ""),
 		}
 		out = append(out, info)
 	}
@@ -428,6 +430,9 @@ func (c *Config) RenameTunnel(oldTag, newTag string) error {
 		}
 		if t, _ := ob["tag"].(string); t == oldTag {
 			ob["tag"] = newTag
+		}
+		if d, _ := ob["detour"].(string); d == oldTag {
+			ob["detour"] = newTag
 		}
 	}
 

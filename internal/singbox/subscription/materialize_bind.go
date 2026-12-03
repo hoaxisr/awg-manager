@@ -15,23 +15,42 @@ var sysClassNet = "/sys/class/net" //nolint:gochecknoglobals // overridden in te
 // If bindInterface is specified but does not exist in the kernel, it is dropped
 // (fail-open to avoid sing-box FATAL) and a warning is logged.
 func materializeMemberOutbound(raw []byte, tag, bindInterface string, mlkemOff bool, logWarn func(action, target, msg string)) []byte {
+	return materializeMemberOutboundWithEgress(raw, tag, bindInterface, "", false, mlkemOff, logWarn)
+}
+
+// materializeMemberOutboundWithEgress применяет к outbound'у подписки или
+// сводной группы тег, либо detour (с очисткой dial-полей), либо bind_interface,
+// а также флаг отключения X25519MLKEM768. clearDetour снимает унаследованный
+// detour при переключении обратно на auto или bind_interface.
+func materializeMemberOutboundWithEgress(raw []byte, tag, bindInterface, detour string, clearDetour, mlkemOff bool, logWarn func(action, target, msg string)) []byte {
 	var ob map[string]any
 	if json.Unmarshal(raw, &ob) != nil {
 		return replaceTag(raw, tag)
 	}
 	ob["tag"] = tag
-	if bind := strings.TrimSpace(bindInterface); bind != "" {
-		if !kernelInterfaceExists(bind) {
-			// Drop missing interface to prevent FATAL crash in sing-box (#709)
-			delete(ob, "bind_interface")
-			if logWarn != nil {
-				logWarn("subscription-bind", tag, fmt.Sprintf("bind_interface %q does not exist in kernel, dropped to prevent sing-box crash", bind))
+	if d := strings.TrimSpace(detour); d != "" {
+		delete(ob, "bind_interface")
+		delete(ob, "inet4_bind_address")
+		delete(ob, "inet6_bind_address")
+		delete(ob, "routing_mark")
+		ob["detour"] = d
+	} else {
+		if clearDetour {
+			delete(ob, "detour")
+		}
+		if bind := strings.TrimSpace(bindInterface); bind != "" {
+			if !kernelInterfaceExists(bind) {
+				// Drop missing interface to prevent FATAL crash in sing-box (#709)
+				delete(ob, "bind_interface")
+				if logWarn != nil {
+					logWarn("subscription-bind", tag, fmt.Sprintf("bind_interface %q does not exist in kernel, dropped to prevent sing-box crash", bind))
+				}
+			} else {
+				ob["bind_interface"] = bind
 			}
 		} else {
-			ob["bind_interface"] = bind
+			delete(ob, "bind_interface")
 		}
-	} else {
-		delete(ob, "bind_interface")
 	}
 	// Снятая опция флаг не трогает: явный отказ мог прислать сам провайдер.
 	if mlkemOff {

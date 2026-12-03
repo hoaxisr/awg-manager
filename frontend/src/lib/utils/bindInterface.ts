@@ -2,7 +2,9 @@ import { m } from '$lib/i18n';
 import type { SingboxRouterOutbound, SingboxRouterWANInterface } from '$lib/types';
 
 /** Подпись пункта выбора интерфейса привязки (sing-box direct). */
-export function bindInterfaceLabel(i: SingboxRouterWANInterface): string {
+export function bindInterfaceLabel(
+	i: Pick<SingboxRouterWANInterface, 'name' | 'label' | 'up' | 'absent' | 'foreign'>,
+): string {
 	const args = { label: i.label, name: i.name };
 	if (i.up) return m.bind_interface_label(args);
 	if (i.absent) return m.bind_interface_label_absent(args);

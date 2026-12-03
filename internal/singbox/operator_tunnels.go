@@ -40,6 +40,7 @@ func (o *Operator) ListTunnels(ctx context.Context) ([]TunnelInfo, error) {
 	ndmsEnabled := o.isNDMSProxyEnabled()
 	for i := range tunnels {
 		t := &tunnels[i]
+		o.enrichTunnelCascade(ctx, t)
 		if ndmsEnabled && t.KernelInterface != "" {
 			t.Running = procAlive && kernelInterfaceExists(t.KernelInterface)
 			continue
@@ -75,7 +76,11 @@ func (o *Operator) GetTunnel(ctx context.Context, tag string) (json.RawMessage, 
 		}
 		return nil, err
 	}
-	return cfg.GetOutbound(tag)
+	raw, err := cfg.GetOutbound(tag)
+	if err != nil {
+		return nil, err
+	}
+	return o.unmarshalTunnelForEdit(tag, raw), nil
 }
 
 // tunnelTagsInUse returns outbound tags already present in cfg.
@@ -496,6 +501,9 @@ func (o *Operator) RemoveTunnel(ctx context.Context, tag string) error {
 		}
 		return err
 	}
+	if err := o.cascades().remove(tag); err != nil {
+		o.log.Warn("cascade store cleanup failed", "tag", tag, "err", err)
+	}
 
 	// NDMS teardown last — if it fails, Reconcile/retry can clean up later.
 	if proxyIdx >= 0 {
@@ -517,6 +525,8 @@ func (o *Operator) RemoveTunnel(ctx context.Context, tag string) error {
 
 // UpdateTunnel replaces outbound JSON, reloads.
 func (o *Operator) UpdateTunnel(ctx context.Context, tag string, outbound json.RawMessage) error {
+	o.migrationMu.Lock()
+	defer o.migrationMu.Unlock()
 	if o.runtimeLogger != nil {
 		o.runtimeLogger.Info("single-update", tag, "start")
 	}
@@ -527,13 +537,26 @@ func (o *Operator) UpdateTunnel(ctx context.Context, tag string, outbound json.R
 		}
 		return err
 	}
+	desiredDetour, err := o.validateTunnelEgress(ctx, tag, outbound)
+	if err != nil {
+		if o.runtimeLogger != nil {
+			o.runtimeLogger.Warn("single-update", tag, "egress validation failed: "+err.Error())
+		}
+		return err
+	}
 	if err := cfg.UpdateTunnel(tag, outbound); err != nil {
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Warn("single-update", tag, "update outbound failed: "+err.Error())
 		}
 		return err
 	}
+	cs := o.cascades()
+	cascadeSnap := cs.snapshot()
+	if err := cs.set(tag, desiredDetour); err != nil {
+		return err
+	}
 	if err := o.ApplyConfig(ctx, cfg); err != nil {
+		_ = cs.restore(cascadeSnap)
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Error("single-update", tag, "apply config failed: "+err.Error())
 		}
@@ -667,15 +690,23 @@ func (o *Operator) renameTunnel(ctx context.Context, oldTag, newTag string) erro
 		restore()
 		return err
 	}
+	cs := o.cascades()
+	cascadeSnap := cs.snapshot()
+	if err := cs.renameTagAndTarget(oldTag, newTag); err != nil {
+		restore()
+		return err
+	}
 	refsRenamed := false
 	if o.outboundRefs != nil {
 		if err := o.outboundRefs.RenameExternalOutboundTag(ctx, oldTag, newTag); err != nil {
+			_ = cs.restore(cascadeSnap)
 			restore()
 			return err
 		}
 		refsRenamed = true
 	}
 	if err := o.ApplyConfig(ctx, cfg); err != nil {
+		_ = cs.restore(cascadeSnap)
 		if refsRenamed {
 			_ = o.outboundRefs.RenameExternalOutboundTag(context.Background(), newTag, oldTag)
 		}
@@ -775,6 +806,7 @@ func (o *Operator) writeTunnelsSlot(cfg *Config, validate bool) error {
 		}
 		cfg.raw = prepared
 	}
+	o.applyCascadeMaterialization(context.Background(), cfg.raw)
 	if o.orch == nil {
 		return fmt.Errorf("apply tunnels config: orchestrator not wired")
 	}

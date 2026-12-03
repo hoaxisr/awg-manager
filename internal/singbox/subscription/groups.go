@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/singbox"
@@ -26,8 +27,8 @@ func validateGroupTag(tag string) error {
 	if _, ok := reservedGroupTags[tag]; ok {
 		return fmt.Errorf("%w: тег %q зарезервирован", ErrValidation, tag)
 	}
-	if strings.HasPrefix(tag, "sub-") {
-		return fmt.Errorf("%w: префикс \"sub-\" зарезервирован за подписками", ErrValidation)
+	if strings.HasPrefix(tag, "sub-") || strings.HasPrefix(tag, "aggm-") {
+		return fmt.Errorf("%w: префиксы \"sub-\" и \"aggm-\" зарезервированы", ErrValidation)
 	}
 	return nil
 }
@@ -125,13 +126,35 @@ func (s *Service) stageGroupsExcept(overrides map[string][]MemberInfo, exceptID 
 	if s.groups == nil {
 		return
 	}
+	// Снимок текущих outbound'ов в слоте для клонирования членов групп
+	// со своим egress (BindInterface / Detour).
+	slotObs := s.mutator.SubscriptionOutbounds()
+	byTag := make(map[string]map[string]any, len(slotObs))
+	var declaredTags []string
+	for _, ob := range slotObs {
+		if t := outboundTag(ob); t != "" {
+			declaredTags = append(declaredTags, t)
+			byTag[t] = ob
+		}
+	}
+	removeGroupClones := func(g AggregateGroup) {
+		prefix := aggMemberClonePrefix(g)
+		for _, t := range declaredTags {
+			if strings.HasPrefix(t, prefix) {
+				_ = s.mutator.RemoveOutbound(t)
+			}
+		}
+	}
+
 	for _, g := range s.groups.List() {
 		if exceptID != "" && g.ID == exceptID {
+			removeGroupClones(g)
 			continue
 		}
 		// Старый group outbound снимаем всегда (идемпотентно): при пустом
 		// разрешённом наборе он не должен остаться висеть в конфиге.
-		s.mutator.RemoveOutbound(g.Tag)
+		_ = s.mutator.RemoveOutbound(g.Tag)
+		removeGroupClones(g)
 		if !g.Enabled {
 			// Выключенная группа: outbound и route-правило снимаем, но
 			// inbound оставляем — он держит занятым listen_port (иначе
@@ -139,7 +162,7 @@ func (s *Service) stageGroupsExcept(overrides map[string][]MemberInfo, exceptID 
 			// и повторное включение упёрлось бы в коллизию портов) и
 			// структурно валиден без правила. Полный teardown inbound —
 			// только в DeleteGroup.
-			s.mutator.RemoveRouteRule(g.InboundTag, g.Tag)
+			_ = s.mutator.RemoveRouteRule(g.InboundTag, g.Tag)
 			if g.ListenPort != 0 {
 				if err := s.mutator.AddInbound(g.InboundTag, BuildMixedInbound(g.InboundTag, g.ListenPort)); err != nil {
 					s.logWarn("subscription-group", g.ID, "stage inbound (disabled group) failed: "+err.Error())
@@ -152,17 +175,44 @@ func (s *Service) stageGroupsExcept(overrides map[string][]MemberInfo, exceptID 
 			// Битый фильтр из руками отредактированного файла: не паникуем,
 			// снимаем сущности группы и пишем warning.
 			s.logWarn("subscription-group", g.ID, "skip group (bad filter): "+err.Error())
-			s.mutator.RemoveRouteRule(g.InboundTag, g.Tag)
-			s.mutator.RemoveInbound(g.InboundTag)
+			_ = s.mutator.RemoveRouteRule(g.InboundTag, g.Tag)
+			_ = s.mutator.RemoveInbound(g.InboundTag)
 			continue
 		}
-		if len(tags) == 0 {
+		finalTags := tags
+		if strings.TrimSpace(g.BindInterface) != "" || strings.TrimSpace(g.Detour) != "" {
+			effectiveDetour, degraded, degradeReason := s.resolveEffectiveDetour(context.Background(), g.Detour)
+			if degraded {
+				s.logWarn("subscription-group-detour-degraded", g.ID, degradeReason)
+			}
+			clones := make([]string, 0, len(tags))
+			for _, mt := range tags {
+				srcOb, ok := byTag[mt]
+				if !ok {
+					continue
+				}
+				raw, mErr := cloneMapJSON(srcOb)
+				if mErr != nil {
+					continue
+				}
+				cloneTag := aggMemberCloneTag(g, mt)
+				clearDetour := strings.TrimSpace(g.Detour) == ""
+				mat := materializeMemberOutboundWithEgress(raw, cloneTag, g.BindInterface, effectiveDetour, clearDetour, false, s.logWarn)
+				if err := s.mutator.AddOutbound(cloneTag, mat); err != nil {
+					s.logWarn("subscription-group", g.ID, "stage cloned member failed: "+err.Error())
+					continue
+				}
+				clones = append(clones, cloneTag)
+			}
+			finalTags = clones
+		}
+		if len(finalTags) == 0 {
 			// Пустой selector/urltest sing-box отвергает — группу оставляем
 			// в store (UI покажет «0 серверов»), но outbound не эмитим и
 			// route-правило снимаем. Inbound сохраняем: он держит занятым
 			// listen_port (иначе AllocListenPort мог бы выдать его другому)
 			// и структурно валиден без правила.
-			s.mutator.RemoveRouteRule(g.InboundTag, g.Tag)
+			_ = s.mutator.RemoveRouteRule(g.InboundTag, g.Tag)
 			if g.ListenPort != 0 {
 				if err := s.mutator.AddInbound(g.InboundTag, BuildMixedInbound(g.InboundTag, g.ListenPort)); err != nil {
 					s.logWarn("subscription-group", g.ID, "stage inbound (empty group) failed: "+err.Error())
@@ -170,7 +220,7 @@ func (s *Service) stageGroupsExcept(overrides map[string][]MemberInfo, exceptID 
 			}
 			continue
 		}
-		if err := s.mutator.AddOutbound(g.Tag, BuildAggregateGroupOutbound(g, tags)); err != nil {
+		if err := s.mutator.AddOutbound(g.Tag, BuildAggregateGroupOutbound(g, finalTags)); err != nil {
 			s.logWarn("subscription-group", g.ID, "stage outbound failed: "+err.Error())
 			continue
 		}
@@ -228,6 +278,7 @@ func (s *Service) resolveGroupTags(g AggregateGroup, overrides map[string][]Memb
 // общим батчем адаптера и не должен пересекаться с другими операциями.
 func (s *Service) reloadWithGroups(ctx context.Context) error {
 	s.stageGroups(nil)
+	s.stageOwnCascadeDependents(ctx)
 	return s.mutator.Reload(ctx)
 }
 
@@ -239,6 +290,69 @@ func (s *Service) validateGroupSubs(ids []string) error {
 		}
 	}
 	return nil
+}
+
+// validateGroupEgress проверяет взаимоисключаемость bindInterface/detour,
+// корректность интерфейса/целевого detour и отсутствие цикла с входящими подписками.
+func (s *Service) validateGroupEgress(ctx context.Context, gTag string, subIDs []string, bindIface, detour string) error {
+	if bindIface != "" && detour != "" {
+		return fmt.Errorf("%w: нельзя одновременно указать исходящий интерфейс и каскадный туннель (detour)", ErrInvalidInput)
+	}
+	if err := validateBindInterfaceOptional(ctx, s.bindValidator, bindIface); err != nil {
+		return fmt.Errorf("subscription group: %w", err)
+	}
+	if detour != "" {
+		for _, sid := range subIDs {
+			sub, err := s.store.Get(sid)
+			if err != nil {
+				continue
+			}
+			if sub.SelectorTag == detour || slices.Contains(sub.MemberTags, detour) {
+				return fmt.Errorf("%w: нельзя направить сводную группу через входящую в неё подписку %q", ErrInvalidInput, sub.Label)
+			}
+		}
+		var srcTags []string
+		if gTag != "" {
+			srcTags = []string{gTag}
+		}
+		if err := validateDetourOptional(ctx, s.detourValidator, srcTags, detour); err != nil {
+			return fmt.Errorf("subscription group: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) checkGroupGraphCycle(g AggregateGroup, memberTags []string) error {
+	if s.graphChecker == nil || !g.Enabled || len(memberTags) == 0 {
+		return nil
+	}
+	overrides := s.DesiredDetourOverrides()
+	filtered := make([]EdgeOverride, 0, len(overrides)+len(memberTags)+1)
+	clonePrefix := aggMemberClonePrefix(g)
+	for _, ov := range overrides {
+		if ov.Tag == g.Tag || strings.HasPrefix(ov.Tag, clonePrefix) {
+			continue
+		}
+		filtered = append(filtered, ov)
+	}
+	if d := strings.TrimSpace(g.Detour); d != "" {
+		clones := make([]string, 0, len(memberTags))
+		for _, mt := range memberTags {
+			ct := aggMemberCloneTag(g, mt)
+			clones = append(clones, ct)
+			filtered = append(filtered, EdgeOverride{Tag: ct, Targets: []string{d}})
+		}
+		filtered = append(filtered, EdgeOverride{Tag: g.Tag, Targets: clones})
+	} else if strings.TrimSpace(g.BindInterface) != "" {
+		clones := make([]string, 0, len(memberTags))
+		for _, mt := range memberTags {
+			clones = append(clones, aggMemberCloneTag(g, mt))
+		}
+		filtered = append(filtered, EdgeOverride{Tag: g.Tag, Targets: clones})
+	} else {
+		filtered = append(filtered, EdgeOverride{Tag: g.Tag, Targets: memberTags})
+	}
+	return s.graphChecker(filtered)
 }
 
 // CreateGroup создаёт сводную группу: валидация, alloc listen-port, alloc
@@ -264,6 +378,11 @@ func (s *Service) CreateGroup(ctx context.Context, in GroupCreateInput) (*Aggreg
 		return nil, fmt.Errorf("subscription: %w", err)
 	}
 	if err := s.validateGroupSubs(in.UseSubscriptionIDs); err != nil {
+		return nil, err
+	}
+	in.BindInterface = strings.TrimSpace(in.BindInterface)
+	in.Detour = strings.TrimSpace(in.Detour)
+	if err := s.validateGroupEgress(ctx, in.Tag, in.UseSubscriptionIDs, in.BindInterface, in.Detour); err != nil {
 		return nil, err
 	}
 	// Сериализуем с Create подписок: allocation сканирует без резервирования
@@ -370,6 +489,54 @@ func (s *Service) UpdateGroup(ctx context.Context, id string, patch GroupUpdateP
 			return nil, err
 		}
 	}
+	if patch.BindInterface != nil && patch.Detour != nil {
+		if strings.TrimSpace(*patch.BindInterface) != "" && strings.TrimSpace(*patch.Detour) != "" {
+			return nil, fmt.Errorf("%w: нельзя одновременно указать исходящий интерфейс и каскадный туннель (detour)", ErrInvalidInput)
+		}
+	}
+	if patch.Detour != nil && strings.TrimSpace(*patch.Detour) != "" && patch.BindInterface == nil {
+		empty := ""
+		patch.BindInterface = &empty
+	}
+	if patch.BindInterface != nil && strings.TrimSpace(*patch.BindInterface) != "" && patch.Detour == nil {
+		empty := ""
+		patch.Detour = &empty
+	}
+	effSubs := current.UseSubscriptionIDs
+	if patch.UseSubscriptionIDs != nil {
+		effSubs = *patch.UseSubscriptionIDs
+	}
+	effBind := current.BindInterface
+	if patch.BindInterface != nil {
+		b := strings.TrimSpace(*patch.BindInterface)
+		patch.BindInterface = &b
+		effBind = b
+	}
+	effDetour := current.Detour
+	if patch.Detour != nil {
+		d := strings.TrimSpace(*patch.Detour)
+		patch.Detour = &d
+		effDetour = d
+	}
+	if patch.BindInterface != nil || patch.Detour != nil || patch.UseSubscriptionIDs != nil {
+		if err := s.validateGroupEgress(ctx, current.Tag, effSubs, effBind, effDetour); err != nil {
+			return nil, err
+		}
+	}
+
+	rollbackPatch := GroupUpdatePatch{
+		Label:              &current.Label,
+		Mode:               &current.Mode,
+		URLTest:            current.URLTest,
+		UseSubscriptionIDs: &current.UseSubscriptionIDs,
+		DirectFirst:        &current.DirectFirst,
+		FilterInclude:      &current.FilterInclude,
+		FilterExclude:      &current.FilterExclude,
+		BindInterface:      &current.BindInterface,
+		Detour:             &current.Detour,
+		Enabled:            &current.Enabled,
+	}
+
 	// Label ProxyN группы — его description на роутере: в store он пишется
 	// только после того, как роутер его принял (F577, как у подписки).
 	var proxyLabel *string
@@ -380,8 +547,15 @@ func (s *Service) UpdateGroup(ctx context.Context, id string, patch GroupUpdateP
 	if err != nil {
 		return nil, err
 	}
+	if tags, tErr := s.resolveGroupTags(*g, nil); tErr == nil {
+		if cErr := s.checkGroupGraphCycle(*g, tags); cErr != nil {
+			_, _ = s.groups.Update(id, rollbackPatch)
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, cErr)
+		}
+	}
 	// Stage (пересборка групп) + Reload — одна txMu-секция (общий батч).
 	if err := s.withTx(func() error { return s.reloadWithGroups(ctx) }); err != nil {
+		_, _ = s.groups.Update(id, rollbackPatch)
 		return g, fmt.Errorf("subscription group: reload: %w", err)
 	}
 	if proxyLabel != nil {

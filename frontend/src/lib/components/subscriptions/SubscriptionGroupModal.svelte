@@ -11,6 +11,7 @@
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { resolveGroupPreview } from '$lib/utils/subscriptionGroupPreview';
+	import { EgressPicker } from '$lib/components/singbox';
 	import { Button, Modal } from '$lib/components/ui';
 
 	interface Props {
@@ -33,6 +34,8 @@
 	let selectedIds = $state<string[]>([]);
 	let filterInclude = $state('');
 	let filterExclude = $state('');
+	let bindInterface = $state('');
+	let detour = $state('');
 	let enabled = $state(true);
 	let saving = $state(false);
 	let error = $state('');
@@ -50,6 +53,8 @@
 		selectedIds = [...(group?.useSubscriptionIds ?? [])];
 		filterInclude = group?.filterInclude ?? '';
 		filterExclude = group?.filterExclude ?? '';
+		bindInterface = group?.bindInterface ?? '';
+		detour = group?.detour ?? '';
 		enabled = group?.enabled ?? true;
 		error = '';
 	});
@@ -94,6 +99,8 @@
 				directFirst: mode === 'fallback' && directFirst,
 				filterInclude: filterInclude.trim(),
 				filterExclude: filterExclude.trim(),
+				bindInterface: bindInterface.trim(),
+				detour: detour.trim(),
 				enabled,
 			};
 			if (group) {
@@ -290,6 +297,23 @@
 					<span class="preview-warn">{m.subscriptions_group_modal_warn_invalid()}</span>
 				{/if}
 			</div>
+		</div>
+
+		<div class="block">
+			<EgressPicker
+				id="group-egress-picker"
+				label={m.singbox_group_egress_title()}
+				hint={m.singbox_group_egress_hint()}
+				bind:bindInterface
+				bind:detour
+				excludeTag={group?.tag}
+				memberSubIds={selectedIds}
+			/>
+			{#if group?.cascadeDegraded && detour === (group.detour ?? '') && group.detour}
+				<div class="err">
+					{group.cascadeDegradedReason || m.singbox_cascade_degraded_default({ target: group.cascadeIface || group.detour })}
+				</div>
+			{/if}
 		</div>
 
 		{#if error}<div class="err">{error}</div>{/if}

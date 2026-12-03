@@ -92,4 +92,6 @@ type ServiceImpl struct {
 	// sysClassNet allows tests to redirect kernel-iface presence checks
 	// to a tempdir. Empty in production = "/sys/class/net".
 	sysClassNet string
+
+	onAfterSync func(context.Context) error
 }

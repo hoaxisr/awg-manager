@@ -25,6 +25,7 @@ type SingboxRouterHandler struct {
 	log               *logging.ScopedLogger
 	deviceProxyRefs   tunnelservice.DeviceProxyRefChecker
 	routerRefs        tunnelservice.RouterRefChecker
+	cascadeRefs       tunnelservice.CascadeRefChecker
 	onSettingsUpdated func(ctx context.Context, prev, next storage.SingboxRouterSettings)
 	// autolistRunning — «сателлит Autolist сейчас работает» (опционально):
 	// teardown объектов при работающем сателлите отвечают 409.
@@ -63,6 +64,12 @@ func (h *SingboxRouterHandler) SetOnSettingsUpdated(fn func(ctx context.Context,
 func (h *SingboxRouterHandler) SetOutboundRefCheckers(dp tunnelservice.DeviceProxyRefChecker, r tunnelservice.RouterRefChecker) {
 	h.deviceProxyRefs = dp
 	h.routerRefs = r
+}
+
+// SetCascadeRefChecker подключает проверку каскадных ссылок перед удалением
+// композитного outbound'а роутера.
+func (h *SingboxRouterHandler) SetCascadeRefChecker(c tunnelservice.CascadeRefChecker) {
+	h.cascadeRefs = c
 }
 
 // GetStatus returns the current sing-box router engine status.

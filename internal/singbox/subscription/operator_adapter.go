@@ -837,6 +837,9 @@ func (a *OperatorAdapter) flush() error {
 			}
 			return fmt.Errorf("%w: конфликт с пользовательским слотом 90-user.json: %s — правьте в редакторе конфигурации", ErrValidation, ve.Error())
 		}
+		if ve, ok := circularOutboundError(res); ok {
+			return fmt.Errorf("%w: %s", ErrValidation, ve.Message)
+		}
 		idx, ok := subscriptionsOutboundIndex(res)
 		if !ok {
 			// Not a sing-box index error. It may be a cross-slot
@@ -930,7 +933,7 @@ func (a *OperatorAdapter) flush() error {
 func (a *OperatorAdapter) drainStandaloneRejects(dropped *[]DropReason) error {
 	deadline := time.Now().Add(dropLoopBudget)
 	for iter := 0; iter < dropLoopMaxDrops; iter++ {
-		data, err := json.MarshalIndent(a.cfg, "", "  ")
+		data, err := marshalSlotForStandaloneCheck(a.cfg)
 		if err != nil {
 			return fmt.Errorf("subscription adapter: marshal slot: %w", err)
 		}
@@ -1073,6 +1076,57 @@ func (a *OperatorAdapter) RemoveProxy(ctx context.Context, idx int, desc string)
 		return fmt.Errorf("subscription adapter: ProxyRegistrar not configured")
 	}
 	return a.pm.RemoveProxy(ctx, idx, desc)
+}
+
+// circularOutboundError возвращает первую ошибку цикла outbound-зависимостей,
+// чтобы flush сразу отказал с понятной причиной и не крутил drop-цикл.
+func circularOutboundError(res orchestrator.ValidationResult) (orchestrator.ValidationError, bool) {
+	for _, e := range res.Errors {
+		if e.Kind == "circular-outbound" && e.Severity != orchestrator.SeverityWarning {
+			return e, true
+		}
+	}
+	return orchestrator.ValidationError{}, false
+}
+
+// marshalSlotForStandaloneCheck готовит буфер 13-subscriptions.json для
+// изолированной проверки CheckSlotAlone: внешние detour (на теги из 15-awg,
+// 10-tunnels, 16-awg3 и т.д.) временно подменяются на "direct" только в копии,
+// чтобы CheckSlotAlone не отбраковывал рабочие серверы из-за отсутствия чужих
+// слотов; сами реальные detour проверяются следом в CheckMerged.
+func marshalSlotForStandaloneCheck(cfg slotConfig) ([]byte, error) {
+	internal := make(map[string]bool, len(cfg.Outbounds)+3)
+	internal["direct"] = true
+	internal["block"] = true
+	internal["dns"] = true
+	for _, v := range cfg.Outbounds {
+		if ob, ok := v.(map[string]any); ok {
+			if t := outboundTag(ob); t != "" {
+				internal[t] = true
+			}
+		}
+	}
+	outCopy := make([]any, len(cfg.Outbounds))
+	for i, v := range cfg.Outbounds {
+		ob, ok := v.(map[string]any)
+		if !ok {
+			outCopy[i] = v
+			continue
+		}
+		d, _ := ob["detour"].(string)
+		if d == "" || internal[d] {
+			outCopy[i] = v
+			continue
+		}
+		cloned := make(map[string]any, len(ob))
+		for k, val := range ob {
+			cloned[k] = val
+		}
+		cloned["detour"] = "direct"
+		outCopy[i] = cloned
+	}
+	cfg.Outbounds = outCopy
+	return json.MarshalIndent(cfg, "", "  ")
 }
 
 // toAnyInt extracts an integer from json-decoded interface values (float64, int, int64).

@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"mime"
@@ -819,17 +818,7 @@ func (h *TunnelsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		var refErr service.ErrTunnelReferenced
 		if errors.As(err, &refErr) {
 			h.log.Info("delete", tunnelName, "Refused: "+refErr.Error())
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(TunnelReferencedResponse{
-				Error: "tunnel_referenced",
-				Details: TunnelReferencedDetails{
-					TunnelID:    refErr.TunnelID,
-					DeviceProxy: refErr.DeviceProxy,
-					RouterRules: refErr.RouterRules,
-					RouterOther: refErr.RouterOther,
-				},
-			})
+			WriteTunnelReferenced(w, refErr)
 			return
 		}
 		if errors.Is(err, tunnel.ErrOperationInProgress) {

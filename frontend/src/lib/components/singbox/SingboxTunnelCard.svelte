@@ -25,6 +25,7 @@
 	import { formatBitRate, formatBytes } from '$lib/utils/format';
 	import { getTrafficRates, subscribeTraffic, loadHistory } from '$lib/stores/traffic';
 	import { singboxDelayFromHistory } from '$lib/utils/singboxDelay';
+	import { formatEgressBadge } from '$lib/utils/egress';
 	import type { SingboxLayoutMode } from '$lib/constants/singboxLayout';
 	import { Eye, EyeOff } from 'lucide-svelte';
 	import TunnelDiagnosticsModal from '$lib/components/testing/TunnelDiagnosticsModal.svelte';
@@ -230,6 +231,15 @@
 					<span class="badge b-tls">TLS</span>
 				{/if}
 				<span class="badge b-transport">{tunnel.transport.toUpperCase()}</span>
+				{#if formatEgressBadge(tunnel.bindInterface, tunnel.detour, tunnel.cascadeDegraded, tunnel.cascadeIface)}
+					<span
+						class="badge b-egress"
+						class:b-degraded={tunnel.cascadeDegraded}
+						title={tunnel.cascadeDegraded ? (tunnel.cascadeDegradedReason || m.singbox_cascade_degraded_default({ target: tunnel.cascadeIface || tunnel.detour || '' })) : undefined}
+					>
+						{formatEgressBadge(tunnel.bindInterface, tunnel.detour, tunnel.cascadeDegraded, tunnel.cascadeIface)}
+					</span>
+				{/if}
 			</div>
 		</td>
 		<td class="list-cell list-cell-run tunnel-list-cell tunnel-list-cell--run">
@@ -295,6 +305,15 @@
 					<span class="badge b-tls">TLS</span>
 				{/if}
 				<span class="badge b-transport">{tunnel.transport.toUpperCase()}</span>
+				{#if formatEgressBadge(tunnel.bindInterface, tunnel.detour, tunnel.cascadeDegraded, tunnel.cascadeIface)}
+					<span
+						class="badge b-egress"
+						class:b-degraded={tunnel.cascadeDegraded}
+						title={tunnel.cascadeDegraded ? (tunnel.cascadeDegradedReason || m.singbox_cascade_degraded_default({ target: tunnel.cascadeIface || tunnel.detour || '' })) : undefined}
+					>
+						{formatEgressBadge(tunnel.bindInterface, tunnel.detour, tunnel.cascadeDegraded, tunnel.cascadeIface)}
+					</span>
+				{/if}
 			</div>
 		</div>
 		<div class="dense-toolbar">
@@ -433,6 +452,15 @@
 			<span class="badge b-tls">TLS</span>
 		{/if}
 		<span class="badge b-transport">{tunnel.transport.toUpperCase()}</span>
+		{#if formatEgressBadge(tunnel.bindInterface, tunnel.detour, tunnel.cascadeDegraded, tunnel.cascadeIface)}
+			<span
+				class="badge b-egress"
+				class:b-degraded={tunnel.cascadeDegraded}
+				title={tunnel.cascadeDegraded ? (tunnel.cascadeDegradedReason || m.singbox_cascade_degraded_default({ target: tunnel.cascadeIface || tunnel.detour || '' })) : undefined}
+			>
+				{formatEgressBadge(tunnel.bindInterface, tunnel.detour, tunnel.cascadeDegraded, tunnel.cascadeIface)}
+			</span>
+		{/if}
 	</div>
 	</div>
 
@@ -906,6 +934,8 @@
 	.b-reality { background: rgba(236, 72, 153, 0.15); color: #f472b6; }
 	.b-tls { background: rgba(139, 92, 246, 0.15); color: #a78bfa; }
 	.b-transport { background: rgba(100, 100, 100, 0.3); color: var(--text-muted); }
+	.b-egress { background: rgba(56, 189, 248, 0.14); color: #38bdf8; }
+	.b-egress.b-degraded { background: rgba(245, 158, 11, 0.16); color: #f59e0b; }
 
 	.row {
 		display: flex;

@@ -612,7 +612,13 @@ func (a *app) setupRouter() {
 	})
 	a.srv.SetBypassSetHandler(api.NewBypassSetHandler(routerSvc, a.loggingService))
 
-	a.singboxOp.SetOutboundReferenceRenamer(routerSvc)
+	cascadeRefs := &cascadeRefChecker{sub: a.subSvc, op: a.singboxOp}
+	cascadeVal := &cascadeDetourValidator{app: a}
+	a.singboxOp.SetOutboundReferenceRenamer(&cascadeOutboundRenamer{
+		router:   routerSvc,
+		sub:      a.subSvc,
+		tagInUse: a.cascadeTagInUse,
+	})
 	a.singboxOp.SetBeforeStop(routerSvc.DetachCloudOutput)
 	a.singboxOp.SetAfterStop(routerSvc.ParkIfManuallyStopped)
 	// Планировщик роутера создаётся ниже; к первому запуску по кнопке он есть.
@@ -624,8 +630,27 @@ func (a *app) setupRouter() {
 	a.tunnelService.SetAWGSyncer(a.awgoutboundsSvc)
 	a.tunnelService.SetDeviceProxyRefChecker(a.deviceProxySvc)
 	a.tunnelService.SetRouterRefChecker(routerSvc)
+	a.tunnelService.SetCascadeRefChecker(cascadeRefs)
 	a.singboxHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc)
+	a.singboxHandler.SetCascadeRefChecker(cascadeRefs)
 	a.singboxHandler.SetBindValidator(subscriptionBindValidator{adapter: bindableAdapter}.ValidateBindInterface)
+	a.singboxHandler.SetEgressOptionsProvider(a.listEgressOptions)
+	a.singboxHandler.SetCascadeIfaceResolver(a.resolveDetourIface)
+	a.subSvc.SetDetourValidator(cascadeVal)
+	a.subSvc.SetOutboundAvailability(a.cascadeOutboundAvailable)
+	a.subSvc.SetGraphChecker(func(overrides []subscription.EdgeOverride) error {
+		return a.checkCascadeGraph(overrides)
+	})
+	a.singboxOp.SetCascadeValidator(func(ctx context.Context, tag, detour string) error {
+		return cascadeVal.ValidateDetour(ctx, []string{tag}, detour)
+	})
+	a.singboxOp.SetCascadeAvailability(a.cascadeOutboundAvailable)
+	if a.awgoutboundsSvc != nil {
+		a.awgoutboundsSvc.SetOnAfterSync(a.reconcileCascadeDetours)
+	}
+	if err := a.reconcileCascadeDetours(context.Background()); err != nil {
+		a.bootLog.Warn("cascade-reconcile", "", err.Error())
+	}
 	a.deviceProxySvc.SetRouterOutbounds(&deviceproxyRouterOutboundsAdapter{src: routerSvc, foreign: a.settingsStore.GetForeignInterfaces})
 	// Initial reconcile on boot — idempotent, brings config.json in sync
 	// with storage + current tunnel set. Runs strictly AFTER
@@ -669,6 +694,7 @@ func (a *app) setupRouter() {
 
 	singboxRouterHandler := api.NewSingboxRouterHandler(routerSvc, a.loggingService)
 	singboxRouterHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc)
+	singboxRouterHandler.SetCascadeRefChecker(cascadeRefs)
 	singboxRouterHandler.SetEventBus(a.eventBus)
 	if a.autolistService != nil {
 		// Teardown объектов Autolist запрещён, пока сателлит отвечает: он
@@ -703,6 +729,7 @@ func (a *app) setupRouter() {
 	// Same merged catalog the rule-editor dropdown uses — lets import/rename
 	// reject a tag already taken by any outbound early with a clear message.
 	awg3Handler.SetOutboundTagLister(mergedAWGOutbounds)
+	awg3Handler.SetCascadeRefChecker(cascadeRefs.HasAny)
 	a.srv.SetAwg3Handler(awg3Handler)
 	a.srv.SetSingboxConfigHandler(api.NewSingboxConfigHandler(a.sbOrch.ConfigDir))
 	// Эксперт-редактор конфигурации: обзор слотов config.d + draft-пайплайн
@@ -757,6 +784,8 @@ func (a *app) setupRouter() {
 	subHandler.SetTunnelCreator(a.singboxOp)
 	subHandler.SetNDMSProxyToggler(a.settingsStore)
 	subHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc)
+	subHandler.SetCascadeRefChecker(cascadeRefs)
+	subHandler.SetCascadeIfaceResolver(a.resolveDetourIface)
 	// Прокси для устройств вписывает группы подписок сам и пересобирается, его
 	// слот не в счёт.
 	subHandler.SetLeftoverRefs(func(tags []string) []string {

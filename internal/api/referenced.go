@@ -15,10 +15,12 @@ func WriteTunnelReferenced(w http.ResponseWriter, err tunnelservice.ErrTunnelRef
 	_ = json.NewEncoder(w).Encode(TunnelReferencedResponse{
 		Error: "tunnel_referenced",
 		Details: TunnelReferencedDetails{
-			TunnelID:    err.TunnelID,
-			DeviceProxy: err.DeviceProxy,
-			RouterRules: err.RouterRules,
-			RouterOther: err.RouterOther,
+			TunnelID:       err.TunnelID,
+			DeviceProxy:    err.DeviceProxy,
+			RouterRules:    err.RouterRules,
+			RouterOther:    err.RouterOther,
+			Subscriptions:  err.Subscriptions,
+			SingboxTunnels: err.SingboxTunnels,
 		},
 	})
 }

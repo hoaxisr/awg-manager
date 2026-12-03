@@ -1055,6 +1055,7 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 		mux.HandleFunc("/api/singbox/tunnels/get", h.guarded(s.singboxHandler.GetTunnel))
 		mux.HandleFunc("/api/singbox/tunnels/rename", h.guarded(s.singboxHandler.RenameTunnel))
 		mux.HandleFunc("/api/singbox/tunnels/share-link", h.guarded(s.singboxHandler.ExportShareLink))
+		mux.HandleFunc("/api/singbox/egress-options", h.guarded(s.singboxHandler.EgressOptions))
 		mux.HandleFunc("/api/singbox/tunnels", h.guarded(func(w http.ResponseWriter, r *http.Request) {
 			switch r.Method {
 			case http.MethodGet:
@@ -1456,11 +1457,13 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 	var subsForMcp localdeps.SubscriptionService
 	var deviceProxyRefs tunnelservice.DeviceProxyRefChecker
 	var routerRefs tunnelservice.RouterRefChecker
+	var cascadeRefs tunnelservice.CascadeRefChecker
 	if s.subscriptionHandler != nil {
 		if svc := s.subscriptionHandler.Service(); svc != nil {
 			subsForMcp = svc
 		}
 		deviceProxyRefs, routerRefs = s.subscriptionHandler.OutboundRefCheckers()
+		cascadeRefs = s.subscriptionHandler.CascadeRefChecker()
 	}
 	var clashForMcp localdeps.ClashState
 	if s.singboxOp != nil {
@@ -1528,6 +1531,7 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		Subscriptions:   subsForMcp,
 		DeviceProxyRefs: deviceProxyRefs,
 		RouterRefs:      routerRefs,
+		CascadeRefs:     cascadeRefs,
 		Clash:           clashForMcp,
 		SystemInfo:      h.systemHandler.InfoData,
 		FIRC:            fircRuntime,

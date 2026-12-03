@@ -6,6 +6,8 @@
 	import type { Subscription, SubscriptionGroup } from '$lib/types';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { formatEgressBadge } from '$lib/utils/egress';
+	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { Button, Modal } from '$lib/components/ui';
 	import { Pencil, Trash2 } from 'lucide-svelte';
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
@@ -65,6 +67,7 @@
 
 	async function confirmDelete(): Promise<void> {
 		if (!pendingDelete || deleting) return;
+		const targetLabel = pendingDelete.label;
 		deleting = true;
 		try {
 			await api.deleteSubscriptionGroup(pendingDelete.id);
@@ -72,7 +75,11 @@
 			pendingDelete = null;
 			await load();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.subscriptions_groups_delete_failed());
+			if (showOutboundReferencedError(e, targetLabel, m.subscriptions_groups_entity_label())) {
+				pendingDelete = null;
+			} else {
+				notifications.error(e instanceof Error ? e.message : m.subscriptions_groups_delete_failed());
+			}
 		} finally {
 			deleting = false;
 		}
@@ -105,11 +112,20 @@
 		{#if groups.length > 0}
 			<div class="groups-grid">
 				{#each groups as g (g.id)}
+					{@const egressText = formatEgressBadge(g.bindInterface, g.detour, g.cascadeDegraded, g.cascadeIface)}
 					<div class="group-card" class:off={!g.enabled}>
 						<div class="group-main">
 							<div class="group-title-row">
 								<span class="group-title">{g.label}</span>
 								{#if !g.enabled}<span class="group-off-badge">{m.subscriptions_groups_off()}</span>{/if}
+								{#if egressText}
+									<span
+										class="group-off-badge"
+										title={g.cascadeDegraded ? (g.cascadeDegradedReason || m.singbox_cascade_degraded_default({ target: g.cascadeIface || g.detour || '' })) : undefined}
+									>
+										{egressText}
+									</span>
+								{/if}
 							</div>
 							<div class="group-meta">
 								{m.subscriptions_groups_meta({

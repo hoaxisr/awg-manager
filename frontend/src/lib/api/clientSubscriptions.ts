@@ -204,10 +204,16 @@ export class SubscriptionsClient extends SbRouterClient {
 	}
 
 	async deleteSubscriptionGroup(id: string): Promise<void> {
-		await this.request(`/singbox/subscriptions/groups/delete`, {
-			method: 'POST',
-			body: JSON.stringify({ id }),
-		});
+		try {
+			await this.request(`/singbox/subscriptions/groups/delete`, {
+				method: 'POST',
+				body: JSON.stringify({ id }),
+			});
+		} catch (e) {
+			const body = (e as { body?: { error?: unknown } }).body;
+			if (body?.error === 'tunnel_referenced') this.throwTunnelReferencedFrom409(body, id);
+			throw e;
+		}
 	}
 
 	// Happ RSA keys configuration

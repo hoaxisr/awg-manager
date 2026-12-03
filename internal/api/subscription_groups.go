@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/response"
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
+	tunnelservice "github.com/hoaxisr/awg-manager/internal/tunnel/service"
 )
 
 // SubscriptionGroupMemberDTO — превью одного разрешённого члена группы
@@ -19,21 +21,26 @@ type SubscriptionGroupMemberDTO struct {
 // SubscriptionGroupDTO mirrors subscription.AggregateGroup for OpenAPI exposure.
 // MemberCount / Members — серверное разрешение состава на момент запроса.
 type SubscriptionGroupDTO struct {
-	ID                 string                       `json:"id" example:"a1b2c3d4e5f60718293a4b5c"`
-	Label              string                       `json:"label" example:"Все европейские"`
-	Tag                string                       `json:"tag" example:"agg-a1b2c3d4"`
-	InboundTag         string                       `json:"inboundTag" example:"agg-a1b2c3d4-in"`
-	ListenPort         int                          `json:"listenPort" example:"11002"`
-	ProxyIndex         int                          `json:"proxyIndex" example:"2" description:"NDMS ProxyN группы. -1 когда прокси не выделен ИЛИ глобальный тумблер NDMS Proxy выключен (гейтится как у подписок)."`
-	Mode               string                       `json:"mode" example:"urltest"`
-	URLTest            *SubscriptionURLTestDTO      `json:"urlTest,omitempty"`
-	UseSubscriptionIDs []string                     `json:"useSubscriptionIds"`
-	DirectFirst        bool                         `json:"directFirst,omitempty"`
-	FilterInclude      string                       `json:"filterInclude,omitempty" example:"(?i)(DE|NL)"`
-	FilterExclude      string                       `json:"filterExclude,omitempty" example:"(?i)(RU|Russia)"`
-	Enabled            bool                         `json:"enabled" example:"true"`
-	MemberCount        int                          `json:"memberCount" example:"12"`
-	Members            []SubscriptionGroupMemberDTO `json:"members"`
+	ID                    string                       `json:"id" example:"a1b2c3d4e5f60718293a4b5c"`
+	Label                 string                       `json:"label" example:"Все европейские"`
+	Tag                   string                       `json:"tag" example:"agg-a1b2c3d4"`
+	InboundTag            string                       `json:"inboundTag" example:"agg-a1b2c3d4-in"`
+	ListenPort            int                          `json:"listenPort" example:"11002"`
+	ProxyIndex            int                          `json:"proxyIndex" example:"2" description:"NDMS ProxyN группы. -1 когда прокси не выделен ИЛИ глобальный тумблер NDMS Proxy выключен (гейтится как у подписок)."`
+	Mode                  string                       `json:"mode" example:"urltest"`
+	URLTest               *SubscriptionURLTestDTO      `json:"urlTest,omitempty"`
+	UseSubscriptionIDs    []string                     `json:"useSubscriptionIds"`
+	DirectFirst           bool                         `json:"directFirst,omitempty"`
+	FilterInclude         string                       `json:"filterInclude,omitempty" example:"(?i)(DE|NL)"`
+	FilterExclude         string                       `json:"filterExclude,omitempty" example:"(?i)(RU|Russia)"`
+	BindInterface         string                       `json:"bindInterface,omitempty" example:"eth3"`
+	Detour                string                       `json:"detour,omitempty" example:"awg-vpn1"`
+	CascadeIface          string                       `json:"cascadeIface,omitempty" example:"nwg7"`
+	CascadeDegraded       bool                         `json:"cascadeDegraded,omitempty"`
+	CascadeDegradedReason string                       `json:"cascadeDegradedReason,omitempty"`
+	Enabled               bool                         `json:"enabled" example:"true"`
+	MemberCount           int                          `json:"memberCount" example:"12"`
+	Members               []SubscriptionGroupMemberDTO `json:"members"`
 }
 
 // SubscriptionGroupListResponse is the envelope for GET /api/singbox/subscriptions/groups.
@@ -59,6 +66,8 @@ type CreateSubscriptionGroupRequest struct {
 	DirectFirst        bool                    `json:"directFirst,omitempty"`
 	FilterInclude      string                  `json:"filterInclude,omitempty"`
 	FilterExclude      string                  `json:"filterExclude,omitempty"`
+	BindInterface      string                  `json:"bindInterface,omitempty" example:"eth3"`
+	Detour             string                  `json:"detour,omitempty" example:"awg-vpn1"`
 	Enabled            bool                    `json:"enabled" example:"true"`
 }
 
@@ -72,6 +81,8 @@ type UpdateSubscriptionGroupRequest struct {
 	DirectFirst        *bool                   `json:"directFirst,omitempty"`
 	FilterInclude      *string                 `json:"filterInclude,omitempty"`
 	FilterExclude      *string                 `json:"filterExclude,omitempty"`
+	BindInterface      *string                 `json:"bindInterface,omitempty" example:"eth3"`
+	Detour             *string                 `json:"detour,omitempty" example:"awg-vpn1"`
 	Enabled            *bool                   `json:"enabled,omitempty"`
 }
 
@@ -98,7 +109,7 @@ func parseGroupMode(s string) (subscription.SubscriptionMode, error) {
 // toSubscriptionGroupDTO конвертирует доменную группу в API-представление.
 // resolved — серверное разрешение состава (nil при битом фильтре из
 // руками отредактированного store — тогда memberCount=0).
-func (h *SubscriptionHandler) toSubscriptionGroupDTO(g subscription.AggregateGroup) SubscriptionGroupDTO {
+func (h *SubscriptionHandler) toSubscriptionGroupDTO(ctx context.Context, g subscription.AggregateGroup) SubscriptionGroupDTO {
 	resolved, err := h.svc.ResolveGroupMembers(g)
 	if err != nil {
 		resolved = nil
@@ -124,22 +135,36 @@ func (h *SubscriptionHandler) toSubscriptionGroupDTO(g subscription.AggregateGro
 	if useIDs == nil {
 		useIDs = []string{}
 	}
+	degraded := false
+	degradedReason := ""
+	cascadeIface := ""
+	if h.svc != nil && g.Detour != "" {
+		degraded, degradedReason = h.svc.GroupEgressStatus(ctx, g)
+	}
+	if g.Detour != "" && h.cascadeIface != nil {
+		cascadeIface = h.cascadeIface(ctx, g.Detour)
+	}
 	return SubscriptionGroupDTO{
-		ID:                 g.ID,
-		Label:              g.Label,
-		Tag:                g.Tag,
-		InboundTag:         g.InboundTag,
-		ListenPort:         int(g.ListenPort),
-		ProxyIndex:         proxyIdx,
-		Mode:               string(g.EffectiveMode()),
-		URLTest:            urltest,
-		UseSubscriptionIDs: useIDs,
-		DirectFirst:        g.DirectFirst,
-		FilterInclude:      g.FilterInclude,
-		FilterExclude:      g.FilterExclude,
-		Enabled:            g.Enabled,
-		MemberCount:        len(members),
-		Members:            members,
+		ID:                    g.ID,
+		Label:                 g.Label,
+		Tag:                   g.Tag,
+		InboundTag:            g.InboundTag,
+		ListenPort:            int(g.ListenPort),
+		ProxyIndex:            proxyIdx,
+		Mode:                  string(g.EffectiveMode()),
+		URLTest:               urltest,
+		UseSubscriptionIDs:    useIDs,
+		DirectFirst:           g.DirectFirst,
+		FilterInclude:         g.FilterInclude,
+		FilterExclude:         g.FilterExclude,
+		BindInterface:         g.BindInterface,
+		Detour:                g.Detour,
+		CascadeIface:          cascadeIface,
+		CascadeDegraded:       degraded,
+		CascadeDegradedReason: degradedReason,
+		Enabled:               g.Enabled,
+		MemberCount:           len(members),
+		Members:               members,
 	}
 }
 
@@ -149,6 +174,8 @@ func (h *SubscriptionHandler) respondGroupServiceError(w http.ResponseWriter, ac
 	// См. respondServiceError: клиентские 4xx — Debug, внутренние — Warn.
 	var filterErr *subscription.FilterError
 	isInternal := !errors.As(err, &filterErr) &&
+		!errors.Is(err, subscription.ErrInvalidInput) &&
+		!errors.Is(err, subscription.ErrDetourNotSelectable) &&
 		!errors.Is(err, subscription.ErrGroupSubscriptionNotFound) &&
 		!errors.Is(err, subscription.ErrValidation) &&
 		!errors.Is(err, subscription.ErrGroupNotFound)
@@ -160,6 +187,8 @@ func (h *SubscriptionHandler) respondGroupServiceError(w http.ResponseWriter, ac
 	switch {
 	case errors.As(err, &filterErr):
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_FILTER")
+	case errors.Is(err, subscription.ErrInvalidInput), errors.Is(err, subscription.ErrDetourNotSelectable):
+		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_INPUT")
 	case errors.Is(err, subscription.ErrGroupSubscriptionNotFound):
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "GROUP_SUBSCRIPTION_NOT_FOUND")
 	case errors.Is(err, subscription.ErrValidation):
@@ -187,7 +216,7 @@ func (h *SubscriptionHandler) ListGroups(w http.ResponseWriter, r *http.Request)
 	}
 	all := []SubscriptionGroupDTO{}
 	for _, g := range h.svc.ListGroups() {
-		all = append(all, h.toSubscriptionGroupDTO(g))
+		all = append(all, h.toSubscriptionGroupDTO(r.Context(), g))
 	}
 	response.Success(w, all)
 }
@@ -233,6 +262,8 @@ func (h *SubscriptionHandler) CreateGroup(w http.ResponseWriter, r *http.Request
 		DirectFirst:        req.DirectFirst,
 		FilterInclude:      req.FilterInclude,
 		FilterExclude:      req.FilterExclude,
+		BindInterface:      req.BindInterface,
+		Detour:             req.Detour,
 		Enabled:            req.Enabled,
 	})
 	if err != nil {
@@ -240,7 +271,7 @@ func (h *SubscriptionHandler) CreateGroup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.log.Info("subscription-group-create", g.Label, "Subscription group created: "+g.Label)
-	response.Success(w, h.toSubscriptionGroupDTO(*g))
+	response.Success(w, h.toSubscriptionGroupDTO(r.Context(), *g))
 }
 
 // UpdateGroup handles PUT /api/singbox/subscriptions/groups/update?id=
@@ -278,6 +309,8 @@ func (h *SubscriptionHandler) UpdateGroup(w http.ResponseWriter, r *http.Request
 		DirectFirst:        req.DirectFirst,
 		FilterInclude:      req.FilterInclude,
 		FilterExclude:      req.FilterExclude,
+		BindInterface:      req.BindInterface,
+		Detour:             req.Detour,
 		Enabled:            req.Enabled,
 	}
 	if req.Mode != nil {
@@ -297,7 +330,7 @@ func (h *SubscriptionHandler) UpdateGroup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.log.Info("subscription-group-update", g.Label, "Subscription group updated: "+g.Label)
-	response.Success(w, h.toSubscriptionGroupDTO(*g))
+	response.Success(w, h.toSubscriptionGroupDTO(r.Context(), *g))
 }
 
 // DeleteGroup handles POST /api/singbox/subscriptions/groups/delete
@@ -311,6 +344,7 @@ func (h *SubscriptionHandler) UpdateGroup(w http.ResponseWriter, r *http.Request
 //	@Success		200	{object}	APIEnvelope
 //	@Failure		400	{object}	APIErrorEnvelope
 //	@Failure		404	{object}	APIErrorEnvelope
+//	@Failure		409	{object}	TunnelReferencedResponse
 //	@Failure		500	{object}	APIErrorEnvelope
 //	@Router			/singbox/subscriptions/groups/delete [post]
 func (h *SubscriptionHandler) DeleteGroup(w http.ResponseWriter, r *http.Request) {
@@ -328,8 +362,20 @@ func (h *SubscriptionHandler) DeleteGroup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	label := req.ID
-	if g, err := h.svc.GetGroup(req.ID); err == nil && g.Label != "" {
-		label = g.Label
+	if g, err := h.svc.GetGroup(req.ID); err == nil {
+		if g.Label != "" {
+			label = g.Label
+		}
+		if g.Tag != "" {
+			if refErr := tunnelservice.CheckOutboundTagReferences(g.Tag, g.Tag, h.deviceProxyRefs, h.routerRefs, h.cascadeRefs); refErr != nil {
+				var trErr tunnelservice.ErrTunnelReferenced
+				if errors.As(refErr, &trErr) {
+					h.log.Info("subscription-group-delete", req.ID, "Refused: "+trErr.Error())
+					WriteTunnelReferenced(w, trErr)
+					return
+				}
+			}
+		}
 	}
 	if err := h.svc.DeleteGroup(r.Context(), req.ID); err != nil {
 		h.respondGroupServiceError(w, "subscription-group-delete", err)

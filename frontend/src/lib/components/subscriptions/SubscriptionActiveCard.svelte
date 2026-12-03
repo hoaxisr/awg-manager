@@ -28,6 +28,7 @@
     import { notifications } from '$lib/stores/notifications';
     import type { Subscription, SubscriptionMember } from '$lib/types';
     import { formatBitRate, formatBytes, formatRelativeTime } from '$lib/utils/format';
+    import { formatEgressBadge } from '$lib/utils/egress';
     import { isCardNestedInteraction } from '$lib/utils/cardClick';
     import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
     import SubscriptionMemberPicker from './SubscriptionMemberPicker.svelte';
@@ -391,6 +392,15 @@
                     <span class="badge tls">TLS</span>
                 {/if}
                 <span class="badge mode">{modeLabel}</span>
+                {#if formatEgressBadge(subscription.bindInterface, subscription.detour, subscription.cascadeDegraded, subscription.cascadeIface)}
+                    <span
+                        class="badge egress"
+                        class:degraded={subscription.cascadeDegraded}
+                        title={subscription.cascadeDegraded ? (subscription.cascadeDegradedReason || m.singbox_cascade_degraded_default({ target: subscription.cascadeIface || subscription.detour || '' })) : undefined}
+                    >
+                        {formatEgressBadge(subscription.bindInterface, subscription.detour, subscription.cascadeDegraded, subscription.cascadeIface)}
+                    </span>
+                {/if}
             </div>
         </div>
         <div class="dense-toolbar">
@@ -577,6 +587,15 @@
             <span class="badge reality">Reality</span>
         {:else if activeMember.security === 'tls'}
             <span class="badge tls">TLS</span>
+        {/if}
+        {#if formatEgressBadge(subscription.bindInterface, subscription.detour, subscription.cascadeDegraded, subscription.cascadeIface)}
+            <span
+                class="badge egress"
+                class:degraded={subscription.cascadeDegraded}
+                title={subscription.cascadeDegraded ? (subscription.cascadeDegradedReason || m.singbox_cascade_degraded_default({ target: subscription.cascadeIface || subscription.detour || '' })) : undefined}
+            >
+                {formatEgressBadge(subscription.bindInterface, subscription.detour, subscription.cascadeDegraded, subscription.cascadeIface)}
+            </span>
         {/if}
     </div>
     </div>
@@ -1124,6 +1143,8 @@
     .badge.transport{ background: var(--color-bg-tertiary); color: var(--color-text-muted); }
     .badge.tls      { background: rgba(63,185,80,0.15); color: #3fb950; }
     .badge.reality  { background: rgba(210,153,34,0.15); color: #d29922; }
+    .badge.egress   { background: rgba(56, 189, 248, 0.14); color: #38bdf8; }
+    .badge.egress.degraded { background: rgba(245, 158, 11, 0.16); color: #f59e0b; }
     .server-section {
         padding-top: 8px;
         border-top: 1px dashed var(--color-border);

@@ -7,6 +7,8 @@ import type {
 	DeviceProxyInstance,
 	DeviceProxyOutbound,
 	DeviceProxyRuntime,
+	EgressOptionsData,
+	EgressOptionsQuery,
 	IPResult,
 	SingboxConfigPreview,
 	SingboxImportResponse,
@@ -172,6 +174,17 @@ export class SingboxClient extends RoutingClient {
 
 	async singboxListTunnels(): Promise<SingboxTunnel[]> {
 		return this.request('/singbox/tunnels');
+	}
+
+	async singboxGetEgressOptions(query: EgressOptionsQuery = {}): Promise<EgressOptionsData> {
+		const params = new URLSearchParams();
+		if (query.exclude) params.set('exclude', query.exclude);
+		if (query.excludeSub) params.set('excludeSub', query.excludeSub);
+		if (query.memberSubIds !== undefined) {
+			params.set('memberSubIds', query.memberSubIds.join(','));
+		}
+		const qs = params.toString();
+		return this.request<EgressOptionsData>(`/singbox/egress-options${qs ? `?${qs}` : ''}`);
 	}
 
 	async singboxImportLinks(links: string): Promise<SingboxImportResponse> {

@@ -107,6 +107,9 @@ type Subscription struct {
 	URLTest          *URLTestConfig         `json:"urlTest,omitempty"` // populated when Mode == ModeURLTest
 	// BindInterface — kernel iface for dialing all member outbounds (modem/WAN/Wi‑Fi).
 	BindInterface string `json:"bindInterface,omitempty"`
+	// Detour — upstream outbound tag inside sing-box (AWG / tunnel / another subscription).
+	// Mutually exclusive with BindInterface.
+	Detour string `json:"detour,omitempty"`
 	// UplinkBinding is a strict AWGM-managed egress snapshot. Every refresh
 	// materializes new members with the same WAN and bound endpoint DNS.
 	UplinkBinding *uplink.Binding `json:"uplinkBinding,omitempty"`
@@ -184,6 +187,7 @@ type CreateInput struct {
 	FilterInclude string           // regex-фильтр «включать только» (валидируется в Service.Create)
 	FilterExclude string           // regex-фильтр «исключать» (валидируется в Service.Create)
 	BindInterface string           // egress kernel iface for all members; "" = default route
+	Detour        string           // egress outbound tag inside sing-box; mutually exclusive with BindInterface
 	MLKEMOff      bool             // выключить X25519MLKEM768 у Reality-членов
 }
 
@@ -201,6 +205,7 @@ type UpdatePatch struct {
 	FilterInclude *string        // regex-фильтр «включать только»; "" = снять фильтр
 	FilterExclude *string        // regex-фильтр «исключать»; "" = снять фильтр
 	BindInterface *string        // egress kernel iface; "" clears bind
+	Detour        *string        // egress outbound tag; "" clears detour
 	MLKEMOff      *bool          // выключить X25519MLKEM768 у Reality-членов
 }
 

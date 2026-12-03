@@ -39,6 +39,8 @@ type SubscriptionHandler struct {
 	leftoverRefs    func(tags []string) []string
 	deviceProxyRefs tunnelservice.DeviceProxyRefChecker
 	routerRefs      tunnelservice.RouterRefChecker
+	cascadeRefs     tunnelservice.CascadeRefChecker
+	cascadeIface    func(ctx context.Context, detour string) string
 	// settings reads the global "create NDMS Proxy for sing-box" flag.
 	// When false, response DTOs surface proxyIndex=-1 so subscription
 	// cards hide t2sN/ProxyN labels and disable speedtest — the NDMS
@@ -88,6 +90,23 @@ func (h *SubscriptionHandler) SetOutboundRefCheckers(dp tunnelservice.DeviceProx
 	h.routerRefs = r
 }
 
+// SetCascadeRefChecker подключает проверку каскадных ссылок (detour из подписок
+// и одиночных туннелей) перед удалением подписки или сводной группы.
+func (h *SubscriptionHandler) SetCascadeRefChecker(c tunnelservice.CascadeRefChecker) {
+	h.cascadeRefs = c
+}
+
+// SetCascadeIfaceResolver подключает определение реального имени интерфейса
+// (nwg7, t2s8 и т.п.) для выбранной каскадной цели detour.
+func (h *SubscriptionHandler) SetCascadeIfaceResolver(fn func(ctx context.Context, detour string) string) {
+	h.cascadeIface = fn
+}
+
+// CascadeRefChecker возвращает проверку каскадных ссылок (для MCP).
+func (h *SubscriptionHandler) CascadeRefChecker() tunnelservice.CascadeRefChecker {
+	return h.cascadeRefs
+}
+
 // OutboundRefCheckers returns the guards SetOutboundRefCheckers wired, for
 // MCP to refuse the same deletions.
 func (h *SubscriptionHandler) OutboundRefCheckers() (tunnelservice.DeviceProxyRefChecker, tunnelservice.RouterRefChecker) {
@@ -130,7 +149,7 @@ func subscriptionErrorStatus(err error) (int, string) {
 	switch {
 	case errors.As(err, &filterErr):
 		return http.StatusBadRequest, "INVALID_FILTER"
-	case errors.Is(err, subscription.ErrInvalidInput):
+	case errors.Is(err, subscription.ErrInvalidInput), errors.Is(err, subscription.ErrDetourNotSelectable):
 		return http.StatusBadRequest, "INVALID_INPUT"
 	case errors.Is(err, subscription.ErrValidation):
 		return http.StatusUnprocessableEntity, "VALIDATION_FAILED"
@@ -149,6 +168,19 @@ func subscriptionErrorStatus(err error) (int, string) {
 	}
 }
 
+func (h *SubscriptionHandler) toSubscriptionDTO(ctx context.Context, s subscription.Subscription) SubscriptionDTO {
+	dto := toSubscriptionDTO(s, h.ndmsProxyEnabled())
+	if dto.Detour != "" {
+		if h.svc != nil {
+			dto.CascadeDegraded, dto.CascadeDegradedReason = h.svc.EgressStatus(ctx, s)
+		}
+		if h.cascadeIface != nil {
+			dto.CascadeIface = h.cascadeIface(ctx, dto.Detour)
+		}
+	}
+	return dto
+}
+
 // List handles GET /api/singbox/subscriptions
 //
 //	@Summary		List sing-box subscriptions
@@ -165,7 +197,7 @@ func (h *SubscriptionHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	all := []SubscriptionDTO{}
 	for _, s := range h.svc.List() {
-		all = append(all, toSubscriptionDTO(s, h.ndmsProxyEnabled()))
+		all = append(all, h.toSubscriptionDTO(r.Context(), s))
 	}
 	response.Success(w, all)
 }
@@ -225,6 +257,7 @@ func (h *SubscriptionHandler) Create(w http.ResponseWriter, r *http.Request) {
 		FilterInclude: req.FilterInclude,
 		FilterExclude: req.FilterExclude,
 		BindInterface: req.BindInterface,
+		Detour:        req.Detour,
 		MLKEMOff:      req.MLKEMOff,
 	}
 	sub, err := h.svc.Create(r.Context(), in)
@@ -233,7 +266,7 @@ func (h *SubscriptionHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log.Info("subscription-create", sub.Label, "Subscription created: "+sub.Label)
-	response.Success(w, toSubscriptionDTO(*sub, h.ndmsProxyEnabled()))
+	response.Success(w, h.toSubscriptionDTO(r.Context(), *sub))
 }
 
 // Get handles GET /api/singbox/subscriptions/get?id=
@@ -260,7 +293,7 @@ func (h *SubscriptionHandler) Get(w http.ResponseWriter, r *http.Request) {
 		response.ErrorWithStatus(w, http.StatusNotFound, err.Error(), "NOT_FOUND")
 		return
 	}
-	response.Success(w, toSubscriptionDTO(*sub, h.ndmsProxyEnabled()))
+	response.Success(w, h.toSubscriptionDTO(r.Context(), *sub))
 }
 
 // Update handles PUT /api/singbox/subscriptions/update?id=
@@ -306,6 +339,7 @@ func (h *SubscriptionHandler) Update(w http.ResponseWriter, r *http.Request) {
 		FilterInclude: req.FilterInclude,
 		FilterExclude: req.FilterExclude,
 		BindInterface: req.BindInterface,
+		Detour:        req.Detour,
 		MLKEMOff:      req.MLKEMOff,
 	}
 	if req.Headers != nil {
@@ -329,7 +363,7 @@ func (h *SubscriptionHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log.Info("subscription-update", sub.Label, "Subscription updated: "+sub.Label)
-	response.Success(w, toSubscriptionDTO(*sub, h.ndmsProxyEnabled()))
+	response.Success(w, h.toSubscriptionDTO(r.Context(), *sub))
 }
 
 // Delete handles DELETE /api/singbox/subscriptions/delete?id=  Always performs full cleanup (no cascade flag).
@@ -382,7 +416,7 @@ func (h *SubscriptionHandler) Delete(w http.ResponseWriter, r *http.Request) {
 // Проверяются все outbound'ы подписки в слоте, а не только группа и члены:
 // сироты и исключённые остаются там именно из-за ссылок (F761).
 func (h *SubscriptionHandler) refusedReferenced(w http.ResponseWriter, op, id string, sub *subscription.Subscription) bool {
-	err := tunnelservice.CheckOutboundTagsReferenced(id, h.svc.OwnedOutboundTags(sub), h.deviceProxyRefs, h.routerRefs)
+	err := tunnelservice.CheckOutboundTagsReferenced(id, h.svc.OwnedOutboundTags(sub), h.deviceProxyRefs, h.routerRefs, h.cascadeRefs)
 	var refErr tunnelservice.ErrTunnelReferenced
 	if !errors.As(err, &refErr) {
 		return false
