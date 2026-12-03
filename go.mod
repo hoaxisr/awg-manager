@@ -15,7 +15,6 @@ replace github.com/9seconds/mtg/v2 => github.com/AYastrebov/mtg/v2 v2.0.0-202610
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/hoaxisr/awg-manager/awgmproto v0.1.2
 	github.com/modelcontextprotocol/go-sdk v1.7.0
 	github.com/refraction-networking/utls v1.8.2
 	github.com/xtls/reality v0.0.0-20260908045812-e1986a4d31ca
