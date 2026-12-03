@@ -144,8 +144,21 @@ func TestContract_NewEngine(t *testing.T) {
 	})
 }
 
+// В legacy «Запустить» обратен «Стопу»: пока переезд ждёт, остановленный
+// прежний демон поднимается тем же путём.
+func TestEnable_AllowedInLegacy(t *testing.T) {
+	h := &engineHost{engine: "sing-box"}
+	e := newTestEngine(t, StateLegacy, h)
+	if err := e.Enable(context.Background()); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	if want := []string{"stop-engine", "start", "commit:firc"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
+	}
+}
+
 func TestEnable_NotReadyRefused(t *testing.T) {
-	for _, s := range []State{StateAbsent, StateLegacy, StateUnsupported} {
+	for _, s := range []State{StateAbsent, StateUnsupported} {
 		t.Run(string(s), func(t *testing.T) {
 			h := &engineHost{engine: "sing-box"}
 			e := newTestEngine(t, s, h)

@@ -110,7 +110,7 @@ func (e *Engine) requireState(allowed ...State) error {
 	return ErrNotReady{Info: info}
 }
 
-// Enable включает AWGM Route: паркует sing-box, запускает демон (он сам
+// Enable включает AWGM Route (в ready и legacy): паркует sing-box, запускает демон (он сам
 // снимает метку) и фиксирует выбор. При работающем sing-box отказывает, ничего
 // не меняя. Сбой после парковки sing-box откатывается в выключенное состояние.
 func (e *Engine) Enable(ctx context.Context) error {
@@ -124,7 +124,9 @@ func (e *Engine) Enable(ctx context.Context) error {
 
 // EnableHeld — Enable для того, кто уже держит лок TryLock (переезд).
 func (e *Engine) EnableHeld(ctx context.Context) error {
-	if err := e.requireState(StateReady); err != nil {
+	// legacy: пока переезд ждёт, «Запустить» поднимает прежний демон — иначе
+	// «Стоп» был бы необратим до конца переезда (решение владельца 03.12).
+	if err := e.requireState(StateReady, StateLegacy); err != nil {
 		return err
 	}
 	engine, err := e.currentEngine(ctx)

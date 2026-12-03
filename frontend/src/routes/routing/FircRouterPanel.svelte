@@ -23,11 +23,13 @@
 	const migrating = $derived(!!mig && mig.phase !== 'done');
 	const showReport = $derived(!!mig && mig.phase === 'done' && !mig.dismissed);
 	const ready = $derived(st?.state === 'ready' && !migrating);
-	// Запуск — только пакета firc; стоп и перезапуск — ещё прежнего рантайма и
-	// неподдерживаемой версии (иначе sing-box не разблокировать).
-	// Пока переезд не закончен, AWGM Route включает только он сам (п. 7.1).
-	// При конфликте с sing-box — только выбор из двух (п. 6.5).
-	const canStart = $derived(st?.state === 'ready' && !st.selected && !migrating && !st.conflict);
+	// Запуск — пакета firc и прежнего рантайма, пока переезд ждёт (обратно
+	// «Стопу»); стоп и перезапуск — ещё неподдерживаемой версии (иначе sing-box
+	// не разблокировать). После точки невозврата AWGM Route включает только
+	// переезд (п. 7.1). При конфликте с sing-box — только выбор из двух (п. 6.5).
+	const canStart = $derived(
+		((st?.state === 'ready' && !migrating) || st?.state === 'legacy') && !st.selected && !st.conflict
+	);
 	const canStop = $derived(st?.state === 'ready' || st?.state === 'legacy' ? !!st?.selected : st?.state === 'unsupported' && (st.running || st.selected));
 	const canRestart = $derived((st?.state === 'ready' || st?.state === 'legacy') && !!st?.selected);
 	const webUrl = $derived(st ? fircWebUiUrl(st.webUi.port, window.location) : null);

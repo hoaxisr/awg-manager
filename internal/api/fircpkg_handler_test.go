@@ -341,8 +341,20 @@ func TestControl_StartRefusedWhileSingboxBusy(t *testing.T) {
 	}
 }
 
+// В legacy «Запустить» поднимает прежний демон (обратен «Стопу»).
+func TestControl_StartInLegacy(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateLegacy, "")
+	f.set("sing-box", false, false)
+	if rec := f.serve(http.MethodPost, "/api/firc/control", `{"action":"start"}`); rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if f.daemon.starts != 1 || f.routing != "firc" {
+		t.Fatalf("starts=%d routing=%s", f.daemon.starts, f.routing)
+	}
+}
+
 func TestControl_NotReady(t *testing.T) {
-	for _, s := range []fircpkg.State{fircpkg.StateAbsent, fircpkg.StateLegacy, fircpkg.StateUnsupported} {
+	for _, s := range []fircpkg.State{fircpkg.StateAbsent, fircpkg.StateUnsupported} {
 		t.Run(string(s), func(t *testing.T) {
 			f := newPkgFixture(t, s, "")
 			rec := f.serve(http.MethodPost, "/api/firc/control", `{"action":"start"}`)

@@ -95,6 +95,13 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(fircUiRoot).not.toHaveBeenCalled();
 	});
 
+	it('legacy после «Стоп»: «Запустить» поднимает прежний демон', async () => {
+		setStatus(base({ state: 'legacy', version: undefined, selected: false, running: false, migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
+		render(FircRouterPanel);
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_router_start() }));
+		expect(api.fircControl).toHaveBeenCalledWith('start');
+	});
+
 	it('незаконченный переезд после cutover (пакета ещё нет) — карточка переезда, не установка', () => {
 		setStatus(base({ state: 'absent', version: undefined, migration: migration({ phase: 'install', error: 'opkg' }) }));
 		render(FircRouterPanel);
