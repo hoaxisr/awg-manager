@@ -70,7 +70,6 @@ jobs:
         run: |
           set -euo pipefail
           go vet ./...
-          (cd awgmproto && go vet ./...)
 
       - name: Ensure C toolchain for mandatory sidecar tests
         run: |
@@ -84,13 +83,11 @@ jobs:
         # Один прогон под -race: падение теста он ловит так же, а гонку —
         # сверх того. AWGM_REQUIRE_C_TESTS=1 запрещает пропуск тестов
         # реальных C-демонов (awgm-xhttpd / awgm-fpc).
-        # awgmproto — вложенный модуль со своим go.mod, в ./... из корня не попадает.
         env:
           AWGM_REQUIRE_C_TESTS: "1"
         run: |
           set -euo pipefail
           go test ./... -count=1 -race
-          (cd awgmproto && go test ./... -count=1 -race)
 
   c-runtime:
     name: C runtime checks

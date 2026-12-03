@@ -1,5 +1,5 @@
 #!/bin/bash
-# Полная develop-сборка IPK для Keenetic (+rN). Бинари wdtt сюда не входят.
+# Полная develop-сборка IPK для Keenetic (+rN).
 #
 # Windows: wsl -d Ubuntu bash -lc "cd /mnt/e/AWGM/awg-manager && ./scripts/build-keenetic-test.sh r19"
 # GOPROXY=https://goproxy.io,direct — если proxy.golang.org падает по TLS
@@ -21,10 +21,6 @@ BASE_VERSION="$(tr -d '[:space:]' < VERSION)"
 IPK_VERSION="${BASE_VERSION}+${REV}"
 
 echo "=== Keenetic test build: awg-manager ${IPK_VERSION} ==="
-
-echo ">>> wdtt: бинари не собираются здесь — их выпускает CI форка по тегу,"
-echo "    релиз уезжает на repo.hoaxisr.ru сам, awg-manager качает по пину install.go."
-echo "    Пины после нового релиза: scripts/update-wdtt-pins.py --client-tag ... --server-tag ..."
 
 echo ">>> awg-manager IPK"
 if [[ "$ARCH" == "all" ]]; then

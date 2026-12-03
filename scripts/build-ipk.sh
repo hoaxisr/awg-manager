@@ -175,10 +175,6 @@ build_ipk_one() {
     cp "$WARPSCOUT_BIN" "$IPK_ROOT/opt/sbin/awgm-warpscout"
     chmod 755 "$IPK_ROOT/opt/sbin/awgm-warpscout"
 
-    # wdtt/freeturn в IPK не кладём: бинари приезжают только с зеркала по пину
-    # install.go, с проверкой SHA256. Бандл давал молчаливое расхождение —
-    # старый бинарь считался установленным пином и падал на неизвестном флаге.
-
     local KMOD_VERSION
     KMOD_VERSION=$(sed -n 's/.*ExpectedKmodVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' internal/sys/kmod/download.go | head -n 1)
     if [[ -z "$KMOD_VERSION" ]]; then
