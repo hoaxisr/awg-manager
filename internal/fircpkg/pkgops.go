@@ -1,11 +1,15 @@
 package fircpkg
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -332,7 +336,7 @@ func (o opkgCLI) Remove(ctx context.Context, name string) error {
 func (o opkgCLI) Download(ctx context.Context, name, dir string) (string, string, error) {
 	path, err := opkg.Download(ctx, o.bin, name, dir)
 	if err == nil {
-		v, verr := versionFromFilename(name, filepath.Base(path))
+		v, verr := ipkVersion(path)
 		if verr != nil {
 			_ = os.Remove(path)
 			return "", "", verr
@@ -346,15 +350,48 @@ func (o opkgCLI) Download(ctx context.Context, name, dir string) (string, string
 	return path, v, nil
 }
 
-// versionFromFilename — версия из имени <name>_<версия>_<арх>.ipk.
-func versionFromFilename(name, file string) (string, error) {
-	rest, ok := strings.CutPrefix(file, name+"_")
-	rest, ok2 := strings.CutSuffix(rest, ".ipk")
-	i := strings.LastIndexByte(rest, '_')
-	if !ok || !ok2 || i <= 0 {
-		return "", fmt.Errorf("версия пакета из имени файла %q не читается", file)
+// ipkVersion — Version из ./control пакета (tar.gz с control.tar.gz внутри).
+// Из имени файла её не вывести: у сборок CI Entware после версии идут
+// «_entware_<арх>_kn».
+func ipkVersion(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
 	}
-	return rest[:i], nil
+	defer f.Close()
+	ctl, err := tgzMember(f, "control.tar.gz")
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
+	body, err := tgzMember(bytes.NewReader(ctl), "control")
+	if err != nil {
+		return "", fmt.Errorf("%s: control.tar.gz: %w", filepath.Base(path), err)
+	}
+	for line := range strings.SplitSeq(string(body), "\n") {
+		if v, ok := strings.CutPrefix(line, "Version:"); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v), nil
+		}
+	}
+	return "", fmt.Errorf("%s: в control нет Version", filepath.Base(path))
+}
+
+// tgzMember — содержимое файла name (с «./» или без) из tar.gz.
+func tgzMember(r io.Reader, name string) ([]byte, error) {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			return nil, fmt.Errorf("нет %s: %w", name, err)
+		}
+		if strings.TrimPrefix(h.Name, "./") == name {
+			// control — сотни байт; предел защищает от подсунутого архива.
+			return io.ReadAll(io.LimitReader(tr, 1<<20))
+		}
+	}
 }
 
 func (o opkgCLI) downloadByFilename(ctx context.Context, name, dir string) (string, string, error) {

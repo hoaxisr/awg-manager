@@ -1,6 +1,9 @@
 package fircpkg
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -456,12 +459,60 @@ func fakeOpkgBin(t *testing.T, fail bool) string {
 	if fail {
 		script += "echo 'opkg: unknown sub-command download' >&2\nexit 1\n"
 	} else {
-		script += "echo ipk > firc_0.9.0-1_mipsel-3.4.ipk\n"
+		// Имя как у сборок CI Entware: в нём есть «_» и после версии.
+		src := filepath.Join(t.TempDir(), "src.ipk")
+		if err := os.WriteFile(src, ipkBytes(t, "Package: firc\nVersion: 0.9.0-1\nArchitecture: mipsel-3.4\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		script += "cp " + src + " firc_0.9.0-1_entware_mipsel-3.4_kn.ipk\n"
 	}
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// ipkBytes — пакет opkg: tar.gz с control.tar.gz, в нём ./control.
+func ipkBytes(t *testing.T, control string) []byte {
+	t.Helper()
+	tgz := func(name string, body []byte) []byte {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	return tgz("./control.tar.gz", tgz("./control", []byte(control)))
+}
+
+// Пакет без Version в control — ошибка, файл удаляется.
+func TestOpkgDownload_PrimaryNoVersion(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "src.ipk")
+	if err := os.WriteFile(src, ipkBytes(t, "Package: firc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "opkg")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncp "+src+" firc_1_all.ipk\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if _, _, err := NewOpkg(t.TempDir(), bin, nil).Download(context.Background(), "firc", dir); err == nil {
+		t.Fatal("want error")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "firc_1_all.ipk")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("file kept: %v", err)
+	}
 }
 
 func TestOpkgDownload_Primary(t *testing.T) {
@@ -471,7 +522,7 @@ func TestOpkgDownload_Primary(t *testing.T) {
 		return nil, nil
 	})
 	path, version, err := o.Download(context.Background(), "firc", dir)
-	if err != nil || path != filepath.Join(dir, "firc_0.9.0-1_mipsel-3.4.ipk") || version != "0.9.0-1" {
+	if err != nil || path != filepath.Join(dir, "firc_0.9.0-1_entware_mipsel-3.4_kn.ipk") || version != "0.9.0-1" {
 		t.Fatalf("Download = %q %q %v", path, version, err)
 	}
 }
