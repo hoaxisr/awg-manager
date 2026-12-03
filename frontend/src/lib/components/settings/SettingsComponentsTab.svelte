@@ -1,6 +1,5 @@
 <!-- Вкладка «Компоненты»: то, что панель ставит и запускает на роутере. -->
 <script lang="ts">
-	import { Waypoints } from 'lucide-svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { usageLevel } from '$lib/stores/settings';
@@ -8,8 +7,8 @@
 	import { isSectionVisible } from '$lib/types/usageLevel';
 	import FircIntegrationSection from './FircIntegrationSection.svelte';
 	import NdmsProxyRow from './NdmsProxyRow.svelte';
+	import ObfuscatorBinariesSection from './ObfuscatorBinariesSection.svelte';
 	import ObfuscatorRelayRow from './ObfuscatorRelayRow.svelte';
-	import SettingsSectionLabel from './SettingsSectionLabel.svelte';
 	import SingboxSection from './SingboxSection.svelte';
 	import ZapretCard from './ZapretCard.svelte';
 	import { backendErrorOr, type SettingsEditor } from './settingsEditor.svelte';
@@ -52,14 +51,7 @@
 		{/if}
 	</div>
 	<div class="settings-column">
-		{#if isExpert}
-			<div class="settings-block">
-				<div class="card">
-					<SettingsSectionLabel label={m.settings_proxy_binaries_title()} icon={Waypoints} tone="info" header />
-					{@render phobosKernel()}
-				</div>
-			</div>
-		{/if}
+		<ObfuscatorBinariesSection phobosKernel={isExpert ? phobosKernel : undefined} />
 		{#if singboxTall}
 			<FircIntegrationSection />
 		{/if}
