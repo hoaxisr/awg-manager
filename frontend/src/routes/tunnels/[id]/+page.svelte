@@ -135,11 +135,6 @@
 
 	let ispValue = $derived(tunnel?.ispInterface || 'auto');
 
-	// Зеркальная запись прокси-выхода: имя, WAN-подключение и маршрут по
-	// умолчанию ведёт прокси-рантайм, правка отсюда не применится (бэкенд
-	// отвечает на неё отказом).
-	let isMirror = $derived(tunnel?.backend === 'wdtt-raw');
-
 	let otherTunnels = $derived(allTunnels.filter(t => t.id !== tunnelId));
 
 	// Решение «показывать ли подпись» — в keepaliveHint: на страницу тестов
@@ -434,12 +429,7 @@
 								id="name"
 								class="field-input"
 								bind:value={$form.name}
-								disabled={isMirror}
-								title={isMirror ? m.tunnel_detail_mirror_name_title() : undefined}
 							/>
-							{#if isMirror}
-								<p class="field-hint">{m.tunnel_detail_mirror_name_hint()}</p>
-							{/if}
 							{#if $errors.name}<p class="field-hint is-error">{$errors.name}</p>{/if}
 						</div>
 					</section>
@@ -564,12 +554,9 @@
 							value={ispValue}
 							options={ispOpts}
 							onchange={updateIspInterface}
-							disabled={savingIsp || isMirror}
+							disabled={savingIsp}
 							fullWidth
 						/>
-						{#if isMirror}
-							<p class="field-hint">{m.tunnel_detail_isp_mirror_hint()}</p>
-						{/if}
 						<div class="setting-row toggle-inline-row advanced-toggle">
 							<div class="flex flex-col gap-1">
 								<span class="font-medium">{m.tunnel_detail_show_all_ifaces()}</span>
@@ -586,27 +573,16 @@
 					{#if $usageLevel === 'expert'}
 						<section class="card tunnel-section">
 							<SettingsSectionLabel label={m.tunnel_detail_section_default_route()} icon={Route} tone="green" header />
-							{#if isMirror}
-								<!-- У зеркальной записи тумблера НЕТ, а не «есть, но выключен»:
-								     кандидатурой в NDMS распоряжается прокси-рантайм по конфигу
-								     инстанса, а флаг записи к этому отношения не имеет — его
-								     проставляет миграция чтения (storage/awg_store.go:150-154),
-								     и любое показанное состояние было бы выдумкой. -->
-								<p class="setting-description">
-									{m.tunnel_detail_mirror_default_route()}
-								</p>
-							{:else}
-								<div class="setting-row toggle-inline-row">
-									<div class="flex flex-col gap-1">
-										<span class="font-medium">NDMS Default Route</span>
-										<span class="setting-description">
-											{m.tunnel_detail_default_route_desc_1()} <br>
-											{m.tunnel_detail_default_route_desc_2()} <br>
-											{m.tunnel_detail_default_route_desc_3()}</span>
-									</div>
-									<Toggle checked={tunnel.defaultRoute} onchange={() => toggleDefaultRoute()} />
+							<div class="setting-row toggle-inline-row">
+								<div class="flex flex-col gap-1">
+									<span class="font-medium">NDMS Default Route</span>
+									<span class="setting-description">
+										{m.tunnel_detail_default_route_desc_1()} <br>
+										{m.tunnel_detail_default_route_desc_2()} <br>
+										{m.tunnel_detail_default_route_desc_3()}</span>
 								</div>
-							{/if}
+								<Toggle checked={tunnel.defaultRoute} onchange={() => toggleDefaultRoute()} />
+							</div>
 						</section>
 					{/if}
 				</div>

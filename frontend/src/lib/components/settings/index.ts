@@ -30,8 +30,6 @@ export { default as SettingsSystemTab } from './SettingsSystemTab.svelte';
 export { default as ComponentRow } from './ComponentRow.svelte';
 export { default as SingboxCard } from './SingboxCard.svelte';
 export { default as SingboxSection } from './SingboxSection.svelte';
-export { default as ProxyBinariesCard } from './ProxyBinariesCard.svelte';
-export { default as ProxyBinariesSection } from './ProxyBinariesSection.svelte';
 export { default as ObfuscatorRelayRow } from './ObfuscatorRelayRow.svelte';
 export { default as ZapretCard } from './ZapretCard.svelte';
 export { default as LanguageCard } from './LanguageCard.svelte';

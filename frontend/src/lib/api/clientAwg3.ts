@@ -1,7 +1,7 @@
 import type { Awg3Tunnel } from '$lib/types';
-import { WdttClient } from './clientWdtt';
+import { SubscriptionsClient } from './clientSubscriptions';
 
-export class Awg3Client extends WdttClient {
+export class Awg3Client extends SubscriptionsClient {
 	// ─────────────────────────────────────────────
 	// #region AWG3 imported endpoints
 	// ─────────────────────────────────────────────

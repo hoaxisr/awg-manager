@@ -42,14 +42,6 @@
 			matches: (p) => p.startsWith('/routing'),
 		},
 		{
-			section: 'proxy',
-			href: '/proxy',
-			label: m.nav_proxy,
-			// /freeturn и /wdtt — редиректы на /proxy; матчер снят с «ТУННЕЛЕЙ».
-			matches: (p) =>
-				p.startsWith('/proxy') || p.startsWith('/freeturn') || p.startsWith('/wdtt'),
-		},
-		{
 			section: 'diagnostics',
 			href: '/diagnostics',
 			label: m.nav_tools,

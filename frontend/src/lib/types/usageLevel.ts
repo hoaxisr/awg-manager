@@ -29,8 +29,7 @@ export type Section =
 	| 'monitoring'
 	| 'diagnostics'
 	| 'settings'
-	| 'terminal'
-	| 'proxy';
+	| 'terminal';
 
 export type RoutingSubTab =
 	| 'accessPolicies'
@@ -53,7 +52,6 @@ const SECTION_MIN_LEVEL: Record<Section, UsageLevel> = {
 	subscriptions: 'advanced',
 	monitoring: 'advanced',
 	terminal: 'advanced',
-	proxy: 'advanced',
 };
 
 const ROUTING_SUBTAB_MIN_LEVEL: Record<RoutingSubTab, UsageLevel> = {
@@ -142,13 +140,6 @@ export function pathToSection(pathname: string): Section | null {
 	if (pathname.startsWith('/diagnostics') || pathname.startsWith('/logs')) return 'diagnostics';
 	if (pathname.startsWith('/settings')) return 'settings';
 	if (pathname.startsWith('/terminal')) return 'terminal';
-	// Старые адреса — редиректы на /proxy, гейт у них общий.
-	if (
-		pathname.startsWith('/proxy') ||
-		pathname.startsWith('/freeturn') ||
-		pathname.startsWith('/wdtt')
-	)
-		return 'proxy';
 	return null;
 }
 
@@ -163,7 +154,6 @@ const SECTION_MESSAGES: Record<Section, () => string> = {
 	diagnostics: m.nav_tools,
 	settings: m.nav_settings,
 	terminal: m.nav_terminal,
-	proxy: m.nav_proxy,
 };
 
 /** Название раздела на языке интерфейса. */
