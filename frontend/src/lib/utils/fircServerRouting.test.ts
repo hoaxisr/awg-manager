@@ -43,8 +43,8 @@ describe('setFircServerRoutingEnabled', () => {
 			proxyGroups: [{ id: 'pg1', name: 'Main', interfaces: ['tunvless0', 'eth3'] }],
 			keenDnsCloud: { enabled: true, proxyGroupId: 'pg1', interfaces: ['tunvless0', 'eth3'] },
 			serverRouting: {
-				enabledServers: ['wdtt_server'],
-				wdttServer: true,
+				enabledServers: ['vless_xhttp_server'],
+				vlessXhttpServer: true,
 			},
 		};
 		fircGetExt.mockResolvedValue(initial);
@@ -57,7 +57,7 @@ describe('setFircServerRoutingEnabled', () => {
 		expect(payload.globalTarget).toBe('tunvless0');
 		expect(payload.proxyGroups).toEqual(initial.proxyGroups);
 		expect(payload.keenDnsCloud).toEqual(initial.keenDnsCloud);
-		expect(payload.serverRouting.enabledServers).toEqual(['wdtt_server', 'managed:Wireguard5']);
+		expect(payload.serverRouting.enabledServers).toEqual(['vless_xhttp_server', 'managed:Wireguard5']);
 		expect(saved).toEqual(payload);
 	});
 
@@ -67,9 +67,9 @@ describe('setFircServerRoutingEnabled', () => {
 			proxyGroups: [],
 			keenDnsCloud: { enabled: false, proxyGroupId: '', interfaces: [] },
 			serverRouting: {
-				enabledServers: ['managed:Wireguard5', 'awg_server', 'wdtt_server'],
+				enabledServers: ['managed:Wireguard5', 'awg_server', 'vless_xhttp_server'],
 				awgServer: true,
-				wdttServer: true,
+				vlessXhttpServer: true,
 			},
 		};
 		fircGetExt.mockResolvedValue(initial);
@@ -79,9 +79,9 @@ describe('setFircServerRoutingEnabled', () => {
 
 		expect(fircSaveExt).toHaveBeenCalledTimes(1);
 		const payload = fircSaveExt.mock.calls[0][0];
-		expect(payload.serverRouting.enabledServers).toEqual(['wdtt_server']);
+		expect(payload.serverRouting.enabledServers).toEqual(['vless_xhttp_server']);
 		expect(payload.serverRouting.awgServer).toBe(false);
-		expect(payload.serverRouting.wdttServer).toBe(true);
+		expect(payload.serverRouting.vlessXhttpServer).toBe(true);
 	});
 
 	it('disabling wg:Wireguard2 with [keenetic_wg] removes both while keeping other enabled servers intact', async () => {

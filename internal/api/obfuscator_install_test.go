@@ -75,7 +75,7 @@ func TestObfuscatorInstall_Status(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	h.Status(rec, httptest.NewRequest(http.MethodGet, "/x?subsystem=wdtt", nil))
+	h.Status(rec, httptest.NewRequest(http.MethodGet, "/x?subsystem=nope", nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("неизвестная подсистема: код %d", rec.Code)
 	}
@@ -111,7 +111,7 @@ func TestObfuscatorInstall_Rejections(t *testing.T) {
 	if rec := obfPost(h.Install, `{`); obfCode(t, rec) != "BAD_REQUEST" {
 		t.Errorf("битое тело: %s", rec.Body.String())
 	}
-	if rec := obfPost(h.Install, `{"subsystem":"wdtt"}`); obfCode(t, rec) != "BAD_REQUEST" || len(stub.installed) != 0 {
+	if rec := obfPost(h.Install, `{"subsystem":"nope"}`); obfCode(t, rec) != "BAD_REQUEST" || len(stub.installed) != 0 {
 		t.Errorf("неизвестная подсистема: %s", rec.Body.String())
 	}
 	if rec := obfPost(h.Install, `{"subsystem":"obf-phobos"}`); obfCode(t, rec) != "OBFUSCATOR_INSTALL_FAILED" {

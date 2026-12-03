@@ -35,8 +35,6 @@
     serverRouting: {
       enabledServers: [],
       awgServer: false,
-      wdttServer: false,
-      freeTurnServer: false,
       vlessXhttpServer: false,
     },
   };
@@ -97,8 +95,6 @@
       : [];
     if (!Array.isArray(raw.serverRouting?.enabledServers)) {
       if (raw.serverRouting?.awgServer) enabled.push('awg_server');
-      if (raw.serverRouting?.wdttServer) enabled.push('wdtt_server');
-      if (raw.serverRouting?.freeTurnServer) enabled.push('freeturn_server');
       if (raw.serverRouting?.vlessXhttpServer) enabled.push('vless_xhttp_server');
     }
     return {
@@ -113,8 +109,6 @@
       serverRouting: {
         enabledServers: enabled,
         awgServer: enabled.includes('awg_server'),
-        wdttServer: enabled.includes('wdtt_server'),
-        freeTurnServer: enabled.includes('freeturn_server'),
         vlessXhttpServer: enabled.includes('vless_xhttp_server'),
       },
     };
@@ -126,8 +120,6 @@
     extConfig.serverRouting = {
       enabledServers: next,
       awgServer: next.includes('awg_server'),
-      wdttServer: next.includes('wdtt_server'),
-      freeTurnServer: next.includes('freeturn_server'),
       vlessXhttpServer: next.includes('vless_xhttp_server'),
     };
   }

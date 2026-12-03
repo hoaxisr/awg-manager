@@ -80,7 +80,7 @@ func TestStatus_NoDownloaderNoInstall(t *testing.T) {
 }
 
 func TestStatus_UnknownSubsystem(t *testing.T) {
-	if _, err := newTestService(t, Deps{}, "bin").Status("wdtt"); err == nil {
+	if _, err := newTestService(t, Deps{}, "bin").Status("nope"); err == nil {
 		t.Fatal("ждали отказ")
 	}
 }

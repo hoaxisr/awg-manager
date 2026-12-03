@@ -19,7 +19,6 @@
   // на языке текущего рендера.
   function fallbackCatalog(): FircInboundServerItem[] {
     return [
-      { id: 'wdtt_server', name: m.firc_settings_srv_wdtt(), category: 'awgm', running: false, detail: 'opkgtun17/19 · 10.66.0.0/16' },
       { id: 'vless_xhttp_server', name: m.firc_settings_srv_vless_xhttp(), category: 'awgm', running: false, detail: 'router · XHTTP' },
       { id: 'openflux_server', name: m.firc_settings_srv_openflux(), category: 'awgm', running: false, detail: 'opkgtun · 10.77.0.0/16' },
       { id: 'keenetic_sstp', name: 'Keenetic SSTP', category: 'system', running: false, detail: 'sstp+ · 172.16.7.0/24' },

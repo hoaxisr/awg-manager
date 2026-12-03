@@ -1449,8 +1449,6 @@ export function emptyExtConfig(): FircExtConfig {
 		serverRouting: {
 			enabledServers: [],
 			awgServer: false,
-			wdttServer: false,
-			freeTurnServer: false,
 			vlessXhttpServer: false,
 		},
 	};

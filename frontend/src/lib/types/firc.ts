@@ -654,8 +654,6 @@ export interface FircInboundServerItem {
 export interface FircServerRoutingConfig {
 	enabledServers: string[];
 	awgServer?: boolean;
-	wdttServer?: boolean;
-	freeTurnServer?: boolean;
 	vlessXhttpServer?: boolean;
 }
 
