@@ -114,6 +114,8 @@ export interface Subscription {
 	bindInterface?: string;
 	/** Каскадный исходящий outbound (detour). */
 	detour?: string;
+	/** Скачивать URL подписки через выбранный bindInterface / detour. */
+	fetchViaEgress?: boolean;
 	/** Реальный ID интерфейса цели каскада (nwg7, t2s8 и т.п.). */
 	cascadeIface?: string;
 	/** Флаг fail-closed деградации каскада ("block"). */
@@ -153,6 +155,7 @@ export interface CreateSubscriptionInput {
 	filterExclude?: string;
 	bindInterface?: string;
 	detour?: string;
+	fetchViaEgress?: boolean;
 	realityMlkemOff?: boolean;
 }
 
@@ -168,6 +171,7 @@ export interface UpdateSubscriptionInput {
 	filterExclude?: string;
 	bindInterface?: string;
 	detour?: string;
+	fetchViaEgress?: boolean;
 	realityMlkemOff?: boolean;
 }
 

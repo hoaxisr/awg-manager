@@ -244,21 +244,22 @@ func (h *SubscriptionHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := subscription.CreateInput{
-		Label:         req.Label,
-		URL:           req.URL,
-		Inline:        req.Inline,
-		Path:          req.Path,
-		Headers:       fromSubscriptionHeaders(req.Headers),
-		RefreshHours:  req.RefreshHours,
-		Enabled:       req.Enabled,
-		Mode:          mode,
-		URLTest:       urlTestDTOToConfig(req.URLTest),
-		ExcludedKeys:  req.ExcludedKeys,
-		FilterInclude: req.FilterInclude,
-		FilterExclude: req.FilterExclude,
-		BindInterface: req.BindInterface,
-		Detour:        req.Detour,
-		MLKEMOff:      req.MLKEMOff,
+		Label:          req.Label,
+		URL:            req.URL,
+		Inline:         req.Inline,
+		Path:           req.Path,
+		Headers:        fromSubscriptionHeaders(req.Headers),
+		RefreshHours:   req.RefreshHours,
+		Enabled:        req.Enabled,
+		Mode:           mode,
+		URLTest:        urlTestDTOToConfig(req.URLTest),
+		ExcludedKeys:   req.ExcludedKeys,
+		FilterInclude:  req.FilterInclude,
+		FilterExclude:  req.FilterExclude,
+		BindInterface:  req.BindInterface,
+		Detour:         req.Detour,
+		FetchViaEgress: req.FetchViaEgress,
+		MLKEMOff:       req.MLKEMOff,
 	}
 	sub, err := h.svc.Create(r.Context(), in)
 	if err != nil {
@@ -332,15 +333,16 @@ func (h *SubscriptionHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	patch := subscription.UpdatePatch{
-		Label:         req.Label,
-		URL:           req.URL,
-		RefreshHours:  req.RefreshHours,
-		Enabled:       req.Enabled,
-		FilterInclude: req.FilterInclude,
-		FilterExclude: req.FilterExclude,
-		BindInterface: req.BindInterface,
-		Detour:        req.Detour,
-		MLKEMOff:      req.MLKEMOff,
+		Label:          req.Label,
+		URL:            req.URL,
+		RefreshHours:   req.RefreshHours,
+		Enabled:        req.Enabled,
+		FilterInclude:  req.FilterInclude,
+		FilterExclude:  req.FilterExclude,
+		BindInterface:  req.BindInterface,
+		Detour:         req.Detour,
+		FetchViaEgress: req.FetchViaEgress,
+		MLKEMOff:       req.MLKEMOff,
 	}
 	if req.Headers != nil {
 		hh := fromSubscriptionHeaders(*req.Headers)

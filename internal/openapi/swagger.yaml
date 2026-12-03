@@ -1089,6 +1089,8 @@ definitions:
         items:
           type: string
         type: array
+      fetchViaEgress:
+        type: boolean
       filterExclude:
         description: regex «исключать» (по имени сервера)
         example: (?i)(RU|Russia)
@@ -6685,6 +6687,8 @@ definitions:
         items:
           type: string
         type: array
+      fetchViaEgress:
+        type: boolean
       filterExclude:
         example: (?i)(RU|Russia)
         type: string
@@ -8188,6 +8192,8 @@ definitions:
         example: awg-vpn1
         type: string
       enabled:
+        type: boolean
+      fetchViaEgress:
         type: boolean
       filterExclude:
         description: regex «исключать»; "" снимает фильтр

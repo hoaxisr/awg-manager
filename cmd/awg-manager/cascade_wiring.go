@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -12,6 +15,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox"
 	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
+	"github.com/hoaxisr/awg-manager/internal/tunnel"
 )
 
 type cascadeRefChecker struct {
@@ -652,4 +656,148 @@ func (a *app) resolveDetourIface(ctx context.Context, detour string) string {
 		}
 	}
 	return detour
+}
+
+// ResolveFetchTransport определяет сетевой транспорт для скачивания URL подписки
+// через её выбранный BindInterface или Detour (SO_BINDTODEVICE для интерфейсов
+// роутера/AWG и локальный mixed proxy для туннелей/подписок/сводных групп
+// sing-box). Останавливается с ошибкой, если цель выключена или это awg3.
+func (a *app) ResolveFetchTransport(ctx context.Context, bindInterface, detour string) (subscription.EgressTransportSpec, error) {
+	detour = strings.TrimSpace(detour)
+	bindInterface = strings.TrimSpace(bindInterface)
+
+	if detour != "" {
+		if strings.HasPrefix(detour, "awg3-") {
+			return subscription.EgressTransportSpec{}, fmt.Errorf("загрузка URL подписки через AWG3-endpoint %q не поддерживается", detour)
+		}
+		if id, ok := strings.CutPrefix(detour, "awg-"); ok && !strings.HasPrefix(detour, "awg-sys-") {
+			var liveIface string
+			if a.awgoutboundsSvc != nil {
+				if tags, err := a.awgoutboundsSvc.ListTags(ctx); err == nil {
+					for _, t := range tags {
+						if t.Tag == detour {
+							liveIface = strings.TrimSpace(t.Iface)
+							break
+						}
+					}
+				}
+			}
+			var dnsServers []string
+			var label string
+			if a.awgStore != nil {
+				if tuns, err := a.awgStore.List(); err == nil {
+					for _, tun := range tuns {
+						if tun.ID == id {
+							label = tun.Name
+							dnsServers = tunnel.ParseDNSList(tun.Interface.DNS)
+							if liveIface == "" && strings.TrimSpace(awgKernelIface(&tun)) != "" {
+								// Проверяем наличие ядра ниже; отсутствие liveIface означает остановку.
+								label = tun.Name
+							}
+							break
+						}
+					}
+				}
+			}
+			if liveIface == "" {
+				if label == "" {
+					label = detour
+				}
+				return subscription.EgressTransportSpec{}, fmt.Errorf("туннель %q остановлен — загрузка URL подписки через него невозможна", label)
+			}
+			return subscription.EgressTransportSpec{
+				Interface:  liveIface,
+				DNSServers: dnsServers,
+			}, nil
+		}
+		if strings.HasPrefix(detour, "awg-sys-") {
+			var liveIface string
+			if a.awgoutboundsSvc != nil {
+				if tags, err := a.awgoutboundsSvc.ListTags(ctx); err == nil {
+					for _, t := range tags {
+						if t.Tag == detour {
+							liveIface = strings.TrimSpace(t.Iface)
+							break
+						}
+					}
+				}
+			}
+			if liveIface == "" {
+				return subscription.EgressTransportSpec{}, fmt.Errorf("системный туннель %q не активен — загрузка URL подписки через него невозможна", detour)
+			}
+			if _, err := os.Stat(filepath.Join("/sys/class/net", liveIface)); err != nil {
+				return subscription.EgressTransportSpec{}, fmt.Errorf("интерфейс %q туннеля %q не поднят", liveIface, detour)
+			}
+			return subscription.EgressTransportSpec{Interface: liveIface}, nil
+		}
+
+		// Остальные каскадные цели живут внутри sing-box и требуют запущенного ядра.
+		if a.singboxOp == nil {
+			return subscription.EgressTransportSpec{}, fmt.Errorf("sing-box не инициализирован")
+		}
+		if running, _ := a.singboxOp.IsRunning(); !running {
+			return subscription.EgressTransportSpec{}, fmt.Errorf("ядро sing-box остановлено — загрузка URL подписки через %q невозможна", detour)
+		}
+		if tuns, err := a.singboxOp.ListTunnels(ctx); err == nil {
+			for _, t := range tuns {
+				if t.Tag == detour {
+					if t.ListenPort <= 0 {
+						return subscription.EgressTransportSpec{}, fmt.Errorf("у туннеля %q отсутствует локальный прокси-порт", detour)
+					}
+					return subscription.EgressTransportSpec{
+						ProxyURL: fmt.Sprintf("http://127.0.0.1:%d", t.ListenPort),
+					}, nil
+				}
+			}
+		}
+		if a.subStore != nil {
+			for _, sub := range a.subStore.List() {
+				if sub.SelectorTag == detour {
+					if len(sub.MemberTags) == 0 || sub.ListenPort == 0 {
+						return subscription.EgressTransportSpec{}, fmt.Errorf("подписка %q пуста или не имеет локального прокси-порта", detour)
+					}
+					return subscription.EgressTransportSpec{
+						ProxyURL: fmt.Sprintf("http://127.0.0.1:%d", sub.ListenPort),
+					}, nil
+				}
+			}
+		}
+		if a.subGroupStore != nil {
+			for _, g := range a.subGroupStore.List() {
+				if g.Tag == detour {
+					if !g.Enabled || g.ListenPort == 0 {
+						return subscription.EgressTransportSpec{}, fmt.Errorf("сводная группа %q выключена или не имеет локального прокси-порта", detour)
+					}
+					if a.subSvc != nil {
+						if members, mErr := a.subSvc.ResolveGroupMembers(g); mErr != nil || len(members) == 0 {
+							return subscription.EgressTransportSpec{}, fmt.Errorf("в сводной группе %q нет доступных серверов", detour)
+						}
+					}
+					return subscription.EgressTransportSpec{
+						ProxyURL: fmt.Sprintf("http://127.0.0.1:%d", g.ListenPort),
+					}, nil
+				}
+			}
+		}
+		return subscription.EgressTransportSpec{}, fmt.Errorf("целевой выход %q недоступен или не поддерживает загрузку URL подписки", detour)
+	}
+
+	if bindInterface != "" {
+		iface, err := net.InterfaceByName(bindInterface)
+		if err != nil || iface.Flags&net.FlagUp == 0 {
+			return subscription.EgressTransportSpec{}, fmt.Errorf("исходящий интерфейс %q не поднят или отсутствует", bindInterface)
+		}
+		var dnsServers []string
+		if a.dnsForDevice != nil {
+			if dns, dErr := a.dnsForDevice(ctx, bindInterface); dErr == nil && len(dns) > 0 {
+				dnsServers = dns
+			}
+		}
+		return subscription.EgressTransportSpec{
+			Interface:  bindInterface,
+			DNSServers: dnsServers,
+		}, nil
+	}
+
+	return subscription.EgressTransportSpec{}, fmt.Errorf("не выбран исходящий интерфейс или каскадный туннель")
 }

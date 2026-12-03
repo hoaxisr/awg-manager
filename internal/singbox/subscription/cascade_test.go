@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -283,5 +285,137 @@ func TestMarshalSlotForStandaloneCheck_RewritesExternalDetour(t *testing.T) {
 	}
 	if parsed.Outbounds[1]["detour"] != "sub-1-a" {
 		t.Fatalf("internal detour=%v want sub-1-a", parsed.Outbounds[1]["detour"])
+	}
+}
+
+type fakeEgressResolver struct {
+	resolve func(ctx context.Context, bindInterface, detour string) (EgressTransportSpec, error)
+}
+
+func (f fakeEgressResolver) ResolveFetchTransport(ctx context.Context, bindInterface, detour string) (EgressTransportSpec, error) {
+	return f.resolve(ctx, bindInterface, detour)
+}
+
+func TestFetchWithEgress_ProxyAndGuards(t *testing.T) {
+	var proxiedHost string
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxiedHost = r.Host
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(inlineSeedURL))
+	}))
+	defer proxySrv.Close()
+
+	body, _, err := FetchWithEgress(context.Background(), "http://sub.example.invalid/feed", nil, FetchOpts{}, EgressTransportSpec{
+		ProxyURL: proxySrv.URL,
+	})
+	if err != nil {
+		t.Fatalf("FetchWithEgress via proxy: %v", err)
+	}
+	if proxiedHost != "sub.example.invalid" {
+		t.Fatalf("proxiedHost=%q want sub.example.invalid", proxiedHost)
+	}
+	if !strings.Contains(string(body), "vless://") {
+		t.Fatalf("unexpected body: %q", string(body))
+	}
+
+	if _, _, err := FetchWithEgress(context.Background(), "http://127.0.0.1/feed", nil, FetchOpts{}, EgressTransportSpec{
+		ProxyURL: proxySrv.URL,
+	}); err == nil {
+		t.Fatal("expected loopback URL rejection")
+	}
+}
+
+func TestSubscriptionFetchViaEgress_ServiceFlow(t *testing.T) {
+	svc, mut := newTestService(t)
+	ctx := context.Background()
+
+	// Seed target feed via fake HTTP proxy (so direct FetchWithContext fails on .invalid).
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(inlineSeedURL))
+	}))
+	defer proxySrv.Close()
+
+	var resolveErr error
+	svc.SetEgressTransportResolver(fakeEgressResolver{
+		resolve: func(_ context.Context, bindInterface, detour string) (EgressTransportSpec, error) {
+			if resolveErr != nil {
+				return EgressTransportSpec{}, resolveErr
+			}
+			return EgressTransportSpec{ProxyURL: proxySrv.URL}, nil
+		},
+	})
+
+	// Запрещено включать FetchViaEgress для AWG3-endpoint.
+	if _, err := svc.Create(ctx, CreateInput{
+		Label:          "awg3-sub",
+		URL:            "http://sub.example.invalid/feed",
+		Detour:         "awg3-de",
+		FetchViaEgress: true,
+		Enabled:        true,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for awg3 FetchViaEgress, got %v", err)
+	}
+
+	// Создание URL-подписки с detour + FetchViaEgress=true идёт через прокси.
+	sub, err := svc.Create(ctx, CreateInput{
+		Label:          "egress-fetch",
+		URL:            "http://sub.example.invalid/feed",
+		Detour:         "tun-proxy",
+		FetchViaEgress: true,
+		Enabled:        true,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if !sub.FetchViaEgress {
+		t.Fatal("expected sub.FetchViaEgress=true")
+	}
+	if len(sub.MemberTags) == 0 {
+		t.Fatal("expected parsed members via egress fetch")
+	}
+
+	// При недоступном выходе Refresh не утекает напрямую и пишет LastError (fail-closed).
+	resolveErr = errors.New("туннель остановлен")
+	if _, err := svc.Refresh(ctx, sub.ID); err == nil {
+		t.Fatal("expected fail-closed refresh error when egress unavailable")
+	}
+	gotErrSub, _ := svc.Get(sub.ID)
+	if !strings.Contains(gotErrSub.LastError, "туннель остановлен") {
+		t.Fatalf("expected LastError to preserve resolver failure, got %q", gotErrSub.LastError)
+	}
+
+	// Восстановление цели очищает LastError при очередном Refresh.
+	resolveErr = nil
+	if _, err := svc.Refresh(ctx, sub.ID); err != nil {
+		t.Fatalf("Refresh recovery: %v", err)
+	}
+	gotOKSub, _ := svc.Get(sub.ID)
+	if gotOKSub.LastError != "" {
+		t.Fatalf("expected LastError cleared, got %q", gotOKSub.LastError)
+	}
+
+	// Изменение только FetchViaEgress через Update не вызывает Reload и сохраняет флаг;
+	// переключение выхода обратно на auto автоматически сбрасывает FetchViaEgress.
+	reloadsBefore := mut.reloads
+	off := false
+	updated, err := svc.Update(sub.ID, UpdatePatch{FetchViaEgress: &off})
+	if err != nil {
+		t.Fatalf("Update FetchViaEgress=false: %v", err)
+	}
+	if updated.FetchViaEgress || mut.reloads != reloadsBefore {
+		t.Fatalf("unexpected FetchViaEgress=%v or reloads=%d (want %d)", updated.FetchViaEgress, mut.reloads, reloadsBefore)
+	}
+	on := true
+	updated, err = svc.Update(sub.ID, UpdatePatch{FetchViaEgress: &on})
+	if err != nil || !updated.FetchViaEgress {
+		t.Fatalf("Update FetchViaEgress=true failed: updated=%+v err=%v", updated, err)
+	}
+	empty := ""
+	cleared, err := svc.Update(sub.ID, UpdatePatch{Detour: &empty})
+	if err != nil {
+		t.Fatalf("Update clear Detour: %v", err)
+	}
+	if cleared.FetchViaEgress {
+		t.Fatal("expected FetchViaEgress auto-cleared when switching egress to auto")
 	}
 }

@@ -261,6 +261,7 @@ func (s *Store) Create(in CreateInput) (*Subscription, error) {
 		FilterExclude:    in.FilterExclude,
 		BindInterface:    strings.TrimSpace(in.BindInterface),
 		Detour:           strings.TrimSpace(in.Detour),
+		FetchViaEgress:   in.FetchViaEgress && (strings.TrimSpace(in.BindInterface) != "" || strings.TrimSpace(in.Detour) != ""),
 		MLKEMOff:         in.MLKEMOff,
 		SelectorTag:      "sub-" + short,
 		InboundTag:       "sub-" + short + "-in",
@@ -371,6 +372,9 @@ func (s *Store) Update(id string, patch UpdatePatch) (*Subscription, error) {
 		}
 		if patch.Detour != nil {
 			sub.Detour = strings.TrimSpace(*patch.Detour)
+		}
+		if patch.FetchViaEgress != nil {
+			sub.FetchViaEgress = *patch.FetchViaEgress
 		}
 		if patch.MLKEMOff != nil {
 			sub.MLKEMOff = *patch.MLKEMOff

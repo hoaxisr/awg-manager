@@ -348,10 +348,11 @@ func TestSubscriptionHandler_GetStream_CarriesDetour(t *testing.T) {
 	})
 
 	sub, err := svc.Create(context.Background(), subscription.CreateInput{
-		Label:   "x",
-		Inline:  "vless://3a3b1c2e-9999-4321-aaaa-1234567890a1@a.example:443?security=tls&sni=a#Keep",
-		Enabled: true,
-		Detour:  "awg-awg58",
+		Label:          "x",
+		Inline:         "vless://3a3b1c2e-9999-4321-aaaa-1234567890a1@a.example:443?security=tls&sni=a#Keep",
+		Enabled:        true,
+		Detour:         "awg-awg58",
+		FetchViaEgress: true,
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -375,6 +376,9 @@ func TestSubscriptionHandler_GetStream_CarriesDetour(t *testing.T) {
 	}
 	if meta.Detour != "awg-awg58" {
 		t.Errorf("meta.detour=%q want awg-awg58", meta.Detour)
+	}
+	if !meta.FetchViaEgress {
+		t.Errorf("meta.fetchViaEgress=false want true")
 	}
 	if meta.CascadeIface != "nwg7" {
 		t.Errorf("meta.cascadeIface=%q want nwg7", meta.CascadeIface)

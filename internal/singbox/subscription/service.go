@@ -124,6 +124,9 @@ type Service struct {
 	outboundAvailable func(ctx context.Context, tag string) bool
 	// graphChecker — проверка полного графа зависимостей при изменении групп.
 	graphChecker func(overrides []EdgeOverride) error
+	// egressTransport — резолвер транспорта (bind / SOCKS5-прокси) для скачивания
+	// URL подписки через выбранный выход при FetchViaEgress=true.
+	egressTransport EgressTransportResolver
 	// happKeys — RSA-ключи расшифровки happ://crypt… ссылок. Живут рядом с
 	// файлом подписок, состояние принадлежит сервису, не пакету.
 	happKeys *happKeys
@@ -154,6 +157,10 @@ func (s *Service) SetNDMSProxyEnabled(fn func() bool) { s.ndmsProxyEnabled = fn 
 
 // SetBindInterfaceValidator wires router bindable-interface validation.
 func (s *Service) SetBindInterfaceValidator(v BindInterfaceValidator) { s.bindValidator = v }
+
+// SetEgressTransportResolver подключает резолвер транспорта скачивания URL
+// через выбранный исходящий интерфейс или каскадный туннель.
+func (s *Service) SetEgressTransportResolver(r EgressTransportResolver) { s.egressTransport = r }
 
 // SetFileSandbox overrides the roots a file-backed subscription may read
 // from. Production uses the DefaultRoots sandbox wired in NewService.
@@ -455,6 +462,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Subscription, er
 	if err := validateDetourOptional(ctx, s.detourValidator, nil, in.Detour); err != nil {
 		return nil, fmt.Errorf("subscription: %w", err)
 	}
+	if in.BindInterface == "" && in.Detour == "" {
+		in.FetchViaEgress = false
+	} else if in.FetchViaEgress && strings.HasPrefix(in.Detour, "awg3-") {
+		return nil, fmt.Errorf("%w: загрузка URL подписки через AWG3 не поддерживается", ErrInvalidInput)
+	}
 	// Serialize the whole Create: allocation scans-without-reserve, so two
 	// concurrent Creates must not interleave between allocate and commit
 	// (issue #287). Per-subscription locks below don't help — each Create has
@@ -666,6 +678,8 @@ func (s *Service) refreshLockedOpts(ctx context.Context, id string, forceInlineR
 		var fetchErr error
 		if sub.UplinkBinding != nil {
 			fetched, fetchedCT, fetchErr = FetchWithBinding(ctx, fetchURL, sub.Headers, s.fetchOpts, *sub.UplinkBinding)
+		} else if sub.FetchViaEgress && (sub.BindInterface != "" || sub.Detour != "") {
+			fetched, fetchedCT, fetchErr = s.fetchViaEgress(ctx, sub, fetchURL)
 		} else {
 			fetched, fetchedCT, fetchErr = FetchWithContext(ctx, fetchURL, sub.Headers, s.fetchOpts)
 		}
@@ -1331,6 +1345,26 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 		empty := ""
 		patch.Detour = &empty
 	}
+	effBind := current.BindInterface
+	if patch.BindInterface != nil {
+		effBind = strings.TrimSpace(*patch.BindInterface)
+	}
+	effDetour := current.Detour
+	if patch.Detour != nil {
+		effDetour = strings.TrimSpace(*patch.Detour)
+	}
+	effFetch := current.FetchViaEgress
+	if patch.FetchViaEgress != nil {
+		effFetch = *patch.FetchViaEgress
+	}
+	if effBind == "" && effDetour == "" {
+		if effFetch {
+			falseVal := false
+			patch.FetchViaEgress = &falseVal
+		}
+	} else if effFetch && strings.HasPrefix(effDetour, "awg3-") {
+		return nil, fmt.Errorf("%w: загрузка URL подписки через AWG3 не поддерживается", ErrInvalidInput)
+	}
 	// An explicit manual bind or detour change relinquishes strict ownership. If a
 	// fallback policy is still enabled, its controller observes the changed
 	// device and reports conflict instead of undoing the user's choice.
@@ -1427,16 +1461,17 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 	// подписки его не было, откат вернёт Mode, а осиротевший urltest-конфиг
 	// останется — в режиме selector он не читается.
 	rollbackPatch := UpdatePatch{
-		UplinkBinding: &current.UplinkBinding,
-		FilterInclude: &current.FilterInclude,
-		FilterExclude: &current.FilterExclude,
-		BindInterface: &current.BindInterface,
-		Detour:        &current.Detour,
-		MLKEMOff:      &current.MLKEMOff,
-		Mode:          &current.Mode,
-		URLTest:       current.URLTest,
-		Enabled:       &current.Enabled,
-		Label:         &current.Label,
+		UplinkBinding:  &current.UplinkBinding,
+		FilterInclude:  &current.FilterInclude,
+		FilterExclude:  &current.FilterExclude,
+		BindInterface:  &current.BindInterface,
+		Detour:         &current.Detour,
+		FetchViaEgress: &current.FetchViaEgress,
+		MLKEMOff:       &current.MLKEMOff,
+		Mode:           &current.Mode,
+		URLTest:        current.URLTest,
+		Enabled:        &current.Enabled,
+		Label:          &current.Label,
 	}
 	// Label ProxyN-подписки — его description на роутере: в store он пишется
 	// только после того, как роутер его принял, иначе store и роутер

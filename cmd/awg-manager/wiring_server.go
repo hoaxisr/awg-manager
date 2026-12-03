@@ -638,6 +638,7 @@ func (a *app) setupRouter() {
 	a.singboxHandler.SetCascadeIfaceResolver(a.resolveDetourIface)
 	a.subSvc.SetDetourValidator(cascadeVal)
 	a.subSvc.SetOutboundAvailability(a.cascadeOutboundAvailable)
+	a.subSvc.SetEgressTransportResolver(a)
 	a.subSvc.SetGraphChecker(func(overrides []subscription.EdgeOverride) error {
 		return a.checkCascadeGraph(overrides)
 	})

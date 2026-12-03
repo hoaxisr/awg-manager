@@ -2273,6 +2273,7 @@ const api_SubscriptionDTO: v.GenericSchema = v.looseObject({
 	enabled: v.optional(v.nullable(v.boolean())),
 	excludedMembers: v.optional(v.nullable(v.array(v.lazy(() => api_SubscriptionMemberDTO)))),
 	excludedTags: v.optional(v.nullable(v.array(v.string()))),
+	fetchViaEgress: v.optional(v.nullable(v.boolean())),
 	filterExclude: v.optional(v.nullable(v.string())),
 	filterInclude: v.optional(v.nullable(v.string())),
 	filteredMembers: v.optional(v.nullable(v.array(v.lazy(() => api_SubscriptionMemberDTO)))),
