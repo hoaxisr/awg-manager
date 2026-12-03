@@ -891,6 +891,18 @@ func TestMigration_RetryKicks(t *testing.T) {
 	}
 }
 
+// Попытка уже идёт: «Повторить» — 409, и пинок не копится до следующего сбоя
+// (иначе тот повторился бы сразу, мимо лестницы).
+func TestMigration_RetryBusyWhileRunning(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateAbsent, "")
+	m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseInstall, Stamp: "s"})
+	m.running.Store(true)
+	expectRefusal(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"retry"}`), "FIRC_BUSY", "")
+	if m.kicks.Load() != 0 {
+		t.Fatalf("kicks %d", m.kicks.Load())
+	}
+}
+
 func TestMigration_RetryRefusedWhenNothingToDo(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

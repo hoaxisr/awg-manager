@@ -473,6 +473,12 @@ func (h *FircPkgHandler) handleMigration(w http.ResponseWriter, r *http.Request)
 	var err error
 	switch req.Action {
 	case "retry":
+		// Пинок во время попытки копится в канале и после её сбоя повторил
+		// бы сразу, мимо лестницы.
+		if h.mig.Running() {
+			response.ErrorWithStatus(w, http.StatusConflict, "Идёт операция с пакетом firc.", "FIRC_BUSY")
+			return
+		}
 		info, derr := h.det.Detect()
 		if derr != nil {
 			response.ErrorWithStatus(w, http.StatusInternalServerError, derr.Error(), "FIRC_STATE_FAILED")
