@@ -206,6 +206,18 @@ func (h *FircHandler) buildEngineSwitchHooks() firc.EngineSwitchHooks {
 	return override
 }
 
+const fircLifecycleOpTimeout = 3 * time.Minute
+
+// detachFircLifecycleContext detaches destructive FIRC lifecycle/recovery/purge
+// operations from client HTTP disconnect (e.g. mobile LTE / KeenDNS / VPN drop
+// mid-transition) while preserving context values and enforcing a bounded timeout.
+func detachFircLifecycleContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), fircLifecycleOpTimeout)
+}
+
 // ReconcileRecovery executes a verified recovery reconciliation workflow via Operator.ReconcileRecovery.
 func (h *FircHandler) ReconcileRecovery(ctx context.Context, preferredEngine string) (*firc.ReconcileReport, error) {
 	if h.op == nil {
@@ -610,12 +622,15 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 	if !stopOwn && h.rejectForeign(w) {
 		return
 	}
+	opCtx, opCancel := detachFircLifecycleContext(r.Context())
+	defer opCancel()
+
 	switch action {
 	case "start":
 		if h.rejectFircRuntimeMissing(w) {
 			return
 		}
-		if err := h.op.Enable(r.Context(), h.buildEngineSwitchHooks()); err != nil {
+		if err := h.op.Enable(opCtx, h.buildEngineSwitchHooks()); err != nil {
 			switch {
 			case writeSingboxActive(w, err):
 			case errors.Is(err, uplink.ErrConflict):
@@ -628,7 +643,7 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 		}
 		h.publishEngineInvalidations("control-start")
 	case "stop":
-		err := h.op.Disable(r.Context(), h.buildEngineSwitchHooks())
+		err := h.op.Disable(opCtx, h.buildEngineSwitchHooks())
 		h.publishEngineInvalidations("control-stop")
 		if err != nil {
 			if writeForeignFirc(w, err) {
@@ -639,7 +654,7 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 		}
 	case "reload":
 		if h.op.IsRecoveryRequired() {
-			if _, err := h.ReconcileRecovery(r.Context(), "firc"); err != nil {
+			if _, err := h.ReconcileRecovery(opCtx, "firc"); err != nil {
 				if !writeSingboxActive(w, err) {
 					response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
 				}
@@ -650,7 +665,7 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 				h.rejectNotSelected(w)
 				return
 			}
-			err := h.op.Restart(r.Context(), h.buildEngineSwitchHooks())
+			err := h.op.Restart(opCtx, h.buildEngineSwitchHooks())
 			h.publishFirc("control-reload")
 			if err != nil {
 				switch {
@@ -663,7 +678,7 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "clear_recovery", "reconcile_recovery":
-		if _, err := h.ReconcileRecovery(r.Context(), strings.TrimSpace(req.Engine)); err != nil {
+		if _, err := h.ReconcileRecovery(opCtx, strings.TrimSpace(req.Engine)); err != nil {
 			if !writeSingboxActive(w, err) {
 				response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
 			}
@@ -678,7 +693,7 @@ func (h *FircHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 		response.Success(w, h.unselectedStatus())
 		return
 	}
-	response.Success(w, h.op.GetStatus(r.Context(), h.isSelected()))
+	response.Success(w, h.op.GetStatus(opCtx, h.isSelected()))
 }
 
 func (h *FircHandler) handleGetTunnels(w http.ResponseWriter, r *http.Request) {
@@ -1312,7 +1327,9 @@ func (h *FircHandler) handleReconcileRecovery(w http.ResponseWriter, r *http.Req
 	if target == "" {
 		target = strings.TrimSpace(req.Engine)
 	}
-	report, err := h.ReconcileRecovery(r.Context(), target)
+	opCtx, opCancel := detachFircLifecycleContext(r.Context())
+	defer opCancel()
+	report, err := h.ReconcileRecovery(opCtx, target)
 	if err != nil {
 		if !writeSingboxActive(w, err) {
 			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
@@ -1375,7 +1392,9 @@ func (h *FircHandler) handleClearRecovery(w http.ResponseWriter, r *http.Request
 	if target == "" {
 		target = strings.TrimSpace(req.Engine)
 	}
-	report, err := h.ReconcileRecovery(r.Context(), target)
+	opCtx, opCancel := detachFircLifecycleContext(r.Context())
+	defer opCancel()
+	report, err := h.ReconcileRecovery(opCtx, target)
 	if err != nil {
 		if !writeSingboxActive(w, err) {
 			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "RECONCILE_RECOVERY_FAILED")
@@ -2728,11 +2747,13 @@ func (h *FircHandler) handlePurgeEngine(w http.ResponseWriter, r *http.Request) 
 		res *firc.EnginePurgeResult
 		err error
 	)
+	opCtx, opCancel := detachFircLifecycleContext(r.Context())
+	defer opCancel()
 	curEngine := h.currentEngine()
 	switch target {
 	case "sing-box":
 		res, err = h.op.PurgeSingboxAndTunnels(
-			r.Context(),
+			opCtx,
 			h.singboxConfigDir,
 			curEngine,
 			nil,
@@ -2740,7 +2761,7 @@ func (h *FircHandler) handlePurgeEngine(w http.ResponseWriter, r *http.Request) 
 		)
 	case "firc":
 		res, err = h.op.PurgeFircAndTunnels(
-			r.Context(),
+			opCtx,
 			h.singboxConfigDir,
 			curEngine,
 			h.installer,

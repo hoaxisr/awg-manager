@@ -2481,18 +2481,22 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 	// If any destructive step fails, isolate/stop the failed target, restore settings to fallbackEngine,
 	// and restart fallbackEngine if it was stopped during reconciliation.
 	compensateAndFail := func(step string, cause error) (*ReconcileReport, error) {
+		// Откат не должен зависеть от отменённого запроса или истёкшего таймаута.
+		rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer rbCancel()
+
 		var compErrs []error
 		restoredEngine := ""
 
 		// 1. Stop failed target engine if it differs from fallbackEngine
 		if targetStartAttempted && fallbackEngine != "" && targetEngine != fallbackEngine {
 			if targetEngine == "firc" {
-				if cerr := o.Stop(ctx); cerr != nil {
+				if cerr := o.Stop(rbCtx); cerr != nil {
 					compErrs = append(compErrs, fmt.Errorf("compensate stop_target_firc: %w", cerr))
 				}
-				o.CleanupPoolRejectBarrier(ctx)
+				o.CleanupPoolRejectBarrier(rbCtx)
 			} else if hooks.StopEngine != nil {
-				if cerr := hooks.StopEngine(ctx, targetEngine); cerr != nil {
+				if cerr := hooks.StopEngine(rbCtx, targetEngine); cerr != nil {
 					compErrs = append(compErrs, fmt.Errorf("compensate stop_target_%s: %w", targetEngine, cerr))
 				}
 			}
@@ -2500,7 +2504,7 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 
 		// Снятую здесь метку остановки вернуть: восстановление не удалось.
 		if clearedDisabled {
-			if cerr := o.stopByUserLocked(ctx); cerr != nil {
+			if cerr := o.stopByUserLocked(rbCtx); cerr != nil {
 				compErrs = append(compErrs, fmt.Errorf("compensate restore_disabled_firc: %w", cerr))
 			}
 		}
@@ -2510,7 +2514,7 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 			needRestore := settingsCommitted || (prevSettingsEngine != "" && prevSettingsEngine != fallbackEngine)
 			if !needRestore && settingsCommitAttempted {
 				if hooks.GetCurrentEngine != nil {
-					curRaw, gerr := hooks.GetCurrentEngine(ctx)
+					curRaw, gerr := hooks.GetCurrentEngine(rbCtx)
 					if gerr != nil {
 						needRestore = true
 					} else if normCur, nerr := normalizeCurrentEngineName(curRaw); nerr != nil || normCur != fallbackEngine {
@@ -2522,7 +2526,7 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 			}
 			if needRestore {
 				if hooks.CommitSettings != nil {
-					if cerr := hooks.CommitSettings(ctx, fallbackEngine); cerr != nil {
+					if cerr := hooks.CommitSettings(rbCtx, fallbackEngine); cerr != nil {
 						compErrs = append(compErrs, fmt.Errorf("compensate restore_settings_%s: %w", fallbackEngine, cerr))
 					}
 				}
@@ -2533,18 +2537,18 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 		if fallbackEngine != "" && fallbackEngine != targetEngine && slices.Contains(stoppedNonTargets, fallbackEngine) {
 			if fallbackEngine == "firc" {
 				if wasFircRunning || prevSettingsEngine == "firc" || (prevMarker != nil && prevMarker.PreviousEngine == "firc") {
-					if cerr := o.Start(ctx); cerr != nil {
+					if cerr := o.Start(rbCtx); cerr != nil {
 						compErrs = append(compErrs, fmt.Errorf("compensate restart_previous_firc: %w", cerr))
 					} else {
 						restoredEngine = "firc"
 					}
 				}
 			} else if hooks.StartTarget != nil {
-				if cerr := hooks.StartTarget(ctx, fallbackEngine); cerr != nil {
+				if cerr := hooks.StartTarget(rbCtx, fallbackEngine); cerr != nil {
 					compErrs = append(compErrs, fmt.Errorf("compensate restart_previous_%s: %w", fallbackEngine, cerr))
 				} else {
 					if hooks.ActivateTarget != nil {
-						if aerr := hooks.ActivateTarget(ctx, fallbackEngine); aerr != nil {
+						if aerr := hooks.ActivateTarget(rbCtx, fallbackEngine); aerr != nil {
 							compErrs = append(compErrs, fmt.Errorf("compensate activate_previous_%s: %w", fallbackEngine, aerr))
 						}
 					}
@@ -2573,6 +2577,14 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 	if err := o.EngageCutoverBarrier(ctx); err != nil {
 		return nil, fmt.Errorf("reconcile recovery failed at engage_cutover_barrier: %w", err)
 	}
+	// Always release the cutover barrier when reconciliation exits (success, rollback,
+	// or clear_recovery error) so 05-awgm-cutover-guard.sh never stays armed and blocks
+	// LAN DNS/forwarding after a failed or canceled attempt.
+	defer func() {
+		relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer relCancel()
+		_ = o.ReleaseCutoverBarrier(relCtx)
+	}()
 
 	// Step 1: Stop all non-target engines
 	allEngines := []string{"firc", "sing-box"}
@@ -2584,7 +2596,9 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 			if err := o.Stop(ctx); err != nil {
 				return compensateAndFail("stop_non_target_firc", err)
 			}
-			o.CleanupPoolRejectBarrier(ctx)
+			cleanCtx, cleanCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			o.CleanupPoolRejectBarrier(cleanCtx)
+			cleanCancel()
 			stoppedNonTargets = append(stoppedNonTargets, "firc")
 			report.StoppedEngines = append(report.StoppedEngines, "firc")
 		} else if hooks.StopEngine != nil {
@@ -2626,9 +2640,6 @@ func (o *Operator) ReconcileRecovery(ctx context.Context, preferredEngine string
 	if err := o.ClearRecovery(); err != nil {
 		return nil, fmt.Errorf("reconcile recovery failed at clear_recovery: %w", err)
 	}
-	relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer relCancel()
-	_ = o.ReleaseCutoverBarrier(relCtx)
 	report.StepsCompleted = []string{"preflight", "stop_non_target_engines", "verify_target_engine", "commit_settings", "clear_recovery"}
 	report.Verified = true
 	report.ClearedRecovery = true
