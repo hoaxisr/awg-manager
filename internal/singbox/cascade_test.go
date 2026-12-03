@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 )
 
 func TestCascadeStore_RoundtripAndRename(t *testing.T) {
@@ -73,7 +75,28 @@ func TestConfigRenameTunnel_UpdatesDetourRefs(t *testing.T) {
 }
 
 func TestOperatorTunnelCascade_UpdateDegradeAndReconcile(t *testing.T) {
-	op, slotPath := newOrchedOperator(t)
+	dir := t.TempDir()
+	op := NewOperator(OperatorDeps{Dir: dir, Binary: fakeBinary(t, dir)})
+	t.Cleanup(op.Process().Close)
+	slotPath := filepath.Join(op.ConfigDir(), "10-tunnels.json")
+	// Регистрируем SlotAwg в оркестраторе как в проде (15-awg.json), чтобы
+	// при включении awg-1 оркестратор видел объявленный тег outbound'а.
+	orch := singboxorch.NewWithAppliedPath(op.ConfigDir(), op.Process(), filepath.Join(t.TempDir(), "singbox-applied.json"))
+	t.Cleanup(orch.Close)
+	for _, meta := range singboxorch.KnownSlots() {
+		switch meta.Slot {
+		case singboxorch.SlotBase, singboxorch.SlotTunnels, singboxorch.SlotAwg, singboxorch.SlotRouter:
+		default:
+			continue
+		}
+		if err := orch.Register(meta); err != nil {
+			t.Fatalf("register %s: %v", meta.Slot, err)
+		}
+	}
+	if err := orch.Bootstrap(); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	op.SetOrch(orch)
 	ctx := context.Background()
 
 	// Seed one tunnel in 10-tunnels.json.
@@ -163,6 +186,9 @@ func TestOperatorTunnelCascade_UpdateDegradeAndReconcile(t *testing.T) {
 
 	// Запуск awg-1 + ReconcileCascadeDetours восстанавливает "awg-1" на диске.
 	available = true
+	if res, err := orch.SaveAndValidate(singboxorch.SlotAwg, []byte(`{"outbounds":[{"type":"direct","tag":"awg-1"}]}`)); err != nil || !res.Ok() {
+		t.Fatalf("seed 15-awg.json: res=%v err=%v", res, err)
+	}
 	if err := op.ReconcileCascadeDetours(ctx); err != nil {
 		t.Fatalf("ReconcileCascadeDetours: %v", err)
 	}

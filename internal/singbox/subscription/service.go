@@ -1459,6 +1459,12 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 		return current, fmt.Errorf("subscription: применение настроек: %w", err)
 	}
 
+	if (detourChanged || enabledChanged) && s.graphChecker != nil {
+		if cErr := s.graphChecker(s.DesiredDetourOverrides()); cErr != nil {
+			return rollback(cErr, "graph check")
+		}
+	}
+
 	// Смена фильтра требует полной ре-материализации набора серверов:
 	// URL-подписка — обычный refresh (fetch + diff + rebuild), inline —
 	// принудительный re-parse сохранённого paste-тела (обход short-circuit).

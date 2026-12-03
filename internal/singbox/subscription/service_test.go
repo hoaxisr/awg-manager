@@ -174,6 +174,7 @@ func (f *fakeMutator) UpdateOutbound(tag string, jsonBody []byte) error {
 func (f *fakeMutator) RemoveOutbound(tag string) error {
 	f.removedOutbounds = append(f.removedOutbounds, tag)
 	delete(f.slot, tag)
+	delete(f.bodies, tag)
 	return nil
 }
 func (f *fakeMutator) ReferencedAmong([]string) (map[string]bool, error) { return nil, nil }
