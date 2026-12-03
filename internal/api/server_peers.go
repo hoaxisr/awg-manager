@@ -814,8 +814,7 @@ func (h *ServersHandler) ServerPeerConf(w http.ResponseWriter, r *http.Request, 
 }
 
 // generateServerPeerConf: непустой endpointHost идёт в [Peer] Endpoint без
-// обращения к WAN/KeenDNS — так конфиг просят прокси-обвязки (FreeTurn),
-// которые всё равно ведут клиента на 127.0.0.1 и без WAN падали бы зря.
+// обращения к WAN/KeenDNS.
 func (h *ServersHandler) generateServerPeerConf(ctx context.Context, server *ndms.WireguardServer, pubkey string, sec storage.ServerPeerSecret, endpointHost string) (string, error) {
 	endpoint := endpointHost
 	if endpoint == "" {
@@ -860,8 +859,7 @@ func (h *ServersHandler) generateServerPeerConf(ctx context.Context, server *ndm
 		// Молчать здесь нельзя: `AllowedIPs` ниже заворачивает в туннель ВЕСЬ
 		// трафик, значит и собственный резолвер клиента, — файл без строки
 		// `DNS` оставит его без резолва, и узнает об этом клиент, а не
-		// владелец. У FreeTurn вдвое хуже: этот `.conf` вшивается в ссылку и
-		// перевыпуску не подлежит (F391).
+		// владелец.
 		h.log.Warn("peer-conf", pubkey,
 			"LAN-адрес роутера не определился и свой DNS у пира не задан — в конфигурации не будет строки DNS")
 	}

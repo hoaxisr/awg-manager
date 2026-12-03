@@ -17,7 +17,6 @@ import (
 
 	"github.com/hoaxisr/awg-manager/frontend"
 	"github.com/hoaxisr/awg-manager/internal/api"
-	"github.com/hoaxisr/awg-manager/internal/backup"
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
 	"github.com/hoaxisr/awg-manager/internal/deviceproxy"
 	"github.com/hoaxisr/awg-manager/internal/diagnostics"
@@ -188,7 +187,6 @@ func (a *app) setupServer() {
 			Settings:            a.settingsStore,
 			Tunnels:             a.awgStore,
 			PingCheckService:    a.pingCheckFacade,
-			ProxyRecords:        a.proxyStore,
 			LoggingService:      a.loggingService,
 			KmodLoader:          a.kmodLoader,
 			UpdaterService:      a.updaterService,
@@ -897,31 +895,21 @@ func (a *app) setupShutdown() {
 	a.monitoringService.Start(a.shutdownCtx)
 	a.startIngressRuntimeWatch(a.shutdownCtx)
 	a.setupUplink()
-	// Прокси-рантайм. Точка встраивания выбрана здесь, а не сразу за
-	// присвоением a.routerSvc: ingress-адаптер сервера действительно требует
-	// готового router-сервиса, но замыкания проводки держат ДОЛГОЖИВУЩИЙ
-	// контекст, а он появляется строкой выше. Обе поверхности регистрируются
-	// до srv.Start, где строятся маршруты.
-	//
-	// Старый listenfirewall.StartReconciler снят здесь же (а не в задаче
-	// снятия старого движка): его первый холостой тик — Reconcile(nil), то
-	// есть разом закрытые порты нового мира и снятый хук.
-	a.wireProxyrt()
+	a.wireObfuscator()
+
+	// F497: клиентские маршруты на system:-выходе теряются на down/up
+	// интерфейса — ядро снимает default dev, и переприменить их некому.
+	a.srv.SetIPv4RunningHook(func(ndmsID string) {
+		ctx, cancel := context.WithTimeout(a.shutdownCtx, 30*time.Second)
+		defer cancel()
+		a.systemClientRoutes().reapply(ctx, ndmsID)
+		if a.orch != nil {
+			a.orch.RefreshChainedChildrenOf(ctx, ndmsID)
+		}
+	})
 
 	// Register shutdown hooks for graceful cleanup before syscall.Exec restart.
 	a.srv.AddShutdownHook(a.shutdownCancel)
-	a.srv.AddShutdownHook(func() {
-		if !backup.HasPostRestoreMarker(a.dataDir) {
-			return
-		}
-		// Воркеры снимаются ДО добивания процессов: живой воркер поднял бы
-		// убитый инстанс обратно, и восстановленный конфиг стартовал бы
-		// поверх старого поколения.
-		if a.proxyMgr != nil {
-			a.proxyMgr.Shutdown()
-		}
-		backup.KillOrphanProxyProcesses(filepath.Join(a.dataDir, "run"))
-	})
 	// Intentionally NOT removing kmod proxy slots on restart: the
 	// reconnect path (EventReconnect → ActionRestoreKmod →
 	// KmodManager.RestoreTunnel) adopts each existing slot without

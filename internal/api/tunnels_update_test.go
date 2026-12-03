@@ -656,44 +656,8 @@ func TestTunnelReplaceConf_ValidateConfIs400InvalidAWG3(t *testing.T) {
 	}
 }
 
-// F54: смена WAN-интерфейса на карточке шлёт ровно два поля
-// (`frontend/src/routes/tunnels/[id]/+page.svelte:316`). Ручной merge-список
-// перед записью не перечислял поля связи с прокси-клиентом, и любая такая
-// правка обнуляла их.
-func TestTunnelUpdate_PartialBodyKeepsProxyClientLinks(t *testing.T) {
-	h, store := newTunnelsUpdateHarness(t, &stubTunnelSvc{})
-	if err := store.Create(&storage.AWGTunnel{
-		ID: "awg10", Name: "t1",
-		WdttClientID: "wdtt-1", FreeTurnClientID: "ft-1",
-		Interface: storage.AWGInterface{Address: "10.0.0.2/32", MTU: 1420},
-		Peer:      storage.AWGPeer{PublicKey: "pk", Endpoint: "1.2.3.4:51820"},
-	}); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/tunnels/update?id=awg10",
-		strings.NewReader(`{"ispInterface":"ISP","ispInterfaceLabel":"Через ISP"}`))
-	h.Update(httptest.NewRecorder(), req)
-
-	saved, err := store.Get("awg10")
-	if err != nil {
-		t.Fatalf("get: %v", err)
-	}
-	if saved.WdttClientID != "wdtt-1" || saved.FreeTurnClientID != "ft-1" {
-		t.Fatalf("связь с прокси-клиентом стёрта: WdttClientID=%q FreeTurnClientID=%q",
-			saved.WdttClientID, saved.FreeTurnClientID)
-	}
-	if saved.ISPInterface != "ISP" || saved.ISPInterfaceLabel != "Через ISP" {
-		t.Fatalf("правка не применена: ISPInterface=%q ISPInterfaceLabel=%q",
-			saved.ISPInterface, saved.ISPInterfaceLabel)
-	}
-	if saved.Name != "t1" {
-		t.Fatalf("имя затёрто: %q", saved.Name)
-	}
-}
-
 // F52: за время RCI-обмена в svc.Update чужие подсистемы пишут свои поля
-// (wdttlink — WdttClientID, endpoint-sync — Peer.Endpoint). Тело правки их
+// (оркестратор — ActiveWAN, endpoint-sync — Peer.Endpoint). Тело правки их
 // не присылало, значит запись обязана их сохранить.
 func TestTunnelUpdate_KeepsConcurrentForeignWrites(t *testing.T) {
 	stub := &stubTunnelSvc{}
@@ -707,7 +671,7 @@ func TestTunnelUpdate_KeepsConcurrentForeignWrites(t *testing.T) {
 	}
 	stub.updateFn = func(ctx context.Context, oldStored, newStored *storage.AWGTunnel) error {
 		return store.Update("awg10", func(fresh *storage.AWGTunnel) error {
-			fresh.WdttClientID = "wdtt-9"         // привязка от wdttlink
+			fresh.ActiveWAN = "ppp0"              // оркестратор
 			fresh.Peer.Endpoint = "5.6.7.8:51820" // endpoint-sync
 			return nil
 		})
@@ -721,8 +685,8 @@ func TestTunnelUpdate_KeepsConcurrentForeignWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if saved.WdttClientID != "wdtt-9" {
-		t.Fatalf("конкурентная привязка затёрта: WdttClientID=%q", saved.WdttClientID)
+	if saved.ActiveWAN != "ppp0" {
+		t.Fatalf("конкурентная запись оркестратора затёрта: ActiveWAN=%q", saved.ActiveWAN)
 	}
 	if saved.Peer.Endpoint != "5.6.7.8:51820" {
 		t.Fatalf("конкурентный endpoint затёрт: %q", saved.Peer.Endpoint)
@@ -881,7 +845,7 @@ func TestTunnelUpdate_FieldInventoryComplete(t *testing.T) {
 		"Obfuscator":        true,
 	}
 	// Неправимые через этот handler: владелец поля — другая подсистема
-	// (оркестратор, wdttlink/import, зеркало WDTT) либо оно неизменяемо.
+	// (оркестратор, import) либо оно неизменяемо.
 	// ResolvedEndpointIP только инвалидируется при смене endpoint'а.
 	protected := map[string]bool{
 		"ID":                 true,
@@ -894,10 +858,6 @@ func TestTunnelUpdate_FieldInventoryComplete(t *testing.T) {
 		"StartedAt":          true,
 		"PolicyHolds":        true,
 		"ResolvedEndpointIP": true,
-		"WdttClientID":       true,
-		"FreeTurnClientID":   true,
-		"RawKernelIface":     true,
-		"RawNdmsIface":       true,
 		"Locked":             true,
 		// Пишет только AWGTunnelStore.Update на смене Name (F535).
 		"PrevName": true,

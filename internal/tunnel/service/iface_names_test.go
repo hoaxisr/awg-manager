@@ -42,7 +42,7 @@ func TestList_KernelTunnel_HasNDMSName(t *testing.T) {
 	}
 }
 
-// OS4 (awgmN) и wdtt-raw именуются иначе — OpkgTunN им подставлять нельзя.
+// OS4 (awgmN) именуется иначе — OpkgTunN ему подставлять нельзя.
 func TestStoredIfaceNames_NonKernelBackends(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -55,17 +55,6 @@ func TestStoredIfaceNames_NonKernelBackends(t *testing.T) {
 			stored:    storage.AWGTunnel{ID: "awgm0"},
 			wantIface: "awgm0",
 			wantNDMS:  "",
-		},
-		{
-			name: "wdtt-raw uses live iface names",
-			stored: storage.AWGTunnel{
-				ID:             "wdttraw-default",
-				Backend:        "wdtt-raw",
-				RawKernelIface: "wdttraw0",
-				RawNdmsIface:   "OpkgTun17",
-			},
-			wantIface: "wdttraw0",
-			wantNDMS:  "OpkgTun17",
 		},
 	}
 	for _, tc := range tests {

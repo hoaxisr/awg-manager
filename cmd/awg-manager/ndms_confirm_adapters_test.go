@@ -42,11 +42,9 @@ func (g rcGetter) Get(ctx context.Context, path string, dst any) error {
 // точечные чтения и команды идут в f.
 type confirmAdapters struct {
 	opkg   confirmingOpkgTun
-	proxy  proxyNDMSCommands
 	defrt  confirmingDefaultRoute
 	nat    confirmingSegmentNAT
 	static *routerStaticRouteAdapter
-	permit confirmingPermitter
 }
 
 func newConfirmAdapters(t *testing.T, f *ndmsquery.FakeNDMS) confirmAdapters {
@@ -69,11 +67,9 @@ func newConfirmAdapters(t *testing.T, f *ndmsquery.FakeNDMS) confirmAdapters {
 	opkg := confirmingOpkgTun{cmds.Interfaces, q.Interfaces}
 	return confirmAdapters{
 		opkg:   opkg,
-		proxy:  proxyNDMSCommands{confirmingOpkgTun: opkg, routes: cmds.Routes},
 		defrt:  confirmingDefaultRoute{cmds.Routes, q.Interfaces},
 		nat:    confirmingSegmentNAT{cmds.NAT, q.Interfaces},
 		static: &routerStaticRouteAdapter{routes: cmds.Routes, ifaces: q.Interfaces},
-		permit: confirmingPermitter{cmds.Policies, q.Interfaces},
 	}
 }
 
@@ -90,19 +86,17 @@ func oracleClean(t *testing.T, f *ndmsquery.FakeNDMS) {
 func teardowns(a confirmAdapters) map[string]func(context.Context) error {
 	route := router.StaticRouteSpec{Interface: "OpkgTun5", Network: "198.18.0.0", Mask: "255.254.0.0"}
 	return map[string]func(context.Context) error{
-		"DeleteOpkgTun":               func(ctx context.Context) error { return a.opkg.DeleteOpkgTun(ctx, "OpkgTun5") },
-		"InterfaceDown":               func(ctx context.Context) error { return a.opkg.InterfaceDown(ctx, "OpkgTun5") },
-		"ClearAddress":                func(ctx context.Context) error { return a.opkg.ClearAddress(ctx, "OpkgTun5") },
-		"ClearIPv6Address":            func(ctx context.Context) error { return a.opkg.ClearIPv6Address(ctx, "OpkgTun5") },
-		"ClearIPGlobal":               func(ctx context.Context) error { return a.opkg.ClearIPGlobal(ctx, "OpkgTun5") },
-		"RemovePermitAllACL":          func(ctx context.Context) error { return a.opkg.RemovePermitAllACL(ctx, "OpkgTun5") },
-		"RemovePermitAllACLs":         func(ctx context.Context) error { return a.opkg.RemovePermitAllACLs(ctx, "OpkgTun5") },
-		"RemoveDefaultRoute":          func(ctx context.Context) error { return a.defrt.RemoveDefaultRoute(ctx, "OpkgTun5") },
-		"RemoveIPv6DefaultRoute":      func(ctx context.Context) error { return a.defrt.RemoveIPv6DefaultRoute(ctx, "OpkgTun5") },
-		"RemoveDefaultRouteCandidacy": func(ctx context.Context) error { return a.proxy.RemoveDefaultRouteCandidacy(ctx, "OpkgTun5") },
-		"RemoveSegmentNAT":            func(ctx context.Context) error { return a.nat.RemoveSegmentNAT(ctx, "Bridge1") },
-		"RemoveStaticNAT":             func(ctx context.Context) error { return a.nat.RemoveStaticNAT(ctx, "Bridge1", "PPPoE0") },
-		"RemoveStaticRoute":           func(ctx context.Context) error { return a.static.RemoveStaticRoute(ctx, route) },
+		"DeleteOpkgTun":          func(ctx context.Context) error { return a.opkg.DeleteOpkgTun(ctx, "OpkgTun5") },
+		"InterfaceDown":          func(ctx context.Context) error { return a.opkg.InterfaceDown(ctx, "OpkgTun5") },
+		"ClearAddress":           func(ctx context.Context) error { return a.opkg.ClearAddress(ctx, "OpkgTun5") },
+		"ClearIPv6Address":       func(ctx context.Context) error { return a.opkg.ClearIPv6Address(ctx, "OpkgTun5") },
+		"ClearIPGlobal":          func(ctx context.Context) error { return a.opkg.ClearIPGlobal(ctx, "OpkgTun5") },
+		"RemovePermitAllACLs":    func(ctx context.Context) error { return a.opkg.RemovePermitAllACLs(ctx, "OpkgTun5") },
+		"RemoveDefaultRoute":     func(ctx context.Context) error { return a.defrt.RemoveDefaultRoute(ctx, "OpkgTun5") },
+		"RemoveIPv6DefaultRoute": func(ctx context.Context) error { return a.defrt.RemoveIPv6DefaultRoute(ctx, "OpkgTun5") },
+		"RemoveSegmentNAT":       func(ctx context.Context) error { return a.nat.RemoveSegmentNAT(ctx, "Bridge1") },
+		"RemoveStaticNAT":        func(ctx context.Context) error { return a.nat.RemoveStaticNAT(ctx, "Bridge1", "PPPoE0") },
+		"RemoveStaticRoute":      func(ctx context.Context) error { return a.static.RemoveStaticRoute(ctx, route) },
 	}
 }
 
@@ -114,18 +108,16 @@ func sets(a confirmAdapters) map[string]func(context.Context) error {
 		"SetAddress": func(ctx context.Context) error {
 			return a.opkg.SetAddress(ctx, "OpkgTun5", "172.18.0.1", "255.255.255.252")
 		},
-		"SetIPv6Address":              func(ctx context.Context) error { return a.opkg.SetIPv6Address(ctx, "OpkgTun5", "fdfe::1/126") },
-		"SetMTU":                      func(ctx context.Context) error { return a.opkg.SetMTU(ctx, "OpkgTun5", 1500) },
-		"InterfaceUp":                 func(ctx context.Context) error { return a.opkg.InterfaceUp(ctx, "OpkgTun5") },
-		"SetDescription":              func(ctx context.Context) error { return a.opkg.SetDescription(ctx, "OpkgTun5", "d") },
-		"SetSecurityLevel":            func(ctx context.Context) error { return a.opkg.SetSecurityLevel(ctx, "OpkgTun5", "public") },
-		"SetPermitAllACL":             func(ctx context.Context) error { return a.opkg.SetPermitAllACL(ctx, "OpkgTun5") },
-		"SetPermitAllACLv6":           func(ctx context.Context) error { return a.opkg.SetPermitAllACLv6(ctx, "OpkgTun5") },
-		"SetDefaultRoute":             func(ctx context.Context) error { return a.defrt.SetDefaultRoute(ctx, "OpkgTun5") },
-		"SetIPv6DefaultRoute":         func(ctx context.Context) error { return a.defrt.SetIPv6DefaultRoute(ctx, "OpkgTun5") },
-		"EnsureDefaultRouteCandidacy": func(ctx context.Context) error { return a.proxy.EnsureDefaultRouteCandidacy(ctx, "OpkgTun5") },
-		"AddStaticRoute":              func(ctx context.Context) error { return a.static.AddStaticRoute(ctx, route) },
-		"PermitInterface":             func(ctx context.Context) error { return a.permit.PermitInterface(ctx, "Policy0", "OpkgTun5", 1) },
+		"SetIPv6Address":      func(ctx context.Context) error { return a.opkg.SetIPv6Address(ctx, "OpkgTun5", "fdfe::1/126") },
+		"SetMTU":              func(ctx context.Context) error { return a.opkg.SetMTU(ctx, "OpkgTun5", 1500) },
+		"InterfaceUp":         func(ctx context.Context) error { return a.opkg.InterfaceUp(ctx, "OpkgTun5") },
+		"SetDescription":      func(ctx context.Context) error { return a.opkg.SetDescription(ctx, "OpkgTun5", "d") },
+		"SetSecurityLevel":    func(ctx context.Context) error { return a.opkg.SetSecurityLevel(ctx, "OpkgTun5", "public") },
+		"SetPermitAllACL":     func(ctx context.Context) error { return a.opkg.SetPermitAllACL(ctx, "OpkgTun5") },
+		"SetPermitAllACLv6":   func(ctx context.Context) error { return a.opkg.SetPermitAllACLv6(ctx, "OpkgTun5") },
+		"SetDefaultRoute":     func(ctx context.Context) error { return a.defrt.SetDefaultRoute(ctx, "OpkgTun5") },
+		"SetIPv6DefaultRoute": func(ctx context.Context) error { return a.defrt.SetIPv6DefaultRoute(ctx, "OpkgTun5") },
+		"AddStaticRoute":      func(ctx context.Context) error { return a.static.AddStaticRoute(ctx, route) },
 	}
 }
 
@@ -283,9 +275,7 @@ func TestOrphanNDMS_InterfaceDownIfUp(t *testing.T) {
 // Стоимость: подтверждение на каждый шаг — один полный список на вызов.
 // Последовательности повторяют прод-потоки дословно:
 //   - policy-tun: policytun_enable.go (create → ip global → ACL → адрес → v6 →
-//     ACLv6 → MTU → up) и парковка дефолта v4+v6;
-//   - старт прокси-роли (wdtt): ndmsres create (+MTU), адрес, up, ip global,
-//     ACL, кандидатура default route, permit в одной политике.
+//     ACLv6 → MTU → up) и парковка дефолта v4+v6.
 func TestConfirmingAdapters_ProvisionListReads(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -315,26 +305,6 @@ func TestConfirmingAdapters_ProvisionListReads(t *testing.T) {
 			}
 			return nil
 		}, 10},
-		{"proxy-role", func(a confirmAdapters) error {
-			steps := []func() error{
-				func() error {
-					return a.proxy.CreateOpkgTunWithSecurityLevel(ctx, "OpkgTun5", "AWGM WDTT Raw Client: x", "public")
-				},
-				func() error { return a.proxy.SetMTU(ctx, "OpkgTun5", 1400) },
-				func() error { return a.proxy.SetAddress(ctx, "OpkgTun5", "10.9.0.2", "255.255.255.0") },
-				func() error { return a.proxy.InterfaceUp(ctx, "OpkgTun5") },
-				func() error { return a.proxy.SetIPGlobal(ctx, "OpkgTun5") },
-				func() error { return a.proxy.SetPermitAllACL(ctx, "OpkgTun5") },
-				func() error { return a.proxy.EnsureDefaultRouteCandidacy(ctx, "OpkgTun5") },
-				func() error { return a.permit.PermitInterface(ctx, "Policy0", "OpkgTun5", 1) },
-			}
-			for _, s := range steps {
-				if err := s(); err != nil {
-					return err
-				}
-			}
-			return nil
-		}, 8},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

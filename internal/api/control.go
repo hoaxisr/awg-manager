@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
-	"github.com/hoaxisr/awg-manager/internal/proxyrt/instancestore"
 	"github.com/hoaxisr/awg-manager/internal/response"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
@@ -35,18 +33,10 @@ type ControlHandler struct {
 	svc            TunnelService
 	orch           *orchestrator.Orchestrator
 	store          *storage.AWGTunnelStore
-	proxyEnabler   ProxyInstanceEnabler
 	pingCheck      PingCheckService
 	tunnelsHandler *TunnelsHandler
 	bus            *events.Bus
 	log            *logging.ScopedLogger
-}
-
-// ProxyInstanceEnabler — тумблер намерения одного инстанса прокси-рантайма.
-// Узкий срез manager.Manager: карточке зеркальной записи wdtt-raw нужен ровно
-// он, а весь менеджер сюда тянуть незачем.
-type ProxyInstanceEnabler interface {
-	SetEnabled(ctx context.Context, key string, on bool) error
 }
 
 // NewControlHandler creates a new control handler.
@@ -75,52 +65,6 @@ func (h *ControlHandler) SetTunnelsHandler(th *TunnelsHandler) {
 
 // SetEventBus sets the event bus for SSE publishing.
 func (h *ControlHandler) SetEventBus(bus *events.Bus) { h.bus = bus }
-
-// SetProxyControl wires the proxy-runtime intent switch so the wdtt-raw mirror
-// record's card toggles its instance, not the kernel lifecycle of a tunnel that
-// has no kernel lifecycle (store приходит конструктором).
-func (h *ControlHandler) SetProxyControl(en ProxyInstanceEnabler) { h.proxyEnabler = en }
-
-// controlWdttRaw — старт/стоп зеркальной записи wdtt-raw. Это НЕ kernel-туннель:
-// его поднимает и опускает воркер прокси-рантайма по намерению записи, поэтому
-// кнопка карточки переключает намерение инстанса, а не зовёт оркестратор (его
-// путь для такой записи означал бы побочные эффекты kernel-жизненного цикла).
-func (h *ControlHandler) controlWdttRaw(w http.ResponseWriter, r *http.Request, id string, start bool) bool {
-	if h.proxyEnabler == nil {
-		return false
-	}
-	stored, err := h.store.Get(id)
-	if err != nil || stored == nil || stored.Backend != backendWdttRaw {
-		return false
-	}
-	clientID := strings.TrimSpace(stored.WdttClientID)
-	if clientID == "" {
-		response.Error(w, "wdtt raw tunnel: client id missing", "INTERNAL")
-		return true
-	}
-	key := instancestore.Record{Kind: instancestore.KindWdttClient, ID: clientID}.Key()
-	if opErr := h.proxyEnabler.SetEnabled(r.Context(), key, start); opErr != nil {
-		code := "START_FAILED"
-		if !start {
-			code = "STOP_FAILED"
-		}
-		response.Error(w, opErr.Error(), code)
-		return true
-	}
-	if h.tunnelsHandler != nil {
-		h.tunnelsHandler.publishTunnelList(r.Context())
-	}
-	h.publishRoutingTunnels(r.Context())
-	status := "stopped"
-	if start {
-		status = "running"
-	}
-	response.Success(w, map[string]interface{}{
-		"id":     id,
-		"status": status,
-	})
-	return true
-}
 
 // publishRoutingTunnels posts a resource:invalidated hint so clients
 // refetch the routing tunnel list after a start/stop that changed
@@ -172,10 +116,6 @@ func (h *ControlHandler) Start(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, "invalid tunnel ID", "INVALID_ID")
 		return
 	}
-	if h.controlWdttRaw(w, r, id, true) {
-		return
-	}
-
 	err := h.lifecycleEvent(r.Context(), orchestrator.EventStart, id)
 	if errors.Is(err, tunnel.ErrAlreadyRunning) {
 		err = nil // tunnel already running — user's intent fulfilled
@@ -234,10 +174,6 @@ func (h *ControlHandler) Stop(w http.ResponseWriter, r *http.Request) {
 		response.ErrorWithStatus(w, http.StatusForbidden, tunnelLockedMessage, "TUNNEL_LOCKED")
 		return
 	}
-	if h.controlWdttRaw(w, r, id, false) {
-		return
-	}
-
 	if err := h.lifecycleEvent(r.Context(), orchestrator.EventStop, id); err != nil {
 		if errors.Is(err, tunnel.ErrOperationInProgress) {
 			// Busy lock — nothing was attempted, do NOT flip Enabled.

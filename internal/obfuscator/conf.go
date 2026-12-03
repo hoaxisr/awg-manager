@@ -62,7 +62,7 @@ func PortFree(port int) bool {
 
 // PickLocalPort выбирает первый порт пула, не занятый ни другим туннелем
 // (taken — по стору), ни чужим процессом (bind-проба). Пул наш: 13255
-// установщика Phobos и 9000+ wdtt сюда не попадают (Q6).
+// установщика Phobos сюда не попадают (Q6).
 func PickLocalPort(taken func(port int) bool) (int, error) {
 	for p := PortMin; p <= PortMax; p++ {
 		if taken(p) || !PortFree(p) {

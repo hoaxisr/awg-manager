@@ -287,7 +287,7 @@ func TestAdopt_SyncsDescriptionBeforeStart(t *testing.T) {
 	}
 }
 
-// F589: зеркало wdtt-raw (id без цифр) и NativeWG OpkgTun не занимают —
+// F589: NativeWG OpkgTun не занимает —
 // сторонний AWG на opkgtun0 обязан остаться в списке внешних.
 func TestList_NonOpkgTunRecordsDoNotHideExternal(t *testing.T) {
 	awg := map[string]*sysinfo.ExternalTunnelInfo{
@@ -296,7 +296,6 @@ func TestList_NonOpkgTunRecordsDoNotHideExternal(t *testing.T) {
 	stubScan(t, []int{0}, awg)
 	s := newTestService(t)
 	for _, rec := range []*storage.AWGTunnel{
-		{ID: "wdttraw-de", Backend: "wdtt-raw"},
 		{ID: "nwg0", Backend: "nativewg"},
 	} {
 		if err := s.store.Create(rec); err != nil {

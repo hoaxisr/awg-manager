@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
@@ -238,13 +237,6 @@ type tunnelItem struct {
 	StartedAt                 string                           `json:"startedAt,omitempty"`
 	PingCheck                 pingcheck.TunnelPingInfo         `json:"pingCheck"`
 	ConnectivityCheck         *storage.ConnectivityCheckConfig `json:"connectivityCheck,omitempty"`
-	// WdttClientID links the tunnel to the WDTT client instance it was
-	// created from; empty for tunnels unrelated to WDTT.
-	WdttClientID string `json:"wdttClientId,omitempty"`
-	// FreeTurnClientID — то же для FreeTurn-клиента. Пара к WdttClientID:
-	// список помечает туннели, принадлежащие прокси-выходу, и без второго
-	// поля метки не было бы ровно у половины из них.
-	FreeTurnClientID string `json:"freeTurnClientId,omitempty"`
 	// Locked — при true туннель защищён от изменений (#818).
 	Locked bool `json:"locked,omitempty"`
 	// StatusDetails — человекочитаемая причина состояния (StateInfo.Details),
@@ -320,7 +312,7 @@ func (h *TunnelsHandler) listItems(ctx context.Context) ([]tunnelItem, error) {
 		stored, _ := h.store.Get(t.ID)
 
 		awgVersion := "wg"
-		var endpoint, address, wdttClientID, freeTurnClientID string
+		var endpoint, address string
 		var ispInterface, ispInterfaceLabel string
 		var resolvedISPInterface, resolvedISPInterfaceLabel string
 		var mtu int
@@ -334,16 +326,8 @@ func (h *TunnelsHandler) listItems(ctx context.Context) ([]tunnelItem, error) {
 			address = stored.Interface.Address
 			mtu = stored.Interface.MTU
 			awgVersion = config.ClassifyAWGVersion(&stored.Interface)
-			if stored.Backend == backendWdttRaw {
-				// У зеркала прокси-выхода нет конфига интерфейса, по
-				// которому считается версия: классификатор вернул бы
-				// "wg" и карточка получила бы бейдж «WireGuard».
-				awgVersion = "raw"
-			}
 			ispInterface = stored.ISPInterface
 			ispInterfaceLabel = ispLabelFor(h.store, stored)
-			wdttClientID = strings.TrimSpace(stored.WdttClientID)
-			freeTurnClientID = strings.TrimSpace(stored.FreeTurnClientID)
 
 			// NativeWG stores NDMS IDs (e.g. "ISP"), but frontend uses kernel names (e.g. "eth3").
 			// Convert back so the dropdown can match the stored value.
@@ -405,8 +389,6 @@ func (h *TunnelsHandler) listItems(ctx context.Context) ([]tunnelItem, error) {
 			switch stored.Backend {
 			case "nativewg":
 				backend = "nativewg"
-			case backendWdttRaw:
-				backend = backendWdttRaw
 			}
 		}
 
@@ -450,8 +432,6 @@ func (h *TunnelsHandler) listItems(ctx context.Context) ([]tunnelItem, error) {
 			MTU:                       mtu,
 			StartedAt:                 startedAt,
 			PingCheck:                 pcInfo,
-			WdttClientID:              wdttClientID,
-			FreeTurnClientID:          freeTurnClientID,
 			Obfuscator:                obfItem(stored, t.StateInfo.RelayBackend),
 			WarpAutopilot:             lookupManagedWarpAutopilot(watched, backend, t.ID),
 		}

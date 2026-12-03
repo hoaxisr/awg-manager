@@ -16,7 +16,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
-	"github.com/hoaxisr/awg-manager/internal/proxyrt"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/iproute2"
 	"github.com/hoaxisr/awg-manager/internal/sys/ndmsinfo"
@@ -288,27 +287,14 @@ func (a *app) startBootSequence() {
 			go a.reconcileSystemClientRoutes() // F497: system:-выходы после ребута
 
 			// Маркер надо снять и здесь: холодный старт и так поднимается из
-			// восстановленного конфига, а невынутый маркер на всех последующих
-			// загрузках заставлял бы shutdown-хук гасить прокси-инстансы и
-			// добивать их процессы (wiring_server.go).
+			// восстановленного конфига.
 			if backup.ConsumePostRestoreMarker(a.dataDir) {
 				a.bootLog.Info("startup", "", "Post-restore marker consumed on cold boot")
 			}
 
-			// Прокси-рантайм — после Phase 1/1b (NDMS+WAN): его посев ходит в
-			// RCI, и на холодном старте первая попытка (горутина проводки)
-			// вполне могла упасть fail-closed. Эндпоинты связанных туннелей
-			// чинит ресурс linked_endpoint роли, отдельный проход не нужен.
-			// Горутиной: бут прокси может ждать загрузки бинарей (F98).
-			a.proxyColdBooted = make(chan struct{})
-			go a.proxyRuntimeNudge("cold-boot", proxyrt.EventBoot)
-
 			// Wait for background migrations to finish (non-critical but
 			// we track them so they don't leak on shutdown).
 			bgDone.Wait()
-			// bootDone — конец бута вместе с прокси (F304). Отмена shutdownCtx
-			// прерывает и загрузку бинарей внутри нуджа.
-			<-a.proxyColdBooted
 
 			atomic.StoreInt32(&a.bootDone, 1)
 			a.bootLog.Info("startup", "",
@@ -346,7 +332,6 @@ func (a *app) startBootSequence() {
 			})
 			a.restorePingMonitors()
 			go a.reconcileSystemClientRoutes() // F497: system:-выходы после ребута
-			go a.proxyRuntimeNudge("post-restore", proxyrt.EventBoot)
 			return
 		}
 
@@ -357,9 +342,6 @@ func (a *app) startBootSequence() {
 		a.orch.HandleEvent(context.Background(), orchestrator.Event{Type: orchestrator.EventReconnect})
 		a.restorePingMonitors()
 		go a.reconcileSystemClientRoutes() // F497: system:-выходы после ребута
-		// Как на cold-boot: посев мог не состояться, если RCI ещё не отвечал
-		// сразу после opkg upgrade.
-		go a.proxyRuntimeNudge("daemon-restart", proxyrt.EventBoot)
 	}
 
 }

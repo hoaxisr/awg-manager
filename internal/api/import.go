@@ -23,7 +23,6 @@ type ImportHandler struct {
 	settingsStore  *storage.SettingsStore
 	pingCheck      PingCheckService
 	tunnelsHandler *TunnelsHandler
-	proxyRecords   ProxyRecordLister
 	log            *logging.ScopedLogger
 }
 
@@ -51,19 +50,11 @@ func (h *ImportHandler) SetTunnelsHandler(th *TunnelsHandler) {
 	h.tunnelsHandler = th
 }
 
-// SetProxyRecords wires the proxy instance store for linked-client
-// listen → endpoint sync on import.
-func (h *ImportHandler) SetProxyRecords(records ProxyRecordLister) {
-	h.proxyRecords = records
-}
-
 // ImportConfRequest is the body for POST /import/conf.
 type ImportConfRequest struct {
-	Content          string `json:"content"`
-	Name             string `json:"name"`
-	Backend          string `json:"backend"` // "nativewg" | "kernel" (default: "kernel")
-	FreeTurnClientID string `json:"freeTurnClientId,omitempty"`
-	WdttClientID     string `json:"wdttClientId,omitempty"`
+	Content string `json:"content"`
+	Name    string `json:"name"`
+	Backend string `json:"backend"` // "nativewg" | "kernel" (default: "kernel")
 	// InstallURL — ссылка установки Phobos (…/api/install/<token>): роутер сам
 	// качает package.tar.gz и берёт из него .conf. TLS панели не проверяется.
 	InstallURL string `json:"installUrl,omitempty"`
@@ -111,43 +102,8 @@ func (h *ImportHandler) ImportConf(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req.Content = h.patchImportContentForLinkedClient(req.Content, req.FreeTurnClientID, req.WdttClientID)
-
-	if existingID := findLinkedTunnelID(h.store, req.FreeTurnClientID, req.WdttClientID); existingID != "" {
-		// ReplaceConfig параметров релея не принимает: доехав сюда, обфускатор
-		// потерялся бы молча — туннель остался бы обычным, а пользователь
-		// считал бы его обфусцированным. Fail-closed.
-		if obf != nil {
-			response.Error(w, "обфускатор нельзя сочетать со связанным прокси-клиентом (wdtt/freeturn)", "OBFUSCATOR_CONFLICT")
-			return
-		}
-		if err := h.svc.ReplaceConfig(r.Context(), existingID, req.Content, req.Name); err != nil {
-			h.log.Warn("import", req.Name, "Failed to replace linked tunnel: "+err.Error())
-			response.Error(w, err.Error(), "IMPORT_FAILED")
-			return
-		}
-		h.log.Info("import", req.Name, "Linked tunnel config replaced")
-		var quiescent time.Time
-		if h.tunnelsHandler != nil {
-			h.tunnelsHandler.publishTunnelList(r.Context())
-			quiescent = h.tunnelsHandler.quiescentFor(existingID)
-		}
-		resp, err := BuildTunnelResponse(r, h.svc, h.store, existingID, quiescent)
-		if err != nil {
-			response.Error(w, err.Error(), "IMPORT_FAILED")
-			return
-		}
-		if warnings := h.svc.CheckAddressConflicts(r.Context(), existingID); len(warnings) > 0 {
-			resp["warnings"] = warnings
-		}
-		response.Success(w, resp)
-		return
-	}
-
 	tunnel, err := h.svc.Import(r.Context(), req.Content, req.Name, req.Backend, service.ImportLink{
-		WdttClientID:     req.WdttClientID,
-		FreeTurnClientID: req.FreeTurnClientID,
-		Obfuscator:       obf,
+		Obfuscator: obf,
 	})
 	if err != nil {
 		h.log.Warn("import", req.Name, "Failed to import tunnel: "+err.Error())
@@ -279,28 +235,4 @@ func (h *ImportHandler) resolveObfuscatorImport(ctx context.Context, req *Import
 		warnings = append(warnings, w)
 	}
 	return o, warnings, nil
-}
-
-func findLinkedTunnelID(store *storage.AWGTunnelStore, freeTurnClientID, wdttClientID string) string {
-	if store == nil {
-		return ""
-	}
-	ftID := strings.TrimSpace(freeTurnClientID)
-	wdID := strings.TrimSpace(wdttClientID)
-	if ftID == "" && wdID == "" {
-		return ""
-	}
-	tunnels, err := store.List()
-	if err != nil {
-		return ""
-	}
-	for _, tun := range tunnels {
-		if ftID != "" && strings.TrimSpace(tun.FreeTurnClientID) == ftID {
-			return tun.ID
-		}
-		if wdID != "" && strings.TrimSpace(tun.WdttClientID) == wdID {
-			return tun.ID
-		}
-	}
-	return ""
 }

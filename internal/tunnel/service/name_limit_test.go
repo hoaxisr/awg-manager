@@ -158,19 +158,19 @@ func TestUpdate_RenamePassesPrevName(t *testing.T) {
 	}
 }
 
-// SyncDescription (переименование волной wdttlink) — через проверяющий
+// SyncDescription (переименование связанного туннеля) — через проверяющий
 // UpdateDescription с прежним именем; CaptureDescription (только Adopt) —
 // через захват без проверки.
 func TestSyncAndCaptureDescription_Kernel(t *testing.T) {
 	s, _ := serviceWithStore(t)
 	op := &MockOperator{}
 	s.legacyOperator = op
-	if err := s.store.Create(&storage.AWGTunnel{ID: "awg10", Name: "Germany wdtt", Backend: "kernel"}); err != nil {
+	if err := s.store.Create(&storage.AWGTunnel{ID: "awg10", Name: "Germany x", Backend: "kernel"}); err != nil {
 		t.Fatal(err)
 	}
-	s.SyncDescription(context.Background(), "awg10", "Germany", "Germany wdtt", "")
+	s.SyncDescription(context.Background(), "awg10", "Germany", "Germany x", "")
 	s.CaptureDescription(context.Background(), "awg10", "Германия")
-	if want := []descCall{{"awg10", "Germany", "Germany wdtt"}}; !reflect.DeepEqual(op.UpdateDescriptionCalls, want) {
+	if want := []descCall{{"awg10", "Germany", "Germany x"}}; !reflect.DeepEqual(op.UpdateDescriptionCalls, want) {
 		t.Fatalf("UpdateDescription = %+v, want %+v", op.UpdateDescriptionCalls, want)
 	}
 	if want := []descCall{{ID: "awg10", Desc: "Германия"}}; !reflect.DeepEqual(op.CaptureDescriptionCalls, want) {

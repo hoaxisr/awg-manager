@@ -16,9 +16,6 @@ func TestOpkgTunIndexOf(t *testing.T) {
 		{"OS4 нулевой", "awgm0", 0, false},
 		{"клиентский ID с цифрой", "home4", 4, true},
 		{"клиентский ID без цифр", "myvpn", 0, true},
-		// Фолбэк extractTunnelNum даёт "0" на любом ID без цифр — отсев
-		// raw-клиентов и nativewg возможен только по backend, не по имени.
-		{"raw-клиент wdtt", "wdttraw-home", 0, true},
 		{"пустой ID", "", 0, true},
 	}
 
@@ -38,7 +35,7 @@ func TestOpkgTunIndexOf(t *testing.T) {
 // Предикат обязан совпадать с NewNames: имя строит она, и расхождение означало
 // бы, что аллокатор считает свободным номер, который занят живым интерфейсом.
 func TestOpkgTunIndexOfMatchesNewNames(t *testing.T) {
-	ids := []string{"awg0", "awg10", "awg16", "awg25", "awgm3", "home4", "myvpn", "wdttraw-x"}
+	ids := []string{"awg0", "awg10", "awg16", "awg25", "awgm3", "home4", "myvpn"}
 
 	for _, id := range ids {
 		idx, ok := OpkgTunIndexOf(id)

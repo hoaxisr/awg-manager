@@ -75,7 +75,7 @@ func AppendTZFromRouter(env []string) []string {
 }
 
 // WithTZFromRouter sets router TZ for a child process, replacing any existing
-// TZ (Entware often exports TZ=UTC, which makes freeturn logs lag MSK by 3h).
+// TZ (Entware often exports TZ=UTC, which makes child-process logs lag MSK by 3h).
 func WithTZFromRouter(env []string) []string {
 	return appendTZFromRouter(env)
 }

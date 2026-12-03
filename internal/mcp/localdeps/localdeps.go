@@ -727,13 +727,6 @@ func (l *Local) GetTunnel(ctx context.Context, id string) (mcpsrv.TunnelDetail, 
 	return d, nil
 }
 
-func (l *Local) rejectRaw(id string) error {
-	if st := l.stored(id); st != nil && st.Backend == "wdtt-raw" {
-		return fmt.Errorf("tunnel %q is a proxy-backed (wdtt-raw) tunnel; manage it from the web UI", id)
-	}
-	return nil
-}
-
 // rejectLocked mirrors the #818 guard of the REST handlers: a locked tunnel
 // refuses stop, enable/disable, default-route changes and config replace.
 // Start and restart stay allowed, as over REST.
@@ -747,9 +740,6 @@ func (l *Local) rejectLocked(id string) error {
 func (l *Local) ControlTunnel(ctx context.Context, id, action string) error {
 	if l.c.Tunnels == nil {
 		return errUnavailable("tunnels")
-	}
-	if err := l.rejectRaw(id); err != nil {
-		return err
 	}
 	if action != mcpsrv.ActionStart && action != mcpsrv.ActionRestart {
 		if err := l.rejectLocked(id); err != nil {
@@ -877,9 +867,6 @@ func (l *Local) ImportTunnel(ctx context.Context, name, cfg string) (mcpsrv.Tunn
 func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string) ([]string, error) {
 	if l.c.Tunnels == nil {
 		return nil, errUnavailable("tunnels")
-	}
-	if err := l.rejectRaw(id); err != nil {
-		return nil, err
 	}
 	if err := l.rejectLocked(id); err != nil {
 		return nil, err

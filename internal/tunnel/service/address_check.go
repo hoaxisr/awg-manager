@@ -10,8 +10,7 @@ import (
 // StoredAddressConflicts checks if any stored tunnel shares an IP address
 // with the given address string. Returns human-readable warning messages.
 // excludeID is skipped (used for Update to avoid warning about self).
-// Экспортирована для проводки proxyTunnelImporter (wdttlink.TunnelImporter):
-// проверка нужна ДО создания записи (#869).
+// Экспортирована: проверка нужна ДО создания записи (#869).
 func StoredAddressConflicts(store *storage.AWGTunnelStore, address, excludeID string) []string {
 	newIPv4, newIPv6 := orchestrator.SplitAddresses(address)
 	if newIPv4 == "" && newIPv6 == "" {
@@ -30,8 +29,7 @@ func StoredAddressConflicts(store *storage.AWGTunnelStore, address, excludeID st
 		}
 		storedIPv4, storedIPv6 := orchestrator.SplitAddresses(t.Interface.Address)
 
-		// Имя интерфейса — по backend'у (nwgN у NativeWG, живое имя у
-		// wdtt-raw): tunnel.NewNames по ID дал бы чужой opkgtunN (F589).
+		// Имя интерфейса — по backend'у (nwgN у NativeWG).
 		ifaceName, _ := storedIfaceNames(&t)
 
 		if newIPv4 != "" && storedIPv4 == newIPv4 {

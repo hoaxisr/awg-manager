@@ -17,15 +17,14 @@ const EventResourceInvalidated = "resource:invalidated"
 type Resource string
 
 const (
-	ResourceTunnels        Resource = "tunnels"
-	ResourceServers        Resource = "servers"
-	ResourceSettings       Resource = "settings"
-	ResourceSysInfo        Resource = "sysInfo"
-	ResourcePingcheck      Resource = "pingcheck"
-	ResourceSaveStatus     Resource = "saveStatus"
-	ResourceAwg3           Resource = "awg3"
-	ResourceProxyInstances Resource = "proxyrt.instances"
-	ResourceMcpKeys        Resource = "mcpKeys"
+	ResourceTunnels    Resource = "tunnels"
+	ResourceServers    Resource = "servers"
+	ResourceSettings   Resource = "settings"
+	ResourceSysInfo    Resource = "sysInfo"
+	ResourcePingcheck  Resource = "pingcheck"
+	ResourceSaveStatus Resource = "saveStatus"
+	ResourceAwg3       Resource = "awg3"
+	ResourceMcpKeys    Resource = "mcpKeys"
 	// ResourceUpdateSnapshots — снимки настроек перед обновлением: появляются
 	// при автообновлении и уходят по сроку без участия страницы.
 	ResourceUpdateSnapshots Resource = "updateSnapshots"
@@ -73,7 +72,6 @@ var AllResources = []Resource{
 	ResourcePingcheck,
 	ResourceSaveStatus,
 	ResourceAwg3,
-	ResourceProxyInstances,
 	ResourceMcpKeys,
 	ResourceUpdateSnapshots,
 	ResourceSingboxStatus,
@@ -100,7 +98,7 @@ var AllResources = []Resource{
 
 // Publisher — минимум шины, которого хватает для подсказки инвалидации.
 // Нужен тем, кто держит не *Bus, а свой узкий интерфейс публикации
-// (proxyrt, singbox/router).
+// (singbox/router).
 type Publisher interface {
 	Publish(eventType string, data any)
 }

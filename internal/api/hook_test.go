@@ -125,26 +125,6 @@ func (f *fakeWANModel) Calls() []fakeWANSetUp {
 	return out
 }
 
-func TestHookHandler_Handle_IPv4Up_NudgesProxyRuntime(t *testing.T) {
-	h := newTestHookHandler(&spyDispatcher{})
-	h.SetWANModel(&fakeWANModel{})
-	done := make(chan string, 1)
-	h.SetProxyRuntimeNudge(func(reason string) {
-		done <- reason
-	})
-
-	handleForm(t, h, "type=iflayerchanged&id=PPPoE0&system_name=ppp0&layer=ipv4&level=running")
-
-	select {
-	case reason := <-done:
-		if reason != "wan-up" {
-			t.Fatalf("proxy runtime nudge reason: want wan-up, got %q", reason)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("proxy runtime nudge not invoked on WAN up")
-	}
-}
-
 func TestHookHandler_Handle_IPv4Up_UpdatesWANModel(t *testing.T) {
 	disp := &spyDispatcher{}
 	h := newTestHookHandler(disp)

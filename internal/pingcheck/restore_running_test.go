@@ -26,14 +26,11 @@ func TestStartMonitoringAllRunning_SkipsDeviceWithoutPeer(t *testing.T) {
 	stubRunCmd(t)
 
 	store := newTunnelStore(t)
-	for _, rec := range []struct{ id, backend, raw string }{
-		{"awg15", "kernel", ""},
-		{"awg16", "kernel", ""},
-		// wdtt-raw — tun прокси-рантайма, не wg: пира у него не бывает,
-		// проверка ему не применима.
-		{"wdttraw-de", "wdtt-raw", "opkgtun18"},
+	for _, rec := range []struct{ id, backend string }{
+		{"awg15", "kernel"},
+		{"awg16", "kernel"},
 	} {
-		if err := store.Create(&storage.AWGTunnel{ID: rec.id, Name: rec.id, Backend: rec.backend, RawKernelIface: rec.raw,
+		if err := store.Create(&storage.AWGTunnel{ID: rec.id, Name: rec.id, Backend: rec.backend,
 			Peer:      storage.AWGPeer{PublicKey: "pk", Endpoint: "198.51.100.7:51820"},
 			PingCheck: &storage.TunnelPingCheck{Enabled: true, Method: "http", Interval: 60, FailThreshold: 3},
 		}); err != nil {
@@ -53,15 +50,11 @@ func TestStartMonitoringAllRunning_SkipsDeviceWithoutPeer(t *testing.T) {
 	s.mu.RLock()
 	_, gotNoPeer := s.monitors["awg15"]
 	_, gotPeer := s.monitors["awg16"]
-	_, gotRaw := s.monitors["wdttraw-de"]
 	s.mu.RUnlock()
 	if gotNoPeer {
 		t.Error("монитор заведён на устройстве без пира (старт не состоялся)")
 	}
 	if !gotPeer {
 		t.Error("работающий туннель с пиром остался без монитора")
-	}
-	if !gotRaw {
-		t.Error("wdtt-raw остался без монитора: проверка пира к нему не применима")
 	}
 }

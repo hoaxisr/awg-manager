@@ -67,7 +67,6 @@ type routeHandlers struct {
 	importHandler            *api.ImportHandler
 	wanHandler               *api.WANHandler
 	pingCheckHandler         *api.PingCheckHandler
-	proxyListenerHandler     *api.ProxyListenerHandler
 	loggingHandler           *api.LoggingHandler
 	externalHandler          *api.ExternalTunnelsHandler
 	updateHandler            *api.UpdateHandler
@@ -119,7 +118,6 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	h.tunnelsHandler.SetPingCheckService(s.pingCheckService)
 	h.tunnelsHandler.SetTrafficHistory(s.trafficHistory)
 	h.tunnelsHandler.SetOrchestrator(s.orch)
-	h.tunnelsHandler.SetProxyRecords(s.proxyRecords)
 	h.awgAnalyzeHandler = api.NewAwgAnalyzeHandler(s.tunnels, s.kmodLoader)
 	h.controlHandler = api.NewControlHandler(s.tunnelService, s.tunnels, h.appLog)
 	h.controlHandler.SetPingCheckService(s.pingCheckService)
@@ -162,7 +160,6 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	h.importHandler.SetSettingsStore(s.settings)
 	h.importHandler.SetPingCheckService(s.pingCheckService)
 	h.importHandler.SetTunnelsHandler(h.tunnelsHandler)
-	h.importHandler.SetProxyRecords(s.proxyRecords)
 	h.wanHandler = api.NewWANHandler(s.tunnelService, h.appLog)
 	h.pingCheckHandler = api.NewPingCheckHandler(s.pingCheckService, s.tunnels, s.nwgOp, h.appLog)
 	h.pingCheckHandler.SetEventBus(s.bus)
@@ -235,10 +232,6 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	h.systemToolsHandler.SetEventBus(s.bus)
 
 	h.eventsHandler = api.NewEventsHandler(s.bus, s.instanceID)
-
-	h.controlHandler.SetProxyControl(s.proxyRuntime)
-
-	h.proxyListenerHandler = api.NewProxyListenerHandler(s.proxyRecords)
 
 	if s.vlessServerService != nil {
 		h.vlessServerHandler = api.NewVlessServerHandler(s.vlessServerService, s.serverIngressCoordinator)
@@ -365,9 +358,6 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux, h *routeHandlers) {
 	}
 	if s.tunnelService != nil {
 		h.hookHandler.SetWANModel(s.tunnelService.WANModel())
-	}
-	if s.proxyRuntimeNudge != nil {
-		h.hookHandler.SetProxyRuntimeNudge(s.proxyRuntimeNudge)
 	}
 	if s.wanChangeNudge != nil {
 		h.hookHandler.SetWANChangeNudge(s.wanChangeNudge)
@@ -622,8 +612,6 @@ func (s *Server) registerSettingsRoutes(mux *http.ServeMux, h *routeHandlers) {
 	mux.HandleFunc("/api/tunnels/pingcheck/remove", h.guarded(h.pingCheckHandler.RemoveTunnelPingCheck))
 
 	// Прокси-инстансы: поиск и снятие процесса на локальном порту (protected)
-	mux.HandleFunc("/api/proxy/listener", h.guarded(h.proxyListenerHandler.GetListener))
-	mux.HandleFunc("/api/proxy/kill-listener", h.guarded(h.proxyListenerHandler.KillListener))
 
 }
 
@@ -1301,43 +1289,6 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 		mux.HandleFunc("/api/awg3-endpoints/", h.guarded(s.awg3Handler.Handle))
 	}
 
-}
-
-// registerProxyRtRoutes — поверхность прокси-рантайма. Неймспейс /api/proxyrt/
-// выбран потому, что /api/proxy/* занят прокси для LAN-устройств, а дубликат
-// паттерна в http.ServeMux — паника на старте демона.
-//
-// Регистрируются ОБА паттерна подпути инстансов — точный путь и путь со
-// слэшем: wildcard-паттернов в дереве нет, хвост разбирает сам хендлер.
-func (s *Server) registerProxyRtRoutes(mux *http.ServeMux, h *routeHandlers) {
-	if s.proxyRt.Instances != nil {
-		mux.HandleFunc("/api/proxyrt/instances", h.guarded(s.proxyRt.Instances))
-		mux.HandleFunc("/api/proxyrt/instances/", h.guarded(s.proxyRt.Instances))
-	}
-	if s.proxyRt.ListenMoves != nil {
-		mux.HandleFunc("/api/proxyrt/seed/listen-moves", h.guarded(s.proxyRt.ListenMoves))
-	}
-	if s.proxyRt.WdttLinkDecode != nil {
-		mux.HandleFunc("/api/proxyrt/wdtt/link/decode", h.guarded(s.proxyRt.WdttLinkDecode))
-	}
-	if s.proxyRt.WdttLinkImport != nil {
-		mux.HandleFunc("/api/proxyrt/wdtt/link/import", h.guarded(s.proxyRt.WdttLinkImport))
-	}
-	if s.proxyRt.FreeTurnLinkDecode != nil {
-		mux.HandleFunc("/api/proxyrt/freeturn/link/decode", h.guarded(s.proxyRt.FreeTurnLinkDecode))
-	}
-	if s.proxyRt.CaptchaStatus != nil {
-		mux.HandleFunc("/api/proxyrt/freeturn/captcha/status", h.guarded(s.proxyRt.CaptchaStatus))
-	}
-	if s.proxyRt.InstallStatus != nil {
-		mux.HandleFunc("/api/proxyrt/install/status", h.guarded(s.proxyRt.InstallStatus))
-	}
-	if s.proxyRt.Install != nil {
-		mux.HandleFunc("/api/proxyrt/install", h.guarded(s.proxyRt.Install))
-	}
-	if s.proxyRt.Uninstall != nil {
-		mux.HandleFunc("/api/proxyrt/install/uninstall", h.guarded(s.proxyRt.Uninstall))
-	}
 }
 
 // mcpToolTimeout — потолок одного вызова инструмента. Самые долгие —

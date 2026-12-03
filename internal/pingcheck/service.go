@@ -321,13 +321,6 @@ func (s *Service) GetStatus() []TunnelStatus {
 			if t.Backend == "nativewg" {
 				continue
 			}
-			// WDTT Raw registry rows are not kernel AWG tunnels: авто-скан
-			// их не подхватывает намеренно. Мониторинг raw-записи включается
-			// её собственным конфигом, и ровно тот путь резолвит живое имя
-			// интерфейса (resolveIfaceName, требование 8) — это не баг.
-			if t.Backend == "wdtt-raw" {
-				continue
-			}
 			// Fast sysfs check — no subprocess or network call
 			ifaceName := s.resolveIfaceName(t.ID)
 			if !deviceExists(ifaceName) {
@@ -384,8 +377,7 @@ func (s *Service) GetTunnelPingStatus(tunnelID string) TunnelPingInfo {
 
 // pingStatus — единая для карточки туннеля и страницы мониторинга оценка
 // живого монитора: «recovering» пока лечение не подтверждено успешной
-// проверкой либо идёт само лечение (failCount на пороге; зеркало wdtt-raw
-// не лечится и счётчик не сбрасывает — для него это не окно), иначе «alive».
+// проверкой либо идёт само лечение (failCount на пороге), иначе «alive».
 func pingStatus(m *tunnelMonitor, threshold int, backend string) string {
 	if m.restartCount > 0 && (m.lastResult == nil || !m.lastResult.Success) {
 		return "recovering"
@@ -499,9 +491,8 @@ func (s *Service) StartMonitoringAllRunning() {
 		// Устройства мало: OpkgTunN на OS5 создаёт NDMS из своего конфига
 		// независимо от нашего старта. Упавший на буте старт оставлял
 		// opkgtunN без пира, и монитор «лечил» его link toggle-ем в вечном
-		// backoff (F626). Наш туннель — тот, где awg видит пир. wdtt-raw —
-		// не wg-устройство, ему проверка не применима.
-		if t.Backend != "wdtt-raw" && !s.hasPeer(ifaceName) {
+		// backoff (F626). Наш туннель — тот, где awg видит пир.
+		if !s.hasPeer(ifaceName) {
 			continue
 		}
 		s.StartMonitoring(t.ID, t.Name)
@@ -594,18 +585,12 @@ func (s *Service) performCheckAndUpdate(m *tunnelMonitor, config *checkConfig) {
 }
 
 // resolveIfaceName returns the kernel interface name for a tunnel,
-// using NativeWG names (nwgN) for nativewg backend, the live iface of the
-// mirror record for wdtt-raw, kernel names (opkgtunN/awgmN) otherwise.
+// using NativeWG names (nwgN) for nativewg backend, kernel names
+// (opkgtunN/awgmN) otherwise.
 func (s *Service) resolveIfaceName(tunnelID string) string {
 	if stored, err := s.tunnels.Get(tunnelID); err == nil {
 		if stored.Backend == "nativewg" {
 			return nwg.NewNWGNames(stored.NWGIndex).IfaceName
-		}
-		// Имя raw-записи цифр не несёт: NewNames("wdttraw-de") даёт
-		// opkgtun0 — ЧУЖОЙ живой интерфейс, и health бил бы по нему
-		// (требование 8). Живое имя знает только сама запись.
-		if stored.Backend == "wdtt-raw" && strings.TrimSpace(stored.RawKernelIface) != "" {
-			return strings.TrimSpace(stored.RawKernelIface)
 		}
 	}
 	return tunnel.NewNames(tunnelID).IfaceName

@@ -11,8 +11,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/firc"
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
-	"github.com/hoaxisr/awg-manager/internal/proxyrt/instancestore"
-	"github.com/hoaxisr/awg-manager/internal/proxyrt/roles"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -239,16 +237,6 @@ func TestFircRouterPolicies(t *testing.T) {
 	}}
 	a := &app{
 		ndmsQueries: ndmsquery.NewQueries(ndmsquery.Deps{Getter: fg}),
-		proxyStore:  instancestore.New(t.TempDir()),
-	}
-	if _, err := a.proxyStore.Replace(func(st *instancestore.State) error {
-		st.Records = append(st.Records, instancestore.Record{
-			ID: "srv", Kind: instancestore.KindWdttServer, Name: "WDTT",
-			WdttServer: &roles.WdttServerConfig{Listen: "0.0.0.0:56000", Policy: "Policy7", NdmsIface: "OpkgTun17", WgIface: "opkgtun17", RawNdmsIface: "OpkgTun18", RawIface: "opkgtun18"},
-		})
-		return nil
-	}); err != nil {
-		t.Fatalf("seed proxy store: %v", err)
 	}
 
 	// Прочитанное заранее не должно подменять свежий ответ роутера.
@@ -267,9 +255,6 @@ func TestFircRouterPolicies(t *testing.T) {
 	}
 	if rp.Interfaces["OpkgTun17"] != "Policy7" || rp.Interfaces["Bridge1"] != "Policy7" || rp.Hosts["aa:bb:cc:dd:ee:01"] != "Policy1" {
 		t.Errorf("members: ifaces=%v hosts=%v", rp.Interfaces, rp.Hosts)
-	}
-	if len(rp.WDTT) != 1 || rp.WDTT[0].Policy != "Policy7" || !slices.Equal(rp.WDTT[0].Interfaces, []string{"OpkgTun17", "OpkgTun18"}) {
-		t.Errorf("wdtt = %+v", rp.WDTT)
 	}
 
 	// Кэш политик общий: сортировка снимка не должна его переставить.

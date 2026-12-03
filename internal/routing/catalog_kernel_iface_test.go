@@ -11,7 +11,7 @@ func TestGetKernelIfaceName_NativeWG(t *testing.T) {
 	store := &mockStoreClient{entries: map[string]StoreEntry{
 		"awg10": {Backend: "nativewg", NWGIndex: 0},
 	}}
-	cat := NewCatalog(provider, nil, store, noExits(), nil)
+	cat := NewCatalog(provider, nil, store, nil)
 
 	got, err := cat.GetKernelIfaceName(context.Background(), "awg10")
 	if err != nil {
@@ -23,7 +23,7 @@ func TestGetKernelIfaceName_NativeWG(t *testing.T) {
 }
 
 func TestGetKernelIfaceName_WANPrefix(t *testing.T) {
-	cat := NewCatalog(&mockTunnelProvider{}, nil, &mockStoreClient{entries: map[string]StoreEntry{}}, noExits(), nil)
+	cat := NewCatalog(&mockTunnelProvider{}, nil, &mockStoreClient{entries: map[string]StoreEntry{}}, nil)
 
 	got, err := cat.GetKernelIfaceName(context.Background(), "wan:ppp0")
 	if err != nil {
@@ -40,7 +40,7 @@ func TestGetKernelIfaceName_UnknownIDReturnsError(t *testing.T) {
 	// when no digit is found). That garbage interface name broke routing.
 	provider := &mockTunnelProvider{}
 	store := &mockStoreClient{entries: map[string]StoreEntry{}}
-	cat := NewCatalog(provider, nil, store, noExits(), nil)
+	cat := NewCatalog(provider, nil, store, nil)
 
 	got, err := cat.GetKernelIfaceName(context.Background(), "HydraRoute")
 	if err == nil {
@@ -58,7 +58,7 @@ func TestGetKernelIfaceName_ManagedKernelFromStore(t *testing.T) {
 	store := &mockStoreClient{entries: map[string]StoreEntry{
 		"awg5": {Backend: "userspace"},
 	}}
-	cat := NewCatalog(provider, nil, store, noExits(), nil)
+	cat := NewCatalog(provider, nil, store, nil)
 
 	got, err := cat.GetKernelIfaceName(context.Background(), "awg5")
 	if err != nil {
@@ -72,7 +72,7 @@ func TestGetKernelIfaceName_ManagedKernelFromStore(t *testing.T) {
 // F498: для system: отвечает имя ядра, а не id NDMS.
 func TestGetKernelIfaceName_SystemResolvesKernelName(t *testing.T) {
 	ifaces := &mockNDMSClient{sysNames: map[string]string{"Wireguard0": "nwg1"}}
-	cat := NewCatalog(&mockTunnelProvider{}, ifaces, &mockStoreClient{entries: map[string]StoreEntry{}}, noExits(), nil)
+	cat := NewCatalog(&mockTunnelProvider{}, ifaces, &mockStoreClient{entries: map[string]StoreEntry{}}, nil)
 
 	got, err := cat.GetKernelIfaceName(context.Background(), "system:Wireguard0")
 	if err != nil {
@@ -90,7 +90,7 @@ func TestGetKernelIfaceName_SystemUnresolvedIsError(t *testing.T) {
 	}{{"empty", false}, {"echo", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ifaces := &mockNDMSClient{sysNamesDefaultIdentity: tc.ident}
-			cat := NewCatalog(&mockTunnelProvider{}, ifaces, &mockStoreClient{entries: map[string]StoreEntry{}}, noExits(), nil)
+			cat := NewCatalog(&mockTunnelProvider{}, ifaces, &mockStoreClient{entries: map[string]StoreEntry{}}, nil)
 
 			got, err := cat.GetKernelIfaceName(context.Background(), "system:Wireguard0")
 			if err == nil {

@@ -980,7 +980,7 @@ func (s *Service) applyLANSegmentsRaw(ctx context.Context, iface query.Confirmed
 	}
 	// auto-delete: NDMS снимает список вместе с последним ссылающимся
 	// интерфейсом (стенд 5.01, 2026-09-06: `no interface` унёс привязанный
-	// auto-delete-список; без него после удаления wdtt-сервера AWGM_OpkgTunN
+	// auto-delete-список; без него после удаления сервера AWGM_OpkgTunN
 	// оставались в running-config — ресурс доступа у удаляемого инстанса
 	// ничего не доводит). Ставится ТОЛЬКО после bind («cannot enable
 	// auto-deletion for unreferenced lists»). Отказ — не отказ применения:

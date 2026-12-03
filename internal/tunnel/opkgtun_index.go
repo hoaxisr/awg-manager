@@ -12,9 +12,9 @@ import "strconv"
 // с первой цифры и подставляет "0", если цифр нет.
 //
 // false означает, что номер не занят: NDMS-имени нет (OS 4.x, awgm<N>).
-// ВНИМАНИЕ: по идентификатору нельзя отсеять nativewg и raw-клиентов wdtt —
-// у них номер либо не в идентификаторе, либо не в пространстве OpkgTun. Это
-// делает вызывающий по backend записи (storage.AWGTunnel.OpkgTunIndex).
+// ВНИМАНИЕ: по идентификатору нельзя отсеять nativewg — у него номер не в
+// идентификаторе, либо не в пространстве OpkgTun. Это делает вызывающий по
+// backend записи (storage.AWGTunnel.OpkgTunIndex).
 func OpkgTunIndexOf(tunnelID string) (int, bool) {
 	names := NewNames(tunnelID)
 	if names.NDMSName == "" {

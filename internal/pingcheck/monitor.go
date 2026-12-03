@@ -230,14 +230,8 @@ func (s *Service) linkUp(m *tunnelMonitor, ifaceName string) bool {
 // когда трафик через туннель не идёт (F747).
 func (s *Service) doRepair(m *tunnelMonitor, config *checkConfig, ifaceName string) {
 	stored, _ := s.tunnels.Get(m.tunnelID)
-	// Зеркальная запись прокси-выхода: её интерфейсом владеет прокси-рантайм
-	// со своим циклом реконсиляции. Измеряем, но не лечим.
-	proxyOwned := stored != nil && stored.Backend == "wdtt-raw"
 
 	msg := fmt.Sprintf("Connectivity lost (%d/%d fails)", m.failCount, config.FailThreshold)
-	if proxyOwned {
-		msg += "; интерфейс принадлежит прокси-рантайму — восстановление за ним"
-	}
 	s.logInfo(m.tunnelID, msg)
 
 	if s.bus != nil {
@@ -248,13 +242,6 @@ func (s *Service) doRepair(m *tunnelMonitor, config *checkConfig, ifaceName stri
 		})
 	}
 	s.bus.PublishInvalidated(events.ResourcePingcheck, "state-change")
-
-	// Дальше идёт лечение, и оно не наше: `awg set` по не-wg устройству
-	// бессмысленен, а политика чужого tun — забота его рантайма. Публикация
-	// выше сохранена: измерение остаётся.
-	if proxyOwned {
-		return
-	}
 
 	s.releasePolicies(m.tunnelID)
 

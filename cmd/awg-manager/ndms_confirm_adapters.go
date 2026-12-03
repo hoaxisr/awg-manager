@@ -10,12 +10,11 @@ import (
 	ndmscommand "github.com/hoaxisr/awg-manager/internal/ndms/command"
 	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/netdev"
-	"github.com/hoaxisr/awg-manager/internal/proxyrt/roles/ndmsres"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/backend"
 )
 
-// Адаптеры строковых провайдеров (router, ndmsres, api) к командам NDMS по
+// Адаптеры строковых провайдеров (router, api) к командам NDMS по
 // query.Confirmed: подтверждение свежим списком на КАЖДЫЙ вызов (F546).
 // Правило одно (решение 4): список не прочитан — ошибка, команды нет;
 // интерфейса нет — настройка отвечает ошибкой, снос/опускание — nil (снимать
@@ -23,10 +22,8 @@ import (
 
 var (
 	_ router.OpkgTunProvisioner   = confirmingOpkgTun{}
-	_ ndmsres.Commands            = proxyNDMSCommands{}
 	_ router.DefaultRouteProvider = confirmingDefaultRoute{}
 	_ router.SegmentNATProvider   = confirmingSegmentNAT{}
-	_ ndmsres.Permitter           = confirmingPermitter{}
 	_ api.OrphanIfaceNDMS         = orphanNDMS{}
 )
 
@@ -57,8 +54,7 @@ func confirmTeardown(ctx context.Context, ifaces *ndmsquery.InterfaceStore, name
 	return do(c)
 }
 
-// confirmingOpkgTun — router.OpkgTunProvisioner и командная часть
-// ndmsres.Commands (наборы методов пересекаются, правило одно).
+// confirmingOpkgTun — router.OpkgTunProvisioner.
 type confirmingOpkgTun struct {
 	cmds   *ndmscommand.InterfaceCommands
 	ifaces *ndmsquery.InterfaceStore
@@ -66,8 +62,7 @@ type confirmingOpkgTun struct {
 
 // CreateOpkgTunWithSecurityLevel — создание записи только без устройства
 // opkgtunN (F569): живое устройство NDMS отвергнет C 0xcffd00a9. Сносить его
-// здесь некому — у sing-box (fakeip/policy-tun) и прокси-ролей держатель tun
-// свой процесс; отказ называет держателя, RCI не шлётся.
+// здесь некому — у sing-box (fakeip/policy-tun) держатель tun свой процесс; отказ называет держателя, RCI не шлётся.
 func (a confirmingOpkgTun) CreateOpkgTunWithSecurityLevel(ctx context.Context, name, description, securityLevel string) error {
 	kernel, ok := ndms.KernelName(name)
 	if !ok {
@@ -166,10 +161,6 @@ func (a confirmingOpkgTun) SetPermitAllACL(ctx context.Context, name string) err
 	return confirmSet(ctx, a.ifaces, name, func(c ndmsquery.Confirmed) error { return a.cmds.SetPermitAllACL(ctx, c) })
 }
 
-func (a confirmingOpkgTun) RemovePermitAllACL(ctx context.Context, name string) error {
-	return confirmTeardown(ctx, a.ifaces, name, func(c ndmsquery.Confirmed) error { return a.cmds.RemovePermitAllACL(ctx, c) })
-}
-
 func (a confirmingOpkgTun) SetPermitAllACLs(ctx context.Context, name string, withV6 bool) error {
 	return confirmSet(ctx, a.ifaces, name, func(c ndmsquery.Confirmed) error { return a.cmds.SetPermitAllACLs(ctx, c, withV6) })
 }
@@ -248,14 +239,4 @@ func (a confirmingSegmentNAT) RemoveStaticNAT(ctx context.Context, seg, wan stri
 		return nil
 	}
 	return a.nat.RemoveStaticNAT(ctx, s, w)
-}
-
-// confirmingPermitter — ndmsres.Permitter: разрешение в политике — настройка.
-type confirmingPermitter struct {
-	policies *ndmscommand.PolicyCommands
-	ifaces   *ndmsquery.InterfaceStore
-}
-
-func (a confirmingPermitter) PermitInterface(ctx context.Context, name, iface string, order int) error {
-	return confirmSet(ctx, a.ifaces, iface, func(c ndmsquery.Confirmed) error { return a.policies.PermitInterface(ctx, name, c, order) })
 }
