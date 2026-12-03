@@ -289,6 +289,8 @@ func (a *app) onFircMigrationChange() {
 	a.fircMigLog.mu.Unlock()
 	if fresh && a.bootLog != nil {
 		switch {
+		case j.Phase == "":
+			// Журнала ещё нет: сменился только признак «идёт», шага нет.
 		case j.Error != "":
 			a.bootLog.Warn("firc-migration", string(j.Phase), j.Error)
 		case j.Phase == fircmigrate.PhaseDone:

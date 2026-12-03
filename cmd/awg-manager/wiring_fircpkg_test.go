@@ -19,6 +19,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
+	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/testutil"
@@ -467,6 +468,32 @@ func TestMigrationChange_PublishesFirc(t *testing.T) {
 		t.Fatal("подсказки нет")
 	}
 }
+
+// Без журнала (переезд ещё не начал шаг) строки «шаг » в журнале приложения нет.
+func TestMigrationChange_NoLogWithoutPhase(t *testing.T) {
+	a := wiredFircApp(t, fircpkg.StateLegacy)
+	wireTestMigration(t, a, &fakeMigrationSteps{}, nil)
+	logSvc := logging.NewService(logOn{})
+	t.Cleanup(logSvc.Stop)
+	a.bootLog = logging.NewScopedLogger(logSvc, "system", "boot")
+	a.onFircMigrationChange()
+	if got, n := logSvc.GetLogs(logging.BucketApp, "", "", "", time.Time{}, 10, 0); n != 0 {
+		t.Fatalf("строки журнала: %+v", got)
+	}
+	// Контроль: журнал пишет, тишина выше — не от выключенного журнала.
+	a.bootLog.Info("firc-migration", "x", "контроль")
+	if _, n := logSvc.GetLogs(logging.BucketApp, "", "", "", time.Time{}, 10, 0); n != 1 {
+		t.Fatalf("контрольная строка не записана: %d", n)
+	}
+}
+
+type logOn struct{}
+
+func (logOn) IsLoggingEnabled() bool    { return true }
+func (logOn) GetLoggingMaxAge() int     { return 1 }
+func (logOn) GetLogLevel() string       { return "info" }
+func (logOn) GetAppMaxEntries() int     { return 100 }
+func (logOn) GetSingboxMaxEntries() int { return 100 }
 
 func TestFircServerSet_Iface(t *testing.T) {
 	managed := []string{"Wireguard3", "Wireguard2"}
