@@ -257,6 +257,7 @@ func newGuardServer(t *testing.T) (*Server, *auth.SessionStore) {
 		singboxInboundsHandler:     &api.SingboxInboundsHandler{},
 		singboxProxiesHandler:      &api.SingboxProxiesHandler{},
 		bypassSetHandler:           &api.BypassSetHandler{},
+		obfuscatorInstallHandler:   &api.ObfuscatorInstallHandler{},
 		awgOutboundsHandler:        &api.AWGOutboundsHandler{},
 		subscriptionHandler:        &api.SubscriptionHandler{},
 		dnsRewritesHandler:         &api.DNSRewritesHandler{},

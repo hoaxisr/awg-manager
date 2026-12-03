@@ -133,6 +133,7 @@ type Server struct {
 	singboxInboundsHandler     *api.SingboxInboundsHandler
 	singboxProxiesHandler      *api.SingboxProxiesHandler
 	bypassSetHandler           *api.BypassSetHandler
+	obfuscatorInstallHandler   *api.ObfuscatorInstallHandler
 	awgOutboundsHandler        *api.AWGOutboundsHandler
 	subscriptionHandler        *api.SubscriptionHandler
 	dnsRewritesHandler         *api.DNSRewritesHandler
@@ -461,6 +462,12 @@ func (s *Server) SetSingboxProxiesHandler(h *api.SingboxProxiesHandler) {
 // /api/singbox/router/bypass-set/* routes can be registered.
 func (s *Server) SetBypassSetHandler(h *api.BypassSetHandler) {
 	s.bypassSetHandler = h
+}
+
+// SetObfuscatorInstallHandler wires the wg-obfuscator binaries handler so
+// /api/obfuscator/install* routes can be registered.
+func (s *Server) SetObfuscatorInstallHandler(h *api.ObfuscatorInstallHandler) {
+	s.obfuscatorInstallHandler = h
 }
 
 // SetSubscriptionHandler wires the VPN subscription CRUD handler so the

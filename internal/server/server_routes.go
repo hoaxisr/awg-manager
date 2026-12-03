@@ -1197,6 +1197,13 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 		mux.HandleFunc("/api/singbox/router/bypass-set/install-conntrack", h.guarded(bh.InstallConntrack))
 	}
 
+	if s.obfuscatorInstallHandler != nil {
+		oh := s.obfuscatorInstallHandler
+		mux.HandleFunc("/api/obfuscator/install/status", h.guarded(oh.Status))
+		mux.HandleFunc("/api/obfuscator/install", h.guarded(oh.Install))
+		mux.HandleFunc("/api/obfuscator/install/uninstall", h.guarded(oh.Uninstall))
+	}
+
 	if s.singboxFakeIPConfigHandler != nil {
 		fh := s.singboxFakeIPConfigHandler
 		mux.HandleFunc("/api/singbox/fakeip/config/dns/servers/list", h.guarded(fh.ListDNSServers))

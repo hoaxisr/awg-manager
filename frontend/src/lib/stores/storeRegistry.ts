@@ -39,7 +39,8 @@ export type ResourceKey =
 	| 'firc'                        // ResourceFirc — состояние/настройки FIRC, установка рантайма
 	| 'servers.ingress'             // ResourceServersIngress — VLESS, Telegram-прокси, CDN-диспетчер
 	| 'uplink'                      // ResourceUplink — политики Multi-WAN и их состояние
-	| 'singbox.router.desyncScan';  // ResourceSingboxDesyncScan — ход подбора desync
+	| 'singbox.router.desyncScan'   // ResourceSingboxDesyncScan — ход подбора desync
+	| 'obfuscator.binaries';        // ResourceObfuscatorBinaries — установка/удаление бинарей wg-obfuscator
 
 /**
  * Resource key → list of polling stores. Multiple stores can register under

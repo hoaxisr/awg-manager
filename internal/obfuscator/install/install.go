@@ -1,5 +1,5 @@
-// Package install — установка бинарей wg-obfuscator: пины сборок и докачка
-// бинаря, если его нет или он не совпал с пином.
+// Package install — установка бинарей wg-obfuscator: пины сборок, докачка
+// бинаря, если его нет или он не совпал с пином, статус и удаление.
 package install
 
 import (
@@ -39,7 +39,32 @@ type Deps struct {
 	// Warn/Info — app-журнал (необязательны).
 	Warn func(msg string)
 	Info func(msg string)
+	// InstanceCount — сколько туннелей держат бинарь подсистемы (включая
+	// выключенные). Гейт удаления; nil = удаление недоступно. Отказ чтения —
+	// не ноль: без ответа гейт закрывается.
+	InstanceCount func(subsystem string) (int, error)
 }
+
+// Status — статус установки одной подсистемы. Имена полей — контракт фронта.
+type Status struct {
+	// BinariesPresent — исполняемый бинарь лежит на диске.
+	BinariesPresent bool `json:"binariesPresent"`
+	// InstallAvailable — для этой арки есть пин и подключён загрузчик.
+	InstallAvailable bool `json:"installAvailable"`
+	// InstallVersion — версия, которую поставит установка (пин сборки).
+	InstallVersion string `json:"installVersion,omitempty"`
+	// InstalledVersion — версия на диске: только когда бинарь совпал с пином.
+	InstalledVersion string `json:"installedVersion,omitempty"`
+	// UpdateAvailable — бинаря нет либо он не тот, что в пине.
+	UpdateAvailable bool `json:"updateAvailable"`
+	// Installing — установка или удаление идёт прямо сейчас.
+	Installing bool `json:"installing"`
+	// Instances — сколько туннелей держат бинарь: гейт удаления.
+	Instances int `json:"instances"`
+}
+
+// ErrInstancesExist — удаление отклонено: бинарём ещё пользуются.
+var ErrInstancesExist = errors.New("сначала удалите туннели с этим обфускатором")
 
 // subsys — один обфускатор: где его бинарь, какой у него пин и не идёт ли
 // прямо сейчас установка.
@@ -92,9 +117,9 @@ func archSpec(table map[string]BinarySpec, arch string) *BinarySpec {
 // если бинаря нет или он не совпадает с пином, докачивает. Установка
 // сериализована: второй параллельный вызов получает отказ.
 func (s *Service) EnsureInstalled(ctx context.Context, subsystem string) (string, error) {
-	sub, ok := s.subs[strings.TrimSpace(subsystem)]
-	if !ok {
-		return "", fmt.Errorf("неизвестная подсистема %q: ожидается obf-phobos или obf-clusterm", subsystem)
+	sub, err := s.pick(subsystem)
+	if err != nil {
+		return "", err
 	}
 	if sub.binaryMatchesSpec() {
 		return sub.bin, nil
@@ -107,7 +132,7 @@ func (s *Service) EnsureInstalled(ctx context.Context, subsystem string) (string
 	}
 	defer sub.installMu.Unlock()
 
-	err := childproc.Install(ctx, s.deps.Downloader, sub.bin, sub.spec.URL, sub.spec.SHA256, sub.spec.Size)
+	err = childproc.Install(ctx, s.deps.Downloader, sub.bin, sub.spec.URL, sub.spec.SHA256, sub.spec.Size)
 	var ce *childproc.ChecksumError
 	if errors.As(err, &ce) {
 		s.warn(fmt.Sprintf("%s: sha256 mismatch: got %s, want %s", sub.spec.URL, ce.Got, ce.Want))
@@ -117,6 +142,92 @@ func (s *Service) EnsureInstalled(ctx context.Context, subsystem string) (string
 	}
 	s.info(fmt.Sprintf("%s v%s установлен: %s", sub.name, sub.spec.Version, sub.bin))
 	return sub.bin, nil
+}
+
+// Status — статус установки подсистемы ("obf-phobos" | "obf-clusterm").
+func (s *Service) Status(subsystem string) (Status, error) {
+	sub, err := s.pick(subsystem)
+	if err != nil {
+		return Status{}, err
+	}
+	st := Status{
+		BinariesPresent:  binaryPresent(sub.bin),
+		InstallAvailable: sub.spec != nil && s.deps.Downloader != nil,
+		Installing:       sub.isBusy(),
+	}
+	if sub.spec != nil {
+		st.InstallVersion = sub.spec.Version
+	}
+	match := sub.binaryMatchesSpec()
+	if match {
+		st.InstalledVersion = sub.spec.Version
+	}
+	st.UpdateAvailable = st.InstallVersion != "" && !match
+	if s.deps.InstanceCount != nil {
+		// Отказ чтения показывается нулём: гейт всё равно на Uninstall, а
+		// статус опрашивается постоянно.
+		if n, err := s.deps.InstanceCount(sub.name); err == nil {
+			st.Instances = n
+		}
+	}
+	return st, nil
+}
+
+// Uninstall удаляет бинарь подсистемы. Гейт: ни одного туннеля с этим
+// обфускатором, включая выключенные, — снятый из-под живой записи бинарь
+// оставил бы туннель, который нечем запустить. Без счётчика удаление не
+// пускается (fail-closed). Идемпотентно: отсутствующий файл не ошибка.
+func (s *Service) Uninstall(subsystem string) error {
+	sub, err := s.pick(subsystem)
+	if err != nil {
+		return err
+	}
+	if s.deps.InstanceCount == nil {
+		return errors.New("удаление недоступно: счётчик туннелей не подключён")
+	}
+	// Замок берётся ДО проверок и держится до конца: иначе между проверкой и
+	// Remove успевала стартовать установка и снос уносил свежий бинарь.
+	if !sub.installMu.TryLock() {
+		return errors.New("установка уже выполняется")
+	}
+	defer sub.installMu.Unlock()
+
+	n, err := s.deps.InstanceCount(sub.name)
+	if err != nil {
+		return fmt.Errorf("не прочитать записи туннелей: %w", err)
+	}
+	if n > 0 {
+		return fmt.Errorf("%w: их %d", ErrInstancesExist, n)
+	}
+	if err := os.Remove(sub.bin); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	// Кеш сверки с пином ключуется по mtime+size и инвалидируется сам.
+	s.info(fmt.Sprintf("%s удалён: %s", sub.name, sub.bin))
+	return nil
+}
+
+func (s *Service) pick(name string) (*subsys, error) {
+	sub, ok := s.subs[strings.TrimSpace(name)]
+	if !ok {
+		return nil, fmt.Errorf("неизвестная подсистема %q: ожидается obf-phobos или obf-clusterm", name)
+	}
+	return sub, nil
+}
+
+// isBusy — идёт ли сейчас установка или удаление.
+func (sub *subsys) isBusy() bool {
+	if sub.installMu.TryLock() {
+		sub.installMu.Unlock()
+		return false
+	}
+	return true
+}
+
+// binaryPresent — по пути лежит исполняемый обычный файл.
+func binaryPresent(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir() && st.Mode().Perm()&0111 != 0
 }
 
 // binaryMatchesSpec — совпадает ли бинарь на диске с SHA256 из пина сборки.

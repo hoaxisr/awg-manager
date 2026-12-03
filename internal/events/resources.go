@@ -60,6 +60,8 @@ const (
 	ResourceUplink Resource = "uplink"
 	// ResourceSingboxDesyncScan — ход фонового подбора desync-стратегии.
 	ResourceSingboxDesyncScan Resource = "singbox.router.desyncScan"
+	// ResourceObfuscatorBinaries — установка и удаление бинарей wg-obfuscator.
+	ResourceObfuscatorBinaries Resource = "obfuscator.binaries"
 )
 
 // AllResources — перечень всего набора для сверки с фронтом.
@@ -94,6 +96,7 @@ var AllResources = []Resource{
 	ResourceServersIngress,
 	ResourceUplink,
 	ResourceSingboxDesyncScan,
+	ResourceObfuscatorBinaries,
 }
 
 // Publisher — минимум шины, которого хватает для подсказки инвалидации.

@@ -7,10 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/obfuscator"
-	"github.com/hoaxisr/awg-manager/internal/proxyapp/install"
+	"github.com/hoaxisr/awg-manager/internal/obfuscator/install"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/appver"
 	"github.com/hoaxisr/awg-manager/internal/sys/kmod"
@@ -46,7 +47,26 @@ func (a *app) wireObfuscator() {
 		Downloader: obfBinaryDownloader{svc: a.downloadSvc},
 		Warn:       func(msg string) { obfLog.Warn("install", "obfuscator", msg) },
 		Info:       func(msg string) { obfLog.Info("install", "obfuscator", msg) },
+		// Гейт удаления: бинарь держат туннели с этой разновидностью релея,
+		// включая выключенные.
+		InstanceCount: func(subsystem string) (int, error) {
+			tuns, err := a.awgStore.List()
+			if err != nil {
+				return 0, err
+			}
+			flavor := strings.TrimPrefix(subsystem, "obf-")
+			n := 0
+			for i := range tuns {
+				if tuns[i].Obfuscator != nil && tuns[i].Obfuscator.Flavor == flavor {
+					n++
+				}
+			}
+			return n, nil
+		},
 	})
+	installHandler := api.NewObfuscatorInstallHandler(installSvc)
+	installHandler.SetEventBus(a.eventBus)
+	a.srv.SetObfuscatorInstallHandler(installHandler)
 	// Релей wg-obfuscator: один процесс на туннель, бинарь докачивается
 	// установщиком.
 	obfRunner := obfuscator.NewRunner(obfuscator.RunnerDeps{
