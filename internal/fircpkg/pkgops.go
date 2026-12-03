@@ -363,6 +363,9 @@ func (o opkgCLI) downloadByFilename(ctx context.Context, name, dir string) (stri
 		return "", "", fmt.Errorf("opkg info %s: %w: %s", name, err, clip(string(out), 512))
 	}
 	rec := newestRecord(string(out), name)
+	if len(rec) == 0 {
+		return "", "", fmt.Errorf("в фидах opkg нет пакета %s", name)
+	}
 	file, version, sum := rec["Filename"], rec["Version"], strings.ToLower(rec["SHA256sum"])
 	// Имя файла приходит из фида: путь в нём вывел бы запись из dir.
 	if file == "" || filepath.Base(file) != file || !strings.HasPrefix(file, name+"_") || !strings.HasSuffix(file, ".ipk") {

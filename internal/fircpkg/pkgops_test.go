@@ -554,6 +554,15 @@ func TestOpkgDownload_FallbackChecksSum(t *testing.T) {
 	}
 }
 
+// Пакета нет ни в одном фиде (opkg info пуст) — ошибка так и говорит.
+func TestOpkgDownload_NotInFeeds(t *testing.T) {
+	run := func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
+	_, _, err := NewOpkg(t.TempDir(), fakeOpkgBin(t, true), run).Download(context.Background(), "firc", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "в фидах opkg нет пакета firc") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
 func TestOpkgDownload_FallbackRejectsPathInFilename(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "opt/etc/opkg.conf", "src/gz x http://example.invalid\n")

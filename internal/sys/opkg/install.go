@@ -78,15 +78,17 @@ func Download(ctx context.Context, bin, name, dir string) (string, error) {
 	if err := removeGlob(pattern); err != nil {
 		return "", err
 	}
-	if out, err := runOut(ctx, bin, dir, "download", name); err != nil {
+	out, err := runOut(ctx, bin, dir, "download", name)
+	if err != nil {
 		return "", fmt.Errorf("opkg download %s: %w: %.512s", name, err, out)
 	}
 	got, err := filepath.Glob(pattern)
 	if err != nil {
 		return "", err
 	}
+	// Без пакета в фидах opkg выходит с 0, причина — только в выводе.
 	if len(got) != 1 {
-		return "", fmt.Errorf("opkg download %s: в %s %d файлов %s_*.ipk, ждали один", name, dir, len(got), name)
+		return "", fmt.Errorf("opkg download %s: в %s %d файлов %s_*.ipk, ждали один: %.512s", name, dir, len(got), name, out)
 	}
 	return got[0], nil
 }

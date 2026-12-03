@@ -96,11 +96,13 @@ func TestDownload(t *testing.T) {
 	if _, err := Download(context.Background(), fail, "firc", t.TempDir()); err == nil || !strings.Contains(err.Error(), "unknown sub-command") {
 		t.Fatalf("err=%v", err)
 	}
+	// Entware opkg без пакета в фидах выходит с 0 и пишет причину в вывод:
+	// она обязана дойти до ошибки, иначе причина не видна.
 	quiet := filepath.Join(t.TempDir(), "opkg")
-	if err := os.WriteFile(quiet, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(quiet, []byte("#!/bin/sh\necho ' * opkg_download_cmd: Cannot find package firc.' >&2\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Download(context.Background(), quiet, "firc", t.TempDir()); err == nil {
-		t.Fatal("no file: want error")
+	if _, err := Download(context.Background(), quiet, "firc", t.TempDir()); err == nil || !strings.Contains(err.Error(), "Cannot find package firc") {
+		t.Fatalf("no file: err=%v", err)
 	}
 }
