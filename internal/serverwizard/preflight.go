@@ -97,9 +97,29 @@ func (pe *PreflightEngine) Run(ctx context.Context, req WizardPlanRequest) Prefl
 	}
 
 	// 2. Kind-specific checks
+	var (
+		kdLoaded bool
+		kdDisc   *serveringress.KeenDNSDiscovery
+	)
+	discoverKeenDNS := func(dispPort int) *serveringress.KeenDNSDiscovery {
+		if pe.keendns == nil {
+			return nil
+		}
+		if !kdLoaded {
+			if dispPort <= 0 {
+				dispPort = 9009
+			}
+			if disc, err := pe.keendns.Discover(ctx, dispPort); err == nil {
+				kdDisc = &disc
+			}
+			kdLoaded = true
+		}
+		return kdDisc
+	}
+
 	switch req.Kind {
 	case "tgwebproxy":
-		pe.checkTelegram(ctx, req, &checks)
+		pe.checkTelegram(ctx, req, discoverKeenDNS, &checks)
 	case "xray":
 		pe.checkXray(ctx, req, &checks)
 	case "both":
@@ -115,7 +135,7 @@ func (pe *PreflightEngine) Run(ctx context.Context, req WizardPlanRequest) Prefl
 				Remediation: "Явно выберите маршрут выхода трафика для прокси Telegram (прямой выход WAN или конкретный туннель).",
 			})
 		}
-		pe.checkTelegram(ctx, tr, &checks)
+		pe.checkTelegram(ctx, tr, discoverKeenDNS, &checks)
 		pe.checkCombinedPortCollisions(xr, tr, &checks)
 	default:
 		checks = append(checks, PreflightCheck{
@@ -184,6 +204,8 @@ func (pe *PreflightEngine) Run(ctx context.Context, req WizardPlanRequest) Prefl
 		}
 	}
 
+	pe.checkKeenDNSSSLPort(req, discoverKeenDNS, &checks)
+
 	canProceed := true
 	hasWarnings := false
 	for _, c := range checks {
@@ -201,7 +223,7 @@ func (pe *PreflightEngine) Run(ctx context.Context, req WizardPlanRequest) Prefl
 	}
 }
 
-func (pe *PreflightEngine) checkTelegram(ctx context.Context, req WizardPlanRequest, checks *[]PreflightCheck) {
+func (pe *PreflightEngine) checkTelegram(ctx context.Context, req WizardPlanRequest, discoverKeenDNS func(dispPort int) *serveringress.KeenDNSDiscovery, checks *[]PreflightCheck) {
 	scenario := strings.TrimSpace(req.Scenario)
 	if scenario == "" {
 		scenario = "dual"
@@ -374,10 +396,8 @@ func (pe *PreflightEngine) checkTelegram(ctx context.Context, req WizardPlanRequ
 	}
 
 	var kdDisc *serveringress.KeenDNSDiscovery
-	if scenario != "cdn_http" && pe.keendns != nil {
-		if disc, err := pe.keendns.Discover(ctx, dispPort); err == nil {
-			kdDisc = &disc
-		}
+	if scenario != "cdn_http" {
+		kdDisc = discoverKeenDNS(dispPort)
 	}
 
 	if req.DirectHost != "" {
@@ -808,9 +828,20 @@ func (pe *PreflightEngine) checkPort(id, title string, port int, allowedPID int,
 	})
 }
 
-// isCloudKeenDNSHost reports whether host matches the router's cloud-mode KeenDNS base domain or any 4th-level subdomain under it.
-func isCloudKeenDNSHost(host string, disc *serveringress.KeenDNSDiscovery) bool {
-	if disc == nil || disc.State != "supported" || !strings.EqualFold(strings.TrimSpace(disc.AccessMode), "cloud") {
+var keenDNSKnownZones = []string{
+	".keenetic.pro",
+	".keenetic.link",
+	".keenetic.name",
+	".netcraze.pro",
+	".netcraze.club",
+	".netcraze.io",
+	".crazedns.ru",
+}
+
+// isRouterKeenDNSHost reports whether host matches this router's KeenDNS base
+// domain or any 4th-level subdomain beneath it.
+func isRouterKeenDNSHost(host string, disc *serveringress.KeenDNSDiscovery) bool {
+	if disc == nil || disc.State != "supported" {
 		return false
 	}
 	base := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(disc.BaseFQDN), "."))
@@ -819,6 +850,127 @@ func isCloudKeenDNSHost(host string, disc *serveringress.KeenDNSDiscovery) bool 
 		return false
 	}
 	return h == base || strings.HasSuffix(h, "."+base)
+}
+
+// isKeenDNSHost reports whether host matches this router's KeenDNS domain or
+// any well-known KeenDNS/Netcraze DNS zone.
+func isKeenDNSHost(host string, disc *serveringress.KeenDNSDiscovery) bool {
+	if isRouterKeenDNSHost(host, disc) {
+		return true
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	for _, zone := range keenDNSKnownZones {
+		if strings.HasSuffix(h, zone) && len(h) > len(zone) {
+			return true
+		}
+	}
+	return false
+}
+
+// isCloudKeenDNSHost reports whether host matches the router's cloud-mode KeenDNS base domain or any 4th-level subdomain under it.
+func isCloudKeenDNSHost(host string, disc *serveringress.KeenDNSDiscovery) bool {
+	if disc == nil || !strings.EqualFold(strings.TrimSpace(disc.AccessMode), "cloud") {
+		return false
+	}
+	return isRouterKeenDNSHost(host, disc)
+}
+
+func (pe *PreflightEngine) checkKeenDNSSSLPort(req WizardPlanRequest, discoverKeenDNS func(dispPort int) *serveringress.KeenDNSDiscovery, checks *[]PreflightCheck) {
+	if req.Kind == "tgwebproxy" && strings.TrimSpace(req.Scenario) == "direct_fake_tls" {
+		return
+	}
+	kdLabel := strings.ToLower(strings.TrimSpace(req.KeenDNSLabel))
+	pubDomains := SplitPublicHostnames(req.PublicDomain)
+	var tgPubDomains []string
+	if req.Kind == "both" {
+		tgPubDomains = SplitPublicHostnames(req.TgPublicDomain)
+	}
+	originHost := strings.TrimSpace(req.OriginHost)
+	if kdLabel == "" && len(pubDomains) == 0 && len(tgPubDomains) == 0 && originHost == "" {
+		return
+	}
+
+	dispPort := req.DispatcherPort
+	if dispPort <= 0 {
+		dispPort = 9009
+	}
+	disc := discoverKeenDNS(dispPort)
+	if disc == nil || disc.State != "supported" || disc.SSLPort <= 0 {
+		return
+	}
+
+	tgScenario := strings.TrimSpace(req.Scenario)
+	if tgScenario == "" {
+		tgScenario = "dual"
+	}
+	wantsTgWeb := (req.Kind == "tgwebproxy" || req.Kind == "both") && tgScenario != "direct_fake_tls"
+	wantsXray := req.Kind == "xray" || req.Kind == "both"
+
+	var tgDomains []string
+	if wantsTgWeb {
+		tgDomains = tgPubDomains
+		if len(tgDomains) == 0 {
+			tgDomains = pubDomains
+		}
+	}
+
+	eval := evaluateKeenDNSSSLPort(disc, []keenDNSSSLPortEndpoint{{
+		PublicDomains:  pubDomains,
+		PublicPort:     req.PublicPort,
+		ConnectionWay:  req.ConnectionWay,
+		OriginHost:     originHost,
+		OriginScheme:   req.OriginScheme,
+		OriginPort:     req.OriginPort,
+		KeenDNSLabel:   kdLabel,
+		CdnProfileID:   req.CdnProfileID,
+		DispatcherPort: dispPort,
+		CheckVless:     wantsXray,
+		CheckTgWeb:     wantsTgWeb,
+	}}, tgDomains)
+	if !eval.UsesKeenDNS {
+		return
+	}
+
+	if eval.CloudPortBad {
+		*checks = append(*checks, PreflightCheck{
+			ID:          "keendns_ssl_port_cloud",
+			Title:       "Порт HTTPS для облака KeenDNS",
+			Status:      CheckStatusWarning,
+			Message:     keenDNSCloudPortWarningMessage(disc.SSLPort),
+			Remediation: "Задайте в Keenetic один из поддерживаемых HTTPS-портов (рекомендуется 443) или переведите KeenDNS в режим «Прямой доступ».",
+		})
+	}
+	if eval.TgWebDirectHost != "" && disc.SSLPort != 443 {
+		msg, rem := keenDNSTgWebPortWarningTexts(disc.SSLPort, "")
+		*checks = append(*checks, PreflightCheck{
+			ID:          "keendns_ssl_port_tg_web",
+			Title:       "Порт HTTPS Keenetic для Web Proxy Telegram",
+			Status:      CheckStatusWarning,
+			Message:     msg,
+			Remediation: rem,
+		})
+	}
+	if eval.OriginMismatchPort > 0 {
+		*checks = append(*checks, PreflightCheck{
+			ID:          "keendns_ssl_port_origin_mismatch",
+			Title:       "Порт источника (Origin) и HTTPS-порт Keenetic",
+			Status:      CheckStatusWarning,
+			Message:     fmt.Sprintf("Порт источника (%d) не совпадает с текущим HTTPS-портом Keenetic (%d)", eval.OriginMismatchPort, disc.SSLPort),
+			Remediation: fmt.Sprintf("Укажите порт источника %d, чтобы внешний CDN мог подключиться к роутеру по HTTPS.", disc.SSLPort),
+		})
+	}
+	if eval.VlessMismatchPort > 0 {
+		*checks = append(*checks, PreflightCheck{
+			ID:          "keendns_ssl_port_vless_mismatch",
+			Title:       "Публичный порт VLESS и HTTPS-порт Keenetic",
+			Status:      CheckStatusWarning,
+			Message:     fmt.Sprintf("Публичный порт VLESS (%d) не совпадает с текущим HTTPS-портом Keenetic (%d)", eval.VlessMismatchPort, disc.SSLPort),
+			Remediation: fmt.Sprintf("Укажите публичный порт %d в настройках VLESS или измените HTTPS-порт Keenetic.", disc.SSLPort),
+		})
+	}
 }
 
 // Ensure interface compatibility

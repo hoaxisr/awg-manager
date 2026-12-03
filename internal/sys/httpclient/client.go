@@ -65,6 +65,10 @@ type CallConfig struct {
 
 	// DiscardBody when true skips reading the response body (curl -o /dev/null).
 	DiscardBody bool
+
+	// ForceIPv4 restricts dialing and bound DNS resolution to IPv4 only,
+	// preventing IPv6 literals or AAAA fallback on dual-stack hosts.
+	ForceIPv4 bool
 }
 
 // HTTPDoer is the interface satisfied by Client for test stubs.
@@ -265,7 +269,7 @@ func (c *Client) buildTransport(cfg CallConfig, parsedProxy *url.URL) *http.Tran
 	if connectTimeout == 0 {
 		connectTimeout = 5 * time.Second
 	}
-	t.DialContext = buildDialContext(cfg.Interface, cfg.DNSServers, connectTimeout)
+	t.DialContext = buildDialContext(cfg.Interface, cfg.DNSServers, connectTimeout, cfg.ForceIPv4)
 
 	// Set up proxy. Explicit URL wins; otherwise honour HTTP_PROXY/HTTPS_PROXY
 	// for direct (unbound) egress. Bind mode must not use env proxy — traffic

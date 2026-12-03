@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -54,8 +55,20 @@ func classifyRealityNetworkInfo(wanAddr, extIP, keenDNSDirect string) vlessserve
 		KeenDNSDomain: strings.TrimSpace(keenDNSDirect),
 	}
 
-	wanIP := net.ParseIP(info.WANAddress)
-	parsedExtIP := net.ParseIP(info.ExternalIP)
+	var wanIP net.IP
+	if addr, err := netip.ParseAddr(info.WANAddress); err == nil && addr.Is4() {
+		wanIP = net.IP(addr.AsSlice())
+		info.WANAddress = addr.String()
+	} else {
+		info.WANAddress = ""
+	}
+	var parsedExtIP net.IP
+	if addr, err := netip.ParseAddr(info.ExternalIP); err == nil && addr.Is4() {
+		parsedExtIP = net.IP(addr.AsSlice())
+		info.ExternalIP = addr.String()
+	} else {
+		info.ExternalIP = ""
+	}
 	switch {
 	case wanIP == nil && parsedExtIP == nil:
 		info.Reason = "не удалось определить адрес WAN и внешний IP"

@@ -73,6 +73,16 @@ func TestClassifyRealityNetworkInfo(t *testing.T) {
 	if natMismatch.PublicHost != "198.51.100.25" {
 		t.Fatalf("expected fallback ExternalIP as PublicHost, got %q", natMismatch.PublicHost)
 	}
+
+	// IPv6 external probe result must not trigger false "NAT у провайдера" against a public IPv4 WAN.
+	v6Ext := classifyRealityNetworkInfo("198.51.100.10", "2001:db8::1", "")
+	if !v6Ext.WhiteIP || v6Ext.GrayIP || v6Ext.ExternalIP != "" || v6Ext.PublicHost != "198.51.100.10" {
+		t.Fatalf("expected WhiteIP=true ignoring IPv6 ExternalIP, got %+v", v6Ext)
+	}
+	v6Only := classifyRealityNetworkInfo("", "2001:db8::1", "")
+	if v6Only.WhiteIP || v6Only.GrayIP || v6Only.ExternalIP != "" || v6Only.PublicHost != "" {
+		t.Fatalf("expected IPv6-only ExternalIP ignored, got %+v", v6Only)
+	}
 }
 
 // Мутации: брать адрес default-маршрута (WANInterfaceAddress); привязывать пробу

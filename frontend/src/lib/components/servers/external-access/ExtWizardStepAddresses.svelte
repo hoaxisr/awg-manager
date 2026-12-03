@@ -48,6 +48,8 @@
 		onswitchtowebbridge?: () => void;
 		onswitchtowebonly?: () => void;
 		onswitchtovlessdomain?: () => void;
+		onswitchtoexternalcdn?: () => void;
+		onpublicportedit?: () => void;
 	}
 
 	let {
@@ -87,6 +89,8 @@
 		onswitchtowebbridge,
 		onswitchtowebonly,
 		onswitchtovlessdomain,
+		onswitchtoexternalcdn,
+		onpublicportedit,
 	}: Props = $props();
 
 	// Запасного адреса нет — прямой надо указать.
@@ -262,9 +266,14 @@
 			labelConflict={keendnsLabelConflict}
 			previewFqdn={previewKeenDNSFqdn}
 			publications={compatibleKeenDNSPublications}
+			{wantTgWeb}
+			{wantXray}
+			publicPort={draft.publicPort}
+			originPort={draft.originPort}
 			onsetmode={onsetkeendnsmode}
 			{onapplypublication}
 			onsync={onsynckeendns}
+			{onswitchtoexternalcdn}
 		>
 			{#snippet manual()}
 				<div class="field-block">
@@ -340,6 +349,10 @@
 			labelConflict={keendnsLabelConflict}
 			previewFqdn={previewKeenDNSFqdn}
 			publications={compatibleKeenDNSPublications}
+			{wantTgWeb}
+			{wantXray}
+			publicPort={draft.publicPort}
+			originPort={draft.originPort}
 			onsetmode={onsetkeendnsmode}
 			{onapplypublication}
 			onsync={onsynckeendns}
@@ -526,6 +539,7 @@
 							type="number"
 							class="text-input mono"
 							bind:value={draft.publicPort}
+							oninput={() => onpublicportedit?.()}
 						/>
 					</div>
 				</div>

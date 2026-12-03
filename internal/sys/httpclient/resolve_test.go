@@ -170,7 +170,7 @@ func TestDialBoundHost(t *testing.T) {
 		}
 	}
 
-	if _, err := dialBoundHost(context.Background(), dial(false), "a.example", "443", nil, "x"); err != nil {
+	if _, err := dialBoundHost(context.Background(), dial(false), "a.example", "443", nil, "x", false); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"tcp4 192.0.2.1:443"}; !slices.Equal(dialed, want) {
@@ -178,7 +178,7 @@ func TestDialBoundHost(t *testing.T) {
 	}
 
 	dialed = nil
-	if _, err := dialBoundHost(context.Background(), dial(true), "a.example", "443", nil, "x"); err != nil {
+	if _, err := dialBoundHost(context.Background(), dial(true), "a.example", "443", nil, "x", false); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"tcp4 192.0.2.1:443", "tcp [2001:db8::1]:443"}; !slices.Equal(dialed, want) {
@@ -194,12 +194,12 @@ func TestDialBoundHost(t *testing.T) {
 		}
 		return nil, v6Refused
 	}
-	if _, err := dialBoundHost(context.Background(), failBoth, "a.example", "443", nil, "x"); !errors.Is(err, v4Refused) {
+	if _, err := dialBoundHost(context.Background(), failBoth, "a.example", "443", nil, "x", false); !errors.Is(err, v4Refused) {
 		t.Fatalf("err=%v, want отказ IPv4", err)
 	}
 	resetResolveCache()
 	v6Err = errors.New("no AAAA")
-	if _, err := dialBoundHost(context.Background(), dial(true), "a.example", "443", nil, "x"); !errors.Is(err, v4Refused) {
+	if _, err := dialBoundHost(context.Background(), dial(true), "a.example", "443", nil, "x", false); !errors.Is(err, v4Refused) {
 		t.Fatalf("err=%v, want отказ IPv4", err)
 	}
 }
@@ -222,7 +222,7 @@ func TestDialBoundHost_IPv6DNSSkipsIPv4(t *testing.T) {
 		dialed = append(dialed, network+" "+addr)
 		return conn, nil
 	}
-	if _, err := dialBoundHost(context.Background(), dial, "a.example", "443", []string{"2001:db8::53"}, "x"); err != nil {
+	if _, err := dialBoundHost(context.Background(), dial, "a.example", "443", []string{"2001:db8::53"}, "x", false); err != nil {
 		t.Fatal(err)
 	}
 	if v4Lookups != 0 || !slices.Equal(dialed, []string{"tcp [2001:db8::1]:443"}) {
@@ -476,5 +476,48 @@ func TestLookupIPv4ViaPublicDNS_RejectsNonPublicIPv4(t *testing.T) {
 	}
 	if got, err := lookupIPv4ViaPublicDNS(context.Background(), "example.com", "qmi_br0"); err != nil || got != "192.0.2.1" {
 		t.Fatalf("expected TEST-NET address to pass validation, got=%q err=%v", got, err)
+	}
+}
+
+func TestDialBoundHost_ForceIPv4DisablesAAAAFallback(t *testing.T) {
+	resetResolveCache()
+	origV4, origV6 := lookupIPv4, lookupIPv6
+	t.Cleanup(func() { lookupIPv4, lookupIPv6 = origV4, origV6; resetResolveCache() })
+
+	v4Err := errors.New("ipv4 connect failed")
+	v6Lookups := 0
+	lookupIPv4 = func(context.Context, string, []string, string) (string, error) { return "192.0.2.1", nil }
+	lookupIPv6 = func(context.Context, string, []string, string) (string, error) {
+		v6Lookups++
+		return "2001:db8::1", nil
+	}
+
+	var dialed []string
+	dialFailV4 := func(_ context.Context, network, addr string) (net.Conn, error) {
+		dialed = append(dialed, network+" "+addr)
+		return nil, v4Err
+	}
+
+	if _, err := dialBoundHost(context.Background(), dialFailV4, "a.example", "443", nil, "eth3", true); !errors.Is(err, v4Err) {
+		t.Fatalf("expected IPv4 dial error, got %v", err)
+	}
+	if v6Lookups != 0 {
+		t.Fatalf("ForceIPv4 must not query AAAA, got %d IPv6 lookups", v6Lookups)
+	}
+	if want := []string{"tcp4 192.0.2.1:443"}; !slices.Equal(dialed, want) {
+		t.Fatalf("dialed=%v, want %v", dialed, want)
+	}
+
+	// IPv6-only DNS servers must be rejected when ForceIPv4 is true.
+	if _, err := dialBoundHost(context.Background(), dialFailV4, "a.example", "443", []string{"2001:db8::53"}, "eth3", true); err == nil {
+		t.Fatal("expected error for IPv6-only DNS servers with ForceIPv4")
+	}
+
+	// IPv6 and IPv4-mapped IPv6 literals must be rejected by buildDialContext when ForceIPv4 is true.
+	dc := buildDialContext("", nil, time.Second, true)
+	for _, lit := range []string{"[2001:db8::1]:443", "[::ffff:192.0.2.1]:443"} {
+		if _, err := dc(context.Background(), "tcp", lit); err == nil {
+			t.Fatalf("expected error for literal %q with ForceIPv4", lit)
+		}
 	}
 }
