@@ -90,6 +90,7 @@ func main() {
 	fpclient.RestorePersistedEndpoints()
 	a.setupSingbox()
 	a.setupFirc()
+	a.cleanRemovedIntegrationsLate()
 	a.setupServer()
 	a.setupDeviceProxy()
 	a.setupRouter()
