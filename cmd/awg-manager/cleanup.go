@@ -377,8 +377,11 @@ func (c fircCleanup) do(ctx context.Context) error {
 	}
 	conf := filepath.Join(c.root, fircConfPath)
 	disabled := !c.daemon.Autostart()
-	webAgain, stopped, err := c.reenableWebUI(ctx, conf, disabled)
+	webAgain, err := c.reenableWebUI(ctx, conf, disabled)
 	errs = append(errs, err)
+	// Итог — по демону в конце: упал сам до удаления или не поднялся после
+	// перезапуска — маршрутизации нет.
+	stopped := !c.daemon.Running(ctx)
 	port := 0
 	if webAgain {
 		if _, port, err = fircpkg.WebUIEnabled(conf); err != nil {
@@ -395,17 +398,16 @@ func (c fircCleanup) do(ctx context.Context) error {
 // снимает отметку. Демон переписывает firc.conf сам, поэтому правка идёт при
 // остановленном; работавший запускается и при сбое правки. Start снимает
 // метку «выключено» — у выключенного она возвращается. webAgain — firc.conf
-// исправлен (сбой записи отметки — только ошибка); stopped — работавший демон
-// после запуска не работает.
-func (c fircCleanup) reenableWebUI(ctx context.Context, conf string, disabled bool) (webAgain, stopped bool, err error) {
+// исправлен (сбой записи отметки — только ошибка).
+func (c fircCleanup) reenableWebUI(ctx context.Context, conf string, disabled bool) (webAgain bool, err error) {
 	s, err := c.settings.Get()
 	if err != nil || !s.FircWebUIOffByPanel {
-		return false, false, err
+		return false, err
 	}
 	running := c.daemon.Running(ctx)
 	if running {
 		if err := c.daemon.Stop(ctx); err != nil {
-			return false, false, err
+			return false, err
 		}
 	}
 	err = fircpkg.SetWebUIEnabled(conf, true)
@@ -421,14 +423,13 @@ func (c fircCleanup) reenableWebUI(ctx context.Context, conf string, disabled bo
 		if disabled {
 			err = errors.Join(err, c.daemon.SetAutostart(false))
 		}
-		stopped = !c.daemon.Running(ctx)
 	}
-	return webAgain, stopped, err
+	return webAgain, err
 }
 
 // fircRemovalNote — строки об установленном пакете firc для рамки prerm
 // (спека п. 8). disabled — есть метка «выключено» (важнее stopped); stopped —
-// демон после перезапуска не поднялся.
+// демон на конец уборки не работает.
 func fircRemovalNote(disabled, stopped, webAgain bool, port int) []string {
 	head, start := "  firc (AWGM Route) is left installed and keeps routing.", ""
 	switch {

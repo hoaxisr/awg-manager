@@ -406,3 +406,22 @@ func TestCleanup_StartFailedNoteSaysStopped(t *testing.T) {
 		t.Errorf("строки %q", got)
 	}
 }
+
+// Демон без метки упал сам ещё до удаления: рамка не обещает маршрутизацию.
+func TestCleanup_DeadBeforeRemovalNoteSaysStopped(t *testing.T) {
+	c, d := cleanupEnv(t, cleanupCase{installed: true, webOn: true})
+	if err := c.do(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.calls) != 0 {
+		t.Errorf("демон тронут: %v", d.calls)
+	}
+	want := []string{
+		"  firc (AWGM Route) is left installed, stopped.",
+		"  Remove it:  opkg remove firc",
+		"  Start it:   /opt/etc/init.d/S99firc start",
+	}
+	if got := readNote(t, c.note); !slices.Equal(got, want) {
+		t.Errorf("строки %q", got)
+	}
+}
