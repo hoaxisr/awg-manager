@@ -761,3 +761,49 @@ func TestService_RouterOutboundModeBecomesDirect(t *testing.T) {
 		t.Fatalf("rollback: OutboundMode = %q, xhttpd mode = %q, want direct", got, modes[len(modes)-1])
 	}
 }
+
+// Любая запись настроек на диск пишет уже нормализованный режим: после коммита
+// транзакции признак «в файле router» снят, откат с возвратом файла его поднимает.
+func TestService_LoadedRouterModeClearedByAnySave(t *testing.T) {
+	dataDir := t.TempDir()
+	xrayDir := filepath.Join(dataDir, "xray")
+	if err := os.MkdirAll(xrayDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"enabled":true,"listen_address":"127.0.0.1","listen_port":9008,"path":"/cdn-bridge",` +
+		`"outbound_mode":"router","clients":[{"id":"11111111-2222-3333-4444-555555555555","remark":"a","enabled":true}]}`
+	if err := os.WriteFile(filepath.Join(xrayDir, "xray-server-settings.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(dataDir, nil)
+	runtimeErr := error(nil)
+	svc.SetTestRuntimeHook(func(xhttpserver.Config) error { return runtimeErr })
+	if !svc.LoadedRouterMode() {
+		t.Fatal("LoadedRouterMode = false after loading router")
+	}
+
+	// Коммит срывается на запуске демона → откат возвращает файл с router.
+	runtimeErr = errors.New("runtime down")
+	txID, err := svc.PrepareCandidate("", svc.GetConfig())
+	if err != nil {
+		t.Fatalf("PrepareCandidate: %v", err)
+	}
+	if err := svc.CommitPrepared(txID); err == nil {
+		t.Fatal("CommitPrepared succeeded with failing runtime")
+	}
+	if !svc.LoadedRouterMode() {
+		t.Fatal("LoadedRouterMode = false after rollback restored the router file")
+	}
+
+	runtimeErr = nil
+	txID, err = svc.PrepareCandidate("", svc.GetConfig())
+	if err != nil {
+		t.Fatalf("PrepareCandidate: %v", err)
+	}
+	if err := svc.CommitPrepared(txID); err != nil {
+		t.Fatalf("CommitPrepared: %v", err)
+	}
+	if svc.LoadedRouterMode() {
+		t.Fatal("LoadedRouterMode stays true after the commit wrote the config")
+	}
+}

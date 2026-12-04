@@ -12,6 +12,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
+	"github.com/hoaxisr/awg-manager/internal/xhttpserver"
 )
 
 type mockXray struct {
@@ -1803,5 +1804,40 @@ func TestExecuteIngressTransaction_DirectFakeTLS_TopologiesAndRoutes(t *testing.
 	}
 	if mockTG.syncCalls != syncBefore {
 		t.Fatalf("expected SyncWANIngressFirewall not to call SyncDirectWANFirewall under recovery state")
+	}
+}
+
+// PUT /api/servers/vless идёт через ApplyXrayConfig: снятый выход router
+// проходит транзакцию как direct (а не «unsupported egress mode»).
+func TestCoordinatorRealXrayIntegration_RouterOutboundIsDirect(t *testing.T) {
+	dataDir := t.TempDir()
+	xraySvc := vlessserver.New(dataDir, nil)
+	var modes []string
+	xraySvc.SetTestRuntimeHook(func(c xhttpserver.Config) error {
+		modes = append(modes, c.Egress.Mode)
+		return nil
+	})
+	coord := New(dataDir, xraySvc, &mockDispatcher{}, &mockTgWebProxy{})
+
+	err := coord.ApplyXrayConfig(context.Background(), vlessserver.Config{
+		Enabled:        true,
+		ListenAddress:  "127.0.0.1",
+		ListenPort:     9008,
+		DispatcherPort: 9009,
+		PublicDomain:   "cdn.example.org",
+		Path:           "/cdn-bridge/",
+		OutboundMode:   "router",
+		Clients: []vlessserver.Client{
+			{ID: "11111111-2222-3333-4444-555555555555", Remark: "Client 1", Enabled: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ApplyXrayConfig(router): %v", err)
+	}
+	if got := xraySvc.GetConfig().OutboundMode; got != "direct" {
+		t.Fatalf("OutboundMode = %q, want direct", got)
+	}
+	if len(modes) == 0 || modes[len(modes)-1] != "direct" {
+		t.Fatalf("xhttpd egress modes = %v, want last direct", modes)
 	}
 }

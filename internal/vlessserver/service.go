@@ -31,7 +31,7 @@ type Service struct {
 	lastRuntimeErr      string
 	secrets             SecretStore
 	orch                *orchestrator.Orchestrator
-	loadedRouterMode    bool // в файле — снятый выход router (в памяти уже direct); для переезда на firc
+	loadedRouterMode    bool // в файле — снятый выход router (в памяти уже direct); для переезда на firc, снимает saveConfig
 	daemon              *xhttpserver.Server
 	configRev           uint64
 	saveSettingsHook    func(path string, data []byte) error
@@ -443,7 +443,12 @@ func (s *Service) saveConfig() error {
 	if err != nil {
 		return err
 	}
-	return s.writeSettingsBytes(data)
+	if err := s.writeSettingsBytes(data); err != nil {
+		return err
+	}
+	// В памяти режим уже нормализован: router в файле больше нет.
+	s.loadedRouterMode = false
+	return nil
 }
 
 // NormalizeOutboundMode — снятый выход «по правилам AWGM Route» (режим router,
@@ -457,8 +462,8 @@ func NormalizeOutboundMode(mode string) string {
 	return m
 }
 
-// LoadedRouterMode — в файле настроек при загрузке был выход router, и с тех пор
-// конфиг через UpdateConfig не сохраняли.
+// LoadedRouterMode — в файле настроек сохранён выход router: он был там при
+// загрузке (или вернулся откатом), и с тех пор конфиг на диск не записывали.
 func (s *Service) LoadedRouterMode() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -575,7 +580,6 @@ func (s *Service) UpdateConfig(cfg Config) error {
 	if err := s.saveConfig(); err != nil {
 		return err
 	}
-	s.loadedRouterMode = false
 	s.configRev++
 
 	var err error
