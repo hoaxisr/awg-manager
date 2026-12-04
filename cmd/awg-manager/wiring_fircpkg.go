@@ -19,9 +19,8 @@ import (
 )
 
 const (
-	fircConfPath   = "/opt/etc/firc/firc.conf"
-	fircSocketPath = "/tmp/firc/firc.sock"
-	fircOpkgBin    = "/opt/bin/opkg"
+	fircConfPath = "/opt/etc/firc/firc.conf"
+	fircOpkgBin  = "/opt/bin/opkg"
 )
 
 // fircExecRunner — боевой fircpkg.Runner. fircd, запущенный скриптом, может
@@ -64,7 +63,7 @@ func (a *app) setupFirc() {
 	det := fircpkg.NewDetector("")
 	daemon := fircpkg.NewInitDaemon("", fircExecRunner, fircFlagPath(det))
 	o := fircpkg.NewOpkg("", fircOpkgBin, fircExecRunner)
-	a.wireFircPkg(det, daemon, o, fircConfPath, fircSocketPath)
+	a.wireFircPkg(det, daemon, o, fircConfPath, fircpkg.SocketPath)
 	a.wireFircMigration(fircmigrate.JournalPath, fircmigrate.LiveDir,
 		func(stamp string) string { return fircmigrate.CopyConfigDir("", stamp) },
 		fircmigrate.NewOSSteps(fircmigrate.OSConfig{

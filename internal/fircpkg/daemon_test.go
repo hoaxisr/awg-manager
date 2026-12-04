@@ -47,7 +47,7 @@ func touch(t *testing.T, p string) {
 // listen поднимает сокет демона под root; закрывается в конце теста.
 func listen(t *testing.T, root string) net.Listener {
 	t.Helper()
-	p := filepath.Join(root, socketPath)
+	p := filepath.Join(root, SocketPath)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestInitDaemon_RunningBySocketOrPid(t *testing.T) {
 		t.Error("Running() = false with socket answering")
 	}
 	l.Close()
-	os.Remove(filepath.Join(root, socketPath))
+	os.Remove(filepath.Join(root, SocketPath))
 
 	writeCmdline("42", "/opt/sbin/fircd\x00--config\x00/opt/etc/firc/firc.conf\x00")
 	if !d.Running(ctx) {

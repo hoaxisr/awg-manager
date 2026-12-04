@@ -15,8 +15,8 @@ import (
 type Cmd func(ctx context.Context, name string, args ...string) ([]byte, error)
 
 // Следы прежнего рантайма awgm-route (спека п. 8). Перенесено из internal/firc
-// (ext.go, legacy_keendns.go, foreign.go, runtime_package.go): тот пакет уйдёт
-// вместе с рантаймом, а уборка должна остаться.
+// (ext.go, legacy_keendns.go, foreign.go, runtime_package.go): тот пакет удалён
+// вместе с рантаймом, уборка осталась здесь.
 const (
 	legacyExtHook       = "/opt/etc/ndm/netfilter.d/66-awgm-firc-ext.sh"
 	legacyGuardHook     = "/opt/etc/ndm/netfilter.d/05-awgm-cutover-guard.sh"
@@ -28,6 +28,7 @@ const (
 
 	legacyCloudIpset        = "FEXT_CLOUD"
 	legacyCloudStagingIpset = "FEXT_CLOUD_TMP"
+	legacyKeenDNSChain      = "FEXT_c100d001" // группа прежнего KeenDNS
 
 	legacyFircdLink = "/opt/bin/fircd" // у прежнего рантайма — ссылка, у пакета firc — сам бинарь
 )
@@ -237,6 +238,38 @@ func SweepLegacy(ctx context.Context, run Cmd, root string) error {
 	}
 
 	// Наборы — после цепочек: занятый правилом набор ipset уничтожить не даст.
+	sets, err := readCloudIpsets(ctx, run)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, s := range sets {
+		if out, err := run(ctx, "ipset", "destroy", s); err != nil && !isMissing(string(out), err) {
+			errs = append(errs, cmdErr("ipset destroy "+s, out, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// TeardownLegacyKeenDNS снимает прежний KeenDNS AWGM Route — цепочку mangle
+// группы c100d001 и наборы FEXT_CLOUD* — теми же командами, что SweepLegacy, без
+// остальной уборки. Наборы — после цепочки: занятый набор ipset уничтожить не даст.
+// Отказ чтения цепочки, не означающий «её нет», прерывает уборку: наборы под
+// цепочкой с неизвестным состоянием не трогаются.
+func TeardownLegacyKeenDNS(ctx context.Context, run Cmd) error {
+	const chain = legacyKeenDNSChain
+	ipt := func(op string) ([]byte, error) { return run(ctx, "iptables", "-w", "-t", "mangle", op, chain) }
+	var errs []error
+	out, err := ipt("-S")
+	switch {
+	case err == nil:
+		if out, err := ipt("-F"); err != nil && !isMissing(string(out), err) {
+			errs = append(errs, cmdErr("iptables -t mangle -F "+chain, out, err))
+		}
+		// Прыжок из FEXT_OUT не даст удалить пустую цепочку; её снимет SweepLegacy.
+		_, _ = ipt("-X")
+	case !isMissing(string(out), err):
+		return cmdErr("iptables -t mangle -S "+chain, out, err)
+	}
 	sets, err := readCloudIpsets(ctx, run)
 	if err != nil {
 		errs = append(errs, err)

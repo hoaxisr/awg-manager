@@ -105,11 +105,6 @@ jobs:
           if ! command -v gcc >/dev/null 2>&1 || ! command -v make >/dev/null 2>&1; then
             need_pkgs="$need_pkgs build-essential"
           fi
-          if [ ! -f /usr/include/pcre2.h ] && ! pkg-config --exists libpcre2-8 2>/dev/null; then
-            need_pkgs="$need_pkgs libpcre2-dev"
-          fi
-          # fircd unit tests link the whole daemon library; test_doh runs openssl s_server.
-          need_pkgs="$need_pkgs libcurl4-openssl-dev libyaml-dev libcjson-dev libmnl-dev zlib1g-dev openssl"
           if [ -n "$need_pkgs" ]; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends $need_pkgs

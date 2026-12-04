@@ -20,9 +20,11 @@ const FlagPath = "/opt/etc/firc/disabled"
 // LegacyFlagPath — та же метка у прежнего рантайма.
 const LegacyFlagPath = "/opt/etc/firc/.awgm-disabled"
 
+// SocketPath — сокет API демона firc (RUNDIR скрипта S99firc).
+const SocketPath = "/tmp/firc/firc.sock"
+
 const (
 	initScript = "/opt/etc/init.d/S99firc"
-	socketPath = "/tmp/firc/firc.sock"
 	daemonName = "fircd"
 	// readyTimeout — START_BUDGET скрипта S99firc (60 с) и запас 5 с, как у
 	// его собственного ожидания.
@@ -144,7 +146,7 @@ func (d *initDaemon) start(ctx context.Context) error {
 	deadline := time.Now().Add(d.readyTimeout)
 	for !d.ready(ctx) {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%s не ответил за %s", d.path(socketPath), d.readyTimeout)
+			return fmt.Errorf("%s не ответил за %s", d.path(SocketPath), d.readyTimeout)
 		}
 		select {
 		case <-ctx.Done():
@@ -171,7 +173,7 @@ func (d *initDaemon) Stop(ctx context.Context) error {
 		return fmt.Errorf("%s stop: %w", script, err)
 	}
 	if d.ready(ctx) {
-		return fmt.Errorf("%s отвечает после stop", d.path(socketPath))
+		return fmt.Errorf("%s отвечает после stop", d.path(SocketPath))
 	}
 	return nil
 }
@@ -184,7 +186,7 @@ func (d *initDaemon) Running(ctx context.Context) bool {
 // ready — сокет принимает соединение (то же, что ready() в S99firc).
 func (d *initDaemon) ready(ctx context.Context) bool {
 	dialer := net.Dialer{Timeout: dialTimeout}
-	c, err := dialer.DialContext(ctx, "unix", d.path(socketPath))
+	c, err := dialer.DialContext(ctx, "unix", d.path(SocketPath))
 	if err != nil {
 		return false
 	}
