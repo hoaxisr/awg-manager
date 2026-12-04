@@ -6,7 +6,7 @@
 	import type { XrayConfig, XrayEndpointConfig, XHTTPTuning } from '$lib/types';
 	import type { XrayRealityState } from '$lib/types/xray';
 	import { getVlessPresetLabel } from './external-access/connectionLabels';
-	import { getEndpointBadge, realityDestHost } from './xrayEndpointModel';
+	import { effectiveXHTTPDisplay, getEndpointBadge, realityDestHost } from './xrayEndpointModel';
 	import { Plus, Settings, Trash2, Globe } from 'lucide-svelte';
 
 	// Список маршрутов VLESS (эндпоинты + прямой Reality) с действиями строк:
@@ -155,8 +155,8 @@
 			{#each endpoints as ep (ep.id)}
 				{@const badge = getEndpointBadge(ep)}
 				{@const isFinite = ep.mode === 'finiteproto' || ep.transport === 'finiteproto'}
-				{@const epPreset = getVlessPresetLabel(ep.xhttp_tuning?.preset || tuning?.preset)}
-				{@const epMethod = ep.xhttp_tuning?.uplink_method || ep.uplink_method || effectiveUplinkMethod}
+				{@const epDisplay = effectiveXHTTPDisplay(ep, tuning, effectiveUplinkMethod)}
+				{@const epPreset = getVlessPresetLabel(epDisplay.preset)}
 				<div class="client-item" class:client-disabled={!ep.enabled}>
 					<div class="endpoint-info">
 						<Toggle
@@ -172,7 +172,7 @@
 										{m.servers_xray_fp_badge({ kb: Math.round((ep.xhttp_tuning?.fp_chunk_bytes || 131072) / 1024), ways: ep.xhttp_tuning?.fp_max_ways || 1 })}
 									</span>
 								{:else}
-									<span class="tuning-badge font-mono">XHTTP ({ep.mode || 'packet-up'}) · {epPreset} · {epMethod}</span>
+									<span class="tuning-badge font-mono">XHTTP ({epDisplay.mode}) · {epPreset} · {epDisplay.uplinkMethod}</span>
 								{/if}
 							</div>
 							<div class="endpoint-sub-line font-mono">

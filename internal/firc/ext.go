@@ -1161,7 +1161,9 @@ func syncGroupsWithExtWithWG(groups []Group, ext ExtConfig, wgServers []DynamicW
 					global.Check = &GroupCheck{Mode: "none"}
 				}
 			}
-			if !wantGlobal || !g.Enable || !slices.Equal(g.Interface, global.Interface) || !keenDNSRulesEqual(g.Rules, global.Rules) || !groupCheckEqual(g.Check, global.Check) {
+			syncedDevices, devicesChanged := syncGroupServerDevices(g.Devices, wgServers, managed, wantedSubnets, denyRules)
+			global.Devices = syncedDevices
+			if !wantGlobal || !g.Enable || !slices.Equal(g.Interface, global.Interface) || !keenDNSRulesEqual(g.Rules, global.Rules) || !groupCheckEqual(g.Check, global.Check) || devicesChanged {
 				changed = true
 			}
 			continue
@@ -1181,39 +1183,10 @@ func syncGroupsWithExtWithWG(groups []Group, ext ExtConfig, wgServers []DynamicW
 			continue
 		}
 
-		// Sync server subnets in devices.allow only if the group restricts devices.allow
-		// (if user devices.allow is empty, fircd already matches all devices).
-		var userAllow []string
-		for _, entry := range g.Devices.Allow {
-			if !isKnownManagedServerSubnet(entry, wgServers, managed) {
-				userAllow = append(userAllow, entry)
-			}
-		}
-		var newAllow []string
-		if len(userAllow) > 0 {
-			newAllow = append(newAllow, userAllow...)
-			newAllow = append(newAllow, wantedSubnets...)
-		}
-		if !equalStringSlices(g.Devices.Allow, newAllow) {
-			g.Devices.Allow = newAllow
+		syncedDevices, devicesChanged := syncGroupServerDevices(g.Devices, wgServers, managed, wantedSubnets, denyRules)
+		if devicesChanged {
+			g.Devices = syncedDevices
 			changed = true
-		}
-
-		// Strip any deny entries that conflict with enabled inbound VPN servers.
-		if len(g.Devices.Deny) > 0 {
-			var newDeny []string
-			for _, entry := range g.Devices.Deny {
-				if strip, _, _ := denyRules.verdict(entry); !strip {
-					newDeny = append(newDeny, entry)
-				}
-			}
-			if !equalStringSlices(g.Devices.Deny, newDeny) {
-				if newDeny == nil {
-					newDeny = []string{}
-				}
-				g.Devices.Deny = newDeny
-				changed = true
-			}
 		}
 
 		if desired := linkedProxyGroupCheck(ext, g); desired != nil {
@@ -1249,6 +1222,57 @@ func syncGroupsWithExtWithWG(groups []Group, ext ExtConfig, wgServers []DynamicW
 		}
 	}
 	return filtered, changed, denyRules
+}
+
+func syncGroupServerDevices(
+	devices GroupDevices,
+	wgServers []DynamicWGServer,
+	managed []string,
+	wantedSubnets []string,
+	denyRules serverDenyRules,
+) (GroupDevices, bool) {
+	updated := GroupDevices{
+		Allow: slices.Clone(devices.Allow),
+		Deny:  slices.Clone(devices.Deny),
+	}
+	changed := false
+
+	// Sync server subnets in devices.allow only if the group restricts devices.allow
+	// (if user devices.allow is empty, fircd already matches all devices).
+	var userAllow []string
+	for _, entry := range devices.Allow {
+		if !isKnownManagedServerSubnet(entry, wgServers, managed) {
+			userAllow = append(userAllow, entry)
+		}
+	}
+	var newAllow []string
+	if len(userAllow) > 0 {
+		newAllow = append(newAllow, userAllow...)
+		newAllow = append(newAllow, wantedSubnets...)
+	}
+	if !equalStringSlices(devices.Allow, newAllow) {
+		updated.Allow = newAllow
+		changed = true
+	}
+
+	// Strip any deny entries that conflict with enabled inbound VPN servers.
+	if len(devices.Deny) > 0 {
+		var newDeny []string
+		for _, entry := range devices.Deny {
+			if strip, _, _ := denyRules.verdict(entry); !strip {
+				newDeny = append(newDeny, entry)
+			}
+		}
+		if !equalStringSlices(devices.Deny, newDeny) {
+			if newDeny == nil {
+				newDeny = []string{}
+			}
+			updated.Deny = newDeny
+			changed = true
+		}
+	}
+
+	return updated, changed
 }
 
 func equalStringSlices(a, b []string) bool {
@@ -2985,6 +3009,81 @@ func verifyChainExactRules(ctx context.Context, table, chain string, desired map
 	return nil
 }
 
+func sanitizeMirroredMatchPart(matchPart string) string {
+	fields := strings.Fields(matchPart)
+	if len(fields) == 0 {
+		return ""
+	}
+	out := make([]string, 0, len(fields))
+	inSetMatch := false
+	for i := 0; i < len(fields); i++ {
+		tok := fields[i]
+		if tok == "-m" {
+			out = append(out, tok)
+			if i+1 < len(fields) {
+				i++
+				out = append(out, fields[i])
+				inSetMatch = fields[i] == "set"
+			} else {
+				inSetMatch = false
+			}
+			continue
+		}
+		if !inSetMatch {
+			out = append(out, tok)
+			continue
+		}
+		// Inside `-m set`: keep `[!] --match-set <name> <flags>` and drop rev=3/rev=4
+		// flags (e.g. `--return-nomatch`, `! --update-counters`) that Keenetic's
+		// iptables v1.4.21 prints out-of-bounds from fircd's rev=1 xt_set entries.
+		switch tok {
+		case "--match-set":
+			out = append(out, tok)
+			for k := 0; k < 2 && i+1 < len(fields); k++ {
+				i++
+				out = append(out, fields[i])
+			}
+			continue
+		case "--return-nomatch", "--update-counters", "--update-subcounters":
+			continue
+		case "--packets-eq", "--packets-lt", "--packets-gt", "--bytes-eq", "--bytes-lt", "--bytes-gt":
+			if i+1 < len(fields) {
+				i++
+			}
+			continue
+		case "!":
+			if i+1 < len(fields) {
+				next := fields[i+1]
+				switch next {
+				case "--match-set":
+					out = append(out, tok, next)
+					i++
+					for k := 0; k < 2 && i+1 < len(fields); k++ {
+						i++
+						out = append(out, fields[i])
+					}
+					continue
+				case "--update-counters", "--update-subcounters":
+					i++
+					continue
+				case "--packets-eq", "--packets-lt", "--packets-gt", "--bytes-eq", "--bytes-lt", "--bytes-gt":
+					i++
+					if i+1 < len(fields) {
+						i++
+					}
+					continue
+				}
+			}
+			inSetMatch = false
+			out = append(out, tok)
+		default:
+			inSetMatch = false
+			out = append(out, tok)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
 func appendFircNewFlowMatch(matchPart string) string {
 	matchPart = strings.TrimSpace(matchPart)
 	if matchPart == "" {
@@ -3040,6 +3139,9 @@ func syncGroupMirrorChain(ctx context.Context, fextChain, srcChain, groupMark, r
 			if !strings.Contains(cand, "-m mac") && !strings.Contains(cand, "-i ") {
 				matchPart = cand
 			}
+		}
+		if matchPart != "" {
+			matchPart = sanitizeMirroredMatchPart(matchPart)
 		}
 		if matchPart != "" {
 			ruleSpec := appendFircNewFlowMatch(matchPart) + " -j MARK --set-xmark " + groupMark
@@ -3379,12 +3481,13 @@ func (op *Operator) reconcileOutputRouting(ctx context.Context, ext ExtConfig, g
 		rawRules  string
 	}
 	var activeSpecs []groupChainSpec
+	var globalSpec *groupChainSpec
 	var outSigBuilder strings.Builder
 	fmt.Fprintf(&outSigBuilder, "kd=%v;xhttp=%v;", kdMirrorReady, needXHTTP)
 
 	if needXHTTP {
 		for _, g := range groups {
-			if !g.Enable || g.ID == "" || g.ID == KeenDNSGroupID || g.ID == globalGroupID {
+			if !g.Enable || g.ID == "" || g.ID == KeenDNSGroupID {
 				continue
 			}
 			chain := "FIRC_" + g.ID
@@ -3403,14 +3506,24 @@ func (op *Operator) reconcileOutputRouting(ctx context.Context, ext ExtConfig, g
 			if groupMark == "" {
 				continue
 			}
-			raw := string(out)
-			fmt.Fprintf(&outSigBuilder, "g=%s;m=%s;", g.ID, groupMark)
-			activeSpecs = append(activeSpecs, groupChainSpec{
+			spec := groupChainSpec{
 				id:        g.ID,
 				chain:     chain,
 				groupMark: groupMark,
-				rawRules:  raw,
-			})
+				rawRules:  string(out),
+			}
+			if g.ID == globalGroupID {
+				globalSpec = &spec
+				continue
+			}
+			activeSpecs = append(activeSpecs, spec)
+		}
+		// Global stays last in FEXT_OUT so user groups win on first-match-wins lookup.
+		if globalSpec != nil {
+			activeSpecs = append(activeSpecs, *globalSpec)
+		}
+		for _, spec := range activeSpecs {
+			fmt.Fprintf(&outSigBuilder, "g=%s;m=%s;", spec.id, spec.groupMark)
 		}
 	}
 
@@ -3450,8 +3563,12 @@ func (op *Operator) reconcileOutputRouting(ctx context.Context, ext ExtConfig, g
 				fmt.Sprintf("-m conntrack --ctstate NEW --ctdir ORIGINAL -m mark --mark %s -j FEXT_%s", unclassifiedMarkStr, spec.id))
 		}
 		if len(activeSpecs) > 0 {
+			fallbackMark := activeSpecs[0].groupMark
+			if globalSpec != nil {
+				fallbackMark = globalSpec.groupMark
+			}
 			desiredOutRules = append(desiredOutRules,
-				fmt.Sprintf("-d 198.18.0.0/15 -m conntrack --ctstate NEW --ctdir ORIGINAL -m mark --mark %s -j MARK --set-xmark %s", unclassifiedMarkStr, activeSpecs[0].groupMark))
+				fmt.Sprintf("-d 198.18.0.0/15 -m conntrack --ctstate NEW --ctdir ORIGINAL -m mark --mark %s -j MARK --set-xmark %s", unclassifiedMarkStr, fallbackMark))
 		}
 	}
 	if len(desiredOutRules) > 0 {

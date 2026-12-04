@@ -164,6 +164,20 @@ bool check_destination_acl(const char *host, bool allow_private) {
     return check_destination_acl_ex(host, allow_private, false);
 }
 
+/* Returns true iff resolved_ip is a FakeIP or public unicast IPv4/IPv6 literal
+ * that should carry FIRC_ROUTING_MARK through mangle FEXT_OUT in router mode. */
+bool should_mark_firc_output_ip(const char *resolved_ip) {
+    if (!resolved_ip || !resolved_ip[0]) return false;
+    if (is_firc_fake_ip_str(resolved_ip)) return true;
+
+    uint8_t oct[4];
+    struct in6_addr a6;
+    if (!parse_ipv4_octets(resolved_ip, oct) && inet_pton(AF_INET6, resolved_ip, &a6) != 1) {
+        return false;
+    }
+    return check_destination_acl_ex(resolved_ip, false, true);
+}
+
 bool should_defer_dial_for_sniff(const char *host, uint16_t port, int egress_mode) {
     if (!host || !host[0]) return false;
     uint8_t oct[4];
@@ -1179,8 +1193,9 @@ int dial_target_tcp(const char *orig_host, uint16_t port, const uint8_t *first_c
 
     uint32_t mark = 0;
     const char *bind_if = NULL;
+    bool is_fakeip = is_firc_fake_ip_str(resolved_ip);
     if (cfg->egress_mode == EGRESS_MODE_ROUTER) {
-        if (is_firc_fake_ip_str(resolved_ip)) {
+        if (should_mark_firc_output_ip(resolved_ip)) {
             mark = FIRC_ROUTING_MARK;
         }
     } else if (cfg->egress_mode == EGRESS_MODE_INTERFACE) {
@@ -1192,7 +1207,7 @@ int dial_target_tcp(const char *orig_host, uint16_t port, const uint8_t *first_c
 
     uint64_t t0 = now_ms();
     int fd = connect_nonblock(resolved_ip, port, mark, bind_if, timeout_ms);
-    if (fd < 0 && mark == FIRC_ROUTING_MARK) {
+    if (fd < 0 && is_fakeip && mark == FIRC_ROUTING_MARK) {
         /* Force re-sync FEXT_DNAT once and retry */
         dnat_bump_generation();
         sync_fakeip_dnat(resolved_ip);
@@ -1224,7 +1239,7 @@ int dial_target_udp(const char *host, uint16_t port, const xhttpd_config_t *cfg,
         if (cfg->egress_mode != EGRESS_MODE_ROUTER && is_firc_fake_ip_str(resolved_ip)) {
             return -1;
         }
-        if (cfg->egress_mode == EGRESS_MODE_ROUTER && is_firc_fake_ip_str(resolved_ip)) {
+        if (cfg->egress_mode == EGRESS_MODE_ROUTER && should_mark_firc_output_ip(resolved_ip)) {
             mark = FIRC_ROUTING_MARK;
         } else if (cfg->egress_mode == EGRESS_MODE_INTERFACE) {
             if (!cfg->interface_name[0]) return -1;

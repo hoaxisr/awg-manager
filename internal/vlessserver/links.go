@@ -176,21 +176,41 @@ func BuildShareLinks(cfg Config, client Client) (*ShareLinks, error) {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	mode := cfg.Mode
+	mode := strings.TrimSpace(cfg.Mode)
 	if mode == "" {
-		mode = "packet-up"
+		mode = DefaultXHTTPMode(domain, cfg.ConnectionWay)
 	}
 	isFiniteProto := strings.EqualFold(mode, "finiteproto") || strings.EqualFold(cfg.Transport, "finiteproto")
 	xhttpMode := mode
 	if isFiniteProto {
 		xhttpMode = "packet-up"
 	}
-	method := cfg.UplinkMethod
+	method := strings.TrimSpace(cfg.UplinkMethod)
 	if method == "" {
-		method = "GET"
+		if strings.EqualFold(xhttpMode, "stream-one") {
+			method = "POST"
+		} else {
+			method = "GET"
+		}
 	}
 
 	effectivePath := path
+	var tuning *XHTTPTuning
+	if cfg.XHTTPTuning != nil {
+		t := *cfg.XHTTPTuning
+		_ = ValidateAndNormalizeXHTTPTuning(&t)
+		coerceXHTTPTuningForMode(xhttpMode, &t)
+		tuning = &t
+
+		if tuning.UplinkMethod != "" {
+			method = tuning.UplinkMethod
+		}
+	}
+	// Xray-core and sing-box only support uplinkHTTPMethod "GET" in packet-up mode.
+	if !strings.EqualFold(xhttpMode, "packet-up") && strings.EqualFold(method, "GET") {
+		method = "POST"
+	}
+
 	var xhttpExtra []byte
 	happXHTTP := map[string]interface{}{
 		"path":             effectivePath,
@@ -200,16 +220,7 @@ func BuildShareLinks(cfg Config, client Client) (*ShareLinks, error) {
 		"enableXmux":       true,
 	}
 
-	var tuning *XHTTPTuning
-	if cfg.XHTTPTuning != nil {
-		t := *cfg.XHTTPTuning
-		_ = ValidateAndNormalizeXHTTPTuning(&t)
-		tuning = &t
-
-		if tuning.UplinkMethod != "" {
-			method = tuning.UplinkMethod
-			happXHTTP["uplinkHTTPMethod"] = method
-		}
+	if tuning != nil {
 		if tuning.StreamPathSuffix != "" && !strings.HasSuffix(effectivePath, tuning.StreamPathSuffix) {
 			effectivePath = strings.TrimRight(effectivePath, "/") + "/" + tuning.StreamPathSuffix
 			happXHTTP["path"] = effectivePath

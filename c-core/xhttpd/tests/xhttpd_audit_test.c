@@ -480,6 +480,24 @@ static void test_a6_acl_and_defaults(void) {
     check("A6: blocks .lan domain", !check_destination_acl_ex("router.lan", false, false));
     check("A6: blocks .home.arpa domain", !check_destination_acl_ex("nas.home.arpa", false, false));
     check("A6: allows public domain example.com", check_destination_acl_ex("example.com", false, false));
+
+    check("A6: should_mark_firc_output_ip marks FakeIP 198.18.0.1", should_mark_firc_output_ip("198.18.0.1"));
+    check("A6: should_mark_firc_output_ip marks FakeIP 10.255.0.1", should_mark_firc_output_ip("10.255.0.1"));
+    check("A6: should_mark_firc_output_ip marks public IPv4 1.1.1.1", should_mark_firc_output_ip("1.1.1.1"));
+    check("A6: should_mark_firc_output_ip marks public IPv4 34.160.111.145", should_mark_firc_output_ip("34.160.111.145"));
+    check("A6: should_mark_firc_output_ip marks public IPv6", should_mark_firc_output_ip("2606:4700:4700::1111"));
+    check("A6: should_mark_firc_output_ip skips LAN 192.168.50.1", !should_mark_firc_output_ip("192.168.50.1"));
+    check("A6: should_mark_firc_output_ip skips RFC1918 10.0.0.1", !should_mark_firc_output_ip("10.0.0.1"));
+    check("A6: should_mark_firc_output_ip skips RFC1918 172.16.0.1", !should_mark_firc_output_ip("172.16.0.1"));
+    check("A6: should_mark_firc_output_ip skips loopback 127.0.0.1", !should_mark_firc_output_ip("127.0.0.1"));
+    check("A6: should_mark_firc_output_ip skips CGNAT 100.64.0.1", !should_mark_firc_output_ip("100.64.0.1"));
+    check("A6: should_mark_firc_output_ip skips link-local 169.254.1.1", !should_mark_firc_output_ip("169.254.1.1"));
+    check("A6: should_mark_firc_output_ip skips TEST-NET-2 198.51.100.37", !should_mark_firc_output_ip("198.51.100.37"));
+    check("A6: should_mark_firc_output_ip skips IPv6 loopback", !should_mark_firc_output_ip("::1"));
+    check("A6: should_mark_firc_output_ip skips IPv6 link-local", !should_mark_firc_output_ip("fe80::1"));
+    check("A6: should_mark_firc_output_ip skips IPv6 ULA", !should_mark_firc_output_ip("fc00::1"));
+    check("A6: should_mark_firc_output_ip rejects NULL/empty/hostname",
+          !should_mark_firc_output_ip(NULL) && !should_mark_firc_output_ip("") && !should_mark_firc_output_ip("example.com"));
 }
 
 static void test_a7_fakeip_dnat(void) {
@@ -2963,6 +2981,133 @@ static void test_http_413_oversized_post_no_tcp_rst(void) {
           xhttpd_get_active_http_workers() == 0);
 }
 
+static void test_http_long_xhttp_query_and_414_uri_too_long(void) {
+    /* 1. Long x_padding (>1200 bytes) before sid & page=0 (total URL >1250 bytes) */
+    vless_engine_init();
+
+    char long_pad[1240];
+    memset(long_pad, 'p', sizeof(long_pad) - 1);
+    long_pad[sizeof(long_pad) - 1] = '\0';
+
+    char raw_req[2048];
+    int rlen = snprintf(raw_req, sizeof(raw_req),
+        "GET /cdn-bridge/?x_padding=%s&sid=test-long-sid-123&page=0 HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n",
+        long_pad);
+    check("HTTP/LongQuery: formatted request exceeds old 1024-byte URL cap", rlen > 1250 && rlen < (int)sizeof(raw_req));
+
+    http_req_t req;
+    int prc = feed_http_req(raw_req, (size_t)rlen, &req, NULL);
+    if (prc == 0 && req.body) {
+        free(req.body);
+        req.body = NULL;
+    }
+    check("HTTP/LongQuery: parses cleanly with rc == 0", prc == 0);
+    check("HTTP/LongQuery: preserves full query including trailing sid and page=0",
+          prc == 0 &&
+          strstr(req.query, "&sid=test-long-sid-123&page=0") != NULL &&
+          strlen(req.query) > 1250);
+
+    /* Verify handle_vless_http_request receives the preserved sid and seq (page=0) */
+    xhttpd_config_t *cfg = (xhttpd_config_t *)calloc(1, sizeof(*cfg));
+    cfg->egress_mode = EGRESS_MODE_DIRECT;
+    cfg->allow_private = true;
+    cfg->num_prefixes = 1;
+    snprintf(cfg->prefixes[0], sizeof(cfg->prefixes[0]), "/cdn-bridge");
+    cfg->num_clients = 1;
+    cfg->max_sessions_per_ip = 64;
+    cfg->max_pre_auth_sessions = 64;
+    cfg->max_pre_auth_per_ip = 32;
+    parse_uuid_str("b831381d-6324-4d53-ad4f-8cda48b30811", cfg->clients[0].uuid);
+
+    int sv[2];
+    check("HTTP/LongQuery: socketpair for handle_vless_http_request", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    http_req_t vreq = req;
+    vreq.body = NULL;
+    vreq.body_len = 0;
+    vreq.keep_alive = false;
+    (void)handle_vless_http_request(sv[0], NULL, &vreq, "/cdn-bridge", cfg);
+    shutdown(sv[0], SHUT_RDWR);
+    close(sv[0]);
+    char hresp[512] = {0};
+    ssize_t hr = recv(sv[1], hresp, sizeof(hresp) - 1, 0);
+    close(sv[1]);
+    check("HTTP/LongQuery: handle_vless_http_request extracts sid & page=0 and returns 200 OK",
+          hr > 0 && strstr(hresp, "HTTP/1.1 200 OK") != NULL);
+    vless_engine_close_all();
+    free(cfg);
+
+    /* 2. Query >= 4096 bytes and path >= 512 bytes return -414 (and 414 URI Too Long from worker) */
+    char too_long_q[4200];
+    memset(too_long_q, 'q', 4096);
+    too_long_q[4096] = '\0';
+    char req_414_q[4400];
+    int q414_len = snprintf(req_414_q, sizeof(req_414_q),
+        "GET /cdn-bridge/?pad=%s HTTP/1.1\r\nHost: localhost\r\n\r\n", too_long_q);
+    http_req_t r414q;
+    check("HTTP/414: query >= 4096 bytes returns -414",
+          feed_http_req(req_414_q, (size_t)q414_len, &r414q, NULL) == -414);
+
+    char too_long_p[520];
+    memset(too_long_p, 'a', 512);
+    too_long_p[512] = '\0';
+    char req_414_p[700];
+    int p414_len = snprintf(req_414_p, sizeof(req_414_p),
+        "GET /%s HTTP/1.1\r\nHost: localhost\r\n\r\n", too_long_p);
+    http_req_t r414p;
+    check("HTTP/414: path >= 512 bytes returns -414",
+          feed_http_req(req_414_p, (size_t)p414_len, &r414p, NULL) == -414);
+
+    /* End-to-end 414 response from client_conn_thread */
+    publish_worker_test_config();
+    uint16_t port = 0;
+    int lfd = create_loopback_listener(&port);
+    if (lfd >= 0) (void)listen(lfd, 8);
+    int cfd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in saddr;
+    memset(&saddr, 0, sizeof(saddr));
+    saddr.sin_family = AF_INET;
+    saddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    saddr.sin_port = htons(port);
+    int conn_ok = (lfd >= 0 && cfd >= 0 && connect(cfd, (struct sockaddr *)&saddr, sizeof(saddr)) == 0);
+    if (conn_ok) {
+        int sfd = accept(lfd, NULL, NULL);
+        if (sfd >= 0 && xhttpd_spawn_client_worker_for_test(sfd) == 0) {
+            (void)send(cfd, req_414_q, (size_t)q414_len, MSG_NOSIGNAL);
+            char resp414[512] = {0};
+            ssize_t r4 = recv(cfd, resp414, sizeof(resp414) - 1, 0);
+            check("HTTP/414: client_conn_thread responds HTTP/1.1 414 URI Too Long",
+                  r4 > 0 && strstr(resp414, "HTTP/1.1 414 URI Too Long") != NULL);
+        } else {
+            check("HTTP/414: spawn worker", 0);
+        }
+    } else {
+        check("HTTP/414: loopback connect", 0);
+    }
+    if (cfd >= 0) close(cfd);
+    if (lfd >= 0) close(lfd);
+    for (int w = 0; w < 50 && xhttpd_get_active_http_workers() > 0; w++) {
+        usleep(10000);
+    }
+
+    /* 3. Malformed request lines still return -1 */
+    const char *extra_tok = "GET / HTTP/1.1 EXTRA\r\nHost: localhost\r\n\r\n";
+    const char *no_proto  = "GET /\r\nHost: localhost\r\n\r\n";
+    const char *long_meth = "VERYLONGMETHODNAME123 / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    const char *bad_ver   = "GET / HTTP/2.0\r\nHost: localhost\r\n\r\n";
+    http_req_t rm;
+    check("HTTP/Malformed: rejects extra 4th token",
+          feed_http_req(extra_tok, strlen(extra_tok), &rm, NULL) == -1);
+    check("HTTP/Malformed: rejects missing HTTP version",
+          feed_http_req(no_proto, strlen(no_proto), &rm, NULL) == -1);
+    check("HTTP/Malformed: rejects overlong method",
+          feed_http_req(long_meth, strlen(long_meth), &rm, NULL) == -1);
+    check("HTTP/Malformed: rejects unsupported HTTP/2.0 request line",
+          feed_http_req(bad_ver, strlen(bad_ver), &rm, NULL) == -1);
+}
+
 static void *vless_oneshot_reply_close_thread(void *arg) {
     int lfd = (int)(intptr_t)arg;
     int cfd = accept(lfd, NULL, NULL);
@@ -4522,6 +4667,8 @@ int main(void) {
     test_fp_up_stalled_target_write_cancels_bounded();
     printf(">>> Starting test_http_413_oversized_post_no_tcp_rst...\n");
     test_http_413_oversized_post_no_tcp_rst();
+    printf(">>> Starting test_http_long_xhttp_query_and_414_uri_too_long...\n");
+    test_http_long_xhttp_query_and_414_uri_too_long();
     printf(">>> Starting test_stream_up_post_returns_200_when_get_closes_first...\n");
     test_stream_up_post_returns_200_when_get_closes_first();
 #ifndef _WIN32
