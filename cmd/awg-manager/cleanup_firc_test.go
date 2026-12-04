@@ -368,6 +368,9 @@ func TestCleanup_ReenableWebUIFailures(t *testing.T) {
 // firc.conf исправлен, а settings.json не записан: это ошибка, но строка о
 // веб-интерфейсе печатается — он включён.
 func TestCleanup_SettingsWriteFailedStillReportsWeb(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("сбой записи держится на правах каталога, root их обходит")
+	}
 	c, _ := cleanupEnv(t, cleanupCase{installed: true, offByPanel: true})
 	dir := t.TempDir()
 	c.settings = storage.NewSettingsStore(dir)
