@@ -2,6 +2,7 @@
 	import { m } from '$lib/i18n';
 	import type { XrayEndpointConfig } from '$lib/types';
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
+	import { coerceXHTTPTuningForMode } from './xrayEndpointModel';
 
 	// Поля маршрута CDN/KeenDNS: имя, домен, источник (Origin), путь, порт и режим.
 	interface Props {
@@ -108,7 +109,17 @@
 				placeholder="443"
 				class="text-input font-mono"
 			/>
-			<select bind:value={endpoint.mode} class="select-input">
+			<select
+				bind:value={endpoint.mode}
+				onchange={() => {
+					if (endpoint.mode === 'finiteproto') {
+						endpoint.uplink_method = 'POST';
+					} else {
+						coerceXHTTPTuningForMode(endpoint);
+					}
+				}}
+				class="select-input"
+			>
 				<option value="packet-up">packet-up (XHTTP)</option>
 				<option value="stream-up">stream-up (XHTTP)</option>
 				<option value="stream-one">stream-one (XHTTP)</option>

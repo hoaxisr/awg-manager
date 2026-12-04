@@ -10,7 +10,9 @@
 	import XrayEndpointTransport from './XrayEndpointTransport.svelte';
 	import XrayEndpointFields from './XrayEndpointFields.svelte';
 	import {
+		coerceXHTTPTuningForMode,
 		createDefaultTuning,
+		defaultXHTTPMode,
 		getEndpointScheme,
 		realityDestHost,
 		type EndpointScheme,
@@ -125,10 +127,11 @@
 			origin_port: 443,
 			path: config?.path || '/cdn-bridge/',
 			transport: 'xhttp',
-			mode: 'packet-up',
-			uplink_method: 'POST',
-			xhttp_tuning: tuning ? JSON.parse(JSON.stringify(tuning)) : createDefaultTuning('live_low_latency'),
+			mode: isCDN ? 'packet-up' : 'stream-one',
+			uplink_method: isCDN ? 'GET' : 'POST',
+			xhttp_tuning: tuning ? JSON.parse(JSON.stringify(tuning)) : createDefaultTuning(isCDN ? 'cdn_get' : 'live_low_latency'),
 		};
+		coerceXHTTPTuningForMode(editEndpoint);
 		showEndpointAdvancedTuning = editEndpoint.xhttp_tuning?.preset === 'custom';
 		open = true;
 		if (defaultScheme === 'reality' || !realityState) {
@@ -145,7 +148,8 @@
 		if (!cloned.public_port) cloned.public_port = config?.public_port || 443;
 		if (!cloned.path) cloned.path = config?.path || '/cdn-bridge/';
 		if (!cloned.transport) cloned.transport = config?.transport || 'xhttp';
-		if (!cloned.mode) cloned.mode = config?.mode || 'packet-up';
+		const parsedScheme = getEndpointScheme(cloned);
+		if (!cloned.mode) cloned.mode = defaultXHTTPMode(cloned.public_domain, cloned.connection_way);
 		const epTuning = cloned.xhttp_tuning
 			? cloned.xhttp_tuning
 			: tuning
@@ -158,8 +162,9 @@
 			epTuning.fp_max_ways = 1;
 		}
 		cloned.xhttp_tuning = epTuning;
+		coerceXHTTPTuningForMode(cloned);
 		editEndpoint = cloned;
-		endpointScheme = getEndpointScheme(cloned);
+		endpointScheme = parsedScheme;
 		showEndpointAdvancedTuning = editEndpoint.xhttp_tuning?.preset === 'custom';
 		open = true;
 	}
@@ -181,6 +186,9 @@
 		)?.fqdn || '';
 		if (scheme === 'cdn') {
 			editEndpoint.connection_way = 'external_https';
+			if (editEndpoint.mode === 'stream-one') {
+				editEndpoint.mode = 'packet-up';
+			}
 			if (!editEndpoint.origin_host && keendnsPub) {
 				editEndpoint.origin_host = keendnsPub;
 			}
@@ -193,6 +201,10 @@
 		} else if (scheme === 'keendns_cloud') {
 			editEndpoint.connection_way = 'direct';
 			editEndpoint.origin_type = 'cloud_address';
+			if (editEndpoint.mode !== 'finiteproto') {
+				editEndpoint.mode = 'stream-one';
+			}
+			coerceXHTTPTuningForMode(editEndpoint);
 			if (!editEndpoint.public_domain && keendnsPub) {
 				editEndpoint.public_domain = keendnsPub;
 			}
@@ -207,6 +219,10 @@
 		} else {
 			editEndpoint.connection_way = 'direct';
 			editEndpoint.origin_type = 'public_address';
+			if (editEndpoint.mode !== 'finiteproto') {
+				editEndpoint.mode = 'stream-one';
+			}
+			coerceXHTTPTuningForMode(editEndpoint);
 			if (!editEndpoint.public_domain && keendnsPub) {
 				editEndpoint.public_domain = keendnsPub;
 			}
@@ -264,6 +280,7 @@
 		}
 		endpointSaving = true;
 		try {
+			coerceXHTTPTuningForMode(editEndpoint);
 			const cleanEp: XrayEndpointConfig = {
 				...editEndpoint,
 				public_domain: dom,

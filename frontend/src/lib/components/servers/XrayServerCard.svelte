@@ -492,6 +492,7 @@
 	bind:clientRemark={activeClientRemark}
 	{clients}
 	{endpoints}
+	allowLan={Boolean(config?.allow_lan)}
 	initialEndpointId={activeShareEndpointId}
 	publicDomain={config?.public_domain || ''}
 	onclose={() => (shareOpen = false)}
