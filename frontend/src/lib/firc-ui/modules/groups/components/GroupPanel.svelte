@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Collapsible } from "bits-ui";
-  import { createEventDispatcher, getContext, tick } from "svelte";
+  import { createEventDispatcher, getContext, tick, untrack } from "svelte";
   import { slide } from "svelte/transition";
 
   import Pagination from "../../../components/Pagination.svelte";
@@ -9,12 +9,13 @@
   import Select from "../../../components/ui/Select.svelte";
   import Switch from "../../../components/ui/Switch.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
+  import { groupPrefs } from "../../../data/group-prefs.svelte";
   import { hosts } from "../../../data/hosts.svelte";
   import { journalFocus } from "../../../data/journal-focus.svelte";
   import { locale, t } from "../../../data/locale.svelte";
   import { policies } from "../../../data/policies.svelte";
   import { GROUPS_STORE_CONTEXT, type GroupsStore } from "../groups.svelte";
-  import { listKey } from "../lists.svelte";
+  import { LIST_SWITCH_MAX, listKey } from "../lists.svelte";
   import BlockAnswer from "./BlockAnswer.svelte";
   import GroupDuplicateMenu from "./GroupDuplicateMenu.svelte";
   import GroupIcon from "./GroupIcon.svelte";
@@ -23,9 +24,11 @@
   import ListRuleRow from "./ListRuleRow.svelte";
   import LiveStatus from "./LiveStatus.svelte";
   import RuleRow from "./RuleRow.svelte";
+  import RulesSwitch from "./RulesSwitch.svelte";
 
   import {
     Add,
+    Clock,
     Delete,
     Devices,
     Dots,
@@ -50,6 +53,7 @@
   import { intervalOptionsFor, parseIntervalSeconds } from "../intervals";
   import { listName } from "../list-name";
   import { healthTag, resolverTag } from "../resolve-choice";
+  import { nextRulesEnable, rulesEnableState } from "../rules-toggle";
 
   type Props = {
     group_index: number;
@@ -67,7 +71,7 @@
   let currentPage = $state(1);
 
   let client_width = $state<number>(Infinity);
-  let is_desktop = $derived(client_width > 668);
+  let is_mobile = $derived(client_width <= 700);
 
   let group = $derived(store.data[group_index]);
   let searchActive = $derived(store.searchActive);
@@ -112,6 +116,21 @@
   let ownRulesCount = $derived(group?.rules.length ?? 0);
   let listCount = $derived(group?.lists?.length ?? 0);
   let interval = $derived(group?.lists?.[0]?.interval ?? 86400);
+  let syncTip = $derived(
+    t(
+      !listSaved
+        ? "Save the group to sync its list"
+        : listCount > 1
+          ? "Sync all lists"
+          : "Sync List",
+    ),
+  );
+
+  function syncLists() {
+    if (!group || !listSaved) return;
+    if (group.lists.length === 1) store.lists.syncList(group.id, group.lists[0].id);
+    else store.lists.syncGroup(group.id);
+  }
 
   let anyList = $derived(store.data.some((g) => g.lists?.length));
   const LIST_PAGE_SIZE = store.lists.pageSize;
@@ -128,6 +147,42 @@
       }
     }
   });
+
+  $effect(() => {
+    if (!group || !effectiveOpen) return;
+    for (const list of group.lists ?? []) {
+      const sig = [
+        list.url,
+        list.sync?.lastCheck || list.lastUpdate || 0,
+        list.rulesTotal ?? 0,
+        searchQuery,
+        store.listSaved(group.id, list.id),
+      ].join("|");
+      const groupId = group.id;
+      untrack(() => void store.lists.ensureFullList(groupId, list.id, sig));
+    }
+  });
+
+  function listSwitchTip(listId: string): string {
+    const s = group ? store.lists.listSwitchState(group.id, listId) : null;
+    if (!s || s.reason === "loading") return t("Reading the list…");
+    if (s.reason === "too-many")
+      return t("The list has too many rules to switch them all at once (over {n})").replace(
+        "{n}",
+        String(LIST_SWITCH_MAX),
+      );
+    if (s.reason === "failed") return t("Could not read the list");
+    return t(s.state === "on" ? "Disable all list rules" : "Enable all list rules");
+  }
+
+  function toggleListRules(listId: string) {
+    if (!group) return;
+    const s = store.lists.listSwitchState(group.id, listId);
+    if (s.state === "none") return;
+    if (store.lists.setListEnabled(group.id, listId, nextRulesEnable(s.state))) {
+      store.markDataRevision();
+    }
+  }
 
   const isModified = (e: MouseEvent) => e.ctrlKey || e.metaKey || e.shiftKey;
 
@@ -206,6 +261,23 @@
   );
 
   let usePagination = $derived(totalRulesCount > PAGE_SIZE);
+
+  let switchIndices = $derived(
+    searchActive && Array.isArray(visibleRuleIndices) ? visibleRuleIndices : null,
+  );
+  let rulesState = $derived(
+    group
+      ? rulesEnableState(
+          switchIndices ? switchIndices.map((i) => group.rules[i]).filter(Boolean) : group.rules,
+        )
+      : "none",
+  );
+
+  function toggleAllRules() {
+    store.setRulesEnabled(group_index, switchIndices, nextRulesEnable(rulesState));
+  }
+
+  let compact = $derived(groupPrefs.current.compact);
 
   $effect(() => {
     if (searchActive && visibleRuleIndices) {
@@ -359,6 +431,259 @@
 <svelte:window bind:innerWidth={client_width} />
 
 {#if group}
+  {#snippet grip()}
+    <div class="group-grip" title={t("Drag Group")}>
+      <Grip />
+    </div>
+  {/snippet}
+
+  {#snippet placeButton()}
+    <button
+      type="button"
+      class="place-number"
+      class:selected
+      aria-pressed={selected}
+      aria-label={(selected ? t("Deselect group {name}") : t("Select group {name}")).replace(
+        "{name}",
+        () => group.name || String(placeNumber),
+      )}
+      onclick={() => store.toggleSelected(group.id)}>{placeNumber}</button
+    >
+  {/snippet}
+
+  {#snippet nameField()}
+    <div class="group-name-field">
+      <input
+        type="text"
+        size="1"
+        placeholder={t("group name...")}
+        class="group-name"
+        class:search-text-hidden={hasGroupNameSearchHighlight}
+        class:has-warning={duplicateConflicts.length > 0}
+        bind:value={group.name}
+      />
+      {#if hasGroupNameSearchHighlight && groupNameHighlightParts}
+        <div
+          class="search-highlight-overlay group-name-search-overlay"
+          class:has-warning={duplicateConflicts.length > 0}
+          aria-hidden="true"
+        >
+          {#each groupNameHighlightParts as part}
+            {#if part.matched}
+              <mark>{part.text}</mark>
+            {:else}
+              {part.text}
+            {/if}
+          {/each}
+        </div>
+      {/if}
+      <span class="name-mirror" aria-hidden="true" class:has-warning={duplicateConflicts.length > 0}
+        >{group.name || t("group name...")}</span
+      >
+      {#if duplicateConflicts.length > 0}
+        <GroupDuplicateMenu
+          conflicts={duplicateConflicts}
+          isRuleHighlighted={store.isRuleHighlighted}
+          onConflictClick={handleDuplicateConflictClick}
+        />
+      {/if}
+    </div>
+  {/snippet}
+
+  {#snippet badges(withSync: boolean)}
+    <div class="group-badges">
+      {#if invalidRuleIds.length > 0}
+        <button
+          type="button"
+          class="invalid-badge"
+          onclick={() => store.requestDuplicateRuleFocus(group.id, invalidRuleIds[0])}
+          >{t("Invalid rules: {count}").replace("{count}", String(invalidRuleIds.length))}</button
+        >
+      {/if}
+      {#if hasList}
+        <span class="list-badge"
+          ><RSS size={12} />{listCount > 1
+            ? counted(
+                listCount,
+                locale.current,
+                t("{n} list"),
+                t("{n} lists (2-4)"),
+                t("{n} lists"),
+              )
+            : t("list")}</span
+        >
+        {#if withSync}
+          <Tooltip value={syncTip}>
+            <button
+              type="button"
+              class="badge-sync"
+              class:inactive={!listSaved}
+              aria-label={syncTip}
+              aria-disabled={!listSaved}
+              onclick={syncLists}
+            >
+              <Refresh size={14} />
+            </button>
+          </Tooltip>
+        {/if}
+      {/if}
+      {#if resolverTagText}
+        <span class="resolver-badge" class:blocked={isBlock} title={resolverTagText}
+          >{resolverTagText}</span
+        >
+      {/if}
+      {#if dnsHealth}
+        <span class="health-wrap">
+          <Tooltip value={dnsHealth.tip}>
+            <button
+              type="button"
+              class="health-badge {dnsHealth.kind}"
+              onclick={() => journalFocus.open(group.id)}>{dnsHealth.text}</button
+            >
+          </Tooltip>
+        </span>
+      {/if}
+    </div>
+  {/snippet}
+
+  {#snippet intervalSelect(labelled: boolean)}
+    <span class="update-interval">
+      {#if labelled}
+        <span class="interval-label">{t("Update:")}</span>
+      {:else}
+        <span class="interval-icon" aria-hidden="true"><Clock size={13} /></span>
+      {/if}
+      <Select
+        options={intervalOptionsFor(interval, t)}
+        selected={String(interval)}
+        onValueChange={(value) => {
+          const next = parseIntervalSeconds(value);
+          if (next !== null) store.setGroupInterval(group.id, next);
+        }}
+        class="list-interval"
+        ariaLabel={t("Update:")}
+        showSelectedDescription={false}
+      />
+    </span>
+  {/snippet}
+
+  {#snippet listsInfo()}
+    {#each group.lists ?? [] as list (list.id)}
+      <ListHeader {group} {list} />
+    {/each}
+    {#if hasList}
+      <div class="lists-line">
+        <div class="lists-line-row">
+          {@render intervalSelect(true)}
+          <span class="own-count">{ownRulesCount} {t("of its own")}</span>
+        </div>
+      </div>
+    {/if}
+  {/snippet}
+
+  {#snippet listsInfoShort()}
+    {#each group.lists ?? [] as list, i (list.id)}
+      <ListHeader {group} {list} short tail={i === group.lists.length - 1 ? listTail : undefined} />
+    {/each}
+  {/snippet}
+
+  {#snippet listTail()}
+    <span class="own-count short">{ownRulesCount} {t("of its own")}</span>
+    {@render intervalSelect(false)}
+  {/snippet}
+
+  {#snippet ifaceStack()}
+    <div class="iface-stack" class:block={isBlock}>
+      <IfacePicker
+        bind:value={group.interface}
+        live={store.liveOf(group.id)}
+        unsaved={ifaceUnsaved}
+        closed="active"
+        offset={isBlock ? 22 : undefined}
+        class="iface-select"
+      />
+      {#if isBlock}
+        <BlockAnswer
+          value={group.block ?? "null"}
+          onchange={(v) => {
+            group.block = v;
+            store.markDataRevision();
+          }}
+        />
+      {/if}
+    </div>
+  {/snippet}
+
+  {#snippet enableSwitch()}
+    <Tooltip value={t(group.enable ? "Disable Group" : "Enable Group")}>
+      <Switch
+        class="enable-group"
+        bind:checked={group.enable}
+        onCheckedChange={store.markDataRevision}
+      />
+    </Tooltip>
+  {/snippet}
+
+  {#snippet groupMenu()}
+    <DropdownMenu>
+      {#snippet trigger()}
+        <Dots size={20} />
+      {/snippet}
+      {#snippet item1()}
+        <Button
+          general
+          onclick={() => {
+            store.addRuleToGroup(group_index, defaultRule(), true);
+            store.open_state[group.id] = true;
+          }}
+        >
+          <div class="dd-icon"><Add size={20} /></div>
+          <div class="dd-label">{t("Add Rule")}</div>
+        </Button>
+      {/snippet}
+      {#snippet item2()}
+        <Button general onclick={() => dispatch("importRules")}>
+          <div class="dd-icon"><ImportList size={20} /></div>
+          <div class="dd-label">{t("Import Rule List")}</div>
+        </Button>
+      {/snippet}
+      {#snippet item5()}
+        <Button general onclick={() => dispatch("devices")}>
+          <div class="dd-icon">
+            <span class="devices-icon" class:scoped={deviceCount > 0}>
+              <Devices size={20} />
+            </span>
+          </div>
+          <div class="dd-label">{devicesLabel}</div>
+        </Button>
+      {/snippet}
+      {#snippet item4()}
+        <Button general onclick={() => store.deleteGroup(group_index)}>
+          <div class="dd-icon"><Delete size={20} /></div>
+          <div class="dd-label">{t("Delete Group")}</div>
+        </Button>
+      {/snippet}
+      {#snippet item6()}
+        <Button general onclick={() => dispatch("settings")}>
+          <div class="dd-icon"><Settings size={20} /></div>
+          <div class="dd-label">{t("Group Settings")}</div>
+        </Button>
+      {/snippet}
+    </DropdownMenu>
+  {/snippet}
+
+  {#snippet collapseTrigger()}
+    <Tooltip value={t(effectiveOpen ? "Collapse Group" : "Expand Group")}>
+      <Collapsible.Trigger>
+        {#if effectiveOpen}
+          <GroupCollapse size={20} />
+        {:else}
+          <GroupExpand size={20} />
+        {/if}
+      </Collapsible.Trigger>
+    </Tooltip>
+  {/snippet}
+
   <div
     class="group"
     class:selected
@@ -380,6 +705,7 @@
     <Collapsible.Root open={effectiveOpen} onOpenChange={toggleOpen}>
       <div
         class="group-header"
+        class:mobile={is_mobile}
         onpointerdowncapture={claimModified}
         onclickcapture={selectByModifier}
         data-group-index={group_index}
@@ -390,192 +716,59 @@
           onDrop: dropOnHeader,
         }}
       >
-        <div class="group-left">
-          <div class="group-grip" title={t("Drag Group")}>
-            <Grip />
+        {#if is_mobile}
+          <div class="m-top">
+            {@render grip()}
+            {@render placeButton()}
+            <LiveStatus {group} />
+            <GroupIcon name={group.icon} />
+            <div class="m-name group-name-row">{@render nameField()}</div>
+            <div class="m-switch">{@render enableSwitch()}</div>
           </div>
-
-          <button
-            type="button"
-            class="place-number"
-            class:selected
-            aria-pressed={selected}
-            aria-label={(selected ? t("Deselect group {name}") : t("Select group {name}")).replace(
-              "{name}",
-              () => group.name || String(placeNumber),
-            )}
-            onclick={() => store.toggleSelected(group.id)}>{placeNumber}</button
-          >
-
-          <LiveStatus {group} />
-
-          <GroupIcon name={group.icon} />
-
-          <div class="group-name-wrap">
-            <div class="group-name-row">
-              <div class="group-name-field">
-                <input
-                  type="text"
-                  size="1"
-                  placeholder={t("group name...")}
-                  class="group-name"
-                  class:search-text-hidden={hasGroupNameSearchHighlight}
-                  class:has-warning={duplicateConflicts.length > 0}
-                  bind:value={group.name}
-                />
-                {#if hasGroupNameSearchHighlight && groupNameHighlightParts}
-                  <div
-                    class="search-highlight-overlay group-name-search-overlay"
-                    class:has-warning={duplicateConflicts.length > 0}
-                    aria-hidden="true"
-                  >
-                    {#each groupNameHighlightParts as part}
-                      {#if part.matched}
-                        <mark>{part.text}</mark>
-                      {:else}
-                        {part.text}
-                      {/if}
-                    {/each}
-                  </div>
-                {/if}
-                <span
-                  class="name-mirror"
-                  aria-hidden="true"
-                  class:has-warning={duplicateConflicts.length > 0}
-                  >{group.name || t("group name...")}</span
-                >
-                {#if duplicateConflicts.length > 0}
-                  <GroupDuplicateMenu
-                    conflicts={duplicateConflicts}
-                    isRuleHighlighted={store.isRuleHighlighted}
-                    onConflictClick={handleDuplicateConflictClick}
-                  />
-                {/if}
-              </div>
-            </div>
-            <div class="group-badges">
-              {#if invalidRuleIds.length > 0}
-                <button
-                  type="button"
-                  class="invalid-badge"
-                  onclick={() => store.requestDuplicateRuleFocus(group.id, invalidRuleIds[0])}
-                  >{t("Invalid rules: {count}").replace(
-                    "{count}",
-                    String(invalidRuleIds.length),
-                  )}</button
-                >
-              {/if}
-              {#if hasList}
-                <span class="list-badge"
-                  ><RSS size={12} />{listCount > 1
-                    ? counted(
-                        listCount,
-                        locale.current,
-                        t("{n} list"),
-                        t("{n} lists (2-4)"),
-                        t("{n} lists"),
-                      )
-                    : t("list")}</span
-                >
-              {/if}
-              {#if resolverTagText}
-                <span class="resolver-badge" class:blocked={isBlock} title={resolverTagText}
-                  >{resolverTagText}</span
-                >
-              {/if}
-              {#if dnsHealth}
-                <Tooltip value={dnsHealth.tip}>
-                  <button
-                    type="button"
-                    class="health-badge {dnsHealth.kind}"
-                    onclick={() => journalFocus.open(group.id)}>{dnsHealth.text}</button
-                  >
-                </Tooltip>
-              {/if}
-            </div>
-            {#each group.lists ?? [] as list (list.id)}
-              <ListHeader {group} {list} />
-            {/each}
-            {#if hasList}
-              <div class="lists-line">
-                <div class="lists-line-row">
-                  <span class="update-interval">
-                    <span class="interval-label">{t("Update:")}</span>
-                    <Select
-                      options={intervalOptionsFor(interval, t)}
-                      selected={String(interval)}
-                      onValueChange={(value) => {
-                        const next = parseIntervalSeconds(value);
-                        if (next !== null) store.setGroupInterval(group.id, next);
-                      }}
-                      class="list-interval"
-                      ariaLabel={t("Update:")}
-                      showSelectedDescription={false}
-                    />
-                  </span>
-                  <span class="own-count">{ownRulesCount} {t("of its own")}</span>
-                </div>
-              </div>
-            {/if}
-          </div>
-        </div>
-
-        <div class="group-actions">
-          <div class="iface-stack" class:block={isBlock}>
-            <IfacePicker
-              bind:value={group.interface}
-              live={store.liveOf(group.id)}
-              unsaved={ifaceUnsaved}
-              closed="active"
-              offset={isBlock ? 22 : undefined}
-              class="iface-select"
-            />
-            {#if isBlock}
-              <BlockAnswer
-                value={group.block ?? "null"}
-                onchange={(v) => {
-                  group.block = v;
-                  store.markDataRevision();
-                }}
-              />
-            {/if}
-          </div>
-
-          <Tooltip value={t(group.enable ? "Disable Group" : "Enable Group")}>
-            <Switch
-              class="enable-group"
-              bind:checked={group.enable}
-              onCheckedChange={store.markDataRevision}
-            />
-          </Tooltip>
-
-          {#if hasList}
-            <Tooltip
-              value={t(
-                !listSaved
-                  ? "Save the group to sync its list"
-                  : listCount > 1
-                    ? "Sync all lists"
-                    : "Sync List",
-              )}
-            >
-              <Button
-                small
-                inactive={!listSaved}
-                aria-disabled={!listSaved}
-                onclick={() =>
-                  group.lists.length === 1
-                    ? store.lists.syncList(group.id, group.lists[0].id)
-                    : store.lists.syncGroup(group.id)}
-              >
-                <Refresh size={20} />
-              </Button>
-            </Tooltip>
-          {:else if anyList && is_desktop}
-            <span class="sync-slot" aria-hidden="true"></span>
+          {@render badges(true)}
+          {#if hasList && !compact}
+            <div class="m-lists">{@render listsInfoShort()}</div>
           {/if}
+          <div class="m-bottom">
+            <div class="m-iface">{@render ifaceStack()}</div>
+            {@render groupMenu()}
+            {@render collapseTrigger()}
+          </div>
+        {:else}
+          <div class="group-left">
+            {@render grip()}
+            {@render placeButton()}
 
-          {#if is_desktop}
+            <LiveStatus {group} />
+
+            <GroupIcon name={group.icon} />
+
+            <div class="group-name-wrap">
+              <div class="group-name-row">
+                {@render nameField()}
+              </div>
+              {@render badges(false)}
+              {#if !compact}
+                {@render listsInfo()}
+              {/if}
+            </div>
+          </div>
+
+          <div class="group-actions">
+            {@render ifaceStack()}
+
+            {@render enableSwitch()}
+
+            {#if hasList}
+              <Tooltip value={syncTip}>
+                <Button small inactive={!listSaved} aria-disabled={!listSaved} onclick={syncLists}>
+                  <Refresh size={20} />
+                </Button>
+              </Tooltip>
+            {:else if anyList}
+              <span class="sync-slot" aria-hidden="true"></span>
+            {/if}
+
             <Tooltip value={t("Delete Group")}>
               <Button small onclick={() => store.deleteGroup(group_index)}>
                 <Delete size={20} />
@@ -609,64 +802,10 @@
                 <Settings size={20} />
               </Button>
             </Tooltip>
-          {:else}
-            <DropdownMenu>
-              {#snippet trigger()}
-                <Dots size={20} />
-              {/snippet}
-              {#snippet item1()}
-                <Button
-                  general
-                  onclick={() => {
-                    store.addRuleToGroup(group_index, defaultRule(), true);
-                    store.open_state[group.id] = true;
-                  }}
-                >
-                  <div class="dd-icon"><Add size={20} /></div>
-                  <div class="dd-label">{t("Add Rule")}</div>
-                </Button>
-              {/snippet}
-              {#snippet item2()}
-                <Button general onclick={() => dispatch("importRules")}>
-                  <div class="dd-icon"><ImportList size={20} /></div>
-                  <div class="dd-label">{t("Import Rule List")}</div>
-                </Button>
-              {/snippet}
-              {#snippet item5()}
-                <Button general onclick={() => dispatch("devices")}>
-                  <div class="dd-icon">
-                    <span class="devices-icon" class:scoped={deviceCount > 0}>
-                      <Devices size={20} />
-                    </span>
-                  </div>
-                  <div class="dd-label">{devicesLabel}</div>
-                </Button>
-              {/snippet}
-              {#snippet item4()}
-                <Button general onclick={() => store.deleteGroup(group_index)}>
-                  <div class="dd-icon"><Delete size={20} /></div>
-                  <div class="dd-label">{t("Delete Group")}</div>
-                </Button>
-              {/snippet}
-              {#snippet item6()}
-                <Button general onclick={() => dispatch("settings")}>
-                  <div class="dd-icon"><Settings size={20} /></div>
-                  <div class="dd-label">{t("Group Settings")}</div>
-                </Button>
-              {/snippet}
-            </DropdownMenu>
-          {/if}
 
-          <Tooltip value={t(effectiveOpen ? "Collapse Group" : "Expand Group")}>
-            <Collapsible.Trigger>
-              {#if effectiveOpen}
-                <GroupCollapse size={20} />
-              {:else}
-                <GroupExpand size={20} />
-              {/if}
-            </Collapsible.Trigger>
-          </Tooltip>
-        </div>
+            {@render collapseTrigger()}
+          </div>
+        {/if}
       </div>
 
       <Collapsible.Content>
@@ -699,7 +838,16 @@
                   {/if}
                 </div>
               </div>
-              <div class="group-rules-header-column enabled">{t("Enabled")}</div>
+              <div class="group-rules-header-column enabled">
+                <Tooltip value={t(rulesState === "on" ? "Disable all rules" : "Enable all rules")}>
+                  <RulesSwitch
+                    state={rulesState}
+                    label={t(rulesState === "on" ? "Disable all rules" : "Enable all rules")}
+                    onclick={toggleAllRules}
+                  />
+                </Tooltip>
+                <span class="rules-switch-spacer" aria-hidden="true"></span>
+              </div>
             </div>
           {/if}
           <div class="group-rules">
@@ -748,7 +896,15 @@
                 <div class="list-rules-header-column"></div>
                 <div class="list-rules-header-column type">{t("Type")}</div>
                 <div class="list-rules-header-column pattern">{t("Pattern")}</div>
-                <div class="list-rules-header-column">{t("Enabled")}</div>
+                <div class="list-rules-header-column enabled">
+                  <Tooltip value={listSwitchTip(list.id)}>
+                    <RulesSwitch
+                      state={store.lists.listSwitchState(group.id, list.id).state}
+                      label={listSwitchTip(list.id)}
+                      onclick={() => toggleListRules(list.id)}
+                    />
+                  </Tooltip>
+                </div>
               </div>
             {/if}
             <div class="list-rules">
@@ -962,6 +1118,10 @@
     color: var(--text-2);
   }
 
+  .health-wrap {
+    display: contents;
+  }
+
   .health-badge {
     border: 0;
     font-family: inherit;
@@ -1147,7 +1307,7 @@
     .iface-stack :global(.iface-select) {
       display: flex;
       justify-content: flex-end;
-      width: 12rem;
+      width: clamp(12rem, 25vw, 16.5rem);
     }
 
     .iface-stack :global(.iface-select [data-select-trigger]),
@@ -1314,13 +1474,18 @@
 
     &.enabled {
       justify-content: end;
-      padding-right: 2rem;
+      gap: 0.5rem;
     }
 
     &.total :global(svg) {
       position: relative;
       top: -1px;
     }
+  }
+
+  .rules-switch-spacer {
+    flex: 0 0 auto;
+    width: calc(20px + 0.8rem + 2px);
   }
 
   .clickable {
@@ -1362,80 +1527,182 @@
     }
   }
 
+  .group-header.mobile {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.35rem;
+    padding: 0.45rem 0.5rem 0.4rem;
+  }
+
+  .m-top,
+  .m-bottom {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-width: 0;
+  }
+
+  .m-top .group-grip {
+    margin-left: -0.1rem;
+  }
+
+  .m-name {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-left: 0.15rem;
+  }
+
+  .m-name .group-name-field {
+    max-width: 100%;
+  }
+
+  .m-name :global([data-dropdown-menu-trigger]) {
+    position: absolute;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    z-index: 2;
+  }
+
+  .m-switch {
+    display: flex;
+    flex: none;
+    align-items: center;
+    margin-left: auto;
+    padding-left: 0.3rem;
+  }
+
+  .group-header.mobile .group-badges {
+    flex-wrap: nowrap;
+    overflow: hidden;
+  }
+
+  .group-header.mobile .resolver-badge,
+  .group-header.mobile .health-wrap {
+    flex: 0 1 auto;
+    min-width: 5.5rem;
+    max-width: none;
+  }
+
+  .group-header.mobile .health-wrap {
+    display: flex;
+    overflow: hidden;
+  }
+
+  .group-header.mobile .health-wrap :global([data-value]),
+  .group-header.mobile .health-badge {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .badge-sync {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 1.75rem;
+    height: 1.35rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.7rem;
+    background: color-mix(in oklab, var(--accent) 22%, transparent);
+    color: var(--accent);
+    cursor: pointer;
+  }
+
+  .badge-sync:hover,
+  .badge-sync:focus-visible {
+    background: color-mix(in oklab, var(--accent) 34%, transparent);
+    outline: none;
+  }
+
+  .badge-sync::after {
+    content: "";
+    position: absolute;
+    inset: -0.3rem -0.15rem;
+  }
+
+  .badge-sync.inactive {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .m-lists {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+  }
+
+  .m-lists .own-count.short {
+    white-space: nowrap;
+  }
+
+  .m-lists .update-interval {
+    gap: 0.15rem;
+  }
+
+  .interval-icon {
+    display: inline-flex;
+    opacity: 0.7;
+  }
+
+  .m-lists .update-interval :global([data-select-trigger]) {
+    min-height: 2rem;
+    margin-block: -0.35rem;
+    padding: 0 0.2rem;
+    font-size: 0.78rem;
+  }
+
+  .m-iface {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .m-iface .iface-stack {
+    width: 100%;
+  }
+
+  .m-iface .iface-stack :global(.iface-select),
+  .m-iface .iface-stack :global(.iface-select [data-select-trigger]) {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .m-iface .iface-stack :global(.iface-select [data-select-trigger]) {
+    min-height: 2rem;
+  }
+
   @media (max-width: 700px) {
-    .update-interval :global([data-select-trigger]) {
-      min-height: 2rem;
-    }
-
-    .group-header {
-      display: flex;
-      flex-direction: column;
-      align-items: start;
-      justify-content: center;
-      padding: 0.4rem 0.5rem;
-    }
-
-    .group-left {
-      flex: none;
-      width: 100%;
-    }
-
-    .group-name-wrap {
-      width: 100%;
-    }
-
-    .group-name-row {
-      flex-wrap: wrap;
-      row-gap: 0.25rem;
-    }
-
-    .group-name-field {
-      max-width: 100%;
-    }
-
-    .resolver-badge,
-    .health-badge {
-      max-width: 100%;
-    }
-
-    .group-grip {
-      align-self: stretch;
-      padding: 0 0.2rem;
-    }
-
-    .group-actions {
-      width: 100%;
-      justify-content: stretch;
-      gap: 0.25rem;
-    }
-
-    .iface-stack :global(.iface-select [data-select-trigger]) {
-      min-height: 2rem;
-    }
-
-    :global(.group-actions > *:nth-child(1)) {
-      margin-right: auto;
-      width: 150px;
-      min-width: 140px;
-      flex: 1 1 auto;
-    }
-
-    :global(.group-actions > *:nth-child(2)) {
-      margin-left: auto;
-    }
-
     .group-rules-header {
-      height: 1px;
+      display: flex;
+      justify-content: flex-end;
+      padding: 0.3rem 0.25rem 0.3rem 0;
       & .group-rules-header-column {
         display: none;
+      }
+      & .group-rules-header-column.enabled {
+        display: flex;
+        gap: 0.2rem;
       }
     }
 
     .list-rules-header {
-      height: 1px;
-      overflow: hidden;
+      display: flex;
+      justify-content: flex-end;
+      padding: 0.3rem 0.85rem 0.3rem 0;
       & .list-rules-header-column {
         display: none;
+      }
+      & .list-rules-header-column.enabled {
+        display: flex;
       }
     }
   }

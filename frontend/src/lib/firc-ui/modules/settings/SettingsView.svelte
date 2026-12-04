@@ -5,6 +5,7 @@
   import Placeholder from "../../components/ui/Placeholder.svelte";
   import Switch from "../../components/ui/Switch.svelte";
   import Tooltip from "../../components/ui/Tooltip.svelte";
+  import { groupPrefs } from "../../data/group-prefs.svelte";
   import { locale, t } from "../../data/locale.svelte";
   import { poolPrefs } from "../../data/pool-prefs.svelte";
   import { presetChoices, setProviderOn } from "../groups/preset-sources.svelte";
@@ -209,6 +210,17 @@
           disabled={!poolPrefs.current.strip}
           aria-label={t("Graph on the pool strip")}
         />
+      </div>
+      <div class="browser-row" data-compact-groups>
+        <div>
+          <div>{t("Compact groups")}</div>
+          <div class="browser-hint">
+            {t(
+              "Hides the list link, last update, rule counts and the update interval on the Groups page; group settings still show them",
+            )}
+          </div>
+        </div>
+        <Switch bind:checked={groupPrefs.current.compact} aria-label={t("Compact groups")} />
       </div>
       <div class="browser-row" data-presets>
         <div>

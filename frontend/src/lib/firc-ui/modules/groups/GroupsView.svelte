@@ -26,10 +26,19 @@
   } from "./groups.svelte";
 
   import { GroupsCollapse, GroupsExpand } from "../../components/ui/icons";
-  import { droppable } from "../../lib/dnd";
+  import { dnd_state, droppable } from "../../lib/dnd";
   import { type Group, type Rule } from "../../types";
   import { toast } from "../../utils/events";
   import { groupsFromFile, oldListsOf, type OldLists } from "./groups-data";
+  import {
+    boxOf,
+    edgeScroll,
+    marqueeSelection,
+    sameIds,
+    touches,
+    travelled,
+    type Point,
+  } from "./marquee";
 
   type Props = {
     onRenderComplete?: () => void;
@@ -268,6 +277,189 @@
     };
   });
 
+  const INTERACTIVE =
+    "input, textarea, select, button, a[href], label, progress, [contenteditable]:not([contenteditable='false']), " +
+    "[role='button'], [role='switch'], [role='checkbox'], [role='combobox'], [role='slider'], [role='tab'], " +
+    "[tabindex]:not([tabindex='-1']), .group-grip, .grip";
+  const NEVER =
+    "nav, .bulk-bar, [role='dialog'], [role='menu'], [role='listbox'], [data-dialog-content]";
+
+  type Band = {
+    start: Point;
+    client: Point;
+    additive: boolean;
+    base: string[];
+    active: boolean;
+    hit: string[];
+    applied: boolean;
+  };
+
+  let band: Band | null = null;
+  let bandCards: {
+    id: string;
+    box: { left: number; top: number; right: number; bottom: number };
+  }[] = [];
+  let bandBox = $state<{ left: number; top: number; width: number; height: number } | null>(null);
+  let bandFrame = 0;
+
+  const pageOf = (e: { clientX: number; clientY: number }): Point => ({
+    x: e.clientX + window.scrollX,
+    y: e.clientY + window.scrollY,
+  });
+
+  function bandStarts(target: Element, modified: boolean): boolean {
+    if (!groupList || groupList.getClientRects().length === 0) return false;
+    if (target === document.body) return true;
+    const main = groupList.closest("main");
+    if (!main?.contains(target) || target.closest(NEVER)) return false;
+    const control = target.closest(INTERACTIVE);
+    if (!control || control.contains(groupList)) return true;
+    return modified && Boolean(target.closest(".group-header"));
+  }
+
+  function onBandDown(e: PointerEvent) {
+    if (e.pointerType !== "mouse" || e.button !== 0 || band || dnd_state.is_dragging) return;
+    const target = e.target instanceof Element ? e.target : null;
+    const modified = e.ctrlKey || e.metaKey || e.shiftKey;
+    if (!target || !bandStarts(target, modified)) return;
+    band = {
+      start: pageOf(e),
+      client: { x: e.clientX, y: e.clientY },
+      additive: modified,
+      base: [...store.selection],
+      active: false,
+      hit: [],
+      applied: false,
+    };
+    window.addEventListener("mousedown", holdSelection, true);
+    window.addEventListener("pointermove", onBandMove, true);
+    window.addEventListener("pointerup", onBandUp, true);
+    window.addEventListener("pointercancel", cancelBand, true);
+    window.addEventListener("keydown", onBandKey, true);
+    window.addEventListener("blur", cancelBand);
+  }
+
+  function holdSelection(e: MouseEvent) {
+    window.removeEventListener("mousedown", holdSelection, true);
+    if (!band || band.active || e.button !== 0) return;
+    e.preventDefault();
+    const active = document.activeElement as HTMLElement | null;
+    if (
+      active &&
+      active !== document.body &&
+      active.matches("input, textarea, select, [contenteditable]")
+    ) {
+      active.blur();
+    }
+  }
+
+  function onBandMove(e: PointerEvent) {
+    if (!band) return;
+    band.client = { x: e.clientX, y: e.clientY };
+    if (!band.active) {
+      if (dnd_state.is_dragging) return cancelBand();
+      if (!travelled(band.start, pageOf(e))) return;
+      band.active = true;
+      measureCards();
+      document.addEventListener("selectstart", preventSelect, true);
+      window.getSelection()?.removeAllRanges();
+      bandFrame = requestAnimationFrame(bandTick);
+    }
+    e.preventDefault();
+  }
+
+  function bandTick() {
+    if (!band?.active) return;
+    const step = edgeScroll(band.client.y, window.innerHeight);
+    if (step) window.scrollBy(0, step);
+    updateBand();
+    bandFrame = requestAnimationFrame(bandTick);
+  }
+
+  function updateBand() {
+    if (!band || !groupList) return;
+    const box = boxOf(band.start, pageOf({ clientX: band.client.x, clientY: band.client.y }));
+    bandBox = {
+      left: box.left - window.scrollX,
+      top: box.top - window.scrollY,
+      width: box.right - box.left,
+      height: box.bottom - box.top,
+    };
+    const hit: string[] = [];
+    for (const card of bandCards) if (touches(box, card.box)) hit.push(card.id);
+    if (band.applied && sameIds(hit, band.hit)) return;
+    band.applied = true;
+    band.hit = hit;
+    const next = marqueeSelection(band.base, hit, band.additive);
+    if (!sameIds(next, store.selection)) store.setSelection(next);
+  }
+
+  function measureCards() {
+    bandCards = [];
+    if (!groupList) return;
+    const dx = window.scrollX;
+    const dy = window.scrollY;
+    for (const wrapper of groupList.children) {
+      const id = (wrapper as HTMLElement).dataset.groupId;
+      const card = wrapper.firstElementChild;
+      if (!id || !card) continue;
+      const r = card.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      bandCards.push({
+        id,
+        box: { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy },
+      });
+    }
+  }
+
+  function preventSelect(e: Event) {
+    e.preventDefault();
+  }
+
+  function stopBand() {
+    window.removeEventListener("mousedown", holdSelection, true);
+    window.removeEventListener("pointermove", onBandMove, true);
+    window.removeEventListener("pointerup", onBandUp, true);
+    window.removeEventListener("pointercancel", cancelBand, true);
+    window.removeEventListener("keydown", onBandKey, true);
+    window.removeEventListener("blur", cancelBand);
+    cancelAnimationFrame(bandFrame);
+    document.removeEventListener("selectstart", preventSelect, true);
+    bandBox = null;
+    bandCards = [];
+    band = null;
+  }
+
+  function swallowClick(e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function onBandUp(e: PointerEvent) {
+    if (!band) return;
+    if (band.active) {
+      band.client = { x: e.clientX, y: e.clientY };
+      updateBand();
+      const last = band.hit[band.hit.length - 1];
+      if (last) store.setSelection(store.selection, last);
+      window.addEventListener("click", swallowClick, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", swallowClick, true), 0);
+    }
+    stopBand();
+  }
+
+  function cancelBand() {
+    if (band?.active) store.setSelection(band.base);
+    stopBand();
+  }
+
+  function onBandKey(e: KeyboardEvent) {
+    if (e.key !== "Escape" || !band?.active) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancelBand();
+  }
+
   onMount(() => {
     void store.mount();
     store.startLivePolling();
@@ -276,6 +468,7 @@
   });
 
   onDestroy(() => {
+    stopBand();
     if (groupsBridge.store === store) groupsBridge.store = null;
     store.destroy();
   });
@@ -361,6 +554,7 @@
 
       <div
         class="group-wrapper"
+        data-group-id={group.id}
         class:is-hidden={!isVisible}
         use:droppable={{
           data: { group_index, insert: "before" } as GroupDropSlotData,
@@ -385,6 +579,15 @@
 </div>
 
 <svelte:document onfocusin={trackBulkBarFocus} />
+<svelte:window onpointerdowncapture={onBandDown} />
+
+{#if bandBox}
+  <div
+    class="marquee"
+    aria-hidden="true"
+    style="left: {bandBox.left}px; top: {bandBox.top}px; width: {bandBox.width}px; height: {bandBox.height}px;"
+  ></div>
+{/if}
 
 {#if showBulkBar}
   <BulkBar bind:height={bulkBarHeight} />
@@ -465,5 +668,15 @@
 
   .group-wrapper.is-hidden {
     display: none;
+  }
+
+  .marquee {
+    position: fixed;
+    z-index: 50;
+    pointer-events: none;
+    box-sizing: border-box;
+    border: 1px solid color-mix(in oklab, var(--accent) 80%, transparent);
+    background: color-mix(in oklab, var(--accent) 16%, transparent);
+    border-radius: 2px;
   }
 </style>

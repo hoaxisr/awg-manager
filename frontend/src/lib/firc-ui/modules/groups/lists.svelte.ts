@@ -73,6 +73,22 @@ export type RuleEdit = { id: string; type?: string; enable?: boolean };
 
 type PagePayload = { total: number; matched: number; offset: number; rules: ListRule[] };
 
+type FullList = {
+  sig: string;
+  loading: boolean;
+  failed: boolean;
+  tooMany: boolean;
+  rules: { id: string; type: string; enable: boolean }[];
+};
+
+export const LIST_SWITCH_MAX = 10000;
+const FULL_PAGE = 500;
+
+export type ListSwitchState = {
+  state: "on" | "off" | "mixed" | "none";
+  reason: "" | "loading" | "too-many" | "failed";
+};
+
 export class ListsController {
   #getGroup: (id: string) => Group | undefined;
   #listGroups: () => Group[];
@@ -88,6 +104,12 @@ export class ListsController {
   pageSize = 50;
 
   pendingEdits = new Map<string, Map<string, ListRuleEdit>>();
+
+  fullLists = $state<Record<string, FullList>>({});
+
+  editsVersion = $state(0);
+
+  #fullSeq = new Map<string, number>();
 
   #ruleBaseline = new Map<string, Baseline>();
 
@@ -157,6 +179,8 @@ export class ListsController {
   }
 
   #dropKey(key: string) {
+    delete this.fullLists[key];
+    this.#fullSeq.delete(key);
     delete this.pageState[key];
     delete this.syncProgress[key];
     this.pendingEdits.delete(key);
@@ -189,6 +213,7 @@ export class ListsController {
   }
 
   get hasPendingEdits(): boolean {
+    void this.editsVersion;
     for (const key of this.#editedKeys()) {
       if (this.ruleEdits(groupOfKey(key), listOfKey(key)).length > 0) return true;
     }
@@ -470,6 +495,7 @@ export class ListsController {
   }
 
   ruleEdits(groupId: string, listId: string): RuleEdit[] {
+    void this.editsVersion;
     const key = listKey(groupId, listId);
     const merged = new Map<string, ListRuleEdit>();
     const pending = this.pendingEdits.get(key);
@@ -501,7 +527,146 @@ export class ListsController {
     return Array.from(merged.entries()).map(([id, edit]) => ({ id, ...edit }));
   }
 
+  #effective(key: string, rule: { id: string; type: string; enable: boolean }) {
+    const shown = this.pageState[key]?.rules.find((item) => item.id === rule.id);
+    if (shown) return { type: shown.type, enable: shown.enable };
+    const edit = this.pendingEdits.get(key)?.get(rule.id);
+    return { type: edit?.type ?? rule.type, enable: edit?.enable ?? rule.enable };
+  }
+
+  #fitsOnePage(groupId: string, listId: string): boolean {
+    return (this.#list(groupId, listId)?.rulesTotal ?? 0) <= this.pageSize;
+  }
+
+  async ensureFullList(groupId: string, listId: string, sig: string): Promise<void> {
+    const list = this.#list(groupId, listId);
+    if (!list || !this.#isSaved(groupId, listId) || this.#fitsOnePage(groupId, listId)) return;
+    const key = listKey(groupId, listId);
+    const have = this.fullLists[key];
+    if (have && have.sig === sig) return;
+    const query = this.#normalize(this.#query());
+    const seq = (this.#fullSeq.get(key) ?? 0) + 1;
+    this.#fullSeq.set(key, seq);
+    const total = list.rulesTotal ?? 0;
+    if (!query && total > LIST_SWITCH_MAX) {
+      this.fullLists[key] = { sig, loading: false, failed: false, tooMany: true, rules: [] };
+      return;
+    }
+    this.fullLists[key] = { sig, loading: true, failed: false, tooMany: false, rules: [] };
+    const rules: FullList["rules"] = [];
+    try {
+      const qParam = query ? `&q=${encodeURIComponent(query)}` : "";
+      for (let offset = 0; ; offset += FULL_PAGE) {
+        const page = await fetcher.get<PagePayload>(
+          `/groups/${groupId}/lists/${listId}/rules?offset=${offset}&limit=${FULL_PAGE}${qParam}`,
+          { quiet: true },
+        );
+        if (this.#fullSeq.get(key) !== seq) return;
+        if ((page.matched ?? 0) > LIST_SWITCH_MAX) {
+          this.fullLists[key] = { sig, loading: false, failed: false, tooMany: true, rules: [] };
+          return;
+        }
+        for (const rule of page.rules ?? []) {
+          rules.push({ id: rule.id, type: rule.type, enable: rule.enable });
+        }
+        if (!page.rules?.length || offset + FULL_PAGE >= (page.matched ?? 0)) break;
+      }
+    } catch (error) {
+      console.error(error);
+      if (this.#fullSeq.get(key) === seq) {
+        this.fullLists[key] = { sig, loading: false, failed: true, tooMany: false, rules: [] };
+      }
+      return;
+    }
+    let baseline = this.#ruleBaseline.get(key);
+    if (!baseline) {
+      baseline = new Map();
+      this.#ruleBaseline.set(key, baseline);
+    }
+    for (const rule of rules) {
+      if (!baseline.has(rule.id)) baseline.set(rule.id, { type: rule.type, enable: rule.enable });
+    }
+    this.fullLists[key] = { sig, loading: false, failed: false, tooMany: false, rules };
+  }
+
+  listSwitchState(groupId: string, listId: string): ListSwitchState {
+    const key = listKey(groupId, listId);
+    void this.editsVersion;
+    const page = this.pageState[key];
+    void page?.rules.map((rule) => rule.enable);
+    if (this.#fitsOnePage(groupId, listId)) {
+      if (!page || page.failed)
+        return { state: "none", reason: page?.failed ? "failed" : "loading" };
+      if (page.q !== this.#normalize(this.#query())) return { state: "none", reason: "loading" };
+      if (!page.rules.length) return { state: "none", reason: "" };
+      const on = page.rules.filter((rule) => rule.enable).length;
+      return { state: on === 0 ? "off" : on === page.rules.length ? "on" : "mixed", reason: "" };
+    }
+    const full = this.fullLists[key];
+    if (!full || full.loading) return { state: "none", reason: "loading" };
+    if (full.tooMany) return { state: "none", reason: "too-many" };
+    if (full.failed) return { state: "none", reason: "failed" };
+    if (!full.rules.length) return { state: "none", reason: "" };
+    let on = 0;
+    for (const rule of full.rules) if (this.#effective(key, rule).enable) on++;
+    return {
+      state: on === 0 ? "off" : on === full.rules.length ? "on" : "mixed",
+      reason: "",
+    };
+  }
+
+  setListEnabled(groupId: string, listId: string, enable: boolean): boolean {
+    const key = listKey(groupId, listId);
+    if (this.#fitsOnePage(groupId, listId)) {
+      let flipped = false;
+      for (const rule of this.pageState[key]?.rules ?? []) {
+        if (rule.enable !== enable) {
+          rule.enable = enable;
+          flipped = true;
+        }
+      }
+      if (flipped) this.editsVersion++;
+      return flipped;
+    }
+    const full = this.fullLists[key];
+    if (!full || full.loading || full.tooMany || full.failed) return false;
+    const page = this.pageState[key]?.rules ?? [];
+    const shown = new Map(page.map((rule) => [rule.id, rule]));
+    let pending = this.pendingEdits.get(key);
+    let changed = false;
+    for (const rule of full.rules) {
+      const onPage = shown.get(rule.id);
+      if (onPage) {
+        if (onPage.enable !== enable) {
+          onPage.enable = enable;
+          changed = true;
+        }
+        continue;
+      }
+      const edit = pending?.get(rule.id);
+      if ((edit?.enable ?? rule.enable) === enable) continue;
+      changed = true;
+      const next: ListRuleEdit = { ...edit };
+      if (rule.enable === enable) delete next.enable;
+      else next.enable = enable;
+      if (!pending) {
+        pending = new Map();
+        this.pendingEdits.set(key, pending);
+      }
+      if (next.enable === undefined && next.type === undefined) pending.delete(rule.id);
+      else pending.set(rule.id, next);
+    }
+    if (pending && pending.size === 0) this.pendingEdits.delete(key);
+    if (changed) this.editsVersion++;
+    return changed;
+  }
+
   acknowledgeAllSaved() {
+    for (const [key, full] of Object.entries(this.fullLists)) {
+      if (full.loading || full.tooMany || full.failed) continue;
+      full.rules = full.rules.map((rule) => ({ id: rule.id, ...this.#effective(key, rule) }));
+    }
+    this.editsVersion++;
     this.pendingEdits.clear();
     for (const key of Object.keys(this.pageState)) {
       const page = this.pageState[key].rules;
