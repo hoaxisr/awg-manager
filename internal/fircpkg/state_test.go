@@ -196,3 +196,22 @@ func TestSupported(t *testing.T) {
 		}
 	}
 }
+
+// Минимальная версия закреплена на первом выпуске firc с меткой «выключено»:
+// 0.8.6 её не знает (демон после перезагрузки поднимется сам), сборки main
+// после 0.8.6 (~git) младше выпуска и тоже не проходят.
+func TestMinVersion_Pinned(t *testing.T) {
+	if MinVersion != "0.8.7" {
+		t.Fatalf("MinVersion = %q, want 0.8.7", MinVersion)
+	}
+	for v, want := range map[string]bool{
+		"0.8.6-1":                           false,
+		"0.8.6~git20261203152021.034c271-1": false,
+		"0.8.7-1":                           true,
+		"0.9.0-1":                           true,
+	} {
+		if got := Supported(v, MinVersion); got != want {
+			t.Errorf("Supported(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
