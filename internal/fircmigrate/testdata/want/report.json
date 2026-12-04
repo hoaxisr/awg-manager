@@ -30,7 +30,7 @@
   "lostGlobal": true,
   "lostRouterTraffic": true,
   "linkAdded": ["nwg5"],
-  "serversNotFound": ["wg:Wireguard9"],
+  "serversNotFound": ["wdtt_server", "wg:Wireguard9"],
   "groupsUsingDroppedTunnels": [
     {"name": "На снятом туннеле", "why": "tunvless3"}
   ],

@@ -81,7 +81,7 @@ describe('карточка переезда на пакет firc', () => {
 		expect(screen.getByText(m.firc_mig_group_uses_dropped({ name: 'Video', device: 'tun9' }))).toBeInTheDocument();
 	});
 
-	it('все списки отчёта, включая фильтры, аплинки, списки, VLESS и freeturn', () => {
+	it('все списки отчёта, включая фильтры, аплинки, списки, VLESS и сервер FreeTURN', () => {
 		show(mig({
 			report: {
 				...emptyReport,
@@ -97,7 +97,6 @@ describe('карточка переезда на пакет firc', () => {
 		expect(screen.getByText(m.firc_mig_dropped_uplink({ name: 'T2', id: 'gone' }))).toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_dropped_list_nourl({ name: 'G1' }))).toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_servers_not_found({ names: m.firc_mig_srv_freeturn() }))).toBeInTheDocument();
-		expect(screen.getByText(m.firc_mig_freeturn())).toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_vless_direct())).toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_lost_global())).toBeInTheDocument();
 	});

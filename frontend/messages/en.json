@@ -8818,7 +8818,6 @@
 	"firc_mig_lost_router_traffic": "The router's own traffic and the XHTTP egress by rules are not carried over",
 	"firc_mig_vless_direct": "The VLESS server is switched to the direct egress: routing the server's traffic by AWGM Route rules is not available with the firc package. To send it through a tunnel, pick the Interface egress in the server settings.",
 	"firc_mig_servers_not_found": "VPN servers not found, their clients are not routed: {names}",
-	"firc_mig_freeturn": "freeturn clients are not routed through Segments.",
 	"firc_mig_dropped_tunnel": "Tunnel “{name}”: no sources of supported protocols left",
 	"firc_mig_dropped_source_proto": "Tunnel “{name}”: a {proto} source is removed",
 	"firc_mig_dropped_source_unknown": "Tunnel “{name}”: a source of an unknown protocol is removed",

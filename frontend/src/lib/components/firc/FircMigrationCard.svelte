@@ -88,7 +88,6 @@
 		for (const d of r.droppedUplinks ?? []) out.push(m.firc_mig_dropped_uplink({ name: d.name, id: d.why }));
 		for (const d of r.droppedLists ?? []) out.push(listLine(d));
 		if (has(r.serversNotFound)) out.push(m.firc_mig_servers_not_found({ names: (r.serversNotFound ?? []).map(serverLabel).join(', ') }));
-		if (r.serversNotFound?.includes('freeturn_server')) out.push(m.firc_mig_freeturn());
 		return out;
 	});
 

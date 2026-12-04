@@ -13,7 +13,7 @@
     }
   ],
   "serverRouting": {
-    "enabledServers": ["managed:Wireguard5", "vless_xhttp_server", "wg:Wireguard9"],
+    "enabledServers": ["managed:Wireguard5", "vless_xhttp_server", "wdtt_server", "wg:Wireguard9"],
     "awgServer": true,
     "wdttServer": true,
     "freeTurnServer": false,

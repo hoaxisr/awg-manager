@@ -183,8 +183,8 @@ const (
 	wdttMSSChain   = "awgm_wdtt_mangle"
 )
 
-// sweepWdttIptables снимает живые правила интеграции. Формы взяты из прежнего
-// кода (legacyCleanup в proxyrt_link_adapters.go): метка сравнивается ЦЕЛИКОМ,
+// sweepWdttIptables снимает живые правила интеграции. Формы взяты из прежней
+// чистки самой интеграции WDTT (до #1369): метка сравнивается ЦЕЛИКОМ,
 // не подстрокой — AWGM_WDTT является префиксом AWGM_WDTT_LAN. Правила :53 и
 // FORWARD ACCEPT меток не несут и находятся по интерфейсу: kernel-имена
 // wdtt0/wdttraw0 и OpkgTunN из списка NDMS (имя в нижнем регистре).

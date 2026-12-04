@@ -48,9 +48,10 @@ const (
 	ResourceDeviceProxyConfig  Resource = "deviceproxy.config"
 	ResourceDeviceProxyRuntime Resource = "deviceproxy.runtime"
 
-	// ResourceFirc — состояние и настройки FIRC: статус демона, установка
-	// рантайма, настройки fircd и ext. Публикуют мутации FircHandler и
-	// сторож рантайма на смену живости демона.
+	// ResourceFirc — состояние пакета firc: статус и управление демоном,
+	// установка/обновление/удаление пакета и ход операции, веб-интерфейс,
+	// переезд с прежнего AWGM Route, мутации через прокси /api/firc/v1/*.
+	// Публикуют FircPkgHandler и проводка fircpkg (Manager, переезд).
 	ResourceFirc Resource = "firc"
 	// ResourceServersIngress — VLESS/XHTTP, Telegram-прокси и CDN-диспетчер:
 	// конфиг и рантайм. Отдельно от ResourceServers, который приходит на
