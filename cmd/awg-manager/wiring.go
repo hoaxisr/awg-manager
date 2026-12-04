@@ -217,6 +217,9 @@ type app struct {
 	// (или её нет); nil — не заводилась. Переезд firc ждёт её.
 	uplinkRetired chan struct{}
 	fircMigLog    fircMigrationLog
+	// fircSweep снимает следы прежнего рантайма (fircmigrate.SweepLegacy);
+	// на старте зовётся sweepLegacyOnStartup.
+	fircSweep func(context.Context) error
 
 	// HTTP
 	srv *server.Server

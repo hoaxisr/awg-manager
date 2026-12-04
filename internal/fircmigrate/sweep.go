@@ -28,7 +28,7 @@ const (
 
 	legacyCloudIpset        = "FEXT_CLOUD"
 	legacyCloudStagingIpset = "FEXT_CLOUD_TMP"
-	legacyKeenDNSChain      = "FEXT_c100d001" // группа прежнего KeenDNS
+	legacyKeenDNSChain      = "FEXT_" + legacyKeenDNSGroupID // группа прежнего KeenDNS
 
 	legacyFircdLink = "/opt/bin/fircd" // у прежнего рантайма — ссылка, у пакета firc — сам бинарь
 )
@@ -178,7 +178,7 @@ func readCloudIpsets(ctx context.Context, run Cmd) ([]string, error) {
 	}
 	names := strings.Fields(string(out))
 	var sets []string
-	// TMP раньше основного, как в teardownLegacyKeenDNS.
+	// TMP раньше основного — порядок прежнего рантайма.
 	for _, n := range []string{legacyCloudStagingIpset, legacyCloudIpset} {
 		if slices.Contains(names, n) {
 			sets = append(sets, n)

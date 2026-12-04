@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/accesspolicy"
@@ -16,6 +17,8 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/dnscheck"
 	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/keendnscloud"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/managed"
@@ -248,6 +251,21 @@ func runCleanup(dataDir string) {
 	}).Teardown(nfCtx)
 	_ = teardownLegacyKeenDNS(nfCtx)
 
+	// Пакет firc остаётся (спека п. 8): снять следы прежнего рантайма, вернуть
+	// веб-интерфейс, если его выключала панель, и оставить строки для рамки prerm.
+	fmt.Println("  Removing legacy AWGM Route rules...")
+	fircDet := fircpkg.NewDetector("")
+	fircCtx, fircCancel := context.WithTimeout(context.Background(), 2*fircpkg.ControlTimeout)
+	defer fircCancel()
+	if err := (fircCleanup{
+		run:      fircExecRunner,
+		daemon:   fircpkg.NewInitDaemon("", fircExecRunner, fircFlagPath(fircDet)),
+		settings: settingsStore,
+		note:     fircNotePath,
+	}).do(fircCtx); err != nil {
+		fmt.Fprintf(os.Stderr, "  Warning: firc: %v\n", err)
+	}
+
 	// Открытые нами порты на WAN: правила живут в ядре и переживают удаление
 	// пакета, снятие хуков их не убирает.
 	realityserver.SyncWANFirewall(0, false)
@@ -332,4 +350,95 @@ func runCleanup(dataDir string) {
 	os.Remove(autolistdetect.KeyFile)
 
 	fmt.Println("Done.")
+}
+
+// fircNotePath — строки о пакете firc для заключительной рамки prerm; prerm
+// выводит файл и удаляет.
+const fircNotePath = "/tmp/awg-manager-firc.note"
+
+// fircCleanup — часть удаления панели, касающаяся firc (спека п. 8).
+type fircCleanup struct {
+	root     string // "" — сам роутер
+	run      fircmigrate.Cmd
+	daemon   fircpkg.Daemon
+	settings *storage.SettingsStore
+	note     string
+}
+
+// do снимает следы прежнего рантайма той же функцией, что переезд и старт.
+// Если стоит пакет firc: веб-интерфейс включается обратно, только если его
+// выключила панель (стоп → правка → запуск, если работал); метка «выключено»
+// остаётся как была; переезд не продолжается. Строки для рамки пишутся в
+// c.note; без пакета файла нет.
+func (c fircCleanup) do(ctx context.Context) error {
+	errs := []error{fircmigrate.SweepLegacy(ctx, c.run, c.root)}
+	if _, err := os.Stat(filepath.Join(c.root, "/opt/lib/opkg/info", fircpkg.PackageName+".control")); err != nil {
+		return errors.Join(errs...)
+	}
+	conf := filepath.Join(c.root, fircConfPath)
+	disabled := !c.daemon.Autostart()
+	webAgain, err := c.reenableWebUI(ctx, conf, disabled)
+	errs = append(errs, err)
+	port := 0
+	if webAgain {
+		if _, port, err = fircpkg.WebUIEnabled(conf); err != nil {
+			webAgain = false
+			errs = append(errs, err)
+		}
+	}
+	note := strings.Join(fircRemovalNote(true, disabled, webAgain, port), "\n") + "\n\n"
+	errs = append(errs, os.WriteFile(c.note, []byte(note), 0o644))
+	return errors.Join(errs...)
+}
+
+// reenableWebUI включает веб-интерфейс firc, если его выключила панель, и
+// снимает отметку. Демон переписывает firc.conf сам, поэтому правка идёт при
+// остановленном; работавший запускается и при сбое правки. Start снимает
+// метку «выключено» — у выключенного она возвращается.
+func (c fircCleanup) reenableWebUI(ctx context.Context, conf string, disabled bool) (bool, error) {
+	s, err := c.settings.Get()
+	if err != nil || !s.FircWebUIOffByPanel {
+		return false, err
+	}
+	running := c.daemon.Running(ctx)
+	if running {
+		if err := c.daemon.Stop(ctx); err != nil {
+			return false, err
+		}
+	}
+	err = fircpkg.SetWebUIEnabled(conf, true)
+	if err == nil {
+		err = c.settings.Update(func(s *storage.Settings) error {
+			s.FircWebUIOffByPanel = false
+			return nil
+		})
+	}
+	done := err == nil
+	if running {
+		err = errors.Join(err, c.daemon.Start(ctx))
+		if disabled {
+			err = errors.Join(err, c.daemon.SetAutostart(false))
+		}
+	}
+	return done, err
+}
+
+// fircRemovalNote — строки о пакете firc для рамки prerm (спека п. 8);
+// без пакета — ни одной.
+func fircRemovalNote(installed, disabled, webAgain bool, port int) []string {
+	if !installed {
+		return nil
+	}
+	lines := []string{"  firc (AWGM Route) is left installed and keeps routing."}
+	if disabled {
+		lines[0] = "  firc (AWGM Route) is left installed, disabled."
+	}
+	lines = append(lines, "  Remove it:  opkg remove firc")
+	if webAgain {
+		lines = append(lines, fmt.Sprintf("  Its web interface is enabled again on port %d.", port))
+	}
+	if disabled {
+		lines = append(lines, "  Start it:   rm /opt/etc/firc/disabled && /opt/etc/init.d/S99firc start")
+	}
+	return lines
 }

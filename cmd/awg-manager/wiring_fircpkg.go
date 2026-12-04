@@ -64,6 +64,7 @@ func (a *app) setupFirc() {
 	daemon := fircpkg.NewInitDaemon("", fircExecRunner, fircFlagPath(det))
 	o := fircpkg.NewOpkg("", fircOpkgBin, fircExecRunner)
 	a.wireFircPkg(det, daemon, o, fircConfPath, fircpkg.SocketPath)
+	a.fircSweep = func(ctx context.Context) error { return fircmigrate.SweepLegacy(ctx, fircExecRunner, "") }
 	a.wireFircMigration(fircmigrate.JournalPath, fircmigrate.LiveDir,
 		func(stamp string) string { return fircmigrate.CopyConfigDir("", stamp) },
 		fircmigrate.NewOSSteps(fircmigrate.OSConfig{
@@ -151,14 +152,54 @@ func (a *app) releaseStaleSingboxBlock() {
 	}
 }
 
-// startFircInBackground — сверка на старте и за ней переезд на пакет firc, в
-// фоне, чтобы HTTP-сервер не ждал запуска демона; ctx — жизнь демона панели.
-// Одна горутина: переезд не спорит со сверкой за лок ядра.
+// startFircInBackground — уборка следов прежнего рантайма, сверка на старте и
+// за ними переезд на пакет firc, в фоне, чтобы HTTP-сервер не ждал запуска
+// демона; ctx — жизнь демона панели. Одна горутина: ни сверка, ни переезд не
+// спорят с уборкой и друг с другом за лок ядра.
 func (a *app) startFircInBackground(ctx context.Context) {
 	go func() {
+		a.sweepLegacyOnStartup(ctx)
 		a.completeFircStartup(ctx)
 		a.runFircMigration(ctx)
 	}()
+}
+
+// sweepTimeout — срок уборки на старте: iptables -w ждёт чужой лок без срока.
+const sweepTimeout = time.Minute
+
+// sweepLegacyOnStartup снимает следы прежнего рантайма на старте панели, когда
+// его нет (выключили и сняли раньше) и переезд не застрял посередине (спека
+// п. 8): при legacy правила нужны работающему рантайму, незаконченный переезд
+// уберёт их своим шагом cutover. Под локом ядра: операция пакета и
+// «Повторить» переезда одновременно не идут. Сбой — строка в журнал.
+func (a *app) sweepLegacyOnStartup(ctx context.Context) {
+	if a.fircSweep == nil {
+		return
+	}
+	warn := func(msg string) {
+		if a.bootLog != nil {
+			a.bootLog.Warn("firc", "sweep", msg)
+		}
+	}
+	unlock, ok := a.fircEngine.TryLock()
+	if !ok {
+		warn("уборка прежних правил AWGM Route пропущена до следующего старта: идёт операция с пакетом firc")
+		return
+	}
+	defer unlock()
+	info, err := a.fircDetector.Detect()
+	if err != nil {
+		warn("уборка прежних правил AWGM Route пропущена: " + err.Error())
+		return
+	}
+	if info.State == fircpkg.StateLegacy || (a.fircRunner != nil && a.fircRunner.Unfinished()) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
+	defer cancel()
+	if err := a.fircSweep(ctx); err != nil {
+		warn("прежние правила AWGM Route сняты не полностью: " + err.Error())
+	}
 }
 
 // completeFircStartup — сверка AWGM Route на старте панели (Engine.Startup).

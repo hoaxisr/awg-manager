@@ -34,6 +34,10 @@ func writeFircState(t *testing.T, root string, state fircpkg.State) {
 		rel, body = "opt/lib/opkg/info/awgm-route.list", "/opt/sbin/fircd\n"
 	case fircpkg.StateReady:
 		rel, body = "opt/lib/opkg/info/firc.control", "Package: firc\nVersion: 1.2.3\n"
+	case fircpkg.StateUnsupported:
+		rel, body = "opt/sbin/fircd", "" // fircd без пакета
+	case fircpkg.StateAbsent:
+		return
 	default:
 		t.Fatalf("state %s", state)
 	}
@@ -573,5 +577,148 @@ func TestVlessRouterToDirect(t *testing.T) {
 				t.Errorf("OutboundMode = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// fakeStartupSweep — уборка на старте: считает вызовы, отдаёт err.
+type fakeStartupSweep struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+	probe func() // вызывается внутри уборки
+}
+
+func (s *fakeStartupSweep) sweep(context.Context) error {
+	s.mu.Lock()
+	s.calls++
+	probe, err := s.probe, s.err
+	s.mu.Unlock()
+	if probe != nil {
+		probe()
+	}
+	return err
+}
+
+func (s *fakeStartupSweep) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+// sweepApp — ядро в state, переезд с журналом seed (nil — журнала нет), уборка-подделка.
+func sweepApp(t *testing.T, state fircpkg.State, seed *fircmigrate.Journal) (*app, *fakeStartupSweep) {
+	t.Helper()
+	a := wiredFircApp(t, state)
+	wireTestMigration(t, a, &fakeMigrationSteps{}, seed)
+	sw := &fakeStartupSweep{}
+	a.fircSweep = sw.sweep
+	return a, sw
+}
+
+// Рантайма awgm-route нет — следы прежнего снимаются на старте (спека п. 8).
+func TestStartupSweep_RunsWhenNoLegacyRuntime(t *testing.T) {
+	for _, st := range []fircpkg.State{fircpkg.StateAbsent, fircpkg.StateReady, fircpkg.StateUnsupported} {
+		t.Run(string(st), func(t *testing.T) {
+			a, sw := sweepApp(t, st, nil)
+			if info, err := a.fircDetector.Detect(); err != nil || info.State != st {
+				t.Fatalf("состояние %+v (%v), want %s", info, err, st)
+			}
+			a.sweepLegacyOnStartup(context.Background())
+			if sw.count() != 1 {
+				t.Fatalf("уборка вызвана %d раз, want 1", sw.count())
+			}
+		})
+	}
+	// Доведённый переезд уборке не мешает.
+	a, sw := sweepApp(t, fircpkg.StateReady, &fircmigrate.Journal{Phase: fircmigrate.PhaseDone})
+	a.sweepLegacyOnStartup(context.Background())
+	if sw.count() != 1 {
+		t.Fatalf("после доведённого переезда уборка вызвана %d раз", sw.count())
+	}
+}
+
+// Прежний рантайм работает — его правила ему нужны.
+func TestStartupSweep_SkippedInLegacy(t *testing.T) {
+	a, sw := sweepApp(t, fircpkg.StateLegacy, nil)
+	a.sweepLegacyOnStartup(context.Background())
+	if sw.count() != 0 {
+		t.Fatal("уборка на старте при прежнем рантайме")
+	}
+}
+
+// Незаконченный переезд (cutover…verify) доводит сам: уборка на старте не идёт.
+func TestStartupSweep_SkippedWhileMigrationUnfinished(t *testing.T) {
+	for _, ph := range []fircmigrate.Phase{fircmigrate.PhaseCutover, fircmigrate.PhaseInstall, fircmigrate.PhaseVerify} {
+		t.Run(string(ph), func(t *testing.T) {
+			a, sw := sweepApp(t, fircpkg.StateAbsent, &fircmigrate.Journal{Phase: ph, Stamp: "s"})
+			a.sweepLegacyOnStartup(context.Background())
+			if sw.count() != 0 {
+				t.Fatalf("уборка на старте при журнале %s", ph)
+			}
+		})
+	}
+}
+
+// Уборка идёт до сверки, в той же горутине и под локом ядра: ни сверка, ни
+// переезд, ни операция пакета с ней одновременно не идут.
+func TestStartupSweep_BeforeStartupUnderEngineLock(t *testing.T) {
+	d := &gatedFircd{release: make(chan struct{})}
+	close(d.release)
+	a := wiredFircAppWith(t, fircpkg.StateReady, d)
+	if err := a.settingsStore.Update(func(s *storage.Settings) error {
+		s.SingboxRouter.RoutingEngine = "firc"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wireTestMigration(t, a, &fakeMigrationSteps{}, nil)
+	var locked, startsBefore = true, -1
+	sw := &fakeStartupSweep{probe: func() {
+		if u, ok := a.fircEngine.TryLock(); ok {
+			locked = false
+			u()
+		}
+		startsBefore = d.startCount()
+	}}
+	a.fircSweep = sw.sweep
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.startFircInBackground(ctx)
+	testutil.WaitFor(t, func() bool { return d.startCount() == 1 }, "сверка на старте")
+	if sw.count() != 1 {
+		t.Fatalf("уборка вызвана %d раз", sw.count())
+	}
+	if !locked {
+		t.Error("лок ядра свободен во время уборки")
+	}
+	if startsBefore != 0 {
+		t.Errorf("сверка запускала демон до уборки: %d", startsBefore)
+	}
+}
+
+// Сбой уборки — строка в журнал приложения; сверка на старте идёт дальше.
+func TestStartupSweep_FailureLoggedNotFatal(t *testing.T) {
+	d := &gatedFircd{release: make(chan struct{})}
+	close(d.release)
+	a := wiredFircAppWith(t, fircpkg.StateReady, d)
+	if err := a.settingsStore.Update(func(s *storage.Settings) error {
+		s.SingboxRouter.RoutingEngine = "firc"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wireTestMigration(t, a, &fakeMigrationSteps{}, nil)
+	logSvc := logging.NewService(logOn{})
+	t.Cleanup(logSvc.Stop)
+	a.bootLog = logging.NewScopedLogger(logSvc, "system", "boot")
+	sw := &fakeStartupSweep{err: errors.New("iptables: занято")}
+	a.fircSweep = sw.sweep
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.startFircInBackground(ctx)
+	testutil.WaitFor(t, func() bool { return d.startCount() == 1 }, "сверка после сбоя уборки")
+	got, _ := logSvc.GetLogs(logging.BucketApp, "", "", "", time.Time{}, 10, 0)
+	if !strings.Contains(fmt.Sprintf("%+v", got), "iptables: занято") {
+		t.Fatalf("сбоя уборки нет в журнале: %+v", got)
 	}
 }

@@ -92,6 +92,9 @@ echo ""
 echo "=============================================="
 echo "  awg-manager has been removed."
 echo ""
+# Строки о пакете firc (остаётся установленным) пишет awg-manager --cleanup
+# вместе с уборкой прежнего рантайма; файла нет — пакета firc нет.
+[ -f /tmp/awg-manager-firc.note ] && cat /tmp/awg-manager-firc.note; rm -f /tmp/awg-manager-firc.note
 echo "  Settings and data preserved at:"
 echo "    /opt/etc/awg-manager"
 echo ""
