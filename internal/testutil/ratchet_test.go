@@ -275,7 +275,6 @@ var sleepBaseline = map[string]int{
 	"internal/deviceproxy":               1,
 	"internal/dnscheck":                  1,
 	"internal/downloader":                1,
-	"internal/firc":                      14,
 	"internal/fpclient":                  1,
 	"internal/managed":                   1,
 	"internal/mcp":                       1,

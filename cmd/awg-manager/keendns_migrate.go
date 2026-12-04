@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/hoaxisr/awg-manager/internal/firc"
 	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/exec"
@@ -144,5 +143,23 @@ func teardownLegacyKeenDNS(ctx context.Context) error {
 	_ = run("/opt/sbin/ip", "-4", "route", "flush", "table", "101")
 	_ = run("/opt/sbin/ipset", "destroy", "AWGM-SB-CLOUD-TMP")
 	_ = run("/opt/sbin/ipset", "destroy", "AWGM-SB-CLOUD")
-	return errors.Join(firc.TeardownLegacyKeenDNS(ctx))
+	// Прежний KeenDNS в AWGM Route: цепочка группы c100d001, затем её наборы —
+	// занятый правилом набор ipset уничтожить не даст.
+	var errs []error
+	const chain = "FEXT_c100d001"
+	if run("/opt/sbin/iptables", "-w", "-t", "mangle", "-S", chain) == nil {
+		if err := run("/opt/sbin/iptables", "-w", "-t", "mangle", "-F", chain); err != nil {
+			errs = append(errs, err)
+		}
+		_ = run("/opt/sbin/iptables", "-w", "-t", "mangle", "-X", chain)
+	}
+	for _, set := range []string{"FEXT_CLOUD_TMP", "FEXT_CLOUD"} {
+		if run("/opt/sbin/ipset", "list", "-n", set) != nil {
+			continue
+		}
+		if err := run("/opt/sbin/ipset", "destroy", set); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
