@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,7 @@ type cleanupFircd struct {
 	running   bool
 	autostart bool
 	calls     []string
+	fail      map[string]error // сбой метода по имени: Stop, Start, SetAutostart
 }
 
 func (d *cleanupFircd) rec(name string) {
@@ -39,6 +41,10 @@ func (d *cleanupFircd) Start(context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.rec("Start")
+	// Как настоящий: при сбое метка, если была, возвращается — состояние то же.
+	if err := d.fail["Start"]; err != nil {
+		return err
+	}
 	d.running, d.autostart = true, true
 	return nil
 }
@@ -46,6 +52,9 @@ func (d *cleanupFircd) Stop(context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.rec("Stop")
+	if err := d.fail["Stop"]; err != nil {
+		return err
+	}
 	d.running = false
 	return nil
 }
@@ -57,6 +66,9 @@ func (d *cleanupFircd) Running(context.Context) bool {
 func (d *cleanupFircd) SetAutostart(on bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if err := d.fail["SetAutostart"]; err != nil {
+		return err
+	}
 	d.autostart = on
 	return nil
 }
@@ -254,22 +266,143 @@ func TestRemovalNote(t *testing.T) {
 		"  Remove it:  opkg remove firc",
 	}
 	start := "  Start it:   rm /opt/etc/firc/disabled && /opt/etc/init.d/S99firc start"
+	stopped := []string{
+		"  firc (AWGM Route) is left installed, stopped.",
+		"  Remove it:  opkg remove firc",
+	}
+	startStopped := "  Start it:   /opt/etc/init.d/S99firc start"
 	for _, tc := range []struct {
-		name                          string
-		installed, disabled, webAgain bool
-		want                          []string
+		name                        string
+		disabled, stopped, webAgain bool
+		want                        []string
 	}{
-		{"running", true, false, false, running},
-		{"running+web", true, false, true, append(slices.Clone(running), web)},
-		{"disabled", true, true, false, append(slices.Clone(disabled), start)},
-		{"disabled+web", true, true, true, append(slices.Clone(disabled), web, start)},
-		{"no-package", false, false, true, nil},
-		{"no-package-disabled", false, true, false, nil},
+		{"running", false, false, false, running},
+		{"running+web", false, false, true, append(slices.Clone(running), web)},
+		{"disabled", true, false, false, append(slices.Clone(disabled), start)},
+		{"disabled+web", true, false, true, append(slices.Clone(disabled), web, start)},
+		{"stopped", false, true, false, append(slices.Clone(stopped), startStopped)},
+		{"stopped+web", false, true, true, append(slices.Clone(stopped), web, startStopped)},
+		{"disabled-wins-over-stopped", true, true, false, append(slices.Clone(disabled), start)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := fircRemovalNote(tc.installed, tc.disabled, tc.webAgain, 1234); !slices.Equal(got, tc.want) {
+			if got := fircRemovalNote(tc.disabled, tc.stopped, tc.webAgain, 1234); !slices.Equal(got, tc.want) {
 				t.Errorf("got %q\nwant %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Сбои при включении веб-интерфейса обратно.
+func TestCleanup_ReenableWebUIFailures(t *testing.T) {
+	web := "  Its web interface is enabled again on port 999."
+	offByPanel := func(t *testing.T, c fircCleanup) bool {
+		t.Helper()
+		s, err := c.settings.Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.FircWebUIOffByPanel
+	}
+	webOn := func(t *testing.T, c fircCleanup) bool {
+		t.Helper()
+		en, _, err := fircpkg.WebUIEnabled(filepath.Join(c.root, fircConfPath))
+		return err == nil && en
+	}
+
+	// Остановить не вышло — работающий демон перепишет firc.conf: правки нет.
+	t.Run("stop-failed", func(t *testing.T) {
+		c, d := cleanupEnv(t, cleanupCase{installed: true, running: true, offByPanel: true})
+		d.fail = map[string]error{"Stop": errors.New("stop")}
+		if err := c.do(context.Background()); err == nil {
+			t.Error("сбой Stop не вернулся")
+		}
+		if !slices.Equal(d.calls, []string{"Stop:web-off"}) {
+			t.Errorf("демон %v", d.calls)
+		}
+		if webOn(t, c) || !offByPanel(t, c) {
+			t.Error("firc.conf исправлен или отметка снята при живом демоне")
+		}
+		note := readNote(t, c.note)
+		if slices.Contains(note, web) || note[0] != "  firc (AWGM Route) is left installed and keeps routing." {
+			t.Errorf("строки %q", note)
+		}
+	})
+
+	// Выключенный демон, запуск после правки упал: метка на месте.
+	t.Run("start-failed-disabled", func(t *testing.T) {
+		c, d := cleanupEnv(t, cleanupCase{installed: true, running: true, disabled: true, offByPanel: true})
+		d.fail = map[string]error{"Start": errors.New("start")}
+		if err := c.do(context.Background()); err == nil {
+			t.Error("сбой Start не вернулся")
+		}
+		if d.Autostart() {
+			t.Error("метка «выключено» снята")
+		}
+		if note := readNote(t, c.note); note[0] != "  firc (AWGM Route) is left installed, disabled." {
+			t.Errorf("строки %q", note)
+		}
+	})
+
+	// Правка firc.conf упала: работавший демон всё равно запускается, отметка
+	// остаётся, строки о веб-интерфейсе нет.
+	t.Run("edit-failed", func(t *testing.T) {
+		c, d := cleanupEnv(t, cleanupCase{installed: true, running: true, offByPanel: true})
+		if err := os.WriteFile(filepath.Join(c.root, fircConfPath), []byte("app: [\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.do(context.Background()); err == nil {
+			t.Error("сбой правки не вернулся")
+		}
+		if !slices.Equal(d.calls, []string{"Stop:conf-err", "Start:conf-err"}) {
+			t.Errorf("демон %v", d.calls)
+		}
+		if !offByPanel(t, c) {
+			t.Error("отметка снята без правки")
+		}
+		if note := readNote(t, c.note); slices.Contains(note, web) {
+			t.Errorf("строка о веб-интерфейсе без правки: %q", note)
+		}
+	})
+}
+
+// firc.conf исправлен, а settings.json не записан: это ошибка, но строка о
+// веб-интерфейсе печатается — он включён.
+func TestCleanup_SettingsWriteFailedStillReportsWeb(t *testing.T) {
+	c, _ := cleanupEnv(t, cleanupCase{installed: true, offByPanel: true})
+	dir := t.TempDir()
+	c.settings = storage.NewSettingsStore(dir)
+	if err := c.settings.Update(func(s *storage.Settings) error {
+		s.FircWebUIOffByPanel = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := c.do(context.Background()); err == nil {
+		t.Error("сбой записи settings.json не вернулся")
+	}
+	if note := readNote(t, c.note); !slices.Contains(note, "  Its web interface is enabled again on port 999.") {
+		t.Errorf("строки о веб-интерфейсе нет: %q", note)
+	}
+}
+
+// Работавший демон после правки не поднялся: рамка не обещает маршрутизацию.
+func TestCleanup_StartFailedNoteSaysStopped(t *testing.T) {
+	c, d := cleanupEnv(t, cleanupCase{installed: true, running: true, offByPanel: true})
+	d.fail = map[string]error{"Start": errors.New("start")}
+	if err := c.do(context.Background()); err == nil {
+		t.Error("сбой Start не вернулся")
+	}
+	want := []string{
+		"  firc (AWGM Route) is left installed, stopped.",
+		"  Remove it:  opkg remove firc",
+		"  Its web interface is enabled again on port 999.",
+		"  Start it:   /opt/etc/init.d/S99firc start",
+	}
+	if got := readNote(t, c.note); !slices.Equal(got, want) {
+		t.Errorf("строки %q", got)
 	}
 }

@@ -377,7 +377,7 @@ func (c fircCleanup) do(ctx context.Context) error {
 	}
 	conf := filepath.Join(c.root, fircConfPath)
 	disabled := !c.daemon.Autostart()
-	webAgain, err := c.reenableWebUI(ctx, conf, disabled)
+	webAgain, stopped, err := c.reenableWebUI(ctx, conf, disabled)
 	errs = append(errs, err)
 	port := 0
 	if webAgain {
@@ -386,7 +386,7 @@ func (c fircCleanup) do(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	note := strings.Join(fircRemovalNote(true, disabled, webAgain, port), "\n") + "\n\n"
+	note := strings.Join(fircRemovalNote(disabled, stopped, webAgain, port), "\n") + "\n\n"
 	errs = append(errs, os.WriteFile(c.note, []byte(note), 0o644))
 	return errors.Join(errs...)
 }
@@ -394,51 +394,57 @@ func (c fircCleanup) do(ctx context.Context) error {
 // reenableWebUI включает веб-интерфейс firc, если его выключила панель, и
 // снимает отметку. Демон переписывает firc.conf сам, поэтому правка идёт при
 // остановленном; работавший запускается и при сбое правки. Start снимает
-// метку «выключено» — у выключенного она возвращается.
-func (c fircCleanup) reenableWebUI(ctx context.Context, conf string, disabled bool) (bool, error) {
+// метку «выключено» — у выключенного она возвращается. webAgain — firc.conf
+// исправлен (сбой записи отметки — только ошибка); stopped — работавший демон
+// после запуска не работает.
+func (c fircCleanup) reenableWebUI(ctx context.Context, conf string, disabled bool) (webAgain, stopped bool, err error) {
 	s, err := c.settings.Get()
 	if err != nil || !s.FircWebUIOffByPanel {
-		return false, err
+		return false, false, err
 	}
 	running := c.daemon.Running(ctx)
 	if running {
 		if err := c.daemon.Stop(ctx); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	err = fircpkg.SetWebUIEnabled(conf, true)
 	if err == nil {
+		webAgain = true
 		err = c.settings.Update(func(s *storage.Settings) error {
 			s.FircWebUIOffByPanel = false
 			return nil
 		})
 	}
-	done := err == nil
 	if running {
 		err = errors.Join(err, c.daemon.Start(ctx))
 		if disabled {
 			err = errors.Join(err, c.daemon.SetAutostart(false))
 		}
+		stopped = !c.daemon.Running(ctx)
 	}
-	return done, err
+	return webAgain, stopped, err
 }
 
-// fircRemovalNote — строки о пакете firc для рамки prerm (спека п. 8);
-// без пакета — ни одной.
-func fircRemovalNote(installed, disabled, webAgain bool, port int) []string {
-	if !installed {
-		return nil
+// fircRemovalNote — строки об установленном пакете firc для рамки prerm
+// (спека п. 8). disabled — есть метка «выключено» (важнее stopped); stopped —
+// демон после перезапуска не поднялся.
+func fircRemovalNote(disabled, stopped, webAgain bool, port int) []string {
+	head, start := "  firc (AWGM Route) is left installed and keeps routing.", ""
+	switch {
+	case disabled:
+		head = "  firc (AWGM Route) is left installed, disabled."
+		start = "  Start it:   rm /opt/etc/firc/disabled && /opt/etc/init.d/S99firc start"
+	case stopped:
+		head = "  firc (AWGM Route) is left installed, stopped."
+		start = "  Start it:   /opt/etc/init.d/S99firc start"
 	}
-	lines := []string{"  firc (AWGM Route) is left installed and keeps routing."}
-	if disabled {
-		lines[0] = "  firc (AWGM Route) is left installed, disabled."
-	}
-	lines = append(lines, "  Remove it:  opkg remove firc")
+	lines := []string{head, "  Remove it:  opkg remove firc"}
 	if webAgain {
 		lines = append(lines, fmt.Sprintf("  Its web interface is enabled again on port %d.", port))
 	}
-	if disabled {
-		lines = append(lines, "  Start it:   rm /opt/etc/firc/disabled && /opt/etc/init.d/S99firc start")
+	if start != "" {
+		lines = append(lines, start)
 	}
 	return lines
 }
