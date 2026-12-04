@@ -16,10 +16,9 @@ import (
 type EgressKind string
 
 const (
-	EgressKindDirect         EgressKind = "direct"
-	EgressKindInterface      EgressKind = "interface"
-	EgressKindSocks          EgressKind = "socks"
-	EgressKindRouterOutbound EgressKind = "router_outbound"
+	EgressKindDirect    EgressKind = "direct"
+	EgressKindInterface EgressKind = "interface"
+	EgressKindSocks     EgressKind = "socks"
 )
 
 const (
@@ -171,8 +170,8 @@ func (a *Adapter) checkKernelLinkUp(ifaceName string) (up bool, checked bool) {
 
 // FircRouterRetired — почему выход «по правилам роутера» недоступен: пакет
 // firc не маршрутизирует трафик серверов панели (выход серверов через правила
-// AWGM Route снят вместе с прежним рантаймом). Выбрать его нельзя; сервер с
-// сохранённым выходом видит его недоступным с этой причиной.
+// AWGM Route снят вместе с прежним рантаймом). Выбрать его нельзя; сохранённый
+// у VLESS режим router панель читает как direct.
 const FircRouterRetired = "Выход по правилам AWGM Route больше не поддерживается"
 
 // IsFircRouterEgress — снятый выход «по правилам роутера» (id мастера или режим VLESS).
@@ -286,31 +285,8 @@ func (a *Adapter) ListOptionsForServerWithCurrent(ctx context.Context, serverKin
 		Generation:        gen,
 	})
 
-	// 2. Снятый выход «по правилам роутера» — только у сервера, где он сохранён.
-	if serverKind != "tgwebproxy" && (currentSet["firc:router"] || currentSet["router"]) {
-		fircDegraded := fmt.Sprintf("Текущий выход недоступен — выберите другой (%s)", FircRouterRetired)
-		options = append(options, EgressOption{
-			ID:                "firc:router",
-			Name:              "По правилам роутера",
-			Iface:             "router",
-			Kind:              EgressKindRouterOutbound,
-			Owner:             "firc",
-			SupportedServices: []string{"xray"},
-			State:             EgressStateUnavailable,
-			UnavailableReason: fircDegraded,
-			Current:           true,
-			Available:         false,
-			DegradedMsg:       fircDegraded,
-			SupportsTCP:       true,
-			SupportsUDP:       true,
-			Generation:        gen,
-		})
-	}
-
 	seenIDs := map[string]bool{
-		"direct":      true,
-		"firc:router": true,
-		"router":      true,
+		"direct": true,
 	}
 	seenIfaces := make(map[string]bool)
 
@@ -444,19 +420,13 @@ func (a *Adapter) ListOptionsForServerWithCurrent(ctx context.Context, serverKin
 		})
 	}
 
-	// Sort deterministically: direct first, router_outbound second, then by Name, tie-breaking by ID
+	// Sort deterministically: direct first, then by Name, tie-breaking by ID
 	sort.SliceStable(options, func(i, j int) bool {
 		if options[i].Kind != options[j].Kind {
 			if options[i].Kind == EgressKindDirect {
 				return true
 			}
 			if options[j].Kind == EgressKindDirect {
-				return false
-			}
-			if options[i].Kind == EgressKindRouterOutbound {
-				return true
-			}
-			if options[j].Kind == EgressKindRouterOutbound {
 				return false
 			}
 		}

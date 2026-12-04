@@ -8965,7 +8965,7 @@ definitions:
         description: network device name (e.g. "nwg1")
         type: string
       outbound_mode:
-        description: '"direct", "socks", "interface", "router"'
+        description: '"direct", "socks", "interface"'
         type: string
       outbound_socks_port:
         description: Forwarding port (e.g. 1099 for local SOCKS5 policy routing, 0

@@ -645,7 +645,6 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 	prev := c.getCurrentTopology()
 	if candidateXray != nil {
 		desired.XrayOutboundMode = candidateXray.OutboundMode
-		desired.FircServerRouting = candidateXray.Enabled && candidateXray.OutboundMode == "router"
 	}
 	if err := validateTopologyAndChains(desired, candidateXray, candidateTg); err != nil {
 		return err
@@ -1066,7 +1065,6 @@ func (c *Coordinator) topologyForXrayConfig(cfg vlessserver.Config) IngressTopol
 
 	desired.XrayEnabled = cfg.Enabled
 	desired.XrayOutboundMode = cfg.OutboundMode
-	desired.FircServerRouting = cfg.Enabled && cfg.OutboundMode == "router"
 	if cfg.ListenAddress != "" {
 		desired.XrayAddress = cfg.ListenAddress
 	} else if desired.XrayAddress == "" {
@@ -1604,7 +1602,6 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 
 			desiredTopo.XrayEnabled = candXray.Enabled
 			desiredTopo.XrayOutboundMode = candXray.OutboundMode
-			desiredTopo.FircServerRouting = candXray.Enabled && candXray.OutboundMode == "router"
 			desiredTopo.XrayAddress = candXray.ListenAddress
 			desiredTopo.XrayPort = candXray.ListenPort
 			desiredTopo.XrayPathPrefix = cdndispatcher.NormalizePathPrefix(candXray.Path)

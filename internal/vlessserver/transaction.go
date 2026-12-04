@@ -306,26 +306,17 @@ func (s *Service) commitPreparedLocked(txID string) error {
 		return origErr
 	}
 
-	prevMode := s.config.OutboundMode
-	prevOverride := s.fircRoutingOverride
 	s.config = manifest.CandidateConfig
-	if s.config.OutboundMode == "router" {
-		s.fircRoutingOverride = true
-	} else if s.config.OutboundMode != "" && prevMode == "router" {
-		s.fircRoutingOverride = false
-	}
 
 	manifest.State = TxStateActiveReplaced
 	_ = writeManifest(txPath, &manifest)
 
 	if err := s.saveConfig(); err != nil {
 		s.config = manifest.OldConfig
-		s.fircRoutingOverride = prevOverride
 		return rollbackAndJoin(fmt.Errorf("write candidate settings: %w", err))
 	}
 
 	if err := s.syncDaemonLocked(); err != nil {
-		s.fircRoutingOverride = prevOverride
 		return rollbackAndJoin(fmt.Errorf("apply to awgm-xhttpd daemon: %w", err))
 	}
 
@@ -472,9 +463,6 @@ func (s *Service) rollbackLocked(txID string, manifest *SnapshotManifest) error 
 	}
 
 	s.config = manifest.OldConfig
-	if manifest.CandidateConfig.OutboundMode != manifest.OldConfig.OutboundMode {
-		s.fircRoutingOverride = (manifest.OldConfig.OutboundMode == "router")
-	}
 
 	if s.secrets != nil {
 		_ = s.secrets.RollbackTx(context.Background(), txID)

@@ -253,8 +253,7 @@
 		allEgressOptions.filter(
 			(opt) =>
 				(opt.kind === 'interface' || !opt.kind) &&
-				opt.id !== 'direct' &&
-				opt.id !== 'firc:router'
+				opt.id !== 'direct'
 		)
 	);
 
@@ -263,19 +262,12 @@
 			(opt) =>
 				(opt.kind === 'interface' || !opt.kind) &&
 				opt.id !== 'direct' &&
-				opt.id !== 'firc:router' &&
 				(!opt.supported_services || opt.supported_services.includes('tgwebproxy'))
 		)
 	);
 
-	// router — сохранённый выход «по правилам AWGM Route»: снят, карточки у него нет,
-	// причину называет проверка черновика.
-	let xrayEgressCategory = $derived<'direct' | 'router' | 'tunnel'>(
-		draft.upstreamDevice === 'direct'
-			? 'direct'
-			: draft.upstreamDevice === 'firc:router'
-				? 'router'
-				: 'tunnel'
+	let xrayEgressCategory = $derived<'direct' | 'tunnel'>(
+		draft.upstreamDevice === 'direct' ? 'direct' : 'tunnel'
 	);
 
 	let tgEgressCategory = $derived<'direct' | 'tunnel'>(
@@ -934,7 +926,6 @@
 	function resolveRealityEgress(): { outbound_mode: string; outbound_interface?: string } {
 		const u = (draft.upstreamDevice || '').trim();
 		if (!u || u === 'direct') return { outbound_mode: 'direct' };
-		if (u === 'firc:router' || u === 'router') return { outbound_mode: 'router' };
 		return { outbound_mode: 'interface', outbound_interface: u };
 	}
 

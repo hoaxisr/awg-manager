@@ -31,7 +31,6 @@ type Service struct {
 	lastRuntimeErr      string
 	secrets             SecretStore
 	orch                *orchestrator.Orchestrator
-	fircRoutingOverride bool
 	daemon              *xhttpserver.Server
 	configRev           uint64
 	saveSettingsHook    func(path string, data []byte) error
@@ -212,7 +211,6 @@ func buildXHTTPServerConfig(cfg Config) xhttpserver.Config {
 			Mode:                     mode,
 			InterfaceName:            strings.TrimSpace(cfg.OutboundInterface),
 			SocksAddr:                fmt.Sprintf("127.0.0.1:%d", socksPort),
-			DNSProxyAddr:             "127.0.0.1:3553",
 			DomainStrategy:           strings.TrimSpace(cfg.DomainStrategy),
 			AllowPrivateDestinations: cfg.AllowLAN,
 		},
@@ -237,9 +235,6 @@ func (s *Service) syncDaemonLocked() error {
 		return err
 	}
 	xCfg := buildXHTTPServerConfig(s.config)
-	if s.fircRoutingOverride {
-		xCfg.Egress.Mode = "router"
-	}
 	if p := s.realityUpstreamPathLocked(); p != "" {
 		xCfg.PathPrefixes = append(xCfg.PathPrefixes, p)
 	}
@@ -421,7 +416,11 @@ func (s *Service) loadConfig() {
 			s.config.OutboundMode = "direct"
 		}
 	}
-	s.fircRoutingOverride = s.config.OutboundMode == "router"
+	// Выход «router» (через правила AWGM Route) снят вместе с прежним рантаймом:
+	// сохранённый работает как direct и так записывается при следующем сохранении.
+	if s.config.OutboundMode == "router" {
+		s.config.OutboundMode = "direct"
+	}
 	if s.config.Clients == nil {
 		s.config.Clients = []Client{}
 	}
@@ -496,8 +495,12 @@ func (s *Service) UpdateConfig(cfg Config) error {
 	}
 	if cfg.OutboundMode != "" {
 		s.config.OutboundMode = strings.TrimSpace(cfg.OutboundMode)
+		// Снятый выход «router» старые клиенты ещё присылают — это direct, не ошибка.
+		if s.config.OutboundMode == "router" || s.config.OutboundMode == "firc:router" {
+			s.config.OutboundMode = "direct"
+		}
 		switch s.config.OutboundMode {
-		case "direct", "router":
+		case "direct":
 			s.config.OutboundInterface = ""
 			s.config.OutboundSocksPort = 0
 		case "socks":
@@ -558,7 +561,6 @@ func (s *Service) UpdateConfig(cfg Config) error {
 		return err
 	}
 	s.configRev++
-	s.fircRoutingOverride = s.config.OutboundMode == "router"
 
 	var err error
 	if s.config.Enabled {
@@ -995,7 +997,6 @@ func (s *Service) FactoryReset(ctx context.Context) error {
 	s.realityNetCache = nil
 	s.realityNetCachedAt = time.Time{}
 	s.lastRuntimeErr = ""
-	s.fircRoutingOverride = false
 	s.recoveryRequired = false
 	s.recoveryReason = ""
 	s.recoveryFingerprint = ""

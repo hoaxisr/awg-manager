@@ -74,7 +74,7 @@
 	async function saveSettings() {
 		saveConfigLoading = true;
 		try {
-			if (editConfig.outbound_mode === 'direct' || editConfig.outbound_mode === 'router') {
+			if (editConfig.outbound_mode === 'direct') {
 				editConfig.outbound_interface = '';
 				editConfig.outbound_socks_port = 0;
 			} else if (editConfig.outbound_mode === 'socks') {

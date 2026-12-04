@@ -1550,7 +1550,7 @@ func TestWizardAcceptance_PreserveExistingCredentialsAndCustomTransport(t *testi
 }
 
 func TestWizardAcceptance_FircFailClosedReadiness(t *testing.T) {
-	svc, _, xray, _, _, _ := setupAcceptanceCoordinatorAndWizard(t)
+	svc, _, _, _, _, _ := setupAcceptanceCoordinatorAndWizard(t)
 	ctx := context.Background()
 
 	// Выход по правилам AWGM Route снят: мастер его не пропускает.
@@ -1562,24 +1562,6 @@ func TestWizardAcceptance_FircFailClosedReadiness(t *testing.T) {
 	})
 	if pre.CanProceed {
 		t.Fatalf("expected Preflight to block firc:router")
-	}
-
-	xray.cfg = vlessserver.Config{
-		Enabled:      true,
-		ListenPort:   9008,
-		PublicDomain: "cdn.example.test",
-		Path:         "/cdn-bridge",
-		OutboundMode: "router",
-		Clients:      []vlessserver.Client{{ID: "11111111-2222-4333-8444-555555555555", Enabled: true}},
-	}
-	xray.st = vlessserver.Status{Installed: true, Configured: true, Running: true}
-
-	report, err := svc.Verify(ctx, "xray")
-	if err != nil {
-		t.Fatalf("Verify failed: %v", err)
-	}
-	if report.OverallStatus != CheckStatusBlocked {
-		t.Fatalf("expected Verify OverallStatus=blocked for the retired firc:router egress, got %s", report.OverallStatus)
 	}
 }
 

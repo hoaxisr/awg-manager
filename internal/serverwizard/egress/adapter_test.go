@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"strings"
 	"testing"
 	"time"
 
@@ -57,11 +56,6 @@ func TestAdapter_ListOptions(t *testing.T) {
 		if o.ID == "firc:router" {
 			t.Errorf("retired firc:router must not be offered: %+v", o)
 		}
-	}
-	// A server with the saved router egress sees it unavailable, with the reason.
-	cur := adapter.ListOptionsForServerWithCurrent(ctx, "xray", "router")
-	if len(cur) < 2 || cur[1].ID != "firc:router" || cur[1].Available || !cur[1].Current || !strings.Contains(cur[1].UnavailableReason, FircRouterRetired) {
-		t.Errorf("expected current firc:router unavailable with reason, got %+v", cur)
 	}
 
 	// Never offer mihomo:1099 in ListOptions

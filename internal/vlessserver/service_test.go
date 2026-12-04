@@ -661,3 +661,63 @@ func TestService_FactoryReset(t *testing.T) {
 		t.Fatalf("expected realityFirewall(0, false) call, got %+v", fwCalls)
 	}
 }
+
+// Выход «router» (через правила AWGM Route) снят вместе с прежним рантаймом:
+// сохранённый и присланный router работают как direct и так же записываются.
+func TestService_RouterOutboundModeBecomesDirect(t *testing.T) {
+	dataDir := t.TempDir()
+	xrayDir := filepath.Join(dataDir, "xray")
+	if err := os.MkdirAll(xrayDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"enabled":true,"listen_address":"127.0.0.1","listen_port":9008,"path":"/cdn-bridge",` +
+		`"outbound_mode":"router","clients":[{"id":"11111111-2222-3333-4444-555555555555","remark":"a","enabled":true}]}`
+	if err := os.WriteFile(filepath.Join(xrayDir, "xray-server-settings.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := New(dataDir, nil)
+	var modes []string
+	svc.mu.Lock()
+	svc.testRuntimeHook = func(c xhttpserver.Config) error {
+		modes = append(modes, c.Egress.Mode)
+		return nil
+	}
+	svc.mu.Unlock()
+
+	if err := svc.StartConfigured(); err != nil {
+		t.Fatalf("StartConfigured: %v", err)
+	}
+	if len(modes) != 1 || modes[0] != "direct" {
+		t.Fatalf("xhttpd egress modes = %v, want [direct]", modes)
+	}
+	if got := svc.GetConfig().OutboundMode; got != "direct" {
+		t.Fatalf("loaded OutboundMode = %q, want direct", got)
+	}
+
+	for _, m := range []string{"router", "firc:router"} {
+		cfg := svc.GetConfig()
+		cfg.OutboundMode = m
+		if err := svc.UpdateConfig(cfg); err != nil {
+			t.Fatalf("UpdateConfig(%s): %v", m, err)
+		}
+		if got := svc.GetConfig().OutboundMode; got != "direct" {
+			t.Fatalf("UpdateConfig(%s): OutboundMode = %q, want direct", m, got)
+		}
+		if last := modes[len(modes)-1]; last != "direct" {
+			t.Fatalf("UpdateConfig(%s): xhttpd egress mode = %q, want direct", m, last)
+		}
+	}
+
+	data, err := os.ReadFile(filepath.Join(xrayDir, "xray-server-settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved Config
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.OutboundMode != "direct" {
+		t.Fatalf("saved OutboundMode = %q, want direct", saved.OutboundMode)
+	}
+}

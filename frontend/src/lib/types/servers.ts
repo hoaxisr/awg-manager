@@ -294,7 +294,7 @@ export interface XrayConfig {
 	mode: string;
 	uplink_method: string;
 	xmux_max_connections: number;
-	outbound_mode?: 'direct' | 'router' | 'interface' | 'outbound' | 'socks' | string;
+	outbound_mode?: 'direct' | 'interface' | 'outbound' | 'socks' | string;
 	outbound_interface?: string;
 	outbound_socks_port: number;
 	allow_lan?: boolean;

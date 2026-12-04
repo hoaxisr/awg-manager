@@ -631,20 +631,6 @@ func (s *WizardService) verifyXrayEgress(ctx context.Context, mode, iface string
 		})
 		return
 	}
-	// Сохранённый выход «по правилам роутера» снят и не проверяется.
-	if egress.IsFircRouterEgress(mode) {
-		*checks = append(*checks, VerificationCheck{
-			ID:          "xray_egress",
-			Service:     "egress",
-			Title:       "Маршрут выхода трафика VLESS",
-			Status:      CheckStatusBlocked,
-			Category:    VerifyCategoryEgress,
-			Message:     egress.FircRouterRetired,
-			Remediation: "Выберите прямой выход (WAN) или конкретный туннель.",
-		})
-		return
-	}
-
 	egressID := "direct"
 	if mode == "interface" && iface != "" {
 		egressID = iface

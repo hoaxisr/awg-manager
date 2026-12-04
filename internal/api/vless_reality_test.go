@@ -143,7 +143,8 @@ func TestRealityRoute_QuickSetupPreserveClientsAndOutboundMode(t *testing.T) {
 	reqBody, _ := json.Marshal(map[string]any{
 		"client_remark":             "AnotherClient",
 		"preserve_existing_clients": true,
-		"outbound_mode":             "router",
+		// Снятый выход «по правилам AWGM Route»: старые формы шлют его, ответ — direct, не 400.
+		"outbound_mode":             "firc:router",
 		"reality": map[string]any{
 			"port":         port,
 			"transport":    "tcp",
@@ -175,8 +176,8 @@ func TestRealityRoute_QuickSetupPreserveClientsAndOutboundMode(t *testing.T) {
 	if !cfg.Clients[0].Enabled {
 		t.Fatal("expected existing client to be enabled")
 	}
-	if cfg.OutboundMode != "router" {
-		t.Fatalf("expected outbound_mode=router, got %q", cfg.OutboundMode)
+	if cfg.OutboundMode != "direct" {
+		t.Fatalf("expected outbound_mode=direct, got %q", cfg.OutboundMode)
 	}
 	if !respEnv.Data.State.Runtime.Running || respEnv.Data.Links == nil {
 		t.Fatalf("expected running reality with generated links, got %+v", respEnv.Data)

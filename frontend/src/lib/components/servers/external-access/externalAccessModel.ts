@@ -806,9 +806,7 @@ export function createInitialWizardDraft(
 
 	let upstreamDevice = 'direct';
 	let legacyXrayEgress = false;
-	if (vlessOutMode === 'router' || vlessOutMode === 'firc:router') {
-		upstreamDevice = 'firc:router';
-	} else if (vlessOutMode === 'interface' && xCfg?.outbound_interface) {
+	if (vlessOutMode === 'interface' && xCfg?.outbound_interface) {
 		upstreamDevice = xCfg.outbound_interface;
 	} else if (isLegacySocksEgress(vlessOutMode, xCfg?.outbound_socks_port)) {
 		upstreamDevice = `mihomo:${xCfg?.outbound_socks_port || 1099}`;
@@ -939,8 +937,6 @@ export function isDraftEgressValid(
 		}
 		const found = egressOptions.find((o) => o.id === id || o.iface === id);
 		if (found && !found.available) {
-			// У правил роутера туннеля нет: причину называет сервер.
-			if (id === 'firc:router' && found.unavailable_reason) return found.unavailable_reason;
 			return m.servers_ext_model_egress_unavailable({ service: serviceLabel, name: found.name });
 		}
 		return undefined;
@@ -966,12 +962,6 @@ export function isDraftEgressValid(
 			return {
 				valid: false,
 				reason: m.servers_ext_model_egress_legacy_tg(),
-			};
-		}
-		if (dev === 'firc:router') {
-			return {
-				valid: false,
-				reason: m.servers_ext_model_egress_tg_iface_only(),
 			};
 		}
 		const unavail = checkOptionAvailability(dev, 'Telegram');

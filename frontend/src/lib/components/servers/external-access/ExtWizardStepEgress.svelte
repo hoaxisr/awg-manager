@@ -13,7 +13,7 @@
 		egressValidation: ReturnType<typeof isDraftEgressValid>;
 		currentXrayEgressOption: EgressOption | undefined;
 		currentTgEgressOption: EgressOption | undefined;
-		xrayEgressCategory: 'direct' | 'router' | 'tunnel';
+		xrayEgressCategory: 'direct' | 'tunnel';
 		tgEgressCategory: 'direct' | 'tunnel';
 		xrayTunnelOptions: EgressOption[];
 		tgTunnelOptions: EgressOption[];

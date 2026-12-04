@@ -292,7 +292,7 @@ export function egressEntriesFrom(options: EgressOption[], currentUpstream?: str
 	const seen = new Set<string>();
 	const list: EgressEntry[] = [];
 	for (const opt of options) {
-		if (opt.kind === 'socks' || opt.id === 'firc:router') continue;
+		if (opt.kind === 'socks') continue;
 		const val = resolveEgressIface(opt);
 		if (!val || seen.has(val)) continue;
 		seen.add(val);

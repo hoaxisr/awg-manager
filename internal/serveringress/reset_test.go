@@ -64,7 +64,7 @@ func TestCoordinator_ResetVless_KeepsActiveTelegramAndDispatcherRoutes(t *testin
 				Enabled:      true,
 				PublicDomain: "vless.example.keenetic.pro,shared.example.keenetic.pro",
 				OriginHost:   "origin-v.example.keenetic.pro",
-				OutboundMode: "router",
+				OutboundMode: "direct",
 			},
 		},
 	}

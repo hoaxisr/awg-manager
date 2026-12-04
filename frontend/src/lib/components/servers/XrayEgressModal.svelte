@@ -29,8 +29,7 @@
 		onsaved,
 	}: Props = $props();
 
-	// router — сохранённый выход «по правилам AWGM Route»: снят, выбрать его нельзя.
-	let egressMode = $state<'direct' | 'router' | 'interface' | 'socks'>('direct');
+	let egressMode = $state<'direct' | 'interface' | 'socks'>('direct');
 	let egressInterface = $state('');
 	let egressSocksPort = $state(1099);
 	let egressAllowLan = $state(false);
@@ -58,10 +57,7 @@
 		const mode =
 			c.outbound_mode ||
 			(c.outbound_socks_port > 0 ? 'socks' : c.outbound_interface ? 'interface' : 'direct');
-		if (mode === 'router') {
-			egressMode = 'router';
-			egressInterface = '';
-		} else if (mode === 'socks') {
+		if (mode === 'socks') {
 			egressMode = 'socks';
 			egressSocksPort = c.outbound_socks_port > 0 ? c.outbound_socks_port : 1099;
 			egressInterface = '';
@@ -154,10 +150,6 @@
 			</button>
 		</div>
 
-		{#if egressMode === 'router'}
-			<div class="field-warn">{m.servers_xray_egress_router_retired()}</div>
-		{/if}
-
 		{#if egressMode === 'interface'}
 			<div class="egress-detail-box">
 				<label class="form-field">
@@ -216,7 +208,7 @@
 
 	{#snippet actions()}
 		<Button variant="secondary" onclick={() => (open = false)}>{m.common_cancel()}</Button>
-		<Button variant="primary" onclick={saveEgress} disabled={egressSaving || egressMode === 'router'}>
+		<Button variant="primary" onclick={saveEgress} disabled={egressSaving}>
 			{egressSaving ? m.common_saving() : m.common_save()}
 		</Button>
 	{/snippet}
