@@ -20,7 +20,7 @@ func parseNaive(input string) (*ParsedOutbound, error) {
 		return nil, fmt.Errorf("naive: parse: %w", err)
 	}
 	innerScheme := strings.ToLower(u.Scheme)
-	if innerScheme != "https" && innerScheme != "http" {
+	if innerScheme != "https" && innerScheme != "http" && innerScheme != "quic" {
 		return nil, fmt.Errorf("naive: unsupported inner scheme %q", innerScheme)
 	}
 	host := u.Hostname()
@@ -48,10 +48,17 @@ func parseNaive(input string) (*ParsedOutbound, error) {
 			"version": 2,
 		},
 	}
-	if innerScheme == "https" {
+	if innerScheme == "https" || innerScheme == "quic" {
+		sni := strings.TrimSpace(u.Query().Get("sni"))
+		if sni == "" {
+			sni = host
+		}
 		out["tls"] = map[string]any{
 			"enabled":     true,
-			"server_name": host,
+			"server_name": sni,
+		}
+		if innerScheme == "quic" {
+			out["quic"] = true
 		}
 	}
 	tag := u.Fragment

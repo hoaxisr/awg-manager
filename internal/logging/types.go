@@ -80,7 +80,7 @@ const (
 	SubStorage        = "storage"      // tunnel store + settings persistence
 	SubHTTP           = "http"         // HTTP server lifecycle and listener events
 	SubMonitoring     = "monitoring"   // matrix probe transitions (ok→fail / restore)
-	SubProxy          = "proxy"        // proxy runtime (proxyrt): WDTT/FreeTurn instances
+	SubProxy          = "proxy"        // proxy services
 	SubNDMSQuery      = "ndms-query"   // NDMS query layer (cache, lists)
 	SubNDMSEvents     = "ndms-events"  // NDMS hook events
 	SubNDMSMetrics    = "ndms-metrics" // NDMS metrics poller

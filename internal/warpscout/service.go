@@ -48,6 +48,8 @@ type CreateOptions struct {
 type SwapOptions struct {
 	Protocol string
 	AWG      AWGParams
+	// PeerPublicKey — новый ключ сервера (смена сервера ProtonVPN); "" — ключ прежний.
+	PeerPublicKey string
 }
 
 // TunnelKeyRef — облегчённая запись туннеля для проверки занятости ключей.
@@ -119,6 +121,8 @@ type Deps struct {
 	// SupportsKernelAWG31 сообщает, поддерживает ли kernel-модуль amneziawg
 	// флаги AWG 3.1 (RandomTrailers / DisableCookies, версия >= 3.1).
 	SupportsKernelAWG31 func() bool
+	// ProtonPinger — ICMP-задержка (мс, 0 — нет ответа) до IPv4-адресов через интерфейс.
+	ProtonPinger func(ctx context.Context, iface string, ips []string) (map[string]int, error)
 	// Now/Sleep — для тестов.
 	Now func() time.Time
 }
@@ -210,6 +214,8 @@ type State struct {
 	History              []SwapEvent         `json:"history"`
 	SupportsASC3         bool                `json:"supportsAsc3"`
 	SupportsKernelAWG31  bool                `json:"supportsKernelAwg31"`
+	Proton               *ProtonAccount      `json:"proton"`
+	ProtonUnreadable     bool                `json:"protonUnreadable,omitempty"`
 }
 
 // ApplyRequest — применить найденный эндпоинт.
@@ -232,6 +238,8 @@ type ApplyRequest struct {
 	// Cloudflare API (офлайн/импортированная учётка), если его ключ ещё не
 	// занят другим WARP-туннелем.
 	ReuseAccount bool `json:"reuseAccount,omitempty"`
+	// Provider — ProviderProton: Endpoint — сервер из списка ProtonVPN.
+	Provider string `json:"provider,omitempty"`
 }
 
 // ApplyResult — итог применения.
@@ -303,6 +311,7 @@ type Service struct {
 	// каждая свою копию, и локальный ключ разошёлся бы с ключом у Cloudflare.
 	acctMu       sync.Mutex
 	findJunkOpMu sync.Mutex // сериализует StartFindJunk и ApplyFindJunk (всегда снаружи mu)
+	protonMu     sync.Mutex // одна операция над записью Proton за раз, вместе с сетевой частью
 
 	mu                  sync.Mutex
 	scan                ScanStatus
@@ -404,8 +413,7 @@ func (s *Service) Engine() EngineInfo {
 func (s *Service) State() State {
 	cfg := s.d.Store.Config()
 	s.mu.Lock()
-	scan := s.scan
-	scan.Hits = append([]Hit{}, s.scan.Hits...)
+	scan := cloneScanStatus(s.scan)
 	findJunk := cloneFindJunkStatus(s.findJunk)
 	watch := make([]WatchStatus, 0, len(cfg.Profiles))
 	stats := make([]ProfileStats, 0, len(cfg.Profiles))
@@ -471,6 +479,8 @@ func (s *Service) State() State {
 		History:              s.d.Store.History(),
 		SupportsASC3:         s.supportsASC3(),
 		SupportsKernelAWG31:  s.supportsKernelAWG31(),
+		Proton:               s.d.Store.Proton(),
+		ProtonUnreadable:     s.d.Store.ProtonUnreadable(),
 	}
 }
 
@@ -1750,11 +1760,12 @@ func (s *Service) StartScan(req ScanRequest) error {
 		// Зависший процесс сканера иначе держал бы engineMu, а автопилот сидел бы
 		// в engine_busy до ручного «Стоп». Отсчёт идёт после выбора записи:
 		// регистрация слота при заблокированном API съела бы время скана.
-		ctx, cancelRun := context.WithTimeout(ctx, time.Duration(params.DeadlineMs)*time.Millisecond+scanKillGrace)
+		nested := outer != nil && outer.IsWarp
+		ctx, cancelRun := context.WithTimeout(ctx, time.Duration(params.DeadlineMs)*time.Millisecond+adaptiveBudget(req.Filters, nested)+scanKillGrace)
 		defer cancelRun()
 		lastPub := time.Time{}
 		if runErr == nil {
-			runErr = s.d.Runner.Run(ctx, params, func(ev EngineEvent) {
+			runErr = s.runCandidates(ctx, params, awg, req.Filters, nested, func(ev EngineEvent, used *AWGParams) {
 				s.mu.Lock()
 				switch ev.Type {
 				case "start":
@@ -1762,7 +1773,12 @@ func (s *Service) StartScan(req ScanRequest) error {
 				case "progress":
 					s.scan.Done, s.scan.Total = ev.Done, ev.Total
 				case "hit":
-					s.scan.Hits = append(s.scan.Hits, ev.Hit())
+					hit := ev.Hit()
+					if used != nil {
+						cp := *used
+						hit.AWG = &cp
+					}
+					s.scan.Hits = append(s.scan.Hits, hit)
 					sortHits(s.scan.Hits)
 				case "done":
 					s.scan.Done = ev.Scanned
@@ -1810,13 +1826,24 @@ func (s *Service) StopScan() {
 	}
 }
 
+func cloneScanStatus(in ScanStatus) ScanStatus {
+	out := in
+	out.Hits = make([]Hit, len(in.Hits))
+	for i, h := range in.Hits {
+		if h.AWG != nil {
+			cp := *h.AWG
+			h.AWG = &cp
+		}
+		out.Hits[i] = h
+	}
+	return out
+}
+
 // ScanSnapshot — состояние ручного скана.
 func (s *Service) ScanSnapshot() ScanStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := s.scan
-	out.Hits = append([]Hit{}, s.scan.Hits...)
-	return out
+	return cloneScanStatus(s.scan)
 }
 
 func sortHits(h []Hit) {
@@ -1879,7 +1906,11 @@ func (s *Service) SaveConfig(ctx context.Context, in Config) (Config, error) {
 			if err != nil {
 				return Config{}, fmt.Errorf("профиль %q: %w", p.Name, err)
 			}
-			if err := checkTarget(ref); err != nil {
+			check := checkTarget
+			if p.Provider == ProviderProton {
+				check = checkProtonTarget
+			}
+			if err := check(ref); err != nil {
 				return Config{}, fmt.Errorf("профиль %q: %w", p.Name, err)
 			}
 		}
@@ -2095,7 +2126,18 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 	switch req.Action {
 	case "create":
 		acct := s.d.Store.Account()
-		if acct == nil {
+		var pAcct *ProtonAccount
+		var pSrv ProtonServer
+		if req.Provider == ProviderProton {
+			if req.Mode == TargetSystem {
+				return nil, fmt.Errorf("%w: для ProtonVPN выберите тип Native WG или Kernel", ErrInvalidInput)
+			}
+			var err error
+			if pAcct, pSrv, err = s.protonServerFor(req.Endpoint); err != nil {
+				return nil, err
+			}
+			acct = pAcct.tunnelAccount(pSrv)
+		} else if acct == nil {
 			return nil, ErrNoAccount
 		}
 		protocol := req.Protocol
@@ -2160,6 +2202,9 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 			createOpts = CreateOptions{ViaMode: outer.Mode, ViaID: outer.ID}
 		}
 		name := strings.TrimSpace(req.Name)
+		if name == "" && pAcct != nil {
+			name = "ProtonVPN"
+		}
 		if name == "" {
 			if viaID != "" {
 				name = "WARP-in-WARP"
@@ -2169,8 +2214,9 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 		}
 		// Адрес по умолчанию — заданный пользователем у основной записи;
 		// проверяется до регистрации, чтобы негодный ввод её не тратил.
+		// Адрес клиента Proton задаёт сервер — его не меняем.
 		addrV4 := acct.AddressV4
-		if rawAddr := strings.TrimSpace(req.AddressV4); rawAddr != "" {
+		if rawAddr := strings.TrimSpace(req.AddressV4); rawAddr != "" && pAcct == nil {
 			norm, err := NormalizeTunnelIPv4(rawAddr)
 			if err != nil {
 				return nil, err
@@ -2179,7 +2225,7 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 				return nil, fmt.Errorf("%w: IPv4 внутреннего туннеля совпадает с внешним туннелем (%s)", ErrInvalidInput, outer.AddressV4)
 			}
 			addrV4 = norm
-		} else if outer != nil {
+		} else if outer != nil && pAcct == nil {
 			addrV4 = s.pickNonCollidingIPv4(ctx, addrV4, outer.AddressV4)
 		}
 		buildTunConf := func(tunAcct *Account, tunAddrV4 string) string {
@@ -2194,7 +2240,12 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 				RangeKeepalive: req.Mode == TargetKernel,
 			})
 		}
-		if req.ReuseAccount {
+		if pAcct != nil {
+			var err error
+			if ref, err = s.createProtonTunnel(ctx, req.Mode, name, pAcct, buildTunConf(acct, addrV4), createOpts); err != nil {
+				return nil, err
+			}
+		} else if req.ReuseAccount {
 			var err error
 			ref, err = func() (*TunnelRef, error) {
 				s.acctMu.Lock()
@@ -2259,12 +2310,36 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 				s.logWarn("apply", name, "Учётная запись туннеля не сохранена: "+err.Error())
 			}
 		}
-		if viaID != "" {
+		if pAcct != nil {
+			s.logInfo("apply", name, fmt.Sprintf("Создан туннель ProtonVPN (%s) с сервером %s %s", req.Mode, pSrv.Name, pSrv.Endpoint))
+		} else if viaID != "" {
 			s.logInfo("apply", name, fmt.Sprintf("Создан WARP-in-WARP (%s) через %s с узлом %s", req.Mode, outer.Name, req.Endpoint))
 		} else {
 			s.logInfo("apply", name, fmt.Sprintf("Создан туннель WARP (%s) с узлом %s", req.Mode, req.Endpoint))
 		}
 	case "swap":
+		if req.Provider == ProviderProton {
+			cur, err := s.d.Tunnels.Get(ctx, req.Mode, req.TargetID)
+			if err != nil {
+				return nil, err
+			}
+			if err := checkProtonTarget(cur); err != nil {
+				return nil, err
+			}
+			_, srv, err := s.protonServerFor(req.Endpoint)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.d.Tunnels.SwapEndpoint(ctx, req.Mode, req.TargetID, srv.Endpoint, SwapOptions{PeerPublicKey: srv.PublicKey}); err != nil {
+				return nil, err
+			}
+			s.noteManualSwap(req.Mode, req.TargetID, srv.Endpoint)
+			s.logInfo("apply", cur.Name, fmt.Sprintf("Сервер ProtonVPN заменён вручную: %s → %s (%s)", cur.Endpoint, srv.Endpoint, srv.Name))
+			if ref, _ = s.d.Tunnels.Get(ctx, req.Mode, req.TargetID); ref == nil {
+				ref = cur
+			}
+			break
+		}
 		protocol := req.Protocol
 		if protocol == "" && req.Filters != nil && req.Filters.Protocol != "" {
 			protocol = req.Filters.Protocol
@@ -2321,7 +2396,7 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 		if req.Protocol == ProtocolWG {
 			filters.Protocol = ProtocolWG
 		}
-		p := Profile{ID: newID(), Name: ref.Name, Enabled: true, TargetMode: req.Mode, TargetID: ref.ID, Filters: filters}
+		p := Profile{ID: newID(), Name: ref.Name, Enabled: true, TargetMode: req.Mode, TargetID: ref.ID, Filters: filters, Provider: req.Provider}
 		// Профиль на тот же туннель заменяем, а не дублируем.
 		kept := cfg.Profiles[:0]
 		hasOtherEnabled := false

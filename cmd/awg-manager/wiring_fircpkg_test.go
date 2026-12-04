@@ -507,7 +507,6 @@ func TestFircServerSet_Iface(t *testing.T) {
 			{ID: "Wireguard5", InterfaceName: "nwg5"}, // исходящий NativeWG панели
 			{ID: "Wireguard6"}, // без kernel-имени в ответе
 		}, []string{"Wireguard9", "Wireguard3", "Wireguard5", "Wireguard6"}, managed, []string{"Wireguard5"}),
-		wdtt: []string{"opkgtun17", "opkgtun18"},
 	}
 	for _, tc := range []struct {
 		id   string
@@ -526,7 +525,7 @@ func TestFircServerSet_Iface(t *testing.T) {
 		{"wg:Bogus", nil, false},
 		{"awg_server", []string{"nwg2"}, true},
 		{"keenetic_wg", []string{"nwg0"}, true},
-		{"wdtt_server", []string{"opkgtun17", "opkgtun18"}, true},
+		{"wdtt_server", nil, false},
 		{"freeturn_server", nil, false},
 		{"unknown", nil, false},
 	} {

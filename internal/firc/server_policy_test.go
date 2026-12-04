@@ -28,7 +28,6 @@ func TestSyncGroups_ServerPolicyDenies(t *testing.T) {
 			},
 			Interfaces: map[string]string{"Wireguard5": "Policy4", "OpkgTun17": "Policy5", "OpkgTun18": "Policy5", "Bridge1": "Policy2"},
 			Hosts:      map[string]string{"aa:bb:cc:dd:ee:01": "Policy2"},
-			WDTT:       []WDTTServerPolicy{{Policy: "Policy5", Interfaces: []string{"OpkgTun17", "OpkgTun18"}}},
 		}
 	}
 	for _, tc := range []struct {
@@ -39,18 +38,11 @@ func TestSyncGroups_ServerPolicyDenies(t *testing.T) {
 		want    []string
 		warns   []string // подстроки предупреждений; nil — журнал молчит
 	}{
-		{"политика WDTT — из её конфигурации", []string{"wdtt_server"}, nil,
-			[]string{"policy:Policy3", "policy:Policy5"}, []string{"policy:Policy3"}, nil},
-		{"WDTT без политики — не снимается ничего", []string{"wdtt_server"}, func() (RouterPolicies, bool) {
-			rp := base()
-			rp.WDTT[0].Policy = "none"
-			return rp, true
-		}, []string{"policy:Policy3", "policy:Policy5", "policy:none"}, []string{"policy:Policy3", "policy:Policy5", "policy:none"}, nil},
-		{"данных о политиках нет — не снимается ничего", []string{"wdtt_server", "managed:Wireguard5"}, func() (RouterPolicies, bool) {
+		{"данных о политиках нет — не снимается ничего", []string{"managed:Wireguard5"}, func() (RouterPolicies, bool) {
 			return base(), false
 		}, []string{"policy:Policy4", "policy:Policy5"}, []string{"policy:Policy4", "policy:Policy5"}, nil},
-		{"сервер выключен — его политика остаётся", []string{"wdtt_server"}, nil,
-			[]string{"policy:Policy4"}, []string{"policy:Policy4"}, nil},
+		{"политика не сервера остаётся", []string{"managed:Wireguard5"}, nil,
+			[]string{"policy:Policy5"}, []string{"policy:Policy5"}, nil},
 		{"первая политика с описанием", []string{"managed:Wireguard5"}, nil,
 			[]string{"policy:VPN only", "policy:Guests"}, []string{"policy:Guests"}, nil},
 		{"имя, занятое описанием другой политики", []string{"managed:Wireguard5"}, func() (RouterPolicies, bool) {
@@ -73,12 +65,6 @@ func TestSyncGroups_ServerPolicyDenies(t *testing.T) {
 			rp.Interfaces["OpkgTun17"] = "Policy4"
 			return rp, true
 		}, []string{"policy:Policy4"}, []string{"policy:Policy4"}, []string{"OpkgTun17"}},
-		{"оба сервера политики включены", []string{"managed:Wireguard5", "wdtt_server"}, func() (RouterPolicies, bool) {
-			rp := base()
-			rp.Interfaces["OpkgTun17"], rp.Interfaces["OpkgTun18"] = "Policy4", "Policy4"
-			rp.WDTT[0].Policy = "Policy4"
-			return rp, true
-		}, []string{"policy:Policy4"}, []string{}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			appLog := &capturedAppLog{}
@@ -121,8 +107,8 @@ func TestSyncGroups_RouterPoliciesAskedOnlyWhenNeeded(t *testing.T) {
 		want    int
 	}{
 		"серверы выключены":  {nil, []string{"policy:Policy4"}, 0},
-		"политик в deny нет": {[]string{"wdtt_server"}, []string{"192.168.1.5", "mac:aa:bb:cc:dd:ee:01"}, 0},
-		"есть что разбирать": {[]string{"wdtt_server"}, []string{"policy:Policy4"}, 1},
+		"политик в deny нет": {[]string{"managed:Wireguard5"}, []string{"192.168.1.5", "mac:aa:bb:cc:dd:ee:01"}, 0},
+		"есть что разбирать": {[]string{"managed:Wireguard5"}, []string{"policy:Policy4"}, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls := 0

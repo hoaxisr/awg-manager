@@ -33,6 +33,8 @@ const api = vi.hoisted(() => ({
 	warpscoutFindJunkStop: vi.fn(),
 	warpscoutFindJunkApply: vi.fn(),
 	warpscoutClearHistory: vi.fn(),
+	warpscoutScanStart: vi.fn(),
+	warpscoutScanStop: vi.fn(),
 	warpscoutApply: vi.fn(),
 	warpscoutExport: vi.fn(),
 }));
@@ -664,10 +666,23 @@ describe('WarpScoutTab', () => {
 			);
 		expect(hidden()).toEqual([false, true]);
 		const buttons = container.querySelectorAll<HTMLButtonElement>('.mobile-section-bar button');
-		await fireEvent.click(buttons[1]);
+		await fireEvent.click(buttons[2]);
 		expect(hidden()).toEqual([true, false]);
 		await fireEvent.click(buttons[0]);
 		expect(hidden()).toEqual([false, true]);
+	});
+
+	it('switches the left column between WARP scanner and ProtonVPN', async () => {
+		const { container } = await mount(acctState());
+		const proton = () => [...container.querySelectorAll('h3')].some((h) => h.textContent?.trim() === 'ProtonVPN');
+		expect(proton()).toBe(false);
+		const mobile = container.querySelectorAll<HTMLButtonElement>('.mobile-section-bar button');
+		await fireEvent.click(mobile[1]);
+		expect(proton()).toBe(true);
+		const source = container.querySelectorAll<HTMLButtonElement>('.source-bar button');
+		await fireEvent.click(source[0]);
+		expect(proton()).toBe(false);
+		expect(container.querySelector('.col-scanner')!.classList.contains('mobile-hidden')).toBe(false);
 	});
 
 	it('displays AWG 3.1 badge when DisableCookies toggle is enabled', async () => {
@@ -1179,5 +1194,225 @@ describe('WarpScoutTab', () => {
 			expect(list.some((n) => n.type === 'success' && n.message.includes('WARP HEL'))).toBe(true);
 			expect(list.some((n) => n.type === 'warning' && n.message.includes('достигнут лимит устройств'))).toBe(true);
 		});
+	});
+
+	it('toggles adaptive obfuscation and sends clamped searchSeconds to scan start, hiding it for WireGuard', async () => {
+		api.warpscoutScanStart.mockResolvedValue({ ok: true });
+		const { container } = await mount(acctState());
+
+		const adaptiveToggle = screen.getAllByLabelText('Автоподбор обфускации')[0] as HTMLInputElement;
+		expect(adaptiveToggle).toBeDefined();
+		expect(container.querySelector('#scan-search-sec')).toBeNull();
+
+		await fireEvent.click(adaptiveToggle);
+		const budgetInput = await waitFor(() => {
+			const el = container.querySelector<HTMLInputElement>('#scan-search-sec');
+			expect(el).not.toBeNull();
+			return el!;
+		});
+		expect(budgetInput.value).toBe('30');
+
+		await fireEvent.input(budgetInput, { target: { value: '45' } });
+		const scanBtn = screen.getByRole('button', { name: 'Сканировать' });
+		await fireEvent.click(scanBtn);
+
+		await waitFor(() => expect(api.warpscoutScanStart).toHaveBeenCalledTimes(1));
+		expect(api.warpscoutScanStart).toHaveBeenCalledWith(
+			expect.objectContaining({
+				filters: expect.objectContaining({
+					protocol: 'awg',
+					adaptive: true,
+					searchSeconds: 45,
+				}),
+			}),
+		);
+
+		const wgBtn = [...container.querySelectorAll<HTMLButtonElement>('.proto-seg button')].find(
+			(b) => b.textContent?.trim() === 'WireGuard',
+		);
+		expect(wgBtn).toBeDefined();
+		await fireEvent.click(wgBtn!);
+		expect(container.querySelector('#scan-search-sec')).toBeNull();
+	});
+
+	it('forwards hit.awg matched by adaptive scan into create, swap, and .conf export', async () => {
+		const matchedAwg = {
+			signatureProfile: 'quic_initial',
+			signatureHostPreset: 'ru_whitelist' as const,
+			generatedDomain: 'gosuslugi.ru',
+			jc: 6,
+			jmin: 22,
+			jmax: 88,
+			i1: '<b 0xc000000001>',
+		};
+		const initial: WarpScoutState = {
+			...acctState(),
+			scan: {
+				running: false,
+				owner: 'manual',
+				total: 4,
+				done: 2,
+				hits: [
+					{
+						endpoint: '162.159.193.20:2408',
+						handshakeMs: 18,
+						pingMs: 26,
+						colo: 'HEL',
+						loc: 'FI',
+						warp: 'on',
+						tgOk: true,
+						awg: matchedAwg,
+					},
+				],
+			},
+		};
+		api.warpscoutState.mockResolvedValue(initial);
+		api.warpscoutTargets.mockResolvedValue([
+			{
+				mode: 'kernel',
+				id: 'k1',
+				name: 'WARP HEL',
+				iface: 'awg1',
+				endpoint: '162.159.192.1:2408',
+				addressV4: '172.16.0.2',
+				isWarp: true,
+				running: true,
+				protected: false,
+			},
+		]);
+		api.warpscoutApply.mockResolvedValue({
+			tunnel: {
+				mode: 'kernel',
+				id: 'k2',
+				name: 'WARP HEL',
+				iface: 'awg2',
+				endpoint: '162.159.193.20:2408',
+				isWarp: true,
+				running: true,
+				protected: false,
+			},
+		});
+		api.warpscoutExport.mockResolvedValue({ filename: 'warp-hel-awg.conf', content: '[Interface]\n' });
+
+		const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock');
+		const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+		const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+		try {
+			const view = render(WarpScoutTab);
+			await waitFor(() => expect(view.container.querySelector('.awg-pill')).not.toBeNull());
+			expect(view.container.querySelector('.awg-pill')?.textContent?.trim()).toBe('gosuslugi.ru');
+
+			// 1. Create tunnel modal displays matched AWG and sends hit.awg.
+			const desktopBtns = view.container.querySelectorAll<HTMLButtonElement>('.actions-desktop button');
+			const createBtn = desktopBtns[0];
+			expect(createBtn).toBeDefined();
+			await fireEvent.click(createBtn);
+			const createDialog = await waitFor(() => {
+				const el = document.body.querySelector('[role="dialog"]');
+				expect(el).not.toBeNull();
+				return el!;
+			});
+			expect(createDialog.textContent).toContain('gosuslugi.ru');
+			expect(createDialog.textContent).toContain('Jc 6');
+			const createSubmit = [...createDialog.querySelectorAll<HTMLButtonElement>('footer button, .modal-footer button')].at(-1)!;
+			await fireEvent.click(createSubmit);
+			await waitFor(() => expect(api.warpscoutApply).toHaveBeenCalledTimes(1));
+			expect(api.warpscoutApply).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					action: 'create',
+					endpoint: '162.159.193.20:2408',
+					awg: matchedAwg,
+				}),
+			);
+
+			// 2. Swap modal displays matched AWG and sends hit.awg.
+			const swapBtn = desktopBtns[1];
+			expect(swapBtn).toBeDefined();
+			await fireEvent.click(swapBtn);
+			const swapDialog = await waitFor(() => {
+				const el = document.body.querySelector('[role="dialog"]');
+				expect(el).not.toBeNull();
+				return el!;
+			});
+			expect(swapDialog.textContent).toContain('gosuslugi.ru');
+			expect(swapDialog.textContent).toContain('22–88');
+			const swapSubmit = [...swapDialog.querySelectorAll<HTMLButtonElement>('footer button, .modal-footer button')].at(-1)!;
+			await fireEvent.click(swapSubmit);
+			await waitFor(() => expect(api.warpscoutApply).toHaveBeenCalledTimes(2));
+			expect(api.warpscoutApply).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					action: 'swap',
+					endpoint: '162.159.193.20:2408',
+					awg: matchedAwg,
+				}),
+			);
+
+			// 3. Export .conf passes hit.awg.
+			const moreBtn = view.container.querySelector<HTMLButtonElement>('.actions-cell .row-more-btn')!;
+			await fireEvent.click(moreBtn);
+			const menu = await waitFor(() => {
+				const el = view.container.querySelector<HTMLElement>('.row-overflow-menu');
+				expect(el).not.toBeNull();
+				return el!;
+			});
+			const exportItem = Array.from(menu.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+				b.textContent?.includes('Скачать .conf'),
+			)!;
+			await fireEvent.click(exportItem);
+			await waitFor(() =>
+				expect(api.warpscoutExport).toHaveBeenCalledWith({
+					endpoint: '162.159.193.20:2408',
+					colo: 'HEL',
+					protocol: 'awg',
+					awg: matchedAwg,
+				}),
+			);
+
+			// 4. Open overflow menu exports fresh hit.awg if an active adaptive scan improves the same row in place.
+			const fasterAwg = {
+				...matchedAwg,
+				signatureHostPreset: 'cdn' as const,
+				generatedDomain: 'cloudflare.com',
+				jc: 5,
+			};
+			await fireEvent.click(moreBtn);
+			await waitFor(() => expect(view.container.querySelector('.row-overflow-menu')).not.toBeNull());
+			warpScanPush.set({
+				running: true,
+				owner: 'manual',
+				total: 4,
+				done: 3,
+				hits: [
+					{
+						endpoint: '162.159.193.20:2408',
+						handshakeMs: 14,
+						pingMs: 19,
+						colo: 'HEL',
+						loc: 'FI',
+						warp: 'on',
+						tgOk: true,
+						awg: fasterAwg,
+					},
+				],
+			});
+			await tick();
+			const updatedMenu = view.container.querySelector<HTMLElement>('.row-overflow-menu')!;
+			const updatedExportItem = Array.from(updatedMenu.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+				b.textContent?.includes('Скачать .conf'),
+			)!;
+			await fireEvent.click(updatedExportItem);
+			await waitFor(() =>
+				expect(api.warpscoutExport).toHaveBeenLastCalledWith({
+					endpoint: '162.159.193.20:2408',
+					colo: 'HEL',
+					protocol: 'awg',
+					awg: fasterAwg,
+				}),
+			);
+		} finally {
+			createUrlSpy.mockRestore();
+			revokeUrlSpy.mockRestore();
+			clickSpy.mockRestore();
+		}
 	});
 });

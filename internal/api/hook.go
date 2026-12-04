@@ -32,12 +32,6 @@ type HookSystemNames interface {
 	OnSystemName(id, name string)
 }
 
-// ProxyRuntimeNudge подталкивает прокси-рантайм: пока посев не состоялся,
-// повторяет боот, после — будит воркеров. Зовётся по WAN UP: холодный старт
-// роутера доходит до посева раньше, чем оживает RCI, и без повторного вызова
-// инстансы не поднялись бы вовсе.
-type ProxyRuntimeNudge func(reason string)
-
 // HookHandler handles NDM hook events.
 type HookHandler struct {
 	svc           TunnelService
@@ -45,7 +39,6 @@ type HookHandler struct {
 	dispatcher    HookDispatcher // may be nil until SetDispatcher is called
 	wanModel      HookWANModel   // may be nil until SetWANModel is called
 	systemNames   HookSystemNames
-	proxyNudge    ProxyRuntimeNudge
 	endpointNudge func()
 	wanNudge      func() // nil — выключено; см. SetWANChangeNudge
 	ipv4Running   func(ndmsID string)
@@ -84,13 +77,6 @@ func (h *HookHandler) SetWANModel(m HookWANModel) {
 // синхронно, до WAN-модели (см. Handle).
 func (h *HookHandler) SetSystemNames(n HookSystemNames) {
 	h.systemNames = n
-}
-
-// SetProxyRuntimeNudge wires the proxy-runtime callback fired on WAN up:
-// retry of a seed that failed against a not-yet-alive RCI, and a wake-up for
-// the workers of an already booted runtime.
-func (h *HookHandler) SetProxyRuntimeNudge(fn ProxyRuntimeNudge) {
-	h.proxyNudge = fn
 }
 
 // SetEndpointGuardNudge подключает внеочередной проход endpoint-стража.
@@ -335,13 +321,6 @@ func (h *HookHandler) handleWANLayerEvent(e events.Event) {
 
 	if changed && h.wanNudge != nil {
 		h.wanNudge()
-	}
-
-	// Прокси-рантайм не зависит от оркестратора — будим до его гарда, иначе в
-	// конфигурации без orch коллбэк не сработает. Горутиной: ретрай боота
-	// ходит в RCI и держал бы ответ на хук.
-	if up && changed && h.proxyNudge != nil {
-		go h.proxyNudge("wan-up")
 	}
 
 	if h.orch == nil {

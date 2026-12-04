@@ -106,18 +106,10 @@ func normalizeServerRouting(sr ServerRoutingConfig) ServerRoutingConfig {
 			add(id)
 		}
 		sr.AwgServer = seen["awg_server"]
-		sr.WdttServer = seen["wdtt_server"]
-		sr.FreeTurnServer = seen["freeturn_server"]
 		sr.VlessXhttpServer = seen["vless_xhttp_server"]
 	} else {
 		if sr.AwgServer {
 			add("awg_server")
-		}
-		if sr.WdttServer {
-			add("wdtt_server")
-		}
-		if sr.FreeTurnServer {
-			add("freeturn_server")
 		}
 		if sr.VlessXhttpServer {
 			add("vless_xhttp_server")
@@ -629,20 +621,6 @@ func matchEnabledWGServers(sr ServerRoutingConfig, wgServers []DynamicWGServer) 
 	return matched
 }
 
-func findFreeTurnDetailIface(wgServers []DynamicWGServer) string {
-	for _, srv := range wgServers {
-		if srv.Category == "awgm" && strings.EqualFold(strings.TrimSpace(srv.NDMSName), "Wireguard2") && strings.TrimSpace(srv.KernelIface) != "" {
-			return strings.TrimSpace(srv.KernelIface)
-		}
-	}
-	for _, srv := range wgServers {
-		if srv.Category == "awgm" && strings.TrimSpace(srv.KernelIface) != "" {
-			return strings.TrimSpace(srv.KernelIface)
-		}
-	}
-	return ""
-}
-
 // ListAvailableServers probes and returns all AWGM and Keenetic system VPN servers with live status.
 func (op *Operator) ListAvailableServers(ctx context.Context) []InboundServerItem {
 	op.mu.Lock()
@@ -652,8 +630,6 @@ func (op *Operator) ListAvailableServers(ctx context.Context) []InboundServerIte
 
 	wgServers, hasWGProvider := op.resolveWGServers(ctx)
 
-	wdttUp := isNetInterfaceUp("opkgtun17") || isNetInterfaceUp("opkgtun19") || isProcessAlive("wdtt-server", "qwdtt-server")
-	ftUp := isProcessAlive("freeturn-server", "ft-server")
 	xhttpUp := false
 	if xhttpFn != nil {
 		xhttpUp = xhttpFn()
@@ -706,27 +682,6 @@ func (op *Operator) ListAvailableServers(ctx context.Context) []InboundServerIte
 				})
 			}
 		}
-		items = append(items, InboundServerItem{
-			ID:       "wdtt_server",
-			Name:     "Сервер WDTT",
-			Category: "awgm",
-			Running:  wdttUp,
-			Detail:   "opkgtun17/19 · 10.66.0.0/16",
-		})
-		ftEnabled := op.LoadExtConfig().ServerRouting.IsServerEnabled("freeturn_server")
-		if ftUp || ftEnabled {
-			ftDetail := "10.10.0.2/32"
-			if kIface := findFreeTurnDetailIface(wgServers); kIface != "" {
-				ftDetail = kIface + " · 10.10.0.2/32"
-			}
-			items = append(items, InboundServerItem{
-				ID:       "freeturn_server",
-				Name:     "Сервер FreeTurn",
-				Category: "awgm",
-				Running:  ftUp,
-				Detail:   ftDetail,
-			})
-		}
 		items = append(items,
 			InboundServerItem{
 				ID:       "vless_xhttp_server",
@@ -763,20 +718,6 @@ func (op *Operator) ListAvailableServers(ctx context.Context) []InboundServerIte
 				Category: "awgm",
 				Running:  awgUp,
 				Detail:   "nwg2 · 10.10.0.0/24",
-			},
-			InboundServerItem{
-				ID:       "wdtt_server",
-				Name:     "Сервер WDTT",
-				Category: "awgm",
-				Running:  wdttUp,
-				Detail:   "opkgtun17/19 · 10.66.0.0/16",
-			},
-			InboundServerItem{
-				ID:       "freeturn_server",
-				Name:     "Сервер FreeTurn",
-				Category: "awgm",
-				Running:  ftUp,
-				Detail:   "nwg2 · 10.10.0.2/32",
 			},
 			InboundServerItem{
 				ID:       "vless_xhttp_server",
@@ -949,13 +890,6 @@ func activeServerSubnetsWithWG(sr ServerRoutingConfig, wgServers []DynamicWGServ
 		if sr.IsServerEnabled("keenetic_wg") {
 			add("172.16.6.0/24")
 		}
-	}
-	if sr.IsServerEnabled("wdtt_server") {
-		add("10.66.0.0/16")
-		add("10.70.0.0/16")
-	}
-	if sr.IsServerEnabled("freeturn_server") {
-		add("10.10.0.2/32")
 	}
 	if sr.IsServerEnabled("vless_xhttp_server") {
 		add("127.0.0.0/8")
@@ -2209,20 +2143,13 @@ func (op *Operator) activeServerInterfaces(ctx context.Context, sr ServerRouting
 		for _, srv := range matchEnabledWGServers(sr, wgServers) {
 			add(srv.KernelIface)
 		}
-		if sr.IsServerEnabled("freeturn_server") {
-			add(findFreeTurnDetailIface(wgServers))
-		}
 	} else {
-		if sr.IsServerEnabled("awg_server") || sr.IsServerEnabled("freeturn_server") {
+		if sr.IsServerEnabled("awg_server") {
 			add("nwg2")
 		}
 		if sr.IsServerEnabled("keenetic_wg") {
 			add("nwg0")
 		}
-	}
-	if sr.IsServerEnabled("wdtt_server") {
-		add("opkgtun17")
-		add("opkgtun19")
 	}
 	if sr.IsServerEnabled("openflux_server") {
 		op.mu.Lock()

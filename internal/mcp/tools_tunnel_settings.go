@@ -47,7 +47,7 @@ func registerTunnelSettingsTools(s *mcp.Server, d Deps) {
 		Name: "update_tunnel_settings",
 		Description: "Change individual settings of a WireGuard/AmneziaWG tunnel — MTU, DNS, keepalive, the connection it goes out through, its health check, AmneziaWG obfuscation — without replacing its config. " +
 			"The same checks as the web interface's tunnel card apply; a running tunnel takes the change live, and restarts when the connection changes. Omitted fields are kept. " +
-			"Refused for a locked tunnel; a proxy-backed (wdtt-raw) tunnel takes only connectivityCheck. The backend (kernel or NativeWG) cannot be changed: it is chosen on import.",
+			"Refused for a locked tunnel. The backend (kernel or NativeWG) cannot be changed: it is chosen on import.",
 		Annotations: safeWrite("Update tunnel settings", true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in tunnelSettingsIn) (*mcp.CallToolResult, tunnelSettingsOut, error) {
 		if err := requireTunnelID(in.TunnelID); err != nil {

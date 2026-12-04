@@ -35,7 +35,7 @@ func TestEditTunnel_RefusalCarriesStatusAndCode(t *testing.T) {
 	}
 
 	edited, err := h.EditTunnel(context.Background(), "awg2", storage.AWGTunnel{Name: "renamed"})
-	if err != nil || edited.Raw != nil {
+	if err != nil {
 		t.Fatalf("edited = %+v, err = %v", edited, err)
 	}
 	if saved, _ := store.Get("awg2"); saved.Name != "renamed" || saved.Interface.MTU != 1420 {

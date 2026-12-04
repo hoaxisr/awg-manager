@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
@@ -74,11 +73,6 @@ func RouteDevice(store *storage.AWGTunnelStore, ispInterface, resolvedWAN string
 	parent, err := store.Get(tunnel.TunnelRouteID(ispInterface))
 	if err != nil {
 		return "", "", fmt.Errorf("parent tunnel %s not found", tunnel.TunnelRouteID(ispInterface))
-	}
-	if parent.Backend == "wdtt-raw" && strings.TrimSpace(parent.RawKernelIface) == "" {
-		// Без выделенного интерфейса ifaceNameForTunnel дал бы opkgtunN по
-		// ID — устройство, которого нет.
-		return "", "", fmt.Errorf("parent tunnel %s: kernel interface not allocated", parent.ID)
 	}
 	return ifaceNameForTunnel(parent), ispInterface, nil
 }

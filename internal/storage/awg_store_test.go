@@ -369,7 +369,7 @@ func TestAWGIdentifierNum(t *testing.T) {
 		{"awg+5", 0, false},
 		{"awgm5", 0, false},
 		{"awg", 0, false},
-		{"wdttraw-home", 0, false},
+		{"home", 0, false},
 		{"awg99999999999999999999", 0, false},
 	}
 	for _, c := range cases {

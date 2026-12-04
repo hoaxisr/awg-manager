@@ -4,9 +4,11 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/backup"
+	"github.com/hoaxisr/awg-manager/internal/icmpprobe"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/sys/ndmsinfo"
 	"github.com/hoaxisr/awg-manager/internal/warpscout"
@@ -82,12 +84,21 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 		Tunnels:             h.tunnelsHandler,
 		SupportsASC3:        ndmsinfo.SupportsWireguardASC3,
 		SupportsKernelAWG31: supportsKernelAWG31,
+		ProtonKey: func() string {
+			if a := store.Proton(); a != nil {
+				return a.PublicKey
+			}
+			return ""
+		},
 	}
 	deps := warpscout.Deps{
-		Store:            store,
-		Runner:           &warpscout.BinaryRunner{},
-		Tunnels:          ops,
-		Prober:           &warpscout.HTTPTraceProber{},
+		Store:   store,
+		Runner:  &warpscout.BinaryRunner{},
+		Tunnels: ops,
+		Prober:  &warpscout.HTTPTraceProber{},
+		ProtonPinger: func(ctx context.Context, iface string, ips []string) (map[string]int, error) {
+			return icmpprobe.BatchByInterface(ctx, iface, ips, 2*time.Second)
+		},
 		HTTP:             api.WarpHTTPClientFactory,
 		HTTPDirectBypass: api.WarpSplitTLSClientFactory,
 		HTTPProxyClient:  api.WarpProxyHTTPClient,

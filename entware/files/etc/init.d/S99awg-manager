@@ -80,7 +80,7 @@ start() {
 
     echo "Starting $DESC..."
 
-    # Child processes (freeturn-client, sing-box, …) log in UTC unless TZ
+    # Child processes (sing-box, …) log in UTC unless TZ
     # matches the router — Keenetic stores POSIX zone in /var/TZ or /etc/TZ.
     if [ -r /var/TZ ]; then
         export TZ="$(cat /var/TZ)"

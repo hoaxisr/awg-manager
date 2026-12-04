@@ -290,7 +290,7 @@ func (s *AWGTunnelStore) Update(id string, mut func(*AWGTunnel) error) error {
 		}
 		return err
 	}
-	// Единая точка всех переименований (handler, замена .conf, wdttlink):
+	// Единая точка всех переименований (handler, замена .conf):
 	// прежнее имя нужно гейту старта OpkgTun (F535).
 	if tunnel.Name != prevName {
 		tunnel.PrevName = prevName

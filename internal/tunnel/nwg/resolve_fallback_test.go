@@ -111,8 +111,7 @@ func TestResolveWithFallback_SlowAttemptTimesOut(t *testing.T) {
 }
 
 // F230: адрес, до которого host-route не ставят, в трекер не попадает. Туда
-// приходит Peer.Endpoint обфусцированного туннеля (127.0.0.1:<порт> релея) и
-// связанных туннелей wdtt/freeturn, а оркестратор сохраняет трекер в
+// приходит Peer.Endpoint обфусцированного туннеля (127.0.0.1:<порт> релея), а оркестратор сохраняет трекер в
 // ResolvedEndpointIP — поле, означающее адрес host-route.
 func TestTrackEndpointIP_SkipsAddressesWithoutRoute(t *testing.T) {
 	for _, ip := range []string{"127.0.0.1", "127.0.0.5", "::1", "0.0.0.0", "fe80::1"} {

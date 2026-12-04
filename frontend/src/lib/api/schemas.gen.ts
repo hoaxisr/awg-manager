@@ -1057,6 +1057,20 @@ const api_ObfuscatorDTO: v.GenericSchema = v.looseObject({
 	target: v.optional(v.nullable(v.string())),
 });
 
+const api_ObfuscatorInstallMessage: v.GenericSchema = v.looseObject({
+	message: v.optional(v.nullable(v.string())),
+});
+
+const api_ObfuscatorInstallResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => api_ObfuscatorInstallMessage))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
+const api_ObfuscatorInstallStatusResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => install_Status))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
 const api_ObfuscatorItemDTO: v.GenericSchema = v.looseObject({
 	flavor: v.optional(v.nullable(v.string())),
 	localPort: v.optional(v.nullable(v.number())),
@@ -1171,33 +1185,8 @@ const api_PresetsListResponse: v.GenericSchema = v.looseObject({
 	presets: v.optional(v.nullable(v.array(v.lazy(() => presets_Preset)))),
 });
 
-const api_ProcessView: v.GenericSchema = v.looseObject({
-	address: v.optional(v.nullable(v.string())),
-	binary: v.optional(v.nullable(v.string())),
-	binaryPresent: v.optional(v.nullable(v.boolean())),
-	clients: v.optional(v.nullable(v.number())),
-	lastError: v.optional(v.nullable(v.string())),
-	log: v.optional(v.nullable(v.string())),
-	mode: v.optional(v.nullable(v.string())),
-	pid: v.optional(v.nullable(v.number())),
-	running: v.optional(v.nullable(v.boolean())),
-	uptimeS: v.optional(v.nullable(v.number())),
-	wgConfig: v.optional(v.nullable(v.string())),
-});
-
 const api_ProxyConfigResponse: v.GenericSchema = v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_DeviceProxyConfigData))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const api_ProxyDeleteData: v.GenericSchema = v.looseObject({
-	deletedTunnels: v.optional(v.nullable(v.array(v.string()))),
-	ok: v.optional(v.nullable(v.boolean())),
-	tunnelErrors: v.optional(v.nullable(v.array(v.string()))),
-});
-
-const api_ProxyDeleteResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => api_ProxyDeleteData))),
 	success: v.optional(v.nullable(v.boolean())),
 });
 
@@ -1224,83 +1213,6 @@ const api_ProxyListenChoicesResponse: v.GenericSchema = v.looseObject({
 const api_ProxyOutboundsResponse: v.GenericSchema = v.looseObject({
 	data: v.optional(v.nullable(v.array(v.lazy(() => api_DeviceProxyOutboundDTO)))),
 	success: v.optional(v.nullable(v.boolean())),
-});
-
-const api_ProxyRtInstanceResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => api_ProxyRtInstanceView))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const api_ProxyRtInstanceView: v.GenericSchema = v.looseObject({
-	config: v.optional(v.nullable(v.unknown())),
-	createdAt: v.optional(v.nullable(v.string())),
-	enabled: v.optional(v.nullable(v.boolean())),
-	id: v.optional(v.nullable(v.string())),
-	key: v.optional(v.nullable(v.string())),
-	kind: v.optional(v.nullable(v.string())),
-	linkPeer: v.optional(v.nullable(v.string())),
-	linkVkHashes: v.optional(v.nullable(v.string())),
-	name: v.optional(v.nullable(v.string())),
-	peerRaw: v.optional(v.nullable(v.string())),
-	peerWg: v.optional(v.nullable(v.string())),
-	process: v.optional(v.nullable(v.lazy(() => api_ProcessView))),
-	seededFrom: v.optional(v.nullable(v.string())),
-	state: v.optional(v.nullable(v.lazy(() => api_ProxyRtStateView))),
-	statsLog: v.optional(v.nullable(v.string())),
-	sub: v.optional(v.nullable(v.string())),
-});
-
-const api_ProxyRtListData: v.GenericSchema = v.looseObject({
-	instances: v.optional(v.nullable(v.array(v.lazy(() => api_ProxyRtInstanceView)))),
-	seed: v.optional(v.nullable(v.lazy(() => api_ProxyRtSeedView))),
-});
-
-const api_ProxyRtListResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => api_ProxyRtListData))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const api_ProxyRtListenMoveView: v.GenericSchema = v.looseObject({
-	from: v.optional(v.nullable(v.string())),
-	instance: v.optional(v.nullable(v.string())),
-	name: v.optional(v.nullable(v.string())),
-	to: v.optional(v.nullable(v.string())),
-});
-
-const api_ProxyRtResourceView: v.GenericSchema = v.looseObject({
-	attrs: v.optional(v.nullable(v.record(v.string(), v.string()))),
-	detail: v.optional(v.nullable(v.string())),
-	error: v.optional(v.nullable(v.string())),
-	id: v.optional(v.nullable(v.string())),
-	status: v.optional(v.nullable(v.string())),
-});
-
-const api_ProxyRtSeedView: v.GenericSchema = v.looseObject({
-	certified: v.optional(v.nullable(v.boolean())),
-	error: v.optional(v.nullable(v.string())),
-	movedListen: v.optional(v.nullable(v.array(v.lazy(() => api_ProxyRtListenMoveView)))),
-	seeded: v.optional(v.nullable(v.boolean())),
-	skipped: v.optional(v.nullable(v.array(v.lazy(() => api_ProxyRtSkippedSourceView)))),
-});
-
-const api_ProxyRtSkippedSourceView: v.GenericSchema = v.looseObject({
-	file: v.optional(v.nullable(v.string())),
-	reason: v.optional(v.nullable(v.string())),
-});
-
-const api_ProxyRtStateView: v.GenericSchema = v.looseObject({
-	intent: v.optional(v.nullable(v.string())),
-	lastPlan: v.optional(v.nullable(v.array(v.lazy(() => api_ProxyRtStepView)))),
-	phase: v.optional(v.nullable(v.string())),
-	resources: v.optional(v.nullable(v.array(v.lazy(() => api_ProxyRtResourceView)))),
-	updatedAt: v.optional(v.nullable(v.string())),
-});
-
-const api_ProxyRtStepView: v.GenericSchema = v.looseObject({
-	args: v.optional(v.nullable(v.record(v.string(), v.string()))),
-	op: v.optional(v.nullable(v.string())),
-	reason: v.optional(v.nullable(v.string())),
-	resource: v.optional(v.nullable(v.string())),
 });
 
 const api_ProxyRuntimeResponse: v.GenericSchema = v.looseObject({
@@ -2688,7 +2600,6 @@ const api_TunnelListItemDTO: v.GenericSchema = v.looseObject({
 	defaultRoute: v.optional(v.nullable(v.boolean())),
 	enabled: v.optional(v.nullable(v.boolean())),
 	endpoint: v.optional(v.nullable(v.string())),
-	freeTurnClientId: v.optional(v.nullable(v.string())),
 	hasAddressConflict: v.optional(v.nullable(v.boolean())),
 	id: v.optional(v.nullable(v.string())),
 	interfaceName: v.optional(v.nullable(v.string())),
@@ -2710,7 +2621,6 @@ const api_TunnelListItemDTO: v.GenericSchema = v.looseObject({
 	txBytes: v.optional(v.nullable(v.number())),
 	type: v.optional(v.nullable(v.string())),
 	warpAutopilot: v.optional(v.nullable(v.lazy(() => api_WarpAutopilotDTO))),
-	wdttClientId: v.optional(v.nullable(v.string())),
 });
 
 const api_TunnelListResponse: v.GenericSchema = v.looseObject({
@@ -3011,31 +2921,6 @@ const backup_Snapshot: v.GenericSchema = v.looseObject({
 	size: v.optional(v.nullable(v.number())),
 });
 
-const captcha_ClientStatus: v.GenericSchema = v.looseObject({
-	active: v.optional(v.nullable(v.boolean())),
-	canOpen: v.optional(v.nullable(v.boolean())),
-	captchaSession: v.optional(v.nullable(v.number())),
-	clientId: v.optional(v.nullable(v.string())),
-	clientName: v.optional(v.nullable(v.string())),
-	pendingStreams: v.optional(v.nullable(v.number())),
-	portContention: v.optional(v.nullable(v.boolean())),
-	queued: v.optional(v.nullable(v.boolean())),
-	url: v.optional(v.nullable(v.string())),
-	waiting: v.optional(v.nullable(v.boolean())),
-});
-
-const captcha_Overview: v.GenericSchema = v.looseObject({
-	clients: v.optional(v.nullable(v.array(v.lazy(() => captcha_ClientStatus)))),
-	ownerClientId: v.optional(v.nullable(v.string())),
-	ownerName: v.optional(v.nullable(v.string())),
-	portOpen: v.optional(v.nullable(v.boolean())),
-});
-
-const captcha_OverviewResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => captcha_Overview))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
 const diagnostics_DNSProxy: v.GenericSchema = v.looseObject({
 	displayName: v.optional(v.nullable(v.string())),
 	name: v.optional(v.nullable(v.string())),
@@ -3122,70 +3007,14 @@ const fircpkg_OpStatus: v.GenericSchema = v.looseObject({
 	progress: v.optional(v.nullable(v.number())),
 });
 
-const ftlink_DecodeResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => ftlink_LinkPayload))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const ftlink_KCP: v.GenericSchema = v.looseObject({
-	acknodelay: v.optional(v.nullable(v.boolean())),
-	interval: v.optional(v.nullable(v.number())),
-	mtu: v.optional(v.nullable(v.number())),
-	nc: v.optional(v.nullable(v.number())),
-	nodelay: v.optional(v.nullable(v.number())),
-	rcvwnd: v.optional(v.nullable(v.number())),
-	resend: v.optional(v.nullable(v.number())),
-	sndwnd: v.optional(v.nullable(v.number())),
-});
-
-const ftlink_LinkPayload: v.GenericSchema = v.looseObject({
-	bond: v.optional(v.nullable(v.boolean())),
-	cid: v.optional(v.nullable(v.string())),
-	dns: v.optional(v.nullable(v.string())),
-	dnss: v.optional(v.nullable(v.string())),
-	kcp: v.optional(v.nullable(v.lazy(() => ftlink_KCP))),
-	key: v.optional(v.nullable(v.string())),
-	listen: v.optional(v.nullable(v.string())),
-	mcap: v.optional(v.nullable(v.boolean())),
-	mode: v.optional(v.nullable(v.string())),
-	mtu: v.optional(v.nullable(v.number())),
-	n: v.optional(v.nullable(v.number())),
-	name: v.optional(v.nullable(v.string())),
-	obf: v.optional(v.nullable(v.string())),
-	peer: v.optional(v.nullable(v.string())),
-	provider: v.optional(v.nullable(v.string())),
-	spc: v.optional(v.nullable(v.number())),
-	timing: v.optional(v.nullable(v.number())),
-	transport: v.optional(v.nullable(v.string())),
-	v: v.optional(v.nullable(v.number())),
-	vk: v.optional(v.nullable(v.string())),
-	wg: v.optional(v.nullable(v.string())),
-});
-
-const install_InstallMessage: v.GenericSchema = v.looseObject({
-	message: v.optional(v.nullable(v.string())),
-});
-
-const install_InstallResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => install_InstallMessage))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const install_InstallStatus: v.GenericSchema = v.looseObject({
+const install_Status: v.GenericSchema = v.looseObject({
 	binariesPresent: v.optional(v.nullable(v.boolean())),
 	installAvailable: v.optional(v.nullable(v.boolean())),
 	installVersion: v.optional(v.nullable(v.string())),
 	installedVersion: v.optional(v.nullable(v.string())),
 	installing: v.optional(v.nullable(v.boolean())),
 	instances: v.optional(v.nullable(v.number())),
-	routerClock: v.optional(v.nullable(v.string())),
-	serverSupported: v.optional(v.nullable(v.boolean())),
 	updateAvailable: v.optional(v.nullable(v.boolean())),
-});
-
-const install_InstallStatusResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => install_InstallStatus))),
-	success: v.optional(v.nullable(v.boolean())),
 });
 
 const opkg_Package: v.GenericSchema = v.looseObject({
@@ -3347,17 +3176,6 @@ const services_Item: v.GenericSchema = v.looseObject({
 	statusText: v.optional(v.nullable(v.string())),
 });
 
-const subscription_RefreshResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => subscription_RefreshResult))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const subscription_RefreshResult: v.GenericSchema = v.looseObject({
-	key: v.optional(v.nullable(v.string())),
-	message: v.optional(v.nullable(v.string())),
-	payload: v.optional(v.nullable(v.lazy(() => wdttlink_ImportPayload))),
-});
-
 const vlessserver_Client: v.GenericSchema = v.looseObject({
 	created_at: v.optional(v.nullable(v.string())),
 	enabled: v.optional(v.nullable(v.boolean())),
@@ -3503,133 +3321,6 @@ const vlessserver_XHTTPTuning: v.GenericSchema = v.looseObject({
 	x_padding_placement: v.optional(v.nullable(v.string())),
 });
 
-const wdttdiag_DiagResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => wdttdiag_Result))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const wdttdiag_Result: v.GenericSchema = v.looseObject({
-	durationMs: v.optional(v.nullable(v.number())),
-	exitCode: v.optional(v.nullable(v.number())),
-	mode: v.optional(v.nullable(v.string())),
-	steps: v.optional(v.nullable(v.array(v.lazy(() => wdttdiag_Step)))),
-	transport: v.optional(v.nullable(v.string())),
-	verdict: v.optional(v.nullable(v.lazy(() => wdttdiag_Verdict))),
-});
-
-const wdttdiag_Step: v.GenericSchema = v.looseObject({
-	state: v.optional(v.nullable(v.string())),
-	step: v.optional(v.nullable(v.string())),
-	text: v.optional(v.nullable(v.string())),
-	title: v.optional(v.nullable(v.string())),
-});
-
-const wdttdiag_Verdict: v.GenericSchema = v.looseObject({
-	actions: v.optional(v.nullable(v.array(v.string()))),
-	code: v.optional(v.nullable(v.string())),
-	facts: v.optional(v.nullable(v.unknown())),
-	sev: v.optional(v.nullable(v.string())),
-	text: v.optional(v.nullable(v.string())),
-	title: v.optional(v.nullable(v.string())),
-});
-
-const wdttlink_DecodeResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => wdttlink_LinkDecodeResult))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const wdttlink_EnsureWGResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => wdttlink_EnsureWGTunnelResponse))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const wdttlink_EnsureWGTunnelResponse: v.GenericSchema = v.looseObject({
-	created: v.optional(v.nullable(v.boolean())),
-	message: v.optional(v.nullable(v.string())),
-	tunnelId: v.optional(v.nullable(v.string())),
-	tunnelName: v.optional(v.nullable(v.string())),
-});
-
-const wdttlink_ImportPayload: v.GenericSchema = v.looseObject({
-	connMode: v.optional(v.nullable(v.string())),
-	deviceId: v.optional(v.nullable(v.string())),
-	diagKey: v.optional(v.nullable(v.string())),
-	listen: v.optional(v.nullable(v.string())),
-	name: v.optional(v.nullable(v.string())),
-	password: v.optional(v.nullable(v.string())),
-	peer: v.optional(v.nullable(v.string())),
-	subUrl: v.optional(v.nullable(v.string())),
-	vkHashes: v.optional(v.nullable(v.array(v.string()))),
-	wg: v.optional(v.nullable(v.string())),
-	workers: v.optional(v.nullable(v.number())),
-});
-
-const wdttlink_ImportResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => wdttlink_ImportResult))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const wdttlink_ImportResult: v.GenericSchema = v.looseObject({
-	key: v.optional(v.nullable(v.string())),
-	payload: v.optional(v.nullable(v.lazy(() => wdttlink_ImportPayload))),
-});
-
-const wdttlink_LinkDecodeResult: v.GenericSchema = v.looseObject({
-	profile: v.optional(v.nullable(v.lazy(() => wdttlink_ImportPayload))),
-	subscription: v.optional(v.nullable(v.lazy(() => wdttlink_SubscriptionPreview))),
-});
-
-const wdttlink_LinkResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => wdttlink_LinkResult))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const wdttlink_LinkResult: v.GenericSchema = v.looseObject({
-	clientId: v.optional(v.nullable(v.string())),
-	link: v.optional(v.nullable(v.string())),
-	linkQwdtt: v.optional(v.nullable(v.string())),
-	peer: v.optional(v.nullable(v.string())),
-});
-
-const wdttlink_RotateDiagKeyResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => wdttlink_RotateDiagKeyResult))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const wdttlink_RotateDiagKeyResult: v.GenericSchema = v.looseObject({
-	rotated: v.optional(v.nullable(v.boolean())),
-});
-
-const wdttlink_SubscriptionPreview: v.GenericSchema = v.looseObject({
-	description: v.optional(v.nullable(v.string())),
-	name: v.optional(v.nullable(v.string())),
-	profiles: v.optional(v.nullable(v.array(v.lazy(() => wdttlink_ImportPayload)))),
-	subUrl: v.optional(v.nullable(v.string())),
-	trafficLimitMb: v.optional(v.nullable(v.number())),
-	trafficUsedMb: v.optional(v.nullable(v.number())),
-	updatedAt: v.optional(v.nullable(v.string())),
-});
-
-const wdttusers_Reload: v.GenericSchema = v.string();
-
-const wdttusers_UserEntry: v.GenericSchema = v.looseObject({
-	comment: v.optional(v.nullable(v.string())),
-	isAuto: v.optional(v.nullable(v.boolean())),
-	password: v.optional(v.nullable(v.string())),
-	vkHash: v.optional(v.nullable(v.string())),
-});
-
-const wdttusers_UsersStatus: v.GenericSchema = v.looseObject({
-	available: v.optional(v.nullable(v.boolean())),
-	reload: v.optional(v.nullable(v.lazy(() => wdttusers_Reload))),
-	users: v.optional(v.nullable(v.array(v.lazy(() => wdttusers_UserEntry)))),
-});
-
-const wdttusers_UsersStatusResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => wdttusers_UsersStatus))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
 const zapret_HostlistID: v.GenericSchema = v.string();
 
 const zapret_HostlistInfo: v.GenericSchema = v.looseObject({
@@ -3736,10 +3427,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"DELETE /managed-servers/{id}": v.lazy(() => api_ServersAllResponse),
 	"DELETE /managed-servers/{id}/peers/{pubkey}": v.lazy(() => api_ServersAllResponse),
 	"DELETE /proxy/instance": v.lazy(() => api_APIEnvelope),
-	"DELETE /proxyrt/instances/{key}": v.lazy(() => api_ProxyDeleteResponse),
-	"DELETE /proxyrt/instances/{key}/users": v.lazy(() => wdttusers_UsersStatusResponse),
-	"DELETE /proxyrt/instances/{key}/users/{password}": v.lazy(() => wdttusers_UsersStatusResponse),
-	"DELETE /proxyrt/seed/listen-moves": v.lazy(() => api_OkResponse),
 	"DELETE /servers/{name}/peers/{pubkey}": v.lazy(() => api_ServersAllResponse),
 	"DELETE /servers/mark": v.lazy(() => api_ServersAllResponse),
 	"DELETE /singbox/router/autolist/backup": v.lazy(() => api_OkResponse),
@@ -3796,6 +3483,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /ndms/save-status": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_SaveStatusDTO))),
 })]),
+	"GET /obfuscator/install/status": v.lazy(() => api_ObfuscatorInstallStatusResponse),
 	"GET /pingcheck/logs": v.lazy(() => api_PingLogsResponse),
 	"GET /pingcheck/status": v.lazy(() => api_PingCheckStatusResponse),
 	"GET /presets": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
@@ -3807,14 +3495,8 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /proxy/instance/runtime": v.lazy(() => api_ProxyRuntimeResponse),
 	"GET /proxy/instances": v.lazy(() => api_ProxyInstancesResponse),
 	"GET /proxy/listen-choices": v.lazy(() => api_ProxyListenChoicesResponse),
-	"GET /proxy/listener": v.lazy(() => api_APIEnvelope),
 	"GET /proxy/outbounds": v.lazy(() => api_ProxyOutboundsResponse),
 	"GET /proxy/runtime": v.lazy(() => api_ProxyRuntimeResponse),
-	"GET /proxyrt/freeturn/captcha/status": v.lazy(() => captcha_OverviewResponse),
-	"GET /proxyrt/install/status": v.lazy(() => install_InstallStatusResponse),
-	"GET /proxyrt/instances": v.lazy(() => api_ProxyRtListResponse),
-	"GET /proxyrt/instances/{key}": v.lazy(() => api_ProxyRtInstanceResponse),
-	"GET /proxyrt/instances/{key}/users": v.lazy(() => wdttusers_UsersStatusResponse),
 	"GET /routing/access-policies": v.lazy(() => api_AccessPoliciesListResponse),
 	"GET /routing/client-routes": v.lazy(() => api_ClientRoutesListResponse),
 	"GET /routing/dns-routes": v.lazy(() => api_DnsRoutesListResponse),
@@ -3948,8 +3630,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /zapret/status": v.lazy(() => api_zapretStatusResponse),
 	"GET /zapret/strategies": v.lazy(() => zapret_Strategies),
 	"PATCH /awg3-endpoints/{id}": v.lazy(() => api_Awg3ListResponse),
-	"PATCH /proxyrt/instances/{key}": v.lazy(() => api_ProxyRtInstanceResponse),
-	"PATCH /proxyrt/instances/{key}/users/{password}": v.lazy(() => wdttusers_UsersStatusResponse),
 	"PATCH /singbox/tunnels/rename": v.lazy(() => api_SingboxTunnelsResponse),
 	"POST /access-policies/assign": v.lazy(() => api_OkResponse),
 	"POST /access-policies/create": v.lazy(() => api_AccessPolicyResponse),
@@ -4020,27 +3700,14 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /managed/restore-drift": v.lazy(() => api_ManagedServerImportEnvelope),
 	"POST /mcp/keys/create": v.lazy(() => api_McpKeyCreatedResponse),
 	"POST /mcp/keys/revoke": v.lazy(() => api_McpKeyRevokedResponse),
+	"POST /obfuscator/install": v.lazy(() => api_ObfuscatorInstallResponse),
+	"POST /obfuscator/install/uninstall": v.lazy(() => api_ObfuscatorInstallResponse),
 	"POST /pingcheck/check-now": v.lazy(() => api_APIEnvelope),
 	"POST /pingcheck/logs/clear": v.lazy(() => api_APIEnvelope),
 	"POST /proxy/apply": v.lazy(() => api_APIEnvelope),
 	"POST /proxy/instance/runtime/select": v.lazy(() => api_ProxyRuntimeResponse),
 	"POST /proxy/instances/apply": v.lazy(() => api_APIEnvelope),
-	"POST /proxy/kill-listener": v.lazy(() => api_APIEnvelope),
 	"POST /proxy/runtime/select": v.lazy(() => api_ProxyRuntimeResponse),
-	"POST /proxyrt/freeturn/link/decode": v.lazy(() => ftlink_DecodeResponse),
-	"POST /proxyrt/install": v.lazy(() => install_InstallResponse),
-	"POST /proxyrt/install/uninstall": v.lazy(() => install_InstallResponse),
-	"POST /proxyrt/instances": v.lazy(() => api_ProxyRtInstanceResponse),
-	"POST /proxyrt/instances/{key}/apply": v.lazy(() => api_OkResponse),
-	"POST /proxyrt/instances/{key}/diag": v.lazy(() => wdttdiag_DiagResponse),
-	"POST /proxyrt/instances/{key}/diag-key/rotate": v.lazy(() => wdttlink_RotateDiagKeyResponse),
-	"POST /proxyrt/instances/{key}/ensure-wg-tunnel": v.lazy(() => wdttlink_EnsureWGResponse),
-	"POST /proxyrt/instances/{key}/link": v.lazy(() => wdttlink_LinkResponse),
-	"POST /proxyrt/instances/{key}/restart": v.lazy(() => api_OkResponse),
-	"POST /proxyrt/instances/{key}/subscription/refresh": v.lazy(() => subscription_RefreshResponse),
-	"POST /proxyrt/instances/{key}/users": v.lazy(() => wdttusers_UsersStatusResponse),
-	"POST /proxyrt/wdtt/link/decode": v.lazy(() => wdttlink_DecodeResponse),
-	"POST /proxyrt/wdtt/link/import": v.lazy(() => wdttlink_ImportResponse),
 	"POST /routing/refresh": v.lazy(() => api_RoutingRefreshResponse),
 	"POST /server/listen/change": v.lazy(() => api_ServerListenChangeResponse),
 	"POST /server/listen/confirm": v.lazy(() => api_OkResponse),
@@ -4227,6 +3894,11 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /warpscout/find-junk/start": v.record(v.string(), v.unknown()),
 	"POST /warpscout/find-junk/stop": v.record(v.string(), v.unknown()),
 	"POST /warpscout/history/clear": v.record(v.string(), v.unknown()),
+	"POST /warpscout/proton/connect": v.record(v.string(), v.unknown()),
+	"POST /warpscout/proton/delete": v.record(v.string(), v.unknown()),
+	"POST /warpscout/proton/import": v.record(v.string(), v.unknown()),
+	"POST /warpscout/proton/ping": v.record(v.string(), v.unknown()),
+	"POST /warpscout/proton/refresh": v.record(v.string(), v.unknown()),
 	"POST /warpscout/scan/start": v.record(v.string(), v.unknown()),
 	"POST /warpscout/scan/stop": v.record(v.string(), v.unknown()),
 	"POST /warpscout/stats/reset": v.record(v.string(), v.unknown()),

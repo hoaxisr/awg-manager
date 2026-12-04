@@ -23,7 +23,7 @@ awg-manager/
 
 ### Бекенд
 
-Требуется Go **не ниже 1.25.0** — минимальная версия указана в `go.mod` корня и вложенного модуля `awgmproto`. Для совпадения с CI используйте **Go 1.26.4**; этот же выпуск закреплён в тестовом Docker-образе. Для запуска бекенда локально — стандартный `go run`:
+Требуется Go **не ниже 1.25.0** — минимальная версия указана в `go.mod`. Для совпадения с CI используйте **Go 1.26.4**; этот же выпуск закреплён в тестовом Docker-образе. Для запуска бекенда локально — стандартный `go run`:
 
 ```bash
 go run ./cmd/awg-manager
@@ -237,11 +237,9 @@ docker compose -f docker-compose.go-test.yml --profile oneshot run --rm test ./i
 ```bash
 docker exec awgm-go-test-runner go vet ./...
 docker exec awgm-go-test-runner go test ./... -count=1 -race
-docker exec -w /src/awgmproto awgm-go-test-runner go vet ./...
-docker exec -w /src/awgmproto awgm-go-test-runner go test ./... -count=1 -race
 ```
 
-`awgmproto` — отдельный Go-модуль: `./...` из корня его не проверяет. При первом обращении к его зависимостям контейнеру нужен доступ к сети. Сам Go на хосте для этих команд не требуется.
+Сам Go на хосте для этих команд не требуется.
 
 **Как прогонять во время разработки:**
 
@@ -261,7 +259,7 @@ Watch-режим для отладки: `npx vitest`.
 
 ### CI
 
-В GitHub Actions (ubuntu-latest) на каждый PR: для backend — `gofmt -l` (без `vendor/`), `go vet ./...` и `go test ./... -count=1 -race` в корне и во вложенном модуле `awgmproto` (свой `go.mod`, в `./...` из корня не попадает); для frontend — `npm run check -- --threshold warning` (падает и на предупреждениях), `npm run lint` и `npm test`. Локальный `full` гоняет только `go test ./...` корня без `-race` — остальное перед PR прогоните сами, иначе CI покраснеет там, где локально было зелено.
+В GitHub Actions (ubuntu-latest) на каждый PR: для backend — `gofmt -l` (без `vendor/`), `go vet ./...` и `go test ./... -count=1 -race` в корне; для frontend — `npm run check -- --threshold warning` (падает и на предупреждениях), `npm run lint` и `npm test`. Локальный `full` гоняет только `go test ./...` корня без `-race` — остальное перед PR прогоните сами, иначе CI покраснеет там, где локально было зелено.
 
 ## Pull Requests
 
@@ -275,7 +273,7 @@ git rebase origin/develop
 
 - В описании PR кратко опиши что изменилось и зачем.
 - Если добавлял/менял API — убедись, что `swagger.yaml` обновлён и закоммичен.
-- Перед PR прогони проверки из раздела [CI](#ci), если менялся соответствующий код: backend — `gofmt -l` без `vendor/`, `go vet ./...` и `go test ./... -count=1 -race` в корне и отдельно в `awgmproto`; frontend — `npm run check -- --threshold warning`, `npm run lint`, `npm test` во `frontend/`. Локальный `full` обеих обёрток проверяет только корневой Go-модуль без `-race` и не заменяет весь набор CI.
+- Перед PR прогони проверки из раздела [CI](#ci), если менялся соответствующий код: backend — `gofmt -l` без `vendor/`, `go vet ./...` и `go test ./... -count=1 -race` в корне; frontend — `npm run check -- --threshold warning`, `npm run lint`, `npm test` во `frontend/`. Локальный `full` обеих обёрток проверяет только корневой Go-модуль без `-race` и не заменяет весь набор CI.
 - Старайся не смешивать рефакторинг и новую функциональность в одном PR.
 
 ## Conventional Commits

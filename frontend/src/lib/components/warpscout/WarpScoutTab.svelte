@@ -14,6 +14,7 @@
 	import WarpRoutePicker from './WarpRoutePicker.svelte';
 	import WarpScannerCard from './WarpScannerCard.svelte';
 	import WarpAutopilotCard from './WarpAutopilotCard.svelte';
+	import ProtonCard from './ProtonCard.svelte';
 	import {
 		isValidContentPadding,
 		isValidDomainListInput,
@@ -255,14 +256,22 @@
 	const account = $derived(ws?.account ?? null);
 	const usedIpv4 = $derived(ws?.usedIpv4 ?? []);
 
-	let mobileSection = $state<'radar' | 'autopilot'>('radar');
+	// Левая колонка — источник серверов (WARP или ProtonVPN), правая — общий
+	// автопилот. На телефоне колонки — три раздела одного переключателя.
+	let section = $state<'radar' | 'proton' | 'autopilot'>('radar');
+	const source = $derived(section === 'proton' ? 'proton' : 'warp');
+	const sourceOptions: SegmentedOption<'warp' | 'proton'>[] = [
+		{ value: 'warp', label: 'WARP' },
+		{ value: 'proton', label: 'ProtonVPN' },
+	];
 	const scanHitsCount = $derived(ws?.scan?.hits?.length ?? 0);
 	const activeProfilesCount = $derived((ws?.config?.profiles ?? []).filter((p) => p.enabled).length);
-	const mobileSectionOptions = $derived<SegmentedOption<'radar' | 'autopilot'>[]>([
+	const sectionOptions = $derived<SegmentedOption<'radar' | 'proton' | 'autopilot'>[]>([
 		{
 			value: 'radar',
 			label: scanHitsCount > 0 ? `${m.warpscout_radar_title()} (${scanHitsCount})` : m.warpscout_radar_title(),
 		},
+		{ value: 'proton', label: 'ProtonVPN' },
 		{
 			value: 'autopilot',
 			label: activeProfilesCount > 0
@@ -361,38 +370,58 @@
 		<!-- Мобильный переключатель секций (убирает длинную прокрутку на телефоне) -->
 		<div class="mobile-section-bar">
 			<SegmentedControl
-				value={mobileSection}
-				options={mobileSectionOptions}
+				value={section}
+				options={sectionOptions}
 				ariaLabel={m.warpscout_mobile_tabs_aria()}
 				fullWidth
-				onchange={(v) => (mobileSection = v)}
+				onchange={(v) => (section = v)}
 			/>
 		</div>
 
 		<!-- Два столбца: слева сканер узлов, справа автопилот с журналом подмен -->
 		<div class="cockpit-grid">
-			<div class="col-scanner" class:mobile-hidden={mobileSection !== 'radar'}>
-				<WarpScannerCard
-					scan={ws.scan}
-					engineAvailable={ws.engine.available}
-					hasAccount={!!account}
-					accountAddressV4={account?.addressV4 ?? ''}
-					{targets}
-					{usedIpv4}
-					{routes}
-					obfuscationSources={ws.obfuscationSources ?? []}
-					globalAwg={ws.config.awg}
-					scanInterface={scanIface}
-					{routeSummary}
-					autoRename={ws.config.autoRename !== false}
-					autopilotLocked={profilesDirty}
-					findJunkRunning={ws.findJunk?.running ?? false}
-					onchanged={refreshNow}
-					ontargetschanged={loadTargets}
-				/>
+			<div class="col-scanner" class:mobile-hidden={section === 'autopilot'}>
+				<div class="source-bar">
+					<SegmentedControl
+						value={source}
+						options={sourceOptions}
+						ariaLabel={m.warpscout_source_aria()}
+						fullWidth
+						onchange={(v) => (section = v === 'proton' ? 'proton' : 'radar')}
+					/>
+				</div>
+				{#if source === 'proton'}
+					<ProtonCard
+						account={ws.proton ?? null}
+						unreadable={ws.protonUnreadable ?? false}
+						{targets}
+						{routeSummary}
+						onchanged={refreshNow}
+						ontargetschanged={loadTargets}
+					/>
+				{:else}
+					<WarpScannerCard
+						scan={ws.scan}
+						engineAvailable={ws.engine.available}
+						hasAccount={!!account}
+						accountAddressV4={account?.addressV4 ?? ''}
+						{targets}
+						{usedIpv4}
+						{routes}
+						obfuscationSources={ws.obfuscationSources ?? []}
+						globalAwg={ws.config.awg}
+						scanInterface={scanIface}
+						{routeSummary}
+						autoRename={ws.config.autoRename !== false}
+						autopilotLocked={profilesDirty}
+						findJunkRunning={ws.findJunk?.running ?? false}
+						onchanged={refreshNow}
+						ontargetschanged={loadTargets}
+					/>
+				{/if}
 			</div>
 
-			<div class="col-autopilot" class:mobile-hidden={mobileSection !== 'autopilot'}>
+			<div class="col-autopilot" class:mobile-hidden={section !== 'autopilot'}>
 				<WarpAutopilotCard
 					bind:config={draft}
 					{targets}
@@ -470,6 +499,11 @@
 	.col-autopilot {
 		min-width: 0;
 	}
+	.col-scanner {
+		display: flex;
+		flex-direction: column;
+		gap: 0.6rem;
+	}
 	.banner {
 		display: flex;
 		align-items: flex-start;
@@ -517,7 +551,8 @@
 		.mobile-section-bar {
 			display: block;
 		}
-		.mobile-hidden {
+		.mobile-hidden,
+		.source-bar {
 			display: none;
 		}
 	}

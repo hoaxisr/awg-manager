@@ -50,33 +50,6 @@ func newCacheTestService(t *testing.T, mgr *countingState, ttl time.Duration) *S
 	return s
 }
 
-func TestFetchRawStateByID_SkipsWdttRawBackend(t *testing.T) {
-	mgr := &countingState{}
-	s := newCacheTestService(t, mgr, 2*time.Second)
-	if err := s.store.Create(&storage.AWGTunnel{
-		ID:      "wdttraw-default",
-		Name:    "WDTT Raw",
-		Backend: "wdtt-raw",
-		Enabled: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	info, err := s.fetchRawStateByID(context.Background(), "wdttraw-default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.State != tunnel.StateRunning {
-		t.Fatalf("state = %v, want running", info.State)
-	}
-	if info.BackendType != "wdtt-raw" {
-		t.Fatalf("backendType = %q, want wdtt-raw", info.BackendType)
-	}
-	if got := mgr.calls.Load(); got != 0 {
-		t.Fatalf("manager calls = %d, want 0 (wdtt-raw must not query kernel state)", got)
-	}
-}
-
 func TestStateCache_SingleFlightCoalesces(t *testing.T) {
 	mgr := &countingState{delay: 50 * time.Millisecond}
 	s := newCacheTestService(t, mgr, 2*time.Second)
@@ -190,8 +163,6 @@ func TestTrafficIfaces_MatchesRunningTunnelsWithoutState(t *testing.T) {
 	for _, tn := range []*storage.AWGTunnel{
 		{ID: "awg2", Name: "off"},
 		{ID: "nwg-a", Name: "nwg", Backend: "nativewg", NWGIndex: 3, Enabled: true},
-		{ID: "wdttraw-de", Name: "raw", Backend: "wdtt-raw", RawKernelIface: "opkgtun18"},
-		{ID: "wdttraw-x", Name: "raw-noiface", Backend: "wdtt-raw", Enabled: true},
 	} {
 		if err := s.store.Create(tn); err != nil {
 			t.Fatal(err)
@@ -212,9 +183,6 @@ func TestTrafficIfaces_MatchesRunningTunnelsWithoutState(t *testing.T) {
 	if len(want) != 2 || want["nwg-a"] != "nwg3" || want["t1"] == "" {
 		t.Fatalf("предпосылка: RunningTunnels = %v", want)
 	}
-	// Зеркало wdtt-raw RunningTunnels считает работающим по наличию
-	// устройства в sysfs (здесь его нет); живость решает поллер.
-	want["wdttraw-de"] = "opkgtun18"
 	if len(got) != len(want) {
 		t.Fatalf("TrafficIfaces = %v, want %v", got, want)
 	}

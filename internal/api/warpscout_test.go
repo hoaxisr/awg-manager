@@ -35,17 +35,12 @@ func TestWarpOps_ManagedProtection(t *testing.T) {
 	}{
 		{storage.AWGTunnel{}, false},
 		{storage.AWGTunnel{Locked: true}, true},
-		{storage.AWGTunnel{WdttClientID: "c1"}, true},
-		{storage.AWGTunnel{FreeTurnClientID: "c1"}, true},
 		{storage.AWGTunnel{Obfuscator: &storage.Obfuscator{}}, true},
 	}
 	for i, c := range cases {
 		if got := managedProtectReason(&c.t) != ""; got != c.want {
 			t.Fatalf("случай %d: protected=%v, ждали %v", i, got, c.want)
 		}
-	}
-	if _, ok := modeOfBackend("wdtt-raw"); ok {
-		t.Fatal("wdtt-raw не должен попадать в цели автопилота")
 	}
 }
 

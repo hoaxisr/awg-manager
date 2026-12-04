@@ -64,6 +64,7 @@ type fileState struct {
 	Config         Config                  `json:"config"`
 	History        []SwapEvent             `json:"history,omitempty"`
 	Stats          map[string]ProfileStats `json:"stats,omitempty"`
+	Proton         *protonDisk             `json:"proton,omitempty"`
 }
 
 // Store — атомарное хранилище модуля.
@@ -83,6 +84,7 @@ type Store struct {
 	// tunnelAccts — расшифрованные записи туннелей; нерасшифрованные
 	// остаются только на диске (как и основная после смены секрета).
 	tunnelAccts  []TunnelAccount
+	proton       *ProtonAccount // расшифрованная копия; nil при сменившемся секрете
 	testSaveHook func() error
 }
 
@@ -132,6 +134,7 @@ func (s *Store) load() error {
 			s.innerAcct = inner
 		}
 	}
+	s.proton = s.decryptProton(st.Proton)
 	for i := range st.TunnelAccounts {
 		d := &st.TunnelAccounts[i]
 		if a, err := s.decryptAccount(&d.accountDisk); err == nil {
@@ -496,6 +499,13 @@ const maxProfileSec = 86400
 func normalizeFilters(f Filters) Filters {
 	if f.Protocol != ProtocolWG {
 		f.Protocol = ProtocolAWG
+	} else {
+		f.Adaptive = false
+	}
+	if !f.Adaptive {
+		f.SearchSeconds = 0
+	} else {
+		f.SearchSeconds = adaptiveSearchSeconds(f)
 	}
 	f.ExcludeColos = normCodes(f.ExcludeColos)
 	f.AllowedCountries = normCodes(f.AllowedCountries)
@@ -539,6 +549,12 @@ func normalizeProfile(p Profile) Profile {
 	}
 	if p.CooldownSec > maxProfileSec {
 		p.CooldownSec = maxProfileSec
+	}
+	if p.Provider == ProviderProton {
+		p.Filters.ExcludeColos = nil // дата-центры Cloudflare к Proton не относятся
+	}
+	if p.Provider != ProviderProton {
+		p.Provider = ""
 	}
 	return p
 }

@@ -14,15 +14,13 @@ import "github.com/hoaxisr/awg-manager/internal/tunnel"
 //   - nativewg — живёт как Wireguard<N>, OpkgTun не создаёт; его идентификатор
 //     awg<N> занимает пространство ИДЕНТИФИКАТОРОВ, но не номеров интерфейсов
 //     (легаси-записи такого рода лежат и в историческом окне kernel 10..16);
-//   - wdtt-raw — номер приходит от своей подсистемы и хранится в RawNdmsIface,
-//     а из идентификатора вида "wdttraw-<клиент>" вывелся бы ложный ноль;
 //   - записи без NDMS-имени (OS 4.x, awgm<N>).
 //
 // Пустой Backend считается kernel — так же его трактуют nextAvailableID и
 // рантайм-диспатч по бэкенду.
 func (t AWGTunnel) OpkgTunIndex() (int, bool) {
 	switch t.Backend {
-	case "nativewg", "wdtt-raw":
+	case "nativewg":
 		return 0, false
 	}
 	return tunnel.OpkgTunIndexOf(t.ID)

@@ -7,7 +7,6 @@ import (
 	"os"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -181,7 +180,7 @@ func (s *ServiceImpl) RunningTunnels(ctx context.Context) []traffic.RunningTunne
 	var wg sync.WaitGroup
 	for i := range stored {
 		t := stored[i]
-		if t.Backend != "wdtt-raw" && !t.Enabled {
+		if !t.Enabled {
 			continue
 		}
 		wg.Add(1)
@@ -191,10 +190,7 @@ func (s *ServiceImpl) RunningTunnels(ctx context.Context) []traffic.RunningTunne
 			if si.State != tunnel.StateRunning {
 				return
 			}
-			ifaceName, ndmsName, ok := trafficIfaceNames(&t)
-			if !ok {
-				return
-			}
+			ifaceName, ndmsName := storedIfaceNames(&t)
 			slots[i] = slot{
 				idx: i,
 				ok:  true,
@@ -221,7 +217,7 @@ func (s *ServiceImpl) RunningTunnels(ctx context.Context) []traffic.RunningTunne
 	return result
 }
 
-// TrafficIfaces — включённые туннели (и зеркала wdtt-raw) с kernel-именем
+// TrafficIfaces — включённые туннели с kernel-именем
 // для sysfs-поллера трафика (traffic.IfaceLister). Без резолва состояния:
 // поллер сам проверяет флаг UP интерфейса, а полный rawState на каждый тик
 // (снимок NDMS, `awg show`) стоил 4–7% CPU демона в простое. Отбор и имена —
@@ -234,30 +230,13 @@ func (s *ServiceImpl) TrafficIfaces() []traffic.RunningTunnel {
 	out := make([]traffic.RunningTunnel, 0, len(stored))
 	for i := range stored {
 		t := &stored[i]
-		if t.Backend != "wdtt-raw" && !t.Enabled {
+		if !t.Enabled {
 			continue
 		}
-		if ifaceName, _, ok := trafficIfaceNames(t); ok {
-			out = append(out, traffic.RunningTunnel{ID: t.ID, IfaceName: ifaceName})
-		}
+		ifaceName, _ := storedIfaceNames(t)
+		out = append(out, traffic.RunningTunnel{ID: t.ID, IfaceName: ifaceName})
 	}
 	return out
-}
-
-// trafficIfaceNames — kernel- и NDMS-имя интерфейса туннеля для сборщиков
-// трафика; ok=false у зеркала wdtt-raw без kernel-имени.
-func trafficIfaceNames(t *storage.AWGTunnel) (ifaceName, ndmsName string, ok bool) {
-	switch t.Backend {
-	case "nativewg":
-		names := nwg.NewNWGNames(t.NWGIndex)
-		return names.IfaceName, names.NDMSName, true
-	case "wdtt-raw":
-		ifaceName = strings.TrimSpace(t.RawKernelIface)
-		return ifaceName, strings.TrimSpace(t.RawNdmsIface), ifaceName != ""
-	default:
-		names := tunnel.NewNames(t.ID)
-		return names.IfaceName, names.NDMSName, true
-	}
 }
 
 // lockTunnel acquires the per-tunnel mutex.
@@ -277,14 +256,12 @@ func (s *ServiceImpl) unlockTunnel(tunnelID string) {
 
 // storedIfaceNames resolves kernel and NDMS interface names for a stored
 // tunnel. Kernel tunnels do have an NDMS name (awgN -> OpkgTunN); only OS4
-// awgmN and raw clients without a live iface legitimately have none.
+// awgmN legitimately has none.
 func storedIfaceNames(t *storage.AWGTunnel) (ifaceName, ndmsName string) {
 	switch t.Backend {
 	case "nativewg":
 		names := nwg.NewNWGNames(t.NWGIndex)
 		return names.IfaceName, names.NDMSName
-	case "wdtt-raw":
-		return strings.TrimSpace(t.RawKernelIface), strings.TrimSpace(t.RawNdmsIface)
 	default:
 		names := tunnel.NewNames(t.ID)
 		return names.IfaceName, names.NDMSName
@@ -528,7 +505,7 @@ func (s *ServiceImpl) syncDescription(ctx context.Context, scope string, stored 
 }
 
 // SyncDescription — syncDescription для путей, меняющих имя мимо Update
-// (усыновление wdttlink, переименование инстанса прокси). Такие пути пишут
+// (переименование мимо Update). Такие пути пишут
 // стор ДО синхронизации, и PrevName в нём уже равен prevName: повтор F535
 // (запись NDMS с ещё более ранним именем) остался бы мёртвым. Поэтому раннее
 // имя вызывающий снимает в мутаторе до перезаписи и передаёт earlierName.
@@ -908,15 +885,6 @@ func (s *ServiceImpl) SetDefaultRoute(ctx context.Context, tunnelID string, enab
 	if err != nil {
 		return tunnel.ErrNotFound
 	}
-	// Зеркальная запись raw-выхода: её маршрутами распоряжается прокси-рантайм.
-	// Отказ здесь — не косметика: NewNames считает NDMS-имя из идентификатора,
-	// а у "wdttraw-*" цифр нет, и фолбэк даёт OpkgTun0 — ЧУЖОЙ интерфейс.
-	// Дальше по коду это ушло бы в legacyOperator.SetDefaultRoute и увело
-	// маршрут по умолчанию на посторонний объект роутера.
-	if stored.Backend == "wdtt-raw" {
-		return fmt.Errorf("маршрутом raw-выхода распоряжается инстанс WDTT — меняйте в его настройках")
-	}
-
 	oldValue := stored.DefaultRoute
 
 	if err := s.store.Update(tunnelID, func(t *storage.AWGTunnel) error {
@@ -987,13 +955,6 @@ func (s *ServiceImpl) Import(ctx context.Context, confContent, name, backend str
 		backend = "kernel" // default for backwards compat
 	}
 	parsed.Backend = backend
-
-	// Связь — ДО обеих веток создания: она обязана лечь в запись тем же
-	// Create, что и сам туннель. Дописанная вторым шагом, она оставляла окно
-	// «туннель есть, связи нет», а такой туннель для уборки связанных
-	// невидим.
-	parsed.WdttClientID = strings.TrimSpace(link.WdttClientID)
-	parsed.FreeTurnClientID = strings.TrimSpace(link.FreeTurnClientID)
 
 	if link.Obfuscator != nil {
 		// Ручной ClusterM принимает любой .conf, а AWG-параметры легли бы
@@ -1351,7 +1312,7 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 		t.Peer = stored.Peer
 		// Имя — только если его действительно меняли: иначе сюда уехало бы
 		// имя из снимка, снятого до GetState (для nativewg это RCI-обмен), и
-		// параллельное переименование волной wdttlink молча откатилось бы.
+		// параллельное переименование молча откатилось бы.
 		if newName != "" {
 			t.Name = newName
 		}

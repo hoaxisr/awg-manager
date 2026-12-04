@@ -92,8 +92,8 @@ func TestHolderConstructors(t *testing.T) {
 		{"туннель без имени", TunnelHolder("awg10", ""), "awg10", "туннель awg10"},
 		{"новичок", TunnelHolder("", "дом"), "", "туннель «дом»"},
 		{"системный", SystemTunnelHolder("awg20", "сервер"), "awg20", "системный туннель «сервер»"},
-		{"прокси половина", ProxyHolder("wdtt:vk", "raw", "vk"), "wdtt:vk/raw", "прокси vk"},
-		{"прокси без поля", ProxyHolder("wdtt:vk", "", ""), "wdtt:vk", "прокси wdtt:vk"},
+		{"прокси половина", ProxyHolder("owner:vk", "raw", "vk"), "owner:vk/raw", "прокси vk"},
+		{"прокси без поля", ProxyHolder("owner:vk", "", ""), "owner:vk", "прокси owner:vk"},
 		{"режим роутера", RouterModeHolder("fakeip"), "router-mode", "режим роутера fakeip"},
 		{"аноним", AnonHolder("живой интерфейс opkgtun12"), "", "живой интерфейс opkgtun12"},
 	}
@@ -108,10 +108,10 @@ func TestHolderConstructors(t *testing.T) {
 }
 
 // Пустое поле даёт ГОЛЫЙ ключ записи, а не "ключ/": под голым ключом инстанс
-// освобождает пины, и "wdtt:vk/" не совпал бы с ним молча.
+// освобождает пины, и "owner:vk/" не совпал бы с ним молча.
 func TestProxyHolder_EmptyFieldKeepsBareKey(t *testing.T) {
-	if got := ProxyHolder("wdtt:vk", "", "").k; got != "wdtt:vk" {
-		t.Fatalf("ключ = %q, want wdtt:vk", got)
+	if got := ProxyHolder("owner:vk", "", "").k; got != "owner:vk" {
+		t.Fatalf("ключ = %q, want owner:vk", got)
 	}
 }
 
@@ -131,7 +131,7 @@ func TestHolder_SameOwner_EmptyKeyMatchesNothing(t *testing.T) {
 func TestMergeAll_Permutations(t *testing.T) {
 	claimed := TunnelHolder("awg10", "дом")
 	anon := AnonHolder("живой интерфейс opkgtun10")
-	other := ProxyHolder("wdtt:vk", "raw", "vk")
+	other := ProxyHolder("owner:vk", "raw", "vk")
 
 	name := func(o occupancy) Holder {
 		t.Helper()

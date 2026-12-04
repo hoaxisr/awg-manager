@@ -257,6 +257,7 @@ func newGuardServer(t *testing.T) (*Server, *auth.SessionStore) {
 		singboxInboundsHandler:     &api.SingboxInboundsHandler{},
 		singboxProxiesHandler:      &api.SingboxProxiesHandler{},
 		bypassSetHandler:           &api.BypassSetHandler{},
+		obfuscatorInstallHandler:   &api.ObfuscatorInstallHandler{},
 		awgOutboundsHandler:        &api.AWGOutboundsHandler{},
 		keendnsCloudHandler:        &api.KeenDNSCloudHandler{},
 		subscriptionHandler:        &api.SubscriptionHandler{},
@@ -274,10 +275,6 @@ func newGuardServer(t *testing.T) (*Server, *auth.SessionStore) {
 		presetCatalog:      &presets.Catalog{},
 		ndmsQueries:        &ndmsquery.Queries{DNSProxyStatus: &ndmsquery.DNSProxyStatusStore{}},
 		foreignIfaces:      stubForeignIfaces{},
-		proxyRt: ProxyRtSurface{
-			Instances: stub, ListenMoves: stub, WdttLinkDecode: stub, WdttLinkImport: stub,
-			FreeTurnLinkDecode: stub, CaptchaStatus: stub, InstallStatus: stub, Install: stub, Uninstall: stub,
-		},
 	}
 	return s, sessions
 }
@@ -320,7 +317,7 @@ func TestAPIRoutes_RejectWithoutSessionAndGateExpert(t *testing.T) {
 		// Непустой pattern означает «нашёлся обработчик», не обязательно
 		// точное совпадение: путь под зарегистрированным поддеревом
 		// (/api/servers/, /api/managed-servers/, /api/singbox/clash/,
-		// /api/awg3-endpoints/, /api/proxyrt/instances/) отвечает
+		// /api/awg3-endpoints/) отвечает
 		// поддеревом. Сегодня ни один путь инвентаря так не маскируется.
 		// Поэтому же фикстура намеренно НЕ задаёт config.FrontendFS: с ним
 		// mux.Handle("/") (server_routes.go:1040) ловил бы вообще всё и

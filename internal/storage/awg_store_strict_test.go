@@ -14,7 +14,7 @@ func newStrictStore(t *testing.T) (*AWGTunnelStore, string) {
 
 func TestListStrictReturnsAll(t *testing.T) {
 	s, _ := newStrictStore(t)
-	for _, id := range []string{"a", "wdttraw-de"} {
+	for _, id := range []string{"a", "b"} {
 		if err := s.Create(&AWGTunnel{ID: id, Type: "awg"}); err != nil {
 			t.Fatal(err)
 		}

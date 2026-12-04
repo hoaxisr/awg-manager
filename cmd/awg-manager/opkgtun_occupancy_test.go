@@ -108,7 +108,7 @@ func TestOccupancyUnionsSysAndNDMS(t *testing.T) {
 	// занятых в выдачу попасть не должен.
 	reqs := make([]opkgtun.Request, 0, 13)
 	for i := 0; i < 13; i++ {
-		reqs = append(reqs, opkgtun.Want(opkgtun.ProxyHolder("wdtt-client:x"+strconv.Itoa(i), "", "")))
+		reqs = append(reqs, opkgtun.Want(opkgtun.TunnelHolder("x"+strconv.Itoa(i), "")))
 	}
 	res, err := pool.Reserve(context.Background(), reqs...)
 	if err != nil {

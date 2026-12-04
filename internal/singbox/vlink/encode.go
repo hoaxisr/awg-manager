@@ -267,14 +267,24 @@ func encodeNaive(ob map[string]any, label string) (string, error) {
 	}
 
 	scheme := "http"
+	var serverName string
 	if tls, _ := ob["tls"].(map[string]any); tls != nil && tls["enabled"] == true {
 		scheme = "https"
+		serverName, _ = tls["server_name"].(string)
+	}
+	if quic, _ := ob["quic"].(bool); quic {
+		scheme = "quic"
 	}
 
 	u := &url.URL{
 		Scheme: scheme,
 		Host:   netJoinHostPort(host, port),
 		User:   url.UserPassword(username, password),
+	}
+	if serverName != "" && serverName != host {
+		q := url.Values{}
+		q.Set("sni", serverName)
+		u.RawQuery = q.Encode()
 	}
 	if label != "" {
 		u.Fragment = label

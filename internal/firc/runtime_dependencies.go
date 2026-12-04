@@ -25,7 +25,7 @@ func (o *Operator) RuntimeDependents() ([]string, error) {
 		return nil, fmt.Errorf("read AWGM Route routing dependencies: %w", err)
 	}
 	result := slices.Clone(ext.ServerRouting.EnabledServers)
-	for _, id := range []string{"awg_server", "wdtt_server", "freeturn_server", "vless_xhttp_server"} {
+	for _, id := range []string{"awg_server", "vless_xhttp_server"} {
 		if ext.ServerRouting.IsServerEnabled(id) && !slices.Contains(result, id) {
 			result = append(result, id)
 		}

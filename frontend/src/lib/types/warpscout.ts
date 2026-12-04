@@ -54,6 +54,8 @@ export interface WarpFilters {
 	requireTelegram: boolean;
 	maxCandidates?: number;
 	ports?: number[];
+	adaptive?: boolean;
+	searchSeconds?: number;
 }
 
 export interface WarpProfile {
@@ -66,6 +68,8 @@ export interface WarpProfile {
 	checkIntervalSec: number;
 	failThreshold: number;
 	cooldownSec: number;
+	/** 'proton' — автопилот меняет сервер ProtonVPN; нет — WARP. */
+	provider?: 'proton';
 }
 
 export interface WarpConfig {
@@ -97,6 +101,7 @@ export interface WarpObfuscationSource {
 }
 
 export interface WarpHit {
+	awg?: WarpAWGParams;
 	endpoint: string;
 	handshakeMs: number;
 	pingMs: number;
@@ -223,6 +228,27 @@ export interface WarpScoutState {
 	history: WarpSwapEvent[] | null;
 	supportsAsc3?: boolean;
 	supportsKernelAwg31?: boolean;
+	proton?: ProtonAccount | null;
+	protonUnreadable?: boolean;
+}
+
+export interface ProtonServer {
+	name: string;
+	country: string;
+	city?: string;
+	load?: number;
+	endpoint: string;
+	publicKey: string;
+	pingMs?: number;
+}
+
+export interface ProtonAccount {
+	source: 'free' | 'custom';
+	publicKey: string;
+	certExpires?: string;
+	certRefresh?: string;
+	servers: ProtonServer[] | null;
+	serversAt?: string;
 }
 
 export interface WarpFindJunkRequest {
@@ -286,6 +312,7 @@ export interface WarpTunnelRef {
 	endpoint: string;
 	addressV4?: string;
 	isWarp: boolean;
+	isProton?: boolean;
 	running: boolean;
 	protected: boolean;
 	protectReason?: string;
@@ -319,6 +346,7 @@ export interface WarpApplyRequest {
 	enableAutopilot: boolean;
 	filters?: WarpFilters;
 	reuseAccount?: boolean;
+	provider?: 'proton';
 }
 
 export type WarpLicenseWarning =

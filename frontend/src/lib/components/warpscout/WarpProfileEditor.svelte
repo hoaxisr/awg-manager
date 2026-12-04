@@ -4,7 +4,7 @@
 	import type { DropdownOption } from '$lib/components/ui';
 	import type { WarpProfile, WarpTargetMode, WarpTunnelRef } from '$lib/types/warpscout';
 	import WarpFiltersEditor from './WarpFiltersEditor.svelte';
-	import { LIMITS, modeLabel, targetKey, targetOptionDescription, targetSelectable } from './warpscoutUi';
+	import { LIMITS, modeLabel, profileTargetDescription, profileTargetSelectable, targetKey } from './warpscoutUi';
 
 	interface Props {
 		profile: WarpProfile;
@@ -23,8 +23,8 @@
 		const opts: DropdownOption[] = sorted.map((t) => ({
 			value: targetKey(t.mode, t.id),
 			label: `${t.name}${t.iface && t.iface !== t.name ? ` (${t.iface})` : ''}`,
-			description: targetOptionDescription(t),
-			disabled: !targetSelectable(t),
+			description: profileTargetDescription(t),
+			disabled: !profileTargetSelectable(t),
 			group: modeLabel(t.mode),
 		}));
 		if (profile.targetId && !targets.some((t) => t.mode === profile.targetMode && t.id === profile.targetId)) {
@@ -43,6 +43,10 @@
 		if (ix <= 0) return;
 		profile.targetMode = key.slice(0, ix) as WarpTargetMode;
 		profile.targetId = key.slice(ix + 1);
+		// Тип профиля — по туннелю: у ProtonVPN автопилот меняет сервер, а не узел WARP.
+		const t = targets.find((x) => x.mode === profile.targetMode && x.id === profile.targetId);
+		if (t?.isProton) profile.provider = 'proton';
+		else delete profile.provider;
 	}
 </script>
 
@@ -101,7 +105,7 @@
 	</div>
 
 	<div class="editor-filters">
-		<WarpFiltersEditor bind:filters={profile.filters} {idPrefix} />
+		<WarpFiltersEditor bind:filters={profile.filters} {idPrefix} proton={profile.provider === 'proton'} />
 	</div>
 </div>
 

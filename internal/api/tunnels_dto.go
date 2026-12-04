@@ -45,8 +45,6 @@ type TunnelListItemDTO struct {
 	TxBytes                   int64                 `json:"txBytes,omitempty" example:"5242880"`
 	LastHandshake             string                `json:"lastHandshake,omitempty" example:"2024-01-15T10:30:00Z"`
 	PingCheck                 TunnelPingCheckStatus `json:"pingCheck"`
-	WdttClientID              string                `json:"wdttClientId,omitempty" example:"default"`
-	FreeTurnClientID          string                `json:"freeTurnClientId,omitempty" example:"default"`
 	Locked                    bool                  `json:"locked,omitempty" example:"false"`
 	StatusDetails             string                `json:"statusDetails,omitempty" example:"обфускатор не запущен"`
 	Obfuscator                *ObfuscatorItemDTO    `json:"obfuscator,omitempty"`

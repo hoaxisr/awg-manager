@@ -5,13 +5,12 @@
 	import type { TunnelListItem } from '$lib/types';
 	import { Toggle, TrafficSparkline, TrafficChart, VersionBadge, StatusDot, Badge } from '$lib/components/ui';
 	import DefaultRouteBadge from './DefaultRouteBadge.svelte';
-	import ProxyOwnedBadge from './ProxyOwnedBadge.svelte';
 	import WarpAutopilotBadge from './WarpAutopilotBadge.svelte';
 	import { TunnelListActions } from '$lib/components/ui';
 	import TunnelPingButton from '$lib/components/tunnels/TunnelPingButton.svelte';
 	import TunnelTitleRow from '$lib/components/tunnels/TunnelTitleRow.svelte';
 	import TunnelLockGlyph from './TunnelLockGlyph.svelte';
-	import { isEnabledButDown, tunnelLockAvailable } from './tunnelPageSelectors';
+	import { isEnabledButDown } from './tunnelPageSelectors';
 	import { awgLedToStatusDot } from '$lib/utils/statusDot';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { api } from '$lib/api/client';
@@ -62,7 +61,6 @@
 	// ─── Toggle / status logic ─────────────────────────────────────
 	let isOn = $derived(['running', 'starting', 'broken'].includes(tunnel.status));
 	let locked = $derived(!!tunnel.locked);
-	let lockAvailable = $derived(tunnelLockAvailable(tunnel));
 	let toggleDisabled = $derived(toggleLoading || tunnel.hasAddressConflict === true || locked);
 	const lockedTitle = $derived(m.tunnels_card_locked_title());
 
@@ -311,7 +309,6 @@
 					{#if tunnel.backend}
 						<VersionBadge kind="backend" value={tunnel.backend} />
 					{/if}
-					<ProxyOwnedBadge {tunnel} />
 					<WarpAutopilotBadge autopilot={tunnel.warpAutopilot} />
 					{#if tunnel.obfuscator}
 						<Badge variant="info" size="sm">{tunnel.obfuscator.flavor === 'phobos' ? 'Phobos' : 'ClusterM'}</Badge>
@@ -324,9 +321,7 @@
 			<div class="dense-toolbar" title={statusHint || undefined}>
 				<!-- row 1: toggle -->
 				<div class="dense-toolbar-top">
-					{#if lockAvailable}
-						<TunnelLockGlyph {locked} size="sm" onclick={() => onLockClick?.()} />
-					{/if}
+					<TunnelLockGlyph {locked} size="sm" onclick={() => onLockClick?.()} />
 					<span
 						title={locked ? lockedTitle : (tunnel.hasAddressConflict ? m.tunnels_card_conflict_title() : undefined)}
 					>
@@ -386,7 +381,6 @@
 						{#if tunnel.awgVersion}
 							<VersionBadge kind="awg" value={tunnel.awgVersion} />
 						{/if}
-						<ProxyOwnedBadge {tunnel} />
 						<WarpAutopilotBadge autopilot={tunnel.warpAutopilot} />
 						{#if tunnel.obfuscator}
 							<Badge variant="info" size="sm">{tunnel.obfuscator.flavor === 'phobos' ? 'Phobos' : 'ClusterM'}</Badge>
@@ -402,9 +396,7 @@
 
 				<div class="head-right">
 					<div class="led-toggle">
-						{#if lockAvailable}
-							<TunnelLockGlyph {locked} onclick={() => onLockClick?.()} />
-						{/if}
+						<TunnelLockGlyph {locked} onclick={() => onLockClick?.()} />
 						<span
 							title={locked ? lockedTitle : (tunnel.hasAddressConflict ? m.tunnels_card_conflict_title() : undefined)}
 						>

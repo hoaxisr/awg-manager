@@ -72,10 +72,6 @@ type TunnelsHandler struct {
 	log               *logging.ScopedLogger
 	traffic           *traffic.History
 	pingCheckSnapshot func()
-	// proxyRecords — записи прокси-инстансов: удаление зеркальной записи
-	// wdtt-raw обязано знать, жив ли инстанс, чьей проекцией она является
-	// (амендмент F2).
-	proxyRecords ProxyRecordLister
 
 	warpAutopilot WarpAutopilotProvider
 
@@ -127,12 +123,6 @@ func (h *TunnelsHandler) SetTrafficHistory(th *traffic.History) {
 // SetOrchestrator sets the orchestrator for lifecycle operations.
 func (h *TunnelsHandler) SetOrchestrator(orch *orchestrator.Orchestrator) {
 	h.orch = orch
-}
-
-// SetProxyRecords wires the proxy instance store: удаление зеркальной записи
-// wdtt-raw сверяется с ним на владельца (амендмент F2).
-func (h *TunnelsHandler) SetProxyRecords(records ProxyRecordLister) {
-	h.proxyRecords = records
 }
 
 // SetPingCheckSnapshot sets the function that publishes a pingcheck snapshot.

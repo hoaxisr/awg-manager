@@ -519,7 +519,7 @@
 				{m.subscriptions_wizard_single_lead_1()} <code>vless://</code>, <code>hy2://</code>,
 				<code>trojan://</code>, <code>ss://</code>, <code>hysteria2://</code>,
 				<code>mieru://</code>, <code>mierus://</code>,
-				<code>naive+http://</code>, <code>naive+https://</code>,
+				<code>naive+http://</code>, <code>naive+https://</code>, <code>naive+quic://</code>,
 				<code>tt://</code> {m.subscriptions_wizard_single_lead_2()} (<code>…?d=</code>),
 				{m.subscriptions_wizard_single_lead_3()}
 				<code>mieru apply config</code>) {m.subscriptions_wizard_single_lead_4()}

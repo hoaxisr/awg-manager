@@ -125,9 +125,9 @@ func (s *Service) List(ctx context.Context) ([]TunnelInfo, error) {
 
 	managed := make(map[int]bool)
 	for _, t := range managedTunnels {
-		// NativeWG и зеркало wdtt-raw OpkgTun не занимают: номер из их id —
-		// не номер интерфейса, и «наш» opkgtun0 спрятал бы чужой (F589).
-		if t.Backend == "nativewg" || t.Backend == "wdtt-raw" {
+		// NativeWG OpkgTun не занимает: номер из его id — не номер
+		// интерфейса, и «наш» opkgtun0 спрятал бы чужой (F589).
+		if t.Backend == "nativewg" {
 			continue
 		}
 		numStr := tunnel.NewNames(t.ID).TunnelNum

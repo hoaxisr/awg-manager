@@ -19,7 +19,7 @@ func foreignPins(indices ...int) opkgtun.Source {
 	return opkgtun.Source{Name: "чужие записи", Read: func(context.Context) (opkgtun.Taken, error) {
 		out := make(opkgtun.Taken, len(indices))
 		for _, i := range indices {
-			out[i] = opkgtun.ProxyHolder("wdtt-client:чужой", "", "чужой")
+			out[i] = opkgtun.ProxyHolder("owner:чужой", "", "чужой")
 		}
 		return out, nil
 	}}
@@ -269,7 +269,7 @@ func TestReserveOpkgTun_WarnsAboutConflicts(t *testing.T) {
 		return opkgtun.Taken{4: opkgtun.TunnelHolder("awg4", "дом")}, nil
 	}}
 	claimedB := opkgtun.Source{Name: "записи прокси", Read: func(context.Context) (opkgtun.Taken, error) {
-		return opkgtun.Taken{4: opkgtun.ProxyHolder("wdtt-client:vk", "", "vk")}, nil
+		return opkgtun.Taken{4: opkgtun.ProxyHolder("owner:vk", "", "vk")}, nil
 	}}
 	svc.deps.OpkgTunPool = opkgtun.NewPool(16, claimedA, claimedB)
 

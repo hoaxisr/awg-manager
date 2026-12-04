@@ -267,7 +267,9 @@ func TestConvert_LinkDeduplicated(t *testing.T) {
 // Как normalizeServerRouting прежнего рантайма: есть список (хоть пустой) — флаги
 // не считаются; списка нет — считаются флаги.
 func TestConvert_ServerRoutingListOrFlags(t *testing.T) {
-	ifaces := map[string][]string{"awg_server": {"nwg2"}, "wdtt_server": {"nwg3"}, "s": {"nwg7"}}
+	// wdtt_server и freeturn_server боевой ServerIface не находит: серверов
+	// WDTT и FreeTurn в панели больше нет (#1369).
+	ifaces := map[string][]string{"awg_server": {"nwg2"}, "s": {"nwg7"}}
 	lookup := func(id string) ([]string, bool) {
 		v, ok := ifaces[id]
 		return v, ok
@@ -281,7 +283,7 @@ func TestConvert_ServerRoutingListOrFlags(t *testing.T) {
 		{"пустой список", `{"serverRouting":{"enabledServers":[],` + flags + `}}`, nil, nil, false},
 		{"список без флаговых id", `{"serverRouting":{"enabledServers":["s"],` + flags + `}}`, []string{"nwg7"}, nil, false},
 		{"xhttp в списке", `{"serverRouting":{"enabledServers":["vless_xhttp_server"]}}`, nil, nil, true},
-		{"списка нет", `{"serverRouting":{` + flags + `}}`, []string{"nwg2", "nwg3"}, []string{"freeturn_server"}, true},
+		{"списка нет", `{"serverRouting":{` + flags + `}}`, []string{"nwg2"}, []string{"wdtt_server", "freeturn_server"}, true},
 		{"списка нет, флаги сняты", `{"serverRouting":{"awgServer":false}}`, nil, nil, false},
 	}
 	for _, tc := range cases {

@@ -12,6 +12,12 @@ describe('normalizeSpaceSeparatedShareLinks', () => {
 		);
 	});
 
+	it('splits space-separated naive+quic:// links into lines', () => {
+		expect(normalizeSpaceSeparatedShareLinks('naive+quic://a naive+quic://b')).toBe(
+			'naive+quic://a\nnaive+quic://b',
+		);
+	});
+
 	it('splits space-separated tt:// links into lines', () => {
 		expect(normalizeSpaceSeparatedShareLinks('tt://?A tt://?B')).toBe('tt://?A\ntt://?B');
 	});

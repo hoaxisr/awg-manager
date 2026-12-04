@@ -142,6 +142,10 @@
 				<span class="dot">·</span>
 				<span>ISO: <span class="mono">{profile.filters.allowedCountries.join(', ')}</span></span>
 			{/if}
+			{#if profile.filters.protocol !== 'wg' && profile.filters.adaptive}
+				<span class="dot">·</span>
+				<span>{m.warpscout_filters_summary_adaptive()}</span>
+			{/if}
 			{#if watch && watch.fails > 0}
 				<span class="dot">·</span>
 				<span class="warn">{m.warpscout_sum_fails({ n: watch.fails })}</span>

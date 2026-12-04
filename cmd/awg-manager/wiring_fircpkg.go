@@ -320,11 +320,10 @@ func (a *app) readLegacyFirc(dir string) (fircmigrate.Legacy, error) {
 }
 
 // fircServerSet — серверы VPN панели для app.link (решение Task 2): managed —
-// NDMS-имена managed-серверов, system — системные WG-серверы, wdtt — интерфейсы ядра.
+// NDMS-имена managed-серверов, system — системные WG-серверы.
 type fircServerSet struct {
 	managed []string
 	system  []fircSystemServer
-	wdtt    []string
 }
 
 // fircSystemServer — системный WG-сервер, который прежний рантайм звал wg:<id>.
@@ -350,7 +349,8 @@ func fircSystemServers(list []ndms.WireguardServer, marked, managed, outgoing []
 }
 
 // iface — интерфейсы ядра сервера по id из awgm-ext.json прежнего рантайма.
-// freeturn_server интерфейса не имеет: не найден.
+// Серверов WDTT и FreeTurn в панели больше нет (#1369): wdtt_server и
+// freeturn_server не найдены и уходят в отчёт.
 func (s fircServerSet) iface(id string) ([]string, bool) {
 	var out []string
 	switch {
@@ -380,8 +380,6 @@ func (s fircServerSet) iface(id string) ([]string, bool) {
 				out = append(out, srv.kernel)
 			}
 		}
-	case id == "wdtt_server":
-		out = s.wdtt
 	}
 	return out, len(out) > 0
 }
@@ -405,7 +403,7 @@ func kernelOr(kernel, ndmsName string) string {
 	return k
 }
 
-// collectFircServers собирает серверы из настроек, NDMS и прокси-рантайма.
+// collectFircServers собирает серверы из настроек и NDMS.
 // Недоступный источник — его серверы не найдены и попадут в отчёт.
 func (a *app) collectFircServers() fircServerSet {
 	var s fircServerSet
@@ -422,19 +420,6 @@ func (a *app) collectFircServers() fircServerSet {
 		cancel()
 		if err == nil {
 			s.system = a.fircSystemFromList(list, s.managed)
-		}
-	}
-	if a.proxyStore != nil {
-		if st, err := a.proxyStore.Load(); err == nil {
-			for _, rec := range st.Records {
-				if w := rec.WdttServer; w != nil {
-					for _, k := range []string{kernelOr(w.WgIface, w.NdmsIface), kernelOr(w.RawIface, w.RawNdmsIface)} {
-						if k != "" {
-							s.wdtt = append(s.wdtt, k)
-						}
-					}
-				}
-			}
 		}
 	}
 	return s

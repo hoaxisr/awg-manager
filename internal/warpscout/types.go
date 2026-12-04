@@ -152,6 +152,8 @@ type Filters struct {
 	RequireTelegram  bool     `json:"requireTelegram"`
 	MaxCandidates    int      `json:"maxCandidates,omitempty"`
 	Ports            []int    `json:"ports,omitempty"`
+	Adaptive         bool     `json:"adaptive,omitempty"`
+	SearchSeconds    int      `json:"searchSeconds,omitempty"`
 }
 
 // Profile — правило автопилота для одного туннеля.
@@ -165,7 +167,12 @@ type Profile struct {
 	CheckIntervalSec int        `json:"checkIntervalSec"`
 	FailThreshold    int        `json:"failThreshold"`
 	CooldownSec      int        `json:"cooldownSec"`
+	// Provider — "" (WARP) или ProviderProton: автопилот меняет сервер ProtonVPN.
+	Provider string `json:"provider,omitempty"`
 }
+
+// ProviderProton — профиль автопилота туннеля ProtonVPN.
+const ProviderProton = "proton"
 
 // Config — пользовательская конфигурация модуля.
 type Config struct {
@@ -208,13 +215,14 @@ type RouteRef struct {
 
 // Hit — найденный рабочий эндпоинт.
 type Hit struct {
-	Endpoint    string `json:"endpoint"`
-	HandshakeMs int    `json:"handshakeMs"`
-	PingMs      int    `json:"pingMs"`
-	Colo        string `json:"colo"`
-	Loc         string `json:"loc"`
-	Warp        string `json:"warp"`
-	TgOK        bool   `json:"tgOk"`
+	AWG         *AWGParams `json:"awg,omitempty"`
+	Endpoint    string     `json:"endpoint"`
+	HandshakeMs int        `json:"handshakeMs"`
+	PingMs      int        `json:"pingMs"`
+	Colo        string     `json:"colo"`
+	Loc         string     `json:"loc"`
+	Warp        string     `json:"warp"`
+	TgOK        bool       `json:"tgOk"`
 }
 
 // SwapEvent — запись журнала автоподмен.
@@ -285,13 +293,15 @@ type TunnelRef struct {
 	LocalPublicKey string     `json:"-"`
 	PeerPublicKey  string     `json:"-"`
 	IsWarp         bool       `json:"isWarp"`
-	Running        bool       `json:"running"`
-	Protected      bool       `json:"protected"`
-	ProtectReason  string     `json:"protectReason,omitempty"`
-	ViaMode        TargetMode `json:"viaMode,omitempty"`
-	ViaTunnelID    string     `json:"viaTunnelId,omitempty"`
-	ViaIface       string     `json:"viaIface,omitempty"`
-	ViaLabel       string     `json:"viaLabel,omitempty"`
-	ViaEndpoint    string     `json:"viaEndpoint,omitempty"`
-	ViaRunning     bool       `json:"viaRunning,omitempty"`
+	// IsProton — туннель на ключе подключённой учётной записи ProtonVPN.
+	IsProton      bool       `json:"isProton,omitempty"`
+	Running       bool       `json:"running"`
+	Protected     bool       `json:"protected"`
+	ProtectReason string     `json:"protectReason,omitempty"`
+	ViaMode       TargetMode `json:"viaMode,omitempty"`
+	ViaTunnelID   string     `json:"viaTunnelId,omitempty"`
+	ViaIface      string     `json:"viaIface,omitempty"`
+	ViaLabel      string     `json:"viaLabel,omitempty"`
+	ViaEndpoint   string     `json:"viaEndpoint,omitempty"`
+	ViaRunning    bool       `json:"viaRunning,omitempty"`
 }

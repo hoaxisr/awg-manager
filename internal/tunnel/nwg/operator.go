@@ -1378,8 +1378,7 @@ func (o *OperatorNativeWG) resolveOnce(endpoint string, timeout time.Duration) (
 //
 // Адрес, до которого host-route не ставят, не трекаем. Туда попадает
 // Peer.Endpoint обфусцированного туннеля (127.0.0.1:<порт> локального релея —
-// его резолвит createViaBatch) и связанных туннелей wdtt/freeturn в WG-режиме
-// (их резолвят startNative/startProxy). Оркестратор сохраняет
+// его резолвит createViaBatch). Оркестратор сохраняет
 // GetTrackedEndpointIP в ResolvedEndpointIP (execute.go), а это поле означает
 // адрес, до которого ставится host-route: петля затирала бы там адрес target'а
 // релея. F230.

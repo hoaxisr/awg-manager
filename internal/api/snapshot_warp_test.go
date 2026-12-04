@@ -57,7 +57,6 @@ func TestTunnelsAndSnapshot_WarpAutopilotOverlay(t *testing.T) {
 	watched := map[string]ndms.WarpAutopilotInfo{
 		"kernel:awg1":       {ProfileID: "wp1", ProfileName: "WARP Kernel", State: "ok"},
 		"native:awg2":       {ProfileID: "wp2", ProfileName: "WARP Native", State: "swapping"},
-		"kernel:raw1":       {ProfileID: "wp3", ProfileName: "Ignored Raw", State: "ok"},
 		"system:Wireguard0": {ProfileID: "wp4", ProfileName: "WARP HEL", State: "ok"},
 	}
 	provider := func() map[string]ndms.WarpAutopilotInfo { return watched }
@@ -66,7 +65,6 @@ func TestTunnelsAndSnapshot_WarpAutopilotOverlay(t *testing.T) {
 		items: []service.TunnelWithStatus{
 			{ID: "awg1", Name: "K1", Backend: "kernel", State: tunnel.StateRunning},
 			{ID: "awg2", Name: "N2", Backend: "nativewg", State: tunnel.StateStopped},
-			{ID: "raw1", Name: "R1", Backend: "wdtt-raw", State: tunnel.StateRunning},
 		},
 	}
 	tunSvc.getFn = func(_ context.Context, id string) (*service.TunnelWithStatus, error) {
@@ -83,7 +81,6 @@ func TestTunnelsAndSnapshot_WarpAutopilotOverlay(t *testing.T) {
 	store := storage.NewAWGTunnelStoreWithLockDir(dir, filepath.Join(dir, "locks"))
 	seedTunnel(t, store, &storage.AWGTunnel{ID: "awg1", Name: "K1", Backend: "kernel", Enabled: true})
 	seedTunnel(t, store, &storage.AWGTunnel{ID: "awg2", Name: "N2", Backend: "nativewg"})
-	seedTunnel(t, store, &storage.AWGTunnel{ID: "raw1", Name: "R1", Backend: "wdtt-raw", Enabled: true})
 
 	th := NewTunnelsHandler(tunSvc, store, nil)
 	th.SetWarpAutopilotProvider(provider)
@@ -101,17 +98,14 @@ func TestTunnelsAndSnapshot_WarpAutopilotOverlay(t *testing.T) {
 
 	snap1 := b.Build(context.Background())
 	tunnels1 := snap1["tunnels"].([]tunnelItem)
-	if len(tunnels1) != 3 {
-		t.Fatalf("expected 3 managed tunnels, got %d", len(tunnels1))
+	if len(tunnels1) != 2 {
+		t.Fatalf("expected 2 managed tunnels, got %d", len(tunnels1))
 	}
 	if tunnels1[0].WarpAutopilot == nil || tunnels1[0].WarpAutopilot.ProfileName != "WARP Kernel" {
 		t.Fatalf("awg1 warpAutopilot = %+v, want WARP Kernel", tunnels1[0].WarpAutopilot)
 	}
 	if tunnels1[1].WarpAutopilot == nil || tunnels1[1].WarpAutopilot.State != "swapping" {
 		t.Fatalf("awg2 warpAutopilot = %+v, want swapping", tunnels1[1].WarpAutopilot)
-	}
-	if tunnels1[2].WarpAutopilot != nil {
-		t.Fatalf("wdtt-raw must not resolve warpAutopilot, got %+v", tunnels1[2].WarpAutopilot)
 	}
 
 	sys1 := snap1["system"].([]ndms.SystemWireguardTunnel)

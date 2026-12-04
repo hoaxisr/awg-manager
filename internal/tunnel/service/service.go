@@ -114,18 +114,8 @@ type Service interface {
 	HealStaleActiveWAN()
 }
 
-// ImportLink — поля владения прокси-подсистем, которые обязаны появиться
-// ВМЕСТЕ с записью туннеля.
-//
-// Отдельный тип, а не два строковых параметра: связей две, они
-// взаимоисключающие по смыслу (туннель принадлежит одной подсистеме), и
-// перепутанные местами литералы не дали бы ни ошибки, ни отказа — только
-// пустой список связанных туннелей и вечное молчание уборки.
+// ImportLink — поля, которые обязаны появиться ВМЕСТЕ с записью туннеля.
 type ImportLink struct {
-	// WdttClientID — storage.AWGTunnel.WdttClientID.
-	WdttClientID string
-	// FreeTurnClientID — storage.AWGTunnel.FreeTurnClientID.
-	FreeTurnClientID string
 	// Obfuscator — туннель через wg-obfuscator (Phobos/ClusterM). LocalPort
 	// выбирает Import; бэкенд принудительно nativewg.
 	Obfuscator *storage.Obfuscator

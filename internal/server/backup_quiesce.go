@@ -3,33 +3,23 @@ package server
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"time"
 
-	"github.com/hoaxisr/awg-manager/internal/backup"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
 )
 
 const backupQuiesceTimeout = 2 * time.Minute
 
-// QuiesceForBackup stops awg-manager child processes (proxy instances,
-// sing-box, WG tunnels) without disabling them in config. The awg-manager daemon itself
+// QuiesceForBackup stops awg-manager child processes (sing-box,
+// WG tunnels) without disabling them in config. The awg-manager daemon itself
 // keeps running so the HTTP handler can finish the export/import response.
 func (s *Server) QuiesceForBackup(parent context.Context) error {
 	ctx, cancel := context.WithTimeout(parent, backupQuiesceTimeout)
 	defer cancel()
-	runDir := filepath.Join(s.settings.DataDir(), "run")
 
 	if s.pingCheckService != nil {
 		s.pingCheckService.StopMonitoringAll()
 	}
-
-	// Воркеры снимаются ДО добивания процессов: живой воркер поднял бы
-	// убитый инстанс обратно прямо посреди экспорта.
-	if s.proxyRuntime != nil {
-		s.proxyRuntime.Shutdown()
-	}
-	backup.KillOrphanProxyProcesses(runDir)
 
 	if s.singboxOp != nil {
 		if err := s.singboxOp.QuiesceStop(ctx); err != nil {
@@ -50,10 +40,6 @@ func (s *Server) QuiesceForBackup(parent context.Context) error {
 		}
 	}
 
-	// Second pass: quiesce can leave stale pid files if a process exited between
-	// registry stop and our walk.
-	backup.KillOrphanProxyProcesses(runDir)
-
 	return nil
 }
 
@@ -67,19 +53,4 @@ func (s *Server) ResumeAfterBackup(parent context.Context) {
 		s.orch.LoadState(ctx)
 		_ = s.orch.HandleEvent(ctx, orchestrator.Event{Type: orchestrator.EventReconnect})
 	}
-
-	// Горутиной: Boot ходит в RCI и держал бы ответ на экспорт. Инстансы
-	// пересобираются с нуля — Shutdown очистил карту менеджера.
-	go func() {
-		if s.proxyRuntime == nil {
-			return
-		}
-		// ctx вызывающего, а не Background: за этим Boot стоит посев, а тот
-		// ждёт очередь пула по ctx.Done(). На Background ожидание неотменяемо,
-		// и застрявший в RCI источник держал бы очередь всех четырёх
-		// подсистем до конца процесса.
-		if err := s.proxyRuntime.Boot(ctx); err != nil {
-			s.appLog.Warn("backup-resume", "", "прокси-рантайм не поднялся: "+err.Error())
-		}
-	}()
 }

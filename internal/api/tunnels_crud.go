@@ -186,11 +186,6 @@ func (h *TunnelsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if stored, err := h.store.Get(id); err == nil && stored != nil && stored.Backend == backendWdttRaw {
-		response.Success(w, h.buildWdttRawResponse(stored))
-		return
-	}
-
 	resp, err := BuildTunnelResponse(r, h.svc, h.store, id, h.quiescentFor(id))
 	if err != nil {
 		response.Error(w, err.Error(), "NOT_FOUND")
@@ -260,11 +255,6 @@ func (h *TunnelsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, err.Error(), "UPDATE_FAILED")
 		return
 	}
-	if edited.Raw != nil {
-		response.Success(w, h.buildWdttRawResponse(edited.Raw))
-		return
-	}
-
 	resp, err := BuildTunnelResponse(r, h.svc, h.store, id, h.quiescentFor(id))
 	if err != nil {
 		response.Error(w, err.Error(), "UPDATE_FAILED")
@@ -344,13 +334,10 @@ func validateTunnelChain(store *storage.AWGTunnelStore, id, isp string) error {
 	return editRefused("цепочка туннелей замыкается на себя", "TUNNEL_CHAIN_CYCLE")
 }
 
-// EditedTunnel — итог EditTunnel. Raw задан у зеркальной записи wdtt-raw:
-// её ответ строится из записи, а не из состояния туннеля. Warnings —
-// конфликты адресов после правки. NeedsRestart — правка убрала параметр
+// EditedTunnel — итог EditTunnel. Warnings — конфликты адресов после правки. NeedsRestart — правка убрала параметр
 // из .conf работающего kernel-туннеля: ядро держит прежнее значение до
 // перезапуска (#1210).
 type EditedTunnel struct {
-	Raw          *storage.AWGTunnel
 	Warnings     []string
 	NeedsRestart bool
 }
@@ -387,85 +374,6 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 	req, err := build(*existing)
 	if err != nil {
 		return EditedTunnel{}, err
-	}
-
-	if existing.Backend == backendWdttRaw {
-		if req.Name != "" && req.Name != existing.Name {
-			// Имя зеркальной записи — производная конфига инстанса: зеркало
-			// перезаписывает его на каждом объявлении (exitreg/mirror.go:105).
-			// Принять переименование здесь значит подтвердить правку, которую
-			// ближайшее объявление молча откатит.
-			return EditedTunnel{}, editRefused("имя raw-записи задаётся инстансом WDTT — переименуйте инстанс", "WDTT_RAW_NAME_READONLY")
-		}
-		// Маршрутизацией raw-выхода распоряжается прокси-рантайм: и маршрут
-		// по умолчанию, и WAN-подключение он выставляет сам по конфигу
-		// инстанса. Правка отсюда не применится никогда — отказ по образцу
-		// имени вместо молчаливой потери.
-		//
-		// Условия «поле прислали» обязательны: запрос парсится в полную
-		// AWGTunnel, и непришедшее поле приходит нулевым. Присылку булева
-		// маршрута видно только по компаньону DefaultRouteSet, строкового
-		// WAN — по непустоте. Без них частичный PATCH (форма связности шлёт
-		// один connectivityCheck) ловил бы ложный отказ, и это было бы хуже
-		// исходной потери.
-		if req.DefaultRouteSet && req.DefaultRoute != existing.DefaultRoute {
-			return EditedTunnel{}, editRefused("маршрут по умолчанию raw-записи ведёт прокси-рантайм — меняйте в настройках инстанса WDTT", "WDTT_RAW_ROUTING_READONLY")
-		}
-		if req.ISPInterface != "" {
-			// "auto" — это способ прислать пустое значение (нормализация
-			// обычной ветки, :425), а не отдельный интерфейс.
-			wantISP := req.ISPInterface
-			if wantISP == tunnel.ISPInterfaceAuto {
-				wantISP = ""
-			}
-			if wantISP != existing.ISPInterface {
-				return EditedTunnel{}, editRefused("WAN-подключение raw-записи ведёт прокси-рантайм — меняйте в настройках инстанса WDTT", "WDTT_RAW_WAN_READONLY")
-			}
-		}
-		updated := *existing
-		if req.ConnectivityCheck != nil {
-			updated.ConnectivityCheck = req.ConnectivityCheck
-			if updated.ConnectivityCheck.Method == "" {
-				updated.ConnectivityCheck.Method = "http"
-			}
-		}
-		// Измерение зеркальной записи разрешено — запрещено только автолечение
-		// (pingcheck/monitor.go:118), значит настройка измерения обязана
-		// сохраняться, а не теряться молча.
-		if req.PingCheck != nil {
-			updated.PingCheck = req.PingCheck
-		}
-		// Ту же запись переписывает волна зеркала (exitreg/mirror.go): правка
-		// карточки ложится на свежую запись под локом стора, а не поверх
-		// снимка existing, снятого до всех проверок выше.
-		if err := h.store.Update(id, func(t *storage.AWGTunnel) error {
-			if req.ConnectivityCheck != nil {
-				t.ConnectivityCheck = updated.ConnectivityCheck
-			}
-			if req.PingCheck != nil {
-				t.PingCheck = updated.PingCheck
-			}
-			return nil
-		}); err != nil {
-			return EditedTunnel{}, editRefused(err.Error(), "UPDATE_FAILED")
-		}
-		// Монитор поднимается ЗДЕСЬ, как и у обычных туннелей (:543-550):
-		// иначе включённая пользователем проверка легла бы на диск и молчала
-		// до перезапуска демона или постороннего события.
-		if h.pingCheck != nil {
-			oldOn := existing.PingCheck != nil && existing.PingCheck.Enabled
-			newOn := updated.PingCheck != nil && updated.PingCheck.Enabled
-			if oldOn != newOn {
-				if newOn && h.svc.GetState(ctx, id).State == tunnel.StateRunning {
-					h.pingCheck.StartMonitoring(id, updated.Name)
-				} else if !newOn {
-					h.pingCheck.StopMonitoring(id)
-				}
-			}
-		}
-		h.log.Info("update", updated.Name, "WDTT raw metadata updated")
-		h.publishTunnelList(ctx)
-		return EditedTunnel{Raw: &updated}, nil
 	}
 
 	if existing.Backend != "nativewg" && req.ISPInterface != existing.ISPInterface {
@@ -567,7 +475,7 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 	}
 
 	// svc.Update выше — секунды RCI-обменов; за это время запись могли
-	// переписать оркестратор, pingcheck, wdttlink. Транзакция читает её
+	// переписать оркестратор, pingcheck. Транзакция читает её
 	// заново под локом, и та же функция кладёт на неё ТОЛЬКО присланные
 	// поля — всё остальное остаётся таким, каким его оставил сосед.
 	if err := h.store.Update(id, func(t *storage.AWGTunnel) error {
@@ -655,9 +563,7 @@ const tunnelLockedMessage = "туннель защищён от изменени
 //
 //	@Summary		Set tunnel lock
 //	@Description	Включает или снимает защиту туннеля от изменений: у защищённого туннеля Stop, ToggleEnabled,
-//	@Description	ToggleDefaultRoute, Update, Delete и Replace отвечают 403. Постановка замка на зеркальную запись
-//	@Description	wdtt-raw отвергается 409 (WDTT_RAW_OWNED, WDTT_RAW_OWNER_UNKNOWN) — замок ставится на инстансе;
-//	@Description	снятие проходит.
+//	@Description	ToggleDefaultRoute, Update, Delete и Replace отвечают 403.
 //	@Tags			tunnels
 //	@Produce		json
 //	@Security		CookieAuth
@@ -665,7 +571,6 @@ const tunnelLockedMessage = "туннель защищён от изменени
 //	@Param			locked	query	bool	true	"Включить (true) или снять (false) защиту"
 //	@Success		200	{object}	TunnelLockResponse
 //	@Failure		400	{object}	APIErrorEnvelope
-//	@Failure		409	{object}	APIErrorEnvelope
 //	@Failure		500	{object}	APIErrorEnvelope
 //	@Router			/tunnels/lock [post]
 func (h *TunnelsHandler) SetLock(w http.ResponseWriter, r *http.Request) {
@@ -688,25 +593,6 @@ func (h *TunnelsHandler) SetLock(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		response.Error(w, "параметр locked должен быть true или false", "INVALID_LOCKED")
 		return
-	}
-	// Замок на зеркальной записи ничего не держит: инстанс выключают и удаляют
-	// мимо ручек туннеля (exitreg/mirror.go, /api/proxyrt/instances/…), а сама
-	// запись — проекция конфига инстанса. Отказ по образцу Delete вместо
-	// декоративной галки (F95). Снятие (locked=false) не отвергаем.
-	if stored, err := h.store.Get(id); locked && err == nil && stored != nil && stored.Backend == backendWdttRaw {
-		owner, ownErr := h.mirrorOwnerKey(stored)
-		switch {
-		case ownErr != nil:
-			h.log.Warn("lock", stored.Name, "Refused: владелец raw-записи не проверен: "+ownErr.Error())
-			response.ErrorWithStatus(w, http.StatusConflict,
-				"владелец raw-записи не проверен: "+ownErr.Error(), "WDTT_RAW_OWNER_UNKNOWN")
-			return
-		case owner != "":
-			h.log.Info("lock", stored.Name, "Refused: запись принадлежит инстансу "+owner)
-			response.ErrorWithStatus(w, http.StatusConflict,
-				"запись принадлежит прокси-инстансу "+owner+"; замок ставится на инстансе", "WDTT_RAW_OWNED")
-			return
-		}
 	}
 	// Повторный запрос того же значения не переписывает файл: ErrNoChange
 	// гасит запись внутри Update, ответ остаётся успешным.
@@ -731,10 +617,7 @@ func (h *TunnelsHandler) SetLock(w http.ResponseWriter, r *http.Request) {
 // Delete deletes a tunnel.
 //
 //	@Summary		Delete tunnel
-//	@Description	409 приходит в двух формах. tunnel_referenced (тело TunnelReferencedResponse) —
-//	@Description	туннель кем-то используется. Обычный конверт ошибки с кодом WDTT_RAW_OWNED или
-//	@Description	WDTT_RAW_OWNER_UNKNOWN — запись есть проекция прокси-инстанса и удаляется только
-//	@Description	вместе с ним.
+//	@Description	409 tunnel_referenced (тело TunnelReferencedResponse) — туннель кем-то используется.
 //	@Tags			tunnels
 //	@Produce		json
 //	@Security		CookieAuth
@@ -763,42 +646,6 @@ func (h *TunnelsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// Защита (#818) отвергает удаление до всякого побочного действия.
 	if stored, err := h.store.Get(id); err == nil && stored != nil && stored.Locked {
 		response.ErrorWithStatus(w, http.StatusForbidden, tunnelLockedMessage, "TUNNEL_LOCKED")
-		return
-	}
-
-	if stored, err := h.store.Get(id); err == nil && stored != nil && stored.Backend == backendWdttRaw {
-		// Зеркальная запись — не самостоятельная сущность, а проекция
-		// прокси-инстанса: пока инстанс жив, удалять её отдельно нельзя.
-		// Ближайшее объявление создало бы её заново с дефолтами, и потеря
-		// настроек карточки прошла бы молча (амендмент F2).
-		owner, ownErr := h.mirrorOwnerKey(stored)
-		switch {
-		case ownErr != nil:
-			h.log.Warn("delete", stored.Name, "Refused: владелец raw-записи не проверен: "+ownErr.Error())
-			response.ErrorWithStatus(w, http.StatusConflict,
-				"владелец raw-записи не проверен: "+ownErr.Error(), "WDTT_RAW_OWNER_UNKNOWN")
-			return
-		case owner != "":
-			h.log.Info("delete", stored.Name, "Refused: запись принадлежит инстансу "+owner)
-			response.ErrorWithStatus(w, http.StatusConflict,
-				"запись принадлежит прокси-инстансу "+owner+"; удалите инстанс", "WDTT_RAW_OWNED")
-			return
-		}
-		tunnelName := stored.Name
-		if err := h.store.Delete(id); err != nil {
-			response.Error(w, err.Error(), "DELETE_FAILED")
-			return
-		}
-		if h.traffic != nil {
-			h.traffic.Clear(id)
-		}
-		h.log.Info("delete", tunnelName, "WDTT raw registry entry removed")
-		h.publishTunnelList(r.Context())
-		response.Success(w, map[string]interface{}{
-			"success":  true,
-			"tunnelId": id,
-			"verified": true,
-		})
 		return
 	}
 

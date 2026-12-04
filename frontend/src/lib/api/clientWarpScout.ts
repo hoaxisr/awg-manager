@@ -1,5 +1,6 @@
 import { Awg3Client } from './clientAwg3';
 import type {
+	ProtonAccount,
 	WarpAccount,
 	WarpApplyRequest,
 	WarpApplyResult,
@@ -131,5 +132,31 @@ export class WarpScoutClient extends Awg3Client {
 			method: 'POST',
 			body: JSON.stringify(req),
 		});
+	}
+
+	async protonConnect(acceptThirdParty: boolean): Promise<ProtonAccount> {
+		return this.request<ProtonAccount>('/warpscout/proton/connect', {
+			method: 'POST',
+			body: JSON.stringify({ acceptThirdParty }),
+		});
+	}
+
+	async protonImport(confs: string[]): Promise<ProtonAccount> {
+		return this.request<ProtonAccount>('/warpscout/proton/import', {
+			method: 'POST',
+			body: JSON.stringify({ confs }),
+		});
+	}
+
+	async protonRefresh(): Promise<ProtonAccount> {
+		return this.request<ProtonAccount>('/warpscout/proton/refresh', { method: 'POST', body: '{}' });
+	}
+
+	async protonPing(): Promise<ProtonAccount> {
+		return this.request<ProtonAccount>('/warpscout/proton/ping', { method: 'POST', body: '{}' });
+	}
+
+	async protonDelete(): Promise<{ ok: boolean }> {
+		return this.request<{ ok: boolean }>('/warpscout/proton/delete', { method: 'POST', body: '{}' });
 	}
 }
