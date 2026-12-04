@@ -1045,7 +1045,7 @@ func TestXHTTPServer_ExternalVLESSClientBinaryInterop(t *testing.T) {
 	}
 }
 
-func TestXHTTPServer_VLESSMuxXUDPDNSAndQUICReject(t *testing.T) {
+func TestXHTTPServer_VLESSMuxXUDPEchoAndQUICReject(t *testing.T) {
 	udpConn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("ListenPacket: %v", err)

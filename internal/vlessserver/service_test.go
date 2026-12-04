@@ -663,27 +663,45 @@ func TestService_FactoryReset(t *testing.T) {
 }
 
 // Выход «router» (через правила AWGM Route) снят вместе с прежним рантаймом:
-// сохранённый и присланный router работают как direct и так же записываются.
+// сохранённый router в памяти сразу direct, файл не переписывается, пока его
+// не сохранят (признак LoadedRouterMode нужен переезду); присланный router — direct.
 func TestService_RouterOutboundModeBecomesDirect(t *testing.T) {
 	dataDir := t.TempDir()
 	xrayDir := filepath.Join(dataDir, "xray")
 	if err := os.MkdirAll(xrayDir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	cfgFile := filepath.Join(xrayDir, "xray-server-settings.json")
 	raw := `{"enabled":true,"listen_address":"127.0.0.1","listen_port":9008,"path":"/cdn-bridge",` +
 		`"outbound_mode":"router","clients":[{"id":"11111111-2222-3333-4444-555555555555","remark":"a","enabled":true}]}`
-	if err := os.WriteFile(filepath.Join(xrayDir, "xray-server-settings.json"), []byte(raw), 0600); err != nil {
+	if err := os.WriteFile(cfgFile, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
+	}
+	savedMode := func() string {
+		t.Helper()
+		data, err := os.ReadFile(cfgFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved Config
+		if err := json.Unmarshal(data, &saved); err != nil {
+			t.Fatal(err)
+		}
+		return saved.OutboundMode
 	}
 
 	svc := New(dataDir, nil)
 	var modes []string
-	svc.mu.Lock()
-	svc.testRuntimeHook = func(c xhttpserver.Config) error {
+	svc.SetTestRuntimeHook(func(c xhttpserver.Config) error {
 		modes = append(modes, c.Egress.Mode)
 		return nil
+	})
+	if !svc.LoadedRouterMode() {
+		t.Fatal("LoadedRouterMode = false for a saved router config")
 	}
-	svc.mu.Unlock()
+	if got := svc.GetConfig().OutboundMode; got != "direct" {
+		t.Fatalf("loaded OutboundMode = %q, want direct", got)
+	}
 
 	if err := svc.StartConfigured(); err != nil {
 		t.Fatalf("StartConfigured: %v", err)
@@ -691,8 +709,8 @@ func TestService_RouterOutboundModeBecomesDirect(t *testing.T) {
 	if len(modes) != 1 || modes[0] != "direct" {
 		t.Fatalf("xhttpd egress modes = %v, want [direct]", modes)
 	}
-	if got := svc.GetConfig().OutboundMode; got != "direct" {
-		t.Fatalf("loaded OutboundMode = %q, want direct", got)
+	if got := savedMode(); got != "router" {
+		t.Fatalf("file rewritten before save: outbound_mode = %q", got)
 	}
 
 	for _, m := range []string{"router", "firc:router"} {
@@ -708,16 +726,38 @@ func TestService_RouterOutboundModeBecomesDirect(t *testing.T) {
 			t.Fatalf("UpdateConfig(%s): xhttpd egress mode = %q, want direct", m, last)
 		}
 	}
+	if svc.LoadedRouterMode() {
+		t.Fatal("LoadedRouterMode stays true after the config was saved")
+	}
+	if got := savedMode(); got != "direct" {
+		t.Fatalf("saved OutboundMode = %q, want direct", got)
+	}
 
-	data, err := os.ReadFile(filepath.Join(xrayDir, "xray-server-settings.json"))
+	// Транзакция (PUT /api/servers/vless через координатор) с router проходит как direct.
+	cand := svc.GetConfig()
+	cand.OutboundMode = "router"
+	txID, err := svc.PrepareCandidate("", cand)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("PrepareCandidate(router): %v", err)
 	}
-	var saved Config
-	if err := json.Unmarshal(data, &saved); err != nil {
-		t.Fatal(err)
+	if err := svc.CommitPrepared(txID); err != nil {
+		t.Fatalf("CommitPrepared(router): %v", err)
 	}
-	if saved.OutboundMode != "direct" {
-		t.Fatalf("saved OutboundMode = %q, want direct", saved.OutboundMode)
+	if got := svc.GetConfig().OutboundMode; got != "direct" {
+		t.Fatalf("committed OutboundMode = %q, want direct", got)
+	}
+
+	// Откат к старому снимку с router (журнал прежней версии) не уводит в recovery.
+	old := svc.GetConfig()
+	old.OutboundMode = "router"
+	svc.mu.Lock()
+	err = svc.rollbackLocked("tx-old-router", &SnapshotManifest{OldConfig: old, WasRunning: true})
+	got := svc.config.OutboundMode
+	svc.mu.Unlock()
+	if err != nil {
+		t.Fatalf("rollback to router snapshot: %v", err)
+	}
+	if got != "direct" || modes[len(modes)-1] != "direct" {
+		t.Fatalf("rollback: OutboundMode = %q, xhttpd mode = %q, want direct", got, modes[len(modes)-1])
 	}
 }

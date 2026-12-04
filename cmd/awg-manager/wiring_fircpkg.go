@@ -355,7 +355,7 @@ func (a *app) readLegacyFirc(dir string) (fircmigrate.Legacy, error) {
 		once.Do(func() { servers = a.collectFircServers() })
 		return servers.iface(id)
 	}
-	leg.VlessRouterMode = a.vlessServerService != nil && a.vlessServerService.GetConfig().OutboundMode == "router"
+	leg.VlessRouterMode = a.vlessServerService != nil && a.vlessServerService.LoadedRouterMode()
 	return leg, nil
 }
 
@@ -467,23 +467,13 @@ func (a *app) collectFircServers() fircServerSet {
 
 // vlessRouterToDirect — VLESS-сервер с выходом «через роутер» переводится на
 // прямой: пакет firc трафик сервера не направляет (решение владельца 02.12).
-// Тем же путём, что сохранение настроек сервера в панели.
-func (a *app) vlessRouterToDirect(ctx context.Context) error {
-	if a.vlessServerService == nil {
+// В памяти сервис уже читает router как direct (и так же его видит координатор),
+// поэтому достаточно записать конфиг на диск через UpdateConfig.
+func (a *app) vlessRouterToDirect(context.Context) error {
+	if a.vlessServerService == nil || !a.vlessServerService.LoadedRouterMode() {
 		return nil
 	}
-	cfg := a.vlessServerService.GetConfig()
-	if cfg.OutboundMode != "router" {
-		return nil
-	}
-	cfg.OutboundMode = "direct"
-	var err error
-	if a.ingressCoordinator != nil {
-		err = a.ingressCoordinator.ApplyXrayConfig(ctx, cfg)
-	} else {
-		err = a.vlessServerService.UpdateConfig(cfg)
-	}
-	if err != nil {
+	if err := a.vlessServerService.UpdateConfig(a.vlessServerService.GetConfig()); err != nil {
 		return err
 	}
 	a.eventBus.PublishInvalidated(events.ResourceServersIngress, "vless-config-updated")

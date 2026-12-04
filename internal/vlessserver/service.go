@@ -31,6 +31,7 @@ type Service struct {
 	lastRuntimeErr      string
 	secrets             SecretStore
 	orch                *orchestrator.Orchestrator
+	loadedRouterMode    bool // в файле — снятый выход router (в памяти уже direct); для переезда на firc
 	daemon              *xhttpserver.Server
 	configRev           uint64
 	saveSettingsHook    func(path string, data []byte) error
@@ -344,6 +345,7 @@ func defaultConfig() Config {
 
 func (s *Service) loadConfig() {
 	s.config = defaultConfig()
+	s.loadedRouterMode = false
 
 	data, err := os.ReadFile(s.cfgPath())
 	if err != nil {
@@ -416,11 +418,9 @@ func (s *Service) loadConfig() {
 			s.config.OutboundMode = "direct"
 		}
 	}
-	// Выход «router» (через правила AWGM Route) снят вместе с прежним рантаймом:
-	// сохранённый работает как direct и так записывается при следующем сохранении.
-	if s.config.OutboundMode == "router" {
-		s.config.OutboundMode = "direct"
-	}
+	// Файл не переписывается: direct на диск запишет переезд (или любое сохранение).
+	s.loadedRouterMode = s.config.OutboundMode == "router"
+	s.config.OutboundMode = NormalizeOutboundMode(s.config.OutboundMode)
 	if s.config.Clients == nil {
 		s.config.Clients = []Client{}
 	}
@@ -444,6 +444,25 @@ func (s *Service) saveConfig() error {
 		return err
 	}
 	return s.writeSettingsBytes(data)
+}
+
+// NormalizeOutboundMode — снятый выход «по правилам AWGM Route» (режим router,
+// id мастера firc:router) старые клиенты и сохранённые конфиги ещё несут:
+// он работает как direct. Через неё проходит каждый Config, входящий в сервис.
+func NormalizeOutboundMode(mode string) string {
+	m := strings.TrimSpace(mode)
+	if m == "router" || m == "firc:router" {
+		return "direct"
+	}
+	return m
+}
+
+// LoadedRouterMode — в файле настроек при загрузке был выход router, и с тех пор
+// конфиг через UpdateConfig не сохраняли.
+func (s *Service) LoadedRouterMode() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadedRouterMode
 }
 
 func (s *Service) GetConfig() Config {
@@ -494,11 +513,7 @@ func (s *Service) UpdateConfig(cfg Config) error {
 		s.config.DomainStrategy = strings.TrimSpace(cfg.DomainStrategy)
 	}
 	if cfg.OutboundMode != "" {
-		s.config.OutboundMode = strings.TrimSpace(cfg.OutboundMode)
-		// Снятый выход «router» старые клиенты ещё присылают — это direct, не ошибка.
-		if s.config.OutboundMode == "router" || s.config.OutboundMode == "firc:router" {
-			s.config.OutboundMode = "direct"
-		}
+		s.config.OutboundMode = NormalizeOutboundMode(cfg.OutboundMode)
 		switch s.config.OutboundMode {
 		case "direct":
 			s.config.OutboundInterface = ""
@@ -560,6 +575,7 @@ func (s *Service) UpdateConfig(cfg Config) error {
 	if err := s.saveConfig(); err != nil {
 		return err
 	}
+	s.loadedRouterMode = false
 	s.configRev++
 
 	var err error
@@ -997,6 +1013,7 @@ func (s *Service) FactoryReset(ctx context.Context) error {
 	s.realityNetCache = nil
 	s.realityNetCachedAt = time.Time{}
 	s.lastRuntimeErr = ""
+	s.loadedRouterMode = false
 	s.recoveryRequired = false
 	s.recoveryReason = ""
 	s.recoveryFingerprint = ""

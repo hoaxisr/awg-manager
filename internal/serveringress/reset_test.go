@@ -511,3 +511,13 @@ func TestCoordinator_Reset_KeenDNSOptionalAndSharedProtection(t *testing.T) {
 		})
 	}
 }
+
+// Снятый выход router в топологию попадает как direct (как его читает сервис VLESS).
+func TestTopologyForXrayConfig_RouterIsDirect(t *testing.T) {
+	c := &Coordinator{}
+	for _, m := range []string{"router", "firc:router"} {
+		if got := c.topologyForXrayConfig(vlessserver.Config{Enabled: true, OutboundMode: m}).XrayOutboundMode; got != "direct" {
+			t.Errorf("XrayOutboundMode(%s) = %q, want direct", m, got)
+		}
+	}
+}

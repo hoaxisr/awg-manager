@@ -562,19 +562,61 @@ func TestFircSystemFromList_BuiltInWithoutSettings(t *testing.T) {
 	}
 }
 
+// VLESS-сервер с сохранённым выходом router: переезд видит это (отчёт), cutover
+// записывает direct на диск; сервер с другим выходом не трогается.
 func TestVlessRouterToDirect(t *testing.T) {
-	for _, tc := range []struct{ mode, want string }{{"router", "direct"}, {"socks", "socks"}} {
+	for _, tc := range []struct {
+		mode       string
+		wantReport bool
+		wantFile   string
+	}{{"router", true, "direct"}, {"socks", false, "socks"}} {
 		t.Run(tc.mode, func(t *testing.T) {
-			svc := vlessserver.New(t.TempDir(), nil)
-			if err := svc.UpdateConfig(vlessserver.Config{OutboundMode: tc.mode}); err != nil {
+			dataDir := t.TempDir()
+			cfgFile := filepath.Join(dataDir, "xray", "xray-server-settings.json")
+			if err := os.MkdirAll(filepath.Dir(cfgFile), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			a := &app{vlessServerService: svc, eventBus: events.NewBus()}
+			raw := `{"listen_address":"127.0.0.1","listen_port":9008,"outbound_mode":"` + tc.mode + `","outbound_socks_port":1099,"clients":[]}`
+			if err := os.WriteFile(cfgFile, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fileMode := func() string {
+				t.Helper()
+				b, err := os.ReadFile(cfgFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var c vlessserver.Config
+				if err := json.Unmarshal(b, &c); err != nil {
+					t.Fatal(err)
+				}
+				return c.OutboundMode
+			}
+			a := &app{vlessServerService: vlessserver.New(dataDir, nil), eventBus: events.NewBus()}
+
+			leg, err := a.readLegacyFirc(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rep, err := fircmigrate.Convert(leg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.VlessServerToDirect != tc.wantReport {
+				t.Errorf("Report.VlessServerToDirect = %v, want %v", rep.VlessServerToDirect, tc.wantReport)
+			}
+			if got := fileMode(); got != tc.mode {
+				t.Fatalf("файл переписан до cutover: %q", got)
+			}
+
 			if err := a.vlessRouterToDirect(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if got := svc.GetConfig().OutboundMode; got != tc.want {
-				t.Errorf("OutboundMode = %q, want %q", got, tc.want)
+			if got := fileMode(); got != tc.wantFile {
+				t.Errorf("после cutover outbound_mode в файле = %q, want %q", got, tc.wantFile)
+			}
+			if a.vlessServerService.LoadedRouterMode() {
+				t.Error("признак router не сброшен после записи")
 			}
 		})
 	}

@@ -644,7 +644,7 @@ func (c *Coordinator) validateTgDirectPort(candidate *tgwebproxy.Config) error {
 func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired IngressTopology, candidateXray *vlessserver.Config, candidateTg *tgwebproxy.Config) error {
 	prev := c.getCurrentTopology()
 	if candidateXray != nil {
-		desired.XrayOutboundMode = candidateXray.OutboundMode
+		desired.XrayOutboundMode = vlessserver.NormalizeOutboundMode(candidateXray.OutboundMode)
 	}
 	if err := validateTopologyAndChains(desired, candidateXray, candidateTg); err != nil {
 		return err
@@ -1064,7 +1064,7 @@ func (c *Coordinator) topologyForXrayConfig(cfg vlessserver.Config) IngressTopol
 	desired := prev
 
 	desired.XrayEnabled = cfg.Enabled
-	desired.XrayOutboundMode = cfg.OutboundMode
+	desired.XrayOutboundMode = vlessserver.NormalizeOutboundMode(cfg.OutboundMode)
 	if cfg.ListenAddress != "" {
 		desired.XrayAddress = cfg.ListenAddress
 	} else if desired.XrayAddress == "" {
@@ -1601,7 +1601,7 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 			candXray = &cfg
 
 			desiredTopo.XrayEnabled = candXray.Enabled
-			desiredTopo.XrayOutboundMode = candXray.OutboundMode
+			desiredTopo.XrayOutboundMode = vlessserver.NormalizeOutboundMode(candXray.OutboundMode)
 			desiredTopo.XrayAddress = candXray.ListenAddress
 			desiredTopo.XrayPort = candXray.ListenPort
 			desiredTopo.XrayPathPrefix = cdndispatcher.NormalizePathPrefix(candXray.Path)

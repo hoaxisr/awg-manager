@@ -156,6 +156,7 @@ func (s *Service) prepareCandidateLocked(txID string, candidate Config) (string,
 	if s.recoveryRequired {
 		return "", ErrRecoveryRequired
 	}
+	candidate.OutboundMode = NormalizeOutboundMode(candidate.OutboundMode)
 	if err := validateConfigTransports(candidate); err != nil {
 		return "", err
 	}
@@ -463,6 +464,8 @@ func (s *Service) rollbackLocked(txID string, manifest *SnapshotManifest) error 
 	}
 
 	s.config = manifest.OldConfig
+	// Снимок мог сохранить ещё прежний выход router (журнал старой версии).
+	s.config.OutboundMode = NormalizeOutboundMode(s.config.OutboundMode)
 
 	if s.secrets != nil {
 		_ = s.secrets.RollbackTx(context.Background(), txID)
