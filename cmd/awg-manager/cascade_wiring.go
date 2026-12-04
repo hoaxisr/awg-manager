@@ -171,16 +171,36 @@ func (a *app) checkCascadeGraph(subOverrides []subscription.EdgeOverride) error 
 }
 
 func (a *app) cascadeOutboundAvailable(ctx context.Context, target string) bool {
+	return a.cascadeOutboundAvailableVisited(ctx, target, map[string]bool{})
+}
+
+func (a *app) cascadeOutboundAvailableVisited(ctx context.Context, target string, visited map[string]bool) bool {
 	target = strings.TrimSpace(target)
-	if target == "" || target == "direct" || target == "block" || target == "dns" {
+	if target == "" || target == "direct" || target == "dns" {
 		return true
 	}
+	if target == "block" {
+		return false
+	}
+	if visited[target] {
+		return false
+	}
+	visited[target] = true
 	if a.subStore != nil {
 		for _, sub := range a.subStore.List() {
 			if sub.SelectorTag == target {
-				return len(sub.MemberTags) > 0
+				if len(sub.MemberTags) == 0 {
+					return false
+				}
+				if d := strings.TrimSpace(sub.Detour); d != "" {
+					return a.cascadeOutboundAvailableVisited(ctx, d, visited)
+				}
+				return true
 			}
 			if slices.Contains(sub.MemberTags, target) {
+				if d := strings.TrimSpace(sub.Detour); d != "" {
+					return a.cascadeOutboundAvailableVisited(ctx, d, visited)
+				}
 				return true
 			}
 		}
@@ -192,7 +212,13 @@ func (a *app) cascadeOutboundAvailable(ctx context.Context, target string) bool 
 					return false
 				}
 				members, err := a.subSvc.ResolveGroupMembers(g)
-				return err == nil && len(members) > 0
+				if err != nil || len(members) == 0 {
+					return false
+				}
+				if d := strings.TrimSpace(g.Detour); d != "" {
+					return a.cascadeOutboundAvailableVisited(ctx, d, visited)
+				}
+				return true
 			}
 		}
 	}
@@ -214,8 +240,50 @@ func (a *app) cascadeOutboundAvailable(ctx context.Context, target string) bool 
 			return false
 		}
 	}
+	if a.singboxOp != nil {
+		if desired := a.singboxOp.DesiredDetourOverrides()[target]; len(desired) > 0 {
+			for _, upstream := range desired {
+				if !a.cascadeOutboundAvailableVisited(ctx, upstream, visited) {
+					return false
+				}
+			}
+		}
+	}
 	if a.sbOrch != nil && a.sbOrch.EnabledOutboundTags()[target] {
 		return true
+	}
+	return false
+}
+
+// isCascadeTargetDegraded сообщает deviceproxy, деградировал ли выбранный выход
+// (его целевой detour недоступен — прямой или транзитивный).
+func (a *app) isCascadeTargetDegraded(ctx context.Context, tag string) bool {
+	tag = strings.TrimSpace(tag)
+	if tag == "" || tag == "direct" || tag == "dns" {
+		return false
+	}
+	if a.subStore != nil {
+		for _, sub := range a.subStore.List() {
+			if sub.SelectorTag == tag || slices.Contains(sub.MemberTags, tag) {
+				return sub.Detour != "" && !a.cascadeOutboundAvailable(ctx, sub.Detour)
+			}
+		}
+	}
+	if a.subGroupStore != nil {
+		for _, g := range a.subGroupStore.List() {
+			if g.Tag == tag {
+				return g.Detour != "" && !a.cascadeOutboundAvailable(ctx, g.Detour)
+			}
+		}
+	}
+	if a.singboxOp != nil {
+		if desired := a.singboxOp.DesiredDetourOverrides()[tag]; len(desired) > 0 {
+			for _, upstream := range desired {
+				if !a.cascadeOutboundAvailable(ctx, upstream) {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }
@@ -317,6 +385,11 @@ func (a *app) reconcileCascadeDetours(ctx context.Context) error {
 	}
 	if a.subSvc != nil {
 		if err := a.subSvc.ReconcileCascadeDetours(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if a.deviceProxySvc != nil {
+		if err := a.deviceProxySvc.ApplyInstances(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -741,6 +814,12 @@ func (a *app) ResolveFetchTransport(ctx context.Context, bindInterface, detour s
 		if tuns, err := a.singboxOp.ListTunnels(ctx); err == nil {
 			for _, t := range tuns {
 				if t.Tag == detour {
+					if t.CascadeDegraded {
+						return subscription.EgressTransportSpec{}, fmt.Errorf("туннель %q недоступен (целевой выход %q остановлен) — загрузка URL подписки через него невозможна", detour, t.Detour)
+					}
+					if !t.Running {
+						return subscription.EgressTransportSpec{}, fmt.Errorf("туннель %q не запущен — загрузка URL подписки через него невозможна", detour)
+					}
 					if t.ListenPort <= 0 {
 						return subscription.EgressTransportSpec{}, fmt.Errorf("у туннеля %q отсутствует локальный прокси-порт", detour)
 					}
@@ -756,6 +835,9 @@ func (a *app) ResolveFetchTransport(ctx context.Context, bindInterface, detour s
 					if len(sub.MemberTags) == 0 || sub.ListenPort == 0 {
 						return subscription.EgressTransportSpec{}, fmt.Errorf("подписка %q пуста или не имеет локального прокси-порта", detour)
 					}
+					if sub.Detour != "" && !a.cascadeOutboundAvailable(ctx, sub.Detour) {
+						return subscription.EgressTransportSpec{}, fmt.Errorf("подписка %q недоступна (целевой выход %q остановлен) — загрузка URL подписки через неё невозможна", detour, sub.Detour)
+					}
 					return subscription.EgressTransportSpec{
 						ProxyURL: fmt.Sprintf("http://127.0.0.1:%d", sub.ListenPort),
 					}, nil
@@ -767,6 +849,9 @@ func (a *app) ResolveFetchTransport(ctx context.Context, bindInterface, detour s
 				if g.Tag == detour {
 					if !g.Enabled || g.ListenPort == 0 {
 						return subscription.EgressTransportSpec{}, fmt.Errorf("сводная группа %q выключена или не имеет локального прокси-порта", detour)
+					}
+					if g.Detour != "" && !a.cascadeOutboundAvailable(ctx, g.Detour) {
+						return subscription.EgressTransportSpec{}, fmt.Errorf("сводная группа %q недоступна (целевой выход %q остановлен) — загрузка URL подписки через неё невозможна", detour, g.Detour)
 					}
 					if a.subSvc != nil {
 						if members, mErr := a.subSvc.ResolveGroupMembers(g); mErr != nil || len(members) == 0 {

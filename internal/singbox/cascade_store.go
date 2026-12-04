@@ -60,17 +60,17 @@ func (s *cascadeStore) loadFromDisk() error {
 	return nil
 }
 
-func (s *cascadeStore) persistLocked() error {
+func (s *cascadeStore) persistMapLocked(targets map[string]string) error {
 	if s.path == "" {
 		return nil
 	}
-	if len(s.targets) == 0 {
+	if len(targets) == 0 {
 		if err := os.Remove(s.path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	return writeJSONFile(s.path, s.targets)
+	return writeJSONFile(s.path, targets)
 }
 
 func (s *cascadeStore) get(tag string) string {
@@ -97,14 +97,27 @@ func (s *cascadeStore) set(tag, detour string) error {
 		if _, ok := s.targets[tag]; !ok {
 			return nil
 		}
-		delete(s.targets, tag)
-		return s.persistLocked()
+		next := maps.Clone(s.targets)
+		delete(next, tag)
+		if err := s.persistMapLocked(next); err != nil {
+			return err
+		}
+		s.targets = next
+		return nil
 	}
 	if s.targets[tag] == detour {
 		return nil
 	}
-	s.targets[tag] = detour
-	return s.persistLocked()
+	next := maps.Clone(s.targets)
+	if next == nil {
+		next = map[string]string{}
+	}
+	next[tag] = detour
+	if err := s.persistMapLocked(next); err != nil {
+		return err
+	}
+	s.targets = next
+	return nil
 }
 
 func (s *cascadeStore) remove(tag string) error {
@@ -118,11 +131,15 @@ func (s *cascadeStore) snapshot() map[string]string {
 func (s *cascadeStore) restore(snap map[string]string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.targets = maps.Clone(snap)
-	if s.targets == nil {
-		s.targets = map[string]string{}
+	next := maps.Clone(snap)
+	if next == nil {
+		next = map[string]string{}
 	}
-	return s.persistLocked()
+	if err := s.persistMapLocked(next); err != nil {
+		return err
+	}
+	s.targets = next
+	return nil
 }
 
 func (s *cascadeStore) renameTagAndTarget(oldTag, newTag string) error {
@@ -133,20 +150,24 @@ func (s *cascadeStore) renameTagAndTarget(oldTag, newTag string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	next := maps.Clone(s.targets)
+	if next == nil {
+		next = map[string]string{}
+	}
 	changed := false
-	if v, ok := s.targets[oldTag]; ok {
-		delete(s.targets, oldTag)
+	if v, ok := next[oldTag]; ok {
+		delete(next, oldTag)
 		if v != newTag {
-			s.targets[newTag] = v
+			next[newTag] = v
 		}
 		changed = true
 	}
-	for k, v := range s.targets {
+	for k, v := range next {
 		if v == oldTag {
 			if k == newTag {
-				delete(s.targets, k)
+				delete(next, k)
 			} else {
-				s.targets[k] = newTag
+				next[k] = newTag
 			}
 			changed = true
 		}
@@ -154,7 +175,11 @@ func (s *cascadeStore) renameTagAndTarget(oldTag, newTag string) error {
 	if !changed {
 		return nil
 	}
-	return s.persistLocked()
+	if err := s.persistMapLocked(next); err != nil {
+		return err
+	}
+	s.targets = next
+	return nil
 }
 
 func (s *cascadeStore) referencing(target string) []string {
@@ -177,13 +202,22 @@ func (s *cascadeStore) referencing(target string) []string {
 func (s *cascadeStore) reset() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.targets = map[string]string{}
-	return s.persistLocked()
+	next := map[string]string{}
+	if err := s.persistMapLocked(next); err != nil {
+		return err
+	}
+	s.targets = next
+	return nil
 }
 
 func (s *cascadeStore) reload() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prev := s.targets
 	s.targets = map[string]string{}
-	return s.loadFromDisk()
+	if err := s.loadFromDisk(); err != nil {
+		s.targets = prev
+		return err
+	}
+	return nil
 }

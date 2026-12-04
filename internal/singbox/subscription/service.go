@@ -1009,7 +1009,7 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 		}
 		// Пропускаемый, но лежащий в слоте (исключён, на него ссылается другой
 		// слот, F761) — обновляем тело; снимет его, если нужно, чистка сирот.
-		jsonWithTag := materializeMemberOutboundWithEgress(n.Out.Outbound, n.Tag, sub.BindInterface, effectiveDetour, false, sub.MLKEMOff, s.logWarn)
+		jsonWithTag := materializeMemberOutboundWithEgress(n.Out.Outbound, n.Tag, sub.BindInterface, effectiveDetour, degraded, sub.MLKEMOff, s.logWarn)
 		if err := s.mutator.AddOutbound(n.Tag, jsonWithTag); err != nil {
 			return err
 		}
@@ -1021,7 +1021,7 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 			// (F761). Тело на следующих обновлениях освежает ветка New выше.
 			continue
 		}
-		jsonWithTag := materializeMemberOutboundWithEgress(e.Out.Outbound, e.Tag, sub.BindInterface, effectiveDetour, false, sub.MLKEMOff, s.logWarn)
+		jsonWithTag := materializeMemberOutboundWithEgress(e.Out.Outbound, e.Tag, sub.BindInterface, effectiveDetour, degraded, sub.MLKEMOff, s.logWarn)
 		if err := s.mutator.UpdateOutbound(e.Tag, jsonWithTag); err != nil {
 			return err
 		}
@@ -1042,7 +1042,7 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 			break
 		}
 	}
-	if err := s.mutator.AddOutbound(sub.SelectorTag, BuildGroupOutbound(*sub, memberTags, defaultTag)); err != nil {
+	if err := s.mutator.AddOutbound(sub.SelectorTag, BuildGroupOutboundWithCascade(*sub, memberTags, defaultTag, degraded)); err != nil {
 		return err
 	}
 	// Сироты — по слоту, как у ручной очистки: все поколения, а не только
@@ -1056,7 +1056,11 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 	// Mixed inbound — add only if not present (first time).
 	if sub.ListenPort != 0 {
 		s.mutator.AddInbound(sub.InboundTag, BuildMixedInbound(sub.InboundTag, sub.ListenPort))
-		s.mutator.AddRouteRule(BuildRouteRule(sub.InboundTag, sub.SelectorTag))
+		if degraded {
+			s.mutator.AddRouteRule(BuildRejectRouteRule(sub.InboundTag))
+		} else {
+			s.mutator.AddRouteRule(BuildRouteRule(sub.InboundTag, sub.SelectorTag))
+		}
 	}
 
 	// Сводные группы пересобираются в этом же батче. Store ещё хранит
@@ -1551,7 +1555,7 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 		// description so the rename is visible in the router UI.
 		// Stage + Reload — одна txMu-секция (общий батч адаптера).
 		if err := s.withTx(func() error {
-			if err := s.stageGroupRebuild(sub); err != nil {
+			if err := s.stageGroupRebuild(ctx, sub); err != nil {
 				return err
 			}
 			if err := s.reloadWithGroups(context.Background()); err != nil {
@@ -1615,7 +1619,10 @@ func (s *Service) stageMemberRematerialize(ctx context.Context, sub *Subscriptio
 	for _, tag := range slotOrphans(sub, s.mutator.DeclaredOutboundTags(), sub.MemberTags, nil) {
 		tagSet[tag] = true
 	}
-	effectiveDetour, _, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+	effectiveDetour, degraded, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+	if degraded {
+		clearDetour = true
+	}
 	for _, ob := range s.mutator.SubscriptionOutbounds() {
 		tag, _ := ob["tag"].(string)
 		if !tagSet[tag] {
@@ -1636,16 +1643,24 @@ func (s *Service) stageMemberRematerialize(ctx context.Context, sub *Subscriptio
 			return err
 		}
 	}
-	if rebuildGroup || sub.UplinkBinding != nil || releaseUplink {
-		return s.stageGroupRebuild(sub)
+	if sub.ListenPort != 0 {
+		if degraded {
+			_ = s.mutator.AddRouteRule(BuildRejectRouteRule(sub.InboundTag))
+		} else {
+			_ = s.mutator.AddRouteRule(BuildRouteRule(sub.InboundTag, sub.SelectorTag))
+		}
+	}
+	if rebuildGroup || sub.Detour != "" || clearDetour || sub.UplinkBinding != nil || releaseUplink {
+		return s.stageGroupRebuild(ctx, sub)
 	}
 	return nil
 }
 
 // stageGroupRebuild пересобирает group outbound подписки в открытом батче
 // (без reload — его делает вызывающий, чтобы SIGHUP был один на операцию).
-func (s *Service) stageGroupRebuild(sub *Subscription) error {
-	if err := s.mutator.AddOutbound(sub.SelectorTag, BuildGroupOutbound(*sub, sub.MemberTags, sub.ActiveMember)); err != nil {
+func (s *Service) stageGroupRebuild(ctx context.Context, sub *Subscription) error {
+	_, degraded, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+	if err := s.mutator.AddOutbound(sub.SelectorTag, BuildGroupOutboundWithCascade(*sub, sub.MemberTags, sub.ActiveMember, degraded)); err != nil {
 		return fmt.Errorf("rebuild group outbound: %w", err)
 	}
 	return nil
@@ -1869,14 +1884,14 @@ func (s *Service) AddManualMember(ctx context.Context, id, shareLink string) (*S
 	newTags = append(newTags, tag)
 	subForBuild := *sub
 	subForBuild.MemberTags = newTags
-	groupBody := BuildGroupOutbound(subForBuild, newTags, sub.ActiveMember)
+	effectiveDetour, degraded, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+	groupBody := BuildGroupOutboundWithCascade(subForBuild, newTags, sub.ActiveMember, degraded)
 
 	// Stage-мутации, запись в store и Reload — одна txMu-секция: общий батч
 	// адаптера не должен коммититься/откатываться параллельной операцией
 	// между нашим staging и нашим Reload.
-	effectiveDetour, _, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
 	if err := s.withTx(func() error {
-		if err := s.mutator.AddOutbound(tag, materializeMemberOutboundWithEgress(out.Outbound, tag, sub.BindInterface, effectiveDetour, false, sub.MLKEMOff, s.logWarn)); err != nil {
+		if err := s.mutator.AddOutbound(tag, materializeMemberOutboundWithEgress(out.Outbound, tag, sub.BindInterface, effectiveDetour, degraded, sub.MLKEMOff, s.logWarn)); err != nil {
 			s.logWarn("subscription-member-add", id, "failed to add outbound: "+err.Error())
 			return fmt.Errorf("add outbound: %w", err)
 		}
@@ -1998,7 +2013,8 @@ func (s *Service) RemoveMember(ctx context.Context, id, memberTag string) (*Subs
 	if newActive == memberTag {
 		newActive = newTags[0] // SetMembers will mirror this; pre-compute for the rebuild
 	}
-	groupBody := BuildGroupOutbound(*sub, newTags, newActive)
+	_, degraded, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+	groupBody := BuildGroupOutboundWithCascade(*sub, newTags, newActive, degraded)
 
 	// Stage + store + Reload — одна txMu-секция (общий батч адаптера).
 	var updated *Subscription
@@ -2090,11 +2106,13 @@ func (s *Service) ExcludeMembers(ctx context.Context, id string, tags []string) 
 		newActive = keepTags[0]
 	}
 
+	_, degraded, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+
 	// Stage + store + Reload — одна txMu-секция (общий батч адаптера).
 	var updated *Subscription
 	if err := s.withTx(func() error {
 		// (1) fail-closed: пересобрать селектор на сокращённый набор ПЕРВЫМ.
-		if err := s.mutator.AddOutbound(sub.SelectorTag, BuildGroupOutbound(*sub, keepTags, newActive)); err != nil {
+		if err := s.mutator.AddOutbound(sub.SelectorTag, BuildGroupOutboundWithCascade(*sub, keepTags, newActive, degraded)); err != nil {
 			return fmt.Errorf("rebuild group outbound: %w", err)
 		}
 		// (2) снять outbounds исключённых (идемпотентно) — кроме упомянутых в

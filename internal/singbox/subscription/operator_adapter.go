@@ -455,8 +455,9 @@ func (a *OperatorAdapter) RemoveInbound(tag string) error {
 	return nil
 }
 
-// AddRouteRule inserts the route rule described by jsonBody if not already present.
-// Idempotent — duplicate inbound+outbound pairs are silently skipped.
+// AddRouteRule inserts the route rule described by jsonBody, or replaces an
+// existing rule for the same inbound if its action/target changed (e.g. between
+// normal routing and fail-closed action: "reject").
 func (a *OperatorAdapter) AddRouteRule(jsonBody []byte) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -468,22 +469,40 @@ func (a *OperatorAdapter) AddRouteRule(jsonBody []byte) error {
 	}
 	newIn, _ := rule["inbound"].(string)
 	newOut, _ := rule["outbound"].(string)
+	newAct, _ := rule["action"].(string)
 
 	rules := a.routeRules()
-	for _, v := range rules {
+	for i, v := range rules {
 		r, ok := v.(map[string]any)
 		if !ok {
 			continue
 		}
-		if r["inbound"] == newIn && r["outbound"] == newOut {
+		if r["inbound"] != newIn {
+			continue
+		}
+		if newAct == "reject" {
+			if r["action"] == "reject" {
+				return nil
+			}
+			rules[i] = rule
+			a.setRouteRules(rules)
+			return nil
+		}
+		if r["outbound"] == newOut && r["action"] != "reject" {
 			return nil // already present
+		}
+		if newIn != "" {
+			rules[i] = rule
+			a.setRouteRules(rules)
+			return nil
 		}
 	}
 	a.setRouteRules(append(rules, rule))
 	return nil
 }
 
-// RemoveRouteRule removes the route rule matching the given inbound and outbound tags.
+// RemoveRouteRule removes the route rule matching the given inbound and outbound tags
+// (or an active fail-closed reject rule for that inbound).
 func (a *OperatorAdapter) RemoveRouteRule(inboundTag, outboundTag string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -497,13 +516,27 @@ func (a *OperatorAdapter) RemoveRouteRule(inboundTag, outboundTag string) error 
 			out = append(out, v)
 			continue
 		}
-		if r["inbound"] == inboundTag && r["outbound"] == outboundTag {
+		if r["inbound"] == inboundTag && (r["outbound"] == outboundTag || r["action"] == "reject") {
 			continue
 		}
 		out = append(out, v)
 	}
 	a.setRouteRules(out)
 	return nil
+}
+
+// SubscriptionRouteRules возвращает снимок текущих правил маршрутизации слота.
+func (a *OperatorAdapter) SubscriptionRouteRules() []map[string]any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rules := a.routeRules()
+	out := make([]map[string]any, 0, len(rules))
+	for _, v := range rules {
+		if r, ok := v.(map[string]any); ok {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // Reload commits the accumulated batch: a single flush (validate + save +
@@ -1095,9 +1128,8 @@ func circularOutboundError(res orchestrator.ValidationResult) (orchestrator.Vali
 // чтобы CheckSlotAlone не отбраковывал рабочие серверы из-за отсутствия чужих
 // слотов; сами реальные detour проверяются следом в CheckMerged.
 func marshalSlotForStandaloneCheck(cfg slotConfig) ([]byte, error) {
-	internal := make(map[string]bool, len(cfg.Outbounds)+3)
+	internal := make(map[string]bool, len(cfg.Outbounds)+2)
 	internal["direct"] = true
-	internal["block"] = true
 	internal["dns"] = true
 	for _, v := range cfg.Outbounds {
 		if ob, ok := v.(map[string]any); ok {

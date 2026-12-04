@@ -34,20 +34,44 @@ func (s *Service) SetGraphChecker(fn func(overrides []EdgeOverride) error) {
 	s.graphChecker = fn
 }
 
+type routeRuleInspector interface {
+	SubscriptionRouteRules() []map[string]any
+}
+
 func (s *Service) isOutboundAvailable(ctx context.Context, target string) bool {
+	return s.isOutboundAvailableVisited(ctx, target, map[string]bool{})
+}
+
+func (s *Service) isOutboundAvailableVisited(ctx context.Context, target string, visited map[string]bool) bool {
 	target = strings.TrimSpace(target)
-	if target == "" || target == "direct" || target == "block" || target == "dns" {
+	if target == "" || target == "direct" || target == "dns" {
 		return true
 	}
+	if target == "block" {
+		return false
+	}
+	if visited[target] {
+		return false
+	}
+	visited[target] = true
 	// Проверяем сущности нашего же слота 13-subscriptions.json:
 	// селектор подписки живёт в слоте даже при Enabled=false (если есть члены);
 	// сводная группа живёт в слоте, только когда Enabled=true и даёт >0 членов.
 	if s.store != nil {
 		for _, sub := range s.store.List() {
 			if sub.SelectorTag == target {
-				return len(sub.MemberTags) > 0
+				if len(sub.MemberTags) == 0 {
+					return false
+				}
+				if d := strings.TrimSpace(sub.Detour); d != "" {
+					return s.isOutboundAvailableVisited(ctx, d, visited)
+				}
+				return true
 			}
 			if slices.Contains(sub.MemberTags, target) {
+				if d := strings.TrimSpace(sub.Detour); d != "" {
+					return s.isOutboundAvailableVisited(ctx, d, visited)
+				}
 				return true
 			}
 		}
@@ -59,7 +83,13 @@ func (s *Service) isOutboundAvailable(ctx context.Context, target string) bool {
 					return false
 				}
 				tags, err := s.resolveGroupTags(g, nil)
-				return err == nil && len(tags) > 0
+				if err != nil || len(tags) == 0 {
+					return false
+				}
+				if d := strings.TrimSpace(g.Detour); d != "" {
+					return s.isOutboundAvailableVisited(ctx, d, visited)
+				}
+				return true
 			}
 		}
 	}
@@ -77,7 +107,7 @@ func (s *Service) resolveEffectiveDetour(ctx context.Context, target string) (ef
 	if s.isOutboundAvailable(ctx, target) {
 		return target, false, ""
 	}
-	return "block", true, fmt.Sprintf("целевой выход %q сейчас недоступен (туннель остановлен) — трафик заблокирован до запуска", target)
+	return "", true, fmt.Sprintf("целевой выход %q сейчас недоступен (туннель остановлен) — входящий трафик заблокирован (reject) до запуска", target)
 }
 
 // EgressStatus сообщает, деградировал ли каскадный detour подписки в "block"
@@ -177,14 +207,27 @@ func (s *Service) SubscriptionsReferencing(tags ...string) []string {
 }
 
 // RenameDetourTarget обновляет все подписки и сводные группы, ссылающиеся
-// на oldTag через detour, на newTag и перематериализует слот подписок.
+// на oldTag через detour, на newTag и перематериализует слот подписок
+// единым батчем с полным откатом при любом сбое.
 func (s *Service) RenameDetourTarget(ctx context.Context, oldTag, newTag string) error {
 	oldTag = strings.TrimSpace(oldTag)
 	newTag = strings.TrimSpace(newTag)
 	if oldTag == "" || newTag == "" || oldTag == newTag {
 		return nil
 	}
+
 	var updatedSubs []string
+	rollbackSubs := func() {
+		ot := oldTag
+		for i := len(updatedSubs) - 1; i >= 0; i-- {
+			subID := updatedSubs[i]
+			mu := s.lockSub(subID)
+			mu.Lock()
+			_, _ = s.store.Update(subID, UpdatePatch{Detour: &ot})
+			mu.Unlock()
+		}
+	}
+
 	if s.store != nil {
 		for _, sub := range s.store.List() {
 			if sub.Detour != oldTag {
@@ -198,65 +241,145 @@ func (s *Service) RenameDetourTarget(ctx context.Context, oldTag, newTag string)
 				continue
 			}
 			nt := newTag
-			updated, uErr := s.store.Update(sub.ID, UpdatePatch{Detour: &nt})
-			if uErr != nil {
+			if _, uErr := s.store.Update(sub.ID, UpdatePatch{Detour: &nt}); uErr != nil {
 				mu.Unlock()
+				rollbackSubs()
 				return uErr
-			}
-			if rErr := s.rematerializeMembersBind(ctx, updated, false, false, false, false); rErr != nil {
-				ot := oldTag
-				_, _ = s.store.Update(sub.ID, UpdatePatch{Detour: &ot})
-				mu.Unlock()
-				return rErr
 			}
 			mu.Unlock()
 			updatedSubs = append(updatedSubs, sub.ID)
 		}
 	}
+
+	var updatedGroups []string
 	if s.groups != nil {
 		s.groupMu.Lock()
-		defer s.groupMu.Unlock()
-		groupChanged := false
+		rollbackGroupsLocked := func() {
+			ot := oldTag
+			for i := len(updatedGroups) - 1; i >= 0; i-- {
+				_, _ = s.groups.Update(updatedGroups[i], GroupUpdatePatch{Detour: &ot})
+			}
+		}
 		for _, g := range s.groups.List() {
 			if g.Detour != oldTag {
 				continue
 			}
 			nt := newTag
 			if _, err := s.groups.Update(g.ID, GroupUpdatePatch{Detour: &nt}); err != nil {
+				rollbackGroupsLocked()
+				s.groupMu.Unlock()
+				rollbackSubs()
 				return err
 			}
-			groupChanged = true
+			updatedGroups = append(updatedGroups, g.ID)
 		}
-		if groupChanged {
-			if err := s.withTx(func() error { return s.reloadWithGroups(ctx) }); err != nil {
-				ot := oldTag
-				for _, g := range s.groups.List() {
-					if g.Detour == newTag {
-						_, _ = s.groups.Update(g.ID, GroupUpdatePatch{Detour: &ot})
-					}
+		if len(updatedSubs) == 0 && len(updatedGroups) == 0 {
+			s.groupMu.Unlock()
+			return nil
+		}
+		err := s.withTx(func() error {
+			for _, subID := range updatedSubs {
+				sub, gErr := s.store.Get(subID)
+				if gErr != nil {
+					s.mutator.Rollback()
+					return gErr
 				}
+				if rErr := s.stageMemberRematerialize(ctx, sub, true, false, false, true); rErr != nil {
+					s.mutator.Rollback()
+					return rErr
+				}
+			}
+			if err := s.reloadWithGroups(ctx); err != nil {
+				s.mutator.Rollback()
 				return err
 			}
+			return nil
+		})
+		if err != nil {
+			rollbackGroupsLocked()
+			s.groupMu.Unlock()
+			rollbackSubs()
+			return err
 		}
+		s.groupMu.Unlock()
+		return nil
 	}
-	_ = updatedSubs
+
+	if len(updatedSubs) == 0 {
+		return nil
+	}
+	err := s.withTx(func() error {
+		for _, subID := range updatedSubs {
+			sub, gErr := s.store.Get(subID)
+			if gErr != nil {
+				s.mutator.Rollback()
+				return gErr
+			}
+			if rErr := s.stageMemberRematerialize(ctx, sub, true, false, false, true); rErr != nil {
+				s.mutator.Rollback()
+				return rErr
+			}
+		}
+		if err := s.reloadWithGroups(ctx); err != nil {
+			s.mutator.Rollback()
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		rollbackSubs()
+		return err
+	}
 	return nil
 }
 
-// ReconcileCascadeDetours синхронизирует материализованный detour в
-// 13-subscriptions.json (живой тег ↔ "block") для всех подписок и сводных
-// групп с заданным Detour после запуска или остановки внешних туннелей.
+func snapshotSlotState(m ConfigMutator) (detourByTag, typeByTag map[string]string, rejectByInbound map[string]bool, hasRuleInfo bool) {
+	detourByTag = make(map[string]string)
+	typeByTag = make(map[string]string)
+	for _, ob := range m.SubscriptionOutbounds() {
+		if t := outboundTag(ob); t != "" {
+			d, _ := ob["detour"].(string)
+			detourByTag[t] = d
+			typ, _ := ob["type"].(string)
+			typeByTag[t] = typ
+		}
+	}
+	rejectByInbound = make(map[string]bool)
+	if ri, ok := m.(routeRuleInspector); ok {
+		hasRuleInfo = true
+		for _, r := range ri.SubscriptionRouteRules() {
+			if in, _ := r["inbound"].(string); in != "" {
+				if act, _ := r["action"].(string); act == "reject" {
+					rejectByInbound[in] = true
+				}
+			}
+		}
+	}
+	return
+}
+
+func expectedGroupOutboundType(mode SubscriptionMode, degraded bool) string {
+	if degraded {
+		return "selector"
+	}
+	switch mode {
+	case ModeURLTest:
+		return "urltest"
+	case ModeFallback:
+		return "fallback"
+	default:
+		return "selector"
+	}
+}
+
+// ReconcileCascadeDetours синхронизирует материализованный detour, тип группы и
+// правило inbound (action: "reject" ↔ outbound) в 13-subscriptions.json
+// для всех подписок и сводных групп после запуска или остановки внешних туннелей.
 func (s *Service) ReconcileCascadeDetours(ctx context.Context) error {
 	if s.mutator == nil {
 		return nil
 	}
-	slotByTag := make(map[string]string)
-	for _, ob := range s.mutator.SubscriptionOutbounds() {
-		if t := outboundTag(ob); t != "" {
-			d, _ := ob["detour"].(string)
-			slotByTag[t] = d
-		}
-	}
+	slotByTag, typeByTag, rejectByInbound, hasRuleInfo := snapshotSlotState(s.mutator)
 
 	if s.store != nil {
 		for _, item := range s.store.List() {
@@ -270,7 +393,7 @@ func (s *Service) ReconcileCascadeDetours(ctx context.Context) error {
 				mu.Unlock()
 				continue
 			}
-			wantDetour, _, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+			wantDetour, degraded, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
 			needsRemat := false
 			for _, m := range sub.MemberTags {
 				if cur, ok := slotByTag[m]; ok && cur != wantDetour {
@@ -286,12 +409,23 @@ func (s *Service) ReconcileCascadeDetours(ctx context.Context) error {
 					}
 				}
 			}
+			if !needsRemat && len(sub.MemberTags) > 0 {
+				if curType, ok := typeByTag[sub.SelectorTag]; ok && curType != expectedGroupOutboundType(sub.EffectiveMode(), degraded) {
+					needsRemat = true
+				}
+			}
+			if !needsRemat && hasRuleInfo && sub.ListenPort != 0 {
+				if rejectByInbound[sub.InboundTag] != degraded {
+					needsRemat = true
+				}
+			}
 			if needsRemat {
-				rErr := s.rematerializeMembersBind(ctx, sub, false, false, false, false)
+				rErr := s.rematerializeMembersBind(ctx, sub, true, false, false, true)
 				mu.Unlock()
 				if rErr != nil {
 					return rErr
 				}
+				slotByTag, typeByTag, rejectByInbound, hasRuleInfo = snapshotSlotState(s.mutator)
 				continue
 			}
 			mu.Unlock()
@@ -306,12 +440,22 @@ func (s *Service) ReconcileCascadeDetours(ctx context.Context) error {
 			if !g.Enabled || g.Detour == "" {
 				continue
 			}
-			wantDetour, _, _ := s.resolveEffectiveDetour(ctx, g.Detour)
+			wantDetour, degraded, _ := s.resolveEffectiveDetour(ctx, g.Detour)
 			prefix := aggMemberClonePrefix(g)
 			for tag, cur := range slotByTag {
 				if strings.HasPrefix(tag, prefix) && cur != wantDetour {
 					groupNeedsRebuild = true
 					break
+				}
+			}
+			if !groupNeedsRebuild {
+				if curType, ok := typeByTag[g.Tag]; ok && curType != expectedGroupOutboundType(g.EffectiveMode(), degraded) {
+					groupNeedsRebuild = true
+				}
+			}
+			if !groupNeedsRebuild && hasRuleInfo && g.ListenPort != 0 {
+				if rejectByInbound[g.InboundTag] != degraded {
+					groupNeedsRebuild = true
 				}
 			}
 			if groupNeedsRebuild {
@@ -352,19 +496,13 @@ func (s *Service) stageOwnCascadeDependents(ctx context.Context) {
 	if s.mutator == nil || s.store == nil {
 		return
 	}
-	slotByTag := make(map[string]string)
-	for _, ob := range s.mutator.SubscriptionOutbounds() {
-		if t := outboundTag(ob); t != "" {
-			d, _ := ob["detour"].(string)
-			slotByTag[t] = d
-		}
-	}
+	slotByTag, typeByTag, rejectByInbound, hasRuleInfo := snapshotSlotState(s.mutator)
 	declared := s.mutator.DeclaredOutboundTags()
 	for _, sub := range s.store.List() {
 		if sub.Detour == "" {
 			continue
 		}
-		wantDetour, _, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+		wantDetour, degraded, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
 		needs := false
 		for _, m := range sub.MemberTags {
 			if cur, ok := slotByTag[m]; ok && cur != wantDetour {
@@ -380,9 +518,19 @@ func (s *Service) stageOwnCascadeDependents(ctx context.Context) {
 				}
 			}
 		}
+		if !needs && len(sub.MemberTags) > 0 {
+			if curType, ok := typeByTag[sub.SelectorTag]; ok && curType != expectedGroupOutboundType(sub.EffectiveMode(), degraded) {
+				needs = true
+			}
+		}
+		if !needs && hasRuleInfo && sub.ListenPort != 0 {
+			if rejectByInbound[sub.InboundTag] != degraded {
+				needs = true
+			}
+		}
 		if needs {
 			subCopy := sub
-			_ = s.stageMemberRematerialize(ctx, &subCopy, false, false, false, false)
+			_ = s.stageMemberRematerialize(ctx, &subCopy, true, false, false, true)
 		}
 	}
 }

@@ -485,7 +485,7 @@ func pruneDanglingSelectorRefsInDoc(root map[string]any, known map[string]bool, 
 // and EnabledOutboundTags share — a selector member/default is valid
 // exactly when its tag is in this set.
 func (o *Orchestrator) enabledOutboundTagsLocked(exclude map[Slot]bool) map[string]bool {
-	known := map[string]bool{"direct": true, "block": true, "dns": true}
+	known := map[string]bool{"direct": true, "dns": true}
 	for _, m := range KnownSlots() {
 		if exclude[m.Slot] {
 			continue

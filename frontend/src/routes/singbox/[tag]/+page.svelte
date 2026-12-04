@@ -178,6 +178,9 @@
 		} else if (d) {
 			next.detour = d;
 			delete next.bind_interface;
+			delete next.inet4_bind_address;
+			delete next.inet6_bind_address;
+			delete next.routing_mark;
 		} else {
 			delete next.bind_interface;
 			delete next.detour;

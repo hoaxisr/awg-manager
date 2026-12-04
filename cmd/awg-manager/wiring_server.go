@@ -653,6 +653,7 @@ func (a *app) setupRouter() {
 		a.bootLog.Warn("cascade-reconcile", "", err.Error())
 	}
 	a.deviceProxySvc.SetRouterOutbounds(&deviceproxyRouterOutboundsAdapter{src: routerSvc, foreign: a.settingsStore.GetForeignInterfaces})
+	a.deviceProxySvc.SetCascadeDegradedChecker(a.isCascadeTargetDegraded)
 	// Initial reconcile on boot — idempotent, brings config.json in sync
 	// with storage + current tunnel set. Runs strictly AFTER
 	// SetRouterOutbounds (см. комментарий у SubscribeBus выше): каталог

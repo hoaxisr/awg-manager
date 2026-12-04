@@ -179,10 +179,13 @@ func TestEnabledOutboundTags_VisibilityMatchesPrune(t *testing.T) {
 	if tags["vpn"] {
 		t.Error("vpn from the PARKED router slot must not be visible")
 	}
-	for _, b := range []string{"direct", "block", "dns"} {
+	for _, b := range []string{"direct", "dns"} {
 		if !tags[b] {
 			t.Errorf("builtin %q missing", b)
 		}
+	}
+	if tags["block"] {
+		t.Error("removed sing-box outbound \"block\" must not be treated as builtin")
 	}
 	if tags["device-proxy-office-selector"] {
 		t.Error("excluded slot's own tags must not be visible")

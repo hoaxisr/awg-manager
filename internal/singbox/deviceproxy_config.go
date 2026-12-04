@@ -27,14 +27,15 @@ import (
 func BuildDeviceProxyConfig(spec DeviceProxySpec) ([]byte, error) {
 	return BuildDeviceProxyInstancesConfig([]DeviceProxyInstanceSpec{
 		{
-			ID:          "default",
-			Enabled:     spec.Enabled,
-			ListenAddr:  spec.ListenAddr,
-			Port:        spec.Port,
-			Auth:        spec.Auth,
-			SelectedTag: spec.SelectedTag,
-			AWGTags:     spec.AWGTags,
-			SBTags:      spec.SBTags,
+			ID:              "default",
+			Enabled:         spec.Enabled,
+			ListenAddr:      spec.ListenAddr,
+			Port:            spec.Port,
+			Auth:            spec.Auth,
+			SelectedTag:     spec.SelectedTag,
+			AWGTags:         spec.AWGTags,
+			SBTags:          spec.SBTags,
+			CascadeDegraded: spec.CascadeDegraded,
 		},
 	})
 }

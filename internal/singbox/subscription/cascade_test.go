@@ -96,10 +96,12 @@ func TestSubscriptionCascade_CreateUpdateAndReconcile(t *testing.T) {
 		t.Fatalf("expected ErrDetourNotSelectable, got %v", err)
 	}
 
-	// Создание с остановившимся awg-1 → fail-closed "block".
+	// Создание urltest-подписки с остановившимся awg-1 → fail-closed:
+	// detour снят, urltest понижен в пассивный selector, inbound-правило в action:reject.
 	sub, err := svc.Create(ctx, CreateInput{
 		Label:   "c1",
 		Inline:  inlineSeedURL,
+		Mode:    ModeURLTest,
 		Detour:  "awg-1",
 		Enabled: true,
 	})
@@ -109,29 +111,53 @@ func TestSubscriptionCascade_CreateUpdateAndReconcile(t *testing.T) {
 	if sub.Detour != "awg-1" {
 		t.Fatalf("sub.Detour=%q want awg-1", sub.Detour)
 	}
+	var selType string
 	for _, ob := range mut.SubscriptionOutbounds() {
-		if tag, _ := ob["tag"].(string); strings.HasPrefix(tag, sub.SelectorTag+"-") {
-			if ob["detour"] != "block" {
-				t.Fatalf("stopped awg-1 member %s detour=%v want block", tag, ob["detour"])
+		tag, _ := ob["tag"].(string)
+		if tag == sub.SelectorTag {
+			selType, _ = ob["type"].(string)
+			continue
+		}
+		if strings.HasPrefix(tag, sub.SelectorTag+"-") {
+			if _, hasDetour := ob["detour"]; hasDetour {
+				t.Fatalf("stopped awg-1 member %s must strip detour, got %v", tag, ob["detour"])
 			}
 		}
+	}
+	if selType != "selector" {
+		t.Fatalf("degraded urltest selector type=%q want passive selector", selType)
+	}
+	if rule := mut.routeRulesByIn[sub.InboundTag]; rule == nil || rule["action"] != "reject" {
+		t.Fatalf("expected route action:reject for degraded sub inbound %s, got %+v", sub.InboundTag, rule)
 	}
 	degraded, reason := svc.EgressStatus(ctx, *sub)
 	if !degraded || reason == "" {
 		t.Fatalf("expected degraded status while awg-1 is stopped, got degraded=%v reason=%q", degraded, reason)
 	}
 
-	// Включаем awg-1 и вызываем ReconcileCascadeDetours → "block" меняется на "awg-1".
+	// Включаем awg-1 и вызываем ReconcileCascadeDetours → восстанавливаются detour="awg-1", type="urltest" и route rule.
 	available = true
 	if err := svc.ReconcileCascadeDetours(ctx); err != nil {
 		t.Fatalf("ReconcileCascadeDetours: %v", err)
 	}
+	selType = ""
 	for _, ob := range mut.SubscriptionOutbounds() {
-		if tag, _ := ob["tag"].(string); strings.HasPrefix(tag, sub.SelectorTag+"-") {
+		tag, _ := ob["tag"].(string)
+		if tag == sub.SelectorTag {
+			selType, _ = ob["type"].(string)
+			continue
+		}
+		if strings.HasPrefix(tag, sub.SelectorTag+"-") {
 			if ob["detour"] != "awg-1" {
 				t.Fatalf("after reconcile member %s detour=%v want awg-1", tag, ob["detour"])
 			}
 		}
+	}
+	if selType != "urltest" {
+		t.Fatalf("after reconcile group type=%q want urltest", selType)
+	}
+	if rule := mut.routeRulesByIn[sub.InboundTag]; rule == nil || rule["outbound"] != sub.SelectorTag || rule["action"] != nil {
+		t.Fatalf("after reconcile expected route outbound=%s without reject, got %+v", sub.SelectorTag, rule)
 	}
 	degraded, reason = svc.EgressStatus(ctx, *sub)
 	if degraded {
@@ -417,5 +443,141 @@ func TestSubscriptionFetchViaEgress_ServiceFlow(t *testing.T) {
 	}
 	if cleared.FetchViaEgress {
 		t.Fatal("expected FetchViaEgress auto-cleared when switching egress to auto")
+	}
+}
+
+func TestGroupCascade_DegradedURLTestBecomesSelectorAndReject(t *testing.T) {
+	svc, mut, _ := newTestServiceWithGroups(t)
+	ctx := context.Background()
+
+	available := false
+	svc.SetOutboundAvailability(func(_ context.Context, tag string) bool {
+		if tag == "awg-1" {
+			return available
+		}
+		return true
+	})
+
+	subA, err := svc.Create(ctx, CreateInput{Label: "a", Inline: inlineSeedURL, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := svc.CreateGroup(ctx, GroupCreateInput{
+		Label:              "agg-url",
+		Mode:               ModeURLTest,
+		UseSubscriptionIDs: []string{subA.ID},
+		Detour:             "awg-1",
+		Enabled:            true,
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	body := groupOutboundBody(t, mut, g.Tag)
+	if body["type"] != "selector" {
+		t.Fatalf("degraded urltest group type=%v want passive selector", body["type"])
+	}
+	if rule := mut.routeRulesByIn[g.InboundTag]; rule == nil || rule["action"] != "reject" {
+		t.Fatalf("expected action:reject for degraded group inbound %s, got %+v", g.InboundTag, rule)
+	}
+	prefix := aggMemberClonePrefix(*g)
+	for _, rawTag := range body["outbounds"].([]any) {
+		tag, _ := rawTag.(string)
+		if !strings.HasPrefix(tag, prefix) {
+			t.Fatalf("unexpected member %q", tag)
+		}
+		var clone map[string]any
+		_ = json.Unmarshal(mut.bodies[tag], &clone)
+		if _, hasDetour := clone["detour"]; hasDetour {
+			t.Fatalf("degraded clone %q must not keep detour=%v", tag, clone["detour"])
+		}
+	}
+
+	// Включение awg-1 возвращает urltest, detour и маршрутизацию.
+	available = true
+	if err := svc.ReconcileCascadeDetours(ctx); err != nil {
+		t.Fatalf("ReconcileCascadeDetours: %v", err)
+	}
+	body2 := groupOutboundBody(t, mut, g.Tag)
+	if body2["type"] != "urltest" {
+		t.Fatalf("restored group type=%v want urltest", body2["type"])
+	}
+	if rule := mut.routeRulesByIn[g.InboundTag]; rule == nil || rule["outbound"] != g.Tag || rule["action"] != nil {
+		t.Fatalf("restored group rule=%+v want outbound=%s", rule, g.Tag)
+	}
+	for _, rawTag := range body2["outbounds"].([]any) {
+		tag, _ := rawTag.(string)
+		var clone map[string]any
+		_ = json.Unmarshal(mut.bodies[tag], &clone)
+		if clone["detour"] != "awg-1" {
+			t.Fatalf("restored clone %q detour=%v want awg-1", tag, clone["detour"])
+		}
+	}
+}
+
+func TestRenameDetourTarget_FullRollbackOnFailure(t *testing.T) {
+	svc, mut, _ := newTestServiceWithGroups(t)
+	ctx := context.Background()
+
+	sub1, err := svc.Create(ctx, CreateInput{Label: "s1", Inline: inlineSeedURL, Detour: "awg-1", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub2, err := svc.Create(ctx, CreateInput{Label: "s2", Inline: inlineManualURL, Detour: "awg-1", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g1, err := svc.CreateGroup(ctx, GroupCreateInput{
+		Label: "g1", Mode: ModeSelector, UseSubscriptionIDs: []string{sub1.ID}, Detour: "awg-1", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2, err := svc.CreateGroup(ctx, GroupCreateInput{
+		Label: "g2", Mode: ModeURLTest, UseSubscriptionIDs: []string{sub2.ID}, Detour: "awg-1", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Сбой Reload откатывает все подписки и группы к прежнему detour.
+	mut.reloadErr = errors.New("reload boom")
+	rollbacksBefore := mut.rollbacks
+	if err := svc.RenameDetourTarget(ctx, "awg-1", "awg-2"); err == nil {
+		t.Fatal("expected error when Reload fails")
+	}
+	if mut.rollbacks <= rollbacksBefore {
+		t.Fatalf("expected mut.Rollback() called on batch failure")
+	}
+	for _, id := range []string{sub1.ID, sub2.ID} {
+		s, err := svc.Get(id)
+		if err != nil || s.Detour != "awg-1" {
+			t.Fatalf("sub %s Detour=%q after rollback (err=%v) want awg-1", id, s.Detour, err)
+		}
+	}
+	for _, gid := range []string{g1.ID, g2.ID} {
+		g, err := svc.GetGroup(gid)
+		if err != nil || g.Detour != "awg-1" {
+			t.Fatalf("group %s Detour=%q after rollback (err=%v) want awg-1", gid, g.Detour, err)
+		}
+	}
+
+	// Успешный сценарий: единый Reload и все сущности переходят на awg-2.
+	mut.reloadErr = nil
+	reloadsBefore := mut.reloads
+	if err := svc.RenameDetourTarget(ctx, "awg-1", "awg-2"); err != nil {
+		t.Fatalf("RenameDetourTarget success path: %v", err)
+	}
+	if mut.reloads != reloadsBefore+1 {
+		t.Fatalf("expected single batch Reload (+1), got %d -> %d", reloadsBefore, mut.reloads)
+	}
+	for _, id := range []string{sub1.ID, sub2.ID} {
+		if s, _ := svc.Get(id); s.Detour != "awg-2" {
+			t.Fatalf("sub %s Detour=%q want awg-2", id, s.Detour)
+		}
+	}
+	for _, gid := range []string{g1.ID, g2.ID} {
+		if g, _ := svc.GetGroup(gid); g.Detour != "awg-2" {
+			t.Fatalf("group %s Detour=%q want awg-2", gid, g.Detour)
+		}
 	}
 }

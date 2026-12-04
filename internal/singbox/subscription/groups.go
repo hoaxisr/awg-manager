@@ -180,8 +180,10 @@ func (s *Service) stageGroupsExcept(overrides map[string][]MemberInfo, exceptID 
 			continue
 		}
 		finalTags := tags
+		degraded := false
 		if strings.TrimSpace(g.BindInterface) != "" || strings.TrimSpace(g.Detour) != "" {
-			effectiveDetour, degraded, degradeReason := s.resolveEffectiveDetour(context.Background(), g.Detour)
+			var effectiveDetour, degradeReason string
+			effectiveDetour, degraded, degradeReason = s.resolveEffectiveDetour(context.Background(), g.Detour)
 			if degraded {
 				s.logWarn("subscription-group-detour-degraded", g.ID, degradeReason)
 			}
@@ -196,7 +198,7 @@ func (s *Service) stageGroupsExcept(overrides map[string][]MemberInfo, exceptID 
 					continue
 				}
 				cloneTag := aggMemberCloneTag(g, mt)
-				clearDetour := strings.TrimSpace(g.Detour) == ""
+				clearDetour := strings.TrimSpace(g.Detour) == "" || degraded
 				mat := materializeMemberOutboundWithEgress(raw, cloneTag, g.BindInterface, effectiveDetour, clearDetour, false, s.logWarn)
 				if err := s.mutator.AddOutbound(cloneTag, mat); err != nil {
 					s.logWarn("subscription-group", g.ID, "stage cloned member failed: "+err.Error())
@@ -220,7 +222,7 @@ func (s *Service) stageGroupsExcept(overrides map[string][]MemberInfo, exceptID 
 			}
 			continue
 		}
-		if err := s.mutator.AddOutbound(g.Tag, BuildAggregateGroupOutbound(g, finalTags)); err != nil {
+		if err := s.mutator.AddOutbound(g.Tag, BuildAggregateGroupOutboundWithCascade(g, finalTags, degraded)); err != nil {
 			s.logWarn("subscription-group", g.ID, "stage outbound failed: "+err.Error())
 			continue
 		}
@@ -234,7 +236,13 @@ func (s *Service) stageGroupsExcept(overrides map[string][]MemberInfo, exceptID 
 				s.logWarn("subscription-group", g.ID, "stage inbound failed: "+err.Error())
 				continue
 			}
-			if err := s.mutator.AddRouteRule(BuildRouteRule(g.InboundTag, g.Tag)); err != nil {
+			var ruleJSON []byte
+			if degraded {
+				ruleJSON = BuildRejectRouteRule(g.InboundTag)
+			} else {
+				ruleJSON = BuildRouteRule(g.InboundTag, g.Tag)
+			}
+			if err := s.mutator.AddRouteRule(ruleJSON); err != nil {
 				s.logWarn("subscription-group", g.ID, "stage route rule failed: "+err.Error())
 			}
 		}

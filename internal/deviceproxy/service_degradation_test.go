@@ -417,3 +417,49 @@ func TestReconcile_ParkedRouterSlot_KeepsInstanceEnabled(t *testing.T) {
 		t.Fatalf("instance corrupted by Reconcile: %+v (ok=%v)", in, ok)
 	}
 }
+
+func TestDeviceProxy_CascadeDegradedSetsFlagAndKeepsSelectedOutbound(t *testing.T) {
+	sb, awg, cat := degradationFixture()
+	sb.tags = append(sb.tags, "t1")
+	sb.availableTags["t1"] = true
+
+	s := newDegradationService(t, sb, awg, cat)
+	degraded := true
+	s.SetCascadeDegradedChecker(func(_ context.Context, tag string) bool {
+		return degraded && tag == "t1"
+	})
+
+	if err := s.d.Store.SaveInstance(Instance{
+		ID: "office", Name: "office", Enabled: true, ListenAll: true, Port: 1099,
+		SelectedOutbound: "t1",
+	}); err != nil {
+		t.Fatalf("SaveInstance: %v", err)
+	}
+
+	if err := s.ApplyInstances(context.Background()); err != nil {
+		t.Fatalf("ApplyInstances (degraded): %v", err)
+	}
+	got, ok := findInstanceSpec(sb.lastInstanceSpecs, "office")
+	if !ok {
+		t.Fatalf("office spec missing: %+v", sb.lastInstanceSpecs)
+	}
+	if !got.CascadeDegraded {
+		t.Fatalf("expected CascadeDegraded=true for degraded selected outbound t1")
+	}
+	if got.SelectedTag != "t1" {
+		t.Fatalf("expected SelectedTag=t1 preserved, got %q", got.SelectedTag)
+	}
+	if in, ok := s.d.Store.GetInstance("office"); !ok || in.SelectedOutbound != "t1" {
+		t.Fatalf("SelectedOutbound corrupted in store: %+v", in)
+	}
+
+	// После восстановления каскада CascadeDegraded снимается.
+	degraded = false
+	if err := s.ApplyInstances(context.Background()); err != nil {
+		t.Fatalf("ApplyInstances (restored): %v", err)
+	}
+	got2, _ := findInstanceSpec(sb.lastInstanceSpecs, "office")
+	if got2.CascadeDegraded {
+		t.Fatalf("expected CascadeDegraded=false after restore")
+	}
+}

@@ -382,9 +382,9 @@ func (o *Orchestrator) validateWithEnabled(bytesFor func(Slot) ([]byte, error), 
 	}
 
 	// Built-in tags that sing-box defines implicitly (no JSON declaration).
+	// Outbound "block" в sing-box 1.13+/1.14+ удалён (используется rule action "reject").
 	builtins := map[string]bool{
 		"direct": true,
-		"block":  true,
 		"dns":    true,
 	}
 

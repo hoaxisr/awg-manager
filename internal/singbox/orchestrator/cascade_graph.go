@@ -10,8 +10,7 @@ import (
 
 // OutboundEdgeOverride задаёт актуальный список исходящих зависимостей для
 // тега Tag при симуляции графа до сохранения изменений (например, желаемый
-// detour, пока на диске он временно деградирован в "block", или новый
-// состав сводной группы).
+// detour, пока каскад временно деградирован, или новый состав сводной группы).
 type OutboundEdgeOverride struct {
 	Tag     string
 	Targets []string
@@ -26,7 +25,6 @@ type outboundGraphEdge struct {
 
 var builtinOutboundTags = map[string]bool{
 	"direct": true,
-	"block":  true,
 	"dns":    true,
 }
 

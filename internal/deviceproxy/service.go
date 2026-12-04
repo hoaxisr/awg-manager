@@ -115,25 +115,27 @@ type NDMSInterfaceQuery interface {
 // package to keep deviceproxy independent of singbox at the type
 // level. The adapter translates.
 type ExternalSpec struct {
-	Enabled     bool
-	ListenAddr  string
-	Port        int
-	Auth        AuthSpec
-	SelectedTag string
-	AWGTags     []string
-	SBTags      []string
+	Enabled         bool
+	ListenAddr      string
+	Port            int
+	Auth            AuthSpec
+	SelectedTag     string
+	AWGTags         []string
+	SBTags          []string
+	CascadeDegraded bool
 }
 
 // ExternalInstanceSpec mirrors singbox.DeviceProxyInstanceSpec.
 type ExternalInstanceSpec struct {
-	ID          string
-	Enabled     bool
-	ListenAddr  string
-	Port        int
-	Auth        AuthSpec
-	SelectedTag string
-	AWGTags     []string
-	SBTags      []string
+	ID              string
+	Enabled         bool
+	ListenAddr      string
+	Port            int
+	Auth            AuthSpec
+	SelectedTag     string
+	AWGTags         []string
+	SBTags          []string
+	CascadeDegraded bool
 }
 
 // TunnelInboundPortsFn returns the set of listen_ports currently used
@@ -151,6 +153,7 @@ type Service struct {
 	tunnelPorts TunnelInboundPortsFn
 
 	routerOutbounds RouterOutboundsCatalog
+	cascadeDegraded func(ctx context.Context, tag string) bool
 
 	// lastDegradedWarn: instanceID → пара «selected→fallback» последней
 	// залогированной деградации (issue #465). buildSpec вызывается на каждую
@@ -271,6 +274,15 @@ func (s *Service) DeleteInstance(ctx context.Context, id string) (applied bool, 
 	return true, nil
 }
 
+// SetCascadeDegradedChecker задаёт проверку, деградировал ли каскад выбранного
+// outbound'а (чтобы device-proxy переводил правило входа на action: "reject"
+// вместо утечки в direct).
+func (s *Service) SetCascadeDegradedChecker(fn func(ctx context.Context, tag string) bool) {
+	s.mu.Lock()
+	s.cascadeDegraded = fn
+	s.mu.Unlock()
+}
+
 // buildInstanceSpec builds an ExternalInstanceSpec from a stored Instance.
 func (s *Service) buildInstanceSpec(ctx context.Context, in Instance) (ExternalInstanceSpec, error) {
 	cfg := instanceToConfig(in)
@@ -281,14 +293,15 @@ func (s *Service) buildInstanceSpec(ctx context.Context, in Instance) (ExternalI
 	}
 
 	return ExternalInstanceSpec{
-		ID:          in.ID,
-		Enabled:     base.Enabled,
-		ListenAddr:  base.ListenAddr,
-		Port:        base.Port,
-		Auth:        base.Auth,
-		SelectedTag: base.SelectedTag,
-		AWGTags:     append([]string(nil), base.AWGTags...),
-		SBTags:      append([]string(nil), base.SBTags...),
+		ID:              in.ID,
+		Enabled:         base.Enabled,
+		ListenAddr:      base.ListenAddr,
+		Port:            base.Port,
+		Auth:            base.Auth,
+		SelectedTag:     base.SelectedTag,
+		AWGTags:         append([]string(nil), base.AWGTags...),
+		SBTags:          append([]string(nil), base.SBTags...),
+		CascadeDegraded: base.CascadeDegraded,
 	}, nil
 }
 
@@ -623,6 +636,9 @@ func (s *Service) buildSpec(ctx context.Context, instanceID string, cfg Config) 
 	// (SelectedOutbound) НЕ трогаем: при включении движка регенерация
 	// вернёт композит на место.
 	deg := degradationFor(cfg.SelectedOutbound, spec.SBTags, spec.AWGTags, routerInfos, avail)
+	if s.cascadeDegraded != nil && cfg.SelectedOutbound != "" && s.cascadeDegraded(ctx, cfg.SelectedOutbound) {
+		spec.CascadeDegraded = true
+	}
 	switch {
 	case deg != nil:
 		spec.SelectedTag = deg.FallbackTag
