@@ -162,6 +162,7 @@ int  rebuild_fp_credentials(xhttpd_config_t *cfg);
 
 /* Sniffing, DNS & Egress Dialer (sniff_and_dial.c) */
 bool is_firc_fake_ip_str(const char *host);
+bool should_mark_firc_output_ip(const char *resolved_ip);
 bool is_private_lan_ip_str(const char *host);
 bool check_destination_acl(const char *host, bool allow_private);
 bool check_destination_acl_ex(const char *host, bool allow_private, bool allow_fakeip);
@@ -202,7 +203,7 @@ typedef struct {
 typedef struct {
     char     method[16];
     char     path[512];
-    char     query[512];
+    char     query[4096];
     char     fp_version[32];
     char     fp_auth[256];
     char     reload_token[65];

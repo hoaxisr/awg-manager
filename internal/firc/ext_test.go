@@ -2571,3 +2571,231 @@ func TestServerDNSRedirectDropsXfrm(t *testing.T) {
 		t.Fatalf("input mutated: %v", in)
 	}
 }
+
+func TestOutputRouting_IncludesGlobalLastAndReconcilesServerDevices(t *testing.T) {
+	iptSt := newFakeIptablesState()
+	SetExtIptablesRunner(iptSt.runner)
+	defer SetExtIptablesRunner(nil)
+	InvalidateOutputRoutingCache()
+	defer InvalidateOutputRoutingCache()
+
+	xhttpExt := ExtConfig{
+		GlobalTarget: "iface:tunvless0",
+		ServerRouting: ServerRoutingConfig{
+			EnabledServers:   []string{"vless_xhttp_server"},
+			VlessXhttpServer: true,
+		},
+	}
+
+	iptSt.mu.Lock()
+	iptSt.mangleChain["FIRC_"+globalGroupID] = []string{
+		"-m set --match-set FIRC_" + globalGroupID + "S4 dst -j FIRC_" + globalGroupID + "D",
+	}
+	iptSt.mangleChain["FIRC_"+globalGroupID+"D"] = []string{
+		"-j MARK --set-xmark 0x40010000/0x40ff0000",
+	}
+	iptSt.mu.Unlock()
+
+	globalOnly := []Group{
+		{ID: globalGroupID, Name: "Global", Interface: []string{"tunvless0"}, Enable: true},
+	}
+	mirrorNetfilterMu.Lock()
+	if err := reconcileOutputRouting(context.Background(), xhttpExt, globalOnly); err != nil {
+		mirrorNetfilterMu.Unlock()
+		t.Fatalf("reconcileOutputRouting (Global only) failed: %v", err)
+	}
+	mirrorNetfilterMu.Unlock()
+
+	unclassified := fmt.Sprintf("0x%x/0x40ffffff", XHTTPServerFircMark)
+	wantGlobalJump := fmt.Sprintf("-m conntrack --ctstate NEW --ctdir ORIGINAL -m mark --mark %s -j FEXT_%s", unclassified, globalGroupID)
+	wantGlobalFallback := fmt.Sprintf("-d 198.18.0.0/15 -m conntrack --ctstate NEW --ctdir ORIGINAL -m mark --mark %s -j MARK --set-xmark 0x40010000/0x40ff0000", unclassified)
+	wantGlobalMirror := "-m set --match-set FIRC_" + globalGroupID + "S4 dst " + fircNewFlowMatch + " -j MARK --set-xmark 0x40010000/0x40ff0000"
+
+	iptSt.mu.Lock()
+	outGlobalOnly := append([]string(nil), iptSt.mangleChain["FEXT_OUT"]...)
+	fextGlobal := append([]string(nil), iptSt.mangleChain["FEXT_"+globalGroupID]...)
+	iptSt.mu.Unlock()
+
+	wantOutGlobalOnly := []string{
+		fircRestoreMarkRule,
+		wantGlobalJump,
+		wantGlobalFallback,
+		fircSaveMarkRule,
+	}
+	if !equalStringSlices(outGlobalOnly, wantOutGlobalOnly) {
+		t.Fatalf("FEXT_OUT (Global only) mismatch:\ngot:  %v\nwant: %v", outGlobalOnly, wantOutGlobalOnly)
+	}
+	if !slices.Contains(fextGlobal, wantGlobalMirror) {
+		t.Fatalf("FEXT_%s missing mirrored subnet rule: %v", globalGroupID, fextGlobal)
+	}
+
+	// When both Global and a user group are present (with Global first in groups.yaml),
+	// user group MUST precede Global in FEXT_OUT, and 198.18.0.0/15 fallback MUST use Global's mark.
+	iptSt.mu.Lock()
+	iptSt.mangleChain["FIRC_22223333"] = []string{
+		"-m set --match-set firc_22223333 dst -j FIRC_22223333D",
+	}
+	iptSt.mangleChain["FIRC_22223333D"] = []string{
+		"-j MARK --set-xmark 0x40020000/0x40ff0000",
+	}
+	iptSt.mu.Unlock()
+
+	bothGroups := []Group{
+		{ID: globalGroupID, Name: "Global", Interface: []string{"tunvless0"}, Enable: true},
+		{ID: "22223333", Name: "Custom", Interface: []string{"tunvless1"}, Enable: true},
+	}
+	mirrorNetfilterMu.Lock()
+	if err := reconcileOutputRouting(context.Background(), xhttpExt, bothGroups); err != nil {
+		mirrorNetfilterMu.Unlock()
+		t.Fatalf("reconcileOutputRouting (Global + user) failed: %v", err)
+	}
+	mirrorNetfilterMu.Unlock()
+
+	wantUserJump := fmt.Sprintf("-m conntrack --ctstate NEW --ctdir ORIGINAL -m mark --mark %s -j FEXT_22223333", unclassified)
+	wantOutBoth := []string{
+		fircRestoreMarkRule,
+		wantUserJump,
+		wantGlobalJump,
+		wantGlobalFallback,
+		fircSaveMarkRule,
+	}
+	iptSt.mu.Lock()
+	outBoth := append([]string(nil), iptSt.mangleChain["FEXT_OUT"]...)
+	iptSt.mu.Unlock()
+	if !equalStringSlices(outBoth, wantOutBoth) {
+		t.Fatalf("FEXT_OUT order mismatch with Global + user group:\ngot:  %v\nwant: %v", outBoth, wantOutBoth)
+	}
+
+	// Disabling Global removes FEXT_c100d002 jump and shifts 198.18.0.0/15 fallback to active user group.
+	bothGlobalDisabled := []Group{
+		{ID: globalGroupID, Name: "Global", Interface: []string{"tunvless0"}, Enable: false},
+		{ID: "22223333", Name: "Custom", Interface: []string{"tunvless1"}, Enable: true},
+	}
+	mirrorNetfilterMu.Lock()
+	if err := reconcileOutputRouting(context.Background(), xhttpExt, bothGlobalDisabled); err != nil {
+		mirrorNetfilterMu.Unlock()
+		t.Fatalf("reconcileOutputRouting (Global disabled) failed: %v", err)
+	}
+	mirrorNetfilterMu.Unlock()
+
+	wantUserFallback := fmt.Sprintf("-d 198.18.0.0/15 -m conntrack --ctstate NEW --ctdir ORIGINAL -m mark --mark %s -j MARK --set-xmark 0x40020000/0x40ff0000", unclassified)
+	wantOutNoGlobal := []string{
+		fircRestoreMarkRule,
+		wantUserJump,
+		wantUserFallback,
+		fircSaveMarkRule,
+	}
+	iptSt.mu.Lock()
+	outNoGlobal := append([]string(nil), iptSt.mangleChain["FEXT_OUT"]...)
+	iptSt.mu.Unlock()
+	if !equalStringSlices(outNoGlobal, wantOutNoGlobal) {
+		t.Fatalf("FEXT_OUT mismatch after Global disabled:\ngot:  %v\nwant: %v", outNoGlobal, wantOutNoGlobal)
+	}
+
+	// reconcileServerDeviceChains must inject inbound VPN server interfaces into FIRC_c100d002D
+	// when Global has Devices filters, and skip when Global.Devices is empty.
+	if err := reconcileServerDeviceChains(context.Background(), []string{"nwg5"}, globalOnly); err != nil {
+		t.Fatalf("reconcileServerDeviceChains (empty Global.Devices) failed: %v", err)
+	}
+	iptSt.mu.Lock()
+	emptyChainD := append([]string(nil), iptSt.mangleChain["FIRC_"+globalGroupID+"D"]...)
+	iptSt.mu.Unlock()
+	if len(emptyChainD) != 1 {
+		t.Fatalf("expected FIRC_%sD untouched when Global.Devices is empty, got %v", globalGroupID, emptyChainD)
+	}
+
+	globalDenied := []Group{
+		{
+			ID:        globalGroupID,
+			Name:      "Global",
+			Interface: []string{"tunvless0"},
+			Enable:    true,
+			Devices:   GroupDevices{Deny: []string{"mac:11:22:33:44:55:66"}},
+		},
+	}
+	if err := reconcileServerDeviceChains(context.Background(), []string{"nwg5"}, globalDenied); err != nil {
+		t.Fatalf("reconcileServerDeviceChains (Global.Devices.Deny) failed: %v", err)
+	}
+	iptSt.mu.Lock()
+	deniedChainD := append([]string(nil), iptSt.mangleChain["FIRC_"+globalGroupID+"D"]...)
+	iptSt.mu.Unlock()
+	if !slices.Contains(deniedChainD, "-i nwg5 -j MARK --set-xmark 0x40010000/0x40ff0000") {
+		t.Fatalf("expected -i nwg5 mark rule inserted into FIRC_%sD, got %v", globalGroupID, deniedChainD)
+	}
+}
+
+func TestSanitizeMirroredMatchPartAndOutputMirrorStripsXtSetFlags(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "keenetic v1.4.21 rev3 oob flags",
+			in:   "-m conntrack --ctdir ORIGINAL -m mark ! --mark 0x40000000/0x40ff0000 -m set --match-set FIRC_c100d002S4 dst --return-nomatch ! --update-counters",
+			want: "-m conntrack --ctdir ORIGINAL -m mark ! --mark 0x40000000/0x40ff0000 -m set --match-set FIRC_c100d002S4 dst",
+		},
+		{
+			name: "rev4 counter flags and trailing protocol match",
+			in:   "-m set --match-set firc_g1 dst --return-nomatch ! --update-subcounters --packets-eq 12345 ! --bytes-gt 99 -p tcp -m tcp --dport 443",
+			want: "-m set --match-set firc_g1 dst -p tcp -m tcp --dport 443",
+		},
+		{
+			name: "negated match-set preserved without spurious flags",
+			in:   "-m set ! --match-set bypass_set dst --return-nomatch ! --update-counters",
+			want: "-m set ! --match-set bypass_set dst",
+		},
+		{
+			name: "trailing negated non-set match preserved",
+			in:   "-m set --match-set firc_g1 dst --return-nomatch ! -s 10.0.0.0/8",
+			want: "-m set --match-set firc_g1 dst ! -s 10.0.0.0/8",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sanitizeMirroredMatchPart(tc.in); got != tc.want {
+				t.Fatalf("sanitizeMirroredMatchPart(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	// End-to-end mirror test through reconcileOutputRouting with iptables v1.4.21 OOB flags.
+	iptSt := newFakeIptablesState()
+	SetExtIptablesRunner(iptSt.runner)
+	defer SetExtIptablesRunner(nil)
+	InvalidateOutputRoutingCache()
+	defer InvalidateOutputRoutingCache()
+
+	iptSt.mu.Lock()
+	iptSt.mangleChain["FIRC_"+globalGroupID] = []string{
+		"-m conntrack --ctdir REPLY -j RETURN",
+		"-m conntrack --ctdir ORIGINAL -m mark ! --mark 0x40000000/0x40ff0000 -m set --match-set FIRC_" + globalGroupID + "S4 dst --return-nomatch ! --update-counters -j FIRC_" + globalGroupID + "D",
+	}
+	iptSt.mangleChain["FIRC_"+globalGroupID+"D"] = []string{
+		"-j MARK --set-xmark 0x40020000/0x40ff0000",
+	}
+	iptSt.mu.Unlock()
+
+	ext := ExtConfig{
+		GlobalTarget: "iface:tunvless0",
+		ServerRouting: ServerRoutingConfig{
+			EnabledServers:   []string{"vless_xhttp_server"},
+			VlessXhttpServer: true,
+		},
+	}
+	groups := []Group{{ID: globalGroupID, Name: "Global", Interface: []string{"tunvless0"}, Enable: true}}
+	mirrorNetfilterMu.Lock()
+	err := reconcileOutputRouting(context.Background(), ext, groups)
+	mirrorNetfilterMu.Unlock()
+	if err != nil {
+		t.Fatalf("reconcileOutputRouting failed: %v", err)
+	}
+
+	iptSt.mu.Lock()
+	fextGlobal := append([]string(nil), iptSt.mangleChain["FEXT_"+globalGroupID]...)
+	iptSt.mu.Unlock()
+	wantRule := "-m conntrack --ctdir ORIGINAL -m mark ! --mark 0x40000000/0x40ff0000 -m set --match-set FIRC_" + globalGroupID + "S4 dst -j MARK --set-xmark 0x40020000/0x40ff0000"
+	if !equalStringSlices(fextGlobal, []string{wantRule}) {
+		t.Fatalf("FEXT_%s rules = %v, want [%q]", globalGroupID, fextGlobal, wantRule)
+	}
+}
