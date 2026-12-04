@@ -258,6 +258,8 @@ type Operator struct {
 	// "<mtime>_<size>" of the binary; stat() on every read is ~10µs, so
 	// no source is consulted again while the binary hasn't moved.
 	versionProbeMu          sync.Mutex
+	bandwidthFingerprint    string
+	bandwidthSupported      bool
 	versionProbeValue       string
 	versionProbeFingerprint string
 	// versionProbeRetryAt — пустая версия не кэшируется навсегда (она бывает

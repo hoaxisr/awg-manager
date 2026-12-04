@@ -18,13 +18,21 @@ type SubscriptionMemberDTO struct {
 	Security  string `json:"security,omitempty" example:"tls"`
 }
 
-// SubscriptionURLTestDTO carries urltest tuning. Only meaningful when
-// SubscriptionDTO.Mode == "urltest"; when absent or mode is "selector"
-// the consumer should ignore it.
+// SubscriptionBandwidthTestDTO describes an optional bounded download through each tested member.
+type SubscriptionBandwidthTestDTO struct {
+	URL         string `json:"url"`
+	MinKbps     int    `json:"minKbps" minimum:"1" example:"1000"`
+	MaxBytes    int    `json:"maxBytes" minimum:"16384" maximum:"4194304" example:"262144"`
+	TimeoutSec  int    `json:"timeoutSec" minimum:"1" maximum:"60" example:"8"`
+	IntervalSec int    `json:"intervalSec" minimum:"30" maximum:"86400" example:"300"`
+}
+
+// SubscriptionURLTestDTO carries probe settings for URLTest and Fallback.
 type SubscriptionURLTestDTO struct {
-	URL         string `json:"url" example:"https://www.gstatic.com/generate_204"`
-	IntervalSec int    `json:"intervalSec" example:"60"`
-	ToleranceMs int    `json:"toleranceMs" example:"50"`
+	BandwidthTest *SubscriptionBandwidthTestDTO `json:"bandwidthTest,omitempty"`
+	URL           string                        `json:"url" example:"https://www.gstatic.com/generate_204"`
+	IntervalSec   int                           `json:"intervalSec" example:"60"`
+	ToleranceMs   int                           `json:"toleranceMs" example:"50"`
 }
 
 // SubscriptionDTO mirrors subscription.Subscription for OpenAPI exposure.
@@ -261,12 +269,7 @@ func toSubscriptionDTO(s subscription.Subscription, ndmsProxyEnabled bool) Subsc
 	mode := string(s.EffectiveMode())
 	var urltest *SubscriptionURLTestDTO
 	if s.EffectiveMode().AutoSelect() {
-		ut := s.EffectiveURLTest()
-		urltest = &SubscriptionURLTestDTO{
-			URL:         ut.URL,
-			IntervalSec: ut.IntervalSec,
-			ToleranceMs: ut.ToleranceMs,
-		}
+		urltest = urlTestConfigToDTO(s.EffectiveURLTest())
 	}
 	proxyIdx := s.ProxyIndex
 	if !ndmsProxyEnabled {
@@ -374,12 +377,7 @@ func buildSubscriptionMetaDTO(s subscription.Subscription, ndmsProxyEnabled bool
 	mode := string(s.EffectiveMode())
 	var urltest *SubscriptionURLTestDTO
 	if s.EffectiveMode().AutoSelect() {
-		ut := s.EffectiveURLTest()
-		urltest = &SubscriptionURLTestDTO{
-			URL:         ut.URL,
-			IntervalSec: ut.IntervalSec,
-			ToleranceMs: ut.ToleranceMs,
-		}
+		urltest = urlTestConfigToDTO(s.EffectiveURLTest())
 	}
 	proxyIdx := s.ProxyIndex
 	if !ndmsProxyEnabled {
@@ -478,6 +476,15 @@ func parseSubscriptionMode(s string) (subscription.SubscriptionMode, error) {
 	}
 }
 
+func urlTestConfigToDTO(cfg subscription.URLTestConfig) *SubscriptionURLTestDTO {
+	out := &SubscriptionURLTestDTO{URL: cfg.URL, IntervalSec: cfg.IntervalSec, ToleranceMs: cfg.ToleranceMs}
+	if cfg.BandwidthTest.URL != "" {
+		b := SubscriptionBandwidthTestDTO(cfg.BandwidthTest)
+		out.BandwidthTest = &b
+	}
+	return out
+}
+
 // urlTestDTOToConfig copies a request DTO into the domain config.
 // Returns nil when the input is nil so callers can leave URLTest
 // unchanged on Update.
@@ -485,11 +492,15 @@ func urlTestDTOToConfig(in *SubscriptionURLTestDTO) *subscription.URLTestConfig 
 	if in == nil {
 		return nil
 	}
-	return &subscription.URLTestConfig{
+	out := &subscription.URLTestConfig{
 		URL:         in.URL,
 		IntervalSec: in.IntervalSec,
 		ToleranceMs: in.ToleranceMs,
 	}
+	if in.BandwidthTest != nil {
+		out.BandwidthTest = subscription.BandwidthTestConfig(*in.BandwidthTest)
+	}
+	return out
 }
 
 func fromSubscriptionHeaders(in []SubscriptionHeader) []subscription.Header {

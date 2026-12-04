@@ -109,12 +109,7 @@ func (h *SubscriptionHandler) toSubscriptionGroupDTO(g subscription.AggregateGro
 	}
 	var urltest *SubscriptionURLTestDTO
 	if g.EffectiveMode().AutoSelect() {
-		ut := g.EffectiveURLTest()
-		urltest = &SubscriptionURLTestDTO{
-			URL:         ut.URL,
-			IntervalSec: ut.IntervalSec,
-			ToleranceMs: ut.ToleranceMs,
-		}
+		urltest = urlTestConfigToDTO(g.EffectiveURLTest())
 	}
 	proxyIdx := g.ProxyIndex
 	if !h.ndmsProxyEnabled() {
@@ -202,8 +197,10 @@ func (h *SubscriptionHandler) ListGroups(w http.ResponseWriter, r *http.Request)
 //	@Param			req	body		CreateSubscriptionGroupRequest	true	"create request"
 //	@Success		200	{object}	SubscriptionGroupResponse
 //	@Failure		400	{object}	APIErrorEnvelope
+//	@Failure		412	{object}	APIErrorEnvelope	"installed awgm-box does not support bandwidth tests"
 //	@Failure		422	{object}	APIErrorEnvelope	"sing-box validation rejected the group"
 //	@Failure		500	{object}	APIErrorEnvelope
+//	@Failure		503	{object}	APIErrorEnvelope	"could not query awgm-box capabilities"
 //	@Router			/singbox/subscriptions/groups/create [post]
 func (h *SubscriptionHandler) CreateGroup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -222,6 +219,9 @@ func (h *SubscriptionHandler) CreateGroup(w http.ResponseWriter, r *http.Request
 	mode, err := parseGroupMode(req.Mode)
 	if err != nil {
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_MODE")
+		return
+	}
+	if !h.validateBandwidthTest(w, r, req.URLTest) {
 		return
 	}
 	g, err := h.svc.CreateGroup(r.Context(), subscription.GroupCreateInput{
@@ -255,8 +255,10 @@ func (h *SubscriptionHandler) CreateGroup(w http.ResponseWriter, r *http.Request
 //	@Success		200	{object}	SubscriptionGroupResponse
 //	@Failure		400	{object}	APIErrorEnvelope
 //	@Failure		404	{object}	APIErrorEnvelope
+//	@Failure		412	{object}	APIErrorEnvelope	"installed awgm-box does not support bandwidth tests"
 //	@Failure		422	{object}	APIErrorEnvelope	"sing-box validation rejected the group"
 //	@Failure		500	{object}	APIErrorEnvelope
+//	@Failure		503	{object}	APIErrorEnvelope	"could not query awgm-box capabilities"
 //	@Router			/singbox/subscriptions/groups/update [put]
 func (h *SubscriptionHandler) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPut {
@@ -270,6 +272,9 @@ func (h *SubscriptionHandler) UpdateGroup(w http.ResponseWriter, r *http.Request
 	var req UpdateSubscriptionGroupRequest
 	if err := decodeBody(r, &req); err != nil {
 		response.ErrorWithStatus(w, http.StatusBadRequest, "bad request body", "INVALID_JSON")
+		return
+	}
+	if !h.validateBandwidthTest(w, r, req.URLTest) {
 		return
 	}
 	patch := subscription.GroupUpdatePatch{

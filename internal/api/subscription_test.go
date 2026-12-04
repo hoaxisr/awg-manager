@@ -46,6 +46,8 @@ func (noopMutator) SubscriptionOutbounds() []map[string]any                     
 
 type fakePresenceProbe struct{ installed bool }
 
+func (f *fakePresenceProbe) SupportsBandwidthTest(context.Context) (bool, error) { return false, nil }
+
 func (f *fakePresenceProbe) IsPresent() bool { return f.installed }
 
 // seedSubscription creates a subscription with N vless members via Service.Create.

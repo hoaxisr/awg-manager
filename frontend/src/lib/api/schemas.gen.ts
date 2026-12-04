@@ -2140,6 +2140,14 @@ const api_SubgroupsResponseEnvelope: v.GenericSchema = v.looseObject({
 	success: v.optional(v.nullable(v.boolean())),
 });
 
+const api_SubscriptionBandwidthTestDTO: v.GenericSchema = v.looseObject({
+	intervalSec: v.optional(v.nullable(v.number())),
+	maxBytes: v.optional(v.nullable(v.number())),
+	minKbps: v.optional(v.nullable(v.number())),
+	timeoutSec: v.optional(v.nullable(v.number())),
+	url: v.optional(v.nullable(v.string())),
+});
+
 const api_SubscriptionDTO: v.GenericSchema = v.looseObject({
 	activeMember: v.optional(v.nullable(v.string())),
 	bindInterface: v.optional(v.nullable(v.string())),
@@ -2260,6 +2268,7 @@ const api_SubscriptionResponse: v.GenericSchema = v.looseObject({
 });
 
 const api_SubscriptionURLTestDTO: v.GenericSchema = v.looseObject({
+	bandwidthTest: v.optional(v.nullable(v.lazy(() => api_SubscriptionBandwidthTestDTO))),
 	intervalSec: v.optional(v.nullable(v.number())),
 	toleranceMs: v.optional(v.nullable(v.number())),
 	url: v.optional(v.nullable(v.string())),

@@ -281,3 +281,25 @@ func TestOperator_ReplySocketIsolated(t *testing.T) {
 		}
 	}
 }
+
+func TestBandwidthCapabilityFollowsInstalledBinary(t *testing.T) {
+	op := &Operator{binary: filepath.Join(t.TempDir(), "awgm-box")}
+	for _, tc := range []struct {
+		line string
+		want bool
+	}{
+		{"Tags: bandwidth-test-v1", false},
+		{"Capabilities: bandwidth-test-v10", false},
+		{"Capabilities: forkop-desync-v1 bandwidth-test-v1", true},
+		{"Capabilities: forkop-desync-v1", false},
+	} {
+		script := "#!/bin/sh\necho 'awgm-box version 50'\necho '" + tc.line + "'\n"
+		if err := os.WriteFile(op.binary, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		got, err := op.SupportsBandwidthTest(t.Context())
+		if err != nil || got != tc.want {
+			t.Fatalf("%q: got %v, %v; want %v", tc.line, got, err, tc.want)
+		}
+	}
+}

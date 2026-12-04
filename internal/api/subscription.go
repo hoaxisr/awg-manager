@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -21,6 +22,49 @@ import (
 // sing-box installed leaves the Proxy slot pointing at nothing.
 type SingboxPresenceProbe interface {
 	IsPresent() bool
+	SupportsBandwidthTest(context.Context) (bool, error)
+}
+
+// Validate the optional probe before any store or router changes, including
+// edits to disabled subscriptions which will only materialize later.
+func (h *SubscriptionHandler) validateBandwidthTest(w http.ResponseWriter, r *http.Request, tuning *SubscriptionURLTestDTO) bool {
+	if tuning == nil || tuning.BandwidthTest == nil {
+		return true
+	}
+	b := tuning.BandwidthTest
+	if b.URL == "" {
+		b.URL = "https://speed.cloudflare.com/__down?bytes=4194304"
+	}
+	u, err := url.Parse(b.URL)
+	var message string
+	switch {
+	case err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil:
+		message = "Укажите HTTP(S) URL тестового файла без данных авторизации"
+	case b.MinKbps < 1:
+		message = "Минимальная скорость должна быть положительной"
+	case b.MaxBytes < 16384 || b.MaxBytes > 4194304:
+		message = "Объём проверки должен быть от 16384 до 4194304 байт"
+	case b.TimeoutSec < 1 || b.TimeoutSec > 60:
+		message = "Тайм-аут проверки должен быть от 1 до 60 секунд"
+	case b.IntervalSec < 30 || b.IntervalSec > 86400:
+		message = "Интервал проверки должен быть от 30 до 86400 секунд"
+	}
+	if message != "" {
+		response.ErrorWithStatus(w, http.StatusBadRequest, message, "INVALID_BANDWIDTH_TEST")
+		return false
+	}
+	if h.presence != nil {
+		supported, err := h.presence.SupportsBandwidthTest(r.Context())
+		if err != nil {
+			response.ErrorWithStatus(w, http.StatusServiceUnavailable, "Не удалось проверить возможности установленного awgm-box", "SINGBOX_PROBE_FAILED")
+			return false
+		}
+		if supported {
+			return true
+		}
+	}
+	response.ErrorWithStatus(w, http.StatusPreconditionFailed, "Для проверки пропускной способности требуется awgm-box с поддержкой bandwidth_test", "BANDWIDTH_TEST_UNSUPPORTED")
+	return false
 }
 
 // SingboxTunnelCreator promotes a pre-built outbound (for example, a
@@ -184,6 +228,7 @@ func (h *SubscriptionHandler) List(w http.ResponseWriter, r *http.Request) {
 //	@Failure		412	{object}	APIErrorEnvelope
 //	@Failure		422	{object}	APIErrorEnvelope	"sing-box validation rejected the subscription"
 //	@Failure		500	{object}	APIErrorEnvelope
+//	@Failure		503	{object}	APIErrorEnvelope	"could not query awgm-box capabilities"
 //	@Router			/singbox/subscriptions/create [post]
 func (h *SubscriptionHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -209,6 +254,9 @@ func (h *SubscriptionHandler) Create(w http.ResponseWriter, r *http.Request) {
 	mode, err := parseSubscriptionMode(req.Mode)
 	if err != nil {
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_MODE")
+		return
+	}
+	if !h.validateBandwidthTest(w, r, req.URLTest) {
 		return
 	}
 	in := subscription.CreateInput{
@@ -275,8 +323,10 @@ func (h *SubscriptionHandler) Get(w http.ResponseWriter, r *http.Request) {
 //	@Success		200	{object}	SubscriptionResponse
 //	@Failure		400	{object}	APIErrorEnvelope
 //	@Failure		409	{object}	APIErrorEnvelope	"фильтр и исключения скрывают все серверы (ALL_MEMBERS_FILTERED)"
+//	@Failure		412	{object}	APIErrorEnvelope	"installed awgm-box does not support bandwidth tests"
 //	@Failure		422	{object}	APIErrorEnvelope	"sing-box validation rejected the subscription"
 //	@Failure		500	{object}	APIErrorEnvelope
+//	@Failure		503	{object}	APIErrorEnvelope	"could not query awgm-box capabilities"
 //	@Router			/singbox/subscriptions/update [put]
 func (h *SubscriptionHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPut {
@@ -297,6 +347,9 @@ func (h *SubscriptionHandler) Update(w http.ResponseWriter, r *http.Request) {
 			response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_HEADERS")
 			return
 		}
+	}
+	if !h.validateBandwidthTest(w, r, req.URLTest) {
+		return
 	}
 	patch := subscription.UpdatePatch{
 		Label:         req.Label,

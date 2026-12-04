@@ -1,10 +1,12 @@
 <script lang="ts">
+	import BandwidthTestFields from './BandwidthTestFields.svelte';
 	import { subscriptionName } from '$lib/utils/subscriptionMember';
 	import { m } from '$lib/i18n';
 	import { isAutoSelectMode, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
 	import RichText from '$lib/components/ui/RichText.svelte';
 	import {
 		DEFAULT_SUBSCRIPTION_URLTEST,
+		type SubscriptionBandwidthTest,
 		type Subscription,
 		type SubscriptionMode,
 	} from '$lib/types';
@@ -35,6 +37,7 @@
 	let refreshHours = $state(untrack(() => subscription.refreshHours));
 	let enabled = $state(untrack(() => subscription.enabled));
 	let mode = $state<SubscriptionMode>(untrack(() => subscription.mode ?? 'selector'));
+	let bandwidthTest = $state<SubscriptionBandwidthTest>();
 	let utUrl = $state(
 		untrack(() => subscription.urlTest?.url ?? DEFAULT_SUBSCRIPTION_URLTEST.url),
 	);
@@ -61,6 +64,8 @@
 		refreshHours = subscription.refreshHours;
 		enabled = subscription.enabled;
 		mode = subscription.mode ?? 'selector';
+		const saved = subscription.urlTest?.bandwidthTest;
+		bandwidthTest = saved ? { ...saved } : undefined;
 		utUrl = subscription.urlTest?.url ?? DEFAULT_SUBSCRIPTION_URLTEST.url;
 		utIntervalSec =
 			subscription.urlTest?.intervalSec ?? DEFAULT_SUBSCRIPTION_URLTEST.intervalSec;
@@ -126,7 +131,7 @@
 				mode,
 				urlTest:
 					isAutoSelectMode(mode)
-						? { url: utUrl, intervalSec: utIntervalSec, toleranceMs: utToleranceMs }
+						? { url: utUrl, intervalSec: utIntervalSec, toleranceMs: utToleranceMs, bandwidthTest }
 						: undefined,
 				filterInclude: filterInclude.trim(),
 				filterExclude: filterExclude.trim(),
@@ -291,6 +296,7 @@
 							</label>
 						{/if}
 					</div>
+					<BandwidthTestFields bind:value={bandwidthTest} />
 				</div>
 			{/if}
 		</div>

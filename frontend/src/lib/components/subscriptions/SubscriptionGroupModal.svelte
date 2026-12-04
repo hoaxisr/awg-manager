@@ -1,9 +1,11 @@
 <script lang="ts">
+	import BandwidthTestFields from './BandwidthTestFields.svelte';
 	import { isAutoSelectMode } from '$lib/utils/subscriptionMode';
 	import { subscriptionName } from '$lib/utils/subscriptionMember';
 	import { m } from '$lib/i18n';
 	import {
 		DEFAULT_SUBSCRIPTION_URLTEST,
+		type SubscriptionBandwidthTest,
 		type Subscription,
 		type SubscriptionGroup,
 		type SubscriptionMode,
@@ -27,6 +29,7 @@
 	let tag = $state('');
 	let mode = $state<SubscriptionMode>('urltest');
 	let directFirst = $state(false);
+	let bandwidthTest = $state<SubscriptionBandwidthTest>();
 	let utUrl = $state(DEFAULT_SUBSCRIPTION_URLTEST.url);
 	let utIntervalSec = $state(DEFAULT_SUBSCRIPTION_URLTEST.intervalSec);
 	let utToleranceMs = $state(DEFAULT_SUBSCRIPTION_URLTEST.toleranceMs);
@@ -44,6 +47,8 @@
 		tag = '';
 		mode = group?.mode ?? 'urltest';
 		directFirst = group?.directFirst ?? false;
+		const saved = group?.urlTest?.bandwidthTest;
+		bandwidthTest = saved ? { ...saved } : undefined;
 		utUrl = group?.urlTest?.url ?? DEFAULT_SUBSCRIPTION_URLTEST.url;
 		utIntervalSec = group?.urlTest?.intervalSec ?? DEFAULT_SUBSCRIPTION_URLTEST.intervalSec;
 		utToleranceMs = group?.urlTest?.toleranceMs ?? DEFAULT_SUBSCRIPTION_URLTEST.toleranceMs;
@@ -88,7 +93,7 @@
 				mode,
 				urlTest:
 					isAutoSelectMode(mode)
-						? { url: utUrl, intervalSec: utIntervalSec, toleranceMs: utToleranceMs }
+						? { url: utUrl, intervalSec: utIntervalSec, toleranceMs: utToleranceMs, bandwidthTest }
 						: undefined,
 				useSubscriptionIds: selectedIds,
 				directFirst: mode === 'fallback' && directFirst,
@@ -224,6 +229,7 @@
 							</label>
 						{/if}
 					</div>
+					<BandwidthTestFields bind:value={bandwidthTest} />
 				</div>
 			{/if}
 		</div>

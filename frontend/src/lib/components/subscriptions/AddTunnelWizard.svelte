@@ -1,4 +1,5 @@
 <script lang="ts">
+	import BandwidthTestFields from './BandwidthTestFields.svelte';
 	import { isAutoSelectMode } from '$lib/utils/subscriptionMode';
 	import { m, uiText, type UiText } from '$lib/i18n';
 	import { goto } from '$app/navigation';
@@ -12,6 +13,7 @@
 	import { usageLevel } from '$lib/stores/settings';
 	import {
 		DEFAULT_SUBSCRIPTION_URLTEST,
+		type SubscriptionBandwidthTest,
 		type SubscriptionMode,
 		type SubscriptionPreviewMember,
 	} from '$lib/types';
@@ -69,6 +71,7 @@
 	let enabled = $state(true);
 	let realityMlkemOff = $state(false);
 	let mode = $state<SubscriptionMode>('selector');
+	let bandwidthTest = $state<SubscriptionBandwidthTest>();
 	let utUrl = $state(DEFAULT_SUBSCRIPTION_URLTEST.url);
 	let utIntervalSec = $state(DEFAULT_SUBSCRIPTION_URLTEST.intervalSec);
 	let utToleranceMs = $state(DEFAULT_SUBSCRIPTION_URLTEST.toleranceMs);
@@ -115,7 +118,8 @@
 			mode !== 'selector' ||
 			utUrl !== DEFAULT_SUBSCRIPTION_URLTEST.url ||
 			utIntervalSec !== DEFAULT_SUBSCRIPTION_URLTEST.intervalSec ||
-			utToleranceMs !== DEFAULT_SUBSCRIPTION_URLTEST.toleranceMs
+			utToleranceMs !== DEFAULT_SUBSCRIPTION_URLTEST.toleranceMs ||
+			bandwidthTest !== undefined
 		);
 	});
 
@@ -219,6 +223,7 @@
 		enabled = true;
 		realityMlkemOff = false;
 		mode = 'selector';
+		bandwidthTest = undefined;
 		utUrl = DEFAULT_SUBSCRIPTION_URLTEST.url;
 		utIntervalSec = DEFAULT_SUBSCRIPTION_URLTEST.intervalSec;
 		utToleranceMs = DEFAULT_SUBSCRIPTION_URLTEST.toleranceMs;
@@ -436,7 +441,7 @@
 				mode,
 				urlTest:
 					isAutoSelectMode(mode)
-						? { url: utUrl, intervalSec: utIntervalSec, toleranceMs: utToleranceMs }
+						? { url: utUrl, intervalSec: utIntervalSec, toleranceMs: utToleranceMs, bandwidthTest }
 						: undefined,
 				excludedKeys: isInline ? undefined : [...excludedKeys],
 				realityMlkemOff,
@@ -770,6 +775,7 @@
 							</label>
 						{/if}
 					</div>
+					<BandwidthTestFields bind:value={bandwidthTest} />
 				</div>
 			{/if}
 

@@ -52,12 +52,23 @@ func (m SubscriptionMode) AutoSelect() bool {
 	return m == ModeURLTest || m == ModeFallback
 }
 
+// BandwidthTestConfig sets the download budget for an automatic group.
+// Its zero value leaves the engine's latency-only configuration intact.
+type BandwidthTestConfig struct {
+	URL         string `json:"url"`
+	MinKbps     int    `json:"minKbps"`
+	MaxBytes    int    `json:"maxBytes"`
+	TimeoutSec  int    `json:"timeoutSec"`
+	IntervalSec int    `json:"intervalSec"`
+}
+
 // URLTestConfig holds the urltest-specific tuning. All fields have
 // safe defaults; an empty struct yields gstatic 60s 50ms.
 type URLTestConfig struct {
-	URL         string `json:"url"`         // probe URL (default https://www.gstatic.com/generate_204)
-	IntervalSec int    `json:"intervalSec"` // probe interval seconds (default 60)
-	ToleranceMs int    `json:"toleranceMs"` // RTT tolerance ms (default 50)
+	BandwidthTest BandwidthTestConfig `json:"bandwidthTest,omitzero"`
+	URL           string              `json:"url"`         // probe URL (default https://www.gstatic.com/generate_204)
+	IntervalSec   int                 `json:"intervalSec"` // probe interval seconds (default 60)
+	ToleranceMs   int                 `json:"toleranceMs"` // RTT tolerance ms (default 50)
 }
 
 // DefaultURLTestConfig is what newly-created urltest subscriptions get
