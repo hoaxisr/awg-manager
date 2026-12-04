@@ -246,9 +246,9 @@ export class SingboxClient extends RoutingClient {
 		);
 	}
 
-	async singboxDelayCheck(tag: string): Promise<{ tag: string; delay: number }> {
+	async singboxDelayCheck(tag: string, signal?: AbortSignal): Promise<{ tag: string; delay: number }> {
 		return this.request(`/singbox/tunnels/delay-check?tag=${encodeURIComponent(tag)}`, {
-			method: 'POST',
+			method: 'POST', signal,
 		});
 	}
 

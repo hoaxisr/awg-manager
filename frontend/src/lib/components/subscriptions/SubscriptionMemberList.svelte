@@ -16,24 +16,25 @@
 		effectiveActiveMember: string | null;
 		switching: string | null;
 		layout: SingboxLayoutMode;
-		isInline: boolean;
-		removingTag: string | null;
-		minDelayMs: number | null;
-		isUrlSub: boolean;
-		selectMode: boolean;
-		selected: Set<string>;
-		excluding: boolean;
+		isInline?: boolean;
+		removingTag?: string | null;
+		minDelayMs?: number | null;
+		isUrlSub?: boolean;
+		selectMode?: boolean;
+		selected?: Set<string>;
+		excluding?: boolean;
 		creatingTunnelTag?: string | null;
 		totalCount?: number;
+		delays?: Map<string, number[]>;
 		availableProtocols?: ProtocolFilterOption[];
 		excludedProtocols?: Set<string>;
 		searchQuery?: string;
 		sortKey?: SubscriptionMemberSortKey | null;
 		sortAsc?: boolean;
-		onpick: (tag: string) => void;
-		onremove: (member: SubscriptionMember) => void;
-		ontoggle: (tag: string) => void;
-		onexclude: (tag: string) => void;
+		onpick?: (tag: string) => void;
+		onremove?: (member: SubscriptionMember) => void;
+		ontoggle?: (tag: string) => void;
+		onexclude?: (tag: string) => void;
 		oncreatetunnel?: (member: SubscriptionMember) => void;
 		onSearchChange?: (value: string) => void;
 		onToggleProtocol?: (protocol: string) => void;
@@ -49,15 +50,16 @@
 		effectiveActiveMember,
 		switching,
 		layout,
-		isInline,
-		removingTag,
-		minDelayMs,
-		isUrlSub,
-		selectMode,
-		selected,
-		excluding,
+		isInline = false,
+		removingTag = null,
+		minDelayMs = null,
+		isUrlSub = false,
+		selectMode = false,
+		selected = new Set<string>(),
+		excluding = false,
 		creatingTunnelTag = null,
 		totalCount,
+		delays,
 		availableProtocols = [],
 		excludedProtocols = new Set<string>(),
 		searchQuery = '',
@@ -98,7 +100,7 @@
 		if (switching !== null || isCardNestedInteraction(e)) return;
 		if (e.key === 'Enter' || e.key === ' ') {
 			e.preventDefault();
-			ontoggle(tag);
+			ontoggle?.(tag);
 		}
 	}
 </script>
@@ -181,7 +183,7 @@
 			disabled={removingTag !== null}
 			onclick={(e) => {
 				e.stopPropagation();
-				onremove(member);
+				onremove?.(member);
 			}}
 		>
 			<Trash2 size={14} aria-hidden="true" />
@@ -196,7 +198,7 @@
 			disabled={excluding}
 			onclick={(e) => {
 				e.stopPropagation();
-				onexclude(member.tag);
+				onexclude?.(member.tag);
 			}}
 		>
 			<Ban size={14} aria-hidden="true" />
@@ -216,7 +218,7 @@
 				aria-label={m.subscriptions_list_select_aria({ name: member.label || member.tag })}
 				onclick={(e) => {
 					e.stopPropagation();
-					ontoggle(member.tag);
+					ontoggle?.(member.tag);
 				}}
 			/>
 		</span>
@@ -228,6 +230,7 @@
 		disabled={switching !== null}
 		{selectMode}
 		{onpick}
+		historyOverride={delays?.get(member.tag)}
 		layout="list"
 	/>
 	{#if !selectMode}
@@ -299,7 +302,7 @@
 							aria-pressed={selected.has(member.tag)}
 							onclick={() => {
 								if (switching !== null) return;
-								ontoggle(member.tag);
+								ontoggle?.(member.tag);
 							}}
 							onkeydown={(e) => handleRowKeydown(e, member.tag)}
 						>
@@ -366,7 +369,7 @@
 						aria-pressed={selected.has(member.tag)}
 						onclick={() => {
 							if (switching !== null) return;
-							ontoggle(member.tag);
+							ontoggle?.(member.tag);
 						}}
 						onkeydown={(e) => handleRowKeydown(e, member.tag)}
 					>
@@ -379,7 +382,7 @@
 								aria-label={m.subscriptions_list_select_aria({ name: member.label || member.tag })}
 								onclick={(e) => {
 									e.stopPropagation();
-									ontoggle(member.tag);
+									ontoggle?.(member.tag);
 								}}
 							/>
 						</span>
@@ -390,6 +393,7 @@
 							disabled={switching !== null}
 							{selectMode}
 							{onpick}
+							historyOverride={delays?.get(member.tag)}
 						/>
 					</div>
 				{:else}
@@ -404,10 +408,11 @@
 							disabled={switching !== null}
 							{selectMode}
 							{onpick}
+							historyOverride={delays?.get(member.tag)}
 						/>
 						<div class="card-actions">
 							<div class="card-slot-left">
-								{#if member.tag !== effectiveActiveMember && switching !== member.tag}
+								{#if onpick && member.tag !== effectiveActiveMember && switching !== member.tag}
 									<Button
 										variant="secondary"
 										size="sm"
@@ -415,7 +420,7 @@
 										ariaLabel={m.subscriptions_list_activate_aria({ name: member.label || member.tag })}
 										onclick={(e) => {
 											e.stopPropagation();
-											onpick(member.tag);
+											onpick?.(member.tag);
 										}}
 									>
 										{m.subscriptions_list_activate_btn()}
