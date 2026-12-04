@@ -3,12 +3,13 @@
 -->
 
 <script lang="ts">
+  import { goto } from '$app/navigation';
   import { m } from '$lib/i18n';
   import type { SingboxProxyGroup, SingboxRouterOutbound, Subscription, SubscriptionGroup } from '$lib/types';
   import type { OutboundGroup } from '$lib/components/routing/singboxRouter/outboundOptions';
-  import { Badge } from '$lib/components/ui';
+  import { Badge, Button } from '$lib/components/ui';
   import { Edit3, Trash2 } from 'lucide-svelte';
-  import { isGroupOutbound, isSubscriptionOutbound, outboundDisplay } from './outboundLabel';
+  import { isSubscriptionOutbound, outboundDisplay } from './outboundLabel';
   import { AUTOLIST_TARGET_OUTBOUND } from '$lib/components/routing/singboxRouter/outboundOptions';
   import { outboundDeleteBlockReasons, type OutboundUsageInput } from './outboundUsage';
   import { COMPOSITE_OUTBOUND_TYPES, resolveCompositeOutboundView } from './compositeOutboundDisplay';
@@ -39,6 +40,7 @@
     outboundOptions = [],
   }: Props = $props();
 
+
   // Активный участник композита — только по живому clash `now`: без
   // запущенного движка выбор urltest/selector неизвестен, и фолбэк
   // «первый в списке» вводил бы в заблуждение.
@@ -56,7 +58,6 @@
   }
 
   function kindLabel(o: SingboxRouterOutbound): string {
-    if (isGroupOutbound(o, groups)) return m.sb_router_outbounds_kind_group();
     if (isSubscriptionOutbound(o, subscriptions)) return 'subscription';
     if (o.type === 'selector' || o.type === 'urltest' || o.type === 'loadbalance' || o.type === 'fallback') return 'composite';
     return o.type;
@@ -66,8 +67,6 @@
   // generic-редактор router-слота их менять не может (падал бы с
   // «outbound not found»). Редактирование — в своих разделах.
   function editBlockReason(o: SingboxRouterOutbound): string | null {
-    if (isGroupOutbound(o, groups))
-      return m.sb_router_outbounds_edit_in_groups();
     if (isSubscriptionOutbound(o, subscriptions))
       return m.sb_router_outbounds_edit_in_subs();
     // Служебный outbound автолиста: его привязкой управляет спутник.
@@ -91,14 +90,15 @@
     {@const deleteReason = deleteBlockReason(o, deleteReasons?.get(o.tag) ?? null)}
     {@const editReason = editBlockReason(o)}
     {@const av = activeView(o)}
+    {@const group = groups.find((g) => g.tag === o.tag)}
     <div class="row">
       <span class="dot" data-tone={toneFor(o.type)}></span>
       <button
         type="button"
         class="meta-btn"
-        disabled={editReason !== null}
-        title={editReason ?? undefined}
-        onclick={() => onEdit(o.tag)}
+        disabled={!group && editReason !== null}
+        title={group ? m.subscriptions_groups_servers({ label: group.label }) : editReason ?? undefined}
+        onclick={() => group ? goto(`/subscriptions/groups/${encodeURIComponent(group.id)}`) : onEdit(o.tag)}
       >
         <div class="meta">
           <div class="tag">{d.title}</div>
@@ -114,18 +114,27 @@
           {/if}
         </div>
       </button>
-      <Badge variant="default" size="sm">{kindLabel(o)}</Badge>
+      <Badge variant="default" size="sm">{group ? m.sb_router_outbounds_kind_group() : kindLabel(o)}</Badge>
       <div class="actions">
-        <button
-          type="button"
-          class="route-action-btn"
-          disabled={editReason !== null}
-          onclick={() => onEdit(o.tag)}
-          aria-label={m.sb_router_outbounds_edit_aria({ tag: o.tag })}
-          title={editReason ?? m.sb_router_outbounds_edit_title({ title: d.title })}
-        >
-          <Edit3 size={15} />
-        </button>
+        {#if group}
+          <Button
+            ariaLabel={m.subscriptions_groups_servers({ label: group.label })}
+            href={`/subscriptions/groups/${encodeURIComponent(group.id)}`}
+          >
+            {m.nav_servers()}
+          </Button>
+        {:else}
+          <button
+            type="button"
+            class="route-action-btn"
+            disabled={editReason !== null}
+            onclick={() => onEdit(o.tag)}
+            aria-label={m.sb_router_outbounds_edit_aria({ tag: o.tag })}
+            title={editReason ?? m.sb_router_outbounds_edit_title({ title: d.title })}
+          >
+            <Edit3 size={15} />
+          </button>
+        {/if}
         {#if onDelete}
           <button
             type="button"
