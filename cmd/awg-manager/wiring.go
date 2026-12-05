@@ -203,6 +203,7 @@ type app struct {
 	awg3Store           *awg3endpoint.Store
 	awg3Svc             *awg3endpoint.Service
 	downloadSvc         *downloader.Service
+	dnsForDevice        func(context.Context, string) ([]string, error)
 
 	// firc (C core)
 	fircOp        *firc.Operator

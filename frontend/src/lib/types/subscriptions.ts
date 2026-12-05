@@ -112,6 +112,15 @@ export interface Subscription {
 	filteredMembers?: SubscriptionMember[];
 	/** Kernel iface для dial всех member-outbound'ов (#709). */
 	bindInterface?: string;
+	/** Каскадный исходящий outbound (detour). */
+	detour?: string;
+	/** Скачивать URL подписки через выбранный bindInterface / detour. */
+	fetchViaEgress?: boolean;
+	/** Реальный ID интерфейса цели каскада (nwg7, t2s8 и т.п.). */
+	cascadeIface?: string;
+	/** Флаг fail-closed деградации каскада ("block"). */
+	cascadeDegraded?: boolean;
+	cascadeDegradedReason?: string;
 	/** X25519MLKEM768 всем Reality-серверам подписки. */
 	realityMlkemOff?: boolean;
 }
@@ -145,6 +154,8 @@ export interface CreateSubscriptionInput {
 	filterInclude?: string;
 	filterExclude?: string;
 	bindInterface?: string;
+	detour?: string;
+	fetchViaEgress?: boolean;
 	realityMlkemOff?: boolean;
 }
 
@@ -159,6 +170,8 @@ export interface UpdateSubscriptionInput {
 	filterInclude?: string;
 	filterExclude?: string;
 	bindInterface?: string;
+	detour?: string;
+	fetchViaEgress?: boolean;
 	realityMlkemOff?: boolean;
 }
 
@@ -178,6 +191,11 @@ export interface SubscriptionGroup {
  directFirst?: boolean;
 	filterInclude?: string;
 	filterExclude?: string;
+	bindInterface?: string;
+	detour?: string;
+	cascadeIface?: string;
+	cascadeDegraded?: boolean;
+	cascadeDegradedReason?: string;
 	enabled: boolean;
 	/** Серверное разрешение состава на момент запроса. */
 	memberCount: number;
@@ -199,6 +217,8 @@ export interface CreateSubscriptionGroupInput {
  directFirst?: boolean;
 	filterInclude?: string;
 	filterExclude?: string;
+	bindInterface?: string;
+	detour?: string;
 	enabled: boolean;
 }
 
@@ -210,5 +230,7 @@ export interface UpdateSubscriptionGroupInput {
  directFirst?: boolean;
 	filterInclude?: string;
 	filterExclude?: string;
+	bindInterface?: string;
+	detour?: string;
 	enabled?: boolean;
 }

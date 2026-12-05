@@ -548,6 +548,38 @@ const api_DownloadSettingsDTO: v.GenericSchema = v.looseObject({
 	routeTag: v.optional(v.nullable(v.string())),
 });
 
+const api_EgressInterfaceOptionDTO: v.GenericSchema = v.looseObject({
+	absent: v.optional(v.nullable(v.boolean())),
+	foreign: v.optional(v.nullable(v.boolean())),
+	label: v.optional(v.nullable(v.string())),
+	name: v.optional(v.nullable(v.string())),
+	up: v.optional(v.nullable(v.boolean())),
+});
+
+const api_EgressOptionsData: v.GenericSchema = v.looseObject({
+	awg: v.optional(v.nullable(v.array(v.lazy(() => api_EgressTargetOptionDTO)))),
+	interfaces: v.optional(v.nullable(v.array(v.lazy(() => api_EgressInterfaceOptionDTO)))),
+	subscriptionGroups: v.optional(v.nullable(v.array(v.lazy(() => api_EgressTargetOptionDTO)))),
+	subscriptions: v.optional(v.nullable(v.array(v.lazy(() => api_EgressTargetOptionDTO)))),
+	tunnels: v.optional(v.nullable(v.array(v.lazy(() => api_EgressTargetOptionDTO)))),
+});
+
+const api_EgressOptionsResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => api_EgressOptionsData))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
+const api_EgressTargetOptionDTO: v.GenericSchema = v.looseObject({
+	disabled: v.optional(v.nullable(v.boolean())),
+	disabledReason: v.optional(v.nullable(v.string())),
+	enabled: v.optional(v.nullable(v.boolean())),
+	kind: v.optional(v.nullable(v.string())),
+	label: v.optional(v.nullable(v.string())),
+	running: v.optional(v.nullable(v.boolean())),
+	subtitle: v.optional(v.nullable(v.string())),
+	tag: v.optional(v.nullable(v.string())),
+});
+
 const api_ExternalTunnelDTO: v.GenericSchema = v.looseObject({
 	addresses: v.optional(v.nullable(v.array(v.string()))),
 	conflictsWith: v.optional(v.nullable(v.string())),
@@ -2049,7 +2081,12 @@ const api_SingboxTunnelConnectivity: v.GenericSchema = v.looseObject({
 });
 
 const api_SingboxTunnelDTO: v.GenericSchema = v.looseObject({
+	bindInterface: v.optional(v.nullable(v.string())),
+	cascadeDegraded: v.optional(v.nullable(v.boolean())),
+	cascadeDegradedReason: v.optional(v.nullable(v.string())),
+	cascadeIface: v.optional(v.nullable(v.string())),
 	connectivity: v.optional(v.nullable(v.lazy(() => api_SingboxTunnelConnectivity))),
+	detour: v.optional(v.nullable(v.string())),
 	fingerprint: v.optional(v.nullable(v.string())),
 	kernelInterface: v.optional(v.nullable(v.string())),
 	listenPort: v.optional(v.nullable(v.number())),
@@ -2141,9 +2178,14 @@ const api_SubgroupsResponseEnvelope: v.GenericSchema = v.looseObject({
 const api_SubscriptionDTO: v.GenericSchema = v.looseObject({
 	activeMember: v.optional(v.nullable(v.string())),
 	bindInterface: v.optional(v.nullable(v.string())),
+	cascadeDegraded: v.optional(v.nullable(v.boolean())),
+	cascadeDegradedReason: v.optional(v.nullable(v.string())),
+	cascadeIface: v.optional(v.nullable(v.string())),
+	detour: v.optional(v.nullable(v.string())),
 	enabled: v.optional(v.nullable(v.boolean())),
 	excludedMembers: v.optional(v.nullable(v.array(v.lazy(() => api_SubscriptionMemberDTO)))),
 	excludedTags: v.optional(v.nullable(v.array(v.string()))),
+	fetchViaEgress: v.optional(v.nullable(v.boolean())),
 	filterExclude: v.optional(v.nullable(v.string())),
 	filterInclude: v.optional(v.nullable(v.string())),
 	filteredMembers: v.optional(v.nullable(v.array(v.lazy(() => api_SubscriptionMemberDTO)))),
@@ -2172,6 +2214,11 @@ const api_SubscriptionDTO: v.GenericSchema = v.looseObject({
 });
 
 const api_SubscriptionGroupDTO: v.GenericSchema = v.looseObject({
+	bindInterface: v.optional(v.nullable(v.string())),
+	cascadeDegraded: v.optional(v.nullable(v.boolean())),
+	cascadeDegradedReason: v.optional(v.nullable(v.string())),
+	cascadeIface: v.optional(v.nullable(v.string())),
+	detour: v.optional(v.nullable(v.string())),
 	directFirst: v.optional(v.nullable(v.boolean())),
 	enabled: v.optional(v.nullable(v.boolean())),
 	filterExclude: v.optional(v.nullable(v.string())),
@@ -3601,6 +3648,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	data: v.optional(v.nullable(v.lazy(() => api_ConfigSlotsResponse))),
 })]),
 	"GET /singbox/connections/clients": v.lazy(() => api_SingboxConnectionsClientsResponse),
+	"GET /singbox/egress-options": v.lazy(() => api_EgressOptionsResponse),
 	"GET /singbox/fakeip/config/dns/globals": v.lazy(() => api_SingboxDNSGlobalsResponse),
 	"GET /singbox/fakeip/config/dns/rules/list": v.lazy(() => api_SingboxDNSRulesListResponse),
 	"GET /singbox/fakeip/config/dns/servers/list": v.lazy(() => api_SingboxDNSServersListResponse),

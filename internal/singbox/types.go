@@ -18,10 +18,15 @@ type TunnelInfo struct {
 	ProxyInterface string `json:"proxyInterface"` // "Proxy0", "Proxy1"...
 
 	// Protocol-specific hints (optional, for UI)
-	SNI             string `json:"sni,omitempty"`
-	Fingerprint     string `json:"fingerprint,omitempty"`
-	Username        string `json:"username,omitempty"`
-	KernelInterface string `json:"kernelInterface,omitempty"`
+	SNI                   string `json:"sni,omitempty"`
+	Fingerprint           string `json:"fingerprint,omitempty"`
+	Username              string `json:"username,omitempty"`
+	KernelInterface       string `json:"kernelInterface,omitempty"`
+	BindInterface         string `json:"bindInterface,omitempty"`
+	Detour                string `json:"detour,omitempty"`
+	CascadeIface          string `json:"cascadeIface,omitempty"`
+	CascadeDegraded       bool   `json:"cascadeDegraded,omitempty"`
+	CascadeDegradedReason string `json:"cascadeDegradedReason,omitempty"`
 
 	// Running reports whether this specific tunnel is actually operational:
 	// the sing-box process is alive AND the expected TUN interface exists

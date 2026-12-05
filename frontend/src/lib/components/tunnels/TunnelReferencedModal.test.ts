@@ -71,4 +71,21 @@ describe('TunnelReferencedModal: ссылки по уровню', () => {
 		await show('advanced', 'tproxy');
 		expect(reloadSettings).not.toHaveBeenCalled();
 	});
+
+	it('отображает каскадные ссылки из подписок и туннелей sing-box', async () => {
+		setSettings({ usageLevel: 'expert' } as Settings);
+		routerSettings.set({ routingMode: 'tproxy' });
+		const cascadeDetails = {
+			tunnelId: 'awg-1',
+			deviceProxy: false,
+			routerRules: [],
+			routerOther: [],
+			subscriptions: ['подписка "MySub" (sub-1)'],
+			singboxTunnels: ['vless-nl'],
+		} as unknown as TunnelReferencedError;
+		render(TunnelReferencedModal, { props: { open: true, details: cascadeDetails, onclose: () => {} } });
+		await tick();
+		expect(document.body.textContent).toContain('sub-1');
+		expect(document.body.textContent).toContain('vless-nl');
+	});
 });

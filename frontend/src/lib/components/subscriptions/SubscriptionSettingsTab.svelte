@@ -18,7 +18,7 @@
 	import { untrack } from 'svelte';
 	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { softCompileGoRegex } from '$lib/utils/subscriptionGroupPreview';
-	import { BindInterfacePicker } from '$lib/components/singbox';
+	import { EgressPicker } from '$lib/components/singbox';
 
 	interface Props {
 		subscription: Subscription;
@@ -47,6 +47,8 @@
 	let filterInclude = $state(untrack(() => subscription.filterInclude ?? ''));
 	let filterExclude = $state(untrack(() => subscription.filterExclude ?? ''));
 	let bindInterface = $state(untrack(() => subscription.bindInterface ?? ''));
+	let detour = $state(untrack(() => subscription.detour ?? ''));
+	let fetchViaEgress = $state(untrack(() => subscription.fetchViaEgress ?? false));
 	let realityMlkemOff = $state(untrack(() => subscription.realityMlkemOff ?? false));
 	let saving = $state(false);
 	let togglingEnabled = $state(false);
@@ -69,8 +71,22 @@
 		filterInclude = subscription.filterInclude ?? '';
 		filterExclude = subscription.filterExclude ?? '';
 		bindInterface = subscription.bindInterface ?? '';
+		detour = subscription.detour ?? '';
+		fetchViaEgress = subscription.fetchViaEgress ?? false;
 		realityMlkemOff = subscription.realityMlkemOff ?? false;
 	});
+
+	const isURLSubscription = $derived(!subscription.isInline && !subscription.isFile);
+	const hasEgressTarget = $derived(bindInterface.trim() !== '' || detour.trim() !== '');
+	const isAwg3Target = $derived(detour.trim().startsWith('awg3-'));
+	const fetchViaEgressDisabled = $derived(!hasEgressTarget || isAwg3Target);
+	const fetchViaEgressHint = $derived(
+		isAwg3Target
+			? m.subscriptions_settings_fetch_via_egress_awg3_hint()
+			: !hasEgressTarget
+				? m.subscriptions_settings_fetch_via_egress_auto_hint()
+				: m.subscriptions_settings_fetch_via_egress_hint(),
+	);
 
 	// Мягкая клиентская проверка regex — НЕ авторитетна; финальная валидация
 	// на сервере. softCompileGoRegex понимает ведущий (?i) (JS RegExp его не
@@ -131,12 +147,14 @@
 				filterInclude: filterInclude.trim(),
 				filterExclude: filterExclude.trim(),
 				bindInterface: bindInterface.trim(),
+				detour: detour.trim(),
 				realityMlkemOff,
 			};
-			if (!subscription.isInline && !subscription.isFile) {
+			if (isURLSubscription) {
 				patch.url = url;
 				patch.headers = parseHeadersText(headersText);
 				patch.refreshHours = refreshHours;
+				patch.fetchViaEgress = fetchViaEgressDisabled ? false : fetchViaEgress;
 			}
 			await api.updateSubscription(subscription.id, patch);
 			onUpdated();
@@ -297,11 +315,35 @@
 
 		<div class="bind-section">
 			<h3 class="col-title">{m.subscriptions_settings_bind_title()}</h3>
-			<BindInterfacePicker
+			<EgressPicker
 				label=""
-				bind:value={bindInterface}
-				hint={m.subscriptions_settings_bind_hint()}
+				bind:bindInterface
+				bind:detour
+				excludeTag={subscription.selectorTag}
+				excludeSub={subscription.id}
+				onchange={(next) => {
+					if ((!next.bindInterface && !next.detour) || next.detour.startsWith('awg3-')) {
+						fetchViaEgress = false;
+					}
+				}}
+				hint={m.subscriptions_settings_egress_hint()}
 			/>
+			{#if subscription.cascadeDegraded && detour === (subscription.detour ?? '') && subscription.detour}
+				<div class="filter-warn">
+					{subscription.cascadeDegradedReason || m.singbox_cascade_degraded_default({ target: subscription.cascadeIface || subscription.detour })}
+				</div>
+			{/if}
+			{#if isURLSubscription}
+				<div class="fetch-egress-row">
+					<FormToggle
+						checked={fetchViaEgress && !fetchViaEgressDisabled}
+						onchange={(v) => (fetchViaEgress = v)}
+						disabled={fetchViaEgressDisabled}
+						label={m.subscriptions_settings_fetch_via_egress_label()}
+						hint={fetchViaEgressHint}
+					/>
+				</div>
+			{/if}
 		</div>
 
 		<div class="bind-section">
@@ -773,6 +815,9 @@
 	.filter-warn {
 		font-size: var(--sub-meta);
 		color: #d29922;
+	}
+	.fetch-egress-row {
+		margin-top: 0.75rem;
 	}
 	.filter-hint {
 		font-size: var(--sub-meta);

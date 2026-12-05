@@ -304,9 +304,11 @@ func (a *app) syncSingboxAuxiliarySlots(ctx context.Context) error {
 		a.routerSvc.SyncKeenDNSPreset(ctx)
 	}
 	if a.sbOrch != nil {
-		return a.sbOrch.Bootstrap()
+		if err := a.sbOrch.Bootstrap(); err != nil {
+			return err
+		}
 	}
-	return nil
+	return a.reconcileCascadeDetours(ctx)
 }
 
 func (a *app) purgeSingboxEngineAndTunnels(ctx context.Context) (tunnelsRemoved, subsRemoved int, err error) {
@@ -397,6 +399,7 @@ func (a *app) syncStoresAfterRestore(ctx context.Context, restoredSingbox, resto
 			_ = a.clientRouteStore.Reload()
 		}
 		if a.singboxOp != nil {
+			_ = a.singboxOp.ReloadCascadeStore()
 			_, dirErr := os.Stat(a.singboxOp.ConfigDir())
 			if a.singboxOp.IsPresent() || dirErr == nil {
 				if err := a.syncSingboxAuxiliarySlots(ctx); err != nil {

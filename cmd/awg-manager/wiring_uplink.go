@@ -138,6 +138,7 @@ func (a *app) setupUplink() {
 		}
 		return nil, fmt.Errorf("unknown WAN device %q", device)
 	}
+	a.dnsForDevice = dnsForDevice
 	kernelAdapter := a.setupKernelUplink(store)
 	native, err := a.setupNativeUplink(store)
 	var nativeAdapter uplink.Adapter = native

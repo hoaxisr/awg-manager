@@ -40,6 +40,7 @@ func (o *Operator) ListTunnels(ctx context.Context) ([]TunnelInfo, error) {
 	ndmsEnabled := o.isNDMSProxyEnabled()
 	for i := range tunnels {
 		t := &tunnels[i]
+		o.enrichTunnelCascade(ctx, t)
 		if ndmsEnabled && t.KernelInterface != "" {
 			t.Running = procAlive && kernelInterfaceExists(t.KernelInterface)
 			continue
@@ -75,7 +76,11 @@ func (o *Operator) GetTunnel(ctx context.Context, tag string) (json.RawMessage, 
 		}
 		return nil, err
 	}
-	return cfg.GetOutbound(tag)
+	raw, err := cfg.GetOutbound(tag)
+	if err != nil {
+		return nil, err
+	}
+	return o.unmarshalTunnelForEdit(tag, raw), nil
 }
 
 // tunnelTagsInUse returns outbound tags already present in cfg.
@@ -496,6 +501,9 @@ func (o *Operator) RemoveTunnel(ctx context.Context, tag string) error {
 		}
 		return err
 	}
+	if err := o.cascades().remove(tag); err != nil {
+		o.log.Warn("cascade store cleanup failed", "tag", tag, "err", err)
+	}
 
 	// NDMS teardown last — if it fails, Reconcile/retry can clean up later.
 	if proxyIdx >= 0 {
@@ -517,6 +525,8 @@ func (o *Operator) RemoveTunnel(ctx context.Context, tag string) error {
 
 // UpdateTunnel replaces outbound JSON, reloads.
 func (o *Operator) UpdateTunnel(ctx context.Context, tag string, outbound json.RawMessage) error {
+	o.migrationMu.Lock()
+	defer o.migrationMu.Unlock()
 	if o.runtimeLogger != nil {
 		o.runtimeLogger.Info("single-update", tag, "start")
 	}
@@ -527,13 +537,27 @@ func (o *Operator) UpdateTunnel(ctx context.Context, tag string, outbound json.R
 		}
 		return err
 	}
+	desiredDetour, err := o.validateTunnelEgress(ctx, tag, outbound)
+	if err != nil {
+		if o.runtimeLogger != nil {
+			o.runtimeLogger.Warn("single-update", tag, "egress validation failed: "+err.Error())
+		}
+		return err
+	}
 	if err := cfg.UpdateTunnel(tag, outbound); err != nil {
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Warn("single-update", tag, "update outbound failed: "+err.Error())
 		}
 		return err
 	}
+	cs := o.cascades()
+	cascadeSnap := cs.snapshot()
+	if err := cs.set(tag, desiredDetour); err != nil {
+		_ = cs.restore(cascadeSnap)
+		return err
+	}
 	if err := o.ApplyConfig(ctx, cfg); err != nil {
+		_ = cs.restore(cascadeSnap)
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Error("single-update", tag, "apply config failed: "+err.Error())
 		}
@@ -663,24 +687,69 @@ func (o *Operator) renameTunnel(ctx context.Context, oldTag, newTag string) erro
 		}
 	}
 
+	if err := o.checkTunnelFeatures(cfg); err != nil {
+		restore()
+		return err
+	}
 	if err := cfg.RenameTunnel(oldTag, newTag); err != nil {
 		restore()
 		return err
 	}
-	refsRenamed := false
-	if o.outboundRefs != nil {
-		if err := o.outboundRefs.RenameExternalOutboundTag(ctx, oldTag, newTag); err != nil {
+	cs := o.cascades()
+	cascadeSnap := cs.snapshot()
+	if err := cs.renameTagAndTarget(oldTag, newTag); err != nil {
+		restore()
+		return err
+	}
+	if o.outboundRefs == nil || o.orch == nil {
+		if err := o.ApplyConfig(ctx, cfg); err != nil {
+			_ = cs.restore(cascadeSnap)
 			restore()
 			return err
 		}
-		refsRenamed = true
-	}
-	if err := o.ApplyConfig(ctx, cfg); err != nil {
-		if refsRenamed {
-			_ = o.outboundRefs.RenameExternalOutboundTag(context.Background(), newTag, oldTag)
+	} else {
+		// Сначала пишем обновлённый 10-tunnels.json под HoldReloads(), чтобы
+		// RenameExternalOutboundTag (20-router.json и 13-subscriptions.json)
+		// видел новый тег в EnabledOutboundTags() и не уводил подписки в
+		// деградацию, а CheckMerged не падал на рассинхроне двух слотов.
+		defer o.orch.HoldReloads()()
+		prevTunnelsBytes, prevErr := os.ReadFile(o.tunnelsFile())
+		hadPrevTunnels := prevErr == nil
+		wasAlreadyInvalid := o.mergedAlreadyInvalid()
+
+		tunnelsData, err := o.prepareTunnelsSlotBytes(ctx, cfg)
+		if err != nil {
+			_ = cs.restore(cascadeSnap)
+			restore()
+			return err
 		}
-		restore()
-		return err
+		if err := o.orch.Save(orchestrator.SlotTunnels, tunnelsData); err != nil {
+			_ = cs.restore(cascadeSnap)
+			restore()
+			return err
+		}
+		rollbackTunnelsSlot := func() {
+			if hadPrevTunnels {
+				_ = o.orch.Save(orchestrator.SlotTunnels, prevTunnelsBytes)
+			} else {
+				_ = os.Remove(o.tunnelsFile())
+			}
+		}
+		if err := o.outboundRefs.RenameExternalOutboundTag(ctx, oldTag, newTag); err != nil {
+			rollbackTunnelsSlot()
+			_ = cs.restore(cascadeSnap)
+			restore()
+			return err
+		}
+		if !wasAlreadyInvalid {
+			if res := o.orch.Validate(); !res.Ok() {
+				_ = o.outboundRefs.RenameExternalOutboundTag(context.Background(), newTag, oldTag)
+				rollbackTunnelsSlot()
+				_ = cs.restore(cascadeSnap)
+				restore()
+				return fmt.Errorf("validate: %s", res.Error())
+			}
+		}
 	}
 	if o.bus != nil {
 		o.bus.Publish("singbox:tunnels-changed", nil)
@@ -764,19 +833,20 @@ func (o *Operator) checkTunnelFeatures(cfg *Config) error {
 //
 // Оркестратор обязателен: в проде SetOrch вызывается до старта HTTP, тесты
 // поднимают его сами (см. newOrchedOperator).
-func (o *Operator) writeTunnelsSlot(cfg *Config, validate bool) error {
+func (o *Operator) prepareTunnelsSlotBytes(ctx context.Context, cfg *Config) ([]byte, error) {
 	o.targetRenameMu.Lock()
 	materialize := o.managedUplinkConfig
 	o.targetRenameMu.Unlock()
 	if materialize != nil {
-		prepared, err := materialize(context.Background(), cfg.raw)
+		prepared, err := materialize(ctx, cfg.raw)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		cfg.raw = prepared
 	}
+	o.applyCascadeMaterialization(ctx, cfg.raw)
 	if o.orch == nil {
-		return fmt.Errorf("apply tunnels config: orchestrator not wired")
+		return nil, fmt.Errorf("apply tunnels config: orchestrator not wired")
 	}
 	// Маршал идёт через Config.MarshalJSON, а не через Config.Save, поэтому
 	// компат-фиксы Save (ensureNaiveUDPOverTCPOutbounds,
@@ -786,7 +856,15 @@ func (o *Operator) writeTunnelsSlot(cfg *Config, validate bool) error {
 	// и добавлять его сюда значит чинить дважды (F17).
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
-		return fmt.Errorf("marshal tunnels config: %w", err)
+		return nil, fmt.Errorf("marshal tunnels config: %w", err)
+	}
+	return data, nil
+}
+
+func (o *Operator) writeTunnelsSlot(cfg *Config, validate bool) error {
+	data, err := o.prepareTunnelsSlotBytes(context.Background(), cfg)
+	if err != nil {
+		return err
 	}
 	if !validate {
 		return o.orch.Save(orchestrator.SlotTunnels, data)

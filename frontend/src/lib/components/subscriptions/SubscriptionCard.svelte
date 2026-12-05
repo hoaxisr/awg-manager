@@ -19,6 +19,7 @@
 	import { singboxDelayFromHistory } from '$lib/utils/singboxDelay';
 	import { singboxDelayStatusDot } from '$lib/utils/statusDot';
 	import { resolveSubscriptionMemberTag, subscriptionName } from '$lib/utils/subscriptionMember';
+	import { formatEgressBadge } from '$lib/utils/egress';
 	import { isCardNestedInteraction } from '$lib/utils/cardClick';
 	import TunnelDiagnosticsModal from '$lib/components/testing/TunnelDiagnosticsModal.svelte';
 
@@ -312,6 +313,15 @@
 			<div class="inactive-title-row">
 				<h3 class="inactive-title">{subscriptionName(subscription)}</h3>
 				<Badge variant="accent" size="sm">{sourceKindLabel}</Badge>
+				{#if formatEgressBadge(subscription.bindInterface, subscription.detour, subscription.cascadeDegraded, subscription.cascadeIface)}
+					<Badge
+						variant={subscription.cascadeDegraded ? 'warning' : 'muted'}
+						size="sm"
+						title={subscription.cascadeDegraded ? (subscription.cascadeDegradedReason || m.singbox_cascade_degraded_default({ target: subscription.cascadeIface || subscription.detour || '' })) : undefined}
+					>
+						{formatEgressBadge(subscription.bindInterface, subscription.detour, subscription.cascadeDegraded, subscription.cascadeIface)}
+					</Badge>
+				{/if}
 			</div>
 			<div class="inactive-meta-dense mono">
 				{#if proxyIface}
@@ -403,6 +413,15 @@
 			</div>
 			<div class="inactive-note">
 				<Badge variant="accent" size="sm">{sourceKindLabel}</Badge>
+				{#if formatEgressBadge(subscription.bindInterface, subscription.detour, subscription.cascadeDegraded, subscription.cascadeIface)}
+					<Badge
+						variant={subscription.cascadeDegraded ? 'warning' : 'muted'}
+						size="sm"
+						title={subscription.cascadeDegraded ? (subscription.cascadeDegradedReason || m.singbox_cascade_degraded_default({ target: subscription.cascadeIface || subscription.detour || '' })) : undefined}
+					>
+						{formatEgressBadge(subscription.bindInterface, subscription.detour, subscription.cascadeDegraded, subscription.cascadeIface)}
+					</Badge>
+				{/if}
 				<span class="meta-dot" aria-hidden="true">·</span>
 				:{subscription.listenPort}
 			</div>

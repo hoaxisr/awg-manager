@@ -209,11 +209,12 @@ func (a *SingboxAdapter) IsRunning() bool {
 
 func toSingboxSpec(s ExternalSpec) singbox.DeviceProxySpec {
 	out := singbox.DeviceProxySpec{
-		Enabled:     s.Enabled,
-		ListenAddr:  s.ListenAddr,
-		Port:        s.Port,
-		SelectedTag: s.SelectedTag,
-		SBTags:      s.SBTags,
+		Enabled:         s.Enabled,
+		ListenAddr:      s.ListenAddr,
+		Port:            s.Port,
+		SelectedTag:     s.SelectedTag,
+		SBTags:          s.SBTags,
+		CascadeDegraded: s.CascadeDegraded,
 	}
 	if s.Auth.Enabled {
 		out.Auth = singbox.DeviceProxyAuth{
@@ -228,12 +229,13 @@ func toSingboxSpec(s ExternalSpec) singbox.DeviceProxySpec {
 
 func toSingboxInstanceSpec(s ExternalInstanceSpec) singbox.DeviceProxyInstanceSpec {
 	out := singbox.DeviceProxyInstanceSpec{
-		ID:          s.ID,
-		Enabled:     s.Enabled,
-		ListenAddr:  s.ListenAddr,
-		Port:        s.Port,
-		SelectedTag: s.SelectedTag,
-		SBTags:      s.SBTags,
+		ID:              s.ID,
+		Enabled:         s.Enabled,
+		ListenAddr:      s.ListenAddr,
+		Port:            s.Port,
+		SelectedTag:     s.SelectedTag,
+		SBTags:          s.SBTags,
+		CascadeDegraded: s.CascadeDegraded,
 	}
 	if s.Auth.Enabled {
 		out.Auth = singbox.DeviceProxyAuth{

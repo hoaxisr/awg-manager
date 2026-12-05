@@ -107,6 +107,12 @@ type Subscription struct {
 	URLTest          *URLTestConfig         `json:"urlTest,omitempty"` // populated when Mode == ModeURLTest
 	// BindInterface — kernel iface for dialing all member outbounds (modem/WAN/Wi‑Fi).
 	BindInterface string `json:"bindInterface,omitempty"`
+	// Detour — upstream outbound tag inside sing-box (AWG / tunnel / another subscription).
+	// Mutually exclusive with BindInterface.
+	Detour string `json:"detour,omitempty"`
+	// FetchViaEgress — скачивать URL подписки при обновлении через выбранный
+	// исходящий интерфейс или каскадный туннель вместо маршрута по умолчанию.
+	FetchViaEgress bool `json:"fetchViaEgress,omitempty"`
 	// UplinkBinding is a strict AWGM-managed egress snapshot. Every refresh
 	// materializes new members with the same WAN and bound endpoint DNS.
 	UplinkBinding *uplink.Binding `json:"uplinkBinding,omitempty"`
@@ -171,37 +177,41 @@ type Header struct {
 // CreateInput is the input to Service.Create. Exactly one of URL, Inline
 // or Path must be set; setting several or none is rejected.
 type CreateInput struct {
-	Label         string
-	URL           string
-	Inline        string
-	Path          string
-	Headers       []Header
-	RefreshHours  int
-	Enabled       bool
-	Mode          SubscriptionMode // "" = ModeSelector
-	URLTest       *URLTestConfig   // ignored when Mode != ModeURLTest; defaults applied otherwise
-	ExcludedKeys  []string         // суффиксы тегов из превью (suffixOf, узкий или расширенный) для исключения на первичном refresh
-	FilterInclude string           // regex-фильтр «включать только» (валидируется в Service.Create)
-	FilterExclude string           // regex-фильтр «исключать» (валидируется в Service.Create)
-	BindInterface string           // egress kernel iface for all members; "" = default route
-	MLKEMOff      bool             // выключить X25519MLKEM768 у Reality-членов
+	Label          string
+	URL            string
+	Inline         string
+	Path           string
+	Headers        []Header
+	RefreshHours   int
+	Enabled        bool
+	Mode           SubscriptionMode // "" = ModeSelector
+	URLTest        *URLTestConfig   // ignored when Mode != ModeURLTest; defaults applied otherwise
+	ExcludedKeys   []string         // суффиксы тегов из превью (suffixOf, узкий или расширенный) для исключения на первичном refresh
+	FilterInclude  string           // regex-фильтр «включать только» (валидируется в Service.Create)
+	FilterExclude  string           // regex-фильтр «исключать» (валидируется в Service.Create)
+	BindInterface  string           // egress kernel iface for all members; "" = default route
+	Detour         string           // egress outbound tag inside sing-box; mutually exclusive with BindInterface
+	FetchViaEgress bool             // скачивать URL подписки через выбранный BindInterface / Detour
+	MLKEMOff       bool             // выключить X25519MLKEM768 у Reality-членов
 }
 
 // UpdatePatch is partial update; nil pointers mean "leave as-is".
 type UpdatePatch struct {
-	UplinkBinding **uplink.Binding // nil leaves unchanged; pointer to nil clears
-	ExpectedBind  *string          // compare under the per-subscription mutation lock
-	Label         *string
-	URL           *string
-	Headers       *[]Header
-	RefreshHours  *int
-	Enabled       *bool
-	Mode          *SubscriptionMode
-	URLTest       *URLTestConfig // overwrites stored URLTest when non-nil
-	FilterInclude *string        // regex-фильтр «включать только»; "" = снять фильтр
-	FilterExclude *string        // regex-фильтр «исключать»; "" = снять фильтр
-	BindInterface *string        // egress kernel iface; "" clears bind
-	MLKEMOff      *bool          // выключить X25519MLKEM768 у Reality-членов
+	UplinkBinding  **uplink.Binding // nil leaves unchanged; pointer to nil clears
+	ExpectedBind   *string          // compare under the per-subscription mutation lock
+	Label          *string
+	URL            *string
+	Headers        *[]Header
+	RefreshHours   *int
+	Enabled        *bool
+	Mode           *SubscriptionMode
+	URLTest        *URLTestConfig // overwrites stored URLTest when non-nil
+	FilterInclude  *string        // regex-фильтр «включать только»; "" = снять фильтр
+	FilterExclude  *string        // regex-фильтр «исключать»; "" = снять фильтр
+	BindInterface  *string        // egress kernel iface; "" clears bind
+	Detour         *string        // egress outbound tag; "" clears detour
+	FetchViaEgress *bool          // скачивать URL подписки через выбранный выход
+	MLKEMOff       *bool          // выключить X25519MLKEM768 у Reality-членов
 }
 
 // RefreshResult is the outcome of a single refresh cycle.

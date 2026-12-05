@@ -219,10 +219,12 @@ type TunnelLockResponse struct {
 // TunnelReferencedDetails describes where a tunnel is still referenced
 // when deletion is refused (HTTP 409).
 type TunnelReferencedDetails struct {
-	TunnelID    string   `json:"tunnelId" example:"tun-a"`
-	DeviceProxy bool     `json:"deviceProxy" example:"false"`
-	RouterRules []int    `json:"routerRules"`
-	RouterOther []string `json:"routerOther"`
+	TunnelID       string   `json:"tunnelId" example:"tun-a"`
+	DeviceProxy    bool     `json:"deviceProxy" example:"false"`
+	RouterRules    []int    `json:"routerRules"`
+	RouterOther    []string `json:"routerOther"`
+	Subscriptions  []string `json:"subscriptions,omitempty"`
+	SingboxTunnels []string `json:"singboxTunnels,omitempty"`
 }
 
 // TunnelReferencedResponse is the HTTP 409 body for POST /tunnels/delete

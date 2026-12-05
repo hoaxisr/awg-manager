@@ -260,6 +260,8 @@ func (s *Store) Create(in CreateInput) (*Subscription, error) {
 		FilterInclude:    in.FilterInclude,
 		FilterExclude:    in.FilterExclude,
 		BindInterface:    strings.TrimSpace(in.BindInterface),
+		Detour:           strings.TrimSpace(in.Detour),
+		FetchViaEgress:   in.FetchViaEgress && (strings.TrimSpace(in.BindInterface) != "" || strings.TrimSpace(in.Detour) != ""),
 		MLKEMOff:         in.MLKEMOff,
 		SelectorTag:      "sub-" + short,
 		InboundTag:       "sub-" + short + "-in",
@@ -367,6 +369,12 @@ func (s *Store) Update(id string, patch UpdatePatch) (*Subscription, error) {
 			// whitespace and silently fail the next kernel check
 			// (#709, PR #732 review non-blocker #11).
 			sub.BindInterface = strings.TrimSpace(*patch.BindInterface)
+		}
+		if patch.Detour != nil {
+			sub.Detour = strings.TrimSpace(*patch.Detour)
+		}
+		if patch.FetchViaEgress != nil {
+			sub.FetchViaEgress = *patch.FetchViaEgress
 		}
 		if patch.MLKEMOff != nil {
 			sub.MLKEMOff = *patch.MLKEMOff

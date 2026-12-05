@@ -79,37 +79,47 @@ type SingboxTunnelConnectivity struct {
 
 // SingboxTunnelDTO mirrors frontend SingboxTunnel.
 type SingboxTunnelDTO struct {
-	Tag             string                    `json:"tag" example:"proxy-01"`
-	Protocol        string                    `json:"protocol" example:"vless"`
-	Server          string                    `json:"server" example:"proxy.example.com"`
-	Port            int                       `json:"port" example:"443"`
-	Security        string                    `json:"security" example:"reality"`
-	Transport       string                    `json:"transport" example:"tcp"`
-	ListenPort      int                       `json:"listenPort" example:"7891"`
-	ProxyInterface  string                    `json:"proxyInterface" example:"br0"`
-	SNI             string                    `json:"sni,omitempty" example:"cdn.example.com"`
-	Fingerprint     string                    `json:"fingerprint,omitempty" example:"chrome"`
-	Username        string                    `json:"username,omitempty" example:"user"`
-	KernelInterface string                    `json:"kernelInterface,omitempty" example:"t2s0"`
-	Connectivity    SingboxTunnelConnectivity `json:"connectivity"`
-	Running         bool                      `json:"running" example:"true"`
+	Tag                   string                    `json:"tag" example:"proxy-01"`
+	Protocol              string                    `json:"protocol" example:"vless"`
+	Server                string                    `json:"server" example:"proxy.example.com"`
+	Port                  int                       `json:"port" example:"443"`
+	Security              string                    `json:"security" example:"reality"`
+	Transport             string                    `json:"transport" example:"tcp"`
+	ListenPort            int                       `json:"listenPort" example:"7891"`
+	ProxyInterface        string                    `json:"proxyInterface" example:"br0"`
+	SNI                   string                    `json:"sni,omitempty" example:"cdn.example.com"`
+	Fingerprint           string                    `json:"fingerprint,omitempty" example:"chrome"`
+	Username              string                    `json:"username,omitempty" example:"user"`
+	KernelInterface       string                    `json:"kernelInterface,omitempty" example:"t2s0"`
+	BindInterface         string                    `json:"bindInterface,omitempty" example:"eth3"`
+	Detour                string                    `json:"detour,omitempty" example:"awg-vpn1"`
+	CascadeIface          string                    `json:"cascadeIface,omitempty" example:"nwg7"`
+	CascadeDegraded       bool                      `json:"cascadeDegraded,omitempty"`
+	CascadeDegradedReason string                    `json:"cascadeDegradedReason,omitempty"`
+	Connectivity          SingboxTunnelConnectivity `json:"connectivity"`
+	Running               bool                      `json:"running" example:"true"`
 }
 
 func tunnelInfoToDTO(t singbox.TunnelInfo) SingboxTunnelDTO {
 	return SingboxTunnelDTO{
-		Tag:             t.Tag,
-		Protocol:        t.Protocol,
-		Server:          t.Server,
-		Port:            t.Port,
-		Security:        t.Security,
-		Transport:       t.Transport,
-		ListenPort:      t.ListenPort,
-		ProxyInterface:  t.ProxyInterface,
-		SNI:             t.SNI,
-		Fingerprint:     t.Fingerprint,
-		Username:        t.Username,
-		KernelInterface: t.KernelInterface,
-		Running:         t.Running,
+		Tag:                   t.Tag,
+		Protocol:              t.Protocol,
+		Server:                t.Server,
+		Port:                  t.Port,
+		Security:              t.Security,
+		Transport:             t.Transport,
+		ListenPort:            t.ListenPort,
+		ProxyInterface:        t.ProxyInterface,
+		SNI:                   t.SNI,
+		Fingerprint:           t.Fingerprint,
+		Username:              t.Username,
+		KernelInterface:       t.KernelInterface,
+		BindInterface:         t.BindInterface,
+		Detour:                t.Detour,
+		CascadeIface:          t.CascadeIface,
+		CascadeDegraded:       t.CascadeDegraded,
+		CascadeDegradedReason: t.CascadeDegradedReason,
+		Running:               t.Running,
 	}
 }
 
@@ -148,7 +158,10 @@ type SingboxHandler struct {
 	settingsStore   *storage.SettingsStore
 	deviceProxyRefs tunnelservice.DeviceProxyRefChecker
 	routerRefs      tunnelservice.RouterRefChecker
+	cascadeRefs     tunnelservice.CascadeRefChecker
 	bindValidator   func(ctx context.Context, name string) error
+	egressProvider  func(ctx context.Context, q EgressOptionsQuery) (EgressOptionsData, error)
+	cascadeIface    func(ctx context.Context, detour string) string
 }
 
 // ndmsProxyToggler — узкий интерфейс для чтения текущего значения
@@ -199,6 +212,12 @@ func (h *SingboxHandler) SetBindValidator(validator func(ctx context.Context, na
 	h.bindValidator = validator
 }
 
+// SetCascadeIfaceResolver wires real interface resolution (nwg7, t2s8, ...)
+// for a single tunnel's detour outbound tag.
+func (h *SingboxHandler) SetCascadeIfaceResolver(fn func(ctx context.Context, detour string) string) {
+	h.cascadeIface = fn
+}
+
 // validateOutboundBind rejects an outbound whose bind_interface is not in the
 // router's bindable catalog. No validator wired (tests / minimal bootstrap) —
 // no check, mirroring the router service.
@@ -223,6 +242,12 @@ func (h *SingboxHandler) validateOutboundBind(ctx context.Context, raw json.RawM
 func (h *SingboxHandler) SetOutboundRefCheckers(dp tunnelservice.DeviceProxyRefChecker, r tunnelservice.RouterRefChecker) {
 	h.deviceProxyRefs = dp
 	h.routerRefs = r
+}
+
+// SetCascadeRefChecker подключает проверку каскадных ссылок (detour из подписок
+// и соседних туннелей) перед удалением одиночного туннеля.
+func (h *SingboxHandler) SetCascadeRefChecker(c tunnelservice.CascadeRefChecker) {
+	h.cascadeRefs = c
 }
 
 // ToggleNDMSProxyRequest is the body for POST /singbox/ndms-proxy.
@@ -587,6 +612,9 @@ func (h *SingboxHandler) enrichedTunnels(ctx context.Context) ([]singboxEnriched
 	proxies, _ := h.op.Clash().GetProxies() // best-effort; ignore error
 	for _, t := range list {
 		e := singboxEnrichedTunnel{TunnelInfo: t}
+		if e.Detour != "" && h.cascadeIface != nil {
+			e.CascadeIface = h.cascadeIface(ctx, e.Detour)
+		}
 		if p, ok := proxies[t.Tag]; ok && len(p.History) > 0 {
 			d := p.History[len(p.History)-1].Delay
 			if d > 0 {
@@ -806,7 +834,14 @@ func (h *SingboxHandler) UpdateTunnel(w http.ResponseWriter, r *http.Request) {
 
 	h.log.Info("single-update", tag, "requested via API")
 	if err := h.op.UpdateTunnel(r.Context(), tag, body.Outbound); err != nil {
-		response.InternalError(w, err.Error())
+		switch {
+		case errors.Is(err, singbox.ErrInvalidTunnelEgress), errors.Is(err, singbox.ErrInvalidTunnelTag):
+			response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_EGRESS")
+		case errors.Is(err, singbox.ErrTunnelNotFound):
+			response.ErrorWithStatus(w, http.StatusNotFound, err.Error(), "NOT_FOUND")
+		default:
+			response.InternalError(w, err.Error())
+		}
 		return
 	}
 	h.bus.PublishInvalidated(events.ResourceSingboxTunnels, "tunnel-updated")
@@ -1185,7 +1220,7 @@ func (h *SingboxHandler) DeleteTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log.Info("single-remove", tag, "requested via API")
-	if err := tunnelservice.CheckOutboundTagReferences(tag, tag, h.deviceProxyRefs, h.routerRefs); err != nil {
+	if err := tunnelservice.CheckOutboundTagReferences(tag, tag, h.deviceProxyRefs, h.routerRefs, h.cascadeRefs); err != nil {
 		var refErr tunnelservice.ErrTunnelReferenced
 		if errors.As(err, &refErr) {
 			h.log.Info("single-remove", tag, "Refused: "+refErr.Error())

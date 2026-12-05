@@ -84,6 +84,7 @@ type ServiceImpl struct {
 
 	deviceProxyRefs DeviceProxyRefChecker
 	routerRefs      RouterRefChecker
+	cascadeRefs     CascadeRefChecker
 	uplinkMutation  func(context.Context, string, string) (func(), error)
 }
 
@@ -100,6 +101,7 @@ func (s *ServiceImpl) SetOpkgTunPool(pool *opkgtun.Pool, supported func() bool) 
 
 func (s *ServiceImpl) SetDeviceProxyRefChecker(c DeviceProxyRefChecker) { s.deviceProxyRefs = c }
 func (s *ServiceImpl) SetRouterRefChecker(c RouterRefChecker)           { s.routerRefs = c }
+func (s *ServiceImpl) SetCascadeRefChecker(c CascadeRefChecker)         { s.cascadeRefs = c }
 
 func (s *ServiceImpl) notifyAWGSyncer(ctx context.Context) {
 	if s.awgSyncer == nil {

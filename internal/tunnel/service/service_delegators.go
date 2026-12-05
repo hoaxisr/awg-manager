@@ -77,7 +77,7 @@ func (s *ServiceImpl) Delete(ctx context.Context, tunnelID string) error {
 		return guardErr
 	}
 	defer release()
-	if err := checkTunnelReferences(tunnelID, s.deviceProxyRefs, s.routerRefs); err != nil {
+	if err := checkTunnelReferences(tunnelID, s.deviceProxyRefs, s.routerRefs, s.cascadeRefs); err != nil {
 		return err
 	}
 	if s.orch == nil {

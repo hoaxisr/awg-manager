@@ -12,10 +12,12 @@ import (
 // structured details so the UI can deeplink the user to the
 // referencing config.
 type ErrTunnelReferenced struct {
-	TunnelID    string
-	DeviceProxy bool
-	RouterRules []int
-	RouterOther []string
+	TunnelID       string
+	DeviceProxy    bool
+	RouterRules    []int
+	RouterOther    []string
+	Subscriptions  []string
+	SingboxTunnels []string
 }
 
 func (e ErrTunnelReferenced) Error() string {
@@ -28,6 +30,12 @@ func (e ErrTunnelReferenced) Error() string {
 	}
 	if len(e.RouterOther) > 0 {
 		parts = append(parts, fmt.Sprintf("%d router outbound reference(s)", len(e.RouterOther)))
+	}
+	if len(e.Subscriptions) > 0 {
+		parts = append(parts, fmt.Sprintf("%d subscription(s)", len(e.Subscriptions)))
+	}
+	if len(e.SingboxTunnels) > 0 {
+		parts = append(parts, fmt.Sprintf("%d sing-box tunnel(s)", len(e.SingboxTunnels)))
 	}
 	return "tunnel " + e.TunnelID + " is referenced by: " + strings.Join(parts, ", ")
 }
@@ -45,12 +53,20 @@ type RouterRefChecker interface {
 	OutboundReferenceLocations(tag string) []string
 }
 
+// CascadeRefChecker возвращает ссылки на outbound-тег со стороны подписок
+// (и сводных групп) и одиночных туннелей sing-box, использующих его как detour.
+type CascadeRefChecker interface {
+	SubscriptionsReferencing(tag string) []string
+	TunnelsReferencing(tag string) []string
+}
+
 // CheckOutboundTagReferences returns ErrTunnelReferenced when tag is still
-// referenced by deviceproxy or sing-box router config. displayID is echoed
-// back in the error for UI (may differ from tag, e.g. AWG tunnel id vs awg-{id}).
-func CheckOutboundTagReferences(tag, displayID string, dp DeviceProxyRefChecker, r RouterRefChecker) error {
+// referenced by deviceproxy, sing-box router config, or cascade detour.
+// displayID is echoed back in the error for UI (may differ from tag, e.g.
+// AWG tunnel id vs awg-{id}).
+func CheckOutboundTagReferences(tag, displayID string, dp DeviceProxyRefChecker, r RouterRefChecker, cascade ...CascadeRefChecker) error {
 	refs := ErrTunnelReferenced{TunnelID: displayID}
-	if mergeTagReferences(tag, &refs, dp, r) {
+	if mergeTagReferences(tag, &refs, dp, r, cascade...) {
 		return refs
 	}
 	return nil
@@ -58,14 +74,14 @@ func CheckOutboundTagReferences(tag, displayID string, dp DeviceProxyRefChecker,
 
 // CheckOutboundTagsReferenced aggregates references across multiple outbound
 // tags (e.g. subscription selector + members) into a single refusal error.
-func CheckOutboundTagsReferenced(displayID string, tags []string, dp DeviceProxyRefChecker, r RouterRefChecker) error {
+func CheckOutboundTagsReferenced(displayID string, tags []string, dp DeviceProxyRefChecker, r RouterRefChecker, cascade ...CascadeRefChecker) error {
 	refs := ErrTunnelReferenced{TunnelID: displayID}
 	refused := false
 	for _, tag := range tags {
 		if tag == "" {
 			continue
 		}
-		if mergeTagReferences(tag, &refs, dp, r) {
+		if mergeTagReferences(tag, &refs, dp, r, cascade...) {
 			refused = true
 		}
 	}
@@ -75,7 +91,7 @@ func CheckOutboundTagsReferenced(displayID string, tags []string, dp DeviceProxy
 	return nil
 }
 
-func mergeTagReferences(tag string, refs *ErrTunnelReferenced, dp DeviceProxyRefChecker, r RouterRefChecker) bool {
+func mergeTagReferences(tag string, refs *ErrTunnelReferenced, dp DeviceProxyRefChecker, r RouterRefChecker, cascade ...CascadeRefChecker) bool {
 	refused := false
 	if dp != nil && dp.HasSelectorReference(tag) {
 		refs.DeviceProxy = true
@@ -88,6 +104,19 @@ func mergeTagReferences(tag string, refs *ErrTunnelReferenced, dp DeviceProxyRef
 		}
 		if locs := r.OutboundReferenceLocations(tag); len(locs) > 0 {
 			refs.RouterOther = mergeStringSlices(refs.RouterOther, locs)
+			refused = true
+		}
+	}
+	for _, c := range cascade {
+		if c == nil {
+			continue
+		}
+		if subs := c.SubscriptionsReferencing(tag); len(subs) > 0 {
+			refs.Subscriptions = mergeStringSlices(refs.Subscriptions, subs)
+			refused = true
+		}
+		if tuns := c.TunnelsReferencing(tag); len(tuns) > 0 {
+			refs.SingboxTunnels = mergeStringSlices(refs.SingboxTunnels, tuns)
 			refused = true
 		}
 	}
@@ -122,6 +151,6 @@ func mergeStringSlices(a, b []string) []string {
 
 // checkTunnelReferences returns ErrTunnelReferenced if any checker
 // reports references to the tunnel's awg-{id} tag, nil otherwise.
-func checkTunnelReferences(tunnelID string, dp DeviceProxyRefChecker, r RouterRefChecker) error {
-	return CheckOutboundTagReferences("awg-"+tunnelID, tunnelID, dp, r)
+func checkTunnelReferences(tunnelID string, dp DeviceProxyRefChecker, r RouterRefChecker, cascade ...CascadeRefChecker) error {
+	return CheckOutboundTagReferences("awg-"+tunnelID, tunnelID, dp, r, cascade...)
 }

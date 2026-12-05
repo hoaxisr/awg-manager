@@ -28,6 +28,11 @@ export interface SingboxTunnel {
 	 * means "process up, but outbound not reachable" (bad server, etc).
 	 */
 	running: boolean;
+	bindInterface?: string;
+	detour?: string;
+	cascadeIface?: string;
+	cascadeDegraded?: boolean;
+	cascadeDegradedReason?: string;
 }
 
 export interface SingboxStatus {
@@ -200,6 +205,39 @@ export interface MonitoringSnapshot {
 	tunnels: MonitoringTunnel[];
 	cells: MonitoringCell[];
 	updatedAt: string;
+}
+
+export interface EgressInterfaceOption {
+	name: string;
+	label: string;
+	up: boolean;
+	foreign?: boolean;
+	absent?: boolean;
+}
+
+export interface EgressTargetOption {
+	tag: string;
+	label: string;
+	kind?: string;
+	subtitle?: string;
+	running: boolean;
+	enabled: boolean;
+	disabled?: boolean;
+	disabledReason?: string;
+}
+
+export interface EgressOptionsData {
+	interfaces: EgressInterfaceOption[];
+	awg: EgressTargetOption[];
+	tunnels: EgressTargetOption[];
+	subscriptions: EgressTargetOption[];
+	subscriptionGroups: EgressTargetOption[];
+}
+
+export interface EgressOptionsQuery {
+	exclude?: string;
+	excludeSub?: string;
+	memberSubIds?: string[];
 }
 
 // #endregion

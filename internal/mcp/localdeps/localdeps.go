@@ -273,6 +273,7 @@ type Config struct {
 	// nil checks nothing, as in the handlers.
 	DeviceProxyRefs service.DeviceProxyRefChecker
 	RouterRefs      service.RouterRefChecker
+	CascadeRefs     service.CascadeRefChecker
 	// Clash reads the engine's runtime state. nil, or an engine that does
 	// not answer, makes every RuntimeKnown false.
 	Clash      ClashState

@@ -1040,6 +1040,12 @@ definitions:
     type: object
   api.CreateSubscriptionGroupRequest:
     properties:
+      bindInterface:
+        example: eth3
+        type: string
+      detour:
+        example: awg-vpn1
+        type: string
       directFirst:
         type: boolean
       enabled:
@@ -1072,6 +1078,9 @@ definitions:
       bindInterface:
         example: eth3
         type: string
+      detour:
+        example: awg-vpn1
+        type: string
       enabled:
         example: true
         type: boolean
@@ -1080,6 +1089,8 @@ definitions:
         items:
           type: string
         type: array
+      fetchViaEgress:
+        type: boolean
       filterExclude:
         description: regex «исключать» (по имени сервера)
         example: (?i)(RU|Russia)
@@ -1630,6 +1641,80 @@ definitions:
         type: string
       routeTag:
         example: direct
+        type: string
+    type: object
+  api.EgressInterfaceOptionDTO:
+    properties:
+      absent:
+        example: false
+        type: boolean
+      foreign:
+        example: false
+        type: boolean
+      label:
+        example: ISP2
+        type: string
+      name:
+        example: eth3
+        type: string
+      up:
+        example: true
+        type: boolean
+    type: object
+  api.EgressOptionsData:
+    properties:
+      awg:
+        items:
+          $ref: '#/definitions/api.EgressTargetOptionDTO'
+        type: array
+      interfaces:
+        items:
+          $ref: '#/definitions/api.EgressInterfaceOptionDTO'
+        type: array
+      subscriptionGroups:
+        items:
+          $ref: '#/definitions/api.EgressTargetOptionDTO'
+        type: array
+      subscriptions:
+        items:
+          $ref: '#/definitions/api.EgressTargetOptionDTO'
+        type: array
+      tunnels:
+        items:
+          $ref: '#/definitions/api.EgressTargetOptionDTO'
+        type: array
+    type: object
+  api.EgressOptionsResponse:
+    properties:
+      data:
+        $ref: '#/definitions/api.EgressOptionsData'
+      success:
+        example: true
+        type: boolean
+    type: object
+  api.EgressTargetOptionDTO:
+    properties:
+      disabled:
+        type: boolean
+      disabledReason:
+        type: string
+      enabled:
+        example: true
+        type: boolean
+      kind:
+        example: managed
+        type: string
+      label:
+        example: Amsterdam AWG
+        type: string
+      running:
+        example: true
+        type: boolean
+      subtitle:
+        example: amsterdam.example:51820
+        type: string
+      tag:
+        example: awg-vpn1
         type: string
     type: object
   api.EnabledToggleRequest:
@@ -6106,8 +6191,21 @@ definitions:
     type: object
   api.SingboxTunnelDTO:
     properties:
+      bindInterface:
+        example: eth3
+        type: string
+      cascadeDegraded:
+        type: boolean
+      cascadeDegradedReason:
+        type: string
+      cascadeIface:
+        example: nwg7
+        type: string
       connectivity:
         $ref: '#/definitions/api.SingboxTunnelConnectivity'
+      detour:
+        example: awg-vpn1
+        type: string
       fingerprint:
         example: chrome
         type: string
@@ -6309,6 +6407,16 @@ definitions:
       bindInterface:
         example: eth3
         type: string
+      cascadeDegraded:
+        type: boolean
+      cascadeDegradedReason:
+        type: string
+      cascadeIface:
+        example: nwg7
+        type: string
+      detour:
+        example: awg-vpn1
+        type: string
       enabled:
         example: true
         type: boolean
@@ -6320,6 +6428,8 @@ definitions:
         items:
           type: string
         type: array
+      fetchViaEgress:
+        type: boolean
       filterExclude:
         example: (?i)(RU|Russia)
         type: string
@@ -6410,6 +6520,19 @@ definitions:
     type: object
   api.SubscriptionGroupDTO:
     properties:
+      bindInterface:
+        example: eth3
+        type: string
+      cascadeDegraded:
+        type: boolean
+      cascadeDegradedReason:
+        type: string
+      cascadeIface:
+        example: nwg7
+        type: string
+      detour:
+        example: awg-vpn1
+        type: string
       directFirst:
         type: boolean
       enabled:
@@ -7449,6 +7572,14 @@ definitions:
         items:
           type: integer
         type: array
+      singboxTunnels:
+        items:
+          type: string
+        type: array
+      subscriptions:
+        items:
+          type: string
+        type: array
       tunnelId:
         example: tun-a
         type: string
@@ -7759,6 +7890,12 @@ definitions:
     type: object
   api.UpdateSubscriptionGroupRequest:
     properties:
+      bindInterface:
+        example: eth3
+        type: string
+      detour:
+        example: awg-vpn1
+        type: string
       directFirst:
         type: boolean
       enabled:
@@ -7785,7 +7922,13 @@ definitions:
         description: '"" clears egress bind'
         example: eth3
         type: string
+      detour:
+        description: '"" clears cascade detour'
+        example: awg-vpn1
+        type: string
       enabled:
+        type: boolean
+      fetchViaEgress:
         type: boolean
       filterExclude:
         description: regex «исключать»; "" снимает фильтр
@@ -15119,6 +15262,42 @@ paths:
       summary: Control sing-box process
       tags:
       - singbox
+  /singbox/egress-options:
+    get:
+      description: Returns router bindable interfaces and all selectable cascade detour
+        targets (AWG/WG/AWG3, single sing-box tunnels, subscriptions, aggregate groups),
+        marking targets that would create a routing cycle as disabled.
+      parameters:
+      - description: Outbound tag being edited (excluded / used as cycle root)
+        in: query
+        name: exclude
+        type: string
+      - description: Subscription ID being edited (expands selector + members for
+          cycle detection)
+        in: query
+        name: excludeSub
+        type: string
+      - description: Comma-separated subscription IDs inside an aggregate group being
+          edited
+        in: query
+        name: memberSubIds
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.EgressOptionsResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: List egress options (router interfaces + cascade tunnels/subscriptions)
+      tags:
+      - singbox
   /singbox/fakeip/config/dns/globals:
     get:
       description: Returns the global DNS settings (final, strategy, timeout) for
@@ -18920,6 +19099,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.TunnelReferencedResponse'
         "500":
           description: Internal Server Error
           schema:

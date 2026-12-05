@@ -783,6 +783,8 @@ export interface TunnelReferencedError {
 	// Go marshals empty (nil) slices as null, so these arrive null when empty.
 	routerRules: number[] | null;
 	routerOther: string[] | null;
+	subscriptions?: string[] | null;
+	singboxTunnels?: string[] | null;
 }
 
 // #endregion

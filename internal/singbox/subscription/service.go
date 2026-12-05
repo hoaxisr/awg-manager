@@ -118,6 +118,15 @@ type Service struct {
 	txMu sync.Mutex
 	// bindValidator — optional catalog check for BindInterface (#709).
 	bindValidator BindInterfaceValidator
+	// detourValidator — проверка цели detour и циклов для подписок и групп.
+	detourValidator DetourValidator
+	// outboundAvailable — проверка активности внешнего outbound-тега (15-awg и т.д.).
+	outboundAvailable func(ctx context.Context, tag string) bool
+	// graphChecker — проверка полного графа зависимостей при изменении групп.
+	graphChecker func(overrides []EdgeOverride) error
+	// egressTransport — резолвер транспорта (bind / SOCKS5-прокси) для скачивания
+	// URL подписки через выбранный выход при FetchViaEgress=true.
+	egressTransport EgressTransportResolver
 	// happKeys — RSA-ключи расшифровки happ://crypt… ссылок. Живут рядом с
 	// файлом подписок, состояние принадлежит сервису, не пакету.
 	happKeys *happKeys
@@ -148,6 +157,10 @@ func (s *Service) SetNDMSProxyEnabled(fn func() bool) { s.ndmsProxyEnabled = fn 
 
 // SetBindInterfaceValidator wires router bindable-interface validation.
 func (s *Service) SetBindInterfaceValidator(v BindInterfaceValidator) { s.bindValidator = v }
+
+// SetEgressTransportResolver подключает резолвер транспорта скачивания URL
+// через выбранный исходящий интерфейс или каскадный туннель.
+func (s *Service) SetEgressTransportResolver(r EgressTransportResolver) { s.egressTransport = r }
 
 // SetFileSandbox overrides the roots a file-backed subscription may read
 // from. Production uses the DefaultRoots sandbox wired in NewService.
@@ -439,8 +452,20 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Subscription, er
 		return nil, fmt.Errorf("subscription: %w", err)
 	}
 	in.BindInterface = strings.TrimSpace(in.BindInterface)
+	in.Detour = strings.TrimSpace(in.Detour)
+	if in.BindInterface != "" && in.Detour != "" {
+		return nil, fmt.Errorf("%w: нельзя одновременно указать исходящий интерфейс и каскадный туннель (detour)", ErrInvalidInput)
+	}
 	if err := validateBindInterfaceOptional(ctx, s.bindValidator, in.BindInterface); err != nil {
 		return nil, fmt.Errorf("subscription: %w", err)
+	}
+	if err := validateDetourOptional(ctx, s.detourValidator, nil, in.Detour); err != nil {
+		return nil, fmt.Errorf("subscription: %w", err)
+	}
+	if in.BindInterface == "" && in.Detour == "" {
+		in.FetchViaEgress = false
+	} else if in.FetchViaEgress && strings.HasPrefix(in.Detour, "awg3-") {
+		return nil, fmt.Errorf("%w: загрузка URL подписки через AWG3 не поддерживается", ErrInvalidInput)
 	}
 	// Serialize the whole Create: allocation scans-without-reserve, so two
 	// concurrent Creates must not interleave between allocate and commit
@@ -653,6 +678,8 @@ func (s *Service) refreshLockedOpts(ctx context.Context, id string, forceInlineR
 		var fetchErr error
 		if sub.UplinkBinding != nil {
 			fetched, fetchedCT, fetchErr = FetchWithBinding(ctx, fetchURL, sub.Headers, s.fetchOpts, *sub.UplinkBinding)
+		} else if sub.FetchViaEgress && (sub.BindInterface != "" || sub.Detour != "") {
+			fetched, fetchedCT, fetchErr = s.fetchViaEgress(ctx, sub, fetchURL)
 		} else {
 			fetched, fetchedCT, fetchErr = FetchWithContext(ctx, fetchURL, sub.Headers, s.fetchOpts)
 		}
@@ -972,13 +999,17 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 	for _, t := range s.mutator.DeclaredOutboundTags() {
 		inSlot[t] = true
 	}
+	effectiveDetour, degraded, degradeReason := s.resolveEffectiveDetour(ctx, sub.Detour)
+	if degraded {
+		s.logWarn("subscription-detour-degraded", sub.ID, degradeReason)
+	}
 	for _, n := range diff.New {
 		if skip(n.Tag, n.Out.Label) && !inSlot[n.Tag] {
 			continue // исключённый / отфильтрованный сервер не материализуем
 		}
 		// Пропускаемый, но лежащий в слоте (исключён, на него ссылается другой
 		// слот, F761) — обновляем тело; снимет его, если нужно, чистка сирот.
-		jsonWithTag := materializeMemberOutbound(n.Out.Outbound, n.Tag, sub.BindInterface, sub.MLKEMOff, s.logWarn)
+		jsonWithTag := materializeMemberOutboundWithEgress(n.Out.Outbound, n.Tag, sub.BindInterface, effectiveDetour, degraded, sub.MLKEMOff, s.logWarn)
 		if err := s.mutator.AddOutbound(n.Tag, jsonWithTag); err != nil {
 			return err
 		}
@@ -990,7 +1021,7 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 			// (F761). Тело на следующих обновлениях освежает ветка New выше.
 			continue
 		}
-		jsonWithTag := materializeMemberOutbound(e.Out.Outbound, e.Tag, sub.BindInterface, sub.MLKEMOff, s.logWarn)
+		jsonWithTag := materializeMemberOutboundWithEgress(e.Out.Outbound, e.Tag, sub.BindInterface, effectiveDetour, degraded, sub.MLKEMOff, s.logWarn)
 		if err := s.mutator.UpdateOutbound(e.Tag, jsonWithTag); err != nil {
 			return err
 		}
@@ -1011,7 +1042,7 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 			break
 		}
 	}
-	if err := s.mutator.AddOutbound(sub.SelectorTag, BuildGroupOutbound(*sub, memberTags, defaultTag)); err != nil {
+	if err := s.mutator.AddOutbound(sub.SelectorTag, BuildGroupOutboundWithCascade(*sub, memberTags, defaultTag, degraded)); err != nil {
 		return err
 	}
 	// Сироты — по слоту, как у ручной очистки: все поколения, а не только
@@ -1025,7 +1056,11 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 	// Mixed inbound — add only if not present (first time).
 	if sub.ListenPort != 0 {
 		s.mutator.AddInbound(sub.InboundTag, BuildMixedInbound(sub.InboundTag, sub.ListenPort))
-		s.mutator.AddRouteRule(BuildRouteRule(sub.InboundTag, sub.SelectorTag))
+		if degraded {
+			s.mutator.AddRouteRule(BuildRejectRouteRule(sub.InboundTag))
+		} else {
+			s.mutator.AddRouteRule(BuildRouteRule(sub.InboundTag, sub.SelectorTag))
+		}
 	}
 
 	// Сводные группы пересобираются в этом же батче. Store ещё хранит
@@ -1299,10 +1334,47 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 			return nil, fmt.Errorf("strict uplink binding must match subscription device")
 		}
 	}
-	// An explicit manual bind change relinquishes strict ownership. If a
+	// Взаимоисключаемость bindInterface и detour в одном патче + автоматическая
+	// очистка второго поля при смене режима выхода.
+	if patch.BindInterface != nil && patch.Detour != nil {
+		if strings.TrimSpace(*patch.BindInterface) != "" && strings.TrimSpace(*patch.Detour) != "" {
+			return nil, fmt.Errorf("%w: нельзя одновременно указать исходящий интерфейс и каскадный туннель (detour)", ErrInvalidInput)
+		}
+	}
+	if patch.Detour != nil && strings.TrimSpace(*patch.Detour) != "" && patch.BindInterface == nil {
+		empty := ""
+		patch.BindInterface = &empty
+	}
+	if patch.BindInterface != nil && strings.TrimSpace(*patch.BindInterface) != "" && patch.Detour == nil {
+		empty := ""
+		patch.Detour = &empty
+	}
+	effBind := current.BindInterface
+	if patch.BindInterface != nil {
+		effBind = strings.TrimSpace(*patch.BindInterface)
+	}
+	effDetour := current.Detour
+	if patch.Detour != nil {
+		effDetour = strings.TrimSpace(*patch.Detour)
+	}
+	effFetch := current.FetchViaEgress
+	if patch.FetchViaEgress != nil {
+		effFetch = *patch.FetchViaEgress
+	}
+	if effBind == "" && effDetour == "" {
+		if effFetch {
+			falseVal := false
+			patch.FetchViaEgress = &falseVal
+		}
+	} else if effFetch && strings.HasPrefix(effDetour, "awg3-") {
+		return nil, fmt.Errorf("%w: загрузка URL подписки через AWG3 не поддерживается", ErrInvalidInput)
+	}
+	// An explicit manual bind or detour change relinquishes strict ownership. If a
 	// fallback policy is still enabled, its controller observes the changed
 	// device and reports conflict instead of undoing the user's choice.
-	if current.UplinkBinding != nil && patch.UplinkBinding == nil && patch.BindInterface != nil && strings.TrimSpace(*patch.BindInterface) != current.BindInterface {
+	if current.UplinkBinding != nil && patch.UplinkBinding == nil &&
+		((patch.BindInterface != nil && strings.TrimSpace(*patch.BindInterface) != current.BindInterface) ||
+			(patch.Detour != nil && strings.TrimSpace(*patch.Detour) != "" && strings.TrimSpace(*patch.Detour) != current.Detour)) {
 		var clear *uplink.Binding
 		patch.UplinkBinding = &clear
 	}
@@ -1364,6 +1436,21 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 		}
 	}
 
+	detourChanged := false
+	clearDetour := false
+	if patch.Detour != nil {
+		newDetour := strings.TrimSpace(*patch.Detour)
+		patch.Detour = &newDetour
+		detourChanged = newDetour != current.Detour
+		clearDetour = detourChanged && newDetour == ""
+		if detourChanged && newDetour != "" {
+			sourceTags := append([]string{current.SelectorTag}, current.MemberTags...)
+			if err := validateDetourOptional(ctx, s.detourValidator, sourceTags, newDetour); err != nil {
+				return nil, fmt.Errorf("subscription: %w", err)
+			}
+		}
+	}
+
 	mlkemChanged := patch.MLKEMOff != nil && *patch.MLKEMOff != current.MLKEMOff
 	mlkemRestore := mlkemChanged && !*patch.MLKEMOff
 
@@ -1378,15 +1465,17 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 	// подписки его не было, откат вернёт Mode, а осиротевший urltest-конфиг
 	// останется — в режиме selector он не читается.
 	rollbackPatch := UpdatePatch{
-		UplinkBinding: &current.UplinkBinding,
-		FilterInclude: &current.FilterInclude,
-		FilterExclude: &current.FilterExclude,
-		BindInterface: &current.BindInterface,
-		MLKEMOff:      &current.MLKEMOff,
-		Mode:          &current.Mode,
-		URLTest:       current.URLTest,
-		Enabled:       &current.Enabled,
-		Label:         &current.Label,
+		UplinkBinding:  &current.UplinkBinding,
+		FilterInclude:  &current.FilterInclude,
+		FilterExclude:  &current.FilterExclude,
+		BindInterface:  &current.BindInterface,
+		Detour:         &current.Detour,
+		FetchViaEgress: &current.FetchViaEgress,
+		MLKEMOff:       &current.MLKEMOff,
+		Mode:           &current.Mode,
+		URLTest:        current.URLTest,
+		Enabled:        &current.Enabled,
+		Label:          &current.Label,
 	}
 	// Label ProxyN-подписки — его description на роутере: в store он пишется
 	// только после того, как роутер его принял, иначе store и роутер
@@ -1409,6 +1498,12 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 		return current, fmt.Errorf("subscription: применение настроек: %w", err)
 	}
 
+	if (detourChanged || enabledChanged) && s.graphChecker != nil {
+		if cErr := s.graphChecker(s.DesiredDetourOverrides()); cErr != nil {
+			return rollback(cErr, "graph check")
+		}
+	}
+
 	// Смена фильтра требует полной ре-материализации набора серверов:
 	// URL-подписка — обычный refresh (fetch + diff + rebuild), inline —
 	// принудительный re-parse сохранённого paste-тела (обход short-circuit).
@@ -1423,7 +1518,7 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 		if err != nil {
 			return nil, err
 		}
-	} else if bindChanged || mlkemChanged {
+	} else if bindChanged || detourChanged || mlkemChanged {
 		// Ре-материализация из уже сохранённых членов БЕЗ fetch и re-parse: так
 		// можно переключить uplink, когда текущий интернет лежит (#709), а у
 		// inline не теряются добавленные вручную серверы (F769). Смена mode в
@@ -1444,7 +1539,7 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 			}
 		}
 		if !refreshed {
-			if err := s.rematerializeMembersBind(ctx, sub, modeChanged || sub.UplinkBinding != nil || releaseUplink, mlkemRestore, releaseUplink); err != nil {
+			if err := s.rematerializeMembersBind(ctx, sub, modeChanged || sub.UplinkBinding != nil || releaseUplink, mlkemRestore, releaseUplink, clearDetour); err != nil {
 				return rollback(err, "rematerialize")
 			}
 		}
@@ -1460,7 +1555,7 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 		// description so the rename is visible in the router UI.
 		// Stage + Reload — одна txMu-секция (общий батч адаптера).
 		if err := s.withTx(func() error {
-			if err := s.stageGroupRebuild(sub); err != nil {
+			if err := s.stageGroupRebuild(ctx, sub); err != nil {
 				return err
 			}
 			if err := s.reloadWithGroups(context.Background()); err != nil {
@@ -1501,9 +1596,9 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 	return sub, nil
 }
 
-func (s *Service) rematerializeMembersBind(ctx context.Context, sub *Subscription, rebuildGroup, clearMLKEM, releaseUplink bool) error {
+func (s *Service) rematerializeMembersBind(ctx context.Context, sub *Subscription, rebuildGroup, clearMLKEM, releaseUplink, clearDetour bool) error {
 	return s.withTx(func() error {
-		if err := s.stageMemberRematerialize(sub, rebuildGroup, clearMLKEM, releaseUplink); err != nil {
+		if err := s.stageMemberRematerialize(ctx, sub, rebuildGroup, clearMLKEM, releaseUplink, clearDetour); err != nil {
 			// Откат настроек в Update трогает только store: батч с частично
 			// обновлёнными телами иначе закоммитил бы следующий Reload.
 			s.mutator.Rollback()
@@ -1516,13 +1611,17 @@ func (s *Service) rematerializeMembersBind(ctx context.Context, sub *Subscriptio
 // stageMemberRematerialize переписывает тела из уже сохранённых. Кроме состава
 // обходит и сирот, оставленных в слоте ссылкой другого слота (F761): без
 // fetch их тела обновить больше некому, а у inline refresh не приходит вовсе.
-func (s *Service) stageMemberRematerialize(sub *Subscription, rebuildGroup, clearMLKEM, releaseUplink bool) error {
+func (s *Service) stageMemberRematerialize(ctx context.Context, sub *Subscription, rebuildGroup, clearMLKEM, releaseUplink, clearDetour bool) error {
 	tagSet := make(map[string]bool, len(sub.MemberTags))
 	for _, tag := range sub.MemberTags {
 		tagSet[tag] = true
 	}
 	for _, tag := range slotOrphans(sub, s.mutator.DeclaredOutboundTags(), sub.MemberTags, nil) {
 		tagSet[tag] = true
+	}
+	effectiveDetour, degraded, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+	if degraded {
+		clearDetour = true
 	}
 	for _, ob := range s.mutator.SubscriptionOutbounds() {
 		tag, _ := ob["tag"].(string)
@@ -1539,21 +1638,29 @@ func (s *Service) stageMemberRematerialize(sub *Subscription, rebuildGroup, clea
 		if clearMLKEM {
 			raw = clearRealityMLKEM(raw)
 		}
-		jsonWithTag := materializeMemberOutbound(raw, tag, sub.BindInterface, sub.MLKEMOff, s.logWarn)
+		jsonWithTag := materializeMemberOutboundWithEgress(raw, tag, sub.BindInterface, effectiveDetour, clearDetour, sub.MLKEMOff, s.logWarn)
 		if err := s.mutator.UpdateOutbound(tag, jsonWithTag); err != nil {
 			return err
 		}
 	}
-	if rebuildGroup || sub.UplinkBinding != nil || releaseUplink {
-		return s.stageGroupRebuild(sub)
+	if sub.ListenPort != 0 {
+		if degraded {
+			_ = s.mutator.AddRouteRule(BuildRejectRouteRule(sub.InboundTag))
+		} else {
+			_ = s.mutator.AddRouteRule(BuildRouteRule(sub.InboundTag, sub.SelectorTag))
+		}
+	}
+	if rebuildGroup || sub.Detour != "" || clearDetour || sub.UplinkBinding != nil || releaseUplink {
+		return s.stageGroupRebuild(ctx, sub)
 	}
 	return nil
 }
 
 // stageGroupRebuild пересобирает group outbound подписки в открытом батче
 // (без reload — его делает вызывающий, чтобы SIGHUP был один на операцию).
-func (s *Service) stageGroupRebuild(sub *Subscription) error {
-	if err := s.mutator.AddOutbound(sub.SelectorTag, BuildGroupOutbound(*sub, sub.MemberTags, sub.ActiveMember)); err != nil {
+func (s *Service) stageGroupRebuild(ctx context.Context, sub *Subscription) error {
+	_, degraded, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+	if err := s.mutator.AddOutbound(sub.SelectorTag, BuildGroupOutboundWithCascade(*sub, sub.MemberTags, sub.ActiveMember, degraded)); err != nil {
 		return fmt.Errorf("rebuild group outbound: %w", err)
 	}
 	return nil
@@ -1777,13 +1884,14 @@ func (s *Service) AddManualMember(ctx context.Context, id, shareLink string) (*S
 	newTags = append(newTags, tag)
 	subForBuild := *sub
 	subForBuild.MemberTags = newTags
-	groupBody := BuildGroupOutbound(subForBuild, newTags, sub.ActiveMember)
+	effectiveDetour, degraded, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+	groupBody := BuildGroupOutboundWithCascade(subForBuild, newTags, sub.ActiveMember, degraded)
 
 	// Stage-мутации, запись в store и Reload — одна txMu-секция: общий батч
 	// адаптера не должен коммититься/откатываться параллельной операцией
 	// между нашим staging и нашим Reload.
 	if err := s.withTx(func() error {
-		if err := s.mutator.AddOutbound(tag, materializeMemberOutbound(out.Outbound, tag, sub.BindInterface, sub.MLKEMOff, s.logWarn)); err != nil {
+		if err := s.mutator.AddOutbound(tag, materializeMemberOutboundWithEgress(out.Outbound, tag, sub.BindInterface, effectiveDetour, degraded, sub.MLKEMOff, s.logWarn)); err != nil {
 			s.logWarn("subscription-member-add", id, "failed to add outbound: "+err.Error())
 			return fmt.Errorf("add outbound: %w", err)
 		}
@@ -1905,7 +2013,8 @@ func (s *Service) RemoveMember(ctx context.Context, id, memberTag string) (*Subs
 	if newActive == memberTag {
 		newActive = newTags[0] // SetMembers will mirror this; pre-compute for the rebuild
 	}
-	groupBody := BuildGroupOutbound(*sub, newTags, newActive)
+	_, degraded, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+	groupBody := BuildGroupOutboundWithCascade(*sub, newTags, newActive, degraded)
 
 	// Stage + store + Reload — одна txMu-секция (общий батч адаптера).
 	var updated *Subscription
@@ -1997,11 +2106,13 @@ func (s *Service) ExcludeMembers(ctx context.Context, id string, tags []string) 
 		newActive = keepTags[0]
 	}
 
+	_, degraded, _ := s.resolveEffectiveDetour(ctx, sub.Detour)
+
 	// Stage + store + Reload — одна txMu-секция (общий батч адаптера).
 	var updated *Subscription
 	if err := s.withTx(func() error {
 		// (1) fail-closed: пересобрать селектор на сокращённый набор ПЕРВЫМ.
-		if err := s.mutator.AddOutbound(sub.SelectorTag, BuildGroupOutbound(*sub, keepTags, newActive)); err != nil {
+		if err := s.mutator.AddOutbound(sub.SelectorTag, BuildGroupOutboundWithCascade(*sub, keepTags, newActive, degraded)); err != nil {
 			return fmt.Errorf("rebuild group outbound: %w", err)
 		}
 		// (2) снять outbounds исключённых (идемпотентно) — кроме упомянутых в
@@ -2532,13 +2643,20 @@ func (s *Service) GetMemberOutbound(id, memberTag string) (vlink.ParsedOutbound,
 
 	// detour указывает на тег из слота подписки: отдельный туннель с такой
 	// ссылкой сломал бы общий конфиг при удалении подписки.
+	// Но если detour материализован из настройки самой подписки (sub.Detour
+	// или fail-closed "block"), отдельный туннель её не наследует, как и
+	// bind_interface.
+	obMap = maps.Clone(obMap)
 	if detour := stringOf(obMap["detour"]); detour != "" {
-		return vlink.ParsedOutbound{}, fmt.Errorf("%w: member %q dials through %q and cannot become a standalone tunnel", ErrInvalidInput, memberTag, detour)
+		if sub.Detour != "" && (detour == sub.Detour || detour == "block") {
+			delete(obMap, "detour")
+		} else {
+			return vlink.ParsedOutbound{}, fmt.Errorf("%w: member %q dials through %q and cannot become a standalone tunnel", ErrInvalidInput, memberTag, detour)
+		}
 	}
 	// bind_interface в слоте — настройка подписки, а не сервера
 	// (materializeMemberOutbound); туннель её не наследует. Копия: карта из
 	// слота общая с мутатором.
-	obMap = maps.Clone(obMap)
 	delete(obMap, "bind_interface")
 
 	raw, err := json.Marshal(obMap)

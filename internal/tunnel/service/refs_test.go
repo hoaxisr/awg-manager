@@ -208,3 +208,29 @@ func TestDelete_Refused_RouterOther(t *testing.T) {
 		t.Errorf("expected 1 RouterOther ref, got %v", refErr.RouterOther)
 	}
 }
+
+type fakeCascadeRefs struct {
+	subs    map[string][]string
+	tunnels map[string][]string
+}
+
+func (f fakeCascadeRefs) SubscriptionsReferencing(tag string) []string { return f.subs[tag] }
+func (f fakeCascadeRefs) TunnelsReferencing(tag string) []string       { return f.tunnels[tag] }
+
+func TestCheckOutboundTagReferences_CascadeRefs(t *testing.T) {
+	c := fakeCascadeRefs{
+		subs:    map[string][]string{"awg-vpn1": {`подписка "MySub" (sub-1)`}},
+		tunnels: map[string][]string{"awg-vpn1": {"vless-fr"}},
+	}
+	err := CheckOutboundTagReferences("awg-vpn1", "vpn1", nil, nil, c)
+	if err == nil {
+		t.Fatal("expected ErrTunnelReferenced, got nil")
+	}
+	refErr, ok := err.(ErrTunnelReferenced)
+	if !ok {
+		t.Fatalf("expected ErrTunnelReferenced, got %T", err)
+	}
+	if len(refErr.Subscriptions) != 1 || len(refErr.SingboxTunnels) != 1 {
+		t.Fatalf("unexpected cascade refs: %+v", refErr)
+	}
+}

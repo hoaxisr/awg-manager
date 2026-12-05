@@ -21,7 +21,7 @@
 		Zap
 	} from 'lucide-svelte';
 	import { Button, Dropdown } from '$lib/components/ui';
-	import { BindInterfacePicker, OutboundJsonEditor } from '$lib/components/singbox';
+	import { EgressPicker, OutboundJsonEditor } from '$lib/components/singbox';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { notifications } from '$lib/stores/notifications';
 
@@ -167,15 +167,28 @@
 		return parts.length > 0 ? parts : undefined;
 	}
 
-	function setBindInterface(value: string): void {
+	function applyEgress(bindIface: string, detourTag: string): void {
 		if (!outbound) return;
-		if (!value.trim()) {
-			const { bind_interface: _removed, ...rest } = outbound;
-			outbound = rest;
-			return;
+		const next: JsonRecord = { ...outbound };
+		const b = bindIface.trim();
+		const d = detourTag.trim();
+		if (b) {
+			next.bind_interface = b;
+			delete next.detour;
+		} else if (d) {
+			next.detour = d;
+			delete next.bind_interface;
+			delete next.inet4_bind_address;
+			delete next.inet6_bind_address;
+			delete next.routing_mark;
+		} else {
+			delete next.bind_interface;
+			delete next.detour;
 		}
-		setField(['bind_interface'], value.trim());
+		outbound = next;
 	}
+
+	const currentTunnelInfo = $derived(($singboxTunnels.data ?? []).find((t) => t.tag === tag));
 
 	function applyRawOutbound(next: JsonRecord): void {
 		if (!outbound) return;
@@ -777,12 +790,19 @@
 
 			<section class="card tunnel-section egress-section">
 				<SettingsSectionLabel label={m.singbox_bind_label()} icon={Waypoints} tone="slate" header />
-				<BindInterfacePicker
+				<EgressPicker
 					label=""
-					value={getFieldString(['bind_interface'])}
-					onchange={setBindInterface}
+					bindInterface={getFieldString(['bind_interface'])}
+					detour={getFieldString(['detour'])}
+					excludeTag={tag}
+					onchange={(next) => applyEgress(next.bindInterface, next.detour)}
 					hint={m.singbox_edit_egress_hint()}
 				/>
+				{#if currentTunnelInfo?.cascadeDegraded && getFieldString(['detour']) === (currentTunnelInfo.detour ?? '') && currentTunnelInfo.detour}
+					<div class="degraded-banner">
+						{currentTunnelInfo.cascadeDegradedReason || m.singbox_cascade_degraded_default({ target: currentTunnelInfo.cascadeIface || currentTunnelInfo.detour })}
+					</div>
+				{/if}
 			</section>
 
 			{/if}
@@ -895,6 +915,17 @@
 		color: var(--error);
 		font-size: 13px;
 		margin-bottom: 1rem;
+	}
+
+	.degraded-banner {
+		margin-top: 8px;
+		padding: 8px 10px;
+		border-radius: 6px;
+		border: 1px solid rgba(245, 158, 11, 0.35);
+		background: rgba(245, 158, 11, 0.1);
+		color: var(--color-warning, #f59e0b);
+		font-size: 12px;
+		line-height: 1.4;
 	}
 
 	.form-actions {

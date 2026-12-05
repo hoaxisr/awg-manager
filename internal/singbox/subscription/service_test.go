@@ -48,19 +48,20 @@ type fakeMutator struct {
 	proxyIndex       int
 	ensuredProxies   []ensuredProxyCall
 	removedProxies   []int
-	selectedSelector []string          // "selectorTag→memberTag" pairs recorded by SelectClashProxy
-	persistedDefault []string          // "selectorTag→memberTag" pairs recorded by PersistSelectorDefault
-	clashActiveByTag map[string]string // selectorTag → live active member
-	declaredTags     []string          // DeclaredOutboundTags result; nil = no-op (no pruning)
-	bodies           map[string][]byte // tag → последний JSON из AddOutbound/UpdateOutbound
-	reloads          int               // сколько раз вызывался Reload (батч-коммит)
-	rollbacks        int               // сколько раз вызывался Rollback (сброс батча)
-	reloadErr        error             // если задан, Reload возвращает эту ошибку
-	updateErr        error             // если задан, UpdateOutbound возвращает эту ошибку
-	createNotOurs    bool              // CreateProxy: индекс занят чужим (ours=false)
-	createErr        error             // CreateProxy возвращает эту ошибку
-	ensureErrs       map[int]error     // EnsureProxy по индексу возвращает эту ошибку
-	slot             map[string]bool   // не nil — живой слот: Add/Update/Remove отражаются в DeclaredOutboundTags
+	selectedSelector []string                  // "selectorTag→memberTag" pairs recorded by SelectClashProxy
+	persistedDefault []string                  // "selectorTag→memberTag" pairs recorded by PersistSelectorDefault
+	clashActiveByTag map[string]string         // selectorTag → live active member
+	declaredTags     []string                  // DeclaredOutboundTags result; nil = no-op (no pruning)
+	bodies           map[string][]byte         // tag → последний JSON из AddOutbound/UpdateOutbound
+	routeRulesByIn   map[string]map[string]any // inbound → последнее правило
+	reloads          int                       // сколько раз вызывался Reload (батч-коммит)
+	rollbacks        int                       // сколько раз вызывался Rollback (сброс батча)
+	reloadErr        error                     // если задан, Reload возвращает эту ошибку
+	updateErr        error                     // если задан, UpdateOutbound возвращает эту ошибку
+	createNotOurs    bool                      // CreateProxy: индекс занят чужим (ours=false)
+	createErr        error                     // CreateProxy возвращает эту ошибку
+	ensureErrs       map[int]error             // EnsureProxy по индексу возвращает эту ошибку
+	slot             map[string]bool           // не nil — живой слот: Add/Update/Remove отражаются в DeclaredOutboundTags
 }
 
 func (m *fakeMutator) reset() {
@@ -174,6 +175,7 @@ func (f *fakeMutator) UpdateOutbound(tag string, jsonBody []byte) error {
 func (f *fakeMutator) RemoveOutbound(tag string) error {
 	f.removedOutbounds = append(f.removedOutbounds, tag)
 	delete(f.slot, tag)
+	delete(f.bodies, tag)
 	return nil
 }
 func (f *fakeMutator) ReferencedAmong([]string) (map[string]bool, error) { return nil, nil }
@@ -188,11 +190,36 @@ func (f *fakeMutator) RemoveInbound(tag string) error {
 }
 func (f *fakeMutator) AddRouteRule(jsonBody []byte) error {
 	f.addedRules++
+	if f.routeRulesByIn == nil {
+		f.routeRulesByIn = map[string]map[string]any{}
+	}
+	var rule map[string]any
+	if json.Unmarshal(jsonBody, &rule) == nil {
+		if in, ok := rule["inbound"].(string); ok && in != "" {
+			f.routeRulesByIn[in] = rule
+		}
+	}
 	return nil
 }
 func (f *fakeMutator) RemoveRouteRule(inboundTag, outboundTag string) error {
 	f.removedRules++
+	if r, ok := f.routeRulesByIn[inboundTag]; ok {
+		if ob, _ := r["outbound"].(string); ob == outboundTag || r["action"] == "reject" {
+			delete(f.routeRulesByIn, inboundTag)
+		}
+	}
 	return nil
+}
+func (f *fakeMutator) SubscriptionRouteRules() []map[string]any {
+	out := make([]map[string]any, 0, len(f.routeRulesByIn))
+	for _, r := range f.routeRulesByIn {
+		cp := make(map[string]any, len(r))
+		for k, v := range r {
+			cp[k] = v
+		}
+		out = append(out, cp)
+	}
+	return out
 }
 func (f *fakeMutator) EnsureProxy(_ context.Context, idx, port int, description, ownedDesc string) error {
 	f.ensuredProxies = append(f.ensuredProxies, ensuredProxyCall{idx: idx, port: port, description: description, ownedDesc: ownedDesc})

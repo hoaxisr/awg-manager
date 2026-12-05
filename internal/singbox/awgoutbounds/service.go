@@ -39,6 +39,14 @@ func NewService(d Deps) *ServiceImpl {
 // Compile-time guarantee that ServiceImpl satisfies Service.
 var _ Service = (*ServiceImpl)(nil)
 
+// SetOnAfterSync регистрирует пост-обработчик (например, каскадную
+// реконсиляцию detour) после обновления 15-awg.json.
+func (s *ServiceImpl) SetOnAfterSync(fn func(context.Context) error) {
+	s.mu.Lock()
+	s.onAfterSync = fn
+	s.mu.Unlock()
+}
+
 // SyncAWGOutbounds writes 15-awg.json and triggers a sing-box reload.
 //
 // When the orchestrator is wired, writeFile pushes through SlotAwg,
@@ -46,11 +54,20 @@ var _ Service = (*ServiceImpl)(nil)
 // Singbox.Reload here would just produce a redundant SIGHUP, so we
 // skip it.
 func (s *ServiceImpl) SyncAWGOutbounds(ctx context.Context) error {
+	if s.deps.Orch != nil {
+		defer s.deps.Orch.HoldReloads()()
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	written, err := s.writeFile(ctx)
+	afterSync := s.onAfterSync
+	s.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if afterSync != nil {
+		if rErr := afterSync(ctx); rErr != nil {
+			s.logWarn("cascade-reconcile", "after-sync", rErr.Error())
+		}
 	}
 	// Skip the reload when nothing changed — the orchestrator path debounces
 	// internally, but the legacy direct-Reload path would otherwise SIGHUP

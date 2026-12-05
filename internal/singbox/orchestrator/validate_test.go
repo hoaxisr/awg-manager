@@ -330,11 +330,18 @@ func TestValidateBuiltinOutboundsAccepted(t *testing.T) {
 	if err := o.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}
-	writeSlot(t, dir, "20-router.json", `{"route":{"rules":[{"outbound":"direct"},{"outbound":"block"},{"outbound":"dns"}]}}`)
+	writeSlot(t, dir, "20-router.json", `{"route":{"rules":[{"outbound":"direct"},{"action":"reject"},{"outbound":"dns"}]}}`)
 	o.enabled[SlotRouter] = true
 	res := o.Validate()
 	if !res.Ok() {
 		t.Errorf("builtins should be accepted: %s", res.Error())
+	}
+
+	// Outbound "block" удалён в sing-box 1.13+/1.14+: ссылка на него должна отвергаться.
+	writeSlot(t, dir, "20-router.json", `{"route":{"rules":[{"outbound":"block"}]}}`)
+	resBlock := o.Validate()
+	if resBlock.Ok() || !strings.Contains(resBlock.Error(), "unknown-outbound") {
+		t.Errorf("outbound \"block\" must be rejected as unknown-outbound, got: %v", resBlock.Error())
 	}
 }
 

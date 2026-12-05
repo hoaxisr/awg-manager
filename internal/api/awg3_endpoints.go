@@ -99,12 +99,13 @@ type OutboundTagLister interface {
 
 // Awg3Handler serves CRUD for imported AWG3 (sing-box awg endpoint) tunnels.
 type Awg3Handler struct {
-	store     *awg3endpoint.Store
-	svc       awg3Service
-	rules     RuleLister
-	outbounds OutboundTagLister // optional; nil = skip the early tag-collision check
-	bus       *events.Bus
-	log       *logging.ScopedLogger
+	store       *awg3endpoint.Store
+	svc         awg3Service
+	rules       RuleLister
+	outbounds   OutboundTagLister // optional; nil = skip the early tag-collision check
+	cascadeRefs func(tag string) bool
+	bus         *events.Bus
+	log         *logging.ScopedLogger
 }
 
 // NewAwg3Handler builds the handler. svc is *awg3endpoint.Service in production
@@ -365,12 +366,21 @@ func (h *Awg3Handler) takenTags(ctx context.Context) map[string]bool {
 	return taken
 }
 
+// SetCascadeRefChecker подключает проверку использования AWG3-тега в detour
+// подписок и одиночных туннелей.
+func (h *Awg3Handler) SetCascadeRefChecker(fn func(tag string) bool) {
+	h.cascadeRefs = fn
+}
+
 // tagReferenced reports whether any ordinary routing rule routes to tag, ИЛИ
 // тег упомянут в другом месте конфига (композит, route.final, dns detour,
 // download_detour, fakeip) — их видит OutboundRefLister. A ListRules failure is
 // surfaced as an error (not a false 409) so a transient router fault stays
 // debuggable.
 func (h *Awg3Handler) tagReferenced(ctx context.Context, tag string) (bool, error) {
+	if h.cascadeRefs != nil && h.cascadeRefs(tag) {
+		return true, nil
+	}
 	if h.rules == nil {
 		return false, nil
 	}

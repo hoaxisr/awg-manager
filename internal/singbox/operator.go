@@ -392,6 +392,9 @@ type Operator struct {
 	targetRenameCoordinator func(context.Context, string, string, func() error) error
 	targetRenameMu          sync.Mutex
 	managedUplinkConfig     func(context.Context, map[string]any) (map[string]any, error)
+	cascadeValidator        func(context.Context, string, string) error
+	cascadeAvailability     func(context.Context, string) bool
+	cascadeStore            *cascadeStore
 }
 
 type outboundReferenceRenamer interface {
@@ -740,5 +743,6 @@ func (o *Operator) Cleanup(ctx context.Context) error {
 	if err := os.RemoveAll(o.dir); err != nil {
 		o.log.Warn("cleanup: remove managed dir", "path", o.dir, "err", err)
 	}
+	_ = o.ResetCascadeStore()
 	return nil
 }

@@ -45,6 +45,10 @@ func (e *MissingBuildTagError) Error() string {
 // ErrInvalidTunnelTag is returned when a requested tunnel tag cannot be used.
 var ErrInvalidTunnelTag = errors.New("invalid tunnel tag")
 
+// ErrInvalidTunnelEgress is returned when tunnel egress settings (bind_interface / detour)
+// violate mutual exclusion, reference a disallowed target, or form a cascade cycle.
+var ErrInvalidTunnelEgress = errors.New("invalid tunnel egress")
+
 // ErrSingboxNotRunning is returned by operations that require a live
 // sing-box process when the daemon is down. Callers that want
 // best-effort semantics (e.g. deviceproxy runtime switch persists to

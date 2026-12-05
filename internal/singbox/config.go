@@ -231,6 +231,8 @@ func (c *Config) Tunnels() []TunnelInfo {
 			SNI:             detectSNI(ob),
 			Fingerprint:     detectFingerprint(ob),
 			Username:        strOr(ob["username"], ""),
+			BindInterface:   strOr(ob["bind_interface"], ""),
+			Detour:          strOr(ob["detour"], ""),
 		}
 		out = append(out, info)
 	}
@@ -341,6 +343,9 @@ func (c *Config) RemoveTunnel(tag string) error {
 		if ob, _ := r["outbound"].(string); ob == tag {
 			continue
 		}
+		if ruleMatchesInbound(r, inTag) {
+			continue
+		}
 		newRules = append(newRules, v)
 	}
 	c.setRouteRules(newRules)
@@ -428,6 +433,9 @@ func (c *Config) RenameTunnel(oldTag, newTag string) error {
 		}
 		if t, _ := ob["tag"].(string); t == oldTag {
 			ob["tag"] = newTag
+		}
+		if d, _ := ob["detour"].(string); d == oldTag {
+			ob["detour"] = newTag
 		}
 	}
 
@@ -754,27 +762,68 @@ func OutboundSupportedByFeatures(features []string, outboundType string) bool {
 // are NOT created here — they live in 15-awg.json owned by the
 // awgoutbounds package. Spec only references their tags.
 type DeviceProxySpec struct {
-	Enabled     bool
-	ListenAddr  string // already resolved to an IP literal
-	Port        int
-	Auth        DeviceProxyAuth
-	SelectedTag string   // member tag that becomes selector.default
-	AWGTags     []string // canonical tags from awgoutbounds (e.g. "awg-foo", "awg-sys-Wireguard0")
-	SBTags      []string // sing-box tunnel tags (user outbounds)
+	Enabled         bool
+	ListenAddr      string // already resolved to an IP literal
+	Port            int
+	Auth            DeviceProxyAuth
+	SelectedTag     string   // member tag that becomes selector.default
+	AWGTags         []string // canonical tags from awgoutbounds (e.g. "awg-foo", "awg-sys-Wireguard0")
+	SBTags          []string // sing-box tunnel tags (user outbounds)
+	CascadeDegraded bool
+}
+
+func ruleMatchesInbound(r map[string]any, inboundTag string) bool {
+	if inboundTag == "" || r == nil {
+		return false
+	}
+	switch v := r["inbound"].(type) {
+	case string:
+		return v == inboundTag
+	case []any:
+		for _, item := range v {
+			if s, _ := item.(string); s == inboundTag {
+				return true
+			}
+		}
+	case []string:
+		for _, s := range v {
+			if s == inboundTag {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// IsTunnelCascadeRejected проверяет, переведено ли правило локального
+// inbound'а туннеля tag ("<tag>-in") в режим action: "reject".
+func (c *Config) IsTunnelCascadeRejected(tag string) bool {
+	inTag := tag + "-in"
+	for _, v := range c.routeRules() {
+		r, ok := v.(map[string]any)
+		if !ok || !ruleMatchesInbound(r, inTag) {
+			continue
+		}
+		if act, _ := r["action"].(string); act == "reject" {
+			return true
+		}
+	}
+	return false
 }
 
 // DeviceProxyInstanceSpec describes one user-facing proxy instance.
 // ID controls generated inbound/selector tags. ID "default" keeps the
 // legacy tags device-proxy-in / device-proxy-selector for compatibility.
 type DeviceProxyInstanceSpec struct {
-	ID          string
-	Enabled     bool
-	ListenAddr  string
-	Port        int
-	Auth        DeviceProxyAuth
-	SelectedTag string
-	AWGTags     []string
-	SBTags      []string
+	ID              string
+	Enabled         bool
+	ListenAddr      string
+	Port            int
+	Auth            DeviceProxyAuth
+	SelectedTag     string
+	AWGTags         []string
+	SBTags          []string
+	CascadeDegraded bool
 }
 
 type DeviceProxyAuth struct {
@@ -926,7 +975,7 @@ func (c *Config) EnsureDeviceProxyInstance(spec DeviceProxyInstanceSpec) error {
 		"domain_resolver":    lanDNSTag,
 	})
 
-	c.ensureDeviceProxyInstanceRouteRule(inboundTag, selectorTag, lanTag)
+	c.ensureDeviceProxyInstanceRouteRule(inboundTag, selectorTag, lanTag, spec.CascadeDegraded)
 	return nil
 }
 
@@ -1176,7 +1225,7 @@ func (c *Config) pruneAWGOutbounds(keep map[string]string) {
 	c.setOutbounds(out)
 }
 
-func (c *Config) ensureDeviceProxyInstanceRouteRule(inboundTag, selectorTag, lanTag string) {
+func (c *Config) ensureDeviceProxyInstanceRouteRule(inboundTag, selectorTag, lanTag string, cascadeDegraded bool) {
 	// LAN-адреса — мимо туннеля. Слот грузится раньше правил маршрутизатора
 	// (F701), и его системное ip_is_private → direct до этого входа не доходит.
 	privateDirect := map[string]any{
@@ -1206,6 +1255,12 @@ func (c *Config) ensureDeviceProxyInstanceRouteRule(inboundTag, selectorTag, lan
 	rule := map[string]any{
 		"inbound":  inboundTag,
 		"outbound": selectorTag,
+	}
+	if cascadeDegraded {
+		rule = map[string]any{
+			"inbound": inboundTag,
+			"action":  "reject",
+		}
 	}
 	rules := c.routeRules()
 	filtered := make([]any, 0, len(rules))

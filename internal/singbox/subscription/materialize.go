@@ -85,6 +85,13 @@ func BuildFallback(selectorTag string, memberTags []string, cfg URLTestConfig) j
 // the subscription's effective mode. Centralised so service.go has a
 // single call site for both refresh- and select-time materialisation.
 func BuildGroupOutbound(sub Subscription, memberTags []string, defaultTag string) json.RawMessage {
+	return BuildGroupOutboundWithCascade(sub, memberTags, defaultTag, false)
+}
+
+// BuildGroupOutboundWithCascade собирает selector/urltest/fallback для подписки,
+// но при деградации каскада принудительно материализует пассивный selector,
+// чтобы urltest/fallback не слали фоновые пробы в интернет мимо упавшего AWG.
+func BuildGroupOutboundWithCascade(sub Subscription, memberTags []string, defaultTag string, cascadeDegraded bool) json.RawMessage {
 	if defaultTag == "" && sub.ActiveMember != "" {
 		defaultTag = sub.ActiveMember
 	}
@@ -100,6 +107,9 @@ func BuildGroupOutbound(sub Subscription, memberTags []string, defaultTag string
 	if !found {
 		defaultTag = ""
 	}
+	if cascadeDegraded {
+		return BuildSelector(sub.SelectorTag, memberTags, defaultTag)
+	}
 	switch sub.EffectiveMode() {
 	case ModeURLTest:
 		return BuildURLTest(sub.SelectorTag, memberTags, sub.EffectiveURLTest())
@@ -113,6 +123,15 @@ func BuildGroupOutbound(sub Subscription, memberTags []string, defaultTag string
 // BuildAggregateGroupOutbound — аналог BuildGroupOutbound для сводных групп
 // (#372): диспатчит selector/urltest/fallback по EffectiveMode группы.
 func BuildAggregateGroupOutbound(g AggregateGroup, memberTags []string) json.RawMessage {
+	return BuildAggregateGroupOutboundWithCascade(g, memberTags, false)
+}
+
+// BuildAggregateGroupOutboundWithCascade при деградации каскада группы
+// материализует её пассивным selector без urltest/fallback и без direct.
+func BuildAggregateGroupOutboundWithCascade(g AggregateGroup, memberTags []string, cascadeDegraded bool) json.RawMessage {
+	if cascadeDegraded {
+		return BuildSelector(g.Tag, memberTags, "")
+	}
 	switch g.EffectiveMode() {
 	case ModeURLTest:
 		return BuildURLTest(g.Tag, memberTags, g.EffectiveURLTest())
@@ -145,6 +164,17 @@ func BuildRouteRule(inboundTag, selectorTag string) json.RawMessage {
 	out := map[string]any{
 		"inbound":  inboundTag,
 		"outbound": selectorTag,
+	}
+	raw, _ := json.Marshal(out)
+	return raw
+}
+
+// BuildRejectRouteRule возвращает правило маршрутизации sing-box 1.14+ с
+// action: "reject" для fail-closed изоляции деградированного каскада.
+func BuildRejectRouteRule(inboundTag string) json.RawMessage {
+	out := map[string]any{
+		"inbound": inboundTag,
+		"action":  "reject",
 	}
 	raw, _ := json.Marshal(out)
 	return raw
