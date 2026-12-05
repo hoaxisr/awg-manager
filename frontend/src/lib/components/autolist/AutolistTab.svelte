@@ -77,10 +77,10 @@
 	let view = $state<'candidates' | 'added' | 'history'>('candidates');
 
 	// ── Списки вкладок: POST /list страницами по 128 ─────────────────────
-	// /status больше не несёт candidates/history: каждая вкладка догружает
-	// свой список сам — первая страница при входе, дальше кнопкой «Показать
-	// ещё». Поиск выполняет бэкенд (параметр q с debounce), cursor сбрасывается
-	// при смене q/вкладки/refresh/мутаций/очистке истории.
+	// /status больше не несёт candidates/history: при открытии Autolist
+	// загружаются первые страницы всех вкладок и их totals,
+	// дальше — «Показать ещё». Поиск выполняет бэкенд (q с debounce), cursor
+	// сбрасывается при смене q/refresh/мутаций/очистке истории.
 
 	const AUTOLIST_PAGE_SIZE = 128;
 
@@ -119,8 +119,8 @@
 		(status?.addsLimit ?? 0) > 0 && (status?.addsUsedHour ?? 0) >= (status?.addsLimit ?? 0),
 	);
 
-	/** Generation-гард: отмена устаревших ответов при reset/смене вкладки/q. */
-	let listsGeneration = 0;
+	/** Generation-гард по каждой вкладке: отмена устаревших ответов при reset/q. */
+	let listsGeneration = { candidates: 0, added: 0, history: 0 };
 
 	function listStateFor(v: 'candidates' | 'added' | 'history'): AutolistTabList {
 		return v === 'added' ? addedList : v === 'history' ? historyList : candidatesList;
@@ -142,7 +142,7 @@
 
 	/** Первая страница списка вкладки: cursor сброшен, прежние items выкинуты. */
 	async function reloadList(v: 'candidates' | 'added' | 'history', q: string) {
-		const gen = ++listsGeneration;
+		const gen = ++listsGeneration[v];
 		const st = listStateFor(v);
 		st.items = [];
 		st.total = 0;
@@ -154,32 +154,36 @@
 		const { kind, state } = listParamsFor(v);
 		try {
 			const page = await api.listAutolist(kind, { state, q, cursor: '', limit: AUTOLIST_PAGE_SIZE });
-			if (gen !== listsGeneration) return;
+			if (gen !== listsGeneration[v]) return;
 			st.items = page.items as AutolistAnyItem[];
 			st.total = page.total;
 			st.nextCursor = page.nextCursor ?? '';
 			st.hasMore = page.hasMore;
 			st.loaded = true;
 		} catch {
-			if (gen !== listsGeneration) return;
+			if (gen !== listsGeneration[v]) return;
 			st.error = true;
 		} finally {
-			if (gen === listsGeneration) st.loading = false;
+			if (gen === listsGeneration[v]) st.loading = false;
 		}
+	}
+
+	async function reloadAllLists(q: string) {
+		await Promise.all((['candidates', 'added', 'history'] as const).map((v) => reloadList(v, q)));
 	}
 
 	/** «Показать ещё»: append с дедупом по ключу — повторные fetch не плодят дубли. */
 	async function loadMore(v: 'candidates' | 'added' | 'history') {
 		const st = listStateFor(v);
 		if (!st.hasMore || st.loading) return;
-		const gen = listsGeneration;
+		const gen = listsGeneration[v];
 		const cursor = st.nextCursor;
 		st.loading = true;
 		st.error = false;
 		const { kind, state } = listParamsFor(v);
 		try {
 			const page = await api.listAutolist(kind, { state, q: listQuery, cursor, limit: AUTOLIST_PAGE_SIZE });
-			if (gen !== listsGeneration) return;
+			if (gen !== listsGeneration[v]) return;
 			const known = new Set(st.items.map((it) => listItemKey(v, it)));
 			const fresh = (page.items as AutolistAnyItem[]).filter((it) => !known.has(listItemKey(v, it)));
 			st.items = [...st.items, ...fresh];
@@ -188,17 +192,17 @@
 			st.hasMore = page.hasMore;
 			st.loaded = true;
 		} catch {
-			if (gen !== listsGeneration) return;
+			if (gen !== listsGeneration[v]) return;
 			st.error = true;
 		} finally {
-			if (gen === listsGeneration) st.loading = false;
+			if (gen === listsGeneration[v]) st.loading = false;
 		}
 	}
 
 	// ── Поиск по всем вкладкам ───────────────────────────────────────────
 	// Одно поле на все три вкладки; запрос уходит на бэкенд с debounce
-	// ~250 мс. Смена q сбрасывает cursor: эффект перезагружает текущую
-	// вкладку с первой страницы.
+	// ~250 мс. Смена q сбрасывает cursor: эффект перезагружает все вкладки
+	// с первых страниц и обновляет их totals.
 
 	let searchInput = $state('');
 	let listQuery = $state('');
@@ -215,20 +219,21 @@
 		};
 	});
 
-	// untrack: reloadList читает/пишет $state списков — без него эффект
-	// сам себя инвалидировал бы бесконечно. Зависимости: view/listQuery/running.
+	// untrack: reloadAllLists читает/пишет $state списков — без него эффект
+	// сам себя инвалидировал бы бесконечно. Зависимости: listQuery/running.
 	$effect(() => {
-		const v = view;
 		const q = listQuery;
 		const active = running;
 		untrack(() => {
-			if (active) void reloadList(v, q);
+			if (active) void reloadAllLists(q);
 		});
 	});
 
 	/** Сброс всех списков: мутации, очистка истории, сохранение настроек. */
 	function resetLists() {
-		listsGeneration++;
+		for (const v of ['candidates', 'added', 'history'] as const) {
+			listsGeneration[v]++;
+		}
 		candidatesList = emptyAutolistTabList();
 		addedList = emptyAutolistTabList();
 		historyList = emptyAutolistTabList();
@@ -242,7 +247,7 @@
 	function afterListMutation() {
 		autolistStatus.invalidate();
 		resetLists();
-		reloadCurrentList();
+		void reloadAllLists(listQuery);
 	}
 
 	// ── Поиск по всем вкладкам ───────────────────────────────────────────
@@ -336,7 +341,7 @@
 		refreshing = true;
 		try {
 			resetLists();
-			reloadCurrentList();
+			void reloadAllLists(listQuery);
 			await autolistStatus.refetch();
 		} finally {
 			refreshing = false;
