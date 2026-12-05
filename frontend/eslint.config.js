@@ -22,6 +22,9 @@ export default tseslint.config(
 			'src/lib/api/schemas.gen.ts',
 			// Вывод компилятора Paraglide (npm run i18n:compile) — тоже codegen.
 			'src/lib/paraglide/',
+			// Вендор-копия фронта mt-c: правится только в метках awgm:, остальное
+			// переносится диффом из mt-c — линтить чужой стиль значит копить расхождение.
+			'src/lib/firc-ui/',
 		],
 	},
 	{

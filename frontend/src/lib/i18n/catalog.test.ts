@@ -50,7 +50,6 @@ const ALLOWED: Record<string, { lines: number; reason: string }> = {
 	'/src/lib/components/sb-router/qosClasses.ts': { lines: 1, reason: 'имя класса по умолчанию — данные на роутере' },
 	'/src/lib/components/warpscout/warpscoutUi.ts': { lines: 2, reason: 'сравнение с ошибкой бэкенда и имя профиля по умолчанию на роутере' },
 	'/src/routes/tunnels/[id]/+page.svelte': { lines: 1, reason: 'подпись «Через …» сохраняется на бэкенде' },
-	'/src/lib/stores/firc.ts': { lines: 1, reason: 'описание нового туннеля по умолчанию — данные на роутере' },
 };
 
 /** \u0410-escape — та же кириллица, просто записанная кодами. */

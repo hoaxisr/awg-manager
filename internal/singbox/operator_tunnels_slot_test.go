@@ -158,9 +158,6 @@ func (f *fakeProxies) RemoveProxy(_ context.Context, index int, _ string) error 
 func (f *fakeProxies) OwnedProxies(context.Context, map[string]string, map[string]string) ([]ProxyMark, error) {
 	return nil, nil
 }
-func (f *fakeProxies) OwnedProxyKernelNames(context.Context, map[string]bool, map[int][]string) ([]string, error) {
-	return nil, nil
-}
 func (f *fakeProxies) RemoveMarkedProxy(context.Context, ProxyMark) (MarkedOutcome, error) {
 	return MarkedRemoved, nil
 }

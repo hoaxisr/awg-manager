@@ -80,12 +80,9 @@
 #define VLESS_ADDR_IPV6      0x03
 
 /* Egress modes */
-#define EGRESS_MODE_ROUTER    0
-#define EGRESS_MODE_DIRECT    1
-#define EGRESS_MODE_SOCKS     2
-#define EGRESS_MODE_INTERFACE 3
-
-#define FIRC_ROUTING_MARK     0xf1ec
+#define EGRESS_MODE_DIRECT    0
+#define EGRESS_MODE_SOCKS     1
+#define EGRESS_MODE_INTERFACE 2
 
 #define MAX_CLIENTS           64
 #define MAX_PREFIXES          16
@@ -118,8 +115,6 @@ typedef struct {
     char           interface_name[32];
     char           socks_host[64];
     uint16_t       socks_port;
-    char           dns_proxy_host[64];
-    uint16_t       dns_proxy_port;
     bool           allow_private;
     bool           ipv4_only;   /* domain_strategy=ipv4_only: no AAAA fallback */
     int            idle_timeout_sec;
@@ -164,13 +159,11 @@ int  rebuild_fp_credentials(xhttpd_config_t *cfg);
 bool is_firc_fake_ip_str(const char *host);
 bool is_private_lan_ip_str(const char *host);
 bool check_destination_acl(const char *host, bool allow_private);
-bool check_destination_acl_ex(const char *host, bool allow_private, bool allow_fakeip);
-int  sync_fakeip_dnat(const char *fake_ip);
-void dnat_bump_generation(void);
 bool should_defer_dial_for_sniff(const char *host, uint16_t port, int egress_mode);
 int  sniff_tls_sni(const uint8_t *buf, size_t len, char *out_host, size_t out_sz);
 int  sniff_http_host(const uint8_t *buf, size_t len, char *out_host, size_t out_sz);
-int  resolve_host_ip(const char *host, int egress_mode, const char *dns_proxy_host, uint16_t dns_proxy_port, bool allow_private, bool ipv4_only, char *out_ip, size_t out_sz);
+int  resolve_host_ip(const char *host, bool allow_private, bool ipv4_only, char *out_ip, size_t out_sz);
+void xhttpd_test_set_local_dns_port(uint16_t port);
 int  dial_target_tcp(const char *orig_host, uint16_t port, const uint8_t *first_chunk, size_t chunk_len, const xhttpd_config_t *cfg, int timeout_ms);
 
 /* UDP egress handle. Direct: datagrams go to dest as is. SOCKS (socks_ctrl_fd >= 0):

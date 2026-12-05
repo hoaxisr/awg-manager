@@ -164,13 +164,15 @@ func (h *VlessServerHandler) realityQuickSetup(w http.ResponseWriter, r *http.Re
 	}
 
 	om := strings.ToLower(strings.TrimSpace(req.OutboundMode))
-	if om == "firc:router" {
-		om = "router"
+	// Выход «по правилам AWGM Route» снят; старые клиенты и сохранённые формы
+	// ещё присылают его — это direct, не 400.
+	if om == "router" || om == "firc:router" {
+		om = "direct"
 	}
 	outboundIface := ""
 	if om != "" {
 		switch om {
-		case "direct", "router":
+		case "direct":
 		case "interface", "outbound":
 			outboundIface = strings.TrimSpace(req.OutboundInterface)
 			if outboundIface == "" {

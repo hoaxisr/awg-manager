@@ -65,7 +65,7 @@ export interface EgressOption {
 	id: string;
 	name: string;
 	iface?: string;
-	kind: 'direct' | 'interface' | 'socks' | 'router_outbound';
+	kind: 'direct' | 'interface' | 'socks';
 	owner: string;
 	supported_services?: ('xray' | 'tgwebproxy')[];
 	state?: 'available' | 'degraded' | 'unavailable' | 'unsupported';

@@ -1,0 +1,42 @@
+/* awgm: токены mt-c → переменные панели. Подключается после app.css копии:
+   тот же селектор, позже — побеждает. Ссылки на --color-* панели дают и
+   светлую тему (html.light) без отдельной палитры. Оттенки, которым у панели
+   пары нет (violet, pink, lime, уровни журнала…), остаются как в mt-c. */
+.firc-ui {
+	--bg-dark-extra: var(--color-bg-secondary);
+	--bg-dark: var(--color-bg-primary);
+	--bg-medium: var(--color-bg-secondary);
+	--bg-light: var(--color-bg-secondary);
+	--bg-light-extra: var(--color-bg-tertiary);
+	--text: var(--color-text-primary);
+	--text-2: var(--color-text-secondary);
+	--border-light: var(--color-border);
+	--accent: var(--color-accent);
+	--red: var(--color-error);
+	--green: var(--color-success);
+	--yellow: var(--color-warning);
+	--blue: var(--color-info);
+	--shadow-popover: var(--shadow);
+}
+
+/* awgm: имена классов mt-c совпадают с утилитами Skeleton (@layer utilities) и
+   с общими классами панели (app.css, lib/styles). Внутри копии чужие правила
+   снимаются до умолчаний браузера — под них mt-c и свёрстан. Специфичность
+   (0,1,1): выше классов панели (0,1,0), ниже scoped-стилей копии
+   (.chip.svelte-xxx — 0,2,0). Список — по skeletonClassGuard.test.ts; новое
+   совпадение после синхронизации — дописать. */
+:where(.firc-ui) :is(.chip, .label, .checkbox, .kbd, .placeholder, .table, .del, .card, .badge, .bulk-bar, .bulk-count, .empty-state):not(html) {
+	all: revert;
+}
+
+/* awgm: слой плавающих элементов копии — см. FircUiRoot. Сам клики не ловит,
+   его содержимое (оверлеи, диалоги, поповеры) — ловит. */
+.firc-ui-layer {
+	position: fixed;
+	inset: 0;
+	z-index: var(--z-modal);
+	pointer-events: none;
+}
+.firc-ui-layer > * {
+	pointer-events: auto;
+}

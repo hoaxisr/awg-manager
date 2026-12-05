@@ -4,10 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,11 +13,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/hoaxisr/awg-manager/internal/testutil"
 )
 
 // seedStartSeam wires the startFn test seam and returns counters for the
@@ -728,102 +723,5 @@ func TestOperator_WaitClashReady_FailsFastOnProcessExit(t *testing.T) {
 	}
 	if elapsed >= 30*time.Second {
 		t.Fatalf("expected fast failure on dead process (<30s), took %s", elapsed)
-	}
-}
-
-func TestHelperSingboxStartAndWaitRetry(t *testing.T) {
-	dir := os.Getenv("AWGM_TEST_RETRY_DIR")
-	if dir == "" {
-		return
-	}
-	counterPath := filepath.Join(dir, "attempt")
-	rawCount, _ := os.ReadFile(counterPath)
-	attempt, _ := strconv.Atoi(strings.TrimSpace(string(rawCount)))
-	attempt++
-	_ = os.WriteFile(counterPath, []byte(strconv.Itoa(attempt)), 0o644)
-
-	if attempt == 1 {
-		time.Sleep(startupGracePeriod + 1500*time.Millisecond)
-		_, _ = io.WriteString(os.Stderr, "FATAL[0001] lookup repo.hoaxisr.ru: REFUSED\n")
-		os.Exit(1)
-	}
-
-	var cfg struct {
-		Experimental struct {
-			ClashAPI struct {
-				ExternalController string `json:"external_controller"`
-			} `json:"clash_api"`
-		} `json:"experimental"`
-	}
-	if b, err := os.ReadFile(filepath.Join(dir, "00-base.json")); err == nil {
-		_ = json.Unmarshal(b, &cfg)
-	}
-	addr := strings.TrimSpace(cfg.Experimental.ClashAPI.ExternalController)
-	if addr == "" {
-		os.Exit(2)
-	}
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		os.Exit(3)
-	}
-	srv := &http.Server{
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"version":"1.14.0","proxies":{}}`))
-		}),
-	}
-	go func() { _ = srv.Serve(ln) }()
-	_, _ = io.WriteString(os.Stderr, "INFO[0000] sing-box started\n")
-	time.Sleep(10 * time.Second)
-	os.Exit(0)
-}
-
-func TestOperator_StartAndWait_RetriesOnce(t *testing.T) {
-	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, "config.d")
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	clashPort := testutil.FreePort(t)
-	clashAddr := fmt.Sprintf("127.0.0.1:%d", clashPort)
-
-	if err := os.WriteFile(filepath.Join(cfgDir, "00-base.json"),
-		[]byte(`{"experimental":{"clash_api":{"external_controller":"`+clashAddr+`"}}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AWGM_TEST_RETRY_DIR", cfgDir)
-
-	stubBin := filepath.Join(dir, "awgm-box")
-	if err := os.WriteFile(stubBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	op := NewOperator(OperatorDeps{
-		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Dir:       dir,
-		Binary:    stubBin,
-		ClashPort: func() int { return clashPort },
-	})
-	op.clash = NewClashClient(clashAddr)
-	op.proc.matchBinaryFn = func(int) bool { return true }
-
-	var attempts atomic.Int32
-	op.proc.startCmd = func(bin string, args ...string) (*exec.Cmd, error) {
-		attempts.Add(1)
-		return exec.Command(os.Args[0], "-test.run=^TestHelperSingboxStartAndWaitRetry$"), nil
-	}
-	t.Cleanup(func() {
-		_ = op.proc.Stop()
-		op.proc.Close()
-	})
-
-	if err := op.StartAndWait(context.Background()); err != nil {
-		t.Fatalf("expected StartAndWait retry to succeed cleanly, got: %v", err)
-	}
-	if attempts.Load() != 2 {
-		t.Fatalf("expected exactly 2 spawn attempts (crash + retry), got %d", attempts.Load())
-	}
-	if op.LastError() != "" {
-		t.Fatalf("expected LastError cleared after successful retry, got %q", op.LastError())
 	}
 }

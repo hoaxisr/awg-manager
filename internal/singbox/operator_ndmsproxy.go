@@ -486,16 +486,6 @@ func (o *Operator) ListNativeProxies(ctx context.Context) ([]string, error) {
 	return o.proxyMgr.ListNativeProxies(ctx, tunnelTags, subLabels)
 }
 
-// ListOwnedProxies — имена ядра наших ProxyN (e.g. "t2s1"), дополнение
-// ListNativeProxies по тому же правилу владения.
-func (o *Operator) ListOwnedProxies(ctx context.Context) ([]string, error) {
-	tunnelTags, subLabels, err := o.proxyOwnershipSets()
-	if err != nil {
-		return nil, err
-	}
-	return o.proxyMgr.OwnedProxyKernelNames(ctx, tunnelTags, subLabels)
-}
-
 // proxyOwnershipSets — теги туннелей и метки подписок по индексам для proxyIsOurs.
 func (o *Operator) proxyOwnershipSets() (map[string]bool, map[int][]string, error) {
 	if !o.proxyMgrReady() {
@@ -601,17 +591,6 @@ func (o *Operator) ResumeOwnedNDMSProxies(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// ReconcileRestoredProxies resumes any parked owned ProxyN interfaces AND
-// recreates missing ProxyN interfaces for tunnels and subscriptions (e.g. after
-// restoring configuration from a snapshot or re-migrating following a previous
-// full Sing-box uninstall).
-func (o *Operator) ReconcileRestoredProxies(ctx context.Context) error {
-	if err := o.ResumeOwnedNDMSProxies(ctx); err != nil {
-		return err
-	}
-	return o.recreateMissingProxies(ctx)
 }
 
 // recreateMissingProxies досоздаёт ProxyN туннелей и подписок. Флаг парковки

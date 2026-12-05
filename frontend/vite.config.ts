@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import { paraglideOptions } from './scripts/paraglide.mjs';
+import { fircUiScope } from './src/lib/firc-ui-scope';
 
 /**
  * In mock-dev (`VITE_API_STRIP_PREFIX=true`) the router-relative
@@ -109,6 +110,9 @@ export default defineConfig(({ mode }) => {
 			sveltekit(),
 			svelteTesting(),
 		],
+		css: {
+			postcss: { plugins: [fircUiScope()] },
+		},
 		test: {
 			environment: 'jsdom',
 			include: ['src/**/*.test.ts'],

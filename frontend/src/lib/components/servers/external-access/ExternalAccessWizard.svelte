@@ -253,8 +253,7 @@
 		allEgressOptions.filter(
 			(opt) =>
 				(opt.kind === 'interface' || !opt.kind) &&
-				opt.id !== 'direct' &&
-				opt.id !== 'firc:router'
+				opt.id !== 'direct'
 		)
 	);
 
@@ -263,17 +262,12 @@
 			(opt) =>
 				(opt.kind === 'interface' || !opt.kind) &&
 				opt.id !== 'direct' &&
-				opt.id !== 'firc:router' &&
 				(!opt.supported_services || opt.supported_services.includes('tgwebproxy'))
 		)
 	);
 
-	let xrayEgressCategory = $derived<'direct' | 'router' | 'tunnel'>(
-		draft.upstreamDevice === 'direct'
-			? 'direct'
-			: draft.upstreamDevice === 'firc:router'
-				? 'router'
-				: 'tunnel'
+	let xrayEgressCategory = $derived<'direct' | 'tunnel'>(
+		draft.upstreamDevice === 'direct' ? 'direct' : 'tunnel'
 	);
 
 	let tgEgressCategory = $derived<'direct' | 'tunnel'>(
@@ -287,8 +281,6 @@
 			(o) => o.id === draft.upstreamDevice || o.iface === draft.upstreamDevice
 		)
 	);
-
-	let xrayRouterOption = $derived(allEgressOptions.find((o) => o.id === 'firc:router'));
 
 	let currentTgEgressOption = $derived(
 		allEgressOptions.find(
@@ -693,12 +685,10 @@
 		}
 	}
 
-	function selectXrayCategory(cat: 'direct' | 'router' | 'tunnel') {
+	function selectXrayCategory(cat: 'direct' | 'tunnel') {
 		draft.legacyXrayEgress = false;
 		if (cat === 'direct') {
 			draft.upstreamDevice = 'direct';
-		} else if (cat === 'router') {
-			draft.upstreamDevice = 'firc:router';
 		} else {
 			const firstAvail =
 				xrayTunnelOptions.find((t) => t.available) || xrayTunnelOptions[0];
@@ -936,7 +926,6 @@
 	function resolveRealityEgress(): { outbound_mode: string; outbound_interface?: string } {
 		const u = (draft.upstreamDevice || '').trim();
 		if (!u || u === 'direct') return { outbound_mode: 'direct' };
-		if (u === 'firc:router' || u === 'router') return { outbound_mode: 'router' };
 		return { outbound_mode: 'interface', outbound_interface: u };
 	}
 
@@ -1203,7 +1192,6 @@
 					{egressValidation}
 					{currentXrayEgressOption}
 					{currentTgEgressOption}
-					{xrayRouterOption}
 					{xrayEgressCategory}
 					{tgEgressCategory}
 					{xrayTunnelOptions}

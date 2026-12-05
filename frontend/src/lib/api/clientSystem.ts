@@ -25,10 +25,6 @@ import type {
 	MonitoringSnapshot,
 	ObfuscatorInstallStatus,
 	ObfuscatorSubsystem,
-	PageScanFetchMode,
-	PageScanOptions,
-	PageScanParams,
-	PageScanResult,
 	RouterInterface,
 	ServerListenChangeResult,
 	ServerListenState,
@@ -541,23 +537,6 @@ export class SystemClient extends TunnelsClient {
 
 	async inspectIp(ip: string): Promise<IpInspectResult> {
 		return this.request<IpInspectResult>(`/diagnostics/ip-inspect?ip=${encodeURIComponent(ip)}`);
-	}
-
-	async getPageScanOptions(): Promise<PageScanOptions> {
-		return this.request<PageScanOptions>('/diagnostics/page-scan/options');
-	}
-
-	async scanPage(url: string, options: PageScanFetchMode | PageScanParams = 'auto'): Promise<PageScanResult> {
-		const params: PageScanParams = typeof options === 'string' ? { fetchMode: options } : options;
-		return this.request<PageScanResult>('/diagnostics/page-scan', {
-			method: 'POST',
-			body: JSON.stringify({
-				url,
-				fetchMode: params.fetchMode ?? 'auto',
-				...(params.interface ? { interface: params.interface } : {}),
-				...(params.proxyUrl ? { proxyUrl: params.proxyUrl } : {}),
-			}),
-		});
 	}
 
 	// #endregion

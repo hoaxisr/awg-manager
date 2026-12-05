@@ -1,0 +1,651 @@
+package fircpkg
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// opsHost — поддельные демон и opkg с общим журналом вызовов. Пакет «ставится»
+// в каталог opkg под root, чтобы Detector видел результат как на роутере;
+// postinst запускает демон, только если метки нет.
+type opsHost struct {
+	root, conf string
+	engine     *Engine
+	engineName string
+	engineErr  error
+
+	running, autostart bool
+	installVersion     string
+	updateErr          error
+	installErr         error
+	updateGate         chan struct{}
+	onStart, onStop    func()
+
+	calls    []string
+	marks    []bool
+	finished chan struct{}
+}
+
+func newOpsHost(t *testing.T, s State) *opsHost {
+	t.Helper()
+	root := stateRoot(t, s)
+	h := &opsHost{
+		root:           root,
+		conf:           filepath.Join(root, "opt/etc/firc/firc.conf"),
+		engineName:     "sing-box",
+		installVersion: "1.0",
+		finished:       make(chan struct{}, 4),
+	}
+	h.engine = NewEngine(NewDetector(root), h, Hooks{
+		GetCurrentEngine: func(context.Context) (string, error) { return h.engineName, h.engineErr },
+	})
+	return h
+}
+
+func (h *opsHost) manager() *Manager {
+	return NewManager(h.engine, h.engine.det, h, h, h.conf,
+		func(on bool) error { h.marks = append(h.marks, on); return nil },
+		func() { h.finished <- struct{}{} })
+}
+
+func (h *opsHost) writeConf(t *testing.T, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(h.conf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.conf, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (h *opsHost) wait(t *testing.T) {
+	t.Helper()
+	select {
+	case <-h.finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("operation did not finish")
+	}
+}
+
+func (h *opsHost) Start(context.Context) error {
+	h.calls = append(h.calls, "start")
+	if h.onStart != nil {
+		h.onStart()
+	}
+	h.running, h.autostart = true, true
+	return nil
+}
+
+func (h *opsHost) Stop(context.Context) error {
+	h.calls = append(h.calls, "stop")
+	if h.onStop != nil {
+		h.onStop()
+	}
+	h.running = false
+	return nil
+}
+
+func (h *opsHost) Running(context.Context) bool { return h.running }
+func (h *opsHost) Autostart() bool              { return h.autostart }
+
+func (h *opsHost) SetAutostart(on bool) error {
+	h.calls = append(h.calls, map[bool]string{true: "autostart:on", false: "autostart:off"}[on])
+	h.autostart = on
+	return nil
+}
+
+func (h *opsHost) Update(context.Context) error {
+	h.calls = append(h.calls, "update")
+	if h.updateGate != nil {
+		<-h.updateGate
+	}
+	return h.updateErr
+}
+
+// postinst кладёт свой firc.conf, только если его нет, и запускает демон без метки.
+func (h *opsHost) put() error {
+	if err := os.MkdirAll(filepath.Join(h.root, opkgInfoDir), 0o755); err != nil {
+		return err
+	}
+	ctl := "Package: firc\nVersion: " + h.installVersion + "\n"
+	if err := os.WriteFile(filepath.Join(h.root, opkgInfoDir, "firc.control"), []byte(ctl), 0o644); err != nil {
+		return err
+	}
+	if _, err := os.Stat(h.conf); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(h.conf), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(h.conf, []byte(mtcDefaultConf), 0o644); err != nil {
+			return err
+		}
+	}
+	h.running = h.autostart
+	return nil
+}
+
+func (h *opsHost) Install(_ context.Context, target string) error {
+	h.calls = append(h.calls, "install:"+target)
+	if h.installErr != nil {
+		return h.installErr
+	}
+	return h.put()
+}
+
+func (h *opsHost) Upgrade(_ context.Context, name string) error {
+	h.calls = append(h.calls, "upgrade:"+name)
+	h.running = false // prerm
+	return h.put()
+}
+
+func (h *opsHost) Remove(_ context.Context, name string) error {
+	h.calls = append(h.calls, "remove:"+name)
+	h.running = false
+	return os.Remove(filepath.Join(h.root, opkgInfoDir, "firc.control"))
+}
+
+func (h *opsHost) Download(context.Context, string, string) (string, string, error) {
+	return "", "", errors.New("not used")
+}
+
+func TestInstall_SetsFlagBeforeOpkg(t *testing.T) {
+	for _, engine := range []string{"sing-box", "firc"} {
+		t.Run(engine, func(t *testing.T) {
+			h := newOpsHost(t, StateAbsent)
+			h.engineName = engine
+			h.writeConf(t, mtcDefaultConf)
+			h.autostart = engine != "firc" // рассинхрон с панелью
+			if err := h.manager().StartInstall(); err != nil {
+				t.Fatal(err)
+			}
+			h.wait(t)
+			flag := map[string]string{"sing-box": "autostart:off", "firc": "autostart:on"}[engine]
+			if len(h.calls) < 3 || !slices.Equal(h.calls[:3], []string{flag, "update", "install:firc"}) {
+				t.Fatalf("calls = %v", h.calls)
+			}
+		})
+	}
+}
+
+func TestInstall_FreshTurnsWebUIOffBeforeFirstStart(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	h.engineName = "firc"
+	h.autostart = true
+	h.onStart = func() {
+		if on, _, err := WebUIEnabled(h.conf); err != nil || on {
+			t.Errorf("at start web UI on=%v err=%v", on, err)
+		}
+		if !slices.Equal(h.marks, []bool{true}) {
+			t.Errorf("at start marks = %v", h.marks)
+		}
+	}
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if want := []string{"autostart:off", "update", "install:firc", "start"}; !slices.Equal(h.calls, want) {
+		t.Fatalf("calls = %v, want %v", h.calls, want)
+	}
+	if st := m.Status(); st.Busy || st.Error != "" || st.Progress != 1 {
+		t.Fatalf("status = %+v", st)
+	}
+	if !h.running {
+		t.Error("daemon not running")
+	}
+}
+
+func TestInstall_KeepsExistingConf(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	h.engineName = "firc"
+	h.writeConf(t, mtcDefaultConf)
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if got := readText(t, h.conf); got != mtcDefaultConf {
+		t.Fatalf("conf changed:\n%s", got)
+	}
+	if len(h.marks) != 0 {
+		t.Errorf("marks = %v", h.marks)
+	}
+	if st := m.Status(); st.Error != "" || !h.running {
+		t.Fatalf("status = %+v running=%v calls=%v", st, h.running, h.calls)
+	}
+}
+
+func TestInstall_UpdateFailureDoesNotAbort(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	h.updateErr = errors.New("feed down")
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if !slices.Contains(h.calls, "install:firc") {
+		t.Fatalf("calls = %v", h.calls)
+	}
+	if st := m.Status(); st.Error != "" {
+		t.Fatalf("status = %+v", st)
+	}
+	if info := detect(t, h.root); info.State != StateReady {
+		t.Fatalf("state = %v", info.State)
+	}
+}
+
+func TestInstall_InstallFailureCarriesUpdateError(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	h.updateErr = errors.New("feed down")
+	h.installErr = errors.New("no such package")
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	st := m.Status()
+	if !strings.Contains(st.Error, "feed down") || !strings.Contains(st.Error, "no such package") {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+func TestInstall_EngineOffLeavesFlagAndDaemonDown(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if slices.Contains(h.calls, "start") || h.running || h.autostart {
+		t.Fatalf("calls = %v running=%v autostart=%v", h.calls, h.running, h.autostart)
+	}
+	if on, _, _ := WebUIEnabled(h.conf); on || !slices.Equal(h.marks, []bool{true}) {
+		t.Fatalf("web UI on=%v marks=%v", on, h.marks)
+	}
+	if st := m.Status(); st.Error != "" {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+func TestInstall_VersionBelowMinReportsUnsupportedAndStaysDown(t *testing.T) {
+	setMinVersion(t, "2.0")
+	h := newOpsHost(t, StateAbsent)
+	h.engineName = "firc"
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	st := m.Status()
+	if !strings.Contains(st.Error, "1.0") || !strings.Contains(st.Error, "2.0") {
+		t.Fatalf("status = %+v", st)
+	}
+	if slices.Contains(h.calls, "start") || h.running || h.autostart {
+		t.Fatalf("calls = %v running=%v autostart=%v", h.calls, h.running, h.autostart)
+	}
+	if info := detect(t, h.root); info.State != StateUnsupported {
+		t.Fatalf("state = %v", info.State)
+	}
+	// Первая установка: веб-интерфейс выключен и при отказе по версии.
+	if on, _, err := WebUIEnabled(h.conf); err != nil || on || !slices.Equal(h.marks, []bool{true}) {
+		t.Fatalf("web UI on=%v err=%v marks=%v", on, err, h.marks)
+	}
+}
+
+func TestUpgrade_SyncsFlagToEngineStateFirst(t *testing.T) {
+	for _, engine := range []string{"sing-box", "firc"} {
+		t.Run(engine, func(t *testing.T) {
+			h := newOpsHost(t, StateReady)
+			h.engineName = engine
+			h.autostart = engine != "firc"
+			h.running = h.autostart
+			h.installVersion = "1.1"
+			m := h.manager()
+			if err := m.StartUpgrade(); err != nil {
+				t.Fatal(err)
+			}
+			h.wait(t)
+			flag := map[string]string{"sing-box": "autostart:off", "firc": "autostart:on"}[engine]
+			if want := []string{flag, "update", "upgrade:firc"}; !slices.Equal(h.calls, want) {
+				t.Fatalf("calls = %v, want %v", h.calls, want)
+			}
+			if st := m.Status(); st.Error != "" || h.running != (engine == "firc") {
+				t.Fatalf("status = %+v running=%v", st, h.running)
+			}
+			if info := detect(t, h.root); info.Version != "1.1" {
+				t.Fatalf("version = %v", info.Version)
+			}
+		})
+	}
+}
+
+func TestUninstall_RefusedWhileEnabled(t *testing.T) {
+	h := newOpsHost(t, StateReady)
+	h.engineName = "firc"
+	m := h.manager()
+	err := m.StartUninstall()
+	if !errors.Is(err, ErrFircActive) || err.Error() != "Сначала остановите AWGM Route." {
+		t.Fatalf("err = %v", err)
+	}
+	if len(h.calls) != 0 || m.Status().Busy {
+		t.Fatalf("calls = %v status = %+v", h.calls, m.Status())
+	}
+	// Лок отпущен: отказ не оставляет операцию висеть.
+	unlock, ok := h.engine.TryLock()
+	if !ok {
+		t.Fatal("lock held after refusal")
+	}
+	unlock()
+}
+
+func TestUninstall_RefusedWhenEngineUnknown(t *testing.T) {
+	h := newOpsHost(t, StateReady)
+	h.engineErr = errors.New("settings unreadable")
+	m := h.manager()
+	if err := m.StartUninstall(); err == nil || !strings.Contains(err.Error(), "settings unreadable") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(h.calls) != 0 || m.Status().Busy {
+		t.Fatalf("calls = %v status = %+v", h.calls, m.Status())
+	}
+}
+
+func TestUninstall_KeepsConfigs(t *testing.T) {
+	h := newOpsHost(t, StateReady)
+	h.writeConf(t, mtcDefaultConf)
+	m := h.manager()
+	if err := m.StartUninstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if !slices.Equal(h.calls, []string{"remove:firc"}) {
+		t.Fatalf("calls = %v", h.calls)
+	}
+	if got := readText(t, h.conf); got != mtcDefaultConf {
+		t.Fatalf("conf changed")
+	}
+	if st := m.Status(); st.Error != "" || st.Progress != 1 {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+func TestOps_RefusedInWrongState(t *testing.T) {
+	cases := []struct {
+		state State
+		op    func(*Manager) error
+	}{
+		{StateReady, (*Manager).StartInstall},
+		{StateLegacy, (*Manager).StartInstall},
+		{StateAbsent, (*Manager).StartUpgrade},
+		{StateAbsent, (*Manager).StartUninstall},
+		{StateLegacy, (*Manager).StartUninstall},
+	}
+	for _, c := range cases {
+		h := newOpsHost(t, c.state)
+		var nr ErrNotReady
+		if err := c.op(h.manager()); !errors.As(err, &nr) {
+			t.Errorf("%s: err = %v", c.state, err)
+		}
+		if len(h.calls) != 0 {
+			t.Errorf("%s: calls = %v", c.state, h.calls)
+		}
+	}
+}
+
+func TestOps_SecondOpIsBusy(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	h.updateGate = make(chan struct{})
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	if st := m.Status(); !st.Busy || st.Action != "install" {
+		t.Fatalf("status = %+v", st)
+	}
+	for _, op := range []func() error{m.StartInstall, m.StartUpgrade, m.StartUninstall} {
+		if err := op(); !errors.Is(err, ErrBusy) {
+			t.Fatalf("err = %v, want ErrBusy", err)
+		}
+	}
+	if err := h.engine.Enable(context.Background()); !errors.Is(err, ErrBusy) {
+		t.Fatalf("Enable err = %v, want ErrBusy", err)
+	}
+	close(h.updateGate)
+	h.wait(t)
+	if st := m.Status(); st.Busy || st.Action != "" {
+		t.Fatalf("status after = %+v", st)
+	}
+}
+
+func TestOps_OnFinishedCalledOnErrorToo(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	h.installErr = errors.New("boom")
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if st := m.Status(); st.Busy || !strings.Contains(st.Error, "boom") {
+		t.Fatalf("status = %+v", st)
+	}
+	// Следующая операция сбрасывает ошибку.
+	h.installErr = nil
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if st := m.Status(); st.Error != "" {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+// fakeOpkgBin — opkg, который знает только download: кладёт файл в текущий
+// каталог (так делает opkg download) либо, при fail, падает как Entware без этой команды.
+func fakeOpkgBin(t *testing.T, fail bool) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "opkg")
+	script := "#!/bin/sh\n[ \"$1\" = download ] || exit 9\n"
+	if fail {
+		script += "echo 'opkg: unknown sub-command download' >&2\nexit 1\n"
+	} else {
+		// Имя как у сборок CI Entware: в нём есть «_» и после версии.
+		src := filepath.Join(t.TempDir(), "src.ipk")
+		if err := os.WriteFile(src, ipkBytes(t, "Package: firc\nVersion: 0.9.0-1\nArchitecture: mipsel-3.4\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		script += "cp " + src + " firc_0.9.0-1_entware_mipsel-3.4_kn.ipk\n"
+	}
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// ipkBytes — пакет opkg: tar.gz с control.tar.gz, в нём ./control.
+func ipkBytes(t *testing.T, control string) []byte {
+	t.Helper()
+	tgz := func(name string, body []byte) []byte {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	return tgz("./control.tar.gz", tgz("./control", []byte(control)))
+}
+
+// Пакет без Version в control — ошибка, файл удаляется.
+func TestOpkgDownload_PrimaryNoVersion(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "src.ipk")
+	if err := os.WriteFile(src, ipkBytes(t, "Package: firc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "opkg")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncp "+src+" firc_1_all.ipk\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if _, _, err := NewOpkg(t.TempDir(), bin, nil).Download(context.Background(), "firc", dir); err == nil {
+		t.Fatal("want error")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "firc_1_all.ipk")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("file kept: %v", err)
+	}
+}
+
+func TestOpkgDownload_Primary(t *testing.T) {
+	dir := t.TempDir()
+	o := NewOpkg(t.TempDir(), fakeOpkgBin(t, false), func(context.Context, string, ...string) ([]byte, error) {
+		t.Fatal("fallback used")
+		return nil, nil
+	})
+	path, version, err := o.Download(context.Background(), "firc", dir)
+	if err != nil || path != filepath.Join(dir, "firc_0.9.0-1_entware_mipsel-3.4_kn.ipk") || version != "0.9.0-1" {
+		t.Fatalf("Download = %q %q %v", path, version, err)
+	}
+}
+
+func TestOpkgDownload_FallbackByFilename(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "opt/etc/opkg.conf", "src/gz entware http://bin.entware.net/mipselsf-k3.4\ndest root /\n")
+	writeFile(t, root, "opt/etc/opkg/awg_manager.conf", "src/gz hoaxisr http://repo.hoaxisr.ru/mipsel-k3.4\n")
+	dir := t.TempDir()
+	bin := fakeOpkgBin(t, true)
+	var calls []string
+	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		switch {
+		case name == bin && slices.Equal(args, []string{"info", "firc"}):
+			return []byte("Package: firc\nVersion: 0.8.9-1\nFilename: firc_0.8.9-1_mipsel-3.4.ipk\n\n" +
+				"Package: firc\nVersion: 0.9.0-1\nFilename: firc_0.9.0-1_mipsel-3.4.ipk\n" +
+				"Size: 3\nSHA256sum: " + sumOf("ipk") + "\n"), nil
+		case name == "wget" && strings.HasPrefix(args[len(args)-1], "http://repo.hoaxisr.ru/"):
+			return nil, os.WriteFile(args[2], []byte("ipk"), 0o644)
+		case name == "wget":
+			// Другой файл под тем же именем: сумма не сойдётся.
+			return nil, os.WriteFile(args[2], []byte("xyz"), 0o644)
+		}
+		t.Fatalf("unexpected %s %v", name, args)
+		return nil, nil
+	}
+	path, version, err := NewOpkg(root, bin, run).Download(context.Background(), "firc", dir)
+	if err != nil || path != filepath.Join(dir, "firc_0.9.0-1_mipsel-3.4.ipk") || version != "0.9.0-1" {
+		t.Fatalf("Download = %q %q %v (calls %v)", path, version, err, calls)
+	}
+	want := []string{
+		bin + " info firc",
+		"wget -q -O " + path + " http://bin.entware.net/mipselsf-k3.4/firc_0.9.0-1_mipsel-3.4.ipk",
+		"wget -q -O " + path + " http://repo.hoaxisr.ru/mipsel-k3.4/firc_0.9.0-1_mipsel-3.4.ipk",
+	}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls = %q", calls)
+	}
+}
+
+func sumOf(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+// Файл без суммы в записи или с несошедшейся суммой не принимается и не остаётся в dir.
+func TestOpkgDownload_FallbackChecksSum(t *testing.T) {
+	for name, extra := range map[string]string{
+		"no sum":     "Size: 3\n",
+		"wrong sum":  "Size: 3\nSHA256sum: " + sumOf("other") + "\n",
+		"wrong size": "Size: 4\nSHA256sum: " + sumOf("ipk") + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, root, "opt/etc/opkg.conf", "src/gz a http://a.invalid\nsrc/gz b http://b.invalid\n")
+			dir := t.TempDir()
+			wgets := 0
+			run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "wget" {
+					wgets++
+					return nil, os.WriteFile(args[2], []byte("ipk"), 0o644)
+				}
+				return []byte("Package: firc\nVersion: 1\nFilename: firc_1_all.ipk\n" + extra), nil
+			}
+			if _, _, err := NewOpkg(root, fakeOpkgBin(t, true), run).Download(context.Background(), "firc", dir); err == nil {
+				t.Fatal("want error")
+			}
+			if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+				t.Fatalf("left in dir: %v", ents)
+			}
+			want := 2 // каждый фид
+			if name == "no sum" {
+				want = 0 // сверять не с чем — не качаем
+			}
+			if wgets != want {
+				t.Fatalf("wgets = %d, want %d", wgets, want)
+			}
+		})
+	}
+}
+
+// Пакета нет ни в одном фиде (opkg info пуст) — ошибка так и говорит.
+func TestOpkgDownload_NotInFeeds(t *testing.T) {
+	run := func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
+	_, _, err := NewOpkg(t.TempDir(), fakeOpkgBin(t, true), run).Download(context.Background(), "firc", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "в фидах opkg нет пакета firc") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestOpkgDownload_FallbackRejectsPathInFilename(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "opt/etc/opkg.conf", "src/gz x http://example.invalid\n")
+	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "wget" {
+			t.Fatal("wget called")
+		}
+		return []byte("Package: firc\nVersion: 1\nFilename: ../../etc/firc_1_all.ipk\n"), nil
+	}
+	if _, _, err := NewOpkg(root, fakeOpkgBin(t, true), run).Download(context.Background(), "firc", t.TempDir()); err == nil {
+		t.Fatal("want error")
+	}
+}
+
+// Ход операции уходит подсказкой не чаще раза в секунду, кроме шага ≥10%.
+func TestManager_ProgressPublishThrottled(t *testing.T) {
+	m := NewManager(nil, nil, nil, nil, "", nil, nil)
+	now := time.Unix(1000, 0)
+	m.now = func() time.Time { return now }
+	var pubs []float64
+	m.SetOnProgress(func() { pubs = append(pubs, m.Status().Progress) })
+	step := func(d time.Duration, p float64) {
+		now = now.Add(d)
+		m.setProgress(p)
+	}
+	step(0, 0.1)                     // шаг 10% от нуля
+	step(100*time.Millisecond, 0.15) // мелко и рано
+	step(100*time.Millisecond, 0.17) // мелко и рано
+	step(time.Second, 0.18)          // мелко, но прошла секунда
+	step(10*time.Millisecond, 0.5)   // рано, но крупный шаг
+	want := []float64{0.1, 0.18, 0.5}
+	if fmt.Sprint(pubs) != fmt.Sprint(want) {
+		t.Fatalf("подсказки на %v, want %v", pubs, want)
+	}
+}

@@ -59,3 +59,24 @@ describe('ConnectionsTable: клавиатура на кнопке «убить 
 		expect(onSelect).toHaveBeenCalledOnce();
 	});
 });
+
+describe('ConnectionsTable: группа AWGM Route', () => {
+	it('показывает группу соединения, когда она известна', () => {
+		const props = {
+			group: 'none' as const,
+			pagination: { total: 1, offset: 0, limit: 50, returned: 1 },
+			selectedKey: null,
+			sortBy: '' as const,
+			sortDir: 'desc' as const,
+			onSortChange: () => {},
+			onPageChange: () => {},
+			onSelect: () => {},
+			onKill: () => {}
+		};
+		const { container, unmount } = render(ConnectionsTable, { props: { ...props, connections: [{ ...conn, fircGroup: 'YouTube' }] } });
+		expect(container.textContent).toContain('YouTube');
+		unmount();
+		const plain = render(ConnectionsTable, { props: { ...props, connections: [conn] } });
+		expect(plain.container.textContent).not.toContain('YouTube');
+	});
+});

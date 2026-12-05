@@ -131,18 +131,11 @@ func (a *storeAdapter) Exists(id string) bool {
 
 // orchLifecycleAdapter routes accesspolicy.SetInterfaceUp for managed tunnels
 // to the orchestrator lifecycle (full start/stop incl. NativeWG kmod proxy).
-// guard — страж uplink службы туннелей, как у service.Start/Stop.
 type orchLifecycleAdapter struct {
-	orch  *orchestrator.Orchestrator
-	guard func(ctx context.Context, id, operation string) (func(), error)
+	orch *orchestrator.Orchestrator
 }
 
 func (a orchLifecycleAdapter) event(ctx context.Context, typ orchestrator.EventType, id string) error {
-	release, err := a.guard(ctx, id, "lifecycle")
-	if err != nil {
-		return err
-	}
-	defer release()
 	return a.orch.HandleEvent(ctx, orchestrator.Event{Type: typ, Tunnel: id})
 }
 

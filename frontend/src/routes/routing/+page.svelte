@@ -35,12 +35,9 @@
     import { modeSwitch, modeSwitchBusy } from '$lib/stores/modeSwitch';
     import GeoDataTab from './GeoDataTab.svelte';
     import FircRouterPanel from './FircRouterPanel.svelte';
-    import { fircForeign, fircStatus, refreshFircStatus, reloadFircAll } from '$lib/stores/firc';
-    import { routingStartTab, restoresRoutingTab } from '$lib/utils/routingStartTab';
-    import { readTabMemory, tabMemoryKey } from '$lib/components/ui/tab-memory';
+    import { hasUnsavedFircUi } from '$lib/firc-ui/FircUiRoot.svelte';
+    import { fircOwnsRouting as engineIsFirc, fircStatus, watchFircStatus } from '$lib/stores/firc';
     import { LoadingSpinner } from '$lib/components/layout';
-    import { onResourceInvalidated } from '$lib/stores/storeRegistry';
-    import { fircHasDraft, clearFircGroupsDraft } from '$lib/stores/fircDraft';
     import { isRoutingSubTabVisible, type RoutingSubTab, type UsageLevel } from '$lib/types/usageLevel';
     import { usageLevel, settings, settingsUnavailable } from '$lib/stores/settings';
 
@@ -50,12 +47,7 @@
     let unsubFircStatus: (() => void) | null = null;
 
     onMount(() => {
-        // Legacy URL: Multi-WAN moved to Туннели (/?tab=uplink).
         const sp = new URLSearchParams($page.url.search);
-        if (sp.get('tab') === 'uplink') {
-            void goto('/?tab=uplink', { replaceState: true });
-            return;
-        }
         // Legacy URL: standalone «Прокси для устройств» → Expert Inbounds в Sing-box Router.
         if (sp.get('tab') === 'deviceproxy') {
             sp.set('tab', 'singbox');
@@ -66,7 +58,7 @@
         unsubRouting = subscribeRouting();
         // Включить или остановить AWGM Route могут из другой вкладки: без
         // подсказки разделы sing-box прятались бы по старому статусу.
-        unsubFircStatus = onResourceInvalidated('firc', () => void refreshFircStatus().catch(() => undefined));
+        unsubFircStatus = watchFircStatus();
         // Prime sing-box router status so the tab badge count is correct
         // immediately on page load instead of waiting for the next polling
         // tick after the user actually clicks into the sing-box sub-tab.
@@ -81,9 +73,7 @@
     $effect(() => {
         if (!browser) return;
         const tab = $page.url.searchParams.get('tab');
-        if (tab === 'uplink') {
-            void goto('/?tab=uplink', { replaceState: true });
-        } else if (tab !== null && !(ROUTING_TABS as readonly string[]).includes(tab)) {
+        if (tab !== null && !(ROUTING_TABS as readonly string[]).includes(tab)) {
             // Закладка на снятую вкладку (hrneo): пока параметр в адресе, Tabs
             // ждёт её появления и выбор пользователя в адрес не пишет.
             const url = new URL($page.url);
@@ -136,43 +126,13 @@
     }
 
     const urlTab = tabFromUrl();
-    const explicitTab = { url: urlTab, favorite: savedFavoriteTab };
-    const tabPreset = urlTab !== null || savedFavoriteTab !== null;
-    // Снимок на старте: вкладка не прыгает, если сторонний firc появится или уйдёт.
-    const initialForeign = get(fircForeign);
-    const initialTab: RoutingTab = routingStartTab(explicitTab, Boolean(initialForeign));
-    let foreignAtStart = $state(Boolean(initialForeign));
-    let startTab = $state(initialTab);
-    let activeTab = $state(initialTab);
-    // Пока не ясно, чей firc на роутере, стартовую вкладку по умолчанию не
-    // показываем — иначе FIRC мелькнула бы перед sing-box.
-    const unknownAtStart = !tabPreset && initialForeign === undefined;
-    let startPending = $state(unknownAtStart);
-
-    async function settleStartTab() {
-        await Promise.race([
-            refreshFircStatus().catch(() => undefined),
-            new Promise((resolve) => setTimeout(resolve, 3000)),
-        ]);
-        foreignAtStart = Boolean(get(fircForeign));
-        const untouched = activeTab === startTab;
-        startTab = routingStartTab(explicitTab, foreignAtStart);
-        if (untouched) activeTab = startTab;
-        startPending = false;
-    }
-    if (browser && unknownAtStart) void settleStartTab();
-    // Вкладка по умолчанию убирается из адреса. Пока статуса нет, не убираем ничего:
-    // иначе явная ?tab=firc пропала бы и после F5 открылся бы sing-box.
-    const defaultTab = $derived(
-        favoriteTab ?? ($fircForeign === undefined ? '' : $fircForeign ? 'singbox' : 'firc'),
-    );
-    const restoreTabMemory = $derived(
-        restoresRoutingTab(
-            savedFavoriteTab,
-            readTabMemory(tabMemoryKey(TAB_MEMORY_KEY), [...ROUTING_TABS]),
-            foreignAtStart,
-        ),
-    );
+    // Стартовая вкладка: из адреса, любимая, иначе AWGM Route.
+    const startTab: RoutingTab = urlTab ?? savedFavoriteTab ?? 'firc';
+    let activeTab = $state(startTab);
+    // Вкладка по умолчанию убирается из адреса.
+    const defaultTab = $derived(favoriteTab ?? 'firc');
+    // Любимая вкладка важнее памяти вкладок.
+    const restoreTabMemory = savedFavoriteTab === null;
 
     // ?policy=Policy1 — прямой переход из настроек sing-box в редактор
     // конкретной политики (#573).
@@ -197,14 +157,13 @@
     function requestTab(id: string): void {
         if (modeSwitchBusy(get(modeSwitch))) return;
         const hasDraft = get(singboxRouterStore.staging)?.hasDraft ?? false;
-        if ((activeTab === 'singbox' && id !== 'singbox' && hasDraft) || (activeTab === 'firc' && id !== 'firc' && get(fircHasDraft))) {
+        if ((activeTab === 'singbox' && id !== 'singbox' && hasDraft) || (activeTab === 'firc' && id !== 'firc' && hasUnsavedFircUi())) {
             pendingTab = id;
             return;
         }
         activeTab = id as typeof activeTab;
     }
     function confirmLeave(): void {
-        if (activeTab === 'firc') clearFircGroupsDraft();
         if (pendingTab) activeTab = pendingTab as typeof activeTab;
         pendingTab = null;
     }
@@ -288,7 +247,6 @@
             // posts resource:invalidated hints, but a local kick keeps the
             // UI responsive even if SSE happens to be lagging).
             invalidateAllRouting();
-            void reloadFircAll().catch(() => undefined);
             if (res.missing.length === 0) {
                 notifications.success(m.routing_page_refreshed());
             } else {
@@ -364,9 +322,7 @@
 
     // Работает только один из движков: при включённом AWGM Route разделы
     // sing-box (TProxy, FakeIP, Автолист) не показываем.
-    const fircOwnsRouting = $derived(
-        $fircStatus !== null ? Boolean($fircStatus.selected) : $singboxSettings?.routingEngine === 'firc',
-    );
+    const fircOwnsRouting = $derived(engineIsFirc($fircStatus, $singboxSettings?.routingEngine));
     const singboxSectionsVisible = $derived(singboxInstalled && !fircOwnsRouting);
     // Пока движок неизвестен или выбран AWGM Route, разделы sing-box не
     // монтируем: их запросы ушли бы к выключенному движку.
@@ -404,8 +360,8 @@
             {
                 id: 'firc',
                 label: 'AWGM Route',
-                badge: $fircHasDraft ? '•' : undefined,
-                badgeTone: $fircHasDraft ? 'warning' : undefined,
+                badge: hasUnsavedFircUi() ? '•' : undefined,
+                badgeTone: hasUnsavedFircUi() ? 'warning' : undefined,
             },
             // Sing-box modes as one dropdown chip (same pattern as tunnels page).
             singboxMenuChildren.length > 0
@@ -460,7 +416,7 @@
     // уводил на IP.
     $effect(() => {
         const items = tabItems;
-        if (items.length === 0 || startPending) return;
+        if (items.length === 0) return;
 
         const si = $systemInfo;
         // Отказ system/info вкладку из ссылки не сбрасывает: сброс ушёл бы в
@@ -509,8 +465,7 @@
         }
 
         if (!tabsInclude(items, activeTab)) {
-            // При стороннем firc вместо скрытой вкладки TProxy — соседняя sing-box.
-            const first = (foreignAtStart && items.find((t) => t.children)) || items[0];
+            const first = items[0];
             activeTab =
                 savedFavoriteTab && tabsInclude(items, savedFavoriteTab)
                     ? savedFavoriteTab
@@ -562,9 +517,6 @@
         {/snippet}
     </PageHeader>
 
-    {#if startPending}
-        <LoadingSpinner />
-    {:else}
     <Tabs
         tabs={tabItems}
         active={activeTab}
@@ -624,7 +576,6 @@
     {:else if activeTab === 'autolist'}
         <AutolistTab {policyDevices} />
     {/if}
-    {/if}
     <ModeSwitchHost />
     </div>
 </PageContainer>
@@ -635,7 +586,11 @@
     size="sm"
     onclose={() => (pendingTab = null)}
 >
-    <p>{m.routing_page_unsaved_pre()} <strong>{m.routing_page_unsaved_strong()}</strong>. {m.routing_page_unsaved_post()}</p>
+    {#if activeTab === 'firc'}
+        <p>{m.routing_page_unsaved_firc()}</p>
+    {:else}
+        <p>{m.routing_page_unsaved_pre()} <strong>{m.routing_page_unsaved_strong()}</strong>. {m.routing_page_unsaved_post()}</p>
+    {/if}
     {#snippet actions()}
         <Button variant="ghost" size="md" onclick={() => (pendingTab = null)}>{m.routing_page_stay()}</Button>
         <Button variant="primary" size="md" onclick={confirmLeave}>{m.routing_page_leave()}</Button>

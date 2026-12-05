@@ -34,28 +34,14 @@
 	import { awg3Tunnels } from '$lib/stores/awg3';
 	import { Awg3TunnelsSection, Awg3ImportModal } from '$lib/components/awg3';
 	import { getTrafficRates, getTrafficSparklineSeries, subscribeTraffic } from '$lib/stores/traffic';
-	import { usageLevel, settings, reloadSettings } from '$lib/stores/settings';
+	import { usageLevel, settings } from '$lib/stores/settings';
 	import { isSectionVisible, isTunnelDashboardAvailable } from '$lib/types/usageLevel';
-	import { subscriptionsStore, subscriptionGroupsStore } from '$lib/stores/subscriptions';
+	import { subscriptionsStore } from '$lib/stores/subscriptions';
 	import SubscriptionsTabSection from '$lib/components/subscriptions/SubscriptionsTabSection.svelte';
 	import SingboxTunnelsTabSection from '$lib/components/singbox/SingboxTunnelsTabSection.svelte';
-	import FircForeignNotice from '$lib/components/firc/FircForeignNotice.svelte';
-	import FircTunnelsTabSection from '$lib/components/firc/FircTunnelsTabSection.svelte';
-	import FircTunnelEditModal from '$lib/components/firc/FircTunnelEditModal.svelte';
 	import AwgTunnelsTabSection from '$lib/components/tunnels/AwgTunnelsTabSection.svelte';
-	import UplinkTab from '$lib/components/uplink/UplinkTab.svelte';
-	import {
-		createAndOpenFircTunnel,
-		fircForeign,
-		fircStatus,
-		fircTunnels,
-		fircTunnelsState,
-		reloadFircAll,
-		acquireFircStatusWatch,
-		acquireFircTunnelsStatePoll,
-	} from '$lib/stores/firc';
+	import { fircOwnsRouting as engineIsFirc, fircStatus, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
-	import { fircMigrationAppliedNonce } from '$lib/stores/fircMigrationModal';
 	import DashboardFlatSection from '$lib/components/tunnels/DashboardFlatSection.svelte';
 	import TunnelPageModals from '$lib/components/tunnels/TunnelPageModals.svelte';
 	import type { DashboardFlatContext } from '$lib/components/tunnels/dashboardFlatContext';
@@ -137,7 +123,7 @@
 		type SubscriptionSortKey,
 	} from '$lib/stores/tunnelTableSort';
 
-	type TunnelTab = 'awg' | 'singbox' | 'subscriptions' | 'awg3' | 'firc' | 'uplink';
+	type TunnelTab = 'awg' | 'singbox' | 'subscriptions' | 'awg3';
 	type AwgTunnelViewMode = 'cards' | 'compact' | 'list';
 	type TunnelSurfaceLayout = SingboxLayoutMode | 'cards';
 
@@ -164,16 +150,9 @@
 	onDestroy(() => {
 		unsubTunnels?.();
 	});
-	// Состояние туннелей FIRC опрашивает один общий владелец в сторе
-	// (его же держит FircTunnelsTabSection); здесь — только пока секция
-	// видна на этом уровне интерфейса.
 	$effect(() => {
 		if (!isSectionVisible($usageLevel, 'singboxTunnels')) return;
-		return acquireFircTunnelsStatePoll();
-	});
-	$effect(() => {
-		if (!isSectionVisible($usageLevel, 'singboxTunnels')) return;
-		return acquireFircStatusWatch();
+		return watchFircStatus();
 	});
 
 	let trafficTick = $state(0);
@@ -483,10 +462,6 @@
 		awg3ImportOpen = true;
 	}
 
-	function createFircTunnel(kind: 'link' | 'subscription'): void {
-		void createAndOpenFircTunnel(kind);
-	}
-
 	let pendingSubscriptionDelete = $state<string | null>(null);
 	let deletingSubscription = $state(false);
 
@@ -605,7 +580,6 @@
 
 	// Tabs
 	let activeTab = $state<TunnelTab>('awg');
-	let uplinkCount = $state(0);
 	let awgViewMode = $state<AwgTunnelViewMode>('compact');
 	let awgViewModeReady = false;
 	let isAwgMobile = $state(readTunnelMobileLayout());
@@ -652,9 +626,7 @@
 	let dashboardOn = $derived($tunnelDashboardMode && isTunnelDashboardAvailable($usageLevel));
 	const showSingboxTunnelTabs = $derived(isSectionVisible($usageLevel, 'singboxTunnels'));
 	const sbRouterSettings = singboxRouter.settings;
-	const fircOwnsRouting = $derived(
-		$fircStatus !== null ? Boolean($fircStatus.selected) : $sbRouterSettings?.routingEngine === 'firc',
-	);
+	const fircOwnsRouting = $derived(engineIsFirc($fircStatus, $sbRouterSettings?.routingEngine));
 	const engines = $derived(
 		tunnelEngineVisibility({
 			fircSelected: fircOwnsRouting,
@@ -662,7 +634,6 @@
 		}),
 	);
 	const showSingboxSections = $derived(showSingboxTunnelTabs && engines.singbox);
-	const showFircSections = $derived(showSingboxTunnelTabs && engines.firc);
 	// Sing-box data is admitted into the dashboard only while its sections are
 	// visible at this usage level AND sing-box is installed (or still probing).
 	const dashboardSingboxVisible = $derived(
@@ -747,21 +718,6 @@
 		return value === 'cards' || value === 'compact' || value === 'list';
 	}
 
-	// AWG | Sing-box ▾ (Туннели / Подписки / WG endpoints) | FIRC
-	let fircSingleTunnels = $derived(
-		$fircTunnels.filter((t) => !(t.sources ?? []).some((s) => s.kind === 'subscription')),
-	);
-	let fircSubTunnels = $derived(
-		$fircTunnels.filter((t) => (t.sources ?? []).some((s) => s.kind === 'subscription')),
-	);
-	const dashboardShowFirc = $derived(
-		showFircSections &&
-			$fircTunnels.length > 0 &&
-			(fircOwnsRouting || Boolean($fircStatus?.running)),
-	);
-	const showFircCreate = $derived(
-		showFircSections && $fircForeign === null && (fircOwnsRouting || Boolean($fircStatus?.running)),
-	);
 	const showSingboxCreate = $derived(
 		showSingboxSections && (singboxStatusLoading || singboxInstalled),
 	);
@@ -770,7 +726,7 @@
 	$effect(() => {
 		if (showSingboxTunnelTabs && !fircInitialLoadTriggered) {
 			fircInitialLoadTriggered = true;
-			void reloadFircAll()
+			void refreshFircStatus()
 				.catch(() => {})
 				.finally(() => {
 					fircProbeSettled = true;
@@ -781,22 +737,6 @@
 	const showDashboardSingboxBanner = $derived(
 		showSingboxSections && !($fircStatus === null && $sbRouterSettings === null && !fircProbeSettled),
 	);
-	function filterFircForDashboard(list: import('$lib/types/firc').FircTunnel[]) {
-		const q = dashboardSearchQuery.trim().toLowerCase();
-		if (!q) return list;
-		return list.filter((t) =>
-			[
-				t.device,
-				t.description ?? '',
-				t.id,
-				...(t.order ?? []),
-				...(t.sources ?? []).map((s) => `${s.name ?? ''} ${s.url ?? ''} ${s.link ?? ''}`),
-			].some((v) => v.toLowerCase().includes(q)),
-		);
-	}
-	let dashboardFircProxies = $derived(dashboardShowFirc ? filterFircForDashboard(fircSingleTunnels) : []);
-	let dashboardFircSubscriptions = $derived(dashboardShowFirc ? filterFircForDashboard(fircSubTunnels) : []);
-	let dashboardFircCount = $derived(dashboardFircProxies.length + dashboardFircSubscriptions.length);
 	// Без sing-box вкладки «Туннели» и «Подписки» бесполезны, кроме случая,
 	// когда там уже лежат сохранённые записи (или они ещё грузятся).
 	const singboxTunnelsTabVisible = $derived(
@@ -839,20 +779,6 @@
 							children: singboxMenuChildren,
 						}
 					: null,
-				showFircSections
-					? {
-							id: 'firc',
-							label: m.tunnels_tab_firc(),
-							badge: $fircTunnels.length,
-							separatorBefore: true,
-						}
-					: null,
-				{
-					id: 'uplink',
-					label: m.tunnels_tab_uplink(),
-					badge: uplinkCount,
-					separatorBefore: true,
-				},
 			] as ({
 				id: string;
 				label: string;
@@ -892,9 +818,6 @@
 			awgViewMode = stored;
 		}
 		awgViewModeReady = true;
-		void api.uplinkSnapshot().then((s) => {
-			uplinkCount = s.entries?.length ?? 0;
-		}).catch(() => {});
 
 		// Backward compatible migration:
 		// if per-tab keys are missing, fall back to the old shared sing-box layout key.
@@ -1466,9 +1389,7 @@
 			system: sortedFilteredSystemList,
 			external: sortedFilteredExternalList,
 			awg3: dashboardAwg3Tunnels,
-			fircProxies: dashboardFircProxies,
 			singbox: dashboardSingboxTunnels,
-			fircSubscriptions: dashboardFircSubscriptions,
 			subscriptionsActive: dashboardSubscriptionsActive,
 			subscriptionsStopped: dashboardSubscriptionsStopped,
 		});
@@ -1595,8 +1516,7 @@
 				: awgFilteredRowsCount +
 					dashboardSingboxTunnels.length +
 					dashboardSubscriptionsCount +
-					dashboardAwg3Tunnels.length +
-					dashboardFircCount,
+					dashboardAwg3Tunnels.length,
 	);
 	let dashboardFilterEmpty = $derived(
 		dashboardOn &&
@@ -1611,7 +1531,6 @@
 			dashboardAwg3Tunnels.length === 0 &&
 			dashboardSingboxTunnels.length === 0 &&
 			dashboardSubscriptionsCount === 0 &&
-			(!dashboardShowFirc || $fircTunnels.length === 0) &&
 			dashboardSearchQuery.trim() === '',
 	);
 	// Named gates for the three per-kind template blocks. They legitimately
@@ -1638,34 +1557,10 @@
 	// AWG3 — секция с собственным тулбаром/импортом. В сплошном/теговом дашборде
 	// карточки AWG3 приходят через плоский поток (buildFlatDashboardItems); в
 	// секциях «по типу» рендерится эта секция с подавленным тулбаром, как sing-box.
-	let lastMigrationNonce = 0;
-	$effect(() => {
-		const nonce = $fircMigrationAppliedNonce;
-		if (nonce > lastMigrationNonce) {
-			lastMigrationNonce = nonce;
-			void Promise.allSettled([
-				reloadFircAll(),
-				reloadSettings(),
-				singboxStatus.refetch(),
-				singboxTunnels.refetch(),
-				subscriptionsStore.refetch(),
-				subscriptionGroupsStore.refetch(),
-				tunnels.refetch(),
-			]);
-		}
-	});
 
 	let showAwg3Block = $derived(
 		(!dashboardOn && activeTab === 'awg3') ||
 			(dashboardTypeSections && dashboardAwg3Tunnels.length > 0),
-	);
-	let showFircBlock = $derived(
-		(!dashboardOn && activeTab === 'firc') ||
-			(dashboardTypeSections && dashboardFircCount > 0),
-	);
-	let showUplinkBlock = $derived(
-		(!dashboardOn && activeTab === 'uplink') ||
-			(dashboardTypeSections && uplinkCount > 0),
 	);
 
 	// Единый класс сетки для сплошного и тегового карточных видов — классы
@@ -1689,9 +1584,7 @@
 		'awg-system': 'system',
 		'awg-external': 'external',
 		awg3: 'AWG3',
-		'firc-proxy': 'AWGM Route',
 		singbox: 'sing-box',
-		'firc-subscription': m.tunnels_kind_firc_subscription(),
 		'sub-active': m.tunnels_kind_subscription(),
 		'sub-stopped': m.tunnels_kind_subscription(),
 	});
@@ -1702,20 +1595,13 @@
 		if (!dashboardOn) return [];
 		const sb = dashboardSingboxVisible ? singboxTunnelListStats : null;
 		const subs = dashboardSingboxVisible ? singboxSubscriptionsTrafficStats : null;
-		const fircTotal = dashboardShowFirc ? $fircTunnels.length : 0;
-		const fircActive = dashboardShowFirc
-			? $fircTunnels.filter(
-					(t) => t.enable && $fircTunnelsState.find((s) => s.id === t.id)?.status === 'up',
-				).length
-			: 0;
 		// AWG3 — sing-box endpoint'ы без running/traffic-метрик, поэтому в дробь
 		// «активно/всего» они не входят вовсе: попадая только в знаменатель, они
 		// вечно читались как неактивные. Их количество — отдельной подписью.
 		const awg3Count = dashboardAwg3Tunnels.length;
-		const totalAll = awgSummaryTotal + (sb?.count ?? 0) + (subs?.count ?? 0) + fircTotal;
-		const totalActive = awgSummaryActive + (sb?.running ?? 0) + (subs?.activeCount ?? 0) + fircActive;
+		const totalAll = awgSummaryTotal + (sb?.count ?? 0) + (subs?.count ?? 0);
+		const totalActive = awgSummaryActive + (sb?.running ?? 0) + (subs?.activeCount ?? 0);
 		const kinds = [`AWG ${awgSummaryActive}/${awgSummaryTotal}`];
-		if (fircTotal > 0) kinds.push(m.firc_summary_chip({ active: fircActive, total: fircTotal }));
 		if (sb) kinds.push(`Sing-box ${sb.running}/${sb.count}`);
 		if (subs) kinds.push(m.tunnels_summary_subscriptions({ active: subs.activeCount, total: subs.count }));
 		if (awg3Count > 0) kinds.push(`AWG3 ${awg3Count}`);
@@ -1825,8 +1711,6 @@
 		get showSingboxListOption() { return showSingboxListOption; },
 		get showSingboxBanner() { return showDashboardSingboxBanner; },
 		get showSingboxCreate() { return showSingboxCreate; },
-		get showFircCreate() { return showFircCreate; },
-		get fircCreateFirst() { return fircOwnsRouting; },
 		get awg3Visible() { return awg3Visible; },
 		get exporting() { return exporting; },
 		get awgAutoConnectivityNonce() { return awgAutoConnectivityNonce; },
@@ -1842,7 +1726,7 @@
 		set dashboardTagFilter(v) { dashboardTagFilter = v; },
 		get flatGridEl() { return flatGridEl; },
 		set flatGridEl(v) { flatGridEl = v; },
-		createFircTunnel, handleAdoptClick, handleExternalDelete, handleForeignUnmark, handleExportAll, handleGripKeydown, handleGripPointerDown, handleToggleOnOff, markAsServer, openAwg3Import, openAwgDiagnostics, openDetail, openSingboxDetail, openWizard, requestDelete, handleLockClick, requestSubscriptionDelete,
+		handleAdoptClick, handleExternalDelete, handleForeignUnmark, handleExportAll, handleGripKeydown, handleGripPointerDown, handleToggleOnOff, markAsServer, openAwg3Import, openAwgDiagnostics, openDetail, openSingboxDetail, openWizard, requestDelete, handleLockClick, requestSubscriptionDelete,
 	};
 
 	// Live-контекст модалок страницы (см. tunnelPageModalsContext.ts).
@@ -1934,9 +1818,6 @@
 		/>
 	{:else}
 		{#if dashboardOn}
-			{#if $fircForeign && fircOwnsRouting}
-				<div class="dashboard-foreign"><FircForeignNotice foreign={$fircForeign} selected /></div>
-			{/if}
 			<DashboardFlatSection ctx={dashboardFlatCtx} />
 		{:else}
 			<Tabs
@@ -2049,33 +1930,6 @@
 				bind:layoutMode={awg3TunnelsLayoutMode}
 			/>
 		{/if}
-		{#if dashboardTypeSections && dashboardFircCount > 0}
-			<TunnelSectionHeader
-				title={m.tunnels_section_firc()}
-				count={dashboardFircCount}
-				countLabel={m.tunnels_unit_tunnels({ count: dashboardFircCount })}
-			/>
-		{/if}
-		{#if showFircBlock}
-			<FircTunnelsTabSection
-				dashboardMode={dashboardOn}
-				showTrustTunnels={false}
-				onOpenSingboxDetail={openSingboxDetail}
-				embedEditModal={false}
-				effectiveLayoutOverride={dashboardOn ? effectiveSingboxTunnelsEffectiveLayout : undefined}
-				effectiveRenderModeOverride={dashboardOn ? effectiveSingboxTunnelsRenderMode : undefined}
-				searchQueryOverride={dashboardOn ? dashboardSearchQuery : undefined}
-			/>
-		{/if}
-		{#if dashboardTypeSections && uplinkCount > 0}
-			<TunnelSectionHeader
-				title={m.tunnels_tab_uplink()}
-				count={uplinkCount}
-			/>
-		{/if}
-		{#if showUplinkBlock}
-			<UplinkTab onCountChange={(n) => (uplinkCount = n)} />
-		{/if}
 	{/if}
 </PageContainer>
 
@@ -2095,7 +1949,6 @@
 {/if}
 
 <TunnelPageModals ctx={pageModalsCtx} />
-<FircTunnelEditModal />
 
 {#if awg3Visible}
 	<!-- Импорт AWG3: из меню «Создать», empty-state и вкладки WG endpoints. -->
@@ -2129,10 +1982,6 @@
 {/if}
 
 <style>
-	.dashboard-foreign {
-		margin-bottom: 0.75rem;
-	}
-
 	/* Ghost-токен drag-переупорядочивания: бейдж вида + имя. */
 	.drag-ghost-token {
 		display: flex;

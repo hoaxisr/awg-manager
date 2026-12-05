@@ -1,102 +1,84 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
+import type { FircPkgState, FircStatus } from '$lib/types/firc';
 
-const { status, tunnels, groups, states } = vi.hoisted(() => ({ status: vi.fn(), tunnels: vi.fn(), groups: vi.fn(), states: vi.fn() }));
-vi.mock('$lib/api/client', () => ({
-	api: { fircGetStatus: status, fircGetTunnels: tunnels, fircGetGroups: groups, fircGetTunnelsState: states },
-}));
+const { status } = vi.hoisted(() => ({ status: vi.fn() }));
+vi.mock('$lib/api/client', () => ({ api: { fircGetStatus: status } }));
 
-import { acquireFircStatusWatch, fircForeign, fircStatus, reloadFircAll } from './firc';
+import { fircOwnsRouting, fircStatus, fircStatusError, refreshFircStatus, watchFircStatus } from './firc';
+import { invalidateResource, LISTENER_COALESCE_MS } from './storeRegistry';
 
-const own = { running: true, selected: true } as never;
-const foreign = { running: false, selected: true, foreign: { package: 'firc' } } as never;
+const st = (state: FircPkgState, selected: boolean): FircStatus => ({
+	state,
+	selected,
+	running: false,
+	minVersion: '1.0',
+	webUi: { enabled: false },
+	op: { busy: false, busyAction: '', progress: 0 },
+});
 
-function setVisible(v: 'visible' | 'hidden') {
-	Object.defineProperty(document, 'visibilityState', { value: v, configurable: true });
-	document.dispatchEvent(new Event('visibilitychange'));
-}
-
-let release: (() => void) | undefined;
 beforeEach(() => {
 	vi.useFakeTimers();
 	vi.clearAllMocks();
-	tunnels.mockResolvedValue([]);
-	groups.mockResolvedValue([]);
-	states.mockResolvedValue([]);
 	fircStatus.set(null);
+	fircStatusError.set(null);
 });
-afterEach(() => {
-	release?.();
-	release = undefined;
-	vi.useRealTimers();
-});
+afterEach(() => vi.useRealTimers());
 
-describe('fircForeign', () => {
-	it('«не загружено» и «стороннего нет» — разные значения', () => {
-		expect(get(fircForeign)).toBeUndefined();
-		fircStatus.set(own);
-		expect(get(fircForeign)).toBeNull();
-		fircStatus.set(foreign);
-		expect(get(fircForeign)).toEqual({ package: 'firc' });
+describe('fircOwnsRouting', () => {
+	it('по selected при любом состоянии пакета', () => {
+		for (const s of ['absent', 'legacy', 'ready', 'unsupported'] as const) {
+			expect(fircOwnsRouting(st(s, true), 'sing-box')).toBe(true);
+			expect(fircOwnsRouting(st(s, false), 'firc')).toBe(false);
+		}
 	});
 
-	it('статус ставится и при отказе списков: без него раздел так и ждал бы', async () => {
-		status.mockResolvedValue(foreign);
-		tunnels.mockRejectedValue(new Error('x'));
-		await expect(reloadFircAll()).rejects.toThrow('x');
-		expect(get(fircForeign)).toEqual({ package: 'firc' });
+	it('до статуса — по движку маршрутизации из настроек', () => {
+		expect(fircOwnsRouting(null, 'firc')).toBe(true);
+		expect(fircOwnsRouting(null, 'sing-box')).toBe(false);
+		expect(fircOwnsRouting(null, undefined)).toBe(false);
 	});
 });
 
-describe('наблюдение за сторонним firc', () => {
-	it('в обычной работе таймер не спрашивает, возврат к вкладке — спрашивает', async () => {
-		fircStatus.set(own);
-		status.mockResolvedValue(own);
-		release = acquireFircStatusWatch();
-		await vi.advanceTimersByTimeAsync(120_000);
-		expect(status).not.toHaveBeenCalled();
-		setVisible('hidden');
-		setVisible('visible');
-		await vi.advanceTimersByTimeAsync(0);
-		expect(status).toHaveBeenCalledTimes(1);
-		setVisible('visible'); // частые переключения не множат запросы
-		await vi.advanceTimersByTimeAsync(0);
-		expect(status).toHaveBeenCalledTimes(1);
+describe('watchFircStatus', () => {
+	it('читает статус сразу и перечитывает по подсказке firc', async () => {
+		status.mockResolvedValueOnce(st('legacy', false)).mockResolvedValueOnce(st('ready', true));
+		const stop = watchFircStatus();
+		await vi.waitFor(() => expect(get(fircStatus)?.state).toBe('legacy'));
+
+		invalidateResource('firc', 'migration');
+		await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS + 10);
+		await vi.waitFor(() => expect(get(fircStatus)?.state).toBe('ready'));
+		expect(status).toHaveBeenCalledTimes(2);
+
+		stop();
+		invalidateResource('firc', 'migration');
+		await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS + 10);
+		expect(status).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('refreshFircStatus', () => {
+	it('сбой запроса — текст ошибки в fircStatusError, успех её снимает', async () => {
+		status.mockRejectedValueOnce(new Error('сеть')).mockResolvedValueOnce(st('ready', false));
+		await expect(refreshFircStatus()).rejects.toThrow('сеть');
+		expect(get(fircStatusError)).toBe('сеть');
+		await refreshFircStatus();
+		expect(get(fircStatusError)).toBeNull();
+		expect(get(fircStatus)?.state).toBe('ready');
 	});
 
-	it('при стороннем спрашивает редко и замечает его уход — перечитывая всё', async () => {
-		fircStatus.set(foreign);
-		status.mockResolvedValue(foreign);
-		release = acquireFircStatusWatch();
-		const second = acquireFircStatusWatch(); // второй держатель своего таймера не заводит
-		await vi.advanceTimersByTimeAsync(30_500);
-		expect(status.mock.calls.length).toBe(3);
-		status.mockResolvedValue(own);
-		await vi.advanceTimersByTimeAsync(15_000);
-		expect(get(fircForeign)).toBeNull();
-		expect(tunnels).toHaveBeenCalled();
-		const n = status.mock.calls.length;
-		await vi.advanceTimersByTimeAsync(60_000);
-		expect(status.mock.calls.length).toBe(n);
-		second();
-	});
-
-	it('без держателей не спрашивает', async () => {
-		status.mockResolvedValue(foreign);
-		fircStatus.set(foreign);
-		acquireFircStatusWatch()();
-		await vi.advanceTimersByTimeAsync(1);
-		status.mockClear();
-		await vi.advanceTimersByTimeAsync(60_000);
-		setVisible('visible');
-		await vi.advanceTimersByTimeAsync(0);
-		expect(status).not.toHaveBeenCalled();
-	});
-
-	it('незагруженный статус дозапрашивает', async () => {
-		status.mockRejectedValueOnce(new Error('сеть')).mockResolvedValue(own);
-		release = acquireFircStatusWatch();
-		await vi.advanceTimersByTimeAsync(16_000);
-		expect(get(fircForeign)).toBeNull();
+	it('подсказка во время запроса — ещё один запрос после него, не больше', async () => {
+		let release!: (v: FircStatus) => void;
+		status
+			.mockImplementationOnce(() => new Promise<FircStatus>((r) => (release = r)))
+			.mockResolvedValueOnce(st('ready', true));
+		const first = refreshFircStatus();
+		void refreshFircStatus();
+		void refreshFircStatus();
+		release(st('legacy', false));
+		await first;
+		expect(status).toHaveBeenCalledTimes(2);
+		expect(get(fircStatus)?.state).toBe('ready');
 	});
 });

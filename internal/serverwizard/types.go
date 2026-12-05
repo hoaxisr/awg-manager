@@ -95,7 +95,7 @@ type WizardPlanRequest struct {
 	DirectHost                  string `json:"direct_host,omitempty"`                   // e.g. "router.example.com"
 	DirectPort                  int    `json:"direct_port,omitempty"`                   // e.g. 8443
 	TlsDomain                   string `json:"tls_domain,omitempty"`                    // e.g. "gateway.icloud.com"
-	UpstreamDevice              string `json:"upstream_device,omitempty"`               // e.g. "direct", "firc:router", "nwg1"
+	UpstreamDevice              string `json:"upstream_device,omitempty"`               // e.g. "direct", "nwg1"
 	TgUpstreamDevice            string `json:"tg_upstream_device,omitempty"`            // explicit egress for tg when kind=="both"
 	ClientRemark                string `json:"client_remark,omitempty"`                 // e.g. "Основное устройство"
 	CdnProfileID                string `json:"cdn_profile_id,omitempty"`                // e.g. "cdn_get", "cdn_ws", "direct"

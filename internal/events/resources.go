@@ -48,16 +48,17 @@ const (
 	ResourceDeviceProxyConfig  Resource = "deviceproxy.config"
 	ResourceDeviceProxyRuntime Resource = "deviceproxy.runtime"
 
-	// ResourceFirc — состояние и настройки FIRC: статус демона, установка
-	// рантайма, настройки fircd и ext. Публикуют мутации FircHandler и
-	// сторож рантайма на смену живости демона.
+	// ResourceFirc — состояние пакета firc: статус и управление демоном,
+	// установка/обновление/удаление пакета и ход операции, веб-интерфейс,
+	// переезд с прежнего AWGM Route, мутации через прокси /api/firc/v1/*.
+	// Публикуют FircPkgHandler и проводка fircpkg (Manager, переезд).
 	ResourceFirc Resource = "firc"
 	// ResourceServersIngress — VLESS/XHTTP, Telegram-прокси и CDN-диспетчер:
 	// конфиг и рантайм. Отдельно от ResourceServers, который приходит на
 	// каждый такт метрик WG-серверов.
 	ResourceServersIngress Resource = "servers.ingress"
-	// ResourceUplink — политики Multi-WAN и их наблюдаемое состояние.
-	ResourceUplink Resource = "uplink"
+	// ResourceKeenDNSCloud — настройка и состояние модуля KeenDNS Cloud.
+	ResourceKeenDNSCloud Resource = "keendnsCloud"
 	// ResourceSingboxDesyncScan — ход фонового подбора desync-стратегии.
 	ResourceSingboxDesyncScan Resource = "singbox.router.desyncScan"
 	// ResourceObfuscatorBinaries — установка и удаление бинарей wg-obfuscator.
@@ -94,7 +95,7 @@ var AllResources = []Resource{
 	ResourceDeviceProxyRuntime,
 	ResourceFirc,
 	ResourceServersIngress,
-	ResourceUplink,
+	ResourceKeenDNSCloud,
 	ResourceSingboxDesyncScan,
 	ResourceObfuscatorBinaries,
 }

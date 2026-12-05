@@ -15,7 +15,8 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/events"
-	"github.com/hoaxisr/awg-manager/internal/firc"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/geodata"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/managed"
@@ -58,8 +59,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wan"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wg"
 	"github.com/hoaxisr/awg-manager/internal/updater"
-	"github.com/hoaxisr/awg-manager/internal/uplink"
-	"github.com/hoaxisr/awg-manager/internal/uplink/wireguard"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 	"github.com/hoaxisr/awg-manager/internal/zapret"
 )
@@ -76,13 +75,9 @@ import (
 // bridge.
 type routerExternalEngineLifecycle interface {
 	ParkForExternalEngine(ctx context.Context) error
-	ResumeFromExternalEngine(ctx context.Context) error
 }
 
 type app struct {
-	uplinkController   atomic.Pointer[uplink.Controller]
-	kernelUplink       atomic.Pointer[wireguard.Kernel]
-	kernelUplinkFailed atomic.Bool
 	// flags
 	dataDir     string
 	forceBoot   bool
@@ -204,10 +199,27 @@ type app struct {
 	awg3Svc             *awg3endpoint.Service
 	downloadSvc         *downloader.Service
 
-	// firc (C core)
-	fircOp        *firc.Operator
-	fircHandler   *api.FircHandler
-	fircInstaller *firc.OnDemandInstaller
+	// пакет firc (AWGM Route)
+	fircDetector   *fircpkg.Detector
+	fircDaemon     fircpkg.Daemon
+	fircEngine     *fircpkg.Engine
+	fircManager    *fircpkg.Manager
+	fircClient     *fircpkg.Client
+	fircReader     server.FircReader
+	fircPkgHandler *api.FircPkgHandler
+	// legacyFircHold — проверка «прежний рантайм на месте, переезд не идёт» для
+	// снятия Multi-WAN; nil — состояние неизвестно, уборка firc откладывается.
+	legacyFircHold legacyFircHold
+	// переезд с прежнего рантайма на пакет firc: одна задача на процесс
+	fircRunner    *fircmigrate.Runner
+	fircMigration *fircmigrate.Auto
+	// uplinkRetired закрывается, когда фоновая уборка Multi-WAN кончилась
+	// (или её нет); nil — не заводилась. Переезд firc ждёт её.
+	uplinkRetired chan struct{}
+	fircMigLog    fircMigrationLog
+	// fircSweep снимает следы прежнего рантайма (fircmigrate.SweepLegacy);
+	// на старте зовётся sweepLegacyOnStartup.
+	fircSweep func(context.Context) error
 
 	// HTTP
 	srv *server.Server

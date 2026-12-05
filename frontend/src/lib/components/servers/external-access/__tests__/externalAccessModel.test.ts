@@ -46,15 +46,12 @@ describe('connectionLabels', () => {
 		expect(formatTelegramCarrierLabel('https')).toBe('HTTPS POST');
 	});
 
-	it('detects legacy SOCKS :1099 egress and formats FIRC / tunnel / direct labels', () => {
+	it('detects legacy SOCKS :1099 egress and formats tunnel / direct labels', () => {
 		expect(isLegacySocksEgress('socks', 1099)).toBe(true);
 		expect(isLegacySocksEgress('', 1099)).toBe(true);
 		expect(isLegacySocksEgress('router', 0)).toBe(false);
 		expect(isLegacySocksEgress('direct', 0)).toBe(false);
 
-		expect(formatXrayEgressLabel({ outboundMode: 'router' })).toBe(
-			EXTERNAL_ACCESS_LABELS.egressFirc,
-		);
 		expect(formatXrayEgressLabel({ outboundMode: 'socks', outboundSocksPort: 1099 })).toContain(
 			EXTERNAL_ACCESS_LABELS.egressLegacyWarning,
 		);
@@ -95,7 +92,7 @@ describe('externalAccessModel', () => {
 			mode: 'packet-up',
 			uplink_method: 'POST',
 			dispatcher_port: 9009,
-			outbound_mode: 'router',
+			outbound_mode: 'direct',
 			outbound_interface: '',
 			outbound_socks_port: 0,
 			xmux_max_connections: 0,
@@ -190,7 +187,7 @@ describe('externalAccessModel', () => {
 		});
 
 		expect(summary.vless.domains).toEqual(['edge1.example.test', 'edge2.example.test']);
-		expect(summary.vless.egressLabel).toBe(EXTERNAL_ACCESS_LABELS.egressFirc);
+		expect(summary.vless.egressLabel).toBe(EXTERNAL_ACCESS_LABELS.egressDirect);
 		expect(summary.vless.legacyEgress).toBe(false);
 		expect(summary.vless.activeClientCount).toBe(1);
 		expect(summary.vless.clientCount).toBe(2);
@@ -204,6 +201,29 @@ describe('externalAccessModel', () => {
 
 		// edge2.example.test is missing from dispatcher.routes -> should produce a warning
 		expect(summary.dispatcher.warnings.some((w) => w.includes('edge2.example.test'))).toBe(true);
+	});
+
+	it('treats the retired router egress as direct in the wizard draft', () => {
+		const draft = createInitialWizardDraft({
+			xrayConfig: {
+				enabled: true,
+				listen_address: '127.0.0.1',
+				listen_port: 9008,
+				public_domain: 'a.example.test',
+				public_port: 443,
+				path: '/cdn-bridge/',
+				transport: 'xhttp',
+				mode: 'packet-up',
+				uplink_method: 'GET',
+				dispatcher_port: 9009,
+				outbound_mode: 'router',
+				outbound_interface: '',
+				outbound_socks_port: 0,
+				xmux_max_connections: 0,
+				clients: [],
+			},
+		});
+		expect(draft.upstreamDevice).toBe('direct');
 	});
 
 	it('produces different configFingerprint when domain, port, or egress changes', () => {
@@ -244,8 +264,8 @@ describe('externalAccessModel', () => {
 				mode: 'packet-up',
 				uplink_method: 'GET',
 				dispatcher_port: 9009,
-				outbound_mode: 'router',
-				outbound_interface: '',
+				outbound_mode: 'interface',
+				outbound_interface: 'nwg1',
 				outbound_socks_port: 0,
 				xmux_max_connections: 0,
 				clients: [],
@@ -347,11 +367,11 @@ describe('externalAccessModel', () => {
 		expect(editDraft.rawUplinkMethod).toBe('POST');
 
 		// Change ONLY one field (egress) -> custom fields, origin metadata & credentials remain intact in plan request
-		editDraft.upstreamDevice = 'firc:router';
+		editDraft.upstreamDevice = 'nwg1';
 		editDraft.tgUpstreamDevice = 'nwg0';
 
 		const req = buildPlanRequestFromDraft(editDraft);
-		expect(req.upstream_device).toBe('firc:router');
+		expect(req.upstream_device).toBe('nwg1');
 		expect(req.tg_upstream_device).toBe('nwg0');
 		expect(req.path).toBe('/custom-secret-path');
 		expect(req.origin_host).toBe('origin.keenetic.example');
@@ -378,7 +398,7 @@ describe('externalAccessModel', () => {
 		expect(buildPlanRequestFromDraft(draftNoOrigin).origin_host).toBeUndefined();
 	});
 
-	it('does NOT silently replace legacy socks/mihomo:1099 egress with direct on open and enforces explicit Telegram egress for both+firc', () => {
+	it('does NOT silently replace legacy socks/mihomo:1099 egress with direct on open', () => {
 		const legacyXray: XrayConfig = {
 			enabled: true,
 			listen_address: '127.0.0.1',
@@ -401,15 +421,6 @@ describe('externalAccessModel', () => {
 		expect(draft.upstreamDevice).toBe('mihomo:1099');
 		expect(draft.legacyXrayEgress).toBe(true);
 		expect(isDraftEgressValid(draft).valid).toBe(false);
-
-		// Switching to 'both' + 'firc:router' requires explicit non-FIRC tgUpstreamDevice
-		draft.selectedKind = 'both';
-		draft.upstreamDevice = 'firc:router';
-		draft.tgUpstreamDevice = 'firc:router';
-		expect(isDraftEgressValid(draft).valid).toBe(false);
-
-		draft.tgUpstreamDevice = 'direct';
-		expect(isDraftEgressValid(draft).valid).toBe(true);
 	});
 
 	it('computes effective verify kind based on enabled/configured services', () => {
@@ -438,7 +449,6 @@ describe('externalAccessModel', () => {
 
 	it('formats short egress summaries for VLESS and Telegram cards without kernel/port jargon', () => {
 		expect(formatShortEgressSummary('direct')).toBe('Интернет: напрямую');
-		expect(formatShortEgressSummary('firc:router')).toBe('Интернет: по правилам роутера');
 		expect(formatShortEgressSummary('mihomo:1099')).toBe(
 			`Интернет: ${EXTERNAL_ACCESS_LABELS.egressLegacyWarning}`,
 		);
@@ -540,25 +550,6 @@ describe('externalAccessModel', () => {
 		]);
 		expect(validity.valid).toBe(false);
 		expect(validity.reason).toContain('Удалённый туннель');
-
-		// «По правилам роутера» без FIRC сервер отвергнет — черновик тоже.
-		draft.upstreamDevice = 'firc:router';
-		const router = (available: boolean) => isDraftEgressValid(draft, [
-			{
-				id: 'firc:router',
-				kind: 'router_outbound',
-				owner: 'firc',
-				name: 'По правилам роутера',
-				iface: 'router',
-				available,
-				unavailable_reason: available ? undefined : 'Правила FIRC неактивны',
-				supports_tcp: true,
-				supports_udp: true,
-				generation: 1,
-			},
-		]).reason ?? '';
-		expect(router(false)).toBe('Правила FIRC неактивны');
-		expect(router(true)).not.toContain('FIRC неактивны');
 
 		// Switch to KeenDNS create mode and disable Telegram
 		draft.selectedKind = 'xray';

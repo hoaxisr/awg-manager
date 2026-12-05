@@ -892,14 +892,6 @@ func (o *Operator) warnProxyRestore(err error) {
 // so a partial state where the disk and the daemon disagree is impossible.
 // The persisted intent survives awgm restarts so the watchdog never
 // resurrects a daemon the user shut down.
-func (o *Operator) runBeforeStopHook(ctx context.Context) {
-	if o.beforeStop != nil {
-		if err := o.beforeStop(ctx); err != nil {
-			o.log.Warn("before-stop hook failed", "err", err)
-		}
-	}
-}
-
 func (o *Operator) runAfterStartHook(ctx context.Context) {
 	if o.afterStart != nil {
 		if err := o.afterStart(ctx); err != nil {
@@ -956,7 +948,6 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 		// Ручной Stop закрывает эпизод: следующая серия падений после
 		// следующего запуска считается с чистого листа.
 		o.restartBackoff.Reset()
-		o.runBeforeStopHook(ctx)
 		stopIfRunning := func() error {
 			// СВЕЖАЯ проверка ПОСЛЕ выставления намерения: снапшот running сверху
 			// мог устареть, пока in-flight авто-рестарт заканчивал запуск (гонка
@@ -1010,7 +1001,6 @@ func (o *Operator) Control(ctx context.Context, action string) error {
 		// авто-перезапуска: сбрасываем backoff и действуем немедленно.
 		o.restartBackoff.Reset()
 		if running {
-			o.runBeforeStopHook(ctx)
 			if err := o.proc.Stop(); err != nil {
 				if o.runtimeLogger != nil {
 					o.runtimeLogger.Error("control", "", "restart stop phase failed: "+err.Error())
@@ -1087,33 +1077,6 @@ func (o *Operator) SetStoppedByEngine(v bool) error {
 func (o *Operator) SyncStopPolicyFromSettings(stoppedByEngine, manualStop bool) {
 	o.stoppedByEngine.Store(stoppedByEngine)
 	o.manuallyStopped.Store(manualStop)
-}
-
-// StartAndWait cold-starts sing-box and waits for Clash API readiness (when
-// configured), retrying once if an initial cold start exits prematurely (e.g.
-// due to a transient remote rule-set DNS resolution error during engine cutover).
-func (o *Operator) StartAndWait(ctx context.Context) error {
-	if o.IsStoppedByEngine() {
-		return nil
-	}
-	if err := o.preflightConfigDir(); err != nil {
-		return err
-	}
-	o.restartBackoff.Reset()
-	if _, err := o.startAndWait(ctx); err != nil {
-		if o.runtimeLogger != nil {
-			o.runtimeLogger.Warn("start-and-wait", "", "initial cold start failed, retrying once: "+err.Error())
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
-		}
-		if _, retryErr := o.startAndWait(ctx); retryErr != nil {
-			return retryErr
-		}
-	}
-	return nil
 }
 
 // ClearManualStop clears the sticky manual-stop intent (in-memory mirror +

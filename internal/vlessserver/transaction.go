@@ -156,6 +156,7 @@ func (s *Service) prepareCandidateLocked(txID string, candidate Config) (string,
 	if s.recoveryRequired {
 		return "", ErrRecoveryRequired
 	}
+	candidate.OutboundMode = NormalizeOutboundMode(candidate.OutboundMode)
 	if err := validateConfigTransports(candidate); err != nil {
 		return "", err
 	}
@@ -306,26 +307,18 @@ func (s *Service) commitPreparedLocked(txID string) error {
 		return origErr
 	}
 
-	prevMode := s.config.OutboundMode
-	prevOverride := s.fircRoutingOverride
 	s.config = manifest.CandidateConfig
-	if s.config.OutboundMode == "router" {
-		s.fircRoutingOverride = true
-	} else if s.config.OutboundMode != "" && prevMode == "router" {
-		s.fircRoutingOverride = false
-	}
 
 	manifest.State = TxStateActiveReplaced
 	_ = writeManifest(txPath, &manifest)
 
 	if err := s.saveConfig(); err != nil {
 		s.config = manifest.OldConfig
-		s.fircRoutingOverride = prevOverride
+		s.config.OutboundMode = NormalizeOutboundMode(s.config.OutboundMode)
 		return rollbackAndJoin(fmt.Errorf("write candidate settings: %w", err))
 	}
 
 	if err := s.syncDaemonLocked(); err != nil {
-		s.fircRoutingOverride = prevOverride
 		return rollbackAndJoin(fmt.Errorf("apply to awgm-xhttpd daemon: %w", err))
 	}
 
@@ -461,9 +454,16 @@ func (s *Service) rollbackLocked(txID string, manifest *SnapshotManifest) error 
 			rollbackErrs = append(rollbackErrs, fmt.Errorf("read backup settings: %w", err))
 		} else if err := storage.AtomicWritePerm(s.cfgPath(), data, 0600); err != nil {
 			rollbackErrs = append(rollbackErrs, fmt.Errorf("restore settings: %w", err))
+		} else {
+			// Вернулся прежний файл — вместе с ним и сохранённый в нём router.
+			var saved struct {
+				OutboundMode string `json:"outbound_mode"`
+			}
+			s.loadedRouterMode = json.Unmarshal(data, &saved) == nil && saved.OutboundMode == "router"
 		}
 	} else {
 		_ = os.Remove(s.cfgPath())
+		s.loadedRouterMode = false
 	}
 
 	if len(rollbackErrs) > 0 {
@@ -472,9 +472,8 @@ func (s *Service) rollbackLocked(txID string, manifest *SnapshotManifest) error 
 	}
 
 	s.config = manifest.OldConfig
-	if manifest.CandidateConfig.OutboundMode != manifest.OldConfig.OutboundMode {
-		s.fircRoutingOverride = (manifest.OldConfig.OutboundMode == "router")
-	}
+	// Снимок мог сохранить ещё прежний выход router (журнал старой версии).
+	s.config.OutboundMode = NormalizeOutboundMode(s.config.OutboundMode)
 
 	if s.secrets != nil {
 		_ = s.secrets.RollbackTx(context.Background(), txID)

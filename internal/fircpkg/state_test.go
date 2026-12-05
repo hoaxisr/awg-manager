@@ -1,0 +1,217 @@
+package fircpkg
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// newRoot — корень установки с пустым каталогом opkg.
+func newRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, opkgInfoDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func writeFile(t *testing.T, root, p, content string) {
+	t.Helper()
+	full := filepath.Join(root, p)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeInfo(t *testing.T, root, name, content string) {
+	t.Helper()
+	writeFile(t, root, filepath.Join(opkgInfoDir, name), content)
+}
+
+func setMinVersion(t *testing.T, v string) {
+	t.Helper()
+	old := MinVersion
+	MinVersion = v
+	t.Cleanup(func() { MinVersion = old })
+}
+
+func detect(t *testing.T, root string) Info {
+	t.Helper()
+	info, err := NewDetector(root).Detect()
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	return info
+}
+
+func TestDetect_Absent(t *testing.T) {
+	t.Parallel()
+	root := newRoot(t)
+	writeInfo(t, root, "curl.list", "/opt/bin/curl\n")
+	if got := detect(t, root); got.State != StateAbsent {
+		t.Fatalf("State = %q, want absent", got.State)
+	}
+}
+
+func TestDetect_LegacyByPackage(t *testing.T) {
+	t.Parallel()
+	for _, pkg := range []string{"awgm-route", "awg-firc-runtime"} {
+		t.Run(pkg, func(t *testing.T) {
+			t.Parallel()
+			root := newRoot(t)
+			writeInfo(t, root, pkg+".list", "/opt/sbin/fircd\t0755\n")
+			writeFile(t, root, "/opt/sbin/fircd", "bin")
+			if got := detect(t, root); got.State != StateLegacy {
+				t.Fatalf("State = %q, want legacy", got.State)
+			}
+		})
+	}
+}
+
+func TestDetect_LegacyByPanelOwnedSbin(t *testing.T) {
+	t.Parallel()
+	root := newRoot(t)
+	// Новый opkg дописывает режим файла через табуляцию.
+	writeInfo(t, root, "awg-manager.list", "/opt/bin/awg-manager\t0755\n/opt/sbin/fircd\t0755\n")
+	writeFile(t, root, "/opt/sbin/fircd", "bin")
+	if got := detect(t, root); got.State != StateLegacy {
+		t.Fatalf("State = %q, want legacy", got.State)
+	}
+}
+
+func TestDetect_Ready(t *testing.T) {
+	setMinVersion(t, "0.9.0")
+	root := newRoot(t)
+	writeInfo(t, root, "firc.list", "/opt/sbin/fircd\t0755\n")
+	writeInfo(t, root, "firc.control", "Package: firc\nVersion: 0.9.0-1\nArchitecture: mipsel-3.4\n")
+	writeFile(t, root, "/opt/sbin/fircd", "bin")
+	got := detect(t, root)
+	if got.State != StateReady || got.Version != "0.9.0-1" {
+		t.Fatalf("got %+v, want ready 0.9.0-1", got)
+	}
+}
+
+func TestDetect_UnsupportedOlder(t *testing.T) {
+	setMinVersion(t, "0.9.0")
+	root := newRoot(t)
+	writeInfo(t, root, "firc.list", "/opt/sbin/fircd\t0755\n")
+	writeInfo(t, root, "firc.control", "Package: firc\nVersion: 0.8.5-1\n")
+	got := detect(t, root)
+	if got.State != StateUnsupported || got.Version != "0.8.5-1" {
+		t.Fatalf("got %+v, want unsupported 0.8.5-1", got)
+	}
+	if !strings.Contains(got.Reason, "0.8.5-1") || !strings.Contains(got.Reason, "0.9.0") {
+		t.Fatalf("Reason %q must name both versions", got.Reason)
+	}
+}
+
+func TestDetect_UnsupportedBinaryWithoutPackage(t *testing.T) {
+	t.Parallel()
+	root := newRoot(t)
+	writeFile(t, root, "/opt/bin/fircd", "bin")
+	got := detect(t, root)
+	if got.State != StateUnsupported || got.Reason == "" {
+		t.Fatalf("got %+v, want unsupported with reason", got)
+	}
+}
+
+func TestDetect_UnreadableInfoDirIsError(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	// Файл на месте каталога: ReadDir падает и под root, в отличие от chmod 000.
+	writeFile(t, root, opkgInfoDir, "")
+	if info, err := NewDetector(root).Detect(); err == nil {
+		t.Fatalf("Detect = %+v, nil; want error", info)
+	}
+}
+
+func TestDetect_CacheInvalidatedByInfoDirMtime(t *testing.T) {
+	t.Parallel()
+	root := newRoot(t)
+	infoDir := filepath.Join(root, opkgInfoDir)
+	// Имя той же длины: переименование не меняет размер каталога ни на одной ФС
+	// (btrfs считает размер по длинам имён), меняется только отметка времени.
+	writeInfo(t, root, "awgm-route.lisx", "/opt/sbin/fircd\n")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(infoDir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	d := NewDetector(root)
+	mustDetect := func() State {
+		t.Helper()
+		info, err := d.Detect()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.State
+	}
+	if got := mustDetect(); got != StateAbsent {
+		t.Fatalf("State = %q, want absent", got)
+	}
+
+	// Список появился, отметка каталога прежняя — ответ из кэша.
+	if err := os.Rename(filepath.Join(infoDir, "awgm-route.lisx"), filepath.Join(infoDir, "awgm-route.list")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(infoDir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustDetect(); got != StateAbsent {
+		t.Fatalf("State = %q, want cached absent", got)
+	}
+
+	newer := old.Add(time.Minute)
+	if err := os.Chtimes(infoDir, newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustDetect(); got != StateLegacy {
+		t.Fatalf("State = %q, want legacy after mtime change", got)
+	}
+}
+
+func TestSupported(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		version, min string
+		want         bool
+	}{
+		{"0.9.0", "0.9.0", true},
+		{"0.9.0-2", "0.9.0", true},
+		{"0.10.0", "0.9.9", true},
+		{"0.8.6~git", "0.8.6", false},
+		{"0.8.6~git", "0.8.5", true},
+		{"0.8.5", "0.9.0", false},
+		{"", "0", false},
+		{"", "0.9.0", false},
+	}
+	for _, c := range cases {
+		if got := Supported(c.version, c.min); got != c.want {
+			t.Errorf("Supported(%q, %q) = %v, want %v", c.version, c.min, got, c.want)
+		}
+	}
+}
+
+// Минимальная версия закреплена на первом выпуске firc с меткой «выключено»:
+// 0.8.6 её не знает (демон после перезагрузки поднимется сам), сборки main
+// после 0.8.6 (~git) младше выпуска и тоже не проходят.
+func TestMinVersion_Pinned(t *testing.T) {
+	if MinVersion != "0.8.7" {
+		t.Fatalf("MinVersion = %q, want 0.8.7", MinVersion)
+	}
+	for v, want := range map[string]bool{
+		"0.8.6-1":                           false,
+		"0.8.6~git20261203152021.034c271-1": false,
+		"0.8.7-1":                           true,
+		"0.9.0-1":                           true,
+	} {
+		if got := Supported(v, MinVersion); got != want {
+			t.Errorf("Supported(%q) = %v, want %v", v, got, want)
+		}
+	}
+}

@@ -64,6 +64,8 @@ type Settings struct {
 	ManagedPolicies           []string              `json:"managedPolicies,omitempty"`
 	MonitoringExcludedTunnels []string              `json:"monitoringExcludedTunnels,omitempty"`
 	SingboxRouter             SingboxRouterSettings `json:"singboxRouter"`
+	// KeenDNSCloud — облачный трафик роутера через выбранный интерфейс (модуль keendnscloud).
+	KeenDNSCloud *KeenDNSCloudSettings `json:"keenDnsCloud,omitempty"`
 	// SingboxManuallyStopped is the sticky-stop intent: when true, the
 	// daemon stays down even though tunnels are configured. Watchdog
 	// reconciles only when this is false. Cleared by Control("start")
@@ -74,6 +76,9 @@ type Settings struct {
 	// Kept distinct from SingboxManuallyStopped so returning to sing-box
 	// resumes sing-box unless the user explicitly stopped it themselves.
 	SingboxStoppedByEngine bool `json:"singboxStoppedByEngine,omitempty"`
+	// FircWebUIOffByPanel — веб-интерфейс пакета firc выключила панель (первая
+	// установка или переключатель), а не человек в файле пакета.
+	FircWebUIOffByPanel bool `json:"fircWebUiOffByPanel,omitempty"`
 	// CreateNDMSProxyForSingbox controls whether NDMS ProxyN/t2sN
 	// interfaces are created per sing-box tunnel. When false, sing-box
 	// works only through its internal router engine (deviceproxy / TUN /
@@ -218,10 +223,9 @@ type DownloadSettings struct {
 }
 
 type SingboxRouterSettings struct {
-	GlobalOutbound       string `json:"globalOutbound,omitempty"`
-	KeenDNSCloudOutbound string `json:"keenDNSCloudOutbound,omitempty"`
-	Enabled              bool   `json:"enabled"`
-	PolicyName           string `json:"policyName"`
+	GlobalOutbound string `json:"globalOutbound,omitempty"`
+	Enabled        bool   `json:"enabled"`
+	PolicyName     string `json:"policyName"`
 	// DeviceMode controls which LAN devices are routed through sing-box.
 	// "policy" (default) keeps the historical NDMS access-policy mark
 	// filter. "all" installs unmarked PREROUTING jumps so every LAN
@@ -354,6 +358,10 @@ type SingboxRouterSettings struct {
 	SSTPIngress bool `json:"sstpIngress,omitempty"`
 	// RoutingEngine: "sing-box" (default) or "firc".
 	RoutingEngine string `json:"routingEngine,omitempty"`
+	// LegacyKeenDNSCloudOutbound — выход прежнего облака KeenDNS в sing-box.
+	// Только для переезда в модуль keendnscloud: поле держит значение, пока
+	// переезд его не прочёл и не очистил.
+	LegacyKeenDNSCloudOutbound string `json:"keenDNSCloudOutbound,omitempty"`
 }
 
 // Значения SingboxRouterSettings.CacheFileLocation.
@@ -811,4 +819,11 @@ func (k Keepalive) MarshalJSON() ([]byte, error) {
 		return json.Marshal(n)
 	}
 	return json.Marshal(string(k))
+}
+
+// KeenDNSCloudSettings — настройка модуля KeenDNS Cloud: выход — имя
+// интерфейса ядра (opkgtunN, nwgN, tunvlessN, t2sN).
+type KeenDNSCloudSettings struct {
+	Enabled   bool   `json:"enabled"`
+	Interface string `json:"interface,omitempty"`
 }

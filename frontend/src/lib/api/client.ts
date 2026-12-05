@@ -3,7 +3,6 @@
 // `api` и сопутствующие экспорты доступны по прежнему пути $lib/api/client.
 import { FircClient } from './clientFirc';
 import type { AwgAnalyzeData } from '$lib/types';
-import type { UplinkEntry, UplinkPolicy, UplinkSnapshot, WANDNSConfig } from '$lib/types/uplink';
 
 export { ApiGatewayError } from './clientCore';
 export type { TrafficPeriod } from './clientCore';
@@ -20,20 +19,19 @@ export type {
 	SystemProcessItem,
 } from '$lib/types';
 
+export interface KeenDnsCloudData {
+	enabled: boolean;
+	interface: string;
+	status: { enabled: boolean; active: boolean; addresses: number; updatedAt?: number; error?: string };
+	candidates: { iface: string; label: string; up: boolean }[];
+}
+
 class ApiClient extends FircClient {
-	async uplinkDNS(): Promise<WANDNSConfig> { return this.request('/uplink/dns'); }
-	async uplinkSaveDNS(provider: string, revision: number, servers: string[]): Promise<WANDNSConfig> {
-		return this.request('/uplink/dns', { method: 'PUT', body: JSON.stringify({ provider, revision, servers }) });
+	async keenDnsCloud(): Promise<KeenDnsCloudData> {
+		return this.request<KeenDnsCloudData>('/keendns-cloud');
 	}
-	async uplinkSnapshot(): Promise<UplinkSnapshot> { return this.request('/uplink/policies'); }
-	async uplinkSave(policy: UplinkPolicy): Promise<UplinkPolicy> {
-		return this.request('/uplink/policies', { method: 'PUT', body: JSON.stringify(policy) });
-	}
-	async uplinkDelete(id: string, revision: number): Promise<void> {
-		return this.request('/uplink/policies', { method: 'DELETE', body: JSON.stringify({ id, revision }) });
-	}
-	async uplinkSwitch(id: string, provider: string, revision: number): Promise<UplinkEntry[]> {
-		return this.request('/uplink/switch', { method: 'POST', body: JSON.stringify({ id, provider, revision }) });
+	async keenDnsCloudSave(enabled: boolean, iface: string): Promise<KeenDnsCloudData> {
+		return this.request<KeenDnsCloudData>('/keendns-cloud', { method: 'PUT', body: JSON.stringify({ enabled, interface: iface }) });
 	}
 	// Анализ .conf на бэкенде: версия, поля без ключей, ошибки совместимости.
 	// tunnelId подставляет ключи из хранилища, если их нет в тексте (#865).

@@ -362,8 +362,8 @@ func BuildDesiredConfig(ctx context.Context, egressResolver egress.Resolver, req
 				desired.OutboundMode = "direct"
 				desired.OutboundInterface = ""
 				desired.UpstreamDevice = ""
-			} else if dev == "firc:router" || dev == "router" {
-				return desired, errors.New("resolve telegram egress: режим маршрутизации AWGM Route не поддерживается для Telegram без явного выбора маршрута")
+			} else if egress.IsFircRouterEgress(dev) {
+				return desired, fmt.Errorf("resolve telegram egress: %s", egress.FircRouterRetired)
 			} else if egress.IsLegacyEgress(dev) {
 				return desired, fmt.Errorf("resolve telegram egress: %s (%s)", egress.LegacyEgressLabel(), dev)
 			} else {
@@ -485,11 +485,6 @@ func BuildDesiredConfig(ctx context.Context, egressResolver egress.Resolver, req
 				desired.OutboundInterface = ""
 				desired.OutboundSocksPort = 0
 				desired.UpstreamDevice = ""
-			case "router":
-				desired.OutboundMode = "router"
-				desired.OutboundInterface = ""
-				desired.OutboundSocksPort = 0
-				desired.UpstreamDevice = "firc:router"
 			case "socks":
 				desired.OutboundMode = "socks"
 				desired.OutboundSocksPort = res.SocksPort
@@ -510,11 +505,8 @@ func BuildDesiredConfig(ctx context.Context, egressResolver egress.Resolver, req
 				desired.OutboundInterface = ""
 				desired.OutboundSocksPort = 0
 				desired.UpstreamDevice = ""
-			} else if dev == "firc:router" || dev == "router" {
-				desired.OutboundMode = "router"
-				desired.OutboundInterface = ""
-				desired.OutboundSocksPort = 0
-				desired.UpstreamDevice = "firc:router"
+			} else if egress.IsFircRouterEgress(dev) {
+				return desired, fmt.Errorf("resolve xray egress: %s", egress.FircRouterRetired)
 			} else if egress.IsLegacyEgress(dev) {
 				return desired, fmt.Errorf("resolve xray egress: %s (%s)", egress.LegacyEgressLabel(), dev)
 			} else {
@@ -526,9 +518,6 @@ func BuildDesiredConfig(ctx context.Context, egressResolver egress.Resolver, req
 		}
 
 	case "both":
-		if (req.UpstreamDevice == "firc:router" || req.UpstreamDevice == "router") && strings.TrimSpace(req.TgUpstreamDevice) == "" {
-			return desired, errors.New("telegram: при выборе правил маршрутизации (AWGM Route) для VLESS необходимо явно указать маршрут выхода трафика для Telegram (tg_upstream_device)")
-		}
 		xrayDesired, err := BuildDesiredConfig(ctx, egressResolver, req.forXray())
 		if err != nil {
 			return desired, fmt.Errorf("vless (xhttp): %w", err)

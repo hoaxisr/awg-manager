@@ -23,6 +23,8 @@ echo "Removing awg-manager..."
 # - Endpoint route cleanup
 # - Config file cleanup
 # - Storage cleanup
+# Строки о firc пишет --cleanup заново: файл от прерванного удаления — устаревший.
+rm -f /tmp/awg-manager-firc.note
 if [ -x /opt/bin/awg-manager ]; then
     echo "Running awg-manager cleanup..."
     /opt/bin/awg-manager --cleanup 2>&1 || true
@@ -92,6 +94,9 @@ echo ""
 echo "=============================================="
 echo "  awg-manager has been removed."
 echo ""
+# Строки о пакете firc (остаётся установленным) пишет awg-manager --cleanup
+# вместе с уборкой прежнего рантайма; файла нет — пакета firc нет.
+[ -f /tmp/awg-manager-firc.note ] && cat /tmp/awg-manager-firc.note; rm -f /tmp/awg-manager-firc.note
 echo "  Settings and data preserved at:"
 echo "    /opt/etc/awg-manager"
 echo ""

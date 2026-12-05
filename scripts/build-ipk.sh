@@ -217,7 +217,7 @@ build_ipk_one() {
 
     cp entware/files/etc/init.d/* "$IPK_ROOT/opt/etc/init.d/"
 
-    # FIRC runtime is separately installed and removed by opkg.
+    # The firc package is installed and removed by opkg on its own.
     verify_elf_arch() {
         local bin_path="$1"
         local target_arch="$2"
@@ -331,7 +331,7 @@ build_ipk_one() {
     cat > "$IPK_ROOT/CONTROL/control" << EOF
 Package: awg-manager
 Version: ${VERSION}
-Depends: iptables, ip-full, wireguard-tools, conntrack
+Depends: iptables, ip-full, wireguard-tools, conntrack, ipset
 Section: net
 Architecture: ${PKG_ARCH}
 Maintainer: hoaxisr
@@ -341,7 +341,7 @@ Description: AmneziaWG tunnel manager with web interface
  Includes bundled kernel modules.
 EOF
 
-    # Runtime configuration belongs exclusively to awgm-route.
+    # firc configuration belongs exclusively to the firc package.
     : > "$IPK_ROOT/CONTROL/conffiles"
 
     cp entware/control/postinst "$IPK_ROOT/CONTROL/"

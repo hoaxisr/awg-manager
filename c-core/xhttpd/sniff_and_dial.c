@@ -11,8 +11,6 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
-#include <sys/wait.h>
-#include <signal.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -49,13 +47,7 @@ bool is_private_lan_ip_str(const char *host) {
     return false;
 }
 
-static bool is_special_use_ipv4_octets(const uint8_t oct[4], bool allow_fakeip) {
-    if (allow_fakeip) {
-        if ((oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)) ||
-            (oct[0] == 10 && oct[1] == 255)) {
-            return false;
-        }
-    }
+static bool is_special_use_ipv4_octets(const uint8_t oct[4]) {
     if (oct[0] == 0 || oct[0] == 10 || oct[0] == 127 || oct[0] >= 224) return true;
     if (oct[0] == 100 && (oct[1] >= 64 && oct[1] <= 127)) return true; /* CGNAT 100.64.0.0/10 */
     if (oct[0] == 169 && oct[1] == 254) return true;                   /* Link-local 169.254.0.0/16 */
@@ -74,7 +66,7 @@ static bool has_case_suffix(const char *str, const char *sfx) {
     return slen >= xlen && strcasecmp(str + slen - xlen, sfx) == 0;
 }
 
-bool check_destination_acl_ex(const char *host, bool allow_private, bool allow_fakeip) {
+bool check_destination_acl(const char *host, bool allow_private) {
     if (!host || !host[0]) return false;
     if (allow_private) return true;
 
@@ -103,7 +95,7 @@ bool check_destination_acl_ex(const char *host, bool allow_private, bool allow_f
 
     uint8_t oct[4];
     if (parse_ipv4_octets(clean, oct)) {
-        return !is_special_use_ipv4_octets(oct, allow_fakeip);
+        return !is_special_use_ipv4_octets(oct);
     }
 
     struct in6_addr a6;
@@ -127,7 +119,7 @@ bool check_destination_acl_ex(const char *host, bool allow_private, bool allow_f
             if ((a6.s6_addr[10] == 0xff && a6.s6_addr[11] == 0xff) ||
                 (a6.s6_addr[10] == 0x00 && a6.s6_addr[11] == 0x00)) {
                 uint8_t v4[4] = { a6.s6_addr[12], a6.s6_addr[13], a6.s6_addr[14], a6.s6_addr[15] };
-                return !is_special_use_ipv4_octets(v4, false);
+                return !is_special_use_ipv4_octets(v4);
             }
         }
         /* Teredo 2001::/32: the real peer hides behind a relay, nothing to classify */
@@ -146,22 +138,18 @@ bool check_destination_acl_ex(const char *host, bool allow_private, bool allow_f
             }
             if (wk) {
                 uint8_t v4[4] = { a6.s6_addr[12], a6.s6_addr[13], a6.s6_addr[14], a6.s6_addr[15] };
-                return !is_special_use_ipv4_octets(v4, false);
+                return !is_special_use_ipv4_octets(v4);
             }
             if (a6.s6_addr[4] == 0x00 && a6.s6_addr[5] == 0x01) return false;
         }
         /* 6to4 2002::/16 embedded IPv4 */
         if (a6.s6_addr[0] == 0x20 && a6.s6_addr[1] == 0x02) {
             uint8_t v4[4] = { a6.s6_addr[2], a6.s6_addr[3], a6.s6_addr[4], a6.s6_addr[5] };
-            if (is_special_use_ipv4_octets(v4, false)) return false;
+            if (is_special_use_ipv4_octets(v4)) return false;
         }
         return true;
     }
     return true;
-}
-
-bool check_destination_acl(const char *host, bool allow_private) {
-    return check_destination_acl_ex(host, allow_private, false);
 }
 
 bool should_defer_dial_for_sniff(const char *host, uint16_t port, int egress_mode) {
@@ -174,7 +162,7 @@ bool should_defer_dial_for_sniff(const char *host, uint16_t port, int egress_mod
     if (is_v4 && is_private_lan_ip_str(host)) return false;
     if (is_v4 && is_firc_fake_ip_str(host)) return true;
     if ((port == 443 || port == 80 || port == 8443 || port == 8080) &&
-        (egress_mode == EGRESS_MODE_ROUTER || egress_mode == EGRESS_MODE_SOCKS || is_v6)) {
+        (egress_mode == EGRESS_MODE_SOCKS || is_v6)) {
         return true;
     }
     return false;
@@ -347,7 +335,7 @@ int sniff_http_host(const uint8_t *b, size_t len, char *out_host, size_t out_sz)
     return -1;
 }
 
-/* In-memory DNS & FEXT_DNAT caches */
+/* In-memory DNS cache */
 typedef struct {
     char     key[280];
     char     ip[48];
@@ -358,285 +346,6 @@ typedef struct {
 static dns_cache_entry_t g_dns_cache[DNS_CACHE_MAX];
 static int g_dns_cache_count = 0;
 static pthread_mutex_t g_dns_cache_mu = PTHREAD_MUTEX_INITIALIZER;
-
-typedef struct {
-    char     fake_ip[24];
-    char     real_target[48];
-    uint64_t synced_ms;
-    uint64_t generation;
-} dnat_cache_entry_t;
-
-#define DNAT_CACHE_MAX 512
-static dnat_cache_entry_t g_dnat_cache[DNAT_CACHE_MAX];
-static int g_dnat_cache_count = 0;
-static uint64_t g_dnat_generation = 1;
-static pthread_mutex_t g_dnat_mu = PTHREAD_MUTEX_INITIALIZER;
-
-void dnat_bump_generation(void) {
-    pthread_mutex_lock(&g_dnat_mu);
-    g_dnat_generation++;
-    if (g_dnat_generation == 0) g_dnat_generation = 1;
-    g_dnat_cache_count = 0;
-    pthread_mutex_unlock(&g_dnat_mu);
-}
-
-static void evict_dnat_cache_locked(const char *fake_ip) {
-    for (int i = 0; i < g_dnat_cache_count; i++) {
-        if (strcmp(g_dnat_cache[i].fake_ip, fake_ip) == 0) {
-            g_dnat_cache[i].synced_ms = 0;
-            g_dnat_cache[i].generation = 0;
-        }
-    }
-}
-
-static int run_cmd_capture(const char *const argv[], int timeout_ms, char *out_buf, size_t out_sz) {
-#ifdef _WIN32
-    (void)argv; (void)timeout_ms; (void)out_buf; (void)out_sz;
-    return -1;
-#else
-    if (out_buf && out_sz > 0) out_buf[0] = '\0';
-    int pfd[2];
-    if (pipe(pfd) < 0) return -1;
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(pfd[0]);
-        close(pfd[1]);
-        return -1;
-    }
-    if (pid == 0) {
-        close(pfd[0]);
-        dup2(pfd[1], STDOUT_FILENO);
-        int devnull = open("/dev/null", O_WRONLY);
-        if (devnull >= 0) {
-            dup2(devnull, STDERR_FILENO);
-            close(devnull);
-        }
-        close(pfd[1]);
-        execvp(argv[0], (char *const *)argv);
-        _exit(127);
-    }
-
-    close(pfd[1]);
-    int flags = fcntl(pfd[0], F_GETFL, 0);
-    if (flags >= 0) fcntl(pfd[0], F_SETFL, flags | O_NONBLOCK);
-
-    uint64_t deadline = now_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 1500);
-    size_t off = 0;
-    bool eof = false;
-
-    while (!eof) {
-        uint64_t now = now_ms();
-        if (now >= deadline) {
-            kill(pid, SIGKILL);
-            waitpid(pid, NULL, 0);
-            close(pfd[0]);
-            return -1;
-        }
-        struct pollfd pf = { .fd = pfd[0], .events = POLLIN };
-        int pr = poll(&pf, 1, (int)(deadline - now));
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (pr == 0) {
-            kill(pid, SIGKILL);
-            waitpid(pid, NULL, 0);
-            close(pfd[0]);
-            return -1;
-        }
-        char tmp[1024];
-        ssize_t r = read(pfd[0], tmp, sizeof(tmp));
-        if (r > 0) {
-            if (out_buf && out_sz > 1 && off + 1 < out_sz) {
-                size_t copy = (size_t)r;
-                if (off + copy >= out_sz) copy = out_sz - 1 - off;
-                memcpy(out_buf + off, tmp, copy);
-                off += copy;
-                out_buf[off] = '\0';
-            }
-        } else if (r == 0) {
-            eof = true;
-        } else if (errno != EAGAIN && errno != EINTR) {
-            break;
-        }
-    }
-    close(pfd[0]);
-
-    int status = 0;
-    while (waitpid(pid, &status, WNOHANG) == 0) {
-        if (now_ms() >= deadline) {
-            kill(pid, SIGKILL);
-            waitpid(pid, &status, 0);
-            return -1;
-        }
-        usleep(5000);
-    }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        return -1;
-    }
-    return 0;
-#endif
-}
-
-static bool extract_to_destination(const char *line, char *out_target, size_t out_sz) {
-    const char *p = strstr(line, "--to-destination ");
-    if (!p) return false;
-    p += 17;
-    while (*p == ' ' || *p == '\t') p++;
-    size_t idx = 0;
-    while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
-        if (idx + 1 >= out_sz) return false;
-        char c = *p++;
-        if (!((c >= '0' && c <= '9') || c == '.' || c == ':' || c == '-')) return false;
-        out_target[idx++] = c;
-    }
-    if (idx == 0) return false;
-    out_target[idx] = '\0';
-    return true;
-}
-
-int sync_fakeip_dnat(const char *fake_ip) {
-    if (!is_firc_fake_ip_str(fake_ip)) return -1;
-    uint64_t now = now_ms();
-
-    pthread_mutex_lock(&g_dnat_mu);
-    uint64_t gen = g_dnat_generation;
-    for (int i = 0; i < g_dnat_cache_count; i++) {
-        if (strcmp(g_dnat_cache[i].fake_ip, fake_ip) == 0 &&
-            g_dnat_cache[i].generation == gen &&
-            g_dnat_cache[i].synced_ms > 0 &&
-            (now - g_dnat_cache[i].synced_ms) < 25000) {
-            pthread_mutex_unlock(&g_dnat_mu);
-            return 0;
-        }
-    }
-
-    const char *ipt = getenv("XHTTPD_IPTABLES_BIN");
-    if (!ipt || !ipt[0]) ipt = "iptables";
-
-    char *out_buf = (char *)malloc(65536);
-    if (!out_buf) {
-        evict_dnat_cache_locked(fake_ip);
-        pthread_mutex_unlock(&g_dnat_mu);
-        return -1;
-    }
-
-    const char *list_firc_argv[] = { ipt, "-w", "-t", "nat", "-S", "FIRC_DNAT", NULL };
-    if (run_cmd_capture(list_firc_argv, 1500, out_buf, 65536) != 0) {
-        evict_dnat_cache_locked(fake_ip);
-        free(out_buf);
-        pthread_mutex_unlock(&g_dnat_mu);
-        return -1;
-    }
-
-    char needle[48];
-    snprintf(needle, sizeof(needle), "-A FIRC_DNAT -d %s/32 ", fake_ip);
-    char real_target[48] = {0};
-
-    char *saveptr = NULL;
-    for (char *line = strtok_r(out_buf, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
-        if (strncmp(line, needle, strlen(needle)) == 0 && strstr(line, "-p tcp")) {
-            if (extract_to_destination(line, real_target, sizeof(real_target))) {
-                break;
-            }
-        }
-    }
-
-    if (!real_target[0]) {
-        evict_dnat_cache_locked(fake_ip);
-        free(out_buf);
-        pthread_mutex_unlock(&g_dnat_mu);
-        return -1;
-    }
-
-    const char *list_fext_argv[] = { ipt, "-w", "-t", "nat", "-S", "FEXT_DNAT", NULL };
-    if (run_cmd_capture(list_fext_argv, 1500, out_buf, 65536) != 0) {
-        const char *new_fext_argv[] = { ipt, "-w", "-t", "nat", "-N", "FEXT_DNAT", NULL };
-        run_cmd_capture(new_fext_argv, 1500, NULL, 0);
-        if (run_cmd_capture(list_fext_argv, 1500, out_buf, 65536) != 0) {
-            evict_dnat_cache_locked(fake_ip);
-            free(out_buf);
-            pthread_mutex_unlock(&g_dnat_mu);
-            return -1;
-        }
-    }
-
-    char fext_needle[48];
-    snprintf(fext_needle, sizeof(fext_needle), "-A FEXT_DNAT -d %s/32 ", fake_ip);
-    bool already_present = false;
-    char stale_targets[16][48];
-    int stale_count = 0;
-
-    saveptr = NULL;
-    for (char *line = strtok_r(out_buf, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
-        if (strncmp(line, fext_needle, strlen(fext_needle)) != 0) continue;
-        char t[48] = {0};
-        if (!extract_to_destination(line, t, sizeof(t))) continue;
-        bool has_mark = (strstr(line, "0x40000000") != NULL);
-        if (has_mark && strcmp(t, real_target) == 0 && !already_present) {
-            already_present = true;
-        } else if (stale_count < 16) {
-            snprintf(stale_targets[stale_count++], sizeof(stale_targets[0]), "%s", t);
-        }
-    }
-
-    char fake_cidr[32];
-    snprintf(fake_cidr, sizeof(fake_cidr), "%s/32", fake_ip);
-
-    if (!already_present) {
-        const char *ins_argv[] = {
-            ipt, "-w", "-t", "nat", "-I", "FEXT_DNAT", "1",
-            "-d", fake_cidr, "-p", "tcp",
-            "-m", "mark", "--mark", "0x40000000/0x40000000",
-            "-j", "DNAT", "--to-destination", real_target, NULL
-        };
-        if (run_cmd_capture(ins_argv, 1500, NULL, 0) != 0) {
-            evict_dnat_cache_locked(fake_ip);
-            free(out_buf);
-            pthread_mutex_unlock(&g_dnat_mu);
-            return -1;
-        }
-    }
-
-    for (int i = 0; i < stale_count; i++) {
-        const char *del_argv[] = {
-            ipt, "-w", "-t", "nat", "-D", "FEXT_DNAT",
-            "-d", fake_cidr, "-p", "tcp",
-            "-m", "mark", "--mark", "0x40000000/0x40000000",
-            "-j", "DNAT", "--to-destination", stale_targets[i], NULL
-        };
-        if (run_cmd_capture(del_argv, 1500, NULL, 0) != 0) {
-            evict_dnat_cache_locked(fake_ip);
-            free(out_buf);
-            pthread_mutex_unlock(&g_dnat_mu);
-            return -1;
-        }
-    }
-
-    free(out_buf);
-
-    int slot = -1;
-    for (int i = 0; i < g_dnat_cache_count; i++) {
-        if (strcmp(g_dnat_cache[i].fake_ip, fake_ip) == 0) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot < 0) {
-        if (g_dnat_cache_count < DNAT_CACHE_MAX) {
-            slot = g_dnat_cache_count++;
-        } else {
-            slot = 0;
-        }
-    }
-    snprintf(g_dnat_cache[slot].fake_ip, sizeof(g_dnat_cache[slot].fake_ip), "%s", fake_ip);
-    snprintf(g_dnat_cache[slot].real_target, sizeof(g_dnat_cache[slot].real_target), "%s", real_target);
-    g_dnat_cache[slot].synced_ms = now;
-    g_dnat_cache[slot].generation = gen;
-    pthread_mutex_unlock(&g_dnat_mu);
-    return 0;
-}
 
 /* IPv4 or IPv6 literal + port -> sockaddr; returns its length, 0 if ip_str is not a literal. */
 static socklen_t fill_sockaddr(const char *ip_str, uint16_t port, struct sockaddr_storage *ss) {
@@ -757,30 +466,22 @@ static int udp_dns_query(const char *domain, uint16_t qtype, const char *dns_hos
     return 1; /* e.g. only a CNAME chain */
 }
 
-static bool is_local_or_keendns_host(const char *host) {
-    if (!host) return false;
-    if (!strchr(host, '.')) return true;
-    if (strcasestr(host, ".crazedns.ru") || strcasestr(host, ".keenetic.") ||
-        strcasestr(host, ".netcraze.") || strcasestr(host, ".local") ||
-        strcasestr(host, ".lan") || strcasestr(host, ".home.arpa")) {
-        return true;
-    }
-    return false;
+/* Port of the router local resolver; tests point it at a fake DNS server. */
+static uint16_t g_local_dns_port = 53;
+
+void xhttpd_test_set_local_dns_port(uint16_t port) {
+    __atomic_store_n(&g_local_dns_port, port, __ATOMIC_RELEASE);
 }
 
 /* A first, AAAA only when the name has no A (and ipv4_only is off): IPv4 stays the
  * default path for dual-stack names, IPv6-only names still work. */
-int resolve_host_ip(const char *host, int egress_mode, const char *dns_proxy_host, uint16_t dns_proxy_port, bool allow_private, bool ipv4_only, char *out_ip, size_t out_sz) {
+int resolve_host_ip(const char *host, bool allow_private, bool ipv4_only, char *out_ip, size_t out_sz) {
     if (!host || !host[0]) return -1;
-    bool allow_fakeip = (egress_mode == EGRESS_MODE_ROUTER);
-    if (!check_destination_acl_ex(host, allow_private, allow_fakeip)) return -1;
+    if (!check_destination_acl(host, allow_private)) return -1;
 
     uint8_t oct[4];
     if (parse_ipv4_octets(host, oct)) {
         snprintf(out_ip, out_sz, "%s", host);
-        if (egress_mode == EGRESS_MODE_ROUTER && is_firc_fake_ip_str(out_ip)) {
-            sync_fakeip_dnat(out_ip);
-        }
         return 0;
     }
     struct in6_addr a6;
@@ -789,9 +490,8 @@ int resolve_host_ip(const char *host, int egress_mode, const char *dns_proxy_hos
         return 0;
     }
 
-    bool use_firc_dns = (egress_mode == EGRESS_MODE_ROUTER) && dns_proxy_host && dns_proxy_host[0] && dns_proxy_port > 0 && !is_local_or_keendns_host(host);
     char cache_key[280];
-    snprintf(cache_key, sizeof(cache_key), "%s|%d|%d|%d|%d", host, egress_mode, use_firc_dns ? 1 : 0, allow_private ? 1 : 0, ipv4_only ? 1 : 0);
+    snprintf(cache_key, sizeof(cache_key), "%s|%d|%d", host, allow_private ? 1 : 0, ipv4_only ? 1 : 0);
 
     uint64_t now = now_ms();
     pthread_mutex_lock(&g_dns_cache_mu);
@@ -799,31 +499,17 @@ int resolve_host_ip(const char *host, int egress_mode, const char *dns_proxy_hos
         if (strcasecmp(g_dns_cache[i].key, cache_key) == 0 && now < g_dns_cache[i].expires_ms) {
             snprintf(out_ip, out_sz, "%s", g_dns_cache[i].ip);
             pthread_mutex_unlock(&g_dns_cache_mu);
-            if (!check_destination_acl_ex(out_ip, allow_private, allow_fakeip)) return -1;
-            if (use_firc_dns && is_firc_fake_ip_str(out_ip)) {
-                sync_fakeip_dnat(out_ip);
-            }
+            if (!check_destination_acl(out_ip, allow_private)) return -1;
             return 0;
         }
     }
     pthread_mutex_unlock(&g_dns_cache_mu);
 
-    /* FIRC DNS proxy (router mode), then router local DNS (127.0.0.1:53), then getaddrinfo */
-    const char *dns_hosts[2];
-    uint16_t dns_ports[2];
-    int num_dns = 0;
-    if (use_firc_dns) {
-        dns_hosts[num_dns] = dns_proxy_host;
-        dns_ports[num_dns++] = dns_proxy_port;
-    }
-    dns_hosts[num_dns] = "127.0.0.1";
-    dns_ports[num_dns++] = 53;
-    int rc = -1;
-    for (int i = 0; i < num_dns && rc != 0; i++) {
-        rc = udp_dns_query(host, DNS_QTYPE_A, dns_hosts[i], dns_ports[i], out_ip, out_sz);
-        if (rc == 1 && !ipv4_only) {
-            rc = udp_dns_query(host, DNS_QTYPE_AAAA, dns_hosts[i], dns_ports[i], out_ip, out_sz);
-        }
+    /* Router local DNS (127.0.0.1:53), then getaddrinfo */
+    uint16_t dns_port = __atomic_load_n(&g_local_dns_port, __ATOMIC_ACQUIRE);
+    int rc = udp_dns_query(host, DNS_QTYPE_A, "127.0.0.1", dns_port, out_ip, out_sz);
+    if (rc == 1 && !ipv4_only) {
+        rc = udp_dns_query(host, DNS_QTYPE_AAAA, "127.0.0.1", dns_port, out_ip, out_sz);
     }
     if (rc != 0) {
         struct addrinfo hints, *res = NULL;
@@ -847,13 +533,9 @@ int resolve_host_ip(const char *host, int egress_mode, const char *dns_proxy_hos
         }
     }
     if (rc != 0) return -1;
-    if (!check_destination_acl_ex(out_ip, allow_private, allow_fakeip)) return -1;
+    if (!check_destination_acl(out_ip, allow_private)) return -1;
 
     uint64_t ttl_ms = 60000;
-    if (use_firc_dns && is_firc_fake_ip_str(out_ip)) {
-        sync_fakeip_dnat(out_ip);
-        ttl_ms = 25000;
-    }
 
     pthread_mutex_lock(&g_dns_cache_mu);
     int slot = -1;
@@ -875,7 +557,7 @@ int resolve_host_ip(const char *host, int egress_mode, const char *dns_proxy_hos
     return 0;
 }
 
-static int connect_nonblock(const char *ip_str, uint16_t port, uint32_t fwmark, const char *bind_if, int timeout_ms) {
+static int connect_nonblock(const char *ip_str, uint16_t port, const char *bind_if, int timeout_ms) {
     struct sockaddr_storage sa;
     socklen_t sa_len = fill_sockaddr(ip_str, port, &sa);
     if (sa_len == 0) return -1;
@@ -894,16 +576,6 @@ static int connect_nonblock(const char *ip_str, uint16_t port, uint32_t fwmark, 
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
     setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (const char *)&one, sizeof(one));
 
-#ifdef SO_MARK
-    if (fwmark != 0) {
-        if (setsockopt(fd, SOL_SOCKET, SO_MARK, &fwmark, sizeof(fwmark)) < 0) {
-            close(fd);
-            return -1;
-        }
-    }
-#else
-    (void)fwmark;
-#endif
 #ifdef SO_BINDTODEVICE
     if (bind_if && bind_if[0]) {
         if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, bind_if, (socklen_t)strlen(bind_if)) < 0) {
@@ -1008,7 +680,7 @@ static size_t socks5_put_addr(uint8_t *p, const char *host, uint16_t port) {
  * connection; bnd (when not NULL) gets the reply BND.ADDR:BND.PORT if it is an IP. */
 static int socks5_request(const char *socks_host, uint16_t socks_port, uint8_t cmd, const char *target_host,
                           uint16_t target_port, int timeout_ms, struct sockaddr_storage *bnd, socklen_t *bnd_len) {
-    int fd = connect_nonblock(socks_host, socks_port, 0, NULL, timeout_ms);
+    int fd = connect_nonblock(socks_host, socks_port, NULL, timeout_ms);
     if (fd < 0) return -1;
 
     struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
@@ -1116,11 +788,6 @@ static int socks5_udp_associate(const xhttpd_config_t *cfg, const char *target_i
 int dial_target_tcp(const char *orig_host, uint16_t port, const uint8_t *first_chunk, size_t chunk_len, const xhttpd_config_t *cfg, int timeout_ms) {
     if (!orig_host || !orig_host[0] || !cfg) return -1;
 
-    /* 1. In router mode, forward TCP port 53 directly to fircd (:3553) */
-    if (cfg->egress_mode == EGRESS_MODE_ROUTER && port == 53 && cfg->dns_proxy_host[0] && cfg->dns_proxy_port > 0) {
-        return connect_nonblock(cfg->dns_proxy_host, cfg->dns_proxy_port, 0, NULL, timeout_ms);
-    }
-
     char sniffed[256] = {0};
     if (first_chunk && chunk_len > 0) {
         if (port == 443 || port == 8443) {
@@ -1137,12 +804,12 @@ int dial_target_tcp(const char *orig_host, uint16_t port, const uint8_t *first_c
     }
 
     if (cfg->egress_mode == EGRESS_MODE_SOCKS) {
-        if (!check_destination_acl_ex(lookup_host, cfg->allow_private, false)) return -1;
+        if (!check_destination_acl(lookup_host, cfg->allow_private)) return -1;
         if (!cfg->allow_private) {
             char verified_ip[48] = {0};
-            if (resolve_host_ip(lookup_host, cfg->egress_mode, cfg->dns_proxy_host, cfg->dns_proxy_port, false, cfg->ipv4_only, verified_ip, sizeof(verified_ip)) != 0) {
+            if (resolve_host_ip(lookup_host, false, cfg->ipv4_only, verified_ip, sizeof(verified_ip)) != 0) {
                 if (lookup_host != orig_host && !is_firc_fake_ip_str(orig_host)) {
-                    if (resolve_host_ip(orig_host, cfg->egress_mode, cfg->dns_proxy_host, cfg->dns_proxy_port, false, cfg->ipv4_only, verified_ip, sizeof(verified_ip)) != 0) {
+                    if (resolve_host_ip(orig_host, false, cfg->ipv4_only, verified_ip, sizeof(verified_ip)) != 0) {
                         return -1;
                     }
                 } else {
@@ -1153,18 +820,18 @@ int dial_target_tcp(const char *orig_host, uint16_t port, const uint8_t *first_c
             return dial_socks5(cfg->socks_host, cfg->socks_port, verified_ip, port, timeout_ms);
         }
         char lan_ip[48] = {0};
-        if (resolve_host_ip(lookup_host, EGRESS_MODE_DIRECT, cfg->dns_proxy_host, cfg->dns_proxy_port, true, cfg->ipv4_only, lan_ip, sizeof(lan_ip)) == 0 &&
+        if (resolve_host_ip(lookup_host, true, cfg->ipv4_only, lan_ip, sizeof(lan_ip)) == 0 &&
             is_private_lan_ip_str(lan_ip)) {
-            return connect_nonblock(lan_ip, port, 0, NULL, timeout_ms);
+            return connect_nonblock(lan_ip, port, NULL, timeout_ms);
         }
         return dial_socks5(cfg->socks_host, cfg->socks_port, lookup_host, port, timeout_ms);
     }
 
     char resolved_ip[48] = {0};
-    if (resolve_host_ip(lookup_host, cfg->egress_mode, cfg->dns_proxy_host, cfg->dns_proxy_port, cfg->allow_private, cfg->ipv4_only, resolved_ip, sizeof(resolved_ip)) != 0) {
+    if (resolve_host_ip(lookup_host, cfg->allow_private, cfg->ipv4_only, resolved_ip, sizeof(resolved_ip)) != 0) {
         /* If sniffed lookup failed and orig_host was a real public IPv4 (not a FakeIP), fallback to orig_host */
         if (lookup_host != orig_host && !is_firc_fake_ip_str(orig_host)) {
-            if (resolve_host_ip(orig_host, cfg->egress_mode, cfg->dns_proxy_host, cfg->dns_proxy_port, cfg->allow_private, cfg->ipv4_only, resolved_ip, sizeof(resolved_ip)) != 0) {
+            if (resolve_host_ip(orig_host, cfg->allow_private, cfg->ipv4_only, resolved_ip, sizeof(resolved_ip)) != 0) {
                 return -1;
             }
         } else {
@@ -1172,18 +839,13 @@ int dial_target_tcp(const char *orig_host, uint16_t port, const uint8_t *first_c
         }
     }
 
-    /* Never dial an unresolved FakeIP in direct/interface mode */
-    if (cfg->egress_mode != EGRESS_MODE_ROUTER && is_firc_fake_ip_str(resolved_ip)) {
+    /* Never dial an unresolved FakeIP */
+    if (is_firc_fake_ip_str(resolved_ip)) {
         return -1;
     }
 
-    uint32_t mark = 0;
     const char *bind_if = NULL;
-    if (cfg->egress_mode == EGRESS_MODE_ROUTER) {
-        if (is_firc_fake_ip_str(resolved_ip)) {
-            mark = FIRC_ROUTING_MARK;
-        }
-    } else if (cfg->egress_mode == EGRESS_MODE_INTERFACE) {
+    if (cfg->egress_mode == EGRESS_MODE_INTERFACE) {
         if (!cfg->interface_name[0]) return -1;
         if (!(cfg->allow_private && is_private_lan_ip_str(resolved_ip))) {
             bind_if = cfg->interface_name;
@@ -1191,15 +853,9 @@ int dial_target_tcp(const char *orig_host, uint16_t port, const uint8_t *first_c
     }
 
     uint64_t t0 = now_ms();
-    int fd = connect_nonblock(resolved_ip, port, mark, bind_if, timeout_ms);
-    if (fd < 0 && mark == FIRC_ROUTING_MARK) {
-        /* Force re-sync FEXT_DNAT once and retry */
-        dnat_bump_generation();
-        sync_fakeip_dnat(resolved_ip);
-        fd = connect_nonblock(resolved_ip, port, mark, bind_if, timeout_ms);
-    }
-    diag_log("dial_tcp orig=%s:%u sni=%s resolved=%s:%u mode=%d mark=0x%x dur=%llums fd=%d",
-             orig_host, port, sniffed[0] ? sniffed : "-", resolved_ip, port, cfg->egress_mode, mark,
+    int fd = connect_nonblock(resolved_ip, port, bind_if, timeout_ms);
+    diag_log("dial_tcp orig=%s:%u sni=%s resolved=%s:%u mode=%d dur=%llums fd=%d",
+             orig_host, port, sniffed[0] ? sniffed : "-", resolved_ip, port, cfg->egress_mode,
              (unsigned long long)(now_ms() - t0), fd);
     return fd;
 }
@@ -1210,50 +866,31 @@ int dial_target_udp(const char *host, uint16_t port, const xhttpd_config_t *cfg,
     out->socks_ctrl_fd = -1;
 
     char resolved_ip[64] = {0};
-    uint16_t dest_port = port;
-    uint32_t mark = 0;
     const char *bind_if = NULL;
 
-    if (cfg->egress_mode == EGRESS_MODE_ROUTER && port == 53 && cfg->dns_proxy_host[0] && cfg->dns_proxy_port > 0) {
-        snprintf(resolved_ip, sizeof(resolved_ip), "%s", cfg->dns_proxy_host);
-        dest_port = cfg->dns_proxy_port;
-    } else {
-        if (resolve_host_ip(host, cfg->egress_mode, cfg->dns_proxy_host, cfg->dns_proxy_port, cfg->allow_private, cfg->ipv4_only, resolved_ip, sizeof(resolved_ip)) != 0) {
-            return -1;
-        }
-        if (cfg->egress_mode != EGRESS_MODE_ROUTER && is_firc_fake_ip_str(resolved_ip)) {
-            return -1;
-        }
-        if (cfg->egress_mode == EGRESS_MODE_ROUTER && is_firc_fake_ip_str(resolved_ip)) {
-            mark = FIRC_ROUTING_MARK;
-        } else if (cfg->egress_mode == EGRESS_MODE_INTERFACE) {
-            if (!cfg->interface_name[0]) return -1;
-            if (!(cfg->allow_private && is_private_lan_ip_str(resolved_ip))) {
-                bind_if = cfg->interface_name;
-            }
+    if (resolve_host_ip(host, cfg->allow_private, cfg->ipv4_only, resolved_ip, sizeof(resolved_ip)) != 0) {
+        return -1;
+    }
+    if (is_firc_fake_ip_str(resolved_ip)) {
+        return -1;
+    }
+    if (cfg->egress_mode == EGRESS_MODE_INTERFACE) {
+        if (!cfg->interface_name[0]) return -1;
+        if (!(cfg->allow_private && is_private_lan_ip_str(resolved_ip))) {
+            bind_if = cfg->interface_name;
         }
     }
     /* SOCKS egress carries UDP too, otherwise it leaks straight to WAN (F864).
      * LAN targets with allow_private stay direct, as dial_target_tcp does. */
     if (cfg->egress_mode == EGRESS_MODE_SOCKS && !(cfg->allow_private && is_private_lan_ip_str(resolved_ip))) {
-        return socks5_udp_associate(cfg, resolved_ip, dest_port, out);
+        return socks5_udp_associate(cfg, resolved_ip, port, out);
     }
 
-    out->dest_len = fill_sockaddr(resolved_ip, dest_port, &out->dest);
+    out->dest_len = fill_sockaddr(resolved_ip, port, &out->dest);
     if (out->dest_len == 0) return -1;
 
     int fd = socket(out->dest.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
-#ifdef SO_MARK
-    if (mark != 0) {
-        if (setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof(mark)) < 0) {
-            close(fd);
-            return -1;
-        }
-    }
-#else
-    (void)mark;
-#endif
 #ifdef SO_BINDTODEVICE
     if (bind_if && bind_if[0]) {
         if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, bind_if, (socklen_t)strlen(bind_if)) < 0) {

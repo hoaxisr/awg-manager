@@ -498,3 +498,26 @@ func TestCDaemon_DomainStrategyRenderedForC(t *testing.T) {
 		t.Fatalf("unknown strategy must be dropped, not injected:\n%s", got)
 	}
 }
+
+// Выхода «router» больше нет: пустой режим отдаётся демону как direct,
+// адрес DNS-прокси прежнего рантайма в конфиг не пишется, router не принимается.
+func TestCDaemon_EgressModeWithoutRouter(t *testing.T) {
+	u, _ := ParseUUID("11111111-2222-3333-4444-555555555555")
+	allowed := map[[16]byte]struct{}{u: {}}
+	got := renderCXHTTPDConfig(Config{ListenAddr: "127.0.0.1:9008"}, "127.0.0.1:9008", []string{"/cdn-bridge"}, allowed, nil)
+	if !strings.Contains(got, "\nmode=direct\n") {
+		t.Fatalf("empty egress mode must render as direct:\n%s", got)
+	}
+	if strings.Contains(got, "dns_proxy_") {
+		t.Fatalf("config must not carry the retired DNS proxy:\n%s", got)
+	}
+
+	err := Config{
+		ListenAddr: "127.0.0.1:9008",
+		Clients:    []string{"11111111-2222-3333-4444-555555555555"},
+		Egress:     EgressConfig{Mode: "router"},
+	}.Validate()
+	if !errors.Is(err, ErrUnsupportedEgress) {
+		t.Fatalf("Validate(mode=router) = %v, want ErrUnsupportedEgress", err)
+	}
+}

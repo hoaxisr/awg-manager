@@ -458,100 +458,26 @@ static void test_a6_acl_and_defaults(void) {
     unlink(tmp_cfg);
     check("A6: allow_private defaults to false when omitted from config", cfg.allow_private == false);
 
-    check("A6: blocks IPv4 loopback 127.0.0.1", !check_destination_acl_ex("127.0.0.1", false, false));
-    check("A6: blocks RFC1918 10.0.0.1", !check_destination_acl_ex("10.0.0.1", false, false));
-    check("A6: blocks CGNAT 100.64.1.1", !check_destination_acl_ex("100.64.1.1", false, false));
-    check("A6: blocks link-local 169.254.169.254", !check_destination_acl_ex("169.254.169.254", false, false));
-    check("A6: blocks 198.18.0.25 when FakeIP exception is false",
-          !check_destination_acl_ex("198.18.0.25", false, false));
-    check("A6: allows 198.18.0.25 ONLY when FakeIP exception is true",
-          check_destination_acl_ex("198.18.0.25", false, true));
-    check("A6: allows public IPv4 1.1.1.1", check_destination_acl_ex("1.1.1.1", false, false));
+    check("A6: blocks IPv4 loopback 127.0.0.1", !check_destination_acl("127.0.0.1", false));
+    check("A6: blocks RFC1918 10.0.0.1", !check_destination_acl("10.0.0.1", false));
+    check("A6: blocks CGNAT 100.64.1.1", !check_destination_acl("100.64.1.1", false));
+    check("A6: blocks link-local 169.254.169.254", !check_destination_acl("169.254.169.254", false));
+    check("A6: blocks FakeIP range 198.18.0.25",
+          !check_destination_acl("198.18.0.25", false));
+    check("A6: allows public IPv4 1.1.1.1", check_destination_acl("1.1.1.1", false));
 
-    check("A6: blocks IPv6 loopback ::1", !check_destination_acl_ex("::1", false, false));
-    check("A6: blocks IPv6 link-local fe80::1", !check_destination_acl_ex("fe80::1", false, false));
-    check("A6: blocks IPv6 ULA fd00::1", !check_destination_acl_ex("fd00::1", false, false));
-    check("A6: blocks IPv4-mapped IPv6 ::ffff:192.168.10.1", !check_destination_acl_ex("::ffff:192.168.10.1", false, false));
-    check("A6: blocks IPv6 documentation range 2001:db8::1", !check_destination_acl_ex("2001:db8::1", false, false));
-    check("A6: allows public IPv6 2606:4700:4700::1111", check_destination_acl_ex("2606:4700:4700::1111", false, false));
+    check("A6: blocks IPv6 loopback ::1", !check_destination_acl("::1", false));
+    check("A6: blocks IPv6 link-local fe80::1", !check_destination_acl("fe80::1", false));
+    check("A6: blocks IPv6 ULA fd00::1", !check_destination_acl("fd00::1", false));
+    check("A6: blocks IPv4-mapped IPv6 ::ffff:192.168.10.1", !check_destination_acl("::ffff:192.168.10.1", false));
+    check("A6: blocks IPv6 documentation range 2001:db8::1", !check_destination_acl("2001:db8::1", false));
+    check("A6: allows public IPv6 2606:4700:4700::1111", check_destination_acl("2606:4700:4700::1111", false));
 
-    check("A6: blocks localhost domain", !check_destination_acl_ex("localhost", false, false));
-    check("A6: blocks .local domain", !check_destination_acl_ex("printer.local", false, false));
-    check("A6: blocks .lan domain", !check_destination_acl_ex("router.lan", false, false));
-    check("A6: blocks .home.arpa domain", !check_destination_acl_ex("nas.home.arpa", false, false));
-    check("A6: allows public domain example.com", check_destination_acl_ex("example.com", false, false));
-}
-
-static void test_a7_fakeip_dnat(void) {
-    char script_path[] = "/tmp/xhttpd-ipt-XXXXXX";
-    char log_path[] = "/tmp/xhttpd-ipt-log-XXXXXX";
-    int sfd = mkstemp(script_path);
-    int lfd = mkstemp(log_path);
-    close(lfd);
-
-    char script[1024];
-    snprintf(script, sizeof(script),
-             "#!/bin/sh\n"
-             "echo \"$*\" >> %s\n"
-             "if [ \"$4\" = \"-S\" ] && [ \"$5\" = \"FIRC_DNAT\" ]; then\n"
-             "  echo \"-N FIRC_DNAT\"\n"
-             "  echo \"-A FIRC_DNAT -d 198.18.0.42/32 -p tcp -j DNAT --to-destination 93.184.216.34\"\n"
-             "  exit 0\n"
-             "fi\n"
-             "if [ \"$4\" = \"-S\" ] && [ \"$5\" = \"FEXT_DNAT\" ]; then\n"
-             "  echo \"-N FEXT_DNAT\"\n"
-             "  exit 0\n"
-             "fi\n"
-             "exit 0\n",
-             log_path);
-    ssize_t w2 = write(sfd, script, strlen(script));
-    (void)w2;
-    fchmod(sfd, 0755);
-    close(sfd);
-
-    setenv("XHTTPD_IPTABLES_BIN", script_path, 1);
-    dnat_bump_generation();
-    check("A7: sync_fakeip_dnat returns 0 on success", sync_fakeip_dnat("198.18.0.42") == 0);
-
-    FILE *lf = fopen(log_path, "r");
-    char log_buf[2048] = {0};
-    if (lf) {
-        size_t r1 = fread(log_buf, 1, sizeof(log_buf) - 1, lf);
-        (void)r1;
-        fclose(lf);
-    }
-    check("A7: sync_fakeip_dnat queries FIRC_DNAT and inserts rule at FEXT_DNAT 1",
-          strstr(log_buf, "-w -t nat -S FIRC_DNAT") != NULL &&
-          strstr(log_buf, "-w -t nat -I FEXT_DNAT 1 -d 198.18.0.42/32 -p tcp -m mark --mark 0x40000000/0x40000000 -j DNAT --to-destination 93.184.216.34") != NULL);
-
-    /* Second call within same generation should hit cache (no new log lines) */
-    int trc = truncate(log_path, 0);
-    (void)trc;
-    sync_fakeip_dnat("198.18.0.42");
-    memset(log_buf, 0, sizeof(log_buf));
-    lf = fopen(log_path, "r");
-    if (lf) {
-        size_t r2 = fread(log_buf, 1, sizeof(log_buf) - 1, lf);
-        (void)r2;
-        fclose(lf);
-    }
-    check("A7: second sync_fakeip_dnat call within same generation hits cache", log_buf[0] == '\0');
-
-    /* Bumping generation invalidates cache and re-syncs */
-    dnat_bump_generation();
-    sync_fakeip_dnat("198.18.0.42");
-    lf = fopen(log_path, "r");
-    if (lf) {
-        size_t r3 = fread(log_buf, 1, sizeof(log_buf) - 1, lf);
-        (void)r3;
-        fclose(lf);
-    }
-    check("A7: dnat_bump_generation invalidates cache and forces re-sync",
-          strstr(log_buf, "-I FEXT_DNAT 1 -d 198.18.0.42/32") != NULL);
-
-    unsetenv("XHTTPD_IPTABLES_BIN");
-    unlink(script_path);
-    unlink(log_path);
+    check("A6: blocks localhost domain", !check_destination_acl("localhost", false));
+    check("A6: blocks .local domain", !check_destination_acl("printer.local", false));
+    check("A6: blocks .lan domain", !check_destination_acl("router.lan", false));
+    check("A6: blocks .home.arpa domain", !check_destination_acl("nas.home.arpa", false));
+    check("A6: allows public domain example.com", check_destination_acl("example.com", false));
 }
 
 typedef struct {
@@ -3462,14 +3388,35 @@ static void *socks_atyp_probe_thread(void *arg) {
     return NULL;
 }
 
+/* Выход router снят: сохранённый режим router, неизвестный режим и отсутствие
+ * mode= работают как direct (конфиг не отвергается). */
+static void test_egress_mode_without_router(void) {
+    const char *confs[] = {
+        "client=b831381d-6324-4d53-ad4f-8cda48b30811\nmode=router\n",
+        "client=b831381d-6324-4d53-ad4f-8cda48b30811\nmode=bogus\n",
+        "client=b831381d-6324-4d53-ad4f-8cda48b30811\n",
+    };
+    for (size_t i = 0; i < sizeof(confs) / sizeof(confs[0]); i++) {
+        char conf_path[] = "/tmp/xhttpd-egress-XXXXXX";
+        int cfd = mkstemp(conf_path);
+        check("EGRESS: write config", cfd >= 0 && write(cfd, confs[i], strlen(confs[i])) == (ssize_t)strlen(confs[i]));
+        close(cfd);
+        xhttpd_config_t *lc = (xhttpd_config_t *)calloc(1, sizeof(*lc));
+        check("EGRESS: router/unknown/omitted mode loads as direct",
+              load_config_file(conf_path, lc) == 0 && lc->egress_mode == EGRESS_MODE_DIRECT);
+        unlink(conf_path);
+        free(lc);
+    }
+}
+
 static void test_f869_ipv6_egress(void) {
     /* ACL: Teredo and NAT64 (Go internal/ipinspect parity) */
-    check("F869: blocks Teredo 2001::/32", !check_destination_acl_ex("2001:0:4136:e378:8000:63bf:3fff:fdd2", false, false));
-    check("F869: blocks NAT64 64:ff9b::7f00:1 (embedded loopback)", !check_destination_acl_ex("64:ff9b::7f00:1", false, false));
-    check("F869: blocks NAT64 64:ff9b::c0a8:101 (embedded 192.168.1.1)", !check_destination_acl_ex("64:ff9b::c0a8:101", false, false));
-    check("F869: allows NAT64 64:ff9b::808:808 (embedded 8.8.8.8)", check_destination_acl_ex("64:ff9b::808:808", false, false));
-    check("F869: blocks local-use NAT64 64:ff9b:1::/48", !check_destination_acl_ex("64:ff9b:1::808:808", false, false));
-    check("F869: still allows 2001:4860::8888 (not Teredo)", check_destination_acl_ex("2001:4860::8888", false, false));
+    check("F869: blocks Teredo 2001::/32", !check_destination_acl("2001:0:4136:e378:8000:63bf:3fff:fdd2", false));
+    check("F869: blocks NAT64 64:ff9b::7f00:1 (embedded loopback)", !check_destination_acl("64:ff9b::7f00:1", false));
+    check("F869: blocks NAT64 64:ff9b::c0a8:101 (embedded 192.168.1.1)", !check_destination_acl("64:ff9b::c0a8:101", false));
+    check("F869: allows NAT64 64:ff9b::808:808 (embedded 8.8.8.8)", check_destination_acl("64:ff9b::808:808", false));
+    check("F869: blocks local-use NAT64 64:ff9b:1::/48", !check_destination_acl("64:ff9b:1::808:808", false));
+    check("F869: still allows 2001:4860::8888 (not Teredo)", check_destination_acl("2001:4860::8888", false));
 
     /* Config: domain_strategy=ipv4_only */
     char conf_path[] = "/tmp/xhttpd-f869-XXXXXX";
@@ -3482,20 +3429,21 @@ static void test_f869_ipv6_egress(void) {
     unlink(conf_path);
     free(lc);
 
-    /* AAAA fallback through the FIRC DNS proxy */
+    /* AAAA fallback through the router local resolver (a fake DNS server here) */
     uint16_t dns_port = 0;
     fake_dns_ctx_t dctx = { .fd = bind_loopback(AF_INET, SOCK_DGRAM, &dns_port), .stop = 0 };
     pthread_t dth;
     check("F869: fake DNS started", dctx.fd >= 0 && pthread_create(&dth, NULL, fake_dns_thread, &dctx) == 0);
+    xhttpd_test_set_local_dns_port(dns_port);
     char ip[64] = {0};
-    int rc = resolve_host_ip("v6only.test", EGRESS_MODE_ROUTER, "127.0.0.1", dns_port, false, false, ip, sizeof(ip));
+    int rc = resolve_host_ip("v6only.test", false, false, ip, sizeof(ip));
     check("F869: AAAA-only name resolves to IPv6", rc == 0 && strcmp(ip, "2606:4700:4700::1111") == 0);
     memset(ip, 0, sizeof(ip));
-    rc = resolve_host_ip("dual.test", EGRESS_MODE_ROUTER, "127.0.0.1", dns_port, false, false, ip, sizeof(ip));
+    rc = resolve_host_ip("dual.test", false, false, ip, sizeof(ip));
     check("F869: dual-stack name keeps A first", rc == 0 && strcmp(ip, "1.1.1.1") == 0);
-    rc = resolve_host_ip("loop6.test", EGRESS_MODE_ROUTER, "127.0.0.1", dns_port, false, false, ip, sizeof(ip));
+    rc = resolve_host_ip("loop6.test", false, false, ip, sizeof(ip));
     check("F869: AAAA answer ::1 still goes through ACL", rc != 0);
-    rc = resolve_host_ip("v6only.test", EGRESS_MODE_ROUTER, "127.0.0.1", dns_port, false, true, ip, sizeof(ip));
+    rc = resolve_host_ip("v6only.test", false, true, ip, sizeof(ip));
     check("F869: ipv4_only skips AAAA", rc != 0);
 
     /* SOCKS egress: IPv6 target goes out as ATYP 4 */
@@ -3529,10 +3477,8 @@ static void test_f869_ipv6_egress(void) {
     } else {
         xhttpd_config_t cfg;
         memset(&cfg, 0, sizeof(cfg));
-        cfg.egress_mode = EGRESS_MODE_ROUTER;
+        cfg.egress_mode = EGRESS_MODE_DIRECT;
         cfg.allow_private = true;
-        snprintf(cfg.dns_proxy_host, sizeof(cfg.dns_proxy_host), "127.0.0.1");
-        cfg.dns_proxy_port = dns_port;
 
         int fd = dial_target_tcp("::1", tport, NULL, 0, &cfg, 2000);
         int afd = (fd >= 0) ? accept(tl, NULL, NULL) : -1;
@@ -3591,6 +3537,7 @@ static void test_f869_ipv6_egress(void) {
     __atomic_store_n(&dctx.stop, 1, __ATOMIC_RELEASE);
     pthread_join(dth, NULL);
     close(dctx.fd);
+    xhttpd_test_set_local_dns_port(53);
 }
 
 /* ---- F870/F863: stream-one slots, per-IP cap, mux revocation ---- */
@@ -4494,10 +4441,6 @@ int main(void) {
     test_a3_a4_a5_finiteproto();
     printf(">>> Starting test_a6_acl_and_defaults...\n");
     test_a6_acl_and_defaults();
-#ifndef _WIN32
-    printf(">>> Starting test_a7_fakeip_dnat...\n");
-    test_a7_fakeip_dnat();
-#endif
     printf(">>> Starting test_r1_global_budget_ack_and_concurrent_growth...\n");
     test_r1_global_budget_ack_and_concurrent_growth();
     printf(">>> Starting test_r2_http_absolute_deadline_drip_feed...\n");
@@ -4529,6 +4472,8 @@ int main(void) {
     test_finiteproto_udp_over_tcp();
     printf(">>> Starting test_f869_ipv6_egress...\n");
     test_f869_ipv6_egress();
+    printf(">>> Starting test_egress_mode_without_router...\n");
+    test_egress_mode_without_router();
     printf(">>> Starting test_f870_stream_one_limits_and_revocation...\n");
     test_f870_stream_one_limits_and_revocation();
     printf(">>> Starting test_f864_socks_udp_associate...\n");

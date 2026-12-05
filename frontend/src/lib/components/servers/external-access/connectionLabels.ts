@@ -63,9 +63,6 @@ export const EXTERNAL_ACCESS_LABELS = {
 	get egressDirect() {
 		return m.servers_ext_lbl_egress_direct();
 	},
-	get egressFirc() {
-		return m.servers_ext_lbl_egress_firc();
-	},
 	get egressTunnel() {
 		return m.servers_ext_lbl_egress_tunnel();
 	},
@@ -298,9 +295,6 @@ export function formatXrayEgressLabel(
 			? 'interface'
 			: 'direct');
 
-	if (mode === 'router') {
-		return EXTERNAL_ACCESS_LABELS.egressFirc;
-	}
 	if (mode === 'socks') {
 		return EXTERNAL_ACCESS_LABELS.egressLegacyWarning;
 	}
@@ -354,9 +348,6 @@ const ifacePrefix = () => m.servers_ext_egress_iface({ name: '' });
 export function formatShortEgressSummary(label: string): string {
 	if (!label || label === 'direct' || label === EXTERNAL_ACCESS_LABELS.egressDirect) {
 		return m.servers_ext_short_direct();
-	}
-	if (label === 'firc:router' || label === 'router' || label === EXTERNAL_ACCESS_LABELS.egressFirc) {
-		return m.servers_ext_short_router();
 	}
 	if (label === 'mihomo:1099' || label === EXTERNAL_ACCESS_LABELS.egressLegacyWarning) {
 		return m.servers_ext_short_other({ text: EXTERNAL_ACCESS_LABELS.egressLegacyWarning });

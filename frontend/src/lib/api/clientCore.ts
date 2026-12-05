@@ -126,6 +126,11 @@ export class CoreClient {
 		this.onUnauthorized = handler;
 	}
 
+	/** Истёкшая сессия, замеченная вне клиента (вендор-копия UI mt-c). */
+	notifyUnauthorized() {
+		this.onUnauthorized?.();
+	}
+
 	setConnectionLostHandler(handler: () => void) {
 		this.onConnectionLost = handler;
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/connections"
 	"github.com/hoaxisr/awg-manager/internal/diagnostics"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/ipinspect"
 	"github.com/hoaxisr/awg-manager/internal/mcp"
 	"github.com/hoaxisr/awg-manager/internal/mcp/localdeps"
@@ -26,7 +27,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox"
 	sysports "github.com/hoaxisr/awg-manager/internal/sys/ports"
 	tunnelservice "github.com/hoaxisr/awg-manager/internal/tunnel/service"
-	"github.com/hoaxisr/awg-manager/internal/uplink"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -224,6 +224,9 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	if s.connectionsMarkProvider != nil {
 		h.connectionsService.SetSingboxMarkProvider(s.connectionsMarkProvider)
 	}
+	if s.connectionsFircGroups != nil {
+		h.connectionsService.SetFircGroupsProvider(s.connectionsFircGroups)
+	}
 	h.connectionsHandler = api.NewConnectionsHandler(h.connectionsService)
 
 	h.signatureHandler = api.NewSignatureHandler()
@@ -251,13 +254,8 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	}
 	if s.vlessServerService != nil || s.tgWebProxyService != nil {
 		egressAdp := egress.NewAdapter(s.catalog)
-		if s.fircHandler != nil && s.fircHandler.Operator() != nil {
-			fircOp := s.fircHandler.Operator()
-			if s.serverIngressCoordinator != nil {
-				s.serverIngressCoordinator.SetFircRouting(fircOp)
-			}
+		if s.fircReader != nil {
 			egressAdp.SetFircTunnels(s.listFircEgressTunnels)
-			egressAdp.SetFircStateProvider(s.fircEgressState)
 		}
 		preflight := serverwizard.NewPreflightEngine(s.vlessServerService, s.cdnDispatcher, s.tgWebProxyService, s.serverIngressCoordinator, egressAdp)
 		fingerprint := serverwizard.NewFingerprintEngine(s.vlessServerService, s.cdnDispatcher, s.tgWebProxyService, s.serverIngressCoordinator, egressAdp)
@@ -368,17 +366,9 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.ipv4RunningHook != nil {
 		h.hookHandler.SetIPv4RunningHook(s.ipv4RunningHook)
 	}
-	if s.uplinkHandler != nil && s.uplinkHandler.Controller != nil {
-		h.hookHandler.SetUplinkWANChangeNudge(uplinkWANChangeNudge(s.bus, s.uplinkHandler.Controller))
-	}
 
 	// WAN status (protected) — event ingress is the NDMS hook spool.
 	mux.HandleFunc("/api/wan/status", h.guarded(h.wanHandler.GetStatus))
-	if s.uplinkHandler != nil {
-		mux.HandleFunc("/api/uplink/policies", h.guarded(s.uplinkHandler.Policies))
-		mux.HandleFunc("/api/uplink/dns", h.guarded(s.uplinkHandler.DNS))
-		mux.HandleFunc("/api/uplink/switch", h.guarded(s.uplinkHandler.Switch))
-	}
 
 }
 
@@ -890,6 +880,9 @@ func (s *Server) registerDiagnosticsRoutes(mux *http.ServeMux, h *routeHandlers)
 	mux.HandleFunc("/api/diagnostics/result", h.guarded(h.diagHandler.Result))
 	mux.HandleFunc("/api/diagnostics/stream", h.guarded(h.diagHandler.Stream))
 	mux.HandleFunc("/api/tunnels/orphans/delete", h.guarded(h.orphanIfaceHandler.Delete))
+	if s.keendnsCloudHandler != nil {
+		mux.HandleFunc("/api/keendns-cloud", h.guarded(s.keendnsCloudHandler.Handle))
+	}
 	if h.foreignIfaceHandler != nil {
 		mux.HandleFunc("/api/interfaces/foreign/candidates", h.guarded(h.foreignIfaceHandler.Candidates))
 		mux.HandleFunc("/api/interfaces/foreign/mark", h.guarded(h.foreignIfaceHandler.Mark))
@@ -903,14 +896,9 @@ func (s *Server) registerDiagnosticsRoutes(mux *http.ServeMux, h *routeHandlers)
 		mux.HandleFunc("/api/diagnostics/dns-proxy", h.guarded(dnsProxyInfoHandler.Get))
 	}
 
-	// On-demand IP inspector (PTR + Team Cymru DNS ASN/BGP prefix) & page resource scanner
-	ipInspectSvc := ipinspect.NewService()
-	ipInspectHandler := api.NewIPInspectHandler(ipInspectSvc)
+	// On-demand IP inspector (PTR + Team Cymru DNS ASN/BGP prefix)
+	ipInspectHandler := api.NewIPInspectHandler(ipinspect.NewService())
 	mux.HandleFunc("/api/diagnostics/ip-inspect", h.guarded(ipInspectHandler.Get))
-
-	pageScanHandler := s.buildPageScan(ipInspectSvc)
-	mux.HandleFunc("/api/diagnostics/page-scan/options", h.guarded(pageScanHandler.GetOptions))
-	mux.HandleFunc("/api/diagnostics/page-scan", h.guarded(pageScanHandler.Post))
 
 	// Connections viewer (protected)
 	mux.HandleFunc("/api/connections", h.guarded(func(w http.ResponseWriter, r *http.Request) {
@@ -1083,8 +1071,8 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.singboxInboundsHandler != nil {
 		mux.HandleFunc("/api/singbox/inbounds", h.guarded(s.singboxInboundsHandler.List))
 	}
-	if s.fircHandler != nil {
-		s.fircHandler.RegisterRoutes(mux, h.guarded)
+	if s.fircPkgHandler != nil {
+		s.fircPkgHandler.RegisterRoutes(mux, h.guarded)
 	}
 	if s.clashProxy != nil {
 		mux.HandleFunc("/api/singbox/clash/", h.guarded(s.clashProxy.ServeHTTP))
@@ -1446,12 +1434,10 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		pingSnapshot = h.pingCheckHandler.PublishSnapshot
 	}
 
-	// Interface stays nil without an operator: a typed nil would not be nil.
+	// Interface stays nil without a reader: a typed nil would not be nil.
 	var fircRuntime localdeps.FIRCRuntime
-	if s.fircHandler != nil {
-		if op := s.fircHandler.Operator(); op != nil {
-			fircRuntime = op
-		}
+	if s.fircReader != nil {
+		fircRuntime = s.fircReader
 	}
 	local := localdeps.New(localdeps.Config{
 		Version:         s.config.Version,
@@ -1630,37 +1616,16 @@ func (l *lazyHandler) handler() http.Handler {
 	return l.h
 }
 
-// fircEgressState — доступны ли правила FIRC как выход серверов, и почему нет.
-func (s *Server) fircEgressState(ctx context.Context) (bool, string) {
-	fircOp := s.fircHandler.Operator()
-	if err := fircOp.CheckNotForeign(); err != nil {
-		return false, err.Error()
-	}
-	if fircOp.IsRecoveryRequired() {
-		return false, "Маршрутизация AWGM Route требует восстановления: " + fircOp.RecoveryReason()
-	}
-	if s.settings == nil {
-		return false, "Хранилище настроек недоступно для проверки движка маршрутизации"
-	}
-	st, err := s.settings.Get()
-	if err != nil || st == nil {
-		return false, "Не удалось прочитать настройки маршрутизации"
-	}
-	eng := strings.TrimSpace(st.SingboxRouter.RoutingEngine)
-	if eng == "" {
-		eng = "sing-box"
-	}
-	if eng != "firc" {
-		return false, "Правила AWGM Route неактивны (выбран движок " + eng + ")"
-	}
-	if !fircOp.IsRunning(ctx) {
-		return false, "Служба маршрутизации fircd не запущена"
-	}
-	return true, ""
+// FircReader — чтение демона firc. Вне состояния ready или при неработающем
+// демоне — ошибка, и читатели отдают пустой результат.
+type FircReader interface {
+	Tunnels(ctx context.Context) ([]fircpkg.Tunnel, error)
+	TunnelsState(ctx context.Context) ([]fircpkg.TunnelState, error)
+	Groups(ctx context.Context) ([]fircpkg.GroupBrief, error)
 }
 
 func (s *Server) listFircEgressTunnels(ctx context.Context) []routing.TunnelEntry {
-	if s == nil || s.fircHandler == nil || s.fircHandler.Operator() == nil || s.settings == nil {
+	if s == nil || s.fircReader == nil || s.settings == nil {
 		return nil
 	}
 	st, err := s.settings.Get()
@@ -1670,23 +1635,18 @@ func (s *Server) listFircEgressTunnels(ctx context.Context) []routing.TunnelEntr
 	if strings.TrimSpace(st.SingboxRouter.RoutingEngine) != "firc" {
 		return nil
 	}
-	client := s.fircHandler.Operator().Client()
-	if client == nil {
-		return nil
-	}
-
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	tunnels, err := client.GetTunnels(probeCtx)
+	tunnels, err := s.fircReader.Tunnels(probeCtx)
 	if err != nil || len(tunnels) == 0 {
 		return nil
 	}
 
-	states, statesErr := client.GetTunnelsState(probeCtx)
+	states, statesErr := s.fircReader.TunnelsState(probeCtx)
 	stateByID := make(map[string]string, len(states))
 	stateByDevice := make(map[string]string, len(states))
 	if statesErr == nil {
@@ -1738,20 +1698,4 @@ func (s *Server) listFircEgressTunnels(ctx context.Context) []routing.TunnelEntr
 		})
 	}
 	return entries
-}
-
-// uplinkWANChangeNudge будит контроллер Multi-WAN на хук интерфейса и шлёт
-// подсказку uplink — только если интерфейс оказался WAN-провайдером и один
-// раз за хук: хук приходит и на каждый наш туннель (ifcreated, ipchanged…),
-// и подсказка на каждый был бы шумом.
-func uplinkWANChangeNudge(bus *events.Bus, c *uplink.Controller) func(ndmsID, kernel string) {
-	return func(ndmsID, kernel string) {
-		for _, provider := range c.Providers() {
-			if (ndmsID != "" && provider.ID == ndmsID) || (kernel != "" && provider.Device == kernel) {
-				c.NotifyWANChange(provider.ID)
-				bus.PublishInvalidated(events.ResourceUplink, "wan-changed")
-				return
-			}
-		}
-	}
 }

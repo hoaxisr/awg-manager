@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/childproc"
-	"github.com/hoaxisr/awg-manager/internal/firc"
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/iptables"
@@ -42,16 +41,14 @@ func (a *app) cleanRemovedIntegrations(ctx context.Context) {
 }
 
 // cleanRemovedIntegrationsLate — вторая половина чистки: то, что требует
-// оркестратора и оператора firc. Зовётся после setupFirc и до setupServer
-// (раньше оркестратора и firc ещё нет, позже — HTTP уже принимает запросы).
+// оркестратора. Зовётся до setupServer (раньше оркестратора ещё нет, позже —
+// HTTP уже принимает запросы).
 // Оркестратор подхватывает удаляемый туннель из стора сам (ensureTunnel),
 // LoadState не нужен.
 func (a *app) cleanRemovedIntegrationsLate() {
 	cleanRemovedIntegrationsLateIn(context.Background(), removedIntegrationLateDeps{
 		tunnelDir:    filepath.Join(a.dataDir, "tunnels"),
 		deleteTunnel: a.tunnelService.Delete,
-		loadExt:      a.fircOp.LoadExtConfig,
-		saveExt:      a.fircOp.SaveExtConfig,
 		warn:         func(step, msg string) { a.bootLog.Warn("legacy-cleanup", step, msg) },
 	})
 }
@@ -94,8 +91,7 @@ type removedIntegrationDeps struct {
 //   - ссылки iface:wdtt0 / iface:wdttraw0 в настройках sing-box;
 //   - файлы абонентов FreeTurn, на которые указывал proxy-instances.json.
 //
-// Туннели с маркерами wdttClientId/freeTurnClientId и enabledServers firc —
-// во второй половине (cleanRemovedIntegrationsLateIn).
+// Туннели с маркерами wdttClientId/freeTurnClientId — во второй половине (cleanRemovedIntegrationsLateIn).
 //
 // Идемпотентна: на чистой системе ничего не находит. Ошибки только
 // журналируются — запуск демона они не останавливают.
@@ -187,8 +183,8 @@ const (
 	wdttMSSChain   = "awgm_wdtt_mangle"
 )
 
-// sweepWdttIptables снимает живые правила интеграции. Формы взяты из прежнего
-// кода (legacyCleanup в proxyrt_link_adapters.go): метка сравнивается ЦЕЛИКОМ,
+// sweepWdttIptables снимает живые правила интеграции. Формы взяты из прежней
+// чистки самой интеграции WDTT (до #1369): метка сравнивается ЦЕЛИКОМ,
 // не подстрокой — AWGM_WDTT является префиксом AWGM_WDTT_LAN. Правила :53 и
 // FORWARD ACCEPT меток не несут и находятся по интерфейсу: kernel-имена
 // wdtt0/wdttraw0 и OpkgTunN из списка NDMS (имя в нижнем регистре).
@@ -369,13 +365,15 @@ func freeturnClientsFiles(d removedIntegrationDeps) []string {
 type removedIntegrationLateDeps struct {
 	tunnelDir    string // каталог записей туннелей
 	deleteTunnel func(ctx context.Context, id string) error
-	loadExt      func() firc.ExtConfig
-	saveExt      func(firc.ExtConfig) error
 	warn         func(step, msg string)
 }
 
 // cleanRemovedIntegrationsLateIn: туннели, заведённые импортом ссылок
-// wdtt/freeturn, и серверы интеграции в enabledServers firc.
+// wdtt/freeturn.
+//
+// Серверы интеграции в awgm-ext.json прежнего AWGM Route здесь не трогаем:
+// этот файл — вход переезда (fircmigrate), он сам относит такие серверы
+// в serversNotFound отчёта.
 //
 // Маркеры читаются из СЫРОГО JSON: полей wdttClientId/freeTurnClientId в
 // структуре AWGTunnel больше нет. Удаление — штатное (оркестратор: маршруты,
@@ -405,16 +403,6 @@ func cleanRemovedIntegrationsLateIn(ctx context.Context, d removedIntegrationLat
 		if err := d.deleteTunnel(ctx, id); err != nil {
 			d.warn("tunnel "+id, err.Error())
 		}
-	}
-
-	ext := d.loadExt()
-	stale := func(id string) bool { return id == "wdtt_server" || id == "freeturn_server" }
-	if !slices.ContainsFunc(ext.ServerRouting.EnabledServers, stale) {
-		return
-	}
-	ext.ServerRouting.EnabledServers = slices.DeleteFunc(slices.Clone(ext.ServerRouting.EnabledServers), stale)
-	if err := d.saveExt(ext); err != nil {
-		d.warn("firc ext", err.Error())
 	}
 }
 

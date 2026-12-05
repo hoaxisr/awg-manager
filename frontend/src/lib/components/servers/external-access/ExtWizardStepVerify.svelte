@@ -92,7 +92,6 @@
 
 	function formatEgressSummaryText(id: string): string {
 		if (!id || id === 'direct') return EXTERNAL_ACCESS_LABELS.egressDirect;
-		if (id === 'firc:router') return EXTERNAL_ACCESS_LABELS.egressFirc;
 		const found = egressOptions.find((o) => o.id === id || o.iface === id);
 		if (found) return m.servers_ext_wiz_egress_via_tunnel({ name: cleanTunnelDisplayName(found.name) });
 		return m.servers_ext_wiz_egress_via_iface({ name: id });

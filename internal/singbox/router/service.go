@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +31,6 @@ type Service interface {
 	// fakeip-tun) with directional fail-closed rollback and progress events.
 	SwitchRoutingMode(ctx context.Context, target string) error
 	ParkForExternalEngine(ctx context.Context) error
-	ResumeFromExternalEngine(ctx context.Context) error
 	GetStatus(ctx context.Context) (Status, error)
 	GetSettings(ctx context.Context) (storage.SingboxRouterSettings, error)
 	UpdateSettings(ctx context.Context, s storage.SingboxRouterSettings) error
@@ -342,12 +340,8 @@ type StagingEventBus interface {
 }
 
 type Deps struct {
-	KeenDNSRelayEndpoints func(context.Context) ([]netip.AddrPort, error)
-	KeenDNSCloudSnapshot  func(context.Context) (KeenDNSCloudSnapshot, error)
-	CloudOutboundActive   func(ctx context.Context, tag string) (string, error)
-	ResetCloudAgent       func(ctx context.Context) error
-	AppLog                logging.AppLogger
-	Settings              *storage.SettingsStore
+	AppLog   logging.AppLogger
+	Settings *storage.SettingsStore
 	// PresetCatalog is the unified preset catalog. Required for ListPresets and ApplyPreset.
 	PresetCatalog *presets.Catalog
 	Singbox       SingboxController
@@ -773,23 +767,6 @@ type ServiceImpl struct {
 	// keenDNSBypassCIDRs6 — IPv6-часть того же обхода, для правил v6-слоя.
 	keenDNSBypassCIDRs6 []string
 
-	// Dynamic IPv4 cloud ipset sync cache (AWGM-SB-CLOUD).
-	cloudStateMu            sync.Mutex
-	cloudSetReady           bool
-	cloudLastAttemptAt      time.Time
-	cloudLastSyncAt         time.Time
-	cloudLastSyncErr        string
-	cloudLastRelayKey       string
-	cloudLastEntries        []string
-	cloudSourceCache        map[string]*cloudOutputSourceEntry
-	cloudNegBackoff         map[string]cloudOutputNegBackoff
-	cloudSyncedOutboundTag  string
-	cloudSyncedActiveMember string
-	cloudLastAgentResetAt   time.Time
-	// cloudOutputDetached — снятие cloud-output уже прошло успешно, а ставить
-	// правила с тех пор не пытались. Под transitionMu. Стартует с false: первый
-	// тик снимает хвосты аварийного выхода, следующие не гоняют exec впустую.
-	cloudOutputDetached bool
 	// globalFailed — содержимое слота Global, на котором reload упал. Под
 	// transitionMu.
 	globalFailed   []byte
