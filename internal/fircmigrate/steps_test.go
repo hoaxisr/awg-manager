@@ -252,6 +252,30 @@ func TestFetch_UpdateFailureIsNotFatalButNamedOnDownloadFailure(t *testing.T) {
 	}
 }
 
+// Сырой вывод opkg (~1 КБ по всем фидам) во вкладку не идёт: в ошибке —
+// первые строки причин download и update не длиннее 200 символов, целиком —
+// в журнал приложения.
+func TestFetch_FailureReasonIsShortFullOutputLogged(t *testing.T) {
+	rig := newOSRig(t)
+	feeds := strings.Repeat(" * opkg_download: Failed to download http://repo/feed/Packages.gz, wget returned 4.\n", 12)
+	rig.opkg.downloadErr = errors.New("opkg download firc: exit status 255: Collected errors:\n" + feeds)
+	rig.opkg.updateErr = errors.New("opkg update: exit status 1: Collected errors:\n" + feeds)
+	_, _, err := rig.steps().Fetch(context.Background())
+	if err == nil {
+		t.Fatal("want error")
+	}
+	msg := err.Error()
+	if n := len([]rune(msg)); n > 200 || strings.Contains(msg, "\n") {
+		t.Errorf("причина %d символов, многострочная: %q", n, msg)
+	}
+	if !strings.Contains(msg, "opkg download firc: exit status 255") || !strings.Contains(msg, "opkg update") {
+		t.Errorf("причина без первых строк: %q", msg)
+	}
+	if len(rig.warns) != 1 || !strings.Contains(rig.warns[0], feeds) {
+		t.Errorf("полный вывод не в журнале: %q", rig.warns)
+	}
+}
+
 func seedLegacyConfig(rig *osRig) {
 	rig.write(LiveDir+"/groups.yaml", "groups: []\n")
 	rig.write(LiveDir+"/tunnels.yaml", "tunnels: []\n")

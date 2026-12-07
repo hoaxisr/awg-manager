@@ -133,7 +133,15 @@ func (s osSteps) Fetch(ctx context.Context) (string, string, error) {
 	}
 	path, version, err := s.c.Opkg.Download(ctx, fircpkg.PackageName, dir)
 	if err != nil {
-		return "", "", errors.Join(err, updErr)
+		// Во вкладку — короткая причина; сырой вывод opkg по всем фидам
+		// (~1 КБ) — в журнал приложения.
+		full := errors.Join(err, updErr)
+		s.c.Warn("загрузка пакета firc: " + full.Error())
+		reason := briefOpkgError(err)
+		if updErr != nil {
+			reason += "; " + briefOpkgError(updErr)
+		}
+		return "", "", errors.New(clipRunes(reason, maxReason))
 	}
 	// Путь уйдёт в журнал, а cutover начнётся через секунды: файл и запись о
 	// нём в каталоге — на флеш до этого (порядок storage.CommitFile, F375).
@@ -144,6 +152,36 @@ func (s osSteps) Fetch(ctx context.Context) (string, string, error) {
 		return "", "", err
 	}
 	return version, path, nil
+}
+
+// maxReason — предел причины сбоя загрузки во вкладке, в символах.
+const maxReason = 200
+
+// briefOpkgError — первая строка ошибки opkg; за заголовком «Collected
+// errors:» — с первой строкой списка, иначе причина пуста по смыслу.
+func briefOpkgError(err error) string {
+	var lines []string
+	for _, l := range strings.Split(err.Error(), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	if strings.HasSuffix(lines[0], "Collected errors:") && len(lines) > 1 {
+		return lines[0] + " " + lines[1]
+	}
+	return lines[0]
+}
+
+// clipRunes — s не длиннее n символов, обрезанное — с «…».
+func clipRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
 }
 
 // Copy собирает копию во временном каталоге и переименовывает его в <stamp>:
