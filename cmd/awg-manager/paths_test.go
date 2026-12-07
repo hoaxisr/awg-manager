@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/obfuscator"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
 	"github.com/hoaxisr/awg-manager/internal/sys/kmod"
@@ -154,15 +153,5 @@ func TestApplyDataDir_RunsBeforeCleanupAndService(t *testing.T) {
 		} else if i < apply {
 			t.Errorf("%s стоит ДО applyDataDir — каталог данных ещё не роздан", later)
 		}
-	}
-}
-
-func TestResolveFircConfigDir_ProductionUsesLiveDir(t *testing.T) {
-	if got := resolveFircConfigDir(defaultDataDir); got != fircmigrate.LiveDir {
-		t.Fatalf("resolveFircConfigDir(%q) = %q, want %q", defaultDataDir, got, fircmigrate.LiveDir)
-	}
-	custom := filepath.Join(t.TempDir(), "data")
-	if got := resolveFircConfigDir(custom); got != filepath.Join(custom, "firc") {
-		t.Fatalf("resolveFircConfigDir(%q) = %q", custom, got)
 	}
 }

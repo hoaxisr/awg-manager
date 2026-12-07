@@ -201,7 +201,6 @@ type app struct {
 
 	// пакет firc (AWGM Route)
 	fircDetector   *fircpkg.Detector
-	fircDaemon     fircpkg.Daemon
 	fircEngine     *fircpkg.Engine
 	fircManager    *fircpkg.Manager
 	fircClient     *fircpkg.Client
@@ -213,6 +212,8 @@ type app struct {
 	// переезд с прежнего рантайма на пакет firc: одна задача на процесс
 	fircRunner    *fircmigrate.Runner
 	fircMigration *fircmigrate.Auto
+	// fircMigCtx — ctx цикла переезда для перезапуска по «Повторить»
+	fircMigCtx atomic.Pointer[context.Context]
 	// uplinkRetired закрывается, когда фоновая уборка Multi-WAN кончилась
 	// (или её нет); nil — не заводилась. Переезд firc ждёт её.
 	uplinkRetired chan struct{}

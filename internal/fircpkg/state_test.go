@@ -175,6 +175,148 @@ func TestDetect_CacheInvalidatedByInfoDirMtime(t *testing.T) {
 	}
 }
 
+// I-1, раунд 3: пакета firc нет, а в /opt/etc/firc лежат файлы прежнего
+// рантайма (его снимала прежняя панель) — это legacy: их переводит обычный
+// переезд, «Установить» поверх них недоступна.
+// legacyGroupsYAML — groups.yaml в том виде, как его пишут и прежняя панель, и
+// mt-c (золотая фикстура конвертера: testdata/legacy/groups.yaml).
+const legacyGroupsYAML = "configVersion: 0.7.0\ngroups: []\n"
+
+func TestDetect_LegacyByLeftoverFiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  State
+	}{
+		{"configVersion in tunnels.yaml", map[string]string{"tunnels.yaml": "configVersion: 1\ntunnels: []\n"}, StateLegacy},
+		{"mt-c files", map[string]string{"tunnels.yaml": "tunnels: []\n", "firc.conf": "app: {}\n"}, StateAbsent},
+		// Прежняя панель и mt-c пишут groups.yaml одинаково (configVersion 0.7.0,
+		// N5-1): признак — одиночный awgm-ext.json (решение владельца 07.12, вариант A).
+		{"awgm-ext.json alone", map[string]string{"awgm-ext.json": "{}"}, StateLegacy},
+		// N5-1: прежняя панель без прокси-туннелей — tunnels.yaml нет.
+		{"old panel without tunnels.yaml", map[string]string{
+			"firc.conf": "app: {}\n", "groups.yaml": legacyGroupsYAML, "awgm-ext.json": "{}",
+		}, StateLegacy},
+		{"awgm-ext.json + configVersion tunnels", map[string]string{"awgm-ext.json": "{}", "tunnels.yaml": "configVersion: 0.7.0\ntunnels: []\n", "groups.yaml": legacyGroupsYAML}, StateLegacy},
+		// R3-4: устаревший ext рядом с файлами mt-c — legacy, но переезд только по кнопке.
+		{"stale awgm-ext.json next to mt-c files", map[string]string{
+			"awgm-ext.json": "{}", "tunnels.yaml": "tunnels: []\n", "groups.yaml": legacyGroupsYAML,
+		}, StateLegacy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newRoot(t)
+			for name, body := range tc.files {
+				writeFile(t, root, filepath.Join(fircConfDir, name), body)
+			}
+			if got := detect(t, root); got.State != tc.want {
+				t.Fatalf("State = %q, want %q", got.State, tc.want)
+			}
+		})
+	}
+	// R3-4: признаки по файлам действуют, пока переезд ни разу не доходил до конца.
+	t.Run("ignored after finished migration", func(t *testing.T) {
+		root := newRoot(t)
+		writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+		writeFile(t, root, filepath.Join(fircConfDir, "groups.yaml"), legacyGroupsYAML)
+		migrated := false
+		d := NewDetector(root)
+		d.SetMigrated(func() bool { return migrated })
+		if got, err := d.Detect(); err != nil || got.State != StateLegacy {
+			t.Fatalf("до переезда: %+v %v", got, err)
+		}
+		migrated = true
+		if got, err := d.Detect(); err != nil || got.State != StateAbsent {
+			t.Fatalf("после переезда: %+v %v", got, err)
+		}
+	})
+	// R3-1: прежнего рантайма нет — признак для ядра и вкладки.
+	t.Run("no runtime flag", func(t *testing.T) {
+		root := newRoot(t)
+		writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+		writeFile(t, root, filepath.Join(fircConfDir, "groups.yaml"), legacyGroupsYAML)
+		if got := detect(t, root); !got.NoRuntime {
+			t.Fatalf("Info = %+v, want NoRuntime", got)
+		}
+		root = newRoot(t)
+		writeInfo(t, root, "awgm-route.list", "/opt/sbin/fircd\n")
+		writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+		writeFile(t, root, filepath.Join(fircConfDir, "groups.yaml"), legacyGroupsYAML)
+		if got := detect(t, root); got.State != StateLegacy || got.NoRuntime {
+			t.Fatalf("Info = %+v, want legacy with runtime", got)
+		}
+	})
+	// N4-1: бинарь fircd или S99firc вне opkg — рантайм есть: legacy без
+	// NoRuntime (запуск через скрипт, обычная парковка на старте). Появление
+	// S99firc видно и через кэш.
+	t.Run("runtime files outside opkg", func(t *testing.T) {
+		for _, p := range []string{sbinFircd, binFircd, initScript} {
+			root := newRoot(t)
+			writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+			writeFile(t, root, filepath.Join(fircConfDir, "groups.yaml"), legacyGroupsYAML)
+			old := time.Now().Add(-time.Hour)
+			for _, q := range []string{opkgInfoDir, filepath.Join(fircConfDir, "awgm-ext.json"), filepath.Join(fircConfDir, "groups.yaml"), fircConfDir} {
+				if err := os.Chtimes(filepath.Join(root, q), old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := NewDetector(root)
+			if got, err := d.Detect(); err != nil || !got.NoRuntime {
+				t.Fatalf("%s: до: %+v %v", p, got, err)
+			}
+			writeFile(t, root, p, "")
+			if got, err := d.Detect(); err != nil || got.State != StateLegacy || got.NoRuntime {
+				t.Fatalf("%s: Info = %+v %v, want legacy with runtime", p, got, err)
+			}
+		}
+	})
+	t.Run("package installed", func(t *testing.T) {
+		root := newRoot(t)
+		writeInfo(t, root, "firc.control", "Package: firc\nVersion: "+MinVersion+"\n")
+		writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+		writeFile(t, root, filepath.Join(fircConfDir, "groups.yaml"), legacyGroupsYAML)
+		if got := detect(t, root); got.State != StateReady {
+			t.Fatalf("State = %q, want ready", got.State)
+		}
+	})
+	// R3-6: нечитаемый tunnels.yaml — не признак legacy и не сбой детектора
+	// для всей панели; ошибка — только у «Установить».
+	t.Run("unreadable tunnels.yaml", func(t *testing.T) {
+		root := newRoot(t)
+		writeFile(t, root, filepath.Join(fircConfDir, "tunnels.yaml"), "tunnels: [\n")
+		if got := detect(t, root); got.State != StateAbsent {
+			t.Fatalf("State = %q, want absent", got.State)
+		}
+	})
+	// Кэш детектора сбрасывается появлением файла.
+	t.Run("cache", func(t *testing.T) {
+		root := newRoot(t)
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(filepath.Join(root, opkgInfoDir), old, old); err != nil {
+			t.Fatal(err)
+		}
+		groups := filepath.Join(fircConfDir, "groups.yaml")
+		writeFile(t, root, groups, legacyGroupsYAML)
+		for _, q := range []string{groups, fircConfDir} {
+			if err := os.Chtimes(filepath.Join(root, q), old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d := NewDetector(root)
+		if info, err := d.Detect(); err != nil || info.State != StateAbsent {
+			t.Fatalf("Detect = %+v, %v", info, err)
+		}
+		ext := filepath.Join(fircConfDir, "awgm-ext.json")
+		writeFile(t, root, ext, "{}")
+		if err := os.Chtimes(filepath.Join(root, ext), old, old); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := d.Detect(); err != nil || info.State != StateLegacy {
+			t.Fatalf("Detect = %+v, %v; want legacy", info, err)
+		}
+	})
+}
+
 func TestSupported(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

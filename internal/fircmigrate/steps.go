@@ -73,10 +73,17 @@ type OSConfig struct {
 type osSteps struct {
 	c     OSConfig
 	write func(path string, data []byte, perm os.FileMode) error // запись в /opt/etc/firc и hwid
+	fsync func(path string) error                                // скачанный пакет и его каталог
 }
 
 // NewOSSteps — шаги переезда на роутере.
-func NewOSSteps(c OSConfig) Steps { return osSteps{c: c, write: storage.AtomicWritePerm} }
+func NewOSSteps(c OSConfig) Steps {
+	return osSteps{c: c, write: storage.AtomicWritePerm, fsync: syncDir} // open+fsync годится и для файла
+}
+
+// errPackageUnreadable — скачанного пакета нет или он не читается как пакет
+// (обрыв питания между fetch и install): Runner качает его заново.
+var errPackageUnreadable = errors.New("скачанный пакет пропал или повреждён")
 
 // CopyConfigDir — каталог копии с содержимым /opt/etc/firc; Deps.CopyDir.
 func CopyConfigDir(root, stamp string) string {
@@ -118,11 +125,63 @@ func (s osSteps) Fetch(ctx context.Context) (string, string, error) {
 		return "", "", err
 	}
 	updErr := s.c.Opkg.Update(ctx)
+	// Версия в фидах ниже минимальной — не качаем: иначе .ipk ложился бы на
+	// флеш на каждой ступени лестницы. Отказ по версии — за Runner. Версию не
+	// узнать — качаем: Download сам её прочтёт.
+	if v, err := s.c.Opkg.Available(ctx, fircpkg.PackageName); err == nil && !fircpkg.Supported(v, fircpkg.MinVersion) {
+		return v, "", nil
+	}
 	path, version, err := s.c.Opkg.Download(ctx, fircpkg.PackageName, dir)
 	if err != nil {
-		return "", "", errors.Join(err, updErr)
+		// Во вкладку — короткая причина; сырой вывод opkg по всем фидам
+		// (~1 КБ) — в журнал приложения.
+		full := errors.Join(err, updErr)
+		s.c.Warn("загрузка пакета firc: " + full.Error())
+		reason := briefOpkgError(err)
+		if updErr != nil {
+			reason += "; " + briefOpkgError(updErr)
+		}
+		return "", "", errors.New(clipRunes(reason, maxReason))
+	}
+	// Путь уйдёт в журнал, а cutover начнётся через секунды: файл и запись о
+	// нём в каталоге — на флеш до этого (порядок storage.CommitFile, F375).
+	if err := s.fsync(path); err != nil {
+		return "", "", err
+	}
+	if err := s.fsync(dir); err != nil {
+		return "", "", err
 	}
 	return version, path, nil
+}
+
+// maxReason — предел причины сбоя загрузки во вкладке, в символах.
+const maxReason = 200
+
+// briefOpkgError — первая строка ошибки opkg; за заголовком «Collected
+// errors:» — с первой строкой списка, иначе причина пуста по смыслу.
+func briefOpkgError(err error) string {
+	var lines []string
+	for _, l := range strings.Split(err.Error(), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	if strings.HasSuffix(lines[0], "Collected errors:") && len(lines) > 1 {
+		return lines[0] + " " + lines[1]
+	}
+	return lines[0]
+}
+
+// clipRunes — s не длиннее n символов, обрезанное — с «…».
+func clipRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
 }
 
 // Copy собирает копию во временном каталоге и переименовывает его в <stamp>:
@@ -238,7 +297,7 @@ func (s osSteps) Cutover(ctx context.Context, stamp string, c Converted) error {
 	if err := s.c.Daemon.Stop(ctx); err != nil {
 		return fmt.Errorf("стоп прежнего демона: %w", err)
 	}
-	if err := SweepLegacy(ctx, s.c.Run, s.c.Root); err != nil {
+	if err := SweepLegacy(ctx, s.c.Run, s.c.Root, s.c.Warn); err != nil {
 		return fmt.Errorf("уборка правил прежнего рантайма: %w", err)
 	}
 	for _, pkg := range legacyPackages {
@@ -322,10 +381,15 @@ func (s osSteps) writeFlag() error {
 }
 
 // Install ставит скачанный на fetch файл: сети не нужно. Метка уже стоит —
-// postinst пакета демон не поднимает.
+// postinst пакета демон не поднимает. Пакет firc поддерживаемой версии уже
+// стоит (поставлен руками) — шаг пройден. Файла нет или он не читается как
+// пакет — errPackageUnreadable.
 func (s osSteps) Install(ctx context.Context, pkgPath string) error {
-	if _, err := os.Stat(pkgPath); err != nil {
-		return fmt.Errorf("скачанный пакет: %w", err)
+	if info, err := fircpkg.NewDetector(s.c.Root).Detect(); err == nil && info.State == fircpkg.StateReady {
+		return nil
+	}
+	if _, err := fircpkg.IPKVersion(pkgPath); err != nil {
+		return fmt.Errorf("%w: %w", errPackageUnreadable, err)
 	}
 	return s.c.Opkg.Install(ctx, pkgPath)
 }
@@ -371,6 +435,23 @@ func (s osSteps) DropPackage(pkgPath string) {
 	if err := os.Remove(pkgPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		s.c.Warn("скачанный пакет не удалён: " + err.Error())
 	}
+}
+
+func (s osSteps) Copies() ([]string, error) {
+	ents, err := os.ReadDir(s.path(CopiesDir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string // ReadDir сортирует по имени — по штампу, то есть по времени
+	for _, e := range ents {
+		if e.IsDir() && stampSyntax.MatchString(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out, nil
 }
 
 func (s osSteps) DropCopy(stamp string) error {

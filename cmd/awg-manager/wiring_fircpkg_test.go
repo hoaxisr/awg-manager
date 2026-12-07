@@ -264,8 +264,9 @@ func (s *fakeMigrationSteps) DisableAndRelease(context.Context) error {
 	s.rec("DisableAndRelease")
 	return nil
 }
-func (s *fakeMigrationSteps) DropCopy(string) error { s.rec("DropCopy"); return nil }
-func (s *fakeMigrationSteps) DropPackage(string)    {}
+func (s *fakeMigrationSteps) DropCopy(string) error     { s.rec("DropCopy"); return nil }
+func (s *fakeMigrationSteps) Copies() ([]string, error) { return nil, nil }
+func (s *fakeMigrationSteps) DropPackage(string)        {}
 
 // gatedFircd — демон, чей запуск ждёт release; считает запуски.
 type gatedFircd struct {
@@ -386,6 +387,39 @@ func TestMigrationStart_AfterUplinkAndKeenDNSMigrations(t *testing.T) {
 	}
 }
 
+// N5-2: «Повторить» в окне старта (до стартового Loop) второй цикл не
+// запускает — переезд не спорит со сверкой за лок; пинок не теряется и в
+// ручном ожидании verify.
+func TestMigrationStart_RetryInStartupWindow(t *testing.T) {
+	t.Run("NoSecondLoop", func(t *testing.T) {
+		a, d, steps := migrationApp(t)
+		close(a.uplinkRetired)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		a.startFircInBackground(ctx)
+		testutil.WaitFor(t, func() bool { return d.startCount() == 1 }, "запуск демона сверки")
+		a.kickFircMigration()
+		time.Sleep(100 * time.Millisecond) // sleep-ok: окно отрицательной проверки «переезд не пошёл»
+		untouched(t, a, steps, "после «Повторить» во время сверки")
+		close(d.release)
+		testutil.WaitFor(t, func() bool { return a.fircRunner.Journal().Phase == fircmigrate.PhaseDone }, "переезд доведён")
+	})
+	t.Run("ManualVerifyGetsKick", func(t *testing.T) {
+		d := &gatedFircd{release: make(chan struct{})}
+		a := wiredFircAppWith(t, fircpkg.StateReady, d)
+		steps := &fakeMigrationSteps{}
+		wireTestMigration(t, a, steps, &fircmigrate.Journal{Phase: fircmigrate.PhaseVerify, Stamp: "20261202T101500Z", Attempts: 1, Error: "verify: сбой"})
+		a.uplinkRetired = make(chan struct{})
+		close(a.uplinkRetired)
+		close(d.release)
+		a.kickFircMigration() // до стартового Loop
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go a.runFircMigration(ctx)
+		testutil.WaitFor(t, func() bool { return a.fircRunner.Journal().Phase == fircmigrate.PhaseDone }, "повтор verify по пинку из окна старта")
+	})
+}
+
 func TestMigrationStart_LoopStartedOnce(t *testing.T) {
 	a := wiredFircApp(t, fircpkg.StateLegacy)
 	steps := &fakeMigrationSteps{fetchErr: errors.New("нет сети")}
@@ -455,6 +489,159 @@ func TestWireFircMigration_StatusShowsJournal(t *testing.T) {
 	if m := env.Data.Migration; m == nil || m.Phase != "install" || m.Error != "opkg" {
 		t.Fatalf("migration %+v: %s", m, rec.Body.String())
 	}
+}
+
+// removeOpkg — opkg, который только снимает пакет firc.
+type removeOpkg struct {
+	fircpkg.Opkg
+	root string
+}
+
+func (o removeOpkg) Remove(context.Context, string) error {
+	return os.Remove(filepath.Join(o.root, "opt/lib/opkg/info/firc.control"))
+}
+
+// R3-4: снятие пакета панелью сбрасывает журнал переезда; после законченного
+// переезда файлы прежнего рантайма без пакета — не legacy.
+func TestWireFircMigration_UninstallResetsAndLeftoversIgnored(t *testing.T) {
+	root := t.TempDir()
+	writeFircState(t, root, fircpkg.StateReady)
+	ext := filepath.Join(root, "opt/etc/firc/awgm-ext.json")
+	if err := os.MkdirAll(filepath.Dir(ext), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ext, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(ext), "groups.yaml"), []byte("configVersion: 0.7.0\ngroups: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{settingsStore: storage.NewSettingsStore(t.TempDir()), eventBus: events.NewBus()}
+	d := fircpkg.NewInitDaemon(root, nil, func() string { return fircpkg.FlagPath })
+	a.wireFircPkg(fircpkg.NewDetector(root), d, removeOpkg{root: root}, filepath.Join(root, "firc.conf"), filepath.Join(root, "firc.sock"))
+	wireTestMigration(t, a, &fakeMigrationSteps{}, &fircmigrate.Journal{Phase: fircmigrate.PhaseDone, Stamp: "s", Report: &fircmigrate.Report{}})
+
+	if err := a.fircManager.StartUninstall(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for a.fircManager.Status().Busy && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st := a.fircManager.Status(); st.Busy || st.Error != "" {
+		t.Fatalf("op %+v", st)
+	}
+	if j := a.fircRunner.Journal(); j.Phase != "" || j.Stamp != "" || !j.Migrated {
+		t.Errorf("журнал после снятия: %+v", j)
+	}
+	if info, err := a.fircDetector.Detect(); err != nil || info.State != fircpkg.StateAbsent {
+		t.Errorf("Detect = %+v, %v; want absent", info, err)
+	}
+}
+
+// N4-2: снятие пакета через API при переезде за точкой невозврата — 409,
+// opkg не зовётся, журнал цел.
+func TestWireFircMigration_UninstallRefusedWhileUnfinished(t *testing.T) {
+	root := t.TempDir()
+	writeFircState(t, root, fircpkg.StateReady)
+	a := &app{settingsStore: storage.NewSettingsStore(t.TempDir()), eventBus: events.NewBus()}
+	d := fircpkg.NewInitDaemon(root, nil, func() string { return fircpkg.FlagPath })
+	a.wireFircPkg(fircpkg.NewDetector(root), d, removeOpkg{root: root}, filepath.Join(root, "firc.conf"), filepath.Join(root, "firc.sock"))
+	wireTestMigration(t, a, &fakeMigrationSteps{}, &fircmigrate.Journal{Phase: fircmigrate.PhaseVerify, Stamp: "s"})
+
+	mux := http.NewServeMux()
+	a.fircPkgHandler.RegisterRoutes(mux, func(h http.HandlerFunc) http.HandlerFunc { return h })
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/firc/uninstall", nil))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "FIRC_MIGRATION_UNFINISHED") {
+		t.Fatalf("uninstall: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "opt/lib/opkg/info/firc.control")); err != nil {
+		t.Errorf("пакет снят: %v", err)
+	}
+	if j := a.fircRunner.Journal(); j.Phase != fircmigrate.PhaseVerify || j.Stamp != "s" {
+		t.Errorf("журнал: %+v", j)
+	}
+}
+
+// N4-5: цикл переезда уже вышел (пакет был в ready), потом снова legacy —
+// «Повторить» запускает цикл заново, а не молчит до рестарта панели.
+func TestWireFircMigration_RetryRestartsFinishedLoop(t *testing.T) {
+	a := wiredFircApp(t, fircpkg.StateLegacy)
+	steps := &fakeMigrationSteps{fetchErr: errors.New("нет сети")}
+	wireTestMigration(t, a, steps, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	a.setFircMigrationContext(ctx)
+
+	mux := http.NewServeMux()
+	a.fircPkgHandler.RegisterRoutes(mux, func(h http.HandlerFunc) http.HandlerFunc { return h })
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/firc/migration", strings.NewReader(`{"action":"retry"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry: %d %s", rec.Code, rec.Body.String())
+	}
+	testutil.WaitFor(t, func() bool { return len(steps.snapshot()) >= 1 }, "попытка после «Повторить»")
+}
+
+// N5-1, вариант A: legacy по одним файлам (в том числе устаревший
+// awgm-ext.json рядом с файлами mt-c, R3-4) сам не переезжает — ни на старте,
+// ни по «Повторить»; только по «Перенести настройки», и тогда доходит до done.
+func TestMigrationStart_FilesOnlyLegacyWaitsForUser(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"awgm-ext.json": "{}",
+		"tunnels.yaml":  "tunnels: []\n",
+		"groups.yaml":   "configVersion: 0.7.0\ngroups: []\n",
+	} {
+		p := filepath.Join(root, "opt/etc/firc", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &app{settingsStore: storage.NewSettingsStore(t.TempDir()), eventBus: events.NewBus()}
+	d := fircpkg.NewInitDaemon(root, nil, func() string { return fircpkg.FlagPath })
+	a.wireFircPkg(fircpkg.NewDetector(root), d, nil, filepath.Join(root, "firc.conf"), filepath.Join(root, "firc.sock"))
+	steps := &fakeMigrationSteps{}
+	wireTestMigration(t, a, steps, nil)
+	if info, err := a.fircDetector.Detect(); err != nil || info.State != fircpkg.StateLegacy || !info.NoRuntime {
+		t.Fatalf("Detect = %+v, %v; want legacy без рантайма", info, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.runFircMigration(ctx) // стартовый цикл: ждёт кнопки — сразу выход
+	if c := steps.snapshot(); len(c) != 0 {
+		t.Fatalf("переезд пошёл сам: %v", c)
+	}
+
+	mux := http.NewServeMux()
+	a.fircPkgHandler.RegisterRoutes(mux, func(h http.HandlerFunc) http.HandlerFunc { return h })
+	post := func(action string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/firc/migration", strings.NewReader(`{"action":"`+action+`"}`)))
+		return rec
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/firc/status", nil))
+	var env struct {
+		Data api.FircStatus `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if m := env.Data.Migration; m == nil || !m.AwaitingStart {
+		t.Fatalf("migration %+v: нет awaitingStart", m)
+	}
+	if rec := post("retry"); rec.Code != http.StatusConflict {
+		t.Fatalf("retry до кнопки: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := post("start"); rec.Code != http.StatusOK {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body.String())
+	}
+	testutil.WaitFor(t, func() bool { return a.fircRunner.Journal().Phase == fircmigrate.PhaseDone }, "переезд по кнопке доведён")
 }
 
 func TestMigrationChange_PublishesFirc(t *testing.T) {

@@ -574,6 +574,8 @@ const api_ExternalTunnelsResponse: v.GenericSchema = v.looseObject({
 
 const api_FircMigrationStatus: v.GenericSchema = v.looseObject({
 	attempts: v.optional(v.nullable(v.number())),
+	awaitingStart: v.optional(v.nullable(v.boolean())),
+	copies: v.optional(v.nullable(v.array(v.string()))),
 	copiesDir: v.optional(v.nullable(v.string())),
 	copyDeleted: v.optional(v.nullable(v.boolean())),
 	copyPath: v.optional(v.nullable(v.string())),
@@ -591,6 +593,7 @@ const api_FircStatus: v.GenericSchema = v.looseObject({
 	conflict: v.optional(v.nullable(v.boolean())),
 	migration: v.optional(v.nullable(v.lazy(() => api_FircMigrationStatus))),
 	minVersion: v.optional(v.nullable(v.string())),
+	noRuntime: v.optional(v.nullable(v.boolean())),
 	op: v.optional(v.nullable(v.lazy(() => fircpkg_OpStatus))),
 	reason: v.optional(v.nullable(v.string())),
 	running: v.optional(v.nullable(v.boolean())),

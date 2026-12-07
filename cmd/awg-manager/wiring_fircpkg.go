@@ -64,7 +64,13 @@ func (a *app) setupFirc() {
 	daemon := fircpkg.NewInitDaemon("", fircExecRunner, fircFlagPath(det))
 	o := fircpkg.NewOpkg("", fircOpkgBin, fircExecRunner)
 	a.wireFircPkg(det, daemon, o, fircConfPath, fircpkg.SocketPath)
-	a.fircSweep = func(ctx context.Context) error { return fircmigrate.SweepLegacy(ctx, fircExecRunner, "") }
+	a.fircSweep = func(ctx context.Context) error {
+		return fircmigrate.SweepLegacy(ctx, fircExecRunner, "", func(msg string) {
+			if a.bootLog != nil {
+				a.bootLog.Warn("firc", "sweep", msg)
+			}
+		})
+	}
 	a.wireFircMigration(fircmigrate.JournalPath, fircmigrate.LiveDir,
 		func(stamp string) string { return fircmigrate.CopyConfigDir("", stamp) },
 		fircmigrate.NewOSSteps(fircmigrate.OSConfig{
@@ -90,12 +96,16 @@ func (a *app) setupFirc() {
 // демона и opkg (тесты подставляют свои).
 func (a *app) wireFircPkg(det *fircpkg.Detector, daemon fircpkg.Daemon, o fircpkg.Opkg, confPath, socket string) {
 	a.fircDetector = det
-	a.fircDaemon = daemon
 	a.fircEngine = fircpkg.NewEngine(det, daemon, a.buildProductionEngineSwitchHooks())
 	a.fircManager = fircpkg.NewManager(a.fircEngine, det, daemon, o, confPath, a.markFircWebUIOff, func() {
 		a.eventBus.PublishInvalidated(events.ResourceFirc, "package-operation-finished")
 	})
 	a.fircManager.SetOnProgress(func() { a.eventBus.PublishInvalidated(events.ResourceFirc, "op") })
+	a.fircManager.SetWarn(func(action, msg string) {
+		if a.bootLog != nil {
+			a.bootLog.Warn(action, "firc", msg)
+		}
+	})
 	a.fircClient = fircpkg.NewClient(socket)
 	a.fircReader = &fircReadyReader{det: det, c: a.fircClient}
 	a.fircPkgHandler = api.NewFircPkgHandler(det, a.fircEngine, a.fircManager, daemon, confPath, socket)
@@ -273,11 +283,10 @@ func (a *app) wireFircMigration(journal, liveDir string, copyDir func(string) st
 		},
 		TryLock: a.fircEngine.TryLock,
 	})
+	a.fircDetector.SetMigrated(a.fircRunner.Migrated)
+	a.fircManager.SetMigrationHooks(a.fircRunner.Unfinished, a.fircRunner.Reset)
 	a.fircMigration = fircmigrate.NewAuto(a.fircRunner, a.fircLegacy, time.After, a.onFircMigrationChange)
-	a.fircPkgHandler.SetMigration(struct {
-		*fircmigrate.Runner
-		*fircmigrate.Auto
-	}{a.fircRunner, a.fircMigration})
+	a.fircPkgHandler.SetMigration(fircMigrationAPI{a.fircRunner, a.fircMigration, a.kickFircMigration})
 }
 
 // fircLegacy — стоит прежний рантайм; ошибка — состояние не прочитано (Loop
@@ -287,7 +296,41 @@ func (a *app) fircLegacy() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return info.State == fircpkg.StateLegacy, nil
+	// Legacy по одним файлам до «Перенести настройки» — «переезжать нечего».
+	return info.State == fircpkg.StateLegacy && !a.fircMigration.AwaitsUser(info.NoRuntime), nil
+}
+
+// setFircMigrationContext — жизнь демона панели для перезапуска цикла переезда.
+func (a *app) setFircMigrationContext(ctx context.Context) { a.fircMigCtx.Store(&ctx) }
+
+// kickFircMigration — «Повторить». Цикл уже вышел (пакет был в ready, после
+// снятия снова legacy) — запускается заново, а не будит пустоту. TryKick и
+// выход цикла атомарны: пинок у выхода не теряется.
+func (a *app) kickFircMigration() {
+	if a.fircMigration.TryKick() {
+		return
+	}
+	// Пинок в буфер: его подберёт стартовый или новый цикл, в том числе в
+	// ручном ожидании verify.
+	a.fircMigration.Kick()
+	if ctx := a.fircMigCtx.Load(); ctx != nil {
+		go a.runFircMigration(*ctx)
+	}
+}
+
+// fircMigrationAPI — переезд для API: «Повторить» через kickFircMigration.
+type fircMigrationAPI struct {
+	*fircmigrate.Runner
+	*fircmigrate.Auto
+	kick func()
+}
+
+func (m fircMigrationAPI) Kick() { m.kick() }
+
+// Start — «Перенести настройки».
+func (m fircMigrationAPI) Start() {
+	m.Auto.MarkUserStarted()
+	m.kick()
 }
 
 // runFircMigration — переезд после сверки на старте и после миграций: KeenDNS
@@ -304,6 +347,9 @@ func (a *app) runFircMigration(ctx context.Context) {
 			return
 		}
 	}
+	// ctx — только перед стартовым Loop: до него «Повторить» лишь копит пинок
+	// (сверка и уборка ещё держат лок ядра), а не запускает второй цикл.
+	a.setFircMigrationContext(ctx)
 	before := a.fircRunner.Journal().Phase
 	a.fircMigration.Loop(ctx)
 	if ctx.Err() == nil && before != fircmigrate.PhaseDone && a.fircRunner.Journal().Phase == fircmigrate.PhaseDone {
@@ -468,12 +514,12 @@ func (a *app) collectFircServers() fircServerSet {
 // vlessRouterToDirect — VLESS-сервер с выходом «через роутер» переводится на
 // прямой: пакет firc трафик сервера не направляет (решение владельца 02.12).
 // В памяти сервис уже читает router как direct (и так же его видит координатор),
-// поэтому достаточно записать конфиг на диск через UpdateConfig.
+// поэтому достаточно записать direct в файл.
 func (a *app) vlessRouterToDirect(context.Context) error {
 	if a.vlessServerService == nil || !a.vlessServerService.LoadedRouterMode() {
 		return nil
 	}
-	if err := a.vlessServerService.UpdateConfig(a.vlessServerService.GetConfig()); err != nil {
+	if err := a.vlessServerService.DropLoadedRouterMode(); err != nil {
 		return err
 	}
 	a.eventBus.PublishInvalidated(events.ResourceServersIngress, "vless-config-updated")

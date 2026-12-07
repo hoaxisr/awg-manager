@@ -110,9 +110,11 @@ describe('карточка переезда на пакет firc', () => {
 	});
 
 	it('отчёт: «Удалить копию» спрашивает подтверждение, «Понятно» закрывает', async () => {
-		const onaction = show(mig({ phase: 'done', stamp: 's', copyPath: '/opt/etc/awg-manager/firc-migration/s' }));
+		const onaction = show(mig({ phase: 'done', stamp: 's', copyPath: '/opt/etc/awg-manager/firc-migration/s', copies: ['s'] }));
 		expect(screen.getByText(m.firc_mig_done_title())).toBeInTheDocument();
-		expect(screen.getByText(m.firc_mig_copy_at({ path: '/opt/etc/awg-manager/firc-migration/s' }))).toBeInTheDocument();
+		// N4-6: копия журнала — одной строкой списка, без повтора в copyLine.
+		expect(screen.queryByText(m.firc_mig_copy_at({ path: '/opt/etc/awg-manager/firc-migration/s' }))).not.toBeInTheDocument();
+		expect(screen.getAllByText(/firc-migration\/s$/)).toHaveLength(1);
 		expect(screen.queryByRole('button', { name: m.firc_mig_retry() })).not.toBeInTheDocument();
 
 		await fireEvent.click(screen.getByRole('button', { name: m.firc_mig_delete_copy() }));
@@ -120,16 +122,59 @@ describe('карточка переезда на пакет firc', () => {
 		expect(screen.getByText(m.firc_mig_delete_copy_confirm())).toBeInTheDocument();
 		const confirm = screen.getAllByRole('button', { name: m.firc_mig_delete_copy() }).at(-1)!;
 		await fireEvent.click(confirm);
-		expect(onaction).toHaveBeenCalledWith('delete-copy');
+		expect(onaction).toHaveBeenCalledWith('delete-copy', 's');
 
 		await fireEvent.click(screen.getByRole('button', { name: m.firc_mig_dismiss() }));
 		expect(onaction).toHaveBeenCalledWith('dismiss');
+	});
+
+	// R3-3: все копии каталога, у каждой своя кнопка; копию, нужную
+	// незаконченному переезду, удалить нельзя.
+	it('все копии каталога, кроме нужной переезду, удаляются по одной', async () => {
+		const onaction = show(mig({ phase: 'install', error: 'сбой', stamp: 'new', copies: ['old', 'new'] }));
+		expect(screen.getByText('/opt/etc/awg-manager/firc-migration/old')).toBeInTheDocument();
+		expect(screen.getByText('/opt/etc/awg-manager/firc-migration/new')).toBeInTheDocument();
+		const del = screen.getAllByRole('button', { name: m.firc_mig_delete_copy() });
+		expect(del).toHaveLength(1);
+		await fireEvent.click(del[0]);
+		await fireEvent.click(screen.getAllByRole('button', { name: m.firc_mig_delete_copy() }).at(-1)!);
+		expect(onaction).toHaveBeenCalledWith('delete-copy', 'old');
 	});
 
 	it('после удаления копии кнопки удаления нет', () => {
 		show(mig({ phase: 'done', stamp: 's', copyPath: '/x', copyDeleted: true }));
 		expect(screen.queryByRole('button', { name: m.firc_mig_delete_copy() })).not.toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_copy_deleted())).toBeInTheDocument();
+	});
+
+	it('список копий не прочитан — путь копии журнала строкой', () => {
+		show(mig({ phase: 'done', stamp: 's', copyPath: '/opt/etc/awg-manager/firc-migration/s' }));
+		expect(screen.getByText(m.firc_mig_copy_at({ path: '/opt/etc/awg-manager/firc-migration/s' }))).toBeInTheDocument();
+	});
+
+	// N5-1, вариант A: legacy по одним файлам ждёт кнопки — «Перенести
+	// настройки» вместо «Повторить», текст объясняет, что будет.
+	it('ждёт «Перенести настройки»: кнопка и объяснение, без «Повторить»', async () => {
+		const onaction = show(mig({ phase: 'plan', awaitingStart: true }));
+		expect(screen.getByText(m.firc_mig_await_start())).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: m.firc_mig_retry() })).not.toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_mig_start() }));
+		expect(onaction).toHaveBeenCalledWith('start');
+	});
+
+	// Н6-1: ошибка плана в ожидании кнопки — причина и отсылка к «Перенести
+	// настройки», без «Повторить».
+	it('ожидание кнопки с ошибкой плана: текст про «Перенести настройки»', () => {
+		show(mig({ phase: 'plan', awaitingStart: true, error: 'awgm-ext.json: битый' }));
+		expect(screen.getByText(m.firc_mig_reason({ error: 'awgm-ext.json: битый' }))).toBeInTheDocument();
+		expect(screen.getByText(m.firc_mig_needs_start())).toBeInTheDocument();
+		expect(screen.queryByText(m.firc_mig_needs_retry())).not.toBeInTheDocument();
+	});
+
+	it('переезд идёт сам — кнопки «Перенести настройки» нет', () => {
+		show(mig({ phase: 'fetch', error: 'нет сети' }));
+		expect(screen.queryByRole('button', { name: m.firc_mig_start() })).not.toBeInTheDocument();
+		expect(screen.getByRole('button', { name: m.firc_mig_retry() })).toBeInTheDocument();
 	});
 
 	it('до копии — каталог копий из статуса', () => {

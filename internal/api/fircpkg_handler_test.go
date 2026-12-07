@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -89,6 +90,10 @@ func (o *pkgOpkg) Upgrade(context.Context, string) error {
 func (o *pkgOpkg) Remove(context.Context, string) error {
 	o.calls.Add(1)
 	return errors.New("opkg touched")
+}
+func (o *pkgOpkg) Available(context.Context, string) (string, error) {
+	o.calls.Add(1)
+	return "", errors.New("opkg touched")
 }
 func (o *pkgOpkg) Download(context.Context, string, string) (string, string, error) {
 	o.calls.Add(1)
@@ -331,6 +336,28 @@ func TestStatus_ShapePerState(t *testing.T) {
 	}
 }
 
+// R3-1/R3-2: legacy по файлам — статус несёт noRuntime, «Запустить» отказывает
+// понятным текстом, sing-box не тронут.
+func TestControl_NoLegacyRuntime(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateAbsent, "")
+	ext := filepath.Join(f.root, "opt/etc/firc/awgm-ext.json")
+	if err := os.MkdirAll(filepath.Dir(ext), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ext, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.write("opt/etc/firc/groups.yaml", "configVersion: 0.7.0\ngroups: []\n")
+	st, raw := decodePkgStatus(t, f.serve(http.MethodGet, "/api/firc/status", ""))
+	if st.State != "legacy" || raw["noRuntime"] != true {
+		t.Fatalf("status %v", raw)
+	}
+	expectRefusal(t, f.serve(http.MethodPost, "/api/firc/control", `{"action":"start"}`), "FIRC_NO_RUNTIME", fircpkg.ErrNoLegacyRuntime.Error())
+	if len(f.stopped) != 0 {
+		t.Errorf("sing-box тронут: %v", f.stopped)
+	}
+}
+
 func TestControl_StartRefusedWhileSingboxBusy(t *testing.T) {
 	f := newPkgFixture(t, fircpkg.StateReady, "")
 	f.set("sing-box", true, false)
@@ -549,6 +576,21 @@ func TestV1Proxy_ClosedUnlessReady(t *testing.T) {
 	}
 }
 
+// M-8: на verify пакет уже ready, но переезд сверяет число групп и туннелей —
+// мутация из другой вкладки дала бы ложный сбой. Прокси закрыт до конца переезда.
+func TestV1Proxy_ClosedWhileMigrationUnfinished(t *testing.T) {
+	var hits atomic.Int32
+	d := startFakeFircd(t, func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) })
+	f := newPkgFixture(t, fircpkg.StateReady, d.sock)
+	f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseVerify, Stamp: "20261202T200000Z"})
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		expectRefusal(t, f.serve(method, "/api/firc/v1/groups", ""), "FIRC_BUSY", "")
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("daemon reached %d times", hits.Load())
+	}
+}
+
 func TestV1Proxy_PassesBodyAndStatusUntouched(t *testing.T) {
 	var got struct {
 		method, path, query, body, header string
@@ -578,9 +620,9 @@ func TestV1Proxy_PassesBodyAndStatusUntouched(t *testing.T) {
 }
 
 func TestV1Proxy_StripsPanelCookie(t *testing.T) {
-	var cookie, other string
+	var cookie, authz, other string
 	d := startFakeFircd(t, func(w http.ResponseWriter, r *http.Request) {
-		cookie, other = r.Header.Get("Cookie"), r.Header.Get("X-Test")
+		cookie, authz, other = r.Header.Get("Cookie"), r.Header.Get("Authorization"), r.Header.Get("X-Test")
 		w.Header().Set("Set-Cookie", "fircsid=1; Path=/")
 		w.Header().Set("X-Daemon", "yes")
 		w.WriteHeader(http.StatusOK)
@@ -588,12 +630,13 @@ func TestV1Proxy_StripsPanelCookie(t *testing.T) {
 	f := newPkgFixture(t, fircpkg.StateReady, d.sock)
 	req := httptest.NewRequest(http.MethodGet, "/api/firc/v1/groups", nil)
 	req.Header.Set("Cookie", "session=panel-secret")
+	req.Header.Set("Authorization", "Bearer panel-api-key")
 	req.Header.Set("X-Test", "abc")
 	rec := httptest.NewRecorder()
 	f.h.handleV1Proxy(rec, req)
 
-	if cookie != "" || other != "abc" {
-		t.Fatalf("daemon got Cookie=%q X-Test=%q", cookie, other)
+	if cookie != "" || authz != "" || other != "abc" {
+		t.Fatalf("daemon got Cookie=%q Authorization=%q X-Test=%q", cookie, authz, other)
 	}
 	if rec.Header().Get("Set-Cookie") != "" || rec.Header().Get("X-Daemon") != "yes" {
 		t.Fatalf("panel answered headers %v", rec.Header())
@@ -731,11 +774,14 @@ func TestWebUI_PutSurvivesDroppedRequest(t *testing.T) {
 	}
 }
 
-// migSteps — шаги переезда: обработчику нужен только DropCopy.
+// migSteps — шаги переезда: обработчику нужны только DropCopy и Copies.
 type migSteps struct {
 	fircmigrate.Steps
 	dropped []string
+	copies  []string
 }
+
+func (s *migSteps) Copies() ([]string, error) { return s.copies, nil }
 
 func (s *migSteps) DropCopy(stamp string) error {
 	s.dropped = append(s.dropped, stamp)
@@ -751,13 +797,18 @@ type migFake struct {
 	planCalls atomic.Int32
 	kicks     atomic.Int32
 	running   atomic.Bool
+	started   atomic.Bool
 }
 
 func (m *migFake) PlanCached() (fircmigrate.Report, error) {
 	m.planCalls.Add(1)
 	return m.plan, nil
 }
-func (m *migFake) Kick()         { m.kicks.Add(1) }
+func (m *migFake) Kick()  { m.kicks.Add(1) }
+func (m *migFake) Start() { m.started.Store(true); m.kicks.Add(1) }
+func (m *migFake) AwaitsUser(noRuntime bool) bool {
+	return noRuntime && !m.started.Load() && m.Journal().Phase == ""
+}
 func (m *migFake) Running() bool { return m.running.Load() }
 
 // withMigration подключает переезд с журналом j (nil — журнала нет); Runner
@@ -843,6 +894,23 @@ func TestStatus_MigrationPlanShownBeforeCutover(t *testing.T) {
 	})
 }
 
+// I-2: переезд ждал репозитория, а firc поставили руками (или восстановили
+// бэкап): фаза до cutover вне legacy — не переезд, вкладка не заперта.
+func TestStatus_PreCutoverJournalOutsideLegacyHidden(t *testing.T) {
+	for _, phase := range []fircmigrate.Phase{fircmigrate.PhasePlan, fircmigrate.PhaseFetch, fircmigrate.PhaseCopy} {
+		for _, state := range []fircpkg.State{fircpkg.StateReady, fircpkg.StateAbsent, fircpkg.StateUnsupported} {
+			t.Run(string(phase)+"/"+string(state), func(t *testing.T) {
+				f := newPkgFixture(t, state, "")
+				f.withMigration(&fircmigrate.Journal{Phase: phase, Error: "нет сети", Attempts: 3})
+				_, raw := decodePkgStatus(t, f.serve(http.MethodGet, "/api/firc/status", ""))
+				if _, ok := raw["migration"]; ok {
+					t.Fatalf("migration in %v", raw)
+				}
+			})
+		}
+	}
+}
+
 func TestStatus_ShowsUnfinishedMigrationAfterRestart(t *testing.T) {
 	// После cutover прежнего пакета нет, нового ещё нет: состояние absent.
 	f := newPkgFixture(t, fircpkg.StateAbsent, "")
@@ -924,12 +992,17 @@ func TestMigration_RetryRefusedWhenNothingToDo(t *testing.T) {
 	}
 }
 
+const (
+	migStamp    = "20261202T101500Z"
+	migOldStamp = "20261101T000000Z"
+)
+
 func TestMigration_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 	t.Run("before done", func(t *testing.T) {
 		f := newPkgFixture(t, fircpkg.StateAbsent, "")
-		m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseInstall, Stamp: "s1"})
-		for _, a := range []string{"dismiss", "delete-copy"} {
-			expectRefusal(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"`+a+`"}`), "FIRC_MIGRATION_NOT_DONE", "")
+		m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseInstall, Stamp: migStamp})
+		for _, body := range []string{`{"action":"dismiss"}`, `{"action":"delete-copy","name":"` + migStamp + `"}`} {
+			expectRefusal(t, f.serve(http.MethodPost, "/api/firc/migration", body), "FIRC_MIGRATION_NOT_DONE", "")
 		}
 		if len(m.steps.dropped) != 0 || m.Journal().Dismissed {
 			t.Fatalf("dropped %v journal %+v", m.steps.dropped, m.Journal())
@@ -937,10 +1010,10 @@ func TestMigration_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 	})
 	t.Run("after done", func(t *testing.T) {
 		f := newPkgFixture(t, fircpkg.StateReady, "")
-		m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseDone, Stamp: "s1", Report: &fircmigrate.Report{}})
+		m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseDone, Stamp: migStamp, Report: &fircmigrate.Report{}})
 
-		mig := decodeMigration(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"delete-copy"}`))
-		if len(m.steps.dropped) != 1 || m.steps.dropped[0] != "s1" || mig == nil || !mig.CopyDeleted {
+		mig := decodeMigration(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"delete-copy","name":"`+migStamp+`"}`))
+		if len(m.steps.dropped) != 1 || m.steps.dropped[0] != migStamp || mig == nil || !mig.CopyDeleted {
 			t.Fatalf("dropped %v migration %+v", m.steps.dropped, mig)
 		}
 		mig = decodeMigration(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"dismiss"}`))
@@ -952,6 +1025,41 @@ func TestMigration_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 			t.Fatalf("invalidations %v", evs)
 		}
 	})
+}
+
+// R3-3: вкладка видит все копии; удалить можно любую, кроме нужной
+// незаконченному переезду; имя — только штамп.
+func TestMigration_CopiesListAndDeleteByName(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateLegacy, "")
+	m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseInstall, Stamp: migStamp})
+	m.steps.copies = []string{migOldStamp, migStamp}
+
+	mig := decodeMigration(t, f.serve(http.MethodGet, "/api/firc/status", ""))
+	if mig == nil || !slices.Equal(mig.Copies, m.steps.copies) {
+		t.Fatalf("migration %+v", mig)
+	}
+	for _, bad := range []string{"", "..", "../settings.json", "a/b"} {
+		rec := f.serve(http.MethodPost, "/api/firc/migration", `{"action":"delete-copy","name":"`+bad+`"}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("name %q: status %d", bad, rec.Code)
+		}
+	}
+	decodeMigration(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"delete-copy","name":"`+migOldStamp+`"}`))
+	if !slices.Equal(m.steps.dropped, []string{migOldStamp}) {
+		t.Fatalf("dropped %v", m.steps.dropped)
+	}
+}
+
+// Н6-2: «Перенести настройки» во время попытки — 409, пинок не копится
+// (иначе после сбоя повтор пошёл бы сразу, мимо лестницы).
+func TestMigration_StartRefusedWhileRunning(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateLegacy, "")
+	m := f.withMigration(nil)
+	m.running.Store(true)
+	expectRefusal(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"start"}`), "FIRC_BUSY", "")
+	if m.kicks.Load() != 0 || m.started.Load() {
+		t.Fatalf("kicks %d started %v", m.kicks.Load(), m.started.Load())
+	}
 }
 
 func TestMigration_NoRunAction(t *testing.T) {

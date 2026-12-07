@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
 // Контракт Runner/Auto (спека п. 7.1) на поддельном Steps. Реализация — Task 12:
@@ -209,6 +212,8 @@ func (s *fakeSteps) DropCopy(stamp string) error {
 	s.dropped = append(s.dropped, stamp)
 	return nil
 }
+
+func (s *fakeSteps) Copies() ([]string, error) { return nil, nil }
 
 func (s *fakeSteps) DropPackage(pkgPath string) {
 	s.mu.Lock()
@@ -750,6 +755,43 @@ func TestRun_InstallUsesJournalPkgPath(t *testing.T) {
 	})
 }
 
+// I-6: на install скачанный файл пропал или битый — пакет качается заново,
+// новый путь пишется в журнал и ставится он же.
+func TestRun_InstallRefetchesUnreadablePackage(t *testing.T) {
+	h := newHarness(t)
+	h.seedAt(PhaseInstall)
+	const fresh = "/opt/var/cache/awg-manager/firc-pkg/firc_0.7.1_mipsel-3.4.ipk"
+	h.steps.pkgPath, h.steps.version = fresh, "0.7.1"
+	h.steps.installErrs = []error{fmt.Errorf("x: %w", errPackageUnreadable)}
+	if err := h.runner().Attempt(context.Background()); err != nil {
+		t.Fatalf("Attempt: %v", err)
+	}
+	wantCalls(t, h.steps.stepsOnly(), "Install", "Fetch", "Install", "Enable", "Verify")
+	if !slices.Equal(h.steps.installArgs, []string{testPkgPath, fresh}) {
+		t.Errorf("Install(%v)", h.steps.installArgs)
+	}
+	if j, _ := h.fileJournal(); j.Phase != PhaseDone || j.PkgPath != fresh || j.Version != "0.7.1" {
+		t.Errorf("журнал %+v", j)
+	}
+	if !slices.Equal(h.steps.droppedPkgs, []string{fresh}) {
+		t.Errorf("DropPackage(%v), want [%s]", h.steps.droppedPkgs, fresh)
+	}
+
+	t.Run("OldVersionInRepo", func(t *testing.T) {
+		h := newHarness(t)
+		h.seedAt(PhaseInstall)
+		h.steps.installErrs = []error{errPackageUnreadable}
+		h.supported = false
+		if err := h.runner().Attempt(context.Background()); err == nil {
+			t.Fatal("старая версия в репозитории поставлена")
+		}
+		wantCalls(t, h.steps.stepsOnly(), "Install", "Fetch", "DisableAndRelease")
+		if j, _ := h.fileJournal(); j.Phase != PhaseInstall || j.Error == "" {
+			t.Errorf("журнал %+v", j)
+		}
+	})
+}
+
 func TestRun_CopyGetsManifest(t *testing.T) {
 	h := newHarness(t)
 	h.steps.version, h.steps.pkgPath = "0.7.1", "/opt/var/cache/awg-manager/firc_0.7.1.ipk"
@@ -884,10 +926,33 @@ func TestRun_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 	t.Run("NoJournal", func(t *testing.T) {
 		h := newHarness(t)
 		r := h.runner()
-		if r.Dismiss() == nil || r.DeleteCopy() == nil {
-			t.Error("Dismiss/DeleteCopy без журнала без ошибки")
+		if r.Dismiss() == nil {
+			t.Error("Dismiss без журнала без ошибки")
 		}
 		wantNotCalled(t, h.steps, "DropCopy")
+	})
+
+	// R3-3: копию прежней попытки, на которую журнал не ссылается, удалить
+	// можно в любой фазе; имя проверяется до шагов.
+	t.Run("OtherCopy", func(t *testing.T) {
+		h := newHarness(t)
+		h.seedAt(PhaseInstall)
+		r := h.runner()
+		const old = "20261101T000000Z"
+		if err := r.DeleteCopy(old); err != nil {
+			t.Fatalf("DeleteCopy: %v", err)
+		}
+		for _, bad := range []string{"", "..", "../x", "a/b"} {
+			if err := r.DeleteCopy(bad); !errors.Is(err, ErrBadCopyName) {
+				t.Errorf("DeleteCopy(%q) = %v, want ErrBadCopyName", bad, err)
+			}
+		}
+		if !slices.Equal(h.steps.dropped, []string{old}) {
+			t.Errorf("DropCopy = %v", h.steps.dropped)
+		}
+		if j, _ := h.fileJournal(); j.CopyDeleted {
+			t.Error("CopyDeleted у копии журнала после удаления чужой")
+		}
 	})
 
 	t.Run("Unfinished", func(t *testing.T) {
@@ -897,8 +962,8 @@ func TestRun_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 		if r.Dismiss() == nil {
 			t.Error("Dismiss до done без ошибки")
 		}
-		if r.DeleteCopy() == nil {
-			t.Error("DeleteCopy до done без ошибки: копия нужна для повтора")
+		if err := r.DeleteCopy(testStamp); !errors.Is(err, ErrCopyNeeded) {
+			t.Errorf("DeleteCopy до done = %v, want ErrCopyNeeded: копия нужна для повтора", err)
 		}
 		wantNotCalled(t, h.steps, "DropCopy")
 		if j, _ := h.fileJournal(); j.Dismissed || j.CopyDeleted || j.Phase != PhaseInstall {
@@ -913,7 +978,7 @@ func TestRun_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 			t.Fatalf("Attempt: %v", err)
 		}
 		stamp := r.Journal().Stamp
-		if err := r.DeleteCopy(); err != nil {
+		if err := r.DeleteCopy(stamp); err != nil {
 			t.Fatalf("DeleteCopy: %v", err)
 		}
 		if !slices.Equal(h.steps.dropped, []string{stamp}) {
@@ -929,6 +994,72 @@ func TestRun_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 			t.Error("Dismissed=false после Dismiss")
 		}
 	})
+}
+
+// R3-4: снятие пакета панелью сбрасывает журнал, но не факт законченного
+// переезда; копии остаются (п. 7.3). Факт переживает и новый переезд, и сброс
+// незапущенного журнала.
+func TestRun_ResetKeepsMigratedFact(t *testing.T) {
+	h := newHarness(t)
+	r := h.runner()
+	if r.Migrated() {
+		t.Fatal("Migrated до переезда")
+	}
+	if err := r.Attempt(context.Background()); err != nil {
+		t.Fatalf("Attempt: %v", err)
+	}
+	if !r.Migrated() {
+		t.Fatal("Migrated=false после done")
+	}
+	if err := r.Reset(); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	j, _ := h.fileJournal()
+	if j.Phase != "" || j.Stamp != "" || j.Report != nil || !j.Migrated {
+		t.Errorf("журнал после Reset: %+v", j)
+	}
+	wantNotCalled(t, h.steps, "DropCopy")
+	if !h.runner().Migrated() {
+		t.Error("факт не пережил перезапуск")
+	}
+
+	h = newHarness(t)
+	h.seed(Journal{Phase: PhaseFetch, Migrated: true})
+	r = h.runner()
+	r.forgetUnstarted()
+	if !r.Migrated() || !h.runner().Migrated() {
+		t.Error("forgetUnstarted потерял факт")
+	}
+}
+
+// N4-2: журнал за точкой невозврата Reset не стирает.
+func TestRun_ResetRefusedWhileUnfinished(t *testing.T) {
+	h := newHarness(t)
+	h.seedAt(PhaseVerify)
+	r := h.runner()
+	if err := r.Reset(); err == nil {
+		t.Fatal("Reset незаконченного переезда без ошибки")
+	}
+	if j, _ := h.fileJournal(); j.Phase != PhaseVerify || j.Stamp != testStamp {
+		t.Errorf("журнал на диске: %+v", j)
+	}
+	if j := r.Journal(); j.Phase != PhaseVerify {
+		t.Errorf("журнал в памяти: %+v", j)
+	}
+}
+
+// N4-3: запись не удалась — память совпадает с диском (журнал прежний).
+func TestRun_ResetWriteFailureKeepsMemory(t *testing.T) {
+	h := newHarness(t)
+	h.seed(Journal{Phase: PhaseDone, Stamp: testStamp, Report: &Report{}})
+	r := h.runner()
+	r.writeJournal = func(string, []byte, os.FileMode) error { return errBoom }
+	if err := r.Reset(); !errors.Is(err, errBoom) {
+		t.Fatalf("Reset = %v, want errBoom", err)
+	}
+	if j := r.Journal(); j.Phase != PhaseDone || j.Stamp != testStamp {
+		t.Errorf("журнал в памяти сброшен без записи: %+v", j)
+	}
 }
 
 func TestBackoff_Ladder(t *testing.T) {
@@ -1170,6 +1301,65 @@ func TestAuto_NotStartedWhenNotLegacy(t *testing.T) {
 	}
 }
 
+// I-2: журнал с фазой до cutover, а прежнего рантайма уже нет (firc поставлен
+// руками, восстановлен бэкап): переезжать нечего — журнал сбрасывается, иначе
+// он вечно держал бы вкладку в «переезде».
+func TestAuto_PreCutoverJournalDroppedWhenNotLegacy(t *testing.T) {
+	for _, phase := range []Phase{PhasePlan, PhaseFetch, PhaseCopy} {
+		t.Run(string(phase), func(t *testing.T) {
+			h := newHarness(t)
+			h.seed(Journal{Phase: phase, Error: "нет сети", Attempts: 4})
+			rig := newAuto(h, false)
+			rig.start(t)
+			select {
+			case <-rig.exited:
+			case <-time.After(waitLimit):
+				t.Fatal("Loop не вышел: переезжать нечего")
+			}
+			if j, ok := h.fileJournal(); ok {
+				t.Fatalf("журнал остался: %+v", j)
+			}
+			if j := rig.r.Journal(); j.Phase != "" {
+				t.Fatalf("журнал в памяти: %+v", j)
+			}
+			if c := h.steps.snapshot(); len(c) != 0 {
+				t.Errorf("вызваны %v", c)
+			}
+		})
+	}
+	// N-3: копия прерванной попытки уходит вместе с журналом, который её помнил.
+	t.Run("CopyDropped", func(t *testing.T) {
+		h := newHarness(t)
+		h.seed(Journal{Phase: PhaseCopy, Stamp: testStamp, Attempts: 1})
+		rig := newAuto(h, false)
+		rig.start(t)
+		select {
+		case <-rig.exited:
+		case <-time.After(waitLimit):
+			t.Fatal("Loop не вышел")
+		}
+		if !slices.Equal(h.steps.dropped, []string{testStamp}) {
+			t.Errorf("удалены %v, want %s", h.steps.dropped, testStamp)
+		}
+		if _, ok := h.fileJournal(); ok {
+			t.Error("журнал остался")
+		}
+	})
+}
+
+// П. 7.3 (R2-2): копия законченного переезда сама не удаляется — даже когда
+// поверх начинается новый; удаляет её только пользователь.
+func TestRun_FreshAfterDoneKeepsPreviousCopy(t *testing.T) {
+	h := newHarness(t)
+	h.seed(Journal{Phase: PhaseDone, Stamp: "20200101T000000Z"})
+	if err := h.runner().Attempt(context.Background()); err != nil {
+		t.Fatalf("Attempt: %v", err)
+	}
+	if slices.Contains(h.steps.dropped, "20200101T000000Z") {
+		t.Errorf("удалены %v: копия законченного переезда", h.steps.dropped)
+	}
+}
+
 func TestAuto_FetchFailureWaitsAndRetries(t *testing.T) {
 	h := newHarness(t)
 	h.steps.fetchErrs = []error{errBoom, errBoom}
@@ -1194,6 +1384,40 @@ func TestAuto_FetchFailureWaitsAndRetries(t *testing.T) {
 	if c := h.steps.count("Fetch"); c != 3 {
 		t.Errorf("Fetch вызван %d раз, want 3", c)
 	}
+}
+
+// M-4: неудачная попытка fetch в установившемся режиме — одна запись журнала
+// (причина и время следующей попытки вместе), а не три.
+func TestAuto_FetchFailureWritesJournalOnce(t *testing.T) {
+	h := newHarness(t)
+	h.steps.fetchErrs = []error{errBoom, errBoom, errBoom}
+	rig := newAuto(h, true)
+	var mu sync.Mutex
+	writes := 0
+	rig.r.writeJournal = func(path string, data []byte, perm os.FileMode) error {
+		mu.Lock()
+		writes++
+		mu.Unlock()
+		return storage.AtomicWritePerm(path, data, perm)
+	}
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return writes
+	}
+	rig.start(t)
+	w := rig.clock.next(t) // первая неудача: фаза сменилась
+	first := count()
+	w.fire <- time.Now()
+	w = rig.clock.next(t)
+	if got := count() - first; got != 1 {
+		t.Fatalf("записей журнала за повторную неудачу fetch: %d, want 1", got)
+	}
+	j, _ := h.fileJournal()
+	if j.Error == "" || j.NextAttempt.IsZero() || j.Attempts != 2 {
+		t.Fatalf("журнал без причины или времени попытки: %+v", j)
+	}
+	w.fire <- time.Now()
 }
 
 func TestAuto_NothingTouchedBeforeFetchSucceeds(t *testing.T) {
@@ -1304,6 +1528,25 @@ func TestAuto_RunningDuringAttempt(t *testing.T) {
 	}
 }
 
+// N4-4: во время попытки отказ только для её копии; чужие удаляются.
+func TestRun_DeleteCopyDuringAttempt(t *testing.T) {
+	h := newHarness(t)
+	gate := make(chan struct{})
+	h.steps.installGate = gate
+	rig := newAuto(h, true)
+	rig.start(t)
+	rig.waitCall(t, "Install")
+	const old = "20261101T000000Z"
+	if err := rig.r.DeleteCopy(old); err != nil {
+		t.Errorf("DeleteCopy(чужой) во время попытки: %v", err)
+	}
+	if err := rig.r.DeleteCopy(rig.r.Journal().Stamp); !errors.Is(err, ErrCopyNeeded) {
+		t.Errorf("DeleteCopy(копии попытки) = %v, want ErrCopyNeeded", err)
+	}
+	close(gate)
+	rig.untilDone(t)
+}
+
 func TestAuto_PlanParseFailureWaitsForKick(t *testing.T) {
 	h := newHarness(t)
 	h.readErr = errors.New("groups.yaml: yaml: line 3: mapping values are not allowed")
@@ -1318,6 +1561,60 @@ func TestAuto_PlanParseFailureWaitsForKick(t *testing.T) {
 	rig.a.Kick()
 	rig.waitCall(t, "Fetch")
 	rig.untilDone(t)
+}
+
+// N4-5: вышедший цикл запускается снова — снова legacy после снятия пакета.
+func TestAuto_LoopRestartsAfterExit(t *testing.T) {
+	h := newHarness(t)
+	rig := newAuto(h, false)
+	rig.a.Loop(context.Background()) // не legacy — сразу выход
+	if rig.a.TryKick() {
+		t.Fatal("TryKick после выхода цикла принят: пинок некому")
+	}
+	rig.mu.Lock()
+	rig.legacy = true
+	rig.mu.Unlock()
+	rig.start(t)
+	rig.untilDone(t)
+	if c := h.steps.count("Fetch"); c != 1 {
+		t.Errorf("Fetch вызван %d раз, want 1", c)
+	}
+}
+
+// «Повторить», пришедший, когда цикл уже решил выйти, но ещё не вышел, не
+// теряется: TryKick его принимает, и цикл делает ещё один проход.
+func TestAuto_KickAtExitNotLost(t *testing.T) {
+	h := newHarness(t)
+	r := h.runner()
+	var a *Auto
+	calls, accepted := 0, false
+	a = NewAuto(r, func() (bool, error) {
+		calls++
+		if calls == 1 {
+			accepted = a.TryKick() // пинок между решением о выходе и выходом
+		}
+		return false, nil
+	}, newFakeAfter().after, nil)
+	a.Loop(context.Background())
+	if !accepted {
+		t.Fatal("TryKick во время цикла не принят")
+	}
+	if calls != 2 {
+		t.Errorf("проверок состояния %d, want 2 — пинок у выхода потерян", calls)
+	}
+}
+
+// Н6-4: нажатие «Перенести настройки» действует, пока есть что переносить:
+// цикл увидел «переезжать нечего» — нажатие сброшено, вернувшиеся файлы снова
+// ждут кнопки.
+func TestAuto_UserStartClearedWhenNothingToMigrate(t *testing.T) {
+	h := newHarness(t)
+	rig := newAuto(h, false)
+	rig.a.MarkUserStarted()
+	rig.a.Loop(context.Background()) // не legacy — выход
+	if !rig.a.AwaitsUser(true) {
+		t.Error("нажатие пережило «переезжать нечего»: вернувшиеся файлы не ждут кнопки")
+	}
 }
 
 func TestAuto_SecondLoopIsNoop(t *testing.T) {

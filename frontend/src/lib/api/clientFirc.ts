@@ -95,10 +95,11 @@ export class FircClient extends WarpScoutClient {
 		});
 	}
 
-	async fircMigrationAction(action: FircMigrationAction): Promise<FircStatus> {
+	/** name — штамп копии для delete-copy. */
+	async fircMigrationAction(action: FircMigrationAction, name?: string): Promise<FircStatus> {
 		return this.request<FircStatus>('/firc/migration', {
 			method: 'POST',
-			body: JSON.stringify({ action }),
+			body: JSON.stringify({ action, name }),
 		});
 	}
 

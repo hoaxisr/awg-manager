@@ -1730,6 +1730,14 @@ definitions:
     properties:
       attempts:
         type: integer
+      awaitingStart:
+        description: 'AwaitingStart — legacy по одним файлам: переезд ждёт «Перенести
+          настройки».'
+        type: boolean
+      copies:
+        items:
+          type: string
+        type: array
       copiesDir:
         description: куда ляжет копия до copy
         type: string
@@ -1764,6 +1772,9 @@ definitions:
         $ref: '#/definitions/api.FircMigrationStatus'
       minVersion:
         type: string
+      noRuntime:
+        description: 'legacy по файлам: запускать нечего'
+        type: boolean
       op:
         $ref: '#/definitions/fircpkg.OpStatus'
       reason:
@@ -8091,7 +8102,10 @@ definitions:
   api.fircPkgMigrationRequest:
     properties:
       action:
-        description: retry | dismiss | delete-copy
+        description: start | retry | dismiss | delete-copy
+        type: string
+      name:
+        description: 'delete-copy: штамп копии из migration.copies'
         type: string
     type: object
   api.fircPkgWebUIRequest:
@@ -11298,10 +11312,12 @@ paths:
     post:
       consumes:
       - application/json
-      description: 'Actions: retry (wake the migration task now), dismiss (close the
-        report), delete-copy (remove the pre-migration copy). The migration itself
-        starts only by the panel. dismiss and delete-copy are allowed only after the
-        migration is done.'
+      description: 'Actions: start (the user''s "migrate settings": a legacy state
+        found by old-runtime files only migrates only after it), retry (wake the migration
+        task now), dismiss (close the report, only after the migration is done), delete-copy
+        (remove the copy named by name, one of migration.copies; the copy an unfinished
+        migration needs is refused). With an old runtime present the migration starts
+        by the panel itself.'
       parameters:
       - description: Action
         in: body
@@ -11414,8 +11430,9 @@ paths:
     delete:
       description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
         its unix socket: method, query, body, headers, status and streamed body unchanged,
-        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
-        only when the package state is ready.'
+        except the panel Cookie and Authorization (not sent) and the daemon Set-Cookie
+        (dropped). Open only when the package state is ready and no migration is unfinished
+        (409 FIRC_BUSY otherwise).'
       parameters:
       - description: Daemon API path after /api/v1/
         in: path
@@ -11447,8 +11464,9 @@ paths:
     get:
       description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
         its unix socket: method, query, body, headers, status and streamed body unchanged,
-        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
-        only when the package state is ready.'
+        except the panel Cookie and Authorization (not sent) and the daemon Set-Cookie
+        (dropped). Open only when the package state is ready and no migration is unfinished
+        (409 FIRC_BUSY otherwise).'
       parameters:
       - description: Daemon API path after /api/v1/
         in: path
@@ -11480,8 +11498,9 @@ paths:
     patch:
       description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
         its unix socket: method, query, body, headers, status and streamed body unchanged,
-        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
-        only when the package state is ready.'
+        except the panel Cookie and Authorization (not sent) and the daemon Set-Cookie
+        (dropped). Open only when the package state is ready and no migration is unfinished
+        (409 FIRC_BUSY otherwise).'
       parameters:
       - description: Daemon API path after /api/v1/
         in: path
@@ -11513,8 +11532,9 @@ paths:
     post:
       description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
         its unix socket: method, query, body, headers, status and streamed body unchanged,
-        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
-        only when the package state is ready.'
+        except the panel Cookie and Authorization (not sent) and the daemon Set-Cookie
+        (dropped). Open only when the package state is ready and no migration is unfinished
+        (409 FIRC_BUSY otherwise).'
       parameters:
       - description: Daemon API path after /api/v1/
         in: path
@@ -11546,8 +11566,9 @@ paths:
     put:
       description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
         its unix socket: method, query, body, headers, status and streamed body unchanged,
-        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
-        only when the package state is ready.'
+        except the panel Cookie and Authorization (not sent) and the daemon Set-Cookie
+        (dropped). Open only when the package state is ready and no migration is unfinished
+        (409 FIRC_BUSY otherwise).'
       parameters:
       - description: Daemon API path after /api/v1/
         in: path

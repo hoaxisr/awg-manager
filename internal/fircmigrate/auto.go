@@ -3,6 +3,7 @@ package fircmigrate
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -22,9 +23,13 @@ type Auto struct {
 	isLegacy func() (bool, error)
 	after    func(time.Duration) <-chan time.Time
 
-	kick    chan struct{}
+	kick chan struct{}
+	// mu — выход цикла и TryKick атомарны друг относительно друга.
+	mu      sync.Mutex
 	looping atomic.Bool
-	running atomic.Bool
+	// userStarted — нажата «Перенести настройки» (legacy по одним файлам).
+	userStarted atomic.Bool
+	running     atomic.Bool
 }
 
 // NewAuto: isLegacy — стоит прежний рантайм; ошибка — состояние не прочитано.
@@ -35,7 +40,8 @@ func NewAuto(r *Runner, isLegacy func() (bool, error), after func(time.Duration)
 	return &Auto{r: r, isLegacy: isLegacy, after: after, kick: make(chan struct{}, 1)}
 }
 
-// Loop запускается один раз на процесс; второй вызов сразу возвращается.
+// Loop — один цикл одновременно: вызов при идущем сразу возвращается; после
+// выхода цикл можно запустить снова («Повторить» после снятия пакета).
 // Переезд идёт, пока состояние legacy или журнал незакончен; выход — после
 // done или по отмене ctx.
 func (a *Auto) Loop(ctx context.Context) {
@@ -45,6 +51,33 @@ func (a *Auto) Loop(ctx context.Context) {
 	// Сбой verify до перезапуска панели сам не повторяется.
 	j := a.r.Journal()
 	manual := j.Phase == PhaseVerify && j.Error != ""
+	for {
+		a.pass(ctx, manual)
+		if a.leave(ctx) {
+			return
+		}
+		manual = false // пинок у выхода — это «Повторить»
+	}
+}
+
+// leave — выход цикла, атомарный с TryKick: пинок, принятый до выхода, даёт
+// ещё один проход, а после выхода TryKick отвечает false.
+func (a *Auto) leave(ctx context.Context) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ctx.Err() == nil {
+		select {
+		case <-a.kick:
+			return false
+		default:
+		}
+	}
+	a.looping.Store(false)
+	return true
+}
+
+// pass — проход цикла до выхода: done, «переезжать нечего» или отмена ctx.
+func (a *Auto) pass(ctx context.Context, manual bool) {
 	detectFails := 0
 	for {
 		if manual {
@@ -65,6 +98,10 @@ func (a *Auto) Loop(ctx context.Context) {
 				continue
 			}
 			if !legacy {
+				// Переносить нечего — нажатие «Перенести настройки» тоже снято:
+				// вернувшиеся файлы снова ждут кнопки (Н6-4).
+				a.userStarted.Store(false)
+				a.r.forgetUnstarted()
 				return
 			}
 		}
@@ -78,9 +115,8 @@ func (a *Auto) Loop(ctx context.Context) {
 			a.drainKick() // нажатое во время попытки не повторяет этот сбой
 			continue
 		}
-		d := Backoff(a.r.Journal().Attempts)
-		_ = a.r.update(func(j *Journal) { j.NextAttempt = time.Now().Add(d) })
-		if !a.wait(ctx, d) {
+		// Время следующей попытки записал fail той же записью, что и причину.
+		if !a.wait(ctx, Backoff(a.r.Journal().Attempts)) {
 			return
 		}
 	}
@@ -127,6 +163,28 @@ func (a *Auto) Kick() {
 	case a.kick <- struct{}{}:
 	default:
 	}
+}
+
+// MarkUserStarted — «Перенести настройки»: переезд legacy по одним файлам
+// разрешён (п. 6.1, вариант A).
+func (a *Auto) MarkUserStarted() { a.userStarted.Store(true) }
+
+// AwaitsUser — legacy по одним файлам (noRuntime) переезжает только по кнопке:
+// её не нажимали и журнал попыток пуст. Записанная фаза — нажатие из прошлого
+// запуска панели, переезд продолжается сам.
+func (a *Auto) AwaitsUser(noRuntime bool) bool {
+	return noRuntime && !a.userStarted.Load() && a.r.Journal().Phase == ""
+}
+
+// TryKick — «Повторить»: false — цикла нет, будить некого (запустить заново).
+func (a *Auto) TryKick() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.looping.Load() {
+		return false
+	}
+	a.Kick()
+	return true
 }
 
 // Running — идёт попытка сейчас.

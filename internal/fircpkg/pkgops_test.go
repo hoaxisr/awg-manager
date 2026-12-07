@@ -30,6 +30,7 @@ type opsHost struct {
 	installVersion     string
 	updateErr          error
 	installErr         error
+	removeErr          error
 	updateGate         chan struct{}
 	onStart, onStop    func()
 
@@ -151,8 +152,15 @@ func (h *opsHost) Upgrade(_ context.Context, name string) error {
 
 func (h *opsHost) Remove(_ context.Context, name string) error {
 	h.calls = append(h.calls, "remove:"+name)
+	if h.removeErr != nil {
+		return h.removeErr
+	}
 	h.running = false
 	return os.Remove(filepath.Join(h.root, opkgInfoDir, "firc.control"))
+}
+
+func (h *opsHost) Available(context.Context, string) (string, error) {
+	return "", errors.New("not used")
 }
 
 func (h *opsHost) Download(context.Context, string, string) (string, string, error) {
@@ -330,6 +338,170 @@ func TestUpgrade_SyncsFlagToEngineStateFirst(t *testing.T) {
 	}
 }
 
+// unsupportedRunning — firc старой версии (1.0 при минимальной 2.0) работает
+// мимо панели при выбранном sing-box; хуки движка пишут в h.
+func unsupportedRunning(t *testing.T, singboxBusy bool) (*opsHost, *[]string) {
+	t.Helper()
+	setMinVersion(t, "2.0")
+	h := newOpsHost(t, StateReady)
+	h.running, h.autostart, h.installVersion = true, true, "2.0"
+	var hooks []string
+	h.engine.h.SingboxBusy = func(context.Context) bool { return singboxBusy }
+	h.engine.h.CommitSettings = func(_ context.Context, e string) error {
+		hooks = append(hooks, "commit:"+e)
+		h.engineName = e
+		return nil
+	}
+	h.engine.h.ParkForStartup = func(context.Context) error { hooks = append(hooks, "park"); return nil }
+	return h, &hooks
+}
+
+// I-5: «Обновить» в unsupported у работавшего чужого firc — после обновления та
+// же развилка, что на старте (п. 6.5), а не молча выключенный демон.
+func TestUpgrade_UnsupportedRunningAcceptedWhenSingboxFree(t *testing.T) {
+	h, hooks := unsupportedRunning(t, false)
+	m := h.manager()
+	if err := m.StartUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if st := m.Status(); st.Error != "" {
+		t.Fatalf("status = %+v", st)
+	}
+	if !h.running || !h.autostart || h.engineName != "firc" || h.engine.Conflict() {
+		t.Fatalf("running=%v autostart=%v engine=%s conflict=%v calls=%v", h.running, h.autostart, h.engineName, h.engine.Conflict(), h.calls)
+	}
+	if !slices.Equal(*hooks, []string{"commit:firc", "park"}) {
+		t.Fatalf("hooks = %v", *hooks)
+	}
+}
+
+func TestUpgrade_UnsupportedRunningConflictWhenSingboxBusy(t *testing.T) {
+	h, hooks := unsupportedRunning(t, true)
+	m := h.manager()
+	if err := m.StartUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if st := m.Status(); st.Error != "" {
+		t.Fatalf("status = %+v", st)
+	}
+	if !h.running || h.engineName != "sing-box" || !h.engine.Conflict() || len(*hooks) != 0 {
+		t.Fatalf("running=%v engine=%s conflict=%v hooks=%v", h.running, h.engineName, h.engine.Conflict(), *hooks)
+	}
+}
+
+func TestUpgrade_UnsupportedStoppedStaysDown(t *testing.T) {
+	h, hooks := unsupportedRunning(t, false)
+	h.running, h.autostart = false, false
+	m := h.manager()
+	if err := m.StartUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if h.running || h.engineName != "sing-box" || len(*hooks) != 0 {
+		t.Fatalf("running=%v engine=%s hooks=%v", h.running, h.engineName, *hooks)
+	}
+}
+
+// В репозитории не новее: opkg upgrade ничего не сделал — работавший демон не
+// останавливается и метка не ставится.
+func TestUpgrade_NothingNewerLeavesDaemonAlone(t *testing.T) {
+	h, _ := unsupportedRunning(t, false)
+	h.engineName = "firc"
+	h.installVersion = "1.0"
+	m := h.manager()
+	if err := m.StartUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if st := m.Status(); !strings.Contains(st.Error, "1.0") {
+		t.Fatalf("status = %+v", st)
+	}
+	if slices.Contains(h.calls, "stop") || !h.autostart {
+		t.Fatalf("calls = %v autostart=%v", h.calls, h.autostart)
+	}
+}
+
+// N-4: новее, но всё ещё ниже минимальной; демон работал мимо AWGM Route —
+// остаётся работать, как до нажатия, а «ниже минимальной» видно в статусе.
+func TestUpgrade_StillUnsupportedRunningKeepsRunning(t *testing.T) {
+	h, hooks := unsupportedRunning(t, false)
+	h.installVersion = "1.5"
+	m := h.manager()
+	if err := m.StartUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if st := m.Status(); !strings.Contains(st.Error, "1.5") {
+		t.Fatalf("status = %+v", st)
+	}
+	if !h.running || !h.autostart || h.engineName != "sing-box" || len(*hooks) != 0 {
+		t.Fatalf("running=%v autostart=%v engine=%s hooks=%v calls=%v", h.running, h.autostart, h.engineName, *hooks, h.calls)
+	}
+}
+
+// I-1, раунд 3: «Установить» поверх файлов прежнего рантайма недоступна —
+// состояние legacy, их переводит переезд.
+func TestInstall_RefusedOverLegacyFiles(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	writeFile(t, h.root, "/opt/etc/firc/awgm-ext.json", "{}")
+	writeFile(t, h.root, "/opt/etc/firc/groups.yaml", legacyGroupsYAML)
+	err := h.manager().StartInstall()
+	var nr ErrNotReady
+	if !errors.As(err, &nr) || nr.Info.State != StateLegacy {
+		t.Fatalf("StartInstall = %v, want ErrNotReady legacy", err)
+	}
+	if len(h.calls) != 0 {
+		t.Errorf("calls = %v", h.calls)
+	}
+}
+
+// N-8, R3-6: нечитаемый tunnels.yaml без пакета держит только «Установить»;
+// текст говорит, какой файл и что с ним сделать. opkg не зовётся.
+func TestInstall_UnreadableTunnelsYAML(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	writeFile(t, h.root, "/opt/etc/firc/tunnels.yaml", "tunnels: [\n")
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	st := m.Status().Error
+	for _, want := range []string{filepath.Join(h.root, "/opt/etc/firc/tunnels.yaml"), "исправьте", "удалите"} {
+		if !strings.Contains(st, want) {
+			t.Errorf("error = %q, нет %q", st, want)
+		}
+	}
+	if slices.ContainsFunc(h.calls, func(c string) bool { return strings.HasPrefix(c, "install:") }) {
+		t.Errorf("calls = %v", h.calls)
+	}
+}
+
+// «Установить» никогда не ставит пакет поверх файлов, которые mt-c отвергнет:
+// и после законченного переезда (признаки по файлам детектор уже не видит),
+// например при восстановленном из бэкапа tunnels.yaml с configVersion.
+func TestInstall_RefusedOverOldFormatAfterMigration(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	h.engine.det.SetMigrated(func() bool { return true })
+	path := filepath.Join(h.root, "/opt/etc/firc/tunnels.yaml")
+	writeFile(t, h.root, "/opt/etc/firc/tunnels.yaml", "configVersion: 1\ntunnels: []\n")
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	st := m.Status().Error
+	for _, want := range []string{path, "удалите", "копии переезда"} {
+		if !strings.Contains(st, want) {
+			t.Errorf("error = %q, нет %q", st, want)
+		}
+	}
+	if slices.ContainsFunc(h.calls, func(c string) bool { return strings.HasPrefix(c, "install:") }) {
+		t.Errorf("calls = %v", h.calls)
+	}
+}
+
 func TestUninstall_RefusedWhileEnabled(t *testing.T) {
 	h := newOpsHost(t, StateReady)
 	h.engineName = "firc"
@@ -377,6 +549,64 @@ func TestUninstall_KeepsConfigs(t *testing.T) {
 	}
 	if st := m.Status(); st.Error != "" || st.Progress != 1 {
 		t.Fatalf("status = %+v", st)
+	}
+}
+
+// R3-4: снятие пакета панелью сбрасывает переезд; не снялся — не сбрасывает.
+func TestUninstall_ResetsMigration(t *testing.T) {
+	for _, removed := range []bool{true, false} {
+		h := newOpsHost(t, StateReady)
+		if !removed {
+			h.removeErr = errors.New("opkg remove: сбой")
+		}
+		m := h.manager()
+		resets := 0
+		m.SetMigrationHooks(func() bool { return false }, func() error { resets++; return nil })
+		if err := m.StartUninstall(); err != nil {
+			t.Fatal(err)
+		}
+		h.wait(t)
+		if want := map[bool]int{true: 1, false: 0}[removed]; resets != want {
+			t.Errorf("removed=%v: resets = %d, want %d", removed, resets, want)
+		}
+	}
+}
+
+// N4-2: переезд за точкой невозврата не закончен — пакет не снимается, opkg
+// и сброс журнала не зовутся.
+func TestUninstall_RefusedWhileMigrationUnfinished(t *testing.T) {
+	h := newOpsHost(t, StateReady)
+	m := h.manager()
+	resets := 0
+	m.SetMigrationHooks(func() bool { return true }, func() error { resets++; return nil })
+	if err := m.StartUninstall(); !errors.Is(err, ErrMigrationUnfinished) {
+		t.Fatalf("err = %v, want ErrMigrationUnfinished", err)
+	}
+	if len(h.calls) != 0 || resets != 0 || m.Status().Busy {
+		t.Fatalf("calls = %v resets = %d status = %+v", h.calls, resets, m.Status())
+	}
+}
+
+// Провал и отказ операции пакета — в журнал приложения, не только в
+// status.op.error (приёмка #1381, наблюдение 2).
+func TestOps_FailureAndRefusalLogged(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	h.installErr = errors.New("opkg install firc: сбой")
+	m := h.manager()
+	var logged []string
+	m.SetWarn(func(action, msg string) { logged = append(logged, action+": "+msg) })
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if len(logged) != 1 || !strings.HasPrefix(logged[0], "install: ") || !strings.Contains(logged[0], "opkg install firc: сбой") {
+		t.Fatalf("журнал после провала: %q", logged)
+	}
+	if err := m.StartUninstall(); err == nil {
+		t.Fatal("снятие в absent без отказа")
+	}
+	if len(logged) != 2 || !strings.HasPrefix(logged[1], "uninstall: отказ: ") {
+		t.Errorf("журнал после отказа: %q", logged)
 	}
 }
 
@@ -494,6 +724,30 @@ func ipkBytes(t *testing.T, control string) []byte {
 		return buf.Bytes()
 	}
 	return tgz("./control.tar.gz", tgz("./control", []byte(control)))
+}
+
+// Available — версия самой новой записи фида с Filename; запись установленного
+// пакета (без Filename) не в счёт.
+func TestOpkgAvailable(t *testing.T) {
+	info := "Package: firc\nVersion: 0.8.6\nStatus: install user installed\n\n" +
+		"Package: firc\nVersion: 0.8.7-1\nFilename: firc_0.8.7-1_mipsel-3.4.ipk\n\n" +
+		"Package: firc\nVersion: 0.8.5\nFilename: firc_0.8.5_mipsel-3.4.ipk\n"
+	var args []string
+	run := func(_ context.Context, name string, a ...string) ([]byte, error) {
+		args = append([]string{name}, a...)
+		return []byte(info), nil
+	}
+	v, err := NewOpkg("", "/opt/bin/opkg", run).Available(context.Background(), "firc")
+	if err != nil || v != "0.8.7-1" {
+		t.Fatalf("Available = %q, %v", v, err)
+	}
+	if !slices.Equal(args, []string{"/opt/bin/opkg", "info", "firc"}) {
+		t.Fatalf("args = %v", args)
+	}
+	run = func(context.Context, string, ...string) ([]byte, error) { return []byte(""), nil }
+	if _, err := NewOpkg("", "/opt/bin/opkg", run).Available(context.Background(), "firc"); err == nil {
+		t.Fatal("no record: want error")
+	}
 }
 
 // Пакет без Version в control — ошибка, файл удаляется.

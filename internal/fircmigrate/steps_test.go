@@ -1,6 +1,9 @@
 package fircmigrate
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,6 +45,8 @@ type fakeOpkg struct {
 	installed   []string
 	removed     []string
 	downloadDir string
+	available   string
+	ipk         []byte // содержимое скачанного пакета; nil — мусор "ipk"
 	onRemove    func(name string)
 }
 
@@ -64,6 +69,15 @@ func (o *fakeOpkg) Remove(_ context.Context, name string) error {
 	return o.removeErr
 }
 
+// Available — версия в фидах; "" — opkg info не сработал, Fetch качает вслепую.
+func (o *fakeOpkg) Available(_ context.Context, name string) (string, error) {
+	o.log.add("opkg info " + name)
+	if o.available == "" {
+		return "", errors.New("opkg info: сбой")
+	}
+	return o.available, nil
+}
+
 func (o *fakeOpkg) Download(_ context.Context, name, dir string) (string, string, error) {
 	o.log.add("opkg download " + name)
 	o.downloadDir = dir
@@ -74,7 +88,11 @@ func (o *fakeOpkg) Download(_ context.Context, name, dir string) (string, string
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", err
 	}
-	return p, "0.7.0", os.WriteFile(p, []byte("ipk"), 0o644)
+	body := o.ipk
+	if body == nil {
+		body = []byte("ipk")
+	}
+	return p, "0.7.0", os.WriteFile(p, body, 0o644)
 }
 
 type fakeDaemon struct {
@@ -194,9 +212,31 @@ func TestFetch_ReturnsVersionAndKeepsFileInCache(t *testing.T) {
 	if rig.exists(PkgCacheDir + "/firc_0.6.9_mipsel-3.4.ipk") {
 		t.Error("файл прежней попытки остался в кэше")
 	}
-	if ev := rig.log.events(); !slices.Equal(ev, []string{"opkg update", "opkg download firc"}) {
+	if ev := rig.log.events(); !slices.Equal(ev, []string{"opkg update", "opkg info firc", "opkg download firc"}) {
 		t.Errorf("события %v", ev)
 	}
+}
+
+// M-4: в репозитории версия ниже минимальной — пакет не качается: иначе .ipk
+// ложился бы на флеш на каждой ступени лестницы. Отказ по версии — за Runner.
+func TestFetch_OldVersionInRepoNotDownloaded(t *testing.T) {
+	rig := newOSRig(t)
+	rig.opkg.available = "0.0.1"
+	version, pkgPath, err := rig.steps().Fetch(context.Background())
+	if err != nil || version != "0.0.1" || pkgPath != "" {
+		t.Fatalf("Fetch = %q, %q, %v", version, pkgPath, err)
+	}
+	if ev := rig.log.events(); !slices.Equal(ev, []string{"opkg update", "opkg info firc"}) {
+		t.Errorf("события %v", ev)
+	}
+
+	t.Run("SupportedIsDownloaded", func(t *testing.T) {
+		rig := newOSRig(t)
+		rig.opkg.available = fircpkg.MinVersion
+		if _, pkgPath, err := rig.steps().Fetch(context.Background()); err != nil || pkgPath == "" {
+			t.Fatalf("Fetch = %q, %v", pkgPath, err)
+		}
+	})
 }
 
 func TestFetch_UpdateFailureIsNotFatalButNamedOnDownloadFailure(t *testing.T) {
@@ -209,6 +249,30 @@ func TestFetch_UpdateFailureIsNotFatalButNamedOnDownloadFailure(t *testing.T) {
 	_, _, err := rig.steps().Fetch(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "no wan") || !strings.Contains(err.Error(), "404") {
 		t.Errorf("err = %v, want обе причины", err)
+	}
+}
+
+// Сырой вывод opkg (~1 КБ по всем фидам) во вкладку не идёт: в ошибке —
+// первые строки причин download и update не длиннее 200 символов, целиком —
+// в журнал приложения.
+func TestFetch_FailureReasonIsShortFullOutputLogged(t *testing.T) {
+	rig := newOSRig(t)
+	feeds := strings.Repeat(" * opkg_download: Failed to download http://repo/feed/Packages.gz, wget returned 4.\n", 12)
+	rig.opkg.downloadErr = errors.New("opkg download firc: exit status 255: Collected errors:\n" + feeds)
+	rig.opkg.updateErr = errors.New("opkg update: exit status 1: Collected errors:\n" + feeds)
+	_, _, err := rig.steps().Fetch(context.Background())
+	if err == nil {
+		t.Fatal("want error")
+	}
+	msg := err.Error()
+	if n := len([]rune(msg)); n > 200 || strings.Contains(msg, "\n") {
+		t.Errorf("причина %d символов, многострочная: %q", n, msg)
+	}
+	if !strings.Contains(msg, "opkg download firc: exit status 255") || !strings.Contains(msg, "opkg update") {
+		t.Errorf("причина без первых строк: %q", msg)
+	}
+	if len(rig.warns) != 1 || !strings.Contains(rig.warns[0], feeds) {
+		t.Errorf("полный вывод не в журнале: %q", rig.warns)
 	}
 }
 
@@ -498,9 +562,118 @@ func TestCutover_VlessToDirectFailureOnlyWarns(t *testing.T) {
 	}
 }
 
+// I-3: отказ ip6tables (роутер без IPv6) — предупреждение, cutover идёт дальше.
+func TestCutover_Ip6tablesFailureOnlyWarns(t *testing.T) {
+	rig := newOSRig(t)
+	seedCutover(rig)
+	rig.write("/opt/sbin/ip6tables", "")
+	rig.cfg.Run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if strings.HasSuffix(name, "ip6tables") {
+			return []byte("ip6tables v1.4.21: can't initialize ip6tables table `filter': Permission denied (you must be root)"), errors.New("exit status 3")
+		}
+		return nil, nil
+	}
+	if err := rig.steps().Cutover(context.Background(), testStamp, cutoverConverted()); err != nil {
+		t.Fatalf("отказ ip6tables валит cutover: %v", err)
+	}
+	if len(rig.warns) == 0 || !strings.Contains(rig.warns[0], "ip6tables") {
+		t.Errorf("warns = %v", rig.warns)
+	}
+
+	// N-5: ядро без IPv6 — не отказ: ни сбоя, ни предупреждения.
+	t.Run("NoIPv6", func(t *testing.T) {
+		rig := newOSRig(t)
+		seedCutover(rig)
+		rig.write("/opt/sbin/ip6tables", "")
+		rig.cfg.Run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if strings.HasSuffix(name, "ip6tables") {
+				return []byte("ip6tables v1.4.21: can't initialize ip6tables table `filter': Address family not supported by protocol"), errors.New("exit status 3")
+			}
+			return nil, nil
+		}
+		if err := rig.steps().Cutover(context.Background(), testStamp, cutoverConverted()); err != nil {
+			t.Fatalf("Cutover: %v", err)
+		}
+		if len(rig.warns) != 0 {
+			t.Errorf("warns = %v", rig.warns)
+		}
+	})
+}
+
+// ipkBytes — пакет opkg: tar.gz с control.tar.gz, в нём ./control.
+func ipkBytes(t *testing.T, version string) []byte {
+	t.Helper()
+	tgz := func(name string, body []byte) []byte {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	return tgz("./control.tar.gz", tgz("./control", []byte("Package: firc\nVersion: "+version+"\n")))
+}
+
+// Раунд 3 (I-1): пакета firc нет, файлы прежнего рантайма лежат (его сняла
+// прежняя панель) — состояние legacy, и их доводит обычный переезд: данные
+// awgm-ext.json перенесены, веб-интерфейс выключен. Шаги прежнего рантайма
+// без него ничего не делают: opkg remove не зовётся, стоп демона без скрипта —
+// пустой (TestInitDaemon_Stop «no script, nothing running»).
+func TestMigration_LeftoverFilesWithoutRuntime(t *testing.T) {
+	rig := newOSRig(t)
+	for _, f := range legacyConfigFiles {
+		rig.write(LiveDir+"/"+f, readFile(t, "testdata/legacy/"+f))
+	}
+	if info, err := fircpkg.NewDetector(rig.root).Detect(); err != nil || info.State != fircpkg.StateLegacy {
+		t.Fatalf("Detect = %+v, %v; want legacy", info, err)
+	}
+	conv, _ := mustConvert(t, readLegacyDir(t, "testdata/legacy"))
+	rig.cfg.API = fakeAPI{groups: conv.GroupCount, tunnels: conv.TunnelCount}
+	rig.opkg.ipk = ipkBytes(t, "0.7.0")
+	r := NewRunner(Deps{
+		JournalPath: rig.path("/opt/etc/awg-manager/firc-migration.json"),
+		Read: func(dir string) (Legacy, error) {
+			l, err := ReadLegacy(dir)
+			l.ServerIface = goldenServers
+			return l, err
+		},
+		LiveDir:    rig.path(LiveDir),
+		CopyDir:    func(s string) string { return CopyConfigDir(rig.root, s) },
+		Steps:      NewOSSteps(rig.cfg),
+		WasEnabled: func() bool { return true },
+		Supported:  func(string) (string, bool) { return "", true },
+		TryLock:    func() (func(), bool) { return func() {}, true },
+	})
+	if err := r.Attempt(context.Background()); err != nil {
+		t.Fatalf("Attempt: %v", err)
+	}
+	if j := r.Journal(); j.Phase != PhaseDone {
+		t.Fatalf("журнал %+v", j)
+	}
+	for _, name := range []string{"groups.yaml", "tunnels.yaml", "firc.conf"} {
+		got, want := []byte(rig.read(LiveDir+"/"+name)), []byte(readFile(t, "testdata/want/"+name))
+		if g, w := normYAML(t, name, got), normYAML(t, name, want); g != w {
+			t.Errorf("%s:\n--- got\n%s\n--- want\n%s", name, g, w)
+		}
+	}
+	if len(rig.opkg.removed) != 0 {
+		t.Errorf("opkg remove без прежнего пакета: %v", rig.opkg.removed)
+	}
+}
+
 func TestInstall_FromFetchedFileNoNetwork(t *testing.T) {
 	rig := newOSRig(t)
-	rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", "ipk")
+	rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", string(ipkBytes(t, "0.7.0")))
 	pkg := rig.path(PkgCacheDir + "/firc_0.7.0_mipsel-3.4.ipk")
 	if err := rig.steps().Install(context.Background(), pkg); err != nil {
 		t.Fatalf("Install: %v", err)
@@ -509,15 +682,53 @@ func TestInstall_FromFetchedFileNoNetwork(t *testing.T) {
 		t.Errorf("события %v, want только opkg install файла", ev)
 	}
 
-	t.Run("MissingFile", func(t *testing.T) {
+	// I-6: файла нет или он пустой/битый после обрыва питания — Runner
+	// перекачает; opkg install такого файла не зовётся.
+	for name, body := range map[string]*string{"MissingFile": nil, "EmptyFile": new(string), "Garbage": ptr("ipk")} {
+		t.Run(name, func(t *testing.T) {
+			rig := newOSRig(t)
+			pkg := rig.path(PkgCacheDir + "/firc_0.7.0_mipsel-3.4.ipk")
+			if body != nil {
+				rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", *body)
+			}
+			if err := rig.steps().Install(context.Background(), pkg); !errors.Is(err, errPackageUnreadable) {
+				t.Fatalf("Install = %v, want errPackageUnreadable", err)
+			}
+			if len(rig.opkg.installed) != 0 {
+				t.Errorf("opkg install %v негодного файла", rig.opkg.installed)
+			}
+		})
+	}
+
+	// I-6: firc уже стоит поддерживаемой версии (поставлен руками, пока
+	// переезд стоял на install) — шаг пройден, даже без своего файла.
+	t.Run("AlreadyInstalled", func(t *testing.T) {
 		rig := newOSRig(t)
-		if err := rig.steps().Install(context.Background(), rig.path(PkgCacheDir+"/gone.ipk")); err == nil {
-			t.Fatal("Install без файла без ошибки")
+		rig.write(opkgInfoDir+"/firc.control", "Package: firc\nVersion: "+fircpkg.MinVersion+"\n")
+		if err := rig.steps().Install(context.Background(), rig.path(PkgCacheDir+"/gone.ipk")); err != nil {
+			t.Fatalf("Install: %v", err)
 		}
 		if len(rig.opkg.installed) != 0 {
-			t.Errorf("opkg install %v без файла", rig.opkg.installed)
+			t.Errorf("opkg install %v поверх стоящего пакета", rig.opkg.installed)
 		}
 	})
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// I-6: скачанный файл и каталог синкаются до записи пути в журнал — иначе
+// обрыв питания оставит под этим именем пустой файл (класс F375).
+func TestFetch_SyncsPackageAndDir(t *testing.T) {
+	rig := newOSRig(t)
+	var synced []string
+	s := osSteps{c: rig.cfg, write: storage.AtomicWritePerm, fsync: func(p string) error { synced = append(synced, p); return nil }}
+	_, pkgPath, err := s.Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if want := []string{pkgPath, rig.path(PkgCacheDir)}; !slices.Equal(synced, want) {
+		t.Fatalf("fsync %v, want %v", synced, want)
+	}
 }
 
 func TestEnable_SingboxBusyStaysOff(t *testing.T) {
@@ -602,6 +813,27 @@ func TestDropCopy_OnlyInsideMigrationDir(t *testing.T) {
 	}
 	if err := rig.steps().DropCopy(testStamp); err != nil {
 		t.Errorf("повтор DropCopy: %v", err)
+	}
+}
+
+// R3-3: в списке — все готовые копии по порядку штампов; недописанные и
+// посторонние записи — нет.
+func TestCopies_ListsAllFinished(t *testing.T) {
+	rig := newOSRig(t)
+	if got, err := rig.steps().Copies(); err != nil || len(got) != 0 {
+		t.Fatalf("Copies без каталога = %v, %v", got, err)
+	}
+	const older = "20261101T000000Z"
+	rig.write(filepath.Join(CopiesDir, testStamp, "hwid"), "x")
+	rig.write(filepath.Join(CopiesDir, older, "hwid"), "x")
+	rig.write(filepath.Join(CopiesDir, ".20261203T000000Z.partial/hwid"), "x")
+	rig.write(filepath.Join(CopiesDir, "notes.txt"), "x")
+	got, err := rig.steps().Copies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{older, testStamp}; !slices.Equal(got, want) {
+		t.Errorf("Copies = %v, want %v", got, want)
 	}
 }
 

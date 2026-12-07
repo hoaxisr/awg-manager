@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
@@ -239,13 +237,6 @@ func (a *app) releaseSingbox(_ context.Context) error {
 	}
 	a.singboxOp.SetProxiesParked(false)
 	return nil
-}
-
-func resolveFircConfigDir(dataDir string) string {
-	if dataDir != "" && dataDir != defaultDataDir {
-		return filepath.Join(dataDir, "firc")
-	}
-	return fircmigrate.LiveDir
 }
 
 // parkSingboxForFirc на старте с выбранным AWGM Route блокирует запуск

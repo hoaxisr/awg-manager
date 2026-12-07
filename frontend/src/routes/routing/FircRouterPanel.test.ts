@@ -95,6 +95,32 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(fircUiRoot).not.toHaveBeenCalled();
 	});
 
+	it('legacy по файлам прежнего рантайма без пакета: карточка переезда, установки в обход нет', () => {
+		setStatus(base({ state: 'legacy', version: undefined, reason: 'файлы прежнего рантайма без пакета', migration: migration({ phase: 'plan' }) }));
+		render(FircRouterPanel);
+		expect(screen.getByText(m.firc_mig_title())).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: m.firc_runtime_install() })).not.toBeInTheDocument();
+		expect(fircUiRoot).not.toHaveBeenCalled();
+	});
+
+	it('legacy без прежнего рантайма: ни «Запустить», ни «Перезапустить»', () => {
+		for (const selected of [false, true]) {
+			cleanup();
+			setStatus(base({ state: 'legacy', version: undefined, noRuntime: true, selected, migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
+			render(FircRouterPanel);
+			expect(screen.queryByRole('button', { name: m.firc_router_start() })).not.toBeInTheDocument();
+			expect(screen.queryByRole('button', { name: m.firc_router_restart() })).not.toBeInTheDocument();
+		}
+	});
+
+	// N5-1, вариант A: legacy по одним файлам — переезд по «Перенести настройки».
+	it('legacy по файлам ждёт «Перенести настройки»', async () => {
+		setStatus(base({ state: 'legacy', version: undefined, noRuntime: true, migration: migration({ phase: 'plan', awaitingStart: true }) }));
+		render(FircRouterPanel);
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_mig_start() }));
+		expect(api.fircMigrationAction).toHaveBeenCalledWith('start', undefined);
+	});
+
 	it('legacy после «Стоп»: «Запустить» поднимает прежний демон', async () => {
 		setStatus(base({ state: 'legacy', version: undefined, selected: false, running: false, migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
 		render(FircRouterPanel);
@@ -108,6 +134,15 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(screen.getByText(m.firc_mig_failed_step({ step: m.firc_mig_step_install() }))).toBeInTheDocument();
 		expect(screen.queryByText(m.firc_pkg_absent_title())).not.toBeInTheDocument();
 		expect(fircUiRoot).not.toHaveBeenCalled();
+	});
+
+	it('ready с журналом фазы до cutover (firc поставлен руками) — не переезд', async () => {
+		setStatus(base({ state: 'ready', migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
+		render(FircRouterPanel);
+		expect(screen.getByTestId('firc-ui-root')).toBeInTheDocument();
+		expect(screen.queryByText(m.firc_mig_title())).not.toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_router_start() }));
+		expect(api.fircControl).toHaveBeenCalledWith('start');
 	});
 
 	it('ready: копия mt-c смонтирована, переключатель веб-интерфейса в полосе', async () => {
@@ -164,6 +199,15 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(screen.getByText(m.firc_router_load_failed({ error: 'сеть недоступна' }))).toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('button', { name: m.common_retry() }));
 		expect(refreshFircStatus).toHaveBeenCalled();
+	});
+
+	it('ready: демон работает мимо панели, AWGM Route не выбран — и «Стоп», и «Запустить»', async () => {
+		setStatus(base({ state: 'ready', selected: false, running: true }));
+		render(FircRouterPanel);
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_router_stop() }));
+		expect(api.fircControl).toHaveBeenCalledWith('stop');
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_router_start() }));
+		expect(api.fircControl).toHaveBeenCalledWith('start');
 	});
 
 	it('незаконченный переезд в ready: без «Запустить» и переключателя веб-интерфейса', () => {

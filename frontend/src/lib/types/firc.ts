@@ -138,6 +138,10 @@ export interface FircMigrationStatus {
 	/** Каталог копий: туда ляжет копия, пока её ещё нет. */
 	copiesDir: string;
 	copyDeleted: boolean;
+	/** Legacy по одним файлам: переезд ждёт «Перенести настройки». */
+	awaitingStart?: boolean;
+	/** Штампы всех копий в каталоге копий, по времени. */
+	copies?: string[] | null;
 	version?: string;
 	report?: FircMigrationReport | null;
 	dismissed: boolean;
@@ -149,6 +153,8 @@ export interface FircStatus {
 	version?: string;
 	minVersion: string;
 	reason?: string;
+	/** legacy только по файлам: прежнего рантайма нет, запускать нечего. */
+	noRuntime?: boolean;
 	selected: boolean;
 	running: boolean;
 	conflict?: boolean;
@@ -157,8 +163,19 @@ export interface FircStatus {
 	migration?: FircMigrationStatus | null;
 }
 
+/**
+ * Переезд не закончен: стоит прежний рантайм, либо журнал за точкой невозврата
+ * (пакета ещё нет). Журнал с фазой до cutover вне legacy — не переезд: firc
+ * поставили руками, бэкенд такой журнал сбрасывает.
+ */
+export function fircMigrating(st: FircStatus | null): boolean {
+	if (!st) return false;
+	const phase = st.migration?.phase;
+	return st.state === 'legacy' || phase === 'cutover' || phase === 'install' || phase === 'verify';
+}
+
 export type FircControlAction = 'start' | 'stop' | 'restart' | 'keep-firc' | 'keep-singbox';
-export type FircMigrationAction = 'retry' | 'dismiss' | 'delete-copy';
+export type FircMigrationAction = 'start' | 'retry' | 'dismiss' | 'delete-copy';
 
 const WEB_HOST_NAME = /^([A-Za-z0-9-]+\.)*[A-Za-z][A-Za-z0-9-]*$/;
 const WEB_HOST_V4 = /^\d{1,3}(\.\d{1,3}){3}$/;

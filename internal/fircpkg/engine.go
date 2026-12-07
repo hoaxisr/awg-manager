@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +24,9 @@ var (
 	ErrBusy = errors.New("firc: package operation in progress")
 
 	errNoConflict = errors.New("firc: no conflict with sing-box to resolve")
+
+	// ErrNoLegacyRuntime — legacy по файлам: прежнего демона нет, запускать нечего.
+	ErrNoLegacyRuntime = errors.New("Прежнего рантайма нет: AWGM Route запустится после переезда на пакет firc.")
 )
 
 // ErrNotReady — пакет firc в состоянии, где действие недоступно.
@@ -45,6 +50,11 @@ type Hooks struct {
 	// (parkSingboxForFirc): свои ошибки пишет в журнал сам.
 	ParkForStartup func(context.Context) error
 }
+
+// ConflictMarkPath — признак неснятого конфликта с sing-box (п. 6.5): он
+// переживает перезагрузку. S99awg-manager стартует раньше S99firc, и без
+// признака ещё не поднятый fircd выглядел бы выключенным (строка 2 п. 6.5).
+const ConflictMarkPath = "/opt/etc/firc/.awgm-conflict"
 
 // Engine включает и выключает AWGM Route на пакете firc.
 type Engine struct {
@@ -72,6 +82,39 @@ func (e *Engine) TryLock() (unlock func(), ok bool) {
 // снимается Resolve, Enable или Disable.
 func (e *Engine) Conflict() bool { return e.conflict.Load() }
 
+func (e *Engine) conflictMark() string { return filepath.Join(e.det.root, ConflictMarkPath) }
+
+// markConflict — конфликт в памяти и на диске. Признак уже стоит — не
+// переписывается (флеш); новый синкается с каталогом: он нужен через перезагрузку.
+func (e *Engine) markConflict() error {
+	e.conflict.Store(true)
+	p := e.conflictMark()
+	if _, err := os.Lstat(p); err == nil {
+		return nil
+	}
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(p, nil, 0o644); err != nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// clearConflict снимает конфликт. Признак не удалился — не ошибка действия:
+// его читает только Startup при выбранном sing-box, остановленном демоне без
+// метки и занятом sing-box, а тогда выбор из двух снова снимает его.
+func (e *Engine) clearConflict() {
+	e.conflict.Store(false)
+	_ = os.Remove(e.conflictMark())
+}
+
 // Selected — AWGM Route включён (routingEngine == firc).
 func (e *Engine) Selected(ctx context.Context) bool {
 	engine, err := e.currentEngine(ctx)
@@ -94,6 +137,19 @@ func (e *Engine) currentEngine(ctx context.Context) (string, error) {
 		return norm, nil
 	}
 	return "", fmt.Errorf("routing engine %q is unsupported (must be sing-box or firc)", raw)
+}
+
+// requireRuntime — ready или legacy с прежним рантаймом: есть что запускать.
+func (e *Engine) requireRuntime() error {
+	if err := e.requireState(StateReady, StateLegacy); err != nil {
+		return err
+	}
+	if info, err := e.det.Detect(); err != nil {
+		return err
+	} else if info.NoRuntime {
+		return ErrNoLegacyRuntime
+	}
+	return nil
 }
 
 // requireState — состояние пакета одно из allowed.
@@ -126,7 +182,7 @@ func (e *Engine) Enable(ctx context.Context) error {
 func (e *Engine) EnableHeld(ctx context.Context) error {
 	// legacy: пока переезд ждёт, «Запустить» поднимает прежний демон — иначе
 	// «Стоп» был бы необратим до конца переезда (решение владельца 03.12).
-	if err := e.requireState(StateReady, StateLegacy); err != nil {
+	if err := e.requireRuntime(); err != nil {
 		return err
 	}
 	engine, err := e.currentEngine(ctx)
@@ -154,7 +210,7 @@ func (e *Engine) EnableHeld(ctx context.Context) error {
 		return nil
 	}()
 	if err == nil {
-		e.conflict.Store(false)
+		e.clearConflict()
 		return nil
 	}
 	if wasEnabled {
@@ -200,7 +256,7 @@ func (e *Engine) DisableHeld(ctx context.Context) error {
 	if err := e.disable(ctx, engine == "firc"); err != nil {
 		return err
 	}
-	e.conflict.Store(false)
+	e.clearConflict()
 	return nil
 }
 
@@ -236,7 +292,7 @@ func (e *Engine) Restart(ctx context.Context) error {
 	}
 	defer unlock()
 
-	if err := e.requireState(StateReady, StateLegacy); err != nil {
+	if err := e.requireRuntime(); err != nil {
 		return err
 	}
 	engine, err := e.currentEngine(ctx)
@@ -273,7 +329,8 @@ func (e *Engine) Startup(ctx context.Context) error {
 		return err
 	}
 	info, derr := e.det.Detect()
-	if derr == nil && info.State == StateAbsent && engine == "firc" {
+	// Legacy по файлам — прежнего демона нет, маршрутизировать некому: как absent.
+	if derr == nil && (info.State == StateAbsent || info.NoRuntime) && engine == "firc" {
 		if err := e.h.ReleaseSingbox(ctx); err != nil {
 			return fmt.Errorf("release sing-box: %w", err)
 		}
@@ -305,14 +362,31 @@ func (e *Engine) Startup(ctx context.Context) error {
 
 	if !e.d.Running(ctx) {
 		// Выключен: метка, иначе после перезагрузки rc.unslung поднимет
-		// fircd рядом с sing-box.
+		// fircd рядом с sing-box. Уже стоит — не переписываем (флеш).
+		if !e.d.Autostart() {
+			return nil
+		}
+		// Неснятый конфликт и метки нет: fircd поднимет rc.unslung (S99firc
+		// позже нас) — тот же конфликт, что при уже поднятом.
+		if _, err := os.Stat(e.conflictMark()); err == nil && e.h.SingboxBusy(ctx) {
+			e.conflict.Store(true)
+			return nil
+		}
+		e.clearConflict()
 		return e.d.SetAutostart(false)
 	}
 	// Работающий firc при выбранном sing-box (поставлен мимо панели).
+	return e.adoptRunning(ctx)
+}
+
+// adoptRunning — работающий firc при выбранном sing-box (п. 6.5): sing-box
+// занят — конфликт, ничего не останавливается; свободен — firc принимается.
+// Лок держит вызывающий.
+func (e *Engine) adoptRunning(ctx context.Context) error {
 	if e.h.SingboxBusy(ctx) {
-		e.conflict.Store(true)
-		return nil
+		return e.markConflict()
 	}
+	e.clearConflict()
 	// sing-box свободен — принимаем firc. Выбор фиксируется первым: сбой
 	// записи ничего не меняет.
 	if err := e.h.CommitSettings(ctx, "firc"); err != nil {
@@ -357,6 +431,6 @@ func (e *Engine) Resolve(ctx context.Context, keep string) error {
 	default:
 		return fmt.Errorf("firc: unknown engine to keep %q", keep)
 	}
-	e.conflict.Store(false)
+	e.clearConflict()
 	return nil
 }

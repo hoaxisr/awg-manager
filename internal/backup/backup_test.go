@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -293,6 +294,49 @@ func TestExportSkipsDeviceKey(t *testing.T) {
 	}
 	if !settingsFound {
 		t.Fatalf("settings.json не попал в архив: %v", names)
+	}
+}
+
+// Журнал и копия переезда на пакет firc в бэкап не едут и восстановлением не
+// трогаются: журнал описывает пакеты в /opt, которых архив не несёт, а копия
+// хранит hwid и ссылки подписок.
+func TestExportRestore_SkipsFircMigration(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), filepath.Base(filepath.Dir(fircmigrate.JournalPath)))
+	journal := filepath.Join(dataDir, filepath.Base(fircmigrate.JournalPath))
+	hwid := filepath.Join(dataDir, filepath.Base(fircmigrate.CopiesDir), "20261202T000000Z", "hwid")
+	if err := os.MkdirAll(filepath.Dir(hwid), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for p, body := range map[string]string{
+		filepath.Join(dataDir, "settings.json"): `{"version":32}`,
+		journal:                                 `{"phase":"fetch"}`,
+		hwid:                                    "device",
+	} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf bytes.Buffer
+	if err := Export(dataDir, "2.18.2", &buf); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	names := tarNames(t, buf.Bytes())
+	for _, name := range names {
+		if strings.HasPrefix(name, "firc-migration") {
+			t.Fatalf("переезд firc попал в архив: %v", names)
+		}
+	}
+	if err := os.WriteFile(journal, []byte(`{"phase":"done"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(dataDir, bytes.NewReader(buf.Bytes())); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if b, err := os.ReadFile(journal); err != nil || string(b) != `{"phase":"done"}` {
+		t.Fatalf("журнал после восстановления: %q, %v", b, err)
+	}
+	if _, err := os.Stat(hwid); err != nil {
+		t.Fatalf("копия после восстановления: %v", err)
 	}
 }
 

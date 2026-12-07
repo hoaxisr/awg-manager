@@ -91,6 +91,13 @@ describe('карточка пакета firc в «Компонентах»', () 
 		expect(screen.getByText(m.firc_pkg_legacy_settings_note())).toBeInTheDocument();
 	});
 
+	it('ready с журналом фазы до cutover (firc поставлен руками) — операции пакета есть', () => {
+		setStatus(st({ migration: { phase: 'fetch', running: false, attempts: 3, copyDeleted: false, dismissed: false, copiesDir: '/c' } }));
+		render(FircIntegrationSection);
+		expect(screen.getByRole('button', { name: m.firc_runtime_upgrade() })).toBeInTheDocument();
+		expect(screen.queryByText(m.firc_pkg_legacy_settings_note())).not.toBeInTheDocument();
+	});
+
 	it('ход операции — по op.progress', () => {
 		setStatus(st({ op: { busy: true, busyAction: 'install', progress: 0.5 } }));
 		const { container } = render(FircIntegrationSection);

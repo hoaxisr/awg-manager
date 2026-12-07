@@ -39,6 +39,8 @@ func (e waitKickError) Unwrap() error { return e.err }
 type Runner struct {
 	d      Deps
 	notify func() // onChange Auto: после каждой записи журнала
+	// writeJournal — запись файла журнала (storage.AtomicWritePerm; тесты считают записи).
+	writeJournal func(path string, data []byte, perm os.FileMode) error
 
 	attempt sync.Mutex
 
@@ -53,7 +55,7 @@ type Runner struct {
 // cutover прежнего пакета нет и переезд с начала не стартует, а до cutover
 // начать заново безопасно.
 func NewRunner(d Deps) *Runner {
-	r := &Runner{d: d}
+	r := &Runner{d: d, writeJournal: storage.AtomicWritePerm}
 	if b, err := os.ReadFile(d.JournalPath); err == nil {
 		if json.Unmarshal(b, &r.j) != nil {
 			r.j = Journal{}
@@ -75,6 +77,33 @@ func unfinished(p Phase) bool {
 	return p == PhaseCutover || p == PhaseInstall || p == PhaseVerify
 }
 
+// forgetUnstarted сбрасывает журнал с фазой до cutover: прежнего рантайма уже
+// нет (firc поставлен руками, восстановлен бэкап), переезжать нечего, а такой
+// журнал держал бы вкладку в «переезде». Копия прерванной попытки уходит
+// вместе с ним (в ней hwid и подписки); не удалилась — журнал остаётся со
+// ссылкой на неё, следующий старт повторит. Не удалился файл журнала — в памяти
+// он всё равно пуст, статус фазу до cutover вне legacy не показывает.
+func (r *Runner) forgetUnstarted() {
+	j := r.Journal()
+	if !j.Phase.BeforeCutover() {
+		return
+	}
+	if j.Stamp != "" && r.d.Steps.DropCopy(j.Stamp) != nil {
+		return
+	}
+	if j.Migrated {
+		_ = r.update(func(j *Journal) { *j = Journal{Migrated: true} })
+		return
+	}
+	r.mu.Lock()
+	r.j = Journal{}
+	_ = os.Remove(r.d.JournalPath)
+	r.mu.Unlock()
+	if r.notify != nil {
+		r.notify()
+	}
+}
+
 // update меняет журнал и пишет его атомарно; память меняется и при сбое
 // записи, чтобы вкладка видела причину.
 func (r *Runner) update(f func(j *Journal)) error {
@@ -82,7 +111,7 @@ func (r *Runner) update(f func(j *Journal)) error {
 	f(&r.j)
 	b, err := json.MarshalIndent(r.j, "", "  ")
 	if err == nil {
-		err = storage.AtomicWritePerm(r.d.JournalPath, b, storage.SecretFilePermission)
+		err = r.writeJournal(r.d.JournalPath, b, storage.SecretFilePermission)
 	}
 	r.mu.Unlock()
 	if r.notify != nil {
@@ -94,16 +123,35 @@ func (r *Runner) update(f func(j *Journal)) error {
 	return nil
 }
 
-// start — запись журнала перед фазой.
+// start — журнал перед фазой. Повтор той же фазы (лестница) пишет только в
+// память: для возобновления важна фаза, а она на диске уже та; причину и время
+// попытки вкладка видит из памяти (флеш).
 func (r *Runner) start(p Phase) error {
-	return r.update(func(j *Journal) { j.Phase, j.Error, j.NextAttempt = p, "", time.Time{} })
+	set := func(j *Journal) { j.Phase, j.Error, j.NextAttempt = p, "", time.Time{} }
+	r.mu.Lock()
+	same := r.j.Phase == p
+	if same {
+		set(&r.j)
+	}
+	r.mu.Unlock()
+	if !same {
+		return r.update(set)
+	}
+	if r.notify != nil {
+		r.notify()
+	}
+	return nil
 }
 
-// fail записывает неудачу фазы и возвращает её.
+// fail записывает неудачу фазы и возвращает её. Время следующей попытки по
+// лестнице пишется той же записью; у сбоя, ждущего «Повторить», его нет.
 func (r *Runner) fail(p Phase, err error) error {
 	werr := r.update(func(j *Journal) {
 		j.Phase, j.Error, j.NextAttempt = p, err.Error(), time.Time{}
 		j.Attempts++
+		if !errors.As(err, new(waitKickError)) {
+			j.NextAttempt = time.Now().Add(Backoff(j.Attempts))
+		}
 	})
 	return errors.Join(err, werr)
 }
@@ -178,7 +226,7 @@ func (r *Runner) Attempt(ctx context.Context) error {
 func (r *Runner) fresh(ctx context.Context) error {
 	r.mu.Lock()
 	if r.j.Phase == PhaseDone {
-		r.j = Journal{} // новый переезд; копия прежнего остаётся на диске
+		r.j = Journal{Migrated: true} // новый переезд; копия прежнего остаётся на диске (п. 7.3)
 	}
 	r.mu.Unlock()
 
@@ -290,7 +338,16 @@ func (r *Runner) tail(ctx context.Context, from Phase, conv Converted) error {
 		if err := r.start(PhaseInstall); err != nil {
 			return err
 		}
-		if err := step(func(c context.Context) error { return r.d.Steps.Install(c, j.PkgPath) }); err != nil {
+		err := step(func(c context.Context) error { return r.d.Steps.Install(c, j.PkgPath) })
+		if errors.Is(err, errPackageUnreadable) {
+			// Файл пропал или битый (обрыв питания после fetch): качаем заново.
+			err = r.refetch(ctx, step)
+			j = r.Journal()
+			if err == nil {
+				err = step(func(c context.Context) error { return r.d.Steps.Install(c, j.PkgPath) })
+			}
+		}
+		if err != nil {
 			return r.failAfter(ctx, PhaseInstall, err)
 		}
 	}
@@ -311,11 +368,29 @@ func (r *Runner) tail(ctx context.Context, from Phase, conv Converted) error {
 	}
 	if err := r.update(func(j *Journal) {
 		j.Phase, j.Error, j.NextAttempt, j.Attempts = PhaseDone, "", time.Time{}, 0
+		j.Migrated = true
 	}); err != nil {
 		return err
 	}
 	r.d.Steps.DropPackage(j.PkgPath)
 	return nil
+}
+
+// refetch — повтор fetch за точкой невозврата: новый путь и версия — в журнал.
+func (r *Runner) refetch(ctx context.Context, step func(func(context.Context) error) error) error {
+	var version, pkgPath string
+	err := step(func(c context.Context) error {
+		var err error
+		version, pkgPath, err = r.d.Steps.Fetch(c)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if min, ok := r.d.Supported(version); !ok {
+		return fmt.Errorf("в репозитории версия firc %s, нужна %s и новее", version, min)
+	}
+	return r.update(func(j *Journal) { j.Version, j.PkgPath = version, pkgPath })
 }
 
 // Dismiss — только после done; ставит Dismissed.
@@ -326,17 +401,70 @@ func (r *Runner) Dismiss() error {
 	return r.update(func(j *Journal) { j.Dismissed = true })
 }
 
-// DeleteCopy — только после done; Steps.DropCopy(stamp), ставит CopyDeleted.
-func (r *Runner) DeleteCopy() error {
+var (
+	ErrBadCopyName = errors.New("имя копии не похоже на штамп переезда")
+	ErrCopyNeeded  = errors.New("переезд не закончен: копия нужна для повтора")
+)
+
+// Migrated — переезд хоть раз доходил до done (журналы прежних сборок факта
+// не несут — тогда по фазе).
+func (r *Runner) Migrated() bool {
 	j := r.Journal()
-	if j.Phase != PhaseDone {
-		return errors.New("переезд не закончен: копия нужна для повтора")
+	return j.Migrated || j.Phase == PhaseDone
+}
+
+// Reset — пакет снят панелью: переезд с начала. Копии остаются (п. 7.3), факт
+// законченного переезда — тоже.
+func (r *Runner) Reset() error {
+	r.attempt.Lock()
+	defer r.attempt.Unlock()
+	r.mu.Lock()
+	if unfinished(r.j.Phase) {
+		r.mu.Unlock()
+		return errors.New("переезд не закончен: журнал нужен для повтора")
 	}
-	if j.Stamp == "" {
-		return errors.New("копии нет")
+	// В отличие от update память меняется только после записи: при сбое
+	// журнал в памяти и на диске один и тот же — прежний.
+	next := Journal{Migrated: r.j.Migrated || r.j.Phase == PhaseDone}
+	b, err := json.MarshalIndent(next, "", "  ")
+	if err == nil {
+		err = r.writeJournal(r.d.JournalPath, b, storage.SecretFilePermission)
 	}
-	if err := r.d.Steps.DropCopy(j.Stamp); err != nil {
+	if err == nil {
+		r.j = next
+	}
+	r.mu.Unlock()
+	if err == nil && r.notify != nil {
+		r.notify()
+	}
+	return err
+}
+
+// Copies — все готовые копии в каталоге копий: сами они не удаляются (п. 7.3).
+func (r *Runner) Copies() ([]string, error) { return r.d.Steps.Copies() }
+
+// DeleteCopy — по кнопке, любая копия, кроме нужной незаконченному переезду.
+// Копия журнала после done отмечается CopyDeleted.
+func (r *Runner) DeleteCopy(stamp string) error {
+	if !stampSyntax.MatchString(stamp) {
+		return ErrBadCopyName
+	}
+	// Копия идущей попытки — всегда в журнале: fresh пишет штамп до Copy.
+	// Другие копии попытке не нужны и удаляются и во время неё.
+	j := r.Journal()
+	ours := j.Stamp == stamp
+	if ours && j.Phase != "" && j.Phase != PhaseDone {
+		return ErrCopyNeeded
+	}
+	if err := r.d.Steps.DropCopy(stamp); err != nil {
 		return err
 	}
-	return r.update(func(j *Journal) { j.CopyDeleted = true })
+	if !ours || j.Phase != PhaseDone {
+		return nil
+	}
+	return r.update(func(j *Journal) {
+		if j.Phase == PhaseDone && j.Stamp == stamp { // журнал мог смениться
+			j.CopyDeleted = true
+		}
+	})
 }

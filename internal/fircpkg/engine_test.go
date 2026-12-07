@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/fircpkg/contract"
 )
@@ -227,6 +228,54 @@ func TestStartup_LegacyTouchesNothingButParksSingboxWhenSelected(t *testing.T) {
 	}
 }
 
+// legacyFilesRoot — пакета firc нет, файлы прежнего рантайма лежат, его самого нет.
+func legacyFilesRoot(t *testing.T) string {
+	t.Helper()
+	root := stateRoot(t, StateAbsent)
+	p := filepath.Join(root, fircConfDir, "awgm-ext.json")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(p), "groups.yaml"), []byte(legacyGroupsYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// R3-1: legacy по файлам при выбранном AWGM Route — прежнего демона нет,
+// маршрутизировать некому: sing-box возвращается, как в absent.
+func TestStartup_LegacyWithoutRuntimeReturnsToSingbox(t *testing.T) {
+	h := &engineHost{engine: "firc"}
+	e := NewEngine(NewDetector(legacyFilesRoot(t)), h, h.hooks())
+	if err := e.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup: %v", err)
+	}
+	if want := []string{"release", "commit:sing-box"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
+	}
+}
+
+// R3-2: «Запустить» и «Перезапустить» без прежнего рантайма отказывают до
+// того, как тронут sing-box.
+func TestEnableRestart_RefusedWithoutLegacyRuntime(t *testing.T) {
+	root := legacyFilesRoot(t)
+	h := &engineHost{engine: "sing-box"}
+	e := NewEngine(NewDetector(root), h, h.hooks())
+	if err := e.Enable(context.Background()); !errors.Is(err, ErrNoLegacyRuntime) {
+		t.Fatalf("Enable = %v, want ErrNoLegacyRuntime", err)
+	}
+	h.engine = "firc"
+	if err := e.Restart(context.Background()); !errors.Is(err, ErrNoLegacyRuntime) {
+		t.Fatalf("Restart = %v, want ErrNoLegacyRuntime", err)
+	}
+	if len(h.calls) != 0 {
+		t.Errorf("calls = %v", h.calls)
+	}
+}
+
 func TestStartup_RunningFircAndBusySingboxIsConflict(t *testing.T) {
 	h := &engineHost{engine: "sing-box", running: true, autostart: true, busy: true}
 	e := newTestEngine(t, StateReady, h)
@@ -241,6 +290,75 @@ func TestStartup_RunningFircAndBusySingboxIsConflict(t *testing.T) {
 	}
 	if !h.running || h.engine != "sing-box" {
 		t.Errorf("running=%v engine=%q, want running sing-box", h.running, h.engine)
+	}
+}
+
+// П. 6.5, строка 2: демон не работает, метки нет — «выключен», метка ставится,
+// даже если sing-box настроен (N-2: не ложный конфликт).
+func TestStartup_StoppedWithoutFlagIsOffWhenSingboxBusy(t *testing.T) {
+	h := &engineHost{engine: "sing-box", autostart: true, busy: true}
+	e := newTestEngine(t, StateReady, h)
+	if err := e.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup: %v", err)
+	}
+	if e.Conflict() || !slices.Equal(h.calls, []string{"autostart:off"}) {
+		t.Errorf("conflict=%v calls=%v, want no conflict, [autostart:off]", e.Conflict(), h.calls)
+	}
+}
+
+// M-2: неснятый конфликт переживает перезагрузку при любом порядке S99:
+// признак хранится на диске, и fircd, ещё не поднятый rc.unslung, — тот же
+// конфликт. Снятый конфликт признак убирает.
+func TestStartup_UnresolvedConflictSurvivesReboot(t *testing.T) {
+	root := stateRoot(t, StateReady)
+	h := &engineHost{engine: "sing-box", running: true, autostart: true, busy: true}
+	if err := NewEngine(NewDetector(root), h, h.hooks()).Startup(context.Background()); err != nil {
+		t.Fatalf("Startup: %v", err)
+	}
+	// Перезагрузка, S99awg-manager раньше S99firc.
+	h.running, h.calls = false, nil
+	e := NewEngine(NewDetector(root), h, h.hooks())
+	if err := e.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup после перезагрузки: %v", err)
+	}
+	if !e.Conflict() || len(h.calls) != 0 || !h.autostart {
+		t.Fatalf("conflict=%v autostart=%v calls=%v, want conflict, no calls", e.Conflict(), h.autostart, h.calls)
+	}
+	if err := e.Resolve(context.Background(), "sing-box"); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	h.autostart, h.calls = true, nil // fircd запустили руками и остановили
+	e = NewEngine(NewDetector(root), h, h.hooks())
+	if err := e.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup после снятия: %v", err)
+	}
+	if e.Conflict() || !slices.Equal(h.calls, []string{"autostart:off"}) {
+		t.Errorf("после снятия: conflict=%v calls=%v", e.Conflict(), h.calls)
+	}
+}
+
+// R2-3: признак уже стоит — на каждом старте при неснятом конфликте он не
+// переписывается (флеш).
+func TestStartup_ConflictMarkNotRewritten(t *testing.T) {
+	root := stateRoot(t, StateReady)
+	mark := filepath.Join(root, ConflictMarkPath)
+	if err := os.MkdirAll(filepath.Dir(mark), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mark, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(mark, old, old); err != nil {
+		t.Fatal(err)
+	}
+	h := &engineHost{engine: "sing-box", running: true, autostart: true, busy: true}
+	e := NewEngine(NewDetector(root), h, h.hooks())
+	if err := e.Startup(context.Background()); err != nil || !e.Conflict() {
+		t.Fatalf("Startup: %v, conflict=%v", err, e.Conflict())
+	}
+	if fi, err := os.Stat(mark); err != nil || !fi.ModTime().Equal(old) {
+		t.Fatalf("признак переписан: %v %v", fi.ModTime(), err)
 	}
 }
 
@@ -376,6 +494,34 @@ func TestStartup_OffSetsFlag(t *testing.T) {
 	}
 }
 
+// M-4: метка уже стоит — на каждом старте панели её не переписывать (флеш).
+func TestStartup_OffKeepsExistingFlag(t *testing.T) {
+	h := &engineHost{engine: "sing-box", autostart: false}
+	e := newTestEngine(t, StateReady, h)
+	if err := e.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup: %v", err)
+	}
+	if len(h.calls) != 0 {
+		t.Errorf("calls = %v, want none", h.calls)
+	}
+}
+
+// Наследное "mihomo" в settings.json (снятый рантайм, #1356) не мешает запуску:
+// миграции, которая бы его нормализовала, нет.
+func TestEnable_LegacyMihomoEngineAccepted(t *testing.T) {
+	h := &engineHost{engine: "mihomo"}
+	e := newTestEngine(t, StateReady, h)
+	if err := e.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup: %v", err)
+	}
+	if err := e.Enable(context.Background()); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	if h.engine != "firc" || !h.running {
+		t.Errorf("engine=%q running=%v, want firc running", h.engine, h.running)
+	}
+}
+
 func TestEnable_RollbackFailureStaysEnabledAndReparks(t *testing.T) {
 	boom, stuck := errors.New("boom"), errors.New("stuck")
 	h := &engineHost{engine: "sing-box", startErr: boom, stopErr: stuck}
@@ -412,6 +558,19 @@ func TestDisable_ForeignDaemonKeepsSingboxBlocked(t *testing.T) {
 	}
 	if h.releases != 0 || h.engine != "firc" {
 		t.Errorf("releases=%d engine=%q, want 0 and firc", h.releases, h.engine)
+	}
+}
+
+// M-3: «Стоп» во вкладке для fircd, поднятого мимо панели при выбранном
+// sing-box, — только демон и метка; sing-box не отпускается.
+func TestDisable_StrayDaemonWhileSingboxSelected(t *testing.T) {
+	h := &engineHost{engine: "sing-box", running: true, autostart: true, busy: true}
+	e := newTestEngine(t, StateReady, h)
+	if err := e.Disable(context.Background()); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if want := []string{"stop", "autostart:off"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
 	}
 }
 

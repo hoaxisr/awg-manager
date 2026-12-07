@@ -10,7 +10,7 @@
 	import { FircMigrationCard, FircStateCard, type FircStateCardAction } from '$lib/components/firc';
 	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
 	import { RotateCw, Power } from 'lucide-svelte';
-	import { fircWebUiUrl, type FircControlAction, type FircMigrationAction, type FircStatus } from '$lib/types/firc';
+	import { fircMigrating, fircWebUiUrl, type FircControlAction, type FircMigrationAction, type FircStatus } from '$lib/types/firc';
 
 	let fircUiTab = $state<'groups' | 'tunnels' | 'logs' | 'settings'>('groups');
 	let busy = $state(false);
@@ -20,7 +20,7 @@
 	const st = $derived($fircStatus);
 	const mig = $derived(st?.migration ?? null);
 	// Переезд не закончен: в legacy и после точки невозврата, пока пакета нет.
-	const migrating = $derived(!!mig && mig.phase !== 'done');
+	const migrating = $derived(fircMigrating(st));
 	const showReport = $derived(!!mig && mig.phase === 'done' && !mig.dismissed);
 	const ready = $derived(st?.state === 'ready' && !migrating);
 	// Запуск — пакета firc и прежнего рантайма, пока переезд ждёт (обратно
@@ -28,10 +28,14 @@
 	// не разблокировать). После точки невозврата AWGM Route включает только
 	// переезд (п. 7.1). При конфликте с sing-box — только выбор из двух (п. 6.5).
 	const canStart = $derived(
-		((st?.state === 'ready' && !migrating) || st?.state === 'legacy') && !st.selected && !st.conflict
+		((st?.state === 'ready' && !migrating) || (st?.state === 'legacy' && !st.noRuntime)) && !st.selected && !st.conflict
 	);
 	const canStop = $derived(st?.state === 'ready' || st?.state === 'legacy' ? !!st?.selected : st?.state === 'unsupported' && (st.running || st.selected));
-	const canRestart = $derived((st?.state === 'ready' || st?.state === 'legacy') && !!st?.selected);
+	// Демон поднят мимо панели (поставлен или запущен при работающей панели):
+	// конфликт ищется только на её старте, поэтому — «Стоп» рядом с «Запустить».
+	const strayRunning = $derived(ready && !!st?.running && !st.selected && !st.conflict);
+	// Legacy по файлам: прежнего рантайма нет — запускать и перезапускать нечего.
+	const canRestart = $derived((st?.state === 'ready' || (st?.state === 'legacy' && !st.noRuntime)) && !!st?.selected);
 	const webUrl = $derived(st ? fircWebUiUrl(st.webUi.port, window.location) : null);
 
 	const STATE_LABEL: Record<FircStatus['state'], (s: FircStatus) => string> = {
@@ -70,7 +74,7 @@
 		return control(action);
 	}
 
-	const migrationAction = (action: FircMigrationAction) => run(() => api.fircMigrationAction(action));
+	const migrationAction = (action: FircMigrationAction, name?: string) => run(() => api.fircMigrationAction(action, name));
 	const setWebUi = (on: boolean) => run(() => api.fircSetWebUi(on));
 </script>
 
@@ -103,12 +107,13 @@
 						<RotateCw size={15} />
 					</IconButton>
 				{/if}
-				{#if canStop}
+				{#if canStop || strayRunning}
 					<Button variant="secondary" size="sm" onclick={() => control('stop')} disabled={busy}>
 						{#snippet iconBefore()}<Power size={15} />{/snippet}
 						{m.firc_router_stop()}
 					</Button>
-				{:else if canStart}
+				{/if}
+				{#if canStart}
 					<Button variant="primary" size="sm" onclick={() => control('start')} disabled={busy}>
 						{#snippet iconBefore()}<Power size={15} />{/snippet}
 						{m.firc_router_start()}

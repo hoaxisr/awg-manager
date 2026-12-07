@@ -34,6 +34,8 @@ type Opkg interface {
 	Remove(ctx context.Context, name string) error
 	// Download качает пакет в dir, не ставя его; отдаёт путь и версию файла.
 	Download(ctx context.Context, name, dir string) (path, version string, err error)
+	// Available — самая новая версия пакета в фидах, ничего не качая.
+	Available(ctx context.Context, name string) (version string, err error)
 }
 
 // OpStatus — ход операции с пакетом (карточка «Компоненты»).
@@ -55,7 +57,11 @@ type Manager struct {
 	markWebUIOff func(bool) error
 	onFinished   func()
 	onProgress   func()
+	warn         func(action, msg string) // SetWarn
 	now          func() time.Time
+	// SetMigrationHooks: отказ снятия при незаконченном переезде и сброс после.
+	migrationUnfinished func() bool
+	afterUninstall      func() error
 
 	mu sync.Mutex
 	st OpStatus
@@ -75,6 +81,16 @@ const (
 // операции с любым исходом.
 func NewManager(e *Engine, det *Detector, d Daemon, o Opkg, confPath string, markWebUIOff func(bool) error, onFinished func()) *Manager {
 	return &Manager{e: e, det: det, d: d, o: o, conf: confPath, markWebUIOff: markWebUIOff, onFinished: onFinished, now: time.Now}
+}
+
+// SetWarn — журнал приложения для провалов и отказов операций пакета:
+// status.op.error держит только последний итог.
+func (m *Manager) SetWarn(fn func(action, msg string)) { m.warn = fn }
+
+func (m *Manager) logWarn(action, msg string) {
+	if m.warn != nil {
+		m.warn(action, msg)
+	}
 }
 
 // SetOnProgress — подсказка при смене хода операции, с прореживанием: вкладка
@@ -153,6 +169,9 @@ func (m *Manager) StartUninstall() error {
 		if engine == "firc" {
 			return ErrFircActive
 		}
+		if m.migrationUnfinished != nil && m.migrationUnfinished() {
+			return ErrMigrationUnfinished
+		}
 		return nil
 	}, m.uninstall)
 }
@@ -162,10 +181,12 @@ func (m *Manager) StartUninstall() error {
 func (m *Manager) start(action string, check, run func(context.Context) error) error {
 	unlock, ok := m.e.TryLock()
 	if !ok {
+		m.logWarn(action, "отказ: "+ErrBusy.Error())
 		return ErrBusy
 	}
 	if err := check(context.Background()); err != nil {
 		unlock()
+		m.logWarn(action, "отказ: "+err.Error())
 		return err
 	}
 	m.mu.Lock()
@@ -185,6 +206,9 @@ func (m *Manager) start(action string, check, run func(context.Context) error) e
 		}
 		m.mu.Unlock()
 		unlock()
+		if err != nil {
+			m.logWarn(action, err.Error())
+		}
 		if m.onFinished != nil {
 			m.onFinished()
 		}
@@ -197,7 +221,17 @@ func (m *Manager) start(action string, check, run func(context.Context) error) e
 // пакета и только потом, если AWGM Route включён, демон запускается: интерфейс
 // не слушает ни секунды (п. 6.3 спеки).
 func (m *Manager) install(ctx context.Context) error {
-	_, err := os.Stat(m.conf)
+	// Поверх файлов, которые mt-c отвергнет, пакет не ставится никогда — и
+	// после законченного переезда, когда детектор признаки по файлам уже не
+	// видит (восстановленный бэкап). Нечитаемый tunnels.yaml — то же самое.
+	files, err := legacyFormat(filepath.Dir(m.conf))
+	if err != nil {
+		return err
+	}
+	if len(files) > 0 {
+		return fmt.Errorf("файлы прежнего формата, их пакет firc не примет: %s — удалите или исправьте их либо верните конфигурацию из копии переезда", strings.Join(files, ", "))
+	}
+	_, err = os.Stat(m.conf)
 	fresh := errors.Is(err, os.ErrNotExist)
 	if err != nil && !fresh {
 		return err
@@ -241,8 +275,18 @@ func (m *Manager) webUIOff() error {
 }
 
 // upgrade: prerm пакета останавливает демон, postinst запускает, если нет метки.
+// Работавший в unsupported при выбранном sing-box firc (принятие чужого firc
+// на старте идёт только в ready) после обновления проходит развилку Startup (п. 6.5), а
+// не остаётся выключенным. Версия не сменилась (новее в репозитории нет) —
+// opkg ничего не делал: демон и метка остаются как были.
 func (m *Manager) upgrade(ctx context.Context) error {
+	before, err := m.det.Detect()
+	if err != nil {
+		return err
+	}
 	selected := m.e.Selected(ctx)
+	adopt := before.State == StateUnsupported && !selected && m.d.Running(ctx)
+	autostart := m.d.Autostart()
 	if err := m.d.SetAutostart(selected); err != nil {
 		return err
 	}
@@ -253,15 +297,50 @@ func (m *Manager) upgrade(ctx context.Context) error {
 		return errors.Join(err, updErr)
 	}
 	m.setProgress(.85)
+	if after, err := m.det.Detect(); err == nil && after.State != StateReady {
+		if after.Version == before.Version {
+			return errors.Join(ErrNotReady{Info: after}, m.d.SetAutostart(autostart))
+		}
+		if adopt {
+			// Новее, но всё ещё ниже минимальной: демон работал мимо AWGM Route
+			// (unsupported это позволяет) — поднимается обратно, как был.
+			return errors.Join(ErrNotReady{Info: after}, m.d.Start(ctx))
+		}
+	}
 	if err := m.checkInstalled(ctx); err != nil {
 		return err
+	}
+	if adopt {
+		if err := m.d.Start(ctx); err != nil {
+			return err
+		}
+		return m.e.adoptRunning(ctx)
 	}
 	return m.startIfSelected(ctx, selected)
 }
 
 // uninstall: конфиги остаются, метку снимает prerm пакета.
+// ErrMigrationUnfinished — переезд за точкой невозврата не закончен: журнал и
+// копия нужны для повтора, пакет не снимается.
+var ErrMigrationUnfinished = errors.New("Переезд на пакет firc не закончен: снять пакет можно после него.")
+
+// SetMigrationHooks — переезд для снятия пакета: unfinished — отказ до opkg,
+// reset — сброс журнала после удачного opkg remove.
+func (m *Manager) SetMigrationHooks(unfinished func() bool, reset func() error) {
+	m.migrationUnfinished, m.afterUninstall = unfinished, reset
+}
+
 func (m *Manager) uninstall(ctx context.Context) error {
-	return m.o.Remove(ctx, PackageName)
+	if err := m.o.Remove(ctx, PackageName); err != nil {
+		return err
+	}
+	if m.afterUninstall == nil {
+		return nil
+	}
+	if err := m.afterUninstall(); err != nil {
+		return fmt.Errorf("пакет снят, журнал переезда остался прежним: %w", err)
+	}
+	return nil
 }
 
 // checkInstalled — после opkg пакет в ready; иначе (старая версия) демон
@@ -336,7 +415,7 @@ func (o opkgCLI) Remove(ctx context.Context, name string) error {
 func (o opkgCLI) Download(ctx context.Context, name, dir string) (string, string, error) {
 	path, err := opkg.Download(ctx, o.bin, name, dir)
 	if err == nil {
-		v, verr := ipkVersion(path)
+		v, verr := IPKVersion(path)
 		if verr != nil {
 			_ = os.Remove(path)
 			return "", "", verr
@@ -350,10 +429,23 @@ func (o opkgCLI) Download(ctx context.Context, name, dir string) (string, string
 	return path, v, nil
 }
 
-// ipkVersion — Version из ./control пакета (tar.gz с control.tar.gz внутри).
+// Available — Version самой новой записи с Filename из opkg info.
+func (o opkgCLI) Available(ctx context.Context, name string) (string, error) {
+	out, err := o.run(ctx, o.bin, "info", name)
+	if err != nil {
+		return "", fmt.Errorf("opkg info %s: %w: %s", name, err, clip(string(out), 512))
+	}
+	rec := newestRecord(string(out), name)
+	if rec["Version"] == "" {
+		return "", fmt.Errorf("в фидах opkg нет пакета %s", name)
+	}
+	return rec["Version"], nil
+}
+
+// IPKVersion — Version из ./control пакета (tar.gz с control.tar.gz внутри).
 // Из имени файла её не вывести: у сборок CI Entware после версии идут
 // «_entware_<арх>_kn».
-func ipkVersion(path string) (string, error) {
+func IPKVersion(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err

@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { fircStatus, watchFircStatus } from '$lib/stores/firc';
+	import { fircMigrating } from '$lib/types/firc';
 	import { m } from '$lib/i18n';
 	import { Button, ConfirmModal, StatusDot } from '$lib/components/ui';
 	import SettingsSectionLabel from './SettingsSectionLabel.svelte';
@@ -18,7 +19,7 @@
 
 	const st = $derived($fircStatus);
 	// Незаконченный переезд ставит пакет сам: своих операций пакета нет.
-	const migrating = $derived(st?.state === 'legacy' || (!!st?.migration && st.migration.phase !== 'done'));
+	const migrating = $derived(fircMigrating(st));
 	const busy = $derived(submitting || st?.op.busy === true);
 	const stateLabel = $derived.by(() => {
 		if (!st) return m.firc_runtime_loading();

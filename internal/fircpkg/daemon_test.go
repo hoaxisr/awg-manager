@@ -202,8 +202,39 @@ func TestInitDaemon_RunningBySocketOrPid(t *testing.T) {
 	os.Remove(filepath.Join(root, SocketPath))
 
 	writeCmdline("42", "/opt/sbin/fircd\x00--config\x00/opt/etc/firc/firc.conf\x00")
+	d.noProcUntil = time.Time{} // ответ «процесса нет» выше ещё в кэше
 	if !d.Running(ctx) {
 		t.Error("Running() = false with fircd process")
+	}
+}
+
+// M-5: «процесса fircd нет» запоминается на procCacheTTL — status при
+// остановленном демоне не читает /proc на каждый запрос; Start и Stop его
+// сбрасывают, положительный ответ не кэшируется.
+func TestInitDaemon_NoProcessCachedUntilStartStop(t *testing.T) {
+	root := t.TempDir()
+	touch(t, filepath.Join(root, initScript))
+	run := func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
+	d := newTestDaemon(t, root, run, FlagPath)
+	ctx := context.Background()
+	if d.Running(ctx) {
+		t.Fatal("Running() = true with nothing running")
+	}
+	p := filepath.Join(root, "proc", "42", "cmdline")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("fircd\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d.Running(ctx) {
+		t.Fatal("/proc scanned again within procCacheTTL")
+	}
+	if err := d.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if !d.Running(ctx) {
+		t.Fatal("Stop did not reset the cached answer")
 	}
 }
 

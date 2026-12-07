@@ -18,6 +18,11 @@ const (
 	PhaseDone    Phase = "done"
 )
 
+// BeforeCutover — фаза до точки невозврата: прежний рантайм ещё не тронут.
+func (p Phase) BeforeCutover() bool {
+	return p == PhasePlan || p == PhaseFetch || p == PhaseCopy
+}
+
 // Journal — содержимое firc-migration.json.
 type Journal struct {
 	Phase       Phase     `json:"phase"`
@@ -31,6 +36,9 @@ type Journal struct {
 	Report      *Report   `json:"report,omitempty"`
 	Dismissed   bool      `json:"dismissed"`
 	CopyDeleted bool      `json:"copyDeleted"` // ставит DeleteCopy
+	// Migrated — переезд хоть раз дошёл до done; переживает новый переезд и
+	// сброс журнала (Reset, forgetUnstarted).
+	Migrated bool `json:"migrated,omitempty"`
 }
 
 // Manifest — содержимое manifest.json копии.
@@ -92,6 +100,8 @@ type Steps interface {
 	Verify(ctx context.Context, groups, tunnels int) error
 	DisableAndRelease(ctx context.Context) error // вызывается под уже взятым локом
 	DropCopy(stamp string) error
+	// Copies — штампы готовых копий в каталоге копий, по порядку.
+	Copies() ([]string, error)
 	// DropPackage удаляет скачанный пакет после done; сбой — только строка в журнал.
 	DropPackage(pkgPath string)
 }

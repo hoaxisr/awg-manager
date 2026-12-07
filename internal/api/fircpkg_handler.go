@@ -53,9 +53,13 @@ type fircPkgMigration interface {
 	PlanCached() (fircmigrate.Report, error)
 	Unfinished() bool
 	Dismiss() error
-	DeleteCopy() error
+	DeleteCopy(stamp string) error
+	Copies() ([]string, error)
 	Kick()
 	Running() bool
+	// Start — «Перенести настройки»: переезд legacy по одним файлам.
+	Start()
+	AwaitsUser(noRuntime bool) bool
 }
 
 // FircMigrationStatus — переезд на пакет firc для вкладки. Конец переезда —
@@ -70,10 +74,13 @@ type FircMigrationStatus struct {
 	CopyPath    string     `json:"copyPath,omitempty"`
 	CopiesDir   string     `json:"copiesDir"` // куда ляжет копия до copy
 	CopyDeleted bool       `json:"copyDeleted"`
+	Copies      []string   `json:"copies,omitempty"`
 	Version     string     `json:"version,omitempty"`
 	// Report — до copy план по живой конфигурации, дальше — из журнала.
 	Report    *fircmigrate.Report `json:"report,omitempty"`
 	Dismissed bool                `json:"dismissed"`
+	// AwaitingStart — legacy по одним файлам: переезд ждёт «Перенести настройки».
+	AwaitingStart bool `json:"awaitingStart,omitempty"`
 }
 
 // FircWebUIStatus — веб-интерфейс firc по firc.conf пакета.
@@ -89,6 +96,7 @@ type FircStatus struct {
 	Version    string               `json:"version,omitempty"`
 	MinVersion string               `json:"minVersion"`
 	Reason     string               `json:"reason,omitempty"`
+	NoRuntime  bool                 `json:"noRuntime,omitempty"` // legacy по файлам: запускать нечего
 	Selected   bool                 `json:"selected"`
 	Running    bool                 `json:"running"`
 	Conflict   bool                 `json:"conflict,omitempty"`
@@ -102,7 +110,8 @@ type fircPkgControlRequest struct {
 }
 
 type fircPkgMigrationRequest struct {
-	Action string `json:"action"` // retry | dismiss | delete-copy
+	Action string `json:"action"`         // start | retry | dismiss | delete-copy
+	Name   string `json:"name,omitempty"` // delete-copy: штамп копии из migration.copies
 }
 
 type fircPkgWebUIRequest struct {
@@ -139,10 +148,12 @@ func NewFircPkgHandler(det fircPkgDetector, engine fircPkgEngine, mgr fircPkgMan
 			Transport:     transport,
 			FlushInterval: -1,
 			// Путь к демону ставит handleV1Proxy (его канонический вид).
-			// Сессия панели демону не нужна, а его cookie браузеру панели.
+			// Сессия панели (cookie или ключ API) демону не нужна, а его
+			// cookie браузеру панели.
 			Director: func(req *http.Request) {
 				req.URL.Scheme, req.URL.Host, req.Host = "http", "unix", "unix"
 				req.Header.Del("Cookie")
+				req.Header.Del("Authorization")
 			},
 			ModifyResponse: func(resp *http.Response) error {
 				resp.Header.Del("Set-Cookie")
@@ -201,6 +212,10 @@ func writeFircPkgRefusal(w http.ResponseWriter, err error) bool {
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_ACTIVE")
 	case errors.Is(err, fircpkg.ErrForeignDaemon):
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_FOREIGN")
+	case errors.Is(err, fircpkg.ErrMigrationUnfinished):
+		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_MIGRATION_UNFINISHED")
+	case errors.Is(err, fircpkg.ErrNoLegacyRuntime):
+		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_NO_RUNTIME")
 	case errors.Is(err, fircpkg.ErrNotSelected):
 		response.ErrorWithStatus(w, http.StatusConflict, "AWGM Route engine is not selected", "FIRC_NOT_SELECTED")
 	case errors.As(err, &notReady):
@@ -221,6 +236,7 @@ func (h *FircPkgHandler) status(ctx context.Context) (FircStatus, error) {
 		Version:    info.Version,
 		MinVersion: fircpkg.MinVersion,
 		Reason:     info.Reason,
+		NoRuntime:  info.NoRuntime,
 		Selected:   h.engine.Selected(ctx),
 		Conflict:   h.engine.Conflict(),
 		Op:         h.mgr.Status(),
@@ -235,24 +251,27 @@ func (h *FircPkgHandler) status(ctx context.Context) (FircStatus, error) {
 			st.WebUI = FircWebUIStatus{Enabled: on, Port: port}
 		}
 	}
-	st.Migration = h.migrationStatus(info.State)
+	st.Migration = h.migrationStatus(info)
 	return st, nil
 }
 
 // migrationStatus — переезд для вкладки; nil — переезда не было и не будет.
-func (h *FircPkgHandler) migrationStatus(state fircpkg.State) *FircMigrationStatus {
+func (h *FircPkgHandler) migrationStatus(info fircpkg.Info) *FircMigrationStatus {
 	if h.mig == nil {
 		return nil
 	}
 	j := h.mig.Journal()
-	legacy := state == fircpkg.StateLegacy
-	if j.Phase == "" && !legacy {
+	legacy := info.State == fircpkg.StateLegacy
+	// Фаза до cutover без прежнего рантайма (firc поставлен руками, восстановлен
+	// бэкап) — не переезд: журнал сбросит задача переезда, вкладку он не запирает.
+	if !legacy && (j.Phase == "" || j.Phase.BeforeCutover()) {
 		return nil
 	}
 	m := &FircMigrationStatus{
 		Phase: string(j.Phase), Running: h.mig.Running(), Error: j.Error, Attempts: j.Attempts,
 		Stamp: j.Stamp, CopyDeleted: j.CopyDeleted, Version: j.Version, Report: j.Report, Dismissed: j.Dismissed,
-		CopiesDir: fircmigrate.CopiesDir,
+		CopiesDir:     fircmigrate.CopiesDir,
+		AwaitingStart: legacy && h.mig.AwaitsUser(info.NoRuntime),
 	}
 	if m.Phase == "" {
 		m.Phase = string(fircmigrate.PhasePlan)
@@ -264,6 +283,9 @@ func (h *FircPkgHandler) migrationStatus(state fircpkg.State) *FircMigrationStat
 	if j.Stamp != "" {
 		m.CopyPath = path.Join(fircmigrate.CopiesDir, j.Stamp)
 	}
+	// Список — для кнопок удаления; не прочитан — вкладка остаётся при пути из
+	// журнала, переезд от этого не зависит.
+	m.Copies, _ = h.mig.Copies()
 	// План читает живой /opt/etc/firc: только пока прежний рантайм на месте и
 	// отчёта в журнале ещё нет (до copy).
 	if m.Report == nil && legacy {
@@ -449,7 +471,7 @@ func (h *FircPkgHandler) handleWebUI(w http.ResponseWriter, r *http.Request) {
 }
 
 // @Summary Retry the migration to the firc package, or close its report
-// @Description Actions: retry (wake the migration task now), dismiss (close the report), delete-copy (remove the pre-migration copy). The migration itself starts only by the panel. dismiss and delete-copy are allowed only after the migration is done.
+// @Description Actions: start (the user's "migrate settings": a legacy state found by old-runtime files only migrates only after it), retry (wake the migration task now), dismiss (close the report, only after the migration is done), delete-copy (remove the copy named by name, one of migration.copies; the copy an unfinished migration needs is refused). With an old runtime present the migration starts by the panel itself.
 // @Tags firc
 // @Accept json
 // @Produce json
@@ -490,11 +512,42 @@ func (h *FircPkgHandler) handleMigration(w http.ResponseWriter, r *http.Request)
 			response.ErrorWithStatus(w, http.StatusConflict, "Переезжать нечего.", "FIRC_NOTHING_TO_MIGRATE")
 			return
 		}
+		if info.State == fircpkg.StateLegacy && h.mig.AwaitsUser(info.NoRuntime) {
+			response.ErrorWithStatus(w, http.StatusConflict, "Переезд начнётся по кнопке «Перенести настройки».", "FIRC_MIGRATION_AWAITS_START")
+			return
+		}
 		h.mig.Kick()
+	case "start":
+		// Как у retry: нажатие во время попытки уже учтено, а пинок в буфере
+		// после её сбоя повторил бы сразу, мимо лестницы.
+		if h.mig.Running() {
+			response.ErrorWithStatus(w, http.StatusConflict, "Идёт операция с пакетом firc.", "FIRC_BUSY")
+			return
+		}
+		info, derr := h.det.Detect()
+		if derr != nil {
+			response.ErrorWithStatus(w, http.StatusInternalServerError, derr.Error(), "FIRC_STATE_FAILED")
+			return
+		}
+		if info.State != fircpkg.StateLegacy {
+			response.ErrorWithStatus(w, http.StatusConflict, "Переезжать нечего.", "FIRC_NOTHING_TO_MIGRATE")
+			return
+		}
+		h.mig.Start()
 	case "dismiss":
 		err = h.mig.Dismiss()
 	case "delete-copy":
-		err = h.mig.DeleteCopy()
+		switch err = h.mig.DeleteCopy(req.Name); {
+		case errors.Is(err, fircmigrate.ErrBadCopyName):
+			response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "BAD_REQUEST")
+			return
+		case errors.Is(err, fircmigrate.ErrCopyNeeded):
+			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_MIGRATION_NOT_DONE")
+			return
+		case err != nil:
+			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "FIRC_MIGRATION_FAILED")
+			return
+		}
 	default:
 		response.ErrorWithStatus(w, http.StatusBadRequest, "unsupported action: "+req.Action, "BAD_REQUEST")
 		return
@@ -512,8 +565,7 @@ func (h *FircPkgHandler) handleMigration(w http.ResponseWriter, r *http.Request)
 }
 
 // fircPkgV1SubPath — канонический подпуть /api/firc/v1/...; false — обход
-// каталога, закодированные разделители или NUL. Копия
-// canonicalizeFircV1SubPath прежнего обработчика: тот уходит в Task 9.
+// каталога, закодированные разделители или NUL.
 func fircPkgV1SubPath(r *http.Request) (string, bool) {
 	if r.URL.RawPath != "" {
 		lowerRaw := strings.ToLower(r.URL.RawPath)
@@ -580,11 +632,13 @@ func (w *fircPkgStatusWriter) Flush() {
 func (w *fircPkgStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // handleV1Proxy отдаёт запрос демону как есть: метод, тело, заголовки, код и
-// поток ответа. Открыт только в ready — иначе запрос до сокета не доходит.
-// Cookie панели демону не уходит, Set-Cookie демона браузеру не отдаётся.
+// поток ответа. Открыт только в ready и не во время переезда — иначе запрос до
+// сокета не доходит.
+// Cookie и Authorization панели демону не уходят, Set-Cookie демона браузеру
+// не отдаётся.
 //
 // @Summary Transparent proxy to the firc daemon API
-// @Description Passes /api/firc/v1/{path} to the daemon's /api/v1/{path} on its unix socket: method, query, body, headers, status and streamed body unchanged, except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open only when the package state is ready.
+// @Description Passes /api/firc/v1/{path} to the daemon's /api/v1/{path} on its unix socket: method, query, body, headers, status and streamed body unchanged, except the panel Cookie and Authorization (not sent) and the daemon Set-Cookie (dropped). Open only when the package state is ready and no migration is unfinished (409 FIRC_BUSY otherwise).
 // @Tags firc
 // @Security CookieAuth
 // @Param path path string true "Daemon API path after /api/v1/"
@@ -611,6 +665,12 @@ func (h *FircPkgHandler) handleV1Proxy(w http.ResponseWriter, r *http.Request) {
 	}
 	if info.State != fircpkg.StateReady {
 		writeFircPkgRefusal(w, fircpkg.ErrNotReady{Info: info})
+		return
+	}
+	// На verify пакет уже ready, но переезд сверяет число групп и туннелей:
+	// мутация из другой вкладки дала бы ложный сбой.
+	if h.mig != nil && h.mig.Unfinished() {
+		writeFircPkgRefusal(w, fircpkg.ErrBusy)
 		return
 	}
 	// Успешная мутация через демон — подсказка firc; код снимается с ответа.
