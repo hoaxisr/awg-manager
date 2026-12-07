@@ -4413,6 +4413,36 @@ static void *suite_watchdog_thread(void *arg) {
     return NULL;
 }
 
+/* Длинная строка запроса (XHTTP с большим query): до 4 КБ принимается, длиннее — -414. */
+static void test_http_long_uri(void) {
+    static char raw[16384];
+    static char q[8192];
+    http_req_t req;
+
+    memset(q, 'a', 3000); q[3000] = '\0';
+    snprintf(raw, sizeof(raw), "GET /p?%s HTTP/1.1\r\nHost: x\r\n\r\n", q);
+    memset(&req, 0, sizeof(req));
+    int rc = feed_http_req(raw, strlen(raw), &req, NULL);
+    check("URI: query 3000 B accepted intact", rc >= 0 && strlen(req.query) == 3000 && strcmp(req.path, "/p") == 0);
+
+    memset(q, 'a', 4096); q[4096] = '\0';
+    snprintf(raw, sizeof(raw), "GET /p?%s HTTP/1.1\r\nHost: x\r\n\r\n", q);
+    check("URI: query 4096 B -> -414", feed_http_req(raw, strlen(raw), &req, NULL) == -414);
+
+    memset(q, 'b', 600); q[600] = '\0';
+    snprintf(raw, sizeof(raw), "GET /%s HTTP/1.1\r\nHost: x\r\n\r\n", q);
+    check("URI: path 601 B -> -414", feed_http_req(raw, strlen(raw), &req, NULL) == -414);
+
+    const char *extra = "GET / HTTP/1.1 junk\r\nHost: x\r\n\r\n";
+    check("URI: fourth token in request line rejected", feed_http_req(extra, strlen(extra), &req, NULL) == -1);
+
+    const char *h10 = "GET /a?b=1 HTTP/1.0\r\nHost: x\r\n\r\n";
+    memset(&req, 0, sizeof(req));
+    req.keep_alive = true;
+    rc = feed_http_req(h10, strlen(h10), &req, NULL);
+    check("URI: HTTP/1.0 parsed, keep_alive off", rc >= 0 && !req.keep_alive && strcmp(req.query, "b=1") == 0);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
@@ -4431,6 +4461,7 @@ int main(void) {
     if (pthread_create(&wd_th, NULL, suite_watchdog_thread, NULL) == 0) {
         pthread_detach(wd_th);
     }
+    test_http_long_uri();
     printf(">>> Starting test_cfg_snapshot_refcount...\n");
     test_cfg_snapshot_refcount();
     printf(">>> Starting test_a1_a9_credentials...\n");
