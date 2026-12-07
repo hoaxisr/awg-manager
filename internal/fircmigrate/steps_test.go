@@ -792,6 +792,27 @@ func TestDropCopy_OnlyInsideMigrationDir(t *testing.T) {
 	}
 }
 
+// R3-3: в списке — все готовые копии по порядку штампов; недописанные и
+// посторонние записи — нет.
+func TestCopies_ListsAllFinished(t *testing.T) {
+	rig := newOSRig(t)
+	if got, err := rig.steps().Copies(); err != nil || len(got) != 0 {
+		t.Fatalf("Copies без каталога = %v, %v", got, err)
+	}
+	const older = "20261101T000000Z"
+	rig.write(filepath.Join(CopiesDir, testStamp, "hwid"), "x")
+	rig.write(filepath.Join(CopiesDir, older, "hwid"), "x")
+	rig.write(filepath.Join(CopiesDir, ".20261203T000000Z.partial/hwid"), "x")
+	rig.write(filepath.Join(CopiesDir, "notes.txt"), "x")
+	got, err := rig.steps().Copies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{older, testStamp}; !slices.Equal(got, want) {
+		t.Errorf("Copies = %v, want %v", got, want)
+	}
+}
+
 func TestDropPackage_OnlyFromCacheWarnsOnFailure(t *testing.T) {
 	rig := newOSRig(t)
 	rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", "ipk")

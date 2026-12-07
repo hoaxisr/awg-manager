@@ -213,6 +213,8 @@ func (s *fakeSteps) DropCopy(stamp string) error {
 	return nil
 }
 
+func (s *fakeSteps) Copies() ([]string, error) { return nil, nil }
+
 func (s *fakeSteps) DropPackage(pkgPath string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -924,10 +926,33 @@ func TestRun_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 	t.Run("NoJournal", func(t *testing.T) {
 		h := newHarness(t)
 		r := h.runner()
-		if r.Dismiss() == nil || r.DeleteCopy() == nil {
-			t.Error("Dismiss/DeleteCopy без журнала без ошибки")
+		if r.Dismiss() == nil {
+			t.Error("Dismiss без журнала без ошибки")
 		}
 		wantNotCalled(t, h.steps, "DropCopy")
+	})
+
+	// R3-3: копию прежней попытки, на которую журнал не ссылается, удалить
+	// можно в любой фазе; имя проверяется до шагов.
+	t.Run("OtherCopy", func(t *testing.T) {
+		h := newHarness(t)
+		h.seedAt(PhaseInstall)
+		r := h.runner()
+		const old = "20261101T000000Z"
+		if err := r.DeleteCopy(old); err != nil {
+			t.Fatalf("DeleteCopy: %v", err)
+		}
+		for _, bad := range []string{"", "..", "../x", "a/b"} {
+			if err := r.DeleteCopy(bad); !errors.Is(err, ErrBadCopyName) {
+				t.Errorf("DeleteCopy(%q) = %v, want ErrBadCopyName", bad, err)
+			}
+		}
+		if !slices.Equal(h.steps.dropped, []string{old}) {
+			t.Errorf("DropCopy = %v", h.steps.dropped)
+		}
+		if j, _ := h.fileJournal(); j.CopyDeleted {
+			t.Error("CopyDeleted у копии журнала после удаления чужой")
+		}
 	})
 
 	t.Run("Unfinished", func(t *testing.T) {
@@ -937,8 +962,8 @@ func TestRun_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 		if r.Dismiss() == nil {
 			t.Error("Dismiss до done без ошибки")
 		}
-		if r.DeleteCopy() == nil {
-			t.Error("DeleteCopy до done без ошибки: копия нужна для повтора")
+		if err := r.DeleteCopy(testStamp); !errors.Is(err, ErrCopyNeeded) {
+			t.Errorf("DeleteCopy до done = %v, want ErrCopyNeeded: копия нужна для повтора", err)
 		}
 		wantNotCalled(t, h.steps, "DropCopy")
 		if j, _ := h.fileJournal(); j.Dismissed || j.CopyDeleted || j.Phase != PhaseInstall {
@@ -953,7 +978,7 @@ func TestRun_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 			t.Fatalf("Attempt: %v", err)
 		}
 		stamp := r.Journal().Stamp
-		if err := r.DeleteCopy(); err != nil {
+		if err := r.DeleteCopy(stamp); err != nil {
 			t.Fatalf("DeleteCopy: %v", err)
 		}
 		if !slices.Equal(h.steps.dropped, []string{stamp}) {

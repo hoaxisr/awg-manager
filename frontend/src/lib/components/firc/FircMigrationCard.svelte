@@ -8,12 +8,14 @@
 		migration: FircMigrationStatus;
 		/** Действие вкладки в ходу: кнопки заблокированы. */
 		busy?: boolean;
-		onaction: (action: FircMigrationAction) => void | Promise<void>;
+		/** name — штамп копии для delete-copy. */
+		onaction: (action: FircMigrationAction, name?: string) => void | Promise<void>;
 	}
 
 	let { migration, busy = false, onaction }: Props = $props();
 
-	let confirmDelete = $state(false);
+	/** Штамп копии, удаление которой подтверждается. */
+	let confirmDelete = $state<string | null>(null);
 
 	const STEP: Record<FircMigrationPhase, () => string> = {
 		plan: m.firc_mig_step_plan,
@@ -91,6 +93,10 @@
 		return out;
 	});
 
+	// Копию незаконченного переезда бэкенд не удалит: кнопки у неё нет.
+	const deletable = (name: string) => done || name !== migration.stamp;
+	const copyPath = (name: string) => `${migration.copiesDir}/${name}`;
+
 	const copyLine = $derived.by(() => {
 		if (migration.copyDeleted) return m.firc_mig_copy_deleted();
 		if (migration.copyPath) return m.firc_mig_copy_at({ path: migration.copyPath });
@@ -142,16 +148,25 @@
 		{/if}
 
 		<p class="mig-muted mig-copy">{copyLine}</p>
+		{#if migration.copies?.length}
+			<ul class="mig-list">
+				{#each migration.copies as name (name)}
+					<li class="mig-copy-row">
+						<span class="mig-copy">{copyPath(name)}</span>
+						{#if deletable(name)}
+							<Button size="sm" variant="outline-danger" disabled={locked} onclick={() => (confirmDelete = name)}>
+								{m.firc_mig_delete_copy()}
+							</Button>
+						{/if}
+					</li>
+				{/each}
+			</ul>
+		{/if}
 	</div>
 
 	{#snippet footer()}
 		<div class="mig-actions">
 			{#if done}
-				{#if !migration.copyDeleted && migration.stamp}
-					<Button size="sm" variant="outline-danger" disabled={locked} onclick={() => (confirmDelete = true)}>
-						{m.firc_mig_delete_copy()}
-					</Button>
-				{/if}
 				<Button size="sm" variant="primary" disabled={locked} onclick={() => onaction('dismiss')}>{m.firc_mig_dismiss()}</Button>
 			{:else}
 				<Button size="sm" variant="secondary" disabled={locked} onclick={() => onaction('retry')}>{m.firc_mig_retry()}</Button>
@@ -166,15 +181,16 @@
 		title={m.firc_mig_delete_copy()}
 		message={m.firc_mig_delete_copy_confirm()}
 		secondary={m.firc_mig_delete_copy_secondary()}
-		filePath={migration.copyPath}
+		filePath={copyPath(confirmDelete)}
 		confirmLabel={m.firc_mig_delete_copy()}
 		cancelLabel={m.common_cancel()}
 		variant="danger"
 		onConfirm={() => {
-			confirmDelete = false;
-			return onaction('delete-copy');
+			const name = confirmDelete ?? undefined;
+			confirmDelete = null;
+			return onaction('delete-copy', name);
 		}}
-		onClose={() => (confirmDelete = false)}
+		onClose={() => (confirmDelete = null)}
 	/>
 {/if}
 
@@ -220,6 +236,19 @@
 	.mig-copy {
 		font-family: var(--font-mono);
 		font-size: 0.75rem;
+	}
+
+	.mig-copy-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+		min-width: 0;
+	}
+
+	.mig-copy-row .mig-copy {
+		overflow-wrap: anywhere;
 	}
 
 	.mig-section-title {

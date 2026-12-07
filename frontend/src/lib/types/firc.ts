@@ -138,6 +138,8 @@ export interface FircMigrationStatus {
 	/** Каталог копий: туда ляжет копия, пока её ещё нет. */
 	copiesDir: string;
 	copyDeleted: boolean;
+	/** Штампы всех копий в каталоге копий, по времени. */
+	copies?: string[] | null;
 	version?: string;
 	report?: FircMigrationReport | null;
 	dismissed: boolean;

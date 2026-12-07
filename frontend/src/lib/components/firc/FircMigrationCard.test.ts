@@ -110,7 +110,7 @@ describe('карточка переезда на пакет firc', () => {
 	});
 
 	it('отчёт: «Удалить копию» спрашивает подтверждение, «Понятно» закрывает', async () => {
-		const onaction = show(mig({ phase: 'done', stamp: 's', copyPath: '/opt/etc/awg-manager/firc-migration/s' }));
+		const onaction = show(mig({ phase: 'done', stamp: 's', copyPath: '/opt/etc/awg-manager/firc-migration/s', copies: ['s'] }));
 		expect(screen.getByText(m.firc_mig_done_title())).toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_copy_at({ path: '/opt/etc/awg-manager/firc-migration/s' }))).toBeInTheDocument();
 		expect(screen.queryByRole('button', { name: m.firc_mig_retry() })).not.toBeInTheDocument();
@@ -120,10 +120,23 @@ describe('карточка переезда на пакет firc', () => {
 		expect(screen.getByText(m.firc_mig_delete_copy_confirm())).toBeInTheDocument();
 		const confirm = screen.getAllByRole('button', { name: m.firc_mig_delete_copy() }).at(-1)!;
 		await fireEvent.click(confirm);
-		expect(onaction).toHaveBeenCalledWith('delete-copy');
+		expect(onaction).toHaveBeenCalledWith('delete-copy', 's');
 
 		await fireEvent.click(screen.getByRole('button', { name: m.firc_mig_dismiss() }));
 		expect(onaction).toHaveBeenCalledWith('dismiss');
+	});
+
+	// R3-3: все копии каталога, у каждой своя кнопка; копию, нужную
+	// незаконченному переезду, удалить нельзя.
+	it('все копии каталога, кроме нужной переезду, удаляются по одной', async () => {
+		const onaction = show(mig({ phase: 'install', error: 'сбой', stamp: 'new', copies: ['old', 'new'] }));
+		expect(screen.getByText('/opt/etc/awg-manager/firc-migration/old')).toBeInTheDocument();
+		expect(screen.getByText('/opt/etc/awg-manager/firc-migration/new')).toBeInTheDocument();
+		const del = screen.getAllByRole('button', { name: m.firc_mig_delete_copy() });
+		expect(del).toHaveLength(1);
+		await fireEvent.click(del[0]);
+		await fireEvent.click(screen.getAllByRole('button', { name: m.firc_mig_delete_copy() }).at(-1)!);
+		expect(onaction).toHaveBeenCalledWith('delete-copy', 'old');
 	});
 
 	it('после удаления копии кнопки удаления нет', () => {

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -772,11 +773,14 @@ func TestWebUI_PutSurvivesDroppedRequest(t *testing.T) {
 	}
 }
 
-// migSteps — шаги переезда: обработчику нужен только DropCopy.
+// migSteps — шаги переезда: обработчику нужны только DropCopy и Copies.
 type migSteps struct {
 	fircmigrate.Steps
 	dropped []string
+	copies  []string
 }
+
+func (s *migSteps) Copies() ([]string, error) { return s.copies, nil }
 
 func (s *migSteps) DropCopy(stamp string) error {
 	s.dropped = append(s.dropped, stamp)
@@ -982,12 +986,17 @@ func TestMigration_RetryRefusedWhenNothingToDo(t *testing.T) {
 	}
 }
 
+const (
+	migStamp    = "20261202T101500Z"
+	migOldStamp = "20261101T000000Z"
+)
+
 func TestMigration_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 	t.Run("before done", func(t *testing.T) {
 		f := newPkgFixture(t, fircpkg.StateAbsent, "")
-		m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseInstall, Stamp: "s1"})
-		for _, a := range []string{"dismiss", "delete-copy"} {
-			expectRefusal(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"`+a+`"}`), "FIRC_MIGRATION_NOT_DONE", "")
+		m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseInstall, Stamp: migStamp})
+		for _, body := range []string{`{"action":"dismiss"}`, `{"action":"delete-copy","name":"` + migStamp + `"}`} {
+			expectRefusal(t, f.serve(http.MethodPost, "/api/firc/migration", body), "FIRC_MIGRATION_NOT_DONE", "")
 		}
 		if len(m.steps.dropped) != 0 || m.Journal().Dismissed {
 			t.Fatalf("dropped %v journal %+v", m.steps.dropped, m.Journal())
@@ -995,10 +1004,10 @@ func TestMigration_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 	})
 	t.Run("after done", func(t *testing.T) {
 		f := newPkgFixture(t, fircpkg.StateReady, "")
-		m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseDone, Stamp: "s1", Report: &fircmigrate.Report{}})
+		m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseDone, Stamp: migStamp, Report: &fircmigrate.Report{}})
 
-		mig := decodeMigration(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"delete-copy"}`))
-		if len(m.steps.dropped) != 1 || m.steps.dropped[0] != "s1" || mig == nil || !mig.CopyDeleted {
+		mig := decodeMigration(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"delete-copy","name":"`+migStamp+`"}`))
+		if len(m.steps.dropped) != 1 || m.steps.dropped[0] != migStamp || mig == nil || !mig.CopyDeleted {
 			t.Fatalf("dropped %v migration %+v", m.steps.dropped, mig)
 		}
 		mig = decodeMigration(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"dismiss"}`))
@@ -1010,6 +1019,29 @@ func TestMigration_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 			t.Fatalf("invalidations %v", evs)
 		}
 	})
+}
+
+// R3-3: вкладка видит все копии; удалить можно любую, кроме нужной
+// незаконченному переезду; имя — только штамп.
+func TestMigration_CopiesListAndDeleteByName(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateLegacy, "")
+	m := f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseInstall, Stamp: migStamp})
+	m.steps.copies = []string{migOldStamp, migStamp}
+
+	mig := decodeMigration(t, f.serve(http.MethodGet, "/api/firc/status", ""))
+	if mig == nil || !slices.Equal(mig.Copies, m.steps.copies) {
+		t.Fatalf("migration %+v", mig)
+	}
+	for _, bad := range []string{"", "..", "../settings.json", "a/b"} {
+		rec := f.serve(http.MethodPost, "/api/firc/migration", `{"action":"delete-copy","name":"`+bad+`"}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("name %q: status %d", bad, rec.Code)
+		}
+	}
+	decodeMigration(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"delete-copy","name":"`+migOldStamp+`"}`))
+	if !slices.Equal(m.steps.dropped, []string{migOldStamp}) {
+		t.Fatalf("dropped %v", m.steps.dropped)
+	}
 }
 
 func TestMigration_NoRunAction(t *testing.T) {

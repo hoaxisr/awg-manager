@@ -74,7 +74,7 @@
 		return control(action);
 	}
 
-	const migrationAction = (action: FircMigrationAction) => run(() => api.fircMigrationAction(action));
+	const migrationAction = (action: FircMigrationAction, name?: string) => run(() => api.fircMigrationAction(action, name));
 	const setWebUi = (on: boolean) => run(() => api.fircSetWebUi(on));
 </script>
 

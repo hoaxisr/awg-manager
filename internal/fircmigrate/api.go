@@ -97,6 +97,8 @@ type Steps interface {
 	Verify(ctx context.Context, groups, tunnels int) error
 	DisableAndRelease(ctx context.Context) error // вызывается под уже взятым локом
 	DropCopy(stamp string) error
+	// Copies — штампы готовых копий в каталоге копий, по порядку.
+	Copies() ([]string, error)
 	// DropPackage удаляет скачанный пакет после done; сбой — только строка в журнал.
 	DropPackage(pkgPath string)
 }

@@ -1730,6 +1730,10 @@ definitions:
     properties:
       attempts:
         type: integer
+      copies:
+        items:
+          type: string
+        type: array
       copiesDir:
         description: куда ляжет копия до copy
         type: string
@@ -8096,6 +8100,9 @@ definitions:
       action:
         description: retry | dismiss | delete-copy
         type: string
+      name:
+        description: 'delete-copy: штамп копии из migration.copies'
+        type: string
     type: object
   api.fircPkgWebUIRequest:
     properties:
@@ -11302,9 +11309,9 @@ paths:
       consumes:
       - application/json
       description: 'Actions: retry (wake the migration task now), dismiss (close the
-        report), delete-copy (remove the pre-migration copy). The migration itself
-        starts only by the panel. dismiss and delete-copy are allowed only after the
-        migration is done.'
+        report, only after the migration is done), delete-copy (remove the copy named
+        by name, one of migration.copies; the copy an unfinished migration needs is
+        refused). The migration itself starts only by the panel.'
       parameters:
       - description: Action
         in: body

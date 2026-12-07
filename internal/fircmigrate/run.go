@@ -396,17 +396,35 @@ func (r *Runner) Dismiss() error {
 	return r.update(func(j *Journal) { j.Dismissed = true })
 }
 
-// DeleteCopy — только после done; Steps.DropCopy(stamp), ставит CopyDeleted.
-func (r *Runner) DeleteCopy() error {
+var (
+	ErrBadCopyName = errors.New("имя копии не похоже на штамп переезда")
+	ErrCopyNeeded  = errors.New("переезд не закончен: копия нужна для повтора")
+)
+
+// Copies — все готовые копии в каталоге копий: сами они не удаляются (п. 7.3).
+func (r *Runner) Copies() ([]string, error) { return r.d.Steps.Copies() }
+
+// DeleteCopy — по кнопке, любая копия, кроме нужной незаконченному переезду.
+// Копия журнала после done отмечается CopyDeleted.
+func (r *Runner) DeleteCopy(stamp string) error {
+	if !stampSyntax.MatchString(stamp) {
+		return ErrBadCopyName
+	}
+	// Попытка идёт — её копия может быть уже готова, а в журнал ещё не записана.
+	if !r.attempt.TryLock() {
+		return ErrCopyNeeded
+	}
+	defer r.attempt.Unlock()
 	j := r.Journal()
-	if j.Phase != PhaseDone {
-		return errors.New("переезд не закончен: копия нужна для повтора")
+	ours := j.Stamp == stamp
+	if ours && j.Phase != "" && j.Phase != PhaseDone {
+		return ErrCopyNeeded
 	}
-	if j.Stamp == "" {
-		return errors.New("копии нет")
-	}
-	if err := r.d.Steps.DropCopy(j.Stamp); err != nil {
+	if err := r.d.Steps.DropCopy(stamp); err != nil {
 		return err
+	}
+	if !ours || j.Phase != PhaseDone {
+		return nil
 	}
 	return r.update(func(j *Journal) { j.CopyDeleted = true })
 }

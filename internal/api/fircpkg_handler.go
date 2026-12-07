@@ -53,7 +53,8 @@ type fircPkgMigration interface {
 	PlanCached() (fircmigrate.Report, error)
 	Unfinished() bool
 	Dismiss() error
-	DeleteCopy() error
+	DeleteCopy(stamp string) error
+	Copies() ([]string, error)
 	Kick()
 	Running() bool
 }
@@ -70,6 +71,7 @@ type FircMigrationStatus struct {
 	CopyPath    string     `json:"copyPath,omitempty"`
 	CopiesDir   string     `json:"copiesDir"` // куда ляжет копия до copy
 	CopyDeleted bool       `json:"copyDeleted"`
+	Copies      []string   `json:"copies,omitempty"`
 	Version     string     `json:"version,omitempty"`
 	// Report — до copy план по живой конфигурации, дальше — из журнала.
 	Report    *fircmigrate.Report `json:"report,omitempty"`
@@ -103,7 +105,8 @@ type fircPkgControlRequest struct {
 }
 
 type fircPkgMigrationRequest struct {
-	Action string `json:"action"` // retry | dismiss | delete-copy
+	Action string `json:"action"`         // retry | dismiss | delete-copy
+	Name   string `json:"name,omitempty"` // delete-copy: штамп копии из migration.copies
 }
 
 type fircPkgWebUIRequest struct {
@@ -272,6 +275,9 @@ func (h *FircPkgHandler) migrationStatus(state fircpkg.State) *FircMigrationStat
 	if j.Stamp != "" {
 		m.CopyPath = path.Join(fircmigrate.CopiesDir, j.Stamp)
 	}
+	// Список — для кнопок удаления; не прочитан — вкладка остаётся при пути из
+	// журнала, переезд от этого не зависит.
+	m.Copies, _ = h.mig.Copies()
 	// План читает живой /opt/etc/firc: только пока прежний рантайм на месте и
 	// отчёта в журнале ещё нет (до copy).
 	if m.Report == nil && legacy {
@@ -457,7 +463,7 @@ func (h *FircPkgHandler) handleWebUI(w http.ResponseWriter, r *http.Request) {
 }
 
 // @Summary Retry the migration to the firc package, or close its report
-// @Description Actions: retry (wake the migration task now), dismiss (close the report), delete-copy (remove the pre-migration copy). The migration itself starts only by the panel. dismiss and delete-copy are allowed only after the migration is done.
+// @Description Actions: retry (wake the migration task now), dismiss (close the report, only after the migration is done), delete-copy (remove the copy named by name, one of migration.copies; the copy an unfinished migration needs is refused). The migration itself starts only by the panel.
 // @Tags firc
 // @Accept json
 // @Produce json
@@ -502,7 +508,17 @@ func (h *FircPkgHandler) handleMigration(w http.ResponseWriter, r *http.Request)
 	case "dismiss":
 		err = h.mig.Dismiss()
 	case "delete-copy":
-		err = h.mig.DeleteCopy()
+		switch err = h.mig.DeleteCopy(req.Name); {
+		case errors.Is(err, fircmigrate.ErrBadCopyName):
+			response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "BAD_REQUEST")
+			return
+		case errors.Is(err, fircmigrate.ErrCopyNeeded):
+			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_MIGRATION_NOT_DONE")
+			return
+		case err != nil:
+			response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "FIRC_MIGRATION_FAILED")
+			return
+		}
 	default:
 		response.ErrorWithStatus(w, http.StatusBadRequest, "unsupported action: "+req.Action, "BAD_REQUEST")
 		return

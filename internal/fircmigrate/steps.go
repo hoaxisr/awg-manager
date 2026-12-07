@@ -399,6 +399,23 @@ func (s osSteps) DropPackage(pkgPath string) {
 	}
 }
 
+func (s osSteps) Copies() ([]string, error) {
+	ents, err := os.ReadDir(s.path(CopiesDir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string // ReadDir сортирует по имени — по штампу, то есть по времени
+	for _, e := range ents {
+		if e.IsDir() && stampSyntax.MatchString(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out, nil
+}
+
 func (s osSteps) DropCopy(stamp string) error {
 	if !stampSyntax.MatchString(stamp) {
 		return fmt.Errorf("штамп копии %q", stamp)
