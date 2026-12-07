@@ -278,8 +278,15 @@ func (m *Manager) upgrade(ctx context.Context) error {
 		return errors.Join(err, updErr)
 	}
 	m.setProgress(.85)
-	if after, err := m.det.Detect(); err == nil && after.State != StateReady && after.Version == before.Version {
-		return errors.Join(ErrNotReady{Info: after}, m.d.SetAutostart(autostart))
+	if after, err := m.det.Detect(); err == nil && after.State != StateReady {
+		if after.Version == before.Version {
+			return errors.Join(ErrNotReady{Info: after}, m.d.SetAutostart(autostart))
+		}
+		if adopt {
+			// Новее, но всё ещё ниже минимальной: демон работал мимо AWGM Route
+			// (unsupported это позволяет) — поднимается обратно, как был.
+			return errors.Join(ErrNotReady{Info: after}, m.d.Start(ctx))
+		}
 	}
 	if err := m.checkInstalled(ctx); err != nil {
 		return err

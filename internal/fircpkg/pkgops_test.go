@@ -457,6 +457,24 @@ func TestUpgrade_NothingNewerLeavesDaemonAlone(t *testing.T) {
 	}
 }
 
+// N-4: новее, но всё ещё ниже минимальной; демон работал мимо AWGM Route —
+// остаётся работать, как до нажатия, а «ниже минимальной» видно в статусе.
+func TestUpgrade_StillUnsupportedRunningKeepsRunning(t *testing.T) {
+	h, hooks := unsupportedRunning(t, false)
+	h.installVersion = "1.5"
+	m := h.manager()
+	if err := m.StartUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if st := m.Status(); !strings.Contains(st.Error, "1.5") {
+		t.Fatalf("status = %+v", st)
+	}
+	if !h.running || !h.autostart || h.engineName != "sing-box" || len(*hooks) != 0 {
+		t.Fatalf("running=%v autostart=%v engine=%s hooks=%v calls=%v", h.running, h.autostart, h.engineName, *hooks, h.calls)
+	}
+}
+
 func TestUninstall_RefusedWhileEnabled(t *testing.T) {
 	h := newOpsHost(t, StateReady)
 	h.engineName = "firc"
