@@ -1170,6 +1170,34 @@ func TestAuto_NotStartedWhenNotLegacy(t *testing.T) {
 	}
 }
 
+// I-2: журнал с фазой до cutover, а прежнего рантайма уже нет (firc поставлен
+// руками, восстановлен бэкап): переезжать нечего — журнал сбрасывается, иначе
+// он вечно держал бы вкладку в «переезде».
+func TestAuto_PreCutoverJournalDroppedWhenNotLegacy(t *testing.T) {
+	for _, phase := range []Phase{PhasePlan, PhaseFetch, PhaseCopy} {
+		t.Run(string(phase), func(t *testing.T) {
+			h := newHarness(t)
+			h.seed(Journal{Phase: phase, Error: "нет сети", Attempts: 4})
+			rig := newAuto(h, false)
+			rig.start(t)
+			select {
+			case <-rig.exited:
+			case <-time.After(waitLimit):
+				t.Fatal("Loop не вышел: переезжать нечего")
+			}
+			if j, ok := h.fileJournal(); ok {
+				t.Fatalf("журнал остался: %+v", j)
+			}
+			if j := rig.r.Journal(); j.Phase != "" {
+				t.Fatalf("журнал в памяти: %+v", j)
+			}
+			if c := h.steps.snapshot(); len(c) != 0 {
+				t.Errorf("вызваны %v", c)
+			}
+		})
+	}
+}
+
 func TestAuto_FetchFailureWaitsAndRetries(t *testing.T) {
 	h := newHarness(t)
 	h.steps.fetchErrs = []error{errBoom, errBoom}

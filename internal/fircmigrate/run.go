@@ -75,6 +75,25 @@ func unfinished(p Phase) bool {
 	return p == PhaseCutover || p == PhaseInstall || p == PhaseVerify
 }
 
+// forgetUnstarted сбрасывает журнал с фазой до cutover: прежнего рантайма уже
+// нет (firc поставлен руками, восстановлен бэкап), переезжать нечего, а такой
+// журнал держал бы вкладку в «переезде». Копия прерванной попытки, если есть,
+// остаётся на диске. Файл не удалён — журнал в памяти всё равно пуст, статус
+// фазу до cutover вне legacy не показывает, следующий старт повторит.
+func (r *Runner) forgetUnstarted() {
+	r.mu.Lock()
+	if !r.j.Phase.BeforeCutover() {
+		r.mu.Unlock()
+		return
+	}
+	r.j = Journal{}
+	_ = os.Remove(r.d.JournalPath)
+	r.mu.Unlock()
+	if r.notify != nil {
+		r.notify()
+	}
+}
+
 // update меняет журнал и пишет его атомарно; память меняется и при сбое
 // записи, чтобы вкладка видела причину.
 func (r *Runner) update(f func(j *Journal)) error {

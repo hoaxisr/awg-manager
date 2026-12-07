@@ -65,6 +65,7 @@ func (a *Auto) Loop(ctx context.Context) {
 				continue
 			}
 			if !legacy {
+				a.r.forgetUnstarted()
 				return
 			}
 		}

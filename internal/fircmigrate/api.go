@@ -18,6 +18,11 @@ const (
 	PhaseDone    Phase = "done"
 )
 
+// BeforeCutover — фаза до точки невозврата: прежний рантайм ещё не тронут.
+func (p Phase) BeforeCutover() bool {
+	return p == PhasePlan || p == PhaseFetch || p == PhaseCopy
+}
+
 // Journal — содержимое firc-migration.json.
 type Journal struct {
 	Phase       Phase     `json:"phase"`

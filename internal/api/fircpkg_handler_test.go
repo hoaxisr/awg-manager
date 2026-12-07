@@ -844,6 +844,23 @@ func TestStatus_MigrationPlanShownBeforeCutover(t *testing.T) {
 	})
 }
 
+// I-2: переезд ждал репозитория, а firc поставили руками (или восстановили
+// бэкап): фаза до cutover вне legacy — не переезд, вкладка не заперта.
+func TestStatus_PreCutoverJournalOutsideLegacyHidden(t *testing.T) {
+	for _, phase := range []fircmigrate.Phase{fircmigrate.PhasePlan, fircmigrate.PhaseFetch, fircmigrate.PhaseCopy} {
+		for _, state := range []fircpkg.State{fircpkg.StateReady, fircpkg.StateAbsent, fircpkg.StateUnsupported} {
+			t.Run(string(phase)+"/"+string(state), func(t *testing.T) {
+				f := newPkgFixture(t, state, "")
+				f.withMigration(&fircmigrate.Journal{Phase: phase, Error: "нет сети", Attempts: 3})
+				_, raw := decodePkgStatus(t, f.serve(http.MethodGet, "/api/firc/status", ""))
+				if _, ok := raw["migration"]; ok {
+					t.Fatalf("migration in %v", raw)
+				}
+			})
+		}
+	}
+}
+
 func TestStatus_ShowsUnfinishedMigrationAfterRestart(t *testing.T) {
 	// После cutover прежнего пакета нет, нового ещё нет: состояние absent.
 	f := newPkgFixture(t, fircpkg.StateAbsent, "")

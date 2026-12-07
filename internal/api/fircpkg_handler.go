@@ -248,7 +248,9 @@ func (h *FircPkgHandler) migrationStatus(state fircpkg.State) *FircMigrationStat
 	}
 	j := h.mig.Journal()
 	legacy := state == fircpkg.StateLegacy
-	if j.Phase == "" && !legacy {
+	// Фаза до cutover без прежнего рантайма (firc поставлен руками, восстановлен
+	// бэкап) — не переезд: журнал сбросит задача переезда, вкладку он не запирает.
+	if !legacy && (j.Phase == "" || j.Phase.BeforeCutover()) {
 		return nil
 	}
 	m := &FircMigrationStatus{
