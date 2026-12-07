@@ -222,13 +222,7 @@ func (r *Runner) Attempt(ctx context.Context) error {
 func (r *Runner) fresh(ctx context.Context) error {
 	r.mu.Lock()
 	if r.j.Phase == PhaseDone {
-		// Новый переезд. Штамп копии прежнего остаётся, пока она есть: её
-		// удалит шаг copy, как копию прерванной попытки.
-		stamp := r.j.Stamp
-		if r.j.CopyDeleted {
-			stamp = ""
-		}
-		r.j = Journal{Stamp: stamp}
+		r.j = Journal{} // новый переезд; копия прежнего остаётся на диске (п. 7.3)
 	}
 	r.mu.Unlock()
 

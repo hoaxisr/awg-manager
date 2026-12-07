@@ -1256,15 +1256,16 @@ func TestAuto_PreCutoverJournalDroppedWhenNotLegacy(t *testing.T) {
 	})
 }
 
-// N-3: новый переезд поверх done — копия прежнего не остаётся без ссылки.
-func TestRun_FreshAfterDoneDropsPreviousCopy(t *testing.T) {
+// П. 7.3 (R2-2): копия законченного переезда сама не удаляется — даже когда
+// поверх начинается новый; удаляет её только пользователь.
+func TestRun_FreshAfterDoneKeepsPreviousCopy(t *testing.T) {
 	h := newHarness(t)
 	h.seed(Journal{Phase: PhaseDone, Stamp: "20200101T000000Z"})
 	if err := h.runner().Attempt(context.Background()); err != nil {
 		t.Fatalf("Attempt: %v", err)
 	}
-	if !slices.Contains(h.steps.dropped, "20200101T000000Z") {
-		t.Errorf("удалены %v, want копию прежнего переезда", h.steps.dropped)
+	if slices.Contains(h.steps.dropped, "20200101T000000Z") {
+		t.Errorf("удалены %v: копия законченного переезда", h.steps.dropped)
 	}
 }
 
