@@ -110,6 +110,15 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(fircUiRoot).not.toHaveBeenCalled();
 	});
 
+	it('ready с журналом фазы до cutover (firc поставлен руками) — не переезд', async () => {
+		setStatus(base({ state: 'ready', migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
+		render(FircRouterPanel);
+		expect(screen.getByTestId('firc-ui-root')).toBeInTheDocument();
+		expect(screen.queryByText(m.firc_mig_title())).not.toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_router_start() }));
+		expect(api.fircControl).toHaveBeenCalledWith('start');
+	});
+
 	it('ready: копия mt-c смонтирована, переключатель веб-интерфейса в полосе', async () => {
 		setStatus(base({ state: 'ready', selected: true, running: true }));
 		render(FircRouterPanel);

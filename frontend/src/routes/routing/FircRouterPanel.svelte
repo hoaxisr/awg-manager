@@ -10,7 +10,7 @@
 	import { FircMigrationCard, FircStateCard, type FircStateCardAction } from '$lib/components/firc';
 	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
 	import { RotateCw, Power } from 'lucide-svelte';
-	import { fircWebUiUrl, type FircControlAction, type FircMigrationAction, type FircStatus } from '$lib/types/firc';
+	import { fircMigrating, fircWebUiUrl, type FircControlAction, type FircMigrationAction, type FircStatus } from '$lib/types/firc';
 
 	let fircUiTab = $state<'groups' | 'tunnels' | 'logs' | 'settings'>('groups');
 	let busy = $state(false);
@@ -20,7 +20,7 @@
 	const st = $derived($fircStatus);
 	const mig = $derived(st?.migration ?? null);
 	// Переезд не закончен: в legacy и после точки невозврата, пока пакета нет.
-	const migrating = $derived(!!mig && mig.phase !== 'done');
+	const migrating = $derived(fircMigrating(st));
 	const showReport = $derived(!!mig && mig.phase === 'done' && !mig.dismissed);
 	const ready = $derived(st?.state === 'ready' && !migrating);
 	// Запуск — пакета firc и прежнего рантайма, пока переезд ждёт (обратно

@@ -157,6 +157,17 @@ export interface FircStatus {
 	migration?: FircMigrationStatus | null;
 }
 
+/**
+ * Переезд не закончен: стоит прежний рантайм, либо журнал за точкой невозврата
+ * (пакета ещё нет). Журнал с фазой до cutover вне legacy — не переезд: firc
+ * поставили руками, бэкенд такой журнал сбрасывает.
+ */
+export function fircMigrating(st: FircStatus | null): boolean {
+	if (!st) return false;
+	const phase = st.migration?.phase;
+	return st.state === 'legacy' || phase === 'cutover' || phase === 'install' || phase === 'verify';
+}
+
 export type FircControlAction = 'start' | 'stop' | 'restart' | 'keep-firc' | 'keep-singbox';
 export type FircMigrationAction = 'retry' | 'dismiss' | 'delete-copy';
 
