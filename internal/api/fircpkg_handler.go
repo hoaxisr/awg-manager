@@ -590,7 +590,7 @@ func (w *fircPkgStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWr
 // не отдаётся.
 //
 // @Summary Transparent proxy to the firc daemon API
-// @Description Passes /api/firc/v1/{path} to the daemon's /api/v1/{path} on its unix socket: method, query, body, headers, status and streamed body unchanged, except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open only when the package state is ready.
+// @Description Passes /api/firc/v1/{path} to the daemon's /api/v1/{path} on its unix socket: method, query, body, headers, status and streamed body unchanged, except the panel Cookie and Authorization (not sent) and the daemon Set-Cookie (dropped). Open only when the package state is ready and no migration is unfinished (409 FIRC_BUSY otherwise).
 // @Tags firc
 // @Security CookieAuth
 // @Param path path string true "Daemon API path after /api/v1/"
