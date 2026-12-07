@@ -518,6 +518,12 @@ func (h *FircPkgHandler) handleMigration(w http.ResponseWriter, r *http.Request)
 		}
 		h.mig.Kick()
 	case "start":
+		// Как у retry: нажатие во время попытки уже учтено, а пинок в буфере
+		// после её сбоя повторил бы сразу, мимо лестницы.
+		if h.mig.Running() {
+			response.ErrorWithStatus(w, http.StatusConflict, "Идёт операция с пакетом firc.", "FIRC_BUSY")
+			return
+		}
 		info, derr := h.det.Detect()
 		if derr != nil {
 			response.ErrorWithStatus(w, http.StatusInternalServerError, derr.Error(), "FIRC_STATE_FAILED")

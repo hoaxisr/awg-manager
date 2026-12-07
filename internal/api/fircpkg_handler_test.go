@@ -1050,6 +1050,18 @@ func TestMigration_CopiesListAndDeleteByName(t *testing.T) {
 	}
 }
 
+// Н6-2: «Перенести настройки» во время попытки — 409, пинок не копится
+// (иначе после сбоя повтор пошёл бы сразу, мимо лестницы).
+func TestMigration_StartRefusedWhileRunning(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateLegacy, "")
+	m := f.withMigration(nil)
+	m.running.Store(true)
+	expectRefusal(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"start"}`), "FIRC_BUSY", "")
+	if m.kicks.Load() != 0 || m.started.Load() {
+		t.Fatalf("kicks %d started %v", m.kicks.Load(), m.started.Load())
+	}
+}
+
 func TestMigration_NoRunAction(t *testing.T) {
 	f := newPkgFixture(t, fircpkg.StateLegacy, "")
 	m := f.withMigration(nil)
