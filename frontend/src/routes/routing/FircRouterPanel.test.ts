@@ -175,6 +175,15 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(refreshFircStatus).toHaveBeenCalled();
 	});
 
+	it('ready: демон работает мимо панели, AWGM Route не выбран — и «Стоп», и «Запустить»', async () => {
+		setStatus(base({ state: 'ready', selected: false, running: true }));
+		render(FircRouterPanel);
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_router_stop() }));
+		expect(api.fircControl).toHaveBeenCalledWith('stop');
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_router_start() }));
+		expect(api.fircControl).toHaveBeenCalledWith('start');
+	});
+
 	it('незаконченный переезд в ready: без «Запустить» и переключателя веб-интерфейса', () => {
 		setStatus(base({ state: 'ready', migration: migration({ phase: 'verify', error: 'групп 3, ожидалось 4' }) }));
 		render(FircRouterPanel);

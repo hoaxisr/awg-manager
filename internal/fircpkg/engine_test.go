@@ -444,6 +444,19 @@ func TestDisable_ForeignDaemonKeepsSingboxBlocked(t *testing.T) {
 	}
 }
 
+// M-3: «Стоп» во вкладке для fircd, поднятого мимо панели при выбранном
+// sing-box, — только демон и метка; sing-box не отпускается.
+func TestDisable_StrayDaemonWhileSingboxSelected(t *testing.T) {
+	h := &engineHost{engine: "sing-box", running: true, autostart: true, busy: true}
+	e := newTestEngine(t, StateReady, h)
+	if err := e.Disable(context.Background()); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if want := []string{"stop", "autostart:off"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
+	}
+}
+
 func TestResolve_KeepFircStartsStoppedDaemon(t *testing.T) {
 	e, h := conflictEngine(t)
 	h.running = false

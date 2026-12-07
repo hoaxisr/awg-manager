@@ -31,6 +31,9 @@
 		((st?.state === 'ready' && !migrating) || st?.state === 'legacy') && !st.selected && !st.conflict
 	);
 	const canStop = $derived(st?.state === 'ready' || st?.state === 'legacy' ? !!st?.selected : st?.state === 'unsupported' && (st.running || st.selected));
+	// Демон поднят мимо панели (поставлен или запущен при работающей панели):
+	// конфликт ищется только на её старте, поэтому — «Стоп» рядом с «Запустить».
+	const strayRunning = $derived(ready && !!st?.running && !st.selected && !st.conflict);
 	const canRestart = $derived((st?.state === 'ready' || st?.state === 'legacy') && !!st?.selected);
 	const webUrl = $derived(st ? fircWebUiUrl(st.webUi.port, window.location) : null);
 
@@ -103,12 +106,13 @@
 						<RotateCw size={15} />
 					</IconButton>
 				{/if}
-				{#if canStop}
+				{#if canStop || strayRunning}
 					<Button variant="secondary" size="sm" onclick={() => control('stop')} disabled={busy}>
 						{#snippet iconBefore()}<Power size={15} />{/snippet}
 						{m.firc_router_stop()}
 					</Button>
-				{:else if canStart}
+				{/if}
+				{#if canStart}
 					<Button variant="primary" size="sm" onclick={() => control('start')} disabled={busy}>
 						{#snippet iconBefore()}<Power size={15} />{/snippet}
 						{m.firc_router_start()}
