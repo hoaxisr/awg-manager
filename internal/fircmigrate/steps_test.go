@@ -610,6 +610,61 @@ func TestAdopt_FilePartOfCutoverOnly(t *testing.T) {
 	}
 }
 
+// N-1: сбой посередине Adopt (после снятия awgm-ext.json; на записи
+// firc.conf) и повтор после перезапуска панели. Повтор доводит из копии первой
+// попытки: данные awgm-ext.json в результате, веб-интерфейс выключен; копия одна.
+func TestAdoptLeftover_ResumesAfterFailureMidAdopt(t *testing.T) {
+	for _, failOn := range []string{"webui", "firc.conf"} {
+		t.Run(failOn, func(t *testing.T) {
+			rig := newOSRig(t)
+			for _, f := range legacyConfigFiles {
+				rig.write(LiveDir+"/"+f, readFile(t, "testdata/legacy/"+f))
+			}
+			fail := true
+			rig.cfg.MarkWebUIOff = func(bool) error {
+				if fail && failOn == "webui" {
+					return errBoom
+				}
+				return nil
+			}
+			st := NewOSSteps(rig.cfg).(osSteps)
+			st.write = func(p string, data []byte, perm os.FileMode) error {
+				if fail && filepath.Base(p) == failOn {
+					return errBoom
+				}
+				return storage.AtomicWritePerm(p, data, perm)
+			}
+			deps := Deps{
+				JournalPath: rig.path("/opt/etc/awg-manager/firc-migration.json"),
+				Read: func(dir string) (Legacy, error) {
+					l, err := ReadLegacy(dir)
+					l.ServerIface = goldenServers
+					return l, err
+				},
+				LiveDir: rig.path(LiveDir),
+				CopyDir: func(s string) string { return CopyConfigDir(rig.root, s) },
+				Steps:   st,
+			}
+			if err := NewRunner(deps).AdoptLeftover(context.Background()); !errors.Is(err, errBoom) {
+				t.Fatalf("первая попытка: %v, want boom", err)
+			}
+			fail = false
+			if err := NewRunner(deps).AdoptLeftover(context.Background()); err != nil {
+				t.Fatalf("повтор: %v", err)
+			}
+			for _, name := range []string{"groups.yaml", "tunnels.yaml", "firc.conf"} {
+				got, want := []byte(rig.read(LiveDir+"/"+name)), []byte(readFile(t, "testdata/want/"+name))
+				if g, w := normYAML(t, name, got), normYAML(t, name, want); g != w {
+					t.Errorf("%s:\n--- got\n%s\n--- want\n%s", name, g, w)
+				}
+			}
+			if copies, _ := os.ReadDir(rig.path(CopiesDir)); len(copies) != 1 {
+				t.Errorf("копий %d, want 1", len(copies))
+			}
+		})
+	}
+}
+
 func TestInstall_FromFetchedFileNoNetwork(t *testing.T) {
 	rig := newOSRig(t)
 	rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", string(ipkBytes(t, "0.7.0")))

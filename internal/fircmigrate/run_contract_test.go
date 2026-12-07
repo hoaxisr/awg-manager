@@ -837,6 +837,39 @@ func TestRun_AdoptLeftover(t *testing.T) {
 			t.Error("журнал создан")
 		}
 	})
+	// N-3: копия без ссылки из журнала не остаётся (в ней hwid и подписки).
+	t.Run("FailureBeforeJournalDropsCopy", func(t *testing.T) {
+		h := newHarness(t)
+		h.steps.copyErrs = []error{errBoom}
+		if err := os.MkdirAll(h.liveDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(h.liveDir(), "awgm-ext.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.runner().AdoptLeftover(context.Background()); !errors.Is(err, errBoom) {
+			t.Fatalf("AdoptLeftover = %v, want boom", err)
+		}
+		if h.steps.copyStamp == "" || !slices.Equal(h.steps.dropped, []string{h.steps.copyStamp}) {
+			t.Errorf("удалены %v, копия %q", h.steps.dropped, h.steps.copyStamp)
+		}
+	})
+	t.Run("OverwrittenJournalCopyDropped", func(t *testing.T) {
+		h := newHarness(t)
+		h.seed(Journal{Phase: PhaseDone, Stamp: "20200101T000000Z"})
+		if err := os.MkdirAll(h.liveDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(h.liveDir(), "awgm-ext.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.runner().AdoptLeftover(context.Background()); err != nil {
+			t.Fatalf("AdoptLeftover: %v", err)
+		}
+		if !slices.Equal(h.steps.dropped, []string{"20200101T000000Z"}) {
+			t.Errorf("удалены %v, want копию прежнего журнала", h.steps.dropped)
+		}
+	})
 	t.Run("RefusedWhileMigrationUnfinished", func(t *testing.T) {
 		h := newHarness(t)
 		h.seedAt(PhaseInstall)

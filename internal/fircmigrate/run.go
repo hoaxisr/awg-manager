@@ -390,13 +390,18 @@ func (r *Runner) refetch(ctx context.Context, step func(func(context.Context) er
 // done, его покажет вкладка. Файлов прежнего формата нет — ничего. Лок ядра
 // держит вызывающий (Manager.install).
 func (r *Runner) AdoptLeftover(ctx context.Context) error {
+	r.attempt.Lock()
+	defer r.attempt.Unlock()
+	old := r.Journal()
+	if old.Phase == PhaseAdopt {
+		// Прерванная попытка: признак формата по живым файлам уже неверен.
+		return r.adopt(ctx, old.Stamp)
+	}
 	legacy, err := LegacyFormat(r.d.LiveDir)
 	if err != nil || !legacy {
 		return err
 	}
-	r.attempt.Lock()
-	defer r.attempt.Unlock()
-	if r.Unfinished() {
+	if unfinished(old.Phase) {
 		return errors.New("переезд на пакет firc не закончен: его доведёт сама панель")
 	}
 	rep, err := r.Plan()
@@ -404,9 +409,26 @@ func (r *Runner) AdoptLeftover(ctx context.Context) error {
 		return err
 	}
 	stamp := time.Now().UTC().Format("20060102T150405Z")
-	if err := r.d.Steps.Copy(ctx, stamp, Manifest{Report: rep}); err != nil {
+	// До журнала adopt копию никто не помнит: при сбое она удаляется (в ней
+	// hwid и ссылки подписок). Копия прежнего журнала теряет ссылку — тоже.
+	err = r.d.Steps.Copy(ctx, stamp, Manifest{Report: rep})
+	if err == nil {
+		_, _, err = r.convert(r.d.CopyDir(stamp))
+	}
+	if err == nil && old.Stamp != "" && !old.CopyDeleted {
+		err = r.d.Steps.DropCopy(old.Stamp)
+	}
+	if err != nil {
+		return errors.Join(err, r.d.Steps.DropCopy(stamp))
+	}
+	if err := r.update(func(j *Journal) { *j = Journal{Phase: PhaseAdopt, Stamp: stamp, Report: &rep} }); err != nil {
 		return err
 	}
+	return r.adopt(ctx, stamp)
+}
+
+// adopt — запись конвертации из копии stamp и журнал done. Повторяема.
+func (r *Runner) adopt(ctx context.Context, stamp string) error {
 	conv, _, err := r.convert(r.d.CopyDir(stamp))
 	if err != nil {
 		return err
@@ -414,8 +436,7 @@ func (r *Runner) AdoptLeftover(ctx context.Context) error {
 	if err := r.d.Steps.Adopt(ctx, stamp, conv); err != nil {
 		return err
 	}
-	// Новый журнал: копия прежнего переезда, если был, остаётся на диске.
-	return r.update(func(j *Journal) { *j = Journal{Phase: PhaseDone, Stamp: stamp, Report: &rep} })
+	return r.update(func(j *Journal) { j.Phase = PhaseDone })
 }
 
 // Dismiss — только после done; ставит Dismissed.

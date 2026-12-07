@@ -16,6 +16,9 @@ const (
 	PhaseInstall Phase = "install"
 	PhaseVerify  Phase = "verify"
 	PhaseDone    Phase = "done"
+	// PhaseAdopt — AdoptLeftover начал переписывать файлы из копии Stamp:
+	// повтор доводит из неё же, живые файлы уже могли поменяться наполовину.
+	PhaseAdopt Phase = "adopt"
 )
 
 // BeforeCutover — фаза до точки невозврата: прежний рантайм ещё не тронут.
