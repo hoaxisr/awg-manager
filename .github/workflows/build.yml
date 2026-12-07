@@ -7,7 +7,9 @@ on:
       - 'dev-*'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Теги dev-* публикуют один и тот же pre-release latest: новый тег отменяет
+  # старую сборку, иначе latest достался бы той, что закончила последней.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && 'publish-latest' || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -252,6 +254,8 @@ jobs:
 
   pre-release:
     name: Pre-release
+    # Ручной запуск — сборка для стенда (артефакты), latest публикует только тег.
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     needs:
       - build
