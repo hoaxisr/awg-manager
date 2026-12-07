@@ -89,6 +89,7 @@ type FircStatus struct {
 	Version    string               `json:"version,omitempty"`
 	MinVersion string               `json:"minVersion"`
 	Reason     string               `json:"reason,omitempty"`
+	NoRuntime  bool                 `json:"noRuntime,omitempty"` // legacy по файлам: запускать нечего
 	Selected   bool                 `json:"selected"`
 	Running    bool                 `json:"running"`
 	Conflict   bool                 `json:"conflict,omitempty"`
@@ -203,6 +204,8 @@ func writeFircPkgRefusal(w http.ResponseWriter, err error) bool {
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_ACTIVE")
 	case errors.Is(err, fircpkg.ErrForeignDaemon):
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_FOREIGN")
+	case errors.Is(err, fircpkg.ErrNoLegacyRuntime):
+		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_NO_RUNTIME")
 	case errors.Is(err, fircpkg.ErrNotSelected):
 		response.ErrorWithStatus(w, http.StatusConflict, "AWGM Route engine is not selected", "FIRC_NOT_SELECTED")
 	case errors.As(err, &notReady):
@@ -223,6 +226,7 @@ func (h *FircPkgHandler) status(ctx context.Context) (FircStatus, error) {
 		Version:    info.Version,
 		MinVersion: fircpkg.MinVersion,
 		Reason:     info.Reason,
+		NoRuntime:  info.NoRuntime,
 		Selected:   h.engine.Selected(ctx),
 		Conflict:   h.engine.Conflict(),
 		Op:         h.mgr.Status(),

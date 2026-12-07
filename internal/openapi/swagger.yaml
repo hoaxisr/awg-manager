@@ -1764,6 +1764,9 @@ definitions:
         $ref: '#/definitions/api.FircMigrationStatus'
       minVersion:
         type: string
+      noRuntime:
+        description: 'legacy по файлам: запускать нечего'
+        type: boolean
       op:
         $ref: '#/definitions/fircpkg.OpStatus'
       reason:

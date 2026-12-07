@@ -591,6 +591,7 @@ const api_FircStatus: v.GenericSchema = v.looseObject({
 	conflict: v.optional(v.nullable(v.boolean())),
 	migration: v.optional(v.nullable(v.lazy(() => api_FircMigrationStatus))),
 	minVersion: v.optional(v.nullable(v.string())),
+	noRuntime: v.optional(v.nullable(v.boolean())),
 	op: v.optional(v.nullable(v.lazy(() => fircpkg_OpStatus))),
 	reason: v.optional(v.nullable(v.string())),
 	running: v.optional(v.nullable(v.boolean())),

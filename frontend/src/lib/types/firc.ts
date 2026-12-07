@@ -149,6 +149,8 @@ export interface FircStatus {
 	version?: string;
 	minVersion: string;
 	reason?: string;
+	/** legacy только по файлам: прежнего рантайма нет, запускать нечего. */
+	noRuntime?: boolean;
 	selected: boolean;
 	running: boolean;
 	conflict?: boolean;

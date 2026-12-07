@@ -335,6 +335,27 @@ func TestStatus_ShapePerState(t *testing.T) {
 	}
 }
 
+// R3-1/R3-2: legacy по файлам — статус несёт noRuntime, «Запустить» отказывает
+// понятным текстом, sing-box не тронут.
+func TestControl_NoLegacyRuntime(t *testing.T) {
+	f := newPkgFixture(t, fircpkg.StateAbsent, "")
+	ext := filepath.Join(f.root, "opt/etc/firc/awgm-ext.json")
+	if err := os.MkdirAll(filepath.Dir(ext), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ext, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, raw := decodePkgStatus(t, f.serve(http.MethodGet, "/api/firc/status", ""))
+	if st.State != "legacy" || raw["noRuntime"] != true {
+		t.Fatalf("status %v", raw)
+	}
+	expectRefusal(t, f.serve(http.MethodPost, "/api/firc/control", `{"action":"start"}`), "FIRC_NO_RUNTIME", fircpkg.ErrNoLegacyRuntime.Error())
+	if len(f.stopped) != 0 {
+		t.Errorf("sing-box тронут: %v", f.stopped)
+	}
+}
+
 func TestControl_StartRefusedWhileSingboxBusy(t *testing.T) {
 	f := newPkgFixture(t, fircpkg.StateReady, "")
 	f.set("sing-box", true, false)

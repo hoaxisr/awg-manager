@@ -28,13 +28,14 @@
 	// не разблокировать). После точки невозврата AWGM Route включает только
 	// переезд (п. 7.1). При конфликте с sing-box — только выбор из двух (п. 6.5).
 	const canStart = $derived(
-		((st?.state === 'ready' && !migrating) || st?.state === 'legacy') && !st.selected && !st.conflict
+		((st?.state === 'ready' && !migrating) || (st?.state === 'legacy' && !st.noRuntime)) && !st.selected && !st.conflict
 	);
 	const canStop = $derived(st?.state === 'ready' || st?.state === 'legacy' ? !!st?.selected : st?.state === 'unsupported' && (st.running || st.selected));
 	// Демон поднят мимо панели (поставлен или запущен при работающей панели):
 	// конфликт ищется только на её старте, поэтому — «Стоп» рядом с «Запустить».
 	const strayRunning = $derived(ready && !!st?.running && !st.selected && !st.conflict);
-	const canRestart = $derived((st?.state === 'ready' || st?.state === 'legacy') && !!st?.selected);
+	// Legacy по файлам: прежнего рантайма нет — запускать и перезапускать нечего.
+	const canRestart = $derived((st?.state === 'ready' || (st?.state === 'legacy' && !st.noRuntime)) && !!st?.selected);
 	const webUrl = $derived(st ? fircWebUiUrl(st.webUi.port, window.location) : null);
 
 	const STATE_LABEL: Record<FircStatus['state'], (s: FircStatus) => string> = {

@@ -24,6 +24,9 @@ var (
 	ErrBusy = errors.New("firc: package operation in progress")
 
 	errNoConflict = errors.New("firc: no conflict with sing-box to resolve")
+
+	// ErrNoLegacyRuntime — legacy по файлам: прежнего демона нет, запускать нечего.
+	ErrNoLegacyRuntime = errors.New("Прежнего рантайма нет: AWGM Route запустится после переезда на пакет firc.")
 )
 
 // ErrNotReady — пакет firc в состоянии, где действие недоступно.
@@ -136,6 +139,19 @@ func (e *Engine) currentEngine(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("routing engine %q is unsupported (must be sing-box or firc)", raw)
 }
 
+// requireRuntime — ready или legacy с прежним рантаймом: есть что запускать.
+func (e *Engine) requireRuntime() error {
+	if err := e.requireState(StateReady, StateLegacy); err != nil {
+		return err
+	}
+	if info, err := e.det.Detect(); err != nil {
+		return err
+	} else if info.NoRuntime {
+		return ErrNoLegacyRuntime
+	}
+	return nil
+}
+
 // requireState — состояние пакета одно из allowed.
 func (e *Engine) requireState(allowed ...State) error {
 	info, err := e.det.Detect()
@@ -166,7 +182,7 @@ func (e *Engine) Enable(ctx context.Context) error {
 func (e *Engine) EnableHeld(ctx context.Context) error {
 	// legacy: пока переезд ждёт, «Запустить» поднимает прежний демон — иначе
 	// «Стоп» был бы необратим до конца переезда (решение владельца 03.12).
-	if err := e.requireState(StateReady, StateLegacy); err != nil {
+	if err := e.requireRuntime(); err != nil {
 		return err
 	}
 	engine, err := e.currentEngine(ctx)
@@ -276,7 +292,7 @@ func (e *Engine) Restart(ctx context.Context) error {
 	}
 	defer unlock()
 
-	if err := e.requireState(StateReady, StateLegacy); err != nil {
+	if err := e.requireRuntime(); err != nil {
 		return err
 	}
 	engine, err := e.currentEngine(ctx)
@@ -313,7 +329,8 @@ func (e *Engine) Startup(ctx context.Context) error {
 		return err
 	}
 	info, derr := e.det.Detect()
-	if derr == nil && info.State == StateAbsent && engine == "firc" {
+	// Legacy по файлам — прежнего демона нет, маршрутизировать некому: как absent.
+	if derr == nil && (info.State == StateAbsent || info.NoRuntime) && engine == "firc" {
 		if err := e.h.ReleaseSingbox(ctx); err != nil {
 			return fmt.Errorf("release sing-box: %w", err)
 		}

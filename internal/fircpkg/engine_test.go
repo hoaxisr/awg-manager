@@ -228,6 +228,51 @@ func TestStartup_LegacyTouchesNothingButParksSingboxWhenSelected(t *testing.T) {
 	}
 }
 
+// legacyFilesRoot — пакета firc нет, файлы прежнего рантайма лежат, его самого нет.
+func legacyFilesRoot(t *testing.T) string {
+	t.Helper()
+	root := stateRoot(t, StateAbsent)
+	p := filepath.Join(root, fircConfDir, "awgm-ext.json")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// R3-1: legacy по файлам при выбранном AWGM Route — прежнего демона нет,
+// маршрутизировать некому: sing-box возвращается, как в absent.
+func TestStartup_LegacyWithoutRuntimeReturnsToSingbox(t *testing.T) {
+	h := &engineHost{engine: "firc"}
+	e := NewEngine(NewDetector(legacyFilesRoot(t)), h, h.hooks())
+	if err := e.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup: %v", err)
+	}
+	if want := []string{"release", "commit:sing-box"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
+	}
+}
+
+// R3-2: «Запустить» и «Перезапустить» без прежнего рантайма отказывают до
+// того, как тронут sing-box.
+func TestEnableRestart_RefusedWithoutLegacyRuntime(t *testing.T) {
+	root := legacyFilesRoot(t)
+	h := &engineHost{engine: "sing-box"}
+	e := NewEngine(NewDetector(root), h, h.hooks())
+	if err := e.Enable(context.Background()); !errors.Is(err, ErrNoLegacyRuntime) {
+		t.Fatalf("Enable = %v, want ErrNoLegacyRuntime", err)
+	}
+	h.engine = "firc"
+	if err := e.Restart(context.Background()); !errors.Is(err, ErrNoLegacyRuntime) {
+		t.Fatalf("Restart = %v, want ErrNoLegacyRuntime", err)
+	}
+	if len(h.calls) != 0 {
+		t.Errorf("calls = %v", h.calls)
+	}
+}
+
 func TestStartup_RunningFircAndBusySingboxIsConflict(t *testing.T) {
 	h := &engineHost{engine: "sing-box", running: true, autostart: true, busy: true}
 	e := newTestEngine(t, StateReady, h)

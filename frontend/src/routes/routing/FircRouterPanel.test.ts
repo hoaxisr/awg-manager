@@ -103,6 +103,16 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(fircUiRoot).not.toHaveBeenCalled();
 	});
 
+	it('legacy без прежнего рантайма: ни «Запустить», ни «Перезапустить»', () => {
+		for (const selected of [false, true]) {
+			cleanup();
+			setStatus(base({ state: 'legacy', version: undefined, noRuntime: true, selected, migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
+			render(FircRouterPanel);
+			expect(screen.queryByRole('button', { name: m.firc_router_start() })).not.toBeInTheDocument();
+			expect(screen.queryByRole('button', { name: m.firc_router_restart() })).not.toBeInTheDocument();
+		}
+	});
+
 	it('legacy после «Стоп»: «Запустить» поднимает прежний демон', async () => {
 		setStatus(base({ state: 'legacy', version: undefined, selected: false, running: false, migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
 		render(FircRouterPanel);

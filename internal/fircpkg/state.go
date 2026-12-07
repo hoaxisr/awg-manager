@@ -37,6 +37,9 @@ type Info struct {
 	State   State
 	Version string
 	Reason  string
+	// NoRuntime — legacy только по файлам: прежнего рантайма (пакета, скрипта,
+	// демона) нет, запускать и перезапускать нечего.
+	NoRuntime bool
 }
 
 const (
@@ -169,7 +172,7 @@ func (d *Detector) scan() (Info, error) {
 	// Нечитаемый файл — не признак и не сбой детектора для всей панели:
 	// ошибку покажет «Установить» (Manager.install).
 	if legacy, _ := legacyFormat(d.path(fircConfDir)); legacy {
-		return Info{State: StateLegacy, Reason: "файлы прежнего рантайма без пакета"}, nil
+		return Info{State: StateLegacy, Reason: "файлы прежнего рантайма без пакета", NoRuntime: true}, nil
 	}
 
 	for _, p := range []string{sbinFircd, binFircd} {

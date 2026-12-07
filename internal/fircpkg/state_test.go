@@ -199,6 +199,20 @@ func TestDetect_LegacyByLeftoverFiles(t *testing.T) {
 			}
 		})
 	}
+	// R3-1: прежнего рантайма нет — признак для ядра и вкладки.
+	t.Run("no runtime flag", func(t *testing.T) {
+		root := newRoot(t)
+		writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+		if got := detect(t, root); !got.NoRuntime {
+			t.Fatalf("Info = %+v, want NoRuntime", got)
+		}
+		root = newRoot(t)
+		writeInfo(t, root, "awgm-route.list", "/opt/sbin/fircd\n")
+		writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+		if got := detect(t, root); got.State != StateLegacy || got.NoRuntime {
+			t.Fatalf("Info = %+v, want legacy with runtime", got)
+		}
+	})
 	t.Run("package installed", func(t *testing.T) {
 		root := newRoot(t)
 		writeInfo(t, root, "firc.control", "Package: firc\nVersion: "+MinVersion+"\n")
