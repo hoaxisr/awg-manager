@@ -1563,6 +1563,24 @@ func TestAuto_PlanParseFailureWaitsForKick(t *testing.T) {
 	rig.untilDone(t)
 }
 
+// N4-5: вышедший цикл запускается снова — снова legacy после снятия пакета.
+func TestAuto_LoopRestartsAfterExit(t *testing.T) {
+	h := newHarness(t)
+	rig := newAuto(h, false)
+	rig.a.Loop(context.Background()) // не legacy — сразу выход
+	if rig.a.Looping() {
+		t.Fatal("Looping после выхода")
+	}
+	rig.mu.Lock()
+	rig.legacy = true
+	rig.mu.Unlock()
+	rig.start(t)
+	rig.untilDone(t)
+	if c := h.steps.count("Fetch"); c != 1 {
+		t.Errorf("Fetch вызван %d раз, want 1", c)
+	}
+}
+
 func TestAuto_SecondLoopIsNoop(t *testing.T) {
 	h := newHarness(t)
 	h.steps.fetchErrs = []error{errBoom}

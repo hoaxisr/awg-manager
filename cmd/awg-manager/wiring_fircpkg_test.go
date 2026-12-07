@@ -528,6 +528,26 @@ func TestWireFircMigration_UninstallRefusedWhileUnfinished(t *testing.T) {
 	}
 }
 
+// N4-5: цикл переезда уже вышел (пакет был в ready), потом снова legacy —
+// «Повторить» запускает цикл заново, а не молчит до рестарта панели.
+func TestWireFircMigration_RetryRestartsFinishedLoop(t *testing.T) {
+	a := wiredFircApp(t, fircpkg.StateLegacy)
+	steps := &fakeMigrationSteps{fetchErr: errors.New("нет сети")}
+	wireTestMigration(t, a, steps, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	a.setFircMigrationContext(ctx)
+
+	mux := http.NewServeMux()
+	a.fircPkgHandler.RegisterRoutes(mux, func(h http.HandlerFunc) http.HandlerFunc { return h })
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/firc/migration", strings.NewReader(`{"action":"retry"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry: %d %s", rec.Code, rec.Body.String())
+	}
+	testutil.WaitFor(t, func() bool { return len(steps.snapshot()) >= 1 }, "попытка после «Повторить»")
+}
+
 func TestMigrationChange_PublishesFirc(t *testing.T) {
 	a := wiredFircApp(t, fircpkg.StateLegacy)
 	wireTestMigration(t, a, &fakeMigrationSteps{}, nil)

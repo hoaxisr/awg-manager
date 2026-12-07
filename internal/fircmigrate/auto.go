@@ -35,13 +35,15 @@ func NewAuto(r *Runner, isLegacy func() (bool, error), after func(time.Duration)
 	return &Auto{r: r, isLegacy: isLegacy, after: after, kick: make(chan struct{}, 1)}
 }
 
-// Loop запускается один раз на процесс; второй вызов сразу возвращается.
+// Loop — один цикл одновременно: вызов при идущем сразу возвращается; после
+// выхода цикл можно запустить снова («Повторить» после снятия пакета).
 // Переезд идёт, пока состояние legacy или журнал незакончен; выход — после
 // done или по отмене ctx.
 func (a *Auto) Loop(ctx context.Context) {
 	if !a.looping.CompareAndSwap(false, true) {
 		return
 	}
+	defer a.looping.Store(false)
 	// Сбой verify до перезапуска панели сам не повторяется.
 	j := a.r.Journal()
 	manual := j.Phase == PhaseVerify && j.Error != ""
@@ -128,6 +130,9 @@ func (a *Auto) Kick() {
 	default:
 	}
 }
+
+// Looping — цикл переезда идёт (ждёт или пробует).
+func (a *Auto) Looping() bool { return a.looping.Load() }
 
 // Running — идёт попытка сейчас.
 func (a *Auto) Running() bool { return a.running.Load() }

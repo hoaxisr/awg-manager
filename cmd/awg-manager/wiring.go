@@ -212,6 +212,8 @@ type app struct {
 	// переезд с прежнего рантайма на пакет firc: одна задача на процесс
 	fircRunner    *fircmigrate.Runner
 	fircMigration *fircmigrate.Auto
+	// fircMigCtx — ctx цикла переезда для перезапуска по «Повторить»
+	fircMigCtx atomic.Pointer[context.Context]
 	// uplinkRetired закрывается, когда фоновая уборка Multi-WAN кончилась
 	// (или её нет); nil — не заводилась. Переезд firc ждёт её.
 	uplinkRetired chan struct{}

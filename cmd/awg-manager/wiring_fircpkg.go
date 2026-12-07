@@ -162,6 +162,7 @@ func (a *app) releaseStaleSingboxBlock() {
 // демона; ctx — жизнь демона панели. Одна горутина: ни сверка, ни переезд не
 // спорят с уборкой и друг с другом за лок ядра.
 func (a *app) startFircInBackground(ctx context.Context) {
+	a.setFircMigrationContext(ctx)
 	go func() {
 		a.sweepLegacyOnStartup(ctx)
 		a.completeFircStartup(ctx)
@@ -281,10 +282,7 @@ func (a *app) wireFircMigration(journal, liveDir string, copyDir func(string) st
 	a.fircDetector.SetMigrated(a.fircRunner.Migrated)
 	a.fircManager.SetMigrationHooks(a.fircRunner.Unfinished, a.fircRunner.Reset)
 	a.fircMigration = fircmigrate.NewAuto(a.fircRunner, a.fircLegacy, time.After, a.onFircMigrationChange)
-	a.fircPkgHandler.SetMigration(struct {
-		*fircmigrate.Runner
-		*fircmigrate.Auto
-	}{a.fircRunner, a.fircMigration})
+	a.fircPkgHandler.SetMigration(fircMigrationAPI{a.fircRunner, a.fircMigration, a.kickFircMigration})
 }
 
 // fircLegacy — стоит прежний рантайм; ошибка — состояние не прочитано (Loop
@@ -296,6 +294,29 @@ func (a *app) fircLegacy() (bool, error) {
 	}
 	return info.State == fircpkg.StateLegacy, nil
 }
+
+// setFircMigrationContext — жизнь демона панели для перезапуска цикла переезда.
+func (a *app) setFircMigrationContext(ctx context.Context) { a.fircMigCtx.Store(&ctx) }
+
+// kickFircMigration — «Повторить». Цикл уже вышел (пакет был в ready, после
+// снятия снова legacy) — запускается заново, а не будит пустоту.
+// Цикл, выходящий ровно в этот момент, пинок потеряет: повторное нажатие запустит новый.
+func (a *app) kickFircMigration() {
+	if ctx := a.fircMigCtx.Load(); ctx != nil && !a.fircMigration.Looping() {
+		go a.runFircMigration(*ctx)
+		return
+	}
+	a.fircMigration.Kick()
+}
+
+// fircMigrationAPI — переезд для API: «Повторить» через kickFircMigration.
+type fircMigrationAPI struct {
+	*fircmigrate.Runner
+	*fircmigrate.Auto
+	kick func()
+}
+
+func (m fircMigrationAPI) Kick() { m.kick() }
 
 // runFircMigration — переезд после сверки на старте и после миграций: KeenDNS
 // переносится до serve (setupShutdown), уборка Multi-WAN идёт в фоне — её ждём.
