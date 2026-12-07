@@ -1528,6 +1528,25 @@ func TestAuto_RunningDuringAttempt(t *testing.T) {
 	}
 }
 
+// N4-4: во время попытки отказ только для её копии; чужие удаляются.
+func TestRun_DeleteCopyDuringAttempt(t *testing.T) {
+	h := newHarness(t)
+	gate := make(chan struct{})
+	h.steps.installGate = gate
+	rig := newAuto(h, true)
+	rig.start(t)
+	rig.waitCall(t, "Install")
+	const old = "20261101T000000Z"
+	if err := rig.r.DeleteCopy(old); err != nil {
+		t.Errorf("DeleteCopy(чужой) во время попытки: %v", err)
+	}
+	if err := rig.r.DeleteCopy(rig.r.Journal().Stamp); !errors.Is(err, ErrCopyNeeded) {
+		t.Errorf("DeleteCopy(копии попытки) = %v, want ErrCopyNeeded", err)
+	}
+	close(gate)
+	rig.untilDone(t)
+}
+
 func TestAuto_PlanParseFailureWaitsForKick(t *testing.T) {
 	h := newHarness(t)
 	h.readErr = errors.New("groups.yaml: yaml: line 3: mapping values are not allowed")

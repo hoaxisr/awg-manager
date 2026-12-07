@@ -449,11 +449,8 @@ func (r *Runner) DeleteCopy(stamp string) error {
 	if !stampSyntax.MatchString(stamp) {
 		return ErrBadCopyName
 	}
-	// Попытка идёт — её копия может быть уже готова, а в журнал ещё не записана.
-	if !r.attempt.TryLock() {
-		return ErrCopyNeeded
-	}
-	defer r.attempt.Unlock()
+	// Копия идущей попытки — всегда в журнале: fresh пишет штамп до Copy.
+	// Другие копии попытке не нужны и удаляются и во время неё.
 	j := r.Journal()
 	ours := j.Stamp == stamp
 	if ours && j.Phase != "" && j.Phase != PhaseDone {
@@ -465,5 +462,9 @@ func (r *Runner) DeleteCopy(stamp string) error {
 	if !ours || j.Phase != PhaseDone {
 		return nil
 	}
-	return r.update(func(j *Journal) { j.CopyDeleted = true })
+	return r.update(func(j *Journal) {
+		if j.Phase == PhaseDone && j.Stamp == stamp { // журнал мог смениться
+			j.CopyDeleted = true
+		}
+	})
 }
