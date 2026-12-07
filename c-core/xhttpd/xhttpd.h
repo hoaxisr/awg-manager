@@ -195,7 +195,7 @@ typedef struct {
 typedef struct {
     char     method[16];
     char     path[512];
-    char     query[512];
+    char     query[4096];
     char     fp_version[32];
     char     fp_auth[256];
     char     reload_token[65];

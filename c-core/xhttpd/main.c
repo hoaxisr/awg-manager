@@ -343,30 +343,54 @@ int read_http_request(conn_reader_t *cr, http_req_t *req) {
     int l = cr_read_line(cr, line, sizeof(line), deadline_ms, step_ms);
     if (l <= 0) return -1;
 
-    char url[1024] = {0};
-    char proto[32] = {0};
-    char extra[8]  = {0};
-    if (sscanf(line, "%15s %1023s %31s %7s", req->method, url, proto, extra) != 3) {
-        return -1;
+    char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    char *meth = p;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    size_t meth_len = (size_t)(p - meth);
+    if (meth_len == 0 || meth_len >= sizeof(req->method) || *p == '\0') return -1;
+    memcpy(req->method, meth, meth_len);
+    req->method[meth_len] = '\0';
+
+    while (*p == ' ' || *p == '\t') p++;
+    char *url = p;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    size_t url_len = (size_t)(p - url);
+    if (url_len == 0 || *p == '\0') return -1;
+
+    while (*p == ' ' || *p == '\t') p++;
+    char *proto = p;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    size_t proto_len = (size_t)(p - proto);
+    if (proto_len == 0 || proto_len >= 32) return -1;
+    char proto_end = *p;
+    if (proto_end != '\0') {
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p != '\0') return -1;
     }
+    proto[proto_len] = '\0';
+
     if (strcasecmp(proto, "HTTP/1.0") == 0) {
         req->keep_alive = false;
     } else if (strcasecmp(proto, "HTTP/1.1") != 0) {
         return -1;
     }
 
+    url[url_len] = '\0';
     char *qmark = strchr(url, '?');
+    size_t path_len = url_len;
     if (qmark) {
-        *qmark++ = '\0';
-        size_t qlen = strlen(qmark);
-        if (qlen >= sizeof(req->query)) qlen = sizeof(req->query) - 1;
-        memcpy(req->query, qmark, qlen);
+        path_len = (size_t)(qmark - url);
+        const char *q = qmark + 1;
+        size_t qlen = strlen(q);
+        if (qlen >= sizeof(req->query)) return -414;
+        memcpy(req->query, q, qlen);
         req->query[qlen] = '\0';
     }
-    size_t ulen = strlen(url);
-    if (ulen >= sizeof(req->path)) ulen = sizeof(req->path) - 1;
-    memcpy(req->path, url, ulen);
-    req->path[ulen] = '\0';
+    if (path_len == 0) return -1;
+    if (path_len >= sizeof(req->path)) return -414;
+    memcpy(req->path, url, path_len);
+    req->path[path_len] = '\0';
 
     const size_t max_body = 2 * 1024 * 1024;
     int hdr_count = 0;
@@ -635,6 +659,9 @@ static void *client_conn_thread(void *arg) {
         if (rrc < 0) {
             if (rrc == -413) {
                 send_http_error(fd, 413, "Request Entity Too Large", "request body too large", false);
+                linger_before_close = true;
+            } else if (rrc == -414) {
+                send_http_error(fd, 414, "URI Too Long", "request uri too long", false);
                 linger_before_close = true;
             }
             break;
