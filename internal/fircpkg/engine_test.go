@@ -432,6 +432,22 @@ func TestStartup_OffKeepsExistingFlag(t *testing.T) {
 	}
 }
 
+// Наследное "mihomo" в settings.json (снятый рантайм, #1356) не мешает запуску:
+// миграции, которая бы его нормализовала, нет.
+func TestEnable_LegacyMihomoEngineAccepted(t *testing.T) {
+	h := &engineHost{engine: "mihomo"}
+	e := newTestEngine(t, StateReady, h)
+	if err := e.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup: %v", err)
+	}
+	if err := e.Enable(context.Background()); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	if h.engine != "firc" || !h.running {
+		t.Errorf("engine=%q running=%v, want firc running", h.engine, h.running)
+	}
+}
+
 func TestEnable_RollbackFailureStaysEnabledAndReparks(t *testing.T) {
 	boom, stuck := errors.New("boom"), errors.New("stuck")
 	h := &engineHost{engine: "sing-box", startErr: boom, stopErr: stuck}
