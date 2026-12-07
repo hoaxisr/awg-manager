@@ -205,12 +205,17 @@ func (m *Manager) start(action string, check, run func(context.Context) error) e
 // пакета и только потом, если AWGM Route включён, демон запускается: интерфейс
 // не слушает ни секунды (п. 6.3 спеки).
 func (m *Manager) install(ctx context.Context) error {
-	// Формат файлов в каталоге не определён (нечитаемый tunnels.yaml) — пакет
-	// поверх не ставится; текст говорит, что сделать руками.
-	if _, err := legacyFormat(filepath.Dir(m.conf)); err != nil {
+	// Поверх файлов, которые mt-c отвергнет, пакет не ставится никогда — и
+	// после законченного переезда, когда детектор признаки по файлам уже не
+	// видит (восстановленный бэкап). Нечитаемый tunnels.yaml — то же самое.
+	files, err := legacyFormat(filepath.Dir(m.conf))
+	if err != nil {
 		return err
 	}
-	_, err := os.Stat(m.conf)
+	if len(files) > 0 {
+		return fmt.Errorf("файлы прежнего формата, их пакет firc не примет: %s — удалите или исправьте их либо верните конфигурацию из копии переезда", strings.Join(files, ", "))
+	}
+	_, err = os.Stat(m.conf)
 	fresh := errors.Is(err, os.ErrNotExist)
 	if err != nil && !fresh {
 		return err

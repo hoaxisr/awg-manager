@@ -478,6 +478,30 @@ func TestInstall_UnreadableTunnelsYAML(t *testing.T) {
 	}
 }
 
+// «Установить» никогда не ставит пакет поверх файлов, которые mt-c отвергнет:
+// и после законченного переезда (признаки по файлам детектор уже не видит),
+// например при восстановленном из бэкапа tunnels.yaml с configVersion.
+func TestInstall_RefusedOverOldFormatAfterMigration(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	h.engine.det.SetMigrated(func() bool { return true })
+	path := filepath.Join(h.root, "/opt/etc/firc/tunnels.yaml")
+	writeFile(t, h.root, "/opt/etc/firc/tunnels.yaml", "configVersion: 1\ntunnels: []\n")
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	st := m.Status().Error
+	for _, want := range []string{path, "удалите", "копии переезда"} {
+		if !strings.Contains(st, want) {
+			t.Errorf("error = %q, нет %q", st, want)
+		}
+	}
+	if slices.ContainsFunc(h.calls, func(c string) bool { return strings.HasPrefix(c, "install:") }) {
+		t.Errorf("calls = %v", h.calls)
+	}
+}
+
 func TestUninstall_RefusedWhileEnabled(t *testing.T) {
 	h := newOpsHost(t, StateReady)
 	h.engineName = "firc"

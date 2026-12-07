@@ -185,7 +185,7 @@ func (d *Detector) scan() (Info, error) {
 	// поверх, встал бы с включённым веб-интерфейсом и отверг бы tunnels.yaml.
 	// Нечитаемый файл — не признак и не сбой детектора для всей панели:
 	// ошибку покажет «Установить» (Manager.install).
-	if legacy, _ := legacyFormat(d.path(fircConfDir)); legacy && !d.ignoreFiles {
+	if files, _ := legacyFormat(d.path(fircConfDir)); len(files) > 0 && !d.ignoreFiles {
 		// Бинарь или скрипт вне opkg — рантайм есть (п. 6.1): запуск через
 		// S99firc и обычная парковка sing-box на старте.
 		runtime := false
@@ -214,27 +214,29 @@ func (d *Detector) scan() (Info, error) {
 // целиком) либо awgm-ext.json вместе с groups.yaml без configVersion (mt-c
 // пишет его в groups.yaml). Одиночный awgm-ext.json рядом с файлами mt-c — не
 // признак: mt-c его не читает (решение владельца 07.12, R3-4). Нечитаемый
-// tunnels.yaml без других признаков — ошибка: формат не определён.
-func legacyFormat(dir string) (bool, error) {
+// tunnels.yaml без других признаков — ошибка: формат не определён. Отдаёт
+// пути файлов-признаков; пусто — не прежний формат.
+func legacyFormat(dir string) ([]string, error) {
 	tunnelsPath := filepath.Join(dir, "tunnels.yaml")
 	cv, _, tunnelsErr := hasConfigVersion(tunnelsPath)
 	if tunnelsErr == nil && cv {
-		return true, nil
+		return []string{tunnelsPath}, nil
 	}
 	if tunnelsErr != nil {
 		// Выхода из интерфейса нет: текст говорит, что сделать руками.
 		tunnelsErr = fmt.Errorf("файл %s не читается (%w): исправьте или удалите его", tunnelsPath, tunnelsErr)
 	}
-	if _, err := os.Lstat(filepath.Join(dir, "awgm-ext.json")); errors.Is(err, os.ErrNotExist) {
-		return false, tunnelsErr
+	extPath, groupsPath := filepath.Join(dir, "awgm-ext.json"), filepath.Join(dir, "groups.yaml")
+	if _, err := os.Lstat(extPath); errors.Is(err, os.ErrNotExist) {
+		return nil, tunnelsErr
 	} else if err != nil {
-		return false, err
+		return nil, err
 	}
-	cv, exists, err := hasConfigVersion(filepath.Join(dir, "groups.yaml"))
+	cv, exists, err := hasConfigVersion(groupsPath)
 	if err != nil || !exists || cv {
-		return false, errors.Join(tunnelsErr, err)
+		return nil, errors.Join(tunnelsErr, err)
 	}
-	return true, nil
+	return []string{extPath, groupsPath}, nil
 }
 
 // hasConfigVersion — верхний ключ configVersion в YAML-файле; exists — файл есть.
