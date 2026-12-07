@@ -45,6 +45,7 @@ type fakeOpkg struct {
 	installed   []string
 	removed     []string
 	downloadDir string
+	available   string
 	onRemove    func(name string)
 }
 
@@ -65,6 +66,15 @@ func (o *fakeOpkg) Remove(_ context.Context, name string) error {
 	}
 	o.removed = append(o.removed, name)
 	return o.removeErr
+}
+
+// Available — версия в фидах; "" — opkg info не сработал, Fetch качает вслепую.
+func (o *fakeOpkg) Available(_ context.Context, name string) (string, error) {
+	o.log.add("opkg info " + name)
+	if o.available == "" {
+		return "", errors.New("opkg info: сбой")
+	}
+	return o.available, nil
 }
 
 func (o *fakeOpkg) Download(_ context.Context, name, dir string) (string, string, error) {
@@ -197,9 +207,31 @@ func TestFetch_ReturnsVersionAndKeepsFileInCache(t *testing.T) {
 	if rig.exists(PkgCacheDir + "/firc_0.6.9_mipsel-3.4.ipk") {
 		t.Error("файл прежней попытки остался в кэше")
 	}
-	if ev := rig.log.events(); !slices.Equal(ev, []string{"opkg update", "opkg download firc"}) {
+	if ev := rig.log.events(); !slices.Equal(ev, []string{"opkg update", "opkg info firc", "opkg download firc"}) {
 		t.Errorf("события %v", ev)
 	}
+}
+
+// M-4: в репозитории версия ниже минимальной — пакет не качается: иначе .ipk
+// ложился бы на флеш на каждой ступени лестницы. Отказ по версии — за Runner.
+func TestFetch_OldVersionInRepoNotDownloaded(t *testing.T) {
+	rig := newOSRig(t)
+	rig.opkg.available = "0.0.1"
+	version, pkgPath, err := rig.steps().Fetch(context.Background())
+	if err != nil || version != "0.0.1" || pkgPath != "" {
+		t.Fatalf("Fetch = %q, %q, %v", version, pkgPath, err)
+	}
+	if ev := rig.log.events(); !slices.Equal(ev, []string{"opkg update", "opkg info firc"}) {
+		t.Errorf("события %v", ev)
+	}
+
+	t.Run("SupportedIsDownloaded", func(t *testing.T) {
+		rig := newOSRig(t)
+		rig.opkg.available = fircpkg.MinVersion
+		if _, pkgPath, err := rig.steps().Fetch(context.Background()); err != nil || pkgPath == "" {
+			t.Fatalf("Fetch = %q, %v", pkgPath, err)
+		}
+	})
 }
 
 func TestFetch_UpdateFailureIsNotFatalButNamedOnDownloadFailure(t *testing.T) {

@@ -326,6 +326,9 @@ func (o recOpkg) Install(_ context.Context, t string) error {
 }
 func (o recOpkg) Upgrade(context.Context, string) error { return errors.New("не ждали") }
 func (o recOpkg) Remove(context.Context, string) error  { return errors.New("не ждали") }
+func (o recOpkg) Available(context.Context, string) (string, error) {
+	return "", errors.New("не ждали")
+}
 func (o recOpkg) Download(context.Context, string, string) (string, string, error) {
 	return "", "", errors.New("не ждали")
 }

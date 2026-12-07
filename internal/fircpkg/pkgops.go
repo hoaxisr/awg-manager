@@ -34,6 +34,8 @@ type Opkg interface {
 	Remove(ctx context.Context, name string) error
 	// Download качает пакет в dir, не ставя его; отдаёт путь и версию файла.
 	Download(ctx context.Context, name, dir string) (path, version string, err error)
+	// Available — самая новая версия пакета в фидах, ничего не качая.
+	Available(ctx context.Context, name string) (version string, err error)
 }
 
 // OpStatus — ход операции с пакетом (карточка «Компоненты»).
@@ -380,6 +382,19 @@ func (o opkgCLI) Download(ctx context.Context, name, dir string) (string, string
 		return "", "", errors.Join(err, ferr)
 	}
 	return path, v, nil
+}
+
+// Available — Version самой новой записи с Filename из opkg info.
+func (o opkgCLI) Available(ctx context.Context, name string) (string, error) {
+	out, err := o.run(ctx, o.bin, "info", name)
+	if err != nil {
+		return "", fmt.Errorf("opkg info %s: %w: %s", name, err, clip(string(out), 512))
+	}
+	rec := newestRecord(string(out), name)
+	if rec["Version"] == "" {
+		return "", fmt.Errorf("в фидах opkg нет пакета %s", name)
+	}
+	return rec["Version"], nil
 }
 
 // IPKVersion — Version из ./control пакета (tar.gz с control.tar.gz внутри).

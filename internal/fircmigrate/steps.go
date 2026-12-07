@@ -125,6 +125,12 @@ func (s osSteps) Fetch(ctx context.Context) (string, string, error) {
 		return "", "", err
 	}
 	updErr := s.c.Opkg.Update(ctx)
+	// Версия в фидах ниже минимальной — не качаем: иначе .ipk ложился бы на
+	// флеш на каждой ступени лестницы. Отказ по версии — за Runner. Версию не
+	// узнать — качаем: Download сам её прочтёт.
+	if v, err := s.c.Opkg.Available(ctx, fircpkg.PackageName); err == nil && !fircpkg.Supported(v, fircpkg.MinVersion) {
+		return v, "", nil
+	}
 	path, version, err := s.c.Opkg.Download(ctx, fircpkg.PackageName, dir)
 	if err != nil {
 		return "", "", errors.Join(err, updErr)

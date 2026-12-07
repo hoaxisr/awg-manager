@@ -155,6 +155,10 @@ func (h *opsHost) Remove(_ context.Context, name string) error {
 	return os.Remove(filepath.Join(h.root, opkgInfoDir, "firc.control"))
 }
 
+func (h *opsHost) Available(context.Context, string) (string, error) {
+	return "", errors.New("not used")
+}
+
 func (h *opsHost) Download(context.Context, string, string) (string, string, error) {
 	return "", "", errors.New("not used")
 }
@@ -617,6 +621,30 @@ func ipkBytes(t *testing.T, control string) []byte {
 		return buf.Bytes()
 	}
 	return tgz("./control.tar.gz", tgz("./control", []byte(control)))
+}
+
+// Available — версия самой новой записи фида с Filename; запись установленного
+// пакета (без Filename) не в счёт.
+func TestOpkgAvailable(t *testing.T) {
+	info := "Package: firc\nVersion: 0.8.6\nStatus: install user installed\n\n" +
+		"Package: firc\nVersion: 0.8.7-1\nFilename: firc_0.8.7-1_mipsel-3.4.ipk\n\n" +
+		"Package: firc\nVersion: 0.8.5\nFilename: firc_0.8.5_mipsel-3.4.ipk\n"
+	var args []string
+	run := func(_ context.Context, name string, a ...string) ([]byte, error) {
+		args = append([]string{name}, a...)
+		return []byte(info), nil
+	}
+	v, err := NewOpkg("", "/opt/bin/opkg", run).Available(context.Background(), "firc")
+	if err != nil || v != "0.8.7-1" {
+		t.Fatalf("Available = %q, %v", v, err)
+	}
+	if !slices.Equal(args, []string{"/opt/bin/opkg", "info", "firc"}) {
+		t.Fatalf("args = %v", args)
+	}
+	run = func(context.Context, string, ...string) ([]byte, error) { return []byte(""), nil }
+	if _, err := NewOpkg("", "/opt/bin/opkg", run).Available(context.Background(), "firc"); err == nil {
+		t.Fatal("no record: want error")
+	}
 }
 
 // Пакет без Version в control — ошибка, файл удаляется.

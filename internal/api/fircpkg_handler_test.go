@@ -90,6 +90,10 @@ func (o *pkgOpkg) Remove(context.Context, string) error {
 	o.calls.Add(1)
 	return errors.New("opkg touched")
 }
+func (o *pkgOpkg) Available(context.Context, string) (string, error) {
+	o.calls.Add(1)
+	return "", errors.New("opkg touched")
+}
 func (o *pkgOpkg) Download(context.Context, string, string) (string, string, error) {
 	o.calls.Add(1)
 	return "", "", errors.New("opkg touched")
