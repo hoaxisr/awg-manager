@@ -31,7 +31,7 @@ type Service struct {
 	lastRuntimeErr      string
 	secrets             SecretStore
 	orch                *orchestrator.Orchestrator
-	loadedRouterMode    bool // в файле — снятый выход router (в памяти уже direct); для переезда на firc, снимает saveConfig
+	loadedRouterMode    bool // в файле — снятый выход router (в памяти уже direct); для отчёта переезда на firc, снимает DropLoadedRouterMode
 	daemon              *xhttpserver.Server
 	configRev           uint64
 	saveSettingsHook    func(path string, data []byte) error
@@ -418,7 +418,7 @@ func (s *Service) loadConfig() {
 			s.config.OutboundMode = "direct"
 		}
 	}
-	// Файл не переписывается: direct на диск запишет переезд (или любое сохранение).
+	// Файл не переписывается: direct на диск запишет переезд (DropLoadedRouterMode).
 	s.loadedRouterMode = s.config.OutboundMode == "router"
 	s.config.OutboundMode = NormalizeOutboundMode(s.config.OutboundMode)
 	if s.config.Clients == nil {
@@ -438,16 +438,24 @@ func (s *Service) writeSettingsBytes(data []byte) error {
 	return storage.AtomicWritePerm(s.cfgPath(), data, 0600)
 }
 
+// saveConfig пишет настройки. Снятый выход router (в памяти уже direct) в файле
+// остаётся до переезда на пакет firc: строка его отчёта «переведён на direct»
+// нужна и после сохранения, и после перезапуска панели. Выбран другой выход —
+// переводить нечего, router из файла уходит.
 func (s *Service) saveConfig() error {
-	data, err := json.MarshalIndent(s.config, "", "  ")
+	cfg := s.config
+	keepRouter := s.loadedRouterMode && cfg.OutboundMode == "direct"
+	if keepRouter {
+		cfg.OutboundMode = "router"
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
 	if err := s.writeSettingsBytes(data); err != nil {
 		return err
 	}
-	// В памяти режим уже нормализован: router в файле больше нет.
-	s.loadedRouterMode = false
+	s.loadedRouterMode = keepRouter
 	return nil
 }
 
@@ -462,8 +470,25 @@ func NormalizeOutboundMode(mode string) string {
 	return m
 }
 
+// DropLoadedRouterMode записывает снятый выход router в файл как direct — шаг
+// переезда на пакет firc, когда строка отчёта уже в его журнале.
+func (s *Service) DropLoadedRouterMode() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.loadedRouterMode {
+		return nil
+	}
+	s.loadedRouterMode = false
+	if err := s.saveConfig(); err != nil {
+		s.loadedRouterMode = true
+		return err
+	}
+	return nil
+}
+
 // LoadedRouterMode — в файле настроек сохранён выход router: он был там при
-// загрузке (или вернулся откатом), и с тех пор конфиг на диск не записывали.
+// загрузке (или вернулся откатом), и с тех пор не выбран другой выход и
+// переезд не записал direct (DropLoadedRouterMode).
 func (s *Service) LoadedRouterMode() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

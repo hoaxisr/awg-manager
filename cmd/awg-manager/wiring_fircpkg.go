@@ -474,12 +474,12 @@ func (a *app) collectFircServers() fircServerSet {
 // vlessRouterToDirect — VLESS-сервер с выходом «через роутер» переводится на
 // прямой: пакет firc трафик сервера не направляет (решение владельца 02.12).
 // В памяти сервис уже читает router как direct (и так же его видит координатор),
-// поэтому достаточно записать конфиг на диск через UpdateConfig.
+// поэтому достаточно записать direct в файл.
 func (a *app) vlessRouterToDirect(context.Context) error {
 	if a.vlessServerService == nil || !a.vlessServerService.LoadedRouterMode() {
 		return nil
 	}
-	if err := a.vlessServerService.UpdateConfig(a.vlessServerService.GetConfig()); err != nil {
+	if err := a.vlessServerService.DropLoadedRouterMode(); err != nil {
 		return err
 	}
 	a.eventBus.PublishInvalidated(events.ResourceServersIngress, "vless-config-updated")
