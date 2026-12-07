@@ -371,7 +371,9 @@ type fircCleanup struct {
 // остаётся как была; переезд не продолжается. Строки для рамки пишутся в
 // c.note; без пакета файла нет.
 func (c fircCleanup) do(ctx context.Context) error {
-	errs := []error{fircmigrate.SweepLegacy(ctx, c.run, c.root)}
+	errs := []error{fircmigrate.SweepLegacy(ctx, c.run, c.root, func(msg string) {
+		fmt.Fprintf(os.Stderr, "  Warning: firc: %s\n", msg)
+	})}
 	if _, err := os.Stat(filepath.Join(c.root, "/opt/lib/opkg/info", fircpkg.PackageName+".control")); err != nil {
 		return errors.Join(errs...)
 	}

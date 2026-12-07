@@ -36,6 +36,11 @@ func newCleanRouter(t *testing.T) *fakeRouter {
 
 func fail(msg string) ([]byte, error) { return []byte(msg), errors.New("exit status 1") }
 
+// noWarn — уборка без предупреждений: любое валит тест.
+func noWarn(t *testing.T) func(string) {
+	return func(m string) { t.Errorf("unexpected warning: %s", m) }
+}
+
 func (r *fakeRouter) run(_ context.Context, name string, args ...string) ([]byte, error) {
 	r.calls = append(r.calls, append([]string{name}, args...))
 	switch {
@@ -284,7 +289,7 @@ func exists(root, path string) bool {
 
 func TestSweep_RemovesEveryRowOfDesignTable(t *testing.T) {
 	r, root := dirtyRouter(t)
-	if err := SweepLegacy(context.Background(), r.run, root); err != nil {
+	if err := SweepLegacy(context.Background(), r.run, root, noWarn(t)); err != nil {
 		t.Fatalf("SweepLegacy: %v", err)
 	}
 	t.Run("FEXT chains and jumps in nat", func(t *testing.T) { noLineContains(t, r.ipt["4/nat"], "FEXT_") })
@@ -334,7 +339,7 @@ func TestSweep_RemovesEveryRowOfDesignTable(t *testing.T) {
 
 func TestSweep_TouchesNoFircChains(t *testing.T) {
 	r, root := dirtyRouter(t)
-	if err := SweepLegacy(context.Background(), r.run, root); err != nil {
+	if err := SweepLegacy(context.Background(), r.run, root, noWarn(t)); err != nil {
 		t.Fatalf("SweepLegacy: %v", err)
 	}
 	if !slices.ContainsFunc(r.calls, func(c []string) bool { return slices.Contains(c, "-X") }) {
@@ -363,7 +368,7 @@ func TestSweep_TouchesNoFircChains(t *testing.T) {
 
 func TestSweep_TouchesNoOtherAwgmHooks(t *testing.T) {
 	r, root := dirtyRouter(t)
-	if err := SweepLegacy(context.Background(), r.run, root); err != nil {
+	if err := SweepLegacy(context.Background(), r.run, root, noWarn(t)); err != nil {
 		t.Fatalf("SweepLegacy: %v", err)
 	}
 	if exists(root, "/opt/etc/ndm/netfilter.d/66-awgm-firc-ext.sh") {
@@ -379,14 +384,14 @@ func TestSweep_IdempotentOnCleanRouter(t *testing.T) {
 		r := newCleanRouter(t)
 		root := t.TempDir()
 		writeRooted(t, root, "/opt/sbin/ip6tables", "")
-		if err := SweepLegacy(context.Background(), r.run, root); err != nil {
+		if err := SweepLegacy(context.Background(), r.run, root, noWarn(t)); err != nil {
 			t.Fatalf("SweepLegacy: %v", err)
 		}
 	})
 	t.Run("second run", func(t *testing.T) {
 		r, root := dirtyRouter(t)
 		for i := range 2 {
-			if err := SweepLegacy(context.Background(), r.run, root); err != nil {
+			if err := SweepLegacy(context.Background(), r.run, root, noWarn(t)); err != nil {
 				t.Fatalf("run %d: %v", i, err)
 			}
 		}
@@ -401,7 +406,7 @@ func TestSweep_IdempotentOnCleanRouter(t *testing.T) {
 			}
 			return clean.run(ctx, name, args...)
 		}
-		if err := SweepLegacy(context.Background(), run, root); err != nil {
+		if err := SweepLegacy(context.Background(), run, root, noWarn(t)); err != nil {
 			t.Fatalf("missing objects must not fail the sweep: %v", err)
 		}
 		if len(clean.calls) == 0 {
@@ -418,7 +423,7 @@ func TestSweep_ReportsRealFailure(t *testing.T) {
 		}
 		return r.run(ctx, name, args...)
 	}
-	err := SweepLegacy(context.Background(), run, root)
+	err := SweepLegacy(context.Background(), run, root, noWarn(t))
 	if err == nil || !strings.Contains(err.Error(), "FEXT_OUT") {
 		t.Fatalf("want error naming FEXT_OUT, got %v", err)
 	}
@@ -430,7 +435,7 @@ func TestSweep_NoIp6tablesBinary(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "/opt/sbin/ip6tables")); err != nil {
 		t.Fatal(err)
 	}
-	if err := SweepLegacy(context.Background(), r.run, root); err != nil {
+	if err := SweepLegacy(context.Background(), r.run, root, noWarn(t)); err != nil {
 		t.Fatalf("SweepLegacy: %v", err)
 	}
 	for _, c := range r.calls {
@@ -517,7 +522,7 @@ func TestSweep_LockedRemovalIsAnError(t *testing.T) {
 		}
 		return r.run(ctx, name, args...)
 	}
-	if err := SweepLegacy(context.Background(), run, root); err == nil || !strings.Contains(err.Error(), "FEXT_OUT") {
+	if err := SweepLegacy(context.Background(), run, root, noWarn(t)); err == nil || !strings.Contains(err.Error(), "FEXT_OUT") {
 		t.Fatalf("want error naming FEXT_OUT, got %v", err)
 	}
 }
@@ -526,7 +531,7 @@ func TestSweep_Ip6tablesRead(t *testing.T) {
 	t.Run("table absent is skipped", func(t *testing.T) {
 		r, root := dirtyRouter(t)
 		delete(r.ipt, "6/mangle")
-		if err := SweepLegacy(context.Background(), r.run, root); err != nil {
+		if err := SweepLegacy(context.Background(), r.run, root, noWarn(t)); err != nil {
 			t.Fatalf("SweepLegacy: %v", err)
 		}
 		noLineContains(t, r.ipt["6/filter"], "AWGM_CUTOVER_GUARD")
@@ -534,16 +539,22 @@ func TestSweep_Ip6tablesRead(t *testing.T) {
 			t.Fatalf("left: %v", left)
 		}
 	})
-	t.Run("other read failure is reported", func(t *testing.T) {
+	// v6 — best-effort, как в прежнем рантайме (runBestEffortIP6Tables): отказ
+	// ip6tables на роутере без IPv6 не должен валить cutover и выключать AWGM Route.
+	t.Run("other read failure only warns", func(t *testing.T) {
 		r, root := dirtyRouter(t)
 		run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			if strings.HasSuffix(name, "/ip6tables") && slices.Contains(args, "-S") && slices.Contains(args, "mangle") {
-				return fail("ip6tables v1.8.7: can't initialize ip6tables table `mangle': Permission denied (you must be root)")
+				return fail("ip6tables v1.4.21: can't initialize ip6tables table `mangle': Address family not supported by protocol")
 			}
 			return r.run(ctx, name, args...)
 		}
-		if err := SweepLegacy(context.Background(), run, root); err == nil || !strings.Contains(err.Error(), "ip6tables") {
-			t.Fatalf("want ip6tables read error, got %v", err)
+		var warns []string
+		if err := SweepLegacy(context.Background(), run, root, func(m string) { warns = append(warns, m) }); err != nil {
+			t.Fatalf("v6 read failure failed the sweep: %v", err)
+		}
+		if len(warns) != 1 || !strings.Contains(warns[0], "ip6tables -t mangle") {
+			t.Fatalf("warns = %v", warns)
 		}
 		noLineContains(t, r.ipt["6/filter"], "AWGM_CUTOVER_GUARD")
 		left := LegacyLeft(context.Background(), run, root)
@@ -552,6 +563,23 @@ func TestSweep_Ip6tablesRead(t *testing.T) {
 		}) {
 			t.Fatalf("v6 read failure not reported: %v", left)
 		}
+	})
+	t.Run("removal failure only warns", func(t *testing.T) {
+		r, root := dirtyRouter(t)
+		run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if strings.HasSuffix(name, "/ip6tables") && slices.Contains(args, "-X") {
+				return fail("ip6tables: Permission denied (you must be root)")
+			}
+			return r.run(ctx, name, args...)
+		}
+		var warns []string
+		if err := SweepLegacy(context.Background(), run, root, func(m string) { warns = append(warns, m) }); err != nil {
+			t.Fatalf("v6 removal failure failed the sweep: %v", err)
+		}
+		if len(warns) == 0 || !strings.Contains(warns[0], "ip6tables") {
+			t.Fatalf("warns = %v", warns)
+		}
+		noLineContains(t, r.ipt["4/filter"], "AWGM_CUTOVER_GUARD")
 	})
 }
 
@@ -579,7 +607,7 @@ func TestLegacyLeft_EmptyAfterSweep(t *testing.T) {
 	if len(LegacyLeft(context.Background(), r.run, root)) == 0 {
 		t.Fatal("dirty router reported clean")
 	}
-	if err := SweepLegacy(context.Background(), r.run, root); err != nil {
+	if err := SweepLegacy(context.Background(), r.run, root, noWarn(t)); err != nil {
 		t.Fatalf("SweepLegacy: %v", err)
 	}
 	if left := LegacyLeft(context.Background(), r.run, root); len(left) != 0 {

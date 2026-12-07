@@ -64,7 +64,13 @@ func (a *app) setupFirc() {
 	daemon := fircpkg.NewInitDaemon("", fircExecRunner, fircFlagPath(det))
 	o := fircpkg.NewOpkg("", fircOpkgBin, fircExecRunner)
 	a.wireFircPkg(det, daemon, o, fircConfPath, fircpkg.SocketPath)
-	a.fircSweep = func(ctx context.Context) error { return fircmigrate.SweepLegacy(ctx, fircExecRunner, "") }
+	a.fircSweep = func(ctx context.Context) error {
+		return fircmigrate.SweepLegacy(ctx, fircExecRunner, "", func(msg string) {
+			if a.bootLog != nil {
+				a.bootLog.Warn("firc", "sweep", msg)
+			}
+		})
+	}
 	a.wireFircMigration(fircmigrate.JournalPath, fircmigrate.LiveDir,
 		func(stamp string) string { return fircmigrate.CopyConfigDir("", stamp) },
 		fircmigrate.NewOSSteps(fircmigrate.OSConfig{

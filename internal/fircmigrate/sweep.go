@@ -107,10 +107,11 @@ func parseIptables(out string) (refs [][]string, chains []string) {
 	return refs, chains
 }
 
-// readIptables читает таблицы v4 и, если есть бинарь, v6. В v6 пропускается
-// только отсутствующая таблица (mangle v6 есть не на всех прошивках); прочие
-// отказы чтения — ошибки, как и в v4.
-func readIptables(ctx context.Context, run Cmd, root string) ([]iptTable, []error) {
+// readIptables читает таблицы v4 и, если есть бинарь, v6. Отказы v4 — в errs.
+// v6 — best-effort, как в прежнем рантайме (runBestEffortIP6Tables): его
+// отказы (роутер без IPv6) — в warns; отсутствующая таблица (mangle v6 есть не
+// на всех прошивках) не отказ вовсе.
+func readIptables(ctx context.Context, run Cmd, root string) (tables []iptTable, errs, warns []error) {
 	type src struct {
 		bin    string
 		tables []string
@@ -122,16 +123,17 @@ func readIptables(ctx context.Context, run Cmd, root string) ([]iptTable, []erro
 			break
 		}
 	}
-	var tables []iptTable
-	var errs []error
 	for _, s := range srcs {
 		for _, table := range s.tables {
 			out, err := run(ctx, s.bin, "-w", "-t", table, "-S")
 			if err != nil {
 				absent := errors.Is(err, exec.ErrNotFound) ||
 					strings.Contains(strings.ToLower(string(out)), "table does not exist")
-				if s.bin == "iptables" || !absent {
+				switch {
+				case s.bin == "iptables":
 					errs = append(errs, cmdErr(s.bin+" -t "+table+" -S", out, err))
+				case !absent:
+					warns = append(warns, cmdErr(s.bin+" -t "+table+" -S", out, err))
 				}
 				continue
 			}
@@ -139,7 +141,7 @@ func readIptables(ctx context.Context, run Cmd, root string) ([]iptTable, []erro
 			tables = append(tables, iptTable{s.bin, table, refs, chains})
 		}
 	}
-	return tables, errs
+	return tables, errs, warns
 }
 
 // readFakeIPRules возвращает строки ip rule "pref 48 … lookup 3553" (обе формы
@@ -192,7 +194,8 @@ func readCloudIpsets(ctx context.Context, run Cmd) ([]string, error) {
 // udp/443 на tunvless+, ip rule и таблицу 3553, ipset FEXT_CLOUD*, файлы состояния.
 // Идемпотентна: снимается только найденное, а исчезнувшее между чтением и
 // снятием ошибкой не считается. Прочие отказы собираются, уборка идёт дальше.
-func SweepLegacy(ctx context.Context, run Cmd, root string) error {
+// Отказы ip6tables — не ошибка, а строка в warn (см. readIptables).
+func SweepLegacy(ctx context.Context, run Cmd, root string, warn func(string)) error {
 	var errs []error
 	// Хуки первыми: иначе NDMS между снятием правил и удалением файла вернёт прыжки.
 	for _, p := range legacyFiles {
@@ -201,13 +204,18 @@ func SweepLegacy(ctx context.Context, run Cmd, root string) error {
 		}
 	}
 
-	tables, readErrs := readIptables(ctx, run, root)
+	tables, readErrs, v6Warns := readIptables(ctx, run, root)
 	errs = append(errs, readErrs...)
 	for _, t := range tables {
 		ipt := func(op string, args ...string) {
 			full := append([]string{"-w", "-t", t.table, op}, args...)
 			if out, err := run(ctx, t.bin, full...); err != nil && !isMissing(string(out), err) {
-				errs = append(errs, cmdErr(t.bin+" "+strings.Join(full[1:], " "), out, err))
+				err = cmdErr(t.bin+" "+strings.Join(full[1:], " "), out, err)
+				if t.bin == "iptables" {
+					errs = append(errs, err)
+				} else {
+					v6Warns = append(v6Warns, err)
+				}
 			}
 		}
 		for _, ref := range t.refs {
@@ -246,6 +254,9 @@ func SweepLegacy(ctx context.Context, run Cmd, root string) error {
 		if out, err := run(ctx, "ipset", "destroy", s); err != nil && !isMissing(string(out), err) {
 			errs = append(errs, cmdErr("ipset destroy "+s, out, err))
 		}
+	}
+	for _, w := range v6Warns {
+		warn("правила IPv6 прежнего рантайма не сняты: " + w.Error())
 	}
 	return errors.Join(errs...)
 }
@@ -296,7 +307,9 @@ func LegacyLeft(ctx context.Context, run Cmd, root string) []string {
 		left = append(left, legacyFircdLink)
 	}
 
-	tables, errs := readIptables(ctx, run, root)
+	// Здесь v6 — как v4: неизвестное состояние — не чистое.
+	tables, errs, v6Errs := readIptables(ctx, run, root)
+	errs = append(errs, v6Errs...)
 	for _, t := range tables {
 		for _, c := range t.chains {
 			left = append(left, t.label()+": "+c)

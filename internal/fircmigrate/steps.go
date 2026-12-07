@@ -238,7 +238,7 @@ func (s osSteps) Cutover(ctx context.Context, stamp string, c Converted) error {
 	if err := s.c.Daemon.Stop(ctx); err != nil {
 		return fmt.Errorf("стоп прежнего демона: %w", err)
 	}
-	if err := SweepLegacy(ctx, s.c.Run, s.c.Root); err != nil {
+	if err := SweepLegacy(ctx, s.c.Run, s.c.Root, s.c.Warn); err != nil {
 		return fmt.Errorf("уборка правил прежнего рантайма: %w", err)
 	}
 	for _, pkg := range legacyPackages {

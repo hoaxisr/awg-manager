@@ -498,6 +498,25 @@ func TestCutover_VlessToDirectFailureOnlyWarns(t *testing.T) {
 	}
 }
 
+// I-3: отказ ip6tables (роутер без IPv6) — предупреждение, cutover идёт дальше.
+func TestCutover_Ip6tablesFailureOnlyWarns(t *testing.T) {
+	rig := newOSRig(t)
+	seedCutover(rig)
+	rig.write("/opt/sbin/ip6tables", "")
+	rig.cfg.Run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if strings.HasSuffix(name, "ip6tables") {
+			return []byte("ip6tables v1.4.21: can't initialize ip6tables table `filter': Address family not supported by protocol"), errors.New("exit status 3")
+		}
+		return nil, nil
+	}
+	if err := rig.steps().Cutover(context.Background(), testStamp, cutoverConverted()); err != nil {
+		t.Fatalf("отказ ip6tables валит cutover: %v", err)
+	}
+	if len(rig.warns) == 0 || !strings.Contains(rig.warns[0], "ip6tables") {
+		t.Errorf("warns = %v", rig.warns)
+	}
+}
+
 func TestInstall_FromFetchedFileNoNetwork(t *testing.T) {
 	rig := newOSRig(t)
 	rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", "ipk")
