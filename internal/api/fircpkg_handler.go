@@ -139,10 +139,12 @@ func NewFircPkgHandler(det fircPkgDetector, engine fircPkgEngine, mgr fircPkgMan
 			Transport:     transport,
 			FlushInterval: -1,
 			// Путь к демону ставит handleV1Proxy (его канонический вид).
-			// Сессия панели демону не нужна, а его cookie браузеру панели.
+			// Сессия панели (cookie или ключ API) демону не нужна, а его
+			// cookie браузеру панели.
 			Director: func(req *http.Request) {
 				req.URL.Scheme, req.URL.Host, req.Host = "http", "unix", "unix"
 				req.Header.Del("Cookie")
+				req.Header.Del("Authorization")
 			},
 			ModifyResponse: func(resp *http.Response) error {
 				resp.Header.Del("Set-Cookie")
@@ -581,7 +583,8 @@ func (w *fircPkgStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWr
 
 // handleV1Proxy отдаёт запрос демону как есть: метод, тело, заголовки, код и
 // поток ответа. Открыт только в ready — иначе запрос до сокета не доходит.
-// Cookie панели демону не уходит, Set-Cookie демона браузеру не отдаётся.
+// Cookie и Authorization панели демону не уходят, Set-Cookie демона браузеру
+// не отдаётся.
 //
 // @Summary Transparent proxy to the firc daemon API
 // @Description Passes /api/firc/v1/{path} to the daemon's /api/v1/{path} on its unix socket: method, query, body, headers, status and streamed body unchanged, except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open only when the package state is ready.

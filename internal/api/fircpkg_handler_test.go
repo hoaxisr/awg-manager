@@ -578,9 +578,9 @@ func TestV1Proxy_PassesBodyAndStatusUntouched(t *testing.T) {
 }
 
 func TestV1Proxy_StripsPanelCookie(t *testing.T) {
-	var cookie, other string
+	var cookie, authz, other string
 	d := startFakeFircd(t, func(w http.ResponseWriter, r *http.Request) {
-		cookie, other = r.Header.Get("Cookie"), r.Header.Get("X-Test")
+		cookie, authz, other = r.Header.Get("Cookie"), r.Header.Get("Authorization"), r.Header.Get("X-Test")
 		w.Header().Set("Set-Cookie", "fircsid=1; Path=/")
 		w.Header().Set("X-Daemon", "yes")
 		w.WriteHeader(http.StatusOK)
@@ -588,12 +588,13 @@ func TestV1Proxy_StripsPanelCookie(t *testing.T) {
 	f := newPkgFixture(t, fircpkg.StateReady, d.sock)
 	req := httptest.NewRequest(http.MethodGet, "/api/firc/v1/groups", nil)
 	req.Header.Set("Cookie", "session=panel-secret")
+	req.Header.Set("Authorization", "Bearer panel-api-key")
 	req.Header.Set("X-Test", "abc")
 	rec := httptest.NewRecorder()
 	f.h.handleV1Proxy(rec, req)
 
-	if cookie != "" || other != "abc" {
-		t.Fatalf("daemon got Cookie=%q X-Test=%q", cookie, other)
+	if cookie != "" || authz != "" || other != "abc" {
+		t.Fatalf("daemon got Cookie=%q Authorization=%q X-Test=%q", cookie, authz, other)
 	}
 	if rec.Header().Get("Set-Cookie") != "" || rec.Header().Get("X-Daemon") != "yes" {
 		t.Fatalf("panel answered headers %v", rec.Header())
