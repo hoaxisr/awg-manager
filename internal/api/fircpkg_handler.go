@@ -583,7 +583,8 @@ func (w *fircPkgStatusWriter) Flush() {
 func (w *fircPkgStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // handleV1Proxy отдаёт запрос демону как есть: метод, тело, заголовки, код и
-// поток ответа. Открыт только в ready — иначе запрос до сокета не доходит.
+// поток ответа. Открыт только в ready и не во время переезда — иначе запрос до
+// сокета не доходит.
 // Cookie и Authorization панели демону не уходят, Set-Cookie демона браузеру
 // не отдаётся.
 //
@@ -615,6 +616,12 @@ func (h *FircPkgHandler) handleV1Proxy(w http.ResponseWriter, r *http.Request) {
 	}
 	if info.State != fircpkg.StateReady {
 		writeFircPkgRefusal(w, fircpkg.ErrNotReady{Info: info})
+		return
+	}
+	// На verify пакет уже ready, но переезд сверяет число групп и туннелей:
+	// мутация из другой вкладки дала бы ложный сбой.
+	if h.mig != nil && h.mig.Unfinished() {
+		writeFircPkgRefusal(w, fircpkg.ErrBusy)
 		return
 	}
 	// Успешная мутация через демон — подсказка firc; код снимается с ответа.

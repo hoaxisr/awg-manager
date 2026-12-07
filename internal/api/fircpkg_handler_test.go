@@ -549,6 +549,21 @@ func TestV1Proxy_ClosedUnlessReady(t *testing.T) {
 	}
 }
 
+// M-8: на verify пакет уже ready, но переезд сверяет число групп и туннелей —
+// мутация из другой вкладки дала бы ложный сбой. Прокси закрыт до конца переезда.
+func TestV1Proxy_ClosedWhileMigrationUnfinished(t *testing.T) {
+	var hits atomic.Int32
+	d := startFakeFircd(t, func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) })
+	f := newPkgFixture(t, fircpkg.StateReady, d.sock)
+	f.withMigration(&fircmigrate.Journal{Phase: fircmigrate.PhaseVerify, Stamp: "20261202T200000Z"})
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		expectRefusal(t, f.serve(method, "/api/firc/v1/groups", ""), "FIRC_BUSY", "")
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("daemon reached %d times", hits.Load())
+	}
+}
+
 func TestV1Proxy_PassesBodyAndStatusUntouched(t *testing.T) {
 	var got struct {
 		method, path, query, body, header string
