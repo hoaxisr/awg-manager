@@ -309,6 +309,13 @@ func (e *Engine) Startup(ctx context.Context) error {
 		if !e.d.Autostart() {
 			return nil
 		}
+		// Метки нет при занятом sing-box — неснятый конфликт после
+		// перезагрузки: S99awg-manager стартует раньше S99firc, и fircd вот-вот
+		// поднимется. Конфликт, как при уже поднятом, а не молчаливая метка.
+		if e.h.SingboxBusy(ctx) {
+			e.conflict.Store(true)
+			return nil
+		}
 		return e.d.SetAutostart(false)
 	}
 	// Работающий firc при выбранном sing-box (поставлен мимо панели).

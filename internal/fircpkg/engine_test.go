@@ -244,6 +244,23 @@ func TestStartup_RunningFircAndBusySingboxIsConflict(t *testing.T) {
 	}
 }
 
+// M-2: неснятый конфликт после перезагрузки. S99awg-manager стартует раньше
+// S99firc; fircd ещё не поднялся, но метки нет — rc.unslung его поднимет.
+// Исход тот же, что при уже поднятом fircd: конфликт, метка не ставится.
+func TestStartup_BootRaceKeepsConflict(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		h := &engineHost{engine: "sing-box", running: running, autostart: true, busy: true}
+		e := newTestEngine(t, StateReady, h)
+		if err := e.Startup(context.Background()); err != nil {
+			t.Fatalf("running=%v: Startup: %v", running, err)
+		}
+		if !e.Conflict() || len(h.calls) != 0 || !h.autostart {
+			t.Errorf("running=%v: conflict=%v autostart=%v calls=%v, want conflict, no calls",
+				running, e.Conflict(), h.autostart, h.calls)
+		}
+	}
+}
+
 func TestStartup_RunningFircFreeSingboxIsAdopted(t *testing.T) {
 	h := &engineHost{engine: "sing-box", running: true}
 	e := newTestEngine(t, StateReady, h)
