@@ -79,15 +79,19 @@ func unfinished(p Phase) bool {
 
 // forgetUnstarted сбрасывает журнал с фазой до cutover: прежнего рантайма уже
 // нет (firc поставлен руками, восстановлен бэкап), переезжать нечего, а такой
-// журнал держал бы вкладку в «переезде». Копия прерванной попытки, если есть,
-// остаётся на диске. Файл не удалён — журнал в памяти всё равно пуст, статус
-// фазу до cutover вне legacy не показывает, следующий старт повторит.
+// журнал держал бы вкладку в «переезде». Копия прерванной попытки уходит
+// вместе с ним (в ней hwid и подписки); не удалилась — журнал остаётся со
+// ссылкой на неё, следующий старт повторит. Не удалился файл журнала — в памяти
+// он всё равно пуст, статус фазу до cutover вне legacy не показывает.
 func (r *Runner) forgetUnstarted() {
-	r.mu.Lock()
-	if !r.j.Phase.BeforeCutover() {
-		r.mu.Unlock()
+	j := r.Journal()
+	if !j.Phase.BeforeCutover() {
 		return
 	}
+	if j.Stamp != "" && r.d.Steps.DropCopy(j.Stamp) != nil {
+		return
+	}
+	r.mu.Lock()
 	r.j = Journal{}
 	_ = os.Remove(r.d.JournalPath)
 	r.mu.Unlock()
@@ -218,7 +222,13 @@ func (r *Runner) Attempt(ctx context.Context) error {
 func (r *Runner) fresh(ctx context.Context) error {
 	r.mu.Lock()
 	if r.j.Phase == PhaseDone {
-		r.j = Journal{} // новый переезд; копия прежнего остаётся на диске
+		// Новый переезд. Штамп копии прежнего остаётся, пока она есть: её
+		// удалит шаг copy, как копию прерванной попытки.
+		stamp := r.j.Stamp
+		if r.j.CopyDeleted {
+			stamp = ""
+		}
+		r.j = Journal{Stamp: stamp}
 	}
 	r.mu.Unlock()
 

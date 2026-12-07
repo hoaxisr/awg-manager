@@ -1334,6 +1334,36 @@ func TestAuto_PreCutoverJournalDroppedWhenNotLegacy(t *testing.T) {
 			}
 		})
 	}
+	// N-3: копия прерванной попытки уходит вместе с журналом, который её помнил.
+	t.Run("CopyDropped", func(t *testing.T) {
+		h := newHarness(t)
+		h.seed(Journal{Phase: PhaseCopy, Stamp: testStamp, Attempts: 1})
+		rig := newAuto(h, false)
+		rig.start(t)
+		select {
+		case <-rig.exited:
+		case <-time.After(waitLimit):
+			t.Fatal("Loop не вышел")
+		}
+		if !slices.Equal(h.steps.dropped, []string{testStamp}) {
+			t.Errorf("удалены %v, want %s", h.steps.dropped, testStamp)
+		}
+		if _, ok := h.fileJournal(); ok {
+			t.Error("журнал остался")
+		}
+	})
+}
+
+// N-3: новый переезд поверх done — копия прежнего не остаётся без ссылки.
+func TestRun_FreshAfterDoneDropsPreviousCopy(t *testing.T) {
+	h := newHarness(t)
+	h.seed(Journal{Phase: PhaseDone, Stamp: "20200101T000000Z"})
+	if err := h.runner().Attempt(context.Background()); err != nil {
+		t.Fatalf("Attempt: %v", err)
+	}
+	if !slices.Contains(h.steps.dropped, "20200101T000000Z") {
+		t.Errorf("удалены %v, want копию прежнего переезда", h.steps.dropped)
+	}
 }
 
 func TestAuto_FetchFailureWaitsAndRetries(t *testing.T) {
