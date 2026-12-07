@@ -1308,6 +1308,20 @@ describe('AutolistTab — setup required', () => {
 });
 
 describe('AutolistTab — paged lists', () => {
+	it('loads totals for inactive tabs on the initial render', async () => {
+		vi.spyOn(api, 'getAutolistStatus').mockResolvedValue(runningStatus);
+		vi.spyOn(api, 'listAutolist').mockImplementation(async (kind, opts) => ({
+			...emptyPage,
+			total: kind === 'history' ? 303 : opts?.state === 'added' ? 304 : 0,
+		}));
+
+		render(AutolistTab);
+		await vi.waitFor(() => {
+			expect(screen.getByRole('button', { name: new RegExp(regexEscape(m.autolist_view_added())) }).textContent).toContain('304');
+			expect(screen.getByRole('button', { name: new RegExp(regexEscape(m.autolist_view_history())) }).textContent).toContain('303');
+		});
+	});
+
 	it('loads the first page, shows the total in the tab badge and appends the next page without duplicates', async () => {
 		vi.spyOn(api, 'getAutolistStatus').mockResolvedValue(runningStatus);
 		const first = candidate();
@@ -1325,7 +1339,10 @@ describe('AutolistTab — paged lists', () => {
 		await screen.findByText('second.example');
 		// Дубль первой записи не добавлен.
 		expect(screen.getAllByText('example.com')).toHaveLength(1);
-		expect(vi.mocked(api.listAutolist).mock.calls.at(-1)?.[1]).toEqual(expect.objectContaining({ cursor: 'cur-2', limit: 128 }));
+		expect(vi.mocked(api.listAutolist).mock.calls).toContainEqual([
+			'candidates',
+			expect.objectContaining({ cursor: 'cur-2', limit: 128 }),
+		]);
 	});
 
 	it('resets to the first page when the search query changes (backend q)', async () => {
