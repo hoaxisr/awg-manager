@@ -335,8 +335,8 @@ func defaultConfig() Config {
 		PublicPort:         443,
 		Path:               "",
 		Transport:          "xhttp",
-		Mode:               "packet-up",
-		UplinkMethod:       "GET",
+		Mode:               "",
+		UplinkMethod:       "",
 		XmuxMaxConnections: 2,
 		OutboundSocksPort:  1099,
 		Clients:            []Client{},
@@ -399,12 +399,6 @@ func (s *Service) loadConfig() {
 	}
 	if s.config.Transport == "" {
 		s.config.Transport = "xhttp"
-	}
-	if s.config.Mode == "" {
-		s.config.Mode = "packet-up"
-	}
-	if s.config.UplinkMethod == "" {
-		s.config.UplinkMethod = "GET"
 	}
 	if s.config.XmuxMaxConnections <= 0 {
 		s.config.XmuxMaxConnections = 2
@@ -841,8 +835,13 @@ func (s *Service) UpdateTuning(tuning XHTTPTuning) error {
 	s.config.UplinkMethod = tuning.UplinkMethod
 	for i := range s.config.Endpoints {
 		t := tuning
+		epMode := s.config.Endpoints[i].Mode
+		if strings.TrimSpace(epMode) == "" {
+			epMode = DefaultXHTTPMode(s.config.Endpoints[i].PublicDomain, s.config.Endpoints[i].ConnectionWay)
+		}
+		coerceXHTTPTuningForMode(epMode, &t)
 		s.config.Endpoints[i].XHTTPTuning = &t
-		s.config.Endpoints[i].UplinkMethod = tuning.UplinkMethod
+		s.config.Endpoints[i].UplinkMethod = t.UplinkMethod
 	}
 	if err := s.saveConfig(); err != nil {
 		return err
@@ -899,8 +898,7 @@ func (s *Service) UpdatePublicDomain(domain string) error {
 					PublicPort:    s.config.PublicPort,
 					Path:          s.config.Path,
 					Transport:     s.config.Transport,
-					Mode:          s.config.Mode,
-					UplinkMethod:  s.config.UplinkMethod,
+					Mode:          DefaultXHTTPMode(d, cw),
 				})
 			}
 		}
