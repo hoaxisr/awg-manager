@@ -374,6 +374,10 @@ func (c fircCleanup) do(ctx context.Context) error {
 	errs := []error{fircmigrate.SweepLegacy(ctx, c.run, c.root, func(msg string) {
 		fmt.Fprintf(os.Stderr, "  Warning: firc: %s\n", msg)
 	})}
+	// Признак неснятого конфликта — наш файл в каталоге пакета.
+	if err := os.Remove(filepath.Join(c.root, fircpkg.ConflictMarkPath)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
+	}
 	if _, err := os.Stat(filepath.Join(c.root, "/opt/lib/opkg/info", fircpkg.PackageName+".control")); err != nil {
 		return errors.Join(errs...)
 	}

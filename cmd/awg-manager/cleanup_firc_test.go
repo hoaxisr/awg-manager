@@ -168,6 +168,24 @@ func TestCleanup_SweepsLegacy(t *testing.T) {
 	}
 }
 
+// Признак неснятого конфликта — наш файл в каталоге пакета: уходит с панелью,
+// и без пакета firc тоже.
+func TestCleanup_RemovesConflictMark(t *testing.T) {
+	for _, installed := range []bool{false, true} {
+		c, _ := cleanupEnv(t, cleanupCase{installed: installed})
+		mark := filepath.Join(c.root, fircpkg.ConflictMarkPath)
+		if err := os.WriteFile(mark, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.do(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(mark); !os.IsNotExist(err) {
+			t.Errorf("installed=%v: признак конфликта остался: %v", installed, err)
+		}
+	}
+}
+
 // Веб-интерфейс включается обратно, только если его выключила панель: стоп →
 // правка → запуск, если работал. Отметка после этого снимается.
 func TestCleanup_ReenablesWebUIOnlyIfPanelTurnedItOff(t *testing.T) {
