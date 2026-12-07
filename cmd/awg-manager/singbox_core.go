@@ -10,6 +10,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/awg3endpoint"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fpclient"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	ndmscommand "github.com/hoaxisr/awg-manager/internal/ndms/command"
@@ -215,7 +216,8 @@ func (a *app) setupSingboxRuntime() {
 	// reload усыпляем те, на чей socks-порт не ссылается ни слот sing-box, ни
 	// конфиг FIRC, и будим вернувшиеся.
 	a.sbOrch.SetAfterReload(func() {
-		roots := []string{a.sbOrch.ConfigDir(), resolveFircConfigDir(a.dataDir)}
+		// Конфиги пакета firc всегда в /opt/etc/firc, при любом каталоге данных.
+		roots := []string{a.sbOrch.ConfigDir(), fircmigrate.LiveDir}
 		if err := fpclient.ReconcileReferenced(roots, 2*time.Minute); err != nil {
 			a.bootLog.Warn("fpclient-reconcile", "", err.Error())
 		}
