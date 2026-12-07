@@ -244,7 +244,8 @@ func LegacyFormat(dir string) (bool, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "tunnels.yaml"))
+	path := filepath.Join(dir, "tunnels.yaml")
+	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -253,7 +254,8 @@ func LegacyFormat(dir string) (bool, error) {
 	}
 	var top map[string]yaml.Node
 	if err := yaml.Unmarshal(raw, &top); err != nil {
-		return false, fmt.Errorf("tunnels.yaml: %w", err)
+		// Выхода из интерфейса нет: текст говорит, что сделать руками.
+		return false, fmt.Errorf("файл %s не читается (%w): исправьте или удалите его и повторите установку", path, err)
 	}
 	_, ok := top["configVersion"]
 	return ok, nil

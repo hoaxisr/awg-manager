@@ -381,4 +381,21 @@ func TestLegacyFormat(t *testing.T) {
 			t.Fatalf("LegacyFormat = %v, %v", got, err)
 		}
 	})
+	// N-8: нечитаемый tunnels.yaml держит установку — текст говорит, какой
+	// файл и что с ним сделать (выхода из интерфейса нет).
+	t.Run("unreadable tunnels.yaml says what to do", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "tunnels.yaml"), []byte("tunnels: [\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LegacyFormat(dir)
+		if err == nil {
+			t.Fatal("want error")
+		}
+		for _, want := range []string{filepath.Join(dir, "tunnels.yaml"), "исправьте", "удалите"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %q, нет %q", err, want)
+			}
+		}
+	})
 }
