@@ -866,9 +866,7 @@ func TestStatus_MigrationPlanShownBeforeCutover(t *testing.T) {
 // I-2: переезд ждал репозитория, а firc поставили руками (или восстановили
 // бэкап): фаза до cutover вне legacy — не переезд, вкладка не заперта.
 func TestStatus_PreCutoverJournalOutsideLegacyHidden(t *testing.T) {
-	// adopt — прерванный перевод файлов перед установкой: не переезд, ошибку
-	// показывает сама операция установки.
-	for _, phase := range []fircmigrate.Phase{fircmigrate.PhasePlan, fircmigrate.PhaseFetch, fircmigrate.PhaseCopy, fircmigrate.PhaseAdopt} {
+	for _, phase := range []fircmigrate.Phase{fircmigrate.PhasePlan, fircmigrate.PhaseFetch, fircmigrate.PhaseCopy} {
 		for _, state := range []fircpkg.State{fircpkg.StateReady, fircpkg.StateAbsent, fircpkg.StateUnsupported} {
 			t.Run(string(phase)+"/"+string(state), func(t *testing.T) {
 				f := newPkgFixture(t, state, "")

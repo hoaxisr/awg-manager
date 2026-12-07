@@ -166,14 +166,6 @@ func (s *fakeSteps) Cutover(ctx context.Context, stamp string, c Converted) erro
 	return nth(s.cutoverErrs, s.record("Cutover"))
 }
 
-func (s *fakeSteps) Adopt(ctx context.Context, stamp string, c Converted) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.cutStamps = append(s.cutStamps, stamp)
-	s.record("Adopt")
-	return nil
-}
-
 func (s *fakeSteps) Install(ctx context.Context, pkgPath string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -794,96 +786,6 @@ func TestRun_InstallRefetchesUnreadablePackage(t *testing.T) {
 		wantCalls(t, h.steps.stepsOnly(), "Install", "Fetch", "DisableAndRelease")
 		if j, _ := h.fileJournal(); j.Phase != PhaseInstall || j.Error == "" {
 			t.Errorf("журнал %+v", j)
-		}
-	})
-}
-
-// I-1: состояние absent, а в /opt/etc/firc файлы прежнего рантайма (прежняя
-// панель снимала рантайм, сохраняя конфигурацию): перед установкой пакета —
-// копия, файловая часть cutover и отчёт журналом done.
-func TestRun_AdoptLeftover(t *testing.T) {
-	h := newHarness(t)
-	if err := os.MkdirAll(h.liveDir(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(h.liveDir(), "awgm-ext.json"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r := h.runner()
-	if err := r.AdoptLeftover(context.Background()); err != nil {
-		t.Fatalf("AdoptLeftover: %v", err)
-	}
-	wantCalls(t, h.steps.stepsOnly(), "Copy", "Adopt")
-	if h.steps.copyStamp == "" || !slices.Equal(h.steps.cutStamps, []string{h.steps.copyStamp}) {
-		t.Errorf("копия %q, Adopt из %v", h.steps.copyStamp, h.steps.cutStamps)
-	}
-	if dirs := h.readDirs(); len(dirs) < 2 || dirs[len(dirs)-1] != h.copyDir(h.steps.copyStamp) {
-		t.Errorf("конвертация не из копии: %v", dirs)
-	}
-	j, ok := h.fileJournal()
-	if !ok || j.Phase != PhaseDone || j.Stamp != h.steps.copyStamp || j.Report == nil || j.WasEnabled {
-		t.Fatalf("журнал %+v", j)
-	}
-
-	t.Run("NoLegacyFiles", func(t *testing.T) {
-		h := newHarness(t)
-		if err := h.runner().AdoptLeftover(context.Background()); err != nil {
-			t.Fatalf("AdoptLeftover: %v", err)
-		}
-		if c := h.steps.snapshot(); len(c) != 0 {
-			t.Errorf("вызваны %v", c)
-		}
-		if _, ok := h.fileJournal(); ok {
-			t.Error("журнал создан")
-		}
-	})
-	// N-3: копия без ссылки из журнала не остаётся (в ней hwid и подписки).
-	t.Run("FailureBeforeJournalDropsCopy", func(t *testing.T) {
-		h := newHarness(t)
-		h.steps.copyErrs = []error{errBoom}
-		if err := os.MkdirAll(h.liveDir(), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(h.liveDir(), "awgm-ext.json"), []byte("{}"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := h.runner().AdoptLeftover(context.Background()); !errors.Is(err, errBoom) {
-			t.Fatalf("AdoptLeftover = %v, want boom", err)
-		}
-		if h.steps.copyStamp == "" || !slices.Equal(h.steps.dropped, []string{h.steps.copyStamp}) {
-			t.Errorf("удалены %v, копия %q", h.steps.dropped, h.steps.copyStamp)
-		}
-	})
-	t.Run("OverwrittenJournalCopyDropped", func(t *testing.T) {
-		h := newHarness(t)
-		h.seed(Journal{Phase: PhaseDone, Stamp: "20200101T000000Z"})
-		if err := os.MkdirAll(h.liveDir(), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(h.liveDir(), "awgm-ext.json"), []byte("{}"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := h.runner().AdoptLeftover(context.Background()); err != nil {
-			t.Fatalf("AdoptLeftover: %v", err)
-		}
-		if !slices.Equal(h.steps.dropped, []string{"20200101T000000Z"}) {
-			t.Errorf("удалены %v, want копию прежнего журнала", h.steps.dropped)
-		}
-	})
-	t.Run("RefusedWhileMigrationUnfinished", func(t *testing.T) {
-		h := newHarness(t)
-		h.seedAt(PhaseInstall)
-		if err := os.MkdirAll(h.liveDir(), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(h.liveDir(), "awgm-ext.json"), []byte("{}"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := h.runner().AdoptLeftover(context.Background()); err == nil {
-			t.Fatal("поверх незаконченного переезда")
-		}
-		if c := h.steps.stepsOnly(); len(c) != 0 {
-			t.Errorf("вызваны %v", c)
 		}
 	})
 }

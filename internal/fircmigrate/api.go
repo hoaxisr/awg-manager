@@ -16,9 +16,6 @@ const (
 	PhaseInstall Phase = "install"
 	PhaseVerify  Phase = "verify"
 	PhaseDone    Phase = "done"
-	// PhaseAdopt — AdoptLeftover начал переписывать файлы из копии Stamp:
-	// повтор доводит из неё же, живые файлы уже могли поменяться наполовину.
-	PhaseAdopt Phase = "adopt"
 )
 
 // BeforeCutover — фаза до точки невозврата: прежний рантайм ещё не тронут.
@@ -95,9 +92,6 @@ type Steps interface {
 	Copy(ctx context.Context, stamp string, m Manifest) error
 	// Cutover: stamp — копия, из которой возвращается hwid; метка «выключено» ставится всегда.
 	Cutover(ctx context.Context, stamp string, c Converted) error
-	// Adopt — файловая часть cutover без прежнего рантайма (его пакет уже снят):
-	// остатки, конфигурация, hwid, режим VLESS. Демон и opkg не трогаются.
-	Adopt(ctx context.Context, stamp string, c Converted) error
 	Install(ctx context.Context, pkgPath string) error
 	Enable(ctx context.Context) (enabled bool, err error) // sing-box занят → (false, nil)
 	Verify(ctx context.Context, groups, tunnels int) error

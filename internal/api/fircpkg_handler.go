@@ -250,8 +250,7 @@ func (h *FircPkgHandler) migrationStatus(state fircpkg.State) *FircMigrationStat
 	legacy := state == fircpkg.StateLegacy
 	// Фаза до cutover без прежнего рантайма (firc поставлен руками, восстановлен
 	// бэкап) — не переезд: журнал сбросит задача переезда, вкладку он не запирает.
-	// adopt — прерванный перевод файлов перед установкой: сбой показала установка.
-	if !legacy && (j.Phase == "" || j.Phase.BeforeCutover() || j.Phase == fircmigrate.PhaseAdopt) {
+	if !legacy && (j.Phase == "" || j.Phase.BeforeCutover()) {
 		return nil
 	}
 	m := &FircMigrationStatus{

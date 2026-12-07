@@ -3,12 +3,15 @@
 package fircpkg
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // PackageName — пакет Entware, которым ставится firc.
@@ -40,6 +43,7 @@ const (
 	opkgInfoDir = "/opt/lib/opkg/info"
 	sbinFircd   = "/opt/sbin/fircd"
 	binFircd    = "/opt/bin/fircd"
+	fircConfDir = "/opt/etc/firc"
 )
 
 // legacyPackages — пакеты прежнего рантайма. Пакет awg-manager прежний рантайм,
@@ -51,13 +55,14 @@ var legacyPackages = []string{"awgm-route", "awg-firc-runtime"}
 const stampWindow = 2 * time.Second
 
 // Detector определяет состояние пакета под корнем root ("" — сам роутер).
-// Результат кэшируется до смены отметок каталога opkg, firc.control и бинарей.
+// Результат кэшируется до смены отметок каталога opkg, firc.control, бинарей
+// и файлов прежнего формата в /opt/etc/firc.
 type Detector struct {
 	root string
 
 	mu     sync.Mutex
 	cached bool
-	key    [6]fileStamp
+	key    [8]fileStamp
 	result Info
 }
 
@@ -90,13 +95,15 @@ func stampOf(info os.FileInfo, err error) fileStamp {
 func (d *Detector) Detect() (Info, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	key := [6]fileStamp{
+	key := [8]fileStamp{
 		stampOf(os.Stat(d.path(opkgInfoDir))),
 		stampOf(os.Stat(d.path(filepath.Join(opkgInfoDir, PackageName+".control")))),
 		stampOf(os.Lstat(d.path(sbinFircd))),
 		stampOf(os.Stat(d.path(sbinFircd))),
 		stampOf(os.Lstat(d.path(binFircd))),
 		stampOf(os.Stat(d.path(binFircd))),
+		stampOf(os.Lstat(d.path(filepath.Join(fircConfDir, "awgm-ext.json")))),
+		stampOf(os.Stat(d.path(filepath.Join(fircConfDir, "tunnels.yaml")))),
 	}
 	if d.cached && d.key == key {
 		return d.result, nil
@@ -156,6 +163,13 @@ func (d *Detector) scan() (Info, error) {
 		return Info{State: StateReady, Version: version}, nil
 	}
 
+	// Пакета нет, а файлы прежнего рантайма лежат (его сняла прежняя панель,
+	// сохранив конфигурацию) — их переводит обычный переезд: пакет, поставленный
+	// поверх, встал бы с включённым веб-интерфейсом и отверг бы tunnels.yaml.
+	if legacy, err := legacyFormat(d.path(fircConfDir)); err != nil || legacy {
+		return Info{State: StateLegacy, Reason: "файлы прежнего рантайма без пакета"}, err
+	}
+
 	for _, p := range []string{sbinFircd, binFircd} {
 		if _, err := os.Lstat(d.path(p)); err == nil {
 			return Info{State: StateUnsupported, Reason: p + " есть, а пакета firc нет"}, nil
@@ -164,6 +178,32 @@ func (d *Detector) scan() (Info, error) {
 		}
 	}
 	return Info{State: StateAbsent}, nil
+}
+
+// legacyFormat — в dir конфигурация прежнего рантайма: awgm-ext.json или
+// верхний ключ configVersion в tunnels.yaml (строгий загрузчик mt-c такой файл
+// отвергает целиком). Нечитаемый tunnels.yaml — ошибка: формат не определён.
+func legacyFormat(dir string) (bool, error) {
+	if _, err := os.Lstat(filepath.Join(dir, "awgm-ext.json")); err == nil {
+		return true, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	path := filepath.Join(dir, "tunnels.yaml")
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var top map[string]yaml.Node
+	if err := yaml.Unmarshal(raw, &top); err != nil {
+		// Выхода из интерфейса нет: текст говорит, что сделать руками.
+		return false, fmt.Errorf("файл %s не читается (%w): исправьте или удалите его", path, err)
+	}
+	_, ok := top["configVersion"]
+	return ok, nil
 }
 
 // listHas — есть ли файл в списке пакета opkg. Снятый между чтением каталога и

@@ -175,6 +175,75 @@ func TestDetect_CacheInvalidatedByInfoDirMtime(t *testing.T) {
 	}
 }
 
+// I-1, раунд 3: пакета firc нет, а в /opt/etc/firc лежат файлы прежнего
+// рантайма (его снимала прежняя панель) — это legacy: их переводит обычный
+// переезд, «Установить» поверх них недоступна.
+func TestDetect_LegacyByLeftoverFiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  State
+	}{
+		{"awgm-ext.json", map[string]string{"awgm-ext.json": "{}"}, StateLegacy},
+		{"configVersion in tunnels.yaml", map[string]string{"tunnels.yaml": "configVersion: 1\ntunnels: []\n"}, StateLegacy},
+		{"mt-c files", map[string]string{"tunnels.yaml": "tunnels: []\n", "firc.conf": "app: {}\n"}, StateAbsent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newRoot(t)
+			for name, body := range tc.files {
+				writeFile(t, root, filepath.Join(fircConfDir, name), body)
+			}
+			if got := detect(t, root); got.State != tc.want {
+				t.Fatalf("State = %q, want %q", got.State, tc.want)
+			}
+		})
+	}
+	t.Run("package installed", func(t *testing.T) {
+		root := newRoot(t)
+		writeInfo(t, root, "firc.control", "Package: firc\nVersion: "+MinVersion+"\n")
+		writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+		if got := detect(t, root); got.State != StateReady {
+			t.Fatalf("State = %q, want ready", got.State)
+		}
+	})
+	// N-8: нечитаемый tunnels.yaml — состояние неизвестно; текст говорит,
+	// какой файл и что с ним сделать.
+	t.Run("unreadable tunnels.yaml", func(t *testing.T) {
+		root := newRoot(t)
+		writeFile(t, root, filepath.Join(fircConfDir, "tunnels.yaml"), "tunnels: [\n")
+		_, err := NewDetector(root).Detect()
+		if err == nil {
+			t.Fatal("want error")
+		}
+		for _, want := range []string{filepath.Join(root, fircConfDir, "tunnels.yaml"), "исправьте", "удалите"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %q, нет %q", err, want)
+			}
+		}
+	})
+	// Кэш детектора сбрасывается появлением файла.
+	t.Run("cache", func(t *testing.T) {
+		root := newRoot(t)
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(filepath.Join(root, opkgInfoDir), old, old); err != nil {
+			t.Fatal(err)
+		}
+		d := NewDetector(root)
+		if info, err := d.Detect(); err != nil || info.State != StateAbsent {
+			t.Fatalf("Detect = %+v, %v", info, err)
+		}
+		ext := filepath.Join(fircConfDir, "awgm-ext.json")
+		writeFile(t, root, ext, "{}")
+		if err := os.Chtimes(filepath.Join(root, ext), old, old); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := d.Detect(); err != nil || info.State != StateLegacy {
+			t.Fatalf("Detect = %+v, %v; want legacy", info, err)
+		}
+	})
+}
+
 func TestSupported(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

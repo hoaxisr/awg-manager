@@ -46,6 +46,7 @@ type fakeOpkg struct {
 	removed     []string
 	downloadDir string
 	available   string
+	ipk         []byte // содержимое скачанного пакета; nil — мусор "ipk"
 	onRemove    func(name string)
 }
 
@@ -87,7 +88,11 @@ func (o *fakeOpkg) Download(_ context.Context, name, dir string) (string, string
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", err
 	}
-	return p, "0.7.0", os.WriteFile(p, []byte("ipk"), 0o644)
+	body := o.ipk
+	if body == nil {
+		body = []byte("ipk")
+	}
+	return p, "0.7.0", os.WriteFile(p, body, 0o644)
 }
 
 type fakeDaemon struct {
@@ -595,92 +600,50 @@ func ipkBytes(t *testing.T, version string) []byte {
 	return tgz("./control.tar.gz", tgz("./control", []byte("Package: firc\nVersion: "+version+"\n")))
 }
 
-// I-1: прежний рантайм уже снят, его файлы лежат — файловая часть cutover без
-// демона, уборки netfilter, opkg и метки.
-func TestAdopt_FilePartOfCutoverOnly(t *testing.T) {
+// Раунд 3 (I-1): пакета firc нет, файлы прежнего рантайма лежат (его сняла
+// прежняя панель) — состояние legacy, и их доводит обычный переезд: данные
+// awgm-ext.json перенесены, веб-интерфейс выключен. Шаги прежнего рантайма
+// без него ничего не делают: opkg remove не зовётся, стоп демона без скрипта —
+// пустой (TestInitDaemon_Stop «no script, nothing running»).
+func TestMigration_LeftoverFilesWithoutRuntime(t *testing.T) {
 	rig := newOSRig(t)
-	seedLegacyConfig(rig)
-	rig.write(filepath.Join(CopiesDir, testStamp, "hwid"), "HWID-COPY")
-	for _, p := range legacyLeftovers {
-		rig.write(p, "x")
+	for _, f := range legacyConfigFiles {
+		rig.write(LiveDir+"/"+f, readFile(t, "testdata/legacy/"+f))
 	}
-	c := cutoverConverted()
-	if err := rig.steps().Adopt(context.Background(), testStamp, c); err != nil {
-		t.Fatalf("Adopt: %v", err)
+	if info, err := fircpkg.NewDetector(rig.root).Detect(); err != nil || info.State != fircpkg.StateLegacy {
+		t.Fatalf("Detect = %+v, %v; want legacy", info, err)
 	}
-	if ev := rig.log.events(); !slices.Equal(ev, []string{"webui-off", "vless-direct"}) {
-		t.Errorf("события %v", ev)
+	conv, _ := mustConvert(t, readLegacyDir(t, "testdata/legacy"))
+	rig.cfg.API = fakeAPI{groups: conv.GroupCount, tunnels: conv.TunnelCount}
+	rig.opkg.ipk = ipkBytes(t, "0.7.0")
+	r := NewRunner(Deps{
+		JournalPath: rig.path("/opt/etc/awg-manager/firc-migration.json"),
+		Read: func(dir string) (Legacy, error) {
+			l, err := ReadLegacy(dir)
+			l.ServerIface = goldenServers
+			return l, err
+		},
+		LiveDir:    rig.path(LiveDir),
+		CopyDir:    func(s string) string { return CopyConfigDir(rig.root, s) },
+		Steps:      NewOSSteps(rig.cfg),
+		WasEnabled: func() bool { return true },
+		Supported:  func(string) (string, bool) { return "", true },
+		TryLock:    func() (func(), bool) { return func() {}, true },
+	})
+	if err := r.Attempt(context.Background()); err != nil {
+		t.Fatalf("Attempt: %v", err)
 	}
-	for name, body := range map[string][]byte{"groups.yaml": c.Groups, "tunnels.yaml": c.Tunnels, "firc.conf": c.Conf} {
-		if got := rig.read(LiveDir + "/" + name); got != string(body) {
-			t.Errorf("%s = %q, want %q", name, got, body)
+	if j := r.Journal(); j.Phase != PhaseDone {
+		t.Fatalf("журнал %+v", j)
+	}
+	for _, name := range []string{"groups.yaml", "tunnels.yaml", "firc.conf"} {
+		got, want := []byte(rig.read(LiveDir+"/"+name)), []byte(readFile(t, "testdata/want/"+name))
+		if g, w := normYAML(t, name, got), normYAML(t, name, want); g != w {
+			t.Errorf("%s:\n--- got\n%s\n--- want\n%s", name, g, w)
 		}
 	}
-	for _, p := range legacyLeftovers {
-		if rig.exists(p) {
-			t.Errorf("остаток %s не снят", p)
-		}
-	}
-	if got := rig.read(hwidPath); got != "HWID-COPY" {
-		t.Errorf("hwid = %q", got)
-	}
-	if rig.exists(fircpkg.FlagPath) {
-		t.Error("метку ставит установка пакета, не Adopt")
-	}
-}
-
-// N-1: сбой посередине Adopt (после снятия awgm-ext.json; на записи
-// firc.conf) и повтор после перезапуска панели. Повтор доводит из копии первой
-// попытки: данные awgm-ext.json в результате, веб-интерфейс выключен; копия одна.
-func TestAdoptLeftover_ResumesAfterFailureMidAdopt(t *testing.T) {
-	for _, failOn := range []string{"webui", "firc.conf"} {
-		t.Run(failOn, func(t *testing.T) {
-			rig := newOSRig(t)
-			for _, f := range legacyConfigFiles {
-				rig.write(LiveDir+"/"+f, readFile(t, "testdata/legacy/"+f))
-			}
-			fail := true
-			rig.cfg.MarkWebUIOff = func(bool) error {
-				if fail && failOn == "webui" {
-					return errBoom
-				}
-				return nil
-			}
-			st := NewOSSteps(rig.cfg).(osSteps)
-			st.write = func(p string, data []byte, perm os.FileMode) error {
-				if fail && filepath.Base(p) == failOn {
-					return errBoom
-				}
-				return storage.AtomicWritePerm(p, data, perm)
-			}
-			deps := Deps{
-				JournalPath: rig.path("/opt/etc/awg-manager/firc-migration.json"),
-				Read: func(dir string) (Legacy, error) {
-					l, err := ReadLegacy(dir)
-					l.ServerIface = goldenServers
-					return l, err
-				},
-				LiveDir: rig.path(LiveDir),
-				CopyDir: func(s string) string { return CopyConfigDir(rig.root, s) },
-				Steps:   st,
-			}
-			if err := NewRunner(deps).AdoptLeftover(context.Background()); !errors.Is(err, errBoom) {
-				t.Fatalf("первая попытка: %v, want boom", err)
-			}
-			fail = false
-			if err := NewRunner(deps).AdoptLeftover(context.Background()); err != nil {
-				t.Fatalf("повтор: %v", err)
-			}
-			for _, name := range []string{"groups.yaml", "tunnels.yaml", "firc.conf"} {
-				got, want := []byte(rig.read(LiveDir+"/"+name)), []byte(readFile(t, "testdata/want/"+name))
-				if g, w := normYAML(t, name, got), normYAML(t, name, want); g != w {
-					t.Errorf("%s:\n--- got\n%s\n--- want\n%s", name, g, w)
-				}
-			}
-			if copies, _ := os.ReadDir(rig.path(CopiesDir)); len(copies) != 1 {
-				t.Errorf("копий %d, want 1", len(copies))
-			}
-		})
+	if len(rig.opkg.removed) != 0 {
+		t.Errorf("opkg remove без прежнего пакета: %v", rig.opkg.removed)
 	}
 }
 

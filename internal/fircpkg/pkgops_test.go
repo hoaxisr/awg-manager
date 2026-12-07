@@ -182,44 +182,6 @@ func TestInstall_SetsFlagBeforeOpkg(t *testing.T) {
 	}
 }
 
-// I-1: файлы прежнего рантайма переводятся до opkg; сбой — установки нет.
-func TestInstall_BeforeInstallRunsFirst(t *testing.T) {
-	h := newOpsHost(t, StateAbsent)
-	m := h.manager()
-	m.SetBeforeInstall(func(context.Context) error {
-		h.calls = append(h.calls, "adopt")
-		h.writeConf(t, "app:\n  httpWeb:\n    enabled: false\n")
-		return nil
-	})
-	if err := m.StartInstall(); err != nil {
-		t.Fatal(err)
-	}
-	h.wait(t)
-	if want := []string{"adopt", "autostart:off", "update", "install:firc"}; !slices.Equal(h.calls, want) {
-		t.Fatalf("calls = %v, want %v", h.calls, want)
-	}
-	// Конфигурацию уже перевела конвертация: установка её не трогает.
-	if len(h.marks) != 0 {
-		t.Errorf("marks = %v", h.marks)
-	}
-
-	t.Run("FailureAbortsInstall", func(t *testing.T) {
-		h := newOpsHost(t, StateAbsent)
-		m := h.manager()
-		m.SetBeforeInstall(func(context.Context) error { return errors.New("битый tunnels.yaml") })
-		if err := m.StartInstall(); err != nil {
-			t.Fatal(err)
-		}
-		h.wait(t)
-		if len(h.calls) != 0 {
-			t.Fatalf("calls = %v", h.calls)
-		}
-		if st := m.Status(); !strings.Contains(st.Error, "битый tunnels.yaml") {
-			t.Fatalf("status = %+v", st)
-		}
-	})
-}
-
 func TestInstall_FreshTurnsWebUIOffBeforeFirstStart(t *testing.T) {
 	h := newOpsHost(t, StateAbsent)
 	h.engineName = "firc"
@@ -472,6 +434,21 @@ func TestUpgrade_StillUnsupportedRunningKeepsRunning(t *testing.T) {
 	}
 	if !h.running || !h.autostart || h.engineName != "sing-box" || len(*hooks) != 0 {
 		t.Fatalf("running=%v autostart=%v engine=%s hooks=%v calls=%v", h.running, h.autostart, h.engineName, *hooks, h.calls)
+	}
+}
+
+// I-1, раунд 3: «Установить» поверх файлов прежнего рантайма недоступна —
+// состояние legacy, их переводит переезд.
+func TestInstall_RefusedOverLegacyFiles(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	writeFile(t, h.root, "/opt/etc/firc/awgm-ext.json", "{}")
+	err := h.manager().StartInstall()
+	var nr ErrNotReady
+	if !errors.As(err, &nr) || nr.Info.State != StateLegacy {
+		t.Fatalf("StartInstall = %v, want ErrNotReady legacy", err)
+	}
+	if len(h.calls) != 0 {
+		t.Errorf("calls = %v", h.calls)
 	}
 }
 

@@ -254,10 +254,6 @@ func (s *fakeMigrationSteps) Cutover(context.Context, string, fircmigrate.Conver
 	s.rec("Cutover")
 	return nil
 }
-func (s *fakeMigrationSteps) Adopt(context.Context, string, fircmigrate.Converted) error {
-	s.rec("Adopt")
-	return nil
-}
 func (s *fakeMigrationSteps) Install(context.Context, string) error { s.rec("Install"); return nil }
 func (s *fakeMigrationSteps) Enable(context.Context) (bool, error) {
 	s.rec("Enable")
@@ -314,58 +310,6 @@ func wireTestMigration(t *testing.T, a *app, steps fircmigrate.Steps, seed *firc
 		}
 	}
 	a.wireFircMigration(journal, filepath.Join(dir, "live"), func(s string) string { return filepath.Join(dir, "copies", s) }, steps)
-}
-
-// recOpkg — opkg, пишущий вызовы в журнал шагов переезда: виден общий порядок.
-type recOpkg struct{ s *fakeMigrationSteps }
-
-func (o recOpkg) Update(context.Context) error { o.s.rec("opkg update"); return nil }
-func (o recOpkg) Install(_ context.Context, t string) error {
-	o.s.rec("opkg install " + t)
-	return errors.New("стоп теста")
-}
-func (o recOpkg) Upgrade(context.Context, string) error { return errors.New("не ждали") }
-func (o recOpkg) Remove(context.Context, string) error  { return errors.New("не ждали") }
-func (o recOpkg) Available(context.Context, string) (string, error) {
-	return "", errors.New("не ждали")
-}
-func (o recOpkg) Download(context.Context, string, string) (string, string, error) {
-	return "", "", errors.New("не ждали")
-}
-
-// I-1: «Установить» в absent поверх файлов прежнего рантайма сначала переводит
-// их (копия, файловая часть cutover), потом зовёт opkg.
-func TestWireFircMigration_InstallAdoptsLegacyFilesFirst(t *testing.T) {
-	root := t.TempDir()
-	steps := &fakeMigrationSteps{}
-	a := &app{settingsStore: storage.NewSettingsStore(t.TempDir()), eventBus: events.NewBus()}
-	d := fircpkg.NewInitDaemon(root, nil, func() string { return fircpkg.FlagPath })
-	a.wireFircPkg(fircpkg.NewDetector(root), d, recOpkg{steps}, filepath.Join(root, "firc.conf"), filepath.Join(root, "firc.sock"))
-	dir := t.TempDir()
-	live := filepath.Join(dir, "live")
-	if err := os.MkdirAll(live, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(live, "awgm-ext.json"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	a.wireFircMigration(filepath.Join(dir, "firc-migration.json"), live, func(s string) string { return live }, steps)
-	if err := a.fircManager.StartInstall(); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for a.fircManager.Status().Busy || a.fircManager.Status().Error == "" {
-		if time.Now().After(deadline) {
-			t.Fatal("установка не закончилась")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if c := steps.snapshot(); !slices.Equal(c, []string{"Copy", "Adopt", "opkg update", "opkg install firc"}) {
-		t.Fatalf("вызовы %v", c)
-	}
-	if j := a.fircRunner.Journal(); j.Phase != fircmigrate.PhaseDone || j.Report == nil {
-		t.Fatalf("журнал %+v", j)
-	}
 }
 
 // migrationApp — ready, AWGM Route выбран, журнал прерван на install; сверка на

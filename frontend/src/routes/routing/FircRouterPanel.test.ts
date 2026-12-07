@@ -95,6 +95,14 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(fircUiRoot).not.toHaveBeenCalled();
 	});
 
+	it('legacy по файлам прежнего рантайма без пакета: карточка переезда, установки в обход нет', () => {
+		setStatus(base({ state: 'legacy', version: undefined, reason: 'файлы прежнего рантайма без пакета', migration: migration({ phase: 'plan' }) }));
+		render(FircRouterPanel);
+		expect(screen.getByText(m.firc_mig_title())).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: m.firc_runtime_install() })).not.toBeInTheDocument();
+		expect(fircUiRoot).not.toHaveBeenCalled();
+	});
+
 	it('legacy после «Стоп»: «Запустить» поднимает прежний демон', async () => {
 		setStatus(base({ state: 'legacy', version: undefined, selected: false, running: false, migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
 		render(FircRouterPanel);

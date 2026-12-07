@@ -394,61 +394,6 @@ func (r *Runner) refetch(ctx context.Context, step func(func(context.Context) er
 	return r.update(func(j *Journal) { j.Version, j.PkgPath = version, pkgPath })
 }
 
-// AdoptLeftover — перед установкой пакета firc в absent: прежний рантайм снят
-// (прежняя панель сохраняла его конфигурацию), а его файлы лежат. Файловая
-// часть cutover — копия, запись конвертации, снятие остатков; отчёт — журналом
-// done, его покажет вкладка. Файлов прежнего формата нет — ничего. Лок ядра
-// держит вызывающий (Manager.install).
-func (r *Runner) AdoptLeftover(ctx context.Context) error {
-	r.attempt.Lock()
-	defer r.attempt.Unlock()
-	old := r.Journal()
-	if old.Phase == PhaseAdopt {
-		// Прерванная попытка: признак формата по живым файлам уже неверен.
-		return r.adopt(ctx, old.Stamp)
-	}
-	legacy, err := LegacyFormat(r.d.LiveDir)
-	if err != nil || !legacy {
-		return err
-	}
-	if unfinished(old.Phase) {
-		return errors.New("переезд на пакет firc не закончен: его доведёт сама панель")
-	}
-	rep, err := r.Plan()
-	if err != nil {
-		return err
-	}
-	stamp := time.Now().UTC().Format("20060102T150405Z")
-	// До журнала adopt копию никто не помнит: при сбое она удаляется (в ней
-	// hwid и ссылки подписок). Копия прежнего журнала теряет ссылку — тоже.
-	err = r.d.Steps.Copy(ctx, stamp, Manifest{Report: rep})
-	if err == nil {
-		_, _, err = r.convert(r.d.CopyDir(stamp))
-	}
-	if err == nil && old.Stamp != "" && !old.CopyDeleted {
-		err = r.d.Steps.DropCopy(old.Stamp)
-	}
-	if err != nil {
-		return errors.Join(err, r.d.Steps.DropCopy(stamp))
-	}
-	if err := r.update(func(j *Journal) { *j = Journal{Phase: PhaseAdopt, Stamp: stamp, Report: &rep} }); err != nil {
-		return err
-	}
-	return r.adopt(ctx, stamp)
-}
-
-// adopt — запись конвертации из копии stamp и журнал done. Повторяема.
-func (r *Runner) adopt(ctx context.Context, stamp string) error {
-	conv, _, err := r.convert(r.d.CopyDir(stamp))
-	if err != nil {
-		return err
-	}
-	if err := r.d.Steps.Adopt(ctx, stamp, conv); err != nil {
-		return err
-	}
-	return r.update(func(j *Journal) { j.Phase = PhaseDone })
-}
-
 // Dismiss — только после done; ставит Dismissed.
 func (r *Runner) Dismiss() error {
 	if r.Journal().Phase != PhaseDone {

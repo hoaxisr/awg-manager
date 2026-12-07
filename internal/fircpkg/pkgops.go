@@ -57,9 +57,7 @@ type Manager struct {
 	markWebUIOff func(bool) error
 	onFinished   func()
 	onProgress   func()
-	// beforeInstall — до всего в install; nil — шага нет (тесты ядра).
-	beforeInstall func(context.Context) error
-	now           func() time.Time
+	now          func() time.Time
 
 	mu sync.Mutex
 	st OpStatus
@@ -80,10 +78,6 @@ const (
 func NewManager(e *Engine, det *Detector, d Daemon, o Opkg, confPath string, markWebUIOff func(bool) error, onFinished func()) *Manager {
 	return &Manager{e: e, det: det, d: d, o: o, conf: confPath, markWebUIOff: markWebUIOff, onFinished: onFinished, now: time.Now}
 }
-
-// SetBeforeInstall — шаг перед установкой пакета (переезд файлов прежнего
-// рантайма, fircmigrate.Runner.AdoptLeftover): его сбой отменяет установку.
-func (m *Manager) SetBeforeInstall(fn func(context.Context) error) { m.beforeInstall = fn }
 
 // SetOnProgress — подсказка при смене хода операции, с прореживанием: вкладка
 // видит ход без опроса.
@@ -205,13 +199,6 @@ func (m *Manager) start(action string, check, run func(context.Context) error) e
 // пакета и только потом, если AWGM Route включён, демон запускается: интерфейс
 // не слушает ни секунды (п. 6.3 спеки).
 func (m *Manager) install(ctx context.Context) error {
-	// Файлы прежнего рантайма — сначала в формат mt-c, с копией и отчётом:
-	// иначе пакет встанет поверх них с включённым веб-интерфейсом.
-	if m.beforeInstall != nil {
-		if err := m.beforeInstall(ctx); err != nil {
-			return err
-		}
-	}
 	_, err := os.Stat(m.conf)
 	fresh := errors.Is(err, os.ErrNotExist)
 	if err != nil && !fresh {
