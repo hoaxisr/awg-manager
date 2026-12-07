@@ -347,6 +347,7 @@ func TestControl_NoLegacyRuntime(t *testing.T) {
 	if err := os.WriteFile(ext, []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	f.write("opt/etc/firc/groups.yaml", "groups: []\n") // прежний рантайм: без configVersion
 	st, raw := decodePkgStatus(t, f.serve(http.MethodGet, "/api/firc/status", ""))
 	if st.State != "legacy" || raw["noRuntime"] != true {
 		t.Fatalf("status %v", raw)

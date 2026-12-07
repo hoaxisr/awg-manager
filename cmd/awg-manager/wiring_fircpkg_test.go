@@ -480,6 +480,9 @@ func TestWireFircMigration_UninstallResetsAndLeftoversIgnored(t *testing.T) {
 	if err := os.WriteFile(ext, []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(ext), "groups.yaml"), []byte("groups: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	a := &app{settingsStore: storage.NewSettingsStore(t.TempDir()), eventBus: events.NewBus()}
 	d := fircpkg.NewInitDaemon(root, nil, func() string { return fircpkg.FlagPath })
 	a.wireFircPkg(fircpkg.NewDetector(root), d, removeOpkg{root: root}, filepath.Join(root, "firc.conf"), filepath.Join(root, "firc.sock"))
@@ -546,6 +549,37 @@ func TestWireFircMigration_RetryRestartsFinishedLoop(t *testing.T) {
 		t.Fatalf("retry: %d %s", rec.Code, rec.Body.String())
 	}
 	testutil.WaitFor(t, func() bool { return len(steps.snapshot()) >= 1 }, "попытка после «Повторить»")
+}
+
+// R3-4 (решение владельца 07.12): устаревший awgm-ext.json рядом с файлами
+// mt-c без пакета — не legacy, переезд сам не идёт.
+func TestMigrationStart_StaleExtNextToMtcFilesNoMigration(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"awgm-ext.json": "{}",
+		"tunnels.yaml":  "tunnels: []\n",
+		"groups.yaml":   "configVersion: 1\ngroups: []\n",
+	} {
+		p := filepath.Join(root, "opt/etc/firc", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &app{settingsStore: storage.NewSettingsStore(t.TempDir()), eventBus: events.NewBus()}
+	d := fircpkg.NewInitDaemon(root, nil, func() string { return fircpkg.FlagPath })
+	a.wireFircPkg(fircpkg.NewDetector(root), d, nil, filepath.Join(root, "firc.conf"), filepath.Join(root, "firc.sock"))
+	steps := &fakeMigrationSteps{}
+	wireTestMigration(t, a, steps, nil)
+	if info, err := a.fircDetector.Detect(); err != nil || info.State != fircpkg.StateAbsent {
+		t.Fatalf("Detect = %+v, %v; want absent", info, err)
+	}
+	a.runFircMigration(context.Background()) // не legacy — сразу выход
+	if c := steps.snapshot(); len(c) != 0 {
+		t.Errorf("шаги переезда: %v", c)
+	}
 }
 
 func TestMigrationChange_PublishesFirc(t *testing.T) {

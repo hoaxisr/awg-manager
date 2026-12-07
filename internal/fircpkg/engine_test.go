@@ -239,6 +239,10 @@ func legacyFilesRoot(t *testing.T) string {
 	if err := os.WriteFile(p, []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// groups.yaml прежнего рантайма — без configVersion.
+	if err := os.WriteFile(filepath.Join(filepath.Dir(p), "groups.yaml"), []byte("groups: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	return root
 }
 

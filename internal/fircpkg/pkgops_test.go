@@ -446,6 +446,7 @@ func TestUpgrade_StillUnsupportedRunningKeepsRunning(t *testing.T) {
 func TestInstall_RefusedOverLegacyFiles(t *testing.T) {
 	h := newOpsHost(t, StateAbsent)
 	writeFile(t, h.root, "/opt/etc/firc/awgm-ext.json", "{}")
+	writeFile(t, h.root, "/opt/etc/firc/groups.yaml", "groups: []\n")
 	err := h.manager().StartInstall()
 	var nr ErrNotReady
 	if !errors.As(err, &nr) || nr.Info.State != StateLegacy {

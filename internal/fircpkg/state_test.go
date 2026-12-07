@@ -185,9 +185,17 @@ func TestDetect_LegacyByLeftoverFiles(t *testing.T) {
 		files map[string]string
 		want  State
 	}{
-		{"awgm-ext.json", map[string]string{"awgm-ext.json": "{}"}, StateLegacy},
 		{"configVersion in tunnels.yaml", map[string]string{"tunnels.yaml": "configVersion: 1\ntunnels: []\n"}, StateLegacy},
 		{"mt-c files", map[string]string{"tunnels.yaml": "tunnels: []\n", "firc.conf": "app: {}\n"}, StateAbsent},
+		// Решение владельца 07.12 (R3-4): awgm-ext.json — признак только вместе с
+		// configVersion в tunnels.yaml или с groups.yaml без configVersion
+		// (прежний рантайм; mt-c пишет configVersion в groups.yaml).
+		{"awgm-ext.json + configVersion tunnels", map[string]string{"awgm-ext.json": "{}", "tunnels.yaml": "configVersion: 1\ntunnels: []\n"}, StateLegacy},
+		{"awgm-ext.json + legacy groups.yaml", map[string]string{"awgm-ext.json": "{}", "groups.yaml": "groups: []\n"}, StateLegacy},
+		{"stale awgm-ext.json next to mt-c files", map[string]string{
+			"awgm-ext.json": "{}", "tunnels.yaml": "tunnels: []\n", "groups.yaml": "configVersion: 1\ngroups: []\n",
+		}, StateAbsent},
+		{"awgm-ext.json alone", map[string]string{"awgm-ext.json": "{}"}, StateAbsent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := newRoot(t)
@@ -203,6 +211,7 @@ func TestDetect_LegacyByLeftoverFiles(t *testing.T) {
 	t.Run("ignored after finished migration", func(t *testing.T) {
 		root := newRoot(t)
 		writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+		writeFile(t, root, filepath.Join(fircConfDir, "groups.yaml"), "groups: []\n")
 		migrated := false
 		d := NewDetector(root)
 		d.SetMigrated(func() bool { return migrated })
@@ -218,12 +227,14 @@ func TestDetect_LegacyByLeftoverFiles(t *testing.T) {
 	t.Run("no runtime flag", func(t *testing.T) {
 		root := newRoot(t)
 		writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+		writeFile(t, root, filepath.Join(fircConfDir, "groups.yaml"), "groups: []\n")
 		if got := detect(t, root); !got.NoRuntime {
 			t.Fatalf("Info = %+v, want NoRuntime", got)
 		}
 		root = newRoot(t)
 		writeInfo(t, root, "awgm-route.list", "/opt/sbin/fircd\n")
 		writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+		writeFile(t, root, filepath.Join(fircConfDir, "groups.yaml"), "groups: []\n")
 		if got := detect(t, root); got.State != StateLegacy || got.NoRuntime {
 			t.Fatalf("Info = %+v, want legacy with runtime", got)
 		}
@@ -235,8 +246,9 @@ func TestDetect_LegacyByLeftoverFiles(t *testing.T) {
 		for _, p := range []string{sbinFircd, binFircd, initScript} {
 			root := newRoot(t)
 			writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+			writeFile(t, root, filepath.Join(fircConfDir, "groups.yaml"), "groups: []\n")
 			old := time.Now().Add(-time.Hour)
-			for _, q := range []string{opkgInfoDir, filepath.Join(fircConfDir, "awgm-ext.json"), fircConfDir} {
+			for _, q := range []string{opkgInfoDir, filepath.Join(fircConfDir, "awgm-ext.json"), filepath.Join(fircConfDir, "groups.yaml"), fircConfDir} {
 				if err := os.Chtimes(filepath.Join(root, q), old, old); err != nil {
 					t.Fatal(err)
 				}
@@ -255,6 +267,7 @@ func TestDetect_LegacyByLeftoverFiles(t *testing.T) {
 		root := newRoot(t)
 		writeInfo(t, root, "firc.control", "Package: firc\nVersion: "+MinVersion+"\n")
 		writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+		writeFile(t, root, filepath.Join(fircConfDir, "groups.yaml"), "groups: []\n")
 		if got := detect(t, root); got.State != StateReady {
 			t.Fatalf("State = %q, want ready", got.State)
 		}
@@ -274,6 +287,13 @@ func TestDetect_LegacyByLeftoverFiles(t *testing.T) {
 		old := time.Now().Add(-time.Hour)
 		if err := os.Chtimes(filepath.Join(root, opkgInfoDir), old, old); err != nil {
 			t.Fatal(err)
+		}
+		groups := filepath.Join(fircConfDir, "groups.yaml")
+		writeFile(t, root, groups, "groups: []\n")
+		for _, q := range []string{groups, fircConfDir} {
+			if err := os.Chtimes(filepath.Join(root, q), old, old); err != nil {
+				t.Fatal(err)
+			}
 		}
 		d := NewDetector(root)
 		if info, err := d.Detect(); err != nil || info.State != StateAbsent {

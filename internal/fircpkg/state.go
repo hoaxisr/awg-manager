@@ -68,7 +68,7 @@ type Detector struct {
 	// ignoreFiles — снимок migrated для scan и кэша.
 	ignoreFiles bool
 	cached      bool
-	key         [9]fileStamp
+	key         [10]fileStamp
 	result      Info
 }
 
@@ -109,7 +109,7 @@ func stampOf(info os.FileInfo, err error) fileStamp {
 func (d *Detector) Detect() (Info, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	key := [9]fileStamp{
+	key := [10]fileStamp{
 		stampOf(os.Stat(d.path(opkgInfoDir))),
 		stampOf(os.Stat(d.path(filepath.Join(opkgInfoDir, PackageName+".control")))),
 		stampOf(os.Lstat(d.path(sbinFircd))),
@@ -119,6 +119,7 @@ func (d *Detector) Detect() (Info, error) {
 		stampOf(os.Lstat(d.path(filepath.Join(fircConfDir, "awgm-ext.json")))),
 		stampOf(os.Stat(d.path(filepath.Join(fircConfDir, "tunnels.yaml")))),
 		stampOf(os.Lstat(d.path(initScript))),
+		stampOf(os.Stat(d.path(filepath.Join(fircConfDir, "groups.yaml")))),
 	}
 	ignore := d.migrated != nil && d.migrated()
 	if d.cached && d.key == key && d.ignoreFiles == ignore {
@@ -208,30 +209,49 @@ func (d *Detector) scan() (Info, error) {
 	return Info{State: StateAbsent}, nil
 }
 
-// legacyFormat — в dir конфигурация прежнего рантайма: awgm-ext.json или
-// верхний ключ configVersion в tunnels.yaml (строгий загрузчик mt-c такой файл
-// отвергает целиком). Нечитаемый tunnels.yaml — ошибка: формат не определён.
+// legacyFormat — в dir конфигурация прежнего рантайма: верхний ключ
+// configVersion в tunnels.yaml (строгий загрузчик mt-c такой файл отвергает
+// целиком) либо awgm-ext.json вместе с groups.yaml без configVersion (mt-c
+// пишет его в groups.yaml). Одиночный awgm-ext.json рядом с файлами mt-c — не
+// признак: mt-c его не читает (решение владельца 07.12, R3-4). Нечитаемый
+// tunnels.yaml без других признаков — ошибка: формат не определён.
 func legacyFormat(dir string) (bool, error) {
-	if _, err := os.Lstat(filepath.Join(dir, "awgm-ext.json")); err == nil {
+	tunnelsPath := filepath.Join(dir, "tunnels.yaml")
+	cv, _, tunnelsErr := hasConfigVersion(tunnelsPath)
+	if tunnelsErr == nil && cv {
 		return true, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
+	}
+	if tunnelsErr != nil {
+		// Выхода из интерфейса нет: текст говорит, что сделать руками.
+		tunnelsErr = fmt.Errorf("файл %s не читается (%w): исправьте или удалите его", tunnelsPath, tunnelsErr)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "awgm-ext.json")); errors.Is(err, os.ErrNotExist) {
+		return false, tunnelsErr
+	} else if err != nil {
 		return false, err
 	}
-	path := filepath.Join(dir, "tunnels.yaml")
+	cv, exists, err := hasConfigVersion(filepath.Join(dir, "groups.yaml"))
+	if err != nil || !exists || cv {
+		return false, errors.Join(tunnelsErr, err)
+	}
+	return true, nil
+}
+
+// hasConfigVersion — верхний ключ configVersion в YAML-файле; exists — файл есть.
+func hasConfigVersion(path string) (cv, exists bool, err error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, true, err
 	}
 	var top map[string]yaml.Node
 	if err := yaml.Unmarshal(raw, &top); err != nil {
-		// Выхода из интерфейса нет: текст говорит, что сделать руками.
-		return false, fmt.Errorf("файл %s не читается (%w): исправьте или удалите его", path, err)
+		return false, true, err
 	}
-	_, ok := top["configVersion"]
-	return ok, nil
+	_, cv = top["configVersion"]
+	return cv, true, nil
 }
 
 // listHas — есть ли файл в списке пакета opkg. Снятый между чтением каталога и
