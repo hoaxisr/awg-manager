@@ -79,9 +79,8 @@ func (a *Auto) Loop(ctx context.Context) {
 			a.drainKick() // нажатое во время попытки не повторяет этот сбой
 			continue
 		}
-		d := Backoff(a.r.Journal().Attempts)
-		_ = a.r.update(func(j *Journal) { j.NextAttempt = time.Now().Add(d) })
-		if !a.wait(ctx, d) {
+		// Время следующей попытки записал fail той же записью, что и причину.
+		if !a.wait(ctx, Backoff(a.r.Journal().Attempts)) {
 			return
 		}
 	}

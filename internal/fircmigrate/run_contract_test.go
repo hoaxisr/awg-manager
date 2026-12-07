@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
 // Контракт Runner/Auto (спека п. 7.1) на поддельном Steps. Реализация — Task 12:
@@ -1325,6 +1327,40 @@ func TestAuto_FetchFailureWaitsAndRetries(t *testing.T) {
 	if c := h.steps.count("Fetch"); c != 3 {
 		t.Errorf("Fetch вызван %d раз, want 3", c)
 	}
+}
+
+// M-4: неудачная попытка fetch в установившемся режиме — одна запись журнала
+// (причина и время следующей попытки вместе), а не три.
+func TestAuto_FetchFailureWritesJournalOnce(t *testing.T) {
+	h := newHarness(t)
+	h.steps.fetchErrs = []error{errBoom, errBoom, errBoom}
+	rig := newAuto(h, true)
+	var mu sync.Mutex
+	writes := 0
+	rig.r.writeJournal = func(path string, data []byte, perm os.FileMode) error {
+		mu.Lock()
+		writes++
+		mu.Unlock()
+		return storage.AtomicWritePerm(path, data, perm)
+	}
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return writes
+	}
+	rig.start(t)
+	w := rig.clock.next(t) // первая неудача: фаза сменилась
+	first := count()
+	w.fire <- time.Now()
+	w = rig.clock.next(t)
+	if got := count() - first; got != 1 {
+		t.Fatalf("записей журнала за повторную неудачу fetch: %d, want 1", got)
+	}
+	j, _ := h.fileJournal()
+	if j.Error == "" || j.NextAttempt.IsZero() || j.Attempts != 2 {
+		t.Fatalf("журнал без причины или времени попытки: %+v", j)
+	}
+	w.fire <- time.Now()
 }
 
 func TestAuto_NothingTouchedBeforeFetchSucceeds(t *testing.T) {

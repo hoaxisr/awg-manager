@@ -39,6 +39,8 @@ func (e waitKickError) Unwrap() error { return e.err }
 type Runner struct {
 	d      Deps
 	notify func() // onChange Auto: после каждой записи журнала
+	// writeJournal — запись файла журнала (storage.AtomicWritePerm; тесты считают записи).
+	writeJournal func(path string, data []byte, perm os.FileMode) error
 
 	attempt sync.Mutex
 
@@ -53,7 +55,7 @@ type Runner struct {
 // cutover прежнего пакета нет и переезд с начала не стартует, а до cutover
 // начать заново безопасно.
 func NewRunner(d Deps) *Runner {
-	r := &Runner{d: d}
+	r := &Runner{d: d, writeJournal: storage.AtomicWritePerm}
 	if b, err := os.ReadFile(d.JournalPath); err == nil {
 		if json.Unmarshal(b, &r.j) != nil {
 			r.j = Journal{}
@@ -101,7 +103,7 @@ func (r *Runner) update(f func(j *Journal)) error {
 	f(&r.j)
 	b, err := json.MarshalIndent(r.j, "", "  ")
 	if err == nil {
-		err = storage.AtomicWritePerm(r.d.JournalPath, b, storage.SecretFilePermission)
+		err = r.writeJournal(r.d.JournalPath, b, storage.SecretFilePermission)
 	}
 	r.mu.Unlock()
 	if r.notify != nil {
@@ -113,16 +115,35 @@ func (r *Runner) update(f func(j *Journal)) error {
 	return nil
 }
 
-// start — запись журнала перед фазой.
+// start — журнал перед фазой. Повтор той же фазы (лестница) пишет только в
+// память: для возобновления важна фаза, а она на диске уже та; причину и время
+// попытки вкладка видит из памяти (флеш).
 func (r *Runner) start(p Phase) error {
-	return r.update(func(j *Journal) { j.Phase, j.Error, j.NextAttempt = p, "", time.Time{} })
+	set := func(j *Journal) { j.Phase, j.Error, j.NextAttempt = p, "", time.Time{} }
+	r.mu.Lock()
+	same := r.j.Phase == p
+	if same {
+		set(&r.j)
+	}
+	r.mu.Unlock()
+	if !same {
+		return r.update(set)
+	}
+	if r.notify != nil {
+		r.notify()
+	}
+	return nil
 }
 
-// fail записывает неудачу фазы и возвращает её.
+// fail записывает неудачу фазы и возвращает её. Время следующей попытки по
+// лестнице пишется той же записью; у сбоя, ждущего «Повторить», его нет.
 func (r *Runner) fail(p Phase, err error) error {
 	werr := r.update(func(j *Journal) {
 		j.Phase, j.Error, j.NextAttempt = p, err.Error(), time.Time{}
 		j.Attempts++
+		if !errors.As(err, new(waitKickError)) {
+			j.NextAttempt = time.Now().Add(Backoff(j.Attempts))
+		}
 	})
 	return errors.Join(err, werr)
 }
