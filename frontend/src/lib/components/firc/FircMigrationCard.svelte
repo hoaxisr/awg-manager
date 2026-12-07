@@ -124,7 +124,9 @@
 			{#if migration.error && !migration.running}
 				<p class="mig-error">{m.firc_mig_reason({ error: migration.error })}</p>
 				{#if afterCutover}<p class="mig-muted">{m.firc_mig_failed_note()}</p>{/if}
-				{#if migration.nextAttempt}
+				{#if awaiting}
+					<p class="mig-muted">{m.firc_mig_needs_start()}</p>
+				{:else if migration.nextAttempt}
 					<p class="mig-muted">{m.firc_mig_next_attempt({ time: formatTime(migration.nextAttempt) })}</p>
 				{:else}
 					<p class="mig-muted">{m.firc_mig_needs_retry()}</p>

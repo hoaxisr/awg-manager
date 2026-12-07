@@ -162,6 +162,15 @@ describe('карточка переезда на пакет firc', () => {
 		expect(onaction).toHaveBeenCalledWith('start');
 	});
 
+	// Н6-1: ошибка плана в ожидании кнопки — причина и отсылка к «Перенести
+	// настройки», без «Повторить».
+	it('ожидание кнопки с ошибкой плана: текст про «Перенести настройки»', () => {
+		show(mig({ phase: 'plan', awaitingStart: true, error: 'awgm-ext.json: битый' }));
+		expect(screen.getByText(m.firc_mig_reason({ error: 'awgm-ext.json: битый' }))).toBeInTheDocument();
+		expect(screen.getByText(m.firc_mig_needs_start())).toBeInTheDocument();
+		expect(screen.queryByText(m.firc_mig_needs_retry())).not.toBeInTheDocument();
+	});
+
 	it('переезд идёт сам — кнопки «Перенести настройки» нет', () => {
 		show(mig({ phase: 'fetch', error: 'нет сети' }));
 		expect(screen.queryByRole('button', { name: m.firc_mig_start() })).not.toBeInTheDocument();
