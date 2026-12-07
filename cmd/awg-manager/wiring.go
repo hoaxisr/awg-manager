@@ -201,7 +201,6 @@ type app struct {
 
 	// пакет firc (AWGM Route)
 	fircDetector   *fircpkg.Detector
-	fircDaemon     fircpkg.Daemon
 	fircEngine     *fircpkg.Engine
 	fircManager    *fircpkg.Manager
 	fircClient     *fircpkg.Client

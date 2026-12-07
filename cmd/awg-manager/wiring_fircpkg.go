@@ -96,7 +96,6 @@ func (a *app) setupFirc() {
 // демона и opkg (тесты подставляют свои).
 func (a *app) wireFircPkg(det *fircpkg.Detector, daemon fircpkg.Daemon, o fircpkg.Opkg, confPath, socket string) {
 	a.fircDetector = det
-	a.fircDaemon = daemon
 	a.fircEngine = fircpkg.NewEngine(det, daemon, a.buildProductionEngineSwitchHooks())
 	a.fircManager = fircpkg.NewManager(a.fircEngine, det, daemon, o, confPath, a.markFircWebUIOff, func() {
 		a.eventBus.PublishInvalidated(events.ResourceFirc, "package-operation-finished")

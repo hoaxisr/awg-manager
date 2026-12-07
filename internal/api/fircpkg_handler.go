@@ -516,8 +516,7 @@ func (h *FircPkgHandler) handleMigration(w http.ResponseWriter, r *http.Request)
 }
 
 // fircPkgV1SubPath — канонический подпуть /api/firc/v1/...; false — обход
-// каталога, закодированные разделители или NUL. Копия
-// canonicalizeFircV1SubPath прежнего обработчика: тот уходит в Task 9.
+// каталога, закодированные разделители или NUL.
 func fircPkgV1SubPath(r *http.Request) (string, bool) {
 	if r.URL.RawPath != "" {
 		lowerRaw := strings.ToLower(r.URL.RawPath)
