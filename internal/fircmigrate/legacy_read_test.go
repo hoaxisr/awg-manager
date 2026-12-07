@@ -350,3 +350,35 @@ func TestReleaseLegacyWAN_CorruptTunnelsKeepsRecords(t *testing.T) {
 		t.Errorf("файл записей удалён до успеха: %v", err)
 	}
 }
+
+// I-1: признаки конфигурации прежнего рантайма без него самого.
+func TestLegacyFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  bool
+	}{
+		{"empty dir", nil, false},
+		{"mt-c files", map[string]string{"tunnels.yaml": readFile(t, "testdata/want/tunnels.yaml"), "firc.conf": "app: {}\n"}, false},
+		{"awgm-ext.json", map[string]string{"awgm-ext.json": "{}"}, true},
+		{"configVersion in tunnels.yaml", map[string]string{"tunnels.yaml": readFile(t, "testdata/legacy/tunnels.yaml")}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range tc.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := LegacyFormat(dir)
+			if err != nil || got != tc.want {
+				t.Fatalf("LegacyFormat = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+	t.Run("missing dir", func(t *testing.T) {
+		if got, err := LegacyFormat(filepath.Join(t.TempDir(), "none")); err != nil || got {
+			t.Fatalf("LegacyFormat = %v, %v", got, err)
+		}
+	})
+}

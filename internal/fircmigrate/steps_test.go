@@ -544,6 +544,40 @@ func ipkBytes(t *testing.T, version string) []byte {
 	return tgz("./control.tar.gz", tgz("./control", []byte("Package: firc\nVersion: "+version+"\n")))
 }
 
+// I-1: прежний рантайм уже снят, его файлы лежат — файловая часть cutover без
+// демона, уборки netfilter, opkg и метки.
+func TestAdopt_FilePartOfCutoverOnly(t *testing.T) {
+	rig := newOSRig(t)
+	seedLegacyConfig(rig)
+	rig.write(filepath.Join(CopiesDir, testStamp, "hwid"), "HWID-COPY")
+	for _, p := range legacyLeftovers {
+		rig.write(p, "x")
+	}
+	c := cutoverConverted()
+	if err := rig.steps().Adopt(context.Background(), testStamp, c); err != nil {
+		t.Fatalf("Adopt: %v", err)
+	}
+	if ev := rig.log.events(); !slices.Equal(ev, []string{"webui-off", "vless-direct"}) {
+		t.Errorf("события %v", ev)
+	}
+	for name, body := range map[string][]byte{"groups.yaml": c.Groups, "tunnels.yaml": c.Tunnels, "firc.conf": c.Conf} {
+		if got := rig.read(LiveDir + "/" + name); got != string(body) {
+			t.Errorf("%s = %q, want %q", name, got, body)
+		}
+	}
+	for _, p := range legacyLeftovers {
+		if rig.exists(p) {
+			t.Errorf("остаток %s не снят", p)
+		}
+	}
+	if got := rig.read(hwidPath); got != "HWID-COPY" {
+		t.Errorf("hwid = %q", got)
+	}
+	if rig.exists(fircpkg.FlagPath) {
+		t.Error("метку ставит установка пакета, не Adopt")
+	}
+}
+
 func TestInstall_FromFetchedFileNoNetwork(t *testing.T) {
 	rig := newOSRig(t)
 	rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", string(ipkBytes(t, "0.7.0")))

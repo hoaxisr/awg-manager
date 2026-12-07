@@ -3,7 +3,9 @@ package fircmigrate
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -230,4 +232,29 @@ func scalar(n *yaml.Node) string {
 		return ""
 	}
 	return n.Value
+}
+
+// LegacyFormat — в dir конфигурация прежнего рантайма: awgm-ext.json или
+// верхний ключ configVersion в tunnels.yaml (строгий загрузчик mt-c такой файл
+// отвергает целиком). Нечитаемый tunnels.yaml — ошибка: ставить пакет поверх
+// файла, формат которого не определён, нельзя.
+func LegacyFormat(dir string) (bool, error) {
+	if _, err := os.Lstat(filepath.Join(dir, "awgm-ext.json")); err == nil {
+		return true, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "tunnels.yaml"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var top map[string]yaml.Node
+	if err := yaml.Unmarshal(raw, &top); err != nil {
+		return false, fmt.Errorf("tunnels.yaml: %w", err)
+	}
+	_, ok := top["configVersion"]
+	return ok, nil
 }

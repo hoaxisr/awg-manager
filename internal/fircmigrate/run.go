@@ -363,6 +363,40 @@ func (r *Runner) refetch(ctx context.Context, step func(func(context.Context) er
 	return r.update(func(j *Journal) { j.Version, j.PkgPath = version, pkgPath })
 }
 
+// AdoptLeftover — перед установкой пакета firc в absent: прежний рантайм снят
+// (прежняя панель сохраняла его конфигурацию), а его файлы лежат. Файловая
+// часть cutover — копия, запись конвертации, снятие остатков; отчёт — журналом
+// done, его покажет вкладка. Файлов прежнего формата нет — ничего. Лок ядра
+// держит вызывающий (Manager.install).
+func (r *Runner) AdoptLeftover(ctx context.Context) error {
+	legacy, err := LegacyFormat(r.d.LiveDir)
+	if err != nil || !legacy {
+		return err
+	}
+	r.attempt.Lock()
+	defer r.attempt.Unlock()
+	if r.Unfinished() {
+		return errors.New("переезд на пакет firc не закончен: его доведёт сама панель")
+	}
+	rep, err := r.Plan()
+	if err != nil {
+		return err
+	}
+	stamp := time.Now().UTC().Format("20060102T150405Z")
+	if err := r.d.Steps.Copy(ctx, stamp, Manifest{Report: rep}); err != nil {
+		return err
+	}
+	conv, _, err := r.convert(r.d.CopyDir(stamp))
+	if err != nil {
+		return err
+	}
+	if err := r.d.Steps.Adopt(ctx, stamp, conv); err != nil {
+		return err
+	}
+	// Новый журнал: копия прежнего переезда, если был, остаётся на диске.
+	return r.update(func(j *Journal) { *j = Journal{Phase: PhaseDone, Stamp: stamp, Report: &rep} })
+}
+
 // Dismiss — только после done; ставит Dismissed.
 func (r *Runner) Dismiss() error {
 	if r.Journal().Phase != PhaseDone {

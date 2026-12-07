@@ -264,6 +264,19 @@ func (s osSteps) Cutover(ctx context.Context, stamp string, c Converted) error {
 			return err
 		}
 	}
+	if err := s.rewrite(stamp, c); err != nil {
+		return err
+	}
+	if err := s.writeFlag(); err != nil {
+		return err
+	}
+	s.vlessToDirect(ctx)
+	return nil
+}
+
+// rewrite — файловая часть cutover: остатки прежнего рантайма, отметка
+// веб-интерфейса, конвертированная конфигурация, hwid из копии.
+func (s osSteps) rewrite(stamp string, c Converted) error {
 	if err := s.removeLeftovers(); err != nil {
 		return err
 	}
@@ -283,16 +296,22 @@ func (s osSteps) Cutover(ctx context.Context, stamp string, c Converted) error {
 			return err
 		}
 	}
-	if err := s.restoreHwid(stamp); err != nil {
+	return s.restoreHwid(stamp)
+}
+
+// Adopt — rewrite и режим VLESS, как в конце Cutover; метку ставит установка пакета.
+func (s osSteps) Adopt(ctx context.Context, stamp string, c Converted) error {
+	if err := s.rewrite(stamp, c); err != nil {
 		return err
 	}
-	if err := s.writeFlag(); err != nil {
-		return err
-	}
+	s.vlessToDirect(ctx)
+	return nil
+}
+
+func (s osSteps) vlessToDirect(ctx context.Context) {
 	if err := s.c.VlessToDirect(ctx); err != nil {
 		s.c.Warn("VLESS-сервер не переведён на прямой выход, смените режим вручную: " + err.Error())
 	}
-	return nil
 }
 
 // removeLeftovers — бинари прежнего пакета, если opkg их не снял, остатки в
