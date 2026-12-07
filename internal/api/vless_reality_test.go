@@ -144,7 +144,7 @@ func TestRealityRoute_QuickSetupPreserveClientsAndOutboundMode(t *testing.T) {
 		"client_remark":             "AnotherClient",
 		"preserve_existing_clients": true,
 		// Снятый выход «по правилам AWGM Route»: старые формы шлют его, ответ — direct, не 400.
-		"outbound_mode":             "firc:router",
+		"outbound_mode": "firc:router",
 		"reality": map[string]any{
 			"port":         port,
 			"transport":    "tcp",
