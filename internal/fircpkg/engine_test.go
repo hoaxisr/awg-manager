@@ -376,6 +376,18 @@ func TestStartup_OffSetsFlag(t *testing.T) {
 	}
 }
 
+// M-4: метка уже стоит — на каждом старте панели её не переписывать (флеш).
+func TestStartup_OffKeepsExistingFlag(t *testing.T) {
+	h := &engineHost{engine: "sing-box", autostart: false}
+	e := newTestEngine(t, StateReady, h)
+	if err := e.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup: %v", err)
+	}
+	if len(h.calls) != 0 {
+		t.Errorf("calls = %v, want none", h.calls)
+	}
+}
+
 func TestEnable_RollbackFailureStaysEnabledAndReparks(t *testing.T) {
 	boom, stuck := errors.New("boom"), errors.New("stuck")
 	h := &engineHost{engine: "sing-box", startErr: boom, stopErr: stuck}

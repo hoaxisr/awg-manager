@@ -305,7 +305,10 @@ func (e *Engine) Startup(ctx context.Context) error {
 
 	if !e.d.Running(ctx) {
 		// Выключен: метка, иначе после перезагрузки rc.unslung поднимет
-		// fircd рядом с sing-box.
+		// fircd рядом с sing-box. Уже стоит — не переписываем (флеш).
+		if !e.d.Autostart() {
+			return nil
+		}
 		return e.d.SetAutostart(false)
 	}
 	// Работающий firc при выбранном sing-box (поставлен мимо панели).
