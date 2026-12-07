@@ -162,7 +162,6 @@ func (a *app) releaseStaleSingboxBlock() {
 // демона; ctx — жизнь демона панели. Одна горутина: ни сверка, ни переезд не
 // спорят с уборкой и друг с другом за лок ядра.
 func (a *app) startFircInBackground(ctx context.Context) {
-	a.setFircMigrationContext(ctx)
 	go func() {
 		a.sweepLegacyOnStartup(ctx)
 		a.completeFircStartup(ctx)
@@ -305,6 +304,9 @@ func (a *app) kickFircMigration() {
 	if a.fircMigration.TryKick() {
 		return
 	}
+	// Пинок в буфер: его подберёт стартовый или новый цикл, в том числе в
+	// ручном ожидании verify.
+	a.fircMigration.Kick()
 	if ctx := a.fircMigCtx.Load(); ctx != nil {
 		go a.runFircMigration(*ctx)
 	}
@@ -333,6 +335,9 @@ func (a *app) runFircMigration(ctx context.Context) {
 			return
 		}
 	}
+	// ctx — только перед стартовым Loop: до него «Повторить» лишь копит пинок
+	// (сверка и уборка ещё держат лок ядра), а не запускает второй цикл.
+	a.setFircMigrationContext(ctx)
 	before := a.fircRunner.Journal().Phase
 	a.fircMigration.Loop(ctx)
 	if ctx.Err() == nil && before != fircmigrate.PhaseDone && a.fircRunner.Journal().Phase == fircmigrate.PhaseDone {

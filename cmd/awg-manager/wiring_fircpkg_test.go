@@ -387,6 +387,39 @@ func TestMigrationStart_AfterUplinkAndKeenDNSMigrations(t *testing.T) {
 	}
 }
 
+// N5-2: «Повторить» в окне старта (до стартового Loop) второй цикл не
+// запускает — переезд не спорит со сверкой за лок; пинок не теряется и в
+// ручном ожидании verify.
+func TestMigrationStart_RetryInStartupWindow(t *testing.T) {
+	t.Run("NoSecondLoop", func(t *testing.T) {
+		a, d, steps := migrationApp(t)
+		close(a.uplinkRetired)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		a.startFircInBackground(ctx)
+		testutil.WaitFor(t, func() bool { return d.startCount() == 1 }, "запуск демона сверки")
+		a.kickFircMigration()
+		time.Sleep(100 * time.Millisecond) // sleep-ok: окно отрицательной проверки «переезд не пошёл»
+		untouched(t, a, steps, "после «Повторить» во время сверки")
+		close(d.release)
+		testutil.WaitFor(t, func() bool { return a.fircRunner.Journal().Phase == fircmigrate.PhaseDone }, "переезд доведён")
+	})
+	t.Run("ManualVerifyGetsKick", func(t *testing.T) {
+		d := &gatedFircd{release: make(chan struct{})}
+		a := wiredFircAppWith(t, fircpkg.StateReady, d)
+		steps := &fakeMigrationSteps{}
+		wireTestMigration(t, a, steps, &fircmigrate.Journal{Phase: fircmigrate.PhaseVerify, Stamp: "20261202T101500Z", Attempts: 1, Error: "verify: сбой"})
+		a.uplinkRetired = make(chan struct{})
+		close(a.uplinkRetired)
+		close(d.release)
+		a.kickFircMigration() // до стартового Loop
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go a.runFircMigration(ctx)
+		testutil.WaitFor(t, func() bool { return a.fircRunner.Journal().Phase == fircmigrate.PhaseDone }, "повтор verify по пинку из окна старта")
+	})
+}
+
 func TestMigrationStart_LoopStartedOnce(t *testing.T) {
 	a := wiredFircApp(t, fircpkg.StateLegacy)
 	steps := &fakeMigrationSteps{fetchErr: errors.New("нет сети")}
