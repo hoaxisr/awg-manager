@@ -73,10 +73,17 @@ type OSConfig struct {
 type osSteps struct {
 	c     OSConfig
 	write func(path string, data []byte, perm os.FileMode) error // запись в /opt/etc/firc и hwid
+	fsync func(path string) error                                // скачанный пакет и его каталог
 }
 
 // NewOSSteps — шаги переезда на роутере.
-func NewOSSteps(c OSConfig) Steps { return osSteps{c: c, write: storage.AtomicWritePerm} }
+func NewOSSteps(c OSConfig) Steps {
+	return osSteps{c: c, write: storage.AtomicWritePerm, fsync: syncDir} // open+fsync годится и для файла
+}
+
+// errPackageUnreadable — скачанного пакета нет или он не читается как пакет
+// (обрыв питания между fetch и install): Runner качает его заново.
+var errPackageUnreadable = errors.New("скачанный пакет пропал или повреждён")
 
 // CopyConfigDir — каталог копии с содержимым /opt/etc/firc; Deps.CopyDir.
 func CopyConfigDir(root, stamp string) string {
@@ -121,6 +128,14 @@ func (s osSteps) Fetch(ctx context.Context) (string, string, error) {
 	path, version, err := s.c.Opkg.Download(ctx, fircpkg.PackageName, dir)
 	if err != nil {
 		return "", "", errors.Join(err, updErr)
+	}
+	// Путь уйдёт в журнал, а cutover начнётся через секунды: файл и запись о
+	// нём в каталоге — на флеш до этого (порядок storage.CommitFile, F375).
+	if err := s.fsync(path); err != nil {
+		return "", "", err
+	}
+	if err := s.fsync(dir); err != nil {
+		return "", "", err
 	}
 	return version, path, nil
 }
@@ -322,10 +337,15 @@ func (s osSteps) writeFlag() error {
 }
 
 // Install ставит скачанный на fetch файл: сети не нужно. Метка уже стоит —
-// postinst пакета демон не поднимает.
+// postinst пакета демон не поднимает. Пакет firc поддерживаемой версии уже
+// стоит (поставлен руками) — шаг пройден. Файла нет или он не читается как
+// пакет — errPackageUnreadable.
 func (s osSteps) Install(ctx context.Context, pkgPath string) error {
-	if _, err := os.Stat(pkgPath); err != nil {
-		return fmt.Errorf("скачанный пакет: %w", err)
+	if info, err := fircpkg.NewDetector(s.c.Root).Detect(); err == nil && info.State == fircpkg.StateReady {
+		return nil
+	}
+	if _, err := fircpkg.IPKVersion(pkgPath); err != nil {
+		return fmt.Errorf("%w: %w", errPackageUnreadable, err)
 	}
 	return s.c.Opkg.Install(ctx, pkgPath)
 }

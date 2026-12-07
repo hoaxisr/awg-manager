@@ -309,7 +309,16 @@ func (r *Runner) tail(ctx context.Context, from Phase, conv Converted) error {
 		if err := r.start(PhaseInstall); err != nil {
 			return err
 		}
-		if err := step(func(c context.Context) error { return r.d.Steps.Install(c, j.PkgPath) }); err != nil {
+		err := step(func(c context.Context) error { return r.d.Steps.Install(c, j.PkgPath) })
+		if errors.Is(err, errPackageUnreadable) {
+			// Файл пропал или битый (обрыв питания после fetch): качаем заново.
+			err = r.refetch(ctx, step)
+			j = r.Journal()
+			if err == nil {
+				err = step(func(c context.Context) error { return r.d.Steps.Install(c, j.PkgPath) })
+			}
+		}
+		if err != nil {
 			return r.failAfter(ctx, PhaseInstall, err)
 		}
 	}
@@ -335,6 +344,23 @@ func (r *Runner) tail(ctx context.Context, from Phase, conv Converted) error {
 	}
 	r.d.Steps.DropPackage(j.PkgPath)
 	return nil
+}
+
+// refetch — повтор fetch за точкой невозврата: новый путь и версия — в журнал.
+func (r *Runner) refetch(ctx context.Context, step func(func(context.Context) error) error) error {
+	var version, pkgPath string
+	err := step(func(c context.Context) error {
+		var err error
+		version, pkgPath, err = r.d.Steps.Fetch(c)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if min, ok := r.d.Supported(version); !ok {
+		return fmt.Errorf("в репозитории версия firc %s, нужна %s и новее", version, min)
+	}
+	return r.update(func(j *Journal) { j.Version, j.PkgPath = version, pkgPath })
 }
 
 // Dismiss — только после done; ставит Dismissed.

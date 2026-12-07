@@ -1,6 +1,9 @@
 package fircmigrate
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -517,9 +520,33 @@ func TestCutover_Ip6tablesFailureOnlyWarns(t *testing.T) {
 	}
 }
 
+// ipkBytes — пакет opkg: tar.gz с control.tar.gz, в нём ./control.
+func ipkBytes(t *testing.T, version string) []byte {
+	t.Helper()
+	tgz := func(name string, body []byte) []byte {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	return tgz("./control.tar.gz", tgz("./control", []byte("Package: firc\nVersion: "+version+"\n")))
+}
+
 func TestInstall_FromFetchedFileNoNetwork(t *testing.T) {
 	rig := newOSRig(t)
-	rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", "ipk")
+	rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", string(ipkBytes(t, "0.7.0")))
 	pkg := rig.path(PkgCacheDir + "/firc_0.7.0_mipsel-3.4.ipk")
 	if err := rig.steps().Install(context.Background(), pkg); err != nil {
 		t.Fatalf("Install: %v", err)
@@ -528,15 +555,53 @@ func TestInstall_FromFetchedFileNoNetwork(t *testing.T) {
 		t.Errorf("события %v, want только opkg install файла", ev)
 	}
 
-	t.Run("MissingFile", func(t *testing.T) {
+	// I-6: файла нет или он пустой/битый после обрыва питания — Runner
+	// перекачает; opkg install такого файла не зовётся.
+	for name, body := range map[string]*string{"MissingFile": nil, "EmptyFile": new(string), "Garbage": ptr("ipk")} {
+		t.Run(name, func(t *testing.T) {
+			rig := newOSRig(t)
+			pkg := rig.path(PkgCacheDir + "/firc_0.7.0_mipsel-3.4.ipk")
+			if body != nil {
+				rig.write(PkgCacheDir+"/firc_0.7.0_mipsel-3.4.ipk", *body)
+			}
+			if err := rig.steps().Install(context.Background(), pkg); !errors.Is(err, errPackageUnreadable) {
+				t.Fatalf("Install = %v, want errPackageUnreadable", err)
+			}
+			if len(rig.opkg.installed) != 0 {
+				t.Errorf("opkg install %v негодного файла", rig.opkg.installed)
+			}
+		})
+	}
+
+	// I-6: firc уже стоит поддерживаемой версии (поставлен руками, пока
+	// переезд стоял на install) — шаг пройден, даже без своего файла.
+	t.Run("AlreadyInstalled", func(t *testing.T) {
 		rig := newOSRig(t)
-		if err := rig.steps().Install(context.Background(), rig.path(PkgCacheDir+"/gone.ipk")); err == nil {
-			t.Fatal("Install без файла без ошибки")
+		rig.write(opkgInfoDir+"/firc.control", "Package: firc\nVersion: "+fircpkg.MinVersion+"\n")
+		if err := rig.steps().Install(context.Background(), rig.path(PkgCacheDir+"/gone.ipk")); err != nil {
+			t.Fatalf("Install: %v", err)
 		}
 		if len(rig.opkg.installed) != 0 {
-			t.Errorf("opkg install %v без файла", rig.opkg.installed)
+			t.Errorf("opkg install %v поверх стоящего пакета", rig.opkg.installed)
 		}
 	})
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// I-6: скачанный файл и каталог синкаются до записи пути в журнал — иначе
+// обрыв питания оставит под этим именем пустой файл (класс F375).
+func TestFetch_SyncsPackageAndDir(t *testing.T) {
+	rig := newOSRig(t)
+	var synced []string
+	s := osSteps{c: rig.cfg, write: storage.AtomicWritePerm, fsync: func(p string) error { synced = append(synced, p); return nil }}
+	_, pkgPath, err := s.Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if want := []string{pkgPath, rig.path(PkgCacheDir)}; !slices.Equal(synced, want) {
+		t.Fatalf("fsync %v, want %v", synced, want)
+	}
 }
 
 func TestEnable_SingboxBusyStaysOff(t *testing.T) {

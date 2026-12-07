@@ -336,7 +336,7 @@ func (o opkgCLI) Remove(ctx context.Context, name string) error {
 func (o opkgCLI) Download(ctx context.Context, name, dir string) (string, string, error) {
 	path, err := opkg.Download(ctx, o.bin, name, dir)
 	if err == nil {
-		v, verr := ipkVersion(path)
+		v, verr := IPKVersion(path)
 		if verr != nil {
 			_ = os.Remove(path)
 			return "", "", verr
@@ -350,10 +350,10 @@ func (o opkgCLI) Download(ctx context.Context, name, dir string) (string, string
 	return path, v, nil
 }
 
-// ipkVersion — Version из ./control пакета (tar.gz с control.tar.gz внутри).
+// IPKVersion — Version из ./control пакета (tar.gz с control.tar.gz внутри).
 // Из имени файла её не вывести: у сборок CI Entware после версии идут
 // «_entware_<арх>_kn».
-func ipkVersion(path string) (string, error) {
+func IPKVersion(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err

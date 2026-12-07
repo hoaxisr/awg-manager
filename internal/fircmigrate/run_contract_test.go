@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -746,6 +747,43 @@ func TestRun_InstallUsesJournalPkgPath(t *testing.T) {
 		}
 		if !slices.Equal(h.steps.installArgs, []string{testPkgPath}) {
 			t.Errorf("Install(%v), want [%s]", h.steps.installArgs, testPkgPath)
+		}
+	})
+}
+
+// I-6: на install скачанный файл пропал или битый — пакет качается заново,
+// новый путь пишется в журнал и ставится он же.
+func TestRun_InstallRefetchesUnreadablePackage(t *testing.T) {
+	h := newHarness(t)
+	h.seedAt(PhaseInstall)
+	const fresh = "/opt/var/cache/awg-manager/firc-pkg/firc_0.7.1_mipsel-3.4.ipk"
+	h.steps.pkgPath, h.steps.version = fresh, "0.7.1"
+	h.steps.installErrs = []error{fmt.Errorf("x: %w", errPackageUnreadable)}
+	if err := h.runner().Attempt(context.Background()); err != nil {
+		t.Fatalf("Attempt: %v", err)
+	}
+	wantCalls(t, h.steps.stepsOnly(), "Install", "Fetch", "Install", "Enable", "Verify")
+	if !slices.Equal(h.steps.installArgs, []string{testPkgPath, fresh}) {
+		t.Errorf("Install(%v)", h.steps.installArgs)
+	}
+	if j, _ := h.fileJournal(); j.Phase != PhaseDone || j.PkgPath != fresh || j.Version != "0.7.1" {
+		t.Errorf("журнал %+v", j)
+	}
+	if !slices.Equal(h.steps.droppedPkgs, []string{fresh}) {
+		t.Errorf("DropPackage(%v), want [%s]", h.steps.droppedPkgs, fresh)
+	}
+
+	t.Run("OldVersionInRepo", func(t *testing.T) {
+		h := newHarness(t)
+		h.seedAt(PhaseInstall)
+		h.steps.installErrs = []error{errPackageUnreadable}
+		h.supported = false
+		if err := h.runner().Attempt(context.Background()); err == nil {
+			t.Fatal("старая версия в репозитории поставлена")
+		}
+		wantCalls(t, h.steps.stepsOnly(), "Install", "Fetch", "DisableAndRelease")
+		if j, _ := h.fileJournal(); j.Phase != PhaseInstall || j.Error == "" {
+			t.Errorf("журнал %+v", j)
 		}
 	})
 }
