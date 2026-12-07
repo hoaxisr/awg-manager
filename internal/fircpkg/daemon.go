@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/storage"
@@ -31,6 +32,10 @@ const (
 	readyTimeout = 65 * time.Second
 	readyPoll    = 100 * time.Millisecond
 	dialTimeout  = time.Second
+	// procCacheTTL — сколько верен ответ «процесса fircd нет»: status при
+	// остановленном демоне иначе читал бы /proc/*/cmdline всех процессов на
+	// каждый запрос (до раза в секунду на подсказках хода операции).
+	procCacheTTL = 2 * time.Second
 )
 
 // ControlTimeout — срок запуска, остановки и сверки AWGM Route: запуск ждёт
@@ -62,6 +67,13 @@ type initDaemon struct {
 	flag func() string
 
 	readyTimeout, poll time.Duration
+
+	// noProcUntil — до какого времени верен последний ответ «процесса fircd
+	// нет» (procCacheTTL). Start и Stop его сбрасывают; демон, поднятый мимо
+	// них (opkg postinst, руками), до появления сокета виден с опозданием
+	// не больше procCacheTTL. Под mu.
+	mu          sync.Mutex
+	noProcUntil time.Time
 }
 
 // NewInitDaemon — демон через /opt/etc/init.d/S99firc под корнем root ("" —
@@ -115,7 +127,15 @@ func removeFlag(p string) error {
 	return nil
 }
 
+// forgetNoProc сбрасывает запомненное «процесса нет».
+func (d *initDaemon) forgetNoProc() {
+	d.mu.Lock()
+	d.noProcUntil = time.Time{}
+	d.mu.Unlock()
+}
+
 func (d *initDaemon) Start(ctx context.Context) error {
+	defer d.forgetNoProc()
 	p := d.flagPath()
 	had := flagged(p)
 	err := func() error {
@@ -158,6 +178,7 @@ func (d *initDaemon) start(ctx context.Context) error {
 }
 
 func (d *initDaemon) Stop(ctx context.Context) error {
+	defer d.forgetNoProc()
 	script := d.path(initScript)
 	if _, err := os.Stat(script); errors.Is(err, os.ErrNotExist) {
 		// Пакета нет — останавливать нечем; работающий без скрипта демон не наш.
@@ -195,8 +216,21 @@ func (d *initDaemon) ready(ctx context.Context) bool {
 }
 
 // processAlive сверяет argv[0]: имя демона встречается и в аргументах logger
-// и самого скрипта.
+// и самого скрипта. Ответ «нет» запоминается на procCacheTTL.
 func (d *initDaemon) processAlive() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if time.Now().Before(d.noProcUntil) {
+		return false
+	}
+	if d.scanProc() {
+		return true
+	}
+	d.noProcUntil = time.Now().Add(procCacheTTL)
+	return false
+}
+
+func (d *initDaemon) scanProc() bool {
 	cmdlines, _ := filepath.Glob(d.path("/proc/[0-9]*/cmdline"))
 	for _, p := range cmdlines {
 		raw, err := os.ReadFile(p)
