@@ -1,9 +1,10 @@
 name: "Build"
 on:
   workflow_dispatch:
+  # Сборка develop — по тегу dev-* или вручную, не на каждое вливание.
   push:
-    branches:
-      - develop
+    tags:
+      - 'dev-*'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
