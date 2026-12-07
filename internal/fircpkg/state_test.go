@@ -207,19 +207,13 @@ func TestDetect_LegacyByLeftoverFiles(t *testing.T) {
 			t.Fatalf("State = %q, want ready", got.State)
 		}
 	})
-	// N-8: нечитаемый tunnels.yaml — состояние неизвестно; текст говорит,
-	// какой файл и что с ним сделать.
+	// R3-6: нечитаемый tunnels.yaml — не признак legacy и не сбой детектора
+	// для всей панели; ошибка — только у «Установить».
 	t.Run("unreadable tunnels.yaml", func(t *testing.T) {
 		root := newRoot(t)
 		writeFile(t, root, filepath.Join(fircConfDir, "tunnels.yaml"), "tunnels: [\n")
-		_, err := NewDetector(root).Detect()
-		if err == nil {
-			t.Fatal("want error")
-		}
-		for _, want := range []string{filepath.Join(root, fircConfDir, "tunnels.yaml"), "исправьте", "удалите"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("err = %q, нет %q", err, want)
-			}
+		if got := detect(t, root); got.State != StateAbsent {
+			t.Fatalf("State = %q, want absent", got.State)
 		}
 	})
 	// Кэш детектора сбрасывается появлением файла.

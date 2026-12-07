@@ -166,8 +166,10 @@ func (d *Detector) scan() (Info, error) {
 	// Пакета нет, а файлы прежнего рантайма лежат (его сняла прежняя панель,
 	// сохранив конфигурацию) — их переводит обычный переезд: пакет, поставленный
 	// поверх, встал бы с включённым веб-интерфейсом и отверг бы tunnels.yaml.
-	if legacy, err := legacyFormat(d.path(fircConfDir)); err != nil || legacy {
-		return Info{State: StateLegacy, Reason: "файлы прежнего рантайма без пакета"}, err
+	// Нечитаемый файл — не признак и не сбой детектора для всей панели:
+	// ошибку покажет «Установить» (Manager.install).
+	if legacy, _ := legacyFormat(d.path(fircConfDir)); legacy {
+		return Info{State: StateLegacy, Reason: "файлы прежнего рантайма без пакета"}, nil
 	}
 
 	for _, p := range []string{sbinFircd, binFircd} {

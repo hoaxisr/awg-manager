@@ -452,6 +452,27 @@ func TestInstall_RefusedOverLegacyFiles(t *testing.T) {
 	}
 }
 
+// N-8, R3-6: нечитаемый tunnels.yaml без пакета держит только «Установить»;
+// текст говорит, какой файл и что с ним сделать. opkg не зовётся.
+func TestInstall_UnreadableTunnelsYAML(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	writeFile(t, h.root, "/opt/etc/firc/tunnels.yaml", "tunnels: [\n")
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	st := m.Status().Error
+	for _, want := range []string{filepath.Join(h.root, "/opt/etc/firc/tunnels.yaml"), "исправьте", "удалите"} {
+		if !strings.Contains(st, want) {
+			t.Errorf("error = %q, нет %q", st, want)
+		}
+	}
+	if slices.ContainsFunc(h.calls, func(c string) bool { return strings.HasPrefix(c, "install:") }) {
+		t.Errorf("calls = %v", h.calls)
+	}
+}
+
 func TestUninstall_RefusedWhileEnabled(t *testing.T) {
 	h := newOpsHost(t, StateReady)
 	h.engineName = "firc"
