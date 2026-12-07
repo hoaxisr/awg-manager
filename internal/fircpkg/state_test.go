@@ -228,6 +228,29 @@ func TestDetect_LegacyByLeftoverFiles(t *testing.T) {
 			t.Fatalf("Info = %+v, want legacy with runtime", got)
 		}
 	})
+	// N4-1: бинарь fircd или S99firc вне opkg — рантайм есть: legacy без
+	// NoRuntime (запуск через скрипт, обычная парковка на старте). Появление
+	// S99firc видно и через кэш.
+	t.Run("runtime files outside opkg", func(t *testing.T) {
+		for _, p := range []string{sbinFircd, binFircd, initScript} {
+			root := newRoot(t)
+			writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+			old := time.Now().Add(-time.Hour)
+			for _, q := range []string{opkgInfoDir, filepath.Join(fircConfDir, "awgm-ext.json"), fircConfDir} {
+				if err := os.Chtimes(filepath.Join(root, q), old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := NewDetector(root)
+			if got, err := d.Detect(); err != nil || !got.NoRuntime {
+				t.Fatalf("%s: до: %+v %v", p, got, err)
+			}
+			writeFile(t, root, p, "")
+			if got, err := d.Detect(); err != nil || got.State != StateLegacy || got.NoRuntime {
+				t.Fatalf("%s: Info = %+v %v, want legacy with runtime", p, got, err)
+			}
+		}
+	})
 	t.Run("package installed", func(t *testing.T) {
 		root := newRoot(t)
 		writeInfo(t, root, "firc.control", "Package: firc\nVersion: "+MinVersion+"\n")

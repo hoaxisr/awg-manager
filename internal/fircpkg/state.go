@@ -68,7 +68,7 @@ type Detector struct {
 	// ignoreFiles — снимок migrated для scan и кэша.
 	ignoreFiles bool
 	cached      bool
-	key         [8]fileStamp
+	key         [9]fileStamp
 	result      Info
 }
 
@@ -109,7 +109,7 @@ func stampOf(info os.FileInfo, err error) fileStamp {
 func (d *Detector) Detect() (Info, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	key := [8]fileStamp{
+	key := [9]fileStamp{
 		stampOf(os.Stat(d.path(opkgInfoDir))),
 		stampOf(os.Stat(d.path(filepath.Join(opkgInfoDir, PackageName+".control")))),
 		stampOf(os.Lstat(d.path(sbinFircd))),
@@ -118,6 +118,7 @@ func (d *Detector) Detect() (Info, error) {
 		stampOf(os.Stat(d.path(binFircd))),
 		stampOf(os.Lstat(d.path(filepath.Join(fircConfDir, "awgm-ext.json")))),
 		stampOf(os.Stat(d.path(filepath.Join(fircConfDir, "tunnels.yaml")))),
+		stampOf(os.Lstat(d.path(initScript))),
 	}
 	ignore := d.migrated != nil && d.migrated()
 	if d.cached && d.key == key && d.ignoreFiles == ignore {
@@ -184,7 +185,17 @@ func (d *Detector) scan() (Info, error) {
 	// Нечитаемый файл — не признак и не сбой детектора для всей панели:
 	// ошибку покажет «Установить» (Manager.install).
 	if legacy, _ := legacyFormat(d.path(fircConfDir)); legacy && !d.ignoreFiles {
-		return Info{State: StateLegacy, Reason: "файлы прежнего рантайма без пакета", NoRuntime: true}, nil
+		// Бинарь или скрипт вне opkg — рантайм есть (п. 6.1): запуск через
+		// S99firc и обычная парковка sing-box на старте.
+		runtime := false
+		for _, p := range []string{sbinFircd, binFircd, initScript} {
+			if _, err := os.Lstat(d.path(p)); err == nil {
+				runtime = true
+			} else if !os.IsNotExist(err) {
+				return Info{}, err
+			}
+		}
+		return Info{State: StateLegacy, Reason: "файлы прежнего рантайма без пакета", NoRuntime: !runtime}, nil
 	}
 
 	for _, p := range []string{sbinFircd, binFircd} {
