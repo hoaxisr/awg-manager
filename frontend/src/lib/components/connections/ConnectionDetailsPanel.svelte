@@ -94,6 +94,10 @@
 			<span class="k">{m.connections_col_rule()}</span>
 			<span class="v">{conn.rules.map((r) => r.listName || r.listId).join(', ')}</span>
 		{/if}
+		{#if conn.fircGroup}
+			<span class="k">{m.connections_firc_group()}</span>
+			<span class="v">{conn.fircGroup}</span>
+		{/if}
 		<span class="k">{m.connections_col_route()}</span>
 		<span class="v"><Badge variant={routeVariant(conn)} size="sm">{routeLabel(conn)}</Badge></span>
 		{#if conn.ttl > 0}

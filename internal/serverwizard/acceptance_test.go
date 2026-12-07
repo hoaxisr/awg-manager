@@ -1,30 +1,25 @@
 package serverwizard
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
-	"github.com/hoaxisr/awg-manager/internal/firc"
 	"github.com/hoaxisr/awg-manager/internal/routing"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
 	"github.com/hoaxisr/awg-manager/internal/serverwizard/cdn"
@@ -222,9 +217,6 @@ func setupAcceptanceCoordinatorAndWizard(t *testing.T) (
 	coord.SetProcDir(procDir)
 
 	egressAdp := egress.NewAdapter(&mockCatalog{})
-	egressAdp.SetFircStateProvider(func(ctx context.Context) (bool, string) {
-		return true, ""
-	})
 	recReader := &mockRecReader{required: false}
 
 	preflight := NewPreflightEngine(xray, disp, tg, recReader, egressAdp)
@@ -706,9 +698,6 @@ func TestEgressResolutionAndApplication(t *testing.T) {
 		},
 	}
 	adp := egress.NewAdapter(cat)
-	adp.SetFircStateProvider(func(ctx context.Context) (bool, string) {
-		return true, ""
-	})
 	adp.SetDialTimeout(func(network, address string, timeout time.Duration) (net.Conn, error) {
 		return &mockTestConn{}, nil
 	})
@@ -781,14 +770,14 @@ func TestEgressResolutionAndApplication(t *testing.T) {
 		t.Fatalf("expected xray direct outbound, got: %+v, %v", xCfg, err)
 	}
 
-	// 6. Xray FIRC router outbound -> OutboundMode: "router", UpstreamDevice: "firc:router"
-	xCfg, err = BuildDesiredConfig(ctx, adp, WizardPlanRequest{
+	// 6. Xray по правилам AWGM Route -> REJECT: выход снят вместе с прежним рантаймом
+	_, err = BuildDesiredConfig(ctx, adp, WizardPlanRequest{
 		Kind:           "xray",
 		PublicDomain:   "cdn.example.org",
 		UpstreamDevice: "firc:router",
 	})
-	if err != nil || xCfg.OutboundMode != "router" || xCfg.UpstreamDevice != "firc:router" {
-		t.Fatalf("expected xray firc:router outbound, got: %+v, %v", xCfg, err)
+	if err == nil {
+		t.Fatalf("expected xray with retired firc:router egress to be rejected")
 	}
 
 	// 6b. Xray legacy mihomo:1099 -> REJECT for new configurations (A1/A2)
@@ -1151,7 +1140,7 @@ func TestWizardAcceptance_CustomXrayPath_DispatcherAndReadinessConsistency(t *te
 	}
 }
 
-func TestWizardAcceptance_BuiltinXrayAndFirc_NoExternalXrayOrMihomo(t *testing.T) {
+func TestWizardAcceptance_BuiltinXray_NoExternalXrayOrMihomo(t *testing.T) {
 	svc, _, xray, _, disp, _ := setupAcceptanceCoordinatorAndWizard(t)
 	ctx := context.Background()
 
@@ -1170,8 +1159,8 @@ func TestWizardAcceptance_BuiltinXrayAndFirc_NoExternalXrayOrMihomo(t *testing.T
 		Path:           "/xhttp-bridge/",
 		CdnProfileID:   "cdn_get",
 		Mode:           "xhttp_get",
-		UpstreamDevice: "firc:router",
-		ClientRemark:   "Phone FIRC",
+		UpstreamDevice: "direct",
+		ClientRemark:   "Phone",
 	}
 
 	pre := svc.Preflight(ctx, req)
@@ -1179,25 +1168,25 @@ func TestWizardAcceptance_BuiltinXrayAndFirc_NoExternalXrayOrMihomo(t *testing.T
 		t.Fatalf("expected preflight CanProceed=true without /opt/sbin/xray or Mihomo, got: %+v", pre.Checks)
 	}
 
-	planRec, err := svc.Plan(ctx, "session-firc-builtin", req)
+	planRec, err := svc.Plan(ctx, "session-builtin", req)
 	if err != nil {
 		t.Fatalf("Plan creation failed: %v", err)
 	}
-	if planRec.Desired.OutboundMode != "router" {
-		t.Fatalf("expected OutboundMode='router' for firc:router, got %q", planRec.Desired.OutboundMode)
+	if planRec.Desired.OutboundMode != "direct" {
+		t.Fatalf("expected OutboundMode='direct', got %q", planRec.Desired.OutboundMode)
 	}
 
-	jobID, err := svc.Apply(ctx, "session-firc-builtin", planRec.PlanID)
+	jobID, err := svc.Apply(ctx, "session-builtin", planRec.PlanID)
 	if err != nil {
 		t.Fatalf("Apply failed: %v", err)
 	}
 
-	if job := waitJob(t, svc, jobID, "session-firc-builtin"); job.Phase != JobPhaseSucceeded {
+	if job := waitJob(t, svc, jobID, "session-builtin"); job.Phase != JobPhaseSucceeded {
 		t.Fatalf("job failed unexpectedly: %s", job.Error)
 	}
 
-	if xray.cfg.OutboundMode != "router" || !disp.running {
-		t.Fatalf("expected xray OutboundMode='router' and dispatcher running, got xray=%+v disp.running=%v", xray.cfg, disp.running)
+	if xray.cfg.OutboundMode != "direct" || !disp.running {
+		t.Fatalf("expected xray OutboundMode='direct' and dispatcher running, got xray=%+v disp.running=%v", xray.cfg, disp.running)
 	}
 }
 
@@ -1240,7 +1229,7 @@ func TestWizardAcceptance_CompositeBoth_AtomicApplyAndRollback(t *testing.T) {
 		DirectHost:       "direct.example.test",
 		DirectPort:       8443,
 		TlsDomain:        "gateway.icloud.com",
-		UpstreamDevice:   "firc:router",
+		UpstreamDevice:   "direct",
 		TgUpstreamDevice: "direct",
 		ClientRemark:     "Unified Phone",
 	}
@@ -1391,480 +1380,6 @@ func TestWizardAcceptance_Verify_ErrorClassificationAndNoSecretLeak(t *testing.T
 	}
 	if servicesStatus["tg_web_listener"] != CheckStatusBlocked {
 		t.Errorf("expected tg_web_listener to be Blocked when RunningWeb=false, got %s", servicesStatus["tg_web_listener"])
-	}
-}
-
-func TestWizardAcceptance_BothFircRequiresExplicitTelegramEgress(t *testing.T) {
-	svc, _, _, tg, _, _ := setupAcceptanceCoordinatorAndWizard(t)
-	ctx := context.Background()
-
-	// 1. both + firc:router WITHOUT TgUpstreamDevice must NOT silently fallback to direct
-	reqMissingTg := WizardPlanRequest{
-		Kind:           "both",
-		Scenario:       "dual",
-		PublicDomain:   "shared.example.test",
-		Path:           "/vless-bridge/",
-		CdnProfileID:   "cdn_get",
-		Mode:           "xhttp_get",
-		DirectHost:     "direct.example.test",
-		DirectPort:     8443,
-		TlsDomain:      "gateway.icloud.com",
-		UpstreamDevice: "firc:router",
-		ClientRemark:   "Unified Device",
-	}
-
-	if _, err := BuildDesiredConfig(ctx, svc.egress, reqMissingTg); err == nil {
-		t.Fatalf("expected BuildDesiredConfig to reject both+firc:router without TgUpstreamDevice")
-	}
-
-	pre := svc.Preflight(ctx, reqMissingTg)
-	if pre.CanProceed {
-		t.Fatalf("expected Preflight to block both+firc:router without TgUpstreamDevice, got checks: %+v", pre.Checks)
-	}
-
-	if _, err := svc.Plan(ctx, "session-both-no-tg-egress", reqMissingTg); err == nil {
-		t.Fatalf("expected Plan to reject both+firc:router without TgUpstreamDevice")
-	}
-
-	// Verify Telegram config remained untouched (no silent direct config created)
-	if tg.cfg.Enabled {
-		t.Fatalf("expected Telegram config to remain disabled, got: %+v", tg.cfg)
-	}
-
-	// 2. With explicit TgUpstreamDevice="direct", Plan and Apply succeed and expose both egress routes
-	reqExplicit := reqMissingTg
-	reqExplicit.TgUpstreamDevice = "direct"
-
-	planRec, err := svc.Plan(ctx, "session-both-explicit-tg", reqExplicit)
-	if err != nil {
-		t.Fatalf("expected Plan with explicit TgUpstreamDevice to succeed, got: %v", err)
-	}
-
-	foundVlessEgress := false
-	foundTgEgress := false
-	for _, item := range planRec.Plan.Items {
-		if item.Target == "outbound_routing" && item.NewValue == "firc:router" {
-			foundVlessEgress = true
-		}
-		if item.Target == "upstream_egress" && item.NewValue == "direct" {
-			foundTgEgress = true
-		}
-	}
-	if !foundVlessEgress || !foundTgEgress {
-		t.Fatalf("expected ChangePlan to explicitly list both outbound_routing=firc:router and upstream_egress=direct, got items: %+v", planRec.Plan.Items)
-	}
-}
-
-func TestWizardAcceptance_FircRoutingTransactionRollbackAndRecovery(t *testing.T) {
-	svc, coord, xray, _, disp, _ := setupAcceptanceCoordinatorAndWizard(t)
-	ctx := context.Background()
-
-	fircDir := t.TempDir()
-	fircOp := firc.NewOperator(firc.Options{
-		ConfigDir:  fircDir,
-		SocketPath: filepath.Join(fircDir, "nonexistent.sock"),
-	})
-	// Seed initial awgm-ext.json (xray_enabled=false) and groups.yaml with a restricted group
-	initialExt := firc.ExtConfig{}
-	initialExt.ServerRouting.SetServerEnabled("awg_server", true)
-	initialExt.ServerRouting.SetServerEnabled("vless_xhttp_server", false)
-	if err := fircOp.SaveExtConfig(initialExt); err != nil {
-		t.Fatalf("SaveExtConfig initial failed: %v", err)
-	}
-	initialGroups := []firc.Group{
-		{
-			ID:        "grp1",
-			Name:      "Main Group",
-			Enable:    true,
-			Interface: firc.GroupInterface{"nwg1"},
-			Devices: firc.GroupDevices{
-				Allow: []string{"192.168.1.50/32", "10.10.0.0/24"},
-				Deny:  []string{"policy4"},
-			},
-		},
-	}
-	if err := fircOp.SaveGroupsFile(initialGroups); err != nil {
-		t.Fatalf("SaveGroupsFile initial failed: %v", err)
-	}
-
-	coord.SetFircRouting(fircOp)
-
-	xray.cfg = vlessserver.Config{
-		Enabled:      true,
-		ListenPort:   9008,
-		PublicDomain: "old.example.test",
-		Path:         "/cdn-bridge",
-		OutboundMode: "direct",
-	}
-	disp.cfg = cdndispatcher.Config{
-		ListenAddr:     ":9009",
-		PublicHostname: "old.example.test",
-		XrayPublicHost: "old.example.test",
-		XrayPathPrefix: "/cdn-bridge",
-	}
-	disp.running = true
-
-	reqFirc := WizardPlanRequest{
-		Kind:           "xray",
-		PublicDomain:   "new.example.test",
-		Path:           "/cdn-bridge/",
-		CdnProfileID:   "cdn_get",
-		Mode:           "xhttp_get",
-		UpstreamDevice: "firc:router",
-		ClientRemark:   "Router FIRC Client",
-	}
-
-	// Case 1: Fault during FIRC SaveExtConfig (after xray and dispatcher have already committed!)
-	// Must roll back xray, dispatcher, awgm-ext.json, and groups.yaml.
-	fircOp.SetServerRoutingTxFaultHooks(firc.ServerRoutingTxFaultHooks{
-		BeforeSaveExt: func(txID string) error {
-			return errors.New("simulated disk full saving awgm-ext.json")
-		},
-	})
-
-	plan1, err := svc.Plan(ctx, "session-firc-tx-1", reqFirc)
-	if err != nil {
-		t.Fatalf("Plan 1 failed: %v", err)
-	}
-	jobID1, err := svc.Apply(ctx, "session-firc-tx-1", plan1.PlanID)
-	if err != nil {
-		t.Fatalf("Apply 1 failed: %v", err)
-	}
-	job1 := waitJob(t, svc, jobID1, "session-firc-tx-1")
-	if job1.Phase != JobPhaseFailed {
-		t.Fatalf("expected job1 to fail and roll back cleanly, got phase=%s err=%s", job1.Phase, job1.Error)
-	}
-	if xray.cfg.PublicDomain != "old.example.test" || xray.cfg.OutboundMode != "direct" {
-		t.Fatalf("xray did not roll back after FIRC save failure: %+v", xray.cfg)
-	}
-	if fircOp.IsServerRoutingEnabled("vless_xhttp_server") {
-		t.Fatalf("expected vless_xhttp_server to remain false in awgm-ext.json after rollback")
-	}
-
-	// Case 2: Fault during FIRC Reconcile (after awgm-ext.json was already mutated on disk!)
-	// Must restore awgm-ext.json and groups.yaml from snapshot and roll back xray & dispatcher.
-	fircOp.SetServerRoutingTxFaultHooks(firc.ServerRoutingTxFaultHooks{
-		BeforeReconcile: func(txID string) error {
-			return errors.New("simulated firc reconcile failure after ext save")
-		},
-	})
-
-	plan2, err := svc.Plan(ctx, "session-firc-tx-2", reqFirc)
-	if err != nil {
-		t.Fatalf("Plan 2 failed: %v", err)
-	}
-	jobID2, err := svc.Apply(ctx, "session-firc-tx-2", plan2.PlanID)
-	if err != nil {
-		t.Fatalf("Apply 2 failed: %v", err)
-	}
-	job2 := waitJob(t, svc, jobID2, "session-firc-tx-2")
-	if job2.Phase != JobPhaseFailed {
-		t.Fatalf("expected job2 to fail and roll back cleanly, got phase=%s err=%s", job2.Phase, job2.Error)
-	}
-	if fircOp.IsServerRoutingEnabled("vless_xhttp_server") {
-		t.Fatalf("expected awgm-ext.json to be rolled back to vless_xhttp_server=false after reconcile failure")
-	}
-	if !fircOp.IsServerRoutingEnabled("awg_server") {
-		t.Fatalf("expected awg_server=true to be preserved in restored awgm-ext.json")
-	}
-	if xray.cfg.PublicDomain != "old.example.test" || xray.cfg.OutboundMode != "direct" {
-		t.Fatalf("xray did not roll back after FIRC reconcile failure: %+v", xray.cfg)
-	}
-
-	// Case 3: Live fircd runtime + SetExtIptablesRunner fault injection + distinct disk vs live groups + 1.2s async replay guard
-	var iptMu sync.Mutex
-	iptNat := map[string][]string{
-		"PREROUTING": nil,
-		"OUTPUT":     nil,
-		"FIRC_REDIR": {"-p tcp -m set --match-set firc_g1 dst -j REDIRECT --to-ports 1080"},
-		"FIRC_DNAT":  {"-d 198.18.0.10/32 -p tcp -j DNAT --to-destination 142.250.74.10:443"},
-	}
-	iptMangle := map[string][]string{
-		"FORWARD":         nil,
-		"OUTPUT":          nil,
-		"FIRC_PREROUTING": nil,
-		"FIRC_grp1":       {"-d 8.8.8.8/32 -j FIRC_grp1D"},
-		"FIRC_grp1D":      {"-j MARK --set-xmark 0x40010000/0x40ff0000"},
-	}
-	iptFilter := map[string][]string{
-		"FORWARD": nil,
-		"OUTPUT":  nil,
-	}
-	failCmdSub := ""
-	firc.SetExtIptablesRunner(func(_ context.Context, args ...string) ([]byte, error) {
-		iptMu.Lock()
-		defer iptMu.Unlock()
-		if len(args) > 0 && args[0] == "-w" {
-			args = args[1:]
-		}
-		cmdLine := strings.Join(args, " ")
-		if failCmdSub != "" && strings.Contains(cmdLine, failCmdSub) {
-			return []byte("xtables simulated failure"), errors.New("exit status 4")
-		}
-		table := "filter"
-		idx := 0
-		if len(args) >= 2 && args[0] == "-t" {
-			table = args[1]
-			idx = 2
-		}
-		if idx >= len(args) {
-			return nil, nil
-		}
-		chains := iptFilter
-		if table == "nat" {
-			chains = iptNat
-		} else if table == "mangle" {
-			chains = iptMangle
-		}
-		op := args[idx]
-		switch op {
-		case "-N":
-			ch := args[idx+1]
-			if _, ok := chains[ch]; !ok {
-				chains[ch] = nil
-			}
-			return nil, nil
-		case "-F":
-			chains[args[idx+1]] = nil
-			return nil, nil
-		case "-S":
-			ch := args[idx+1]
-			rules, ok := chains[ch]
-			if !ok {
-				return []byte("No chain/target/match by that name"), errors.New("exit status 1")
-			}
-			var sb strings.Builder
-			sb.WriteString("-N " + ch + "\n")
-			for _, r := range rules {
-				sb.WriteString("-A " + ch + " " + r + "\n")
-			}
-			return []byte(sb.String()), nil
-		case "-C":
-			ch := args[idx+1]
-			spec := strings.Join(args[idx+2:], " ")
-			for _, r := range chains[ch] {
-				if r == spec {
-					return nil, nil
-				}
-			}
-			return nil, errors.New("exit status 1")
-		case "-A":
-			ch := args[idx+1]
-			spec := strings.Join(args[idx+2:], " ")
-			chains[ch] = append(chains[ch], spec)
-			return nil, nil
-		case "-I":
-			ch := args[idx+1]
-			rest := args[idx+2:]
-			if len(rest) > 0 && rest[0] == "1" {
-				rest = rest[1:]
-			}
-			spec := strings.Join(rest, " ")
-			chains[ch] = append([]string{spec}, chains[ch]...)
-			return nil, nil
-		case "-D":
-			ch := args[idx+1]
-			spec := strings.Join(args[idx+2:], " ")
-			rules := chains[ch]
-			for i, r := range rules {
-				if r == spec {
-					chains[ch] = append(rules[:i], rules[i+1:]...)
-					return nil, nil
-				}
-			}
-			return nil, errors.New("exit status 1")
-		default:
-			return nil, nil
-		}
-	})
-	defer firc.SetExtIptablesRunner(nil)
-	firc.InvalidateOutputRoutingCache()
-
-	// Set up a mock fircd server where live in-memory groups differ from on-disk groups.yaml,
-	// and where PUT /api/v1/groups?save=true overwrites groups.yaml on disk (matching real fircd).
-	var liveMu sync.Mutex
-	liveGroups := []firc.Group{
-		{
-			ID:        "grp1",
-			Name:      "Live Runtime Only Group",
-			Enable:    true,
-			Interface: firc.GroupInterface{"nwg1"},
-			Devices: firc.GroupDevices{
-				Allow: []string{"192.168.1.99/32"}, // no 10.10.0.0/24 yet
-				Deny:  []string{"policy4"},
-			},
-		},
-	}
-	diskOnlyGroups := []firc.Group{
-		{
-			ID:        "grp1",
-			Name:      "On-Disk Pre-Apply Group",
-			Enable:    true,
-			Interface: firc.GroupInterface{"nwg1"},
-			Devices: firc.GroupDevices{
-				Allow: []string{"192.168.1.50/32"},
-				Deny:  []string{"policy4"},
-			},
-		},
-	}
-	if err := fircOp.SaveGroupsFile(diskOnlyGroups); err != nil {
-		t.Fatalf("SaveGroupsFile diskOnlyGroups failed: %v", err)
-	}
-	preApplyDiskBytes, err := os.ReadFile(fircOp.GroupsPath())
-	if err != nil {
-		t.Fatalf("read pre-apply groups.yaml failed: %v", err)
-	}
-
-	fircMux := http.NewServeMux()
-	fircMux.HandleFunc("/api/v1/system/netfilter", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(firc.NetfilterHealth{Ok: true})
-	})
-	fircMux.HandleFunc("/api/v1/groups", func(w http.ResponseWriter, r *http.Request) {
-		liveMu.Lock()
-		defer liveMu.Unlock()
-		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"groups": liveGroups})
-		case http.MethodPut:
-			var req struct {
-				Groups []firc.Group `json:"groups"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			liveGroups = req.Groups
-			if r.URL.Query().Get("save") == "true" {
-				_ = fircOp.SaveGroupsFile(req.Groups)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"groups": liveGroups})
-		}
-	})
-	fircSrv := httptest.NewServer(fircMux)
-	defer fircSrv.Close()
-	fircOp.SetClient(firc.NewHTTPClient(fircSrv.URL, fircSrv.Client()))
-	fircOp.SetServerRoutingTxFaultHooks(firc.ServerRoutingTxFaultHooks{})
-
-	// Inject iptables failure on adding mangle OUTPUT -> FEXT_OUT hook during CommitServerRouting
-	// AND trigger a concurrent ReconcileExtNetfilter pass right before rollback to test the 1.2s replay guard.
-	iptMu.Lock()
-	failCmdSub = "-t mangle -A OUTPUT -j FEXT_OUT"
-	iptMu.Unlock()
-
-	// Spawn a background ReconcileExtNetfilter with candidate vless_xhttp_server=true right before Apply
-	candReplayExt := initialExt
-	candReplayExt.ServerRouting.SetServerEnabled("vless_xhttp_server", true)
-	fircOp.ReconcileExtNetfilter(ctx, candReplayExt, liveGroups)
-
-	planIptFail, err := svc.Plan(ctx, "session-firc-ipt-fail", reqFirc)
-	if err != nil {
-		t.Fatalf("Plan iptFail failed: %v", err)
-	}
-	jobIDIptFail, err := svc.Apply(ctx, "session-firc-ipt-fail", planIptFail.PlanID)
-	if err != nil {
-		t.Fatalf("Apply iptFail failed: %v", err)
-	}
-	jobIptFail := waitJob(t, svc, jobIDIptFail, "session-firc-ipt-fail")
-	if jobIptFail.Phase != JobPhaseFailed {
-		t.Fatalf("expected job to fail and roll back when iptables -A OUTPUT -j FEXT_OUT fails, got phase=%s err=%s", jobIptFail.Phase, jobIptFail.Error)
-	}
-	if xray.cfg.PublicDomain != "old.example.test" || xray.cfg.OutboundMode != "direct" {
-		t.Fatalf("xray did not roll back after iptables failure: %+v", xray.cfg)
-	}
-	if fircOp.IsServerRoutingEnabled("vless_xhttp_server") {
-		t.Fatalf("expected vless_xhttp_server=false after iptables failure rollback")
-	}
-
-	// Verify BOTH live fircd runtime groups AND on-disk groups.yaml match their distinct pre-apply states!
-	liveMu.Lock()
-	gotLiveName := ""
-	var gotLiveAllow []string
-	if len(liveGroups) == 1 {
-		gotLiveName = liveGroups[0].Name
-		gotLiveAllow = append([]string(nil), liveGroups[0].Devices.Allow...)
-	}
-	liveMu.Unlock()
-	if gotLiveName != "Live Runtime Only Group" || len(gotLiveAllow) != 1 || gotLiveAllow[0] != "192.168.1.99/32" {
-		t.Fatalf("expected live fircd groups to be restored to pre-apply runtime state, got name=%q allow=%v", gotLiveName, gotLiveAllow)
-	}
-	afterRollbackDiskBytes, err := os.ReadFile(fircOp.GroupsPath())
-	if err != nil {
-		t.Fatalf("read restored groups.yaml failed: %v", err)
-	}
-	if !bytes.Equal(afterRollbackDiskBytes, preApplyDiskBytes) {
-		t.Fatalf("expected on-disk groups.yaml bytes to be preserved independently of live fircd groups:\ngot:\n%s\nwant:\n%s", string(afterRollbackDiskBytes), string(preApplyDiskBytes))
-	}
-
-	// Clear injected iptables failure and wait > 1.2s to prove no stale async goroutine replays candidate FEXT_OUT hook
-	iptMu.Lock()
-	failCmdSub = ""
-	iptMu.Unlock()
-	time.Sleep(1350 * time.Millisecond)
-	iptMu.Lock()
-	mangleOutRules := append([]string(nil), iptMangle["OUTPUT"]...)
-	iptMu.Unlock()
-	for _, r := range mangleOutRules {
-		if strings.Contains(r, "FEXT_OUT") {
-			t.Fatalf("stale async netfilter pass re-applied candidate FEXT_OUT hook after rollback: %v", mangleOutRules)
-		}
-	}
-
-	// Case 4: Happy path commit updates xray, awgm-ext.json, live fircd groups, and netfilter hooks
-	plan3, err := svc.Plan(ctx, "session-firc-tx-3", reqFirc)
-	if err != nil {
-		t.Fatalf("Plan 3 failed: %v", err)
-	}
-	jobID3, err := svc.Apply(ctx, "session-firc-tx-3", plan3.PlanID)
-	if err != nil {
-		t.Fatalf("Apply 3 failed: %v", err)
-	}
-	job3 := waitJob(t, svc, jobID3, "session-firc-tx-3")
-	if job3.Phase != JobPhaseSucceeded {
-		t.Fatalf("expected job3 to succeed, got phase=%s err=%s", job3.Phase, job3.Error)
-	}
-	if !fircOp.IsServerRoutingEnabled("vless_xhttp_server") {
-		t.Fatalf("expected vless_xhttp_server=true in awgm-ext.json after successful commit")
-	}
-	iptMu.Lock()
-	hasFextOutHook := false
-	for _, r := range iptMangle["OUTPUT"] {
-		if r == "-j FEXT_OUT" {
-			hasFextOutHook = true
-		}
-	}
-	iptMu.Unlock()
-	if !hasFextOutHook {
-		t.Fatalf("expected mangle OUTPUT -j FEXT_OUT hook to be installed after strict commit")
-	}
-
-	// Case 5: Fault during FIRC Rollback transitions both firc.Operator and Coordinator/Job to recovery_required
-	reqDirect := reqFirc
-	reqDirect.UpstreamDevice = "direct"
-	fircOp.SetServerRoutingTxFaultHooks(firc.ServerRoutingTxFaultHooks{
-		BeforeReconcile: func(txID string) error {
-			return errors.New("simulated reconcile failure triggering rollback")
-		},
-		BeforeRollback: func(txID string) error {
-			return errors.New("simulated unrecoverable disk error during FIRC rollback")
-		},
-	})
-	plan4, err := svc.Plan(ctx, "session-firc-tx-4", reqDirect)
-	if err != nil {
-		t.Fatalf("Plan 4 failed: %v", err)
-	}
-	jobID4, err := svc.Apply(ctx, "session-firc-tx-4", plan4.PlanID)
-	if err != nil {
-		t.Fatalf("Apply 4 failed: %v", err)
-	}
-	job4 := waitJob(t, svc, jobID4, "session-firc-tx-4")
-	if job4.Phase != JobPhaseRecoveryRequired {
-		t.Fatalf("expected job4 phase=%s on FIRC rollback failure, got %s (err=%s)", JobPhaseRecoveryRequired, job4.Phase, job4.Error)
-	}
-	if !fircOp.IsRecoveryRequired() {
-		t.Fatalf("expected fircOp.IsRecoveryRequired()=true after failed FIRC rollback")
-	}
-	if recReq, _ := coord.IsRecoveryRequired(); !recReq {
-		t.Fatalf("expected coord.IsRecoveryRequired()=true after failed FIRC rollback")
 	}
 }
 
@@ -2035,51 +1550,18 @@ func TestWizardAcceptance_PreserveExistingCredentialsAndCustomTransport(t *testi
 }
 
 func TestWizardAcceptance_FircFailClosedReadiness(t *testing.T) {
-	svc, _, xray, _, _, _ := setupAcceptanceCoordinatorAndWizard(t)
+	svc, _, _, _, _, _ := setupAcceptanceCoordinatorAndWizard(t)
 	ctx := context.Background()
 
-	// 1. When fircStateProvider is nil -> fail-closed
-	svc.egress.SetFircStateProvider(nil)
-	preNil := svc.Preflight(ctx, WizardPlanRequest{
+	// Выход по правилам AWGM Route снят: мастер его не пропускает.
+	pre := svc.Preflight(ctx, WizardPlanRequest{
 		Kind:           "xray",
 		PublicDomain:   "cdn.example.test",
 		Path:           "/cdn-bridge/",
 		UpstreamDevice: "firc:router",
 	})
-	if preNil.CanProceed {
-		t.Fatalf("expected Preflight to block firc:router when provider is nil")
-	}
-
-	// 2. When fircStateProvider returns false (e.g. fircd stopped or settings error) -> fail-closed
-	svc.egress.SetFircStateProvider(func(ctx context.Context) (bool, string) {
-		return false, "Служба FIRC (fircd) остановлена"
-	})
-	preStopped := svc.Preflight(ctx, WizardPlanRequest{
-		Kind:           "xray",
-		PublicDomain:   "cdn.example.test",
-		Path:           "/cdn-bridge/",
-		UpstreamDevice: "firc:router",
-	})
-	if preStopped.CanProceed {
-		t.Fatalf("expected Preflight to block firc:router when fircd is stopped")
-	}
-
-	xray.cfg = vlessserver.Config{
-		Enabled:      true,
-		ListenPort:   9008,
-		PublicDomain: "cdn.example.test",
-		Path:         "/cdn-bridge",
-		OutboundMode: "router",
-		Clients:      []vlessserver.Client{{ID: "11111111-2222-4333-8444-555555555555", Enabled: true}},
-	}
-	xray.st = vlessserver.Status{Installed: true, Configured: true, Running: true}
-
-	report, err := svc.Verify(ctx, "xray")
-	if err != nil {
-		t.Fatalf("Verify failed: %v", err)
-	}
-	if report.OverallStatus != CheckStatusBlocked {
-		t.Fatalf("expected Verify OverallStatus=blocked when FIRC is stopped, got %s", report.OverallStatus)
+	if pre.CanProceed {
+		t.Fatalf("expected Preflight to block firc:router")
 	}
 }
 

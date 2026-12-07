@@ -97,5 +97,6 @@ func main() {
 	a.setupListen()
 	a.setupShutdown()
 	a.startBootSequence()
+	a.startFircInBackground(a.shutdownCtx)
 	a.serve()
 }

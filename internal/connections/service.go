@@ -46,6 +46,11 @@ type Service struct {
 	wgServers      WGServerPeersLister
 	managedServers ManagedServersLister
 
+	fircGroupsFn      func(ctx context.Context) map[uint32]string
+	fircGroupsMu      sync.Mutex
+	fircGroupsCached  map[uint32]string
+	fircGroupsFetched time.Time
+
 	markMu      sync.Mutex
 	markCached  uint32
 	markOK      bool
@@ -165,6 +170,28 @@ func (s *Service) SetSingboxMarkProvider(fn func(ctx context.Context) (string, b
 }
 
 const markTTL = 60 * time.Second
+
+// fircMarkMask — биты метки fircd: «обработано» и номер группы (mt-c,
+// include/firc/mark.h: FIRC_MARK_HANDLED | FIRC_MARK_GROUP_MASK).
+const fircMarkMask = 0x40ff0000
+
+// SetFircGroupsProvider подключает источник «метка группы firc → имя группы».
+func (s *Service) SetFircGroupsProvider(fn func(ctx context.Context) map[uint32]string) {
+	s.fircGroupsFn = fn
+}
+
+// fircGroups — карта меток групп firc, кэш на markTTL.
+func (s *Service) fircGroups(ctx context.Context) map[uint32]string {
+	if s.fircGroupsFn == nil {
+		return nil
+	}
+	s.fircGroupsMu.Lock()
+	defer s.fircGroupsMu.Unlock()
+	if time.Since(s.fircGroupsFetched) >= markTTL {
+		s.fircGroupsCached, s.fircGroupsFetched = s.fircGroupsFn(ctx), time.Now()
+	}
+	return s.fircGroupsCached
+}
 
 // singboxMark returns the numeric sb-router connmark, cached for markTTL.
 func (s *Service) singboxMark(ctx context.Context) (uint32, bool) {
@@ -294,6 +321,7 @@ func (s *Service) buildSnapshot(ctx context.Context) (*listSnapshot, error) {
 	localIPs := s.tunnelLocalIPs(tunnelByIface)
 	wanIPs := s.wanLocalIPs(s.wanIfaces(ctx))
 	sbMark, sbMarkOK := s.singboxMark(ctx)
+	fircGroups := s.fircGroups(ctx)
 
 	conns := make([]Connection, 0, len(rawConns))
 	for _, rc := range rawConns {
@@ -304,6 +332,9 @@ func (s *Service) buildSnapshot(ctx context.Context) (*listSnapshot, error) {
 		}
 		if rules, ok := ipRules[c.Dst]; ok {
 			c.Rules = rules
+		}
+		if name, ok := fircGroups[rc.mark&fircMarkMask]; ok {
+			c.FircGroup = name
 		}
 		conns = append(conns, c)
 	}

@@ -819,11 +819,9 @@ int load_config_file(const char *path, xhttpd_config_t *out) {
     next->listen_port = 9008;
     snprintf(next->prefixes[0], sizeof(next->prefixes[0]), "/cdn-bridge");
     next->num_prefixes = 1;
-    next->egress_mode = EGRESS_MODE_ROUTER;
+    next->egress_mode = EGRESS_MODE_DIRECT;
     snprintf(next->socks_host, sizeof(next->socks_host), "127.0.0.1");
     next->socks_port = 1099;
-    snprintf(next->dns_proxy_host, sizeof(next->dns_proxy_host), "127.0.0.1");
-    next->dns_proxy_port = 3553;
     next->allow_private = false;
     next->idle_timeout_sec = 120;
     next->max_sessions_per_ip = 16;
@@ -891,15 +889,10 @@ int load_config_file(const char *path, xhttpd_config_t *out) {
             }
             (void)add_explicit_fp_cred(next, cid, sec);
         } else if (strcmp(k, "mode") == 0) {
-            if (strcasecmp(v, "router") == 0) next->egress_mode = EGRESS_MODE_ROUTER;
-            else if (strcasecmp(v, "direct") == 0) next->egress_mode = EGRESS_MODE_DIRECT;
-            else if (strcasecmp(v, "socks") == 0) next->egress_mode = EGRESS_MODE_SOCKS;
+            /* Anything else, including the retired "router", egresses directly. */
+            if (strcasecmp(v, "socks") == 0) next->egress_mode = EGRESS_MODE_SOCKS;
             else if (strcasecmp(v, "interface") == 0 || strcasecmp(v, "outbound") == 0) next->egress_mode = EGRESS_MODE_INTERFACE;
-            else {
-                fclose(fp);
-                free(snap);
-                return -1;
-            }
+            else next->egress_mode = EGRESS_MODE_DIRECT;
         } else if (strcmp(k, "interface") == 0) {
             snprintf(next->interface_name, sizeof(next->interface_name), "%s", v);
         } else if (strcmp(k, "socks_host") == 0) {
@@ -907,11 +900,6 @@ int load_config_file(const char *path, xhttpd_config_t *out) {
         } else if (strcmp(k, "socks_port") == 0) {
             int p = atoi(v);
             if (p > 0 && p <= 65535) next->socks_port = (uint16_t)p;
-        } else if (strcmp(k, "dns_proxy_host") == 0) {
-            snprintf(next->dns_proxy_host, sizeof(next->dns_proxy_host), "%s", v);
-        } else if (strcmp(k, "dns_proxy_port") == 0) {
-            int p = atoi(v);
-            if (p >= 0 && p <= 65535) next->dns_proxy_port = (uint16_t)p;
         } else if (strcmp(k, "allow_private") == 0) {
             next->allow_private = (strcmp(v, "1") == 0 || strcasecmp(v, "true") == 0);
         } else if (strcmp(k, "domain_strategy") == 0) {
@@ -959,7 +947,6 @@ int load_config_file(const char *path, xhttpd_config_t *out) {
         free(snap);
         return -1;
     }
-    dnat_bump_generation();
     if (out) *out = *next;
     snap->refs = 1;
     __atomic_add_fetch(&g_cfg_snaps_live, 1, __ATOMIC_RELAXED);

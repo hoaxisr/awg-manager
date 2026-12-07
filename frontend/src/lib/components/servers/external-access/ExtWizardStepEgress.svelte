@@ -13,12 +13,11 @@
 		egressValidation: ReturnType<typeof isDraftEgressValid>;
 		currentXrayEgressOption: EgressOption | undefined;
 		currentTgEgressOption: EgressOption | undefined;
-		xrayRouterOption: EgressOption | undefined;
-		xrayEgressCategory: 'direct' | 'router' | 'tunnel';
+		xrayEgressCategory: 'direct' | 'tunnel';
 		tgEgressCategory: 'direct' | 'tunnel';
 		xrayTunnelOptions: EgressOption[];
 		tgTunnelOptions: EgressOption[];
-		onselectxraycategory: (cat: 'direct' | 'router' | 'tunnel') => void;
+		onselectxraycategory: (cat: 'direct' | 'tunnel') => void;
 		onselecttgcategory: (cat: 'direct' | 'tunnel') => void;
 		onselectxrayegress: (id: string) => void;
 		onselecttgegress: (id: string) => void;
@@ -31,7 +30,6 @@
 		egressValidation,
 		currentXrayEgressOption,
 		currentTgEgressOption,
-		xrayRouterOption,
 		xrayEgressCategory,
 		tgEgressCategory,
 		xrayTunnelOptions,
@@ -90,19 +88,6 @@
 					<div class="choice-title">{m.servers_ext_wiz_s4_direct()}</div>
 					<div class="choice-text">
 						{m.servers_ext_wiz_s4_direct_text()}
-					</div>
-				</button>
-
-				<button
-					type="button"
-					class="choice-card compact"
-					class:selected={xrayEgressCategory === 'router'}
-					disabled={xrayRouterOption && !xrayRouterOption.available}
-					onclick={() => onselectxraycategory('router')}
-				>
-					<div class="choice-title">{EXTERNAL_ACCESS_LABELS.egressFirc}</div>
-					<div class="choice-text">
-						{(!xrayRouterOption?.available && xrayRouterOption?.unavailable_reason) || m.servers_ext_wiz_s4_router_text()}
 					</div>
 				</button>
 

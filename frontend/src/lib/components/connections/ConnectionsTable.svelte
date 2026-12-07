@@ -101,6 +101,11 @@
 						</span>
 					{/each}
 				{/if}
+				{#if conn.fircGroup}
+					<span class="rule-badge" title={m.connections_firc_group()}>
+						<Badge variant="info" size="sm">{conn.fircGroup}</Badge>
+					</span>
+				{/if}
 			</span>
 			{#if fqdn}<span class="secondary mono">{conn.dst}</span>{/if}
 		</span>

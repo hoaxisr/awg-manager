@@ -56,17 +56,12 @@ describe('tunnels i18n', () => {
 		render(TunnelCreateMenu, {
 			props: {
 				onAwg: vi.fn(),
-				showFirc: true,
-				onFircTunnel: vi.fn(),
-				onFircSubscription: vi.fn(),
 				triggerIcon,
 			},
 		});
 		await fireEvent.click(screen.getByRole('button', { name: /Создать/ }));
 		expect(screen.getByText('AmneziaWG туннель')).toBeTruthy();
 		expect(screen.getByText('NativeWG или Kernel')).toBeTruthy();
-		expect(screen.getByText('Туннель AWGM Route')).toBeTruthy();
-		expect(screen.getByText('Подписка AWGM Route')).toBeTruthy();
 
 		locale.set('en');
 		flushSync();
@@ -74,7 +69,5 @@ describe('tunnels i18n', () => {
 		expect(screen.getByRole('button', { name: /Create/ })).toBeTruthy();
 		expect(screen.getByText('AmneziaWG tunnel')).toBeTruthy();
 		expect(screen.getByText('NativeWG or Kernel')).toBeTruthy();
-		expect(screen.getByText('AWGM Route tunnel')).toBeTruthy();
-		expect(screen.getByText('AWGM Route subscription')).toBeTruthy();
 	});
 });

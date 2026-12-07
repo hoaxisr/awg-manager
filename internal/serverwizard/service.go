@@ -217,8 +217,6 @@ func (s *WizardService) GetCapabilities(ctx context.Context, kind string) Wizard
 	if s.xray != nil && (kind == "xray" || kind == "both" || kind == "") {
 		xc := s.xray.GetConfig()
 		switch xc.OutboundMode {
-		case "router":
-			currentEgress = append(currentEgress, "firc:router")
 		case "socks":
 			currentEgress = append(currentEgress, "mihomo:1099")
 		case "interface":
@@ -541,10 +539,7 @@ func (s *WizardService) buildXrayPlan(desired DesiredWizardConfig, fp string) Ch
 
 	outboundDesc := "Прямой выход в интернет (WAN)"
 	outboundVal := "direct"
-	if desired.OutboundMode == "router" {
-		outboundDesc = "Маршрутизация исходящего трафика VLESS через правила маршрутизации (AWGM Route)"
-		outboundVal = "firc:router"
-	} else if desired.OutboundMode == "socks" {
+	if desired.OutboundMode == "socks" {
 		outboundDesc = egress.LegacyEgressLabel()
 		outboundVal = "127.0.0.1:1099"
 	} else if desired.OutboundMode == "interface" && desired.OutboundInterface != "" {
@@ -1384,8 +1379,6 @@ func (s *WizardService) resolveOrGenerateClient(preserve bool, existingUUID, rem
 
 func describeXrayEgress(mode, iface string) string {
 	switch mode {
-	case "router":
-		return "firc:router"
 	case "interface":
 		if strings.TrimSpace(iface) != "" {
 			return strings.TrimSpace(iface)

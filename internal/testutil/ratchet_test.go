@@ -260,10 +260,7 @@ func usesOf(st ast.Stmt, name string) (closed, other bool) {
 }
 
 // Приёмка на роутере: запускается руками, параллельных тестов там нет.
-var recycledPortAllowed = map[string]bool{
-	"internal/firc/uplink_router_acceptance_linux_test.go":      true,
-	"internal/singbox/subscription/router_uplink_linux_test.go": true,
-}
+var recycledPortAllowed = map[string]bool{}
 
 // Сколько снов лежало на момент появления проверки. Число только уменьшать.
 var sleepBaseline = map[string]int{
@@ -278,7 +275,6 @@ var sleepBaseline = map[string]int{
 	"internal/deviceproxy":               1,
 	"internal/dnscheck":                  1,
 	"internal/downloader":                1,
-	"internal/firc":                      14,
 	"internal/fpclient":                  1,
 	"internal/managed":                   1,
 	"internal/mcp":                       1,
@@ -309,8 +305,6 @@ var sleepBaseline = map[string]int{
 	"internal/tunnel/backend":            2,
 	"internal/tunnel/nwg":                2,
 	"internal/tunnel/ops":                2,
-	"internal/uplink/systemwg":           1,
-	"internal/uplink/wireguard":          8,
 	"internal/warpscout":                 5,
 	"internal/xhttpserver":               14,
 }

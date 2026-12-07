@@ -118,8 +118,8 @@ type Server struct {
 	exposureGuard              *api.ExposureGuard
 	exposureGuardStop          context.CancelFunc
 	singboxHandler             *api.SingboxHandler
-	fircHandler                *api.FircHandler
-	uplinkHandler              *api.UplinkHandler
+	fircPkgHandler             *api.FircPkgHandler
+	fircReader                 FircReader
 	vlessServerService         *vlessserver.Service
 	tgWebProxyService          *tgwebproxy.Service
 	cdnDispatcher              *cdndispatcher.Dispatcher
@@ -127,6 +127,7 @@ type Server struct {
 	singboxConnsHandler        *api.SingboxConnectionsHandler
 	singboxRouterHandler       *api.SingboxRouterHandler
 	connectionsMarkProvider    func(context.Context) (string, bool)
+	connectionsFircGroups      func(context.Context) map[uint32]string
 	singboxFakeIPConfigHandler *api.SingboxFakeIPConfigHandler
 	singboxConfigHandler       *api.SingboxConfigHandler
 	singboxConfigEditorHandler *api.SingboxConfigEditorHandler
@@ -135,6 +136,7 @@ type Server struct {
 	bypassSetHandler           *api.BypassSetHandler
 	obfuscatorInstallHandler   *api.ObfuscatorInstallHandler
 	awgOutboundsHandler        *api.AWGOutboundsHandler
+	keendnsCloudHandler        *api.KeenDNSCloudHandler
 	subscriptionHandler        *api.SubscriptionHandler
 	dnsRewritesHandler         *api.DNSRewritesHandler
 	awg3Handler                *api.Awg3Handler
@@ -234,7 +236,8 @@ type Deps struct {
 	// в момент вызова (как ForeignIfaces.boundBy).
 	AutolistRemovedBackupProbe func(ctx context.Context) (bool, time.Time, error)
 	SingboxHandler             *api.SingboxHandler
-	FircHandler                *api.FircHandler
+	FircPkgHandler             *api.FircPkgHandler
+	FircReader                 FircReader
 	VlessServerService         *vlessserver.Service
 	TgWebProxyService          *tgwebproxy.Service
 	CDNDispatcher              *cdndispatcher.Dispatcher
@@ -321,7 +324,8 @@ func New(cfg Config, deps Deps) *Server {
 		orch:                       deps.Orch,
 		bus:                        deps.Bus,
 		singboxHandler:             deps.SingboxHandler,
-		fircHandler:                deps.FircHandler,
+		fircPkgHandler:             deps.FircPkgHandler,
+		fircReader:                 deps.FircReader,
 		vlessServerService:         deps.VlessServerService,
 		tgWebProxyService:          deps.TgWebProxyService,
 		cdnDispatcher:              deps.CDNDispatcher,
@@ -417,6 +421,11 @@ func (s *Server) SetConnectionsMarkProvider(fn func(ctx context.Context) (string
 	s.connectionsMarkProvider = fn
 }
 
+// SetConnectionsFircGroupsProvider подключает метки групп firc к странице соединений.
+func (s *Server) SetConnectionsFircGroupsProvider(fn func(ctx context.Context) map[uint32]string) {
+	s.connectionsFircGroups = fn
+}
+
 // SetSingboxFakeIPConfigHandler wires the fakeip-tun config CRUD handler so
 // the /api/singbox/fakeip/config/* routes can be registered.
 func (s *Server) SetSingboxFakeIPConfigHandler(h *api.SingboxFakeIPConfigHandler) {
@@ -427,6 +436,12 @@ func (s *Server) SetSingboxFakeIPConfigHandler(h *api.SingboxFakeIPConfigHandler
 // so /api/singbox/awg-outbounds/tags can be registered.
 func (s *Server) SetAWGOutboundsHandler(h *api.AWGOutboundsHandler) {
 	s.awgOutboundsHandler = h
+}
+
+// SetKeenDNSCloudHandler injects the KeenDNS Cloud module handler.
+func (s *Server) SetKeenDNSCloudHandler(h *api.KeenDNSCloudHandler) {
+	h.SetEventBus(s.bus)
+	s.keendnsCloudHandler = h
 }
 
 // SetSingboxConfigHandler injects the read-only config-preview handler.

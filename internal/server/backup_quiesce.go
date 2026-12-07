@@ -16,19 +16,6 @@ const backupQuiesceTimeout = 2 * time.Minute
 func (s *Server) QuiesceForBackup(parent context.Context) error {
 	ctx, cancel := context.WithTimeout(parent, backupQuiesceTimeout)
 	defer cancel()
-	pausedUplink := false
-	completed := false
-	if s.uplinkHandler != nil && s.uplinkHandler.Controller != nil {
-		if err := s.uplinkHandler.Controller.Pause(ctx); err != nil {
-			return err
-		}
-		pausedUplink = true
-	}
-	defer func() {
-		if pausedUplink && !completed {
-			s.uplinkHandler.Controller.Resume()
-		}
-	}()
 
 	if s.pingCheckService != nil {
 		s.pingCheckService.StopMonitoringAll()
@@ -53,21 +40,12 @@ func (s *Server) QuiesceForBackup(parent context.Context) error {
 		}
 	}
 
-	completed = true
 	return nil
 }
 
 // ResumeAfterBackup brings child services back after a successful export quiesce.
 // Restore path relies on daemon restart instead (ScheduleRestart).
 func (s *Server) ResumeAfterBackup(parent context.Context) {
-	if s.uplinkHandler != nil && s.uplinkHandler.Controller != nil {
-		s.uplinkHandler.Controller.BeginBackupResume()
-	}
-	defer func() {
-		if s.uplinkHandler != nil && s.uplinkHandler.Controller != nil {
-			s.uplinkHandler.Controller.Resume()
-		}
-	}()
 	ctx, cancel := context.WithTimeout(parent, backupQuiesceTimeout)
 	defer cancel()
 

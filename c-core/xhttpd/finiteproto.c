@@ -50,8 +50,6 @@ typedef struct {
     char     interface_name[32];
     char     socks_host[64];
     uint16_t socks_port;
-    char     dns_proxy_host[64];
-    uint16_t dns_proxy_port;
     bool     allow_private;
     bool     ipv4_only;
     int      idle_timeout_sec;
@@ -64,8 +62,6 @@ static void fp_snapshot_egress(fp_egress_snap_t *dst, const xhttpd_config_t *src
     snprintf(dst->interface_name, sizeof(dst->interface_name), "%s", src->interface_name);
     snprintf(dst->socks_host, sizeof(dst->socks_host), "%s", src->socks_host);
     dst->socks_port = src->socks_port;
-    snprintf(dst->dns_proxy_host, sizeof(dst->dns_proxy_host), "%s", src->dns_proxy_host);
-    dst->dns_proxy_port = src->dns_proxy_port;
     dst->allow_private = src->allow_private;
     dst->ipv4_only = src->ipv4_only;
     dst->idle_timeout_sec = src->idle_timeout_sec;
@@ -78,8 +74,6 @@ static void fp_populate_egress_cfg(xhttpd_config_t *dst, const fp_egress_snap_t 
     snprintf(dst->interface_name, sizeof(dst->interface_name), "%s", src->interface_name);
     snprintf(dst->socks_host, sizeof(dst->socks_host), "%s", src->socks_host);
     dst->socks_port = src->socks_port;
-    snprintf(dst->dns_proxy_host, sizeof(dst->dns_proxy_host), "%s", src->dns_proxy_host);
-    dst->dns_proxy_port = src->dns_proxy_port;
     dst->allow_private = src->allow_private;
     dst->ipv4_only = src->ipv4_only;
     dst->idle_timeout_sec = src->idle_timeout_sec;
@@ -1429,11 +1423,9 @@ static int handle_fp_open(int client_fd, const http_req_t *http_req, const xhttp
         return send_fp_response(client_fd, 403, "Forbidden", &resp, http_req->keep_alive);
     }
 
-    if (!(cfg->egress_mode == EGRESS_MODE_ROUTER && port == 53 && cfg->dns_proxy_host[0])) {
-        if (!check_destination_acl_ex(host, cfg->allow_private, cfg->egress_mode == EGRESS_MODE_ROUTER)) {
-            resp.status = FP_STATUS_FORBIDDEN;
-            return send_fp_response(client_fd, 403, "Forbidden", &resp, http_req->keep_alive);
-        }
+    if (!check_destination_acl(host, cfg->allow_private)) {
+        resp.status = FP_STATUS_FORBIDDEN;
+        return send_fp_response(client_fd, 403, "Forbidden", &resp, http_req->keep_alive);
     }
 
     void (*pre_auth_hook)(void) = __atomic_load_n(&g_fp_test_pre_auth_hook, __ATOMIC_ACQUIRE);

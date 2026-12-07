@@ -1,0 +1,140 @@
+/* awgm: токены только внутри корня копии — те же имена (--accent, --text, --red…) есть у панели. */
+.firc-ui {
+  --bg-light: #20202c;
+  --bg-dark: #14151e;
+  --bg-dark-extra: #101018;
+  --bg-medium: #1a1a24;
+  --bg-light-extra: #282a39;
+  --text: #fff;
+  --text-2: #aaaaaa;
+  --border-light: #292b3b;
+  --danger: var(--red);
+  --violet: #9047fe;
+  --violet-dark: #4933c2;
+  --violet-light: #ae81ff;
+  --red-dark: #ad1010;
+  --red-orange: #f85212;
+  --red: #f85149;
+  --lime: #6dd919;
+  --green: #3fb950;
+  --green-dark: #105a18;
+  --green-vibrant: #00f593;
+  --blue: #559eff;
+  --blue-light: #2392cc;
+  --blue-light-extra: #42bdf9;
+  --electric-blue: #007bff;
+  --yellow: #fc0;
+  --yellow-bright: #ffd37a;
+  --grey-dark: #75715e;
+  --pink: #f92672;
+  --green-light: #a9f513ee;
+  --orange: #fd971f;
+  --grey: #cfcfc2;
+  --none: #0000;
+  --black: #000;
+
+  --font-size-base: 1rem;
+  /* awgm: шрифты панели (флаги Twemoji уже в её стеке); --font-mono наследуется от панели */
+  --font: var(--font-sans);
+
+  --accent: #42bdf9;
+
+  --lv-debug: #5d6072;
+  --lv-info: #2f7fa8;
+  --lv-warn: #d98a2b;
+  --lv-error: #d9534c;
+  --src-fircd: #8fb3cc;
+  --src-tun: #a99cc9;
+  --src-dns: #83b3a2;
+  --src-bypass: #c49aae;
+  --shadow-popover: 0px 0px 10px 1px var(--bg-dark-extra);
+
+  /* awgm: было на html/body mt-c */
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--font-size-base);
+}
+
+
+.devices-icon {
+  display: inline-flex;
+}
+
+.devices-icon.scoped {
+  color: var(--accent, #6ea8fe);
+}
+
+html.dnd-dragging,
+html.dnd-dragging * {
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grabbing !important;
+}
+
+.dnd-origin {
+  opacity: 0.35;
+  outline: 1.5px dashed color-mix(in oklab, var(--accent) 70%, transparent);
+  outline-offset: -1.5px;
+}
+
+.dnd-slot {
+  box-sizing: border-box;
+  border: 1.5px dashed var(--accent);
+  background: color-mix(in oklab, var(--accent) 9%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+  transition:
+    height 0.14s ease,
+    margin 0.14s ease;
+}
+
+.dnd-chip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 2147483647;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: min(22rem, calc(100vw - 2rem));
+  padding: 0.4rem 0.7rem;
+  border-radius: 0.6rem;
+  background: var(--bg-light-extra);
+  border: 1px solid color-mix(in oklab, var(--accent) 45%, transparent);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
+  color: var(--text);
+  font: 600 0.85rem/1.2 var(--font);
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.dnd-chip-grip {
+  display: inline-flex;
+  color: var(--text-2);
+}
+
+.dnd-chip-grip svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.dnd-chip-muted {
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+.dnd-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dnd-slot {
+    transition: none;
+  }
+}
+
+.firc-ui input[type="search"]::-webkit-search-cancel-button /* awgm: не трогать поиск панели */ {
+  appearance: none;
+}

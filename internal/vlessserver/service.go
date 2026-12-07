@@ -31,7 +31,7 @@ type Service struct {
 	lastRuntimeErr      string
 	secrets             SecretStore
 	orch                *orchestrator.Orchestrator
-	fircRoutingOverride bool
+	loadedRouterMode    bool // в файле — снятый выход router (в памяти уже direct); для переезда на firc, снимает saveConfig
 	daemon              *xhttpserver.Server
 	configRev           uint64
 	saveSettingsHook    func(path string, data []byte) error
@@ -135,55 +135,6 @@ func (s *Service) Orchestrator() *orchestrator.Orchestrator {
 	return s.orch
 }
 
-func (s *Service) SetFircRoutingOverride(enabled bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.fircRoutingOverride = enabled
-	if s.config.Enabled && ((s.daemon != nil && s.daemon.IsRunning()) || (s.realitySrv != nil && s.realitySrv.IsRunning())) {
-		_ = s.syncDaemonLocked()
-	}
-}
-
-// SyncFircServerRouting synchronizes the persisted VLESS OutboundMode with FIRC's
-// vless_xhttp_server toggle ("router" <-> "direct") and updates live awgm-xhttpd egress.
-func (s *Service) SyncFircServerRouting(enabled bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.fircRoutingOverride = enabled
-	changed := false
-	if enabled {
-		if s.config.OutboundMode != "router" {
-			s.config.OutboundMode = "router"
-			s.config.OutboundInterface = ""
-			s.config.OutboundSocksPort = 0
-			changed = true
-		}
-	} else {
-		if s.config.OutboundMode == "router" {
-			s.config.OutboundMode = "direct"
-			changed = true
-		}
-	}
-	var saveErr error
-	if changed {
-		saveErr = s.saveConfig()
-	}
-	if s.config.Enabled {
-		_ = s.syncDaemonLocked() // свою ошибку кладёт в lastRuntimeErr
-	}
-	// Режим в памяти уже сменён, а на диск не лёг: после рестарта он вернётся.
-	// Показываем это в статусе, а не теряем молча.
-	if saveErr != nil {
-		s.lastRuntimeErr = "save outbound mode: " + saveErr.Error()
-	}
-}
-
-func (s *Service) FircRoutingOverride() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.fircRoutingOverride
-}
-
 func buildXHTTPServerConfig(cfg Config) xhttpserver.Config {
 	listenAddr := strings.TrimSpace(cfg.ListenAddress)
 	if listenAddr == "" {
@@ -261,7 +212,6 @@ func buildXHTTPServerConfig(cfg Config) xhttpserver.Config {
 			Mode:                     mode,
 			InterfaceName:            strings.TrimSpace(cfg.OutboundInterface),
 			SocksAddr:                fmt.Sprintf("127.0.0.1:%d", socksPort),
-			DNSProxyAddr:             "127.0.0.1:3553",
 			DomainStrategy:           strings.TrimSpace(cfg.DomainStrategy),
 			AllowPrivateDestinations: cfg.AllowLAN,
 		},
@@ -286,9 +236,6 @@ func (s *Service) syncDaemonLocked() error {
 		return err
 	}
 	xCfg := buildXHTTPServerConfig(s.config)
-	if s.fircRoutingOverride {
-		xCfg.Egress.Mode = "router"
-	}
 	if p := s.realityUpstreamPathLocked(); p != "" {
 		xCfg.PathPrefixes = append(xCfg.PathPrefixes, p)
 	}
@@ -398,6 +345,7 @@ func defaultConfig() Config {
 
 func (s *Service) loadConfig() {
 	s.config = defaultConfig()
+	s.loadedRouterMode = false
 
 	data, err := os.ReadFile(s.cfgPath())
 	if err != nil {
@@ -470,7 +418,9 @@ func (s *Service) loadConfig() {
 			s.config.OutboundMode = "direct"
 		}
 	}
-	s.fircRoutingOverride = s.config.OutboundMode == "router"
+	// Файл не переписывается: direct на диск запишет переезд (или любое сохранение).
+	s.loadedRouterMode = s.config.OutboundMode == "router"
+	s.config.OutboundMode = NormalizeOutboundMode(s.config.OutboundMode)
 	if s.config.Clients == nil {
 		s.config.Clients = []Client{}
 	}
@@ -493,7 +443,31 @@ func (s *Service) saveConfig() error {
 	if err != nil {
 		return err
 	}
-	return s.writeSettingsBytes(data)
+	if err := s.writeSettingsBytes(data); err != nil {
+		return err
+	}
+	// В памяти режим уже нормализован: router в файле больше нет.
+	s.loadedRouterMode = false
+	return nil
+}
+
+// NormalizeOutboundMode — снятый выход «по правилам AWGM Route» (режим router,
+// id мастера firc:router) старые клиенты и сохранённые конфиги ещё несут:
+// он работает как direct. Через неё проходит каждый Config, входящий в сервис.
+func NormalizeOutboundMode(mode string) string {
+	m := strings.TrimSpace(mode)
+	if m == "router" || m == "firc:router" {
+		return "direct"
+	}
+	return m
+}
+
+// LoadedRouterMode — в файле настроек сохранён выход router: он был там при
+// загрузке (или вернулся откатом), и с тех пор конфиг на диск не записывали.
+func (s *Service) LoadedRouterMode() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadedRouterMode
 }
 
 func (s *Service) GetConfig() Config {
@@ -544,9 +518,9 @@ func (s *Service) UpdateConfig(cfg Config) error {
 		s.config.DomainStrategy = strings.TrimSpace(cfg.DomainStrategy)
 	}
 	if cfg.OutboundMode != "" {
-		s.config.OutboundMode = strings.TrimSpace(cfg.OutboundMode)
+		s.config.OutboundMode = NormalizeOutboundMode(cfg.OutboundMode)
 		switch s.config.OutboundMode {
-		case "direct", "router":
+		case "direct":
 			s.config.OutboundInterface = ""
 			s.config.OutboundSocksPort = 0
 		case "socks":
@@ -607,7 +581,6 @@ func (s *Service) UpdateConfig(cfg Config) error {
 		return err
 	}
 	s.configRev++
-	s.fircRoutingOverride = s.config.OutboundMode == "router"
 
 	var err error
 	if s.config.Enabled {
@@ -1044,7 +1017,7 @@ func (s *Service) FactoryReset(ctx context.Context) error {
 	s.realityNetCache = nil
 	s.realityNetCachedAt = time.Time{}
 	s.lastRuntimeErr = ""
-	s.fircRoutingOverride = false
+	s.loadedRouterMode = false
 	s.recoveryRequired = false
 	s.recoveryReason = ""
 	s.recoveryFingerprint = ""

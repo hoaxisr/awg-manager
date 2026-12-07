@@ -106,15 +106,6 @@ func (pe *PreflightEngine) Run(ctx context.Context, req WizardPlanRequest) Prefl
 		xr := req.forXray()
 		tr := req.forTelegram()
 		pe.checkXray(ctx, xr, &checks)
-		if (req.UpstreamDevice == "firc:router" || req.UpstreamDevice == "router") && strings.TrimSpace(req.TgUpstreamDevice) == "" {
-			checks = append(checks, PreflightCheck{
-				ID:          "tg_upstream_required",
-				Title:       "Маршрут выхода трафика Telegram",
-				Status:      CheckStatusBlocked,
-				Message:     "Для VLESS выбраны правила маршрутизации (AWGM Route), но маршрут выхода для Telegram не выбран",
-				Remediation: "Явно выберите маршрут выхода трафика для прокси Telegram (прямой выход WAN или конкретный туннель).",
-			})
-		}
 		pe.checkTelegram(ctx, tr, &checks)
 		pe.checkCombinedPortCollisions(xr, tr, &checks)
 	default:
@@ -472,12 +463,12 @@ func (pe *PreflightEngine) checkTelegram(ctx context.Context, req WizardPlanRequ
 				Message:     egress.LegacyEgressLabel(),
 				Remediation: "Выберите прямой выход (WAN) или активный туннель.",
 			})
-		} else if req.UpstreamDevice == "firc:router" || req.UpstreamDevice == "router" {
+		} else if egress.IsFircRouterEgress(req.UpstreamDevice) {
 			*checks = append(*checks, PreflightCheck{
 				ID:          "upstream_device",
 				Title:       "Маршрут выхода трафика Telegram",
 				Status:      CheckStatusBlocked,
-				Message:     "Режим маршрутизации AWGM Route поддерживается только для VLESS (XHTTP); для Telegram выберите прямой выход (WAN) или конкретный туннель",
+				Message:     egress.FircRouterRetired,
 				Remediation: "Укажите маршрут выхода для Telegram (direct или имя туннельного интерфейса).",
 			})
 		} else if pe.egressAdp != nil {
@@ -627,7 +618,7 @@ func (pe *PreflightEngine) checkXray(ctx context.Context, req WizardPlanRequest,
 		}
 	}
 
-	// Outbound routing check (A1/A2: FIRC / tunnel / direct; never silently fall back or require Mihomo :1099)
+	// Outbound routing check (tunnel / direct; never silently fall back or require Mihomo :1099)
 	selectedEgress := strings.TrimSpace(req.UpstreamDevice)
 	if egress.IsLegacyEgress(selectedEgress) {
 		*checks = append(*checks, PreflightCheck{
@@ -635,7 +626,7 @@ func (pe *PreflightEngine) checkXray(ctx context.Context, req WizardPlanRequest,
 			Title:       "Маршрут выхода трафика",
 			Status:      CheckStatusBlocked,
 			Message:     egress.LegacyEgressLabel(),
-			Remediation: "Выберите прямой выход (WAN), конкретный туннель или правила маршрутизации (AWGM Route).",
+			Remediation: "Выберите прямой выход (WAN) или конкретный туннель.",
 		})
 	} else if pe.egressAdp != nil {
 		res, err := pe.egressAdp.Resolve(ctx, egress.ResolveRequest{
@@ -648,13 +639,11 @@ func (pe *PreflightEngine) checkXray(ctx context.Context, req WizardPlanRequest,
 				Title:       "Маршрут выхода трафика",
 				Status:      CheckStatusBlocked,
 				Message:     fmt.Sprintf("Выбранный маршрут выхода недоступен: %v", err),
-				Remediation: "Выберите доступный маршрут выхода (WAN, активный туннель или правила AWGM Route).",
+				Remediation: "Выберите доступный маршрут выхода (WAN или активный туннель).",
 			})
 		} else {
 			msg := "Прямой выход в интернет (WAN) готов"
-			if res.Mode == "router" {
-				msg = "Маршрутизация через правила AWGM Route активна и готова"
-			} else if res.Mode == "interface" {
+			if res.Mode == "interface" {
 				msg = fmt.Sprintf("Туннельный интерфейс %s активен и готов", res.Interface)
 			}
 			*checks = append(*checks, PreflightCheck{

@@ -105,7 +105,7 @@ type Config struct {
 	Mode               string           `json:"mode"`                         // Transport mode (packet-up or finiteproto)
 	UplinkMethod       string           `json:"uplink_method"`                // HTTP uplink method (GET / POST)
 	XmuxMaxConnections int              `json:"xmux_max_connections"`         // Default: 2
-	OutboundMode       string           `json:"outbound_mode,omitempty"`      // "direct", "socks", "interface", "router"
+	OutboundMode       string           `json:"outbound_mode,omitempty"`      // "direct", "socks", "interface"
 	OutboundInterface  string           `json:"outbound_interface,omitempty"` // network device name (e.g. "nwg1")
 	OutboundSocksPort  int              `json:"outbound_socks_port"`          // Forwarding port (e.g. 1099 for local SOCKS5 policy routing, 0 for direct)
 	AllowLAN           bool             `json:"allow_lan"`                    // Allow clients to reach RFC1918 LAN devices & router web UI

@@ -1045,13 +1045,13 @@ func TestXHTTPServer_ExternalVLESSClientBinaryInterop(t *testing.T) {
 	}
 }
 
-func TestXHTTPServer_VLESSMuxXUDPDNSAndQUICReject(t *testing.T) {
+func TestXHTTPServer_VLESSMuxXUDPEchoAndQUICReject(t *testing.T) {
 	udpConn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("ListenPacket: %v", err)
 	}
 	defer udpConn.Close()
-	dnsAddr := udpConn.LocalAddr().String()
+	udpPort := uint16(udpConn.LocalAddr().(*net.UDPAddr).Port)
 	go func() {
 		buf := make([]byte, 2048)
 		for {
@@ -1069,8 +1069,7 @@ func TestXHTTPServer_VLESSMuxXUDPDNSAndQUICReject(t *testing.T) {
 		PathPrefix: "/cdn-bridge",
 		Clients:    []string{clientUUID},
 		Egress: xhttpserver.EgressConfig{
-			Mode:                     "router",
-			DNSProxyAddr:             dnsAddr,
+			Mode:                     "direct",
 			AllowPrivateDestinations: true,
 		},
 	})
@@ -1086,7 +1085,7 @@ func TestXHTTPServer_VLESSMuxXUDPDNSAndQUICReject(t *testing.T) {
 	muxStream.WriteByte(0x00)
 	muxStream.WriteByte(xhttptest.VLESSCmdMux)
 	muxStream.Write(xhttptest.EncodeMuxFrame(1, xhttptest.MuxStatusNew, xhttptest.MuxOptionData, true, "8.8.8.8", 443, []byte("quic-initial")))
-	muxStream.Write(xhttptest.EncodeMuxFrame(2, xhttptest.MuxStatusNew, xhttptest.MuxOptionData, true, "8.8.8.8", 53, []byte("yt-query")))
+	muxStream.Write(xhttptest.EncodeMuxFrame(2, xhttptest.MuxStatusNew, xhttptest.MuxOptionData, true, "127.0.0.1", udpPort, []byte("yt-query")))
 
 	resp, err := http.Post("http://"+srv.Addr()+"/cdn-bridge/", "application/octet-stream", &muxStream)
 	if err != nil {

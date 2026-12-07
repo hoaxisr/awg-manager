@@ -150,7 +150,7 @@ type IngressXrayCandidate struct {
 	Mode              string // "packet-up"
 	UplinkMethod      string // "GET", "POST"
 	PreserveTransport bool
-	OutboundMode      string // "direct", "socks", "interface", "router"
+	OutboundMode      string // "direct", "socks", "interface"
 	OutboundInterface string
 	OutboundSocksPort int
 	ClientRemark      string
@@ -185,7 +185,6 @@ type IngressTopology struct {
 	XrayPublicPort     int    `json:"xray_public_port,omitempty"`
 	XrayPathPrefix     string `json:"xray_path_prefix"` // WebSocket prefix (e.g. "/cdn-bridge")
 	XrayOutboundMode   string `json:"xray_outbound_mode,omitempty"`
-	FircServerRouting  bool   `json:"firc_server_routing,omitempty"`
 
 	TgEnabled        bool   `json:"tg_enabled"`
 	TgScenario       string `json:"tg_scenario,omitempty"`

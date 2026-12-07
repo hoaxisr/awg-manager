@@ -9,11 +9,7 @@
 		onSingboxGroup?: () => void;
 		onSingboxSubscription?: () => void;
 		onAwg3?: () => void;
-		onFircTunnel?: () => void;
-		onFircSubscription?: () => void;
 		showSingbox?: boolean;
-		showFirc?: boolean;
-		fircFirst?: boolean;
 		triggerIcon: Snippet;
 		triggerLabel?: string;
 	}
@@ -24,11 +20,7 @@
 		onSingboxGroup,
 		onSingboxSubscription,
 		onAwg3,
-		onFircTunnel,
-		onFircSubscription,
 		showSingbox = true,
-		showFirc = false,
-		fircFirst = false,
 		triggerIcon,
 		triggerLabel,
 	}: Props = $props();
@@ -36,40 +28,7 @@
 	const hasSingboxItems = $derived(
 		showSingbox && Boolean(onSingboxSingle || onSingboxGroup || onSingboxSubscription || onAwg3),
 	);
-	const hasFircItems = $derived(showFirc && Boolean(onFircTunnel || onFircSubscription));
 </script>
-
-{#snippet fircItems(close: () => void)}
-	<div class="tunnel-create-menu-sep" role="separator"></div>
-	{#if onFircTunnel}
-		<button
-			type="button"
-			class="tunnel-create-menu-item"
-			role="menuitem"
-			onclick={() => {
-				close();
-				onFircTunnel();
-			}}
-		>
-			<span class="tunnel-create-menu-item-title">{m.tunnels_create_firc_title()}</span>
-			<span class="tunnel-create-menu-item-desc">{m.tunnels_create_firc_desc()}</span>
-		</button>
-	{/if}
-	{#if onFircSubscription}
-		<button
-			type="button"
-			class="tunnel-create-menu-item"
-			role="menuitem"
-			onclick={() => {
-				close();
-				onFircSubscription();
-			}}
-		>
-			<span class="tunnel-create-menu-item-title">{m.tunnels_create_firc_sub_title()}</span>
-			<span class="tunnel-create-menu-item-desc">{m.tunnels_create_firc_sub_desc()}</span>
-		</button>
-	{/if}
-{/snippet}
 
 {#snippet singboxItems(close: () => void)}
 	<div class="tunnel-create-menu-sep" role="separator"></div>
@@ -154,20 +113,8 @@
 			<span class="tunnel-create-menu-item-desc">{m.tunnels_create_awg_desc()}</span>
 		</button>
 
-		{#if fircFirst}
-			{#if hasFircItems}
-				{@render fircItems(close)}
-			{/if}
-			{#if hasSingboxItems}
-				{@render singboxItems(close)}
-			{/if}
-		{:else}
-			{#if hasSingboxItems}
-				{@render singboxItems(close)}
-			{/if}
-			{#if hasFircItems}
-				{@render fircItems(close)}
-			{/if}
+		{#if hasSingboxItems}
+			{@render singboxItems(close)}
 		{/if}
 	{/snippet}
 </DropdownMenu>

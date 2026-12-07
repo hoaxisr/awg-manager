@@ -2,7 +2,6 @@ package egress
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -17,10 +16,9 @@ import (
 type EgressKind string
 
 const (
-	EgressKindDirect         EgressKind = "direct"
-	EgressKindInterface      EgressKind = "interface"
-	EgressKindSocks          EgressKind = "socks"
-	EgressKindRouterOutbound EgressKind = "router_outbound"
+	EgressKindDirect    EgressKind = "direct"
+	EgressKindInterface EgressKind = "interface"
+	EgressKindSocks     EgressKind = "socks"
 )
 
 const (
@@ -92,16 +90,15 @@ type Resolver interface {
 }
 
 type Adapter struct {
-	catalog           TunnelCatalog
-	generation        atomic.Uint64
-	socksCacheMu      sync.Mutex
-	socksCachedAt     time.Time
-	socksAvailable    bool
-	dialTimeout       func(network, address string, timeout time.Duration) (net.Conn, error)
-	ifaceLinkUp       func(iface string) (up bool, checked bool)
-	fircMu            sync.RWMutex
-	fircStateProvider func(ctx context.Context) (available bool, degradedMsg string)
-	fircTunnels       func(ctx context.Context) []routing.TunnelEntry
+	catalog        TunnelCatalog
+	generation     atomic.Uint64
+	socksCacheMu   sync.Mutex
+	socksCachedAt  time.Time
+	socksAvailable bool
+	dialTimeout    func(network, address string, timeout time.Duration) (net.Conn, error)
+	ifaceLinkUp    func(iface string) (up bool, checked bool)
+	fircMu         sync.RWMutex
+	fircTunnels    func(ctx context.Context) []routing.TunnelEntry
 }
 
 func NewAdapter(catalog TunnelCatalog) *Adapter {
@@ -111,13 +108,6 @@ func NewAdapter(catalog TunnelCatalog) *Adapter {
 	}
 	a.generation.Store(1)
 	return a
-}
-
-// SetFircStateProvider configures how the adapter checks FIRC availability.
-func (a *Adapter) SetFircStateProvider(fn func(ctx context.Context) (available bool, degradedMsg string)) {
-	a.fircMu.Lock()
-	defer a.fircMu.Unlock()
-	a.fircStateProvider = fn
 }
 
 // SetFircTunnels configures an optional provider of FIRC egress tunnels.
@@ -178,14 +168,15 @@ func (a *Adapter) checkKernelLinkUp(ifaceName string) (up bool, checked bool) {
 	return (ifi.Flags & net.FlagUp) != 0, true
 }
 
-func (a *Adapter) checkFircAvailable(ctx context.Context) (bool, string) {
-	a.fircMu.RLock()
-	fn := a.fircStateProvider
-	a.fircMu.RUnlock()
-	if fn == nil {
-		return false, "Провайдер состояния AWGM Route не подключён"
-	}
-	return fn(ctx)
+// FircRouterRetired — почему выход «по правилам роутера» недоступен: пакет
+// firc не маршрутизирует трафик серверов панели (выход серверов через правила
+// AWGM Route снят вместе с прежним рантаймом). Выбрать его нельзя; сохранённый
+// у VLESS режим router панель читает как direct.
+const FircRouterRetired = "Выход по правилам AWGM Route больше не поддерживается"
+
+// IsFircRouterEgress — снятый выход «по правилам роутера» (id мастера или режим VLESS).
+func IsFircRouterEgress(idOrMode string) bool {
+	return idOrMode == "firc:router" || idOrMode == "router"
 }
 
 // IsLegacyEgress returns true if the given egress ID or mode refers to the deprecated Mihomo SOCKS (:1099) path.
@@ -235,7 +226,7 @@ func (a *Adapter) BumpGeneration() uint64 {
 	return a.generation.Add(1)
 }
 
-// ListOptions aggregates all system, FIRC policy, and tunnel egress possibilities.
+// ListOptions aggregates all system and tunnel egress possibilities.
 func (a *Adapter) ListOptions(ctx context.Context) []EgressOption {
 	return a.ListOptionsForServer(ctx, "")
 }
@@ -294,42 +285,8 @@ func (a *Adapter) ListOptionsForServerWithCurrent(ctx context.Context, serverKin
 		Generation:        gen,
 	})
 
-	// 2. FIRC Routing Rules (supported for VLESS XHTTP server, not for standalone tgwebproxy)
-	if serverKind != "tgwebproxy" {
-		fircOk, fircDegraded := a.checkFircAvailable(ctx)
-		if !fircOk && fircDegraded == "" {
-			fircDegraded = "Маршрутизация AWGM Route недоступна"
-		}
-		state := EgressStateAvailable
-		if !fircOk {
-			state = EgressStateUnavailable
-		}
-		isCurrent := currentSet["firc:router"] || currentSet["router"]
-		if !fircOk && isCurrent {
-			fircDegraded = fmt.Sprintf("Текущий выход недоступен — выберите другой или восстановите маршрутизацию (%s)", fircDegraded)
-		}
-		options = append(options, EgressOption{
-			ID:                "firc:router",
-			Name:              "По правилам роутера",
-			Iface:             "router",
-			Kind:              EgressKindRouterOutbound,
-			Owner:             "firc",
-			SupportedServices: []string{"xray"},
-			State:             state,
-			UnavailableReason: fircDegraded,
-			Current:           isCurrent,
-			Available:         fircOk,
-			DegradedMsg:       fircDegraded,
-			SupportsTCP:       true,
-			SupportsUDP:       true,
-			Generation:        gen,
-		})
-	}
-
 	seenIDs := map[string]bool{
-		"direct":      true,
-		"firc:router": true,
-		"router":      true,
+		"direct": true,
 	}
 	seenIfaces := make(map[string]bool)
 
@@ -463,19 +420,13 @@ func (a *Adapter) ListOptionsForServerWithCurrent(ctx context.Context, serverKin
 		})
 	}
 
-	// Sort deterministically: direct first, router_outbound second, then by Name, tie-breaking by ID
+	// Sort deterministically: direct first, then by Name, tie-breaking by ID
 	sort.SliceStable(options, func(i, j int) bool {
 		if options[i].Kind != options[j].Kind {
 			if options[i].Kind == EgressKindDirect {
 				return true
 			}
 			if options[j].Kind == EgressKindDirect {
-				return false
-			}
-			if options[i].Kind == EgressKindRouterOutbound {
-				return true
-			}
-			if options[j].Kind == EgressKindRouterOutbound {
 				return false
 			}
 		}
@@ -518,40 +469,29 @@ func (a *Adapter) EgressSummary(ctx context.Context) string {
 // ResolveRequest represents a typed egress resolution request.
 type ResolveRequest struct {
 	ServerKind string `json:"server_kind"` // "xray", "tgwebproxy", or "both"
-	EgressID   string `json:"egress_id"`   // "direct", "firc:router", "nwg1", etc.
+	EgressID   string `json:"egress_id"`   // "direct", "nwg1", etc.
 }
 
 // ResolvedEgress holds normalized outbound mode and target parameters.
 type ResolvedEgress struct {
-	Mode      string `json:"mode"`       // "direct", "router", "interface"
+	Mode      string `json:"mode"`       // "direct", "socks", "interface"
 	Interface string `json:"interface"`  // e.g. "nwg1"
 	SocksPort int    `json:"socks_port"` // legacy compatibility only
 }
 
 // Resolve resolves an egress request for a target server kind into concrete outbound parameters.
 func (a *Adapter) Resolve(ctx context.Context, req ResolveRequest) (ResolvedEgress, error) {
-	serverKind := req.ServerKind
 	egressID := req.EgressID
 	if egressID == "" || egressID == "direct" {
 		return ResolvedEgress{Mode: "direct"}, nil
 	}
 
-	if egressID == "firc:router" || egressID == "router" {
-		if serverKind == "tgwebproxy" {
-			return ResolvedEgress{}, errors.New("Telegram Proxy does not support AWGM Route policy routing; choose direct or a tunnel interface")
-		}
-		fircOk, fircDegraded := a.checkFircAvailable(ctx)
-		if !fircOk {
-			if fircDegraded == "" {
-				fircDegraded = "AWGM Route routing is not available"
-			}
-			return ResolvedEgress{}, fmt.Errorf("egress firc:router is unavailable: %s", fircDegraded)
-		}
-		return ResolvedEgress{Mode: "router"}, nil
+	if IsFircRouterEgress(egressID) {
+		return ResolvedEgress{}, fmt.Errorf("egress firc:router is unavailable: %s", FircRouterRetired)
 	}
 
 	if IsLegacyEgress(egressID) {
-		return ResolvedEgress{}, fmt.Errorf("%s (%s): выберите прямой выход (WAN), конкретный туннель или правила маршрутизации (AWGM Route)", LegacyEgressLabel(), egressID)
+		return ResolvedEgress{}, fmt.Errorf("%s (%s): выберите прямой выход (WAN) или конкретный туннель", LegacyEgressLabel(), egressID)
 	}
 
 	if tunnels := a.tunnelEntries(ctx); len(tunnels) != 0 {

@@ -426,22 +426,29 @@
 				</div>
 			</div>
 
-			<div class="setting-row setting-row-toggle">
-				<div class="setting-copy">
-					<span class="setting-title">{m.servers_card_ingress_title()}</span>
-					<span class="setting-description">
-						{m.servers_card_ingress_desc()}
-					</span>
+			{#if activeEngine === 'firc'}
+				<!-- Пакет firc маршрутизирует клиентов сервера по своему «app.link», не панель. -->
+				<div class="setting-row">
+					<span class="setting-description">{m.servers_card_ingress_firc_hint()}</span>
 				</div>
-				<div class="setting-control setting-control-toggle">
-					<Toggle
-						checked={ingressEnabled}
-						onchange={handleToggleIngress}
-						disabled={togglingIngress}
-						spinner="before"
-					/>
+			{:else}
+				<div class="setting-row setting-row-toggle">
+					<div class="setting-copy">
+						<span class="setting-title">{m.servers_card_ingress_title()}</span>
+						<span class="setting-description">
+							{m.servers_card_ingress_desc()}
+						</span>
+					</div>
+					<div class="setting-control setting-control-toggle">
+						<Toggle
+							checked={ingressEnabled}
+							onchange={handleToggleIngress}
+							disabled={togglingIngress}
+							spinner="before"
+						/>
+					</div>
 				</div>
-			</div>
+			{/if}
 
 			<ServerAccessPolicyDropdown
 				policy={server.policy ?? 'none'}

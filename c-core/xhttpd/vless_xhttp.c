@@ -1664,7 +1664,7 @@ int handle_vless_http_request(int client_fd, conn_reader_t *cr, const http_req_t
             vless_req_t vreq0;
             if (parse_vless_header(req->body, req->body_len, cfg, &vreq0) == 0 &&
                 vreq0.command != VLESS_CMD_MUX &&
-                !check_destination_acl_ex(vreq0.host, cfg->allow_private, cfg->egress_mode == EGRESS_MODE_ROUTER)) {
+                !check_destination_acl(vreq0.host, cfg->allow_private)) {
                 if (existing) {
                     pthread_mutex_lock(&g_vless_table_mu);
                     pthread_mutex_lock(&existing->mu);
@@ -1942,7 +1942,7 @@ int handle_vless_http_request(int client_fd, conn_reader_t *cr, const http_req_t
         vless_req_t vreq_su;
         if (parse_vless_header(req->body, req->body_len, cfg, &vreq_su) == 0 &&
             vreq_su.command != VLESS_CMD_MUX &&
-            !check_destination_acl_ex(vreq_su.host, cfg->allow_private, cfg->egress_mode == EGRESS_MODE_ROUTER)) {
+            !check_destination_acl(vreq_su.host, cfg->allow_private)) {
             vless_session_t *existing = lookup_existing_vless_session(sid);
             if (existing) {
                 pthread_mutex_lock(&g_vless_table_mu);
@@ -2040,7 +2040,7 @@ int handle_vless_http_request(int client_fd, conn_reader_t *cr, const http_req_t
             return send_http_error(client_fd, 400, "Bad Request", "invalid vless header", req->keep_alive);
         }
         if (vreq_one.command != VLESS_CMD_MUX &&
-            !check_destination_acl_ex(vreq_one.host, cfg->allow_private, cfg->egress_mode == EGRESS_MODE_ROUTER)) {
+            !check_destination_acl(vreq_one.host, cfg->allow_private)) {
             return send_http_error(client_fd, 403, "Forbidden", "destination forbidden", req->keep_alive);
         }
         /* The slot is taken before the 200 goes out: no slot means no stream (revocation

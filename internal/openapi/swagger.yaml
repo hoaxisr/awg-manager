@@ -1726,6 +1726,66 @@ definitions:
         example: true
         type: boolean
     type: object
+  api.FircMigrationStatus:
+    properties:
+      attempts:
+        type: integer
+      copiesDir:
+        description: куда ляжет копия до copy
+        type: string
+      copyDeleted:
+        type: boolean
+      copyPath:
+        type: string
+      dismissed:
+        type: boolean
+      error:
+        type: string
+      nextAttempt:
+        type: string
+      phase:
+        type: string
+      report:
+        allOf:
+        - $ref: '#/definitions/fircmigrate.Report'
+        description: Report — до copy план по живой конфигурации, дальше — из журнала.
+      running:
+        type: boolean
+      stamp:
+        type: string
+      version:
+        type: string
+    type: object
+  api.FircStatus:
+    properties:
+      conflict:
+        type: boolean
+      migration:
+        $ref: '#/definitions/api.FircMigrationStatus'
+      minVersion:
+        type: string
+      op:
+        $ref: '#/definitions/fircpkg.OpStatus'
+      reason:
+        type: string
+      running:
+        type: boolean
+      selected:
+        type: boolean
+      state:
+        type: string
+      version:
+        type: string
+      webUi:
+        $ref: '#/definitions/api.FircWebUIStatus'
+    type: object
+  api.FircWebUIStatus:
+    properties:
+      enabled:
+        type: boolean
+      port:
+        type: integer
+    type: object
   api.ForeignIfaceCandidate:
     properties:
       kind:
@@ -2015,6 +2075,69 @@ definitions:
         - $ref: '#/definitions/api.ObfuscatorImportRequest'
         description: Obfuscator — параметры релея руками (ClusterM). Несовместимо
           с [instance] в Content.
+    type: object
+  api.KeenDNSCloudCandidate:
+    properties:
+      iface:
+        example: opkgtun10
+        type: string
+      label:
+        example: WARP HEL
+        type: string
+      up:
+        example: true
+        type: boolean
+    type: object
+  api.KeenDNSCloudData:
+    properties:
+      candidates:
+        items:
+          $ref: '#/definitions/api.KeenDNSCloudCandidate'
+        type: array
+      enabled:
+        example: true
+        type: boolean
+      interface:
+        example: opkgtun10
+        type: string
+      status:
+        $ref: '#/definitions/api.KeenDNSCloudStatus'
+    type: object
+  api.KeenDNSCloudRequest:
+    properties:
+      enabled:
+        example: true
+        type: boolean
+      interface:
+        example: opkgtun10
+        type: string
+    type: object
+  api.KeenDNSCloudResponse:
+    properties:
+      data:
+        $ref: '#/definitions/api.KeenDNSCloudData'
+      success:
+        example: true
+        type: boolean
+    type: object
+  api.KeenDNSCloudStatus:
+    properties:
+      active:
+        description: Active — облако сейчас идёт через туннель; false при включённом
+          модуле — резерв на основной канал.
+        example: true
+        type: boolean
+      addresses:
+        example: 17
+        type: integer
+      enabled:
+        example: true
+        type: boolean
+      error:
+        type: string
+      updatedAt:
+        example: 1796143558
+        type: integer
     type: object
   api.LANSegmentEntryDTO:
     properties:
@@ -2836,161 +2959,6 @@ definitions:
       success:
         example: true
         type: boolean
-    type: object
-  api.PageScanEnvelope:
-    properties:
-      data:
-        $ref: '#/definitions/api.PageScanResultDTO'
-      success:
-        example: true
-        type: boolean
-    type: object
-  api.PageScanInterfaceOptionDTO:
-    properties:
-      label:
-        example: VPN DE (opkgtun11)
-        type: string
-      name:
-        example: opkgtun11
-        type: string
-    type: object
-  api.PageScanOptionsDTO:
-    properties:
-      defaultProxy:
-        example: http://127.0.0.1:1099
-        type: string
-      defaultProxyLabel:
-        example: AWGM Route inbound (127.0.0.1:1099)
-        type: string
-      interfaces:
-        items:
-          $ref: '#/definitions/api.PageScanInterfaceOptionDTO'
-        type: array
-      proxies:
-        items:
-          $ref: '#/definitions/api.PageScanProxyOptionDTO'
-        type: array
-    type: object
-  api.PageScanOptionsEnvelope:
-    properties:
-      data:
-        $ref: '#/definitions/api.PageScanOptionsDTO'
-      success:
-        example: true
-        type: boolean
-    type: object
-  api.PageScanProxyOptionDTO:
-    properties:
-      label:
-        example: AWGM Route inbound (127.0.0.1:1099)
-        type: string
-      url:
-        example: http://127.0.0.1:1099
-        type: string
-    type: object
-  api.PageScanRequestDTO:
-    properties:
-      fetchMode:
-        example: auto
-        type: string
-      interface:
-        example: opkgtun11
-        type: string
-      proxyUrl:
-        example: socks5://127.0.0.1:1080
-        type: string
-      url:
-        example: https://www.themoviedb.org
-        type: string
-    type: object
-  api.PageScanResourceDTO:
-    properties:
-      fakeIp:
-        example: 198.18.0.12
-        type: string
-      groupId:
-        example: media
-        type: string
-      groupName:
-        example: Media
-        type: string
-      host:
-        example: www.themoviedb.org
-        type: string
-      inspect:
-        $ref: '#/definitions/api.IPInspectDTO'
-      ip:
-        example: 143.204.238.90
-        type: string
-      outbound:
-        example: tunvless0
-        type: string
-      outboundLabel:
-        example: Netherlands
-        type: string
-      resolveError:
-        type: string
-      routeUnknown:
-        type: boolean
-      routed:
-        example: true
-        type: boolean
-      sources:
-        example:
-        - document
-        - script
-        items:
-          type: string
-        type: array
-    type: object
-  api.PageScanResultDTO:
-    properties:
-      bodyBytes:
-        example: 65536
-        type: integer
-      bodyTruncated:
-        example: false
-        type: boolean
-      contentType:
-        example: text/html; charset=utf-8
-        type: string
-      defaultProxy:
-        example: http://127.0.0.1:1099
-        type: string
-      durationMs:
-        example: 420
-        type: integer
-      fetchTarget:
-        example: http://127.0.0.1:1099
-        type: string
-      fetchTargetLabel:
-        example: AWGM Route inbound (127.0.0.1:1099)
-        type: string
-      fetchVia:
-        example: direct
-        type: string
-      finalUrl:
-        example: https://www.themoviedb.org/
-        type: string
-      hostsTruncated:
-        example: false
-        type: boolean
-      proxyAvailable:
-        example: true
-        type: boolean
-      requestedUrl:
-        example: https://www.themoviedb.org
-        type: string
-      resources:
-        items:
-          $ref: '#/definitions/api.PageScanResourceDTO'
-        type: array
-      statusCode:
-        example: 200
-        type: integer
-      totalHosts:
-        example: 8
-        type: integer
     type: object
   api.PeerConfData:
     properties:
@@ -7816,79 +7784,6 @@ definitions:
       urlTest:
         $ref: '#/definitions/api.SubscriptionURLTestDTO'
     type: object
-  api.UplinkDeleteRequest:
-    properties:
-      id:
-        type: string
-      revision:
-        type: integer
-    type: object
-  api.UplinkEntriesResponse:
-    properties:
-      data:
-        items:
-          $ref: '#/definitions/uplink.Entry'
-        type: array
-      success:
-        example: true
-        type: boolean
-    type: object
-  api.UplinkPolicyResponse:
-    properties:
-      data:
-        $ref: '#/definitions/uplink.Policy'
-      success:
-        example: true
-        type: boolean
-    type: object
-  api.UplinkSnapshotDTO:
-    properties:
-      automaticFailback:
-        type: boolean
-      capabilities:
-        additionalProperties:
-          $ref: '#/definitions/uplink.Capabilities'
-        type: object
-      entries:
-        items:
-          $ref: '#/definitions/uplink.Entry'
-        type: array
-      providers:
-        items:
-          $ref: '#/definitions/uplink.Provider'
-        type: array
-      targetError:
-        type: string
-      targets:
-        items:
-          $ref: '#/definitions/uplink.TargetInfo'
-        type: array
-    type: object
-  api.UplinkSnapshotResponse:
-    properties:
-      data:
-        $ref: '#/definitions/api.UplinkSnapshotDTO'
-      success:
-        example: true
-        type: boolean
-    type: object
-  api.UplinkSwitchRequest:
-    properties:
-      id:
-        type: string
-      provider:
-        type: string
-      revision:
-        type: integer
-    type: object
-  api.UplinkWANDNSResponse:
-    properties:
-      data:
-        $ref: '#/definitions/uplink.WANDNSConfig'
-      success:
-        example: true
-        type: boolean
-    type: object
   api.UserConfigApplyResponse:
     properties:
       ok:
@@ -8187,9 +8082,21 @@ definitions:
           объекты будет не из чего (снос при этом выполнен).
         type: boolean
     type: object
-  api.fircUninstallRequest:
+  api.fircPkgControlRequest:
     properties:
-      purgeConfigs:
+      action:
+        description: start | stop | restart | keep-firc | keep-singbox
+        type: string
+    type: object
+  api.fircPkgMigrationRequest:
+    properties:
+      action:
+        description: retry | dismiss | delete-copy
+        type: string
+    type: object
+  api.fircPkgWebUIRequest:
+    properties:
+      enabled:
         type: boolean
     type: object
   api.serverEnabledRequest:
@@ -8420,6 +8327,83 @@ definitions:
         type: string
       size:
         type: integer
+    type: object
+  fircmigrate.Dropped:
+    properties:
+      name:
+        type: string
+      why:
+        type: string
+    type: object
+  fircmigrate.Report:
+    properties:
+      droppedGroups:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      droppedLists:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      droppedSources:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      droppedTunnels:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      droppedUplinks:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      groupsUsingDroppedTunnels:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      linkAdded:
+        items:
+          type: string
+        type: array
+      listsConverted:
+        type: integer
+      lostFilterExclude:
+        items:
+          type: string
+        type: array
+      lostFilters:
+        items:
+          type: string
+        type: array
+      lostGlobal:
+        type: boolean
+      lostGroupChecks:
+        items:
+          type: string
+        type: array
+      lostProxyGroups:
+        items:
+          type: string
+        type: array
+      lostRouterTraffic:
+        type: boolean
+      serversNotFound:
+        items:
+          type: string
+        type: array
+      vlessServerToDirect:
+        type: boolean
+    type: object
+  fircpkg.OpStatus:
+    properties:
+      busy:
+        type: boolean
+      busyAction:
+        type: string
+      error:
+        type: string
+      progress:
+        type: number
     type: object
   install.Status:
     properties:
@@ -8917,149 +8901,6 @@ definitions:
       statsEnabled:
         type: boolean
     type: object
-  uplink.Capabilities:
-    properties:
-      automaticFailback:
-        type: boolean
-      controlledFailback:
-        type: boolean
-      independentEngine:
-        type: boolean
-      independentProbe:
-        type: boolean
-      limitation:
-        type: string
-      providerDNS:
-        type: boolean
-      restartScope:
-        type: string
-    type: object
-  uplink.Entry:
-    properties:
-      capabilities:
-        $ref: '#/definitions/uplink.Capabilities'
-      policy:
-        $ref: '#/definitions/uplink.Policy'
-      state:
-        $ref: '#/definitions/uplink.State'
-    type: object
-  uplink.Policy:
-    properties:
-      enabled:
-        type: boolean
-      failback:
-        type: string
-      failureThreshold:
-        type: integer
-      holdDownSeconds:
-        type: integer
-      id:
-        type: string
-      intervalSeconds:
-        type: integer
-      mode:
-        type: string
-      providers:
-        description: stable NDMS IDs, in priority order
-        items:
-          type: string
-        type: array
-      recoveryIntervalSeconds:
-        type: integer
-      recoveryThreshold:
-        type: integer
-      revision:
-        type: integer
-      target:
-        $ref: '#/definitions/uplink.Target'
-      timeoutSeconds:
-        type: integer
-    type: object
-  uplink.Provider:
-    properties:
-      device:
-        type: string
-      id:
-        type: string
-      label:
-        type: string
-      up:
-        type: boolean
-    type: object
-  uplink.State:
-    properties:
-      candidate:
-        type: string
-      device:
-        type: string
-      failures:
-        type: integer
-      generation:
-        type: integer
-      lastError:
-        type: string
-      lastSuccess:
-        type: string
-      lastSwitch:
-        type: string
-      nextCheck:
-        type: string
-      nextRecoveryCheck:
-        type: string
-      operationId:
-        type: string
-      phase:
-        type: string
-      policyRevision:
-        type: integer
-      provider:
-        type: string
-      recoverySuccesses:
-        type: integer
-    type: object
-  uplink.Target:
-    properties:
-      engine:
-        type: string
-      kind:
-        type: string
-      ref:
-        type: string
-    type: object
-  uplink.TargetInfo:
-    properties:
-      label:
-        type: string
-      setupRequired:
-        type: boolean
-      target:
-        $ref: '#/definitions/uplink.Target'
-      unavailableReason:
-        type: string
-    type: object
-  uplink.WANDNSConfig:
-    properties:
-      overrides:
-        additionalProperties:
-          items:
-            type: string
-          type: array
-        type: object
-      revision:
-        type: integer
-    type: object
-  uplink.WANDNSUpdate:
-    properties:
-      provider:
-        type: string
-      revision:
-        type: integer
-      servers:
-        description: empty restores automatic selection
-        items:
-          type: string
-        type: array
-    type: object
   vlessserver.Client:
     properties:
       created_at:
@@ -9124,7 +8965,7 @@ definitions:
         description: network device name (e.g. "nwg1")
         type: string
       outbound_mode:
-        description: '"direct", "socks", "interface", "router"'
+        description: '"direct", "socks", "interface"'
         type: string
       outbound_socks_port:
         description: Forwarding port (e.g. 1099 for local SOCKS5 policy routing, 0
@@ -10861,68 +10702,6 @@ paths:
       summary: Inspect IP address
       tags:
       - diagnostics
-  /diagnostics/page-scan:
-    post:
-      consumes:
-      - application/json
-      description: Fetches target HTML page on demand (SSRF-safe), extracts referenced
-        hostnames, checks FIRC routing, and inspects DNS/PTR/ASN metadata.
-      parameters:
-      - description: Target URL and optional fetch mode (auto, direct, proxy, interface)
-          with interface/proxyUrl
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/api.PageScanRequestDTO'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.PageScanEnvelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "405":
-          description: Method Not Allowed
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "502":
-          description: Bad Gateway
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "503":
-          description: Service Unavailable
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Scan page resources
-      tags:
-      - diagnostics
-  /diagnostics/page-scan/options:
-    get:
-      description: Discovers active router tunnel interfaces and reachable local proxies
-        available for on-demand page scanning.
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.PageScanOptionsEnvelope'
-        "405":
-          description: Method Not Allowed
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: List page scan egress options
-      tags:
-      - diagnostics
   /diagnostics/result:
     get:
       produces:
@@ -11450,65 +11229,31 @@ paths:
       summary: Adopt external tunnel
       tags:
       - tunnels
-  /firc/install:
+  /firc/control:
     post:
-      description: Accepts an asynchronous operation. Poll install-status for completion.
-      produces:
+      consumes:
       - application/json
-      responses:
-        "202":
-          description: Accepted
-          schema:
-            $ref: '#/definitions/api.APIEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "503":
-          description: Service Unavailable
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Install the verified FIRC runtime package
-      tags:
-      - firc
-  /firc/install-status:
-    get:
+      description: 'Actions: start, stop, restart, keep-firc (stop sing-box), keep-singbox
+        (stop AWGM Route).'
+      parameters:
+      - description: Action
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/api.fircPkgControlRequest'
       produces:
       - application/json
       responses:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/api.APIEnvelope'
-        "503":
-          description: Service Unavailable
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Get FIRC runtime installation status
-      tags:
-      - firc
-  /firc/uninstall:
-    post:
-      consumes:
-      - application/json
-      description: Accepts an asynchronous operation. Configuration purge is not supported.
-      parameters:
-      - description: Removal options; purgeConfigs must be false
-        in: body
-        name: request
-        schema:
-          $ref: '#/definitions/api.fircUninstallRequest'
-      produces:
-      - application/json
-      responses:
-        "202":
-          description: Accepted
-          schema:
-            $ref: '#/definitions/api.APIEnvelope'
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.FircStatus'
+              type: object
         "400":
           description: Bad Request
           schema:
@@ -11517,19 +11262,18 @@ paths:
           description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
-        "503":
-          description: Service Unavailable
+        "500":
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: Remove the FIRC runtime while preserving configuration
+      summary: Start, stop or restart AWGM Route, or resolve the start-up conflict
       tags:
       - firc
-  /firc/upgrade:
+  /firc/install:
     post:
-      description: Downloads and verifies the target runtime IPK before restarting
-        an active FIRC daemon; a failed package install is fixed by repair.
+      description: Asynchronous; progress and result are in status.op.
       produces:
       - application/json
       responses:
@@ -11541,13 +11285,336 @@ paths:
           description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
-        "503":
-          description: Service Unavailable
+        "500":
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: Upgrade the installed FIRC runtime package
+      summary: Install the firc package from the panel repository
+      tags:
+      - firc
+  /firc/migration:
+    post:
+      consumes:
+      - application/json
+      description: 'Actions: retry (wake the migration task now), dismiss (close the
+        report), delete-copy (remove the pre-migration copy). The migration itself
+        starts only by the panel. dismiss and delete-copy are allowed only after the
+        migration is done.'
+      parameters:
+      - description: Action
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/api.fircPkgMigrationRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.FircStatus'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Retry the migration to the firc package, or close its report
+      tags:
+      - firc
+  /firc/status:
+    get:
+      description: Package state, versions, AWGM Route selection, daemon, web UI,
+        package operation progress and start-up conflict.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.FircStatus'
+              type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Get firc package status
+      tags:
+      - firc
+  /firc/uninstall:
+    post:
+      description: Asynchronous; refused while AWGM Route is enabled. Configuration
+        stays.
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/api.APIEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Remove the firc package
+      tags:
+      - firc
+  /firc/upgrade:
+    post:
+      description: Asynchronous; progress and result are in status.op.
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/api.APIEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Upgrade the firc package
+      tags:
+      - firc
+  /firc/v1/{path}:
+    delete:
+      description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
+        its unix socket: method, query, body, headers, status and streamed body unchanged,
+        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
+        only when the package state is ready.'
+      parameters:
+      - description: Daemon API path after /api/v1/
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: Daemon response, passed through
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "502":
+          description: Daemon socket unreachable
+      security:
+      - CookieAuth: []
+      summary: Transparent proxy to the firc daemon API
+      tags:
+      - firc
+    get:
+      description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
+        its unix socket: method, query, body, headers, status and streamed body unchanged,
+        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
+        only when the package state is ready.'
+      parameters:
+      - description: Daemon API path after /api/v1/
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: Daemon response, passed through
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "502":
+          description: Daemon socket unreachable
+      security:
+      - CookieAuth: []
+      summary: Transparent proxy to the firc daemon API
+      tags:
+      - firc
+    patch:
+      description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
+        its unix socket: method, query, body, headers, status and streamed body unchanged,
+        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
+        only when the package state is ready.'
+      parameters:
+      - description: Daemon API path after /api/v1/
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: Daemon response, passed through
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "502":
+          description: Daemon socket unreachable
+      security:
+      - CookieAuth: []
+      summary: Transparent proxy to the firc daemon API
+      tags:
+      - firc
+    post:
+      description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
+        its unix socket: method, query, body, headers, status and streamed body unchanged,
+        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
+        only when the package state is ready.'
+      parameters:
+      - description: Daemon API path after /api/v1/
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: Daemon response, passed through
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "502":
+          description: Daemon socket unreachable
+      security:
+      - CookieAuth: []
+      summary: Transparent proxy to the firc daemon API
+      tags:
+      - firc
+    put:
+      description: 'Passes /api/firc/v1/{path} to the daemon''s /api/v1/{path} on
+        its unix socket: method, query, body, headers, status and streamed body unchanged,
+        except the panel Cookie (not sent) and the daemon Set-Cookie (dropped). Open
+        only when the package state is ready.'
+      parameters:
+      - description: Daemon API path after /api/v1/
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: Daemon response, passed through
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "502":
+          description: Daemon socket unreachable
+      security:
+      - CookieAuth: []
+      summary: Transparent proxy to the firc daemon API
+      tags:
+      - firc
+  /firc/webui:
+    put:
+      consumes:
+      - application/json
+      description: Restarts a running daemon to apply the change.
+      parameters:
+      - description: Web UI switch
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/api.fircPkgWebUIRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.FircStatus'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Enable or disable the firc web UI
       tags:
       - firc
   /geo/expand:
@@ -11850,6 +11917,69 @@ paths:
       summary: Снять отметку стороннего интерфейса
       tags:
       - interfaces
+  /keendns-cloud:
+    get:
+      consumes:
+      - application/json
+      description: Облачный трафик роутера через выбранный интерфейс. GET — настройка,
+        состояние и интерфейсы для выбора; PUT — сохранить и применить.
+      parameters:
+      - description: Только для PUT
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/api.KeenDNSCloudRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.KeenDNSCloudResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: KeenDNS Cloud
+      tags:
+      - keendns
+    put:
+      consumes:
+      - application/json
+      description: Облачный трафик роутера через выбранный интерфейс. GET — настройка,
+        состояние и интерфейсы для выбора; PUT — сохранить и применить.
+      parameters:
+      - description: Только для PUT
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/api.KeenDNSCloudRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.KeenDNSCloudResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: KeenDNS Cloud
+      tags:
+      - keendns
   /logs:
     get:
       description: Returns log entries from the selected bucket. `bucket=app` (default)
@@ -22199,207 +22329,6 @@ paths:
       summary: Update tunnel
       tags:
       - tunnels
-  /uplink/dns:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.UplinkWANDNSResponse'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "422":
-          description: Unprocessable Entity
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Get Multi-WAN provider DNS overrides
-      tags:
-      - uplink
-    put:
-      consumes:
-      - application/json
-      parameters:
-      - description: WAN provider DNS override
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/uplink.WANDNSUpdate'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.UplinkWANDNSResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "422":
-          description: Unprocessable Entity
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Update Multi-WAN provider DNS override
-      tags:
-      - uplink
-  /uplink/policies:
-    delete:
-      consumes:
-      - application/json
-      parameters:
-      - description: Policy ID and revision
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/api.UplinkDeleteRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.APIEnvelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Delete a Multi-WAN uplink policy
-      tags:
-      - uplink
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.UplinkSnapshotResponse'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: List Multi-WAN uplink policies and targets
-      tags:
-      - uplink
-    put:
-      consumes:
-      - application/json
-      parameters:
-      - description: Multi-WAN policy
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/uplink.Policy'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.UplinkPolicyResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "422":
-          description: Unprocessable Entity
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Save a Multi-WAN uplink policy
-      tags:
-      - uplink
-  /uplink/switch:
-    post:
-      consumes:
-      - application/json
-      parameters:
-      - description: Target provider switch
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/api.UplinkSwitchRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.UplinkEntriesResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "422":
-          description: Unprocessable Entity
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Manually switch Multi-WAN policy provider
-      tags:
-      - uplink
   /wan/status:
     get:
       produces:

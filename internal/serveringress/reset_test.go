@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
@@ -57,46 +56,6 @@ func (r *resettableTg) FactoryReset(ctx context.Context) error {
 	return nil
 }
 
-type fakeFircResetRouting struct {
-	mu           sync.Mutex
-	enabled      map[string]bool
-	prepareCalls []bool
-	commitCount  int
-	finalizeCnt  int
-}
-
-func (f *fakeFircResetRouting) IsServerRoutingEnabled(serverID string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.enabled[serverID]
-}
-
-func (f *fakeFircResetRouting) PrepareServerRouting(ctx context.Context, txID string, serverID string, enabled bool) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.prepareCalls = append(f.prepareCalls, enabled)
-	f.enabled[serverID] = enabled
-	return txID, nil
-}
-
-func (f *fakeFircResetRouting) CommitServerRouting(ctx context.Context, txID string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.commitCount++
-	return nil
-}
-
-func (f *fakeFircResetRouting) RollbackServerRouting(ctx context.Context, txID string) error {
-	return nil
-}
-
-func (f *fakeFircResetRouting) FinalizeServerRouting(txID string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.finalizeCnt++
-	return nil
-}
-
 func TestCoordinator_ResetVless_KeepsActiveTelegramAndDispatcherRoutes(t *testing.T) {
 	dataDir := t.TempDir()
 	xray := &resettableXray{
@@ -105,7 +64,7 @@ func TestCoordinator_ResetVless_KeepsActiveTelegramAndDispatcherRoutes(t *testin
 				Enabled:      true,
 				PublicDomain: "vless.example.keenetic.pro,shared.example.keenetic.pro",
 				OriginHost:   "origin-v.example.keenetic.pro",
-				OutboundMode: "router",
+				OutboundMode: "direct",
 			},
 		},
 	}
@@ -141,10 +100,7 @@ func TestCoordinator_ResetVless_KeepsActiveTelegramAndDispatcherRoutes(t *testin
 			},
 		},
 	}
-	firc := &fakeFircResetRouting{enabled: map[string]bool{"vless_xhttp_server": true}}
-
 	coord := New(dataDir, xray, disp, tg)
-	coord.SetFircRouting(firc)
 
 	res, err := coord.ResetVless(context.Background(), ResetOptions{DeleteKeenDNS: false})
 	if err != nil {
@@ -158,9 +114,6 @@ func TestCoordinator_ResetVless_KeepsActiveTelegramAndDispatcherRoutes(t *testin
 	}
 	if tg.resetCalled || !tg.GetInternalConfig().Enabled {
 		t.Fatal("expected Telegram config and runtime to remain untouched")
-	}
-	if firc.IsServerRoutingEnabled("vless_xhttp_server") {
-		t.Fatal("expected vless_xhttp_server FIRC routing flag to be disabled")
 	}
 	if !disp.IsRunning() {
 		t.Fatal("expected Dispatcher to stay running while Telegram is active")
@@ -556,5 +509,15 @@ func TestCoordinator_Reset_KeenDNSOptionalAndSharedProtection(t *testing.T) {
 				t.Fatalf("порт %d: deleted=%v, res=%+v", port, deleted, res)
 			}
 		})
+	}
+}
+
+// Снятый выход router в топологию попадает как direct (как его читает сервис VLESS).
+func TestTopologyForXrayConfig_RouterIsDirect(t *testing.T) {
+	c := &Coordinator{}
+	for _, m := range []string{"router", "firc:router"} {
+		if got := c.topologyForXrayConfig(vlessserver.Config{Enabled: true, OutboundMode: m}).XrayOutboundMode; got != "direct" {
+			t.Errorf("XrayOutboundMode(%s) = %q, want direct", m, got)
+		}
 	}
 }

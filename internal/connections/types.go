@@ -20,6 +20,8 @@ type Connection struct {
 	ClientMAC  string    `json:"clientMac"`
 	ClientName string    `json:"clientName"`
 	Rules      []RuleHit `json:"rules,omitempty"`
+	// FircGroup — группа firc, по которой пошло соединение (по метке conntrack).
+	FircGroup string `json:"fircGroup,omitempty"`
 }
 
 // ConnectionStats holds aggregate counts over all connections (pre-filter).

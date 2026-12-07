@@ -1,0 +1,161 @@
+configVersion: 1
+tunnels:
+- id: "main"
+  device: "opkgtun0"
+  description: "Основной"
+  enable: true
+  routerPolicies: true
+  uplink: "auto"
+  sources:
+  - id: "0000000a"
+    kind: "link"
+    name: "NL-1"
+    enabled: true
+    link: "vless://00000000-0000-4000-8000-000000000001@one.example.invalid:443?security=tls&sni=one.example.invalid#NL-1"
+  - id: "0000000b"
+    kind: "link"
+    enabled: true
+    link: "hysteria2://fake-pass-0001@two.example.invalid:8443?sni=two.example.invalid#DE-1"
+  - id: "0000000c"
+    kind: "subscription"
+    name: "Provider A"
+    enabled: true
+    subscription:
+      name: "Provider A"
+      url: "https://sub.example.invalid/feed?token=fake-token-0001"
+      interval: 43200s
+  filter: "^(NL|DE)-"
+  filterExclude: "test"
+  order:
+  - "0000000c:NL-2"
+  - "0000000a:NL-1"
+  exclude:
+  - "0000000c:DE-9"
+  active: 2
+  by: "site-client"
+  interval: 120s
+  silence: 0s
+  advanced:
+    timeout: 10s
+    insecure: false
+    ca: ""
+    fingerprint: "chrome"
+    kernelTcp: true
+  inbounds:
+  - port: 1081
+    listen: "br0"
+    node: "*"
+    user: "proxyuser"
+    password: "fake-password-0001"
+- id: "mixed"
+  device: "tunvless1"
+  description: "Смешанный"
+  enable: true
+  uplink: "tunnel:main"
+  sources:
+  - id: "0000001a"
+    link: "vless://00000000-0000-4000-8000-000000000002@three.example.invalid:443?security=reality&sni=three.example.invalid&pbk=fakepbk0001&sid=ab#NL-3"
+  - id: "0000001b"
+    link: "trojan://fake-pass-0002@four.example.invalid:443?sni=four.example.invalid#TR-1"
+  - id: "0000001c"
+    kind: "link"
+    enabled: false
+    link: "vless://00000000-0000-4000-8000-000000000003@five.example.invalid:443?security=tls#OFF-1"
+  active: 1
+  by: "site"
+  interval: 60s
+  silence: 20s
+  advanced:
+    timeout: 8s
+    insecure: false
+    ca: ""
+    fingerprint: ""
+    kernelTcp: true
+- id: "removed"
+  device: "tunvless2"
+  description: "Снятые и tt"
+  enable: true
+  uplink: "iface:ppp0"
+  endpointDns: []
+  sources:
+  - id: "0000002a"
+    link: "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpmYWtl@six.example.invalid:8388#SS-1"
+  - id: "0000002b"
+    link: "vmess://eyJhZGQiOiJzZXZlbi5leGFtcGxlLmludmFsaWQifQ"
+  - id: "0000002c"
+    link: "naive+https://fakeuser:fakepass@eight.example.invalid:443#NV-1"
+  - id: "0000002d"
+    link: "socks5://fakeuser:fakepass@nine.example.invalid:1080#SK-1"
+  - id: "0000002e"
+    link: "finiteproto://00000000-0000-4000-8000-000000000004@ten.example.invalid:443#FP-1"
+  - id: "0000002f"
+    link: "tt://fakeuser:fakepass@eleven.example.invalid:443#TT-1"
+  active: 1
+  by: "connection"
+  interval: 60s
+  silence: 20s
+  advanced:
+    timeout: 8s
+    insecure: false
+    ca: ""
+    fingerprint: ""
+    kernelTcp: true
+- id: "gone"
+  device: "tunvless3"
+  description: "Только снятые"
+  enable: true
+  uplink: "auto"
+  sources:
+  - id: "0000003a"
+    link: "mieru://fakeuser:fakepass@twelve.example.invalid:2999#MR-1"
+  - id: "0000003b"
+    link: "anytls://fake-pass-0003@thirteen.example.invalid:443#AT-1"
+  active: 1
+  by: "connection"
+  interval: 60s
+  silence: 20s
+  advanced:
+    timeout: 8s
+    insecure: false
+    ca: ""
+    fingerprint: ""
+    kernelTcp: true
+- id: "pcre"
+  device: "tunvless4"
+  description: "Фильтр PCRE"
+  enable: true
+  uplink: "auto"
+  sources:
+  - id: ""
+    link: "vless://00000000-0000-4000-8000-000000000005@fourteen.example.invalid:443?security=tls#NL-4"
+  - id: "0000004b"
+    link: "vless://00000000-0000-4000-8000-000000000006@fifteen.example.invalid:443?security=tls#NL-5"
+  filter: "(?i)nl"
+  active: 1
+  by: "connection"
+  interval: 60s
+  silence: 20s
+  advanced:
+    timeout: 8s
+    insecure: false
+    ca: ""
+    fingerprint: ""
+    kernelTcp: true
+- id: "chained"
+  device: "tunvless5"
+  description: "Цепочка через снятый"
+  enable: true
+  uplink: "tunnel:gone"
+  sources:
+  - id: "0000005a"
+    link: "hy2://fake-pass-0004@sixteen.example.invalid:443#DE-2"
+  active: 1
+  by: "connection"
+  interval: 60s
+  silence: 20s
+  advanced:
+    timeout: 8s
+    insecure: false
+    ca: ""
+    fingerprint: ""
+    kernelTcp: true

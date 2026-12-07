@@ -42,10 +42,9 @@ var (
 
 // EgressConfig configures how awgm-xhttpd dials upstream targets.
 type EgressConfig struct {
-	Mode                     string // "router" | "direct" | "socks" | "interface" | "outbound"
+	Mode                     string // "direct" | "socks" | "interface" | "outbound"
 	InterfaceName            string // Linux network interface for SO_BINDTODEVICE
 	SocksAddr                string // SOCKS5 upstream (e.g. "127.0.0.1:1099")
-	DNSProxyAddr             string // Local DNS resolver (e.g. "127.0.0.1:3553")
 	DomainStrategy           string // Optional hint ("prefer_ipv4", "ipv4_only")
 	AllowPrivateDestinations bool   // Allow RFC1918/loopback targets (LAN access)
 }
@@ -267,7 +266,7 @@ func validateAndNormalizeConfig(cfg Config) ([]string, map[[16]byte]struct{}, []
 
 	mode := strings.ToLower(strings.TrimSpace(cfg.Egress.Mode))
 	switch mode {
-	case "", "router", "direct":
+	case "", "direct":
 	case "socks":
 		if strings.TrimSpace(cfg.Egress.SocksAddr) != "" {
 			if _, _, err := net.SplitHostPort(strings.TrimSpace(cfg.Egress.SocksAddr)); err != nil {
@@ -358,7 +357,7 @@ func renderCXHTTPDConfig(cfg Config, listenAddr string, prefixes []string, allow
 	mode := strings.ToLower(strings.TrimSpace(cfg.Egress.Mode))
 	switch mode {
 	case "":
-		mode = "router"
+		mode = "direct"
 	case "outbound":
 		mode = "interface"
 	}
@@ -374,14 +373,6 @@ func renderCXHTTPDConfig(cfg Config, listenAddr string, prefixes []string, allow
 	}
 	fmt.Fprintf(&b, "socks_host=%s\n", sHost)
 	fmt.Fprintf(&b, "socks_port=%s\n", sPortStr)
-
-	dHost, dPortStr, err := net.SplitHostPort(strings.TrimSpace(cfg.Egress.DNSProxyAddr))
-	if err != nil || dHost == "" {
-		dHost = "127.0.0.1"
-		dPortStr = "3553"
-	}
-	fmt.Fprintf(&b, "dns_proxy_host=%s\n", dHost)
-	fmt.Fprintf(&b, "dns_proxy_port=%s\n", dPortStr)
 
 	// Known values only: the line goes into the line-based key=value C config,
 	// free text with a newline would inject foreign keys.

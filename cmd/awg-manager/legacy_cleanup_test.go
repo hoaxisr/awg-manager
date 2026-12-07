@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hoaxisr/awg-manager/internal/firc"
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
@@ -378,43 +377,26 @@ func TestCleanRemovedIntegrationsLate(t *testing.T) {
 	write("awgm4", `{"id":"awgm4"}`)
 
 	var deleted []string
-	var saved *firc.ExtConfig
 	var warns []string
 	d := removedIntegrationLateDeps{
 		tunnelDir:    dir,
 		deleteTunnel: func(_ context.Context, id string) error { deleted = append(deleted, id); return nil },
-		loadExt: func() firc.ExtConfig {
-			var e firc.ExtConfig
-			e.ServerRouting.EnabledServers = []string{"awg_server", "wdtt_server", "freeturn_server"}
-			return e
-		},
-		saveExt: func(e firc.ExtConfig) error { saved = &e; return nil },
-		warn:    func(step, msg string) { warns = append(warns, step+": "+msg) },
+		warn:         func(step, msg string) { warns = append(warns, step+": "+msg) },
 	}
 	cleanRemovedIntegrationsLateIn(context.Background(), d)
 	slices.Sort(deleted)
 	if want := []string{"awgm1", "awgm2"}; !slices.Equal(deleted, want) {
 		t.Errorf("удалено %v, want %v", deleted, want)
 	}
-	if saved == nil || !slices.Equal(saved.ServerRouting.EnabledServers, []string{"awg_server"}) {
-		t.Errorf("saved = %+v", saved)
-	}
 	if len(warns) != 0 {
 		t.Errorf("warns = %v", warns)
 	}
 
-	// Сбой удаления и сохранения — только журнал; чистый конфиг не пишется.
-	saved, warns = nil, nil
+	// Сбой удаления — только журнал.
+	warns = nil
 	d.deleteTunnel = func(context.Context, string) error { return errors.New("busy") }
-	d.saveExt = func(firc.ExtConfig) error { return errors.New("foreign") }
 	cleanRemovedIntegrationsLateIn(context.Background(), d)
-	if len(warns) != 3 {
+	if len(warns) != 2 {
 		t.Errorf("warns = %v", warns)
-	}
-	d.loadExt = func() firc.ExtConfig { return firc.ExtConfig{} }
-	d.saveExt = func(e firc.ExtConfig) error { saved = &e; return nil }
-	cleanRemovedIntegrationsLateIn(context.Background(), d)
-	if saved != nil {
-		t.Error("пустой enabledServers сохранён без нужды")
 	}
 }

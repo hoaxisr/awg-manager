@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/accesspolicy"
@@ -16,6 +17,9 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/dnscheck"
 	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
+	"github.com/hoaxisr/awg-manager/internal/keendnscloud"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/managed"
 	ndmscommand "github.com/hoaxisr/awg-manager/internal/ndms/command"
@@ -30,6 +34,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/env"
+	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 	"github.com/hoaxisr/awg-manager/internal/sys/kmod"
 	"github.com/hoaxisr/awg-manager/internal/sys/ndmsinfo"
 	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
@@ -235,6 +240,31 @@ func runCleanup(dataDir string) {
 	nfCtx, nfCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer nfCancel()
 	router.ReleaseNetfilterForRemoval(nfCtx, router.Deps{AppLog: loggingService})
+	// Облако KeenDNS: правила и хук модуля и следы прежних реализаций.
+	fmt.Println("  Removing KeenDNS cloud routing...")
+	keendnscloud.New(keendnscloud.Deps{
+		Run: func(ctx context.Context, _ string, name string, args ...string) error {
+			_, err := exec.Run(ctx, name, args...)
+			return err
+		},
+		HookPath: keendnsCloudHookPath,
+	}).Teardown(nfCtx)
+	_ = teardownLegacyKeenDNS(nfCtx)
+
+	// Пакет firc остаётся (спека п. 8): снять следы прежнего рантайма, вернуть
+	// веб-интерфейс, если его выключала панель, и оставить строки для рамки prerm.
+	fmt.Println("  Removing legacy AWGM Route rules...")
+	fircDet := fircpkg.NewDetector("")
+	fircCtx, fircCancel := context.WithTimeout(context.Background(), 2*fircpkg.ControlTimeout)
+	defer fircCancel()
+	if err := (fircCleanup{
+		run:      fircExecRunner,
+		daemon:   fircpkg.NewInitDaemon("", fircExecRunner, fircFlagPath(fircDet)),
+		settings: settingsStore,
+		note:     fircNotePath,
+	}).do(fircCtx); err != nil {
+		fmt.Fprintf(os.Stderr, "  Warning: firc: %v\n", err)
+	}
 
 	// Открытые нами порты на WAN: правила живут в ядре и переживают удаление
 	// пакета, снятие хуков их не убирает.
@@ -320,4 +350,102 @@ func runCleanup(dataDir string) {
 	os.Remove(autolistdetect.KeyFile)
 
 	fmt.Println("Done.")
+}
+
+// fircNotePath — строки о пакете firc для заключительной рамки prerm; prerm
+// выводит файл и удаляет.
+const fircNotePath = "/tmp/awg-manager-firc.note"
+
+// fircCleanup — часть удаления панели, касающаяся firc (спека п. 8).
+type fircCleanup struct {
+	root     string // "" — сам роутер
+	run      fircmigrate.Cmd
+	daemon   fircpkg.Daemon
+	settings *storage.SettingsStore
+	note     string
+}
+
+// do снимает следы прежнего рантайма той же функцией, что переезд и старт.
+// Если стоит пакет firc: веб-интерфейс включается обратно, только если его
+// выключила панель (стоп → правка → запуск, если работал); метка «выключено»
+// остаётся как была; переезд не продолжается. Строки для рамки пишутся в
+// c.note; без пакета файла нет.
+func (c fircCleanup) do(ctx context.Context) error {
+	errs := []error{fircmigrate.SweepLegacy(ctx, c.run, c.root)}
+	if _, err := os.Stat(filepath.Join(c.root, "/opt/lib/opkg/info", fircpkg.PackageName+".control")); err != nil {
+		return errors.Join(errs...)
+	}
+	conf := filepath.Join(c.root, fircConfPath)
+	disabled := !c.daemon.Autostart()
+	webAgain, err := c.reenableWebUI(ctx, conf, disabled)
+	errs = append(errs, err)
+	// Итог — по демону в конце: упал сам до удаления или не поднялся после
+	// перезапуска — маршрутизации нет.
+	stopped := !c.daemon.Running(ctx)
+	port := 0
+	if webAgain {
+		if _, port, err = fircpkg.WebUIEnabled(conf); err != nil {
+			webAgain = false
+			errs = append(errs, err)
+		}
+	}
+	note := strings.Join(fircRemovalNote(disabled, stopped, webAgain, port), "\n") + "\n\n"
+	errs = append(errs, os.WriteFile(c.note, []byte(note), 0o644))
+	return errors.Join(errs...)
+}
+
+// reenableWebUI включает веб-интерфейс firc, если его выключила панель, и
+// снимает отметку. Демон переписывает firc.conf сам, поэтому правка идёт при
+// остановленном; работавший запускается и при сбое правки. Start снимает
+// метку «выключено» — у выключенного она возвращается. webAgain — firc.conf
+// исправлен (сбой записи отметки — только ошибка).
+func (c fircCleanup) reenableWebUI(ctx context.Context, conf string, disabled bool) (webAgain bool, err error) {
+	s, err := c.settings.Get()
+	if err != nil || !s.FircWebUIOffByPanel {
+		return false, err
+	}
+	running := c.daemon.Running(ctx)
+	if running {
+		if err := c.daemon.Stop(ctx); err != nil {
+			return false, err
+		}
+	}
+	err = fircpkg.SetWebUIEnabled(conf, true)
+	if err == nil {
+		webAgain = true
+		err = c.settings.Update(func(s *storage.Settings) error {
+			s.FircWebUIOffByPanel = false
+			return nil
+		})
+	}
+	if running {
+		err = errors.Join(err, c.daemon.Start(ctx))
+		if disabled {
+			err = errors.Join(err, c.daemon.SetAutostart(false))
+		}
+	}
+	return webAgain, err
+}
+
+// fircRemovalNote — строки об установленном пакете firc для рамки prerm
+// (спека п. 8). disabled — есть метка «выключено» (важнее stopped); stopped —
+// демон на конец уборки не работает.
+func fircRemovalNote(disabled, stopped, webAgain bool, port int) []string {
+	head, start := "  firc (AWGM Route) is left installed and keeps routing.", ""
+	switch {
+	case disabled:
+		head = "  firc (AWGM Route) is left installed, disabled."
+		start = "  Start it:   rm /opt/etc/firc/disabled && /opt/etc/init.d/S99firc start"
+	case stopped:
+		head = "  firc (AWGM Route) is left installed, stopped."
+		start = "  Start it:   /opt/etc/init.d/S99firc start"
+	}
+	lines := []string{head, "  Remove it:  opkg remove firc"}
+	if webAgain {
+		lines = append(lines, fmt.Sprintf("  Its web interface is enabled again on port %d.", port))
+	}
+	if start != "" {
+		lines = append(lines, start)
+	}
+	return lines
 }

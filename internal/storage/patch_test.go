@@ -330,6 +330,9 @@ func containsSubstr(s, sub string) bool {
 var nonPatchableSettings = map[string]struct{}{
 	"serverInterfaceMeta": {},
 	"serverPeerSecrets":   {},
+	// keenDnsCloud правится только через PUT /api/keendns-cloud: сохранение
+	// без применения правил оставило бы роутер в другом состоянии.
+	"keenDnsCloud": {},
 	// fakeip is backend-managed fakeip-tun operational state written ONLY via
 	// SettingsStore.SetOpkgTunState (the single-writer lifecycle). Exposing it on
 	// the generic PATCH surface would let an authenticated client PUT clobber
@@ -387,6 +390,9 @@ var nonPatchableSettings = map[string]struct{}{
 	// singboxStoppedByEngine — внутреннее состояние владения движком
 	// маршрутизации; пишется ТОЛЬКО координатором через SetSingboxStoppedByEngine.
 	"singboxStoppedByEngine": {},
+	// fircWebUiOffByPanel — отметка ядра firc (markWebUIOff Manager'а); пишется
+	// ТОЛЬКО проводкой пакета firc.
+	"fircWebUiOffByPanel": {},
 }
 
 // TestSettingsPatch_ExcludesServerSecrets pins the intentional exclusion: a

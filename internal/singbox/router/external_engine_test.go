@@ -32,7 +32,7 @@ func assertNoDeadInterceptionIssue(t *testing.T, st Status) {
 	}
 }
 
-func TestExternalEngine_ParkAndResumeRoundTrip_AllModes(t *testing.T) {
+func TestExternalEngine_Park_AllModes(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("tproxy", func(t *testing.T) {
@@ -44,12 +44,7 @@ func TestExternalEngine_ParkAndResumeRoundTrip_AllModes(t *testing.T) {
 		if !h.svc.routerSlotEnabled() {
 			t.Fatal("expected SlotRouter enabled after tproxy switch")
 		}
-		cfgPath := filepath.Join(h.dir, "20-router.json")
 		disabledCfgPath := filepath.Join(h.dir, "disabled", "20-router.json")
-		beforeCfg, err := os.ReadFile(cfgPath)
-		if err != nil {
-			t.Fatalf("read 20-router.json: %v", err)
-		}
 
 		if err := h.svc.ParkForExternalEngine(ctx); err != nil {
 			t.Fatalf("ParkForExternalEngine(tproxy): %v", err)
@@ -81,30 +76,6 @@ func TestExternalEngine_ParkAndResumeRoundTrip_AllModes(t *testing.T) {
 			t.Fatalf("expected RoutingEngine=firc & ParkedByExternalEngine=true, got %+v", st)
 		}
 		assertNoDeadInterceptionIssue(t, st)
-
-		// Resume blocked while firc is active.
-		if err := h.svc.ResumeFromExternalEngine(ctx); !errors.Is(err, ErrExternalRoutingEngineActive) {
-			t.Fatalf("ResumeFromExternalEngine while firc active: got %v, want ErrExternalRoutingEngineActive", err)
-		}
-
-		// Return engine to sing-box and resume.
-		h.svc.deps.Singbox.(*fakeSingbox).isRunningFn = func() (bool, int) { return true, 1234 }
-		setRoutingEngineInStore(t, h.store, "sing-box")
-		if err := h.svc.ResumeFromExternalEngine(ctx); err != nil {
-			t.Fatalf("ResumeFromExternalEngine(tproxy): %v", err)
-		}
-		resumedCfg, err := os.ReadFile(cfgPath)
-		if err != nil || string(resumedCfg) != string(beforeCfg) {
-			t.Fatalf("resume must restore 20-router.json cleanly; err=%v before=%q after=%q", err, beforeCfg, resumedCfg)
-		}
-		st, err = h.svc.GetStatus(ctx)
-		if err != nil {
-			t.Fatalf("GetStatus(resumed): %v", err)
-		}
-		if st.ParkedByExternalEngine || !st.Enabled || !h.svc.routerSlotEnabled() {
-			t.Fatalf("expected resumed tproxy status & enabled router slot, got status=%+v slotEnabled=%v",
-				st, h.svc.routerSlotEnabled())
-		}
 	})
 
 	t.Run("fakeip-tun", func(t *testing.T) {
@@ -141,19 +112,6 @@ func TestExternalEngine_ParkAndResumeRoundTrip_AllModes(t *testing.T) {
 			t.Fatalf("expected RoutingEngine=firc, ParkedByExternalEngine=true, empty FakeIPIface, got %+v", st)
 		}
 		assertNoDeadInterceptionIssue(t, st)
-
-		h.svc.deps.Singbox.(*fakeSingbox).isRunningFn = func() (bool, int) { return true, 1234 }
-		setRoutingEngineInStore(t, h.store, "sing-box")
-		if err := h.svc.ResumeFromExternalEngine(ctx); err != nil {
-			t.Fatalf("ResumeFromExternalEngine(fakeip-tun): %v", err)
-		}
-		st, err = h.svc.GetStatus(ctx)
-		if err != nil {
-			t.Fatalf("GetStatus(resumed fakeip): %v", err)
-		}
-		if st.ParkedByExternalEngine || !st.Enabled || st.FakeIPIface != "opkgtun0" {
-			t.Fatalf("expected resumed fakeip-tun status with FakeIPIface=opkgtun0, got %+v", st)
-		}
 	})
 
 	t.Run("policy-tun", func(t *testing.T) {
@@ -193,19 +151,6 @@ func TestExternalEngine_ParkAndResumeRoundTrip_AllModes(t *testing.T) {
 			t.Fatalf("expected RoutingEngine=firc & ParkedByExternalEngine=true, got %+v", st)
 		}
 		assertNoDeadInterceptionIssue(t, st)
-
-		h.svc.deps.Singbox.(*fakeSingbox).isRunningFn = func() (bool, int) { return true, 1234 }
-		setRoutingEngineInStore(t, h.store, "sing-box")
-		if err := h.svc.ResumeFromExternalEngine(ctx); err != nil {
-			t.Fatalf("ResumeFromExternalEngine(policy-tun): %v", err)
-		}
-		allResumed, err := h.store.Load()
-		if err != nil {
-			t.Fatalf("Load(resumed): %v", err)
-		}
-		if allResumed.OpkgTun == nil || allResumed.OpkgTun.Index != heldIndex || !allResumed.OpkgTun.Provisioned {
-			t.Fatalf("expected resumed policy-tun to reuse held index %d and Provisioned=true, got %#v", heldIndex, allResumed.OpkgTun)
-		}
 	})
 }
 
@@ -259,11 +204,6 @@ func TestExternalEngine_GuardsAllReconcileSyncAndMutationPathsWhileFircActive(t 
 		}
 	}
 
-	// ResumeFromExternalEngine also refuses while firc owns routing.
-	if err := h.svc.ResumeFromExternalEngine(ctx); !errors.Is(err, ErrExternalRoutingEngineActive) {
-		t.Fatalf("ResumeFromExternalEngine while firc active: got %v, want ErrExternalRoutingEngineActive", err)
-	}
-
 	// UpdateSettings must preserve RoutingEngine="firc" and avoid live router side effects.
 	sr, err := h.svc.GetSettings(ctx)
 	if err != nil {
@@ -307,45 +247,7 @@ func TestExternalEngine_GuardsAllReconcileSyncAndMutationPathsWhileFircActive(t 
 	}
 }
 
-func TestExternalEngine_ResumeHonoursSingboxManuallyStopped(t *testing.T) {
-	ctx := context.Background()
-	h := newTransitionHarness(t)
-	h.seedState(t, stateOff, false)
-	if err := h.svc.SwitchRoutingMode(ctx, stateTProxy); err != nil {
-		t.Fatalf("SwitchRoutingMode(tproxy): %v", err)
-	}
-	if err := h.svc.ParkForExternalEngine(ctx); err != nil {
-		t.Fatalf("ParkForExternalEngine: %v", err)
-	}
-	// Reflect uninstalled iptables chains/jumps after ParkForExternalEngine.
-	h.svc.deps.IPTables.runIPTablesOut = func(context.Context, ...string) (string, error) { return "", nil }
-
-	if err := h.store.Update(func(cur *storage.Settings) error {
-		cur.SingboxManuallyStopped = true
-		cur.SingboxRouter.RoutingEngine = "sing-box"
-		return nil
-	}); err != nil {
-		t.Fatalf("Update: %v", err)
-	}
-	h.svc.deps.Singbox.(*fakeSingbox).isRunningFn = func() (bool, int) { return false, 0 }
-
-	if err := h.svc.ResumeFromExternalEngine(ctx); err != nil {
-		t.Fatalf("ResumeFromExternalEngine: %v", err)
-	}
-	st, err := h.svc.GetStatus(ctx)
-	if err != nil {
-		t.Fatalf("GetStatus: %v", err)
-	}
-	if st.Installed || st.Active || h.svc.routerSlotEnabled() {
-		t.Fatalf("ResumeFromExternalEngine must not reactivate router when SingboxManuallyStopped=true: status=%+v slotEnabled=%v",
-			st, h.svc.routerSlotEnabled())
-	}
-	if st.ParkedByExternalEngine {
-		t.Fatalf("did not expect ParkedByExternalEngine=true once engine returned to sing-box")
-	}
-}
-
-func TestExternalEngine_ConcurrentReconcileAndParkResume_Race(t *testing.T) {
+func TestExternalEngine_ConcurrentReconcileAndPark_Race(t *testing.T) {
 	ctx := context.Background()
 	h := newTransitionHarness(t)
 	h.seedState(t, stateOff, false)
@@ -370,7 +272,6 @@ func TestExternalEngine_ConcurrentReconcileAndParkResume_Race(t *testing.T) {
 					cur.SingboxRouter.RoutingEngine = "sing-box"
 					return nil
 				})
-				_ = h.svc.ResumeFromExternalEngine(ctx)
 				_ = h.svc.Reconcile(ctx)
 			}
 		}(i)
@@ -431,9 +332,8 @@ func (p *statefulPolicyDouble) Fetch(ctx context.Context) ([]string, error) {
 
 // B-R11g-1 regression test: enabling policy-tun denies WAN permit on Policy2,
 // ParkForExternalEngine holds OpkgTun0 DOWN and restores WAN permit (PPPoE0)
-// without touching unrelated non-WAN permits (Wireguard0), and
-// ResumeFromExternalEngine re-denies the WAN permit on Policy2.
-func TestParkAndResume_PolicyTunRestoresAndReDeniesPolicyWANWithoutClobberingNonWAN(t *testing.T) {
+// without touching unrelated non-WAN permits (Wireguard0).
+func TestPark_PolicyTunRestoresPolicyWANWithoutClobberingNonWAN(t *testing.T) {
 	ctx := context.Background()
 	h := newTransitionHarness(t)
 	h.seedState(t, stateOff, false)
@@ -492,20 +392,6 @@ func TestParkAndResume_PolicyTunRestoresAndReDeniesPolicyWANWithoutClobberingNon
 		t.Fatalf("after second ParkForExternalEngine: unexpected permits=%v", pol.permits)
 	}
 
-	// Resume returns policy-tun to active state and denies Policy2 WAN permit again.
-	pol.fakeAccessPolicyProvider.denies = nil
-	if err := h.svc.ResumeFromExternalEngine(ctx); err != nil {
-		t.Fatalf("ResumeFromExternalEngine: %v", err)
-	}
-	if slices.Contains(pol.permits, "PPPoE0") {
-		t.Fatalf("after ResumeFromExternalEngine: WAN PPPoE0 must be denied again, permits=%v", pol.permits)
-	}
-	if !slices.Contains(pol.permits, "Wireguard0") {
-		t.Fatalf("after ResumeFromExternalEngine: Wireguard0 must stay permitted, permits=%v", pol.permits)
-	}
-	if !slices.Contains(pol.fakeAccessPolicyProvider.denies, "Policy2:PPPoE0") {
-		t.Fatalf("expected DenyInterface(Policy2, PPPoE0) on resume, got %v", pol.fakeAccessPolicyProvider.denies)
-	}
 	if !strings.Contains(strings.Join(pol.fakeAccessPolicyProvider.permits, ","), "Policy2:PPPoE0:") {
 		t.Fatalf("expected PermitInterface(Policy2, PPPoE0, ...) during park, got %v", pol.fakeAccessPolicyProvider.permits)
 	}

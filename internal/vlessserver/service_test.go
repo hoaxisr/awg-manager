@@ -390,16 +390,6 @@ func TestService_Transactions_CAS_Rollback_AndSlotCleanup(t *testing.T) {
 	if got := svc.GetConfig().PublicDomain; got != "first.example.com" {
 		t.Fatalf("expected rollback to restore domain first.example.com, got %q", got)
 	}
-
-	// 3. FIRC routing sync
-	svc.SyncFircServerRouting(true)
-	if got := svc.GetConfig().OutboundMode; got != "router" {
-		t.Fatalf("OutboundMode after SyncFircServerRouting(true) = %q, want router", got)
-	}
-	svc.SyncFircServerRouting(false)
-	if got := svc.GetConfig().OutboundMode; got != "direct" {
-		t.Fatalf("OutboundMode after SyncFircServerRouting(false) = %q, want direct", got)
-	}
 }
 
 func TestService_LiveRealCDaemon(t *testing.T) {
@@ -669,5 +659,151 @@ func TestService_FactoryReset(t *testing.T) {
 	}
 	if len(fwCalls) == 0 || fwCalls[len(fwCalls)-1][0] != 0 || fwCalls[len(fwCalls)-1][1] != false {
 		t.Fatalf("expected realityFirewall(0, false) call, got %+v", fwCalls)
+	}
+}
+
+// Выход «router» (через правила AWGM Route) снят вместе с прежним рантаймом:
+// сохранённый router в памяти сразу direct, файл не переписывается, пока его
+// не сохранят (признак LoadedRouterMode нужен переезду); присланный router — direct.
+func TestService_RouterOutboundModeBecomesDirect(t *testing.T) {
+	dataDir := t.TempDir()
+	xrayDir := filepath.Join(dataDir, "xray")
+	if err := os.MkdirAll(xrayDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfgFile := filepath.Join(xrayDir, "xray-server-settings.json")
+	raw := `{"enabled":true,"listen_address":"127.0.0.1","listen_port":9008,"path":"/cdn-bridge",` +
+		`"outbound_mode":"router","clients":[{"id":"11111111-2222-3333-4444-555555555555","remark":"a","enabled":true}]}`
+	if err := os.WriteFile(cfgFile, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	savedMode := func() string {
+		t.Helper()
+		data, err := os.ReadFile(cfgFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved Config
+		if err := json.Unmarshal(data, &saved); err != nil {
+			t.Fatal(err)
+		}
+		return saved.OutboundMode
+	}
+
+	svc := New(dataDir, nil)
+	var modes []string
+	svc.SetTestRuntimeHook(func(c xhttpserver.Config) error {
+		modes = append(modes, c.Egress.Mode)
+		return nil
+	})
+	if !svc.LoadedRouterMode() {
+		t.Fatal("LoadedRouterMode = false for a saved router config")
+	}
+	if got := svc.GetConfig().OutboundMode; got != "direct" {
+		t.Fatalf("loaded OutboundMode = %q, want direct", got)
+	}
+
+	if err := svc.StartConfigured(); err != nil {
+		t.Fatalf("StartConfigured: %v", err)
+	}
+	if len(modes) != 1 || modes[0] != "direct" {
+		t.Fatalf("xhttpd egress modes = %v, want [direct]", modes)
+	}
+	if got := savedMode(); got != "router" {
+		t.Fatalf("file rewritten before save: outbound_mode = %q", got)
+	}
+
+	for _, m := range []string{"router", "firc:router"} {
+		cfg := svc.GetConfig()
+		cfg.OutboundMode = m
+		if err := svc.UpdateConfig(cfg); err != nil {
+			t.Fatalf("UpdateConfig(%s): %v", m, err)
+		}
+		if got := svc.GetConfig().OutboundMode; got != "direct" {
+			t.Fatalf("UpdateConfig(%s): OutboundMode = %q, want direct", m, got)
+		}
+		if last := modes[len(modes)-1]; last != "direct" {
+			t.Fatalf("UpdateConfig(%s): xhttpd egress mode = %q, want direct", m, last)
+		}
+	}
+	if svc.LoadedRouterMode() {
+		t.Fatal("LoadedRouterMode stays true after the config was saved")
+	}
+	if got := savedMode(); got != "direct" {
+		t.Fatalf("saved OutboundMode = %q, want direct", got)
+	}
+
+	// Транзакция (PUT /api/servers/vless через координатор) с router проходит как direct.
+	cand := svc.GetConfig()
+	cand.OutboundMode = "router"
+	txID, err := svc.PrepareCandidate("", cand)
+	if err != nil {
+		t.Fatalf("PrepareCandidate(router): %v", err)
+	}
+	if err := svc.CommitPrepared(txID); err != nil {
+		t.Fatalf("CommitPrepared(router): %v", err)
+	}
+	if got := svc.GetConfig().OutboundMode; got != "direct" {
+		t.Fatalf("committed OutboundMode = %q, want direct", got)
+	}
+
+	// Откат к старому снимку с router (журнал прежней версии) не уводит в recovery.
+	old := svc.GetConfig()
+	old.OutboundMode = "router"
+	svc.mu.Lock()
+	err = svc.rollbackLocked("tx-old-router", &SnapshotManifest{OldConfig: old, WasRunning: true})
+	got := svc.config.OutboundMode
+	svc.mu.Unlock()
+	if err != nil {
+		t.Fatalf("rollback to router snapshot: %v", err)
+	}
+	if got != "direct" || modes[len(modes)-1] != "direct" {
+		t.Fatalf("rollback: OutboundMode = %q, xhttpd mode = %q, want direct", got, modes[len(modes)-1])
+	}
+}
+
+// Любая запись настроек на диск пишет уже нормализованный режим: после коммита
+// транзакции признак «в файле router» снят, откат с возвратом файла его поднимает.
+func TestService_LoadedRouterModeClearedByAnySave(t *testing.T) {
+	dataDir := t.TempDir()
+	xrayDir := filepath.Join(dataDir, "xray")
+	if err := os.MkdirAll(xrayDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"enabled":true,"listen_address":"127.0.0.1","listen_port":9008,"path":"/cdn-bridge",` +
+		`"outbound_mode":"router","clients":[{"id":"11111111-2222-3333-4444-555555555555","remark":"a","enabled":true}]}`
+	if err := os.WriteFile(filepath.Join(xrayDir, "xray-server-settings.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(dataDir, nil)
+	runtimeErr := error(nil)
+	svc.SetTestRuntimeHook(func(xhttpserver.Config) error { return runtimeErr })
+	if !svc.LoadedRouterMode() {
+		t.Fatal("LoadedRouterMode = false after loading router")
+	}
+
+	// Коммит срывается на запуске демона → откат возвращает файл с router.
+	runtimeErr = errors.New("runtime down")
+	txID, err := svc.PrepareCandidate("", svc.GetConfig())
+	if err != nil {
+		t.Fatalf("PrepareCandidate: %v", err)
+	}
+	if err := svc.CommitPrepared(txID); err == nil {
+		t.Fatal("CommitPrepared succeeded with failing runtime")
+	}
+	if !svc.LoadedRouterMode() {
+		t.Fatal("LoadedRouterMode = false after rollback restored the router file")
+	}
+
+	runtimeErr = nil
+	txID, err = svc.PrepareCandidate("", svc.GetConfig())
+	if err != nil {
+		t.Fatalf("PrepareCandidate: %v", err)
+	}
+	if err := svc.CommitPrepared(txID); err != nil {
+		t.Fatalf("CommitPrepared: %v", err)
+	}
+	if svc.LoadedRouterMode() {
+		t.Fatal("LoadedRouterMode stays true after the commit wrote the config")
 	}
 }

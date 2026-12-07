@@ -25,7 +25,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/diagnostics"
 	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
-	"github.com/hoaxisr/awg-manager/internal/firc"
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/managed"
 	"github.com/hoaxisr/awg-manager/internal/managed/peerip"
@@ -66,14 +66,10 @@ type (
 		AddTunnels(ctx context.Context, linksText string) ([]singbox.TunnelInfo, []singbox.BatchError, error)
 		RemoveTunnel(ctx context.Context, tag string) error
 	}
-	// FIRCRuntime is the read-only subset of *firc.Operator MCP uses.
+	// FIRCRuntime reads the firc daemon's groups. It fails outside the
+	// ready package state and while the daemon is down.
 	FIRCRuntime interface {
-		CheckNotForeign() error
-		IsRecoveryRequired() bool
-		IsRestartRequired() bool
-		IsRunning(ctx context.Context) bool
-		Client() *firc.Client
-		LoadGroupsFile() ([]firc.Group, error)
+		Groups(ctx context.Context) ([]fircpkg.GroupBrief, error)
 	}
 	// ManagedServers is the subset of *managed.Service the peer tools use.
 	ManagedServers interface {
@@ -793,17 +789,7 @@ func (l *Local) lifecycle(ctx context.Context, id, action string) error {
 	default:
 		typ = orchestrator.EventRestart
 	}
-	// Страж uplink — как у кнопок карточки; снят до SetEnabled ниже.
-	err := func() error {
-		if l.c.Tunnels != nil {
-			release, err := l.c.Tunnels.GuardUplinkMutation(ctx, id, "lifecycle")
-			if err != nil {
-				return err
-			}
-			defer release()
-		}
-		return l.c.Orch.HandleEvent(ctx, orchestrator.Event{Type: typ, Tunnel: id})
-	}()
+	err := l.c.Orch.HandleEvent(ctx, orchestrator.Event{Type: typ, Tunnel: id})
 	if action == mcpsrv.ActionStart && errors.Is(err, tunnel.ErrAlreadyRunning) {
 		err = nil
 	}

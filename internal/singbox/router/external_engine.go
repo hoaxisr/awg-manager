@@ -99,7 +99,7 @@ func (s *ServiceImpl) parkForExternalEngineLocked(ctx context.Context, settings 
 	// Ensure all router-owned orchestrator slots are parked even in partial or cross-mode states.
 	slotsParked := false
 	if s.deps.Orch != nil {
-		for _, slot := range []orchestrator.Slot{orchestrator.SlotGlobal, orchestrator.SlotKeenDNSCloud, orchestrator.SlotRouter, orchestrator.SlotFakeIP} {
+		for _, slot := range []orchestrator.Slot{orchestrator.SlotGlobal, orchestrator.SlotRouter, orchestrator.SlotFakeIP} {
 			if s.slotEnabled(slot) {
 				if err := s.deps.Orch.SetEnabled(slot, false); err != nil {
 					s.appLog.Warn("park-external", string(slot), "disable slot: "+err.Error())
@@ -165,47 +165,12 @@ func (s *ServiceImpl) parkManualStopLocked(ctx context.Context, settings *storag
 	return true, s.parkForExternalEngineLocked(ctx, settings, true)
 }
 
-// ResumeFromExternalEngine restores sing-box router interception after control
-// returns from an external routing engine (e.g. firc -> sing-box). It honours
-// SingboxRouter.Enabled and SingboxManuallyStopped without clearing manual stop.
-func (s *ServiceImpl) ResumeFromExternalEngine(ctx context.Context) error {
-	s.transitionMu.Lock()
-	defer s.transitionMu.Unlock()
-
-	if s.deps.Orch != nil {
-		defer s.deps.Orch.HoldReloads()()
-	}
-
-	settings, err := s.deps.Settings.Load()
-	if err != nil {
-		return err
-	}
-	sr, err := NormalizeSingboxRouterSettings(settings.SingboxRouter)
-	if err != nil {
-		return err
-	}
-	if isFircRoutingEngine(sr) {
-		return ErrExternalRoutingEngineActive
-	}
-	if !sr.Enabled || settings.SingboxManuallyStopped {
-		s.emitStatus(ctx)
-		return nil
-	}
-
-	s.syncKeenDNSPreset(ctx, sr)
-	if err := s.enableLocked(ctx, false); err != nil {
-		return err
-	}
-	s.reconcileCloudOutputFromStoreLocked(ctx, "resume-external")
-	return nil
-}
-
 func (s *ServiceImpl) hasActiveRouterResourcesLocked(ctx context.Context, settings *storage.Settings) bool {
 	if settings != nil && settings.OpkgTun != nil && settings.OpkgTun.Provisioned {
 		return true
 	}
 	if s.deps.Orch != nil {
-		if s.slotEnabled(orchestrator.SlotGlobal) || s.slotEnabled(orchestrator.SlotKeenDNSCloud) || s.slotEnabled(orchestrator.SlotRouter) || s.slotEnabled(orchestrator.SlotFakeIP) || s.slotEnabled(orchestrator.SlotQoSRoutes) {
+		if s.slotEnabled(orchestrator.SlotGlobal) || s.slotEnabled(orchestrator.SlotRouter) || s.slotEnabled(orchestrator.SlotFakeIP) || s.slotEnabled(orchestrator.SlotQoSRoutes) {
 			return true
 		}
 	}
