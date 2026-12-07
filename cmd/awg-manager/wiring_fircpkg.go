@@ -279,7 +279,7 @@ func (a *app) wireFircMigration(journal, liveDir string, copyDir func(string) st
 		TryLock: a.fircEngine.TryLock,
 	})
 	a.fircDetector.SetMigrated(a.fircRunner.Migrated)
-	a.fircManager.SetAfterUninstall(a.fircRunner.Reset)
+	a.fircManager.SetMigrationHooks(a.fircRunner.Unfinished, a.fircRunner.Reset)
 	a.fircMigration = fircmigrate.NewAuto(a.fircRunner, a.fircLegacy, time.After, a.onFircMigrationChange)
 	a.fircPkgHandler.SetMigration(struct {
 		*fircmigrate.Runner

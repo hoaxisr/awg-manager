@@ -418,8 +418,26 @@ func (r *Runner) Migrated() bool {
 func (r *Runner) Reset() error {
 	r.attempt.Lock()
 	defer r.attempt.Unlock()
-	migrated := r.Migrated()
-	return r.update(func(j *Journal) { *j = Journal{Migrated: migrated} })
+	r.mu.Lock()
+	if unfinished(r.j.Phase) {
+		r.mu.Unlock()
+		return errors.New("переезд не закончен: журнал нужен для повтора")
+	}
+	// В отличие от update память меняется только после записи: при сбое
+	// журнал в памяти и на диске один и тот же — прежний.
+	next := Journal{Migrated: r.j.Migrated || r.j.Phase == PhaseDone}
+	b, err := json.MarshalIndent(next, "", "  ")
+	if err == nil {
+		err = r.writeJournal(r.d.JournalPath, b, storage.SecretFilePermission)
+	}
+	if err == nil {
+		r.j = next
+	}
+	r.mu.Unlock()
+	if err == nil && r.notify != nil {
+		r.notify()
+	}
+	return err
 }
 
 // Copies — все готовые копии в каталоге копий: сами они не удаляются (п. 7.3).

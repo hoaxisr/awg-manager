@@ -1032,6 +1032,36 @@ func TestRun_ResetKeepsMigratedFact(t *testing.T) {
 	}
 }
 
+// N4-2: журнал за точкой невозврата Reset не стирает.
+func TestRun_ResetRefusedWhileUnfinished(t *testing.T) {
+	h := newHarness(t)
+	h.seedAt(PhaseVerify)
+	r := h.runner()
+	if err := r.Reset(); err == nil {
+		t.Fatal("Reset незаконченного переезда без ошибки")
+	}
+	if j, _ := h.fileJournal(); j.Phase != PhaseVerify || j.Stamp != testStamp {
+		t.Errorf("журнал на диске: %+v", j)
+	}
+	if j := r.Journal(); j.Phase != PhaseVerify {
+		t.Errorf("журнал в памяти: %+v", j)
+	}
+}
+
+// N4-3: запись не удалась — память совпадает с диском (журнал прежний).
+func TestRun_ResetWriteFailureKeepsMemory(t *testing.T) {
+	h := newHarness(t)
+	h.seed(Journal{Phase: PhaseDone, Stamp: testStamp, Report: &Report{}})
+	r := h.runner()
+	r.writeJournal = func(string, []byte, os.FileMode) error { return errBoom }
+	if err := r.Reset(); !errors.Is(err, errBoom) {
+		t.Fatalf("Reset = %v, want errBoom", err)
+	}
+	if j := r.Journal(); j.Phase != PhaseDone || j.Stamp != testStamp {
+		t.Errorf("журнал в памяти сброшен без записи: %+v", j)
+	}
+}
+
 func TestBackoff_Ladder(t *testing.T) {
 	want := []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, 30 * time.Minute}
 	for i, w := range want {

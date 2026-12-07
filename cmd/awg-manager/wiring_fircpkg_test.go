@@ -503,6 +503,31 @@ func TestWireFircMigration_UninstallResetsAndLeftoversIgnored(t *testing.T) {
 	}
 }
 
+// N4-2: снятие пакета через API при переезде за точкой невозврата — 409,
+// opkg не зовётся, журнал цел.
+func TestWireFircMigration_UninstallRefusedWhileUnfinished(t *testing.T) {
+	root := t.TempDir()
+	writeFircState(t, root, fircpkg.StateReady)
+	a := &app{settingsStore: storage.NewSettingsStore(t.TempDir()), eventBus: events.NewBus()}
+	d := fircpkg.NewInitDaemon(root, nil, func() string { return fircpkg.FlagPath })
+	a.wireFircPkg(fircpkg.NewDetector(root), d, removeOpkg{root: root}, filepath.Join(root, "firc.conf"), filepath.Join(root, "firc.sock"))
+	wireTestMigration(t, a, &fakeMigrationSteps{}, &fircmigrate.Journal{Phase: fircmigrate.PhaseVerify, Stamp: "s"})
+
+	mux := http.NewServeMux()
+	a.fircPkgHandler.RegisterRoutes(mux, func(h http.HandlerFunc) http.HandlerFunc { return h })
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/firc/uninstall", nil))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "FIRC_MIGRATION_UNFINISHED") {
+		t.Fatalf("uninstall: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "opt/lib/opkg/info/firc.control")); err != nil {
+		t.Errorf("пакет снят: %v", err)
+	}
+	if j := a.fircRunner.Journal(); j.Phase != fircmigrate.PhaseVerify || j.Stamp != "s" {
+		t.Errorf("журнал: %+v", j)
+	}
+}
+
 func TestMigrationChange_PublishesFirc(t *testing.T) {
 	a := wiredFircApp(t, fircpkg.StateLegacy)
 	wireTestMigration(t, a, &fakeMigrationSteps{}, nil)

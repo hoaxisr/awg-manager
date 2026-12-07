@@ -207,6 +207,8 @@ func writeFircPkgRefusal(w http.ResponseWriter, err error) bool {
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_ACTIVE")
 	case errors.Is(err, fircpkg.ErrForeignDaemon):
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_FOREIGN")
+	case errors.Is(err, fircpkg.ErrMigrationUnfinished):
+		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_MIGRATION_UNFINISHED")
 	case errors.Is(err, fircpkg.ErrNoLegacyRuntime):
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_NO_RUNTIME")
 	case errors.Is(err, fircpkg.ErrNotSelected):

@@ -58,8 +58,9 @@ type Manager struct {
 	onFinished   func()
 	onProgress   func()
 	now          func() time.Time
-	// afterUninstall — после удачного opkg remove (SetAfterUninstall).
-	afterUninstall func() error
+	// SetMigrationHooks: отказ снятия при незаконченном переезде и сброс после.
+	migrationUnfinished func() bool
+	afterUninstall      func() error
 
 	mu sync.Mutex
 	st OpStatus
@@ -156,6 +157,9 @@ func (m *Manager) StartUninstall() error {
 		}
 		if engine == "firc" {
 			return ErrFircActive
+		}
+		if m.migrationUnfinished != nil && m.migrationUnfinished() {
+			return ErrMigrationUnfinished
 		}
 		return nil
 	}, m.uninstall)
@@ -295,8 +299,15 @@ func (m *Manager) upgrade(ctx context.Context) error {
 }
 
 // uninstall: конфиги остаются, метку снимает prerm пакета.
-// SetAfterUninstall — что сделать после снятия пакета панелью (сброс переезда).
-func (m *Manager) SetAfterUninstall(fn func() error) { m.afterUninstall = fn }
+// ErrMigrationUnfinished — переезд за точкой невозврата не закончен: журнал и
+// копия нужны для повтора, пакет не снимается.
+var ErrMigrationUnfinished = errors.New("Переезд на пакет firc не закончен: снять пакет можно после него.")
+
+// SetMigrationHooks — переезд для снятия пакета: unfinished — отказ до opkg,
+// reset — сброс журнала после удачного opkg remove.
+func (m *Manager) SetMigrationHooks(unfinished func() bool, reset func() error) {
+	m.migrationUnfinished, m.afterUninstall = unfinished, reset
+}
 
 func (m *Manager) uninstall(ctx context.Context) error {
 	if err := m.o.Remove(ctx, PackageName); err != nil {
@@ -306,7 +317,7 @@ func (m *Manager) uninstall(ctx context.Context) error {
 		return nil
 	}
 	if err := m.afterUninstall(); err != nil {
-		return fmt.Errorf("пакет снят, журнал переезда не сброшен: %w", err)
+		return fmt.Errorf("пакет снят, журнал переезда остался прежним: %w", err)
 	}
 	return nil
 }

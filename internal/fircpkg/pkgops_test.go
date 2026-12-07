@@ -536,7 +536,7 @@ func TestUninstall_ResetsMigration(t *testing.T) {
 		}
 		m := h.manager()
 		resets := 0
-		m.SetAfterUninstall(func() error { resets++; return nil })
+		m.SetMigrationHooks(func() bool { return false }, func() error { resets++; return nil })
 		if err := m.StartUninstall(); err != nil {
 			t.Fatal(err)
 		}
@@ -544,6 +544,21 @@ func TestUninstall_ResetsMigration(t *testing.T) {
 		if want := map[bool]int{true: 1, false: 0}[removed]; resets != want {
 			t.Errorf("removed=%v: resets = %d, want %d", removed, resets, want)
 		}
+	}
+}
+
+// N4-2: переезд за точкой невозврата не закончен — пакет не снимается, opkg
+// и сброс журнала не зовутся.
+func TestUninstall_RefusedWhileMigrationUnfinished(t *testing.T) {
+	h := newOpsHost(t, StateReady)
+	m := h.manager()
+	resets := 0
+	m.SetMigrationHooks(func() bool { return true }, func() error { resets++; return nil })
+	if err := m.StartUninstall(); !errors.Is(err, ErrMigrationUnfinished) {
+		t.Fatalf("err = %v, want ErrMigrationUnfinished", err)
+	}
+	if len(h.calls) != 0 || resets != 0 || m.Status().Busy {
+		t.Fatalf("calls = %v resets = %d status = %+v", h.calls, resets, m.Status())
 	}
 }
 
