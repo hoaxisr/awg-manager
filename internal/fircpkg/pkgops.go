@@ -58,6 +58,8 @@ type Manager struct {
 	onFinished   func()
 	onProgress   func()
 	now          func() time.Time
+	// afterUninstall — после удачного opkg remove (SetAfterUninstall).
+	afterUninstall func() error
 
 	mu sync.Mutex
 	st OpStatus
@@ -293,8 +295,20 @@ func (m *Manager) upgrade(ctx context.Context) error {
 }
 
 // uninstall: конфиги остаются, метку снимает prerm пакета.
+// SetAfterUninstall — что сделать после снятия пакета панелью (сброс переезда).
+func (m *Manager) SetAfterUninstall(fn func() error) { m.afterUninstall = fn }
+
 func (m *Manager) uninstall(ctx context.Context) error {
-	return m.o.Remove(ctx, PackageName)
+	if err := m.o.Remove(ctx, PackageName); err != nil {
+		return err
+	}
+	if m.afterUninstall == nil {
+		return nil
+	}
+	if err := m.afterUninstall(); err != nil {
+		return fmt.Errorf("пакет снят, журнал переезда не сброшен: %w", err)
+	}
+	return nil
 }
 
 // checkInstalled — после opkg пакет в ready; иначе (старая версия) демон

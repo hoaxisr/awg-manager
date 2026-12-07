@@ -996,6 +996,42 @@ func TestRun_DismissAndDeleteCopyOnlyAfterDone(t *testing.T) {
 	})
 }
 
+// R3-4: снятие пакета панелью сбрасывает журнал, но не факт законченного
+// переезда; копии остаются (п. 7.3). Факт переживает и новый переезд, и сброс
+// незапущенного журнала.
+func TestRun_ResetKeepsMigratedFact(t *testing.T) {
+	h := newHarness(t)
+	r := h.runner()
+	if r.Migrated() {
+		t.Fatal("Migrated до переезда")
+	}
+	if err := r.Attempt(context.Background()); err != nil {
+		t.Fatalf("Attempt: %v", err)
+	}
+	if !r.Migrated() {
+		t.Fatal("Migrated=false после done")
+	}
+	if err := r.Reset(); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	j, _ := h.fileJournal()
+	if j.Phase != "" || j.Stamp != "" || j.Report != nil || !j.Migrated {
+		t.Errorf("журнал после Reset: %+v", j)
+	}
+	wantNotCalled(t, h.steps, "DropCopy")
+	if !h.runner().Migrated() {
+		t.Error("факт не пережил перезапуск")
+	}
+
+	h = newHarness(t)
+	h.seed(Journal{Phase: PhaseFetch, Migrated: true})
+	r = h.runner()
+	r.forgetUnstarted()
+	if !r.Migrated() || !h.runner().Migrated() {
+		t.Error("forgetUnstarted потерял факт")
+	}
+}
+
 func TestBackoff_Ladder(t *testing.T) {
 	want := []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, 30 * time.Minute}
 	for i, w := range want {

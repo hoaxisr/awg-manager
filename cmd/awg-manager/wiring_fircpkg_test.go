@@ -458,6 +458,51 @@ func TestWireFircMigration_StatusShowsJournal(t *testing.T) {
 	}
 }
 
+// removeOpkg — opkg, который только снимает пакет firc.
+type removeOpkg struct {
+	fircpkg.Opkg
+	root string
+}
+
+func (o removeOpkg) Remove(context.Context, string) error {
+	return os.Remove(filepath.Join(o.root, "opt/lib/opkg/info/firc.control"))
+}
+
+// R3-4: снятие пакета панелью сбрасывает журнал переезда; после законченного
+// переезда файлы прежнего рантайма без пакета — не legacy.
+func TestWireFircMigration_UninstallResetsAndLeftoversIgnored(t *testing.T) {
+	root := t.TempDir()
+	writeFircState(t, root, fircpkg.StateReady)
+	ext := filepath.Join(root, "opt/etc/firc/awgm-ext.json")
+	if err := os.MkdirAll(filepath.Dir(ext), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ext, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{settingsStore: storage.NewSettingsStore(t.TempDir()), eventBus: events.NewBus()}
+	d := fircpkg.NewInitDaemon(root, nil, func() string { return fircpkg.FlagPath })
+	a.wireFircPkg(fircpkg.NewDetector(root), d, removeOpkg{root: root}, filepath.Join(root, "firc.conf"), filepath.Join(root, "firc.sock"))
+	wireTestMigration(t, a, &fakeMigrationSteps{}, &fircmigrate.Journal{Phase: fircmigrate.PhaseDone, Stamp: "s", Report: &fircmigrate.Report{}})
+
+	if err := a.fircManager.StartUninstall(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for a.fircManager.Status().Busy && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st := a.fircManager.Status(); st.Busy || st.Error != "" {
+		t.Fatalf("op %+v", st)
+	}
+	if j := a.fircRunner.Journal(); j.Phase != "" || j.Stamp != "" || !j.Migrated {
+		t.Errorf("журнал после снятия: %+v", j)
+	}
+	if info, err := a.fircDetector.Detect(); err != nil || info.State != fircpkg.StateAbsent {
+		t.Errorf("Detect = %+v, %v; want absent", info, err)
+	}
+}
+
 func TestMigrationChange_PublishesFirc(t *testing.T) {
 	a := wiredFircApp(t, fircpkg.StateLegacy)
 	wireTestMigration(t, a, &fakeMigrationSteps{}, nil)

@@ -91,6 +91,10 @@ func (r *Runner) forgetUnstarted() {
 	if j.Stamp != "" && r.d.Steps.DropCopy(j.Stamp) != nil {
 		return
 	}
+	if j.Migrated {
+		_ = r.update(func(j *Journal) { *j = Journal{Migrated: true} })
+		return
+	}
 	r.mu.Lock()
 	r.j = Journal{}
 	_ = os.Remove(r.d.JournalPath)
@@ -222,7 +226,7 @@ func (r *Runner) Attempt(ctx context.Context) error {
 func (r *Runner) fresh(ctx context.Context) error {
 	r.mu.Lock()
 	if r.j.Phase == PhaseDone {
-		r.j = Journal{} // новый переезд; копия прежнего остаётся на диске (п. 7.3)
+		r.j = Journal{Migrated: true} // новый переезд; копия прежнего остаётся на диске (п. 7.3)
 	}
 	r.mu.Unlock()
 
@@ -364,6 +368,7 @@ func (r *Runner) tail(ctx context.Context, from Phase, conv Converted) error {
 	}
 	if err := r.update(func(j *Journal) {
 		j.Phase, j.Error, j.NextAttempt, j.Attempts = PhaseDone, "", time.Time{}, 0
+		j.Migrated = true
 	}); err != nil {
 		return err
 	}
@@ -400,6 +405,22 @@ var (
 	ErrBadCopyName = errors.New("имя копии не похоже на штамп переезда")
 	ErrCopyNeeded  = errors.New("переезд не закончен: копия нужна для повтора")
 )
+
+// Migrated — переезд хоть раз доходил до done (журналы прежних сборок факта
+// не несут — тогда по фазе).
+func (r *Runner) Migrated() bool {
+	j := r.Journal()
+	return j.Migrated || j.Phase == PhaseDone
+}
+
+// Reset — пакет снят панелью: переезд с начала. Копии остаются (п. 7.3), факт
+// законченного переезда — тоже.
+func (r *Runner) Reset() error {
+	r.attempt.Lock()
+	defer r.attempt.Unlock()
+	migrated := r.Migrated()
+	return r.update(func(j *Journal) { *j = Journal{Migrated: migrated} })
+}
 
 // Copies — все готовые копии в каталоге копий: сами они не удаляются (п. 7.3).
 func (r *Runner) Copies() ([]string, error) { return r.d.Steps.Copies() }

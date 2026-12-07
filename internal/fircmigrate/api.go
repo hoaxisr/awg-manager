@@ -36,6 +36,9 @@ type Journal struct {
 	Report      *Report   `json:"report,omitempty"`
 	Dismissed   bool      `json:"dismissed"`
 	CopyDeleted bool      `json:"copyDeleted"` // ставит DeleteCopy
+	// Migrated — переезд хоть раз дошёл до done; переживает новый переезд и
+	// сброс журнала (Reset, forgetUnstarted).
+	Migrated bool `json:"migrated,omitempty"`
 }
 
 // Manifest — содержимое manifest.json копии.

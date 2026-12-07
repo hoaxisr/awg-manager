@@ -30,6 +30,7 @@ type opsHost struct {
 	installVersion     string
 	updateErr          error
 	installErr         error
+	removeErr          error
 	updateGate         chan struct{}
 	onStart, onStop    func()
 
@@ -151,6 +152,9 @@ func (h *opsHost) Upgrade(_ context.Context, name string) error {
 
 func (h *opsHost) Remove(_ context.Context, name string) error {
 	h.calls = append(h.calls, "remove:"+name)
+	if h.removeErr != nil {
+		return h.removeErr
+	}
 	h.running = false
 	return os.Remove(filepath.Join(h.root, opkgInfoDir, "firc.control"))
 }
@@ -520,6 +524,26 @@ func TestUninstall_KeepsConfigs(t *testing.T) {
 	}
 	if st := m.Status(); st.Error != "" || st.Progress != 1 {
 		t.Fatalf("status = %+v", st)
+	}
+}
+
+// R3-4: снятие пакета панелью сбрасывает переезд; не снялся — не сбрасывает.
+func TestUninstall_ResetsMigration(t *testing.T) {
+	for _, removed := range []bool{true, false} {
+		h := newOpsHost(t, StateReady)
+		if !removed {
+			h.removeErr = errors.New("opkg remove: сбой")
+		}
+		m := h.manager()
+		resets := 0
+		m.SetAfterUninstall(func() error { resets++; return nil })
+		if err := m.StartUninstall(); err != nil {
+			t.Fatal(err)
+		}
+		h.wait(t)
+		if want := map[bool]int{true: 1, false: 0}[removed]; resets != want {
+			t.Errorf("removed=%v: resets = %d, want %d", removed, resets, want)
+		}
 	}
 }
 

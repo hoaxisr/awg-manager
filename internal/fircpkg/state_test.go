@@ -199,6 +199,21 @@ func TestDetect_LegacyByLeftoverFiles(t *testing.T) {
 			}
 		})
 	}
+	// R3-4: признаки по файлам действуют, пока переезд ни разу не доходил до конца.
+	t.Run("ignored after finished migration", func(t *testing.T) {
+		root := newRoot(t)
+		writeFile(t, root, filepath.Join(fircConfDir, "awgm-ext.json"), "{}")
+		migrated := false
+		d := NewDetector(root)
+		d.SetMigrated(func() bool { return migrated })
+		if got, err := d.Detect(); err != nil || got.State != StateLegacy {
+			t.Fatalf("до переезда: %+v %v", got, err)
+		}
+		migrated = true
+		if got, err := d.Detect(); err != nil || got.State != StateAbsent {
+			t.Fatalf("после переезда: %+v %v", got, err)
+		}
+	})
 	// R3-1: прежнего рантайма нет — признак для ядра и вкладки.
 	t.Run("no runtime flag", func(t *testing.T) {
 		root := newRoot(t)

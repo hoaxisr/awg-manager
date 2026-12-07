@@ -63,10 +63,21 @@ const stampWindow = 2 * time.Second
 type Detector struct {
 	root string
 
-	mu     sync.Mutex
-	cached bool
-	key    [8]fileStamp
-	result Info
+	mu       sync.Mutex
+	migrated func() bool
+	// ignoreFiles — снимок migrated для scan и кэша.
+	ignoreFiles bool
+	cached      bool
+	key         [8]fileStamp
+	result      Info
+}
+
+// SetMigrated — переезд хоть раз доходил до конца: признаки прежнего рантайма
+// по одним файлам больше не действуют (п. 6.1).
+func (d *Detector) SetMigrated(f func() bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.migrated = f
 }
 
 // NewDetector создаёт детектор для установки под корнем root.
@@ -108,10 +119,11 @@ func (d *Detector) Detect() (Info, error) {
 		stampOf(os.Lstat(d.path(filepath.Join(fircConfDir, "awgm-ext.json")))),
 		stampOf(os.Stat(d.path(filepath.Join(fircConfDir, "tunnels.yaml")))),
 	}
-	if d.cached && d.key == key {
+	ignore := d.migrated != nil && d.migrated()
+	if d.cached && d.key == key && d.ignoreFiles == ignore {
 		return d.result, nil
 	}
-	d.cached = false
+	d.cached, d.ignoreFiles = false, ignore
 	info, err := d.scan()
 	if err != nil {
 		return Info{}, fmt.Errorf("состояние пакета firc: %w", err)
@@ -171,7 +183,7 @@ func (d *Detector) scan() (Info, error) {
 	// поверх, встал бы с включённым веб-интерфейсом и отверг бы tunnels.yaml.
 	// Нечитаемый файл — не признак и не сбой детектора для всей панели:
 	// ошибку покажет «Установить» (Manager.install).
-	if legacy, _ := legacyFormat(d.path(fircConfDir)); legacy {
+	if legacy, _ := legacyFormat(d.path(fircConfDir)); legacy && !d.ignoreFiles {
 		return Info{State: StateLegacy, Reason: "файлы прежнего рантайма без пакета", NoRuntime: true}, nil
 	}
 
