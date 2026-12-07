@@ -540,7 +540,7 @@ func TestCutover_Ip6tablesFailureOnlyWarns(t *testing.T) {
 	rig.write("/opt/sbin/ip6tables", "")
 	rig.cfg.Run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		if strings.HasSuffix(name, "ip6tables") {
-			return []byte("ip6tables v1.4.21: can't initialize ip6tables table `filter': Address family not supported by protocol"), errors.New("exit status 3")
+			return []byte("ip6tables v1.4.21: can't initialize ip6tables table `filter': Permission denied (you must be root)"), errors.New("exit status 3")
 		}
 		return nil, nil
 	}
@@ -550,6 +550,25 @@ func TestCutover_Ip6tablesFailureOnlyWarns(t *testing.T) {
 	if len(rig.warns) == 0 || !strings.Contains(rig.warns[0], "ip6tables") {
 		t.Errorf("warns = %v", rig.warns)
 	}
+
+	// N-5: ядро без IPv6 — не отказ: ни сбоя, ни предупреждения.
+	t.Run("NoIPv6", func(t *testing.T) {
+		rig := newOSRig(t)
+		seedCutover(rig)
+		rig.write("/opt/sbin/ip6tables", "")
+		rig.cfg.Run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if strings.HasSuffix(name, "ip6tables") {
+				return []byte("ip6tables v1.4.21: can't initialize ip6tables table `filter': Address family not supported by protocol"), errors.New("exit status 3")
+			}
+			return nil, nil
+		}
+		if err := rig.steps().Cutover(context.Background(), testStamp, cutoverConverted()); err != nil {
+			t.Fatalf("Cutover: %v", err)
+		}
+		if len(rig.warns) != 0 {
+			t.Errorf("warns = %v", rig.warns)
+		}
+	})
 }
 
 // ipkBytes — пакет opkg: tar.gz с control.tar.gz, в нём ./control.

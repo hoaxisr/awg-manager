@@ -541,11 +541,26 @@ func TestSweep_Ip6tablesRead(t *testing.T) {
 	})
 	// v6 — best-effort, как в прежнем рантайме (runBestEffortIP6Tables): отказ
 	// ip6tables на роутере без IPv6 не должен валить cutover и выключать AWGM Route.
+	// N-5: ядро без IPv6 — не отказ, а «таблицы нет»: уборка идёт на каждом
+	// старте панели, предупреждение там — шум без действия.
+	t.Run("no IPv6 is skipped silently", func(t *testing.T) {
+		r, root := dirtyRouter(t)
+		run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if strings.HasSuffix(name, "/ip6tables") {
+				return fail("ip6tables v1.4.21: can't initialize ip6tables table `filter': Address family not supported by protocol")
+			}
+			return r.run(ctx, name, args...)
+		}
+		if err := SweepLegacy(context.Background(), run, root, noWarn(t)); err != nil {
+			t.Fatalf("SweepLegacy: %v", err)
+		}
+		noLineContains(t, r.ipt["4/filter"], "AWGM_CUTOVER_GUARD")
+	})
 	t.Run("other read failure only warns", func(t *testing.T) {
 		r, root := dirtyRouter(t)
 		run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			if strings.HasSuffix(name, "/ip6tables") && slices.Contains(args, "-S") && slices.Contains(args, "mangle") {
-				return fail("ip6tables v1.4.21: can't initialize ip6tables table `mangle': Address family not supported by protocol")
+				return fail("ip6tables v1.4.21: can't initialize ip6tables table `mangle': Permission denied (you must be root)")
 			}
 			return r.run(ctx, name, args...)
 		}

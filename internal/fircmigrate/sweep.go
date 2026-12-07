@@ -109,8 +109,8 @@ func parseIptables(out string) (refs [][]string, chains []string) {
 
 // readIptables читает таблицы v4 и, если есть бинарь, v6. Отказы v4 — в errs.
 // v6 — best-effort, как в прежнем рантайме (runBestEffortIP6Tables): его
-// отказы (роутер без IPv6) — в warns; отсутствующая таблица (mangle v6 есть не
-// на всех прошивках) не отказ вовсе.
+// отказы — в warns; отсутствующая таблица (mangle v6 есть не на всех
+// прошивках) и ядро без IPv6 не отказ вовсе.
 func readIptables(ctx context.Context, run Cmd, root string) (tables []iptTable, errs, warns []error) {
 	type src struct {
 		bin    string
@@ -127,8 +127,11 @@ func readIptables(ctx context.Context, run Cmd, root string) (tables []iptTable,
 		for _, table := range s.tables {
 			out, err := run(ctx, s.bin, "-w", "-t", table, "-S")
 			if err != nil {
-				absent := errors.Is(err, exec.ErrNotFound) ||
-					strings.Contains(strings.ToLower(string(out)), "table does not exist")
+				// Ядро без IPv6 — тоже «таблицы нет»: уборка идёт на каждом
+				// старте панели, предупреждать там не о чем.
+				low := strings.ToLower(string(out))
+				absent := errors.Is(err, exec.ErrNotFound) || strings.Contains(low, "table does not exist") ||
+					strings.Contains(low, "address family not supported")
 				switch {
 				case s.bin == "iptables":
 					errs = append(errs, cmdErr(s.bin+" -t "+table+" -S", out, err))
