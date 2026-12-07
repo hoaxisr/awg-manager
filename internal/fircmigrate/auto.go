@@ -98,6 +98,9 @@ func (a *Auto) pass(ctx context.Context, manual bool) {
 				continue
 			}
 			if !legacy {
+				// Переносить нечего — нажатие «Перенести настройки» тоже снято:
+				// вернувшиеся файлы снова ждут кнопки (Н6-4).
+				a.userStarted.Store(false)
 				a.r.forgetUnstarted()
 				return
 			}

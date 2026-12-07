@@ -1604,6 +1604,19 @@ func TestAuto_KickAtExitNotLost(t *testing.T) {
 	}
 }
 
+// Н6-4: нажатие «Перенести настройки» действует, пока есть что переносить:
+// цикл увидел «переезжать нечего» — нажатие сброшено, вернувшиеся файлы снова
+// ждут кнопки.
+func TestAuto_UserStartClearedWhenNothingToMigrate(t *testing.T) {
+	h := newHarness(t)
+	rig := newAuto(h, false)
+	rig.a.MarkUserStarted()
+	rig.a.Loop(context.Background()) // не legacy — выход
+	if !rig.a.AwaitsUser(true) {
+		t.Error("нажатие пережило «переезжать нечего»: вернувшиеся файлы не ждут кнопки")
+	}
+}
+
 func TestAuto_SecondLoopIsNoop(t *testing.T) {
 	h := newHarness(t)
 	h.steps.fetchErrs = []error{errBoom}
