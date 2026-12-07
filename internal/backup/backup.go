@@ -438,6 +438,13 @@ func shouldSkip(rel string) bool {
 	if strings.Contains(rel, ".pre-restore-") || strings.HasPrefix(rel, ".awg-manager-restore-") {
 		return true
 	}
+	// Журнал и копия переезда на пакет firc (fircmigrate.JournalPath, CopiesDir):
+	// журнал описывает пакеты в /opt, которых архив не несёт, — восстановленная
+	// чужая фаза запирает вкладку или повторяет cutover; копия хранит hwid
+	// устройства и ссылки подписок.
+	if rel == "firc-migration.json" || rel == "firc-migration" || strings.HasPrefix(rel, "firc-migration/") {
+		return true
+	}
 	// Снимки перед обновлением в архив не едут (архив в архиве), а
 	// восстановление их не трогает: иначе откат на снимок стирал бы сами снимки.
 	if rel == SnapshotDir || strings.HasPrefix(rel, SnapshotDir+"/") {
