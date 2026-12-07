@@ -309,6 +309,13 @@ func (e *Engine) Startup(ctx context.Context) error {
 		return e.d.SetAutostart(false)
 	}
 	// Работающий firc при выбранном sing-box (поставлен мимо панели).
+	return e.adoptRunning(ctx)
+}
+
+// adoptRunning — работающий firc при выбранном sing-box (п. 6.5): sing-box
+// занят — конфликт, ничего не останавливается; свободен — firc принимается.
+// Лок держит вызывающий.
+func (e *Engine) adoptRunning(ctx context.Context) error {
 	if e.h.SingboxBusy(ctx) {
 		e.conflict.Store(true)
 		return nil

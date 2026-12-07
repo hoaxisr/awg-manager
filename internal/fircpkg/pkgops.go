@@ -254,8 +254,18 @@ func (m *Manager) webUIOff() error {
 }
 
 // upgrade: prerm пакета останавливает демон, postinst запускает, если нет метки.
+// Работавший в unsupported при выбранном sing-box firc (принятие чужого firc
+// на старте идёт только в ready) после обновления проходит развилку Startup (п. 6.5), а
+// не остаётся выключенным. Версия не сменилась (новее в репозитории нет) —
+// opkg ничего не делал: демон и метка остаются как были.
 func (m *Manager) upgrade(ctx context.Context) error {
+	before, err := m.det.Detect()
+	if err != nil {
+		return err
+	}
 	selected := m.e.Selected(ctx)
+	adopt := before.State == StateUnsupported && !selected && m.d.Running(ctx)
+	autostart := m.d.Autostart()
 	if err := m.d.SetAutostart(selected); err != nil {
 		return err
 	}
@@ -266,8 +276,17 @@ func (m *Manager) upgrade(ctx context.Context) error {
 		return errors.Join(err, updErr)
 	}
 	m.setProgress(.85)
+	if after, err := m.det.Detect(); err == nil && after.State != StateReady && after.Version == before.Version {
+		return errors.Join(ErrNotReady{Info: after}, m.d.SetAutostart(autostart))
+	}
 	if err := m.checkInstalled(ctx); err != nil {
 		return err
+	}
+	if adopt {
+		if err := m.d.Start(ctx); err != nil {
+			return err
+		}
+		return m.e.adoptRunning(ctx)
 	}
 	return m.startIfSelected(ctx, selected)
 }

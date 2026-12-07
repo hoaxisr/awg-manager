@@ -368,6 +368,91 @@ func TestUpgrade_SyncsFlagToEngineStateFirst(t *testing.T) {
 	}
 }
 
+// unsupportedRunning — firc старой версии (1.0 при минимальной 2.0) работает
+// мимо панели при выбранном sing-box; хуки движка пишут в h.
+func unsupportedRunning(t *testing.T, singboxBusy bool) (*opsHost, *[]string) {
+	t.Helper()
+	setMinVersion(t, "2.0")
+	h := newOpsHost(t, StateReady)
+	h.running, h.autostart, h.installVersion = true, true, "2.0"
+	var hooks []string
+	h.engine.h.SingboxBusy = func(context.Context) bool { return singboxBusy }
+	h.engine.h.CommitSettings = func(_ context.Context, e string) error {
+		hooks = append(hooks, "commit:"+e)
+		h.engineName = e
+		return nil
+	}
+	h.engine.h.ParkForStartup = func(context.Context) error { hooks = append(hooks, "park"); return nil }
+	return h, &hooks
+}
+
+// I-5: «Обновить» в unsupported у работавшего чужого firc — после обновления та
+// же развилка, что на старте (п. 6.5), а не молча выключенный демон.
+func TestUpgrade_UnsupportedRunningAcceptedWhenSingboxFree(t *testing.T) {
+	h, hooks := unsupportedRunning(t, false)
+	m := h.manager()
+	if err := m.StartUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if st := m.Status(); st.Error != "" {
+		t.Fatalf("status = %+v", st)
+	}
+	if !h.running || !h.autostart || h.engineName != "firc" || h.engine.Conflict() {
+		t.Fatalf("running=%v autostart=%v engine=%s conflict=%v calls=%v", h.running, h.autostart, h.engineName, h.engine.Conflict(), h.calls)
+	}
+	if !slices.Equal(*hooks, []string{"commit:firc", "park"}) {
+		t.Fatalf("hooks = %v", *hooks)
+	}
+}
+
+func TestUpgrade_UnsupportedRunningConflictWhenSingboxBusy(t *testing.T) {
+	h, hooks := unsupportedRunning(t, true)
+	m := h.manager()
+	if err := m.StartUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if st := m.Status(); st.Error != "" {
+		t.Fatalf("status = %+v", st)
+	}
+	if !h.running || h.engineName != "sing-box" || !h.engine.Conflict() || len(*hooks) != 0 {
+		t.Fatalf("running=%v engine=%s conflict=%v hooks=%v", h.running, h.engineName, h.engine.Conflict(), *hooks)
+	}
+}
+
+func TestUpgrade_UnsupportedStoppedStaysDown(t *testing.T) {
+	h, hooks := unsupportedRunning(t, false)
+	h.running, h.autostart = false, false
+	m := h.manager()
+	if err := m.StartUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if h.running || h.engineName != "sing-box" || len(*hooks) != 0 {
+		t.Fatalf("running=%v engine=%s hooks=%v", h.running, h.engineName, *hooks)
+	}
+}
+
+// В репозитории не новее: opkg upgrade ничего не сделал — работавший демон не
+// останавливается и метка не ставится.
+func TestUpgrade_NothingNewerLeavesDaemonAlone(t *testing.T) {
+	h, _ := unsupportedRunning(t, false)
+	h.engineName = "firc"
+	h.installVersion = "1.0"
+	m := h.manager()
+	if err := m.StartUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if st := m.Status(); !strings.Contains(st.Error, "1.0") {
+		t.Fatalf("status = %+v", st)
+	}
+	if slices.Contains(h.calls, "stop") || !h.autostart {
+		t.Fatalf("calls = %v autostart=%v", h.calls, h.autostart)
+	}
+}
+
 func TestUninstall_RefusedWhileEnabled(t *testing.T) {
 	h := newOpsHost(t, StateReady)
 	h.engineName = "firc"
