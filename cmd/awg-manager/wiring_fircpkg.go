@@ -299,14 +299,15 @@ func (a *app) fircLegacy() (bool, error) {
 func (a *app) setFircMigrationContext(ctx context.Context) { a.fircMigCtx.Store(&ctx) }
 
 // kickFircMigration — «Повторить». Цикл уже вышел (пакет был в ready, после
-// снятия снова legacy) — запускается заново, а не будит пустоту.
-// Цикл, выходящий ровно в этот момент, пинок потеряет: повторное нажатие запустит новый.
+// снятия снова legacy) — запускается заново, а не будит пустоту. TryKick и
+// выход цикла атомарны: пинок у выхода не теряется.
 func (a *app) kickFircMigration() {
-	if ctx := a.fircMigCtx.Load(); ctx != nil && !a.fircMigration.Looping() {
-		go a.runFircMigration(*ctx)
+	if a.fircMigration.TryKick() {
 		return
 	}
-	a.fircMigration.Kick()
+	if ctx := a.fircMigCtx.Load(); ctx != nil {
+		go a.runFircMigration(*ctx)
+	}
 }
 
 // fircMigrationAPI — переезд для API: «Повторить» через kickFircMigration.

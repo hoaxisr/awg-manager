@@ -3,6 +3,7 @@ package fircmigrate
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -22,7 +23,9 @@ type Auto struct {
 	isLegacy func() (bool, error)
 	after    func(time.Duration) <-chan time.Time
 
-	kick    chan struct{}
+	kick chan struct{}
+	// mu — выход цикла и TryKick атомарны друг относительно друга.
+	mu      sync.Mutex
 	looping atomic.Bool
 	running atomic.Bool
 }
@@ -43,10 +46,36 @@ func (a *Auto) Loop(ctx context.Context) {
 	if !a.looping.CompareAndSwap(false, true) {
 		return
 	}
-	defer a.looping.Store(false)
 	// Сбой verify до перезапуска панели сам не повторяется.
 	j := a.r.Journal()
 	manual := j.Phase == PhaseVerify && j.Error != ""
+	for {
+		a.pass(ctx, manual)
+		if a.leave(ctx) {
+			return
+		}
+		manual = false // пинок у выхода — это «Повторить»
+	}
+}
+
+// leave — выход цикла, атомарный с TryKick: пинок, принятый до выхода, даёт
+// ещё один проход, а после выхода TryKick отвечает false.
+func (a *Auto) leave(ctx context.Context) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ctx.Err() == nil {
+		select {
+		case <-a.kick:
+			return false
+		default:
+		}
+	}
+	a.looping.Store(false)
+	return true
+}
+
+// pass — проход цикла до выхода: done, «переезжать нечего» или отмена ctx.
+func (a *Auto) pass(ctx context.Context, manual bool) {
 	detectFails := 0
 	for {
 		if manual {
@@ -131,8 +160,16 @@ func (a *Auto) Kick() {
 	}
 }
 
-// Looping — цикл переезда идёт (ждёт или пробует).
-func (a *Auto) Looping() bool { return a.looping.Load() }
+// TryKick — «Повторить»: false — цикла нет, будить некого (запустить заново).
+func (a *Auto) TryKick() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.looping.Load() {
+		return false
+	}
+	a.Kick()
+	return true
+}
 
 // Running — идёт попытка сейчас.
 func (a *Auto) Running() bool { return a.running.Load() }

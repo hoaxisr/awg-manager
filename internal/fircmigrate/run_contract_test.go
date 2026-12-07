@@ -1568,8 +1568,8 @@ func TestAuto_LoopRestartsAfterExit(t *testing.T) {
 	h := newHarness(t)
 	rig := newAuto(h, false)
 	rig.a.Loop(context.Background()) // не legacy — сразу выход
-	if rig.a.Looping() {
-		t.Fatal("Looping после выхода")
+	if rig.a.TryKick() {
+		t.Fatal("TryKick после выхода цикла принят: пинок некому")
 	}
 	rig.mu.Lock()
 	rig.legacy = true
@@ -1578,6 +1578,29 @@ func TestAuto_LoopRestartsAfterExit(t *testing.T) {
 	rig.untilDone(t)
 	if c := h.steps.count("Fetch"); c != 1 {
 		t.Errorf("Fetch вызван %d раз, want 1", c)
+	}
+}
+
+// «Повторить», пришедший, когда цикл уже решил выйти, но ещё не вышел, не
+// теряется: TryKick его принимает, и цикл делает ещё один проход.
+func TestAuto_KickAtExitNotLost(t *testing.T) {
+	h := newHarness(t)
+	r := h.runner()
+	var a *Auto
+	calls, accepted := 0, false
+	a = NewAuto(r, func() (bool, error) {
+		calls++
+		if calls == 1 {
+			accepted = a.TryKick() // пинок между решением о выходе и выходом
+		}
+		return false, nil
+	}, newFakeAfter().after, nil)
+	a.Loop(context.Background())
+	if !accepted {
+		t.Fatal("TryKick во время цикла не принят")
+	}
+	if calls != 2 {
+		t.Errorf("проверок состояния %d, want 2 — пинок у выхода потерян", calls)
 	}
 }
 
