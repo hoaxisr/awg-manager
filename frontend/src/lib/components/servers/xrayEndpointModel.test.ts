@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { coerceXHTTPTuningForMode, createDefaultTuning, defaultXHTTPMode, effectiveXHTTPDisplay, isKeenDNSHost } from './xrayEndpointModel';
+import { coerceXHTTPTuningForMode, createDefaultTuning, defaultXHTTPMode, effectiveXHTTPDisplay, isKeenDNSHost, modeOnSchemeSwitch } from './xrayEndpointModel';
 
 describe('isKeenDNSHost', () => {
 	it('recognizes Keenetic / Netcraze / CrazeDNS hostnames', () => {
@@ -52,5 +52,20 @@ describe('isKeenDNSHost', () => {
 			preset: 'live_low_latency',
 			uplinkMethod: 'POST',
 		});
+	});
+});
+
+describe('modeOnSchemeSwitch', () => {
+	it('keeps an explicit packet-up when the endpoint is already direct (re-click KeenDNS tab)', () => {
+		expect(modeOnSchemeSwitch('packet-up', 'direct', 'direct')).toBe('packet-up');
+	});
+	it('switches CDN packet-up to stream-one when moving to a direct scheme', () => {
+		expect(modeOnSchemeSwitch('packet-up', 'external_https', 'direct')).toBe('stream-one');
+	});
+	it('switches stream-one to packet-up when moving to CDN', () => {
+		expect(modeOnSchemeSwitch('stream-one', 'direct', 'external_https')).toBe('packet-up');
+	});
+	it('never touches finiteproto', () => {
+		expect(modeOnSchemeSwitch('finiteproto', 'external_https', 'direct')).toBe('finiteproto');
 	});
 });

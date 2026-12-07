@@ -11,6 +11,7 @@
 	import XrayEndpointFields from './XrayEndpointFields.svelte';
 	import {
 		coerceXHTTPTuningForMode,
+		modeOnSchemeSwitch,
 		createDefaultTuning,
 		defaultXHTTPMode,
 		getEndpointScheme,
@@ -185,10 +186,8 @@
 			(p) => p.compatible && !p.fqdn.toLowerCase().startsWith('tg.')
 		)?.fqdn || '';
 		if (scheme === 'cdn') {
+			editEndpoint.mode = modeOnSchemeSwitch(editEndpoint.mode, editEndpoint.connection_way, 'external_https');
 			editEndpoint.connection_way = 'external_https';
-			if (editEndpoint.mode === 'stream-one') {
-				editEndpoint.mode = 'packet-up';
-			}
 			if (!editEndpoint.origin_host && keendnsPub) {
 				editEndpoint.origin_host = keendnsPub;
 			}
@@ -199,11 +198,9 @@
 				editEndpoint.name = nameCdn();
 			}
 		} else if (scheme === 'keendns_cloud') {
+			editEndpoint.mode = modeOnSchemeSwitch(editEndpoint.mode, editEndpoint.connection_way, 'direct');
 			editEndpoint.connection_way = 'direct';
 			editEndpoint.origin_type = 'cloud_address';
-			if (editEndpoint.mode !== 'finiteproto') {
-				editEndpoint.mode = 'stream-one';
-			}
 			coerceXHTTPTuningForMode(editEndpoint);
 			if (!editEndpoint.public_domain && keendnsPub) {
 				editEndpoint.public_domain = keendnsPub;
@@ -217,11 +214,9 @@
 				editEndpoint.name = nameKeendnsCloud();
 			}
 		} else {
+			editEndpoint.mode = modeOnSchemeSwitch(editEndpoint.mode, editEndpoint.connection_way, 'direct');
 			editEndpoint.connection_way = 'direct';
 			editEndpoint.origin_type = 'public_address';
-			if (editEndpoint.mode !== 'finiteproto') {
-				editEndpoint.mode = 'stream-one';
-			}
 			coerceXHTTPTuningForMode(editEndpoint);
 			if (!editEndpoint.public_domain && keendnsPub) {
 				editEndpoint.public_domain = keendnsPub;

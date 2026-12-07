@@ -28,6 +28,14 @@ export function defaultXHTTPMode(domain?: string, connectionWay?: string): 'stre
  * Xray-core и sing-box допускают uplinkHTTPMethod=GET только для packet-up.
  * При переключении на stream-one / stream-up / auto меняет GET (или пресет cdn_get) на POST.
  */
+/** Режим при смене схемы маршрута: меняется только при переходе CDN ↔ прямой
+ *  (KeenDNS/IP); повторный клик по той же схеме явный выбор не трогает. */
+export function modeOnSchemeSwitch(mode: string | undefined, fromWay: string | undefined, toWay: string): string | undefined {
+	if (mode === 'finiteproto' || fromWay === toWay) return mode;
+	if (toWay === 'direct') return 'stream-one';
+	return mode === 'stream-one' ? 'packet-up' : mode;
+}
+
 export function coerceXHTTPTuningForMode(ep: XrayEndpointConfig): void {
 	const mode = (ep.mode || defaultXHTTPMode(ep.public_domain, ep.connection_way)).trim().toLowerCase();
 	if (mode === 'packet-up' || mode === 'finiteproto') return;
