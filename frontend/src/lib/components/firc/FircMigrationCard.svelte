@@ -99,6 +99,8 @@
 
 	const copyLine = $derived.by(() => {
 		if (migration.copyDeleted) return m.firc_mig_copy_deleted();
+		// Копия журнала уже есть в списке копий — второй раз путь не нужен.
+		if (migration.stamp && migration.copies?.includes(migration.stamp)) return '';
 		if (migration.copyPath) return m.firc_mig_copy_at({ path: migration.copyPath });
 		return m.firc_mig_copy_will({ path: migration.copiesDir });
 	});
@@ -147,7 +149,7 @@
 			</section>
 		{/if}
 
-		<p class="mig-muted mig-copy">{copyLine}</p>
+		{#if copyLine}<p class="mig-muted mig-copy">{copyLine}</p>{/if}
 		{#if migration.copies?.length}
 			<ul class="mig-list">
 				{#each migration.copies as name (name)}

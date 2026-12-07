@@ -112,7 +112,9 @@ describe('карточка переезда на пакет firc', () => {
 	it('отчёт: «Удалить копию» спрашивает подтверждение, «Понятно» закрывает', async () => {
 		const onaction = show(mig({ phase: 'done', stamp: 's', copyPath: '/opt/etc/awg-manager/firc-migration/s', copies: ['s'] }));
 		expect(screen.getByText(m.firc_mig_done_title())).toBeInTheDocument();
-		expect(screen.getByText(m.firc_mig_copy_at({ path: '/opt/etc/awg-manager/firc-migration/s' }))).toBeInTheDocument();
+		// N4-6: копия журнала — одной строкой списка, без повтора в copyLine.
+		expect(screen.queryByText(m.firc_mig_copy_at({ path: '/opt/etc/awg-manager/firc-migration/s' }))).not.toBeInTheDocument();
+		expect(screen.getAllByText(/firc-migration\/s$/)).toHaveLength(1);
 		expect(screen.queryByRole('button', { name: m.firc_mig_retry() })).not.toBeInTheDocument();
 
 		await fireEvent.click(screen.getByRole('button', { name: m.firc_mig_delete_copy() }));
@@ -143,6 +145,11 @@ describe('карточка переезда на пакет firc', () => {
 		show(mig({ phase: 'done', stamp: 's', copyPath: '/x', copyDeleted: true }));
 		expect(screen.queryByRole('button', { name: m.firc_mig_delete_copy() })).not.toBeInTheDocument();
 		expect(screen.getByText(m.firc_mig_copy_deleted())).toBeInTheDocument();
+	});
+
+	it('список копий не прочитан — путь копии журнала строкой', () => {
+		show(mig({ phase: 'done', stamp: 's', copyPath: '/opt/etc/awg-manager/firc-migration/s' }));
+		expect(screen.getByText(m.firc_mig_copy_at({ path: '/opt/etc/awg-manager/firc-migration/s' }))).toBeInTheDocument();
 	});
 
 	it('до копии — каталог копий из статуса', () => {
