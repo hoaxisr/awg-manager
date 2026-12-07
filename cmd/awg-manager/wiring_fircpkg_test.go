@@ -414,8 +414,13 @@ func TestMigrationStart_RetryInStartupWindow(t *testing.T) {
 		close(d.release)
 		a.kickFircMigration() // до стартового Loop
 		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		go a.runFircMigration(ctx)
+		done := make(chan struct{})
+		// Цикл пишет журнал в TempDir: дождаться его выхода до уборки каталога.
+		defer func() { cancel(); <-done }()
+		go func() {
+			a.runFircMigration(ctx)
+			close(done)
+		}()
 		testutil.WaitFor(t, func() bool { return a.fircRunner.Journal().Phase == fircmigrate.PhaseDone }, "повтор verify по пинку из окна старта")
 	})
 }
