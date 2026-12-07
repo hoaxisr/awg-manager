@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/fircpkg/contract"
 )
@@ -285,6 +286,31 @@ func TestStartup_UnresolvedConflictSurvivesReboot(t *testing.T) {
 	}
 	if e.Conflict() || !slices.Equal(h.calls, []string{"autostart:off"}) {
 		t.Errorf("после снятия: conflict=%v calls=%v", e.Conflict(), h.calls)
+	}
+}
+
+// R2-3: признак уже стоит — на каждом старте при неснятом конфликте он не
+// переписывается (флеш).
+func TestStartup_ConflictMarkNotRewritten(t *testing.T) {
+	root := stateRoot(t, StateReady)
+	mark := filepath.Join(root, ConflictMarkPath)
+	if err := os.MkdirAll(filepath.Dir(mark), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mark, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(mark, old, old); err != nil {
+		t.Fatal(err)
+	}
+	h := &engineHost{engine: "sing-box", running: true, autostart: true, busy: true}
+	e := NewEngine(NewDetector(root), h, h.hooks())
+	if err := e.Startup(context.Background()); err != nil || !e.Conflict() {
+		t.Fatalf("Startup: %v, conflict=%v", err, e.Conflict())
+	}
+	if fi, err := os.Stat(mark); err != nil || !fi.ModTime().Equal(old) {
+		t.Fatalf("признак переписан: %v %v", fi.ModTime(), err)
 	}
 }
 

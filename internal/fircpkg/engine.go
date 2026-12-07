@@ -81,13 +81,27 @@ func (e *Engine) Conflict() bool { return e.conflict.Load() }
 
 func (e *Engine) conflictMark() string { return filepath.Join(e.det.root, ConflictMarkPath) }
 
-// markConflict — конфликт в памяти и на диске.
+// markConflict — конфликт в памяти и на диске. Признак уже стоит — не
+// переписывается (флеш); новый синкается с каталогом: он нужен через перезагрузку.
 func (e *Engine) markConflict() error {
 	e.conflict.Store(true)
-	if err := os.MkdirAll(filepath.Dir(e.conflictMark()), 0o755); err != nil {
+	p := e.conflictMark()
+	if _, err := os.Lstat(p); err == nil {
+		return nil
+	}
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(e.conflictMark(), nil, 0o644)
+	if err := os.WriteFile(p, nil, 0o644); err != nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // clearConflict снимает конфликт. Признак не удалился — не ошибка действия:
