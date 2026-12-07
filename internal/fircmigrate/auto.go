@@ -27,7 +27,9 @@ type Auto struct {
 	// mu — выход цикла и TryKick атомарны друг относительно друга.
 	mu      sync.Mutex
 	looping atomic.Bool
-	running atomic.Bool
+	// userStarted — нажата «Перенести настройки» (legacy по одним файлам).
+	userStarted atomic.Bool
+	running     atomic.Bool
 }
 
 // NewAuto: isLegacy — стоит прежний рантайм; ошибка — состояние не прочитано.
@@ -158,6 +160,17 @@ func (a *Auto) Kick() {
 	case a.kick <- struct{}{}:
 	default:
 	}
+}
+
+// MarkUserStarted — «Перенести настройки»: переезд legacy по одним файлам
+// разрешён (п. 6.1, вариант A).
+func (a *Auto) MarkUserStarted() { a.userStarted.Store(true) }
+
+// AwaitsUser — legacy по одним файлам (noRuntime) переезжает только по кнопке:
+// её не нажимали и журнал попыток пуст. Записанная фаза — нажатие из прошлого
+// запуска панели, переезд продолжается сам.
+func (a *Auto) AwaitsUser(noRuntime bool) bool {
+	return noRuntime && !a.userStarted.Load() && a.r.Journal().Phase == ""
 }
 
 // TryKick — «Повторить»: false — цикла нет, будить некого (запустить заново).

@@ -113,6 +113,14 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		}
 	});
 
+	// N5-1, вариант A: legacy по одним файлам — переезд по «Перенести настройки».
+	it('legacy по файлам ждёт «Перенести настройки»', async () => {
+		setStatus(base({ state: 'legacy', version: undefined, noRuntime: true, migration: migration({ phase: 'plan', awaitingStart: true }) }));
+		render(FircRouterPanel);
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_mig_start() }));
+		expect(api.fircMigrationAction).toHaveBeenCalledWith('start', undefined);
+	});
+
 	it('legacy после «Стоп»: «Запустить» поднимает прежний демон', async () => {
 		setStatus(base({ state: 'legacy', version: undefined, selected: false, running: false, migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
 		render(FircRouterPanel);

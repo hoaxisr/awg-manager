@@ -574,6 +574,7 @@ const api_ExternalTunnelsResponse: v.GenericSchema = v.looseObject({
 
 const api_FircMigrationStatus: v.GenericSchema = v.looseObject({
 	attempts: v.optional(v.nullable(v.number())),
+	awaitingStart: v.optional(v.nullable(v.boolean())),
 	copies: v.optional(v.nullable(v.array(v.string()))),
 	copiesDir: v.optional(v.nullable(v.string())),
 	copyDeleted: v.optional(v.nullable(v.boolean())),

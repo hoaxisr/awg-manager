@@ -152,6 +152,22 @@ describe('карточка переезда на пакет firc', () => {
 		expect(screen.getByText(m.firc_mig_copy_at({ path: '/opt/etc/awg-manager/firc-migration/s' }))).toBeInTheDocument();
 	});
 
+	// N5-1, вариант A: legacy по одним файлам ждёт кнопки — «Перенести
+	// настройки» вместо «Повторить», текст объясняет, что будет.
+	it('ждёт «Перенести настройки»: кнопка и объяснение, без «Повторить»', async () => {
+		const onaction = show(mig({ phase: 'plan', awaitingStart: true }));
+		expect(screen.getByText(m.firc_mig_await_start())).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: m.firc_mig_retry() })).not.toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_mig_start() }));
+		expect(onaction).toHaveBeenCalledWith('start');
+	});
+
+	it('переезд идёт сам — кнопки «Перенести настройки» нет', () => {
+		show(mig({ phase: 'fetch', error: 'нет сети' }));
+		expect(screen.queryByRole('button', { name: m.firc_mig_start() })).not.toBeInTheDocument();
+		expect(screen.getByRole('button', { name: m.firc_mig_retry() })).toBeInTheDocument();
+	});
+
 	it('до копии — каталог копий из статуса', () => {
 		show(mig({ phase: 'fetch', copiesDir: '/data/copies' }));
 		expect(screen.getByText(m.firc_mig_copy_will({ path: '/data/copies' }))).toBeInTheDocument();

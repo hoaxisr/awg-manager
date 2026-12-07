@@ -57,6 +57,9 @@ type fircPkgMigration interface {
 	Copies() ([]string, error)
 	Kick()
 	Running() bool
+	// Start — «Перенести настройки»: переезд legacy по одним файлам.
+	Start()
+	AwaitsUser(noRuntime bool) bool
 }
 
 // FircMigrationStatus — переезд на пакет firc для вкладки. Конец переезда —
@@ -76,6 +79,8 @@ type FircMigrationStatus struct {
 	// Report — до copy план по живой конфигурации, дальше — из журнала.
 	Report    *fircmigrate.Report `json:"report,omitempty"`
 	Dismissed bool                `json:"dismissed"`
+	// AwaitingStart — legacy по одним файлам: переезд ждёт «Перенести настройки».
+	AwaitingStart bool `json:"awaitingStart,omitempty"`
 }
 
 // FircWebUIStatus — веб-интерфейс firc по firc.conf пакета.
@@ -105,7 +110,7 @@ type fircPkgControlRequest struct {
 }
 
 type fircPkgMigrationRequest struct {
-	Action string `json:"action"`         // retry | dismiss | delete-copy
+	Action string `json:"action"`         // start | retry | dismiss | delete-copy
 	Name   string `json:"name,omitempty"` // delete-copy: штамп копии из migration.copies
 }
 
@@ -246,17 +251,17 @@ func (h *FircPkgHandler) status(ctx context.Context) (FircStatus, error) {
 			st.WebUI = FircWebUIStatus{Enabled: on, Port: port}
 		}
 	}
-	st.Migration = h.migrationStatus(info.State)
+	st.Migration = h.migrationStatus(info)
 	return st, nil
 }
 
 // migrationStatus — переезд для вкладки; nil — переезда не было и не будет.
-func (h *FircPkgHandler) migrationStatus(state fircpkg.State) *FircMigrationStatus {
+func (h *FircPkgHandler) migrationStatus(info fircpkg.Info) *FircMigrationStatus {
 	if h.mig == nil {
 		return nil
 	}
 	j := h.mig.Journal()
-	legacy := state == fircpkg.StateLegacy
+	legacy := info.State == fircpkg.StateLegacy
 	// Фаза до cutover без прежнего рантайма (firc поставлен руками, восстановлен
 	// бэкап) — не переезд: журнал сбросит задача переезда, вкладку он не запирает.
 	if !legacy && (j.Phase == "" || j.Phase.BeforeCutover()) {
@@ -265,7 +270,8 @@ func (h *FircPkgHandler) migrationStatus(state fircpkg.State) *FircMigrationStat
 	m := &FircMigrationStatus{
 		Phase: string(j.Phase), Running: h.mig.Running(), Error: j.Error, Attempts: j.Attempts,
 		Stamp: j.Stamp, CopyDeleted: j.CopyDeleted, Version: j.Version, Report: j.Report, Dismissed: j.Dismissed,
-		CopiesDir: fircmigrate.CopiesDir,
+		CopiesDir:     fircmigrate.CopiesDir,
+		AwaitingStart: legacy && h.mig.AwaitsUser(info.NoRuntime),
 	}
 	if m.Phase == "" {
 		m.Phase = string(fircmigrate.PhasePlan)
@@ -465,7 +471,7 @@ func (h *FircPkgHandler) handleWebUI(w http.ResponseWriter, r *http.Request) {
 }
 
 // @Summary Retry the migration to the firc package, or close its report
-// @Description Actions: retry (wake the migration task now), dismiss (close the report, only after the migration is done), delete-copy (remove the copy named by name, one of migration.copies; the copy an unfinished migration needs is refused). The migration itself starts only by the panel.
+// @Description Actions: start (the user's "migrate settings": a legacy state found by old-runtime files only migrates only after it), retry (wake the migration task now), dismiss (close the report, only after the migration is done), delete-copy (remove the copy named by name, one of migration.copies; the copy an unfinished migration needs is refused). With an old runtime present the migration starts by the panel itself.
 // @Tags firc
 // @Accept json
 // @Produce json
@@ -506,7 +512,22 @@ func (h *FircPkgHandler) handleMigration(w http.ResponseWriter, r *http.Request)
 			response.ErrorWithStatus(w, http.StatusConflict, "Переезжать нечего.", "FIRC_NOTHING_TO_MIGRATE")
 			return
 		}
+		if info.State == fircpkg.StateLegacy && h.mig.AwaitsUser(info.NoRuntime) {
+			response.ErrorWithStatus(w, http.StatusConflict, "Переезд начнётся по кнопке «Перенести настройки».", "FIRC_MIGRATION_AWAITS_START")
+			return
+		}
 		h.mig.Kick()
+	case "start":
+		info, derr := h.det.Detect()
+		if derr != nil {
+			response.ErrorWithStatus(w, http.StatusInternalServerError, derr.Error(), "FIRC_STATE_FAILED")
+			return
+		}
+		if info.State != fircpkg.StateLegacy {
+			response.ErrorWithStatus(w, http.StatusConflict, "Переезжать нечего.", "FIRC_NOTHING_TO_MIGRATE")
+			return
+		}
+		h.mig.Start()
 	case "dismiss":
 		err = h.mig.Dismiss()
 	case "delete-copy":

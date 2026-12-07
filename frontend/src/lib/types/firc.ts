@@ -138,6 +138,8 @@ export interface FircMigrationStatus {
 	/** Каталог копий: туда ляжет копия, пока её ещё нет. */
 	copiesDir: string;
 	copyDeleted: boolean;
+	/** Legacy по одним файлам: переезд ждёт «Перенести настройки». */
+	awaitingStart?: boolean;
 	/** Штампы всех копий в каталоге копий, по времени. */
 	copies?: string[] | null;
 	version?: string;
@@ -173,7 +175,7 @@ export function fircMigrating(st: FircStatus | null): boolean {
 }
 
 export type FircControlAction = 'start' | 'stop' | 'restart' | 'keep-firc' | 'keep-singbox';
-export type FircMigrationAction = 'retry' | 'dismiss' | 'delete-copy';
+export type FircMigrationAction = 'start' | 'retry' | 'dismiss' | 'delete-copy';
 
 const WEB_HOST_NAME = /^([A-Za-z0-9-]+\.)*[A-Za-z][A-Za-z0-9-]*$/;
 const WEB_HOST_V4 = /^\d{1,3}(\.\d{1,3}){3}$/;

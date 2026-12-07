@@ -33,7 +33,11 @@
 	const afterCutover = $derived(['cutover', 'install', 'verify'].includes(migration.phase));
 	const locked = $derived(busy || migration.running);
 
+	// Legacy по одним файлам: переезд только по кнопке (п. 6.1, вариант A).
+	const awaiting = $derived(!!migration.awaitingStart && !migration.running);
+
 	const headline = $derived.by(() => {
+		if (awaiting) return m.firc_mig_await_start();
 		if (migration.running) return m.firc_mig_running({ step });
 		if (!migration.error) return m.firc_mig_pending();
 		if (afterCutover) return m.firc_mig_failed_step({ step });
@@ -110,7 +114,7 @@
 	{#snippet header()}
 		<div class="mig-head">
 			<span class="mig-title">{done ? m.firc_mig_done_title() : m.firc_mig_title()}</span>
-			{#if !done}<Badge variant={migration.error ? 'warning' : 'info'} size="xs">{step}</Badge>{/if}
+			{#if !done && !awaiting}<Badge variant={migration.error ? 'warning' : 'info'} size="xs">{step}</Badge>{/if}
 		</div>
 	{/snippet}
 
@@ -170,6 +174,8 @@
 		<div class="mig-actions">
 			{#if done}
 				<Button size="sm" variant="primary" disabled={locked} onclick={() => onaction('dismiss')}>{m.firc_mig_dismiss()}</Button>
+			{:else if awaiting}
+				<Button size="sm" variant="primary" disabled={locked} onclick={() => onaction('start')}>{m.firc_mig_start()}</Button>
 			{:else}
 				<Button size="sm" variant="secondary" disabled={locked} onclick={() => onaction('retry')}>{m.firc_mig_retry()}</Button>
 			{/if}

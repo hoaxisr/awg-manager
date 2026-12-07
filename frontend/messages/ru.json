@@ -9188,6 +9188,8 @@
 	"firc_mig_step_verify": "проверка",
 	"firc_mig_step_done": "готово",
 	"firc_mig_retry": "Повторить",
+	"firc_mig_start": "Перенести настройки",
+	"firc_mig_await_start": "Найдены файлы прежнего рантайма AWGM Route. Панель переведёт их в формат firc и поставит пакет firc. Копия прежней конфигурации сохранится.",
 	"firc_mig_dismiss": "Понятно",
 	"firc_mig_delete_copy": "Удалить копию",
 	"firc_mig_delete_copy_confirm": "Удалить копию прежней конфигурации?",

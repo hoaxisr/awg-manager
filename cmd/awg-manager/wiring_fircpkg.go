@@ -291,7 +291,8 @@ func (a *app) fircLegacy() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return info.State == fircpkg.StateLegacy, nil
+	// Legacy по одним файлам до «Перенести настройки» — «переезжать нечего».
+	return info.State == fircpkg.StateLegacy && !a.fircMigration.AwaitsUser(info.NoRuntime), nil
 }
 
 // setFircMigrationContext — жизнь демона панели для перезапуска цикла переезда.
@@ -320,6 +321,12 @@ type fircMigrationAPI struct {
 }
 
 func (m fircMigrationAPI) Kick() { m.kick() }
+
+// Start — «Перенести настройки».
+func (m fircMigrationAPI) Start() {
+	m.Auto.MarkUserStarted()
+	m.kick()
+}
 
 // runFircMigration — переезд после сверки на старте и после миграций: KeenDNS
 // переносится до serve (setupShutdown), уборка Multi-WAN идёт в фоне — её ждём.

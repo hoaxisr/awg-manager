@@ -1730,6 +1730,10 @@ definitions:
     properties:
       attempts:
         type: integer
+      awaitingStart:
+        description: 'AwaitingStart — legacy по одним файлам: переезд ждёт «Перенести
+          настройки».'
+        type: boolean
       copies:
         items:
           type: string
@@ -8098,7 +8102,7 @@ definitions:
   api.fircPkgMigrationRequest:
     properties:
       action:
-        description: retry | dismiss | delete-copy
+        description: start | retry | dismiss | delete-copy
         type: string
       name:
         description: 'delete-copy: штамп копии из migration.copies'
@@ -11308,10 +11312,12 @@ paths:
     post:
       consumes:
       - application/json
-      description: 'Actions: retry (wake the migration task now), dismiss (close the
-        report, only after the migration is done), delete-copy (remove the copy named
-        by name, one of migration.copies; the copy an unfinished migration needs is
-        refused). The migration itself starts only by the panel.'
+      description: 'Actions: start (the user''s "migrate settings": a legacy state
+        found by old-runtime files only migrates only after it), retry (wake the migration
+        task now), dismiss (close the report, only after the migration is done), delete-copy
+        (remove the copy named by name, one of migration.copies; the copy an unfinished
+        migration needs is refused). With an old runtime present the migration starts
+        by the panel itself.'
       parameters:
       - description: Action
         in: body

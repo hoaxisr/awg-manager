@@ -68,7 +68,7 @@ type Detector struct {
 	// ignoreFiles — снимок migrated для scan и кэша.
 	ignoreFiles bool
 	cached      bool
-	key         [10]fileStamp
+	key         [9]fileStamp
 	result      Info
 }
 
@@ -109,7 +109,7 @@ func stampOf(info os.FileInfo, err error) fileStamp {
 func (d *Detector) Detect() (Info, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	key := [10]fileStamp{
+	key := [9]fileStamp{
 		stampOf(os.Stat(d.path(opkgInfoDir))),
 		stampOf(os.Stat(d.path(filepath.Join(opkgInfoDir, PackageName+".control")))),
 		stampOf(os.Lstat(d.path(sbinFircd))),
@@ -119,7 +119,6 @@ func (d *Detector) Detect() (Info, error) {
 		stampOf(os.Lstat(d.path(filepath.Join(fircConfDir, "awgm-ext.json")))),
 		stampOf(os.Stat(d.path(filepath.Join(fircConfDir, "tunnels.yaml")))),
 		stampOf(os.Lstat(d.path(initScript))),
-		stampOf(os.Stat(d.path(filepath.Join(fircConfDir, "groups.yaml")))),
 	}
 	ignore := d.migrated != nil && d.migrated()
 	if d.cached && d.key == key && d.ignoreFiles == ignore {
@@ -209,51 +208,47 @@ func (d *Detector) scan() (Info, error) {
 	return Info{State: StateAbsent}, nil
 }
 
-// legacyFormat — в dir конфигурация прежнего рантайма: верхний ключ
-// configVersion в tunnels.yaml (строгий загрузчик mt-c такой файл отвергает
-// целиком) либо awgm-ext.json вместе с groups.yaml без configVersion (mt-c
-// пишет его в groups.yaml). Одиночный awgm-ext.json рядом с файлами mt-c — не
-// признак: mt-c его не читает (решение владельца 07.12, R3-4). Нечитаемый
-// tunnels.yaml без других признаков — ошибка: формат не определён. Отдаёт
-// пути файлов-признаков; пусто — не прежний формат.
+// legacyFormat — в dir конфигурация прежнего рантайма: awgm-ext.json (его пишет
+// только прежняя панель) или верхний ключ configVersion в tunnels.yaml (строгий
+// загрузчик mt-c такой файл отвергает целиком). groups.yaml не признак: прежняя
+// панель и mt-c пишут его одинаково, с configVersion 0.7.0 (N5-1). Нечитаемый
+// tunnels.yaml без awgm-ext.json — ошибка: формат не определён. Отдаёт пути
+// файлов-признаков; пусто — не прежний формат.
 func legacyFormat(dir string) ([]string, error) {
-	tunnelsPath := filepath.Join(dir, "tunnels.yaml")
-	cv, _, tunnelsErr := hasConfigVersion(tunnelsPath)
-	if tunnelsErr == nil && cv {
-		return []string{tunnelsPath}, nil
-	}
-	if tunnelsErr != nil {
-		// Выхода из интерфейса нет: текст говорит, что сделать руками.
-		tunnelsErr = fmt.Errorf("файл %s не читается (%w): исправьте или удалите его", tunnelsPath, tunnelsErr)
-	}
-	extPath, groupsPath := filepath.Join(dir, "awgm-ext.json"), filepath.Join(dir, "groups.yaml")
-	if _, err := os.Lstat(extPath); errors.Is(err, os.ErrNotExist) {
-		return nil, tunnelsErr
-	} else if err != nil {
+	var files []string
+	extPath := filepath.Join(dir, "awgm-ext.json")
+	if _, err := os.Lstat(extPath); err == nil {
+		files = append(files, extPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	cv, exists, err := hasConfigVersion(groupsPath)
-	if err != nil || !exists || cv {
-		return nil, errors.Join(tunnelsErr, err)
+	tunnelsPath := filepath.Join(dir, "tunnels.yaml")
+	cv, err := hasConfigVersion(tunnelsPath)
+	if err != nil && len(files) == 0 {
+		// Выхода из интерфейса нет: текст говорит, что сделать руками.
+		return nil, fmt.Errorf("файл %s не читается (%w): исправьте или удалите его", tunnelsPath, err)
 	}
-	return []string{extPath, groupsPath}, nil
+	if cv {
+		files = append(files, tunnelsPath)
+	}
+	return files, nil
 }
 
-// hasConfigVersion — верхний ключ configVersion в YAML-файле; exists — файл есть.
-func hasConfigVersion(path string) (cv, exists bool, err error) {
+// hasConfigVersion — верхний ключ configVersion в YAML-файле; нет файла — false.
+func hasConfigVersion(path string) (bool, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, false, nil
+		return false, nil
 	}
 	if err != nil {
-		return false, true, err
+		return false, err
 	}
 	var top map[string]yaml.Node
 	if err := yaml.Unmarshal(raw, &top); err != nil {
-		return false, true, err
+		return false, err
 	}
-	_, cv = top["configVersion"]
-	return cv, true, nil
+	_, cv := top["configVersion"]
+	return cv, nil
 }
 
 // listHas — есть ли файл в списке пакета opkg. Снятый между чтением каталога и

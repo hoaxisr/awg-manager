@@ -347,7 +347,7 @@ func TestControl_NoLegacyRuntime(t *testing.T) {
 	if err := os.WriteFile(ext, []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f.write("opt/etc/firc/groups.yaml", "groups: []\n") // прежний рантайм: без configVersion
+	f.write("opt/etc/firc/groups.yaml", "configVersion: 0.7.0\ngroups: []\n")
 	st, raw := decodePkgStatus(t, f.serve(http.MethodGet, "/api/firc/status", ""))
 	if st.State != "legacy" || raw["noRuntime"] != true {
 		t.Fatalf("status %v", raw)
@@ -797,13 +797,18 @@ type migFake struct {
 	planCalls atomic.Int32
 	kicks     atomic.Int32
 	running   atomic.Bool
+	started   atomic.Bool
 }
 
 func (m *migFake) PlanCached() (fircmigrate.Report, error) {
 	m.planCalls.Add(1)
 	return m.plan, nil
 }
-func (m *migFake) Kick()         { m.kicks.Add(1) }
+func (m *migFake) Kick()  { m.kicks.Add(1) }
+func (m *migFake) Start() { m.started.Store(true); m.kicks.Add(1) }
+func (m *migFake) AwaitsUser(noRuntime bool) bool {
+	return noRuntime && !m.started.Load() && m.Journal().Phase == ""
+}
 func (m *migFake) Running() bool { return m.running.Load() }
 
 // withMigration подключает переезд с журналом j (nil — журнала нет); Runner
