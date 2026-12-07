@@ -587,6 +587,29 @@ func TestUninstall_RefusedWhileMigrationUnfinished(t *testing.T) {
 	}
 }
 
+// Провал и отказ операции пакета — в журнал приложения, не только в
+// status.op.error (приёмка #1381, наблюдение 2).
+func TestOps_FailureAndRefusalLogged(t *testing.T) {
+	h := newOpsHost(t, StateAbsent)
+	h.installErr = errors.New("opkg install firc: сбой")
+	m := h.manager()
+	var logged []string
+	m.SetWarn(func(action, msg string) { logged = append(logged, action+": "+msg) })
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if len(logged) != 1 || !strings.HasPrefix(logged[0], "install: ") || !strings.Contains(logged[0], "opkg install firc: сбой") {
+		t.Fatalf("журнал после провала: %q", logged)
+	}
+	if err := m.StartUninstall(); err == nil {
+		t.Fatal("снятие в absent без отказа")
+	}
+	if len(logged) != 2 || !strings.HasPrefix(logged[1], "uninstall: отказ: ") {
+		t.Errorf("журнал после отказа: %q", logged)
+	}
+}
+
 func TestOps_RefusedInWrongState(t *testing.T) {
 	cases := []struct {
 		state State

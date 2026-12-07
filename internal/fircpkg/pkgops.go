@@ -57,6 +57,7 @@ type Manager struct {
 	markWebUIOff func(bool) error
 	onFinished   func()
 	onProgress   func()
+	warn         func(action, msg string) // SetWarn
 	now          func() time.Time
 	// SetMigrationHooks: отказ снятия при незаконченном переезде и сброс после.
 	migrationUnfinished func() bool
@@ -80,6 +81,16 @@ const (
 // операции с любым исходом.
 func NewManager(e *Engine, det *Detector, d Daemon, o Opkg, confPath string, markWebUIOff func(bool) error, onFinished func()) *Manager {
 	return &Manager{e: e, det: det, d: d, o: o, conf: confPath, markWebUIOff: markWebUIOff, onFinished: onFinished, now: time.Now}
+}
+
+// SetWarn — журнал приложения для провалов и отказов операций пакета:
+// status.op.error держит только последний итог.
+func (m *Manager) SetWarn(fn func(action, msg string)) { m.warn = fn }
+
+func (m *Manager) logWarn(action, msg string) {
+	if m.warn != nil {
+		m.warn(action, msg)
+	}
 }
 
 // SetOnProgress — подсказка при смене хода операции, с прореживанием: вкладка
@@ -170,10 +181,12 @@ func (m *Manager) StartUninstall() error {
 func (m *Manager) start(action string, check, run func(context.Context) error) error {
 	unlock, ok := m.e.TryLock()
 	if !ok {
+		m.logWarn(action, "отказ: "+ErrBusy.Error())
 		return ErrBusy
 	}
 	if err := check(context.Background()); err != nil {
 		unlock()
+		m.logWarn(action, "отказ: "+err.Error())
 		return err
 	}
 	m.mu.Lock()
@@ -193,6 +206,9 @@ func (m *Manager) start(action string, check, run func(context.Context) error) e
 		}
 		m.mu.Unlock()
 		unlock()
+		if err != nil {
+			m.logWarn(action, err.Error())
+		}
 		if m.onFinished != nil {
 			m.onFinished()
 		}
