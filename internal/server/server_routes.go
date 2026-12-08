@@ -1215,6 +1215,10 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 
 	if s.awgOutboundsHandler != nil {
 		mux.HandleFunc("/api/singbox/awg-outbounds/tags", h.guarded(s.awgOutboundsHandler.ServeHTTP))
+		mux.HandleFunc("/api/singbox/awg-outbounds/interfaces", h.guarded(s.awgOutboundsHandler.Interfaces))
+		mux.HandleFunc("/api/singbox/awg-outbounds/add", h.guarded(s.awgOutboundsHandler.Create))
+		mux.HandleFunc("/api/singbox/awg-outbounds/update", h.guarded(s.awgOutboundsHandler.Update))
+		mux.HandleFunc("/api/singbox/awg-outbounds/delete", h.guarded(s.awgOutboundsHandler.Delete))
 	}
 
 	if s.subscriptionHandler != nil {

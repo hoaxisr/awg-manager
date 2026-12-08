@@ -79,19 +79,75 @@ definitions:
         example: 0
         type: integer
     type: object
+  api.AWGOutboundDeleteRequest:
+    properties:
+      tag:
+        example: nl
+        type: string
+    type: object
+  api.AWGOutboundInputDTO:
+    properties:
+      bind_interface:
+        example: nwg0
+        type: string
+      dns_via_interface:
+        description: |-
+          DNSViaInterface — домены outbound'а резолвит его DNS-сервер dns-<tag>
+          (DNS туннеля, иначе 1.1.1.1) через сам outbound. В update отсутствие
+          поля сохраняет текущее состояние.
+        example: true
+        type: boolean
+      tag:
+        example: nl
+        type: string
+    type: object
+  api.AWGOutboundInterfaceDTO:
+    properties:
+      kind:
+        enum:
+        - managed
+        - system
+        example: managed
+        type: string
+      label:
+        example: My VPN
+        type: string
+      name:
+        example: nwg0
+        type: string
+      up:
+        example: true
+        type: boolean
+    type: object
+  api.AWGOutboundInterfacesResponse:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/api.AWGOutboundInterfaceDTO'
+        type: array
+      success:
+        example: true
+        type: boolean
+    type: object
   api.AWGOutboundTagDTO:
     properties:
+      dnsViaInterface:
+        example: true
+        type: boolean
       iface:
         example: nwg0
         type: string
       kind:
+        enum:
+        - managed
+        - system
         example: managed
         type: string
       label:
         example: My VPN
         type: string
       tag:
-        example: awg-vpn0
+        example: nl
         type: string
     type: object
   api.AWGOutboundTagsResponse:
@@ -103,6 +159,14 @@ definitions:
       success:
         example: true
         type: boolean
+    type: object
+  api.AWGOutboundUpdateRequest:
+    properties:
+      outbound:
+        $ref: '#/definitions/api.AWGOutboundInputDTO'
+      tag:
+        example: nl
+        type: string
     type: object
   api.AWGPeerDTO:
     properties:
@@ -14178,11 +14242,110 @@ paths:
       summary: Signature generate
       tags:
       - signature
+  /singbox/awg-outbounds/add:
+    post:
+      consumes:
+      - application/json
+      description: Adds a direct outbound bound to an AWG tunnel interface to 15-awg.json;
+        dns_via_interface adds its dns-<tag> server.
+      parameters:
+      - description: AWG outbound
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.AWGOutboundInputDTO'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.OkResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Add AWG outbound
+      tags:
+      - singbox
+  /singbox/awg-outbounds/delete:
+    post:
+      consumes:
+      - application/json
+      description: Removes an AWG outbound and its dns-<tag> server; refused (409)
+        while either is referenced.
+      parameters:
+      - description: Tag
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.AWGOutboundDeleteRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.OkResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Delete AWG outbound
+      tags:
+      - singbox
+  /singbox/awg-outbounds/interfaces:
+    get:
+      description: Managed AWG tunnels (kernel and NativeWG) and system WireGuard
+        tunnels, without awg-manager servers, with tunnel labels. A failed source
+        is logged and the rest is returned.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.AWGOutboundInterfacesResponse'
+        "405":
+          description: Method Not Allowed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: List AWG tunnel interfaces for AWG outbounds
+      tags:
+      - singbox
   /singbox/awg-outbounds/tags:
     get:
-      description: Returns the catalog of AWG-direct outbound tags currently exposed
-        to sing-box (one per managed/system AWG tunnel). Used by the singbox-router
-        rule editor outbound dropdown.
+      description: Returns the AWG outbounds of 15-awg.json (direct + bind_interface
+        on an AWG tunnel interface), created by the user. Used by outbound pickers
+        and the autolist satellite.
       produces:
       - application/json
       responses:
@@ -14201,6 +14364,47 @@ paths:
       security:
       - CookieAuth: []
       summary: List AWG outbound tags
+      tags:
+      - singbox
+  /singbox/awg-outbounds/update:
+    post:
+      consumes:
+      - application/json
+      description: Renames, rebinds or toggles DNS of an AWG outbound. Rename and
+        DNS removal are refused (409) while the old tag or its dns-<tag> is referenced.
+      parameters:
+      - description: Tag + new outbound
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.AWGOutboundUpdateRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.OkResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Update AWG outbound
       tags:
       - singbox
   /singbox/config-preview:

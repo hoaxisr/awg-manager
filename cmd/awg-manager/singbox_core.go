@@ -31,7 +31,7 @@ type singboxCoreDeps struct {
 	appLog   *logging.Service       // AppLogger + логгер оркестратора
 	bus      *events.Bus
 	bootLog  *logging.ScopedLogger
-	dataDir  string // awg3.json — только для миграции его удаления
+	dataDir  string // awg3.json, deviceproxy.json, маркер — только для миграций
 	// dir — каталог управляемого sing-box; пусто = singboxDataDir (applyDataDir), в проде — дефолт оператора
 	// (каталог рядом с бинарём).
 	dir string
@@ -130,6 +130,12 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	if err != nil {
 		d.bootLog.Warn("awg3-removal", "", err.Error())
 	}
+	awgOutboundsMigrated, err := migrateAWGOutbounds(d.dataDir, singboxConfigDir, d.settings, func(msg string) {
+		d.bootLog.Info("awg-outbounds-migration", "", msg)
+	})
+	if err != nil {
+		d.bootLog.Warn("awg-outbounds-migration", "", err.Error())
+	}
 	orch := singboxorch.New(singboxConfigDir, op.OrchestratorProcess())
 	orch.SetLogger(func(level, msg string) {
 		switch level {
@@ -179,7 +185,7 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	return singboxCore{
 		op:       op,
 		orch:     orch,
-		migrated: ruleSetURLsMigrated || addressOrMigrated || deviceProxyMigrated || dnsMatchSourceMigrated || bindingSlotsMigrated || localDNSBindMigrated || groupMembersMigrated || awg3Removed,
+		migrated: ruleSetURLsMigrated || addressOrMigrated || deviceProxyMigrated || dnsMatchSourceMigrated || bindingSlotsMigrated || localDNSBindMigrated || groupMembersMigrated || awg3Removed || awgOutboundsMigrated,
 	}
 }
 

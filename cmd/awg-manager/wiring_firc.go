@@ -170,9 +170,6 @@ func (a *app) syncSingboxAuxiliarySlots(ctx context.Context) error {
 		return nil
 	}
 	a.singboxOp.EnsureConfigDirInitialized()
-	if a.awgoutboundsSvc != nil {
-		_ = a.awgoutboundsSvc.Reconcile(ctx)
-	}
 	if a.dnsRewriteSvc != nil {
 		_ = a.dnsRewriteSvc.Resync()
 	}

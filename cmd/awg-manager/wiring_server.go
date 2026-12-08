@@ -322,32 +322,25 @@ var (
 // auto-migration).
 func (a *app) setupDeviceProxy() {
 	// systemTunnelDPAdapter bridges Keenetic NativeWG tunnels (from NDMS)
-	// into both awgoutbounds (canonical tag writer) and deviceproxy
+	// into both awgoutbounds (каталог интерфейсов) and deviceproxy
 	// (SystemTunnelQuery — kept for its List interface in adapters).
 	systemTunnelDPAdapter := deviceproxy.NewSystemTunnelAdapter(a.systemTunnelSvc)
 
-	// awgoutbounds — canonical writer of AWG-direct outbounds in
-	// config.d/15-awg.json. Sources managed AWG tunnels from storage
-	// and system (NativeWG) tunnels via the deviceproxy adapter.
-	// Must be constructed before deviceProxySvc so we can pass it as
-	// AWGOutbounds dep (deviceproxy now queries tags instead of enumerating).
+	// awgoutbounds — ручные outbound'ы AWG в config.d/15-awg.json (пишет
+	// только пользователь). Строится до deviceProxySvc: тот берёт теги
+	// через AWGOutbounds; проверка ссылок зовёт прокси лениво.
 	a.awgoutboundsSvc = awgoutbounds.NewService(awgoutbounds.Deps{
 		AWGTunnels:     newAWGStoreAdapter(a.awgStore),
 		SystemTunnels:  newSystemTunnelStoreAdapter(systemTunnelDPAdapter),
 		ManagedServers: newSettingsManagedServersAdapter(a.settingsStore),
-		Singbox:        newAwgoutboundsSingboxAdapter(a.singboxOp, a.sbOrch),
-		AppLog:         logging.NewScopedLogger(a.loggingService, logging.GroupRouting, logging.SubAWGOutbounds),
-		Bus:            a.eventBus,
-		Orch:           a.sbOrch,
-		ShouldWrite:    a.singboxOp.IsPresent,
+		Slot:           awgSlotAdapter{orch: a.sbOrch},
+		Referenced: awgOutboundReferences(a.sbOrch.ConfigDir, a.settingsStore, func(tag string) bool {
+			return a.deviceProxySvc != nil && a.deviceProxySvc.HasSelectorReference(tag)
+		}),
+		TakenTags: func() map[string]bool { return a.sbOrch.EnabledOutboundTags(singboxorch.SlotAwg) },
+		AppLog:    logging.NewScopedLogger(a.loggingService, logging.GroupRouting, logging.SubAWGOutbounds),
+		Bus:       a.eventBus,
 	})
-	awgoutboundsUnsub := a.awgoutboundsSvc.SubscribeBus(context.Background())
-	a.deferOnExit(awgoutboundsUnsub)
-	// Boot reconcile — populates 15-awg.json before sing-box starts so
-	// the merged config.d is consistent on first read. Reload-free.
-	if err := a.awgoutboundsSvc.Reconcile(context.Background()); err != nil {
-		a.bootLog.Warn("awgoutbounds-reconcile", "", err.Error())
-	}
 
 	// Device-proxy service — LAN-facing SOCKS/HTTP proxy managed through
 	// sing-box. See docs/superpowers/specs/2026-04-24-device-proxy-design.md.
@@ -501,7 +494,6 @@ func (a *app) setupRouter() {
 		Events:                 a.eventBus,
 		Bus:                    a.eventBus,
 		AWGTags:                &routerAWGTagAdapter{src: a.awgoutboundsSvc},
-		AWGOutboundsRefresh:    a.awgoutboundsSvc.Reconcile,
 		SingboxTunnels:         &routerSingboxTunnelAdapter{src: a.singboxOp},
 		SubscriptionComposites: router.NewSubscriptionCompositesAdapter(a.subAdapter),
 		Orch:                   a.sbOrch,
@@ -568,9 +560,7 @@ func (a *app) setupRouter() {
 			a.routerScheduler.Wake()
 		}
 	}))
-	a.tunnelService.SetAWGSyncer(a.awgoutboundsSvc)
-	a.tunnelService.SetDeviceProxyRefChecker(a.deviceProxySvc)
-	a.tunnelService.SetRouterRefChecker(routerSvc)
+	a.tunnelService.SetBoundOutboundChecker(a.awgoutboundsSvc)
 	a.singboxHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc)
 	a.singboxHandler.SetBindValidator(subscriptionBindValidator{adapter: bindableAdapter}.ValidateBindInterface)
 	a.deviceProxySvc.SetRouterOutbounds(&deviceproxyRouterOutboundsAdapter{src: routerSvc, foreign: a.settingsStore.GetForeignInterfaces})

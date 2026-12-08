@@ -1065,11 +1065,11 @@ func (c *RouterConfig) CompositeOutbounds() []Outbound {
 	return out
 }
 
-// IsAutoManagedIface reports whether a kernel interface name is one that
-// awgoutbounds auto-generates a direct outbound for (managed AWG tunnels,
-// NativeWG, third-party WireGuard, our own tunnels, Keenetic sing-box
-// proxies). Direct outbounds bound to these live in 15-awg.json and must
-// not be duplicated in the user composite store. User VPNs (ipsec/ike/
+// IsAutoManagedIface reports whether a kernel interface name belongs to an
+// AWG/WireGuard tunnel (managed AWG, NativeWG, third-party WireGuard) or a
+// Keenetic sing-box proxy. Direct outbounds bound to AWG tunnels live in
+// 15-awg.json (awgoutbounds, user CRUD since 2.22) and must not be
+// duplicated in the user composite store. User VPNs (ipsec/ike/
 // sstp/openvpn/l2tp/pptp/ppp/eth/...) are NOT auto-managed.
 func IsAutoManagedIface(name string) bool {
 	n := strings.ToLower(name)

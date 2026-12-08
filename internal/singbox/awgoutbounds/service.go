@@ -2,197 +2,254 @@
 package awgoutbounds
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
-	"github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 )
 
-// Service is the public contract used by tunnel.Service (as AWGSyncer
-// target), deviceproxy (for selector members), and router (for rule
-// outbound picker).
-type Service interface {
-	// SyncAWGOutbounds enumerates the catalog, writes 15-awg.json,
-	// and triggers Operator.Reload(). Idempotent.
-	SyncAWGOutbounds(ctx context.Context) error
-
-	// Reconcile is SyncAWGOutbounds without the Reload — used at boot
-	// before sing-box is started.
-	Reconcile(ctx context.Context) error
-
-	// ListTags returns the current tag set with metadata for UI consumers.
-	// Source of truth is the live catalog (not the file), so callers see
-	// fresh CRUD state immediately, not after the reload cycle.
-	ListTags(ctx context.Context) ([]TagInfo, error)
-}
-
 // NewService constructs the Service. All Deps fields are optional —
-// nil triggers safe degradation (logged warnings are emitted via the
-// app log, wired separately in main.go).
+// nil triggers safe degradation.
 func NewService(d Deps) *ServiceImpl {
 	return &ServiceImpl{deps: d}
 }
 
-// Compile-time guarantee that ServiceImpl satisfies Service.
-var _ Service = (*ServiceImpl)(nil)
-
-// SyncAWGOutbounds writes 15-awg.json and triggers a sing-box reload.
-//
-// When the orchestrator is wired, writeFile pushes through SlotAwg,
-// which both writes the file and arms the debounced reload — calling
-// Singbox.Reload here would just produce a redundant SIGHUP, so we
-// skip it.
-func (s *ServiceImpl) SyncAWGOutbounds(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	written, err := s.writeFile(ctx)
-	if err != nil {
-		return err
+// Interfaces — интерфейсы AWG-туннелей для выбора bind_interface. Сбой одного
+// источника — в журнал, список из остальных (I2); ошибка — только когда не
+// ответил ни один.
+func (s *ServiceImpl) Interfaces(ctx context.Context) ([]Interface, error) {
+	entries, err := s.catalog(ctx)
+	if err != nil && len(entries) == 0 {
+		return nil, err
 	}
-	// Skip the reload when nothing changed — the orchestrator path debounces
-	// internally, but the legacy direct-Reload path would otherwise SIGHUP
-	// sing-box on every redundant tunnels-invalidation.
-	if !written {
-		return nil
-	}
-	if s.deps.Orch != nil {
-		return nil
-	}
-	if s.deps.Singbox != nil {
-		return s.deps.Singbox.Reload()
-	}
-	return nil
-}
-
-// Reconcile is the boot-safe variant: writes the file but does NOT
-// reload. Used by main.go before Operator.Start.
-func (s *ServiceImpl) Reconcile(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.writeFile(ctx)
-	return err
-}
-
-// SubscribeBus listens for events that change the AWG-tunnel set
-// and triggers SyncAWGOutbounds: resource:invalidated для tunnels и
-// singbox.tunnels. Без этого удаление системного туннеля оставляло бы
-// протухшую запись awg-sys-{id} в 15-awg.json с несуществующим
-// bind_interface.
-//
-// Ключа "system-tunnels" здесь больше нет: его не публиковал НИКТО —
-// ни константы в events.AllResources, ни union'а на фронте (F81, класс
-// F66). NDMS-хук на out-of-band смену системного WG будит синк живым
-// ключом ResourceTunnels с reason "ndms-hook".
-//
-// Returns an unsubscribe function. Safe to call once at boot.
-func (s *ServiceImpl) SubscribeBus(ctx context.Context) func() {
-	if s.deps.Bus == nil {
-		return func() {}
-	}
-	_, ch, unsub := s.deps.Bus.Subscribe()
-	go func() {
-		for ev := range ch {
-			if ev.Type != events.EventResourceInvalidated {
-				continue
-			}
-			payload, ok := ev.Data.(events.ResourceInvalidatedEvent)
-			if !ok {
-				continue
-			}
-			// React only to events that change which tunnels exist.
-			switch payload.Resource {
-			case events.ResourceTunnels, events.ResourceSingboxTunnels:
-			default:
-				continue
-			}
-			if err := s.SyncAWGOutbounds(ctx); err != nil {
-				// Sync failures are non-fatal at the subscriber level;
-				// the writeFile path already logs via AppLog.
-				_ = err
-			}
-		}
-	}()
-	return unsub
-}
-
-// ListTags exposes the current set of AWG tags with their human labels.
-// Built from a fresh enumerate(), so deviceproxy/router see the
-// post-CRUD state without waiting for the reload cycle.
-func (s *ServiceImpl) ListTags(ctx context.Context) ([]TagInfo, error) {
-	entries, err := s.enumerate(ctx)
-	if err != nil {
-		// Частичный каталог лучше пустого: отказ ОДНОГО из двух сторов не
-		// повод лишать вызывающего тегов второго. Пусто — значит ответить
-		// нечем, ошибка идёт наверх.
-		if len(entries) == 0 {
-			return nil, err
-		}
-		s.logWarn("list-tags", "", "каталог неполон: "+err.Error())
-	}
-	out := make([]TagInfo, 0, len(entries))
+	out := make([]Interface, 0, len(entries))
 	for _, e := range entries {
-		out = append(out, TagInfo{
-			Tag: e.Tag, Label: e.Label, Kind: e.Kind, Iface: e.Iface,
-		})
+		out = append(out, Interface{Name: e.Iface, Label: e.Label, Kind: e.Kind, Up: s.ifaceExists(e.Iface)})
 	}
 	return out, nil
 }
 
-// writeFile is the shared body used by Sync + Reconcile. Caller holds mu.
-// Returns (written, err): written=false means the marshalled payload was
-// byte-identical to the previous successful write, so callers must skip
-// downstream reloads too.
-//
-// The skip drops the 4–5 redundant SIGHUPs that NDMS-hook driven `tunnels`
-// invalidations would otherwise cause during a single NWG ping-check restart
-// cycle: the tunnel catalog is unchanged, so the file content is too.
-func (s *ServiceImpl) writeFile(ctx context.Context) (bool, error) {
-	if s.deps.ShouldWrite != nil && !s.deps.ShouldWrite() {
-		s.lastBytes = nil
-		return false, nil
-	}
+// catalog — enumerate с записью сбоя источника в журнал.
+func (s *ServiceImpl) catalog(ctx context.Context) ([]AWGEntry, error) {
 	entries, err := s.enumerate(ctx)
 	if err != nil {
-		s.logWarn("enumerate", "", err.Error())
-		return false, err
+		s.logWarn("interfaces", "", "каталог интерфейсов неполон: "+err.Error())
 	}
-	data, mErr := marshalEntries(entries)
-	if mErr != nil {
-		s.logWarn("marshal", "15-awg.json", mErr.Error())
-		return false, mErr
+	return entries, err
+}
+
+// ListTags — outbound'ы 15-awg.json. Подписи и вид берутся из каталога
+// интерфейсов по возможности: его сбой даёт подпись-тег, а не отказ.
+func (s *ServiceImpl) ListTags(ctx context.Context) ([]TagInfo, error) {
+	f, err := s.load()
+	if err != nil {
+		return nil, err
 	}
-	// First write always proceeds (lastBytes == nil) so the file is created
-	// on boot even when the entry set is empty.
-	if s.lastBytes != nil && bytes.Equal(data, s.lastBytes) {
-		s.logInfo("sync", "15-awg.json", "skipped (unchanged)")
-		return false, nil
+	if len(f.Outbounds) == 0 {
+		return []TagInfo{}, nil
 	}
-	if s.deps.Orch != nil {
-		if err := s.deps.Orch.Save(orchestrator.SlotAwg, data); err != nil {
-			s.logWarn("save", "15-awg.json", err.Error())
-			return false, err
+	entries, _ := s.catalog(ctx)
+	perIface := map[string]int{}
+	for _, o := range f.Outbounds {
+		perIface[o.BindInterface]++
+	}
+	out := make([]TagInfo, 0, len(f.Outbounds))
+	for _, o := range f.Outbounds {
+		ti := TagInfo{Tag: o.Tag, Label: o.Tag, Kind: "system", Iface: o.BindInterface, DNSViaInterface: o.dnsOn()}
+		if i := slices.IndexFunc(entries, func(e AWGEntry) bool { return e.Iface == o.BindInterface }); i >= 0 {
+			ti.Kind = entries[i].Kind
+			ti.Label = entries[i].Label
+			// Несколько outbound'ов одного туннеля (с DNS и без) иначе
+			// неразличимы в пикерах по подписи «туннель (интерфейс)».
+			if perIface[o.BindInterface] > 1 {
+				ti.Label += " · " + o.Tag
+			}
 		}
-		s.lastBytes = data
-		s.logInfo("sync", "15-awg.json", fmt.Sprintf("%d outbounds written", len(entries)))
-		return true, nil
+		out = append(out, ti)
 	}
-	if s.deps.Singbox == nil {
-		// Without a Singbox controller we don't know the config dir;
-		// skip the write rather than guess. Sync errors never block
-		// the caller (per spec: "sync errors never block CRUD").
-		return false, nil
+	return out, nil
+}
+
+// OutboundsBoundTo — теги outbound'ов, привязанных к iface. Защита удаления
+// туннеля: ошибка чтения возвращается, вызывающий отказывает (fail-closed).
+func (s *ServiceImpl) OutboundsBoundTo(iface string) ([]string, error) {
+	if iface == "" {
+		return nil, nil
 	}
-	path := filepath.Join(s.deps.Singbox.ConfigDir(), "15-awg.json")
-	if err := saveFile(path, entries); err != nil {
-		s.logWarn("save", path, err.Error())
-		return false, err
+	f, err := s.load()
+	if err != nil {
+		return nil, err
 	}
-	s.lastBytes = data
-	s.logInfo("sync", "15-awg.json", fmt.Sprintf("%d outbounds written", len(entries)))
-	return true, nil
+	var out []string
+	for _, o := range f.Outbounds {
+		if o.BindInterface == iface {
+			out = append(out, o.Tag)
+		}
+	}
+	return out, nil
+}
+
+// Create добавляет outbound.
+func (s *ServiceImpl) Create(ctx context.Context, in Input) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := validateInput(in); err != nil {
+		return err
+	}
+	resolver, err := s.bindTarget(ctx, in.BindInterface)
+	if err != nil {
+		return err
+	}
+	if err := s.checkTaken(in.Tag); err != nil {
+		return err
+	}
+	if err := s.mutate(func(f *fileShape) error { return f.add(in, resolver) }); err != nil {
+		return err
+	}
+	s.changed("create", in.Tag)
+	return nil
+}
+
+// Update правит outbound tag. Переименование и снятие DNS-сервера отказывают,
+// пока на старый тег (или его dns-<tag>) ссылаются потребители: ссылки в
+// чужих слотах и настройках этот сервис не переписывает.
+func (s *ServiceImpl) Update(ctx context.Context, tag string, in Input) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := validateInput(in); err != nil {
+		return err
+	}
+	f, err := s.load()
+	if err != nil {
+		return err
+	}
+	i := f.outboundIndex(tag)
+	if i < 0 {
+		return fmt.Errorf("%w: %q", ErrNotFound, tag)
+	}
+	cur := f.Outbounds[i]
+	resolver := ""
+	if cur.BindInterface != in.BindInterface {
+		if resolver, err = s.bindTarget(ctx, in.BindInterface); err != nil {
+			return err
+		}
+	} else {
+		resolver = s.resolverFor(ctx, in.BindInterface)
+	}
+	var guarded []string
+	if in.Tag != tag {
+		if err := s.checkTaken(in.Tag); err != nil {
+			return err
+		}
+		guarded = append(guarded, tag)
+	}
+	dnsOff := in.DNSViaInterface != nil && !*in.DNSViaInterface
+	if cur.dnsOn() && (in.Tag != tag || dnsOff) {
+		guarded = append(guarded, dnsTag(tag))
+	}
+	if err := s.checkReferenced(guarded); err != nil {
+		return err
+	}
+	if err := s.mutate(func(f *fileShape) error { return f.update(tag, in, resolver) }); err != nil {
+		return err
+	}
+	s.changed("update", in.Tag)
+	return nil
+}
+
+// Delete снимает outbound вместе с его DNS-сервером; отказ, пока на них
+// ссылаются потребители.
+func (s *ServiceImpl) Delete(ctx context.Context, tag string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkReferenced([]string{tag, dnsTag(tag)}); err != nil {
+		return err
+	}
+	if err := s.mutate(func(f *fileShape) error { return f.remove(tag) }); err != nil {
+		return err
+	}
+	s.changed("delete", tag)
+	return nil
+}
+
+// bindTarget проверяет, что iface — интерфейс AWG-туннеля, и отдаёт его
+// резолвер.
+func (s *ServiceImpl) bindTarget(ctx context.Context, iface string) (string, error) {
+	entries, _ := s.catalog(ctx)
+	for _, e := range entries {
+		if e.Iface == iface {
+			return e.Resolver, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %q is not an AWG tunnel interface", ErrInvalid, iface)
+}
+
+func (s *ServiceImpl) resolverFor(ctx context.Context, iface string) string {
+	r, _ := s.bindTarget(ctx, iface)
+	return r
+}
+
+func (s *ServiceImpl) checkTaken(tag string) error {
+	if s.deps.TakenTags != nil && s.deps.TakenTags()[tag] {
+		return fmt.Errorf("%w: %q", ErrTagConflict, tag)
+	}
+	return nil
+}
+
+func (s *ServiceImpl) checkReferenced(tags []string) error {
+	if s.deps.Referenced == nil || len(tags) == 0 {
+		return nil
+	}
+	refs, err := s.deps.Referenced(tags)
+	if err != nil {
+		return fmt.Errorf("check references: %w", err)
+	}
+	var hit []string
+	for _, t := range tags {
+		if refs[t] {
+			hit = append(hit, t)
+		}
+	}
+	if len(hit) > 0 {
+		return fmt.Errorf("%w: %s", ErrReferenced, strings.Join(hit, ", "))
+	}
+	return nil
+}
+
+func (s *ServiceImpl) load() (fileShape, error) {
+	if s.deps.Slot == nil {
+		return fileShape{}, nil
+	}
+	raw, err := s.deps.Slot.Load()
+	if err != nil {
+		return fileShape{}, err
+	}
+	return parseFile(raw)
+}
+
+func (s *ServiceImpl) mutate(op func(f *fileShape) error) error {
+	if s.deps.Slot == nil {
+		return fmt.Errorf("15-awg.json is not available")
+	}
+	return s.deps.Slot.Mutate(func(cur []byte, _ bool) ([]byte, error) {
+		f, err := parseFile(cur)
+		if err != nil {
+			return nil, err
+		}
+		if err := op(&f); err != nil {
+			return nil, err
+		}
+		return f.marshal()
+	})
+}
+
+// changed — журнал и подсказка: прокси для устройств пересобирает члены
+// селектора по ResourceSingboxTunnels (как при смене набора туннелей).
+func (s *ServiceImpl) changed(action, tag string) {
+	s.logInfo(action, tag, "15-awg.json: "+action+" "+tag)
+	s.deps.Bus.PublishInvalidated(events.ResourceSingboxTunnels, "awg-outbounds")
 }
 
 func (s *ServiceImpl) logInfo(action, target, msg string) {

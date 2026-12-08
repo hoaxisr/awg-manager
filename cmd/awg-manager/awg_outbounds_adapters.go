@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/deviceproxy"
@@ -132,34 +133,63 @@ func (a *systemTunnelStoreAdapter) List(ctx context.Context) ([]awgoutbounds.Sys
 	return out, nil
 }
 
-// awgoutboundsSingboxAdapter exposes singbox.Operator as the
-// awgoutbounds.SingboxController contract.
-type awgoutboundsSingboxAdapter struct {
-	op   *singbox.Operator
+// awgSlotAdapter — 15-awg.json через оркестратор (awgoutbounds.SlotFile).
+type awgSlotAdapter struct {
 	orch *singboxorch.Orchestrator
 }
 
-func newAwgoutboundsSingboxAdapter(op *singbox.Operator, orch ...*singboxorch.Orchestrator) *awgoutboundsSingboxAdapter {
-	var o *singboxorch.Orchestrator
-	if len(orch) > 0 {
-		o = orch[0]
-	}
-	return &awgoutboundsSingboxAdapter{op: op, orch: o}
+func (a awgSlotAdapter) Load() ([]byte, error) { return a.orch.LoadEffective(singboxorch.SlotAwg) }
+func (a awgSlotAdapter) Mutate(mut func(cur []byte, exists bool) ([]byte, error)) error {
+	return a.orch.Mutate(singboxorch.SlotAwg, mut)
 }
 
-func (a *awgoutboundsSingboxAdapter) ConfigDir() string { return a.op.ConfigDir() }
-func (a *awgoutboundsSingboxAdapter) Reload() error {
-	if a.orch != nil {
-		return a.orch.Reload()
+// awgOutboundSettingsRefs — ссылки на теги outbound'ов из настроек: глобальный
+// выход маршрутизатора, классы QoS (и выключенные — включатся со ссылкой),
+// маршрут загрузчика.
+func awgOutboundSettingsRefs(st *storage.Settings) []string {
+	if st == nil {
+		return nil
 	}
-	return a.op.Reload()
+	refs := []string{st.SingboxRouter.GlobalOutbound, st.Download.RouteTag}
+	for _, q := range st.SingboxRouter.QoSClasses {
+		refs = append(refs, q.Outbound)
+	}
+	return refs
+}
+
+// awgOutboundReferences — какие из тегов используют потребители вне
+// 15-awg.json: слоты config.d (awgoutbounds.FindReferences), настройки и
+// выбранные выходы прокси для устройств. Настройки не прочитаны — ошибка:
+// удаление по неполной картине оставило бы висячую ссылку.
+func awgOutboundReferences(configDir func() string, settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
+	return func(tags []string) (map[string]bool, error) {
+		refs, err := awgoutbounds.FindReferences(configDir(), tags)
+		if err != nil {
+			return nil, err
+		}
+		st, err := settings.Get()
+		if err != nil {
+			return nil, fmt.Errorf("settings: %w", err)
+		}
+		for _, r := range awgOutboundSettingsRefs(st) {
+			if slices.Contains(tags, r) {
+				refs[r] = true
+			}
+		}
+		for _, t := range tags {
+			if proxySelected != nil && proxySelected(t) {
+				refs[t] = true
+			}
+		}
+		return refs, nil
+	}
 }
 
 // deviceproxyAWGOutboundsAdapter projects awgoutbounds.TagInfo into
 // deviceproxy.AWGTagInfo. main.go owns this projection so neither
 // downstream package imports the other's types.
 type deviceproxyAWGOutboundsAdapter struct {
-	src awgoutbounds.Service
+	src *awgoutbounds.ServiceImpl
 }
 
 func (a *deviceproxyAWGOutboundsAdapter) ListTags(ctx context.Context) ([]deviceproxy.AWGTagInfo, error) {
@@ -180,7 +210,7 @@ func (a *deviceproxyAWGOutboundsAdapter) ListTags(ctx context.Context) ([]device
 // router.AWGTag. main.go owns this projection so router doesn't
 // import awgoutbounds types.
 type routerAWGTagAdapter struct {
-	src awgoutbounds.Service
+	src *awgoutbounds.ServiceImpl
 }
 
 func (a *routerAWGTagAdapter) ListTags(ctx context.Context) ([]router.AWGTag, error) {

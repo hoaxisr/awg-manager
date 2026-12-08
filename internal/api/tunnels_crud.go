@@ -656,8 +656,8 @@ func (h *TunnelsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Route through svc.Delete so the refuse-on-delete check fires
-	// (returns ErrTunnelReferenced if the tunnel's awg-{id} tag is
-	// referenced by deviceproxy selector or any router rule).
+	// (returns ErrTunnelReferenced while an AWG outbound in 15-awg.json is
+	// bound to the tunnel interface).
 	if err := h.svc.Delete(r.Context(), id); err != nil {
 		var refErr service.ErrTunnelReferenced
 		if errors.As(err, &refErr) {
