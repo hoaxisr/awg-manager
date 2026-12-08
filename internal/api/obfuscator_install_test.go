@@ -22,7 +22,7 @@ type obfInstallerStub struct {
 }
 
 func (s *obfInstallerStub) Status(sub string) (install.Status, error) {
-	if sub != "obf-phobos" && sub != "obf-clusterm" {
+	if sub != "obf-phobos" {
 		return install.Status{}, errors.New("неизвестная подсистема")
 	}
 	return s.status, nil
@@ -94,8 +94,8 @@ func TestObfuscatorInstall_InstallPublishesInvalidation(t *testing.T) {
 	_, ch, unsub := bus.Subscribe()
 	defer unsub()
 
-	rec := obfPost(h.Install, `{"subsystem":"obf-clusterm"}`)
-	if rec.Code != http.StatusOK || len(stub.installed) != 1 || stub.installed[0] != "obf-clusterm" {
+	rec := obfPost(h.Install, `{"subsystem":"obf-phobos"}`)
+	if rec.Code != http.StatusOK || len(stub.installed) != 1 || stub.installed[0] != "obf-phobos" {
 		t.Fatalf("код=%d installed=%v body=%s", rec.Code, stub.installed, rec.Body.String())
 	}
 	ev := <-ch

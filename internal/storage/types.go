@@ -633,7 +633,8 @@ type AWGTunnel struct {
 	Peer               AWGPeer                  `json:"peer"`
 	PingCheck          *TunnelPingCheck         `json:"pingCheck,omitempty"`
 	ConnectivityCheck  *ConnectivityCheckConfig `json:"connectivityCheck,omitempty"`
-	Obfuscator         *Obfuscator              `json:"obfuscator,omitempty"` // wg-obfuscator (Phobos/ClusterM); nil = обычный туннель
+	Obfuscator         *Obfuscator              `json:"obfuscator,omitempty"`        // wg-obfuscator (Phobos); nil = обычный туннель
+	ObfuscatorRemoved  string                   `json:"obfuscatorRemoved,omitempty"` // обфускатор снят обновлением (бывший flavor, "clusterm"); пометка для пользователя
 }
 
 // PolicyHold — снятый мониторингом permit: политика и позиция в её списке.
@@ -740,8 +741,7 @@ type AWGPeer struct {
 // Разновидности релея wg-obfuscator. Неизменяемы после создания туннеля:
 // бинари по проводу не взаимозаменяемы, смена = новый туннель.
 const (
-	ObfuscatorFlavorPhobos   = "phobos"   // форк Ground-Zerro/Phobos (база upstream 1.4 + MEDIA/obfuscate-bytes)
-	ObfuscatorFlavorClusterM = "clusterm" // upstream ClusterM/wg-obfuscator
+	ObfuscatorFlavorPhobos = "phobos" // форк Ground-Zerro/Phobos (база upstream 1.4 + MEDIA/obfuscate-bytes)
 )
 
 // Obfuscator — параметры userspace-релея wg-obfuscator, через который идёт

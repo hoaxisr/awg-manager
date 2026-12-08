@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 
@@ -73,27 +72,6 @@ func TestObfuscatorPortTaken(t *testing.T) {
 }
 
 const obfImportConf = "[Interface]\nPrivateKey = cHJpdmF0ZWtleXByaXZhdGVrZXlwcml2YXRla2V5MDA=\nAddress = 10.8.0.2/32\n\n[Peer]\nPublicKey = cHVibGlja2V5cHVibGlja2V5cHVibGlja2V5cHViMDA=\nAllowedIPs = 0.0.0.0/0\nEndpoint = 1.2.3.4:51820\n"
-
-// Ручной ClusterM с AWG-параметрами отвергается на импорте, как и на правке
-// (F119 5.7); Phobos этим гейтом не трогается.
-func TestImport_ClusterMRejectsAWGParams(t *testing.T) {
-	dir := t.TempDir()
-	s := &ServiceImpl{store: storage.NewAWGTunnelStoreWithLockDir(dir, filepath.Join(dir, "locks"))}
-	conf := strings.Replace(obfImportConf, "Address = 10.8.0.2/32\n", "Address = 10.8.0.2/32\nJc = 4\nJmin = 40\nJmax = 70\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n", 1)
-	o := &storage.Obfuscator{Target: "vpn.example.com:51824", Key: "k", Masking: "STUN"}
-
-	cm := *o
-	cm.Flavor = storage.ObfuscatorFlavorClusterM
-	_, err := s.Import(context.Background(), conf, "cm", "", ImportLink{Obfuscator: &cm})
-	if err == nil || !strings.Contains(err.Error(), "несовместимы") {
-		t.Fatalf("ClusterM с AWG-параметрами: err = %v", err)
-	}
-	ph := *o
-	ph.Flavor = storage.ObfuscatorFlavorPhobos
-	if _, err := s.Import(context.Background(), conf, "ph", "", ImportLink{Obfuscator: &ph}); err != nil && strings.Contains(err.Error(), "несовместимы") {
-		t.Fatalf("Phobos попал под гейт ClusterM: %v", err)
-	}
-}
 
 // Два параллельных импорта обфусцированных туннелей получают разные порты:
 // выбор порта и запись идут под одним importIDMu (F119 4.1).

@@ -35,26 +35,17 @@ describe('TunnelCard: разновидность обфускатора', () => 
 			},
 		});
 		expect(screen.getByText('Phobos')).toBeTruthy();
-		expect(screen.queryByText('ClusterM')).toBeNull();
 	});
 
-	it('бейдж ClusterM у туннеля с flavor=clusterm', () => {
-		render(TunnelCard, {
-			props: {
-				tunnel: {
-					...base,
-					obfuscator: { flavor: 'clusterm', target: 'vpn.example:51824', localPort: 39001 },
-				},
-			},
-		});
-		expect(screen.getByText('ClusterM')).toBeTruthy();
-		expect(screen.queryByText('Phobos')).toBeNull();
+	it('пометка о снятом clusterM видна, пока сервер её не сбросил', () => {
+		render(TunnelCard, { props: { tunnel: { ...base, obfuscatorRemoved: 'clusterm' } } });
+		expect(screen.getByText('ClusterM удалён')).toBeTruthy();
 	});
 
 	it('без обфускатора бейджа разновидности нет', () => {
 		render(TunnelCard, { props: { tunnel: base } });
 		expect(screen.queryByText('Phobos')).toBeNull();
-		expect(screen.queryByText('ClusterM')).toBeNull();
+		expect(screen.queryByText('ClusterM удалён')).toBeNull();
 	});
 });
 

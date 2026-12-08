@@ -17,7 +17,7 @@ import (
 )
 
 // Хук выключателя ядро/процесс (спека §4.8/§4.9): перезапуск получают только
-// включённые Phobos-туннели, отметка сторожа снимается только при возврате к
+// включённые туннели с обфускатором, отметка сторожа снимается только при возврате к
 // ядру, отказ одного туннеля не останавливает остальные. Туннель без живого
 // релея не трогается: бэкенд ему выберет следующий Start.
 func TestObfuscatorRelayChanged(t *testing.T) {
@@ -32,7 +32,6 @@ func TestObfuscatorRelayChanged(t *testing.T) {
 		{ID: "awg1", Enabled: true, Obfuscator: phobos},
 		{ID: "awg2", Enabled: true, Obfuscator: phobos},
 		{ID: "awg3", Enabled: false, Obfuscator: phobos},
-		{ID: "awg4", Enabled: true, Obfuscator: &storage.Obfuscator{Flavor: storage.ObfuscatorFlavorClusterM}},
 		{ID: "awg5", Enabled: true},
 		{ID: "awg6", Enabled: true, Obfuscator: phobos}, // релей не поднят — бэкенд выберет Start
 	} {

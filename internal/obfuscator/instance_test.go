@@ -87,9 +87,6 @@ func TestRenderInstance_RoundTrip(t *testing.T) {
 	if *back != *o {
 		t.Fatalf("got %+v want %+v", *back, *o)
 	}
-	if strings.Contains(RenderInstance(&storage.Obfuscator{Flavor: "clusterm", Target: "h:1", Key: "k", Masking: "STUN", ObfuscateBytes: 16}), "obfuscate-bytes") {
-		t.Fatal("clusterm must not render obfuscate-bytes")
-	}
 }
 
 func TestNormalizeNoneValues(t *testing.T) {

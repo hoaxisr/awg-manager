@@ -957,12 +957,6 @@ func (s *ServiceImpl) Import(ctx context.Context, confContent, name, backend str
 	parsed.Backend = backend
 
 	if link.Obfuscator != nil {
-		// Ручной ClusterM принимает любой .conf, а AWG-параметры легли бы
-		// ASC-обфускацией поверх обфускации релея — правка туннеля это уже
-		// отвергает (applyTunnelUpdate), импорт был несимметричен (F119 5.7).
-		if link.Obfuscator.Flavor == storage.ObfuscatorFlavorClusterM && config.IsAWGObfuscated(&parsed.Interface) {
-			return nil, fmt.Errorf("параметры AWG несовместимы с обфускатором ClusterM: уберите Jc/Jmin/Jmax/S1–S4/H1–H4/I1–I5 из .conf")
-		}
 		// Выбор порта и запись — под одним importIDMu: иначе два параллельных
 		// импорта видят один свободный порт по стору и оба его занимают (F119 4.1).
 		s.importIDMu.Lock()

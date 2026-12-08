@@ -437,9 +437,9 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		if merged.Peer.Endpoint != existing.Peer.Endpoint {
 			return EditedTunnel{}, editRefused("endpoint обфусцированного туннеля не правится", "INVALID_OBFUSCATOR")
 		}
-		// Сравнение с записью, а не абсолютное состояние: ручной импорт
-		// ClusterM принимает любой .conf, в том числе с AWG-параметрами, и
-		// такой туннель иначе стал бы вечно нередактируемым.
+		// Сравнение с записью, а не абсолютное состояние: импорт Phobos не
+		// проверяет AWG-параметры .conf, и такой туннель иначе стал бы вечно
+		// нередактируемым.
 		if config.IsAWGObfuscated(&merged.Interface) &&
 			merged.Interface.AWGObfuscation != existing.Interface.AWGObfuscation {
 			return EditedTunnel{}, editRefused("параметры AWG несовместимы с обфускатором", "INVALID_OBFUSCATOR")
@@ -996,6 +996,9 @@ func applyTunnelUpdate(t *storage.AWGTunnel, req *storage.AWGTunnel) {
 		t.ResolvedEndpointIP = ""
 	}
 	t.Peer = mergedPeer(t.Peer, req.Peer)
+	// Пометка о снятом обфускаторе живёт до первого сохранения карточки:
+	// пользователь её увидел. Из тела не берётся.
+	t.ObfuscatorRemoved = ""
 	if req.DefaultRouteSet {
 		// DefaultRouteSet — компаньон «поле прислали»: модалки эхо-шлют
 		// defaultRoute из GET-ответа, где компаньона нет, и без гарда

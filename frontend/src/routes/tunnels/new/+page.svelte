@@ -8,7 +8,6 @@
 	import TunnelConfigImportPanel, {
 		type TunnelImportTab
 	} from '$lib/components/tunnels/TunnelConfigImportPanel.svelte';
-	import type { ManualObfuscator } from '$lib/components/tunnels/ObfuscatorImportForm.svelte';
 	import { decodeVpnLink, isVpnLink, vpnLinkUnsupportedPortalReason } from '$lib/utils/vpnlink';
 	import { nativewgUnavailableHint } from '$lib/utils/backendAvailability';
 	import { api } from '$lib/api/client';
@@ -18,7 +17,7 @@
 
 	function normalizeTunnelImportTab(raw: string | null): TunnelImportTab {
 		if (raw === 'file' || raw === 'paste' || raw === 'vpn') return raw;
-		if (raw === 'phobos' || raw === 'clusterm') return raw;
+		if (raw === 'phobos') return raw;
 		if (raw === 'link') return 'vpn';
 		return 'file';
 	}
@@ -34,15 +33,8 @@
 	let systemInfo = $state<SystemInfo | null>(null);
 	let selectedBackend = $state<'nativewg' | 'kernel'>('nativewg');
 	let obfInstallUrl = $state('');
-	let obfManual = $state<ManualObfuscator>({
-		target: '',
-		key: '',
-		masking: 'STUN',
-		maxDummy: 4,
-		idleTimeout: 0
-	});
 
-	let isObf = $derived(activeTab === 'phobos' || activeTab === 'clusterm');
+	let isObf = $derived(activeTab === 'phobos');
 	let nameError = $derived(tunnelNameError(importName));
 
 	let nativewgHint = $derived(
@@ -129,8 +121,7 @@
 				content: content || undefined,
 				name: importName,
 				backend: isObf ? 'nativewg' : selectedBackend,
-				installUrl: activeTab === 'phobos' ? obfInstallUrl.trim() || undefined : undefined,
-				obfuscator: activeTab === 'clusterm' ? { flavor: 'clusterm', ...obfManual } : undefined
+				installUrl: activeTab === 'phobos' ? obfInstallUrl.trim() || undefined : undefined
 			});
 			if (tunnel.warnings?.length) {
 				tunnel.warnings.forEach(w => notifications.warning(w));
@@ -217,7 +208,6 @@
 		bind:linkPreview
 		obfuscatorTabs
 		bind:obfInstallUrl
-		bind:obfManual
 		onfileloaded={(file) => handleFileLoaded(file)}
 		onregularconfig={(meta) => {
 			if (meta.suggestedName && !importName) importName = meta.suggestedName;

@@ -7,13 +7,11 @@
 		keyError?: string;
 	}
 	let { obfuscator = $bindable(), error, keyError }: Props = $props();
-	const maskings: ObfuscatorMasking[] = $derived(
-		obfuscator.flavor === 'phobos' ? ['STUN', 'MEDIA', 'AUTO', 'NONE'] : ['STUN', 'AUTO', 'NONE']
-	);
+	const maskings: ObfuscatorMasking[] = ['STUN', 'MEDIA', 'AUTO', 'NONE'];
 </script>
 
 <p class="form-hint">
-	{m.tunnel_edit_obf_flavor_prefix()} <strong>{obfuscator.flavor === 'phobos' ? 'Phobos' : 'ClusterM'}</strong>
+	{m.tunnel_edit_obf_flavor_prefix()} <strong>Phobos</strong>
 	{m.tunnel_edit_obf_flavor_suffix({ port: obfuscator.localPort })}
 </p>
 <div class="flex flex-col gap-1.5">
@@ -43,10 +41,8 @@
 		<label class="field-label" for="obf-idle">{m.tunnel_edit_obf_idle()}</label>
 		<input id="obf-idle" class="field-input" type="number" min="0" bind:value={obfuscator.idleTimeout}>
 	</div>
-	{#if obfuscator.flavor === 'phobos'}
-		<div class="flex flex-1 flex-col gap-1.5">
-			<label class="field-label" for="obf-bytes">{m.tunnel_edit_obf_bytes()}</label>
-			<input id="obf-bytes" class="field-input" type="number" min="0" bind:value={obfuscator.obfuscateBytes}>
-		</div>
-	{/if}
+	<div class="flex flex-1 flex-col gap-1.5">
+		<label class="field-label" for="obf-bytes">{m.tunnel_edit_obf_bytes()}</label>
+		<input id="obf-bytes" class="field-input" type="number" min="0" bind:value={obfuscator.obfuscateBytes}>
+	</div>
 </div>

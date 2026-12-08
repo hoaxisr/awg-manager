@@ -80,7 +80,7 @@ export interface TunnelStateInfo {
 	details?: string;
 }
 
-export type ObfuscatorFlavor = 'phobos' | 'clusterm';
+export type ObfuscatorFlavor = 'phobos';
 export type ObfuscatorMasking = 'STUN' | 'MEDIA' | 'AUTO' | 'NONE';
 
 export interface TunnelObfuscator {
@@ -99,7 +99,6 @@ export interface ImportConfRequest {
 	name?: string;
 	backend?: string;
 	installUrl?: string;
-	obfuscator?: Omit<TunnelObfuscator, 'localPort' | 'flavor'> & { flavor?: ObfuscatorFlavor };
 }
 
 export interface WarpAutopilotInfo {
@@ -165,6 +164,8 @@ export interface TunnelListItem {
 	statusDetails?: string;
 	obfuscator?: { flavor: ObfuscatorFlavor; target: string; localPort: number; relay?: 'kernel' | 'process' };
 	warpAutopilot?: WarpAutopilotInfo;
+	/** Бывший flavor обфускатора, снятого обновлением (clusterM, 2.22); сбрасывается сохранением карточки. */
+	obfuscatorRemoved?: string;
 }
 
 export interface DeleteResult {

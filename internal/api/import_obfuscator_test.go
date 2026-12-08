@@ -135,57 +135,6 @@ func TestImportConf_PhobosLinkNameTruncated(t *testing.T) {
 	}
 }
 
-// Ручной ввод: разновидность по умолчанию — ClusterM, masking приводится
-// к верхнему регистру (в конфиге релея он только такой).
-func TestImportConf_ManualClusterM(t *testing.T) {
-	h, svc, _ := importObfHarness(t)
-	conf := "[Interface]\nPrivateKey = MBrnZoTdyT/LR4XpB7tElSxyVTQdXFw0tvVJOMSL/GI=\nAddress = 10.8.0.4/32\n" +
-		"\n[Peer]\nPublicKey = g/G4y2XkTY5mPLMYYXXCarvyxUSHUzM1vpIYRHwwFT4=\nAllowedIPs = 0.0.0.0/0\nEndpoint = 1.2.3.4:51820\n"
-
-	rec := postImport(t, h, ImportConfRequest{Content: conf, Name: "manual", Obfuscator: &ObfuscatorImportRequest{
-		Target: "203.0.113.136:51824", Key: "k", Masking: "stun", MaxDummy: 45,
-	}})
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
-	}
-	o := svc.link.Obfuscator
-	if o == nil || o.Flavor != storage.ObfuscatorFlavorClusterM || o.Masking != "STUN" {
-		t.Fatalf("link.Obfuscator = %+v", o)
-	}
-}
-
-// Ручные поля поверх конфига Phobos — это два разных релея в одной записи;
-// молча выбрать один нельзя.
-func TestImportConf_ManualWithInstanceRejected(t *testing.T) {
-	h, svc, _ := importObfHarness(t)
-
-	rec := postImport(t, h, ImportConfRequest{Content: phobosConfFixture, Name: "ph", Obfuscator: &ObfuscatorImportRequest{
-		Target: "1.2.3.4:5", Key: "k", Masking: "AUTO",
-	}})
-
-	if rec.Code != http.StatusBadRequest || errCode(t, rec) != "OBFUSCATOR_CONFLICT" {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if svc.link.Obfuscator != nil {
-		t.Error("импорт не должен был дойти до сервиса")
-	}
-}
-
-// Ручные поля проверяются до сервиса: битый target не имеет права дойти до
-// записи туннеля.
-func TestImportConf_ManualInvalidRejected(t *testing.T) {
-	h, _, _ := importObfHarness(t)
-
-	rec := postImport(t, h, ImportConfRequest{Content: "[Interface]", Name: "x", Obfuscator: &ObfuscatorImportRequest{
-		Target: "127.0.0.1:51824", Key: "k", Masking: "AUTO",
-	}})
-
-	if rec.Code != http.StatusBadRequest || errCode(t, rec) != "OBFUSCATOR_INVALID" {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-}
-
 // Ссылка установки: контента в теле нет вовсе, .conf роутер качает сам.
 func TestImportConf_InstallURLFetched(t *testing.T) {
 	h, svc, _ := importObfHarness(t)

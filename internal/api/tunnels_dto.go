@@ -49,12 +49,13 @@ type TunnelListItemDTO struct {
 	StatusDetails             string                `json:"statusDetails,omitempty" example:"обфускатор не запущен"`
 	Obfuscator                *ObfuscatorItemDTO    `json:"obfuscator,omitempty"`
 	WarpAutopilot             *WarpAutopilotDTO     `json:"warpAutopilot,omitempty"`
+	ObfuscatorRemoved         string                `json:"obfuscatorRemoved,omitempty" example:"clusterm"`
 }
 
 // ObfuscatorItemDTO mirrors the obfuscator field in TunnelListItem: что
 // список показывает о релее (ключ наружу не отдаётся).
 type ObfuscatorItemDTO struct {
-	Flavor    string `json:"flavor" example:"phobos" enums:"phobos,clusterm"`
+	Flavor    string `json:"flavor" example:"phobos" enums:"phobos"`
 	Target    string `json:"target" example:"1.2.3.4:51824"`
 	LocalPort int    `json:"localPort" example:"39000"`
 	// Relay — бэкенд релея: "kernel" (awgm_relay.ko) или "process".
@@ -142,7 +143,7 @@ type AWGTunnelDTO struct {
 // как их отдаёт карточка туннеля. Ключ здесь есть: это XOR-ключ релея, а не
 // приватный ключ WG, и вкладка «Обфускатор» его показывает и правит.
 type ObfuscatorDTO struct {
-	Flavor         string `json:"flavor" example:"phobos" enums:"phobos,clusterm"`
+	Flavor         string `json:"flavor" example:"phobos" enums:"phobos"`
 	Target         string `json:"target" example:"1.2.3.4:51824"`
 	Key            string `json:"key" example:"secret"`
 	Masking        string `json:"masking" example:"STUN" enums:"STUN,MEDIA,AUTO,NONE"`

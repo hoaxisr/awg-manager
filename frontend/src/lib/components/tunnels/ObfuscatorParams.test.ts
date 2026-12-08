@@ -12,11 +12,6 @@ describe('ObfuscatorParams', () => {
 		expect(screen.getByRole('option', { name: 'MEDIA' })).toBeTruthy();
 		expect(screen.getByText('Phobos')).toBeTruthy();
 	});
-	it('clusterm прячет obfuscate-bytes и MEDIA', () => {
-		render(ObfuscatorParams, { props: { obfuscator: { ...base, flavor: 'clusterm' } } });
-		expect(screen.queryByLabelText(/obfuscate-bytes/)).toBeNull();
-		expect(screen.queryByRole('option', { name: 'MEDIA' })).toBeNull();
-	});
 	it('показывает ошибку target', () => {
 		render(ObfuscatorParams, { props: { obfuscator: base, error: 'Нужен host:port' } });
 		expect(screen.getByText('Нужен host:port')).toBeTruthy();

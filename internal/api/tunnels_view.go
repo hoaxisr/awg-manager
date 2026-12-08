@@ -244,6 +244,8 @@ type tunnelItem struct {
 	StatusDetails string                  `json:"statusDetails,omitempty"`
 	Obfuscator    *obfuscatorItem         `json:"obfuscator,omitempty"`
 	WarpAutopilot *ndms.WarpAutopilotInfo `json:"warpAutopilot,omitempty"`
+	// ObfuscatorRemoved — бывший flavor снятого обновлением обфускатора.
+	ObfuscatorRemoved string `json:"obfuscatorRemoved,omitempty"`
 }
 
 func lookupManagedWarpAutopilot(watched map[string]ndms.WarpAutopilotInfo, backend, id string) *ndms.WarpAutopilotInfo {
@@ -446,6 +448,9 @@ func (h *TunnelsHandler) listItems(ctx context.Context) ([]tunnelItem, error) {
 		}
 		if stored != nil && stored.Locked {
 			item.Locked = true
+		}
+		if stored != nil {
+			item.ObfuscatorRemoved = stored.ObfuscatorRemoved
 		}
 		items = append(items, item)
 	}

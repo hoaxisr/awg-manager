@@ -33,7 +33,7 @@ func (h *ObfuscatorInstallHandler) SetEventBus(bus *events.Bus) { h.bus = bus }
 
 // ObfuscatorInstallRequest — тело POST установки и удаления.
 type ObfuscatorInstallRequest struct {
-	// Subsystem — obf-phobos | obf-clusterm.
+	// Subsystem — obf-phobos.
 	Subsystem string `json:"subsystem" example:"obf-phobos"`
 }
 
@@ -60,13 +60,13 @@ func (h *ObfuscatorInstallHandler) invalidated(reason string) {
 	h.bus.PublishInvalidated(events.ResourceObfuscatorBinaries, reason)
 }
 
-// Status обслуживает GET /api/obfuscator/install/status?subsystem=obf-phobos|obf-clusterm.
+// Status обслуживает GET /api/obfuscator/install/status?subsystem=obf-phobos.
 //
 //	@Summary		Статус установки бинаря обфускатора
 //	@Tags			obfuscator
 //	@Produce		json
 //	@Security		CookieAuth
-//	@Param			subsystem	query		string	true	"Подсистема: obf-phobos|obf-clusterm"
+//	@Param			subsystem	query		string	true	"Подсистема: obf-phobos"
 //	@Success		200			{object}	ObfuscatorInstallStatusResponse
 //	@Failure		400			{object}	APIErrorEnvelope
 //	@Failure		405			{object}	APIErrorEnvelope

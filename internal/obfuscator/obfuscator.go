@@ -1,4 +1,4 @@
-// Package obfuscator — userspace-релей wg-obfuscator (Phobos / ClusterM):
+// Package obfuscator — userspace-релей wg-obfuscator (Phobos):
 // формат [instance] и phobos://, конфиг релея, процесс, детект чужой установки,
 // загрузка пакета по install-ссылке. Спека: docs/2026-09-06-wg-obfuscator-spec.md.
 package obfuscator
@@ -40,8 +40,7 @@ var (
 func BinaryName(flavor string) string { return "awgm-wg-obfuscator-" + flavor }
 
 var maskings = map[string]map[string]bool{
-	storage.ObfuscatorFlavorPhobos:   {"STUN": true, "MEDIA": true, "AUTO": true, "NONE": true},
-	storage.ObfuscatorFlavorClusterM: {"STUN": true, "AUTO": true, "NONE": true},
+	storage.ObfuscatorFlavorPhobos: {"STUN": true, "MEDIA": true, "AUTO": true, "NONE": true},
 }
 
 // Validate проверяет пользовательские поля. nil — обычный туннель, валиден.
@@ -89,9 +88,6 @@ func Validate(o *storage.Obfuscator) error {
 	}
 	if o.ObfuscateBytes < 0 {
 		return errors.New("obfuscate-bytes не может быть отрицательным")
-	}
-	if o.ObfuscateBytes != 0 && o.Flavor != storage.ObfuscatorFlavorPhobos {
-		return errors.New("obfuscate-bytes есть только у phobos")
 	}
 	return nil
 }

@@ -296,7 +296,7 @@ func obfuscatorRelayChanged(settings *storage.SettingsStore, tunnels *storage.AW
 		}
 		for i := range list {
 			t := &list[i]
-			if t.Enabled && t.Obfuscator != nil && t.Obfuscator.Flavor == storage.ObfuscatorFlavorPhobos && alive(t.ID) {
+			if t.Enabled && t.Obfuscator != nil && alive(t.ID) {
 				err := restart(context.Background(), t.ID)
 				for i := 0; i < obfRelayBusyRetries && errors.Is(err, tunnel.ErrOperationInProgress); i++ {
 					time.Sleep(obfRelayBusyDelay)
