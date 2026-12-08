@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/deviceproxy"
@@ -102,6 +103,27 @@ func awgKernelIface(t *storage.AWGTunnel) string {
 	return tunnel.NewNames(t.ID).IfaceName
 }
 
+// awgIfaceDNS — DNS своего AWG-туннеля за интерфейсом ядра
+// (downloader.AWGEgressLookup): маршрут загрузчика через выход AWG резолвит
+// имена DNS туннеля, тег выхода при этом любой (I6). Системные WireGuard DNS
+// не несут — nil.
+type awgIfaceDNS struct {
+	store *storage.AWGTunnelStore
+}
+
+func (a awgIfaceDNS) DNSForIface(_ context.Context, iface string) []string {
+	tuns, err := a.store.List()
+	if err != nil {
+		return nil
+	}
+	for i := range tuns {
+		if awgKernelIface(&tuns[i]) == iface {
+			return tunnel.ParseDNSList(tuns[i].Interface.DNS)
+		}
+	}
+	return nil
+}
+
 // systemTunnelStoreAdapter projects deviceproxy.SystemTunnel into
 // awgoutbounds.SystemTunnelInfo. main.go owns this projection so
 // neither downstream package imports the other's types.
@@ -132,34 +154,146 @@ func (a *systemTunnelStoreAdapter) List(ctx context.Context) ([]awgoutbounds.Sys
 	return out, nil
 }
 
-// awgoutboundsSingboxAdapter exposes singbox.Operator as the
-// awgoutbounds.SingboxController contract.
-type awgoutboundsSingboxAdapter struct {
-	op   *singbox.Operator
+// awgIfaceCatalog — каталог интерфейсов AWG на старте, до сборки
+// awgoutboundsSvc (setupDeviceProxy): шаг наследия миграции 15-awg.json (R1)
+// предупреждает о direct на них. Источники те же, что у сервиса; не собранный
+// источник пропускается (сборка без NDMS — тесты setupSingboxRuntime).
+func (a *app) awgIfaceCatalog(ctx context.Context) ([]awgoutbounds.Interface, error) {
+	d := awgoutbounds.Deps{
+		AWGTunnels:     newAWGStoreAdapter(a.awgStore),
+		ManagedServers: newSettingsManagedServersAdapter(a.settingsStore),
+	}
+	if a.systemTunnelSvc != nil {
+		d.SystemTunnels = newSystemTunnelStoreAdapter(deviceproxy.NewSystemTunnelAdapter(a.systemTunnelSvc))
+	}
+	return awgoutbounds.NewService(d).Interfaces(ctx)
+}
+
+// awgSlotAdapter — 15-awg.json через оркестратор (awgoutbounds.SlotFile).
+type awgSlotAdapter struct {
 	orch *singboxorch.Orchestrator
 }
 
-func newAwgoutboundsSingboxAdapter(op *singbox.Operator, orch ...*singboxorch.Orchestrator) *awgoutboundsSingboxAdapter {
-	var o *singboxorch.Orchestrator
-	if len(orch) > 0 {
-		o = orch[0]
+func (a awgSlotAdapter) Load() ([]byte, error) { return a.orch.LoadEffective(singboxorch.SlotAwg) }
+func (a awgSlotAdapter) Mutate(mut func(cur []byte, exists bool) ([]byte, error)) error {
+	return a.orch.Mutate(singboxorch.SlotAwg, mut)
+}
+func (a awgSlotAdapter) Check(candidate []byte) (string, error) {
+	res, err := a.orch.CheckMerged(singboxorch.SlotAwg, candidate)
+	if err != nil || res.Ok() {
+		return "", err
 	}
-	return &awgoutboundsSingboxAdapter{op: op, orch: o}
+	return res.Error(), nil
+}
+func (a awgSlotAdapter) CheckAlone(candidate []byte) (string, error) {
+	res, err := a.orch.CheckSlotAlone(singboxorch.SlotAwg, candidate)
+	if err != nil || res.Ok() {
+		return "", err
+	}
+	return res.Error(), nil
 }
 
-func (a *awgoutboundsSingboxAdapter) ConfigDir() string { return a.op.ConfigDir() }
-func (a *awgoutboundsSingboxAdapter) Reload() error {
-	if a.orch != nil {
-		return a.orch.Reload()
+// awgTakenTags — теги, объявленные остальными слотами во всех копиях (I2).
+func awgTakenTags(orch *singboxorch.Orchestrator) func() (awgoutbounds.TakenTags, error) {
+	return func() (awgoutbounds.TakenTags, error) {
+		d, err := orch.DeclaredTags(singboxorch.SlotAwg)
+		return awgoutbounds.TakenTags{Outbounds: d.Outbounds, DNSServers: d.DNSServers}, err
 	}
-	return a.op.Reload()
+}
+
+// awgOutboundSettingsRefs — ссылки на теги outbound'ов из настроек: глобальный
+// выход маршрутизатора, классы QoS (и выключенные — включатся со ссылкой),
+// маршрут загрузчика.
+func awgOutboundSettingsRefs(st *storage.Settings) []string {
+	if st == nil {
+		return nil
+	}
+	refs := []string{st.SingboxRouter.GlobalOutbound, st.Download.RouteTag}
+	for _, q := range st.SingboxRouter.QoSClasses {
+		refs = append(refs, q.Outbound)
+	}
+	return refs
+}
+
+// awgCRUDReferences — ссылки для защиты удаления и переименования выхода:
+// только значения ключей-ссылок sing-box (O3), иначе совпавший с тегом домен
+// или тип запирает правку.
+func awgCRUDReferences(orch *singboxorch.Orchestrator, settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
+	return awgOutboundReferences(orch.ReferencedByKeyAmong, settings, proxySelected)
+}
+
+// awgMigrationReferences — ссылки для миграции: строка тега где угодно —
+// ложная ссылка лишь сохраняет выход.
+func awgMigrationReferences(orch *singboxorch.Orchestrator, settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
+	return awgOutboundReferences(orch.ReferencedAmong, settings, proxySelected)
+}
+
+// awgOutboundReferences — какие из тегов используют потребители вне
+// 15-awg.json: слоты config.d (find; кроме самого 15 и 12-deviceproxy — его
+// селектор перечисляет все AWG-теги), настройки, правило снимка автолиста и
+// выбранные выходы прокси для устройств. Источник не прочитан — ошибка:
+// удаление по неполной картине оставило бы висячую ссылку.
+func awgOutboundReferences(find func([]string, ...singboxorch.Slot) (map[string]bool, error), settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
+	return func(tags []string) (map[string]bool, error) {
+		refs, err := find(tags, singboxorch.SlotAwg, singboxorch.SlotDeviceProxy)
+		if err != nil {
+			return nil, err
+		}
+		st, err := settings.Get()
+		if err != nil {
+			return nil, fmt.Errorf("settings: %w", err)
+		}
+		backup, err := router.AutolistBackupRuleOutbound(settings.DataDir())
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range append(awgOutboundSettingsRefs(st), backup) {
+			if slices.Contains(tags, r) {
+				refs[r] = true
+			}
+		}
+		for _, t := range tags {
+			if proxySelected != nil && proxySelected(t) {
+				refs[t] = true
+			}
+		}
+		return refs, nil
+	}
+}
+
+// boundOutbounds — защита удаления туннеля (tunnelservice.BoundOutboundChecker):
+// outbound'ы, привязанные к интерфейсу туннеля, в обоих местах — выходы AWG
+// (15-awg.json) и direct-выходы слотов роутера и fakeip. Сбой любого — отказ.
+type boundOutbounds struct {
+	awg    boundLister // теги 15-awg.json
+	router boundLister // места в 20/21
+}
+
+type boundLister interface {
+	OutboundsBoundTo(iface string) ([]string, error)
+}
+
+func (b boundOutbounds) OutboundsBoundTo(iface string) ([]string, error) {
+	tags, err := b.awg.OutboundsBoundTo(iface)
+	if err != nil {
+		return nil, err
+	}
+	var locs []string
+	for _, t := range tags {
+		locs = append(locs, fmt.Sprintf("%s: outbounds[%q]", awgoutbounds.SlotFilename, t))
+	}
+	routerLocs, err := b.router.OutboundsBoundTo(iface)
+	if err != nil {
+		return nil, err
+	}
+	return append(locs, routerLocs...), nil
 }
 
 // deviceproxyAWGOutboundsAdapter projects awgoutbounds.TagInfo into
 // deviceproxy.AWGTagInfo. main.go owns this projection so neither
 // downstream package imports the other's types.
 type deviceproxyAWGOutboundsAdapter struct {
-	src awgoutbounds.Service
+	src *awgoutbounds.ServiceImpl
 }
 
 func (a *deviceproxyAWGOutboundsAdapter) ListTags(ctx context.Context) ([]deviceproxy.AWGTagInfo, error) {
@@ -180,7 +314,7 @@ func (a *deviceproxyAWGOutboundsAdapter) ListTags(ctx context.Context) ([]device
 // router.AWGTag. main.go owns this projection so router doesn't
 // import awgoutbounds types.
 type routerAWGTagAdapter struct {
-	src awgoutbounds.Service
+	src *awgoutbounds.ServiceImpl
 }
 
 func (a *routerAWGTagAdapter) ListTags(ctx context.Context) ([]router.AWGTag, error) {

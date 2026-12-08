@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	ndmscommand "github.com/hoaxisr/awg-manager/internal/ndms/command"
 	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/singbox"
+	"github.com/hoaxisr/awg-manager/internal/singbox/awgoutbounds"
 	"github.com/hoaxisr/awg-manager/internal/singbox/installer"
 	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
@@ -31,10 +33,13 @@ type singboxCoreDeps struct {
 	appLog   *logging.Service       // AppLogger + логгер оркестратора
 	bus      *events.Bus
 	bootLog  *logging.ScopedLogger
-	dataDir  string // awg3.json — только для миграции его удаления
+	dataDir  string // awg3.json, deviceproxy.json, маркер — только для миграций
 	// dir — каталог управляемого sing-box; пусто = singboxDataDir (applyDataDir), в проде — дефолт оператора
 	// (каталог рядом с бинарём).
 	dir string
+	// awgIfaces — каталог интерфейсов AWG для предупреждений шага наследия
+	// миграции 15-awg.json (R1); nil — без предупреждений (cleanup).
+	awgIfaces func(context.Context) ([]awgoutbounds.Interface, error)
 	// initialManuallyStopped / initialStoppedByEngine — снимки флагов
 	// из Settings, прочитанные вызывающим (демон держит их в a.settings).
 	initialManuallyStopped bool
@@ -163,6 +168,13 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 			d.bootLog.Error("singbox-orchestrator", string(meta.Slot), "register failed: "+err.Error())
 		}
 	}
+	// Миграция ищет ссылки через ReferencedAmong (нужны только
+	// зарегистрированные слоты) и пишет 15-awg.json до Bootstrap и старта
+	// sing-box, как прочие шаги выше.
+	awgOutboundsMigrated, err := migrateAWGOutbounds(d.dataDir, orch, d.settings, d.awgIfaces, d.bootLog)
+	if err != nil {
+		d.bootLog.Warn("awg-outbounds-migration", "", err.Error())
+	}
 	if err := orch.Bootstrap(); err != nil {
 		d.bootLog.Error("singbox-orchestrator", "bootstrap", err.Error())
 	}
@@ -179,7 +191,7 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	return singboxCore{
 		op:       op,
 		orch:     orch,
-		migrated: ruleSetURLsMigrated || addressOrMigrated || deviceProxyMigrated || dnsMatchSourceMigrated || bindingSlotsMigrated || localDNSBindMigrated || groupMembersMigrated || awg3Removed,
+		migrated: ruleSetURLsMigrated || addressOrMigrated || deviceProxyMigrated || dnsMatchSourceMigrated || bindingSlotsMigrated || localDNSBindMigrated || groupMembersMigrated || awg3Removed || awgOutboundsMigrated,
 	}
 }
 
@@ -200,6 +212,7 @@ func (a *app) setupSingboxRuntime() {
 		dir:                    a.singboxDir,
 		initialManuallyStopped: a.settings.SingboxManuallyStopped,
 		initialStoppedByEngine: a.settings.SingboxStoppedByEngine,
+		awgIfaces:              a.awgIfaceCatalog,
 	})
 	a.singboxOp = core.op
 	a.sbOrch = core.orch

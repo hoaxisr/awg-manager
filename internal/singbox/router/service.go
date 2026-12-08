@@ -343,17 +343,13 @@ type Deps struct {
 	AppLog   logging.AppLogger
 	Settings *storage.SettingsStore
 	// PresetCatalog is the unified preset catalog. Required for ListPresets and ApplyPreset.
-	PresetCatalog *presets.Catalog
-	Singbox       SingboxController
-	Policies      AccessPolicyProvider
-	Events        *events.Bus
-	IPTables      *IPTables
-	AWGTags       AWGTagCatalog // optional — when nil, computeIssues only sees cfg.Outbounds
-	// AWGOutboundsRefresh перегенерирует 15-awg.json (awgoutbounds.Reconcile).
-	// Optional. Зовётся перед валидирующим reload'ом enable fakeip-tun, чтобы
-	// протухший каталог AWG-тегов не валил enable «unknown-outbound» (#567).
-	AWGOutboundsRefresh func(ctx context.Context) error
-	SingboxTunnels      SingboxTunnelCatalog // optional — when nil, computeIssues skips cross-slot tunnel tags
+	PresetCatalog  *presets.Catalog
+	Singbox        SingboxController
+	Policies       AccessPolicyProvider
+	Events         *events.Bus
+	IPTables       *IPTables
+	AWGTags        AWGTagCatalog        // optional — when nil, computeIssues only sees cfg.Outbounds
+	SingboxTunnels SingboxTunnelCatalog // optional — when nil, computeIssues skips cross-slot tunnel tags
 	// SubscriptionComposites lists composite outbounds owned by the
 	// subscription slot (13-subscriptions.json). Optional — when nil,
 	// ListCompositeOutbounds returns only this service's own composites.
@@ -400,6 +396,10 @@ type Deps struct {
 	// outbound to. Optional — when nil, ListBindableInterfaces returns an
 	// empty slice and bind_interface existence is not enforced.
 	BindableInterfaces BindableInterfaceLister
+	// AWGInterfaces — имена ядра каталога awgoutbounds: direct на такой
+	// интерфейс создаётся только в «Выходах через AWG» (15-awg.json), в
+	// 20/21 он отклоняется (ErrBindAWGIface). Optional — nil: без проверки.
+	AWGInterfaces func(ctx context.Context) ([]string, error)
 	// IngressResolver резолвит managed:-ref'ы ingress-интерфейсов в
 	// kernel-имена на сборке спека. Optional — nil → managed:-ref'ы
 	// пропускаются (iface:-ref'ы резолвятся без него).

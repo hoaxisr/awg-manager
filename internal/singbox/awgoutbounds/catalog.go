@@ -3,6 +3,7 @@ package awgoutbounds
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -16,7 +17,7 @@ import (
 type AWGTunnelInfo struct {
 	ID           string
 	Name         string
-	BackendIface string // resolved kernel iface name (t2sN for kernel, nwgN for NativeWG)
+	BackendIface string // resolved kernel iface name (opkgtunN/awgmN for kernel, nwgN for NativeWG)
 	DNS          string // AWGInterface.DNS as stored: comma-separated list, may be empty
 }
 
@@ -41,38 +42,29 @@ type SystemTunnelQuery interface {
 	List(ctx context.Context) ([]SystemTunnelInfo, error)
 }
 
-// enumerate combines managed and system tunnels into the canonical
-// AWGEntry list, filtering out tunnels whose kernel iface is missing
-// from /sys/class/net. sing-box (пин awgm.30) на отсутствующем
-// bind_interface не падает — check проходит, dial отвечает
-// «no such device»; исключаем из-за семантики выбора (нет смысла
-// предлагать заведомо неработающий bind), а не падения (F499).
+// enumerate — каталог интерфейсов AWG-туннелей: свои (ядро и NativeWG,
+// подпись — имя туннеля) и системные WireGuard (подпись — описание или ID)
+// без наших серверов. Дубль интерфейса — побеждает свой туннель (стабильный
+// ID; системный список зависит от состояния NDMS).
 //
-// Dedup rule: when an iface name appears in both stores, the managed
-// entry wins (it has a stable storage ID; system listing depends on
-// NDMS state which can flap).
+// Сбой одного источника не опустошает каталог (I2): возвращается доступное
+// вместе с ошибкой отказавшего источника — вызывающий пишет её в журнал.
 func (s *ServiceImpl) enumerate(ctx context.Context) ([]AWGEntry, error) {
 	var out []AWGEntry
+	var errs []error
 	seen := make(map[string]bool)
 
 	if s.deps.AWGTunnels != nil {
 		tuns, err := s.deps.AWGTunnels.List(ctx)
 		if err != nil {
-			return nil, err
+			errs = append(errs, err)
 		}
 		for _, t := range tuns {
-			if t.BackendIface == "" {
-				continue
-			}
-			if !s.ifaceExists(t.BackendIface) {
-				continue
-			}
-			if seen[t.BackendIface] {
+			if t.BackendIface == "" || seen[t.BackendIface] {
 				continue
 			}
 			seen[t.BackendIface] = true
 			out = append(out, AWGEntry{
-				Tag:      ManagedTag(t.ID),
 				Label:    t.Name,
 				Kind:     "managed",
 				Iface:    t.BackendIface,
@@ -84,21 +76,10 @@ func (s *ServiceImpl) enumerate(ctx context.Context) ([]AWGEntry, error) {
 	if s.deps.SystemTunnels != nil {
 		tuns, err := s.deps.SystemTunnels.List(ctx)
 		if err != nil {
-			// Отказ системного стора возвращается ВМЕСТЕ с уже собранной
-			// managed-частью: у двух потребителей enumerate разные требования.
-			// writeFile нужна ПОЛНОТА — он на ошибке прекращает запись, иначе
-			// транзиентный сбой NDMS переписал бы 15-awg.json без всех
-			// awg-sys-* и триггернул reload на усечённом конфиге (F83).
-			// ListTags нужно ЛУЧШЕЕ ИЗ ДОСТУПНОГО — глухой отказ уносил бы и
-			// managed-теги, роняя в fallback инстансы deviceproxy, которые к
-			// системным туннелям вообще не привязаны.
-			return out, fmt.Errorf("system tunnels: %w", err)
+			errs = append(errs, fmt.Errorf("system tunnels: %w", err))
 		}
-
-		// Build a fast-lookup set of managed-server interface names so we can
-		// skip them in the system-tunnel branch. Keenetic's NDMS exposes our
-		// servers identically to user-created system tunnels — only the
-		// awg-manager settings know which is which.
+		// Keenetic's NDMS exposes our servers identically to user-created
+		// system tunnels — only the awg-manager settings know which is which.
 		managedSet := make(map[string]bool)
 		if s.deps.ManagedServers != nil {
 			for _, name := range s.deps.ManagedServers.ManagedServerInterfaceNames(ctx) {
@@ -107,26 +88,12 @@ func (s *ServiceImpl) enumerate(ctx context.Context) ([]AWGEntry, error) {
 				}
 			}
 		}
-
 		for _, t := range tuns {
-			if t.InterfaceName == "" {
+			if t.InterfaceName == "" || seen[t.InterfaceName] || managedSet[t.InterfaceName] {
 				continue
 			}
-			if !s.ifaceExists(t.InterfaceName) {
-				continue
-			}
-			if seen[t.InterfaceName] {
-				continue
-			}
-			if managedSet[t.InterfaceName] {
-				continue
-			}
-			// Defense-in-depth: an awg-manager-created server interface is
-			// always tagged with description "AWGM ..." (see
-			// internal/managed/types.go::ManagedServerDescription). If the
-			// managedSet check above missed it (e.g., legacy storage entry
-			// without InterfaceName populated), fall back to description
-			// prefix match.
+			// Defense-in-depth: сервер awg-manager всегда с описанием "AWGM ..."
+			// (internal/managed/types.go::ManagedServerDescription).
 			if strings.HasPrefix(t.Description, "AWGM") {
 				continue
 			}
@@ -135,16 +102,11 @@ func (s *ServiceImpl) enumerate(ctx context.Context) ([]AWGEntry, error) {
 			if label == "" {
 				label = t.ID
 			}
-			out = append(out, AWGEntry{
-				Tag:   SystemTag(t.ID),
-				Label: label,
-				Kind:  "system",
-				Iface: t.InterfaceName,
-			})
+			out = append(out, AWGEntry{Label: label, Kind: "system", Iface: t.InterfaceName})
 		}
 	}
 
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // firstIP возвращает адрес DNS-сервера для outbound'а из списка DNS

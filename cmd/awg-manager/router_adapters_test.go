@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
+	"github.com/hoaxisr/awg-manager/internal/singbox/awgoutbounds"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
 )
 
@@ -29,7 +32,7 @@ func TestFilterBindable(t *testing.T) {
 		{Name: "apcli0", SecurityLevel: "public", Type: "WifiStation"},             // Wi-Fi-клиент как выход — keep
 	}
 	native := map[string]bool{"t2s0": true, "t2s2": true}
-	got := filterBindable(ifaces, native)
+	got := filterBindable(ifaces, native, func(string) bool { return false })
 
 	names := map[string]bool{}
 	for _, g := range got {
@@ -43,6 +46,44 @@ func TestFilterBindable(t *testing.T) {
 	for _, drop := range []string{"t2s1", "Home", "opkgtun0", "ra0", "rai0"} {
 		if names[drop] {
 			t.Errorf("expected %q dropped, still present in %v", drop, names)
+		}
+	}
+}
+
+// D1: интерфейс AWG-туннеля определяется каталогом awgoutbounds (выходы через
+// него — только в 15-awg.json), а не именем: член каталога с любым именем в
+// список роутера не идёт, wg*/awg* вне каталога (userland-программы) — идут.
+// Служебные панели и прошивки (opkgtun/awgm/nwg) отсекаются по-прежнему.
+func TestFilterBindable_AWGCatalogMembers(t *testing.T) {
+	ifaces := []ndms.AllInterface{
+		{Name: "tun7", SecurityLevel: "public", Type: "Wireguard"},   // туннель каталога — drop
+		{Name: "zt0", SecurityLevel: "public", Type: "ZeroTier"},     // не в каталоге — keep
+		{Name: "wg0", SecurityLevel: "public", Type: "Wireguard"},    // не в каталоге — keep
+		{Name: "awg5", SecurityLevel: "public", Type: "Wireguard"},   // не в каталоге — keep
+		{Name: "nwg9", SecurityLevel: "public", Type: "Wireguard"},   // наш сервер, не в каталоге — drop
+		{Name: "awgm1", SecurityLevel: "public", Type: "Wireguard"},  // служебный — drop
+		{Name: "opkgtun3", SecurityLevel: "public", Type: "OpkgTun"}, // служебный — drop
+	}
+	got := filterBindable(ifaces, nil, func(n string) bool { return n == "tun7" })
+	var names []string
+	for _, g := range got {
+		names = append(names, g.Name)
+	}
+	if len(names) != 3 || names[0] != "zt0" || names[1] != "wg0" || names[2] != "awg5" {
+		t.Fatalf("got %v, ждали [zt0 wg0 awg5]", names)
+	}
+}
+
+// Каталог не ответил — список повторяет запасное правило сохранения
+// (router.IsTunnelIfaceName): предложить то, что сохранение отклонит, нельзя.
+func TestRouterWANInterfaceAdapter_AWGCatalogDown(t *testing.T) {
+	a := &routerWANInterfaceAdapter{awg: func(context.Context) ([]awgoutbounds.Interface, error) {
+		return nil, errors.New("ndms down")
+	}}
+	isAWG := a.awgMatcher(context.Background())
+	for n, want := range map[string]bool{"wg0": true, "awg5": true, "ppp0": false, "zt0": false} {
+		if got := isAWG(n); got != want {
+			t.Errorf("isAWG(%q) = %v, ждали %v", n, got, want)
 		}
 	}
 }

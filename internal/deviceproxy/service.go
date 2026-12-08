@@ -729,9 +729,8 @@ func (s *Service) collectSelectorMembers(ctx context.Context, catalog RouterOutb
 		}
 	}
 
-	// AWG tags — single source of truth is the awgoutbounds package,
-	// which enumerates managed + system tunnels and emits canonical
-	// awg-{id} / awg-sys-{id} tags. We just collect the tags.
+	// AWG tags — outbound'ы 15-awg.json (awgoutbounds), созданные
+	// пользователем. We just collect the tags.
 	if s.d.AWGOutbounds != nil {
 		tags, err := s.d.AWGOutbounds.ListTags(ctx)
 		if err == nil {

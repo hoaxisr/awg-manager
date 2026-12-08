@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,16 +97,43 @@ func (o *Orchestrator) loadEffectiveLocked(slot Slot, meta SlotMeta) ([]byte, er
 	return data, nil
 }
 
-// ReferencedAmong — какие из tags упомянуты строкой хоть где-то в файлах
-// (черновик, активный, выключенный) зарегистрированных слотов, кроме except.
-// Для вопроса «ссылается ли кто-нибудь на тег» (сироты подписок, #1081): тег —
-// уникальная строка, по какому ключу он записан, неважно, а выключенный слот и
-// черновик включатся позже со своей ссылкой. Файлы читаются вне o.mu (пути —
-// под ним). Файл без общего префикса тегов пропускается одним проходом; иначе
-// — потоковый разбор по токенам, без карты всех строк конфига. Невалидный JSON
-// (черновик сохраняется без проверки) не блокирует ответ: в нём ищется сам
-// тег в кавычках — консервативно. Ошибка — только когда файл не прочитан.
-func (o *Orchestrator) ReferencedAmong(except Slot, tags []string) (map[string]bool, error) {
+// ReferencedAmong — какие из tags упомянуты строкой-значением хоть где-то в
+// файлах (черновик, активный, выключенный) зарегистрированных слотов, кроме
+// except. Для вопроса «ссылается ли кто-нибудь на тег» (сироты подписок,
+// #1081; миграция 15-awg.json): тег — уникальная строка, по какому ключу он
+// записан, неважно, а выключенный слот и черновик включатся позже со своей
+// ссылкой. Ключи объектов ссылками не считаются (R3). Потоковый разбор по
+// токенам, без карты всех строк конфига. Невалидный JSON (черновик
+// сохраняется без проверки) не блокирует ответ: в нём ищется сам тег в
+// кавычках — консервативно. Ошибка — только когда файл не прочитан.
+func (o *Orchestrator) ReferencedAmong(tags []string, except ...Slot) (map[string]bool, error) {
+	return o.scanReferenced("ReferencedAmong", tags, except, tokenStrings)
+}
+
+// ReferencedByKeyAmong — как ReferencedAmong, но ссылка — только значение
+// ключа-ссылки sing-box (refValues): совпавший с тегом домен в условии правила,
+// тип outbound'а или адрес сервера ссылкой не считаются. Для защиты удаления и
+// переименования, где ложная ссылка запирает правку (O3).
+func (o *Orchestrator) ReferencedByKeyAmong(tags []string, except ...Slot) (map[string]bool, error) {
+	return o.scanReferenced("ReferencedByKeyAmong", tags, except, func(data []byte, want, found map[string]bool) bool {
+		var v any
+		if json.Unmarshal(data, &v) != nil {
+			return false
+		}
+		refValues(v, "", func(s string) {
+			if want[s] {
+				found[s] = true
+			}
+		})
+		return true
+	})
+}
+
+// scanReferenced — общий обход файлов слотов для ReferencedAmong и
+// ReferencedByKeyAmong. Файлы читаются вне o.mu (пути — под ним); файл без
+// общего префикса тегов в кавычках пропускается одним проходом. scan отмечает
+// найденное; false — документ не разобрался, тогда ищется тег в кавычках.
+func (o *Orchestrator) scanReferenced(op string, tags []string, except []Slot, scan func(data []byte, want, found map[string]bool) bool) (map[string]bool, error) {
 	found := map[string]bool{}
 	if len(tags) == 0 {
 		return found, nil
@@ -119,23 +147,15 @@ func (o *Orchestrator) ReferencedAmong(except Slot, tags []string) (map[string]b
 		}
 	}
 	quotedPrefix := []byte(`"` + prefix)
-	o.mu.Lock()
-	var paths []string
-	for slot, meta := range o.slots {
-		if slot != except {
-			paths = append(paths, o.pendingPath(meta), o.activePath(meta), o.disabledPath(meta))
-		}
-	}
-	o.mu.Unlock()
-	for _, path := range paths {
+	for _, path := range o.slotPaths(except) {
 		data, err := readIfExists(path)
 		if err != nil {
-			return nil, fmt.Errorf("ReferencedAmong %s: %w", path, err)
+			return nil, fmt.Errorf("%s %s: %w", op, path, err)
 		}
 		if !bytes.Contains(data, quotedPrefix) {
 			continue
 		}
-		if !tokenStrings(data, want, found) {
+		if !scan(data, want, found) {
 			for t := range want {
 				if bytes.Contains(data, []byte(`"`+t+`"`)) {
 					found[t] = true
@@ -149,10 +169,136 @@ func (o *Orchestrator) ReferencedAmong(except Slot, tags []string) (map[string]b
 	return found, nil
 }
 
-// tokenStrings отмечает в found строки JSON-документа data, входящие в want;
-// false — документ не разобрался (found при этом мог частично заполниться).
+// slotPaths — файлы (черновик, активный, выключенный) зарегистрированных
+// слотов, кроме except.
+func (o *Orchestrator) slotPaths(except []Slot) []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var paths []string
+	for slot, meta := range o.slots {
+		if !slices.Contains(except, slot) {
+			paths = append(paths, o.pendingPath(meta), o.activePath(meta), o.disabledPath(meta))
+		}
+	}
+	return paths
+}
+
+// refValueKeys — ключи, значение которых (строка или список строк) — тег
+// outbound'а, inbound'а или DNS-сервера (поля с reference:"…" в option/
+// sing-box 1.13+ и форка): route.rules[].outbound, route.final,
+// selector/urltest outbounds и default, detour у outbound'ов, endpoints,
+// inbound'ов и dns.servers, rule_set[].download_detour, dns.final,
+// clash_api.external_ui_download_detour. Список объектов под тем же ключом
+// (верхний "outbounds") строк не даёт.
+var refValueKeys = map[string]bool{
+	"outbound": true, "outbounds": true, "default": true, "final": true,
+	"detour": true, "download_detour": true, "external_ui_download_detour": true,
+}
+
+// resolverKeys — DomainResolveOptions: строка-тег DNS-сервера или объект с
+// полем server.
+var resolverKeys = map[string]bool{
+	"domain_resolver": true, "default_domain_resolver": true, "stun_domain_resolver": true,
+}
+
+// refValues передаёт mark значения ключей-ссылок документа v. "server" —
+// ссылка только в правиле (route.rules[] с action resolve, dns.rules[], в том
+// числе вложенные logical) и в резолвере; у outbound'ов и dns.servers это
+// адрес. parentKey — ключ, под которым лежит v (у элементов списка — ключ
+// списка).
+func refValues(v any, parentKey string, mark func(string)) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, c := range x {
+			if refValueKeys[k] || resolverKeys[k] || (k == "server" && parentKey == "rules") {
+				markStrings(c, mark)
+			}
+			if m, ok := c.(map[string]any); ok && resolverKeys[k] {
+				markStrings(m["server"], mark)
+			}
+			refValues(c, k, mark)
+		}
+	case []any:
+		for _, c := range x {
+			refValues(c, parentKey, mark)
+		}
+	}
+}
+
+func markStrings(v any, mark func(string)) {
+	switch x := v.(type) {
+	case string:
+		mark(x)
+	case []any:
+		for _, c := range x {
+			if s, ok := c.(string); ok {
+				mark(s)
+			}
+		}
+	}
+}
+
+// tagValueRe — "tag": "…" в невалидном JSON (запасной поиск DeclaredTags).
+var tagValueRe = regexp.MustCompile(`"tag"\s*:\s*"((?:[^"\\]|\\.)*)"`)
+
+// DeclaredTagSet — теги, объявленные слотами: outbound'ы вместе с endpoints
+// (одно пространство имён у sing-box) и DNS-серверы.
+type DeclaredTagSet struct {
+	Outbounds  map[string]bool
+	DNSServers map[string]bool
+}
+
+// DeclaredTags — теги, объявленные в файлах (черновик, активный, выключенный)
+// зарегистрированных слотов, кроме except: выключенный слот и черновик
+// включатся позже со своими тегами, и дубль всплыл бы только тогда.
+// Невалидный JSON (черновик сохраняется без проверки) не пропускается: каждое
+// "tag":"…" в нём считается занятым и как outbound, и как DNS-сервер —
+// консервативно, как запасной поиск ReferencedAmong (R4). Ошибка — когда файл
+// не прочитан.
+func (o *Orchestrator) DeclaredTags(except Slot) (DeclaredTagSet, error) {
+	out := DeclaredTagSet{Outbounds: map[string]bool{}, DNSServers: map[string]bool{}}
+	for _, path := range o.slotPaths([]Slot{except}) {
+		data, err := readIfExists(path)
+		if err != nil {
+			return DeclaredTagSet{}, fmt.Errorf("DeclaredTags %s: %w", path, err)
+		}
+		if len(data) == 0 {
+			continue
+		}
+		var c slotConfig
+		if json.Unmarshal(data, &c) != nil {
+			for _, m := range tagValueRe.FindAllSubmatch(data, -1) {
+				var tag string
+				quoted := append(append([]byte{'"'}, m[1]...), '"')
+				if json.Unmarshal(quoted, &tag) == nil && tag != "" {
+					out.Outbounds[tag] = true
+					out.DNSServers[tag] = true
+				}
+			}
+			continue
+		}
+		for _, ob := range append(c.Outbounds, c.Endpoints...) {
+			if ob.Tag != "" {
+				out.Outbounds[ob.Tag] = true
+			}
+		}
+		for _, s := range c.DNS.Servers {
+			if s.Tag != "" {
+				out.DNSServers[s.Tag] = true
+			}
+		}
+	}
+	return out, nil
+}
+
+// tokenStrings отмечает в found строки-значения JSON-документа data, входящие
+// в want; ключи объектов пропускаются (R3). false — документ не разобрался
+// (found при этом мог частично заполниться).
 func tokenStrings(data []byte, want, found map[string]bool) bool {
 	dec := json.NewDecoder(bytes.NewReader(data))
+	// level — открытый контейнер; expectKey — следующий токен объекта — ключ.
+	type level struct{ object, expectKey bool }
+	var stack []level
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -161,7 +307,24 @@ func tokenStrings(data []byte, want, found map[string]bool) bool {
 		if err != nil {
 			return false
 		}
-		if s, ok := tok.(string); ok && want[s] {
+		isKey := false
+		if n := len(stack); n > 0 && stack[n-1].object {
+			top := &stack[n-1]
+			if _, isStr := tok.(string); isStr && top.expectKey {
+				isKey, top.expectKey = true, false
+			} else if !top.expectKey {
+				top.expectKey = true // значение (или начало вложенного контейнера) прочитано
+			}
+		}
+		switch tok {
+		case json.Delim('{'):
+			stack = append(stack, level{object: true, expectKey: true})
+		case json.Delim('['):
+			stack = append(stack, level{})
+		case json.Delim('}'), json.Delim(']'):
+			stack = stack[:len(stack)-1]
+		}
+		if s, ok := tok.(string); ok && !isKey && want[s] {
 			found[s] = true
 		}
 	}

@@ -157,6 +157,9 @@ func (s *ServiceImpl) ListCompositeOutbounds(ctx context.Context) ([]CompositeOu
 }
 
 func (s *ServiceImpl) AddCompositeOutbound(ctx context.Context, o Outbound) error {
+	if err := s.awgBindErr(ctx, o); err != nil {
+		return err
+	}
 	if strings.EqualFold(o.Type, "direct") {
 		if err := s.validateBindInterface(ctx, o.BindInterface); err != nil {
 			return err
@@ -174,6 +177,10 @@ func (s *ServiceImpl) AddCompositeOutbound(ctx context.Context, o Outbound) erro
 }
 
 func (s *ServiceImpl) UpdateCompositeOutbound(ctx context.Context, tag string, o Outbound) error {
+	// Без исключения keepsBind: прежняя привязка к туннелю тоже не правится.
+	if err := s.awgBindErr(ctx, o); err != nil {
+		return err
+	}
 	bindErr := s.directBindErr(ctx, o)
 	if err := s.withConfig(ctx, "outbounds", func(c *RouterConfig) error {
 		if bindErr != nil && !keepsBind(c, tag, o) {
@@ -239,6 +246,39 @@ func (s *ServiceImpl) directBindErr(ctx context.Context, o Outbound) error {
 	return s.validateBindInterface(ctx, o.BindInterface)
 }
 
+// awgBindErr отклоняет direct на интерфейс AWG-туннеля (D1): признак —
+// членство в каталоге awgoutbounds, выход через туннель живёт только в
+// 15-awg.json. Каталог не ответил — отказ лишь по прежним префиксам имён
+// туннелей (кроме отмеченных сторонних): WAN сохраняется как обычно.
+func (s *ServiceImpl) awgBindErr(ctx context.Context, o Outbound) error {
+	if !strings.EqualFold(o.Type, "direct") || o.BindInterface == "" || s.deps.AWGInterfaces == nil {
+		return nil
+	}
+	names, err := s.deps.AWGInterfaces(ctx)
+	if err == nil {
+		if slices.Contains(names, o.BindInterface) {
+			return fmt.Errorf("%w: %q", ErrBindAWGIface, o.BindInterface)
+		}
+		return nil
+	}
+	if IsTunnelIfaceName(o.BindInterface) && !slices.Contains(s.foreignIfaces(), o.BindInterface) {
+		return fmt.Errorf("%w: %q (каталог AWG недоступен: %v)", ErrBindAWGIface, o.BindInterface, err)
+	}
+	return nil
+}
+
+// IsTunnelIfaceName — прежние префиксы имён AWG/WireGuard-туннелей; нужен
+// только как запасной признак, когда каталог awgoutbounds не ответил.
+func IsTunnelIfaceName(name string) bool {
+	n := strings.ToLower(name)
+	for _, p := range []string{"opkgtun", "awgm", "awg", "wg", "wireguard", "nwg"} {
+		if strings.HasPrefix(n, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // keepsBind — запись tag в c уже direct с тем же bind_interface. Однажды
 // принятую привязку Update не перепроверяет: интерфейс мог пропасть из списка
 // (VPN отключён), и переименование outbound'а от этого ломаться не должно
@@ -282,6 +322,39 @@ func (s *ServiceImpl) RulesReferencing(tag string) []int {
 		return nil
 	}
 	return cfg.rulesReferencingOutbound(tag)
+}
+
+// OutboundsBoundTo — места outbound'ов с bind_interface == iface во всех
+// копиях слотов роутера и fakeip (активной, disabled/, pending/). Защита
+// удаления AWG-туннеля: привязка к исчезнувшему интерфейсу ломала бы выход
+// молча. Копия не прочитана или битая — ошибка (защита отказывает).
+func (s *ServiceImpl) OutboundsBoundTo(iface string) ([]string, error) {
+	dir := s.configDir()
+	if iface == "" || dir == "" {
+		return nil, nil
+	}
+	var out []string
+	for _, rel := range routerSlotCopies {
+		data, err := os.ReadFile(filepath.Join(dir, rel))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", rel, err)
+		}
+		var cfg struct {
+			Outbounds []Outbound `json:"outbounds"`
+		}
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", rel, err)
+		}
+		for _, o := range cfg.Outbounds {
+			if o.BindInterface == iface {
+				out = append(out, fmt.Sprintf("%s: outbounds[%q]", rel, o.Tag))
+			}
+		}
+	}
+	return out, nil
 }
 
 // OutboundReferenceLocations returns human-readable locations in the

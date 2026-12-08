@@ -80,34 +80,15 @@ type ServiceImpl struct {
 	invalidatorOnce sync.Once
 	invalidatorStop func() // unsubscribe шины; nil, пока инвалидатор не поднят
 
-	awgSyncer AWGSyncer
-
-	deviceProxyRefs DeviceProxyRefChecker
-	routerRefs      RouterRefChecker
+	boundOutbounds BoundOutboundChecker
 }
-
-type AWGSyncer interface {
-	SyncAWGOutbounds(ctx context.Context) error
-}
-
-func (s *ServiceImpl) SetAWGSyncer(sync AWGSyncer) { s.awgSyncer = sync }
 
 // SetOpkgTunPool задаёт пул номеров OpkgTun и предикат поддержки прошивкой.
 func (s *ServiceImpl) SetOpkgTunPool(pool *opkgtun.Pool, supported func() bool) {
 	s.opkgPool, s.opkgTunSupported = pool, supported
 }
 
-func (s *ServiceImpl) SetDeviceProxyRefChecker(c DeviceProxyRefChecker) { s.deviceProxyRefs = c }
-func (s *ServiceImpl) SetRouterRefChecker(c RouterRefChecker)           { s.routerRefs = c }
-
-func (s *ServiceImpl) notifyAWGSyncer(ctx context.Context) {
-	if s.awgSyncer == nil {
-		return
-	}
-	if err := s.awgSyncer.SyncAWGOutbounds(ctx); err != nil {
-		s.appLog.Warn("awg-sync", "", err.Error())
-	}
-}
+func (s *ServiceImpl) SetBoundOutboundChecker(c BoundOutboundChecker) { s.boundOutbounds = c }
 
 // New creates a new TunnelService.
 func New(
@@ -442,7 +423,6 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 	}
 
 	s.logInfo("update", tunnelID, "Tunnel updated")
-	s.notifyAWGSyncer(ctx)
 	s.invalidateState(newStored.ID)
 	return nil
 }

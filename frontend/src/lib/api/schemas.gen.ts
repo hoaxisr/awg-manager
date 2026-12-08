@@ -33,7 +33,20 @@ const api_AWGInterfaceDTO: v.GenericSchema = v.looseObject({
 	s4: v.optional(v.nullable(v.number())),
 });
 
+const api_AWGOutboundInterfaceDTO: v.GenericSchema = v.looseObject({
+	kind: v.optional(v.nullable(v.string())),
+	label: v.optional(v.nullable(v.string())),
+	name: v.optional(v.nullable(v.string())),
+	up: v.optional(v.nullable(v.boolean())),
+});
+
+const api_AWGOutboundInterfacesResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.array(v.lazy(() => api_AWGOutboundInterfaceDTO)))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
 const api_AWGOutboundTagDTO: v.GenericSchema = v.looseObject({
+	dnsViaInterface: v.optional(v.nullable(v.boolean())),
 	iface: v.optional(v.nullable(v.string())),
 	kind: v.optional(v.nullable(v.string())),
 	label: v.optional(v.nullable(v.string())),
@@ -3333,6 +3346,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /servers/wan-ip": v.lazy(() => api_WANIPResponse),
 	"GET /settings/get": v.lazy(() => api_SettingsResponse),
 	"GET /signature/capture": v.lazy(() => api_SignatureCaptureResponse),
+	"GET /singbox/awg-outbounds/interfaces": v.lazy(() => api_AWGOutboundInterfacesResponse),
 	"GET /singbox/awg-outbounds/tags": v.lazy(() => api_AWGOutboundTagsResponse),
 	"GET /singbox/config-preview": v.intersect([v.lazy(() => api_OkResponse), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_SingboxConfigPreviewResponse))),
@@ -3535,6 +3549,9 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /settings/regenerate-api-key": v.lazy(() => api_SettingsResponse),
 	"POST /settings/update": v.lazy(() => api_SettingsResponse),
 	"POST /signature/generate": v.lazy(() => api_SignatureGenerateResponse),
+	"POST /singbox/awg-outbounds/add": v.lazy(() => api_OkResponse),
+	"POST /singbox/awg-outbounds/delete": v.lazy(() => api_OkResponse),
+	"POST /singbox/awg-outbounds/update": v.lazy(() => api_OkResponse),
 	"POST /singbox/config/user/apply": v.intersect([v.lazy(() => api_OkResponse), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_UserConfigApplyResponse))),
 })]),

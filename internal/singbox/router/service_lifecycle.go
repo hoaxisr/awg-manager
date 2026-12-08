@@ -873,7 +873,6 @@ func (s *ServiceImpl) enableLocked(ctx context.Context, clearManualStop bool) er
 	if v6Mode != v6Unknown {
 		cfg.Inbounds, _ = ensureV6Inbounds(cfg.Inbounds, v6Want, v6Mode == v6On, sr.UDPTimeout, sr.UDPNATMax)
 	}
-	cfg.Outbounds = stripAutoManagedDirect(cfg.Outbounds, s.foreignIfaces())
 	cfg.EnsureSystemRules(sr.SnifferEnabled)
 	// Neutralize sing-box's short per-protocol UDP timeouts (QUIC/DTLS 30s,
 	// STUN/DNS 10s) applied on sniff/port inference — they ignore the inbound

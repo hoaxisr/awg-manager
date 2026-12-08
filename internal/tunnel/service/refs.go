@@ -2,9 +2,39 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/hoaxisr/awg-manager/internal/storage"
 )
+
+// checkBoundOutbounds отказывает в удалении, пока есть outbound с
+// bind_interface на интерфейс туннеля (15-awg.json или слоты роутера):
+// outbound'ы AWG создаёт пользователь под любым тегом, а привязка к
+// исчезнувшему интерфейсу ломала бы их молча. Файл не прочитан — отказ
+// (fail-closed).
+func (s *ServiceImpl) checkBoundOutbounds(tunnelID string) error {
+	if s.boundOutbounds == nil || s.store == nil {
+		return nil
+	}
+	stored, err := s.store.Get(tunnelID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil // записи нет — интерфейса тоже; ответ даст оркестратор
+	}
+	if err != nil {
+		return fmt.Errorf("check bound outbounds: %w", err)
+	}
+	iface, _ := storedIfaceNames(stored)
+	locs, err := s.boundOutbounds.OutboundsBoundTo(iface)
+	if err != nil {
+		return fmt.Errorf("check bound outbounds: %w", err)
+	}
+	if len(locs) == 0 {
+		return nil
+	}
+	return ErrTunnelReferenced{TunnelID: tunnelID, RouterOther: locs}
+}
 
 // ErrTunnelReferenced is returned by Delete when the tunnel is
 // referenced by deviceproxy or any sing-box-router rule. Callers
@@ -43,6 +73,12 @@ type DeviceProxyRefChecker interface {
 type RouterRefChecker interface {
 	RulesReferencing(tag string) []int
 	OutboundReferenceLocations(tag string) []string
+}
+
+// BoundOutboundChecker — места («файл: outbounds["тег"]») outbound'ов sing-box,
+// привязанных к iface: 15-awg.json и слоты роутера. Ошибка — файл не прочитан.
+type BoundOutboundChecker interface {
+	OutboundsBoundTo(iface string) ([]string, error)
 }
 
 // CheckOutboundTagReferences returns ErrTunnelReferenced when tag is still
@@ -118,10 +154,4 @@ func mergeStringSlices(a, b []string) []string {
 		out = append(out, v)
 	}
 	return out
-}
-
-// checkTunnelReferences returns ErrTunnelReferenced if any checker
-// reports references to the tunnel's awg-{id} tag, nil otherwise.
-func checkTunnelReferences(tunnelID string, dp DeviceProxyRefChecker, r RouterRefChecker) error {
-	return CheckOutboundTagReferences("awg-"+tunnelID, tunnelID, dp, r)
 }
