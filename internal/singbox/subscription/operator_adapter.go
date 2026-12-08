@@ -340,7 +340,7 @@ func (a *OperatorAdapter) RemoveOutbound(tag string) error {
 // ReferencedAmong — какие из tags упомянуты в файлах остальных слотов
 // (orchestrator.ReferencedAmong): такую сироту не снимаем (#1081).
 func (a *OperatorAdapter) ReferencedAmong(tags []string) (map[string]bool, error) {
-	return a.orch.ReferencedAmong(orchestrator.SlotSubscriptions, tags)
+	return a.orch.ReferencedAmong(tags, orchestrator.SlotSubscriptions)
 }
 
 // SubscriptionOutbounds returns a snapshot of every outbound currently

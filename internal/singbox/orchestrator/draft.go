@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,7 +106,7 @@ func (o *Orchestrator) loadEffectiveLocked(slot Slot, meta SlotMeta) ([]byte, er
 // — потоковый разбор по токенам, без карты всех строк конфига. Невалидный JSON
 // (черновик сохраняется без проверки) не блокирует ответ: в нём ищется сам
 // тег в кавычках — консервативно. Ошибка — только когда файл не прочитан.
-func (o *Orchestrator) ReferencedAmong(except Slot, tags []string) (map[string]bool, error) {
+func (o *Orchestrator) ReferencedAmong(tags []string, except ...Slot) (map[string]bool, error) {
 	found := map[string]bool{}
 	if len(tags) == 0 {
 		return found, nil
@@ -122,7 +123,7 @@ func (o *Orchestrator) ReferencedAmong(except Slot, tags []string) (map[string]b
 	o.mu.Lock()
 	var paths []string
 	for slot, meta := range o.slots {
-		if slot != except {
+		if !slices.Contains(except, slot) {
 			paths = append(paths, o.pendingPath(meta), o.activePath(meta), o.disabledPath(meta))
 		}
 	}
@@ -147,6 +148,51 @@ func (o *Orchestrator) ReferencedAmong(except Slot, tags []string) (map[string]b
 		}
 	}
 	return found, nil
+}
+
+// DeclaredTagSet — теги, объявленные слотами: outbound'ы вместе с endpoints
+// (одно пространство имён у sing-box) и DNS-серверы.
+type DeclaredTagSet struct {
+	Outbounds  map[string]bool
+	DNSServers map[string]bool
+}
+
+// DeclaredTags — теги, объявленные в файлах (черновик, активный, выключенный)
+// зарегистрированных слотов, кроме except: выключенный слот и черновик
+// включатся позже со своими тегами, и дубль всплыл бы только тогда.
+// Невалидный JSON (черновик сохраняется без проверки) пропускается — его
+// тегов не разобрать. Ошибка — когда файл не прочитан.
+func (o *Orchestrator) DeclaredTags(except Slot) (DeclaredTagSet, error) {
+	out := DeclaredTagSet{Outbounds: map[string]bool{}, DNSServers: map[string]bool{}}
+	o.mu.Lock()
+	var paths []string
+	for slot, meta := range o.slots {
+		if slot != except {
+			paths = append(paths, o.pendingPath(meta), o.activePath(meta), o.disabledPath(meta))
+		}
+	}
+	o.mu.Unlock()
+	for _, path := range paths {
+		data, err := readIfExists(path)
+		if err != nil {
+			return DeclaredTagSet{}, fmt.Errorf("DeclaredTags %s: %w", path, err)
+		}
+		var c slotConfig
+		if len(data) == 0 || json.Unmarshal(data, &c) != nil {
+			continue
+		}
+		for _, ob := range append(c.Outbounds, c.Endpoints...) {
+			if ob.Tag != "" {
+				out.Outbounds[ob.Tag] = true
+			}
+		}
+		for _, s := range c.DNS.Servers {
+			if s.Tag != "" {
+				out.DNSServers[s.Tag] = true
+			}
+		}
+	}
+	return out, nil
 }
 
 // tokenStrings отмечает в found строки JSON-документа data, входящие в want;
