@@ -7,7 +7,6 @@
 	import { LoadingSpinner, EmptyState } from '$lib/components/layout';
 	import { StatStrip, Stat, LayoutViewToggle, Button, TableSortHeader } from '$lib/components/ui';
 	import { TunnelToolbarViewRow } from '$lib/components/tunnels';
-	import TunnelSectionHeader from '$lib/components/tunnels/TunnelSectionHeader.svelte';
 	import { SingboxInstallBanner } from '$lib/components/singbox';
 	import SubscriptionActiveCard from '$lib/components/subscriptions/SubscriptionActiveCard.svelte';
 	import SubscriptionCard from '$lib/components/subscriptions/SubscriptionCard.svelte';
@@ -25,8 +24,6 @@
 
 	interface Props {
 		loading: boolean;
-		dashboardOn: boolean;
-		dashboardSectionsLayout: boolean;
 		subscriptionsInitialLoading: boolean;
 		subscriptionsFetchFailed: boolean;
 		subscriptionsError: string | null;
@@ -54,8 +51,6 @@
 
 	let {
 		loading,
-		dashboardOn,
-		dashboardSectionsLayout,
 		subscriptionsInitialLoading,
 		subscriptionsFetchFailed,
 		subscriptionsError,
@@ -96,12 +91,11 @@
 			description={subscriptionsError ?? m.subscriptions_tab_load_failed_desc()}
 		/>
 	{:else}
-		{#if !dashboardOn && !singboxStatusLoading}
+		{#if !singboxStatusLoading}
 			<SingboxInstallBanner />
 		{/if}
 
 		{#if singboxStatusLoading || singboxInstalled}
-			{#if !dashboardOn}
 			<div class="tunnels-toolbar">
 				<span class="tunnel-count">
 					{subscriptionsList.length}
@@ -133,7 +127,6 @@
 					</Button>
 				</div>
 			</div>
-			{/if}
 			{#if subscriptionsList.length === 0}
 				<div class="subscription-empty">
 					<div class="subscription-empty-title">{m.subscriptions_tab_empty_title()}</div>
@@ -150,7 +143,7 @@
 					</Button>
 				</div>
 			{:else}
-				{#if !dashboardOn && $showSummary}
+				{#if $showSummary}
 					<div class="awg-summary-row">
 						<StatStrip>
 							<Stat
@@ -238,19 +231,9 @@
 						{/each}
 					{/if}
 					{#if sortedFilteredSubscriptionsListRows.length > 0}
-						{#if dashboardSectionsLayout}
-							<TunnelSectionHeader
-								variant="table-row"
-								title={m.subscriptions_tab_stopped()}
-								count={sortedFilteredSubscriptionsListRows.length}
-								countLabel={m.tunnels_unit_subscriptions({ count: sortedFilteredSubscriptionsListRows.length })}
-								colspan={6}
-							/>
-						{:else}
-							<tr class="tunnel-section-row">
-								<td colspan="6">{m.subscriptions_tab_stopped_count({ count: sortedFilteredSubscriptionsListRows.length })}</td>
-							</tr>
-						{/if}
+						<tr class="tunnel-section-row">
+							<td colspan="6">{m.subscriptions_tab_stopped_count({ count: sortedFilteredSubscriptionsListRows.length })}</td>
+						</tr>
 						{#each sortedFilteredSubscriptionsListRows as sub (sub.id)}
 							<SubscriptionCard
 								subscription={sub}
@@ -296,31 +279,10 @@
 						/>
 					{/each}
 				{/snippet}
-				{#if dashboardOn}
-					{#if sortedFilteredSubscriptionsActiveCards.length > 0}
-						<div class="tunnel-grid tunnel-grid--list">
-							{@render subscriptionActiveListCards()}
-						</div>
-					{/if}
-					{#if sortedFilteredSubscriptionsListRows.length > 0}
-						{#if dashboardSectionsLayout}
-							<TunnelSectionHeader
-								nested
-								title={m.subscriptions_tab_stopped()}
-								count={sortedFilteredSubscriptionsListRows.length}
-								countLabel={m.tunnels_unit_subscriptions({ count: sortedFilteredSubscriptionsListRows.length })}
-							/>
-						{/if}
-						<div class="tunnel-grid tunnel-grid--list">
-							{@render subscriptionStoppedListCards()}
-						</div>
-					{/if}
-				{:else}
 				<div class="tunnel-grid tunnel-grid--list">
 					{@render subscriptionActiveListCards()}
 					{@render subscriptionStoppedListCards()}
 				</div>
-				{/if}
 				{#if singboxSubscriptionsSearchEmpty}
 					<p class="tunnel-list-empty">{m.tunnels_dashboard_empty_title()}</p>
 				{/if}
@@ -363,32 +325,20 @@
 							{/each}
 						</div>
 					{/snippet}
-					{#if dashboardSectionsLayout}
-						<TunnelSectionHeader
-							nested
-							title={m.subscriptions_tab_stopped()}
-							count={sortedFilteredSubscriptionsListRows.length}
-							countLabel={m.tunnels_unit_subscriptions({ count: sortedFilteredSubscriptionsListRows.length })}
-						/>
+					<div
+						class="external-section"
+						class:singbox-sub-inactive-section={sortedFilteredSubscriptionsActiveCards.length === 0}
+					>
+						<h2 class="section-title">{m.subscriptions_tab_stopped()}</h2>
 						{@render subscriptionStoppedGrid()}
-					{:else}
-						<div
-							class="external-section"
-							class:singbox-sub-inactive-section={sortedFilteredSubscriptionsActiveCards.length === 0}
-						>
-							<h2 class="section-title">{m.subscriptions_tab_stopped()}</h2>
-							{@render subscriptionStoppedGrid()}
-						</div>
-					{/if}
+					</div>
 				{/if}
 				{#if singboxSubscriptionsSearchEmpty}
 					<p class="tunnel-list-empty">{m.tunnels_dashboard_empty_title()}</p>
 				{/if}
 				{/if}
 			{/if}
-			{#if !dashboardOn}
-				<SubscriptionGroupsSection subscriptions={subscriptionsList} />
-			{/if}
+			<SubscriptionGroupsSection subscriptions={subscriptionsList} />
 		{/if}
 	{/if}
 

@@ -19,9 +19,6 @@
 		searchQuery: string;
 		layoutMode: SingboxLayoutMode;
 		autoDelayCheckNonce: number;
-		// Дашборд-режим (секции по типу) прячет тулбар и передаёт уже
-		// отфильтрованный список — как SingboxTunnelsTabSection при dashboardOn.
-		showToolbar?: boolean;
 		/** Opens page-level AWG3 import modal (single Escape owner). */
 		onImport?: () => void;
 	}
@@ -34,13 +31,10 @@
 		searchQuery = $bindable(),
 		layoutMode = $bindable(),
 		autoDelayCheckNonce,
-		showToolbar = true,
 		onImport,
 	}: Props = $props();
 
 	const filtered = $derived.by(() => {
-		// Без тулбара поле поиска скрыто, а список приходит уже отфильтрованным.
-		if (!showToolbar) return tunnels;
 		const q = searchQuery.trim().toLowerCase();
 		if (q === '') return tunnels;
 		return tunnels.filter(
@@ -57,7 +51,7 @@
 	}
 </script>
 
-{#if showToolbar && tunnels.length > 0}
+{#if tunnels.length > 0}
 	<div class="tunnels-toolbar">
 		<div class="toolbar-title">
 			<span class="section-title">{m.awg3_section_title()}</span>
