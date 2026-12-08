@@ -15,6 +15,7 @@ import (
 	ndmscommand "github.com/hoaxisr/awg-manager/internal/ndms/command"
 	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/opkgtun"
+	"github.com/hoaxisr/awg-manager/internal/singbox/awgoutbounds"
 	"github.com/hoaxisr/awg-manager/internal/singbox/dnsrewrite"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/sysinfo"
@@ -141,6 +142,9 @@ type routerWANInterfaceAdapter struct {
 	// Только у экземпляра списка привязки (issue #935).
 	foreign func() []string
 	sysNet  string
+	// awg — интерфейсы AWG-туннелей (каталог awgoutbounds, D1). Только у
+	// экземпляра списка привязки.
+	awg func(ctx context.Context) ([]awgoutbounds.Interface, error)
 }
 
 func (a *routerWANInterfaceAdapter) ListWAN(ctx context.Context) ([]router.WANInterfaceInfo, error) {
@@ -357,7 +361,25 @@ func (a *routerWANInterfaceAdapter) ListBindable(ctx context.Context) ([]router.
 			}
 		}
 	}
-	return a.withForeign(ctx, filterBindable(ifaces, native)), nil
+	return a.withForeign(ctx, filterBindable(ifaces, native, a.awgIfaces(ctx))), nil
+}
+
+// awgIfaces — интерфейсы каталога awgoutbounds (единый источник «это
+// AWG-туннель»). Каталог не ответил — пустой набор: префиксный фильтр
+// filterBindable всё равно отсекает имена туннелей панели и прошивки.
+func (a *routerWANInterfaceAdapter) awgIfaces(ctx context.Context) map[string]bool {
+	out := map[string]bool{}
+	if a.awg == nil {
+		return out
+	}
+	list, err := a.awg(ctx)
+	if err != nil {
+		return out
+	}
+	for _, i := range list {
+		out[i.Name] = true
+	}
+	return out
 }
 
 // withForeign дописывает отмеченные сторонние интерфейсы (issue #935) в
@@ -414,9 +436,10 @@ func foreignBindable(marked []string, list []ndms.Interface, sysNet string) []ro
 	return out
 }
 
-// filterBindable keeps egress interfaces (security-level "public") minus our
-// own auto-managed ones, rescuing KeenOS-native proxies in the native set.
-func filterBindable(ifaces []ndms.AllInterface, native map[string]bool) []router.WANInterfaceInfo {
+// filterBindable keeps egress interfaces (security-level "public") minus AWG
+// tunnel interfaces (awg — каталог awgoutbounds) and our own auto-managed
+// ones, rescuing KeenOS-native proxies in the native set.
+func filterBindable(ifaces []ndms.AllInterface, native, awg map[string]bool) []router.WANInterfaceInfo {
 	out := make([]router.WANInterfaceInfo, 0, len(ifaces))
 	for _, iface := range ifaces {
 		// Egress only: drops LAN bridges, switch ports, LAN VLANs.
@@ -431,8 +454,15 @@ func filterBindable(ifaces []ndms.AllInterface, native map[string]bool) []router
 		if iface.Type == "AccessPoint" || iface.Type == "WifiMaster" {
 			continue
 		}
-		// Our own auto-managed interfaces already have outbounds; exclude them
-		// unless this is a native proxy we explicitly rescue.
+		// Интерфейс AWG-туннеля определяет каталог awgoutbounds (D1): выход
+		// через него — только в 15-awg.json (список «Выходы через AWG»).
+		if awg[iface.Name] {
+			continue
+		}
+		// Префиксы — наши служебные (opkgtun/awgm/nwg: туннели, серверы, tun
+		// sing-box), прокси t2s/proxy, кроме спасённых KeenOS-native (#323), и
+		// имена, direct на которые stripAutoManagedDirect вырезает из 20/21 при
+		// Enable: предложить такой — выход пропал бы молча.
 		if router.IsAutoManagedIface(iface.Name) && !native[iface.Name] {
 			continue
 		}

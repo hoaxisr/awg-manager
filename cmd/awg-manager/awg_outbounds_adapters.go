@@ -206,6 +206,34 @@ func awgOutboundReferences(orch *singboxorch.Orchestrator, settings *storage.Set
 	}
 }
 
+// boundOutbounds — защита удаления туннеля (tunnelservice.BoundOutboundChecker):
+// outbound'ы, привязанные к интерфейсу туннеля, в обоих местах — выходы AWG
+// (15-awg.json) и direct-выходы слотов роутера и fakeip. Сбой любого — отказ.
+type boundOutbounds struct {
+	awg    boundLister // теги 15-awg.json
+	router boundLister // места в 20/21
+}
+
+type boundLister interface {
+	OutboundsBoundTo(iface string) ([]string, error)
+}
+
+func (b boundOutbounds) OutboundsBoundTo(iface string) ([]string, error) {
+	tags, err := b.awg.OutboundsBoundTo(iface)
+	if err != nil {
+		return nil, err
+	}
+	var locs []string
+	for _, t := range tags {
+		locs = append(locs, fmt.Sprintf("%s: outbounds[%q]", awgoutbounds.SlotFilename, t))
+	}
+	routerLocs, err := b.router.OutboundsBoundTo(iface)
+	if err != nil {
+		return nil, err
+	}
+	return append(locs, routerLocs...), nil
+}
+
 // deviceproxyAWGOutboundsAdapter projects awgoutbounds.TagInfo into
 // deviceproxy.AWGTagInfo. main.go owns this projection so neither
 // downstream package imports the other's types.

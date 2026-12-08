@@ -198,15 +198,17 @@ func newBoundTestService(t *testing.T, bound fakeBoundOutbounds) *ServiceImpl {
 	return &ServiceImpl{store: store, boundOutbounds: bound}
 }
 
-// Outbound в 15-awg.json на интерфейсе туннеля (любой тег) блокирует удаление.
+// Outbound на интерфейсе туннеля (любой тег) в 15-awg.json или в слотах
+// роутера блокирует удаление; места отдаются как есть.
 func TestDelete_Refused_BoundOutbound(t *testing.T) {
-	s := newBoundTestService(t, fakeBoundOutbounds{byIface: map[string][]string{"nwg4": {"my-nl"}}})
+	locs := []string{`15-awg.json: outbounds["my-nl"]`, `disabled/20-router.json: outbounds["r"]`}
+	s := newBoundTestService(t, fakeBoundOutbounds{byIface: map[string][]string{"nwg4": locs}})
 	err := s.Delete(context.Background(), "awg3")
 	refErr, ok := err.(ErrTunnelReferenced)
 	if !ok {
 		t.Fatalf("expected ErrTunnelReferenced, got %T (%v)", err, err)
 	}
-	if len(refErr.RouterOther) != 1 || refErr.RouterOther[0] != `15-awg.json: outbounds["my-nl"]` {
+	if strings.Join(refErr.RouterOther, "|") != strings.Join(locs, "|") {
 		t.Errorf("RouterOther = %v", refErr.RouterOther)
 	}
 }

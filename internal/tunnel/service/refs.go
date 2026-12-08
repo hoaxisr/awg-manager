@@ -9,10 +9,11 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
-// checkBoundOutbounds отказывает в удалении, пока в 15-awg.json есть outbound
-// с bind_interface на интерфейс туннеля: outbound'ы AWG создаёт пользователь
-// под любым тегом, а привязка к исчезнувшему интерфейсу ломала бы их молча.
-// Файл не прочитан — отказ (fail-closed).
+// checkBoundOutbounds отказывает в удалении, пока есть outbound с
+// bind_interface на интерфейс туннеля (15-awg.json или слоты роутера):
+// outbound'ы AWG создаёт пользователь под любым тегом, а привязка к
+// исчезнувшему интерфейсу ломала бы их молча. Файл не прочитан — отказ
+// (fail-closed).
 func (s *ServiceImpl) checkBoundOutbounds(tunnelID string) error {
 	if s.boundOutbounds == nil || s.store == nil {
 		return nil
@@ -25,18 +26,14 @@ func (s *ServiceImpl) checkBoundOutbounds(tunnelID string) error {
 		return fmt.Errorf("check bound outbounds: %w", err)
 	}
 	iface, _ := storedIfaceNames(stored)
-	tags, err := s.boundOutbounds.OutboundsBoundTo(iface)
+	locs, err := s.boundOutbounds.OutboundsBoundTo(iface)
 	if err != nil {
 		return fmt.Errorf("check bound outbounds: %w", err)
 	}
-	if len(tags) == 0 {
+	if len(locs) == 0 {
 		return nil
 	}
-	refs := ErrTunnelReferenced{TunnelID: tunnelID}
-	for _, t := range tags {
-		refs.RouterOther = append(refs.RouterOther, fmt.Sprintf("15-awg.json: outbounds[%q]", t))
-	}
-	return refs
+	return ErrTunnelReferenced{TunnelID: tunnelID, RouterOther: locs}
 }
 
 // ErrTunnelReferenced is returned by Delete when the tunnel is
@@ -78,8 +75,8 @@ type RouterRefChecker interface {
 	OutboundReferenceLocations(tag string) []string
 }
 
-// BoundOutboundChecker — теги outbound'ов 15-awg.json, привязанных к iface.
-// Ошибка — файл не прочитан.
+// BoundOutboundChecker — места («файл: outbounds["тег"]») outbound'ов sing-box,
+// привязанных к iface: 15-awg.json и слоты роутера. Ошибка — файл не прочитан.
 type BoundOutboundChecker interface {
 	OutboundsBoundTo(iface string) ([]string, error)
 }

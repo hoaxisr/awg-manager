@@ -485,7 +485,7 @@ func (a *app) setupRouter() {
 			Warn("reserve-ports", "", "зарезервировать порты инбаундов: "+err.Error())
 	}
 	bindableAdapter := &routerWANInterfaceAdapter{store: a.ndmsQueries.Interfaces, nativeProxies: a.singboxOp.ListNativeProxies,
-		foreign: a.settingsStore.GetForeignInterfaces, sysNet: "/sys/class/net"}
+		foreign: a.settingsStore.GetForeignInterfaces, sysNet: "/sys/class/net", awg: a.awgoutboundsSvc.Interfaces}
 	routerSvc := router.NewService(router.Deps{
 		AppLog:                 a.loggingService,
 		Settings:               a.settingsStore,
@@ -560,7 +560,7 @@ func (a *app) setupRouter() {
 			a.routerScheduler.Wake()
 		}
 	}))
-	a.tunnelService.SetBoundOutboundChecker(a.awgoutboundsSvc)
+	a.tunnelService.SetBoundOutboundChecker(boundOutbounds{awg: a.awgoutboundsSvc, router: routerSvc})
 	a.singboxHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc)
 	a.singboxHandler.SetBindValidator(subscriptionBindValidator{adapter: bindableAdapter}.ValidateBindInterface)
 	a.deviceProxySvc.SetRouterOutbounds(&deviceproxyRouterOutboundsAdapter{src: routerSvc, foreign: a.settingsStore.GetForeignInterfaces})

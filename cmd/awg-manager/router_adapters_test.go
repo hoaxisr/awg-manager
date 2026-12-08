@@ -29,7 +29,7 @@ func TestFilterBindable(t *testing.T) {
 		{Name: "apcli0", SecurityLevel: "public", Type: "WifiStation"},             // Wi-Fi-клиент как выход — keep
 	}
 	native := map[string]bool{"t2s0": true, "t2s2": true}
-	got := filterBindable(ifaces, native)
+	got := filterBindable(ifaces, native, nil)
 
 	names := map[string]bool{}
 	for _, g := range got {
@@ -44,6 +44,21 @@ func TestFilterBindable(t *testing.T) {
 		if names[drop] {
 			t.Errorf("expected %q dropped, still present in %v", drop, names)
 		}
+	}
+}
+
+// D1: интерфейс AWG-туннеля определяется каталогом awgoutbounds (выходы через
+// него — только в 15-awg.json), а не именем: член каталога с любым именем
+// в список роутера не идёт, прочие — как раньше.
+func TestFilterBindable_AWGCatalogMembers(t *testing.T) {
+	ifaces := []ndms.AllInterface{
+		{Name: "tun7", SecurityLevel: "public", Type: "Wireguard"}, // туннель каталога — drop
+		{Name: "zt0", SecurityLevel: "public", Type: "ZeroTier"},   // не в каталоге — keep
+		{Name: "nwg9", SecurityLevel: "public", Type: "Wireguard"}, // наш сервер, не в каталоге — drop
+	}
+	got := filterBindable(ifaces, nil, map[string]bool{"tun7": true})
+	if len(got) != 1 || got[0].Name != "zt0" {
+		t.Fatalf("got %+v", got)
 	}
 }
 

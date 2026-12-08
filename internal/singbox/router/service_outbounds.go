@@ -284,6 +284,42 @@ func (s *ServiceImpl) RulesReferencing(tag string) []int {
 	return cfg.rulesReferencingOutbound(tag)
 }
 
+// OutboundsBoundTo — места outbound'ов с bind_interface == iface во всех
+// копиях слотов роутера и fakeip (активной, disabled/, pending/). Защита
+// удаления AWG-туннеля: привязка к исчезнувшему интерфейсу ломала бы выход
+// молча. Копия не прочитана или битая — ошибка (защита отказывает).
+func (s *ServiceImpl) OutboundsBoundTo(iface string) ([]string, error) {
+	dir := s.configDir()
+	if iface == "" || dir == "" {
+		return nil, nil
+	}
+	var out []string
+	for _, rel := range []string{
+		"20-router.json", "disabled/20-router.json", "pending/20-router.json",
+		"21-fakeip.json", "disabled/21-fakeip.json", "pending/21-fakeip.json",
+	} {
+		data, err := os.ReadFile(filepath.Join(dir, rel))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", rel, err)
+		}
+		var cfg struct {
+			Outbounds []Outbound `json:"outbounds"`
+		}
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", rel, err)
+		}
+		for _, o := range cfg.Outbounds {
+			if o.BindInterface == iface {
+				out = append(out, fmt.Sprintf("%s: outbounds[%q]", rel, o.Tag))
+			}
+		}
+	}
+	return out, nil
+}
+
 // OutboundReferenceLocations returns human-readable locations in the
 // router config that reference tag, EXCLUDING route.rules[...] (covered
 // by RulesReferencing). Used by the tunnel-delete guard to refuse
