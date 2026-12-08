@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,5 +60,27 @@ func TestWiring_FlushOnBothShutdownPaths(t *testing.T) {
 	}
 	if !strings.Contains(body, "a.srv.AddShutdownHook(a.flushSaveOnShutdown)") {
 		t.Fatal("нет сохранения перед самоперезапуском")
+	}
+}
+
+type countingPoster struct{ calls atomic.Int32 }
+
+func (p *countingPoster) Post(context.Context, any) (json.RawMessage, error) {
+	p.calls.Add(1)
+	return json.RawMessage(`{}`), nil
+}
+
+type nopPublisher struct{}
+
+func (nopPublisher) Publish(string, any) {}
+
+// F982: остановка без несохранённых правок не пишет флеш роутера.
+// Мутация: FlushPending → Flush в flushSaveOnShutdown → красный.
+func TestFlushSaveOnShutdown_SkipsWhenNothingPending(t *testing.T) {
+	poster := &countingPoster{}
+	a := &app{ndmsSaveCoord: ndmscommand.NewSaveCoordinator(poster, nopPublisher{}, time.Second, time.Second, 0, nil)}
+	a.flushSaveOnShutdown()
+	if got := poster.calls.Load(); got != 0 {
+		t.Fatalf("save POSTs on idle shutdown: want 0, got %d", got)
 	}
 }

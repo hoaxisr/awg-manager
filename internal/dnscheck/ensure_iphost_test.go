@@ -520,3 +520,28 @@ func (stubDNSRoutes) ListEnabledCount(context.Context) (int, int) { return 1, 1 
 type stubTunnels struct{}
 
 func (stubTunnels) RunningTunnelNames(context.Context) []string { return []string{"wg0"} }
+
+type countingSaver struct{ n int }
+
+func (c *countingSaver) Request() { c.n++ }
+
+// F982: снятие записи идёт мимо очереди сохранения; если запись успела
+// попасть в startup-config чужим сохранением, без заказа она вернётся после
+// перезагрузки роутера (раньше её спасал безусловный flush на остановке).
+func TestRemoveProbeHost_RequestsSave(t *testing.T) {
+	saver := &countingSaver{}
+	svc := &Service{ndms: &fakeNDMS{}, ipHost: &fakeIPHost{entries: map[string]string{probeDomain: "192.168.7.1"}}}
+	svc.SetSaveRequester(saver)
+	if err := svc.RemoveProbeHost(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if saver.n != 1 {
+		t.Fatalf("save requests after removal: want 1, got %d", saver.n)
+	}
+	absent := &Service{ndms: &fakeNDMS{}, ipHost: &fakeIPHost{entries: map[string]string{}}}
+	absent.SetSaveRequester(saver)
+	_ = absent.RemoveProbeHost(context.Background())
+	if saver.n != 1 {
+		t.Fatalf("save requested without removal: got %d", saver.n)
+	}
+}

@@ -311,6 +311,11 @@ func TestGuardSweep_V4UpdatesNDMSEndpoint(t *testing.T) {
 	if entry.endpoint != "203.0.113.9:51820" {
 		t.Fatalf("реестр стража не обновлён: %+v", entry)
 	}
+	// F982: команда идёт мимо очереди сохранения — заказ обязателен, иначе
+	// новый адрес не переживёт перезагрузку роутера.
+	if got := op.commands.Save.Status().PendingCount; got != 1 {
+		t.Fatalf("save not requested after endpoint update: PendingCount=%d", got)
+	}
 }
 
 // Анти-флап на v4-пути: текущий адрес всё ещё в резолве — ротация записей

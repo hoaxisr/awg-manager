@@ -821,6 +821,7 @@ func (a *app) setupListen() {
 		&runningTunnelAdapter{svc: a.tunnelService},
 		a.loggingService,
 	)
+	dnsCheckService.SetSaveRequester(a.ndmsSaveCoord)
 	// Запись пробы живёт только на время проверки (её заводит Start). Здесь
 	// снимаем остаток: от демона, убитого внутри этого окна, и от прежних
 	// версий, которые держали её постоянно (#942).
