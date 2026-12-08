@@ -15,7 +15,6 @@
 	import { editTunnelSchema } from '$lib/schemas/tunnel';
 	import { AWGAdvancedParams, ObfuscatorParams, ReplaceTunnelConfigModal } from '$lib/components/tunnels';
 	import TunnelEditHeader from '$lib/components/tunnels/TunnelEditHeader.svelte';
-	import AwgConfigAnalyzer from '$lib/components/diagnostics/AwgConfigAnalyzer.svelte';
 	import { SettingsSectionLabel } from '$lib/components/settings';
 	import { awgParamHints } from '$lib/utils/awgParamHints';
 	import { awgProxyOutdated, supportsAwg3, supportsAwg31OnNativeWG } from '$lib/utils/backendAvailability';
@@ -50,7 +49,7 @@
 		obfKeyError = '';
 	});
 
-	type TunnelDetailTab = 'basic' | 'obfuscation' | 'obfuscator' | 'routing' | 'awgConfig';
+	type TunnelDetailTab = 'basic' | 'obfuscation' | 'obfuscator' | 'routing';
 	let activeTab = $state<TunnelDetailTab>('basic');
 	// У обфусцированного туннеля обычный WireGuard без AWG-параметров: вкладка
 	// «Обфускация» уступает место «Обфускатору».
@@ -58,7 +57,6 @@
 		{ id: 'basic', label: m.tunnel_detail_tab_basic() },
 		...(obf ? [{ id: 'obfuscator', label: m.tunnel_detail_tab_obfuscator() }] : [{ id: 'obfuscation', label: m.tunnel_detail_tab_obfuscation() }]),
 		{ id: 'routing', label: m.tunnel_detail_tab_routing() },
-		{ id: 'awgConfig', label: m.tunnel_detail_tab_config_analysis() },
 	]);
 	let replaceModalOpen = $state(false);
 
@@ -585,17 +583,6 @@
 							</div>
 						</section>
 					{/if}
-				</div>
-			{:else if activeTab === 'awgConfig'}
-				<div class="tab-form">
-					<AwgConfigAnalyzer
-						initialTunnelId={tunnelId}
-						embedded
-						lockTunnelSelection
-						onTunnelSaved={() => {
-							loadTunnel();
-						}}
-					/>
 				</div>
 			{/if}
 		</div>

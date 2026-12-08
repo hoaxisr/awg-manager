@@ -12,13 +12,12 @@
 	import { settings, usageLevel } from '$lib/stores/settings';
 	import ConnectionsTab from './ConnectionsTab.svelte';
 	import ChecksTab from './ChecksTab.svelte';
-	import AwgConfigAnalyzerTab from './AwgConfigAnalyzerTab.svelte';
 	import AboutDeviceTab from './AboutDeviceTab.svelte';
 	import DnsInfoTab from './DnsInfoTab.svelte';
 	import KeenDnsCloudTab from './KeenDnsCloudTab.svelte';
 	import { MonitoringTab } from '$lib/components/pingcheck';
 
-	type ActiveTab = 'logs' | 'monitoring' | 'connections' | 'checks' | 'about' | 'warpscout' | 'awgConfig' | 'dns' | 'system' | 'keendns';
+	type ActiveTab = 'logs' | 'monitoring' | 'connections' | 'checks' | 'about' | 'warpscout' | 'dns' | 'system' | 'keendns';
 
 	function initialDiagnosticsTab(): ActiveTab {
 		const tab = $page.url.searchParams.get('tab');
@@ -28,7 +27,6 @@
 		if (tab === 'checks') return 'checks';
 		if (tab === 'about') return 'about';
 		if (tab === 'warpscout') return 'warpscout';
-		if (tab === 'awgConfig') return 'awgConfig';
 		if (tab === 'dns') return 'dns';
 		if (tab === 'system') return 'system';
 		if (tab === 'keendns') return 'keendns';
@@ -57,7 +55,6 @@
 		checks: m.diag_tab_checks(),
 		about: m.diag_tab_about(),
 		warpscout: m.diag_tab_warpscout(),
-		awgConfig: m.diag_tab_awg_config(),
 		dns: m.diag_tab_dns(),
 		system: m.diag_tab_system(),
 		keendns: m.diag_tab_keendns(),
@@ -74,9 +71,6 @@
 			{ id: 'keendns', label: tabLabels.keendns },
 		];
 		if ($usageLevel === 'expert') {
-			base.push({ id: 'awgConfig', label: tabLabels.awgConfig });
-		}
-		if ($usageLevel === 'expert') {
 			base.push({ id: 'dns', label: tabLabels.dns });
 			base.push({ id: 'system', label: tabLabels.system });
 		}
@@ -85,15 +79,15 @@
 
 	$effect(() => {
 		// Пока настройки не загружены usageLevel имеет fallback 'advanced'
-		// и guard может преждевременно сбросить awgConfig на logs + вычистить URL.
+		// и guard может преждевременно сбросить dns/system на logs + вычистить URL.
 		// Ждём загрузки settings — Tabs сам восстановит вкладку из URL.
 		if ($settings === null) return;
 		if ($usageLevel === 'expert') return;
-		if (activeTab === 'awgConfig' || activeTab === 'dns' || activeTab === 'system') {
+		if (activeTab === 'dns' || activeTab === 'system') {
 			activeTab = 'logs';
 		}
 		const tab = $page.url.searchParams.get('tab');
-		if (tab === 'awgConfig' || tab === 'dns' || tab === 'system') {
+		if (tab === 'dns' || tab === 'system') {
 			const url = new URL($page.url);
 			url.searchParams.delete('tab');
 			url.searchParams.delete('view');
@@ -220,8 +214,6 @@
 				{/snippet}
 			</EmptyState>
 		{/await}
-	{:else if activeTab === 'awgConfig'}
-		<AwgConfigAnalyzerTab />
 	{:else if activeTab === 'keendns'}
 		<KeenDnsCloudTab />
 	{:else if activeTab === 'dns'}

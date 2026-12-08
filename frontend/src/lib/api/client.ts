@@ -2,7 +2,6 @@
 // (цепочка наследования от CoreClient); публичная поверхность не менялась:
 // `api` и сопутствующие экспорты доступны по прежнему пути $lib/api/client.
 import { FircClient } from './clientFirc';
-import type { AwgAnalyzeData } from '$lib/types';
 
 export { ApiGatewayError } from './clientCore';
 export type { TrafficPeriod } from './clientCore';
@@ -32,14 +31,6 @@ class ApiClient extends FircClient {
 	}
 	async keenDnsCloudSave(enabled: boolean, iface: string): Promise<KeenDnsCloudData> {
 		return this.request<KeenDnsCloudData>('/keendns-cloud', { method: 'PUT', body: JSON.stringify({ enabled, interface: iface }) });
-	}
-	// Анализ .conf на бэкенде: версия, поля без ключей, ошибки совместимости.
-	// tunnelId подставляет ключи из хранилища, если их нет в тексте (#865).
-	async analyzeAwgConf(conf: string, tunnelId?: string): Promise<AwgAnalyzeData> {
-		return this.request<AwgAnalyzeData>('/awg/analyze', {
-			method: 'POST',
-			body: JSON.stringify(tunnelId ? { conf, tunnelId } : { conf }),
-		});
 	}
 }
 
