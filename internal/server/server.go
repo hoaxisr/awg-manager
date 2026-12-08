@@ -134,10 +134,10 @@ type Server struct {
 	bypassSetHandler           *api.BypassSetHandler
 	obfuscatorInstallHandler   *api.ObfuscatorInstallHandler
 	awgOutboundsHandler        *api.AWGOutboundsHandler
+	awgOutboundDNSSync         func(ctx context.Context, tunnelID string) error
 	keendnsCloudHandler        *api.KeenDNSCloudHandler
 	subscriptionHandler        *api.SubscriptionHandler
 	dnsRewritesHandler         *api.DNSRewritesHandler
-	awg3Handler                *api.Awg3Handler
 	clashProxy                 *api.ClashProxy
 	singboxOp                  *singbox.Operator
 	singboxOrch                *singboxorch.Orchestrator
@@ -434,6 +434,12 @@ func (s *Server) SetAWGOutboundsHandler(h *api.AWGOutboundsHandler) {
 	s.awgOutboundsHandler = h
 }
 
+// SetAWGOutboundDNSSync — синхронизация DNS выходов AWG при сохранении
+// туннеля (передаётся в TunnelsHandler при сборке маршрутов).
+func (s *Server) SetAWGOutboundDNSSync(fn func(ctx context.Context, tunnelID string) error) {
+	s.awgOutboundDNSSync = fn
+}
+
 // SetKeenDNSCloudHandler injects the KeenDNS Cloud module handler.
 func (s *Server) SetKeenDNSCloudHandler(h *api.KeenDNSCloudHandler) {
 	h.SetEventBus(s.bus)
@@ -491,12 +497,6 @@ func (s *Server) SetSubscriptionHandler(h *api.SubscriptionHandler) {
 // /api/singbox/router/dns/rewrites/* routes can be registered.
 func (s *Server) SetDNSRewritesHandler(h *api.DNSRewritesHandler) {
 	s.dnsRewritesHandler = h
-}
-
-// SetAwg3Handler wires the AWG3 endpoint import/CRUD handler so the
-// /api/awg3-endpoints[/{id}] routes can be registered.
-func (s *Server) SetAwg3Handler(h *api.Awg3Handler) {
-	s.awg3Handler = h
 }
 
 // generateInstanceID creates a random 16-byte hex string (32 chars).

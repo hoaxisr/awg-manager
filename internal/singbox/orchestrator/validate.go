@@ -571,9 +571,9 @@ type slotConfig struct {
 	Inbounds  []inboundJSON  `json:"inbounds,omitempty"`
 	Outbounds []outboundJSON `json:"outbounds,omitempty"`
 	// Endpoints share the outbound tag namespace in sing-box (a router rule
-	// may route to an endpoint tag). 16-awg3.json is the first slot to carry
-	// them; without collecting their tags a rule → awg3 endpoint would fail
-	// with unknown-outbound and a tag colliding with an outbound would slip past.
+	// may route to an endpoint tag); without collecting their tags a rule →
+	// endpoint would fail with unknown-outbound and a tag colliding with an
+	// outbound would slip past.
 	Endpoints   []outboundJSON   `json:"endpoints,omitempty"`
 	Route       routeJSON        `json:"route"`
 	DNS         dnsJSON          `json:"dns"`

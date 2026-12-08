@@ -74,26 +74,15 @@ func (a *deviceproxySubscriptionOutboundsAdapter) ListDeviceProxyOutbounds() []d
 // deviceproxy.RouterOutboundsCatalog interface, exposing router-defined
 // outbounds (20-router.json) as device-proxy targets. Only Source=="router"
 // entries are returned (subscription composites are surfaced separately via
-// SubscriptionOutboundsCatalog). Directs that stripAutoManagedDirect removes
-// from the effective config are hidden — they are not selectable.
+// SubscriptionOutboundsCatalog).
 type deviceproxyRouterOutboundsAdapter struct {
-	src     compositeOutboundLister
-	foreign func() []string
+	src compositeOutboundLister
 }
 
 // compositeOutboundLister — единственный метод *router.ServiceImpl, нужный
-// адаптеру; шов для теста фильтра по отметкам.
+// адаптеру; шов для теста.
 type compositeOutboundLister interface {
 	ListCompositeOutbounds(ctx context.Context) ([]router.CompositeOutboundView, error)
-}
-
-// foreignList — отметки «Сторонний интерфейс» (issue #935); без настроек —
-// пустой набор.
-func (a *deviceproxyRouterOutboundsAdapter) foreignList() []string {
-	if a.foreign == nil {
-		return nil
-	}
-	return a.foreign()
 }
 
 func (a *deviceproxyRouterOutboundsAdapter) ListDeviceProxyRouterOutbounds() []deviceproxy.RouterOutboundInfo {
@@ -110,9 +99,6 @@ func (a *deviceproxyRouterOutboundsAdapter) ListDeviceProxyRouterOutbounds() []d
 			continue
 		}
 		o := v.Outbound
-		if o.Type == "direct" && o.BindInterface != "" && router.IsStrippedDirectBind(o.BindInterface, a.foreignList()) {
-			continue // не попадёт в эффективный конфиг → невыбираемо
-		}
 		detail := ""
 		if o.Type == "direct" {
 			if o.BindInterface != "" {

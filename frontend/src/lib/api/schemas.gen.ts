@@ -33,7 +33,20 @@ const api_AWGInterfaceDTO: v.GenericSchema = v.looseObject({
 	s4: v.optional(v.nullable(v.number())),
 });
 
+const api_AWGOutboundInterfaceDTO: v.GenericSchema = v.looseObject({
+	kind: v.optional(v.nullable(v.string())),
+	label: v.optional(v.nullable(v.string())),
+	name: v.optional(v.nullable(v.string())),
+	up: v.optional(v.nullable(v.boolean())),
+});
+
+const api_AWGOutboundInterfacesResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.array(v.lazy(() => api_AWGOutboundInterfaceDTO)))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
 const api_AWGOutboundTagDTO: v.GenericSchema = v.looseObject({
+	dnsViaInterface: v.optional(v.nullable(v.boolean())),
 	iface: v.optional(v.nullable(v.string())),
 	kind: v.optional(v.nullable(v.string())),
 	label: v.optional(v.nullable(v.string())),
@@ -109,25 +122,6 @@ const api_AuthStatusResponse: v.GenericSchema = v.looseObject({
 	authenticated: v.optional(v.nullable(v.boolean())),
 	expiresIn: v.optional(v.nullable(v.number())),
 	login: v.optional(v.nullable(v.string())),
-});
-
-const api_Awg3ListResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.array(v.lazy(() => api_Awg3TunnelDTO)))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const api_Awg3TunnelDTO: v.GenericSchema = v.looseObject({
-	disableCookies: v.optional(v.nullable(v.boolean())),
-	headerProtection: v.optional(v.nullable(v.boolean())),
-	host: v.optional(v.nullable(v.string())),
-	id: v.optional(v.nullable(v.string())),
-	keepaliveTimeout: v.optional(v.nullable(v.string())),
-	maxHandshakeAttempts: v.optional(v.nullable(v.string())),
-	randomTrailers: v.optional(v.nullable(v.boolean())),
-	rejectAfterTime: v.optional(v.nullable(v.string())),
-	rekeyAfterTime: v.optional(v.nullable(v.string())),
-	rekeyTimeout: v.optional(v.nullable(v.string())),
-	tag: v.optional(v.nullable(v.string())),
 });
 
 const api_BackupWarningDTO: v.GenericSchema = v.looseObject({
@@ -3257,7 +3251,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"DELETE /access-policies/assign": v.lazy(() => api_OkResponse),
 	"DELETE /access-policies/delete": v.lazy(() => api_OkResponse),
 	"DELETE /access-policies/permit": v.lazy(() => api_OkResponse),
-	"DELETE /awg3-endpoints/{id}": v.lazy(() => api_Awg3ListResponse),
 	"DELETE /connections": v.lazy(() => api_ConnectionKillEnvelope),
 	"DELETE /geo/files/delete": v.lazy(() => api_OkResponse),
 	"DELETE /managed-servers/{id}": v.lazy(() => api_ServersAllResponse),
@@ -3275,7 +3268,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /access-policies/interfaces": v.lazy(() => api_PolicyInterfacesListResponse),
 	"GET /auth/status": v.lazy(() => api_AuthStatusResponse),
 	"GET /autolist/status": v.lazy(() => api_autolistStatusResponse),
-	"GET /awg3-endpoints": v.lazy(() => api_Awg3ListResponse),
 	"GET /boot-status": v.lazy(() => api_BootStatusResponse),
 	"GET /client-routes": v.lazy(() => api_ClientRoutesListResponse),
 	"GET /connections": v.lazy(() => api_ConnectionsResponseEnvelope),
@@ -3354,6 +3346,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /servers/wan-ip": v.lazy(() => api_WANIPResponse),
 	"GET /settings/get": v.lazy(() => api_SettingsResponse),
 	"GET /signature/capture": v.lazy(() => api_SignatureCaptureResponse),
+	"GET /singbox/awg-outbounds/interfaces": v.lazy(() => api_AWGOutboundInterfacesResponse),
 	"GET /singbox/awg-outbounds/tags": v.lazy(() => api_AWGOutboundTagsResponse),
 	"GET /singbox/config-preview": v.intersect([v.lazy(() => api_OkResponse), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_SingboxConfigPreviewResponse))),
@@ -3461,7 +3454,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /wan/status": v.lazy(() => api_WANStatusEnvelope),
 	"GET /warpscout/state": v.record(v.string(), v.unknown()),
 	"GET /warpscout/targets": v.record(v.string(), v.unknown()),
-	"PATCH /awg3-endpoints/{id}": v.lazy(() => api_Awg3ListResponse),
 	"PATCH /singbox/tunnels/rename": v.lazy(() => api_SingboxTunnelsResponse),
 	"POST /access-policies/assign": v.lazy(() => api_OkResponse),
 	"POST /access-policies/create": v.lazy(() => api_AccessPolicyResponse),
@@ -3475,7 +3467,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /autolist/dismiss": v.lazy(() => api_OkResponse),
 	"POST /autolist/install": v.lazy(() => api_autolistStatusResponse),
 	"POST /autolist/proxy": v.lazy(() => api_OkResponse),
-	"POST /awg3-endpoints": v.lazy(() => api_Awg3ListResponse),
 	"POST /client-routes/create": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_ClientRouteDTO))),
 })]),
@@ -3558,6 +3549,9 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /settings/regenerate-api-key": v.lazy(() => api_SettingsResponse),
 	"POST /settings/update": v.lazy(() => api_SettingsResponse),
 	"POST /signature/generate": v.lazy(() => api_SignatureGenerateResponse),
+	"POST /singbox/awg-outbounds/add": v.lazy(() => api_OkResponse),
+	"POST /singbox/awg-outbounds/delete": v.lazy(() => api_OkResponse),
+	"POST /singbox/awg-outbounds/update": v.lazy(() => api_OkResponse),
 	"POST /singbox/config/user/apply": v.intersect([v.lazy(() => api_OkResponse), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_UserConfigApplyResponse))),
 })]),

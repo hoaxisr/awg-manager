@@ -1645,21 +1645,6 @@ func TestReconcileFakeIPTun_PermitACL_RetriedAfterFailure(t *testing.T) {
 	}
 }
 
-// #567: перед валидирующим reload'ом enable fakeip-tun обязан освежить
-// 15-awg.json — протухший каталог AWG-тегов (кэш lastBytes, пропущенная
-// инвалидация) валил enable «unknown-outbound» по живому туннелю.
-func TestEnableFakeIPTun_RefreshesAWGOutbounds(t *testing.T) {
-	h := newFakeIPEnableHarness(t, "")
-	called := 0
-	h.svc.deps.AWGOutboundsRefresh = func(ctx context.Context) error { called++; return nil }
-	if err := h.svc.enable(context.Background()); err != nil {
-		t.Fatalf("Enable(fakeip-tun): %v", err)
-	}
-	if called == 0 {
-		t.Fatal("AWGOutboundsRefresh must be invoked during fakeip enable")
-	}
-}
-
 // F12: провал ВТОРОГО флипа slot-XOR обязан откатить ПЕРВЫЙ. Пока undo обоих
 // слотов пушился одной записью после обоих SetEnabled, успешный
 // SetEnabled(SlotFakeIP,true) с упавшим SetEnabled(SlotRouter,false) оставлял

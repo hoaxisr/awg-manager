@@ -190,7 +190,6 @@ func (h *FircPkgHandler) publishEngine(reason string) {
 		events.ResourceSingboxTunnels,
 		events.ResourceSingboxSubscriptions,
 		events.ResourceSingboxRouterRules,
-		events.ResourceAwg3,
 		events.ResourceSettings,
 		events.ResourceSysInfo,
 		events.ResourceFirc,

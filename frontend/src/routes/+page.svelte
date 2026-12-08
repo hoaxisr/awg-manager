@@ -31,8 +31,6 @@
 		TableSortHeader,
 	} from '$lib/components/ui';
 	import { singboxDelayHistory, singboxStatus, singboxTraffic, singboxTunnels } from '$lib/stores/singbox';
-	import { awg3Tunnels } from '$lib/stores/awg3';
-	import { Awg3TunnelsSection, Awg3ImportModal } from '$lib/components/awg3';
 	import { getTrafficRates, getTrafficSparklineSeries, subscribeTraffic } from '$lib/stores/traffic';
 	import { usageLevel, settings } from '$lib/stores/settings';
 	import { isSectionVisible } from '$lib/types/usageLevel';
@@ -101,7 +99,7 @@
 		type SubscriptionSortKey,
 	} from '$lib/stores/tunnelTableSort';
 
-	type TunnelTab = 'awg' | 'singbox' | 'subscriptions' | 'awg3';
+	type TunnelTab = 'awg' | 'singbox' | 'subscriptions';
 	type AwgTunnelViewMode = 'cards' | 'compact' | 'list';
 	type TunnelSurfaceLayout = SingboxLayoutMode | 'cards';
 
@@ -115,7 +113,6 @@
 	const AWG_TUNNEL_VIEW_STORAGE_KEY = 'awg_tunnel_view_mode';
 	const SINGBOX_TUNNELS_LAYOUT_STORAGE_KEY = 'singbox_tunnels_layout_mode';
 	const SINGBOX_SUBSCRIPTIONS_LAYOUT_STORAGE_KEY = 'singbox_subscriptions_layout_mode';
-	const AWG3_TUNNELS_LAYOUT_STORAGE_KEY = 'awg3_tunnels_layout_mode';
 	const isMockDevMode = getIsMockDevMode();
 
 	// Polling-store subscription: first subscriber triggers the fetch,
@@ -190,7 +187,6 @@
 	let awgListSearchQuery = $state('');
 	let singboxTunnelsSearchQuery = $state('');
 	let singboxSubscriptionsSearchQuery = $state('');
-	let awg3TunnelsSearchQuery = $state('');
 
 	function endpointVisibilityKey(scope: EndpointScope, id: string): string {
 		return `${scope}:${id}`;
@@ -386,20 +382,16 @@
 	// First subscribe triggers fetch; last unsubscribe stops polling.
 	let unsubSingboxStatus: (() => void) | undefined;
 	let unsubSingboxTunnels: (() => void) | undefined;
-	let unsubAwg3Tunnels: (() => void) | undefined;
 	onMount(() => {
 		unsubSingboxStatus = singboxStatus.subscribe(() => {});
 		unsubSingboxTunnels = singboxTunnels.subscribe(() => {});
-		unsubAwg3Tunnels = awg3Tunnels.subscribe(() => {});
 	});
 	onDestroy(() => {
 		unsubSingboxStatus?.();
 		unsubSingboxTunnels?.();
-		unsubAwg3Tunnels?.();
 	});
 
 	let singboxTunnelsList = $derived($singboxTunnels.data ?? []);
-	let awg3List = $derived($awg3Tunnels.data ?? []);
 	let singboxTunnelsInitialLoading = $derived(
 		$singboxTunnels.data === null &&
 		($singboxTunnels.status === 'idle' || $singboxTunnels.status === 'loading'),
@@ -425,14 +417,6 @@
 	function openWizard(preselect: 'choose' | 'single' | 'inline' | 'url'): void {
 		wizardPreselect = preselect;
 		createModalOpen = true;
-	}
-
-	// Импорт AWG3: модалка живёт на странице, входы — меню «Создать»,
-	// empty-state и вкладка WG endpoints.
-	let awg3ImportOpen = $state(false);
-
-	function openAwg3Import(): void {
-		awg3ImportOpen = true;
 	}
 
 	let pendingSubscriptionDelete = $state<string | null>(null);
@@ -559,10 +543,8 @@
 	let showAwgViewModeSwitch = $derived($usageLevel !== 'basic');
 	let singboxTunnelsLayoutMode = $state<SingboxLayoutMode>('compact');
 	let singboxSubscriptionsLayoutMode = $state<SingboxLayoutMode>('compact');
-	let awg3TunnelsLayoutMode = $state<SingboxLayoutMode>('compact');
 	let singboxTunnelsLayoutReady = false;
 	let singboxSubscriptionsLayoutReady = false;
-	let awg3TunnelsLayoutReady = false;
 	let showSingboxListOption = $derived($usageLevel !== 'basic');
 	let singboxTunnelsEffectiveLayout = $derived<SingboxLayoutMode>(
 		!showSingboxListOption && singboxTunnelsLayoutMode === 'list'
@@ -583,12 +565,6 @@
 	let singboxSubscriptionsRenderMode = $derived(
 		resolveTunnelRenderMode(isAwgMobile, singboxSubscriptionsEffectiveLayout),
 	);
-	let awg3TunnelsEffectiveLayout = $derived<SingboxLayoutMode>(
-		!showSingboxListOption && awg3TunnelsLayoutMode === 'list' ? 'compact' : awg3TunnelsLayoutMode,
-	);
-	let awg3TunnelsRenderMode = $derived(
-		resolveTunnelRenderMode(isAwgMobile, awg3TunnelsEffectiveLayout),
-	);
 	let awgCardViewMode = $derived<'cards' | 'compact'>(
 		awgEffectiveViewMode === 'cards' ? 'cards' : 'compact',
 	);
@@ -602,12 +578,7 @@
 			singboxRunning: Boolean($singboxStatus.data?.running),
 		}),
 	);
-	// AWG3-эндпоинты — outbound'ы sing-box: без установленного бинаря импорт,
-	// удаление и переименование отклоняются бэкендом (Sync → sing-box check),
-	// поэтому их не показываем и не предлагаем создать. Про
-	// usage-level здесь речи нет: sing-box-секции скрыты уже на «Базовом», а
-	// импортированные AWG3-эндпоинты остаются рабочими и там.
-	const awg3Visible = $derived(engines.singbox && (singboxStatusLoading || singboxInstalled));
+	const singboxInstalledOrLoading = $derived(engines.singbox && (singboxStatusLoading || singboxInstalled));
 
 	function isAwgTunnelViewMode(value: string | null): value is AwgTunnelViewMode {
 		return value === 'cards' || value === 'compact' || value === 'list';
@@ -625,7 +596,7 @@
 	const singboxTunnelsTabVisible = $derived(
 		shouldShowSingboxListTab({
 			showSingboxTabs: showSingboxTunnelTabs && engines.singbox,
-			singboxInstalledOrLoading: awg3Visible,
+			singboxInstalledOrLoading,
 			listLoading: singboxTunnelsInitialLoading,
 			savedCount: singboxTunnelsList.length,
 		}),
@@ -633,21 +604,21 @@
 	const subscriptionsTabVisible = $derived(
 		shouldShowSingboxListTab({
 			showSingboxTabs: showSingboxTunnelTabs && engines.singbox,
-			singboxInstalledOrLoading: awg3Visible,
+			singboxInstalledOrLoading,
 			listLoading: subscriptionsInitialLoading,
 			savedCount: subscriptionsList.length,
 		}),
 	);
+	type MenuChild = { id: string; label: string; badge: number };
 	const singboxMenuChildren = $derived(
-		[
+		([
 			singboxTunnelsTabVisible
 				? { id: 'singbox', label: m.tunnels_tab_tunnels(), badge: singboxTunnelsList.length }
 				: null,
 			subscriptionsTabVisible
 				? { id: 'subscriptions', label: m.tunnels_tab_subscriptions(), badge: subscriptionsList.length }
 				: null,
-			awg3Visible ? { id: 'awg3', label: 'WG endpoints', badge: awg3List.length } : null,
-		].filter((c): c is { id: string; label: string; badge: number } => c !== null),
+		] as (MenuChild | null)[]).filter((c): c is MenuChild => c !== null),
 	);
 	const singboxTabCluster = $derived(singboxMenuChildren.length > 0);
 	const tunnelTabs = $derived(
@@ -716,11 +687,6 @@
 		const parsedSubscriptions = parseSingboxLayoutMode(sbSubscriptions);
 		if (parsedSubscriptions) singboxSubscriptionsLayoutMode = parsedSubscriptions;
 		singboxSubscriptionsLayoutReady = true;
-
-		const awg3Stored = localStorage.getItem(AWG3_TUNNELS_LAYOUT_STORAGE_KEY) ?? legacyShared;
-		const parsedAwg3 = parseSingboxLayoutMode(awg3Stored);
-		if (parsedAwg3) awg3TunnelsLayoutMode = parsedAwg3;
-		awg3TunnelsLayoutReady = true;
 	});
 
 	onMount(() => subscribeTunnelMobileLayout((mobile) => {
@@ -750,11 +716,6 @@
 			SINGBOX_SUBSCRIPTIONS_LAYOUT_STORAGE_KEY,
 			singboxSubscriptionsLayoutMode,
 		);
-	});
-
-	$effect(() => {
-		if (!awg3TunnelsLayoutReady) return;
-		localStorage.setItem(AWG3_TUNNELS_LAYOUT_STORAGE_KEY, awg3TunnelsLayoutMode);
 	});
 
 	let awgAutoConnectivityNonce = $state(0);
@@ -787,14 +748,6 @@
 		return subscriptionsActiveCards
 			.map((card) => card.activeMember.tag)
 			.filter(Boolean)
-			.sort()
-			.join(',');
-	}
-
-	// AWG3-эндпоинты — обычные sing-box outbound'ы без on/off: все они пробуемы.
-	function activeAwg3DelayTags(): string {
-		return awg3List
-			.map((t) => t.tag)
 			.sort()
 			.join(',');
 	}
@@ -867,13 +820,9 @@
 		const entry = tunnelSurfaceEntryNonce;
 		if (path !== '/') return;
 
-		if (tab !== 'singbox' && tab !== 'subscriptions' && tab !== 'awg3') return;
+		if (tab !== 'singbox' && tab !== 'subscriptions') return;
 
-		const tags = tab === 'singbox'
-			? activeSingboxDelayTags()
-			: tab === 'awg3'
-				? activeAwg3DelayTags()
-				: activeSubscriptionDelayTags();
+		const tags = tab === 'singbox' ? activeSingboxDelayTags() : activeSubscriptionDelayTags();
 		if (!tags) return;
 
 		const key = `${tab}:${entry}:${tags}`;
@@ -1275,8 +1224,6 @@
 		get createModalOpen() { return createModalOpen; },
 		set createModalOpen(v) { createModalOpen = v; },
 		get wizardPreselect() { return wizardPreselect; },
-		openAwg3Import,
-		get awg3Visible() { return awg3Visible; },
 		get pendingSubscriptionDelete() { return pendingSubscriptionDelete; },
 		set pendingSubscriptionDelete(v) { pendingSubscriptionDelete = v; },
 		get deletingSubscription() { return deletingSubscription; },
@@ -1361,7 +1308,6 @@
 				{handleSingboxTunnelSortChange}
 				{openSingboxDetail}
 				{openWizard}
-				openAwg3Import={awg3Visible ? openAwg3Import : undefined}
 			/>
 		{/if}
 
@@ -1393,32 +1339,10 @@
 				{requestSubscriptionDelete}
 			/>
 		{/if}
-
-		{#if activeTab === 'awg3'}
-			<Awg3TunnelsSection
-				tunnels={awg3List}
-				renderMode={awg3TunnelsRenderMode}
-				layout={awg3TunnelsEffectiveLayout}
-				showGridListToggle={showSingboxGridListToggle}
-				autoDelayCheckNonce={singboxAutoDelayCheckNonce}
-				onImport={openAwg3Import}
-				bind:searchQuery={awg3TunnelsSearchQuery}
-				bind:layoutMode={awg3TunnelsLayoutMode}
-			/>
-		{/if}
 	{/if}
 </PageContainer>
 
 <TunnelPageModals ctx={pageModalsCtx} />
-
-{#if awg3Visible}
-	<!-- Импорт AWG3: из меню «Создать», empty-state и вкладки WG endpoints. -->
-	<Awg3ImportModal
-		open={awg3ImportOpen}
-		onclose={() => (awg3ImportOpen = false)}
-		onimported={() => void awg3Tunnels.refetch()}
-	/>
-{/if}
 
 {#if showUnsupportedBlock}
 	<div class="unsupported-overlay">

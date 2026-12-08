@@ -516,20 +516,19 @@ func TestValidateDefaultDomainResolverStringForm(t *testing.T) {
 	}
 }
 
-// A router rule may route to an AWG3 endpoint tag: 16-awg3.json is the first
-// slot carrying endpoints[], which share the outbound tag namespace. The tag
-// must resolve like any outbound.
+// A router rule may route to an endpoint tag: endpoints[] share the outbound
+// tag namespace, so the tag must resolve like any outbound.
 func TestValidateRuleReferencesEndpointTag(t *testing.T) {
 	o, dir := newTestOrch(t)
 	_ = o.Register(SlotMeta{Slot: SlotRouter, Filename: "20-router.json"})
-	_ = o.Register(SlotMeta{Slot: SlotAwg3, Filename: "16-awg3.json"})
+	_ = o.Register(SlotMeta{Slot: SlotSubscriptions, Filename: "13-subscriptions.json"})
 	if err := o.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}
-	writeSlot(t, dir, "16-awg3.json", `{"endpoints":[{"tag":"awg3-de","type":"wireguard"}]}`)
+	writeSlot(t, dir, "13-subscriptions.json", `{"endpoints":[{"tag":"awg3-de","type":"wireguard"}]}`)
 	writeSlot(t, dir, "20-router.json", `{"route":{"rules":[{"outbound":"awg3-de"}]}}`)
 	o.enabled[SlotRouter] = true
-	o.enabled[SlotAwg3] = true
+	o.enabled[SlotSubscriptions] = true
 	res := o.Validate()
 	if !res.Ok() {
 		t.Errorf("rule → endpoint tag should validate, got: %s", res.Error())
@@ -541,14 +540,14 @@ func TestValidateRuleReferencesEndpointTag(t *testing.T) {
 func TestValidateEndpointDuplicatesOutbound(t *testing.T) {
 	o, dir := newTestOrch(t)
 	_ = o.Register(SlotMeta{Slot: SlotTunnels, Filename: "10-tunnels.json"})
-	_ = o.Register(SlotMeta{Slot: SlotAwg3, Filename: "16-awg3.json"})
+	_ = o.Register(SlotMeta{Slot: SlotSubscriptions, Filename: "13-subscriptions.json"})
 	if err := o.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}
 	writeSlot(t, dir, "10-tunnels.json", `{"outbounds":[{"tag":"vpn1"}]}`)
-	writeSlot(t, dir, "16-awg3.json", `{"endpoints":[{"tag":"vpn1","type":"wireguard"}]}`)
+	writeSlot(t, dir, "13-subscriptions.json", `{"endpoints":[{"tag":"vpn1","type":"wireguard"}]}`)
 	o.enabled[SlotTunnels] = true
-	o.enabled[SlotAwg3] = true
+	o.enabled[SlotSubscriptions] = true
 	res := o.Validate()
 	if res.Ok() {
 		t.Fatalf("expected duplicate-outbound, got ok")
@@ -563,14 +562,14 @@ func TestValidateEndpointDuplicatesOutbound(t *testing.T) {
 func TestValidateRuleReferencesRemovedEndpoint(t *testing.T) {
 	o, dir := newTestOrch(t)
 	_ = o.Register(SlotMeta{Slot: SlotRouter, Filename: "20-router.json"})
-	_ = o.Register(SlotMeta{Slot: SlotAwg3, Filename: "16-awg3.json"})
+	_ = o.Register(SlotMeta{Slot: SlotSubscriptions, Filename: "13-subscriptions.json"})
 	if err := o.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}
-	writeSlot(t, dir, "16-awg3.json", `{"endpoints":[]}`)
+	writeSlot(t, dir, "13-subscriptions.json", `{"endpoints":[]}`)
 	writeSlot(t, dir, "20-router.json", `{"route":{"rules":[{"outbound":"awg3-de"}]}}`)
 	o.enabled[SlotRouter] = true
-	o.enabled[SlotAwg3] = true
+	o.enabled[SlotSubscriptions] = true
 	res := o.Validate()
 	if res.Ok() {
 		t.Fatalf("expected unknown-outbound, got ok")
@@ -645,15 +644,15 @@ func TestValidate_AWGSlotOutboundDomainResolverUnknown(t *testing.T) {
 // обязана падать так же, как у outbound.
 func TestValidate_EndpointDomainResolverUnknown(t *testing.T) {
 	o, dir := newTestOrch(t)
-	_ = o.Register(SlotMeta{Slot: SlotAwg3, Filename: "16-awg3.json"})
+	_ = o.Register(SlotMeta{Slot: SlotSubscriptions, Filename: "13-subscriptions.json"})
 	if err := o.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}
-	writeSlot(t, dir, "16-awg3.json", `{
+	writeSlot(t, dir, "13-subscriptions.json", `{
 	  "endpoints":[{"type":"awg","tag":"awg3-a","domain_resolver":{"server":"dns-typo"}}],
 	  "dns":{"servers":[{"type":"udp","tag":"dns-awg3-a","server":"10.8.0.1","detour":"awg3-a"}]}
 	}`)
-	o.enabled[SlotAwg3] = true
+	o.enabled[SlotSubscriptions] = true
 	res := o.Validate()
 	if res.Ok() {
 		t.Fatal("опечатка в domain_resolver.server у endpoint прошла валидацию")

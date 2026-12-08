@@ -36,11 +36,11 @@ type fakeAWGEgress struct {
 	dns map[string][]string
 }
 
-func (f *fakeAWGEgress) DNSForTag(_ context.Context, tag string) []string {
+func (f *fakeAWGEgress) DNSForIface(_ context.Context, iface string) []string {
 	if f == nil || f.dns == nil {
 		return nil
 	}
-	return f.dns[tag]
+	return f.dns[iface]
 }
 
 func TestTransportResolver_AWG_Bind(t *testing.T) {
@@ -51,12 +51,12 @@ func TestTransportResolver_AWG_Bind(t *testing.T) {
 	r := NewTransportResolver(TransportResolverDeps{
 		SysClassNet: sysNet,
 		AWGEgress: &fakeAWGEgress{dns: map[string][]string{
-			"awg-1": {"10.0.0.1", "1.1.1.1"},
+			"opkgtun1": {"10.0.0.1", "1.1.1.1"},
 		}},
 	})
 
 	spec, err := r.Resolve(context.Background(), Outbound{
-		Tag: "awg-1", Kind: "awg", Detail: "opkgtun1",
+		Tag: "nl", Kind: "awg", Detail: "opkgtun1",
 	})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)

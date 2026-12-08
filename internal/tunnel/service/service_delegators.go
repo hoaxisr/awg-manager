@@ -16,9 +16,6 @@ func (s *ServiceImpl) Start(ctx context.Context, tunnelID string) error {
 		Type: orchestrator.EventStart, Tunnel: tunnelID,
 	})
 	s.invalidateState(tunnelID)
-	if err == nil {
-		s.notifyAWGSyncer(ctx)
-	}
 	return err
 }
 
@@ -31,9 +28,6 @@ func (s *ServiceImpl) Stop(ctx context.Context, tunnelID string) error {
 		Type: orchestrator.EventStop, Tunnel: tunnelID,
 	})
 	s.invalidateState(tunnelID)
-	if err == nil {
-		s.notifyAWGSyncer(ctx)
-	}
 	return err
 }
 
@@ -46,18 +40,13 @@ func (s *ServiceImpl) Restart(ctx context.Context, tunnelID string) error {
 		Type: orchestrator.EventRestart, Tunnel: tunnelID,
 	})
 	s.invalidateState(tunnelID)
-	if err == nil {
-		s.notifyAWGSyncer(ctx)
-	}
 	return err
 }
 
-// Delete delegates to orchestrator. Refuses with ErrTunnelReferenced if
-// the tunnel's tag is in the deviceproxy selector or referenced by any
-// router rule — the deletion would otherwise leave dangling references
-// that FATAL sing-box on next reload.
+// Delete delegates to orchestrator. Refuses with ErrTunnelReferenced while
+// an AWG outbound (15-awg.json) is bound to the tunnel interface.
 func (s *ServiceImpl) Delete(ctx context.Context, tunnelID string) error {
-	if err := checkTunnelReferences(tunnelID, s.deviceProxyRefs, s.routerRefs); err != nil {
+	if err := s.checkBoundOutbounds(tunnelID); err != nil {
 		return err
 	}
 	if s.orch == nil {
@@ -67,8 +56,5 @@ func (s *ServiceImpl) Delete(ctx context.Context, tunnelID string) error {
 		Type: orchestrator.EventDelete, Tunnel: tunnelID,
 	})
 	s.invalidateState(tunnelID)
-	if err == nil {
-		s.notifyAWGSyncer(ctx)
-	}
 	return err
 }

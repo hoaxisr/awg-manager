@@ -8,7 +8,6 @@ import type { PollingStore } from './polling';
  * этот union и падает на ключе, который бэкенд публикует, а фронт не знает.
  */
 export type ResourceKey =
-	| 'awg3'                        // ResourceAwg3
 	| 'tunnels'                     // ResourceTunnels
 	| 'servers'                     // ResourceServers
 	| 'singbox.status'              // ResourceSingboxStatus

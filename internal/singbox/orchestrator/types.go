@@ -20,7 +20,6 @@ const (
 	SlotGlobal        Slot = "global"         // 19z-global.json
 	SlotTunnels       Slot = "tunnels"        // 10-tunnels.json
 	SlotAwg           Slot = "awg"            // 15-awg.json
-	SlotAwg3          Slot = "awg3"           // 16-awg3.json
 	SlotDNSRewrites   Slot = "dns-rewrites"   // 17-dns-rewrites.json
 	SlotQoSRoutes     Slot = "qos-routes"     // 18-qos-routes.json
 	SlotServerIngress Slot = "server-ingress" // 19-server-ingress.json
@@ -79,7 +78,6 @@ func KnownSlots() []SlotMeta {
 		{Slot: SlotDeviceProxy, Filename: "12-deviceproxy.json"},
 		{Slot: SlotSubscriptions, Filename: "13-subscriptions.json"},
 		{Slot: SlotAwg, Filename: "15-awg.json", AlwaysOn: true},
-		{Slot: SlotAwg3, Filename: "16-awg3.json", AlwaysOn: true},
 		{Slot: SlotDNSRewrites, Filename: "17-dns-rewrites.json"},
 		// 18 merges BEFORE 20 on purpose: sing-box evaluates route rules
 		// in merged-file order, so managed QoS rules (an explicit per-packet

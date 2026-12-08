@@ -740,48 +740,6 @@ func TestFircEngineLifecycle_StopEngineSerializesWithInflightColdStart(t *testin
 	})
 }
 
-func TestFircEngineLifecycle_AwgOutboundsReloadDoesNotColdStartStoppedSingbox(t *testing.T) {
-	ctx := context.Background()
-	clashPort := testutil.FreePort(t)
-	dataDir, singboxDir := seedLifecycleDiskState(t, t.TempDir(), clashPort)
-
-	sharedFirc := &atomic.Bool{}
-	h := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
-	h.bootstrapRunningSingboxWithActiveRouter(ctx)
-
-	h.startFircAfterSingboxStop()
-	if running, _ := h.app.singboxOp.IsRunning(); running {
-		t.Fatalf("expected sing-box stopped after firc start")
-	}
-
-	// Check BOTH sbOrch-wired and fallback Operator.Reload paths, plus direct Operator.Start().
-	h.Close(false)
-	h2 := startLifecycleApp(t, dataDir, singboxDir, clashPort, sharedFirc)
-
-	sbAdapterOrch := newAwgoutboundsSingboxAdapter(h2.app.singboxOp, h2.app.sbOrch)
-	if err := sbAdapterOrch.Reload(); err != nil {
-		t.Fatalf("post-restart awgoutboundsSingboxAdapter(orch).Reload() error: %v", err)
-	}
-	if running, pid := h2.app.singboxOp.IsRunning(); running {
-		t.Fatalf("awgoutboundsSingboxAdapter(orch).Reload() cold-started stopped sing-box (pid=%d)", pid)
-	}
-
-	sbAdapterFallback := newAwgoutboundsSingboxAdapter(h2.app.singboxOp)
-	if err := sbAdapterFallback.Reload(); err != nil {
-		t.Fatalf("post-restart awgoutboundsSingboxAdapter(op).Reload() error: %v", err)
-	}
-	if running, pid := h2.app.singboxOp.IsRunning(); running {
-		t.Fatalf("awgoutboundsSingboxAdapter(op).Reload() cold-started stopped sing-box (pid=%d)", pid)
-	}
-
-	if err := h2.app.singboxOp.Start(); err != nil {
-		t.Fatalf("h2.app.singboxOp.Start() returned unexpected error: %v", err)
-	}
-	if running, pid := h2.app.singboxOp.IsRunning(); running {
-		t.Fatalf("direct singboxOp.Start() bypassed StoppedByEngine and started sing-box (pid=%d)", pid)
-	}
-}
-
 func TestFircEngineLifecycle_Proxy0AndConfigsPreservedAcrossFircStartAndRestart(t *testing.T) {
 	ndmsinfo.Reset()
 	t.Cleanup(ndmsinfo.Reset)

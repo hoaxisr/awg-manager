@@ -43,6 +43,46 @@ func TestEditTunnel_RefusalCarriesStatusAndCode(t *testing.T) {
 	}
 }
 
+// D3: сохранённая смена DNS туннеля уходит в выходы AWG на его интерфейсе
+// (сохранённой записью); правка без смены DNS их не трогает; сбой
+// синхронизации — предупреждение, туннель сохранён.
+func TestEditTunnel_DNSChangeSyncsAWGOutbounds(t *testing.T) {
+	h, store := newTunnelsUpdateHarness(t, &stubTunnelSvc{})
+	seedTunnel(t, store, &storage.AWGTunnel{
+		ID: "awg2", Name: "t2", Enabled: true,
+		Interface: storage.AWGInterface{Address: "10.0.0.3/32", MTU: 1420, DNS: "1.1.1.1"},
+		Peer:      storage.AWGPeer{Endpoint: "1.2.3.4:51820", PublicKey: "pub"},
+	})
+	var synced []string
+	var syncErr error
+	h.SetAWGOutboundDNSSync(func(_ context.Context, id string) error {
+		saved, _ := store.Get(id)
+		synced = append(synced, id+"="+saved.Interface.DNS)
+		return syncErr
+	})
+	ctx := context.Background()
+	if _, err := h.EditTunnel(ctx, "awg2", storage.AWGTunnel{Name: "renamed"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) != 0 {
+		t.Fatalf("без смены DNS: %v", synced)
+	}
+	if _, err := h.EditTunnel(ctx, "awg2", storage.AWGTunnel{Interface: storage.AWGInterface{Address: "10.0.0.3/32", MTU: 1420, DNS: "9.9.9.9"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) != 1 || synced[0] != "awg2=9.9.9.9" {
+		t.Fatalf("synced = %v", synced)
+	}
+	syncErr = errors.New("sing-box check failed")
+	edited, err := h.EditTunnel(ctx, "awg2", storage.AWGTunnel{Interface: storage.AWGInterface{Address: "10.0.0.3/32", MTU: 1420, DNS: "8.8.8.8"}})
+	if err != nil || len(edited.Warnings) == 0 {
+		t.Fatalf("edited = %+v, err = %v", edited, err)
+	}
+	if saved, _ := store.Get("awg2"); saved.Interface.DNS != "8.8.8.8" {
+		t.Fatalf("saved = %+v", saved.Interface)
+	}
+}
+
 // EditTunnelWith строит правку по записи, которую читает сама: правка из
 // веб-интерфейса, легшая раньше, видна сборщику и не перезаписывается
 // целым блоком из устаревшего снимка. Отказ сборщика ничего не пишет, а

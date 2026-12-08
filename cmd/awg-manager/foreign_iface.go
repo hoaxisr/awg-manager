@@ -26,8 +26,9 @@ type foreignIfaces struct {
 	// (500), а не «неизвестен»: иначе отметили бы интерфейс роутера.
 	ndmsNames func(ctx context.Context) (map[string]bool, error)
 	// boundBy — имена ядра, к которым привязан direct-выход роутера. Снятие
-	// отметки с такого имени отказывается: следующий Enable роутера вырезал
-	// бы выход как автоуправляемый (stripAutoManagedDirect) и записал на диск.
+	// отметки с такого имени отказывается: снятая отметка освобождает номер
+	// OpkgTun в пуле, его может занять наш туннель — и выход молча пошёл бы
+	// через него, а проверку по каталогу AWG проходит только сохранение.
 	boundBy func(ctx context.Context) (map[string]bool, error)
 	orphans func(ctx context.Context) ([]external.OrphanIface, error)
 	sysNet  string
@@ -47,9 +48,8 @@ func canonicalForeign(name string) (string, int, bool) {
 
 // isPanelIfaceName — имена, которые создают панель и прошивка: awgm*, nwg*,
 // t2s*, proxy* и opkgtun*, не разобранный opkgtun.IndexOf (разобранный идёт
-// через пул). Короче списка router.IsAutoManagedIface намеренно: wg*/awg* — имена
-// userland-программ (wireguard-go, amneziawg-go), их обязаны отмечать —
-// отметка и спасает такой direct-выход от stripAutoManagedDirect.
+// через пул). wg*/awg* сюда не входят намеренно: это имена userland-программ
+// (wireguard-go, amneziawg-go), их обязаны отмечать.
 func isPanelIfaceName(name string) bool {
 	n := strings.ToLower(name)
 	for _, p := range []string{"opkgtun", "awgm", "nwg", "t2s", "proxy"} {

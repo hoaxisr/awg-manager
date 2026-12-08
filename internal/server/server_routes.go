@@ -117,6 +117,7 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	h.tunnelsHandler.SetPingCheckService(s.pingCheckService)
 	h.tunnelsHandler.SetTrafficHistory(s.trafficHistory)
 	h.tunnelsHandler.SetOrchestrator(s.orch)
+	h.tunnelsHandler.SetAWGOutboundDNSSync(s.awgOutboundDNSSync)
 	h.controlHandler = api.NewControlHandler(s.tunnelService, s.tunnels, h.appLog)
 	h.controlHandler.SetPingCheckService(s.pingCheckService)
 	h.controlHandler.SetOrchestrator(s.orch)
@@ -944,9 +945,6 @@ func (s *Server) wireCrossHandlers(mux *http.ServeMux, h *routeHandlers) {
 	h.accessPolicyHandler.SetEventBus(s.bus)
 	h.crHandler.SetEventBus(s.bus)
 	h.serverHandler.SetEventBus(s.bus)
-	if s.awg3Handler != nil {
-		s.awg3Handler.SetEventBus(s.bus)
-	}
 
 	// Cross-wire servers <-> managed for unified server:updated event
 	h.serverHandler.SetManagedHandler(h.managedHandler)
@@ -1218,6 +1216,10 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 
 	if s.awgOutboundsHandler != nil {
 		mux.HandleFunc("/api/singbox/awg-outbounds/tags", h.guarded(s.awgOutboundsHandler.ServeHTTP))
+		mux.HandleFunc("/api/singbox/awg-outbounds/interfaces", h.guarded(s.awgOutboundsHandler.Interfaces))
+		mux.HandleFunc("/api/singbox/awg-outbounds/add", h.guarded(s.awgOutboundsHandler.Create))
+		mux.HandleFunc("/api/singbox/awg-outbounds/update", h.guarded(s.awgOutboundsHandler.Update))
+		mux.HandleFunc("/api/singbox/awg-outbounds/delete", h.guarded(s.awgOutboundsHandler.Delete))
 	}
 
 	if s.subscriptionHandler != nil {
@@ -1256,13 +1258,6 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 		mux.HandleFunc("/api/singbox/router/dns/rewrites/update", h.guarded(rw.Update))
 		mux.HandleFunc("/api/singbox/router/dns/rewrites/delete", h.guarded(rw.Delete))
 		mux.HandleFunc("/api/singbox/router/dns/rewrites/move", h.guarded(rw.Move))
-	}
-
-	// AWG3 endpoint import/CRUD. One handler dispatches by method+path over
-	// both the collection route and the item route (trailing slash = subtree).
-	if s.awg3Handler != nil {
-		mux.HandleFunc("/api/awg3-endpoints", h.guarded(s.awg3Handler.Handle))
-		mux.HandleFunc("/api/awg3-endpoints/", h.guarded(s.awg3Handler.Handle))
 	}
 
 }

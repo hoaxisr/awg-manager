@@ -8,7 +8,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/auth"
 	"github.com/hoaxisr/awg-manager/internal/autolistdetect"
-	"github.com/hoaxisr/awg-manager/internal/awg3endpoint"
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
 	"github.com/hoaxisr/awg-manager/internal/clientroute"
 	"github.com/hoaxisr/awg-manager/internal/deviceproxy"
@@ -193,8 +192,6 @@ type app struct {
 	routerSvc           *router.ServiceImpl
 	routerCoord         routerExternalEngineLifecycle
 	routerScheduler     *router.Scheduler
-	awg3Store           *awg3endpoint.Store
-	awg3Svc             *awg3endpoint.Service
 	downloadSvc         *downloader.Service
 
 	// пакет firc (AWGM Route)
