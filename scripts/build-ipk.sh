@@ -281,6 +281,18 @@ build_ipk_one() {
     verify_elf_arch "$IPK_ROOT/opt/bin/awg-manager" "$AWG_ARCH" || exit 1
     verify_entware_interp "$IPK_ROOT/opt/bin/awg-manager" "$AWG_ARCH" || exit 1
 
+    # F984: собранный ранее сайдкар старше исходников — не класть молча в IPK.
+    verify_sidecar_fresh() {
+        local bin_path="$1" src_dir="$2"
+        [[ -f "$bin_path" ]] || return 0
+        local newer
+        newer=$(find "$src_dir" -newer "$bin_path" \( -name '*.c' -o -name '*.h' -o -name Makefile \) -print -quit)
+        if [[ -n "$newer" ]]; then
+            echo "Error: $bin_path older than $newer; rebuild: scripts/build-c-sidecars.sh $AWG_ARCH" >&2
+            return 1
+        fi
+    }
+
     local XHTTPD_BIN="${XHTTPD_BIN_OVERRIDE:-}"
     if [[ -z "$XHTTPD_BIN" ]]; then
         if [[ -f "build/cross/awgm-xhttpd-${GO_ARCH}" ]]; then
@@ -288,6 +300,7 @@ build_ipk_one() {
         else
             XHTTPD_BIN="c-core/xhttpd/awgm-xhttpd"
         fi
+        verify_sidecar_fresh "$XHTTPD_BIN" c-core/xhttpd || exit 1
     fi
     if [[ -f "$XHTTPD_BIN" ]] && verify_elf_arch "$XHTTPD_BIN" "$AWG_ARCH" 2>/dev/null && verify_entware_interp "$XHTTPD_BIN" "$AWG_ARCH"; then
         cp "$XHTTPD_BIN" "$IPK_ROOT/opt/bin/awgm-xhttpd"
@@ -309,6 +322,7 @@ build_ipk_one() {
         else
             FPC_BIN="c-core/fpc/awgm-fpc"
         fi
+        verify_sidecar_fresh "$FPC_BIN" c-core/fpc || exit 1
     fi
     if [[ -f "$FPC_BIN" ]] && verify_elf_arch "$FPC_BIN" "$AWG_ARCH" 2>/dev/null && verify_entware_interp "$FPC_BIN" "$AWG_ARCH"; then
         cp "$FPC_BIN" "$IPK_ROOT/opt/bin/awgm-fpc"
