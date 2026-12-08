@@ -26,6 +26,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/sys/iproute2"
 )
 
 var (
@@ -955,7 +956,7 @@ func tuneRuntimeNetworkUpstreams(upstreams []UpstreamSpec) {
 	for _, u := range upstreams {
 		if u.Type == UpstreamTypeDirect && u.Device != "" && u.Device != "direct" && !seen[u.Device] {
 			seen[u.Device] = true
-			_ = exec.Command("ip", "link", "set", "dev", u.Device, "txqueuelen", "1000").Run()
+			_ = exec.Command(iproute2.Path, "link", "set", "dev", u.Device, "txqueuelen", "1000").Run()
 		}
 	}
 }

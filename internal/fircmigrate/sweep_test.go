@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hoaxisr/awg-manager/internal/sys/iproute2"
 )
 
 // fakeRouter — маленькая модель netfilter, ip rule и ipset: команды меняют
@@ -48,7 +50,14 @@ func (r *fakeRouter) run(_ context.Context, name string, args ...string) ([]byte
 		return r.iptables("4", args)
 	case strings.HasSuffix(name, "/ip6tables"):
 		return r.iptables("6", args)
+	case name == iproute2.Path:
+		return r.ip(args)
 	case name == "ip":
+		// Голый ip у демона находится раньше в /bin:/sbin прошивки — это busybox,
+		// он не принимает таблицы больше 255.
+		if slices.Contains(args, "table") || slices.Contains(args, "lookup") {
+			return fail("ip: invalid argument '" + legacyFakeIPTable + "' to 'table'")
+		}
 		return r.ip(args)
 	case name == "ipset":
 		return r.ipset(args)
