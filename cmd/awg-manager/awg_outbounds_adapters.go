@@ -173,12 +173,14 @@ func awgOutboundSettingsRefs(st *storage.Settings) []string {
 }
 
 // awgOutboundReferences — какие из тегов используют потребители вне
-// 15-awg.json: слоты config.d (awgoutbounds.FindReferences), настройки и
-// выбранные выходы прокси для устройств. Настройки не прочитаны — ошибка:
-// удаление по неполной картине оставило бы висячую ссылку.
-func awgOutboundReferences(configDir func() string, settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
+// 15-awg.json: слоты config.d (строка тега где угодно, ReferencedAmong; кроме
+// самого 15 и 12-deviceproxy — его селектор перечисляет все AWG-теги),
+// настройки, правило снимка автолиста и выбранные выходы прокси для
+// устройств. Источник не прочитан — ошибка: удаление по неполной картине
+// оставило бы висячую ссылку.
+func awgOutboundReferences(orch *singboxorch.Orchestrator, settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
 	return func(tags []string) (map[string]bool, error) {
-		refs, err := awgoutbounds.FindReferences(configDir(), tags)
+		refs, err := orch.ReferencedAmong(tags, singboxorch.SlotAwg, singboxorch.SlotDeviceProxy)
 		if err != nil {
 			return nil, err
 		}
@@ -186,7 +188,11 @@ func awgOutboundReferences(configDir func() string, settings *storage.SettingsSt
 		if err != nil {
 			return nil, fmt.Errorf("settings: %w", err)
 		}
-		for _, r := range awgOutboundSettingsRefs(st) {
+		backup, err := router.AutolistBackupRuleOutbound(settings.DataDir())
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range append(awgOutboundSettingsRefs(st), backup) {
 			if slices.Contains(tags, r) {
 				refs[r] = true
 			}

@@ -345,6 +345,10 @@ func TestUpdateDelete_RefusedWhileReferenced(t *testing.T) {
 	if slot.writes != before+1 {
 		t.Fatalf("writes = %d, want %d", slot.writes, before+1)
 	}
+	// Удаление выхода снимает и dns-nl — ссылка на сервер его запирает.
+	if err := s.Delete(ctx, "nl"); !errors.Is(err, ErrReferenced) {
+		t.Fatalf("delete при ссылке на dns-nl: %v", err)
+	}
 	refs = map[string]bool{}
 	if err := s.Delete(ctx, "nl"); err != nil {
 		t.Fatalf("delete без ссылок: %v", err)

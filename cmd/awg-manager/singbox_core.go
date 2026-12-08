@@ -130,12 +130,6 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	if err != nil {
 		d.bootLog.Warn("awg3-removal", "", err.Error())
 	}
-	awgOutboundsMigrated, err := migrateAWGOutbounds(d.dataDir, singboxConfigDir, d.settings, func(msg string) {
-		d.bootLog.Info("awg-outbounds-migration", "", msg)
-	})
-	if err != nil {
-		d.bootLog.Warn("awg-outbounds-migration", "", err.Error())
-	}
 	orch := singboxorch.New(singboxConfigDir, op.OrchestratorProcess())
 	orch.SetLogger(func(level, msg string) {
 		switch level {
@@ -168,6 +162,13 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 		if err := orch.Register(meta); err != nil {
 			d.bootLog.Error("singbox-orchestrator", string(meta.Slot), "register failed: "+err.Error())
 		}
+	}
+	// Миграция ищет ссылки через ReferencedAmong (нужны только
+	// зарегистрированные слоты) и пишет 15-awg.json до Bootstrap и старта
+	// sing-box, как прочие шаги выше.
+	awgOutboundsMigrated, err := migrateAWGOutbounds(d.dataDir, orch, d.settings, d.bootLog)
+	if err != nil {
+		d.bootLog.Warn("awg-outbounds-migration", "", err.Error())
 	}
 	if err := orch.Bootstrap(); err != nil {
 		d.bootLog.Error("singbox-orchestrator", "bootstrap", err.Error())

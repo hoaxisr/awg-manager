@@ -6,6 +6,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/deviceproxy"
 	"github.com/hoaxisr/awg-manager/internal/singbox/awgoutbounds"
+	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -14,17 +15,18 @@ import (
 const awgOutboundsMigratedMarker = "awg-outbounds-manual.migrated"
 
 // migrateAWGOutbounds — шаг загрузки до старта sing-box: из 15-awg.json уходят
-// outbound'ы без ссылок (awgoutbounds.MigrateUnreferenced). Ссылки вне
-// config.d — настройки маршрутизатора и загрузчика, выбранные выходы прокси
-// для устройств; настройки не прочитаны — отказ, повтор на следующем старте.
-func migrateAWGOutbounds(dataDir, configDir string, settings *storage.SettingsStore, log func(string)) (bool, error) {
-	st, err := settings.Get()
+// outbound'ы без ссылок (awgoutbounds.MigrateUnreferenced). Выбранные выходы
+// прокси для устройств — из deviceproxy.json напрямую (сервис прокси ещё не
+// поднят); файл не прочитан или битый — отказ, повтор на следующем старте.
+func migrateAWGOutbounds(dataDir string, orch *singboxorch.Orchestrator, settings *storage.SettingsStore, log awgoutbounds.AppLogger) (bool, error) {
+	snap, err := deviceproxy.ReadSnapshot(filepath.Join(dataDir, "deviceproxy.json"))
 	if err != nil {
-		return false, fmt.Errorf("settings: %w", err)
+		return false, fmt.Errorf("device proxy: %w", err)
 	}
-	extra := awgOutboundSettingsRefs(st)
-	for _, in := range deviceproxy.NewStore(filepath.Join(dataDir, "deviceproxy.json")).Snapshot().Instances {
-		extra = append(extra, in.SelectedOutbound)
+	selected := map[string]bool{}
+	for _, in := range snap.Instances {
+		selected[in.SelectedOutbound] = true
 	}
-	return awgoutbounds.MigrateUnreferenced(configDir, filepath.Join(dataDir, awgOutboundsMigratedMarker), extra, log)
+	refs := awgOutboundReferences(orch, settings, func(tag string) bool { return selected[tag] })
+	return awgoutbounds.MigrateUnreferenced(orch.ConfigDir(), filepath.Join(dataDir, awgOutboundsMigratedMarker), refs, log)
 }

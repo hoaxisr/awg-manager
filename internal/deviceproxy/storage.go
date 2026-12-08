@@ -2,6 +2,7 @@ package deviceproxy
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 
@@ -140,7 +141,38 @@ func (s *Store) load() {
 		s.snapshot = Snapshot{Instances: []Instance{defaultInstance()}}
 		return
 	}
+	snap, err := parseSnapshot(raw)
+	if err != nil {
+		// Corrupt (not just legacy) file: set it aside for recovery instead
+		// of silently replacing user instances with the default one — the
+		// next save would otherwise persist the wipe.
+		storage.QuarantineCorrupt(s.path, err)
+		snap = Snapshot{Instances: []Instance{defaultInstance()}}
+	}
+	s.snapshot = snap
+}
 
+// ReadSnapshot читает инстансы без побочных действий (Store на битом файле
+// отправляет его в карантин). Файла нет — инстанс по умолчанию, как у Store;
+// не прочитан или битый — ошибка: вызывающему, кому нужна полная картина
+// (миграция 15-awg.json), нельзя принять его за «выбранных выходов нет».
+func ReadSnapshot(path string) (Snapshot, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return Snapshot{Instances: []Instance{defaultInstance()}}, nil
+	}
+	if err != nil {
+		return Snapshot{}, err
+	}
+	snap, err := parseSnapshot(raw)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return snap, nil
+}
+
+// parseSnapshot разбирает оба формата файла; ошибка — файл битый.
+func parseSnapshot(raw []byte) (Snapshot, error) {
 	// Новый формат распознаётся по наличию ключа "instances" (указатель),
 	// а не по len>0: файл с пустым списком — результат удаления всех
 	// инстансов, а не legacy-конфиг, иначе load() воскрешал бы удалённый
@@ -149,20 +181,11 @@ func (s *Store) load() {
 		Instances *[]Instance `json:"instances"`
 	}
 	if err := json.Unmarshal(raw, &snap); err == nil && snap.Instances != nil {
-		s.snapshot = Snapshot{Instances: *snap.Instances}
-		return
+		return Snapshot{Instances: *snap.Instances}, nil
 	}
-
 	var cfg Config
-	if err := json.Unmarshal(raw, &cfg); err == nil {
-		s.snapshot = Snapshot{Instances: []Instance{configToDefaultInstance(cfg)}}
-		return
-	} else {
-		// Corrupt (not just legacy) file: set it aside for recovery instead
-		// of silently replacing user instances with the default one — the
-		// next save would otherwise persist the wipe.
-		storage.QuarantineCorrupt(s.path, err)
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return Snapshot{}, err
 	}
-
-	s.snapshot = Snapshot{Instances: []Instance{defaultInstance()}}
+	return Snapshot{Instances: []Instance{configToDefaultInstance(cfg)}}, nil
 }

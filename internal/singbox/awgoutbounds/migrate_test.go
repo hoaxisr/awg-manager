@@ -1,6 +1,7 @@
 package awgoutbounds
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,13 @@ func writeFile(t *testing.T, dir, rel, body string) {
 	}
 }
 
+// recLog — журнал миграции: info и warn раздельно.
+type recLog struct{ info, warn []string }
+
+func (l *recLog) Info(_, _, m string)  { l.info = append(l.info, m) }
+func (l *recLog) Warn(_, _, m string)  { l.warn = append(l.warn, m) }
+func (l *recLog) Error(_, _, m string) { l.warn = append(l.warn, m) }
+
 type migrateEnv struct {
 	configDir, marker string
 }
@@ -65,71 +73,38 @@ func (e migrateEnv) tagsAfter(t *testing.T) (outbounds, servers []string) {
 	return outbounds, servers
 }
 
-func (e migrateEnv) run(t *testing.T, extra ...string) (bool, []string) {
+// refsOf — поиск ссылок, который отвечает набором refs.
+func refsOf(refs ...string) func([]string) (map[string]bool, error) {
+	return func(tags []string) (map[string]bool, error) {
+		out := map[string]bool{}
+		for _, r := range refs {
+			out[r] = true
+		}
+		return out, nil
+	}
+}
+
+func (e migrateEnv) run(t *testing.T, refs ...string) (bool, *recLog) {
 	t.Helper()
-	var logs []string
-	changed, err := MigrateUnreferenced(e.configDir, e.marker, extra, func(m string) { logs = append(logs, m) })
+	log := &recLog{}
+	changed, err := MigrateUnreferenced(e.configDir, e.marker, refsOf(refs...), log)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	return changed, logs
+	return changed, log
 }
 
 func eq(a []string, b ...string) bool { return strings.Join(a, ",") == strings.Join(b, ",") }
 
-func TestMigrate_ReferenceSources(t *testing.T) {
-	cases := []struct {
-		name  string
-		rel   string
-		body  string
-		extra []string
-	}{
-		{"правило 20", "20-router.json", `{"route":{"rules":[{"domain_suffix":["x.com"],"outbound":"awg-a"}]}}`, nil},
-		{"вложенное правило pending/20", "pending/20-router.json", `{"route":{"rules":[{"type":"logical","rules":[{"outbound":"awg-a"}]}]}}`, nil},
-		{"disabled/21 член группы", "disabled/21-fakeip.json", `{"outbounds":[{"type":"selector","tag":"g","outbounds":["awg-a","direct"]}]}`, nil},
-		{"route.final 21", "21-fakeip.json", `{"route":{"final":"awg-a"}}`, nil},
-		{"90-user", "90-user.json", `{"route":{"rules":[{"outbound":"awg-a"}]}}`, nil},
-		{"QoS-слот 18", "18-qos-routes.json", `{"route":{"rules":[{"inbound":["qos-1"],"outbound":"awg-a"}]}}`, nil},
-		{"detour DNS-сервера 20", "20-router.json", `{"dns":{"servers":[{"tag":"x","type":"udp","server":"9.9.9.9","detour":"awg-a"}]}}`, nil},
-		{"download_detour", "20-router.json", `{"route":{"rule_set":[{"tag":"rs","download_detour":"awg-a"}]}}`, nil},
-		{"настройки и прокси (extra)", "", "", []string{"awg-a"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newMigrateEnv(t)
-			if tc.rel != "" {
-				writeFile(t, e.configDir, tc.rel, tc.body)
-			}
-			changed, logs := e.run(t, tc.extra...)
-			obs, srvs := e.tagsAfter(t)
-			if !changed || !eq(obs, "awg-a") || !eq(srvs, "dns-awg-a") {
-				t.Fatalf("changed=%v outbounds=%v servers=%v", changed, obs, srvs)
-			}
-			if len(logs) != 1 || !strings.Contains(logs[0], "awg-b") || !strings.Contains(logs[0], "awg-sys-W0") {
-				t.Fatalf("журнал: %v", logs)
-			}
-		})
-	}
-}
-
-// Селектор прокси для устройств перечисляет ВСЕ AWG-теги — это не ссылка:
-// ссылка прокси — выбранный выход (extra), иначе ничего бы не удалилось.
-func TestMigrate_DeviceProxySlotIsNotAReference(t *testing.T) {
+func TestMigrate_ReferencedKeptOthersRemoved(t *testing.T) {
 	e := newMigrateEnv(t)
-	writeFile(t, e.configDir, "12-deviceproxy.json", `{"outbounds":[{"type":"selector","tag":"dp","outbounds":["awg-a","awg-b","awg-sys-W0"],"default":"awg-a"}]}`)
-	e.run(t, "awg-b")
-	if obs, _ := e.tagsAfter(t); !eq(obs, "awg-b") {
-		t.Fatalf("outbounds=%v", obs)
+	changed, log := e.run(t, "awg-a")
+	obs, srvs := e.tagsAfter(t)
+	if !changed || !eq(obs, "awg-a") || !eq(srvs, "dns-awg-a") {
+		t.Fatalf("changed=%v outbounds=%v servers=%v", changed, obs, srvs)
 	}
-}
-
-// Значение-домен, совпавшее с тегом, ссылкой не считается.
-func TestMigrate_DomainValueIsNotAReference(t *testing.T) {
-	e := newMigrateEnv(t)
-	writeFile(t, e.configDir, "20-router.json", `{"route":{"rules":[{"domain":["awg-a"],"outbound":"direct"}]}}`)
-	e.run(t)
-	if obs, srvs := e.tagsAfter(t); len(obs) != 0 || len(srvs) != 0 {
-		t.Fatalf("outbounds=%v servers=%v", obs, srvs)
+	if len(log.info) != 1 || !strings.Contains(log.info[0], "awg-b") || !strings.Contains(log.info[0], "awg-sys-W0") {
+		t.Fatalf("журнал: %+v", log)
 	}
 }
 
@@ -146,10 +121,27 @@ func TestMigrate_NoReferencesRemovesAllWithDNS(t *testing.T) {
 // (его detour), иначе конфиг не соберётся.
 func TestMigrate_ReferencedDNSServerKeepsOutbound(t *testing.T) {
 	e := newMigrateEnv(t)
-	writeFile(t, e.configDir, "20-router.json", `{"dns":{"rules":[{"domain_suffix":["corp"],"server":"dns-awg-b"}]}}`)
-	e.run(t)
+	e.run(t, "dns-awg-b")
 	if obs, srvs := e.tagsAfter(t); !eq(obs, "awg-b") || !eq(srvs, "dns-awg-b") {
 		t.Fatalf("outbounds=%v servers=%v", obs, srvs)
+	}
+}
+
+// D2: несколько используемых выходов на одном интерфейсе остаются все, в
+// журнал — предупреждение.
+func TestMigrate_SharedInterfaceKeptWithWarning(t *testing.T) {
+	e := newMigrateEnv(t)
+	writeFile(t, e.configDir, "15-awg.json", `{"outbounds":[
+		{"type":"direct","tag":"nl","bind_interface":"nwg0"},
+		{"type":"direct","tag":"nl-dns","bind_interface":"nwg0"},
+		{"type":"direct","tag":"de","bind_interface":"nwg1"},
+		{"type":"direct","tag":"gone","bind_interface":"nwg1"}],"dns":{"servers":[]}}`)
+	_, log := e.run(t, "nl", "nl-dns", "de")
+	if obs, _ := e.tagsAfter(t); !eq(obs, "nl", "nl-dns", "de") {
+		t.Fatalf("outbounds=%v", obs)
+	}
+	if len(log.warn) != 1 || !strings.Contains(log.warn[0], "nwg0") || !strings.Contains(log.warn[0], "nl, nl-dns") {
+		t.Fatalf("warn: %v", log.warn)
 	}
 }
 
@@ -174,12 +166,11 @@ func backdate(t *testing.T, p string) time.Time {
 // Всё нужно — файл не переписывается; маркер ставится.
 func TestMigrate_NothingToChangeDoesNotWrite(t *testing.T) {
 	e := newMigrateEnv(t)
-	writeFile(t, e.configDir, "20-router.json", `{"route":{"rules":[{"outbound":"awg-a"},{"outbound":"awg-b"},{"outbound":"awg-sys-W0"}]}}`)
 	p := filepath.Join(e.configDir, "15-awg.json")
 	old := backdate(t, p)
-	changed, logs := e.run(t)
-	if changed || len(logs) != 0 || !stat(t, p).Equal(old) {
-		t.Fatalf("changed=%v logs=%v mtime=%v want %v", changed, logs, stat(t, p), old)
+	changed, log := e.run(t, "awg-a", "awg-b", "awg-sys-W0")
+	if changed || len(log.info) != 0 || !stat(t, p).Equal(old) {
+		t.Fatalf("changed=%v logs=%v mtime=%v want %v", changed, log.info, stat(t, p), old)
 	}
 	if _, err := os.Stat(e.marker); err != nil {
 		t.Fatalf("маркер: %v", err)
@@ -190,16 +181,15 @@ func TestMigrate_NothingToChangeDoesNotWrite(t *testing.T) {
 // после 2.22 их создаёт пользователь, неиспользуемый — не мусор.
 func TestMigrate_RepeatDoesNotWrite(t *testing.T) {
 	e := newMigrateEnv(t)
-	writeFile(t, e.configDir, "20-router.json", `{"route":{"rules":[{"outbound":"awg-a"}]}}`)
-	e.run(t)
+	e.run(t, "awg-a")
 	// Пользователь добавил outbound без ссылок.
 	writeFile(t, e.configDir, "15-awg.json", `{"outbounds":[{"type":"direct","tag":"awg-a","bind_interface":"nwg0"},{"type":"direct","tag":"mine","bind_interface":"nwg1"}],"dns":{"servers":[]}}`)
 	p := filepath.Join(e.configDir, "15-awg.json")
 	old := backdate(t, p)
 	oldMarker := backdate(t, e.marker)
-	changed, logs := e.run(t)
-	if changed || len(logs) != 0 || !stat(t, p).Equal(old) || !stat(t, e.marker).Equal(oldMarker) {
-		t.Fatalf("повтор записал: changed=%v logs=%v", changed, logs)
+	changed, log := e.run(t)
+	if changed || len(log.info) != 0 || !stat(t, p).Equal(old) || !stat(t, e.marker).Equal(oldMarker) {
+		t.Fatalf("повтор записал: changed=%v logs=%v", changed, log.info)
 	}
 	if obs, _ := e.tagsAfter(t); !eq(obs, "awg-a", "mine") {
 		t.Fatalf("outbounds=%v", obs)
@@ -220,50 +210,22 @@ func TestMigrate_NoFileSetsMarker(t *testing.T) {
 	}
 }
 
-// Нечитаемый слот — отказ без записи и без маркера: повтор на следующем старте.
-func TestMigrate_UnreadableSlotFailsClosed(t *testing.T) {
+// Поиск ссылок не ответил — отказ без записи и без маркера: повтор на
+// следующем старте.
+func TestMigrate_ReferenceFailureFailsClosed(t *testing.T) {
 	e := newMigrateEnv(t)
-	writeFile(t, e.configDir, "20-router.json", `{"route":`)
-	writeFile(t, e.configDir, "disabled/21-fakeip.json", `{broken "awg-b"`)
-	_, err := MigrateUnreferenced(e.configDir, e.marker, nil, func(string) {})
-	// Невалидный JSON ищется консервативно: тег в кавычках — ссылка.
-	if err != nil {
-		t.Fatalf("migrate: %v", err)
+	p := filepath.Join(e.configDir, "15-awg.json")
+	old := backdate(t, p)
+	_, err := MigrateUnreferenced(e.configDir, e.marker, func([]string) (map[string]bool, error) {
+		return nil, errors.New("read 20-router.json: is a directory")
+	}, &recLog{})
+	if err == nil {
+		t.Fatal("ждали ошибку")
 	}
-	if obs, _ := e.tagsAfter(t); !eq(obs, "awg-b") {
-		t.Fatalf("outbounds=%v", obs)
-	}
-	// Каталог без прав — ошибка чтения.
-	e2 := newMigrateEnv(t)
-	if err := os.Mkdir(filepath.Join(e2.configDir, "pending"), 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(e2.configDir, "pending"), 0o755) })
-	if os.Geteuid() == 0 {
-		t.Skip("root читает каталог без прав")
-	}
-	old2 := backdate(t, filepath.Join(e2.configDir, "15-awg.json"))
-	if _, err := MigrateUnreferenced(e2.configDir, e2.marker, nil, func(string) {}); err == nil {
-		t.Fatal("ждали ошибку чтения")
-	}
-	if !stat(t, filepath.Join(e2.configDir, "15-awg.json")).Equal(old2) {
+	if !stat(t, p).Equal(old) {
 		t.Fatal("файл переписан при ошибке")
 	}
-	if _, err := os.Stat(e2.marker); !os.IsNotExist(err) {
+	if _, err := os.Stat(e.marker); !os.IsNotExist(err) {
 		t.Fatal("маркер поставлен при ошибке")
-	}
-}
-
-func TestFindReferences_Runtime(t *testing.T) {
-	dir := t.TempDir()
-	writeFile(t, dir, "15-awg.json", `{"outbounds":[{"type":"direct","tag":"nl","bind_interface":"nwg0"}]}`)
-	writeFile(t, dir, "12-deviceproxy.json", `{"outbounds":[{"type":"selector","tag":"dp","outbounds":["nl"]}]}`)
-	writeFile(t, dir, "20-router.json", `{"route":{"rules":[{"domain_suffix":["nl"],"outbound":"direct"}]},"dns":{"rules":[{"server":"dns-nl"}]}}`)
-	got, err := FindReferences(dir, []string{"nl", "dns-nl"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got["nl"] || !got["dns-nl"] {
-		t.Fatalf("got %v", got)
 	}
 }
