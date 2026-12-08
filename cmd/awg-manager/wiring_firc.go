@@ -170,9 +170,6 @@ func (a *app) syncSingboxAuxiliarySlots(ctx context.Context) error {
 		return nil
 	}
 	a.singboxOp.EnsureConfigDirInitialized()
-	if a.awg3Store != nil && a.awg3Svc != nil && a.awg3Store.Len() > 0 {
-		_ = a.awg3Svc.Sync()
-	}
 	if a.awgoutboundsSvc != nil {
 		_ = a.awgoutboundsSvc.Reconcile(ctx)
 	}

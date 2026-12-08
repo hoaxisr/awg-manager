@@ -1,4 +1,4 @@
-import { Awg3Client } from './clientAwg3';
+import { SubscriptionsClient } from './clientSubscriptions';
 import type {
 	ProtonAccount,
 	WarpAccount,
@@ -20,7 +20,7 @@ import type {
 
 // «WARP Сканер» (вкладка страницы диагностики): учётная запись Cloudflare
 // WARP, ручной скан узлов, применение узла и профили автопилота.
-export class WarpScoutClient extends Awg3Client {
+export class WarpScoutClient extends SubscriptionsClient {
 	async warpscoutState(): Promise<WarpScoutState> {
 		return this.request<WarpScoutState>('/warpscout/state');
 	}

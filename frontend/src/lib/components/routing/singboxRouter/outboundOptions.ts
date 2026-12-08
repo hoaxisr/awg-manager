@@ -6,7 +6,7 @@ import { m } from '$lib/i18n';
  * Стабильный код группы outbound'ов: по нему идёт вся логика (фильтры,
  * сопоставления). Подпись группы строится на показе — outboundGroupLabel(id).
  */
-export type OutboundGroupId = 'special' | 'awg' | 'system' | 'awg3' | 'singbox' | 'composite';
+export type OutboundGroupId = 'special' | 'awg' | 'system' | 'singbox' | 'composite';
 
 export interface OutboundGroup {
 	id: OutboundGroupId;
@@ -22,8 +22,6 @@ export function outboundGroupLabel(id: OutboundGroupId): string {
 			return m.routing_singbox_group_awg();
 		case 'system':
 			return m.routing_singbox_group_system();
-		case 'awg3':
-			return m.routing_singbox_group_awg3();
 		case 'singbox':
 			return m.routing_singbox_group_singbox();
 		case 'composite':
@@ -74,7 +72,6 @@ export function buildOutboundOptions(
 
 	const managed = tags.filter((t) => t.kind === 'managed');
 	const system = tags.filter((t) => t.kind === 'system');
-	const awg3 = tags.filter((t) => t.kind === 'awg3');
 
 	if (managed.length > 0) {
 		groups.push({
@@ -92,18 +89,6 @@ export function buildOutboundOptions(
 			items: system.map((t) => ({
 				value: t.tag,
 				label: `${t.label} (${t.iface})`,
-			})),
-		});
-	}
-
-	if (awg3.length > 0) {
-		groups.push({
-			id: 'awg3',
-			items: awg3.map((t) => ({
-				value: t.tag,
-				// AWG3-эндпоинты не имеют kernel-iface — скобки печатаются только
-				// когда iface непустой, иначе label остаётся без «(…)».
-				label: t.iface ? `${t.label} (${t.iface})` : t.label,
 			})),
 		});
 	}

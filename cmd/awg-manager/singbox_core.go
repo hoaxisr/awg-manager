@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hoaxisr/awg-manager/internal/awg3endpoint"
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fpclient"
@@ -32,7 +31,7 @@ type singboxCoreDeps struct {
 	appLog   *logging.Service       // AppLogger + логгер оркестратора
 	bus      *events.Bus
 	bootLog  *logging.ScopedLogger
-	dataDir  string // awg3.json
+	dataDir  string // awg3.json — только для миграции его удаления
 	// dir — каталог управляемого sing-box; пусто = singboxDataDir (applyDataDir), в проде — дефолт оператора
 	// (каталог рядом с бинарём).
 	dir string
@@ -43,15 +42,13 @@ type singboxCoreDeps struct {
 }
 
 type singboxCore struct {
-	op        *singbox.Operator
-	orch      *singboxorch.Orchestrator
-	awg3Store *awg3endpoint.Store
-	migrated  bool // миграции (ruleset-URL, address-or, device-proxy, порядок слотов) переписали файлы — runtime решает про reload
+	op       *singbox.Operator
+	orch     *singboxorch.Orchestrator
+	migrated bool // миграции (ruleset-URL, address-or, device-proxy, порядок слотов) переписали файлы — runtime решает про reload
 }
 
 // buildSingboxCore собирает общую для демона и cleanup часть sing-box-рантайма:
-// оператор, оркестратор config.d со всеми слотами и store импортированных
-// AWG3-endpoint'ов.
+// оператор и оркестратор config.d со всеми слотами.
 func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	// Sing-box integration
 	dir := d.dir
@@ -127,6 +124,12 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	if err != nil {
 		d.bootLog.Warn("group-members-migration", "", err.Error())
 	}
+	awg3Removed, err := migrateRemoveAWG3(d.dataDir, singboxConfigDir, func(msg string) {
+		d.bootLog.Info("awg3-removal", "", msg)
+	})
+	if err != nil {
+		d.bootLog.Warn("awg3-removal", "", err.Error())
+	}
 	orch := singboxorch.New(singboxConfigDir, op.OrchestratorProcess())
 	orch.SetLogger(func(level, msg string) {
 		switch level {
@@ -147,10 +150,6 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 		installed, _ := op.IsInstalled()
 		return installed && !op.IsAutoStartSuppressed()
 	})
-	// AWG3 imported endpoints — store owns awg3.json, service projects it into
-	// the 16-awg3.json slot. Constructed here so the SlotAwg3 HasContent closure
-	// (below) can read the store, mirroring SlotTunnels' HasUserTunnels gate.
-	awg3Store := awg3endpoint.NewStore(filepath.Join(d.dataDir, "awg3.json"))
 	for _, meta := range singboxorch.KnownSlots() {
 		// SlotTunnels is AlwaysOn but only counts as "active work" when
 		// the user has defined sing-box tunnels — wire HasContent so
@@ -158,13 +157,6 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 		if meta.Slot == singboxorch.SlotTunnels {
 			meta.HasContent = func() bool {
 				return op.HasUserTunnels()
-			}
-		}
-		// SlotAwg3 is AlwaysOn too — it only justifies keeping the daemon
-		// running once the user has imported at least one AWG3 endpoint.
-		if meta.Slot == singboxorch.SlotAwg3 {
-			meta.HasContent = func() bool {
-				return awg3Store.Len() > 0
 			}
 		}
 		if err := orch.Register(meta); err != nil {
@@ -185,15 +177,14 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	op.SetActiveWorkFn(orch.HasActiveWork)
 
 	return singboxCore{
-		op:        op,
-		orch:      orch,
-		awg3Store: awg3Store,
-		migrated:  ruleSetURLsMigrated || addressOrMigrated || deviceProxyMigrated || dnsMatchSourceMigrated || bindingSlotsMigrated || localDNSBindMigrated || groupMembersMigrated,
+		op:       op,
+		orch:     orch,
+		migrated: ruleSetURLsMigrated || addressOrMigrated || deviceProxyMigrated || dnsMatchSourceMigrated || bindingSlotsMigrated || localDNSBindMigrated || groupMembersMigrated || awg3Removed,
 	}
 }
 
 // setupSingboxRuntime собирает демонский sing-box-рантайм: ядро
-// (buildSingboxCore), AWG3-сервис, подписочный слой и managed-binary
+// (buildSingboxCore), подписочный слой и managed-binary
 // installer. Присваивает поля *app; периферия (handlers / фоновые
 // воркеры / updater) остаётся в setupSingbox.
 func (a *app) setupSingboxRuntime() {
@@ -222,25 +213,7 @@ func (a *app) setupSingboxRuntime() {
 			a.bootLog.Warn("fpclient-reconcile", "", err.Error())
 		}
 	})
-	a.awg3Store = core.awg3Store
 	singboxConfigDir := a.singboxOp.ConfigDir()
-	a.awg3Svc = awg3endpoint.NewService(a.awg3Store, a.sbOrch, a.loggingService)
-	// Project any imported AWG3 endpoints into 16-awg3.json on boot so a
-	// restart re-materializes the slot from awg3.json (the source of truth).
-	// Skip when there is neither a store record nor a 16-awg3.json file:
-	// Sync would only spawn a `sing-box check` subprocess (seconds on MIPS,
-	// warns without the binary) to produce an empty slot that is already empty.
-	// If the slot file exists while the store is empty, still Sync to clear it.
-	slotExists := func() bool {
-		_, _, ok := a.sbOrch.EffectiveStat(singboxorch.SlotAwg3)
-		return ok
-	}
-	// || is lazy: EffectiveStat (a stat syscall) runs only when the store is empty.
-	if a.awg3Store.Len() > 0 || slotExists() {
-		if err := a.awg3Svc.Sync(); err != nil {
-			a.bootLog.Warn("awg3-sync", "boot", err.Error())
-		}
-	}
 	// Миграция URL rule-set'ов переписала файлы мимо оркестратора: переживший
 	// рестарт awgm sing-box иначе держит старые (заблокированные) URL в памяти
 	// до случайного reload по другому поводу. Холодный старт (процесс не

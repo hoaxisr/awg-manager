@@ -28,9 +28,8 @@ func (l *operatorLifecycle) Start(ctx context.Context) error {
 // This lets DelayChecker probe subscription active members with the same
 // periodic clash latency test it runs for regular sing-box tunnels.
 type singboxAndSubLister struct {
-	op   *singbox.Operator
-	sub  *subscription.Service
-	awg3 awg3TagLister
+	op  *singbox.Operator
+	sub *subscription.Service
 }
 
 func (l *singboxAndSubLister) ListTunnels(ctx context.Context) ([]singbox.TunnelInfo, error) {
@@ -41,11 +40,6 @@ func (l *singboxAndSubLister) ListSubActiveTags() []string {
 	var out []string
 	if l.sub != nil {
 		out = l.sub.ListActiveMemberTags()
-	}
-	if l.awg3 != nil {
-		for _, t := range l.awg3.ListTags() {
-			out = append(out, t.Tag)
-		}
 	}
 	return out
 }

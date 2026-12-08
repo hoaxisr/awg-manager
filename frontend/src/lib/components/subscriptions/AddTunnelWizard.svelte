@@ -15,7 +15,7 @@
 		type SubscriptionMode,
 		type SubscriptionPreviewMember,
 	} from '$lib/types';
-	import { Check, LayoutGrid, Link, Globe, Waypoints, FileText } from 'lucide-svelte';
+	import { Check, LayoutGrid, Link, Globe, FileText } from 'lucide-svelte';
 	import HeadersTextarea from './HeadersTextarea.svelte';
 	import HappKeysModal from './HappKeysModal.svelte';
 	import ShareLinksTextarea from './ShareLinksTextarea.svelte';
@@ -42,11 +42,9 @@
 		 * can also pass a preselect to skip step 1. */
 		preselect?: WizardKind | 'choose';
 		onclose?: () => void;
-		/** Fourth choose-card: close wizard and open AWG3 import modal. */
-		onAwg3?: () => void;
 	}
 
-	let { open = $bindable(false), preselect = 'choose', onclose, onAwg3 }: Props = $props();
+	let { open = $bindable(false), preselect = 'choose', onclose }: Props = $props();
 
 	let kind = $state<WizardKind | 'choose'>('choose');
 	let submitting = $state(false);
@@ -239,13 +237,6 @@
 		open = false;
 		reset();
 		onclose?.();
-	}
-
-	function pickAwg3(): void {
-		if (submitting || !onAwg3) return;
-		open = false;
-		reset();
-		onAwg3();
 	}
 
 	function backToChoose(): void {
@@ -497,15 +488,6 @@
 					{m.subscriptions_wizard_file_desc()}
 				</div>
 			</button>
-			{#if onAwg3}
-				<button type="button" class="kind-card" onclick={pickAwg3}>
-					<Waypoints size={28} strokeWidth={1.6} style="color: var(--color-primary, #3b82f6)" aria-hidden="true" />
-					<div class="kind-title">AWG3 Endpoint</div>
-					<div class="kind-desc">
-						{m.subscriptions_wizard_awg3_desc()}
-					</div>
-				</button>
-			{/if}
 		</div>
 	{:else if kind === 'single'}
 		<form
@@ -876,10 +858,6 @@
 	}
 	@media (min-width: 820px) {
 		.kind-grid {
-			/* auto-fit, а не repeat(4): с AWG3 видов пять, и на жёстких четырёх
-			   колонках пятая карточка уходила на вторую строку одна. Пустые
-			   треки auto-fit схлопывает, поэтому без AWG3 остаётся ровно
-			   четыре колонки во всю ширину. */
 			grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
 		}
 	}

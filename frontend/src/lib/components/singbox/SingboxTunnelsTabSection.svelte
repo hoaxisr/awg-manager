@@ -12,7 +12,7 @@
 	import type { SingboxLayoutMode, TunnelRenderMode } from '$lib/constants/singboxLayout';
 	import type { SingboxTunnel } from '$lib/types';
 	import type { SubscriptionActiveCardVM, SingboxTunnelListStats } from '$lib/components/subscriptions/subscriptionVMs';
-	import { Globe, LayoutGrid, Link, Waypoints } from 'lucide-svelte';
+	import { Globe, LayoutGrid, Link } from 'lucide-svelte';
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
 	import RichText from '$lib/components/ui/RichText.svelte';
 	import { showSummary } from '$lib/stores/showSummary';
@@ -33,7 +33,6 @@
 		handleSingboxTunnelSortChange: (key: SingboxTunnelSortKey) => void;
 		openSingboxDetail: (tag: string) => void;
 		openWizard: (preselect: 'choose' | 'single' | 'inline' | 'url') => void;
-		openAwg3Import?: () => void;
 	}
 
 	let {
@@ -52,7 +51,6 @@
 		handleSingboxTunnelSortChange,
 		openSingboxDetail,
 		openWizard,
-		openAwg3Import,
 	}: Props = $props();
 
 </script>
@@ -118,15 +116,6 @@
 					{m.singbox_tabs_subscription_desc()}
 				</div>
 			</button>
-			{#if openAwg3Import}
-				<button type="button" class="empty-kind-card" onclick={openAwg3Import}>
-					<Waypoints class="empty-kind-icon" size={28} strokeWidth={1.6} aria-hidden="true" />
-					<div class="empty-kind-title">AWG3 Endpoint</div>
-					<div class="empty-kind-desc">
-						{m.singbox_tabs_awg3_desc()}
-					</div>
-				</button>
-			{/if}
 		</div>
 		<div class="info-card">
 			<h3 class="info-title">{m.singbox_tabs_about()}</h3>
