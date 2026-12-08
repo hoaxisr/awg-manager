@@ -39,7 +39,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox"
 	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/external"
-	"github.com/hoaxisr/awg-manager/internal/zapret"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/managed"
@@ -109,7 +108,6 @@ type Server struct {
 	clientRouteService         clientroute.Service
 	catalog                    routing.Catalog
 	geoData                    *geodata.GeoDataStore
-	zapretService              *zapret.Service
 	autolistService            *autolistdetect.Service
 	autolistLogHandler         *api.AutolistHandler
 	autolistRemovedBackupProbe func(ctx context.Context) (bool, time.Time, error)
@@ -226,7 +224,6 @@ type Deps struct {
 	Orch                *orchestrator.Orchestrator
 	Bus                 *events.Bus
 	GeoData             *geodata.GeoDataStore
-	ZapretService       *zapret.Service
 	AutolistService     *autolistdetect.Service
 	// AutolistRemovedBackupProbe — «у панели есть снимок объектов Autolist,
 	// удалённых кнопкой сноса» (routerSvc.AutolistBackupInfo в
@@ -318,7 +315,6 @@ func New(cfg Config, deps Deps) *Server {
 		clientRouteService:         deps.ClientRouteSvc,
 		catalog:                    deps.Catalog,
 		geoData:                    deps.GeoData,
-		zapretService:              deps.ZapretService,
 		autolistService:            deps.AutolistService,
 		autolistRemovedBackupProbe: deps.AutolistRemovedBackupProbe,
 		orch:                       deps.Orch,

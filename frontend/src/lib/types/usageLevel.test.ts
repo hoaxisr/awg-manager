@@ -15,12 +15,6 @@ describe('isRoutingSubTabVisible', () => {
 		expect(isRoutingSubTabVisible('basic', 'accessPolicies')).toBe(true);
 	});
 
-	it('shows Zapret only on the expert level', () => {
-		expect(isRoutingSubTabVisible('basic', 'zapret')).toBe(false);
-		expect(isRoutingSubTabVisible('advanced', 'zapret')).toBe(false);
-		expect(isRoutingSubTabVisible('expert', 'zapret')).toBe(true);
-	});
-
 	it('shows Autolist only on the expert level', () => {
 		expect(isRoutingSubTabVisible('basic', 'autolist')).toBe(false);
 		expect(isRoutingSubTabVisible('advanced', 'autolist')).toBe(false);

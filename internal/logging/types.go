@@ -56,7 +56,6 @@ const (
 	SubSubscription   = "subscription"
 	SubDeviceProxy    = "deviceproxy"
 	SubGeoData        = "geodata"
-	SubZapret         = "zapret"
 	SubRoutingCatalog = "catalog"
 	SubAWGOutbounds   = "awg-outbounds"
 	SubManaged        = "managed"
@@ -126,7 +125,7 @@ var KnownSubgroups = map[string][]string{
 	},
 	GroupRouting: {
 		SubDnsRoute, SubStaticRoute, SubAccessPolicy, SubClientRoute,
-		SubSingboxRouter, SubAutolist, SubBypassSet, SubSubscription, SubDeviceProxy, SubGeoData, SubZapret, SubRoutingCatalog,
+		SubSingboxRouter, SubAutolist, SubBypassSet, SubSubscription, SubDeviceProxy, SubGeoData, SubRoutingCatalog,
 		SubAWGOutbounds, SubProxy,
 	},
 	GroupServer: {

@@ -36,7 +36,6 @@ export type RoutingSubTab =
 	| 'clientRoutes'
 	| 'dnsRoutes'
 	| 'ipRoutes'
-	| 'zapret'
 	| 'geoData'
 	| 'autolist'
 	| 'singboxRouter';
@@ -59,11 +58,9 @@ const ROUTING_SUBTAB_MIN_LEVEL: Record<RoutingSubTab, UsageLevel> = {
 	clientRoutes: 'basic',
 	dnsRoutes: 'basic',
 	ipRoutes: 'advanced',
-	// Zapret — правка параметров чужого демона и его списков.
-	zapret: 'expert',
 	geoData: 'expert',
 	// Autolist — сателлит, чей auto-режим добавляет правила в маршрутизацию
-	// без ручного подтверждения каждого: уровень доверия Zapret.
+	// без ручного подтверждения каждого.
 	autolist: 'expert',
 	singboxRouter: 'expert',
 };

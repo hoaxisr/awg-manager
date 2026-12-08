@@ -60,7 +60,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wg"
 	"github.com/hoaxisr/awg-manager/internal/updater"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
-	"github.com/hoaxisr/awg-manager/internal/zapret"
 )
 
 // app is the composition root of the daemon: every subsystem constructed by
@@ -146,7 +145,6 @@ type app struct {
 	orch     *orchestrator.Orchestrator
 
 	// routing / aux services
-	zapretService       *zapret.Service
 	autolistService     *autolistdetect.Service
 	geoDataStore        *geodata.GeoDataStore
 	geoRefreshScheduler *geodata.GeoRefreshScheduler

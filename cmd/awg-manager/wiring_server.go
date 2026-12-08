@@ -198,7 +198,6 @@ func (a *app) setupServer() {
 			Orch:                a.orch,
 			Bus:                 a.eventBus,
 			GeoData:             a.geoDataStore,
-			ZapretService:       a.zapretService,
 			AutolistService:     a.autolistService,
 			// Снимок удалённых объектов Autolist знает router-сервис (его файл
 			// данных); a.routerSvc заводит setupRouter — позже setupServer, но

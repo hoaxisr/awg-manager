@@ -25,7 +25,6 @@ import (
 	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/presets"
 	"github.com/hoaxisr/awg-manager/internal/storage"
-	"github.com/hoaxisr/awg-manager/internal/zapret"
 )
 
 // routeReg — одна регистрация маршрута в server_routes.go: путь-литерал и
@@ -156,16 +155,12 @@ var expertPrefixes = []string{
 	"/api/system/proc/", "/api/system/services/",
 }
 
-// expertRoutes — ручки вне «Системы», закрытые expert: управление Zapret
-// и запись его конфигов и списков.
+// expertRoutes — ручки вне «Системы», закрытые expert.
 var expertRoutes = map[string]bool{
-	"/api/zapret/control":            true,
-	"/api/zapret/strategies/reorder": true,
-	"/api/zapret/hostlist/save":      true,
-	"/api/autolist/control":          true,
-	"/api/autolist/install":          true,
-	"/api/autolist/dismiss":          true,
-	"/api/autolist/proxy":            true,
+	"/api/autolist/control": true,
+	"/api/autolist/install": true,
+	"/api/autolist/dismiss": true,
+	"/api/autolist/proxy":   true,
 }
 
 func isExpertPath(p string) bool {
@@ -268,7 +263,6 @@ func newGuardServer(t *testing.T) (*Server, *auth.SessionStore) {
 		// маршрутов. Без них пути не регистрируются вовсе, и гард на них
 		// проверить нечем.
 		geoData:            &geodata.GeoDataStore{},
-		zapretService:      &zapret.Service{},
 		autolistService:    &autolistdetect.Service{},
 		dnsCheckService:    &dnscheck.Service{},
 		managedServiceImpl: &managed.Service{},

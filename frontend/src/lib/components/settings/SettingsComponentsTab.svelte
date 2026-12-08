@@ -10,7 +10,6 @@
 	import ObfuscatorBinariesSection from './ObfuscatorBinariesSection.svelte';
 	import ObfuscatorRelayRow from './ObfuscatorRelayRow.svelte';
 	import SingboxSection from './SingboxSection.svelte';
-	import ZapretCard from './ZapretCard.svelte';
 	import { backendErrorOr, type SettingsEditor } from './settingsEditor.svelte';
 
 	interface Props {
@@ -45,7 +44,6 @@
 				{/if}
 			</SingboxSection>
 		{/if}
-		<ZapretCard />
 		{#if !singboxTall}
 			<FircIntegrationSection />
 		{/if}
