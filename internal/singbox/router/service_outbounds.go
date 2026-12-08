@@ -157,6 +157,9 @@ func (s *ServiceImpl) ListCompositeOutbounds(ctx context.Context) ([]CompositeOu
 }
 
 func (s *ServiceImpl) AddCompositeOutbound(ctx context.Context, o Outbound) error {
+	if err := s.awgBindErr(ctx, o); err != nil {
+		return err
+	}
 	if strings.EqualFold(o.Type, "direct") {
 		if err := s.validateBindInterface(ctx, o.BindInterface); err != nil {
 			return err
@@ -174,6 +177,10 @@ func (s *ServiceImpl) AddCompositeOutbound(ctx context.Context, o Outbound) erro
 }
 
 func (s *ServiceImpl) UpdateCompositeOutbound(ctx context.Context, tag string, o Outbound) error {
+	// Без исключения keepsBind: прежняя привязка к туннелю тоже не правится.
+	if err := s.awgBindErr(ctx, o); err != nil {
+		return err
+	}
 	bindErr := s.directBindErr(ctx, o)
 	if err := s.withConfig(ctx, "outbounds", func(c *RouterConfig) error {
 		if bindErr != nil && !keepsBind(c, tag, o) {
@@ -237,6 +244,39 @@ func (s *ServiceImpl) directBindErr(ctx context.Context, o Outbound) error {
 		return nil
 	}
 	return s.validateBindInterface(ctx, o.BindInterface)
+}
+
+// awgBindErr отклоняет direct на интерфейс AWG-туннеля (D1): признак —
+// членство в каталоге awgoutbounds, выход через туннель живёт только в
+// 15-awg.json. Каталог не ответил — отказ лишь по прежним префиксам имён
+// туннелей (кроме отмеченных сторонних): WAN сохраняется как обычно.
+func (s *ServiceImpl) awgBindErr(ctx context.Context, o Outbound) error {
+	if !strings.EqualFold(o.Type, "direct") || o.BindInterface == "" || s.deps.AWGInterfaces == nil {
+		return nil
+	}
+	names, err := s.deps.AWGInterfaces(ctx)
+	if err == nil {
+		if slices.Contains(names, o.BindInterface) {
+			return fmt.Errorf("%w: %q", ErrBindAWGIface, o.BindInterface)
+		}
+		return nil
+	}
+	if IsTunnelIfaceName(o.BindInterface) && !slices.Contains(s.foreignIfaces(), o.BindInterface) {
+		return fmt.Errorf("%w: %q (каталог AWG недоступен: %v)", ErrBindAWGIface, o.BindInterface, err)
+	}
+	return nil
+}
+
+// IsTunnelIfaceName — прежние префиксы имён AWG/WireGuard-туннелей; нужен
+// только как запасной признак, когда каталог awgoutbounds не ответил.
+func IsTunnelIfaceName(name string) bool {
+	n := strings.ToLower(name)
+	for _, p := range []string{"opkgtun", "awgm", "awg", "wg", "wireguard", "nwg"} {
+		if strings.HasPrefix(n, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // keepsBind — запись tag в c уже direct с тем же bind_interface. Однажды

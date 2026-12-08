@@ -134,6 +134,11 @@ var (
 	// (500) (F429).
 	ErrBindNotSelectable = errors.New("bind_interface is not a selectable interface")
 
+	// ErrBindAWGIface — bind_interface direct-выхода указывает на интерфейс
+	// AWG-туннеля: такой выход создаётся в «Выходах через AWG» (D1). Ошибка
+	// ввода (400).
+	ErrBindAWGIface = errors.New("интерфейс AWG-туннеля: создайте такой выход в «Выходах через AWG»")
+
 	// ErrDNSBindAddress — адрес отправителя DNS-сервера неприменим: не IPv4,
 	// не назначен роутеру или задан там, где sing-box его не использует.
 	// Ошибка ввода (400); сбой чтения адресов роутера идёт мимо него (500).

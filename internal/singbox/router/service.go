@@ -396,6 +396,10 @@ type Deps struct {
 	// outbound to. Optional — when nil, ListBindableInterfaces returns an
 	// empty slice and bind_interface existence is not enforced.
 	BindableInterfaces BindableInterfaceLister
+	// AWGInterfaces — имена ядра каталога awgoutbounds: direct на такой
+	// интерфейс создаётся только в «Выходах через AWG» (15-awg.json), в
+	// 20/21 он отклоняется (ErrBindAWGIface). Optional — nil: без проверки.
+	AWGInterfaces func(ctx context.Context) ([]string, error)
 	// IngressResolver резолвит managed:-ref'ы ingress-интерфейсов в
 	// kernel-имена на сборке спека. Optional — nil → managed:-ref'ы
 	// пропускаются (iface:-ref'ы резолвятся без него).

@@ -234,6 +234,9 @@ func (s *ServiceImpl) FakeIPListCompositeOutbounds(ctx context.Context) ([]Compo
 }
 
 func (s *ServiceImpl) FakeIPAddCompositeOutbound(ctx context.Context, o Outbound) error {
+	if err := s.awgBindErr(ctx, o); err != nil {
+		return err
+	}
 	if strings.EqualFold(o.Type, "direct") {
 		if err := s.validateBindInterface(ctx, o.BindInterface); err != nil {
 			return err
@@ -251,6 +254,9 @@ func (s *ServiceImpl) FakeIPAddCompositeOutbound(ctx context.Context, o Outbound
 }
 
 func (s *ServiceImpl) FakeIPUpdateCompositeOutbound(ctx context.Context, tag string, o Outbound) error {
+	if err := s.awgBindErr(ctx, o); err != nil {
+		return err
+	}
 	bindErr := s.directBindErr(ctx, o)
 	return s.fakeipWithConfig(ctx, "outbounds", func(c *RouterConfig) error {
 		if bindErr != nil && !keepsBind(c, tag, o) {

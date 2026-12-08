@@ -499,14 +499,22 @@ func (a *app) setupRouter() {
 		Orch:                   a.sbOrch,
 		WANInterfaces:          &routerWANInterfaceAdapter{store: a.ndmsQueries.Interfaces},
 		BindableInterfaces:     bindableAdapter,
-		IngressResolver:        &routerIngressResolverAdapter{store: a.ndmsQueries.Interfaces},
-		PresetCatalog:          a.presetCatalog,
-		GeoData:                a.geoDataStore,
-		GeoTagCounts:           a.geoDataStore,
-		OpkgTun:                confirmingOpkgTun{a.ndmsCommands.Interfaces, a.ndmsQueries.Interfaces},
-		StaticRoutes:           &routerStaticRouteAdapter{routes: a.ndmsCommands.Routes, ifaces: a.ndmsQueries.Interfaces},
-		OpkgTunIndices:         &routerOpkgTunIndexAdapter{store: a.ndmsQueries.Interfaces},
-		SwapGate:               a.swapGate,
+		AWGInterfaces: func(ctx context.Context) ([]string, error) {
+			list, err := a.awgoutboundsSvc.Interfaces(ctx)
+			names := make([]string, 0, len(list))
+			for _, i := range list {
+				names = append(names, i.Name)
+			}
+			return names, err
+		},
+		IngressResolver: &routerIngressResolverAdapter{store: a.ndmsQueries.Interfaces},
+		PresetCatalog:   a.presetCatalog,
+		GeoData:         a.geoDataStore,
+		GeoTagCounts:    a.geoDataStore,
+		OpkgTun:         confirmingOpkgTun{a.ndmsCommands.Interfaces, a.ndmsQueries.Interfaces},
+		StaticRoutes:    &routerStaticRouteAdapter{routes: a.ndmsCommands.Routes, ifaces: a.ndmsQueries.Interfaces},
+		OpkgTunIndices:  &routerOpkgTunIndexAdapter{store: a.ndmsQueries.Interfaces},
+		SwapGate:        a.swapGate,
 		// ОБЩИЙ пул, один на процесс и на все четыре подсистемы. Своя
 		// удерживающая запись из состава НЕ вычитается: режим узнаёт свой
 		// номер по ключу держателя, и пул отдаёт его пину по совпадению
@@ -563,7 +571,7 @@ func (a *app) setupRouter() {
 	a.tunnelService.SetBoundOutboundChecker(boundOutbounds{awg: a.awgoutboundsSvc, router: routerSvc})
 	a.singboxHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc)
 	a.singboxHandler.SetBindValidator(subscriptionBindValidator{adapter: bindableAdapter}.ValidateBindInterface)
-	a.deviceProxySvc.SetRouterOutbounds(&deviceproxyRouterOutboundsAdapter{src: routerSvc, foreign: a.settingsStore.GetForeignInterfaces})
+	a.deviceProxySvc.SetRouterOutbounds(&deviceproxyRouterOutboundsAdapter{src: routerSvc})
 	// Initial reconcile on boot — idempotent, brings config.json in sync
 	// with storage + current tunnel set. Runs strictly AFTER
 	// SetRouterOutbounds (см. комментарий у SubscribeBus выше): каталог

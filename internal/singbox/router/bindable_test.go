@@ -115,3 +115,53 @@ func TestFakeIPUpdateDirect_KeepsAcceptedBind(t *testing.T) {
 		return svc.FakeIPUpdateCompositeOutbound(ctx, tag, o)
 	})
 }
+
+// D1: direct на интерфейс AWG-туннеля (член каталога awgoutbounds) живёт
+// только в 15-awg.json — в 20/21 отказ и на добавлении, и на правке, даже при
+// прежней привязке. Имя роли не играет: wg0 вне каталога — обычный интерфейс.
+func TestDirectBind_AWGCatalogMemberRejected(t *testing.T) {
+	svc, dir := newOrchedTestService(t)
+	ctx := context.Background()
+	svc.deps.BindableInterfaces = fakeBindable{list: []WANInterfaceInfo{{Name: "ppp9"}, {Name: "wg0"}}}
+	svc.deps.AWGInterfaces = func(context.Context) ([]string, error) { return []string{"tun7"}, nil }
+	cfg := `{"outbounds":[{"tag":"legacy","type":"direct","bind_interface":"tun7"},{"tag":"direct","type":"direct"}],"route":{"final":"direct","rules":[]}}`
+	if err := os.WriteFile(filepath.Join(dir, "20-router.json"), []byte(cfg), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AddCompositeOutbound(ctx, Outbound{Type: "direct", Tag: "a", BindInterface: "tun7"}); !errors.Is(err, ErrBindAWGIface) {
+		t.Fatalf("add на член каталога: %v, ждали ErrBindAWGIface", err)
+	}
+	if err := svc.UpdateCompositeOutbound(ctx, "legacy", Outbound{Type: "direct", Tag: "legacy2", BindInterface: "tun7"}); !errors.Is(err, ErrBindAWGIface) {
+		t.Fatalf("правка с прежней привязкой на член каталога: %v, ждали ErrBindAWGIface", err)
+	}
+	if err := svc.FakeIPAddCompositeOutbound(ctx, Outbound{Type: "direct", Tag: "f", BindInterface: "tun7"}); !errors.Is(err, ErrBindAWGIface) {
+		t.Fatalf("fakeip add на член каталога: %v", err)
+	}
+	if err := svc.FakeIPUpdateCompositeOutbound(ctx, "nope", Outbound{Type: "direct", Tag: "f", BindInterface: "tun7"}); !errors.Is(err, ErrBindAWGIface) {
+		t.Fatalf("fakeip update на член каталога: %v", err)
+	}
+	if err := svc.AddCompositeOutbound(ctx, Outbound{Type: "direct", Tag: "w", BindInterface: "wg0"}); err != nil {
+		t.Fatalf("wg0 вне каталога отвергнут: %v", err)
+	}
+}
+
+// Каталог не ответил: отказ только по прежним префиксам туннелей; WAN, прокси
+// и отмеченный сторонний проходят как обычно.
+func TestDirectBind_AWGCatalogDownFallsBackToPrefixes(t *testing.T) {
+	svc := newSettingsBackedService(t, nil)
+	svc.deps.AWGInterfaces = func(context.Context) ([]string, error) { return nil, errors.New("ndms down") }
+	if err := svc.deps.Settings.MarkForeignInterface("wg7"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, name := range []string{"wg5", "opkgtun3", "nwg1", "awg0", "awgm2", "wireguard1"} {
+		if err := svc.awgBindErr(ctx, Outbound{Type: "direct", BindInterface: name}); !errors.Is(err, ErrBindAWGIface) {
+			t.Errorf("%s при недоступном каталоге: %v, ждали ErrBindAWGIface", name, err)
+		}
+	}
+	for _, name := range []string{"ppp9", "t2s0", "proxy1", "wg7"} {
+		if err := svc.awgBindErr(ctx, Outbound{Type: "direct", BindInterface: name}); err != nil {
+			t.Errorf("%s при недоступном каталоге отвергнут: %v", name, err)
+		}
+	}
+}
