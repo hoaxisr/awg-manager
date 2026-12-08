@@ -70,6 +70,7 @@ type Service struct {
 	dns            DnsRouteProvider
 	tunnels        TunnelStateProvider
 	appLog         *logging.ScopedLogger
+	save           interface{ Request() } // очередь сохранения NDMS; nil — не заказывать
 
 	teardownMu    sync.Mutex
 	teardownTimer *time.Timer
@@ -231,8 +232,16 @@ func (s *Service) RemoveProbeHost(ctx context.Context) error {
 		return err
 	}
 	s.appLog.Info("remove-ip-host", probeDomain, fmt.Sprintf("removed %s", probeDomain))
+	// Запись могло унести в startup-config чужое сохранение; снятие идёт мимо
+	// очереди, поэтому заказываем сохранение сами (F982).
+	if s.save != nil {
+		s.save.Request()
+	}
 	return nil
 }
+
+// SetSaveRequester подключает очередь сохранения конфигурации NDMS.
+func (s *Service) SetSaveRequester(save interface{ Request() }) { s.save = save }
 
 // Start runs server-side checks (tunnel, routes, policy, encryption) and returns
 // the results along with client info. Check 3 (DNS probe) is left pending —

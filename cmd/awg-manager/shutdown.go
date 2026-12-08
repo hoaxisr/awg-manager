@@ -35,10 +35,12 @@ const (
 // Остаток: SIGKILL, паника, OOM — отложенное сохранение (debounce 3 с +
 // пауза 5 с после сноса) теряется; снятые записи — сироты после ребута
 // роутера до следующего любого сохранения.
+// Без заказанных правок не сохраняет (FlushPending, F982): иначе каждая
+// остановка переписывала startup-config и ждала запись 4–10 с.
 func (a *app) flushSaveOnShutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownFlushTimeout)
 	defer cancel()
-	if err := a.ndmsSaveCoord.Flush(ctx); err != nil {
+	if err := a.ndmsSaveCoord.FlushPending(ctx); err != nil {
 		a.bootLog.Warn("ndms-savecoord-flush", "shutdown", err.Error())
 	}
 }

@@ -172,6 +172,10 @@ func TestTrafficIfaces_MatchesRunningTunnelsWithoutState(t *testing.T) {
 	got := map[string]string{}
 	for _, rt := range s.TrafficIfaces() {
 		got[rt.ID] = rt.IfaceName
+		// Поллер выбирает по бэкенду инструмент чтения рукопожатия (awg/wg).
+		if rt.ID == "nwg-a" && rt.BackendType != "nativewg" {
+			t.Fatalf("BackendType nwg-a = %q, want nativewg", rt.BackendType)
+		}
 	}
 	if n := mgr.calls.Load(); n != 0 {
 		t.Fatalf("TrafficIfaces резолвил состояние %d раз, want 0", n)

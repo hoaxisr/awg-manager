@@ -127,6 +127,13 @@
 				<option value="finiteproto">finiteproto (FiniteProto v2)</option>
 			</select>
 		</div>
+		<span class="field-hint">{m.servers_xray_tr_mode_hint()}</span>
+		{#if endpoint.connection_way === 'direct' && (endpoint.mode === 'stream-one' || endpoint.mode === 'stream-up')}
+			<span class="field-hint">{m.servers_xray_tr_mode_hint_nginx()}</span>
+		{/if}
+		{#if endpoint.mode === 'stream-up'}
+			<span class="field-hint">{m.servers_xray_tr_mode_hint_stream_up()}</span>
+		{/if}
 	</label>
 </div>
 

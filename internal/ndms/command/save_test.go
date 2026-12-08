@@ -793,3 +793,25 @@ func payloadMentionsIPv6(payload any) bool {
 	_, v6 := m["ipv6"]
 	return v6
 }
+
+// F982: остановка демона без несохранённых правок не должна писать флеш
+// роутера; с правкой — сохраняет, как Flush.
+func TestSaveCoordinator_FlushPendingSkipsWhenNothingPending(t *testing.T) {
+	poster := &fakePoster{}
+	sc := NewSaveCoordinator(poster, &fakePublisher{}, 500*time.Millisecond, 1*time.Second, 0, nil)
+	sc.SetSaveTimings(SaveEventCap, 0, SaveAfterRemoval)
+
+	if err := sc.FlushPending(context.Background()); err != nil {
+		t.Fatalf("FlushPending: %v", err)
+	}
+	if got := poster.Calls(); got != 0 {
+		t.Fatalf("Post calls with empty queue: want 0, got %d", got)
+	}
+	sc.Request()
+	if err := sc.FlushPending(context.Background()); err != nil {
+		t.Fatalf("FlushPending: %v", err)
+	}
+	if got := poster.Calls(); got != 1 {
+		t.Fatalf("Post calls with pending change: want 1, got %d", got)
+	}
+}

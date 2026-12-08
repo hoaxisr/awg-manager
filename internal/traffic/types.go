@@ -34,7 +34,8 @@ type TunnelLister interface {
 }
 
 // IfaceLister — источник SysfsPoller: ID и kernel-имя (IfaceName) каждого
-// туннеля, чьи счётчики стоит читать; остальные поля RunningTunnel пусты.
+// туннеля, чьи счётчики стоит читать, и BackendType (выбор awg/wg для штампа
+// рукопожатия); остальные поля RunningTunnel пусты.
 // Не TunnelLister: тот резолвит полное состояние туннеля (NDMS, awg show) —
 // поллеру из него нужен только факт «работает», а его он читает сам, флагом
 // UP в sysfs рядом со счётчиками.

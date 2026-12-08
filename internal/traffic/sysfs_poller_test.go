@@ -281,3 +281,58 @@ func TestSysfsPoller_ClientRestoresRate(t *testing.T) {
 		}
 	})
 }
+
+// F983: штамп рукопожатия едет в tunnel:traffic, чтобы фронт не опрашивал
+// /api/tunnels/all. Чтение — exec awg/wg на туннель, поэтому не чаще раза в
+// shakeEvery и только при открытой панели.
+func TestSysfsPoller_PublishesHandshakeThrottled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		writeSysfsIface(t, root, "opkgtun0", "1000", "100")
+
+		lister := &fakeTunnelLister{}
+		lister.set(RunningTunnel{ID: "awg0", BackendType: "kernel", IfaceName: "opkgtun0"})
+		hist := New()
+		t.Cleanup(hist.Stop)
+		pub := &spyPublisher{}
+		clients := &fakeClients{}
+		clients.n.Store(1)
+
+		shake := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+		var reads atomic.Int32
+		p := newSysfsPoller(lister, hist, pub, &fakeLog{}, nil, root, 10*time.Second)
+		p.SetClientCounter(clients)
+		p.handshake = func(backend, iface string) time.Time {
+			if backend != "kernel" || iface != "opkgtun0" {
+				t.Errorf("handshake(%q, %q)", backend, iface)
+			}
+			reads.Add(1)
+			return shake
+		}
+		p.Start()
+		defer p.Stop()
+
+		time.Sleep(65 * time.Second) // тики 0,10..60 → чтения на 0,30,60
+
+		if got := reads.Load(); got != 3 {
+			t.Errorf("handshake reads: want 3, got %d", got)
+		}
+		pub.mu.Lock()
+		first := pub.events[0]
+		second := pub.events[1]
+		pub.mu.Unlock()
+		if first["lastHandshake"] != shake.Format(time.RFC3339) {
+			t.Errorf("first event lastHandshake = %v, want %s", first["lastHandshake"], shake.Format(time.RFC3339))
+		}
+		if _, ok := second["lastHandshake"]; ok {
+			t.Errorf("handshake published on a non-read tick: %v", second)
+		}
+
+		clients.n.Store(0)
+		before := reads.Load()
+		time.Sleep(10 * time.Minute)
+		if got := reads.Load(); got != before {
+			t.Errorf("handshake read with nobody watching: %d → %d", before, got)
+		}
+	})
+}

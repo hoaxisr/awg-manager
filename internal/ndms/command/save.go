@@ -601,6 +601,18 @@ func (s *SaveCoordinator) fire() {
 // и паузы после сноса (В5); затем POST и его событие. Событие ждётся без
 // ctx: снять удержания до конца записи — открыть D-N3; ожидание ограничено
 // потолком полёта.
+// FlushPending — Flush для остановки демона и уборки (F982): без заказанных
+// правок (очередь пуста, удержаний нет) флеш роутера не трогает.
+func (s *SaveCoordinator) FlushPending(ctx context.Context) error {
+	s.mu.Lock()
+	idle := s.pendingCount == 0 && s.holds == 0 && !s.deferred
+	s.mu.Unlock()
+	if idle {
+		return nil
+	}
+	return s.Flush(ctx)
+}
+
 func (s *SaveCoordinator) Flush(ctx context.Context) error {
 	select {
 	case s.saveSem <- struct{}{}:

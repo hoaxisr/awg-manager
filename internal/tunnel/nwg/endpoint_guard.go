@@ -334,6 +334,8 @@ func (o *OperatorNativeWG) guardSweep(ctx context.Context) {
 				o.appLog.Warn("endpoint-guard", e.name, "обновление endpoint в NDMS не удалось: "+err.Error())
 				continue
 			}
+			// Команда мимо координатора: сохранение заказываем сами (F982).
+			o.commands.Save.Request()
 			// Реестр двигаем только после успеха: иначе неудачный Post
 			// потерял бы смену адреса до перезапуска демона.
 			o.guardUpdateEndpoint(id, e.spec, expected, false)

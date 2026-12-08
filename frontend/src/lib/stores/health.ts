@@ -10,9 +10,14 @@ export type HealthState = {
 export interface HealthMonitor extends Readable<HealthState> {
 	start: () => void;
 	stop: () => void;
+	/** Внеочередная проверка (обрыв потока событий): не ждать 30 с. */
+	check: () => void;
 }
 
-const POLL_INTERVAL_MS = 5_000;
+// F983: в норме раз в 30 с (бюджет вкладки — ≤ 6 запросов/мин); после отказа
+// чаще, чтобы оверлей «сервер недоступен» снимался быстро.
+const POLL_INTERVAL_MS = 30_000;
+const RETRY_INTERVAL_MS = 5_000;
 const OFFLINE_THRESHOLD = 2; // consecutive failures before flipping online=false
 
 export function shouldReloadForInstanceSwitch(previous?: string, next?: string): boolean {
@@ -27,7 +32,8 @@ function createHealthMonitor(): HealthMonitor {
 		instanceId: undefined,
 	});
 
-	let timer: ReturnType<typeof setInterval> | null = null;
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	let failures = 0;
 	let running = false;
 	let visibilityHandler: (() => void) | null = null;
 
@@ -42,6 +48,7 @@ function createHealthMonitor(): HealthMonitor {
 				if (shouldReloadForInstanceSwitch(s.instanceId, nextInstanceId)) {
 					shouldReload = true;
 				}
+				failures = 0;
 				return {
 					online: true,
 					lastCheckAt: Date.now(),
@@ -55,21 +62,35 @@ function createHealthMonitor(): HealthMonitor {
 		} catch {
 			state.update(s => {
 				const fails = s.consecutiveFailures + 1;
+				failures = fails;
 				return { ...s, lastCheckAt: Date.now(), consecutiveFailures: fails, online: fails < OFFLINE_THRESHOLD };
 			});
 		}
 	}
 
-	function startTimer() {
-		if (timer !== null) return;
-		timer = setInterval(tick, POLL_INTERVAL_MS);
+	// Цепочка setTimeout: следующий интервал зависит от исхода проверки.
+	async function run() {
+		timer = null;
+		await tick();
+		if (running && timer === null && !hidden()) {
+			timer = setTimeout(run, failures > 0 ? RETRY_INTERVAL_MS : POLL_INTERVAL_MS);
+		}
+	}
+
+	function hidden() {
+		return typeof document !== 'undefined' && document.visibilityState === 'hidden';
 	}
 
 	function stopTimer() {
 		if (timer !== null) {
-			clearInterval(timer);
+			clearTimeout(timer);
 			timer = null;
 		}
+	}
+
+	function checkNow() {
+		stopTimer();
+		void run();
 	}
 
 	return {
@@ -77,19 +98,20 @@ function createHealthMonitor(): HealthMonitor {
 		start() {
 			if (running) return;
 			running = true;
-			void tick();
-			startTimer();
+			checkNow();
 			if (typeof document !== 'undefined' && visibilityHandler === null) {
 				visibilityHandler = () => {
 					if (document.visibilityState === 'hidden') {
 						stopTimer();
 					} else {
-						void tick();
-						startTimer();
+						checkNow();
 					}
 				};
 				document.addEventListener('visibilitychange', visibilityHandler);
 			}
+		},
+		check() {
+			if (running) checkNow();
 		},
 		stop() {
 			running = false;

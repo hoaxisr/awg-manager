@@ -4416,7 +4416,7 @@ static void *suite_watchdog_thread(void *arg) {
 /* Длинная строка запроса (XHTTP с большим query): до 4 КБ принимается, длиннее — -414. */
 static void test_http_long_uri(void) {
     static char raw[16384];
-    static char q[8192];
+    static char q[10000];
     http_req_t req;
 
     memset(q, 'a', 3000); q[3000] = '\0';
@@ -4435,6 +4435,15 @@ static void test_http_long_uri(void) {
 
     const char *extra = "GET / HTTP/1.1 junk\r\nHost: x\r\n\r\n";
     check("URI: fourth token in request line rejected", feed_http_req(extra, strlen(extra), &req, NULL) == -1);
+
+    memset(q, 'c', 9000); q[9000] = '\0';
+    snprintf(raw, sizeof(raw), "GET /p?%s HTTP/1.1\r\nHost: x\r\n\r\n", q);
+    check("URI: request line over 8 KB -> -414", feed_http_req(raw, strlen(raw), &req, NULL) == -414);
+
+    const char *bare_cr = "GET /a\rb HTTP/1.1\r\nHost: x\r\n\r\n";
+    check("URI: bare CR inside request line rejected", feed_http_req(bare_cr, strlen(bare_cr), &req, NULL) == -1);
+    const char *vt = "GET /a\vb HTTP/1.1\r\nHost: x\r\n\r\n";
+    check("URI: VT inside request line rejected", feed_http_req(vt, strlen(vt), &req, NULL) == -1);
 
     const char *h10 = "GET /a?b=1 HTTP/1.0\r\nHost: x\r\n\r\n";
     memset(&req, 0, sizeof(req));
