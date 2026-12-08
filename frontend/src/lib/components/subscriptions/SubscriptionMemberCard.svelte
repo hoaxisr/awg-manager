@@ -15,7 +15,8 @@
 		switching: boolean;
 		disabled: boolean;
 		selectMode?: boolean;
-		onpick: (tag: string) => void;
+		historyOverride?: number[];
+		onpick?: (tag: string) => void;
 		layout?: SingboxLayoutMode;
 	}
 	let {
@@ -25,10 +26,11 @@
 		disabled,
 		selectMode = false,
 		onpick,
+		historyOverride,
 		layout = 'compact',
 	}: Props = $props();
 
-	const history = $derived($singboxDelayHistory.get(member.tag) ?? []);
+	const history = $derived(historyOverride ?? $singboxDelayHistory.get(member.tag) ?? []);
 	const delayPresentation = $derived(singboxDelayFromHistory(history));
 
 	let testing = $state(false);
@@ -111,7 +113,7 @@
 				<span class="state-badge active-badge">{m.subscriptions_member_active()}</span>
 			{:else if switching}
 				<span class="state-badge switching-badge">{m.subscriptions_member_switching()}</span>
-			{:else if !selectMode}
+			{:else if !selectMode && onpick}
 				<Button
 					variant="secondary"
 					size="sm"
@@ -119,7 +121,7 @@
 					ariaLabel={m.subscriptions_list_activate_aria({ name: heading })}
 					onclick={(e) => {
 						e.stopPropagation();
-						onpick(member.tag);
+						onpick?.(member.tag);
 					}}
 				>
 					{m.subscriptions_list_activate_btn()}

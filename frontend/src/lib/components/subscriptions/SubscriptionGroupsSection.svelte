@@ -108,7 +108,7 @@
 					<div class="group-card" class:off={!g.enabled}>
 						<div class="group-main">
 							<div class="group-title-row">
-								<span class="group-title">{g.label}</span>
+								<a class="group-title" href={`/subscriptions/groups/${encodeURIComponent(g.id)}`}>{g.label}</a>
 								{#if !g.enabled}<span class="group-off-badge">{m.subscriptions_groups_off()}</span>{/if}
 							</div>
 							<div class="group-meta">
@@ -123,6 +123,12 @@
 							<div class="group-subs" title={subLabels(g)}>{m.subscriptions_groups_from({ names: subLabels(g) })}</div>
 						</div>
 						<div class="group-actions">
+							<Button
+								ariaLabel={m.subscriptions_groups_servers({ label: g.label })}
+								href={`/subscriptions/groups/${encodeURIComponent(g.id)}`}
+							>
+								{m.nav_servers()}
+							</Button>
 							<button
 								type="button"
 								class="icon-btn"
@@ -236,7 +242,9 @@
 		gap: 0.4rem;
 		min-width: 0;
 	}
+	.group-title:hover, .group-title:focus-visible { text-decoration: underline; }
 	.group-title {
+		text-decoration: none;
 		font-size: 0.9rem;
 		font-weight: 600;
 		color: var(--color-text-primary);
