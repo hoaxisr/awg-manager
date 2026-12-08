@@ -246,8 +246,10 @@ func (s *Service) dropManagedRewrites() (bool, error) {
 // keenDNSSlotRules отдаёт (сервер, правило) блока пресета для слота.
 func (s *Service) keenDNSSlotRules() (map[string]any, map[string]any) {
 	domains := KeenDNSHosts()
+	suffixes := KeenDNSZones()
 	if s.keenDNSExtra != "" {
 		domains = append(domains, s.keenDNSExtra)
+		suffixes = append(suffixes, s.keenDNSExtra)
 	}
 	// Резолвер роутера — ndnproxy, он слушает 0.0.0.0:53, так что 127.0.0.1
 	// это он же (проверено netstat на железе). Адрес-константа, в отличие от
@@ -259,7 +261,7 @@ func (s *Service) keenDNSSlotRules() (map[string]any, map[string]any) {
 	}
 	rule := map[string]any{
 		"domain":        domains,
-		"domain_suffix": KeenDNSZones(),
+		"domain_suffix": suffixes,
 		"server":        keenDNSServerTag,
 	}
 	return server, rule

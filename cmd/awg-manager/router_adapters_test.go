@@ -82,3 +82,24 @@ func TestForeignBindable(t *testing.T) {
 		t.Error("неотмеченный opkgtun9 попал в список")
 	}
 }
+
+func TestKeenDNSBypassZones(t *testing.T) {
+	zones := keenDNSBypassZones("dlinxephopper.netcraze.club")
+	foundClub := false
+	for _, z := range zones {
+		if z == "netcraze.club" {
+			foundClub = true
+		}
+		if z == "dlinxephopper.netcraze.club" {
+			t.Errorf("known zone FQDN should not be duplicated in zones: %v", zones)
+		}
+	}
+	if !foundClub {
+		t.Fatalf("expected netcraze.club in keenDNSBypassZones, got %v", zones)
+	}
+
+	custom := keenDNSBypassZones("Router.Keenetic.Center.")
+	if custom[len(custom)-1] != "router.keenetic.center" {
+		t.Fatalf("unlisted FQDN should be appended to bypass zones, got %v", custom)
+	}
+}

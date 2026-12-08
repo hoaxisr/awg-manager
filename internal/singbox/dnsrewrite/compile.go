@@ -23,7 +23,7 @@ var (
 	keenDNSHosts = []string{"my.keenetic.net", "my.netcraze.net"}
 	keenDNSZones = []string{
 		"keenetic.pro", "keenetic.link", "keenetic.name", "keenetic.io",
-		"netcraze.pro", "netcraze.net", "netcraze.io", "crazedns.ru",
+		"netcraze.pro", "netcraze.net", "netcraze.io", "netcraze.club", "crazedns.ru",
 	}
 )
 
