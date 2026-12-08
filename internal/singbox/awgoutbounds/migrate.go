@@ -22,11 +22,15 @@ const SlotFilename = "15-awg.json"
 // одном интерфейсе не сливаются (их использует кто-то) — предупреждение в
 // журнал: правка любого из них потребует развести (один выход на интерфейс).
 //
+// legacy (nil — нет) получает теги outbound'ов 15-awg.json до поиска ссылок:
+// шаг наследия чистит другие файлы (R1), и снятая там копия тега уже не
+// удерживает выход здесь. Его отказ — отказ миграции.
+//
 // Одна атомарная запись одного файла и только при изменении. Маркер ставится
 // после успеха: повторный старт файл не читает и не пишет — неиспользуемый
 // outbound после 2.22 создан пользователем и не мусор. Ошибка — без записи и
 // без маркера, повтор на следующем старте.
-func MigrateUnreferenced(configDir, marker string, referenced func(tags []string) (map[string]bool, error), log AppLogger) (bool, error) {
+func MigrateUnreferenced(configDir, marker string, referenced func(tags []string) (map[string]bool, error), legacy func(awgTags []string) error, log AppLogger) (bool, error) {
 	if _, err := os.Stat(marker); err == nil {
 		return false, nil
 	}
@@ -34,6 +38,9 @@ func MigrateUnreferenced(configDir, marker string, referenced func(tags []string
 	raw, err := os.ReadFile(path)
 	switch {
 	case os.IsNotExist(err):
+		if err := runLegacy(legacy, nil); err != nil {
+			return false, err
+		}
 		return false, setMarker(marker)
 	case err != nil:
 		return false, fmt.Errorf("read %s: %w", SlotFilename, err)
@@ -42,9 +49,13 @@ func MigrateUnreferenced(configDir, marker string, referenced func(tags []string
 	if err != nil {
 		return false, err
 	}
-	var tags []string
+	var awgTags, tags []string
 	for _, o := range f.Outbounds {
+		awgTags = append(awgTags, o.Tag)
 		tags = append(tags, o.Tag, dnsTag(o.Tag))
+	}
+	if err := runLegacy(legacy, awgTags); err != nil {
+		return false, err
 	}
 	refs, err := referenced(tags)
 	if err != nil {
@@ -89,6 +100,13 @@ func warnSharedIfaces(f fileShape, log AppLogger) {
 				iface, strings.Join(tags, ", ")))
 		}
 	}
+}
+
+func runLegacy(legacy func([]string) error, awgTags []string) error {
+	if legacy == nil {
+		return nil
+	}
+	return legacy(awgTags)
 }
 
 func setMarker(path string) error {

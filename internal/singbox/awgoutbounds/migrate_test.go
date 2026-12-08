@@ -87,7 +87,7 @@ func refsOf(refs ...string) func([]string) (map[string]bool, error) {
 func (e migrateEnv) run(t *testing.T, refs ...string) (bool, *recLog) {
 	t.Helper()
 	log := &recLog{}
-	changed, err := MigrateUnreferenced(e.configDir, e.marker, refsOf(refs...), log)
+	changed, err := MigrateUnreferenced(e.configDir, e.marker, refsOf(refs...), nil, log)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestMigrate_ReferenceFailureFailsClosed(t *testing.T) {
 	old := backdate(t, p)
 	_, err := MigrateUnreferenced(e.configDir, e.marker, func([]string) (map[string]bool, error) {
 		return nil, errors.New("read 20-router.json: is a directory")
-	}, &recLog{})
+	}, nil, &recLog{})
 	if err == nil {
 		t.Fatal("ждали ошибку")
 	}
@@ -227,5 +227,55 @@ func TestMigrate_ReferenceFailureFailsClosed(t *testing.T) {
 	}
 	if _, err := os.Stat(e.marker); !os.IsNotExist(err) {
 		t.Fatal("маркер поставлен при ошибке")
+	}
+}
+
+// R1: шаг наследия 20/21 получает теги 15-awg.json до поиска ссылок (снятая
+// копия тега не удерживает выход в 15); его отказ — без записи и без маркера.
+func TestMigrate_LegacyStepBeforeReferences(t *testing.T) {
+	e := newMigrateEnv(t)
+	p := filepath.Join(e.configDir, "15-awg.json")
+	old := backdate(t, p)
+	var order []string
+	legacy := func(tags []string) error {
+		order = append(order, "legacy:"+strings.Join(tags, ","))
+		return errors.New("parse pending/20-router.json")
+	}
+	refs := func([]string) (map[string]bool, error) {
+		order = append(order, "refs")
+		return map[string]bool{}, nil
+	}
+	if _, err := MigrateUnreferenced(e.configDir, e.marker, refs, legacy, &recLog{}); err == nil {
+		t.Fatal("ждали ошибку")
+	}
+	if !eq(order, "legacy:awg-a,awg-b,awg-sys-W0") {
+		t.Fatalf("order = %v", order)
+	}
+	if !stat(t, p).Equal(old) {
+		t.Fatal("файл переписан при ошибке")
+	}
+	if _, err := os.Stat(e.marker); !os.IsNotExist(err) {
+		t.Fatal("маркер поставлен при ошибке")
+	}
+	order = nil
+	legacy = func(tags []string) error {
+		order = append(order, "legacy:"+strings.Join(tags, ","))
+		return nil
+	}
+	if _, err := MigrateUnreferenced(e.configDir, e.marker, refs, legacy, &recLog{}); err != nil {
+		t.Fatal(err)
+	}
+	if !eq(order, "legacy:awg-a,awg-b,awg-sys-W0", "refs") {
+		t.Fatalf("order = %v", order)
+	}
+}
+
+// R1: файла 15 нет — шаг наследия всё равно идёт (теги пусты).
+func TestMigrate_LegacyStepWithoutFile(t *testing.T) {
+	e := migrateEnv{configDir: t.TempDir(), marker: filepath.Join(t.TempDir(), "m")}
+	called := false
+	legacy := func(tags []string) error { called = len(tags) == 0; return nil }
+	if _, err := MigrateUnreferenced(e.configDir, e.marker, refsOf(), legacy, &recLog{}); err != nil || !called {
+		t.Fatalf("err=%v called=%v", err, called)
 	}
 }

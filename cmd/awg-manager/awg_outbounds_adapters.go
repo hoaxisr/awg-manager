@@ -154,6 +154,21 @@ func (a *systemTunnelStoreAdapter) List(ctx context.Context) ([]awgoutbounds.Sys
 	return out, nil
 }
 
+// awgIfaceCatalog — каталог интерфейсов AWG на старте, до сборки
+// awgoutboundsSvc (setupDeviceProxy): шаг наследия миграции 15-awg.json (R1)
+// предупреждает о direct на них. Источники те же, что у сервиса; не собранный
+// источник пропускается (сборка без NDMS — тесты setupSingboxRuntime).
+func (a *app) awgIfaceCatalog(ctx context.Context) ([]awgoutbounds.Interface, error) {
+	d := awgoutbounds.Deps{
+		AWGTunnels:     newAWGStoreAdapter(a.awgStore),
+		ManagedServers: newSettingsManagedServersAdapter(a.settingsStore),
+	}
+	if a.systemTunnelSvc != nil {
+		d.SystemTunnels = newSystemTunnelStoreAdapter(deviceproxy.NewSystemTunnelAdapter(a.systemTunnelSvc))
+	}
+	return awgoutbounds.NewService(d).Interfaces(ctx)
+}
+
 // awgSlotAdapter — 15-awg.json через оркестратор (awgoutbounds.SlotFile).
 type awgSlotAdapter struct {
 	orch *singboxorch.Orchestrator

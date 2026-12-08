@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/hoaxisr/awg-manager/internal/deviceproxy"
+	"github.com/hoaxisr/awg-manager/internal/singbox/awgoutbounds"
 	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
@@ -80,7 +82,7 @@ func TestMigrateAWGOutbounds_References(t *testing.T) {
 	}
 
 	log := &migrateLog{}
-	changed, err := migrateAWGOutbounds(dataDir, newMigrateOrch(t, configDir), settings, log)
+	changed, err := migrateAWGOutbounds(dataDir, newMigrateOrch(t, configDir), settings, nil, log)
 	if err != nil || !changed {
 		t.Fatalf("changed=%v err=%v", changed, err)
 	}
@@ -105,7 +107,7 @@ func TestMigrateAWGOutbounds_BrokenDeviceProxyFailsClosed(t *testing.T) {
 	dataDir, configDir := t.TempDir(), t.TempDir()
 	writeRel(t, configDir, "15-awg.json", legacyAWG("awg-proxy"))
 	writeRel(t, dataDir, "deviceproxy.json", `{"instances":[{"id":"p","selectedOutbound":"awg-pro`)
-	_, err := migrateAWGOutbounds(dataDir, newMigrateOrch(t, configDir), storage.NewSettingsStore(dataDir), &migrateLog{})
+	_, err := migrateAWGOutbounds(dataDir, newMigrateOrch(t, configDir), storage.NewSettingsStore(dataDir), nil, &migrateLog{})
 	if err == nil {
 		t.Fatal("ждали ошибку")
 	}
@@ -173,8 +175,62 @@ func TestMigrateAWGOutbounds_UnreadableSlotFailsClosed(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(configDir, "pending", "20-router.json"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := migrateAWGOutbounds(dataDir, newMigrateOrch(t, configDir), storage.NewSettingsStore(dataDir), &migrateLog{}); err == nil {
+	if _, err := migrateAWGOutbounds(dataDir, newMigrateOrch(t, configDir), storage.NewSettingsStore(dataDir), nil, &migrateLog{}); err == nil {
 		t.Fatal("ждали ошибку")
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, awgOutboundsMigratedMarker)); !os.IsNotExist(err) {
+		t.Fatal("маркер поставлен")
+	}
+}
+
+// R1: копии 20/21 прежних версий — direct с тегом из 15 снимается (ссылка
+// правила остаётся и удерживает выход в 15), direct на интерфейс каталога AWG с
+// другим тегом остаётся с предупреждением.
+func TestMigrateAWGOutbounds_LegacyDirectsInRouterSlots(t *testing.T) {
+	dataDir, configDir := t.TempDir(), t.TempDir()
+	writeRel(t, configDir, "15-awg.json", legacyAWG("awg-a", "awg-b"))
+	writeRel(t, configDir, "20-router.json", `{"outbounds":[{"type":"direct","tag":"awg-a","bind_interface":"nwg0"}],"route":{"rules":[{"outbound":"awg-a"}]}}`)
+	writeRel(t, configDir, "disabled/21-fakeip.json", `{"outbounds":[{"type":"direct","tag":"awg-b","bind_interface":"nwg1"},{"type":"direct","tag":"mine","bind_interface":"nwg9"}]}`)
+	catalog := func(context.Context) ([]awgoutbounds.Interface, error) {
+		return []awgoutbounds.Interface{{Name: "nwg0"}, {Name: "nwg1"}, {Name: "nwg9"}}, nil
+	}
+	log := &migrateLog{}
+	changed, err := migrateAWGOutbounds(dataDir, newMigrateOrch(t, configDir), storage.NewSettingsStore(dataDir), catalog, log)
+	if err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	r20, _ := os.ReadFile(filepath.Join(configDir, "20-router.json"))
+	r21, _ := os.ReadFile(filepath.Join(configDir, "disabled/21-fakeip.json"))
+	if strings.Contains(string(r20), `"bind_interface"`) || !strings.Contains(string(r20), `"outbound": "awg-a"`) {
+		t.Errorf("20-router.json:\n%s", r20)
+	}
+	if strings.Contains(string(r21), `"awg-b"`) || !strings.Contains(string(r21), `"mine"`) {
+		t.Errorf("disabled/21-fakeip.json:\n%s", r21)
+	}
+	r15, _ := os.ReadFile(filepath.Join(configDir, "15-awg.json"))
+	if !strings.Contains(string(r15), `"awg-a"`) || strings.Contains(string(r15), `"awg-b"`) {
+		t.Errorf("15-awg.json:\n%s", r15)
+	}
+	joined := strings.Join(log.info, "\n")
+	if !strings.Contains(joined, "20-router.json: awg-a") || !strings.Contains(joined, "disabled/21-fakeip.json: awg-b") {
+		t.Errorf("журнал info: %v", log.info)
+	}
+	if len(log.warn) != 1 || !strings.Contains(log.warn[0], "mine (nwg9)") {
+		t.Errorf("журнал warn: %v", log.warn)
+	}
+}
+
+// R1: битая копия 20/21 — отказ миграции без записи 15 и без маркера.
+func TestMigrateAWGOutbounds_BrokenRouterCopyFailsClosed(t *testing.T) {
+	dataDir, configDir := t.TempDir(), t.TempDir()
+	writeRel(t, configDir, "15-awg.json", legacyAWG("awg-a"))
+	writeRel(t, configDir, "pending/20-router.json", `{"outbounds":[`)
+	if _, err := migrateAWGOutbounds(dataDir, newMigrateOrch(t, configDir), storage.NewSettingsStore(dataDir), nil, &migrateLog{}); err == nil {
+		t.Fatal("ждали ошибку")
+	}
+	raw, _ := os.ReadFile(filepath.Join(configDir, "15-awg.json"))
+	if !strings.Contains(string(raw), "awg-a") {
+		t.Fatalf("15 переписан:\n%s", raw)
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, awgOutboundsMigratedMarker)); !os.IsNotExist(err) {
 		t.Fatal("маркер поставлен")
@@ -197,7 +253,7 @@ func TestMigrateAWGOutbounds_UnregisteredSlotFailsClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := migrateAWGOutbounds(dataDir, o, storage.NewSettingsStore(dataDir), &migrateLog{}); err == nil {
+	if _, err := migrateAWGOutbounds(dataDir, o, storage.NewSettingsStore(dataDir), nil, &migrateLog{}); err == nil {
 		t.Fatal("ждали ошибку")
 	}
 	raw, _ := os.ReadFile(filepath.Join(configDir, "15-awg.json"))

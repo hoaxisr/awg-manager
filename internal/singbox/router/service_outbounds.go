@@ -334,10 +334,7 @@ func (s *ServiceImpl) OutboundsBoundTo(iface string) ([]string, error) {
 		return nil, nil
 	}
 	var out []string
-	for _, rel := range []string{
-		"20-router.json", "disabled/20-router.json", "pending/20-router.json",
-		"21-fakeip.json", "disabled/21-fakeip.json", "pending/21-fakeip.json",
-	} {
+	for _, rel := range routerSlotCopies {
 		data, err := os.ReadFile(filepath.Join(dir, rel))
 		if os.IsNotExist(err) {
 			continue
