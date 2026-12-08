@@ -214,7 +214,8 @@ func (h *AWGOutboundsHandler) reply(w http.ResponseWriter, err error) {
 		response.BadRequest(w, err.Error())
 	case errors.Is(err, awgoutbounds.ErrNotFound):
 		response.ErrorWithStatus(w, http.StatusNotFound, err.Error(), "NOT_FOUND")
-	case errors.Is(err, awgoutbounds.ErrTagConflict), errors.Is(err, awgoutbounds.ErrReferenced):
+	case errors.Is(err, awgoutbounds.ErrTagConflict), errors.Is(err, awgoutbounds.ErrIfaceTaken),
+		errors.Is(err, awgoutbounds.ErrReferenced):
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "CONFLICT")
 	default:
 		response.InternalError(w, err.Error())

@@ -142,6 +142,21 @@ func (a awgSlotAdapter) Load() ([]byte, error) { return a.orch.LoadEffective(sin
 func (a awgSlotAdapter) Mutate(mut func(cur []byte, exists bool) ([]byte, error)) error {
 	return a.orch.Mutate(singboxorch.SlotAwg, mut)
 }
+func (a awgSlotAdapter) Check(candidate []byte) (string, error) {
+	res, err := a.orch.CheckMerged(singboxorch.SlotAwg, candidate)
+	if err != nil || res.Ok() {
+		return "", err
+	}
+	return res.Error(), nil
+}
+
+// awgTakenTags — теги, объявленные остальными слотами во всех копиях (I2).
+func awgTakenTags(orch *singboxorch.Orchestrator) func() (awgoutbounds.TakenTags, error) {
+	return func() (awgoutbounds.TakenTags, error) {
+		d, err := orch.DeclaredTags(singboxorch.SlotAwg)
+		return awgoutbounds.TakenTags{Outbounds: d.Outbounds, DNSServers: d.DNSServers}, err
+	}
+}
 
 // awgOutboundSettingsRefs — ссылки на теги outbound'ов из настроек: глобальный
 // выход маршрутизатора, классы QoS (и выключенные — включатся со ссылкой),

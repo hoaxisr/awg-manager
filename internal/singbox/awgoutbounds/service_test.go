@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -26,13 +28,21 @@ type fakeServers []string
 
 func (f fakeServers) ManagedServerInterfaceNames(context.Context) []string { return f }
 
-// memSlot — 15-awg.json в памяти; writes считает записи.
+// memSlot — 15-awg.json в памяти; writes считает записи, check — проверка
+// merged-конфига (nil — всё валидно).
 type memSlot struct {
 	data   []byte
 	writes int
+	check  func(candidate []byte) string
 }
 
 func (m *memSlot) Load() ([]byte, error) { return m.data, nil }
+func (m *memSlot) Check(candidate []byte) (string, error) {
+	if m.check == nil {
+		return "", nil
+	}
+	return m.check(candidate), nil
+}
 func (m *memSlot) Mutate(mut func(cur []byte, exists bool) ([]byte, error)) error {
 	next, err := mut(m.data, m.data != nil)
 	if err != nil || next == nil {
@@ -129,12 +139,171 @@ func TestCreate_RejectsNonAWGInterfaceAndTakenTag(t *testing.T) {
 	if err := s.Create(context.Background(), Input{Tag: "x", BindInterface: "nwg8"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("наш сервер: %v", err)
 	}
-	s.deps.TakenTags = func() map[string]bool { return map[string]bool{"vless": true} }
+	s.deps.TakenTags = func() (TakenTags, error) {
+		return TakenTags{Outbounds: map[string]bool{"vless": true}}, nil
+	}
 	if err := s.Create(context.Background(), Input{Tag: "vless", BindInterface: "nwg0"}); !errors.Is(err, ErrTagConflict) {
 		t.Fatalf("занятый тег: %v", err)
 	}
 	if slot.writes != 0 {
 		t.Fatalf("отказ записал файл: %d", slot.writes)
+	}
+}
+
+// I2: dns-<tag> не должен совпасть с DNS-сервером другого слота; сбой сбора
+// тегов — отказ, а не «свободно».
+func TestCreate_DNSServerTagConflict(t *testing.T) {
+	s, slot := newTestService(t)
+	ctx := context.Background()
+	s.deps.TakenTags = func() (TakenTags, error) {
+		return TakenTags{DNSServers: map[string]bool{"dns-nl": true}}, nil
+	}
+	if err := s.Create(ctx, Input{Tag: "nl", BindInterface: "nwg0", DNSViaInterface: boolp(true)}); !errors.Is(err, ErrTagConflict) {
+		t.Fatalf("dns-nl занят: %v", err)
+	}
+	if err := s.Create(ctx, Input{Tag: "nl", BindInterface: "nwg0"}); err != nil {
+		t.Fatalf("без DNS сервер не создаётся: %v", err)
+	}
+	if err := s.Update(ctx, "nl", Input{Tag: "nl", BindInterface: "nwg0", DNSViaInterface: boolp(true)}); !errors.Is(err, ErrTagConflict) {
+		t.Fatalf("включение DNS: %v", err)
+	}
+	s.deps.TakenTags = func() (TakenTags, error) { return TakenTags{}, errors.New("disk") }
+	if err := s.Create(ctx, Input{Tag: "de", BindInterface: "nwg5"}); err == nil || errors.Is(err, ErrTagConflict) {
+		t.Fatalf("сбой сбора тегов: %v", err)
+	}
+	if slot.writes != 1 {
+		t.Fatalf("writes = %d", slot.writes)
+	}
+}
+
+// I1: кандидат проверяется merged-проверкой до записи; отказ — файл не тронут.
+// Merged-конфиг, битый и без нашей правки, запись не запирает.
+func TestCreate_MergedCheck(t *testing.T) {
+	s, slot := newTestService(t)
+	ctx := context.Background()
+	var checked []string
+	slot.check = func(c []byte) string {
+		checked = append(checked, string(c))
+		if strings.Contains(string(c), `"nl"`) {
+			return "outbound[0]: unknown interface"
+		}
+		return ""
+	}
+	err := s.Create(ctx, Input{Tag: "nl", BindInterface: "nwg0"})
+	if !errors.Is(err, ErrInvalid) || slot.writes != 0 || slot.data != nil {
+		t.Fatalf("err=%v writes=%d data=%s", err, slot.writes, slot.data)
+	}
+	if len(checked) == 0 || !strings.Contains(checked[0], `"nl"`) {
+		t.Fatalf("проверялся не кандидат: %v", checked)
+	}
+	// Пустой файл и без нас не проходит — чужая поломка, пишем.
+	slot.check = func(c []byte) string {
+		return "dangling rule in 90-user"
+	}
+	if err := s.Create(ctx, Input{Tag: "nl", BindInterface: "nwg0"}); err != nil || slot.writes != 1 {
+		t.Fatalf("уже битый merged: err=%v writes=%d", err, slot.writes)
+	}
+}
+
+// Файл поменялся между расчётом кандидата и записью — отказ без записи.
+func TestMutate_ConcurrentChangeRefused(t *testing.T) {
+	s, slot := newTestService(t)
+	slot.check = func([]byte) string {
+		slot.data = []byte(`{"outbounds":[],"dns":{"servers":[]}}`)
+		return ""
+	}
+	if err := s.Create(context.Background(), Input{Tag: "nl", BindInterface: "nwg0"}); err == nil {
+		t.Fatal("ждали отказ")
+	}
+	if slot.writes != 0 {
+		t.Fatalf("writes = %d", slot.writes)
+	}
+}
+
+// D2: один AWG-выход на интерфейс.
+func TestCreateUpdate_OneOutboundPerInterface(t *testing.T) {
+	s, slot := newTestService(t)
+	ctx := context.Background()
+	if err := s.Create(ctx, Input{Tag: "nl", BindInterface: "nwg0"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Create(ctx, Input{Tag: "nl2", BindInterface: "nwg0"}); !errors.Is(err, ErrIfaceTaken) {
+		t.Fatalf("второй на nwg0: %v", err)
+	}
+	if err := s.Create(ctx, Input{Tag: "de", BindInterface: "nwg5"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(ctx, "de", Input{Tag: "de", BindInterface: "nwg0"}); !errors.Is(err, ErrIfaceTaken) {
+		t.Fatalf("перенос на занятый: %v", err)
+	}
+	if err := s.Update(ctx, "nl", Input{Tag: "nl", BindInterface: "nwg0", DNSViaInterface: boolp(true)}); err != nil {
+		t.Fatalf("правка своего: %v", err)
+	}
+	if slot.writes != 3 {
+		t.Fatalf("writes = %d", slot.writes)
+	}
+}
+
+// I3: каталог не ответил, интерфейс тот же — сервер dns-<tag> остаётся прежним,
+// а не 1.1.1.1.
+func TestUpdate_CatalogFailureKeepsServer(t *testing.T) {
+	s, slot := newTestService(t)
+	ctx := context.Background()
+	if err := s.Create(ctx, Input{Tag: "nl", BindInterface: "nwg0", DNSViaInterface: boolp(true)}); err != nil {
+		t.Fatal(err)
+	}
+	s.deps.AWGTunnels = &fakeAWGStore{err: errors.New("store broken")}
+	if err := s.Update(ctx, "nl", Input{Tag: "nl2", BindInterface: "nwg0"}); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := parseFile(slot.data)
+	if srv := mustServer(t, f, "dns-nl2"); srv.Server != "10.8.0.1" {
+		t.Fatalf("server = %+v", srv)
+	}
+}
+
+// D3: смена DNS туннеля правит только server у dns-<tag> выходов на его
+// интерфейсе; нечего менять — без записи.
+func TestSyncInterfaceDNS(t *testing.T) {
+	s, slot := newTestService(t)
+	ctx := context.Background()
+	_ = s.Create(ctx, Input{Tag: "nl", BindInterface: "nwg0", DNSViaInterface: boolp(true)})
+	_ = s.Create(ctx, Input{Tag: "native", BindInterface: "nwg5", DNSViaInterface: boolp(true)})
+	before := slot.writes
+	if err := s.SyncInterfaceDNS("nwg0", "fd00::1, 9.9.9.9"); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := parseFile(slot.data)
+	if srv := mustServer(t, f, "dns-nl"); srv.Server != "9.9.9.9" || srv.Detour != "nl" {
+		t.Fatalf("dns-nl = %+v", srv)
+	}
+	if srv := mustServer(t, f, "dns-native"); srv.Server != "1.1.1.1" {
+		t.Fatalf("чужой интерфейс тронут: %+v", srv)
+	}
+	if slot.writes != before+1 {
+		t.Fatalf("writes = %d", slot.writes)
+	}
+	if err := s.SyncInterfaceDNS("nwg0", "9.9.9.9"); err != nil || slot.writes != before+1 {
+		t.Fatalf("повтор: err=%v writes=%d", err, slot.writes)
+	}
+	// DNS снят у туннеля — резервный адрес.
+	if err := s.SyncInterfaceDNS("nwg0", ""); err != nil {
+		t.Fatal(err)
+	}
+	f, _ = parseFile(slot.data)
+	if srv := mustServer(t, f, "dns-nl"); srv.Server != "1.1.1.1" {
+		t.Fatalf("dns-nl = %+v", srv)
+	}
+	// Проверка merged отказала — файл не тронут.
+	slot.check = func(c []byte) string {
+		if strings.Contains(string(c), "8.8.8.8") {
+			return "bad"
+		}
+		return ""
+	}
+	w := slot.writes
+	if err := s.SyncInterfaceDNS("nwg0", "8.8.8.8"); !errors.Is(err, ErrInvalid) || slot.writes != w {
+		t.Fatalf("err=%v writes=%d", err, slot.writes)
 	}
 }
 
@@ -187,11 +356,15 @@ func TestUpdateDelete_RefusedWhileReferenced(t *testing.T) {
 }
 
 func TestListTags_FromFile(t *testing.T) {
-	s, _ := newTestService(t)
+	s, slot := newTestService(t)
 	ctx := context.Background()
 	_ = s.Create(ctx, Input{Tag: "nl", BindInterface: "nwg0", DNSViaInterface: boolp(true)})
-	_ = s.Create(ctx, Input{Tag: "nl-raw", BindInterface: "nwg0"})
 	_ = s.Create(ctx, Input{Tag: "native", BindInterface: "nwg5"})
+	// Два выхода на одном интерфейсе CRUD не создаст (D2), но их может
+	// оставить миграция старого файла.
+	f, _ := parseFile(slot.data)
+	f.Outbounds = slices.Insert(f.Outbounds, 1, outbound{Type: "direct", Tag: "nl-raw", BindInterface: "nwg0"})
+	slot.data, _ = f.marshal()
 	got, err := s.ListTags(ctx)
 	if err != nil {
 		t.Fatal(err)

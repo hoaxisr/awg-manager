@@ -122,6 +122,7 @@ func TestAWGOutbounds_ErrorStatuses(t *testing.T) {
 	}{
 		{fmt.Errorf("%w: nl", awgoutbounds.ErrReferenced), http.StatusConflict},
 		{fmt.Errorf("%w: nl", awgoutbounds.ErrTagConflict), http.StatusConflict},
+		{fmt.Errorf("%w: nwg0", awgoutbounds.ErrIfaceTaken), http.StatusConflict},
 		{fmt.Errorf("%w: nl", awgoutbounds.ErrNotFound), http.StatusNotFound},
 		{fmt.Errorf("%w: eth3", awgoutbounds.ErrInvalid), http.StatusBadRequest},
 	}

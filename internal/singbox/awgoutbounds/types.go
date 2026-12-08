@@ -54,6 +54,17 @@ type SlotFile interface {
 	// Mutate — правка под локом оркестратора (запись + reload); мутатор
 	// возвращает nil — «менять нечего».
 	Mutate(mut func(cur []byte, exists bool) ([]byte, error)) error
+	// Check — проверка merged-конфига, где слот заменён кандидатом, без
+	// записи: текст проблемы, "" — конфиг валиден. Ошибка — проверка не
+	// выполнилась.
+	Check(candidate []byte) (string, error)
+}
+
+// TakenTags — теги, объявленные другими слотами (все копии: активные,
+// disabled/, pending/).
+type TakenTags struct {
+	Outbounds  map[string]bool // вместе с endpoints
+	DNSServers map[string]bool
 }
 
 type Deps struct {
@@ -64,8 +75,8 @@ type Deps struct {
 	// Referenced — какие из тегов упомянуты потребителями вне 15-awg.json
 	// (FindReferences + настройки + прокси для устройств). nil — проверок нет.
 	Referenced func(tags []string) (map[string]bool, error)
-	// TakenTags — теги outbound'ов других включённых слотов. nil — не проверять.
-	TakenTags func() map[string]bool
+	// TakenTags — теги других слотов во всех копиях. nil — не проверять.
+	TakenTags func() (TakenTags, error)
 	AppLog    AppLogger   // nil ok — degrades to silent
 	Bus       *events.Bus // nil ok
 }

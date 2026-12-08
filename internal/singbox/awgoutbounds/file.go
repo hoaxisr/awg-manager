@@ -17,6 +17,9 @@ var (
 	ErrTagConflict = errors.New("tag already in use")
 	ErrReferenced  = errors.New("awg outbound is referenced")
 	ErrInvalid     = errors.New("invalid awg outbound")
+	// ErrIfaceTaken — на интерфейсе уже есть AWG-выход (один выход на
+	// интерфейс).
+	ErrIfaceTaken = errors.New("interface already has an awg outbound")
 )
 
 // fileShape — содержимое 15-awg.json: outbound'ы direct с bind_interface на
@@ -162,6 +165,9 @@ func (f *fileShape) add(in Input, resolver string) error {
 	if f.tagTaken(in.Tag, "") || f.tagTaken(dnsTag(in.Tag), "") {
 		return fmt.Errorf("%w: %q", ErrTagConflict, in.Tag)
 	}
+	if err := f.checkIface(in.BindInterface, ""); err != nil {
+		return err
+	}
 	f.Outbounds = append(f.Outbounds, outbound{Type: "direct", Tag: in.Tag, BindInterface: in.BindInterface})
 	f.setDNS(len(f.Outbounds)-1, in.DNSViaInterface != nil && *in.DNSViaInterface, resolver)
 	return nil
@@ -177,6 +183,9 @@ func (f *fileShape) update(tag string, in Input, resolver string) error {
 	if i < 0 {
 		return fmt.Errorf("%w: %q", ErrNotFound, tag)
 	}
+	if err := f.checkIface(in.BindInterface, tag); err != nil {
+		return err
+	}
 	on := f.Outbounds[i].dnsOn()
 	if in.DNSViaInterface != nil {
 		on = *in.DNSViaInterface
@@ -191,6 +200,32 @@ func (f *fileShape) update(tag string, in Input, resolver string) error {
 	f.Outbounds[i].BindInterface = in.BindInterface
 	f.setDNS(i, on, resolver)
 	return nil
+}
+
+// checkIface — один AWG-выход на интерфейс: iface не занят никем, кроме
+// except. Несколько выходов на одном интерфейсе может оставить только
+// миграция старого файла — тогда правка любого из них, не уводящая его на
+// свободный интерфейс, отказывает, пока их не разведут.
+func (f *fileShape) checkIface(iface, except string) error {
+	for _, o := range f.Outbounds {
+		if o.BindInterface == iface && o.Tag != except {
+			return fmt.Errorf("%w: %q is used by %q", ErrIfaceTaken, iface, o.Tag)
+		}
+	}
+	return nil
+}
+
+// setResolver — адрес своих DNS-серверов у выходов на iface (DNS туннеля
+// сменился); выходы без флажка не трогаются.
+func (f *fileShape) setResolver(iface, resolver string) {
+	for _, o := range f.Outbounds {
+		if o.BindInterface != iface {
+			continue
+		}
+		if si := f.ownServerIndex(o.Tag); si >= 0 {
+			f.DNS.Servers[si].Server = resolverOr(resolver)
+		}
+	}
 }
 
 // remove снимает outbound tag вместе с его DNS-сервером.

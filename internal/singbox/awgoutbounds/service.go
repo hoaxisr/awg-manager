@@ -2,7 +2,9 @@
 package awgoutbounds
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -102,7 +104,7 @@ func (s *ServiceImpl) Create(ctx context.Context, in Input) error {
 	if err != nil {
 		return err
 	}
-	if err := s.checkTaken(in.Tag); err != nil {
+	if err := s.checkTaken(in.Tag, in.DNSViaInterface != nil && *in.DNSViaInterface); err != nil {
 		return err
 	}
 	if err := s.mutate(func(f *fileShape) error { return f.add(in, resolver) }); err != nil {
@@ -130,23 +132,30 @@ func (s *ServiceImpl) Update(ctx context.Context, tag string, in Input) error {
 		return fmt.Errorf("%w: %q", ErrNotFound, tag)
 	}
 	cur := f.Outbounds[i]
-	resolver := ""
+	on := cur.dnsOn()
+	if in.DNSViaInterface != nil {
+		on = *in.DNSViaInterface
+	}
+	var resolver string
 	if cur.BindInterface != in.BindInterface {
 		if resolver, err = s.bindTarget(ctx, in.BindInterface); err != nil {
 			return err
 		}
-	} else {
-		resolver = s.resolverFor(ctx, in.BindInterface)
+	} else if r, ok := s.lookup(ctx, in.BindInterface); ok {
+		resolver = r
+	} else if si := f.ownServerIndex(tag); si >= 0 {
+		// I3: каталог не ответил — адрес сервера остаётся прежним, а не
+		// резервным 1.1.1.1.
+		resolver = f.DNS.Servers[si].Server
+	}
+	if err := s.checkTaken(in.Tag, on); err != nil {
+		return err
 	}
 	var guarded []string
 	if in.Tag != tag {
-		if err := s.checkTaken(in.Tag); err != nil {
-			return err
-		}
 		guarded = append(guarded, tag)
 	}
-	dnsOff := in.DNSViaInterface != nil && !*in.DNSViaInterface
-	if cur.dnsOn() && (in.Tag != tag || dnsOff) {
+	if cur.dnsOn() && (in.Tag != tag || !on) {
 		guarded = append(guarded, dnsTag(tag))
 	}
 	if err := s.checkReferenced(guarded); err != nil {
@@ -174,26 +183,56 @@ func (s *ServiceImpl) Delete(ctx context.Context, tag string) error {
 	return nil
 }
 
-// bindTarget проверяет, что iface — интерфейс AWG-туннеля, и отдаёт его
-// резолвер.
-func (s *ServiceImpl) bindTarget(ctx context.Context, iface string) (string, error) {
+// SyncInterfaceDNS — DNS туннеля за iface сменился (dns — список из карточки
+// туннеля): у выходов на iface с флажком «DNS через этот интерфейс»
+// обновляется адрес сервера dns-<tag>, остальное не трогается. Нечего менять
+// — без записи.
+func (s *ServiceImpl) SyncInterfaceDNS(iface, dns string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	resolver := firstIP(dns)
+	return s.mutate(func(f *fileShape) error {
+		f.setResolver(iface, resolver)
+		return nil
+	})
+}
+
+// lookup — резолвер iface из каталога интерфейсов; false — iface в каталоге
+// нет (не AWG-интерфейс или источник каталога не ответил).
+func (s *ServiceImpl) lookup(ctx context.Context, iface string) (string, bool) {
 	entries, _ := s.catalog(ctx)
 	for _, e := range entries {
 		if e.Iface == iface {
-			return e.Resolver, nil
+			return e.Resolver, true
 		}
+	}
+	return "", false
+}
+
+// bindTarget проверяет, что iface — интерфейс AWG-туннеля, и отдаёт его
+// резолвер.
+func (s *ServiceImpl) bindTarget(ctx context.Context, iface string) (string, error) {
+	if r, ok := s.lookup(ctx, iface); ok {
+		return r, nil
 	}
 	return "", fmt.Errorf("%w: %q is not an AWG tunnel interface", ErrInvalid, iface)
 }
 
-func (s *ServiceImpl) resolverFor(ctx context.Context, iface string) string {
-	r, _ := s.bindTarget(ctx, iface)
-	return r
-}
-
-func (s *ServiceImpl) checkTaken(tag string) error {
-	if s.deps.TakenTags != nil && s.deps.TakenTags()[tag] {
+// checkTaken — тег (и dns-<tag>, если у выхода будет свой DNS-сервер) не
+// объявлен другими слотами ни в одной копии (I2). Сбой сбора — отказ.
+func (s *ServiceImpl) checkTaken(tag string, withDNS bool) error {
+	if s.deps.TakenTags == nil {
+		return nil
+	}
+	taken, err := s.deps.TakenTags()
+	if err != nil {
+		return fmt.Errorf("check tags: %w", err)
+	}
+	if taken.Outbounds[tag] {
 		return fmt.Errorf("%w: %q", ErrTagConflict, tag)
+	}
+	if withDNS && taken.DNSServers[dnsTag(tag)] {
+		return fmt.Errorf("%w: dns server %q", ErrTagConflict, dnsTag(tag))
 	}
 	return nil
 }
@@ -229,20 +268,70 @@ func (s *ServiceImpl) load() (fileShape, error) {
 	return parseFile(raw)
 }
 
+// errConcurrent — файл поменялся между расчётом кандидата и записью.
+var errConcurrent = errors.New("15-awg.json changed concurrently, retry")
+
+// mutate правит файл в три шага: снимок тех байт, что правил бы Mutate;
+// кандидат и его merged-проверка (I1) — вне лока оркестратора, мутатор под
+// ним должен быть быстрым; запись, только если файл с тех пор не менялся.
+// Кандидат, равный файлу, — без проверки и записи.
 func (s *ServiceImpl) mutate(op func(f *fileShape) error) error {
 	if s.deps.Slot == nil {
 		return fmt.Errorf("15-awg.json is not available")
 	}
-	return s.deps.Slot.Mutate(func(cur []byte, _ bool) ([]byte, error) {
-		f, err := parseFile(cur)
-		if err != nil {
-			return nil, err
+	var cur []byte
+	if err := s.deps.Slot.Mutate(func(c []byte, _ bool) ([]byte, error) {
+		cur = bytes.Clone(c)
+		return nil, nil
+	}); err != nil {
+		return err
+	}
+	f, err := parseFile(cur)
+	if err != nil {
+		return err
+	}
+	if err := op(&f); err != nil {
+		return err
+	}
+	next, err := f.marshal()
+	if err != nil {
+		return err
+	}
+	if cur != nil && bytes.Equal(cur, next) {
+		return nil
+	}
+	if err := s.check(cur, next); err != nil {
+		return err
+	}
+	return s.deps.Slot.Mutate(func(c []byte, _ bool) ([]byte, error) {
+		if !bytes.Equal(c, cur) {
+			return nil, errConcurrent
 		}
-		if err := op(&f); err != nil {
-			return nil, err
-		}
-		return f.marshal()
+		return next, nil
 	})
+}
+
+// check — merged-проверка кандидата, как у 10-tunnels (operator_tunnels.go,
+// writeTunnelsSlot): отказ, только если сломали мы. Merged-конфиг, не
+// проходящий проверку и с текущим файлом, запись не запирает — иначе одна
+// протухшая ссылка соседа заперла бы весь CRUD выходов.
+func (s *ServiceImpl) check(cur, next []byte) error {
+	problem, err := s.deps.Slot.Check(next)
+	if err != nil {
+		return fmt.Errorf("check 15-awg.json: %w", err)
+	}
+	if problem == "" {
+		return nil
+	}
+	base := cur
+	if len(base) == 0 {
+		base, _ = fileShape{}.marshal()
+	}
+	if prev, err := s.deps.Slot.Check(base); err == nil && prev != "" {
+		s.logWarn("check", "", "merged-конфиг невалиден и без правки 15-awg.json, запись идёт: "+problem)
+		return nil
+	}
+	return fmt.Errorf("%w: sing-box check: %s", ErrInvalid, problem)
 }
 
 // changed — журнал и подсказка: прокси для устройств пересобирает члены

@@ -337,7 +337,7 @@ func (a *app) setupDeviceProxy() {
 		Referenced: awgOutboundReferences(a.sbOrch.ConfigDir, a.settingsStore, func(tag string) bool {
 			return a.deviceProxySvc != nil && a.deviceProxySvc.HasSelectorReference(tag)
 		}),
-		TakenTags: func() map[string]bool { return a.sbOrch.EnabledOutboundTags(singboxorch.SlotAwg) },
+		TakenTags: awgTakenTags(a.sbOrch),
 		AppLog:    logging.NewScopedLogger(a.loggingService, logging.GroupRouting, logging.SubAWGOutbounds),
 		Bus:       a.eventBus,
 	})
@@ -709,7 +709,7 @@ func (a *app) setupRouter() {
 	// Прокси для устройств вписывает группы подписок сам и пересобирается, его
 	// слот не в счёт.
 	subHandler.SetLeftoverRefs(func(tags []string) []string {
-		found, err := a.sbOrch.ReferencedAmong(singboxorch.SlotDeviceProxy, tags)
+		found, err := a.sbOrch.ReferencedAmong(tags, singboxorch.SlotDeviceProxy)
 		if err != nil {
 			return nil
 		}
