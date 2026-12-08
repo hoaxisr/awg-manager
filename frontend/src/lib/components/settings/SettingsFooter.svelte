@@ -1,10 +1,7 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { usageLevel } from '$lib/stores/settings';
 	import { GITHUB_BUG_REPORT_URL } from '$lib/utils/githubFeedback';
 	import { ChevronRight } from 'lucide-svelte';
-
-	const isExpert = $derived($usageLevel === 'expert');
 
 	const genericIssueUrl = GITHUB_BUG_REPORT_URL;
 
@@ -80,10 +77,6 @@
 				>
 					{m.settings_footer_report_issue()}
 				</a>
-				{#if isExpert}
-					<span class="footer-sep" aria-hidden="true">·</span>
-					<a href="/api-docs">Swagger UI</a>
-				{/if}
 			</div>
 		</div>
 		<button
