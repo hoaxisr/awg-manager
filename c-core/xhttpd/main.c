@@ -225,7 +225,7 @@ static int cr_read_line(conn_reader_t *cr, char *out, size_t out_sz, uint64_t de
         }
         out[idx++] = c;
     }
-    return -1;
+    return -2; /* строка не влезла в буфер: отличаем от обрыва/таймаута (-1) */
 }
 
 static int cr_read_exact(conn_reader_t *cr, uint8_t *dst, size_t n, uint64_t deadline_ms, int step_timeout_ms) {
@@ -341,7 +341,13 @@ int read_http_request(conn_reader_t *cr, http_req_t *req) {
 
     char line[8192];
     int l = cr_read_line(cr, line, sizeof(line), deadline_ms, step_ms);
+    if (l == -2) return -414;
     if (l <= 0) return -1;
+    /* Управляющие символы (голый CR, VT, ...) в стартовой строке — не HTTP. */
+    for (int i = 0; i < l; i++) {
+        unsigned char ch = (unsigned char)line[i];
+        if ((ch < 0x20 && ch != '\t') || ch == 0x7f) return -1;
+    }
 
     char *p = line;
     while (*p == ' ' || *p == '\t') p++;
