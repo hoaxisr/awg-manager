@@ -9004,6 +9004,7 @@
 	"servers_xray_tr_interval_ms": "{ms} мс",
 	"servers_xray_tr_interval_placeholder": "0 или 5-10",
 	"servers_xray_tr_mode_hint": "По умолчанию packet-up. stream-one держит одно полнодуплексное подключение.",
+	"servers_xray_tr_mode_hint_stream_up": "stream-up сейчас нестабилен: длинные закачки обрываются через 1–2 минуты даже в обход nginx.",
 	"servers_xray_tr_mode_hint_nginx": "Для KeenDNS в stream-one и stream-up панель правит nginx роутера: без правки он рвёт закачку через 60 с, когда клиент ничего не отправляет; с правкой — через 1 ч. Правка действует на все публикации роутера.",
 	"servers_xray_tr_mode_label": "Режим XHTTP:",
 	"servers_xray_tr_mode_packet_up": "packet-up (раздельные GET/POST для CDN)",

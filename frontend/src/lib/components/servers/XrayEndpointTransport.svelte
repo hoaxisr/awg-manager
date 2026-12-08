@@ -275,6 +275,9 @@
 							{#if endpoint.connection_way === 'direct' && (currentMode === 'stream-one' || currentMode === 'stream-up')}
 								<span class="field-hint">{m.servers_xray_tr_mode_hint_nginx()}</span>
 							{/if}
+							{#if currentMode === 'stream-up'}
+								<span class="field-hint">{m.servers_xray_tr_mode_hint_stream_up()}</span>
+							{/if}
 						</label>
 					</div>
 

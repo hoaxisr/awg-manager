@@ -8610,6 +8610,7 @@
 	"servers_xray_tr_interval_ms": "{ms} ms",
 	"servers_xray_tr_interval_placeholder": "0 or 5-10",
 	"servers_xray_tr_mode_hint": "packet-up is the default. stream-one uses a single full-duplex connection.",
+	"servers_xray_tr_mode_hint_stream_up": "stream-up is currently unstable: long downloads are cut after 1–2 minutes even bypassing nginx.",
 	"servers_xray_tr_mode_hint_nginx": "For KeenDNS in stream-one and stream-up the panel patches the router's nginx: without it a download is cut after 60 s while the client sends nothing; with it, after 1 h. The patch applies to every publication on the router.",
 	"servers_xray_tr_mode_label": "XHTTP mode:",
 	"servers_xray_tr_mode_packet_up": "packet-up (split GET/POST for CDN)",

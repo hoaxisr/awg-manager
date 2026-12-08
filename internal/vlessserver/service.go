@@ -29,6 +29,7 @@ type Service struct {
 	recoveryReason      string
 	recoveryFingerprint string
 	lastRuntimeErr      string
+	nginxPatchErr       string // отказ правки nginx для stream-one (nginx_body_timeout.go)
 	secrets             SecretStore
 	orch                *orchestrator.Orchestrator
 	loadedRouterMode    bool // в файле — снятый выход router (в памяти уже direct); для отчёта переезда на firc, снимает DropLoadedRouterMode
@@ -613,6 +614,7 @@ func (s *Service) UpdateConfig(cfg Config) error {
 		err = s.syncDaemonLocked()
 	} else {
 		err = s.stopLocked()
+		s.syncNginxBodyTimeoutLocked()
 		s.syncRealityLocked()
 	}
 	s.notifyReload()
@@ -647,6 +649,12 @@ func (s *Service) GetStatus() Status {
 		}
 	} else if s.config.Enabled && !running && s.lastRuntimeErr != "" {
 		unavailableReason = s.lastRuntimeErr
+	}
+
+	// Сервер при этом работает, но длинные закачки stream-one через KeenDNS
+	// будут рваться — показываем рядом с прочими причинами.
+	if s.nginxPatchErr != "" {
+		unavailableReason = strings.TrimPrefix(unavailableReason+"; nginx: "+s.nginxPatchErr, "; ")
 	}
 
 	configured := s.config.PublicDomain != "" && len(s.config.Clients) > 0

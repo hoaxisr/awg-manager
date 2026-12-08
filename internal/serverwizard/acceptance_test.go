@@ -1623,7 +1623,7 @@ func TestWizardAcceptance_MultiDomainVerifyAndSingleServiceBothVerify(t *testing
 	}
 }
 
-func TestWizardAcceptance_DirectKeenDNSUsesWebSocketAndStreamOne(t *testing.T) {
+func TestWizardAcceptance_DirectKeenDNSUsesWebSocketAndPacketUp(t *testing.T) {
 	svc, _, xray, tg, _, _ := setupAcceptanceCoordinatorAndWizard(t)
 	ctx := context.Background()
 
@@ -1673,8 +1673,9 @@ func TestWizardAcceptance_DirectKeenDNSUsesWebSocketAndStreamOne(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan failed: %v", err)
 	}
-	if planRec.Desired.Mode != "stream-one" || planRec.Desired.UplinkMethod != "POST" {
-		t.Fatalf("expected direct KeenDNS VLESS to select stream-one POST, got mode=%s method=%s", planRec.Desired.Mode, planRec.Desired.UplinkMethod)
+	// packet-up: nginx KeenDNS рвёт stream-one на 60 с молчания клиента (проба 08.12).
+	if planRec.Desired.Mode != "packet-up" || planRec.Desired.UplinkMethod != "POST" {
+		t.Fatalf("expected direct KeenDNS VLESS to select packet-up POST, got mode=%s method=%s", planRec.Desired.Mode, planRec.Desired.UplinkMethod)
 	}
 	if planRec.Desired.CarrierMode != "websocket" {
 		t.Fatalf("expected direct KeenDNS Telegram to select websocket carrier, got %s", planRec.Desired.CarrierMode)
@@ -1686,8 +1687,8 @@ func TestWizardAcceptance_DirectKeenDNSUsesWebSocketAndStreamOne(t *testing.T) {
 	}
 	waitJob(t, svc, jobID, "session-keendns-direct")
 
-	if xray.cfg.Mode != "stream-one" || xray.cfg.GetTuning().Preset != "balanced" {
-		t.Fatalf("expected committed Xray stream-one + balanced preset, got mode=%s tuning=%+v", xray.cfg.Mode, xray.cfg.GetTuning())
+	if xray.cfg.Mode != "packet-up" || xray.cfg.GetTuning().Preset != "balanced" {
+		t.Fatalf("expected committed Xray packet-up + balanced preset, got mode=%s tuning=%+v", xray.cfg.Mode, xray.cfg.GetTuning())
 	}
 	if tg.cfg.CarrierMode != "websocket" || tg.cfg.NetworkPreset != tgwebproxy.PresetKeenDNS {
 		t.Fatalf("expected committed Tg websocket + keendns preset, got carrier=%s preset=%s", tg.cfg.CarrierMode, tg.cfg.NetworkPreset)

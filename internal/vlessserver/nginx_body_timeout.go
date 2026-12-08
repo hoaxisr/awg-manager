@@ -75,13 +75,15 @@ func syncNginxBodyTimeout(want bool) error {
 		if !ours {
 			return nil
 		}
-		_ = os.Remove(nginxBodyConfPath)
 		if !mounted {
-			return nil
+			return os.Remove(nginxBodyConfPath)
 		}
+		// Файл — метка владения: удаляем только после umount, иначе неудачное
+		// снятие оставит монтирование «чужим» до перезагрузки.
 		if err := runNginxBodyCmd("umount", nginxCompOffPath); err != nil {
 			return err
 		}
+		_ = os.Remove(nginxBodyConfPath)
 		return runNginxBodyCmd("nginx", "-s", "reload")
 	}
 	if mounted {
@@ -116,7 +118,9 @@ func (s *Service) syncNginxBodyTimeoutLocked() {
 		return
 	}
 	want := s.daemon != nil && s.daemon.IsRunning() && wantNginxBodyTimeout(s.config)
+	s.nginxPatchErr = ""
 	if err := syncNginxBodyTimeout(want); err != nil {
+		s.nginxPatchErr = err.Error()
 		log.Printf("vlessserver: nginx client_body_timeout: %v", err)
 	}
 }

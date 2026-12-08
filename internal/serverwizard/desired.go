@@ -450,15 +450,14 @@ func BuildDesiredConfig(ctx context.Context, egressResolver egress.Resolver, req
 				switch mode {
 				case "xhttp_get":
 					desired.Transport = "xhttp"
+					// packet-up и для direct (KeenDNS): nginx прошивки рвёт stream-one
+					// через 60 с молчания клиента (проба 08.12); stream-one — только
+					// явным выбором, тогда панель правит nginx (vlessserver).
+					// POST для direct: именно packet-up+POST проверен на стенде через KeenDNS.
+					desired.Mode = "packet-up"
+					desired.UplinkMethod = "GET"
 					if profileID == "direct" {
-						// KeenDNS / direct origin supports full-duplex HTTP/2 streaming POSTs.
-						// stream-one uses 1 H2 stream per flow (vs 2 in stream-up), halving nginx/dispatcher
-						// stream concurrency under Keenetic limits while eliminating split-stream teardown races.
-						desired.Mode = "stream-one"
 						desired.UplinkMethod = "POST"
-					} else {
-						desired.Mode = "packet-up"
-						desired.UplinkMethod = "GET"
 					}
 				case "ws":
 					return desired, fmt.Errorf("%w: WebSocket mode is not supported by VLESS (XHTTP); use xhttp_get", vlessserver.ErrUnsupportedTransport)

@@ -488,6 +488,7 @@ func (s *Service) rollbackLocked(txID string, manifest *SnapshotManifest) error 
 			_ = s.daemon.Stop()
 			s.daemon = nil
 		}
+		s.syncNginxBodyTimeoutLocked()
 		s.syncRealityLocked()
 	}
 

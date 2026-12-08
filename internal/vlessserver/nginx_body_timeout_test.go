@@ -176,3 +176,48 @@ func TestService_StopAndFactoryResetReleaseNginxBodyTimeout(t *testing.T) {
 		t.Fatalf("shutdown touched nginx: %v", f.cmds)
 	}
 }
+
+// umount не удался: наш файл остаётся — иначе монтирование сочтётся чужим и
+// повтор (с правильным PATH, после перезапуска) его уже не снимет.
+func TestSyncNginxBodyTimeout_FailedUmountKeepsOwnership(t *testing.T) {
+	f := withNginxFake(t, true, true)
+	f.failCmd = "umount"
+	if err := syncNginxBodyTimeout(false); err == nil {
+		t.Fatal("expected error")
+	}
+	if _, err := os.Stat(nginxBodyConfPath); err != nil {
+		t.Fatal("our conf removed before umount succeeded")
+	}
+	f.failCmd = ""
+	f.cmds = nil
+	if err := syncNginxBodyTimeout(false); err != nil || !strings.Contains(strings.Join(f.cmds, "|"), "umount") {
+		t.Fatalf("retry did not release: err=%v cmds=%v", err, f.cmds)
+	}
+}
+
+// Отказ правки виден в статусе сервера, а не только в stderr.
+func TestService_NginxBodyTimeoutErrorInStatus(t *testing.T) {
+	f := withNginxFake(t, true, true)
+	f.failCmd = "umount"
+	s := New(t.TempDir(), nil)
+	s.mu.Lock()
+	s.config.Enabled = true
+	s.syncNginxBodyTimeoutLocked()
+	s.mu.Unlock()
+	if got := s.GetStatus().UnavailableReason; !strings.Contains(got, "nginx") {
+		t.Fatalf("status reason = %q", got)
+	}
+}
+
+// Выключение через UpdateConfig и откат транзакции гасят демон мимо
+// syncDaemonLocked — правку надо снять и там.
+func TestService_UpdateConfigDisabledReleasesNginxBodyTimeout(t *testing.T) {
+	f := withNginxFake(t, true, true)
+	s := New(t.TempDir(), nil)
+	if err := s.UpdateConfig(Config{Enabled: false, PublicDomain: "vpn.example.keenetic.pro", PublicPort: 443}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(f.cmds, "|"), "umount") {
+		t.Fatalf("cmds = %v", f.cmds)
+	}
+}
