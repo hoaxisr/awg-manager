@@ -30,8 +30,8 @@ func (f *fakeHost) deps(hook string) Deps {
 			}
 			return nil
 		},
-		Relays: func(context.Context) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr("95.213.212.50"), netip.MustParseAddr("203.0.113.9")}, nil
+		Relays: func(context.Context) ([]netip.Addr, []string, error) {
+			return []netip.Addr{netip.MustParseAddr("95.213.212.50"), netip.MustParseAddr("203.0.113.9")}, nil, nil
 		},
 		Lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr("82.202.219.1"), netip.MustParseAddr("10.0.0.1")}, nil
@@ -232,5 +232,73 @@ func TestApply_RestartSameIfaceKeepsFlows(t *testing.T) {
 	}
 	if f.resets != 0 || slices.ContainsFunc(f.cmds, func(c string) bool { return strings.HasPrefix(c, "conntrack") }) {
 		t.Errorf("flows reset on restart: resets=%d", f.resets)
+	}
+}
+
+// F990: сбой источника не сужает набор — берётся прошлый успешный ответ.
+func TestCollect_KeepsLastGoodOnSourceError(t *testing.T) {
+	fail := false
+	m := New(Deps{
+		Relays: func(context.Context) ([]netip.Addr, []string, error) {
+			if fail {
+				return nil, nil, errors.New("rci")
+			}
+			return []netip.Addr{netip.MustParseAddr("203.0.113.70")}, nil, nil
+		},
+		Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
+			if fail {
+				return nil, errors.New("dns")
+			}
+			if host == "broker.keenetic.cloud" {
+				return []netip.Addr{netip.MustParseAddr("82.202.219.1")}, nil
+			}
+			return nil, nil
+		},
+	})
+	first := m.collect(context.Background())
+	fail = true
+	second := m.collect(context.Background())
+	for _, want := range []string{"203.0.113.70", "82.202.219.1"} {
+		if !slices.Contains(first, want) || !slices.Contains(second, want) {
+			t.Errorf("%s: первый сбор %v, после сбоя %v", want, first, second)
+		}
+	}
+}
+
+// F990: реле, известное только по имени target, разрешается и попадает в набор.
+func TestCollect_ResolvesRelayNames(t *testing.T) {
+	m := New(Deps{
+		Relays: func(context.Context) ([]netip.Addr, []string, error) {
+			return nil, []string{"relay7.keenetic.cloud"}, nil
+		},
+		Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
+			if host == "relay7.keenetic.cloud" {
+				return []netip.Addr{netip.MustParseAddr("203.0.113.71")}, nil
+			}
+			return nil, nil
+		},
+	})
+	if got := m.collect(context.Background()); !slices.Contains(got, "203.0.113.71") {
+		t.Errorf("имя реле не разрешено: %v", got)
+	}
+}
+
+// Реле, ушедшее из успешного ответа NDMS, выпадает вместе с адресом: прошлый
+// ответ держится только на сбое источника, а не копится.
+func TestCollect_DropsRelayGoneFromAnswer(t *testing.T) {
+	names := []string{"relay7.keenetic.cloud"}
+	m := New(Deps{
+		Relays: func(context.Context) ([]netip.Addr, []string, error) { return nil, names, nil },
+		Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
+			if host == "relay7.keenetic.cloud" {
+				return []netip.Addr{netip.MustParseAddr("203.0.113.71")}, nil
+			}
+			return nil, nil
+		},
+	})
+	m.collect(context.Background())
+	names = nil
+	if got := m.collect(context.Background()); slices.Contains(got, "203.0.113.71") {
+		t.Errorf("ушедшее реле осталось в наборе: %v", got)
 	}
 }
