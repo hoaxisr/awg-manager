@@ -303,14 +303,19 @@ func TestUpdate_CatalogFailureKeepsServer(t *testing.T) {
 }
 
 // D3: смена DNS туннеля правит только server у dns-<tag> выходов на его
-// интерфейсе; нечего менять — без записи.
-func TestSyncInterfaceDNS(t *testing.T) {
+// интерфейсе; нечего менять — без записи. R2: DNS берётся из стора в момент
+// синхронизации (под mu), а не из снимка вызывающего — две правки подряд не
+// инвертируются.
+func TestSyncTunnelDNS(t *testing.T) {
 	s, slot := newTestService(t)
 	ctx := context.Background()
 	_ = s.Create(ctx, Input{Tag: "nl", BindInterface: "nwg0", DNSViaInterface: boolp(true)})
 	_ = s.Create(ctx, Input{Tag: "native", BindInterface: "nwg5", DNSViaInterface: boolp(true)})
+	store := s.deps.AWGTunnels.(*fakeAWGStore)
+	setDNS := func(dns string) { store.tunnels[0].DNS = dns }
 	before := slot.writes
-	if err := s.SyncInterfaceDNS("nwg0", "fd00::1, 9.9.9.9"); err != nil {
+	setDNS("fd00::1, 9.9.9.9")
+	if err := s.SyncTunnelDNS(ctx, "a1"); err != nil {
 		t.Fatal(err)
 	}
 	f, _ := parseFile(slot.data)
@@ -323,11 +328,16 @@ func TestSyncInterfaceDNS(t *testing.T) {
 	if slot.writes != before+1 {
 		t.Fatalf("writes = %d", slot.writes)
 	}
-	if err := s.SyncInterfaceDNS("nwg0", "9.9.9.9"); err != nil || slot.writes != before+1 {
+	if err := s.SyncTunnelDNS(ctx, "a1"); err != nil || slot.writes != before+1 {
 		t.Fatalf("повтор: err=%v writes=%d", err, slot.writes)
 	}
+	// Туннеля нет (удалён) — ничего не делается.
+	if err := s.SyncTunnelDNS(ctx, "gone"); err != nil || slot.writes != before+1 {
+		t.Fatalf("нет туннеля: err=%v writes=%d", err, slot.writes)
+	}
 	// DNS снят у туннеля — резервный адрес.
-	if err := s.SyncInterfaceDNS("nwg0", ""); err != nil {
+	setDNS("")
+	if err := s.SyncTunnelDNS(ctx, "a1"); err != nil {
 		t.Fatal(err)
 	}
 	f, _ = parseFile(slot.data)
@@ -342,8 +352,15 @@ func TestSyncInterfaceDNS(t *testing.T) {
 		return ""
 	}
 	w := slot.writes
-	if err := s.SyncInterfaceDNS("nwg0", "8.8.8.8"); !errors.Is(err, ErrInvalid) || slot.writes != w {
+	setDNS("8.8.8.8")
+	if err := s.SyncTunnelDNS(ctx, "a1"); !errors.Is(err, ErrInvalid) || slot.writes != w {
 		t.Fatalf("err=%v writes=%d", err, slot.writes)
+	}
+	// Стор не прочитан — ошибка, файл не тронут.
+	slot.check = nil
+	store.err = errors.New("disk")
+	if err := s.SyncTunnelDNS(ctx, "a1"); err == nil || slot.writes != w {
+		t.Fatalf("сбой стора: err=%v writes=%d", err, slot.writes)
 	}
 }
 

@@ -55,8 +55,9 @@ func TestEditTunnel_DNSChangeSyncsAWGOutbounds(t *testing.T) {
 	})
 	var synced []string
 	var syncErr error
-	h.SetAWGOutboundDNSSync(func(t *storage.AWGTunnel) error {
-		synced = append(synced, t.ID+"="+t.Interface.DNS)
+	h.SetAWGOutboundDNSSync(func(_ context.Context, id string) error {
+		saved, _ := store.Get(id)
+		synced = append(synced, id+"="+saved.Interface.DNS)
 		return syncErr
 	})
 	ctx := context.Background()

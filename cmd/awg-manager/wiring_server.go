@@ -661,8 +661,8 @@ func (a *app) setupRouter() {
 	})
 	a.srv.SetSingboxFakeIPConfigHandler(api.NewSingboxFakeIPConfigHandler(routerSvc, a.loggingService))
 	a.srv.SetAWGOutboundsHandler(api.NewAWGOutboundsHandler(a.awgoutboundsSvc))
-	a.srv.SetAWGOutboundDNSSync(func(t *storage.AWGTunnel) error {
-		return a.awgoutboundsSvc.SyncInterfaceDNS(awgKernelIface(t), t.Interface.DNS)
+	a.srv.SetAWGOutboundDNSSync(func(ctx context.Context, tunnelID string) error {
+		return a.awgoutboundsSvc.SyncTunnelDNS(ctx, tunnelID)
 	})
 	a.srv.SetSingboxConfigHandler(api.NewSingboxConfigHandler(a.sbOrch.ConfigDir))
 	// Эксперт-редактор конфигурации: обзор слотов config.d + draft-пайплайн

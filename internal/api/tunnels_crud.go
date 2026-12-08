@@ -556,9 +556,10 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 
 	warnings := h.svc.CheckAddressConflicts(ctx, id)
 	// D3: DNS туннеля — адрес серверов dns-<tag> у выходов AWG на его
-	// интерфейсе. Карточка уже сохранена, поэтому сбой — предупреждение.
+	// интерфейсе; синхронизация перечитывает запись сама (R2). Карточка уже
+	// сохранена, поэтому сбой — предупреждение.
 	if h.awgDNSSync != nil && saved.Interface.DNS != existing.Interface.DNS {
-		if err := h.awgDNSSync(&saved); err != nil {
+		if err := h.awgDNSSync(ctx, id); err != nil {
 			h.log.Warn("update", merged.Name, "DNS выходов AWG не обновлён: "+err.Error())
 			warnings = append(warnings, "DNS выходов AWG на этом туннеле не обновлён: "+err.Error())
 		}

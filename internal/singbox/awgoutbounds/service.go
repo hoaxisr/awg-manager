@@ -183,14 +183,27 @@ func (s *ServiceImpl) Delete(ctx context.Context, tag string) error {
 	return nil
 }
 
-// SyncInterfaceDNS — DNS туннеля за iface сменился (dns — список из карточки
-// туннеля): у выходов на iface с флажком «DNS через этот интерфейс»
-// обновляется адрес сервера dns-<tag>, остальное не трогается. Нечего менять
-// — без записи.
-func (s *ServiceImpl) SyncInterfaceDNS(iface, dns string) error {
+// SyncTunnelDNS — DNS своего туннеля id сменился: у выходов на его интерфейсе
+// с флажком «DNS через этот интерфейс» обновляется адрес сервера dns-<tag>,
+// остальное не трогается. Запись туннеля перечитывается из стора под mu (R2):
+// синхронизации двух правок подряд сериализованы, последняя пишет актуальный
+// DNS, какой бы ни была очерёдность вызовов. Туннеля нет или нечего менять —
+// без записи.
+func (s *ServiceImpl) SyncTunnelDNS(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	resolver := firstIP(dns)
+	if s.deps.AWGTunnels == nil {
+		return nil
+	}
+	tuns, err := s.deps.AWGTunnels.List(ctx)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(tuns, func(t AWGTunnelInfo) bool { return t.ID == id })
+	if i < 0 || tuns[i].BackendIface == "" {
+		return nil
+	}
+	iface, resolver := tuns[i].BackendIface, firstIP(tuns[i].DNS)
 	return s.mutate(func(f *fileShape) error {
 		f.setResolver(iface, resolver)
 		return nil

@@ -76,8 +76,8 @@ type TunnelsHandler struct {
 	warpAutopilot WarpAutopilotProvider
 
 	// awgDNSSync (optional) — сохранённая смена DNS туннеля в выходы AWG на
-	// его интерфейсе (15-awg.json, D3).
-	awgDNSSync func(t *storage.AWGTunnel) error
+	// его интерфейсе (15-awg.json, D3); запись туннеля перечитывается по ID.
+	awgDNSSync func(ctx context.Context, tunnelID string) error
 
 	// buildTunnelsSnapshot (optional) assembles the composite
 	// {tunnels, external, system} payload used by GetAll and by
@@ -101,7 +101,7 @@ func (h *TunnelsHandler) SetEventBus(bus *events.Bus) { h.bus = bus }
 
 // SetAWGOutboundDNSSync — обновление DNS-серверов выходов AWG на интерфейсе
 // туннеля после сохранённой смены его DNS.
-func (h *TunnelsHandler) SetAWGOutboundDNSSync(fn func(t *storage.AWGTunnel) error) {
+func (h *TunnelsHandler) SetAWGOutboundDNSSync(fn func(ctx context.Context, tunnelID string) error) {
 	h.awgDNSSync = fn
 }
 

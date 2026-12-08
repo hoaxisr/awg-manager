@@ -134,7 +134,7 @@ type Server struct {
 	bypassSetHandler           *api.BypassSetHandler
 	obfuscatorInstallHandler   *api.ObfuscatorInstallHandler
 	awgOutboundsHandler        *api.AWGOutboundsHandler
-	awgOutboundDNSSync         func(t *storage.AWGTunnel) error
+	awgOutboundDNSSync         func(ctx context.Context, tunnelID string) error
 	keendnsCloudHandler        *api.KeenDNSCloudHandler
 	subscriptionHandler        *api.SubscriptionHandler
 	dnsRewritesHandler         *api.DNSRewritesHandler
@@ -436,7 +436,7 @@ func (s *Server) SetAWGOutboundsHandler(h *api.AWGOutboundsHandler) {
 
 // SetAWGOutboundDNSSync — синхронизация DNS выходов AWG при сохранении
 // туннеля (передаётся в TunnelsHandler при сборке маршрутов).
-func (s *Server) SetAWGOutboundDNSSync(fn func(t *storage.AWGTunnel) error) {
+func (s *Server) SetAWGOutboundDNSSync(fn func(ctx context.Context, tunnelID string) error) {
 	s.awgOutboundDNSSync = fn
 }
 
