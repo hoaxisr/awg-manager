@@ -415,6 +415,33 @@ func TestValidateCrossSlotCycle(t *testing.T) {
 	}
 }
 
+// A cycle inside one slot: a subscription member dials through an aggregate
+// group that contains that member (sub-a-m1 -> agg-1 -> sub-a-m1).
+func TestValidateSameSlotGroupCycle(t *testing.T) {
+	o, dir := newDetourTestOrch(t)
+	writeSlot(t, dir, "13-subscriptions.json", `{"outbounds":[
+		{"type":"vless","tag":"sub-a-m1","detour":"agg-1"},
+		{"type":"selector","tag":"sub-a","outbounds":["sub-a-m1"]},
+		{"type":"urltest","tag":"agg-1","outbounds":["sub-a-m1"]}
+	]}`)
+	res := o.Validate()
+	var cycles []ValidationError
+	for _, e := range res.Errors {
+		if e.Kind == "circular-outbound" {
+			cycles = append(cycles, e)
+		}
+	}
+	if len(cycles) != 1 {
+		t.Fatalf("want exactly one circular-outbound error, got %d: %s", len(cycles), res.Error())
+	}
+	if cycles[0].Slot != SlotSubscriptions {
+		t.Errorf("cycle slot = %q, want %q", cycles[0].Slot, SlotSubscriptions)
+	}
+	if want := "agg-1 -> sub-a-m1 -> agg-1"; !strings.Contains(cycles[0].Message, want) {
+		t.Fatalf("want cycle %q, got %q", want, cycles[0].Message)
+	}
+}
+
 // Shared targets without a back edge (diamond) are not a cycle.
 func TestValidateDiamondIsNotCycle(t *testing.T) {
 	o, dir := newDetourTestOrch(t)
