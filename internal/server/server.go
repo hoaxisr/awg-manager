@@ -137,7 +137,6 @@ type Server struct {
 	keendnsCloudHandler        *api.KeenDNSCloudHandler
 	subscriptionHandler        *api.SubscriptionHandler
 	dnsRewritesHandler         *api.DNSRewritesHandler
-	awg3Handler                *api.Awg3Handler
 	clashProxy                 *api.ClashProxy
 	singboxOp                  *singbox.Operator
 	singboxOrch                *singboxorch.Orchestrator
@@ -491,12 +490,6 @@ func (s *Server) SetSubscriptionHandler(h *api.SubscriptionHandler) {
 // /api/singbox/router/dns/rewrites/* routes can be registered.
 func (s *Server) SetDNSRewritesHandler(h *api.DNSRewritesHandler) {
 	s.dnsRewritesHandler = h
-}
-
-// SetAwg3Handler wires the AWG3 endpoint import/CRUD handler so the
-// /api/awg3-endpoints[/{id}] routes can be registered.
-func (s *Server) SetAwg3Handler(h *api.Awg3Handler) {
-	s.awg3Handler = h
 }
 
 // generateInstanceID creates a random 16-byte hex string (32 chars).

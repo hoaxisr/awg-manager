@@ -608,8 +608,8 @@ func (o *Orchestrator) SaveAndValidate(slot Slot, jsonBytes []byte) (ValidationR
 	// Через saveLocked, а не своим writeAtomic в active/: путь обязан
 	// выбираться по enabled, как у всех прочих писателей. Своя копия писала
 	// в active/ безусловно — на выключенном слоте это дало бы файл и там и
-	// там, что Bootstrap считает патологией (F84). Сегодняшние вызывающие
-	// (10-tunnels, 16-awg3) AlwaysOn, так что поведение не меняется.
+	// там, что Bootstrap считает патологией (F84). Сегодняшний вызывающий
+	// (10-tunnels) AlwaysOn, так что поведение не меняется.
 	if err := o.saveLocked(slot, jsonBytes); err != nil {
 		return ValidationResult{}, err
 	}

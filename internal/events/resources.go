@@ -23,7 +23,6 @@ const (
 	ResourceSysInfo    Resource = "sysInfo"
 	ResourcePingcheck  Resource = "pingcheck"
 	ResourceSaveStatus Resource = "saveStatus"
-	ResourceAwg3       Resource = "awg3"
 	ResourceMcpKeys    Resource = "mcpKeys"
 	// ResourceUpdateSnapshots — снимки настроек перед обновлением: появляются
 	// при автообновлении и уходят по сроку без участия страницы.
@@ -73,7 +72,6 @@ var AllResources = []Resource{
 	ResourceSysInfo,
 	ResourcePingcheck,
 	ResourceSaveStatus,
-	ResourceAwg3,
 	ResourceMcpKeys,
 	ResourceUpdateSnapshots,
 	ResourceSingboxStatus,

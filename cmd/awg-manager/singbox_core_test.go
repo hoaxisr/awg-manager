@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hoaxisr/awg-manager/internal/awg3endpoint"
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/singbox"
@@ -16,7 +15,7 @@ import (
 )
 
 // newTestCore собирает ядро над временными каталогами: dir — каталог
-// sing-box (config.d), dataDir — awg3.json. queries/commands nil: ядру без
+// sing-box (config.d), dataDir — каталог данных. queries/commands nil: ядру без
 // NDMS они не нужны, ровно как тестам internal/singbox (newOrchedOperator).
 func newTestCore(t *testing.T) singboxCore {
 	t.Helper()
@@ -82,34 +81,11 @@ func TestBuildSingboxCore_ApplyConfigWritesSlot(t *testing.T) {
 	}
 }
 
-// Пин на подмену meta.HasContent для SlotAwg3: слот AlwaysOn, и без подмены
-// он не считается работой вообще — импортированный endpoint не удержал бы
-// sing-box запущенным (#456).
-// Краснеет на мутации «убрать подмену HasContent для SlotAwg3» — после
-// записи endpoint'а HasActiveWork остаётся false.
-func TestBuildSingboxCore_Awg3HasContent(t *testing.T) {
-	core := newTestCore(t)
-
-	if core.orch.HasActiveWork() {
-		t.Fatal("HasActiveWork=true на пустом ядре")
-	}
-	if err := core.awg3Store.Add(awg3endpoint.Record{
-		ID:       "1",
-		Tag:      "e1",
-		Endpoint: json.RawMessage(`{"type":"awg","tag":"e1"}`),
-	}); err != nil {
-		t.Fatalf("awg3Store.Add: %v", err)
-	}
-	if !core.orch.HasActiveWork() {
-		t.Fatal("HasActiveWork=false при импортированном AWG3-endpoint")
-	}
-}
-
 // Пин на конструирующие строки setupSingboxRuntime: потерянное присваивание
 // полю *app компилятор не ловит (класс дефекта 0c663c006), а nil-поле
 // доезжает до первого обращения уже в рантайме.
 // Краснеет на мутации «удалить любую строку постройки» — например
-// a.awg3Svc = awg3endpoint.NewService(...).
+// a.subSvc = subscription.NewService(...).
 // singboxInstaller НЕ проверяется: на dev-машине detectArch() уходит в
 // warn-ветку и поле остаётся nil — это легальное прод-состояние.
 //
@@ -138,12 +114,6 @@ func TestSetupSingboxRuntime_FieldsConstructed(t *testing.T) {
 	}
 	if a.sbOrch == nil {
 		t.Error("sbOrch не собран")
-	}
-	if a.awg3Store == nil {
-		t.Error("awg3Store не собран")
-	}
-	if a.awg3Svc == nil {
-		t.Error("awg3Svc не собран")
 	}
 	if a.subStore == nil {
 		t.Error("subStore не собран")
@@ -187,5 +157,31 @@ func TestBuildSingboxCore_DeviceProxyMigrationSetsMigratedFlag(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(configD, "12-deviceproxy.json")); err != nil {
 		t.Fatalf("миграция не отработала: %v", err)
+	}
+}
+
+// AWG3 удалён в 2.22: правило на тег его endpoint'а, оставшееся в 20-router,
+// убирает миграция при сборке ядра — иначе оно висело бы unknown-outbound, и
+// проверка оркестратора отказывала бы в каждом reload.
+func TestBuildSingboxCore_AWG3RuleRemoved(t *testing.T) {
+	dir := t.TempDir()
+	configD := filepath.Join(dir, "config.d")
+	if err := os.MkdirAll(configD, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"16-awg3.json":   `{"endpoints":[{"type":"awg","tag":"awg3-nl"}]}`,
+		"20-router.json": `{"route":{"rules":[{"domain":["a.com"],"outbound":"awg3-nl"}]}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(configD, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	core := newTestCoreIn(t, dir)
+	if !core.migrated {
+		t.Error("migrated=false после удаления AWG3")
+	}
+	if res := core.orch.Validate(); strings.Contains(res.Error(), "awg3-nl") {
+		t.Errorf("висячая ссылка на AWG3: %s", res.Error())
 	}
 }

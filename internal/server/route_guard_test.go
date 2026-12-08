@@ -257,7 +257,6 @@ func newGuardServer(t *testing.T) (*Server, *auth.SessionStore) {
 		keendnsCloudHandler:        &api.KeenDNSCloudHandler{},
 		subscriptionHandler:        &api.SubscriptionHandler{},
 		dnsRewritesHandler:         &api.DNSRewritesHandler{},
-		awg3Handler:                &api.Awg3Handler{},
 		clashProxy:                 &api.ClashProxy{},
 		// Ниже — зависимости, за nil-гейтами которых прячутся целые секции
 		// маршрутов. Без них пути не регистрируются вовсе, и гард на них
@@ -310,8 +309,7 @@ func TestAPIRoutes_RejectWithoutSessionAndGateExpert(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, p, nil)
 		// Непустой pattern означает «нашёлся обработчик», не обязательно
 		// точное совпадение: путь под зарегистрированным поддеревом
-		// (/api/servers/, /api/managed-servers/, /api/singbox/clash/,
-		// /api/awg3-endpoints/) отвечает
+		// (/api/servers/, /api/managed-servers/, /api/singbox/clash/) отвечает
 		// поддеревом. Сегодня ни один путь инвентаря так не маскируется.
 		// Поэтому же фикстура намеренно НЕ задаёт config.FrontendFS: с ним
 		// mux.Handle("/") (server_routes.go:1040) ловил бы вообще всё и

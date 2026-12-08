@@ -55,7 +55,6 @@ export const SUBGROUP_FAMILY: Record<string, SubgroupFamily> = {
   // feature
   'deviceproxy': 'feature',
   'proxy': 'feature',
-  'awg3': 'feature',
   'managed': 'feature',
   'awg-outbounds': 'feature',
   'catalog': 'feature',

@@ -100,7 +100,6 @@
 <AddTunnelWizard
 	bind:open={ctx.createModalOpen}
 	preselect={ctx.wizardPreselect}
-	onAwg3={ctx.awg3Visible ? ctx.openAwg3Import : undefined}
 />
 
 <Modal
