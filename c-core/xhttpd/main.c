@@ -296,8 +296,19 @@ int pump_remaining_http_chunks(conn_reader_t *cr, int out_pipe_fd) {
     uint8_t chunk_buf[16384];
     char cl_line[128];
     while (!__atomic_load_n(&g_stop_flag, __ATOMIC_ACQUIRE)) {
-        uint64_t deadline = now_ms() + 120000ULL;
-        if (cr_read_line(cr, cl_line, sizeof(cl_line), deadline, 15000) < 0) return -1;
+        /* Between chunks the upload may stay silent for as long as the tunnel
+         * lives (F985: ssh idle upward). No idle limit here: closing the
+         * session shuts the socket for reading and wakes the poll; peer death
+         * surfaces as POLLHUP/ERR. Ceiling: a peer that vanishes without
+         * FIN/RST holds this worker until the session is reaped. */
+        while (cr->pos >= cr->len) {
+            if (__atomic_load_n(&g_stop_flag, __ATOMIC_ACQUIRE)) return -1;
+            struct pollfd pfd = { .fd = cr->fd, .events = POLLIN };
+            int pr = poll(&pfd, 1, 1000);
+            if (pr < 0 && errno != EINTR) return -1;
+            if (pr > 0) break;
+        }
+        if (cr_read_line(cr, cl_line, sizeof(cl_line), now_ms() + 5000ULL, 5000) < 0) return -1;
         if (!isxdigit((unsigned char)cl_line[0])) return -1;
         errno = 0;
         char *endp = NULL;
