@@ -82,7 +82,6 @@ describe('нет захардкоженного русского текста', 
 	it('кириллица в коде только в файлах из списка исключений', () => {
 		const offenders: string[] = [];
 		for (const [path, src] of Object.entries(sources)) {
-			if (path.startsWith('/src/routes/dev/')) continue; // демо-страницы, в прод не попадают
 			const lines = cyrillicLines(path, src);
 			const allowed = ALLOWED[path];
 			if (allowed ? lines.length !== allowed.lines : lines.length > 0) {

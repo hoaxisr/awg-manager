@@ -36,12 +36,9 @@ func (h *SystemHandler) Info(w http.ResponseWriter, r *http.Request) {
 - Регистрируется в `internal/server/server.go`.
 - Файл вшивается из `internal/openapi/swagger.yaml` через `internal/openapi/embed.go`.
 
-## 3) Как открыть Swagger UI
+## 3) Где взять спеку
 
-- Запусти backend (daemon) и frontend dev-сервер.
-- Открой страницу: `/api-docs`
-- Исходник страницы: `frontend/src/routes/api-docs/+page.svelte`
-- UI получает спеку с `/api/openapi.yaml` (через Vite proxy).
+- Демон отдаёт её по `/api/openapi.yaml`; открыть можно в любом внешнем просмотрщике OpenAPI.
 
 ## 4) Как собрать/пересобрать OpenAPI YAML
 
