@@ -430,7 +430,7 @@ export interface McpKeyCreated extends McpKey {
 // ─────────────────────────────────────────────
 
 /** Подсистема, чьи бинари ставят/снимают ручками /obfuscator/install*. */
-export type ObfuscatorSubsystem = 'obf-phobos' | 'obf-clusterm';
+export type ObfuscatorSubsystem = 'obf-phobos';
 
 /** Ответ GET /obfuscator/install/status. */
 export interface ObfuscatorInstallStatus {

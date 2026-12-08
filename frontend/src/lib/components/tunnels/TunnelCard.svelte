@@ -311,10 +311,13 @@
 					{/if}
 					<WarpAutopilotBadge autopilot={tunnel.warpAutopilot} />
 					{#if tunnel.obfuscator}
-						<Badge variant="info" size="sm">{tunnel.obfuscator.flavor === 'phobos' ? 'Phobos' : 'ClusterM'}</Badge>
+						<Badge variant="info" size="sm">Phobos</Badge>
 						{#if tunnel.obfuscator.relay === 'kernel'}
 							<Badge variant="success" size="sm">{m.tunnels_card_kernel_badge()}</Badge>
 						{/if}
+					{/if}
+					{#if tunnel.obfuscatorRemoved}
+						<Badge variant="warning" size="sm" title={m.tunnels_card_obf_removed_title()}>{m.tunnels_card_obf_removed_badge()}</Badge>
 					{/if}
 				</div>
 			</div>
@@ -383,10 +386,13 @@
 						{/if}
 						<WarpAutopilotBadge autopilot={tunnel.warpAutopilot} />
 						{#if tunnel.obfuscator}
-							<Badge variant="info" size="sm">{tunnel.obfuscator.flavor === 'phobos' ? 'Phobos' : 'ClusterM'}</Badge>
+							<Badge variant="info" size="sm">Phobos</Badge>
 							{#if tunnel.obfuscator.relay === 'kernel'}
 								<Badge variant="success" size="sm">{m.tunnels_card_kernel_badge()}</Badge>
 							{/if}
+						{/if}
+						{#if tunnel.obfuscatorRemoved}
+							<Badge variant="warning" size="sm" title={m.tunnels_card_obf_removed_title()}>{m.tunnels_card_obf_removed_badge()}</Badge>
 						{/if}
 					</div>
 					{#if view === 'compact' && headerStatusHint}

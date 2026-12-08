@@ -39,7 +39,7 @@ type Runner struct {
 	matchFn func(pid int) bool
 }
 
-var ourBinaries = []string{BinaryName(storage.ObfuscatorFlavorPhobos), BinaryName(storage.ObfuscatorFlavorClusterM)}
+var ourBinaries = []string{BinaryName(storage.ObfuscatorFlavorPhobos)}
 
 func NewRunner(d RunnerDeps) *Runner {
 	return &Runner{

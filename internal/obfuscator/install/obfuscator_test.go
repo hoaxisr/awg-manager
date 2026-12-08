@@ -7,7 +7,7 @@ import (
 
 func TestObfSubsystems_SingleBinary(t *testing.T) {
 	s := New(Deps{Arch: "mipsel-3.4"})
-	for _, name := range []string{"obf-phobos", "obf-clusterm"} {
+	for _, name := range []string{"obf-phobos"} {
 		sub, ok := s.subs[name]
 		if !ok {
 			t.Fatalf("%s: подсистемы нет", name)
@@ -35,8 +35,7 @@ func TestEnsureInstalled_NoPinForArch(t *testing.T) {
 
 func TestEmbeddedBinaries_PinsComplete(t *testing.T) {
 	for name, table := range map[string]map[string]BinarySpec{
-		ObfPhobosPinnedVersion:   ObfPhobosEmbeddedBinaries,
-		ObfClusterMPinnedVersion: ObfClusterMEmbeddedBinaries,
+		ObfPhobosPinnedVersion: ObfPhobosEmbeddedBinaries,
 	} {
 		for _, arch := range []string{"aarch64-3.10", "mipsel-3.4", "mips-3.4"} {
 			sp, ok := table[arch]

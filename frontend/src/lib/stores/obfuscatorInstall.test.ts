@@ -33,16 +33,4 @@ describe('obfuscatorInstallStatus', () => {
 		await vi.waitFor(() => expect(statusMock.mock.calls.length).toBeGreaterThan(before));
 		stop();
 	});
-
-	it('у каждой подсистемы свой статус', async () => {
-		const { obfuscatorInstallStatus } = await import('./obfuscatorInstall');
-		const stopP = obfuscatorInstallStatus['obf-phobos'].subscribe(() => {});
-		const stopC = obfuscatorInstallStatus['obf-clusterm'].subscribe(() => {});
-		await vi.waitFor(() => {
-			expect(get(obfuscatorInstallStatus['obf-phobos']).data?.instances).toBe(2);
-			expect(get(obfuscatorInstallStatus['obf-clusterm']).data?.instances).toBe(0);
-		});
-		stopP();
-		stopC();
-	});
 });

@@ -414,7 +414,7 @@ const MOCK_AWG_TUNNELS = [
 		backend: 'kernel',
 		// Обфусцированный туннель, у которого не поднялся релей: причину
 		// состояния бэкенд отдаёт только у таких туннелей.
-		obfuscator: { flavor: 'clusterm', target: 'uk-lon.demo.example:51824', key: 'k', masking: 'AUTO', maxDummy: 0, localPort: 39001 },
+		obfuscator: { flavor: 'phobos', target: 'uk-lon.demo.example:51824', key: 'k', masking: 'AUTO', maxDummy: 0, localPort: 39001 },
 		statusDetails: 'обфускатор не запущен',
 		connectivityCheck: { method: 'http' },
 		pingCheck: { status: 'failed', restartCount: 3, failCount: 3, failThreshold: 3 },

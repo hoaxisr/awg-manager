@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -92,6 +93,8 @@ type removedIntegrationDeps struct {
 //   - файлы абонентов FreeTurn, на которые указывал proxy-instances.json;
 //   - метка zapret-last-running (панель Zapret удалена в 2.22; движок и его
 //     файлы чужие и не трогаются).
+//   - туннели с обфускатором clusterM (удалён в 2.22) — dropClusterM, его
+//     процессы релея и бинарь.
 //
 // Туннели с маркерами wdttClientId/freeTurnClientId — во второй половине (cleanRemovedIntegrationsLateIn).
 //
@@ -115,13 +118,14 @@ func cleanRemovedIntegrationsIn(ctx context.Context, d removedIntegrationDeps) {
 				d.warn("tunnel "+t.ID, err.Error())
 			}
 		}
+		dropClusterM(d.tunnels, list, d.warn)
 	}
 
-	killProcessesByName(binaries, d.warn)
+	killProcessesByName(append(binaries, clusterMBinary), d.warn)
 
 	var files []string
 	files = append(files, freeturnClientsFiles(d)...) // до удаления proxy-instances.json
-	for _, b := range binaries {
+	for _, b := range append(binaries, clusterMBinary) {
 		files = append(files, filepath.Join(d.binDir, b))
 	}
 	for _, n := range []string{"proxy-instances.json", "wdtt.json", "freeturn.json", "wdtt-version.json", "freeturn-version.json", "zapret-last-running"} {
@@ -442,6 +446,35 @@ func killProcessesByName(names []string, warn func(step, msg string)) {
 			if err := childproc.KillGroup(pid); err != nil {
 				warn("kill "+strconv.Itoa(pid), err.Error())
 			}
+		}
+	}
+}
+
+// clusterMBinary — релей обфускатора clusterM, удалённого в 2.22.
+const clusterMBinary = "awgm-wg-obfuscator-clusterm"
+
+// dropClusterM снимает с туннелей удалённый обфускатор clusterM: реальный
+// адрес сервера возвращается в Peer.Endpoint (у такого туннеля там loopback
+// релея), туннель выключается — сервер ClusterM без обфускации не ответит, и
+// включённый туннель мониторинг перезапускал бы по кругу, — пользователь
+// видит пометку ObfuscatorRemoved.
+func dropClusterM(store *storage.AWGTunnelStore, list []storage.AWGTunnel, warn func(step, msg string)) {
+	for _, t := range list {
+		if t.Obfuscator == nil || t.Obfuscator.Flavor != "clusterm" {
+			continue
+		}
+		err := store.Update(t.ID, func(cur *storage.AWGTunnel) error {
+			if cur.Obfuscator == nil || cur.Obfuscator.Flavor != "clusterm" {
+				return storage.ErrNoChange
+			}
+			cur.Peer.Endpoint = cur.Obfuscator.Target
+			cur.Obfuscator = nil
+			cur.Enabled = false
+			cur.ObfuscatorRemoved = "clusterm"
+			return nil
+		})
+		if err != nil && !errors.Is(err, storage.ErrNoChange) {
+			warn("clusterm "+t.ID, err.Error())
 		}
 	}
 }

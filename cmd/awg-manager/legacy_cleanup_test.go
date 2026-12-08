@@ -421,3 +421,56 @@ func TestCleanRemovedIntegrations_ZapretLastRunning(t *testing.T) {
 		t.Errorf("warns = %v", warns)
 	}
 }
+
+// clusterM удалён в 2.22: туннель с ним теряет обфускатор, получает реальный
+// адрес сервера вместо loopback релея, выключается (сервер ClusterM без
+// обфускации не ответит) и несёт пометку; phobos не трогаем; бинарь удаляем.
+func TestCleanRemovedIntegrations_ClusterMTunnels(t *testing.T) {
+	root := t.TempDir()
+	d := removedIntegrationDeps{
+		dataDir:  filepath.Join(root, "data"),
+		binDir:   filepath.Join(root, "bin"),
+		runDir:   filepath.Join(root, "run-awgm"),
+		hookPath: filepath.Join(root, "h.sh"),
+		warn:     func(step, msg string) { t.Errorf("warn %s: %s", step, msg) },
+	}
+	d.tunnels = storage.NewAWGTunnelStoreWithLockDir(filepath.Join(d.dataDir, "tunnels"), filepath.Join(root, "locks"))
+	cm := &storage.AWGTunnel{ID: "awg1", Name: "cm", Backend: "nativewg", Enabled: true,
+		Peer:       storage.AWGPeer{Endpoint: "127.0.0.1:40001"},
+		Obfuscator: &storage.Obfuscator{Flavor: "clusterm", Target: "vpn.example.com:51820", Key: "k", Masking: "STUN", LocalPort: 40001}}
+	ph := &storage.AWGTunnel{ID: "awg2", Name: "ph", Backend: "nativewg", Enabled: true,
+		Peer:       storage.AWGPeer{Endpoint: "127.0.0.1:40002"},
+		Obfuscator: &storage.Obfuscator{Flavor: storage.ObfuscatorFlavorPhobos, Target: "1.2.3.4:443", Key: "k", Masking: "MEDIA", LocalPort: 40002}}
+	for _, tn := range []*storage.AWGTunnel{cm, ph} {
+		if err := d.tunnels.Create(tn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(d.binDir, "awgm-wg-obfuscator-clusterm")
+	writeFile(t, bin)
+
+	cleanRemovedIntegrationsIn(context.Background(), d)
+
+	got, err := d.tunnels.Get("awg1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Obfuscator != nil || got.Peer.Endpoint != "vpn.example.com:51820" || got.Enabled || got.ObfuscatorRemoved != "clusterm" {
+		t.Errorf("clusterM-туннель: obf=%v endpoint=%q enabled=%v mark=%q", got.Obfuscator, got.Peer.Endpoint, got.Enabled, got.ObfuscatorRemoved)
+	}
+	keep, _ := d.tunnels.Get("awg2")
+	if keep.Obfuscator == nil || keep.Peer.Endpoint != "127.0.0.1:40002" || !keep.Enabled || keep.ObfuscatorRemoved != "" {
+		t.Errorf("phobos-туннель изменён: %+v", keep)
+	}
+	if exists(bin) {
+		t.Errorf("остался %s", bin)
+	}
+
+	// Повторный запуск — без изменений и без предупреждений.
+	before, _ := os.Stat(filepath.Join(d.dataDir, "tunnels", "awg1.json"))
+	cleanRemovedIntegrationsIn(context.Background(), d)
+	after, _ := os.Stat(filepath.Join(d.dataDir, "tunnels", "awg1.json"))
+	if before == nil || after == nil || !after.ModTime().Equal(before.ModTime()) {
+		t.Errorf("повтор переписал запись туннеля")
+	}
+}

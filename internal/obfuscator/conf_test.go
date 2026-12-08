@@ -18,9 +18,9 @@ func TestRenderConf(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, got)
 		}
 	}
-	c := RenderConf(&storage.Obfuscator{Flavor: "clusterm", Target: "h:1", Key: "k", Masking: "STUN", LocalPort: 39002}, "203.0.113.5")
-	if strings.Contains(c, "obfuscate-bytes") || strings.Contains(c, "idle-timeout") || strings.Contains(c, "threads") {
-		t.Fatalf("clusterm/zero fields leaked:\n%s", c)
+	c := RenderConf(&storage.Obfuscator{Flavor: "phobos", Target: "h:1", Key: "k", Masking: "STUN", LocalPort: 39002}, "203.0.113.5")
+	if strings.Contains(c, "obfuscate-bytes") || strings.Contains(c, "idle-timeout") {
+		t.Fatalf("zero fields leaked:\n%s", c)
 	}
 }
 

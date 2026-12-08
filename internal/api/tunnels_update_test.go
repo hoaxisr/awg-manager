@@ -856,6 +856,8 @@ func TestTunnelUpdate_FieldInventoryComplete(t *testing.T) {
 		"PolicyHolds":        true,
 		"ResolvedEndpointIP": true,
 		"Locked":             true,
+		// Только сбрасывается любым сохранением карточки (clusterM, 2.22).
+		"ObfuscatorRemoved": true,
 		// Пишет только AWGTunnelStore.Update на смене Name (F535).
 		"PrevName": true,
 	}

@@ -1,12 +1,12 @@
 <script lang="ts">
 	import AmneziaConfEditor from './AmneziaConfEditor.svelte';
 	import VpnLinkPasteImport from './VpnLinkPasteImport.svelte';
-	import ObfuscatorImportForm, { type ManualObfuscator } from './ObfuscatorImportForm.svelte';
+	import ObfuscatorImportForm from './ObfuscatorImportForm.svelte';
 	import { notifications } from '$lib/stores/notifications';
 	import { m } from '$lib/i18n';
-	import { Upload, Clipboard, Link, Check, Shuffle, Waves } from 'lucide-svelte';
+	import { Upload, Clipboard, Link, Check, Shuffle } from 'lucide-svelte';
 
-	export type TunnelImportTab = 'file' | 'paste' | 'vpn' | 'phobos' | 'clusterm';
+	export type TunnelImportTab = 'file' | 'paste' | 'vpn' | 'phobos';
 
 	interface Props {
 		variant?: 'page' | 'modal';
@@ -15,10 +15,9 @@
 		vpnPasteInput?: string;
 		linkPreview?: string;
 		pastePlaceholder?: string;
-		/** Показать вкладки обфускаторов (только страница создания туннеля). */
+		/** Показать вкладку обфускатора (только страница создания туннеля). */
 		obfuscatorTabs?: boolean;
 		obfInstallUrl?: string;
-		obfManual?: ManualObfuscator;
 		onregularconfig?: (meta: { suggestedName?: string }) => void;
 		/** Вызывается после успешного чтения файла (например, подсказка имени). */
 		onfileloaded?: (file: File, content: string) => void;
@@ -32,13 +31,6 @@
 		linkPreview = $bindable(''),
 		obfuscatorTabs = false,
 		obfInstallUrl = $bindable(''),
-		obfManual = $bindable<ManualObfuscator>({
-			target: '',
-			key: '',
-			masking: 'STUN',
-			maxDummy: 4,
-			idleTimeout: 0
-		}),
 		pastePlaceholder = '[Interface]\nPrivateKey = ...\nAddress = 10.0.0.2/32\n\n[Peer]\nPublicKey = ...\nEndpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0',
 		onregularconfig,
 		onfileloaded
@@ -130,15 +122,6 @@
 				<Shuffle size={16} aria-hidden="true" />
 				Phobos
 			</button>
-			<button
-				type="button"
-				class="tab"
-				class:tab-active={activeTab === 'clusterm'}
-				onclick={() => (activeTab = 'clusterm')}
-			>
-				<Waves size={16} aria-hidden="true" />
-				ClusterM
-			</button>
 		{/if}
 	</div>
 
@@ -198,11 +181,7 @@
 			/>
 		{:else if activeTab === 'phobos'}
 			<div class="obf-form">
-				<ObfuscatorImportForm flavor="phobos" bind:content={importContent} bind:installUrl={obfInstallUrl} />
-			</div>
-		{:else if activeTab === 'clusterm'}
-			<div class="obf-form">
-				<ObfuscatorImportForm flavor="clusterm" bind:content={importContent} bind:obfuscator={obfManual} />
+				<ObfuscatorImportForm bind:content={importContent} bind:installUrl={obfInstallUrl} />
 			</div>
 		{/if}
 	</div>

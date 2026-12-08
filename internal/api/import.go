@@ -58,19 +58,6 @@ type ImportConfRequest struct {
 	// InstallURL — ссылка установки Phobos (…/api/install/<token>): роутер сам
 	// качает package.tar.gz и берёт из него .conf. TLS панели не проверяется.
 	InstallURL string `json:"installUrl,omitempty"`
-	// Obfuscator — параметры релея руками (ClusterM). Несовместимо с [instance] в Content.
-	Obfuscator *ObfuscatorImportRequest `json:"obfuscator,omitempty"`
-}
-
-// ObfuscatorImportRequest — пользовательские поля релея при ручном вводе.
-type ObfuscatorImportRequest struct {
-	Flavor         string `json:"flavor"` // "phobos" | "clusterm" (пусто = clusterm)
-	Target         string `json:"target"`
-	Key            string `json:"key"`
-	Masking        string `json:"masking"`
-	MaxDummy       int    `json:"maxDummy"`
-	IdleTimeout    int    `json:"idleTimeout,omitempty"`
-	ObfuscateBytes int    `json:"obfuscateBytes,omitempty"`
 }
 
 // ImportConf imports a WireGuard/AmneziaWG config file.
@@ -173,7 +160,7 @@ func obfImportErrCode(err error) string {
 }
 
 // resolveObfuscatorImport приводит запрос к (Content без обёрток, параметры релея):
-// install-ссылка → phobos:// → `= none` → [instance] (phobos) | ручные поля (clusterm).
+// install-ссылка → phobos:// → `= none` → [instance] (phobos) .
 // Саму секцию [instance] из контента срезает Import — здесь она только читается.
 func (h *ImportHandler) resolveObfuscatorImport(ctx context.Context, req *ImportConfRequest) (*storage.Obfuscator, []string, error) {
 	if req.InstallURL != "" {
@@ -204,8 +191,6 @@ func (h *ImportHandler) resolveObfuscatorImport(ctx context.Context, req *Import
 	}
 	var o *storage.Obfuscator
 	switch {
-	case present && req.Obfuscator != nil:
-		return nil, nil, &obfImportError{"OBFUSCATOR_CONFLICT", "конфиг уже содержит [instance] — это конфиг Phobos, импортируйте его во вкладке Phobos"}
 	case present:
 		o = inst
 		if len(unknown) > 0 {
@@ -216,14 +201,6 @@ func (h *ImportHandler) resolveObfuscatorImport(ctx context.Context, req *Import
 		// молча дал бы обычный nativewg-туннель, который потом падает на
 		// старте с чужим «добавьте параметры AWG».
 		return nil, nil, &obfImportError{"OBFUSCATOR_INVALID", "в пакете Phobos нет секции [instance]"}
-	case req.Obfuscator != nil:
-		m := req.Obfuscator
-		flavor := m.Flavor
-		if flavor == "" {
-			flavor = storage.ObfuscatorFlavorClusterM
-		}
-		o = &storage.Obfuscator{Flavor: flavor, Target: m.Target, Key: m.Key, Masking: strings.ToUpper(m.Masking),
-			MaxDummy: m.MaxDummy, IdleTimeout: m.IdleTimeout, ObfuscateBytes: m.ObfuscateBytes}
 	default:
 		return nil, nil, nil
 	}

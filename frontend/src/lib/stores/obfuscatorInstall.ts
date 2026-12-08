@@ -25,5 +25,4 @@ function storeFor(subsystem: ObfuscatorSubsystem): PollingStore<ObfuscatorInstal
 
 export const obfuscatorInstallStatus: Record<ObfuscatorSubsystem, PollingStore<ObfuscatorInstallStatus>> = {
 	'obf-phobos': storeFor('obf-phobos'),
-	'obf-clusterm': storeFor('obf-clusterm'),
 };

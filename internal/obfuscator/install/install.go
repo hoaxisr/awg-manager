@@ -96,11 +96,6 @@ func New(d Deps) *Service {
 				bin:  filepath.Join(defaultBinDir, "awgm-wg-obfuscator-phobos"),
 				spec: archSpec(ObfPhobosEmbeddedBinaries, d.Arch),
 			},
-			"obf-clusterm": {
-				name: "obf-clusterm",
-				bin:  filepath.Join(defaultBinDir, "awgm-wg-obfuscator-clusterm"),
-				spec: archSpec(ObfClusterMEmbeddedBinaries, d.Arch),
-			},
 		},
 	}
 }
@@ -113,7 +108,7 @@ func archSpec(table map[string]BinarySpec, arch string) *BinarySpec {
 	return &spec
 }
 
-// EnsureInstalled — путь к бинарю подсистемы ("obf-phobos" | "obf-clusterm");
+// EnsureInstalled — путь к бинарю подсистемы ("obf-phobos");
 // если бинаря нет или он не совпадает с пином, докачивает. Установка
 // сериализована: второй параллельный вызов получает отказ.
 func (s *Service) EnsureInstalled(ctx context.Context, subsystem string) (string, error) {
@@ -144,7 +139,7 @@ func (s *Service) EnsureInstalled(ctx context.Context, subsystem string) (string
 	return sub.bin, nil
 }
 
-// Status — статус установки подсистемы ("obf-phobos" | "obf-clusterm").
+// Status — статус установки подсистемы ("obf-phobos").
 func (s *Service) Status(subsystem string) (Status, error) {
 	sub, err := s.pick(subsystem)
 	if err != nil {
@@ -210,7 +205,7 @@ func (s *Service) Uninstall(subsystem string) error {
 func (s *Service) pick(name string) (*subsys, error) {
 	sub, ok := s.subs[strings.TrimSpace(name)]
 	if !ok {
-		return nil, fmt.Errorf("неизвестная подсистема %q: ожидается obf-phobos или obf-clusterm", name)
+		return nil, fmt.Errorf("неизвестная подсистема %q: ожидается obf-phobos", name)
 	}
 	return sub, nil
 }

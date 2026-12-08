@@ -20,17 +20,14 @@
 
 	const OBFUSCATORS = [
 		{ key: 'obf-phobos' as const, label: 'wg-obfuscator (Phobos)' },
-		{ key: 'obf-clusterm' as const, label: 'wg-obfuscator (ClusterM)' },
 	];
 	const busyState = pageState<Record<string, boolean>>('obfuscator-busy', () => ({}));
 
 	// Автоподписка `$store` работает только с идентификатором, поэтому
 	// store'ы разложены по переменным.
 	const phobosStore = obfuscatorInstallStatus['obf-phobos'];
-	const clusterMStore = obfuscatorInstallStatus['obf-clusterm'];
 	const statuses = $derived({
 		'obf-phobos': $phobosStore.data,
-		'obf-clusterm': $clusterMStore.data,
 	});
 
 	async function run(

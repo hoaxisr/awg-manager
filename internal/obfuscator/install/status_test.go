@@ -119,16 +119,17 @@ func TestEnsureInstalled_DownloadsStale(t *testing.T) {
 
 func TestUninstall_RemovesOnlyOwnBinary(t *testing.T) {
 	s := newTestService(t, Deps{InstanceCount: func(string) (int, error) { return 0, nil }}, "bin")
-	a, b := s.subs["obf-phobos"], s.subs["obf-clusterm"]
+	a := s.subs["obf-phobos"]
+	other := filepath.Join(filepath.Dir(a.bin), "awgm-other")
 	writeBin(t, a.bin, "bin")
-	writeBin(t, b.bin, "bin")
+	writeBin(t, other, "bin")
 	if err := s.Uninstall("obf-phobos"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(a.bin); !os.IsNotExist(err) {
 		t.Fatalf("бинарь пережил удаление: %v", err)
 	}
-	if _, err := os.Stat(b.bin); err != nil {
+	if _, err := os.Stat(other); err != nil {
 		t.Fatalf("снесён чужой бинарь: %v", err)
 	}
 	if err := s.Uninstall("obf-phobos"); err != nil {

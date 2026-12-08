@@ -1908,11 +1908,6 @@ definitions:
         type: string
       name:
         type: string
-      obfuscator:
-        allOf:
-        - $ref: '#/definitions/api.ObfuscatorImportRequest'
-        description: Obfuscator — параметры релея руками (ClusterM). Несовместимо
-          с [instance] в Content.
     type: object
   api.KeenDNSCloudCandidate:
     properties:
@@ -2676,7 +2671,6 @@ definitions:
       flavor:
         enum:
         - phobos
-        - clusterm
         example: phobos
         type: string
       idleTimeout:
@@ -2706,24 +2700,6 @@ definitions:
         example: 1.2.3.4:51824
         type: string
     type: object
-  api.ObfuscatorImportRequest:
-    properties:
-      flavor:
-        description: '"phobos" | "clusterm" (пусто = clusterm)'
-        type: string
-      idleTimeout:
-        type: integer
-      key:
-        type: string
-      masking:
-        type: string
-      maxDummy:
-        type: integer
-      obfuscateBytes:
-        type: integer
-      target:
-        type: string
-    type: object
   api.ObfuscatorInstallMessage:
     properties:
       message:
@@ -2733,7 +2709,7 @@ definitions:
   api.ObfuscatorInstallRequest:
     properties:
       subsystem:
-        description: Subsystem — obf-phobos | obf-clusterm.
+        description: Subsystem — obf-phobos.
         example: obf-phobos
         type: string
     type: object
@@ -2758,7 +2734,6 @@ definitions:
       flavor:
         enum:
         - phobos
-        - clusterm
         example: phobos
         type: string
       localPort:
@@ -7115,6 +7090,9 @@ definitions:
         type: string
       obfuscator:
         $ref: '#/definitions/api.ObfuscatorItemDTO'
+      obfuscatorRemoved:
+        example: clusterm
+        type: string
       pingCheck:
         $ref: '#/definitions/api.TunnelPingCheckStatus'
       resolvedIspInterface:
@@ -12648,7 +12626,7 @@ paths:
   /obfuscator/install/status:
     get:
       parameters:
-      - description: 'Подсистема: obf-phobos|obf-clusterm'
+      - description: 'Подсистема: obf-phobos'
         in: query
         name: subsystem
         required: true
