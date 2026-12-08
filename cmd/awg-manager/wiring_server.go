@@ -653,6 +653,9 @@ func (a *app) setupRouter() {
 	})
 	a.srv.SetSingboxFakeIPConfigHandler(api.NewSingboxFakeIPConfigHandler(routerSvc, a.loggingService))
 	a.srv.SetAWGOutboundsHandler(api.NewAWGOutboundsHandler(a.awgoutboundsSvc))
+	a.srv.SetAWGOutboundDNSSync(func(t *storage.AWGTunnel) error {
+		return a.awgoutboundsSvc.SyncInterfaceDNS(awgKernelIface(t), t.Interface.DNS)
+	})
 	a.srv.SetSingboxConfigHandler(api.NewSingboxConfigHandler(a.sbOrch.ConfigDir))
 	// Эксперт-редактор конфигурации: обзор слотов config.d + draft-пайплайн
 	// пользовательского слота 90-user.json (единственный слот без продюсера).

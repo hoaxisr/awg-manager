@@ -134,6 +134,7 @@ type Server struct {
 	bypassSetHandler           *api.BypassSetHandler
 	obfuscatorInstallHandler   *api.ObfuscatorInstallHandler
 	awgOutboundsHandler        *api.AWGOutboundsHandler
+	awgOutboundDNSSync         func(t *storage.AWGTunnel) error
 	keendnsCloudHandler        *api.KeenDNSCloudHandler
 	subscriptionHandler        *api.SubscriptionHandler
 	dnsRewritesHandler         *api.DNSRewritesHandler
@@ -431,6 +432,12 @@ func (s *Server) SetSingboxFakeIPConfigHandler(h *api.SingboxFakeIPConfigHandler
 // so /api/singbox/awg-outbounds/tags can be registered.
 func (s *Server) SetAWGOutboundsHandler(h *api.AWGOutboundsHandler) {
 	s.awgOutboundsHandler = h
+}
+
+// SetAWGOutboundDNSSync — синхронизация DNS выходов AWG при сохранении
+// туннеля (передаётся в TunnelsHandler при сборке маршрутов).
+func (s *Server) SetAWGOutboundDNSSync(fn func(t *storage.AWGTunnel) error) {
+	s.awgOutboundDNSSync = fn
 }
 
 // SetKeenDNSCloudHandler injects the KeenDNS Cloud module handler.

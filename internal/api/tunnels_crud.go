@@ -478,6 +478,7 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 	// переписать оркестратор, pingcheck. Транзакция читает её
 	// заново под локом, и та же функция кладёт на неё ТОЛЬКО присланные
 	// поля — всё остальное остаётся таким, каким его оставил сосед.
+	var saved storage.AWGTunnel
 	if err := h.store.Update(id, func(t *storage.AWGTunnel) error {
 		applyTunnelUpdate(t, &req)
 		// svc.Update, настраивая маршрут до нового endpoint'а, попутно
@@ -488,6 +489,7 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		if merged.ResolvedEndpointIP != "" && merged.ResolvedEndpointIP != existing.ResolvedEndpointIP {
 			t.ResolvedEndpointIP = merged.ResolvedEndpointIP
 		}
+		saved = *t
 		return nil
 	}); err != nil {
 		h.log.Warn("update", merged.Name, "Failed to update tunnel: "+err.Error())
@@ -552,7 +554,17 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		config.InterfaceKeysDropped(existing, &merged) &&
 		h.svc.GetState(ctx, id).State == tunnel.StateRunning
 
-	return EditedTunnel{Warnings: h.svc.CheckAddressConflicts(ctx, id), NeedsRestart: needsRestart}, nil
+	warnings := h.svc.CheckAddressConflicts(ctx, id)
+	// D3: DNS туннеля — адрес серверов dns-<tag> у выходов AWG на его
+	// интерфейсе. Карточка уже сохранена, поэтому сбой — предупреждение.
+	if h.awgDNSSync != nil && saved.Interface.DNS != existing.Interface.DNS {
+		if err := h.awgDNSSync(&saved); err != nil {
+			h.log.Warn("update", merged.Name, "DNS выходов AWG не обновлён: "+err.Error())
+			warnings = append(warnings, "DNS выходов AWG на этом туннеле не обновлён: "+err.Error())
+		}
+	}
+
+	return EditedTunnel{Warnings: warnings, NeedsRestart: needsRestart}, nil
 }
 
 // tunnelLockedMessage — текст 403 у всех шести защищённых операций (#818).
