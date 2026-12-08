@@ -137,6 +137,8 @@
 					}
 				}
 			},
+			// Обрыв потока — повод проверить сервер сразу, а не через 30 с (F983).
+			onError: () => healthMonitor.check(),
 			onDisconnected: () => {
 				// Phase C: serverOnline.set() is gone (derived from healthMonitor);
 				// nothing else needs to happen on disconnect — health monitor owns the overlay.

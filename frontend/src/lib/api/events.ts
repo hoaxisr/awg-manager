@@ -95,6 +95,8 @@ export interface SSEEventHandlers {
 	// Connection lifecycle
 	onConnected?: (data?: { ok?: boolean; instanceId?: string }) => void;
 	onDisconnected?: () => void;
+	/** Любая ошибка потока, в том числе перед автопереподключением. */
+	onError?: () => void;
 
 	// System events
 	onSystemReady?: (data: { ok: boolean; instanceId: string }) => void;
@@ -233,6 +235,7 @@ export function connectSSE(handlers: SSEEventHandlers): () => void {
 	}) as EventListener);
 
 	es.onerror = () => {
+		handlers.onError?.();
 		if (es.readyState === EventSource.CLOSED) {
 			handlers.onDisconnected?.();
 		}
