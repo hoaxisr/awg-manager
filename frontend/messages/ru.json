@@ -2785,6 +2785,8 @@
 	"sb_router_awg_outbound_iface": "Интерфейс туннеля",
 	"sb_router_awg_outbound_iface_absent": "нет в системе",
 	"sb_router_awg_outbound_err_iface": "Выберите интерфейс туннеля",
+	"sb_router_awg_outbound_iface_taken": "занят выходом «{tag}»",
+	"sb_router_awg_outbound_ifaces_error": "Не удалось загрузить интерфейсы: {error}",
 	"sb_router_awg_outbound_delete_title": "Удалить выход через AWG",
 	"sb_router_awg_outbound_deleted": "Выход через AWG удалён",
 	"routing_singbox_dns_type_udp": "UDP (обычный DNS)",

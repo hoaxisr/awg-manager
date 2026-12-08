@@ -8,10 +8,12 @@
 	interface Props {
 		/** Правимый outbound; нет — создание. */
 		outbound?: AWGTagInfo;
+		/** Все выходы через AWG: интерфейс, занятый другим, недоступен (один выход на интерфейс). */
+		outbounds: AWGTagInfo[];
 		onClose: () => void;
 		onSave: (o: AWGOutboundInput) => Promise<void> | void;
 	}
-	let { outbound, onClose, onSave }: Props = $props();
+	let { outbound, outbounds, onClose, onSave }: Props = $props();
 
 	// svelte-ignore state_referenced_locally
 	const initial = { tag: outbound?.tag ?? '', iface: outbound?.iface ?? '', dns: outbound?.dnsViaInterface ?? false };
@@ -21,18 +23,29 @@
 
 	let ifaces = $state<AWGOutboundInterface[]>([]);
 	let ifacesLoading = $state(true);
+	let ifacesError = $state('');
 	$effect(() => {
 		api.getAWGOutboundInterfaces()
 			.then((l) => { ifaces = l; })
-			.catch(() => { ifaces = []; })
+			.catch((e) => { ifacesError = e instanceof Error ? e.message : String(e); })
 			.finally(() => { ifacesLoading = false; });
 	});
 
+	// Интерфейс → тег выхода, который его уже занял (кроме правимого).
+	const takenBy = $derived(
+		new Map(outbounds.filter((o) => o.tag !== outbound?.tag).map((o) => [o.iface, o.tag])),
+	);
+
 	const ifaceOptions = $derived.by<DropdownOption[]>(() => {
-		const opts: DropdownOption[] = ifaces.map((i) => ({
-			value: i.name,
-			label: i.up ? `${i.label} (${i.name})` : `${i.label} (${i.name}) — ${m.sb_router_awg_outbound_iface_absent()}`,
-		}));
+		const opts: DropdownOption[] = ifaces.map((i) => {
+			const taken = takenBy.get(i.name);
+			return {
+				value: i.name,
+				label: i.up ? `${i.label} (${i.name})` : `${i.label} (${i.name}) — ${m.sb_router_awg_outbound_iface_absent()}`,
+				disabled: taken !== undefined,
+				description: taken !== undefined ? m.sb_router_awg_outbound_iface_taken({ tag: taken }) : undefined,
+			};
+		});
 		// Своя привязка, которой нет в каталоге (туннель пропал из NDMS), —
 		// остаётся выбранной, а не пустым полем.
 		if (bindInterface && !ifacesLoading && !ifaces.some((i) => i.name === bindInterface)) {
@@ -94,6 +107,9 @@
 				disabled={ifacesLoading || ifaceOptions.length === 0}
 				fullWidth
 			/>
+			{#if ifacesError}
+				<div class="error">{m.sb_router_awg_outbound_ifaces_error({ error: ifacesError })}</div>
+			{/if}
 		</div>
 
 		<Toggle

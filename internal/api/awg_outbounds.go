@@ -122,7 +122,7 @@ func (h *AWGOutboundsHandler) Interfaces(w http.ResponseWriter, r *http.Request)
 // Create adds an AWG outbound.
 //
 //	@Summary		Add AWG outbound
-//	@Description	Adds a direct outbound bound to an AWG tunnel interface to 15-awg.json; dns_via_interface adds its dns-<tag> server.
+//	@Description	Adds a direct outbound bound to an AWG tunnel interface to 15-awg.json; dns_via_interface adds its dns-<tag> server. One outbound per interface and tags taken by other slots (outbounds and DNS servers, every copy) are refused (409); a candidate failing the merged sing-box check is refused (400) and nothing is written.
 //	@Tags			singbox
 //	@Accept			json
 //	@Produce		json
@@ -149,7 +149,7 @@ func (h *AWGOutboundsHandler) Create(w http.ResponseWriter, r *http.Request) {
 // Update edits an AWG outbound.
 //
 //	@Summary		Update AWG outbound
-//	@Description	Renames, rebinds or toggles DNS of an AWG outbound. Rename and DNS removal are refused (409) while the old tag or its dns-<tag> is referenced.
+//	@Description	Renames, rebinds or toggles DNS of an AWG outbound. Rename and DNS removal are refused (409) while the old tag or its dns-<tag> is referenced; moving onto an interface used by another outbound is refused (409); a candidate failing the merged sing-box check is refused (400).
 //	@Tags			singbox
 //	@Accept			json
 //	@Produce		json

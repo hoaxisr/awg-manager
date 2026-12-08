@@ -14247,7 +14247,10 @@ paths:
       consumes:
       - application/json
       description: Adds a direct outbound bound to an AWG tunnel interface to 15-awg.json;
-        dns_via_interface adds its dns-<tag> server.
+        dns_via_interface adds its dns-<tag> server. One outbound per interface and
+        tags taken by other slots (outbounds and DNS servers, every copy) are refused
+        (409); a candidate failing the merged sing-box check is refused (400) and
+        nothing is written.
       parameters:
       - description: AWG outbound
         in: body
@@ -14371,7 +14374,9 @@ paths:
       consumes:
       - application/json
       description: Renames, rebinds or toggles DNS of an AWG outbound. Rename and
-        DNS removal are refused (409) while the old tag or its dns-<tag> is referenced.
+        DNS removal are refused (409) while the old tag or its dns-<tag> is referenced;
+        moving onto an interface used by another outbound is refused (409); a candidate
+        failing the merged sing-box check is refused (400).
       parameters:
       - description: Tag + new outbound
         in: body

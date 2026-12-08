@@ -2693,6 +2693,8 @@
 	"sb_router_awg_outbound_iface": "Tunnel interface",
 	"sb_router_awg_outbound_iface_absent": "not present",
 	"sb_router_awg_outbound_err_iface": "Choose a tunnel interface",
+	"sb_router_awg_outbound_iface_taken": "used by outbound \"{tag}\"",
+	"sb_router_awg_outbound_ifaces_error": "Failed to load interfaces: {error}",
 	"sb_router_awg_outbound_delete_title": "Delete outbound via AWG",
 	"sb_router_awg_outbound_deleted": "Outbound via AWG deleted",
 	"routing_singbox_dns_type_udp": "UDP (plain DNS)",

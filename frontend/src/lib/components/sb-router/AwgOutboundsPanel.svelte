@@ -96,11 +96,11 @@
 </SidePanel>
 
 {#if addOpen}
-  <AwgOutboundEditModal onClose={() => (addOpen = false)} onSave={saveNew} />
+  <AwgOutboundEditModal outbounds={list} onClose={() => (addOpen = false)} onSave={saveNew} />
 {/if}
 
 {#if editTarget}
-  <AwgOutboundEditModal outbound={editTarget} onClose={() => (editTag = null)} onSave={saveEdit} />
+  <AwgOutboundEditModal outbound={editTarget} outbounds={list} onClose={() => (editTag = null)} onSave={saveEdit} />
 {/if}
 
 <ConfirmModal
