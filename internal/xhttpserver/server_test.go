@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/testutil"
@@ -538,6 +539,7 @@ func TestXHTTPServer_PacketUpStreamUpStreamOneAndLargePayload(t *testing.T) {
 	go func() {
 		resp, err := http.Get(baseURL + "/?sid=largesession")
 		if err == nil {
+			prefetchBody(resp, len(largePayload)+2)
 			largeRespCh <- resp
 		}
 	}()
@@ -763,6 +765,7 @@ func TestXHTTPServer_PathStyleSplitStreamSimulation(t *testing.T) {
 			downErrCh <- err
 			return
 		}
+		prefetchBody(resp, len(payload2MiB)+2)
 		downCh <- resp
 	}()
 	time.Sleep(30 * time.Millisecond)
@@ -1422,4 +1425,20 @@ func TestXHTTPServer_LANPrivateTCPNoPrematureReadTimeout(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+// prefetchBody reads the first n bytes of a downlink while the test is still
+// uploading and swaps the body for the buffered copy. The echo target writes
+// back as it reads; an unread downlink fills the loopback socket buffers, the
+// upload pipe stalls and the daemon answers 410 after its 10 s write deadline.
+// A real client reads both directions at once (F991).
+func prefetchBody(resp *http.Response, n int) {
+	buf := make([]byte, n)
+	m, err := io.ReadFull(resp.Body, buf)
+	_ = resp.Body.Close()
+	var body io.Reader = bytes.NewReader(buf[:m])
+	if err != nil {
+		body = io.MultiReader(body, iotest.ErrReader(err))
+	}
+	resp.Body = io.NopCloser(body)
 }
