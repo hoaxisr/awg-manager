@@ -26,7 +26,6 @@ export type ResourceKey =
 	| 'routing.policyInterfaces'    // ResourceRoutingPolicyInterfaces
 	| 'routing.clientRoutes'        // ResourceRoutingClientRoutes
 	| 'routing.tunnels'             // ResourceRoutingTunnels
-	| 'routing.zapretStatus'        // ResourceRoutingZapretStatus
 	| 'routing.autolistStatus'      // публикатора НЕТ: сателлит — внешний процесс, стор живёт на опросе
 	| 'deviceproxy.config'           // ResourceDeviceProxyConfig   — also clears missing-target banner
 	| 'deviceproxy.outbounds'       // публикатора НЕТ: ключ живёт ради invalidateAll() при выходе из отказа

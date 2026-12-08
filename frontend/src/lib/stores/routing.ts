@@ -11,7 +11,6 @@
 import { derived, type Readable } from 'svelte/store';
 import { createPollingStore, type PollingStore, type PollingState } from './polling';
 import { registerStore, type ResourceKey } from './storeRegistry';
-import { zapretStatus } from './zapret';
 import type {
 	DnsRoute,
 	StaticRouteList,
@@ -168,5 +167,4 @@ export function invalidateAllRouting(): void {
 	clientRoutesStore.invalidate();
 	routingTunnelsStore.invalidate();
 	// Без подписчиков (уровень ниже expert) только помечает устаревшим.
-	zapretStatus.invalidate();
 }

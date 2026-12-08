@@ -20,12 +20,6 @@ vi.mock('$lib/stores/singbox', async () => {
 		},
 	};
 });
-vi.mock('$lib/stores/zapret', async () => {
-	const { readable } = await import('svelte/store');
-	return { zapretStatusIfExpert: readable({ data: { installed: true, running: true, base: '/opt/zapret' } }) };
-});
-const zapret = vi.hoisted(() => ({ run: vi.fn() }));
-vi.mock('$lib/components/zapret', () => ({ runZapretControl: zapret.run }));
 
 import { setSettings } from '$lib/stores/settings';
 import type { Settings } from '$lib/types';
@@ -35,7 +29,6 @@ import InstallSettings from './InstallSettings.svelte';
 import NdmsProxyRow from './NdmsProxyRow.svelte';
 import PingTargetsCard from './PingTargetsCard.svelte';
 import SingboxSection from './SingboxSection.svelte';
-import ZapretCard from './ZapretCard.svelte';
 import { SettingsEditor } from './settingsEditor.svelte';
 
 type Cards = ComponentProps<typeof Host>['cards'];
@@ -98,14 +91,6 @@ describe('черновики страницы настроек', () => {
 
 describe('идущая операция переживает уход со вкладки: вторую не запустить', () => {
 	const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>('button', { name });
-
-	it('zapret', async () => {
-		zapret.run.mockReturnValue(pending());
-		const { leave } = tab([{ component: ZapretCard }]);
-		await fireEvent.click(button('Перезапустить'));
-		await leave();
-		expect(button(/Перезапустить/).disabled).toBe(true);
-	});
 
 	it('NDMS Proxy', async () => {
 		api.singboxToggleNDMSProxy.mockReturnValue(pending());

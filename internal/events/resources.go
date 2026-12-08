@@ -43,7 +43,6 @@ const (
 	ResourceRoutingPolicyDevices    Resource = "routing.policyDevices"
 	ResourceRoutingPolicyInterfaces Resource = "routing.policyInterfaces"
 	ResourceRoutingClientRoutes     Resource = "routing.clientRoutes"
-	ResourceRoutingZapretStatus     Resource = "routing.zapretStatus"
 
 	ResourceDeviceProxyConfig  Resource = "deviceproxy.config"
 	ResourceDeviceProxyRuntime Resource = "deviceproxy.runtime"
@@ -90,7 +89,6 @@ var AllResources = []Resource{
 	ResourceRoutingPolicyDevices,
 	ResourceRoutingPolicyInterfaces,
 	ResourceRoutingClientRoutes,
-	ResourceRoutingZapretStatus,
 	ResourceDeviceProxyConfig,
 	ResourceDeviceProxyRuntime,
 	ResourceFirc,

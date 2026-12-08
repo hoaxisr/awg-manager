@@ -400,3 +400,24 @@ func TestCleanRemovedIntegrationsLate(t *testing.T) {
 		t.Errorf("warns = %v", warns)
 	}
 }
+
+// Zapret удалён из панели: метка последнего запуска в каталоге данных — наш
+// файл, его убираем; отсутствие файла — не ошибка.
+func TestCleanRemovedIntegrations_ZapretLastRunning(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	marker := filepath.Join(data, "zapret-last-running")
+	writeFile(t, marker)
+	var warns []string
+	d := removedIntegrationDeps{dataDir: data, awgmDir: filepath.Join(root, "awgm"), binDir: root, runDir: filepath.Join(root, "run"),
+		hookPath: filepath.Join(root, "h.sh"), warn: func(step, msg string) { warns = append(warns, step+": "+msg) }}
+
+	cleanRemovedIntegrationsIn(context.Background(), d)
+	if exists(marker) {
+		t.Errorf("остался %s", marker)
+	}
+	cleanRemovedIntegrationsIn(context.Background(), d)
+	if len(warns) != 0 {
+		t.Errorf("warns = %v", warns)
+	}
+}

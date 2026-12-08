@@ -11,7 +11,6 @@ export * from './types/singbox';
 export * from './types/sbRouter';
 export * from './types/subscriptions';
 export * from './types/awg3';
-export * from './types/zapret';
 export * from './types/autolist';
 export * from './types/xray';
 export * from './types/firc';

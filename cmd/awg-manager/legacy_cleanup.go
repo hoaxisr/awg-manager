@@ -89,7 +89,9 @@ type removedIntegrationDeps struct {
 //   - правила iptables с метками AWGM_WDTT / AWGM_WDTT_LAN, цепочка
 //     awgm_wdtt_mangle и правила :53 / FORWARD на интерфейсах интеграции;
 //   - ссылки iface:wdtt0 / iface:wdttraw0 в настройках sing-box;
-//   - файлы абонентов FreeTurn, на которые указывал proxy-instances.json.
+//   - файлы абонентов FreeTurn, на которые указывал proxy-instances.json;
+//   - метка zapret-last-running (панель Zapret удалена в 2.22; движок и его
+//     файлы чужие и не трогаются).
 //
 // Туннели с маркерами wdttClientId/freeTurnClientId — во второй половине (cleanRemovedIntegrationsLateIn).
 //
@@ -122,7 +124,7 @@ func cleanRemovedIntegrationsIn(ctx context.Context, d removedIntegrationDeps) {
 	for _, b := range binaries {
 		files = append(files, filepath.Join(d.binDir, b))
 	}
-	for _, n := range []string{"proxy-instances.json", "wdtt.json", "freeturn.json", "wdtt-version.json", "freeturn-version.json"} {
+	for _, n := range []string{"proxy-instances.json", "wdtt.json", "freeturn.json", "wdtt-version.json", "freeturn-version.json", "zapret-last-running"} {
 		files = append(files, filepath.Join(d.dataDir, n))
 	}
 	files = append(files, d.hookPath)
