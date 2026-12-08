@@ -180,3 +180,31 @@ func TestMigrateAWGOutbounds_UnreadableSlotFailsClosed(t *testing.T) {
 		t.Fatal("маркер поставлен")
 	}
 }
+
+// R7: слот не зарегистрирован (Register упал) — его ссылок миграция не видит,
+// поэтому отказ без записи и без маркера, а не удаление выходов.
+func TestMigrateAWGOutbounds_UnregisteredSlotFailsClosed(t *testing.T) {
+	dataDir, configDir := t.TempDir(), t.TempDir()
+	writeRel(t, configDir, "15-awg.json", legacyAWG("awg-a"))
+	writeRel(t, configDir, "20-router.json", `{"route":{"final":"awg-a"}}`)
+	o := singboxorch.NewWithAppliedPath(configDir, nil, filepath.Join(t.TempDir(), "applied.json"))
+	t.Cleanup(o.Close)
+	for _, m := range singboxorch.KnownSlots() {
+		if m.Slot == singboxorch.SlotRouter {
+			continue
+		}
+		if err := o.Register(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := migrateAWGOutbounds(dataDir, o, storage.NewSettingsStore(dataDir), &migrateLog{}); err == nil {
+		t.Fatal("ждали ошибку")
+	}
+	raw, _ := os.ReadFile(filepath.Join(configDir, "15-awg.json"))
+	if !strings.Contains(string(raw), "awg-a") {
+		t.Fatalf("выход удалён:\n%s", raw)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, awgOutboundsMigratedMarker)); !os.IsNotExist(err) {
+		t.Fatal("маркер поставлен")
+	}
+}
