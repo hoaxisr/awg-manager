@@ -2608,6 +2608,7 @@
 	"routing_singbox_outbound_err_foreign_missing": "The interface was marked but did not appear in the list — refresh the dialog",
 	"routing_singbox_outbound_err_tag": "Tag is required",
 	"routing_singbox_outbound_err_iface": "Select an interface",
+	"routing_singbox_outbound_err_awg_iface": "This is an AWG tunnel interface: create this outbound under “Outbounds via AWG”",
 	"routing_singbox_outbound_err_members": "At least 2 members are required",
 	"routing_singbox_outbound_type_interface": "Interface",
 	"routing_singbox_outbound_desc_direct": "A direct connection through the selected interface (IPSec/IKEv2/other VPN). The rule’s traffic will go through this interface.",

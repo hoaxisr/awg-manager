@@ -2700,6 +2700,7 @@
 	"routing_singbox_outbound_err_foreign_missing": "Интерфейс отмечен, но не появился в списке — обновите диалог",
 	"routing_singbox_outbound_err_tag": "Tag обязателен",
 	"routing_singbox_outbound_err_iface": "Выберите интерфейс",
+	"routing_singbox_outbound_err_awg_iface": "Это интерфейс AWG-туннеля: создайте такой выход в «Выходах через AWG»",
 	"routing_singbox_outbound_err_members": "Нужно минимум 2 члена",
 	"routing_singbox_outbound_type_interface": "Интерфейс",
 	"routing_singbox_outbound_desc_direct": "Прямое соединение через выбранный интерфейс (IPSec/IKEv2/др. VPN). Трафик правила пойдёт через этот интерфейс.",

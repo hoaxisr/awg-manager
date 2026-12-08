@@ -98,7 +98,7 @@
 
 	let busy = $state(false);
 	let error = $state('');
-	let errorKind = $state<'' | 'foreign-missing' | 'tag' | 'iface' | 'members'>('');
+	let errorKind = $state<'' | 'foreign-missing' | 'tag' | 'iface' | 'awg-iface' | 'members'>('');
 	const errorText = $derived(
 		error ||
 			(errorKind === 'foreign-missing'
@@ -107,9 +107,11 @@
 					? m.routing_singbox_outbound_err_tag()
 					: errorKind === 'iface'
 						? m.routing_singbox_outbound_err_iface()
-						: errorKind === 'members'
-							? m.routing_singbox_outbound_err_members()
-							: ''),
+						: errorKind === 'awg-iface'
+							? m.routing_singbox_outbound_err_awg_iface()
+							: errorKind === 'members'
+								? m.routing_singbox_outbound_err_members()
+								: ''),
 	);
 	let memberPicker = $state('');
 
@@ -276,6 +278,11 @@
 
 			await onSave(built);
 		} catch (e) {
+			// Отказ D1 бэкенд пишет по-русски — строку берём из каталога.
+			if ((e as { body?: { code?: string } }).body?.code === 'BIND_AWG_IFACE') {
+				errorKind = 'awg-iface';
+				return;
+			}
 			error = (e as Error).message;
 		} finally {
 			busy = false;
