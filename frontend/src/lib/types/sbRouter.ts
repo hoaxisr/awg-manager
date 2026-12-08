@@ -769,6 +769,23 @@ export interface AWGTagInfo {
 	label: string;
 	kind: 'managed' | 'system';
 	iface: string;
+	/** Домены резолвит свой DNS-сервер dns-<tag> через сам outbound. */
+	dnsViaInterface?: boolean;
+}
+
+/** Интерфейс AWG-туннеля для привязки outbound'а (GET awg-outbounds/interfaces). */
+export interface AWGOutboundInterface {
+	name: string;
+	label: string;
+	kind: 'managed' | 'system';
+	up: boolean;
+}
+
+/** Тело add/update outbound'а AWG; dns_via_interface не прислан — без изменений. */
+export interface AWGOutboundInput {
+	tag: string;
+	bind_interface: string;
+	dns_via_interface?: boolean;
 }
 
 /**

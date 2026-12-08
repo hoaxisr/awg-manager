@@ -135,6 +135,7 @@ export { default as EmptyHero } from './EmptyHero.svelte';
 export { default as RuleSetsTable } from './RuleSetsTable.svelte';
 export { default as RoutingTable } from './RoutingTable.svelte';
 export { default as OutboundsCompact } from './OutboundsCompact.svelte';
+export { default as AwgOutboundsPanel } from './AwgOutboundsPanel.svelte';
 export { default as DnsServersCompact } from './DnsServersCompact.svelte';
 export { default as DeviceProxyCompact } from './DeviceProxyCompact.svelte';
 export { default as SidePanel } from './SidePanel.svelte';

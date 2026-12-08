@@ -59,6 +59,7 @@
   import SbRouterGeositeCatalogModal from './SbRouterGeositeCatalogModal.svelte';
   import { addGeositeRuleSets, applyCatalogPresetsAsRuleSets } from './rulesetCatalogActions';
   import OutboundsCompact from './OutboundsCompact.svelte';
+  import AwgOutboundsPanel from './AwgOutboundsPanel.svelte';
   import DnsServersCompact from './DnsServersCompact.svelte';
   import DeviceProxyCompact from './DeviceProxyCompact.svelte';
   import InboundsMirror from './InboundsMirror.svelte';
@@ -1110,6 +1111,8 @@
           onDelete={handleDeleteOutbound}
         />
       </SidePanel>
+
+      <AwgOutboundsPanel />
 
       <SidePanel
         section="dnsServers"
