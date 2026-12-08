@@ -49,10 +49,9 @@ async function fetchTunnels(): Promise<TunnelsSnapshot> {
 
 const basePolling: PollingStore<TunnelsSnapshot> = createPollingStore<TunnelsSnapshot>(
 	fetchTunnels,
-	// Таймер оставлен МЕДЛЕННЫМ, а не снят: событие tunnel:traffic держит снимок
-	// свежим для NDMS-интерфейсов, но у kernel-туннелей sysfs-поллер шлёт его без
-	// lastHandshake — штамп рукопожатия обновить больше нечем. 30 с вместо 5 с.
-	{ staleTime: 5_000, pollInterval: 30_000 }
+	// Без таймера (F983): штамп рукопожатия sysfs-поллер кладёт в tunnel:traffic
+	// раз в 30 с при открытой панели, остальное приходит подсказками ресурса.
+	{ staleTime: 5_000, pollInterval: 0 }
 );
 
 registerStore('tunnels', basePolling);
@@ -157,8 +156,8 @@ function updateTraffic(data: TunnelTrafficEvent): string | null {
 		// опрашивать бэкенд ради них не нужно.
 		//
 		// Отсутствующее поле НЕ затирает прежнее значение: sysfs-поллер
-		// kernel-туннелей (internal/traffic/sysfs_poller.go) шлёт событие без
-		// lastHandshake, и обнулять штамп по нему нельзя.
+		// (internal/traffic/sysfs_poller.go) кладёт lastHandshake только раз
+		// в 30 с, и обнулять штамп по событию без него нельзя.
 		const next = { ...t, rxBytes: data.rxBytes, txBytes: data.txBytes };
 		if (data.lastHandshake) next.lastHandshake = data.lastHandshake;
 		if (data.startedAt) next.startedAt = data.startedAt;

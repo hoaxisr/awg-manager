@@ -55,6 +55,11 @@ type SysfsPoller struct {
 
 	mu      sync.RWMutex
 	clients ClientCounter
+
+	// handshake читает штамп рукопожатия (подменяется в тестах); lastShake —
+	// когда читали в последний раз. Оба трогает только горутина run.
+	handshake func(backend, iface string) time.Time
+	lastShake time.Time
 }
 
 // ClientCounter reports the number of open panels (SSE client subscriptions).
@@ -83,6 +88,7 @@ func newSysfsPoller(lister IfaceLister, history HistoryFeeder, pub Publisher, lo
 		// Шесть шагов простоя на точку графика: история агрегирует час
 		// в 60 точек, то есть точку в минуту.
 		idleInterval: 6 * interval,
+		handshake:    readHandshake,
 		stopCh:       make(chan struct{}),
 		doneCh:       make(chan struct{}),
 	}
@@ -160,6 +166,12 @@ func (p *SysfsPoller) tick() {
 		return
 	}
 
+	// Штамп нужен только открытой панели: при закрытой событие уходит в никуда.
+	readShakes := !p.nobodyWatching() && time.Since(p.lastShake) >= shakeEvery
+	if readShakes {
+		p.lastShake = time.Now()
+	}
+
 	for _, rt := range items {
 		if rt.IfaceName == "" {
 			continue
@@ -182,11 +194,17 @@ func (p *SysfsPoller) tick() {
 			continue
 		}
 		p.history.Feed(rt.ID, rx, tx)
-		p.pub.Publish("tunnel:traffic", map[string]any{
+		ev := map[string]any{
 			"id":      rt.ID,
 			"rxBytes": rx,
 			"txBytes": tx,
-		})
+		}
+		if readShakes {
+			if hs := p.handshake(rt.BackendType, rt.IfaceName); !hs.IsZero() {
+				ev["lastHandshake"] = hs.UTC().Format(time.RFC3339)
+			}
+		}
+		p.pub.Publish("tunnel:traffic", ev)
 	}
 }
 

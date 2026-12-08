@@ -234,7 +234,7 @@ func (s *ServiceImpl) TrafficIfaces() []traffic.RunningTunnel {
 			continue
 		}
 		ifaceName, _ := storedIfaceNames(t)
-		out = append(out, traffic.RunningTunnel{ID: t.ID, IfaceName: ifaceName})
+		out = append(out, traffic.RunningTunnel{ID: t.ID, BackendType: t.Backend, IfaceName: ifaceName})
 	}
 	return out
 }
