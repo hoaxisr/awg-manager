@@ -207,12 +207,36 @@ func TestSetKeenDNSEnabled_ExtraDomain(t *testing.T) {
 		t.Fatalf("имя из известной зоны не должно попадать в domain: %#v", domains)
 	}
 
-	if err := svc.SetKeenDNSEnabled(true, "router.keenetic.center"); err != nil {
+	if err := svc.SetKeenDNSEnabled(true, "dlinxephopper.netcraze.club"); err != nil {
 		t.Fatal(err)
 	}
 	domains = slotOf(t, orch).DNS.Rules[0]["domain"].([]any)
+	if len(domains) != len(KeenDNSHosts()) {
+		t.Fatalf("netcraze.club должна быть в KeenDNSZones, а не в extra domain: %#v", domains)
+	}
+	suffixes := slotOf(t, orch).DNS.Rules[0]["domain_suffix"].([]any)
+	foundClub := false
+	for _, s := range suffixes {
+		if s == "netcraze.club" {
+			foundClub = true
+			break
+		}
+	}
+	if !foundClub {
+		t.Fatalf("netcraze.club отсутствует в domain_suffix: %#v", suffixes)
+	}
+
+	if err := svc.SetKeenDNSEnabled(true, "router.keenetic.center"); err != nil {
+		t.Fatal(err)
+	}
+	rule := slotOf(t, orch).DNS.Rules[0]
+	domains = rule["domain"].([]any)
 	if domains[len(domains)-1] != "router.keenetic.center" {
 		t.Fatalf("имя вне известных зон обязано попасть в domain: %#v", domains)
+	}
+	suffixes = rule["domain_suffix"].([]any)
+	if suffixes[len(suffixes)-1] != "router.keenetic.center" {
+		t.Fatalf("имя вне известных зон обязано попасть в domain_suffix (для поддоменов 4-го уровня): %#v", suffixes)
 	}
 }
 

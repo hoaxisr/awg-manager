@@ -482,12 +482,13 @@ func (a keenDNSInfoAdapter) KeenDNSInfo(ctx context.Context) (string, []string, 
 		if err != nil {
 			return "", nil, err
 		}
+		zones := keenDNSBypassZones(fqdn)
 		static := diagnostics.StaticIPv4InZones(proxies,
-			dnsrewrite.KeenDNSHosts(), dnsrewrite.KeenDNSZones())
+			dnsrewrite.KeenDNSHosts(), zones)
 		// IPv6-адреса тех же имён — для правил перехвата IPv6. Семейства идут
 		// одним списком; router раскладывает их сам (setKeenDNSBypass).
 		static = append(static, diagnostics.StaticIPv6InZones(proxies,
-			dnsrewrite.KeenDNSHosts(), dnsrewrite.KeenDNSZones())...)
+			dnsrewrite.KeenDNSHosts(), zones)...)
 		for _, ip := range static {
 			if !slices.Contains(addrs, ip) {
 				addrs = append(addrs, ip)
@@ -495,6 +496,24 @@ func (a keenDNSInfoAdapter) KeenDNSInfo(ctx context.Context) (string, []string, 
 		}
 	}
 	return fqdn, addrs, nil
+}
+
+// keenDNSBypassZones returns the known KeenDNS/NetcrazeDNS zones plus the
+// router's own FQDN (when non-empty and not already in the list) so static
+// ndnproxy records for the router and its 4th-level subdomains are collected
+// even for unlisted zones.
+func keenDNSBypassZones(fqdn string) []string {
+	zones := dnsrewrite.KeenDNSZones()
+	fqdn = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(fqdn)), ".")
+	if fqdn == "" {
+		return zones
+	}
+	for _, z := range zones {
+		if fqdn == z || strings.HasSuffix(fqdn, "."+z) {
+			return zones
+		}
+	}
+	return append(zones, fqdn)
 }
 
 // routerSegmentDetailsAdapter отдаёт router описание и адресацию сегмента по
