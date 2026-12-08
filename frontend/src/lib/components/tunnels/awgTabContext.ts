@@ -29,9 +29,6 @@ export interface AwgTabContext {
 	readonly awgSummaryTotal: number;
 	readonly awgTrafficLeader: { bytes: number; name: string };
 	readonly nativewgHint: string;
-	readonly dashboardOn: boolean;
-	readonly dashboardSectionsLayout: boolean;
-	readonly dashboardNothingAtAll: boolean;
 	readonly awgSearchEmpty: boolean;
 	readonly awgSourceRowCount: number;
 	readonly showAwgViewModeSwitch: boolean;

@@ -18,8 +18,6 @@
 	import { showSummary } from '$lib/stores/showSummary';
 
 	interface Props {
-		dashboardOn: boolean;
-		dashboardSingboxTunnels: SingboxTunnel[];
 		singboxTunnelsList: SingboxTunnel[];
 		sortedFilteredSingboxTunnels: SingboxTunnel[];
 		singboxTunnelListStats: SingboxTunnelListStats;
@@ -39,8 +37,6 @@
 	}
 
 	let {
-		dashboardOn,
-		dashboardSingboxTunnels,
 		singboxTunnelsList,
 		sortedFilteredSingboxTunnels,
 		singboxTunnelListStats,
@@ -65,7 +61,6 @@
 	<CreateIcon />
 {/snippet}
 
-	{#if !dashboardOn}
 	<SingboxInstallBanner />
 	{#if singboxTunnelsList.length > 0 || subscriptionsActiveCards.length > 0}
 		<div class="tunnels-toolbar">
@@ -100,8 +95,7 @@
 			</div>
 		</div>
 	{/if}
-	{/if}
-	{#if !dashboardOn && singboxTunnelsList.length === 0}
+	{#if singboxTunnelsList.length === 0}
 		<div class="empty-kinds">
 			<button type="button" class="empty-kind-card" onclick={() => openWizard('single')}>
 				<Link class="empty-kind-icon" size={28} strokeWidth={1.6} aria-hidden="true" />
@@ -166,8 +160,8 @@
 				</div>
 			</div>
 		</div>
-	{:else if singboxTunnelsList.length > 0 || (dashboardOn && dashboardSingboxTunnels.length > 0)}
-		{#if !dashboardOn && $showSummary}
+	{:else if singboxTunnelsList.length > 0}
+		{#if $showSummary}
 			<div class="awg-summary-row">
 				<StatStrip>
 					<Stat

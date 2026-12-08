@@ -9,9 +9,7 @@
 	} from '$lib/stores/settingsSectionIconMode';
 	import { serviceLetterIcons } from '$lib/stores/serviceLetterIcons';
 	import { showSummary } from '$lib/stores/showSummary';
-	import { tunnelDashboardMode } from '$lib/stores/tunnelDashboardMode';
 	import { usageLevel } from '$lib/stores/settings';
-	import { isTunnelDashboardAvailable } from '$lib/types/usageLevel';
 	import {
 		theme,
 		THEME_PRESETS,
@@ -44,7 +42,6 @@
 
 	let expanded = $state(false);
 	const compactForced = $derived($usageLevel === 'basic');
-	const dashboardRowVisible = $derived(isTunnelDashboardAvailable($usageLevel));
 	const compactChecked = $derived(compactForced || $compactLayout);
 
 	const currentThemeLabel = $derived.by(() => {
@@ -236,20 +233,6 @@
 			onchange={(enabled) => compactLayout.setEnabled(enabled)}
 		/>
 	</div>
-	{#if dashboardRowVisible}
-	<div class="setting-row dashboard-mode-row">
-		<div class="flex flex-col gap-1">
-			<span class="font-medium">{m.settings_dashboard_title()}</span>
-			<span class="setting-description">
-				{m.settings_dashboard_description()}
-			</span>
-		</div>
-		<Toggle
-			checked={$tunnelDashboardMode}
-			onchange={(enabled) => tunnelDashboardMode.setEnabled(enabled)}
-		/>
-	</div>
-	{/if}
 	<div class="setting-row summary-row">
 		<div class="flex flex-col gap-1">
 			<span class="font-medium">{m.settings_summary_title()}</span>
@@ -279,7 +262,6 @@
 
 <style>
 	.compact-layout-row,
-	.dashboard-mode-row,
 	.summary-row,
 	.letter-icons-row {
 		align-items: center;
@@ -287,7 +269,6 @@
 
 	@media (max-width: 640px) {
 		.compact-layout-row,
-		.dashboard-mode-row,
 		.summary-row,
 		.letter-icons-row {
 			flex-direction: row;
@@ -297,7 +278,6 @@
 		}
 
 		.compact-layout-row > *:first-child,
-		.dashboard-mode-row > *:first-child,
 		.summary-row > *:first-child,
 		.letter-icons-row > *:first-child {
 			flex: 1 1 auto;

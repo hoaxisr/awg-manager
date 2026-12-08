@@ -10,7 +10,6 @@
 	import { formatBitRate, formatBytes } from '$lib/utils/format';
 	import { ariaSort } from '$lib/utils/tunnelTableSort';
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
-	import TunnelSectionHeader from '$lib/components/tunnels/TunnelSectionHeader.svelte';
 	import TunnelTitleRow from '$lib/components/tunnels/TunnelTitleRow.svelte';
 	import TunnelMetaText from '$lib/components/tunnels/TunnelMetaText.svelte';
 	import TunnelListTrafficCell from '$lib/components/tunnels/TunnelListTrafficCell.svelte';
@@ -54,7 +53,7 @@
 	<Download size={14} strokeWidth={2} aria-hidden="true" />
 {/snippet}
 
-{#if (!ctx.dashboardOn || ctx.dashboardNothingAtAll) && ctx.awgList.length === 0 && ctx.systemList.length === 0}
+{#if ctx.awgList.length === 0 && ctx.systemList.length === 0}
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
 	class="ghost-terminal"
@@ -172,7 +171,6 @@
 
 {:else}
 	{@const totalCount = ctx.awgSummaryTotal}
-	{#if !ctx.dashboardOn}
 	<div class="tunnels-toolbar">
 		<div class="count-group">
 			<span class="tunnel-count">{totalCount} {m.tunnels_unit_tunnels({ count: totalCount })}</span>
@@ -202,8 +200,7 @@
 			</Button>
 		</div>
 	</div>
-	{/if}
-	{#if !ctx.dashboardOn && $showSummary}
+	{#if $showSummary}
 		<div class="awg-summary-row">
 			<StatStrip>
 				<Stat
@@ -437,18 +434,9 @@
 			{/each}
 
 			{#if ctx.sortedFilteredSystemList.length > 0}
-				{#if ctx.dashboardSectionsLayout}
-					<TunnelSectionHeader
-						nested
-						title={m.tunnels_awg_section_system()}
-						count={ctx.sortedFilteredSystemList.length}
-						countLabel={m.tunnels_unit_tunnels({ count: ctx.sortedFilteredSystemList.length })}
-					/>
-				{:else}
-					<div class="awg-list-row awg-list-row--section">
-						<div class="awg-list-section-title">{m.tunnels_awg_section_system()} · {ctx.sortedFilteredSystemList.length}</div>
-					</div>
-				{/if}
+				<div class="awg-list-row awg-list-row--section">
+					<div class="awg-list-section-title">{m.tunnels_awg_section_system()} · {ctx.sortedFilteredSystemList.length}</div>
+				</div>
 				{#each ctx.sortedFilteredSystemList as tunnel (tunnel.id)}
 					{@const isEndpointShown = ctx.endpointVisible('system', tunnel.id)}
 					{@const rate = ctx.latestRate(tunnel.id)}
@@ -559,21 +547,9 @@
 			{/if}
 
 			{#if ctx.sortedFilteredExternalList.length > 0}
-				{#if ctx.dashboardSectionsLayout}
-					<div class="external-head">
-						<TunnelSectionHeader
-							nested
-							title={m.tunnels_awg_section_external()}
-							count={ctx.sortedFilteredExternalList.length}
-							countLabel={m.tunnels_unit_tunnels({ count: ctx.sortedFilteredExternalList.length })}
-						/>
-						{@render externalToggle()}
-					</div>
-				{:else}
-					<div class="awg-list-row awg-list-row--section">
-						<div class="awg-list-section-title external-head">{m.tunnels_awg_section_external()} · {ctx.sortedFilteredExternalList.length}{@render externalToggle()}</div>
-					</div>
-				{/if}
+				<div class="awg-list-row awg-list-row--section">
+					<div class="awg-list-section-title external-head">{m.tunnels_awg_section_external()} · {ctx.sortedFilteredExternalList.length}{@render externalToggle()}</div>
+				</div>
 				{#each $externalCollapsed ? [] : ctx.sortedFilteredExternalList as tunnel (tunnel.interfaceName)}
 					{@const isEndpointShown = ctx.endpointVisible('external', tunnel.interfaceName)}
 					<div class="awg-list-row">
@@ -742,25 +718,11 @@
 		</div>
 
 		{#if ctx.sortedFilteredExternalList.length > 0}
-			<div
-				class:external-section={!ctx.dashboardSectionsLayout}
-			>
-				{#if ctx.dashboardSectionsLayout}
-					<div class="external-head">
-						<TunnelSectionHeader
-							nested
-							title={m.tunnels_awg_section_external()}
-							count={ctx.sortedFilteredExternalList.length}
-							countLabel={m.tunnels_unit_tunnels({ count: ctx.sortedFilteredExternalList.length })}
-						/>
-						{@render externalToggle()}
-					</div>
-				{:else}
-					<div class="external-head">
-						<h2 class="section-title">{m.tunnels_awg_external_tunnels()}</h2>
-						{@render externalToggle()}
-					</div>
-				{/if}
+			<div class="external-section">
+				<div class="external-head">
+					<h2 class="section-title">{m.tunnels_awg_external_tunnels()}</h2>
+					{@render externalToggle()}
+				</div>
 				{#if !$externalCollapsed}
 				<div
 					class="tunnel-grid"
