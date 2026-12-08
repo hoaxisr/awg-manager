@@ -262,7 +262,7 @@ func (s *ServiceImpl) computeRuleOutboundIssues(r Rule, index int, outboundTags 
 }
 
 func isKnownOutboundRef(tag string, outboundTags map[string]struct{}) bool {
-	if tag == "direct" || tag == "block" || tag == "dns" {
+	if tag == "direct" {
 		return true
 	}
 	_, ok := outboundTags[tag]

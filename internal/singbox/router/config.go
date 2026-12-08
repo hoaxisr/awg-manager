@@ -604,7 +604,7 @@ func (c *RouterConfig) EnsureRouteWAN(autoDetect bool, kernelName string) {
 }
 
 // SetRouteFinal updates route.final. Caller must validate the tag refers
-// to a known outbound (or sing-box built-in: "direct", "block").
+// to a known outbound (or the sing-box built-in "direct").
 // Setting to "" is rejected — use "direct" for default fallback.
 func (c *RouterConfig) SetRouteFinal(tag string) error {
 	if tag == "" {

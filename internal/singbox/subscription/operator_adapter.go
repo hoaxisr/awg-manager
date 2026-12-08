@@ -931,6 +931,12 @@ func cleanCrossSlotUnknownRefs(cfg *slotConfig, res orchestrator.ValidationResul
 		if e.Slot != orchestrator.SlotSubscriptions || e.Kind != "unknown-outbound" || e.Tag == "" || seen[e.Tag] {
 			continue
 		}
+		// Висячий detour (outbound/endpoint/DNS) — не член группы:
+		// cleanReferencesToTag его не снимет, а «очищенный» тег дал бы
+		// холостой повтор flush и ложную причину дропа в LastFilterDrops.
+		if strings.HasSuffix(e.InRule, ".detour") {
+			continue
+		}
 		seen[e.Tag] = true
 		cleanReferencesToTag(cfg, e.Tag)
 		cleaned = append(cleaned, e.Tag)
