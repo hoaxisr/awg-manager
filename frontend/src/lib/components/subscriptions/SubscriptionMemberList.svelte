@@ -89,6 +89,7 @@
 
 	const sortOptions = $derived([
 		{ value: 'delay', label: 'Delay' },
+		{ value: 'speed', label: m.bandwidth_speed() },
 		{ value: 'server', label: m.subscriptions_list_col_server() },
 		{ value: 'protocol', label: m.subscriptions_list_col_protocol() },
 		{ value: 'ping', label: 'Ping' },
@@ -247,6 +248,11 @@
 			<div class="sbx-member-list-row sbx-member-list-row--head" class:with-actions={!selectMode} class:with-select={selectMode}>
 				{#if selectMode}<span class="h-sel" aria-hidden="true"></span>{/if}
 				<TableSortHeader label="Delay" sortKey={'delay'} activeSortKey={sortKey} {sortAsc} onchange={(k) => onSortToggle?.(k as SubscriptionMemberSortKey)} />
+				<TableSortHeader label={m.bandwidth_speed()} sortKey="speed" activeSortKey={sortKey} {sortAsc} onchange={() => {
+					if (sortKey === 'speed' && onSortDirToggle) onSortDirToggle();
+					else if (onSortSelect) onSortSelect('speed');
+					else onSortToggle?.('speed');
+				}} />
 				<TableSortHeader label={m.subscriptions_list_col_server()} sortKey={'server'} activeSortKey={sortKey} {sortAsc} onchange={(k) => onSortToggle?.(k as SubscriptionMemberSortKey)} />
 				<TableSortHeader label={m.subscriptions_list_col_protocol()} sortKey={'protocol'} activeSortKey={sortKey} {sortAsc} onchange={(k) => onSortToggle?.(k as SubscriptionMemberSortKey)} />
 				<TableSortHeader label="Ping" sortKey={'ping'} activeSortKey={sortKey} {sortAsc} onchange={(k) => onSortToggle?.(k as SubscriptionMemberSortKey)} />
@@ -660,7 +666,7 @@
 		overflow-x: auto;
 		overflow-y: hidden;
 		margin-top: 0.25rem;
-		--awg-list-min-width: 900px;
+		--awg-list-min-width: 1010px;
 	}
 
 	.sbx-member-list-row,
@@ -676,6 +682,7 @@
 	.member-list-line.with-actions {
 		grid-template-columns:
 			minmax(80px, 0.9fr)
+			minmax(104px, 1fr)
 			minmax(0, 1.35fr)
 			minmax(0, 1fr)
 			minmax(56px, 0.85fr)
@@ -688,6 +695,7 @@
 		grid-template-columns:
 			28px
 			minmax(80px, 0.9fr)
+			minmax(104px, 1fr)
 			minmax(0, 1.35fr)
 			minmax(0, 1fr)
 			minmax(56px, 0.85fr)

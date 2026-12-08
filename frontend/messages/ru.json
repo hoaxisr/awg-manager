@@ -2103,6 +2103,15 @@
 	"subscriptions_form_check_url": "URL для проверки",
 	"bandwidth_options": "Параметры проверки",
 	"bandwidth_default_url": "По умолчанию — Cloudflare",
+	"bandwidth_check": "Проверить скорость",
+	"bandwidth_check_delays": "Проверить задержку",
+	"bandwidth_check_member": "Проверить скорость через {name}",
+	"bandwidth_speed": "Скорость",
+	"bandwidth_failed": "Замер не удался",
+	"bandwidth_rate": "{rate} кбит/с",
+	"bandwidth_stop": "Остановить ({done}/{total})",
+	"bandwidth_busy": "Уже идёт проверка скорости.",
+	"bandwidth_unsupported": "Для ручного замера обновите awgm-box до версии с проверкой скорости.",
 	"subscriptions_bandwidth_enable": "Проверять скорость загрузки",
 	"subscriptions_bandwidth_hint": "Требуется сборка awgm-box с проверкой скорости. За один проход файл скачивается через активный сервер и ещё максимум через два других.",
 	"subscriptions_bandwidth_url": "URL тестового файла",
@@ -2134,7 +2143,23 @@
 	"subscriptions_settings_summary_title": "Данные подписки",
 	"subscriptions_settings_summary_active": "активна",
 	"subscriptions_settings_summary_off": "выключена",
-	"subscriptions_settings_summary_servers": "серверов",
+	"subscriptions_server_count_unit": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "сервер",
+				"countPlural=few": "сервера",
+				"countPlural=many": "серверов",
+				"countPlural=*": "серверов"
+			}
+		}
+	],
 	"subscriptions_settings_summary_file": "файл",
 	"subscriptions_settings_summary_manual_list": "ручной список",
 	"subscriptions_settings_summary_source": "источник",

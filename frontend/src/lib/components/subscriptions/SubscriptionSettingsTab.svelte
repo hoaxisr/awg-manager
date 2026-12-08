@@ -328,7 +328,7 @@
 			<div class="summary-grid">
 				<div class="summary-item">
 					<span class="summary-value">{subscription.members.length}</span>
-					<span class="summary-label">{m.subscriptions_settings_summary_servers()}</span>
+					<span class="summary-label">{m.subscriptions_server_count_unit({ count: subscription.members.length })}</span>
 				</div>
 				<div class="summary-item">
 					<span class="summary-value">

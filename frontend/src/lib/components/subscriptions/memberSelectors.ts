@@ -1,3 +1,4 @@
+import { bandwidthSamples } from '$lib/stores/memberBandwidth.svelte';
 import type { SubscriptionMember } from '$lib/types';
 import type { SubscriptionMemberSortKey } from '$lib/stores/tunnelTableSort';
 import {
@@ -87,6 +88,14 @@ export function filterAndSortMembers(
 	const delayHistory = sortBy === 'delay' || sortBy === 'ping' ? getDelayHistory() : null;
 	return [...filtered].sort((a, b) => {
 		switch (sortBy) {
+			case 'speed': {
+				const left = bandwidthSamples.get(a.tag);
+				const right = bandwidthSamples.get(b.tag);
+				const x = left && 'kbps' in left ? left.kbps : undefined;
+				const y = right && 'kbps' in right ? right.kbps : undefined;
+				if (x === undefined || y === undefined) return Number(x === undefined) - Number(y === undefined);
+				return applyDirection(x - y, asc);
+			}
 			case 'delay':
 			case 'ping':
 				return compareDelayLike(

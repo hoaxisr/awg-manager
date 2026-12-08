@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { isAutoSelectMode, subscriptionModeHint, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import type { Subscription, SubscriptionMember } from '$lib/types';
 	import { Ban, CheckLine, PanelBottomClose, RefreshCcw } from 'lucide-svelte';
@@ -11,6 +11,7 @@
 	import { runWithConcurrency } from '$lib/utils/runWithConcurrency';
 	import { singboxDelayHistory, singboxTunnels, triggerDelayCheck } from '$lib/stores/singbox';
 	import { subscriptionMembersTableSort } from '$lib/stores/tunnelTableSort';
+	import { bandwidthCheck, checkBandwidth, stopBandwidthChecks } from '$lib/stores/memberBandwidth.svelte';
 	import { notifications } from '$lib/stores/notifications';
 	import { translateKnownError, groupLinkImportErrors } from '$lib/utils/linkImportError';
 	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
@@ -355,6 +356,22 @@
 		}
 	}
 
+	let ownsBandwidthBatch = $state(false);
+	onDestroy(() => { if (ownsBandwidthBatch) stopBandwidthChecks(); });
+
+	async function measureVisible() {
+		if (bandwidthCheck.tag) return;
+		const tags = visibleMembers.map(m => m.tag);
+		const active = effectiveActiveMember;
+		const ordered = active && tags.includes(active) ? [active, ...tags.filter(tag => tag !== active)] : tags;
+		ownsBandwidthBatch = true;
+		try {
+			await checkBandwidth(ordered);
+		} finally {
+			ownsBandwidthBatch = false;
+		}
+	}
+
 	async function testAll(): Promise<void> {
 		if (batchTesting) return;
 		const targets = visibleMembers;
@@ -551,9 +568,18 @@
 				{#if batchTesting}
 					{m.subscriptions_members_testing_progress({ done: batchProgress.done, total: batchProgress.total })}
 				{:else}
-					{m.subscriptions_members_test_all()}
+					{m.bandwidth_check_delays()}
 				{/if}
 			</Button>
+			{#if ownsBandwidthBatch}
+				<Button variant="ghost" size="sm" onclick={stopBandwidthChecks}>
+					{m.bandwidth_stop({ done: bandwidthCheck.done, total: bandwidthCheck.total })}
+				</Button>
+			{:else}
+				<Button variant="ghost" size="sm" disabled={!!bandwidthCheck.tag || !visibleMembers.length} onclick={measureVisible}>
+					{m.bandwidth_check()}
+				</Button>
+			{/if}
 			{#if isUrlSub && memberList.length > 0}
 				<Button variant="ghost" size="sm" disabled={excluding} onclick={toggleSelectMode}>
 					{m.common_select()}
@@ -599,7 +625,11 @@
 	{#if layout === 'list'}
 		<div class="awg-summary-row">
 			<StatStrip>
-				<Stat value={`${membersListStats.count}`} label={m.subscriptions_card_detail_servers()} sub={m.subscriptions_members_stat_in_subscription()} />
+				<Stat
+					value={`${membersListStats.count}`}
+					label={m.subscriptions_server_count_unit({ count: membersListStats.count })}
+					sub={m.subscriptions_members_stat_in_subscription()}
+				/>
 				<Stat
 					value={membersListStats.avgDelayMs !== null ? `${membersListStats.avgDelayMs} ms` : '—'}
 					label={m.singbox_tabs_avg_delay()}

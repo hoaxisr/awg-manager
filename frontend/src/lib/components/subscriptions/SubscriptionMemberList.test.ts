@@ -155,18 +155,17 @@ describe('SubscriptionMemberList', () => {
 
 	it('clicking table sort headers triggers onSortToggle with matching column key', async () => {
 		const onSortToggle = vi.fn();
+		const onSortSelect = vi.fn();
 		const { container } = render(SubscriptionMemberList, {
-			props: baseProps({ layout: 'list', onSortToggle }),
+			props: baseProps({ layout: 'list', onSortToggle, onSortSelect }),
 		});
 		const headers = Array.from(container.querySelectorAll('.sbx-member-list-row--head .sort-header-btn'));
-		expect(headers).toHaveLength(6);
-
-		await fireEvent.click(headers[0]); // Delay
-		await fireEvent.click(headers[1]); // Server
-		await fireEvent.click(headers[2]); // Protocol
-		expect(onSortToggle).toHaveBeenNthCalledWith(1, 'delay');
-		expect(onSortToggle).toHaveBeenNthCalledWith(2, 'server');
-		expect(onSortToggle).toHaveBeenNthCalledWith(3, 'protocol');
+		expect(headers).toHaveLength(7);
+		for (const header of headers) await fireEvent.click(header);
+		expect(onSortSelect).toHaveBeenCalledWith('speed');
+		expect(onSortToggle.mock.calls.map(([key]) => key)).toEqual([
+			'delay', 'server', 'protocol', 'ping', 'tag', 'status',
+		]);
 	});
 
 	it('protocol filter popover opens, toggles protocol checkboxes and Select/Clear all', async () => {

@@ -16,6 +16,7 @@ import type {
 	UserConfigApplyResponse,
 	UserConfigCheckResponse
 } from '$lib/types';
+import { combineAbortSignals } from './clientCore';
 import { RoutingClient } from './clientRouting';
 
 export class SingboxClient extends RoutingClient {
@@ -29,6 +30,37 @@ export class SingboxClient extends RoutingClient {
 
 	async singboxGetClientsByIP(): Promise<{ clientsByIP: Record<string, string> }> {
 		return this.request('/singbox/connections/clients');
+	}
+
+	// The guarded Clash proxy passes through the engine's JSON without an API envelope.
+	async singboxCheckBandwidth(tag: string, signal: AbortSignal): Promise<number | null> {
+		const path = `/singbox/clash/proxies/${encodeURIComponent(tag)}/bandwidth`;
+		const request = combineAbortSignals(this.abortController.signal, signal);
+		try {
+			const response = await fetch(this.baseUrl + path, {
+				method: 'POST',
+				credentials: 'same-origin',
+				signal: request.signal,
+			});
+			switch (response.status) {
+				case 404:
+				case 405:
+					throw new Error(m.bandwidth_unsupported());
+				case 429:
+					throw new Error(m.bandwidth_busy());
+				case 503:
+					return null;
+			}
+			if (!response.ok) throw new Error(m.bandwidth_failed());
+			const data: unknown = await response.json();
+			if (!data || typeof data !== 'object' || !('kbps' in data) ||
+				typeof data.kbps !== 'number' || !Number.isSafeInteger(data.kbps) || data.kbps < 0) {
+				throw new Error(m.bandwidth_failed());
+			}
+			return data.kbps;
+		} finally {
+			request.cleanup();
+		}
 	}
 
 	// Kill a single sing-box connection by Clash UUID. Bypasses request()

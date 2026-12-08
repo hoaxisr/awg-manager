@@ -2043,6 +2043,15 @@
 	"subscriptions_form_check_url": "URL to check",
 	"bandwidth_options": "Check settings",
 	"bandwidth_default_url": "Default: Cloudflare",
+	"bandwidth_check": "Check speed",
+	"bandwidth_check_delays": "Check latency",
+	"bandwidth_check_member": "Check download speed via {name}",
+	"bandwidth_speed": "Speed",
+	"bandwidth_failed": "Check failed",
+	"bandwidth_rate": "{rate} kbit/s",
+	"bandwidth_stop": "Stop ({done}/{total})",
+	"bandwidth_busy": "A speed check is already running.",
+	"bandwidth_unsupported": "Update awgm-box to a version that supports manual speed checks.",
 	"subscriptions_bandwidth_enable": "Check download speed",
 	"subscriptions_bandwidth_hint": "Requires an awgm-box build with bandwidth testing. Each round downloads the sample through the active server and up to two alternatives.",
 	"subscriptions_bandwidth_url": "Test file URL",
@@ -2074,7 +2083,21 @@
 	"subscriptions_settings_summary_title": "Subscription data",
 	"subscriptions_settings_summary_active": "active",
 	"subscriptions_settings_summary_off": "disabled",
-	"subscriptions_settings_summary_servers": "servers",
+	"subscriptions_server_count_unit": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "server",
+				"countPlural=*": "servers"
+			}
+		}
+	],
 	"subscriptions_settings_summary_file": "file",
 	"subscriptions_settings_summary_manual_list": "manual list",
 	"subscriptions_settings_summary_source": "source",
