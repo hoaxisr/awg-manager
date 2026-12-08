@@ -3017,6 +3017,134 @@ static void test_stream_up_post_returns_200_when_get_closes_first(void) {
     check("VLESS/StreamUp: all HTTP worker threads exited cleanly", xhttpd_get_active_http_workers() == 0);
 }
 
+typedef struct {
+    int lfd;
+    bool got_later;
+} sup_idle_target_t;
+
+/* Accepts one connection, sends a byte down every 500 ms (download traffic
+ * keeps the relay's own both-ways idle limit away) and waits up to 25 s for
+ * "LATER" from the upload. */
+static void *sup_idle_target_thread(void *arg) {
+    sup_idle_target_t *t = arg;
+    struct pollfd lp = { .fd = t->lfd, .events = POLLIN };
+    if (poll(&lp, 1, 5000) <= 0) return NULL;
+    int cfd = accept(t->lfd, NULL, NULL);
+    if (cfd < 0) return NULL;
+    char acc[256] = {0};
+    size_t alen = 0;
+    uint64_t dl = now_ms() + 25000ULL;
+    while (now_ms() < dl && !t->got_later) {
+        if (send(cfd, "T", 1, MSG_NOSIGNAL) != 1) break;
+        struct pollfd p = { .fd = cfd, .events = POLLIN };
+        if (poll(&p, 1, 500) <= 0) continue;
+        ssize_t r = recv(cfd, acc + alen, sizeof(acc) - 1 - alen, 0);
+        if (r <= 0) break;
+        alen += (size_t)r;
+        acc[alen] = '\0';
+        if (strstr(acc, "LATER")) t->got_later = true;
+        if (alen > 200) { memmove(acc, acc + alen - 8, 8); alen = 8; }
+    }
+    close(cfd);
+    return NULL;
+}
+
+/* F985: a stream-up upload silent for longer than 15 s (and longer than the
+ * session idle timeout) while its GET downlink is open must stay alive: the
+ * next chunk reaches the target. Before the fix the body pump gave up after
+ * 15 s of silence and the reaper dropped the session idle_timeout after the
+ * last request despite the running downlink. */
+static void test_stream_up_survives_upload_silence(void) {
+    xhttpd_config_t *c = (xhttpd_config_t *)calloc(1, sizeof(*c));
+    c->egress_mode = EGRESS_MODE_DIRECT;
+    c->allow_private = true;
+    c->num_prefixes = 1;
+    snprintf(c->prefixes[0], sizeof(c->prefixes[0]), "/cdn-bridge");
+    c->num_clients = 1;
+    c->max_sessions_per_ip = 64;
+    c->max_pre_auth_sessions = 64;
+    c->max_pre_auth_per_ip = 32;
+    c->idle_timeout_sec = 6;
+    parse_uuid_str("b831381d-6324-4d53-ad4f-8cda48b30811", c->clients[0].uuid);
+    format_uuid_canonical(c->clients[0].uuid, c->clients[0].uuid_str);
+    bytes_to_hex(c->clients[0].uuid, 16, c->clients[0].hex_no_dash);
+    xhttpd_test_publish_config(c);
+    free(c);
+
+    fp_engine_init();
+    vless_engine_init();
+
+    uint16_t target_port = 0;
+    sup_idle_target_t tgt = { .lfd = create_loopback_listener(&target_port), .got_later = false };
+    if (tgt.lfd >= 0) (void)listen(tgt.lfd, 4);
+    pthread_t target_th;
+    bool target_started = (tgt.lfd >= 0 && pthread_create(&target_th, NULL, sup_idle_target_thread, &tgt) == 0);
+
+    uint16_t port = 0;
+    int lfd = create_loopback_listener(&port);
+    if (lfd >= 0) (void)listen(lfd, 16);
+    struct sockaddr_in saddr;
+    memset(&saddr, 0, sizeof(saddr));
+    saddr.sin_family = AF_INET;
+    saddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    saddr.sin_port = htons(port);
+
+    int get_fd = (lfd >= 0) ? socket(AF_INET, SOCK_STREAM, 0) : -1;
+    bool get_connected = (get_fd >= 0 && connect(get_fd, (struct sockaddr *)&saddr, sizeof(saddr)) == 0);
+    int srv_get = get_connected ? accept(lfd, NULL, NULL) : -1;
+    if (srv_get >= 0) (void)xhttpd_spawn_client_worker_for_test(srv_get);
+    int post_fd = (lfd >= 0) ? socket(AF_INET, SOCK_STREAM, 0) : -1;
+    bool post_connected = (post_fd >= 0 && connect(post_fd, (struct sockaddr *)&saddr, sizeof(saddr)) == 0);
+    int srv_post = post_connected ? accept(lfd, NULL, NULL) : -1;
+    if (srv_post >= 0) (void)xhttpd_spawn_client_worker_for_test(srv_post);
+
+    char get_req[256];
+    int glen = snprintf(get_req, sizeof(get_req),
+        "GET /cdn-bridge/sup_idle HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n\r\n", (unsigned)port);
+    bool get_sent = (get_connected && glen > 0 && write_all(get_fd, get_req, (size_t)glen) == 0);
+    usleep(50000);
+
+    uint8_t vless_init[26 + 5];
+    memset(vless_init, 0, sizeof(vless_init));
+    parse_uuid_str("b831381d-6324-4d53-ad4f-8cda48b30811", vless_init + 1);
+    vless_init[18] = VLESS_CMD_TCP;
+    vless_init[19] = (uint8_t)((target_port >> 8) & 0xFF);
+    vless_init[20] = (uint8_t)(target_port & 0xFF);
+    vless_init[21] = VLESS_ADDR_IPV4;
+    vless_init[22] = 127; vless_init[25] = 1;
+    memcpy(vless_init + 26, "HELLO", 5);
+    char post_hdr[256];
+    int phlen = snprintf(post_hdr, sizeof(post_hdr),
+        "POST /cdn-bridge/sup_idle HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+        "Content-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n%zx\r\n",
+        (unsigned)port, sizeof(vless_init));
+    bool post_sent = (get_sent && post_connected && phlen > 0 &&
+                      write_all(post_fd, post_hdr, (size_t)phlen) == 0 &&
+                      write_all(post_fd, vless_init, sizeof(vless_init)) == 0 &&
+                      write_all(post_fd, "\r\n", 2) == 0);
+
+    /* 16 s of upload silence: past the old 15 s pump step and the 6 s idle
+     * timeout. The GET is drained so the download keeps flowing. */
+    uint64_t quiet_dl = now_ms() + 16000ULL;
+    while (post_sent && now_ms() < quiet_dl) {
+        char sink[512];
+        struct pollfd p = { .fd = get_fd, .events = POLLIN };
+        if (poll(&p, 1, 200) > 0 && recv(get_fd, sink, sizeof(sink), 0) <= 0) break;
+    }
+    vless_engine_reap_stale();
+    bool later_sent = post_sent && write_all(post_fd, "5\r\nLATER\r\n", 10) == 0;
+
+    if (target_started) pthread_join(target_th, NULL);
+    if (get_fd >= 0) close(get_fd);
+    if (post_fd >= 0) close(post_fd);
+    if (tgt.lfd >= 0) close(tgt.lfd);
+    if (lfd >= 0) close(lfd);
+    uint64_t wait_dl = now_ms() + 3000ULL;
+    while (xhttpd_get_active_http_workers() > 0 && now_ms() < wait_dl) usleep(10000);
+
+    check("VLESS/StreamUp: chunk after 16 s upload silence reaches target (F985)", later_sent && tgt.got_later);
+}
+
 #ifndef _WIN32
 typedef struct {
     int fd;
@@ -4471,6 +4599,7 @@ int main(void) {
         pthread_detach(wd_th);
     }
     test_http_long_uri();
+    test_stream_up_survives_upload_silence();
     printf(">>> Starting test_cfg_snapshot_refcount...\n");
     test_cfg_snapshot_refcount();
     printf(">>> Starting test_a1_a9_credentials...\n");

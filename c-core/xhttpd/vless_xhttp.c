@@ -2221,6 +2221,14 @@ void vless_engine_reap_stale(void) {
             pthread_mutex_unlock(&s->mu);
             continue;
         }
+        /* A running GET downlink is traffic, not idleness: last_active_ms only
+         * moves on request entry, so a long stream-up session was reaped
+         * mid-transfer (F985). Idle time counts from the downlink's end. */
+        if (s->down_running) {
+            s->last_active_ms = now;
+            pthread_mutex_unlock(&s->mu);
+            continue;
+        }
         uint64_t idle = now > s->last_active_ms ? (now - s->last_active_ms) : 0;
         uint64_t limit = est_ttl;
         if (!s->authed && !s->has_down) {

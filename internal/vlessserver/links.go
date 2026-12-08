@@ -162,8 +162,14 @@ func BuildShareLinks(cfg Config, client Client) (*ShareLinks, error) {
 	// согласует версию: при h2 в alpn сразу шлёт HTTP/2 и рвётся. Внешний CDN
 	// h2 держит — ему оставляем.
 	alpn := []string{"h2", "http/1.1"}
+	// F987: клиент Xray на HTTP/1.1 пишет POST в соединения пула, не читая
+	// ответов и без дедлайна записи; соединение, переставшее доставлять,
+	// залипает на весь срок переиспользования (умолчание Xray 1800–3000 с,
+	// infra/conf transport_method.go). У h2 зависшее ловит ping keepalive.
+	reuseSecs := "1800-3000"
 	if cfg.ConnectionWay == "direct" || IsKeenDNSHost(domain) {
 		alpn = []string{"http/1.1"}
+		reuseSecs = "60-120"
 	}
 	port := cfg.PublicPort
 	if port <= 0 {
@@ -303,7 +309,7 @@ func BuildShareLinks(cfg Config, client Client) (*ShareLinks, error) {
 			extraXmuxObj := map[string]interface{}{
 				"maxConcurrency":   "8-16",
 				"hMaxRequestTimes": "600-900",
-				"hMaxReusableSecs": "1800-3000",
+				"hMaxReusableSecs": reuseSecs,
 				"hKeepAlivePeriod": 10,
 			}
 			extraMap["xmux"] = extraXmuxObj
@@ -312,9 +318,19 @@ func BuildShareLinks(cfg Config, client Client) (*ShareLinks, error) {
 				"maxConcurrency":   "8-16",
 				"cMaxReuseTimes":   0,
 				"hMaxRequestTimes": "600-900",
-				"hMaxReusableSecs": "1800-3000",
+				"hMaxReusableSecs": reuseSecs,
 				"hKeepAlivePeriod": 10,
 			}
+		} else if reuseSecs != "1800-3000" {
+			// Без xmux в ссылке Xray подставляет свои умолчания со сроком
+			// 1800–3000 с; те же умолчания, но с коротким сроком.
+			xmuxDefaults := map[string]interface{}{
+				"maxConnections":   3,
+				"hMaxRequestTimes": "600-900",
+				"hMaxReusableSecs": reuseSecs,
+			}
+			extraMap["xmux"] = xmuxDefaults
+			happXHTTP["xmux"] = xmuxDefaults
 		}
 		if tuning.XPaddingBytes != "" {
 			extraMap["xPaddingBytes"] = tuning.XPaddingBytes
@@ -471,7 +487,7 @@ func BuildShareLinks(cfg Config, client Client) (*ShareLinks, error) {
 				"max_concurrency":     "8-16",
 				"c_max_reuse_times":   0,
 				"h_max_request_times": "600-900",
-				"h_max_reusable_secs": "1800-3000",
+				"h_max_reusable_secs": reuseSecs,
 				"h_keep_alive_period": 10,
 			}
 		}
