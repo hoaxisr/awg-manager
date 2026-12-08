@@ -73,7 +73,8 @@ type Deps struct {
 	ManagedServers ManagedServersQuery // optional; nil = no filter applied
 	Slot           SlotFile
 	// Referenced — какие из тегов упомянуты потребителями вне 15-awg.json
-	// (FindReferences + настройки + прокси для устройств). nil — проверок нет.
+	// (ключи-ссылки слотов config.d + настройки + прокси для устройств). nil —
+	// проверок нет.
 	Referenced func(tags []string) (map[string]bool, error)
 	// TakenTags — теги других слотов во всех копиях. nil — не проверять.
 	TakenTags func() (TakenTags, error)

@@ -193,15 +193,27 @@ func awgOutboundSettingsRefs(st *storage.Settings) []string {
 	return refs
 }
 
+// awgCRUDReferences — ссылки для защиты удаления и переименования выхода:
+// только значения ключей-ссылок sing-box (O3), иначе совпавший с тегом домен
+// или тип запирает правку.
+func awgCRUDReferences(orch *singboxorch.Orchestrator, settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
+	return awgOutboundReferences(orch.ReferencedByKeyAmong, settings, proxySelected)
+}
+
+// awgMigrationReferences — ссылки для миграции: строка тега где угодно —
+// ложная ссылка лишь сохраняет выход.
+func awgMigrationReferences(orch *singboxorch.Orchestrator, settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
+	return awgOutboundReferences(orch.ReferencedAmong, settings, proxySelected)
+}
+
 // awgOutboundReferences — какие из тегов используют потребители вне
-// 15-awg.json: слоты config.d (строка тега где угодно, ReferencedAmong; кроме
-// самого 15 и 12-deviceproxy — его селектор перечисляет все AWG-теги),
-// настройки, правило снимка автолиста и выбранные выходы прокси для
-// устройств. Источник не прочитан — ошибка: удаление по неполной картине
-// оставило бы висячую ссылку.
-func awgOutboundReferences(orch *singboxorch.Orchestrator, settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
+// 15-awg.json: слоты config.d (find; кроме самого 15 и 12-deviceproxy — его
+// селектор перечисляет все AWG-теги), настройки, правило снимка автолиста и
+// выбранные выходы прокси для устройств. Источник не прочитан — ошибка:
+// удаление по неполной картине оставило бы висячую ссылку.
+func awgOutboundReferences(find func([]string, ...singboxorch.Slot) (map[string]bool, error), settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
 	return func(tags []string) (map[string]bool, error) {
-		refs, err := orch.ReferencedAmong(tags, singboxorch.SlotAwg, singboxorch.SlotDeviceProxy)
+		refs, err := find(tags, singboxorch.SlotAwg, singboxorch.SlotDeviceProxy)
 		if err != nil {
 			return nil, err
 		}

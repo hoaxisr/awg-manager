@@ -27,6 +27,6 @@ func migrateAWGOutbounds(dataDir string, orch *singboxorch.Orchestrator, setting
 	for _, in := range snap.Instances {
 		selected[in.SelectedOutbound] = true
 	}
-	refs := awgOutboundReferences(orch, settings, func(tag string) bool { return selected[tag] })
+	refs := awgMigrationReferences(orch, settings, func(tag string) bool { return selected[tag] })
 	return awgoutbounds.MigrateUnreferenced(orch.ConfigDir(), filepath.Join(dataDir, awgOutboundsMigratedMarker), refs, log)
 }

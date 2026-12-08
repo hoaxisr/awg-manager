@@ -334,7 +334,7 @@ func (a *app) setupDeviceProxy() {
 		SystemTunnels:  newSystemTunnelStoreAdapter(systemTunnelDPAdapter),
 		ManagedServers: newSettingsManagedServersAdapter(a.settingsStore),
 		Slot:           awgSlotAdapter{orch: a.sbOrch},
-		Referenced: awgOutboundReferences(a.sbOrch, a.settingsStore, func(tag string) bool {
+		Referenced: awgCRUDReferences(a.sbOrch, a.settingsStore, func(tag string) bool {
 			return a.deviceProxySvc != nil && a.deviceProxySvc.HasSelectorReference(tag)
 		}),
 		TakenTags: awgTakenTags(a.sbOrch),
