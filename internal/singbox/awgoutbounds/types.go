@@ -58,6 +58,9 @@ type SlotFile interface {
 	// записи: текст проблемы, "" — конфиг валиден. Ошибка — проверка не
 	// выполнилась.
 	Check(candidate []byte) (string, error)
+	// CheckAlone — то же для кандидата без остальных слотов (sing-box check
+	// одного файла).
+	CheckAlone(candidate []byte) (string, error)
 }
 
 // TakenTags — теги, объявленные другими слотами (все копии: активные,

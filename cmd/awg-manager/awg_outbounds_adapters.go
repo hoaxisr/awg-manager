@@ -170,6 +170,13 @@ func (a awgSlotAdapter) Check(candidate []byte) (string, error) {
 	}
 	return res.Error(), nil
 }
+func (a awgSlotAdapter) CheckAlone(candidate []byte) (string, error) {
+	res, err := a.orch.CheckSlotAlone(singboxorch.SlotAwg, candidate)
+	if err != nil || res.Ok() {
+		return "", err
+	}
+	return res.Error(), nil
+}
 
 // awgTakenTags — теги, объявленные остальными слотами во всех копиях (I2).
 func awgTakenTags(orch *singboxorch.Orchestrator) func() (awgoutbounds.TakenTags, error) {

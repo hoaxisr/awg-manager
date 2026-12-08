@@ -314,7 +314,8 @@ func (s *ServiceImpl) mutate(op func(f *fileShape) error) error {
 // check — merged-проверка кандидата, как у 10-tunnels (operator_tunnels.go,
 // writeTunnelsSlot): отказ, только если сломали мы. Merged-конфиг, не
 // проходящий проверку и с текущим файлом, запись не запирает — иначе одна
-// протухшая ссылка соседа заперла бы весь CRUD выходов.
+// протухшая ссылка соседа заперла бы весь CRUD выходов; тогда кандидат
+// проверяется сам по себе (checkOwn, O1).
 func (s *ServiceImpl) check(cur, next []byte) error {
 	problem, err := s.deps.Slot.Check(next)
 	if err != nil {
@@ -328,10 +329,47 @@ func (s *ServiceImpl) check(cur, next []byte) error {
 		base, _ = fileShape{}.marshal()
 	}
 	if prev, err := s.deps.Slot.Check(base); err == nil && prev != "" {
+		if err := s.checkOwn(next); err != nil {
+			return err
+		}
 		s.logWarn("check", "", "merged-конфиг невалиден и без правки 15-awg.json, запись идёт: "+problem)
 		return nil
 	}
 	return fmt.Errorf("%w: sing-box check: %s", ErrInvalid, problem)
+}
+
+// checkOwn — кандидат без остальных слотов: sing-box check одного файла и
+// теги его выходов и DNS-серверов, не объявленные другими слотами (O1).
+func (s *ServiceImpl) checkOwn(next []byte) error {
+	problem, err := s.deps.Slot.CheckAlone(next)
+	if err != nil {
+		return fmt.Errorf("check 15-awg.json alone: %w", err)
+	}
+	if problem != "" {
+		return fmt.Errorf("%w: sing-box check: %s", ErrInvalid, problem)
+	}
+	if s.deps.TakenTags == nil {
+		return nil
+	}
+	taken, err := s.deps.TakenTags()
+	if err != nil {
+		return fmt.Errorf("check tags: %w", err)
+	}
+	f, err := parseFile(next)
+	if err != nil {
+		return err
+	}
+	for _, o := range f.Outbounds {
+		if taken.Outbounds[o.Tag] {
+			return fmt.Errorf("%w: %q", ErrTagConflict, o.Tag)
+		}
+	}
+	for _, d := range f.DNS.Servers {
+		if taken.DNSServers[d.Tag] {
+			return fmt.Errorf("%w: dns server %q", ErrTagConflict, d.Tag)
+		}
+	}
+	return nil
 }
 
 // changed — журнал и подсказка: прокси для устройств пересобирает члены

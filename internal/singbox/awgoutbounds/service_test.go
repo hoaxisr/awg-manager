@@ -34,9 +34,16 @@ type memSlot struct {
 	data   []byte
 	writes int
 	check  func(candidate []byte) string
+	alone  func(candidate []byte) string // проверка одного файла; nil — валиден
 }
 
 func (m *memSlot) Load() ([]byte, error) { return m.data, nil }
+func (m *memSlot) CheckAlone(candidate []byte) (string, error) {
+	if m.alone == nil {
+		return "", nil
+	}
+	return m.alone(candidate), nil
+}
 func (m *memSlot) Check(candidate []byte) (string, error) {
 	if m.check == nil {
 		return "", nil
@@ -202,6 +209,39 @@ func TestCreate_MergedCheck(t *testing.T) {
 	}
 	if err := s.Create(ctx, Input{Tag: "nl", BindInterface: "nwg0"}); err != nil || slot.writes != 1 {
 		t.Fatalf("уже битый merged: err=%v writes=%d", err, slot.writes)
+	}
+}
+
+// O1: merged битый и без нашей правки — запись идёт, только если сам файл
+// проходит проверку отдельно и его теги не заняты другими слотами.
+func TestCreate_BrokenBaseChecksOwnFile(t *testing.T) {
+	s, slot := newTestService(t)
+	ctx := context.Background()
+	slot.check = func([]byte) string { return "dangling rule in 90-user" }
+	var alone []string
+	slot.alone = func(c []byte) string {
+		alone = append(alone, string(c))
+		if strings.Contains(string(c), `"bad"`) {
+			return "outbound[0]: bad"
+		}
+		return ""
+	}
+	if err := s.Create(ctx, Input{Tag: "bad", BindInterface: "nwg0"}); !errors.Is(err, ErrInvalid) || slot.writes != 0 {
+		t.Fatalf("свой файл невалиден: err=%v writes=%d", err, slot.writes)
+	}
+	if len(alone) == 0 || !strings.Contains(alone[0], `"bad"`) {
+		t.Fatalf("отдельно проверялся не кандидат: %v", alone)
+	}
+	if err := s.Create(ctx, Input{Tag: "nl", BindInterface: "nwg0", DNSViaInterface: boolp(true)}); err != nil || slot.writes != 1 {
+		t.Fatalf("свой файл валиден: err=%v writes=%d", err, slot.writes)
+	}
+	// Тег, уже лежащий в файле, занят другим слотом — отказ и для правки
+	// соседнего выхода.
+	s.deps.TakenTags = func() (TakenTags, error) {
+		return TakenTags{Outbounds: map[string]bool{}, DNSServers: map[string]bool{"dns-nl": true}}, nil
+	}
+	if err := s.Create(ctx, Input{Tag: "de", BindInterface: "nwg5"}); !errors.Is(err, ErrTagConflict) || slot.writes != 1 {
+		t.Fatalf("конфликт тега файла: err=%v writes=%d", err, slot.writes)
 	}
 }
 
