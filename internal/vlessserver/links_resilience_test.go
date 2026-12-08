@@ -215,6 +215,9 @@ func TestService_UpdatePublicDomainAndTuning_RespectModeCoercion(t *testing.T) {
 	if cfg.Endpoints[0].UplinkMethod != "POST" || cfg.Endpoints[0].XHTTPTuning == nil || cfg.Endpoints[0].XHTTPTuning.Preset != "live_low_latency" {
 		t.Fatalf("expected stream-one endpoint to coerce cdn_get/GET to live_low_latency/POST, got method=%q tuning=%+v", cfg.Endpoints[0].UplinkMethod, cfg.Endpoints[0].XHTTPTuning)
 	}
+	if cfg.Endpoints[0].Mode != "stream-one" {
+		t.Fatalf("explicit KeenDNS mode lost after UpdatePublicDomain/UpdateTuning: got %q", cfg.Endpoints[0].Mode)
+	}
 	if cfg.Endpoints[1].UplinkMethod != "GET" || cfg.Endpoints[1].XHTTPTuning == nil || cfg.Endpoints[1].XHTTPTuning.Preset != "cdn_get" {
 		t.Fatalf("expected packet-up endpoint to retain cdn_get/GET, got method=%q tuning=%+v", cfg.Endpoints[1].UplinkMethod, cfg.Endpoints[1].XHTTPTuning)
 	}
