@@ -8,7 +8,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox"
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
 	"github.com/hoaxisr/awg-manager/internal/storage"
-	"github.com/hoaxisr/awg-manager/internal/tunnel"
 )
 
 type deviceProxyOutboundsProvider struct {
@@ -29,10 +28,6 @@ type subscriptionPortAdapter struct {
 
 type singboxRuntimeAdapter struct {
 	op *singbox.Operator
-}
-
-type awgStoreEgressAdapter struct {
-	store *storage.AWGTunnelStore
 }
 
 func NewDeviceProxyOutboundsProvider(svc *deviceproxy.Service) OutboundsProvider {
@@ -70,19 +65,15 @@ func NewSingboxRuntimeAdapter(op *singbox.Operator) SingboxRuntimeChecker {
 	return &singboxRuntimeAdapter{op: op}
 }
 
-func NewAWGStoreEgressAdapter(store *storage.AWGTunnelStore) AWGEgressLookup {
-	if store == nil {
-		return nil
-	}
-	return &awgStoreEgressAdapter{store: store}
-}
-
+// NewSettingsBackedService — загрузчик на боевых источниках. awgEgress — DNS
+// туннеля по интерфейсу выхода AWG (адаптер в cmd: имя интерфейса туннеля
+// считается там).
 func NewSettingsBackedService(
 	deviceProxySvc *deviceproxy.Service,
 	singboxOp *singbox.Operator,
 	subSvc *subscription.Service,
 	settingsStore *storage.SettingsStore,
-	awgStore *storage.AWGTunnelStore,
+	awgEgress AWGEgressLookup,
 ) *Service {
 	return NewService(Deps{
 		Outbounds: NewDeviceProxyOutboundsProvider(deviceProxySvc),
@@ -90,37 +81,10 @@ func NewSettingsBackedService(
 			Tunnels:   NewSingboxTunnelPortAdapter(singboxOp),
 			Subs:      NewSubscriptionPortAdapter(subSvc),
 			Singbox:   NewSingboxRuntimeAdapter(singboxOp),
-			AWGEgress: NewAWGStoreEgressAdapter(awgStore),
+			AWGEgress: awgEgress,
 		}),
 		RouteProvider: NewSettingsRouteProvider(settingsStore),
 	})
-}
-
-func (a *awgStoreEgressAdapter) DNSForTag(_ context.Context, tag string) []string {
-	if a == nil || a.store == nil {
-		return nil
-	}
-	id, system := awgTunnelIDFromTag(tag)
-	if id == "" || system {
-		return nil
-	}
-	stored, err := a.store.Get(id)
-	if err != nil || stored == nil {
-		return nil
-	}
-	return tunnel.ParseDNSList(stored.Interface.DNS)
-}
-
-func awgTunnelIDFromTag(tag string) (id string, system bool) {
-	tag = strings.TrimSpace(tag)
-	switch {
-	case strings.HasPrefix(tag, "awg-sys-"):
-		return strings.TrimPrefix(tag, "awg-sys-"), true
-	case strings.HasPrefix(tag, "awg-"):
-		return strings.TrimPrefix(tag, "awg-"), false
-	default:
-		return "", false
-	}
 }
 
 func (a *deviceProxyOutboundsProvider) ListDownloadOutbounds(ctx context.Context) []Outbound {

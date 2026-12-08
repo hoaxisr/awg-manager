@@ -103,6 +103,27 @@ func awgKernelIface(t *storage.AWGTunnel) string {
 	return tunnel.NewNames(t.ID).IfaceName
 }
 
+// awgIfaceDNS — DNS своего AWG-туннеля за интерфейсом ядра
+// (downloader.AWGEgressLookup): маршрут загрузчика через выход AWG резолвит
+// имена DNS туннеля, тег выхода при этом любой (I6). Системные WireGuard DNS
+// не несут — nil.
+type awgIfaceDNS struct {
+	store *storage.AWGTunnelStore
+}
+
+func (a awgIfaceDNS) DNSForIface(_ context.Context, iface string) []string {
+	tuns, err := a.store.List()
+	if err != nil {
+		return nil
+	}
+	for i := range tuns {
+		if awgKernelIface(&tuns[i]) == iface {
+			return tunnel.ParseDNSList(tuns[i].Interface.DNS)
+		}
+	}
+	return nil
+}
+
 // systemTunnelStoreAdapter projects deviceproxy.SystemTunnel into
 // awgoutbounds.SystemTunnelInfo. main.go owns this projection so
 // neither downstream package imports the other's types.
