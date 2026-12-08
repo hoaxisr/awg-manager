@@ -29,6 +29,7 @@ type Service struct {
 	recoveryReason      string
 	recoveryFingerprint string
 	lastRuntimeErr      string
+	nginxPatchErr       string // отказ правки nginx для stream-one (nginx_body_timeout.go)
 	secrets             SecretStore
 	orch                *orchestrator.Orchestrator
 	loadedRouterMode    bool // в файле — снятый выход router (в памяти уже direct); для отчёта переезда на firc, снимает DropLoadedRouterMode
@@ -219,6 +220,7 @@ func buildXHTTPServerConfig(cfg Config) xhttpserver.Config {
 }
 
 func (s *Service) syncDaemonLocked() error {
+	defer s.syncNginxBodyTimeoutLocked()
 	s.disableOrchestratorIngressSlotLocked()
 	s.cleanLegacySlotFilesLocked()
 	if !s.config.Enabled {
@@ -612,6 +614,7 @@ func (s *Service) UpdateConfig(cfg Config) error {
 		err = s.syncDaemonLocked()
 	} else {
 		err = s.stopLocked()
+		s.syncNginxBodyTimeoutLocked()
 		s.syncRealityLocked()
 	}
 	s.notifyReload()
@@ -646,6 +649,12 @@ func (s *Service) GetStatus() Status {
 		}
 	} else if s.config.Enabled && !running && s.lastRuntimeErr != "" {
 		unavailableReason = s.lastRuntimeErr
+	}
+
+	// Сервер при этом работает, но длинные закачки stream-one через KeenDNS
+	// будут рваться — показываем рядом с прочими причинами.
+	if s.nginxPatchErr != "" {
+		unavailableReason = strings.TrimPrefix(unavailableReason+"; nginx: "+s.nginxPatchErr, "; ")
 	}
 
 	configured := s.config.PublicDomain != "" && len(s.config.Clients) > 0
@@ -841,8 +850,13 @@ func (s *Service) UpdateTuning(tuning XHTTPTuning) error {
 	s.config.UplinkMethod = tuning.UplinkMethod
 	for i := range s.config.Endpoints {
 		t := tuning
+		epMode := s.config.Endpoints[i].Mode
+		if strings.TrimSpace(epMode) == "" {
+			epMode = s.config.Mode
+		}
+		coerceXHTTPTuningForMode(epMode, &t)
 		s.config.Endpoints[i].XHTTPTuning = &t
-		s.config.Endpoints[i].UplinkMethod = tuning.UplinkMethod
+		s.config.Endpoints[i].UplinkMethod = t.UplinkMethod
 	}
 	if err := s.saveConfig(); err != nil {
 		return err
@@ -899,8 +913,10 @@ func (s *Service) UpdatePublicDomain(domain string) error {
 					PublicPort:    s.config.PublicPort,
 					Path:          s.config.Path,
 					Transport:     s.config.Transport,
-					Mode:          s.config.Mode,
-					UplinkMethod:  s.config.UplinkMethod,
+					// Не s.config.Mode: туда попадает режим основного маршрута
+					// (stream-one у KeenDNS), а новый вход получает режим по умолчанию.
+					Mode:         "packet-up",
+					UplinkMethod: s.config.UplinkMethod,
 				})
 			}
 		}
@@ -946,6 +962,7 @@ func (s *Service) Stop() error {
 	s.configRev++
 	s.notifyReload()
 	err := s.stopLocked()
+	s.syncNginxBodyTimeoutLocked()
 	s.syncRealityLocked()
 	return err
 }
@@ -1009,6 +1026,7 @@ func (s *Service) FactoryReset(ctx context.Context) error {
 		_ = s.daemon.Stop()
 		s.daemon = nil
 	}
+	s.syncNginxBodyTimeoutLocked()
 	s.stopRealityRuntimeLocked()
 	s.realityFWSynced = false
 	s.syncRealityFirewallLocked(0)

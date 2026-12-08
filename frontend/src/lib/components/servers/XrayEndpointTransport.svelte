@@ -2,7 +2,7 @@
 	import { m } from '$lib/i18n';
 	import type { XrayEndpointConfig, XHTTPPreset } from '$lib/types';
 	import { VLESS_PRESET_LABELS, getVlessPresetLabel } from './external-access/connectionLabels';
-	import { createDefaultTuning } from './xrayEndpointModel';
+	import { coerceXHTTPTuningForMode, createDefaultTuning } from './xrayEndpointModel';
 	import { ChevronDown, ChevronUp, Zap } from 'lucide-svelte';
 
 	// Профиль транспорта маршрута VLESS: пресеты XHTTP, FiniteProto v2 и
@@ -13,14 +13,18 @@
 	}
 
 	let { endpoint = $bindable(), showAdvanced = $bindable(false) }: Props = $props();
+	let currentMode = $derived(endpoint.mode || 'packet-up');
 
 	function selectEndpointPreset(preset: XHTTPPreset) {
-		if (endpoint.mode === 'finiteproto') {
+		if (preset === 'cdn_get') {
+			endpoint.mode = 'packet-up';
+		} else if (endpoint.mode === 'finiteproto') {
 			endpoint.mode = 'packet-up';
 		}
 		if (!endpoint.xhttp_tuning) {
 			endpoint.xhttp_tuning = createDefaultTuning(preset);
 			endpoint.uplink_method = endpoint.xhttp_tuning.uplink_method;
+			coerceXHTTPTuningForMode(endpoint);
 			return;
 		}
 		const t = endpoint.xhttp_tuning;
@@ -54,6 +58,7 @@
 			t.x_padding_bytes = '100-500';
 		}
 		endpoint.uplink_method = t.uplink_method;
+		coerceXHTTPTuningForMode(endpoint);
 	}
 </script>
 
@@ -250,16 +255,53 @@
 
 			{#if showAdvanced || endpoint.xhttp_tuning.preset === 'custom'}
 				<div class="tuning-params">
+					<div class="form-row form-row-single">
+						<label class="form-field">
+							<span class="field-label">{m.servers_xray_tr_mode_label()}</span>
+							<select
+								value={currentMode}
+								onchange={(e) => {
+									endpoint.mode = (e.currentTarget as HTMLSelectElement).value;
+									coerceXHTTPTuningForMode(endpoint);
+								}}
+								class="select-input"
+							>
+								<option value="stream-one">{m.servers_xray_tr_mode_stream_one()}</option>
+								<option value="packet-up">{m.servers_xray_tr_mode_packet_up()}</option>
+								<option value="stream-up">stream-up (XHTTP)</option>
+								<option value="auto">auto (XHTTP)</option>
+							</select>
+							<span class="field-hint">{m.servers_xray_tr_mode_hint()}</span>
+							{#if endpoint.connection_way === 'direct' && (currentMode === 'stream-one' || currentMode === 'stream-up')}
+								<span class="field-hint">{m.servers_xray_tr_mode_hint_nginx()}</span>
+							{/if}
+							{#if currentMode === 'stream-up'}
+								<span class="field-hint">{m.servers_xray_tr_mode_hint_stream_up()}</span>
+							{/if}
+						</label>
+					</div>
+
 					<div class="form-row">
 						<label class="form-field">
 							<span class="field-label">{m.servers_xray_tr_uplink_label()}</span>
 							{#if endpoint.xhttp_tuning.preset === 'custom'}
-								<select bind:value={endpoint.xhttp_tuning.uplink_method} class="select-input">
+								<select
+									bind:value={endpoint.xhttp_tuning.uplink_method}
+									onchange={() => {
+										coerceXHTTPTuningForMode(endpoint);
+										if (endpoint.xhttp_tuning) {
+											endpoint.uplink_method = endpoint.xhttp_tuning.uplink_method;
+										}
+									}}
+									class="select-input"
+								>
 									<option value="POST">{m.servers_xray_tr_uplink_post()}</option>
-									<option value="GET">{m.servers_xray_tr_uplink_get()}</option>
+									{#if currentMode === 'packet-up'}
+										<option value="GET">{m.servers_xray_tr_uplink_get()}</option>
+									{/if}
 								</select>
 							{:else}
-								<div class="readonly-pill font-mono">{endpoint.xhttp_tuning.uplink_method} (packet-up)</div>
+								<div class="readonly-pill font-mono">{endpoint.xhttp_tuning.uplink_method} ({currentMode})</div>
 							{/if}
 						</label>
 						<label class="form-field">
@@ -310,6 +352,16 @@
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		gap: 10px;
+	}
+
+	.form-row-single {
+		grid-template-columns: 1fr;
+	}
+
+	.field-hint {
+		font-size: 11px;
+		color: var(--color-text-muted);
+		line-height: 1.35;
 	}
 
 	.form-field {

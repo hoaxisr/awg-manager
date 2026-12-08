@@ -12,6 +12,51 @@ export function realityDestHost(d?: string): string {
 	return idx > 0 ? v.slice(0, idx) : v;
 }
 
+/**
+ * Xray-core и sing-box допускают uplinkHTTPMethod=GET только для packet-up.
+ * При переключении на stream-one / stream-up / auto меняет GET (или пресет cdn_get) на POST.
+ */
+/** Режим при смене схемы маршрута: только переход на CDN снимает stream-one
+ *  (CDN держит его плохо); остальное — явный выбор пользователя, не трогаем. */
+export function modeOnSchemeSwitch(mode: string | undefined, fromWay: string | undefined, toWay: string): string | undefined {
+	if (fromWay === toWay || toWay !== 'external_https') return mode;
+	return mode === 'stream-one' ? 'packet-up' : mode;
+}
+
+export function coerceXHTTPTuningForMode(ep: XrayEndpointConfig): void {
+	const mode = (ep.mode || 'packet-up').trim().toLowerCase();
+	if (mode === 'packet-up' || mode === 'finiteproto') return;
+	if ((ep.uplink_method || '').toUpperCase() === 'GET') {
+		ep.uplink_method = 'POST';
+	}
+	if (ep.xhttp_tuning && (ep.xhttp_tuning.uplink_method === 'GET' || ep.xhttp_tuning.preset === 'cdn_get')) {
+		if (ep.xhttp_tuning.preset === 'cdn_get') {
+			ep.xhttp_tuning = createDefaultTuning('live_low_latency');
+		} else {
+			ep.xhttp_tuning.uplink_method = 'POST';
+		}
+		ep.uplink_method = 'POST';
+	}
+}
+
+/** Эффективные режим, пресет и uplink-метод маршрута для отображения (синхронизировано с BuildShareLinks). */
+export function effectiveXHTTPDisplay(
+	ep: XrayEndpointConfig,
+	fallbackTuning?: XHTTPTuning | null,
+	fallbackMethod = 'POST'
+): { mode: string; preset: XHTTPPreset | string | undefined; uplinkMethod: string } {
+	const mode = (ep.mode || 'packet-up').trim() || 'packet-up';
+	const modeLower = mode.toLowerCase();
+	const rawPreset = ep.xhttp_tuning?.preset || fallbackTuning?.preset;
+	const rawMethod = ep.xhttp_tuning?.uplink_method || ep.uplink_method || fallbackMethod;
+	if (modeLower === 'packet-up' || modeLower === 'finiteproto') {
+		return { mode, preset: rawPreset, uplinkMethod: rawMethod };
+	}
+	const preset = rawPreset === 'cdn_get' ? 'live_low_latency' : rawPreset;
+	const uplinkMethod = rawMethod.toUpperCase() === 'GET' ? 'POST' : rawMethod;
+	return { mode, preset, uplinkMethod };
+}
+
 export function getEndpointScheme(ep: XrayEndpointConfig): Exclude<EndpointScheme, 'reality'> {
 	if (ep.connection_way === 'external_https') return 'cdn';
 	if (ep.origin_type === 'cloud_address') return 'keendns_cloud';

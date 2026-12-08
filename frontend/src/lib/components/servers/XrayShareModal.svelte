@@ -7,7 +7,7 @@
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import type { XrayShareLinks, XrayClient, XrayEndpointConfig } from '$lib/types';
 	import { renderCrispQrDataUrl } from '$lib/utils/qrSvg';
-	import { Copy, Download, Send, Layers } from 'lucide-svelte';
+	import { Copy, Download, Send, Layers, Info } from 'lucide-svelte';
 	import XrayShareQr from './XrayShareQr.svelte';
 	import XrayShareRoutePicker, { shownDomain, type RouteOption } from './XrayShareRoutePicker.svelte';
 
@@ -17,6 +17,7 @@
 		clientRemark: string;
 		publicDomain?: string;
 		endpoints?: XrayEndpointConfig[];
+		allowLan?: boolean;
 		initialEndpointId?: string;
 		clients?: XrayClient[];
 		onclose: () => void;
@@ -28,6 +29,7 @@
 		clientRemark = $bindable(''),
 		publicDomain = '',
 		endpoints = [],
+		allowLan = false,
 		initialEndpointId = '',
 		clients = [],
 		onclose
@@ -421,6 +423,16 @@
 						</Button>
 					</span>
 				</div>
+
+				{#if allowLan}
+					<div class="lan-hint">
+						<Info size={14} class="lan-hint-icon" />
+						<div class="lan-hint-body">
+							<div class="lan-hint-title">{m.servers_xray_share_allow_lan_title()}</div>
+							<div class="lan-hint-text">{m.servers_xray_share_allow_lan_hint()}</div>
+						</div>
+					</div>
+				{/if}
 			</div>
 		</div>
 	{:else}
@@ -526,6 +538,39 @@
 	.tg-share-wrap :global(button:hover) {
 		background: rgba(34, 158, 217, 0.1) !important;
 		border-color: #229ED9 !important;
+	}
+
+	.lan-hint {
+		display: flex;
+		align-items: flex-start;
+		gap: 8px;
+		padding: 8px 10px;
+		border-radius: var(--radius-sm);
+		background: color-mix(in srgb, var(--color-info, #3b82f6) 10%, transparent);
+		border: 1px solid color-mix(in srgb, var(--color-info, #3b82f6) 30%, transparent);
+		font-size: 11.5px;
+		line-height: 1.4;
+		color: var(--color-text-secondary);
+	}
+
+	.lan-hint :global(.lan-hint-icon) {
+		flex-shrink: 0;
+		margin-top: 2px;
+		color: var(--color-info, #3b82f6);
+	}
+
+	.lan-hint-body {
+		min-width: 0;
+	}
+
+	.lan-hint-title {
+		font-weight: 600;
+		color: var(--color-text-primary);
+		margin-bottom: 2px;
+	}
+
+	.lan-hint-text {
+		color: var(--color-text-secondary);
 	}
 
 	@media (max-width: 640px) {

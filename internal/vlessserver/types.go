@@ -144,6 +144,25 @@ func IsKeenDNSHost(domain string) bool {
 		strings.Contains(d, ".netcraze.")
 }
 
+// coerceXHTTPTuningForMode keeps tuning and uplink method compatible with mode:
+// Xray-core and sing-box only support uplinkHTTPMethod "GET" in packet-up mode.
+func coerceXHTTPTuningForMode(mode string, t *XHTTPTuning) {
+	if t == nil {
+		return
+	}
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "packet-up" || m == "finiteproto" {
+		return
+	}
+	if strings.EqualFold(t.Preset, "cdn_get") || strings.EqualFold(t.Preset, "strict_cdn") {
+		fpChunk, fpWays := t.FPChunkBytes, t.FPMaxWays
+		*t = DefaultLiveLowLatencyTuning()
+		normalizeFPTuning(t, fpChunk, fpWays)
+	} else if strings.EqualFold(t.UplinkMethod, "GET") {
+		t.UplinkMethod = "POST"
+	}
+}
+
 func DefaultEndpointName(domain, connectionWay, originType string) string {
 	d := strings.ToLower(strings.TrimSpace(domain))
 	if IsKeenDNSHost(d) || connectionWay == "direct" {
@@ -175,7 +194,7 @@ func SynthesizeEndpoints(cfg Config) []EndpointConfig {
 	if baseTransport == "" {
 		baseTransport = "xhttp"
 	}
-	baseMode := cfg.Mode
+	baseMode := strings.TrimSpace(cfg.Mode)
 	if baseMode == "" {
 		baseMode = "packet-up"
 	}
@@ -223,12 +242,14 @@ func SynthesizeEndpoints(cfg Config) []EndpointConfig {
 			if ep.XHTTPTuning != nil {
 				t := *ep.XHTTPTuning
 				_ = ValidateAndNormalizeXHTTPTuning(&t)
+				coerceXHTTPTuningForMode(ep.Mode, &t)
 				ep.XHTTPTuning = &t
 				ep.UplinkMethod = t.UplinkMethod
 			} else {
 				t := baseTuning
+				coerceXHTTPTuningForMode(ep.Mode, &t)
 				ep.XHTTPTuning = &t
-				if ep.UplinkMethod == "" {
+				if ep.UplinkMethod == "" || (strings.EqualFold(ep.UplinkMethod, "GET") && !strings.EqualFold(ep.Mode, "packet-up") && !strings.EqualFold(ep.Mode, "finiteproto")) {
 					ep.UplinkMethod = t.UplinkMethod
 				}
 			}
@@ -298,7 +319,9 @@ func SynthesizeEndpoints(cfg Config) []EndpointConfig {
 		if origPort <= 0 {
 			origPort = 443
 		}
+		epMode := baseMode
 		t := baseTuning
+		coerceXHTTPTuningForMode(epMode, &t)
 		out = append(out, EndpointConfig{
 			ID:            "ep-" + dl,
 			Name:          DefaultEndpointName(d, connWay, origType),
@@ -312,7 +335,7 @@ func SynthesizeEndpoints(cfg Config) []EndpointConfig {
 			OriginPort:    origPort,
 			Path:          basePath,
 			Transport:     baseTransport,
-			Mode:          baseMode,
+			Mode:          epMode,
 			UplinkMethod:  t.UplinkMethod,
 			XHTTPTuning:   &t,
 		})

@@ -56,6 +56,8 @@ func main() {
 
 	// Cleanup mode: delete all tunnels and exit
 	if *cleanup {
+		// prerm зовёт нас без /opt/bin в PATH, а umount/iptables там.
+		ensureServiceEnv()
 		runCleanup(*dataDir)
 		os.Exit(0)
 	}
