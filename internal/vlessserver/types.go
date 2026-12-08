@@ -144,16 +144,6 @@ func IsKeenDNSHost(domain string) bool {
 		strings.Contains(d, ".netcraze.")
 }
 
-// DefaultXHTTPMode returns the default XHTTP transport mode for the given domain and connection way.
-// KeenDNS and direct endpoints default to "stream-one" (1 persistent connection per flow, avoiding
-// split GET/POST connections across mixed healthy/hung cloud relays); CDN endpoints default to "packet-up".
-func DefaultXHTTPMode(domain, connectionWay string) string {
-	if IsKeenDNSHost(domain) || strings.EqualFold(strings.TrimSpace(connectionWay), "direct") {
-		return "stream-one"
-	}
-	return "packet-up"
-}
-
 // coerceXHTTPTuningForMode keeps tuning and uplink method compatible with mode:
 // Xray-core and sing-box only support uplinkHTTPMethod "GET" in packet-up mode.
 func coerceXHTTPTuningForMode(mode string, t *XHTTPTuning) {
@@ -205,6 +195,9 @@ func SynthesizeEndpoints(cfg Config) []EndpointConfig {
 		baseTransport = "xhttp"
 	}
 	baseMode := strings.TrimSpace(cfg.Mode)
+	if baseMode == "" {
+		baseMode = "packet-up"
+	}
 
 	if len(cfg.Endpoints) > 0 {
 		out := make([]EndpointConfig, 0, len(cfg.Endpoints))
@@ -244,7 +237,7 @@ func SynthesizeEndpoints(cfg Config) []EndpointConfig {
 				ep.Transport = baseTransport
 			}
 			if strings.TrimSpace(ep.Mode) == "" {
-				ep.Mode = DefaultXHTTPMode(dom, ep.ConnectionWay)
+				ep.Mode = baseMode
 			}
 			if ep.XHTTPTuning != nil {
 				t := *ep.XHTTPTuning
@@ -327,9 +320,6 @@ func SynthesizeEndpoints(cfg Config) []EndpointConfig {
 			origPort = 443
 		}
 		epMode := baseMode
-		if epMode == "" {
-			epMode = DefaultXHTTPMode(d, connWay)
-		}
 		t := baseTuning
 		coerceXHTTPTuningForMode(epMode, &t)
 		out = append(out, EndpointConfig{

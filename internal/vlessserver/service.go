@@ -219,6 +219,7 @@ func buildXHTTPServerConfig(cfg Config) xhttpserver.Config {
 }
 
 func (s *Service) syncDaemonLocked() error {
+	defer s.syncNginxBodyTimeoutLocked()
 	s.disableOrchestratorIngressSlotLocked()
 	s.cleanLegacySlotFilesLocked()
 	if !s.config.Enabled {
@@ -335,8 +336,8 @@ func defaultConfig() Config {
 		PublicPort:         443,
 		Path:               "",
 		Transport:          "xhttp",
-		Mode:               "",
-		UplinkMethod:       "",
+		Mode:               "packet-up",
+		UplinkMethod:       "GET",
 		XmuxMaxConnections: 2,
 		OutboundSocksPort:  1099,
 		Clients:            []Client{},
@@ -399,6 +400,12 @@ func (s *Service) loadConfig() {
 	}
 	if s.config.Transport == "" {
 		s.config.Transport = "xhttp"
+	}
+	if s.config.Mode == "" {
+		s.config.Mode = "packet-up"
+	}
+	if s.config.UplinkMethod == "" {
+		s.config.UplinkMethod = "GET"
 	}
 	if s.config.XmuxMaxConnections <= 0 {
 		s.config.XmuxMaxConnections = 2
@@ -837,7 +844,7 @@ func (s *Service) UpdateTuning(tuning XHTTPTuning) error {
 		t := tuning
 		epMode := s.config.Endpoints[i].Mode
 		if strings.TrimSpace(epMode) == "" {
-			epMode = DefaultXHTTPMode(s.config.Endpoints[i].PublicDomain, s.config.Endpoints[i].ConnectionWay)
+			epMode = s.config.Mode
 		}
 		coerceXHTTPTuningForMode(epMode, &t)
 		s.config.Endpoints[i].XHTTPTuning = &t
@@ -898,7 +905,10 @@ func (s *Service) UpdatePublicDomain(domain string) error {
 					PublicPort:    s.config.PublicPort,
 					Path:          s.config.Path,
 					Transport:     s.config.Transport,
-					Mode:          DefaultXHTTPMode(d, cw),
+					// Не s.config.Mode: туда попадает режим основного маршрута
+					// (stream-one у KeenDNS), а новый вход получает режим по умолчанию.
+					Mode:         "packet-up",
+					UplinkMethod: s.config.UplinkMethod,
 				})
 			}
 		}
@@ -944,6 +954,7 @@ func (s *Service) Stop() error {
 	s.configRev++
 	s.notifyReload()
 	err := s.stopLocked()
+	s.syncNginxBodyTimeoutLocked()
 	s.syncRealityLocked()
 	return err
 }
@@ -1007,6 +1018,7 @@ func (s *Service) FactoryReset(ctx context.Context) error {
 		_ = s.daemon.Stop()
 		s.daemon = nil
 	}
+	s.syncNginxBodyTimeoutLocked()
 	s.stopRealityRuntimeLocked()
 	s.realityFWSynced = false
 	s.syncRealityFirewallLocked(0)

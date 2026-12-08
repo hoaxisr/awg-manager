@@ -2,7 +2,7 @@
 	import { m } from '$lib/i18n';
 	import type { XrayEndpointConfig, XHTTPPreset } from '$lib/types';
 	import { VLESS_PRESET_LABELS, getVlessPresetLabel } from './external-access/connectionLabels';
-	import { coerceXHTTPTuningForMode, createDefaultTuning, defaultXHTTPMode } from './xrayEndpointModel';
+	import { coerceXHTTPTuningForMode, createDefaultTuning } from './xrayEndpointModel';
 	import { ChevronDown, ChevronUp, Zap } from 'lucide-svelte';
 
 	// Профиль транспорта маршрута VLESS: пресеты XHTTP, FiniteProto v2 и
@@ -13,15 +13,13 @@
 	}
 
 	let { endpoint = $bindable(), showAdvanced = $bindable(false) }: Props = $props();
-	let currentMode = $derived(
-		endpoint.mode || defaultXHTTPMode(endpoint.public_domain, endpoint.connection_way)
-	);
+	let currentMode = $derived(endpoint.mode || 'packet-up');
 
 	function selectEndpointPreset(preset: XHTTPPreset) {
 		if (preset === 'cdn_get') {
 			endpoint.mode = 'packet-up';
 		} else if (endpoint.mode === 'finiteproto') {
-			endpoint.mode = defaultXHTTPMode(endpoint.public_domain, endpoint.connection_way);
+			endpoint.mode = 'packet-up';
 		}
 		if (!endpoint.xhttp_tuning) {
 			endpoint.xhttp_tuning = createDefaultTuning(preset);
@@ -274,6 +272,9 @@
 								<option value="auto">auto (XHTTP)</option>
 							</select>
 							<span class="field-hint">{m.servers_xray_tr_mode_hint()}</span>
+							{#if endpoint.connection_way === 'direct' && (currentMode === 'stream-one' || currentMode === 'stream-up')}
+								<span class="field-hint">{m.servers_xray_tr_mode_hint_nginx()}</span>
+							{/if}
 						</label>
 					</div>
 

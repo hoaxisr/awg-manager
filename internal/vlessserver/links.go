@@ -178,7 +178,7 @@ func BuildShareLinks(cfg Config, client Client) (*ShareLinks, error) {
 	}
 	mode := strings.TrimSpace(cfg.Mode)
 	if mode == "" {
-		mode = DefaultXHTTPMode(domain, cfg.ConnectionWay)
+		mode = "packet-up"
 	}
 	isFiniteProto := strings.EqualFold(mode, "finiteproto") || strings.EqualFold(cfg.Transport, "finiteproto")
 	xhttpMode := mode
@@ -187,11 +187,7 @@ func BuildShareLinks(cfg Config, client Client) (*ShareLinks, error) {
 	}
 	method := strings.TrimSpace(cfg.UplinkMethod)
 	if method == "" {
-		if strings.EqualFold(xhttpMode, "stream-one") {
-			method = "POST"
-		} else {
-			method = "GET"
-		}
+		method = "GET"
 	}
 
 	effectivePath := path

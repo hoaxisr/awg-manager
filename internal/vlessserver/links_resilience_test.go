@@ -8,7 +8,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox/vlink"
 )
 
-func TestBuildShareLinks_KeenDNSDefaultsStreamOne(t *testing.T) {
+func TestBuildShareLinks_KeenDNSDefaultsPacketUp(t *testing.T) {
 	client := Client{
 		ID:          "00000000-1111-4222-8333-444444444444",
 		Remark:      "Phone",
@@ -17,7 +17,7 @@ func TestBuildShareLinks_KeenDNSDefaultsStreamOne(t *testing.T) {
 		FPSecretHex: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
 	}
 
-	t.Run("keendns_defaults_to_stream_one", func(t *testing.T) {
+	t.Run("keendns_defaults_to_packet_up", func(t *testing.T) {
 		links, err := BuildShareLinks(Config{
 			PublicDomain: "connect.example.crazedns.ru",
 			PublicPort:   443,
@@ -31,8 +31,9 @@ func TestBuildShareLinks_KeenDNSDefaultsStreamOne(t *testing.T) {
 		if err != nil {
 			t.Fatalf("url.Parse: %v", err)
 		}
-		if got := u.Query().Get("mode"); got != "stream-one" {
-			t.Fatalf("expected KeenDNS default mode=stream-one, got %q", got)
+		// Проба 08.12: nginx KeenDNS рвёт stream-one на 60 с молчания клиента.
+		if got := u.Query().Get("mode"); got != "packet-up" {
+			t.Fatalf("expected KeenDNS default mode=packet-up, got %q", got)
 		}
 		if got := u.Query().Get("alpn"); got != "http/1.1" {
 			t.Fatalf("expected alpn=http/1.1, got %q", got)
@@ -120,7 +121,7 @@ func TestBuildShareLinks_KeenDNSDefaultsStreamOne(t *testing.T) {
 	})
 }
 
-func TestSynthesizeEndpoints_KeenDNSDefaultsStreamOne(t *testing.T) {
+func TestSynthesizeEndpoints_KeenDNSDefaultsPacketUp(t *testing.T) {
 	eps := SynthesizeEndpoints(Config{
 		PublicDomain: "connect.example.crazedns.ru,cdn.example.com",
 		PublicPort:   443,
@@ -131,11 +132,11 @@ func TestSynthesizeEndpoints_KeenDNSDefaultsStreamOne(t *testing.T) {
 	if len(eps) != 2 {
 		t.Fatalf("expected 2 endpoints, got %d", len(eps))
 	}
-	if eps[0].Mode != "stream-one" {
-		t.Errorf("expected KeenDNS endpoint default mode=stream-one, got %q", eps[0].Mode)
+	if eps[0].Mode != "packet-up" {
+		t.Errorf("expected KeenDNS endpoint default mode=packet-up, got %q", eps[0].Mode)
 	}
-	if eps[0].UplinkMethod != "POST" || eps[0].XHTTPTuning == nil || eps[0].XHTTPTuning.Preset != "live_low_latency" {
-		t.Errorf("expected KeenDNS stream-one endpoint tuning coerced to live_low_latency/POST, got method=%q tuning=%+v", eps[0].UplinkMethod, eps[0].XHTTPTuning)
+	if eps[0].UplinkMethod != "GET" || eps[0].XHTTPTuning == nil || eps[0].XHTTPTuning.Preset != "cdn_get" {
+		t.Errorf("expected KeenDNS packet-up endpoint to preserve cdn_get/GET, got method=%q tuning=%+v", eps[0].UplinkMethod, eps[0].XHTTPTuning)
 	}
 	if eps[1].Mode != "packet-up" {
 		t.Errorf("expected CDN endpoint default mode=packet-up, got %q", eps[1].Mode)
@@ -145,7 +146,7 @@ func TestSynthesizeEndpoints_KeenDNSDefaultsStreamOne(t *testing.T) {
 	}
 }
 
-func TestService_GenerateLinks_KeenDNSDefaultsStreamOneEndToEnd(t *testing.T) {
+func TestService_GenerateLinks_KeenDNSDefaultsPacketUpEndToEnd(t *testing.T) {
 	svc := New(t.TempDir(), nil)
 	if err := svc.UpdateConfig(Config{
 		Enabled:      false,
@@ -168,8 +169,8 @@ func TestService_GenerateLinks_KeenDNSDefaultsStreamOneEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("url.Parse: %v", err)
 	}
-	if got := u.Query().Get("mode"); got != "stream-one" {
-		t.Fatalf("expected Service.GenerateLinks for KeenDNS domain to emit mode=stream-one, got %q (%s)", got, links.VlessURL)
+	if got := u.Query().Get("mode"); got != "packet-up" {
+		t.Fatalf("expected Service.GenerateLinks for KeenDNS domain to emit mode=packet-up, got %q (%s)", got, links.VlessURL)
 	}
 }
 

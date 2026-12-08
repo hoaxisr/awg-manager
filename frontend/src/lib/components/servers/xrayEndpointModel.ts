@@ -12,32 +12,19 @@ export function realityDestHost(d?: string): string {
 	return idx > 0 ? v.slice(0, idx) : v;
 }
 
-export function isKeenDNSHost(domain?: string): boolean {
-	const d = (domain || '').trim().toLowerCase();
-	return d.includes('.crazedns.') || d.includes('.keenetic.') || d.includes('.netcraze.');
-}
-
-export function defaultXHTTPMode(domain?: string, connectionWay?: string): 'stream-one' | 'packet-up' {
-	if (isKeenDNSHost(domain) || (connectionWay || '').trim().toLowerCase() === 'direct') {
-		return 'stream-one';
-	}
-	return 'packet-up';
-}
-
 /**
  * Xray-core и sing-box допускают uplinkHTTPMethod=GET только для packet-up.
  * При переключении на stream-one / stream-up / auto меняет GET (или пресет cdn_get) на POST.
  */
-/** Режим при смене схемы маршрута: меняется только при переходе CDN ↔ прямой
- *  (KeenDNS/IP); повторный клик по той же схеме явный выбор не трогает. */
+/** Режим при смене схемы маршрута: только переход на CDN снимает stream-one
+ *  (CDN держит его плохо); остальное — явный выбор пользователя, не трогаем. */
 export function modeOnSchemeSwitch(mode: string | undefined, fromWay: string | undefined, toWay: string): string | undefined {
-	if (mode === 'finiteproto' || fromWay === toWay) return mode;
-	if (toWay === 'direct') return 'stream-one';
+	if (fromWay === toWay || toWay !== 'external_https') return mode;
 	return mode === 'stream-one' ? 'packet-up' : mode;
 }
 
 export function coerceXHTTPTuningForMode(ep: XrayEndpointConfig): void {
-	const mode = (ep.mode || defaultXHTTPMode(ep.public_domain, ep.connection_way)).trim().toLowerCase();
+	const mode = (ep.mode || 'packet-up').trim().toLowerCase();
 	if (mode === 'packet-up' || mode === 'finiteproto') return;
 	if ((ep.uplink_method || '').toUpperCase() === 'GET') {
 		ep.uplink_method = 'POST';
@@ -58,7 +45,7 @@ export function effectiveXHTTPDisplay(
 	fallbackTuning?: XHTTPTuning | null,
 	fallbackMethod = 'POST'
 ): { mode: string; preset: XHTTPPreset | string | undefined; uplinkMethod: string } {
-	const mode = (ep.mode || defaultXHTTPMode(ep.public_domain, ep.connection_way)).trim() || 'packet-up';
+	const mode = (ep.mode || 'packet-up').trim() || 'packet-up';
 	const modeLower = mode.toLowerCase();
 	const rawPreset = ep.xhttp_tuning?.preset || fallbackTuning?.preset;
 	const rawMethod = ep.xhttp_tuning?.uplink_method || ep.uplink_method || fallbackMethod;

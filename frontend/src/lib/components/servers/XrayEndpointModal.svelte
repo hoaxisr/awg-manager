@@ -13,7 +13,6 @@
 		coerceXHTTPTuningForMode,
 		modeOnSchemeSwitch,
 		createDefaultTuning,
-		defaultXHTTPMode,
 		getEndpointScheme,
 		realityDestHost,
 		type EndpointScheme,
@@ -150,7 +149,7 @@
 		if (!cloned.path) cloned.path = config?.path || '/cdn-bridge/';
 		if (!cloned.transport) cloned.transport = config?.transport || 'xhttp';
 		const parsedScheme = getEndpointScheme(cloned);
-		if (!cloned.mode) cloned.mode = defaultXHTTPMode(cloned.public_domain, cloned.connection_way);
+		if (!cloned.mode) cloned.mode = config?.mode || 'packet-up';
 		const epTuning = cloned.xhttp_tuning
 			? cloned.xhttp_tuning
 			: tuning

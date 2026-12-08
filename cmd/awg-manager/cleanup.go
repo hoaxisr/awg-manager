@@ -47,6 +47,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tunnel/state"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wan"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wg"
+	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
 
 // configSaver adapts *ndmscommand.SaveCoordinator to the cleanup.ConfigSaver
@@ -269,6 +270,7 @@ func runCleanup(dataDir string) {
 	// Открытые нами порты на WAN: правила живут в ядре и переживают удаление
 	// пакета, снятие хуков их не убирает.
 	realityserver.SyncWANFirewall(0, false)
+	vlessserver.ReleaseNginxBodyTimeout()
 	if err := tgwebproxy.SyncDirectWANFirewall(0, false); err != nil {
 		fmt.Fprintf(os.Stderr, "  Warning: telegram wan firewall: %v\n", err)
 	}
