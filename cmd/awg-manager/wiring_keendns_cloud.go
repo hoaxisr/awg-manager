@@ -38,13 +38,13 @@ func (a *app) setupKeenDNSCloud() {
 			_, err := exec.RunWithOptions(ctx, name, args, opts)
 			return err
 		},
-		Relays: func(ctx context.Context) ([]netip.Addr, error) {
+		Relays: func(ctx context.Context) ([]netip.Addr, []string, error) {
 			if a.ndmsQueries == nil || a.ndmsQueries.KeenDNS == nil {
-				return nil, nil
+				return nil, nil, nil
 			}
 			info, err := a.ndmsQueries.KeenDNS.Get(ctx)
 			if err != nil || info == nil {
-				return nil, err
+				return nil, nil, err
 			}
 			var out []netip.Addr
 			for _, ep := range info.RelayEndpoints {
@@ -55,7 +55,7 @@ func (a *app) setupKeenDNSCloud() {
 					out = append(out, ip)
 				}
 			}
-			return out, nil
+			return out, info.RelayDomains, nil
 		},
 		Lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip4", host)

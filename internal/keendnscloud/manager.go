@@ -32,9 +32,11 @@ type Status struct {
 
 // Deps — всё, что модуль делает снаружи; подменяется в тестах.
 type Deps struct {
-	Run        func(ctx context.Context, stdin, name string, args ...string) error
-	Output     func(ctx context.Context, name string, args ...string) (string, error)
-	Relays     func(ctx context.Context) ([]netip.Addr, error)
+	Run    func(ctx context.Context, stdin, name string, args ...string) error
+	Output func(ctx context.Context, name string, args ...string) (string, error)
+	// Relays — реле из NDMS: адреса (target-remote) и имена (target);
+	// имена разрешаются через Lookup.
+	Relays     func(ctx context.Context) ([]netip.Addr, []string, error)
 	Lookup     func(ctx context.Context, host string) ([]netip.Addr, error)
 	ResetAgent func(ctx context.Context)
 	// Usable — выход поднят и у него есть IPv4: без адреса NAT подставить нечего.
@@ -74,6 +76,14 @@ type Manager struct {
 	updatedAt time.Time
 	lastErr   string
 	ticks     int
+
+	// Последний успешный ответ каждого источника (F990): сбой DNS или RCI не
+	// сужает набор. Размер ограничен самими источниками — домены фиксированы,
+	// реле приходят одним ответом NDMS. Свой лок: collect идёт без m.mu.
+	cacheMu    sync.Mutex
+	lastRelays []netip.Addr
+	lastNames  []string
+	lastLookup map[string][]netip.Addr
 }
 
 func New(d Deps) *Manager { return &Manager{d: d} }
@@ -273,22 +283,31 @@ func prefixMask(bits int) netip.Addr {
 }
 
 // collect собирает адреса облака; медленные запросы — без блокировки модуля.
+// Источник, ответивший ошибкой, отдаёт свой прошлый успешный ответ.
 func (m *Manager) collect(ctx context.Context) []string {
-	var extra []netip.Addr
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
 	if m.d.Relays != nil {
-		if r, err := m.d.Relays(ctx); err == nil {
-			extra = append(extra, r...)
+		if addrs, names, err := m.d.Relays(ctx); err == nil {
+			m.lastRelays, m.lastNames = addrs, names
 		}
 	}
-	if m.d.Lookup != nil {
-		for _, h := range baseDomains {
+	extra := slices.Clone(m.lastRelays)
+	hosts := append(slices.Clone(baseDomains), m.lastNames...)
+	next := make(map[string][]netip.Addr, len(hosts))
+	for _, h := range hosts {
+		next[h] = m.lastLookup[h]
+		if m.d.Lookup != nil {
 			lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			if ips, err := m.d.Lookup(lctx, h); err == nil {
-				extra = append(extra, ips...)
+				next[h] = ips
 			}
 			cancel()
 		}
+		extra = append(extra, next[h]...)
 	}
+	// Ушедшие из ответа NDMS имена выпадают вместе со своими адресами.
+	m.lastLookup = next
 	return addresses(extra)
 }
 
