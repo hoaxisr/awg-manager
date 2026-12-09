@@ -122,6 +122,17 @@ func (a *OperatorAdapter) SetSingboxCapabilityFn(fn func(string) bool) {
 	a.singboxCapabilityFn = fn
 }
 
+// diskSlot — то, что уходит на диск и в sing-box check: cfg без полей групп,
+// которых не знает бинарь. Память адаптера полная, поэтому поле возвращается
+// первой же записью после обновления бинаря, а неудачная проба не стирает
+// его насовсем.
+func (a *OperatorAdapter) diskSlot(cfg slotConfig) slotConfig {
+	if a.singboxCapabilityFn != nil {
+		cfg.Outbounds, _ = stripUnsupportedGroupFields(cfg.Outbounds, a.singboxCapabilityFn)
+	}
+	return cfg
+}
+
 // slotSnapshot is a shallow copy of the mutable slot state. Shallow is enough
 // because mutations replace slice elements / the rules slice wholesale and
 // never edit inner outbound maps in place.
@@ -242,6 +253,20 @@ func (a *OperatorAdapter) LoadFromDisk(configDir string) error {
 	a.cfg = cfg
 	a.pending = nil
 	a.loadErr = nil
+	// Слот мог быть записан при бинаре с поддержкой, которого уже нет: flush
+	// на старте не случается, а ядро такой файл не примет.
+	if a.singboxCapabilityFn != nil {
+		if out, changed := stripUnsupportedGroupFields(cfg.Outbounds, a.singboxCapabilityFn); changed {
+			cfg.Outbounds = out
+			data, err := json.MarshalIndent(cfg, "", "  ")
+			if err != nil {
+				return fmt.Errorf("subscription adapter: marshal slot: %w", err)
+			}
+			if err := a.orch.SaveSilent(orchestrator.SlotSubscriptions, data); err != nil {
+				return fmt.Errorf("subscription adapter: save stripped slot: %w", err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -536,7 +561,7 @@ func (a *OperatorAdapter) PersistSelectorDefault(selectorTag, memberTag string) 
 		return fmt.Errorf("subscription adapter: selector %q with member %q not in slot", selectorTag, memberTag)
 	}
 	committed.Outbounds = outbounds
-	data, err := json.MarshalIndent(committed, "", "  ")
+	data, err := json.MarshalIndent(a.diskSlot(committed), "", "  ")
 	if err != nil {
 		return fmt.Errorf("subscription adapter: marshal slot: %w", err)
 	}
@@ -733,9 +758,6 @@ func (a *OperatorAdapter) flush() error {
 
 	// Pass 1 — structural pre-filter + build-tag gating.
 	kept, p1Dropped := preFilterOutbounds(a.cfg.Outbounds, features)
-	if a.singboxCapabilityFn != nil {
-		kept = stripUnsupportedGroupFields(kept, a.singboxCapabilityFn)
-	}
 	a.cfg.Outbounds = kept
 	dropped = append(dropped, p1Dropped...)
 	for _, d := range p1Dropped {
@@ -757,7 +779,7 @@ func (a *OperatorAdapter) flush() error {
 	xSlotCleaned := map[string]bool{} // cross-slot tags already cleaned — guards against re-reporting a ref we can't actually remove
 	checked := false
 	for iter := 0; iter < maxIter; iter++ {
-		data, err := json.MarshalIndent(a.cfg, "", "  ")
+		data, err := json.MarshalIndent(a.diskSlot(a.cfg), "", "  ")
 		if err != nil {
 			return fmt.Errorf("subscription adapter: marshal slot: %w", err)
 		}
@@ -841,7 +863,7 @@ func (a *OperatorAdapter) flush() error {
 	}
 
 	// Commit; enable a populated slot, disable an emptied one.
-	data, err := json.MarshalIndent(a.cfg, "", "  ")
+	data, err := json.MarshalIndent(a.diskSlot(a.cfg), "", "  ")
 	if err != nil {
 		return fmt.Errorf("subscription adapter: marshal slot: %w", err)
 	}
@@ -874,7 +896,7 @@ func (a *OperatorAdapter) flush() error {
 func (a *OperatorAdapter) drainStandaloneRejects(dropped *[]DropReason) error {
 	deadline := time.Now().Add(dropLoopBudget)
 	for iter := 0; iter < dropLoopMaxDrops; iter++ {
-		data, err := json.MarshalIndent(a.cfg, "", "  ")
+		data, err := json.MarshalIndent(a.diskSlot(a.cfg), "", "  ")
 		if err != nil {
 			return fmt.Errorf("subscription adapter: marshal slot: %w", err)
 		}
