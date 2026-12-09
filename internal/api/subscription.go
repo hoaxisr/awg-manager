@@ -26,9 +26,14 @@ type SingboxPresenceProbe interface {
 }
 
 // Validate the optional probe before any store or router changes, including
-// edits to disabled subscriptions which will only materialize later.
-func (h *SubscriptionHandler) validateBandwidthTest(w http.ResponseWriter, r *http.Request, tuning *SubscriptionURLTestDTO) bool {
+// edits to disabled subscriptions which will only materialize later. A manual
+// selector never runs the probe, so its bandwidthTest is dropped, not checked.
+func (h *SubscriptionHandler) validateBandwidthTest(w http.ResponseWriter, r *http.Request, mode subscription.SubscriptionMode, tuning *SubscriptionURLTestDTO) bool {
 	if tuning == nil || tuning.BandwidthTest == nil {
+		return true
+	}
+	if !mode.AutoSelect() {
+		tuning.BandwidthTest = nil
 		return true
 	}
 	b := tuning.BandwidthTest
@@ -248,7 +253,7 @@ func (h *SubscriptionHandler) Create(w http.ResponseWriter, r *http.Request) {
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_MODE")
 		return
 	}
-	if !h.validateBandwidthTest(w, r, req.URLTest) {
+	if !h.validateBandwidthTest(w, r, mode, req.URLTest) {
 		return
 	}
 	in := subscription.CreateInput{
@@ -339,9 +344,6 @@ func (h *SubscriptionHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !h.validateBandwidthTest(w, r, req.URLTest) {
-		return
-	}
 	patch := subscription.UpdatePatch{
 		Label:         req.Label,
 		URL:           req.URL,
@@ -365,6 +367,15 @@ func (h *SubscriptionHandler) Update(w http.ResponseWriter, r *http.Request) {
 		patch.Mode = &mode
 	}
 	if req.URLTest != nil {
+		mode := subscription.ModeSelector // unknown subscription: Update answers 404
+		if patch.Mode != nil {
+			mode = *patch.Mode
+		} else if cur, err := h.svc.Get(id); err == nil {
+			mode = cur.EffectiveMode()
+		}
+		if !h.validateBandwidthTest(w, r, mode, req.URLTest) {
+			return
+		}
 		patch.URLTest = urlTestDTOToConfig(req.URLTest)
 	}
 	sub, err := h.svc.Update(id, patch)

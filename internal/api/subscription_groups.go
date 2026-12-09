@@ -220,7 +220,7 @@ func (h *SubscriptionHandler) CreateGroup(w http.ResponseWriter, r *http.Request
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_MODE")
 		return
 	}
-	if !h.validateBandwidthTest(w, r, req.URLTest) {
+	if !h.validateBandwidthTest(w, r, mode, req.URLTest) {
 		return
 	}
 	g, err := h.svc.CreateGroup(r.Context(), subscription.GroupCreateInput{
@@ -272,9 +272,6 @@ func (h *SubscriptionHandler) UpdateGroup(w http.ResponseWriter, r *http.Request
 		response.ErrorWithStatus(w, http.StatusBadRequest, "bad request body", "INVALID_JSON")
 		return
 	}
-	if !h.validateBandwidthTest(w, r, req.URLTest) {
-		return
-	}
 	patch := subscription.GroupUpdatePatch{
 		Label:              req.Label,
 		UseSubscriptionIDs: req.UseSubscriptionIDs,
@@ -292,6 +289,15 @@ func (h *SubscriptionHandler) UpdateGroup(w http.ResponseWriter, r *http.Request
 		patch.Mode = &mode
 	}
 	if req.URLTest != nil {
+		mode := subscription.ModeSelector // unknown group: UpdateGroup answers 404
+		if patch.Mode != nil {
+			mode = *patch.Mode
+		} else if cur, err := h.svc.GetGroup(id); err == nil {
+			mode = cur.EffectiveMode()
+		}
+		if !h.validateBandwidthTest(w, r, mode, req.URLTest) {
+			return
+		}
 		patch.URLTest = urlTestDTOToConfig(req.URLTest)
 	}
 	g, err := h.svc.UpdateGroup(r.Context(), id, patch)
