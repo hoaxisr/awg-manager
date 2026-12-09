@@ -3,6 +3,7 @@ package dnsrewrite
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -312,5 +313,54 @@ func TestSetKeenDNSEnabled_RetriesAfterFailedFlush(t *testing.T) {
 	}
 	if _, ok := orch.saved[SlotName]; !ok {
 		t.Fatal("слот обязан пересобраться на следующем синке после сбоя")
+	}
+}
+
+// F992: пресет KeenDNS подключён, но роутер ещё не сообщил его состояние —
+// Resync не пишет слот без блока пресета (иначе каждый старт: запись без блока
+// и выключение слота, следом запись обратно). Слот пишется один раз первым
+// SetKeenDNSEnabled; дальше Resync снова пишет сразу.
+func TestResync_AwaitsKeenDNSPreset(t *testing.T) {
+	orch := newFakeOrch()
+	svc := NewService(&fakeStore{}, orch)
+	svc.AwaitKeenDNSPreset()
+
+	if err := svc.Resync(); err != nil {
+		t.Fatal(err)
+	}
+	if orch.saveCalls != 0 {
+		t.Fatalf("Resync до пресета записал слот %d раз", orch.saveCalls)
+	}
+	if err := svc.SetKeenDNSEnabled(true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if orch.saveCalls != 1 || !orch.enabled[SlotName] {
+		t.Fatalf("после пресета saveCalls=%d enabled=%v", orch.saveCalls, orch.enabled[SlotName])
+	}
+	if !json.Valid(orch.saved[SlotName]) || !strings.Contains(string(orch.saved[SlotName]), keenDNSServerTag) {
+		t.Fatalf("в слоте нет блока пресета: %s", orch.saved[SlotName])
+	}
+	if err := svc.Resync(); err != nil {
+		t.Fatal(err)
+	}
+	if orch.saveCalls != 2 {
+		t.Fatalf("Resync после пресета не записал слот: saveCalls=%d", orch.saveCalls)
+	}
+}
+
+// Пресет выключен и совпал с начальным состоянием: SetKeenDNSEnabled выходит
+// без записи, но ожидание снимается — следующий Resync пишет слот.
+func TestResync_AwaitClearedByNoopPreset(t *testing.T) {
+	orch := newFakeOrch()
+	svc := NewService(&fakeStore{items: []DNSRewrite{{Pattern: "a.lan", IPs: []string{"192.168.1.5"}}}}, orch)
+	svc.AwaitKeenDNSPreset()
+	if err := svc.SetKeenDNSEnabled(false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Resync(); err != nil {
+		t.Fatal(err)
+	}
+	if orch.saveCalls != 1 {
+		t.Fatalf("Resync после пресета не записал слот: saveCalls=%d", orch.saveCalls)
 	}
 }
