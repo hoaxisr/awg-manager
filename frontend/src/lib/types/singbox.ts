@@ -45,6 +45,8 @@ export interface SingboxStatus {
 	 * when the version is not the pinned one. Diagnostic only.
 	 */
 	features?: string[];
+	/** Capability tokens reported by `awgm-box version`, e.g. `bandwidth-test-v1`. */
+	capabilities?: string[];
 	/**
 	 * Last fatal stderr message captured when sing-box exited (if any).
 	 * Surfaced when `running === false` to explain why the daemon is

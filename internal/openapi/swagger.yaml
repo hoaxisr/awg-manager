@@ -5810,6 +5810,12 @@ definitions:
     type: object
   api.SingboxStatusData:
     properties:
+      capabilities:
+        example:
+        - bandwidth-test-v1
+        items:
+          type: string
+        type: array
       currentSha256:
         example: 76e67bb07b5c2bf4cef108c2f21a5ffaa684d124c21ffe220fc89b39cf1de934
         type: string

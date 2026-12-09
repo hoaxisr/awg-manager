@@ -73,6 +73,10 @@ type Status struct {
 	// для любой другой пусты (неизвестны). UI по ним предупреждает про
 	// неподдерживаемый протокол (NaiveProxy → with_naive_outbound).
 	Features []string `json:"features,omitempty"`
+	// Capabilities — токены строки `Capabilities:` бинаря (см.
+	// Operator.capabilities, кэш по отпечатку). UI гейтит по ним функции
+	// awgm-box, например ручной замер скорости (CapBandwidthTest).
+	Capabilities []string `json:"capabilities,omitempty"`
 	// LastError is the last fatal sing-box stderr message captured by
 	// Process.OnExit. Cleared on successful start. UI surfaces this when
 	// Running=false to explain why sing-box is down.

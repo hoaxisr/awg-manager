@@ -1955,6 +1955,7 @@ const api_SingboxRouterWANInterfacesListResponse: v.GenericSchema = v.looseObjec
 });
 
 const api_SingboxStatusData: v.GenericSchema = v.looseObject({
+	capabilities: v.optional(v.nullable(v.array(v.string()))),
 	currentSha256: v.optional(v.nullable(v.string())),
 	currentVersion: v.optional(v.nullable(v.string())),
 	features: v.optional(v.nullable(v.array(v.string()))),

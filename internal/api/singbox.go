@@ -32,6 +32,7 @@ type SingboxStatusData struct {
 	ProxyComponent   bool     `json:"proxyComponent" example:"true"`
 	NDMSProxyEnabled bool     `json:"ndmsProxyEnabled" example:"true"`
 	Features         []string `json:"features,omitempty" example:"with_quic"`
+	Capabilities     []string `json:"capabilities,omitempty" example:"bandwidth-test-v1"`
 	LastError        string   `json:"lastError,omitempty" example:"+0000 2026-05-14 21:45:56 FATAL[0000] failed to initialize"`
 	CurrentVersion   string   `json:"currentVersion,omitempty" example:"1.13.11"`
 	RequiredVersion  string   `json:"requiredVersion" example:"1.13.11"`
@@ -53,6 +54,7 @@ func singboxStatusData(s singbox.Status) SingboxStatusData {
 		ProxyComponent:   s.ProxyComponent,
 		NDMSProxyEnabled: s.NDMSProxyEnabled,
 		Features:         s.Features,
+		Capabilities:     s.Capabilities,
 		LastError:        s.LastError,
 		CurrentVersion:   s.CurrentVersion,
 		RequiredVersion:  s.RequiredVersion,

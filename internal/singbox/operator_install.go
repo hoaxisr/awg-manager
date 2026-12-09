@@ -45,6 +45,7 @@ func (o *Operator) GetStatus(ctx context.Context) Status {
 	if isExecutable(o.binary) {
 		s.Installed = true
 		s.Version, s.Features = o.detectVersionAndFeaturesCached(ctx)
+		s.Capabilities = o.capabilities(ctx)
 	}
 	if running, pid := o.proc.IsRunning(); running {
 		s.Running = true
