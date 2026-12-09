@@ -615,6 +615,7 @@ func (a *app) setupRouter() {
 	singboxRouterHandler := api.NewSingboxRouterHandler(routerSvc, a.loggingService)
 	singboxRouterHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc)
 	singboxRouterHandler.SetEventBus(a.eventBus)
+	singboxRouterHandler.SetCapabilityProbe(a.singboxOp)
 	if a.autolistService != nil {
 		// Teardown объектов Autolist запрещён, пока сателлит отвечает: он
 		// воссоздаёт объекты следующей записью (проверка — HTTP /status).
@@ -659,7 +660,9 @@ func (a *app) setupRouter() {
 		}
 		return marks
 	})
-	a.srv.SetSingboxFakeIPConfigHandler(api.NewSingboxFakeIPConfigHandler(routerSvc, a.loggingService))
+	fakeipConfigHandler := api.NewSingboxFakeIPConfigHandler(routerSvc, a.loggingService)
+	fakeipConfigHandler.SetCapabilityProbe(a.singboxOp)
+	a.srv.SetSingboxFakeIPConfigHandler(fakeipConfigHandler)
 	a.srv.SetAWGOutboundsHandler(api.NewAWGOutboundsHandler(a.awgoutboundsSvc))
 	a.srv.SetAWGOutboundDNSSync(func(ctx context.Context, tunnelID string) error {
 		return a.awgoutboundsSvc.SyncTunnelDNS(ctx, tunnelID)

@@ -1554,6 +1554,16 @@ const api_SingboxRouterDatRuleSetURLResponse: v.GenericSchema = v.looseObject({
 	success: v.optional(v.nullable(v.boolean())),
 });
 
+const api_SingboxRouterDesync2Profile: v.GenericSchema = v.looseObject({
+	name: v.optional(v.nullable(v.string())),
+	title: v.optional(v.nullable(v.string())),
+});
+
+const api_SingboxRouterDesync2ProfilesResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.array(v.lazy(() => api_SingboxRouterDesync2Profile)))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
 const api_SingboxRouterDesyncAdaptiveDTO: v.GenericSchema = v.looseObject({
 	max_attempts: v.optional(v.nullable(v.number())),
 	max_buffer: v.optional(v.nullable(v.number())),
@@ -1725,12 +1735,14 @@ const api_SingboxRouterOutboundDTO: v.GenericSchema = v.looseObject({
 	mode: v.optional(v.nullable(v.string())),
 	outbounds: v.optional(v.nullable(v.array(v.string()))),
 	preset: v.optional(v.nullable(v.string())),
+	profiles: v.optional(v.nullable(v.array(v.record(v.string(), v.unknown())))),
 	quic_desync: v.optional(v.nullable(v.boolean())),
 	quic_order: v.optional(v.nullable(v.string())),
 	quic_repeats: v.optional(v.nullable(v.number())),
 	quic_split_pos: v.optional(v.nullable(v.string())),
 	repeats: v.optional(v.nullable(v.number())),
 	segment_order: v.optional(v.nullable(v.string())),
+	socket: v.optional(v.nullable(v.record(v.string(), v.unknown()))),
 	source: v.optional(v.nullable(v.string())),
 	split_pos: v.optional(v.nullable(v.string())),
 	strategy: v.optional(v.nullable(v.string())),
@@ -3384,6 +3396,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 })]),
 	"GET /singbox/router/desync/profiles": v.lazy(() => api_SingboxRouterDesyncProfilesResponse),
 	"GET /singbox/router/desync/scan": v.lazy(() => api_SingboxRouterDesyncScanResponse),
+	"GET /singbox/router/desync2/profiles": v.lazy(() => api_SingboxRouterDesync2ProfilesResponse),
 	"GET /singbox/router/dns/chain-preset": v.lazy(() => api_SingboxDNSChainPresetResponse),
 	"GET /singbox/router/dns/globals": v.lazy(() => api_SingboxDNSGlobalsResponse),
 	"GET /singbox/router/dns/rewrites/list": v.lazy(() => api_SingboxDNSRewritesListResponse),

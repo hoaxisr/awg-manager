@@ -169,15 +169,45 @@ func (h *SingboxRouterHandler) DesyncProbe(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+// capabilityProbe — возможности установленного awgm-box (singbox.Operator).
+type capabilityProbe interface {
+	HasCapability(ctx context.Context, token string) bool
+}
+
+// errDesync2Unsupported — ядро не умеет desync2 (или возможности узнать не
+// удалось): outbound не сохраняем, sing-box на нём не стартовал бы целиком.
+var errDesync2Unsupported = errors.New("установленное ядро sing-box не поддерживает desync2 — обновите ядро")
+
+// writeDesyncCheckError отвечает на отказ checkDesyncOutbound; false — отказа нет.
+func writeDesyncCheckError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, errDesync2Unsupported):
+		response.ErrorWithStatus(w, http.StatusPreconditionFailed, err.Error(), "DESYNC2_UNSUPPORTED")
+	default:
+		response.BadRequest(w, err.Error())
+	}
+	return true
+}
+
 // checkDesyncOutbound прогоняет поля desync-outbound через `awgm-box desync
-// check` — валидатор самого форка. Без этого неверное значение (опечатка в
-// режиме, ttl вне 1..255) сохранится в выключенный слот, а sing-box check
-// упадёт только при его включении. Прочие типы — nil.
-func checkDesyncOutbound(ctx context.Context, o router.Outbound) error {
-	if o.Type != "desync" {
+// check` (desync2 — `desync2 check`) — валидатор самого форка. Без этого
+// неверное значение (опечатка в режиме, неизвестный пресет) сохранится в
+// выключенный слот, а sing-box check упадёт только при его включении.
+// Прочие типы — nil.
+func checkDesyncOutbound(ctx context.Context, o router.Outbound, caps capabilityProbe) error {
+	command := o.Type
+	switch o.Type {
+	case "desync":
+	case "desync2":
+		if caps == nil || !caps.HasCapability(ctx, singbox.CapDesync2) {
+			return errDesync2Unsupported
+		}
+	default:
 		return nil
 	}
-	opts, err := desyncProbeOptions(o)
+	opts, err := desyncStrategyJSON(o)
 	if err != nil {
 		return err
 	}
@@ -188,13 +218,13 @@ func checkDesyncOutbound(ctx context.Context, o router.Outbound) error {
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, desyncBinary(), "--disable-color", "desync", "check")
+	cmd := exec.CommandContext(ctx, desyncBinary(), "--disable-color", command, "check")
 	cmd.Stdin = strings.NewReader(string(opts))
 	cmd.WaitDelay = time.Second
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("desync: %s", probeErrorText(stderr.String(), err))
+		return fmt.Errorf("%s: %s", command, probeErrorText(stderr.String(), err))
 	}
 	return nil
 }
@@ -222,6 +252,11 @@ func desyncProbeOptions(o router.Outbound) ([]byte, error) {
 	if o.Type != "desync" {
 		return nil, fmt.Errorf("outbound type must be desync")
 	}
+	return desyncStrategyJSON(o)
+}
+
+// desyncStrategyJSON — поля стратегии outbound'а без type/tag/bind_interface/domain_resolver.
+func desyncStrategyJSON(o router.Outbound) ([]byte, error) {
 	o.DomainResolver, o.BindInterface = nil, ""
 	raw, err := json.Marshal(o)
 	if err != nil {

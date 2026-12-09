@@ -29,9 +29,14 @@ type SingboxRouterHandler struct {
 	// teardown объектов при работающем сателлите отвечают 409.
 	autolistRunning func(r *http.Request) bool
 	bus             *events.Bus
-	profiles        desyncProfileCache
+	profiles        desyncProfileCache[SingboxRouterDesyncProfile]
+	profiles2       desyncProfileCache[SingboxRouterDesync2Profile]
 	scan            desyncScanJob
+	caps            capabilityProbe
 }
+
+// SetCapabilityProbe — возможности ядра для гейта desync2.
+func (h *SingboxRouterHandler) SetCapabilityProbe(p capabilityProbe) { h.caps = p }
 
 // SetEventBus wires the SSE event bus. Нужен странице серверов: она читает
 // ingressInterfaces из этих настроек.

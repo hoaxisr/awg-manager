@@ -4389,6 +4389,25 @@ definitions:
         example: true
         type: boolean
     type: object
+  api.SingboxRouterDesync2Profile:
+    properties:
+      name:
+        example: flowseal-general
+        type: string
+      title:
+        example: flowseal-general
+        type: string
+    type: object
+  api.SingboxRouterDesync2ProfilesResponse:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/api.SingboxRouterDesync2Profile'
+        type: array
+      success:
+        example: true
+        type: boolean
+    type: object
   api.SingboxRouterDesyncAdaptiveDTO:
     properties:
       max_attempts:
@@ -4887,6 +4906,13 @@ definitions:
       preset:
         example: auto
         type: string
+      profiles:
+        description: 'Только desync2: программы и сокет форма не правит, хранятся
+          как есть.'
+        items:
+          additionalProperties: {}
+          type: object
+        type: array
       quic_desync:
         type: boolean
       quic_order:
@@ -4899,6 +4925,9 @@ definitions:
         type: integer
       segment_order:
         type: string
+      socket:
+        additionalProperties: {}
+        type: object
       source:
         enum:
         - router
@@ -15227,6 +15256,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "412":
+          description: Precondition Failed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -15319,6 +15352,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "412":
+          description: Precondition Failed
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -16227,6 +16264,35 @@ paths:
       summary: Background desync strategy scan
       tags:
       - singbox-router
+  /singbox/router/desync2/profiles:
+    get:
+      description: Name and title of every preset from `awgm-box desync2 profiles`.
+        Cached until the binary changes. 412 DESYNC2_UNSUPPORTED when the installed
+        core has no desync2.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SingboxRouterDesync2ProfilesResponse'
+        "405":
+          description: Method Not Allowed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "412":
+          description: Precondition Failed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: List desync2 presets
+      tags:
+      - singbox-router
   /singbox/router/dns/chain-preset:
     get:
       description: 'Returns the DNS-chain preset (sing-box 1.14 evaluate/match_response):
@@ -17093,6 +17159,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "412":
+          description: Precondition Failed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -17185,6 +17255,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "412":
+          description: Precondition Failed
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":

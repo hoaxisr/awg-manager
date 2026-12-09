@@ -268,7 +268,7 @@ type SingboxRouterOutboundDTO struct {
 	Default       string   `json:"default,omitempty" example:"awg-vpn0"`
 	Strategy      string   `json:"strategy,omitempty" example:"prefer_ipv4"`
 	Source        string   `json:"source" example:"router" enums:"router,subscription"`
-	// Поля type "desync" (awgm-box), плоско в outbound.
+	// Поля type "desync"/"desync2" (awgm-box), плоско в outbound.
 	SingboxRouterDesyncFieldsDTO
 }
 
@@ -303,6 +303,9 @@ type SingboxRouterDesyncFieldsDTO struct {
 	QUICRepeats     *int                            `json:"quic_repeats,omitempty"`
 	QUICSplitPos    string                          `json:"quic_split_pos,omitempty"`
 	QUICOrder       string                          `json:"quic_order,omitempty"`
+	// Только desync2: программы и сокет форма не правит, хранятся как есть.
+	Profiles []map[string]any `json:"profiles,omitempty"`
+	Socket   map[string]any   `json:"socket,omitempty"`
 }
 
 // SingboxRouterDesyncAdaptiveDTO mirrors router.DesyncAdaptive.
@@ -562,6 +565,18 @@ type SingboxRouterDesyncProfile struct {
 	Number int    `json:"number" example:"1"`
 	Name   string `json:"name" example:"TLS fake + multisplit"`
 	Preset string `json:"preset" example:"zapret-1"`
+}
+
+// SingboxRouterDesync2Profile — пресет desync2 из `awgm-box desync2 profiles`.
+type SingboxRouterDesync2Profile struct {
+	Name  string `json:"name" example:"flowseal-general"`
+	Title string `json:"title" example:"flowseal-general"`
+}
+
+// SingboxRouterDesync2ProfilesResponse is the envelope for GET /singbox/router/desync2/profiles.
+type SingboxRouterDesync2ProfilesResponse struct {
+	Success bool                          `json:"success" example:"true"`
+	Data    []SingboxRouterDesync2Profile `json:"data"`
 }
 
 // SingboxRouterDesyncProfilesResponse is the envelope for GET /singbox/router/desync/profiles.

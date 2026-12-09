@@ -251,7 +251,7 @@ func TestDesyncSingleProcessSlot(t *testing.T) {
 			_, err := runDesyncProbe(ctx, o, "a:443", "tls", time.Second)
 			return err
 		},
-		"check": func(ctx context.Context) error { return checkDesyncOutbound(ctx, o) },
+		"check": func(ctx context.Context) error { return checkDesyncOutbound(ctx, o, nil) },
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		if err := call(ctx); !errors.Is(err, context.DeadlineExceeded) {
