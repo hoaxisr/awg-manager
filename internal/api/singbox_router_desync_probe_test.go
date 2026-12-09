@@ -100,7 +100,7 @@ esac
 case "$opts" in *bind_interface*) echo 'FATAL[0000] bind_interface is not a strategy parameter' >&2; exit 1;; esac
 echo '{"success":true,"protocol":"tls"}'`)
 	o := router.Outbound{Type: "desync", Tag: "t", BindInterface: "nwg0", DesyncFields: router.DesyncFields{Preset: "split"}}
-	if err := checkDesyncOutbound(context.Background(), o); err != nil {
+	if err := checkDesyncOutbound(context.Background(), o, nil); err != nil {
 		t.Errorf("check: %v", err)
 	}
 	if _, err := runDesyncProbe(context.Background(), o, "a:443", "tls", 5*time.Second); err != nil {

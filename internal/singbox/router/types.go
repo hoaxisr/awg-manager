@@ -293,8 +293,8 @@ type Outbound struct {
 	// direct outbounds stay clean.
 	Server         string          `json:"server,omitempty"`
 	DomainResolver *DomainResolver `json:"domain_resolver,omitempty"`
-	// Поля outbound'а type "desync" (awgm-box, DESYNC.md) лежат в нём плоско,
-	// как их ждёт sing-box. Строку стратегии key=value несёт Strategy выше.
+	// Поля outbound'ов type "desync" и "desync2" (awgm-box) лежат в нём плоско,
+	// как их ждёт sing-box. Строку стратегии key=value (только v1) несёт Strategy выше.
 	DesyncFields
 }
 
@@ -331,6 +331,10 @@ type DesyncFields struct {
 	QUICRepeats     *int            `json:"quic_repeats,omitempty"`
 	QUICSplitPos    string          `json:"quic_split_pos,omitempty"`
 	QUICOrder       string          `json:"quic_order,omitempty"`
+	// Только desync2: программы и сокет форма не правит — хранятся как есть,
+	// чтобы запись 20 их не теряла (решение владельца 08.12, п.11).
+	Profiles json.RawMessage `json:"profiles,omitempty"`
+	Socket   json.RawMessage `json:"socket,omitempty"`
 }
 
 type DesyncAdaptive struct {

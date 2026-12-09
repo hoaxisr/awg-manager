@@ -25,6 +25,7 @@ import type {
 	SingboxRouterOutbound,
 	SingboxDesyncProbeResult,
 	SingboxDesyncDiagnostics,
+	SingboxDesync2Profile,
 	SingboxDesyncProfile,
 	SingboxDesyncScanSet,
 	SingboxDesyncScanState,
@@ -200,6 +201,11 @@ export class SbRouterClient extends SingboxClient {
 
 	async singboxRouterDesyncProfiles(): Promise<SingboxDesyncProfile[]> {
 		return this.request('/singbox/router/desync/profiles');
+	}
+
+	/** 412 DESYNC2_UNSUPPORTED — ядро без desync2. */
+	async singboxRouterDesync2Profiles(): Promise<SingboxDesync2Profile[]> {
+		return this.request('/singbox/router/desync2/profiles');
 	}
 
 	async singboxRouterDesyncScanState(): Promise<SingboxDesyncScanState> {

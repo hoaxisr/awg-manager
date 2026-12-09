@@ -359,6 +359,35 @@ func TestValidateOutbound_Desync(t *testing.T) {
 	}
 }
 
+// desync2: форма правит preset/auto_tune/adaptive; profiles и socket, которые
+// она не правит, переживают чтение и запись 20 байт в байт (решение 11).
+func TestValidateOutbound_Desync2(t *testing.T) {
+	input := `{"type":"desync2","tag":"dpi2","preset":"flowseal-general","auto_tune":false,"adaptive":{"max_attempts":3},"profiles":[{"network":"tcp","stages":[{"kind":"tlsrec","pos":"6"}]}],"socket":{"wsize":1}}`
+	var o Outbound
+	if err := json.Unmarshal([]byte(input), &o); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateOutbound(o); err != nil {
+		t.Fatalf("valid desync2 rejected: %v", err)
+	}
+	raw, _ := json.Marshal(o)
+	if string(raw) != input {
+		t.Errorf("json:\n got %s\nwant %s", raw, input)
+	}
+	for name, bad := range map[string]Outbound{
+		"v1 field":     {Type: "desync2", Tag: "d", DesyncFields: DesyncFields{Preset: "split", TTL: 3}},
+		"v1 strategy":  {Type: "desync2", Tag: "d", Strategy: "mode=split"},
+		"members":      {Type: "desync2", Tag: "d", Outbounds: []string{"a"}},
+		"no tag":       {Type: "desync2", DesyncFields: DesyncFields{Preset: "split"}},
+		"v2 on v1":     {Type: "desync", Tag: "d", DesyncFields: DesyncFields{Socket: json.RawMessage(`{"wsize":1}`)}},
+		"v2 on direct": {Type: "direct", Tag: "x", BindInterface: "ipsec0", DesyncFields: DesyncFields{Profiles: json.RawMessage(`[]`)}},
+	} {
+		if err := validateOutbound(bad); err == nil {
+			t.Errorf("%s: should fail", name)
+		}
+	}
+}
+
 func TestValidateOutbound_CompositeStillWorks(t *testing.T) {
 	if err := validateOutbound(Outbound{Type: "selector", Tag: "g", Outbounds: []string{"a", "b"}, Default: "a"}); err != nil {
 		t.Errorf("valid selector rejected: %v", err)

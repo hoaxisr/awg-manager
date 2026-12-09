@@ -1097,6 +1097,7 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 		mux.HandleFunc("/api/singbox/router/desync/probe", h.guarded(rh.DesyncProbe))
 		mux.HandleFunc("/api/singbox/router/desync/scan", h.guarded(rh.DesyncScan))
 		mux.HandleFunc("/api/singbox/router/desync/profiles", h.guarded(rh.DesyncProfiles))
+		mux.HandleFunc("/api/singbox/router/desync2/profiles", h.guarded(rh.Desync2Profiles))
 		mux.HandleFunc("/api/singbox/router/outbounds/update", h.guarded(rh.UpdateOutbound))
 		mux.HandleFunc("/api/singbox/router/outbounds/delete", h.guarded(rh.DeleteOutbound))
 		mux.HandleFunc("/api/singbox/router/presets/list", h.guarded(rh.ListPresets))

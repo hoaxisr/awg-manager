@@ -13,19 +13,22 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/response"
+	"github.com/hoaxisr/awg-manager/internal/singbox"
 )
 
 // Вывод `desync profiles` с цепочками — около 250 КБ.
 const desyncProfilesLimit = 2 << 20
 
-// desyncProfileCache — урезанный список профилей; ключ — файл бинаря.
-type desyncProfileCache struct {
+// desyncProfileCache — урезанный список профилей (лишние поля вывода T
+// отбрасывает); ключ — файл бинаря.
+type desyncProfileCache[T any] struct {
 	mu   sync.Mutex
 	key  string
-	list []SingboxRouterDesyncProfile
+	list []T
 }
 
-func (c *desyncProfileCache) get(ctx context.Context) ([]SingboxRouterDesyncProfile, error) {
+// get запускает `awgm-box <command> profiles` (desync или desync2).
+func (c *desyncProfileCache[T]) get(ctx context.Context, command string) ([]T, error) {
 	// Мьютекс держится на время запуска: два процесса ради одного списка не нужны.
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -40,7 +43,7 @@ func (c *desyncProfileCache) get(ctx context.Context) ([]SingboxRouterDesyncProf
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "--disable-color", "desync", "profiles")
+	cmd := exec.CommandContext(ctx, bin, "--disable-color", command, "profiles")
 	cmd.WaitDelay = time.Second
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -58,15 +61,15 @@ func (c *desyncProfileCache) get(ctx context.Context) ([]SingboxRouterDesyncProf
 	waitErr := cmd.Wait()
 	switch {
 	case len(out) > desyncProfilesLimit:
-		return nil, fmt.Errorf("desync profiles: output over %d bytes", desyncProfilesLimit)
+		return nil, fmt.Errorf("%s profiles: output over %d bytes", command, desyncProfilesLimit)
 	case waitErr != nil:
-		return nil, fmt.Errorf("desync profiles: %s", probeErrorText(stderr.String(), waitErr))
+		return nil, fmt.Errorf("%s profiles: %s", command, probeErrorText(stderr.String(), waitErr))
 	case readErr != nil:
 		return nil, readErr
 	}
-	list := []SingboxRouterDesyncProfile{}
+	list := []T{}
 	if err := json.Unmarshal(out, &list); err != nil {
-		return nil, fmt.Errorf("desync profiles: %w", err)
+		return nil, fmt.Errorf("%s profiles: %w", command, err)
 	}
 	c.key, c.list = key, list
 	return list, nil
@@ -88,7 +91,36 @@ func (h *SingboxRouterHandler) DesyncProfiles(w http.ResponseWriter, r *http.Req
 		response.MethodNotAllowed(w)
 		return
 	}
-	list, err := h.profiles.get(r.Context())
+	list, err := h.profiles.get(r.Context(), "desync")
+	if err != nil {
+		response.InternalError(w, err.Error())
+		return
+	}
+	response.Success(w, list)
+}
+
+// Desync2Profiles lists the desync2 presets built into awgm-box.
+//
+//	@Summary		List desync2 presets
+//	@Description	Name and title of every preset from `awgm-box desync2 profiles`. Cached until the binary changes. 412 DESYNC2_UNSUPPORTED when the installed core has no desync2.
+//	@Tags			singbox-router
+//	@Produce		json
+//	@Security		CookieAuth
+//	@Success		200	{object}	SingboxRouterDesync2ProfilesResponse
+//	@Failure		405	{object}	APIErrorEnvelope
+//	@Failure		412	{object}	APIErrorEnvelope
+//	@Failure		500	{object}	APIErrorEnvelope
+//	@Router			/singbox/router/desync2/profiles [get]
+func (h *SingboxRouterHandler) Desync2Profiles(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		response.MethodNotAllowed(w)
+		return
+	}
+	if h.caps == nil || !h.caps.HasCapability(r.Context(), singbox.CapDesync2) {
+		writeDesyncCheckError(w, errDesync2Unsupported)
+		return
+	}
+	list, err := h.profiles2.get(r.Context(), "desync2")
 	if err != nil {
 		response.InternalError(w, err.Error())
 		return

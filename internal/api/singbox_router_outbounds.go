@@ -44,6 +44,7 @@ func (h *SingboxRouterHandler) ListOutbounds(w http.ResponseWriter, r *http.Requ
 //	@Param			body	body		SingboxRouterOutboundDTO	true	"Composite outbound payload"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		412		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/outbounds/add [post]
 func (h *SingboxRouterHandler) AddOutbound(w http.ResponseWriter, r *http.Request) {
@@ -56,8 +57,7 @@ func (h *SingboxRouterHandler) AddOutbound(w http.ResponseWriter, r *http.Reques
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := checkDesyncOutbound(r.Context(), o); err != nil {
-		response.BadRequest(w, err.Error())
+	if writeDesyncCheckError(w, checkDesyncOutbound(r.Context(), o, h.caps)) {
 		return
 	}
 	if err := h.svc.AddCompositeOutbound(r.Context(), o); err != nil {
@@ -79,6 +79,7 @@ func (h *SingboxRouterHandler) AddOutbound(w http.ResponseWriter, r *http.Reques
 //	@Param			body	body		SingboxRouterOutboundUpdateRequest	true	"Tag + replacement outbound"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		412		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/outbounds/update [post]
 func (h *SingboxRouterHandler) UpdateOutbound(w http.ResponseWriter, r *http.Request) {
@@ -94,8 +95,7 @@ func (h *SingboxRouterHandler) UpdateOutbound(w http.ResponseWriter, r *http.Req
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := checkDesyncOutbound(r.Context(), body.Outbound); err != nil {
-		response.BadRequest(w, err.Error())
+	if writeDesyncCheckError(w, checkDesyncOutbound(r.Context(), body.Outbound, h.caps)) {
 		return
 	}
 	if err := h.svc.UpdateCompositeOutbound(r.Context(), body.Tag, body.Outbound); err != nil {

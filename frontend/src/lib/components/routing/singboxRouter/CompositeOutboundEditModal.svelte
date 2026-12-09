@@ -14,7 +14,9 @@
 	import { bindInterfaceLabel, directBindChoices } from '$lib/utils/bindInterface';
 	import DesyncOutboundFields from './DesyncOutboundFields.svelte';
 	import DesyncTools from './DesyncTools.svelte';
-	import { applyDesyncPreset, desyncDraftFrom, desyncOutbound } from './desyncDraft';
+	import Desync2OutboundFields from './Desync2OutboundFields.svelte';
+	import { applyDesyncPreset, desync2Outbound, desyncDraftFrom, desyncOutbound } from './desyncDraft';
+	import { singboxStatus } from '$lib/stores/singbox';
 
 	// Only urltest, fallback and selector are offered for new groups —
 	// `loadbalance` was removed in sing-box 1.13+ and FATALs on startup if
@@ -34,10 +36,10 @@
 	}
 	let { outbound, outbounds, outboundOptions, onClose, onSave }: Props = $props();
 
-	type OutboundType = 'urltest' | 'fallback' | 'selector' | 'direct' | 'desync';
+	type OutboundType = 'urltest' | 'fallback' | 'selector' | 'direct' | 'desync' | 'desync2';
 
 	function editableType(t: SingboxRouterOutbound['type'] | undefined): OutboundType {
-		return t === 'selector' || t === 'direct' || t === 'fallback' || t === 'desync' ? t : 'urltest';
+		return t === 'selector' || t === 'direct' || t === 'fallback' || t === 'desync' || t === 'desync2' ? t : 'urltest';
 	}
 
 	// svelte-ignore state_referenced_locally
@@ -57,7 +59,7 @@
 	// svelte-ignore state_referenced_locally
 	let bindInterface = $state(outbound?.bind_interface ?? '');
 	// svelte-ignore state_referenced_locally
-	let desyncDraft = $state(desyncDraftFrom(outbound?.type === 'desync' ? outbound : undefined));
+	let desyncDraft = $state(desyncDraftFrom(outbound?.type === 'desync' || outbound?.type === 'desync2' ? outbound : undefined));
 	// svelte-ignore state_referenced_locally
 	const initialDesync = JSON.stringify(desyncDraft);
 	let strategyCleared = $state(false);
@@ -70,6 +72,9 @@
 	function buildDesync(): SingboxRouterOutbound {
 		return desyncOutbound(tag.trim() || 'desync-probe', desyncDraft, outbound);
 	}
+	// Гейт desync2 (решение 10): ядро без возможности тип не создаёт, бэкенд
+	// такое сохранение отвергает (412).
+	const hasDesync2 = $derived(($singboxStatus.data?.capabilities ?? []).includes('desync2'));
 	let bindables = $state<SingboxRouterWANInterface[]>([]);
 	let bindablesLoading = $state(true);
 	function loadBindables(): Promise<void> {
@@ -241,6 +246,8 @@
 			let built: SingboxRouterOutbound;
 			if (type === 'desync') {
 				built = buildDesync();
+			} else if (type === 'desync2') {
+				built = desync2Outbound(tag.trim(), desyncDraft, outbound);
 			} else if (type === 'direct') {
 				if (!bindInterface) {
 					errorKind = 'iface';
@@ -290,9 +297,9 @@
 	}
 
 	// При правке тип меняется только внутри семьи: группы — между собой,
-	// direct и desync — ни во что другое.
+	// direct, desync и desync2 — ни во что другое.
 	function family(t: OutboundType): string {
-		return t === 'direct' || t === 'desync' ? t : 'group';
+		return t === 'direct' || t === 'desync' || t === 'desync2' ? t : 'group';
 	}
 	const lockedFamily = $derived(outbound ? family(editableType(outbound.type)) : null);
 	const typeOptions = $derived<SegmentedOption<OutboundType>[]>(
@@ -303,12 +310,18 @@
 				{ value: 'selector', label: 'Selector' },
 				{ value: 'direct', label: m.routing_singbox_outbound_type_interface() },
 				{ value: 'desync', label: 'Desync' },
+				{ value: 'desync2', label: 'Desync2' },
 			] satisfies SegmentedOption<OutboundType>[]
-		).map((o) => ({ ...o, disabled: lockedFamily !== null && family(o.value) !== lockedFamily })),
+		).map((o) => ({
+			...o,
+			disabled: (lockedFamily !== null && family(o.value) !== lockedFamily) || (o.value === 'desync2' && !hasDesync2 && lockedFamily !== 'desync2'),
+		})),
 	);
 
 	const typeDescription = $derived(
-		type === 'desync'
+		type === 'desync2'
+			? m.routing_singbox_outbound_desc_desync2()
+			: type === 'desync'
 			? m.routing_singbox_outbound_desc_desync()
 			: type === 'direct'
 			? m.routing_singbox_outbound_desc_direct()
@@ -346,7 +359,7 @@
 			{/if}
 		</label>
 
-		{#if type !== 'direct' && type !== 'desync'}
+		{#if type !== 'direct' && type !== 'desync' && type !== 'desync2'}
 			<div class="field">
 				<div class="lbl">{isSubscription ? m.routing_singbox_outbound_members_sub() : m.routing_singbox_outbound_members_min()}</div>	
 				<div class="member-chips" class:empty={members.length === 0}>
@@ -471,6 +484,11 @@
 				savedTag={outbound?.type === 'desync' ? outbound.tag : undefined}
 				onApply={applyPreset}
 			/>
+		{/if}
+
+		{#if type === 'desync2'}
+			{#if !hasDesync2}<div class="error">{m.routing_desync2_unsupported()}</div>{/if}
+			<Desync2OutboundFields bind:draft={desyncDraft} hasProfiles={outbound?.type === 'desync2' && !!outbound.profiles} />
 		{/if}
 
 		{#if errorText}<div class="error">{errorText}</div>{/if}

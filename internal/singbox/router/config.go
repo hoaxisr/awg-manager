@@ -712,6 +712,11 @@ func validateOutbound(o Outbound) error {
 	switch {
 	case o.Type == "desync":
 		err = validateDesyncOutbound(o)
+		if err == nil && (o.Profiles != nil || o.Socket != nil) {
+			err = fmt.Errorf("outbound %q: profiles/socket are only valid for type desync2", o.Tag)
+		}
+	case o.Type == "desync2":
+		err = validateDesync2Outbound(o)
 	case !reflect.ValueOf(o.DesyncFields).IsZero():
 		// Чужое поле sing-box отвергает на старте всего процесса.
 		err = fmt.Errorf("outbound %q: desync fields are only valid for type desync", o.Tag)
@@ -751,6 +756,21 @@ func validateDesyncOutbound(o Outbound) error {
 	}
 	if len(o.Outbounds) > 0 || o.URL != "" || o.Interval != "" || o.Tolerance != 0 || o.Default != "" || o.InterruptExistConnections || o.IdleTimeout != "" || o.Server != "" {
 		return fmt.Errorf("outbound %q: desync outbound must not set group fields (members/url/interval/tolerance/default/idle_timeout/server)", o.Tag)
+	}
+	return nil
+}
+
+// validateDesync2Outbound: форма та же, что у v1, но из полей стратегии
+// desync2 знает только preset/auto_tune/adaptive/profiles/socket — остальное
+// sing-box отвергает на старте всего процесса.
+func validateDesync2Outbound(o Outbound) error {
+	if err := validateDesyncOutbound(o); err != nil {
+		return err
+	}
+	v1 := o.DesyncFields
+	v1.Preset, v1.AutoTune, v1.Adaptive, v1.Profiles, v1.Socket = "", nil, nil, nil, nil
+	if o.Strategy != "" || !reflect.ValueOf(v1).IsZero() {
+		return fmt.Errorf("outbound %q: desync2 accepts only preset/auto_tune/adaptive/profiles/socket", o.Tag)
 	}
 	return nil
 }

@@ -16,9 +16,13 @@ import (
 // same error mapping, same nil-array guards, different path prefix and
 // FakeIP-prefixed service calls.
 type SingboxFakeIPConfigHandler struct {
-	svc router.FakeIPConfigService
-	log *logging.ScopedLogger
+	svc  router.FakeIPConfigService
+	log  *logging.ScopedLogger
+	caps capabilityProbe
 }
+
+// SetCapabilityProbe — возможности ядра для гейта desync2.
+func (h *SingboxFakeIPConfigHandler) SetCapabilityProbe(p capabilityProbe) { h.caps = p }
 
 // NewSingboxFakeIPConfigHandler constructs a handler backed by svc.
 // appLogger may be nil — the scoped logger is nil-safe.
@@ -913,6 +917,7 @@ func (h *SingboxFakeIPConfigHandler) ListOutbounds(w http.ResponseWriter, r *htt
 //	@Param			body	body		SingboxRouterOutboundDTO	true	"Composite outbound payload"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		412		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/fakeip/config/outbounds/add [post]
 func (h *SingboxFakeIPConfigHandler) AddOutbound(w http.ResponseWriter, r *http.Request) {
@@ -925,8 +930,7 @@ func (h *SingboxFakeIPConfigHandler) AddOutbound(w http.ResponseWriter, r *http.
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := checkDesyncOutbound(r.Context(), o); err != nil {
-		response.BadRequest(w, err.Error())
+	if writeDesyncCheckError(w, checkDesyncOutbound(r.Context(), o, h.caps)) {
 		return
 	}
 	if err := h.svc.FakeIPAddCompositeOutbound(r.Context(), o); err != nil {
@@ -948,6 +952,7 @@ func (h *SingboxFakeIPConfigHandler) AddOutbound(w http.ResponseWriter, r *http.
 //	@Param			body	body		SingboxRouterOutboundUpdateRequest	true	"Tag + replacement outbound"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		412		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/fakeip/config/outbounds/update [post]
 func (h *SingboxFakeIPConfigHandler) UpdateOutbound(w http.ResponseWriter, r *http.Request) {
@@ -963,8 +968,7 @@ func (h *SingboxFakeIPConfigHandler) UpdateOutbound(w http.ResponseWriter, r *ht
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := checkDesyncOutbound(r.Context(), body.Outbound); err != nil {
-		response.BadRequest(w, err.Error())
+	if writeDesyncCheckError(w, checkDesyncOutbound(r.Context(), body.Outbound, h.caps)) {
 		return
 	}
 	if err := h.svc.FakeIPUpdateCompositeOutbound(r.Context(), body.Tag, body.Outbound); err != nil {

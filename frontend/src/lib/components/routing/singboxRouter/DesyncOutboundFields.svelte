@@ -4,6 +4,7 @@
 	import { api } from '$lib/api/client';
 	import type { SingboxDesyncProfile } from '$lib/types';
 	import { DESYNC_FOOLING, DESYNC_MODES, DESYNC_PRESETS, DESYNC_UDP_MODES, type DesyncDraft } from './desyncDraft';
+	import DesyncAdaptiveFields from './DesyncAdaptiveFields.svelte';
 
 	interface Props {
 		draft: DesyncDraft;
@@ -202,47 +203,7 @@
 </div>
 <div class="type-hint">{m.routing_desync_quic_hint()}</div>
 
-<div class="form-section form-section-divided"><div class="section-label">Adaptive</div></div>
-<div class="field">
-	<div class="lbl">auto_tune</div>
-	<Dropdown bind:value={draft.auto_tune} options={boolOptions} fullWidth />
-	<div class="type-hint">{m.routing_desync_adaptive_hint()}</div>
-</div>
-<div class="row3">
-	<label class="field">
-		<div class="lbl">max_attempts</div>
-		<input bind:value={draft.max_attempts} inputmode="numeric" placeholder="3" />
-	</label>
-	<label class="field">
-		<div class="lbl">max_concurrent</div>
-		<input bind:value={draft.max_concurrent} inputmode="numeric" placeholder="2" />
-	</label>
-	<label class="field">
-		<div class="lbl">max_entries</div>
-		<input bind:value={draft.max_entries} inputmode="numeric" placeholder="1024" />
-	</label>
-</div>
-<div class="row2">
-	<label class="field">
-		<div class="lbl">ttl</div>
-		<input bind:value={draft.adaptive_ttl} placeholder="24h" />
-	</label>
-	<label class="field">
-		<div class="lbl">timeout</div>
-		<input bind:value={draft.adaptive_timeout} placeholder="10s" />
-	</label>
-</div>
-
-<div class="row2">
-	<label class="field">
-		<div class="lbl">max_buffer</div>
-		<input bind:value={draft.max_buffer} inputmode="numeric" placeholder="32768" />
-	</label>
-	<label class="field">
-		<div class="lbl">network_id</div>
-		<input bind:value={draft.network_id} placeholder="wan-1" />
-	</label>
-</div>
+<DesyncAdaptiveFields bind:draft hint={m.routing_desync_adaptive_hint()} />
 
 <label class="field">
 	<div class="lbl">strategy</div>
