@@ -58,6 +58,23 @@ func cacheDBPathFor(location string, base map[string]any) string {
 	return defaultCacheDBPath
 }
 
+// CacheFileMovesToTmp — переезжает ли cache.db в RAM при переходе на 2.22.0,
+// где RAM — умолчание: да, если настройка не задана и путь в 00-base.json —
+// наш флеш-дефолт (в том числе негодный путь, нет блока или нет файла).
+// Явная настройка и рукописный абсолютный путь остаются. Решение принимает
+// шаг загрузки до NewOperator: он ставит настройку "tmp", а стартовое
+// примирение переносит путь и сносит кэш на флеше (finishCacheFileChange).
+func CacheFileMovesToTmp(dir, location string) bool {
+	if location != "" {
+		return false
+	}
+	var base map[string]any
+	if data, err := os.ReadFile(filepath.Join(dir, "config.d", "00-base.json")); err == nil {
+		_ = json.Unmarshal(data, &base)
+	}
+	return cacheDBPathFor("", base) == defaultCacheDBPath
+}
+
 // ensureBaseConfig writes a minimal 00-base.json if config.d is
 // empty, so sing-box starts standalone (direct outbound + bootstrap DNS) before
 // any tunnels are added. Also surgically self-heals an older base config

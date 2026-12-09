@@ -66,6 +66,13 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	if dir != "" {
 		binary = filepath.Join(dir, filepath.Base(installer.DefaultBinaryPath))
 	}
+	// До NewOperator: его стартовое примирение переносит путь cache.db по
+	// настройке, которую ставит шаг.
+	if _, err := migrateCacheFileToTmp(dir, d.settings, func(msg string) {
+		d.bootLog.Info("cachedb-tmp", "", msg)
+	}); err != nil {
+		d.bootLog.Warn("cachedb-tmp", "", err.Error())
+	}
 	op := singbox.NewOperator(singbox.OperatorDeps{
 		Log:               slog.Default().With("component", "singbox"),
 		Dir:               dir,
