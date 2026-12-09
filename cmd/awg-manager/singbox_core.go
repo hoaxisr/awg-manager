@@ -378,12 +378,12 @@ func (a *app) setupSingboxRuntime() {
 	// старте при старом бинаре: возвращаем их из store сейчас и после смены
 	// бинаря.
 	if a.subStore != nil {
-		heal := func(ctx context.Context) error {
-			return a.subSvc.HealGroupFields(ctx, func(c string) bool { return a.singboxOp.HasCapability(ctx, c) })
-		}
-		if err := heal(context.Background()); err != nil {
+		has := func(c string) bool { return a.singboxOp.HasCapability(context.Background(), c) }
+		if err := a.subSvc.HealGroupFields(context.Background(), has, false); err != nil {
 			a.bootLog.Warn("subscription-adapter", "heal-group-fields", err.Error())
 		}
-		a.singboxOp.SetBinaryChangedHook(heal)
+		a.singboxOp.SetBinaryChangedHook(func(ctx context.Context) error {
+			return a.subSvc.HealGroupFields(ctx, has, true)
+		})
 	}
 }

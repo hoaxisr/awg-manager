@@ -1473,10 +1473,14 @@ func (s *Service) stageGroupRebuild(sub *Subscription) error {
 // HealGroupFields возвращает в слот bandwidth_test, вырезанный flush'ем под
 // бинарь без bandwidth-test-v1. Память адаптера на старте читается со слота,
 // поэтому после старта на старом бинаре поле пропадает и из неё, хотя в store
-// оно есть. Зовётся на старте и после смены бинаря. На бинаре без поддержки
-// ничего не делает: запись всё равно вырезала бы поле, а sing-box check на
-// роутере дорог.
-func (s *Service) HealGroupFields(ctx context.Context, has func(string) bool) error {
+// оно есть. На бинаре без поддержки ничего не делает: запись всё равно
+// вырезала бы поле, а sing-box check на роутере дорог.
+//
+// На старте память совпадает с диском, и пересобираются только группы без
+// поля (force=false). После смены бинаря (force=true) память могла остаться
+// полной при урезанном диске, поэтому пересобираются все группы с
+// bandwidthTest; неизменённый слот orchestrator.Save не перезаписывает.
+func (s *Service) HealGroupFields(ctx context.Context, has func(string) bool, force bool) error {
 	if !has(singbox.CapBandwidthTest) {
 		return nil
 	}
@@ -1485,7 +1489,7 @@ func (s *Service) HealGroupFields(ctx context.Context, has func(string) bool) er
 		for _, ob := range s.mutator.SubscriptionOutbounds() {
 			tag, _ := ob["tag"].(string)
 			_, ok := ob["bandwidth_test"]
-			lacks[tag] = !ok
+			lacks[tag] = !ok || force
 		}
 		heal := func(mode SubscriptionMode, cfg URLTestConfig, tag string) bool {
 			return mode.AutoSelect() && cfg.BandwidthTest.URL != "" && lacks[tag]

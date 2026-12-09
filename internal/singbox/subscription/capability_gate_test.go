@@ -213,7 +213,7 @@ func TestHealGroupFields_RestoresBandwidthTestFromStore(t *testing.T) {
 		svc := NewService(store, adapter)
 		svc.SetGroupStore(groups)
 
-		if err := svc.HealGroupFields(context.Background(), has); err != nil {
+		if err := svc.HealGroupFields(context.Background(), has, false); err != nil {
 			t.Fatal(err)
 		}
 		got, _ := os.ReadFile(slotPath(dir))
@@ -240,5 +240,64 @@ func TestHealGroupFields_RestoresBandwidthTestFromStore(t *testing.T) {
 		if !supported && validator.calls != 0 {
 			t.Fatalf("old binary: sing-box check ran %d times", validator.calls)
 		}
+	}
+}
+
+// Старт на старом бинаре вырезает bandwidth_test только с диска — в памяти
+// он остаётся. После смены бинаря лечение обязано переписать диск, хотя
+// память расхождения не показывает.
+func TestHealGroupFields_AfterBinaryChangeRewritesStrippedDisk(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultURLTestConfig()
+	cfg.BandwidthTest = BandwidthTestConfig{URL: "https://example.com/f", MinKbps: 1000, MaxBytes: 262144, TimeoutSec: 8, IntervalSec: 300}
+	store, err := NewStore(filepath.Join(t.TempDir(), "subscriptions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := store.Create(CreateInput{Label: "s", Inline: "x", Enabled: true, Mode: ModeURLTest, URLTest: &cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := sub.SelectorTag + "-0"
+	if err := store.SetMembers(sub.ID, []MemberInfo{{Tag: member, Protocol: "vless", Server: "10.0.0.1", Port: 443}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var vless, group map[string]any
+	_ = json.Unmarshal(validVlessJSON("10.0.0.1"), &vless)
+	vless["tag"] = member
+	_ = json.Unmarshal(BuildGroupOutbound(*sub, []string{member}, ""), &group)
+	data, _ := json.Marshal(map[string]any{"inbounds": []any{}, "outbounds": []any{vless, group}, "route": map[string]any{"rules": []any{}}})
+	if err := os.WriteFile(slotPath(dir), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orch := orchestrator.NewWithAppliedPath(dir, nil, filepath.Join(t.TempDir(), "singbox-applied.json"))
+	t.Cleanup(orch.Close)
+	for _, meta := range orchestrator.KnownSlots() {
+		if err := orch.Register(meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := orch.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	orch.SetValidator(&countingValidator{})
+	supported := false
+	has := func(string) bool { return supported }
+	adapter := NewOperatorAdapter(orch, nil, nil)
+	adapter.SetSingboxCapabilityFn(has)
+	if err := adapter.LoadFromDisk(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(slotPath(dir)); strings.Contains(string(got), "bandwidth_test") {
+		t.Fatal("precondition: old binary start must strip the disk")
+	}
+	svc := NewService(store, adapter)
+
+	supported = true
+	if err := svc.HealGroupFields(context.Background(), has, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(slotPath(dir)); !strings.Contains(string(got), "bandwidth_test") {
+		t.Fatalf("bandwidth_test not back on disk after binary change: %s", got)
 	}
 }
