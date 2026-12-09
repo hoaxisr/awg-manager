@@ -16,10 +16,10 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tunnel/netutil"
 )
 
-// obfRouteComment — подпись наших записей host-route в конфигурации роутера.
+// ObfRouteComment — подпись наших записей host-route в конфигурации роутера.
 // Ею же снимаем: подписал — значит можешь снять ровно свою запись, не трогая
 // чужие на том же адресе (command.RemoveOwnHostRoute).
-func obfRouteComment(tunnelID string) string { return "awgm-obfuscator " + tunnelID }
+func ObfRouteComment(tunnelID string) string { return "awgm-obfuscator " + tunnelID }
 
 // obfRouteDetailsPrefix — начало StateInfo.Details, когда релей жив, а host-route
 // до target поставить не удалось: без него трафик релея уходит в сам туннель.
@@ -58,7 +58,7 @@ func (o *OperatorNativeWG) removeObfHostRoute(ctx context.Context, tunnelID, ip,
 		return nil
 	}
 	if wan == "" {
-		return o.commands.Routes.RemoveOwnHostRoute(ctx, ip, obfRouteComment(tunnelID))
+		return o.commands.Routes.RemoveOwnHostRoute(ctx, ip, ObfRouteComment(tunnelID))
 	}
 	w, _, ok, err := o.queries.Interfaces.Confirm(ctx, wan)
 	if err != nil {
@@ -408,7 +408,7 @@ func (o *OperatorNativeWG) addObfHostRoute(ctx context.Context, stored *storage.
 		return fmt.Errorf("WAN %s не найден в NDMS", wan)
 	}
 	return o.commands.Routes.AddStaticRoute(ctx, command.StaticRouteSpec{
-		Host: ip, Interface: w, Comment: obfRouteComment(stored.ID),
+		Host: ip, Interface: w, Comment: ObfRouteComment(stored.ID),
 		V6: isV6Literal(ip),
 	})
 }

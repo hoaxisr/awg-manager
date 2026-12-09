@@ -13,6 +13,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/tunnel"
 )
 
 func writeFile(t *testing.T, path string) {
@@ -398,6 +399,60 @@ func TestCleanRemovedIntegrationsLate(t *testing.T) {
 	cleanRemovedIntegrationsLateIn(context.Background(), d)
 	if len(warns) != 2 {
 		t.Errorf("warns = %v", warns)
+	}
+}
+
+// Туннель с пометкой снятого clusterM доводится на роутере: свой host-route
+// релея снимается по подписи (адреса в записи больше нет), а выключенный в
+// панели, но живой в NDMS туннель останавливается штатно. Уже остановленный
+// не трогается — повтор на каждом старте не шлёт команд.
+func TestCleanRemovedIntegrationsLate_SettlesRemovedClusterM(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("awg22", `{"id":"awg22","enabled":false,"obfuscatorRemoved":"clusterm"}`)
+	write("awg23", `{"id":"awg23","enabled":false,"obfuscatorRemoved":"clusterm"}`)
+	write("awg24", `{"id":"awg24","enabled":true,"obfuscatorRemoved":"clusterm"}`)
+	write("awg25", `{"id":"awg25","enabled":false}`)
+
+	states := map[string]tunnel.State{
+		"awg22": tunnel.StateBroken, "awg23": tunnel.StateDisabled,
+		"awg24": tunnel.StateRunning, "awg25": tunnel.StateBroken,
+	}
+	var routes, stopped, warns []string
+	d := removedIntegrationLateDeps{
+		tunnelDir:    dir,
+		deleteTunnel: func(context.Context, string) error { t.Fatal("удаление не ждали"); return nil },
+		removeObfRoutes: func(_ context.Context, comment string) error {
+			routes = append(routes, comment)
+			return nil
+		},
+		tunnelState: func(_ context.Context, id string) tunnel.State { return states[id] },
+		stopTunnel:  func(_ context.Context, id string) error { stopped = append(stopped, id); return nil },
+		warn:        func(step, msg string) { warns = append(warns, step+": "+msg) },
+	}
+	cleanRemovedIntegrationsLateIn(context.Background(), d)
+	slices.Sort(routes)
+	if want := []string{"awgm-obfuscator awg22", "awgm-obfuscator awg23", "awgm-obfuscator awg24"}; !slices.Equal(routes, want) {
+		t.Errorf("маршруты сняты для %v, want %v", routes, want)
+	}
+	if want := []string{"awg22"}; !slices.Equal(stopped, want) {
+		t.Errorf("остановлены %v, want %v", stopped, want)
+	}
+	if len(warns) != 0 {
+		t.Errorf("warns = %v", warns)
+	}
+
+	// Сбои — только журнал; неизвестное состояние (RCI молчит) — без остановки.
+	routes, stopped, warns = nil, nil, nil
+	states["awg22"] = tunnel.StateUnknown
+	d.removeObfRoutes = func(context.Context, string) error { return errors.New("rci") }
+	cleanRemovedIntegrationsLateIn(context.Background(), d)
+	if len(stopped) != 0 || len(warns) != 3 {
+		t.Errorf("stopped=%v warns=%v", stopped, warns)
 	}
 }
 
