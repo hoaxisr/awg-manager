@@ -50,6 +50,7 @@ export async function fetcher<T>(...args: any[]): Promise<T> {
       const error = new HttpError(res.body ? await res.text() : res.statusText, res.status);
       throw error;
     }
+    if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
   } catch (e) {
     if ((e as Error)?.name === "AbortError") throw e;

@@ -14,7 +14,7 @@
   import { journalFocus } from "../../../data/journal-focus.svelte";
   import { locale, t } from "../../../data/locale.svelte";
   import { policies } from "../../../data/policies.svelte";
-  import { GROUPS_STORE_CONTEXT, type GroupsStore } from "../groups.svelte";
+  import { GROUPS_STORE_CONTEXT, resolveEqual, type GroupsStore } from "../groups.svelte";
   import { LIST_SWITCH_MAX, listKey } from "../lists.svelte";
   import BlockAnswer from "./BlockAnswer.svelte";
   import GroupDuplicateMenu from "./GroupDuplicateMenu.svelte";
@@ -43,13 +43,14 @@
     SortDesc,
     SortNeutral,
   } from "../../../components/ui/icons";
-  import { BLOCK, DNS } from "../../../data/iface-choices";
+  import { BLOCK, DNS, isSink } from "../../../data/iface-choices";
   import { dnd_state, draggable, droppable, type Chip } from "../../../lib/dnd";
   import { type Rule } from "../../../types";
   import { defaultRule } from "../../../utils/defaults";
   import { coverageLabel } from "../../../utils/device-picker";
   import { counted } from "../../../utils/plural";
   import { type SortDirection } from "../../../utils/rule-sorter";
+  import { ifaceList } from "../iface-list";
   import { intervalOptionsFor, parseIntervalSeconds } from "../intervals";
   import { listName } from "../list-name";
   import { healthTag, resolverTag } from "../resolve-choice";
@@ -101,7 +102,13 @@
   let ifaceUnsaved = $derived(group ? store.tracker.isFieldDirty(group, "interface") : false);
 
   let hasList = $derived(Boolean(group?.lists?.length));
-  let resolverTagText = $derived(resolverTag(group, t));
+  let dnsUnsaved = $derived.by(() => {
+    if (!group || ifaceList(group).some(isSink) || !store.tracker.isFieldDirty(group, "resolve"))
+      return false;
+    const saved = store.tracker.baseline.find((g) => g.id === group.id);
+    return !resolveEqual(group.resolve, saved?.resolve);
+  });
+  let resolverTagText = $derived(resolverTag(group, t, dnsUnsaved));
   let isBlock = $derived(group?.interface === BLOCK);
   let dnsHealth = $derived(
     healthTag(
@@ -528,7 +535,11 @@
         {/if}
       {/if}
       {#if resolverTagText}
-        <span class="resolver-badge" class:blocked={isBlock} title={resolverTagText}
+        <span
+          class="resolver-badge"
+          class:blocked={isBlock}
+          class:unsaved={dnsUnsaved}
+          title={dnsUnsaved ? `${resolverTagText} · ${t("not saved yet")}` : resolverTagText}
           >{resolverTagText}</span
         >
       {/if}
@@ -1130,6 +1141,10 @@
 
   .health-badge.amber {
     background: color-mix(in oklab, var(--orange) 18%, transparent);
+    color: var(--orange);
+  }
+
+  .resolver-badge.unsaved {
     color: var(--orange);
   }
 

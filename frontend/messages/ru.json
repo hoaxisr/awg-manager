@@ -8823,7 +8823,7 @@
 	"firc_pkg_absent_text": "AWGM Route работает на пакете firc из репозитория панели. Установка не включает маршрутизацию: запуск — здесь же, sing-box перед этим нужно остановить.",
 	"firc_pkg_unsupported": "Версия firc {version} не поддерживается, нужна {min} и новее. AWG Manager этим пакетом не управляет.",
 	"firc_pkg_unsupported_binary": "Найден firc не из пакета: {reason}. Нужен пакет firc {min} и новее. AWG Manager им не управляет.",
-	"firc_pkg_unsupported_stop_note": "«Стоп» останавливает демон, но эта версия не знает метку «выключено»: после перезагрузки роутера он запустится снова.",
+	"firc_pkg_unsupported_stop_note": "«Стоп» останавливает демон. firc до 0.8.7 не знает метку «выключено»: после перезагрузки роутера он запустится снова.",
 	"firc_pkg_conflict_title": "Работают и AWGM Route, и sing-box",
 	"firc_pkg_conflict_text": "Панель ничего не останавливала. Выберите, что оставить: второе будет остановлено.",
 	"firc_pkg_keep_firc": "Оставить AWGM Route",

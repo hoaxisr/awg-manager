@@ -190,9 +190,9 @@ describe('firc-ui: правки панели', () => {
 			listGroups: () => [],
 			isOpen: () => false,
 			query: () => '',
-			acknowledgeListSaved: () => {},
 			isSaved: () => true,
 			pageLoaded: () => {},
+			daemonHolds: () => {},
 		});
 		await lists.followSync('g1');
 		lists.destroy();

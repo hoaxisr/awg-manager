@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Kbd from "../../../components/ui/Kbd.svelte";
   import Select from "../../../components/ui/Select.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { interfaces } from "../../../data/interfaces.svelte";
@@ -12,6 +11,7 @@
     DNS,
     groupChoices,
     ifaceTitle,
+    isSynthetic,
     moreText,
     type IfaceItem,
   } from "../../../data/iface-choices";
@@ -50,6 +50,10 @@
   const MORE = "__more__";
   let opened = $state<boolean | null>(null);
   let expanded = $derived(opened ?? choices.expanded);
+  let picking = $derived(!list.some(isSynthetic));
+  let tagged = $derived(
+    closed === "active" && !unsaved && list.length > 1 ? live?.active : undefined,
+  );
   function option(item: IfaceItem, extra: Record<string, unknown> = {}) {
     const { title, sub } = ifaceTitle(item);
     return {
@@ -57,6 +61,8 @@
       label: title,
       description: sub,
       mono: true,
+      ...(item.id === tagged ? { tag: t("active") } : {}),
+      ...(picking && !isSynthetic(item.id) ? { stay: () => toggle(item.id) } : {}),
       ...(interfaces.list.some((i) => i.id === item.id)
         ? {}
         : {
@@ -68,7 +74,7 @@
                 : undefined,
           }),
       ariaDescription: canBackup(list, item.id)
-        ? t("Shift+Enter — add as a backup or remove")
+        ? t("Enter — add to the list or remove")
         : undefined,
       ...extra,
     };
@@ -136,23 +142,8 @@
     value = ifaceValue(toggleEntry(list, id));
   }
 
-  function collapse(id: string) {
-    if (list.length > 1 && entryNumber(list, id) === 1) value = id;
-  }
-
   function stateOf(id: string) {
     return live?.interfaces?.find((s) => s.name === id)?.state ?? "unknown";
-  }
-
-  function onKey(e: KeyboardEvent) {
-    if (e.key !== "Enter" || !e.shiftKey) return;
-    const trigger = (e.currentTarget as HTMLElement).querySelector("[data-select-trigger]");
-    const highlighted = trigger?.getAttribute("aria-activedescendant");
-    const id = highlighted ? document.getElementById(highlighted)?.dataset.value : undefined;
-    if (!id || id === MORE) return;
-    e.preventDefault();
-    e.stopPropagation();
-    toggle(id);
   }
 </script>
 
@@ -196,10 +187,6 @@
 {#snippet footer()}
   <div class="iface-foot">
     <div class="iface-footer">{t("1 — first, 2–4 — backups in order")}</div>
-    <div class="iface-keys">
-      <Kbd keys={["Shift", "Enter"]} />
-      {t("— add or remove a backup")}
-    </div>
   </div>
 {/snippet}
 
@@ -212,7 +199,6 @@
     }
   }
   {shown}
-  onItemPointerUp={collapse}
   showSelectedDescription={!chain}
   {lead}
   closed={chain || note ? closedValue : undefined}
@@ -222,7 +208,6 @@
   }}
   sideOffset={offset}
   class={className}
-  onkeydowncapture={onKey}
 />
 
 <style>
@@ -274,19 +259,6 @@
     font-size: 11px;
     line-height: 1.35;
     white-space: normal;
-  }
-
-  .iface-keys {
-    display: flex;
-    align-items: center;
-    gap: 0.3rem;
-    margin-top: 0.3rem;
-  }
-
-  @media (hover: none) {
-    .iface-keys {
-      display: none;
-    }
   }
 
   .iface-note {

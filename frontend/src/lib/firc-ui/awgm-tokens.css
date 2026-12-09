@@ -25,7 +25,7 @@
    (0,1,1): выше классов панели (0,1,0), ниже scoped-стилей копии
    (.chip.svelte-xxx — 0,2,0). Список — по skeletonClassGuard.test.ts; новое
    совпадение после синхронизации — дописать. */
-:where(.firc-ui) :is(.chip, .label, .checkbox, .kbd, .placeholder, .table, .del, .card, .badge, .bulk-bar, .bulk-count, .empty-state):not(html) {
+:where(.firc-ui) :is(.chip, .label, .checkbox, .kbd, .placeholder, .table, .del, .card, .badge, .bulk-bar, .bulk-count, .empty-state, .table-wrap):not(html) {
 	all: revert;
 }
 

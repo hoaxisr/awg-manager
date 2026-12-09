@@ -6,7 +6,7 @@ import {
   splitDevice,
   type IfaceItem,
 } from "../../data/iface-choices";
-import type { Tunnel, TunnelProbeRow, TunnelUplink } from "../../types";
+import type { Tunnel, TunnelNodeCheck, TunnelProbeRow, TunnelUplink } from "../../types";
 import { intervalLabel } from "../groups/intervals";
 
 type T = (key: string) => string;
@@ -22,6 +22,7 @@ export type UplinkOption = {
   hidden?: boolean;
   separator?: boolean;
   expanded?: boolean;
+  missing?: boolean;
   toggle?: () => void;
 };
 
@@ -52,6 +53,150 @@ export function latencyOf(row: TunnelProbeRow | undefined): number | null {
   return row && row.ok && row.firstByteMs !== null
     ? (row.handshakeMs ?? 0) + row.firstByteMs
     : null;
+}
+
+export type ProbeSeen = TunnelProbeRow & { after: number };
+
+export function probeWins(
+  probe: ProbeSeen | undefined,
+  check: TunnelNodeCheck | null | undefined,
+): boolean {
+  return probe !== undefined && (!check || check.at <= probe.after);
+}
+
+export type CheckView = { main: string; sub: string; reason: string; tip: string; fail: boolean };
+
+function preciseText(code: string, t: T): string | null {
+  switch (code) {
+    case "dns":
+      return t("the node's name does not resolve");
+    case "tcp_refused":
+      return t("the node refused the TCP connection: nothing listens on the port");
+    case "tcp_unreachable":
+      return t("no route to the node");
+    case "tcp_timeout":
+      return t("the node did not answer the TCP connection");
+    case "tls_timeout":
+      return t("the node did not answer the ClientHello");
+    case "tls_closed":
+      return t("the node closed the connection during TLS");
+    case "cert_chain":
+      return t("the node's certificate is not trusted or names another host");
+    case "cert_pin":
+      return t("the certificate does not match the pin in the link");
+    case "decoy":
+      return t("the REALITY key was not accepted: the cover site answered (check pbk, sid, sni)");
+    case "upgrade_status":
+      return t("the node answered {n} instead of 101: check path and host");
+    case "upgrade_timeout":
+      return t("the node did not answer the Upgrade request");
+    case "upgrade":
+      return t("the answer to the Upgrade request breaks the protocol (WebSocket/httpupgrade)");
+    case "h2_refused":
+      return t("the node did not agree to HTTP/2 (needed for grpc)");
+    case "h2_status":
+      return t("the node answered {n} instead of 200");
+    case "venc_keys":
+      return t("the VLESS encryption keys do not match the server's");
+    case "vless_no_data":
+      return t("the node accepted the connection but did not answer the VLESS request");
+    case "hy2_no_answer":
+      return t("the node did not answer over QUIC on port {n}");
+    case "hy2_auth":
+      return t("Hysteria2 refused the password (code {n})");
+    case "hy2_auth_timeout":
+      return t("Hysteria2 did not answer the authentication");
+    case "quic_closed":
+      return t("the node closed the QUIC connection: {n}");
+    case "tt_auth":
+      return t("TrustTunnel refused the login or the connection limit is reached (407)");
+    case "tt_connect_timeout":
+      return t("TrustTunnel did not answer the CONNECT");
+    case "target_unreachable":
+      return t("the node could not reach the target");
+    case "target_no_data":
+      return t("the node connected, but the target sent no data");
+    case "check_url":
+      return t("the check URL answered {n}, not 204");
+    case "check_url_not_http":
+      return t("the check URL did not answer over HTTP");
+    case "check_url_no_tls":
+      return t("the check URL did not answer over TLS");
+    case "closed":
+      return t("the node closed the connection");
+    case "bad_link":
+      return t("error in the link: {n}");
+    case "unproven":
+      return t("the check passes but connections do not open ({n} in a row)");
+    case "probe_timeout":
+      return t("the check did not finish in time");
+    default:
+      return null;
+  }
+}
+
+function technicalLead(code: string, t: T): string | null {
+  switch (code) {
+    case "tls":
+      return t("TLS error");
+    case "h2":
+      return t("HTTP/2 error");
+    case "finalmask":
+      return t("mask error");
+    case "venc":
+      return t("VLESS encryption error");
+    case "quic":
+      return t("QUIC error");
+    case "local":
+      return t("error on the router");
+    default:
+      return null;
+  }
+}
+
+export function reasonText(
+  code: string | undefined,
+  arg: string | undefined,
+  why: string,
+  t: T,
+): string {
+  const plain = why || t("did not answer");
+  const lead = technicalLead(code ?? "", t);
+  if (lead !== null) return `${lead}: ${plain}`;
+  const text = preciseText(code ?? "", t);
+  if (text === null) return plain;
+  if (code === "target_unreachable") return arg ? `${text}: ${arg}` : text;
+  if (!text.includes("{n}")) return text;
+  return arg ? text.replace("{n}", () => arg) : plain;
+}
+
+export function checkView(check: TunnelNodeCheck, sinceAnswer: number, t: T): CheckView {
+  const age = check.ageS + Math.max(0, sinceAnswer);
+  const sub = t("checked {ago} ago").replace("{ago}", () => agoText(age, 0, t));
+  const why = check.why ?? "";
+  if (!check.ok) {
+    const reason = reasonText(check.code, check.arg, why, t);
+    return { main: "—", sub, reason, tip: why && why !== reason ? why : reason, fail: true };
+  }
+  const note = why ? `\n${why}` : "";
+  if (check.firstByteMs !== null) {
+    const hs = check.handshakeMs ?? 0;
+    return {
+      main: `${hs + check.firstByteMs} ${t("ms")}`,
+      sub,
+      reason: "",
+      tip:
+        t("connect {c} · reply {r} ms")
+          .replace("{c}", String(hs))
+          .replace("{r}", String(check.firstByteMs)) + note,
+      fail: false,
+    };
+  }
+  if (check.handshakeMs !== null) {
+    const main = t("connect {c} ms").replace("{c}", String(check.handshakeMs));
+    return { main, sub, reason: "", tip: main + note, fail: false };
+  }
+  return { main: t("ok"), sub, reason: "", tip: t("passed, not timed") + note, fail: false };
 }
 
 export function orderByLatency(
@@ -153,13 +298,46 @@ export function uplinkOptions(
     options.push({ value: `iface:${self.uplink.ref}`, label: self.uplink.ref });
   }
   for (const other of tunnels) {
-    if (other.id === self.id) continue;
+    if (other.id === self.id || other.desync || self.desync) continue;
     const cycle = wouldCycle(tunnels, self.id, other.id);
     options.push({
       value: `tunnel:${other.id}`,
       label: t("Through tunnel {name}").replace("{name}", () => other.device || other.id),
       disabled: cycle,
       hint: cycle ? t("This tunnel already goes out through this one: a loop") : undefined,
+    });
+  }
+  return options;
+}
+
+export function fallbackOptions(
+  self: Tunnel,
+  tunnels: Tunnel[],
+  ifaces: IfaceItem[],
+  t: T,
+): UplinkOption[] {
+  const options: UplinkOption[] = [{ value: "", label: t("None") }];
+  for (const other of tunnels) {
+    if (other.id === self.id || other.desync) continue;
+    options.push({ value: other.id, label: other.device || other.id });
+  }
+  const usable = ifaces.filter(
+    (i) =>
+      !isSynthetic(i.id) &&
+      !isTunnelDevice(i.id, tunnels) &&
+      !(self.uplink.kind === "iface" && self.uplink.ref === i.id),
+  );
+  for (const i of usable) {
+    const { title, sub } = ifaceTitle(i);
+    options.push({ value: `iface:${i.id}`, label: title, description: sub, mono: true });
+  }
+  const saved = self.desyncFallback;
+  if (saved && !options.some((o) => o.value === saved)) {
+    options.push({
+      value: saved,
+      label: saved.replace(/^iface:/, ""),
+      missing: true,
+      tag: t("not on the router"),
     });
   }
   return options;
@@ -178,7 +356,10 @@ const RUN_FIELDS = [
 ] as const;
 
 function runShape(tunnel: Tunnel): string {
-  return JSON.stringify(RUN_FIELDS.map((field) => tunnel[field]));
+  return JSON.stringify([
+    ...RUN_FIELDS.map((field) => tunnel[field]),
+    Boolean(tunnel.desyncFallback),
+  ]);
 }
 
 export function restartingDevices(before: Tunnel[], after: Tunnel[]): string[] {

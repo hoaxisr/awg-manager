@@ -9,6 +9,7 @@
     added,
     changedCount,
     headerRows,
+    PRESETS,
     removed,
     restored,
     withName,
@@ -33,6 +34,12 @@
   function edit(next: HeaderRow[]) {
     rows = next;
     onedit?.();
+  }
+
+  function applyPreset(select: HTMLSelectElement) {
+    const preset = PRESETS.find((p) => p.id === select.value);
+    select.value = "";
+    if (preset) edit(headerRows(defaults, preset.headers(Math.floor(Date.now() / 1000))));
   }
 
   function chip(kind: HeaderRow["kind"]): string {
@@ -107,6 +114,16 @@
       <Button type="button" small class="text-btn" onclick={() => edit(added(rows))}>
         <Add size={15} />{t("Add header")}
       </Button>
+      <select
+        class="preset"
+        aria-label={t("Client preset")}
+        onchange={(e) => applyPreset(e.currentTarget)}
+      >
+        <option value="" selected>{t("Send as…")}</option>
+        {#each PRESETS as p (p.id)}
+          <option value={p.id}>{p.label}</option>
+        {/each}
+      </select>
       <span class="sp"></span>
       <Button
         type="button"
@@ -120,7 +137,7 @@
     </div>
     <div class="hint">
       {t(
-        "firc sends these with every fetch of the subscription. X-HWID is this router's lasting id: the panel counts it as one device, even after firc is reinstalled.",
+        "firc sends these with every fetch of the subscription. X-HWID is this router's lasting id: the panel counts it as one device, even after firc is reinstalled. A panel that answers only known clients takes a client preset; it keeps X-HWID.",
       )}
     </div>
   {/if}
@@ -235,6 +252,15 @@
     background: var(--bg-light-extra);
     color: var(--text);
     padding: 0.2rem 0.55rem;
+  }
+  .preset {
+    font: inherit;
+    font-size: 0.8rem;
+    padding: 0.2rem 0.4rem;
+    border-radius: 8px;
+    border: 1px solid var(--bg-light-extra);
+    background: var(--bg-light-extra);
+    color: var(--text);
   }
   .sp {
     flex: 1;

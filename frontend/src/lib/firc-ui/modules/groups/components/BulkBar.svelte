@@ -84,13 +84,13 @@
     store.setSelectedChain(toggleEntry(base ?? [], id));
   }
 
-  function onMenuKey(e: KeyboardEvent) {
-    if (e.key !== "Enter" || !e.shiftKey) return;
-    const id = (document.activeElement as HTMLElement | null)?.dataset.iface;
-    if (!id) return;
+  function pickIface(e: Event, id: string) {
+    if ((base ?? []).some(isSynthetic)) {
+      store.setSelectedChain([id]);
+      return;
+    }
     e.preventDefault();
-    e.stopPropagation();
-    if (canBackup(base ?? [], id)) toggleBackup(id);
+    toggleBackup(id);
   }
 
   let sinkCount = $derived(selectedGroups.filter((g) => ifaceList(g).some(isSink)).length);
@@ -281,7 +281,6 @@
           align="start"
           sideOffset={8}
           collisionPadding={8}
-          onkeydowncapture={onMenuKey}
         >
           {#if base === null}
             <div class="bulk-menu-note">{t("The groups have different interfaces")}</div>
@@ -504,7 +503,7 @@
   <DropdownMenu.Item
     class="bulk-menu-item"
     data-iface={item.id}
-    onSelect={() => store.setSelectedChain([item.id])}
+    onSelect={(e) => pickIface(e, item.id)}
   >
     {#if canBackup(base ?? [], item.id)}
       <IfaceCircle id={item.id} n={entryNumber(base ?? [], item.id)} ontoggle={toggleBackup} />

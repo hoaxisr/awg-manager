@@ -2,7 +2,9 @@
   import { onDestroy, onMount, tick } from "svelte";
 
   import PageControls from "../../components/layout/PageControls.svelte";
+  import Button from "../../components/ui/Button.svelte";
   import Placeholder from "../../components/ui/Placeholder.svelte";
+  import Tooltip from "../../components/ui/Tooltip.svelte";
   import { fetchInterfaces, interfaces } from "../../data/interfaces.svelte";
   import { t } from "../../data/locale.svelte";
   import TunnelCard from "./components/TunnelCard.svelte";
@@ -10,7 +12,7 @@
   import { TunnelsStore } from "./tunnels.svelte";
   import { tunnelsBridge } from "../../data/tunnels-bridge.svelte"; // awgm: охрана ухода со вкладки в панели
 
-  import { RotateCw } from "../../components/ui/icons";
+  import { RotateCw, Split } from "../../components/ui/icons";
 
   let { active }: { active: boolean } = $props();
 
@@ -36,9 +38,10 @@
     if (interfaces.list.length === 0) void fetchInterfaces();
   });
 
-  async function addTunnel() {
+  async function addTunnel(desync = false) {
     if (!store.canAdd) return;
-    store.addTunnel();
+    if (desync) store.addDesyncTunnel();
+    else store.addTunnel();
     const added = store.data[store.data.length - 1];
     if (!added) return;
     open[added.id] = true;
@@ -65,10 +68,17 @@
     addLabel={t("Add tunnel")}
     canSave={store.canSave}
     ready={store.canAdd}
-    onAdd={addTunnel}
+    onAdd={() => void addTunnel()}
     onSave={() => void store.saveChanges()}
     saveLabel={t("Save Changes")}
   >
+    {#snippet lead()}
+      <Tooltip value={t("Add desync tunnel")}>
+        <Button inactive={!store.canAdd} onclick={() => void addTunnel(true)}>
+          <Split size={22} />
+        </Button>
+      </Tooltip>
+    {/snippet}
     {#snippet search()}
       {#if restarting.length > 0}
         <span class="note" role="status">

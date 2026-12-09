@@ -17,6 +17,8 @@ export type DnsMode = "auto" | "own" | "off";
 
 export const WELL_KNOWN_RESOLVERS = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
 
+export const DESYNC_DOH = ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"];
+
 export function modeOf(r: GroupResolve | undefined): DnsMode {
   if (r && !r.tunnel) return "off";
   if (r && r.server !== "") return "own";
@@ -93,10 +95,12 @@ export function autoEffectiveServers(params: {
   isEditingSavedAuto: boolean;
   resolver: GroupResolver | undefined;
   firmwareServers: string[];
+  desync?: boolean;
 }): string[] {
-  const { isEditingSavedAuto, resolver, firmwareServers } = params;
-  if (isEditingSavedAuto && resolver?.source === "firmware") return resolver.servers;
-  return firmwareServers;
+  const { isEditingSavedAuto, resolver, firmwareServers, desync = false } = params;
+  const saved = resolver?.source === "firmware" || resolver?.source === "desync-default";
+  if (isEditingSavedAuto && saved) return resolver.servers;
+  return desync ? DESYNC_DOH : firmwareServers;
 }
 
 export function submittedResolve(
@@ -131,9 +135,19 @@ export function resolverTag(
       }
     | undefined,
   t: (s: string) => string,
+  pending = false,
 ): string | null {
   if (group?.interface === BLOCK) {
     return t("DNS: blocking · {code}").replace("{code}", blockCode(group.block));
+  }
+  if (pending && group?.resolve && !ifaceList(group).some(isSink)) {
+    const mode = modeOf(group.resolve);
+    if (mode === "off") return t("DNS: not through the tunnel");
+    if (mode === "auto") return `${t("DNS")}: ${t("Through the tunnel — automatic")}`;
+    return `${t("DNS")} ${group.resolve.server
+      .split(",")
+      .map((s) => s.trim())
+      .join(", ")}`;
   }
   const r = group?.resolver;
   if (group?.interface === DNS) {
@@ -182,4 +196,27 @@ export function healthTag(
       .replace("{minutes}", String(Math.round(h.window / 60))),
     tip: `${t("Last failure at {time}: {note}.").replace("{time}", clockMinutes(h.last)).replace("{note}", note)} ${open}`,
   };
+}
+
+export function desyncHintText(mode: DnsMode, t: (s: string) => string): string {
+  if (mode === "off")
+    return t(
+      "The group's names go to the common DNS, not to the default DoH: the provider's resolver may answer blocked names with its block page.",
+    );
+  return t(
+    "While the group goes through a desync tunnel, its names are asked of the default DoH ({servers}) through the tunnel unless you set a server of your own. A plain resolver may return the provider's block page instead of the site.",
+  ).replace("{servers}", DESYNC_DOH.join(", "));
+}
+
+export function autoEffectiveLine(
+  params: Parameters<typeof autoEffectiveServers>[0],
+  t: (s: string) => string,
+): string {
+  const servers = autoEffectiveServers(params);
+  if (servers.length > 0) return servers.join(", ");
+  const idle =
+    params.desync || (params.isEditingSavedAuto && params.resolver?.source === "desync-default");
+  return idle
+    ? t("the DoH default is not in use right now — common upstream")
+    : t("the firmware has no DNS for this interface — common upstream");
 }

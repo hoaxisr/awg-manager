@@ -6,7 +6,7 @@
   import { relativeTime } from "../../../data/dnsstats.svelte";
   import { t } from "../../../data/locale.svelte";
   import { GROUPS_STORE_CONTEXT, normalizeListUrl, type GroupsStore } from "../groups.svelte";
-  import { listKey, syncProgressLabel } from "../lists.svelte";
+  import { listErrorText, listKey, syncProgressLabel } from "../lists.svelte";
 
   import { CloudSync, Link, Refresh } from "../../../components/ui/icons";
   import type { Group, GroupList } from "../../../types";
@@ -50,7 +50,9 @@
 
   let urlError = $derived(store.hasListUrlError(group.id, list.id));
   let syncProgress = $derived(store.lists.syncProgress[listKey(group.id, list.id)]);
-  let syncError = $derived(list.sync?.state === "error" ? (list.sync.error ?? "") : "");
+  let syncError = $derived(
+    list.sync?.state !== "error" ? "" : listErrorText(list.sync.error ?? ""),
+  );
 
   let now = $state(Math.floor(Date.now() / 1000));
   onMount(() => {
