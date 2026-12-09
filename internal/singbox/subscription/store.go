@@ -202,6 +202,7 @@ func (s *Store) Create(in CreateInput) (*Subscription, error) {
 	if mode.AutoSelect() {
 		cfg := DefaultURLTestConfig()
 		if in.URLTest != nil {
+			cfg.BandwidthTest = in.URLTest.BandwidthTest
 			if in.URLTest.URL != "" {
 				cfg.URL = in.URLTest.URL
 			}

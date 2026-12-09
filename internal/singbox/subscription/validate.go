@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/singbox"
@@ -404,4 +405,37 @@ func formatDropList(drops []DropReason) string {
 		parts = append(parts, fmt.Sprintf("%s (%s)", tag, d.Reason))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// stripUnsupportedGroupFields убирает из групп urltest/fallback поля, которых
+// не знает установленный бинарь (решение 10: проверка при материализации, а
+// не только при сохранении — бинарь могли откатить, автоустановка выключена;
+// бинарь 50 на `bandwidth_test` падает FATAL `unknown field`). Группа
+// остаётся, теряется лишь проверка скорости. Карты не правятся на месте:
+// slotSnapshot — мелкая копия. has зовётся, только если есть что вырезать
+// (на старте первая проба может хэшировать бинарь). changed=false — вход
+// возвращён как есть.
+func stripUnsupportedGroupFields(outbounds []any, has func(string) bool) (out []any, changed bool) {
+	for i, ob := range outbounds {
+		m, ok := ob.(map[string]any)
+		if !ok || (m["type"] != "urltest" && m["type"] != "fallback") {
+			continue
+		}
+		if _, ok := m["bandwidth_test"]; !ok {
+			continue
+		}
+		if out == nil {
+			if has(singbox.CapBandwidthTest) {
+				return outbounds, false
+			}
+			out = slices.Clone(outbounds)
+		}
+		c := maps.Clone(m)
+		delete(c, "bandwidth_test")
+		out[i] = c
+	}
+	if out == nil {
+		return outbounds, false
+	}
+	return out, true
 }

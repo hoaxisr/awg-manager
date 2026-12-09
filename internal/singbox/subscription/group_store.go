@@ -202,6 +202,7 @@ func (s *GroupStore) Create(in GroupCreateInput) (*AggregateGroup, error) {
 	if mode.AutoSelect() {
 		cfg := DefaultURLTestConfig()
 		if in.URLTest != nil {
+			cfg.BandwidthTest = in.URLTest.BandwidthTest
 			if in.URLTest.URL != "" {
 				cfg.URL = in.URLTest.URL
 			}

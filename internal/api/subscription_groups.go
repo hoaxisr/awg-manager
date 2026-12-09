@@ -109,12 +109,7 @@ func (h *SubscriptionHandler) toSubscriptionGroupDTO(g subscription.AggregateGro
 	}
 	var urltest *SubscriptionURLTestDTO
 	if g.EffectiveMode().AutoSelect() {
-		ut := g.EffectiveURLTest()
-		urltest = &SubscriptionURLTestDTO{
-			URL:         ut.URL,
-			IntervalSec: ut.IntervalSec,
-			ToleranceMs: ut.ToleranceMs,
-		}
+		urltest = urlTestConfigToDTO(g.EffectiveURLTest())
 	}
 	proxyIdx := g.ProxyIndex
 	if !h.ndmsProxyEnabled() {
@@ -202,6 +197,7 @@ func (h *SubscriptionHandler) ListGroups(w http.ResponseWriter, r *http.Request)
 //	@Param			req	body		CreateSubscriptionGroupRequest	true	"create request"
 //	@Success		200	{object}	SubscriptionGroupResponse
 //	@Failure		400	{object}	APIErrorEnvelope
+//	@Failure		412	{object}	APIErrorEnvelope	"installed awgm-box does not support bandwidth tests"
 //	@Failure		422	{object}	APIErrorEnvelope	"sing-box validation rejected the group"
 //	@Failure		500	{object}	APIErrorEnvelope
 //	@Router			/singbox/subscriptions/groups/create [post]
@@ -222,6 +218,9 @@ func (h *SubscriptionHandler) CreateGroup(w http.ResponseWriter, r *http.Request
 	mode, err := parseGroupMode(req.Mode)
 	if err != nil {
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_MODE")
+		return
+	}
+	if !h.validateBandwidthTest(w, r, mode, req.URLTest) {
 		return
 	}
 	g, err := h.svc.CreateGroup(r.Context(), subscription.GroupCreateInput{
@@ -255,6 +254,7 @@ func (h *SubscriptionHandler) CreateGroup(w http.ResponseWriter, r *http.Request
 //	@Success		200	{object}	SubscriptionGroupResponse
 //	@Failure		400	{object}	APIErrorEnvelope
 //	@Failure		404	{object}	APIErrorEnvelope
+//	@Failure		412	{object}	APIErrorEnvelope	"installed awgm-box does not support bandwidth tests"
 //	@Failure		422	{object}	APIErrorEnvelope	"sing-box validation rejected the group"
 //	@Failure		500	{object}	APIErrorEnvelope
 //	@Router			/singbox/subscriptions/groups/update [put]
@@ -289,6 +289,15 @@ func (h *SubscriptionHandler) UpdateGroup(w http.ResponseWriter, r *http.Request
 		patch.Mode = &mode
 	}
 	if req.URLTest != nil {
+		mode := subscription.ModeSelector // unknown group: UpdateGroup answers 404
+		if patch.Mode != nil {
+			mode = *patch.Mode
+		} else if cur, err := h.svc.GetGroup(id); err == nil {
+			mode = cur.EffectiveMode()
+		}
+		if !h.validateBandwidthTest(w, r, mode, req.URLTest) {
+			return
+		}
 		patch.URLTest = urlTestDTOToConfig(req.URLTest)
 	}
 	g, err := h.svc.UpdateGroup(r.Context(), id, patch)

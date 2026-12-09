@@ -124,3 +124,17 @@ func TestCapabilities_ProbeFails_None(t *testing.T) {
 		t.Fatal("failed probe must not write a sidecar")
 	}
 }
+
+// Статус отдаёт возможности бинаря фронту — по ним гейтится ручной замер.
+func TestGetStatus_ExposesCapabilities(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "sing-box")
+	body := "#!/bin/sh\necho 'awgm-box version 77'\necho 'Capabilities: bandwidth-test-v1'\n"
+	if err := os.WriteFile(binary, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	op := NewOperator(OperatorDeps{Dir: dir, Binary: binary})
+	if got := op.GetStatus(context.Background()).Capabilities; !slices.Equal(got, []string{CapBandwidthTest}) {
+		t.Fatalf("capabilities = %v", got)
+	}
+}

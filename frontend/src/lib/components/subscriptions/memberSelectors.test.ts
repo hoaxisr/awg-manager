@@ -69,6 +69,7 @@ describe('memberSelectors', () => {
 			asc: true,
 			activeMember: null,
 			getDelayHistory: () => new Map(),
+			getSpeed: () => undefined,
 		});
 		expect(result.map((m) => m.tag)).toEqual(['sub-1', 'sub-4']);
 	});
@@ -86,6 +87,7 @@ describe('memberSelectors', () => {
 			asc: true,
 			activeMember: null,
 			getDelayHistory: () => delays,
+			getSpeed: () => undefined,
 		});
 		expect(ascResult.map((m) => m.tag)).toEqual(['sub-2', 'sub-1', 'sub-3', 'sub-4']);
 
@@ -96,6 +98,7 @@ describe('memberSelectors', () => {
 			asc: false,
 			activeMember: null,
 			getDelayHistory: () => delays,
+			getSpeed: () => undefined,
 		});
 		expect(descResult.map((m) => m.tag)).toEqual(['sub-1', 'sub-2', 'sub-3', 'sub-4']);
 	});
@@ -108,6 +111,7 @@ describe('memberSelectors', () => {
 			asc: true,
 			activeMember: 'sub-3',
 			getDelayHistory: () => new Map(),
+			getSpeed: () => undefined,
 		});
 		expect(byProtocol.map((m) => m.protocol)).toEqual(['hysteria2', 'shadowsocks', 'vless', 'vless']);
 
@@ -118,6 +122,7 @@ describe('memberSelectors', () => {
 			asc: false,
 			activeMember: 'sub-3',
 			getDelayHistory: () => new Map(),
+			getSpeed: () => undefined,
 		});
 		expect(byStatusDesc[0].tag).toBe('sub-3');
 
@@ -128,7 +133,23 @@ describe('memberSelectors', () => {
 			asc: false,
 			activeMember: null,
 			getDelayHistory: () => new Map(),
+			getSpeed: () => undefined,
 		});
 		expect(byTagDesc.map((m) => m.tag)).toEqual(['sub-4', 'sub-3', 'sub-2', 'sub-1']);
+	});
+
+	it('filterAndSortMembers sorts by measured speed placing unmeasured members last', () => {
+		const speeds = new Map([['sub-1', 900], ['sub-2', 85000], ['sub-4', 4500]]);
+		const sortBySpeed = (asc: boolean) => filterAndSortMembers(sampleMembers, {
+			searchQuery: '',
+			excludedProtocols: new Set(),
+			sortBy: 'speed',
+			asc,
+			activeMember: null,
+			getDelayHistory: () => new Map(),
+			getSpeed: (tag) => speeds.get(tag),
+		}).map((m) => m.tag);
+		expect(sortBySpeed(true)).toEqual(['sub-1', 'sub-4', 'sub-2', 'sub-3']);
+		expect(sortBySpeed(false)).toEqual(['sub-2', 'sub-4', 'sub-1', 'sub-3']);
 	});
 });

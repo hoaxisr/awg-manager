@@ -5810,6 +5810,12 @@ definitions:
     type: object
   api.SingboxStatusData:
     properties:
+      capabilities:
+        example:
+        - bandwidth-test-v1
+        items:
+          type: string
+        type: array
       currentSha256:
         example: 76e67bb07b5c2bf4cef108c2f21a5ffaa684d124c21ffe220fc89b39cf1de934
         type: string
@@ -6078,6 +6084,30 @@ definitions:
       success:
         example: true
         type: boolean
+    type: object
+  api.SubscriptionBandwidthTestDTO:
+    properties:
+      intervalSec:
+        example: 300
+        maximum: 86400
+        minimum: 30
+        type: integer
+      maxBytes:
+        example: 262144
+        maximum: 4194304
+        minimum: 16384
+        type: integer
+      minKbps:
+        example: 1000
+        minimum: 1
+        type: integer
+      timeoutSec:
+        example: 8
+        maximum: 60
+        minimum: 1
+        type: integer
+      url:
+        type: string
     type: object
   api.SubscriptionDTO:
     properties:
@@ -6371,6 +6401,8 @@ definitions:
     type: object
   api.SubscriptionURLTestDTO:
     properties:
+      bandwidthTest:
+        $ref: '#/definitions/api.SubscriptionBandwidthTestDTO'
       intervalSec:
         example: 60
         type: integer
@@ -18521,6 +18553,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "412":
+          description: installed awgm-box does not support bandwidth tests
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "422":
           description: sing-box validation rejected the group
           schema:
@@ -18598,6 +18634,10 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "412":
+          description: installed awgm-box does not support bandwidth tests
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "422":
@@ -19092,6 +19132,10 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "409":
           description: фильтр и исключения скрывают все серверы (ALL_MEMBERS_FILTERED)
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "412":
+          description: installed awgm-box does not support bandwidth tests
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "422":

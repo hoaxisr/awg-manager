@@ -27,6 +27,7 @@ export const SUBSCRIPTION_SORT_DEFAULTS = {
 } as const;
 
 export const SUBSCRIPTION_MEMBERS_SORT_DEFAULTS = {
+	speed: false,
 	delay: true,
 	server: true,
 	protocol: true,

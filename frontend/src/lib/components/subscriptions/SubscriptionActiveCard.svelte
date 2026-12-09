@@ -1,4 +1,6 @@
 <script lang="ts">
+	import MemberBandwidthButton from './MemberBandwidthButton.svelte';
+	import { bandwidthSupported } from '$lib/stores/memberBandwidth.svelte';
     import { subscriptionName } from '$lib/utils/subscriptionMember';
     import { m } from '$lib/i18n';
     import { isAutoSelectMode, subscriptionModeHint, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
@@ -218,6 +220,12 @@
 
 </script>
 
+{#snippet speedCheck()}
+    {#if subscription.enabled && !subscription.lastError && activeMember.tag && $bandwidthSupported}
+        <div><MemberBandwidthButton tag={activeMember.tag} name={activeMember.label || activeMember.server} /></div>
+    {/if}
+{/snippet}
+
 {#if renderMode === 'table'}
     <tr
         class="sbx-sub-active-row"
@@ -287,6 +295,7 @@
                         port={activeMember.port}
                         bind:show={showEndpoint}
                     />
+                    {@render speedCheck()}
                 </div>
             </td>
             <td
@@ -445,6 +454,7 @@
                         {/if}
                     </button>
                 </span>
+                {@render speedCheck()}
             </div>
         </div>
     </div>
@@ -470,6 +480,7 @@
                 {subscription.activeMember || activeMember.tag}
             {/if}
         </span>
+        {@render speedCheck()}
     </div>
     {/if}
 
@@ -667,6 +678,7 @@
             {/if}
         </div>
     </div>
+    {@render speedCheck()}
     </div>
 
     <div class="actions actions--bar">

@@ -45,6 +45,7 @@ func (o *Operator) GetStatus(ctx context.Context) Status {
 	if isExecutable(o.binary) {
 		s.Installed = true
 		s.Version, s.Features = o.detectVersionAndFeaturesCached(ctx)
+		s.Capabilities = o.capabilities(ctx)
 	}
 	if running, pid := o.proc.IsRunning(); running {
 		s.Running = true
@@ -381,6 +382,7 @@ func (o *Operator) Install(ctx context.Context) error {
 			o.log.Warn("install: subscription proxies not restored", "err", err)
 		}
 	}
+	o.runBinaryChanged(ctx)
 	report("done", 0, 0, "")
 	return nil
 }
@@ -573,6 +575,7 @@ func (o *Operator) Update(ctx context.Context) error {
 			return fmt.Errorf("start: %w", err)
 		}
 	}
+	o.runBinaryChanged(ctx)
 	report("done", 0, 0, "")
 	return nil
 }

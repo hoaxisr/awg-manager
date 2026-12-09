@@ -50,7 +50,16 @@ export interface SubscriptionPreviewMember {
 
 export type SubscriptionMode = 'selector' | 'urltest' | 'fallback';
 
+export interface SubscriptionBandwidthTest {
+	url: string;
+	minKbps: number;
+	maxBytes: number;
+	timeoutSec: number;
+	intervalSec: number;
+}
+
 export interface SubscriptionURLTest {
+	bandwidthTest?: SubscriptionBandwidthTest;
 	url: string;
 	intervalSec: number;
 	toleranceMs: number;

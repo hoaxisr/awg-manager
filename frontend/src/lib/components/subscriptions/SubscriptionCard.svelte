@@ -1,4 +1,6 @@
 <script lang="ts">
+	import MemberBandwidthButton from './MemberBandwidthButton.svelte';
+	import { bandwidthSupported } from '$lib/stores/memberBandwidth.svelte';
 	import { subscriptionModeLabel } from '$lib/utils/subscriptionMode';
 	import { m } from '$lib/i18n';
 	import type { Subscription } from '$lib/types';
@@ -165,6 +167,12 @@
 	}
 </script>
 
+{#snippet speedCheck()}
+	{#if subscription.enabled && !subscription.lastError && resolvedMemberTag && $bandwidthSupported}
+		<div><MemberBandwidthButton tag={resolvedMemberTag} name={listActiveServerName || subscriptionName(subscription)} /></div>
+	{/if}
+{/snippet}
+
 {#if renderMode === 'table'}
 	<tr
 		role="button"
@@ -243,6 +251,7 @@
 				{:else}
 					<span class="delay-dash">—</span>
 				{/if}
+				{@render speedCheck()}
 			</td>
 			<td class="tunnel-list-cell tunnel-list-cell--traffic lc lc-traffic">
 				{#if subscription.lastError || !subscription.enabled}
@@ -324,7 +333,7 @@
 				<span class="meta-dot" aria-hidden="true">·</span><span>{m.subscriptions_servers_short({ count: subscription.memberTags.length })}</span>
 			</div>
 		</div>
-		{#if subscription.enabled && !subscription.lastError && resolvedMemberTag}
+		{#if subscription.enabled && !subscription.lastError && resolvedMemberTag && $bandwidthSupported}
 			<TunnelSingboxPingButton
 				layout="dense"
 				label={delayText}
@@ -359,6 +368,7 @@
 		<div class="inactive-err mono" title={subscription.lastError}>{subscription.lastError}</div>
 	{/if}
 	{/if}
+	{@render speedCheck()}
 	{#if renderMode === 'list-card'}
 	<div class="actions">
 		<TunnelListActions
@@ -429,6 +439,7 @@
 		<div class="detail-row">
 			<span class="detail-label">{m.subscriptions_card_detail_active()}</span>
 			<span class="detail-value mono">{subscription.activeMember || '—'}</span>
+			{@render speedCheck()}
 		</div>
 		<div class="detail-row">
 			<span class="detail-label">{m.subscriptions_card_detail_updated()}</span>

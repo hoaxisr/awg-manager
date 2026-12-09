@@ -16,7 +16,11 @@ import type {
 	UserConfigApplyResponse,
 	UserConfigCheckResponse
 } from '$lib/types';
+import { combineAbortSignals } from './clientCore';
 import { RoutingClient } from './clientRouting';
+
+/** 429: the engine is already probing bandwidth (manual check or an automatic round). */
+export class BandwidthBusyError extends Error {}
 
 export class SingboxClient extends RoutingClient {
 	// ─────────────────────────────────────────────
@@ -29,6 +33,40 @@ export class SingboxClient extends RoutingClient {
 
 	async singboxGetClientsByIP(): Promise<{ clientsByIP: Record<string, string> }> {
 		return this.request('/singbox/connections/clients');
+	}
+
+	// The guarded Clash proxy passes through the engine's JSON without an API envelope.
+	async singboxCheckBandwidth(tag: string, signal: AbortSignal): Promise<number | null> {
+		const path = `/singbox/clash/proxies/${encodeURIComponent(tag)}/bandwidth`;
+		const request = combineAbortSignals(this.abortController.signal, signal);
+		try {
+			const response = await fetch(this.baseUrl + path, {
+				method: 'POST',
+				credentials: 'same-origin',
+				signal: request.signal,
+			});
+			switch (response.status) {
+				// The UI offers the check only to a binary with the route, so 404
+				// means the engine has no outbound with this tag (stale list).
+				case 404:
+					throw new Error(m.subscriptions_bandwidth_not_found());
+				case 405:
+					throw new Error(m.subscriptions_bandwidth_unsupported());
+				case 429:
+					throw new BandwidthBusyError(m.subscriptions_bandwidth_busy());
+				case 503:
+					return null;
+			}
+			if (!response.ok) throw new Error(m.subscriptions_bandwidth_failed());
+			const data: unknown = await response.json();
+			if (!data || typeof data !== 'object' || !('kbps' in data) ||
+				typeof data.kbps !== 'number' || !Number.isSafeInteger(data.kbps) || data.kbps < 0) {
+				throw new Error(m.subscriptions_bandwidth_failed());
+			}
+			return data.kbps;
+		} finally {
+			request.cleanup();
+		}
 	}
 
 	// Kill a single sing-box connection by Clash UUID. Bypasses request()

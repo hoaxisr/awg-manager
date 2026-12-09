@@ -1955,6 +1955,7 @@ const api_SingboxRouterWANInterfacesListResponse: v.GenericSchema = v.looseObjec
 });
 
 const api_SingboxStatusData: v.GenericSchema = v.looseObject({
+	capabilities: v.optional(v.nullable(v.array(v.string()))),
 	currentSha256: v.optional(v.nullable(v.string())),
 	currentVersion: v.optional(v.nullable(v.string())),
 	features: v.optional(v.nullable(v.array(v.string()))),
@@ -2072,6 +2073,14 @@ const api_SubgroupsData: v.GenericSchema = v.looseObject({
 const api_SubgroupsResponseEnvelope: v.GenericSchema = v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_SubgroupsData))),
 	success: v.optional(v.nullable(v.boolean())),
+});
+
+const api_SubscriptionBandwidthTestDTO: v.GenericSchema = v.looseObject({
+	intervalSec: v.optional(v.nullable(v.number())),
+	maxBytes: v.optional(v.nullable(v.number())),
+	minKbps: v.optional(v.nullable(v.number())),
+	timeoutSec: v.optional(v.nullable(v.number())),
+	url: v.optional(v.nullable(v.string())),
 });
 
 const api_SubscriptionDTO: v.GenericSchema = v.looseObject({
@@ -2194,6 +2203,7 @@ const api_SubscriptionResponse: v.GenericSchema = v.looseObject({
 });
 
 const api_SubscriptionURLTestDTO: v.GenericSchema = v.looseObject({
+	bandwidthTest: v.optional(v.nullable(v.lazy(() => api_SubscriptionBandwidthTestDTO))),
 	intervalSec: v.optional(v.nullable(v.number())),
 	toleranceMs: v.optional(v.nullable(v.number())),
 	url: v.optional(v.nullable(v.string())),

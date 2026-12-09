@@ -1470,6 +1470,54 @@ func (s *Service) stageGroupRebuild(sub *Subscription) error {
 	return nil
 }
 
+// HealGroupFields возвращает в слот bandwidth_test, вырезанный flush'ем под
+// бинарь без bandwidth-test-v1. Память адаптера на старте читается со слота,
+// поэтому после старта на старом бинаре поле пропадает и из неё, хотя в store
+// оно есть. На бинаре без поддержки ничего не делает: запись всё равно
+// вырезала бы поле, а sing-box check на роутере дорог.
+//
+// На старте память совпадает с диском, и пересобираются только группы без
+// поля (force=false). После смены бинаря (force=true) память могла остаться
+// полной при урезанном диске, поэтому пересобираются все группы с
+// bandwidthTest; неизменённый слот orchestrator.Save не перезаписывает.
+func (s *Service) HealGroupFields(ctx context.Context, has func(string) bool, force bool) error {
+	if !has(singbox.CapBandwidthTest) {
+		return nil
+	}
+	return s.withTx(func() error {
+		lacks := make(map[string]bool)
+		for _, ob := range s.mutator.SubscriptionOutbounds() {
+			tag, _ := ob["tag"].(string)
+			_, ok := ob["bandwidth_test"]
+			lacks[tag] = !ok || force
+		}
+		heal := func(mode SubscriptionMode, cfg URLTestConfig, tag string) bool {
+			return mode.AutoSelect() && cfg.BandwidthTest.URL != "" && lacks[tag]
+		}
+		drift := false
+		for _, sub := range s.store.List() {
+			if !heal(sub.EffectiveMode(), sub.EffectiveURLTest(), sub.SelectorTag) {
+				continue
+			}
+			if err := s.stageGroupRebuild(&sub); err != nil {
+				s.mutator.Rollback()
+				return err
+			}
+			drift = true
+		}
+		if s.groups != nil {
+			for _, g := range s.groups.List() {
+				// Сводные группы reloadWithGroups пересобирает из store все разом.
+				drift = drift || heal(g.EffectiveMode(), g.EffectiveURLTest(), g.Tag)
+			}
+		}
+		if !drift {
+			return nil
+		}
+		return s.reloadWithGroups(ctx)
+	})
+}
+
 // ErrActiveMemberOnURLTest is returned by SetActiveMember when the
 // caller tries to pin a member on an auto-select subscription (urltest,
 // fallback). Sing-box's Clash-compat API only exposes

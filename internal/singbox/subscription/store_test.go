@@ -302,3 +302,44 @@ func TestStore_OnChangeAfterEachWrite(t *testing.T) {
 		t.Fatalf("уведомлений %d, want 3 (create, update, delete)", n)
 	}
 }
+
+func TestBandwidthSettingsSurviveReload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "subscriptions.json")
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultURLTestConfig()
+	cfg.BandwidthTest = BandwidthTestConfig{URL: "https://example.org/file", MinKbps: 2000, MaxBytes: 65536, TimeoutSec: 8, IntervalSec: 300}
+	sub, err := store.Create(CreateInput{Label: "subscription", Mode: ModeURLTest, URLTest: &cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err = NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err = store.Get(sub.ID)
+	if err != nil || sub.EffectiveURLTest() != cfg {
+		t.Fatalf("reloaded subscription: %+v, %v", sub, err)
+	}
+
+	path = filepath.Join(dir, "groups.json")
+	groups, err := NewGroupStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := groups.Create(GroupCreateInput{Label: "group", Mode: ModeFallback, URLTest: &cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, err = NewGroupStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err = groups.Get(group.ID)
+	if err != nil || group.EffectiveURLTest() != cfg {
+		t.Fatalf("reloaded group: %+v, %v", group, err)
+	}
+}

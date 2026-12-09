@@ -49,6 +49,15 @@ func probedGroup(typ, tag string, memberTags []string, cfg URLTestConfig) map[st
 		"url":       cfg.URL,
 		"interval":  fmt.Sprintf("%ds", cfg.IntervalSec),
 	}
+	if b := cfg.BandwidthTest; b.URL != "" {
+		out["bandwidth_test"] = map[string]any{
+			"url":       b.URL,
+			"min_kbps":  b.MinKbps,
+			"max_bytes": b.MaxBytes,
+			"timeout":   fmt.Sprintf("%ds", b.TimeoutSec),
+			"interval":  fmt.Sprintf("%ds", b.IntervalSec),
+		}
+	}
 	if cfg.IntervalSec > singboxDefaultIdleTimeoutSec {
 		out["idle_timeout"] = fmt.Sprintf("%ds", cfg.IntervalSec*2)
 	}

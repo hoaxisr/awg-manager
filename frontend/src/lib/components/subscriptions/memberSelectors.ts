@@ -68,6 +68,8 @@ export interface MemberFilterSortOptions {
 	asc: boolean;
 	activeMember: string | null;
 	getDelayHistory: () => Map<string, number[]>;
+	/** Last measured download speed in kbit/s; undefined — not measured or failed. */
+	getSpeed: (tag: string) => number | undefined;
 }
 
 /**
@@ -77,7 +79,7 @@ export function filterAndSortMembers(
 	members: SubscriptionMember[],
 	options: MemberFilterSortOptions,
 ): SubscriptionMember[] {
-	const { searchQuery, excludedProtocols, sortBy, asc, activeMember, getDelayHistory } = options;
+	const { searchQuery, excludedProtocols, sortBy, asc, activeMember, getDelayHistory, getSpeed } = options;
 	const filtered = members.filter((member) => {
 		if (excludedProtocols.has(member.protocol)) return false;
 		return memberMatchesSearch(member, searchQuery);
@@ -87,6 +89,12 @@ export function filterAndSortMembers(
 	const delayHistory = sortBy === 'delay' || sortBy === 'ping' ? getDelayHistory() : null;
 	return [...filtered].sort((a, b) => {
 		switch (sortBy) {
+			case 'speed': {
+				const x = getSpeed(a.tag);
+				const y = getSpeed(b.tag);
+				if (x === undefined || y === undefined) return Number(x === undefined) - Number(y === undefined);
+				return applyDirection(x - y, asc);
+			}
 			case 'delay':
 			case 'ping':
 				return compareDelayLike(

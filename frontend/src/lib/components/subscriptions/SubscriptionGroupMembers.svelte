@@ -5,6 +5,7 @@
 	import { Button, Tabs } from '$lib/components/ui';
 	import { PageHeader } from '$lib/components/layout';
 	import { m } from '$lib/i18n';
+	import { bandwidthCheck, bandwidthKbps, bandwidthSupported, checkBandwidth, stopBandwidthChecks } from '$lib/stores/memberBandwidth.svelte';
 	import { notifications } from '$lib/stores/notifications';
 	import { singboxDelayHistory } from '$lib/stores/singbox';
 	import { singboxProxies } from '$lib/stores/singboxProxies';
@@ -44,7 +45,21 @@
 	const visible = $derived(filterAndSortMembers(members, {
 		searchQuery: query, excludedProtocols: new Set(), sortBy: $sort.sortBy ?? 'server',
 		asc: $sort.sortAsc, activeMember: live?.now ?? null, getDelayHistory: () => delays,
+		getSpeed: bandwidthKbps,
 	}));
+	let ownsBandwidthBatch = $state(false);
+	onDestroy(() => { if (ownsBandwidthBatch) stopBandwidthChecks(); });
+	async function measure() {
+		if (!live || bandwidthCheck.tag) return;
+		const tags = visible.map(member => member.tag);
+		const active = live.now;
+		ownsBandwidthBatch = true;
+		try {
+			await checkBandwidth(tags.includes(active) ? [active, ...tags.filter(tag => tag !== active)] : tags);
+		} finally {
+			ownsBandwidthBatch = false;
+		}
+	}
 	async function select(tag: string) {
 		if (!live || switching || live.now === tag) return;
 		switching = tag;
@@ -91,7 +106,20 @@
 		<span role="status">{m.subscriptions_members_testing_progress({ done, total })}</span>
 		<Button onclick={() => probe?.abort()}>{m.common_stop()}</Button>
 	{:else}
-		<Button disabled={!live || !visible.length} onclick={test}>{m.subscriptions_members_test_all()}</Button>
+		<Button disabled={!live || !visible.length} onclick={test}>{m.subscriptions_bandwidth_check_delays()}</Button>
+	{/if}
+	{#if ownsBandwidthBatch}
+		<Button onclick={stopBandwidthChecks}>
+			{m.subscriptions_bandwidth_stop({ done: bandwidthCheck.done, total: bandwidthCheck.total })}
+		</Button>
+	{:else if $bandwidthSupported}
+		<Button
+			disabled={!live || !!bandwidthCheck.tag || !visible.length}
+			title={m.subscriptions_bandwidth_manual_hint()}
+			onclick={measure}
+		>
+			{m.subscriptions_bandwidth_check()}
+		</Button>
 	{/if}
 </div>
 {#if group.enabled && $singboxProxies.status === 'loading' && !live}
