@@ -4585,6 +4585,7 @@
 	"sb_router_status_cache_location": "Хранилище cache.db",
 	"sb_router_status_cache_unset": "Не задано — как в 00-base.json",
 	"sb_router_status_cache_flash": "Флеш роутера (/opt)",
+	"sb_router_status_cache_flash_warn": "Флеш: sing-box пишет в кэш при каждом новом домене FakeIP и смене выбора в группах — это износ NAND. Держите кэш на флеше, только если карта FakeIP должна переживать перезагрузку.",
 	"sb_router_status_cache_tmp": "Оперативная память (/tmp)",
 	"sb_router_status_sec_wan": "WAN-интерфейс",
 	"sb_router_status_wan_auto": "Авто-определение",

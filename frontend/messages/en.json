@@ -4281,6 +4281,7 @@
 	"sb_router_status_cache_location": "cache.db storage",
 	"sb_router_status_cache_unset": "Not set — as in 00-base.json",
 	"sb_router_status_cache_flash": "Router flash (/opt)",
+	"sb_router_status_cache_flash_warn": "Flash: sing-box writes to the cache on every new FakeIP domain and group selection change, which wears out the NAND. Keep the cache on flash only if the FakeIP map must survive a reboot.",
 	"sb_router_status_cache_tmp": "RAM (/tmp)",
 	"sb_router_status_sec_wan": "WAN interface",
 	"sb_router_status_wan_auto": "Auto-detect",
