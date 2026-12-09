@@ -30,6 +30,7 @@
     toggleExclude,
     uniqueByKey,
     type NodeDnD,
+    type ProbeSeen,
   } from "../tunnel-editor";
   import { fieldRefusal, plain, type ClientTunnel } from "../tunnels-data";
 
@@ -41,11 +42,12 @@
   let preview = $state<TunnelPreview | null>(null);
   let previewError = $state("");
   let filterRefused = $state(false);
-  let probes = $state<Record<string, TunnelProbeRow>>({});
+  let probes = $state<Record<string, ProbeSeen>>({});
   let progress = $state<{ done: number; total: number } | null>(null);
   let probingKey = $state<string | null>(null);
   let probing = $state(false);
   let now = $state(Math.floor(Date.now() / 1000));
+  let stateAge = $state(0);
 
   const live = $derived(store.stateOf(tunnel.id));
   const draft = $derived(JSON.stringify(plain([$state.snapshot(tunnel) as Tunnel])[0]));
@@ -112,6 +114,7 @@
   $effect(() => {
     void live;
     now = Math.floor(Date.now() / 1000);
+    stateAge = Math.floor((performance.now() - store.statesAt) / 1000);
   });
 
   onDestroy(() => {
@@ -158,6 +161,11 @@
     reorder(orderAfterDrop(visible, source.key, target.key, target.edge ?? "before"));
   }
 
+  function seen(rows: TunnelProbeRow[]): Record<string, ProbeSeen> {
+    const at = (key: string) => live?.nodes.find((n) => n.key === key)?.check?.at ?? 0;
+    return Object.fromEntries(rows.map((row) => [row.key, { ...row, after: at(row.key) }]));
+  }
+
   async function probe() {
     if (probing || !saved) return;
     probing = true;
@@ -167,13 +175,13 @@
         onRows: (rows, total) => {
           if (shape !== sourcesShape) return;
           probedSources = shape;
-          probes = Object.fromEntries(rows.map((row) => [row.key, row]));
+          probes = seen(rows);
           progress = { done: rows.length, total };
         },
       });
       if (answer && shape === sourcesShape) {
         probedSources = shape;
-        probes = Object.fromEntries(answer.map((row) => [row.key, row]));
+        probes = seen(answer);
       }
     } finally {
       probing = false;
@@ -191,7 +199,7 @@
       if (answer && shape === sourcesShape) {
         probes = {
           ...(probedSources === shape ? probes : {}),
-          ...Object.fromEntries(answer.map((row) => [row.key, row])),
+          ...seen(answer),
         };
         probedSources = shape;
       }
@@ -356,6 +364,7 @@
             onMeasure={() => void speedtest.start(tunnel.id, row.key)}
             onCancelMeasure={() => void speedtest.cancel()}
             {now}
+            {stateAge}
             ports={ports.get(row.key) ?? []}
             onToggle={() => (tunnel.exclude = toggleExclude(tunnel.exclude, row.key))}
             onDrop={drop}
@@ -469,7 +478,7 @@
   }
   .head {
     display: grid;
-    grid-template-columns: 1.5rem minmax(0, 3fr) minmax(0, 1.1fr) minmax(0, 1.3fr) 13rem 7rem 4rem;
+    grid-template-columns: 1.5rem minmax(0, 3fr) minmax(0, 1.1fr) minmax(0, 1.3fr) 18rem 7rem 4rem;
     gap: 0.5rem;
     padding: 0.35rem 0.6rem;
     color: var(--text-2);

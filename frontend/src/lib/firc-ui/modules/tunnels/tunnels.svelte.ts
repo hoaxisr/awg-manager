@@ -3,6 +3,8 @@ import { t } from "../../data/locale.svelte";
 import { settings } from "../settings/settings.svelte";
 
 import type {
+  DesyncGroup,
+  DesyncKey,
   Tunnel,
   TunnelHeader,
   TunnelHeadersRes,
@@ -17,6 +19,7 @@ import { fetcher, HttpError } from "../../utils/fetcher";
 import { inboundRefusal } from "./inbounds";
 import { deviceProblem, restartingDevices } from "./tunnel-editor";
 import {
+  defaultDesyncTunnel,
   defaultTunnel,
   fieldRefusal,
   MAX_TUNNELS,
@@ -29,7 +32,7 @@ import {
   type TunnelFieldError,
 } from "./tunnels-data";
 
-const STATE_POLL_MS = 2000 as const;
+export const STATE_POLL_MS = 2000 as const;
 const STATE_TIMEOUT_MS = 4000 as const;
 
 export class TunnelsStore {
@@ -40,10 +43,15 @@ export class TunnelsStore {
   saving = $state(false);
   fieldError = $state<TunnelFieldError | null>(null);
   states = $state<TunnelState[]>([]);
+  statesAt = $state(0);
   headerDefaults = $state<TunnelHeader[]>([]);
   polling = $state(false);
   nodeRows = $state<Record<string, TunnelPreviewRow[]>>({});
+  desyncRows = $state<Record<string, DesyncKey[]>>({});
+  desyncGroups = $state<Record<string, DesyncGroup[]>>({});
+  desyncStale = $state<Record<string, boolean>>({});
 
+  #desyncBusy = new Map<string, symbol>();
   #dispose: (() => void) | null = null;
   #active = false;
   #timer: ReturnType<typeof setInterval> | null = null;
@@ -176,6 +184,74 @@ export class TunnelsStore {
       ...($state.snapshot(this.data) as Tunnel[]),
     ];
     this.data.push(withKey(defaultTunnel(taken)));
+  }
+
+  addDesyncTunnel() {
+    if (!this.canAdd) return;
+    const taken = [
+      ...(JSON.parse(this.#baseline) as Tunnel[]),
+      ...($state.snapshot(this.data) as Tunnel[]),
+    ];
+    this.data.push(withKey(defaultDesyncTunnel(taken)));
+  }
+
+  async loadDesync(id: string): Promise<void> {
+    if (this.#desyncBusy.has(id)) return;
+    const token = Symbol(id);
+    this.#desyncBusy.set(id, token);
+    try {
+      const answer = await fetcher.get<{ keys?: DesyncKey[]; groups?: DesyncGroup[] }>(
+        `/tunnels/${encodeURIComponent(id)}/desync`,
+        { quiet: true, signal: AbortSignal.timeout(STATE_TIMEOUT_MS) },
+      );
+      if (this.#desyncBusy.get(id) !== token) return;
+      this.desyncRows[id] = answer?.keys ?? [];
+      this.desyncGroups[id] = answer?.groups ?? [];
+      this.desyncStale[id] = false;
+    } catch (error) {
+      if (this.#desyncBusy.get(id) !== token) return;
+      if (error instanceof HttpError && (error.status === 404 || error.status === 409)) {
+        this.desyncRows[id] = [];
+        this.desyncGroups[id] = [];
+      }
+      this.desyncStale[id] = true;
+      console.error(
+        "Failed to load the desync memory:",
+        error instanceof Error ? error.name : "error",
+      );
+    } finally {
+      if (this.#desyncBusy.get(id) === token) this.#desyncBusy.delete(id);
+    }
+  }
+
+  stopDesync(id: string): void {
+    this.#desyncBusy.delete(id);
+    this.desyncStale[id] = false;
+  }
+
+  async clearDesync(id: string): Promise<boolean> {
+    try {
+      await fetcher.post(`/tunnels/${encodeURIComponent(id)}/desync/clear`, {}, { quiet: true });
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 503) {
+        const busy = error.message.includes("starting or stopping");
+        toast.warning(
+          t(
+            busy
+              ? "The tunnel is starting or stopping, try again"
+              : "Tunnels are not running, try again later",
+          ),
+        );
+      } else if (error instanceof HttpError && (error.status === 404 || error.status === 409)) {
+        toast.warning(t("This tunnel is no longer a desync tunnel"));
+      } else {
+        toast.error(t("Request failed"));
+      }
+      return false;
+    }
+    this.desyncRows[id] = [];
+    this.desyncGroups[id] = (this.desyncGroups[id] ?? []).map((group) => ({ ...group, keys: [] }));
+    return true;
   }
 
   removeTunnel(id: string) {
@@ -325,6 +401,7 @@ export class TunnelsStore {
       if (seq <= this.#taken) return;
       this.#taken = seq;
       this.states = answer?.tunnels ?? [];
+      this.statesAt = performance.now();
       this.#followSwitches();
       if (this.#pollFailing) console.info("Tunnel state polls answer again");
       this.#pollFailing = false;

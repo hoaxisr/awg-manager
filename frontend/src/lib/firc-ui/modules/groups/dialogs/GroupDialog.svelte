@@ -11,6 +11,7 @@
   import { locale, t } from "../../../data/locale.svelte";
   import { policies } from "../../../data/policies.svelte";
   import { fetchResolvers, resolvers } from "../../../data/resolvers.svelte";
+  import { loadTunnelDevices, tunnelDevices } from "../../../data/tunnel-devices.svelte";
   import GroupIcon from "../components/GroupIcon.svelte";
   import IfacePicker from "../components/IfacePicker.svelte";
   import {
@@ -19,10 +20,11 @@
     normalizeListUrl,
     type GroupDialogPayload,
   } from "../groups.svelte";
+  import { listErrorText } from "../lists.svelte";
   import { presetChoices } from "../preset-sources.svelte";
   import IconPickerDialog from "./IconPickerDialog.svelte";
 
-  import { Eye, Globe, Link, LoaderCircle, Type, X } from "../../../components/ui/icons";
+  import { Eye, EyeOff, Globe, Link, LoaderCircle, Type, X } from "../../../components/ui/icons";
   import { BLOCK, DNS, isSink } from "../../../data/iface-choices";
   import { RULE_TYPES, type DeviceSelector, type Group, type ListRule } from "../../../types";
   import { coverageLabel } from "../../../utils/device-picker";
@@ -45,7 +47,9 @@
   import { listName } from "../list-name";
   import type { GroupLive } from "../live-state";
   import {
-    autoEffectiveServers,
+    autoEffectiveLine,
+    DESYNC_DOH,
+    desyncHintText,
     firmwareServersFor,
     isSavedAutoUnchanged,
     modeOf,
@@ -71,7 +75,7 @@
   let iconPickerOpen = $state(false);
   let draft = $state<{ interface: string | string[] }>({ interface: "" });
   let selectedInterface = $derived(ifaceList(draft)[0]);
-  type Row = { key: string; id?: string; url: string };
+  type Row = { key: string; id?: string; url: string; viaGroup: boolean };
   let rows = $state<Row[]>([]);
   let rowSeq = 0;
   let url = $state("");
@@ -99,6 +103,8 @@
   let previewRules = $state<ListRule[]>([]);
   let previewedUrl = $state<string | null>(null);
   let previewKey = $state<string | null>(null);
+  let previewRequest: symbol | null = null;
+  let previewByWan = $state(false);
 
   let catalog = $state<Catalog | null>(null);
   let catalogError = $state<string | null>(null);
@@ -151,7 +157,7 @@
   function addRow(target: string) {
     const next = normalizeListUrl(target);
     if (full || !isValidListUrl(next) || rowUrls.includes(next)) return false;
-    rows.push({ key: `new-${rowSeq++}`, url: next });
+    rows.push({ key: `new-${rowSeq++}`, url: next, viaGroup: false });
     url = "";
     return true;
   }
@@ -236,6 +242,7 @@
   }
 
   function resetPreview() {
+    previewRequest = null;
     previewLoading = false;
     previewError = null;
     previewTotal = 0;
@@ -245,6 +252,7 @@
     previewRules = [];
     previewedUrl = null;
     previewKey = null;
+    previewByWan = false;
   }
 
   $effect(() => {
@@ -266,7 +274,12 @@
       id: group?.id ?? "draft",
       devices: group?.devices ? { ...group.devices } : { allow: [], deny: [] },
     };
-    rows = (group?.lists ?? []).map((list) => ({ key: list.id, id: list.id, url: list.url }));
+    rows = (group?.lists ?? []).map((list) => ({
+      key: list.id,
+      id: list.id,
+      url: list.url,
+      viaGroup: Boolean(list.viaGroup),
+    }));
     url = "";
     interval = group?.lists?.[0]?.interval ?? 86400;
     resetPreview();
@@ -278,6 +291,7 @@
     fallbackOn = group?.resolve?.fallback !== false;
     serverErrorShown = serverError;
     void fetchResolvers();
+    void loadTunnelDevices();
     seededFor = key;
   });
 
@@ -290,14 +304,43 @@
   );
   let isSinkChoice = $derived(isSink(selectedInterface));
   let isDnsChoice = $derived(selectedInterface === DNS);
+  let viaOffered = $derived(selectedInterface !== BLOCK && !isDnsChoice);
+  let previewThroughGroup = $derived(
+    live !== undefined &&
+      group !== null &&
+      JSON.stringify(ifaceList(draft)) === JSON.stringify(ifaceList(group)),
+  );
+  let desyncDevices = $derived(
+    new Set(tunnelDevices.list.filter((d) => d.desync).map((d) => d.device)),
+  );
+  let usesDesync = $derived(ifaceList(draft).some((id) => desyncDevices.has(id)));
+  let onDesync = $derived(desyncDevices.has(selectedInterface));
+  let ownDoh = $derived(
+    dnsMode === "own" &&
+      dnsServer
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean)
+        .every((x) => x.startsWith("https://")) &&
+      dnsServer.trim() !== "",
+  );
+  let desyncNotLast = $derived(
+    ifaceList(draft)
+      .slice(0, -1)
+      .some((id) => desyncDevices.has(id)),
+  );
   let firmwareServers = $derived(firmwareServersFor(resolvers.list, selectedInterface));
   let isEditingSavedAuto = $derived(isSavedAutoUnchanged(group, mode, selectedInterface, dnsMode));
-  let autoServers = $derived(
-    autoEffectiveServers({
-      isEditingSavedAuto,
-      resolver: group?.resolver,
-      firmwareServers,
-    }),
+  let autoLine = $derived(
+    autoEffectiveLine(
+      {
+        isEditingSavedAuto,
+        resolver: group?.resolver,
+        firmwareServers,
+        desync: onDesync,
+      },
+      t,
+    ),
   );
   let serverCheck = $derived(
     isDnsChoice
@@ -321,15 +364,22 @@
   let canSubmit = $derived(isUrlValid && serverProblem === null);
 
   function handleClose() {
+    resetPreview();
     dispatch("close");
   }
 
   async function runPreview(row: Row) {
     const target = normalizeListUrl(row.url);
     if (!target) return;
+    const query = new URLSearchParams({ url: target });
+    const through = viaOffered && row.viaGroup && previewThroughGroup;
+    if (through && group) query.set("group", group.id);
+    const request = Symbol();
+    previewRequest = request;
     previewKey = row.key;
     previewLoading = true;
     previewError = null;
+    previewByWan = viaOffered && row.viaGroup && !through;
     try {
       const res = await fetcher.get<{
         rules: ListRule[];
@@ -337,8 +387,8 @@
         byType?: Record<string, number>;
         dropped?: number;
         unconstrained?: number;
-      }>(`/groups/list/preview?url=${encodeURIComponent(target)}`, { quiet: true });
-      if (previewKey !== row.key) return;
+      }>(`/groups/list/preview?${query}`, { quiet: true });
+      if (previewRequest !== request) return;
       previewRules = res.rules ?? [];
       previewTotal = res.total ?? previewRules.length;
       previewByType = res.byType ?? {};
@@ -346,7 +396,7 @@
       previewUnconstrained = res.unconstrained ?? 0;
       previewedUrl = target;
     } catch (e) {
-      if (previewKey !== row.key) return;
+      if (previewRequest !== request) return;
       previewRules = [];
       previewTotal = 0;
       previewByType = {};
@@ -357,14 +407,14 @@
       if (e instanceof HttpError) {
         try {
           const body = JSON.parse(e.message);
-          if (body?.error) message = body.error;
+          if (body?.error) message = listErrorText(body.error);
         } catch {
           /* not JSON -- keep the generic message */
         }
       }
       previewError = message;
     } finally {
-      if (previewKey === row.key) previewLoading = false;
+      if (previewRequest === request) previewLoading = false;
     }
   }
 
@@ -414,6 +464,7 @@
         ...(row.id ? { id: row.id } : {}),
         url: normalizeListUrl(row.url),
         interval,
+        viaGroup: viaOffered && row.viaGroup,
       })),
       resolve: submittedResolve(selectedInterface, group?.resolve, dnsMode, dnsServer, fallbackOn),
       cloudflare: selectedInterface !== BLOCK && selectedInterface !== DNS && cloudflare,
@@ -429,6 +480,11 @@
     <p class="preview-error">{previewError}</p>
   {:else if previewedUrl}
     <div class="preview-result">
+      {#if previewByWan}
+        <div class="preview-note gd-preview-wan">
+          {t("Fetched by the WAN: the group's interface is used once the group is saved")}
+        </div>
+      {/if}
       <div class="preview-counts">
         <span class="count">
           <b>{previewTotal}</b><span class="count-label">{t("total")}</span>
@@ -480,7 +536,11 @@
         id="gd-dns-server"
         type="text"
         list="gd-dns-servers"
-        placeholder={dns ? "https://dns.comss.one/dns-query, 9.9.9.9" : "9.9.9.9, 1.1.1.1"}
+        placeholder={dns
+          ? "https://dns.comss.one/dns-query, 9.9.9.9"
+          : onDesync
+            ? DESYNC_DOH.join(", ")
+            : "9.9.9.9, 1.1.1.1"}
         bind:value={dnsServer}
         oninput={() => (serverErrorShown = null)}
         class:invalid={dnsServerHasError}
@@ -539,6 +599,13 @@
         <IfacePicker bind:value={draft.interface} {live} closed="chain" class="interface-select" />
       </div>
     </div>
+    {#if desyncNotLast}
+      <span class="dns-hint" data-desync-order-hint>
+        {t(
+          "A desync tunnel counts as up whenever it runs, so the interfaces after it are rarely used. Put it last",
+        )}
+      </span>
+    {/if}
 
     <div class="field">
       <span class="lbl">{t("Devices")}</span>
@@ -575,13 +642,12 @@
           {t("A blackhole group has no tunnel: its names go to the common upstream.")}
         </span>
       {:else if dnsMode === "auto"}
-        <span class="dns-effective">
-          {autoServers.length > 0
-            ? autoServers.join(", ")
-            : t("the firmware has no DNS for this interface — common upstream")}
-        </span>
+        <span class="dns-effective">{autoLine}</span>
       {:else if dnsMode === "own"}
         {@render serverField(false)}
+      {/if}
+      {#if usesDesync && !isDnsChoice && !isSinkChoice && !ownDoh}
+        <span class="dns-hint" data-desync-doh-hint>{desyncHintText(dnsMode, t)}</span>
       {/if}
     </div>
 
@@ -594,6 +660,11 @@
             "This group's web traffic to Cloudflare sites goes through one checked Cloudflare address.",
           )}</span
         >
+        {#if usesDesync}
+          <span class="dns-hint" data-desync-cf-hint>
+            {t("Ignored while the group goes through a desync tunnel")}
+          </span>
+        {/if}
       </div>
     {/if}
 
@@ -607,6 +678,9 @@
         <div class="gd-list-rows">
           {#each rows as row, i (row.key)}
             {@const problem = rowProblem(i)}
+            {@const previewPending = previewKey === row.key && previewLoading}
+            {@const previewExpanded = previewKey === row.key && !previewLoading}
+            {@const previewLabel = t(previewExpanded ? "Hide preview" : "Preview")}
             <div class="gd-list-row">
               {#if problem === null}
                 <span class="gd-list-name">{listName(rowUrls[i])}</span>
@@ -632,13 +706,16 @@
                   type="button"
                   small
                   class="gd-list-preview"
-                  aria-label={t("Preview")}
-                  title={t("Preview")}
-                  onclick={() => runPreview(row)}
-                  disabled={problem !== null || (previewLoading && previewKey === row.key)}
+                  aria-label={previewLabel}
+                  aria-expanded={previewExpanded}
+                  title={previewLabel}
+                  onclick={() => (previewExpanded ? resetPreview() : runPreview(row))}
+                  disabled={previewPending || (problem !== null && !previewExpanded)}
                 >
-                  {#if previewLoading && previewKey === row.key}
+                  {#if previewPending}
                     <LoaderCircle class="spin" size={18} />
+                  {:else if previewExpanded}
+                    <EyeOff size={18} />
                   {:else}
                     <Eye size={18} />
                   {/if}
@@ -656,6 +733,20 @@
               </div>
               {#if problem !== null}
                 <span class="field-error">{problem}</span>
+              {/if}
+              {#if viaOffered}
+                <div class="list-toggle gd-list-via">
+                  <Switch
+                    checked={row.viaGroup}
+                    onCheckedChange={(on: boolean) => {
+                      row.viaGroup = on;
+                      if (previewKey === row.key) resetPreview();
+                    }}
+                    aria-label={t("Download through the group's interface")}
+                  />
+                  <span class="list-toggle-hint">{t("Download through the group's interface")}</span
+                  >
+                </div>
               {/if}
               {#if previewKey === row.key}
                 {@render previewResult()}

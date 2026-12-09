@@ -85,4 +85,5 @@ export { default as Pencil } from "@lucide/svelte/icons/pencil";
 export { default as CloudDownload } from "@lucide/svelte/icons/cloud-download";
 export { default as Comment } from "@lucide/svelte/icons/message-square";
 export { default as BookOpen } from "@lucide/svelte/icons/book-open";
+export { default as Split } from "@lucide/svelte/icons/split";
 export { default as Clock } from "@lucide/svelte/icons/clock";

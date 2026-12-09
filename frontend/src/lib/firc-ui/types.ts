@@ -87,7 +87,9 @@ export const syncIdle = (): SyncState => ({ state: "idle", error: "", lastCheck:
 export const GroupListSchema = object({
   id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
   url: fallback(string(), ""),
+  savedUrl: optional(string()),
   interval: fallback(optional(number()), 86400),
+  viaGroup: optional(boolean()),
   lastUpdate: fallback(optional(number()), 0),
   rulesTotal: fallback(number(), 0),
   sync: fallback(SyncStateSchema, syncIdle),
@@ -125,7 +127,7 @@ const NO_HEALTH = (): GroupResolverHealth => ({
 });
 
 export const GroupResolverSchema = object({
-  source: fallback(picklist(["group", "firmware", "none", "off"]), "none"),
+  source: fallback(picklist(["group", "firmware", "desync-default", "none", "off"]), "none"),
   servers: fallback(array(string()), []),
   health: fallback(GroupResolverHealthSchema, NO_HEALTH),
 });
@@ -230,6 +232,8 @@ export type Tunnel = {
   interval: number;
   silence: number;
   failback: boolean;
+  desync: boolean;
+  desyncFallback?: string;
   filter: string;
   order: string[];
   exclude: string[];
@@ -237,6 +241,21 @@ export type Tunnel = {
   uplink: TunnelUplink;
   advanced: TunnelAdvanced;
   inbounds: TunnelInbound[];
+};
+
+export type DesyncGroup = { id: string; name: string; keys: string[] };
+
+export type DesyncKey = {
+  key: string;
+  id: number;
+  wins: number;
+  losses: number;
+  at: number;
+  proto: "tcp" | "quic";
+  closed: boolean;
+  via?: "desync" | "fallback";
+  learning?: boolean;
+  retryAt?: number;
 };
 
 export type TunnelsRes = { tunnels: Tunnel[]; restarted?: string[]; updated?: string[] };
@@ -267,6 +286,57 @@ export type TunnelRouter = {
   policies?: TunnelRouterPolicies;
 };
 
+export type NodeFailCode =
+  | "dns"
+  | "tcp_refused"
+  | "tcp_unreachable"
+  | "tcp_timeout"
+  | "tls_timeout"
+  | "tls_closed"
+  | "cert_chain"
+  | "cert_pin"
+  | "decoy"
+  | "upgrade_status"
+  | "upgrade_timeout"
+  | "upgrade"
+  | "h2_refused"
+  | "h2_status"
+  | "venc_keys"
+  | "vless_no_data"
+  | "hy2_no_answer"
+  | "hy2_auth"
+  | "hy2_auth_timeout"
+  | "quic_closed"
+  | "tt_auth"
+  | "tt_connect_timeout"
+  | "target_unreachable"
+  | "target_no_data"
+  | "check_url"
+  | "check_url_not_http"
+  | "check_url_no_tls"
+  | "closed"
+  | "bad_link"
+  | "unproven"
+  | "probe_timeout"
+  | "tls"
+  | "h2"
+  | "finalmask"
+  | "venc"
+  | "quic"
+  | "local"
+  | "other";
+
+export type TunnelNodeCheck = {
+  ok: boolean;
+  handshakeMs: number | null;
+  firstByteMs: number | null;
+  at: number;
+  ageS: number;
+  why?: string;
+  code?: NodeFailCode | string;
+  arg?: string;
+};
+
 export type TunnelNodeState = {
   key: string;
   name: string;
@@ -274,6 +344,7 @@ export type TunnelNodeState = {
   state: "active" | "down" | "reserve" | "excluded" | "skipped";
   since: number;
   skipReason?: string;
+  check?: TunnelNodeCheck | null;
   v6?: boolean;
 };
 
@@ -312,6 +383,8 @@ export type TunnelState = {
   rxBps: number;
   txBps: number;
   inbounds: TunnelInboundState[];
+  desyncKeys?: number;
+  fallback?: { target: string; up: boolean };
   why?: string;
   router?: TunnelRouter;
 };
@@ -357,6 +430,8 @@ export type TunnelProbeRow = {
   why: string;
   handshakeMs: number | null;
   firstByteMs: number | null;
+  code?: NodeFailCode | string;
+  arg?: string;
 };
 
 export type AutolistWhy = "no-answer" | "reset" | "freeze" | "no-connect";

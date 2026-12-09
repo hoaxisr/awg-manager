@@ -133,7 +133,7 @@ export type GroupDialogPayload = {
   icon?: string;
   interface: string | string[];
   devices: DeviceSelector;
-  lists?: { id?: string; url: string; interval: number }[];
+  lists?: { id?: string; url: string; interval: number; viaGroup?: boolean }[];
   resolve: GroupResolve;
   cloudflare: boolean;
   position?: "start" | "end";
@@ -141,13 +141,17 @@ export type GroupDialogPayload = {
 
 export const LISTS_MAX = 16;
 
-function newList(taken: GroupList[], item: { url: string; interval: number }): GroupList {
+function newList(
+  taken: GroupList[],
+  item: { url: string; interval: number; viaGroup?: boolean },
+): GroupList {
   let id = randomId();
   while (taken.some((list) => list.id === id)) id = randomId();
   return {
     id,
     url: item.url,
     interval: item.interval,
+    ...(item.viaGroup ? { viaGroup: true } : {}),
     lastUpdate: 0,
     rulesTotal: 0,
     sync: syncIdle(),
@@ -221,7 +225,15 @@ type GroupsStoreOptions = {
 const OUTSIDE_WRITE =
   /^\/groups(\?|$|\/[0-9a-f]{8}(\?|$|\/rules))|^\/system\/autolist\/candidates\/[^/]+\/add/;
 
-const LIST_UNTRACKED = ["rulesTotal", "lastUpdate", "sync", "url", "interval"];
+const LIST_UNTRACKED = [
+  "rulesTotal",
+  "lastUpdate",
+  "sync",
+  "url",
+  "savedUrl",
+  "interval",
+  "viaGroup",
+];
 
 const DAEMON_ONLY = ["live", "liveReason", "active", "interfaces"];
 
@@ -277,14 +289,15 @@ function mergeById<T extends { id: string }>(
 
 function bodyShape(group: any): Group {
   const { lists, resolver: _resolver, ...rest } = stripLive(group) as any;
-  return {
-    ...withoutStale(rest),
+  return withoutStale({
+    ...rest,
     lists: (lists ?? []).map((list: any) => ({
       id: list.id,
       url: list.url,
       interval: list.interval,
+      viaGroup: list.viaGroup ? true : undefined,
     })),
-  } as Group;
+  }) as Group;
 }
 
 export function mergeOutside(current: Group[], base: Group[], daemon: Group[]): Group[] {
@@ -325,27 +338,26 @@ export class GroupsStore {
     query: () => this.searchValue.trim().toLowerCase(),
     isSaved: (groupId, listId) => this.listSaved(groupId, listId),
     pageLoaded: () => this.refreshDuplicateRuleIds(),
-    acknowledgeListSaved: (groupId, listId) => {
-      const list = this.data.find((g) => g.id === groupId)?.lists?.find((l) => l.id === listId);
-      if (!list) return;
-      const key = listKey(groupId, listId);
-      const previous = this.#listMetaBaseline.get(key);
-      this.#listMetaBaseline.set(key, {
-        url: list.url,
-        interval: previous?.interval ?? list.interval ?? 86400,
-      });
+    daemonHolds: (groupId, listId, url) => {
+      const baseline = this.#listMetaBaseline.get(listKey(groupId, listId));
+      if (baseline) baseline.daemonUrl = url;
     },
   });
 
-  #listMetaBaseline = new Map<string, { url: string; interval: number }>();
+  #listMetaBaseline = new Map<
+    string,
+    { url: string; daemonUrl: string; interval: number; viaGroup: boolean }
+  >();
 
-  resetListMetaBaseline(groups: Group[]) {
+  resetListMetaBaseline(groups: Group[], { saved = false } = {}) {
     this.#listMetaBaseline.clear();
     for (const group of groups) {
       for (const list of group.lists ?? []) {
         this.#listMetaBaseline.set(listKey(group.id, list.id), {
-          url: list.url,
+          url: saved ? list.url : (list.savedUrl ?? list.url),
+          daemonUrl: list.url,
           interval: list.interval ?? 86400,
+          viaGroup: Boolean(list.viaGroup),
         });
       }
     }
@@ -366,7 +378,14 @@ export class GroupsStore {
       if (listId !== undefined && list.id !== listId) continue;
       const baseline = this.#listMetaBaseline.get(listKey(groupId, list.id));
       if (!baseline) return true;
-      if (list.url !== baseline.url || (list.interval ?? 86400) !== baseline.interval) return true;
+      if (
+        list.url !== baseline.url ||
+        list.url !== baseline.daemonUrl ||
+        (list.interval ?? 86400) !== baseline.interval ||
+        Boolean(list.viaGroup) !== baseline.viaGroup
+      ) {
+        return true;
+      }
     }
     return false;
   }
@@ -1319,8 +1338,8 @@ export class GroupsStore {
         .map((edit) => ({ id: group.id, listId: edit.listId, rules: edit.rules })),
     );
 
-    const savedUrls = new Map(
-      Array.from(this.#listMetaBaseline, ([key, baseline]) => [key, baseline.url]),
+    const daemonUrls = new Map(
+      Array.from(this.#listMetaBaseline, ([key, baseline]) => [key, baseline.daemonUrl]),
     );
 
     const save = (last: boolean) => (last ? "?save=true" : "");
@@ -1352,7 +1371,7 @@ export class GroupsStore {
           const state = item?.sync?.state;
           if (state !== "queued" && state !== "fetching") continue;
           const key = listKey(record.id, item.id);
-          const repointed = savedUrls.get(key) !== item.url;
+          const repointed = daemonUrls.get(key) !== item.url;
           if (this.lists.adoptQueuedSync(record.id, item, repointed)) replaced.add(key);
         }
       }
@@ -1391,6 +1410,7 @@ export class GroupsStore {
               id: list.id,
               url: list.url,
               interval: list.interval,
+              ...(list.viaGroup ? { viaGroup: true } : {}),
               rulesTotal: now?.rulesTotal ?? list.rulesTotal,
               lastUpdate: now?.lastUpdate ?? list.lastUpdate,
               sync: now?.sync ?? list.sync,
@@ -1400,7 +1420,7 @@ export class GroupsStore {
       });
       this.tracker.reset(saved);
       this.lists.acknowledgeAllSaved();
-      this.resetListMetaBaseline(current);
+      this.resetListMetaBaseline(current, { saved: true });
       setKnownGroups(current);
       overlay.hide();
       toast.success(t("Saved"));
@@ -1992,6 +2012,10 @@ export class GroupsStore {
         }
         if (live.interval !== item.interval) {
           live.interval = item.interval;
+          changed = true;
+        }
+        if (Boolean(live.viaGroup) !== Boolean(item.viaGroup)) {
+          live.viaGroup = Boolean(item.viaGroup);
           changed = true;
         }
         next.push(live);

@@ -10,6 +10,7 @@
   import { locale, t } from "../../../data/locale.svelte";
   import { ask } from "../../../utils/confirm.svelte";
   import type { TunnelsStore } from "../tunnels.svelte";
+  import DesyncSection from "./DesyncSection.svelte";
   import FailoverSection from "./FailoverSection.svelte";
   import InboundsSection from "./InboundsSection.svelte";
   import NodesSection from "./NodesSection.svelte";
@@ -206,8 +207,24 @@
             aria-invalid={Boolean(descriptionBad)}
             bind:value={tunnel.description}
           />
+          {#if tunnel.desync}
+            <span class="badge" data-desync-badge>{t("desync")}</span>
+          {/if}
           {#if !saved}
             <span class="badge">{t("not saved")}</span>
+          {:else if tunnel.desync && look}
+            <span class="badge" class:toned style:--tone={look.color}>{look.label}</span>
+            {#if live?.desyncKeys !== undefined}
+              <span class="badge" data-desync-keys>
+                {counted(
+                  live.desyncKeys,
+                  locale.current,
+                  t("{n} name remembered"),
+                  t("{n} names remembered (2-4)"),
+                  t("{n} names remembered"),
+                )}
+              </span>
+            {/if}
           {:else if up && live}
             {#if live.active.length > 0}
               <span class="badge green">
@@ -300,15 +317,17 @@
             bind:checked={tunnel.enable}
           />
         </Tooltip>
-        <Tooltip value={t(saved ? "Refresh subscriptions" : "Save the tunnel first")}>
-          <Button
-            small
-            inactive={!saved || subscriptions.length === 0}
-            onclick={() => void store.refresh(tunnel.id)}
-          >
-            <Refresh size={20} />
-          </Button>
-        </Tooltip>
+        {#if !tunnel.desync}
+          <Tooltip value={t(saved ? "Refresh subscriptions" : "Save the tunnel first")}>
+            <Button
+              small
+              inactive={!saved || subscriptions.length === 0}
+              onclick={() => void store.refresh(tunnel.id)}
+            >
+              <Refresh size={20} />
+            </Button>
+          </Tooltip>
+        {/if}
         <Tooltip value={t("Restart")}>
           <Button small inactive={!saved || !tunnel.enable} onclick={restart}>
             <RotateCcw size={20} />
@@ -342,10 +361,14 @@
       {#snippet child({ props, open })}
         {#if open}
           <div {...props} class="body" transition:slide>
-            <SourcesSection {store} bind:tunnel />
-            <NodesSection {store} bind:tunnel />
-            <FailoverSection {store} bind:tunnel />
-            <InboundsSection {store} bind:tunnel />
+            {#if tunnel.desync}
+              <DesyncSection {store} bind:tunnel />
+            {:else}
+              <SourcesSection {store} bind:tunnel />
+              <NodesSection {store} bind:tunnel />
+              <FailoverSection {store} bind:tunnel />
+              <InboundsSection {store} bind:tunnel />
+            {/if}
           </div>
         {/if}
       {/snippet}

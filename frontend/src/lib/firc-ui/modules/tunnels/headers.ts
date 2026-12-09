@@ -126,3 +126,34 @@ export function headersProblem(rows: readonly HeaderRow[], t: (key: string) => s
   if (Object.keys(overridesOf(rows)).length > OWN_MAX) return t("At most 16 own headers");
   return "";
 }
+
+export type HeaderPreset = {
+  id: string;
+  label: string;
+  headers: (unix: number) => Record<string, string>;
+};
+
+export const PRESETS: readonly HeaderPreset[] = [
+  {
+    id: "happ",
+    label: "Happ (iOS)",
+    headers: (unix) => ({
+      "User-Agent": `Happ/4.6.0/ios/${unix}`,
+      "X-Device-OS": "iOS",
+      "X-Ver-OS": "18.1",
+      "X-Device-Model": "iPhone 15 Pro",
+      "X-Device-Locale": "ru",
+      "X-App-Version": "4.6.0",
+    }),
+  },
+  {
+    id: "v2rayn",
+    label: "v2rayN",
+    headers: () => ({ "User-Agent": "v2rayN/6.42 (Windows NT 10.0; Win64; x64)" }),
+  },
+  {
+    id: "clash",
+    label: "Clash / mihomo",
+    headers: () => ({ "User-Agent": "Clash-Verge/1.7.0 (Clash.Meta)" }),
+  },
+];

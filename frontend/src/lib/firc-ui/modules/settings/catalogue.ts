@@ -406,7 +406,10 @@ export const SECTIONS: Section[] = [
     rows: [
       row(
         () => t("Check URL"),
-        () => t("A GET through each interface of a list; only a 204 answer counts as alive"),
+        () =>
+          t(
+            "A GET through each interface of a list and each tunnel node; only a 204 answer counts as alive",
+          ),
         [
           {
             key: "app.check.url",

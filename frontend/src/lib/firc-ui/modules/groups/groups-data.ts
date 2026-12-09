@@ -51,6 +51,7 @@ export function cloneGroupWithNewIds(group: Group): Group {
       id: randomId(),
       url: list.url,
       interval: list.interval,
+      ...(list.viaGroup ? { viaGroup: true } : {}),
       lastUpdate: 0,
       rulesTotal: 0,
       sync: syncIdle(),
@@ -189,10 +190,36 @@ export function withoutStaleFallback<T extends { interface: string | string[]; r
   return { ...group, resolve };
 }
 
-export function withoutStale<
-  T extends { interface: string | string[]; block?: unknown; resolve?: object },
+function onlyIface(iface: string | string[], name: string) {
+  return iface === name || (Array.isArray(iface) && iface.length === 1 && iface[0] === name);
+}
+
+export function withoutStaleRouting<
+  T extends {
+    interface: string | string[];
+    cloudflare?: boolean;
+    lists?: { viaGroup?: boolean }[];
+  },
 >(group: T): T {
-  return withoutStaleFallback(withoutStaleBlock(group));
+  if (!onlyIface(group.interface, BLOCK) && !onlyIface(group.interface, DNS)) return group;
+  const { cloudflare: _cloudflare, lists, ...rest } = group;
+  if (lists === undefined) return rest as T;
+  return {
+    ...rest,
+    lists: lists.map(({ viaGroup: _viaGroup, ...list }) => list),
+  } as T;
+}
+
+export function withoutStale<
+  T extends {
+    interface: string | string[];
+    block?: unknown;
+    resolve?: object;
+    cloudflare?: boolean;
+    lists?: { viaGroup?: boolean }[];
+  },
+>(group: T): T {
+  return withoutStaleRouting(withoutStaleFallback(withoutStaleBlock(group)));
 }
 
 export function toConfigPayload(groups: Group[]) {

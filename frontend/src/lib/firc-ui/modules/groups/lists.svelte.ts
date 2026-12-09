@@ -127,9 +127,9 @@ export class ListsController {
 
   #stopped = false;
 
-  #acknowledgeListSaved: (groupId: string, listId: string) => void;
   #isSaved: (groupId: string, listId: string) => boolean;
   #pageLoaded: () => void;
+  #daemonHolds: (groupId: string, listId: string, url: string) => void;
 
   constructor(
     getGroup: (id: string) => Group | undefined,
@@ -137,18 +137,18 @@ export class ListsController {
       listGroups: () => Group[];
       isOpen: (id: string) => boolean;
       query: () => string;
-      acknowledgeListSaved: (groupId: string, listId: string) => void;
       isSaved: (groupId: string, listId: string) => boolean;
       pageLoaded: () => void;
+      daemonHolds: (groupId: string, listId: string, url: string) => void;
     },
   ) {
     this.#getGroup = getGroup;
     this.#listGroups = deps.listGroups;
     this.#isOpen = deps.isOpen;
     this.#query = deps.query;
-    this.#acknowledgeListSaved = deps.acknowledgeListSaved;
     this.#isSaved = deps.isSaved;
     this.#pageLoaded = deps.pageLoaded;
+    this.#daemonHolds = deps.daemonHolds;
   }
 
   destroy() {
@@ -707,10 +707,10 @@ export class ListsController {
       if (live) {
         const record = accepted?.lists?.find((item) => item.id === listId);
         live.url = record?.url ?? target;
+        this.#daemonHolds(groupId, listId, live.url);
         live.sync = record?.sync
           ? syncOf(record.sync)
           : { state: "queued", error: "", lastCheck: 0, cachedAt: 0 };
-        this.#acknowledgeListSaved(groupId, listId);
       }
     } catch (error) {
       console.error(error);
@@ -798,6 +798,7 @@ export class ListsController {
 
     this.#stopFollowingSync(groupId);
     live.url = url;
+    this.#daemonHolds(groupId, listId, url);
     live.sync = record.sync ? syncOf(record.sync) : syncIdle();
     if (repointed) {
       live.rulesTotal = record.rulesTotal ?? 0;
@@ -978,6 +979,7 @@ export class ListsController {
     const key = listKey(groupId, listId);
 
     live.url = record?.url ?? live.url;
+    if (typeof record?.url === "string") this.#daemonHolds(groupId, listId, record.url);
     live.rulesTotal = record?.rulesTotal ?? 0;
     live.lastUpdate = record?.lastUpdate ?? live.lastUpdate;
     live.sync = record?.sync ? syncOf(record.sync) : syncIdle();
@@ -999,4 +1001,15 @@ export class ListsController {
   forgetList(groupId: string, listId: string) {
     this.#dropKey(listKey(groupId, listId));
   }
+}
+
+const DNS_FAILED = "the group's DNS did not resolve ";
+
+export function listErrorText(error: string): string {
+  if (error === "the group's interface is not up") return t("the group's interface is not up");
+  if (error.startsWith(DNS_FAILED)) {
+    const host = error.slice(DNS_FAILED.length);
+    return t("the group's DNS did not resolve {host}").replace("{host}", () => host);
+  }
+  return error;
 }
