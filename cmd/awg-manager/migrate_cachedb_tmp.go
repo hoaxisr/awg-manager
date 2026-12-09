@@ -20,6 +20,6 @@ func migrateCacheFileToTmp(singboxDir string, settings *storage.SettingsStore, l
 	}); err != nil {
 		return false, err
 	}
-	log("cache.db sing-box перенесён в RAM (/tmp): записи кэша больше не изнашивают флеш")
+	log("кэш sing-box перенесён в RAM (/tmp): записи кэша больше не изнашивают флеш")
 	return true, nil
 }
