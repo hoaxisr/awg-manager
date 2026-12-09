@@ -439,6 +439,9 @@
           </select>
         </div>
         <p class="hint">{s?.cacheDbPath ? m.sb_router_status_cache_hint_now({ path: s.cacheDbPath }) : m.sb_router_status_cache_hint()}</p>
+        {#if cfg.cacheFileLocation === 'flash'}
+          <p class="hint warn">{m.sb_router_status_cache_flash_warn()}</p>
+        {/if}
       </section>
     {/if}
 
@@ -722,6 +725,7 @@
   .udp-timeout-row { display: flex; gap: 6px; }
   .udp-timeout-row .inp { flex: 1; }
   .hint { margin: 0; font-size: 11.5px; color: var(--text-muted); line-height: 1.4; }
+  .hint.warn { color: var(--warning); }
   .bypass-presets { display: flex; flex-direction: column; gap: 6px; }
   /* Не .chip: имя занято утилитой Skeleton и app.css (nowrap + центровка). */
   .bypass-preset {

@@ -14,7 +14,6 @@
         routingClientVpnTabReady,
     } from '$lib/stores/routing';
     import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
-    import { zapretStatusIfExpert } from '$lib/stores/zapret';
     import { systemInfo } from '$lib/stores/system';
     import { api } from '$lib/api/client';
     import { notifications } from '$lib/stores/notifications';
@@ -27,7 +26,6 @@
     import AccessPoliciesTab from './AccessPoliciesTab.svelte';
     import ClientRoutesTab from './ClientRoutesTab.svelte';
     import { SingboxRouterRedesignPage } from '$lib/components/sb-router';
-    import { ZapretTab } from '$lib/components/zapret';
     import { AutolistTab } from '$lib/components/autolist';
     import { autolistStatusIfExpert } from '$lib/stores/autolist';
     import FakeIPTab from '$lib/components/fakeip/FakeIPTab.svelte';
@@ -86,7 +84,7 @@
         unsubFircStatus?.();
     });
 
-    const ROUTING_TABS = ['geodata', 'dns', 'ip', 'policy', 'clientvpn', 'firc', 'singbox', 'fakeip', 'zapret', 'autolist'] as const;
+    const ROUTING_TABS = ['geodata', 'dns', 'ip', 'policy', 'clientvpn', 'firc', 'singbox', 'fakeip', 'autolist'] as const;
     type RoutingTab = (typeof ROUTING_TABS)[number];
 
     // «Любимая» вкладка — открывается первой вместо FIRC. Per-browser
@@ -140,9 +138,6 @@
 
     let isOS5 = $derived($systemInfo.data?.isOS5 ?? false);
     let singboxInstalled = $derived($systemInfo.data?.singbox?.installed ?? false);
-    // Zapret ставит пользователь, а не AWGM, поэтому вкладка появляется
-    // только когда движок реально найден на роутере.
-    let zapretInstalled = $derived($zapretStatusIfExpert?.data?.installed ?? false);
 
     // awgmautolist: вкладка видна expert-уровню всегда, когда статус получен, —
     // и неустановленному сателлиту (там кнопка установки), и отключённому.
@@ -297,7 +292,6 @@
         clientvpn: 'clientRoutes',
         dns: 'dnsRoutes',
         ip: 'ipRoutes',
-        zapret: 'zapret',
         autolist: 'autolist',
         geodata: 'geoData',
         singbox: 'singboxRouter',
@@ -375,15 +369,6 @@
             { id: 'ip', label: m.routing_page_tab_ip(), badge: ipActiveCount, separatorBefore: true },
             { id: 'clientvpn', label: m.routing_page_tab_clientvpn(), badge: clientActiveCount },
             { id: 'policy', label: m.routing_page_tab_policy(), badge: policyCount },
-            // Zapret — отдельный движок, и ставит его пользователь, а не
-            // AWGM. Вкладка появляется только когда движок найден на роутере.
-            zapretInstalled
-                ? {
-                      id: 'zapret',
-                      label: 'Zapret',
-                      separatorBefore: true,
-                  }
-                : null,
             // awgmautolist — сателлит автосписка: живёт в группе Sing-box
             // (см. singboxMenuChildren), отдельной вкладки нет.
             // Файлы нужны sing-box, но и без него скачанное должно быть видно:
@@ -443,21 +428,9 @@
             if (activeTab === 'fakeip' && $singboxSettings === null) return;
         }
 
-        // Вкладка Zapret гейтится уровнем и zapret-status. Пока не пришли
-        // настройки или (у expert) статус, вкладки в списке ещё нет — иначе
-        // deep-link ?tab=zapret (например, из Настроек) откатился бы на
-        // первую вкладку до загрузки. Не загрузились настройки — не ждём.
-        const zapretPending = $zapretStatusIfExpert !== null && !$zapretStatusIfExpert.lastFetchedAt;
-        if (
-            activeTab === 'zapret' &&
-            !tabsInclude(items, activeTab) &&
-            (($settings === null && !$settingsUnavailable) || zapretPending)
-        ) {
-            return;
-        }
-
-        // Autolist — тот же гейт, что у Zapret: ждём expert-статус сателлита,
-        // пока deep-link ?tab=autolist не откатили на первую вкладку.
+        // Autolist гейтится уровнем и статусом сателлита: пока не пришли
+        // настройки или (у expert) статус, ждём, чтобы deep-link
+        // ?tab=autolist не откатили на первую вкладку.
         const expert = $autolistStatusIfExpert;
         const autolistPending = expert !== null && expert.lastFetchedAt === 0 && expert.status !== 'error';
         if (activeTab === 'autolist' && !tabsInclude(items, activeTab) && (($settings === null && !$settingsUnavailable) || autolistPending)) {
@@ -571,8 +544,6 @@
         <SingboxRouterRedesignPage />
     {:else if activeTab === 'fakeip'}
         <FakeIPTab />
-    {:else if activeTab === 'zapret'}
-        <ZapretTab />
     {:else if activeTab === 'autolist'}
         <AutolistTab {policyDevices} />
     {/if}

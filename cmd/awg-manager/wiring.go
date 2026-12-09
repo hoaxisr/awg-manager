@@ -8,7 +8,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/auth"
 	"github.com/hoaxisr/awg-manager/internal/autolistdetect"
-	"github.com/hoaxisr/awg-manager/internal/awg3endpoint"
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
 	"github.com/hoaxisr/awg-manager/internal/clientroute"
 	"github.com/hoaxisr/awg-manager/internal/deviceproxy"
@@ -60,7 +59,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wg"
 	"github.com/hoaxisr/awg-manager/internal/updater"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
-	"github.com/hoaxisr/awg-manager/internal/zapret"
 )
 
 // app is the composition root of the daemon: every subsystem constructed by
@@ -146,7 +144,6 @@ type app struct {
 	orch     *orchestrator.Orchestrator
 
 	// routing / aux services
-	zapretService       *zapret.Service
 	autolistService     *autolistdetect.Service
 	geoDataStore        *geodata.GeoDataStore
 	geoRefreshScheduler *geodata.GeoRefreshScheduler
@@ -195,8 +192,6 @@ type app struct {
 	routerSvc           *router.ServiceImpl
 	routerCoord         routerExternalEngineLifecycle
 	routerScheduler     *router.Scheduler
-	awg3Store           *awg3endpoint.Store
-	awg3Svc             *awg3endpoint.Service
 	downloadSvc         *downloader.Service
 
 	// пакет firc (AWGM Route)

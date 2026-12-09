@@ -3,7 +3,11 @@ package service
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
+
+	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
 type fakeDeviceProxyRefs struct {
@@ -30,7 +34,7 @@ func (f *fakeRouterRefs) OutboundReferenceLocations(tag string) []string {
 func TestCheckTunnelReferences_NoRefs(t *testing.T) {
 	dp := &fakeDeviceProxyRefs{}
 	r := &fakeRouterRefs{}
-	if err := checkTunnelReferences("tun-a", dp, r); err != nil {
+	if err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r); err != nil {
 		t.Errorf("expected nil, got %v", err)
 	}
 }
@@ -38,7 +42,7 @@ func TestCheckTunnelReferences_NoRefs(t *testing.T) {
 func TestCheckTunnelReferences_DeviceProxyRef(t *testing.T) {
 	dp := &fakeDeviceProxyRefs{references: map[string]bool{"awg-tun-a": true}}
 	r := &fakeRouterRefs{}
-	err := checkTunnelReferences("tun-a", dp, r)
+	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r)
 	if err == nil {
 		t.Fatalf("expected error, got nil")
 	}
@@ -57,7 +61,7 @@ func TestCheckTunnelReferences_DeviceProxyRef(t *testing.T) {
 func TestCheckTunnelReferences_RouterRulesRef(t *testing.T) {
 	dp := &fakeDeviceProxyRefs{}
 	r := &fakeRouterRefs{rules: map[string][]int{"awg-tun-a": {3, 7}}}
-	err := checkTunnelReferences("tun-a", dp, r)
+	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r)
 	if err == nil {
 		t.Fatalf("expected error, got nil")
 	}
@@ -73,7 +77,7 @@ func TestCheckTunnelReferences_RouterRulesRef(t *testing.T) {
 func TestCheckTunnelReferences_BothRefs(t *testing.T) {
 	dp := &fakeDeviceProxyRefs{references: map[string]bool{"awg-tun-a": true}}
 	r := &fakeRouterRefs{rules: map[string][]int{"awg-tun-a": {1}}}
-	err := checkTunnelReferences("tun-a", dp, r)
+	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r)
 	if err == nil {
 		t.Fatalf("expected error, got nil")
 	}
@@ -84,7 +88,7 @@ func TestCheckTunnelReferences_BothRefs(t *testing.T) {
 }
 
 func TestCheckTunnelReferences_NilCheckers(t *testing.T) {
-	if err := checkTunnelReferences("tun-a", nil, nil); err != nil {
+	if err := CheckOutboundTagReferences("awg-tun-a", "tun-a", nil, nil); err != nil {
 		t.Errorf("nil checkers should yield no error, got %v", err)
 	}
 }
@@ -94,7 +98,7 @@ func TestCheckTunnelReferences_RouterOtherRef(t *testing.T) {
 	r := &fakeRouterRefs{other: map[string][]string{
 		"awg-tun-a": {"route.final", `dns.servers[0="dns1"].detour`},
 	}}
-	err := checkTunnelReferences("tun-a", dp, r)
+	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r)
 	if err == nil {
 		t.Fatalf("expected error, got nil")
 	}
@@ -113,27 +117,13 @@ func TestCheckTunnelReferences_RouterOtherRef(t *testing.T) {
 	}
 }
 
-// Smoke-check that the Service.Delete path uses the helper.
-func TestDelete_Refused_DeviceProxy(t *testing.T) {
-	s := &ServiceImpl{
-		deviceProxyRefs: &fakeDeviceProxyRefs{references: map[string]bool{"awg-tun-a": true}},
-	}
-	err := s.Delete(context.Background(), "tun-a")
-	if err == nil {
-		t.Fatalf("expected error, got nil")
-	}
-	if _, ok := err.(ErrTunnelReferenced); !ok {
-		t.Errorf("expected ErrTunnelReferenced, got %T (%v)", err, err)
-	}
-}
-
 func TestCheckTunnelReferences_AllThreeRefs(t *testing.T) {
 	dp := &fakeDeviceProxyRefs{references: map[string]bool{"awg-tun-a": true}}
 	r := &fakeRouterRefs{
 		rules: map[string][]int{"awg-tun-a": {2}},
 		other: map[string][]string{"awg-tun-a": {"route.final"}},
 	}
-	err := checkTunnelReferences("tun-a", dp, r)
+	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r)
 	if err == nil {
 		t.Fatalf("expected error, got nil")
 	}
@@ -190,21 +180,54 @@ func TestCheckOutboundTagsReferenced_MergesTags(t *testing.T) {
 	}
 }
 
-func TestDelete_Refused_RouterOther(t *testing.T) {
-	s := &ServiceImpl{
-		routerRefs: &fakeRouterRefs{other: map[string][]string{
-			"awg-tun-a": {`outbounds[0="sel"].outbounds[0]`},
-		}},
+type fakeBoundOutbounds struct {
+	byIface map[string][]string
+	err     error
+}
+
+func (f fakeBoundOutbounds) OutboundsBoundTo(iface string) ([]string, error) {
+	return f.byIface[iface], f.err
+}
+
+func newBoundTestService(t *testing.T, bound fakeBoundOutbounds) *ServiceImpl {
+	t.Helper()
+	store := storage.NewAWGTunnelStoreWithLockDir(t.TempDir(), t.TempDir())
+	if err := store.Create(&storage.AWGTunnel{ID: "awg3", Name: "NL", Backend: "nativewg", NWGIndex: 4}); err != nil {
+		t.Fatal(err)
 	}
-	err := s.Delete(context.Background(), "tun-a")
-	if err == nil {
-		t.Fatalf("expected error, got nil")
-	}
+	return &ServiceImpl{store: store, boundOutbounds: bound}
+}
+
+// Outbound на интерфейсе туннеля (любой тег) в 15-awg.json или в слотах
+// роутера блокирует удаление; места отдаются как есть.
+func TestDelete_Refused_BoundOutbound(t *testing.T) {
+	locs := []string{`15-awg.json: outbounds["my-nl"]`, `disabled/20-router.json: outbounds["r"]`}
+	s := newBoundTestService(t, fakeBoundOutbounds{byIface: map[string][]string{"nwg4": locs}})
+	err := s.Delete(context.Background(), "awg3")
 	refErr, ok := err.(ErrTunnelReferenced)
 	if !ok {
 		t.Fatalf("expected ErrTunnelReferenced, got %T (%v)", err, err)
 	}
-	if len(refErr.RouterOther) != 1 {
-		t.Errorf("expected 1 RouterOther ref, got %v", refErr.RouterOther)
+	if strings.Join(refErr.RouterOther, "|") != strings.Join(locs, "|") {
+		t.Errorf("RouterOther = %v", refErr.RouterOther)
+	}
+}
+
+// Файл не прочитан — отказ (fail-closed), а не удаление вслепую.
+func TestDelete_Refused_BoundOutboundUnreadable(t *testing.T) {
+	s := newBoundTestService(t, fakeBoundOutbounds{err: errors.New("parse")})
+	err := s.Delete(context.Background(), "awg3")
+	if err == nil || !strings.Contains(err.Error(), "parse") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Ссылки на прежний тег awg-<id> больше не проверяются: outbound'ы AWG создаёт
+// пользователь, единственная проверка — привязка к интерфейсу.
+func TestDelete_NotRefused_WithoutBoundOutbound(t *testing.T) {
+	s := newBoundTestService(t, fakeBoundOutbounds{byIface: map[string][]string{"nwg5": {"other"}}})
+	err := s.Delete(context.Background(), "awg3")
+	if _, ok := err.(ErrTunnelReferenced); ok {
+		t.Fatalf("refused: %v", err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/tunnel"
 )
 
 func writeFile(t *testing.T, path string) {
@@ -398,5 +399,133 @@ func TestCleanRemovedIntegrationsLate(t *testing.T) {
 	cleanRemovedIntegrationsLateIn(context.Background(), d)
 	if len(warns) != 2 {
 		t.Errorf("warns = %v", warns)
+	}
+}
+
+// Туннель с пометкой снятого clusterM доводится на роутере: свой host-route
+// релея снимается по подписи (адреса в записи больше нет), а выключенный в
+// панели, но живой в NDMS туннель останавливается штатно. Уже остановленный
+// не трогается — повтор на каждом старте не шлёт команд.
+func TestCleanRemovedIntegrationsLate_SettlesRemovedClusterM(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("awg22", `{"id":"awg22","enabled":false,"obfuscatorRemoved":"clusterm"}`)
+	write("awg23", `{"id":"awg23","enabled":false,"obfuscatorRemoved":"clusterm"}`)
+	write("awg24", `{"id":"awg24","enabled":true,"obfuscatorRemoved":"clusterm"}`)
+	write("awg25", `{"id":"awg25","enabled":false}`)
+
+	states := map[string]tunnel.State{
+		"awg22": tunnel.StateBroken, "awg23": tunnel.StateDisabled,
+		"awg24": tunnel.StateRunning, "awg25": tunnel.StateBroken,
+	}
+	var routes, stopped, warns []string
+	d := removedIntegrationLateDeps{
+		tunnelDir:    dir,
+		deleteTunnel: func(context.Context, string) error { t.Fatal("удаление не ждали"); return nil },
+		removeObfRoutes: func(_ context.Context, comment string) error {
+			routes = append(routes, comment)
+			return nil
+		},
+		tunnelState: func(_ context.Context, id string) tunnel.State { return states[id] },
+		stopTunnel:  func(_ context.Context, id string) error { stopped = append(stopped, id); return nil },
+		warn:        func(step, msg string) { warns = append(warns, step+": "+msg) },
+	}
+	cleanRemovedIntegrationsLateIn(context.Background(), d)
+	slices.Sort(routes)
+	if want := []string{"awgm-obfuscator awg22", "awgm-obfuscator awg23", "awgm-obfuscator awg24"}; !slices.Equal(routes, want) {
+		t.Errorf("маршруты сняты для %v, want %v", routes, want)
+	}
+	if want := []string{"awg22"}; !slices.Equal(stopped, want) {
+		t.Errorf("остановлены %v, want %v", stopped, want)
+	}
+	if len(warns) != 0 {
+		t.Errorf("warns = %v", warns)
+	}
+
+	// Сбои — только журнал; неизвестное состояние (RCI молчит) — без остановки.
+	routes, stopped, warns = nil, nil, nil
+	states["awg22"] = tunnel.StateUnknown
+	d.removeObfRoutes = func(context.Context, string) error { return errors.New("rci") }
+	cleanRemovedIntegrationsLateIn(context.Background(), d)
+	if len(stopped) != 0 || len(warns) != 3 {
+		t.Errorf("stopped=%v warns=%v", stopped, warns)
+	}
+}
+
+// Zapret удалён из панели: метка последнего запуска в каталоге данных — наш
+// файл, его убираем; отсутствие файла — не ошибка.
+func TestCleanRemovedIntegrations_ZapretLastRunning(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	marker := filepath.Join(data, "zapret-last-running")
+	writeFile(t, marker)
+	var warns []string
+	d := removedIntegrationDeps{dataDir: data, awgmDir: filepath.Join(root, "awgm"), binDir: root, runDir: filepath.Join(root, "run"),
+		hookPath: filepath.Join(root, "h.sh"), warn: func(step, msg string) { warns = append(warns, step+": "+msg) }}
+
+	cleanRemovedIntegrationsIn(context.Background(), d)
+	if exists(marker) {
+		t.Errorf("остался %s", marker)
+	}
+	cleanRemovedIntegrationsIn(context.Background(), d)
+	if len(warns) != 0 {
+		t.Errorf("warns = %v", warns)
+	}
+}
+
+// clusterM удалён в 2.22: туннель с ним теряет обфускатор, получает реальный
+// адрес сервера вместо loopback релея, выключается (сервер ClusterM без
+// обфускации не ответит) и несёт пометку; phobos не трогаем; бинарь удаляем.
+func TestCleanRemovedIntegrations_ClusterMTunnels(t *testing.T) {
+	root := t.TempDir()
+	d := removedIntegrationDeps{
+		dataDir:  filepath.Join(root, "data"),
+		binDir:   filepath.Join(root, "bin"),
+		runDir:   filepath.Join(root, "run-awgm"),
+		hookPath: filepath.Join(root, "h.sh"),
+		warn:     func(step, msg string) { t.Errorf("warn %s: %s", step, msg) },
+	}
+	d.tunnels = storage.NewAWGTunnelStoreWithLockDir(filepath.Join(d.dataDir, "tunnels"), filepath.Join(root, "locks"))
+	cm := &storage.AWGTunnel{ID: "awg1", Name: "cm", Backend: "nativewg", Enabled: true,
+		Peer:       storage.AWGPeer{Endpoint: "127.0.0.1:40001"},
+		Obfuscator: &storage.Obfuscator{Flavor: "clusterm", Target: "vpn.example.com:51820", Key: "k", Masking: "STUN", LocalPort: 40001}}
+	ph := &storage.AWGTunnel{ID: "awg2", Name: "ph", Backend: "nativewg", Enabled: true,
+		Peer:       storage.AWGPeer{Endpoint: "127.0.0.1:40002"},
+		Obfuscator: &storage.Obfuscator{Flavor: storage.ObfuscatorFlavorPhobos, Target: "1.2.3.4:443", Key: "k", Masking: "MEDIA", LocalPort: 40002}}
+	for _, tn := range []*storage.AWGTunnel{cm, ph} {
+		if err := d.tunnels.Create(tn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(d.binDir, "awgm-wg-obfuscator-clusterm")
+	writeFile(t, bin)
+
+	cleanRemovedIntegrationsIn(context.Background(), d)
+
+	got, err := d.tunnels.Get("awg1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Obfuscator != nil || got.Peer.Endpoint != "vpn.example.com:51820" || got.Enabled || got.ObfuscatorRemoved != "clusterm" {
+		t.Errorf("clusterM-туннель: obf=%v endpoint=%q enabled=%v mark=%q", got.Obfuscator, got.Peer.Endpoint, got.Enabled, got.ObfuscatorRemoved)
+	}
+	keep, _ := d.tunnels.Get("awg2")
+	if keep.Obfuscator == nil || keep.Peer.Endpoint != "127.0.0.1:40002" || !keep.Enabled || keep.ObfuscatorRemoved != "" {
+		t.Errorf("phobos-туннель изменён: %+v", keep)
+	}
+	if exists(bin) {
+		t.Errorf("остался %s", bin)
+	}
+
+	// Повторный запуск — без изменений и без предупреждений.
+	before, _ := os.Stat(filepath.Join(d.dataDir, "tunnels", "awg1.json"))
+	cleanRemovedIntegrationsIn(context.Background(), d)
+	after, _ := os.Stat(filepath.Join(d.dataDir, "tunnels", "awg1.json"))
+	if before == nil || after == nil || !after.ModTime().Equal(before.ModTime()) {
+		t.Errorf("повтор переписал запись туннеля")
 	}
 }

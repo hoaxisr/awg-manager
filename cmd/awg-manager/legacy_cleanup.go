@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,8 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/iptables"
+	"github.com/hoaxisr/awg-manager/internal/tunnel"
+	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 )
 
 // cleanRemovedIntegrations — боевая проводка чистки: пути прошивки и NDMS.
@@ -49,7 +52,12 @@ func (a *app) cleanRemovedIntegrationsLate() {
 	cleanRemovedIntegrationsLateIn(context.Background(), removedIntegrationLateDeps{
 		tunnelDir:    filepath.Join(a.dataDir, "tunnels"),
 		deleteTunnel: a.tunnelService.Delete,
-		warn:         func(step, msg string) { a.bootLog.Warn("legacy-cleanup", step, msg) },
+		removeObfRoutes: func(ctx context.Context, comment string) error {
+			return a.ndmsCommands.Routes.RemoveOwnHostRoutes(ctx, comment)
+		},
+		tunnelState: func(ctx context.Context, id string) tunnel.State { return a.tunnelService.GetState(ctx, id).State },
+		stopTunnel:  a.tunnelService.Stop,
+		warn:        func(step, msg string) { a.bootLog.Warn("legacy-cleanup", step, msg) },
 	})
 }
 
@@ -89,7 +97,11 @@ type removedIntegrationDeps struct {
 //   - правила iptables с метками AWGM_WDTT / AWGM_WDTT_LAN, цепочка
 //     awgm_wdtt_mangle и правила :53 / FORWARD на интерфейсах интеграции;
 //   - ссылки iface:wdtt0 / iface:wdttraw0 в настройках sing-box;
-//   - файлы абонентов FreeTurn, на которые указывал proxy-instances.json.
+//   - файлы абонентов FreeTurn, на которые указывал proxy-instances.json;
+//   - метка zapret-last-running (панель Zapret удалена в 2.22; движок и его
+//     файлы чужие и не трогаются).
+//   - туннели с обфускатором clusterM (удалён в 2.22) — dropClusterM, его
+//     процессы релея и бинарь.
 //
 // Туннели с маркерами wdttClientId/freeTurnClientId — во второй половине (cleanRemovedIntegrationsLateIn).
 //
@@ -113,16 +125,17 @@ func cleanRemovedIntegrationsIn(ctx context.Context, d removedIntegrationDeps) {
 				d.warn("tunnel "+t.ID, err.Error())
 			}
 		}
+		dropClusterM(d.tunnels, list, d.warn)
 	}
 
-	killProcessesByName(binaries, d.warn)
+	killProcessesByName(append(binaries, clusterMBinary), d.warn)
 
 	var files []string
 	files = append(files, freeturnClientsFiles(d)...) // до удаления proxy-instances.json
-	for _, b := range binaries {
+	for _, b := range append(binaries, clusterMBinary) {
 		files = append(files, filepath.Join(d.binDir, b))
 	}
-	for _, n := range []string{"proxy-instances.json", "wdtt.json", "freeturn.json", "wdtt-version.json", "freeturn-version.json"} {
+	for _, n := range []string{"proxy-instances.json", "wdtt.json", "freeturn.json", "wdtt-version.json", "freeturn-version.json", "zapret-last-running"} {
 		files = append(files, filepath.Join(d.dataDir, n))
 	}
 	files = append(files, d.hookPath)
@@ -365,7 +378,12 @@ func freeturnClientsFiles(d removedIntegrationDeps) []string {
 type removedIntegrationLateDeps struct {
 	tunnelDir    string // каталог записей туннелей
 	deleteTunnel func(ctx context.Context, id string) error
-	warn         func(step, msg string)
+	// Туннели со снятым clusterM: host-route релея по подписи, состояние и
+	// штатная остановка.
+	removeObfRoutes func(ctx context.Context, comment string) error
+	tunnelState     func(ctx context.Context, id string) tunnel.State
+	stopTunnel      func(ctx context.Context, id string) error
+	warn            func(step, msg string)
 }
 
 // cleanRemovedIntegrationsLateIn: туннели, заведённые импортом ссылок
@@ -393,16 +411,48 @@ func cleanRemovedIntegrationsLateIn(ctx context.Context, d removedIntegrationLat
 			continue
 		}
 		var m struct {
-			WdttClientID     string `json:"wdttClientId"`
-			FreeTurnClientID string `json:"freeTurnClientId"`
+			WdttClientID      string `json:"wdttClientId"`
+			FreeTurnClientID  string `json:"freeTurnClientId"`
+			Enabled           bool   `json:"enabled"`
+			ObfuscatorRemoved string `json:"obfuscatorRemoved"`
 		}
-		if json.Unmarshal(data, &m) != nil || (m.WdttClientID == "" && m.FreeTurnClientID == "") {
+		if json.Unmarshal(data, &m) != nil {
 			continue
 		}
 		id := strings.TrimSuffix(e.Name(), ".json")
+		if m.ObfuscatorRemoved == "clusterm" {
+			settleRemovedClusterM(ctx, d, id, m.Enabled)
+		}
+		if m.WdttClientID == "" && m.FreeTurnClientID == "" {
+			continue
+		}
 		if err := d.deleteTunnel(ctx, id); err != nil {
 			d.warn("tunnel "+id, err.Error())
 		}
+	}
+}
+
+// settleRemovedClusterM доводит на роутере то, что dropClusterM сделал только в
+// записи (ранний этап, NDMS ещё не поднят): снимает host-route релея — по
+// подписи, адреса в записи больше нет — и останавливает туннель, выключенный в
+// панели, но живой в NDMS (его интерфейс смотрит на мёртвый релей и поднялся
+// бы после перезагрузки роутера). Повторяется на каждом старте, пока пометка
+// не снята сохранением карточки: снятие без своих записей и остановленный
+// туннель команд не шлют. Неизвестное состояние (RCI молчит) — без остановки,
+// повтор на следующем старте. Сбои — только журнал.
+func settleRemovedClusterM(ctx context.Context, d removedIntegrationLateDeps, id string, enabled bool) {
+	if err := d.removeObfRoutes(ctx, nwg.ObfRouteComment(id)); err != nil {
+		d.warn("clusterm "+id, "маршрут релея: "+err.Error())
+	}
+	if enabled {
+		return
+	}
+	switch d.tunnelState(ctx, id) {
+	case tunnel.StateDisabled, tunnel.StateStopped, tunnel.StateNotCreated, tunnel.StateUnknown:
+		return
+	}
+	if err := d.stopTunnel(ctx, id); err != nil {
+		d.warn("clusterm "+id, "остановка: "+err.Error())
 	}
 }
 
@@ -440,6 +490,35 @@ func killProcessesByName(names []string, warn func(step, msg string)) {
 			if err := childproc.KillGroup(pid); err != nil {
 				warn("kill "+strconv.Itoa(pid), err.Error())
 			}
+		}
+	}
+}
+
+// clusterMBinary — релей обфускатора clusterM, удалённого в 2.22.
+const clusterMBinary = "awgm-wg-obfuscator-clusterm"
+
+// dropClusterM снимает с туннелей удалённый обфускатор clusterM: реальный
+// адрес сервера возвращается в Peer.Endpoint (у такого туннеля там loopback
+// релея), туннель выключается — сервер ClusterM без обфускации не ответит, и
+// включённый туннель мониторинг перезапускал бы по кругу, — пользователь
+// видит пометку ObfuscatorRemoved.
+func dropClusterM(store *storage.AWGTunnelStore, list []storage.AWGTunnel, warn func(step, msg string)) {
+	for _, t := range list {
+		if t.Obfuscator == nil || t.Obfuscator.Flavor != "clusterm" {
+			continue
+		}
+		err := store.Update(t.ID, func(cur *storage.AWGTunnel) error {
+			if cur.Obfuscator == nil || cur.Obfuscator.Flavor != "clusterm" {
+				return storage.ErrNoChange
+			}
+			cur.Peer.Endpoint = cur.Obfuscator.Target
+			cur.Obfuscator = nil
+			cur.Enabled = false
+			cur.ObfuscatorRemoved = "clusterm"
+			return nil
+		})
+		if err != nil && !errors.Is(err, storage.ErrNoChange) {
+			warn("clusterm "+t.ID, err.Error())
 		}
 	}
 }

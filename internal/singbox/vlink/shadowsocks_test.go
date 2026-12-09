@@ -128,3 +128,30 @@ func TestParseShadowsocks_SimpleObfsAlias(t *testing.T) {
 		t.Errorf("plugin=%v, want obfs-local", ob["plugin"])
 	}
 }
+
+func TestParseShadowsocks_SIP002TrailingSlashAndIPv6(t *testing.T) {
+	link := "ss://YWVzLTI1Ni1nY206c2VjcmV0@example.com:8388/?plugin=obfs-local%3Bobfs%3Dtls#sip002"
+	got, err := ParseLink(link)
+	if err != nil {
+		t.Fatalf("SIP002 link with trailing slash rejected: %v", err)
+	}
+	if got.Server != "example.com" || got.Port != 8388 {
+		t.Errorf("server/port = %s:%d, want example.com:8388", got.Server, got.Port)
+	}
+
+	v6 := "ss://YWVzLTI1Ni1nY206c2VjcmV0@[2001:db8::1]:8388/#v6"
+	gotV6, err := ParseLink(v6)
+	if err != nil {
+		t.Fatalf("IPv6 link rejected: %v", err)
+	}
+	if gotV6.Server != "2001:db8::1" || gotV6.Port != 8388 {
+		t.Errorf("IPv6 server/port = %q:%d, want 2001:db8::1:8388", gotV6.Server, gotV6.Port)
+	}
+	var ob map[string]any
+	if err := json.Unmarshal(gotV6.Outbound, &ob); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if ob["server"] != "2001:db8::1" {
+		t.Errorf("outbound server = %v, want 2001:db8::1", ob["server"])
+	}
+}

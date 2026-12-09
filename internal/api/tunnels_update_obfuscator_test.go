@@ -27,7 +27,7 @@ func seedObfTunnel(t *testing.T, store *storage.AWGTunnelStore) {
 func TestTunnelUpdate_ObfuscatorUserFieldsOnly(t *testing.T) {
 	h, store := newTunnelsUpdateHarness(t, &stubTunnelSvc{})
 	seedObfTunnel(t, store)
-	body := `{"obfuscator":{"flavor":"clusterm","target":"5.6.7.8:1","key":"new","masking":"NONE","maxDummy":9,"idleTimeout":120,"obfuscateBytes":16,"localPort":1}}`
+	body := `{"obfuscator":{"flavor":"other","target":"5.6.7.8:1","key":"new","masking":"NONE","maxDummy":9,"idleTimeout":120,"obfuscateBytes":16,"localPort":1}}`
 	// Код ответа не проверяем: stubTunnelSvc.Get отдаёт ошибку и BuildTunnelResponse
 	// даёт 400 (см. комментарий в tunnels_update_test.go:277-280); истина — стор.
 	h.Update(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/tunnels/update?id=awg20", strings.NewReader(body)))
@@ -77,18 +77,18 @@ func TestTunnelUpdate_ObfuscatorEndpointAndAWGRejected(t *testing.T) {
 	}
 }
 
-// Ручной импорт ClusterM принимает любой .conf, в том числе с AWG-параметрами:
+// Импорт Phobos не проверяет AWG-параметры .conf:
 // такая запись обязана остаться редактируемой — гард ловит ПОЯВЛЕНИЕ новых
 // параметров, а не факт их наличия.
 func TestTunnelUpdate_ObfuscatorKeepsExistingAWGParams(t *testing.T) {
 	h, store := newTunnelsUpdateHarness(t, &stubTunnelSvc{})
 	awg := storage.AWGObfuscation{Jc: 4, Jmin: 40, Jmax: 70, S1: 15, S2: 15, H1: "1", H2: "2", H3: "3", H4: "4"}
 	if err := store.Create(&storage.AWGTunnel{
-		ID: "awg30", Name: "clusterm", Backend: "nativewg", NWGIndex: 4,
+		ID: "awg30", Name: "obf", Backend: "nativewg", NWGIndex: 4,
 		Interface: storage.AWGInterface{Address: "10.25.0.5/32", MTU: 1420, PrivateKey: "k", AWGObfuscation: awg},
 		Peer:      storage.AWGPeer{PublicKey: "p", Endpoint: "127.0.0.1:39001"},
 		Obfuscator: &storage.Obfuscator{
-			Flavor: storage.ObfuscatorFlavorClusterM, Target: "1.2.3.4:51824", Key: "k",
+			Flavor: storage.ObfuscatorFlavorPhobos, Target: "1.2.3.4:51824", Key: "k",
 			Masking: "STUN", LocalPort: 39001,
 		},
 	}); err != nil {
@@ -125,5 +125,24 @@ func TestTunnelUpdate_ObfuscatorCannotBeAddedOrRemoved(t *testing.T) {
 		strings.NewReader(`{"name":"renamed"}`)))
 	if saved, _ := store.Get("awg20"); saved.Obfuscator == nil || saved.Name != "renamed" {
 		t.Fatalf("obfuscator lost on unrelated patch: %+v", saved)
+	}
+}
+
+// Пометка о снятом clusterM сбрасывается любым сохранением карточки и не
+// ставится из тела запроса.
+func TestTunnelUpdate_ObfuscatorRemovedClearedOnSave(t *testing.T) {
+	h, store := newTunnelsUpdateHarness(t, &stubTunnelSvc{})
+	if err := store.Create(&storage.AWGTunnel{
+		ID: "awg40", Name: "was-cm", Backend: "nativewg", ObfuscatorRemoved: "clusterm",
+		Interface: storage.AWGInterface{Address: "10.0.0.2/32", MTU: 1420},
+		Peer:      storage.AWGPeer{PublicKey: "p", Endpoint: "1.2.3.4:51820"},
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	h.Update(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/tunnels/update?id=awg40",
+		strings.NewReader(`{"name":"renamed","obfuscatorRemoved":"x"}`)))
+	saved, _ := store.Get("awg40")
+	if saved.Name != "renamed" || saved.ObfuscatorRemoved != "" {
+		t.Fatalf("name=%q obfuscatorRemoved=%q", saved.Name, saved.ObfuscatorRemoved)
 	}
 }

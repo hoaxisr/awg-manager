@@ -266,6 +266,11 @@ type Operator struct {
 	// временной: Clash ещё не поднялся), но и не перепробуется на каждом
 	// вызове: TunHotReload зовут тик reconcile и каждый Process.Reload.
 	versionProbeRetryAt time.Time
+	// capsValue — кэш Capabilities (operator_capabilities.go) под тем же
+	// versionProbeMu и тем же ключом-отпечатком бинаря.
+	capsValue       []string
+	capsFingerprint string
+	capsRetryAt     time.Time
 	// exeMatches — шов для тестов поверх processExeIs (nil = processExeIs).
 	exeMatches func(pid int, binary string) bool
 

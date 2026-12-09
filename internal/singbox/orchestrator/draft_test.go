@@ -470,8 +470,8 @@ func TestApplyDraft_ConcurrentSecondCallReturnsNoDraft(t *testing.T) {
 }
 
 // F84: SaveAndValidate писал в active/ безусловно, а не выбирал путь по
-// enabled, как это делает saveLocked. Сегодня не стреляло — оба прод-слота
-// (10-tunnels, 16-awg3) AlwaysOn, — но первый же выключенный слот создал бы
+// enabled, как это делает saveLocked. Сегодня не стреляло — прод-слот
+// (10-tunnels) AlwaysOn, — но первый же выключенный слот создал бы
 // файл в active/ при enabled=false, а Bootstrap считает «файл и там и там»
 // патологией.
 func TestSaveAndValidate_DisabledSlotWritesToDisabledDir(t *testing.T) {

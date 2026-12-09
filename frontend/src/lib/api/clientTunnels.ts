@@ -1,6 +1,8 @@
 import { m } from '$lib/i18n';
 import type {
 	ASCParams,
+	AWGOutboundInput,
+	AWGOutboundInterface,
 	AWGTagInfo,
 	AWGTunnel,
 	ConnectivityResult,
@@ -143,6 +145,25 @@ export class TunnelsClient extends CoreClient {
 
 	async getAWGTags(): Promise<AWGTagInfo[]> {
 		return this.request<AWGTagInfo[]>('/singbox/awg-outbounds/tags');
+	}
+
+	async getAWGOutboundInterfaces(): Promise<AWGOutboundInterface[]> {
+		return this.request<AWGOutboundInterface[]>('/singbox/awg-outbounds/interfaces');
+	}
+
+	async addAWGOutbound(o: AWGOutboundInput): Promise<void> {
+		await this.request('/singbox/awg-outbounds/add', { method: 'POST', body: JSON.stringify(o) });
+	}
+
+	async updateAWGOutbound(tag: string, o: AWGOutboundInput): Promise<void> {
+		await this.request('/singbox/awg-outbounds/update', {
+			method: 'POST',
+			body: JSON.stringify({ tag, outbound: o }),
+		});
+	}
+
+	async deleteAWGOutbound(tag: string): Promise<void> {
+		await this.request('/singbox/awg-outbounds/delete', { method: 'POST', body: JSON.stringify({ tag }) });
 	}
 
 	async exportTunnel(id: string): Promise<Blob> {

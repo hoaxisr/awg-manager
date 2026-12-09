@@ -13,24 +13,19 @@ func (f fakeCompositeLister) ListCompositeOutbounds(context.Context) ([]router.C
 	return f, nil
 }
 
-// Direct на opkgtun7 вырезается из эффективного конфига, пока интерфейс не
-// отмечен сторонним; каталог device-proxy обязан это повторять (issue #935).
-func TestDeviceproxyRouterOutbounds_ForeignDirectListed(t *testing.T) {
+// D1: Enable больше не вырезает direct по имени интерфейса — каталог
+// device-proxy показывает каждый direct роутера, что лежит в 20-router.json.
+func TestDeviceproxyRouterOutbounds_DirectListedRegardlessOfName(t *testing.T) {
 	src := fakeCompositeLister{
 		{Source: "router", Outbound: router.Outbound{Type: "direct", Tag: "csqtt", BindInterface: "opkgtun7"}},
+		{Source: "router", Outbound: router.Outbound{Type: "direct", Tag: "kern", BindInterface: "wg5"}},
 	}
-	tags := func(foreign func() []string) []string {
-		a := &deviceproxyRouterOutboundsAdapter{src: src, foreign: foreign}
-		var out []string
-		for _, o := range a.ListDeviceProxyRouterOutbounds() {
-			out = append(out, o.Tag)
-		}
-		return out
+	a := &deviceproxyRouterOutboundsAdapter{src: src}
+	var got []string
+	for _, o := range a.ListDeviceProxyRouterOutbounds() {
+		got = append(got, o.Tag)
 	}
-	if got := tags(func() []string { return []string{"opkgtun7"} }); len(got) != 1 || got[0] != "csqtt" {
-		t.Fatalf("отмеченный: %v, ждали [csqtt]", got)
-	}
-	if got := tags(nil); len(got) != 0 {
-		t.Fatalf("без отметки: %v, ждали пусто", got)
+	if len(got) != 2 || got[0] != "csqtt" || got[1] != "kern" {
+		t.Fatalf("got %v, ждали [csqtt kern]", got)
 	}
 }

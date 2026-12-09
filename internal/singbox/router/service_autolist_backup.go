@@ -77,6 +77,24 @@ func loadAutolistBackup(path string) (*AutolistBackup, error) {
 	return &snap, nil
 }
 
+// AutolistBackupRuleOutbound — выход owner-правила в снимке автолиста
+// (dataDir — каталог данных панели): «Восстановить» вернёт правило с этой
+// ссылкой. Снимка нет — "". Не прочитан или битый — ошибка: кто удаляет
+// выходы по ссылкам, отказывает, а не считает ссылку отсутствующей.
+func AutolistBackupRuleOutbound(dataDir string) (string, error) {
+	snap, err := loadAutolistBackup(filepath.Join(dataDir, autolistBackupFile))
+	if errors.Is(err, ErrAutolistBackupNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", autolistBackupFile, err)
+	}
+	if snap.Rule == nil {
+		return "", nil
+	}
+	return snap.Rule.Outbound, nil
+}
+
 // writeAutolistBackup атомарно записывает снимок (temp+rename, как у соседних
 // файлов каталога данных, internal/storage/atomic.go).
 func writeAutolistBackup(path string, snap *AutolistBackup) error {

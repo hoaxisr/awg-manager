@@ -19,6 +19,9 @@ import (
 // newHandler mounts /mcp on the fake Deps. An empty key disables auth.
 func newHandler(key string) http.Handler {
 	server := mcp.NewServer(mcptest.New(), "dev")
+	// The same catalogue the daemon serves, so a client pointed at the
+	// mock stack sees the tools it would see on a router.
+	server.AddReceivingMiddleware(mcp.CompactTools())
 	inner := mcp.NewHTTPHandler(server)
 	mux := http.NewServeMux()
 	if key == "" {

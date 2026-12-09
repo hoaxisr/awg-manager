@@ -31,7 +31,7 @@ const REGISTRY = {
 registerStore(REGISTRY.autolistStatus as Parameters<typeof registerStore>[0], autolistStatus);
 
 /**
- * Подписка только у того уровня, которому видна вкладка (expert, как Zapret):
+ * Подписка только у того уровня, которому видна вкладка (expert):
  * остальные статус не запрашивают вовсе. null — уровень ниже.
  */
 export const autolistStatusIfExpert: Readable<PollingState<AutolistStatus> | null> = derived<

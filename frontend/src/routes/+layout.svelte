@@ -7,17 +7,6 @@
 	import { theme } from '$lib/stores/theme';
 	import { locale, m } from '$lib/i18n';
 	import { compactLayout, isCompactLayoutActive } from '$lib/stores/compactLayout';
-	import {
-		tunnelDashboardLayout,
-		tunnelDashboardMode,
-		tunnelDashboardView,
-	} from '$lib/stores/tunnelDashboardMode';
-	import {
-		tunnelDashboardGroupMode,
-		tunnelDashboardManualOrder,
-		tunnelDashboardOrderMode,
-		tunnelDashboardTags,
-	} from '$lib/stores/tunnelDashboardPrefs';
 	import { settingsSectionIconMode } from '$lib/stores/settingsSectionIconMode';
 	import { serviceLetterIcons } from '$lib/stores/serviceLetterIcons';
 	import { showSummary } from '$lib/stores/showSummary';
@@ -399,13 +388,6 @@
 		settingsSectionIconMode.init();
 		serviceLetterIcons.init();
 		showSummary.init();
-		tunnelDashboardMode.init();
-		tunnelDashboardLayout.init();
-		tunnelDashboardView.init();
-		tunnelDashboardOrderMode.init();
-		tunnelDashboardManualOrder.init();
-		tunnelDashboardGroupMode.init();
-		tunnelDashboardTags.init();
 		await auth.checkStatus();
 	});
 

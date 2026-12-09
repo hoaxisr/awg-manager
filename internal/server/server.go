@@ -39,7 +39,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox"
 	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/external"
-	"github.com/hoaxisr/awg-manager/internal/zapret"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/managed"
@@ -109,7 +108,6 @@ type Server struct {
 	clientRouteService         clientroute.Service
 	catalog                    routing.Catalog
 	geoData                    *geodata.GeoDataStore
-	zapretService              *zapret.Service
 	autolistService            *autolistdetect.Service
 	autolistLogHandler         *api.AutolistHandler
 	autolistRemovedBackupProbe func(ctx context.Context) (bool, time.Time, error)
@@ -136,10 +134,10 @@ type Server struct {
 	bypassSetHandler           *api.BypassSetHandler
 	obfuscatorInstallHandler   *api.ObfuscatorInstallHandler
 	awgOutboundsHandler        *api.AWGOutboundsHandler
+	awgOutboundDNSSync         func(ctx context.Context, tunnelID string) error
 	keendnsCloudHandler        *api.KeenDNSCloudHandler
 	subscriptionHandler        *api.SubscriptionHandler
 	dnsRewritesHandler         *api.DNSRewritesHandler
-	awg3Handler                *api.Awg3Handler
 	clashProxy                 *api.ClashProxy
 	singboxOp                  *singbox.Operator
 	singboxOrch                *singboxorch.Orchestrator
@@ -226,7 +224,6 @@ type Deps struct {
 	Orch                *orchestrator.Orchestrator
 	Bus                 *events.Bus
 	GeoData             *geodata.GeoDataStore
-	ZapretService       *zapret.Service
 	AutolistService     *autolistdetect.Service
 	// AutolistRemovedBackupProbe — «у панели есть снимок объектов Autolist,
 	// удалённых кнопкой сноса» (routerSvc.AutolistBackupInfo в
@@ -318,7 +315,6 @@ func New(cfg Config, deps Deps) *Server {
 		clientRouteService:         deps.ClientRouteSvc,
 		catalog:                    deps.Catalog,
 		geoData:                    deps.GeoData,
-		zapretService:              deps.ZapretService,
 		autolistService:            deps.AutolistService,
 		autolistRemovedBackupProbe: deps.AutolistRemovedBackupProbe,
 		orch:                       deps.Orch,
@@ -438,6 +434,12 @@ func (s *Server) SetAWGOutboundsHandler(h *api.AWGOutboundsHandler) {
 	s.awgOutboundsHandler = h
 }
 
+// SetAWGOutboundDNSSync — синхронизация DNS выходов AWG при сохранении
+// туннеля (передаётся в TunnelsHandler при сборке маршрутов).
+func (s *Server) SetAWGOutboundDNSSync(fn func(ctx context.Context, tunnelID string) error) {
+	s.awgOutboundDNSSync = fn
+}
+
 // SetKeenDNSCloudHandler injects the KeenDNS Cloud module handler.
 func (s *Server) SetKeenDNSCloudHandler(h *api.KeenDNSCloudHandler) {
 	h.SetEventBus(s.bus)
@@ -495,12 +497,6 @@ func (s *Server) SetSubscriptionHandler(h *api.SubscriptionHandler) {
 // /api/singbox/router/dns/rewrites/* routes can be registered.
 func (s *Server) SetDNSRewritesHandler(h *api.DNSRewritesHandler) {
 	s.dnsRewritesHandler = h
-}
-
-// SetAwg3Handler wires the AWG3 endpoint import/CRUD handler so the
-// /api/awg3-endpoints[/{id}] routes can be registered.
-func (s *Server) SetAwg3Handler(h *api.Awg3Handler) {
-	s.awg3Handler = h
 }
 
 // generateInstanceID creates a random 16-byte hex string (32 chars).

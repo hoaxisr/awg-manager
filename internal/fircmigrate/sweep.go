@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/hoaxisr/awg-manager/internal/sys/iproute2"
 )
 
 // Cmd запускает команду роутера и возвращает её объединённый вывод.
@@ -150,7 +152,7 @@ func readIptables(ctx context.Context, run Cmd, root string) (tables []iptTable,
 // readFakeIPRules возвращает строки ip rule "pref 48 … lookup 3553" (обе формы
 // reconcileFakeIPOutputRoute) и маршруты таблицы 3553.
 func readFakeIPRules(ctx context.Context, run Cmd) (rules, routes []string, errs []error) {
-	out, err := run(ctx, "ip", "-4", "rule", "show")
+	out, err := run(ctx, iproute2.Path, "-4", "rule", "show")
 	if err != nil {
 		errs = append(errs, cmdErr("ip -4 rule show", out, err))
 	}
@@ -160,7 +162,7 @@ func readFakeIPRules(ctx context.Context, run Cmd) (rules, routes []string, errs
 			rules = append(rules, strings.TrimSpace(line))
 		}
 	}
-	out, err = run(ctx, "ip", "-4", "route", "show", "table", legacyFakeIPTable)
+	out, err = run(ctx, iproute2.Path, "-4", "route", "show", "table", legacyFakeIPTable)
 	if err != nil {
 		errs = append(errs, cmdErr("ip -4 route show table "+legacyFakeIPTable, out, err))
 	}
@@ -237,13 +239,13 @@ func SweepLegacy(ctx context.Context, run Cmd, root string, warn func(string)) e
 	errs = append(errs, ruleErrs...)
 	for range rules {
 		args := []string{"-4", "rule", "del", "pref", legacyFakeIPPref, "lookup", legacyFakeIPTable}
-		if out, err := run(ctx, "ip", args...); err != nil && !isMissing(string(out), err) {
+		if out, err := run(ctx, iproute2.Path, args...); err != nil && !isMissing(string(out), err) {
 			errs = append(errs, cmdErr("ip "+strings.Join(args, " "), out, err))
 		}
 	}
 	if len(routes) > 0 {
 		args := []string{"-4", "route", "flush", "table", legacyFakeIPTable}
-		if out, err := run(ctx, "ip", args...); err != nil {
+		if out, err := run(ctx, iproute2.Path, args...); err != nil {
 			errs = append(errs, cmdErr("ip "+strings.Join(args, " "), out, err))
 		}
 	}

@@ -33,7 +33,6 @@ export { default as SingboxSection } from './SingboxSection.svelte';
 export { default as ObfuscatorBinariesCard } from './ObfuscatorBinariesCard.svelte';
 export { default as ObfuscatorBinariesSection } from './ObfuscatorBinariesSection.svelte';
 export { default as ObfuscatorRelayRow } from './ObfuscatorRelayRow.svelte';
-export { default as ZapretCard } from './ZapretCard.svelte';
 export { default as LanguageCard } from './LanguageCard.svelte';
 export { default as HappKeysCard } from './HappKeysCard.svelte';
 export { default as LogBufferSettings } from './LogBufferSettings.svelte';

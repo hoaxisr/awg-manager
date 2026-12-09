@@ -36,9 +36,10 @@ type TransportSpec struct {
 	ProxyPort  int      // proxy mode: local mixed inbound port
 }
 
-// AWGEgressLookup resolves tunnel DNS for an AWG outbound tag.
+// AWGEgressLookup resolves the DNS of the AWG tunnel behind a kernel interface
+// (bind_interface выхода из 15-awg.json): тег выхода произвольный.
 type AWGEgressLookup interface {
-	DNSForTag(ctx context.Context, tag string) []string
+	DNSForIface(ctx context.Context, iface string) []string
 }
 
 // TunnelListenPortLookup resolves a sing-box tunnel tag to its local mixed
@@ -119,7 +120,7 @@ func (r *compositeTransportResolver) Resolve(ctx context.Context, ob Outbound) (
 		}
 		spec := TransportSpec{Mode: TransportModeBind, Interface: iface}
 		if r.awgEgress != nil {
-			spec.DNSServers = r.awgEgress.DNSForTag(ctx, tag)
+			spec.DNSServers = r.awgEgress.DNSForIface(ctx, iface)
 		}
 		return spec, nil
 

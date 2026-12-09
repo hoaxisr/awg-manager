@@ -100,7 +100,7 @@ func RenderInstance(o *storage.Obfuscator) string {
 	if o.IdleTimeout > 0 {
 		fmt.Fprintf(&b, "idle-timeout = %d\n", o.IdleTimeout)
 	}
-	if o.Flavor == storage.ObfuscatorFlavorPhobos && o.ObfuscateBytes > 0 {
+	if o.ObfuscateBytes > 0 {
 		fmt.Fprintf(&b, "obfuscate-bytes = %d\n", o.ObfuscateBytes)
 	}
 	return b.String()

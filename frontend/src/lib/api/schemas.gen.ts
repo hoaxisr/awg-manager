@@ -33,7 +33,20 @@ const api_AWGInterfaceDTO: v.GenericSchema = v.looseObject({
 	s4: v.optional(v.nullable(v.number())),
 });
 
+const api_AWGOutboundInterfaceDTO: v.GenericSchema = v.looseObject({
+	kind: v.optional(v.nullable(v.string())),
+	label: v.optional(v.nullable(v.string())),
+	name: v.optional(v.nullable(v.string())),
+	up: v.optional(v.nullable(v.boolean())),
+});
+
+const api_AWGOutboundInterfacesResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.array(v.lazy(() => api_AWGOutboundInterfaceDTO)))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
 const api_AWGOutboundTagDTO: v.GenericSchema = v.looseObject({
+	dnsViaInterface: v.optional(v.nullable(v.boolean())),
 	iface: v.optional(v.nullable(v.string())),
 	kind: v.optional(v.nullable(v.string())),
 	label: v.optional(v.nullable(v.string())),
@@ -109,85 +122,6 @@ const api_AuthStatusResponse: v.GenericSchema = v.looseObject({
 	authenticated: v.optional(v.nullable(v.boolean())),
 	expiresIn: v.optional(v.nullable(v.number())),
 	login: v.optional(v.nullable(v.string())),
-});
-
-const api_Awg3ListResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.array(v.lazy(() => api_Awg3TunnelDTO)))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const api_Awg3TunnelDTO: v.GenericSchema = v.looseObject({
-	disableCookies: v.optional(v.nullable(v.boolean())),
-	headerProtection: v.optional(v.nullable(v.boolean())),
-	host: v.optional(v.nullable(v.string())),
-	id: v.optional(v.nullable(v.string())),
-	keepaliveTimeout: v.optional(v.nullable(v.string())),
-	maxHandshakeAttempts: v.optional(v.nullable(v.string())),
-	randomTrailers: v.optional(v.nullable(v.boolean())),
-	rejectAfterTime: v.optional(v.nullable(v.string())),
-	rekeyAfterTime: v.optional(v.nullable(v.string())),
-	rekeyTimeout: v.optional(v.nullable(v.string())),
-	tag: v.optional(v.nullable(v.string())),
-});
-
-const api_AwgAnalyzeData: v.GenericSchema = v.looseObject({
-	errors: v.optional(v.nullable(v.array(v.lazy(() => api_AwgAnalyzeIssue)))),
-	interface: v.optional(v.nullable(v.lazy(() => api_AwgAnalyzeInterface))),
-	peer: v.optional(v.nullable(v.lazy(() => api_AwgAnalyzePeer))),
-	version: v.optional(v.nullable(v.string())),
-	warnings: v.optional(v.nullable(v.array(v.lazy(() => api_AwgAnalyzeIssue)))),
-});
-
-const api_AwgAnalyzeInterface: v.GenericSchema = v.looseObject({
-	address: v.optional(v.nullable(v.string())),
-	contentPaddingAddition: v.optional(v.nullable(v.string())),
-	disableCookies: v.optional(v.nullable(v.boolean())),
-	dns: v.optional(v.nullable(v.string())),
-	h1: v.optional(v.nullable(v.string())),
-	h2: v.optional(v.nullable(v.string())),
-	h3: v.optional(v.nullable(v.string())),
-	h4: v.optional(v.nullable(v.string())),
-	headerProtection: v.optional(v.nullable(v.boolean())),
-	i1: v.optional(v.nullable(v.string())),
-	i2: v.optional(v.nullable(v.string())),
-	i3: v.optional(v.nullable(v.string())),
-	i4: v.optional(v.nullable(v.string())),
-	i5: v.optional(v.nullable(v.string())),
-	jc: v.optional(v.nullable(v.number())),
-	jmax: v.optional(v.nullable(v.number())),
-	jmin: v.optional(v.nullable(v.number())),
-	keepaliveTimeout: v.optional(v.nullable(v.string())),
-	maxHandshakeAttempts: v.optional(v.nullable(v.string())),
-	mtu: v.optional(v.nullable(v.number())),
-	mtuSet: v.optional(v.nullable(v.boolean())),
-	randomTrailers: v.optional(v.nullable(v.boolean())),
-	rejectAfterTime: v.optional(v.nullable(v.string())),
-	rekeyAfterTime: v.optional(v.nullable(v.string())),
-	rekeyTimeout: v.optional(v.nullable(v.string())),
-	s1: v.optional(v.nullable(v.number())),
-	s2: v.optional(v.nullable(v.number())),
-	s3: v.optional(v.nullable(v.number())),
-	s4: v.optional(v.nullable(v.number())),
-});
-
-const api_AwgAnalyzeIssue: v.GenericSchema = v.looseObject({
-	code: v.optional(v.nullable(v.string())),
-	message: v.optional(v.nullable(v.string())),
-});
-
-const api_AwgAnalyzePeer: v.GenericSchema = v.looseObject({
-	allowedIPs: v.optional(v.nullable(v.array(v.string()))),
-	allowedIPsSet: v.optional(v.nullable(v.boolean())),
-	endpoint: v.optional(v.nullable(v.string())),
-	hasPresharedKey: v.optional(v.nullable(v.boolean())),
-	keepaliveSet: v.optional(v.nullable(v.boolean())),
-	persistentKeepalive: v.optional(v.nullable(v.string())),
-	presharedKeyFromStore: v.optional(v.nullable(v.boolean())),
-});
-
-const api_AwgAnalyzeResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => api_AwgAnalyzeData))),
-	success: v.optional(v.nullable(v.boolean())),
 });
 
 const api_BackupWarningDTO: v.GenericSchema = v.looseObject({
@@ -2623,6 +2557,7 @@ const api_TunnelListItemDTO: v.GenericSchema = v.looseObject({
 	name: v.optional(v.nullable(v.string())),
 	ndmsName: v.optional(v.nullable(v.string())),
 	obfuscator: v.optional(v.nullable(v.lazy(() => api_ObfuscatorItemDTO))),
+	obfuscatorRemoved: v.optional(v.nullable(v.string())),
 	pingCheck: v.optional(v.nullable(v.lazy(() => api_TunnelPingCheckStatus))),
 	resolvedIspInterface: v.optional(v.nullable(v.string())),
 	resolvedIspInterfaceLabel: v.optional(v.nullable(v.string())),
@@ -2875,22 +2810,6 @@ const api_autolistStatusResponse: v.GenericSchema = v.looseObject({
 
 const api_autolistTeardownResponse: v.GenericSchema = v.looseObject({
 	backupSaved: v.optional(v.nullable(v.boolean())),
-});
-
-const api_zapretHostlistResponse: v.GenericSchema = v.looseObject({
-	content: v.optional(v.nullable(v.string())),
-	id: v.optional(v.nullable(v.lazy(() => zapret_HostlistID))),
-	path: v.optional(v.nullable(v.string())),
-	restartError: v.optional(v.nullable(v.string())),
-	revision: v.optional(v.nullable(v.string())),
-});
-
-const api_zapretHostlistsResponse: v.GenericSchema = v.looseObject({
-	hostlists: v.optional(v.nullable(v.array(v.lazy(() => zapret_HostlistInfo)))),
-});
-
-const api_zapretStatusResponse: v.GenericSchema = v.looseObject({
-	zapretStatus: v.optional(v.nullable(v.lazy(() => zapret_Status))),
 });
 
 const autolistdetect_CheckEvidence: v.GenericSchema = v.looseObject({
@@ -3333,98 +3252,6 @@ const vlessserver_XHTTPTuning: v.GenericSchema = v.looseObject({
 	x_padding_placement: v.optional(v.nullable(v.string())),
 });
 
-const zapret_HostlistID: v.GenericSchema = v.string();
-
-const zapret_HostlistInfo: v.GenericSchema = v.looseObject({
-	domains: v.optional(v.nullable(v.number())),
-	editable: v.optional(v.nullable(v.boolean())),
-	entries: v.optional(v.nullable(v.number())),
-	exists: v.optional(v.nullable(v.boolean())),
-	generated: v.optional(v.nullable(v.boolean())),
-	gzipped: v.optional(v.nullable(v.boolean())),
-	id: v.optional(v.nullable(v.lazy(() => zapret_HostlistID))),
-	ips: v.optional(v.nullable(v.number())),
-	path: v.optional(v.nullable(v.string())),
-	warnings: v.optional(v.nullable(v.array(v.lazy(() => zapret_Warning)))),
-});
-
-const zapret_LuaInstance: v.GenericSchema = v.looseObject({
-	args: v.optional(v.nullable(v.string())),
-	function: v.optional(v.nullable(v.string())),
-	key: v.optional(v.nullable(v.string())),
-	slot: v.optional(v.nullable(v.string())),
-});
-
-const zapret_ProcessState: v.GenericSchema = v.string();
-
-const zapret_Status: v.GenericSchema = v.looseObject({
-	activeBase: v.optional(v.nullable(v.string())),
-	base: v.optional(v.nullable(v.string())),
-	binary: v.optional(v.nullable(v.string())),
-	config: v.optional(v.nullable(v.string())),
-	conflict: v.optional(v.nullable(v.boolean())),
-	flavor: v.optional(v.nullable(v.string())),
-	hasUserHostlist: v.optional(v.nullable(v.boolean())),
-	hostlistCount: v.optional(v.nullable(v.number())),
-	initScript: v.optional(v.nullable(v.string())),
-	installed: v.optional(v.nullable(v.boolean())),
-	lastError: v.optional(v.nullable(v.string())),
-	optVar: v.optional(v.nullable(v.string())),
-	otherInstalls: v.optional(v.nullable(v.array(v.string()))),
-	package: v.optional(v.nullable(v.string())),
-	packageVersion: v.optional(v.nullable(v.string())),
-	pids: v.optional(v.nullable(v.array(v.number()))),
-	processState: v.optional(v.nullable(v.lazy(() => zapret_ProcessState))),
-	running: v.optional(v.nullable(v.boolean())),
-	strategyCount: v.optional(v.nullable(v.number())),
-	version: v.optional(v.nullable(v.string())),
-});
-
-const zapret_Strategies: v.GenericSchema = v.looseObject({
-	config: v.optional(v.nullable(v.string())),
-	items: v.optional(v.nullable(v.array(v.lazy(() => zapret_Strategy)))),
-	optVar: v.optional(v.nullable(v.string())),
-	parseWarnings: v.optional(v.nullable(v.array(v.lazy(() => zapret_Warning)))),
-	raw: v.optional(v.nullable(v.string())),
-	revision: v.optional(v.nullable(v.string())),
-});
-
-const zapret_Strategy: v.GenericSchema = v.looseObject({
-	filterIcmp: v.optional(v.nullable(v.string())),
-	filterIpp: v.optional(v.nullable(v.string())),
-	filterL3: v.optional(v.nullable(v.string())),
-	filterL7: v.optional(v.nullable(v.string())),
-	filterTcp: v.optional(v.nullable(v.string())),
-	filterUdp: v.optional(v.nullable(v.string())),
-	hostlistAuto: v.optional(v.nullable(v.array(v.lazy(() => zapret_StrategyHostlist)))),
-	hostlistExcludes: v.optional(v.nullable(v.array(v.lazy(() => zapret_StrategyHostlist)))),
-	hostlists: v.optional(v.nullable(v.array(v.lazy(() => zapret_StrategyHostlist)))),
-	inRange: v.optional(v.nullable(v.string())),
-	index: v.optional(v.nullable(v.number())),
-	ipsets: v.optional(v.nullable(v.array(v.lazy(() => zapret_StrategyHostlist)))),
-	luaDesync: v.optional(v.nullable(v.array(v.lazy(() => zapret_LuaInstance)))),
-	name: v.optional(v.nullable(v.string())),
-	outRange: v.optional(v.nullable(v.string())),
-	payload: v.optional(v.nullable(v.string())),
-	placeholders: v.optional(v.nullable(v.array(v.string()))),
-	raw: v.optional(v.nullable(v.string())),
-	warnings: v.optional(v.nullable(v.array(v.lazy(() => zapret_Warning)))),
-});
-
-const zapret_StrategyHostlist: v.GenericSchema = v.looseObject({
-	entries: v.optional(v.nullable(v.number())),
-	exists: v.optional(v.nullable(v.boolean())),
-	fromPlaceholder: v.optional(v.nullable(v.string())),
-	hasIps: v.optional(v.nullable(v.boolean())),
-	ipOnly: v.optional(v.nullable(v.boolean())),
-	path: v.optional(v.nullable(v.string())),
-});
-
-const zapret_Warning: v.GenericSchema = v.looseObject({
-	code: v.optional(v.nullable(v.string())),
-	detail: v.optional(v.nullable(v.string())),
-});
-
 /**
  * 2xx response envelope schema per "METHOD /path" (path как в swagger,
  * без basePath /api; шаблонные сегменты — {param}).
@@ -3433,7 +3260,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"DELETE /access-policies/assign": v.lazy(() => api_OkResponse),
 	"DELETE /access-policies/delete": v.lazy(() => api_OkResponse),
 	"DELETE /access-policies/permit": v.lazy(() => api_OkResponse),
-	"DELETE /awg3-endpoints/{id}": v.lazy(() => api_Awg3ListResponse),
 	"DELETE /connections": v.lazy(() => api_ConnectionKillEnvelope),
 	"DELETE /geo/files/delete": v.lazy(() => api_OkResponse),
 	"DELETE /managed-servers/{id}": v.lazy(() => api_ServersAllResponse),
@@ -3451,7 +3277,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /access-policies/interfaces": v.lazy(() => api_PolicyInterfacesListResponse),
 	"GET /auth/status": v.lazy(() => api_AuthStatusResponse),
 	"GET /autolist/status": v.lazy(() => api_autolistStatusResponse),
-	"GET /awg3-endpoints": v.lazy(() => api_Awg3ListResponse),
 	"GET /boot-status": v.lazy(() => api_BootStatusResponse),
 	"GET /client-routes": v.lazy(() => api_ClientRoutesListResponse),
 	"GET /connections": v.lazy(() => api_ConnectionsResponseEnvelope),
@@ -3530,6 +3355,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /servers/wan-ip": v.lazy(() => api_WANIPResponse),
 	"GET /settings/get": v.lazy(() => api_SettingsResponse),
 	"GET /signature/capture": v.lazy(() => api_SignatureCaptureResponse),
+	"GET /singbox/awg-outbounds/interfaces": v.lazy(() => api_AWGOutboundInterfacesResponse),
 	"GET /singbox/awg-outbounds/tags": v.lazy(() => api_AWGOutboundTagsResponse),
 	"GET /singbox/config-preview": v.intersect([v.lazy(() => api_OkResponse), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_SingboxConfigPreviewResponse))),
@@ -3637,11 +3463,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /wan/status": v.lazy(() => api_WANStatusEnvelope),
 	"GET /warpscout/state": v.record(v.string(), v.unknown()),
 	"GET /warpscout/targets": v.record(v.string(), v.unknown()),
-	"GET /zapret/hostlist": v.lazy(() => api_zapretHostlistResponse),
-	"GET /zapret/hostlists": v.lazy(() => api_zapretHostlistsResponse),
-	"GET /zapret/status": v.lazy(() => api_zapretStatusResponse),
-	"GET /zapret/strategies": v.lazy(() => zapret_Strategies),
-	"PATCH /awg3-endpoints/{id}": v.lazy(() => api_Awg3ListResponse),
 	"PATCH /singbox/tunnels/rename": v.lazy(() => api_SingboxTunnelsResponse),
 	"POST /access-policies/assign": v.lazy(() => api_OkResponse),
 	"POST /access-policies/create": v.lazy(() => api_AccessPolicyResponse),
@@ -3655,8 +3476,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /autolist/dismiss": v.lazy(() => api_OkResponse),
 	"POST /autolist/install": v.lazy(() => api_autolistStatusResponse),
 	"POST /autolist/proxy": v.lazy(() => api_OkResponse),
-	"POST /awg/analyze": v.lazy(() => api_AwgAnalyzeResponse),
-	"POST /awg3-endpoints": v.lazy(() => api_Awg3ListResponse),
 	"POST /client-routes/create": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_ClientRouteDTO))),
 })]),
@@ -3739,6 +3558,9 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /settings/regenerate-api-key": v.lazy(() => api_SettingsResponse),
 	"POST /settings/update": v.lazy(() => api_SettingsResponse),
 	"POST /signature/generate": v.lazy(() => api_SignatureGenerateResponse),
+	"POST /singbox/awg-outbounds/add": v.lazy(() => api_OkResponse),
+	"POST /singbox/awg-outbounds/delete": v.lazy(() => api_OkResponse),
+	"POST /singbox/awg-outbounds/update": v.lazy(() => api_OkResponse),
 	"POST /singbox/config/user/apply": v.intersect([v.lazy(() => api_OkResponse), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_UserConfigApplyResponse))),
 })]),
@@ -3914,9 +3736,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /warpscout/scan/start": v.record(v.string(), v.unknown()),
 	"POST /warpscout/scan/stop": v.record(v.string(), v.unknown()),
 	"POST /warpscout/stats/reset": v.record(v.string(), v.unknown()),
-	"POST /zapret/control": v.lazy(() => api_zapretStatusResponse),
-	"POST /zapret/hostlist/save": v.lazy(() => api_zapretHostlistResponse),
-	"POST /zapret/strategies/reorder": v.lazy(() => zapret_Strategies),
 	"PUT /firc/webui": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_FircStatus))),
 })]),

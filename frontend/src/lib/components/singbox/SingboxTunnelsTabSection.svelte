@@ -12,14 +12,12 @@
 	import type { SingboxLayoutMode, TunnelRenderMode } from '$lib/constants/singboxLayout';
 	import type { SingboxTunnel } from '$lib/types';
 	import type { SubscriptionActiveCardVM, SingboxTunnelListStats } from '$lib/components/subscriptions/subscriptionVMs';
-	import { Globe, LayoutGrid, Link, Waypoints } from 'lucide-svelte';
+	import { Globe, LayoutGrid, Link } from 'lucide-svelte';
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
 	import RichText from '$lib/components/ui/RichText.svelte';
 	import { showSummary } from '$lib/stores/showSummary';
 
 	interface Props {
-		dashboardOn: boolean;
-		dashboardSingboxTunnels: SingboxTunnel[];
 		singboxTunnelsList: SingboxTunnel[];
 		sortedFilteredSingboxTunnels: SingboxTunnel[];
 		singboxTunnelListStats: SingboxTunnelListStats;
@@ -35,12 +33,9 @@
 		handleSingboxTunnelSortChange: (key: SingboxTunnelSortKey) => void;
 		openSingboxDetail: (tag: string) => void;
 		openWizard: (preselect: 'choose' | 'single' | 'inline' | 'url') => void;
-		openAwg3Import?: () => void;
 	}
 
 	let {
-		dashboardOn,
-		dashboardSingboxTunnels,
 		singboxTunnelsList,
 		sortedFilteredSingboxTunnels,
 		singboxTunnelListStats,
@@ -56,7 +51,6 @@
 		handleSingboxTunnelSortChange,
 		openSingboxDetail,
 		openWizard,
-		openAwg3Import,
 	}: Props = $props();
 
 </script>
@@ -65,7 +59,6 @@
 	<CreateIcon />
 {/snippet}
 
-	{#if !dashboardOn}
 	<SingboxInstallBanner />
 	{#if singboxTunnelsList.length > 0 || subscriptionsActiveCards.length > 0}
 		<div class="tunnels-toolbar">
@@ -100,8 +93,7 @@
 			</div>
 		</div>
 	{/if}
-	{/if}
-	{#if !dashboardOn && singboxTunnelsList.length === 0}
+	{#if singboxTunnelsList.length === 0}
 		<div class="empty-kinds">
 			<button type="button" class="empty-kind-card" onclick={() => openWizard('single')}>
 				<Link class="empty-kind-icon" size={28} strokeWidth={1.6} aria-hidden="true" />
@@ -124,15 +116,6 @@
 					{m.singbox_tabs_subscription_desc()}
 				</div>
 			</button>
-			{#if openAwg3Import}
-				<button type="button" class="empty-kind-card" onclick={openAwg3Import}>
-					<Waypoints class="empty-kind-icon" size={28} strokeWidth={1.6} aria-hidden="true" />
-					<div class="empty-kind-title">AWG3 Endpoint</div>
-					<div class="empty-kind-desc">
-						{m.singbox_tabs_awg3_desc()}
-					</div>
-				</button>
-			{/if}
 		</div>
 		<div class="info-card">
 			<h3 class="info-title">{m.singbox_tabs_about()}</h3>
@@ -166,8 +149,8 @@
 				</div>
 			</div>
 		</div>
-	{:else if singboxTunnelsList.length > 0 || (dashboardOn && dashboardSingboxTunnels.length > 0)}
-		{#if !dashboardOn && $showSummary}
+	{:else if singboxTunnelsList.length > 0}
+		{#if $showSummary}
 			<div class="awg-summary-row">
 				<StatStrip>
 					<Stat

@@ -1420,6 +1420,22 @@ func TestHandleErr_BindNotSelectable400(t *testing.T) {
 	}
 }
 
+// D1: direct на интерфейс AWG-туннеля — ввод (400 BIND_AWG_IFACE): по коду
+// форма показывает подсказку про «Выходы через AWG»; проверяются оба слота.
+func TestHandleErr_BindAWGIface400(t *testing.T) {
+	err := fmt.Errorf("%w: %q", router.ErrBindAWGIface, "nwg0")
+	for name, h := range map[string]func(http.ResponseWriter, string, error){
+		"router": newMockRouterHandler(&mockRouterSvc{}).handleErr,
+		"fakeip": newTestFakeIPConfigHandler(t).handleErr,
+	} {
+		rr := httptest.NewRecorder()
+		h(rr, "add-outbound", err)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "BIND_AWG_IFACE") {
+			t.Errorf("%s: status=%d body=%s", name, rr.Code, rr.Body.String())
+		}
+	}
+}
+
 // Адрес отправителя DNS-сервера — ввод (400 DNS_BIND_ADDRESS_INVALID), а не
 // 500; у слота fakeip свой handleErr, проверяются оба.
 func TestHandleErr_DNSBindAddress400(t *testing.T) {

@@ -213,6 +213,50 @@ func (c *RouteCommands) RemoveOwnHostRoute(ctx context.Context, host, comment st
 	return firstErr
 }
 
+// RemoveOwnHostRoutes снимает все host-route, подписанные comment, не зная
+// адреса: адреса берутся из running-config, каждый снимается
+// RemoveOwnHostRoute. Нужна владельцу, который адрес потерял (миграция clusterM
+// снимает обфускатор с записи туннеля, а host-route релея остаётся). Слепой
+// формы нет: конфигурация не прочиталась — адреса неизвестны, ошибка без
+// команд.
+func (c *RouteCommands) RemoveOwnHostRoutes(ctx context.Context, comment string) error {
+	if comment == "" || c.queries == nil || c.queries.RunningConfig == nil {
+		return fmt.Errorf("remove own host routes: нет подписи или running-config")
+	}
+	lines, err := c.queries.RunningConfig.Lines(ctx)
+	if err != nil {
+		return fmt.Errorf("remove own host routes: %w", err)
+	}
+	want := "!" + comment
+	seen := map[string]bool{}
+	var firstErr error
+	for _, line := range lines {
+		f := strings.Fields(strings.TrimSpace(line))
+		if len(f) < 4 || f[1] != "route" || net.ParseIP(f[3]) != nil || commentOf(f) != want {
+			continue
+		}
+		host := f[2]
+		switch f[0] {
+		case "ip":
+		case "ipv6":
+			if !strings.HasSuffix(host, "/128") {
+				continue
+			}
+			host = strings.TrimSuffix(host, "/128")
+		default:
+			continue
+		}
+		if net.ParseIP(host) == nil || seen[host] {
+			continue
+		}
+		seen[host] = true
+		if err := c.RemoveOwnHostRoute(ctx, host, comment); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 // ownHostRouteIfaces — интерфейсы записей host-route по адресу, подписанных
 // заданным комментарием. Формат строки: `ip route <host> <iface> auto
 // !<comment>`, у v6 — `ipv6 route <prefix>/128 <iface> auto !<comment>`

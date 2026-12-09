@@ -437,9 +437,9 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		if merged.Peer.Endpoint != existing.Peer.Endpoint {
 			return EditedTunnel{}, editRefused("endpoint обфусцированного туннеля не правится", "INVALID_OBFUSCATOR")
 		}
-		// Сравнение с записью, а не абсолютное состояние: ручной импорт
-		// ClusterM принимает любой .conf, в том числе с AWG-параметрами, и
-		// такой туннель иначе стал бы вечно нередактируемым.
+		// Сравнение с записью, а не абсолютное состояние: импорт Phobos не
+		// проверяет AWG-параметры .conf, и такой туннель иначе стал бы вечно
+		// нередактируемым.
 		if config.IsAWGObfuscated(&merged.Interface) &&
 			merged.Interface.AWGObfuscation != existing.Interface.AWGObfuscation {
 			return EditedTunnel{}, editRefused("параметры AWG несовместимы с обфускатором", "INVALID_OBFUSCATOR")
@@ -478,6 +478,7 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 	// переписать оркестратор, pingcheck. Транзакция читает её
 	// заново под локом, и та же функция кладёт на неё ТОЛЬКО присланные
 	// поля — всё остальное остаётся таким, каким его оставил сосед.
+	var saved storage.AWGTunnel
 	if err := h.store.Update(id, func(t *storage.AWGTunnel) error {
 		applyTunnelUpdate(t, &req)
 		// svc.Update, настраивая маршрут до нового endpoint'а, попутно
@@ -488,6 +489,7 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		if merged.ResolvedEndpointIP != "" && merged.ResolvedEndpointIP != existing.ResolvedEndpointIP {
 			t.ResolvedEndpointIP = merged.ResolvedEndpointIP
 		}
+		saved = *t
 		return nil
 	}); err != nil {
 		h.log.Warn("update", merged.Name, "Failed to update tunnel: "+err.Error())
@@ -552,7 +554,18 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		config.InterfaceKeysDropped(existing, &merged) &&
 		h.svc.GetState(ctx, id).State == tunnel.StateRunning
 
-	return EditedTunnel{Warnings: h.svc.CheckAddressConflicts(ctx, id), NeedsRestart: needsRestart}, nil
+	warnings := h.svc.CheckAddressConflicts(ctx, id)
+	// D3: DNS туннеля — адрес серверов dns-<tag> у выходов AWG на его
+	// интерфейсе; синхронизация перечитывает запись сама (R2). Карточка уже
+	// сохранена, поэтому сбой — предупреждение.
+	if h.awgDNSSync != nil && saved.Interface.DNS != existing.Interface.DNS {
+		if err := h.awgDNSSync(ctx, id); err != nil {
+			h.log.Warn("update", merged.Name, "DNS выходов AWG не обновлён: "+err.Error())
+			warnings = append(warnings, "DNS выходов AWG на этом туннеле не обновлён: "+err.Error())
+		}
+	}
+
+	return EditedTunnel{Warnings: warnings, NeedsRestart: needsRestart}, nil
 }
 
 // tunnelLockedMessage — текст 403 у всех шести защищённых операций (#818).
@@ -656,8 +669,8 @@ func (h *TunnelsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Route through svc.Delete so the refuse-on-delete check fires
-	// (returns ErrTunnelReferenced if the tunnel's awg-{id} tag is
-	// referenced by deviceproxy selector or any router rule).
+	// (returns ErrTunnelReferenced while an AWG outbound in 15-awg.json is
+	// bound to the tunnel interface).
 	if err := h.svc.Delete(r.Context(), id); err != nil {
 		var refErr service.ErrTunnelReferenced
 		if errors.As(err, &refErr) {
@@ -996,6 +1009,9 @@ func applyTunnelUpdate(t *storage.AWGTunnel, req *storage.AWGTunnel) {
 		t.ResolvedEndpointIP = ""
 	}
 	t.Peer = mergedPeer(t.Peer, req.Peer)
+	// Пометка о снятом обфускаторе живёт до первого сохранения карточки:
+	// пользователь её увидел. Из тела не берётся.
+	t.ObfuscatorRemoved = ""
 	if req.DefaultRouteSet {
 		// DefaultRouteSet — компаньон «поле прислали»: модалки эхо-шлют
 		// defaultRoute из GET-ответа, где компаньона нет, и без гарда

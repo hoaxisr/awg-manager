@@ -116,7 +116,7 @@ type Service interface {
 
 // ImportLink — поля, которые обязаны появиться ВМЕСТЕ с записью туннеля.
 type ImportLink struct {
-	// Obfuscator — туннель через wg-obfuscator (Phobos/ClusterM). LocalPort
+	// Obfuscator — туннель через wg-obfuscator (Phobos). LocalPort
 	// выбирает Import; бэкенд принудительно nativewg.
 	Obfuscator *storage.Obfuscator
 }

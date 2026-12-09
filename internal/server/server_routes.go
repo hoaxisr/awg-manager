@@ -59,7 +59,6 @@ type routeHandlers struct {
 	appLog                   *logging.Service
 	authHandler              *api.AuthHandler
 	tunnelsHandler           *api.TunnelsHandler
-	awgAnalyzeHandler        *api.AwgAnalyzeHandler
 	controlHandler           *api.ControlHandler
 	testingHandler           *api.TestingHandler
 	systemHandler            *api.SystemHandler
@@ -118,7 +117,7 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	h.tunnelsHandler.SetPingCheckService(s.pingCheckService)
 	h.tunnelsHandler.SetTrafficHistory(s.trafficHistory)
 	h.tunnelsHandler.SetOrchestrator(s.orch)
-	h.awgAnalyzeHandler = api.NewAwgAnalyzeHandler(s.tunnels, s.kmodLoader)
+	h.tunnelsHandler.SetAWGOutboundDNSSync(s.awgOutboundDNSSync)
 	h.controlHandler = api.NewControlHandler(s.tunnelService, s.tunnels, h.appLog)
 	h.controlHandler.SetPingCheckService(s.pingCheckService)
 	h.controlHandler.SetOrchestrator(s.orch)
@@ -385,7 +384,6 @@ func (s *Server) registerTunnelRoutes(mux *http.ServeMux, h *routeHandlers) {
 	mux.HandleFunc("/api/tunnels/export-all", h.guarded(h.tunnelsHandler.ExportAll))
 	mux.HandleFunc("/api/tunnels/replace", h.guarded(h.tunnelsHandler.ReplaceConf))
 	mux.HandleFunc("/api/tunnels/traffic", h.guarded(h.tunnelsHandler.Traffic))
-	mux.HandleFunc("/api/awg/analyze", h.guarded(h.awgAnalyzeHandler.Analyze))
 
 	// Control operations (protected + boot guarded)
 	mux.HandleFunc("/api/control/start", h.guarded(h.controlHandler.Start))
@@ -536,22 +534,6 @@ func (s *Server) registerRoutingRoutes(mux *http.ServeMux, h *routeHandlers) {
 	// DNS resolve for routing search
 	resolveHandler := api.NewResolveHandler()
 	mux.HandleFunc("/api/routing/resolve", h.guarded(resolveHandler.Resolve))
-
-	// Zapret (внешний anti-DPI движок). Чтение — любому вошедшему, а
-	// управление демоном и запись его файлов — только expert: UI показывает
-	// вкладку тому же уровню, и API не должен быть шире UI.
-	// Ставится только если сервис есть — без него вкладка не показывается.
-	if s.zapretService != nil {
-		zapretHandler := api.NewZapretHandler(s.zapretService, h.appLog)
-		zapretHandler.SetEventBus(s.bus)
-		mux.HandleFunc("/api/zapret/status", h.guarded(zapretHandler.Status))
-		mux.HandleFunc("/api/zapret/control", h.expertGuarded(zapretHandler.Control))
-		mux.HandleFunc("/api/zapret/strategies", h.guarded(zapretHandler.Strategies))
-		mux.HandleFunc("/api/zapret/strategies/reorder", h.expertGuarded(zapretHandler.ReorderStrategy))
-		mux.HandleFunc("/api/zapret/hostlists", h.guarded(zapretHandler.Hostlists))
-		mux.HandleFunc("/api/zapret/hostlist", h.guarded(zapretHandler.Hostlist))
-		mux.HandleFunc("/api/zapret/hostlist/save", h.expertGuarded(zapretHandler.SaveHostlist))
-	}
 
 	// Autolist operational API. Rule writes and config changes are expert-only;
 	// the satellite itself listens on loopback and has no diagnostic endpoints.
@@ -963,9 +945,6 @@ func (s *Server) wireCrossHandlers(mux *http.ServeMux, h *routeHandlers) {
 	h.accessPolicyHandler.SetEventBus(s.bus)
 	h.crHandler.SetEventBus(s.bus)
 	h.serverHandler.SetEventBus(s.bus)
-	if s.awg3Handler != nil {
-		s.awg3Handler.SetEventBus(s.bus)
-	}
 
 	// Cross-wire servers <-> managed for unified server:updated event
 	h.serverHandler.SetManagedHandler(h.managedHandler)
@@ -1237,6 +1216,10 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 
 	if s.awgOutboundsHandler != nil {
 		mux.HandleFunc("/api/singbox/awg-outbounds/tags", h.guarded(s.awgOutboundsHandler.ServeHTTP))
+		mux.HandleFunc("/api/singbox/awg-outbounds/interfaces", h.guarded(s.awgOutboundsHandler.Interfaces))
+		mux.HandleFunc("/api/singbox/awg-outbounds/add", h.guarded(s.awgOutboundsHandler.Create))
+		mux.HandleFunc("/api/singbox/awg-outbounds/update", h.guarded(s.awgOutboundsHandler.Update))
+		mux.HandleFunc("/api/singbox/awg-outbounds/delete", h.guarded(s.awgOutboundsHandler.Delete))
 	}
 
 	if s.subscriptionHandler != nil {
@@ -1275,13 +1258,6 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 		mux.HandleFunc("/api/singbox/router/dns/rewrites/update", h.guarded(rw.Update))
 		mux.HandleFunc("/api/singbox/router/dns/rewrites/delete", h.guarded(rw.Delete))
 		mux.HandleFunc("/api/singbox/router/dns/rewrites/move", h.guarded(rw.Move))
-	}
-
-	// AWG3 endpoint import/CRUD. One handler dispatches by method+path over
-	// both the collection route and the item route (trailing slash = subtree).
-	if s.awg3Handler != nil {
-		mux.HandleFunc("/api/awg3-endpoints", h.guarded(s.awg3Handler.Handle))
-		mux.HandleFunc("/api/awg3-endpoints/", h.guarded(s.awg3Handler.Handle))
 	}
 
 }
@@ -1530,6 +1506,11 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 				return res, err
 			}
 		})
+		// Компактный каталог: в tools/list — десяток инструментов вместо
+		// сотни, остальные вызываются через call_*. Добавляется ПОСЛЕДНИМ:
+		// выполняется первым и подменяет имя до того, как его увидят
+		// дедлайн, проверка области ключа и журнал (см. mcp.CompactTools).
+		mcpServer.AddReceivingMiddleware(mcp.CompactTools())
 		return mcp.NewHTTPHandler(mcpServer)
 	}}
 	// Собственный throttle: web-login throttle делит ключ (IP клиента) со

@@ -80,34 +80,15 @@ type ServiceImpl struct {
 	invalidatorOnce sync.Once
 	invalidatorStop func() // unsubscribe шины; nil, пока инвалидатор не поднят
 
-	awgSyncer AWGSyncer
-
-	deviceProxyRefs DeviceProxyRefChecker
-	routerRefs      RouterRefChecker
+	boundOutbounds BoundOutboundChecker
 }
-
-type AWGSyncer interface {
-	SyncAWGOutbounds(ctx context.Context) error
-}
-
-func (s *ServiceImpl) SetAWGSyncer(sync AWGSyncer) { s.awgSyncer = sync }
 
 // SetOpkgTunPool задаёт пул номеров OpkgTun и предикат поддержки прошивкой.
 func (s *ServiceImpl) SetOpkgTunPool(pool *opkgtun.Pool, supported func() bool) {
 	s.opkgPool, s.opkgTunSupported = pool, supported
 }
 
-func (s *ServiceImpl) SetDeviceProxyRefChecker(c DeviceProxyRefChecker) { s.deviceProxyRefs = c }
-func (s *ServiceImpl) SetRouterRefChecker(c RouterRefChecker)           { s.routerRefs = c }
-
-func (s *ServiceImpl) notifyAWGSyncer(ctx context.Context) {
-	if s.awgSyncer == nil {
-		return
-	}
-	if err := s.awgSyncer.SyncAWGOutbounds(ctx); err != nil {
-		s.appLog.Warn("awg-sync", "", err.Error())
-	}
-}
+func (s *ServiceImpl) SetBoundOutboundChecker(c BoundOutboundChecker) { s.boundOutbounds = c }
 
 // New creates a new TunnelService.
 func New(
@@ -442,7 +423,6 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 	}
 
 	s.logInfo("update", tunnelID, "Tunnel updated")
-	s.notifyAWGSyncer(ctx)
 	s.invalidateState(newStored.ID)
 	return nil
 }
@@ -957,12 +937,6 @@ func (s *ServiceImpl) Import(ctx context.Context, confContent, name, backend str
 	parsed.Backend = backend
 
 	if link.Obfuscator != nil {
-		// Ручной ClusterM принимает любой .conf, а AWG-параметры легли бы
-		// ASC-обфускацией поверх обфускации релея — правка туннеля это уже
-		// отвергает (applyTunnelUpdate), импорт был несимметричен (F119 5.7).
-		if link.Obfuscator.Flavor == storage.ObfuscatorFlavorClusterM && config.IsAWGObfuscated(&parsed.Interface) {
-			return nil, fmt.Errorf("параметры AWG несовместимы с обфускатором ClusterM: уберите Jc/Jmin/Jmax/S1–S4/H1–H4/I1–I5 из .conf")
-		}
 		// Выбор порта и запись — под одним importIDMu: иначе два параллельных
 		// импорта видят один свободный порт по стору и оба его занимают (F119 4.1).
 		s.importIDMu.Lock()

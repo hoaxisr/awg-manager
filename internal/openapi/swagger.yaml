@@ -79,19 +79,75 @@ definitions:
         example: 0
         type: integer
     type: object
+  api.AWGOutboundDeleteRequest:
+    properties:
+      tag:
+        example: nl
+        type: string
+    type: object
+  api.AWGOutboundInputDTO:
+    properties:
+      bind_interface:
+        example: nwg0
+        type: string
+      dns_via_interface:
+        description: |-
+          DNSViaInterface — домены outbound'а резолвит его DNS-сервер dns-<tag>
+          (DNS туннеля, иначе 1.1.1.1) через сам outbound. В update отсутствие
+          поля сохраняет текущее состояние.
+        example: true
+        type: boolean
+      tag:
+        example: nl
+        type: string
+    type: object
+  api.AWGOutboundInterfaceDTO:
+    properties:
+      kind:
+        enum:
+        - managed
+        - system
+        example: managed
+        type: string
+      label:
+        example: My VPN
+        type: string
+      name:
+        example: nwg0
+        type: string
+      up:
+        example: true
+        type: boolean
+    type: object
+  api.AWGOutboundInterfacesResponse:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/api.AWGOutboundInterfaceDTO'
+        type: array
+      success:
+        example: true
+        type: boolean
+    type: object
   api.AWGOutboundTagDTO:
     properties:
+      dnsViaInterface:
+        example: true
+        type: boolean
       iface:
         example: nwg0
         type: string
       kind:
+        enum:
+        - managed
+        - system
         example: managed
         type: string
       label:
         example: My VPN
         type: string
       tag:
-        example: awg-vpn0
+        example: nl
         type: string
     type: object
   api.AWGOutboundTagsResponse:
@@ -103,6 +159,14 @@ definitions:
       success:
         example: true
         type: boolean
+    type: object
+  api.AWGOutboundUpdateRequest:
+    properties:
+      outbound:
+        $ref: '#/definitions/api.AWGOutboundInputDTO'
+      tag:
+        example: nl
+        type: string
     type: object
   api.AWGPeerDTO:
     properties:
@@ -343,246 +407,6 @@ definitions:
       path:
         example: /config
         type: string
-    type: object
-  api.Awg3ImportRequest:
-    properties:
-      config:
-        type: object
-      tag:
-        example: amsterdam
-        type: string
-    type: object
-  api.Awg3ListResponse:
-    properties:
-      data:
-        items:
-          $ref: '#/definitions/api.Awg3TunnelDTO'
-        type: array
-      success:
-        example: true
-        type: boolean
-    type: object
-  api.Awg3RenameRequest:
-    properties:
-      tag:
-        example: berlin
-        type: string
-    type: object
-  api.Awg3TunnelDTO:
-    properties:
-      disableCookies:
-        example: true
-        type: boolean
-      headerProtection:
-        example: true
-        type: boolean
-      host:
-        example: vpn.example.com:51820
-        type: string
-      id:
-        example: awg3-Ab12Cd34Ef
-        type: string
-      keepaliveTimeout:
-        example: "25"
-        type: string
-      maxHandshakeAttempts:
-        example: "5"
-        type: string
-      randomTrailers:
-        description: |-
-          AWG 3.1 device flags, read-only like the timers above. RandomTrailers is
-          not negotiated on the wire and needs 3.1 on both ends.
-        example: true
-        type: boolean
-      rejectAfterTime:
-        example: "180"
-        type: string
-      rekeyAfterTime:
-        example: 120-150
-        type: string
-      rekeyTimeout:
-        description: |-
-          AWG3 device timers — read-only passthrough from the imported config
-          (edited only in RouteBox). Strings as RouteBox emits them (may be ranges
-          like "120-150"); omitted when the config carries no such field.
-        example: "5"
-        type: string
-      tag:
-        example: amsterdam
-        type: string
-    type: object
-  api.AwgAnalyzeData:
-    properties:
-      errors:
-        items:
-          $ref: '#/definitions/api.AwgAnalyzeIssue'
-        type: array
-      interface:
-        $ref: '#/definitions/api.AwgAnalyzeInterface'
-      peer:
-        $ref: '#/definitions/api.AwgAnalyzePeer'
-      version:
-        example: awg3.1
-        type: string
-      warnings:
-        items:
-          $ref: '#/definitions/api.AwgAnalyzeIssue'
-        type: array
-    type: object
-  api.AwgAnalyzeInterface:
-    properties:
-      address:
-        example: 10.8.0.2/32
-        type: string
-      contentPaddingAddition:
-        example: 0-64
-        type: string
-      disableCookies:
-        example: false
-        type: boolean
-      dns:
-        example: 10.8.0.1
-        type: string
-      h1:
-        example: "1"
-        type: string
-      h2:
-        example: "2"
-        type: string
-      h3:
-        example: "3"
-        type: string
-      h4:
-        example: "4"
-        type: string
-      headerProtection:
-        description: |-
-          HeaderProtection — ключ задан и валиден (32 байта base64). Сам ключ
-          не возвращается.
-        example: true
-        type: boolean
-      i1:
-        example: <b 0xc0000001>
-        type: string
-      i2:
-        example: ""
-        type: string
-      i3:
-        example: ""
-        type: string
-      i4:
-        example: ""
-        type: string
-      i5:
-        example: ""
-        type: string
-      jc:
-        example: 4
-        type: integer
-      jmax:
-        example: 1000
-        type: integer
-      jmin:
-        example: 50
-        type: integer
-      keepaliveTimeout:
-        example: ""
-        type: string
-      maxHandshakeAttempts:
-        example: ""
-        type: string
-      mtu:
-        example: 1420
-        type: integer
-      mtuSet:
-        description: |-
-          MTUSet — ключ MTU есть в тексте; иначе значение выше — дефолт парсера
-          (1280), а не выбор пользователя.
-        example: true
-        type: boolean
-      randomTrailers:
-        example: true
-        type: boolean
-      rejectAfterTime:
-        example: ""
-        type: string
-      rekeyAfterTime:
-        example: ""
-        type: string
-      rekeyTimeout:
-        example: ""
-        type: string
-      s1:
-        example: 12
-        type: integer
-      s2:
-        example: 5
-        type: integer
-      s3:
-        example: 12
-        type: integer
-      s4:
-        example: 12
-        type: integer
-    type: object
-  api.AwgAnalyzeIssue:
-    properties:
-      code:
-        example: hp_padding_min
-        type: string
-      message:
-        example: Описание ошибки или предупреждения
-        type: string
-    type: object
-  api.AwgAnalyzePeer:
-    properties:
-      allowedIPs:
-        example:
-        - 0.0.0.0/0
-        - ::/0
-        items:
-          type: string
-        type: array
-      allowedIPsSet:
-        example: true
-        type: boolean
-      endpoint:
-        example: vpn.example.com:51820
-        type: string
-      hasPresharedKey:
-        example: true
-        type: boolean
-      keepaliveSet:
-        example: true
-        type: boolean
-      persistentKeepalive:
-        example: 25-35
-        type: string
-      presharedKeyFromStore:
-        description: |-
-          PresharedKeyFromStore — PSK взят из хранилища по tunnelId, в тексте
-          его не было.
-        example: false
-        type: boolean
-    type: object
-  api.AwgAnalyzeRequest:
-    properties:
-      conf:
-        example: |
-          [Interface]
-          PrivateKey = ...
-        type: string
-      tunnelId:
-        example: awg1
-        type: string
-    type: object
-  api.AwgAnalyzeResponse:
-    properties:
-      data:
-        $ref: '#/definitions/api.AwgAnalyzeData'
-      success:
-        example: true
-        type: boolean
     type: object
   api.BackupWarningDTO:
     properties:
@@ -2081,11 +1905,6 @@ definitions:
         type: string
       name:
         type: string
-      obfuscator:
-        allOf:
-        - $ref: '#/definitions/api.ObfuscatorImportRequest'
-        description: Obfuscator — параметры релея руками (ClusterM). Несовместимо
-          с [instance] в Content.
     type: object
   api.KeenDNSCloudCandidate:
     properties:
@@ -2849,7 +2668,6 @@ definitions:
       flavor:
         enum:
         - phobos
-        - clusterm
         example: phobos
         type: string
       idleTimeout:
@@ -2879,24 +2697,6 @@ definitions:
         example: 1.2.3.4:51824
         type: string
     type: object
-  api.ObfuscatorImportRequest:
-    properties:
-      flavor:
-        description: '"phobos" | "clusterm" (пусто = clusterm)'
-        type: string
-      idleTimeout:
-        type: integer
-      key:
-        type: string
-      masking:
-        type: string
-      maxDummy:
-        type: integer
-      obfuscateBytes:
-        type: integer
-      target:
-        type: string
-    type: object
   api.ObfuscatorInstallMessage:
     properties:
       message:
@@ -2906,7 +2706,7 @@ definitions:
   api.ObfuscatorInstallRequest:
     properties:
       subsystem:
-        description: Subsystem — obf-phobos | obf-clusterm.
+        description: Subsystem — obf-phobos.
         example: obf-phobos
         type: string
     type: object
@@ -2931,7 +2731,6 @@ definitions:
       flavor:
         enum:
         - phobos
-        - clusterm
         example: phobos
         type: string
       localPort:
@@ -7314,6 +7113,9 @@ definitions:
         type: string
       obfuscator:
         $ref: '#/definitions/api.ObfuscatorItemDTO'
+      obfuscatorRemoved:
+        example: clusterm
+        type: string
       pingCheck:
         $ref: '#/definitions/api.TunnelPingCheckStatus'
       resolvedIspInterface:
@@ -8148,31 +7950,6 @@ definitions:
     properties:
       action:
         type: string
-    type: object
-  api.zapretHostlistResponse:
-    properties:
-      content:
-        type: string
-      id:
-        $ref: '#/definitions/zapret.HostlistID'
-      path:
-        type: string
-      restartError:
-        type: string
-      revision:
-        type: string
-    type: object
-  api.zapretHostlistsResponse:
-    properties:
-      hostlists:
-        items:
-          $ref: '#/definitions/zapret.HostlistInfo'
-        type: array
-    type: object
-  api.zapretStatusResponse:
-    properties:
-      zapretStatus:
-        $ref: '#/definitions/zapret.Status'
     type: object
   autolistdetect.CheckEvidence:
     properties:
@@ -9288,282 +9065,6 @@ definitions:
         description: '"queryInHeader"'
         type: string
     type: object
-  zapret.HostlistID:
-    enum:
-    - user
-    - exclude
-    - auto
-    - main
-    type: string
-    x-enum-varnames:
-    - HostlistUser
-    - HostlistExclude
-    - HostlistAuto
-    - HostlistMain
-  zapret.HostlistInfo:
-    properties:
-      domains:
-        description: |-
-          Domains/IPs — разбор содержимого. Для zapret-hosts-user.txt это
-          важно: IP там разрешаются в отдельный список ipset'ом, но сами
-          демоны в MODE_FILTER=hostlist их не видят.
-        type: integer
-      editable:
-        type: boolean
-      entries:
-        description: Entries — число непустых строк (минус комментарии).
-        type: integer
-      exists:
-        type: boolean
-      generated:
-        type: boolean
-      gzipped:
-        type: boolean
-      id:
-        $ref: '#/definitions/zapret.HostlistID'
-      ips:
-        type: integer
-      path:
-        type: string
-      warnings:
-        items:
-          $ref: '#/definitions/zapret.Warning'
-        type: array
-    type: object
-  zapret.LuaInstance:
-    properties:
-      args:
-        description: Args — остальные аргументы после двоеточия, как есть.
-        type: string
-      function:
-        description: Function — имя функции (fake, multisplit, circular, send, drop…).
-        type: string
-      key:
-        description: Key — значение :key=, метка пула для циклического перебора.
-        type: string
-      slot:
-        description: |-
-          Strategy — значение :strategy=N, если есть. Именно по нему
-          circular перебирает варианты, поэтому это полезно показать.
-        type: string
-    type: object
-  zapret.ProcessState:
-    enum:
-    - not_installed
-    - stopped
-    - running
-    type: string
-    x-enum-varnames:
-    - StateNotInstalled
-    - StateStopped
-    - StateRunning
-  zapret.Status:
-    properties:
-      activeBase:
-        description: |-
-          ActiveBase — каталог, из которого реально запущен демон. Пусто, если
-          демон сейчас не запущен и выбрать нечего.
-        type: string
-      base:
-        type: string
-      binary:
-        type: string
-      config:
-        type: string
-      conflict:
-        description: |-
-          Conflict means the resolver found candidates but could not safely map
-          one selected installation (for example, two live bases or an unknown
-          process owner). Mutating endpoints reject the same condition.
-        type: boolean
-      flavor:
-        description: 'Flavor — что именно нашлось: "zapret2" или "zapret".'
-        type: string
-      hasUserHostlist:
-        description: HasUserHostlist — есть ли непустой пользовательский список.
-        type: boolean
-      hostlistCount:
-        type: integer
-      initScript:
-        type: string
-      installed:
-        description: Installed — найдены каталог с config'ом и переменная опций.
-        type: boolean
-      lastError:
-        type: string
-      optVar:
-        description: |-
-          OptVar — NFQWS2_OPT или NFQWS_OPT; в каких именно переменных
-          лежат стратегии, показываем явно, иначе непонятно что править.
-        type: string
-      otherInstalls:
-        description: |-
-          OtherInstalls — прочие найденные установки, кроме Base. На роутере
-          их бывает несколько (zapret v1 в /opt/zapret, zapret2 в
-          /opt/zapret2 и, скажем, zapret22 в /opt/zapret22), и пользователю
-          полезно знать, что AWGM смотрит только на рабочую: иначе непонятно,
-          почему правка в одном каталоге не изменила поведение.
-        items:
-          type: string
-        type: array
-      package:
-        description: |-
-          Package — имя opkg-пакета, если zapret ставился пакетом. В
-          репозитории Entware его нет, поэтому это всегда локальный .ipk.
-        type: string
-      packageVersion:
-        type: string
-      pids:
-        items:
-          type: integer
-        type: array
-      processState:
-        $ref: '#/definitions/zapret.ProcessState'
-      running:
-        type: boolean
-      strategyCount:
-        description: StrategyCount / HostlistCount — сводка для бейджа вкладки.
-        type: integer
-      version:
-        description: Version — nfqws2 --version, если удалось получить.
-        type: string
-    type: object
-  zapret.Strategies:
-    properties:
-      config:
-        type: string
-      items:
-        items:
-          $ref: '#/definitions/zapret.Strategy'
-        type: array
-      optVar:
-        type: string
-      parseWarnings:
-        description: ParseWarnings — проблемы уровня файла (а не отдельной стратегии).
-        items:
-          $ref: '#/definitions/zapret.Warning'
-        type: array
-      raw:
-        description: |-
-          Raw — значение переменной как есть. Нужно для «показать как есть»
-          и для отладки: парсер не обязан понимать все опции nfqws2.
-        type: string
-      revision:
-        type: string
-    type: object
-  zapret.Strategy:
-    properties:
-      filterIcmp:
-        type: string
-      filterIpp:
-        type: string
-      filterL3:
-        type: string
-      filterL7:
-        type: string
-      filterTcp:
-        type: string
-      filterUdp:
-        type: string
-      hostlistAuto:
-        description: |-
-          HostlistAuto — автосписок (--hostlist-auto=). В отличие от
-          прочих, его пишет сам nfqws2 по итогам детекта блокировок.
-        items:
-          $ref: '#/definitions/zapret.StrategyHostlist'
-        type: array
-      hostlistExcludes:
-        description: HostlistExcludes — списки исключений (--hostlist-exclude=).
-        items:
-          $ref: '#/definitions/zapret.StrategyHostlist'
-        type: array
-      hostlists:
-        description: |-
-          Hostlists — подключённые к профилю списки доменов (--hostlist=).
-          Ключ — путь из конфига, значение — сколько доменов в файле.
-        items:
-          $ref: '#/definitions/zapret.StrategyHostlist'
-        type: array
-      inRange:
-        type: string
-      index:
-        description: |-
-          Index — позиция в файле. 0-based; приоритет = чем меньше, тем
-          раньше проверяется фильтр.
-        type: integer
-      ipsets:
-        description: Ipsets — списки адресов (--ipset=).
-        items:
-          $ref: '#/definitions/zapret.StrategyHostlist'
-        type: array
-      luaDesync:
-        description: |-
-          LuaDesync — цепочка вызовов Lua, из которых и состоит собственно
-          обход. Порядок значит и здесь тоже.
-        items:
-          $ref: '#/definitions/zapret.LuaInstance'
-        type: array
-      name:
-        type: string
-      outRange:
-        type: string
-      payload:
-        type: string
-      placeholders:
-        description: |-
-          Placeholders — маркеры <HOSTLIST> / <HOSTLIST_NOAUTO>, найденные в
-          профиле как отдельные токены. Их разворачивает init-скрипт zapret
-          при старте, поэтому на карточке они показываются как развёрнутые
-          в конкретные файлы, а не как путь.
-        items:
-          type: string
-        type: array
-      raw:
-        description: Raw — исходная строка опций профиля без завершающего --new.
-        type: string
-      warnings:
-        description: |-
-          Warnings — предупреждения о конкретных граблях этой стратегии
-          (например, ipset-фильтр, который молча ничего не делает в
-          режиме MODE_FILTER=hostlist). Показываются прямо на карточке.
-        items:
-          $ref: '#/definitions/zapret.Warning'
-        type: array
-    type: object
-  zapret.StrategyHostlist:
-    properties:
-      entries:
-        type: integer
-      exists:
-        description: |-
-          Exists=false означает, что nfqws2 не запустится: RegisterHostlist
-          требует существующий непустой файл иначе завершает процесс.
-        type: boolean
-      fromPlaceholder:
-        description: |-
-          FromPlaceholder заполнен, когда ссылка пришла не явным путём, а
-          плейсхолдером <HOSTLIST>: его init-скрипт zapret разворачивает в
-          несколько реальных списков при старте. Пусто = путь указан явно.
-        type: string
-      hasIps:
-        description: |-
-          HasIPs — в списке есть адреса или подсети. Значимо только в паре с
-          Domains: если адреса есть, а доменов нет, список не сработает в
-          MODE_FILTER=hostlist (см. strategyWarnings).
-        type: boolean
-      ipOnly:
-        description: IPOnly — в списке только адреса, ни одного домена.
-        type: boolean
-      path:
-        type: string
-    type: object
-  zapret.Warning:
-    properties:
-      code:
-        type: string
-      detail:
-        type: string
-    type: object
 info:
   contact: {}
   description: HTTP API for the AWG Manager daemon (tunnels, routing, system).
@@ -10106,163 +9607,6 @@ paths:
       summary: Autolist satellite status
       tags:
       - autolist
-  /awg/analyze:
-    post:
-      consumes:
-      - application/json
-      description: Классификация версии, нормализованные поля без ключевого материала,
-        ошибки совместимости с модулем и предупреждения о версии модуля. tunnelId
-        подставляет PrivateKey/PresharedKey из хранилища, если их нет в тексте.
-      parameters:
-      - description: Текст conf и опциональный tunnelId
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/api.AwgAnalyzeRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.AwgAnalyzeResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Анализ AWG/WireGuard .conf
-      tags:
-      - tunnels
-  /awg3-endpoints:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.Awg3ListResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: List AWG3 endpoints
-      tags:
-      - awg3-endpoints
-    post:
-      consumes:
-      - application/json
-      parameters:
-      - description: Tag and endpoint config
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/api.Awg3ImportRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.Awg3ListResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Import an AWG3 endpoint
-      tags:
-      - awg3-endpoints
-  /awg3-endpoints/{id}:
-    delete:
-      parameters:
-      - description: Endpoint id
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.Awg3ListResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Delete an AWG3 endpoint
-      tags:
-      - awg3-endpoints
-    patch:
-      consumes:
-      - application/json
-      parameters:
-      - description: Endpoint id
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: New tag
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/api.Awg3RenameRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.Awg3ListResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Rename an AWG3 endpoint
-      tags:
-      - awg3-endpoints
   /boot-status:
     get:
       description: 'Public snapshot: initializing flag, phase, instance id.'
@@ -13186,7 +12530,7 @@ paths:
   /obfuscator/install/status:
     get:
       parameters:
-      - description: 'Подсистема: obf-phobos|obf-clusterm'
+      - description: 'Подсистема: obf-phobos'
         in: query
         name: subsystem
         required: true
@@ -14924,11 +14268,113 @@ paths:
       summary: Signature generate
       tags:
       - signature
+  /singbox/awg-outbounds/add:
+    post:
+      consumes:
+      - application/json
+      description: Adds a direct outbound bound to an AWG tunnel interface to 15-awg.json;
+        dns_via_interface adds its dns-<tag> server. One outbound per interface and
+        tags taken by other slots (outbounds and DNS servers, every copy) are refused
+        (409); a candidate failing the merged sing-box check is refused (400) and
+        nothing is written.
+      parameters:
+      - description: AWG outbound
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.AWGOutboundInputDTO'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.OkResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Add AWG outbound
+      tags:
+      - singbox
+  /singbox/awg-outbounds/delete:
+    post:
+      consumes:
+      - application/json
+      description: Removes an AWG outbound and its dns-<tag> server; refused (409)
+        while either is referenced.
+      parameters:
+      - description: Tag
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.AWGOutboundDeleteRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.OkResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Delete AWG outbound
+      tags:
+      - singbox
+  /singbox/awg-outbounds/interfaces:
+    get:
+      description: Managed AWG tunnels (kernel and NativeWG) and system WireGuard
+        tunnels, without awg-manager servers, with tunnel labels. A failed source
+        is logged and the rest is returned.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.AWGOutboundInterfacesResponse'
+        "405":
+          description: Method Not Allowed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: List AWG tunnel interfaces for AWG outbounds
+      tags:
+      - singbox
   /singbox/awg-outbounds/tags:
     get:
-      description: Returns the catalog of AWG-direct outbound tags currently exposed
-        to sing-box (one per managed/system AWG tunnel). Used by the singbox-router
-        rule editor outbound dropdown.
+      description: Returns the AWG outbounds of 15-awg.json (direct + bind_interface
+        on an AWG tunnel interface), created by the user. Used by outbound pickers
+        and the autolist satellite.
       produces:
       - application/json
       responses:
@@ -14947,6 +14393,49 @@ paths:
       security:
       - CookieAuth: []
       summary: List AWG outbound tags
+      tags:
+      - singbox
+  /singbox/awg-outbounds/update:
+    post:
+      consumes:
+      - application/json
+      description: Renames, rebinds or toggles DNS of an AWG outbound. Rename and
+        DNS removal are refused (409) while the old tag or its dns-<tag> is referenced;
+        moving onto an interface used by another outbound is refused (409); a candidate
+        failing the merged sing-box check is refused (400).
+      parameters:
+      - description: Tag + new outbound
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.AWGOutboundUpdateRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.OkResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Update AWG outbound
       tags:
       - singbox
   /singbox/config-preview:
@@ -22784,178 +22273,6 @@ paths:
       summary: WARP autopilot targets
       tags:
       - warpscout
-  /zapret/control:
-    post:
-      consumes:
-      - application/json
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.zapretStatusResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Zapret control
-      tags:
-      - zapret
-  /zapret/hostlist:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.zapretHostlistResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Zapret hostlist content
-      tags:
-      - zapret
-  /zapret/hostlist/save:
-    post:
-      consumes:
-      - application/json
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.zapretHostlistResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Save zapret hostlist
-      tags:
-      - zapret
-  /zapret/hostlists:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.zapretHostlistsResponse'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Zapret hostlists
-      tags:
-      - zapret
-  /zapret/status:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.zapretStatusResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Zapret status
-      tags:
-      - zapret
-  /zapret/strategies:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/zapret.Strategies'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Zapret strategies
-      tags:
-      - zapret
-  /zapret/strategies/reorder:
-    post:
-      consumes:
-      - application/json
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/zapret.Strategies'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Reorder zapret strategy
-      tags:
-      - zapret
 securityDefinitions:
   CookieAuth:
     description: Session cookie set by POST /auth/login. Omit for public routes.

@@ -8,7 +8,6 @@ import type { PollingStore } from './polling';
  * этот union и падает на ключе, который бэкенд публикует, а фронт не знает.
  */
 export type ResourceKey =
-	| 'awg3'                        // ResourceAwg3
 	| 'tunnels'                     // ResourceTunnels
 	| 'servers'                     // ResourceServers
 	| 'singbox.status'              // ResourceSingboxStatus
@@ -26,7 +25,6 @@ export type ResourceKey =
 	| 'routing.policyInterfaces'    // ResourceRoutingPolicyInterfaces
 	| 'routing.clientRoutes'        // ResourceRoutingClientRoutes
 	| 'routing.tunnels'             // ResourceRoutingTunnels
-	| 'routing.zapretStatus'        // ResourceRoutingZapretStatus
 	| 'routing.autolistStatus'      // публикатора НЕТ: сателлит — внешний процесс, стор живёт на опросе
 	| 'deviceproxy.config'           // ResourceDeviceProxyConfig   — also clears missing-target banner
 	| 'deviceproxy.outbounds'       // публикатора НЕТ: ключ живёт ради invalidateAll() при выходе из отказа

@@ -36,7 +36,6 @@ export type RoutingSubTab =
 	| 'clientRoutes'
 	| 'dnsRoutes'
 	| 'ipRoutes'
-	| 'zapret'
 	| 'geoData'
 	| 'autolist'
 	| 'singboxRouter';
@@ -59,11 +58,9 @@ const ROUTING_SUBTAB_MIN_LEVEL: Record<RoutingSubTab, UsageLevel> = {
 	clientRoutes: 'basic',
 	dnsRoutes: 'basic',
 	ipRoutes: 'advanced',
-	// Zapret — правка параметров чужого демона и его списков.
-	zapret: 'expert',
 	geoData: 'expert',
 	// Autolist — сателлит, чей auto-режим добавляет правила в маршрутизацию
-	// без ручного подтверждения каждого: уровень доверия Zapret.
+	// без ручного подтверждения каждого.
 	autolist: 'expert',
 	singboxRouter: 'expert',
 };
@@ -72,9 +69,6 @@ const LEVEL_RANK: Record<UsageLevel, number> = { basic: 0, advanced: 1, expert: 
 
 /** Блок «Внешний вид» / цветовая схема — не ниже «Расширенного». */
 export const APPEARANCE_SETTINGS_MIN_LEVEL: UsageLevel = 'advanced';
-
-/** Режим дашборда на странице туннелей (#142) — не ниже «Расширенного». */
-export const TUNNEL_DASHBOARD_MIN_LEVEL: UsageLevel = 'advanced';
 
 /** Переключатель stable/develop — только на «Продвинутом». */
 export const UPDATE_CHANNEL_MIN_LEVEL: UsageLevel = 'expert';
@@ -94,10 +88,6 @@ export function isUsageLevelAtLeast(level: UsageLevel, minimum: UsageLevel): boo
 
 export function isAppearanceSettingsVisible(level: UsageLevel): boolean {
 	return isUsageLevelAtLeast(level, APPEARANCE_SETTINGS_MIN_LEVEL);
-}
-
-export function isTunnelDashboardAvailable(level: UsageLevel): boolean {
-	return isUsageLevelAtLeast(level, TUNNEL_DASHBOARD_MIN_LEVEL);
 }
 
 export function isUpdateChannelSwitchVisible(level: UsageLevel): boolean {

@@ -21,10 +21,10 @@ describe('ObfuscatorBinariesCard', () => {
 	// «не установлен» молча отвязала бы его.
 	it('у неустановленного обфускатора «Установить» — единственная кнопка', () => {
 		render(ObfuscatorBinariesCard, {
-			rows: [row('obf-phobos', 'wg-obfuscator (Phobos)'), row('obf-clusterm', 'wg-obfuscator (ClusterM)')],
+			rows: [row('obf-phobos', 'wg-obfuscator (Phobos)')],
 		});
 		const groups = document.querySelectorAll('.component-actions');
-		expect(groups.length).toBe(2);
+		expect(groups.length).toBe(1);
 		for (const g of groups) {
 			expect([...g.children].map((c) => c.textContent?.trim())).toEqual(['Установить']);
 		}
@@ -32,7 +32,7 @@ describe('ObfuscatorBinariesCard', () => {
 
 	it('выключатель ядра — под строкой Phobos', () => {
 		render(ObfuscatorBinariesCard, {
-			rows: [row('obf-phobos', 'wg-obfuscator (Phobos)', true), row('obf-clusterm', 'wg-obfuscator (ClusterM)')],
+			rows: [row('obf-phobos', 'wg-obfuscator (Phobos)', true)],
 			phobosKernel,
 		});
 		expect(screen.getByTestId('kernel').previousElementSibling?.textContent).toContain('Phobos');
@@ -50,7 +50,7 @@ describe('ObfuscatorBinariesCard', () => {
 
 	it('удаление заперто, пока есть туннели с обфускатором', () => {
 		render(ObfuscatorBinariesCard, {
-			rows: [{ ...row('obf-clusterm', 'wg-obfuscator (ClusterM)', true), instances: 2 }],
+			rows: [{ ...row('obf-phobos', 'wg-obfuscator (Phobos)', true), instances: 2 }],
 		});
 		const del = screen.getByRole('button', { name: 'Удалить' });
 		expect((del as HTMLButtonElement).disabled).toBe(true);

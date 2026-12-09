@@ -46,6 +46,9 @@ type Service struct {
 	// SetKeenDNSEnabled на старте и каждый Reconcile.
 	keenDNSOn    bool
 	keenDNSExtra string
+	// awaitPreset — состояние пресета ещё не пришло от роутера
+	// (AwaitKeenDNSPreset); снимается первым SetKeenDNSEnabled.
+	awaitPreset bool
 }
 
 func NewService(store Store, orch Orchestrator) *Service {
@@ -184,10 +187,25 @@ func (s *Service) Move(from, to int) error {
 	return s.flush()
 }
 
+// AwaitKeenDNSPreset сообщает, что состояние пресета KeenDNS придёт от роутера
+// (SetKeenDNSEnabled). До него Resync слот не пишет: блок пресета ещё
+// неизвестен, и запись без него на каждом старте выключала бы слот, а
+// SetKeenDNSEnabled через секунды писал бы его обратно (F992). Слот при этом
+// помечается грязным — первый SetKeenDNSEnabled пересоберёт его в любом случае.
+func (s *Service) AwaitKeenDNSPreset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.awaitPreset = true
+}
+
 // Resync пересобирает слот из текущего содержимого стора.
 func (s *Service) Resync() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.awaitPreset {
+		s.slotDirty = true
+		return nil
+	}
 	return s.flush()
 }
 
@@ -213,6 +231,9 @@ func (s *Service) SetKeenDNSEnabled(on bool, extraDomain string) error {
 	if err != nil {
 		return err
 	}
+	// Состояние пресета пришло — дальше Resync пишет сразу, даже если сам
+	// этот вызов выйдет ниже без записи.
+	s.awaitPreset = false
 	if !dropped && !s.slotDirty && s.keenDNSOn == on && s.keenDNSExtra == extra {
 		return nil
 	}

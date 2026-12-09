@@ -23,16 +23,15 @@ func TestValidate(t *testing.T) {
 		}
 	}
 	cases := map[string]storage.Obfuscator{
-		"no target":         {Flavor: "phobos", Key: "k", Masking: "STUN"},
-		"bad target":        {Flavor: "phobos", Target: "host", Key: "k", Masking: "STUN"},
-		"loopback target":   {Flavor: "phobos", Target: "127.0.0.1:1", Key: "k", Masking: "STUN"},
-		"no key":            {Flavor: "phobos", Target: "h:1", Masking: "STUN"},
-		"bad masking":       {Flavor: "phobos", Target: "h:1", Key: "k", Masking: "TLS"},
-		"media on clusterm": {Flavor: "clusterm", Target: "h:1", Key: "k", Masking: "MEDIA"},
-		"obfbytes clusterm": {Flavor: "clusterm", Target: "h:1", Key: "k", Masking: "STUN", ObfuscateBytes: 16},
-		"dummy too big":     {Flavor: "phobos", Target: "h:1", Key: "k", Masking: "STUN", MaxDummy: 1025},
-		"bad flavor":        {Flavor: "x", Target: "h:1", Key: "k", Masking: "STUN"},
-		"negative idle":     {Flavor: "phobos", Target: "h:1", Key: "k", Masking: "STUN", IdleTimeout: -1},
+		"no target":        {Flavor: "phobos", Key: "k", Masking: "STUN"},
+		"bad target":       {Flavor: "phobos", Target: "host", Key: "k", Masking: "STUN"},
+		"loopback target":  {Flavor: "phobos", Target: "127.0.0.1:1", Key: "k", Masking: "STUN"},
+		"no key":           {Flavor: "phobos", Target: "h:1", Masking: "STUN"},
+		"bad masking":      {Flavor: "phobos", Target: "h:1", Key: "k", Masking: "TLS"},
+		"dummy too big":    {Flavor: "phobos", Target: "h:1", Key: "k", Masking: "STUN", MaxDummy: 1025},
+		"bad flavor":       {Flavor: "x", Target: "h:1", Key: "k", Masking: "STUN"},
+		"clusterm removed": {Flavor: "clusterm", Target: "h:1", Key: "k", Masking: "STUN"},
+		"negative idle":    {Flavor: "phobos", Target: "h:1", Key: "k", Masking: "STUN", IdleTimeout: -1},
 		// Key/Target попадают в INI релея как есть: перевод строки или `[`
 		// подменили бы соседние ключи и секции (достижимо через JSON API/MCP).
 		"newline in key":    {Flavor: "phobos", Target: "h:1", Key: "k\nsource-if = 0.0.0.0", Masking: "STUN"},
@@ -70,7 +69,7 @@ func TestEqual(t *testing.T) {
 }
 
 func TestBinaryName(t *testing.T) {
-	if BinaryName("phobos") != "awgm-wg-obfuscator-phobos" || BinaryName("clusterm") != "awgm-wg-obfuscator-clusterm" {
+	if BinaryName("phobos") != "awgm-wg-obfuscator-phobos" {
 		t.Fatal("names")
 	}
 }

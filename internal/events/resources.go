@@ -23,7 +23,6 @@ const (
 	ResourceSysInfo    Resource = "sysInfo"
 	ResourcePingcheck  Resource = "pingcheck"
 	ResourceSaveStatus Resource = "saveStatus"
-	ResourceAwg3       Resource = "awg3"
 	ResourceMcpKeys    Resource = "mcpKeys"
 	// ResourceUpdateSnapshots — снимки настроек перед обновлением: появляются
 	// при автообновлении и уходят по сроку без участия страницы.
@@ -43,7 +42,6 @@ const (
 	ResourceRoutingPolicyDevices    Resource = "routing.policyDevices"
 	ResourceRoutingPolicyInterfaces Resource = "routing.policyInterfaces"
 	ResourceRoutingClientRoutes     Resource = "routing.clientRoutes"
-	ResourceRoutingZapretStatus     Resource = "routing.zapretStatus"
 
 	ResourceDeviceProxyConfig  Resource = "deviceproxy.config"
 	ResourceDeviceProxyRuntime Resource = "deviceproxy.runtime"
@@ -74,7 +72,6 @@ var AllResources = []Resource{
 	ResourceSysInfo,
 	ResourcePingcheck,
 	ResourceSaveStatus,
-	ResourceAwg3,
 	ResourceMcpKeys,
 	ResourceUpdateSnapshots,
 	ResourceSingboxStatus,
@@ -90,7 +87,6 @@ var AllResources = []Resource{
 	ResourceRoutingPolicyDevices,
 	ResourceRoutingPolicyInterfaces,
 	ResourceRoutingClientRoutes,
-	ResourceRoutingZapretStatus,
 	ResourceDeviceProxyConfig,
 	ResourceDeviceProxyRuntime,
 	ResourceFirc,

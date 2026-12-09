@@ -266,3 +266,59 @@ func TestRemoveOwnHostRoute_ListError_NoCommands(t *testing.T) {
 		t.Fatalf("posts=%v", f.Posts)
 	}
 }
+
+// Снятие по подписи без адреса: владелец адрес не помнит (миграция clusterM
+// сняла обфускатор с записи), но записи подписаны его подписью — снимаются все
+// его записи, v4 и v6, чужие и записи других туннелей остаются.
+func TestRemoveOwnHostRoutes_ByCommentOnly(t *testing.T) {
+	cmds, poster := routeCommandsWithConfig(t,
+		"ip route 203.0.113.5 PPPoE0 auto !"+probeComment,
+		"ipv6 route 2001:db8::5/128 PPPoE0 auto !"+probeComment,
+		"ip route 198.51.100.7 PPPoE0 auto !awgm-obfuscator awg21",
+		"ip route 192.0.2.9 PPPoE0 auto !маршрут пользователя",
+	)
+
+	if err := cmds.RemoveOwnHostRoutes(context.Background(), probeComment); err != nil {
+		t.Fatalf("снятие: %v", err)
+	}
+
+	posts := poster.Payloads()
+	if len(posts) != 2 {
+		t.Fatalf("ждали две команды (свои v4 и v6), получили %d: %#v", len(posts), posts)
+	}
+	got := map[string]bool{}
+	for _, p := range posts {
+		root := p.(map[string]any)
+		if _, ok := root["ipv6"]; ok {
+			got[routePayload(t, p, "ipv6")["prefix"].(string)] = true
+		} else {
+			got[routePayload(t, p, "ip")["host"].(string)] = true
+		}
+	}
+	if !got["203.0.113.5"] || !got["2001:db8::5/128"] || len(got) != 2 {
+		t.Fatalf("сняты не те записи: %v", got)
+	}
+}
+
+// Своих записей нет — ни одной команды, успех.
+func TestRemoveOwnHostRoutes_NothingOwn(t *testing.T) {
+	cmds, poster := routeCommandsWithConfig(t, "ip route 192.0.2.9 PPPoE0 auto !маршрут пользователя")
+	if err := cmds.RemoveOwnHostRoutes(context.Background(), probeComment); err != nil {
+		t.Fatalf("снятие: %v", err)
+	}
+	if n := len(poster.Payloads()); n != 0 {
+		t.Fatalf("лишние команды: %#v", poster.Payloads())
+	}
+}
+
+// Конфигурация не прочиталась — адреса неизвестны, слепой формы нет: ошибка и
+// ни одной команды (повтор на следующем старте).
+func TestRemoveOwnHostRoutes_UnreadableConfigIsError(t *testing.T) {
+	cmds, poster := newTestRouteCommands(t)
+	if err := cmds.RemoveOwnHostRoutes(context.Background(), probeComment); err == nil {
+		t.Fatal("ждали ошибку")
+	}
+	if n := len(poster.Payloads()); n != 0 {
+		t.Fatalf("лишние команды: %#v", poster.Payloads())
+	}
+}

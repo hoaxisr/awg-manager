@@ -41,13 +41,13 @@ func applyObfWatchdog(reason, hash, lastOops string, trip, saveHash func(string)
 	}
 }
 
-// obfUseKernel — выбор бэкенда релея для диспетчера: ядро только для Phobos
-// с IPv4-сервером, без выключателя «процесс», без срабатывания сторожа и при
+// obfUseKernel — выбор бэкенда релея для диспетчера: ядро только для
+// IPv4-сервера, без выключателя «процесс», без срабатывания сторожа и при
 // доступном модуле (отказ insmod запоминается в Available — §4.5).
 func obfUseKernel(processForced, available func() bool, tripped *atomic.Bool) func(o *storage.Obfuscator, ip string) bool {
 	return func(o *storage.Obfuscator, ip string) bool {
 		p := net.ParseIP(ip)
-		return o.Flavor == storage.ObfuscatorFlavorPhobos && p != nil && p.To4() != nil &&
+		return p != nil && p.To4() != nil &&
 			!tripped.Load() && !processForced() && available()
 	}
 }

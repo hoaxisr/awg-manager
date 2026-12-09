@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ func parseShadowsocks(input string) (*ParsedOutbound, error) {
 		queryStr = body[qi+1:]
 		body = body[:qi]
 	}
+	body = strings.TrimSuffix(body, "/")
 
 	method, password, host, port, err := ssDecodeAuthority(body)
 	if err != nil {
@@ -147,16 +149,15 @@ func ssSplitMethodPassword(s string) (method, password string) {
 }
 
 func ssSplitHostPort(hp string) (host string, port uint16, err error) {
-	colon := strings.LastIndex(hp, ":")
-	if colon < 0 {
-		return "", 0, errors.New("ss: missing port separator")
+	h, portStr, err := net.SplitHostPort(hp)
+	if err != nil {
+		return "", 0, fmt.Errorf("ss: invalid host:port: %w", err)
 	}
-	host = hp[:colon]
-	p, err := strconv.ParseUint(hp[colon+1:], 10, 16)
+	p, err := strconv.ParseUint(portStr, 10, 16)
 	if err != nil || p == 0 {
 		return "", 0, fmt.Errorf("ss: invalid port: %w", err)
 	}
-	return host, uint16(p), nil
+	return h, uint16(p), nil
 }
 
 // checkSSPlugin отсекает плагины, которых в sing-box нет. Зарегистрированы
