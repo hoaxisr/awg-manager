@@ -26,6 +26,37 @@ Wire new daemon services into `localdeps.Config` from
 interface field of the server: an interface holding a nil pointer passes a nil
 check and panics on first use.
 
+## The compact catalogue
+
+A client does not see the tools one by one. `CompactTools` (`compact.go`)
+lists a dozen: the `coreTools`, plus `describe_tool` and three proxies that
+reach every other tool by name — `call_read_tool`, `call_change_tool` and
+`call_sensitive_tool`. The full list is ~207 KB of schemas, which a host
+loads into the model's context and the router marshals for every client;
+the compact one is ~10 KB.
+
+What this means for a new tool:
+
+- **It is indexed by itself.** Its name appears in the description of the
+  proxy its annotations select: `readOnly` → read, `safeWrite` → change,
+  `destructiveWrite` or an entry in `credentialTools` → sensitive. There is
+  no list to update, so the annotation is now also what decides whether a
+  host asks the user. Pick it for that.
+- **Its name is its index entry.** A model chooses from names alone before
+  it asks for a description, so `set_singbox_rule_outbound` beats `set_rule`.
+- **Do not add it to `coreTools`** unless nearly every session needs it. A
+  core tool costs context in every session; the budget is held by
+  `TestCompact_ListsCoreAndMetaToolsWithinBudget`. Core tools are read-only.
+- **The output schema is not shown to the model** for core tools, and
+  `describe_tool` does not return it. What a field means when it is
+  ambiguous belongs in the description or in the result itself.
+
+`CompactTools` must be the last receiving middleware added: it runs first
+and rewrites a `call_*` request into a call of the real tool, so the
+deadline, the read-only scope and the journal act on the real name.
+Tool-level tests keep calling tools by their own names — unlisted is not
+removed.
+
 ## Write the tests first, in both packages
 
 Tool-level tests live in `internal/mcp/tools_<area>_test.go` and drive the
