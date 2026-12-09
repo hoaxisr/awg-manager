@@ -1,5 +1,6 @@
 <script lang="ts">
 	import MemberBandwidthButton from './MemberBandwidthButton.svelte';
+	import { bandwidthSupported } from '$lib/stores/memberBandwidth.svelte';
     import { subscriptionName } from '$lib/utils/subscriptionMember';
     import { m } from '$lib/i18n';
     import { isAutoSelectMode, subscriptionModeHint, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
@@ -220,7 +221,9 @@
 </script>
 
 {#snippet speedCheck()}
-    <MemberBandwidthButton tag={activeMember.tag} name={activeMember.label || activeMember.server} />
+    {#if subscription.enabled && !subscription.lastError && activeMember.tag && $bandwidthSupported}
+        <div><MemberBandwidthButton tag={activeMember.tag} name={activeMember.label || activeMember.server} /></div>
+    {/if}
 {/snippet}
 
 {#if renderMode === 'table'}
@@ -292,7 +295,7 @@
                         port={activeMember.port}
                         bind:show={showEndpoint}
                     />
-                    {#if !subscription.lastError}{@render speedCheck()}{/if}
+                    {@render speedCheck()}
                 </div>
             </td>
             <td
@@ -451,7 +454,7 @@
                         {/if}
                     </button>
                 </span>
-                <div>{@render speedCheck()}</div>
+                {@render speedCheck()}
             </div>
         </div>
     </div>
@@ -675,7 +678,7 @@
             {/if}
         </div>
     </div>
-    <div>{@render speedCheck()}</div>
+    {@render speedCheck()}
     </div>
 
     <div class="actions actions--bar">
@@ -905,7 +908,7 @@
 
     .list-card-endpoint {
         display: flex;
-        align-items: center;
+        align-items: baseline;
         gap: 0.35rem;
         min-width: 0;
         font-size: 10px;

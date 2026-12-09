@@ -89,7 +89,7 @@
 
 	const sortOptions = $derived([
 		{ value: 'delay', label: 'Delay' },
-		{ value: 'speed', label: m.bandwidth_speed() },
+		{ value: 'speed', label: m.subscriptions_bandwidth_speed() },
 		{ value: 'server', label: m.subscriptions_list_col_server() },
 		{ value: 'protocol', label: m.subscriptions_list_col_protocol() },
 		{ value: 'ping', label: 'Ping' },
@@ -248,7 +248,7 @@
 			<div class="sbx-member-list-row sbx-member-list-row--head" class:with-actions={!selectMode} class:with-select={selectMode}>
 				{#if selectMode}<span class="h-sel" aria-hidden="true"></span>{/if}
 				<TableSortHeader label="Delay" sortKey={'delay'} activeSortKey={sortKey} {sortAsc} onchange={(k) => onSortToggle?.(k as SubscriptionMemberSortKey)} />
-				<TableSortHeader label={m.bandwidth_speed()} sortKey="speed" activeSortKey={sortKey} {sortAsc} onchange={() => {
+				<TableSortHeader label={m.subscriptions_bandwidth_speed()} sortKey="speed" activeSortKey={sortKey} {sortAsc} onchange={() => {
 					if (sortKey === 'speed' && onSortDirToggle) onSortDirToggle();
 					else if (onSortSelect) onSortSelect('speed');
 					else onSortToggle?.('speed');

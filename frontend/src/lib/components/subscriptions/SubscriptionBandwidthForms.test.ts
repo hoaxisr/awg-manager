@@ -1,0 +1,103 @@
+import { vi } from 'vitest';
+
+// Сторы темы при импорте обращаются к matchMedia — в jsdom его нет.
+vi.hoisted(() => {
+	Object.defineProperty(window, 'matchMedia', {
+		configurable: true,
+		value: (query: string) => ({
+			matches: false,
+			media: query,
+			addEventListener: () => {},
+			removeEventListener: () => {},
+			addListener: () => {},
+			removeListener: () => {},
+		}),
+	});
+});
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { api } from '$lib/api/client';
+import { m } from '$lib/i18n';
+import { bandwidthCheck } from '$lib/stores/memberBandwidth.svelte';
+import { singboxStatus } from '$lib/stores/singbox';
+import type { SingboxStatus, Subscription } from '$lib/types';
+import AddTunnelWizard from './AddTunnelWizard.svelte';
+import MemberBandwidthButton from './MemberBandwidthButton.svelte';
+import SubscriptionSettingsTab from './SubscriptionSettingsTab.svelte';
+
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+
+function engine(capabilities: string[]) {
+	const status: SingboxStatus = {
+		installed: true, running: true, tunnelCount: 0, proxyComponent: true,
+		ndmsProxyEnabled: true, requiredVersion: '51', updateAvailable: false, capabilities,
+	};
+	singboxStatus.applyMutationResponse(status);
+}
+
+const defaults = { url: '', minKbps: 1000, maxBytes: 262144, timeoutSec: 8, intervalSec: 300 };
+
+beforeEach(() => engine(['bandwidth-test-v1']));
+afterEach(() => {
+	bandwidthCheck.tag = '';
+	vi.restoreAllMocks();
+});
+
+const subscription = (bandwidthTest?: typeof defaults): Subscription => ({
+	id: 'one', label: 'Provider', url: '', path: '', isInline: true, isFile: false, headers: [],
+	refreshHours: 0, lastFetched: '', selectorTag: 'sel', inboundTag: 'in', listenPort: 1080,
+	proxyIndex: -1, memberTags: [], members: [], orphanTags: [], activeMember: '', enabled: true,
+	mode: 'urltest', urlTest: { url: 'https://example.org/204', intervalSec: 60, toleranceMs: 50, bandwidthTest },
+});
+
+it('wizard sends the enabled bandwidth test with an automatic mode', async () => {
+	const create = vi.spyOn(api, 'createSubscription').mockRejectedValue(new Error('stop'));
+	render(AddTunnelWizard, { open: true, preselect: 'inline' });
+	await fireEvent.input(screen.getByPlaceholderText(/^vless:\/\/\.\.\./), {
+		target: { value: 'vless://aaaaaaaa-bbbb-cccc-dddd-000000000001@h.example:443?security=tls#a' },
+	});
+	await fireEvent.click(screen.getByRole('radio', { name: new RegExp(m.subscriptions_form_mode_urltest_title()) }));
+	await fireEvent.click(screen.getByLabelText(m.subscriptions_bandwidth_enable()));
+	await fireEvent.click(screen.getByRole('button', { name: m.common_create() }));
+	await waitFor(() => expect(create).toHaveBeenCalledOnce());
+	expect(create.mock.calls[0][0].urlTest?.bandwidthTest).toEqual(defaults);
+});
+
+it('settings tab saves edited bandwidth values and clears them when unchecked', async () => {
+	const update = vi.spyOn(api, 'updateSubscription').mockResolvedValue(subscription());
+	render(SubscriptionSettingsTab, { subscription: subscription({ ...defaults, url: 'https://example.org/f' }), onUpdated: vi.fn() });
+	await fireEvent.input(screen.getByLabelText(m.subscriptions_bandwidth_min()), { target: { value: '2500' } });
+	await fireEvent.click(screen.getByRole('button', { name: m.common_save() }));
+	await waitFor(() => expect(update).toHaveBeenCalledOnce());
+	expect(update.mock.calls[0][1].urlTest?.bandwidthTest).toEqual({ ...defaults, url: 'https://example.org/f', minKbps: 2500 });
+	await fireEvent.click(screen.getByLabelText(m.subscriptions_bandwidth_enable()));
+	await fireEvent.click(screen.getByRole('button', { name: m.common_save() }));
+	await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+	expect(update.mock.calls[1][1].urlTest?.bandwidthTest).toBeUndefined();
+});
+
+it('an engine without the capability cannot enable the check but can clear a saved one', async () => {
+	engine([]);
+	const view = render(SubscriptionSettingsTab, { subscription: subscription(), onUpdated: vi.fn() });
+	const box = view.getByLabelText(m.subscriptions_bandwidth_enable()) as HTMLInputElement;
+	expect(box.disabled).toBe(true);
+	expect(view.getByText(m.subscriptions_bandwidth_hint())).toBeTruthy();
+	view.unmount();
+	render(SubscriptionSettingsTab, { subscription: subscription(defaults), onUpdated: vi.fn() });
+	expect(screen.getByLabelText(m.subscriptions_bandwidth_enable()).hasAttribute('disabled')).toBe(false);
+});
+
+it('member button is hidden without the capability and blocked while any check runs', async () => {
+	engine([]);
+	const hidden = render(MemberBandwidthButton, { tag: 'a', name: 'Alpha' });
+	expect(hidden.queryByRole('button')).toBeNull();
+	hidden.unmount();
+	engine(['bandwidth-test-v1']);
+	bandwidthCheck.tag = 'other';
+	const view = render(MemberBandwidthButton, { tag: 'a', name: 'Alpha' });
+	const button = view.getByRole('button') as HTMLButtonElement;
+	expect(button.disabled).toBe(true);
+	expect(button.getAttribute('aria-busy')).not.toBe('true');
+	bandwidthCheck.tag = 'a';
+	await waitFor(() => expect(button.getAttribute('aria-busy')).toBe('true'));
+});

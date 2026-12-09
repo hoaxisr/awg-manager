@@ -98,7 +98,7 @@ describe('aggregate group members', () => {
 			return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted'))));
 		});
 		showGroup();
-		await fireEvent.click(screen.getByRole('button', { name: m.subscriptions_members_test_all() }));
+		await fireEvent.click(screen.getByRole('button', { name: m.subscriptions_bandwidth_check_delays() }));
 		expect(await memberRow('Alpha').findByText('17ms')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: m.common_stop() }));
 		expect(pending?.aborted).toBe(true);
@@ -108,6 +108,6 @@ describe('aggregate group members', () => {
 		singboxProxies.applyMutationResponse([]);
 		showGroup();
 		expect(memberRow('Alpha').queryByText(m.subscriptions_list_activate_btn())).toBeNull();
-		expect(screen.getByRole('button', { name: m.subscriptions_members_test_all() }).hasAttribute('disabled')).toBe(true);
+		expect(screen.getByRole('button', { name: m.subscriptions_bandwidth_check_delays() }).hasAttribute('disabled')).toBe(true);
 	});
 });

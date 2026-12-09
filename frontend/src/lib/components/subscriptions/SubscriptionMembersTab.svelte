@@ -11,7 +11,7 @@
 	import { runWithConcurrency } from '$lib/utils/runWithConcurrency';
 	import { singboxDelayHistory, singboxTunnels, triggerDelayCheck } from '$lib/stores/singbox';
 	import { subscriptionMembersTableSort } from '$lib/stores/tunnelTableSort';
-	import { bandwidthCheck, checkBandwidth, stopBandwidthChecks } from '$lib/stores/memberBandwidth.svelte';
+	import { bandwidthCheck, bandwidthKbps, bandwidthSupported, checkBandwidth, stopBandwidthChecks } from '$lib/stores/memberBandwidth.svelte';
 	import { notifications } from '$lib/stores/notifications';
 	import { translateKnownError, groupLinkImportErrors } from '$lib/utils/linkImportError';
 	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
@@ -213,6 +213,7 @@
 			asc: $subscriptionMembersTableSort.sortAsc,
 			activeMember: effectiveActiveMember,
 			getDelayHistory: () => $singboxDelayHistory,
+			getSpeed: bandwidthKbps,
 		}),
 	);
 
@@ -568,16 +569,22 @@
 				{#if batchTesting}
 					{m.subscriptions_members_testing_progress({ done: batchProgress.done, total: batchProgress.total })}
 				{:else}
-					{m.bandwidth_check_delays()}
+					{m.subscriptions_bandwidth_check_delays()}
 				{/if}
 			</Button>
 			{#if ownsBandwidthBatch}
 				<Button variant="ghost" size="sm" onclick={stopBandwidthChecks}>
-					{m.bandwidth_stop({ done: bandwidthCheck.done, total: bandwidthCheck.total })}
+					{m.subscriptions_bandwidth_stop({ done: bandwidthCheck.done, total: bandwidthCheck.total })}
 				</Button>
-			{:else}
-				<Button variant="ghost" size="sm" disabled={!!bandwidthCheck.tag || !visibleMembers.length} onclick={measureVisible}>
-					{m.bandwidth_check()}
+			{:else if $bandwidthSupported}
+				<Button
+					variant="ghost"
+					size="sm"
+					disabled={!!bandwidthCheck.tag || !visibleMembers.length}
+					title={m.subscriptions_bandwidth_manual_hint()}
+					onclick={measureVisible}
+				>
+					{m.subscriptions_bandwidth_check()}
 				</Button>
 			{/if}
 			{#if isUrlSub && memberList.length > 0}
@@ -625,11 +632,7 @@
 	{#if layout === 'list'}
 		<div class="awg-summary-row">
 			<StatStrip>
-				<Stat
-					value={`${membersListStats.count}`}
-					label={m.subscriptions_server_count_unit({ count: membersListStats.count })}
-					sub={m.subscriptions_members_stat_in_subscription()}
-				/>
+				<Stat value={`${membersListStats.count}`} label={m.subscriptions_card_detail_servers()} sub={m.subscriptions_members_stat_in_subscription()} />
 				<Stat
 					value={membersListStats.avgDelayMs !== null ? `${membersListStats.avgDelayMs} ms` : '—'}
 					label={m.singbox_tabs_avg_delay()}

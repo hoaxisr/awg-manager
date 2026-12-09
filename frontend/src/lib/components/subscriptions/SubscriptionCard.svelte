@@ -1,5 +1,6 @@
 <script lang="ts">
 	import MemberBandwidthButton from './MemberBandwidthButton.svelte';
+	import { bandwidthSupported } from '$lib/stores/memberBandwidth.svelte';
 	import { subscriptionModeLabel } from '$lib/utils/subscriptionMode';
 	import { m } from '$lib/i18n';
 	import type { Subscription } from '$lib/types';
@@ -167,7 +168,7 @@
 </script>
 
 {#snippet speedCheck()}
-	{#if subscription.enabled && !subscription.lastError && resolvedMemberTag}
+	{#if subscription.enabled && !subscription.lastError && resolvedMemberTag && $bandwidthSupported}
 		<div><MemberBandwidthButton tag={resolvedMemberTag} name={listActiveServerName || subscriptionName(subscription)} /></div>
 	{/if}
 {/snippet}
@@ -332,7 +333,7 @@
 				<span class="meta-dot" aria-hidden="true">·</span><span>{m.subscriptions_servers_short({ count: subscription.memberTags.length })}</span>
 			</div>
 		</div>
-		{#if subscription.enabled && !subscription.lastError && resolvedMemberTag}
+		{#if subscription.enabled && !subscription.lastError && resolvedMemberTag && $bandwidthSupported}
 			<TunnelSingboxPingButton
 				layout="dense"
 				label={delayText}
