@@ -47,14 +47,17 @@ type singboxCoreDeps struct {
 }
 
 type singboxCore struct {
-	op       *singbox.Operator
-	orch     *singboxorch.Orchestrator
-	migrated bool // миграции (ruleset-URL, address-or, device-proxy, порядок слотов) переписали файлы — runtime решает про reload
+	op   *singbox.Operator
+	orch *singboxorch.Orchestrator
+	// stepFailed — шаг загрузки 2.22 (cache.db, AWG3, AWG-outbound'ы) не прошёл.
+	stepFailed bool
+	migrated   bool // миграции (ruleset-URL, address-or, device-proxy, порядок слотов) переписали файлы — runtime решает про reload
 }
 
 // buildSingboxCore собирает общую для демона и cleanup часть sing-box-рантайма:
 // оператор и оркестратор config.d со всеми слотами.
 func buildSingboxCore(d singboxCoreDeps) singboxCore {
+	var stepFailed bool
 	// Sing-box integration
 	dir := d.dir
 	if dir == "" {
@@ -72,6 +75,7 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 		d.bootLog.Info("cachedb-tmp", "", msg)
 	}); err != nil {
 		d.bootLog.Warn("cachedb-tmp", "", err.Error())
+		stepFailed = true
 	}
 	op := singbox.NewOperator(singbox.OperatorDeps{
 		Log:               slog.Default().With("component", "singbox"),
@@ -141,6 +145,7 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	})
 	if err != nil {
 		d.bootLog.Warn("awg3-removal", "", err.Error())
+		stepFailed = true
 	}
 	orch := singboxorch.New(singboxConfigDir, op.OrchestratorProcess())
 	orch.SetLogger(func(level, msg string) {
@@ -181,6 +186,7 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	awgOutboundsMigrated, err := migrateAWGOutbounds(d.dataDir, orch, d.settings, d.awgIfaces, d.bootLog)
 	if err != nil {
 		d.bootLog.Warn("awg-outbounds-migration", "", err.Error())
+		stepFailed = true
 	}
 	if err := orch.Bootstrap(); err != nil {
 		d.bootLog.Error("singbox-orchestrator", "bootstrap", err.Error())
@@ -196,9 +202,10 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	op.SetActiveWorkFn(orch.HasActiveWork)
 
 	return singboxCore{
-		op:       op,
-		orch:     orch,
-		migrated: ruleSetURLsMigrated || addressOrMigrated || deviceProxyMigrated || dnsMatchSourceMigrated || bindingSlotsMigrated || localDNSBindMigrated || groupMembersMigrated || awg3Removed || awgOutboundsMigrated,
+		op:         op,
+		orch:       orch,
+		stepFailed: stepFailed,
+		migrated:   ruleSetURLsMigrated || addressOrMigrated || deviceProxyMigrated || dnsMatchSourceMigrated || bindingSlotsMigrated || localDNSBindMigrated || groupMembersMigrated || awg3Removed || awgOutboundsMigrated,
 	}
 }
 
@@ -223,6 +230,9 @@ func (a *app) setupSingboxRuntime() {
 	})
 	a.singboxOp = core.op
 	a.sbOrch = core.orch
+	if core.stepFailed {
+		a.bootStepFailed.Store(true)
+	}
 	// Endpoint awgm-fpc создаётся при разборе ссылки, а сверяется здесь: после
 	// reload усыпляем те, на чей socks-порт не ссылается ни слот sing-box, ни
 	// конфиг FIRC, и будим вернувшиеся.

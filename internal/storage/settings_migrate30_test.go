@@ -25,8 +25,8 @@ func TestMigrateToV30_LiftsLegacyInterface(t *testing.T) {
 	if settings.Server.Interface != "br0" {
 		t.Errorf("legacy Interface = %q, want br0 (kept for downgrade)", settings.Server.Interface)
 	}
-	if settings.SchemaVersion != CurrentSchemaVersion {
-		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, CurrentSchemaVersion)
+	if settings.SchemaVersion != unmarkedSchema {
+		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, unmarkedSchema)
 	}
 }
 

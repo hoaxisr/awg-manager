@@ -71,12 +71,17 @@ func (a *app) singboxIfaceForTag(ctx context.Context, tag string) string {
 // прежних реализаций ещё надо снять (после загрузки).
 func (a *app) migrateLegacyKeenDNS(ctx context.Context) bool {
 	st, err := a.settingsStore.Get()
-	if err != nil || st == nil || st.KeenDNSCloud != nil {
+	if err != nil || st == nil {
+		a.bootStepFailed.Store(true)
+		return false
+	}
+	if st.KeenDNSCloud != nil {
 		return false
 	}
 	// Нечитаемая прежняя настройка: переезд необратим, поэтому откладывается.
 	fircIface, err := legacyFircKeenDNSIface(fircmigrate.LegacyExtPath)
 	if err != nil {
+		a.bootStepFailed.Store(true)
 		if a.bootLog != nil {
 			a.bootLog.Warn("keendns-cloud", "", "прежняя настройка AWGM Route не прочитана, переезд отложен: "+err.Error())
 		}
@@ -95,6 +100,7 @@ func (a *app) migrateLegacyKeenDNS(ctx context.Context) bool {
 		s.SingboxRouter.LegacyKeenDNSCloudOutbound = ""
 		return nil
 	}); err != nil {
+		a.bootStepFailed.Store(true)
 		if a.bootLog != nil {
 			a.bootLog.Warn("keendns-cloud", "", "переезд не записан: "+err.Error())
 		}

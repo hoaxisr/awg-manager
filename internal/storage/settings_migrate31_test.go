@@ -28,7 +28,7 @@ func TestMigrateToV31_SetsAutoInstallDefaults(t *testing.T) {
 	if settings.Updates.AutoInstallTime != "05:00" {
 		t.Errorf("AutoInstallTime = %q, want 05:00", settings.Updates.AutoInstallTime)
 	}
-	if settings.SchemaVersion != CurrentSchemaVersion {
-		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, CurrentSchemaVersion)
+	if settings.SchemaVersion != unmarkedSchema {
+		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, unmarkedSchema)
 	}
 }
