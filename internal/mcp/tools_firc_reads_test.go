@@ -1,0 +1,225 @@
+package mcp_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
+)
+
+func TestFIRCGroup_ReturnsOwnRulesAndCountsListRules(t *testing.T) {
+	s, _ := newTestSession(t)
+	res, out := callTool(t, s, "get_firc_group", map[string]any{"groupId": "a0000001"})
+	if res.IsError {
+		t.Fatal(toolText(res))
+	}
+	rules := out["rules"].([]any)
+	if len(rules) != 3 || out["rulesTotal"] != float64(3) || out["rulesMatched"] != float64(3) || out["rulesTruncated"] != false {
+		t.Fatalf("rules page: %v", out)
+	}
+	// List rules are not in the page; the count beside it is what stops
+	// "not in rules" from being read as "not routed".
+	if out["listRulesTotal"] != float64(1200) {
+		t.Fatalf("listRulesTotal = %v", out["listRulesTotal"])
+	}
+	list := out["lists"].([]any)[0].(map[string]any)
+	if list["host"] != "lists.example.net" {
+		t.Fatalf("list = %v", list)
+	}
+	for _, key := range []string{"allowDevices", "denyDevices", "configuredOutbounds"} {
+		if _, ok := out[key].([]any); !ok {
+			t.Errorf("%s is not a list: %v", key, out[key])
+		}
+	}
+}
+
+func TestFIRCGroup_ContainsFiltersPatternAndComment(t *testing.T) {
+	s, _ := newTestSession(t)
+	for contains, want := range map[string]string{"GoogleVideo": "d0000002", "youtube cdn": "d0000002", "203.0": "d0000003"} {
+		_, out := callTool(t, s, "get_firc_group", map[string]any{"groupId": "a0000001", "contains": contains})
+		rules := out["rules"].([]any)
+		if len(rules) != 1 || rules[0].(map[string]any)["id"] != want {
+			t.Errorf("contains %q: rules = %v", contains, rules)
+		}
+		if out["rulesTotal"] != float64(3) || out["rulesMatched"] != float64(1) {
+			t.Errorf("contains %q: total %v matched %v", contains, out["rulesTotal"], out["rulesMatched"])
+		}
+	}
+	// Both rules name youtube; the filter is a substring, nothing more.
+	_, out := callTool(t, s, "get_firc_group", map[string]any{"groupId": "a0000001", "contains": "youtube"})
+	if out["rulesMatched"] != float64(2) {
+		t.Fatalf("matched = %v", out["rulesMatched"])
+	}
+}
+
+func TestFIRCGroup_PagesPastTheCap(t *testing.T) {
+	s, fake := newTestSession(t)
+	fake.FIRCRules = nil
+	for i := range mcpsrv.MaxFIRCRulesInOutput + 5 {
+		fake.FIRCRules = append(fake.FIRCRules, mcpsrv.FIRCRule{ID: fmt.Sprintf("%08x", i), Type: "domain", Rule: fmt.Sprintf("h%d.example", i), Enabled: true})
+	}
+	_, out := callTool(t, s, "get_firc_group", map[string]any{"groupId": "a0000001"})
+	if len(out["rules"].([]any)) != mcpsrv.MaxFIRCRulesInOutput || out["rulesTruncated"] != true || out["rulesTotal"] != float64(mcpsrv.MaxFIRCRulesInOutput+5) {
+		t.Fatalf("first page: %d rules, truncated %v, total %v", len(out["rules"].([]any)), out["rulesTruncated"], out["rulesTotal"])
+	}
+	_, out = callTool(t, s, "get_firc_group", map[string]any{"groupId": "a0000001", "offset": mcpsrv.MaxFIRCRulesInOutput})
+	rules := out["rules"].([]any)
+	if len(rules) != 5 || out["rulesTruncated"] != false || rules[0].(map[string]any)["rule"] != fmt.Sprintf("h%d.example", mcpsrv.MaxFIRCRulesInOutput) {
+		t.Fatalf("second page: %v truncated %v", rules, out["rulesTruncated"])
+	}
+}
+
+func TestFIRCGroup_RefusesBadInput(t *testing.T) {
+	s, _ := newTestSession(t)
+	for _, args := range []map[string]any{
+		{"groupId": "VPN"},
+		{"groupId": "../a000001"},
+		{"groupId": "a0000001", "offset": -1},
+		{"groupId": "a0000001", "contains": strings.Repeat("x", 300)},
+		{"groupId": "ffffffff"}, // well-formed, but no such group
+	} {
+		if res, _ := callTool(t, s, "get_firc_group", args); !res.IsError {
+			t.Errorf("%v was accepted", args)
+		}
+	}
+}
+
+func TestFIRCTunnels_KeepsUnknownStateApartFromDown(t *testing.T) {
+	s, _ := newTestSession(t)
+	res, out := callTool(t, s, "list_firc_tunnels", nil)
+	if res.IsError {
+		t.Fatal(toolText(res))
+	}
+	tunnels := out["tunnels"].([]any)
+	if len(tunnels) != 2 || out["total"] != float64(2) || out["truncated"] != false {
+		t.Fatalf("tunnels = %v", out)
+	}
+	known, unknown := tunnels[0].(map[string]any), tunnels[1].(map[string]any)
+	if known["stateKnown"] != true || known["status"] != "up" || known["uplinkOk"] != true {
+		t.Fatalf("tun0 = %v", known)
+	}
+	if unknown["stateKnown"] != false {
+		t.Fatalf("tun1 = %v", unknown)
+	}
+	// No state: no status and no uplink claim at all, rather than "off".
+	for _, key := range []string{"status", "uplinkOk"} {
+		if _, present := unknown[key]; present {
+			t.Errorf("a tunnel without state reports %s = %v", key, unknown[key])
+		}
+	}
+	sub := known["subscriptions"].([]any)[0].(map[string]any)
+	if sub["lastFetchFailed"] != true {
+		t.Fatalf("subscription = %v", sub)
+	}
+	if res, _ := callTool(t, s, "list_firc_tunnels", map[string]any{"offset": -1}); !res.IsError {
+		t.Fatal("a negative offset was accepted")
+	}
+}
+
+func TestFIRCEvents_NewestFirstWithFilters(t *testing.T) {
+	s, _ := newTestSession(t)
+	res, out := callTool(t, s, "get_firc_events", nil)
+	if res.IsError {
+		t.Fatal(toolText(res))
+	}
+	events := out["events"].([]any)
+	if len(events) != 3 || events[0].(map[string]any)["kind"] != "bypass" || events[2].(map[string]any)["name"] != "example.org" {
+		t.Fatalf("order: %v", events)
+	}
+	if out["reachedNewest"] != true || out["matched"] != float64(3) || out["scanned"] != float64(3) {
+		t.Fatalf("counters: %v", out)
+	}
+
+	_, out = callTool(t, s, "get_firc_events", map[string]any{"contains": "YouTube.com", "kind": "dns"})
+	events = out["events"].([]any)
+	if len(events) != 1 || events[0].(map[string]any)["decision"] != "issued" || events[0].(map[string]any)["groupName"] != "VPN" {
+		t.Fatalf("filtered: %v", events)
+	}
+	// The device address is searchable too: "what happened for this client".
+	_, out = callTool(t, s, "get_firc_events", map[string]any{"contains": "192.168.1.50"})
+	if out["matched"] != float64(1) {
+		t.Fatalf("by client: %v", out)
+	}
+	// The limit keeps the NEWEST records and still reports how many matched.
+	_, out = callTool(t, s, "get_firc_events", map[string]any{"limit": 1})
+	events = out["events"].([]any)
+	if len(events) != 1 || events[0].(map[string]any)["kind"] != "bypass" || out["matched"] != float64(3) {
+		t.Fatalf("limit 1: %v", out)
+	}
+
+	for _, args := range []map[string]any{{"kind": "log"}, {"limit": mcpsrv.MaxFIRCEventsInOutput + 1}, {"limit": -1}} {
+		if res, _ := callTool(t, s, "get_firc_events", args); !res.IsError {
+			t.Errorf("%v was accepted", args)
+		}
+	}
+}
+
+func TestFIRCEventTail_KeepsTheNewest(t *testing.T) {
+	tail := mcpsrv.NewFIRCEventTail(3)
+	for i := range 8 {
+		tail.Add(mcpsrv.FIRCEvent{Name: fmt.Sprint(i)})
+	}
+	var got []string
+	for _, e := range tail.Newest() {
+		got = append(got, e.Name)
+	}
+	if strings.Join(got, " ") != "7 6 5" || tail.Matched != 8 {
+		t.Fatalf("newest = %v, matched = %d", got, tail.Matched)
+	}
+	if empty := mcpsrv.NewFIRCEventTail(3).Newest(); len(empty) != 0 {
+		t.Fatalf("empty tail = %v", empty)
+	}
+}
+
+// An empty answer while another engine runs would read as "AWGM Route
+// has no groups"; a silent daemon would read as "nothing is routed".
+func TestFIRCReads_SayWhyTheyCannotAnswer(t *testing.T) {
+	calls := map[string]map[string]any{
+		"get_firc_group":    {"groupId": "a0000001"},
+		"list_firc_tunnels": nil,
+		"get_firc_events":   nil,
+	}
+	s, fake := newTestSession(t)
+	fake.FIRCNotSelected = true
+	for name, args := range calls {
+		res, _ := callTool(t, s, name, args)
+		if !res.IsError || !strings.Contains(toolText(res), "not the selected routing engine") {
+			t.Errorf("%s with sing-box selected: %q", name, toolText(res))
+		}
+	}
+	fake.FIRCNotSelected, fake.FIRCDown = false, true
+	for name, args := range calls {
+		res, _ := callTool(t, s, name, args)
+		if !res.IsError || !strings.Contains(toolText(res), "did not answer") {
+			t.Errorf("%s with the daemon down: %q", name, toolText(res))
+		}
+	}
+}
+
+func TestFIRCReads_AreOpenToAReadOnlyKey(t *testing.T) {
+	s := scopedSession(t, true)
+	for name, args := range map[string]map[string]any{
+		"get_firc_group":    {"groupId": "a0000001"},
+		"list_firc_tunnels": nil,
+		"get_firc_events":   nil,
+	} {
+		if res, _ := callTool(t, s, name, args); res.IsError {
+			t.Errorf("%s refused a read-only key: %s", name, toolText(res))
+		}
+	}
+}
+
+func TestExplainRoute_SaysAWGMRouteWasNotEvaluated(t *testing.T) {
+	s, fake := newTestSession(t)
+	_, out := callTool(t, s, "explain_route", map[string]any{"target": "youtube.com"})
+	note, ok := out["awgmRoute"].(map[string]any)
+	if !ok || note["evaluated"] != false || !strings.Contains(note["note"].(string), "get_firc_events") {
+		t.Fatalf("awgmRoute = %v", out["awgmRoute"])
+	}
+	fake.FIRCNotSelected = true
+	_, out = callTool(t, s, "explain_route", map[string]any{"target": "youtube.com"})
+	if _, present := out["awgmRoute"]; present {
+		t.Fatalf("awgmRoute is reported while sing-box is selected: %v", out["awgmRoute"])
+	}
+}

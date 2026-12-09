@@ -70,6 +70,13 @@ type (
 	// ready package state and while the daemon is down.
 	FIRCRuntime interface {
 		Groups(ctx context.Context) ([]fircpkg.GroupBrief, error)
+		GroupsWithRules(ctx context.Context) ([]fircpkg.GroupDetail, error)
+		Tunnels(ctx context.Context) ([]fircpkg.Tunnel, error)
+		TunnelsState(ctx context.Context) ([]fircpkg.TunnelState, error)
+		// Events returns one page of the daemon's journal from cursor
+		// since, oldest first; fircpkg.EventsPageSize records make a
+		// full page.
+		Events(ctx context.Context, since int64) (fircpkg.EventsPage, error)
 	}
 	// ManagedServers is the subset of *managed.Service the peer tools use.
 	ManagedServers interface {

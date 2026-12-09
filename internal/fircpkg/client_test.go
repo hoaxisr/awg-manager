@@ -2,11 +2,13 @@ package fircpkg
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,11 +69,11 @@ func TestClient_TunnelsAndState(t *testing.T) {
 	})
 	c := NewClient(sock)
 	tuns, err := c.Tunnels(context.Background())
-	if err != nil || !reflect.DeepEqual(tuns, []Tunnel{{ID: "t1", Device: "tunvless0", Description: "NL", Enable: true}}) {
+	if err != nil || !reflect.DeepEqual(tuns, []Tunnel{{ID: "t1", Device: "tunvless0", Description: "NL", Enable: true, Sources: []TunnelSource{}}}) {
 		t.Fatalf("tunnels = %+v, %v", tuns, err)
 	}
 	states, err := c.TunnelsState(context.Background())
-	if err != nil || !reflect.DeepEqual(states, []TunnelState{{ID: "t1", Device: "tunvless0", Status: "up"}}) {
+	if err != nil || !reflect.DeepEqual(states, []TunnelState{{ID: "t1", Device: "tunvless0", Status: "up", Nodes: []TunnelNodeState{}}}) {
 		t.Fatalf("state = %+v, %v", states, err)
 	}
 }
@@ -113,5 +115,112 @@ func TestClient_DaemonDownIsError(t *testing.T) {
 	}
 	if _, err := c.TunnelsState(context.Background()); err == nil {
 		t.Fatal("want error when socket is absent")
+	}
+}
+
+// Формы ответов — как их разбирает интерфейс firc (frontend/src/lib/firc-ui:
+// types.ts GroupSchema и Tunnel, data/events.svelte.ts).
+func TestClient_GroupsWithRules(t *testing.T) {
+	sock := serveSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/v1/groups?with_rules=true" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+		_, _ = w.Write([]byte(`{"groups":[{
+			"id":"a0000001","name":"VPN","interface":"tun0","enable":true,
+			"devices":{"allow":[],"deny":["192.168.1.50"]},
+			"rules":[
+				{"id":"d0000001","rule":"youtube.com","type":"namespace"},
+				{"id":"d0000002","rule":"203.0.113.0/24","type":"subnet","enable":false,"proto":"tcp","ports":"443","comment":"office"}
+			],
+			"lists":[{"id":"b0000001","url":"https://lists.example/x","rulesTotal":1200,"lastUpdate":1765274400,"sync":{"state":"error","error":"boom"}}],
+			"resolve":{"tunnel":true,"server":"1.1.1.1"}
+		}]}`))
+	})
+	got, err := NewClient(sock).GroupsWithRules(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("groups = %+v", got)
+	}
+	g := got[0]
+	if g.ID != "a0000001" || !g.Enable || !reflect.DeepEqual([]string(g.Interface), []string{"tun0"}) || !reflect.DeepEqual(g.Devices.Deny, []string{"192.168.1.50"}) {
+		t.Fatalf("group = %+v", g)
+	}
+	// Правило без "enable" включено: nil, а не false.
+	if len(g.Rules) != 2 || g.Rules[0].Enable != nil || g.Rules[1].Enable == nil || *g.Rules[1].Enable || g.Rules[1].Ports != "443" || g.Rules[1].Comment != "office" {
+		t.Fatalf("rules = %+v", g.Rules)
+	}
+	if len(g.Lists) != 1 || g.Lists[0].RulesTotal != 1200 || g.Lists[0].Sync.State != "error" || g.Lists[0].LastUpdate != 1765274400 {
+		t.Fatalf("lists = %+v", g.Lists)
+	}
+	if !g.Resolve.Tunnel || g.Resolve.Server != "1.1.1.1" {
+		t.Fatalf("resolve = %+v", g.Resolve)
+	}
+}
+
+func TestClient_Events(t *testing.T) {
+	sock := serveSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/v1/system/events?since=42" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+		_, _ = w.Write([]byte(`{"next":45,"dropped":3,"boot":"b1","events":[
+			{"seq":43,"at":1765274400,"kind":"log","level":"warn","source":"sub","message":"GET https://sub.example/SECRET failed"},
+			{"seq":44,"at":1765274405,"kind":"dns","client":"192.168.1.10","name":"youtube.com","qtype":"A","rcode":"NOERROR","decision":"issued","resolver":"group","group":{"id":"a0000001","name":"VPN"},"fake":"198.18.0.5","reals":["198.51.100.7"]},
+			{"seq":45,"at":1765274409,"kind":"bypass","client":"192.168.1.50","dst":"198.51.100.7","port":443,"proto":"tcp","how":"sni","name":"youtube.com","repeats":2}
+		]}`))
+	})
+	got, err := NewClient(sock).Events(context.Background(), 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Next != 45 || got.Dropped != 3 || got.Boot != "b1" || len(got.Events) != 3 {
+		t.Fatalf("page = %+v", got)
+	}
+	// Текст строки журнала не разбирается вовсе: в Event его негде держать.
+	if raw := fmt.Sprintf("%+v", got.Events[0]); got.Events[0].Kind != "log" || strings.Contains(raw, "SECRET") {
+		t.Fatalf("log event = %s", raw)
+	}
+	dns, by := got.Events[1], got.Events[2]
+	if dns.Decision != "issued" || dns.Group == nil || dns.Group.Name != "VPN" || dns.QType != "A" || !reflect.DeepEqual(dns.Reals, []string{"198.51.100.7"}) {
+		t.Fatalf("dns = %+v", dns)
+	}
+	if by.Dst != "198.51.100.7" || by.Port != 443 || by.How != "sni" || by.Repeats != 2 || by.Group != nil {
+		t.Fatalf("bypass = %+v", by)
+	}
+}
+
+func TestClient_TunnelsCarrySourcesWithoutAddresses(t *testing.T) {
+	sock := serveSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/tunnels":
+			_, _ = w.Write([]byte(`{"tunnels":[{"id":"c0000001","device":"tun0","description":"Main","enable":true,
+				"sources":[{"id":"s1","kind":"subscription","name":"provider","url":"https://sub.example/SECRET","headers":{"X-Token":"SECRET"}},{"id":"s2","kind":"link","link":"vless://SECRET@host:443"}],
+				"inbounds":[{"port":1080,"user":"u","password":"SECRET"}]}]}`))
+		case "/api/v1/tunnels/state":
+			_, _ = w.Write([]byte(`{"tunnels":[{"id":"c0000001","device":"tun0","status":"up","uplinkOk":true,"groups":["a0000001"],
+				"nodes":[{"key":"k1","name":"nl-1","source":"s1","state":"active","since":1}],
+				"subscriptions":[{"name":"provider","nodes":3,"fetching":false,"lastOk":1765274400,"lastTry":1765274400,"error":""}],"rxBps":1200,"txBps":300}]}`))
+		}
+	})
+	c := NewClient(sock)
+	tunnels, err := c.Tunnels(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tunnels) != 1 || !reflect.DeepEqual(tunnels[0].Sources, []TunnelSource{{Kind: "subscription", Name: "provider"}, {Kind: "link"}}) {
+		t.Fatalf("tunnels = %+v", tunnels)
+	}
+	if raw := fmt.Sprintf("%+v", tunnels); strings.Contains(raw, "SECRET") {
+		t.Fatalf("a source address or password was decoded: %s", raw)
+	}
+	states, err := c.TunnelsState(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := states[0]
+	if st.Status != "up" || !st.UplinkOk || !reflect.DeepEqual(st.Groups, []string{"a0000001"}) || st.Nodes[0].Name != "nl-1" || st.Nodes[0].State != "active" ||
+		st.Subscriptions[0].Nodes != 3 || st.Subscriptions[0].LastOk != 1765274400 || st.RxBps != 1200 {
+		t.Fatalf("state = %+v", st)
 	}
 }

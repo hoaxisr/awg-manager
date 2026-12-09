@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -41,6 +42,16 @@ type Tunnel struct {
 	Device      string `json:"device"`
 	Description string `json:"description"`
 	Enable      bool   `json:"enable"`
+	// Sources — откуда туннель берёт узлы. Ссылка узла и адрес подписки
+	// несут учётные данные и намеренно не разбираются: чего нет в структуре,
+	// то не утечёт дальше.
+	Sources []TunnelSource `json:"sources"`
+}
+
+// TunnelSource — источник узлов туннеля без его адреса.
+type TunnelSource struct {
+	Kind string `json:"kind"` // link | subscription
+	Name string `json:"name"`
 }
 
 // TunnelState — состояние туннеля по данным демона.
@@ -48,6 +59,30 @@ type TunnelState struct {
 	ID     string `json:"id"`
 	Device string `json:"device"`
 	Status string `json:"status"`
+	// Why — пояснение демона к статусу, если он его дал.
+	Why      string `json:"why"`
+	UplinkOk bool   `json:"uplinkOk"`
+	// Groups — id групп, которые ходят через туннель.
+	Groups        []string             `json:"groups"`
+	Nodes         []TunnelNodeState    `json:"nodes"`
+	Subscriptions []TunnelSubscription `json:"subscriptions"`
+	RxBps         float64              `json:"rxBps"`
+	TxBps         float64              `json:"txBps"`
+}
+
+// TunnelNodeState — узел туннеля и его роль сейчас.
+type TunnelNodeState struct {
+	Name  string `json:"name"`
+	State string `json:"state"` // active | down | reserve | excluded | skipped
+}
+
+// TunnelSubscription — подписка туннеля по данным демона. Error — текст
+// последней ошибки загрузки; в нём может быть адрес подписки целиком.
+type TunnelSubscription struct {
+	Name   string `json:"name"`
+	Nodes  int    `json:"nodes"`
+	LastOk int64  `json:"lastOk"` // unix-секунды, 0 — ни разу
+	Error  string `json:"error"`
 }
 
 // GroupBrief — группа маршрутизации firc. Interface — порядок выходов из
@@ -115,6 +150,112 @@ func (c *Client) Groups(ctx context.Context) ([]GroupBrief, error) {
 		return nil, err
 	}
 	return out.Groups, nil
+}
+
+// GroupRule — правило группы.
+type GroupRule struct {
+	ID string `json:"id"`
+	// Enable отсутствует у правила, включённого по умолчанию.
+	Enable  *bool  `json:"enable"`
+	Rule    string `json:"rule"`
+	Type    string `json:"type"` // namespace | wildcard | regex | domain | subnet | subnet6
+	Proto   string `json:"proto"`
+	Ports   string `json:"ports"`
+	Comment string `json:"comment"`
+}
+
+// GroupList — подписанный список правил группы. Его правила демон в группе
+// не отдаёт, только их число.
+type GroupList struct {
+	ID         string `json:"id"`
+	URL        string `json:"url"`
+	RulesTotal int    `json:"rulesTotal"`
+	LastUpdate int64  `json:"lastUpdate"`
+	Sync       struct {
+		State string `json:"state"` // idle | queued | fetching | error
+	} `json:"sync"`
+}
+
+// GroupDetail — группа вместе с правилами (GET /groups?with_rules=true).
+type GroupDetail struct {
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Enable    bool       `json:"enable"`
+	Interface stringList `json:"interface"`
+	Devices   struct {
+		Allow []string `json:"allow"`
+		Deny  []string `json:"deny"`
+	} `json:"devices"`
+	Rules   []GroupRule `json:"rules"`
+	Lists   []GroupList `json:"lists"`
+	Resolve struct {
+		Tunnel bool   `json:"tunnel"`
+		Server string `json:"server"`
+	} `json:"resolve"`
+}
+
+// GroupsWithRules — GET /api/v1/groups?with_rules=true.
+func (c *Client) GroupsWithRules(ctx context.Context) ([]GroupDetail, error) {
+	var out struct {
+		Groups []GroupDetail `json:"groups"`
+	}
+	if err := c.get(ctx, "/api/v1/groups?with_rules=true", &out); err != nil {
+		return nil, err
+	}
+	return out.Groups, nil
+}
+
+// Event — запись журнала демона. Kind: dns — решение по DNS-запросу,
+// bypass — соединение мимо правил, log — строка журнала. Текст строки
+// журнала намеренно не разбирается: он произвольный и может цитировать адреса
+// подписок.
+type Event struct {
+	Seq  int64  `json:"seq"`
+	At   int64  `json:"at"` // unix-секунды
+	Kind string `json:"kind"`
+
+	Client string `json:"client"`
+	Name   string `json:"name"`
+	Group  *struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"group"`
+
+	// dns
+	QType    string   `json:"qtype"`
+	RCode    string   `json:"rcode"`
+	Decision string   `json:"decision"`
+	Resolver string   `json:"resolver"`
+	Reals    []string `json:"reals"`
+
+	// bypass
+	Dst     string `json:"dst"`
+	Port    int    `json:"port"`
+	Proto   string `json:"proto"`
+	How     string `json:"how"`
+	Repeats int    `json:"repeats"`
+}
+
+// EventsPage — страница журнала. Next — курсор следующей страницы; Dropped —
+// сколько записей кольцо затёрло до запроса; Boot меняется с перезапуском
+// демона, и курсор прежнего запуска после этого недействителен.
+type EventsPage struct {
+	Events  []Event `json:"events"`
+	Next    int64   `json:"next"`
+	Dropped int64   `json:"dropped"`
+	Boot    string  `json:"boot"`
+}
+
+// EventsPageSize — сколько записей демон отдаёт за один запрос; страница
+// короче означает конец журнала.
+const EventsPageSize = 1024
+
+// Events — GET /api/v1/system/events?since=N. since=0 — с самой старой
+// записи, которую демон ещё держит.
+func (c *Client) Events(ctx context.Context, since int64) (EventsPage, error) {
+	var out EventsPage
+	err := c.get(ctx, "/api/v1/system/events?since="+strconv.FormatInt(since, 10), &out)
+	return out, err
 }
 
 func (c *Client) get(ctx context.Context, path string, out any) error {

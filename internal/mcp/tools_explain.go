@@ -81,7 +81,20 @@ type explainOut struct {
 	// the router hands to sing-box, which the NDMS lists above do not show.
 	Singbox      *SingboxRouteExplanation `json:"singbox,omitempty" jsonschema:"how the sing-box router's rules treat the target; absent when there is no sing-box router"`
 	SingboxError string                   `json:"singboxError,omitempty" jsonschema:"why the sing-box rules could not be judged"`
+	// AWGMRoute is set when AWGM Route is the selected engine. Its groups
+	// are not judged here, and saying nothing would read as "no AWGM
+	// Route rule covers this".
+	AWGMRoute *explainAWGMRoute `json:"awgmRoute,omitempty" jsonschema:"present when AWGM Route is the selected routing engine: its groups decide the routing and this tool did NOT evaluate them"`
 }
+
+type explainAWGMRoute struct {
+	Evaluated bool   `json:"evaluated" jsonschema:"always false: AWGM Route groups are not evaluated by explain_route"`
+	Note      string `json:"note"`
+}
+
+const explainAWGMRouteNote = "AWGM Route is the selected routing engine. Its groups were not evaluated, so nothing in this answer says how AWGM Route treats the target, " +
+	"and the sing-box rules shown do not carry traffic while it is selected. Call get_firc_events with contains set to the target for what the daemon decided, " +
+	"and get_firc_group for a group's rules, before telling the user the target is or is not routed."
 
 // normalizeDomain lowercases and strips the root dot so "WWW.Example.COM."
 // and "www.example.com" compare equal.
@@ -199,6 +212,7 @@ func registerExplainTools(s *mcp.Server, d Deps) {
 		Name: "explain_route",
 		Description: "Explain which routing rules cover a domain or IP: the domain lists that match it (checked against every domain, not the truncated list view), " +
 			"the subnet lists containing its addresses, the device's own route when clientIp is given, and the default route it falls back to. " +
+			"AWGM Route groups are NOT evaluated: when awgmRoute is present in the answer that engine decides the routing, and get_firc_events is where to look. " +
 			"Reports the candidates and how they relate; it does not simulate the router's rule priorities, and lists using geosite:/geoip: tags are reported as unevaluated rather than assumed not to match. " +
 			"The singbox part judges the sing-box router's rules in order: the first route or reject rule that certainly matches, and the earlier ones that may (a port, a sniffed protocol or a downloaded rule set cannot be checked here). " +
 			"sniff, resolve, DNS hijack and route-options rules do not decide the route themselves; sniff and resolve change what sing-box knows of the destination for the rules below, as singbox.notes says.",
@@ -355,6 +369,11 @@ func registerExplainTools(s *mcp.Server, d Deps) {
 			out.SingboxError = err.Error()
 		}
 		out.Note = explainNote(&out)
+		// Unknown selection and an unavailable reader both leave the field
+		// out: the note is a claim about the engine, made only when known.
+		if st, err := d.FIRCStatus(ctx, 0); err == nil && st.Selected != nil && *st.Selected {
+			out.AWGMRoute = &explainAWGMRoute{Note: explainAWGMRouteNote}
+		}
 		return nil, out, nil
 	})
 }

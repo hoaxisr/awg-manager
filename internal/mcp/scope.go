@@ -16,6 +16,9 @@ import (
 // puzzling refusal, never a silent hole.
 var readOnlyTools = map[string]bool{
 	"get_firc_status":               true,
+	"get_firc_group":                true,
+	"list_firc_tunnels":             true,
+	"get_firc_events":               true,
 	"get_system_status":             true,
 	"get_logs":                      true,
 	"test_connectivity":             true,

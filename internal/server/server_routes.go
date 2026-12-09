@@ -1604,6 +1604,8 @@ type FircReader interface {
 	Tunnels(ctx context.Context) ([]fircpkg.Tunnel, error)
 	TunnelsState(ctx context.Context) ([]fircpkg.TunnelState, error)
 	Groups(ctx context.Context) ([]fircpkg.GroupBrief, error)
+	GroupsWithRules(ctx context.Context) ([]fircpkg.GroupDetail, error)
+	Events(ctx context.Context, since int64) (fircpkg.EventsPage, error)
 }
 
 func (s *Server) listFircEgressTunnels(ctx context.Context) []routing.TunnelEntry {

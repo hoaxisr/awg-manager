@@ -382,5 +382,26 @@ type Deps interface {
 	// offset is the index of the first group returned.
 	FIRCStatus(ctx context.Context, offset int) (FIRCStatus, error)
 
+	// FIRCGroup returns one AWGM Route group with a page of its own
+	// rules: those containing `contains` (case-insensitive, in the rule
+	// or its comment), MaxFIRCRulesInOutput of them from offset. It is an
+	// error when AWGM Route is not the selected engine, when the daemon
+	// does not answer, and when no group has this id — three different
+	// sentences, none of which quotes the daemon.
+	FIRCGroup(ctx context.Context, id, contains string, offset int) (FIRCGroupDetail, error)
+
+	// FIRCTunnels lists AWGM Route tunnels from configuration, joined
+	// with the daemon's runtime state where it reported one. A tunnel
+	// without state has StateKnown false; that is not an error. Share
+	// links, subscription addresses and fetch error texts never leave
+	// the implementation.
+	FIRCTunnels(ctx context.Context, offset int) (FIRCTunnels, error)
+
+	// FIRCEvents reads the daemon's journal to its end and returns the
+	// NEWEST q.Limit dns and bypass records matching q, newest first.
+	// Free-text log lines are not returned: they can quote subscription
+	// addresses. ReachedNewest is false when reading stopped early.
+	FIRCEvents(ctx context.Context, q FIRCEventsQuery) (FIRCEvents, error)
+
 	OpenAPISpec() []byte
 }
