@@ -53,6 +53,7 @@ func TestCleanRemovedIntegrations(t *testing.T) {
 		filepath.Join(d.binDir, "wdtt-client"), filepath.Join(d.binDir, "freeturn-server"),
 		filepath.Join(d.dataDir, "proxy-instances.json"), filepath.Join(d.dataDir, "wdtt.json"),
 		filepath.Join(d.dataDir, "freeturn-version.json"),
+		filepath.Join(d.dataDir, "obf-clusterm-version.json"),
 		filepath.Join(d.dataDir, "run", "wdtt-de.pid"),
 		filepath.Join(d.dataDir, "wdtt", "server", "x", "passwords.json"),
 		filepath.Join(d.dataDir, "freeturn", "links-x.json"),
@@ -60,6 +61,7 @@ func TestCleanRemovedIntegrations(t *testing.T) {
 	}
 	kept := []string{
 		filepath.Join(d.binDir, "awgm-wg-obfuscator-phobos"),
+		filepath.Join(d.dataDir, "obf-phobos-version.json"),
 		filepath.Join(d.dataDir, "settings.json"),
 		filepath.Join(d.dataDir, "run", "app.pid"),
 	}
