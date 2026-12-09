@@ -86,6 +86,9 @@ type OperatorAdapter struct {
 	// "skip feature gating" (same as empty slice but preserves back-compat
 	// with pre-feature-gate tests).
 	singboxFeaturesFn func() []string
+	// singboxCapabilityFn — возможности бинаря (строка Capabilities:) для
+	// stripUnsupportedGroupFields; nil — без проверки (тесты).
+	singboxCapabilityFn func(string) bool
 
 	mu  sync.Mutex
 	cfg slotConfig
@@ -111,6 +114,12 @@ type OperatorAdapter struct {
 // feature-based pre-filtering (tests).
 func (a *OperatorAdapter) SetSingboxFeaturesFn(fn func() []string) {
 	a.singboxFeaturesFn = fn
+}
+
+// SetSingboxCapabilityFn registers the check used by flush() to drop group
+// fields the installed binary does not support.
+func (a *OperatorAdapter) SetSingboxCapabilityFn(fn func(string) bool) {
+	a.singboxCapabilityFn = fn
 }
 
 // slotSnapshot is a shallow copy of the mutable slot state. Shallow is enough
@@ -724,6 +733,9 @@ func (a *OperatorAdapter) flush() error {
 
 	// Pass 1 — structural pre-filter + build-tag gating.
 	kept, p1Dropped := preFilterOutbounds(a.cfg.Outbounds, features)
+	if a.singboxCapabilityFn != nil {
+		kept = stripUnsupportedGroupFields(kept, a.singboxCapabilityFn)
+	}
 	a.cfg.Outbounds = kept
 	dropped = append(dropped, p1Dropped...)
 	for _, d := range p1Dropped {

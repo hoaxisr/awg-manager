@@ -13,7 +13,7 @@ import (
 
 type bandwidthPresence struct{ fakePresenceProbe }
 
-func (*bandwidthPresence) SupportsBandwidthTest(context.Context) (bool, error) { return true, nil }
+func (*bandwidthPresence) HasCapability(context.Context, string) bool { return true }
 
 func TestSubscriptionBandwidthRoundTrip(t *testing.T) {
 	svc, subID := seedSubscriptionWithGroups(t, 2)

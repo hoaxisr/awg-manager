@@ -405,3 +405,31 @@ func formatDropList(drops []DropReason) string {
 	}
 	return strings.Join(parts, "; ")
 }
+
+// stripUnsupportedGroupFields убирает из групп urltest/fallback поля, которых
+// не знает установленный бинарь (решение 10: проверка при материализации, а
+// не только при сохранении — бинарь могли откатить, автоустановка выключена).
+// Группа остаётся, теряется лишь проверка скорости. Карты не правятся на
+// месте: slotSnapshot — мелкая копия.
+// ponytail: поле вернётся при следующей пересборке группы (обновление
+// подписки, правка), а не сразу после обновления бинаря.
+func stripUnsupportedGroupFields(outbounds []any, has func(string) bool) []any {
+	if has(singbox.CapBandwidthTest) {
+		return outbounds
+	}
+	out := make([]any, len(outbounds))
+	for i, ob := range outbounds {
+		out[i] = ob
+		m, ok := ob.(map[string]any)
+		if !ok || (m["type"] != "urltest" && m["type"] != "fallback") {
+			continue
+		}
+		if _, ok := m["bandwidth_test"]; !ok {
+			continue
+		}
+		c := maps.Clone(m)
+		delete(c, "bandwidth_test")
+		out[i] = c
+	}
+	return out
+}

@@ -46,7 +46,7 @@ func (noopMutator) SubscriptionOutbounds() []map[string]any                     
 
 type fakePresenceProbe struct{ installed bool }
 
-func (f *fakePresenceProbe) SupportsBandwidthTest(context.Context) (bool, error) { return false, nil }
+func (f *fakePresenceProbe) HasCapability(context.Context, string) bool { return false }
 
 func (f *fakePresenceProbe) IsPresent() bool { return f.installed }
 

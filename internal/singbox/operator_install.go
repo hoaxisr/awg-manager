@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -89,35 +88,6 @@ func detectVersion(ctx context.Context, binary string) string {
 		return ""
 	}
 	return parseSingboxVersionOutput(string(out))
-}
-
-// SupportsBandwidthTest runs only on explicit opt-in. Custom builds may share
-// a version string with a release, so query the binary and cache by file.
-func (o *Operator) SupportsBandwidthTest(ctx context.Context) (bool, error) {
-	o.versionProbeMu.Lock()
-	defer o.versionProbeMu.Unlock()
-	fingerprint := binaryFingerprint(o.binary)
-	if fingerprint == "" {
-		return false, nil
-	}
-	if fingerprint == o.bandwidthFingerprint {
-		return o.bandwidthSupported, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, singboxVersionProbeTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, o.binary, "version").Output()
-	if err != nil {
-		return false, err
-	}
-	var supported bool
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if caps, ok := strings.CutPrefix(line, "Capabilities:"); ok {
-			supported = slices.Contains(strings.Fields(caps), "bandwidth-test-v1")
-			break
-		}
-	}
-	o.bandwidthFingerprint, o.bandwidthSupported = fingerprint, supported
-	return supported, nil
 }
 
 // versionProbeEmptyRetry — как долго пустой результат пробы отдаётся из кэша.

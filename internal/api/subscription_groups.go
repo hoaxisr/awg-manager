@@ -200,7 +200,6 @@ func (h *SubscriptionHandler) ListGroups(w http.ResponseWriter, r *http.Request)
 //	@Failure		412	{object}	APIErrorEnvelope	"installed awgm-box does not support bandwidth tests"
 //	@Failure		422	{object}	APIErrorEnvelope	"sing-box validation rejected the group"
 //	@Failure		500	{object}	APIErrorEnvelope
-//	@Failure		503	{object}	APIErrorEnvelope	"could not query awgm-box capabilities"
 //	@Router			/singbox/subscriptions/groups/create [post]
 func (h *SubscriptionHandler) CreateGroup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -258,7 +257,6 @@ func (h *SubscriptionHandler) CreateGroup(w http.ResponseWriter, r *http.Request
 //	@Failure		412	{object}	APIErrorEnvelope	"installed awgm-box does not support bandwidth tests"
 //	@Failure		422	{object}	APIErrorEnvelope	"sing-box validation rejected the group"
 //	@Failure		500	{object}	APIErrorEnvelope
-//	@Failure		503	{object}	APIErrorEnvelope	"could not query awgm-box capabilities"
 //	@Router			/singbox/subscriptions/groups/update [put]
 func (h *SubscriptionHandler) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPut {

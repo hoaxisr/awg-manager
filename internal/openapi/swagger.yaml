@@ -18380,10 +18380,6 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
-        "503":
-          description: could not query awgm-box capabilities
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
       summary: Create sing-box subscription
       tags:
       - subscriptions
@@ -18563,10 +18559,6 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
-        "503":
-          description: could not query awgm-box capabilities
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
       summary: Create aggregate subscription group
       tags:
       - subscriptions
@@ -18648,10 +18640,6 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "503":
-          description: could not query awgm-box capabilities
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
       summary: Update aggregate subscription group
@@ -19150,10 +19138,6 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "503":
-          description: could not query awgm-box capabilities
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
       summary: Update sing-box subscription

@@ -22,7 +22,7 @@ import (
 // sing-box installed leaves the Proxy slot pointing at nothing.
 type SingboxPresenceProbe interface {
 	IsPresent() bool
-	SupportsBandwidthTest(context.Context) (bool, error)
+	HasCapability(ctx context.Context, token string) bool
 }
 
 // Validate the optional probe before any store or router changes, including
@@ -53,15 +53,8 @@ func (h *SubscriptionHandler) validateBandwidthTest(w http.ResponseWriter, r *ht
 		response.ErrorWithStatus(w, http.StatusBadRequest, message, "INVALID_BANDWIDTH_TEST")
 		return false
 	}
-	if h.presence != nil {
-		supported, err := h.presence.SupportsBandwidthTest(r.Context())
-		if err != nil {
-			response.ErrorWithStatus(w, http.StatusServiceUnavailable, "Не удалось проверить возможности установленного awgm-box", "SINGBOX_PROBE_FAILED")
-			return false
-		}
-		if supported {
-			return true
-		}
+	if h.presence != nil && h.presence.HasCapability(r.Context(), singbox.CapBandwidthTest) {
+		return true
 	}
 	response.ErrorWithStatus(w, http.StatusPreconditionFailed, "Для проверки пропускной способности требуется awgm-box с поддержкой bandwidth_test", "BANDWIDTH_TEST_UNSUPPORTED")
 	return false
@@ -228,7 +221,6 @@ func (h *SubscriptionHandler) List(w http.ResponseWriter, r *http.Request) {
 //	@Failure		412	{object}	APIErrorEnvelope
 //	@Failure		422	{object}	APIErrorEnvelope	"sing-box validation rejected the subscription"
 //	@Failure		500	{object}	APIErrorEnvelope
-//	@Failure		503	{object}	APIErrorEnvelope	"could not query awgm-box capabilities"
 //	@Router			/singbox/subscriptions/create [post]
 func (h *SubscriptionHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -326,7 +318,6 @@ func (h *SubscriptionHandler) Get(w http.ResponseWriter, r *http.Request) {
 //	@Failure		412	{object}	APIErrorEnvelope	"installed awgm-box does not support bandwidth tests"
 //	@Failure		422	{object}	APIErrorEnvelope	"sing-box validation rejected the subscription"
 //	@Failure		500	{object}	APIErrorEnvelope
-//	@Failure		503	{object}	APIErrorEnvelope	"could not query awgm-box capabilities"
 //	@Router			/singbox/subscriptions/update [put]
 func (h *SubscriptionHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPut {

@@ -296,6 +296,9 @@ func (a *app) setupSingboxRuntime() {
 	// installer.RequiredTags for the pinned version; the version is cached
 	// by binary mtime+size — common path is ~10µs per call (stat only).
 	a.subAdapter.SetSingboxFeaturesFn(a.singboxOp.SingboxFeatures)
+	a.subAdapter.SetSingboxCapabilityFn(func(c string) bool {
+		return a.singboxOp.HasCapability(context.Background(), c)
+	})
 	if err := a.subAdapter.LoadFromDisk(singboxConfigDir); err != nil {
 		// Не предупреждение: пока слот не прочитан, адаптер отказывает в
 		// записи (иначе первая же операция стёрла бы все подписки), значит
