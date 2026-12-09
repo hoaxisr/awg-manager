@@ -8437,7 +8437,7 @@
 	"firc_pkg_absent_text": "AWGM Route runs on the firc package from the panel repository. Installing does not turn routing on: start it here; stop sing-box first.",
 	"firc_pkg_unsupported": "firc version {version} is not supported, {min} or newer is required. AWG Manager does not manage this package.",
 	"firc_pkg_unsupported_binary": "Found firc that is not from the package: {reason}. The firc package {min} or newer is required. AWG Manager does not manage it.",
-	"firc_pkg_unsupported_stop_note": "Stop halts the daemon, but this version does not know the “disabled” flag: it starts again after a router reboot.",
+	"firc_pkg_unsupported_stop_note": "Stop halts the daemon. firc before 0.8.7 does not know the “disabled” flag: it starts again after a router reboot.",
 	"firc_pkg_conflict_title": "Both AWGM Route and sing-box are running",
 	"firc_pkg_conflict_text": "The panel stopped nothing. Choose which one to keep: the other one is stopped.",
 	"firc_pkg_keep_firc": "Keep AWGM Route",
