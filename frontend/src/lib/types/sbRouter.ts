@@ -438,7 +438,7 @@ export interface SingboxRouterCoverageSnapshot {
 	skipped_rule_sets?: string[];
 }
 
-/** Поля outbound'а type "desync" (awgm-box, DESYNC.md); прочие ключи — строкой strategy. */
+/** Поля outbound'ов type "desync"/"desync2" (awgm-box); прочие ключи v1 — строкой strategy. */
 export interface SingboxRouterDesyncFields {
 	preset?: string;
 	mode?: string;
@@ -477,6 +477,9 @@ export interface SingboxRouterDesyncFields {
 		max_buffer?: number;
 		network_id?: string;
 	};
+	/** Только desync2: форма не правит, сохраняет как есть. */
+	profiles?: unknown[];
+	socket?: Record<string, unknown>;
 }
 
 /** Вывод `awgm-box desync probe`. */
@@ -495,6 +498,12 @@ export interface SingboxDesyncProbeResult {
 	redirect_url?: string;
 	/** Стадия отказа awgm-box; «dns» — цель не разрешилась. */
 	stage?: string;
+}
+
+/** Пресет desync2 из `awgm-box desync2 profiles`. */
+export interface SingboxDesync2Profile {
+	name: string;
+	title: string;
 }
 
 /** Профиль Zapret, встроенный в awgm-box. */
@@ -552,10 +561,10 @@ export interface SingboxDesyncDiagnostics {
 }
 
 export interface SingboxRouterOutbound extends SingboxRouterDesyncFields {
-	type: 'direct' | 'urltest' | 'selector' | 'loadbalance' | 'fallback' | 'desync';
+	type: 'direct' | 'urltest' | 'selector' | 'loadbalance' | 'fallback' | 'desync' | 'desync2';
 	tag: string;
 	bind_interface?: string;
-	/** Только у desync: форма не редактирует, но обязана сохранить. */
+	/** Только у desync/desync2: форма не редактирует, но обязана сохранить. */
 	domain_resolver?: SingboxRouterDNSDomainResolver;
 	outbounds?: string[];
 	url?: string;

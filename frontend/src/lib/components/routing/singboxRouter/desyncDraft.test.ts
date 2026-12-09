@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SingboxRouterDesyncFields } from '$lib/types';
-import { applyDesyncPreset, desyncDraftFrom, desyncFieldsFrom, desyncOutbound, desyncScanRows, shortStrategy } from './desyncDraft';
+import { applyDesyncPreset, desync2Outbound, desyncDraftFrom, desyncFieldsFrom, desyncOutbound, desyncScanRows, shortStrategy } from './desyncDraft';
 
 describe('desyncDraft', () => {
 	it('new outbound defaults to preset auto only', () => {
@@ -153,5 +153,34 @@ describe('desyncScanRows', () => {
 		const rows = [row('none', 0), row('zapret-1', 0), row('zapret-2', 0)];
 		expect(scan('golden', false, rows)).toEqual(['none', 'zapret-2']);
 		expect(scan('golden', true, rows)).toEqual(['none']);
+	});
+});
+
+describe('desync2Outbound', () => {
+	// Форма правит preset/auto_tune/adaptive; profiles, socket, привязку и
+	// domain_resolver переносит из сохранённого как есть (решение 11).
+	it('keeps profiles, socket, bind and resolver of the saved outbound', () => {
+		const source = {
+			type: 'desync2' as const,
+			tag: 'dpi2',
+			bind_interface: 'nwg0',
+			domain_resolver: { server: 'dns-direct' },
+			preset: 'split',
+			auto_tune: false,
+			adaptive: { max_attempts: 3, ttl: '24h' },
+			profiles: [{ network: 'tcp', stages: [{ kind: 'tlsrec', pos: '6' }] }],
+			socket: { wsize: 1 },
+		};
+		expect(desync2Outbound('dpi3', desyncDraftFrom(source), source)).toEqual({ ...source, tag: 'dpi3' });
+	});
+
+	it('writes only desync2 keys: v1 fields of the draft are dropped', () => {
+		const d = { ...desyncDraftFrom(), preset: 'flowseal-general', ttl: '4', mode: 'split', strategy: 'seqovl=1', auto_tune: 'on' as const };
+		expect(desync2Outbound('d', d)).toEqual({ type: 'desync2', tag: 'd', preset: 'flowseal-general', auto_tune: true });
+	});
+
+	it('does not carry profiles from a v1 source', () => {
+		const v1 = { type: 'desync' as const, tag: 'd', preset: 'auto', bind_interface: 'nwg0' };
+		expect(desync2Outbound('d', desyncDraftFrom(v1), v1)).toEqual({ type: 'desync2', tag: 'd', preset: 'auto' });
 	});
 });

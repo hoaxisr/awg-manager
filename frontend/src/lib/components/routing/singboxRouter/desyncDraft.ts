@@ -203,6 +203,23 @@ export function desyncOutbound(tag: string, d: DesyncDraft, source?: SingboxRout
 }
 
 /**
+ * Outbound desync2 из формы: из черновика берутся только preset, auto_tune и
+ * adaptive — прочих ключей v1 ядро у desync2 не знает. profiles и socket форма
+ * не правит: переносятся из сохранённого как есть (решение 11), иначе запись
+ * (заменяется целиком) их стирает.
+ */
+export function desync2Outbound(tag: string, d: DesyncDraft, source?: SingboxRouterOutbound): SingboxRouterOutbound {
+	const { preset, auto_tune, adaptive } = desyncFieldsFrom(d);
+	const out: SingboxRouterOutbound = { type: 'desync2', tag };
+	if (source?.type === 'desync2') {
+		const { bind_interface, domain_resolver, profiles, socket } = source;
+		Object.assign(out, { bind_interface, domain_resolver, profiles, socket });
+	}
+	Object.assign(out, { preset, auto_tune, adaptive });
+	return JSON.parse(JSON.stringify(out));
+}
+
+/**
  * Строки подбора для показа: base — все, golden — «без desync» и сработавшие.
  * Законченный golden без находок показывает последний отказ — его причину.
  */
