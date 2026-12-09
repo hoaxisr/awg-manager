@@ -104,11 +104,25 @@ if n != 1:
 p.write_text(text)
 PY
         echo "  Updated RequiredTags: $tags"
+        caps="$(printf '%s\n' "$version_out" | sed -n 's/^Capabilities: *//p' | head -1)"
+        CAPS="$caps" EMBEDDED_GO="$EMBEDDED_GO" python3 - <<'PY'
+import os, pathlib, re, sys
+p = pathlib.Path(os.environ["EMBEDDED_GO"])
+text = p.read_text()
+items = ", ".join(f'"{c}"' for c in os.environ["CAPS"].split())
+text, n = re.subn(r'var RequiredCapabilities = \[\]string\{[^}]*\}',
+                  f'var RequiredCapabilities = []string{{{items}}}', text, count=1)
+if n != 1:
+    sys.stderr.write("ERROR: RequiredCapabilities not found in embedded.go\n")
+    sys.exit(1)
+p.write_text(text)
+PY
+        echo "  Updated RequiredCapabilities: $caps"
     else
         echo "WARNING: qemu-mipsel-static printed no Tags — update RequiredTags in embedded.go by hand" >&2
     fi
 else
-    echo "WARNING: qemu-mipsel-static not found — update RequiredTags and UpstreamVersion in embedded.go by hand" >&2
+    echo "WARNING: qemu-mipsel-static not found — update RequiredTags, RequiredCapabilities and UpstreamVersion in embedded.go by hand" >&2
 fi
 
 gofmt -w "$EMBEDDED_GO"

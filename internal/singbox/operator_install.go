@@ -251,6 +251,9 @@ type metaSidecar struct {
 	// старую версию из сайдкара (F137). 0 — сайдкар без поля (старый или
 	// положенный руками), сверяется только по mtime.
 	Size int64 `json:"size,omitempty"`
+	// Capabilities — токены строки `Capabilities:`; nil (null или нет поля) =
+	// неизвестно, [] = строки нет. Без omitempty: пустой список — тоже знание.
+	Capabilities []string `json:"capabilities"`
 }
 
 // readFreshSidecar returns the sidecar contents iff the file exists,
@@ -290,7 +293,10 @@ func readFreshSidecar(binary string) (metaSidecar, bool) {
 // Best-effort: read-only filesystem / permission errors are returned
 // for logging but never abort the caller's flow.
 func writeSidecar(binary, version string) error {
-	m := metaSidecar{Version: version}
+	return writeSidecarMeta(binary, metaSidecar{Version: version})
+}
+
+func writeSidecarMeta(binary string, m metaSidecar) error {
 	if fi, err := os.Stat(binary); err == nil {
 		m.Size = fi.Size()
 	}

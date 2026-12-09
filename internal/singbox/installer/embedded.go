@@ -14,6 +14,11 @@ const UpstreamVersion = "1.15.0-alpha.17"
 // Обновляется regen-embedded.sh под qemu-user; без qemu — руками при бампе.
 var RequiredTags = []string{"with_quic", "with_wireguard", "with_utls", "with_acme", "with_clash_api", "with_v2ray_api", "with_naive_outbound", "with_cloudflared", "badlinkname", "tfogo_checklinkname0", "with_musl", "with_awg", "with_low_memory", "with_trusttunnel"}
 
+// RequiredCapabilities — возможности pinned-бинаря (строка `Capabilities:` из
+// `awgm-box version`, токены через пробел). Обновляется regen-embedded.sh
+// вместе с RequiredTags.
+var RequiredCapabilities = []string{"forkop-desync-v1", "bandwidth-test-v1", "desync2"}
+
 var EmbeddedBinaries = map[string]BinarySpec{
 	"mipsel-3.4":   {Version: RequiredVersion, URL: "http://repo.hoaxisr.ru/singbox/51/awgm-box-51-mipsel-3.4", SHA256: "4bd2a88e406f382ef19c75e6b4dde7bc2425cfe3cc1fca0e333c1a1dadca8892", Size: 73872400},
 	"mips-3.4":     {Version: RequiredVersion, URL: "http://repo.hoaxisr.ru/singbox/51/awgm-box-51-mips-3.4", SHA256: "107762eb741a0d53bf6b03c8bde7864e485bb148f33d3852da720384d521cc74", Size: 55705757},
