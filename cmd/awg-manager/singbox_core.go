@@ -373,4 +373,17 @@ func (a *app) setupSingboxRuntime() {
 
 		}
 	}
+
+	// Память адаптера читается со слота, а слот мог потерять поля групп на
+	// старте при старом бинаре: возвращаем их из store сейчас и после смены
+	// бинаря.
+	if a.subStore != nil {
+		heal := func(ctx context.Context) error {
+			return a.subSvc.HealGroupFields(ctx, func(c string) bool { return a.singboxOp.HasCapability(ctx, c) })
+		}
+		if err := heal(context.Background()); err != nil {
+			a.bootLog.Warn("subscription-adapter", "heal-group-fields", err.Error())
+		}
+		a.singboxOp.SetBinaryChangedHook(heal)
+	}
 }

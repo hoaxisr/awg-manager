@@ -216,6 +216,10 @@ type Operator struct {
 	// and initializes base/default config.d files (e.g. re-syncing 15-awg / 17-dns-rewrites).
 	postInstallSync func(context.Context) error
 
+	// binaryChanged, when wired, runs after Install or Update activates a new
+	// binary: its capabilities may differ from the one the slots were written for.
+	binaryChanged func(context.Context) error
+
 	// afterStart, when wired, runs after Control("start") or Control("restart")
 	// ensures sing-box is running (e.g. waking the router scheduler).
 	afterStart func(context.Context) error
@@ -619,6 +623,19 @@ func (o *Operator) SetSubscriptionProxySync(fn func(context.Context) error) { o.
 // auxiliary slots (e.g. 15-awg.json, 17-dns-rewrites.json) and the
 // orchestrator state can be synchronized immediately without a restart. nil-safe.
 func (o *Operator) SetPostInstallSync(fn func(context.Context) error) { o.postInstallSync = fn }
+
+// SetBinaryChangedHook wires a callback invoked after Install or Update
+// activates a new binary. nil-safe.
+func (o *Operator) SetBinaryChangedHook(fn func(context.Context) error) { o.binaryChanged = fn }
+
+func (o *Operator) runBinaryChanged(ctx context.Context) {
+	if o.binaryChanged == nil {
+		return
+	}
+	if err := o.binaryChanged(ctx); err != nil {
+		o.log.Warn("binary changed: hook failed", "err", err)
+	}
+}
 
 // SetAfterStart wires a hook invoked synchronously after Control("start") or Control("restart") brings sing-box up. nil-safe.
 func (o *Operator) SetAfterStart(fn func(context.Context) error) { o.afterStart = fn }

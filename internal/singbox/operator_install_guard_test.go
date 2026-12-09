@@ -2,6 +2,8 @@ package singbox
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -69,5 +71,43 @@ func TestOperator_Update_ConcurrentCalls_GuardRejectsSecond(t *testing.T) {
 	inst.SetDownloader(dl2)
 	if err := op.Update(context.Background()); errors.Is(err, ErrInstallInProgress) {
 		t.Fatalf("Update after release still guarded: %v", err)
+	}
+}
+
+// writingDownloader кладёт заданные байты по DestPath.
+type writingDownloader struct{ body []byte }
+
+func (d writingDownloader) DownloadFile(_ context.Context, req installer.DownloadFileRequest) (installer.DownloadFileResult, error) {
+	if err := os.WriteFile(req.DestPath, d.body, 0o755); err != nil {
+		return installer.DownloadFileResult{}, err
+	}
+	return installer.DownloadFileResult{Path: req.DestPath, Size: int64(len(d.body))}, nil
+}
+
+// Смена бинаря через Update будит хук: слоты могли быть записаны под
+// возможности прежнего бинаря.
+func TestOperator_Update_RunsBinaryChangedHook(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "sing-box")
+	if err := os.WriteFile(binary, []byte("old-content"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("new-content")
+	sum := sha256.Sum256(body)
+	op := NewOperator(OperatorDeps{Dir: dir, Binary: binary})
+	inst := installer.New(binary, "test-arch", installer.BinarySpec{
+		Version: "1.2.3", URL: "u", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body)),
+	}, nil)
+	inst.SetFreeDiskFn(func(string) (int64, bool) { return 200 << 20, true })
+	inst.SetDownloader(writingDownloader{body: body})
+	op.SetInstaller(inst)
+	calls := 0
+	op.SetBinaryChangedHook(func(context.Context) error { calls++; return nil })
+
+	if err := op.Update(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("hook calls = %d, want 1", calls)
 	}
 }

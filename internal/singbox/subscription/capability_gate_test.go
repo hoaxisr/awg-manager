@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,5 +137,108 @@ func TestLoadFromDisk_StripsBandwidthTestForOldBinary(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"tag": "g"`) && !strings.Contains(string(data), `"tag":"g"`) {
 		t.Fatalf("group lost: %s", data)
+	}
+}
+
+// Память адаптера на старте читается со слота. Пережив старт на бинаре без
+// bandwidth-test-v1, слот теряет bandwidth_test, и без лечения из store поле
+// не возвращалось бы и на новом бинаре — ни у подписки, ни у сводной группы.
+// На старом бинаре лечение не трогает слот и не гоняет sing-box check.
+func TestHealGroupFields_RestoresBandwidthTestFromStore(t *testing.T) {
+	for _, tc := range []struct{ supported, subKeeps bool }{{false, false}, {true, false}, {true, true}} {
+		supported := tc.supported
+		dir := t.TempDir()
+		bw := BandwidthTestConfig{URL: "https://example.com/f", MinKbps: 1000, MaxBytes: 262144, TimeoutSec: 8, IntervalSec: 300}
+		store, err := NewStore(filepath.Join(t.TempDir(), "subscriptions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := DefaultURLTestConfig()
+		cfg.BandwidthTest = bw
+		sub, err := store.Create(CreateInput{Label: "s", Inline: "x", Enabled: true, Mode: ModeURLTest, URLTest: &cfg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		member := sub.SelectorTag + "-0"
+		if err := store.SetMembers(sub.ID, []MemberInfo{{Tag: member, Protocol: "vless", Server: "10.0.0.1", Port: 443}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		groups, err := NewGroupStore(filepath.Join(t.TempDir(), "groups.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := groups.Create(GroupCreateInput{Label: "g", Mode: ModeURLTest, URLTest: &cfg, UseSubscriptionIDs: []string{sub.ID}, Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var vless map[string]any
+		_ = json.Unmarshal(validVlessJSON("10.0.0.1"), &vless)
+		vless["tag"] = member
+		slot := map[string]any{
+			"inbounds": []any{},
+			"outbounds": []any{
+				vless,
+				map[string]any{"type": "urltest", "tag": sub.SelectorTag, "outbounds": []any{member}},
+				map[string]any{"type": "urltest", "tag": g.Tag, "outbounds": []any{member}},
+			},
+			"route": map[string]any{"rules": []any{}},
+		}
+		if tc.subKeeps {
+			// Поле потеряла только сводная группа.
+			slot["outbounds"].([]any)[1].(map[string]any)["bandwidth_test"] = map[string]any{"url": bw.URL}
+		}
+		data, _ := json.Marshal(slot)
+		if err := os.WriteFile(slotPath(dir), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		orch := orchestrator.NewWithAppliedPath(dir, nil, filepath.Join(t.TempDir(), "singbox-applied.json"))
+		t.Cleanup(orch.Close)
+		for _, meta := range orchestrator.KnownSlots() {
+			if err := orch.Register(meta); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := orch.Bootstrap(); err != nil {
+			t.Fatal(err)
+		}
+		validator := &countingValidator{}
+		orch.SetValidator(validator)
+		has := func(string) bool { return supported }
+		adapter := NewOperatorAdapter(orch, nil, nil)
+		adapter.SetSingboxCapabilityFn(has)
+		if err := adapter.LoadFromDisk(dir); err != nil {
+			t.Fatal(err)
+		}
+		svc := NewService(store, adapter)
+		svc.SetGroupStore(groups)
+
+		if err := svc.HealGroupFields(context.Background(), has); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := os.ReadFile(slotPath(dir))
+		var out slotConfig
+		if err := json.Unmarshal(got, &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, tag := range []string{sub.SelectorTag, g.Tag} {
+			found := false
+			for _, v := range out.Outbounds {
+				ob, _ := v.(map[string]any)
+				if ob["tag"] != tag {
+					continue
+				}
+				found = true
+				if _, ok := ob["bandwidth_test"]; ok != supported {
+					t.Fatalf("supported=%v: %s bandwidth_test present = %v", supported, tag, ok)
+				}
+			}
+			if !found {
+				t.Fatalf("supported=%v: group %s lost from slot: %s", supported, tag, got)
+			}
+		}
+		if !supported && validator.calls != 0 {
+			t.Fatalf("old binary: sing-box check ran %d times", validator.calls)
+		}
 	}
 }

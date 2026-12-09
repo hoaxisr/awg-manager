@@ -382,6 +382,7 @@ func (o *Operator) Install(ctx context.Context) error {
 			o.log.Warn("install: subscription proxies not restored", "err", err)
 		}
 	}
+	o.runBinaryChanged(ctx)
 	report("done", 0, 0, "")
 	return nil
 }
@@ -574,6 +575,7 @@ func (o *Operator) Update(ctx context.Context) error {
 			return fmt.Errorf("start: %w", err)
 		}
 	}
+	o.runBinaryChanged(ctx)
 	report("done", 0, 0, "")
 	return nil
 }
