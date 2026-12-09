@@ -744,6 +744,11 @@ func (a *app) setupListen() {
 	dnsRewriteStore := storage.NewDNSRewriteStore(dnsRewriteStorePath)
 	dnsRewriteSvc := dnsrewrite.NewService(dnsRewriteStore, &dnsRewriteOrchAdapter{orch: a.sbOrch})
 	a.dnsRewriteSvc = dnsRewriteSvc
+	if a.routerSvc != nil {
+		// Блок пресета KeenDNS в слоте известен только после SetKeenDNSPreset
+		// ниже (F992): до него Resync слот не пишет.
+		dnsRewriteSvc.AwaitKeenDNSPreset()
+	}
 	if err := dnsRewriteSvc.Resync(); err != nil {
 		a.bootLog.Warn("dnsrewrite-resync", "", err.Error())
 	}
