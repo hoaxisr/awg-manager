@@ -40,7 +40,7 @@ describe('CompositeOutboundEditModal', () => {
 		render(CompositeOutboundEditModal, {
 			props: { outbounds: [], outboundOptions: [], onClose: vi.fn(), onSave: vi.fn() },
 		});
-		expect((screen.getByRole('button', { name: 'Desync2' }) as HTMLButtonElement).disabled).toBe(true);
+		expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Desync2' }).disabled).toBe(true);
 	});
 
 	// profiles и socket форма не правит, но сохранение их не теряет (решение 11).
@@ -54,7 +54,7 @@ describe('CompositeOutboundEditModal', () => {
 		render(CompositeOutboundEditModal, {
 			props: { outbound, outbounds: [outbound], outboundOptions: [], onClose: vi.fn(), onSave },
 		});
-		expect((screen.getByRole('button', { name: 'Desync2' }) as HTMLButtonElement).disabled).toBe(false);
+		expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Desync2' }).disabled).toBe(false);
 		expect(screen.queryByText(/не поддерживает desync2/)).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
 		expect(onSave).toHaveBeenCalledWith(outbound);
