@@ -101,7 +101,7 @@ type removedIntegrationDeps struct {
 //   - метка zapret-last-running (панель Zapret удалена в 2.22; движок и его
 //     файлы чужие и не трогаются).
 //   - туннели с обфускатором clusterM (удалён в 2.22) — dropClusterM, его
-//     процессы релея и бинарь.
+//     процессы релея, бинарь и файл версии obf-clusterm-version.json.
 //
 // Туннели с маркерами wdttClientId/freeTurnClientId — во второй половине (cleanRemovedIntegrationsLateIn).
 //
@@ -135,7 +135,7 @@ func cleanRemovedIntegrationsIn(ctx context.Context, d removedIntegrationDeps) {
 	for _, b := range append(binaries, clusterMBinary) {
 		files = append(files, filepath.Join(d.binDir, b))
 	}
-	for _, n := range []string{"proxy-instances.json", "wdtt.json", "freeturn.json", "wdtt-version.json", "freeturn-version.json", "zapret-last-running"} {
+	for _, n := range []string{"proxy-instances.json", "wdtt.json", "freeturn.json", "wdtt-version.json", "freeturn-version.json", "obf-clusterm-version.json", "zapret-last-running"} {
 		files = append(files, filepath.Join(d.dataDir, n))
 	}
 	files = append(files, d.hookPath)
