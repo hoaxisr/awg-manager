@@ -98,6 +98,7 @@ func main() {
 	a.setupRouter()
 	a.setupListen()
 	a.setupShutdown()
+	a.markSchemaCurrent()
 	a.startBootSequence()
 	a.startFircInBackground(a.shutdownCtx)
 	a.serve()

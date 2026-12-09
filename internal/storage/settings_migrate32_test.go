@@ -31,8 +31,8 @@ func TestMigrateToV32_NormalizesWildcardInInterfaces(t *testing.T) {
 	if s.Server.Interface != "" {
 		t.Errorf("legacy Interface = %q, want \"\" (downgrade: пусто = 0.0.0.0)", s.Server.Interface)
 	}
-	if s.SchemaVersion != CurrentSchemaVersion {
-		t.Errorf("SchemaVersion = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+	if s.SchemaVersion != unmarkedSchema {
+		t.Errorf("SchemaVersion = %d, want %d", s.SchemaVersion, unmarkedSchema)
 	}
 }
 

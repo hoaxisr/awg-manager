@@ -12,8 +12,8 @@ func TestMigrateToV33_AddsKeenDNSWhenMissing(t *testing.T) {
 	if !slices.Equal(s.SingboxRouter.BypassPresets, []string{"l2tp", "keendns"}) {
 		t.Errorf("BypassPresets = %v, want [l2tp keendns]", s.SingboxRouter.BypassPresets)
 	}
-	if s.SchemaVersion != CurrentSchemaVersion {
-		t.Errorf("SchemaVersion = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+	if s.SchemaVersion != unmarkedSchema {
+		t.Errorf("SchemaVersion = %d, want %d", s.SchemaVersion, unmarkedSchema)
 	}
 }
 

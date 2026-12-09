@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -14,7 +15,7 @@ import (
 )
 
 const (
-	CurrentSchemaVersion   = 41
+	CurrentSchemaVersion   = 42
 	DefaultPort            = 2222
 	DefaultInterface       = "br0"
 	DefaultPingCheckTarget = "8.8.8.8"
@@ -48,6 +49,11 @@ type SettingsStore struct {
 	path     string
 	mu       sync.RWMutex
 	settings *Settings
+	// stamp — версия схемы, которую пишет запись. Файл ниже 42 штампуется 41,
+	// пока загрузка не вызовет MarkSchemaCurrent: 42 значит «шаги загрузки
+	// 2.22 прошли» (решение владельца 08.12, п.13), а не «файл записан».
+	// 0 — CurrentSchemaVersion.
+	stamp int
 }
 
 // NewSettingsStore creates a new settings store.
@@ -111,6 +117,7 @@ func (s *SettingsStore) Load() (*Settings, error) {
 	needsSave := restoredFromBackup
 	// Migrate if needed
 	if settings.SchemaVersion < CurrentSchemaVersion {
+		s.stamp = CurrentSchemaVersion - 1
 		needsSave = true
 		if settings.SchemaVersion < 2 {
 			if err := s.migrateToV2(&settings); err != nil {
@@ -1037,6 +1044,23 @@ func (s *SettingsStore) Update(mut func(*Settings) error) error {
 }
 
 // saveUnlocked writes settings to disk without acquiring lock.
+// MarkSchemaCurrent поднимает схему до CurrentSchemaVersion — загрузка зовёт
+// его, когда все её шаги 2.22 прошли. Повтор — без записи.
+func (s *SettingsStore) MarkSchemaCurrent() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stamp == 0 {
+		return nil
+	}
+	prev := s.stamp
+	s.stamp = 0
+	if err := s.updateUnlocked(func(*Settings) error { return nil }); err != nil {
+		s.stamp = prev
+		return err
+	}
+	return nil
+}
+
 // Caller must hold the lock.
 func (s *SettingsStore) saveUnlocked(settings *Settings) error {
 	return s.saveUnlockedWithBackup(settings, true)
@@ -1045,7 +1069,7 @@ func (s *SettingsStore) saveUnlocked(settings *Settings) error {
 // Recovery must never rotate the corrupt main file over the good backup,
 // including when quarantine failed and the main file is still present.
 func (s *SettingsStore) saveUnlockedWithBackup(settings *Settings, rotateBackup bool) error {
-	settings.SchemaVersion = CurrentSchemaVersion
+	settings.SchemaVersion = cmp.Or(s.stamp, CurrentSchemaVersion)
 
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

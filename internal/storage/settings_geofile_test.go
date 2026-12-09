@@ -39,7 +39,7 @@ func TestMigrateToV27_StampsVersionAndDefaultsDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if got.SchemaVersion != CurrentSchemaVersion {
+	if got.SchemaVersion != unmarkedSchema {
 		t.Fatalf("schema not bumped: %d", got.SchemaVersion)
 	}
 	if got.GeoFile.AutoRefreshEnabled {

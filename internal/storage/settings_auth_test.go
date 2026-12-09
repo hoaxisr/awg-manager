@@ -22,8 +22,8 @@ func TestSettingsMigrationV29_DefaultsSessionTTL(t *testing.T) {
 		t.Fatalf("Load failed: %v", err)
 	}
 
-	if settings.SchemaVersion != CurrentSchemaVersion {
-		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, CurrentSchemaVersion)
+	if settings.SchemaVersion != unmarkedSchema {
+		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, unmarkedSchema)
 	}
 	if settings.SessionTtlHours != DefaultSessionTTLHours {
 		t.Errorf("SessionTtlHours = %d, want %d (historical 24h default)", settings.SessionTtlHours, DefaultSessionTTLHours)

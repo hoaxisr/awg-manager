@@ -19,6 +19,25 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 )
 
+// bootStepWarn — предупреждение чистки: шаг загрузки 2.22 не прошёл.
+func (a *app) bootStepWarn(step, msg string) {
+	a.bootStepFailed.Store(true)
+	a.bootLog.Warn("legacy-cleanup", step, msg)
+}
+
+// markSchemaCurrent поднимает схему настроек до 42, если все шаги загрузки
+// 2.22 прошли: чистка удалённых интеграций, AWG3, AWG-outbound'ы, cache.db,
+// KeenDNS. Переезд на пакет firc не входит — он фоновый и по кнопке.
+func (a *app) markSchemaCurrent() {
+	if a.bootStepFailed.Load() {
+		a.bootLog.Warn("schema", "", "шаги загрузки 2.22 прошли не все, схема настроек не поднята; повтор на следующем старте")
+		return
+	}
+	if err := a.settingsStore.MarkSchemaCurrent(); err != nil {
+		a.bootLog.Warn("schema", "", err.Error())
+	}
+}
+
 // cleanRemovedIntegrations — боевая проводка чистки: пути прошивки и NDMS.
 // Зовётся после setupNDMS (RCI уже отвечает) и до оркестратора.
 func (a *app) cleanRemovedIntegrations(ctx context.Context) {
@@ -32,7 +51,7 @@ func (a *app) cleanRemovedIntegrations(ctx context.Context) {
 		settings:    a.settingsStore,
 		listIfaces:  a.ndmsQueries.Interfaces.List,
 		deleteIface: confirmingOpkgTun{a.ndmsCommands.Interfaces, a.ndmsQueries.Interfaces}.DeleteOpkgTun,
-		warn:        func(step, msg string) { a.bootLog.Warn("legacy-cleanup", step, msg) },
+		warn:        a.bootStepWarn,
 	}
 	// Без iptables в Entware правил нашего производства нет, и листинг на
 	// каждом старте только засорял бы журнал.
@@ -57,7 +76,7 @@ func (a *app) cleanRemovedIntegrationsLate() {
 		},
 		tunnelState: func(ctx context.Context, id string) tunnel.State { return a.tunnelService.GetState(ctx, id).State },
 		stopTunnel:  a.tunnelService.Stop,
-		warn:        func(step, msg string) { a.bootLog.Warn("legacy-cleanup", step, msg) },
+		warn:        a.bootStepWarn,
 	})
 }
 

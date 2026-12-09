@@ -86,6 +86,10 @@ type app struct {
 	// setupCore (пишется в журнал, когда он появится).
 	prunedRestoreDirs int
 
+	// bootStepFailed — шаг загрузки 2.22 не прошёл: схема остаётся 41, шаги
+	// повторятся на следующем старте (решение владельца 09.12).
+	bootStepFailed atomic.Bool
+
 	// process state
 	uptime   float64
 	bootDone int32 // 0 = booting, 1 = done (atomic; /api/system/info)

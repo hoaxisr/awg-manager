@@ -59,8 +59,8 @@ func TestMigrateToV37_ConnectivityCheckURL(t *testing.T) {
 			if err != nil {
 				t.Fatalf("загрузка: %v", err)
 			}
-			if s.SchemaVersion != CurrentSchemaVersion {
-				t.Errorf("версия схемы = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+			if s.SchemaVersion != unmarkedSchema {
+				t.Errorf("версия схемы = %d, want %d", s.SchemaVersion, unmarkedSchema)
 			}
 			if s.ConnectivityCheckURL != tc.want {
 				t.Errorf("адрес пробы = %q, want %q", s.ConnectivityCheckURL, tc.want)

@@ -9,8 +9,8 @@ func TestMigrateToV38_ClearsDefaultGvisorStack(t *testing.T) {
 	if s.SingboxRouter.FakeIPStack != "" {
 		t.Errorf("FakeIPStack = %q, want \"\" (собственный стек sing-tun)", s.SingboxRouter.FakeIPStack)
 	}
-	if s.SchemaVersion != CurrentSchemaVersion {
-		t.Errorf("SchemaVersion = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+	if s.SchemaVersion != unmarkedSchema {
+		t.Errorf("SchemaVersion = %d, want %d", s.SchemaVersion, unmarkedSchema)
 	}
 }
 
@@ -30,8 +30,8 @@ func TestMigrateToV39_ClearsGvisorStacks(t *testing.T) {
 		if s.SingboxRouter.FakeIPStack != "" {
 			t.Errorf("FakeIPStack = %q, want \"\" (движок без gVisor)", s.SingboxRouter.FakeIPStack)
 		}
-		if s.SchemaVersion != CurrentSchemaVersion {
-			t.Errorf("SchemaVersion = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+		if s.SchemaVersion != unmarkedSchema {
+			t.Errorf("SchemaVersion = %d, want %d", s.SchemaVersion, unmarkedSchema)
 		}
 	}
 }

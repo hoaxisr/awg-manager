@@ -30,7 +30,7 @@ func TestMigrateToV36_ServerSignatureMovesToPeers(t *testing.T) {
 
 func TestMigrateToV36_EndToEnd_RawJSON(t *testing.T) {
 	s := loadFrom(t, `{"schemaVersion":35,"managedServers":[{"interfaceName":"Wireguard1","address":"10.0.0.1","mask":"255.255.255.0","listenPort":51820,"policy":"none","i1":"<b 0x0a>","i3":"<t>","peers":[{"publicKey":"P","privateKey":"k","presharedKey":"p","description":"d","tunnelIP":"10.0.0.2/32","enabled":true}]}]}`)
-	if s.SchemaVersion != CurrentSchemaVersion {
+	if s.SchemaVersion != unmarkedSchema {
 		t.Fatalf("schema %d", s.SchemaVersion)
 	}
 	p := s.ManagedServers[0].Peers[0]

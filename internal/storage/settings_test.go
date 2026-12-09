@@ -97,8 +97,8 @@ func TestSettingsStore_MigrateFromV1(t *testing.T) {
 	}
 
 	// Should be migrated to v2
-	if settings.SchemaVersion != CurrentSchemaVersion {
-		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, CurrentSchemaVersion)
+	if settings.SchemaVersion != unmarkedSchema {
+		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, unmarkedSchema)
 	}
 
 	// Original value should be preserved
@@ -336,8 +336,8 @@ func TestSettings_MigrateV23toV24_KeepsLegacyNonDirectRouteKindEmpty(t *testing.
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if s.SchemaVersion != CurrentSchemaVersion {
-		t.Fatalf("schema = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
 	}
 	if s.Download.RouteTag != "sample-route" {
 		t.Fatalf("download.routeTag = %q, want sample-route", s.Download.RouteTag)
@@ -358,8 +358,8 @@ func TestSettings_MigrateV24toV25_SetsPingTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if s.SchemaVersion != CurrentSchemaVersion {
-		t.Fatalf("schema = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
 	}
 	if s.PingCheck.Defaults.Target != DefaultPingCheckTarget {
 		t.Fatalf("ping target = %q, want %q", s.PingCheck.Defaults.Target, DefaultPingCheckTarget)
@@ -402,8 +402,8 @@ func TestSettingsMigrationV8_SchemaVersion(t *testing.T) {
 		t.Fatalf("Load failed: %v", err)
 	}
 
-	if settings.SchemaVersion != CurrentSchemaVersion {
-		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, CurrentSchemaVersion)
+	if settings.SchemaVersion != unmarkedSchema {
+		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, unmarkedSchema)
 	}
 }
 
@@ -459,8 +459,8 @@ func TestLoadUpgradeFromV15SetsAdvanced(t *testing.T) {
 	if settings.UsageLevel != UsageLevelAdvanced {
 		t.Errorf("upgrade UsageLevel = %q, want %q", settings.UsageLevel, UsageLevelAdvanced)
 	}
-	if settings.SchemaVersion != CurrentSchemaVersion {
-		t.Errorf("upgrade SchemaVersion = %d, want %d", settings.SchemaVersion, CurrentSchemaVersion)
+	if settings.SchemaVersion != unmarkedSchema {
+		t.Errorf("upgrade SchemaVersion = %d, want %d", settings.SchemaVersion, unmarkedSchema)
 	}
 
 	// Verify legacy field was dropped from the persisted file.
@@ -494,8 +494,8 @@ func TestSettings_MigrateV19toV20_SetsTrueOnExistingInstall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if s.SchemaVersion != CurrentSchemaVersion {
-		t.Errorf("schema = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+	if s.SchemaVersion != unmarkedSchema {
+		t.Errorf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
 	}
 	if !s.CreateNDMSProxyForSingbox {
 		t.Errorf("migration should set CreateNDMSProxyForSingbox=true for existing installs (back-compat)")
@@ -513,8 +513,8 @@ func TestSettings_MigrateV20toV21_SetsSingboxLogLevel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if s.SchemaVersion != CurrentSchemaVersion {
-		t.Fatalf("schema = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
 	}
 	if s.Logging.SingboxLogLevel != DefaultSingboxLogLevel {
 		t.Fatalf("singboxLogLevel = %q, want %q", s.Logging.SingboxLogLevel, DefaultSingboxLogLevel)
@@ -532,8 +532,8 @@ func TestSettings_MigrateV21toV22_SetsDownloadRouteTag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if s.SchemaVersion != CurrentSchemaVersion {
-		t.Fatalf("schema = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
 	}
 	if s.Download.RouteTag != "direct" {
 		t.Fatalf("download.routeTag = %q, want direct", s.Download.RouteTag)
@@ -551,8 +551,8 @@ func TestSettings_MigrateV23toV24_NormalizesDownloadRouteKind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if s.SchemaVersion != CurrentSchemaVersion {
-		t.Fatalf("schema = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
 	}
 	if s.Download.RouteTag != "direct" {
 		t.Fatalf("download.routeTag = %q, want direct", s.Download.RouteTag)
@@ -791,8 +791,8 @@ func TestMigrateToV27_SetsRoutingModeTproxy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if s.SchemaVersion != CurrentSchemaVersion {
-		t.Fatalf("schema = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
 	}
 	if s.SingboxRouter.RoutingMode != "tproxy" {
 		t.Fatalf("routingMode = %q, want tproxy", s.SingboxRouter.RoutingMode)
@@ -813,8 +813,8 @@ func TestMigrateToV27_PreservesExistingMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if s.SchemaVersion != CurrentSchemaVersion {
-		t.Fatalf("schema = %d, want %d", s.SchemaVersion, CurrentSchemaVersion)
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
 	}
 	if s.SingboxRouter.RoutingMode != "fakeip-tun" {
 		t.Fatalf("existing routingMode must be preserved, got %q", s.SingboxRouter.RoutingMode)
