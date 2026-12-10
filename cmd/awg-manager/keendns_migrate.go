@@ -45,8 +45,18 @@ func legacyFircKeenDNSIface(extPath string) (string, error) {
 	return ifaces[0], nil
 }
 
-// singboxIfaceForTag — интерфейс ProxyN туннеля или подписки sing-box.
+// singboxIfaceForTag — интерфейс ProxyN туннеля или подписки sing-box либо
+// туннеля за выходом AWG (bind_interface).
 func (a *app) singboxIfaceForTag(ctx context.Context, tag string) string {
+	if a.awgoutboundsSvc != nil {
+		if list, err := a.awgoutboundsSvc.ListTags(ctx); err == nil {
+			for _, t := range list {
+				if t.Tag == tag && t.Iface != "" {
+					return t.Iface
+				}
+			}
+		}
+	}
 	if a.singboxOp != nil {
 		if list, err := a.singboxOp.ListTunnels(ctx); err == nil {
 			for _, t := range list {

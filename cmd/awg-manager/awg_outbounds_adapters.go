@@ -203,12 +203,13 @@ func awgTakenTags(orch *singboxorch.Orchestrator) func() (awgoutbounds.TakenTags
 
 // awgOutboundSettingsRefs — ссылки на теги outbound'ов из настроек: глобальный
 // выход маршрутизатора, классы QoS (и выключенные — включатся со ссылкой),
-// маршрут загрузчика.
+// маршрут загрузчика, выход прежнего облака KeenDNS (его интерфейс читает
+// переезд облака — позже переноса выходов).
 func awgOutboundSettingsRefs(st *storage.Settings) []string {
 	if st == nil {
 		return nil
 	}
-	refs := []string{st.SingboxRouter.GlobalOutbound, st.Download.RouteTag}
+	refs := []string{st.SingboxRouter.GlobalOutbound, st.Download.RouteTag, st.SingboxRouter.LegacyKeenDNSCloudOutbound}
 	for _, q := range st.SingboxRouter.QoSClasses {
 		refs = append(refs, q.Outbound)
 	}
