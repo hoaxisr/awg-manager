@@ -36,9 +36,12 @@ type Fake struct {
 	// rules of the one group; FIRCJournal is the daemon's ring, OLDEST
 	// first.
 	FIRCNotSelected bool
-	FIRCDown        bool
-	FIRCRules       []mcpsrv.FIRCRule
-	FIRCJournal     []mcpsrv.FIRCEvent
+	// FIRCEngineUnknown: settings were not read yet, the selection is
+	// not known either way.
+	FIRCEngineUnknown bool
+	FIRCDown          bool
+	FIRCRules         []mcpsrv.FIRCRule
+	FIRCJournal       []mcpsrv.FIRCEvent
 	// TunnelEdits holds the last update_tunnel_settings input per tunnel.
 	TunnelEdits map[string]mcpsrv.TunnelSettingsInput
 	// SingboxConnections back list_singbox_connections; SingboxExplain is
@@ -337,6 +340,11 @@ func (f *Fake) fircUp() error {
 	return nil
 }
 
+// FIRCSelected mirrors the cached setting the adapter reads.
+func (f *Fake) FIRCSelected(context.Context) (selected, known bool) {
+	return !f.FIRCNotSelected, !f.FIRCEngineUnknown
+}
+
 // FIRCGroup serves the one group FIRCStatus lists. Its rules are the
 // group's own; the subscribed list only counts (the daemon does not
 // return list rules inside a group, firc-ui GroupListSchema.rulesTotal).
@@ -351,7 +359,8 @@ func (f *Fake) FIRCGroup(_ context.Context, id, contains string, offset int) (mc
 	page, matched, truncated := mcpsrv.PageFIRCRules(rules, contains, offset)
 	return mcpsrv.FIRCGroupDetail{
 		ID: "a0000001", Name: "VPN", Enabled: true, ConfiguredOutbounds: []string{"tun0", "tun1"},
-		AllowDevices: []string{}, DenyDevices: []string{"192.168.1.50"}, ResolveViaTunnel: true,
+		AllowDevices: []string{}, DenyDevices: []string{"192.168.1.50"}, DenyDevicesTotal: 1, ResolveViaTunnel: true,
+		DNSServers: []string{"dns.example", "9.9.9.9"},
 		RulesTotal: len(rules), RulesMatched: matched, Rules: page, RulesTruncated: truncated,
 		Lists:          []mcpsrv.FIRCRuleList{{ID: "b0000001", Host: "lists.example.net", RulesTotal: 1200, SyncState: "idle"}},
 		ListRulesTotal: 1200,
@@ -368,8 +377,8 @@ func (f *Fake) FIRCTunnels(_ context.Context, offset int) (mcpsrv.FIRCTunnels, e
 	all := []mcpsrv.FIRCTunnel{
 		{ID: "c0000001", Device: "tun0", Description: "Main", Enabled: true, StateKnown: true, Status: "up", UplinkOK: &up,
 			Groups: []string{"a0000001"}, ActiveNodes: []string{"nl-1"}, NodesActive: 1, NodesTotal: 3,
-			Subscriptions: []mcpsrv.FIRCTunnelSubscription{{Name: "provider", Nodes: 3, LastFetchFailed: true}}},
-		{ID: "c0000002", Device: "tun1", Enabled: true, LinkSources: 1},
+			SubscriptionSources: 1, Subscriptions: []mcpsrv.FIRCTunnelSubscription{{Name: "provider", Nodes: 3, LastFetchFailed: true}}},
+		{ID: "c0000002", Device: "tun1", Enabled: true, LinkSources: 1, SubscriptionSources: 1},
 	}
 	start := min(offset, len(all))
 	end := min(start+mcpsrv.MaxFIRCTunnelsInOutput, len(all))

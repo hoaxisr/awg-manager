@@ -2,6 +2,7 @@ package localdeps
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -85,6 +86,7 @@ func fircGroupStatus(g fircpkg.GroupBrief) mcpsrv.FIRCGroupStatus {
 const (
 	maxFIRCRuleRunes   = 256
 	maxFIRCDevices     = 100
+	maxFIRCDNSServers  = 4
 	maxFIRCActiveNodes = 8
 	maxFIRCReals       = 4
 	// maxFIRCEventPages bounds a journal read: 16 pages are 16384
@@ -112,12 +114,25 @@ func (l *Local) fircReader() (FIRCRuntime, error) {
 	return r, nil
 }
 
+// FIRCSelected reads the cached setting; the daemon is not asked.
+func (l *Local) FIRCSelected(context.Context) (selected, known bool) {
+	if l.c.RoutingEngine == nil {
+		return false, false
+	}
+	engine, known := l.c.RoutingEngine()
+	return known && strings.EqualFold(strings.TrimSpace(engine), "firc"), known
+}
+
 // fircFailure turns a failed daemon read into what crosses the boundary.
 // The daemon's error can quote a path or a response body, so only the
-// caller's own cancellation is passed on as it is.
-func fircFailure(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
+// caller's own cancellation is passed on as it is, and an answer too
+// large to read is told apart from a daemon that is down.
+func fircFailure(ctx context.Context, err error) error {
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	if errors.Is(err, fircpkg.ErrResponseTooLarge) {
+		return mcpsrv.ErrFIRCTooLarge
 	}
 	return mcpsrv.ErrFIRCNoAnswer
 }
@@ -129,7 +144,7 @@ func (l *Local) FIRCGroup(ctx context.Context, id, contains string, offset int) 
 	}
 	groups, err := r.GroupsWithRules(ctx)
 	if err != nil || groups == nil {
-		return mcpsrv.FIRCGroupDetail{}, fircFailure(ctx)
+		return mcpsrv.FIRCGroupDetail{}, fircFailure(ctx, err)
 	}
 	for i := range groups {
 		if groups[i].ID == id {
@@ -141,12 +156,14 @@ func (l *Local) FIRCGroup(ctx context.Context, id, contains string, offset int) 
 
 func fircGroupDetail(g *fircpkg.GroupDetail, contains string, offset int) mcpsrv.FIRCGroupDetail {
 	out := mcpsrv.FIRCGroupDetail{
-		ID: sanitizeLabel(g.ID), Name: sanitizeLabel(g.Name), Enabled: g.Enable,
+		ID: sanitizeLabel(g.ID), Name: sanitizeLabel(g.Name), Enabled: g.Enabled(),
 		ConfiguredOutbounds: make([]string, 0, len(g.Interface)),
 		AllowDevices:        fircDevices(g.Devices.Allow),
+		AllowDevicesTotal:   len(g.Devices.Allow),
 		DenyDevices:         fircDevices(g.Devices.Deny),
-		ResolveViaTunnel:    g.Resolve.Tunnel,
-		DNSServer:           fircDNSServer(g.Resolve.Server),
+		DenyDevicesTotal:    len(g.Devices.Deny),
+		ResolveViaTunnel:    g.ResolvesViaTunnel(),
+		DNSServers:          fircDNSServers(g.Resolve.Server),
 		Lists:               make([]mcpsrv.FIRCRuleList, 0, len(g.Lists)),
 	}
 	for _, iface := range g.Interface {
@@ -156,14 +173,21 @@ func fircGroupDetail(g *fircpkg.GroupDetail, contains string, offset int) mcpsrv
 	for _, r := range g.Rules {
 		rules = append(rules, mcpsrv.FIRCRule{
 			ID: sanitizeLabel(r.ID), Type: token(r.Type),
-			// A rule is the user's text or a line of a downloaded list.
-			Rule:    sanitizeText(r.Rule, maxFIRCRuleRunes),
+			// A rule is the user's text. It is cleaned here and cut only
+			// after the filter ran: a search must see the whole pattern
+			// and the whole comment, not the part that fits the output.
+			Rule:    sanitizeText(r.Rule, maxSettingRunes),
 			Enabled: r.Enable == nil || *r.Enable,
-			Proto:   token(r.Proto), Ports: sanitizeText(r.Ports, 64), Comment: sanitizeLabel(r.Comment),
+			// A port list cut short would read as "these ports only".
+			Proto: token(r.Proto), Ports: sanitizeText(r.Ports, maxSettingRunes), Comment: sanitizeText(r.Comment, maxSettingRunes),
 		})
 	}
 	out.RulesTotal = len(rules)
 	out.Rules, out.RulesMatched, out.RulesTruncated = mcpsrv.PageFIRCRules(rules, contains, offset)
+	for i := range out.Rules {
+		out.Rules[i].Rule = sanitizeText(out.Rules[i].Rule, maxFIRCRuleRunes)
+		out.Rules[i].Comment = sanitizeText(out.Rules[i].Comment, maxFIRCRuleRunes)
+	}
 	for _, list := range g.Lists {
 		row := mcpsrv.FIRCRuleList{
 			// The address of a list can carry a token in its path or query.
@@ -187,13 +211,26 @@ func fircDevices(in []string) []string {
 	return out
 }
 
-// fircDNSServer names a group's resolver: an address as it is, a DoH
-// address by its host only.
-func fircDNSServer(s string) string {
-	if host := hostOf(s); host != "" {
-		return host
+// fircDNSServers names a group's resolvers. The daemon keeps one to four
+// of them in one comma-separated field, plain addresses and
+// https://…/dns-query mixed (firc-ui resolve-choice.ts): an address
+// passes as it is, a DoH address by its host only.
+func fircDNSServers(s string) []string {
+	out := []string{}
+	for _, entry := range strings.Split(s, ",") {
+		if len(out) == maxFIRCDNSServers {
+			break
+		}
+		entry = strings.TrimSpace(entry)
+		host := hostOf(entry)
+		if host == "" {
+			host = hostShaped(entry)
+		}
+		if host != "" {
+			out = append(out, host)
+		}
 	}
-	return hostShaped(s)
+	return out
 }
 
 // fircTime renders the daemon's unix seconds; zero and negative mean
@@ -212,7 +249,7 @@ func (l *Local) FIRCTunnels(ctx context.Context, offset int) (mcpsrv.FIRCTunnels
 	}
 	tunnels, err := r.Tunnels(ctx)
 	if err != nil || tunnels == nil {
-		return mcpsrv.FIRCTunnels{}, fircFailure(ctx)
+		return mcpsrv.FIRCTunnels{}, fircFailure(ctx, err)
 	}
 	// State is a second read and can fail on its own. The configuration
 	// is still worth returning; each tunnel then says its state is
@@ -224,25 +261,46 @@ func (l *Local) FIRCTunnels(ctx context.Context, offset int) (mcpsrv.FIRCTunnels
 		}
 		states = nil
 	}
+	// Joined by id, then by device, as the panel's own target list does
+	// (server.listFircEgressTunnels): the daemon's state record can come
+	// without the id or with another one, and the device still names it.
 	byID := make(map[string]*fircpkg.TunnelState, len(states))
+	byDevice := make(map[string]*fircpkg.TunnelState, len(states))
 	for i := range states {
-		byID[states[i].ID] = &states[i]
+		if id := strings.TrimSpace(states[i].ID); id != "" {
+			byID[id] = &states[i]
+		}
+		if dev := strings.TrimSpace(states[i].Device); dev != "" {
+			byDevice[dev] = &states[i]
+		}
+	}
+	stateOf := func(t fircpkg.Tunnel) *fircpkg.TunnelState {
+		if st := byID[strings.TrimSpace(t.ID)]; st != nil {
+			return st
+		}
+		return byDevice[strings.TrimSpace(t.Device)]
 	}
 	out := mcpsrv.FIRCTunnels{Total: len(tunnels), Tunnels: []mcpsrv.FIRCTunnel{}}
 	start := min(offset, len(tunnels))
 	end := min(start+mcpsrv.MaxFIRCTunnelsInOutput, len(tunnels))
 	out.Truncated = end < len(tunnels)
 	for _, t := range tunnels[start:end] {
-		out.Tunnels = append(out.Tunnels, fircTunnel(t, byID[t.ID]))
+		out.Tunnels = append(out.Tunnels, fircTunnel(t, stateOf(t)))
 	}
 	return out, nil
 }
 
 func fircTunnel(t fircpkg.Tunnel, st *fircpkg.TunnelState) mcpsrv.FIRCTunnel {
 	row := mcpsrv.FIRCTunnel{ID: sanitizeLabel(t.ID), Device: sanitizeLabel(t.Device), Description: sanitizeLabel(t.Description), Enabled: t.Enable}
+	// Sources come from configuration, so they are known with or without
+	// runtime state: a subscription-fed tunnel whose state is missing must
+	// not look like a tunnel with no servers.
 	for _, src := range t.Sources {
-		if src.Kind == "link" {
+		switch src.Kind {
+		case "link":
 			row.LinkSources++
+		case "subscription":
+			row.SubscriptionSources++
 		}
 	}
 	if st == nil {
@@ -293,7 +351,7 @@ func (l *Local) FIRCEvents(ctx context.Context, q mcpsrv.FIRCEventsQuery) (mcpsr
 		res, err := r.Events(ctx, since)
 		if err != nil {
 			if page == 0 {
-				return mcpsrv.FIRCEvents{}, fircFailure(ctx)
+				return mcpsrv.FIRCEvents{}, fircFailure(ctx, err)
 			}
 			if cerr := ctx.Err(); cerr != nil {
 				return mcpsrv.FIRCEvents{}, cerr

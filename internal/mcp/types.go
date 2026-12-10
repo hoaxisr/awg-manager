@@ -1229,10 +1229,12 @@ type FIRCGroupDetail struct {
 	Name                string   `json:"name" jsonschema:"user supplied group label"`
 	Enabled             bool     `json:"enabled"`
 	ConfiguredOutbounds []string `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, block and blackhole are special actions. The egress in use now is in get_firc_status"`
-	AllowDevices        []string `json:"allowDevices" jsonschema:"devices the group is limited to; empty means every device"`
-	DenyDevices         []string `json:"denyDevices" jsonschema:"devices the group never applies to"`
+	AllowDevices        []string `json:"allowDevices" jsonschema:"devices the group is limited to, at most 100 of allowDevicesTotal; none at all means every device"`
+	AllowDevicesTotal   int      `json:"allowDevicesTotal" jsonschema:"devices the group is limited to, before the output cap"`
+	DenyDevices         []string `json:"denyDevices" jsonschema:"devices the group never applies to, at most 100 of denyDevicesTotal"`
+	DenyDevicesTotal    int      `json:"denyDevicesTotal" jsonschema:"devices the group never applies to, before the output cap"`
 	ResolveViaTunnel    bool     `json:"resolveViaTunnel" jsonschema:"names of this group are resolved through its tunnel"`
-	DNSServer           string   `json:"dnsServer,omitempty" jsonschema:"the group's own DNS server, when it has one"`
+	DNSServers          []string `json:"dnsServers" jsonschema:"the group's own DNS servers, up to four: an address, or the host of a DNS-over-HTTPS server; empty when it has none"`
 
 	RulesTotal     int        `json:"rulesTotal" jsonschema:"the group's own rules, before the filter and the output cap"`
 	RulesMatched   int        `json:"rulesMatched" jsonschema:"own rules that pass the contains filter; equals rulesTotal without one"`
@@ -1268,10 +1270,11 @@ type FIRCTunnel struct {
 	NodesActive int      `json:"nodesActive"`
 	NodesTotal  int      `json:"nodesTotal" jsonschema:"servers the tunnel knows, in any state"`
 
-	LinkSources   int                      `json:"linkSources" jsonschema:"servers added as single links"`
-	Subscriptions []FIRCTunnelSubscription `json:"subscriptions,omitempty"`
-	RxBps         float64                  `json:"rxBps"`
-	TxBps         float64                  `json:"txBps"`
+	LinkSources         int                      `json:"linkSources" jsonschema:"servers added as single links, from configuration"`
+	SubscriptionSources int                      `json:"subscriptionSources" jsonschema:"subscriptions feeding the tunnel, from configuration; known even when stateKnown is false"`
+	Subscriptions       []FIRCTunnelSubscription `json:"subscriptions,omitempty" jsonschema:"what the daemon reports about those subscriptions; absent when stateKnown is false"`
+	RxBps               float64                  `json:"rxBps"`
+	TxBps               float64                  `json:"txBps"`
 }
 
 // FIRCTunnels is one page of AWGM Route tunnels.

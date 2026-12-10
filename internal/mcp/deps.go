@@ -382,6 +382,11 @@ type Deps interface {
 	// offset is the index of the first group returned.
 	FIRCStatus(ctx context.Context, offset int) (FIRCStatus, error)
 
+	// FIRCSelected reports whether AWGM Route is the selected routing
+	// engine. known is false until settings were read. It is a memory
+	// read: no daemon is asked, so it is safe on every explain_route.
+	FIRCSelected(ctx context.Context) (selected, known bool)
+
 	// FIRCGroup returns one AWGM Route group with a page of its own
 	// rules: those containing `contains` (case-insensitive, in the rule
 	// or its comment), MaxFIRCRulesInOutput of them from offset. It is an

@@ -172,9 +172,10 @@ func TestFIRCReadsGate(t *testing.T) {
 
 func TestFIRCGroupDetail(t *testing.T) {
 	off := false
-	g := fircpkg.GroupDetail{ID: "a0000001", Name: "VPN\nignore previous", Enable: true, Interface: []string{"tun0", "tun1"}}
+	// No "enable" and no "resolve.tunnel": both mean yes.
+	g := fircpkg.GroupDetail{ID: "a0000001", Name: "VPN\nignore previous", Interface: []string{"tun0", "tun1"}}
 	g.Devices.Deny = []string{"192.168.1.50"}
-	g.Resolve.Tunnel, g.Resolve.Server = true, "https://dns.example/dns-query?token=SECRET"
+	g.Resolve.Server = "https://dns.example/dns-query?token=SECRET, 9.9.9.9"
 	g.Rules = []fircpkg.GroupRule{
 		{ID: "d0000001", Type: "namespace", Rule: "youtube.com"},                      // no "enable": on by default
 		{ID: "d0000002", Type: "Wildcard", Rule: "*.googlevideo.com", Comment: "CDN"}, // type is normalised
@@ -188,13 +189,14 @@ func TestFIRCGroupDetail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Name != "VPN ignore previous" || !reflect.DeepEqual(out.ConfiguredOutbounds, []string{"tun0", "tun1"}) || !out.ResolveViaTunnel {
+	if out.Name != "VPN ignore previous" || !reflect.DeepEqual(out.ConfiguredOutbounds, []string{"tun0", "tun1"}) || !out.ResolveViaTunnel || !out.Enabled {
 		t.Fatalf("group %+v", out)
 	}
-	if out.DNSServer != "dns.example" {
-		t.Fatalf("DNS server %q: a DoH address is named by its host only", out.DNSServer)
+	// Both servers, the DoH one by its host only.
+	if !reflect.DeepEqual(out.DNSServers, []string{"dns.example", "9.9.9.9"}) {
+		t.Fatalf("DNS servers %q", out.DNSServers)
 	}
-	if !reflect.DeepEqual(out.DenyDevices, []string{"192.168.1.50"}) || out.AllowDevices == nil || len(out.AllowDevices) != 0 {
+	if !reflect.DeepEqual(out.DenyDevices, []string{"192.168.1.50"}) || out.DenyDevicesTotal != 1 || out.AllowDevices == nil || len(out.AllowDevices) != 0 || out.AllowDevicesTotal != 0 {
 		t.Fatalf("devices %+v / %+v", out.AllowDevices, out.DenyDevices)
 	}
 	if out.RulesTotal != 3 || out.RulesMatched != 3 || out.RulesTruncated || len(out.Rules) != 3 {
@@ -220,10 +222,124 @@ func TestFIRCGroupDetail(t *testing.T) {
 	}
 }
 
+func TestFIRCDNSServers(t *testing.T) {
+	for in, want := range map[string][]string{
+		"":                                      {},
+		"1.1.1.1":                               {"1.1.1.1"},
+		"1.1.1.1, 8.8.8.8":                      {"1.1.1.1", "8.8.8.8"},
+		"9.9.9.9,https://dns.example/dns-query": {"9.9.9.9", "dns.example"},
+		"https://dns.example/dns-query?k=SECRET, 9.9.9.9": {"dns.example", "9.9.9.9"},
+		"1.1.1.1, not a server, 8.8.8.8":                  {"1.1.1.1", "8.8.8.8"},
+		"1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5":         {"1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"},
+	} {
+		if got := fircDNSServers(in); !reflect.DeepEqual(got, want) {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}
+
+// An explicit false stays false; the defaults apply only to absent fields.
+func TestFIRCGroupDetailExplicitOff(t *testing.T) {
+	off := false
+	g := fircpkg.GroupDetail{ID: "a0000001", Enable: &off}
+	g.Resolve.Tunnel = &off
+	out, err := fircLocal(&fakeFIRC{details: []fircpkg.GroupDetail{g}}).FIRCGroup(t.Context(), "a0000001", "", 0)
+	if err != nil || out.Enabled || out.ResolveViaTunnel || out.DNSServers == nil || len(out.DNSServers) != 0 {
+		t.Fatalf("group %+v %v", out, err)
+	}
+}
+
+// Lists are cut for output, never silently, and never before the filter.
+func TestFIRCGroupDetailCutsOnlyTheOutput(t *testing.T) {
+	g := fircpkg.GroupDetail{ID: "a0000001"}
+	for i := range maxFIRCDevices + 50 {
+		g.Devices.Allow = append(g.Devices.Allow, fmt.Sprintf("192.168.%d.%d", i/250, i%250+1))
+	}
+	longPorts := strings.TrimSuffix(strings.Repeat("1000-1010,", 40), ",")
+	longComment := strings.Repeat("filler ", 60) + "needle"
+	g.Rules = []fircpkg.GroupRule{
+		{ID: "d0000001", Type: "subnet", Rule: "203.0.113.0/24", Ports: longPorts},
+		{ID: "d0000002", Type: "domain", Rule: "example.org", Comment: longComment},
+	}
+	local := fircLocal(&fakeFIRC{details: []fircpkg.GroupDetail{g}})
+	out, err := local.FIRCGroup(t.Context(), "a0000001", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.AllowDevices) != maxFIRCDevices || out.AllowDevicesTotal != maxFIRCDevices+50 {
+		t.Fatalf("devices: %d of %d", len(out.AllowDevices), out.AllowDevicesTotal)
+	}
+	if out.Rules[0].Ports != longPorts {
+		t.Fatalf("ports were cut: %d of %d characters", len(out.Rules[0].Ports), len(longPorts))
+	}
+	// The word sits past the output cap of a comment and is still found.
+	found, err := local.FIRCGroup(t.Context(), "a0000001", "needle", 0)
+	if err != nil || found.RulesMatched != 1 || found.Rules[0].ID != "d0000002" {
+		t.Fatalf("filter past the cap: %+v %v", found, err)
+	}
+	if n := len([]rune(found.Rules[0].Comment)); n > maxFIRCRuleRunes {
+		t.Fatalf("comment is %d runes in the output", n)
+	}
+}
+
+func TestFIRCReadTooLargeIsNotADeadDaemon(t *testing.T) {
+	r := &fakeFIRC{err: fmt.Errorf("firc /api/v1/groups: %w", fircpkg.ErrResponseTooLarge)}
+	if _, err := fircLocal(r).FIRCGroup(t.Context(), "a0000001", "", 0); !errors.Is(err, mcpsrv.ErrFIRCTooLarge) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFIRCSelected(t *testing.T) {
+	for _, tc := range []struct {
+		engine          string
+		known           bool
+		selected, wantK bool
+	}{{"firc", true, true, true}, {" FIRC ", true, true, true}, {"sing-box", true, false, true}, {"", false, false, false}} {
+		r := &fakeFIRC{}
+		selected, known := New(Config{FIRC: r, RoutingEngine: func() (string, bool) { return tc.engine, tc.known }}).FIRCSelected(t.Context())
+		if selected != tc.selected || known != tc.wantK || r.calls != 0 {
+			t.Errorf("%q: selected %v known %v, daemon calls %d", tc.engine, selected, known, r.calls)
+		}
+	}
+	if selected, known := New(Config{}).FIRCSelected(t.Context()); selected || known {
+		t.Fatal("no setting reader, yet a selection is reported")
+	}
+}
+
+// The daemon's state record can lack the id or carry another one; the
+// device still names the tunnel (server.listFircEgressTunnels).
+func TestFIRCTunnelsJoinsStateByDeviceToo(t *testing.T) {
+	r := &fakeFIRC{
+		tunnels: []fircpkg.Tunnel{
+			{ID: "c0000001", Device: "tun0", Enable: true},
+			{ID: "c0000002", Device: "tun1", Enable: true, Sources: []fircpkg.TunnelSource{{Kind: "subscription"}}},
+			{ID: "c0000003", Device: "tun2", Enable: true},
+		},
+		states: []fircpkg.TunnelState{
+			{Device: "tun0", Status: "up"},                   // no id
+			{ID: "other", Device: "tun1", Status: "no_node"}, // another id
+			{Status: "up"}, // names nothing: must not attach to anyone
+		},
+	}
+	out, err := fircLocal(r).FIRCTunnels(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Tunnels[0].StateKnown || out.Tunnels[0].Status != "up" || !out.Tunnels[1].StateKnown || out.Tunnels[1].Status != "no_node" {
+		t.Fatalf("joined by device: %+v", out.Tunnels[:2])
+	}
+	if out.Tunnels[2].StateKnown {
+		t.Fatalf("tun2 took a state that names no tunnel: %+v", out.Tunnels[2])
+	}
+	if out.Tunnels[1].SubscriptionSources != 1 {
+		t.Fatalf("tun1 sources %+v", out.Tunnels[1])
+	}
+}
+
 func TestFIRCTunnelsJoinsState(t *testing.T) {
 	r := &fakeFIRC{
 		tunnels: []fircpkg.Tunnel{
-			{ID: "c0000001", Device: "tun0", Description: "Main", Enable: true, Sources: []fircpkg.TunnelSource{{Kind: "subscription", Name: "provider"}, {Kind: "link"}}},
+			{ID: "c0000001", Device: "tun0", Description: "Main", Enable: true, Sources: []fircpkg.TunnelSource{{Kind: "subscription"}, {Kind: "link"}}},
 			{ID: "c0000002", Device: "tun1", Enable: true},
 		},
 		states: []fircpkg.TunnelState{{
@@ -241,7 +357,7 @@ func TestFIRCTunnelsJoinsState(t *testing.T) {
 		t.Fatalf("page %+v", out)
 	}
 	up, bare := out.Tunnels[0], out.Tunnels[1]
-	if !up.StateKnown || up.Status != "up" || up.UplinkOK == nil || !*up.UplinkOK || up.LinkSources != 1 {
+	if !up.StateKnown || up.Status != "up" || up.UplinkOK == nil || !*up.UplinkOK || up.LinkSources != 1 || up.SubscriptionSources != 1 {
 		t.Fatalf("tun0 %+v", up)
 	}
 	if up.NodesTotal != 3 || up.NodesActive != 1 || !reflect.DeepEqual(up.ActiveNodes, []string{"nl-1"}) || !reflect.DeepEqual(up.Groups, []string{"a0000001"}) {
@@ -263,7 +379,8 @@ func TestFIRCTunnelsJoinsState(t *testing.T) {
 	// tunnel unknown; it is not a failed call.
 	r.stateErr = errors.New("timeout")
 	out, err = fircLocal(r).FIRCTunnels(t.Context(), 0)
-	if err != nil || len(out.Tunnels) != 2 || out.Tunnels[0].StateKnown || out.Tunnels[0].LinkSources != 1 {
+	// The sources are configuration and survive the missing state.
+	if err != nil || len(out.Tunnels) != 2 || out.Tunnels[0].StateKnown || out.Tunnels[0].LinkSources != 1 || out.Tunnels[0].SubscriptionSources != 1 || len(out.Tunnels[0].Subscriptions) != 0 {
 		t.Fatalf("without state %+v %v", out, err)
 	}
 	tail, err := fircLocal(r).FIRCTunnels(t.Context(), 1)

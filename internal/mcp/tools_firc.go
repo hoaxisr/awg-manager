@@ -35,7 +35,7 @@ type fircTunnelsIn struct {
 
 type fircEventsIn struct {
 	Kind     string `json:"kind,omitempty" jsonschema:"dns or bypass; both when omitted"`
-	Contains string `json:"contains,omitempty" jsonschema:"return only records whose domain, device address, destination or group name contains this text, case-insensitive"`
+	Contains string `json:"contains,omitempty" jsonschema:"return only records whose domain, device address, destination, real address or group name contains this text, case-insensitive"`
 	Limit    int    `json:"limit,omitempty" jsonschema:"how many of the newest matching records to return, 50 by default, at most 200"`
 }
 
@@ -65,6 +65,7 @@ func registerFIRCTools(s *mcp.Server, d Deps) {
 		out.ConfiguredOutbounds = orEmpty(out.ConfiguredOutbounds)
 		out.AllowDevices = orEmpty(out.AllowDevices)
 		out.DenyDevices = orEmpty(out.DenyDevices)
+		out.DNSServers = orEmpty(out.DNSServers)
 		out.Rules = orEmpty(out.Rules)
 		out.Lists = orEmpty(out.Lists)
 		return nil, out, nil
@@ -134,6 +135,10 @@ func fircFilter(s string) (string, error) {
 // traffic then, and an empty list would read as "no groups".
 var ErrFIRCNotSelected = fmt.Errorf("AWGM Route is not the selected routing engine (get_firc_status); the sing-box tools describe the routing instead")
 
+// ErrFIRCTooLarge is a daemon that answered with more than the router
+// reads into memory. It is not ErrFIRCNoAnswer: the daemon is healthy.
+var ErrFIRCTooLarge = fmt.Errorf("the AWGM Route daemon's answer is too large to read here; the web interface shows it")
+
 // ErrFIRCNoAnswer is a daemon that did not answer, in one fixed sentence:
 // the cause stays in the router's journal.
 var ErrFIRCNoAnswer = fmt.Errorf("the AWGM Route daemon did not answer; its state is unknown. get_firc_status and get_logs may say why")
@@ -157,7 +162,8 @@ func PageFIRCRules(rules []FIRCRule, contains string, offset int) (page []FIRCRu
 
 // FIRCEventMatches reports whether a journal record passes q. Contains
 // is compared, lower-cased, against the name, the device, the
-// destination and the group's name.
+// destination, the group's name and the real addresses behind a DNS
+// answer — explain_route sends the model here with an IP target too.
 func FIRCEventMatches(e FIRCEvent, q FIRCEventsQuery) bool {
 	if q.Kind != "" && e.Kind != q.Kind {
 		return false
@@ -167,6 +173,11 @@ func FIRCEventMatches(e FIRCEvent, q FIRCEventsQuery) bool {
 	}
 	for _, field := range []string{e.Name, e.Client, e.Dst, e.GroupName} {
 		if strings.Contains(strings.ToLower(field), q.Contains) {
+			return true
+		}
+	}
+	for _, real := range e.Reals {
+		if strings.Contains(strings.ToLower(real), q.Contains) {
 			return true
 		}
 	}
@@ -183,7 +194,10 @@ type FIRCEventTail struct {
 	Matched int
 }
 
+// NewFIRCEventTail keeps at least one record: a limit below 1 is a
+// caller's zero value, not a request for nothing.
 func NewFIRCEventTail(limit int) *FIRCEventTail {
+	limit = max(limit, 1)
 	return &FIRCEventTail{limit: limit, ring: make([]FIRCEvent, 0, limit)}
 }
 

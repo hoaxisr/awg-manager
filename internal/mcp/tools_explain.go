@@ -92,6 +92,9 @@ type explainAWGMRoute struct {
 	Note      string `json:"note"`
 }
 
+const explainAWGMRoutePrefix = "AWGM Route is the selected routing engine and its groups were NOT evaluated (see awgmRoute), so this is not a verdict on how the target is routed. " +
+	"For the router's own lists and sing-box only: "
+
 const explainAWGMRouteNote = "AWGM Route is the selected routing engine. Its groups were not evaluated, so nothing in this answer says how AWGM Route treats the target, " +
 	"and the sing-box rules shown do not carry traffic while it is selected. Call get_firc_events with contains set to the target for what the daemon decided, " +
 	"and get_firc_group for a group's rules, before telling the user the target is or is not routed."
@@ -369,10 +372,14 @@ func registerExplainTools(s *mcp.Server, d Deps) {
 			out.SingboxError = err.Error()
 		}
 		out.Note = explainNote(&out)
-		// Unknown selection and an unavailable reader both leave the field
-		// out: the note is a claim about the engine, made only when known.
-		if st, err := d.FIRCStatus(ctx, 0); err == nil && st.Selected != nil && *st.Selected {
+		// Unknown selection leaves the field out: the note is a claim about
+		// the engine, made only when known.
+		if selected, known := d.FIRCSelected(ctx); known && selected {
 			out.AWGMRoute = &explainAWGMRoute{Note: explainAWGMRouteNote}
+			// note is what a skimming model reads first. Left as it was it
+			// would say "follows the default route" right beside a field
+			// saying the engine that decides was not consulted.
+			out.Note = explainAWGMRoutePrefix + out.Note
 		}
 		return nil, out, nil
 	})

@@ -27,7 +27,10 @@ func TestFIRCGroup_ReturnsOwnRulesAndCountsListRules(t *testing.T) {
 	if list["host"] != "lists.example.net" {
 		t.Fatalf("list = %v", list)
 	}
-	for _, key := range []string{"allowDevices", "denyDevices", "configuredOutbounds"} {
+	if out["denyDevicesTotal"] != float64(1) || out["allowDevicesTotal"] != float64(0) {
+		t.Fatalf("device totals: %v / %v", out["allowDevicesTotal"], out["denyDevicesTotal"])
+	}
+	for _, key := range []string{"allowDevices", "denyDevices", "configuredOutbounds", "dnsServers"} {
 		if _, ok := out[key].([]any); !ok {
 			t.Errorf("%s is not a list: %v", key, out[key])
 		}
@@ -99,7 +102,8 @@ func TestFIRCTunnels_KeepsUnknownStateApartFromDown(t *testing.T) {
 	if known["stateKnown"] != true || known["status"] != "up" || known["uplinkOk"] != true {
 		t.Fatalf("tun0 = %v", known)
 	}
-	if unknown["stateKnown"] != false {
+	// Sources are configuration: known without state.
+	if unknown["stateKnown"] != false || unknown["subscriptionSources"] != float64(1) {
 		t.Fatalf("tun1 = %v", unknown)
 	}
 	// No state: no status and no uplink claim at all, rather than "off".
@@ -141,6 +145,12 @@ func TestFIRCEvents_NewestFirstWithFilters(t *testing.T) {
 	if out["matched"] != float64(1) {
 		t.Fatalf("by client: %v", out)
 	}
+	// A real address finds the DNS decision behind it, not only the
+	// bypass: explain_route sends the model here with an IP target.
+	_, out = callTool(t, s, "get_firc_events", map[string]any{"contains": "198.51.100.7"})
+	if out["matched"] != float64(2) {
+		t.Fatalf("by real address: %v", out)
+	}
 	// The limit keeps the NEWEST records and still reports how many matched.
 	_, out = callTool(t, s, "get_firc_events", map[string]any{"limit": 1})
 	events = out["events"].([]any)
@@ -169,6 +179,16 @@ func TestFIRCEventTail_KeepsTheNewest(t *testing.T) {
 	}
 	if empty := mcpsrv.NewFIRCEventTail(3).Newest(); len(empty) != 0 {
 		t.Fatalf("empty tail = %v", empty)
+	}
+	// A zero limit is a caller's zero value: it keeps one record and
+	// does not panic.
+	for _, limit := range []int{0, -3} {
+		zero := mcpsrv.NewFIRCEventTail(limit)
+		zero.Add(mcpsrv.FIRCEvent{Name: "a"})
+		zero.Add(mcpsrv.FIRCEvent{Name: "b"})
+		if got := zero.Newest(); len(got) != 1 || got[0].Name != "b" || zero.Matched != 2 {
+			t.Fatalf("limit %d: %v", limit, got)
+		}
 	}
 }
 
@@ -217,9 +237,28 @@ func TestExplainRoute_SaysAWGMRouteWasNotEvaluated(t *testing.T) {
 	if !ok || note["evaluated"] != false || !strings.Contains(note["note"].(string), "get_firc_events") {
 		t.Fatalf("awgmRoute = %v", out["awgmRoute"])
 	}
-	fake.FIRCNotSelected = true
+	// The note is what gets read first: it must not hand out a verdict
+	// that the engine in charge was never asked about.
+	if text := out["note"].(string); !strings.HasPrefix(text, "AWGM Route is the selected routing engine") || !strings.Contains(text, "NOT evaluated") {
+		t.Fatalf("note = %q", text)
+	}
+	// A daemon that does not answer changes nothing: the selection is a
+	// setting, not something the daemon is asked.
+	fake.FIRCDown = true
 	_, out = callTool(t, s, "explain_route", map[string]any{"target": "youtube.com"})
-	if _, present := out["awgmRoute"]; present {
-		t.Fatalf("awgmRoute is reported while sing-box is selected: %v", out["awgmRoute"])
+	if _, present := out["awgmRoute"]; !present {
+		t.Fatal("awgmRoute disappeared when the daemon went down")
+	}
+	fake.FIRCDown = false
+
+	for _, off := range []func(){func() { fake.FIRCNotSelected = true }, func() { fake.FIRCNotSelected, fake.FIRCEngineUnknown = false, true }} {
+		off()
+		_, out = callTool(t, s, "explain_route", map[string]any{"target": "youtube.com"})
+		if _, present := out["awgmRoute"]; present {
+			t.Fatalf("awgmRoute is reported without AWGM Route selected: %v", out["awgmRoute"])
+		}
+		if strings.Contains(out["note"].(string), "AWGM Route") {
+			t.Fatalf("note = %q", out["note"])
+		}
 	}
 }

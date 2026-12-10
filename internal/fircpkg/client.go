@@ -3,6 +3,7 @@ package fircpkg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -51,16 +52,13 @@ type Tunnel struct {
 // TunnelSource — источник узлов туннеля без его адреса.
 type TunnelSource struct {
 	Kind string `json:"kind"` // link | subscription
-	Name string `json:"name"`
 }
 
 // TunnelState — состояние туннеля по данным демона.
 type TunnelState struct {
-	ID     string `json:"id"`
-	Device string `json:"device"`
-	Status string `json:"status"`
-	// Why — пояснение демона к статусу, если он его дал.
-	Why      string `json:"why"`
+	ID       string `json:"id"`
+	Device   string `json:"device"`
+	Status   string `json:"status"`
 	UplinkOk bool   `json:"uplinkOk"`
 	// Groups — id групп, которые ходят через туннель.
 	Groups        []string             `json:"groups"`
@@ -177,10 +175,14 @@ type GroupList struct {
 }
 
 // GroupDetail — группа вместе с правилами (GET /groups?with_rules=true).
+//
+// Enable и Resolve.Tunnel — указатели: отсутствующее поле значит «включено»
+// (firc-ui types.ts: GroupSchema.enable и DEFAULT_RESOLVE — оба true), а
+// обычный bool прочитал бы его как «выключено».
 type GroupDetail struct {
 	ID        string     `json:"id"`
 	Name      string     `json:"name"`
-	Enable    bool       `json:"enable"`
+	Enable    *bool      `json:"enable"`
 	Interface stringList `json:"interface"`
 	Devices   struct {
 		Allow []string `json:"allow"`
@@ -189,10 +191,19 @@ type GroupDetail struct {
 	Rules   []GroupRule `json:"rules"`
 	Lists   []GroupList `json:"lists"`
 	Resolve struct {
-		Tunnel bool   `json:"tunnel"`
+		Tunnel *bool `json:"tunnel"`
+		// Server — от одного до четырёх серверов через запятую: адреса и
+		// https://…/dns-query вперемешку.
 		Server string `json:"server"`
 	} `json:"resolve"`
 }
+
+// Enabled — включена ли группа; отсутствующее поле значит «да».
+func (g *GroupDetail) Enabled() bool { return g.Enable == nil || *g.Enable }
+
+// ResolvesViaTunnel — резолвятся ли имена группы через её туннель;
+// отсутствующее поле значит «да».
+func (g *GroupDetail) ResolvesViaTunnel() bool { return g.Resolve.Tunnel == nil || *g.Resolve.Tunnel }
 
 // GroupsWithRules — GET /api/v1/groups?with_rules=true.
 func (c *Client) GroupsWithRules(ctx context.Context) ([]GroupDetail, error) {
@@ -258,6 +269,13 @@ func (c *Client) Events(ctx context.Context, since int64) (EventsPage, error) {
 	return out, err
 }
 
+// maxResponseBytes — потолок одного ответа демона, который панель читает в
+// память.
+const maxResponseBytes = 8 << 20
+
+// ErrResponseTooLarge — ответ демона длиннее maxResponseBytes.
+var ErrResponseTooLarge = errors.New("response is larger than 8 MiB")
+
 func (c *Client) get(ctx context.Context, path string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix"+path, nil)
 	if err != nil {
@@ -269,9 +287,14 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 		return fmt.Errorf("firc %s: %w", path, err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("firc %s: %w", path, err)
+	}
+	// Обрезанный ответ не разобрался бы как JSON и выглядел бы как сбой
+	// демона, хотя демон здоров.
+	if len(raw) > maxResponseBytes {
+		return fmt.Errorf("firc %s: %w", path, ErrResponseTooLarge)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("firc %s: HTTP %d: %s", path, resp.StatusCode, clip(strings.TrimSpace(string(raw)), 256))

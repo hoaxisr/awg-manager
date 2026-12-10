@@ -1,7 +1,9 @@
 package fircpkg
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -144,7 +146,7 @@ func TestClient_GroupsWithRules(t *testing.T) {
 		t.Fatalf("groups = %+v", got)
 	}
 	g := got[0]
-	if g.ID != "a0000001" || !g.Enable || !reflect.DeepEqual([]string(g.Interface), []string{"tun0"}) || !reflect.DeepEqual(g.Devices.Deny, []string{"192.168.1.50"}) {
+	if g.ID != "a0000001" || !g.Enabled() || !reflect.DeepEqual([]string(g.Interface), []string{"tun0"}) || !reflect.DeepEqual(g.Devices.Deny, []string{"192.168.1.50"}) {
 		t.Fatalf("group = %+v", g)
 	}
 	// Правило без "enable" включено: nil, а не false.
@@ -154,8 +156,43 @@ func TestClient_GroupsWithRules(t *testing.T) {
 	if len(g.Lists) != 1 || g.Lists[0].RulesTotal != 1200 || g.Lists[0].Sync.State != "error" || g.Lists[0].LastUpdate != 1765274400 {
 		t.Fatalf("lists = %+v", g.Lists)
 	}
-	if !g.Resolve.Tunnel || g.Resolve.Server != "1.1.1.1" {
+	if !g.ResolvesViaTunnel() || g.Resolve.Server != "1.1.1.1" {
 		t.Fatalf("resolve = %+v", g.Resolve)
+	}
+}
+
+// Отсутствующие enable и resolve значат «включено» и «через туннель», как их
+// читает интерфейс firc (types.ts: GroupSchema.enable, DEFAULT_RESOLVE);
+// явное false остаётся false.
+func TestClient_GroupDefaultsWhenFieldsAreAbsent(t *testing.T) {
+	sock := serveSocket(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"groups":[
+			{"id":"a0000001","interface":"tun0","rules":[]},
+			{"id":"a0000002","interface":"tun0","rules":[],"enable":false,"resolve":{"tunnel":false,"server":""}},
+			{"id":"a0000003","interface":"tun0","rules":[],"resolve":{"server":"9.9.9.9"}}
+		]}`))
+	})
+	got, err := NewClient(sock).GroupsWithRules(context.Background())
+	if err != nil || len(got) != 3 {
+		t.Fatalf("groups = %+v, %v", got, err)
+	}
+	for i, want := range []struct{ enabled, viaTunnel bool }{{true, true}, {false, false}, {true, true}} {
+		if got[i].Enabled() != want.enabled || got[i].ResolvesViaTunnel() != want.viaTunnel {
+			t.Errorf("group %s: enabled %v, via tunnel %v", got[i].ID, got[i].Enabled(), got[i].ResolvesViaTunnel())
+		}
+	}
+}
+
+// Ответ длиннее потолка — отдельная ошибка, а не «не разобрался JSON»:
+// демон при этом здоров.
+func TestClient_ResponseTooLargeIsItsOwnError(t *testing.T) {
+	sock := serveSocket(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"groups":[],"pad":"`))
+		_, _ = w.Write(bytes.Repeat([]byte("x"), maxResponseBytes))
+		_, _ = w.Write([]byte(`"}`))
+	})
+	if _, err := NewClient(sock).Groups(context.Background()); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -208,7 +245,7 @@ func TestClient_TunnelsCarrySourcesWithoutAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tunnels) != 1 || !reflect.DeepEqual(tunnels[0].Sources, []TunnelSource{{Kind: "subscription", Name: "provider"}, {Kind: "link"}}) {
+	if len(tunnels) != 1 || !reflect.DeepEqual(tunnels[0].Sources, []TunnelSource{{Kind: "subscription"}, {Kind: "link"}}) {
 		t.Fatalf("tunnels = %+v", tunnels)
 	}
 	if raw := fmt.Sprintf("%+v", tunnels); strings.Contains(raw, "SECRET") {
