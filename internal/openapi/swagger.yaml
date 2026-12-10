@@ -1590,8 +1590,14 @@ definitions:
     type: object
   api.FircStatus:
     properties:
+      checkError:
+        type: string
       conflict:
         type: boolean
+      latestVersion:
+        description: Версия в репозитории — по последней проверке («Проверить»); пусто
+          — не проверяли.
+        type: string
       migration:
         $ref: '#/definitions/api.FircMigrationStatus'
       minVersion:
@@ -1609,6 +1615,8 @@ definitions:
         type: boolean
       state:
         type: string
+      updateAvailable:
+        type: boolean
       version:
         type: string
       webUi:
@@ -10648,6 +10656,31 @@ paths:
       summary: Adopt external tunnel
       tags:
       - tunnels
+  /firc/check:
+    post:
+      description: Same repository check as the panel's own update; result is in status.latestVersion
+        / updateAvailable / checkError.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.FircStatus'
+              type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Check the firc version in the repository
+      tags:
+      - firc
   /firc/control:
     post:
       consumes:

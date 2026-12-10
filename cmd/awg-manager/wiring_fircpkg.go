@@ -110,6 +110,9 @@ func (a *app) wireFircPkg(det *fircpkg.Detector, daemon fircpkg.Daemon, o fircpk
 	a.fircReader = &fircReadyReader{det: det, c: a.fircClient}
 	a.fircPkgHandler = api.NewFircPkgHandler(det, a.fircEngine, a.fircManager, daemon, confPath, socket)
 	a.fircPkgHandler.SetEventBus(a.eventBus)
+	if a.updaterService != nil {
+		a.fircPkgHandler.SetUpdateChecker(a.updaterService)
+	}
 	a.legacyFircHold = newLegacyFircHold(a.fircEngine, det)
 
 	if a.singboxOp != nil {

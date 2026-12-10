@@ -232,6 +232,18 @@ func (s *Service) CheckNow(ctx context.Context) *UpdateInfo {
 	return info
 }
 
+// LatestPackageVersion — версия пакета в стабильном канале репозитория, тем
+// же разбором Packages.gz, что у проверки самой панели. Заголовки статистики
+// не шлются: это не проверка обновления панели.
+func (s *Service) LatestPackageVersion(ctx context.Context, packageName string) (string, error) {
+	pkgsURL := fmt.Sprintf("%s/%s/Packages.gz", channelBaseURL(channelStable), archSuffixToRepoDir(archSuffix()))
+	pkg, err := fetchLatestPackageWithDownloader(ctx, s.downloader, pkgsURL, packageName, versionComparator(channelStable), nil)
+	if err != nil {
+		return "", fmt.Errorf("entware repo: %w", err)
+	}
+	return pkg.Version, nil
+}
+
 // DownloadPackage downloads a package from the selected channel and verifies
 // its checksum. The caller owns the returned file and must remove it.
 func (s *Service) DownloadPackage(ctx context.Context, channel, packageName string) (string, error) {
