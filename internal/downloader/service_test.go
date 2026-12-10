@@ -738,26 +738,22 @@ func TestReadAll_RedirectGuardApplied(t *testing.T) {
 	}
 }
 
-// F997: список загрузчика — все туннели ядра; интерфейс, у которого уже есть
-// выход AWG из 15-awg.json, второй строкой не повторяется (сохранённый маршрут
-// на этот выход продолжает работать).
-func TestWithTunnelIfaces_MergesWithoutDuplicates(t *testing.T) {
+// F997: список загрузчика — выходы AWG и все туннели ядра; интерфейс с
+// выходом AWG виден обеими строками: маршрут, сохранённый на любую из них,
+// не теряется, когда появляется или пропадает другая.
+func TestWithTunnelIfaces_KeepsBothKinds(t *testing.T) {
 	base := &fakeOutboundsProvider{items: []Outbound{
 		{Tag: "direct", Kind: "direct"},
 		{Tag: "awg-home", Kind: "awg", Detail: "nwg0"},
 	}}
 	p := WithTunnelIfaces(base, func(context.Context) []Outbound {
-		return []Outbound{
-			{Tag: "nwg0", Kind: KindIface, Label: "Дом", Detail: "nwg0"},
-			{Tag: "tunvless0", Kind: KindIface, Label: "AWGM Route · tunvless0", Detail: "tunvless0"},
-		}
+		return []Outbound{{Tag: "nwg0", Kind: KindIface, Label: "Дом", Detail: "nwg0"}}
 	})
-	var got []string
-	for _, ob := range p.ListDownloadOutbounds(context.Background()) {
-		got = append(got, ob.Kind+":"+ob.Tag)
+	svc := NewService(Deps{Outbounds: p})
+	if _, err := svc.ValidateRoute(context.Background(), &Route{Tag: "nwg0", Kind: KindIface}); err != nil {
+		t.Fatalf("маршрут iface на интерфейсе с выходом AWG потерян: %v", err)
 	}
-	want := []string{"direct:direct", "awg:awg-home", "iface:tunvless0"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("got %v, want %v", got, want)
+	if _, err := svc.ValidateRoute(context.Background(), &Route{Tag: "awg-home", Kind: "awg"}); err != nil {
+		t.Fatalf("маршрут awg потерян: %v", err)
 	}
 }
