@@ -49,7 +49,7 @@ func TestIPKFilenameFromURL_RejectsUnsafeShellCharacters(t *testing.T) {
 		"http://repo.local/a/awg-manager_2.12.0_aarch64-3.10-kn.txt",
 	}
 	for _, raw := range cases {
-		name, err := ipkFilenameFromURL(raw)
+		name, err := ipkFilenameFromURL(raw, pkgName)
 		if err == nil {
 			t.Fatalf("expected reject for %q, got name=%q", raw, name)
 		}

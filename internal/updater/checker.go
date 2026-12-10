@@ -143,11 +143,11 @@ var startDetachedUpgrade = func(ipkPath string, done func(error)) error {
 	return nil
 }
 
-func downloadPackage(ctx context.Context, downloadURL, wantSHA256 string, dl Downloader) (string, error) {
+func downloadPackage(ctx context.Context, downloadURL, wantSHA256, packageName string, dl Downloader) (string, error) {
 	if dl == nil {
 		dl = newDefaultDownloader()
 	}
-	filename, err := ipkFilenameFromURL(downloadURL)
+	filename, err := ipkFilenameFromURL(downloadURL, packageName)
 	if err != nil {
 		return "", err
 	}
@@ -181,7 +181,7 @@ func downloadPackage(ctx context.Context, downloadURL, wantSHA256 string, dl Dow
 // проверки, перед установкой: снимок не пишется, если обновление не дошло до
 // установки.
 func upgradeWithDownloader(ctx context.Context, downloadURL, wantSHA256 string, dl Downloader, beforeInstall func(ipkPath string), done func(error)) error {
-	ipkPath, err := downloadPackage(ctx, downloadURL, wantSHA256, dl)
+	ipkPath, err := downloadPackage(ctx, downloadURL, wantSHA256, pkgName, dl)
 	if err != nil {
 		return err
 	}
@@ -218,7 +218,7 @@ func verifyFileSHA256(path, want string) error {
 	return nil
 }
 
-func ipkFilenameFromURL(raw string) (string, error) {
+func ipkFilenameFromURL(raw, packageName string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", fmt.Errorf("invalid download URL: %w", err)
@@ -230,7 +230,7 @@ func ipkFilenameFromURL(raw string) (string, error) {
 	if name == "" || name == "." || name == "/" {
 		return "", fmt.Errorf("invalid download URL path: %q", raw)
 	}
-	if !isSafeIPKFilename(name) {
+	if !isSafeIPKFilename(name, packageName) {
 		return "", fmt.Errorf("invalid package filename %q", name)
 	}
 	return name, nil
@@ -238,11 +238,12 @@ func ipkFilenameFromURL(raw string) (string, error) {
 
 var safeIPKFilenameRe = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
 
-func isSafeIPKFilename(name string) bool {
-	if name == "" || name == "." || name == "/" {
+// isSafeIPKFilename — имя файла пакета packageName: «<packageName>_…ipk».
+func isSafeIPKFilename(name, packageName string) bool {
+	if name == "" || name == "." || name == "/" || packageName == "" {
 		return false
 	}
-	if !strings.HasPrefix(name, pkgName+"_") && !strings.HasPrefix(name, "awgmautolist_") {
+	if !strings.HasPrefix(name, packageName+"_") {
 		return false
 	}
 	if !strings.HasSuffix(strings.ToLower(name), ".ipk") {

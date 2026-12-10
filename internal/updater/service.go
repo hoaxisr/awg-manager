@@ -255,7 +255,7 @@ func (s *Service) DownloadPackage(ctx context.Context, channel, packageName stri
 		return "", fmt.Errorf("entware repo: %w", err)
 	}
 	downloadURL := fmt.Sprintf("%s/%s/%s", base, archDir, pkg.Filename)
-	return downloadPackage(ctx, downloadURL, pkg.SHA256, s.downloader)
+	return downloadPackage(ctx, downloadURL, pkg.SHA256, packageName, s.downloader)
 }
 
 // ApplyUpgrade downloads and installs the update from the entware repo.
