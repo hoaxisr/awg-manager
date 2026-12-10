@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
 func TestMigrateRemoveAWG3(t *testing.T) {
@@ -32,7 +34,7 @@ func TestMigrateRemoveAWG3(t *testing.T) {
 	userBefore, _ := os.ReadFile(user)
 
 	var logs []string
-	changed, err := migrateRemoveAWG3(data, cfg, func(s string) { logs = append(logs, s) })
+	changed, err := migrateRemoveAWG3(data, cfg, storage.NewSettingsStore(data), func(s string) { logs = append(logs, s) })
 	if err != nil || !changed {
 		t.Fatalf("changed=%v err=%v", changed, err)
 	}
@@ -70,10 +72,68 @@ func TestMigrateRemoveAWG3(t *testing.T) {
 	}
 
 	// Повтор и чистая установка — без изменений и без ошибки.
-	if changed, err := migrateRemoveAWG3(data, cfg, func(string) {}); changed || err != nil {
+	if changed, err := migrateRemoveAWG3(data, cfg, storage.NewSettingsStore(data), func(string) {}); changed || err != nil {
 		t.Fatalf("повтор: changed=%v err=%v", changed, err)
 	}
-	if changed, err := migrateRemoveAWG3(t.TempDir(), t.TempDir(), func(string) {}); changed || err != nil {
+	if changed, err := migrateRemoveAWG3(t.TempDir(), t.TempDir(), storage.NewSettingsStore(t.TempDir()), func(string) {}); changed || err != nil {
 		t.Fatalf("пусто: changed=%v err=%v", changed, err)
+	}
+}
+
+// Сбой записи ссылок: источники тегов остаются, повтор на следующем старте
+// вычистит ссылки (иначе теги терялись, а ссылки висели).
+func TestMigrateRemoveAWG3_RefFailureKeepsSources(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root пишет в каталог 0o500")
+	}
+	data, cfg := t.TempDir(), t.TempDir()
+	store := filepath.Join(data, "awg3.json")
+	slot := filepath.Join(cfg, "16-awg3.json")
+	ro := filepath.Join(cfg, "pending")
+	for p, s := range map[string]string{
+		store:                               `[{"tag":"awg3-nl"}]`,
+		slot:                                `{"endpoints":[{"tag":"awg3-nl"}]}`,
+		filepath.Join(ro, "20-router.json"): `{"route":{"final":"awg3-nl"}}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(ro, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o755) })
+
+	if _, err := migrateRemoveAWG3(data, cfg, storage.NewSettingsStore(data), func(string) {}); err == nil {
+		t.Fatal("сбой записи не вернул ошибку")
+	}
+	for _, p := range []string{store, slot} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("источник тегов удалён при сбое: %s", p)
+		}
+	}
+}
+
+// Глобальный выход на теге AWG3 сбрасывается: иначе reload падал бы раз в 10 мин.
+func TestMigrateRemoveAWG3_ClearsGlobalOutbound(t *testing.T) {
+	for _, tc := range []struct{ global, want string }{{"awg3-nl", ""}, {"vless-1", "vless-1"}} {
+		data, cfg := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(data, "awg3.json"), []byte(`[{"tag":"awg3-nl"}]`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		st := storage.NewSettingsStore(data)
+		if err := st.Update(func(s *storage.Settings) error { s.SingboxRouter.GlobalOutbound = tc.global; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := migrateRemoveAWG3(data, cfg, st, func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := st.Get()
+		if got.SingboxRouter.GlobalOutbound != tc.want {
+			t.Errorf("global %q → %q, want %q", tc.global, got.SingboxRouter.GlobalOutbound, tc.want)
+		}
 	}
 }
