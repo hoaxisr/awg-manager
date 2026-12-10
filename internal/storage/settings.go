@@ -118,7 +118,9 @@ func (s *SettingsStore) Load() (*Settings, error) {
 	// Migrate if needed
 	if settings.SchemaVersion < CurrentSchemaVersion {
 		s.stamp = CurrentSchemaVersion - 1
-		needsSave = true
+		// Файл на 41 миграций не требует: его поднимает только
+		// MarkSchemaCurrent, иначе каждый Load до этого переписывал бы флеш.
+		needsSave = settings.SchemaVersion < CurrentSchemaVersion-1
 		if settings.SchemaVersion < 2 {
 			if err := s.migrateToV2(&settings); err != nil {
 				return nil, err
