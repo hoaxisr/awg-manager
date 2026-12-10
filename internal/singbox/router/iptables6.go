@@ -1006,6 +1006,15 @@ scrub_tagged() {
     | sed "s/-A $3/-D $3/" \
     | while IFS= read -r line; do "$IP6T" -w -t "$1" $line 2>/dev/null; done
 }
+# restore_rules <file>: restore с повтором — у ip6tables-restore 1.4.x нет -w,
+# COMMIT при одновременной правке таблицы отвергается (F1001).
+restore_rules() {
+  for _t in 1 2 3; do
+    %[7]s --noflush < "$1" && return 0
+    [ "$_t" -lt 3 ] && sleep 1
+  done
+  return 1
+}
 # table_ok <table> <chain>: цепочка существует И в неё входят из PREROUTING.
 table_ok() {
   "$IP6T" -w -t "$1" -nL "$2" >/dev/null 2>&1 \
@@ -1020,25 +1029,34 @@ if pidof awgm-box >/dev/null 2>&1; then
   if [ "$table" = "mangle" ] && ! table_ok mangle %[3]s && [ -f %[5]q ]; then
     scrub_jumps mangle %[3]s
     scrub_tagged mangle %[18]s INPUT
-    %[7]s --noflush < %[5]q
+    if restore_rules %[5]q; then
+      logger -t awgm-tproxy6 "netfilter.d: restored mangle %[3]s after NDMS reload"
+    else
+      logger -t awgm-tproxy6 "netfilter.d: failed to restore mangle %[3]s after NDMS reload"
+    fi
     %[8]s -6 rule del fwmark 0x%[9]x table %[10]d 2>/dev/null
     %[8]s -6 rule add fwmark 0x%[9]x table %[10]d priority %[11]d 2>/dev/null || true
     %[8]s -6 route add local ::/0 dev lo table %[10]d 2>/dev/null || true
-    logger -t awgm-tproxy6 "netfilter.d: restored mangle %[3]s after NDMS reload"
     [ -x %[17]q ] && %[17]q
   fi
   if [ "$table" = "nat" ] && ! table_ok nat %[4]s && [ -f %[6]q ]; then
     scrub_jumps nat %[4]s
-    %[7]s --noflush < %[6]q
-    logger -t awgm-tproxy6 "netfilter.d: restored nat %[4]s after NDMS reload"
+    if restore_rules %[6]q; then
+      logger -t awgm-tproxy6 "netfilter.d: restored nat %[4]s after NDMS reload"
+    else
+      logger -t awgm-tproxy6 "netfilter.d: failed to restore nat %[4]s after NDMS reload"
+    fi
   fi
 else
   # sing-box мёртв — fail-closed: возвращаем блокировку, если она была
   # поставлена (есть файл правил), а её джамп стёрт.
   [ -f %[16]q ] || exit 0
   if ! "$IP6T" -w -t mangle -S PREROUTING 2>/dev/null | grep -qE -- '-[jg] %[15]s($| )'; then
-    %[7]s --noflush < %[16]q
-    logger -t awgm-tproxy6 "netfilter.d: re-asserted fail-closed blackhole (sing-box down)"
+    if restore_rules %[16]q; then
+      logger -t awgm-tproxy6 "netfilter.d: re-asserted fail-closed blackhole (sing-box down)"
+    else
+      logger -t awgm-tproxy6 "netfilter.d: failed to re-assert fail-closed blackhole (sing-box down)"
+    fi
   fi
 fi
 exit 0

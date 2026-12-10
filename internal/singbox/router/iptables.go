@@ -1382,8 +1382,11 @@ func netfilterHookScript(includeBlackhole bool) string {
   # WAN while the engine is down.
   [ -f %[1]q ] || exit 0
   if ! /opt/sbin/iptables -w -t mangle -S PREROUTING 2>/dev/null | grep -qE -- '-[jg] %[2]s($| )'; then
-    /opt/sbin/iptables-restore --noflush < %[1]q
-    logger -t awgm-tproxy "netfilter.d: re-asserted fail-closed blackhole (sing-box down)"
+    if restore_rules %[1]q; then
+      logger -t awgm-tproxy "netfilter.d: re-asserted fail-closed blackhole (sing-box down)"
+    else
+      logger -t awgm-tproxy "netfilter.d: failed to re-assert fail-closed blackhole (sing-box down)"
+    fi
   fi
 `, netfilterBlackholePath, BlackholeChain)
 	}
@@ -1458,6 +1461,16 @@ scrub_tagged() {
     | sed "s/-A $c/-D $c/" \
     | while IFS= read -r line; do /opt/sbin/iptables -w -t "$1" $line 2>/dev/null; done
 }
+# restore_rules <file>: iptables-restore с повтором. У iptables 1.4.x на
+# роутерах нет -w у restore, и COMMIT отвергается ядром, если таблицу правят
+# одновременно (демон, NDMS) — повтор через секунду проходит.
+restore_rules() {
+  for _t in 1 2 3; do
+    /opt/sbin/iptables-restore --noflush < "$1" && return 0
+    [ "$_t" -lt 3 ] && sleep 1
+  done
+  return 1
+}
 # dedup_jumps <table> <chain>: collapse any duplicate PREROUTING jumps into <chain>.
 dedup_jumps() {
   while :; do
@@ -1498,17 +1511,23 @@ if pidof awgm-box >/dev/null 2>&1; then
         scrub_tagged mangle %[9]s
         # Self-loop DROP in mangle INPUT (comment-tagged).
         scrub_tagged mangle %[18]s INPUT
-        /opt/sbin/iptables-restore --noflush < %[12]q
+        if restore_rules %[12]q; then
+          logger -t awgm-tproxy "netfilter.d: fast-restored mangle AWGM chain after NDMS reload"
+        else
+          logger -t awgm-tproxy "netfilter.d: failed to restore mangle AWGM chain after NDMS reload"
+        fi
         /opt/sbin/ip rule add fwmark 0x%[3]x table %[4]d priority %[5]d 2>/dev/null || true
         /opt/sbin/ip route add local 0.0.0.0/0 dev lo table %[4]d 2>/dev/null || true
-        logger -t awgm-tproxy "netfilter.d: fast-restored mangle AWGM chain after NDMS reload"
       fi
       if [ "$nat_ok" -eq 0 ]; then
         scrub_jumps nat %[6]s
         # DNS-RESCUE direct PREROUTING rules in nat (comment-tagged -j REDIRECT).
         scrub_tagged nat %[7]s
-        /opt/sbin/iptables-restore --noflush < %[13]q
-        logger -t awgm-tproxy "netfilter.d: fast-restored nat AWGM chain after NDMS reload"
+        if restore_rules %[13]q; then
+          logger -t awgm-tproxy "netfilter.d: fast-restored nat AWGM chain after NDMS reload"
+        else
+          logger -t awgm-tproxy "netfilter.d: failed to restore nat AWGM chain after NDMS reload"
+        fi
       fi
     else
       scrub_jumps mangle %[2]s
@@ -1517,10 +1536,13 @@ if pidof awgm-box >/dev/null 2>&1; then
       scrub_tagged mangle %[8]s
       scrub_tagged mangle %[9]s
       scrub_tagged mangle %[18]s INPUT
-      /opt/sbin/iptables-restore --noflush < %[1]q
+      if restore_rules %[1]q; then
+        logger -t awgm-tproxy "netfilter.d: restored AWGM chains after NDMS reload"
+      else
+        logger -t awgm-tproxy "netfilter.d: failed to restore AWGM chains after NDMS reload"
+      fi
       /opt/sbin/ip rule add fwmark 0x%[3]x table %[4]d priority %[5]d 2>/dev/null || true
       /opt/sbin/ip route add local 0.0.0.0/0 dev lo table %[4]d 2>/dev/null || true
-      logger -t awgm-tproxy "netfilter.d: restored AWGM chains after NDMS reload"
     fi
     # TPROXY was down: UDP flows whose first packet hit the no-jump window got
     # a direct WAN NAT in conntrack and bypass tproxy for life — evict them.

@@ -452,10 +452,10 @@ func TestNetfilter6HookScript_AliveAndDeadBranches(t *testing.T) {
 	script := netfilter6HookScript()
 	alive := indexOf(t, script, "if pidof awgm-box >/dev/null 2>&1; then")
 	scrubBH := indexOf(t, script, "scrub_jumps mangle "+Blackhole6Chain)
-	restore := indexOf(t, script, "ip6tables-restore --noflush < \"/opt/etc/awg-manager/singbox/router-netfilter6-mangle.rules\"")
+	restore := indexOf(t, script, "restore_rules \"/opt/etc/awg-manager/singbox/router-netfilter6-mangle.rules\"")
 	dead := indexOf(t, script, "\nelse\n")
 	gate := indexOf(t, script, "[ -f \"/opt/etc/awg-manager/singbox/router-blackhole6.rules\" ] || exit 0")
-	reassert := indexOf(t, script, "ip6tables-restore --noflush < \"/opt/etc/awg-manager/singbox/router-blackhole6.rules\"")
+	reassert := indexOf(t, script, "restore_rules \"/opt/etc/awg-manager/singbox/router-blackhole6.rules\"")
 	if !(alive < scrubBH && scrubBH < restore && restore < dead && dead < gate && gate < reassert) {
 		t.Errorf("ветки хука перепутаны:\n%s", script)
 	}
