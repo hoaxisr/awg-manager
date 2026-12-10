@@ -78,6 +78,7 @@
     <input
       type="url"
       class="list-url-input"
+      data-list-key="{group.id}/{list.id}"
       class:invalid={urlError}
       value={list.url}
       oninput={(e) =>

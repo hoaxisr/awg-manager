@@ -79,8 +79,19 @@ export class TunnelsStore {
     return Array.isArray(link) ? (link as string[]) : [];
   }
 
+  get deviceBlocked() {
+    return this.data.some((tn) => this.deviceProblemOf(tn) !== null);
+  }
+
   get canSave() {
-    return this.dirty && !this.saving && !this.data.some((tn) => this.deviceProblemOf(tn) !== null);
+    return this.dirty && !this.saving && !this.deviceBlocked;
+  }
+
+  revealDeviceProblem() {
+    toast.error(t("Fix the highlighted tunnel device before saving"));
+    const input = document.querySelector<HTMLInputElement>('input.num[aria-invalid="true"]');
+    input?.scrollIntoView({ block: "center" });
+    input?.focus();
   }
 
   deviceProblemOf(tunnel: Tunnel, tr: (key: string) => string = (key) => key): string | null {
@@ -260,6 +271,10 @@ export class TunnelsStore {
   }
 
   async saveChanges(): Promise<void> {
+    if (!this.saving && this.deviceBlocked) {
+      this.revealDeviceProblem();
+      return;
+    }
     if (!this.canSave) return;
     this.saving = true;
     this.fieldError = null;
@@ -458,7 +473,11 @@ export class TunnelsStore {
 
   handleSaveShortcut = (event: KeyboardEvent) => {
     if (!this.#active) return;
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && this.canSave) {
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      event.key.toLowerCase() === "s" &&
+      (this.canSave || this.deviceBlocked)
+    ) {
       event.preventDefault();
       void this.saveChanges();
     }

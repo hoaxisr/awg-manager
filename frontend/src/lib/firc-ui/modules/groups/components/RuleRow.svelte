@@ -21,6 +21,7 @@
   import { locale, t } from "../../../data/locale.svelte";
   import {
     GROUPS_STORE_CONTEXT,
+    patternIsInvalid,
     RULE_SEARCH_MATCH_COMMENT,
     RULE_SEARCH_MATCH_PATTERN,
     type GroupsStore,
@@ -85,10 +86,9 @@
   function applyPatternClass() {
     if (!input) return;
     /* !! matters: classList.toggle(name, undefined) toggles instead of setting. */
-    const bad = !!(
+    const bad =
       rule.rule.length === 0 ||
-      (VALIDATOP_MAP[rule.type] && !VALIDATOP_MAP[rule.type](rule.rule))
-    );
+      (!!VALIDATOP_MAP[rule.type] && patternIsInvalid(rule, store.acceptedRegex));
     input.classList.toggle("invalid", bad);
   }
 

@@ -139,36 +139,48 @@
   }
 
   function getParsedData(text: string, ruleType: RuleTypeValue): ParsedLine[] {
-    const lines = text.split(/[\n,]+/);
-    return lines.map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) {
-        return { text: line, rule: trimmed, type: null, isValid: false };
-      }
+    return text.split(/[\n,]+/).map((line) => parseLine(line, ruleType));
+  }
 
-      let type: string | null = null;
-      let rule = trimmed;
-      if (ruleType === "auto") {
-        const derived = deriveRule(trimmed);
-        if (derived) {
-          type = derived.type;
-          rule = derived.rule;
-        }
-      } else {
-        /* A type the operator picked by hand is theirs: taken as written. */
-        const validator = VALIDATOP_MAP[ruleType];
-        if (validator && validator(trimmed)) {
-          type = ruleType;
-        }
-      }
+  function parseLine(line: string, ruleType: RuleTypeValue): ParsedLine {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      return { text: line, rule: trimmed, type: null, isValid: false };
+    }
 
-      return {
-        text: line,
-        rule,
-        type: type || "INVALID",
-        isValid: !!type,
-      };
-    });
+    let type: string | null = null;
+    let rule = trimmed;
+    if (ruleType === "auto") {
+      const derived = deriveRule(trimmed);
+      if (derived) {
+        type = derived.type;
+        rule = derived.rule;
+      }
+    } else {
+      /* A type the operator picked by hand is theirs: taken as written. */
+      const validator = VALIDATOP_MAP[ruleType];
+      if (validator && validator(trimmed)) {
+        type = ruleType;
+      }
+    }
+
+    return {
+      text: line,
+      rule,
+      type: type || "INVALID",
+      isValid: !!type,
+    };
+  }
+
+  async function selectFirstInvalid() {
+    for (const match of import_rules_text.matchAll(/[^\n,]+/g)) {
+      const line = parseLine(match[0], selectedRuleType);
+      if (line.isValid || !line.rule || line.rule.startsWith("#")) continue;
+      const start = match.index + match[0].indexOf(line.rule);
+      await switchToEdit();
+      textAreaRef?.setSelectionRange(start, start + line.rule.length);
+      return;
+    }
   }
 
   async function parseRules(force = false) {
@@ -327,12 +339,23 @@
     {#if !isEditing && !isParsing && Object.keys(stats).length > 0}
       <div class="counts" transition:slide={{ duration: 160 }}>
         {#each Object.entries(stats) as [type, count]}
-          <span
-            class="badge count-badge"
-            style="--badge-color: {TYPE_COLORS[type] || 'var(--text-2)'}"
-          >
-            {TYPE_LABELS[type] || type} <span class="count-val">{count}</span>
-          </span>
+          {#if type === "INVALID"}
+            <button
+              type="button"
+              class="badge count-badge jump"
+              style="--badge-color: {TYPE_COLORS[type]}"
+              onclick={selectFirstInvalid}
+            >
+              {TYPE_LABELS[type]} <span class="count-val">{count}</span>
+            </button>
+          {:else}
+            <span
+              class="badge count-badge"
+              style="--badge-color: {TYPE_COLORS[type] || 'var(--text-2)'}"
+            >
+              {TYPE_LABELS[type] || type} <span class="count-val">{count}</span>
+            </span>
+          {/if}
         {/each}
       </div>
     {/if}
@@ -503,6 +526,12 @@
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
+  }
+
+  .jump {
+    border: 0;
+    font-family: inherit;
+    cursor: pointer;
   }
 
   .count-val {

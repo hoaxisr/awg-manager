@@ -376,3 +376,53 @@ export function describeLog(e: LogEvent, t: (s: string) => string, names?: Group
   }
   return e.message;
 }
+
+export type LogToken = { text: string; kind?: "ip" | "name" };
+
+const LOG_TOKEN =
+  /(?<![\w.:/-])(?:((?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2})?(?::\d{1,5})?)|([0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:(?<=:)(?:\d{1,3}\.){3}\d{1,3})?(?:\/\d{1,3})?)|((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63})))(?![\w-]|\.\d)/gi;
+const FILE_SUFFIX = new Set([
+  "bin",
+  "conf",
+  "desync",
+  "gz",
+  "info",
+  "ipk",
+  "json",
+  "lock",
+  "log",
+  "sh",
+  "sock",
+  "srs",
+  "state",
+  "txt",
+  "yaml",
+  "yml",
+]);
+
+function tokenKind(match: RegExpExecArray): LogToken["kind"] {
+  if (match[1]) return "ip";
+  if (match[2]) {
+    const colons = match[2].split(":").length - 1;
+    return match[2].includes("::") || colons >= 5 ? "ip" : undefined;
+  }
+  return FILE_SUFFIX.has(match[4].toLowerCase()) ? undefined : "name";
+}
+
+export function logTokens(text: string): LogToken[] {
+  const out: LogToken[] = [];
+  let plain = "";
+  let at = 0;
+  for (const match of text.matchAll(LOG_TOKEN)) {
+    const kind = tokenKind(match);
+    if (!kind) continue;
+    plain += text.slice(at, match.index);
+    if (plain) out.push({ text: plain });
+    plain = "";
+    out.push({ text: match[0], kind });
+    at = match.index + match[0].length;
+  }
+  plain += text.slice(at);
+  if (plain) out.push({ text: plain });
+  return out;
+}

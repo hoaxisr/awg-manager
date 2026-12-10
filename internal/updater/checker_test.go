@@ -260,6 +260,50 @@ func TestDownloadPackage_DevelopAutolist(t *testing.T) {
 	}
 }
 
+// Имя файла firc в репозитории — как на стенде 10.12; проверка имени раньше
+// знала только awg-manager_ и awgmautolist_ и роняла «Обновить» firc.
+func TestDownloadPackage_StableFirc(t *testing.T) {
+	arch := archSuffix()
+	ipk := "firc_0.9.1-1_entware_" + arch + "_kn.ipk"
+	packages := "Package: firc\nVersion: 0.9.1-1\nFilename: " + ipk + "\n"
+	var fileReq downloader.FileRequest
+	dl := &fakeDownloader{
+		readAllFn: func(_ context.Context, _ downloader.Request) ([]byte, downloader.ResponseMeta, error) {
+			return gzipBytes(t, packages), downloader.ResponseMeta{StatusCode: http.StatusOK}, nil
+		},
+		downloadFileFn: func(_ context.Context, req downloader.FileRequest) (downloader.FileResult, error) {
+			fileReq = req
+			return downloader.FileResult{}, nil
+		},
+	}
+	svc := &Service{downloader: dl}
+	path, err := svc.DownloadPackage(context.Background(), "stable", "firc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(fileReq.URL, "/"+ipk) || path != downloadDir+"/"+ipk {
+		t.Fatalf("URL=%q path=%q", fileReq.URL, path)
+	}
+}
+
+// Индекс, подсунувший под именем пакета чужой файл, отвергается.
+func TestDownloadPackage_RejectsForeignFilename(t *testing.T) {
+	packages := "Package: firc\nVersion: 0.9.1-1\nFilename: awg-manager_9.9.9_x.ipk\n"
+	dl := &fakeDownloader{
+		readAllFn: func(_ context.Context, _ downloader.Request) ([]byte, downloader.ResponseMeta, error) {
+			return gzipBytes(t, packages), downloader.ResponseMeta{StatusCode: http.StatusOK}, nil
+		},
+		downloadFileFn: func(_ context.Context, _ downloader.FileRequest) (downloader.FileResult, error) {
+			t.Fatal("foreign file downloaded")
+			return downloader.FileResult{}, nil
+		},
+	}
+	svc := &Service{downloader: dl}
+	if _, err := svc.DownloadPackage(context.Background(), "stable", "firc"); err == nil {
+		t.Fatal("want error for foreign filename")
+	}
+}
+
 func TestCheck_DevelopSameRevisionUpToDate(t *testing.T) {
 	arch := archSuffix()
 	archDir := archSuffixToRepoDir(arch)

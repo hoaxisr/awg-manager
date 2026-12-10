@@ -7,6 +7,7 @@
   import { ask } from "../../../utils/confirm.svelte";
   import { STATE_POLL_MS, type TunnelsStore } from "../tunnels.svelte";
   import AdvancedSection from "./AdvancedSection.svelte";
+  import RouterPoliciesRow from "./RouterPoliciesRow.svelte";
   import UplinkSelect from "./UplinkSelect.svelte";
 
   import { ChevronRight, Clear } from "../../../components/ui/icons";
@@ -236,6 +237,7 @@
       </span>
     </div>
   </div>
+  <RouterPoliciesRow {store} bind:tunnel />
   <AdvancedSection {store} bind:tunnel />
 </section>
 
@@ -368,7 +370,7 @@
     vertical-align: 1px;
   }
   .via {
-    margin-left: 0;
+    margin-left: -6px;
     vertical-align: baseline;
     font-size: 0.8rem;
   }

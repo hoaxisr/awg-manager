@@ -39,6 +39,7 @@
     travelled,
     type Point,
   } from "./marquee";
+  import { saveBlockerText } from "./save-blocker";
 
   type Props = {
     onRenderComplete?: () => void;
@@ -487,7 +488,7 @@
     addLabel={t("Add Group")}
     canSave={store.canSave}
     ready={store.canAdd}
-    saveError={store.invalidRules.size > 0 ? t("Some rules are empty or invalid") : undefined}
+    saveError={saveBlockerText(store.saveBlocker, t)}
     exportLabel={t("Export Config")}
     importLabel={t("Import Config")}
     importAccept=".firc,.mtrickle"
