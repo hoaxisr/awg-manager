@@ -41,8 +41,8 @@ func TestInstallFresh(t *testing.T) {
 	}
 }
 
-// Upgrade и Remove передают opkg ровно одно имя; вывод — в первом значении.
-func TestUpgradeRemove(t *testing.T) {
+// Remove передаёт opkg ровно одно имя; вывод — в первом значении.
+func TestRemove(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "log")
 	bin := filepath.Join(dir, "opkg")
@@ -50,16 +50,13 @@ func TestUpgradeRemove(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := Upgrade(context.Background(), bin, "firc"); err != nil || out != "out-upgrade" {
-		t.Fatalf("Upgrade out=%q err=%v", out, err)
-	}
 	if out, err := Remove(context.Background(), bin, "firc"); err != nil || out != "out-remove" {
 		t.Fatalf("Remove out=%q err=%v", out, err)
 	}
 	if _, err := Remove(context.Background(), bin, "bad"); err == nil {
 		t.Fatal("Remove bad: want error")
 	}
-	if b, _ := os.ReadFile(log); string(b) != "upgrade firc\nremove firc\nremove bad\n" {
+	if b, _ := os.ReadFile(log); string(b) != "remove firc\nremove bad\n" {
 		t.Fatalf("calls=%q", b)
 	}
 }

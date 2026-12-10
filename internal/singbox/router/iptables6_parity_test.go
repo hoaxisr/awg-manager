@@ -274,7 +274,7 @@ func TestNetfilter6HookScript_SetAndEviction(t *testing.T) {
 		}
 	}
 	clean := indexOf(t, script, `[ -x "/opt/etc/awg-manager/singbox/awgm-ctclean6.sh" ] && "/opt/etc/awg-manager/singbox/awgm-ctclean6.sh"`)
-	restoreMangle := indexOf(t, script, "ip6tables-restore --noflush < \"/opt/etc/awg-manager/singbox/router-netfilter6-mangle.rules\"")
+	restoreMangle := indexOf(t, script, "restore_rules \"/opt/etc/awg-manager/singbox/router-netfilter6-mangle.rules\"")
 	restoreNat := indexOf(t, script, "scrub_jumps nat "+Redirect6Chain)
 	if !(restoreMangle < clean && clean < restoreNat) {
 		t.Errorf("чистка потоков обязана идти сразу после возврата mangle и только в его ветке:\n%s", script)

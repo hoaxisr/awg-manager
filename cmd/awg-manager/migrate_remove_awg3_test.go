@@ -137,3 +137,28 @@ func TestMigrateRemoveAWG3_ClearsGlobalOutbound(t *testing.T) {
 		}
 	}
 }
+
+// 90-user.json — конфиг пользователя, его не правим, но ссылку на удалённый
+// AWG3-тег называем в журнале: иначе reload падает без подсказки (F1002, M4).
+func TestMigrateRemoveAWG3_UserSlotRefLogged(t *testing.T) {
+	data, cfg := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(data, "awg3.json"), []byte(`[{"tag":"awg3-nl"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	user := filepath.Join(cfg, "90-user.json")
+	body := []byte(`{"route":{"final":"awg3-nl"}}`)
+	if err := os.WriteFile(user, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	if _, err := migrateRemoveAWG3(data, cfg, storage.NewSettingsStore(data), func(s string) { logs = append(logs, s) }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(user); string(got) != string(body) {
+		t.Errorf("90-user.json изменён: %s", got)
+	}
+	joined := strings.Join(logs, "\n")
+	if !strings.Contains(joined, "90-user.json") || !strings.Contains(joined, "awg3-nl") {
+		t.Errorf("журнал не называет ссылку в 90-user.json:\n%s", joined)
+	}
+}

@@ -30,7 +30,6 @@ var ErrFircActive = errors.New("Сначала остановите AWGM Route."
 type Opkg interface {
 	Update(ctx context.Context) error
 	Install(ctx context.Context, target string) error // имя или путь к .ipk
-	Upgrade(ctx context.Context, name string) error
 	Remove(ctx context.Context, name string) error
 	// Download качает пакет в dir, не ставя его; отдаёт путь и версию файла.
 	Download(ctx context.Context, name, dir string) (path, version string, err error)
@@ -53,6 +52,7 @@ type Manager struct {
 	det          *Detector
 	d            Daemon
 	o            Opkg
+	fetch        func(context.Context) (string, error) // ipk из канала панели — для «Обновить»
 	conf         string
 	markWebUIOff func(bool) error
 	onFinished   func()
@@ -79,8 +79,8 @@ const (
 // NewManager: confPath — firc.conf пакета; markWebUIOff пишет в settings.json
 // отметку «веб-интерфейс выключила панель»; onFinished зовётся после каждой
 // операции с любым исходом.
-func NewManager(e *Engine, det *Detector, d Daemon, o Opkg, confPath string, markWebUIOff func(bool) error, onFinished func()) *Manager {
-	return &Manager{e: e, det: det, d: d, o: o, conf: confPath, markWebUIOff: markWebUIOff, onFinished: onFinished, now: time.Now}
+func NewManager(e *Engine, det *Detector, d Daemon, o Opkg, confPath string, markWebUIOff func(bool) error, onFinished func(), fetch func(context.Context) (string, error)) *Manager {
+	return &Manager{e: e, det: det, d: d, o: o, conf: confPath, markWebUIOff: markWebUIOff, onFinished: onFinished, fetch: fetch, now: time.Now}
 }
 
 // SetWarn — журнал приложения для провалов и отказов операций пакета:
@@ -291,10 +291,16 @@ func (m *Manager) upgrade(ctx context.Context) error {
 		return err
 	}
 	m.setProgress(.1)
-	updErr := m.o.Update(ctx)
+	// Ставим тот файл, версию которого показала проверка (канал панели), а не
+	// opkg upgrade по фидам: их содержимое может разойтись с проверкой.
+	path, err := m.fetch(ctx)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(path)
 	m.setProgress(.5)
-	if err := m.o.Upgrade(ctx, PackageName); err != nil {
-		return errors.Join(err, updErr)
+	if err := m.o.Install(ctx, path); err != nil {
+		return err
 	}
 	m.setProgress(.85)
 	if after, err := m.det.Detect(); err == nil && after.State != StateReady {
@@ -395,11 +401,6 @@ func (o opkgCLI) Update(ctx context.Context) error { return opkg.Update(ctx, o.b
 func (o opkgCLI) Install(ctx context.Context, target string) error {
 	out, err := opkg.Install(ctx, o.bin, target)
 	return opkgErr("install "+target, out, err)
-}
-
-func (o opkgCLI) Upgrade(ctx context.Context, name string) error {
-	out, err := opkg.Upgrade(ctx, o.bin, name)
-	return opkgErr("upgrade "+name, out, err)
 }
 
 func (o opkgCLI) Remove(ctx context.Context, name string) error {

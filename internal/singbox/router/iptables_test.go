@@ -2810,3 +2810,112 @@ exit 0
 	t.Run("wiped_concurrent", func(t *testing.T) { runScenario(t, "wiped_concurrent", false) })
 	t.Run("preseeded_duplicates_concurrent", func(t *testing.T) { runScenario(t, "preseeded_duplicates_concurrent", true) })
 }
+
+// F1001: iptables 1.4.21 на роутерах не знает -w у iptables-restore, а COMMIT
+// при одновременной правке таблицы отвергается ядром. Хук повторяет restore
+// и пишет «fast-restored» только при успехе.
+func TestNetfilterHook_RestoreRetriedAndLoggedHonestly(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failFirst int // сколько первых вызовов restore падают
+		wantTries int
+		wantLog   string
+	}{
+		{"второй вызов прошёл", 1, 2, "fast-restored mangle"},
+		{"все попытки упали", 99, 3, "failed to restore mangle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			bin := filepath.Join(tmp, "bin")
+			if err := os.Mkdir(bin, 0755); err != nil {
+				t.Fatal(err)
+			}
+			callLog := filepath.Join(tmp, "calls.log")
+			origR, origM, origN, origCt := netfilterRulesPath, netfilterMangleRulesPath, netfilterNatRulesPath, netfilterCtCleanPath
+			netfilterRulesPath = filepath.Join(tmp, "combined.rules")
+			netfilterMangleRulesPath = filepath.Join(tmp, "mangle.rules")
+			netfilterNatRulesPath = filepath.Join(tmp, "nat.rules")
+			netfilterCtCleanPath = filepath.Join(tmp, "ctclean.sh")
+			t.Cleanup(func() {
+				netfilterRulesPath, netfilterMangleRulesPath, netfilterNatRulesPath, netfilterCtCleanPath = origR, origM, origN, origCt
+			})
+			for _, p := range []string{netfilterRulesPath, netfilterMangleRulesPath, netfilterNatRulesPath} {
+				os.WriteFile(p, []byte("RULES\n"), 0644)
+			}
+			// nat цел, mangle без прыжка → быстрый restore только mangle.
+			os.WriteFile(filepath.Join(bin, "iptables"), []byte(`#!/bin/sh
+case "$*" in *"-t nat -S PREROUTING"*) echo "-A PREROUTING -j `+RedirectChain+`" ;; esac
+exit 0
+`), 0755)
+			os.WriteFile(filepath.Join(bin, "iptables-restore"), []byte(fmt.Sprintf(`#!/bin/sh
+echo TRY >> %[1]q
+n=$(grep -c TRY %[1]q)
+[ "$n" -gt %[2]d ]
+`, callLog, tc.failFirst)), 0755)
+			os.WriteFile(filepath.Join(bin, "logger"), []byte("#!/bin/sh\necho \"LOG $*\" >> "+callLog+"\n"), 0755)
+			for _, b := range []string{"ip", "pidof", "sleep"} {
+				os.WriteFile(filepath.Join(bin, b), []byte("#!/bin/sh\nexit 0\n"), 0755)
+			}
+			script := strings.ReplaceAll(netfilterHookScript(true), "/opt/sbin/", bin+"/")
+			cmd := exec.Command("sh", "-c", script)
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "type=iptables", "table=mangle")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("hook: %v\n%s", err, out)
+			}
+			data, _ := os.ReadFile(callLog)
+			if n := strings.Count(string(data), "TRY"); n != tc.wantTries {
+				t.Errorf("restore вызван %d раз, want %d\n%s", n, tc.wantTries, data)
+			}
+			if !strings.Contains(string(data), tc.wantLog) {
+				t.Errorf("журнал без %q\n%s", tc.wantLog, data)
+			}
+			if tc.failFirst > 3 && strings.Contains(string(data), "fast-restored") {
+				t.Errorf("«fast-restored» при провале\n%s", data)
+			}
+		})
+	}
+}
+
+// Повторная запись того же содержимого файлы не трогает: демон зовёт запись
+// на каждом старте, а это флеш (F1002). Другое содержимое — пишется.
+func TestNetfilterFiles_RewrittenOnlyOnChange(t *testing.T) {
+	tmp := t.TempDir()
+	saved := []*string{&netfilterRulesPath, &netfilterMangleRulesPath, &netfilterNatRulesPath, &netfilterHookPath, &netfilterCtCleanPath}
+	orig := make([]string, len(saved))
+	for i, p := range saved {
+		orig[i] = *p
+		*p = filepath.Join(tmp, strconv.Itoa(i))
+	}
+	t.Cleanup(func() {
+		for i, p := range saved {
+			*p = orig[i]
+		}
+	})
+	write := func(nat string) {
+		t.Helper()
+		if err := writeNetfilterRulesFiles("C", "M", nat); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeNetfilterHook(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("N")
+	old := time.Now().Add(-time.Hour)
+	for _, p := range saved {
+		if err := os.Chtimes(*p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("N2")
+	for _, p := range saved {
+		fi, err := os.Stat(*p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := fi.ModTime().After(old)
+		if want := *p == netfilterNatRulesPath; changed != want {
+			t.Errorf("%s: переписан = %v, want %v", filepath.Base(*p), changed, want)
+		}
+	}
+}

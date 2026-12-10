@@ -104,6 +104,8 @@ type fakeSteps struct {
 	installErrs      []error
 	verifyErrs       []error
 	enableErrs       []error
+	ensureIPErr      error
+	ensureIPCalls    int           // вне calls, как DropPackage
 	installGate      chan struct{} // не nil — Install ждёт его закрытия (попытка «идёт»)
 
 	calls       []string
@@ -214,6 +216,13 @@ func (s *fakeSteps) DropCopy(stamp string) error {
 }
 
 func (s *fakeSteps) Copies() ([]string, error) { return nil, nil }
+
+func (s *fakeSteps) EnsureIP(context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureIPCalls++
+	return s.ensureIPErr
+}
 
 func (s *fakeSteps) DropPackage(pkgPath string) {
 	s.mu.Lock()
@@ -468,6 +477,25 @@ func TestRun_OldVersionInRepoStopsBeforeCopy(t *testing.T) {
 	}
 	if n := h.wasEnabledCount(); n != 0 {
 		t.Errorf("WasEnabled прочитан %d раз до copy", n)
+	}
+}
+
+// Битый /opt/sbin/ip (ссылка на busybox) — переезд не доходит до копии:
+// cutover без рабочего ip оставил бы роутер без маршрутов firc.
+func TestRun_BrokenIPStopsBeforeCopy(t *testing.T) {
+	h := newHarness(t)
+	h.steps.ensureIPErr = errors.New("/opt/sbin/ip — ссылка на busybox")
+	r := h.runner()
+
+	if err := r.Attempt(context.Background()); err == nil || !strings.Contains(err.Error(), "busybox") {
+		t.Fatalf("Attempt = %v, want ошибку про ip", err)
+	}
+	if h.steps.ensureIPCalls != 1 {
+		t.Errorf("EnsureIP вызван %d раз, want 1", h.steps.ensureIPCalls)
+	}
+	wantNotCalled(t, h.steps, "Copy", "Cutover", "DisableAndRelease")
+	if j := r.Journal(); !strings.Contains(j.Error, "busybox") || j.NextAttempt.IsZero() {
+		t.Errorf("journal = %+v, want ошибку и следующую попытку по лестнице", j)
 	}
 }
 

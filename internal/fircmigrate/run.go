@@ -248,6 +248,9 @@ func (r *Runner) fresh(ctx context.Context) error {
 	if err := r.update(func(j *Journal) { j.Version, j.PkgPath = version, pkgPath }); err != nil {
 		return err
 	}
+	if err := r.d.Steps.EnsureIP(ctx); err != nil {
+		return r.fail(PhaseFetch, err)
+	}
 
 	unlock, ok := r.d.TryLock()
 	if !ok {

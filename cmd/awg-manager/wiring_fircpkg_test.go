@@ -264,9 +264,10 @@ func (s *fakeMigrationSteps) DisableAndRelease(context.Context) error {
 	s.rec("DisableAndRelease")
 	return nil
 }
-func (s *fakeMigrationSteps) DropCopy(string) error     { s.rec("DropCopy"); return nil }
-func (s *fakeMigrationSteps) Copies() ([]string, error) { return nil, nil }
-func (s *fakeMigrationSteps) DropPackage(string)        {}
+func (s *fakeMigrationSteps) DropCopy(string) error          { s.rec("DropCopy"); return nil }
+func (s *fakeMigrationSteps) Copies() ([]string, error)      { return nil, nil }
+func (s *fakeMigrationSteps) DropPackage(string)             {}
+func (s *fakeMigrationSteps) EnsureIP(context.Context) error { return nil }
 
 // gatedFircd — демон, чей запуск ждёт release; считает запуски.
 type gatedFircd struct {

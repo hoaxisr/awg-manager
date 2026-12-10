@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,7 +42,18 @@ func migrateRemoveAWG3(dataDir, configDir string, settings *storage.SettingsStor
 		for _, pat := range []string{"*.json", "disabled/*.json", "pending/*.json"} {
 			matches, _ := filepath.Glob(filepath.Join(configDir, pat))
 			for _, p := range matches {
-				if filepath.Base(p) == "90-user.json" || filepath.Base(p) == awg3SlotFile {
+				if filepath.Base(p) == "90-user.json" {
+					// Конфиг пользователя не правим — только называем ссылки.
+					if body, err := os.ReadFile(p); err == nil {
+						for _, tag := range tags {
+							if bytes.Contains(body, []byte(`"`+tag+`"`)) {
+								log(fmt.Sprintf("%s ссылается на удалённый AWG3-endpoint %s — поправьте вручную", p, tag))
+							}
+						}
+					}
+					continue
+				}
+				if filepath.Base(p) == awg3SlotFile {
 					continue
 				}
 				removed, err := dropTagRefsFile(p, tags)

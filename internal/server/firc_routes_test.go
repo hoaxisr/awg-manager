@@ -19,7 +19,7 @@ func TestRegisterSingboxRoutes_FircPkgHandler(t *testing.T) {
 	eng := fircpkg.NewEngine(det, d, fircpkg.Hooks{
 		GetCurrentEngine: func(context.Context) (string, error) { return "sing-box", nil },
 	})
-	mgr := fircpkg.NewManager(eng, det, d, nil, "", nil, nil)
+	mgr := fircpkg.NewManager(eng, det, d, nil, "", nil, nil, nil)
 	s := &Server{
 		fircPkgHandler: api.NewFircPkgHandler(det, eng, mgr, d, "", ""),
 	}

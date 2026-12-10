@@ -118,7 +118,9 @@ func (s *SettingsStore) Load() (*Settings, error) {
 	// Migrate if needed
 	if settings.SchemaVersion < CurrentSchemaVersion {
 		s.stamp = CurrentSchemaVersion - 1
-		needsSave = true
+		// Файл на 41 миграций не требует: его поднимает только
+		// MarkSchemaCurrent, иначе каждый Load до этого переписывал бы флеш.
+		needsSave = settings.SchemaVersion < CurrentSchemaVersion-1
 		if settings.SchemaVersion < 2 {
 			if err := s.migrateToV2(&settings); err != nil {
 				return nil, err
@@ -1046,6 +1048,13 @@ func (s *SettingsStore) Update(mut func(*Settings) error) error {
 // saveUnlocked writes settings to disk without acquiring lock.
 // MarkSchemaCurrent поднимает схему до CurrentSchemaVersion — загрузка зовёт
 // его, когда все её шаги 2.22 прошли. Повтор — без записи.
+// SchemaCurrent — файл уже на CurrentSchemaVersion (MarkSchemaCurrent нечего делать).
+func (s *SettingsStore) SchemaCurrent() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.stamp == 0
+}
+
 func (s *SettingsStore) MarkSchemaCurrent() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

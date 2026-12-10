@@ -66,6 +66,8 @@ rm -f /opt/etc/ndm/netfilter.d/51-awgm-tunnel-fw.sh /opt/etc/awg-manager/tunnel-
 # снятия файла правил он no-op), 61/62 снимает только живая фича. Все они
 # именуются NN-awgm-*.sh — подметаем разом.
 rm -f /opt/etc/ndm/netfilter.d/*-awgm-*.sh
+# Замок хука 50-awgm-tproxy.sh (flock-файл или каталог запасного пути).
+rm -rf /tmp/awgm-tproxy-nfhook.lock /tmp/awgm-tproxy-nfhook.lock.d
 # Правка nginx роутера из сборок #1239 (хук 65-awgm-nginx-unbuffer.sh): снять
 # подмену comp_off.conf и наш http2 у слушателей, затем reload (не stop —
 # остановка nginx роняет веб-управление роутером).

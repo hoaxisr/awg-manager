@@ -58,7 +58,7 @@ func newOpsHost(t *testing.T, s State) *opsHost {
 func (h *opsHost) manager() *Manager {
 	return NewManager(h.engine, h.engine.det, h, h, h.conf,
 		func(on bool) error { h.marks = append(h.marks, on); return nil },
-		func() { h.finished <- struct{}{} })
+		func() { h.finished <- struct{}{} }, h.fetch)
 }
 
 func (h *opsHost) writeConf(t *testing.T, body string) {
@@ -141,13 +141,16 @@ func (h *opsHost) Install(_ context.Context, target string) error {
 	if h.installErr != nil {
 		return h.installErr
 	}
+	if strings.HasSuffix(target, ".ipk") {
+		h.running = false // prerm при установке поверх
+	}
 	return h.put()
 }
 
-func (h *opsHost) Upgrade(_ context.Context, name string) error {
-	h.calls = append(h.calls, "upgrade:"+name)
-	h.running = false // prerm
-	return h.put()
+// fetch — пакет из канала панели: файл, который «Обновить» ставит.
+func (h *opsHost) fetch(context.Context) (string, error) {
+	h.calls = append(h.calls, "fetch")
+	return "/tmp/firc_new.ipk", nil
 }
 
 func (h *opsHost) Remove(_ context.Context, name string) error {
@@ -325,7 +328,7 @@ func TestUpgrade_SyncsFlagToEngineStateFirst(t *testing.T) {
 			}
 			h.wait(t)
 			flag := map[string]string{"sing-box": "autostart:off", "firc": "autostart:on"}[engine]
-			if want := []string{flag, "update", "upgrade:firc"}; !slices.Equal(h.calls, want) {
+			if want := []string{flag, "fetch", "install:/tmp/firc_new.ipk"}; !slices.Equal(h.calls, want) {
 				t.Fatalf("calls = %v, want %v", h.calls, want)
 			}
 			if st := m.Status(); st.Error != "" || h.running != (engine == "firc") {
@@ -884,7 +887,7 @@ func TestOpkgDownload_FallbackRejectsPathInFilename(t *testing.T) {
 
 // Ход операции уходит подсказкой не чаще раза в секунду, кроме шага ≥10%.
 func TestManager_ProgressPublishThrottled(t *testing.T) {
-	m := NewManager(nil, nil, nil, nil, "", nil, nil)
+	m := NewManager(nil, nil, nil, nil, "", nil, nil, nil)
 	now := time.Unix(1000, 0)
 	m.now = func() time.Time { return now }
 	var pubs []float64

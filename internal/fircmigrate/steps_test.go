@@ -58,8 +58,6 @@ func (o *fakeOpkg) Install(_ context.Context, target string) error {
 	return o.installErr
 }
 
-func (o *fakeOpkg) Upgrade(context.Context, string) error { return errors.New("не ждали") }
-
 func (o *fakeOpkg) Remove(_ context.Context, name string) error {
 	o.log.add("opkg remove " + name)
 	if o.onRemove != nil {
@@ -140,10 +138,11 @@ func newOSRig(t *testing.T) *osRig {
 	rig := &osRig{t: t, root: t.TempDir(), log: log, opkg: &fakeOpkg{log: log}, daemon: &fakeDaemon{log: log}}
 	sweepSeen := false
 	rig.cfg = OSConfig{
-		Root:   rig.root,
-		Opkg:   rig.opkg,
-		Daemon: rig.daemon,
-		API:    fakeAPI{},
+		Root:    rig.root,
+		Opkg:    rig.opkg,
+		Daemon:  rig.daemon,
+		API:     fakeAPI{},
+		CheckIP: func(context.Context) error { return nil },
 		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if !sweepSeen {
 				sweepSeen = true
@@ -877,5 +876,31 @@ func TestDropPackage_CleanPathAndIpkOnly(t *testing.T) {
 	}
 	if len(rig.warns) != 1 {
 		t.Errorf("warns = %v, want 1 (не .ipk)", rig.warns)
+	}
+}
+
+// Битый ip лечится переустановкой ip-full через opkg с --force-reinstall:
+// простой install на «установленном» пакете ничего не делает.
+func TestOSSteps_EnsureIPReinstallsIPFull(t *testing.T) {
+	rig := newOSRig(t)
+	broken := true
+	rig.cfg.OpkgBin = "/opt/bin/opkg"
+	rig.cfg.CheckIP = func(context.Context) error {
+		if broken {
+			return errors.New("busybox")
+		}
+		return nil
+	}
+	var got []string
+	rig.cfg.Run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		got = append([]string{name}, args...)
+		broken = false
+		return nil, nil
+	}
+	if err := rig.steps().EnsureIP(context.Background()); err != nil {
+		t.Fatalf("EnsureIP = %v", err)
+	}
+	if want := "/opt/bin/opkg install --force-reinstall ip-full"; strings.Join(got, " ") != want {
+		t.Errorf("команда = %q, want %q", strings.Join(got, " "), want)
 	}
 }
