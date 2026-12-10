@@ -19,7 +19,7 @@ const PackageName = "firc"
 
 // MinVersion — минимальная версия пакета firc, с которой работает панель.
 // Переменная, чтобы тесты могли её подменить.
-var MinVersion = "0.9.0" // вендорная копия UI (frontend/src/lib/firc-ui) — с mt-c 0.9.0
+var MinVersion = "0.9.1" // вендорная копия UI (frontend/src/lib/firc-ui) — с mt-c 0.9.1
 
 // State — что стоит на роутере.
 type State string
