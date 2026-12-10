@@ -39,6 +39,7 @@
     filtersHiding,
     groupFilterOptions,
     LEVELS,
+    logTokens,
     matches,
     matchesQuery,
     namedHosts,
@@ -303,7 +304,13 @@
           {e.source}
         </button>
       {/if}
-      <span class="msg">{describeLog(e, t, groupNames)}</span>
+      <span class="msg"
+        >{#each logTokens(describeLog(e, t, groupNames)) as tok, i (i)}{#if tok.kind}<button
+              type="button"
+              class="pick tok {tok.kind}"
+              onclick={() => (query = tok.text)}>{tok.text}</button
+            >{:else}{tok.text}{/if}{/each}</span
+      >
     </div>
   {:else if e.kind === "dns"}
     <div class="row {decisionClass(e)}">
@@ -963,6 +970,13 @@
   .pick {
     all: unset;
     cursor: pointer;
+  }
+  .tok.ip {
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+  }
+  .tok.name {
+    font-weight: 600;
   }
   .who {
     font-family: var(--font-mono);

@@ -1,5 +1,6 @@
 import { tick } from "svelte";
 
+import { groupPrefs } from "../../data/group-prefs.svelte";
 import { followGroupsLoad, setKnownGroups } from "../../data/known-groups.svelte";
 import { locale, t } from "../../data/locale.svelte";
 import { ChangeTracker } from "../../utils/change-tracker.svelte";
@@ -43,6 +44,7 @@ import {
   type OverlapKind,
   type RuleOverlap,
 } from "./overlap";
+import { saveBlocker, type SaveBlocker } from "./save-blocker";
 import { moveBlock, rangeIds, selectableIds, selectedInOrder, toggleId } from "./selection";
 
 export const GROUPS_STORE_CONTEXT = Symbol("groups-store");
@@ -65,19 +67,49 @@ export function normalizeListUrl(value: string) {
   return (value ?? "").trim();
 }
 
-export function ruleIsInvalid(rule: Rule): boolean {
+const NONE_ACCEPTED: ReadonlySet<string> = new Set();
+
+export function acceptedRegexes(groups: Group[]): Set<string> {
+  const accepted = new Set<string>();
+  for (const group of groups) {
+    for (const rule of group.rules ?? []) {
+      if (rule.type === "regex" && rule.rule) accepted.add(rule.rule);
+    }
+  }
+  return accepted;
+}
+
+export function patternIsInvalid(
+  rule: Rule,
+  accepted: ReadonlySet<string> = NONE_ACCEPTED,
+): boolean {
+  if (!rule.rule) return true;
+  if (rule.type === "regex" && accepted.has(rule.rule)) return false;
+  const validator = VALIDATOP_MAP[rule.type];
+  return !validator || !validator(rule.rule);
+}
+
+export function ruleIsInvalid(rule: Rule, accepted: ReadonlySet<string> = NONE_ACCEPTED): boolean {
   if (rule.proto || rule.ports) {
     if (!ruleTakesPorts(rule.type) || !rule.proto) return true;
     if (rule.ports && !isValidPorts(rule.ports)) return true;
   }
-  const validator = VALIDATOP_MAP[rule.type];
-  return !rule.rule || !validator || !validator(rule.rule);
+  return patternIsInvalid(rule, accepted);
 }
 
-export function invalidRulesByGroup(groups: Group[]): Map<string, string[]> {
+export function ruleIsBlank(rule: Rule): boolean {
+  return !rule.rule?.trim() && !rule.comment?.trim() && !rule.proto && !rule.ports;
+}
+
+export function invalidRulesByGroup(
+  groups: Group[],
+  accepted: ReadonlySet<string> = NONE_ACCEPTED,
+): Map<string, string[]> {
   const byGroup = new Map<string, string[]>();
   for (const group of groups) {
-    const ids = (group.rules ?? []).filter(ruleIsInvalid).map((rule) => rule.id);
+    const ids = (group.rules ?? [])
+      .filter((rule) => !ruleIsBlank(rule) && ruleIsInvalid(rule, accepted))
+      .map((rule) => rule.id);
     if (ids.length > 0) byGroup.set(group.id, ids);
   }
   return byGroup;
@@ -401,7 +433,8 @@ export class GroupsStore {
     return false;
   }
 
-  invalidRules = $derived(invalidRulesByGroup(this.tracker.data));
+  acceptedRegex = $state<ReadonlySet<string>>(NONE_ACCEPTED);
+  invalidRules = $derived(invalidRulesByGroup(this.tracker.data, this.acceptedRegex));
   /* A getter, not $derived: lists state changes behind it between reads. */
   get canSave() {
     return (
@@ -410,6 +443,14 @@ export class GroupsStore {
       this.validListUrls &&
       !this.lists.syncBlockingSave
     );
+  }
+
+  get saveBlocker(): SaveBlocker | null {
+    return saveBlocker({
+      invalidRules: this.invalidRules.size,
+      validListUrls: this.validListUrls,
+      listSyncing: this.lists.syncBlockingSave !== undefined,
+    });
   }
 
   listUrlErrors = $derived.by(() => {
@@ -909,6 +950,7 @@ export class GroupsStore {
       const fetched = records.map(stripLive);
       if (ifClean && (this.#hasEdits() || saves !== this.#saves)) return;
       this.tracker = new ChangeTracker(fetched, LIST_UNTRACKED);
+      this.acceptedRegex = acceptedRegexes(fetched);
       this.dataRevision = 0;
       this.resetListMetaBaseline(fetched);
 
@@ -933,7 +975,7 @@ export class GroupsStore {
 
   handleSaveShortcut = (event: KeyboardEvent) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-      if (this.canSave || this.invalidRules.size > 0) {
+      if (this.canSave || this.saveBlocker !== null) {
         event.preventDefault();
         this.saveChanges();
       }
@@ -1296,9 +1338,23 @@ export class GroupsStore {
   }
 
   async saveChanges() {
-    if (this.invalidRules.size > 0) {
+    if (this.#saving) return;
+    const blocker = this.saveBlocker;
+    if (blocker === "rules") {
       this.revealInvalidRule();
       return;
+    }
+    if (blocker === "list-url") {
+      await this.revealListUrlError();
+      return;
+    }
+    if (blocker === "list-sync") {
+      this.revealSyncingList();
+      return;
+    }
+    const dropped = this.dropBlankRules();
+    if (dropped > 0) {
+      toast.info(t("Empty rules removed: {count}").replace("{count}", () => String(dropped)));
     }
     if (!this.canSave) return;
     if (this.#saving) return;
@@ -1419,6 +1475,7 @@ export class GroupsStore {
         };
       });
       this.tracker.reset(saved);
+      this.acceptedRegex = acceptedRegexes(saved);
       this.lists.acknowledgeAllSaved();
       this.resetListMetaBaseline(current, { saved: true });
       setKnownGroups(current);
@@ -1440,6 +1497,39 @@ export class GroupsStore {
       this.#saving = false;
     }
   }
+
+  #openGroup(groupId: string) {
+    const index = this.data.findIndex((group) => group.id === groupId);
+    if (index < 0) return false;
+    if (this.searchActive) {
+      this.forceVisibleGroup(groupId);
+      this.performSearch();
+    }
+    this.renderGroupsLimit = Math.max(this.renderGroupsLimit, index + 1);
+    this.open_state[groupId] = true;
+    return true;
+  }
+
+  revealListUrlError = async () => {
+    const key = this.listUrlErrors.keys().next().value;
+    if (key === undefined) return;
+    toast.error(t("Fix the highlighted list address before saving"));
+    if (groupPrefs.current.compact) groupPrefs.current.compact = false;
+    const [groupId] = key.split("/");
+    if (!this.#openGroup(groupId)) return;
+    await tick();
+    const input = document.querySelector<HTMLInputElement>(
+      `input.list-url-input[data-list-key="${key}"]`,
+    );
+    input?.scrollIntoView({ block: "center" });
+    input?.focus();
+  };
+
+  revealSyncingList = () => {
+    const group = this.lists.syncBlockingSave;
+    toast.error(t("Save once the list finishes syncing"));
+    if (group) this.#openGroup(group.id);
+  };
 
   revealInvalidRule = () => {
     const first = this.data.find((group) => this.invalidRules.has(group.id));
@@ -1749,6 +1839,18 @@ export class GroupsStore {
         "invalid",
       );
     }
+  }
+
+  dropBlankRules(): number {
+    let dropped = 0;
+    this.data.forEach((group, groupIndex) => {
+      for (let i = group.rules.length - 1; i >= 0; i--) {
+        if (!ruleIsBlank(group.rules[i])) continue;
+        this.deleteRuleFromGroup(groupIndex, i);
+        dropped++;
+      }
+    });
+    return dropped;
   }
 
   deleteRuleFromGroup = (group_index: number, rule_index: number) => {

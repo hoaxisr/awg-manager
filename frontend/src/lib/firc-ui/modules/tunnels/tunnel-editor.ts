@@ -303,6 +303,7 @@ export function uplinkOptions(
     options.push({
       value: `tunnel:${other.id}`,
       label: t("Through tunnel {name}").replace("{name}", () => other.device || other.id),
+      description: other.description || undefined,
       disabled: cycle,
       hint: cycle ? t("This tunnel already goes out through this one: a loop") : undefined,
     });
@@ -319,7 +320,11 @@ export function fallbackOptions(
   const options: UplinkOption[] = [{ value: "", label: t("None") }];
   for (const other of tunnels) {
     if (other.id === self.id || other.desync) continue;
-    options.push({ value: other.id, label: other.device || other.id });
+    options.push({
+      value: other.id,
+      label: other.device || other.id,
+      description: other.description || undefined,
+    });
   }
   const usable = ifaces.filter(
     (i) =>
