@@ -121,8 +121,9 @@ func (a *app) migrateLegacyKeenDNS(ctx context.Context) bool {
 	}
 	if a.singboxOp != nil {
 		dir := a.singboxOp.ConfigDir()
-		_ = os.Remove(filepath.Join(dir, legacySingboxCloudSlot))
-		_ = os.Remove(filepath.Join(dir, "disabled", legacySingboxCloudSlot))
+		for _, sub := range []string{"", "disabled", "pending"} {
+			_ = os.Remove(filepath.Join(dir, sub, legacySingboxCloudSlot))
+		}
 	}
 	_ = os.Remove(legacySingboxCloudHook)
 	if cfg.Enabled && a.bootLog != nil {
