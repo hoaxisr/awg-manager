@@ -103,8 +103,12 @@ func TestMigrate_ReferencedKeptOthersRemoved(t *testing.T) {
 	if !changed || !eq(obs, "awg-a") || !eq(srvs, "dns-awg-a") {
 		t.Fatalf("changed=%v outbounds=%v servers=%v", changed, obs, srvs)
 	}
-	if len(log.info) != 1 || !strings.Contains(log.info[0], "awg-b") || !strings.Contains(log.info[0], "awg-sys-W0") {
+	if len(log.info) != 2 || !strings.Contains(log.info[0], "awg-b") || !strings.Contains(log.info[0], "awg-sys-W0") {
 		t.Fatalf("журнал: %+v", log)
+	}
+	// Что перенесено — видно в журнале (Review Focus 1).
+	if !strings.Contains(log.info[1], "awg-a") || strings.Contains(log.info[1], "awg-b") {
+		t.Fatalf("журнал переноса: %+v", log.info)
 	}
 }
 
@@ -169,7 +173,7 @@ func TestMigrate_NothingToChangeDoesNotWrite(t *testing.T) {
 	p := filepath.Join(e.configDir, "15-awg.json")
 	old := backdate(t, p)
 	changed, log := e.run(t, "awg-a", "awg-b", "awg-sys-W0")
-	if changed || len(log.info) != 0 || !stat(t, p).Equal(old) {
+	if changed || len(log.info) != 1 || !strings.Contains(log.info[0], "awg-sys-W0") || !stat(t, p).Equal(old) {
 		t.Fatalf("changed=%v logs=%v mtime=%v want %v", changed, log.info, stat(t, p), old)
 	}
 	if _, err := os.Stat(e.marker); err != nil {

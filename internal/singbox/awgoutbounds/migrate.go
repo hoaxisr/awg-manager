@@ -79,6 +79,13 @@ func MigrateUnreferenced(configDir, marker string, referenced func(tags []string
 		}
 		log.Info("awg-outbounds-migration", "", "outbound'ы AWG без ссылок удалены вместе с их DNS-серверами: "+strings.Join(removed, ", "))
 	}
+	if len(f.Outbounds) > 0 {
+		kept := make([]string, 0, len(f.Outbounds))
+		for _, o := range f.Outbounds {
+			kept = append(kept, o.Tag)
+		}
+		log.Info("awg-outbounds-migration", "", "outbound'ы AWG со ссылками перенесены в «Выходы через AWG» (теперь правятся там): "+strings.Join(kept, ", "))
+	}
 	warnSharedIfaces(f, log)
 	return len(removed) > 0, setMarker(marker)
 }
