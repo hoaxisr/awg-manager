@@ -734,8 +734,10 @@ func (o *Operator) Cleanup(ctx context.Context) error {
 	// will be removed by the opkg postrm step.
 	// sing-box.log is a legacy path (pre-log-forwarding) — removed here so
 	// upgrades from older installs don't leave an orphaned file behind.
+	// Кэш в RAM (tempCacheDBPath) лежит вне o.dir и держал бы память до
+	// перезагрузки.
 	legacyLogPath := filepath.Join(o.dir, "sing-box.log")
-	for _, path := range []string{o.tunnelsFile(), o.pidPath, legacyLogPath} {
+	for _, path := range []string{o.tunnelsFile(), o.pidPath, legacyLogPath, tempCacheDBPath} {
 		if path == "" {
 			continue
 		}
