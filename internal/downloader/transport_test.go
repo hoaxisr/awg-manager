@@ -127,3 +127,16 @@ func TestTransportResolver_AWG_AvailableWithoutSingbox(t *testing.T) {
 		t.Fatal("AWG outbound should be available without sing-box")
 	}
 }
+
+// F997: туннель ядра (kind iface) — привязка к интерфейсу, sing-box не нужен.
+func TestTransportResolver_Iface_Bind(t *testing.T) {
+	sysNet := t.TempDir()
+	if err := os.Mkdir(filepath.Join(sysNet, "tunvless0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := NewTransportResolver(TransportResolverDeps{SysClassNet: sysNet})
+	spec, err := r.Resolve(context.Background(), Outbound{Tag: "tunvless0", Kind: KindIface, Detail: "tunvless0"})
+	if err != nil || spec.Mode != TransportModeBind || spec.Interface != "tunvless0" {
+		t.Fatalf("spec=%+v err=%v", spec, err)
+	}
+}

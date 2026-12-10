@@ -67,16 +67,17 @@ func NewSingboxRuntimeAdapter(op *singbox.Operator) SingboxRuntimeChecker {
 
 // NewSettingsBackedService — загрузчик на боевых источниках. awgEgress — DNS
 // туннеля по интерфейсу выхода AWG (адаптер в cmd: имя интерфейса туннеля
-// считается там).
+// считается там); tunnelIfaces — туннели ядра для kind iface.
 func NewSettingsBackedService(
 	deviceProxySvc *deviceproxy.Service,
 	singboxOp *singbox.Operator,
 	subSvc *subscription.Service,
 	settingsStore *storage.SettingsStore,
 	awgEgress AWGEgressLookup,
+	tunnelIfaces func(context.Context) []Outbound,
 ) *Service {
 	return NewService(Deps{
-		Outbounds: NewDeviceProxyOutboundsProvider(deviceProxySvc),
+		Outbounds: WithTunnelIfaces(NewDeviceProxyOutboundsProvider(deviceProxySvc), tunnelIfaces),
 		TransportResolver: NewTransportResolver(TransportResolverDeps{
 			Tunnels:   NewSingboxTunnelPortAdapter(singboxOp),
 			Subs:      NewSubscriptionPortAdapter(subSvc),
@@ -85,6 +86,39 @@ func NewSettingsBackedService(
 		}),
 		RouteProvider: NewSettingsRouteProvider(settingsStore),
 	})
+}
+
+// KindIface — туннель ядра без выхода sing-box: загрузка привязкой к его
+// интерфейсу (F997). Tag и Detail — имя интерфейса.
+const KindIface = "iface"
+
+type tunnelIfaceOutbounds struct {
+	base   OutboundsProvider
+	ifaces func(context.Context) []Outbound
+}
+
+// WithTunnelIfaces дополняет список туннелями ядра. Интерфейс, у которого уже
+// есть выход AWG (kind awg из 15-awg.json), не повторяется: сохранённый на этот
+// выход маршрут остаётся тем же.
+func WithTunnelIfaces(base OutboundsProvider, ifaces func(context.Context) []Outbound) OutboundsProvider {
+	return tunnelIfaceOutbounds{base: base, ifaces: ifaces}
+}
+
+func (p tunnelIfaceOutbounds) ListDownloadOutbounds(ctx context.Context) []Outbound {
+	out := p.base.ListDownloadOutbounds(ctx)
+	seen := map[string]bool{}
+	for _, ob := range out {
+		if ob.Kind == "awg" {
+			seen[ob.Detail] = true
+		}
+	}
+	for _, ob := range p.ifaces(ctx) {
+		if !seen[ob.Detail] {
+			seen[ob.Detail] = true
+			out = append(out, ob)
+		}
+	}
+	return out
 }
 
 func (a *deviceProxyOutboundsProvider) ListDownloadOutbounds(ctx context.Context) []Outbound {

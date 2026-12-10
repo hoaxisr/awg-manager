@@ -15,12 +15,12 @@ export interface GeoFileEntry {
 
 export interface DownloadRoute {
 	tag: string;
-	kind?: 'direct' | 'awg' | 'singbox' | 'subscription';
+	kind?: 'direct' | 'awg' | 'iface' | 'singbox' | 'subscription';
 }
 
 export interface DownloadOutbound {
 	tag: string;
-	kind: 'direct' | 'awg' | 'singbox' | 'subscription';
+	kind: 'direct' | 'awg' | 'iface' | 'singbox' | 'subscription';
 	label: string;
 	detail?: string;
 	available: boolean;
@@ -204,7 +204,7 @@ export interface UpdateSettings {
 
 export interface DownloadSettings {
 	routeTag: string;
-	routeKind?: 'direct' | 'awg' | 'singbox' | 'subscription';
+	routeKind?: 'direct' | 'awg' | 'iface' | 'singbox' | 'subscription';
 }
 
 export interface DNSRouteSettings {

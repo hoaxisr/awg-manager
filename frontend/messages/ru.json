@@ -240,6 +240,7 @@
 	"settings_logging_singbox_buffer_label": "Размер буфера sing-box",
 	"settings_logging_singbox_buffer_description": "Sing-box форвардер шумный — отдельный буфер, чтобы не вытеснять записи приложения. По умолчанию 5000.",
 	"settings_download_group_awg": "AWG-туннели",
+	"settings_download_group_iface": "Туннели",
 	"settings_download_group_singbox": "Sing-box туннели",
 	"settings_download_group_subscription": "Sing-box подписки",
 	"settings_download_unavailable_route": "Недоступный маршрут: {route}",
