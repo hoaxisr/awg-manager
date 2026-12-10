@@ -234,6 +234,7 @@
 	"settings_logging_singbox_buffer_label": "Sing-box buffer size",
 	"settings_logging_singbox_buffer_description": "The sing-box forwarder is noisy, so it gets a separate buffer to avoid pushing out application entries. Default is 5000.",
 	"settings_download_group_awg": "AWG tunnels",
+	"settings_download_group_iface": "Tunnels",
 	"settings_download_group_singbox": "Sing-box tunnels",
 	"settings_download_group_subscription": "Sing-box subscriptions",
 	"settings_download_unavailable_route": "Unavailable route: {route}",

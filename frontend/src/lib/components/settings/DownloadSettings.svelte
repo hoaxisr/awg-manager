@@ -30,12 +30,14 @@
 	const KIND_ORDER: Record<string, number> = {
 		direct: 0,
 		awg: 1,
-		singbox: 2,
-		subscription: 3,
+		iface: 2,
+		singbox: 3,
+		subscription: 4,
 	};
 	const KIND_GROUP: Record<string, (() => string) | undefined> = {
 		direct: undefined, // Direct sits on top, ungrouped.
 		awg: m.settings_download_group_awg,
+		iface: m.settings_download_group_iface,
 		singbox: m.settings_download_group_singbox,
 		subscription: m.settings_download_group_subscription,
 	};

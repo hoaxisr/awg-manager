@@ -95,7 +95,7 @@
 		kind: 'add' | 'preset' | 'update' | 'sync';
 		target: string;
 		routeTag: string;
-		routeKind?: 'direct' | 'awg' | 'singbox' | 'subscription';
+		routeKind?: 'direct' | 'awg' | 'iface' | 'singbox' | 'subscription';
 		routeLabel: string;
 	};
 
@@ -113,14 +113,14 @@
 	let activeDownload = $state<DownloadOperation | null>(null);
 	let lastDownload = $state<LastDownload | null>(null);
 
-	function currentRoute(): { tag: string; kind?: 'direct' | 'awg' | 'singbox' | 'subscription' } {
+	function currentRoute(): { tag: string; kind?: 'direct' | 'awg' | 'iface' | 'singbox' | 'subscription' } {
 		const tag = $appSettings?.download?.routeTag?.trim() || 'direct';
 		const savedKind = $appSettings?.download?.routeKind?.trim();
 		if (tag === 'direct') {
 			return { tag: 'direct', kind: 'direct' };
 		}
 		const match = $downloadOutbounds.find((ob) => ob.tag === tag && (!savedKind || ob.kind === savedKind));
-		return { tag, kind: (savedKind || match?.kind) as 'direct' | 'awg' | 'singbox' | 'subscription' | undefined };
+		return { tag, kind: (savedKind || match?.kind) as 'direct' | 'awg' | 'iface' | 'singbox' | 'subscription' | undefined };
 	}
 
 	async function loadRouteDisplayState() {

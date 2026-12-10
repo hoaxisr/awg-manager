@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/api"
+	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/keendnscloud"
 	"github.com/hoaxisr/awg-manager/internal/sys/cloudagent"
 	"github.com/hoaxisr/awg-manager/internal/sys/exec"
@@ -115,9 +116,10 @@ func (a *app) setupKeenDNSCloud() {
 	}()
 }
 
-// keendnsCloudCandidates — туннели, через которые можно пустить облако:
-// туннели панели и системные WireGuard из каталога маршрутизации, туннели
-// AWGM Route (tunvlessN) и ProxyN sing-box (t2sN).
+// keendnsCloudCandidates — туннели ядра, через которые можно пустить облако
+// (и служебные загрузки — downloadTunnelIfaces): туннели панели и системные
+// WireGuard из каталога маршрутизации, туннели AWGM Route (tunvlessN) и ProxyN
+// sing-box (t2sN).
 func (a *app) keendnsCloudCandidates(ctx context.Context) []api.KeenDNSCloudCandidate {
 	up := func(name string) bool {
 		i, err := net.InterfaceByName(name)
@@ -148,4 +150,15 @@ func (a *app) keendnsCloudCandidates(ctx context.Context) []api.KeenDNSCloudCand
 	}
 	sort.Slice(extra, func(x, y int) bool { return extra[x].Iface < extra[y].Iface })
 	return append(out, extra...)
+}
+
+// downloadTunnelIfaces — туннели ядра для «Служебных загрузок» (F997):
+// загрузке нужен только интерфейс, выход sing-box не нужен.
+func (a *app) downloadTunnelIfaces(ctx context.Context) []downloader.Outbound {
+	cands := a.keendnsCloudCandidates(ctx)
+	out := make([]downloader.Outbound, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, downloader.Outbound{Tag: c.Iface, Kind: downloader.KindIface, Label: c.Label, Detail: c.Iface})
+	}
+	return out
 }

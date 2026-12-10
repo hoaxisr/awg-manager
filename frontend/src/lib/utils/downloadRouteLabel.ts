@@ -14,7 +14,8 @@ export function maskSensitiveInText(text: string): string {
 
 export function kindLabel(kind?: string): string {
 	const k = (kind ?? '').trim();
-	if (!k) return '';
+	// iface: подпись уже называет туннель и интерфейс.
+	if (!k || k.toLowerCase() === 'iface') return '';
 	if (k.toLowerCase() === 'subscription') return 'SUB';
 	if (k.toLowerCase() === 'singbox') return 'SING';
 	return k.toUpperCase();

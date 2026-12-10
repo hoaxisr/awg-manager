@@ -737,3 +737,27 @@ func TestReadAll_RedirectGuardApplied(t *testing.T) {
 		t.Fatalf("expected guard rejection, got %v", err)
 	}
 }
+
+// F997: список загрузчика — все туннели ядра; интерфейс, у которого уже есть
+// выход AWG из 15-awg.json, второй строкой не повторяется (сохранённый маршрут
+// на этот выход продолжает работать).
+func TestWithTunnelIfaces_MergesWithoutDuplicates(t *testing.T) {
+	base := &fakeOutboundsProvider{items: []Outbound{
+		{Tag: "direct", Kind: "direct"},
+		{Tag: "awg-home", Kind: "awg", Detail: "nwg0"},
+	}}
+	p := WithTunnelIfaces(base, func(context.Context) []Outbound {
+		return []Outbound{
+			{Tag: "nwg0", Kind: KindIface, Label: "Дом", Detail: "nwg0"},
+			{Tag: "tunvless0", Kind: KindIface, Label: "AWGM Route · tunvless0", Detail: "tunvless0"},
+		}
+	})
+	var got []string
+	for _, ob := range p.ListDownloadOutbounds(context.Background()) {
+		got = append(got, ob.Kind+":"+ob.Tag)
+	}
+	want := []string{"direct:direct", "awg:awg-home", "iface:tunvless0"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}

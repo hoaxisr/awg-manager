@@ -390,6 +390,7 @@ func (a *app) setupDeviceProxy() {
 		a.subSvc,
 		a.settingsStore,
 		awgIfaceDNS{store: a.awgStore},
+		a.downloadTunnelIfaces,
 	)
 	a.geoRefreshScheduler = geodata.NewGeoRefreshScheduler(
 		a.geoDataStore, a.settingsStore, a.loggingService,

@@ -110,7 +110,7 @@ func (r *compositeTransportResolver) Resolve(ctx context.Context, ob Outbound) (
 	}
 
 	switch kind {
-	case "awg":
+	case "awg", KindIface:
 		iface := strings.TrimSpace(ob.Detail)
 		if iface == "" {
 			return TransportSpec{}, fmt.Errorf("outbound %q has no kernel interface", ob.Tag)
