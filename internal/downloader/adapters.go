@@ -97,28 +97,15 @@ type tunnelIfaceOutbounds struct {
 	ifaces func(context.Context) []Outbound
 }
 
-// WithTunnelIfaces дополняет список туннелями ядра. Интерфейс, у которого уже
-// есть выход AWG (kind awg из 15-awg.json), не повторяется: сохранённый на этот
-// выход маршрут остаётся тем же.
+// WithTunnelIfaces дополняет список туннелями ядра. Интерфейс с выходом AWG
+// (kind awg) виден и строкой iface — в другой группе: схлопывание теряло бы
+// маршрут, сохранённый на одну из строк, когда появлялась другая.
 func WithTunnelIfaces(base OutboundsProvider, ifaces func(context.Context) []Outbound) OutboundsProvider {
 	return tunnelIfaceOutbounds{base: base, ifaces: ifaces}
 }
 
 func (p tunnelIfaceOutbounds) ListDownloadOutbounds(ctx context.Context) []Outbound {
-	out := p.base.ListDownloadOutbounds(ctx)
-	seen := map[string]bool{}
-	for _, ob := range out {
-		if ob.Kind == "awg" {
-			seen[ob.Detail] = true
-		}
-	}
-	for _, ob := range p.ifaces(ctx) {
-		if !seen[ob.Detail] {
-			seen[ob.Detail] = true
-			out = append(out, ob)
-		}
-	}
-	return out
+	return append(p.base.ListDownloadOutbounds(ctx), p.ifaces(ctx)...)
 }
 
 func (a *deviceProxyOutboundsProvider) ListDownloadOutbounds(ctx context.Context) []Outbound {

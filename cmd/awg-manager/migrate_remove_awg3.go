@@ -16,13 +16,16 @@ import (
 const awg3SlotFile = "16-awg3.json"
 
 // migrateRemoveAWG3 убирает следы AWG3-endpoint'ов sing-box (удалены в 2.22):
-// awg3.json, слот 16-awg3.json (с копиями в disabled/ и pending/) и ссылки на
-// их теги в остальных слотах, на которых проверка конфига отказала бы в
-// reload: правила маршрутизации с outbound, route.final, detour DNS-серверов и
-// download_detour наборов правил. Висячих членов групп вычищает сам
-// оркестратор перед reload (pruneDanglingSelectorRefsLocked). Слот
-// эксперт-редактора не трогаем — он пользовательский. Идемпотентно.
-func migrateRemoveAWG3(dataDir, configDir string, log func(string)) (bool, error) {
+// ссылки на их теги в остальных слотах, на которых проверка конфига отказала
+// бы в reload (правила маршрутизации с outbound, route.final, detour
+// DNS-серверов и download_detour наборов правил), глобальный выход роутера в
+// настройках, затем awg3.json и слот 16-awg3.json (с копиями в disabled/ и
+// pending/). Источники тегов удаляются последними и только без сбоев: иначе
+// повтор на следующем старте не узнал бы теги, а ссылки остались бы висеть.
+// Висячих членов групп вычищает сам оркестратор перед reload
+// (pruneDanglingSelectorRefsLocked). Слот эксперт-редактора не трогаем — он
+// пользовательский. Идемпотентно.
+func migrateRemoveAWG3(dataDir, configDir string, settings *storage.SettingsStore, log func(string)) (bool, error) {
 	store := filepath.Join(dataDir, "awg3.json")
 	slots := []string{
 		filepath.Join(configDir, awg3SlotFile),
@@ -33,21 +36,12 @@ func migrateRemoveAWG3(dataDir, configDir string, log func(string)) (bool, error
 
 	changed := false
 	var failures []error
-	for _, p := range append([]string{store}, slots...) {
-		err := os.Remove(p)
-		switch {
-		case err == nil:
-			changed = true
-		case !os.IsNotExist(err):
-			failures = append(failures, err)
-		}
-	}
 	if len(tags) > 0 {
 		log("AWG3-endpoint'ы удалены: " + strings.Join(tags, ", "))
 		for _, pat := range []string{"*.json", "disabled/*.json", "pending/*.json"} {
 			matches, _ := filepath.Glob(filepath.Join(configDir, pat))
 			for _, p := range matches {
-				if filepath.Base(p) == "90-user.json" {
+				if filepath.Base(p) == "90-user.json" || filepath.Base(p) == awg3SlotFile {
 					continue
 				}
 				removed, err := dropTagRefsFile(p, tags)
@@ -60,6 +54,29 @@ func migrateRemoveAWG3(dataDir, configDir string, log func(string)) (bool, error
 				}
 				changed = changed || len(removed) > 0
 			}
+		}
+		cur, err := settings.Get()
+		if err != nil {
+			failures = append(failures, err)
+		} else if g := cur.SingboxRouter.GlobalOutbound; slices.Contains(tags, g) {
+			if err := settings.Update(func(s *storage.Settings) error { s.SingboxRouter.GlobalOutbound = ""; return nil }); err != nil {
+				failures = append(failures, err)
+			} else {
+				changed = true
+				log("глобальный выход роутера был AWG3-endpoint'ом " + g + " — выключен")
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return changed, errors.Join(failures...)
+	}
+	for _, p := range append([]string{store}, slots...) {
+		err := os.Remove(p)
+		switch {
+		case err == nil:
+			changed = true
+		case !os.IsNotExist(err):
+			failures = append(failures, err)
 		}
 	}
 	return changed, errors.Join(failures...)

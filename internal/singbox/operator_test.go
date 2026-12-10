@@ -2351,6 +2351,26 @@ func TestCleanup_RemovesOwnDirNotBinaryDir(t *testing.T) {
 	}
 }
 
+// Кэш sing-box в RAM (2.22) — вне своего каталога: удаление пакета убирает и
+// его, иначе файл держит память до перезагрузки.
+func TestCleanup_RemovesTmpCacheDB(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "singbox-cache.db")
+	if err := os.WriteFile(cache, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := tempCacheDBPath
+	tempCacheDBPath = cache
+	t.Cleanup(func() { tempCacheDBPath = prev })
+	op := NewOperator(OperatorDeps{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Dir: t.TempDir(), Binary: filepath.Join(t.TempDir(), "sing-box")})
+	t.Cleanup(op.Process().Close)
+	if err := op.Cleanup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Fatalf("кэш в /tmp не убран: %v", err)
+	}
+}
+
 // upx на месте и cp -p сохраняют mtime: подменённый бинарь другого размера
 // с прежним mtime сайдкаром больше не верится (F137). Сайдкар без размера
 // (старый или положенный руками) — по-прежнему по mtime.

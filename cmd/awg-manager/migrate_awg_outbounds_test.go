@@ -96,7 +96,7 @@ func TestMigrateAWGOutbounds_References(t *testing.T) {
 	if strings.Contains(got, "awg-unused") {
 		t.Errorf("awg-unused остался:\n%s", got)
 	}
-	if len(log.info) != 1 || !strings.Contains(log.info[0], "awg-unused") {
+	if len(log.info) != 2 || !strings.Contains(log.info[0], "awg-unused") || !strings.Contains(log.info[1], "awg-proxy") {
 		t.Errorf("журнал: %+v", log)
 	}
 }

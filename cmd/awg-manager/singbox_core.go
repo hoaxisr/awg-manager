@@ -140,7 +140,7 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	if err != nil {
 		d.bootLog.Warn("group-members-migration", "", err.Error())
 	}
-	awg3Removed, err := migrateRemoveAWG3(d.dataDir, singboxConfigDir, func(msg string) {
+	awg3Removed, err := migrateRemoveAWG3(d.dataDir, singboxConfigDir, d.settings, func(msg string) {
 		d.bootLog.Info("awg3-removal", "", msg)
 	})
 	if err != nil {
