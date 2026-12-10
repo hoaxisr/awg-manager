@@ -92,6 +92,8 @@ type Report struct {
 // Steps — по одному методу на шаг; ядро и ОС — за ним.
 type Steps interface {
 	Fetch(ctx context.Context) (version, pkgPath string, err error)
+	// EnsureIP — /opt/sbin/ip из ip-full, при отказе переустановка; до copy.
+	EnsureIP(ctx context.Context) error
 	Copy(ctx context.Context, stamp string, m Manifest) error
 	// Cutover: stamp — копия, из которой возвращается hwid; метка «выключено» ставится всегда.
 	Cutover(ctx context.Context, stamp string, c Converted) error

@@ -13,6 +13,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/sys/iproute2"
 )
 
 // Пути переезда на роутере (спека п. 7.1); в шагах — под OSConfig.Root.
@@ -54,11 +55,13 @@ type FircAPI interface {
 
 // OSConfig — зависимости шагов переезда на роутере.
 type OSConfig struct {
-	Root   string // "" — сам роутер
-	Opkg   fircpkg.Opkg
-	Daemon fircpkg.Daemon // скрипт S99firc: на cutover — прежнего рантайма
-	API    FircAPI
-	Run    Cmd
+	Root    string // "" — сам роутер
+	Opkg    fircpkg.Opkg
+	OpkgBin string                      // для переустановки ip-full: Opkg ставит только по одному аргументу
+	CheckIP func(context.Context) error // iproute2.Check
+	Daemon  fircpkg.Daemon              // скрипт S99firc: на cutover — прежнего рантайма
+	API     FircAPI
+	Run     Cmd
 	// Enable — Engine.EnableHeld: лок уже держит Runner.
 	Enable func(context.Context) error
 	// DisableAndRelease — Engine.DisableHeld.
@@ -392,6 +395,18 @@ func (s osSteps) Install(ctx context.Context, pkgPath string) error {
 		return fmt.Errorf("%w: %w", errPackageUnreadable, err)
 	}
 	return s.c.Opkg.Install(ctx, pkgPath)
+}
+
+// EnsureIP — firc зовёт /opt/sbin/ip; у части пользователей ссылка ломается
+// при «установленном» ip-full, и лечит только переустановка пакета.
+func (s osSteps) EnsureIP(ctx context.Context) error {
+	return iproute2.Ensure(ctx, s.c.CheckIP, func(c context.Context) error {
+		out, err := s.c.Run(c, s.c.OpkgBin, "install", "--force-reinstall", "ip-full")
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	})
 }
 
 // Enable — путь Engine.Enable: занятый sing-box не ошибка, AWGM Route

@@ -15,6 +15,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/sys/iproute2"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 )
 
@@ -75,6 +76,8 @@ func (a *app) setupFirc() {
 		func(stamp string) string { return fircmigrate.CopyConfigDir("", stamp) },
 		fircmigrate.NewOSSteps(fircmigrate.OSConfig{
 			Opkg:              o,
+			OpkgBin:           fircOpkgBin,
+			CheckIP:           iproute2.Check,
 			Daemon:            daemon,
 			API:               a.fircClient,
 			Run:               fircExecRunner,
