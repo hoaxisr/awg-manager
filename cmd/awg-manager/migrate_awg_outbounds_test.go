@@ -123,6 +123,18 @@ func TestMigrateAWGOutbounds_BrokenDeviceProxyFailsClosed(t *testing.T) {
 	}
 }
 
+// F999: перенос уже прошёл (маркер стоит) — битый deviceproxy.json больше не
+// роняет шаг загрузки: иначе схема 42 не ставилась бы никогда.
+func TestMigrateAWGOutbounds_DoneIgnoresBrokenDeviceProxy(t *testing.T) {
+	dataDir, configDir := t.TempDir(), t.TempDir()
+	writeRel(t, dataDir, awgOutboundsMigratedMarker, "")
+	writeRel(t, dataDir, "deviceproxy.json", `{"instances":[`)
+	changed, err := migrateAWGOutbounds(dataDir, newMigrateOrch(t, configDir), storage.NewSettingsStore(dataDir), nil, &migrateLog{})
+	if err != nil || changed {
+		t.Fatalf("changed=%v err=%v, ждали false, nil", changed, err)
+	}
+}
+
 // O3: защита CRUD выхода ищет ссылки только в значениях ключей-ссылок: тег
 // `nl` при domain_suffix ["nl"] и теги, совпавшие со значением type (vless,
 // udp), не заперты; ссылка правила — заперта. Миграция — по строке (ложная

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -25,6 +26,12 @@ const awgOutboundsMigratedMarker = "awg-outbounds-manual.migrated"
 // следующем старте. awgIfaces — каталог интерфейсов AWG только для
 // предупреждений о direct на них с другим тегом; nil или сбой — без них.
 func migrateAWGOutbounds(dataDir string, orch *singboxorch.Orchestrator, settings *storage.SettingsStore, awgIfaces func(context.Context) ([]awgoutbounds.Interface, error), log awgoutbounds.AppLogger) (bool, error) {
+	marker := filepath.Join(dataDir, awgOutboundsMigratedMarker)
+	// Перенос уже прошёл — входы (слоты, deviceproxy.json) не нужны: их сбой
+	// иначе ронял бы шаг загрузки на каждом старте (F999).
+	if _, err := os.Stat(marker); err == nil {
+		return false, nil
+	}
 	// Ссылки ищутся только в зарегистрированных слотах: слот, чей Register
 	// упал, невидим, и его ссылка не удержала бы выход (R7).
 	for _, m := range singboxorch.KnownSlots() {
@@ -56,7 +63,7 @@ func migrateAWGOutbounds(dataDir string, orch *singboxorch.Orchestrator, setting
 		return nil
 	}
 	refs := awgMigrationReferences(orch, settings, func(tag string) bool { return selected[tag] })
-	changed, err := awgoutbounds.MigrateUnreferenced(orch.ConfigDir(), filepath.Join(dataDir, awgOutboundsMigratedMarker), refs, legacy, log)
+	changed, err := awgoutbounds.MigrateUnreferenced(orch.ConfigDir(), marker, refs, legacy, log)
 	return changed || stripped, err
 }
 
