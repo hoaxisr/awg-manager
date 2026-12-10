@@ -2875,3 +2875,47 @@ n=$(grep -c TRY %[1]q)
 		})
 	}
 }
+
+// Повторная запись того же содержимого файлы не трогает: демон зовёт запись
+// на каждом старте, а это флеш (F1002). Другое содержимое — пишется.
+func TestNetfilterFiles_RewrittenOnlyOnChange(t *testing.T) {
+	tmp := t.TempDir()
+	saved := []*string{&netfilterRulesPath, &netfilterMangleRulesPath, &netfilterNatRulesPath, &netfilterHookPath, &netfilterCtCleanPath}
+	orig := make([]string, len(saved))
+	for i, p := range saved {
+		orig[i] = *p
+		*p = filepath.Join(tmp, strconv.Itoa(i))
+	}
+	t.Cleanup(func() {
+		for i, p := range saved {
+			*p = orig[i]
+		}
+	})
+	write := func(nat string) {
+		t.Helper()
+		if err := writeNetfilterRulesFiles("C", "M", nat); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeNetfilterHook(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("N")
+	old := time.Now().Add(-time.Hour)
+	for _, p := range saved {
+		if err := os.Chtimes(*p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("N2")
+	for _, p := range saved {
+		fi, err := os.Stat(*p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := fi.ModTime().After(old)
+		if want := *p == netfilterNatRulesPath; changed != want {
+			t.Errorf("%s: переписан = %v, want %v", filepath.Base(*p), changed, want)
+		}
+	}
+}

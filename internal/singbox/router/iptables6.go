@@ -744,20 +744,20 @@ func (systemV6) RunOutput(ctx context.Context, args ...string) (string, error) {
 }
 
 func (systemV6) PersistRules(combined, mangle, nat string) error {
-	if err := storage.AtomicWritePerm(netfilter6RulesPath, []byte(combined), 0644); err != nil {
+	if err := writeIfChanged(netfilter6RulesPath, []byte(combined), 0644); err != nil {
 		return err
 	}
-	if err := storage.AtomicWritePerm(netfilter6MangleRulesPath, []byte(mangle), 0644); err != nil {
+	if err := writeIfChanged(netfilter6MangleRulesPath, []byte(mangle), 0644); err != nil {
 		return err
 	}
-	return storage.AtomicWritePerm(netfilter6NatRulesPath, []byte(nat), 0644)
+	return writeIfChanged(netfilter6NatRulesPath, []byte(nat), 0644)
 }
 
 func (systemV6) PersistHook() error {
-	if err := storage.AtomicWritePerm(netfilter6HookPath(), []byte(netfilter6HookScript()), 0755); err != nil {
+	if err := writeIfChanged(netfilter6HookPath(), []byte(netfilter6HookScript()), 0755); err != nil {
 		return err
 	}
-	return storage.AtomicWritePerm(netfilterCtClean6Path, []byte(ctClean6Script()), 0755)
+	return writeIfChanged(netfilterCtClean6Path, []byte(ctClean6Script()), 0755)
 }
 
 // RemoveFiles: после этого перестройка файрвола NDMS больше не возвращает

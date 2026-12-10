@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1238,13 +1239,24 @@ func (it *IPTables) Install(ctx context.Context, spec RestoreInputSpec) error {
 // iptables-restore), so they must never be observable half-written — use the
 // fsync'ed temp-file+rename writer, not a truncate-in-place WriteFile.
 func writeNetfilterRulesFiles(combined, mangle, nat string) error {
-	if err := storage.AtomicWritePerm(netfilterRulesPath, []byte(combined), 0644); err != nil {
+	if err := writeIfChanged(netfilterRulesPath, []byte(combined), 0644); err != nil {
 		return err
 	}
-	if err := storage.AtomicWritePerm(netfilterMangleRulesPath, []byte(mangle), 0644); err != nil {
+	if err := writeIfChanged(netfilterMangleRulesPath, []byte(mangle), 0644); err != nil {
 		return err
 	}
-	return storage.AtomicWritePerm(netfilterNatRulesPath, []byte(nat), 0644)
+	return writeIfChanged(netfilterNatRulesPath, []byte(nat), 0644)
+}
+
+// writeIfChanged — AtomicWritePerm, если содержимое или права отличаются:
+// запись идёт на каждом старте демона, а это флеш.
+func writeIfChanged(path string, data []byte, perm os.FileMode) error {
+	if fi, err := os.Stat(path); err == nil && fi.Mode().Perm() == perm {
+		if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, data) {
+			return nil
+		}
+	}
+	return storage.AtomicWritePerm(path, data, perm)
 }
 
 func writeNetfilterBlackholeRulesFile(input string) error {
@@ -1271,10 +1283,10 @@ var blackholeRulesFilePresent = func() bool {
 }
 
 func writeNetfilterHook(includeBlackhole bool) error {
-	if err := storage.AtomicWritePerm(netfilterHookPath, []byte(netfilterHookScript(includeBlackhole)), 0755); err != nil {
+	if err := writeIfChanged(netfilterHookPath, []byte(netfilterHookScript(includeBlackhole)), 0755); err != nil {
 		return err
 	}
-	return storage.AtomicWritePerm(netfilterCtCleanPath, []byte(ctCleanScript()), 0755)
+	return writeIfChanged(netfilterCtCleanPath, []byte(ctCleanScript()), 0755)
 }
 
 // policyTunDNSHookScript рендерит хук восстановления перехвата DNS в
