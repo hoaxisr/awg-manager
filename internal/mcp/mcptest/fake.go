@@ -31,6 +31,17 @@ type Fake struct {
 	// ExtraTargets are routing targets besides the tunnels: NDMS
 	// interfaces and WAN, as routing.Catalog lists them.
 	ExtraTargets []mcpsrv.RoutingTarget
+	// AWGM Route. FIRCNotSelected: another engine is selected. FIRCDown:
+	// selected, but the daemon does not answer. FIRCRules are the own
+	// rules of the one group; FIRCJournal is the daemon's ring, OLDEST
+	// first.
+	FIRCNotSelected bool
+	// FIRCEngineUnknown: settings were not read yet, the selection is
+	// not known either way.
+	FIRCEngineUnknown bool
+	FIRCDown          bool
+	FIRCRules         []mcpsrv.FIRCRule
+	FIRCJournal       []mcpsrv.FIRCEvent
 	// TunnelEdits holds the last update_tunnel_settings input per tunnel.
 	TunnelEdits map[string]mcpsrv.TunnelSettingsInput
 	// SingboxConnections back list_singbox_connections; SingboxExplain is
@@ -146,6 +157,16 @@ func New() *Fake {
 		Configs: map[string]string{
 			"tn-1": "[Interface]\nPrivateKey = REDACTED\nAddress = 10.8.0.2/32\n\n[Peer]\nPublicKey = xyz=\nEndpoint = vpn.example.net:51820\nAllowedIPs = 0.0.0.0/0\n",
 			"tn-2": "[Interface]\nPrivateKey = REDACTED\nAddress = 10.9.0.2/32\n\n[Peer]\nPublicKey = abc=\nEndpoint = de.example.net:443\nAllowedIPs = 0.0.0.0/0\n",
+		},
+		FIRCRules: []mcpsrv.FIRCRule{
+			{ID: "d0000001", Type: "namespace", Rule: "youtube.com", Enabled: true},
+			{ID: "d0000002", Type: "wildcard", Rule: "*.googlevideo.com", Enabled: true, Comment: "YouTube CDN"},
+			{ID: "d0000003", Type: "subnet", Rule: "203.0.113.0/24", Enabled: false, Proto: "tcp", Ports: "443"},
+		},
+		FIRCJournal: []mcpsrv.FIRCEvent{
+			{At: "2026-12-09T10:00:00Z", Kind: "dns", Client: "192.168.1.10", Name: "example.org", QType: "A", RCode: "NOERROR", Decision: "no-match", Resolver: "upstream"},
+			{At: "2026-12-09T10:00:05Z", Kind: "dns", Client: "192.168.1.10", Name: "youtube.com", QType: "A", RCode: "NOERROR", Decision: "issued", Resolver: "group", GroupID: "a0000001", GroupName: "VPN", Reals: []string{"198.51.100.7"}},
+			{At: "2026-12-09T10:00:09Z", Kind: "bypass", Client: "192.168.1.50", Name: "youtube.com", Dst: "198.51.100.7", Port: 443, Proto: "tcp", How: "sni", GroupID: "a0000001", GroupName: "VPN", Repeats: 2},
 		},
 		DNSRoutes:    []mcpsrv.DNSRouteDetail{{ID: "dl-1", Name: "Video", Enabled: true, Domains: []string{"youtube.com", "googlevideo.com"}, ManualDomains: []string{"youtube.com", "googlevideo.com"}, Routes: []mcpsrv.RouteTarget{{TunnelID: "tn-1"}}}},
 		StaticRoutes: []mcpsrv.StaticRoute{{ID: "sr-1", Name: "Office", TunnelID: "tn-1", Subnets: []string{"10.20.0.0/16"}, Enabled: true}},
@@ -293,11 +314,91 @@ func (f *Fake) FIRCStatus(_ context.Context, offset int) (mcpsrv.FIRCStatus, err
 	if f.Err != nil {
 		return mcpsrv.FIRCStatus{}, f.Err
 	}
+	if f.FIRCNotSelected {
+		selected := false
+		return mcpsrv.FIRCStatus{Selected: &selected, Runtime: "unknown", GroupsSource: "unknown", Groups: []mcpsrv.FIRCGroupStatus{}}, nil
+	}
 	selected, live, count := true, true, 1
 	return mcpsrv.FIRCStatus{
 		Selected: &selected, Runtime: "responding", GroupsSource: "runtime", GroupsTotal: &count, GroupsComplete: offset == 0,
 		Groups: []mcpsrv.FIRCGroupStatus{{ID: "a0000001", Name: "VPN", Enabled: true, ConfiguredOutbounds: []string{"tun0", "tun1"}, Live: &live, ActiveOutbound: "tun1"}}[min(offset, 1):],
 	}, nil
+}
+
+// fircUp is the gate every AWGM Route read passes, in the adapter's
+// order: selection first, then the daemon.
+func (f *Fake) fircUp() error {
+	if f.Err != nil {
+		return f.Err
+	}
+	if f.FIRCNotSelected {
+		return mcpsrv.ErrFIRCNotSelected
+	}
+	if f.FIRCDown {
+		return mcpsrv.ErrFIRCNoAnswer
+	}
+	return nil
+}
+
+// FIRCSelected mirrors the cached setting the adapter reads.
+func (f *Fake) FIRCSelected(context.Context) (selected, known bool) {
+	return !f.FIRCNotSelected, !f.FIRCEngineUnknown
+}
+
+// FIRCGroup serves the one group FIRCStatus lists. Its rules are the
+// group's own; the subscribed list only counts (the daemon does not
+// return list rules inside a group, firc-ui GroupListSchema.rulesTotal).
+func (f *Fake) FIRCGroup(_ context.Context, id, contains string, offset int) (mcpsrv.FIRCGroupDetail, error) {
+	if err := f.fircUp(); err != nil {
+		return mcpsrv.FIRCGroupDetail{}, err
+	}
+	if id != "a0000001" {
+		return mcpsrv.FIRCGroupDetail{}, fmt.Errorf("no AWGM Route group has id %q; get_firc_status lists them", id)
+	}
+	rules := f.FIRCRules
+	page, matched, truncated := mcpsrv.PageFIRCRules(rules, contains, offset)
+	return mcpsrv.FIRCGroupDetail{
+		ID: "a0000001", Name: "VPN", Enabled: true, ConfiguredOutbounds: []string{"tun0", "tun1"},
+		AllowDevices: []string{}, DenyDevices: []string{"192.168.1.50"}, DenyDevicesTotal: 1, ResolveViaTunnel: true,
+		DNSServers: []string{"dns.example", "9.9.9.9"},
+		RulesTotal: len(rules), RulesMatched: matched, Rules: page, RulesTruncated: truncated,
+		Lists:          []mcpsrv.FIRCRuleList{{ID: "b0000001", Host: "lists.example.net", RulesTotal: 1200, SyncState: "idle"}},
+		ListRulesTotal: 1200,
+	}, nil
+}
+
+// FIRCTunnels: tun0 has runtime state, tun1 has none — the daemon's
+// /tunnels/state can lag behind /tunnels, and the two must not look alike.
+func (f *Fake) FIRCTunnels(_ context.Context, offset int) (mcpsrv.FIRCTunnels, error) {
+	if err := f.fircUp(); err != nil {
+		return mcpsrv.FIRCTunnels{}, err
+	}
+	up := true
+	all := []mcpsrv.FIRCTunnel{
+		{ID: "c0000001", Device: "tun0", Description: "Main", Enabled: true, StateKnown: true, Status: "up", UplinkOK: &up,
+			Groups: []string{"a0000001"}, ActiveNodes: []string{"nl-1"}, NodesActive: 1, NodesTotal: 3,
+			SubscriptionSources: 1, Subscriptions: []mcpsrv.FIRCTunnelSubscription{{Name: "provider", Nodes: 3, LastFetchFailed: true}}},
+		{ID: "c0000002", Device: "tun1", Enabled: true, LinkSources: 1, SubscriptionSources: 1},
+	}
+	start := min(offset, len(all))
+	end := min(start+mcpsrv.MaxFIRCTunnelsInOutput, len(all))
+	return mcpsrv.FIRCTunnels{Tunnels: all[start:end], Total: len(all), Truncated: end < len(all)}, nil
+}
+
+// FIRCEvents reads FIRCJournal, which is oldest first like the daemon's
+// ring (firc-ui data/events.svelte.ts appends pages in order), and
+// answers newest first.
+func (f *Fake) FIRCEvents(_ context.Context, q mcpsrv.FIRCEventsQuery) (mcpsrv.FIRCEvents, error) {
+	if err := f.fircUp(); err != nil {
+		return mcpsrv.FIRCEvents{}, err
+	}
+	tail := mcpsrv.NewFIRCEventTail(q.Limit)
+	for _, e := range f.FIRCJournal {
+		if mcpsrv.FIRCEventMatches(e, q) {
+			tail.Add(e)
+		}
+	}
+	return mcpsrv.FIRCEvents{Events: tail.Newest(), Matched: tail.Matched, Scanned: len(f.FIRCJournal), ReachedNewest: true}, nil
 }
 
 func (f *Fake) SystemStatus(context.Context) (mcpsrv.SystemStatus, error) {

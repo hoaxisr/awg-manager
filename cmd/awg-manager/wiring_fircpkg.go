@@ -268,6 +268,20 @@ func (r fircReadyReader) Groups(ctx context.Context) ([]fircpkg.GroupBrief, erro
 	return r.c.Groups(ctx)
 }
 
+func (r fircReadyReader) GroupsWithRules(ctx context.Context) ([]fircpkg.GroupDetail, error) {
+	if err := r.ready(); err != nil {
+		return nil, err
+	}
+	return r.c.GroupsWithRules(ctx)
+}
+
+func (r fircReadyReader) Events(ctx context.Context, since int64) (fircpkg.EventsPage, error) {
+	if err := r.ready(); err != nil {
+		return fircpkg.EventsPage{}, err
+	}
+	return r.c.Events(ctx, since)
+}
+
 // wireFircMigration собирает переезд с прежнего рантайма (тесты подставляют
 // свои пути и шаги). Ядро уже собрано wireFircPkg.
 func (a *app) wireFircMigration(journal, liveDir string, copyDir func(string) string, steps fircmigrate.Steps) {

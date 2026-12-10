@@ -33,6 +33,14 @@ func (f *fakeFircReader) Groups(context.Context) ([]fircpkg.GroupBrief, error) {
 	return nil, f.err
 }
 
+func (f *fakeFircReader) GroupsWithRules(context.Context) ([]fircpkg.GroupDetail, error) {
+	return nil, f.err
+}
+
+func (f *fakeFircReader) Events(context.Context, int64) (fircpkg.EventsPage, error) {
+	return fircpkg.EventsPage{}, f.err
+}
+
 func TestServerListFircEgressTunnels(t *testing.T) {
 	reader := &fakeFircReader{
 		tunnels: []fircpkg.Tunnel{
