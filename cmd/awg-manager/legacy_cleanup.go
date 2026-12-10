@@ -30,6 +30,9 @@ func (a *app) bootStepWarn(step, msg string) {
 // KeenDNS. Переезд на пакет firc не входит — он фоновый и по кнопке.
 func (a *app) markSchemaCurrent() {
 	if a.bootStepFailed.Load() {
+		if a.settingsStore.SchemaCurrent() {
+			return // схема уже 42; провал шага записан самим шагом
+		}
 		a.bootLog.Warn("schema", "", "шаги загрузки 2.22 прошли не все, схема настроек не поднята; повтор на следующем старте")
 		return
 	}
