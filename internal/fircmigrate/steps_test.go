@@ -58,7 +58,6 @@ func (o *fakeOpkg) Install(_ context.Context, target string) error {
 	return o.installErr
 }
 
-func (o *fakeOpkg) Upgrade(context.Context, string) error { return errors.New("не ждали") }
 
 func (o *fakeOpkg) Remove(_ context.Context, name string) error {
 	o.log.add("opkg remove " + name)

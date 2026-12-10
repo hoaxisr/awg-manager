@@ -83,10 +83,6 @@ func (o *pkgOpkg) Install(context.Context, string) error {
 	o.calls.Add(1)
 	return errors.New("opkg touched")
 }
-func (o *pkgOpkg) Upgrade(context.Context, string) error {
-	o.calls.Add(1)
-	return errors.New("opkg touched")
-}
 func (o *pkgOpkg) Remove(context.Context, string) error {
 	o.calls.Add(1)
 	return errors.New("opkg touched")
@@ -154,7 +150,10 @@ func newPkgFixture(t *testing.T, state fircpkg.State, socket string) *pkgFixture
 	mgr := fircpkg.NewManager(f.engine, det, f.daemon, f.opkg, f.conf, func(on bool) error {
 		f.webUIOff = append(f.webUIOff, on)
 		return nil
-	}, nil)
+	}, nil, func(context.Context) (string, error) {
+		f.opkg.calls.Add(1) // загрузка пакета — тоже работа с пакетом
+		return "", errors.New("opkg touched")
+	})
 	f.h = NewFircPkgHandler(det, f.engine, mgr, f.daemon, f.conf, socket)
 	f.bus = events.NewBus()
 	f.h.SetEventBus(f.bus)

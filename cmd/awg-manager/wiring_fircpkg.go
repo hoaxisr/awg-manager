@@ -97,12 +97,22 @@ func (a *app) setupFirc() {
 
 // wireFircPkg собирает ядро, его API и читателя демона из готовых состояния,
 // демона и opkg (тесты подставляют свои).
+// fetchFircPackage — ipk firc из стабильного канала репозитория панели:
+// «Обновить» ставит ту версию, которую показала проверка
+// (LatestPackageVersion читает тот же канал). firc публикуется только в нём.
+func (a *app) fetchFircPackage(ctx context.Context) (string, error) {
+	if a.updaterService == nil {
+		return "", errors.New("репозиторий панели недоступен")
+	}
+	return a.updaterService.DownloadPackage(ctx, "stable", fircpkg.PackageName)
+}
+
 func (a *app) wireFircPkg(det *fircpkg.Detector, daemon fircpkg.Daemon, o fircpkg.Opkg, confPath, socket string) {
 	a.fircDetector = det
 	a.fircEngine = fircpkg.NewEngine(det, daemon, a.buildProductionEngineSwitchHooks())
 	a.fircManager = fircpkg.NewManager(a.fircEngine, det, daemon, o, confPath, a.markFircWebUIOff, func() {
 		a.eventBus.PublishInvalidated(events.ResourceFirc, "package-operation-finished")
-	})
+	}, a.fetchFircPackage)
 	a.fircManager.SetOnProgress(func() { a.eventBus.PublishInvalidated(events.ResourceFirc, "op") })
 	a.fircManager.SetWarn(func(action, msg string) {
 		if a.bootLog != nil {

@@ -57,11 +57,6 @@ func InstallFresh(ctx context.Context, bin string, args ...string) (string, erro
 	return out, err
 }
 
-// Upgrade — `opkg upgrade <name>`. Вывод — как у Install.
-func Upgrade(ctx context.Context, bin, name string) (string, error) {
-	return runOut(ctx, bin, "", "upgrade", name)
-}
-
 // Remove — `opkg remove <name>`. Вывод — как у Install.
 func Remove(ctx context.Context, bin, name string) (string, error) {
 	return runOut(ctx, bin, "", "remove", name)
