@@ -88,6 +88,11 @@ export class FircClient extends WarpScoutClient {
 		await this.request(`/firc/${action}`, { method: 'POST' });
 	}
 
+	/** Версия firc в репозитории — та же проверка, что у обновления панели. */
+	async fircCheckUpdate(): Promise<FircStatus> {
+		return this.request<FircStatus>('/firc/check', { method: 'POST' });
+	}
+
 	async fircSetWebUi(enabled: boolean): Promise<FircStatus> {
 		return this.request<FircStatus>('/firc/webui', {
 			method: 'PUT',

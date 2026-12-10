@@ -161,6 +161,10 @@ export interface FircStatus {
 	webUi: { enabled: boolean; port?: number };
 	op: FircOpStatus;
 	migration?: FircMigrationStatus | null;
+	/** Версия в репозитории по последней проверке («Проверить»); нет — не проверяли. */
+	latestVersion?: string;
+	updateAvailable?: boolean;
+	checkError?: string;
 }
 
 /**

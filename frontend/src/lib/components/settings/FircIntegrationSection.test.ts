@@ -3,8 +3,8 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import type { FircStatus } from '$lib/types/firc';
 
-const { op } = vi.hoisted(() => ({ op: vi.fn() }));
-vi.mock('$lib/api/client', () => ({ api: { fircPackageOp: op } }));
+const { op, check } = vi.hoisted(() => ({ op: vi.fn(), check: vi.fn() }));
+vi.mock('$lib/api/client', () => ({ api: { fircPackageOp: op, fircCheckUpdate: check } }));
 vi.mock('$lib/stores/firc', async () => {
 	const { writable } = await import('svelte/store');
 	return { fircStatus: writable(null), watchFircStatus: () => () => {} };
@@ -103,5 +103,29 @@ describe('карточка пакета firc в «Компонентах»', () 
 		const { container } = render(FircIntegrationSection);
 		expect(container.querySelector('progress')?.getAttribute('value')).toBe('0.5');
 	});
-});
 
+	// F998: «Обновить» выключена, когда проверка показала, что новее нет.
+	it('проверка: обновления нет — «Обновить» выключена', async () => {
+		setStatus(st({}));
+		check.mockResolvedValue(st({ latestVersion: '1.4.0', updateAvailable: false }));
+		render(FircIntegrationSection);
+		expect(screen.getByRole('button', { name: m.firc_runtime_upgrade() })).toBeEnabled();
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_runtime_check() }));
+		await waitFor(() => expect(screen.getByRole('button', { name: m.firc_runtime_upgrade() })).toBeDisabled());
+		expect(screen.getByText(m.firc_runtime_up_to_date())).toBeInTheDocument();
+	});
+
+	it('проверка: есть новее — «Обновить» доступна, видна версия', () => {
+		setStatus(st({ latestVersion: '1.5.0-1', updateAvailable: true }));
+		render(FircIntegrationSection);
+		expect(screen.getByRole('button', { name: m.firc_runtime_upgrade() })).toBeEnabled();
+		expect(screen.getByText(m.firc_runtime_update_available({ version: '1.5.0-1' }))).toBeInTheDocument();
+	});
+
+	it('проверка не удалась — «Обновить» доступна, видна причина', () => {
+		setStatus(st({ checkError: 'timeout' }));
+		render(FircIntegrationSection);
+		expect(screen.getByRole('button', { name: m.firc_runtime_upgrade() })).toBeEnabled();
+		expect(screen.getByRole('alert')).toHaveTextContent('timeout');
+	});
+});

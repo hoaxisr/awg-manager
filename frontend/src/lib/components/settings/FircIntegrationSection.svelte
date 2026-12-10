@@ -13,6 +13,7 @@
 	let submitting = $state(false);
 	let actionError = $state('');
 	let confirm = $state<'upgrade' | 'uninstall' | null>(null);
+	let checking = $state(false);
 
 	// Ход операции и её итог приходят подсказкой firc (начало и конец операции).
 	onMount(() => watchFircStatus());
@@ -20,7 +21,9 @@
 	const st = $derived($fircStatus);
 	// Незаконченный переезд ставит пакет сам: своих операций пакета нет.
 	const migrating = $derived(fircMigrating(st));
-	const busy = $derived(submitting || st?.op.busy === true);
+	const busy = $derived(submitting || checking || st?.op.busy === true);
+	// Не проверяли или проверка не удалась — «Обновить» доступна, как раньше.
+	const upToDate = $derived(Boolean(st?.latestVersion) && !st?.updateAvailable);
 	const stateLabel = $derived.by(() => {
 		if (!st) return m.firc_runtime_loading();
 		if (st.op.busy) {
@@ -35,6 +38,18 @@
 			default: return st.running ? m.firc_runtime_running() : m.firc_runtime_installed();
 		}
 	});
+
+	async function check() {
+		checking = true;
+		actionError = '';
+		try {
+			fircStatus.set(await api.fircCheckUpdate());
+		} catch (e) {
+			actionError = e instanceof Error ? e.message : String(e);
+		} finally {
+			checking = false;
+		}
+	}
 
 	async function act(action: PkgOp) {
 		confirm = null;
@@ -65,7 +80,8 @@
 					{#if st.state === 'absent'}
 						<Button size="sm" onclick={() => act('install')} disabled={busy}>{m.firc_runtime_install()}</Button>
 					{:else if st.version}
-						<Button size="sm" onclick={() => (confirm = 'upgrade')} disabled={busy}>{m.firc_runtime_upgrade()}</Button>
+						<Button size="sm" variant="secondary" onclick={check} disabled={busy}>{m.firc_runtime_check()}</Button>
+						<Button size="sm" onclick={() => (confirm = 'upgrade')} disabled={busy || upToDate}>{m.firc_runtime_upgrade()}</Button>
 						<Button size="sm" variant="outline-danger" onclick={() => (confirm = 'uninstall')} disabled={busy || st.selected}>
 							{m.firc_runtime_remove()}
 						</Button>
@@ -73,6 +89,13 @@
 				</div>
 			{/if}
 		</div>
+		{#if st?.checkError}
+			<div class="setting-row text-danger" role="alert">{m.firc_runtime_check_failed({ error: st.checkError })}</div>
+		{:else if st?.latestVersion}
+			<div class="setting-row text-secondary">
+				{st.updateAvailable ? m.firc_runtime_update_available({ version: st.latestVersion }) : m.firc_runtime_up_to_date()}
+			</div>
+		{/if}
 		{#if st?.op.busy}
 			<div class="setting-row"><progress class="op-progress" max="1" value={st.op.progress} aria-label={stateLabel}></progress></div>
 		{/if}

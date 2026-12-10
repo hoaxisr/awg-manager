@@ -1080,3 +1080,43 @@ func TestMigration_NotWiredIsConflict(t *testing.T) {
 	f := newPkgFixture(t, fircpkg.StateLegacy, "")
 	expectRefusal(t, f.serve(http.MethodPost, "/api/firc/migration", `{"action":"retry"}`), "FIRC_MIGRATION_UNAVAILABLE", "")
 }
+
+type fakeFircLatest struct {
+	v   string
+	err error
+	pkg string
+}
+
+func (f *fakeFircLatest) LatestPackageVersion(_ context.Context, name string) (string, error) {
+	f.pkg = name
+	return f.v, f.err
+}
+
+// F998: «Обновить» активна только при версии в репозитории новее установленной;
+// проверка — только по кнопке, до неё статус версию репозитория не несёт.
+func TestCheck_UpdateAvailableOnlyWhenNewer(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		latest    string
+		err       error
+		available bool
+		checkErr  bool
+	}{
+		{"newer", "1.2.4-1", nil, true, false},
+		{"same", "1.2.3", nil, false, false},
+		{"repo down", "", errors.New("timeout"), false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPkgFixture(t, fircpkg.StateReady, "")
+			chk := &fakeFircLatest{v: tc.latest, err: tc.err}
+			f.h.SetUpdateChecker(chk)
+			if st, _ := decodePkgStatus(t, f.serve(http.MethodGet, "/api/firc/status", "")); st.LatestVersion != "" || st.UpdateAvailable {
+				t.Fatalf("до проверки: %+v", st)
+			}
+			st, _ := decodePkgStatus(t, f.serve(http.MethodPost, "/api/firc/check", ""))
+			if chk.pkg != fircpkg.PackageName || st.LatestVersion != tc.latest || st.UpdateAvailable != tc.available || (st.CheckError != "") != tc.checkErr {
+				t.Fatalf("после проверки: %+v (pkg %q)", st, chk.pkg)
+			}
+		})
+	}
+}

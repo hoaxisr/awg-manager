@@ -524,7 +524,9 @@ const api_FircMigrationStatus: v.GenericSchema = v.looseObject({
 });
 
 const api_FircStatus: v.GenericSchema = v.looseObject({
+	checkError: v.optional(v.nullable(v.string())),
 	conflict: v.optional(v.nullable(v.boolean())),
+	latestVersion: v.optional(v.nullable(v.string())),
 	migration: v.optional(v.nullable(v.lazy(() => api_FircMigrationStatus))),
 	minVersion: v.optional(v.nullable(v.string())),
 	noRuntime: v.optional(v.nullable(v.boolean())),
@@ -533,6 +535,7 @@ const api_FircStatus: v.GenericSchema = v.looseObject({
 	running: v.optional(v.nullable(v.boolean())),
 	selected: v.optional(v.nullable(v.boolean())),
 	state: v.optional(v.nullable(v.string())),
+	updateAvailable: v.optional(v.nullable(v.boolean())),
 	version: v.optional(v.nullable(v.string())),
 	webUi: v.optional(v.nullable(v.lazy(() => api_FircWebUIStatus))),
 });
@@ -3516,6 +3519,9 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /dns-routes/set-enabled": v.lazy(() => api_APIEnvelope),
 	"POST /dns-routes/update": v.lazy(() => api_DnsRouteResponse),
 	"POST /external-tunnels/adopt": v.lazy(() => api_APIEnvelope),
+	"POST /firc/check": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => api_FircStatus))),
+})]),
 	"POST /firc/control": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_FircStatus))),
 })]),

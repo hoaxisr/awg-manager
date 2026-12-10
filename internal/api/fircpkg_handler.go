@@ -9,6 +9,7 @@ import (
 	"net/http/httputil"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
@@ -103,6 +104,16 @@ type FircStatus struct {
 	WebUI      FircWebUIStatus      `json:"webUi"`
 	Op         fircpkg.OpStatus     `json:"op"`
 	Migration  *FircMigrationStatus `json:"migration,omitempty"`
+	// Версия в репозитории — по последней проверке («Проверить»); пусто — не проверяли.
+	LatestVersion   string `json:"latestVersion,omitempty"`
+	UpdateAvailable bool   `json:"updateAvailable,omitempty"`
+	CheckError      string `json:"checkError,omitempty"`
+}
+
+// fircPkgUpdateChecker — версия пакета в репозитории (та же проверка, что у
+// обновления самой панели).
+type fircPkgUpdateChecker interface {
+	LatestPackageVersion(ctx context.Context, name string) (string, error)
 }
 
 type fircPkgControlRequest struct {
@@ -129,6 +140,11 @@ type FircPkgHandler struct {
 	proxy    *httputil.ReverseProxy
 	bus      *events.Bus
 	mig      fircPkgMigration
+	upd      fircPkgUpdateChecker
+
+	checkMu  sync.Mutex
+	latest   string
+	checkErr string
 }
 
 // NewFircPkgHandler: confPath — firc.conf пакета, socket — сокет демона.
@@ -166,6 +182,9 @@ func NewFircPkgHandler(det fircPkgDetector, engine fircPkgEngine, mgr fircPkgMan
 // SetEventBus подключает шину для подсказок инвалидации.
 func (h *FircPkgHandler) SetEventBus(bus *events.Bus) { h.bus = bus }
 
+// SetUpdateChecker подключает проверку версии firc в репозитории.
+func (h *FircPkgHandler) SetUpdateChecker(c fircPkgUpdateChecker) { h.upd = c }
+
 // SetMigration подключает переезд: он собирается после ядра.
 func (h *FircPkgHandler) SetMigration(m fircPkgMigration) { h.mig = m }
 
@@ -175,6 +194,7 @@ func (h *FircPkgHandler) RegisterRoutes(mux *http.ServeMux, auth func(http.Handl
 	mux.HandleFunc("POST /api/firc/control", auth(h.handleControl))
 	mux.HandleFunc("POST /api/firc/install", auth(h.handleInstall))
 	mux.HandleFunc("POST /api/firc/upgrade", auth(h.handleUpgrade))
+	mux.HandleFunc("POST /api/firc/check", auth(h.handleCheck))
 	mux.HandleFunc("POST /api/firc/uninstall", auth(h.handleUninstall))
 	mux.HandleFunc("PUT /api/firc/webui", auth(h.handleWebUI))
 	mux.HandleFunc("POST /api/firc/migration", auth(h.handleMigration))
@@ -251,6 +271,10 @@ func (h *FircPkgHandler) status(ctx context.Context) (FircStatus, error) {
 		}
 	}
 	st.Migration = h.migrationStatus(info)
+	h.checkMu.Lock()
+	st.LatestVersion, st.CheckError = h.latest, h.checkErr
+	h.checkMu.Unlock()
+	st.UpdateAvailable = st.LatestVersion != "" && st.Version != "" && !fircpkg.Supported(st.Version, st.LatestVersion)
 	return st, nil
 }
 
@@ -406,6 +430,31 @@ func (h *FircPkgHandler) startOp(w http.ResponseWriter, action string, start fun
 // @Router /firc/install [post]
 func (h *FircPkgHandler) handleInstall(w http.ResponseWriter, _ *http.Request) {
 	h.startOp(w, "install", h.mgr.StartInstall)
+}
+
+// @Summary Check the firc version in the repository
+// @Description Same repository check as the panel's own update; result is in status.latestVersion / updateAvailable / checkError.
+// @Tags firc
+// @Produce json
+// @Security CookieAuth
+// @Success 200 {object} APIEnvelope{data=FircStatus}
+// @Failure 500 {object} APIErrorEnvelope
+// @Router /firc/check [post]
+func (h *FircPkgHandler) handleCheck(w http.ResponseWriter, r *http.Request) {
+	latest, errText := "", "проверка обновлений недоступна"
+	if h.upd != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		v, err := h.upd.LatestPackageVersion(ctx, fircpkg.PackageName)
+		cancel()
+		latest, errText = v, ""
+		if err != nil {
+			latest, errText = "", err.Error()
+		}
+	}
+	h.checkMu.Lock()
+	h.latest, h.checkErr = latest, errText
+	h.checkMu.Unlock()
+	h.writeStatus(w, r)
 }
 
 // @Summary Upgrade the firc package

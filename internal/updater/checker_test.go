@@ -290,3 +290,17 @@ func TestCheck_DevelopSameRevisionUpToDate(t *testing.T) {
 		t.Errorf("DownloadURL = %q, want empty", info.DownloadURL)
 	}
 }
+
+// F998: версия стороннего пакета (firc) — тем же разбором Packages.gz, по
+// стабильному каналу и без заголовков статистики панели.
+func TestLatestPackageVersion(t *testing.T) {
+	body := "Package: awg-manager\nVersion: 9.9.9\nFilename: a.ipk\n\nPackage: firc\nVersion: 0.9.0-1\nFilename: firc_0.9.0-1.ipk\n\nPackage: firc\nVersion: 0.8.8-1\nFilename: firc_0.8.8-1.ipk\n"
+	srv := newMockEntwareServer(t, body, http.StatusOK)
+	defer srv.Close()
+	withMockRepo(t, srv)
+	s := &Service{downloader: newDefaultDownloader()}
+	v, err := s.LatestPackageVersion(context.Background(), "firc")
+	if err != nil || v != "0.9.0-1" {
+		t.Fatalf("v=%q err=%v", v, err)
+	}
+}
