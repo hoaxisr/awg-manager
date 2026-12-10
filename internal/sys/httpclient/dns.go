@@ -36,15 +36,11 @@ func isPublicIPv4(ip net.IP) bool {
 		!fakeIPPrefix.Contains(addr)
 }
 
-func isDNSTimeout(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
+// isDNSNotFound — NXDOMAIN: имени нет, публичный DNS не поможет. Таймаут,
+// SERVFAIL и REFUSED локального DNS — повод спросить публичный.
+func isDNSNotFound(err error) bool {
+	var de *net.DNSError
+	return errors.As(err, &de) && de.IsNotFound
 }
 
 var lookupSystemIPv4 = func(ctx context.Context, host string) ([]net.IP, error) {
@@ -160,7 +156,7 @@ func LookupIPv4ForBind(ctx context.Context, host string, dnsServers []string, bi
 	}
 	ips, err := lookupSystemIPv4(sysCtx, host)
 	if err != nil {
-		if bindIface != "" && ctx.Err() == nil && isDNSTimeout(err) {
+		if bindIface != "" && ctx.Err() == nil && !isDNSNotFound(err) {
 			if pubIP, pubErr := lookupPublicIPv4(ctx, host, bindIface); pubErr == nil {
 				return pubIP, nil
 			}

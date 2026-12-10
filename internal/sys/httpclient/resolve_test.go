@@ -319,7 +319,20 @@ func TestLookupIPv4ForBind_FiltersFakeIPAndFallsBackOnTimeout(t *testing.T) {
 		t.Fatalf("timeout fallback: got=%q err=%v pubCalls=%d", got, err, pubCalls)
 	}
 
-	// 4. Non-timeout DNS error (NXDOMAIN) does NOT call public DNS fallback.
+	// 3b. Local DNS answers SERVFAIL or REFUSED ("server misbehaving") -> public DNS.
+	for _, sysErr := range []*net.DNSError{
+		{Err: "server misbehaving", Name: "cp.cloudflare.com", Server: "127.0.0.1:53", IsTemporary: true},
+		{Err: "server misbehaving", Name: "cp.cloudflare.com", Server: "127.0.0.1:53"},
+	} {
+		pubCalls = 0
+		lookupSystemIPv4 = func(context.Context, string) ([]net.IP, error) { return nil, sysErr }
+		got, err = LookupIPv4ForBind(context.Background(), "cp.cloudflare.com", nil, "qmi_br0")
+		if err != nil || got != "104.16.132.229" || pubCalls != 1 {
+			t.Fatalf("misbehaving fallback (temporary=%v): got=%q err=%v pubCalls=%d", sysErr.IsTemporary, got, err, pubCalls)
+		}
+	}
+
+	// 4. NXDOMAIN does NOT call public DNS fallback.
 	pubCalls = 0
 	lookupSystemIPv4 = func(context.Context, string) ([]net.IP, error) {
 		return nil, &net.DNSError{Err: "no such host", Name: "missing.example", IsNotFound: true}
