@@ -107,6 +107,18 @@ func KeyMiddleware(cfg AuthConfig, next http.Handler) http.Handler {
 			response.ErrorWithStatus(w, http.StatusNotFound, "not found", "NOT_FOUND")
 			return
 		}
+		// An MCP client looks for OAuth before it sends its key: it asks
+		// for .well-known documents under the endpoint, without
+		// credentials, on every connection. That is a question, not a key
+		// attempt. Treated as one it filled the journal with "rejected"
+		// warnings for a correctly configured client, and on the LAN it
+		// counted towards the block for failed keys. The honest answer is
+		// the one /.well-known/oauth-protected-resource gives: there is no
+		// OAuth here.
+		if isOAuthDiscovery(r) {
+			response.ErrorWithStatus(w, http.StatusNotFound, "OAuth is not supported; use a bearer MCP key", "NOT_FOUND")
+			return
+		}
 		ip := clientip.FromRequest(r)
 		// The per-IP throttle only has meaning for DIRECT clients. Behind the
 		// KeenDNS reverse proxy every remote client is observed as 127.0.0.1,
@@ -179,6 +191,13 @@ func KeyMiddleware(cfg AuthConfig, next http.Handler) http.Handler {
 // disagreeing about which value wins is exactly the kind of thing to reject
 // outright), wrong scheme, or an empty/whitespace-only token — reports
 // wellFormed=false so the caller never calls Verify with garbage.
+// isOAuthDiscovery reports a request for a .well-known document that
+// carries no credentials at all. With an Authorization header, whatever
+// is in it, the request is an authentication attempt like any other.
+func isOAuthDiscovery(r *http.Request) bool {
+	return len(r.Header.Values("Authorization")) == 0 && strings.Contains(r.URL.Path, "/.well-known/")
+}
+
 func bearerToken(r *http.Request) (token string, wellFormed bool) {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
