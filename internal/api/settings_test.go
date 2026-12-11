@@ -190,7 +190,7 @@ func TestUpdateUsageLevelAccepted(t *testing.T) {
 func TestUpdateUsageLevelInvalidRejected(t *testing.T) {
 	h, _ := newSettingsHandlerForTest(t)
 	body := []byte(`{
-		"schemaVersion": 16,
+		"schemaVersion":42,
 		"authEnabled": false,
 		"server": {"port": 2222, "interface": "br0"},
 		"pingCheck": {"enabled": false, "defaults": {"method":"http","target":"8.8.8.8","interval":45,"failThreshold":3}},
@@ -235,7 +235,7 @@ func TestUpdateUsageLevelEmptyPreserves(t *testing.T) {
 	// struct with UsageLevel="" would still serialize the field (no
 	// omitempty), so we hand-craft the raw JSON instead.
 	body := []byte(`{
-		"schemaVersion": 16,
+		"schemaVersion":42,
 		"authEnabled": false,
 		"server": {"port": 2222, "interface": "br0"},
 		"pingCheck": {"enabled": false, "defaults": {"method":"http","target":"8.8.8.8","interval":45,"failThreshold":3}},

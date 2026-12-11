@@ -22,7 +22,7 @@ func TestExportRestoreRoundtrip(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dataDir, "tunnels"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"version":32}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"schemaVersion":42}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dataDir, "tunnels", "awg1.json"), []byte(`{"id":"awg1"}`), 0o644); err != nil {
@@ -110,7 +110,7 @@ func TestRestoreLeavesNothingOutsideDataDir(t *testing.T) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"version":32}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"schemaVersion":42}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
@@ -160,7 +160,7 @@ func TestPruneRestoreLeftovers(t *testing.T) {
 // показал бы пользователю чужой архив как свой.
 func TestPeekManifest_ReadsExportedHeader(t *testing.T) {
 	dataDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"version":32}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"schemaVersion":42}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
@@ -261,7 +261,7 @@ func tarNames(t *testing.T, archive []byte) []string {
 // отсеивающий вообще всё, оставил бы тест зелёным.
 func TestExportSkipsDeviceKey(t *testing.T) {
 	dataDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"version":32}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"schemaVersion":42}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dataDir, storage.DeviceKeyFile), bytes.Repeat([]byte("k"), 32), 0o600); err != nil {
@@ -308,7 +308,7 @@ func TestExportRestore_SkipsFircMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for p, body := range map[string]string{
-		filepath.Join(dataDir, "settings.json"): `{"version":32}`,
+		filepath.Join(dataDir, "settings.json"): `{"schemaVersion":42}`,
 		journal:                                 `{"phase":"fetch"}`,
 		hwid:                                    "device",
 	} {
@@ -348,7 +348,7 @@ func TestRestoreWithoutDeviceKeySucceeds(t *testing.T) {
 	if err := os.MkdirAll(source, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(source, "settings.json"), []byte(`{"version":32}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(source, "settings.json"), []byte(`{"schemaVersion":42}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
@@ -360,7 +360,7 @@ func TestRestoreWithoutDeviceKeySucceeds(t *testing.T) {
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(target, "settings.json"), []byte(`{"version":31}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(target, "settings.json"), []byte(`{"schemaVersion":42}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -414,7 +414,7 @@ func TestRestoreIgnoresDeviceKeyFromArchive(t *testing.T) {
 	foreign := strings.Repeat("A", 32)
 	archive := forgedArchive(t, map[string]string{
 		ManifestName:           validManifestJSON,
-		"settings.json":        `{"version":32}`,
+		"settings.json":        `{"schemaVersion":42}`,
 		storage.DeviceKeyFile:  foreign,
 		storage.InstanceIDFile: strings.Repeat("f", 32),
 	})
@@ -447,7 +447,7 @@ func TestRestoreIgnoresDeviceKeyFromArchive(t *testing.T) {
 		if err := os.MkdirAll(dataDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"version":31}`), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"schemaVersion":42}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		own := bytes.Repeat([]byte("o"), 32)
@@ -482,7 +482,7 @@ func TestRestoreIgnoresDeviceKeyFromArchive(t *testing.T) {
 // отсеивающий вообще всё, оставил бы тест зелёным.
 func TestExportSkipsQuarantinedDeviceKey(t *testing.T) {
 	dataDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"version":32}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"schemaVersion":42}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	corrupt := storage.DeviceKeyFile + ".corrupt"
@@ -526,7 +526,7 @@ func TestRestoreRejectsAbsoluteNamesInArchive(t *testing.T) {
 		t.Run(title, func(t *testing.T) {
 			archive := forgedArchive(t, map[string]string{
 				ManifestName:    validManifestJSON,
-				"settings.json": `{"version":32}`,
+				"settings.json": `{"schemaVersion":42}`,
 				name:            strings.Repeat("B", 32),
 			})
 			root := t.TempDir()
@@ -569,27 +569,27 @@ func TestRestoreRejectsBadManifest(t *testing.T) {
 		"чужой тип": {
 			files: map[string]string{
 				ManifestName:    `{"version":1,"type":"some-other-tool-backup"}`,
-				"settings.json": `{"version":32}`,
+				"settings.json": `{"schemaVersion":42}`,
 			},
 			want: "тип архива",
 		},
 		"версия из будущего": {
 			files: map[string]string{
 				ManifestName:    `{"version":2,"type":"awg-manager-full-backup"}`,
-				"settings.json": `{"version":32}`,
+				"settings.json": `{"schemaVersion":42}`,
 			},
 			want: "версия архива",
 		},
 		"пустой манифест": {
 			files: map[string]string{
 				ManifestName:    `{}`,
-				"settings.json": `{"version":32}`,
+				"settings.json": `{"schemaVersion":42}`,
 			},
 			want: "тип архива",
 		},
 		"без манифеста": {
 			files: map[string]string{
-				"settings.json": `{"version":32}`,
+				"settings.json": `{"schemaVersion":42}`,
 			},
 			want: ManifestName,
 		},
@@ -620,7 +620,7 @@ func TestRestoreAcceptsOwnExport(t *testing.T) {
 	if err := os.MkdirAll(source, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(source, "settings.json"), []byte(`{"version":32}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(source, "settings.json"), []byte(`{"schemaVersion":42}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
@@ -652,7 +652,7 @@ func TestRestoreSkipsFilteredNamesUsedAsDirectories(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			archive := forgedArchive(t, map[string]string{
 				ManifestName:    validManifestJSON,
-				"settings.json": `{"version":32}`,
+				"settings.json": `{"schemaVersion":42}`,
 				name:            "payload",
 			})
 			root := t.TempDir()
@@ -675,7 +675,7 @@ func TestRestoreSkipsFilteredNamesUsedAsDirectories(t *testing.T) {
 func TestRestoreRejectsSettingsAsDirectory(t *testing.T) {
 	archive := forgedArchive(t, map[string]string{
 		ManifestName:      validManifestJSON,
-		"settings.json/x": `{"version":32}`,
+		"settings.json/x": `{"schemaVersion":42}`,
 	})
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "awg-manager")
@@ -697,7 +697,7 @@ func TestRestoreRejectsSettingsAsDirectory(t *testing.T) {
 func TestExportSkipsHardwareBound(t *testing.T) {
 	dataDir := t.TempDir()
 	for name, body := range map[string]string{
-		"settings.json":              `{"version":32}`,
+		"settings.json":              `{"schemaVersion":42}`,
 		"modules/amneziawg.ko":       "ko",
 		"modules/amneziawg.model":    "KN-1811",
 		"singbox/sing-box":           "elf",
@@ -732,7 +732,7 @@ func TestExportSkipsHardwareBound(t *testing.T) {
 func TestRestoreKeepsOwnHardwareBound(t *testing.T) {
 	archive := forgedArchive(t, map[string]string{
 		ManifestName:              validManifestJSON,
-		"settings.json":           `{"version":32}`,
+		"settings.json":           `{"schemaVersion":42}`,
 		"modules/amneziawg.ko":    "foreign-ko",
 		"modules/amneziawg.model": "KN-1811",
 		"singbox/sing-box":        "foreign-elf",
@@ -740,7 +740,7 @@ func TestRestoreKeepsOwnHardwareBound(t *testing.T) {
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "awg-manager")
 	for name, body := range map[string]string{
-		"settings.json":           `{"version":31}`,
+		"settings.json":           `{"schemaVersion":42}`,
 		"modules/amneziawg.ko":    "own-ko",
 		"modules/amneziawg.model": "KN-4210",
 		"singbox/sing-box":        "own-elf",
@@ -757,7 +757,7 @@ func TestRestoreKeepsOwnHardwareBound(t *testing.T) {
 		t.Fatalf("Restore: %v", err)
 	}
 	for name, want := range map[string]string{
-		"settings.json":           `{"version":32}`,
+		"settings.json":           `{"schemaVersion":42}`,
 		"modules/amneziawg.ko":    "own-ko",
 		"modules/amneziawg.model": "KN-4210",
 		"singbox/sing-box":        "own-elf",
@@ -786,7 +786,7 @@ func TestRestoreReplacesInPlace(t *testing.T) {
 		}
 	}
 	write(map[string]string{
-		"settings.json":            `{"version":32}`,
+		"settings.json":            `{"schemaVersion":42}`,
 		"tunnels/awg1.json":        `{"id":"awg1"}`,
 		"singbox/config.d/20.json": `{"archived":true}`,
 	})
@@ -875,7 +875,7 @@ func TestRestore_FilePermsAreOurs(t *testing.T) {
 		{Name: ManifestName, Mode: 0o644, Typeflag: tar.TypeReg},
 		{Name: "settings.json", Mode: 0o777 &^ 0o111, Typeflag: tar.TypeReg},
 		{Name: "singbox/awgm-ctclean6.sh", Mode: 0o777, Typeflag: tar.TypeReg},
-	}, []string{validManifestJSON, `{"version":32}`, "#!/bin/sh\n"})
+	}, []string{validManifestJSON, `{"schemaVersion":42}`, "#!/bin/sh\n"})
 	dataDir := filepath.Join(t.TempDir(), "awg-manager")
 	if err := Restore(dataDir, bytes.NewReader(archive)); err != nil {
 		t.Fatalf("Restore: %v", err)
@@ -910,7 +910,7 @@ func TestRestore_RejectsStateFileNamedDirectories(t *testing.T) {
 				{Name: ManifestName, Mode: 0o644, Typeflag: tar.TypeReg},
 				{Name: "settings.json", Mode: 0o644, Typeflag: tar.TypeReg},
 				tc.hdr,
-			}, []string{validManifestJSON, `{"version":32}`, ""})
+			}, []string{validManifestJSON, `{"schemaVersion":42}`, ""})
 			dataDir := filepath.Join(t.TempDir(), "awg-manager")
 			if err := Restore(dataDir, bytes.NewReader(archive)); !errors.Is(err, errNotOurArchive) {
 				t.Fatalf("err = %v, ждали отказ «не наш архив»", err)
@@ -967,7 +967,7 @@ func TestRestore_RejectsFileOverLiveDirectory(t *testing.T) {
 				{Name: ManifestName, Mode: 0o644, Typeflag: tar.TypeReg},
 				{Name: "settings.json", Mode: 0o644, Typeflag: tar.TypeReg},
 				{Name: name, Mode: 0o644, Typeflag: tar.TypeReg},
-			}, []string{validManifestJSON, `{"version":32}`, "x"})
+			}, []string{validManifestJSON, `{"schemaVersion":42}`, "x"})
 			if err := Restore(dataDir, bytes.NewReader(archive)); !errors.Is(err, errNotOurArchive) {
 				t.Fatalf("err = %v, ждали отказ «не наш архив»", err)
 			}

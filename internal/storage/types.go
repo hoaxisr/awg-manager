@@ -104,12 +104,6 @@ type Settings struct {
 	// 0.0.0.0/0 with "subnet overlaps with the other peer". Set after a
 	// successful sweep; the sweep runs at startup while false.
 	ManagedPeerAllowIPsMigrated bool `json:"managedPeerAllowIPsMigrated,omitempty"`
-	// LegacyFakeIP — pre-v34 запись владения fakeip-tun (см. FakeIPState).
-	// Читается ТОЛЬКО migrateToV34; писателей нет — владение живёт в OpkgTun.
-	LegacyFakeIP *FakeIPState `json:"fakeip,omitempty"`
-	// LegacyPolicyTun — pre-v34 запись владения policy-tun (см. PolicyTunState).
-	// Читается ТОЛЬКО migrateToV34; писателей нет — владение живёт в OpkgTun.
-	LegacyPolicyTun *PolicyTunState `json:"policyTun,omitempty"`
 	// OpkgTun — единая backend-managed запись владения OpkgTun<N> (см.
 	// OpkgTunState). Pointer: отсутствует в JSON, пока ничего не провижинено.
 	// Пишется ТОЛЬКО через SetOpkgTunState/SetOpkgTunNATSegments.
@@ -135,18 +129,6 @@ type DNSChainPresetState struct {
 	PoisonCIDRs  []string `json:"poisonCidrs,omitempty"`
 }
 
-// FakeIPState is the pre-v34 fakeip-tun ownership record. Deprecated:
-// читается ТОЛЬКО миграцией v34 (её результат — OpkgTunState), писателей нет.
-// Index is the allocated OpkgTun index (iface "opkgtun<N>"), valid only when
-// Provisioned; Inet4Range/Inet6Range record the pool ranges last applied so a
-// pool change can invalidate the sing-box cache.
-type FakeIPState struct {
-	Provisioned bool   `json:"provisioned,omitempty"`
-	Index       int    `json:"index,omitempty"`
-	Inet4Range  string `json:"inet4Range,omitempty"`
-	Inet6Range  string `json:"inet6Range,omitempty"`
-}
-
 // PolicyTunNATSegment — записанное ИСХОДНОЕ NAT-состояние сегмента перед
 // применением source-preserve, чтобы teardown восстановил именно его, а не
 // безусловный `ip nat`. PriorMode: "dynamic" | "static" | "none".
@@ -154,14 +136,6 @@ type PolicyTunNATSegment struct {
 	Name           string `json:"name"`
 	PriorMode      string `json:"priorMode"`
 	PriorStaticWAN string `json:"priorStaticWan,omitempty"`
-}
-
-// PolicyTunState — pre-v34 запись владения policy-tun (зеркало FakeIPState).
-// Deprecated: читается ТОЛЬКО миграцией v34, писателей нет.
-type PolicyTunState struct {
-	Provisioned bool                  `json:"provisioned,omitempty"`
-	Index       int                   `json:"index,omitempty"`
-	NATSegments []PolicyTunNATSegment `json:"natSegments,omitempty"`
 }
 
 const (
@@ -358,10 +332,6 @@ type SingboxRouterSettings struct {
 	SSTPIngress bool `json:"sstpIngress,omitempty"`
 	// RoutingEngine: "sing-box" (default) or "firc".
 	RoutingEngine string `json:"routingEngine,omitempty"`
-	// LegacyKeenDNSCloudOutbound — выход прежнего облака KeenDNS в sing-box.
-	// Только для переезда в модуль keendnscloud: поле держит значение, пока
-	// переезд его не прочёл и не очистил.
-	LegacyKeenDNSCloudOutbound string `json:"keenDNSCloudOutbound,omitempty"`
 }
 
 // Значения SingboxRouterSettings.CacheFileLocation.

@@ -71,7 +71,7 @@ func routerIfaces() fakeIfaces {
 func guardWithPort(t *testing.T, port int, static fakeStaticNAT, proxies fakeHTTPProxy, ifaces fakeIfaces) (*ExposureGuard, *storage.SettingsStore) {
 	t.Helper()
 	tmp := t.TempDir()
-	raw := `{"schemaVersion":2,"authEnabled":false,"server":{"port":` + strconv.Itoa(port) + `}}`
+	raw := `{"schemaVersion":42,"authEnabled":false,"server":{"port":` + strconv.Itoa(port) + `}}`
 	if err := os.WriteFile(filepath.Join(tmp, "settings.json"), []byte(raw), 0644); err != nil {
 		t.Fatalf("seed settings.json: %v", err)
 	}

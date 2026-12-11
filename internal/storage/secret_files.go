@@ -1,7 +1,7 @@
 package storage
 
 // DeviceKeyFile — имя файла секрета устройства в dataDir, которым шифровался
-// ключ подписки Amnezia Premium. Писателя больше нет; миграция V41 файл
+// ключ подписки Amnezia Premium. Писателя больше нет; миграция V41 (2.22) файл
 // стирает, а internal/backup по этому имени не пускает в архив то, что
 // стереть не удалось.
 const DeviceKeyFile = ".device-key"

@@ -13,95 +13,17 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
-// Файлы прежнего рантайма, которые читают разовые переезды панели (KeenDNS,
-// снятие Multi-WAN) без internal/firc.
+// Файлы прежнего рантайма, которые читает разовый переезд панели
+// (снятие Multi-WAN) без internal/firc.
 const (
-	LegacyExtPath         = "/opt/etc/firc/awgm-ext.json"
 	LegacyTunnelsPath     = "/opt/etc/firc/tunnels.yaml"
 	LegacyWANInboundsPath = "/opt/etc/firc/.awgm-uplink-inbounds.json"
 )
 
 const (
-	legacyKeenDNSKey  = "keenDnsCloud"
 	legacyDNSOnly     = "dns"
 	legacyTunnelsPerm = 0o600
 )
-
-// ReadLegacyKeenDNS читает прежнюю настройку KeenDNS из awgm-ext.json. ifaces —
-// действующая цепочка: интерфейсы прокси-группы proxyGroupID, если она есть,
-// иначе свои; без пустых, повторов и "dns". Нет файла — переносить нечего.
-func ReadLegacyKeenDNS(extPath string) (enabled bool, proxyGroupID string, ifaces []string, err error) {
-	raw, err := os.ReadFile(extPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, "", nil, nil
-	}
-	if err != nil {
-		return false, "", nil, err
-	}
-	var ext struct {
-		ProxyGroups []struct {
-			ID         string   `json:"id"`
-			Interfaces []string `json:"interfaces"`
-		} `json:"proxyGroups"`
-		KeenDNS *struct {
-			Enabled      bool     `json:"enabled"`
-			ProxyGroupID string   `json:"proxyGroupId"`
-			Interfaces   []string `json:"interfaces"`
-		} `json:"keenDnsCloud"`
-	}
-	if err := json.Unmarshal(raw, &ext); err != nil {
-		return false, "", nil, err
-	}
-	k := ext.KeenDNS
-	if k == nil {
-		return false, "", nil, nil
-	}
-	chain := k.Interfaces
-	if k.ProxyGroupID != "" {
-		// Как у прежнего рантайма: id группы сравнивается обрезанным, побеждает последняя.
-		for _, pg := range ext.ProxyGroups {
-			if strings.TrimSpace(pg.ID) == k.ProxyGroupID {
-				chain = pg.Interfaces
-			}
-		}
-	}
-	for _, i := range chain {
-		if i = strings.TrimSpace(i); i != "" && i != legacyDNSOnly && !slices.Contains(ifaces, i) {
-			ifaces = append(ifaces, i)
-		}
-	}
-	return k.Enabled, k.ProxyGroupID, ifaces, nil
-}
-
-// ClearLegacyKeenDNS убирает из awgm-ext.json только ключ keenDnsCloud; остальные
-// ключи переносятся байт в байт (порядок ключей JSON не сохраняется). Нет файла
-// или ключа — файл не трогается.
-func ClearLegacyKeenDNS(extPath string) error {
-	raw, err := os.ReadFile(extPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return err
-	}
-	if _, ok := doc[legacyKeenDNSKey]; !ok {
-		return nil
-	}
-	delete(doc, legacyKeenDNSKey)
-	out, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	st, err := os.Stat(extPath)
-	if err != nil {
-		return err
-	}
-	return storage.AtomicWritePerm(extPath, out, st.Mode().Perm())
-}
 
 // ReleaseLegacyWAN убирает из tunnels.yaml прежнего рантайма служебные входы,
 // оставленные удалённым Multi-WAN у туннелей refs, затем удаляет файл записей

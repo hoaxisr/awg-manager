@@ -1,8 +1,6 @@
 package storage
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -24,25 +22,5 @@ func TestGeoFileSettings_RoundTrip(t *testing.T) {
 	}
 	if !got.GeoFile.AutoRefreshEnabled || got.GeoFile.RefreshIntervalHours != 6 {
 		t.Fatalf("geoFile not persisted: %+v", got.GeoFile)
-	}
-}
-
-func TestMigrateToV27_StampsVersionAndDefaultsDisabled(t *testing.T) {
-	dir := t.TempDir()
-	// Seed a v26 settings.json without geoFile.
-	old := `{"schemaVersion":26}`
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(old), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	s := NewSettingsStore(dir)
-	got, err := s.Load()
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if got.SchemaVersion != unmarkedSchema {
-		t.Fatalf("schema not bumped: %d", got.SchemaVersion)
-	}
-	if got.GeoFile.AutoRefreshEnabled {
-		t.Fatalf("geoFile must default to disabled")
 	}
 }

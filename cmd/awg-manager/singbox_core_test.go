@@ -159,29 +159,3 @@ func TestBuildSingboxCore_DeviceProxyMigrationSetsMigratedFlag(t *testing.T) {
 		t.Fatalf("миграция не отработала: %v", err)
 	}
 }
-
-// AWG3 удалён в 2.22: правило на тег его endpoint'а, оставшееся в 20-router,
-// убирает миграция при сборке ядра — иначе оно висело бы unknown-outbound, и
-// проверка оркестратора отказывала бы в каждом reload.
-func TestBuildSingboxCore_AWG3RuleRemoved(t *testing.T) {
-	dir := t.TempDir()
-	configD := filepath.Join(dir, "config.d")
-	if err := os.MkdirAll(configD, 0755); err != nil {
-		t.Fatal(err)
-	}
-	for name, body := range map[string]string{
-		"16-awg3.json":   `{"endpoints":[{"type":"awg","tag":"awg3-nl"}]}`,
-		"20-router.json": `{"route":{"rules":[{"domain":["a.com"],"outbound":"awg3-nl"}]}}`,
-	} {
-		if err := os.WriteFile(filepath.Join(configD, name), []byte(body), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	core := newTestCoreIn(t, dir)
-	if !core.migrated {
-		t.Error("migrated=false после удаления AWG3")
-	}
-	if res := core.orch.Validate(); strings.Contains(res.Error(), "awg3-nl") {
-		t.Errorf("висячая ссылка на AWG3: %s", res.Error())
-	}
-}

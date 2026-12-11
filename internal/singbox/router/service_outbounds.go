@@ -15,6 +15,12 @@ import (
 
 // IsOutboundTagInUse reports whether tag is already occupied by any outbound
 // catalog visible to singbox-router.
+// routerSlotCopies — все копии слотов маршрутизатора и fakeip в config.d.
+var routerSlotCopies = []string{
+	"20-router.json", "disabled/20-router.json", "pending/20-router.json",
+	"21-fakeip.json", "disabled/21-fakeip.json", "pending/21-fakeip.json",
+}
+
 func (s *ServiceImpl) IsOutboundTagInUse(ctx context.Context, tag string) bool {
 	cfg, err := s.loadRouterConfig()
 	if err != nil {

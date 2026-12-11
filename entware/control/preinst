@@ -1,0 +1,21 @@
+#!/bin/sh
+
+# 3.x не мигрирует настройки старше 2.22.0 (схема 42): отказ preinst
+# прерывает opkg, и установленная версия продолжает работать. Чистая
+# установка (settings.json нет) проходит.
+SETTINGS=/opt/etc/awg-manager/settings.json
+[ -f "$SETTINGS" ] || exit 0
+
+SCHEMA=$(sed -n 's/.*"schemaVersion"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$SETTINGS" | head -n 1)
+[ "${SCHEMA:-0}" -ge 42 ] && exit 0
+
+echo ""
+echo "awg-manager: настройки старше 2.22.0 (схема ${SCHEMA:-нет}, нужна 42)."
+echo "Сначала обновитесь до 2.22.0 и запустите её хотя бы раз:"
+echo "  opkg install https://github.com/hoaxisr/awg-manager/releases/download/v2.22.0/awg-manager_2.22.0_@ARCH@-kn.ipk"
+echo "Затем повторите установку этой версии."
+echo ""
+# prerm старой версии уже остановил демон, а отката opkg не делает:
+# файлы старой версии на месте, запускаем её обратно.
+[ -x /opt/etc/init.d/S99awg-manager ] && /opt/etc/init.d/S99awg-manager start >/dev/null 2>&1
+exit 1

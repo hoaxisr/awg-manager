@@ -717,8 +717,8 @@ func (s *ServiceImpl) singboxReady(_ context.Context, tunMode bool) bool {
 }
 
 // tunModeIface returns the kernel tun iface of the active tun-inbound mode:
-// fakeip-tun reads FakeIPState (via fakeIPReadyInputs, which also validates the
-// DNS/pool inputs), policy-tun reads PolicyTunState — it has no DNS inputs at
+// fakeip-tun reads its OpkgTunState (via fakeIPReadyInputs, which also validates the
+// DNS/pool inputs), policy-tun reads its OpkgTunState — it has no DNS inputs at
 // all, so its carrier gate needs the iface alone. ok=false while the mode is not
 // provisioned, so the gate fails closed instead of probing an empty name.
 func (s *ServiceImpl) tunModeIface() (string, bool) {
@@ -1716,7 +1716,7 @@ func (s *ServiceImpl) GetStatus(ctx context.Context) (Status, error) {
 	}
 	// fakeip-tun active iface: surface the provisioned kernel iface name
 	// ("opkgtun<idx>") so the UI can show it in the engine-settings panel. Only
-	// when in fakeip-tun mode AND actually provisioned (persisted FakeIPState);
+	// when in fakeip-tun mode AND actually provisioned (persisted OpkgTunState);
 	// empty otherwise.
 	var fakeIPIface string
 	fakeIPDns := ""

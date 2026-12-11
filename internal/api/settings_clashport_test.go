@@ -97,7 +97,7 @@ func TestDescribeBinding(t *testing.T) {
 // слушает СТАРЫЙ порт, поэтому пересохранение того же значения не должно
 // упираться в собственную занятость.
 func TestUpdate_SingboxClashPort_ValidatesOnlyOnChange(t *testing.T) {
-	h, _ := newSettingsHandlerFromRaw(t, `{"schemaVersion":2,"singboxClashPort":9500}`)
+	h, _ := newSettingsHandlerFromRaw(t, `{"schemaVersion":42,"usageLevel":"expert","logging":{"singboxLogLevel":"info"},"singboxClashPort":9500}`)
 	h.SetClashPortInspector(stubInspector{bindings: []sysports.Binding{{
 		Port: 9500, ProcessName: "sing-box", PID: 42,
 	}}})
@@ -119,7 +119,7 @@ func TestUpdate_SingboxClashPort_ValidatesOnlyOnChange(t *testing.T) {
 // Отвергнутый валидацией порт не должен оседать в сторадже: иначе он молча
 // применился бы на следующем старте awgm.
 func TestUpdate_SingboxClashPort_RejectedValueNotStored(t *testing.T) {
-	h, store := newSettingsHandlerFromRaw(t, `{"schemaVersion":2}`)
+	h, store := newSettingsHandlerFromRaw(t, `{"schemaVersion":42,"usageLevel":"expert","logging":{"singboxLogLevel":"info"}}`)
 	if rec := postSettingsUpdate(t, h, `{"singboxClashPort":80}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d, want 400", rec.Code)
 	}
@@ -133,7 +133,7 @@ func TestUpdate_SingboxClashPort_RejectedValueNotStored(t *testing.T) {
 }
 
 func TestUpdate_SingboxClashPort_AppliesOnChange(t *testing.T) {
-	h, _ := newSettingsHandlerFromRaw(t, `{"schemaVersion":2}`)
+	h, _ := newSettingsHandlerFromRaw(t, `{"schemaVersion":42,"usageLevel":"expert","logging":{"singboxLogLevel":"info"}}`)
 	var applied []int
 	h.SetApplyClashPort(func(p int) error {
 		applied = append(applied, p)
@@ -162,7 +162,7 @@ func TestUpdate_SingboxClashPort_AppliesOnChange(t *testing.T) {
 // старте. Отдельная задача — общая для clash-порта, bootstrap-DNS и уровня
 // лога; пока поведение зафиксировано, чтобы не поменялось незамеченным.
 func TestUpdate_SingboxClashPort_ApplyFailureStillPersists(t *testing.T) {
-	h, store := newSettingsHandlerFromRaw(t, `{"schemaVersion":2}`)
+	h, store := newSettingsHandlerFromRaw(t, `{"schemaVersion":42,"usageLevel":"expert","logging":{"singboxLogLevel":"info"}}`)
 	h.SetApplyClashPort(func(int) error { return errors.New("orchestrator down") })
 
 	rec := postSettingsUpdate(t, h, `{"singboxClashPort":9500}`)

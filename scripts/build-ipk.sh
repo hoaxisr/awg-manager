@@ -358,8 +358,10 @@ EOF
     # firc configuration belongs exclusively to the firc package.
     : > "$IPK_ROOT/CONTROL/conffiles"
 
+    sed "s/@ARCH@/${PKG_ARCH}/g" entware/control/preinst > "$IPK_ROOT/CONTROL/preinst"
     cp entware/control/postinst "$IPK_ROOT/CONTROL/"
     cp entware/control/prerm "$IPK_ROOT/CONTROL/"
+    chmod 755 "$IPK_ROOT/CONTROL/preinst"
     chmod 755 "$IPK_ROOT/CONTROL/postinst"
     chmod 755 "$IPK_ROOT/CONTROL/prerm"
 
@@ -371,7 +373,7 @@ EOF
     echo "2.0" > "$IPK_DIR/debian-binary"
 
     cd "$IPK_DIR/CONTROL"
-    local CONTROL_FILES="control conffiles postinst prerm"
+    local CONTROL_FILES="control conffiles preinst postinst prerm"
     tar --format=ustar --numeric-owner --owner=0 --group=0 -czf "$IPK_DIR/control.tar.gz" \
         $CONTROL_FILES
 

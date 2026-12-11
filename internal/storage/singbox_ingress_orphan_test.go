@@ -13,7 +13,7 @@ import (
 // в журнал 'unable to find Wireguard1 in "Network::Interface::Base"'.
 
 func TestLoad_PrunesOrphanIngressRefs(t *testing.T) {
-	raw := `{"schemaVersion":32,
+	raw := `{"schemaVersion":42,
 		"managedServers":[{"interfaceName":"Wireguard0"}],
 		"singboxRouter":{"ingressInterfaces":["managed:Wireguard0","managed:Wireguard1","iface:nwg5"]}}`
 	dir := t.TempDir()
@@ -40,7 +40,7 @@ func TestLoad_PrunesOrphanIngressRefs(t *testing.T) {
 }
 
 func TestDeleteManagedServer_PrunesIngressRef(t *testing.T) {
-	raw := `{"schemaVersion":32,
+	raw := `{"schemaVersion":42,
 		"managedServers":[{"interfaceName":"Wireguard0"},{"interfaceName":"Wireguard1"}],
 		"singboxRouter":{"ingressInterfaces":["managed:Wireguard0","managed:Wireguard1","iface:nwg5"]}}`
 	dir := t.TempDir()
