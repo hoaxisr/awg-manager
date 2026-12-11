@@ -22,11 +22,13 @@ afterEach(() => {
 it('keeps per-server results with their time and continues after an unreachable server', async () => {
 	const probe = vi.spyOn(api, 'singboxCheckBandwidth')
 		.mockResolvedValueOnce(null)
+		.mockResolvedValueOnce('timeout')
 		.mockResolvedValueOnce(450);
 	const before = Date.now();
-	await checkBandwidth(['slow', 'fast']);
-	expect(probe.mock.calls.map(([tag]) => tag)).toEqual(['slow', 'fast']);
-	expect(bandwidthSamples.get('slow')).toMatchObject({ error: true });
+	await checkBandwidth(['slow', 'timed-out', 'fast']);
+	expect(probe.mock.calls.map(([tag]) => tag)).toEqual(['slow', 'timed-out', 'fast']);
+	expect(bandwidthSamples.get('slow')).toMatchObject({ error: 'failed' });
+	expect(bandwidthSamples.get('timed-out')).toMatchObject({ error: 'timeout' });
 	expect(bandwidthSamples.get('fast')).toMatchObject({ kbps: 450 });
 	expect(bandwidthSamples.get('fast')!.at).toBeGreaterThanOrEqual(before);
 });

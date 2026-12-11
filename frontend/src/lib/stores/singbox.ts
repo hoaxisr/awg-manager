@@ -89,15 +89,15 @@ export function applyTrafficTotals(data: { downloadTotal: number; uploadTotal: n
 
 export const singboxDelayHistory = writable<Map<string, number[]>>(new Map());
 
+export function appendDelaySample(history: number[] | undefined, delay: number): number[] {
+	const updated = [...(history ?? []), delay];
+	return updated.length > MAX_DELAY_HISTORY ? updated.slice(-MAX_DELAY_HISTORY) : updated;
+}
+
 export function applyDelay(tag: string, delay: number): void {
 	singboxDelayHistory.update((map) => {
 		const next = new Map(map);
-		const existing = next.get(tag) ?? [];
-		const updated = [...existing, delay];
-		if (updated.length > MAX_DELAY_HISTORY) {
-			updated.splice(0, updated.length - MAX_DELAY_HISTORY);
-		}
-		next.set(tag, updated);
+		next.set(tag, appendDelaySample(map.get(tag), delay));
 		return next;
 	});
 }

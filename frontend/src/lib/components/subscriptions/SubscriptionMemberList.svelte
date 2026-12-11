@@ -3,6 +3,7 @@
 	import type { SubscriptionMember } from '$lib/types';
 	import { Ban, Plus, Search, Trash2, X } from 'lucide-svelte';
 	import SubscriptionMemberCard from './SubscriptionMemberCard.svelte';
+	import { bandwidthKbps, bandwidthSupported, formatBandwidth } from '$lib/stores/memberBandwidth.svelte';
 	import { isCardNestedInteraction } from '$lib/utils/cardClick';
 	import type { SingboxLayoutMode } from '$lib/constants/singboxLayout';
 	import { Button, IconButton, Input, TableSortHeader } from '$lib/components/ui';
@@ -24,7 +25,8 @@
 		selected?: Set<string>;
 		excluding?: boolean;
 		creatingTunnelTag?: string | null;
-		totalCount?: number;
+		allMembers: SubscriptionMember[];
+		minKbps?: number;
 		delays?: Map<string, number[]>;
 		availableProtocols?: ProtocolFilterOption[];
 		excludedProtocols?: Set<string>;
@@ -32,6 +34,7 @@
 		sortKey?: SubscriptionMemberSortKey | null;
 		sortAsc?: boolean;
 		onpick?: (tag: string) => void;
+		oncheckdelay?: (tag: string) => Promise<void>;
 		onremove?: (member: SubscriptionMember) => void;
 		ontoggle?: (tag: string) => void;
 		onexclude?: (tag: string) => void;
@@ -58,7 +61,8 @@
 		selected = new Set<string>(),
 		excluding = false,
 		creatingTunnelTag = null,
-		totalCount,
+		allMembers,
+		minKbps,
 		delays,
 		availableProtocols = [],
 		excludedProtocols = new Set<string>(),
@@ -66,6 +70,7 @@
 		sortKey = null,
 		sortAsc = true,
 		onpick,
+		oncheckdelay,
 		onremove,
 		ontoggle,
 		onexclude,
@@ -80,7 +85,14 @@
 		onSortDirToggle,
 	}: Props = $props();
 
-	const sourceTotal = $derived(totalCount ?? members.length);
+	const maxKbps = $derived.by(() => {
+		let max: number | undefined;
+		for (const member of allMembers) {
+			const kbps = bandwidthKbps(member.tag);
+			if (kbps !== undefined && (max === undefined || kbps > max)) max = kbps;
+		}
+		return max;
+	});
 	const hasProtocolFilter = $derived(availableProtocols.some((item) => excludedProtocols.has(item.protocol)));
 	const hasActiveFilter = $derived(searchQuery.trim().length > 0 || hasProtocolFilter);
 	const showControls = $derived(
@@ -145,7 +157,7 @@
 
 {#snippet filterSummary()}
 	<span class="meta-shown mono">
-		{m.subscriptions_members_filter_shown({ shown: members.length, total: sourceTotal })}
+		{m.subscriptions_members_filter_shown({ shown: members.length, total: allMembers.length })}
 	</span>
 	{#if onResetFilters}
 		<Button variant="ghost" size="sm" onclick={onResetFilters}>
@@ -226,11 +238,13 @@
 	{/if}
 	<SubscriptionMemberCard
 		{member}
+		{minKbps}
 		active={member.tag === effectiveActiveMember}
 		switching={switching === member.tag}
 		disabled={switching !== null}
 		{selectMode}
 		{onpick}
+		{oncheckdelay}
 		historyOverride={delays?.get(member.tag)}
 		layout="list"
 	/>
@@ -239,6 +253,19 @@
 			{@render toTunnelBtn(member)}
 			{@render removeOrExcludeBtn(member)}
 		</div>
+	{/if}
+{/snippet}
+
+{#snippet metrics()}
+	<span class="metric metric-delay" title={m.subscriptions_list_min_delay_hint()}>
+		<span class="metric-label">{m.subscriptions_list_min_delay()}</span>
+		<strong class:measured={minDelayMs !== null}>{minDelayMs === null ? '—' : `${minDelayMs} ms`}</strong>
+	</span>
+	{#if $bandwidthSupported}
+		<span class="metric metric-speed" title={m.subscriptions_list_max_speed_hint()}>
+			<span class="metric-label">{m.subscriptions_list_max_speed()}</span>
+			<strong class:measured={maxKbps !== undefined}>{maxKbps === undefined ? '—' : formatBandwidth(maxKbps)}</strong>
+		</span>
 	{/if}
 {/snippet}
 
@@ -261,15 +288,7 @@
 				{#if !selectMode}<span class="h-act" aria-hidden="true"></span>{/if}
 			</div>
 			<div class="sbx-member-list-row member-list-meta-row" class:with-actions={!selectMode} class:with-select={selectMode}>
-				<div class="meta-delay-info mono">
-					<span class="meta-lbl">{m.subscriptions_list_min_delay()}</span>
-					{#if minDelayMs !== null}
-						<span class="meta-val"><strong>{minDelayMs} ms</strong></span>
-						<span class="meta-hint" title={m.subscriptions_list_min_delay_hint()}>{m.subscriptions_list_min_delay_hint()}</span>
-					{:else}
-						<span class="meta-empty">—</span>
-					{/if}
-				</div>
+				{@render metrics()}
 				{#if showControls}
 					<div class="meta-filter-cell">
 						{@render protocolFilterControl()}
@@ -329,6 +348,7 @@
 	</div>
 {:else}
 	{#if showControls || onSortSelect}
+		<div class="card-metrics">{@render metrics()}</div>
 		<div class="card-toolbar">
 			<div class="card-toolbar-left">
 				{@render searchInputControl()}
@@ -394,11 +414,13 @@
 						</span>
 						<SubscriptionMemberCard
 							{member}
+							{minKbps}
 							active={member.tag === effectiveActiveMember}
 							switching={switching === member.tag}
 							disabled={switching !== null}
 							{selectMode}
 							{onpick}
+							{oncheckdelay}
 							historyOverride={delays?.get(member.tag)}
 						/>
 					</div>
@@ -409,11 +431,13 @@
 					>
 						<SubscriptionMemberCard
 							{member}
+							{minKbps}
 							active={member.tag === effectiveActiveMember}
 							switching={switching === member.tag}
 							disabled={switching !== null}
 							{selectMode}
 							{onpick}
+							{oncheckdelay}
 							historyOverride={delays?.get(member.tag)}
 						/>
 						<div class="card-actions">
@@ -723,9 +747,6 @@
 		font-size: var(--sbx-card-meta);
 		color: var(--color-text-muted);
 	}
-	.member-list-meta-row.with-actions .meta-delay-info {
-		grid-column: 1 / 3;
-	}
 	.member-list-meta-row.with-actions .meta-filter-cell {
 		grid-column: 3 / 4;
 		justify-self: start;
@@ -738,8 +759,8 @@
 		grid-column: 6 / -1;
 		justify-self: end;
 	}
-	.member-list-meta-row.with-select .meta-delay-info {
-		grid-column: 1 / 4;
+	.member-list-meta-row.with-select .metric-delay {
+		grid-column: 2;
 	}
 	.member-list-meta-row.with-select .meta-filter-cell {
 		grid-column: 4 / 5;
@@ -753,14 +774,32 @@
 		grid-column: 7 / -1;
 		justify-self: end;
 	}
-	.meta-delay-info {
+	.metric, .card-metrics {
 		display: flex;
-		align-items: center;
-		flex-wrap: nowrap;
-		gap: 0.3rem;
-		min-width: 0;
-		overflow: hidden;
+		align-items: baseline;
+		flex-wrap: wrap;
+	}
+	.metric {
+		column-gap: 0.3rem;
+		font-family: var(--font-mono, monospace);
+		font-size: var(--sbx-card-meta);
+		color: var(--color-text-secondary);
+	}
+	.metric-label {
+		text-transform: uppercase;
+		font-size: 0.65rem;
+		font-weight: 700;
+		color: var(--color-text-muted);
+	}
+	.metric strong {
 		white-space: nowrap;
+	}
+	.metric .measured {
+		color: var(--color-success);
+	}
+	.card-metrics {
+		gap: 0.25rem 1rem;
+		margin-bottom: 0.5rem;
 	}
 	.meta-filter-summary {
 		display: flex;
@@ -777,32 +816,6 @@
 	.meta-search-cell .member-search-box {
 		flex: 0 0 auto;
 		width: 210px;
-	}
-	.member-list-meta-row .meta-lbl {
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		font-size: 0.65rem;
-		font-weight: 700;
-		flex-shrink: 0;
-	}
-	.member-list-meta-row .meta-val {
-		color: var(--color-text-primary);
-		flex-shrink: 0;
-	}
-	.member-list-meta-row .meta-val strong {
-		color: #3fb950;
-		font-weight: 600;
-	}
-	.member-list-meta-row .meta-empty {
-		color: var(--color-text-muted);
-	}
-	.member-list-meta-row .meta-hint {
-		font-size: 0.7rem;
-		opacity: 0.85;
-		margin-left: 0.15rem;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		min-width: 0;
 	}
 	.member-list-line {
 		cursor: default;

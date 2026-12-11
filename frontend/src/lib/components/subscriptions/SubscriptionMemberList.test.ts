@@ -25,7 +25,7 @@ function baseProps(over: Partial<Props> = {}): Props {
 		selected: new Set<string>(),
 		excluding: false,
 		creatingTunnelTag: null,
-		totalCount: members.length,
+		allMembers: members,
 		availableProtocols: [
 			{ protocol: 'trojan', label: 'Trojan', count: 1 },
 			{ protocol: 'vless', label: 'VLESS', count: 1 },
@@ -203,7 +203,7 @@ describe('SubscriptionMemberList', () => {
 		const { container } = render(SubscriptionMemberList, {
 			props: baseProps({
 				members: [],
-				totalCount: 2,
+				allMembers: members,
 				searchQuery: 'missing',
 				onSearchChange,
 				onResetFilters,

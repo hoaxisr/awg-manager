@@ -23,3 +23,12 @@ it('marks 429 as a busy engine and 503 as a failed sample', async () => {
 	await expect(check(429)).rejects.toBeInstanceOf(BandwidthBusyError);
 	await expect(check(503)).resolves.toBeNull();
 });
+
+it('recognizes a timeout only when the engine identifies it', async () => {
+	vi.spyOn(globalThis, 'fetch')
+		.mockResolvedValueOnce(Response.json({ reason: 'timeout' }, { status: 503 }))
+		.mockResolvedValueOnce(Response.json({ message: 'Download check failed' }, { status: 503 }));
+	const signal = new AbortController().signal;
+	await expect(api.singboxCheckBandwidth('one', signal)).resolves.toBe('timeout');
+	await expect(api.singboxCheckBandwidth('one', signal)).resolves.toBeNull();
+});

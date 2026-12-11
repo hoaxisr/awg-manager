@@ -17,7 +17,9 @@
 		disabled: boolean;
 		selectMode?: boolean;
 		historyOverride?: number[];
+		minKbps?: number;
 		onpick?: (tag: string) => void;
+		oncheckdelay?: (tag: string) => Promise<void>;
 		layout?: SingboxLayoutMode;
 	}
 	let {
@@ -27,7 +29,9 @@
 		disabled,
 		selectMode = false,
 		onpick,
+		oncheckdelay = triggerDelayCheck,
 		historyOverride,
+		minKbps,
 		layout = 'compact',
 	}: Props = $props();
 
@@ -41,7 +45,7 @@
 		if (testing) return;
 		testing = true;
 		try {
-			await triggerDelayCheck(member.tag);
+			await oncheckdelay(member.tag);
 		} finally {
 			testing = false;
 		}
@@ -72,7 +76,7 @@
 				onclick={runTest}
 			/>
 		</div>
-		<div class="c c-speed"><MemberBandwidthButton tag={member.tag} name={heading} /></div>
+		<div class="c c-speed"><MemberBandwidthButton {minKbps} tag={member.tag} name={heading} /></div>
 		<div class="c c-name">
 			<span class="n1" title={heading}>{heading}</span>
 			<span class="n2 mono" title={member.tag}>{formatHostPort(member.server, member.port)}</span>
@@ -173,7 +177,7 @@
 			title={m.subscriptions_member_delay_check()}
 			onclick={runTest}
 		/>
-		<MemberBandwidthButton tag={member.tag} name={heading} />
+		<MemberBandwidthButton {minKbps} tag={member.tag} name={heading} />
 		<div class="spark {delayState}">
 			{#if history.length === 0}
 				{#each Array(6) as _, i (i)}<div class="bar empty"></div>{/each}
