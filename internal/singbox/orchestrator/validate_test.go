@@ -288,11 +288,186 @@ func TestValidateBuiltinOutboundsAccepted(t *testing.T) {
 	if err := o.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}
-	writeSlot(t, dir, "20-router.json", `{"route":{"rules":[{"outbound":"direct"},{"outbound":"block"},{"outbound":"dns"}]}}`)
+	writeSlot(t, dir, "20-router.json", `{"route":{"rules":[{"outbound":"direct"},{"action":"reject"}]}}`)
 	o.enabled[SlotRouter] = true
 	res := o.Validate()
 	if !res.Ok() {
 		t.Errorf("builtins should be accepted: %s", res.Error())
+	}
+}
+
+// sing-box 1.13+ declares only "direct" implicitly. A reference to the legacy
+// special outbounds "block" / "dns" passes `sing-box check` but fails the
+// start ("dependency[block] not found"), so validation must reject it.
+func TestValidateLegacySpecialOutboundsRejected(t *testing.T) {
+	for _, tag := range []string{"block", "dns"} {
+		t.Run(tag, func(t *testing.T) {
+			o, dir := newTestOrch(t)
+			_ = o.Register(SlotMeta{Slot: SlotRouter, Filename: "20-router.json"})
+			if err := o.Bootstrap(); err != nil {
+				t.Fatal(err)
+			}
+			writeSlot(t, dir, "20-router.json", `{"route":{"rules":[{"outbound":"`+tag+`"}]}}`)
+			o.enabled[SlotRouter] = true
+			res := o.Validate()
+			if res.Ok() || !strings.Contains(res.Error(), "unknown-outbound: "+tag) {
+				t.Fatalf("want unknown-outbound for %q, got: %s", tag, res.Error())
+			}
+		})
+	}
+}
+
+// A legacy tag stays valid when a slot declares it explicitly.
+func TestValidateExplicitBlockOutboundAccepted(t *testing.T) {
+	o, dir := newTestOrch(t)
+	_ = o.Register(SlotMeta{Slot: SlotRouter, Filename: "20-router.json"})
+	if err := o.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	writeSlot(t, dir, "20-router.json", `{"outbounds":[{"type":"block","tag":"block"}],"route":{"rules":[{"outbound":"block"}]}}`)
+	o.enabled[SlotRouter] = true
+	if res := o.Validate(); !res.Ok() {
+		t.Fatalf("explicitly declared block must be accepted: %s", res.Error())
+	}
+}
+
+// newDetourTestOrch registers the three slots the detour tests spread
+// outbounds across and enables them.
+func newDetourTestOrch(t *testing.T) (*Orchestrator, string) {
+	t.Helper()
+	o, dir := newTestOrch(t)
+	_ = o.Register(SlotMeta{Slot: SlotTunnels, Filename: "10-tunnels.json", AlwaysOn: true})
+	_ = o.Register(SlotMeta{Slot: SlotSubscriptions, Filename: "13-subscriptions.json"})
+	_ = o.Register(SlotMeta{Slot: SlotAwg3, Filename: "16-awg3.json", AlwaysOn: true})
+	if err := o.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	o.enabled[SlotTunnels] = true
+	o.enabled[SlotSubscriptions] = true
+	o.enabled[SlotAwg3] = true
+	return o, dir
+}
+
+func TestValidateDanglingOutboundDetour(t *testing.T) {
+	o, dir := newDetourTestOrch(t)
+	writeSlot(t, dir, "10-tunnels.json", `{"outbounds":[{"type":"vless","tag":"t1","detour":"gone"}]}`)
+	res := o.Validate()
+	if res.Ok() {
+		t.Fatal("dangling outbound detour must fail validation")
+	}
+	want := `[tunnels] unknown-outbound: gone (no slot declares this outbound tag) in outbounds[0="t1"].detour`
+	if !strings.Contains(res.Error(), want) {
+		t.Fatalf("want %q, got: %s", want, res.Error())
+	}
+}
+
+func TestValidateDanglingEndpointDetour(t *testing.T) {
+	o, dir := newDetourTestOrch(t)
+	writeSlot(t, dir, "16-awg3.json", `{"endpoints":[{"type":"wireguard","tag":"ep","detour":"gone"}]}`)
+	res := o.Validate()
+	if !strings.Contains(res.Error(), `unknown-outbound: gone`) || !strings.Contains(res.Error(), `endpoints[0="ep"].detour`) {
+		t.Fatalf("want unknown-outbound for endpoint detour, got: %s", res.Error())
+	}
+}
+
+// detour may point to an outbound declared in another slot or to "direct".
+func TestValidateCrossSlotDetourAccepted(t *testing.T) {
+	o, dir := newDetourTestOrch(t)
+	writeSlot(t, dir, "10-tunnels.json", `{"outbounds":[{"type":"vless","tag":"t1","detour":"ep"},{"type":"vless","tag":"t2","detour":"direct"}]}`)
+	writeSlot(t, dir, "13-subscriptions.json", `{"outbounds":[{"type":"vless","tag":"m1","detour":"t1"},{"type":"urltest","tag":"g","outbounds":["m1","t2"]}]}`)
+	writeSlot(t, dir, "16-awg3.json", `{"endpoints":[{"type":"wireguard","tag":"ep"}]}`)
+	if res := o.Validate(); !res.Ok() {
+		t.Fatalf("acyclic cross-slot detour chain must be accepted: %s", res.Error())
+	}
+}
+
+func TestValidateSelfDetourCycle(t *testing.T) {
+	o, dir := newDetourTestOrch(t)
+	writeSlot(t, dir, "10-tunnels.json", `{"outbounds":[{"type":"vless","tag":"t1","detour":"t1"}]}`)
+	res := o.Validate()
+	if !strings.Contains(res.Error(), "circular-outbound") || !strings.Contains(res.Error(), "t1 -> t1") {
+		t.Fatalf("want circular-outbound t1 -> t1, got: %s", res.Error())
+	}
+}
+
+// A cycle assembled from several slots: a tunnel dials through a subscription
+// group whose member dials back through the tunnel. Neither slot is wrong on
+// its own and `sing-box check` passes; the engine fails only at start.
+func TestValidateCrossSlotCycle(t *testing.T) {
+	o, dir := newDetourTestOrch(t)
+	writeSlot(t, dir, "10-tunnels.json", `{"outbounds":[{"type":"vless","tag":"t1","detour":"g"}]}`)
+	writeSlot(t, dir, "13-subscriptions.json", `{"outbounds":[{"type":"vless","tag":"m1","detour":"t1"},{"type":"selector","tag":"g","outbounds":["m1"],"default":"m1"}]}`)
+	res := o.Validate()
+	if res.Ok() {
+		t.Fatal("cross-slot cycle must fail validation")
+	}
+	var cycles []ValidationError
+	for _, e := range res.Errors {
+		if e.Kind == "circular-outbound" {
+			cycles = append(cycles, e)
+		}
+	}
+	if len(cycles) != 1 {
+		t.Fatalf("want exactly one circular-outbound error, got %d: %s", len(cycles), res.Error())
+	}
+	if want := "g -> m1 -> t1 -> g"; !strings.Contains(cycles[0].Message, want) {
+		t.Fatalf("want cycle %q, got %q", want, cycles[0].Message)
+	}
+}
+
+// A cycle inside one slot: a subscription member dials through an aggregate
+// group that contains that member (sub-a-m1 -> agg-1 -> sub-a-m1).
+func TestValidateSameSlotGroupCycle(t *testing.T) {
+	o, dir := newDetourTestOrch(t)
+	writeSlot(t, dir, "13-subscriptions.json", `{"outbounds":[
+		{"type":"vless","tag":"sub-a-m1","detour":"agg-1"},
+		{"type":"selector","tag":"sub-a","outbounds":["sub-a-m1"]},
+		{"type":"urltest","tag":"agg-1","outbounds":["sub-a-m1"]}
+	]}`)
+	res := o.Validate()
+	var cycles []ValidationError
+	for _, e := range res.Errors {
+		if e.Kind == "circular-outbound" {
+			cycles = append(cycles, e)
+		}
+	}
+	if len(cycles) != 1 {
+		t.Fatalf("want exactly one circular-outbound error, got %d: %s", len(cycles), res.Error())
+	}
+	if cycles[0].Slot != SlotSubscriptions {
+		t.Errorf("cycle slot = %q, want %q", cycles[0].Slot, SlotSubscriptions)
+	}
+	if want := "agg-1 -> sub-a-m1 -> agg-1"; !strings.Contains(cycles[0].Message, want) {
+		t.Fatalf("want cycle %q, got %q", want, cycles[0].Message)
+	}
+}
+
+// Shared targets without a back edge (diamond) are not a cycle.
+func TestValidateDiamondIsNotCycle(t *testing.T) {
+	o, dir := newDetourTestOrch(t)
+	writeSlot(t, dir, "10-tunnels.json", `{"outbounds":[{"type":"vless","tag":"base"},{"type":"vless","tag":"a","detour":"base"},{"type":"vless","tag":"b","detour":"base"}]}`)
+	writeSlot(t, dir, "13-subscriptions.json", `{"outbounds":[{"type":"selector","tag":"g","outbounds":["a","b"],"default":"a"}]}`)
+	if res := o.Validate(); !res.Ok() {
+		t.Fatalf("diamond must be accepted: %s", res.Error())
+	}
+}
+
+// A parked (disabled) slot is not part of the merged config: its edges must
+// not close a cycle.
+func TestValidateCycleThroughDisabledSlotIgnored(t *testing.T) {
+	o, dir := newDetourTestOrch(t)
+	writeSlot(t, dir, "10-tunnels.json", `{"outbounds":[{"type":"vless","tag":"t1","detour":"m1"}]}`)
+	writeSlot(t, dir, "13-subscriptions.json", `{"outbounds":[{"type":"vless","tag":"m1","detour":"t1"}]}`)
+	o.enabled[SlotSubscriptions] = false
+	res := o.Validate()
+	for _, e := range res.Errors {
+		if e.Kind == "circular-outbound" {
+			t.Fatalf("disabled slot must not close a cycle: %s", res.Error())
+		}
+	}
+	// Без слота подписок m1 не объявлен — это висячий detour, а не цикл.
+	if !strings.Contains(res.Error(), `unknown-outbound: m1`) {
+		t.Fatalf("want unknown-outbound for m1, got: %s", res.Error())
 	}
 }
 

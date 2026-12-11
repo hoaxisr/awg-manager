@@ -485,7 +485,7 @@ func pruneDanglingSelectorRefsInDoc(root map[string]any, known map[string]bool, 
 // and EnabledOutboundTags share — a selector member/default is valid
 // exactly when its tag is in this set.
 func (o *Orchestrator) enabledOutboundTagsLocked(exclude map[Slot]bool) map[string]bool {
-	known := map[string]bool{"direct": true, "block": true, "dns": true}
+	known := builtinOutboundTagSet()
 	for _, m := range KnownSlots() {
 		if exclude[m.Slot] {
 			continue
@@ -519,7 +519,7 @@ func (o *Orchestrator) enabledOutboundTagsLocked(exclude map[Slot]bool) map[stri
 }
 
 // EnabledOutboundTags returns the outbound tags declared by ENABLED
-// slots (plus sing-box builtins direct/block/dns) — the same visibility
+// slots (plus the sing-box builtin "direct") — the same visibility
 // rule pruneDanglingSelectorRefsLocked applies before every reload.
 // Producers that reference tags across slots (device-proxy selectors →
 // router composites, issue #465) use it to detect that a referenced tag

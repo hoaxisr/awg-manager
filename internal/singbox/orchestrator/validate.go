@@ -13,7 +13,7 @@ import (
 // References (when set) names what was referenced.
 type ValidationError struct {
 	Slot Slot
-	Kind string // "duplicate-outbound" / "duplicate-inbound" / "duplicate-dns" / "unknown-outbound" / "unknown-rule-set" / "unknown-dns-server" / "unknown-http-client" / "dns-final-conflict" / "route-final-conflict"
+	Kind string // "duplicate-outbound" / "duplicate-inbound" / "duplicate-dns" / "unknown-outbound" / "circular-outbound" / "unknown-rule-set" / "unknown-dns-server" / "unknown-http-client" / "dns-final-conflict" / "route-final-conflict"
 	// Severity is "" (error, blocks reload) or SeverityWarning (advisory,
 	// does not block). Defaults to error so existing entries keep blocking.
 	Severity string
@@ -137,6 +137,7 @@ func (o *Orchestrator) validateWithEnabled(bytesFor func(Slot) ([]byte, error), 
 	var dnsFinalSlots []Slot
 
 	var pending []validationSectionRefs
+	outboundEdges := map[string][]outboundGraphEdge{}
 
 	type orderedSlot struct {
 		slot Slot
@@ -311,6 +312,11 @@ func (o *Orchestrator) validateWithEnabled(bytesFor func(Slot) ([]byte, error), 
 			}
 		}
 		for i, ob := range c.Outbounds {
+			if ob.Detour != "" {
+				rs.sels = append(rs.sels, selSection{
+					parentTag: ob.Tag, kind: "outbound_detour", idx: i, refTag: ob.Detour,
+				})
+			}
 			for j, member := range ob.Outbounds {
 				rs.sels = append(rs.sels, selSection{
 					parentTag: ob.Tag, kind: "members", idx: i, memberIdx: j, refTag: member,
@@ -332,6 +338,11 @@ func (o *Orchestrator) validateWithEnabled(bytesFor func(Slot) ([]byte, error), 
 		// значит их domain_resolver обязан резолвиться так же — иначе опечатка
 		// в теге DNS-сервера прошла бы валидацию молча.
 		for i, ep := range c.Endpoints {
+			if ep.Detour != "" {
+				rs.sels = append(rs.sels, selSection{
+					parentTag: ep.Tag, kind: "endpoint_detour", idx: i, refTag: ep.Detour,
+				})
+			}
 			if ep.DomainResolver != nil && ep.DomainResolver.Server != "" {
 				rs.dnsTagRefs = append(rs.dnsTagRefs, dnsTagRefSection{
 					refTag: ep.DomainResolver.Server,
@@ -339,6 +350,8 @@ func (o *Orchestrator) validateWithEnabled(bytesFor func(Slot) ([]byte, error), 
 				})
 			}
 		}
+		appendOutboundGraphEdges(outboundEdges, os.slot, c.Outbounds, "outbounds")
+		appendOutboundGraphEdges(outboundEdges, os.slot, c.Endpoints, "endpoints")
 		for i, ds := range c.DNS.Servers {
 			if ds.Detour != "" {
 				rs.sels = append(rs.sels, selSection{
@@ -354,16 +367,9 @@ func (o *Orchestrator) validateWithEnabled(bytesFor func(Slot) ([]byte, error), 
 		pending = append(pending, rs)
 	}
 
-	// Built-in tags that sing-box defines implicitly (no JSON declaration).
-	builtins := map[string]bool{
-		"direct": true,
-		"block":  true,
-		"dns":    true,
-	}
-
 	// Resolve refs.
 	knownOutbound := func(tag string) bool {
-		if builtins[tag] {
+		if builtinOutboundTags[tag] {
 			return true
 		}
 		_, ok := outbounds[tag]
@@ -409,6 +415,10 @@ func (o *Orchestrator) validateWithEnabled(bytesFor func(Slot) ([]byte, error), 
 					where = fmt.Sprintf("http_clients[%d=%q].detour", s.idx, s.parentTag)
 				} else if s.kind == "dns_detour" {
 					where = fmt.Sprintf("dns.servers[%d=%q].detour", s.idx, s.parentTag)
+				} else if s.kind == "outbound_detour" {
+					where = fmt.Sprintf("outbounds[%d=%q].detour", s.idx, s.parentTag)
+				} else if s.kind == "endpoint_detour" {
+					where = fmt.Sprintf("endpoints[%d=%q].detour", s.idx, s.parentTag)
 				}
 				errs = append(errs, ValidationError{
 					Slot:    rs.slot,
@@ -470,6 +480,10 @@ func (o *Orchestrator) validateWithEnabled(bytesFor func(Slot) ([]byte, error), 
 				slotsList(dnsFinalSlots)),
 		})
 	}
+
+	// Висячие ссылки уже отчитаны выше как unknown-outbound; здесь — только
+	// циклы, которые sing-box check тоже пропускает.
+	errs = append(errs, detectOutboundCycles(outboundEdges)...)
 
 	sort.SliceStable(errs, func(i, j int) bool {
 		if errs[i].Slot != errs[j].Slot {
@@ -587,6 +601,7 @@ type inboundJSON struct {
 
 type outboundJSON struct {
 	Tag            string              `json:"tag"`
+	Detour         string              `json:"detour,omitempty"`
 	Outbounds      []string            `json:"outbounds,omitempty"`
 	Default        string              `json:"default,omitempty"`
 	DomainResolver *domainResolverJSON `json:"domain_resolver,omitempty"`
@@ -686,7 +701,7 @@ type finalSection struct {
 
 type selSection struct {
 	parentTag string
-	kind      string // "members" / "default" / "download_detour" / "http_client" / "http_clients" / "dns_detour"
+	kind      string // "members" / "default" / "outbound_detour" / "endpoint_detour" / "download_detour" / "http_client" / "http_clients" / "dns_detour"
 	idx       int
 	memberIdx int
 	refTag    string
