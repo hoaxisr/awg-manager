@@ -216,3 +216,41 @@ func TestExtractGeoSiteTagLines_NotFound(t *testing.T) {
 		t.Fatal("expected error for missing tag")
 	}
 }
+
+func TestExtractAndStreamGeoSiteTagLines_ItemsBeforeTag(t *testing.T) {
+	var matching []byte
+	matching = append(matching, buildDomainItem(0, "before.example")...)
+	matching = append(matching, field(1, []byte("CUSTOM"))...)
+	matching = append(matching, buildDomainItem(2, "after.example")...)
+
+	var other []byte
+	other = append(other, field(1, []byte("OTHER"))...)
+	other = append(other, buildDomainItem(0, "ignored.example")...)
+
+	dat := buildGeoDAT([][]byte{other, matching})
+	tmp := filepath.Join(t.TempDir(), "geosite.dat")
+	if err := os.WriteFile(tmp, dat, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"before.example", ".after.example"}
+
+	got, err := ExtractGeoSiteTagLines(tmp, "custom")
+	if err != nil {
+		t.Fatalf("ExtractGeoSiteTagLines: %v", err)
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("ExtractGeoSiteTagLines = %v, want %v", got, want)
+	}
+
+	var streamed []string
+	if err := StreamGeoSiteTagLines(tmp, "custom", func(line string) error {
+		streamed = append(streamed, line)
+		return nil
+	}); err != nil {
+		t.Fatalf("StreamGeoSiteTagLines: %v", err)
+	}
+	if len(streamed) != len(want) || streamed[0] != want[0] || streamed[1] != want[1] {
+		t.Fatalf("StreamGeoSiteTagLines = %v, want %v", streamed, want)
+	}
+}
