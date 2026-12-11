@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -259,5 +260,76 @@ func TestClient_TunnelsCarrySourcesWithoutAddresses(t *testing.T) {
 	if st.Status != "up" || !st.UplinkOk || !reflect.DeepEqual(st.Groups, []string{"a0000001"}) || st.Nodes[0].Name != "nl-1" || st.Nodes[0].State != "active" ||
 		st.Subscriptions[0].Nodes != 3 || st.Subscriptions[0].LastOk != 1765274400 || st.RxBps != 1200 {
 		t.Fatalf("state = %+v", st)
+	}
+}
+
+// The three writes are the requests firc-ui sends: same method, path,
+// query and body. The answer's body is not read into anything.
+func TestClient_WritesSendWhatTheInterfaceSends(t *testing.T) {
+	type seen struct{ method, uri, contentType, body string }
+	var got []seen
+	c := NewClient(serveSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = append(got, seen{r.Method, r.URL.RequestURI(), r.Header.Get("Content-Type"), string(body)})
+		_, _ = w.Write([]byte(`{"lists":[{"id":"b0000001","sync":{"state":"queued"}}]}`))
+	}))
+	ctx := context.Background()
+	if err := c.AddGroupRule(ctx, "a0000001", NewRule{Type: "subnet", Rule: "203.0.113.0/24", Enable: true, Proto: "tcp", Ports: "443", Comment: "note"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AddGroupRule(ctx, "a0000001", NewRule{Type: "namespace", Rule: "example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteGroupRule(ctx, "a0000001", "d0000002"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SyncGroup(ctx, "a0000001"); err != nil {
+		t.Fatal(err)
+	}
+	want := []seen{
+		{"POST", "/api/v1/groups/a0000001/rules?save=true", "application/json", `{"type":"subnet","rule":"203.0.113.0/24","enable":true,"proto":"tcp","ports":"443","comment":"note"}`},
+		// A rule switched off still says so: "enable" is never left out.
+		{"POST", "/api/v1/groups/a0000001/rules?save=true", "application/json", `{"type":"namespace","rule":"example.com","enable":false}`},
+		{"DELETE", "/api/v1/groups/a0000001/rules/d0000002?save=true", "", ""},
+		{"POST", "/api/v1/groups/a0000001/sync", "application/json", `{}`},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("requests:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// An id goes into the request path: anything but eight hex digits never
+// reaches the daemon.
+func TestClient_WritesRefuseMalformedIDs(t *testing.T) {
+	requests := 0
+	c := NewClient(serveSocket(t, func(http.ResponseWriter, *http.Request) { requests++ }))
+	ctx := context.Background()
+	for _, id := range []string{"", "a000001", "A0000001", "a0000001/../x", "../tunnels", "a0000001?save=false", "a000 001"} {
+		for name, err := range map[string]error{
+			"add":         c.AddGroupRule(ctx, id, NewRule{Type: "namespace", Rule: "example.com"}),
+			"delete":      c.DeleteGroupRule(ctx, id, "d0000001"),
+			"delete rule": c.DeleteGroupRule(ctx, "a0000001", id),
+			"sync":        c.SyncGroup(ctx, id),
+		} {
+			if !errors.Is(err, ErrBadID) {
+				t.Errorf("%s with id %q: %v", name, id, err)
+			}
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("%d requests reached the daemon", requests)
+	}
+}
+
+// A refusal carries its status and nothing of the body: the daemon's
+// text can repeat the request.
+func TestClient_WriteRefusalIsAStatusError(t *testing.T) {
+	c := NewClient(serveSocket(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"error":"rule SECRET-BODY is invalid"}`, http.StatusUnprocessableEntity)
+	}))
+	err := c.AddGroupRule(context.Background(), "a0000001", NewRule{Type: "namespace", Rule: "example.com"})
+	var status *StatusError
+	if !errors.As(err, &status) || status.Code != http.StatusUnprocessableEntity || strings.Contains(err.Error(), "SECRET-BODY") {
+		t.Fatalf("err = %v", err)
 	}
 }

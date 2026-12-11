@@ -110,7 +110,7 @@ func TestExplainNoteDoesNotInventAWinner(t *testing.T) {
 		DNSMatches:    []explainDNSMatch{{RouteID: "dl-1", TunnelID: "tn-1"}, {RouteID: "dl-2", TunnelID: "tn-2"}},
 		StaticMatches: []explainStaticMatch{},
 	}
-	note := explainNote(&out)
+	note := explainNote(&out, false)
 	if note == "" {
 		t.Fatal("two matching lists need an explanation")
 	}
@@ -119,15 +119,15 @@ func TestExplainNoteDoesNotInventAWinner(t *testing.T) {
 	}
 
 	empty := explainOut{DNSMatches: []explainDNSMatch{}, StaticMatches: []explainStaticMatch{}}
-	if note := explainNote(&empty); !contains(note, "default route") {
-		t.Errorf("note = %q, want the default route mentioned when nothing matched", note)
+	if note := explainNote(&empty, false); !contains(note, "default connection") || !contains(note, "does not know") {
+		t.Errorf("note = %q, want the default connection mentioned when nothing matched, without naming it", note)
 	}
 
 	tagged := explainOut{
 		DNSMatches: []explainDNSMatch{}, StaticMatches: []explainStaticMatch{},
 		UnevaluatedLists: []explainUnevaluated{{RouteID: "dl-geo"}},
 	}
-	if note := explainNote(&tagged); !contains(note, "unevaluatedLists") {
+	if note := explainNote(&tagged, false); !contains(note, "unevaluatedLists") {
 		t.Errorf("note = %q, want it to warn against concluding the target is unrouted", note)
 	}
 }

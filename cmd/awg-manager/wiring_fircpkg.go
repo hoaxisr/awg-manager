@@ -298,6 +298,29 @@ func (r fircReadyReader) Events(ctx context.Context, since int64) (fircpkg.Event
 	return r.c.Events(ctx, since)
 }
 
+// Записи идут за тем же ready(): вне его запрос до сокета не доходит, как у
+// прозрачного прокси /api/firc/v1/.
+func (r fircReadyReader) AddGroupRule(ctx context.Context, groupID string, rule fircpkg.NewRule) error {
+	if err := r.ready(); err != nil {
+		return err
+	}
+	return r.c.AddGroupRule(ctx, groupID, rule)
+}
+
+func (r fircReadyReader) DeleteGroupRule(ctx context.Context, groupID, ruleID string) error {
+	if err := r.ready(); err != nil {
+		return err
+	}
+	return r.c.DeleteGroupRule(ctx, groupID, ruleID)
+}
+
+func (r fircReadyReader) SyncGroup(ctx context.Context, groupID string) error {
+	if err := r.ready(); err != nil {
+		return err
+	}
+	return r.c.SyncGroup(ctx, groupID)
+}
+
 // wireFircMigration собирает переезд с прежнего рантайма (тесты подставляют
 // свои пути и шаги). Ядро уже собрано wireFircPkg.
 func (a *app) wireFircMigration(journal, liveDir string, copyDir func(string) string, steps fircmigrate.Steps) {

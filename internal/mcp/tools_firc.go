@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -39,10 +41,48 @@ type fircEventsIn struct {
 	Limit    int    `json:"limit,omitempty" jsonschema:"how many of the newest matching records to return, 50 by default, at most 200"`
 }
 
+type fircControlIn struct {
+	Action string `json:"action" jsonschema:"start, stop or restart"`
+}
+
 func registerFIRCTools(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
+		Name: "control_firc",
+		Description: "Start, stop or restart AWGM Route, as the buttons of its tab do. Reversible, but each one interrupts routing, so do it only when the user asked. " +
+			"stop: the daemon stops and no longer starts with the router; every device then goes out directly, past all groups, and sing-box does NOT start by itself. " +
+			"start: makes AWGM Route the routing engine and waits for the daemon; refused while sing-box runs (its tunnels count), because only one engine runs. " +
+			"restart: restarts the daemon of a selected AWGM Route; connections through its groups drop for a few seconds. " +
+			"A start can take up to two minutes: pending true means it is still running, not that it worked.",
+		Annotations: safeWrite("Control AWGM Route", false),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in fircControlIn) (*mcp.CallToolResult, FIRCControlResult, error) {
+		switch in.Action {
+		case FIRCActionStart, FIRCActionStop, FIRCActionRestart:
+		default:
+			return nil, FIRCControlResult{}, fmt.Errorf("action %q is not one of start|stop|restart", in.Action)
+		}
+		out, err := d.FIRCControl(ctx, in.Action)
+		if err != nil {
+			return nil, FIRCControlResult{}, err
+		}
+		out.Action = in.Action
+		// The zero value of the two flags reads as "off and down". When
+		// they were not read, say so in a text block the model cannot miss.
+		switch {
+		case out.Pending:
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{
+				Text: fmt.Sprintf("Action %q on AWGM Route was started and is STILL RUNNING on the router. It is not known to have worked: call get_firc_status in a minute before telling the user anything.", in.Action),
+			}}}, out, nil
+		case out.StateUnknown != "":
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{
+				Text: fmt.Sprintf("Action %q on AWGM Route was done, but the state could not be read back: %s. The resulting state is UNKNOWN — call get_firc_status.", in.Action, out.StateUnknown),
+			}}}, out, nil
+		}
+		return nil, out, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name: "get_firc_group",
-		Description: "One AWGM Route group: outbound order, device filter, DNS handling, and its own rules, up to 100 per call (page with offset, narrow with contains). " +
+		Description: "One AWGM Route group: outbound order, device filter, DNS handling, and its own rules, up to 100 per call (page with offset, narrow with contains). outbounds says which tunnel each interface is; rulesSource says whether rules come from the group, from lists, or both. " +
 			"Rules that come from the group's subscribed lists are counted in listRulesTotal and not returned: when it is above zero, a name missing from rules may still be routed by this group, and get_firc_events shows what the daemon actually decided. " +
 			"The rule types are the daemon's own and are not evaluated here. Fails when AWGM Route is not the selected engine.",
 		Annotations: readOnly("AWGM Route group"),
@@ -74,7 +114,7 @@ func registerFIRCTools(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "list_firc_tunnels",
 		Description: "AWGM Route tunnels, up to 32 per call (page with offset): interface name, whether enabled, the daemon's status, which groups use each, the servers carrying traffic now and the subscriptions feeding it. " +
-			"These are separate from list_tunnels (AWG/WireGuard) and list_singbox_tunnels. stateKnown false means the daemon reported nothing for that tunnel, not that it is down. " +
+			"These are AWGM Route's own tunnels (VLESS, Hysteria2, TrustTunnel), separate from list_tunnels (AWG/WireGuard) and list_singbox_tunnels. An empty list is normal: groups usually go out through AWG tunnels, and the outbounds of get_firc_status say which. stateKnown false means the daemon reported nothing for that tunnel, not that it is down. " +
 			"Server links and subscription addresses are never returned. Fails when AWGM Route is not the selected engine.",
 		Annotations: readOnly("AWGM Route tunnels"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in fircTunnelsIn) (*mcp.CallToolResult, FIRCTunnels, error) {
@@ -168,6 +208,9 @@ func FIRCEventMatches(e FIRCEvent, q FIRCEventsQuery) bool {
 	if q.Kind != "" && e.Kind != q.Kind {
 		return false
 	}
+	if q.Target != "" {
+		return fircEventAbout(e, q.Target)
+	}
 	if q.Contains == "" {
 		return true
 	}
@@ -182,6 +225,21 @@ func FIRCEventMatches(e FIRCEvent, q FIRCEventsQuery) bool {
 		}
 	}
 	return false
+}
+
+// fircEventAbout reports whether a record is about target itself. A
+// substring will not do here: "x.com" is inside "netflix.com", and an
+// address is inside every longer one that starts the same.
+func fircEventAbout(e FIRCEvent, target string) bool {
+	if addr, err := netip.ParseAddr(target); err == nil {
+		same := func(s string) bool {
+			got, err := netip.ParseAddr(strings.TrimSpace(s))
+			return err == nil && got.Unmap() == addr.Unmap()
+		}
+		return same(e.Dst) || slices.ContainsFunc(e.Reals, same)
+	}
+	name := strings.TrimSuffix(strings.ToLower(e.Name), ".")
+	return name == target || strings.HasSuffix(name, "."+target)
 }
 
 // FIRCEventTail keeps the newest limit records of a journal read oldest

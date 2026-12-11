@@ -8,12 +8,88 @@ import "time"
 
 // FIRCStatus describes the group inventory reported by fircd.
 type FIRCStatus struct {
-	Selected       *bool             `json:"selected,omitempty" jsonschema:"whether AWGM Route is the selected routing engine; omitted until settings are known"`
-	Runtime        string            `json:"runtime" jsonschema:"responding if fircd answered this call; unknown when unobserved or unreachable"`
-	GroupsSource   string            `json:"groupsSource" jsonschema:"runtime for the fircd group inventory, unknown if fircd did not report it"`
-	GroupsTotal    *int              `json:"groupsTotal,omitempty" jsonschema:"group count in this source before the output cap; omitted if unknown"`
-	GroupsComplete bool              `json:"groupsComplete" jsonschema:"this response includes every group from groupsSource"`
-	Groups         []FIRCGroupStatus `json:"groups"`
+	Selected            *bool             `json:"selected,omitempty" jsonschema:"whether AWGM Route is the selected routing engine; omitted until settings are known"`
+	Runtime             string            `json:"runtime" jsonschema:"responding if fircd answered this call; unknown when unobserved or unreachable"`
+	GroupsSource        string            `json:"groupsSource" jsonschema:"runtime for the fircd group inventory, unknown if fircd did not report it"`
+	GroupsTotal         *int              `json:"groupsTotal,omitempty" jsonschema:"group count in this source before the output cap; omitted if unknown"`
+	GroupsComplete      bool              `json:"groupsComplete" jsonschema:"this response includes every group from groupsSource"`
+	Groups              []FIRCGroupStatus `json:"groups"`
+	Package             *FIRCPackage      `json:"package,omitempty" jsonschema:"the firc package behind AWGM Route: what is installed, whether its daemon runs, and the migration from the old runtime. Omitted when it could not be read"`
+	Outbounds           []FIRCOutboundRef `json:"outbounds" jsonschema:"which tunnel each interface named in the groups' outbounds is. An interface missing here is not a tunnel this router manages: a connection made in the router itself, or one of the actions dns, block and blackhole — unless outboundsIncomplete is set"`
+	OutboundsIncomplete bool              `json:"outboundsIncomplete,omitempty" jsonschema:"the tunnel lists could not all be read, or there are more interfaces than fit: an interface missing from outbounds may still be a tunnel"`
+}
+
+// FIRCPackage is the state of the firc package and its daemon, as the
+// AWGM Route tab of the web interface shows it.
+type FIRCPackage struct {
+	State           string         `json:"state" jsonschema:"ready: the firc package is installed and supported. absent: nothing is installed. legacy: the old built-in runtime is still there and the migration to the package is pending or running. unsupported: firc is older than minVersion or a daemon runs without the package — routing may still work, but the panel does not manage it"`
+	Version         string         `json:"version,omitempty" jsonschema:"installed firc version"`
+	MinVersion      string         `json:"minVersion" jsonschema:"oldest firc version this panel works with"`
+	Reason          string         `json:"reason,omitempty" jsonschema:"why the state is unsupported"`
+	DaemonRunning   bool           `json:"daemonRunning" jsonschema:"the routing daemon process is up. Selected with the daemon down means AWGM Route is on but not routing"`
+	Conflict        bool           `json:"conflict,omitempty" jsonschema:"sing-box and AWGM Route were both found running at start-up; the user picks one in the web interface"`
+	Operation       string         `json:"operation,omitempty" jsonschema:"package operation running now: install, upgrade or uninstall. Start and stop are refused meanwhile"`
+	OperationError  string         `json:"operationError,omitempty" jsonschema:"how the last package operation failed"`
+	LatestVersion   string         `json:"latestVersion,omitempty" jsonschema:"version in the repository at the last check made from the web interface; empty when never checked"`
+	UpdateAvailable bool           `json:"updateAvailable,omitempty"`
+	Migration       *FIRCMigration `json:"migration,omitempty" jsonschema:"the move from the old built-in runtime to the firc package; absent when there was none"`
+}
+
+// MaxFIRCMigrationNames caps the names listed per kind of loss.
+const MaxFIRCMigrationNames = 8
+
+// FIRCMigration is the one-time move to the firc package and what it
+// could not carry over.
+type FIRCMigration struct {
+	Phase         string              `json:"phase" jsonschema:"plan, fetch, copy, cutover, install, verify or done. From cutover on there is no way back to the old runtime"`
+	Finished      bool                `json:"finished" jsonschema:"phase is done"`
+	Running       bool                `json:"running" jsonschema:"a step is running now"`
+	AwaitingStart bool                `json:"awaitingStart,omitempty" jsonschema:"the migration waits for the user to start it in the web interface"`
+	Attempts      int                 `json:"attempts"`
+	Error         string              `json:"error,omitempty" jsonschema:"why the last attempt stopped"`
+	Lost          []FIRCMigrationLoss `json:"lost" jsonschema:"what the migration does not carry over, by kind; empty when nothing is lost or the report is not ready"`
+	Notes         []string            `json:"notes,omitempty" jsonschema:"other consequences of the migration"`
+}
+
+// FIRCMigrationLoss is one kind of thing the migration dropped.
+type FIRCMigrationLoss struct {
+	What       string   `json:"what"`
+	Count      int      `json:"count"`
+	Names      []string `json:"names" jsonschema:"user supplied names, at most 8"`
+	NamesTotal int      `json:"namesTotal"`
+}
+
+// FIRCControl actions.
+const (
+	FIRCActionStart   = "start"
+	FIRCActionStop    = "stop"
+	FIRCActionRestart = "restart"
+)
+
+// FIRCControlResult is what control_firc reports.
+type FIRCControlResult struct {
+	Action  string `json:"action"`
+	Pending bool   `json:"pending" jsonschema:"true: the action was started and is still running on the router (a start waits for the daemon for up to two minutes). It is NOT known to have worked: read get_firc_status before telling the user"`
+	// Selected and DaemonRunning are read after the action; with Pending
+	// or StateUnknown they are not filled.
+	Selected      bool   `json:"selected" jsonschema:"AWGM Route is the selected engine after the action"`
+	DaemonRunning bool   `json:"daemonRunning" jsonschema:"the routing daemon is up after the action"`
+	StateUnknown  string `json:"stateUnknown,omitempty" jsonschema:"set when the action was done but the state could not be read back: selected and daemonRunning are then meaningless"`
+}
+
+// FIRCOutboundRef names the tunnel behind an interface a group routes
+// through, so a reader does not have to join two tool answers.
+type FIRCOutboundRef struct {
+	Interface string `json:"interface"`
+	Kind      string `json:"kind" jsonschema:"awg-tunnel: an AmneziaWG/WireGuard tunnel from list_tunnels. awgm-route-tunnel: one of AWGM Route's own, from list_firc_tunnels"`
+	TunnelID  string `json:"tunnelId"`
+	Name      string `json:"name" jsonschema:"user supplied tunnel label"`
+}
+
+// FIRCPolicyRef names an access policy a group's device filter refers to.
+type FIRCPolicyRef struct {
+	Entry string `json:"entry" jsonschema:"the device filter entry as it appears in allowDevices or denyDevices, e.g. policy:Policy0"`
+	Name  string `json:"name" jsonschema:"the access policy's user supplied description; its devices are in list_devices"`
 }
 
 type FIRCGroupStatus struct {
@@ -522,7 +598,7 @@ type TunnelSummary struct {
 	Backend       string `json:"backend"`
 	Enabled       bool   `json:"enabled"`
 	State         string `json:"state"` // unknown|not_created|stopped|starting|running|…
-	DefaultRoute  bool   `json:"defaultRoute"`
+	DefaultRoute  bool   `json:"defaultRoute" jsonschema:"the tunnel is registered as an internet connection the router may choose (NDMS ip route default); several tunnels can have it at once, and it does NOT mean traffic goes through this one — the router ranks its connections itself"`
 	InterfaceName string `json:"interfaceName,omitempty"`
 	Endpoint      string `json:"endpoint,omitempty"`
 	HasHandshake  bool   `json:"hasHandshake"`
@@ -1218,6 +1294,7 @@ type FIRCRule struct {
 type FIRCRuleList struct {
 	ID         string `json:"id"`
 	Host       string `json:"host,omitempty" jsonschema:"host the list is downloaded from; the rest of the address is withheld"`
+	File       string `json:"file,omitempty" jsonschema:"file name of the list when its address ends in one (youtube.lst); usually says what the list is for. Omitted otherwise"`
 	RulesTotal int    `json:"rulesTotal" jsonschema:"rules this list contributes; they are not in the group's rules"`
 	SyncState  string `json:"syncState,omitempty" jsonschema:"idle, queued, fetching or error"`
 	LastUpdate string `json:"lastUpdate,omitempty" jsonschema:"when the list last changed, RFC 3339; omitted if never"`
@@ -1225,17 +1302,21 @@ type FIRCRuleList struct {
 
 // FIRCGroupDetail is one AWGM Route group with a page of its own rules.
 type FIRCGroupDetail struct {
-	ID                  string   `json:"id"`
-	Name                string   `json:"name" jsonschema:"user supplied group label"`
-	Enabled             bool     `json:"enabled"`
-	ConfiguredOutbounds []string `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, block and blackhole are special actions. The egress in use now is in get_firc_status"`
-	AllowDevices        []string `json:"allowDevices" jsonschema:"devices the group is limited to, at most 100 of allowDevicesTotal; none at all means every device"`
-	AllowDevicesTotal   int      `json:"allowDevicesTotal" jsonschema:"devices the group is limited to, before the output cap"`
-	DenyDevices         []string `json:"denyDevices" jsonschema:"devices the group never applies to, at most 100 of denyDevicesTotal"`
-	DenyDevicesTotal    int      `json:"denyDevicesTotal" jsonschema:"devices the group never applies to, before the output cap"`
-	ResolveViaTunnel    bool     `json:"resolveViaTunnel" jsonschema:"names of this group are resolved through its tunnel"`
-	DNSServers          []string `json:"dnsServers" jsonschema:"the group's own DNS servers, up to four: an address, or the host of a DNS-over-HTTPS server; empty when it has none"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name" jsonschema:"user supplied group label"`
+	Enabled             bool              `json:"enabled"`
+	ConfiguredOutbounds []string          `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, block and blackhole are special actions. The egress in use now is in get_firc_status"`
+	Outbounds           []FIRCOutboundRef `json:"outbounds" jsonschema:"which tunnel each interface in configuredOutbounds is; an interface missing here is not a tunnel this router manages, unless outboundsIncomplete is set"`
+	OutboundsIncomplete bool              `json:"outboundsIncomplete,omitempty" jsonschema:"the tunnel lists could not all be read: an interface missing from outbounds may still be a tunnel"`
+	DevicePolicies      []FIRCPolicyRef   `json:"devicePolicies,omitempty" jsonschema:"names of the access policies the device filter refers to"`
+	AllowDevices        []string          `json:"allowDevices" jsonschema:"devices the group is limited to, at most 100 of allowDevicesTotal; none at all means every device"`
+	AllowDevicesTotal   int               `json:"allowDevicesTotal" jsonschema:"devices the group is limited to, before the output cap"`
+	DenyDevices         []string          `json:"denyDevices" jsonschema:"devices the group never applies to, at most 100 of denyDevicesTotal"`
+	DenyDevicesTotal    int               `json:"denyDevicesTotal" jsonschema:"devices the group never applies to, before the output cap"`
+	ResolveViaTunnel    bool              `json:"resolveViaTunnel" jsonschema:"names of this group are resolved through its tunnel"`
+	DNSServers          []string          `json:"dnsServers" jsonschema:"the group's own DNS servers, up to four: an address, or the host of a DNS-over-HTTPS server; empty when it has none"`
 
+	RulesSource    string     `json:"rulesSource" jsonschema:"where the group's rules come from: own (typed into the group, returned in rules), lists (only from subscribed lists: rules is empty and that is NOT an empty group), both, or none"`
 	RulesTotal     int        `json:"rulesTotal" jsonschema:"the group's own rules, before the filter and the output cap"`
 	RulesMatched   int        `json:"rulesMatched" jsonschema:"own rules that pass the contains filter; equals rulesTotal without one"`
 	Rules          []FIRCRule `json:"rules" jsonschema:"one page of the matching own rules, from offset"`
@@ -1288,7 +1369,13 @@ type FIRCTunnels struct {
 type FIRCEventsQuery struct {
 	Kind     string
 	Contains string
-	Limit    int
+	// Target narrows the read to records about one domain or address,
+	// matched whole: a domain against the record's name and the names
+	// under it, an address against the destination and the real addresses
+	// behind a DNS answer. Lower case, no root dot. Contains is ignored
+	// when it is set.
+	Target string
+	Limit  int
 }
 
 // FIRCEvent is one journal record: what the daemon decided about a DNS

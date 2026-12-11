@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -56,8 +57,8 @@ func TestTools_ExplainRouteFindsTheDomainList(t *testing.T) {
 	if m["tunnelName"] != "Amsterdam" {
 		t.Fatalf("the tunnel must be named, not just numbered: %v", m)
 	}
-	if out["defaultRouteTunnelId"] != "tn-1" {
-		t.Fatalf("defaultRouteTunnelId = %v", out["defaultRouteTunnelId"])
+	if c := out["defaultRouteCandidates"].([]any); len(c) != 1 || c[0].(map[string]any)["tunnelId"] != "tn-1" || c[0].(map[string]any)["name"] != "Amsterdam" {
+		t.Fatalf("defaultRouteCandidates = %v", c)
 	}
 	if ips := out["resolvedIps"].([]any); len(ips) != 1 || ips[0] != "142.250.1.1" {
 		t.Fatalf("resolvedIps = %v", ips)
@@ -193,7 +194,9 @@ func TestTools_ExplainRouteRejectsBadInput(t *testing.T) {
 // половина ответа. Промолчать о второй половине значит уверенно назвать
 // не тот туннель.
 func TestTools_ExplainRouteMentionsSingboxRules(t *testing.T) {
-	deps, _ := explainFake(t)
+	deps, fake := explainFake(t)
+	fake.FIRCNotSelected = true
+	fake.SingboxExplainErr = errors.New("rules are being rewritten")
 	s := connectDeps(t, deps)
 
 	_, out := callTool(t, s, "explain_route", map[string]any{"target": "www.youtube.com"})
@@ -203,6 +206,13 @@ func TestTools_ExplainRouteMentionsSingboxRules(t *testing.T) {
 	}
 	if !strings.Contains(note, "list_singbox_rules") {
 		t.Fatalf("note = %q, want it to name the tool that shows them", note)
+	}
+
+	// No sing-box router at all: there is no second half to point at.
+	fake.SingboxExplainErr = nil
+	_, out = callTool(t, s, "explain_route", map[string]any{"target": "www.youtube.com"})
+	if note, _ := out["note"].(string); strings.Contains(strings.ToLower(note), "sing-box") || note != "one routing list covers this target" {
+		t.Fatalf("note = %q, want no word of sing-box on a router without it", note)
 	}
 }
 
@@ -427,5 +437,27 @@ func TestTools_ExplainRouteDropsIPv6ExcludesWhenTheListDoes(t *testing.T) {
 	_, out = callTool(t, s, "explain_route", map[string]any{"target": "10.20.5.7"})
 	if ex, _ := out["excludedFrom"].([]any); len(ex) != 1 {
 		t.Fatalf("without the flag the exclude carves the target out: excludedFrom = %v, dnsMatches = %v", out["excludedFrom"], out["dnsMatches"])
+	}
+}
+
+// The defaultRoute flag marks every tunnel registered as an internet
+// connection. With several flagged, naming one as "the default route"
+// was a guess — the last one listed.
+func TestExplainRoute_SeveralDefaultRouteTunnelsAreCandidatesNotAVerdict(t *testing.T) {
+	s, fake := newTestSession(t)
+	fake.FIRCNotSelected = true
+	fake.Tunnels[1].DefaultRoute = true
+	_, out := callTool(t, s, "explain_route", map[string]any{"target": "unrouted.example"})
+	candidates := out["defaultRouteCandidates"].([]any)
+	if len(candidates) != 2 {
+		t.Fatalf("defaultRouteCandidates = %v", candidates)
+	}
+	for _, gone := range []string{"defaultRouteTunnelId", "defaultRouteTunnelName"} {
+		if _, present := out[gone]; present {
+			t.Errorf("%s still names a single tunnel: %v", gone, out[gone])
+		}
+	}
+	if note := out["note"].(string); !strings.Contains(note, "does not know") {
+		t.Fatalf("note = %q", note)
 	}
 }

@@ -378,9 +378,29 @@ type Deps interface {
 	// service records it among the rejected entries and returns no error.
 	AddSingboxSubscriptionServer(ctx context.Context, id, shareLink string) (SingboxServerAdded, error)
 
+	// ListSingboxAWGOutbounds returns every sing-box outbound bound to an
+	// AWG or WireGuard tunnel interface; the tool pages them.
+	ListSingboxAWGOutbounds(ctx context.Context) ([]SingboxAWGOutbound, error)
+	// GetKeenDNSCloud reads the "Keenetic cloud through a tunnel" setting
+	// and its observed state.
+	GetKeenDNSCloud(ctx context.Context) (KeenDNSCloud, error)
+
 	// FIRCStatus observes the firc daemon while AWGM Route is selected.
 	// offset is the index of the first group returned.
 	FIRCStatus(ctx context.Context, offset int) (FIRCStatus, error)
+
+	// FIRCControl starts, stops or restarts AWGM Route the way the web
+	// interface's buttons do. A start can outlast the call: the result is
+	// then Pending and the action goes on.
+	FIRCControl(ctx context.Context, action string) (FIRCControlResult, error)
+
+	// FIRCAddRule adds one rule, already checked by NormalizeFIRCRule, to
+	// a group and reads the group back to report the rule with its id.
+	FIRCAddRule(ctx context.Context, groupID string, rule FIRCNewRule) (FIRCRuleChange, error)
+	// FIRCRemoveRule removes one of a group's own rules and returns it.
+	FIRCRemoveRule(ctx context.Context, groupID, ruleID string) (FIRCRuleChange, error)
+	// FIRCSyncGroup queues a download of the group's subscribed lists.
+	FIRCSyncGroup(ctx context.Context, groupID string) (FIRCSyncResult, error)
 
 	// FIRCSelected reports whether AWGM Route is the selected routing
 	// engine. known is false until settings were read. It is a memory

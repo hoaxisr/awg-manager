@@ -95,7 +95,7 @@ func requireConf(config string) error {
 func registerTunnelTools(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "list_tunnels",
-		Description: "List AWG/WireGuard tunnels with runtime state (running/stopped), enabled flag, backend, endpoint and whether the default route goes through them. " +
+		Description: "List AWG/WireGuard tunnels with runtime state (running/stopped), enabled flag, backend and endpoint. defaultRoute only says a tunnel is registered as an internet connection the router may choose; several can have it, and which connection carries unrouted traffic is the router's own ranking, not shown here. " +
 			"Only these are tunnels: sing-box proxies are in list_singbox_tunnels and sing-box subscriptions in list_singbox_subscriptions, so an empty list does not mean the router has no VPN.",
 		Annotations: readOnly("List tunnels"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, tunnelsOut, error) {
@@ -118,7 +118,7 @@ func registerTunnelTools(s *mcp.Server, d Deps) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "control_tunnel",
-		Description: "Start, stop or restart a tunnel; enable/disable it (autostart); or make it the default route (set_default_route/unset_default_route). Reversible.",
+		Description: "Start, stop or restart a tunnel; enable/disable it (autostart); or register/unregister it as an internet connection the router may choose and access policies can use (set_default_route/unset_default_route; this does not by itself send traffic through it). Reversible.",
 		Annotations: safeWrite("Control tunnel", true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in controlIn) (*mcp.CallToolResult, controlOut, error) {
 		if err := requireTunnelID(in.TunnelID); err != nil {

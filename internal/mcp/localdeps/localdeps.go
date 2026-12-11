@@ -37,6 +37,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/pingcheck"
 	"github.com/hoaxisr/awg-manager/internal/routing"
 	"github.com/hoaxisr/awg-manager/internal/singbox"
+	"github.com/hoaxisr/awg-manager/internal/singbox/awgoutbounds"
 	"github.com/hoaxisr/awg-manager/internal/singbox/dnsrewrite"
 	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
@@ -77,6 +78,31 @@ type (
 		// since, oldest first; fircpkg.EventsPageSize records make a
 		// full page.
 		Events(ctx context.Context, since int64) (fircpkg.EventsPage, error)
+	}
+	// FIRCPackage is the firc package API of the web interface
+	// (*api.FircPkgHandler): the same status body and the same start,
+	// stop and restart, hints to the open interface included.
+	FIRCPackage interface {
+		Status(ctx context.Context) (api.FircStatus, error)
+		Control(ctx context.Context, action string) error
+		// MigrationUnfinished: the move to the firc package is under way
+		// and the daemon must not be written to.
+		MigrationUnfinished() bool
+	}
+	// AWGOutbounds is *api.AWGOutboundsHandler: the list its page shows.
+	AWGOutbounds interface {
+		Tags(ctx context.Context) ([]awgoutbounds.TagInfo, error)
+	}
+	// KeenDNSCloud is *api.KeenDNSCloudHandler: the body of its GET.
+	KeenDNSCloud interface {
+		Data(ctx context.Context) api.KeenDNSCloudData
+	}
+	// FIRCWrites are the single-object writes to the firc daemon, the
+	// same requests its own interface sends.
+	FIRCWrites interface {
+		AddGroupRule(ctx context.Context, groupID string, rule fircpkg.NewRule) error
+		DeleteGroupRule(ctx context.Context, groupID, ruleID string) error
+		SyncGroup(ctx context.Context, groupID string) error
 	}
 	// ManagedServers is the subset of *managed.Service the peer tools use.
 	ManagedServers interface {
@@ -283,7 +309,17 @@ type Config struct {
 	// FIRC and RoutingEngine serve get_firc_status. A nil FIRC makes it
 	// report AWGM Route unavailable (a typed nil is not nil); a nil
 	// RoutingEngine leaves the engine selection unknown.
-	FIRC          FIRCRuntime
+	FIRC FIRCRuntime
+	// FIRCPackage is optional: without it get_firc_status has no package
+	// part and control_firc is unavailable.
+	FIRCPackage FIRCPackage
+	// FIRCWrites is optional: without it the AWGM Route rule tools are
+	// unavailable.
+	FIRCWrites FIRCWrites
+	// AWGOutbounds and KeenDNSCloud are optional: their reads answer
+	// "not available" without them.
+	AWGOutbounds  AWGOutbounds
+	KeenDNSCloud  KeenDNSCloud
 	RoutingEngine func() (string, bool)
 	// Resolve looks a hostname up. Injected rather than called directly so
 	// tests need no network; nil disables explain_route's subnet leg.
@@ -331,6 +367,7 @@ type Local struct {
 	singboxLog *logging.ScopedLogger
 	rewriteLog *logging.ScopedLogger
 	subLog     *logging.ScopedLogger
+	fircLog    *logging.ScopedLogger
 }
 
 // New wires a Local. It does not validate cfg: nil fields are checked per
@@ -351,6 +388,10 @@ func New(cfg Config) *Local {
 		// Same scope as api.SubscriptionHandler: user actions on
 		// subscriptions go to routing/subscription, not the sing-box bucket.
 		subLog: logging.NewScopedLogger(cfg.AppLog, logging.GroupRouting, logging.SubSubscription),
+		// AWGM Route has no journal scope of its own: the panel's handlers
+		// for it write none. What an agent changed there goes next to the
+		// record of its call, system/mcp.
+		fircLog: logging.NewScopedLogger(cfg.AppLog, logging.GroupSystem, logging.SubMcp),
 	}
 }
 
