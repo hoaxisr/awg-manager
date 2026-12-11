@@ -1416,6 +1416,9 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.fircReader != nil {
 		fircRuntime = s.fircReader
 	}
+	// The reader of the daemon also carries its three writes; a reader
+	// without them (tests) leaves the rule tools unavailable.
+	fircWrites, _ := s.fircReader.(localdeps.FIRCWrites)
 	// A nil *api.FircPkgHandler in the interface would not be nil.
 	var fircPackage localdeps.FIRCPackage
 	if s.fircPkgHandler != nil {
@@ -1458,6 +1461,7 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		SystemInfo:      h.systemHandler.InfoData,
 		FIRC:            fircRuntime,
 		FIRCPackage:     fircPackage,
+		FIRCWrites:      fircWrites,
 		RoutingEngine:   s.settings.CachedRoutingEngine,
 		Resolve:         resolveHost,
 		Bus:             bus,

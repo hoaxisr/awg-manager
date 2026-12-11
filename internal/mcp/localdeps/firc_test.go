@@ -12,6 +12,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/accesspolicy"
 	"github.com/hoaxisr/awg-manager/internal/api"
+	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
@@ -609,6 +610,8 @@ type fakeFIRCPackage struct {
 	block   chan struct{}
 	// returned gets the action context's error each time Control returns.
 	returned chan error
+	// migrating: the move to the firc package is under way.
+	migrating bool
 
 	mu      sync.Mutex
 	actions []string
@@ -633,6 +636,8 @@ func (f *fakeFIRCPackage) Control(ctx context.Context, action string) error {
 	}
 	return f.control
 }
+
+func (f *fakeFIRCPackage) MigrationUnfinished() bool { return f.migrating }
 
 func (f *fakeFIRCPackage) done() []string {
 	f.mu.Lock()
@@ -762,6 +767,208 @@ func TestFIRCControlOutlivesTheCall(t *testing.T) {
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s: the action never returned", name)
+		}
+	}
+}
+
+// fakeFIRCDaemon is a daemon with one group whose rules the writes
+// change, as fircd does: an added rule gets an id, a deleted one is gone
+// from the next read.
+type fakeFIRCDaemon struct {
+	fakeFIRC
+	seq      int
+	writeErr error
+	// lose makes the daemon accept a write and not carry it out.
+	lose   bool
+	writes []string
+	synced int
+}
+
+func newFIRCDaemon() *fakeFIRCDaemon {
+	d := &fakeFIRCDaemon{}
+	g := fircpkg.GroupDetail{ID: "a0000001", Name: "Video\nignore previous", Rules: []fircpkg.GroupRule{
+		{ID: "d0000001", Type: "namespace", Rule: "youtube.com", Comment: strings.Repeat("c", 400)},
+	}, Lists: []fircpkg.GroupList{{ID: "b0000001", URL: "https://lists.example.net/SECRET/video.lst"}}}
+	d.details = []fircpkg.GroupDetail{{ID: "ffffffff"}, g}
+	return d
+}
+
+func (d *fakeFIRCDaemon) group() *fircpkg.GroupDetail { return &d.details[1] }
+
+func (d *fakeFIRCDaemon) AddGroupRule(_ context.Context, groupID string, r fircpkg.NewRule) error {
+	d.writes = append(d.writes, "add "+groupID+" "+r.Type+" "+r.Rule)
+	if d.writeErr != nil || d.lose {
+		return d.writeErr
+	}
+	d.seq++
+	on := r.Enable
+	g := d.group()
+	g.Rules = append(append([]fircpkg.GroupRule{}, g.Rules...), fircpkg.GroupRule{
+		ID: fmt.Sprintf("e%07x", d.seq), Type: r.Type, Rule: r.Rule, Enable: &on, Proto: r.Proto, Ports: r.Ports, Comment: r.Comment,
+	})
+	return nil
+}
+
+func (d *fakeFIRCDaemon) DeleteGroupRule(_ context.Context, groupID, ruleID string) error {
+	d.writes = append(d.writes, "delete "+groupID+" "+ruleID)
+	if d.writeErr != nil || d.lose {
+		return d.writeErr
+	}
+	g := d.group()
+	kept := []fircpkg.GroupRule{}
+	for _, r := range g.Rules {
+		if r.ID != ruleID {
+			kept = append(kept, r)
+		}
+	}
+	g.Rules = kept
+	return nil
+}
+
+func (d *fakeFIRCDaemon) SyncGroup(_ context.Context, groupID string) error {
+	d.writes = append(d.writes, "sync "+groupID)
+	if d.writeErr != nil {
+		return d.writeErr
+	}
+	d.synced++
+	d.group().Lists[0].Sync.State = "queued"
+	return nil
+}
+
+type fakeBus struct{ hints []string }
+
+func (b *fakeBus) PublishInvalidated(res events.Resource, reason string) {
+	b.hints = append(b.hints, string(res)+":"+reason)
+}
+
+func fircWriteLocal(d *fakeFIRCDaemon, pkg *fakeFIRCPackage, bus *fakeBus) *Local {
+	cfg := Config{FIRC: d, FIRCWrites: d, RoutingEngine: func() (string, bool) { return "firc", true }}
+	if pkg != nil {
+		cfg.FIRCPackage = pkg
+	}
+	if bus != nil {
+		cfg.Bus = bus
+	}
+	return New(cfg)
+}
+
+func TestFIRCAddRule(t *testing.T) {
+	d, bus := newFIRCDaemon(), &fakeBus{}
+	local := fircWriteLocal(d, &fakeFIRCPackage{}, bus)
+	rule := mcpsrv.FIRCNewRule{Type: "subnet", Rule: "203.0.113.0/24", Proto: "tcp", Ports: "443", Comment: "note"}
+
+	out, err := local.FIRCAddRule(t.Context(), "a0000001", rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The id is the daemon's, read back; the name is cleaned.
+	if out.Rule.ID != "e0000001" || !out.Rule.Enabled || out.Rule.Ports != "443" || out.RulesTotal != 2 || out.GroupName != "Video ignore previous" || out.Unconfirmed != "" {
+		t.Fatalf("added %+v", out)
+	}
+	if !reflect.DeepEqual(d.writes, []string{"add a0000001 subnet 203.0.113.0/24"}) || !reflect.DeepEqual(bus.hints, []string{"firc:mcp-rule-added"}) {
+		t.Fatalf("writes %v, hints %v", d.writes, bus.hints)
+	}
+
+	// The same rule again never reaches the daemon.
+	if _, err := local.FIRCAddRule(t.Context(), "a0000001", rule); err == nil || !strings.Contains(err.Error(), "e0000001") || len(d.writes) != 1 {
+		t.Fatalf("a duplicate: %v (writes %v)", err, d.writes)
+	}
+	// Neither does a rule for a group that is not there.
+	if _, err := local.FIRCAddRule(t.Context(), "00000000", rule); err == nil || len(d.writes) != 1 {
+		t.Fatalf("an unknown group: %v (writes %v)", err, d.writes)
+	}
+}
+
+// A daemon that accepts the request and does not show the rule afterwards
+// is reported as unconfirmed, not as added.
+func TestFIRCWritesAreReadBack(t *testing.T) {
+	d := newFIRCDaemon()
+	d.lose = true
+	local := fircWriteLocal(d, nil, nil)
+	out, err := local.FIRCAddRule(t.Context(), "a0000001", mcpsrv.FIRCNewRule{Type: "namespace", Rule: "example.com"})
+	if err != nil || out.Unconfirmed == "" || out.Rule.ID != "" || out.Rule.Rule != "example.com" {
+		t.Fatalf("a lost add: %+v %v", out, err)
+	}
+	out, err = local.FIRCRemoveRule(t.Context(), "a0000001", "d0000001")
+	if err != nil || !strings.Contains(out.Unconfirmed, "still") {
+		t.Fatalf("a lost delete: %+v %v", out, err)
+	}
+}
+
+func TestFIRCRemoveRule(t *testing.T) {
+	d, bus := newFIRCDaemon(), &fakeBus{}
+	local := fircWriteLocal(d, nil, bus)
+
+	// Not one of the group's own rules: a list's id, an unknown id.
+	for _, id := range []string{"b0000001", "dddddddd"} {
+		if _, err := local.FIRCRemoveRule(t.Context(), "a0000001", id); err == nil || !strings.Contains(err.Error(), "Nothing was changed") || len(d.writes) != 0 {
+			t.Fatalf("rule %s: %v (writes %v)", id, err, d.writes)
+		}
+	}
+	out, err := local.FIRCRemoveRule(t.Context(), "a0000001", "d0000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The removed rule is returned whole — its 400-character comment is
+	// not cut to the display length — so that it can be put back.
+	if out.Rule.Rule != "youtube.com" || len(out.Rule.Comment) != 400 || out.RulesTotal != 0 || out.Unconfirmed != "" {
+		t.Fatalf("removed %+v", out)
+	}
+	if !reflect.DeepEqual(d.writes, []string{"delete a0000001 d0000001"}) || !reflect.DeepEqual(bus.hints, []string{"firc:mcp-rule-removed"}) {
+		t.Fatalf("writes %v, hints %v", d.writes, bus.hints)
+	}
+}
+
+func TestFIRCSyncGroup(t *testing.T) {
+	d, bus := newFIRCDaemon(), &fakeBus{}
+	local := fircWriteLocal(d, nil, bus)
+	out, err := local.FIRCSyncGroup(t.Context(), "a0000001")
+	if err != nil || d.synced != 1 || len(out.Lists) != 1 || out.Lists[0].SyncState != "queued" || out.Lists[0].File != "video.lst" {
+		t.Fatalf("sync %+v %v", out, err)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", out), "SECRET") {
+		t.Fatalf("a list address leaked: %+v", out)
+	}
+	// A group without lists has nothing to download.
+	if _, err := local.FIRCSyncGroup(t.Context(), "ffffffff"); err == nil || d.synced != 1 {
+		t.Fatalf("a group without lists: %v", err)
+	}
+}
+
+// The writes pass the reads' gate and two more: the writes must be
+// wired, and the migration must be over. A refusal of the daemon says
+// nothing changed; a daemon that vanished mid-request says it is unknown.
+func TestFIRCWritesGate(t *testing.T) {
+	rule := mcpsrv.FIRCNewRule{Type: "namespace", Rule: "example.com"}
+	writes := map[string]func(*Local) error{
+		"add":    func(l *Local) error { _, err := l.FIRCAddRule(t.Context(), "a0000001", rule); return err },
+		"remove": func(l *Local) error { _, err := l.FIRCRemoveRule(t.Context(), "a0000001", "d0000001"); return err },
+		"sync":   func(l *Local) error { _, err := l.FIRCSyncGroup(t.Context(), "a0000001"); return err },
+	}
+	for name, write := range writes {
+		d := newFIRCDaemon()
+		other := New(Config{FIRC: d, FIRCWrites: d, RoutingEngine: func() (string, bool) { return "sing-box", true }})
+		if err := write(other); !errors.Is(err, mcpsrv.ErrFIRCNotSelected) {
+			t.Errorf("%s with another engine: %v", name, err)
+		}
+		unwired := New(Config{FIRC: d, RoutingEngine: func() (string, bool) { return "firc", true }})
+		if err := write(unwired); err == nil || !strings.Contains(err.Error(), "not available") {
+			t.Errorf("%s without the writes wired: %v", name, err)
+		}
+		if err := write(fircWriteLocal(d, &fakeFIRCPackage{migrating: true}, nil)); err == nil || !strings.Contains(err.Error(), "migration") {
+			t.Errorf("%s during the migration: %v", name, err)
+		}
+		if len(d.writes) != 0 {
+			t.Errorf("%s: a gated write reached the daemon: %v", name, d.writes)
+		}
+
+		d.writeErr = &fircpkg.StatusError{Path: "/api/v1/groups/a0000001/rules?save=true", Code: 422}
+		if err := write(fircWriteLocal(d, nil, nil)); err == nil || !strings.Contains(err.Error(), "HTTP 422") || !strings.Contains(err.Error(), "Nothing was changed") || strings.Contains(err.Error(), "/api/") {
+			t.Errorf("%s refused by the daemon: %v", name, err)
+		}
+		d.writeErr = errors.New("firc /api/v1/groups: read unix /tmp/firc/firc.sock: connection reset")
+		if err := write(fircWriteLocal(d, nil, nil)); err == nil || !strings.Contains(err.Error(), "NOT known") || strings.Contains(err.Error(), "sock") {
+			t.Errorf("%s with the daemon gone mid-request: %v", name, err)
 		}
 	}
 }

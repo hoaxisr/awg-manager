@@ -387,6 +387,14 @@ type Deps interface {
 	// then Pending and the action goes on.
 	FIRCControl(ctx context.Context, action string) (FIRCControlResult, error)
 
+	// FIRCAddRule adds one rule, already checked by NormalizeFIRCRule, to
+	// a group and reads the group back to report the rule with its id.
+	FIRCAddRule(ctx context.Context, groupID string, rule FIRCNewRule) (FIRCRuleChange, error)
+	// FIRCRemoveRule removes one of a group's own rules and returns it.
+	FIRCRemoveRule(ctx context.Context, groupID, ruleID string) (FIRCRuleChange, error)
+	// FIRCSyncGroup queues a download of the group's subscribed lists.
+	FIRCSyncGroup(ctx context.Context, groupID string) (FIRCSyncResult, error)
+
 	// FIRCSelected reports whether AWGM Route is the selected routing
 	// engine. known is false until settings were read. It is a memory
 	// read: no daemon is asked, so it is safe on every explain_route.

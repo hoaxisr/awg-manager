@@ -45,6 +45,11 @@ type Fake struct {
 	FIRCControlErr     error
 	FIRCControlPending bool
 	FIRCControlled     []string
+	// FIRCMigrating: the move to the firc package is under way, and the
+	// daemon is not written to. FIRCSynced counts started list downloads.
+	FIRCMigrating bool
+	FIRCSynced    int
+	fircRuleSeq   int
 	// FIRCDaemonStopped: the daemon process is down, as after stop.
 	FIRCDaemonStopped bool
 	// FIRCEngineUnknown: settings were not read yet, the selection is
@@ -386,6 +391,68 @@ func (f *Fake) fircUp() error {
 		return mcpsrv.ErrFIRCNoAnswer
 	}
 	return nil
+}
+
+// fircWritable is the adapter's gate of the AWGM Route writes.
+func (f *Fake) fircWritable(groupID string) error {
+	if err := f.fircUp(); err != nil {
+		return err
+	}
+	if f.FIRCMigrating {
+		return fmt.Errorf("the migration to the firc package is still under way and AWGM Route is not changed meanwhile (get_firc_status, package.migration). Nothing was changed")
+	}
+	if groupID != "a0000001" {
+		return fmt.Errorf("no AWGM Route group has id %q; get_firc_status lists them", groupID)
+	}
+	return nil
+}
+
+// FIRCAddRule mirrors the adapter over the daemon: a rule the group
+// already has is refused, and the daemon gives the new one its id.
+func (f *Fake) FIRCAddRule(_ context.Context, groupID string, rule mcpsrv.FIRCNewRule) (mcpsrv.FIRCRuleChange, error) {
+	if err := f.fircWritable(groupID); err != nil {
+		return mcpsrv.FIRCRuleChange{}, err
+	}
+	for _, have := range f.FIRCRules {
+		if mcpsrv.SameFIRCRule(have, rule) {
+			return mcpsrv.FIRCRuleChange{}, fmt.Errorf("the group already has this rule (id %s); nothing was added", have.ID)
+		}
+	}
+	f.fircRuleSeq++
+	added := mcpsrv.FIRCRule{
+		ID: fmt.Sprintf("e%07x", f.fircRuleSeq), Type: rule.Type, Rule: rule.Rule, Enabled: !rule.Disable,
+		Proto: rule.Proto, Ports: rule.Ports, Comment: rule.Comment,
+	}
+	f.FIRCRules = append(f.FIRCRules, added)
+	return mcpsrv.FIRCRuleChange{GroupID: groupID, GroupName: "VPN", Rule: added, RulesTotal: len(f.FIRCRules)}, nil
+}
+
+// FIRCRemoveRule removes one of the group's own rules and hands it back.
+func (f *Fake) FIRCRemoveRule(_ context.Context, groupID, ruleID string) (mcpsrv.FIRCRuleChange, error) {
+	if err := f.fircWritable(groupID); err != nil {
+		return mcpsrv.FIRCRuleChange{}, err
+	}
+	for i, have := range f.FIRCRules {
+		if have.ID == ruleID {
+			f.FIRCRules = append(append([]mcpsrv.FIRCRule{}, f.FIRCRules[:i]...), f.FIRCRules[i+1:]...)
+			return mcpsrv.FIRCRuleChange{GroupID: groupID, GroupName: "VPN", Rule: have, RulesTotal: len(f.FIRCRules)}, nil
+		}
+	}
+	return mcpsrv.FIRCRuleChange{}, fmt.Errorf("the group has no rule of its own with id %q; get_firc_group lists them, and rules of subscribed lists are not removed here. Nothing was changed", ruleID)
+}
+
+// FIRCSyncGroup queues the one list of the group: the download itself
+// runs after the answer, so the list is reported as queued.
+func (f *Fake) FIRCSyncGroup(_ context.Context, groupID string) (mcpsrv.FIRCSyncResult, error) {
+	if err := f.fircWritable(groupID); err != nil {
+		return mcpsrv.FIRCSyncResult{}, err
+	}
+	f.FIRCSynced++
+	return mcpsrv.FIRCSyncResult{
+		GroupID: groupID, GroupName: "VPN",
+		Lists: []mcpsrv.FIRCRuleList{{ID: "b0000001", Host: "lists.example.net", File: "video.lst", RulesTotal: 1200, SyncState: "queued"}},
+		Note:  "the download was started and runs on; read get_firc_group in a little while for each list's syncState and lastUpdate",
+	}, nil
 }
 
 // FIRCSelected mirrors the cached setting the adapter reads.

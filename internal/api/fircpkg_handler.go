@@ -258,6 +258,13 @@ func fircPkgRefusal(err error) (msg, code string, ok bool) {
 // (MCP): то же тело, что у GET /api/firc/status.
 func (h *FircPkgHandler) Status(ctx context.Context) (FircStatus, error) { return h.status(ctx) }
 
+// MigrationUnfinished — идёт переезд на пакет firc: прозрачный прокси в это
+// время мутации демону не пропускает (переезд сверяет число групп и
+// туннелей), и тот, кто пишет демону мимо прокси, обязан спросить то же.
+func (h *FircPkgHandler) MigrationUnfinished() bool {
+	return h.mig != nil && h.mig.Unfinished()
+}
+
 // ErrFircBadAction — Control получил действие не из start, stop, restart.
 var ErrFircBadAction = errors.New("unsupported action")
 

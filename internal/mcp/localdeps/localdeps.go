@@ -84,6 +84,16 @@ type (
 	FIRCPackage interface {
 		Status(ctx context.Context) (api.FircStatus, error)
 		Control(ctx context.Context, action string) error
+		// MigrationUnfinished: the move to the firc package is under way
+		// and the daemon must not be written to.
+		MigrationUnfinished() bool
+	}
+	// FIRCWrites are the single-object writes to the firc daemon, the
+	// same requests its own interface sends.
+	FIRCWrites interface {
+		AddGroupRule(ctx context.Context, groupID string, rule fircpkg.NewRule) error
+		DeleteGroupRule(ctx context.Context, groupID, ruleID string) error
+		SyncGroup(ctx context.Context, groupID string) error
 	}
 	// ManagedServers is the subset of *managed.Service the peer tools use.
 	ManagedServers interface {
@@ -293,7 +303,10 @@ type Config struct {
 	FIRC FIRCRuntime
 	// FIRCPackage is optional: without it get_firc_status has no package
 	// part and control_firc is unavailable.
-	FIRCPackage   FIRCPackage
+	FIRCPackage FIRCPackage
+	// FIRCWrites is optional: without it the AWGM Route rule tools are
+	// unavailable.
+	FIRCWrites    FIRCWrites
 	RoutingEngine func() (string, bool)
 	// Resolve looks a hostname up. Injected rather than called directly so
 	// tests need no network; nil disables explain_route's subnet leg.

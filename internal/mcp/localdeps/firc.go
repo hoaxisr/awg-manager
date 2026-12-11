@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/api"
+	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
@@ -217,6 +218,179 @@ func fircControlError(err error) error {
 		return fmt.Errorf("the firc package is %s, and this action needs it installed and supported (get_firc_status, package). Nothing was changed", token(string(notReady.Info.State)))
 	}
 	return fmt.Errorf("the action failed and may have left AWGM Route half-switched — read get_firc_status: %s", sanitizeText(err.Error(), maxMessageRunes))
+}
+
+// fircWriter is the gate of the AWGM Route writes: the reads' gate, then
+// the two things the web interface's proxy to the daemon checks before
+// it lets a mutation through.
+func (l *Local) fircWriter() (FIRCRuntime, FIRCWrites, error) {
+	r, err := l.fircReader()
+	if err != nil {
+		return nil, nil, err
+	}
+	if l.c.FIRCWrites == nil {
+		return nil, nil, errUnavailable("changing AWGM Route rules")
+	}
+	if l.c.FIRCPackage != nil && l.c.FIRCPackage.MigrationUnfinished() {
+		return nil, nil, errors.New("the migration to the firc package is still under way and AWGM Route is not changed meanwhile (get_firc_status, package.migration). Nothing was changed")
+	}
+	return r, l.c.FIRCWrites, nil
+}
+
+// fircGroupByID reads every group with its rules and picks one. The
+// daemon has no read of a single group.
+func fircGroupByID(ctx context.Context, r FIRCRuntime, id string) (*fircpkg.GroupDetail, error) {
+	groups, err := r.GroupsWithRules(ctx)
+	if err != nil || groups == nil {
+		return nil, fircFailure(ctx, err)
+	}
+	for i := range groups {
+		if groups[i].ID == id {
+			return &groups[i], nil
+		}
+	}
+	return nil, fmt.Errorf("no AWGM Route group has id %q; get_firc_status lists them", id)
+}
+
+// fircWriteError words a write the daemon did not carry out. Its answer
+// is not quoted: only whether it refused (nothing changed) or could not
+// be reached (unknown).
+func fircWriteError(ctx context.Context, err error, what string) error {
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	var status *fircpkg.StatusError
+	if errors.As(err, &status) && status.Code >= 400 && status.Code < 500 {
+		return fmt.Errorf("the AWGM Route daemon refused to %s (HTTP %d). Nothing was changed", what, status.Code)
+	}
+	return fmt.Errorf("the AWGM Route daemon did not confirm it could %s; it is NOT known whether anything changed — read get_firc_group", what)
+}
+
+func fircRuleOf(r fircpkg.GroupRule) mcpsrv.FIRCRule {
+	return mcpsrv.FIRCRule{
+		ID: sanitizeLabel(r.ID), Type: token(r.Type), Rule: sanitizeText(r.Rule, maxFIRCRuleRunes),
+		Enabled: r.Enable == nil || *r.Enable,
+		Proto:   token(r.Proto), Ports: sanitizeText(r.Ports, maxSettingRunes), Comment: sanitizeText(r.Comment, maxFIRCRuleRunes),
+	}
+}
+
+func (l *Local) FIRCAddRule(ctx context.Context, groupID string, rule mcpsrv.FIRCNewRule) (mcpsrv.FIRCRuleChange, error) {
+	r, w, err := l.fircWriter()
+	if err != nil {
+		return mcpsrv.FIRCRuleChange{}, err
+	}
+	g, err := fircGroupByID(ctx, r, groupID)
+	if err != nil {
+		return mcpsrv.FIRCRuleChange{}, err
+	}
+	before := make(map[string]bool, len(g.Rules))
+	for _, have := range g.Rules {
+		before[have.ID] = true
+		if mcpsrv.SameFIRCRule(fircRuleOf(have), rule) {
+			return mcpsrv.FIRCRuleChange{}, fmt.Errorf("the group already has this rule (id %s); nothing was added", sanitizeLabel(have.ID))
+		}
+	}
+	err = w.AddGroupRule(ctx, groupID, fircpkg.NewRule{
+		Type: rule.Type, Rule: rule.Rule, Enable: !rule.Disable, Proto: rule.Proto, Ports: rule.Ports, Comment: rule.Comment,
+	})
+	if err != nil {
+		return mcpsrv.FIRCRuleChange{}, fircWriteError(ctx, err, "add the rule")
+	}
+	l.publish(events.ResourceFirc, "mcp-rule-added")
+
+	out := mcpsrv.FIRCRuleChange{
+		GroupID: sanitizeLabel(g.ID), GroupName: sanitizeLabel(g.Name), RulesTotal: len(g.Rules) + 1,
+		// What was sent, in case the read back fails: the id is then empty.
+		Rule: mcpsrv.FIRCRule{Type: rule.Type, Rule: rule.Rule, Enabled: !rule.Disable, Proto: rule.Proto, Ports: rule.Ports, Comment: rule.Comment},
+	}
+	after, err := fircGroupByID(ctx, r, groupID)
+	if err != nil {
+		out.Unconfirmed = "the group could not be read back"
+		return out, nil
+	}
+	out.RulesTotal = len(after.Rules)
+	for _, have := range after.Rules {
+		if got := fircRuleOf(have); !before[have.ID] && mcpsrv.SameFIRCRule(got, rule) {
+			out.Rule = got
+			return out, nil
+		}
+	}
+	out.Unconfirmed = "the rule is not among the group's rules as read back"
+	return out, nil
+}
+
+func (l *Local) FIRCRemoveRule(ctx context.Context, groupID, ruleID string) (mcpsrv.FIRCRuleChange, error) {
+	r, w, err := l.fircWriter()
+	if err != nil {
+		return mcpsrv.FIRCRuleChange{}, err
+	}
+	g, err := fircGroupByID(ctx, r, groupID)
+	if err != nil {
+		return mcpsrv.FIRCRuleChange{}, err
+	}
+	var removed *fircpkg.GroupRule
+	for i := range g.Rules {
+		if g.Rules[i].ID == ruleID {
+			removed = &g.Rules[i]
+			break
+		}
+	}
+	if removed == nil {
+		return mcpsrv.FIRCRuleChange{}, fmt.Errorf("the group has no rule of its own with id %q; get_firc_group lists them, and rules of subscribed lists are not removed here. Nothing was changed", ruleID)
+	}
+	if err := w.DeleteGroupRule(ctx, groupID, ruleID); err != nil {
+		return mcpsrv.FIRCRuleChange{}, fircWriteError(ctx, err, "remove the rule")
+	}
+	l.publish(events.ResourceFirc, "mcp-rule-removed")
+
+	// The removed rule goes back whole, not cut for display: it is what
+	// add_firc_rule needs to restore it.
+	rule := fircRuleOf(*removed)
+	rule.Rule, rule.Comment = sanitizeText(removed.Rule, maxSettingRunes), sanitizeText(removed.Comment, maxSettingRunes)
+	out := mcpsrv.FIRCRuleChange{GroupID: sanitizeLabel(g.ID), GroupName: sanitizeLabel(g.Name), Rule: rule, RulesTotal: len(g.Rules) - 1}
+	after, err := fircGroupByID(ctx, r, groupID)
+	if err != nil {
+		out.Unconfirmed = "the group could not be read back"
+		return out, nil
+	}
+	out.RulesTotal = len(after.Rules)
+	for _, have := range after.Rules {
+		if have.ID == ruleID {
+			out.Unconfirmed = "the rule is still among the group's rules as read back"
+			break
+		}
+	}
+	return out, nil
+}
+
+func (l *Local) FIRCSyncGroup(ctx context.Context, groupID string) (mcpsrv.FIRCSyncResult, error) {
+	r, w, err := l.fircWriter()
+	if err != nil {
+		return mcpsrv.FIRCSyncResult{}, err
+	}
+	g, err := fircGroupByID(ctx, r, groupID)
+	if err != nil {
+		return mcpsrv.FIRCSyncResult{}, err
+	}
+	if len(g.Lists) == 0 {
+		return mcpsrv.FIRCSyncResult{}, errors.New("the group subscribes to no lists, so there is nothing to download. Nothing was changed")
+	}
+	if err := w.SyncGroup(ctx, groupID); err != nil {
+		return mcpsrv.FIRCSyncResult{}, fircWriteError(ctx, err, "start the download")
+	}
+	l.publish(events.ResourceFirc, "mcp-group-sync")
+
+	out := mcpsrv.FIRCSyncResult{
+		GroupID: sanitizeLabel(g.ID), GroupName: sanitizeLabel(g.Name),
+		Note: "the download was started and runs on; read get_firc_group in a little while for each list's syncState and lastUpdate",
+	}
+	// The lists as they are right after the request; a failed read back
+	// leaves the ones from before it, which is still what the group has.
+	if after, err := fircGroupByID(ctx, r, groupID); err == nil {
+		g = after
+	}
+	out.Lists = fircGroupDetail(g, "", 0).Lists
+	return out, nil
 }
 
 // maxFIRCOutboundRefs bounds the interface → tunnel table of one answer.
