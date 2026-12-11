@@ -1416,6 +1416,11 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.fircReader != nil {
 		fircRuntime = s.fircReader
 	}
+	// A nil *api.FircPkgHandler in the interface would not be nil.
+	var fircPackage localdeps.FIRCPackage
+	if s.fircPkgHandler != nil {
+		fircPackage = s.fircPkgHandler
+	}
 	local := localdeps.New(localdeps.Config{
 		Version:         s.config.Version,
 		InstanceID:      s.instanceID,
@@ -1452,6 +1457,7 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		Clash:           clashForMcp,
 		SystemInfo:      h.systemHandler.InfoData,
 		FIRC:            fircRuntime,
+		FIRCPackage:     fircPackage,
 		RoutingEngine:   s.settings.CachedRoutingEngine,
 		Resolve:         resolveHost,
 		Bus:             bus,

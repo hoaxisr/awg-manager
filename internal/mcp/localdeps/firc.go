@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/api"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
 )
@@ -26,6 +28,10 @@ func (l *Local) FIRCStatus(ctx context.Context, offset int) (mcpsrv.FIRCStatus, 
 		Runtime:      "unknown",
 		GroupsSource: "unknown",
 		Groups:       []mcpsrv.FIRCGroupStatus{},
+		Outbounds:    []mcpsrv.FIRCOutboundRef{},
+		// The package is reported whatever engine is selected: "not
+		// installed" and "migration stuck" are the answers when it is not.
+		Package: l.fircPackage(ctx),
 	}
 	if l.c.RoutingEngine != nil {
 		if engine, known := l.c.RoutingEngine(); known {
@@ -63,6 +69,154 @@ func (l *Local) FIRCStatus(ctx context.Context, offset int) (mcpsrv.FIRCStatus, 
 	}
 	out.Outbounds = l.fircOutbounds(ctx, r, ifaces)
 	return out, nil
+}
+
+// fircPackage reads the package state the web interface shows. nil when
+// it is not wired or could not be read: the groups are still worth
+// returning.
+func (l *Local) fircPackage(ctx context.Context) *mcpsrv.FIRCPackage {
+	if l.c.FIRCPackage == nil {
+		return nil
+	}
+	st, err := l.c.FIRCPackage.Status(ctx)
+	if err != nil {
+		return nil
+	}
+	return fircPackageOf(st)
+}
+
+func fircPackageOf(st api.FircStatus) *mcpsrv.FIRCPackage {
+	out := &mcpsrv.FIRCPackage{
+		State: token(st.State), Version: sanitizeLabel(st.Version), MinVersion: sanitizeLabel(st.MinVersion),
+		// Reason, the operation error and the migration error are the
+		// panel's own sentences, but they can quote opkg or a script.
+		Reason: sanitizeText(st.Reason, maxMessageRunes), DaemonRunning: st.Running, Conflict: st.Conflict,
+		OperationError: sanitizeText(st.Op.Error, maxMessageRunes),
+		LatestVersion:  sanitizeLabel(st.LatestVersion), UpdateAvailable: st.UpdateAvailable,
+	}
+	if st.Op.Busy {
+		out.Operation = token(st.Op.Action)
+	}
+	if m := st.Migration; m != nil {
+		mig := &mcpsrv.FIRCMigration{
+			Phase: token(m.Phase), Finished: m.Phase == string(fircmigrate.PhaseDone), Running: m.Running,
+			AwaitingStart: m.AwaitingStart, Attempts: m.Attempts, Error: sanitizeText(m.Error, maxMessageRunes),
+			Lost: []mcpsrv.FIRCMigrationLoss{},
+		}
+		if r := m.Report; r != nil {
+			mig.Lost, mig.Notes = fircMigrationLosses(r)
+		}
+		out.Migration = mig
+	}
+	return out
+}
+
+// fircMigrationLosses condenses the migration report: what is dropped by
+// kind, with the first few names. The reasons and the full lists are in
+// the AWGM Route tab.
+func fircMigrationLosses(r *fircmigrate.Report) ([]mcpsrv.FIRCMigrationLoss, []string) {
+	lost := []mcpsrv.FIRCMigrationLoss{}
+	add := func(what string, names []string) {
+		if len(names) == 0 {
+			return
+		}
+		row := mcpsrv.FIRCMigrationLoss{What: what, Count: len(names), NamesTotal: len(names), Names: make([]string, 0, min(len(names), mcpsrv.MaxFIRCMigrationNames))}
+		for _, n := range names[:min(len(names), mcpsrv.MaxFIRCMigrationNames)] {
+			row.Names = append(row.Names, sanitizeLabel(n))
+		}
+		lost = append(lost, row)
+	}
+	dropped := func(in []fircmigrate.Dropped) []string {
+		out := make([]string, 0, len(in))
+		for _, d := range in {
+			out = append(out, d.Name)
+		}
+		return out
+	}
+	add("tunnels on protocols firc does not have", dropped(r.DroppedTunnels))
+	add("tunnel sources on protocols firc does not have", dropped(r.DroppedSources))
+	add("groups", dropped(r.DroppedGroups))
+	add("groups that used a dropped tunnel", dropped(r.GroupsUsingDroppedTunnels))
+	add("lists", dropped(r.DroppedLists))
+	add("uplinks", dropped(r.DroppedUplinks))
+	add("proxy groups", r.LostProxyGroups)
+	add("group availability checks", r.LostGroupChecks)
+	add("node filters", r.LostFilters)
+	add("node exclude filters", r.LostFilterExclude)
+	add("servers not found", r.ServersNotFound)
+
+	var notes []string
+	if r.LostGlobal {
+		notes = append(notes, "the Global group and the default target are not carried over")
+	}
+	if r.LostRouterTraffic {
+		notes = append(notes, "routing of the router's own traffic is not carried over")
+	}
+	if r.VlessServerToDirect {
+		notes = append(notes, "a VLESS server that went out through the router now goes out directly")
+	}
+	return lost, notes
+}
+
+// fircControlWait is how long control_firc waits for the action before
+// answering "pending". A start waits for the daemon's socket for up to
+// fircpkg.ControlTimeout, twice the deadline of an MCP call; the action
+// must not be cut short by the call that asked for it — a start aborted
+// halfway is rolled back.
+var fircControlWait = 45 * time.Second
+
+func (l *Local) FIRCControl(ctx context.Context, action string) (mcpsrv.FIRCControlResult, error) {
+	p := l.c.FIRCPackage
+	if p == nil {
+		return mcpsrv.FIRCControlResult{}, errUnavailable("AWGM Route control")
+	}
+	// Same as api.FircPkgHandler.handleControl: the action outlives the
+	// request that started it.
+	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fircpkg.ControlTimeout)
+	done := make(chan error, 1)
+	go func() {
+		defer cancel()
+		done <- p.Control(runCtx, action)
+	}()
+	wait := time.NewTimer(fircControlWait)
+	defer wait.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			return mcpsrv.FIRCControlResult{}, fircControlError(err)
+		}
+	case <-wait.C:
+		return mcpsrv.FIRCControlResult{Pending: true}, nil
+	case <-ctx.Done():
+		return mcpsrv.FIRCControlResult{Pending: true}, nil
+	}
+	st, err := p.Status(ctx)
+	if err != nil {
+		return mcpsrv.FIRCControlResult{StateUnknown: "the package state could not be read"}, nil
+	}
+	return mcpsrv.FIRCControlResult{Selected: st.Selected, DaemonRunning: st.Running}, nil
+}
+
+// fircControlError words a failed start, stop or restart. The engine's
+// refusals changed nothing and get a sentence each; anything else may
+// have left AWGM Route half-switched, and the reader is told so.
+func fircControlError(err error) error {
+	var notReady fircpkg.ErrNotReady
+	switch {
+	case errors.Is(err, fircpkg.ErrSingboxActive):
+		return errors.New("sing-box is running (its tunnels count too) and only one engine runs: stop sing-box first. Nothing was changed")
+	case errors.Is(err, fircpkg.ErrBusy):
+		return errors.New("another start or stop, a firc package operation or the migration is in progress: try again when it finishes. Nothing was changed")
+	case errors.Is(err, fircpkg.ErrForeignDaemon):
+		return errors.New("fircd is running but was not started from the firc package, so the panel cannot stop it. Nothing was changed")
+	case errors.Is(err, fircpkg.ErrNoLegacyRuntime):
+		return errors.New("the old runtime is gone and the migration to the firc package has not finished: AWGM Route starts after it (get_firc_status, package.migration). Nothing was changed")
+	case errors.Is(err, fircpkg.ErrNotSelected):
+		return errors.New("AWGM Route is not the selected engine, so there is nothing to restart: use start. Nothing was changed")
+	case errors.As(err, &notReady):
+		return fmt.Errorf("the firc package is %s, and this action needs it installed and supported (get_firc_status, package). Nothing was changed", token(string(notReady.Info.State)))
+	}
+	return fmt.Errorf("the action failed and may have left AWGM Route half-switched — read get_firc_status: %s", sanitizeText(err.Error(), maxMessageRunes))
 }
 
 // maxFIRCOutboundRefs bounds the interface → tunnel table of one answer.

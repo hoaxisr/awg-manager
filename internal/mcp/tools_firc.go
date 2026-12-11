@@ -39,7 +39,45 @@ type fircEventsIn struct {
 	Limit    int    `json:"limit,omitempty" jsonschema:"how many of the newest matching records to return, 50 by default, at most 200"`
 }
 
+type fircControlIn struct {
+	Action string `json:"action" jsonschema:"start, stop or restart"`
+}
+
 func registerFIRCTools(s *mcp.Server, d Deps) {
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "control_firc",
+		Description: "Start, stop or restart AWGM Route, as the buttons of its tab do. Reversible, but each one interrupts routing, so do it only when the user asked. " +
+			"stop: the daemon stops and no longer starts with the router; every device then goes out directly, past all groups, and sing-box does NOT start by itself. " +
+			"start: makes AWGM Route the routing engine and waits for the daemon; refused while sing-box runs (its tunnels count), because only one engine runs. " +
+			"restart: restarts the daemon of a selected AWGM Route; connections through its groups drop for a few seconds. " +
+			"A start can take up to two minutes: pending true means it is still running, not that it worked.",
+		Annotations: safeWrite("Control AWGM Route", false),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in fircControlIn) (*mcp.CallToolResult, FIRCControlResult, error) {
+		switch in.Action {
+		case FIRCActionStart, FIRCActionStop, FIRCActionRestart:
+		default:
+			return nil, FIRCControlResult{}, fmt.Errorf("action %q is not one of start|stop|restart", in.Action)
+		}
+		out, err := d.FIRCControl(ctx, in.Action)
+		if err != nil {
+			return nil, FIRCControlResult{}, err
+		}
+		out.Action = in.Action
+		// The zero value of the two flags reads as "off and down". When
+		// they were not read, say so in a text block the model cannot miss.
+		switch {
+		case out.Pending:
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{
+				Text: fmt.Sprintf("Action %q on AWGM Route was started and is STILL RUNNING on the router. It is not known to have worked: call get_firc_status in a minute before telling the user anything.", in.Action),
+			}}}, out, nil
+		case out.StateUnknown != "":
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{
+				Text: fmt.Sprintf("Action %q on AWGM Route was done, but the state could not be read back: %s. The resulting state is UNKNOWN — call get_firc_status.", in.Action, out.StateUnknown),
+			}}}, out, nil
+		}
+		return nil, out, nil
+	})
+
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "get_firc_group",
 		Description: "One AWGM Route group: outbound order, device filter, DNS handling, and its own rules, up to 100 per call (page with offset, narrow with contains). outbounds says which tunnel each interface is; rulesSource says whether rules come from the group, from lists, or both. " +

@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/accesspolicy"
+	"github.com/hoaxisr/awg-manager/internal/api"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
@@ -592,6 +596,172 @@ func TestListFile(t *testing.T) {
 	} {
 		if got := listFile(raw); got != want {
 			t.Errorf("listFile(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+type fakeFIRCPackage struct {
+	status    api.FircStatus
+	statusErr error
+	// control is what Control answers; block, when set, holds it until
+	// closed or the action's own context ends.
+	control error
+	block   chan struct{}
+	// returned gets the action context's error each time Control returns.
+	returned chan error
+
+	mu      sync.Mutex
+	actions []string
+}
+
+func (f *fakeFIRCPackage) Status(context.Context) (api.FircStatus, error) {
+	return f.status, f.statusErr
+}
+
+func (f *fakeFIRCPackage) Control(ctx context.Context, action string) error {
+	f.mu.Lock()
+	f.actions = append(f.actions, action)
+	f.mu.Unlock()
+	if f.block != nil {
+		select {
+		case <-f.block:
+		case <-ctx.Done():
+		}
+	}
+	if f.returned != nil {
+		f.returned <- ctx.Err()
+	}
+	return f.control
+}
+
+func (f *fakeFIRCPackage) done() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.actions...)
+}
+
+func TestFIRCStatusCarriesThePackage(t *testing.T) {
+	pkg := &fakeFIRCPackage{status: api.FircStatus{
+		State: "legacy", Version: "0.8.0", MinVersion: "0.9.1", Reason: "old\nruntime", Running: true,
+		Op: fircpkg.OpStatus{Busy: true, Action: "upgrade", Error: "opkg: /opt/secret/path failed"},
+		Migration: &api.FircMigrationStatus{Phase: "copy", Running: true, Attempts: 2, Error: "no route to repo", Report: &fircmigrate.Report{
+			DroppedTunnels:  []fircmigrate.Dropped{{Name: "ss-1", Why: "protocol"}, {Name: "ss\n2", Why: "protocol"}},
+			LostProxyGroups: []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"},
+			LostGlobal:      true,
+		}},
+	}}
+	// Another engine is selected: the package is reported all the same.
+	local := New(Config{FIRC: &fakeFIRC{}, FIRCPackage: pkg, RoutingEngine: func() (string, bool) { return "sing-box", true }})
+	out, err := local.FIRCStatus(t.Context(), 0)
+	if err != nil || out.Package == nil {
+		t.Fatalf("status %+v %v", out, err)
+	}
+	p := out.Package
+	if p.State != "legacy" || p.Version != "0.8.0" || p.MinVersion != "0.9.1" || p.Reason != "old runtime" || !p.DaemonRunning || p.Operation != "upgrade" {
+		t.Fatalf("package %+v", p)
+	}
+	m := p.Migration
+	if m == nil || m.Phase != "copy" || m.Finished || !m.Running || m.Attempts != 2 || m.Error != "no route to repo" {
+		t.Fatalf("migration %+v", m)
+	}
+	if len(m.Lost) != 2 || m.Lost[0].Count != 2 || !reflect.DeepEqual(m.Lost[0].Names, []string{"ss-1", "ss 2"}) {
+		t.Fatalf("lost %+v", m.Lost)
+	}
+	if groups := m.Lost[1]; groups.Count != 10 || groups.NamesTotal != 10 || len(groups.Names) != mcpsrv.MaxFIRCMigrationNames {
+		t.Fatalf("proxy groups %+v", groups)
+	}
+	if len(m.Notes) != 1 || !strings.Contains(m.Notes[0], "Global") {
+		t.Fatalf("notes %q", m.Notes)
+	}
+
+	// Unreadable package state costs the package part, not the answer.
+	pkg.statusErr = errors.New("opkg info dir: permission denied")
+	if out, err := local.FIRCStatus(t.Context(), 0); err != nil || out.Package != nil {
+		t.Fatalf("status with an unreadable package: %+v %v", out, err)
+	}
+}
+
+func TestFIRCControl(t *testing.T) {
+	pkg := &fakeFIRCPackage{status: api.FircStatus{Selected: true, Running: true}}
+	local := New(Config{FIRCPackage: pkg})
+	out, err := local.FIRCControl(t.Context(), "start")
+	if err != nil || out.Pending || !out.Selected || !out.DaemonRunning || !reflect.DeepEqual(pkg.done(), []string{"start"}) {
+		t.Fatalf("start: %+v %v (actions %v)", out, err, pkg.done())
+	}
+
+	// Done, but the state could not be read back: not "off and down".
+	pkg.statusErr = errors.New("boom")
+	if out, err := local.FIRCControl(t.Context(), "restart"); err != nil || out.StateUnknown == "" || out.Pending {
+		t.Fatalf("restart with an unreadable state: %+v %v", out, err)
+	}
+	pkg.statusErr = nil
+
+	if _, err := New(Config{}).FIRCControl(t.Context(), "start"); err == nil || !strings.Contains(err.Error(), "not available") {
+		t.Fatalf("without the package wired: %v", err)
+	}
+}
+
+// Every refusal of the engine says nothing was changed and quotes
+// nothing; an unknown failure says the state may be half-switched.
+func TestFIRCControlErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"sing-box":   {fircpkg.ErrSingboxActive, "stop sing-box first"},
+		"busy":       {fircpkg.ErrBusy, "in progress"},
+		"foreign":    {fircpkg.ErrForeignDaemon, "cannot stop it"},
+		"no runtime": {fircpkg.ErrNoLegacyRuntime, "migration"},
+		"unselected": {fircpkg.ErrNotSelected, "use start"},
+		"not ready":  {fircpkg.ErrNotReady{Info: fircpkg.Info{State: fircpkg.StateUnsupported, Reason: "/opt/secret"}}, "unsupported"},
+	} {
+		pkg := &fakeFIRCPackage{control: fmt.Errorf("wrapped: %w", tc.err)}
+		_, err := New(Config{FIRCPackage: pkg}).FIRCControl(t.Context(), "start")
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "Nothing was changed") || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	pkg := &fakeFIRCPackage{control: errors.New("S99firc start: exit 1\nsecond line")}
+	_, err := New(Config{FIRCPackage: pkg}).FIRCControl(t.Context(), "start")
+	if err == nil || !strings.Contains(err.Error(), "half-switched") || strings.Contains(err.Error(), "\n") || strings.Contains(err.Error(), "Nothing was changed") {
+		t.Fatalf("an unknown failure: %v", err)
+	}
+}
+
+// A start waits for the daemon longer than an MCP call lasts. The call
+// answers "pending" and the action runs on under its own deadline: cut
+// short, the engine would roll the start back.
+func TestFIRCControlOutlivesTheCall(t *testing.T) {
+	old := fircControlWait
+	fircControlWait = 20 * time.Millisecond
+	t.Cleanup(func() { fircControlWait = old })
+
+	pkg := &fakeFIRCPackage{block: make(chan struct{}), returned: make(chan error, 1)}
+	out, err := New(Config{FIRCPackage: pkg}).FIRCControl(t.Context(), "start")
+	if err != nil || !out.Pending {
+		t.Fatalf("a slow start: %+v %v", out, err)
+	}
+
+	// The caller going away must not cancel the action either.
+	fircControlWait = time.Minute
+	pkg2 := &fakeFIRCPackage{block: make(chan struct{}), returned: make(chan error, 1)}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	out, err = New(Config{FIRCPackage: pkg2}).FIRCControl(ctx, "stop")
+	if err != nil || !out.Pending {
+		t.Fatalf("a cancelled caller: %+v %v", out, err)
+	}
+
+	close(pkg.block)
+	close(pkg2.block)
+	for name, p := range map[string]*fakeFIRCPackage{"slow start": pkg, "cancelled caller": pkg2} {
+		select {
+		case ctxErr := <-p.returned:
+			if ctxErr != nil {
+				t.Errorf("%s: the action's context ended with the call: %v", name, ctxErr)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the action never returned", name)
 		}
 	}
 }

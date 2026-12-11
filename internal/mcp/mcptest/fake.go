@@ -39,6 +39,14 @@ type Fake struct {
 	// not be read, as opposed to SingboxExplain nil — no sing-box router.
 	SingboxExplainErr error
 	FIRCNotSelected   bool
+	// FIRCControlErr refuses control_firc with nothing changed;
+	// FIRCControlPending answers that the action is still running.
+	// FIRCControlled records the actions that were carried out.
+	FIRCControlErr     error
+	FIRCControlPending bool
+	FIRCControlled     []string
+	// FIRCDaemonStopped: the daemon process is down, as after stop.
+	FIRCDaemonStopped bool
 	// FIRCEngineUnknown: settings were not read yet, the selection is
 	// not known either way.
 	FIRCEngineUnknown bool
@@ -317,16 +325,43 @@ func (f *Fake) FIRCStatus(_ context.Context, offset int) (mcpsrv.FIRCStatus, err
 	if f.Err != nil {
 		return mcpsrv.FIRCStatus{}, f.Err
 	}
+	pkg := &mcpsrv.FIRCPackage{State: "ready", Version: "0.9.1", MinVersion: "0.9.1", DaemonRunning: !f.FIRCDaemonStopped && !f.FIRCDown}
 	if f.FIRCNotSelected {
 		selected := false
-		return mcpsrv.FIRCStatus{Selected: &selected, Runtime: "unknown", GroupsSource: "unknown", Groups: []mcpsrv.FIRCGroupStatus{}}, nil
+		return mcpsrv.FIRCStatus{Selected: &selected, Runtime: "unknown", GroupsSource: "unknown", Groups: []mcpsrv.FIRCGroupStatus{}, Outbounds: []mcpsrv.FIRCOutboundRef{}, Package: pkg}, nil
 	}
 	selected, live, count := true, true, 1
 	return mcpsrv.FIRCStatus{
 		Selected: &selected, Runtime: "responding", GroupsSource: "runtime", GroupsTotal: &count, GroupsComplete: offset == 0,
 		Groups:    []mcpsrv.FIRCGroupStatus{{ID: "a0000001", Name: "VPN", Enabled: true, ConfiguredOutbounds: []string{"tun0", "tun1"}, Live: &live, ActiveOutbound: "tun1"}}[min(offset, 1):],
-		Outbounds: fakeFIRCOutbounds(),
+		Outbounds: fakeFIRCOutbounds(), Package: pkg,
 	}, nil
+}
+
+// FIRCControl mirrors fircpkg.Engine: start selects AWGM Route and brings
+// the daemon up; stop takes it down and hands the selection back to
+// sing-box; restart is refused unless AWGM Route is selected.
+func (f *Fake) FIRCControl(_ context.Context, action string) (mcpsrv.FIRCControlResult, error) {
+	if f.Err != nil {
+		return mcpsrv.FIRCControlResult{}, f.Err
+	}
+	if f.FIRCControlErr != nil {
+		return mcpsrv.FIRCControlResult{}, f.FIRCControlErr
+	}
+	if action == mcpsrv.FIRCActionRestart && f.FIRCNotSelected {
+		return mcpsrv.FIRCControlResult{}, fmt.Errorf("AWGM Route is not the selected engine, so there is nothing to restart: use start. Nothing was changed")
+	}
+	f.FIRCControlled = append(f.FIRCControlled, action)
+	if f.FIRCControlPending {
+		return mcpsrv.FIRCControlResult{Pending: true}, nil
+	}
+	switch action {
+	case mcpsrv.FIRCActionStop:
+		f.FIRCNotSelected, f.FIRCDaemonStopped = true, true
+	default:
+		f.FIRCNotSelected, f.FIRCDaemonStopped = false, false
+	}
+	return mcpsrv.FIRCControlResult{Selected: !f.FIRCNotSelected, DaemonRunning: !f.FIRCDaemonStopped}, nil
 }
 
 // fakeFIRCOutbounds names the group's two interfaces as the daemon's own

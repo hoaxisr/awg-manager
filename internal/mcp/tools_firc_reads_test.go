@@ -1,7 +1,9 @@
 package mcp_test
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -334,5 +336,84 @@ func TestFIRCReads_NameOutboundsAndRuleSource(t *testing.T) {
 	_, listOnly := callTool(t, s, "get_firc_group", map[string]any{"groupId": "a0000001"})
 	if listOnly["rulesSource"] != "lists" || len(listOnly["rules"].([]any)) != 0 {
 		t.Fatalf("list-only group = %v", listOnly)
+	}
+}
+
+// get_firc_status carries the package whatever engine is selected: "is
+// it installed, does the daemon run" is asked exactly when it is not.
+func TestFIRCStatus_ReportsThePackage(t *testing.T) {
+	s, fake := newTestSession(t)
+	for _, selected := range []bool{true, false} {
+		fake.FIRCNotSelected = !selected
+		_, out := callTool(t, s, "get_firc_status", nil)
+		pkg, ok := out["package"].(map[string]any)
+		if !ok || pkg["state"] != "ready" || pkg["version"] != "0.9.1" || pkg["daemonRunning"] != true {
+			t.Fatalf("selected=%v: package = %v", selected, out["package"])
+		}
+	}
+}
+
+func TestControlFIRC_StopsAndStarts(t *testing.T) {
+	s, fake := newTestSession(t)
+	res, out := callTool(t, s, "control_firc", map[string]any{"action": "stop"})
+	if res.IsError || out["action"] != "stop" || out["selected"] != false || out["daemonRunning"] != false || out["pending"] != false {
+		t.Fatalf("stop = %v", out)
+	}
+	// Restart is the daemon of a SELECTED AWGM Route: after stop there is
+	// nothing to restart, and nothing is done.
+	if res, _ := callTool(t, s, "control_firc", map[string]any{"action": "restart"}); !res.IsError {
+		t.Fatal("restart was accepted with AWGM Route stopped")
+	}
+	_, out = callTool(t, s, "control_firc", map[string]any{"action": "start"})
+	if out["selected"] != true || out["daemonRunning"] != true {
+		t.Fatalf("start = %v", out)
+	}
+	if !reflect.DeepEqual(fake.FIRCControlled, []string{"stop", "start"}) {
+		t.Fatalf("carried out: %v", fake.FIRCControlled)
+	}
+}
+
+// A start can outlast the call. "pending" must not read as "started":
+// the zero flags beside it would say "off and down".
+func TestControlFIRC_PendingIsNotSuccess(t *testing.T) {
+	s, fake := newTestSession(t)
+	fake.FIRCControlPending = true
+	res, out := callTool(t, s, "control_firc", map[string]any{"action": "start"})
+	if res.IsError || out["pending"] != true {
+		t.Fatalf("out = %v", out)
+	}
+	text := toolText(res)
+	if !strings.Contains(text, "STILL RUNNING") || !strings.Contains(text, "get_firc_status") {
+		t.Fatalf("text = %q", text)
+	}
+}
+
+func TestControlFIRC_Refusals(t *testing.T) {
+	s, fake := newTestSession(t)
+	for _, action := range []string{"", "enable", "keep-firc", "START"} {
+		if res, _ := callTool(t, s, "control_firc", map[string]any{"action": action}); !res.IsError {
+			t.Errorf("action %q was accepted", action)
+		}
+	}
+	fake.FIRCControlErr = errors.New("sing-box is running (its tunnels count too) and only one engine runs: stop sing-box first. Nothing was changed")
+	res, _ := callTool(t, s, "control_firc", map[string]any{"action": "start"})
+	if !res.IsError || !strings.Contains(toolText(res), "Nothing was changed") {
+		t.Fatalf("refusal = %+v", res.Content)
+	}
+	if len(fake.FIRCControlled) != 0 {
+		t.Fatalf("carried out: %v", fake.FIRCControlled)
+	}
+}
+
+// Stopping the routing engine is a change: a read-only key must not.
+func TestControlFIRC_IsClosedToAReadOnlyKey(t *testing.T) {
+	s := scopedSession(t, true)
+	res, _ := callTool(t, s, "control_firc", map[string]any{"action": "stop"})
+	if !res.IsError {
+		t.Fatal("a read-only key stopped AWGM Route")
+	}
+	_, status := callTool(t, s, "get_firc_status", nil)
+	if status["selected"] != true || status["package"].(map[string]any)["daemonRunning"] != true {
+		t.Fatalf("the refused stop changed something: %v", status)
 	}
 }

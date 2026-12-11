@@ -382,6 +382,11 @@ type Deps interface {
 	// offset is the index of the first group returned.
 	FIRCStatus(ctx context.Context, offset int) (FIRCStatus, error)
 
+	// FIRCControl starts, stops or restarts AWGM Route the way the web
+	// interface's buttons do. A start can outlast the call: the result is
+	// then Pending and the action goes on.
+	FIRCControl(ctx context.Context, action string) (FIRCControlResult, error)
+
 	// FIRCSelected reports whether AWGM Route is the selected routing
 	// engine. known is false until settings were read. It is a memory
 	// read: no daemon is asked, so it is safe on every explain_route.

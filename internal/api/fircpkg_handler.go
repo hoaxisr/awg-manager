@@ -221,28 +221,84 @@ func (h *FircPkgHandler) publishEngine(reason string) {
 // writeFircPkgRefusal отвечает 409 на отказ ядра, при котором ничего не
 // изменилось. false — err не отказ.
 func writeFircPkgRefusal(w http.ResponseWriter, err error) bool {
+	msg, code, ok := fircPkgRefusal(err)
+	if ok {
+		response.ErrorWithStatus(w, http.StatusConflict, msg, code)
+	}
+	return ok
+}
+
+// fircPkgRefusal — текст и код отказа ядра; ok=false — err не отказ.
+func fircPkgRefusal(err error) (msg, code string, ok bool) {
 	var notReady fircpkg.ErrNotReady
 	switch {
+	case err == nil:
+		return "", "", false
 	case errors.Is(err, fircpkg.ErrSingboxActive):
-		response.ErrorWithStatus(w, http.StatusConflict, "Работает sing-box. Остановите его, чтобы запустить AWGM Route, или оставайтесь на sing-box.", "SINGBOX_ACTIVE")
+		return "Работает sing-box. Остановите его, чтобы запустить AWGM Route, или оставайтесь на sing-box.", "SINGBOX_ACTIVE", true
 	case errors.Is(err, fircpkg.ErrBusy):
-		response.ErrorWithStatus(w, http.StatusConflict, "Идёт операция с пакетом firc.", "FIRC_BUSY")
+		return "Идёт операция с пакетом firc.", "FIRC_BUSY", true
 	case errors.Is(err, fircpkg.ErrFircActive):
-		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_ACTIVE")
+		return err.Error(), "FIRC_ACTIVE", true
 	case errors.Is(err, fircpkg.ErrForeignDaemon):
-		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_FOREIGN")
+		return err.Error(), "FIRC_FOREIGN", true
 	case errors.Is(err, fircpkg.ErrMigrationUnfinished):
-		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_MIGRATION_UNFINISHED")
+		return err.Error(), "FIRC_MIGRATION_UNFINISHED", true
 	case errors.Is(err, fircpkg.ErrNoLegacyRuntime):
-		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "FIRC_NO_RUNTIME")
+		return err.Error(), "FIRC_NO_RUNTIME", true
 	case errors.Is(err, fircpkg.ErrNotSelected):
-		response.ErrorWithStatus(w, http.StatusConflict, "AWGM Route engine is not selected", "FIRC_NOT_SELECTED")
+		return "AWGM Route engine is not selected", "FIRC_NOT_SELECTED", true
 	case errors.As(err, &notReady):
-		response.ErrorWithStatus(w, http.StatusConflict, notReady.Error(), "FIRC_NOT_READY")
-	default:
-		return false
+		return notReady.Error(), "FIRC_NOT_READY", true
 	}
-	return true
+	return "", "", false
+}
+
+// Status — состояние пакета и движка для тех, кто не ходит через HTTP
+// (MCP): то же тело, что у GET /api/firc/status.
+func (h *FircPkgHandler) Status(ctx context.Context) (FircStatus, error) { return h.status(ctx) }
+
+// ErrFircBadAction — Control получил действие не из start, stop, restart.
+var ErrFircBadAction = errors.New("unsupported action")
+
+// IsFircRefusal — отказ ядра, при котором ничего не изменилось (ответ 409 у
+// обработчиков).
+func IsFircRefusal(err error) bool {
+	_, _, ok := fircPkgRefusal(err)
+	return ok
+}
+
+// Control — «Запустить», «Стоп» и «Перезапустить» AWGM Route: вызов ядра и
+// подсказки интерфейсу, как у POST /api/firc/control. Срок действия задаёт
+// вызывающий: запуск ждёт сокета до fircpkg.ControlTimeout.
+func (h *FircPkgHandler) Control(ctx context.Context, action string) error {
+	var err error
+	switch action {
+	case "start":
+		err = h.engine.Enable(ctx)
+	case "stop":
+		err = h.engine.Disable(ctx)
+	case "restart":
+		err = h.engine.Restart(ctx)
+	default:
+		return ErrFircBadAction
+	}
+	if err != nil && IsFircRefusal(err) {
+		return err
+	}
+	h.publishControl(action)
+	return err
+}
+
+// publishControl: сбой посреди действия (в том числе неудачный откат) мог
+// изменить состояние — подсказка уходит и на ошибке.
+func (h *FircPkgHandler) publishControl(action string) {
+	reason := "control-" + action
+	if action == "restart" {
+		h.bus.PublishInvalidated(events.ResourceFirc, reason)
+		return
+	}
+	h.publishEngine(reason)
 }
 
 func (h *FircPkgHandler) status(ctx context.Context) (FircStatus, error) {
@@ -366,12 +422,16 @@ func (h *FircPkgHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var err error
 	switch req.Action {
-	case "start":
-		err = h.engine.Enable(ctx)
-	case "stop":
-		err = h.engine.Disable(ctx)
-	case "restart":
-		err = h.engine.Restart(ctx)
+	case "start", "stop", "restart":
+		// Подсказки интерфейсу Control шлёт сам.
+		if err = h.Control(ctx, req.Action); err != nil {
+			if !writeFircPkgRefusal(w, err) {
+				response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "FIRC_CONTROL_FAILED")
+			}
+			return
+		}
+		h.writeStatus(w, r)
+		return
 	case "keep-firc", "keep-singbox":
 		// Resolve без конфликта отказывает неэкспортируемой ошибкой: проверяем
 		// заранее, чтобы ответить 409, а не 500.
@@ -391,14 +451,7 @@ func (h *FircPkgHandler) handleControl(w http.ResponseWriter, r *http.Request) {
 	if err != nil && writeFircPkgRefusal(w, err) {
 		return
 	}
-	// Сбой посреди действия (в том числе неудачный откат) мог изменить
-	// состояние — подсказка уходит и на ошибке.
-	reason := "control-" + req.Action
-	if req.Action == "restart" {
-		h.bus.PublishInvalidated(events.ResourceFirc, reason)
-	} else {
-		h.publishEngine(reason)
-	}
+	h.publishControl(req.Action)
 	if err != nil {
 		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "FIRC_CONTROL_FAILED")
 		return

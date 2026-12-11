@@ -78,6 +78,13 @@ type (
 		// full page.
 		Events(ctx context.Context, since int64) (fircpkg.EventsPage, error)
 	}
+	// FIRCPackage is the firc package API of the web interface
+	// (*api.FircPkgHandler): the same status body and the same start,
+	// stop and restart, hints to the open interface included.
+	FIRCPackage interface {
+		Status(ctx context.Context) (api.FircStatus, error)
+		Control(ctx context.Context, action string) error
+	}
 	// ManagedServers is the subset of *managed.Service the peer tools use.
 	ManagedServers interface {
 		List() []storage.ManagedServer
@@ -283,7 +290,10 @@ type Config struct {
 	// FIRC and RoutingEngine serve get_firc_status. A nil FIRC makes it
 	// report AWGM Route unavailable (a typed nil is not nil); a nil
 	// RoutingEngine leaves the engine selection unknown.
-	FIRC          FIRCRuntime
+	FIRC FIRCRuntime
+	// FIRCPackage is optional: without it get_firc_status has no package
+	// part and control_firc is unavailable.
+	FIRCPackage   FIRCPackage
 	RoutingEngine func() (string, bool)
 	// Resolve looks a hostname up. Injected rather than called directly so
 	// tests need no network; nil disables explain_route's subnet leg.
