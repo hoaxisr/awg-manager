@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -193,7 +194,9 @@ func TestTools_ExplainRouteRejectsBadInput(t *testing.T) {
 // половина ответа. Промолчать о второй половине значит уверенно назвать
 // не тот туннель.
 func TestTools_ExplainRouteMentionsSingboxRules(t *testing.T) {
-	deps, _ := explainFake(t)
+	deps, fake := explainFake(t)
+	fake.FIRCNotSelected = true
+	fake.SingboxExplainErr = errors.New("rules are being rewritten")
 	s := connectDeps(t, deps)
 
 	_, out := callTool(t, s, "explain_route", map[string]any{"target": "www.youtube.com"})
@@ -203,6 +206,13 @@ func TestTools_ExplainRouteMentionsSingboxRules(t *testing.T) {
 	}
 	if !strings.Contains(note, "list_singbox_rules") {
 		t.Fatalf("note = %q, want it to name the tool that shows them", note)
+	}
+
+	// No sing-box router at all: there is no second half to point at.
+	fake.SingboxExplainErr = nil
+	_, out = callTool(t, s, "explain_route", map[string]any{"target": "www.youtube.com"})
+	if note, _ := out["note"].(string); strings.Contains(strings.ToLower(note), "sing-box") || note != "one routing list covers this target" {
+		t.Fatalf("note = %q, want no word of sing-box on a router without it", note)
 	}
 }
 

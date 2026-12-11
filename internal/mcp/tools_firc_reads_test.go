@@ -232,22 +232,29 @@ func TestFIRCReads_AreOpenToAReadOnlyKey(t *testing.T) {
 
 func TestExplainRoute_SaysAWGMRouteWasNotEvaluated(t *testing.T) {
 	s, fake := newTestSession(t)
+	// sing-box does not run beside AWGM Route: its verdict must not be
+	// in the answer even when its rules could be judged.
+	fake.SingboxExplain = &mcpsrv.SingboxRouteExplanation{RoutingMode: "tproxy"}
 	_, out := callTool(t, s, "explain_route", map[string]any{"target": "youtube.com"})
-	note, ok := out["awgmRoute"].(map[string]any)
-	if !ok || note["evaluated"] != false || !strings.Contains(note["note"].(string), "get_firc_events") {
+	a, ok := out["awgmRoute"].(map[string]any)
+	if !ok || a["evaluated"] != false || !strings.Contains(a["note"].(string), "get_firc_events") {
 		t.Fatalf("awgmRoute = %v", out["awgmRoute"])
+	}
+	if out["singbox"] != nil || out["singboxError"] != nil || strings.Contains(strings.ToLower(out["note"].(string)), "sing-box") {
+		t.Fatalf("the sing-box part is reported while AWGM Route is selected: %v", out)
 	}
 	// The note is what gets read first: it must not hand out a verdict
 	// that the engine in charge was never asked about.
-	if text := out["note"].(string); !strings.HasPrefix(text, "AWGM Route is the selected routing engine") || !strings.Contains(text, "NOT evaluated") {
+	if text := out["note"].(string); !strings.HasPrefix(text, "AWGM Route is the selected routing engine") || !strings.Contains(text, "NOT evaluated") || !strings.Contains(text, "awgmRoute.decisions") {
 		t.Fatalf("note = %q", text)
 	}
-	// A daemon that does not answer changes nothing: the selection is a
-	// setting, not something the daemon is asked.
+	// A daemon that does not answer keeps the field and says the journal
+	// was not read: the selection is a setting, not something asked of it.
 	fake.FIRCDown = true
 	_, out = callTool(t, s, "explain_route", map[string]any{"target": "youtube.com"})
-	if _, present := out["awgmRoute"]; !present {
-		t.Fatal("awgmRoute disappeared when the daemon went down")
+	a, ok = out["awgmRoute"].(map[string]any)
+	if !ok || a["journalError"] == nil || a["journalComplete"] != false || len(a["decisions"].([]any)) != 0 || !strings.Contains(a["note"].(string), "could not be read") {
+		t.Fatalf("awgmRoute with the daemon down = %v", out["awgmRoute"])
 	}
 	fake.FIRCDown = false
 
@@ -260,6 +267,42 @@ func TestExplainRoute_SaysAWGMRouteWasNotEvaluated(t *testing.T) {
 		if strings.Contains(out["note"].(string), "AWGM Route") {
 			t.Fatalf("note = %q", out["note"])
 		}
+		if out["singbox"] == nil {
+			t.Fatalf("the sing-box part is missing without AWGM Route selected: %v", out)
+		}
+	}
+}
+
+// One call answers "where does this go" on an AWGM Route router: the
+// daemon's newest decisions for the target ride along.
+func TestExplainRoute_CarriesTheDaemonsDecisions(t *testing.T) {
+	s, fake := newTestSession(t)
+	fake.FIRCJournal = nil
+	for i := range 7 {
+		fake.FIRCJournal = append(fake.FIRCJournal, mcpsrv.FIRCEvent{
+			At: fmt.Sprintf("2026-12-11T09:00:%02dZ", i), Kind: "dns", Name: "rr1.googlevideo.com", Decision: "issued", GroupID: "a0000001", GroupName: "VPN",
+		})
+	}
+	fake.FIRCJournal = append(fake.FIRCJournal, mcpsrv.FIRCEvent{At: "2026-12-11T09:01:00Z", Kind: "dns", Name: "example.org", Decision: "no-match"})
+
+	_, out := callTool(t, s, "explain_route", map[string]any{"target": "googlevideo.com"})
+	a := out["awgmRoute"].(map[string]any)
+	decisions := a["decisions"].([]any)
+	if len(decisions) != 5 || a["decisionsFound"] != float64(7) || a["journalComplete"] != true {
+		t.Fatalf("awgmRoute = %v", a)
+	}
+	if newest := decisions[0].(map[string]any); newest["at"] != "2026-12-11T09:00:06Z" || newest["decision"] != "issued" || newest["groupName"] != "VPN" {
+		t.Fatalf("newest decision = %v", newest)
+	}
+	if !strings.Contains(a["note"].(string), "about the target itself") {
+		t.Fatalf("note = %q", a["note"])
+	}
+
+	// Nobody asked for the name: that is not "unrouted".
+	_, out = callTool(t, s, "explain_route", map[string]any{"target": "never-asked.example"})
+	a = out["awgmRoute"].(map[string]any)
+	if len(a["decisions"].([]any)) != 0 || a["decisionsFound"] != float64(0) || !strings.Contains(a["note"].(string), "does NOT mean") {
+		t.Fatalf("awgmRoute for a name nobody asked = %v", a)
 	}
 }
 

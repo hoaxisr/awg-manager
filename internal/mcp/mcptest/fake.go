@@ -35,7 +35,10 @@ type Fake struct {
 	// selected, but the daemon does not answer. FIRCRules are the own
 	// rules of the one group; FIRCJournal is the daemon's ring, OLDEST
 	// first.
-	FIRCNotSelected bool
+	// SingboxExplainErr: the sing-box router exists but its rules could
+	// not be read, as opposed to SingboxExplain nil — no sing-box router.
+	SingboxExplainErr error
+	FIRCNotSelected   bool
 	// FIRCEngineUnknown: settings were not read yet, the selection is
 	// not known either way.
 	FIRCEngineUnknown bool
@@ -2633,6 +2636,9 @@ func (f *Fake) ExplainSingboxRoute(context.Context, string, []string, string) (m
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.SingboxExplainErr != nil {
+		return mcpsrv.SingboxRouteExplanation{}, f.SingboxExplainErr
+	}
 	if f.SingboxExplain == nil {
 		return mcpsrv.SingboxRouteExplanation{}, fmt.Errorf("sing-box router is not available on this router")
 	}
