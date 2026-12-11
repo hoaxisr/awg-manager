@@ -79,6 +79,13 @@ func NewAWGOutboundsHandler(svc AWGOutboundsService) *AWGOutboundsHandler {
 //	@Failure		405	{object}	APIErrorEnvelope
 //	@Failure		500	{object}	APIErrorEnvelope
 //	@Router			/singbox/awg-outbounds/tags [get]
+//
+// Tags — выходы через AWG для тех, кто не ходит через HTTP (MCP): то же,
+// что отдаёт GET /singbox/awg-outbounds/tags.
+func (h *AWGOutboundsHandler) Tags(ctx context.Context) ([]awgoutbounds.TagInfo, error) {
+	return h.svc.ListTags(ctx)
+}
+
 func (h *AWGOutboundsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		response.MethodNotAllowed(w)

@@ -378,6 +378,13 @@ type Deps interface {
 	// service records it among the rejected entries and returns no error.
 	AddSingboxSubscriptionServer(ctx context.Context, id, shareLink string) (SingboxServerAdded, error)
 
+	// ListSingboxAWGOutbounds returns every sing-box outbound bound to an
+	// AWG or WireGuard tunnel interface; the tool pages them.
+	ListSingboxAWGOutbounds(ctx context.Context) ([]SingboxAWGOutbound, error)
+	// GetKeenDNSCloud reads the "Keenetic cloud through a tunnel" setting
+	// and its observed state.
+	GetKeenDNSCloud(ctx context.Context) (KeenDNSCloud, error)
+
 	// FIRCStatus observes the firc daemon while AWGM Route is selected.
 	// offset is the index of the first group returned.
 	FIRCStatus(ctx context.Context, offset int) (FIRCStatus, error)

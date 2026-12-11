@@ -1424,6 +1424,14 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.fircPkgHandler != nil {
 		fircPackage = s.fircPkgHandler
 	}
+	var awgOutbounds localdeps.AWGOutbounds
+	if s.awgOutboundsHandler != nil {
+		awgOutbounds = s.awgOutboundsHandler
+	}
+	var keendnsCloud localdeps.KeenDNSCloud
+	if s.keendnsCloudHandler != nil {
+		keendnsCloud = s.keendnsCloudHandler
+	}
 	local := localdeps.New(localdeps.Config{
 		Version:         s.config.Version,
 		InstanceID:      s.instanceID,
@@ -1462,6 +1470,8 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		FIRC:            fircRuntime,
 		FIRCPackage:     fircPackage,
 		FIRCWrites:      fircWrites,
+		AWGOutbounds:    awgOutbounds,
+		KeenDNSCloud:    keendnsCloud,
 		RoutingEngine:   s.settings.CachedRoutingEngine,
 		Resolve:         resolveHost,
 		Bus:             bus,

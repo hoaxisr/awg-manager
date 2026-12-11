@@ -45,6 +45,10 @@ type Fake struct {
 	FIRCControlErr     error
 	FIRCControlPending bool
 	FIRCControlled     []string
+	// SingboxAWGOutbounds and KeenDNSCloud replace the defaults of the
+	// two feature reads when set.
+	SingboxAWGOutbounds []mcpsrv.SingboxAWGOutbound
+	KeenDNSCloud        *mcpsrv.KeenDNSCloud
 	// FIRCMigrating: the move to the firc package is under way, and the
 	// daemon is not written to. FIRCSynced counts started list downloads.
 	FIRCMigrating bool
@@ -367,6 +371,33 @@ func (f *Fake) FIRCControl(_ context.Context, action string) (mcpsrv.FIRCControl
 		f.FIRCNotSelected, f.FIRCDaemonStopped = false, false
 	}
 	return mcpsrv.FIRCControlResult{Selected: !f.FIRCNotSelected, DaemonRunning: !f.FIRCDaemonStopped}, nil
+}
+
+// ListSingboxAWGOutbounds: one outbound for the running tunnel, none for
+// the stopped one — outbounds are made by hand, one per tunnel.
+func (f *Fake) ListSingboxAWGOutbounds(context.Context) ([]mcpsrv.SingboxAWGOutbound, error) {
+	if f.Err != nil {
+		return nil, f.Err
+	}
+	if f.SingboxAWGOutbounds != nil {
+		return f.SingboxAWGOutbounds, nil
+	}
+	return []mcpsrv.SingboxAWGOutbound{{Tag: "awg-amsterdam", Label: "Amsterdam", Kind: "managed", Interface: "nwg0", DNSViaInterface: true}}, nil
+}
+
+// GetKeenDNSCloud: enabled through the running tunnel and active.
+func (f *Fake) GetKeenDNSCloud(context.Context) (mcpsrv.KeenDNSCloud, error) {
+	if f.Err != nil {
+		return mcpsrv.KeenDNSCloud{}, f.Err
+	}
+	if f.KeenDNSCloud != nil {
+		return *f.KeenDNSCloud, nil
+	}
+	up := true
+	return mcpsrv.KeenDNSCloud{
+		Enabled: true, Interface: "nwg0", InterfaceLabel: "Amsterdam", InterfaceUp: &up,
+		Active: true, Addresses: 17, UpdatedAt: "2026-12-11T09:00:00Z",
+	}, nil
 }
 
 // fakeFIRCOutbounds names the group's two interfaces as the daemon's own

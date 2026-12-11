@@ -37,6 +37,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/pingcheck"
 	"github.com/hoaxisr/awg-manager/internal/routing"
 	"github.com/hoaxisr/awg-manager/internal/singbox"
+	"github.com/hoaxisr/awg-manager/internal/singbox/awgoutbounds"
 	"github.com/hoaxisr/awg-manager/internal/singbox/dnsrewrite"
 	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
@@ -87,6 +88,14 @@ type (
 		// MigrationUnfinished: the move to the firc package is under way
 		// and the daemon must not be written to.
 		MigrationUnfinished() bool
+	}
+	// AWGOutbounds is *api.AWGOutboundsHandler: the list its page shows.
+	AWGOutbounds interface {
+		Tags(ctx context.Context) ([]awgoutbounds.TagInfo, error)
+	}
+	// KeenDNSCloud is *api.KeenDNSCloudHandler: the body of its GET.
+	KeenDNSCloud interface {
+		Data(ctx context.Context) api.KeenDNSCloudData
 	}
 	// FIRCWrites are the single-object writes to the firc daemon, the
 	// same requests its own interface sends.
@@ -306,7 +315,11 @@ type Config struct {
 	FIRCPackage FIRCPackage
 	// FIRCWrites is optional: without it the AWGM Route rule tools are
 	// unavailable.
-	FIRCWrites    FIRCWrites
+	FIRCWrites FIRCWrites
+	// AWGOutbounds and KeenDNSCloud are optional: their reads answer
+	// "not available" without them.
+	AWGOutbounds  AWGOutbounds
+	KeenDNSCloud  KeenDNSCloud
 	RoutingEngine func() (string, bool)
 	// Resolve looks a hostname up. Injected rather than called directly so
 	// tests need no network; nil disables explain_route's subnet leg.
