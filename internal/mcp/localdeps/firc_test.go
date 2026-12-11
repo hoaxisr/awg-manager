@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hoaxisr/awg-manager/internal/accesspolicy"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
+	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
 )
 
 type fakeFIRC struct {
@@ -25,13 +27,19 @@ type fakeFIRC struct {
 	pages     []fircpkg.EventsPage
 	pageErrAt int // 1-based index of the page that fails; 0 — none
 	pageCalls int
+	// tunnelCalls counts Tunnels reads: naming outbounds must not ask the
+	// daemon when the AWG tunnels already explain every interface.
+	tunnelCalls int
 }
 
 func (f *fakeFIRC) GroupsWithRules(context.Context) ([]fircpkg.GroupDetail, error) {
 	return f.details, f.err
 }
 
-func (f *fakeFIRC) Tunnels(context.Context) ([]fircpkg.Tunnel, error) { return f.tunnels, f.err }
+func (f *fakeFIRC) Tunnels(context.Context) ([]fircpkg.Tunnel, error) {
+	f.tunnelCalls++
+	return f.tunnels, f.err
+}
 
 func (f *fakeFIRC) TunnelsState(context.Context) ([]fircpkg.TunnelState, error) {
 	return f.states, f.stateErr
@@ -479,5 +487,111 @@ func TestFIRCEventDropsWhatIsNotHostShaped(t *testing.T) {
 	}
 	if _, ok := fircEvent(&fircpkg.Event{Kind: "log"}); ok {
 		t.Fatal("a log line was mapped")
+	}
+}
+
+// A group routes through interface names. The answer says which tunnel
+// each is, from the AWG tunnels first and the daemon's own only for what
+// is left; the special actions and unknown interfaces get no entry.
+func TestFIRCOutboundsAreNamed(t *testing.T) {
+	awg := &fakeTunnels{list: []service.TunnelWithStatus{
+		{ID: "awg11", Name: "WARP\nARN", InterfaceName: "nwg0"},
+		{ID: "awg10", Name: "Webdock", InterfaceName: "nwg2"},
+	}}
+	daemon := &fakeFIRC{
+		groups:  []fircpkg.GroupBrief{{ID: "a0000001", Name: "Video", Enable: true, Interface: []string{"nwg0", "nwg2", "block"}}},
+		details: []fircpkg.GroupDetail{{ID: "a0000001", Interface: []string{"nwg2", "tun0", "Wireguard4", "dns"}}},
+		tunnels: []fircpkg.Tunnel{{ID: "c0000001", Device: "tun0", Description: "Main"}},
+	}
+	local := New(Config{FIRC: daemon, Tunnels: awg, RoutingEngine: func() (string, bool) { return "firc", true }})
+
+	status, err := local.FIRCStatus(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []mcpsrv.FIRCOutboundRef{
+		{Interface: "nwg0", Kind: "awg-tunnel", TunnelID: "awg11", Name: "WARP ARN"},
+		{Interface: "nwg2", Kind: "awg-tunnel", TunnelID: "awg10", Name: "Webdock"},
+	}
+	if !reflect.DeepEqual(status.Outbounds, want) {
+		t.Fatalf("status outbounds %+v", status.Outbounds)
+	}
+	if daemon.tunnelCalls != 0 {
+		t.Fatalf("the daemon was asked for its tunnels %d times though AWG tunnels explain every interface", daemon.tunnelCalls)
+	}
+
+	group, err := local.FIRCGroup(t.Context(), "a0000001", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []mcpsrv.FIRCOutboundRef{
+		{Interface: "nwg2", Kind: "awg-tunnel", TunnelID: "awg10", Name: "Webdock"},
+		{Interface: "tun0", Kind: "awgm-route-tunnel", TunnelID: "c0000001", Name: "Main"},
+	}
+	if !reflect.DeepEqual(group.Outbounds, want) {
+		t.Fatalf("group outbounds %+v — Wireguard4 is nobody's tunnel and dns is an action", group.Outbounds)
+	}
+}
+
+// Naming is an extra: with neither source answering, the read succeeds
+// with the bare interface names.
+func TestFIRCOutboundsSurviveAMissingSource(t *testing.T) {
+	daemon := &fakeFIRC{details: []fircpkg.GroupDetail{{ID: "a0000001", Interface: []string{"nwg0"}}}}
+	out, err := fircLocal(daemon).FIRCGroup(t.Context(), "a0000001", "", 0)
+	if err != nil || out.Outbounds == nil || len(out.Outbounds) != 0 || !reflect.DeepEqual(out.ConfiguredOutbounds, []string{"nwg0"}) {
+		t.Fatalf("group %+v %v", out, err)
+	}
+}
+
+func TestFIRCGroupNamesDevicePolicies(t *testing.T) {
+	g := fircpkg.GroupDetail{ID: "a0000001"}
+	g.Devices.Deny = []string{"policy:Policy0", "192.168.1.50", "policy:Policy9"}
+	g.Devices.Allow = []string{"policy:Policy0"}
+	policies := &fakePolicies{policies: []accesspolicy.Policy{{Name: "Policy0", Description: "Kids\ntablets"}, {Name: "Policy1", Description: "Other"}}}
+	local := New(Config{FIRC: &fakeFIRC{details: []fircpkg.GroupDetail{g}}, Policies: policies, RoutingEngine: func() (string, bool) { return "firc", true }})
+	out, err := local.FIRCGroup(t.Context(), "a0000001", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Policy9 does not exist: it stays an entry without a name.
+	if want := []mcpsrv.FIRCPolicyRef{{Entry: "policy:Policy0", Name: "Kids tablets"}}; !reflect.DeepEqual(out.DevicePolicies, want) {
+		t.Fatalf("device policies %+v", out.DevicePolicies)
+	}
+	if out.DenyDevicesTotal != 3 {
+		t.Fatalf("the filter itself must stay as it was: %+v", out.DenyDevices)
+	}
+}
+
+func TestFIRCGroupRulesSource(t *testing.T) {
+	rule, list := []fircpkg.GroupRule{{ID: "d0000001", Rule: "example.com"}}, []fircpkg.GroupList{{ID: "b0000001"}}
+	for want, g := range map[string]fircpkg.GroupDetail{
+		"none":  {ID: "a0000001"},
+		"own":   {ID: "a0000001", Rules: rule},
+		"lists": {ID: "a0000001", Lists: list},
+		"both":  {ID: "a0000001", Rules: rule, Lists: list},
+	} {
+		out, err := fircLocal(&fakeFIRC{details: []fircpkg.GroupDetail{g}}).FIRCGroup(t.Context(), "a0000001", "", 0)
+		if err != nil || out.RulesSource != want {
+			t.Errorf("rulesSource = %q %v, want %q", out.RulesSource, err, want)
+		}
+	}
+}
+
+// Only a plain file name at the end of a list's address is passed on.
+func TestListFile(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://repo.example.net/lists/youtube.lst":                     "youtube.lst",
+		"https://raw.example.com/u/r/main/anti-ad_domains.txt?token=SEC": "anti-ad_domains.txt",
+		"https://lists.example.net/x/SECRET/list.txt?key=SECRET":         "list.txt",
+		"https://lists.example.net/sub/0123456789abcdef0123456789abcdef": "",
+		"https://lists.example.net/0123456789abcdef0123.txt":             "",
+		"https://lists.example.net/get.php?id=5":                         "",
+		"https://lists.example.net/":                                     "",
+		"ftp://lists.example.net/youtube.lst":                            "",
+		"https://lists.example.net/a%0Ab.txt":                            "",
+	} {
+		if got := listFile(raw); got != want {
+			t.Errorf("listFile(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }

@@ -42,7 +42,7 @@ type fircEventsIn struct {
 func registerFIRCTools(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "get_firc_group",
-		Description: "One AWGM Route group: outbound order, device filter, DNS handling, and its own rules, up to 100 per call (page with offset, narrow with contains). " +
+		Description: "One AWGM Route group: outbound order, device filter, DNS handling, and its own rules, up to 100 per call (page with offset, narrow with contains). outbounds says which tunnel each interface is; rulesSource says whether rules come from the group, from lists, or both. " +
 			"Rules that come from the group's subscribed lists are counted in listRulesTotal and not returned: when it is above zero, a name missing from rules may still be routed by this group, and get_firc_events shows what the daemon actually decided. " +
 			"The rule types are the daemon's own and are not evaluated here. Fails when AWGM Route is not the selected engine.",
 		Annotations: readOnly("AWGM Route group"),
@@ -74,7 +74,7 @@ func registerFIRCTools(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "list_firc_tunnels",
 		Description: "AWGM Route tunnels, up to 32 per call (page with offset): interface name, whether enabled, the daemon's status, which groups use each, the servers carrying traffic now and the subscriptions feeding it. " +
-			"These are separate from list_tunnels (AWG/WireGuard) and list_singbox_tunnels. stateKnown false means the daemon reported nothing for that tunnel, not that it is down. " +
+			"These are AWGM Route's own tunnels (VLESS, Hysteria2, TrustTunnel), separate from list_tunnels (AWG/WireGuard) and list_singbox_tunnels. An empty list is normal: groups usually go out through AWG tunnels, and the outbounds of get_firc_status say which. stateKnown false means the daemon reported nothing for that tunnel, not that it is down. " +
 			"Server links and subscription addresses are never returned. Fails when AWGM Route is not the selected engine.",
 		Annotations: readOnly("AWGM Route tunnels"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in fircTunnelsIn) (*mcp.CallToolResult, FIRCTunnels, error) {

@@ -321,8 +321,18 @@ func (f *Fake) FIRCStatus(_ context.Context, offset int) (mcpsrv.FIRCStatus, err
 	selected, live, count := true, true, 1
 	return mcpsrv.FIRCStatus{
 		Selected: &selected, Runtime: "responding", GroupsSource: "runtime", GroupsTotal: &count, GroupsComplete: offset == 0,
-		Groups: []mcpsrv.FIRCGroupStatus{{ID: "a0000001", Name: "VPN", Enabled: true, ConfiguredOutbounds: []string{"tun0", "tun1"}, Live: &live, ActiveOutbound: "tun1"}}[min(offset, 1):],
+		Groups:    []mcpsrv.FIRCGroupStatus{{ID: "a0000001", Name: "VPN", Enabled: true, ConfiguredOutbounds: []string{"tun0", "tun1"}, Live: &live, ActiveOutbound: "tun1"}}[min(offset, 1):],
+		Outbounds: fakeFIRCOutbounds(),
 	}, nil
+}
+
+// fakeFIRCOutbounds names the group's two interfaces as the daemon's own
+// tunnels, the ones FIRCTunnels lists.
+func fakeFIRCOutbounds() []mcpsrv.FIRCOutboundRef {
+	return []mcpsrv.FIRCOutboundRef{
+		{Interface: "tun0", Kind: "awgm-route-tunnel", TunnelID: "c0000001", Name: "Main"},
+		{Interface: "tun1", Kind: "awgm-route-tunnel", TunnelID: "c0000002"},
+	}
 }
 
 // fircUp is the gate every AWGM Route read passes, in the adapter's
@@ -357,12 +367,17 @@ func (f *Fake) FIRCGroup(_ context.Context, id, contains string, offset int) (mc
 	}
 	rules := f.FIRCRules
 	page, matched, truncated := mcpsrv.PageFIRCRules(rules, contains, offset)
+	source := "lists"
+	if len(rules) > 0 {
+		source = "both"
+	}
 	return mcpsrv.FIRCGroupDetail{
 		ID: "a0000001", Name: "VPN", Enabled: true, ConfiguredOutbounds: []string{"tun0", "tun1"},
+		Outbounds: fakeFIRCOutbounds(), RulesSource: source,
 		AllowDevices: []string{}, DenyDevices: []string{"192.168.1.50"}, DenyDevicesTotal: 1, ResolveViaTunnel: true,
 		DNSServers: []string{"dns.example", "9.9.9.9"},
 		RulesTotal: len(rules), RulesMatched: matched, Rules: page, RulesTruncated: truncated,
-		Lists:          []mcpsrv.FIRCRuleList{{ID: "b0000001", Host: "lists.example.net", RulesTotal: 1200, SyncState: "idle"}},
+		Lists:          []mcpsrv.FIRCRuleList{{ID: "b0000001", Host: "lists.example.net", File: "video.lst", RulesTotal: 1200, SyncState: "idle"}},
 		ListRulesTotal: 1200,
 	}, nil
 }

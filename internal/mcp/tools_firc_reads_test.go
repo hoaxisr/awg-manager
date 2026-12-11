@@ -262,3 +262,34 @@ func TestExplainRoute_SaysAWGMRouteWasNotEvaluated(t *testing.T) {
 		}
 	}
 }
+
+// Groups name interfaces. Both reads carry the table that says which
+// tunnel each interface is, and get_firc_group says where rules come from.
+func TestFIRCReads_NameOutboundsAndRuleSource(t *testing.T) {
+	s, fake := newTestSession(t)
+	_, status := callTool(t, s, "get_firc_status", nil)
+	refs := status["outbounds"].([]any)
+	if len(refs) != 2 {
+		t.Fatalf("status outbounds = %v", refs)
+	}
+	first := refs[0].(map[string]any)
+	if first["interface"] != "tun0" || first["kind"] != "awgm-route-tunnel" || first["tunnelId"] != "c0000001" || first["name"] != "Main" {
+		t.Fatalf("outbound = %v", first)
+	}
+
+	_, group := callTool(t, s, "get_firc_group", map[string]any{"groupId": "a0000001"})
+	if len(group["outbounds"].([]any)) != 2 || group["rulesSource"] != "both" {
+		t.Fatalf("group outbounds = %v, rulesSource = %v", group["outbounds"], group["rulesSource"])
+	}
+	if list := group["lists"].([]any)[0].(map[string]any); list["file"] != "video.lst" {
+		t.Fatalf("list = %v", list)
+	}
+
+	// A group fed only by lists has an empty rules array; rulesSource is
+	// what keeps that from reading as an empty group.
+	fake.FIRCRules = nil
+	_, listOnly := callTool(t, s, "get_firc_group", map[string]any{"groupId": "a0000001"})
+	if listOnly["rulesSource"] != "lists" || len(listOnly["rules"].([]any)) != 0 {
+		t.Fatalf("list-only group = %v", listOnly)
+	}
+}

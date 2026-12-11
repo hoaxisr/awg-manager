@@ -14,6 +14,22 @@ type FIRCStatus struct {
 	GroupsTotal    *int              `json:"groupsTotal,omitempty" jsonschema:"group count in this source before the output cap; omitted if unknown"`
 	GroupsComplete bool              `json:"groupsComplete" jsonschema:"this response includes every group from groupsSource"`
 	Groups         []FIRCGroupStatus `json:"groups"`
+	Outbounds      []FIRCOutboundRef `json:"outbounds" jsonschema:"which tunnel each interface named in the groups' outbounds is. An interface missing here is not a tunnel this router manages: a connection made in the router itself, or one of the actions dns, block and blackhole"`
+}
+
+// FIRCOutboundRef names the tunnel behind an interface a group routes
+// through, so a reader does not have to join two tool answers.
+type FIRCOutboundRef struct {
+	Interface string `json:"interface"`
+	Kind      string `json:"kind" jsonschema:"awg-tunnel: an AmneziaWG/WireGuard tunnel from list_tunnels. awgm-route-tunnel: one of AWGM Route's own, from list_firc_tunnels"`
+	TunnelID  string `json:"tunnelId"`
+	Name      string `json:"name" jsonschema:"user supplied tunnel label"`
+}
+
+// FIRCPolicyRef names an access policy a group's device filter refers to.
+type FIRCPolicyRef struct {
+	Entry string `json:"entry" jsonschema:"the device filter entry as it appears in allowDevices or denyDevices, e.g. policy:Policy0"`
+	Name  string `json:"name" jsonschema:"the access policy's user supplied description; its devices are in list_devices"`
 }
 
 type FIRCGroupStatus struct {
@@ -1218,6 +1234,7 @@ type FIRCRule struct {
 type FIRCRuleList struct {
 	ID         string `json:"id"`
 	Host       string `json:"host,omitempty" jsonschema:"host the list is downloaded from; the rest of the address is withheld"`
+	File       string `json:"file,omitempty" jsonschema:"file name of the list when its address ends in one (youtube.lst); usually says what the list is for. Omitted otherwise"`
 	RulesTotal int    `json:"rulesTotal" jsonschema:"rules this list contributes; they are not in the group's rules"`
 	SyncState  string `json:"syncState,omitempty" jsonschema:"idle, queued, fetching or error"`
 	LastUpdate string `json:"lastUpdate,omitempty" jsonschema:"when the list last changed, RFC 3339; omitted if never"`
@@ -1225,17 +1242,20 @@ type FIRCRuleList struct {
 
 // FIRCGroupDetail is one AWGM Route group with a page of its own rules.
 type FIRCGroupDetail struct {
-	ID                  string   `json:"id"`
-	Name                string   `json:"name" jsonschema:"user supplied group label"`
-	Enabled             bool     `json:"enabled"`
-	ConfiguredOutbounds []string `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, block and blackhole are special actions. The egress in use now is in get_firc_status"`
-	AllowDevices        []string `json:"allowDevices" jsonschema:"devices the group is limited to, at most 100 of allowDevicesTotal; none at all means every device"`
-	AllowDevicesTotal   int      `json:"allowDevicesTotal" jsonschema:"devices the group is limited to, before the output cap"`
-	DenyDevices         []string `json:"denyDevices" jsonschema:"devices the group never applies to, at most 100 of denyDevicesTotal"`
-	DenyDevicesTotal    int      `json:"denyDevicesTotal" jsonschema:"devices the group never applies to, before the output cap"`
-	ResolveViaTunnel    bool     `json:"resolveViaTunnel" jsonschema:"names of this group are resolved through its tunnel"`
-	DNSServers          []string `json:"dnsServers" jsonschema:"the group's own DNS servers, up to four: an address, or the host of a DNS-over-HTTPS server; empty when it has none"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name" jsonschema:"user supplied group label"`
+	Enabled             bool              `json:"enabled"`
+	ConfiguredOutbounds []string          `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, block and blackhole are special actions. The egress in use now is in get_firc_status"`
+	Outbounds           []FIRCOutboundRef `json:"outbounds" jsonschema:"which tunnel each interface in configuredOutbounds is; an interface missing here is not a tunnel this router manages"`
+	DevicePolicies      []FIRCPolicyRef   `json:"devicePolicies,omitempty" jsonschema:"names of the access policies the device filter refers to"`
+	AllowDevices        []string          `json:"allowDevices" jsonschema:"devices the group is limited to, at most 100 of allowDevicesTotal; none at all means every device"`
+	AllowDevicesTotal   int               `json:"allowDevicesTotal" jsonschema:"devices the group is limited to, before the output cap"`
+	DenyDevices         []string          `json:"denyDevices" jsonschema:"devices the group never applies to, at most 100 of denyDevicesTotal"`
+	DenyDevicesTotal    int               `json:"denyDevicesTotal" jsonschema:"devices the group never applies to, before the output cap"`
+	ResolveViaTunnel    bool              `json:"resolveViaTunnel" jsonschema:"names of this group are resolved through its tunnel"`
+	DNSServers          []string          `json:"dnsServers" jsonschema:"the group's own DNS servers, up to four: an address, or the host of a DNS-over-HTTPS server; empty when it has none"`
 
+	RulesSource    string     `json:"rulesSource" jsonschema:"where the group's rules come from: own (typed into the group, returned in rules), lists (only from subscribed lists: rules is empty and that is NOT an empty group), both, or none"`
 	RulesTotal     int        `json:"rulesTotal" jsonschema:"the group's own rules, before the filter and the output cap"`
 	RulesMatched   int        `json:"rulesMatched" jsonschema:"own rules that pass the contains filter; equals rulesTotal without one"`
 	Rules          []FIRCRule `json:"rules" jsonschema:"one page of the matching own rules, from offset"`

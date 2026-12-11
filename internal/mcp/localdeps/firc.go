@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"path"
+	"regexp"
 	"strings"
 	"time"
 
@@ -53,10 +56,143 @@ func (l *Local) FIRCStatus(ctx context.Context, offset int) (mcpsrv.FIRCStatus, 
 	start := min(offset, total)
 	end := min(start+maxFIRCGroups, total)
 	out.GroupsComplete = start == 0 && end == total
+	var ifaces []string
 	for _, g := range groups[start:end] {
 		out.Groups = append(out.Groups, fircGroupStatus(g))
+		ifaces = append(ifaces, g.Interface...)
 	}
+	out.Outbounds = l.fircOutbounds(ctx, r, ifaces)
 	return out, nil
+}
+
+// maxFIRCOutboundRefs bounds the interface → tunnel table of one answer.
+const maxFIRCOutboundRefs = 64
+
+// fircOutbounds says which tunnel each interface a group routes through
+// is. It is a convenience on top of the answer: a source that fails
+// leaves its interfaces unnamed and the read still succeeds. The daemon
+// is asked for its own tunnels only when an interface is left over after
+// the AWG ones, which on most routers is never.
+func (l *Local) fircOutbounds(ctx context.Context, r FIRCRuntime, ifaces []string) []mcpsrv.FIRCOutboundRef {
+	out := []mcpsrv.FIRCOutboundRef{}
+	want := make(map[string]bool, len(ifaces))
+	var order []string
+	for _, iface := range ifaces {
+		switch iface {
+		case "", "dns", "block", "blackhole":
+			continue
+		}
+		if !want[iface] {
+			want[iface] = true
+			order = append(order, iface)
+		}
+	}
+	if len(order) == 0 {
+		return out
+	}
+	found := make(map[string]mcpsrv.FIRCOutboundRef, len(order))
+	if l.c.Tunnels != nil {
+		if list, err := l.c.Tunnels.List(ctx); err == nil {
+			for _, t := range list {
+				if want[t.InterfaceName] {
+					found[t.InterfaceName] = mcpsrv.FIRCOutboundRef{Kind: "awg-tunnel", TunnelID: sanitizeLabel(t.ID), Name: sanitizeLabel(t.Name)}
+				}
+			}
+		}
+	}
+	if len(found) < len(order) && r != nil {
+		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		own, err := r.Tunnels(readCtx)
+		cancel()
+		if err == nil {
+			for _, t := range own {
+				if _, taken := found[t.Device]; want[t.Device] && !taken {
+					found[t.Device] = mcpsrv.FIRCOutboundRef{Kind: "awgm-route-tunnel", TunnelID: sanitizeLabel(t.ID), Name: sanitizeLabel(t.Description)}
+				}
+			}
+		}
+	}
+	for _, iface := range order {
+		ref, ok := found[iface]
+		if !ok {
+			continue
+		}
+		if len(out) == maxFIRCOutboundRefs {
+			break
+		}
+		ref.Interface = sanitizeLabel(iface)
+		out = append(out, ref)
+	}
+	return out
+}
+
+// fircPolicyPrefix marks a device filter entry that names an access
+// policy instead of an address (firc-ui: "policy:Policy0").
+const fircPolicyPrefix = "policy:"
+
+// fircPolicies names the access policies a device filter refers to.
+// Like fircOutbounds it only adds names: NDMS not answering leaves the
+// entries as they are.
+func (l *Local) fircPolicies(ctx context.Context, entries ...[]string) []mcpsrv.FIRCPolicyRef {
+	want := map[string]bool{}
+	var order []string
+	for _, list := range entries {
+		for _, e := range list {
+			name, ok := strings.CutPrefix(e, fircPolicyPrefix)
+			if !ok || name == "" || want[name] {
+				continue
+			}
+			want[name] = true
+			order = append(order, name)
+		}
+	}
+	if len(order) == 0 || l.c.Policies == nil {
+		return nil
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	list, err := l.c.Policies.List(readCtx)
+	if err != nil {
+		return nil
+	}
+	names := make(map[string]string, len(list))
+	for _, p := range list {
+		names[p.Name] = p.Description
+	}
+	var out []mcpsrv.FIRCPolicyRef
+	for _, name := range order {
+		if len(out) == maxFIRCDevices {
+			break
+		}
+		if desc, ok := names[name]; ok && strings.TrimSpace(desc) != "" {
+			out = append(out, mcpsrv.FIRCPolicyRef{Entry: sanitizeLabel(fircPolicyPrefix + name), Name: sanitizeLabel(desc)})
+		}
+	}
+	return out
+}
+
+// listFileShape is a file name plain enough to be a list's title: a
+// short base and one of the extensions lists are published under.
+var listFileShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,47}\.(txt|lst|list|json|srs|dat|conf|csv)$`)
+
+// longRun is an unbroken stretch of letters and digits long enough to be
+// a token rather than a word.
+var longRun = regexp.MustCompile(`[A-Za-z0-9]{16,}`)
+
+// listFile is the last path segment of a list's address when it reads as
+// a file name ("youtube.lst"). The rest of the address stays withheld,
+// and so does a segment that could be a key: anything without a known
+// extension or with a long unbroken run of letters and digits.
+func listFile(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || hostOf(raw) == "" {
+		return ""
+	}
+	name := path.Base(u.Path)
+	if !listFileShape.MatchString(name) || longRun.MatchString(name) {
+		return ""
+	}
+	return name
 }
 
 func fircGroupStatus(g fircpkg.GroupBrief) mcpsrv.FIRCGroupStatus {
@@ -148,7 +284,10 @@ func (l *Local) FIRCGroup(ctx context.Context, id, contains string, offset int) 
 	}
 	for i := range groups {
 		if groups[i].ID == id {
-			return fircGroupDetail(&groups[i], contains, offset), nil
+			out := fircGroupDetail(&groups[i], contains, offset)
+			out.Outbounds = l.fircOutbounds(ctx, r, groups[i].Interface)
+			out.DevicePolicies = l.fircPolicies(ctx, groups[i].Devices.Allow, groups[i].Devices.Deny)
+			return out, nil
 		}
 	}
 	return mcpsrv.FIRCGroupDetail{}, fmt.Errorf("no AWGM Route group has id %q; get_firc_status lists them", id)
@@ -191,11 +330,22 @@ func fircGroupDetail(g *fircpkg.GroupDetail, contains string, offset int) mcpsrv
 	for _, list := range g.Lists {
 		row := mcpsrv.FIRCRuleList{
 			// The address of a list can carry a token in its path or query.
-			ID: sanitizeLabel(list.ID), Host: hostOf(list.URL), RulesTotal: max(list.RulesTotal, 0), SyncState: token(list.Sync.State),
+			ID: sanitizeLabel(list.ID), Host: hostOf(list.URL), File: listFile(list.URL), RulesTotal: max(list.RulesTotal, 0), SyncState: token(list.Sync.State),
 			LastUpdate: fircTime(list.LastUpdate),
 		}
 		out.ListRulesTotal += row.RulesTotal
 		out.Lists = append(out.Lists, row)
+	}
+	out.Outbounds = []mcpsrv.FIRCOutboundRef{}
+	switch own, lists := len(g.Rules) > 0, len(g.Lists) > 0; {
+	case own && lists:
+		out.RulesSource = "both"
+	case own:
+		out.RulesSource = "own"
+	case lists:
+		out.RulesSource = "lists"
+	default:
+		out.RulesSource = "none"
 	}
 	return out
 }
