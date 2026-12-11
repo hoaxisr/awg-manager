@@ -154,21 +154,6 @@ func (a *systemTunnelStoreAdapter) List(ctx context.Context) ([]awgoutbounds.Sys
 	return out, nil
 }
 
-// awgIfaceCatalog — каталог интерфейсов AWG на старте, до сборки
-// awgoutboundsSvc (setupDeviceProxy): шаг наследия миграции 15-awg.json (R1)
-// предупреждает о direct на них. Источники те же, что у сервиса; не собранный
-// источник пропускается (сборка без NDMS — тесты setupSingboxRuntime).
-func (a *app) awgIfaceCatalog(ctx context.Context) ([]awgoutbounds.Interface, error) {
-	d := awgoutbounds.Deps{
-		AWGTunnels:     newAWGStoreAdapter(a.awgStore),
-		ManagedServers: newSettingsManagedServersAdapter(a.settingsStore),
-	}
-	if a.systemTunnelSvc != nil {
-		d.SystemTunnels = newSystemTunnelStoreAdapter(deviceproxy.NewSystemTunnelAdapter(a.systemTunnelSvc))
-	}
-	return awgoutbounds.NewService(d).Interfaces(ctx)
-}
-
 // awgSlotAdapter — 15-awg.json через оркестратор (awgoutbounds.SlotFile).
 type awgSlotAdapter struct {
 	orch *singboxorch.Orchestrator
@@ -203,13 +188,12 @@ func awgTakenTags(orch *singboxorch.Orchestrator) func() (awgoutbounds.TakenTags
 
 // awgOutboundSettingsRefs — ссылки на теги outbound'ов из настроек: глобальный
 // выход маршрутизатора, классы QoS (и выключенные — включатся со ссылкой),
-// маршрут загрузчика, выход прежнего облака KeenDNS (его интерфейс читает
-// переезд облака — позже переноса выходов).
+// маршрут загрузчика.
 func awgOutboundSettingsRefs(st *storage.Settings) []string {
 	if st == nil {
 		return nil
 	}
-	refs := []string{st.SingboxRouter.GlobalOutbound, st.Download.RouteTag, st.SingboxRouter.LegacyKeenDNSCloudOutbound}
+	refs := []string{st.SingboxRouter.GlobalOutbound, st.Download.RouteTag}
 	for _, q := range st.SingboxRouter.QoSClasses {
 		refs = append(refs, q.Outbound)
 	}
@@ -221,12 +205,6 @@ func awgOutboundSettingsRefs(st *storage.Settings) []string {
 // или тип запирает правку.
 func awgCRUDReferences(orch *singboxorch.Orchestrator, settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
 	return awgOutboundReferences(orch.ReferencedByKeyAmong, settings, proxySelected)
-}
-
-// awgMigrationReferences — ссылки для миграции: строка тега где угодно —
-// ложная ссылка лишь сохраняет выход.
-func awgMigrationReferences(orch *singboxorch.Orchestrator, settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
-	return awgOutboundReferences(orch.ReferencedAmong, settings, proxySelected)
 }
 
 // awgOutboundReferences — какие из тегов используют потребители вне

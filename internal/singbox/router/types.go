@@ -36,7 +36,7 @@ type Status struct {
 	// FakeIPIface is the active fakeip-tun kernel interface name ("opkgtun<idx>")
 	// when the router is provisioned in fakeip-tun mode; empty otherwise. The UI
 	// surfaces it in the «Настройки движка» panel. Populated from the persisted
-	// FakeIPState.Index.
+	// OpkgTunState.Index.
 	FakeIPIface string `json:"fakeipIface,omitempty"`
 	// FakeIPDns is the DNS address clients must configure manually in fakeip-tun
 	// mode (DeriveTunDNS of the tun /30 gw, e.g. "172.18.0.2"); "" when not fakeip.

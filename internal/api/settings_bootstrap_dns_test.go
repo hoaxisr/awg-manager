@@ -15,7 +15,7 @@ func TestUpdate_SingboxBootstrapDNS_RejectsNonIP(t *testing.T) {
 		`{"singboxBootstrapDNS":"1.1.1.1/32"}`,
 		`{"singboxBootstrapDNS":"не адрес"}`,
 	} {
-		h, store := newSettingsHandlerFromRaw(t, `{"schemaVersion":2}`)
+		h, store := newSettingsHandlerFromRaw(t, `{"schemaVersion":42,"usageLevel":"expert","logging":{"singboxLogLevel":"info"}}`)
 		rec := postSettingsUpdate(t, h, body)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s → status %d, want 400", body, rec.Code)
@@ -42,7 +42,7 @@ func TestUpdate_SingboxBootstrapDNS_AcceptsIP(t *testing.T) {
 		{`{"singboxBootstrapDNS":""}`, ""},
 	}
 	for _, c := range cases {
-		h, store := newSettingsHandlerFromRaw(t, `{"schemaVersion":2,"singboxBootstrapDNS":"1.1.1.1"}`)
+		h, store := newSettingsHandlerFromRaw(t, `{"schemaVersion":42,"usageLevel":"expert","logging":{"singboxLogLevel":"info"},"singboxBootstrapDNS":"1.1.1.1"}`)
 		rec := postSettingsUpdate(t, h, c.body)
 		if rec.Code != http.StatusOK {
 			t.Errorf("%s → status %d, want 200 (%s)", c.body, rec.Code, rec.Body.String())
@@ -61,7 +61,7 @@ func TestUpdate_SingboxBootstrapDNS_AcceptsIP(t *testing.T) {
 // Смена адреса должна доехать до sing-box в тот же заход: без этого настройка
 // вступала бы в силу только после перезапуска демона.
 func TestUpdate_SingboxBootstrapDNS_AppliesOnChange(t *testing.T) {
-	h, _ := newSettingsHandlerFromRaw(t, `{"schemaVersion":2,"singboxBootstrapDNS":"1.1.1.1"}`)
+	h, _ := newSettingsHandlerFromRaw(t, `{"schemaVersion":42,"usageLevel":"expert","logging":{"singboxLogLevel":"info"},"singboxBootstrapDNS":"1.1.1.1"}`)
 	var applied []string
 	h.SetApplyBootstrapDNS(func(v string) error {
 		applied = append(applied, v)
@@ -88,7 +88,7 @@ func TestUpdate_SingboxBootstrapDNS_AppliesOnChange(t *testing.T) {
 // не должно запирать пользователя вне всех настроек: валидируем только то,
 // что клиент прислал в этом патче. Тот же контракт, что у sessionTtlHours.
 func TestUpdate_SingboxBootstrapDNS_StaleValueDoesNotBlockUnrelatedSave(t *testing.T) {
-	h, store := newSettingsHandlerFromRaw(t, `{"schemaVersion":2,"singboxBootstrapDNS":"dns.google"}`)
+	h, store := newSettingsHandlerFromRaw(t, `{"schemaVersion":42,"usageLevel":"expert","logging":{"singboxLogLevel":"info"},"singboxBootstrapDNS":"dns.google"}`)
 
 	rec := postSettingsUpdate(t, h, `{"disableMemorySaving":true}`)
 	if rec.Code != http.StatusOK {

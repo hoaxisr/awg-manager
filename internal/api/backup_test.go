@@ -64,7 +64,7 @@ func newBackupHarness(t *testing.T, quiesceErr error) *backupHarness {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"version":1,"marker":"BEFORE"}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"schemaVersion":42,"marker":"BEFORE"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	bh := &backupHarness{dataDir: dataDir}
@@ -87,7 +87,7 @@ func newBackupHarness(t *testing.T, quiesceErr error) *backupHarness {
 func TestBackupImport_QuiesceRestoreRestartOrder(t *testing.T) {
 	bh := newBackupHarness(t, nil)
 	rr := httptest.NewRecorder()
-	bh.h.Import(rr, backupUpload(t, "backup.tar.gz", archiveOf(t, `{"version":1,"marker":"AFTER"}`)))
+	bh.h.Import(rr, backupUpload(t, "backup.tar.gz", archiveOf(t, `{"schemaVersion":42,"marker":"AFTER"}`)))
 	if rr.Code != 200 {
 		t.Fatalf("code=%d body=%s", rr.Code, rr.Body.String())
 	}
@@ -140,7 +140,7 @@ func TestBackupImport_PartialRestoreKeepsServicesDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(locked, 0o755) })
-	archive := archiveOf(t, `{"version":1,"marker":"AFTER"}`)
+	archive := archiveOf(t, `{"schemaVersion":42,"marker":"AFTER"}`)
 
 	rr := httptest.NewRecorder()
 	bh.h.Import(rr, backupUpload(t, "backup.tar.gz", archive))
@@ -198,7 +198,7 @@ func TestBackupImport_RejectsBadFormatAndQuiesceFailure(t *testing.T) {
 	}
 	bq := newBackupHarness(t, errors.New("busy"))
 	rr = httptest.NewRecorder()
-	bq.h.Import(rr, backupUpload(t, "backup.tar.gz", archiveOf(t, `{"version":1}`)))
+	bq.h.Import(rr, backupUpload(t, "backup.tar.gz", archiveOf(t, `{"schemaVersion":42}`)))
 	if decodeJSONBody(t, rr)["code"] != "BACKUP_QUIESCE_FAILED" || !reflect.DeepEqual(bq.events, []string{"quiesce"}) {
 		t.Fatalf("отказ quiesce: %s events=%v", rr.Body.String(), bq.events)
 	}
@@ -234,14 +234,14 @@ func TestBackupExport_StreamsArchiveAndResumes(t *testing.T) {
 // Откат на снимок идёт тем же путём, что импорт: quiesce → Restore → restart.
 func TestBackupSnapshot_RestoreListDownloadDelete(t *testing.T) {
 	bh := newBackupHarness(t, nil)
-	if err := os.WriteFile(filepath.Join(bh.dataDir, "settings.json"), []byte(`{"version":1,"marker":"AFTER"}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(bh.dataDir, "settings.json"), []byte(`{"schemaVersion":42,"marker":"AFTER"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	snap, err := backup.TakeUpdateSnapshot(bh.dataDir, "1.2.3", time.Time{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bh.dataDir, "settings.json"), []byte(`{"version":1,"marker":"BROKEN"}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(bh.dataDir, "settings.json"), []byte(`{"schemaVersion":42,"marker":"BROKEN"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -309,7 +309,7 @@ func TestBackupRestore_RefusedWhileUpgrading(t *testing.T) {
 		t.Fatal(err)
 	}
 	rr := httptest.NewRecorder()
-	bh.h.Import(rr, backupUpload(t, "backup.tar.gz", archiveOf(t, `{"version":1,"marker":"AFTER"}`)))
+	bh.h.Import(rr, backupUpload(t, "backup.tar.gz", archiveOf(t, `{"schemaVersion":42,"marker":"AFTER"}`)))
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("import: code=%d body=%s", rr.Code, rr.Body.String())
 	}

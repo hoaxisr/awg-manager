@@ -11,6 +11,9 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/events"
 )
 
+// SlotFilename — файл слота в config.d.
+const SlotFilename = "15-awg.json"
+
 // TagInfo — outbound файла для потребителей тегов (пикеры, прокси для
 // устройств, автолист).
 type TagInfo struct {

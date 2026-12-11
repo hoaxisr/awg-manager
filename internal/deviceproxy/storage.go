@@ -2,7 +2,6 @@ package deviceproxy
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"sync"
 
@@ -150,25 +149,6 @@ func (s *Store) load() {
 		snap = Snapshot{Instances: []Instance{defaultInstance()}}
 	}
 	s.snapshot = snap
-}
-
-// ReadSnapshot читает инстансы без побочных действий (Store на битом файле
-// отправляет его в карантин). Файла нет — инстанс по умолчанию, как у Store;
-// не прочитан или битый — ошибка: вызывающему, кому нужна полная картина
-// (миграция 15-awg.json), нельзя принять его за «выбранных выходов нет».
-func ReadSnapshot(path string) (Snapshot, error) {
-	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return Snapshot{Instances: []Instance{defaultInstance()}}, nil
-	}
-	if err != nil {
-		return Snapshot{}, err
-	}
-	snap, err := parseSnapshot(raw)
-	if err != nil {
-		return Snapshot{}, fmt.Errorf("%s: %w", path, err)
-	}
-	return snap, nil
 }
 
 // parseSnapshot разбирает оба формата файла; ошибка — файл битый.

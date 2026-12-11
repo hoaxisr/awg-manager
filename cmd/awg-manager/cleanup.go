@@ -250,7 +250,6 @@ func runCleanup(dataDir string) {
 		},
 		HookPath: keendnsCloudHookPath,
 	}).Teardown(nfCtx)
-	_ = teardownLegacyKeenDNS(nfCtx)
 
 	// Пакет firc остаётся (спека п. 8): снять следы прежнего рантайма, вернуть
 	// веб-интерфейс, если его выключала панель, и оставить строки для рамки prerm.

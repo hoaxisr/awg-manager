@@ -14,7 +14,7 @@ import (
 func snapshotDataDir(t *testing.T) string {
 	t.Helper()
 	dataDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"v":1}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"schemaVersion":42,"v":1}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dataDir
@@ -44,7 +44,7 @@ func TestTakeUpdateSnapshotWritesRestorableArchive(t *testing.T) {
 
 	// Снимок — обычный бэкап: Restore принимает его, а сам каталог снимков
 	// переживает восстановление.
-	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"v":2}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"schemaVersion":42,"v":2}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	f, err := OpenSnapshot(dataDir, snap.ID)
@@ -55,7 +55,7 @@ func TestTakeUpdateSnapshotWritesRestorableArchive(t *testing.T) {
 	if err := Restore(dataDir, f); err != nil {
 		t.Fatal(err)
 	}
-	if got := string(mustRead(t, filepath.Join(dataDir, "settings.json"))); got != `{"v":1}` {
+	if got := string(mustRead(t, filepath.Join(dataDir, "settings.json"))); got != `{"schemaVersion":42,"v":1}` {
 		t.Errorf("settings.json после отката = %s", got)
 	}
 	if _, err := os.Stat(p); err != nil {

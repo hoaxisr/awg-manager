@@ -8,53 +8,9 @@ import (
 	"time"
 )
 
-func TestSettingsMigrationV29_DefaultsSessionTTL(t *testing.T) {
-	tmpDir := t.TempDir()
-	store := NewSettingsStore(tmpDir)
-
-	v28 := `{"schemaVersion":28,"authEnabled":true,"server":{"port":2222,"interface":"br0"},"pingCheck":{},"logging":{},"updates":{}}`
-	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(v28), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	settings, err := store.Load()
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
-
-	if settings.SchemaVersion != unmarkedSchema {
-		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, unmarkedSchema)
-	}
-	if settings.SessionTtlHours != DefaultSessionTTLHours {
-		t.Errorf("SessionTtlHours = %d, want %d (historical 24h default)", settings.SessionTtlHours, DefaultSessionTTLHours)
-	}
-}
-
-func TestSettingsMigrationV29_PreservesExplicitValue(t *testing.T) {
-	tmpDir := t.TempDir()
-	store := NewSettingsStore(tmpDir)
-
-	// A file that (somehow) already carries a value must not be reset.
-	// entwareAuthEnabled — поле удалённого тумблера: оставлено нарочно,
-	// старый settings.json с ним обязан читаться.
-	v28 := `{"schemaVersion":28,"sessionTtlHours":72,"entwareAuthEnabled":true,"server":{"port":2222,"interface":"br0"},"pingCheck":{},"logging":{},"updates":{}}`
-	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(v28), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	settings, err := store.Load()
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
-	if settings.SessionTtlHours != 72 {
-		t.Errorf("SessionTtlHours = %d, want 72 (preserved)", settings.SessionTtlHours)
-	}
-}
-
 // TestSettingsLoad_SelfHealsZeroSessionTTL covers the rollback→re-upgrade
 // hole (R1): a downgrade can rewrite settings.json AT the current
-// schemaVersion but without sessionTtlHours, leaving a stored 0 that
-// migrateToV29 never revisits (it only runs below v29). Load must
+// schemaVersion but without sessionTtlHours, leaving a stored 0. Load must
 // unconditionally heal a non-positive value to the default and persist it, so
 // the effective and on-disk values converge — otherwise every later settings
 // save trips the TTL validation.
@@ -64,7 +20,7 @@ func TestSettingsLoad_SelfHealsZeroSessionTTL(t *testing.T) {
 
 	// Already at CurrentSchemaVersion but sessionTtlHours is 0 (field absent
 	// when a downgrade rewrote the file).
-	raw := `{"schemaVersion":29,"authEnabled":true,"sessionTtlHours":0,"server":{"port":2222,"interface":"br0"},"pingCheck":{},"logging":{},"updates":{}}`
+	raw := `{"schemaVersion":42,"authEnabled":true,"sessionTtlHours":0,"server":{"port":2222,"interface":"br0"},"pingCheck":{},"logging":{},"updates":{}}`
 	if err := os.WriteFile(path, []byte(raw), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +50,7 @@ func TestSettingsLoad_SelfHealsZeroSessionTTL(t *testing.T) {
 func TestSettingsLoad_SelfHealsOutOfRangeSessionTTL(t *testing.T) {
 	for _, bad := range []int{-5, MaxSessionTTLHours + 1, 1000000} {
 		tmpDir := t.TempDir()
-		raw := fmt.Sprintf(`{"schemaVersion":29,"authEnabled":true,"sessionTtlHours":%d,"server":{"port":2222,"interface":"br0"},"pingCheck":{},"logging":{},"updates":{}}`, bad)
+		raw := fmt.Sprintf(`{"schemaVersion":42,"authEnabled":true,"sessionTtlHours":%d,"server":{"port":2222,"interface":"br0"},"pingCheck":{},"logging":{},"updates":{}}`, bad)
 		if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(raw), 0644); err != nil {
 			t.Fatal(err)
 		}

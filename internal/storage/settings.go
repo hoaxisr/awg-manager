@@ -2,8 +2,8 @@ package storage
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -13,6 +13,9 @@ import (
 	"sync"
 	"time"
 )
+
+// ErrSchemaTooOld — settings.json старше 2.22.0: 3.x такие данные не мигрирует.
+var ErrSchemaTooOld = errors.New("настройки старше 2.22.0")
 
 const (
 	CurrentSchemaVersion   = 42
@@ -29,10 +32,6 @@ const (
 	// телом.
 	DefaultConnectivityCheckURL = "https://cp.cloudflare.com/generate_204"
 
-	// legacyGstaticCheckURL — прежний дефолт. Хранится ради миграции V37:
-	// отличить «пользователь не трогал адрес» от «пользователь выбрал
-	// gstatic сам» можно только сравнением с этой строкой.
-	legacyGstaticCheckURL = "http://connectivitycheck.gstatic.com/generate_204"
 	// DefaultSessionTTLHours is the fallback auth session lifetime — the
 	// historical fixed value before SessionTtlHours became configurable.
 	DefaultSessionTTLHours = 24
@@ -49,11 +48,6 @@ type SettingsStore struct {
 	path     string
 	mu       sync.RWMutex
 	settings *Settings
-	// stamp — версия схемы, которую пишет запись. Файл ниже 42 штампуется 41,
-	// пока загрузка не вызовет MarkSchemaCurrent: 42 значит «шаги загрузки
-	// 2.22 прошли» (решение владельца 08.12, п.13), а не «файл записан».
-	// 0 — CurrentSchemaVersion.
-	stamp int
 }
 
 // NewSettingsStore creates a new settings store.
@@ -78,8 +72,6 @@ func (s *SettingsStore) Load() (*Settings, error) {
 		if os.IsNotExist(err) {
 			// Return default settings with v2 schema
 			def := s.defaultSettings()
-			// Try to migrate port from old port file
-			s.migratePortFile(def)
 			// Публикацию делает saveUnlocked на успехе; при провале кэш
 			// остаётся пустым и Get() не маскирует ошибку диска (F3).
 			if saveErr := s.saveUnlocked(def); saveErr != nil {
@@ -114,136 +106,12 @@ func (s *SettingsStore) Load() (*Settings, error) {
 		restoredFromBackup = true
 	}
 
-	needsSave := restoredFromBackup
-	// Migrate if needed
+	// 3.x не мигрирует данные старше 2.22.0: файл отклоняется как есть.
 	if settings.SchemaVersion < CurrentSchemaVersion {
-		s.stamp = CurrentSchemaVersion - 1
-		// Файл на 41 миграций не требует: его поднимает только
-		// MarkSchemaCurrent, иначе каждый Load до этого переписывал бы флеш.
-		needsSave = settings.SchemaVersion < CurrentSchemaVersion-1
-		if settings.SchemaVersion < 2 {
-			if err := s.migrateToV2(&settings); err != nil {
-				return nil, err
-			}
-		}
-		if settings.SchemaVersion < 3 {
-			s.migrateToV3(&settings)
-		}
-		if settings.SchemaVersion < 4 {
-			s.migrateToV4(&settings)
-		}
-		if settings.SchemaVersion < 5 {
-			s.migrateToV5(&settings)
-		}
-		if settings.SchemaVersion < 6 {
-			s.migrateToV6(&settings)
-		}
-		if settings.SchemaVersion < 7 {
-			s.migrateToV7(&settings)
-		}
-		if settings.SchemaVersion < 8 {
-			s.migrateToV8(&settings)
-		}
-		if settings.SchemaVersion < 9 {
-			s.migrateToV9(&settings)
-		}
-		if settings.SchemaVersion < 10 {
-			s.migrateToV10(&settings)
-		}
-		if settings.SchemaVersion < 11 {
-			s.migrateToV11(&settings)
-		}
-		if settings.SchemaVersion < 12 {
-			s.migrateToV12(&settings)
-		}
-		if settings.SchemaVersion < 13 {
-			s.migrateToV13(&settings)
-		}
-		if settings.SchemaVersion < 14 {
-			s.migrateToV14(&settings)
-		}
-		if settings.SchemaVersion < 15 {
-			s.migrateToV15(&settings)
-		}
-		if settings.SchemaVersion < 16 {
-			s.migrateToV16(&settings)
-		}
-		if settings.SchemaVersion < 17 {
-			s.migrateToV17(&settings)
-		}
-		if settings.SchemaVersion < 18 {
-			s.migrateToV18(&settings)
-		}
-		if settings.SchemaVersion < 19 {
-			s.migrateToV19(&settings)
-		}
-		if settings.SchemaVersion < 20 {
-			s.migrateToV20(&settings)
-		}
-		if settings.SchemaVersion < 21 {
-			s.migrateToV21(&settings)
-		}
-		if settings.SchemaVersion < 22 {
-			s.migrateToV22(&settings)
-		}
-		if settings.SchemaVersion < 23 {
-			s.migrateToV23(&settings)
-		}
-		if settings.SchemaVersion < 24 {
-			s.migrateToV24(&settings)
-		}
-		if settings.SchemaVersion < 25 {
-			s.migrateToV25(&settings)
-		}
-		if settings.SchemaVersion < 26 {
-			s.migrateToV26(&settings)
-		}
-		if settings.SchemaVersion < 27 {
-			s.migrateToV27(&settings)
-		}
-		if settings.SchemaVersion < 28 {
-			s.migrateToV28(&settings)
-		}
-		if settings.SchemaVersion < 29 {
-			s.migrateToV29(&settings)
-		}
-		if settings.SchemaVersion < 30 {
-			s.migrateToV30(&settings)
-		}
-		if settings.SchemaVersion < 31 {
-			s.migrateToV31(&settings)
-		}
-		if settings.SchemaVersion < 32 {
-			s.migrateToV32(&settings)
-		}
-		if settings.SchemaVersion < 33 {
-			s.migrateToV33(&settings)
-		}
-		if settings.SchemaVersion < 34 {
-			s.migrateToV34(&settings)
-		}
-		if settings.SchemaVersion < 35 {
-			s.migrateToV35(&settings)
-		}
-		if settings.SchemaVersion < 36 {
-			s.migrateToV36(&settings)
-		}
-		if settings.SchemaVersion < 37 {
-			s.migrateToV37(&settings)
-		}
-		if settings.SchemaVersion < 38 {
-			s.migrateToV38(&settings)
-		}
-		if settings.SchemaVersion < 39 {
-			s.migrateToV39(&settings)
-		}
-		if settings.SchemaVersion < 40 {
-			s.migrateToV40(&settings)
-		}
-		if settings.SchemaVersion < 41 {
-			s.migrateToV41()
-		}
+		return nil, fmt.Errorf("%w: %s — схема %d, нужна %d: сначала обновитесь до 2.22.0",
+			ErrSchemaTooOld, s.path, settings.SchemaVersion, CurrentSchemaVersion)
 	}
+	needsSave := restoredFromBackup
 
 	// Self-heal duplicated managed servers — see dedupManagedServers comment.
 	if deduped, removed := dedupManagedServers(settings.ManagedServers); removed > 0 {
@@ -328,6 +196,8 @@ func (s *SettingsStore) defaultSettings() *Settings {
 			RoutingMode:    "tproxy",
 			SnifferEnabled: true,
 			WANAutoDetect:  true, // sing-box auto_detect_interface by default
+			// cache.db в RAM: записи кэша не изнашивают флеш (2.22.0).
+			CacheFileLocation: CacheFileLocationTmp,
 			// KeenDNS/CrazeDNS: имена резолвит сам роутер, его адреса —
 			// мимо sing-box.
 			BypassPresets: []string{"keendns"},
@@ -1046,30 +916,6 @@ func (s *SettingsStore) Update(mut func(*Settings) error) error {
 }
 
 // saveUnlocked writes settings to disk without acquiring lock.
-// MarkSchemaCurrent поднимает схему до CurrentSchemaVersion — загрузка зовёт
-// его, когда все её шаги 2.22 прошли. Повтор — без записи.
-// SchemaCurrent — файл уже на CurrentSchemaVersion (MarkSchemaCurrent нечего делать).
-func (s *SettingsStore) SchemaCurrent() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.stamp == 0
-}
-
-func (s *SettingsStore) MarkSchemaCurrent() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stamp == 0 {
-		return nil
-	}
-	prev := s.stamp
-	s.stamp = 0
-	if err := s.updateUnlocked(func(*Settings) error { return nil }); err != nil {
-		s.stamp = prev
-		return err
-	}
-	return nil
-}
-
 // Caller must hold the lock.
 func (s *SettingsStore) saveUnlocked(settings *Settings) error {
 	return s.saveUnlockedWithBackup(settings, true)
@@ -1078,7 +924,7 @@ func (s *SettingsStore) saveUnlocked(settings *Settings) error {
 // Recovery must never rotate the corrupt main file over the good backup,
 // including when quarantine failed and the main file is still present.
 func (s *SettingsStore) saveUnlockedWithBackup(settings *Settings, rotateBackup bool) error {
-	settings.SchemaVersion = cmp.Or(s.stamp, CurrentSchemaVersion)
+	settings.SchemaVersion = CurrentSchemaVersion
 
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

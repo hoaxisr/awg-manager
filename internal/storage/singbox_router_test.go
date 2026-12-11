@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"encoding/json"
 	"testing"
 )
 
@@ -17,57 +16,5 @@ func TestSettingsDefaultsContainSingboxRouter(t *testing.T) {
 	}
 	if s.SingboxRouter.PolicyName != "" {
 		t.Errorf("default PolicyName should be empty, got %q", s.SingboxRouter.PolicyName)
-	}
-}
-
-func TestMigrateToV15_ClearsDeprecated(t *testing.T) {
-	s := &SettingsStore{}
-	settings := &Settings{
-		SchemaVersion: 14,
-		SingboxRouter: SingboxRouterSettings{
-			Enabled:    true,
-			PolicyName: "",
-		},
-	}
-	s.migrateToV15(settings)
-	if settings.SchemaVersion != 15 {
-		t.Errorf("want SchemaVersion 15, got %d", settings.SchemaVersion)
-	}
-	if settings.SingboxRouter.Enabled {
-		t.Error("expected Enabled to be force-cleared to false")
-	}
-	if settings.SingboxRouter.PolicyName != "" {
-		t.Errorf("expected PolicyName empty, got %q", settings.SingboxRouter.PolicyName)
-	}
-}
-
-// TestFakeIPState_RoundTrip ensures the backend-managed fakeip-tun state
-// survives a JSON marshal/unmarshal cycle, including the provisioned-with-
-// index-0 case (Provisioned is the validity gate, so omitempty on the int
-// yielding 0 on read-back is correct).
-func TestFakeIPState_RoundTrip(t *testing.T) {
-	for _, tc := range []FakeIPState{
-		{
-			Provisioned: true,
-			Index:       5,
-			Inet4Range:  "10.128.0.0/10",
-			Inet6Range:  "3f80::/10",
-		},
-		{
-			Provisioned: true,
-			Index:       0, // valid index; omitempty drops it, reads back as 0
-		},
-	} {
-		b, err := json.Marshal(tc)
-		if err != nil {
-			t.Fatalf("marshal: %v", err)
-		}
-		var got FakeIPState
-		if err := json.Unmarshal(b, &got); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		if got != tc {
-			t.Errorf("round-trip mismatch:\n got  %+v\n want %+v", got, tc)
-		}
 	}
 }

@@ -98,14 +98,14 @@ func TestUpdate_SessionTtlOmittedPreserved(t *testing.T) {
 	}
 }
 
-const rawV29ZeroTTL = `{"schemaVersion":29,"authEnabled":true,"sessionTtlHours":0,"usageLevel":"expert","server":{"port":2222,"interface":"br0"},"pingCheck":{"defaults":{"target":"8.8.8.8"}},"logging":{"singboxLogLevel":"info"},"updates":{},"connectivityCheckUrl":"http://connectivitycheck.gstatic.com/generate_204"}`
+const rawZeroTTL = `{"schemaVersion":42,"authEnabled":true,"sessionTtlHours":0,"usageLevel":"expert","server":{"port":2222,"interface":"br0"},"pingCheck":{"defaults":{"target":"8.8.8.8"}},"logging":{"singboxLogLevel":"info"},"updates":{},"connectivityCheckUrl":"http://connectivitycheck.gstatic.com/generate_204"}`
 
 // R1: a save whose patch does NOT touch sessionTtlHours must never fail on a
 // pre-existing stored 0 (rollback→re-upgrade). Load self-heals the stored 0 to
 // the default, and the validation only fires when the patch sends the field,
 // so an unrelated save succeeds and the value converges on 24.
 func TestUpdate_StoredZeroTTL_UnrelatedSaveHealsTo24(t *testing.T) {
-	h, store := newSettingsHandlerFromRaw(t, rawV29ZeroTTL)
+	h, store := newSettingsHandlerFromRaw(t, rawZeroTTL)
 
 	rec := postSettingsUpdate(t, h, `{"disableMemorySaving":true}`)
 	if rec.Code != http.StatusOK {
@@ -136,7 +136,7 @@ func TestUpdate_CachedZeroTTL_OmittedPatchNotRejected(t *testing.T) {
 
 // R1: a stored 0 with a valid explicit TTL patch saves the new value.
 func TestUpdate_StoredZeroTTL_ExplicitPatchSaves48(t *testing.T) {
-	h, store := newSettingsHandlerFromRaw(t, rawV29ZeroTTL)
+	h, store := newSettingsHandlerFromRaw(t, rawZeroTTL)
 
 	rec := postSettingsUpdate(t, h, `{"sessionTtlHours":48}`)
 	if rec.Code != http.StatusOK {

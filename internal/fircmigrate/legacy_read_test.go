@@ -1,7 +1,6 @@
 package fircmigrate
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,123 +24,6 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
-}
-
-func TestReadLegacyKeenDNS(t *testing.T) {
-	cases := []struct {
-		name, body  string
-		wantEnabled bool
-		wantGroup   string
-		wantIfaces  []string
-	}{
-		{
-			name: "цепочка прокси-группы",
-			body: `{"proxyGroups":[{"id":"pg1","interfaces":["nwg1","eth3"]}],
-				"keenDnsCloud":{"enabled":true,"proxyGroupId":"pg1","interfaces":["tunvless0"]}}`,
-			wantEnabled: true, wantGroup: "pg1", wantIfaces: []string{"nwg1", "eth3"},
-		},
-		{
-			name:        "свои интерфейсы без dns и пустых",
-			body:        `{"keenDnsCloud":{"enabled":true,"interfaces":["dns"," ","tunvless0","tunvless0"]}}`,
-			wantEnabled: true, wantIfaces: []string{"tunvless0"},
-		},
-		{
-			name: "группа не найдена — свои интерфейсы",
-			body: `{"proxyGroups":[{"id":"pg2","interfaces":["nwg1"]}],
-				"keenDnsCloud":{"enabled":true,"proxyGroupId":"pg1","interfaces":["tunvless0"]}}`,
-			wantEnabled: true, wantGroup: "pg1", wantIfaces: []string{"tunvless0"},
-		},
-		{
-			name:       "выключено",
-			body:       `{"keenDnsCloud":{"enabled":false,"interfaces":["tunvless0"]}}`,
-			wantIfaces: []string{"tunvless0"},
-		},
-		{
-			name: "настройки нет",
-			body: `{"proxyGroups":[],"serverRouting":{"enabledServers":[]}}`,
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			p := filepath.Join(t.TempDir(), "awgm-ext.json")
-			writeFile(t, p, c.body, 0o644)
-			enabled, group, ifaces, err := ReadLegacyKeenDNS(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if enabled != c.wantEnabled || group != c.wantGroup || !slices.Equal(ifaces, c.wantIfaces) {
-				t.Errorf("got (%v, %q, %q), want (%v, %q, %q)", enabled, group, ifaces, c.wantEnabled, c.wantGroup, c.wantIfaces)
-			}
-		})
-	}
-}
-
-func TestReadLegacyKeenDNS_MissingFileIsNothing(t *testing.T) {
-	enabled, group, ifaces, err := ReadLegacyKeenDNS(filepath.Join(t.TempDir(), "awgm-ext.json"))
-	if err != nil || enabled || group != "" || ifaces != nil {
-		t.Errorf("got (%v, %q, %q, %v)", enabled, group, ifaces, err)
-	}
-}
-
-func TestReadLegacyKeenDNS_CorruptFileIsError(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "awgm-ext.json")
-	writeFile(t, p, `{"keenDnsCloud":`, 0o644)
-	if _, _, _, err := ReadLegacyKeenDNS(p); err == nil {
-		t.Error("err = nil")
-	}
-}
-
-func TestClearLegacyKeenDNS_RemovesOnlyItsKey(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "awgm-ext.json")
-	writeFile(t, p, `{"globalTarget":"g1","proxyGroups":[{"id":"pg1","name":"PG","interfaces":["nwg1"]}],
-		"serverRouting":{"enabledServers":["awg_server"],"awgServer":true},"groupLinks":null,"unknownKey":{"x":1},
-		"keenDnsCloud":{"enabled":true,"proxyGroupId":"pg1"}}`, 0o644)
-	if err := ClearLegacyKeenDNS(p); err != nil {
-		t.Fatal(err)
-	}
-	var got map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(readFile(t, p)), &got); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := got["keenDnsCloud"]; ok {
-		t.Error("keenDnsCloud остался")
-	}
-	for _, k := range []string{"globalTarget", "proxyGroups", "serverRouting", "groupLinks", "unknownKey"} {
-		if _, ok := got[k]; !ok {
-			t.Errorf("ключ %s потерян", k)
-		}
-	}
-	if string(got["groupLinks"]) != "null" {
-		t.Errorf("groupLinks = %s", got["groupLinks"])
-	}
-	if enabled, _, _, err := ReadLegacyKeenDNS(p); err != nil || enabled {
-		t.Errorf("после очистки: %v %v", enabled, err)
-	}
-	if st, _ := os.Stat(p); st.Mode().Perm() != 0o644 {
-		t.Errorf("mode = %v", st.Mode().Perm())
-	}
-}
-
-func TestClearLegacyKeenDNS_NoKeyLeavesFileUntouched(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "awgm-ext.json")
-	body := `{"b":1,  "a":2}`
-	writeFile(t, p, body, 0o644)
-	if err := ClearLegacyKeenDNS(p); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, p); got != body {
-		t.Errorf("файл переписан: %s", got)
-	}
-}
-
-func TestClearLegacyKeenDNS_MissingFileIsNoop(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "awgm-ext.json")
-	if err := ClearLegacyKeenDNS(p); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(p); !os.IsNotExist(err) {
-		t.Errorf("файл создан: %v", err)
-	}
 }
 
 // Случаи TestReleaseLegacyWANTunnels из internal/firc на файле tunnels.yaml.
