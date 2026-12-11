@@ -655,7 +655,8 @@
 		{/if}
 		<SubscriptionMemberList
 			members={visibleMembers}
-			totalCount={memberList.length}
+			allMembers={memberList}
+			minKbps={subscription.urlTest?.bandwidthTest?.minKbps}
 			{effectiveActiveMember}
 			{switching}
 			{layout}

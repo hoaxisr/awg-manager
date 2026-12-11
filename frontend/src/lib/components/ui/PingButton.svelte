@@ -23,6 +23,8 @@
 		/** Colored tier border (subscription member tunnel cards). */
 		forceBorder?: boolean;
 		title?: string;
+		ariaLabel?: string;
+		refreshIcon?: boolean;
 		onclick?: (e: MouseEvent) => void;
 	}
 
@@ -38,6 +40,8 @@
 		size = 'md',
 		forceBorder = false,
 		title: titleProp,
+		ariaLabel,
+		refreshIcon,
 		onclick,
 	}: Props = $props();
 
@@ -85,7 +89,7 @@
 	let isSpinning = $derived(checking || (!isSingbox && connectivity === 'checking'));
 	let isDisabled = $derived(disabled || isSpinning || !!statusNote);
 	/** Icon only for numeric latency or while an explicit recheck is in flight. */
-	let showRefreshIcon = $derived(isSpinning || /^\d+ms$/.test(label));
+	let showRefreshIcon = $derived(isSpinning || (refreshIcon ?? /^\d+ms$/.test(label)));
 </script>
 
 <button
@@ -94,10 +98,12 @@
 	class:force-border={forceBorder}
 	class:spinning={isSpinning}
 	{title}
+	aria-label={ariaLabel}
+	aria-busy={isSpinning || undefined}
 	{onclick}
 	disabled={isDisabled}
 >
-	{label}
+	<span class="ping-label">{label}</span>
 	{#if showRefreshIcon}
 		<span class="refresh-icon" aria-hidden="true">
 			<RefreshCw size={size === 'sm' ? 9 : size === 'mid' ? 10 : 11} />
@@ -125,6 +131,11 @@
 		font-variant-numeric: tabular-nums;
 		transition: background 0.15s ease, border-color 0.15s ease, color 0.4s ease;
 		white-space: nowrap;
+	}
+
+	.ping-label {
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.ping-btn:hover:not(:disabled) {

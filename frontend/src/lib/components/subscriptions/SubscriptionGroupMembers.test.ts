@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$lib/api/client';
 import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
+import { applyDelay, singboxDelayHistory } from '$lib/stores/singbox';
 import { singboxProxies } from '$lib/stores/singboxProxies';
 import type { SingboxProxyGroup, SubscriptionGroup } from '$lib/types';
 import OutboundsCompact from '../sb-router/OutboundsCompact.svelte';
@@ -45,6 +46,7 @@ function showGroup() {
 }
 
 beforeEach(() => {
+	singboxDelayHistory.set(new Map());
 	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 	vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
 });
@@ -90,6 +92,7 @@ describe('aggregate group members', () => {
 	});
 
 	it('shows each completed delay and cancels outstanding requests', async () => {
+		applyDelay('sub-a', 48);
 		singboxProxies.applyMutationResponse([live]);
 		let pending: AbortSignal | undefined;
 		vi.spyOn(api, 'singboxDelayCheck').mockImplementation((tag, signal) => {
@@ -100,8 +103,57 @@ describe('aggregate group members', () => {
 		showGroup();
 		await fireEvent.click(screen.getByRole('button', { name: m.subscriptions_bandwidth_check_delays() }));
 		expect(await memberRow('Alpha').findByText('17ms')).toBeTruthy();
+		const summary = within(screen.getByTitle(m.subscriptions_list_min_delay_hint()));
+		expect(summary.getByText('17 ms')).toBeTruthy();
+		applyDelay('sub-b', 100);
+		expect(await memberRow('Bravo').findByText('100ms')).toBeTruthy();
+		expect(summary.getByText('17 ms')).toBeTruthy();
+		applyDelay('sub-a', 31);
+		expect(await memberRow('Alpha').findByText('31ms')).toBeTruthy();
+		expect(summary.getByText('31 ms')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: m.common_stop() }));
 		expect(pending?.aborted).toBe(true);
+	});
+
+	it('keeps a delay event received while the HTTP check is in flight', async () => {
+		singboxProxies.applyMutationResponse([live]);
+		vi.spyOn(api, 'singboxDelayCheck').mockImplementation(async (tag) => {
+			if (tag === 'sub-a') applyDelay(tag, 23);
+			return { tag, delay: 0 };
+		});
+		showGroup();
+		const check = screen.getByRole('button', { name: m.subscriptions_bandwidth_check_delays() });
+		await fireEvent.click(check);
+		await screen.findByRole('button', { name: m.subscriptions_bandwidth_check_delays() });
+		expect(memberRow('Alpha').getByText('23ms')).toBeTruthy();
+		expect(within(screen.getByTitle(m.subscriptions_list_min_delay_hint())).getByText('23 ms')).toBeTruthy();
+	});
+
+	it('uses a single-server check for both the row and the group minimum', async () => {
+		singboxProxies.applyMutationResponse([live]);
+		applyDelay('sub-a', 48);
+		vi.spyOn(api, 'singboxDelayCheck').mockResolvedValue({ tag: 'sub-a', delay: 0 });
+		showGroup();
+		await fireEvent.click(memberRow('Alpha').getByText('48ms'));
+		await fireEvent.click(await memberRow('Alpha').findByText('check...'));
+		expect(await memberRow('Alpha').findByText('timeout')).toBeTruthy();
+		expect(within(screen.getByTitle(m.subscriptions_list_min_delay_hint())).getByText('—')).toBeTruthy();
+	});
+
+	it('shares a pending row check with the batch and can stop the batch independently', async () => {
+		singboxProxies.applyMutationResponse([live]);
+		let finish!: (result: { tag: string; delay: number }) => void;
+		const pending = new Promise<{ tag: string; delay: number }>(resolve => { finish = resolve; });
+		const check = vi.spyOn(api, 'singboxDelayCheck').mockImplementation(tag =>
+			tag === 'sub-a' ? pending : Promise.resolve({ tag, delay: 0 }));
+		showGroup();
+		await fireEvent.click(memberRow('Alpha').getByText('48ms'));
+		await fireEvent.click(screen.getByRole('button', { name: m.subscriptions_bandwidth_check_delays() }));
+		expect(check).toHaveBeenCalledTimes(2);
+		await fireEvent.click(screen.getByRole('button', { name: m.common_stop() }));
+		await screen.findByRole('button', { name: m.subscriptions_bandwidth_check_delays() });
+		finish({ tag: 'sub-a', delay: 75 });
+		expect(await memberRow('Alpha').findByText('75ms')).toBeTruthy();
 	});
 
 	it('shows configured servers when the engine is offline', () => {

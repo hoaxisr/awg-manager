@@ -7,7 +7,7 @@
 	import { m } from '$lib/i18n';
 	import { bandwidthCheck, bandwidthKbps, bandwidthSupported, checkBandwidth, stopBandwidthChecks } from '$lib/stores/memberBandwidth.svelte';
 	import { notifications } from '$lib/stores/notifications';
-	import { singboxDelayHistory } from '$lib/stores/singbox';
+	import { appendDelaySample, singboxDelayHistory } from '$lib/stores/singbox';
 	import { singboxProxies } from '$lib/stores/singboxProxies';
 	import { subscriptionMembersTableSort as sort } from '$lib/stores/tunnelTableSort';
 	import type { SubscriptionGroup, SubscriptionMember } from '$lib/types';
@@ -25,7 +25,8 @@
 	let probe = $state.raw<AbortController | null>(null);
 	let done = $state(0);
 	let total = $state(0);
-	let checked = $state.raw(new Map<string, number[]>());
+	let checked = $state.raw(new Map<string, { eventHistory: number[] | undefined; history: number[] }>());
+	const checking = new Map<string, Promise<void>>();
 	onDestroy(() => probe?.abort());
 	const live = $derived(group.enabled && !$singboxProxies.error ? $singboxProxies.data?.find(g => g.tag === group.tag) : undefined);
 	const members = $derived.by(() => {
@@ -35,12 +36,24 @@
 		});
 	});
 	const delays = $derived.by(() => {
-		const result = new Map(checked);
+		const result = new Map($singboxDelayHistory);
+		// An event replaces the history array for its tag. Use the HTTP result
+		// only until the stream has a newer sample for that same server.
+		for (const [tag, sample] of checked) {
+			if (result.get(tag) === sample.eventHistory) result.set(tag, sample.history);
+		}
 		for (const member of live?.members ?? []) {
 			if (member.lastDelay && !result.has(member.tag)) result.set(member.tag, [member.lastDelay]);
 		}
-		for (const [tag, history] of $singboxDelayHistory) result.set(tag, history);
 		return result;
+	});
+	const minDelayMs = $derived.by(() => {
+		let min = Infinity;
+		for (const member of members) {
+			const latest = delays.get(member.tag)?.at(-1);
+			if (latest !== undefined && latest > 0) min = Math.min(min, latest);
+		}
+		return min === Infinity ? null : min;
 	});
 	const visible = $derived(filterAndSortMembers(members, {
 		searchQuery: query, excludedProtocols: new Set(), sortBy: $sort.sortBy ?? 'server',
@@ -72,27 +85,37 @@
 			switching = null;
 		}
 	}
+	function checkDelay(tag: string, signal?: AbortSignal): Promise<void> {
+		const pending = checking.get(tag);
+		if (pending) return pending;
+		const eventHistory = $singboxDelayHistory.get(tag);
+		const history = delays.get(tag);
+		const request = api.singboxDelayCheck(tag, signal)
+			.then(result => result.delay, () => 0)
+			.then(delay => {
+				if (signal?.aborted || $singboxDelayHistory.get(tag) !== eventHistory) return;
+				checked = new Map(checked).set(tag, { eventHistory, history: appendDelaySample(history, delay) });
+			})
+			.finally(() => checking.delete(tag));
+		checking.set(tag, request);
+		return request;
+	}
 	async function test() {
 		if (!live || probe) return;
 		const tags = visible.map(member => member.tag);
 		const run = new AbortController();
+		const stopped = new Promise<void>(resolve => run.signal.addEventListener('abort', () => resolve(), { once: true }));
 		probe = run;
 		total = tags.length;
 		done = 0;
 		try {
-			await runWithConcurrency(tags, 4, async tag => {
+			const checks = runWithConcurrency(tags, 4, async tag => {
 				if (run.signal.aborted) return;
-				let delay = 0;
-				try {
-					const result = await api.singboxDelayCheck(tag, run.signal);
-					delay = result.delay;
-				} catch {
-					// The engine also returns an error for an unreachable member.
-				}
+				await checkDelay(tag, run.signal);
 				if (run.signal.aborted) return;
-				checked = new Map(checked).set(tag, [delay]);
 				done++;
 			});
+			await Promise.race([checks, stopped]);
 		} finally {
 			probe = null;
 		}
@@ -127,7 +150,8 @@
 {:else if !live}
 	<p>{m.subscriptions_groups_runtime_unavailable()}</p>
 {/if}
-<SubscriptionMemberList members={visible} totalCount={members.length} {delays}
+<SubscriptionMemberList members={visible} allMembers={members} {delays} {minDelayMs} oncheckdelay={checkDelay}
+	minKbps={group.urlTest?.bandwidthTest?.minKbps}
 	effectiveActiveMember={live?.now ?? null} {switching} layout={mobile ? 'compact' : 'list'}
 	onpick={live?.type === 'selector' && group.mode === 'selector' ? select : undefined}
 	searchQuery={query} onSearchChange={(value) => (query = value)} onResetFilters={() => (query = '')}
