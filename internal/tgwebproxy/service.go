@@ -335,16 +335,7 @@ func (s *Service) loadAndMigrateConfig() error {
 		return fmt.Errorf("read config file: %w", err)
 	}
 
-	// 1. Inspect raw JSON for schema_version explicitly
-	var rawCheck struct {
-		SchemaVersion *int `json:"schema_version"`
-	}
-	if err := json.Unmarshal(data, &rawCheck); err != nil {
-		return fmt.Errorf("decode config json: %w", err)
-	}
-
-	isLegacySchema := (rawCheck.SchemaVersion == nil) || (*rawCheck.SchemaVersion < CurrentSchemaVersion)
-	needsMigration := isLegacySchema
+	needsMigration := false
 
 	var loaded Config
 	if err := json.Unmarshal(data, &loaded); err != nil {
@@ -401,14 +392,6 @@ func (s *Service) loadAndMigrateConfig() error {
 	}
 
 	if needsMigration {
-		bakPath := cfgPath + ".v1.bak"
-		// Write .v1.bak atomically with 0600 ONLY if it doesn't already exist
-		if _, err := os.Stat(bakPath); os.IsNotExist(err) {
-			if err := storage.AtomicWritePerm(bakPath, data, 0600); err != nil {
-				return fmt.Errorf("write v1 backup: %w", err)
-			}
-		}
-
 		migrated := loaded
 		if migrated.Scenario == "" {
 			migrated.Scenario = ScenarioDual
@@ -443,16 +426,6 @@ func (s *Service) loadAndMigrateConfig() error {
 					migrated.Secret = u.Secret
 					break
 				}
-			}
-			// Only backfill a missing top-level Secret when migrating a legacy
-			// pre-v2 config; a v2 config with 0 users intentionally leaves both
-			// Users and Secret empty so "default" is not resurrected.
-			if migrated.Secret == "" && len(migrated.Users) == 0 && isLegacySchema {
-				sec, err := randomHexSecret(s.randReader)
-				if err != nil {
-					return fmt.Errorf("generate migrated secret: %w", err)
-				}
-				migrated.Secret = sec
 			}
 		}
 		migrated.SchemaVersion = CurrentSchemaVersion

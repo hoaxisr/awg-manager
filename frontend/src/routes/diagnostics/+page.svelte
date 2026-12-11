@@ -31,9 +31,6 @@
 		if (tab === 'system') return 'system';
 		if (tab === 'keendns') return 'keendns';
 
-		// legacy aliases, чтобы первый render тоже сразу попадал в checks
-		if (tab === 'tests' || tab === 'dnscheck') return 'checks';
-
 		return 'logs';
 	}
 
@@ -96,19 +93,6 @@
 			void goto(target, { replaceState: true, keepFocus: true, noScroll: true });
 		}
 	});
-
-	// Legacy URL sanitizer — rewrite ?tab=tests / ?tab=dnscheck (which used
-	// to render the health rail inside the logs tab) to ?tab=checks BEFORE
-	// the Tabs primitive reads the URL. Runs synchronously at init.
-	{
-		const sp = new URLSearchParams($page.url.search);
-		const t = sp.get('tab');
-		if (t === 'tests' || t === 'dnscheck') {
-			sp.set('tab', 'checks');
-			const url = $page.url.pathname + (sp.toString() ? `?${sp}` : '') + $page.url.hash;
-			void goto(url, { replaceState: true, keepFocus: true, noScroll: true });
-		}
-	}
 
 	onMount(async () => {
 		// Combine three target sources for the diagnostics rail:

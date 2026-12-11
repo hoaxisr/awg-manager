@@ -74,7 +74,7 @@ func KnownSlots() []SlotMeta {
 		// an inbound to its own outbound, and the user rules of 20/21 are
 		// not inbound-scoped — merged after them, a rule like
 		// "youtube → X" would steal device-proxy / NDMS-proxy traffic.
-		// Were 30/40 before; MigrateBindingSlotOrder renames on boot.
+		// Were 30/40 before 2.19.20.
 		{Slot: SlotDeviceProxy, Filename: "12-deviceproxy.json"},
 		{Slot: SlotSubscriptions, Filename: "13-subscriptions.json"},
 		{Slot: SlotAwg, Filename: "15-awg.json", AlwaysOn: true},

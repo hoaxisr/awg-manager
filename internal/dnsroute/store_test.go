@@ -54,30 +54,6 @@ func TestStoreLoadBackfillsRawEditorText(t *testing.T) {
 	}
 }
 
-func TestMigrateRuleSetSubscriptionURLs(t *testing.T) {
-	data := &StoreData{Lists: []DomainList{{
-		Subscriptions: []Subscription{
-			{URL: "https://github.com/vernette/rulesets/raw/master/raw/unavailable-in-russia.txt"},
-			{URL: "https://example.com/other.txt"},
-		},
-	}}}
-
-	if !migrateRuleSetSubscriptionURLs(data) {
-		t.Fatal("ожидался changed=true")
-	}
-	if got := data.Lists[0].Subscriptions[0].URL; got != "https://repo.hoaxisr.ru/rulesets/raw/unavailable-in-russia.txt" {
-		t.Errorf("vernette не переписан: %s", got)
-	}
-	if got := data.Lists[0].Subscriptions[1].URL; got != "https://example.com/other.txt" {
-		t.Errorf("чужой URL изменён: %s", got)
-	}
-
-	// Идемпотентность / no-op.
-	if migrateRuleSetSubscriptionURLs(data) {
-		t.Error("2-й прогон должен вернуть false")
-	}
-}
-
 func TestMigrateDiscordDNSSubnet(t *testing.T) {
 	mt := "discord.com\ndiscordapp.com\n162.158.0.0/15"
 	data := &StoreData{Lists: []DomainList{
@@ -172,7 +148,7 @@ func slicesHas(ss []string, v string) bool {
 
 // Load-уровневый тест: миграции C2/C3 не только правят кэш, но и ПЕРСИСТЯТСЯ
 // на диск (ветка forkMigrated/discordMigrated → writeLocked).
-func TestStoreLoadPersistsForkAndDiscordMigrations(t *testing.T) {
+func TestStoreLoadPersistsDiscordMigration(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "dns-routes.json")
 
@@ -184,9 +160,6 @@ func TestStoreLoadPersistsForkAndDiscordMigrations(t *testing.T) {
       "domains": ["discord.com", "discordapp.com"],
       "manualDomains": ["discord.com", "discordapp.com"],
       "subnets": ["162.158.0.0/15"],
-      "subscriptions": [
-        {"url": "https://github.com/vernette/rulesets/raw/master/raw/unavailable-in-russia.txt"}
-      ],
       "routes": []
     }
   ]
@@ -204,12 +177,6 @@ func TestStoreLoadPersistsForkAndDiscordMigrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(onDisk)
-	if !strings.Contains(s, "https://repo.hoaxisr.ru/rulesets/raw/unavailable-in-russia.txt") {
-		t.Error("C2 не персистнута: URL зеркала нет на диске")
-	}
-	if strings.Contains(s, "vernette") {
-		t.Error("C2 не персистнута: vernette остался на диске")
-	}
 	if !strings.Contains(s, "104.29.0.0/16") {
 		t.Error("C3 не персистнута: CIDR нет на диске")
 	}

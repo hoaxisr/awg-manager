@@ -1,9 +1,7 @@
 package router
 
 import (
-	"encoding/json"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -67,93 +65,6 @@ func TestMaterializeConfigOverridesIncomingMatchSource(t *testing.T) {
 	}
 	if !out.DNS.Rules[2].RuleSetIPCIDRMatchSource {
 		t.Error("флаг на обычном правиле с rule_set потерян")
-	}
-}
-
-// Правка чинит только следующую запись конфига, а у пострадавшего он уже
-// записан и перезаписывать его на старте некому — отсюда отдельный проход.
-func TestMigrateDNSRuleSetMatchSource(t *testing.T) {
-	dir := t.TempDir()
-	for _, sub := range []string{"disabled", "pending"} {
-		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write := func(rel string, body string) string {
-		p := filepath.Join(dir, rel)
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	active := write("20-router.json", `{"dns":{"rules":[
-		{"rule_set":["telegram"],"action":"route","server":"dns-tunnel"},
-		{"rule_set":["geoip-cn"],"match_response":{"enabled":true},"action":"route","server":"dns-direct"},
-		{"domain_suffix":["example.com"],"action":"route","server":"dns-direct"},
-		{"type":"logical","mode":"or","rules":[{"rule_set":["discord"]}],"action":"route","server":"dns-tunnel"}
-	]}}`)
-	pending := write(filepath.Join("pending", "20-router.json"), `{"dns":{"rules":[{"rule_set":["telegram"]}]}}`)
-	disabled := write(filepath.Join("disabled", "40-fakeip.json"), `{"dns":{"rules":[{"rule_set":["telegram"]}]}}`)
-	userSlot := write(userSlotFilename(), `{"dns":{"rules":[{"rule_set":["telegram"]}]}}`)
-	untouched := write("10-tunnels.json", `{"outbounds":[{"type":"direct","tag":"direct"}]}`)
-
-	changed, err := MigrateDNSRuleSetMatchSource(dir)
-	if err != nil {
-		t.Fatalf("MigrateDNSRuleSetMatchSource: %v", err)
-	}
-	if !changed {
-		t.Fatal("changed = false, хотя правила правились")
-	}
-
-	var cfg struct {
-		DNS struct {
-			Rules []map[string]any `json:"rules"`
-		} `json:"dns"`
-	}
-	raw, _ := os.ReadFile(active)
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.DNS.Rules[0]["rule_set_ip_cidr_match_source"] != true {
-		t.Error("правило с rule_set не помечено")
-	}
-	if _, has := cfg.DNS.Rules[1]["rule_set_ip_cidr_match_source"]; has {
-		t.Error("match_response-правило помечено — geoip по ответу сломан")
-	}
-	if _, has := cfg.DNS.Rules[2]["rule_set_ip_cidr_match_source"]; has {
-		t.Error("правило без rule_set помечено")
-	}
-	nested := cfg.DNS.Rules[3]["rules"].([]any)[0].(map[string]any)
-	if nested["rule_set_ip_cidr_match_source"] != true {
-		t.Error("вложенное правило logical не помечено — форк собирает признак legacy и по ним")
-	}
-	if cfg.DNS.Rules[3]["server"] != "dns-tunnel" {
-		t.Error("миграция потеряла поля правила")
-	}
-
-	for _, p := range []string{pending, disabled} {
-		if !strings.Contains(string(mustRead(t, p)), "rule_set_ip_cidr_match_source") {
-			t.Errorf("%s не мигрирован", filepath.Base(p))
-		}
-	}
-	if strings.Contains(string(mustRead(t, userSlot)), "rule_set_ip_cidr_match_source") {
-		t.Error("слот ручного редактора переписан за спиной пользователя")
-	}
-	if got := string(mustRead(t, untouched)); !strings.Contains(got, `"outbounds"`) || strings.Contains(got, "match_source") {
-		t.Error("файл без dns.rules тронут")
-	}
-
-	// Идемпотентность: второй проход не должен ничего менять.
-	before := mustRead(t, active)
-	changed2, err := MigrateDNSRuleSetMatchSource(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if changed2 {
-		t.Error("второй проход отчитался об изменениях — миграция не идемпотентна")
-	}
-	if string(mustRead(t, active)) != string(before) {
-		t.Error("второй проход переписал файл")
 	}
 }
 

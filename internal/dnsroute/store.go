@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -52,15 +51,10 @@ func (s *Store) Load() (*StoreData, error) {
 	normalizeLists(data.Lists)
 	migrateLegacyExcludes(&data)
 	migrateRawEditorText(&data)
-	dropped := dropLegacyHRRows(&data)
-	forkMigrated := migrateRuleSetSubscriptionURLs(&data)
 	discordMigrated := migrateDiscordDNSSubnet(&data)
-	errorsScrubbed := scrubSubscriptionErrors(&data)
-	slugsAssigned := migrateGroupSlugs(&data)
-	geoDropped := migrateNDMSGeoTags(&data)
 
 	s.data = &data
-	if dropped > 0 || forkMigrated || discordMigrated || errorsScrubbed || slugsAssigned || geoDropped {
+	if discordMigrated {
 		// Persist the cleanup so the file itself is cleaned, not just the
 		// in-memory cache. Best-effort: on write error the cache is already
 		// clean and the next Save() rewrites disk — failing startup over
@@ -70,50 +64,6 @@ func (s *Store) Load() (*StoreData, error) {
 		_ = s.writeLocked(&data)
 	}
 	return s.data, nil
-}
-
-// scrubSubscriptionErrors reduces every address in a stored fetch error to
-// scheme and host. Text saved before the refresh path did so quoted the
-// list's address whole, token in the path or query included, and REST
-// served it until the next successful fetch.
-func scrubSubscriptionErrors(data *StoreData) bool {
-	changed := false
-	for i := range data.Lists {
-		for j := range data.Lists[i].Subscriptions {
-			sub := &data.Lists[i].Subscriptions[j]
-			if scrubbed := logging.RedactURLs(sub.LastError); scrubbed != sub.LastError {
-				sub.LastError = scrubbed
-				changed = true
-			}
-		}
-	}
-	return changed
-}
-
-// migrateRuleSetSubscriptionURLs rewrites snapshotted vernette subscription
-// URLs to the repo.hoaxisr.ru mirror (raw.githubusercontent.com заблокирован
-// у части провайдеров — awgm#534). Returns true if any URL changed (caller
-// persists). Idempotent — after the swap no vernette prefix remains.
-func migrateRuleSetSubscriptionURLs(data *StoreData) bool {
-	if data == nil {
-		return false
-	}
-	// Якорь на начало URL: proxy-обёрнутый пользовательский workaround
-	// ("https://ghproxy.com/https://github.com/vernette/...") не трогаем —
-	// замена сделала бы его нерабочим гибридом.
-	const old = "https://github.com/vernette/rulesets/raw/master/"
-	const next = "https://repo.hoaxisr.ru/rulesets/"
-	changed := false
-	for i := range data.Lists {
-		subs := data.Lists[i].Subscriptions
-		for j := range subs {
-			if rest, ok := strings.CutPrefix(subs[j].URL, old); ok {
-				subs[j].URL = next + rest
-				changed = true
-			}
-		}
-	}
-	return changed
 }
 
 // discordDNSSignature — домены, однозначно метящие применённый из пресета
@@ -140,9 +90,6 @@ func migrateDiscordDNSSubnet(data *StoreData) bool {
 	changed := false
 	for i := range data.Lists {
 		list := &data.Lists[i]
-		// isHydraRoute-гард в текущем порядке Load недостижим (dropLegacyHRRows
-		// уже удалил HR-строки) — оставлен defensive на случай изменения порядка
-		// миграций или прямого вызова.
 		if isHydraRoute(list.Backend) || !hasDiscordSignature(list) {
 			continue
 		}
@@ -262,47 +209,6 @@ func migrateRawEditorText(data *StoreData) {
 	}
 }
 
-// migrateNDMSGeoTags снимает geo-теги (geosite:/geoip:, любой регистр) со
-// всех хранимых списков — после dropLegacyHRRows это только NDMS-списки.
-// NDMS тегов не принимает (стенд KN-1810 5.02.B.1, 20.10: error 101582220
-// «invalid FQDN or IP address», E в журнале ndm), запись их уже отвергает
-// (F700); здесь — списки, записанные раньше. Строки снимаются и из сырого
-// текста редактора, иначе следующий Update вернул бы их через
-// applyManualText. Комментарии и прочие строки не трогаются. Идемпотентна.
-func migrateNDMSGeoTags(data *StoreData) bool {
-	changed := false
-	drop := func(entries *[]string) {
-		if n := len(*entries); n > 0 {
-			*entries = slices.DeleteFunc(*entries, hasGeoPrefix)
-			changed = changed || len(*entries) != n
-		}
-	}
-	dropLines := func(text *string) {
-		if text == nil {
-			return
-		}
-		lines := strings.Split(*text, "\n")
-		kept := slices.DeleteFunc(slices.Clone(lines), func(l string) bool {
-			return hasGeoPrefix(strings.TrimSuffix(l, "\r"))
-		})
-		if len(kept) != len(lines) {
-			*text = strings.Join(kept, "\n")
-			changed = true
-		}
-	}
-	for i := range data.Lists {
-		l := &data.Lists[i]
-		drop(&l.ManualDomains)
-		drop(&l.Domains)
-		drop(&l.Subnets)
-		drop(&l.Excludes)
-		drop(&l.ExcludeSubnets)
-		dropLines(l.ManualText)
-		dropLines(l.ExcludesText)
-	}
-	return changed
-}
-
 // writeLocked marshals and atomically writes data, updating the cache.
 // Caller MUST already hold s.mu.
 func (s *Store) writeLocked(data *StoreData) error {
@@ -315,26 +221,6 @@ func (s *Store) writeLocked(data *StoreData) error {
 	}
 	s.data = data
 	return nil
-}
-
-// dropLegacyHRRows removes HydraRoute-backed rows from data.Lists: awg-manager
-// no longer manages HydraRoute rules, and a leftover row must not turn into an
-// NDMS one. Returns how many rows were removed.
-func dropLegacyHRRows(data *StoreData) int {
-	if data == nil || len(data.Lists) == 0 {
-		return 0
-	}
-	kept := data.Lists[:0]
-	removed := 0
-	for _, l := range data.Lists {
-		if isHydraRoute(l.Backend) {
-			removed++
-			continue
-		}
-		kept = append(kept, l)
-	}
-	data.Lists = kept
-	return removed
 }
 
 // Save writes domain list data to disk atomically.
@@ -411,51 +297,4 @@ func normalizeLists(lists []DomainList) {
 			lists[i].Routes = []RouteTarget{}
 		}
 	}
-}
-
-// migrateGroupSlugs назначает GroupSlug спискам, записанным до F694.
-// Уже заданные слаги заняты. Два прохода по спискам без слага, в порядке
-// хранилища:
-//  1. список с содержимым получает нынешнюю основу GroupSlug(ID, Name), если
-//     она ещё свободна, — его группа на роутере не меняется. Пустой список
-//     пропускается: группы у него нет (buildTargetState), и основу он не
-//     отнимает у списка, который группой владеет;
-//  2. оставшиеся — uniqueGroupSlug с суффиксом. Суффиксы раздаются после
-//     того, как все основы зарезервированы, иначе суффикс коллидирующего
-//     списка мог бы занять нынешнее имя более позднего («youtube» + «_2» =
-//     основа «youtube 2») и увести его группу в хвост (класс #1023).
-//
-// Возвращает true, если что-то изменено (caller персистит). Идемпотентно.
-func migrateGroupSlugs(data *StoreData) bool {
-	if data == nil {
-		return false
-	}
-	taken := make(map[string]bool, len(data.Lists))
-	for _, l := range data.Lists {
-		if l.GroupSlug != "" {
-			taken[l.GroupSlug] = true
-		}
-	}
-	changed := false
-	for i := range data.Lists {
-		l := &data.Lists[i]
-		if l.GroupSlug != "" || len(l.Domains)+len(l.Subnets) == 0 {
-			continue
-		}
-		if base := GroupSlug(l.ID, l.Name); !taken[base] {
-			l.GroupSlug = base
-			taken[base] = true
-			changed = true
-		}
-	}
-	for i := range data.Lists {
-		l := &data.Lists[i]
-		if l.GroupSlug != "" {
-			continue
-		}
-		l.GroupSlug = uniqueGroupSlug(l.ID, l.Name, taken)
-		taken[l.GroupSlug] = true
-		changed = true
-	}
-	return changed
 }

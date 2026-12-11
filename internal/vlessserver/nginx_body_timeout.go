@@ -17,7 +17,6 @@ import (
 // монтируется наша копия с одной добавленной строкой. Действует на все
 // публикации роутера — цена принята владельцем. Монтирование живёт до
 // перезагрузки; при старте демона syncDaemonLocked ставит его заново.
-// Путь копии не comp_off.conf: тот снимает RemoveLegacyNginxTuning (#1274).
 const nginxBodyTimeoutLine = "client_body_timeout 3600s;\n"
 
 var (

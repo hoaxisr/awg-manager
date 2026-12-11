@@ -2600,9 +2600,6 @@ func (c *Coordinator) resetDispatcherLocked() {
 		_ = os.Remove(c.dispatcherConfigPath())
 		_ = os.RemoveAll(filepath.Join(c.dataDir, "dispatcher", "tx"))
 	}
-	if cleaner, ok := c.dispatcher.(DispatcherSystemHookCleaner); ok {
-		cleaner.CleanupSystemHooks()
-	}
 }
 
 func (c *Coordinator) cleanupKeenDNSForResetLocked(

@@ -14,8 +14,6 @@ export const SINGBOX_LAYOUT_STORAGE_KEY = 'singbox_layout_mode';
 
 export function parseSingboxLayoutMode(value: string | null): SingboxLayoutMode | null {
 	if (value === 'dense' || value === 'compact' || value === 'list') return value;
-	// Legacy: previous two-mode toggle stored `grid` for the default card grid.
-	if (value === 'grid') return 'compact';
 	return null;
 }
 

@@ -233,7 +233,6 @@ type PatchOf<T> = T extends readonly unknown[] ? T : T extends object ? { [K in 
 export type SettingsPatch = PatchOf<Settings>;
 
 export interface Settings {
-	schemaVersion?: number;
 	authEnabled: boolean;
 	/**
 	 * Session idle lifetime in hours (1..720, default 24). Optional —

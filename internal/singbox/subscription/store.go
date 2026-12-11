@@ -81,13 +81,8 @@ func sanitizeLegacySubscriptionLastError(sub *Subscription) bool {
 	if sub == nil {
 		return false
 	}
-	msg := strings.ToLower(strings.TrimSpace(sub.LastError))
-	if msg == "" {
+	if strings.TrimSpace(sub.LastError) == "" {
 		return false
-	}
-	if strings.Contains(msg, "download via") && strings.Contains(msg, "(subscription)") {
-		sub.LastError = ""
-		return true
 	}
 	// Text saved before MaskURL reduced every address kept the token of a
 	// redirect hop or the uuid of a share link, and REST served it until

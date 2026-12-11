@@ -197,52 +197,6 @@ func TestTokenKey_PreservedAcrossApply(t *testing.T) {
 	}
 }
 
-func TestSchemaMigration_V1ToV2(t *testing.T) {
-	tempDir := t.TempDir()
-	tproxyDir := filepath.Join(tempDir, "tproxy")
-	_ = os.MkdirAll(tproxyDir, 0700)
-
-	v1Config := map[string]interface{}{
-		"schema_version":  1,
-		"enabled":         true,
-		"listen_port":     8085,
-		"public_hostname": "test.host.com",
-		"backend":         "127.0.0.1:8443", // old default
-		"secret":          "11112222333344445555666677778888",
-	}
-	data, _ := json.Marshal(v1Config)
-	cfgPath := filepath.Join(tproxyDir, "tgwebproxy-settings.json")
-	_ = os.WriteFile(cfgPath, data, 0600)
-
-	tc := NewTransactionCoordinator(tproxyDir)
-	svc := &Service{
-		dataDir:         tempDir,
-		tc:              tc,
-		workers:         func() *WorkerSupervisor { ws, _ := newFakeWorkers(); return ws }(),
-		tproxyValidator: func(s string) error { return nil },
-	}
-	_ = svc.ensureTokenKey()
-	svc.loadAndMigrateConfig()
-
-	if svc.config.SchemaVersion != 2 {
-		t.Errorf("expected SchemaVersion 2, got %d", svc.config.SchemaVersion)
-	}
-	if svc.config.Backend != "127.0.0.1:2398" {
-		t.Errorf("expected migrated backend 127.0.0.1:2398, got %s", svc.config.Backend)
-	}
-	if svc.config.UpstreamDevice != "" {
-		t.Errorf("expected default upstream device \"\", got %s", svc.config.UpstreamDevice)
-	}
-	if svc.config.Scenario != ScenarioDual {
-		t.Errorf("expected migrated scenario %s, got %s", ScenarioDual, svc.config.Scenario)
-	}
-
-	// Verify backup file exists
-	if _, err := os.Stat(cfgPath + ".v1.bak"); os.IsNotExist(err) {
-		t.Errorf("backup file .v1.bak was not created")
-	}
-}
-
 func TestUpstreamValidation_PreApply(t *testing.T) {
 	svc, _, _ := setupTestService(t)
 
@@ -559,75 +513,6 @@ func TestNegativeSerialization_NoSecretLeak(t *testing.T) {
 	}
 	if strings.Contains(statusJSON, "tg://") || strings.Contains(statusJSON, "t.me/") {
 		t.Errorf("SECURITY LEAK: tg/tme links found in Status JSON: %s", statusJSON)
-	}
-}
-
-func TestSchemaMigration_MissingSchemaVersion(t *testing.T) {
-	tempDir := t.TempDir()
-	tproxyDir := filepath.Join(tempDir, "tproxy")
-	_ = os.MkdirAll(tproxyDir, 0700)
-
-	// JSON payload completely lacking "schema_version"
-	unversionedConfig := map[string]interface{}{
-		"enabled":         false,
-		"listen_port":     8085,
-		"public_hostname": "unversioned.example.com",
-		"backend":         "127.0.0.1:8443", // old default
-		"secret":          "11112222333344445555666677778888",
-	}
-	data, err := json.Marshal(unversionedConfig)
-	if err != nil {
-		t.Fatalf("marshal failed: %v", err)
-	}
-	cfgPath := filepath.Join(tproxyDir, "tgwebproxy-settings.json")
-	if err := os.WriteFile(cfgPath, data, 0600); err != nil {
-		t.Fatalf("write unversioned config failed: %v", err)
-	}
-
-	tc := NewTransactionCoordinator(tproxyDir)
-	svc := &Service{
-		dataDir: tempDir,
-		tc:      tc,
-		workers: nil,
-		egressValidator: func(device string) error {
-			return nil
-		},
-		tproxyValidator: func(stagingDir string) error {
-			return nil
-		},
-	}
-	_ = svc.ensureTokenKey()
-	if err := svc.loadAndMigrateConfig(); err != nil {
-		t.Fatalf("loadAndMigrateConfig failed: %v", err)
-	}
-
-	// 1. Check that config has been migrated to CurrentSchemaVersion
-	if svc.config.SchemaVersion != CurrentSchemaVersion {
-		t.Errorf("expected SchemaVersion %d, got %d", CurrentSchemaVersion, svc.config.SchemaVersion)
-	}
-	if svc.config.Backend != DefaultBackend {
-		t.Errorf("expected migrated backend %s, got %s", DefaultBackend, svc.config.Backend)
-	}
-
-	// 2. Check that .v1.bak was created atomically
-	bakPath := cfgPath + ".v1.bak"
-	bakData, err := os.ReadFile(bakPath)
-	if err != nil {
-		t.Fatalf("expected .v1.bak to exist: %v", err)
-	}
-	if string(bakData) != string(data) {
-		t.Errorf(".v1.bak content mismatch")
-	}
-
-	// 3. Second load should be idempotent and not overwrite .v1.bak
-	modData := []byte(`modified`)
-	_ = os.WriteFile(bakPath, modData, 0600)
-	if err := svc.loadAndMigrateConfig(); err != nil {
-		t.Fatalf("second loadAndMigrateConfig failed: %v", err)
-	}
-	currBak, _ := os.ReadFile(bakPath)
-	if string(currBak) != string(modData) {
-		t.Errorf(".v1.bak was overwritten during second load!")
 	}
 }
 

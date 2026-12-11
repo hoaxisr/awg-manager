@@ -32,11 +32,6 @@ var defaultCacheDBPath = filepath.Join(defaultDir, "cache.db")
 // Переменная, как defaultCacheDBPath: тесты перенаправляют её в t.TempDir().
 var tempCacheDBPath = "/tmp/singbox-cache.db"
 
-// legacyCacheFilePath — путь из старых доков sing-box; лежит на read-only
-// монтировании Entware, записи кэша молча падают. Заведомо негодный, а не
-// осознанная правка пользователя.
-const legacyCacheFilePath = "/opt/etc/sing-box/cache.db"
-
 // cacheDBPathFor — эффективный путь cache.db (issue #842). Настройка задана
 // (flash | tmp) — путём владеет она. Настройка пуста — путём владеет
 // пользователь: абсолютный путь из base (рукописный, до появления настройки
@@ -52,7 +47,7 @@ func cacheDBPathFor(location string, base map[string]any) string {
 	case storage.CacheFileLocationFlash:
 		return defaultCacheDBPath
 	}
-	if p := currentCacheFilePath(base); filepath.IsAbs(p) && p != legacyCacheFilePath {
+	if p := currentCacheFilePath(base); filepath.IsAbs(p) {
 		return p
 	}
 	return defaultCacheDBPath
@@ -69,7 +64,6 @@ func ensureBaseConfig(configDir, desiredLogLevel, desiredBootstrapDNS string, de
 	if _, err := os.Stat(basePath); err == nil {
 		patchBaseClashPort(basePath, desiredClashPort, log)
 		patchBaseLogLevel(basePath, desiredLogLevel, log)
-		patchBaseDirectOutbound(basePath, log)
 		patchBaseCacheFilePath(basePath, desiredCacheLocation, log)
 		patchBaseBootstrapDNS(basePath, desiredBootstrapDNS, log)
 		return
@@ -102,17 +96,9 @@ const (
 	stepEnsureBaseConfig      = "ensure-base-config"
 	stepPatchBaseClashPort    = "patch-base-clash-port"
 	stepPatchBaseLogLevel     = "patch-base-log-level"
-	stepPatchBaseDirectOutbnd = "patch-base-direct-outbound"
 	stepPatchBaseCacheFile    = "patch-base-cache-file"
 	stepPatchBaseBootstrapDNS = "patch-base-bootstrap-dns"
-	stepMigrateLegacyTunnels  = "migrate-legacy-tunnels"
-	stepStripBaseOwnedBlocks  = "strip-base-owned-blocks"
-	stepOutboundCompat        = "outbound-compat"
-	stepStripStrayDirect      = "strip-stray-direct"
-	stepRemoveRouteFinal      = "remove-route-final"
-	stepRemoveDNSFinal        = "remove-dns-final"
 	stepDerivedDefaults       = "reconcile-derived-defaults"
-	stepStripLegacyTunStack   = "strip-legacy-tun-stack"
 	stepEnsureTunExternal     = "ensure-tun-external-config"
 )
 
@@ -125,35 +111,13 @@ type reconcileStep struct {
 // reconcileConfigSteps — плоский именованный набор шагов примирения.
 // Гоняется каждый бут из NewOperator; каждый шаг идемпотентен и самогасится
 // проверкой «уже так — no-op».
-//
-// ЕДИНСТВЕННОЕ ограничение порядка — снаружи набора: MigrateLegacyConfigDir
-// обязан выполниться ПЕРВЫМ (создаёт config.d; иначе dns-блок легаси-конфига
-// скопируется дважды и configmerge отвергнет дубликаты тегов — см.
-// MigrateLegacyConfigDir в config.go). Внутри набора ограничений порядка нет:
-// шаги попарно коммутируют по конечному состоянию (закреплено
-// TestReconcileConfigSteps_CommuteReversed).
-func reconcileConfigSteps(dir, configPath, desiredLogLevel, desiredBootstrapDNS string, desiredClashPort int, desiredCacheLocation string, log *slog.Logger) []reconcileStep {
-	base := filepath.Join(configPath, "00-base.json")
-	tunnels := filepath.Join(configPath, "10-tunnels.json")
+// Ограничений порядка нет: шаги попарно коммутируют по конечному состоянию.
+func reconcileConfigSteps(configPath, desiredLogLevel, desiredBootstrapDNS string, desiredClashPort int, desiredCacheLocation string, log *slog.Logger) []reconcileStep {
 	return []reconcileStep{
 		{stepEnsureBaseConfig, func() {
 			ensureBaseConfig(configPath, desiredLogLevel, desiredBootstrapDNS, desiredClashPort, desiredCacheLocation, log)
 		}},
-		{stepMigrateLegacyTunnels, func() { ensureLegacyConfigMigrated(dir, log) }},
-		{stepStripBaseOwnedBlocks, func() { patchTunnelsSlotStripBaseOwnedBlocks(tunnels, log) }},
-		// Компат-фиксы нужны каждому продюсеру outbound'ов: 10-tunnels пишет
-		// UI, 13-subscriptions — подписочный адаптер. Только активный путь
-		// config.d/ — слоты в disabled/ и pending/ не трогаются (та же
-		// семантика, что у stripStrayDirectPlaceholder: их нет в merged).
-		{stepOutboundCompat, func() {
-			patchSlotOutboundCompat(tunnels, log)
-			patchSlotOutboundCompat(filepath.Join(configPath, "13-subscriptions.json"), log)
-		}},
-		{stepStripStrayDirect, func() { stripStrayDirectPlaceholder(configPath, log) }},
-		{stepRemoveRouteFinal, func() { removeFinalFromBase(base, log) }},
-		{stepRemoveDNSFinal, func() { removeDNSFinalFromBase(base, log) }},
 		{stepDerivedDefaults, func() { reconcileDerivedDefaults(configPath, log) }},
-		{stepStripLegacyTunStack, func() { stripLegacyTunStack(configPath, log) }},
 	}
 }
 
@@ -213,56 +177,6 @@ func reconcileDerivedDefaults(configDir string, loggers ...*slog.Logger) {
 			return
 		}
 	}
-
-	basePath := filepath.Join(configDir, "00-base.json")
-	base, ok := readSlotJSON(stepDerivedDefaults, basePath, log)
-	if !ok {
-		return
-	}
-	if !stripOurDerivedDefaults(base) {
-		return
-	}
-	writeSlotJSON(stepDerivedDefaults, basePath, base, log)
-	logConfigPatchInfo(log, "singbox config reconcile: дефолты скаляров переехали в 99-defaults.json",
-		"step", stepDerivedDefaults, "path", basePath)
-}
-
-// stripOurDerivedDefaults убирает из базы наши дефолтные значения обоих
-// скаляров; чужие оставляет. Возвращает, изменилась ли карта.
-func stripOurDerivedDefaults(base map[string]any) bool {
-	changed := false
-	if dns, _ := base["dns"].(map[string]any); dns != nil {
-		if v, _ := dns["strategy"].(string); v == baseDefaultDNSStrategy || v == "ipv4_only" {
-			delete(dns, "strategy")
-			changed = true
-		}
-	}
-	if route, _ := base["route"].(map[string]any); route != nil {
-		// Историческая база несёт резолвер строкой, но объектную форму тоже
-		// снимаем: она наша, если внутри наш сервер.
-		switch v := route["default_domain_resolver"].(type) {
-		case string:
-			if v == baseDefaultDomainResolver {
-				delete(route, "default_domain_resolver")
-				changed = true
-			}
-		case map[string]any:
-			if srv, _ := v["server"].(string); srv == baseDefaultDomainResolver && len(v) == 1 {
-				delete(route, "default_domain_resolver")
-				changed = true
-			}
-		}
-		// Чужое значение остаётся, но СТРОКУ приводим к объектной форме:
-		// 99-defaults несёт объект, а слить объект со строкой merge sing-box
-		// не умеет («cannot merge json object into string», FATAL). Раньше
-		// коллизии не было — база была единственным источником, когда владельца
-		// нет. Значение при этом не меняется, меняется только форма записи.
-		if v, ok := route["default_domain_resolver"].(string); ok && v != "" {
-			route["default_domain_resolver"] = map[string]any{"server": v}
-			changed = true
-		}
-	}
-	return changed
 }
 
 // sameJSON сравнивает две карты по сериализации — дешевле рефлексии и ровно
@@ -313,193 +227,6 @@ func firstLogger(loggers []*slog.Logger) *slog.Logger {
 		return loggers[0]
 	}
 	return nil
-}
-
-// ensureLegacyConfigMigrated copies user-added sing-box tunnels from a
-// pre-2.9.10 single-file config.json into the new slot layout
-// (config.d/10-tunnels.json), then removes the legacy file.
-//
-// pre-2.9.10 layout: <dir>/config.json — sing-box read this single file.
-// 2.9.10+ layout:    <dir>/config.d/<NN-name>.json — directory merged.
-//
-// Idempotent: returns silently when legacy is absent, when 10-tunnels.json
-// already exists, when legacy is unparseable, or when legacy is a
-// directory (degenerate). On parse failure we leave the legacy file in
-// place so a manual fix or next-boot retry can recover.
-//
-// dir is the singbox parent dir (e.g. /opt/etc/awg-manager/singbox).
-func ensureLegacyConfigMigrated(dir string, loggers ...*slog.Logger) {
-	log := firstLogger(loggers)
-	legacy := filepath.Join(dir, "config.json")
-	target := filepath.Join(dir, "config.d", "10-tunnels.json")
-
-	st, err := os.Stat(legacy)
-	if err != nil || st.IsDir() {
-		return
-	}
-	if _, err := os.Stat(target); err == nil {
-		return
-	}
-
-	cfg, err := LoadConfig(legacy)
-	if err != nil {
-		// Parse failure — leave legacy in place for retry.
-		logConfigPatchWarn(log, "singbox config reconcile: parse failed",
-			"step", stepMigrateLegacyTunnels, "path", legacy, "err", err)
-		return
-	}
-
-	// Legacy may include device-proxy artefacts; modern code emits those
-	// in their own 12-deviceproxy.json slot. Strip leftovers so the user
-	// can re-enable device proxy without tag collisions on next start.
-	inbounds := filterOutDeviceProxyTags(cfg.inbounds())
-	// Тот же стриж, что и у шага пролога: слот рождается здесь уже без
-	// legacy-стека, поэтому порядок двух шагов не значит (см.
-	// stripLegacyTunStackFromInbounds).
-	stripLegacyTunStackFromInbounds(inbounds)
-	outbounds := filterOutDeviceProxyTags(filterOutDirectPlaceholder(cfg.outbounds()))
-	rules := filterOutDeviceProxyRouteRules(cfg.routeRules())
-
-	raw := map[string]any{
-		"inbounds":  inbounds,
-		"outbounds": outbounds,
-		"route":     map[string]any{"rules": rules},
-	}
-
-	// Custom DNS: copy user-defined servers (excluding our bootstrap/doh
-	// which 00-base owns) plus dns.rules. configmerge will concatenate
-	// across slots.
-	dnsBlock, _ := cfg.raw["dns"].(map[string]any)
-	if dnsBlock != nil {
-		dnsSlot := map[string]any{}
-		if servers, ok := dnsBlock["servers"].([]any); ok {
-			if filtered := filterOutOurDNSServers(servers); len(filtered) > 0 {
-				dnsSlot["servers"] = filtered
-			}
-		}
-		if rulesArr, ok := dnsBlock["rules"].([]any); ok && len(rulesArr) > 0 {
-			dnsSlot["rules"] = rulesArr
-		}
-		if len(dnsSlot) > 0 {
-			raw["dns"] = dnsSlot
-		}
-	}
-
-	slot := &Config{raw: raw}
-
-	if err := slot.Save(target); err != nil {
-		logConfigPatchWarn(log, "singbox config reconcile: write failed",
-			"step", stepMigrateLegacyTunnels, "path", target, "err", err)
-		return
-	}
-	_ = os.Remove(legacy)
-}
-
-// filterOutDirectPlaceholder drops the {type:"direct", tag:"direct"}
-// outbound that v2.8.2 wrote into its skeleton. Modern config.d/00-base.json
-// owns no placeholder direct, but the configmerge collision check rejects
-// duplicate tags — so we strip it here. Other entries pass through verbatim.
-func filterOutDirectPlaceholder(in []any) []any {
-	out := make([]any, 0, len(in))
-	for _, v := range in {
-		ob, ok := v.(map[string]any)
-		if !ok {
-			out = append(out, v)
-			continue
-		}
-		typ, _ := ob["type"].(string)
-		tag, _ := ob["tag"].(string)
-		if typ == "direct" && tag == "direct" {
-			continue
-		}
-		out = append(out, v)
-	}
-	return out
-}
-
-// filterOutDeviceProxyTags drops inbound/outbound entries whose "tag"
-// field starts with "device-proxy". Those artefacts belong in the
-// dedicated 12-deviceproxy.json slot; keeping them in 10-tunnels.json
-// causes a tag-collision FATAL when deviceproxy.Service later writes its
-// own slot.
-func filterOutDeviceProxyTags(in []any) []any {
-	out := make([]any, 0, len(in))
-	for _, v := range in {
-		ob, ok := v.(map[string]any)
-		if !ok {
-			out = append(out, v)
-			continue
-		}
-		tag, _ := ob["tag"].(string)
-		if strings.HasPrefix(tag, "device-proxy") {
-			continue
-		}
-		out = append(out, v)
-	}
-	return out
-}
-
-// filterOutDeviceProxyRouteRules drops route rules whose "inbound" or
-// "outbound" field references a device-proxy tag. Both fields may be a
-// plain string or an array of strings — either form is checked.
-func filterOutDeviceProxyRouteRules(in []any) []any {
-	mentionsDeviceProxy := func(v any) bool {
-		switch s := v.(type) {
-		case string:
-			return strings.HasPrefix(s, "device-proxy")
-		case []any:
-			for _, item := range s {
-				if str, ok := item.(string); ok && strings.HasPrefix(str, "device-proxy") {
-					return true
-				}
-			}
-		}
-		return false
-	}
-
-	out := make([]any, 0, len(in))
-	for _, v := range in {
-		r, ok := v.(map[string]any)
-		if !ok {
-			out = append(out, v)
-			continue
-		}
-		if mentionsDeviceProxy(r["inbound"]) || mentionsDeviceProxy(r["outbound"]) {
-			continue
-		}
-		out = append(out, v)
-	}
-	return out
-}
-
-// filterOutOurDNSServers removes dns.servers entries tagged with our two
-// historical tags, "dns-bootstrap" and "dns-doh". "dns-doh" is a legacy
-// phantom: the current 00-base.json (freshBaseConfig) does not emit it —
-// only pre-fix installs and old config.json snapshots still carry it — but
-// this owned-set exists precisely to strip that historical pollution out of
-// 10-tunnels.json, so the tag stays listed here on purpose (see F43,
-// docs/plans/2026-08-29-base-config-defects.md). All other entries —
-// user-added custom resolvers — pass through so they end up in
-// 10-tunnels.json and survive the migration.
-func filterOutOurDNSServers(in []any) []any {
-	owned := map[string]bool{
-		"dns-bootstrap": true,
-		"dns-doh":       true,
-	}
-	out := make([]any, 0, len(in))
-	for _, v := range in {
-		s, ok := v.(map[string]any)
-		if !ok {
-			out = append(out, v)
-			continue
-		}
-		tag, _ := s["tag"].(string)
-		if owned[tag] {
-			continue
-		}
-		out = append(out, v)
-	}
-	return out
 }
 
 // patchBaseLogLevel updates 00-base.json log.level to desired settings
@@ -731,228 +458,12 @@ func patchBaseBootstrapDNS(basePath, want string, loggers ...*slog.Logger) {
 // 99-defaults.json и действует, пока никакой слот выше не задал свой.
 const baseDefaultDomainResolver = "dns-bootstrap"
 
-// patchBaseDirectOutbound self-heals legacy 00-base.json files that
-// pre-date the canonical {type:"direct", tag:"direct"} outbound. With
-// router.NewEmptyConfig now defaulting route.final to "direct"
-// (commit 56bbab35), every merged config references that tag — but
-// older base files written before freshBaseConfig included the entry
-// never had it, so sing-box FATALs on start with
-// "default outbound not found: direct".
-//
-// Behavior:
-//   - If a direct-tagged outbound is missing, prepend canonical direct.
-//   - If direct exists but is not first, move that exact outbound to index 0.
-//
-// Keeping direct first preserves the documented sing-box fallback
-// behavior when route.final is absent ("first outbound is used"), so
-// disabling router slot does not accidentally switch fallback to some
-// other custom outbound on legacy/custom base files.
-func patchBaseDirectOutbound(basePath string, log *slog.Logger) {
-	m, ok := readSlotJSON(stepPatchBaseDirectOutbnd, basePath, log)
-	if !ok {
-		return
-	}
-	obs, _ := m["outbounds"].([]any)
-	directIdx := -1
-	for i, v := range obs {
-		ob, ok := v.(map[string]any)
-		if !ok {
-			continue
-		}
-		if tag, _ := ob["tag"].(string); tag == "direct" {
-			directIdx = i
-			break
-		}
-	}
-	action := ""
-	switch {
-	case directIdx == 0:
-		return
-	case directIdx > 0:
-		action = "move-direct-first"
-		direct := obs[directIdx]
-		rest := make([]any, 0, len(obs)-1)
-		rest = append(rest, obs[:directIdx]...)
-		rest = append(rest, obs[directIdx+1:]...)
-		m["outbounds"] = append([]any{direct}, rest...)
-	default:
-		action = "prepend-direct"
-		m["outbounds"] = append([]any{map[string]any{"type": "direct", "tag": "direct"}}, obs...)
-	}
-	if err := writeJSONFile(basePath, m); err != nil {
-		logConfigPatchWarn(log, "singbox base config self-heal failed",
-			"patch", "direct-first",
-			"action", action,
-			"path", basePath,
-			"err", err,
-		)
-		return
-	}
-	logConfigPatchInfo(log, "singbox base config self-healed",
-		"patch", "direct-first",
-		"action", action,
-		"path", basePath,
-	)
-}
-
-// removeFinalFromBase strips the legacy route.final key from
-// 00-base.json. Pre-spec installs wrote {route:{final:"direct"}} in
-// base; this could shadow the router-slot final in merged runtime
-// configs. This patch lets 20-router.json own route.final exclusively.
-//
-// Sing-box behavior when route.final is absent: "The first outbound
-// will be used if empty" (per upstream docs). 00-base.json's outbound
-// list starts with {type:"direct", tag:"direct"} (also self-healed by
-// patchBaseDirectOutbound), so the implicit fallback stays direct —
-// same observable behavior as the old explicit "final":"direct".
-//
-// Idempotent: no-op when route.final is already absent. Silent skip on
-// missing file / read error / malformed JSON / missing route section
-// (matches patchBaseDirectOutbound and patchTunnelsSlotStripBaseDNS).
-func removeFinalFromBase(basePath string, loggers ...*slog.Logger) {
-	log := firstLogger(loggers)
-	m, ok := readSlotJSON(stepRemoveRouteFinal, basePath, log)
-	if !ok {
-		return
-	}
-	route, _ := m["route"].(map[string]any)
-	if route == nil {
-		return
-	}
-	if _, has := route["final"]; !has {
-		return
-	}
-	oldFinal, _ := route["final"]
-	delete(route, "final")
-	if !writeSlotJSON(stepRemoveRouteFinal, basePath, m, log) {
-		return
-	}
-	logConfigPatchInfo(log, "singbox base config self-healed",
-		"patch", "remove-route-final",
-		"path", basePath,
-		"oldFinal", oldFinal,
-	)
-}
-
-// removeDNSFinalFromBase strips base-owned DNS globals from 00-base.json that
-// would otherwise shadow the router slot's choices in the merged runtime
-// config. Bug #445: sing-box resolves conflicting scalar sub-keys of `dns`
-// FIRST-FILE-WINS across config.d (proven for route.final by
-// router_final_merge_test.go), so 00-base.json's dns.final / dns.strategy
-// always beat the user's 20-router.json values. This self-heal runs on every
-// operator init (right after ensureBaseConfig) so existing on-disk
-// base files heal on reload. It is a boot self-heal, not a settings migration.
-// Mirrors removeFinalFromBase, which did the same for route.final.
-//
-// dns.final — stripped UNCONDITIONALLY (safe). When final is absent sing-box
-// falls back to the FIRST dns server; base's server list is [dns-bootstrap]
-// and the router's servers concatenate AFTER base, so the merged first server
-// stays dns-bootstrap when the router is disabled, and the router's dns.final
-// (the only slot that then sets it) wins when enabled. Same observable
-// behavior as the old explicit "dns-bootstrap".
-//
-// dns.strategy сюда не относится — ею занимается reconcileDerivedDefaults:
-// у strategy нет
-// first-server fallback'а, поэтому её примирение симметрично (стрижка при
-// владении routing-слотом / восстановление дефолта без владельца).
-//
-// Idempotent; silent skip on missing file / read error / malformed JSON /
-// missing dns section (matches removeFinalFromBase).
-func removeDNSFinalFromBase(basePath string, loggers ...*slog.Logger) {
-	log := firstLogger(loggers)
-	m, ok := readSlotJSON(stepRemoveDNSFinal, basePath, log)
-	if !ok {
-		return
-	}
-	dns, _ := m["dns"].(map[string]any)
-	if dns == nil {
-		return
-	}
-	oldFinal, hadFinal := dns["final"]
-	changed := false
-	if hadFinal {
-		delete(dns, "final")
-		changed = true
-	}
-	if !changed {
-		return
-	}
-	if !writeSlotJSON(stepRemoveDNSFinal, basePath, m, log) {
-		return
-	}
-	logConfigPatchInfo(log, "singbox base config self-healed",
-		"patch", "remove-dns-final",
-		"path", basePath,
-		"oldFinal", oldFinal,
-	)
-}
-
 // baseDefaultDNSStrategy — значение dns.strategy по умолчанию. Живёт в
 // 99-defaults.json и действует, пока никакой слот выше его не задаёт. У
 // strategy нет fallback'а на первый dns-сервер (в отличие от dns.final),
 // поэтому её отсутствие в merged-конфиге — не «дефолт», а другое поведение;
 // именно поэтому дефолт обязан лежать в слоте, а не отсутствовать вовсе.
 const baseDefaultDNSStrategy = "prefer_ipv4"
-
-// legacyTunStacks — значения `stack`, которых в движке больше НЕТ: sing-box
-// для awg-m собирается без тега with_gvisor, и sing-tun отвечает на них
-// "gVisor is not included in this build" — инбаунд не поднимается, старт
-// движка падает в FATAL.
-// Тот же набор — у санитайзеров слоя настроек: storage.migrateToV39 и
-// router.normalizeFakeIPSettings. Разъедутся молча, поэтому при появлении
-// нового неисполнимого значения править надо все три.
-var legacyTunStacks = map[string]bool{"gvisor": true, "mixed": true}
-
-// stripLegacyTunStack снимает ключ `stack` у tun-инбаундов, чьё значение движок
-// исполнить не может (F396). Значение вмерзает в слотовый файл в момент
-// включения fakeip/policy-tun, а до 2.19.3 пустой стек нормализовался в
-// "gvisor" — то есть лежит в файле у каждой установки тех времён. Настройки
-// чинит migrateToV39, но движок читает ФАЙЛ, и переписывает его только
-// healTunSettings на тике Reconcile: до первого тика каждый старт фатален.
-//
-// Пустое значение — это «ключ не писать», то есть собственный стек sing-tun:
-// ровно то, что даёт нормализованная настройка. Снимаем, не спрашивая теги
-// бинаря: выбрать gvisor через API нельзя с 2.19.3
-// (normalizeFakeIPSettings приводит его к пустому), а сам ключ sing-box удаляет
-// в 1.17.
-// ponytail: гейта по тегам подменённого руками бинаря нет — шаг чисто файловый,
-// exec на пути примирения config.d не делаем; если понадобится щадить чужую
-// сборку с with_gvisor — гейт по detectVersionAndFeaturesCached.
-//
-// Идемпотентна: повторный прогон по своему выходу ничего не меняет.
-func stripLegacyTunStack(configDir string, loggers ...*slog.Logger) {
-	log := firstLogger(loggers)
-	entries, err := os.ReadDir(configDir)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			logConfigPatchWarn(log, "singbox config reconcile: read failed",
-				"step", stepStripLegacyTunStack, "path", configDir, "err", err)
-		}
-		return
-	}
-	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
-			continue
-		}
-		slotPath := filepath.Join(configDir, e.Name())
-		m, ok := readSlotJSON(stepStripLegacyTunStack, slotPath, log)
-		if !ok {
-			continue
-		}
-		inbounds, _ := m["inbounds"].([]any)
-		removed := stripLegacyTunStackFromInbounds(inbounds)
-		if len(removed) == 0 {
-			continue
-		}
-		// Лог — ПОСЛЕ удачной записи: на ro-разделе или ENOSPC строка
-		// «стек снят» рядом с Warn «write failed» врала бы про починку,
-		// а журнал для шагов пролога — единственный свидетель.
-		if writeSlotJSON(stepStripLegacyTunStack, slotPath, m, log) {
-			logConfigPatchInfo(log, "singbox config reconcile: legacy tun stack removed",
-				"step", stepStripLegacyTunStack, "path", slotPath, "stacks", strings.Join(removed, ","))
-		}
-	}
-}
 
 // ensureTunExternalConfiguration переводит активный policy-tun слот на режим,
 // в котором адресами и маршрутами владеет NDMS. Вызывается ДО холодного старта
@@ -1001,86 +512,6 @@ func (o *Operator) ensureTunExternalConfiguration() error {
 	logConfigPatchInfo(o.log, "singbox config reconcile: external configuration enabled before start",
 		"step", stepEnsureTunExternal, "path", slotPath)
 	return nil
-}
-
-// stripLegacyTunStackFromInbounds снимает legacy-стек у tun-инбаундов списка
-// и возвращает снятые значения (nil — менять нечего). Общий мутатор шага
-// пролога и миграции легаси-моноконфига: без него порядок этих двух шагов
-// начинал бы значить — миграция кладёт инбаунды из config.json уже ПОСЛЕ
-// прохода шага и легаси-стек доживал бы до движка (набор шагов коммутативен,
-// см. reconcileConfigSteps).
-func stripLegacyTunStackFromInbounds(inbounds []any) []string {
-	var removed []string
-	for _, raw := range inbounds {
-		in, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		if typ, _ := in["type"].(string); typ != "tun" {
-			continue
-		}
-		stack, _ := in["stack"].(string)
-		if !legacyTunStacks[stack] {
-			continue
-		}
-		delete(in, "stack")
-		removed = append(removed, stack)
-	}
-	return removed
-}
-
-// stripStrayDirectPlaceholder removes the canonical
-// {type:"direct", tag:"direct"} placeholder from every slot file in
-// configDir EXCEPT 00-base.json. Sing-box rejects the merged config
-// with "duplicate outbound/endpoint tag: direct" when the placeholder
-// appears in more than one slot — the typical cause is a v2.8.x
-// single-file config.json that migrated to 10-tunnels.json before
-// commit 1186280b (2026-05-03) wired filterOutDirectPlaceholder into
-// the migration path. patchBaseDirectOutbound then injects the
-// placeholder into 00-base.json as well, creating the collision.
-//
-// User-customised direct outbounds that DO have additional fields
-// (e.g. bind_interface) are also dropped — same semantics as
-// filterOutDirectPlaceholder, used during the legacy migration. The
-// canonical placeholder is owned by 00-base.json; if a user needs a
-// per-WAN direct outbound, they should give it a distinct tag.
-//
-// Subdirectories (disabled/, pending/) are skipped — sing-box does not
-// merge them. Idempotent: a clean slot tree is a no-op.
-func stripStrayDirectPlaceholder(configDir string, loggers ...*slog.Logger) {
-	log := firstLogger(loggers)
-	entries, err := os.ReadDir(configDir)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			logConfigPatchWarn(log, "singbox config reconcile: read failed",
-				"step", stepStripStrayDirect, "path", configDir, "err", err)
-		}
-		return
-	}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if name == "00-base.json" || filepath.Ext(name) != ".json" {
-			continue
-		}
-		slotPath := filepath.Join(configDir, name)
-		m, ok := readSlotJSON(stepStripStrayDirect, slotPath, log)
-		if !ok {
-			continue
-		}
-		before, _ := m["outbounds"].([]any)
-		if len(before) == 0 {
-			continue
-		}
-		after := filterOutDirectPlaceholder(before)
-		if len(after) == len(before) {
-			continue
-		}
-		m["outbounds"] = after
-		writeSlotJSON(stepStripStrayDirect, slotPath, m, log)
-	}
 }
 
 // reconcileCacheFile приводит experimental.cache_file в 00-base.json к пути
@@ -1174,113 +605,6 @@ func patchBaseCacheFilePath(basePath, location string, loggers ...*slog.Logger) 
 		return
 	}
 	finishCacheFileChange(log, basePath, was, want)
-}
-
-// patchTunnelsSlotStripBaseOwnedBlocks self-heals 10-tunnels.json files polluted
-// by a pre-fix bootstrap. Older NewConfig() emitted log/dns/experimental
-// into the fresh skeleton — when AddTunnels (operator.go AddTunnels →
-// loadOrInitConfig) created 10-tunnels.json for the first time, those
-// base-owned blocks landed in the tunnels slot. The cross-slot validator
-// then rejects every subsequent reload with "duplicate-dns: dns-bootstrap
-// (also declared in [base])", blocking subscription saves and any other
-// reload-triggering write.
-//
-// This patcher reads the slot file, runs dns.servers through
-// filterOutOurDNSServers (drops dns-bootstrap / dns-doh, keeps custom
-// user resolvers), and rewrites the file. The `dns` key is removed
-// entirely when nothing user-relevant remains, restoring the canonical
-// slot shape (no DNS in 10-tunnels.json).
-//
-// Idempotent: no-op when the file is missing, when there is no `dns`
-// key, or when the dns block has no servers from the owned-set. Safe to
-// run on every NewOperator. Also strips top-level `log` from the
-// tunnels slot: log.level is base-owned (00-base.json), and leaving a
-// stale log block in 10-tunnels.json can override user-selected base
-// level during config merge.
-func patchTunnelsSlotStripBaseOwnedBlocks(tunnelsPath string, loggers ...*slog.Logger) {
-	log := firstLogger(loggers)
-	m, ok := readSlotJSON(stepStripBaseOwnedBlocks, tunnelsPath, log)
-	if !ok {
-		return
-	}
-	changed := false
-	if _, hasLog := m["log"]; hasLog {
-		delete(m, "log")
-		changed = true
-	}
-	dns, ok := m["dns"].(map[string]any)
-	if !ok {
-		if changed {
-			writeSlotJSON(stepStripBaseOwnedBlocks, tunnelsPath, m, log)
-		}
-		return
-	}
-	servers, _ := dns["servers"].([]any)
-	filtered := filterOutOurDNSServers(servers)
-
-	// Detect whether anything user-relevant remains. The dns block can be
-	// dropped entirely only when servers came back empty AND no user
-	// rules/final/strategy were customized beyond what 00-base provides.
-	rulesArr, _ := dns["rules"].([]any)
-	hasUserRules := len(rulesArr) > 0
-	if len(filtered) == 0 && !hasUserRules {
-		delete(m, "dns")
-		changed = true
-	} else {
-		if len(filtered) == 0 {
-			if _, ok := dns["servers"]; ok {
-				delete(dns, "servers")
-				changed = true
-			}
-		} else {
-			dns["servers"] = filtered
-			changed = true
-		}
-		// Strip final/strategy keys that mirror 00-base defaults — they
-		// would otherwise persist as zombie config noise after the
-		// owned-set servers vanish.
-		if final, _ := dns["final"].(string); final == "dns-doh" || final == "dns-bootstrap" {
-			delete(dns, "final")
-			changed = true
-		}
-		// Strip the strategy that mirrors the 00-base default ("prefer_ipv4"),
-		// plus the legacy "ipv4_only" default from pre-prefer_ipv4 installs —
-		// both are base-owned leakage in this slot, not user intent.
-		if strategy, _ := dns["strategy"].(string); strategy == "prefer_ipv4" || strategy == "ipv4_only" {
-			delete(dns, "strategy")
-			changed = true
-		}
-		if len(dns) == 0 {
-			delete(m, "dns")
-			changed = true
-		}
-	}
-	if changed {
-		writeSlotJSON(stepStripBaseOwnedBlocks, tunnelsPath, m, log)
-	}
-}
-
-// patchSlotOutboundCompat чинит уже лежащие на диске outbound'ы слота:
-// naive без udp_over_tcp (UDP мёртв) и hysteria2 с TLS-опциями, которые не
-// переживают включённый по умолчанию chrome-парротинг sing-box 1.14.0-beta.7.
-// Без этого шага несовместимый туннель остался бы мёртвым до первой ручной
-// правки. См. EnsureOutboundCompat.
-func patchSlotOutboundCompat(slotPath string, loggers ...*slog.Logger) {
-	log := firstLogger(loggers)
-	m, ok := readSlotJSON(stepOutboundCompat, slotPath, log)
-	if !ok {
-		return
-	}
-	changed := false
-	obs, _ := m["outbounds"].([]any)
-	for _, v := range obs {
-		if ob, ok := v.(map[string]any); ok && EnsureOutboundCompat(ob) {
-			changed = true
-		}
-	}
-	if changed {
-		writeSlotJSON(stepOutboundCompat, slotPath, m, log)
-	}
 }
 
 // sanitizeBootstrapDNS отсеивает всё, что не является литеральным IP.
@@ -1600,14 +924,6 @@ func (o *Operator) preflightConfigDir() error {
 // mipsel, а без этой части конфиг с коллизией тегов или протоколом вне
 // сборки доезжал до exec и падал FATAL'ом самого движка (F397).
 func (o *Operator) preflightStatic() error {
-	// Слот мог приехать мимо пролога — из восстановленного бэкапа или правки
-	// руками уже после старта демона. Шаг идемпотентен и на чистом config.d
-	// ничего не пишет (F396). NB: с этой строкой preflight перестал быть
-	// только читающим. Запись атомарна (rename), рваного слота не будет, но
-	// с владельцем слота (router.persistFakeIPConfig) она в теории может
-	// разъехаться по lost update — окно в миллисекунды и только пока в файле
-	// ещё лежит legacy-стек, которого владелец всё равно не пишет.
-	stripLegacyTunStack(o.configPath, o.log)
 	if err := o.ensureTunExternalConfiguration(); err != nil {
 		return err
 	}

@@ -1020,9 +1020,6 @@ func (s *ServiceImpl) enableLocked(ctx context.Context, clearManualStop bool) er
 	s.appliedSpec = &spec
 	s.currentBypassGeoIPTags = sr.BypassGeoIPTags
 	s.netfilterStateKnown = true
-	// Правила переустановлены и на AWGM-SELECTIVE больше не ссылаются —
-	// теперь набор выпиленного селектива можно снести (однократно).
-	s.destroyLegacySelectiveSetOnce(ctx)
 
 	// v6-слой — после v4 и без права уронить Enable: IPv4-перехват уже поднят.
 	// Конфиг с его инбаундами записан и применён выше, поэтому ждём сокеты как
@@ -1992,11 +1989,6 @@ func (s *ServiceImpl) reconcileLocked(ctx context.Context) error {
 		s.appLog.Warn("global", "", err.Error())
 	}
 
-	// Однократная зачистка наследия выпиленного селектива (файлы config.d +
-	// managed-правила в применённом конфиге). Под transitionMu: пишет тот же
-	// слот 20, что и смена режима.
-	s.cleanupLegacySelectiveOnce(ctx)
-
 	// Периодический reap fakeip-сирот: runtime-сирота (провал delete при
 	// disable) лечится в течение тика, а не ждёт перезагрузки роутера. Дёшево
 	// в steady-state: скан читает кэш InterfaceStore, NDMS-вызовы идут только
@@ -2375,8 +2367,6 @@ func (s *ServiceImpl) reconcileInstalled(ctx context.Context, sr storage.Singbox
 				strings.Join(prevWAN, ","), strings.Join(want.WANIPs, ",")))
 		}
 
-		// Правила установлены — набор селектива больше никем не занят.
-		s.destroyLegacySelectiveSetOnce(ctx)
 		// Наполнение — после установки правил (пустой набор = обхода нет,
 		// а не сломанный перехват). forceInitialSync покрывает рестарт демона:
 		// набор мог не пережить перезагрузку роутера.

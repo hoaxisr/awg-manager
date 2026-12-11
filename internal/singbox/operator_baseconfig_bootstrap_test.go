@@ -432,7 +432,7 @@ func TestReconcileConfigSteps_IdempotentWithBootstrapDNS(t *testing.T) {
 	})
 
 	run := func() {
-		for _, s := range reconcileConfigSteps(dir, configDir, "info", "8.8.8.8", 0, "", nil) {
+		for _, s := range reconcileConfigSteps(configDir, "info", "8.8.8.8", 0, "", nil) {
 			s.run()
 		}
 	}
@@ -446,10 +446,6 @@ func TestReconcileConfigSteps_IdempotentWithBootstrapDNS(t *testing.T) {
 	base := readBaseFixture(t, filepath.Join(configDir, "00-base.json"))
 	if got := bootstrapServerOf(t, base); got != "8.8.8.8" {
 		t.Errorf("dns-bootstrap.server = %q, want 8.8.8.8", got)
-	}
-	route, _ := base["route"].(map[string]any)
-	if v, has := route["default_domain_resolver"]; has {
-		t.Errorf("база держит ключ (%v) при владеющем слоте fakeip", v)
 	}
 }
 
@@ -547,7 +543,7 @@ func TestReconcileConfigSteps_HealsMissingBootstrapEntry(t *testing.T) {
 		map[string]any{"type": "udp", "tag": "dns-custom", "server": "192.168.0.1"},
 	})
 
-	for _, s := range reconcileConfigSteps(dir, configDir, "info", "", 0, "", nil) {
+	for _, s := range reconcileConfigSteps(configDir, "info", "", 0, "", nil) {
 		s.run()
 	}
 

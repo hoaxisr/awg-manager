@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/geodata"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router/bypassset"
 	"github.com/hoaxisr/awg-manager/internal/storage"
-	sysexec "github.com/hoaxisr/awg-manager/internal/sys/exec"
 )
 
 // GeoIPTagCounter — узкий контракт geoip-bypass: бюджет-валидация тегов и
@@ -309,48 +307,6 @@ func (s *ServiceImpl) teardownBypassSet(ctx context.Context) {
 	}
 }
 
-// legacySelectiveSetName / legacySelectiveStagingSetName — ipset'ы
-// выпиленного динамического селектива: живой и его staging-близнец.
-const (
-	legacySelectiveSetName        = "AWGM-SELECTIVE"
-	legacySelectiveStagingSetName = "AWGM-SELECTIVE-STG"
-)
-
-// legacySelectiveSlotFile — слот выпиленного селектива в config.d.
-const legacySelectiveSlotFile = "19-selective-routes.json"
-
-// removeLegacySelectiveFiles удаляет с диска артефакты выпиленного селектива:
-// слот 19 (активный и припаркованный), снапшоты пересборки и маркер последней
-// пересборки. Осиротевший слот 19 у апгрейдящихся пользователей мержится
-// sing-box'ом в конфиг, поэтому его убираем в первую очередь.
-func removeLegacySelectiveFiles(configDir string) {
-	if configDir == "" {
-		return
-	}
-	doomed := []string{
-		filepath.Join(configDir, legacySelectiveSlotFile),
-		filepath.Join(configDir, "disabled", legacySelectiveSlotFile),
-		filepath.Join(configDir, "selective-last-rebuild"),
-	}
-	snapshots, _ := filepath.Glob(filepath.Join(configDir, "selective-snapshot*"))
-	for _, p := range append(doomed, snapshots...) {
-		_ = os.Remove(p)
-	}
-}
-
-// cleanupLegacySelectiveOnce — однократная стартовая зачистка наследия:
-// файлы селектива + managed-правила «selective-ip», осевшие в применённом
-// 20-router.json (раньше их прятал отдельный фильтр, теперь они всплыли бы
-// в UI как пользовательские).
-func (s *ServiceImpl) cleanupLegacySelectiveOnce(ctx context.Context) {
-	s.legacySelectiveOnce.Do(func() {
-		removeLegacySelectiveFiles(s.configDir())
-		if err := s.dropLegacySelectiveManagedRules(ctx); err != nil {
-			s.bypassLog.Warn("bypass-set", "", "зачистка managed-правил селектива: "+err.Error())
-		}
-	})
-}
-
 // configDir возвращает каталог config.d sing-box (оркестратор — источник
 // правды, Singbox — легаси-путь тестов).
 func (s *ServiceImpl) configDir() string {
@@ -361,60 +317,4 @@ func (s *ServiceImpl) configDir() string {
 		return s.deps.Singbox.ConfigDir()
 	}
 	return ""
-}
-
-func (s *ServiceImpl) dropLegacySelectiveManagedRules(ctx context.Context) error {
-	cfg, err := s.loadAppliedRouterConfig()
-	if err != nil {
-		return err
-	}
-	kept := make([]Rule, 0, len(cfg.Route.Rules))
-	for _, r := range cfg.Route.Rules {
-		if r.AwgmManaged == "selective-ip" {
-			continue
-		}
-		kept = append(kept, r)
-	}
-	removed := len(cfg.Route.Rules) - len(kept)
-	if removed == 0 {
-		return nil
-	}
-	cfg.Route.Rules = kept
-	if err := s.persistConfigDirect(ctx, cfg); err != nil {
-		return err
-	}
-	s.bypassLog.Info("bypass-set", "", fmt.Sprintf("удалены managed-правила выпиленного селектива: %d", removed))
-	s.emitRulesEvent()
-	return nil
-}
-
-// destroyLegacySelectiveSetOnce сносит ipset'ы выпиленного селектива (живой и
-// staging) — один раз за жизнь процесса и ТОЛЬКО после успешной установки
-// правил: до неё живой набор ещё может быть занят старыми правилами в ядре.
-func (s *ServiceImpl) destroyLegacySelectiveSetOnce(ctx context.Context) {
-	s.legacySelectiveSetOnce.Do(func() {
-		bin := bypassset.IPSetBinary()
-		if bin == "" {
-			return
-		}
-		for _, name := range []string{legacySelectiveSetName, legacySelectiveStagingSetName} {
-			res, err := sysexec.Run(ctx, bin, "destroy", name)
-			if err == nil {
-				s.bypassLog.Info("bypass-set", name, "удалён набор выпиленного селектива")
-				continue
-			}
-			out := ""
-			if res != nil {
-				out = res.Stdout + res.Stderr
-			}
-			switch {
-			case strings.Contains(out, "does not exist") || strings.Contains(out, "not found"):
-				// Набора нет — зачищать нечего.
-			case strings.Contains(out, "in use"):
-				s.bypassLog.Warn("bypass-set", name, "набор ещё занят правилами ядра — удалится после перезагрузки роутера")
-			default:
-				s.bypassLog.Warn("bypass-set", name, "снос набора селектива: "+sysexec.FormatError(res, err).Error())
-			}
-		}
-	})
 }

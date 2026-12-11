@@ -28,7 +28,7 @@ func TestMergedScalars_SlotWinsOverDefaults(t *testing.T) {
 				},
 				"route": map[string]any{"default_domain_resolver": map[string]any{"server": "real"}},
 			})
-			for _, s := range reconcileConfigSteps(dir, configDir, "info", "", 0, "", nil) {
+			for _, s := range reconcileConfigSteps(configDir, "info", "", 0, "", nil) {
 				s.run()
 			}
 			m := mergedMap(t, configDir)
@@ -48,7 +48,7 @@ func TestMergedScalars_SlotWinsOverDefaults(t *testing.T) {
 func TestMergedScalars_DefaultsApplyWithoutOwner(t *testing.T) {
 	dir := t.TempDir()
 	configDir := filepath.Join(dir, "config.d")
-	for _, s := range reconcileConfigSteps(dir, configDir, "info", "", 0, "", nil) {
+	for _, s := range reconcileConfigSteps(configDir, "info", "", 0, "", nil) {
 		s.run()
 	}
 	m := mergedMap(t, configDir)
@@ -66,77 +66,6 @@ func TestMergedScalars_DefaultsApplyWithoutOwner(t *testing.T) {
 	if res == nil || res["server"] != baseDefaultDomainResolver {
 		t.Errorf("default_domain_resolver = %v, want server=%s из 99-defaults",
 			route["default_domain_resolver"], baseDefaultDomainResolver)
-	}
-}
-
-// Апгрейд существующей установки: наши значения из базы уезжают, дефолт
-// подхватывает 99 — merged не меняется.
-func TestReconcileDerivedDefaults_MigratesOurValuesOutOfBase(t *testing.T) {
-	for _, legacy := range []string{"prefer_ipv4", "ipv4_only"} {
-		t.Run(legacy, func(t *testing.T) {
-			dir := t.TempDir()
-			configDir := filepath.Join(dir, "config.d")
-			basePath := filepath.Join(configDir, "00-base.json")
-			writeFixtureJSON(t, basePath, map[string]any{
-				"dns":   map[string]any{"strategy": legacy},
-				"route": map[string]any{"default_domain_resolver": baseDefaultDomainResolver},
-			})
-
-			reconcileDerivedDefaults(configDir)
-
-			base := readJSONMap(t, basePath)
-			dns, _ := base["dns"].(map[string]any)
-			if _, has := dns["strategy"]; has {
-				t.Errorf("наше значение strategy обязано уехать из базы: %v", dns)
-			}
-			route, _ := base["route"].(map[string]any)
-			if _, has := route["default_domain_resolver"]; has {
-				t.Errorf("наш резолвер обязан уехать из базы: %v", route)
-			}
-			if got := readJSONMap(t, filepath.Join(configDir, "99-defaults.json")); got == nil {
-				t.Fatal("99-defaults.json не создан")
-			}
-		})
-	}
-}
-
-// Чужое значение — осознанный выбор пользователя: остаётся в базе и продолжает
-// затенять (00-base лексически первый). Раньше strategy сносилась безусловно,
-// а резолвер берёгся — несимметричность устранена в пользу бережного варианта.
-func TestReconcileDerivedDefaults_KeepsUserValues(t *testing.T) {
-	dir := t.TempDir()
-	configDir := filepath.Join(dir, "config.d")
-	basePath := filepath.Join(configDir, "00-base.json")
-	writeFixtureJSON(t, basePath, map[string]any{
-		"dns":   map[string]any{"strategy": "ipv6_only"},
-		"route": map[string]any{"default_domain_resolver": "my-resolver"},
-	})
-
-	reconcileDerivedDefaults(configDir)
-
-	base := readJSONMap(t, basePath)
-	dns, _ := base["dns"].(map[string]any)
-	if dns["strategy"] != "ipv6_only" {
-		t.Errorf("чужая strategy обязана остаться: %v", dns)
-	}
-	// Значение чужого резолвера сохраняется, но форма приводится к объектной:
-	// 99-defaults несёт объект, а слить объект со строкой merge sing-box не
-	// умеет («cannot merge json object into string», FATAL). Пока база была
-	// единственным источником дефолта, коллизии не возникало.
-	route, _ := base["route"].(map[string]any)
-	res, _ := route["default_domain_resolver"].(map[string]any)
-	if res == nil || res["server"] != "my-resolver" {
-		t.Errorf("чужой резолвер обязан остаться (в объектной форме): %v", route)
-	}
-	m := mergedMap(t, configDir)
-	mdns, _ := m["dns"].(map[string]any)
-	if mdns["strategy"] != "ipv6_only" {
-		t.Errorf("merged strategy = %v, want ipv6_only (база первая)", mdns["strategy"])
-	}
-	mroute, _ := m["route"].(map[string]any)
-	mres, _ := mroute["default_domain_resolver"].(map[string]any)
-	if mres == nil || mres["server"] != "my-resolver" {
-		t.Errorf("merged резолвер = %v, want server=my-resolver (база первая)", mroute["default_domain_resolver"])
 	}
 }
 
@@ -208,44 +137,6 @@ func TestDerivedDefaultsSlot_ResolverIsObjectLikeSlots(t *testing.T) {
 	}
 	if res["server"] != baseDefaultDomainResolver {
 		t.Errorf("resolver.server = %v, want %s", res["server"], baseDefaultDomainResolver)
-	}
-}
-
-// Стрижка базы обязана снимать обе исторические формы нашего значения.
-func TestStripOurDerivedDefaults_BothResolverForms(t *testing.T) {
-	for name, val := range map[string]any{
-		"строка": baseDefaultDomainResolver,
-		"объект": map[string]any{"server": baseDefaultDomainResolver},
-	} {
-		t.Run(name, func(t *testing.T) {
-			base := map[string]any{"route": map[string]any{"default_domain_resolver": val}}
-			if !stripOurDerivedDefaults(base) {
-				t.Fatal("наше значение обязано сниматься")
-			}
-			route, _ := base["route"].(map[string]any)
-			if _, has := route["default_domain_resolver"]; has {
-				t.Errorf("резолвер остался: %v", route)
-			}
-		})
-	}
-}
-
-// Историческая база несёт резолвер СТРОКОЙ. 99-defaults несёт объект, а слить
-// объект со строкой merge sing-box не умеет — значит форму надо выровнять,
-// сохранив значение. Без этого апгрейд установки с ручной правкой в базе
-// уронил бы движок в FATAL.
-func TestStripOurDerivedDefaults_NormalisesForeignStringResolver(t *testing.T) {
-	base := map[string]any{"route": map[string]any{"default_domain_resolver": "custom"}}
-	if !stripOurDerivedDefaults(base) {
-		t.Fatal("смена формы обязана считаться изменением — иначе не запишется")
-	}
-	route, _ := base["route"].(map[string]any)
-	res, ok := route["default_domain_resolver"].(map[string]any)
-	if !ok {
-		t.Fatalf("чужая строка обязана стать объектом, got %T", route["default_domain_resolver"])
-	}
-	if res["server"] != "custom" {
-		t.Errorf("значение потеряно: %v", res)
 	}
 }
 
