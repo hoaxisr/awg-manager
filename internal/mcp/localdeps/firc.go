@@ -184,11 +184,16 @@ func (l *Local) FIRCControl(ctx context.Context, action string) (mcpsrv.FIRCCont
 	select {
 	case err := <-done:
 		if err != nil {
-			return mcpsrv.FIRCControlResult{}, fircControlError(err)
+			werr := fircControlError(err)
+			l.fircLog.Warn("firc-"+action, "", "AWGM Route "+action+" failed (MCP): "+werr.Error())
+			return mcpsrv.FIRCControlResult{}, werr
 		}
+		l.fircLog.Info("firc-"+action, "", "AWGM Route "+action+" done (MCP)")
 	case <-wait.C:
+		l.fircLog.Info("firc-"+action, "", "AWGM Route "+action+" still running when the call ended (MCP)")
 		return mcpsrv.FIRCControlResult{Pending: true}, nil
 	case <-ctx.Done():
+		l.fircLog.Info("firc-"+action, "", "AWGM Route "+action+" still running when the call ended (MCP)")
 		return mcpsrv.FIRCControlResult{Pending: true}, nil
 	}
 	st, err := p.Status(ctx)
@@ -297,6 +302,7 @@ func (l *Local) FIRCAddRule(ctx context.Context, groupID string, rule mcpsrv.FIR
 		return mcpsrv.FIRCRuleChange{}, fircWriteError(ctx, err, "add the rule")
 	}
 	l.publish(events.ResourceFirc, "mcp-rule-added")
+	l.fircLog.Info("firc-rule-add", groupID, "AWGM Route rule added to group, type "+rule.Type+" (MCP)")
 
 	out := mcpsrv.FIRCRuleChange{
 		GroupID: sanitizeLabel(g.ID), GroupName: sanitizeLabel(g.Name), RulesTotal: len(g.Rules) + 1,
@@ -342,6 +348,7 @@ func (l *Local) FIRCRemoveRule(ctx context.Context, groupID, ruleID string) (mcp
 		return mcpsrv.FIRCRuleChange{}, fircWriteError(ctx, err, "remove the rule")
 	}
 	l.publish(events.ResourceFirc, "mcp-rule-removed")
+	l.fircLog.Info("firc-rule-remove", groupID, "AWGM Route rule "+ruleID+" removed from group (MCP)")
 
 	// The removed rule goes back whole, not cut for display: it is what
 	// add_firc_rule needs to restore it.
@@ -379,6 +386,7 @@ func (l *Local) FIRCSyncGroup(ctx context.Context, groupID string) (mcpsrv.FIRCS
 		return mcpsrv.FIRCSyncResult{}, fircWriteError(ctx, err, "start the download")
 	}
 	l.publish(events.ResourceFirc, "mcp-group-sync")
+	l.fircLog.Info("firc-group-sync", groupID, "AWGM Route group lists queued for download (MCP)")
 
 	out := mcpsrv.FIRCSyncResult{
 		GroupID: sanitizeLabel(g.ID), GroupName: sanitizeLabel(g.Name),

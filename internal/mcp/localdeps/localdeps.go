@@ -367,6 +367,7 @@ type Local struct {
 	singboxLog *logging.ScopedLogger
 	rewriteLog *logging.ScopedLogger
 	subLog     *logging.ScopedLogger
+	fircLog    *logging.ScopedLogger
 }
 
 // New wires a Local. It does not validate cfg: nil fields are checked per
@@ -387,6 +388,10 @@ func New(cfg Config) *Local {
 		// Same scope as api.SubscriptionHandler: user actions on
 		// subscriptions go to routing/subscription, not the sing-box bucket.
 		subLog: logging.NewScopedLogger(cfg.AppLog, logging.GroupRouting, logging.SubSubscription),
+		// AWGM Route has no journal scope of its own: the panel's handlers
+		// for it write none. What an agent changed there goes next to the
+		// record of its call, system/mcp.
+		fircLog: logging.NewScopedLogger(cfg.AppLog, logging.GroupSystem, logging.SubMcp),
 	}
 }
 
