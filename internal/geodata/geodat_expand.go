@@ -81,6 +81,7 @@ func extractTagLines(path, wantTag, kind string, parseItem itemParser) ([]string
 func parseEntryItems(br *bufio.Reader, entryLen int, wantTag string, parseItem itemParser) ([]string, string, error) {
 	var name string
 	var lines []string
+	var pendingItems [][]byte
 	remaining := entryLen
 
 	for remaining > 0 {
@@ -124,18 +125,42 @@ func parseEntryItems(br *bufio.Reader, entryLen int, wantTag string, parseItem i
 					return nil, "", fmt.Errorf("entry country_code: %w", err)
 				}
 				name = string(nameBuf)
-			case 2:
-				itemBuf := make([]byte, length)
-				if _, err := io.ReadFull(br, itemBuf); err != nil {
-					return nil, "", fmt.Errorf("entry item: %w", err)
-				}
-				if name != "" && strings.EqualFold(name, wantTag) {
-					line, ok, err := parseItem(itemBuf)
-					if err != nil {
-						return nil, "", err
+				if len(pendingItems) > 0 {
+					if strings.EqualFold(name, wantTag) {
+						for _, itemBuf := range pendingItems {
+							line, ok, err := parseItem(itemBuf)
+							if err != nil {
+								return nil, "", err
+							}
+							if ok && line != "" {
+								lines = append(lines, line)
+							}
+						}
 					}
-					if ok && line != "" {
-						lines = append(lines, line)
+					pendingItems = nil
+				}
+			case 2:
+				if name != "" && !strings.EqualFold(name, wantTag) {
+					if length > 0 {
+						if _, err := br.Discard(int(length)); err != nil {
+							return nil, "", fmt.Errorf("entry item discard: %w", err)
+						}
+					}
+				} else {
+					itemBuf := make([]byte, length)
+					if _, err := io.ReadFull(br, itemBuf); err != nil {
+						return nil, "", fmt.Errorf("entry item: %w", err)
+					}
+					if name == "" {
+						pendingItems = append(pendingItems, itemBuf)
+					} else {
+						line, ok, err := parseItem(itemBuf)
+						if err != nil {
+							return nil, "", err
+						}
+						if ok && line != "" {
+							lines = append(lines, line)
+						}
 					}
 				}
 			default:
