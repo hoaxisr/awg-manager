@@ -119,8 +119,8 @@ func TestExplainNoteDoesNotInventAWinner(t *testing.T) {
 	}
 
 	empty := explainOut{DNSMatches: []explainDNSMatch{}, StaticMatches: []explainStaticMatch{}}
-	if note := explainNote(&empty); !contains(note, "default route") {
-		t.Errorf("note = %q, want the default route mentioned when nothing matched", note)
+	if note := explainNote(&empty); !contains(note, "default connection") || !contains(note, "does not know") {
+		t.Errorf("note = %q, want the default connection mentioned when nothing matched, without naming it", note)
 	}
 
 	tagged := explainOut{

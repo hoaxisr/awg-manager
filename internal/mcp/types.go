@@ -522,7 +522,7 @@ type TunnelSummary struct {
 	Backend       string `json:"backend"`
 	Enabled       bool   `json:"enabled"`
 	State         string `json:"state"` // unknown|not_created|stopped|starting|running|…
-	DefaultRoute  bool   `json:"defaultRoute"`
+	DefaultRoute  bool   `json:"defaultRoute" jsonschema:"the tunnel is registered as an internet connection the router may choose (NDMS ip route default); several tunnels can have it at once, and it does NOT mean traffic goes through this one — the router ranks its connections itself"`
 	InterfaceName string `json:"interfaceName,omitempty"`
 	Endpoint      string `json:"endpoint,omitempty"`
 	HasHandshake  bool   `json:"hasHandshake"`

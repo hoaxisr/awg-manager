@@ -68,15 +68,17 @@ type explainOut struct {
 	ResolvedIPs []string `json:"resolvedIps" jsonschema:"IPv4 addresses the target resolves to right now; the router may resolve it differently later"`
 	// ResolveError is set when the lookup failed. Domain matching still
 	// ran; only the subnet comparison is missing.
-	ResolveError         string               `json:"resolveError,omitempty"`
-	DNSMatches           []explainDNSMatch    `json:"dnsMatches"`
-	StaticMatches        []explainStaticMatch `json:"staticMatches"`
-	ClientRoute          *ClientRoute         `json:"clientRoute,omitempty" jsonschema:"the device's own route, when clientIp was given"`
-	ExcludedFrom         []explainExcluded    `json:"excludedFrom,omitempty" jsonschema:"lists that would match but explicitly exclude the target — they do NOT route it"`
-	UnevaluatedLists     []explainUnevaluated `json:"unevaluatedLists,omitempty" jsonschema:"lists this tool could not decide about — check them before telling the user nothing matches"`
-	DefaultRouteTunnelID string               `json:"defaultRouteTunnelId,omitempty" jsonschema:"tunnel carrying the default route; traffic matching no rule goes here, or straight out the WAN when empty"`
-	DefaultRouteTunnel   string               `json:"defaultRouteTunnelName,omitempty"`
-	Note                 string               `json:"note" jsonschema:"how the matches above relate to each other in plain words"`
+	ResolveError     string               `json:"resolveError,omitempty"`
+	DNSMatches       []explainDNSMatch    `json:"dnsMatches"`
+	StaticMatches    []explainStaticMatch `json:"staticMatches"`
+	ClientRoute      *ClientRoute         `json:"clientRoute,omitempty" jsonschema:"the device's own route, when clientIp was given"`
+	ExcludedFrom     []explainExcluded    `json:"excludedFrom,omitempty" jsonschema:"lists that would match but explicitly exclude the target — they do NOT route it"`
+	UnevaluatedLists []explainUnevaluated `json:"unevaluatedLists,omitempty" jsonschema:"lists this tool could not decide about — check them before telling the user nothing matches"`
+	// DefaultRouteCandidates replaced a single "default route tunnel": the
+	// flag marks every tunnel registered as an internet connection, and
+	// naming one of several as THE default was a guess (the last listed).
+	DefaultRouteCandidates []explainTunnelRef `json:"defaultRouteCandidates,omitempty" jsonschema:"tunnels registered as internet connections the router may choose for traffic no rule matches. Which one it uses, or the WAN, is the router's own ranking and is NOT known here"`
+	Note                   string             `json:"note" jsonschema:"how the matches above relate to each other in plain words"`
 	// Singbox is the sing-box router's side: its rules decide for traffic
 	// the router hands to sing-box, which the NDMS lists above do not show.
 	Singbox      *SingboxRouteExplanation `json:"singbox,omitempty" jsonschema:"how the sing-box router's rules treat the target; absent when there is no sing-box router"`
@@ -85,6 +87,11 @@ type explainOut struct {
 	// are not judged here, and saying nothing would read as "no AWGM
 	// Route rule covers this".
 	AWGMRoute *explainAWGMRoute `json:"awgmRoute,omitempty" jsonschema:"present when AWGM Route is the selected routing engine: its groups decide the routing and this tool did NOT evaluate them"`
+}
+
+type explainTunnelRef struct {
+	TunnelID string `json:"tunnelId"`
+	Name     string `json:"name"`
 }
 
 type explainAWGMRoute struct {
@@ -191,7 +198,7 @@ func explainNote(out *explainOut) string {
 	case n == 0 && len(out.UnevaluatedLists) > 0:
 		parts = append(parts, "no list matched by name or subnet, but the lists under unevaluatedLists use geosite:/geoip: tags that only the router can expand — do not conclude the target is unrouted without checking them")
 	case n == 0:
-		parts = append(parts, "no routing list covers this target, so it follows the default route")
+		parts = append(parts, "no routing list covers this target, so it goes out the router's default connection — the WAN or one of defaultRouteCandidates, by the router's own ranking, which this tool does not know")
 	case n > 1:
 		parts = append(parts, "more than one list covers this target; the router applies them in its own order, so treat the list above as candidates rather than a decision")
 	}
@@ -281,7 +288,7 @@ func registerExplainTools(s *mcp.Server, d Deps) {
 		for _, t := range tunnels {
 			names[t.ID] = t.Name
 			if t.DefaultRoute {
-				out.DefaultRouteTunnelID, out.DefaultRouteTunnel = t.ID, t.Name
+				out.DefaultRouteCandidates = append(out.DefaultRouteCandidates, explainTunnelRef{TunnelID: t.ID, Name: t.Name})
 			}
 		}
 
