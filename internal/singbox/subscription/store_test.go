@@ -1,7 +1,6 @@
 package subscription
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -198,43 +197,6 @@ func TestStore_MaybeRefresh_SkipsFile(t *testing.T) {
 	}
 	if picked := s.MaybeRefresh(time.Now().Add(48 * time.Hour)); len(picked) != 0 {
 		t.Fatalf("file sub must not be scheduled, got %d", len(picked))
-	}
-}
-
-func TestStore_Load_SanitizesLegacyDownloadViaSubscriptionError(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "subscriptions.json")
-	legacy := []Subscription{
-		{
-			ID:          "legacy-sub",
-			Label:       "legacy",
-			URL:         "https://example.com/sub",
-			SelectorTag: "sub-legacy",
-			InboundTag:  "sub-legacy-in",
-			ProxyIndex:  -1,
-			MemberTags:  []string{},
-			Members:     []MemberInfo{},
-			LastError:   "download via sub-abc (subscription): request failed: get <subscription-url>: net/http: TLS handshake timeout",
-		},
-	}
-	raw, err := json.MarshalIndent(legacy, "", "  ")
-	if err != nil {
-		t.Fatalf("marshal legacy: %v", err)
-	}
-	if err := os.WriteFile(path, raw, 0o644); err != nil {
-		t.Fatalf("write legacy: %v", err)
-	}
-
-	s, err := NewStore(path)
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
-	list := s.List()
-	if len(list) != 1 {
-		t.Fatalf("len=%d want 1", len(list))
-	}
-	if list[0].LastError != "" {
-		t.Fatalf("legacy subscription error must be cleared, got %q", list[0].LastError)
 	}
 }
 

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"net"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -43,9 +42,8 @@ type singboxCoreDeps struct {
 }
 
 type singboxCore struct {
-	op       *singbox.Operator
-	orch     *singboxorch.Orchestrator
-	migrated bool // миграции (ruleset-URL, address-or, device-proxy, порядок слотов) переписали файлы — runtime решает про reload
+	op   *singbox.Operator
+	orch *singboxorch.Orchestrator
 }
 
 // buildSingboxCore собирает общую для демона и cleanup часть sing-box-рантайма:
@@ -98,33 +96,6 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	// actually moves the file out of sing-box's view (config.d/disabled/)
 	// instead of leaving stale content behind.
 	singboxConfigDir := op.ConfigDir()
-	// Слоты привязок (F701) переименовал уже NewOperator — до своих шагов
-	// примирения; здесь только флаг для reload.
-	bindingSlotsMigrated := op.BindingSlotsMigrated()
-	deviceProxyMigrated, err := singbox.MigrateDeviceProxyOutOfTunnels(singboxConfigDir)
-	if err != nil {
-		d.bootLog.Warn("deviceproxy-migration", "", err.Error())
-	}
-	ruleSetURLsMigrated, err := singbox.MigrateRuleSetURLsToFork(singboxConfigDir)
-	if err != nil {
-		d.bootLog.Warn("ruleset-fork-migration", "", err.Error())
-	}
-	addressOrMigrated, err := router.MigrateAddressOrRules(singboxConfigDir)
-	if err != nil {
-		d.bootLog.Warn("address-or-migration", "", err.Error())
-	}
-	dnsMatchSourceMigrated, err := router.MigrateDNSRuleSetMatchSource(singboxConfigDir)
-	if err != nil {
-		d.bootLog.Warn("dns-matchsource-migration", "", err.Error())
-	}
-	localDNSBindMigrated, err := router.MigrateLocalDNSBind(singboxConfigDir, net.InterfaceAddrs)
-	if err != nil {
-		d.bootLog.Warn("local-dns-bind-migration", "", err.Error())
-	}
-	groupMembersMigrated, err := router.MigrateDuplicateGroupMembers(singboxConfigDir)
-	if err != nil {
-		d.bootLog.Warn("group-members-migration", "", err.Error())
-	}
 	orch := singboxorch.New(singboxConfigDir, op.OrchestratorProcess())
 	orch.SetLogger(func(level, msg string) {
 		switch level {
@@ -172,9 +143,8 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	op.SetActiveWorkFn(orch.HasActiveWork)
 
 	return singboxCore{
-		op:       op,
-		orch:     orch,
-		migrated: ruleSetURLsMigrated || addressOrMigrated || deviceProxyMigrated || dnsMatchSourceMigrated || bindingSlotsMigrated || localDNSBindMigrated || groupMembersMigrated,
+		op:   op,
+		orch: orch,
 	}
 }
 
@@ -209,19 +179,6 @@ func (a *app) setupSingboxRuntime() {
 		}
 	})
 	singboxConfigDir := a.singboxOp.ConfigDir()
-	// Миграция URL rule-set'ов переписала файлы мимо оркестратора: переживший
-	// рестарт awgm sing-box иначе держит старые (заблокированные) URL в памяти
-	// до случайного reload по другому поводу. Холодный старт (процесс не
-	// запущен) прочитает новые файлы сам — reload не нужен.
-	// То же и для нормализации правил «пресет ИЛИ свои адреса» (#699).
-	if core.migrated {
-		if running, _ := a.singboxOp.IsRunning(); running {
-			a.bootLog.Info("ruleset-fork-migration", "", "правила/URL мигрированы — перечитываем конфиг живого sing-box")
-			if err := a.sbOrch.ReloadNow(); err != nil {
-				a.bootLog.Warn("ruleset-fork-migration", "reload", err.Error())
-			}
-		}
-	}
 	// Legacy download-proxy slot (35-download-proxy.json) is no longer used
 	// by the downloader, but disable it on boot in case a previous awgm
 	// process crashed with the slot still enabled.

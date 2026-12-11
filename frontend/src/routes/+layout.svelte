@@ -167,8 +167,6 @@
 			// flows through api.checkConnectivity → updateConnectivity.
 
 			// Logs & ping-check streams — route by bucket to the correct store.
-			// Old backends (pre-2.9.10) didn't include bucket; default to "app"
-			// so the terminal still fills until the user upgrades.
 			onLogEntry: (data) => {
 				const bucket: LogBucket = data.bucket === 'singbox' ? 'singbox' : 'app';
 				logStoreFor(bucket).append(data);

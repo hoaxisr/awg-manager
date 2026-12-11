@@ -673,17 +673,12 @@
 		}
 		awgViewModeReady = true;
 
-		// Backward compatible migration:
-		// if per-tab keys are missing, fall back to the old shared sing-box layout key.
-		const legacyShared = localStorage.getItem(SINGBOX_LAYOUT_STORAGE_KEY);
-
-		const sbTunnels = localStorage.getItem(SINGBOX_TUNNELS_LAYOUT_STORAGE_KEY) ?? legacyShared;
+		const sbTunnels = localStorage.getItem(SINGBOX_TUNNELS_LAYOUT_STORAGE_KEY);
 		const parsedTunnels = parseSingboxLayoutMode(sbTunnels);
 		if (parsedTunnels) singboxTunnelsLayoutMode = parsedTunnels;
 		singboxTunnelsLayoutReady = true;
 
-		const sbSubscriptions =
-			localStorage.getItem(SINGBOX_SUBSCRIPTIONS_LAYOUT_STORAGE_KEY) ?? legacyShared;
+		const sbSubscriptions = localStorage.getItem(SINGBOX_SUBSCRIPTIONS_LAYOUT_STORAGE_KEY);
 		const parsedSubscriptions = parseSingboxLayoutMode(sbSubscriptions);
 		if (parsedSubscriptions) singboxSubscriptionsLayoutMode = parsedSubscriptions;
 		singboxSubscriptionsLayoutReady = true;

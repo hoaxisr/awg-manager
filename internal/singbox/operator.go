@@ -190,8 +190,6 @@ type Operator struct {
 	cacheFileLocation func() string
 	configPath        string
 	pidPath           string
-	// bindingSlotsMigrated — см. BindingSlotsMigrated.
-	bindingSlotsMigrated bool
 
 	proc      *Process
 	validator *Validator
@@ -468,8 +466,8 @@ func NewOperator(d OperatorDeps) *Operator {
 		log = slog.Default()
 	}
 
-	if err := MigrateLegacyConfigDir(dir); err != nil {
-		log.Warn("singbox config.d migration", "err", err)
+	if err := os.MkdirAll(filepath.Join(dir, "config.d"), 0755); err != nil {
+		log.Warn("singbox config.d", "err", err)
 	}
 	desiredSingboxLogLevel := normalizeSingboxLogLevel("info")
 	if d.SingboxLogLevel != nil {
@@ -495,14 +493,7 @@ func NewOperator(d OperatorDeps) *Operator {
 	pidPath := filepath.Join(dir, "sing-box.pid")
 	migrateLegacyBinary(binary, configPath, pidPath, log)
 
-	// До шагов примирения: stepOutboundCompat уже читает слот подписок по
-	// новому имени.
-	bindingSlotsMigrated, err := MigrateBindingSlotOrder(configPath)
-	if err != nil {
-		log.Warn("singbox binding slot order migration", "err", err)
-	}
-
-	for _, s := range reconcileConfigSteps(dir, configPath, desiredSingboxLogLevel, desiredBootstrapDNS, desiredClashPort, desiredCacheLocation, log) {
+	for _, s := range reconcileConfigSteps(configPath, desiredSingboxLogLevel, desiredBootstrapDNS, desiredClashPort, desiredCacheLocation, log) {
 		s.run()
 	}
 
@@ -516,7 +507,6 @@ func NewOperator(d OperatorDeps) *Operator {
 		binary:                 binary,
 		configPath:             configPath,
 		pidPath:                pidPath,
-		bindingSlotsMigrated:   bindingSlotsMigrated,
 		proc:                   NewProcess(binary, configPath, pidPath),
 		validator:              NewValidator(binary),
 		proxyMgr:               NewProxyManager(d.Queries, d.Commands),
@@ -671,10 +661,6 @@ func (o *Operator) SetInstallProgressReporter(fn InstallProgressFn) {
 // ConfigDir returns the config.d directory path (used by sing-box-router
 // to drop additional config fragments alongside ours).
 func (o *Operator) ConfigDir() string { return o.configPath }
-
-// BindingSlotsMigrated — NewOperator переименовал слоты привязок (F701):
-// живому sing-box нужен reload.
-func (o *Operator) BindingSlotsMigrated() bool { return o.bindingSlotsMigrated }
 
 // Binary returns the path to the sing-box executable. Used by the
 // router's Inspect path to shell out to `sing-box rule-set match` when

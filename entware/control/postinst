@@ -21,30 +21,6 @@ for hook in iflayerchanged ifcreated ifdestroyed ifipchanged; do
     chmod 755 "/opt/etc/ndm/${hook}.d/50-awg-manager.sh" 2>/dev/null || true
 done
 
-# Clean up legacy files
-rm -f /opt/etc/ndm/ifstatechanged.d/50-awg-manager.sh
-rm -f /opt/var/log/awg-wan-hook.log
-rm -f /opt/etc/init.d/S80awg-manager
-rm -rf /opt/lib/modules/awg_proxy
-rm -rf /opt/share/www/awg-manager
-# Замок и лог stderr переехали на tmpfs, PID — раньше; старые места на
-# накопителе (#854). Демон на этот момент остановлен prerm'ом.
-rm -rf /opt/var/lock/awg-manager /opt/var/run/awg-manager
-# Хук DNAT :8085 + route_localnet develop-сборки #1239 ставили всем
-# безусловно; публикации TG-прокси через ip http proxy он не нужен. Снимаем
-# и его правила. route_localnet не трогаем: исходного значения не знаем, а
-# all=1 бывает выставлен не нами (стенд 23.11) — вернётся к норме ребутом.
-if [ -f /opt/etc/ndm/netfilter.d/64-awgm-tproxy-dnat.sh ]; then
-    rm -f /opt/etc/ndm/netfilter.d/64-awgm-tproxy-dnat.sh
-    IPT=/opt/sbin/iptables
-    [ -x "$IPT" ] || IPT=iptables
-    "$IPT" -w -D INPUT -p tcp --dport 8085 -j ACCEPT 2>/dev/null
-    "$IPT" -w -t nat -D PREROUTING -p tcp --dport 8085 -j DNAT --to-destination 127.0.0.1:8085 2>/dev/null
-    "$IPT" -w -t nat -D OUTPUT -p tcp -o lo -d 127.0.0.1 --dport 8085 -j ACCEPT 2>/dev/null
-    "$IPT" -w -t nat -D OUTPUT -p tcp --dport 8085 -j DNAT --to-destination 127.0.0.1:8085 2>/dev/null
-fi
-rm -f /opt/tmp/awg-manager-upgrade.log /opt/tmp/awg-manager-stderr.log
-
 # Start awg-manager
 START_OK=1
 /opt/etc/init.d/S99awg-manager start || START_OK=0

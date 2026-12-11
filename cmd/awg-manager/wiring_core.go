@@ -30,12 +30,6 @@ func (a *app) setupCore() {
 		os.Exit(1)
 	}
 
-	// One-shot cleanup of the pre-move PID file. Older awgm wrote it to
-	// /opt/var/run/awg-manager.pid (persistent Entware storage); after
-	// the move to /var/run we never reference that path again, so remove
-	// it so a stale upgrade artifact does not linger.
-	_ = os.Remove(legacyPidFile)
-
 	// Record the exact moment main() enters the daemon path so BootHealth
 	// can compute uptime accurately. Must happen before any goroutines start.
 	diagnostics.SetProcessStartedAt(time.Now())
@@ -182,8 +176,6 @@ func (a *app) setupNDMS() {
 	a.kmodLoader = kmod.New()
 	a.kmodLoader.Warn = func(msg string) { a.bootLog.Warn("kmod", "", msg) }
 
-	// Clean up old SoC-based module directories from previous IPK versions
-	a.kmodLoader.CleanupLegacyModules()
 	// EnsureModule: select bundled .ko if available → insmod
 	if err := a.kmodLoader.EnsureModule(context.Background()); err != nil {
 		a.bootLog.Warn("kmod", "", "kernel module not available: "+err.Error())

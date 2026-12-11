@@ -3,8 +3,6 @@ package dnsroute
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -47,32 +45,6 @@ func TestRefreshSubscriptions_KeepsTheTokenOut(t *testing.T) {
 		if strings.Contains(got.LastError, secret) {
 			t.Fatalf("lastError: %q survived in %q", secret, got.LastError)
 		}
-	}
-}
-
-// TestStore_ScrubsLastErrorSavedBeforeTheFix — see the subscription
-// store's test of the same name: an error saved before the fix keeps its
-// token on disk and in REST until the next fetch succeeds.
-func TestStore_ScrubsLastErrorSavedBeforeTheFix(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "dns-routes.json")
-	legacy := `{"lists":[{"id":"l1","name":"geo","subscriptions":[{"url":"https://1.1.1.1/l/Tok3nAbc","lastError":"Get \"https://cdn.example.net/r/Hop5ecret?key=K3y\": i/o timeout"}]}]}`
-	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	data, err := NewStore(dir).Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := data.Lists[0].Subscriptions[0].LastError
-	onDisk, _ := os.ReadFile(path)
-	for _, secret := range []string{"Hop5ecret", "K3y"} {
-		if strings.Contains(got, secret) || strings.Contains(string(onDisk), secret) {
-			t.Fatalf("%q survived: lastError %q, file %s", secret, got, onDisk)
-		}
-	}
-	if !strings.Contains(got, "cdn.example.net") {
-		t.Fatalf("the failure must stay recorded, only scrubbed: %q", got)
 	}
 }
 

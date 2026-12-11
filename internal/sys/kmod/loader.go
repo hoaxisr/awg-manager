@@ -157,35 +157,6 @@ var knownSoCNames = map[string]bool{
 	string(SoCMT7988): true,
 }
 
-// CleanupLegacyModules removes old SoC-based module directories that don't
-// match this router's SoC. After upgrade from bundled IPK to per-model
-// downloads, stale directories for other architectures are left behind.
-// Returns the number of directories removed.
-func (l *Loader) CleanupLegacyModules() int {
-	entries, err := os.ReadDir(ModulesDir)
-	if err != nil {
-		return 0
-	}
-
-	removed := 0
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !knownSoCNames[name] {
-			continue // not a SoC directory, leave it alone
-		}
-		if l.soc != SoCUnknown && name == string(l.soc) {
-			continue // matches this router's SoC, keep as fallback
-		}
-		if err := os.RemoveAll(filepath.Join(ModulesDir, name)); err == nil {
-			removed++
-		}
-	}
-	return removed
-}
-
 // Model returns the detected router model string (e.g. "KN-1010").
 func (l *Loader) Model() string {
 	return l.model

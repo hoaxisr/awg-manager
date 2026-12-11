@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -1238,67 +1237,6 @@ func (c *Config) removeDeviceProxyInstanceRouteRule(inboundTag string) {
 		out = append(out, v)
 	}
 	c.setRouteRules(out)
-}
-
-// MigrateLegacyConfigDir splits an old monolithic config.json into the
-// new config.d/ layout (00-base.json + 10-tunnels.json) on first run.
-// No-op when config.d already exists. Used by Operator.New to handle
-// upgrades from pre-router-engine builds.
-//
-// It splits AND deletes config.json in one pass: doing the tunnels split
-// here (not delegating to ensureLegacyConfigMigrated) keeps the two
-// migration paths mutually exclusive. Delegating the tunnels half while
-// leaving config.json behind makes ensureLegacyConfigMigrated ALSO run and
-// copy the legacy dns block into 10-tunnels.json, colliding with the dns
-// block this function writes into 00-base.json (configmerge rejects
-// duplicate dns.servers tags → sing-box dead after upgrade). It also
-// narrows route to {rules} only, dropping route.final/rule_set. Keep the
-// blind full-split here.
-func MigrateLegacyConfigDir(dir string) error {
-	configDir := filepath.Join(dir, "config.d")
-	if _, err := os.Stat(configDir); err == nil {
-		return nil
-	}
-
-	legacyPath := filepath.Join(dir, "config.json")
-	raw, err := os.ReadFile(legacyPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return os.MkdirAll(configDir, 0755)
-		}
-		return err
-	}
-
-	var cfg map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return fmt.Errorf("parse legacy config: %w", err)
-	}
-
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		return err
-	}
-
-	base := map[string]json.RawMessage{}
-	for _, k := range []string{"log", "experimental", "dns"} {
-		if v, ok := cfg[k]; ok {
-			base[k] = v
-		}
-	}
-	if err := writeJSONFile(filepath.Join(configDir, "00-base.json"), base); err != nil {
-		return err
-	}
-
-	tunnels := map[string]json.RawMessage{}
-	for _, k := range []string{"inbounds", "outbounds", "route"} {
-		if v, ok := cfg[k]; ok {
-			tunnels[k] = v
-		}
-	}
-	if err := writeJSONFile(filepath.Join(configDir, "10-tunnels.json"), tunnels); err != nil {
-		return err
-	}
-
-	return os.Remove(legacyPath)
 }
 
 // writeJSONFile is the shared atomic JSON writer used by

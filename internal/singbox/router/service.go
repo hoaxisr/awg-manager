@@ -695,12 +695,6 @@ type ServiceImpl struct {
 	// teardownBypassSetFn — шов сноса набора для тестов (nil = реальный снос).
 	teardownBypassSetFn func(ctx context.Context)
 
-	// Однократные зачистки наследия выпиленного селектива: файлы + managed-
-	// правила на старте, ipset'ы AWGM-SELECTIVE(-STG) — после первой установки
-	// правил (до неё набор ещё занят старыми правилами).
-	legacySelectiveOnce    sync.Once
-	legacySelectiveSetOnce sync.Once
-
 	// netfilterStateKnown tracks whether we know for certain that the
 	// installed iptables rules match the current desired state. It starts
 	// false on every ServiceImpl construction (including after a daemon

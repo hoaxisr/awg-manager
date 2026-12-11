@@ -45,14 +45,6 @@
     let unsubFircStatus: (() => void) | null = null;
 
     onMount(() => {
-        const sp = new URLSearchParams($page.url.search);
-        // Legacy URL: standalone «Прокси для устройств» → Expert Inbounds в Sing-box Router.
-        if (sp.get('tab') === 'deviceproxy') {
-            sp.set('tab', 'singbox');
-            sp.set('mode', 'expert');
-            sp.delete('sub');
-            goto(`?${sp.toString()}`, { replaceState: true });
-        }
         unsubRouting = subscribeRouting();
         // Включить или остановить AWGM Route могут из другой вкладки: без
         // подсказки разделы sing-box прятались бы по старому статусу.

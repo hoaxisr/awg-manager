@@ -222,11 +222,6 @@ type FactoryResetter interface {
 	FactoryReset(ctx context.Context) error
 }
 
-// DispatcherSystemHookCleaner removes Keenetic nginx/netfilter hooks when the dispatcher is completely reset.
-type DispatcherSystemHookCleaner interface {
-	CleanupSystemHooks()
-}
-
 // KeenDNSResetOperator is an optional capability on KeenDNSOperator to safely delete non-shared ingress publications.
 type KeenDNSResetOperator interface {
 	DeleteIngressPublications(ctx context.Context, labels []string, allowedPorts []int) (deleted []string, skipped []string, warnings []string)

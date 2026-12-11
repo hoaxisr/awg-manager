@@ -40,18 +40,6 @@ type TransactionJournal struct {
 	Error                   string            `json:"error,omitempty"`
 }
 
-type canonicalJournalV1 struct {
-	Version                 int               `json:"version"`
-	TransactionID           string            `json:"transaction_id"`
-	Phase                   JournalPhase      `json:"phase"`
-	Desired                 IngressTopology   `json:"desired"`
-	Previous                IngressTopology   `json:"previous"`
-	Affected                []string          `json:"affected"`
-	ComponentTransactionIDs map[string]string `json:"component_tx_ids,omitempty"`
-	Fingerprints            map[string]string `json:"fingerprints,omitempty"`
-	Error                   string            `json:"error,omitempty"`
-}
-
 type canonicalJournalV2 struct {
 	Version                 int               `json:"version"`
 	TransactionID           string            `json:"transaction_id"`
@@ -62,23 +50,6 @@ type canonicalJournalV2 struct {
 	ComponentTransactionIDs map[string]string `json:"component_tx_ids,omitempty"`
 	Fingerprints            map[string]string `json:"fingerprints,omitempty"`
 	Error                   string            `json:"error,omitempty"`
-}
-
-func computeJournalChecksumV1(j *TransactionJournal) string {
-	cj := canonicalJournalV1{
-		Version:                 j.Version,
-		TransactionID:           j.TransactionID,
-		Phase:                   j.Phase,
-		Desired:                 j.Desired,
-		Previous:                j.Previous,
-		Affected:                j.Affected,
-		ComponentTransactionIDs: j.ComponentTransactionIDs,
-		Fingerprints:            j.Fingerprints,
-		Error:                   j.Error,
-	}
-	data, _ := json.Marshal(cj)
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
 }
 
 func computeJournalChecksumV2(j *TransactionJournal) string {
@@ -99,25 +70,7 @@ func computeJournalChecksumV2(j *TransactionJournal) string {
 }
 
 func computeJournalChecksum(j *TransactionJournal) string {
-	if j.Version == 1 {
-		return computeJournalChecksumV1(j)
-	}
 	return computeJournalChecksumV2(j)
-}
-
-func migrateTopologyV1toV2(t *IngressTopology) {
-	if t.XrayPublicHostname == "" && t.PublicHostname != "" {
-		t.XrayPublicHostname = t.PublicHostname
-	}
-	if t.TgPublicHostname == "" && t.PublicHostname != "" {
-		t.TgPublicHostname = t.PublicHostname
-	}
-	if t.TgWebPort <= 0 && t.TgPort > 0 {
-		t.TgWebPort = t.TgPort
-	}
-	if t.TgScenario == "" && t.TgEnabled {
-		t.TgScenario = "cdn_http"
-	}
 }
 
 func readJournal(path string) (*TransactionJournal, error) {
@@ -135,7 +88,7 @@ func readJournal(path string) (*TransactionJournal, error) {
 	}
 
 	// Structural & schema validation
-	if j.Version != 1 && j.Version != 2 {
+	if j.Version != 2 {
 		return nil, ErrCorruptJournal
 	}
 	if j.TransactionID == "" {
@@ -150,22 +103,8 @@ func readJournal(path string) (*TransactionJournal, error) {
 		return nil, ErrCorruptJournal
 	}
 
-	// Checksum validation with version-specific canonical form
-	if j.Version == 1 {
-		expected := computeJournalChecksumV1(&j)
-		if j.Checksum == "" || j.Checksum != expected {
-			return nil, ErrCorruptJournal
-		}
-		// Migrate V1 journal to V2 in memory
-		migrateTopologyV1toV2(&j.Desired)
-		migrateTopologyV1toV2(&j.Previous)
-		j.Version = 2
-		j.Checksum = computeJournalChecksumV2(&j)
-	} else {
-		expected := computeJournalChecksumV2(&j)
-		if j.Checksum == "" || j.Checksum != expected {
-			return nil, ErrCorruptJournal
-		}
+	if expected := computeJournalChecksumV2(&j); j.Checksum == "" || j.Checksum != expected {
+		return nil, ErrCorruptJournal
 	}
 
 	return &j, nil

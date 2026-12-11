@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -457,86 +455,6 @@ func TestReconcileInstalled_BypassGeoTagsCleared_DropsSetRule(t *testing.T) {
 }
 
 // ── Зачистка наследия селектива ────────────────────────────────────
-
-func TestRemoveLegacySelectiveFiles(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "disabled"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	doomed := []string{
-		"19-selective-routes.json",
-		filepath.Join("disabled", "19-selective-routes.json"),
-		"selective-snapshot",
-		"selective-snapshot.ndjson",
-		"selective-last-rebuild",
-	}
-	keep := filepath.Join(dir, "20-router.json")
-	for _, name := range append(append([]string{}, doomed...), "20-router.json") {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	removeLegacySelectiveFiles(dir)
-
-	for _, name := range doomed {
-		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
-			t.Errorf("%s не удалён (err=%v)", name, err)
-		}
-	}
-	if _, err := os.Stat(keep); err != nil {
-		t.Errorf("посторонний файл пострадал: %v", err)
-	}
-}
-
-func TestCleanupLegacySelective_DropsManagedRules(t *testing.T) {
-	sb := newTestSingbox(t)
-	cfg := NewEmptyConfig()
-	cfg.Route.Rules = []Rule{
-		{IPCIDR: []string{"1.2.3.4/32"}, Outbound: "vpn", AwgmManaged: "selective-ip"},
-		{Domain: []string{"example.com"}, Outbound: "vpn"},
-	}
-	if err := SaveConfig(filepath.Join(sb.dir, "20-router.json"), cfg); err != nil {
-		t.Fatal(err)
-	}
-	svc := &ServiceImpl{deps: Deps{Singbox: sb}}
-
-	svc.cleanupLegacySelectiveOnce(context.Background())
-
-	got, err := LoadConfig(filepath.Join(sb.dir, "20-router.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Route.Rules) != 1 {
-		t.Fatalf("правил осталось %d, want 1: %+v", len(got.Route.Rules), got.Route.Rules)
-	}
-	if got.Route.Rules[0].AwgmManaged != "" || len(got.Route.Rules[0].Domain) != 1 {
-		t.Fatalf("уцелело не то правило: %+v", got.Route.Rules[0])
-	}
-}
-
-// Однократность: второй вызов не должен трогать конфиг заново.
-func TestCleanupLegacySelective_RunsOnce(t *testing.T) {
-	sb := newTestSingbox(t)
-	svc := &ServiceImpl{deps: Deps{Singbox: sb}}
-	svc.cleanupLegacySelectiveOnce(context.Background())
-
-	// Появившееся ПОСЛЕ первой зачистки managed-правило остаётся на месте:
-	// зачистка одноразовая, а не периодический фильтр.
-	cfg := NewEmptyConfig()
-	cfg.Route.Rules = []Rule{{IPCIDR: []string{"1.2.3.4/32"}, AwgmManaged: "selective-ip"}}
-	if err := SaveConfig(filepath.Join(sb.dir, "20-router.json"), cfg); err != nil {
-		t.Fatal(err)
-	}
-	svc.cleanupLegacySelectiveOnce(context.Background())
-	got, err := LoadConfig(filepath.Join(sb.dir, "20-router.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Route.Rules) != 1 {
-		t.Fatalf("зачистка отработала повторно: %+v", got.Route.Rules)
-	}
-}
 
 // RT9: Disable сносит набор БЕЗУСЛОВНО, а не по снимку тегов в памяти.
 //

@@ -23,9 +23,6 @@ const (
 	// is Entware-persistent storage and was the source of the stale-PID
 	// startup-block bug.
 	pidFile = "/var/run/awg-manager.pid"
-	// legacyPidFile is the pre-move location; one-shot cleanup on startup
-	// removes it after an upgrade so the old file does not linger.
-	legacyPidFile = "/opt/var/run/awg-manager.pid"
 )
 
 // serviceStderrLog captures the daemon's stderr under --service start:
