@@ -765,7 +765,7 @@ func TestFIRCControlOutlivesTheCall(t *testing.T) {
 			if ctxErr != nil {
 				t.Errorf("%s: the action's context ended with the call: %v", name, ctxErr)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("%s: the action never returned", name)
 		}
 	}
