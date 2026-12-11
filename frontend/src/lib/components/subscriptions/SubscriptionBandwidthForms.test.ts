@@ -18,10 +18,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { api } from '$lib/api/client';
 import { m } from '$lib/i18n';
-import { bandwidthCheck } from '$lib/stores/memberBandwidth.svelte';
+import { bandwidthCheck, bandwidthSamples, formatBandwidth } from '$lib/stores/memberBandwidth.svelte';
 import { singboxStatus } from '$lib/stores/singbox';
 import type { SingboxStatus, Subscription } from '$lib/types';
 import AddTunnelWizard from './AddTunnelWizard.svelte';
+import SubscriptionMemberList from './SubscriptionMemberList.svelte';
 import MemberBandwidthButton from './MemberBandwidthButton.svelte';
 import SubscriptionSettingsTab from './SubscriptionSettingsTab.svelte';
 
@@ -40,6 +41,7 @@ const defaults = { url: '', minKbps: 1000, maxBytes: 262144, timeoutSec: 8, inte
 beforeEach(() => engine(['bandwidth-test-v1']));
 afterEach(() => {
 	bandwidthCheck.tag = '';
+	bandwidthSamples.clear();
 	vi.restoreAllMocks();
 });
 
@@ -100,4 +102,44 @@ it('member button is hidden without the capability and blocked while any check r
 	expect(button.getAttribute('aria-busy')).not.toBe('true');
 	bandwidthCheck.tag = 'a';
 	await waitFor(() => expect(button.getAttribute('aria-busy')).toBe('true'));
+});
+
+it('keeps rate and time separate and distinguishes slow, timed out and failed checks', async () => {
+	const at = Date.now() - 13 * 60_000;
+	bandwidthSamples.set('a', { kbps: 2499, at });
+	const view = render(MemberBandwidthButton, { tag: 'a', name: 'Alpha', minKbps: 2500 });
+	const button = view.getByRole('button') as HTMLButtonElement;
+	expect(button.textContent?.trim()).toBe(formatBandwidth(2499));
+	expect(button.title).toContain('2499');
+	expect(button.title).toContain('2500');
+	expect(button.title).toContain('13');
+	expect(button.classList.contains('tier-slow')).toBe(true);
+	await view.rerender({ tag: 'a', name: 'Alpha', minKbps: 2499 });
+	expect(button.classList.contains('tier-ok')).toBe(true);
+	bandwidthSamples.set('a', { error: 'timeout', at });
+	await waitFor(() => expect(button.textContent?.trim()).toBe('timeout'));
+	bandwidthSamples.set('a', { error: 'failed', at });
+	await waitFor(() => expect(button.textContent?.trim()).toBe(m.subscriptions_bandwidth_failed_short()));
+	expect(button.classList.contains('tier-fail')).toBe(true);
+});
+
+it('summarizes the whole subscription while filtering and updates after a failed recheck', async () => {
+	const members = ['a', 'b'].map(tag => ({ tag, server: tag, protocol: 'socks', port: 1080 }));
+	const at = Date.now();
+	bandwidthSamples.set('a', { kbps: 0, at });
+	bandwidthSamples.set('b', { kbps: 3800, at });
+	bandwidthSamples.set('unrelated', { kbps: 99000, at });
+	const view = render(SubscriptionMemberList, {
+		members: [members[0]], allMembers: members, effectiveActiveMember: null,
+		switching: null, layout: 'list', minDelayMs: 119,
+	});
+	const max = view.getByTitle(m.subscriptions_list_max_speed_hint());
+	expect(max.textContent).toContain(formatBandwidth(3800));
+	const min = view.getByTitle(m.subscriptions_list_min_delay_hint());
+	expect(min.textContent).toContain('119 ms');
+	expect(min.textContent).not.toContain(m.subscriptions_list_min_delay_hint());
+	bandwidthSamples.set('b', { error: 'timeout', at });
+	await waitFor(() => expect(max.textContent).toContain(formatBandwidth(0)));
+	bandwidthSamples.clear();
+	await waitFor(() => expect(max.textContent).toContain('—'));
 });

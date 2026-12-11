@@ -6,10 +6,9 @@ import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import { singboxStatus } from '$lib/stores/singbox';
 import { errorMessage } from '$lib/utils/errorMessage';
-import { formatRelativeTime } from '$lib/utils/format';
+import { formatBitRate, formatRelativeTime } from '$lib/utils/format';
 
-/** `at` — epoch ms of the measurement, shown as its age next to the result. */
-export type BandwidthSample = ({ kbps: number } | { error: true }) & { at: number };
+export type BandwidthSample = ({ kbps: number } | { error: 'failed' | 'timeout' }) & { at: number };
 
 export const bandwidthSamples = new SvelteMap<string, BandwidthSample>();
 export const bandwidthCheck = $state({ tag: '', done: 0, total: 0 });
@@ -28,6 +27,10 @@ export const BUSY_ATTEMPTS = 5;
 export function bandwidthKbps(tag: string): number | undefined {
 	const sample = bandwidthSamples.get(tag);
 	return sample && 'kbps' in sample ? sample.kbps : undefined;
+}
+
+export function formatBandwidth(kbps: number): string {
+	return formatBitRate((kbps * 1000) / 8);
 }
 
 // One shared ticker refreshes the shown ages while any of them is on screen.
@@ -58,7 +61,7 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /** null — the server did not deliver the sample; 'busy' — the engine stayed busy on every attempt. */
-async function probe(tag: string, signal: AbortSignal): Promise<number | null | 'busy'> {
+async function probe(tag: string, signal: AbortSignal): Promise<number | null | 'timeout' | 'busy'> {
 	for (let attempt = 1; ; attempt++) {
 		try {
 			return await api.singboxCheckBandwidth(tag, signal);
@@ -83,10 +86,11 @@ export async function checkBandwidth(tags: string[]) {
 		for (const tag of tags) {
 			if (run.signal.aborted) break;
 			bandwidthCheck.tag = tag;
-			const kbps = await probe(tag, run.signal);
+			const result = await probe(tag, run.signal);
 			if (run.signal.aborted) break;
-			if (kbps === 'busy') skipped++;
-			else bandwidthSamples.set(tag, kbps === null ? { error: true, at: Date.now() } : { kbps, at: Date.now() });
+			if (result === 'busy') skipped++;
+			else if (typeof result === 'number') bandwidthSamples.set(tag, { kbps: result, at: Date.now() });
+			else bandwidthSamples.set(tag, { error: result ?? 'failed', at: Date.now() });
 			bandwidthCheck.done++;
 		}
 		if (skipped) notifications.error(m.subscriptions_bandwidth_busy());

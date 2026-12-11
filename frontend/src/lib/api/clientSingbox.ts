@@ -36,7 +36,7 @@ export class SingboxClient extends RoutingClient {
 	}
 
 	// The guarded Clash proxy passes through the engine's JSON without an API envelope.
-	async singboxCheckBandwidth(tag: string, signal: AbortSignal): Promise<number | null> {
+	async singboxCheckBandwidth(tag: string, signal: AbortSignal): Promise<number | 'timeout' | null> {
 		const path = `/singbox/clash/proxies/${encodeURIComponent(tag)}/bandwidth`;
 		const request = combineAbortSignals(this.abortController.signal, signal);
 		try {
@@ -54,8 +54,11 @@ export class SingboxClient extends RoutingClient {
 					throw new Error(m.subscriptions_bandwidth_unsupported());
 				case 429:
 					throw new BandwidthBusyError(m.subscriptions_bandwidth_busy());
-				case 503:
-					return null;
+				case 503: {
+					// Older engines return only a generic failure message.
+					const failure = await response.json().catch(() => null);
+					return failure?.reason === 'timeout' ? 'timeout' : null;
+				}
 			}
 			if (!response.ok) throw new Error(m.subscriptions_bandwidth_failed());
 			const data: unknown = await response.json();

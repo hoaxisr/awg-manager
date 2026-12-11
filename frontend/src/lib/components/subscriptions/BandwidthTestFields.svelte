@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { DEFAULT_BANDWIDTH_MIN_KBPS } from '$lib/constants/subscription';
 	import { m } from '$lib/i18n';
 	import { bandwidthSupported } from '$lib/stores/memberBandwidth.svelte';
 	import type { SubscriptionBandwidthTest } from '$lib/types';
@@ -7,7 +8,7 @@
 
 	function toggle(enabled: boolean) {
 		value = enabled
-			? { url: '', minKbps: 1000, maxBytes: 262144, timeoutSec: 8, intervalSec: 300 }
+			? { url: '', minKbps: DEFAULT_BANDWIDTH_MIN_KBPS, maxBytes: 262144, timeoutSec: 8, intervalSec: 300 }
 			: undefined;
 	}
 </script>

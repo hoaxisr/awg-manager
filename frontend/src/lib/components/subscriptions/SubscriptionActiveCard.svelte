@@ -222,7 +222,7 @@
 
 {#snippet speedCheck()}
     {#if subscription.enabled && !subscription.lastError && activeMember.tag && $bandwidthSupported}
-        <div><MemberBandwidthButton tag={activeMember.tag} name={activeMember.label || activeMember.server} /></div>
+        <div><MemberBandwidthButton minKbps={subscription.urlTest?.bandwidthTest?.minKbps} tag={activeMember.tag} name={activeMember.label || activeMember.server} /></div>
     {/if}
 {/snippet}
 
