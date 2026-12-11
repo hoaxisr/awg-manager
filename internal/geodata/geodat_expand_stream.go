@@ -52,6 +52,7 @@ func streamTagLines(path, wantTag, kind string, parseItem itemParser, emit func(
 // Returns the entry country_code tag name (may be empty).
 func streamParseEntryItems(br *bufio.Reader, entryLen int, wantTag string, parseItem itemParser, emit func(line string) error) (string, error) {
 	var name string
+	var pendingItems [][]byte
 	remaining := entryLen
 
 	for remaining > 0 {
@@ -81,7 +82,7 @@ func streamParseEntryItems(br *bufio.Reader, entryLen int, wantTag string, parse
 				return "", fmt.Errorf("entry LD field %d length: %w", fieldNum, err)
 			}
 			remaining -= n
-			if int(length) > remaining {
+			if remaining < 0 || length > uint64(remaining) {
 				return "", fmt.Errorf("entry field %d length %d exceeds remaining %d", fieldNum, length, remaining)
 			}
 
@@ -92,19 +93,45 @@ func streamParseEntryItems(br *bufio.Reader, entryLen int, wantTag string, parse
 					return "", fmt.Errorf("entry country_code: %w", err)
 				}
 				name = string(nameBuf)
-			case 2:
-				itemBuf := make([]byte, length)
-				if _, err := io.ReadFull(br, itemBuf); err != nil {
-					return "", fmt.Errorf("entry item: %w", err)
-				}
-				if name != "" && strings.EqualFold(name, wantTag) {
-					line, ok, err := parseItem(itemBuf)
-					if err != nil {
-						return "", err
+				if len(pendingItems) > 0 {
+					if strings.EqualFold(name, wantTag) {
+						for _, itemBuf := range pendingItems {
+							line, ok, err := parseItem(itemBuf)
+							if err != nil {
+								return "", err
+							}
+							if ok && line != "" {
+								if err := emit(line); err != nil {
+									return "", err
+								}
+							}
+						}
 					}
-					if ok && line != "" {
-						if err := emit(line); err != nil {
+					pendingItems = nil
+				}
+			case 2:
+				if name != "" && !strings.EqualFold(name, wantTag) {
+					if length > 0 {
+						if _, err := br.Discard(int(length)); err != nil {
+							return "", fmt.Errorf("entry item discard: %w", err)
+						}
+					}
+				} else {
+					itemBuf := make([]byte, length)
+					if _, err := io.ReadFull(br, itemBuf); err != nil {
+						return "", fmt.Errorf("entry item: %w", err)
+					}
+					if name == "" {
+						pendingItems = append(pendingItems, itemBuf)
+					} else {
+						line, ok, err := parseItem(itemBuf)
+						if err != nil {
 							return "", err
+						}
+						if ok && line != "" {
+							if err := emit(line); err != nil {
+								return "", err
+							}
 						}
 					}
 				}
