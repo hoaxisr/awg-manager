@@ -1521,7 +1521,7 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		// сотни, остальные вызываются через call_*. Добавляется ПОСЛЕДНИМ:
 		// выполняется первым и подменяет имя до того, как его увидят
 		// дедлайн, проверка области ключа и журнал (см. mcp.CompactTools).
-		mcpServer.AddReceivingMiddleware(mcp.CompactTools())
+		mcpServer.AddReceivingMiddleware(mcp.CompactTools(local.FIRCSelected))
 		return mcp.NewHTTPHandler(mcpServer)
 	}}
 	// Собственный throttle: web-login throttle делит ключ (IP клиента) со
