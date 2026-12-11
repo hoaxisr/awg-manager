@@ -191,13 +191,6 @@ func KeyMiddleware(cfg AuthConfig, next http.Handler) http.Handler {
 // disagreeing about which value wins is exactly the kind of thing to reject
 // outright), wrong scheme, or an empty/whitespace-only token — reports
 // wellFormed=false so the caller never calls Verify with garbage.
-// isOAuthDiscovery reports a request for a .well-known document that
-// carries no credentials at all. With an Authorization header, whatever
-// is in it, the request is an authentication attempt like any other.
-func isOAuthDiscovery(r *http.Request) bool {
-	return len(r.Header.Values("Authorization")) == 0 && strings.Contains(r.URL.Path, "/.well-known/")
-}
-
 func bearerToken(r *http.Request) (token string, wellFormed bool) {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
@@ -230,4 +223,11 @@ func externalOrigin(r *http.Request) string {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
+}
+
+// isOAuthDiscovery reports a request for a .well-known document that
+// carries no credentials at all. With an Authorization header, whatever
+// is in it, the request is an authentication attempt like any other.
+func isOAuthDiscovery(r *http.Request) bool {
+	return len(r.Header.Values("Authorization")) == 0 && strings.Contains(r.URL.Path, "/.well-known/")
 }

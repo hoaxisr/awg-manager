@@ -296,7 +296,7 @@ func TestExplainRoute_CarriesTheDaemonsDecisions(t *testing.T) {
 	if newest := decisions[0].(map[string]any); newest["at"] != "2026-12-11T09:00:06Z" || newest["decision"] != "issued" || newest["groupName"] != "VPN" {
 		t.Fatalf("newest decision = %v", newest)
 	}
-	if !strings.Contains(a["note"].(string), "about the target itself") {
+	if !strings.Contains(a["note"].(string), "the name itself and the names under it") {
 		t.Fatalf("note = %q", a["note"])
 	}
 
@@ -305,6 +305,56 @@ func TestExplainRoute_CarriesTheDaemonsDecisions(t *testing.T) {
 	a = out["awgmRoute"].(map[string]any)
 	if len(a["decisions"].([]any)) != 0 || a["decisionsFound"] != float64(0) || !strings.Contains(a["note"].(string), "does NOT mean") {
 		t.Fatalf("awgmRoute for a name nobody asked = %v", a)
+	}
+}
+
+// The decisions are about the target, not about whatever contains its
+// text: "x.com" is inside "netflix.com", and a literal address must not
+// turn into "every record".
+func TestExplainRoute_DecisionsAreAboutTheTargetItself(t *testing.T) {
+	s, fake := newTestSession(t)
+	fake.FIRCJournal = nil
+	for i := range 6 {
+		fake.FIRCJournal = append(fake.FIRCJournal, mcpsrv.FIRCEvent{
+			At: fmt.Sprintf("2026-12-11T09:00:%02dZ", i), Kind: "dns", Name: "netflix.com", Decision: "no-match", Reals: []string{"198.51.100.70"},
+		})
+	}
+	fake.FIRCJournal = append([]mcpsrv.FIRCEvent{
+		{At: "2026-12-11T08:00:00Z", Kind: "dns", Name: "X.com.", Decision: "issued", GroupName: "VPN", Reals: []string{"198.51.100.7"}},
+		{At: "2026-12-11T08:00:01Z", Kind: "dns", Name: "api.x.com", Decision: "issued", GroupName: "VPN"},
+		{At: "2026-12-11T08:00:02Z", Kind: "bypass", Client: "198.51.100.7", Dst: "203.0.113.9", How: "addr"},
+	}, fake.FIRCJournal...)
+
+	_, out := callTool(t, s, "explain_route", map[string]any{"target": "x.com"})
+	a := out["awgmRoute"].(map[string]any)
+	decisions := a["decisions"].([]any)
+	if len(decisions) != 2 || a["decisionsFound"] != float64(2) {
+		t.Fatalf("x.com: %v", a)
+	}
+	for _, d := range decisions {
+		if name := d.(map[string]any)["name"]; name != "X.com." && name != "api.x.com" {
+			t.Fatalf("a record about another name: %v", d)
+		}
+	}
+
+	// A literal address: the DNS answer that resolved to it, and nothing
+	// else — not the device with that address, not an address it is the
+	// beginning of.
+	_, out = callTool(t, s, "explain_route", map[string]any{"target": "198.51.100.7"})
+	a = out["awgmRoute"].(map[string]any)
+	decisions = a["decisions"].([]any)
+	if len(decisions) != 1 || decisions[0].(map[string]any)["name"] != "X.com." {
+		t.Fatalf("198.51.100.7: %v", a)
+	}
+	_, out = callTool(t, s, "explain_route", map[string]any{"target": "203.0.113.9"})
+	a = out["awgmRoute"].(map[string]any)
+	if decisions = a["decisions"].([]any); len(decisions) != 1 || decisions[0].(map[string]any)["kind"] != "bypass" {
+		t.Fatalf("203.0.113.9: %v", a)
+	}
+	_, out = callTool(t, s, "explain_route", map[string]any{"target": "192.0.2.200"})
+	a = out["awgmRoute"].(map[string]any)
+	if len(a["decisions"].([]any)) != 0 || a["decisionsFound"] != float64(0) {
+		t.Fatalf("an address nobody met: %v", a)
 	}
 }
 

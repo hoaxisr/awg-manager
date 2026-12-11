@@ -782,6 +782,8 @@ type fakeFIRCDaemon struct {
 	lose   bool
 	writes []string
 	synced int
+	// onWrite runs when a write arrives, before it is answered.
+	onWrite func()
 }
 
 func newFIRCDaemon() *fakeFIRCDaemon {
@@ -797,6 +799,9 @@ func (d *fakeFIRCDaemon) group() *fircpkg.GroupDetail { return &d.details[1] }
 
 func (d *fakeFIRCDaemon) AddGroupRule(_ context.Context, groupID string, r fircpkg.NewRule) error {
 	d.writes = append(d.writes, "add "+groupID+" "+r.Type+" "+r.Rule)
+	if d.onWrite != nil {
+		d.onWrite()
+	}
 	if d.writeErr != nil || d.lose {
 		return d.writeErr
 	}
@@ -970,5 +975,76 @@ func TestFIRCWritesGate(t *testing.T) {
 		if err := write(fircWriteLocal(d, nil, nil)); err == nil || !strings.Contains(err.Error(), "NOT known") || strings.Contains(err.Error(), "sock") {
 			t.Errorf("%s with the daemon gone mid-request: %v", name, err)
 		}
+	}
+}
+
+// failingTunnels is the tunnel service on a bad day for NDMS.
+type failingTunnels struct{ api.TunnelService }
+
+func (failingTunnels) List(context.Context) ([]service.TunnelWithStatus, error) {
+	return nil, errors.New("ndms: timeout")
+}
+
+// An interface missing from outbounds reads as "not a tunnel". When a
+// tunnel list could not be read that is not known, and the answer says so.
+func TestFIRCOutboundsSayWhenTheyAreIncomplete(t *testing.T) {
+	engine := func() (string, bool) { return "firc", true }
+	daemon := func() *fakeFIRC {
+		return &fakeFIRC{
+			groups:  []fircpkg.GroupBrief{{ID: "a0000001", Enable: true, Interface: []string{"nwg0", "tun0"}}},
+			details: []fircpkg.GroupDetail{{ID: "a0000001", Interface: []string{"nwg0", "tun0"}}},
+			tunnels: []fircpkg.Tunnel{{ID: "c0000001", Device: "tun0", Description: "Main"}},
+		}
+	}
+	good := &fakeTunnels{list: []service.TunnelWithStatus{{ID: "awg11", Name: "WARP", InterfaceName: "nwg0"}}}
+
+	local := New(Config{FIRC: daemon(), Tunnels: good, RoutingEngine: engine})
+	status, err := local.FIRCStatus(t.Context(), 0)
+	if err != nil || len(status.Outbounds) != 2 || status.OutboundsIncomplete {
+		t.Fatalf("both sources read: %+v %v", status, err)
+	}
+
+	local = New(Config{FIRC: daemon(), Tunnels: failingTunnels{}, RoutingEngine: engine})
+	status, err = local.FIRCStatus(t.Context(), 0)
+	if err != nil || len(status.Outbounds) != 1 || status.Outbounds[0].Interface != "tun0" || !status.OutboundsIncomplete {
+		t.Fatalf("the tunnel list failed: %+v %v", status, err)
+	}
+	group, err := local.FIRCGroup(t.Context(), "a0000001", "", 0)
+	if err != nil || !group.OutboundsIncomplete {
+		t.Fatalf("the tunnel list failed, group: %+v %v", group, err)
+	}
+
+	// Both lists were read and tun0 is in neither: that is an interface
+	// which is not a tunnel, not an incomplete answer.
+	plain := daemon()
+	plain.tunnels = nil
+	status, err = New(Config{FIRC: plain, Tunnels: good, RoutingEngine: engine}).FIRCStatus(t.Context(), 0)
+	if err != nil || len(status.Outbounds) != 1 || status.OutboundsIncomplete {
+		t.Fatalf("an interface that is simply not a tunnel is not 'incomplete': %+v %v", status, err)
+	}
+}
+
+// A write cut short by the end of the call may have been carried out.
+// The answer says that, not a bare "context canceled".
+func TestFIRCWriteInterruptedByTheCallIsUnknown(t *testing.T) {
+	d := newFIRCDaemon()
+	ctx, cancel := context.WithCancel(t.Context())
+	d.onWrite = cancel
+	d.writeErr = context.Canceled
+	_, err := fircWriteLocal(d, nil, nil).FIRCAddRule(ctx, "a0000001", mcpsrv.FIRCNewRule{Type: "namespace", Rule: "example.com"})
+	if err == nil || !strings.Contains(err.Error(), "NOT known whether anything changed") || !errors.Is(err, context.Canceled) {
+		t.Fatalf("an interrupted add: %v", err)
+	}
+}
+
+// remove_firc_rule promises that the rule can be added back. A regex
+// rule cannot, so the daemon is not asked to delete it.
+func TestFIRCRemoveRuleRefusesARegexRule(t *testing.T) {
+	d := newFIRCDaemon()
+	g := d.group()
+	g.Rules = append(g.Rules, fircpkg.GroupRule{ID: "d00000ff", Type: "regex", Rule: `^ads\d+\.`})
+	_, err := fircWriteLocal(d, nil, nil).FIRCRemoveRule(t.Context(), "a0000001", "d00000ff")
+	if err == nil || !strings.Contains(err.Error(), "could not put back") || len(d.writes) != 0 {
+		t.Fatalf("a regex rule: %v, writes %v", err, d.writes)
 	}
 }

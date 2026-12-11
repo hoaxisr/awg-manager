@@ -185,6 +185,39 @@ func TestOAuthProtectedResourceMetadataIs404(t *testing.T) {
 	}
 }
 
+// Клиент ищет OAuth не только по объявленному адресу: тот же документ с
+// путём ресурса (RFC 9728) и метаданные сервера авторизации под обоими
+// именами. Каждый из них — честный JSON 404, а не HTML от SPA.
+func TestOAuthDiscoveryVariantsAre404(t *testing.T) {
+	mux := http.NewServeMux()
+	s, _ := newMcpServer(t, true)
+	s.registerMcpRoutes(mux, mcpRouteHandlers())
+	// Как в проде: всё, что не занято, отдаёт SPA.
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html>"))
+	})
+	for _, path := range []string{
+		"/.well-known/oauth-protected-resource/mcp",
+		"/.well-known/oauth-authorization-server",
+		"/.well-known/oauth-authorization-server/mcp",
+		"/.well-known/openid-configuration",
+		"/.well-known/openid-configuration/mcp",
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Header().Get("Content-Type"), "application/json") || !strings.Contains(rec.Body.String(), "bearer MCP key") {
+			t.Errorf("%s: code %d, Content-Type %q, body %q", path, rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+		}
+	}
+	// Остальное под /.well-known/ не тронуто.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil))
+	if rec.Code != http.StatusOK {
+		t.Errorf("an unrelated well-known path: code %d", rec.Code)
+	}
+}
+
 // TestOAuthProtectedResourceMetadataHidesHintWhenMcpDisabled — при
 // выключенном MCP ответ неотличим от 404 самого /mcp: подсказка про
 // bearer-ключ выдала бы, что на роутере есть выключенный MCP-эндпоинт.

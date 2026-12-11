@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -206,6 +208,9 @@ func FIRCEventMatches(e FIRCEvent, q FIRCEventsQuery) bool {
 	if q.Kind != "" && e.Kind != q.Kind {
 		return false
 	}
+	if q.Target != "" {
+		return fircEventAbout(e, q.Target)
+	}
 	if q.Contains == "" {
 		return true
 	}
@@ -220,6 +225,21 @@ func FIRCEventMatches(e FIRCEvent, q FIRCEventsQuery) bool {
 		}
 	}
 	return false
+}
+
+// fircEventAbout reports whether a record is about target itself. A
+// substring will not do here: "x.com" is inside "netflix.com", and an
+// address is inside every longer one that starts the same.
+func fircEventAbout(e FIRCEvent, target string) bool {
+	if addr, err := netip.ParseAddr(target); err == nil {
+		same := func(s string) bool {
+			got, err := netip.ParseAddr(strings.TrimSpace(s))
+			return err == nil && got.Unmap() == addr.Unmap()
+		}
+		return same(e.Dst) || slices.ContainsFunc(e.Reals, same)
+	}
+	name := strings.TrimSuffix(strings.ToLower(e.Name), ".")
+	return name == target || strings.HasSuffix(name, "."+target)
 }
 
 // FIRCEventTail keeps the newest limit records of a journal read oldest

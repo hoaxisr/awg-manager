@@ -204,7 +204,12 @@ func NormalizeFIRCRule(in FIRCNewRule) (FIRCNewRule, error) {
 		if typ != FIRCRuleSubnet && typ != FIRCRuleSubnet6 {
 			return out, fmt.Errorf("proto and ports apply to subnet rules only")
 		}
-		if out.Proto != "" && out.Proto != "tcp" && out.Proto != "udp" {
+		// firc-ui's ruleIsInvalid: a rule limited to ports names its
+		// protocol.
+		if out.Proto == "" {
+			return out, fmt.Errorf("ports need proto: say tcp or udp (two rules for both)")
+		}
+		if out.Proto != "tcp" && out.Proto != "udp" {
 			return out, fmt.Errorf("proto %q is not tcp or udp", in.Proto)
 		}
 		if out.Ports != "" && !validFIRCPorts(out.Ports) {
@@ -229,17 +234,53 @@ func isFIRCSubnet(s string, v6 bool) bool {
 }
 
 // SameFIRCRule reports whether an existing rule is the one a new rule
-// would add: the same type, pattern, protocol and ports.
+// would add: the same type, pattern, protocol and ports. want is
+// normalized; have is as somebody typed it in the web interface, so it is
+// read the way the daemon reads it — no type is namespace, an address is
+// its own /32 or /128, spaces in ports mean nothing.
 func SameFIRCRule(have FIRCRule, want FIRCNewRule) bool {
-	return have.Type == want.Type && strings.EqualFold(have.Rule, want.Rule) && have.Proto == want.Proto && have.Ports == want.Ports
+	typ := have.Type
+	if typ == "" {
+		typ = FIRCRuleNamespace
+	}
+	if typ != want.Type || !strings.EqualFold(have.Proto, want.Proto) || strings.ReplaceAll(have.Ports, " ", "") != want.Ports {
+		return false
+	}
+	if a, ok := fircPrefix(have.Rule); ok {
+		b, ok := fircPrefix(want.Rule)
+		return ok && a == b
+	}
+	return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(have.Rule), "."), want.Rule)
+}
+
+// fircPrefix reads an address or a prefix as a masked prefix.
+func fircPrefix(s string) (netip.Prefix, bool) {
+	s = strings.TrimSpace(s)
+	if p, err := netip.ParsePrefix(s); err == nil {
+		return p.Masked(), true
+	}
+	if a, err := netip.ParseAddr(s); err == nil {
+		return netip.PrefixFrom(a, a.BitLen()), true
+	}
+	return netip.Prefix{}, false
+}
+
+// FIRCRuleAddable reports whether add_firc_rule can add a rule of this
+// type — and so whether a removed one can be put back.
+func FIRCRuleAddable(typ string) bool {
+	switch typ {
+	case "", FIRCRuleNamespace, FIRCRuleDomain, FIRCRuleWildcard, FIRCRuleSubnet, FIRCRuleSubnet6:
+		return true
+	}
+	return false
 }
 
 type fircAddRuleIn struct {
 	GroupID string `json:"groupId" jsonschema:"group id from get_firc_status"`
 	Rule    string `json:"rule" jsonschema:"what to route through the group: a domain (youtube.com), a wildcard (*.example.com), an IPv4 or IPv6 address or prefix (203.0.113.0/24)"`
 	Type    string `json:"type,omitempty" jsonschema:"namespace, domain, wildcard, subnet or subnet6. Omit it: a plain domain becomes namespace, as in the web interface, a pattern with * or ? wildcard, an address subnet or subnet6"`
-	Proto   string `json:"proto,omitempty" jsonschema:"subnet rules only: tcp or udp to limit the rule to one protocol"`
-	Ports   string `json:"ports,omitempty" jsonschema:"subnet rules only: ports the rule is limited to, e.g. 443 or 80,443 or 1000-2000"`
+	Proto   string `json:"proto,omitempty" jsonschema:"subnet rules only: tcp or udp to limit the rule to one protocol; required with ports"`
+	Ports   string `json:"ports,omitempty" jsonschema:"subnet rules only, with proto: ports the rule is limited to, e.g. 443 or 80,443 or 1000-2000"`
 	Comment string `json:"comment,omitempty" jsonschema:"a short note shown next to the rule"`
 	Disable bool   `json:"disable,omitempty" jsonschema:"true adds the rule switched off"`
 }
@@ -286,7 +327,7 @@ func registerFIRCRuleTools(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "remove_firc_rule",
 		Description: "Remove one of an AWGM Route group's own rules; what it matched is no longer routed through the group, at once. DESTRUCTIVE: confirm with the user first. " +
-			"The answer carries the removed rule, and add_firc_rule with its fields puts it back (under a new id). Rules of subscribed lists cannot be removed here. " +
+			"The answer carries the removed rule, and add_firc_rule with its fields puts it back (under a new id). Rules of subscribed lists cannot be removed here, and neither can a regex rule, which could not be put back: both are edited in the web interface. " +
 			"Fails when AWGM Route is not the selected engine.",
 		Annotations: destructiveWrite("Remove AWGM Route rule", false),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in fircRemoveRuleIn) (*mcp.CallToolResult, FIRCRuleChange, error) {

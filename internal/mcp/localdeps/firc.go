@@ -68,7 +68,7 @@ func (l *Local) FIRCStatus(ctx context.Context, offset int) (mcpsrv.FIRCStatus, 
 		out.Groups = append(out.Groups, fircGroupStatus(g))
 		ifaces = append(ifaces, g.Interface...)
 	}
-	out.Outbounds = l.fircOutbounds(ctx, r, ifaces)
+	out.Outbounds, out.OutboundsIncomplete = l.fircOutbounds(ctx, r, ifaces)
 	return out, nil
 }
 
@@ -261,8 +261,10 @@ func fircGroupByID(ctx context.Context, r FIRCRuntime, id string) (*fircpkg.Grou
 // is not quoted: only whether it refused (nothing changed) or could not
 // be reached (unknown).
 func fircWriteError(ctx context.Context, err error, what string) error {
+	// The call ended with the request already sent: the daemon may have
+	// carried it out. The bare context error would not say so.
 	if cerr := ctx.Err(); cerr != nil {
-		return cerr
+		return fmt.Errorf("the call ended before the AWGM Route daemon confirmed it could %s (%w); it is NOT known whether anything changed — read get_firc_group", what, cerr)
 	}
 	var status *fircpkg.StatusError
 	if errors.As(err, &status) && status.Code >= 400 && status.Code < 500 {
@@ -344,6 +346,10 @@ func (l *Local) FIRCRemoveRule(ctx context.Context, groupID, ruleID string) (mcp
 	if removed == nil {
 		return mcpsrv.FIRCRuleChange{}, fmt.Errorf("the group has no rule of its own with id %q; get_firc_group lists them, and rules of subscribed lists are not removed here. Nothing was changed", ruleID)
 	}
+	// Only what add_firc_rule can put back: the tool promises that undo.
+	if !mcpsrv.FIRCRuleAddable(removed.Type) {
+		return mcpsrv.FIRCRuleChange{}, fmt.Errorf("rule %q is a %s rule, which add_firc_rule could not put back; remove it in the web interface. Nothing was changed", ruleID, token(removed.Type))
+	}
 	if err := w.DeleteGroupRule(ctx, groupID, ruleID); err != nil {
 		return mcpsrv.FIRCRuleChange{}, fircWriteError(ctx, err, "remove the rule")
 	}
@@ -409,8 +415,8 @@ const maxFIRCOutboundRefs = 64
 // leaves its interfaces unnamed and the read still succeeds. The daemon
 // is asked for its own tunnels only when an interface is left over after
 // the AWG ones, which on most routers is never.
-func (l *Local) fircOutbounds(ctx context.Context, r FIRCRuntime, ifaces []string) []mcpsrv.FIRCOutboundRef {
-	out := []mcpsrv.FIRCOutboundRef{}
+func (l *Local) fircOutbounds(ctx context.Context, r FIRCRuntime, ifaces []string) (out []mcpsrv.FIRCOutboundRef, incomplete bool) {
+	out = []mcpsrv.FIRCOutboundRef{}
 	want := make(map[string]bool, len(ifaces))
 	var order []string
 	for _, iface := range ifaces {
@@ -424,15 +430,17 @@ func (l *Local) fircOutbounds(ctx context.Context, r FIRCRuntime, ifaces []strin
 		}
 	}
 	if len(order) == 0 {
-		return out
+		return out, false
 	}
 	found := make(map[string]mcpsrv.FIRCOutboundRef, len(order))
 	if l.c.Tunnels != nil {
-		if list, err := l.c.Tunnels.List(ctx); err == nil {
-			for _, t := range list {
-				if want[t.InterfaceName] {
-					found[t.InterfaceName] = mcpsrv.FIRCOutboundRef{Kind: "awg-tunnel", TunnelID: sanitizeLabel(t.ID), Name: sanitizeLabel(t.Name)}
-				}
+		list, err := l.c.Tunnels.List(ctx)
+		// A list that could not be read leaves interfaces unnamed, and
+		// "unnamed" reads as "not a tunnel": say that it is not known.
+		incomplete = incomplete || err != nil
+		for _, t := range list {
+			if want[t.InterfaceName] {
+				found[t.InterfaceName] = mcpsrv.FIRCOutboundRef{Kind: "awg-tunnel", TunnelID: sanitizeLabel(t.ID), Name: sanitizeLabel(t.Name)}
 			}
 		}
 	}
@@ -440,6 +448,7 @@ func (l *Local) fircOutbounds(ctx context.Context, r FIRCRuntime, ifaces []strin
 		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		own, err := r.Tunnels(readCtx)
 		cancel()
+		incomplete = incomplete || err != nil
 		if err == nil {
 			for _, t := range own {
 				if _, taken := found[t.Device]; want[t.Device] && !taken {
@@ -454,12 +463,13 @@ func (l *Local) fircOutbounds(ctx context.Context, r FIRCRuntime, ifaces []strin
 			continue
 		}
 		if len(out) == maxFIRCOutboundRefs {
+			incomplete = true
 			break
 		}
 		ref.Interface = sanitizeLabel(iface)
 		out = append(out, ref)
 	}
-	return out
+	return out, incomplete
 }
 
 // fircPolicyPrefix marks a device filter entry that names an access
@@ -621,7 +631,7 @@ func (l *Local) FIRCGroup(ctx context.Context, id, contains string, offset int) 
 	for i := range groups {
 		if groups[i].ID == id {
 			out := fircGroupDetail(&groups[i], contains, offset)
-			out.Outbounds = l.fircOutbounds(ctx, r, groups[i].Interface)
+			out.Outbounds, out.OutboundsIncomplete = l.fircOutbounds(ctx, r, groups[i].Interface)
 			out.DevicePolicies = l.fircPolicies(ctx, groups[i].Devices.Allow, groups[i].Devices.Deny)
 			return out, nil
 		}

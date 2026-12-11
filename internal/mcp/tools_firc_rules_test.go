@@ -193,3 +193,76 @@ func TestFIRCWrites_AreClosedToAReadOnlyKey(t *testing.T) {
 		t.Fatalf("a read-only key added a rule: %v", group)
 	}
 }
+
+// firc-ui's ruleIsInvalid: a rule limited to ports names its protocol.
+func TestNormalizeFIRCRule_PortsNeedProto(t *testing.T) {
+	if _, err := mcpsrv.NormalizeFIRCRule(mcpsrv.FIRCNewRule{Rule: "203.0.113.0/24", Ports: "443"}); err == nil || !strings.Contains(err.Error(), "ports need proto") {
+		t.Fatalf("ports without proto: %v", err)
+	}
+	for _, in := range []mcpsrv.FIRCNewRule{
+		{Rule: "203.0.113.0/24", Proto: "tcp", Ports: "443"},
+		{Rule: "203.0.113.0/24", Proto: "udp"},
+	} {
+		if _, err := mcpsrv.NormalizeFIRCRule(in); err != nil {
+			t.Errorf("%+v: %v", in, err)
+		}
+	}
+}
+
+// The existing rule is as somebody typed it in the web interface.
+func TestSameFIRCRule_ReadsTheStoredRuleAsTheDaemonDoes(t *testing.T) {
+	norm := func(in mcpsrv.FIRCNewRule) mcpsrv.FIRCNewRule {
+		t.Helper()
+		out, err := mcpsrv.NormalizeFIRCRule(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	same := []struct {
+		have mcpsrv.FIRCRule
+		want mcpsrv.FIRCNewRule
+	}{
+		{mcpsrv.FIRCRule{Type: "subnet", Rule: "1.2.3.4/32"}, mcpsrv.FIRCNewRule{Rule: "1.2.3.4"}},
+		{mcpsrv.FIRCRule{Type: "subnet", Rule: "1.2.3.4"}, mcpsrv.FIRCNewRule{Rule: "1.2.3.4/32"}},
+		{mcpsrv.FIRCRule{Type: "subnet", Rule: "10.1.2.3/8"}, mcpsrv.FIRCNewRule{Rule: "10.0.0.0/8"}},
+		{mcpsrv.FIRCRule{Type: "subnet6", Rule: "2001:DB8::1"}, mcpsrv.FIRCNewRule{Rule: "2001:db8::1/128"}},
+		{mcpsrv.FIRCRule{Type: "", Rule: "Example.com."}, mcpsrv.FIRCNewRule{Rule: "example.com"}},
+		{mcpsrv.FIRCRule{Type: "subnet", Rule: "1.2.3.0/24", Proto: "TCP", Ports: "80, 443"}, mcpsrv.FIRCNewRule{Rule: "1.2.3.0/24", Proto: "tcp", Ports: "80,443"}},
+	}
+	for _, c := range same {
+		if !mcpsrv.SameFIRCRule(c.have, norm(c.want)) {
+			t.Errorf("%+v is not seen as %+v", c.have, c.want)
+		}
+	}
+	different := []struct {
+		have mcpsrv.FIRCRule
+		want mcpsrv.FIRCNewRule
+	}{
+		{mcpsrv.FIRCRule{Type: "subnet", Rule: "1.2.3.4/32"}, mcpsrv.FIRCNewRule{Rule: "1.2.3.5"}},
+		{mcpsrv.FIRCRule{Type: "subnet", Rule: "1.2.3.0/24"}, mcpsrv.FIRCNewRule{Rule: "1.2.3.0/25"}},
+		{mcpsrv.FIRCRule{Type: "subnet", Rule: "1.2.3.0/24", Proto: "tcp", Ports: "443"}, mcpsrv.FIRCNewRule{Rule: "1.2.3.0/24"}},
+		{mcpsrv.FIRCRule{Type: "domain", Rule: "example.com"}, mcpsrv.FIRCNewRule{Rule: "example.com"}},
+		{mcpsrv.FIRCRule{Type: "namespace", Rule: "example.com"}, mcpsrv.FIRCNewRule{Rule: "sub.example.com"}},
+	}
+	for _, c := range different {
+		if mcpsrv.SameFIRCRule(c.have, norm(c.want)) {
+			t.Errorf("%+v is taken for %+v", c.have, c.want)
+		}
+	}
+}
+
+// remove_firc_rule promises that add_firc_rule puts the rule back. A
+// regex rule could not be put back, so it is not removed.
+func TestRemoveFIRCRule_RefusesWhatCouldNotBePutBack(t *testing.T) {
+	s, fake := newTestSession(t)
+	fake.FIRCRules = append(fake.FIRCRules, mcpsrv.FIRCRule{ID: "b00000ff", Type: "regex", Rule: `^ads\d+\.`, Enabled: true})
+	before := len(fake.FIRCRules)
+	res, _ := callTool(t, s, "remove_firc_rule", map[string]any{"groupId": "a0000001", "ruleId": "b00000ff"})
+	if !res.IsError || !strings.Contains(toolText(res), "could not put back") || !strings.Contains(toolText(res), "Nothing was changed") {
+		t.Fatalf("a regex rule: %s", toolText(res))
+	}
+	if len(fake.FIRCRules) != before {
+		t.Fatal("the regex rule was removed")
+	}
+}

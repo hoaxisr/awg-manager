@@ -465,6 +465,10 @@ func (f *Fake) FIRCRemoveRule(_ context.Context, groupID, ruleID string) (mcpsrv
 	}
 	for i, have := range f.FIRCRules {
 		if have.ID == ruleID {
+			// localdeps.FIRCRemoveRule: only what add_firc_rule can put back.
+			if !mcpsrv.FIRCRuleAddable(have.Type) {
+				return mcpsrv.FIRCRuleChange{}, fmt.Errorf("rule %q is a %s rule, which add_firc_rule could not put back; remove it in the web interface. Nothing was changed", ruleID, have.Type)
+			}
 			f.FIRCRules = append(append([]mcpsrv.FIRCRule{}, f.FIRCRules[:i]...), f.FIRCRules[i+1:]...)
 			return mcpsrv.FIRCRuleChange{GroupID: groupID, GroupName: "VPN", Rule: have, RulesTotal: len(f.FIRCRules)}, nil
 		}

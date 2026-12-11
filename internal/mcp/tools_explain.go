@@ -124,7 +124,7 @@ func explainAWGMRouteNote(a *explainAWGMRoute) string {
 	case a.JournalError != "":
 		return "AWGM Route is the selected routing engine and decides the routing, but its journal could not be read (journalError), so nothing here says how it treats the target." + rules
 	case a.DecisionsFound > 0:
-		return "AWGM Route is the selected routing engine. decisions is what its daemon last decided for names or addresses containing the target: check that a record is about the target itself, then read its decision and group." + rules
+		return "AWGM Route is the selected routing engine. decisions is what its daemon last decided for the target — for a domain, the name itself and the names under it; for an address, connections to it and DNS answers that resolved to it. Read each record's decision and group." + rules
 	case !a.JournalComplete:
 		return "AWGM Route is the selected routing engine. No journal record read mentions the target, but the journal was not read to its end, so that is not evidence." + rules
 	default:
@@ -418,7 +418,14 @@ func registerExplainTools(s *mcp.Server, d Deps) {
 		out.Note = explainNote(&out, awgmRoute)
 		if awgmRoute {
 			a := &explainAWGMRoute{Decisions: []FIRCEvent{}}
-			events, err := d.FIRCEvents(ctx, FIRCEventsQuery{Contains: target, Limit: explainAWGMDecisions})
+			// target is empty for a literal address (it has no domain
+			// to compare with lists); the journal is asked about the
+			// address itself, never about "everything".
+			journalTarget := target
+			if out.IsIP && len(out.ResolvedIPs) > 0 {
+				journalTarget = out.ResolvedIPs[0]
+			}
+			events, err := d.FIRCEvents(ctx, FIRCEventsQuery{Target: journalTarget, Limit: explainAWGMDecisions})
 			switch {
 			case err == nil:
 				a.Decisions, a.DecisionsFound, a.JournalComplete = events.Events, events.Matched, events.ReachedNewest
