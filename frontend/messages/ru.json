@@ -2018,7 +2018,6 @@
 	"subscriptions_form_mode_selector_title": "Ручной выбор",
 	"subscriptions_form_mode_selector_desc": "Сервер переключается вручную из списка.",
 	"subscriptions_form_check_url": "URL для проверки",
-	"subscriptions_bandwidth_options": "Параметры проверки",
 	"subscriptions_bandwidth_default_url": "По умолчанию — Cloudflare",
 	"subscriptions_bandwidth_check": "Проверить скорость",
 	"subscriptions_bandwidth_check_delays": "Проверить задержку",

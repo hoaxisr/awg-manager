@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
 
 // Сторы темы при импорте обращаются к matchMedia — в jsdom его нет.
 vi.hoisted(() => {
@@ -59,7 +60,9 @@ it('wizard sends the enabled bandwidth test with an automatic mode', async () =>
 		target: { value: 'vless://aaaaaaaa-bbbb-cccc-dddd-000000000001@h.example:443?security=tls#a' },
 	});
 	await fireEvent.click(screen.getByRole('radio', { name: new RegExp(m.subscriptions_form_mode_urltest_title()) }));
+	expect(screen.queryByLabelText(m.subscriptions_bandwidth_min())).toBeNull();
 	await fireEvent.click(screen.getByLabelText(m.subscriptions_bandwidth_enable()));
+	expect(screen.getByLabelText(m.subscriptions_bandwidth_min())).toBeVisible();
 	await fireEvent.click(screen.getByRole('button', { name: m.common_create() }));
 	await waitFor(() => expect(create).toHaveBeenCalledOnce());
 	expect(create.mock.calls[0][0].urlTest?.bandwidthTest).toEqual(defaults);
@@ -68,11 +71,13 @@ it('wizard sends the enabled bandwidth test with an automatic mode', async () =>
 it('settings tab saves edited bandwidth values and clears them when unchecked', async () => {
 	const update = vi.spyOn(api, 'updateSubscription').mockResolvedValue(subscription());
 	render(SubscriptionSettingsTab, { subscription: subscription({ ...defaults, url: 'https://example.org/f' }), onUpdated: vi.fn() });
+	expect(screen.getByLabelText(m.subscriptions_bandwidth_url())).toBeVisible();
 	await fireEvent.input(screen.getByLabelText(m.subscriptions_bandwidth_min()), { target: { value: '2500' } });
 	await fireEvent.click(screen.getByRole('button', { name: m.common_save() }));
 	await waitFor(() => expect(update).toHaveBeenCalledOnce());
 	expect(update.mock.calls[0][1].urlTest?.bandwidthTest).toEqual({ ...defaults, url: 'https://example.org/f', minKbps: 2500 });
 	await fireEvent.click(screen.getByLabelText(m.subscriptions_bandwidth_enable()));
+	expect(screen.queryByLabelText(m.subscriptions_bandwidth_min())).toBeNull();
 	await fireEvent.click(screen.getByRole('button', { name: m.common_save() }));
 	await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
 	expect(update.mock.calls[1][1].urlTest?.bandwidthTest).toBeUndefined();
