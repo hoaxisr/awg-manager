@@ -4,9 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"path"
+	"regexp"
 	"strings"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/api"
+	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
 )
@@ -23,6 +29,10 @@ func (l *Local) FIRCStatus(ctx context.Context, offset int) (mcpsrv.FIRCStatus, 
 		Runtime:      "unknown",
 		GroupsSource: "unknown",
 		Groups:       []mcpsrv.FIRCGroupStatus{},
+		Outbounds:    []mcpsrv.FIRCOutboundRef{},
+		// The package is reported whatever engine is selected: "not
+		// installed" and "migration stuck" are the answers when it is not.
+		Package: l.fircPackage(ctx),
 	}
 	if l.c.RoutingEngine != nil {
 		if engine, known := l.c.RoutingEngine(); known {
@@ -53,10 +63,482 @@ func (l *Local) FIRCStatus(ctx context.Context, offset int) (mcpsrv.FIRCStatus, 
 	start := min(offset, total)
 	end := min(start+maxFIRCGroups, total)
 	out.GroupsComplete = start == 0 && end == total
+	var ifaces []string
 	for _, g := range groups[start:end] {
 		out.Groups = append(out.Groups, fircGroupStatus(g))
+		ifaces = append(ifaces, g.Interface...)
+	}
+	out.Outbounds, out.OutboundsIncomplete = l.fircOutbounds(ctx, r, ifaces)
+	return out, nil
+}
+
+// fircPackage reads the package state the web interface shows. nil when
+// it is not wired or could not be read: the groups are still worth
+// returning.
+func (l *Local) fircPackage(ctx context.Context) *mcpsrv.FIRCPackage {
+	if l.c.FIRCPackage == nil {
+		return nil
+	}
+	st, err := l.c.FIRCPackage.Status(ctx)
+	if err != nil {
+		return nil
+	}
+	return fircPackageOf(st)
+}
+
+func fircPackageOf(st api.FircStatus) *mcpsrv.FIRCPackage {
+	out := &mcpsrv.FIRCPackage{
+		State: token(st.State), Version: sanitizeLabel(st.Version), MinVersion: sanitizeLabel(st.MinVersion),
+		// Reason, the operation error and the migration error are the
+		// panel's own sentences, but they can quote opkg or a script.
+		Reason: sanitizeText(st.Reason, maxMessageRunes), DaemonRunning: st.Running, Conflict: st.Conflict,
+		OperationError: sanitizeText(st.Op.Error, maxMessageRunes),
+		LatestVersion:  sanitizeLabel(st.LatestVersion), UpdateAvailable: st.UpdateAvailable,
+	}
+	if st.Op.Busy {
+		out.Operation = token(st.Op.Action)
+	}
+	if m := st.Migration; m != nil {
+		mig := &mcpsrv.FIRCMigration{
+			Phase: token(m.Phase), Finished: m.Phase == string(fircmigrate.PhaseDone), Running: m.Running,
+			AwaitingStart: m.AwaitingStart, Attempts: m.Attempts, Error: sanitizeText(m.Error, maxMessageRunes),
+			Lost: []mcpsrv.FIRCMigrationLoss{},
+		}
+		if r := m.Report; r != nil {
+			mig.Lost, mig.Notes = fircMigrationLosses(r)
+		}
+		out.Migration = mig
+	}
+	return out
+}
+
+// fircMigrationLosses condenses the migration report: what is dropped by
+// kind, with the first few names. The reasons and the full lists are in
+// the AWGM Route tab.
+func fircMigrationLosses(r *fircmigrate.Report) ([]mcpsrv.FIRCMigrationLoss, []string) {
+	lost := []mcpsrv.FIRCMigrationLoss{}
+	add := func(what string, names []string) {
+		if len(names) == 0 {
+			return
+		}
+		row := mcpsrv.FIRCMigrationLoss{What: what, Count: len(names), NamesTotal: len(names), Names: make([]string, 0, min(len(names), mcpsrv.MaxFIRCMigrationNames))}
+		for _, n := range names[:min(len(names), mcpsrv.MaxFIRCMigrationNames)] {
+			row.Names = append(row.Names, sanitizeLabel(n))
+		}
+		lost = append(lost, row)
+	}
+	dropped := func(in []fircmigrate.Dropped) []string {
+		out := make([]string, 0, len(in))
+		for _, d := range in {
+			out = append(out, d.Name)
+		}
+		return out
+	}
+	add("tunnels on protocols firc does not have", dropped(r.DroppedTunnels))
+	add("tunnel sources on protocols firc does not have", dropped(r.DroppedSources))
+	add("groups", dropped(r.DroppedGroups))
+	add("groups that used a dropped tunnel", dropped(r.GroupsUsingDroppedTunnels))
+	add("lists", dropped(r.DroppedLists))
+	add("uplinks", dropped(r.DroppedUplinks))
+	add("proxy groups", r.LostProxyGroups)
+	add("group availability checks", r.LostGroupChecks)
+	add("node filters", r.LostFilters)
+	add("node exclude filters", r.LostFilterExclude)
+	add("servers not found", r.ServersNotFound)
+
+	var notes []string
+	if r.LostGlobal {
+		notes = append(notes, "the Global group and the default target are not carried over")
+	}
+	if r.LostRouterTraffic {
+		notes = append(notes, "routing of the router's own traffic is not carried over")
+	}
+	if r.VlessServerToDirect {
+		notes = append(notes, "a VLESS server that went out through the router now goes out directly")
+	}
+	return lost, notes
+}
+
+// fircControlWait is how long control_firc waits for the action before
+// answering "pending". A start waits for the daemon's socket for up to
+// fircpkg.ControlTimeout, twice the deadline of an MCP call; the action
+// must not be cut short by the call that asked for it — a start aborted
+// halfway is rolled back.
+var fircControlWait = 45 * time.Second
+
+func (l *Local) FIRCControl(ctx context.Context, action string) (mcpsrv.FIRCControlResult, error) {
+	p := l.c.FIRCPackage
+	if p == nil {
+		return mcpsrv.FIRCControlResult{}, errUnavailable("AWGM Route control")
+	}
+	// Same as api.FircPkgHandler.handleControl: the action outlives the
+	// request that started it.
+	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fircpkg.ControlTimeout)
+	done := make(chan error, 1)
+	go func() {
+		defer cancel()
+		done <- p.Control(runCtx, action)
+	}()
+	wait := time.NewTimer(fircControlWait)
+	defer wait.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			werr := fircControlError(err)
+			l.fircLog.Warn("firc-"+action, "", "AWGM Route "+action+" failed (MCP): "+werr.Error())
+			return mcpsrv.FIRCControlResult{}, werr
+		}
+		l.fircLog.Info("firc-"+action, "", "AWGM Route "+action+" done (MCP)")
+	case <-wait.C:
+		l.fircLog.Info("firc-"+action, "", "AWGM Route "+action+" still running when the call ended (MCP)")
+		return mcpsrv.FIRCControlResult{Pending: true}, nil
+	case <-ctx.Done():
+		l.fircLog.Info("firc-"+action, "", "AWGM Route "+action+" still running when the call ended (MCP)")
+		return mcpsrv.FIRCControlResult{Pending: true}, nil
+	}
+	st, err := p.Status(ctx)
+	if err != nil {
+		return mcpsrv.FIRCControlResult{StateUnknown: "the package state could not be read"}, nil
+	}
+	return mcpsrv.FIRCControlResult{Selected: st.Selected, DaemonRunning: st.Running}, nil
+}
+
+// fircControlError words a failed start, stop or restart. The engine's
+// refusals changed nothing and get a sentence each; anything else may
+// have left AWGM Route half-switched, and the reader is told so.
+func fircControlError(err error) error {
+	var notReady fircpkg.ErrNotReady
+	switch {
+	case errors.Is(err, fircpkg.ErrSingboxActive):
+		return errors.New("sing-box is running (its tunnels count too) and only one engine runs: stop sing-box first. Nothing was changed")
+	case errors.Is(err, fircpkg.ErrBusy):
+		return errors.New("another start or stop, a firc package operation or the migration is in progress: try again when it finishes. Nothing was changed")
+	case errors.Is(err, fircpkg.ErrForeignDaemon):
+		return errors.New("fircd is running but was not started from the firc package, so the panel cannot stop it. Nothing was changed")
+	case errors.Is(err, fircpkg.ErrNoLegacyRuntime):
+		return errors.New("the old runtime is gone and the migration to the firc package has not finished: AWGM Route starts after it (get_firc_status, package.migration). Nothing was changed")
+	case errors.Is(err, fircpkg.ErrNotSelected):
+		return errors.New("AWGM Route is not the selected engine, so there is nothing to restart: use start. Nothing was changed")
+	case errors.As(err, &notReady):
+		return fmt.Errorf("the firc package is %s, and this action needs it installed and supported (get_firc_status, package). Nothing was changed", token(string(notReady.Info.State)))
+	}
+	return fmt.Errorf("the action failed and may have left AWGM Route half-switched — read get_firc_status: %s", sanitizeText(err.Error(), maxMessageRunes))
+}
+
+// fircWriter is the gate of the AWGM Route writes: the reads' gate, then
+// the two things the web interface's proxy to the daemon checks before
+// it lets a mutation through.
+func (l *Local) fircWriter() (FIRCRuntime, FIRCWrites, error) {
+	r, err := l.fircReader()
+	if err != nil {
+		return nil, nil, err
+	}
+	if l.c.FIRCWrites == nil {
+		return nil, nil, errUnavailable("changing AWGM Route rules")
+	}
+	if l.c.FIRCPackage != nil && l.c.FIRCPackage.MigrationUnfinished() {
+		return nil, nil, errors.New("the migration to the firc package is still under way and AWGM Route is not changed meanwhile (get_firc_status, package.migration). Nothing was changed")
+	}
+	return r, l.c.FIRCWrites, nil
+}
+
+// fircGroupByID reads every group with its rules and picks one. The
+// daemon has no read of a single group.
+func fircGroupByID(ctx context.Context, r FIRCRuntime, id string) (*fircpkg.GroupDetail, error) {
+	groups, err := r.GroupsWithRules(ctx)
+	if err != nil || groups == nil {
+		return nil, fircFailure(ctx, err)
+	}
+	for i := range groups {
+		if groups[i].ID == id {
+			return &groups[i], nil
+		}
+	}
+	return nil, fmt.Errorf("no AWGM Route group has id %q; get_firc_status lists them", id)
+}
+
+// fircWriteError words a write the daemon did not carry out. Its answer
+// is not quoted: only whether it refused (nothing changed) or could not
+// be reached (unknown).
+func fircWriteError(ctx context.Context, err error, what string) error {
+	// The call ended with the request already sent: the daemon may have
+	// carried it out. The bare context error would not say so.
+	if cerr := ctx.Err(); cerr != nil {
+		return fmt.Errorf("the call ended before the AWGM Route daemon confirmed it could %s (%w); it is NOT known whether anything changed — read get_firc_group", what, cerr)
+	}
+	var status *fircpkg.StatusError
+	if errors.As(err, &status) && status.Code >= 400 && status.Code < 500 {
+		return fmt.Errorf("the AWGM Route daemon refused to %s (HTTP %d). Nothing was changed", what, status.Code)
+	}
+	return fmt.Errorf("the AWGM Route daemon did not confirm it could %s; it is NOT known whether anything changed — read get_firc_group", what)
+}
+
+func fircRuleOf(r fircpkg.GroupRule) mcpsrv.FIRCRule {
+	return mcpsrv.FIRCRule{
+		ID: sanitizeLabel(r.ID), Type: token(r.Type), Rule: sanitizeText(r.Rule, maxFIRCRuleRunes),
+		Enabled: r.Enable == nil || *r.Enable,
+		Proto:   token(r.Proto), Ports: sanitizeText(r.Ports, maxSettingRunes), Comment: sanitizeText(r.Comment, maxFIRCRuleRunes),
+	}
+}
+
+func (l *Local) FIRCAddRule(ctx context.Context, groupID string, rule mcpsrv.FIRCNewRule) (mcpsrv.FIRCRuleChange, error) {
+	r, w, err := l.fircWriter()
+	if err != nil {
+		return mcpsrv.FIRCRuleChange{}, err
+	}
+	g, err := fircGroupByID(ctx, r, groupID)
+	if err != nil {
+		return mcpsrv.FIRCRuleChange{}, err
+	}
+	before := make(map[string]bool, len(g.Rules))
+	for _, have := range g.Rules {
+		before[have.ID] = true
+		if mcpsrv.SameFIRCRule(fircRuleOf(have), rule) {
+			return mcpsrv.FIRCRuleChange{}, fmt.Errorf("the group already has this rule (id %s); nothing was added", sanitizeLabel(have.ID))
+		}
+	}
+	err = w.AddGroupRule(ctx, groupID, fircpkg.NewRule{
+		Type: rule.Type, Rule: rule.Rule, Enable: !rule.Disable, Proto: rule.Proto, Ports: rule.Ports, Comment: rule.Comment,
+	})
+	if err != nil {
+		return mcpsrv.FIRCRuleChange{}, fircWriteError(ctx, err, "add the rule")
+	}
+	l.publish(events.ResourceFirc, "mcp-rule-added")
+	l.fircLog.Info("firc-rule-add", groupID, "AWGM Route rule added to group, type "+rule.Type+" (MCP)")
+
+	out := mcpsrv.FIRCRuleChange{
+		GroupID: sanitizeLabel(g.ID), GroupName: sanitizeLabel(g.Name), RulesTotal: len(g.Rules) + 1,
+		// What was sent, in case the read back fails: the id is then empty.
+		Rule: mcpsrv.FIRCRule{Type: rule.Type, Rule: rule.Rule, Enabled: !rule.Disable, Proto: rule.Proto, Ports: rule.Ports, Comment: rule.Comment},
+	}
+	after, err := fircGroupByID(ctx, r, groupID)
+	if err != nil {
+		out.Unconfirmed = "the group could not be read back"
+		return out, nil
+	}
+	out.RulesTotal = len(after.Rules)
+	for _, have := range after.Rules {
+		if got := fircRuleOf(have); !before[have.ID] && mcpsrv.SameFIRCRule(got, rule) {
+			out.Rule = got
+			return out, nil
+		}
+	}
+	out.Unconfirmed = "the rule is not among the group's rules as read back"
+	return out, nil
+}
+
+func (l *Local) FIRCRemoveRule(ctx context.Context, groupID, ruleID string) (mcpsrv.FIRCRuleChange, error) {
+	r, w, err := l.fircWriter()
+	if err != nil {
+		return mcpsrv.FIRCRuleChange{}, err
+	}
+	g, err := fircGroupByID(ctx, r, groupID)
+	if err != nil {
+		return mcpsrv.FIRCRuleChange{}, err
+	}
+	var removed *fircpkg.GroupRule
+	for i := range g.Rules {
+		if g.Rules[i].ID == ruleID {
+			removed = &g.Rules[i]
+			break
+		}
+	}
+	if removed == nil {
+		return mcpsrv.FIRCRuleChange{}, fmt.Errorf("the group has no rule of its own with id %q; get_firc_group lists them, and rules of subscribed lists are not removed here. Nothing was changed", ruleID)
+	}
+	// Only what add_firc_rule can put back: the tool promises that undo.
+	if !mcpsrv.FIRCRuleAddable(removed.Type) {
+		return mcpsrv.FIRCRuleChange{}, fmt.Errorf("rule %q is a %s rule, which add_firc_rule could not put back; remove it in the web interface. Nothing was changed", ruleID, token(removed.Type))
+	}
+	if err := w.DeleteGroupRule(ctx, groupID, ruleID); err != nil {
+		return mcpsrv.FIRCRuleChange{}, fircWriteError(ctx, err, "remove the rule")
+	}
+	l.publish(events.ResourceFirc, "mcp-rule-removed")
+	l.fircLog.Info("firc-rule-remove", groupID, "AWGM Route rule "+ruleID+" removed from group (MCP)")
+
+	// The removed rule goes back whole, not cut for display: it is what
+	// add_firc_rule needs to restore it.
+	rule := fircRuleOf(*removed)
+	rule.Rule, rule.Comment = sanitizeText(removed.Rule, maxSettingRunes), sanitizeText(removed.Comment, maxSettingRunes)
+	out := mcpsrv.FIRCRuleChange{GroupID: sanitizeLabel(g.ID), GroupName: sanitizeLabel(g.Name), Rule: rule, RulesTotal: len(g.Rules) - 1}
+	after, err := fircGroupByID(ctx, r, groupID)
+	if err != nil {
+		out.Unconfirmed = "the group could not be read back"
+		return out, nil
+	}
+	out.RulesTotal = len(after.Rules)
+	for _, have := range after.Rules {
+		if have.ID == ruleID {
+			out.Unconfirmed = "the rule is still among the group's rules as read back"
+			break
+		}
 	}
 	return out, nil
+}
+
+func (l *Local) FIRCSyncGroup(ctx context.Context, groupID string) (mcpsrv.FIRCSyncResult, error) {
+	r, w, err := l.fircWriter()
+	if err != nil {
+		return mcpsrv.FIRCSyncResult{}, err
+	}
+	g, err := fircGroupByID(ctx, r, groupID)
+	if err != nil {
+		return mcpsrv.FIRCSyncResult{}, err
+	}
+	if len(g.Lists) == 0 {
+		return mcpsrv.FIRCSyncResult{}, errors.New("the group subscribes to no lists, so there is nothing to download. Nothing was changed")
+	}
+	if err := w.SyncGroup(ctx, groupID); err != nil {
+		return mcpsrv.FIRCSyncResult{}, fircWriteError(ctx, err, "start the download")
+	}
+	l.publish(events.ResourceFirc, "mcp-group-sync")
+	l.fircLog.Info("firc-group-sync", groupID, "AWGM Route group lists queued for download (MCP)")
+
+	out := mcpsrv.FIRCSyncResult{
+		GroupID: sanitizeLabel(g.ID), GroupName: sanitizeLabel(g.Name),
+		Note: "the download was started and runs on; read get_firc_group in a little while for each list's syncState and lastUpdate",
+	}
+	// The lists as they are right after the request; a failed read back
+	// leaves the ones from before it, which is still what the group has.
+	if after, err := fircGroupByID(ctx, r, groupID); err == nil {
+		g = after
+	}
+	out.Lists = fircGroupDetail(g, "", 0).Lists
+	return out, nil
+}
+
+// maxFIRCOutboundRefs bounds the interface → tunnel table of one answer.
+const maxFIRCOutboundRefs = 64
+
+// fircOutbounds says which tunnel each interface a group routes through
+// is. It is a convenience on top of the answer: a source that fails
+// leaves its interfaces unnamed and the read still succeeds. The daemon
+// is asked for its own tunnels only when an interface is left over after
+// the AWG ones, which on most routers is never.
+func (l *Local) fircOutbounds(ctx context.Context, r FIRCRuntime, ifaces []string) (out []mcpsrv.FIRCOutboundRef, incomplete bool) {
+	out = []mcpsrv.FIRCOutboundRef{}
+	want := make(map[string]bool, len(ifaces))
+	var order []string
+	for _, iface := range ifaces {
+		switch iface {
+		case "", "dns", "block", "blackhole":
+			continue
+		}
+		if !want[iface] {
+			want[iface] = true
+			order = append(order, iface)
+		}
+	}
+	if len(order) == 0 {
+		return out, false
+	}
+	found := make(map[string]mcpsrv.FIRCOutboundRef, len(order))
+	if l.c.Tunnels != nil {
+		list, err := l.c.Tunnels.List(ctx)
+		// A list that could not be read leaves interfaces unnamed, and
+		// "unnamed" reads as "not a tunnel": say that it is not known.
+		incomplete = incomplete || err != nil
+		for _, t := range list {
+			if want[t.InterfaceName] {
+				found[t.InterfaceName] = mcpsrv.FIRCOutboundRef{Kind: "awg-tunnel", TunnelID: sanitizeLabel(t.ID), Name: sanitizeLabel(t.Name)}
+			}
+		}
+	}
+	if len(found) < len(order) && r != nil {
+		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		own, err := r.Tunnels(readCtx)
+		cancel()
+		incomplete = incomplete || err != nil
+		if err == nil {
+			for _, t := range own {
+				if _, taken := found[t.Device]; want[t.Device] && !taken {
+					found[t.Device] = mcpsrv.FIRCOutboundRef{Kind: "awgm-route-tunnel", TunnelID: sanitizeLabel(t.ID), Name: sanitizeLabel(t.Description)}
+				}
+			}
+		}
+	}
+	for _, iface := range order {
+		ref, ok := found[iface]
+		if !ok {
+			continue
+		}
+		if len(out) == maxFIRCOutboundRefs {
+			incomplete = true
+			break
+		}
+		ref.Interface = sanitizeLabel(iface)
+		out = append(out, ref)
+	}
+	return out, incomplete
+}
+
+// fircPolicyPrefix marks a device filter entry that names an access
+// policy instead of an address (firc-ui: "policy:Policy0").
+const fircPolicyPrefix = "policy:"
+
+// fircPolicies names the access policies a device filter refers to.
+// Like fircOutbounds it only adds names: NDMS not answering leaves the
+// entries as they are.
+func (l *Local) fircPolicies(ctx context.Context, entries ...[]string) []mcpsrv.FIRCPolicyRef {
+	want := map[string]bool{}
+	var order []string
+	for _, list := range entries {
+		for _, e := range list {
+			name, ok := strings.CutPrefix(e, fircPolicyPrefix)
+			if !ok || name == "" || want[name] {
+				continue
+			}
+			want[name] = true
+			order = append(order, name)
+		}
+	}
+	if len(order) == 0 || l.c.Policies == nil {
+		return nil
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	list, err := l.c.Policies.List(readCtx)
+	if err != nil {
+		return nil
+	}
+	names := make(map[string]string, len(list))
+	for _, p := range list {
+		names[p.Name] = p.Description
+	}
+	var out []mcpsrv.FIRCPolicyRef
+	for _, name := range order {
+		if len(out) == maxFIRCDevices {
+			break
+		}
+		if desc, ok := names[name]; ok && strings.TrimSpace(desc) != "" {
+			out = append(out, mcpsrv.FIRCPolicyRef{Entry: sanitizeLabel(fircPolicyPrefix + name), Name: sanitizeLabel(desc)})
+		}
+	}
+	return out
+}
+
+// listFileShape is a file name plain enough to be a list's title: a
+// short base and one of the extensions lists are published under.
+var listFileShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,47}\.(txt|lst|list|json|srs|dat|conf|csv)$`)
+
+// longRun is an unbroken stretch of letters and digits long enough to be
+// a token rather than a word.
+var longRun = regexp.MustCompile(`[A-Za-z0-9]{16,}`)
+
+// listFile is the last path segment of a list's address when it reads as
+// a file name ("youtube.lst"). The rest of the address stays withheld,
+// and so does a segment that could be a key: anything without a known
+// extension or with a long unbroken run of letters and digits.
+func listFile(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || hostOf(raw) == "" {
+		return ""
+	}
+	name := path.Base(u.Path)
+	if !listFileShape.MatchString(name) || longRun.MatchString(name) {
+		return ""
+	}
+	return name
 }
 
 func fircGroupStatus(g fircpkg.GroupBrief) mcpsrv.FIRCGroupStatus {
@@ -148,7 +630,10 @@ func (l *Local) FIRCGroup(ctx context.Context, id, contains string, offset int) 
 	}
 	for i := range groups {
 		if groups[i].ID == id {
-			return fircGroupDetail(&groups[i], contains, offset), nil
+			out := fircGroupDetail(&groups[i], contains, offset)
+			out.Outbounds, out.OutboundsIncomplete = l.fircOutbounds(ctx, r, groups[i].Interface)
+			out.DevicePolicies = l.fircPolicies(ctx, groups[i].Devices.Allow, groups[i].Devices.Deny)
+			return out, nil
 		}
 	}
 	return mcpsrv.FIRCGroupDetail{}, fmt.Errorf("no AWGM Route group has id %q; get_firc_status lists them", id)
@@ -191,11 +676,22 @@ func fircGroupDetail(g *fircpkg.GroupDetail, contains string, offset int) mcpsrv
 	for _, list := range g.Lists {
 		row := mcpsrv.FIRCRuleList{
 			// The address of a list can carry a token in its path or query.
-			ID: sanitizeLabel(list.ID), Host: hostOf(list.URL), RulesTotal: max(list.RulesTotal, 0), SyncState: token(list.Sync.State),
+			ID: sanitizeLabel(list.ID), Host: hostOf(list.URL), File: listFile(list.URL), RulesTotal: max(list.RulesTotal, 0), SyncState: token(list.Sync.State),
 			LastUpdate: fircTime(list.LastUpdate),
 		}
 		out.ListRulesTotal += row.RulesTotal
 		out.Lists = append(out.Lists, row)
+	}
+	out.Outbounds = []mcpsrv.FIRCOutboundRef{}
+	switch own, lists := len(g.Rules) > 0, len(g.Lists) > 0; {
+	case own && lists:
+		out.RulesSource = "both"
+	case own:
+		out.RulesSource = "own"
+	case lists:
+		out.RulesSource = "lists"
+	default:
+		out.RulesSource = "none"
 	}
 	return out
 }

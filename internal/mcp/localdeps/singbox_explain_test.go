@@ -257,3 +257,18 @@ func TestLocal_ListSingboxConnections(t *testing.T) {
 		t.Fatal("an engine that does not answer is an error, not an empty list")
 	}
 }
+
+// Rules saved for a sing-box that is not on the router carry nothing: the
+// part is reported as absent, in the words explain_route takes for "no
+// sing-box router", not judged.
+func TestLocal_ExplainSingboxRouteWithoutSingbox(t *testing.T) {
+	fr := routerHarness()
+	fr.rules = []router.Rule{{DomainSuffix: []string{"youtube.com"}, Action: "route", Outbound: "vless-nl"}}
+	gone := &fakeSingboxOp{notInstalled: true}
+	if _, err := New(Config{Router: fr, Singbox: gone}).ExplainSingboxRoute(context.Background(), "www.youtube.com", nil, ""); err == nil || !strings.Contains(err.Error(), "not available") {
+		t.Fatalf("without sing-box installed: %v", err)
+	}
+	if got, err := New(Config{Router: fr, Singbox: &fakeSingboxOp{}}).ExplainSingboxRoute(context.Background(), "www.youtube.com", nil, ""); err != nil || len(got.MaybeEarlier) != 1 {
+		t.Fatalf("with sing-box installed: %+v %v", got, err)
+	}
+}

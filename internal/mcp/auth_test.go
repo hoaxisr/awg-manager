@@ -433,3 +433,65 @@ func TestKeyFromContext_Absent(t *testing.T) {
 		t.Fatal("expected no key")
 	}
 }
+
+// An MCP client asks for OAuth documents under the endpoint before it
+// sends its key, on every connection. That is not a failed key: it is
+// answered "no OAuth here", is not written to the journal and does not
+// count towards the block for failed keys.
+func TestKeyMiddleware_OAuthDiscoveryIsNotAFailedKey(t *testing.T) {
+	thr := &fakeThrottle{blockAt: 3}
+	h, lines := withLog(thr)
+	probe := func(path, auth string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://router.local"+path, nil)
+		req.RemoteAddr = "192.168.1.5:5555"
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for i := 0; i < 10; i++ {
+		for _, path := range []string{"/mcp/.well-known/openid-configuration", "/mcp/.well-known/oauth-authorization-server"} {
+			rec := probe(path, "")
+			if rec.Code != http.StatusNotFound || rec.Header().Get("WWW-Authenticate") != "" || !strings.Contains(rec.Body.String(), "OAuth is not supported") {
+				t.Fatalf("%s: status %d, WWW-Authenticate %q, body %s", path, rec.Code, rec.Header().Get("WWW-Authenticate"), rec.Body)
+			}
+		}
+	}
+	if len(*lines) != 0 {
+		t.Fatalf("discovery probes were logged:\n%s", strings.Join(*lines, "\n"))
+	}
+	if begins, dones, fails, successes := thr.calls(); begins+dones+fails+successes != 0 {
+		t.Fatalf("discovery probes touched the throttle: begins=%d dones=%d fails=%d successes=%d", begins, dones, fails, successes)
+	}
+
+	// The path is no way around the key. With credentials it is an
+	// authentication attempt like any other: a bad key is rejected,
+	// logged and counted; a good one is let through.
+	if rec := probe("/mcp/.well-known/openid-configuration", "Bearer awgm_bad"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("a bad key on the discovery path: status %d", rec.Code)
+	}
+	if _, _, fails, _ := thr.calls(); fails != 1 || countContaining(*lines, "rejected") != 1 {
+		t.Fatalf("a bad key on the discovery path: fails=%d, log:\n%s", fails, strings.Join(*lines, "\n"))
+	}
+	if rec := probe("/mcp/.well-known/openid-configuration", "Bearer awgm_good"); rec.Code != http.StatusOK {
+		t.Fatalf("a good key on the discovery path: status %d", rec.Code)
+	}
+	// And the endpoint itself without a key is still a rejection.
+	if rec := do(h, ""); rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") == "" {
+		t.Fatalf("the endpoint without a key: status %d", rec.Code)
+	}
+}
+
+// With MCP switched off the endpoint is invisible, discovery included:
+// the hint about bearer keys would say that an MCP endpoint exists.
+func TestKeyMiddleware_OAuthDiscoveryWhenDisabled(t *testing.T) {
+	h, hits := newAuthed(false, nil)
+	req := httptest.NewRequest(http.MethodGet, "http://router.local/mcp/.well-known/openid-configuration", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "OAuth") || *hits != 0 {
+		t.Fatalf("status %d, body %s", rec.Code, rec.Body)
+	}
+}

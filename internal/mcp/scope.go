@@ -19,6 +19,8 @@ var readOnlyTools = map[string]bool{
 	"get_firc_group":                true,
 	"list_firc_tunnels":             true,
 	"get_firc_events":               true,
+	"list_singbox_awg_outbounds":    true,
+	"get_keendns_cloud":             true,
 	"get_system_status":             true,
 	"get_logs":                      true,
 	"test_connectivity":             true,

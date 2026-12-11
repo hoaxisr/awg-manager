@@ -77,6 +77,10 @@ func (h *KeenDNSCloudHandler) data(ctx context.Context) KeenDNSCloudData {
 	return d
 }
 
+// Data — настройка, состояние и интерфейсы для выбора для тех, кто не ходит
+// через HTTP (MCP): тело GET /api/keendns-cloud.
+func (h *KeenDNSCloudHandler) Data(ctx context.Context) KeenDNSCloudData { return h.data(ctx) }
+
 // Handle serves GET and PUT /api/keendns-cloud.
 //
 //	@Summary		KeenDNS Cloud

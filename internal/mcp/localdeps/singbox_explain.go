@@ -461,6 +461,11 @@ func (l *Local) ExplainSingboxRoute(ctx context.Context, domain string, ips []st
 	if l.c.Router == nil {
 		return mcpsrv.SingboxRouteExplanation{}, errUnavailable("sing-box router")
 	}
+	// Without sing-box on the router its saved rules carry nothing, and a
+	// verdict of them would read as routing that exists.
+	if l.c.Singbox != nil && !l.c.Singbox.GetStatus(ctx).Installed {
+		return mcpsrv.SingboxRouteExplanation{}, errUnavailable("sing-box router")
+	}
 	settings, err := l.c.Router.GetSettings(ctx)
 	if err != nil {
 		return mcpsrv.SingboxRouteExplanation{}, err

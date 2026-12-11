@@ -233,3 +233,9 @@ type AWGOutboundInterfacesResponse struct {
 	Success bool                      `json:"success" example:"true"`
 	Data    []AWGOutboundInterfaceDTO `json:"data"`
 }
+
+// Tags — выходы через AWG для тех, кто не ходит через HTTP (MCP): то же,
+// что отдаёт GET /singbox/awg-outbounds/tags.
+func (h *AWGOutboundsHandler) Tags(ctx context.Context) ([]awgoutbounds.TagInfo, error) {
+	return h.svc.ListTags(ctx)
+}

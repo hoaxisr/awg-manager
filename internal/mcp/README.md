@@ -33,7 +33,13 @@ lists a dozen: the `coreTools`, plus `describe_tool` and three proxies that
 reach every other tool by name — `call_read_tool`, `call_change_tool` and
 `call_sensitive_tool`. The full list is ~207 KB of schemas, which a host
 loads into the model's context and the router marshals for every client;
-the compact one is ~10 KB.
+the compact one is 11–13 KB.
+
+The router runs one routing engine, and two of the eight core slots follow
+it: `coreTools` while sing-box is selected or the selection is not known
+yet, `coreToolsAWGMRoute` while AWGM Route is. `CompactTools` takes the
+function that says which (`Deps.FIRCSelected`); it is asked on every
+`tools/list`, so it must be a memory read.
 
 What this means for a new tool:
 
@@ -44,9 +50,10 @@ What this means for a new tool:
   host asks the user. Pick it for that.
 - **Its name is its index entry.** A model chooses from names alone before
   it asks for a description, so `set_singbox_rule_outbound` beats `set_rule`.
-- **Do not add it to `coreTools`** unless nearly every session needs it. A
-  core tool costs context in every session; the budget is held by
-  `TestCompact_ListsCoreAndMetaToolsWithinBudget`. Core tools are read-only.
+- **Do not add it to a core list** unless nearly every session on that
+  engine needs it. A core tool costs context in every session; the budget
+  is held, for both lists, by `TestCompact_ListsCoreAndMetaToolsWithinBudget`.
+  Core tools are read-only.
 - **The output schema is not shown to the model** for core tools, and
   `describe_tool` does not return it. What a field means when it is
   ambiguous belongs in the description or in the result itself.
@@ -56,6 +63,33 @@ and rewrites a `call_*` request into a call of the real tool, so the
 deadline, the read-only scope and the journal act on the real name.
 Tool-level tests keep calling tools by their own names — unlisted is not
 removed.
+
+## AWGM Route tools talk to somebody else's daemon
+
+The `firc` daemon behind AWGM Route is not in this repository. What the
+tools know of its API comes from the bundled interface
+(`frontend/src/lib/firc-ui`), which is the daemon's own client. Two rules
+follow:
+
+- **A write is a request the interface itself sends**, one object at a
+  time: `add_firc_rule`, `remove_firc_rule` and `sync_firc_group` are
+  `POST …/rules`, `DELETE …/rules/{id}` and `POST …/sync`. Enabling a group
+  or changing its outbounds is a save of every group in one document; a
+  tool that rebuilt that document would drop the fields the panel does not
+  model. Leave those to the web interface until the daemon has a
+  single-object request for them.
+- **The daemon's answer to a write is neither parsed nor quoted.** The
+  adapter reads the group back and reports what it finds: a rule that is
+  not there after an add is `unconfirmed`, not added. A 4xx is "nothing was
+  changed"; a broken connection is "not known whether anything changed".
+
+Before a write the adapter checks what the interface's proxy
+(`api.FircPkgHandler.handleV1Proxy`) checks — the package is ready and the
+migration is over — and afterwards it publishes the same hint to the open
+interface. Start, stop and restart go through `FircPkgHandler.Control`, the
+code behind the tab's buttons; a start can outlast an MCP call, so
+`control_firc` answers `pending` and the action runs on under its own
+deadline.
 
 ## Write the tests first, in both packages
 

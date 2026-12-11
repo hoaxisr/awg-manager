@@ -31,7 +31,7 @@ func compactSession(t *testing.T, readOnly *bool) (*sdk.ClientSession, *mcptest.
 	fake := mcptest.New()
 	srv := mcpsrv.NewServer(fake, "test")
 	srv.AddReceivingMiddleware(mcpsrv.RequireWriteScope())
-	srv.AddReceivingMiddleware(mcpsrv.CompactTools())
+	srv.AddReceivingMiddleware(mcpsrv.CompactTools(fake.FIRCSelected))
 	handler := mcpsrv.NewHTTPHandler(srv)
 	httpClient := &http.Client{}
 	if readOnly != nil {
@@ -84,12 +84,75 @@ func proxied(t *testing.T, s *sdk.ClientSession, via, inner string, args map[str
 	return callTool(t, s, via, in)
 }
 
+// The two slots that belong to the routing engine follow the selected
+// one. Whatever is listed, every tool stays callable by its own name: a
+// client that listed before a switch must not lose a tool.
+func TestCompact_CoreToolsFollowTheEngine(t *testing.T) {
+	s, fake := compactSession(t, nil)
+	listed := func() map[string]bool {
+		_, names := listNames(t, s)
+		set := map[string]bool{}
+		for _, n := range names {
+			set[n] = true
+		}
+		return set
+	}
+	engineOnly := map[bool][]string{
+		true:  {"get_firc_group", "get_firc_events"},
+		false: {"list_dns_routes", "get_singbox_router_status"},
+	}
+	for _, state := range []struct {
+		name      string
+		set       func()
+		awgmRoute bool
+	}{
+		{"AWGM Route", func() { fake.FIRCNotSelected, fake.FIRCEngineUnknown = false, false }, true},
+		{"sing-box", func() { fake.FIRCNotSelected, fake.FIRCEngineUnknown = true, false }, false},
+		// Not known yet: the default set, not a guess.
+		{"unknown", func() { fake.FIRCNotSelected, fake.FIRCEngineUnknown = false, true }, false},
+	} {
+		state.set()
+		got := listed()
+		for _, name := range engineOnly[state.awgmRoute] {
+			if !got[name] {
+				t.Errorf("%s: %s is not listed", state.name, name)
+			}
+		}
+		for _, name := range engineOnly[!state.awgmRoute] {
+			if got[name] {
+				t.Errorf("%s: %s is listed", state.name, name)
+			}
+		}
+		if len(got) != len(mcpsrv.CoreTools(state.awgmRoute))+4 {
+			t.Errorf("%s: %d tools listed", state.name, len(got))
+		}
+	}
+	// With AWGM Route selected list_dns_routes is no longer listed; it
+	// still runs, under its own name and through the proxy.
+	fake.FIRCNotSelected, fake.FIRCEngineUnknown = false, false
+	if res, _ := callTool(t, s, "list_dns_routes", nil); res.IsError {
+		t.Fatalf("an unlisted core tool by its own name: %s", toolText(res))
+	}
+	if res, _ := proxied(t, s, mcpsrv.ToolCallRead, "get_singbox_router_status", nil); res.IsError {
+		t.Fatalf("an unlisted core tool through the proxy: %s", toolText(res))
+	}
+}
+
 func TestCompact_ListsCoreAndMetaToolsWithinBudget(t *testing.T) {
-	s, _ := compactSession(t, nil)
+	for _, awgmRoute := range []bool{true, false} {
+		t.Run(map[bool]string{true: "AWGM Route", false: "default"}[awgmRoute], func(t *testing.T) {
+			compactListWithinBudget(t, awgmRoute)
+		})
+	}
+}
+
+func compactListWithinBudget(t *testing.T, awgmRoute bool) {
+	s, fake := compactSession(t, nil)
+	fake.FIRCNotSelected = !awgmRoute
 	byName, names := listNames(t, s)
 
 	want := append([]string{mcpsrv.ToolDescribe}, callTools...)
-	want = append(want, mcpsrv.CoreTools()...)
+	want = append(want, mcpsrv.CoreTools(awgmRoute)...)
 	sort.Strings(want)
 	if strings.Join(names, " ") != strings.Join(want, " ") {
 		t.Fatalf("listed tools\n got %v\nwant %v", names, want)

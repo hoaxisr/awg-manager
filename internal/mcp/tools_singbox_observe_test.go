@@ -38,6 +38,7 @@ func TestTools_ListSingboxConnections(t *testing.T) {
 // правил sing-box; теперь их ответ стоит рядом с ответом NDMS.
 func TestTools_ExplainRouteIncludesSingbox(t *testing.T) {
 	s, f := newTestSession(t)
+	f.FIRCNotSelected = true
 
 	_, out := callTool(t, s, "explain_route", map[string]any{"target": "www.youtube.com"})
 	if out["singbox"] != nil || out["singboxError"] != nil {

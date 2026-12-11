@@ -35,7 +35,27 @@ type Fake struct {
 	// selected, but the daemon does not answer. FIRCRules are the own
 	// rules of the one group; FIRCJournal is the daemon's ring, OLDEST
 	// first.
-	FIRCNotSelected bool
+	// SingboxExplainErr: the sing-box router exists but its rules could
+	// not be read, as opposed to SingboxExplain nil — no sing-box router.
+	SingboxExplainErr error
+	FIRCNotSelected   bool
+	// FIRCControlErr refuses control_firc with nothing changed;
+	// FIRCControlPending answers that the action is still running.
+	// FIRCControlled records the actions that were carried out.
+	FIRCControlErr     error
+	FIRCControlPending bool
+	FIRCControlled     []string
+	// SingboxAWGOutbounds and KeenDNSCloud replace the defaults of the
+	// two feature reads when set.
+	SingboxAWGOutbounds []mcpsrv.SingboxAWGOutbound
+	KeenDNSCloud        *mcpsrv.KeenDNSCloud
+	// FIRCMigrating: the move to the firc package is under way, and the
+	// daemon is not written to. FIRCSynced counts started list downloads.
+	FIRCMigrating bool
+	FIRCSynced    int
+	fircRuleSeq   int
+	// FIRCDaemonStopped: the daemon process is down, as after stop.
+	FIRCDaemonStopped bool
 	// FIRCEngineUnknown: settings were not read yet, the selection is
 	// not known either way.
 	FIRCEngineUnknown bool
@@ -314,15 +334,79 @@ func (f *Fake) FIRCStatus(_ context.Context, offset int) (mcpsrv.FIRCStatus, err
 	if f.Err != nil {
 		return mcpsrv.FIRCStatus{}, f.Err
 	}
+	pkg := &mcpsrv.FIRCPackage{State: "ready", Version: "0.9.1", MinVersion: "0.9.1", DaemonRunning: !f.FIRCDaemonStopped && !f.FIRCDown}
 	if f.FIRCNotSelected {
 		selected := false
-		return mcpsrv.FIRCStatus{Selected: &selected, Runtime: "unknown", GroupsSource: "unknown", Groups: []mcpsrv.FIRCGroupStatus{}}, nil
+		return mcpsrv.FIRCStatus{Selected: &selected, Runtime: "unknown", GroupsSource: "unknown", Groups: []mcpsrv.FIRCGroupStatus{}, Outbounds: []mcpsrv.FIRCOutboundRef{}, Package: pkg}, nil
 	}
 	selected, live, count := true, true, 1
 	return mcpsrv.FIRCStatus{
 		Selected: &selected, Runtime: "responding", GroupsSource: "runtime", GroupsTotal: &count, GroupsComplete: offset == 0,
-		Groups: []mcpsrv.FIRCGroupStatus{{ID: "a0000001", Name: "VPN", Enabled: true, ConfiguredOutbounds: []string{"tun0", "tun1"}, Live: &live, ActiveOutbound: "tun1"}}[min(offset, 1):],
+		Groups:    []mcpsrv.FIRCGroupStatus{{ID: "a0000001", Name: "VPN", Enabled: true, ConfiguredOutbounds: []string{"tun0", "tun1"}, Live: &live, ActiveOutbound: "tun1"}}[min(offset, 1):],
+		Outbounds: fakeFIRCOutbounds(), Package: pkg,
 	}, nil
+}
+
+// FIRCControl mirrors fircpkg.Engine: start selects AWGM Route and brings
+// the daemon up; stop takes it down and hands the selection back to
+// sing-box; restart is refused unless AWGM Route is selected.
+func (f *Fake) FIRCControl(_ context.Context, action string) (mcpsrv.FIRCControlResult, error) {
+	if f.Err != nil {
+		return mcpsrv.FIRCControlResult{}, f.Err
+	}
+	if f.FIRCControlErr != nil {
+		return mcpsrv.FIRCControlResult{}, f.FIRCControlErr
+	}
+	if action == mcpsrv.FIRCActionRestart && f.FIRCNotSelected {
+		return mcpsrv.FIRCControlResult{}, fmt.Errorf("AWGM Route is not the selected engine, so there is nothing to restart: use start. Nothing was changed")
+	}
+	f.FIRCControlled = append(f.FIRCControlled, action)
+	if f.FIRCControlPending {
+		return mcpsrv.FIRCControlResult{Pending: true}, nil
+	}
+	switch action {
+	case mcpsrv.FIRCActionStop:
+		f.FIRCNotSelected, f.FIRCDaemonStopped = true, true
+	default:
+		f.FIRCNotSelected, f.FIRCDaemonStopped = false, false
+	}
+	return mcpsrv.FIRCControlResult{Selected: !f.FIRCNotSelected, DaemonRunning: !f.FIRCDaemonStopped}, nil
+}
+
+// ListSingboxAWGOutbounds: one outbound for the running tunnel, none for
+// the stopped one — outbounds are made by hand, one per tunnel.
+func (f *Fake) ListSingboxAWGOutbounds(context.Context) ([]mcpsrv.SingboxAWGOutbound, error) {
+	if f.Err != nil {
+		return nil, f.Err
+	}
+	if f.SingboxAWGOutbounds != nil {
+		return f.SingboxAWGOutbounds, nil
+	}
+	return []mcpsrv.SingboxAWGOutbound{{Tag: "awg-amsterdam", Label: "Amsterdam", Kind: "managed", Interface: "nwg0", DNSViaInterface: true}}, nil
+}
+
+// GetKeenDNSCloud: enabled through the running tunnel and active.
+func (f *Fake) GetKeenDNSCloud(context.Context) (mcpsrv.KeenDNSCloud, error) {
+	if f.Err != nil {
+		return mcpsrv.KeenDNSCloud{}, f.Err
+	}
+	if f.KeenDNSCloud != nil {
+		return *f.KeenDNSCloud, nil
+	}
+	up := true
+	return mcpsrv.KeenDNSCloud{
+		Enabled: true, Interface: "nwg0", InterfaceLabel: "Amsterdam", InterfaceUp: &up,
+		Active: true, Addresses: 17, UpdatedAt: "2026-12-11T09:00:00Z",
+	}, nil
+}
+
+// fakeFIRCOutbounds names the group's two interfaces as the daemon's own
+// tunnels, the ones FIRCTunnels lists.
+func fakeFIRCOutbounds() []mcpsrv.FIRCOutboundRef {
+	return []mcpsrv.FIRCOutboundRef{
+		{Interface: "tun0", Kind: "awgm-route-tunnel", TunnelID: "c0000001", Name: "Main"},
+		{Interface: "tun1", Kind: "awgm-route-tunnel", TunnelID: "c0000002"},
+	}
 }
 
 // fircUp is the gate every AWGM Route read passes, in the adapter's
@@ -338,6 +422,72 @@ func (f *Fake) fircUp() error {
 		return mcpsrv.ErrFIRCNoAnswer
 	}
 	return nil
+}
+
+// fircWritable is the adapter's gate of the AWGM Route writes.
+func (f *Fake) fircWritable(groupID string) error {
+	if err := f.fircUp(); err != nil {
+		return err
+	}
+	if f.FIRCMigrating {
+		return fmt.Errorf("the migration to the firc package is still under way and AWGM Route is not changed meanwhile (get_firc_status, package.migration). Nothing was changed")
+	}
+	if groupID != "a0000001" {
+		return fmt.Errorf("no AWGM Route group has id %q; get_firc_status lists them", groupID)
+	}
+	return nil
+}
+
+// FIRCAddRule mirrors the adapter over the daemon: a rule the group
+// already has is refused, and the daemon gives the new one its id.
+func (f *Fake) FIRCAddRule(_ context.Context, groupID string, rule mcpsrv.FIRCNewRule) (mcpsrv.FIRCRuleChange, error) {
+	if err := f.fircWritable(groupID); err != nil {
+		return mcpsrv.FIRCRuleChange{}, err
+	}
+	for _, have := range f.FIRCRules {
+		if mcpsrv.SameFIRCRule(have, rule) {
+			return mcpsrv.FIRCRuleChange{}, fmt.Errorf("the group already has this rule (id %s); nothing was added", have.ID)
+		}
+	}
+	f.fircRuleSeq++
+	added := mcpsrv.FIRCRule{
+		ID: fmt.Sprintf("e%07x", f.fircRuleSeq), Type: rule.Type, Rule: rule.Rule, Enabled: !rule.Disable,
+		Proto: rule.Proto, Ports: rule.Ports, Comment: rule.Comment,
+	}
+	f.FIRCRules = append(f.FIRCRules, added)
+	return mcpsrv.FIRCRuleChange{GroupID: groupID, GroupName: "VPN", Rule: added, RulesTotal: len(f.FIRCRules)}, nil
+}
+
+// FIRCRemoveRule removes one of the group's own rules and hands it back.
+func (f *Fake) FIRCRemoveRule(_ context.Context, groupID, ruleID string) (mcpsrv.FIRCRuleChange, error) {
+	if err := f.fircWritable(groupID); err != nil {
+		return mcpsrv.FIRCRuleChange{}, err
+	}
+	for i, have := range f.FIRCRules {
+		if have.ID == ruleID {
+			// localdeps.FIRCRemoveRule: only what add_firc_rule can put back.
+			if !mcpsrv.FIRCRuleAddable(have.Type) {
+				return mcpsrv.FIRCRuleChange{}, fmt.Errorf("rule %q is a %s rule, which add_firc_rule could not put back; remove it in the web interface. Nothing was changed", ruleID, have.Type)
+			}
+			f.FIRCRules = append(append([]mcpsrv.FIRCRule{}, f.FIRCRules[:i]...), f.FIRCRules[i+1:]...)
+			return mcpsrv.FIRCRuleChange{GroupID: groupID, GroupName: "VPN", Rule: have, RulesTotal: len(f.FIRCRules)}, nil
+		}
+	}
+	return mcpsrv.FIRCRuleChange{}, fmt.Errorf("the group has no rule of its own with id %q; get_firc_group lists them, and rules of subscribed lists are not removed here. Nothing was changed", ruleID)
+}
+
+// FIRCSyncGroup queues the one list of the group: the download itself
+// runs after the answer, so the list is reported as queued.
+func (f *Fake) FIRCSyncGroup(_ context.Context, groupID string) (mcpsrv.FIRCSyncResult, error) {
+	if err := f.fircWritable(groupID); err != nil {
+		return mcpsrv.FIRCSyncResult{}, err
+	}
+	f.FIRCSynced++
+	return mcpsrv.FIRCSyncResult{
+		GroupID: groupID, GroupName: "VPN",
+		Lists: []mcpsrv.FIRCRuleList{{ID: "b0000001", Host: "lists.example.net", File: "video.lst", RulesTotal: 1200, SyncState: "queued"}},
+		Note:  "the download was started and runs on; read get_firc_group in a little while for each list's syncState and lastUpdate",
+	}, nil
 }
 
 // FIRCSelected mirrors the cached setting the adapter reads.
@@ -357,12 +507,17 @@ func (f *Fake) FIRCGroup(_ context.Context, id, contains string, offset int) (mc
 	}
 	rules := f.FIRCRules
 	page, matched, truncated := mcpsrv.PageFIRCRules(rules, contains, offset)
+	source := "lists"
+	if len(rules) > 0 {
+		source = "both"
+	}
 	return mcpsrv.FIRCGroupDetail{
 		ID: "a0000001", Name: "VPN", Enabled: true, ConfiguredOutbounds: []string{"tun0", "tun1"},
+		Outbounds: fakeFIRCOutbounds(), RulesSource: source,
 		AllowDevices: []string{}, DenyDevices: []string{"192.168.1.50"}, DenyDevicesTotal: 1, ResolveViaTunnel: true,
 		DNSServers: []string{"dns.example", "9.9.9.9"},
 		RulesTotal: len(rules), RulesMatched: matched, Rules: page, RulesTruncated: truncated,
-		Lists:          []mcpsrv.FIRCRuleList{{ID: "b0000001", Host: "lists.example.net", RulesTotal: 1200, SyncState: "idle"}},
+		Lists:          []mcpsrv.FIRCRuleList{{ID: "b0000001", Host: "lists.example.net", File: "video.lst", RulesTotal: 1200, SyncState: "idle"}},
 		ListRulesTotal: 1200,
 	}, nil
 }
@@ -2618,6 +2773,9 @@ func (f *Fake) ExplainSingboxRoute(context.Context, string, []string, string) (m
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.SingboxExplainErr != nil {
+		return mcpsrv.SingboxRouteExplanation{}, f.SingboxExplainErr
+	}
 	if f.SingboxExplain == nil {
 		return mcpsrv.SingboxRouteExplanation{}, fmt.Errorf("sing-box router is not available on this router")
 	}

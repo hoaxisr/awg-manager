@@ -1,7 +1,9 @@
 package mcp_test
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -232,22 +234,29 @@ func TestFIRCReads_AreOpenToAReadOnlyKey(t *testing.T) {
 
 func TestExplainRoute_SaysAWGMRouteWasNotEvaluated(t *testing.T) {
 	s, fake := newTestSession(t)
+	// sing-box does not run beside AWGM Route: its verdict must not be
+	// in the answer even when its rules could be judged.
+	fake.SingboxExplain = &mcpsrv.SingboxRouteExplanation{RoutingMode: "tproxy"}
 	_, out := callTool(t, s, "explain_route", map[string]any{"target": "youtube.com"})
-	note, ok := out["awgmRoute"].(map[string]any)
-	if !ok || note["evaluated"] != false || !strings.Contains(note["note"].(string), "get_firc_events") {
+	a, ok := out["awgmRoute"].(map[string]any)
+	if !ok || a["evaluated"] != false || !strings.Contains(a["note"].(string), "get_firc_events") {
 		t.Fatalf("awgmRoute = %v", out["awgmRoute"])
+	}
+	if out["singbox"] != nil || out["singboxError"] != nil || strings.Contains(strings.ToLower(out["note"].(string)), "sing-box") {
+		t.Fatalf("the sing-box part is reported while AWGM Route is selected: %v", out)
 	}
 	// The note is what gets read first: it must not hand out a verdict
 	// that the engine in charge was never asked about.
-	if text := out["note"].(string); !strings.HasPrefix(text, "AWGM Route is the selected routing engine") || !strings.Contains(text, "NOT evaluated") {
+	if text := out["note"].(string); !strings.HasPrefix(text, "AWGM Route is the selected routing engine") || !strings.Contains(text, "NOT evaluated") || !strings.Contains(text, "awgmRoute.decisions") {
 		t.Fatalf("note = %q", text)
 	}
-	// A daemon that does not answer changes nothing: the selection is a
-	// setting, not something the daemon is asked.
+	// A daemon that does not answer keeps the field and says the journal
+	// was not read: the selection is a setting, not something asked of it.
 	fake.FIRCDown = true
 	_, out = callTool(t, s, "explain_route", map[string]any{"target": "youtube.com"})
-	if _, present := out["awgmRoute"]; !present {
-		t.Fatal("awgmRoute disappeared when the daemon went down")
+	a, ok = out["awgmRoute"].(map[string]any)
+	if !ok || a["journalError"] == nil || a["journalComplete"] != false || len(a["decisions"].([]any)) != 0 || !strings.Contains(a["note"].(string), "could not be read") {
+		t.Fatalf("awgmRoute with the daemon down = %v", out["awgmRoute"])
 	}
 	fake.FIRCDown = false
 
@@ -260,5 +269,201 @@ func TestExplainRoute_SaysAWGMRouteWasNotEvaluated(t *testing.T) {
 		if strings.Contains(out["note"].(string), "AWGM Route") {
 			t.Fatalf("note = %q", out["note"])
 		}
+		if out["singbox"] == nil {
+			t.Fatalf("the sing-box part is missing without AWGM Route selected: %v", out)
+		}
+	}
+}
+
+// One call answers "where does this go" on an AWGM Route router: the
+// daemon's newest decisions for the target ride along.
+func TestExplainRoute_CarriesTheDaemonsDecisions(t *testing.T) {
+	s, fake := newTestSession(t)
+	fake.FIRCJournal = nil
+	for i := range 7 {
+		fake.FIRCJournal = append(fake.FIRCJournal, mcpsrv.FIRCEvent{
+			At: fmt.Sprintf("2026-12-11T09:00:%02dZ", i), Kind: "dns", Name: "rr1.googlevideo.com", Decision: "issued", GroupID: "a0000001", GroupName: "VPN",
+		})
+	}
+	fake.FIRCJournal = append(fake.FIRCJournal, mcpsrv.FIRCEvent{At: "2026-12-11T09:01:00Z", Kind: "dns", Name: "example.org", Decision: "no-match"})
+
+	_, out := callTool(t, s, "explain_route", map[string]any{"target": "googlevideo.com"})
+	a := out["awgmRoute"].(map[string]any)
+	decisions := a["decisions"].([]any)
+	if len(decisions) != 5 || a["decisionsFound"] != float64(7) || a["journalComplete"] != true {
+		t.Fatalf("awgmRoute = %v", a)
+	}
+	if newest := decisions[0].(map[string]any); newest["at"] != "2026-12-11T09:00:06Z" || newest["decision"] != "issued" || newest["groupName"] != "VPN" {
+		t.Fatalf("newest decision = %v", newest)
+	}
+	if !strings.Contains(a["note"].(string), "the name itself and the names under it") {
+		t.Fatalf("note = %q", a["note"])
+	}
+
+	// Nobody asked for the name: that is not "unrouted".
+	_, out = callTool(t, s, "explain_route", map[string]any{"target": "never-asked.example"})
+	a = out["awgmRoute"].(map[string]any)
+	if len(a["decisions"].([]any)) != 0 || a["decisionsFound"] != float64(0) || !strings.Contains(a["note"].(string), "does NOT mean") {
+		t.Fatalf("awgmRoute for a name nobody asked = %v", a)
+	}
+}
+
+// The decisions are about the target, not about whatever contains its
+// text: "x.com" is inside "netflix.com", and a literal address must not
+// turn into "every record".
+func TestExplainRoute_DecisionsAreAboutTheTargetItself(t *testing.T) {
+	s, fake := newTestSession(t)
+	fake.FIRCJournal = nil
+	for i := range 6 {
+		fake.FIRCJournal = append(fake.FIRCJournal, mcpsrv.FIRCEvent{
+			At: fmt.Sprintf("2026-12-11T09:00:%02dZ", i), Kind: "dns", Name: "netflix.com", Decision: "no-match", Reals: []string{"198.51.100.70"},
+		})
+	}
+	fake.FIRCJournal = append([]mcpsrv.FIRCEvent{
+		{At: "2026-12-11T08:00:00Z", Kind: "dns", Name: "X.com.", Decision: "issued", GroupName: "VPN", Reals: []string{"198.51.100.7"}},
+		{At: "2026-12-11T08:00:01Z", Kind: "dns", Name: "api.x.com", Decision: "issued", GroupName: "VPN"},
+		{At: "2026-12-11T08:00:02Z", Kind: "bypass", Client: "198.51.100.7", Dst: "203.0.113.9", How: "addr"},
+	}, fake.FIRCJournal...)
+
+	_, out := callTool(t, s, "explain_route", map[string]any{"target": "x.com"})
+	a := out["awgmRoute"].(map[string]any)
+	decisions := a["decisions"].([]any)
+	if len(decisions) != 2 || a["decisionsFound"] != float64(2) {
+		t.Fatalf("x.com: %v", a)
+	}
+	for _, d := range decisions {
+		if name := d.(map[string]any)["name"]; name != "X.com." && name != "api.x.com" {
+			t.Fatalf("a record about another name: %v", d)
+		}
+	}
+
+	// A literal address: the DNS answer that resolved to it, and nothing
+	// else — not the device with that address, not an address it is the
+	// beginning of.
+	_, out = callTool(t, s, "explain_route", map[string]any{"target": "198.51.100.7"})
+	a = out["awgmRoute"].(map[string]any)
+	decisions = a["decisions"].([]any)
+	if len(decisions) != 1 || decisions[0].(map[string]any)["name"] != "X.com." {
+		t.Fatalf("198.51.100.7: %v", a)
+	}
+	_, out = callTool(t, s, "explain_route", map[string]any{"target": "203.0.113.9"})
+	a = out["awgmRoute"].(map[string]any)
+	if decisions = a["decisions"].([]any); len(decisions) != 1 || decisions[0].(map[string]any)["kind"] != "bypass" {
+		t.Fatalf("203.0.113.9: %v", a)
+	}
+	_, out = callTool(t, s, "explain_route", map[string]any{"target": "192.0.2.200"})
+	a = out["awgmRoute"].(map[string]any)
+	if len(a["decisions"].([]any)) != 0 || a["decisionsFound"] != float64(0) {
+		t.Fatalf("an address nobody met: %v", a)
+	}
+}
+
+// Groups name interfaces. Both reads carry the table that says which
+// tunnel each interface is, and get_firc_group says where rules come from.
+func TestFIRCReads_NameOutboundsAndRuleSource(t *testing.T) {
+	s, fake := newTestSession(t)
+	_, status := callTool(t, s, "get_firc_status", nil)
+	refs := status["outbounds"].([]any)
+	if len(refs) != 2 {
+		t.Fatalf("status outbounds = %v", refs)
+	}
+	first := refs[0].(map[string]any)
+	if first["interface"] != "tun0" || first["kind"] != "awgm-route-tunnel" || first["tunnelId"] != "c0000001" || first["name"] != "Main" {
+		t.Fatalf("outbound = %v", first)
+	}
+
+	_, group := callTool(t, s, "get_firc_group", map[string]any{"groupId": "a0000001"})
+	if len(group["outbounds"].([]any)) != 2 || group["rulesSource"] != "both" {
+		t.Fatalf("group outbounds = %v, rulesSource = %v", group["outbounds"], group["rulesSource"])
+	}
+	if list := group["lists"].([]any)[0].(map[string]any); list["file"] != "video.lst" {
+		t.Fatalf("list = %v", list)
+	}
+
+	// A group fed only by lists has an empty rules array; rulesSource is
+	// what keeps that from reading as an empty group.
+	fake.FIRCRules = nil
+	_, listOnly := callTool(t, s, "get_firc_group", map[string]any{"groupId": "a0000001"})
+	if listOnly["rulesSource"] != "lists" || len(listOnly["rules"].([]any)) != 0 {
+		t.Fatalf("list-only group = %v", listOnly)
+	}
+}
+
+// get_firc_status carries the package whatever engine is selected: "is
+// it installed, does the daemon run" is asked exactly when it is not.
+func TestFIRCStatus_ReportsThePackage(t *testing.T) {
+	s, fake := newTestSession(t)
+	for _, selected := range []bool{true, false} {
+		fake.FIRCNotSelected = !selected
+		_, out := callTool(t, s, "get_firc_status", nil)
+		pkg, ok := out["package"].(map[string]any)
+		if !ok || pkg["state"] != "ready" || pkg["version"] != "0.9.1" || pkg["daemonRunning"] != true {
+			t.Fatalf("selected=%v: package = %v", selected, out["package"])
+		}
+	}
+}
+
+func TestControlFIRC_StopsAndStarts(t *testing.T) {
+	s, fake := newTestSession(t)
+	res, out := callTool(t, s, "control_firc", map[string]any{"action": "stop"})
+	if res.IsError || out["action"] != "stop" || out["selected"] != false || out["daemonRunning"] != false || out["pending"] != false {
+		t.Fatalf("stop = %v", out)
+	}
+	// Restart is the daemon of a SELECTED AWGM Route: after stop there is
+	// nothing to restart, and nothing is done.
+	if res, _ := callTool(t, s, "control_firc", map[string]any{"action": "restart"}); !res.IsError {
+		t.Fatal("restart was accepted with AWGM Route stopped")
+	}
+	_, out = callTool(t, s, "control_firc", map[string]any{"action": "start"})
+	if out["selected"] != true || out["daemonRunning"] != true {
+		t.Fatalf("start = %v", out)
+	}
+	if !reflect.DeepEqual(fake.FIRCControlled, []string{"stop", "start"}) {
+		t.Fatalf("carried out: %v", fake.FIRCControlled)
+	}
+}
+
+// A start can outlast the call. "pending" must not read as "started":
+// the zero flags beside it would say "off and down".
+func TestControlFIRC_PendingIsNotSuccess(t *testing.T) {
+	s, fake := newTestSession(t)
+	fake.FIRCControlPending = true
+	res, out := callTool(t, s, "control_firc", map[string]any{"action": "start"})
+	if res.IsError || out["pending"] != true {
+		t.Fatalf("out = %v", out)
+	}
+	text := toolText(res)
+	if !strings.Contains(text, "STILL RUNNING") || !strings.Contains(text, "get_firc_status") {
+		t.Fatalf("text = %q", text)
+	}
+}
+
+func TestControlFIRC_Refusals(t *testing.T) {
+	s, fake := newTestSession(t)
+	for _, action := range []string{"", "enable", "keep-firc", "START"} {
+		if res, _ := callTool(t, s, "control_firc", map[string]any{"action": action}); !res.IsError {
+			t.Errorf("action %q was accepted", action)
+		}
+	}
+	fake.FIRCControlErr = errors.New("sing-box is running (its tunnels count too) and only one engine runs: stop sing-box first. Nothing was changed")
+	res, _ := callTool(t, s, "control_firc", map[string]any{"action": "start"})
+	if !res.IsError || !strings.Contains(toolText(res), "Nothing was changed") {
+		t.Fatalf("refusal = %+v", res.Content)
+	}
+	if len(fake.FIRCControlled) != 0 {
+		t.Fatalf("carried out: %v", fake.FIRCControlled)
+	}
+}
+
+// Stopping the routing engine is a change: a read-only key must not.
+func TestControlFIRC_IsClosedToAReadOnlyKey(t *testing.T) {
+	s := scopedSession(t, true)
+	res, _ := callTool(t, s, "control_firc", map[string]any{"action": "stop"})
+	if !res.IsError {
+		t.Fatal("a read-only key stopped AWGM Route")
+	}
+	_, status := callTool(t, s, "get_firc_status", nil)
+	if status["selected"] != true || status["package"].(map[string]any)["daemonRunning"] != true {
+		t.Fatalf("the refused stop changed something: %v", status)
 	}
 }

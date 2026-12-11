@@ -1416,6 +1416,22 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.fircReader != nil {
 		fircRuntime = s.fircReader
 	}
+	// The reader of the daemon also carries its three writes; a reader
+	// without them (tests) leaves the rule tools unavailable.
+	fircWrites, _ := s.fircReader.(localdeps.FIRCWrites)
+	// A nil *api.FircPkgHandler in the interface would not be nil.
+	var fircPackage localdeps.FIRCPackage
+	if s.fircPkgHandler != nil {
+		fircPackage = s.fircPkgHandler
+	}
+	var awgOutbounds localdeps.AWGOutbounds
+	if s.awgOutboundsHandler != nil {
+		awgOutbounds = s.awgOutboundsHandler
+	}
+	var keendnsCloud localdeps.KeenDNSCloud
+	if s.keendnsCloudHandler != nil {
+		keendnsCloud = s.keendnsCloudHandler
+	}
 	local := localdeps.New(localdeps.Config{
 		Version:         s.config.Version,
 		InstanceID:      s.instanceID,
@@ -1452,6 +1468,10 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		Clash:           clashForMcp,
 		SystemInfo:      h.systemHandler.InfoData,
 		FIRC:            fircRuntime,
+		FIRCPackage:     fircPackage,
+		FIRCWrites:      fircWrites,
+		AWGOutbounds:    awgOutbounds,
+		KeenDNSCloud:    keendnsCloud,
 		RoutingEngine:   s.settings.CachedRoutingEngine,
 		Resolve:         resolveHost,
 		Bus:             bus,
@@ -1511,7 +1531,7 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		// сотни, остальные вызываются через call_*. Добавляется ПОСЛЕДНИМ:
 		// выполняется первым и подменяет имя до того, как его увидят
 		// дедлайн, проверка области ключа и журнал (см. mcp.CompactTools).
-		mcpServer.AddReceivingMiddleware(mcp.CompactTools())
+		mcpServer.AddReceivingMiddleware(mcp.CompactTools(local.FIRCSelected))
 		return mcp.NewHTTPHandler(mcpServer)
 	}}
 	// Собственный throttle: web-login throttle делит ключ (IP клиента) со
@@ -1543,7 +1563,12 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 	// With MCP switched off the body is the same anonymous "not found" the
 	// /mcp mount returns: the hint about bearer keys would otherwise reveal
 	// that an MCP endpoint exists on a router whose owner turned it off.
-	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, _ *http.Request) {
+	//
+	// A client looks in more places than the advertised one: the same
+	// document with the resource path appended (RFC 9728), and the
+	// authorization server's metadata under both of its names. All of them
+	// get the same answer, or they too would be the SPA's HTML.
+	noOAuth := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		if !s.settings.IsMcpEnabled() {
@@ -1551,7 +1576,15 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 			return
 		}
 		_, _ = w.Write([]byte(`{"error":true,"message":"OAuth is not supported; use a bearer MCP key","code":"NOT_FOUND"}`))
-	})
+	}
+	// Литералы, не цикл: инвентарь маршрутов (route_guard_test) читает
+	// пути из исходника.
+	mux.HandleFunc("/.well-known/oauth-protected-resource", noOAuth)
+	mux.HandleFunc("/.well-known/oauth-protected-resource/", noOAuth)
+	mux.HandleFunc("/.well-known/oauth-authorization-server", noOAuth)
+	mux.HandleFunc("/.well-known/oauth-authorization-server/", noOAuth)
+	mux.HandleFunc("/.well-known/openid-configuration", noOAuth)
+	mux.HandleFunc("/.well-known/openid-configuration/", noOAuth)
 
 	keysHandler := api.NewMcpKeysHandler(s.mcpKeys, appLog)
 	keysHandler.SetEventBus(s.bus)

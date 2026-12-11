@@ -1,6 +1,7 @@
 package fircpkg
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,8 +19,10 @@ import (
 // держать страницу панели.
 const clientTimeout = 5 * time.Second
 
-// Client читает публичное API демона firc через его unix-сокет. Только
-// чтение: всё остальное идёт через прозрачный прокси /api/firc/v1/.
+// Client ходит в публичное API демона firc через его unix-сокет. Чтение и
+// три точечные записи (правило группы, синхронизация списков) — те же
+// запросы, что шлёт интерфейс firc; всё остальное идёт через прозрачный
+// прокси /api/firc/v1/.
 type Client struct {
 	http *http.Client
 }
@@ -275,6 +279,94 @@ const maxResponseBytes = 8 << 20
 
 // ErrResponseTooLarge — ответ демона длиннее maxResponseBytes.
 var ErrResponseTooLarge = errors.New("response is larger than 8 MiB")
+
+// StatusError — демон ответил не 2xx. Тело в ошибку не попадает: его текст
+// пишет демон, и он может повторять запрос.
+type StatusError struct {
+	Path string
+	Code int
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("firc %s: HTTP %d", e.Path, e.Code) }
+
+// idShape — идентификатор группы, правила или списка у демона (firc-ui
+// types.ts: восемь шестнадцатеричных знаков). Проверяется до подстановки в путь.
+var idShape = regexp.MustCompile(`^[0-9a-f]{8}$`)
+
+// ErrBadID — идентификатор не того вида; запрос демону не ушёл.
+var ErrBadID = errors.New("firc: malformed id")
+
+// ValidID — годится ли строка как идентификатор в пути запроса.
+func ValidID(id string) bool { return idShape.MatchString(id) }
+
+// NewRule — тело POST /groups/{id}/rules, как его шлёт firc-ui
+// (modules/logs/BypassTable.svelte). Идентификатор назначает демон.
+type NewRule struct {
+	Type    string `json:"type"`
+	Rule    string `json:"rule"`
+	Enable  bool   `json:"enable"`
+	Proto   string `json:"proto,omitempty"`
+	Ports   string `json:"ports,omitempty"`
+	Comment string `json:"comment,omitempty"`
+}
+
+// AddGroupRule добавляет группе одно правило и сохраняет конфигурацию
+// (save=true). Ответ демона не разбирается: итог читают заново.
+func (c *Client) AddGroupRule(ctx context.Context, groupID string, rule NewRule) error {
+	if !ValidID(groupID) {
+		return ErrBadID
+	}
+	return c.send(ctx, http.MethodPost, "/api/v1/groups/"+groupID+"/rules?save=true", rule)
+}
+
+// DeleteGroupRule удаляет одно собственное правило группы и сохраняет
+// конфигурацию (firc-ui modules/logs/UnopenedTab.svelte).
+func (c *Client) DeleteGroupRule(ctx context.Context, groupID, ruleID string) error {
+	if !ValidID(groupID) || !ValidID(ruleID) {
+		return ErrBadID
+	}
+	return c.send(ctx, http.MethodDelete, "/api/v1/groups/"+groupID+"/rules/"+ruleID+"?save=true", nil)
+}
+
+// SyncGroup ставит списки группы в очередь на загрузку (firc-ui
+// modules/groups/lists.svelte.ts, syncGroup). Загрузка идёт после ответа.
+func (c *Client) SyncGroup(ctx context.Context, groupID string) error {
+	if !ValidID(groupID) {
+		return ErrBadID
+	}
+	return c.send(ctx, http.MethodPost, "/api/v1/groups/"+groupID+"/sync", struct{}{})
+}
+
+// send — запрос с телом JSON (nil — без тела); ответ читается и отбрасывается.
+func (c *Client) send(ctx context.Context, method, path string, body any) error {
+	var payload io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		payload = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://unix"+path, payload)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("firc %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	// Дочитать, чтобы соединение вернулось в пул; больше лимита не читаем.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &StatusError{Path: path, Code: resp.StatusCode}
+	}
+	return nil
+}
 
 func (c *Client) get(ctx context.Context, path string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix"+path, nil)

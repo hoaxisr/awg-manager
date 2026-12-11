@@ -46,23 +46,51 @@ const (
 // back into the catalogue it replaces.
 const MaxDescribeTools = 8
 
-// coreTools stay listed under their own names: the reads a session
+// Core tools stay listed under their own names: the reads a session
 // almost always opens with. Each one costs context in every session, so
-// the list is short on purpose — TestCompact_ListsCoreAndMetaToolsWithinBudget
+// the lists are short on purpose — TestCompact_ListsCoreAndMetaToolsWithinBudget
 // holds the total. Only read-only tools belong here.
-var coreTools = []string{
-	"get_system_status",
-	"list_tunnels",
-	"list_routing_targets",
-	"list_dns_routes",
-	"explain_route",
-	"get_singbox_router_status",
-	"get_firc_status",
-	"get_logs",
+//
+// The router runs one routing engine, and the two slots that belong to
+// the engine follow it: on an AWGM Route router the sing-box router's
+// status and the firmware's domain lists answer nothing, while a group's
+// rules and the daemon's decisions are what every routing question needs.
+var (
+	coreTools = []string{
+		"get_system_status",
+		"list_tunnels",
+		"list_routing_targets",
+		"list_dns_routes",
+		"explain_route",
+		"get_singbox_router_status",
+		"get_firc_status",
+		"get_logs",
+	}
+	coreToolsAWGMRoute = []string{
+		"get_system_status",
+		"list_tunnels",
+		"list_routing_targets",
+		"explain_route",
+		"get_firc_status",
+		"get_firc_group",
+		"get_firc_events",
+		"get_logs",
+	}
+)
+
+// CoreTools returns the names listed directly by the compact catalogue:
+// with awgmRoute, the list served while AWGM Route is the selected engine.
+func CoreTools(awgmRoute bool) []string {
+	if awgmRoute {
+		return append([]string(nil), coreToolsAWGMRoute...)
+	}
+	return append([]string(nil), coreTools...)
 }
 
-// CoreTools returns the names listed directly by the compact catalogue.
-func CoreTools() []string { return append([]string(nil), coreTools...) }
+// EngineFunc reports whether AWGM Route is the selected routing engine;
+// known is false until settings were read. It is asked on every
+// tools/list, so it must be a memory read (Deps.FIRCSelected is).
+type EngineFunc func(ctx context.Context) (awgmRoute, known bool)
 
 // compactInstructions is appended to the server's instructions: without
 // it a model sees a dozen tools and concludes that is all there is.
@@ -94,7 +122,10 @@ func tierOf(t *mcp.Tool) string {
 type compactCatalogue struct {
 	byName map[string]*mcp.Tool
 	tier   map[string]string
-	listed []*mcp.Tool
+	// listed and listedAWGMRoute differ in their core tools only; the
+	// meta tools are the same four pointers in both.
+	listed          []*mcp.Tool
+	listedAWGMRoute []*mcp.Tool
 }
 
 func buildCompactCatalogue(all []*mcp.Tool) *compactCatalogue {
@@ -110,20 +141,29 @@ func buildCompactCatalogue(all []*mcp.Tool) *compactCatalogue {
 		sort.Strings(names[via])
 		return strings.Join(names[via], " ")
 	}
-	for _, name := range coreTools {
-		t, ok := c.byName[name]
-		if !ok {
-			continue
+	// Output schemas are over half of the full catalogue and tell the
+	// model little the description does not. The copy is shallow: the
+	// input schema stays shared with the registered tool. A tool in both
+	// lists is copied once.
+	slim := map[string]*mcp.Tool{}
+	core := func(names []string) []*mcp.Tool {
+		var out []*mcp.Tool
+		for _, name := range names {
+			t, ok := c.byName[name]
+			if !ok {
+				continue
+			}
+			if slim[name] == nil {
+				listed := *t
+				listed.OutputSchema = nil
+				slim[name] = &listed
+			}
+			out = append(out, slim[name])
 		}
-		// Output schemas are over half of the full catalogue and tell the
-		// model little the description does not. The copy is shallow: the
-		// input schema stays shared with the registered tool.
-		listed := *t
-		listed.OutputSchema = nil
-		c.listed = append(c.listed, &listed)
+		return out
 	}
-	c.listed = append(c.listed,
-		&mcp.Tool{
+	meta := []*mcp.Tool{
+		{
 			Name: ToolDescribe,
 			Description: "Description and arguments of tools that are not listed directly. Their names are in the descriptions of " +
 				ToolCallRead + ", " + ToolCallChange + " and " + ToolCallSensitive + ". Ask for several names in one call.",
@@ -147,7 +187,9 @@ func buildCompactCatalogue(all []*mcp.Tool) *compactCatalogue {
 		callTool(ToolCallSensitive, destructiveWrite("Run a destructive or credential tool", false),
 			"Run a tool that destroys data the tools cannot restore (remove_*, delete_*, discard_*), or one that returns credentials such as private keys. "+
 				"Call it only when the user asked for exactly that. Get its arguments from "+ToolDescribe+" first. Tools: "+index(ToolCallSensitive)),
-	)
+	}
+	c.listed = append(core(coreTools), meta...)
+	c.listedAWGMRoute = append(core(coreToolsAWGMRoute), meta...)
 	return c
 }
 
@@ -177,7 +219,12 @@ func callTool(name string, ann *mcp.ToolAnnotations, description string) *mcp.To
 // others must see the real tool's name, not call_change_tool. Added
 // earlier it fails closed rather than open — a read-only key is then
 // refused every proxied call, reads included.
-func CompactTools() mcp.Middleware {
+//
+// engine picks which core tools are listed; nil, or a selection not known
+// yet, lists the default set. A client that listed tools before the
+// engine was switched loses nothing: every tool stays callable under its
+// own name and through call_*, listed or not.
+func CompactTools(engine EngineFunc) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		// Not sync.Once, for lazyHandler's reason: a failed build must be
 		// retried by the next request, not remembered as done.
@@ -246,6 +293,11 @@ func CompactTools() mcp.Middleware {
 					return nil, fmt.Errorf("tools/list returned %T", res)
 				}
 				list.Tools = c.listed
+				if engine != nil {
+					if awgmRoute, known := engine(ctx); known && awgmRoute {
+						list.Tools = c.listedAWGMRoute
+					}
+				}
 				list.NextCursor = ""
 				return list, nil
 
