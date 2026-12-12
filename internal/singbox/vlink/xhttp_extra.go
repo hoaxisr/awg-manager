@@ -423,12 +423,23 @@ func checkSessionIDTable(tableValue, lengthValue any) bool {
 			return false
 		}
 	}
+	limit := big.NewInt(2 << 30)
+	// Один символ: base^k == 1, пространство — число длин; цикл по до
+	// 2^31 значениям здесь не нужен.
+	if len(table) == 1 {
+		return big.NewInt(to-from+1).Cmp(limit) >= 0
+	}
 	room, term := new(big.Int), new(big.Int)
 	base := big.NewInt(int64(len(table)))
 	for k := from; k <= to; k++ {
 		room.Add(room, term.Exp(base, big.NewInt(k), nil))
+		// Сумма только растёт: дальше считать незачем (иначе base^k до
+		// k=2^31 вешает процессор и память).
+		if room.Cmp(limit) >= 0 {
+			return true
+		}
 	}
-	return room.Cmp(big.NewInt(2<<30)) >= 0
+	return false
 }
 
 // parseXHTTPDownload переводит downloadSettings Xray (полный StreamConfig с
