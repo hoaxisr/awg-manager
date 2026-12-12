@@ -40,10 +40,11 @@ type Manifest struct {
 // чтобы HTTP-обработчик мог ответить ошибкой ДО отправки заголовков и уже
 // потом стримить архив, не собирая его целиком в памяти.
 func CheckDataDir(dataDir string) error {
-	dataDir = filepath.Clean(strings.TrimSpace(dataDir))
-	if dataDir == "" {
+	trimmed := strings.TrimSpace(dataDir)
+	if trimmed == "" {
 		return fmt.Errorf("data-dir не задан")
 	}
+	dataDir = filepath.Clean(trimmed)
 	info, err := os.Stat(dataDir)
 	if err != nil {
 		return fmt.Errorf("data-dir: %w", err)
@@ -195,10 +196,11 @@ func Restore(dataDir string, r io.Reader) error {
 	defer restoreMu.Unlock()
 	restoring.Store(true)
 	defer restoring.Store(false)
-	dataDir = filepath.Clean(strings.TrimSpace(dataDir))
-	if dataDir == "" {
+	trimmed := strings.TrimSpace(dataDir)
+	if trimmed == "" {
 		return fmt.Errorf("data-dir не задан")
 	}
+	dataDir = filepath.Clean(trimmed)
 	_, statErr := os.Stat(dataDir)
 	created := os.IsNotExist(statErr)
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
@@ -328,7 +330,11 @@ func moveInto(src, dst, rel string) error {
 // руках пользователя, прежние данные он и так заменял, а новые — в этом файле;
 // лечится повторным восстановлением. Возвращает число удалённых каталогов.
 func PruneRestoreLeftovers(dataDir string) int {
-	dataDir = filepath.Clean(strings.TrimSpace(dataDir))
+	trimmed := strings.TrimSpace(dataDir)
+	if trimmed == "" {
+		return 0
+	}
+	dataDir = filepath.Clean(trimmed)
 	parent := filepath.Dir(dataDir)
 	n := 0
 	for _, pattern := range []string{
