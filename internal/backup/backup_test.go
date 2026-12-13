@@ -995,3 +995,44 @@ func TestExport_WaitsForRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEmptyDataDirRejected(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	sentinel := filepath.Join(cwd, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dir := range []string{"", "   "} {
+		if err := CheckDataDir(dir); err == nil {
+			t.Errorf("CheckDataDir(%q) = nil, want error", dir)
+		}
+		if err := Export(dir, "1.0.0", io.Discard); err == nil {
+			t.Errorf("Export(%q) = nil, want error", dir)
+		}
+
+		archive := forgedArchive(t, map[string]string{
+			ManifestName:    validManifestJSON,
+			"settings.json": `{"schemaVersion":42}`,
+		})
+		if err := Restore(dir, bytes.NewReader(archive)); err == nil {
+			t.Errorf("Restore(%q) = nil, want error", dir)
+		}
+		if _, err := os.Stat(sentinel); err != nil {
+			t.Fatalf("Restore(%q) modified working directory: %v", dir, err)
+		}
+	}
+
+	leftover := filepath.Join(cwd, restoreTmpDir)
+	if err := os.MkdirAll(leftover, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if n := PruneRestoreLeftovers(""); n != 0 {
+		t.Errorf("PruneRestoreLeftovers(\"\") = %d, want 0", n)
+	}
+	if _, err := os.Stat(leftover); err != nil {
+		t.Fatalf("PruneRestoreLeftovers(\"\") removed directory in cwd: %v", err)
+	}
+}
