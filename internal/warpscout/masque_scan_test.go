@@ -190,10 +190,10 @@ func TestWaitSOCKSReady_WaitsForMasqueConnectAndFailsFast(t *testing.T) {
 	// 3. Туннель подключается с задержкой после бинда SOCKS — ждём "Connected to MASQUE server".
 	outWait := &limitedTailBuffer{}
 	_, _ = outWait.Write([]byte("2026/12/02 SOCKS proxy listening on 127.0.0.1:1080\n"))
-	go func() {
-		time.Sleep(150 * time.Millisecond)
+	timer := time.AfterFunc(150*time.Millisecond, func() {
 		_, _ = outWait.Write([]byte("2026/12/02 Connected to MASQUE server\n"))
-	}()
+	})
+	defer timer.Stop()
 	doneOK := make(chan struct{})
 	if err := waitSOCKSReady(context.Background(), ln.Addr().String(), doneOK, func() error { return nil }, outWait); err != nil {
 		t.Fatalf("expected waitSOCKSReady to succeed after Connected log, got %v", err)

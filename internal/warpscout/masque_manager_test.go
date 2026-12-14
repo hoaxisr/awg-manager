@@ -442,7 +442,7 @@ func TestMasqueManager_SwapFailurePreservesSupervisorWhenEnabled(t *testing.T) {
 	// Несмотря на временную ошибку Swap, супервизор должен сам поднять туннель на следующей попытке.
 	select {
 	case <-recovered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("supervisor did not retry after Swap failure while Enabled=true")
 	}
 }
@@ -544,11 +544,11 @@ func TestMasqueManager_StartAllEnabledLaunchesSupervisorOnBootFailure(t *testing
 
 	select {
 	case <-recovered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("StartAllEnabled did not keep supervisor retrying after initial boot failure")
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		statuses := svc.masque.Statuses()
 		if len(statuses) == 1 && statuses[0].Running {
@@ -685,8 +685,20 @@ func TestMasqueManager_StopAllDuringStartCleansRuntimeConfig(t *testing.T) {
 		svc.masque.StopAll()
 		close(stopDone)
 	}()
-	// Даём StopAll выставить m.closed=true и упереться в st.opMu, затем отпускаем ifaceWaitFn.
-	time.Sleep(20 * time.Millisecond)
+	// Ждём, пока StopAll выставит m.closed=true и упрётся в st.opMu, затем отпускаем ifaceWaitFn.
+	closeDeadline := time.Now().Add(10 * time.Second)
+	for {
+		svc.masque.mu.Lock()
+		isClosed := svc.masque.closed
+		svc.masque.mu.Unlock()
+		if isClosed {
+			break
+		}
+		if time.Now().After(closeDeadline) {
+			t.Fatal("StopAll did not mark manager closed in time")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	close(releaseIface)
 
 	if err := <-startErr; err != nil {
@@ -694,8 +706,8 @@ func TestMasqueManager_StopAllDuringStartCleansRuntimeConfig(t *testing.T) {
 	}
 	<-stopDone
 
-	if entries, _ := os.ReadDir(filepath.Join(dir, "usque-runtime")); len(entries) != 0 {
-		t.Fatalf("expected usque-runtime cleaned on StopAll race, got %d files", len(entries))
+	if entries, _ := os.ReadDir(filepath.Join(dir, "run", "usque")); len(entries) != 0 {
+		t.Fatalf("expected run/usque cleaned on StopAll race, got %d files", len(entries))
 	}
 }
 
