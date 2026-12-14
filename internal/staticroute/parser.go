@@ -20,32 +20,37 @@ func ParseBat(content string) (subnets []string, parseErrors []string) {
 			continue
 		}
 
-		lower := strings.ToLower(line)
-
-		// Skip non-route-add lines (comments, echo, delete, etc.)
-		if !strings.HasPrefix(lower, "route add") {
+		// Expected: route [-p] add <ip> mask <mask> <gateway> [metric ...]
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !strings.EqualFold(fields[0], "route") {
+			continue
+		}
+		idx := 1
+		if strings.EqualFold(fields[idx], "-p") {
+			idx++
+		}
+		if idx >= len(fields) || !strings.EqualFold(fields[idx], "add") {
 			continue
 		}
 
-		// Expected: route add <ip> mask <mask> <gateway> [metric ...]
-		fields := strings.Fields(line)
-		if len(fields) < 6 {
+		rest := fields[idx+1:]
+		if len(rest) < 4 {
 			parseErrors = append(parseErrors, fmt.Sprintf("too few fields: %s", line))
 			continue
 		}
 
-		// fields[0]="route", fields[1]="add", fields[2]=ip, fields[3]="mask", fields[4]=mask, fields[5]=gateway
-		if !strings.EqualFold(fields[3], "mask") {
+		// rest[0]=ip, rest[1]="mask", rest[2]=mask, rest[3]=gateway
+		if !strings.EqualFold(rest[1], "mask") {
 			parseErrors = append(parseErrors, fmt.Sprintf("expected 'mask' keyword: %s", line))
 			continue
 		}
 
-		ipStr := fields[2]
-		maskStr := fields[4]
+		ipStr := rest[0]
+		maskStr := rest[2]
 
 		ip := net.ParseIP(ipStr)
-		if ip == nil {
-			parseErrors = append(parseErrors, fmt.Sprintf("invalid IP %q: %s", ipStr, line))
+		if ip == nil || ip.To4() == nil {
+			parseErrors = append(parseErrors, fmt.Sprintf("invalid IPv4 %q: %s", ipStr, line))
 			continue
 		}
 
@@ -56,7 +61,7 @@ func ParseBat(content string) (subnets []string, parseErrors []string) {
 		}
 
 		// Normalize via net.ParseCIDR (e.g., 10.1.2.3/8 -> 10.0.0.0/8)
-		cidrStr := fmt.Sprintf("%s/%d", ip.String(), prefix)
+		cidrStr := fmt.Sprintf("%s/%d", ip.To4().String(), prefix)
 		_, ipNet, err := net.ParseCIDR(cidrStr)
 		if err != nil {
 			parseErrors = append(parseErrors, fmt.Sprintf("CIDR parse error for %q: %s", cidrStr, line))
@@ -68,7 +73,7 @@ func ParseBat(content string) (subnets []string, parseErrors []string) {
 			continue
 		}
 		seen[normalized] = struct{}{}
-		comment := extractBatComment(fields[6:])
+		comment := extractBatComment(rest[4:])
 		subnets = append(subnets, FormatSubnetComment(normalized, comment))
 	}
 
