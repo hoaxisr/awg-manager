@@ -336,9 +336,9 @@ func BuildConfWithOptions(a *Account, awg AWGParams, protocol, endpoint string, 
 
 var (
 	// Имя целиком в том виде, в каком его выдаёт панель: «WARP», «WARP HEL»,
-	// «WARP-in-WARP HEL», с необязательным номером в конце. Имя, к которому
-	// приложил руку пользователь, под шаблон не попадает и не трогается.
-	warpColoNameRe   = regexp.MustCompile(`^(WARP(?:-in-WARP)?)(?: ([A-Z]{3}))?( \d+)?$`)
+	// «WARP-in-WARP HEL», «WARP MASQUE HEL», с необязательным номером в конце.
+	// Имя, к которому приложил руку пользователь, под шаблон не попадает и не трогается.
+	warpColoNameRe   = regexp.MustCompile(`^(WARP(?:-in-WARP| MASQUE)?)(?: ([A-Z]{3}))?( \d+)?$`)
 	nonColoWarpWords = map[string]bool{
 		"AWG": true, "VPN": true, "PRO": true, "MAX": true, "DNS": true,
 		"WAN": true, "LAN": true, "NAT": true, "RAW": true, "TCP": true,

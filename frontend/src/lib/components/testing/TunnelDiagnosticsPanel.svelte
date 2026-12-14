@@ -15,7 +15,7 @@
 	import { PageContainer } from '$lib/components/layout';
 	import TunnelTestIcon from '$lib/components/tunnels/TunnelTestIcon.svelte';
 
-	type DiagnosticsKind = 'awg' | 'system' | 'singbox' | 'subscription' | 'firc';
+	type DiagnosticsKind = 'awg' | 'system' | 'masque' | 'singbox' | 'subscription' | 'firc';
 	type DiagnosticsSubject = 'tunnel' | 'subscription';
 	type DiagnosticsMode = 'page' | 'modal';
 
@@ -145,6 +145,7 @@
 	let diagnosticsTitlePrefix = $derived.by(() => {
 		if (kind === 'awg') return 'AWG';
 		if (kind === 'system') return 'AWG';
+		if (kind === 'masque') return 'MASQUE';
 		if (kind === 'singbox') return 'Sing-box';
 		if (kind === 'firc') return 'AWGM Route';
 		return 'subscription';
@@ -181,6 +182,8 @@
 				connectivityResult = await api.checkConnectivity(targetId);
 			} else if (kind === 'system') {
 				connectivityResult = await api.checkSystemTunnelConnectivity(targetId);
+			} else if (kind === 'masque') {
+				connectivityResult = await api.checkMasqueTunnelConnectivity(targetId);
 			} else if (kind === 'subscription' || (kind === 'firc' && iface)) {
 				connectivityResult = await api.singboxCheckConnectivity(targetId, iface);
 			} else {
@@ -216,6 +219,8 @@
 				ipResult = await api.checkIP(targetId, serviceURL || undefined);
 			} else if (kind === 'system') {
 				ipResult = await api.checkSystemTunnelIP(targetId, serviceURL || undefined);
+			} else if (kind === 'masque') {
+				ipResult = await api.checkMasqueTunnelIP(targetId, serviceURL || undefined);
 			} else if (kind === 'subscription' || (kind === 'firc' && iface)) {
 				ipResult = await api.singboxCheckIP(targetId, serviceURL || undefined, iface);
 			} else {
@@ -347,6 +352,35 @@
 		});
 	}
 
+	function runMasqueStreamPhase(
+		server: string,
+		port: number,
+		direction: 'download' | 'upload',
+	): Promise<SpeedTestResult> {
+		return new Promise((resolve, reject) => {
+			currentBandwidth = 0;
+			currentSecond = 0;
+			activeEventSource = api.masqueTunnelSpeedTestStream(
+				targetId,
+				server,
+				port,
+				direction,
+				(interval) => {
+					currentBandwidth = interval.bandwidth;
+					currentSecond = interval.second;
+				},
+				(result) => {
+					activeEventSource = null;
+					resolve(result);
+				},
+				(error) => {
+					activeEventSource = null;
+					reject(new Error(error));
+				},
+			);
+		});
+	}
+
 	function runSingboxStream(server: string, port: number): Promise<void> {
 		return new Promise((resolve, reject) => {
 			currentBandwidth = 0;
@@ -419,8 +453,13 @@
 		currentBandwidth = 0;
 		currentSecond = 0;
 
-		if (kind === 'awg' || kind === 'system') {
-			const runPhase = kind === 'system' ? runSystemStreamPhase : runAwgStreamPhase;
+		if (kind === 'awg' || kind === 'system' || kind === 'masque') {
+			const runPhase =
+				kind === 'system'
+					? runSystemStreamPhase
+					: kind === 'masque'
+						? runMasqueStreamPhase
+						: runAwgStreamPhase;
 
 			speedPhase = 'download';
 			try {
@@ -467,7 +506,7 @@
 
 		{#if connectivityResult}
 			<div class="test-result">
-				{#if kind === 'awg'}
+				{#if kind === 'awg' || kind === 'masque'}
 					{#if connectivityResult.connected}
 						<span class="result-success">
 							<CircleCheck size={24} aria-hidden="true" />

@@ -1,9 +1,15 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
-	import { SegmentedControl, Toggle } from '$lib/components/ui';
-	import type { SegmentedOption } from '$lib/components/ui';
-	import type { WarpFilters, WarpProtocol } from '$lib/types/warpscout';
+	import { Dropdown, SegmentedControl, Toggle } from '$lib/components/ui';
+	import type { DropdownOption, SegmentedOption } from '$lib/components/ui';
+	import type {
+		WarpFilters,
+		WarpMasqueTransport,
+		WarpProtocol,
+		WarpSignatureHostPreset,
+		WarpTargetMode,
+	} from '$lib/types/warpscout';
 	import ChipCodesEditor from './ChipCodesEditor.svelte';
 	import { LIMITS, QUICK_COLOS } from './warpscoutUi';
 
@@ -13,6 +19,7 @@
 		hideProtocol?: boolean;
 		/** Профиль ProtonVPN: колокейшны, протокол и Telegram к нему не относятся. */
 		proton?: boolean;
+		targetMode?: WarpTargetMode;
 		idPrefix: string;
 		actions?: Snippet;
 	}
@@ -22,13 +29,37 @@
 		disabled = false,
 		hideProtocol = false,
 		proton = false,
+		targetMode,
 		idPrefix,
 		actions,
 	}: Props = $props();
 
-	const protocolOptions = $derived<SegmentedOption<WarpProtocol>[]>([
-		{ value: 'awg', label: m.warpscout_proto_awg_full() },
-		{ value: 'wg', label: 'WireGuard' },
+	const protocolOptions = $derived.by<SegmentedOption<WarpProtocol>[]>(() => {
+		if (targetMode === 'masque') {
+			return [{ value: 'masque', label: m.warpscout_proto_masque() }];
+		}
+		if (targetMode) {
+			return [
+				{ value: 'awg', label: m.warpscout_proto_awg_full() },
+				{ value: 'wg', label: 'WireGuard' },
+			];
+		}
+		return [
+			{ value: 'awg', label: m.warpscout_proto_awg_full() },
+			{ value: 'wg', label: 'WireGuard' },
+			{ value: 'masque', label: m.warpscout_proto_masque() },
+		];
+	});
+	const masqueTransportOptions = $derived<SegmentedOption<WarpMasqueTransport>[]>([
+		{ value: 'auto', label: m.warpscout_masque_transport_auto() },
+		{ value: 'http3', label: 'HTTP/3' },
+		{ value: 'http2', label: 'HTTP/2' },
+	]);
+	const masqueSniPresetOptions = $derived<DropdownOption[]>([
+		{ value: 'default', label: m.protocols_host_preset_default() },
+		{ value: 'ru_whitelist', label: m.protocols_host_preset_ru_whitelist() },
+		{ value: 'cdn', label: m.protocols_host_preset_cdn() },
+		{ value: 'custom', label: m.protocols_host_preset_custom() },
 	]);
 </script>
 
@@ -100,6 +131,56 @@
 			/>
 		</div>
 	</div>
+
+	{#if filters.protocol === 'masque'}
+		<div class="masque-row">
+			<div class="field">
+				<div class="field-head">
+					<span class="ws-label">{m.warpscout_masque_transport_label()}</span>
+				</div>
+				<div class="seg-wrap">
+					<SegmentedControl
+						value={filters.masqueTransport ?? 'auto'}
+						options={masqueTransportOptions}
+						ariaLabel={m.warpscout_masque_transport_label()}
+						{disabled}
+						onchange={(v) => (filters.masqueTransport = v === 'auto' ? undefined : v)}
+					/>
+				</div>
+			</div>
+			<div class="field">
+				<div class="field-head">
+					<span class="ws-label">{m.warpscout_masque_sni_preset_label()}</span>
+				</div>
+				<Dropdown
+					value={filters.masqueSniPreset ?? 'default'}
+					options={masqueSniPresetOptions}
+					fullWidth
+					{disabled}
+					onchange={(v) => {
+						const p = v as WarpSignatureHostPreset;
+						filters.masqueSniPreset = p === 'default' ? undefined : p;
+						if (p !== 'custom') filters.masqueSni = undefined;
+					}}
+				/>
+			</div>
+			{#if filters.masqueSniPreset === 'custom'}
+				<div class="field field-sni-custom">
+					<div class="field-head">
+						<label class="ws-label" for={`${idPrefix}-masque-sni`}>{m.protocols_host_preset_custom()}</label>
+					</div>
+					<input
+						id={`${idPrefix}-masque-sni`}
+						class="field-input mono"
+						type="text"
+						placeholder={m.warpscout_masque_sni_custom_ph()}
+						bind:value={filters.masqueSni}
+						{disabled}
+					/>
+				</div>
+			{/if}
+		</div>
+	{/if}
 
 	<div class="filters-bar">
 		{#if !proton}
@@ -219,6 +300,20 @@
 	}
 	.mono {
 		font-family: var(--font-mono);
+	}
+	.masque-row {
+		display: grid;
+		grid-template-columns: auto minmax(10rem, 1fr);
+		gap: 0.5rem 0.65rem;
+		align-items: start;
+	}
+	.masque-row .field-sni-custom {
+		grid-column: 1 / -1;
+	}
+	@media (max-width: 640px) {
+		.masque-row {
+			grid-template-columns: 1fr;
+		}
 	}
 	.filters-bar {
 		display: flex;

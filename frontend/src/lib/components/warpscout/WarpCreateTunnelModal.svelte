@@ -10,16 +10,19 @@
 		WarpFilters,
 		WarpHit,
 		WarpLicenseWarning,
+		WarpMasqueParams,
 		WarpObfuscationSource,
 		WarpProtocol,
 		WarpRouteRef,
 		WarpTargetMode,
 		WarpTunnelRef,
+		WarpUsqueInfo,
 	} from '$lib/types/warpscout';
 	import WarpIpv4Notice from './WarpIpv4Notice.svelte';
 	import {
 		awg3SummaryTag,
 		countryFlag,
+		masqueSummary,
 		parseTunnelIpv4,
 		sanitizeFilters,
 		signatureProfileLabel,
@@ -32,6 +35,7 @@
 		hit: WarpHit;
 		/** Текущие фильтры сканера: протокол по умолчанию и фильтры профиля автопилота. */
 		filters: WarpFilters;
+		usque?: WarpUsqueInfo;
 		/** Адрес IPv4 по умолчанию из учётной записи WARP. */
 		accountAddressV4?: string;
 		/** Известные туннели и занятые IPv4-адреса роутера для проверки конфликтов. */
@@ -59,6 +63,7 @@
 	let {
 		hit,
 		filters,
+		usque,
 		accountAddressV4 = '',
 		targets = [],
 		usedIpv4 = [],
@@ -71,13 +76,18 @@
 		ondone,
 	}: Props = $props();
 
+	const isMasque = $derived(Boolean(hit.masque));
+	const masqueParams = $derived<WarpMasqueParams | undefined>(hit.masque);
+
 	const warpRoutes = $derived(
 		routes.filter((r) => r.kind === 'warp' && !!r.tunnelId && !!r.tunnelMode),
 	);
 	const initialVia = untrack(() => {
+		if (hit.masque) return '';
 		const r = routes.find((x) => x.name === scanIface && x.kind === 'warp' && !!x.tunnelId && !!x.tunnelMode);
 		return r ? `${r.tunnelMode}:${r.tunnelId}` : '';
 	});
+	const defaultMasqueName = untrack(() => `WARP MASQUE ${hit.colo || ''}`.trim());
 	const defaultDirectName = untrack(() => `WARP ${hit.colo || ''}`.trim());
 	const defaultCascadeName = untrack(() => `WARP-in-WARP ${hit.colo || ''}`.trim());
 
@@ -119,18 +129,34 @@
 		}),
 	]);
 
-	let name = $state(initialVia ? defaultCascadeName : defaultDirectName);
+	let name = $state(
+		untrack(() =>
+			hit.masque
+				? defaultMasqueName
+				: initialVia
+					? defaultCascadeName
+					: defaultDirectName,
+		),
+	);
 	let nameEdited = $state(false);
 	let addressEdited = $state(false);
 	let addressV4 = $state(
 		untrack(() =>
-			initialVia
-				? suggestFreeTunnelIpv4('172.16.0.3', targets, usedIpv4)
-				: accountAddressV4 || '172.16.0.2',
+			hit.masque
+				? suggestFreeTunnelIpv4(accountAddressV4 || '172.16.0.2', targets, usedIpv4)
+				: initialVia
+					? suggestFreeTunnelIpv4('172.16.0.3', targets, usedIpv4)
+					: accountAddressV4 || '172.16.0.2',
 		),
 	);
-	let mode = $state<WarpTargetMode>(initialVia ? 'native' : 'kernel');
-	let protocol = $state<WarpProtocol>(untrack(() => filters.protocol));
+	let mode = $state<WarpTargetMode>(
+		untrack(() =>
+			hit.masque ? 'masque' : initialVia ? 'native' : 'kernel',
+		),
+	);
+	let protocol = $state<WarpProtocol>(
+		untrack(() => (filters.protocol === 'masque' ? 'awg' : filters.protocol)),
+	);
 	let obfSourceKey = $state('');
 	let autopilot = $state(false);
 	let reuseAccount = $state(false);
@@ -142,9 +168,10 @@
 	// Внешний туннель выбран, но из списка исчез (удалён или стал защищённым,
 	// пока форма открыта): без него запрос ушёл бы как обычный прямой туннель
 	// под именем и адресом каскада.
-	const viaLost = $derived(viaKey !== '' && !viaRoute);
-	const isCascadeKernel = $derived(!!viaRoute && mode === 'kernel');
-	const isNativePlainWg = $derived(mode === 'native' && protocol === 'wg');
+	const viaLost = $derived(!isMasque && viaKey !== '' && !viaRoute);
+	const isCascadeKernel = $derived(!isMasque && !!viaRoute && mode === 'kernel');
+	const isNativePlainWg = $derived(!isMasque && mode === 'native' && protocol === 'wg');
+	const masqueOsUnsupported = $derived(isMasque && usque?.supportsTun === false);
 
 	function onViaChange(next: string): void {
 		viaKey = next;
@@ -166,7 +193,7 @@
 	const addrValid = $derived(parsedIp !== null);
 
 	async function submit(): Promise<void> {
-		if (!parsedIp || viaLost || isCascadeKernel || isNativePlainWg) return;
+		if (!parsedIp || viaLost || isCascadeKernel || isNativePlainWg || masqueOsUnsupported) return;
 		const enableAutopilot = autopilot && !autopilotLocked;
 		applying = true;
 		try {
@@ -174,16 +201,19 @@
 				action: 'create',
 				endpoint: hit.endpoint,
 				colo: hit.colo || undefined,
-				mode,
+				mode: isMasque ? 'masque' : mode,
 				name: name.trim() || undefined,
 				addressV4: parsedIp.normalized,
-				protocol,
-				viaMode: viaRoute?.tunnelMode,
-				viaId: viaRoute?.tunnelId,
-				awg: protocol === 'awg' ? (selectedObf ? selectedObf.awg : hit.awg) : undefined,
+				protocol: isMasque ? 'masque' : protocol,
+				viaMode: isMasque ? undefined : viaRoute?.tunnelMode,
+				viaId: isMasque ? undefined : viaRoute?.tunnelId,
+				awg: !isMasque && protocol === 'awg' ? (selectedObf ? selectedObf.awg : hit.awg) : undefined,
+				masque: isMasque ? masqueParams : undefined,
 				enableAutopilot,
-				filters: enableAutopilot ? sanitizeFilters({ ...filters, protocol }) : undefined,
-				reuseAccount: reuseAccount || undefined,
+				filters: enableAutopilot
+					? sanitizeFilters({ ...filters, protocol: isMasque ? 'masque' : protocol })
+					: undefined,
+				reuseAccount: (!isMasque && reuseAccount) || undefined,
 			});
 			const created = res.tunnel?.name || res.tunnel?.id || name;
 			notifications.success(
@@ -215,6 +245,12 @@
 			{#if hit.colo}· {hit.colo}{/if}
 			{#if hit.loc}{countryFlag(hit.loc)} {hit.loc}{/if}
 		</p>
+		{#if isMasque}
+			<p class="note">{m.warpscout_masque_create_note({ summary: masqueSummary(masqueParams) })}</p>
+			{#if masqueOsUnsupported}
+				<p class="note warn">{m.warpscout_masque_os5_required()}</p>
+			{/if}
+		{/if}
 		<label class="stack">
 			<span class="ws-label">{m.warpscout_field_name()}</span>
 			<input
@@ -225,10 +261,10 @@
 				maxlength={64}
 			/>
 		</label>
-		{#if viaLost}
+		{#if !isMasque && viaLost}
 			<p class="note warn">{m.warpscout_modal_via_lost()}</p>
 		{/if}
-		{#if warpRoutes.length > 0}
+		{#if !isMasque && warpRoutes.length > 0}
 			<div class="stack">
 				<Dropdown
 					label={m.warpscout_modal_via_label()}
@@ -262,48 +298,50 @@
 				}}
 			/>
 		</label>
-		<div class="stack">
-			<span class="ws-label">{m.warpscout_field_tunnel_mode()}</span>
-			<SegmentedControl
-				value={mode}
-				options={modeOptions}
-				ariaLabel={m.warpscout_field_tunnel_mode()}
-				onchange={(v) => (mode = v)}
-			/>
-			{#if isCascadeKernel}
-				<p class="note warn">{m.warpscout_modal_via_kernel_warn()}</p>
+		{#if !isMasque}
+			<div class="stack">
+				<span class="ws-label">{m.warpscout_field_tunnel_mode()}</span>
+				<SegmentedControl
+					value={mode}
+					options={modeOptions}
+					ariaLabel={m.warpscout_field_tunnel_mode()}
+					onchange={(v) => (mode = v)}
+				/>
+				{#if isCascadeKernel}
+					<p class="note warn">{m.warpscout_modal_via_kernel_warn()}</p>
+				{/if}
+			</div>
+			<div class="stack">
+				<span class="ws-label">{m.warpscout_field_protocol()}</span>
+				<SegmentedControl
+					value={protocol}
+					options={protocolOptions}
+					ariaLabel={m.warpscout_field_protocol()}
+					onchange={(v) => (protocol = v)}
+				/>
+				{#if isNativePlainWg}
+					<p class="note warn">{m.warpscout_modal_native_wg_warn()}</p>
+				{/if}
+			</div>
+			{#if protocol === 'awg' && obfuscationSources.length > 0}
+				<Dropdown
+					label={m.warpscout_modal_obf_label()}
+					value={obfSourceKey}
+					options={obfOptions}
+					fullWidth
+					onchange={(v) => (obfSourceKey = v)}
+				/>
+			{:else if protocol === 'awg' && hit.awg}
+				{@const awg3Tag = awg3SummaryTag(hit.awg)}
+				<p class="note">
+					{m.warpscout_create_obf_matched({
+						profile: signatureProfileLabel(hit.awg.signatureProfile),
+						jc: String(hit.awg.jc),
+						jmin: String(hit.awg.jmin),
+						jmax: String(hit.awg.jmax),
+					})}{#if hit.awg.generatedDomain} · <span class="mono">{hit.awg.generatedDomain}</span>{/if}{#if awg3Tag} · {awg3Tag}{/if}
+				</p>
 			{/if}
-		</div>
-		<div class="stack">
-			<span class="ws-label">{m.warpscout_field_protocol()}</span>
-			<SegmentedControl
-				value={protocol}
-				options={protocolOptions}
-				ariaLabel={m.warpscout_field_protocol()}
-				onchange={(v) => (protocol = v)}
-			/>
-			{#if isNativePlainWg}
-				<p class="note warn">{m.warpscout_modal_native_wg_warn()}</p>
-			{/if}
-		</div>
-		{#if protocol === 'awg' && obfuscationSources.length > 0}
-			<Dropdown
-				label={m.warpscout_modal_obf_label()}
-				value={obfSourceKey}
-				options={obfOptions}
-				fullWidth
-				onchange={(v) => (obfSourceKey = v)}
-			/>
-		{:else if protocol === 'awg' && hit.awg}
-			{@const awg3Tag = awg3SummaryTag(hit.awg)}
-			<p class="note">
-				{m.warpscout_create_obf_matched({
-					profile: signatureProfileLabel(hit.awg.signatureProfile),
-					jc: String(hit.awg.jc),
-					jmin: String(hit.awg.jmin),
-					jmax: String(hit.awg.jmax),
-				})}{#if hit.awg.generatedDomain} · <span class="mono">{hit.awg.generatedDomain}</span>{/if}{#if awg3Tag} · {awg3Tag}{/if}
-			</p>
 		{/if}
 		<Toggle
 			checked={autopilot && !autopilotLocked}
@@ -313,13 +351,15 @@
 			disabled={autopilotLocked}
 			onchange={(v) => (autopilot = v)}
 		/>
-		<Toggle
-			checked={reuseAccount}
-			size="sm"
-			label={m.warpscout_reuse_acct_create()}
-			hint={m.warpscout_reuse_acct_hint()}
-			onchange={(v) => (reuseAccount = v)}
-		/>
+		{#if !isMasque}
+			<Toggle
+				checked={reuseAccount}
+				size="sm"
+				label={m.warpscout_reuse_acct_create()}
+				hint={m.warpscout_reuse_acct_hint()}
+				onchange={(v) => (reuseAccount = v)}
+			/>
+		{/if}
 	</div>
 	{#snippet actions()}
 		<Button variant="ghost" onclick={onclose} disabled={applying}>
@@ -328,7 +368,7 @@
 		<Button
 			variant="primary"
 			loading={applying}
-			disabled={!addrValid || viaLost || isCascadeKernel || isNativePlainWg}
+			disabled={!addrValid || viaLost || isCascadeKernel || isNativePlainWg || masqueOsUnsupported}
 			onclick={submit}
 		>
 			{m.common_create()}

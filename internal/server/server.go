@@ -32,6 +32,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/geodata"
+	"github.com/hoaxisr/awg-manager/internal/opkgtun"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/presets"
 	"github.com/hoaxisr/awg-manager/internal/routing"
@@ -153,6 +154,8 @@ type Server struct {
 	singboxConfigPreviewFn     func() (string, error)
 	obfuscatorRelayChanged     func()
 	dnsCheckService            *dnscheck.Service
+	opkgPool                   *opkgtun.Pool
+	warpScoutStore             *warpscout.Store
 	warpScout                  *warpscout.Service
 	authMiddleware             *auth.Middleware
 	mcpKeys                    *storage.McpKeyStore
@@ -402,6 +405,16 @@ func (s *Server) SetDeviceProxyService(svc *deviceproxy.Service) {
 // SetDownloadService wires the shared downloader service.
 func (s *Server) SetDownloadService(svc *downloader.Service) {
 	s.downloadSvc = svc
+}
+
+// SetOpkgTunPool wires the shared OpkgTun index pool.
+func (s *Server) SetOpkgTunPool(pool *opkgtun.Pool) {
+	s.opkgPool = pool
+}
+
+// SetWarpScoutStore wires the pre-initialized WarpScout store so the pool and service share it.
+func (s *Server) SetWarpScoutStore(store *warpscout.Store) {
+	s.warpScoutStore = store
 }
 
 // SetSingboxRouterHandler wires the sing-box router HTTP handler so the

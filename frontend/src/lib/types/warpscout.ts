@@ -1,9 +1,64 @@
 // Типы модуля «WARP Сканер» (internal/warpscout, internal/api/warpscout.go).
 // Поля повторяют json-теги Go-структур один в один.
 
-export type WarpTargetMode = 'system' | 'native' | 'kernel';
+export type WarpTargetMode = 'system' | 'native' | 'kernel' | 'masque';
 export type WarpProfileMode = 'single' | 'multi';
-export type WarpProtocol = 'awg' | 'wg';
+export type WarpProtocol = 'awg' | 'wg' | 'masque';
+export type WarpMasqueTransport = 'auto' | 'http3' | 'http2';
+
+export interface WarpMasqueParams {
+	transport: 'http3' | 'http2' | string;
+	sni: string;
+	port?: number;
+}
+
+export interface WarpUsqueInfo {
+	available: boolean;
+	path?: string;
+	version?: string;
+	pinnedVersion: string;
+	installAvailable: boolean;
+	installing: boolean;
+	supportsTun: boolean;
+}
+
+export interface WarpMasqueAccount {
+	id: string;
+	endpointPubKey: string;
+	endpointV4: string;
+	endpointH2V4: string;
+	addressV4: string;
+	addressV6?: string;
+	accountType?: string;
+	warpPlus: boolean;
+	hasToken?: boolean;
+	createdAt: string;
+}
+
+export interface WarpMasqueTunnelStatus {
+	id: string;
+	name: string;
+	enabled: boolean;
+	running: boolean;
+	opkgIndex: number;
+	iface: string;
+	ndmsName: string;
+	addressV4: string;
+	endpoint: string;
+	masque: WarpMasqueParams;
+	warpPlus: boolean;
+	lastError?: string;
+	startedAt?: string;
+	createdAt: string;
+}
+
+import type { WarpAutopilotInfo } from './tunnels';
+
+export interface MasqueDashboardTunnel extends WarpMasqueTunnelStatus {
+	rxBytes?: number;
+	txBytes?: number;
+	warpAutopilot?: WarpAutopilotInfo;
+}
 
 export interface WarpAccount {
 	id: string;
@@ -56,6 +111,9 @@ export interface WarpFilters {
 	ports?: number[];
 	adaptive?: boolean;
 	searchSeconds?: number;
+	masqueTransport?: WarpMasqueTransport;
+	masqueSniPreset?: WarpSignatureHostPreset;
+	masqueSni?: string;
 }
 
 export interface WarpProfile {
@@ -109,6 +167,7 @@ export interface WarpHit {
 	loc: string;
 	warp: string;
 	tgOk: boolean;
+	masque?: WarpMasqueParams;
 }
 
 export interface WarpScanStatus {
@@ -138,6 +197,7 @@ export interface WarpSwapEvent {
 	pingMs: number;
 	ok: boolean;
 	error?: string;
+	masque?: WarpMasqueParams;
 }
 
 export interface WarpTraceResult {
@@ -211,7 +271,9 @@ export interface WarpEngineInfo {
 
 export interface WarpScoutState {
 	engine: WarpEngineInfo;
+	usque?: WarpUsqueInfo;
 	account: WarpAccount | null;
+	masqueAccount?: WarpMasqueAccount | null;
 	accountKeyInUseBy?: string;
 	accountKeyCheckError?: string;
 	hasInnerAccount?: boolean;
@@ -226,6 +288,7 @@ export interface WarpScoutState {
 	watch: WarpWatchStatus[] | null;
 	stats?: WarpProfileStats[] | null;
 	history: WarpSwapEvent[] | null;
+	masqueTunnels?: WarpMasqueTunnelStatus[] | null;
 	supportsAsc3?: boolean;
 	supportsKernelAwg31?: boolean;
 	proton?: ProtonAccount | null;
@@ -322,6 +385,7 @@ export interface WarpTunnelRef {
 	viaLabel?: string;
 	viaEndpoint?: string;
 	viaRunning?: boolean;
+	masque?: WarpMasqueParams;
 }
 
 export interface WarpScanRequest {
@@ -342,7 +406,9 @@ export interface WarpApplyRequest {
 	protocol?: WarpProtocol;
 	viaMode?: WarpTargetMode;
 	viaId?: string;
+	setVia?: boolean;
 	awg?: WarpAWGParams;
+	masque?: WarpMasqueParams;
 	enableAutopilot: boolean;
 	filters?: WarpFilters;
 	reuseAccount?: boolean;
@@ -375,4 +441,21 @@ export interface WarpExportRequest {
 export interface WarpExportResult {
 	filename: string;
 	content: string;
+}
+
+export interface WarpMasqueProbeResult {
+	ok: boolean;
+	latencyMs?: number;
+	colo?: string;
+	loc?: string;
+	warp?: string;
+	ip?: string;
+	error?: string;
+}
+
+export interface WarpSetTunnelViaRequest {
+	mode: WarpTargetMode;
+	targetId: string;
+	viaMode?: WarpTargetMode;
+	viaId?: string;
 }

@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
+	"github.com/hoaxisr/awg-manager/internal/warpscout"
 )
 
 type warpTestTunnelSvc struct {
@@ -55,9 +57,10 @@ func (s *warpTestSystemSvc) SetASCParams(context.Context, string, json.RawMessag
 
 func TestTunnelsAndSnapshot_WarpAutopilotOverlay(t *testing.T) {
 	watched := map[string]ndms.WarpAutopilotInfo{
-		"kernel:awg1":       {ProfileID: "wp1", ProfileName: "WARP Kernel", State: "ok"},
-		"native:awg2":       {ProfileID: "wp2", ProfileName: "WARP Native", State: "swapping"},
-		"system:Wireguard0": {ProfileID: "wp4", ProfileName: "WARP HEL", State: "ok"},
+		"kernel:awg1":            {ProfileID: "wp1", ProfileName: "WARP Kernel", State: "ok"},
+		"native:awg2":            {ProfileID: "wp2", ProfileName: "WARP Native", State: "swapping"},
+		"system:Wireguard0":      {ProfileID: "wp4", ProfileName: "WARP HEL", State: "ok"},
+		"masque:masque-3b602ff0": {ProfileID: "wp5", ProfileName: "WARP MASQUE DME", State: "ok"},
 	}
 	provider := func() map[string]ndms.WarpAutopilotInfo { return watched }
 
@@ -95,6 +98,40 @@ func TestTunnelsAndSnapshot_WarpAutopilotOverlay(t *testing.T) {
 	b.SetTunnelsHandler(th)
 	b.SetSystemTunnelsHandler(sh)
 	b.SetWarpAutopilotProvider(provider)
+	b.SetMasqueTunnelsProvider(func() []warpscout.MasqueTunnelStatus {
+		return []warpscout.MasqueTunnelStatus{
+			{
+				ID:        "masque-3b602ff0",
+				Name:      "WARP MASQUE DME",
+				Enabled:   true,
+				Running:   true,
+				OpkgIndex: 10,
+				Iface:     "opkgtun10",
+				NDMSName:  "OpkgTun10",
+				AddressV4: "172.16.0.3",
+				Endpoint:  "162.159.198.2:443",
+				Masque:    warpscout.MasqueParams{Transport: warpscout.MasqueTransportHTTP3, SNI: warpscout.MasqueDefaultSNI, Port: 443},
+			},
+			{
+				ID:        "masque-stopped",
+				Name:      "WARP MASQUE OFF",
+				Enabled:   false,
+				Running:   false,
+				OpkgIndex: 11,
+				Iface:     "opkgtun11",
+				NDMSName:  "OpkgTun11",
+				AddressV4: "172.16.0.4",
+				Endpoint:  "162.159.198.2:443",
+				Masque:    warpscout.MasqueParams{Transport: warpscout.MasqueTransportHTTP2, SNI: "ozon.ru", Port: 443},
+			},
+		}
+	})
+	b.readCounters = func(iface string) (int64, int64, error) {
+		if iface == "opkgtun10" {
+			return 1234, 5678, nil
+		}
+		return 0, 0, nil
+	}
 
 	snap1 := b.Build(context.Background())
 	tunnels1 := snap1["tunnels"].([]tunnelItem)
@@ -111,6 +148,15 @@ func TestTunnelsAndSnapshot_WarpAutopilotOverlay(t *testing.T) {
 	sys1 := snap1["system"].([]ndms.SystemWireguardTunnel)
 	if len(sys1) != 1 || sys1[0].WarpAutopilot == nil || sys1[0].WarpAutopilot.ProfileName != "WARP HEL" {
 		t.Fatalf("system warpAutopilot = %+v, want WARP HEL", sys1)
+	}
+	masque1 := snap1["masque"].([]MasqueTunnelDTO)
+	if len(masque1) != 2 || masque1[0].RxBytes != 1234 || masque1[0].TxBytes != 5678 ||
+		masque1[0].WarpAutopilot == nil || masque1[0].WarpAutopilot.ProfileName != "WARP MASQUE DME" {
+		t.Fatalf("masque snapshot = %+v", masque1)
+	}
+	rawStopped, _ := json.Marshal(masque1[1])
+	if strings.Contains(string(rawStopped), "0001-01-01") || strings.Contains(string(rawStopped), "startedAt") {
+		t.Fatalf("stopped MASQUE tunnel must omit startedAt in JSON, got %s", rawStopped)
 	}
 
 	// GET /api/tunnels?id=awg1 returns warpAutopilot.
@@ -154,7 +200,8 @@ func TestTunnelsAndSnapshot_WarpAutopilotOverlay(t *testing.T) {
 	snap2 := b.Build(context.Background())
 	tunnels2 := snap2["tunnels"].([]tunnelItem)
 	sys2 := snap2["system"].([]ndms.SystemWireguardTunnel)
-	if tunnels2[0].WarpAutopilot != nil || sys2[0].WarpAutopilot != nil {
-		t.Fatalf("expected cleared warpAutopilot, got tunnel=%+v system=%+v", tunnels2[0].WarpAutopilot, sys2[0].WarpAutopilot)
+	masque2 := snap2["masque"].([]MasqueTunnelDTO)
+	if tunnels2[0].WarpAutopilot != nil || sys2[0].WarpAutopilot != nil || masque2[0].WarpAutopilot != nil {
+		t.Fatalf("expected cleared warpAutopilot, got tunnel=%+v system=%+v masque=%+v", tunnels2[0].WarpAutopilot, sys2[0].WarpAutopilot, masque2[0].WarpAutopilot)
 	}
 }

@@ -911,6 +911,7 @@ func (s *Server) registerWarpScoutRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if ws == nil {
 		return
 	}
+	ws.SetSettingsStore(s.settings)
 	mux.HandleFunc("/api/warpscout/state", h.guarded(ws.State))
 	mux.HandleFunc("/api/warpscout/targets", h.guarded(ws.Targets))
 	mux.HandleFunc("/api/warpscout/account/register", h.guarded(ws.Register))
@@ -933,6 +934,15 @@ func (s *Server) registerWarpScoutRoutes(mux *http.ServeMux, h *routeHandlers) {
 	mux.HandleFunc("/api/warpscout/proton/refresh", h.guarded(ws.ProtonRefresh))
 	mux.HandleFunc("/api/warpscout/proton/ping", h.guarded(ws.ProtonPing))
 	mux.HandleFunc("/api/warpscout/proton/delete", h.guarded(ws.ProtonDelete))
+	mux.HandleFunc("/api/warpscout/usque/install", h.guarded(ws.UsqueInstall))
+	mux.HandleFunc("/api/warpscout/masque/tunnels/start", h.guarded(ws.MasqueStart))
+	mux.HandleFunc("/api/warpscout/masque/tunnels/stop", h.guarded(ws.MasqueStop))
+	mux.HandleFunc("/api/warpscout/masque/tunnels/delete", h.guarded(ws.MasqueDelete))
+	mux.HandleFunc("/api/warpscout/masque/tunnels/probe", h.guarded(ws.MasqueProbe))
+	mux.HandleFunc("/api/warpscout/masque/tunnels/test-connectivity", h.guarded(ws.MasqueTestConnectivity))
+	mux.HandleFunc("/api/warpscout/masque/tunnels/test-ip", h.guarded(ws.MasqueTestIP))
+	mux.HandleFunc("/api/warpscout/masque/tunnels/test-speed", h.guarded(ws.MasqueTestSpeed))
+	mux.HandleFunc("/api/warpscout/tunnel/via", h.guarded(ws.SetTunnelVia))
 }
 
 // wireCrossHandlers — event-bus and cross-handler wiring (no route registrations of its own except hook aliases).
@@ -973,6 +983,7 @@ func (s *Server) wireCrossHandlers(mux *http.ServeMux, h *routeHandlers) {
 		h.tunnelsHandler.SetWarpAutopilotProvider(wp)
 		h.systemTunnelHandler.SetWarpAutopilotProvider(wp)
 		tsb.SetWarpAutopilotProvider(wp)
+		tsb.SetMasqueTunnelsProvider(s.warpScout.MasqueStatuses)
 	}
 
 	// Injects the composite {tunnels, external, system} builder used by

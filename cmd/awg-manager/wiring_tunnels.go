@@ -34,6 +34,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tunnel/state"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wan"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wg"
+	"github.com/hoaxisr/awg-manager/internal/warpscout"
 )
 
 // setupTunnels wires the tunnel core (wg/backend/state/firewall, NDMS
@@ -102,11 +103,18 @@ func (a *app) setupTunnels() {
 	// Create the main tunnel service
 	a.tunnelService = service.New(a.awgStore, a.nwgOp, a.operator, a.stateMgr, a.wanModel, a.loggingService)
 
-	// Пять владельцев пула OpkgTun собираются ЗДЕСЬ и раздаются готовыми:
+	wsStore, wsErr := warpscout.NewStore(a.dataDir, warpscout.NewLocalCipher(a.dataDir))
+	if wsErr != nil {
+		a.bootLog.Warn("warpscout-store", "", wsErr.Error())
+	} else {
+		a.warpScoutStore = wsStore
+	}
+
+	// Шесть владельцев пула OpkgTun собираются ЗДЕСЬ и раздаются готовыми:
 	// состав общий на всех, кто выдаёт номера (opkgTunOwners).
 	opkgIndices := &routerOpkgTunIndexAdapter{store: a.ndmsQueries.Interfaces}
 	a.opkgTunOwners = newOpkgTunOwners(ndmsSource(opkgIndices, a.settingsStore), liveSource(opkgIndices),
-		a.awgStore, a.settingsStore)
+		a.awgStore, a.settingsStore, a.warpScoutStore)
 	// Пул собирается ОДИН на процесс и тем же составом: второй экземпляр
 	// означал бы две очереди на выбор, то есть отсутствие атомарности.
 	a.opkgPool = opkgtun.NewPool(opkgtun.CeilingForHost(), a.opkgTunOwners.all()...)

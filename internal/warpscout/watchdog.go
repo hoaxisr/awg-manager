@@ -307,7 +307,7 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 		})
 		return
 	}
-	if !proton && s.d.Store.Account() == nil {
+	if !proton && p.TargetMode != TargetMasque && s.d.Store.Account() == nil {
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
 			ws.State, ws.Message, ws.LastCheck = WatchNoAccount, "зарегистрируйте учётную запись WARP", now
 		})
@@ -321,7 +321,7 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 		})
 		return
 	}
-	ref, err := s.d.Tunnels.Get(ctx, p.TargetMode, p.TargetID)
+	ref, err := s.getTargetRef(ctx, p.TargetMode, p.TargetID)
 	if err != nil || ref == nil {
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
 			ws.State, ws.LastCheck = WatchTargetMissing, now
@@ -431,6 +431,10 @@ func (s *Service) liveProfileName(id, fallback string) string {
 
 func (s *Service) swap(ctx context.Context, p Profile, ref *TunnelRef, reason string, st *watcherState) {
 	p.Name = s.liveProfileName(p.ID, p.Name)
+	if p.TargetMode == TargetMasque || p.Filters.Protocol == ProtocolMasque {
+		s.swapMasque(ctx, p, ref, reason, st)
+		return
+	}
 	if s.d.Store.Account() == nil {
 		return
 	}
@@ -538,7 +542,7 @@ func (s *Service) swap(ctx context.Context, p Profile, ref *TunnelRef, reason st
 		s.finishSwap(ctx, p, ev, st, fmt.Errorf("параметры обфускации: %w", err), nil, false, false)
 		return
 	}
-	if err := s.d.Tunnels.SwapEndpoint(ctx, p.TargetMode, p.TargetID, best.Endpoint, swapOpts); err != nil {
+	if err := s.swapTarget(ctx, p.TargetMode, p.TargetID, best.Endpoint, swapOpts); err != nil {
 		s.finishSwap(ctx, p, ev, st, fmt.Errorf("подмена endpoint: %w", err), nil, false, false)
 		return
 	}
@@ -556,7 +560,7 @@ func (s *Service) swap(ctx context.Context, p Profile, ref *TunnelRef, reason st
 		verifyErr error
 		verified  *TraceResult
 	)
-	cur, err := s.d.Tunnels.Get(ctx, p.TargetMode, p.TargetID)
+	cur, err := s.getTargetRef(ctx, p.TargetMode, p.TargetID)
 	switch {
 	case err != nil:
 		verifyErr = fmt.Errorf("после подмены не удалось проверить туннель: %w", err)
@@ -589,6 +593,122 @@ func (s *Service) swap(ctx context.Context, p Profile, ref *TunnelRef, reason st
 			ev.Colo, ev.Loc = tr.Colo, tr.Loc
 			if tr.Colo != "" {
 				curName = s.syncTunnelColoName(ctx, p.TargetMode, p.TargetID, curName, tr.Colo)
+			}
+		}
+	}
+	if p.Name == ref.Name && curName != ref.Name {
+		p.Name = curName
+		ev.ProfileName = curName
+	}
+	s.finishSwap(ctx, p, ev, st, verifyErr, verified, false, true)
+}
+
+func (s *Service) swapMasque(ctx context.Context, p Profile, ref *TunnelRef, reason string, st *watcherState) {
+	info := s.usqueInfo()
+	if !info.Available || info.Path == "" {
+		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
+			ws.State, ws.Message = WatchEngineMissing, "usque не установлен — установите бинарник"
+		})
+		return
+	}
+	if !s.engineMu.TryLock() {
+		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
+			ws.State, ws.Message = WatchEngineBusy, "сканер занят — повтор на следующей проверке"
+		})
+		return
+	}
+	defer s.engineMu.Unlock()
+	s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
+		ws.State, ws.Message = WatchSwapping, "подбор нового SNI/транспорта MASQUE: "+reason
+	})
+	s.logWarn("autopilot", p.Name, "Переподключение MASQUE: "+reason)
+
+	ev := SwapEvent{
+		At: s.d.Now(), ProfileID: p.ID, ProfileName: p.Name,
+		TargetMode: p.TargetMode, TargetID: p.TargetID,
+		Reason: reason, OldEndpoint: ref.Endpoint,
+	}
+
+	var acct *MasqueAccount
+	if tun, ok := s.d.Store.GetMasqueTunnel(p.TargetID); ok && tun.Account.PrivateKey != "" {
+		a := tun.Account
+		acct = &a
+	}
+	if acct == nil {
+		var err error
+		acct, err = s.ensureMasqueAccount(ctx)
+		if err != nil {
+			s.finishSwap(ctx, p, ev, st, fmt.Errorf("учётная запись MASQUE: %w", err), nil, false, false)
+			return
+		}
+	}
+
+	var exclude []string
+	if ref.Masque != nil {
+		exclude = append(exclude, ref.Masque.Transport+"|"+ref.Masque.SNI+"|"+ref.Endpoint)
+	}
+	scanCtx, cancel := context.WithTimeout(ctx, swapScanDeadline)
+	hits, runErr := s.probeMasqueCandidates(scanCtx, info.Path, acct, p.Filters, swapScanMaxHits, 0, exclude, nil)
+	cancel()
+	if ctx.Err() != nil {
+		return
+	}
+	if len(hits) == 0 {
+		if runErr == nil {
+			runErr = errors.New("не найдено рабочих параметров MASQUE")
+		}
+		s.finishSwap(ctx, p, ev, st, runErr, nil, true, false)
+		return
+	}
+	best := hits[0]
+	ev.NewEndpoint, ev.Colo, ev.Loc, ev.PingMs, ev.Masque = best.Endpoint, best.Colo, best.Loc, best.PingMs, best.Masque
+	if err := s.swapTarget(ctx, TargetMasque, p.TargetID, best.Endpoint, SwapOptions{Protocol: ProtocolMasque, Masque: best.Masque}); err != nil {
+		s.finishSwap(ctx, p, ev, st, fmt.Errorf("применение MASQUE: %w", err), nil, false, false)
+		return
+	}
+	curName := ref.Name
+	if best.Colo != "" {
+		curName = s.syncTunnelColoName(ctx, TargetMasque, p.TargetID, curName, best.Colo)
+	}
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(verifyAfterSwap):
+	}
+	var (
+		verifyErr error
+		verified  *TraceResult
+	)
+	cur, err := s.getTargetRef(ctx, TargetMasque, p.TargetID)
+	switch {
+	case err != nil:
+		verifyErr = fmt.Errorf("после переключения MASQUE не удалось проверить туннель: %w", err)
+	case cur == nil || !cur.Running:
+		verifyErr = errors.New("после переключения MASQUE туннель выключен")
+	default:
+		if cur.Name != "" {
+			curName = cur.Name
+		}
+		tr, terr := s.d.Prober.Trace(ctx, cur.Iface)
+		if terr != nil && verifyRetryDelay > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(verifyRetryDelay):
+			}
+			tr, terr = s.d.Prober.Trace(ctx, cur.Iface)
+		}
+		if terr == nil {
+			t := tr
+			verified = &t
+		}
+		if r, _ := evaluate(tr, terr, p.Filters); r != "" {
+			verifyErr = errors.New("после переключения MASQUE: " + r)
+		} else {
+			ev.Colo, ev.Loc = tr.Colo, tr.Loc
+			if tr.Colo != "" {
+				curName = s.syncTunnelColoName(ctx, TargetMasque, p.TargetID, curName, tr.Colo)
 			}
 		}
 	}

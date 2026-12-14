@@ -25,7 +25,9 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 	"github.com/hoaxisr/awg-manager/internal/sys/httpclient"
+	"github.com/hoaxisr/awg-manager/internal/testing"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
+	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/systemtunnel"
 	"github.com/hoaxisr/awg-manager/internal/warpscout"
@@ -57,12 +59,40 @@ type WarpTunnelOps struct {
 	RotateKernelPort func(ctx context.Context, iface string) error
 	// ProtonKey — открытый ключ подключённой учётной записи ProtonVPN ("" — нет).
 	ProtonKey func() string
+	// MasqueStatuses возвращает актуальные состояния управляемых WARP MASQUE-туннелей
+	// (для каскадов WARP-in-WARP и populateViaInfo).
+	MasqueStatuses func() []warpscout.MasqueTunnelStatus
 }
 
 // isProtonKey — туннель с локальным ключом pub работает на учётной записи ProtonVPN.
 func (o *WarpTunnelOps) isProtonKey(pub string) bool {
 	pub = strings.TrimSpace(pub)
 	return pub != "" && o.ProtonKey != nil && pub == o.ProtonKey()
+}
+
+func (o *WarpTunnelOps) masqueStatuses() []warpscout.MasqueTunnelStatus {
+	if o == nil || o.MasqueStatuses == nil {
+		return nil
+	}
+	return o.MasqueStatuses()
+}
+
+func masqueRefFromStatus(st warpscout.MasqueTunnelStatus) warpscout.TunnelRef {
+	return warpscout.TunnelRef{
+		Mode:      warpscout.TargetMasque,
+		ID:        st.ID,
+		Name:      st.Name,
+		Iface:     st.Iface,
+		Endpoint:  st.Endpoint,
+		AddressV4: st.AddressV4,
+		IsWarp:    true,
+		Running:   st.Running,
+		Masque: &warpscout.MasqueParams{
+			Transport: st.Masque.Transport,
+			SNI:       st.Masque.SNI,
+			Port:      st.Masque.Port,
+		},
+	}
 }
 
 func (o *WarpTunnelOps) supportsASC3() bool {
@@ -341,6 +371,23 @@ func (o *WarpTunnelOps) populateViaInfoSeeded(ctx context.Context, refs []warpsc
 			byKey[s.InterfaceName] = info
 		}
 	}
+	for _, mt := range o.masqueStatuses() {
+		info := parentTunnelInfo{
+			mode:        warpscout.TargetMasque,
+			id:          mt.ID,
+			name:        mt.Name,
+			kernelIface: mt.Iface,
+			endpoint:    mt.Endpoint,
+			running:     mt.Running,
+		}
+		byKey["masque:"+mt.ID] = info
+		if ndmsName := strings.TrimSpace(mt.NDMSName); ndmsName != "" {
+			byKey[ndmsName] = info
+		}
+		if iface := strings.TrimSpace(mt.Iface); iface != "" {
+			byKey[iface] = info
+		}
+	}
 
 	for i := range refs {
 		viaKey := viaRaw[string(refs[i].Mode)+":"+refs[i].ID]
@@ -542,6 +589,17 @@ func (o *WarpTunnelOps) Get(ctx context.Context, mode warpscout.TargetMode, id s
 			o.populateViaInfoSeeded(ctx, slice, seedVia)
 		}
 		return &slice[0], nil
+	case warpscout.TargetMasque:
+		if o.MasqueStatuses == nil {
+			return nil, errors.New("MASQUE-туннели недоступны")
+		}
+		for _, mt := range o.MasqueStatuses() {
+			if mt.ID == id {
+				ref := masqueRefFromStatus(mt)
+				return &ref, nil
+			}
+		}
+		return nil, fmt.Errorf("MASQUE-туннель %s не найден", id)
 	}
 	return nil, fmt.Errorf("неизвестный тип туннеля %q", mode)
 }
@@ -556,6 +614,9 @@ func (o *WarpTunnelOps) resolveOuterNDMS(ctx context.Context, viaMode warpscout.
 	}
 	if !ref.IsWarp {
 		return "", "", warpscout.ErrNotWarp
+	}
+	if ref.ViaIface != "" || strings.TrimSpace(ref.ViaTunnelID) != "" {
+		return "", "", fmt.Errorf("%w: нельзя строить каскад поверх другого каскадного туннеля «%s»", warpscout.ErrInvalidInput, ref.Name)
 	}
 	switch viaMode {
 	case warpscout.TargetSystem:
@@ -574,6 +635,18 @@ func (o *WarpTunnelOps) resolveOuterNDMS(ctx context.Context, viaMode warpscout.
 		return fmt.Sprintf("Wireguard%d", st.NWGIndex), st.Name, nil
 	case warpscout.TargetKernel:
 		return tunnel.NewNames(viaID).NDMSName, ref.Name, nil
+	case warpscout.TargetMasque:
+		for _, mt := range o.masqueStatuses() {
+			if mt.ID != viaID {
+				continue
+			}
+			ndmsName := strings.TrimSpace(mt.NDMSName)
+			if ndmsName == "" {
+				return "", "", fmt.Errorf("у внешнего туннеля %s не назначен интерфейс OpkgTun", mt.Name)
+			}
+			return ndmsName, mt.Name, nil
+		}
+		return "", "", fmt.Errorf("внешний MASQUE-туннель %s не найден", viaID)
 	default:
 		return "", "", fmt.Errorf("неизвестный тип внешнего туннеля %q", viaMode)
 	}
@@ -906,6 +979,201 @@ func (o *WarpTunnelOps) SwapEndpoint(ctx context.Context, mode warpscout.TargetM
 		return o.swapManaged(ctx, id, endpoint, opts)
 	case warpscout.TargetSystem:
 		return o.swapSystem(ctx, id, ref, endpoint, opts)
+	}
+	return fmt.Errorf("неизвестный тип туннеля %q", mode)
+}
+
+// SetVia меняет каскад (интерфейс подключения `connect via`) существующего
+// Native WG или системного WireGuard-туннеля. Пустой viaID переводит туннель на
+// прямой маршрут через WAN.
+func (o *WarpTunnelOps) SetVia(ctx context.Context, mode warpscout.TargetMode, id string, viaMode warpscout.TargetMode, viaID string) error {
+	ref, err := o.Get(ctx, mode, id)
+	if err != nil {
+		return err
+	}
+	if ref.Protected {
+		return fmt.Errorf("%w: %s", warpscout.ErrProtected, ref.ProtectReason)
+	}
+	if mode != warpscout.TargetNative && mode != warpscout.TargetSystem {
+		return fmt.Errorf("%w: смена каскада поддерживается только для Native WG и системных туннелей", warpscout.ErrInvalidInput)
+	}
+	viaID = strings.TrimSpace(viaID)
+	var outerNDMS, outerLabel string
+	if viaID != "" {
+		if viaMode == mode && viaID == id {
+			return fmt.Errorf("%w: туннель не может идти через сам себя", warpscout.ErrInvalidInput)
+		}
+		if list, lerr := o.List(ctx); lerr == nil {
+			for i := range list {
+				t := &list[i]
+				if t.Mode == mode && t.ID == id {
+					continue
+				}
+				if (t.ViaMode == mode && strings.TrimSpace(t.ViaTunnelID) == id) ||
+					(ref.Iface != "" && t.ViaIface == ref.Iface) {
+					return fmt.Errorf("%w: через этот туннель уже настроен каскад (%s)", warpscout.ErrInvalidInput, t.Name)
+				}
+			}
+		}
+		outerNDMS, outerLabel, err = o.resolveOuterNDMS(ctx, viaMode, viaID)
+		if err != nil {
+			return err
+		}
+	}
+	newLabel := ""
+	if outerLabel != "" {
+		newLabel = "Через " + outerLabel
+	}
+	newActiveWAN := ""
+	if outerNDMS != "" && o.Queries != nil && o.Queries.Interfaces != nil {
+		newActiveWAN = strings.TrimSpace(o.Queries.Interfaces.ResolveSystemName(ctx, outerNDMS))
+	}
+	return o.applyViaRaw(ctx, mode, id, outerNDMS, newLabel, newActiveWAN)
+}
+
+// BackupVia снимает текущую привязку маршрута (в т.ч. сырой WAN-интерфейс)
+// и возвращает функцию отката для восстановления после сбоя swap.
+func (o *WarpTunnelOps) BackupVia(ctx context.Context, mode warpscout.TargetMode, id string) (func(context.Context) error, error) {
+	switch mode {
+	case warpscout.TargetNative:
+		if o.Store == nil {
+			return nil, errors.New("хранилище туннелей недоступно")
+		}
+		cur, err := o.Store.Get(id)
+		if err != nil {
+			return nil, err
+		}
+		prevISP := cur.ISPInterface
+		prevLabel := cur.ISPInterfaceLabel
+		prevActiveWAN := cur.ActiveWAN
+		return func(rctx context.Context) error {
+			return o.applyViaRaw(rctx, mode, id, prevISP, prevLabel, prevActiveWAN)
+		}, nil
+	case warpscout.TargetSystem:
+		if o.System == nil {
+			return nil, errors.New("системные туннели недоступны")
+		}
+		sys, err := o.System.Get(ctx, id)
+		if err != nil || sys == nil {
+			return nil, fmt.Errorf("системный туннель %s не найден", id)
+		}
+		prevVia := ""
+		if sys.Peer != nil {
+			prevVia = strings.TrimSpace(sys.Peer.Via)
+		}
+		return func(rctx context.Context) error {
+			return o.applyViaRaw(rctx, mode, id, prevVia, "", "")
+		}, nil
+	}
+	return nil, fmt.Errorf("неизвестный тип туннеля %q", mode)
+}
+
+func (o *WarpTunnelOps) applyViaRaw(ctx context.Context, mode warpscout.TargetMode, id, viaNDMS, newLabel, newActiveWAN string) error {
+	ref, err := o.Get(ctx, mode, id)
+	if err != nil {
+		return err
+	}
+	if ref.Protected {
+		return fmt.Errorf("%w: %s", warpscout.ErrProtected, ref.ProtectReason)
+	}
+	switch mode {
+	case warpscout.TargetNative:
+		if o.Store == nil {
+			return errors.New("хранилище туннелей недоступно")
+		}
+		cur, err := o.Store.Get(id)
+		if err != nil {
+			return err
+		}
+		needsProxyRestart := false
+		if cur.ISPInterface != viaNDMS && o.Svc != nil && cur.Enabled && nwg.UsesProxyPath(&cur.Interface) {
+			if tw, gerr := o.Svc.Get(ctx, id); gerr == nil && tw != nil &&
+				(tw.State == tunnel.StateRunning || tw.State == tunnel.StateStarting || tw.State == tunnel.StateBroken) {
+				needsProxyRestart = true
+			}
+		}
+		prevISP := cur.ISPInterface
+		prevLabel := cur.ISPInterfaceLabel
+		prevActiveWAN := cur.ActiveWAN
+		if err := o.Store.Update(id, func(t *storage.AWGTunnel) error {
+			t.ISPInterface = viaNDMS
+			t.ISPInterfaceLabel = newLabel
+			t.ActiveWAN = newActiveWAN
+			return nil
+		}); err != nil {
+			return err
+		}
+		rollbackStore := func() {
+			_ = o.Store.Update(id, func(t *storage.AWGTunnel) error {
+				t.ISPInterface = prevISP
+				t.ISPInterfaceLabel = prevLabel
+				t.ActiveWAN = prevActiveWAN
+				return nil
+			})
+		}
+		var rollbackNDMS func(context.Context)
+		if cur.NWGIndex >= 0 && o.Commands != nil && o.Commands.Wireguard != nil && o.Queries != nil && o.Queries.Interfaces != nil {
+			ndmsName := fmt.Sprintf("Wireguard%d", cur.NWGIndex)
+			iface, _, present, cerr := o.Queries.Interfaces.Confirm(ctx, ndmsName)
+			if cerr != nil {
+				rollbackStore()
+				return cerr
+			}
+			if present {
+				if serr := o.Commands.Wireguard.SetPeerConnectVia(ctx, iface, cur.Peer.PublicKey, viaNDMS); serr != nil {
+					rollbackStore()
+					return serr
+				}
+				rollbackNDMS = func(rctx context.Context) {
+					_ = o.Commands.Wireguard.SetPeerConnectVia(rctx, iface, cur.Peer.PublicKey, prevISP)
+				}
+			}
+		}
+		if o.Tunnels != nil && o.Tunnels.orch != nil {
+			o.Tunnels.orch.RefreshTunnelState(id)
+		}
+		if needsProxyRestart {
+			if rerr := o.Svc.Restart(ctx, id); rerr != nil {
+				undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer cancel()
+				rollbackStore()
+				if rollbackNDMS != nil {
+					rollbackNDMS(undoCtx)
+				}
+				if o.Tunnels != nil {
+					if o.Tunnels.orch != nil {
+						o.Tunnels.orch.RefreshTunnelState(id)
+					}
+					o.Tunnels.publishTunnelList(undoCtx)
+				}
+				return fmt.Errorf("перезапуск proxy-туннеля после смены каскада: %w", rerr)
+			}
+		}
+		if o.Tunnels != nil {
+			o.Tunnels.publishTunnelList(ctx)
+		}
+		return nil
+	case warpscout.TargetSystem:
+		if o.Commands == nil || o.Commands.Wireguard == nil || o.Queries == nil || o.Queries.Interfaces == nil {
+			return errors.New("NDMS недоступен")
+		}
+		if strings.TrimSpace(ref.PeerPublicKey) == "" {
+			return errors.New("у системного туннеля не найден publicKey пира")
+		}
+		iface, _, present, err := o.Queries.Interfaces.Confirm(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !present {
+			return fmt.Errorf("интерфейс %s не найден в NDMS", id)
+		}
+		if err := o.Commands.Wireguard.SetPeerConnectVia(ctx, iface, ref.PeerPublicKey, viaNDMS); err != nil {
+			return err
+		}
+		if o.Tunnels != nil {
+			o.Tunnels.publishTunnelList(ctx)
+		}
+		return nil
 	}
 	return fmt.Errorf("неизвестный тип туннеля %q", mode)
 }
@@ -1560,13 +1828,43 @@ func findListeningLocalProxy(port int) string {
 // WarpScoutHandler — REST модуля «WARP Сканер» (раздел «Инструменты»).
 // Доступен на всех уровнях интерфейса.
 type WarpScoutHandler struct {
-	svc *warpscout.Service
-	log *logging.ScopedLogger
+	svc      *warpscout.Service
+	log      *logging.ScopedLogger
+	settings *storage.SettingsStore
 }
 
 // NewWarpScoutHandler создаёт хендлер.
 func NewWarpScoutHandler(svc *warpscout.Service, appLog logging.AppLogger) *WarpScoutHandler {
 	return &WarpScoutHandler{svc: svc, log: logging.NewScopedLogger(appLog, logging.GroupTunnel, logging.SubWarpScout)}
+}
+
+// SetSettingsStore привязывает SettingsStore для чтения URL проверки связности.
+func (h *WarpScoutHandler) SetSettingsStore(s *storage.SettingsStore) {
+	h.settings = s
+}
+
+func (h *WarpScoutHandler) connectivityCheckURL() string {
+	if h == nil || h.settings == nil {
+		return storage.DefaultConnectivityCheckURL
+	}
+	settings, err := h.settings.Get()
+	if err != nil || settings == nil || strings.TrimSpace(settings.ConnectivityCheckURL) == "" {
+		return storage.DefaultConnectivityCheckURL
+	}
+	return strings.TrimSpace(settings.ConnectivityCheckURL)
+}
+
+func (h *WarpScoutHandler) findMasqueStatus(id string) (*warpscout.MasqueTunnelStatus, bool) {
+	if h == nil || h.svc == nil {
+		return nil, false
+	}
+	for _, st := range h.svc.MasqueStatuses() {
+		if st.ID == id {
+			c := st
+			return &c, true
+		}
+	}
+	return nil, false
 }
 
 func (h *WarpScoutHandler) fail(w http.ResponseWriter, err error) {
@@ -1585,7 +1883,7 @@ func (h *WarpScoutHandler) fail(w http.ResponseWriter, err error) {
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "WARP_NOT_WARP")
 	case errors.Is(err, warpscout.ErrInvalidInput):
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_INPUT")
-	case errors.Is(err, tunnel.ErrOperationInProgress):
+	case errors.Is(err, tunnel.ErrOperationInProgress), errors.Is(err, warpscout.ErrUsqueInstalling):
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "OPERATION_IN_PROGRESS")
 	case errors.As(err, &editErr):
 		// Отказ штатной правки туннеля (подмена endpoint) — её статус и код.
@@ -1982,4 +2280,274 @@ func (h *WarpScoutHandler) Export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Success(w, res)
+}
+
+type warpMasqueIDRequest struct {
+	ID string `json:"id"`
+}
+
+// UsqueInstall скачивает и устанавливает бинарник usque для WARP MASQUE.
+//
+//	@Summary	Install usque binary for WARP MASQUE
+//	@Tags		warpscout
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/usque/install [post]
+func (h *WarpScoutHandler) UsqueInstall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.MethodNotAllowed(w)
+		return
+	}
+	info, err := h.svc.InstallUsque(r.Context())
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, info)
+}
+
+// MasqueStart запускает управляемый MASQUE OpkgTun-туннель.
+//
+//	@Summary	Start WARP MASQUE tunnel
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/masque/tunnels/start [post]
+func (h *WarpScoutHandler) MasqueStart(w http.ResponseWriter, r *http.Request) {
+	req, ok := parseJSON[warpMasqueIDRequest](w, r, http.MethodPost)
+	if !ok {
+		return
+	}
+	st, err := h.svc.StartMasqueTunnel(r.Context(), strings.TrimSpace(req.ID))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, st)
+}
+
+// MasqueStop останавливает управляемый MASQUE OpkgTun-туннель.
+//
+//	@Summary	Stop WARP MASQUE tunnel
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/masque/tunnels/stop [post]
+func (h *WarpScoutHandler) MasqueStop(w http.ResponseWriter, r *http.Request) {
+	req, ok := parseJSON[warpMasqueIDRequest](w, r, http.MethodPost)
+	if !ok {
+		return
+	}
+	st, err := h.svc.StopMasqueTunnel(r.Context(), strings.TrimSpace(req.ID))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, st)
+}
+
+// MasqueDelete удаляет управляемый MASQUE OpkgTun-туннель и его интерфейс OpkgTun.
+//
+//	@Summary	Delete WARP MASQUE tunnel
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/masque/tunnels/delete [post]
+func (h *WarpScoutHandler) MasqueDelete(w http.ResponseWriter, r *http.Request) {
+	req, ok := parseJSON[warpMasqueIDRequest](w, r, http.MethodPost)
+	if !ok {
+		return
+	}
+	if err := h.svc.DeleteMasqueTunnel(r.Context(), strings.TrimSpace(req.ID)); err != nil {
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, map[string]bool{"ok": true})
+}
+
+// MasqueProbe проверяет живую связность работающего MASQUE-туннеля через trace.
+//
+//	@Summary	Probe WARP MASQUE tunnel connectivity
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/masque/tunnels/probe [post]
+func (h *WarpScoutHandler) MasqueProbe(w http.ResponseWriter, r *http.Request) {
+	req, ok := parseJSON[warpMasqueIDRequest](w, r, http.MethodPost)
+	if !ok {
+		return
+	}
+	res, err := h.svc.ProbeMasqueTunnel(r.Context(), strings.TrimSpace(req.ID))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, res)
+}
+
+func (h *WarpScoutHandler) lookupMasqueQuery(w http.ResponseWriter, r *http.Request) (*warpscout.MasqueTunnelStatus, bool) {
+	if r.Method != http.MethodGet {
+		response.MethodNotAllowed(w)
+		return nil, false
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		response.ErrorWithStatus(w, http.StatusBadRequest, "не указан id туннеля", "INVALID_INPUT")
+		return nil, false
+	}
+	st, ok := h.findMasqueStatus(id)
+	if !ok {
+		response.ErrorWithStatus(w, http.StatusBadRequest, "MASQUE-туннель не найден", "INVALID_INPUT")
+		return nil, false
+	}
+	return st, true
+}
+
+// MasqueTestConnectivity проверяет HTTP/ping связность через интерфейс MASQUE-туннеля (для TunnelDiagnosticsModal).
+//
+//	@Summary	Test WARP MASQUE tunnel connectivity
+//	@Tags		warpscout
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Param		id	query		string	true	"MASQUE tunnel ID"
+//	@Success	200	{object}	ConnectivityResultResponse
+//	@Router		/warpscout/masque/tunnels/test-connectivity [get]
+func (h *WarpScoutHandler) MasqueTestConnectivity(w http.ResponseWriter, r *http.Request) {
+	st, ok := h.lookupMasqueQuery(w, r)
+	if !ok {
+		return
+	}
+	if !st.Running || st.Iface == "" {
+		response.Success(w, testing.ConnectivityResult{
+			Connected: false,
+			Reason:    testing.ReasonTunnelNotRunning,
+		})
+		return
+	}
+	result := checkConnectivityByInterfaceURL(r.Context(), st.Iface, h.connectivityCheckURL())
+	response.Success(w, result)
+}
+
+// MasqueTestIP проверяет внешний IP через интерфейс MASQUE-туннеля.
+//
+//	@Summary	Check external IP through WARP MASQUE tunnel
+//	@Tags		warpscout
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Param		id		query		string	true	"MASQUE tunnel ID"
+//	@Param		service	query		string	false	"IP check service name"
+//	@Success	200		{object}	IPResultResponse
+//	@Router		/warpscout/masque/tunnels/test-ip [get]
+func (h *WarpScoutHandler) MasqueTestIP(w http.ResponseWriter, r *http.Request) {
+	st, ok := h.lookupMasqueQuery(w, r)
+	if !ok {
+		return
+	}
+	if !st.Running || st.Iface == "" {
+		response.Error(w, "tunnel not running", "TUNNEL_NOT_RUNNING")
+		return
+	}
+	result, err := checkIPByInterface(r.Context(), st.Iface, r.URL.Query().Get("service"))
+	if err != nil {
+		response.Error(w, err.Error(), "IP_CHECK_FAILED")
+		return
+	}
+	response.Success(w, result)
+}
+
+// MasqueTestSpeed запускает потоковый замер скорости iperf3 (SSE) через интерфейс MASQUE-туннеля.
+//
+//	@Summary	Stream speed test through WARP MASQUE tunnel
+//	@Tags		warpscout
+//	@Produce	text/event-stream
+//	@Security	CookieAuth
+//	@Param		id			query		string	true	"MASQUE tunnel ID"
+//	@Param		server		query		string	true	"iperf3 server host"
+//	@Param		port		query		int		true	"iperf3 server port"
+//	@Param		direction	query		string	true	"download or upload"
+//	@Success	200			{string}	string	"SSE stream"
+//	@Router		/warpscout/masque/tunnels/test-speed [get]
+func (h *WarpScoutHandler) MasqueTestSpeed(w http.ResponseWriter, r *http.Request) {
+	st, ok := h.lookupMasqueQuery(w, r)
+	if !ok {
+		return
+	}
+	server := r.URL.Query().Get("server")
+	if server == "" {
+		response.Error(w, "missing server parameter", "MISSING_SERVER")
+		return
+	}
+	port, err := strconv.Atoi(r.URL.Query().Get("port"))
+	if err != nil || port < 1 || port > 65535 {
+		response.Error(w, "invalid port", "INVALID_PORT")
+		return
+	}
+	direction := r.URL.Query().Get("direction")
+	if direction != "download" && direction != "upload" {
+		response.Error(w, "direction must be 'download' or 'upload'", "INVALID_DIRECTION")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		response.Error(w, "streaming not supported", "NO_STREAMING")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	flusher.Flush()
+
+	if !st.Running || st.Iface == "" {
+		fmt.Fprintf(w, "event: error\ndata: tunnel not running\n\n")
+		flusher.Flush()
+		return
+	}
+
+	result, err := testing.SpeedTestStreamByInterface(r.Context(), st.Iface, server, port, direction,
+		func(interval testing.SpeedTestInterval) {
+			data, _ := json.Marshal(interval)
+			fmt.Fprintf(w, "event: interval\ndata: %s\n\n", data)
+			flusher.Flush()
+		},
+	)
+	if err != nil {
+		fmt.Fprintf(w, "event: error\ndata: %s\n\n", err.Error())
+		flusher.Flush()
+		return
+	}
+	data, _ := json.Marshal(result)
+	fmt.Fprintf(w, "event: result\ndata: %s\n\n", data)
+	flusher.Flush()
+}
+
+// SetTunnelVia меняет каскад (маршрут подключения) существующего Native WG или системного туннеля.
+//
+//	@Summary	Set cascade via route for a tunnel
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/tunnel/via [post]
+func (h *WarpScoutHandler) SetTunnelVia(w http.ResponseWriter, r *http.Request) {
+	req, ok := parseJSON[warpscout.SetTunnelViaRequest](w, r, http.MethodPost)
+	if !ok {
+		return
+	}
+	ref, err := h.svc.SetTunnelVia(r.Context(), req)
+	if err != nil {
+		h.log.Warn("via", req.TargetID, err.Error())
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, ref)
 }

@@ -14,3 +14,4 @@ export * from './types/autolist';
 export * from './types/xray';
 export * from './types/firc';
 export * from './types/serverWizard';
+export type { MasqueDashboardTunnel } from './types/warpscout';

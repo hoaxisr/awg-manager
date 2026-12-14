@@ -441,6 +441,8 @@ func (a *app) setupDeviceProxy() {
 	a.srv.SetPresetCatalog(a.presetCatalog)
 	a.srv.SetDeviceProxyService(a.deviceProxySvc)
 	a.srv.SetDownloadService(sharedDownloadSvc)
+	a.srv.SetOpkgTunPool(a.opkgPool)
+	a.srv.SetWarpScoutStore(a.warpScoutStore)
 	// Note: legacy awg-* outbound cleanup happens lazily on first
 	// deviceproxy CRUD via pruneAWGOutbounds(nil) inside EnsureDeviceProxy.
 	// We deliberately do NOT call ForceApply on boot: it writes the slot

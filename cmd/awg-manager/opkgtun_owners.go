@@ -10,9 +10,10 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/sysinfo"
+	"github.com/hoaxisr/awg-manager/internal/warpscout"
 )
 
-// opkgTunOwners — пять поставщиков занятости пула OpkgTun и ЕДИНСТВЕННОЕ
+// opkgTunOwners — шесть поставщиков занятости пула OpkgTun и ЕДИНСТВЕННОЕ
 // место, где собирается их состав.
 //
 // Состав — контракт для всех, кто выдаёт номера, а не деталь одного
@@ -30,6 +31,7 @@ type opkgTunOwners struct {
 	tunnels  opkgtun.Source
 	settings opkgtun.Source
 	ndms     opkgtun.Source
+	masque   opkgtun.Source
 	live     opkgtun.Source
 	foreign  opkgtun.Source
 }
@@ -38,11 +40,12 @@ type opkgTunOwners struct {
 // источниками: тестам нужно подставить их, оставив остальные настоящими, —
 // а состав обязан оставаться ОДИН, иначе проверенным окажется не он.
 func newOpkgTunOwners(ndms, live opkgtun.Source, awg *storage.AWGTunnelStore,
-	settings *storage.SettingsStore,
+	settings *storage.SettingsStore, wsStore *warpscout.Store,
 ) opkgTunOwners {
 	return opkgTunOwners{
 		tunnels:  opkgtun.Source{Name: "записи туннелей", Read: tunnelHolders(awg)},
 		settings: opkgtun.Source{Name: "запись режима роутера", Read: routerModeHolders(settings)},
+		masque:   opkgtun.Source{Name: "MASQUE-туннели", Read: masqueHolders(wsStore)},
 		foreign:  opkgtun.Source{Name: "сторонние интерфейсы", Read: foreignHolders(settings)},
 		ndms:     ndms,
 		live:     live,
@@ -70,11 +73,13 @@ func liveSource(a *routerOpkgTunIndexAdapter) opkgtun.Source {
 // NDMS), потому что при слиянии заявленный бьёт анонима, а два заявленных на
 // одном номере дают конфликт, и в занятости остаётся первый.
 func (o opkgTunOwners) all() []opkgtun.Source {
-	return []opkgtun.Source{o.tunnels, o.settings, o.foreign, o.ndms, o.live}
+	return []opkgtun.Source{o.tunnels, o.settings, o.masque, o.foreign, o.ndms, o.live}
 }
 
-// ownedIndices — номера НАШИХ владельцев (туннели, режим роутера) для
-// каталога маршрутизации (F496). Сторонние и анонимы нашими не считаются.
+// ownedIndices — номера НАШИХ владельцев, которых уже отдают управляемые списки
+// (туннели, режим роутера), для каталога маршрутизации (F496).
+// MASQUE (o.masque) сюда НЕ включается, пока он не вынесен в tunnelProviderAdapter:
+// иначе CatalogImpl.systemEntries скрывал бы OpkgTunN от DNS/Static/Client-маршрутов.
 func (o opkgTunOwners) ownedIndices(ctx context.Context) (map[int]bool, error) {
 	out := map[int]bool{}
 	for _, s := range []opkgtun.Source{o.tunnels, o.settings} {
@@ -87,6 +92,24 @@ func (o opkgTunOwners) ownedIndices(ctx context.Context) (map[int]bool, error) {
 		}
 	}
 	return out, nil
+}
+
+// masqueHolders — управляемые туннели WARP MASQUE (warpscout.Store).
+func masqueHolders(wsStore *warpscout.Store) func(context.Context) (opkgtun.Taken, error) {
+	return func(context.Context) (opkgtun.Taken, error) {
+		if wsStore == nil {
+			return opkgtun.Taken{}, nil
+		}
+		list := wsStore.MasqueTunnels()
+		out := make(opkgtun.Taken, len(list))
+		for _, t := range list {
+			if t.OpkgIndex < 0 {
+				continue
+			}
+			out[t.OpkgIndex] = opkgtun.MasqueHolder(t.ID, t.Name)
+		}
+		return out, nil
+	}
 }
 
 // tunnelHolders — записи AWG-туннелей. Перечисление СТРОГОЕ: прощающее унесло

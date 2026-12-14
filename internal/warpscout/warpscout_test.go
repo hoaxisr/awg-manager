@@ -538,6 +538,7 @@ func TestSaveConfig_Validation(t *testing.T) {
 			{Name: "a", Enabled: true, TargetMode: TargetNative, TargetID: "awg10"},
 			{Name: "b", Enabled: true, TargetMode: TargetNative, TargetID: "awg10"}}},
 		{ProfileMode: ProfileModeMulti, Profiles: []Profile{{Name: "a", Enabled: true, TargetMode: "bogus", TargetID: "x"}}},
+		{ProfileMode: ProfileModeMulti, Profiles: []Profile{{Name: "a", Enabled: true, TargetMode: TargetKernel, TargetID: "awg10", Filters: Filters{Protocol: ProtocolMasque}}}},
 	}
 	for i, c := range bad {
 		if _, err := s.SaveConfig(ctx, c); err == nil {
@@ -4922,5 +4923,87 @@ func TestLicenseErrorMapping_OnlyLicenseRequest(t *testing.T) {
 	other.License = true
 	if !strings.Contains(other.Error(), "неверный ключ") || licenseWarningFor(other) != LicenseWarnInvalidKey {
 		t.Fatalf("отказ по ключу не распознан: %v", other)
+	}
+}
+
+func TestApply_ViaMasqueCascadeAndRouteTunnel(t *testing.T) {
+	ctx := context.Background()
+	st, err := NewStore(t.TempDir(), plainCipher{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, pub, _ := GenerateKeyPair()
+	if err := st.SetAccount(&Account{
+		ID:            "acct-primary",
+		Token:         "tok-primary",
+		PrivateKey:    priv,
+		PublicKey:     pub,
+		PeerPublicKey: WarpPeerPublicKey,
+		AddressV4:     "172.16.0.2",
+		HasToken:      true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveMasqueTunnel(MasqueTunnel{
+		ID:        "masque-outer1",
+		Name:      "WARP MASQUE DME",
+		Enabled:   true,
+		OpkgIndex: 10,
+		Iface:     "opkgtun10",
+		NDMSName:  "OpkgTun10",
+		AddressV4: "172.16.0.2",
+		Endpoint:  "162.159.198.2:443",
+		Masque:    MasqueParams{Transport: MasqueTransportHTTP3, SNI: MasqueDefaultSNI, Port: 443},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ops := &fakeTunnels{refs: map[string]*TunnelRef{}}
+	svc := New(Deps{
+		Store:   st,
+		Tunnels: ops,
+	})
+	defer svc.Stop()
+
+	routeRef := svc.resolveRouteTunnel(ctx, "opkgtun10")
+	if routeRef == nil || routeRef.Mode != TargetMasque || routeRef.ID != "masque-outer1" || routeRef.Running {
+		t.Fatalf("resolveRouteTunnel(opkgtun10) stopped = %+v, want Running=false", routeRef)
+	}
+
+	svc.masque.mu.Lock()
+	svc.masque.procs["masque-outer1"] = &masqueProcState{running: true}
+	svc.masque.mu.Unlock()
+	routeRef = svc.resolveRouteTunnel(ctx, "opkgtun10")
+	if routeRef == nil || !routeRef.Running {
+		t.Fatalf("resolveRouteTunnel(opkgtun10) running = %+v, want Running=true", routeRef)
+	}
+
+	scanAcct, err := svc.pickScanAccount(ctx, routeRef)
+	if err != nil || scanAcct == nil || scanAcct.PublicKey != pub || st.InnerAccount() != nil {
+		t.Fatalf("pickScanAccount via MASQUE unused primary: acct=%+v err=%v inner=%+v", scanAcct, err, st.InnerAccount())
+	}
+
+	res, err := svc.Apply(ctx, ApplyRequest{
+		Action:       "create",
+		Endpoint:     "162.159.193.9:2408",
+		Mode:         TargetNative,
+		Protocol:     ProtocolAWG,
+		ViaMode:      TargetMasque,
+		ViaID:        "masque-outer1",
+		ReuseAccount: true,
+	})
+	if err != nil {
+		t.Fatalf("Apply WARP-in-WARP via TargetMasque failed: %v", err)
+	}
+	if res.Tunnel == nil || len(ops.createdOpts) != 1 || ops.createdOpts[0].ViaMode != TargetMasque || ops.createdOpts[0].ViaID != "masque-outer1" {
+		t.Fatalf("unexpected Apply result=%+v opts=%+v", res, ops.createdOpts)
+	}
+	if len(ops.created) != 1 || !strings.Contains(ops.created[0], "MTU = 1220") {
+		t.Fatalf("expected nested MTU 1220, got=%v", ops.created)
+	}
+
+	scanAcctFallback, err := svc.pickScanAccount(ctx, routeRef)
+	if err != nil || scanAcctFallback == nil || scanAcctFallback.PublicKey != pub {
+		t.Fatalf("pickScanAccount via MASQUE fallback: acct=%+v err=%v", scanAcctFallback, err)
 	}
 }

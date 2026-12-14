@@ -134,6 +134,7 @@
 	let ispValue = $derived(tunnel?.ispInterface || 'auto');
 
 	let otherTunnels = $derived(allTunnels.filter(t => t.id !== tunnelId));
+	let masqueTunnels = $derived($tunnels.data?.masque ?? []);
 
 	// Решение «показывать ли подпись» — в keepaliveHint: на страницу тестов
 	// нет, а на хелпер есть таблица (lib/utils/keepalive.test.ts).
@@ -183,6 +184,7 @@
 		const [wans, tuns] = await Promise.all([
 			api.getWANInterfaces(),
 			api.listTunnels(),
+			!$tunnels.data ? tunnels.refetch().catch(() => null) : Promise.resolve(null),
 		]);
 		wanInterfaces = wans;
 		allTunnels = tuns;
@@ -344,14 +346,16 @@
 		savingIsp = true;
 		try {
 			let ispLabel = '';
+			const viaLabel = (name: string) => `Через ${name}`;
 			if (value.startsWith('tunnel:')) {
 				const targetId = value.replace('tunnel:', '');
 				const target = allTunnels.find(t => t.id === targetId);
-				ispLabel = target ? `Через ${target.name}` : value;
+				ispLabel = target ? viaLabel(target.name) : value;
 			} else if (value !== 'auto' && value !== '') {
+				const masque = masqueTunnels.find(mt => mt.ndmsName === value);
 				const iface = wanInterfaces.find(i => i.name === value)
 					|| allInterfaces.find(i => i.name === value);
-				ispLabel = iface?.label || value;
+				ispLabel = masque ? viaLabel(masque.name) : (iface?.label || value);
 			}
 			await api.updateTunnel(tunnelId, {
 				ispInterface: value,
@@ -541,7 +545,18 @@
 					// На OS4 маршрутом до endpoint никто не управляет — выбор
 					// «через туннель» ничего бы не сделал (F806).
 					...(systemInfo?.isOS5
-						? otherTunnels.map((t) => ({ value: `tunnel:${t.id}`, label: t.name, group: m.tunnel_detail_isp_via_tunnel_group() }))
+						? [
+								...otherTunnels.map((t) => ({ value: `tunnel:${t.id}`, label: t.name, group: m.tunnel_detail_isp_via_tunnel_group() })),
+								...(tunnel?.backend === 'nativewg'
+									? masqueTunnels
+											.filter((mt) => mt.ndmsName)
+											.map((mt) => ({
+												value: mt.ndmsName,
+												label: `${mt.name} (${mt.ndmsName})`,
+												group: m.tunnel_detail_isp_via_tunnel_group(),
+											}))
+									: []),
+							]
 						: []),
 				]}
 				<div class="tab-form">

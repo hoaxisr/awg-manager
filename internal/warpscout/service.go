@@ -50,6 +50,7 @@ type SwapOptions struct {
 	AWG      AWGParams
 	// PeerPublicKey — новый ключ сервера (смена сервера ProtonVPN); "" — ключ прежний.
 	PeerPublicKey string
+	Masque        *MasqueParams
 }
 
 // TunnelKeyRef — облегчённая запись туннеля для проверки занятости ключей.
@@ -66,6 +67,18 @@ type TunnelKeyRef struct {
 // живых и защищённых интерфейсов без опроса статистики/состояний каждого туннеля.
 type TunnelKeyInventory interface {
 	ListKeys(ctx context.Context) ([]TunnelKeyRef, error)
+}
+
+// TunnelViaSetter — опциональный интерфейс TunnelOps для смены каскада (connect via)
+// существующего Native WG или системного туннеля.
+type TunnelViaSetter interface {
+	SetVia(ctx context.Context, mode TargetMode, id string, viaMode TargetMode, viaID string) error
+}
+
+// TunnelViaBackup (опционально) сохраняет и восстанавливает сырой маршрут
+// подключения (в т.ч. привязанный WAN-интерфейс) при откате неудачного swap.
+type TunnelViaBackup interface {
+	BackupVia(ctx context.Context, mode TargetMode, id string) (restore func(context.Context) error, err error)
 }
 
 // TunnelOps — операции над туннелями, которые автопилоту нужны от
@@ -123,6 +136,12 @@ type Deps struct {
 	SupportsKernelAWG31 func() bool
 	// ProtonPinger — ICMP-задержка (мс, 0 — нет ответа) до IPv4-адресов через интерфейс.
 	ProtonPinger func(ctx context.Context, iface string, ips []string) (map[string]int, error)
+	// MasqueRuntime связывает управляемые MASQUE-туннели с пулом OpkgTun и NDMS RCI.
+	MasqueRuntime MasqueRuntime
+	// MasqueProber тестирует комбинации MASQUE (transport + SNI). По умолчанию UsqueSocksProber.
+	MasqueProber MasqueProber
+	// UsqueClients возвращает цепочку HTTP-клиентов (например downloader.Service) для установки usque.
+	UsqueClients func(ctx context.Context) []UsqueClientAttempt
 	// Now/Sleep — для тестов.
 	Now func() time.Time
 }
@@ -196,44 +215,49 @@ type EngineInfo struct {
 
 // State — полный снимок для UI.
 type State struct {
-	Engine               EngineInfo          `json:"engine"`
-	Account              *Account            `json:"account"`
-	AccountKeyInUseBy    string              `json:"accountKeyInUseBy,omitempty"`
-	AccountKeyCheckError string              `json:"accountKeyCheckError,omitempty"`
-	HasInnerAccount      bool                `json:"hasInnerAccount"`
-	AccountUnreadable    bool                `json:"accountUnreadable"`
-	DefaultWAN           string              `json:"defaultWan,omitempty"`
-	Routes               []RouteRef          `json:"routes"`
-	ObfuscationSources   []ObfuscationSource `json:"obfuscationSources,omitempty"`
-	UsedIPv4             []string            `json:"usedIpv4,omitempty"`
-	Config               Config              `json:"config"`
-	Scan                 ScanStatus          `json:"scan"`
-	FindJunk             FindJunkStatus      `json:"findJunk"`
-	Watch                []WatchStatus       `json:"watch"`
-	Stats                []ProfileStats      `json:"stats"`
-	History              []SwapEvent         `json:"history"`
-	SupportsASC3         bool                `json:"supportsAsc3"`
-	SupportsKernelAWG31  bool                `json:"supportsKernelAwg31"`
-	Proton               *ProtonAccount      `json:"proton"`
-	ProtonUnreadable     bool                `json:"protonUnreadable,omitempty"`
+	Engine               EngineInfo           `json:"engine"`
+	Usque                UsqueInfo            `json:"usque"`
+	Account              *Account             `json:"account"`
+	MasqueAccount        *MasqueAccount       `json:"masqueAccount,omitempty"`
+	AccountKeyInUseBy    string               `json:"accountKeyInUseBy,omitempty"`
+	AccountKeyCheckError string               `json:"accountKeyCheckError,omitempty"`
+	HasInnerAccount      bool                 `json:"hasInnerAccount"`
+	AccountUnreadable    bool                 `json:"accountUnreadable"`
+	DefaultWAN           string               `json:"defaultWan,omitempty"`
+	Routes               []RouteRef           `json:"routes"`
+	ObfuscationSources   []ObfuscationSource  `json:"obfuscationSources,omitempty"`
+	UsedIPv4             []string             `json:"usedIpv4,omitempty"`
+	Config               Config               `json:"config"`
+	Scan                 ScanStatus           `json:"scan"`
+	FindJunk             FindJunkStatus       `json:"findJunk"`
+	Watch                []WatchStatus        `json:"watch"`
+	Stats                []ProfileStats       `json:"stats"`
+	History              []SwapEvent          `json:"history"`
+	MasqueTunnels        []MasqueTunnelStatus `json:"masqueTunnels"`
+	SupportsASC3         bool                 `json:"supportsAsc3"`
+	SupportsKernelAWG31  bool                 `json:"supportsKernelAwg31"`
+	Proton               *ProtonAccount       `json:"proton"`
+	ProtonUnreadable     bool                 `json:"protonUnreadable,omitempty"`
 }
 
 // ApplyRequest — применить найденный эндпоинт.
 type ApplyRequest struct {
 	// Action: "create" — новый туннель, "swap" — подменить endpoint.
-	Action          string     `json:"action"`
-	Endpoint        string     `json:"endpoint"`
-	Colo            string     `json:"colo,omitempty"`
-	Mode            TargetMode `json:"mode"`
-	TargetID        string     `json:"targetId,omitempty"`
-	Name            string     `json:"name,omitempty"`
-	AddressV4       string     `json:"addressV4,omitempty"`
-	Protocol        string     `json:"protocol,omitempty"`
-	ViaMode         TargetMode `json:"viaMode,omitempty"`
-	ViaID           string     `json:"viaId,omitempty"`
-	AWG             *AWGParams `json:"awg,omitempty"`
-	EnableAutopilot bool       `json:"enableAutopilot"`
-	Filters         *Filters   `json:"filters,omitempty"`
+	Action          string        `json:"action"`
+	Endpoint        string        `json:"endpoint"`
+	Colo            string        `json:"colo,omitempty"`
+	Mode            TargetMode    `json:"mode"`
+	TargetID        string        `json:"targetId,omitempty"`
+	Name            string        `json:"name,omitempty"`
+	AddressV4       string        `json:"addressV4,omitempty"`
+	Protocol        string        `json:"protocol,omitempty"`
+	ViaMode         TargetMode    `json:"viaMode,omitempty"`
+	ViaID           string        `json:"viaId,omitempty"`
+	SetVia          bool          `json:"setVia,omitempty"`
+	AWG             *AWGParams    `json:"awg,omitempty"`
+	Masque          *MasqueParams `json:"masque,omitempty"`
+	EnableAutopilot bool          `json:"enableAutopilot"`
+	Filters         *Filters      `json:"filters,omitempty"`
 	// ReuseAccount разрешает использовать основной аккаунт без обращения к
 	// Cloudflare API (офлайн/импортированная учётка), если его ключ ещё не
 	// занят другим WARP-туннелем.
@@ -310,8 +334,12 @@ type Service struct {
 	// часть: параллельные регистрация и привязка лицензии иначе записали бы
 	// каждая свою копию, и локальный ключ разошёлся бы с ключом у Cloudflare.
 	acctMu       sync.Mutex
+	masqueAcctMu sync.Mutex
 	findJunkOpMu sync.Mutex // сериализует StartFindJunk и ApplyFindJunk (всегда снаружи mu)
 	protonMu     sync.Mutex // одна операция над записью Proton за раз, вместе с сетевой частью
+
+	usque  *UsqueInstaller
+	masque *MasqueManager
 
 	mu                  sync.Mutex
 	scan                ScanStatus
@@ -352,20 +380,295 @@ func New(d Deps) *Service {
 			statsMap[k] = &cp
 		}
 	}
-	return &Service{
+	svc := &Service{
 		d: d, scan: ScanStatus{Hits: []Hit{}},
 		findJunk: FindJunkStatus{Attempts: []JunkAttempt{}},
 		watch:    map[string]*WatchStatus{}, stats: statsMap, watchers: map[string]*watcher{},
 		rootCtx: ctx, rootCancel: cancel,
 	}
+	clientsFn := d.UsqueClients
+	if clientsFn == nil {
+		clientsFn = svc.defaultUsqueClients
+	}
+	supportsTun := func() bool {
+		return d.MasqueRuntime != nil && d.MasqueRuntime.Supported()
+	}
+	svc.usque = NewUsqueInstaller(clientsFn, supportsTun)
+	svc.masque = newMasqueManager(svc)
+	return svc
 }
 
-// Start поднимает сторожей включённых профилей.
+func (s *Service) defaultUsqueClients(ctx context.Context) []UsqueClientAttempt {
+	var out []UsqueClientAttempt
+	if s.d.HTTP != nil {
+		if hc, err := s.httpClient(ctx); err == nil && hc != nil {
+			out = append(out, UsqueClientAttempt{
+				Client: hc,
+				Close:  hc.CloseIdleConnections,
+			})
+		}
+	}
+	if s.d.HTTPFallbacks != nil {
+		for _, fb := range s.d.HTTPFallbacks(ctx) {
+			if fb.Client != nil {
+				out = append(out, UsqueClientAttempt{
+					Client: fb.Client,
+					Close:  fb.Close,
+				})
+			}
+		}
+	}
+	return out
+}
+
+func (s *Service) usqueInfo() UsqueInfo {
+	if s == nil || s.usque == nil {
+		return UsqueInfo{PinnedVersion: UsquePinnedVersion}
+	}
+	return s.usque.Info()
+}
+
+// InstallUsque скачивает и устанавливает закреплённый бинарник usque по требованию.
+func (s *Service) InstallUsque(ctx context.Context) (UsqueInfo, error) {
+	if s == nil || s.usque == nil {
+		return UsqueInfo{}, errors.New("установщик usque не инициализирован")
+	}
+	info, err := s.usque.Install(ctx)
+	if err == nil {
+		s.logInfo("usque-install", info.Path, "Установлен usque "+info.PinnedVersion)
+	} else {
+		s.logWarn("usque-install", "usque", err.Error())
+	}
+	return info, err
+}
+
+// StartMasqueTunnel запускает управляемый MASQUE OpkgTun-туннель.
+func (s *Service) StartMasqueTunnel(ctx context.Context, id string) (*MasqueTunnelStatus, error) {
+	if err := s.masque.Start(ctx, id); err != nil {
+		return nil, err
+	}
+	for _, st := range s.masque.Statuses() {
+		if st.ID == id {
+			c := st
+			return &c, nil
+		}
+	}
+	return nil, nil
+}
+
+// StopMasqueTunnel останавливает управляемый MASQUE OpkgTun-туннель.
+func (s *Service) StopMasqueTunnel(ctx context.Context, id string) (*MasqueTunnelStatus, error) {
+	if err := s.masque.Stop(ctx, id); err != nil {
+		return nil, err
+	}
+	for _, st := range s.masque.Statuses() {
+		if st.ID == id {
+			c := st
+			return &c, nil
+		}
+	}
+	return nil, nil
+}
+
+// DeleteMasqueTunnel удаляет управляемый MASQUE OpkgTun-туннель и его интерфейс OpkgTun.
+func (s *Service) DeleteMasqueTunnel(ctx context.Context, id string) error {
+	return s.masque.Delete(ctx, id)
+}
+
+// ProbeMasqueTunnel проверяет живую связность работающего MASQUE-туннеля через trace Cloudflare.
+func (s *Service) ProbeMasqueTunnel(ctx context.Context, id string) (*MasqueProbeResult, error) {
+	if s == nil || s.masque == nil {
+		return nil, errors.New("управление MASQUE-туннелями недоступно")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("%w: не указан id туннеля", ErrInvalidInput)
+	}
+	var target *MasqueTunnelStatus
+	for _, st := range s.masque.Statuses() {
+		if st.ID == id {
+			c := st
+			target = &c
+			break
+		}
+	}
+	if target == nil {
+		return nil, fmt.Errorf("%w: MASQUE-туннель %q не найден", ErrInvalidInput, id)
+	}
+	if !target.Running || target.Iface == "" {
+		return &MasqueProbeResult{OK: false, Error: "туннель не запущен"}, nil
+	}
+	if s.d.Prober == nil {
+		return nil, errors.New("проверка trace недоступна")
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tr, err := s.d.Prober.Trace(probeCtx, target.Iface)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return &MasqueProbeResult{OK: false, Error: err.Error()}, nil
+	}
+	if tr.Warp != "" && tr.Warp != "on" && tr.Warp != "plus" {
+		return &MasqueProbeResult{
+			OK:        false,
+			LatencyMs: tr.LatencyMs,
+			Colo:      tr.Colo,
+			Loc:       tr.Loc,
+			Warp:      tr.Warp,
+			IP:        tr.IP,
+			Error:     "трафик не идёт через WARP (warp=" + tr.Warp + ")",
+		}, nil
+	}
+	return &MasqueProbeResult{
+		OK:        true,
+		LatencyMs: tr.LatencyMs,
+		Colo:      tr.Colo,
+		Loc:       tr.Loc,
+		Warp:      tr.Warp,
+		IP:        tr.IP,
+	}, nil
+}
+
+// validateSetTunnelVia проверяет допустимость переключения каскада (без мутации состояния)
+// и возвращает нормализованный запрос и (если известен) внешний туннель.
+func (s *Service) validateSetTunnelVia(ctx context.Context, req SetTunnelViaRequest) (SetTunnelViaRequest, *TunnelRef, *TunnelRef, error) {
+	if s == nil || s.d.Tunnels == nil {
+		return req, nil, nil, errors.New("операции с туннелями недоступны")
+	}
+	req.TargetID = strings.TrimSpace(req.TargetID)
+	req.ViaID = strings.TrimSpace(req.ViaID)
+	if req.TargetID == "" {
+		return req, nil, nil, fmt.Errorf("%w: укажите целевой туннель", ErrInvalidInput)
+	}
+	if req.Mode != TargetNative && req.Mode != TargetSystem {
+		return req, nil, nil, fmt.Errorf("%w: смена каскада поддерживается только для Native WG и системных туннелей", ErrInvalidInput)
+	}
+	if _, ok := s.d.Tunnels.(TunnelViaSetter); !ok {
+		return req, nil, nil, errors.New("смена каскада не поддерживается")
+	}
+	var outerRef *TunnelRef
+	var targetRef *TunnelRef
+	if req.ViaID != "" {
+		targets, err := s.Targets(ctx)
+		if err != nil {
+			return req, nil, nil, err
+		}
+		if req.ViaMode == "" {
+			for i := range targets {
+				if targets[i].ID == req.ViaID {
+					req.ViaMode = targets[i].Mode
+					break
+				}
+			}
+		}
+		if !req.ViaMode.Valid() {
+			return req, nil, nil, fmt.Errorf("%w: неизвестный тип внешнего туннеля", ErrInvalidInput)
+		}
+		if req.ViaMode == req.Mode && req.ViaID == req.TargetID {
+			return req, nil, nil, fmt.Errorf("%w: туннель не может идти через сам себя", ErrInvalidInput)
+		}
+		for i := range targets {
+			t := &targets[i]
+			if t.Mode == req.ViaMode && t.ID == req.ViaID {
+				cp := *t
+				outerRef = &cp
+			}
+			if t.Mode == req.Mode && t.ID == req.TargetID {
+				cp := *t
+				targetRef = &cp
+			}
+		}
+		if outerRef != nil && (outerRef.ViaIface != "" || strings.TrimSpace(outerRef.ViaTunnelID) != "") {
+			return req, nil, nil, fmt.Errorf("%w: нельзя строить каскад поверх другого каскадного туннеля «%s»", ErrInvalidInput, outerRef.Name)
+		}
+		for i := range targets {
+			t := &targets[i]
+			if t.Mode == req.Mode && t.ID == req.TargetID {
+				continue
+			}
+			if (t.ViaMode == req.Mode && strings.TrimSpace(t.ViaTunnelID) == req.TargetID) ||
+				(targetRef != nil && targetRef.Iface != "" && t.ViaIface == targetRef.Iface) {
+				return req, nil, nil, fmt.Errorf("%w: через этот туннель уже настроен каскад (%s)", ErrInvalidInput, t.Name)
+			}
+		}
+	} else {
+		req.ViaMode = ""
+	}
+	return req, outerRef, targetRef, nil
+}
+
+// SetTunnelVia меняет каскад (интерфейс подключения) существующего Native WG или системного туннеля.
+func (s *Service) SetTunnelVia(ctx context.Context, req SetTunnelViaRequest) (*TunnelRef, error) {
+	req, outerRef, targetRef, err := s.validateSetTunnelVia(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if outerRef != nil && targetRef != nil && endpointHost(targetRef.Endpoint) != "" && endpointHost(targetRef.Endpoint) == endpointHost(outerRef.Endpoint) {
+		return nil, fmt.Errorf("%w: endpoint %s совпадает с IP внешнего туннеля (%s)", ErrInvalidInput, targetRef.Endpoint, outerRef.Endpoint)
+	}
+	return s.applySetTunnelVia(ctx, req)
+}
+
+func (s *Service) applySetTunnelVia(ctx context.Context, req SetTunnelViaRequest) (*TunnelRef, error) {
+	viaSetter := s.d.Tunnels.(TunnelViaSetter)
+	if err := viaSetter.SetVia(ctx, req.Mode, req.TargetID, req.ViaMode, req.ViaID); err != nil {
+		return nil, err
+	}
+	if req.ViaID != "" {
+		s.logInfo("via", req.TargetID, fmt.Sprintf("Каскад туннеля переключён на %s (%s)", req.ViaID, req.ViaMode))
+	} else {
+		s.logInfo("via", req.TargetID, "Каскад туннеля переключён на прямой WAN")
+	}
+	return s.getTargetRef(ctx, req.Mode, req.TargetID)
+}
+
+// MasqueStatuses возвращает актуальные состояния всех управляемых MASQUE-туннелей.
+func (s *Service) MasqueStatuses() []MasqueTunnelStatus {
+	if s == nil || s.masque == nil {
+		return nil
+	}
+	return s.masque.Statuses()
+}
+
+func (s *Service) getTargetRef(ctx context.Context, mode TargetMode, id string) (*TunnelRef, error) {
+	if mode == TargetMasque {
+		return s.masque.GetRef(id)
+	}
+	if s.d.Tunnels == nil {
+		return nil, errors.New("операции с туннелями недоступны")
+	}
+	return s.d.Tunnels.Get(ctx, mode, id)
+}
+
+func (s *Service) swapTarget(ctx context.Context, mode TargetMode, id, endpoint string, opts SwapOptions) error {
+	if mode == TargetMasque {
+		var mp MasqueParams
+		if opts.Masque != nil {
+			mp = *opts.Masque
+		} else if cur, ok := s.d.Store.GetMasqueTunnel(id); ok {
+			mp = cur.Masque
+		}
+		return s.masque.Swap(ctx, id, endpoint, mp)
+	}
+	if s.d.Tunnels == nil {
+		return errors.New("операции с туннелями недоступны")
+	}
+	return s.d.Tunnels.SwapEndpoint(ctx, mode, id, endpoint, opts)
+}
+
+// Start поднимает сторожей включённых профилей и включённые MASQUE-туннели.
 func (s *Service) Start() {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.masque.StartAllEnabled(s.rootCtx)
+	}()
 	s.reconcileWatchers(s.d.Store.Config())
 }
 
-// Stop останавливает скан и сторожей и ждёт их выхода.
+// Stop останавливает скан, сторожей, процессы usque и ждёт их выхода.
 func (s *Service) Stop() {
 	s.rootCancel()
 	s.mu.Lock()
@@ -376,6 +679,9 @@ func (s *Service) Stop() {
 		s.findJunkCancel()
 	}
 	s.mu.Unlock()
+	if s.masque != nil {
+		s.masque.StopAll()
+	}
 	s.wg.Wait()
 	s.mu.Lock()
 	dirty := s.statsDirty
@@ -437,12 +743,26 @@ func (s *Service) State() State {
 			routes = r
 		}
 	}
-	usedIPv4 := []string{}
+	usedSet := map[string]bool{}
 	if s.d.UsedIPv4 != nil {
-		if u := s.d.UsedIPv4(s.rootCtx); len(u) > 0 {
-			usedIPv4 = u
+		for _, ip := range s.d.UsedIPv4(s.rootCtx) {
+			if h := bareIPHost(ip); h != "" {
+				usedSet[h] = true
+			}
 		}
 	}
+	if s.d.Store != nil {
+		for _, mt := range s.d.Store.MasqueTunnels() {
+			if h := bareIPHost(mt.AddressV4); h != "" {
+				usedSet[h] = true
+			}
+		}
+	}
+	usedIPv4 := make([]string, 0, len(usedSet))
+	for ip := range usedSet {
+		usedIPv4 = append(usedIPv4, ip)
+	}
+	sort.Strings(usedIPv4)
 	obfSources := []ObfuscationSource{}
 	if s.d.ObfuscationSources != nil {
 		if src := s.d.ObfuscationSources(s.rootCtx); len(src) > 0 {
@@ -462,7 +782,9 @@ func (s *Service) State() State {
 	}
 	return State{
 		Engine:               s.Engine(),
+		Usque:                s.usqueInfo(),
 		Account:              acct,
+		MasqueAccount:        s.d.Store.MasqueAccount(),
 		AccountKeyInUseBy:    accountKeyInUseBy,
 		AccountKeyCheckError: accountKeyCheckError,
 		HasInnerAccount:      s.d.Store.InnerAccount() != nil,
@@ -477,6 +799,7 @@ func (s *Service) State() State {
 		Watch:                watch,
 		Stats:                stats,
 		History:              s.d.Store.History(),
+		MasqueTunnels:        s.masque.Statuses(),
 		SupportsASC3:         s.supportsASC3(),
 		SupportsKernelAWG31:  s.supportsKernelAWG31(),
 		Proton:               s.d.Store.Proton(),
@@ -592,19 +915,21 @@ func (s *Service) ClearHistory() error {
 
 // Targets — туннели для выбора цели (защищённые системные интерфейсы скрываются).
 func (s *Service) Targets(ctx context.Context) ([]TunnelRef, error) {
-	if s.d.Tunnels == nil {
-		return []TunnelRef{}, nil
-	}
-	raw, err := s.d.Tunnels.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	list := make([]TunnelRef, 0, len(raw))
-	for _, t := range raw {
-		if t.Mode == TargetSystem && t.Protected {
-			continue
+	list := make([]TunnelRef, 0)
+	if s.d.Tunnels != nil {
+		raw, err := s.d.Tunnels.List(ctx)
+		if err != nil {
+			return nil, err
 		}
-		list = append(list, t)
+		for _, t := range raw {
+			if t.Mode == TargetSystem && t.Protected {
+				continue
+			}
+			list = append(list, t)
+		}
+	}
+	if s.masque != nil {
+		list = append(list, s.masque.TunnelRefs()...)
 	}
 	sort.SliceStable(list, func(i, j int) bool {
 		if list[i].Mode != list[j].Mode {
@@ -1337,28 +1662,49 @@ func bareIPHost(raw string) string {
 }
 
 func (s *Service) resolveRouteTunnel(ctx context.Context, iface string) *TunnelRef {
-	if iface == "" || s.d.Tunnels == nil {
+	if iface == "" {
 		return nil
 	}
-	list, err := s.d.Tunnels.List(ctx)
-	if err != nil {
-		return nil
+	if s.d.Tunnels != nil {
+		if list, err := s.d.Tunnels.List(ctx); err == nil {
+			for i := range list {
+				if list[i].Iface == iface && !list[i].Protected {
+					c := list[i]
+					return &c
+				}
+			}
+		}
 	}
-	for i := range list {
-		if list[i].Iface == iface && !list[i].Protected {
-			c := list[i]
-			return &c
+	if s.masque != nil {
+		for _, st := range s.masque.Statuses() {
+			if st.Iface == iface {
+				mp := st.Masque
+				return &TunnelRef{
+					Mode:      TargetMasque,
+					ID:        st.ID,
+					Name:      st.Name,
+					Iface:     st.Iface,
+					Endpoint:  st.Endpoint,
+					AddressV4: st.AddressV4,
+					IsWarp:    true,
+					Running:   st.Running,
+					Masque:    &mp,
+				}
+			}
 		}
 	}
 	return nil
 }
 
-func (s *Service) pickNonCollidingIPv4(ctx context.Context, preferred string, avoid ...string) string {
+func (s *Service) collectOccupiedIPv4(ctx context.Context, avoid ...string) map[string]bool {
 	occupied := map[string]bool{}
 	for _, a := range avoid {
 		if h := bareIPHost(a); h != "" {
 			occupied[h] = true
 		}
+	}
+	if s == nil {
+		return occupied
 	}
 	if s.d.UsedIPv4 != nil {
 		for _, ip := range s.d.UsedIPv4(ctx) {
@@ -1376,16 +1722,51 @@ func (s *Service) pickNonCollidingIPv4(ctx context.Context, preferred string, av
 			}
 		}
 	}
-	if h := bareIPHost(preferred); h != "" && !occupied[h] {
-		return preferred
-	}
-	for sub := 0; sub <= 1; sub++ {
-		for last := 2; last <= 254; last++ {
-			cand := "172.16." + strconv.Itoa(sub) + "." + strconv.Itoa(last)
-			if !occupied[cand] {
-				return cand
+	if s.d.Store != nil {
+		for _, mt := range s.d.Store.MasqueTunnels() {
+			if h := bareIPHost(mt.AddressV4); h != "" {
+				occupied[h] = true
 			}
 		}
+	}
+	return occupied
+}
+
+func (s *Service) pickNonCollidingIPv4(ctx context.Context, preferred string, avoid ...string) string {
+	occupied := s.collectOccupiedIPv4(ctx, avoid...)
+	prefTrim := strings.TrimSpace(preferred)
+	host := bareIPHost(prefTrim)
+	suffix := ""
+	if idx := strings.Index(prefTrim, "/"); idx > 0 {
+		suffix = prefTrim[idx:]
+	}
+	addr, err := netip.ParseAddr(host)
+	if err == nil && addr.Is4() {
+		if !occupied[addr.String()] {
+			return prefTrim
+		}
+	} else {
+		addr = netip.AddrFrom4([4]byte{172, 16, 0, 2})
+		suffix = ""
+	}
+	oct := addr.As4()
+	for last := 2; last <= 254; last++ {
+		cand := fmt.Sprintf("%d.%d.%d.%d", oct[0], oct[1], oct[2], last)
+		if !occupied[cand] {
+			return cand + suffix
+		}
+	}
+	for offset := 1; offset <= 16; offset++ {
+		sub := (int(oct[2]) + offset) & 0xff
+		for last := 2; last <= 254; last++ {
+			cand := fmt.Sprintf("%d.%d.%d.%d", oct[0], oct[1], sub, last)
+			if !occupied[cand] {
+				return cand + suffix
+			}
+		}
+	}
+	if prefTrim != "" {
+		return prefTrim
 	}
 	return "172.16.0.3"
 }
@@ -1651,10 +2032,13 @@ func (s *Service) pickScanAccount(ctx context.Context, outer *TunnelRef) (*Accou
 	if primary == nil {
 		return nil, ErrNoAccount
 	}
-	viaWarp := outer != nil && outer.IsWarp
+	viaWarpWG := outer != nil && outer.IsWarp && outer.Mode != TargetMasque
 	routeIface, avoid, shared := "", primary.PublicKey, primary
-	if viaWarp {
-		routeIface, avoid = outer.Iface, outer.LocalPublicKey
+	if outer != nil && outer.IsWarp {
+		routeIface = outer.Iface
+	}
+	if viaWarpWG {
+		avoid = outer.LocalPublicKey
 		if strings.TrimSpace(primary.PublicKey) == strings.TrimSpace(avoid) {
 			shared = s.d.Store.InnerAccount()
 		}
@@ -1669,10 +2053,10 @@ func (s *Service) pickScanAccount(ctx context.Context, outer *TunnelRef) (*Accou
 	}
 	// Отдельной записи нет и завести её не удалось (Cloudflare недоступен, второй
 	// слот занят). Ключ единственного туннеля всё же годится: скан запустил
-	// пользователь, туннель прервётся лишь на время скана. Через WARP его же
-	// ключом не сканируем никогда.
+	// пользователь, туннель прервётся лишь на время скана. Через WG-WARP его же
+	// ключом не сканируем никогда (внешний MASQUE использует свой ключ P-256).
 	if shared == nil || shared.PrivateKey == "" ||
-		(viaWarp && (outer.LocalPublicKey == "" || strings.TrimSpace(shared.PublicKey) == strings.TrimSpace(outer.LocalPublicKey))) {
+		(viaWarpWG && (outer.LocalPublicKey == "" || strings.TrimSpace(shared.PublicKey) == strings.TrimSpace(outer.LocalPublicKey))) {
 		return nil, distErr
 	}
 	keys, hasInv, err := s.listTunnelKeys(ctx)
@@ -1697,6 +2081,43 @@ func (s *Service) releaseScanKey() {
 
 // StartScan запускает ручной скан в фоне.
 func (s *Service) StartScan(req ScanRequest) error {
+	normFilters := normalizeFilters(req.Filters)
+	if normFilters.Protocol == ProtocolMasque {
+		req.Filters = normFilters
+		info := s.usqueInfo()
+		if !info.Available || info.Path == "" {
+			return errors.New("установите бинарник usque для сканирования WARP MASQUE")
+		}
+		s.mu.Lock()
+		if s.scan.Running || s.findJunk.Running {
+			s.mu.Unlock()
+			return ErrScanRunning
+		}
+		s.mu.Unlock()
+		if !s.engineMu.TryLock() {
+			return ErrEngineBusy
+		}
+		if req.MaxHits <= 0 || req.MaxHits > 100 {
+			req.MaxHits = 20
+		}
+		ctx, cancel := context.WithCancel(s.rootCtx)
+		s.mu.Lock()
+		s.scan = ScanStatus{Running: true, Owner: "manual", StartedAt: s.d.Now(), Hits: []Hit{}}
+		s.scanCancel = cancel
+		s.mu.Unlock()
+		s.publish(TopicScan, s.ScanSnapshot())
+		s.logInfo("scan", "manual", fmt.Sprintf("Запуск MASQUE-скана WARP (транспорт %s)", normFilters.MasqueTransport))
+
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			defer s.engineMu.Unlock()
+			defer cancel()
+			_, _ = s.runMasqueScan(ctx, "manual", req)
+		}()
+		return nil
+	}
+
 	if len(req.Endpoints) > maxScanCandidates {
 		return fmt.Errorf("%w: в списке endpoint больше %d адресов", ErrInvalidInput, maxScanCandidates)
 	}
@@ -1890,6 +2311,14 @@ func (s *Service) SaveConfig(ctx context.Context, in Config) (Config, error) {
 		if p.TargetID == "" {
 			return Config{}, fmt.Errorf("%w: профиль %q — не выбран туннель", ErrInvalidInput, p.Name)
 		}
+		if p.Provider == ProviderProton && (p.TargetMode == TargetMasque || p.Filters.Protocol == ProtocolMasque) {
+			return Config{}, fmt.Errorf("%w: профиль %q — ProtonVPN не поддерживает режим WARP MASQUE", ErrInvalidInput, p.Name)
+		}
+		if p.TargetMode == TargetMasque {
+			p.Filters.Protocol = ProtocolMasque
+		} else if p.Filters.Protocol == ProtocolMasque {
+			return Config{}, fmt.Errorf("%w: профиль %q — протокол MASQUE допустим только для туннелей типа MASQUE", ErrInvalidInput, p.Name)
+		}
 		if p.Name == "" {
 			p.Name = string(p.TargetMode) + ":" + p.TargetID
 		}
@@ -1901,8 +2330,8 @@ func (s *Service) SaveConfig(ctx context.Context, in Config) (Config, error) {
 			return Config{}, fmt.Errorf("%w: туннель %s уже привязан к профилю %q", ErrInvalidInput, p.TargetID, other)
 		}
 		targets[key] = p.Name
-		if s.d.Tunnels != nil {
-			ref, err := s.d.Tunnels.Get(ctx, p.TargetMode, p.TargetID)
+		if s.d.Tunnels != nil || p.TargetMode == TargetMasque {
+			ref, err := s.getTargetRef(ctx, p.TargetMode, p.TargetID)
 			if err != nil {
 				return Config{}, fmt.Errorf("профиль %q: %w", p.Name, err)
 			}
@@ -2110,14 +2539,28 @@ func checkSignaturePackets(p AWGParams) error {
 
 // Apply создаёт туннель из найденного узла или подменяет endpoint.
 func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, error) {
-	if s.d.Tunnels == nil {
-		return nil, errors.New("операции с туннелями недоступны")
-	}
 	if !req.Mode.Valid() {
 		return nil, fmt.Errorf("%w: тип туннеля", ErrInvalidInput)
 	}
-	if err := validEndpoint(req.Endpoint); err != nil {
-		return nil, err
+	hasMasqueProto := strings.EqualFold(strings.TrimSpace(req.Protocol), ProtocolMasque) ||
+		(req.Action == "swap" && req.Protocol == "" && req.Filters != nil && strings.EqualFold(strings.TrimSpace(req.Filters.Protocol), ProtocolMasque))
+	if hasMasqueProto && req.Mode != TargetMasque {
+		return nil, fmt.Errorf("%w: для MASQUE выберите тип туннеля MASQUE", ErrInvalidInput)
+	}
+	if req.Mode == TargetMasque && req.Protocol != "" && !strings.EqualFold(strings.TrimSpace(req.Protocol), ProtocolMasque) {
+		return nil, fmt.Errorf("%w: туннель MASQUE поддерживает только протокол MASQUE", ErrInvalidInput)
+	}
+	if req.Provider == ProviderProton && (req.Mode == TargetMasque || hasMasqueProto) {
+		return nil, fmt.Errorf("%w: ProtonVPN не поддерживает режим WARP MASQUE", ErrInvalidInput)
+	}
+	isMasque := req.Mode == TargetMasque
+	if !isMasque && s.d.Tunnels == nil {
+		return nil, errors.New("операции с туннелями недоступны")
+	}
+	if req.Endpoint != "" || !isMasque {
+		if err := validEndpoint(req.Endpoint); err != nil {
+			return nil, err
+		}
 	}
 	var ref *TunnelRef
 	var accountReused bool
@@ -2125,6 +2568,34 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 	var createOpts CreateOptions
 	switch req.Action {
 	case "create":
+		if isMasque {
+			if strings.TrimSpace(req.ViaID) != "" || req.ViaMode != "" {
+				return nil, fmt.Errorf("%w: каскад WARP-in-WARP не поддерживается для режима WARP MASQUE", ErrInvalidInput)
+			}
+			mp := MasqueParams{Transport: MasqueTransportHTTP3, SNI: MasqueDefaultSNI}
+			if req.Masque != nil {
+				mp = *req.Masque
+			}
+			name := strings.TrimSpace(req.Name)
+			if name == "" {
+				name = "WARP MASQUE"
+			}
+			tun, licWarn, reused, err := s.masque.Create(ctx, MasqueCreateRequest{
+				Name:         name,
+				AddressV4:    req.AddressV4,
+				Endpoint:     req.Endpoint,
+				Masque:       mp,
+				ReuseAccount: req.ReuseAccount,
+			})
+			if err != nil {
+				return nil, err
+			}
+			licenseWarning = licWarn
+			accountReused = reused
+			ref, _ = s.masque.GetRef(tun.ID)
+			s.logInfo("apply", name, fmt.Sprintf("Создан WARP MASQUE (%s, %s SNI %s)", tun.NDMSName, tun.Masque.Transport, tun.Masque.SNI))
+			break
+		}
 		acct := s.d.Store.Account()
 		var pAcct *ProtonAccount
 		var pSrv ProtonServer
@@ -2167,7 +2638,7 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 			}
 			viaMode := req.ViaMode
 			if viaMode == "" {
-				if list, lerr := s.d.Tunnels.List(ctx); lerr == nil {
+				if list, lerr := s.Targets(ctx); lerr == nil {
 					for _, t := range list {
 						if t.ID == viaID {
 							viaMode = t.Mode
@@ -2180,7 +2651,7 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 				return nil, fmt.Errorf("%w: не указан тип внешнего туннеля", ErrInvalidInput)
 			}
 			var err error
-			outer, err = s.d.Tunnels.Get(ctx, viaMode, viaID)
+			outer, err = s.getTargetRef(ctx, viaMode, viaID)
 			if err != nil {
 				return nil, err
 			}
@@ -2340,6 +2811,47 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 			}
 			break
 		}
+		if req.Mode == TargetMasque {
+			if strings.TrimSpace(req.TargetID) == "" {
+				return nil, fmt.Errorf("%w: не указан id туннеля", ErrInvalidInput)
+			}
+			cur, err := s.getTargetRef(ctx, TargetMasque, req.TargetID)
+			if err != nil {
+				return nil, err
+			}
+			mp := MasqueParams{Transport: MasqueTransportHTTP3, SNI: MasqueDefaultSNI}
+			if cur.Masque != nil {
+				mp = *cur.Masque
+			}
+			if req.Masque != nil {
+				mp = *req.Masque
+			} else if strings.TrimSpace(req.Endpoint) != "" {
+				mp.Port = 0
+			}
+			if err := s.masque.Swap(ctx, req.TargetID, req.Endpoint, mp); err != nil {
+				return nil, err
+			}
+			tunName := cur.Name
+			if req.Colo != "" {
+				tunName = s.syncTunnelColoName(ctx, TargetMasque, req.TargetID, cur.Name, req.Colo)
+			}
+			ref, _ = s.getTargetRef(ctx, TargetMasque, req.TargetID)
+			if ref == nil {
+				ref = cur
+				ref.Name = tunName
+			}
+			appliedEP := ref.Endpoint
+			if appliedEP == "" {
+				appliedEP = req.Endpoint
+			}
+			appliedParams := mp
+			if ref.Masque != nil {
+				appliedParams = *ref.Masque
+			}
+			s.noteManualSwap(TargetMasque, req.TargetID, appliedEP)
+			s.logInfo("apply", tunName, fmt.Sprintf("MASQUE обновлён вручную: %s (%s · %s)", appliedEP, appliedParams.Transport, appliedParams.SNI))
+			break
+		}
 		protocol := req.Protocol
 		if protocol == "" && req.Filters != nil && req.Filters.Protocol != "" {
 			protocol = req.Filters.Protocol
@@ -2365,11 +2877,52 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 		if err := checkTarget(cur); err != nil {
 			return nil, err
 		}
-		swapOpts, err := buildSwapOptions(protocol, awg, cur.ViaIface != "")
+		var viaReq SetTunnelViaRequest
+		nested := cur.ViaIface != ""
+		if req.SetVia {
+			var outerRef *TunnelRef
+			viaReq, outerRef, _, err = s.validateSetTunnelVia(ctx, SetTunnelViaRequest{
+				Mode:     req.Mode,
+				TargetID: req.TargetID,
+				ViaMode:  req.ViaMode,
+				ViaID:    req.ViaID,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if outerRef != nil && endpointHost(req.Endpoint) != "" && endpointHost(req.Endpoint) == endpointHost(outerRef.Endpoint) {
+				return nil, fmt.Errorf("%w: endpoint %s совпадает с IP внешнего туннеля (%s)", ErrInvalidInput, req.Endpoint, outerRef.Endpoint)
+			}
+			nested = viaReq.ViaID != ""
+		}
+		swapOpts, err := buildSwapOptions(protocol, awg, nested)
 		if err != nil {
 			return nil, err
 		}
+		prevViaMode := cur.ViaMode
+		prevViaID := strings.TrimSpace(cur.ViaTunnelID)
+		hadPrevVia := cur.ViaIface != "" || prevViaID != ""
+		var undoVia func(context.Context) error
+		if req.SetVia {
+			if b, ok := s.d.Tunnels.(TunnelViaBackup); ok {
+				undoVia, _ = b.BackupVia(ctx, req.Mode, req.TargetID)
+			}
+			if _, verr := s.applySetTunnelVia(ctx, viaReq); verr != nil {
+				return nil, verr
+			}
+		}
 		if err := s.d.Tunnels.SwapEndpoint(ctx, req.Mode, req.TargetID, req.Endpoint, swapOpts); err != nil {
+			if req.SetVia {
+				undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				if undoVia != nil {
+					_ = undoVia(undoCtx)
+				} else if !hadPrevVia {
+					_, _ = s.SetTunnelVia(undoCtx, SetTunnelViaRequest{Mode: req.Mode, TargetID: req.TargetID})
+				} else if prevViaID != "" {
+					_, _ = s.SetTunnelVia(undoCtx, SetTunnelViaRequest{Mode: req.Mode, TargetID: req.TargetID, ViaMode: prevViaMode, ViaID: prevViaID})
+				}
+				cancel()
+			}
 			return nil, err
 		}
 		tunName := cur.Name
@@ -2393,8 +2946,12 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 		if req.Filters != nil {
 			filters = *req.Filters
 		}
-		if req.Protocol == ProtocolWG {
+		if req.Mode == TargetMasque {
+			filters.Protocol = ProtocolMasque
+		} else if strings.EqualFold(req.Protocol, ProtocolWG) {
 			filters.Protocol = ProtocolWG
+		} else if filters.Protocol == ProtocolMasque {
+			filters.Protocol = ProtocolAWG
 		}
 		p := Profile{ID: newID(), Name: ref.Name, Enabled: true, TargetMode: req.Mode, TargetID: ref.ID, Filters: filters, Provider: req.Provider}
 		// Профиль на тот же туннель заменяем, а не дублируем.
@@ -2411,7 +2968,7 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 		}
 		cfg.Profiles = append(kept, p)
 		if cfg.ProfileMode == ProfileModeSingle {
-			if createOpts.ViaID != "" && hasOtherEnabled {
+			if (createOpts.ViaID != "" || ref.ViaIface != "" || strings.TrimSpace(ref.ViaTunnelID) != "") && hasOtherEnabled {
 				cfg.ProfileMode = ProfileModeMulti
 				cfg.ActiveProfileID = ""
 				s.logInfo("apply", ref.Name, "Автопилот переведён в режим нескольких профилей: каскаду нужен работающий автопилот внешнего туннеля")
@@ -2436,11 +2993,17 @@ func (s *Service) syncTunnelColoName(ctx context.Context, mode TargetMode, id, c
 		return currentName
 	}
 	newName, ok := DeriveWarpTunnelName(currentName, colo)
-	if !ok || s.d.Tunnels == nil {
+	if !ok || (s.d.Tunnels == nil && mode != TargetMasque) {
 		return currentName
 	}
-	if err := s.d.Tunnels.Rename(ctx, mode, id, newName); err != nil {
-		s.logWarn("rename", currentName, fmt.Sprintf("Не удалось переименовать туннель под %s: %v", strings.ToUpper(strings.TrimSpace(colo)), err))
+	var renameErr error
+	if mode == TargetMasque {
+		renameErr = s.masque.Rename(ctx, id, newName)
+	} else {
+		renameErr = s.d.Tunnels.Rename(ctx, mode, id, newName)
+	}
+	if renameErr != nil {
+		s.logWarn("rename", currentName, fmt.Sprintf("Не удалось переименовать туннель под %s: %v", strings.ToUpper(strings.TrimSpace(colo)), renameErr))
 		return currentName
 	}
 	if s.d.Store != nil {

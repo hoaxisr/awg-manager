@@ -28,6 +28,7 @@
 		onreset: () => void;
 		onresetstats?: (profileId: string) => void | Promise<void>;
 		onclearhistory?: () => void | Promise<void>;
+		ontargetschanged?: () => void | Promise<void>;
 	}
 
 	let {
@@ -43,6 +44,7 @@
 		onreset,
 		onresetstats,
 		onclearhistory,
+		ontargetschanged,
 	}: Props = $props();
 
 	const modeOptions = $derived<SegmentedOption<WarpProfileMode>[]>([
@@ -160,6 +162,7 @@
 					onenable={(on) => setProfileEnabled(config, p.id, on)}
 					ondelete={() => (deleteId = p.id)}
 					onresetstats={onresetstats ? () => (resetStatsId = p.id) : undefined}
+					{ontargetschanged}
 				/>
 			{/each}
 

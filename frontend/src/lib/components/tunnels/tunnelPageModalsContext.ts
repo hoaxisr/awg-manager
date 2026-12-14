@@ -5,6 +5,7 @@
 // страницы.
 import type {
 	TunnelListItem,
+	MasqueDashboardTunnel,
 	SystemTunnel,
 	SingboxTunnel,
 	Subscription,
@@ -15,6 +16,7 @@ import type { SubscriptionActiveCardVM } from '$lib/components/subscriptions/sub
 export interface TunnelPageModalsContext {
 	// --- derived (только чтение) ---
 	readonly awgList: TunnelListItem[];
+	readonly masqueList: MasqueDashboardTunnel[];
 	readonly systemList: SystemTunnel[];
 	readonly singboxTunnelsList: SingboxTunnel[];
 	readonly subscriptionsActiveCards: SubscriptionActiveCardVM[];
@@ -27,6 +29,7 @@ export interface TunnelPageModalsContext {
 	adoptLoading: boolean;
 	readonly adoptingInterface: string;
 	deleteConfirmId: string | null;
+	deleteMasqueConfirmId: string | null;
 	confirmExternalDelete: { interfaceName: string; label: string; live: boolean; conflictsWith: string; address: string } | null;
 	confirmExternalDeleteBusy: boolean;
 	confirmExternalDeleteNow(): Promise<void>;
@@ -39,12 +42,13 @@ export interface TunnelPageModalsContext {
 	readonly deletingSubscription: boolean;
 	readonly detailId: string | null;
 	readonly singboxDetailTag: string | null;
-	readonly awgDiagnosticsTarget: { id: string; name: string; kind: 'awg' | 'system' } | null;
+	readonly awgDiagnosticsTarget: { id: string; name: string; kind: 'awg' | 'system' | 'masque' } | null;
 	readonly connectivitySettingsTunnel: TunnelListItem | null;
 	connectivitySettingsOpen: boolean;
 	// --- обработчики страницы ---
 	handleAdopt: (data: { content: string; name: string }) => Promise<void>;
 	handleDelete: (id: string) => Promise<void>;
+	handleMasqueDelete: (id: string) => Promise<void>;
 	confirmUnlock: () => Promise<void>;
 	confirmSubscriptionDelete: () => Promise<void>;
 	closeDetail: () => void;

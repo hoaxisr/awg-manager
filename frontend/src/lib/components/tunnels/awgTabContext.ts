@@ -3,20 +3,22 @@
 // $state/$derived и передаёт одним пропом в AwgTunnelsTabSection — чтение
 // геттера в шаблоне секции отслеживает исходную реактивность, запись в
 // сеттеры мутирует состояние страницы.
-import type { TunnelListItem, SystemTunnel, ExternalTunnel, SystemInfo } from '$lib/types';
+import type { TunnelListItem, SystemTunnel, ExternalTunnel, MasqueDashboardTunnel, SystemInfo } from '$lib/types';
 import type { AwgTunnelViewMode } from '$lib/components/ui/layoutViewToggle';
 import type { AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
 import type { TunnelRenderMode } from '$lib/constants/singboxLayout';
 
-export type EndpointScope = 'managed' | 'system' | 'external';
+export type EndpointScope = 'managed' | 'system' | 'external' | 'masque';
 
 export interface AwgTabContext {
 	// --- derived (только чтение) ---
 	readonly awgList: TunnelListItem[];
+	readonly masqueList: MasqueDashboardTunnel[];
 	readonly systemList: SystemTunnel[];
 	readonly visibleSystemList: SystemTunnel[];
 	readonly externalList: ExternalTunnel[];
 	readonly sortedFilteredAwgList: TunnelListItem[];
+	readonly sortedFilteredMasqueList: MasqueDashboardTunnel[];
 	readonly sortedFilteredSystemList: SystemTunnel[];
 	readonly sortedFilteredExternalList: ExternalTunnel[];
 	readonly awgConnectivityMap: Map<string, { connected: boolean; latency: number | null }>;
@@ -74,13 +76,15 @@ export interface AwgTabContext {
 	handleDragOver(event: DragEvent): void;
 	handleDrop(event: DragEvent): void;
 	handleFileSelect(event: Event): void;
-	openAwgDiagnostics(id: string, name: string, kind?: 'awg' | 'system'): void;
+	openAwgDiagnostics(id: string, name: string, kind?: 'awg' | 'system' | 'masque'): void;
 	openConnectivitySettings(tunnel: TunnelListItem): void;
 	openDetail(id: string): void;
 	requestDelete(id: string): void;
+	requestMasqueDelete(id: string): void;
 	handleLockClick(id: string): void;
 	markAsServer(id: string): Promise<void>;
 	handleToggleOnOff(id: string): Promise<void>;
+	handleMasqueToggleOnOff(id: string): Promise<void>;
 	checkPing(id: string): Promise<void>;
 	handleExportAll(): Promise<void>;
 }

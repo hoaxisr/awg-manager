@@ -59,6 +59,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wg"
 	"github.com/hoaxisr/awg-manager/internal/updater"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
+	"github.com/hoaxisr/awg-manager/internal/warpscout"
 )
 
 // app is the composition root of the daemon: every subsystem constructed by
@@ -139,9 +140,10 @@ type app struct {
 	opkgTunOwners opkgTunOwners
 	// opkgPool — общий пул номеров OpkgTun, ОДИН на процесс: второй экземпляр
 	// означал бы две очереди на выбор, то есть отсутствие атомарности.
-	opkgPool *opkgtun.Pool
-	catalog  *routing.CatalogImpl
-	orch     *orchestrator.Orchestrator
+	opkgPool       *opkgtun.Pool
+	warpScoutStore *warpscout.Store
+	catalog        *routing.CatalogImpl
+	orch           *orchestrator.Orchestrator
 
 	// routing / aux services
 	autolistService     *autolistdetect.Service

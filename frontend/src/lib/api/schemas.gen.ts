@@ -890,6 +890,32 @@ const api_ManagedServersListResponse: v.GenericSchema = v.looseObject({
 	success: v.optional(v.nullable(v.boolean())),
 });
 
+const api_MasqueParamsDTO: v.GenericSchema = v.looseObject({
+	port: v.optional(v.nullable(v.number())),
+	sni: v.optional(v.nullable(v.string())),
+	transport: v.optional(v.nullable(v.string())),
+});
+
+const api_MasqueTunnelDTO: v.GenericSchema = v.looseObject({
+	addressV4: v.optional(v.nullable(v.string())),
+	createdAt: v.optional(v.nullable(v.string())),
+	enabled: v.optional(v.nullable(v.boolean())),
+	endpoint: v.optional(v.nullable(v.string())),
+	id: v.optional(v.nullable(v.string())),
+	iface: v.optional(v.nullable(v.string())),
+	lastError: v.optional(v.nullable(v.string())),
+	masque: v.optional(v.nullable(v.lazy(() => api_MasqueParamsDTO))),
+	name: v.optional(v.nullable(v.string())),
+	ndmsName: v.optional(v.nullable(v.string())),
+	opkgIndex: v.optional(v.nullable(v.number())),
+	running: v.optional(v.nullable(v.boolean())),
+	rxBytes: v.optional(v.nullable(v.number())),
+	startedAt: v.optional(v.nullable(v.string())),
+	txBytes: v.optional(v.nullable(v.number())),
+	warpAutopilot: v.optional(v.nullable(v.lazy(() => api_WarpAutopilotDTO))),
+	warpPlus: v.optional(v.nullable(v.boolean())),
+});
+
 const api_McpKeyCreatedData: v.GenericSchema = v.looseObject({
 	createdAt: v.optional(v.nullable(v.string())),
 	id: v.optional(v.nullable(v.string())),
@@ -2669,6 +2695,7 @@ const api_TunnelsAllResponse: v.GenericSchema = v.looseObject({
 
 const api_TunnelsAllSnapshotData: v.GenericSchema = v.looseObject({
 	external: v.optional(v.nullable(v.array(v.lazy(() => api_ExternalTunnelDTO)))),
+	masque: v.optional(v.nullable(v.array(v.lazy(() => api_MasqueTunnelDTO)))),
 	system: v.optional(v.nullable(v.array(v.lazy(() => api_SystemTunnelDTO)))),
 	tunnels: v.optional(v.nullable(v.array(v.lazy(() => api_TunnelListItemDTO)))),
 });
@@ -3478,6 +3505,8 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /tunnels/pingcheck": v.lazy(() => api_NativePingCheckStatusResponse),
 	"GET /tunnels/traffic": v.lazy(() => api_TunnelTrafficResponse),
 	"GET /wan/status": v.lazy(() => api_WANStatusEnvelope),
+	"GET /warpscout/masque/tunnels/test-connectivity": v.lazy(() => api_ConnectivityResultResponse),
+	"GET /warpscout/masque/tunnels/test-ip": v.lazy(() => api_IPResultResponse),
 	"GET /warpscout/state": v.record(v.string(), v.unknown()),
 	"GET /warpscout/targets": v.record(v.string(), v.unknown()),
 	"PATCH /singbox/tunnels/rename": v.lazy(() => api_SingboxTunnelsResponse),
@@ -3748,6 +3777,10 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /warpscout/find-junk/start": v.record(v.string(), v.unknown()),
 	"POST /warpscout/find-junk/stop": v.record(v.string(), v.unknown()),
 	"POST /warpscout/history/clear": v.record(v.string(), v.unknown()),
+	"POST /warpscout/masque/tunnels/delete": v.record(v.string(), v.unknown()),
+	"POST /warpscout/masque/tunnels/probe": v.record(v.string(), v.unknown()),
+	"POST /warpscout/masque/tunnels/start": v.record(v.string(), v.unknown()),
+	"POST /warpscout/masque/tunnels/stop": v.record(v.string(), v.unknown()),
 	"POST /warpscout/proton/connect": v.record(v.string(), v.unknown()),
 	"POST /warpscout/proton/delete": v.record(v.string(), v.unknown()),
 	"POST /warpscout/proton/import": v.record(v.string(), v.unknown()),
@@ -3756,6 +3789,8 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /warpscout/scan/start": v.record(v.string(), v.unknown()),
 	"POST /warpscout/scan/stop": v.record(v.string(), v.unknown()),
 	"POST /warpscout/stats/reset": v.record(v.string(), v.unknown()),
+	"POST /warpscout/tunnel/via": v.record(v.string(), v.unknown()),
+	"POST /warpscout/usque/install": v.record(v.string(), v.unknown()),
 	"PUT /firc/webui": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_FircStatus))),
 })]),

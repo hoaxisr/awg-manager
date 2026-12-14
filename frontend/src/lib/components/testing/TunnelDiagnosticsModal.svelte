@@ -3,7 +3,7 @@
 	import { Modal } from '$lib/components/ui';
 	import TunnelDiagnosticsPanel from './TunnelDiagnosticsPanel.svelte';
 
-	type DiagnosticsKind = 'awg' | 'system' | 'singbox' | 'subscription' | 'firc';
+	type DiagnosticsKind = 'awg' | 'system' | 'masque' | 'singbox' | 'subscription' | 'firc';
 	type DiagnosticsSubject = 'tunnel' | 'subscription';
 
 	interface Props {
@@ -33,6 +33,7 @@
 	let diagnosticsTitlePrefix = $derived.by(() => {
 		if (kind === 'awg') return 'AWG';
 		if (kind === 'system') return 'AWG';
+		if (kind === 'masque') return 'MASQUE';
 		if (kind === 'singbox') return 'Sing-box';
 		if (kind === 'firc') return 'AWGM Route';
 		return 'Subscription';

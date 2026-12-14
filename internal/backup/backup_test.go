@@ -297,6 +297,41 @@ func TestExportSkipsDeviceKey(t *testing.T) {
 	}
 }
 
+func TestExportSkipsMasqueRuntimeConfigs(t *testing.T) {
+	dataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"schemaVersion":42}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"run/usque/masque-1.json", "usque-runtime/masque-legacy.json"} {
+		full := filepath.Join(dataDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(`{"private_key":"secret","access_token":"tok"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := Export(dataDir, "2.22.0", &buf); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+
+	names := tarNames(t, buf.Bytes())
+	settingsFound := false
+	for _, name := range names {
+		if strings.HasPrefix(name, "run/") || strings.HasPrefix(name, "usque-runtime/") {
+			t.Fatalf("runtime-конфиг MASQUE с секретами попал в архив: %v", names)
+		}
+		if name == "settings.json" {
+			settingsFound = true
+		}
+	}
+	if !settingsFound {
+		t.Fatalf("settings.json не попал в архив: %v", names)
+	}
+}
+
 // Журнал и копия переезда на пакет firc в бэкап не едут и восстановлением не
 // трогаются: журнал описывает пакеты в /opt, которых архив не несёт, а копия
 // хранит hwid и ссылки подписок.

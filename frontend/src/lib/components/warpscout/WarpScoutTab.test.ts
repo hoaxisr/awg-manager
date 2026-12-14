@@ -36,11 +36,17 @@ const api = vi.hoisted(() => ({
 	warpscoutScanStart: vi.fn(),
 	warpscoutScanStop: vi.fn(),
 	warpscoutApply: vi.fn(),
+	warpscoutSetTunnelVia: vi.fn(),
 	warpscoutExport: vi.fn(),
+	warpscoutUsqueInstall: vi.fn(),
+	warpscoutMasqueStart: vi.fn(),
+	warpscoutMasqueStop: vi.fn(),
+	warpscoutMasqueDelete: vi.fn(),
 }));
 vi.mock('$lib/api/client', () => ({ api }));
 
 import WarpScoutTab from './WarpScoutTab.svelte';
+import WarpProfileEditor from './WarpProfileEditor.svelte';
 
 function profile(id: string): WarpProfile {
 	return {
@@ -1414,5 +1420,409 @@ describe('WarpScoutTab', () => {
 			revokeUrlSpy.mockRestore();
 			clickSpy.mockRestore();
 		}
+	});
+
+	it('renders MASQUE protocol install flow and managed MASQUE tunnels card', async () => {
+		api.warpscoutUsqueInstall.mockResolvedValue({
+			available: true,
+			path: '/opt/sbin/usque',
+			pinnedVersion: '4.2.1',
+			installAvailable: true,
+			installing: false,
+			supportsTun: true,
+		});
+		api.warpscoutMasqueStop.mockResolvedValue({
+			id: 'masque-1',
+			name: 'WARP MASQUE HEL',
+			enabled: false,
+			running: false,
+			opkgIndex: 12,
+			iface: 'opkgtun12',
+			ndmsName: 'OpkgTun12',
+			addressV4: '172.16.0.2',
+			endpoint: '162.159.198.1:443',
+			masque: { transport: 'http3', sni: 'yandex.ru', port: 443 },
+			warpPlus: false,
+			createdAt: '2026-12-02T10:00:00Z',
+		});
+
+		const initial = state(
+			{},
+			{
+				usque: {
+					available: false,
+					pinnedVersion: '4.2.1',
+					installAvailable: true,
+					installing: false,
+					supportsTun: true,
+				},
+				masqueTunnels: [
+					{
+						id: 'masque-1',
+						name: 'WARP MASQUE HEL',
+						enabled: true,
+						running: true,
+						opkgIndex: 12,
+						iface: 'opkgtun12',
+						ndmsName: 'OpkgTun12',
+						addressV4: '172.16.0.2',
+						endpoint: '162.159.198.1:443',
+						masque: { transport: 'http3', sni: 'yandex.ru', port: 443 },
+						warpPlus: false,
+						createdAt: '2026-12-02T10:00:00Z',
+					},
+				],
+			},
+		);
+
+		await mount(initial);
+		expect(screen.getByText('WARP MASQUE HEL')).toBeTruthy();
+		expect(screen.getByText('OpkgTun12')).toBeTruthy();
+
+		const masqueTabBtn = screen.getAllByRole('button', { name: 'MASQUE' })[0];
+		await fireEvent.click(masqueTabBtn);
+
+		const installBtn = await screen.findByRole('button', { name: 'Установить usque' });
+		await fireEvent.click(installBtn);
+		await waitFor(() => expect(api.warpscoutUsqueInstall).toHaveBeenCalledTimes(1));
+
+		const stopButtons = screen.getAllByRole('button', { name: 'Остановить' });
+		await fireEvent.click(stopButtons[0]);
+		await waitFor(() => expect(api.warpscoutMasqueStop).toHaveBeenCalledWith('masque-1'));
+	});
+
+	it('allows stopping a reconnecting MASQUE tunnel (enabled=true, running=false) from WarpMasqueTunnelsCard', async () => {
+		api.warpscoutMasqueStop.mockResolvedValue({
+			id: 'masque-retry',
+			name: 'WARP MASQUE Retry',
+			enabled: false,
+			running: false,
+			opkgIndex: 13,
+			iface: 'opkgtun13',
+			ndmsName: 'OpkgTun13',
+			addressV4: '172.16.0.3',
+			endpoint: '162.159.198.1:443',
+			masque: { transport: 'http3', sni: 'yandex.ru', port: 443 },
+			warpPlus: false,
+			createdAt: '2026-12-02T10:00:00Z',
+		});
+
+		const initial = state(
+			{},
+			{
+				masqueTunnels: [
+					{
+						id: 'masque-retry',
+						name: 'WARP MASQUE Retry',
+						enabled: true,
+						running: false,
+						opkgIndex: 13,
+						iface: 'opkgtun13',
+						ndmsName: 'OpkgTun13',
+						addressV4: '172.16.0.3',
+						endpoint: '162.159.198.1:443',
+						masque: { transport: 'http3', sni: 'yandex.ru', port: 443 },
+						warpPlus: false,
+						lastError: 'handshake timeout',
+						createdAt: '2026-12-02T10:00:00Z',
+					},
+				],
+			},
+		);
+
+		await mount(initial);
+		expect(screen.getByText('Подключение…')).toBeTruthy();
+		const stopBtn = screen.getByRole('button', { name: 'Остановить' });
+		await fireEvent.click(stopBtn);
+		await waitFor(() => expect(api.warpscoutMasqueStop).toHaveBeenCalledWith('masque-retry'));
+	});
+
+	it('treats stale non-MASQUE hit as non-MASQUE when scanner protocol is switched to MASQUE', async () => {
+		const targets = [
+			{
+				mode: 'kernel' as const,
+				id: 'awg9',
+				name: 'WARP HEL',
+				iface: 'awg9',
+				endpoint: '162.159.193.9:2408',
+				isWarp: true,
+				running: true,
+				protected: false,
+			},
+			{
+				mode: 'masque' as const,
+				id: 'masque-1',
+				name: 'WARP MASQUE',
+				iface: 'opkgtun12',
+				endpoint: '162.159.198.1:443',
+				isWarp: true,
+				running: true,
+				masque: { transport: 'http3' as const, sni: 'yandex.ru', port: 443 },
+			},
+		];
+		const initial: WarpScoutState = {
+			...acctState(),
+			scan: {
+				running: false,
+				total: 1,
+				done: 1,
+				hits: [
+					{
+						endpoint: '162.159.193.10:2408',
+						handshakeMs: 21,
+						pingMs: 39,
+						colo: 'HEL',
+						loc: 'FI',
+						warp: 'on',
+						tgOk: true,
+					},
+				],
+			},
+		};
+
+		api.warpscoutState.mockResolvedValue(initial);
+		api.warpscoutTargets.mockResolvedValue(targets);
+		api.warpscoutApply.mockResolvedValue({
+			tunnel: targets[0],
+		});
+
+		const view = render(WarpScoutTab);
+		await waitFor(() => expect(view.container.querySelector('.top-bar')).not.toBeNull());
+
+		// Переключаем пилюлю сканера на MASQUE при старом AWG-результате в таблице.
+		const masqueTabBtn = screen.getAllByRole('button', { name: 'MASQUE' })[0];
+		await fireEvent.click(masqueTabBtn);
+
+		const createButtons = await screen.findAllByRole('button', { name: 'Создать' });
+		await fireEvent.click(createButtons[0]);
+
+		// Модалка должна открыться для обычного AWG/WG, а не MASQUE.
+		expect(screen.getByRole('button', { name: 'Kernel AWG' })).toBeTruthy();
+		expect(screen.queryByText(/OpkgTun/i)).toBeNull();
+		const modalCreateButtons = await screen.findAllByRole('button', { name: 'Создать' });
+		await fireEvent.click(modalCreateButtons.at(-1)!);
+
+		await waitFor(() =>
+			expect(api.warpscoutApply).toHaveBeenCalledWith(
+				expect.objectContaining({
+					action: 'create',
+					mode: 'kernel',
+					protocol: 'awg',
+					masque: undefined,
+				}),
+			),
+		);
+
+		// Проверяем и модалку «Подменить» для того же старого non-MASQUE результата.
+		const swapButtons = await screen.findAllByRole('button', { name: 'Подменить' });
+		await fireEvent.click(swapButtons[0]);
+		const modalSwapButtons = await screen.findAllByRole('button', { name: 'Подменить' });
+		await fireEvent.click(modalSwapButtons.at(-1)!);
+
+		await waitFor(() =>
+			expect(api.warpscoutApply).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					action: 'swap',
+					mode: 'kernel',
+					targetId: 'awg9',
+					protocol: 'awg',
+					masque: undefined,
+				}),
+			),
+		);
+
+		// Проверяем, что экспорт .conf со старой non-MASQUE строки при активной пилюле MASQUE уходит с protocol='awg'.
+		api.warpscoutExport.mockResolvedValueOnce({
+			filename: 'warp-hel-awg.conf',
+			content: '[Interface]\nPrivateKey = x\n',
+		});
+		const origCreateUrl = URL.createObjectURL;
+		const origRevokeUrl = URL.revokeObjectURL;
+		URL.createObjectURL = vi.fn(() => 'blob:mock-r2');
+		URL.revokeObjectURL = vi.fn();
+		const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+		try {
+			const moreBtn = view.container.querySelector<HTMLButtonElement>('.actions-desktop .row-more-btn')!;
+			await fireEvent.click(moreBtn);
+			await fireEvent.click(await screen.findByRole('button', { name: 'Скачать .conf' }));
+			await waitFor(() =>
+				expect(api.warpscoutExport).toHaveBeenCalledWith({
+					endpoint: '162.159.193.10:2408',
+					colo: 'HEL',
+					protocol: 'awg',
+				}),
+			);
+		} finally {
+			clickSpy.mockRestore();
+			URL.createObjectURL = origCreateUrl;
+			URL.revokeObjectURL = origRevokeUrl;
+		}
+	});
+
+	it('allows changing cascade via route in WARP swap modal and displays via badge on profile card', async () => {
+		const initial = acctState();
+		initial.config.profiles = [
+			{
+				...profile('nat1'),
+				name: 'WARP Cascade',
+				targetMode: 'native',
+				targetId: 'nwg1',
+			},
+		];
+		initial.scan = {
+			running: false,
+			total: 1,
+			done: 1,
+			hits: [
+				{
+					endpoint: '162.159.193.20:2408',
+					handshakeMs: 18,
+					pingMs: 28,
+					colo: 'ARN',
+					loc: 'SE',
+					warp: 'on',
+					tgOk: true,
+				},
+			],
+		};
+
+		api.warpscoutState.mockResolvedValue(initial);
+		api.warpscoutTargets.mockResolvedValue([
+			{
+				mode: 'native',
+				id: 'nwg1',
+				name: 'WARP Native',
+				iface: 'nwg1',
+				endpoint: '162.159.192.1:2408',
+				isWarp: true,
+				running: true,
+				protected: false,
+				viaIface: 'opkgtun10',
+				viaMode: 'masque',
+				viaTunnelId: 'masque1',
+				viaLabel: 'WARP MASQUE DME',
+			},
+			{
+				mode: 'masque',
+				id: 'masque1',
+				name: 'WARP MASQUE DME',
+				iface: 'opkgtun10',
+				endpoint: '162.159.198.2:443',
+				isWarp: true,
+				running: true,
+				protected: false,
+			},
+		]);
+		api.warpscoutApply.mockResolvedValue({ action: 'swap' });
+
+		const view = render(WarpScoutTab);
+		await waitFor(() => expect(view.container.textContent).toContain('через WARP MASQUE DME'));
+
+		const swapButtons = await screen.findAllByRole('button', { name: 'Подменить' });
+		await fireEvent.click(swapButtons[0]);
+
+		const dialog = await waitFor(() => {
+			const el = document.body.querySelector('[role="dialog"]');
+			expect(el).not.toBeNull();
+			return el!;
+		});
+		const triggers = dialog.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="listbox"]');
+		const viaTrigger = triggers[1];
+		expect(viaTrigger).toBeTruthy();
+		await fireEvent.click(viaTrigger);
+		await fireEvent.click(await screen.findByText('Напрямую через WAN'));
+
+		const modalSwapButtons = await screen.findAllByRole('button', { name: 'Подменить' });
+		await fireEvent.click(modalSwapButtons.at(-1)!);
+
+		await waitFor(() =>
+			expect(api.warpscoutApply).toHaveBeenCalledWith(
+				expect.objectContaining({
+					action: 'swap',
+					mode: 'native',
+					targetId: 'nwg1',
+					setVia: true,
+				}),
+			),
+		);
+	});
+
+	it('switches cascade route in WarpProfileEditor and snaps back on API failure', async () => {
+		const outerWarp = {
+			mode: 'native' as const,
+			id: 'warp0',
+			name: 'WARP HEL',
+			iface: 'nwg3',
+			endpoint: '162.159.192.1:2408',
+			isWarp: true,
+			running: true,
+			protected: false,
+		};
+		const masqueOuter = {
+			mode: 'masque' as const,
+			id: 'masque1',
+			name: 'WARP MASQUE DME',
+			iface: 'opkgtun10',
+			endpoint: '162.159.198.2:443',
+			isWarp: true,
+			running: true,
+			protected: false,
+		};
+		const nativeWarp = {
+			mode: 'native' as const,
+			id: 'nwg1',
+			name: 'WARP Cascade',
+			iface: 'nwg1',
+			endpoint: '162.159.193.10:2408',
+			isWarp: true,
+			running: true,
+			protected: false,
+			viaIface: 'nwg3',
+			viaMode: 'native' as const,
+			viaTunnelId: 'warp0',
+			viaLabel: 'WARP HEL',
+		};
+		const ontargetschanged = vi.fn().mockResolvedValue(undefined);
+		api.warpscoutSetTunnelVia.mockResolvedValue({ ...nativeWarp, viaIface: 'opkgtun10', viaMode: 'masque', viaTunnelId: 'masque1', viaLabel: 'WARP MASQUE DME' });
+
+		const prof: WarpProfile = {
+			id: 'p-via',
+			name: 'WARP Cascade',
+			enabled: true,
+			targetMode: 'native',
+			targetId: 'nwg1',
+			filters: defaultFilters(0),
+			checkIntervalSec: 60,
+			failThreshold: 2,
+			cooldownSec: 120,
+		};
+
+		const view = render(WarpProfileEditor, {
+			profile: prof,
+			targets: [outerWarp, masqueOuter, nativeWarp],
+			idPrefix: 'p-via',
+			ontargetschanged,
+		});
+
+		const viaTrigger = view.container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="listbox"]')[1];
+		expect(viaTrigger).toBeTruthy();
+		expect(viaTrigger.textContent).toContain('WARP HEL');
+
+		await fireEvent.click(viaTrigger);
+		await fireEvent.click(await screen.findByText('Через WARP MASQUE DME (opkgtun10)'));
+		await waitFor(() => {
+			expect(api.warpscoutSetTunnelVia).toHaveBeenCalledWith({
+				mode: 'native',
+				targetId: 'nwg1',
+				viaMode: 'masque',
+				viaId: 'masque1',
+			});
+			expect(ontargetschanged).toHaveBeenCalledTimes(1);
+		});
+
+		api.warpscoutSetTunnelVia.mockRejectedValueOnce(new Error('ndms busy'));
+		await fireEvent.click(viaTrigger);
+		await fireEvent.click(await screen.findByRole('option', { name: 'Напрямую через WAN' }));
+		await waitFor(() => expect(viaTrigger.textContent).toContain('WARP HEL'));
 	});
 });

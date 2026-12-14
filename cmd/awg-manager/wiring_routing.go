@@ -24,7 +24,34 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
 	"github.com/hoaxisr/awg-manager/internal/traffic"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/systemtunnel"
+	"github.com/hoaxisr/awg-manager/internal/warpscout"
 )
+
+type compositeTrafficLister struct {
+	tunnels traffic.IfaceLister
+	wsStore *warpscout.Store
+}
+
+func (c compositeTrafficLister) TrafficIfaces() []traffic.RunningTunnel {
+	var out []traffic.RunningTunnel
+	if c.tunnels != nil {
+		out = append(out, c.tunnels.TrafficIfaces()...)
+	}
+	if c.wsStore != nil {
+		for _, mt := range c.wsStore.MasqueTunnels() {
+			if !mt.Enabled || mt.Iface == "" {
+				continue
+			}
+			out = append(out, traffic.RunningTunnel{
+				ID:          mt.ID,
+				BackendType: "masque",
+				IfaceName:   mt.Iface,
+				NDMSName:    mt.NDMSName,
+			})
+		}
+	}
+	return out
+}
 
 // setupOrchestrator creates the lifecycle orchestrator and everything wired
 // through it: system tunnels, monitoring, managed WG server, static/DNS
@@ -148,7 +175,7 @@ func (a *app) setupEventWiring() {
 	// nativewg (nwg*) tunnels. Runs alongside ndmsMetricsPoller, which now
 	// serves only servers and non-managed system WG tunnels.
 	a.sysfsTrafficPoller = traffic.NewSysfsPoller(
-		a.tunnelService,
+		compositeTrafficLister{tunnels: a.tunnelService, wsStore: a.warpScoutStore},
 		a.trafficHistory,
 		a.eventBus,
 		metricsLogger(a.loggingService),

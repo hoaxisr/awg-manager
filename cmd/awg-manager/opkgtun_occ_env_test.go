@@ -73,7 +73,7 @@ func (e *occEnv) owners(live map[int]bool, ndmsPins func(context.Context) (map[i
 		}
 		return out, nil
 	}}
-	return newOpkgTunOwners(ndms, liveSrc, e.awg, e.settings)
+	return newOpkgTunOwners(ndms, liveSrc, e.awg, e.settings, nil)
 }
 
 type numberReq struct {

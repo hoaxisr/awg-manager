@@ -5,10 +5,11 @@
 	import { Button, Dropdown, Modal, Toggle } from '$lib/components/ui';
 	import type { DropdownOption } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
-	import type { WarpAWGParams, WarpFilters, WarpHit, WarpTunnelRef } from '$lib/types/warpscout';
+	import type { WarpAWGParams, WarpFilters, WarpHit, WarpProtocol, WarpTunnelRef } from '$lib/types/warpscout';
 	import {
 		awg3SummaryTag,
 		countryFlag,
+		masqueSummary,
 		modeLabel,
 		sanitizeFilters,
 		signatureProfileLabel,
@@ -35,8 +36,16 @@
 
 	let { hit, targets, filters, globalAwg, autoRename = true, autopilotLocked, onclose, ondone }: Props = $props();
 
+	const isMasque = $derived(Boolean(hit.masque));
+	const effectiveProtocol = $derived<WarpProtocol>(
+		isMasque ? 'masque' : filters.protocol === 'wg' ? 'wg' : 'awg',
+	);
+	const compatibleTargets = $derived(
+		targets.filter((t) => (isMasque ? t.mode === 'masque' : t.mode !== 'masque')),
+	);
+
 	const options = $derived.by((): DropdownOption[] =>
-		[...targets]
+		[...compatibleTargets]
 			.sort((a, b) => Number(targetSelectable(b)) - Number(targetSelectable(a)))
 			.map((t) => ({
 				value: targetKey(t.mode, t.id),
@@ -46,23 +55,63 @@
 				group: modeLabel(t.mode),
 			})),
 	);
-	const anyTarget = $derived(targets.some(targetSelectable));
+	const anyTarget = $derived(compatibleTargets.some(targetSelectable));
 
 	let target = $state(
 		untrack(() => {
-			const first = targets.find(targetSelectable);
+			const masqueHit = Boolean(hit.masque);
+			const pool = targets.filter((t) => (masqueHit ? t.mode === 'masque' : t.mode !== 'masque'));
+			const first = pool.find(targetSelectable);
 			return first ? targetKey(first.mode, first.id) : '';
 		}),
 	);
-	const selectedTarget = $derived(targets.find((x) => targetKey(x.mode, x.id) === target));
+	const selectedTarget = $derived(compatibleTargets.find((x) => targetKey(x.mode, x.id) === target));
 	const effectiveAwg = $derived(hit.awg ?? globalAwg);
-	const protoIncompatible = $derived(filters.protocol === 'wg' && selectedTarget?.mode === 'native');
+	const outerWarpTargets = $derived(
+		targets.filter(
+			(t) =>
+				t.isWarp &&
+				!t.protected &&
+				!t.viaIface &&
+				!t.viaTunnelId &&
+				!(selectedTarget && t.mode === selectedTarget.mode && t.id === selectedTarget.id),
+		),
+	);
+	let swapVia = $state('keep');
+	const canSetSwapVia = $derived(
+		!isMasque && (selectedTarget?.mode === 'native' || selectedTarget?.mode === 'system'),
+	);
+	const swapViaOptions = $derived.by((): DropdownOption[] => {
+		const currentLabel = selectedTarget?.viaLabel
+			? m.warpscout_via_route_pill({ name: selectedTarget.viaLabel })
+			: m.warpscout_modal_via_direct();
+		return [
+			{ value: 'keep', label: m.warpscout_via_keep_current({ route: currentLabel }) },
+			{ value: 'direct', label: m.warpscout_modal_via_direct() },
+			...outerWarpTargets.map((o) => ({
+				value: targetKey(o.mode, o.id),
+				label: m.warpscout_modal_via_cascade({
+					name: `${o.name}${o.iface ? ` (${o.iface})` : ''}`,
+				}),
+			})),
+		];
+	});
+	const protoIncompatible = $derived(!isMasque && effectiveProtocol === 'wg' && selectedTarget?.mode === 'native');
 	let autopilot = $state(false);
 	let applying = $state(false);
 
 	async function submit(): Promise<void> {
 		const t = selectedTarget;
 		if (!t || protoIncompatible) return;
+		const changeVia = canSetSwapVia && swapVia !== 'keep';
+		const viaOuter =
+			changeVia && swapVia !== 'direct'
+				? outerWarpTargets.find((o) => targetKey(o.mode, o.id) === swapVia)
+				: undefined;
+		if (changeVia && swapVia !== 'direct' && !viaOuter) {
+			notifications.error(m.warpscout_modal_via_lost());
+			return;
+		}
 		const enableAutopilot = autopilot && !autopilotLocked;
 		applying = true;
 		try {
@@ -72,10 +121,19 @@
 				colo: hit.colo || undefined,
 				mode: t.mode,
 				targetId: t.id,
-				protocol: filters.protocol,
-				awg: filters.protocol === 'awg' ? hit.awg : undefined,
+				protocol: effectiveProtocol,
+				awg: !isMasque && effectiveProtocol === 'awg' ? hit.awg : undefined,
+				masque: isMasque ? hit.masque : undefined,
+				...(changeVia
+					? {
+							setVia: true,
+							...(viaOuter ? { viaMode: viaOuter.mode, viaId: viaOuter.id } : {}),
+						}
+					: {}),
 				enableAutopilot,
-				filters: enableAutopilot ? sanitizeFilters(filters) : undefined,
+				filters: enableAutopilot
+					? sanitizeFilters({ ...filters, protocol: effectiveProtocol })
+					: undefined,
 			});
 			notifications.success(m.warpscout_swapped_ok({ name: t.name, endpoint: hit.endpoint }));
 			onclose();
@@ -95,7 +153,11 @@
 			{#if hit.colo}· {hit.colo}{/if}
 			{#if hit.loc}{countryFlag(hit.loc)} {hit.loc}{/if}
 		</p>
-		{#if filters.protocol === 'wg'}
+		{#if isMasque}
+			{#if hit.masque}
+				<p class="note">{m.warpscout_masque_swap_summary({ summary: masqueSummary(hit.masque) })}</p>
+			{/if}
+		{:else if effectiveProtocol === 'wg'}
 			<p class="note">{m.warpscout_swap_obf_wg()}</p>
 		{:else if effectiveAwg}
 			{@const awg3Tag = awg3SummaryTag(effectiveAwg)}
@@ -108,24 +170,40 @@
 				})}{#if effectiveAwg.generatedDomain} · <span class="mono">{effectiveAwg.generatedDomain}</span>{/if}{#if awg3Tag} · {awg3Tag}{/if}
 			</p>
 		{/if}
-		{#if targets.length === 0}
-			<p class="note warn">{m.warpscout_no_tunnels()}</p>
+		{#if compatibleTargets.length === 0}
+			<p class="note warn">
+				{isMasque ? m.warpscout_masque_no_targets() : m.warpscout_no_tunnels()}
+			</p>
 		{:else}
 			<Dropdown
 				label={m.warpscout_field_tunnel()}
 				value={target}
 				{options}
 				fullWidth
-				onchange={(v) => (target = v)}
+				onchange={(v) => {
+					target = v;
+					swapVia = 'keep';
+				}}
 			/>
 			{#if !anyTarget}
-				<p class="note warn">{m.warpscout_no_warp_tunnels()}</p>
+				<p class="note warn">
+					{isMasque ? m.warpscout_masque_no_targets() : m.warpscout_no_warp_tunnels()}
+				</p>
 			{:else if protoIncompatible}
 				<p class="note warn">{m.warpscout_swap_native_wg_incompatible()}</p>
 			{/if}
 		{/if}
 		{#if !autoRename && selectedTarget}
 			<p class="note">{m.warpscout_swap_autorename_off({ name: selectedTarget.name })}</p>
+		{/if}
+		{#if canSetSwapVia}
+			<Dropdown
+				label={m.warpscout_modal_via_label()}
+				value={swapVia}
+				options={swapViaOptions}
+				fullWidth
+				onchange={(v) => (swapVia = v)}
+			/>
 		{/if}
 		<Toggle
 			checked={autopilot && !autopilotLocked}

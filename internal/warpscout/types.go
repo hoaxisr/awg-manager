@@ -26,12 +26,14 @@ const (
 	TargetNative TargetMode = "native"
 	// TargetKernel — туннель AWGM на модуле ядра amneziawg (backend kernel).
 	TargetKernel TargetMode = "kernel"
+	// TargetMasque — управляемый туннель WARP MASQUE (usque nativetun поверх OpkgTun).
+	TargetMasque TargetMode = "masque"
 )
 
 // Valid сообщает, известен ли режим.
 func (m TargetMode) Valid() bool {
 	switch m {
-	case TargetSystem, TargetNative, TargetKernel:
+	case TargetSystem, TargetNative, TargetKernel, TargetMasque:
 		return true
 	}
 	return false
@@ -49,8 +51,9 @@ const (
 
 // Protocol — режим рукопожатия при скане и в создаваемом конфиге.
 const (
-	ProtocolAWG = "awg" // мусорные пакеты Jc/Jmin/Jmax + сигнатура I1..I5
-	ProtocolWG  = "wg"  // стандартный WireGuard
+	ProtocolAWG    = "awg"    // мусорные пакеты Jc/Jmin/Jmax + сигнатура I1..I5
+	ProtocolWG     = "wg"     // стандартный WireGuard
+	ProtocolMasque = "masque" // Cloudflare WARP MASQUE (usque)
 
 	// SignatureCustom — сигнатура I1..I5 скопирована из существующего туннеля
 	// (или задана вручную) и не перегенерируется встроенными пресетами.
@@ -58,7 +61,90 @@ const (
 
 	DefaultMTU    = 1280
 	NestedWarpMTU = 1220
+
+	MasqueTransportAuto  = "auto"
+	MasqueTransportHTTP3 = "http3"
+	MasqueTransportHTTP2 = "http2"
+
+	MasqueDefaultSNI        = "consumer-masque.cloudflareclient.com"
+	MasqueDefaultH3Endpoint = "162.159.198.1"
+	MasqueDefaultH2Endpoint = "162.159.198.2"
+	MasqueDefaultH3V6       = "2606:4700:103::1"
+	MasqueDefaultH2V6       = "2606:4700:103::2"
+	MasqueDefaultPort       = 443
 )
+
+// MasqueParams — параметры транспорта и SNI для подключения WARP MASQUE.
+type MasqueParams struct {
+	Transport string `json:"transport"` // "http3" | "http2"
+	SNI       string `json:"sni"`
+	Port      int    `json:"port,omitempty"`
+}
+
+// MasqueAccount — учётная запись WARP MASQUE (ECDSA P-256 + secp256r1 enrollment).
+// Секреты хранятся зашифрованными в warpscout.json.
+type MasqueAccount struct {
+	ID             string    `json:"id"`
+	Token          string    `json:"-"`
+	PrivateKey     string    `json:"-"` // base64 ASN.1 DER ECDSA P-256
+	License        string    `json:"-"`
+	EndpointPubKey string    `json:"endpointPubKey"` // PEM PKIX ECDSA P-256
+	EndpointV4     string    `json:"endpointV4"`
+	EndpointV6     string    `json:"endpointV6,omitempty"`
+	EndpointH2V4   string    `json:"endpointH2V4"`
+	EndpointH2V6   string    `json:"endpointH2V6,omitempty"`
+	AddressV4      string    `json:"addressV4"`
+	AddressV6      string    `json:"addressV6,omitempty"`
+	AccountType    string    `json:"accountType,omitempty"`
+	WarpPlus       bool      `json:"warpPlus"`
+	HasToken       bool      `json:"hasToken"`
+	CreatedAt      time.Time `json:"createdAt"`
+}
+
+// MasqueTunnel — сохранённый управляемый туннель WARP MASQUE поверх OpkgTun.
+type MasqueTunnel struct {
+	ID        string        `json:"id"`
+	Name      string        `json:"name"`
+	Enabled   bool          `json:"enabled"`
+	OpkgIndex int           `json:"opkgIndex"`
+	Iface     string        `json:"iface"`
+	NDMSName  string        `json:"ndmsName"`
+	NDMSDesc  string        `json:"ndmsDesc"`
+	AddressV4 string        `json:"addressV4"`
+	Endpoint  string        `json:"endpoint"`
+	Masque    MasqueParams  `json:"masque"`
+	Account   MasqueAccount `json:"-"`
+	CreatedAt time.Time     `json:"createdAt"`
+}
+
+// MasqueTunnelStatus — публичное состояние MASQUE-туннеля для UI (без секретов).
+type MasqueTunnelStatus struct {
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	Enabled   bool         `json:"enabled"`
+	Running   bool         `json:"running"`
+	OpkgIndex int          `json:"opkgIndex"`
+	Iface     string       `json:"iface"`
+	NDMSName  string       `json:"ndmsName"`
+	AddressV4 string       `json:"addressV4"`
+	Endpoint  string       `json:"endpoint"`
+	Masque    MasqueParams `json:"masque"`
+	WarpPlus  bool         `json:"warpPlus"`
+	LastError string       `json:"lastError,omitempty"`
+	StartedAt time.Time    `json:"startedAt,omitzero"`
+	CreatedAt time.Time    `json:"createdAt"`
+}
+
+// UsqueInfo — состояние установленного бинарника usque и доступности MASQUE.
+type UsqueInfo struct {
+	Available        bool   `json:"available"`
+	Path             string `json:"path,omitempty"`
+	Version          string `json:"version,omitempty"`
+	PinnedVersion    string `json:"pinnedVersion"`
+	InstallAvailable bool   `json:"installAvailable"`
+	Installing       bool   `json:"installing"`
+	SupportsTun      bool   `json:"supportsTun"`
+}
 
 // Account — учётная запись Cloudflare WARP в открытом виде (в памяти).
 // На диске PrivateKey и Token лежат зашифрованными (см. store.go).
@@ -154,6 +240,9 @@ type Filters struct {
 	Ports            []int    `json:"ports,omitempty"`
 	Adaptive         bool     `json:"adaptive,omitempty"`
 	SearchSeconds    int      `json:"searchSeconds,omitempty"`
+	MasqueTransport  string   `json:"masqueTransport,omitempty"`
+	MasqueSNIPreset  string   `json:"masqueSniPreset,omitempty"`
+	MasqueSNI        string   `json:"masqueSni,omitempty"`
 }
 
 // Profile — правило автопилота для одного туннеля.
@@ -215,31 +304,33 @@ type RouteRef struct {
 
 // Hit — найденный рабочий эндпоинт.
 type Hit struct {
-	AWG         *AWGParams `json:"awg,omitempty"`
-	Endpoint    string     `json:"endpoint"`
-	HandshakeMs int        `json:"handshakeMs"`
-	PingMs      int        `json:"pingMs"`
-	Colo        string     `json:"colo"`
-	Loc         string     `json:"loc"`
-	Warp        string     `json:"warp"`
-	TgOK        bool       `json:"tgOk"`
+	AWG         *AWGParams    `json:"awg,omitempty"`
+	Endpoint    string        `json:"endpoint"`
+	HandshakeMs int           `json:"handshakeMs"`
+	PingMs      int           `json:"pingMs"`
+	Colo        string        `json:"colo"`
+	Loc         string        `json:"loc"`
+	Warp        string        `json:"warp"`
+	TgOK        bool          `json:"tgOk"`
+	Masque      *MasqueParams `json:"masque,omitempty"`
 }
 
 // SwapEvent — запись журнала автоподмен.
 type SwapEvent struct {
-	At          time.Time  `json:"at"`
-	ProfileID   string     `json:"profileId"`
-	ProfileName string     `json:"profileName"`
-	TargetMode  TargetMode `json:"targetMode"`
-	TargetID    string     `json:"targetId"`
-	Reason      string     `json:"reason"`
-	OldEndpoint string     `json:"oldEndpoint"`
-	NewEndpoint string     `json:"newEndpoint"`
-	Colo        string     `json:"colo"`
-	Loc         string     `json:"loc"`
-	PingMs      int        `json:"pingMs"`
-	OK          bool       `json:"ok"`
-	Error       string     `json:"error,omitempty"`
+	At          time.Time     `json:"at"`
+	ProfileID   string        `json:"profileId"`
+	ProfileName string        `json:"profileName"`
+	TargetMode  TargetMode    `json:"targetMode"`
+	TargetID    string        `json:"targetId"`
+	Reason      string        `json:"reason"`
+	OldEndpoint string        `json:"oldEndpoint"`
+	NewEndpoint string        `json:"newEndpoint"`
+	Colo        string        `json:"colo"`
+	Loc         string        `json:"loc"`
+	PingMs      int           `json:"pingMs"`
+	OK          bool          `json:"ok"`
+	Error       string        `json:"error,omitempty"`
+	Masque      *MasqueParams `json:"masque,omitempty"`
 }
 
 // TraceResult — разбор http://…/cdn-cgi/trace через интерфейс туннеля.
@@ -249,6 +340,25 @@ type TraceResult struct {
 	Warp      string `json:"warp"`
 	IP        string `json:"ip"`
 	LatencyMs int    `json:"latencyMs"`
+}
+
+// MasqueProbeResult — результат ручной проверки связности живого MASQUE-туннеля.
+type MasqueProbeResult struct {
+	OK        bool   `json:"ok"`
+	LatencyMs int    `json:"latencyMs,omitempty"`
+	Colo      string `json:"colo,omitempty"`
+	Loc       string `json:"loc,omitempty"`
+	Warp      string `json:"warp,omitempty"`
+	IP        string `json:"ip,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// SetTunnelViaRequest — смена каскада (маршрута подключения) существующего туннеля.
+type SetTunnelViaRequest struct {
+	Mode     TargetMode `json:"mode"`
+	TargetID string     `json:"targetId"`
+	ViaMode  TargetMode `json:"viaMode,omitempty"`
+	ViaID    string     `json:"viaId,omitempty"`
 }
 
 // CheckSample — одна точка живой серии проверок автопилота (кольцевой буфер в RAM).
@@ -294,14 +404,15 @@ type TunnelRef struct {
 	PeerPublicKey  string     `json:"-"`
 	IsWarp         bool       `json:"isWarp"`
 	// IsProton — туннель на ключе подключённой учётной записи ProtonVPN.
-	IsProton      bool       `json:"isProton,omitempty"`
-	Running       bool       `json:"running"`
-	Protected     bool       `json:"protected"`
-	ProtectReason string     `json:"protectReason,omitempty"`
-	ViaMode       TargetMode `json:"viaMode,omitempty"`
-	ViaTunnelID   string     `json:"viaTunnelId,omitempty"`
-	ViaIface      string     `json:"viaIface,omitempty"`
-	ViaLabel      string     `json:"viaLabel,omitempty"`
-	ViaEndpoint   string     `json:"viaEndpoint,omitempty"`
-	ViaRunning    bool       `json:"viaRunning,omitempty"`
+	IsProton      bool          `json:"isProton,omitempty"`
+	Running       bool          `json:"running"`
+	Protected     bool          `json:"protected"`
+	ProtectReason string        `json:"protectReason,omitempty"`
+	ViaMode       TargetMode    `json:"viaMode,omitempty"`
+	ViaTunnelID   string        `json:"viaTunnelId,omitempty"`
+	ViaIface      string        `json:"viaIface,omitempty"`
+	ViaLabel      string        `json:"viaLabel,omitempty"`
+	ViaEndpoint   string        `json:"viaEndpoint,omitempty"`
+	ViaRunning    bool          `json:"viaRunning,omitempty"`
+	Masque        *MasqueParams `json:"masque,omitempty"`
 }

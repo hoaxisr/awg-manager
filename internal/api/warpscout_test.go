@@ -2131,3 +2131,134 @@ func TestWarpTunnelOps_ProtectedExternalTunnelBlocksScanAndReissue(t *testing.T)
 		t.Fatalf("expected DeleteAccountLocal blocked with ErrInvalidInput when external tunnel holds key, got %v", err)
 	}
 }
+
+func TestWarpTunnelOps_TargetMasque_ResolveGetAndVia(t *testing.T) {
+	ctx := context.Background()
+
+	masqueRunning := true
+	statuses := []warpscout.MasqueTunnelStatus{
+		{
+			ID:        "masque-3b602ff0",
+			Name:      "WARP MASQUE DME",
+			Enabled:   true,
+			Running:   true,
+			OpkgIndex: 10,
+			Iface:     "opkgtun10",
+			NDMSName:  "OpkgTun10",
+			AddressV4: "172.16.0.3",
+			Endpoint:  "162.159.198.2:443",
+			Masque:    warpscout.MasqueParams{Transport: warpscout.MasqueTransportHTTP3, SNI: warpscout.MasqueDefaultSNI, Port: 443},
+		},
+	}
+
+	peerPub := "l8ruMGOv1tAle4+JixNxgnYI2dMCcFMl6ljEZQ0iAFg="
+	fg := ndmsquery.NewFakeGetter()
+	fg.SetJSON("/show/interface/", `{"Wireguard4":{"id":"Wireguard4","interface-name":"nwg4","type":"Wireguard","description":"WARP-in-WARP","state":"up","link":"up","wireguard":{"public-key":"PUB4=","peer":[]}}}`)
+	fg.SetRC("Wireguard4", `{"wireguard":{"peer":[{"key":"`+peerPub+`"}]}}`)
+	fg.SetJSON("/show/running-config", `{"message":["!"]}`)
+	queries := ndmsquery.NewQueries(ndmsquery.Deps{Getter: fg, Logger: ndmsquery.NopLogger()})
+	poster := &ctxCheckingPoster{}
+	cmds := ndmscommand.NewCommands(ndmscommand.Deps{
+		Poster:  poster,
+		Queries: queries,
+		Save:    ndmscommand.NewSaveCoordinator(poster, nil, time.Hour, time.Hour, 0, nil),
+	})
+
+	dir := t.TempDir()
+	store := storage.NewAWGTunnelStoreWithLockDir(dir, filepath.Join(dir, "locks"))
+	svc := &stubTunnelSvc{
+		importFn: func(_ context.Context, _ string, name, backend string) (*service.TunnelWithStatus, error) {
+			tun := &storage.AWGTunnel{
+				ID:       "awg60",
+				Name:     name,
+				Enabled:  true,
+				Backend:  backend,
+				NWGIndex: 4,
+				Interface: storage.AWGInterface{
+					PrivateKey: "gZwP6wviWSsSUhp4AbX0iLuzKKVVTwlB5asMAQ+BWBE=",
+					Address:    "172.16.0.4/32",
+					MTU:        1220,
+				},
+				Peer: storage.AWGPeer{
+					PublicKey:  peerPub,
+					Endpoint:   "162.159.193.9:2408",
+					AllowedIPs: []string{"0.0.0.0/0"},
+				},
+			}
+			if err := store.Create(tun); err != nil {
+				return nil, err
+			}
+			return &service.TunnelWithStatus{
+				ID:            tun.ID,
+				Name:          tun.Name,
+				Backend:       tun.Backend,
+				InterfaceName: "nwg4",
+				State:         tunnel.StateRunning,
+			}, nil
+		},
+		getFn: func(_ context.Context, id string) (*service.TunnelWithStatus, error) {
+			return &service.TunnelWithStatus{ID: id, InterfaceName: "nwg4", State: tunnel.StateRunning}, nil
+		},
+	}
+
+	opsNoProvider := &WarpTunnelOps{}
+	if _, err := opsNoProvider.Get(ctx, warpscout.TargetMasque, "masque-3b602ff0"); err == nil {
+		t.Fatal("expected error when MasqueStatuses is nil")
+	}
+
+	ops := &WarpTunnelOps{
+		Svc:      svc,
+		Store:    store,
+		Commands: cmds,
+		Queries:  queries,
+		MasqueStatuses: func() []warpscout.MasqueTunnelStatus {
+			cp := append([]warpscout.MasqueTunnelStatus(nil), statuses...)
+			cp[0].Running = masqueRunning
+			return cp
+		},
+	}
+
+	mRef, err := ops.Get(ctx, warpscout.TargetMasque, "masque-3b602ff0")
+	if err != nil {
+		t.Fatalf("ops.Get(TargetMasque): %v", err)
+	}
+	if !mRef.IsWarp || mRef.Iface != "opkgtun10" || !mRef.Running || mRef.Masque == nil {
+		t.Fatalf("unexpected MASQUE TunnelRef: %+v", mRef)
+	}
+	if _, err := ops.Get(ctx, warpscout.TargetMasque, "missing"); err == nil {
+		t.Fatal("expected error for unknown MASQUE tunnel id")
+	}
+
+	conf := "[Interface]\nPrivateKey = gZwP6wviWSsSUhp4AbX0iLuzKKVVTwlB5asMAQ+BWBE=\nAddress = 172.16.0.4/32\nMTU = 1220\n\n[Peer]\nPublicKey = " + peerPub + "\nEndpoint = 162.159.193.9:2408\nAllowedIPs = 0.0.0.0/0\n"
+	created, err := ops.Create(ctx, warpscout.TargetNative, "WARP-in-WARP", conf, warpscout.CreateOptions{
+		ViaMode: warpscout.TargetMasque,
+		ViaID:   "masque-3b602ff0",
+	})
+	if err != nil {
+		t.Fatalf("ops.Create cascaded via TargetMasque failed: %v", err)
+	}
+	if created.ViaMode != warpscout.TargetMasque || created.ViaTunnelID != "masque-3b602ff0" || created.ViaIface != "opkgtun10" || !created.ViaRunning {
+		t.Fatalf("unexpected Via metadata on created tunnel: %+v", created)
+	}
+	stored, err := store.Get("awg60")
+	if err != nil || stored.ISPInterface != "OpkgTun10" {
+		t.Fatalf("expected stored ISPInterface=OpkgTun10, got %+v (%v)", stored, err)
+	}
+	var sawConnectVia bool
+	for _, rec := range poster.snapshot() {
+		if strings.Contains(rec.body, `"via":"OpkgTun10"`) {
+			sawConnectVia = true
+			break
+		}
+	}
+	if !sawConnectVia {
+		t.Fatalf("expected SetPeerConnectVia with OpkgTun10, got %+v", poster.snapshot())
+	}
+
+	// Dropping parent MASQUE process must flip ViaRunning=false so child watchdog pauses.
+	masqueRunning = false
+	refDownParent, err := ops.Get(ctx, warpscout.TargetNative, "awg60")
+	if err != nil || refDownParent.ViaMode != warpscout.TargetMasque || refDownParent.ViaRunning {
+		t.Fatalf("expected ViaRunning=false when MASQUE parent is down, got %+v (%v)", refDownParent, err)
+	}
+}

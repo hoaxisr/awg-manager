@@ -7,7 +7,7 @@
 	import type { WarpHit } from '$lib/types/warpscout';
 	import WarpHitActions from './WarpHitActions.svelte';
 	import WarpHitRowMenu from './WarpHitRowMenu.svelte';
-	import { countryFlag, latencyTone, signatureProfileLabel } from './warpscoutUi';
+	import { countryFlag, hitKey, latencyTone, masqueSummary, signatureProfileLabel } from './warpscoutUi';
 
 	interface Props {
 		/** Уже отсортированные результаты: первая строка получает метку TOP. */
@@ -30,14 +30,15 @@
 
 	function toggleRowMenu(h: WarpHit, e: MouseEvent): void {
 		e.stopPropagation();
-		if (rowMenuHit?.endpoint === h.endpoint) {
+		if (rowMenuHit && hitKey(rowMenuHit) === hitKey(h)) {
 			rowMenuHit = null;
 			rowMenuIndex = -1;
 			return;
 		}
 		const btn = e.currentTarget as HTMLButtonElement;
 		const rect = btn.getBoundingClientRect();
-		const menuH = onexport ? 86 : 48;
+		const canExport = onexport && !h.masque;
+		const menuH = canExport ? 86 : 48;
 		const spaceBelow = window.innerHeight - rect.bottom - 12;
 		const openUp = spaceBelow < menuH && rect.top > menuH + 12;
 		rowMenuPos = {
@@ -45,7 +46,7 @@
 			right: Math.max(8, window.innerWidth - rect.right),
 		};
 		rowMenuTriggerEl = btn;
-		rowMenuIndex = hits.findIndex((item) => item.endpoint === h.endpoint);
+		rowMenuIndex = hits.findIndex((item) => hitKey(item) === hitKey(h));
 		rowMenuHit = h;
 	}
 
@@ -60,7 +61,8 @@
 
 	$effect(() => {
 		if (!rowMenuHit) return;
-		const idx = hits.findIndex((item) => item.endpoint === rowMenuHit?.endpoint);
+		const key = hitKey(rowMenuHit);
+		const idx = hits.findIndex((item) => hitKey(item) === key);
 		if (idx === rowMenuIndex) return;
 		closeRowMenu();
 		if (idx !== -1) restoreRowMenuFocus();
@@ -85,13 +87,17 @@
 			</tr>
 		</thead>
 		<tbody>
-			{#each hits as h, i (h.endpoint)}
+			{#each hits as h, i (hitKey(h))}
 				{@const tone = latencyTone(h.pingMs)}
+				{@const key = hitKey(h)}
 				<tr class:top-hit={i === 0}>
 					<td class="mono cell-ep">
 						<span class="ep">
 							{#if i === 0}<span class="top-badge">TOP</span>{/if}
 							<span>{h.endpoint}</span>
+							{#if h.masque}
+								<span class="masque-tag">{masqueSummary(h.masque)}</span>
+							{/if}
 							<IconButton
 								ariaLabel={m.warpscout_copy_ep_aria()}
 								title={m.common_copy()}
@@ -138,10 +144,10 @@
 					<td class="actions-cell">
 						<WarpHitActions
 							hit={h}
-							menuOpen={rowMenuHit?.endpoint === h.endpoint}
+							menuOpen={rowMenuHit !== null && hitKey(rowMenuHit) === key}
 							{oncreate}
 							{onswap}
-							{onexport}
+							onexport={h.masque ? undefined : onexport}
 							ontogglemenu={toggleRowMenu}
 						/>
 					</td>
@@ -154,7 +160,7 @@
 <WarpHitRowMenu
 	hit={activeMenuHit}
 	pos={rowMenuPos}
-	{onexport}
+	onexport={rowMenuHit?.masque ? undefined : onexport}
 	oncopy={(ep) => void copyEndpoint(ep)}
 	onclose={closeRowMenu}
 	onrestorefocus={restoreRowMenuFocus}
@@ -279,6 +285,17 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.32rem;
+	}
+	.masque-tag {
+		display: inline-flex;
+		align-items: center;
+		padding: 0.05rem 0.36rem;
+		border-radius: 4px;
+		font-family: var(--font-mono);
+		font-size: 0.67rem;
+		background: var(--color-bg-tertiary);
+		color: var(--color-text-secondary);
+		border: 1px solid var(--color-border);
 	}
 	.actions-cell {
 		width: 1%;

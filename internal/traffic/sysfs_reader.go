@@ -19,6 +19,9 @@ const DefaultSysfsRoot = "/sys/class/net"
 // "iface temporarily missing during start/stop" case from malformed
 // reads that warrant a warning.
 func readSysfsCounters(root, iface string) (rx, tx int64, err error) {
+	if iface == "" || iface == "." || iface == ".." || strings.ContainsAny(iface, "/\\") {
+		return 0, 0, os.ErrNotExist
+	}
 	rx, err = readUint64File(filepath.Join(root, iface, "statistics", "rx_bytes"))
 	if err != nil {
 		return 0, 0, err
@@ -28,6 +31,13 @@ func readSysfsCounters(root, iface string) (rx, tx int64, err error) {
 		return 0, 0, err
 	}
 	return rx, tx, nil
+}
+
+// ReadSysfsCounters читает текущие счётчики rx_bytes и tx_bytes интерфейса ядра
+// из стандартного корня sysfs (DefaultSysfsRoot). При недоступности интерфейса
+// возвращает ошибку (в т.ч. os.ErrNotExist вне Linux / когда интерфейс снят).
+func ReadSysfsCounters(iface string) (rx, tx int64, err error) {
+	return readSysfsCounters(DefaultSysfsRoot, iface)
 }
 
 // ifaceUp — поднят ли интерфейс (бит IFF_UP в <root>/<iface>/flags).

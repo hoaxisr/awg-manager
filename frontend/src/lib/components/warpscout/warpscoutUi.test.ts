@@ -15,6 +15,7 @@ import {
 	formatSlaPct,
 	formatUptime,
 	hasUsableFindJunkBest,
+	hitKey,
 	humanizeSwapReason,
 	isAttemptAlreadyApplied,
 	isUsableJunkAttempt,
@@ -22,6 +23,8 @@ import {
 	isValidDomainListInput,
 	isValidTunnelIpv4,
 	latencyTone,
+	masqueSummary,
+	modeLabel,
 	parseGoTime,
 	parseTunnelIpv4,
 	resolveSelectedJunkAttempt,
@@ -650,5 +653,111 @@ describe('warpscoutUi', () => {
 			profiles: [profile('a', { filters: { ...defaultFilters(0), adaptive: true, searchSeconds: 60 } })],
 		});
 		expect(sectionEqual(enabled, changedBudget, 'profiles')).toBe(false);
+	});
+
+	it('handles MASQUE helpers and sanitizes MASQUE profile filters cleanly', () => {
+		expect(modeLabel('masque')).toBe('WARP MASQUE');
+		expect(masqueSummary({ transport: 'http3', sni: 'yandex.ru' })).toBe('HTTP/3 · yandex.ru');
+		expect(masqueSummary({ transport: 'http2', sni: 'vk.com' })).toBe('HTTP/2 · vk.com');
+
+		const h1: WarpHit = {
+			endpoint: '162.159.198.1:443',
+			handshakeMs: 20,
+			pingMs: 40,
+			colo: 'HEL',
+			loc: 'FI',
+			warp: 'on',
+			tgOk: true,
+			masque: { transport: 'http3', sni: 'yandex.ru', port: 443 },
+		};
+		const h2: WarpHit = { ...h1, masque: { transport: 'http3', sni: 'vk.com', port: 443 } };
+		expect(hitKey(h1)).not.toBe(hitKey(h2));
+
+		const cleaned = sanitizeConfig(
+			config({
+				profiles: [
+					profile('m1', {
+						targetMode: 'masque',
+						filters: {
+							...defaultFilters(0),
+							protocol: 'masque',
+							masqueTransport: 'http2',
+							masqueSniPreset: 'custom',
+							masqueSni: ' yandex.ru ',
+						},
+					}),
+					profile('a1', {
+						filters: {
+							...defaultFilters(0),
+							protocol: 'awg',
+							masqueTransport: 'http2',
+							masqueSni: 'should-be-stripped.ru',
+						},
+					}),
+				],
+			}),
+		);
+		expect(cleaned.profiles[0].filters.masqueTransport).toBe('http2');
+		expect(cleaned.profiles[0].filters.masqueSni).toBe('yandex.ru');
+		expect(cleaned.profiles[1].filters.masqueTransport).toBeUndefined();
+		expect(cleaned.profiles[1].filters.masqueSni).toBeUndefined();
+
+		const mBase = config({
+			profiles: [
+				profile('m1', {
+					targetMode: 'masque',
+					filters: { ...defaultFilters(0), protocol: 'masque' },
+				}),
+			],
+		});
+		const mAutoDefault = config({
+			profiles: [
+				profile('m1', {
+					targetMode: 'masque',
+					filters: { ...defaultFilters(0), protocol: 'masque', masqueTransport: 'auto', masqueSniPreset: 'default' },
+				}),
+			],
+		});
+		const mHttp2 = config({
+			profiles: [
+				profile('m1', {
+					targetMode: 'masque',
+					filters: { ...defaultFilters(0), protocol: 'masque', masqueTransport: 'http2' },
+				}),
+			],
+		});
+		const mPreset = config({
+			profiles: [
+				profile('m1', {
+					targetMode: 'masque',
+					filters: { ...defaultFilters(0), protocol: 'masque', masqueSniPreset: 'ru_whitelist' },
+				}),
+			],
+		});
+		const mCustomSni = config({
+			profiles: [
+				profile('m1', {
+					targetMode: 'masque',
+					filters: { ...defaultFilters(0), protocol: 'masque', masqueSniPreset: 'custom', masqueSni: 'vk.com' },
+				}),
+			],
+		});
+		expect(sectionEqual(mBase, mAutoDefault, 'profiles')).toBe(true);
+		expect(sectionEqual(mBase, mHttp2, 'profiles')).toBe(false);
+		expect(sectionEqual(mBase, mPreset, 'profiles')).toBe(false);
+		expect(sectionEqual(mBase, mCustomSni, 'profiles')).toBe(false);
+	});
+
+	it('suggests free IPv4 inside same subnet and stays in a.b.x on /24 exhaustion', () => {
+		expect(
+			suggestFreeTunnelIpv4(
+				'10.2.0.2',
+				[{ mode: 'native', id: 'p1', name: 'Proton', iface: 'nwg1', endpoint: '', addressV4: '10.2.0.2/32', isWarp: false, running: true, protected: false }],
+				['10.2.0.3'],
+			),
+		).toBe('10.2.0.4');
+
+		const fullSubnet = Array.from({ length: 253 }, (_, i) => `10.2.0.${i + 2}`);
+		expect(suggestFreeTunnelIpv4('10.2.0.2', [], fullSubnet)).toBe('10.2.1.2');
 	});
 });

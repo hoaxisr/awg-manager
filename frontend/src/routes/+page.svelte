@@ -55,6 +55,7 @@
 		managedRouteMeta,
 		sortFilterAwgList,
 		sortFilterExternalList,
+		sortFilterMasqueList,
 		sortFilterSingboxTunnels,
 		sortFilterSubscriptionsActiveCards,
 		sortFilterSubscriptionsListRows,
@@ -108,7 +109,7 @@
 		if (layout === 'dense' || layout === 'cards') return 'dense';
 		return 'compact';
 	}
-	type EndpointScope = 'managed' | 'system' | 'external';
+	type EndpointScope = 'managed' | 'system' | 'external' | 'masque';
 
 	const AWG_TUNNEL_VIEW_STORAGE_KEY = 'awg_tunnel_view_mode';
 	const SINGBOX_TUNNELS_LAYOUT_STORAGE_KEY = 'singbox_tunnels_layout_mode';
@@ -142,6 +143,7 @@
 	let sysInfo = $derived($systemInfoStore.data);
 	let tunnelSnap = $derived($tunnels);
 	let awgList = $derived(tunnelSnap.data?.tunnels ?? []);
+	let masqueList = $derived(tunnelSnap.data?.masque ?? []);
 	let externalList = $derived(tunnelSnap.data?.external ?? []);
 	let systemList = $derived(tunnelSnap.data?.system ?? []);
 	const awgConnectivityStore = tunnels.connectivityMap;
@@ -176,13 +178,14 @@
 	let connectivitySettingsTunnel = $state<TunnelListItem | null>(null);
 	let deleteLoading = $state<Record<string, boolean>>({});
 	let deleteConfirmId = $state<string | null>(null);
+	let deleteMasqueConfirmId = $state<string | null>(null);
 	let unlockConfirmId = $state<string | null>(null);
 	let referencedDetails = $state<import('$lib/types').TunnelReferencedError | null>(null);
 	let referencedTunnelName = $state<string>('');
 
 	let detailId = $state<string | null>(null);
 	let singboxDetailTag = $state<string | null>(null);
-	let awgDiagnosticsTarget = $state<{ id: string; name: string; kind: 'awg' | 'system' } | null>(null);
+	let awgDiagnosticsTarget = $state<{ id: string; name: string; kind: 'awg' | 'system' | 'masque' } | null>(null);
 	let endpointVisibility = $state<Record<string, boolean>>({});
 	let awgListSearchQuery = $state('');
 	let singboxTunnelsSearchQuery = $state('');
@@ -233,7 +236,7 @@
 		history.replaceState(history.state, '', url);
 	}
 
-	function openAwgDiagnostics(id: string, name: string, kind: 'awg' | 'system' = 'awg'): void {
+	function openAwgDiagnostics(id: string, name: string, kind: 'awg' | 'system' | 'masque' = 'awg'): void {
 		awgDiagnosticsTarget = { id, name, kind };
 	}
 
@@ -325,6 +328,45 @@
 
 	function requestDelete(id: string) {
 		deleteConfirmId = id;
+	}
+
+	function requestMasqueDelete(id: string) {
+		deleteMasqueConfirmId = id;
+	}
+
+	async function handleMasqueToggleOnOff(id: string) {
+		const tunnel = masqueList.find((t) => t.id === id);
+		if (!tunnel) return;
+		const isOn = tunnel.enabled || tunnel.running;
+		toggleLoading = { ...toggleLoading, [id]: true };
+		try {
+			if (isOn) {
+				await tunnels.stopMasque(id);
+				notifications.success(m.tunnels_stopped_toast());
+			} else {
+				await tunnels.startMasque(id);
+				notifications.success(m.tunnels_started_toast());
+			}
+		} catch (e) {
+			notifications.error(e instanceof Error ? e.message : m.common_error());
+		} finally {
+			const { [id]: _, ...rest } = toggleLoading;
+			toggleLoading = rest;
+		}
+	}
+
+	async function handleMasqueDelete(id: string) {
+		deleteMasqueConfirmId = null;
+		deleteLoading = { ...deleteLoading, [id]: true };
+		try {
+			await tunnels.deleteMasque(id);
+			notifications.success(m.tunnels_deleted_toast());
+		} catch (e) {
+			notifications.error(e instanceof Error ? e.message : m.tunnels_delete_failed());
+		} finally {
+			const { [id]: _, ...rest } = deleteLoading;
+			deleteLoading = rest;
+		}
 	}
 
 	// Замок на карточке (#818). Включение — сразу, снятие — через подтверждение:
@@ -624,7 +666,7 @@
 	const tunnelTabs = $derived(
 		(
 			[
-				{ id: 'awg', label: 'AmneziaWG', badge: awgList.length + systemList.length },
+				{ id: 'awg', label: 'AmneziaWG', badge: awgList.length + masqueList.length + systemList.length },
 				singboxTabCluster
 					? {
 							id: singboxMenuChildren[0].id,
@@ -720,15 +762,17 @@
 	let tunnelSurfaceEntryNonce = $state(0);
 
 	function activeAwgConnectivityIds(): string {
-		return awgList
+		const awgIds = awgList
 			.filter((t) =>
 				t.enabled &&
 				(t.status === 'running' || t.status === 'broken') &&
 				(t.connectivityCheck?.method ?? 'http') !== 'disabled'
 			)
-			.map((t) => t.id)
-			.sort()
-			.join(',');
+			.map((t) => t.id);
+		const masqueIds = masqueList
+			.filter((t) => t.running)
+			.map((t) => `masque:${t.id}`);
+		return [...awgIds, ...masqueIds].sort().join(',');
 	}
 
 	function activeSingboxDelayTags(): string {
@@ -758,7 +802,7 @@
 		const path = $page.url.pathname;
 		const tab = activeTab;
 		const entry = tunnelSurfaceEntryNonce;
-		if (path !== '/' || tab !== 'awg' || loading) return;
+		if (path !== '/' || loading || tab !== 'awg') return;
 
 		const ids = activeAwgConnectivityIds();
 		if (!ids) return;
@@ -786,7 +830,8 @@
 					(t.connectivityCheck?.method ?? 'http') !== 'disabled',
 			),
 		);
-		if (targets.length === 0) return;
+		const masqueTargets = untrack(() => masqueList.filter((t) => t.running));
+		if (targets.length === 0 && masqueTargets.length === 0) return;
 
 		const timers: ReturnType<typeof setTimeout>[] = [];
 		for (let i = 0; i < targets.length; i++) {
@@ -802,6 +847,14 @@
 							tunnels.updateConnectivity(id, false, null);
 						});
 				}, i * 180),
+			);
+		}
+		for (let i = 0; i < masqueTargets.length; i++) {
+			const id = masqueTargets[i].id;
+			timers.push(
+				setTimeout(() => {
+					void tunnels.probeMasque(id);
+				}, (targets.length + i) * 180),
 			);
 		}
 		return () => {
@@ -1032,28 +1085,31 @@
 		return getTrafficRates(id);
 	}
 
-	let awgSummaryTotal = $derived(awgList.length + visibleSystemList.length + externalList.length);
+	let awgSummaryTotal = $derived(awgList.length + masqueList.length + visibleSystemList.length + externalList.length);
 	let awgSummaryActive = $derived(
 		awgList.filter((t) => isManagedTunnelOn(t)).length +
+		masqueList.filter((t) => t.running).length +
 		visibleSystemList.filter((t) => t.status === 'up').length +
 		externalList.filter((t) => !!t.lastHandshake).length,
 	);
 
-	let awgSummaryPeak = $derived(computeAwgSummaryPeak(awgList, visibleSystemList, windowRates));
+	let awgSummaryPeak = $derived(computeAwgSummaryPeak(awgList, visibleSystemList, windowRates, masqueList));
 
 	let awgSummaryRx = $derived(
 		awgList.reduce((sum, tunnel) => sum + (tunnel.rxBytes ?? 0), 0) +
+		masqueList.reduce((sum, tunnel) => sum + (tunnel.rxBytes ?? 0), 0) +
 		visibleSystemList.reduce((sum, tunnel) => sum + (tunnel.peer?.rxBytes ?? 0), 0) +
 		externalList.reduce((sum, tunnel) => sum + tunnel.rxBytes, 0),
 	);
 
 	let awgSummaryTx = $derived(
 		awgList.reduce((sum, tunnel) => sum + (tunnel.txBytes ?? 0), 0) +
+		masqueList.reduce((sum, tunnel) => sum + (tunnel.txBytes ?? 0), 0) +
 		visibleSystemList.reduce((sum, tunnel) => sum + (tunnel.peer?.txBytes ?? 0), 0) +
 		externalList.reduce((sum, tunnel) => sum + tunnel.txBytes, 0),
 	);
 
-	let awgTrafficLeader = $derived(computeAwgTrafficLeader(awgList, visibleSystemList, externalList));
+	let awgTrafficLeader = $derived(computeAwgTrafficLeader(awgList, visibleSystemList, externalList, masqueList));
 
 	function handleAwgSortChange(key: AwgTunnelSortKey): void {
 		awgTunnelTableSort.toggleSort(key);
@@ -1069,6 +1125,10 @@
 
 	let sortedFilteredAwgList = $derived(
 		sortFilterAwgList(awgList, awgListSearchQuery, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc),
+	);
+
+	let sortedFilteredMasqueList = $derived(
+		sortFilterMasqueList(masqueList, awgListSearchQuery, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc),
 	);
 
 	let sortedFilteredSystemList = $derived(
@@ -1115,13 +1175,13 @@
 		),
 	);
 
-	let awgSourceRowCount = $derived(awgList.length + visibleSystemList.length + externalList.length);
+	let awgSourceRowCount = $derived(awgList.length + masqueList.length + visibleSystemList.length + externalList.length);
 	let singboxTunnelsSourceRowCount = $derived(singboxTunnelsList.length);
 	let singboxSubscriptionsSourceRowCount = $derived(
 		subscriptionsActiveCards.length + subscriptionsListRows.length,
 	);
 	let awgFilteredRowsCount = $derived(
-		sortedFilteredAwgList.length + sortedFilteredSystemList.length + sortedFilteredExternalList.length,
+		sortedFilteredAwgList.length + sortedFilteredMasqueList.length + sortedFilteredSystemList.length + sortedFilteredExternalList.length,
 	);
 	let singboxTunnelsFilteredRowsCount = $derived(sortedFilteredSingboxTunnels.length);
 	let singboxSubscriptionsFilteredRowsCount = $derived(
@@ -1144,10 +1204,12 @@
 	// сеттеры мутируют её состояние (см. awgTabContext.ts).
 	const awgTabCtx: AwgTabContext = {
 		get awgList() { return awgList; },
+		get masqueList() { return masqueList; },
 		get systemList() { return systemList; },
 		get visibleSystemList() { return visibleSystemList; },
 		get externalList() { return externalList; },
 		get sortedFilteredAwgList() { return sortedFilteredAwgList; },
+		get sortedFilteredMasqueList() { return sortedFilteredMasqueList; },
 		get sortedFilteredSystemList() { return sortedFilteredSystemList; },
 		get sortedFilteredExternalList() { return sortedFilteredExternalList; },
 		get awgConnectivityMap() { return awgConnectivityMap; },
@@ -1185,7 +1247,7 @@
 		set selectedBackend(v) { selectedBackend = v; },
 		get fileInput() { return fileInput; },
 		set fileInput(v) { fileInput = v; },
-		endpointHost, endpointPort, endpointVisible, toggleEndpointVisible, externalStatusLabel, externalStatusVariant, systemStatusLabel, systemStatusVariant, isManagedTunnelOn, managedRouteMeta, showManagedPing, latestRate, sparklineSeries, handleAdoptClick, handleExternalDelete, handleForeignUnmark, handleAwgSortChange, handleDragLeave, handleDragOver, handleDrop, handleFileSelect, openAwgDiagnostics, openConnectivitySettings, openDetail, requestDelete, handleLockClick, markAsServer, handleToggleOnOff, checkPing, handleExportAll,
+		endpointHost, endpointPort, endpointVisible, toggleEndpointVisible, externalStatusLabel, externalStatusVariant, systemStatusLabel, systemStatusVariant, isManagedTunnelOn, managedRouteMeta, showManagedPing, latestRate, sparklineSeries, handleAdoptClick, handleExternalDelete, handleForeignUnmark, handleAwgSortChange, handleDragLeave, handleDragOver, handleDrop, handleFileSelect, openAwgDiagnostics, openConnectivitySettings, openDetail, requestDelete, requestMasqueDelete, handleLockClick, markAsServer, handleToggleOnOff, handleMasqueToggleOnOff, checkPing, handleExportAll,
 	};
 
 	// Live-контекст модалок страницы (см. tunnelPageModalsContext.ts).
@@ -1195,6 +1257,7 @@
 		get confirmExternalDeleteBusy() { return confirmExternalDeleteBusy; },
 		confirmExternalDeleteNow,
 		get awgList() { return awgList; },
+		get masqueList() { return masqueList; },
 		get systemList() { return systemList; },
 		get singboxTunnelsList() { return singboxTunnelsList; },
 		get subscriptionsActiveCards() { return subscriptionsActiveCards; },
@@ -1210,6 +1273,8 @@
 		get adoptingInterface() { return adoptingInterface; },
 		get deleteConfirmId() { return deleteConfirmId; },
 		set deleteConfirmId(v) { deleteConfirmId = v; },
+		get deleteMasqueConfirmId() { return deleteMasqueConfirmId; },
+		set deleteMasqueConfirmId(v) { deleteMasqueConfirmId = v; },
 		get unlockConfirmId() { return unlockConfirmId; },
 		set unlockConfirmId(v) { unlockConfirmId = v; },
 		get referencedDetails() { return referencedDetails; },
@@ -1228,7 +1293,7 @@
 		get connectivitySettingsTunnel() { return connectivitySettingsTunnel; },
 		get connectivitySettingsOpen() { return connectivitySettingsOpen; },
 		set connectivitySettingsOpen(v) { connectivitySettingsOpen = v; },
-		handleAdopt, handleDelete, confirmUnlock, confirmSubscriptionDelete, closeDetail, closeSingboxDetail, closeAwgDiagnostics, closeConnectivitySettings,
+		handleAdopt, handleDelete, handleMasqueDelete, confirmUnlock, confirmSubscriptionDelete, closeDetail, closeSingboxDetail, closeAwgDiagnostics, closeConnectivitySettings,
 	};
 </script>
 
