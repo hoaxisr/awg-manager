@@ -185,6 +185,31 @@ route add 10.0.0.0 mask 255.0.0.0 192.168.1.2 !Second
 	}
 }
 
+func TestParseBatPersistentFlagAndRejectsIPv6(t *testing.T) {
+	content := `route -p add 10.0.0.0 mask 255.0.0.0 192.168.1.1 !Persistent
+ROUTE  ADD  172.16.0.0 mask 255.240.0.0 192.168.1.1
+route add 2001:db8::1 mask 255.255.255.0 192.168.1.1
+`
+
+	subnets, parseErrors := ParseBat(content)
+
+	expected := []string{
+		"10.0.0.0/8 !Persistent",
+		"172.16.0.0/12",
+	}
+	if len(subnets) != len(expected) {
+		t.Fatalf("got %d subnets, want %d: %v", len(subnets), len(expected), subnets)
+	}
+	for i, s := range subnets {
+		if s != expected[i] {
+			t.Errorf("subnet[%d] = %q, want %q", i, s, expected[i])
+		}
+	}
+	if len(parseErrors) != 1 || !contains(parseErrors[0], "2001:db8::1") {
+		t.Fatalf("expected 1 IPv6 parse error, got %v", parseErrors)
+	}
+}
+
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && searchSubstring(s, substr)
 }
