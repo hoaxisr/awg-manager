@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/keendnscloud"
+	"github.com/hoaxisr/awg-manager/internal/routing"
+	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/cloudagent"
 	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 )
@@ -69,19 +72,7 @@ func (a *app) setupKeenDNSCloud() {
 			}
 			return res.Stdout, err
 		},
-		Usable: func(name string) bool {
-			i, err := net.InterfaceByName(name)
-			if err != nil || i.Flags&net.FlagUp == 0 || i.Flags&net.FlagRunning == 0 {
-				return false
-			}
-			addrs, _ := i.Addrs()
-			for _, a := range addrs {
-				if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
-					return true
-				}
-			}
-			return false
-		},
+		Usable:   keendnsIfaceUsable,
 		HookPath: hook,
 		Warn: func(msg string) {
 			if a.bootLog != nil {
@@ -100,8 +91,12 @@ func (a *app) setupKeenDNSCloud() {
 			case <-ticker.C:
 			}
 		}
-		if st, err := a.settingsStore.Get(); err == nil && st.KeenDNSCloud != nil {
-			if err := m.Apply(a.shutdownCtx, keendnscloud.Config{Enabled: st.KeenDNSCloud.Enabled, Interface: st.KeenDNSCloud.Interface}); err != nil && a.bootLog != nil {
+		if cfg, ok := loadNormalizedKeenDNSCloudConfig(a.settingsStore, func(msg string) {
+			if a.bootLog != nil {
+				a.bootLog.Warn("keendns-cloud", "", msg)
+			}
+		}); ok {
+			if err := m.Apply(a.shutdownCtx, cfg); err != nil && a.bootLog != nil {
 				a.bootLog.Warn("keendns-cloud", "", "не применено: "+err.Error())
 			}
 		}
@@ -109,37 +104,114 @@ func (a *app) setupKeenDNSCloud() {
 	}()
 }
 
+// loadNormalizedKeenDNSCloudConfig атомарно нормализует устаревшее NDMS-имя
+// интерфейса (OpkgTunN → opkgtunN, ProxyN → t2sN, WireguardN → nwgN) с
+// copy-on-write и возвращает актуальный конфиг для m.Apply.
+func loadNormalizedKeenDNSCloudConfig(
+	store *storage.SettingsStore,
+	warn func(string),
+) (keendnscloud.Config, bool) {
+	var cfg keendnscloud.Config
+	var hasCfg bool
+	err := store.Update(func(s *storage.Settings) error {
+		if s.KeenDNSCloud == nil {
+			return storage.ErrNoChange
+		}
+		hasCfg = true
+		norm := api.NormalizeKeenDNSCloudInterface(s.KeenDNSCloud.Interface)
+		cfg = keendnscloud.Config{Enabled: s.KeenDNSCloud.Enabled, Interface: norm}
+		if norm == s.KeenDNSCloud.Interface {
+			return storage.ErrNoChange
+		}
+		next := *s.KeenDNSCloud
+		next.Interface = norm
+		s.KeenDNSCloud = &next
+		return nil
+	})
+	if err != nil && !errors.Is(err, storage.ErrNoChange) {
+		if warn != nil {
+			warn("нормализация интерфейса не сохранена: " + err.Error())
+		}
+		if st, gerr := store.Get(); gerr == nil && st.KeenDNSCloud != nil {
+			return keendnscloud.Config{
+				Enabled:   st.KeenDNSCloud.Enabled,
+				Interface: api.NormalizeKeenDNSCloudInterface(st.KeenDNSCloud.Interface),
+			}, true
+		}
+		return keendnscloud.Config{}, false
+	}
+	return cfg, hasCfg
+}
+
+// keendnsIfaceUsable проверяет, что интерфейс ядра поднят, имеет несущую и IPv4-адрес.
+func keendnsIfaceUsable(name string) bool {
+	i, err := net.InterfaceByName(name)
+	if err != nil || i.Flags&net.FlagUp == 0 || i.Flags&net.FlagRunning == 0 {
+		return false
+	}
+	addrs, _ := i.Addrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // keendnsCloudCandidates — туннели ядра, через которые можно пустить облако
 // (и служебные загрузки — downloadTunnelIfaces): туннели панели и системные
-// WireGuard из каталога маршрутизации, туннели AWGM Route (tunvlessN) и ProxyN
-// sing-box (t2sN).
+// интерфейсы из каталога маршрутизации (в именах ядра), туннели AWGM Route
+// (tunvlessN) и ProxyN sing-box (t2sN).
 func (a *app) keendnsCloudCandidates(ctx context.Context) []api.KeenDNSCloudCandidate {
-	up := func(name string) bool {
-		i, err := net.InterfaceByName(name)
-		return err == nil && i.Flags&net.FlagUp != 0
+	var cat routing.Catalog
+	if a.catalog != nil {
+		cat = a.catalog
+	}
+	ifaces, _ := net.Interfaces()
+	return buildKeenDNSCloudCandidates(ctx, cat, ifaces, keendnsIfaceUsable)
+}
+
+func buildKeenDNSCloudCandidates(
+	ctx context.Context,
+	catalog routing.Catalog,
+	netIfaces []net.Interface,
+	usable func(string) bool,
+) []api.KeenDNSCloudCandidate {
+	if usable == nil {
+		usable = func(string) bool { return false }
 	}
 	var out []api.KeenDNSCloudCandidate
 	seen := map[string]bool{}
-	if a.catalog != nil {
-		for _, e := range a.catalog.ListAll(ctx) {
-			if (e.Type != "managed" && e.Type != "system") || e.Server || e.Iface == "" || seen[e.Iface] {
+	if catalog != nil {
+		for _, e := range catalog.ListAll(ctx) {
+			if (e.Type != "managed" && e.Type != "system") || e.Server {
 				continue
 			}
-			seen[e.Iface] = true
-			out = append(out, api.KeenDNSCloudCandidate{Iface: e.Iface, Label: e.Name, Up: up(e.Iface)})
+			iface := e.Iface
+			if e.Type == "system" {
+				resolved, err := catalog.GetKernelIfaceName(ctx, e.ID)
+				if err != nil {
+					continue
+				}
+				iface = resolved
+			}
+			if iface == "" || !keendnscloud.ValidInterface(iface) || seen[iface] {
+				continue
+			}
+			seen[iface] = true
+			out = append(out, api.KeenDNSCloudCandidate{Iface: iface, Label: e.Name, Up: usable(iface)})
 		}
 	}
-	ifaces, _ := net.Interfaces()
 	var extra []api.KeenDNSCloudCandidate
-	for _, i := range ifaces {
-		if seen[i.Name] || !(strings.HasPrefix(i.Name, "tunvless") || strings.HasPrefix(i.Name, "t2s")) {
+	for _, i := range netIfaces {
+		if seen[i.Name] || !keendnscloud.ValidInterface(i.Name) || !(strings.HasPrefix(i.Name, "tunvless") || strings.HasPrefix(i.Name, "t2s")) {
 			continue
 		}
 		label := "sing-box · " + i.Name
 		if strings.HasPrefix(i.Name, "tunvless") {
 			label = "AWGM Route · " + i.Name
 		}
-		extra = append(extra, api.KeenDNSCloudCandidate{Iface: i.Name, Label: label, Up: i.Flags&net.FlagUp != 0})
+		extra = append(extra, api.KeenDNSCloudCandidate{Iface: i.Name, Label: label, Up: usable(i.Name)})
 	}
 	sort.Slice(extra, func(x, y int) bool { return extra[x].Iface < extra[y].Iface })
 	return append(out, extra...)
