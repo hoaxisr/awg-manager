@@ -145,9 +145,9 @@ func (s *Service) CleanupAll(ctx context.Context) error {
 	// 2. Остатки DNS-маршрутов NDMS прежних версий (их правила перенесены в
 	// firc): группы по форме имени и их строки dns-proxy route.
 	if s.dnsRoutes != nil {
-		fmt.Println("  Cleaning DNS routes...")
+		fmt.Println("  Cleaning DNS route leftovers...")
 		if err := removeDNSRouteLeftovers(ctx, s.dnsRoutes); err != nil {
-			fmt.Fprintf(os.Stderr, "    Warning: DNS routes: %v\n", err)
+			fmt.Fprintf(os.Stderr, "    Warning: DNS route leftovers: %v\n", err)
 		}
 	}
 

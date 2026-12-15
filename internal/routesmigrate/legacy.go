@@ -40,7 +40,8 @@ type RouteTarget struct {
 	Fallback  string `json:"fallback,omitempty"`
 }
 
-// StaticList — запись static-routes.json (storage.StaticRouteList).
+// StaticList — запись static-routes.json (зеркало storage.StaticRouteList
+// 2.22; тип удалён вместе со старым рантаймом).
 type StaticList struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`

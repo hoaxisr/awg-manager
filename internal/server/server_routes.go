@@ -483,7 +483,7 @@ func (s *Server) registerSystemRoutes(mux *http.ServeMux, h *routeHandlers) {
 
 }
 
-// registerRoutingRoutes — routing catalog/sections, resolve.
+// registerRoutingRoutes — routing catalog: tunnel listing and refresh.
 func (s *Server) registerRoutingRoutes(mux *http.ServeMux, h *routeHandlers) {
 	// Routing: unified tunnel listing for all routing subsystems
 	routingHandler := api.NewRoutingHandler(s.catalog, s.ndmsQueries)
@@ -491,13 +491,9 @@ func (s *Server) registerRoutingRoutes(mux *http.ServeMux, h *routeHandlers) {
 	mux.HandleFunc("/api/routing/tunnels", h.guarded(routingHandler.Tunnels))
 	mux.HandleFunc("/api/routing/refresh", h.guarded(routingHandler.Refresh))
 
-	// Routing: per-section GET endpoints (Task 11 — polling stores).
-	// Reuse the dedicated service handlers so there is a single source of
-	// truth per section. These URLs mirror the frontend store paths
-	// (frontend/src/lib/stores/routing.ts).
-	// Access policies + client routes + policy interfaces are registered
-	// further below once their handlers exist (see "Routing polling GET
-	// aliases" below).
+	// Per-section routing GETs (access policies, client routes, policy
+	// interfaces) are registered further below once their handlers exist
+	// (see "Routing polling GET aliases").
 
 	// Autolist operational API; the satellite itself listens on loopback and has no diagnostic endpoints.
 	if s.autolistService != nil {

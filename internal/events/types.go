@@ -110,8 +110,8 @@ type SingboxInstallProgressEvent struct {
 
 // ResourceInvalidatedEvent is the single state-invalidation hint.
 // Replaces all per-resource state events (tunnel:state, server:updated,
-// routing:*-updated, singbox:status, singbox:tunnel, pingcheck:state,
-// tunnels:list, snapshot:*). The client uses Resource to look up the
+// routing:*-updated, singbox:status, singbox:tunnel, tunnels:list,
+// snapshot:*). The client uses Resource to look up the
 // corresponding polling store and trigger an immediate refetch.
 // Payload intentionally carries nothing beyond the key — the store is
 // the single source of truth for data shape, and the client always

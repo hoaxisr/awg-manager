@@ -39,8 +39,9 @@ type Firc interface {
 }
 
 // NDMS снимает объекты правила в NDMS. Объектов у правила несколько, поэтому
-// removedAny сообщает, был ли до ошибки снят ХОТЯ БЫ ОДИН объект роутера:
-// при removedAny правило в NDMS уже неполное, и группу firc откатывать нельзя.
+// removedAny сообщает, мог ли до ошибки быть снят ХОТЯ БЫ ОДИН объект
+// роутера (исход неизвестен — тоже да): при removedAny правило в NDMS могло
+// стать неполным, и группу firc откатывать нельзя.
 type NDMS interface {
 	// RemoveDNSList — object-group'ы <slug>_pN и их dns-proxy route.
 	RemoveDNSList(ctx context.Context, slug string) (removedAny bool, err error)
