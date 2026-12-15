@@ -9,13 +9,22 @@
 	import { Badge, Button, IconButton, StatusDot, Toggle } from '$lib/components/ui';
 	import { FircCatalogButton, FircStateCard, type FircStateCardAction } from '$lib/components/firc';
 	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
+	import { RoutesMigrationModal } from '$lib/components/routesmigrate';
+	import type { RoutesMigrationState } from '$lib/types/routesmigrate';
 	import { RotateCw, Power } from 'lucide-svelte';
 	import { fircWebUiUrl, type FircControlAction, type FircStatus } from '$lib/types/firc';
 
 	let fircUiTab = $state<'groups' | 'tunnels' | 'logs' | 'settings'>('groups');
 	let busy = $state(false);
 
-	onMount(() => watchFircStatus());
+	let migration = $state<RoutesMigrationState | null>(null);
+	let reportOpen = $state(false);
+
+	onMount(() => {
+		// Отчёт о переносе правил NDMS: сбой чтения не мешает панели.
+		api.routesMigrationGet().then((s) => (migration = s)).catch(() => undefined);
+		return watchFircStatus();
+	});
 
 	const st = $derived($fircStatus);
 	const ready = $derived(st?.state === 'ready');
@@ -91,6 +100,9 @@
 				{#if st.selected}<Badge variant="accent" size="xs">{m.firc_router_active_engine()}</Badge>{/if}
 			</div>
 			<div class="firc-strip-tools">
+				{#if migration?.report}
+					<Button variant="ghost" size="sm" onclick={() => (reportOpen = true)}>{m.routes_migration_report_link()}</Button>
+				{/if}
 				{#if canRestart}
 					<IconButton size="md" onclick={() => control('restart')} disabled={busy} title={m.firc_router_restart()} ariaLabel={m.firc_router_restart()}>
 						<RotateCw size={15} />
@@ -138,6 +150,10 @@
 			<FircUiRoot bind:tab={fircUiTab} tabs={['groups', 'tunnels', 'logs', 'settings']} />
 		{/if}
 	</div>
+{/if}
+
+{#if migration?.report}
+	<RoutesMigrationModal open={reportOpen} data={migration} onclose={() => (reportOpen = false)} />
 {/if}
 
 <style>

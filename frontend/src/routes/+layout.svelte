@@ -42,6 +42,7 @@
 	import LoginForm from '$lib/components/LoginForm.svelte';
 	import { Modal } from '$lib/components/ui';
 	import { AppHeader } from '$lib/components/layout';
+	import { RoutesMigrationBanner } from '$lib/components/routesmigrate';
 	import '../app.css';
 
 	let { children }: { children: Snippet } = $props();
@@ -396,6 +397,7 @@
 	{#if !$isAuthenticated && $page.url.pathname !== '/terms'}
 		<LoginForm />
 	{:else}
+		<RoutesMigrationBanner />
 		<main class="main">
 			{@render children()}
 		</main>

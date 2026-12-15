@@ -8,6 +8,7 @@ const { api, fircUiRoot } = vi.hoisted(() => ({
 		fircControl: vi.fn(),
 		fircPackageOp: vi.fn(),
 		fircSetWebUi: vi.fn(),
+		routesMigrationGet: vi.fn(),
 	},
 	// Маркер на месте копии mt-c: виден в DOM и порядке узлов.
 	fircUiRoot: vi.fn((anchor: Comment) => {
@@ -55,6 +56,28 @@ afterEach(() => {
 	setStatus(null);
 	(fircStatusError as never as { set(v: unknown): void }).set(null);
 	vi.unstubAllGlobals();
+});
+
+describe('отчёт о переносе маршрутов NDMS', () => {
+	it('ссылка есть только когда отчёт существует', async () => {
+		setStatus(base({}));
+		api.routesMigrationGet.mockResolvedValue({
+			pending: false,
+			fircBlocked: false,
+			rules: [],
+			report: { outcome: 'moved', at: '2026-12-15T10:00:00Z', rules: [] },
+		});
+		render(FircRouterPanel);
+		expect(await screen.findByText(m.routes_migration_report_link())).toBeInTheDocument();
+	});
+
+	it('без отчёта ссылки нет', async () => {
+		setStatus(base({}));
+		api.routesMigrationGet.mockResolvedValue({ pending: false, fircBlocked: false, rules: [], report: null });
+		render(FircRouterPanel);
+		await screen.findByText(m.firc_router_title());
+		expect(screen.queryByText(m.routes_migration_report_link())).toBeNull();
+	});
 });
 
 describe('вкладка AWGM Route по состоянию пакета', () => {
