@@ -19,7 +19,7 @@
 		readThemeIconTileHex,
 	} from '$lib/utils/icon-tile-background';
 	import { normalizeTileHex, parseIconUrl, withIconTileBg } from '$lib/utils/icon-url-meta';
-	import IconTile from './IconTile.svelte';
+	import { IconTile } from '$lib/components/catalog';
 	import { m } from '$lib/i18n';
 
 	interface Props {

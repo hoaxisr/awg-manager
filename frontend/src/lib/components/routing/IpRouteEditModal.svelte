@@ -3,7 +3,8 @@
 	import type { StaticRouteList, RoutingTunnel } from '$lib/types';
 	import { routingTunnelLabel } from '$lib/utils/routingTunnelOptions';
 	import { Modal, Button, Dropdown, type DropdownOption } from '$lib/components/ui';
-	import { ServiceIcon, IconPickerModal } from '$lib/components/dnsroutes';
+	import { ServiceIcon } from '$lib/components/catalog';
+	import { IconPickerModal } from '$lib/components/dnsroutes';
 	import { formatIconUrlHint } from '$lib/utils/custom-icon';
 	import { Upload } from 'lucide-svelte';
 

@@ -2,7 +2,7 @@
 	import type { DnsRoute, RoutingTunnel } from '$lib/types';
 	import { Toggle, Badge } from '$lib/components/ui';
 	import RoutingTargetBadges from '$lib/components/routing/RoutingTargetBadges.svelte';
-	import { ServiceIcon } from '$lib/components/dnsroutes';
+	import { ServiceIcon } from '$lib/components/catalog';
 	import { SquarePen, Trash2, RefreshCw } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
 	import { skipIPv6LeavesNothing } from '$lib/utils/ipFamily';

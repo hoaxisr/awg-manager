@@ -3,7 +3,7 @@
 	import { Modal, Button, Dropdown, FormToggle } from '$lib/components/ui';
 	import { formatRelativeTime } from '$lib/utils/format';
 	import DnsRouteDomainEditor from './DnsRouteDomainEditor.svelte';
-	import ServiceIcon from './ServiceIcon.svelte';
+	import { ServiceIcon } from '$lib/components/catalog';
 	import IconPickerModal from './IconPickerModal.svelte';
 	import { formatIconUrlHint } from '$lib/utils/custom-icon';
 	import {

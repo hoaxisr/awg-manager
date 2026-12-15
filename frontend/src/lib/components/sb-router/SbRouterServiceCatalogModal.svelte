@@ -1,6 +1,6 @@
 <script lang="ts">
   import { m } from '$lib/i18n';
-  import { ServiceCatalogModal } from '$lib/components/dnsroutes';
+  import { ServiceCatalogModal } from '$lib/components/catalog';
   import type { CatalogPreset } from '$lib/types';
   import { singboxRouterCatalogPresetFilter } from '$lib/utils/catalog-preset';
   import {
