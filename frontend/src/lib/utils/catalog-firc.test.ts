@@ -35,6 +35,11 @@ describe('presetToFircGroup', () => {
 		]);
 	});
 
+	it('пресет-блокировка (action reject) — группа block, выбранный интерфейс не берётся', () => {
+		const p = preset('ads', { singbox: { ruleSets: [{ tag: 't', url: 'https://x/ads.srs' }], action: 'reject' } });
+		expect(presetToFircGroup(p, [p], 'opkgtun0').interface).toBe('block');
+	});
+
 	it('geo-теги пропускаются: firc их не примет', () => {
 		const p = preset('g', { dns: { domains: ['a.com', 'geoip:ru'] } });
 		expect(presetToFircGroup(p, [p], 'wg0').rules.map((r) => r.rule)).toEqual(['a.com']);

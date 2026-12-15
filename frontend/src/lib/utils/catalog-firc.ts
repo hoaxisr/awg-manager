@@ -26,7 +26,10 @@ export function isFircApplicablePreset(p: CatalogPreset, catalog: CatalogPreset[
  * пресета (домены — namespace, как fqdn NDMS; подписка — список).
  */
 export function presetToFircGroup(p: CatalogPreset, catalog: CatalogPreset[], iface: string): FircNewGroup {
-	const group: FircNewGroup = { name: p.name, enable: true, interface: iface, rules: [], lists: [] };
+	// Пресет-блокировка (action reject у sing-box) в firc — группа block: имена
+	// отвечаются локально, через туннель ничего не идёт.
+	const blocks = p.engines.singbox?.action === 'reject';
+	const group: FircNewGroup = { name: p.name, enable: true, interface: blocks ? 'block' : iface, rules: [], lists: [] };
 	const icon = QURE_ICONS.find((n) => n.toLowerCase() === p.iconSlug.toLowerCase());
 	if (icon) group.icon = icon;
 
