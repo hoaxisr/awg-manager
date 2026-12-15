@@ -83,6 +83,8 @@ type MasqueTunnelDTO struct {
 	Name          string            `json:"name" example:"WARP MASQUE DME"`
 	Enabled       bool              `json:"enabled" example:"true"`
 	Running       bool              `json:"running" example:"true"`
+	DefaultRoute  bool              `json:"defaultRoute" example:"true"`
+	Unreadable    bool              `json:"unreadable,omitempty"`
 	OpkgIndex     int               `json:"opkgIndex" example:"10"`
 	Iface         string            `json:"iface" example:"opkgtun10"`
 	NDMSName      string            `json:"ndmsName" example:"OpkgTun10"`

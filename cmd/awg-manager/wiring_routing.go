@@ -39,7 +39,7 @@ func (c compositeTrafficLister) TrafficIfaces() []traffic.RunningTunnel {
 	}
 	if c.wsStore != nil {
 		for _, mt := range c.wsStore.MasqueTunnels() {
-			if !mt.Enabled || mt.Iface == "" {
+			if !mt.Enabled || mt.Unreadable || mt.Iface == "" {
 				continue
 			}
 			out = append(out, traffic.RunningTunnel{

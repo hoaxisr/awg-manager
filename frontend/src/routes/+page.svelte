@@ -336,7 +336,7 @@
 
 	async function handleMasqueToggleOnOff(id: string) {
 		const tunnel = masqueList.find((t) => t.id === id);
-		if (!tunnel) return;
+		if (!tunnel || tunnel.unreadable) return;
 		const isOn = tunnel.enabled || tunnel.running;
 		toggleLoading = { ...toggleLoading, [id]: true };
 		try {
@@ -362,7 +362,15 @@
 			await tunnels.deleteMasque(id);
 			notifications.success(m.tunnels_deleted_toast());
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.tunnels_delete_failed());
+			if (e instanceof Error && e.message === 'tunnel_referenced') {
+				const refErr = e as Error & {
+					details: import('$lib/types').TunnelReferencedError;
+				};
+				referencedDetails = refErr.details;
+				referencedTunnelName = masqueList.find((t) => t.id === id)?.name ?? id;
+			} else {
+				notifications.error(e instanceof Error ? e.message : m.tunnels_delete_failed());
+			}
 		} finally {
 			const { [id]: _, ...rest } = deleteLoading;
 			deleteLoading = rest;

@@ -435,23 +435,26 @@
 			{/each}
 
 			{#each ctx.sortedFilteredMasqueList as tunnel (tunnel.id)}
+				{@const isUnreadable = Boolean(tunnel.unreadable)}
+				{@const hasDefaultRoute = tunnel.defaultRoute !== false}
+				{@const effectiveError = isUnreadable ? m.warpscout_masque_unreadable_hint() : (tunnel.lastError ?? '')}
 				{@const isEndpointShown = ctx.endpointVisible('masque', tunnel.id)}
 				{@const rate = ctx.latestRate(tunnel.id)}
 				{@const spark = ctx.sparklineSeries(tunnel.id)}
 				{@const transportLabel = tunnel.masque?.transport === 'http2' ? 'HTTP/2' : 'HTTP/3'}
 				{@const probe = $masqueProbeMap.get(tunnel.id)}
 				{@const probeDown = tunnel.running && probe?.state === 'disconnected'}
-				{@const dotVariant = tunnel.running ? (probeDown ? 'error' : 'success') : tunnel.enabled ? 'warning' : 'muted'}
-				{@const dotLabel = tunnel.running ? (probeDown ? m.tunnels_card_status_no_link() : m.tunnels_status_active()) : tunnel.enabled ? m.tunnels_masque_connecting() : m.tunnels_status_off()}
+				{@const dotVariant = isUnreadable ? 'warning' : tunnel.running ? (probeDown ? 'error' : 'success') : tunnel.enabled ? 'warning' : 'muted'}
+				{@const dotLabel = isUnreadable ? m.warpscout_masque_unreadable_badge() : tunnel.running ? (probeDown ? m.tunnels_card_status_no_link() : m.tunnels_status_active()) : tunnel.enabled ? m.tunnels_masque_connecting() : m.tunnels_status_off()}
 				<div class="awg-list-row">
 					<div class="awg-list-cell awg-list-cell-toggle">
 						<Toggle
-							checked={tunnel.enabled || tunnel.running}
+							checked={!isUnreadable && (tunnel.enabled || tunnel.running)}
 							controlled
 							size="sm"
 							variant="flip"
-							tint={!tunnel.running && tunnel.enabled ? (tunnel.lastError ? 'recovering' : 'starting') : undefined}
-							disabled={ctx.toggleLoading[tunnel.id] ?? false}
+							tint={!isUnreadable && !tunnel.running && tunnel.enabled ? (tunnel.lastError ? 'recovering' : 'starting') : undefined}
+							disabled={(ctx.toggleLoading[tunnel.id] ?? false) || isUnreadable}
 							onchange={() => ctx.handleMasqueToggleOnOff(tunnel.id)}
 						/>
 					</div>
@@ -463,6 +466,11 @@
 								onTitleClick={() => ctx.openDetail(tunnel.id)}
 							>
 								{#snippet badges()}
+									{#if isUnreadable}
+										<Badge variant="warning" size="xs">{m.warpscout_masque_unreadable_badge()}</Badge>
+									{:else}
+										<DefaultRouteBadge defaultRoute={hasDefaultRoute} />
+									{/if}
 									<WarpAutopilotBadge autopilot={tunnel.warpAutopilot} />
 									<span class="awg-inline-badge">MASQUE</span>
 									<span class="awg-inline-badge awg-inline-badge--muted">{transportLabel}</span>
@@ -488,17 +496,17 @@
 							<div class="awg-list-status-line">
 								<StatusDot
 									variant={dotVariant}
-									pulse={tunnel.enabled && !tunnel.running}
+									pulse={!isUnreadable && tunnel.enabled && !tunnel.running}
 									ariaLabel={dotLabel}
 								/>
 								<span class="awg-list-status-text">{dotLabel}</span>
 							</div>
-							{#if tunnel.lastError}
-								<div class="awg-list-sub awg-list-sub--error awg-list-sub--clamped" title={tunnel.lastError}>{tunnel.lastError}</div>
+							{#if effectiveError}
+								<div class="awg-list-sub awg-list-sub--error awg-list-sub--clamped" title={effectiveError}>{effectiveError}</div>
 							{:else}
 								<div class="awg-list-sub">{tunnel.ndmsName}</div>
 							{/if}
-							{#if tunnel.running}
+							{#if !isUnreadable && tunnel.running}
 								<div class="awg-list-connectivity-row">
 									<TunnelPingButton
 										layout="list"
@@ -555,7 +563,7 @@
 						<TunnelListActions
 							editHref="/diagnostics?tab=warpscout"
 							editTitle={m.tunnels_masque_edit_title()}
-							onTest={() => ctx.openAwgDiagnostics(tunnel.id, tunnel.name, 'masque')}
+							onTest={isUnreadable ? undefined : () => ctx.openAwgDiagnostics(tunnel.id, tunnel.name, 'masque')}
 							onDelete={() => ctx.requestMasqueDelete(tunnel.id)}
 							deleteDisabled={ctx.deleteLoading[tunnel.id] ?? false}
 							deleteTitle={m.tunnels_delete_tunnel_title({ name: tunnel.name })}

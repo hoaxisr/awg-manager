@@ -138,6 +138,9 @@ type Deps struct {
 	ProtonPinger func(ctx context.Context, iface string, ips []string) (map[string]int, error)
 	// MasqueRuntime связывает управляемые MASQUE-туннели с пулом OpkgTun и NDMS RCI.
 	MasqueRuntime MasqueRuntime
+	// MasqueRefChecker проверяет отсутствие ссылок (каскады, маршруты, sing-box, KeenDNS)
+	// на MASQUE OpkgTunN перед удалением. Ошибка (например ErrTunnelReferenced) отклоняет удаление.
+	MasqueRefChecker func(ctx context.Context, tun MasqueTunnel) error
 	// MasqueProber тестирует комбинации MASQUE (transport + SNI). По умолчанию UsqueSocksProber.
 	MasqueProber MasqueProber
 	// UsqueClients возвращает цепочку HTTP-клиентов (например downloader.Service) для установки usque.
@@ -215,29 +218,30 @@ type EngineInfo struct {
 
 // State — полный снимок для UI.
 type State struct {
-	Engine               EngineInfo           `json:"engine"`
-	Usque                UsqueInfo            `json:"usque"`
-	Account              *Account             `json:"account"`
-	MasqueAccount        *MasqueAccount       `json:"masqueAccount,omitempty"`
-	AccountKeyInUseBy    string               `json:"accountKeyInUseBy,omitempty"`
-	AccountKeyCheckError string               `json:"accountKeyCheckError,omitempty"`
-	HasInnerAccount      bool                 `json:"hasInnerAccount"`
-	AccountUnreadable    bool                 `json:"accountUnreadable"`
-	DefaultWAN           string               `json:"defaultWan,omitempty"`
-	Routes               []RouteRef           `json:"routes"`
-	ObfuscationSources   []ObfuscationSource  `json:"obfuscationSources,omitempty"`
-	UsedIPv4             []string             `json:"usedIpv4,omitempty"`
-	Config               Config               `json:"config"`
-	Scan                 ScanStatus           `json:"scan"`
-	FindJunk             FindJunkStatus       `json:"findJunk"`
-	Watch                []WatchStatus        `json:"watch"`
-	Stats                []ProfileStats       `json:"stats"`
-	History              []SwapEvent          `json:"history"`
-	MasqueTunnels        []MasqueTunnelStatus `json:"masqueTunnels"`
-	SupportsASC3         bool                 `json:"supportsAsc3"`
-	SupportsKernelAWG31  bool                 `json:"supportsKernelAwg31"`
-	Proton               *ProtonAccount       `json:"proton"`
-	ProtonUnreadable     bool                 `json:"protonUnreadable,omitempty"`
+	Engine                  EngineInfo           `json:"engine"`
+	Usque                   UsqueInfo            `json:"usque"`
+	Account                 *Account             `json:"account"`
+	MasqueAccount           *MasqueAccount       `json:"masqueAccount,omitempty"`
+	MasqueAccountUnreadable bool                 `json:"masqueAccountUnreadable,omitempty"`
+	AccountKeyInUseBy       string               `json:"accountKeyInUseBy,omitempty"`
+	AccountKeyCheckError    string               `json:"accountKeyCheckError,omitempty"`
+	HasInnerAccount         bool                 `json:"hasInnerAccount"`
+	AccountUnreadable       bool                 `json:"accountUnreadable"`
+	DefaultWAN              string               `json:"defaultWan,omitempty"`
+	Routes                  []RouteRef           `json:"routes"`
+	ObfuscationSources      []ObfuscationSource  `json:"obfuscationSources,omitempty"`
+	UsedIPv4                []string             `json:"usedIpv4,omitempty"`
+	Config                  Config               `json:"config"`
+	Scan                    ScanStatus           `json:"scan"`
+	FindJunk                FindJunkStatus       `json:"findJunk"`
+	Watch                   []WatchStatus        `json:"watch"`
+	Stats                   []ProfileStats       `json:"stats"`
+	History                 []SwapEvent          `json:"history"`
+	MasqueTunnels           []MasqueTunnelStatus `json:"masqueTunnels"`
+	SupportsASC3            bool                 `json:"supportsAsc3"`
+	SupportsKernelAWG31     bool                 `json:"supportsKernelAwg31"`
+	Proton                  *ProtonAccount       `json:"proton"`
+	ProtonUnreadable        bool                 `json:"protonUnreadable,omitempty"`
 }
 
 // ApplyRequest — применить найденный эндпоинт.
@@ -262,6 +266,9 @@ type ApplyRequest struct {
 	// Cloudflare API (офлайн/импортированная учётка), если его ключ ещё не
 	// занят другим WARP-туннелем.
 	ReuseAccount bool `json:"reuseAccount,omitempty"`
+	// DefaultRoute для MASQUE-туннелей включает ip global и ip route default OpkgTunN
+	// («Использовать в политиках доступа»). nil — по умолчанию true.
+	DefaultRoute *bool `json:"defaultRoute,omitempty"`
 	// Provider — ProviderProton: Endpoint — сервер из списка ProtonVPN.
 	Provider string `json:"provider,omitempty"`
 }
@@ -473,6 +480,20 @@ func (s *Service) StopMasqueTunnel(ctx context.Context, id string) (*MasqueTunne
 // DeleteMasqueTunnel удаляет управляемый MASQUE OpkgTun-туннель и его интерфейс OpkgTun.
 func (s *Service) DeleteMasqueTunnel(ctx context.Context, id string) error {
 	return s.masque.Delete(ctx, id)
+}
+
+// SetMasqueDefaultRoute включает или выключает ip global и маршрут по умолчанию (политики доступа) для MASQUE-туннеля.
+func (s *Service) SetMasqueDefaultRoute(ctx context.Context, id string, enabled bool) (*MasqueTunnelStatus, error) {
+	if err := s.masque.SetDefaultRoute(ctx, id, enabled); err != nil {
+		return nil, err
+	}
+	for _, st := range s.masque.Statuses() {
+		if st.ID == id {
+			c := st
+			return &c, nil
+		}
+	}
+	return nil, nil
 }
 
 // ProbeMasqueTunnel проверяет живую связность работающего MASQUE-туннеля через trace Cloudflare.
@@ -781,29 +802,30 @@ func (s *Service) State() State {
 		}
 	}
 	return State{
-		Engine:               s.Engine(),
-		Usque:                s.usqueInfo(),
-		Account:              acct,
-		MasqueAccount:        s.d.Store.MasqueAccount(),
-		AccountKeyInUseBy:    accountKeyInUseBy,
-		AccountKeyCheckError: accountKeyCheckError,
-		HasInnerAccount:      s.d.Store.InnerAccount() != nil,
-		AccountUnreadable:    s.d.Store.AccountUnreadable(),
-		DefaultWAN:           defaultWAN,
-		Routes:               routes,
-		ObfuscationSources:   obfSources,
-		UsedIPv4:             usedIPv4,
-		Config:               cfg,
-		Scan:                 scan,
-		FindJunk:             findJunk,
-		Watch:                watch,
-		Stats:                stats,
-		History:              s.d.Store.History(),
-		MasqueTunnels:        s.masque.Statuses(),
-		SupportsASC3:         s.supportsASC3(),
-		SupportsKernelAWG31:  s.supportsKernelAWG31(),
-		Proton:               s.d.Store.Proton(),
-		ProtonUnreadable:     s.d.Store.ProtonUnreadable(),
+		Engine:                  s.Engine(),
+		Usque:                   s.usqueInfo(),
+		Account:                 acct,
+		MasqueAccount:           s.d.Store.MasqueAccount(),
+		MasqueAccountUnreadable: s.d.Store.MasqueAccountUnreadable(),
+		AccountKeyInUseBy:       accountKeyInUseBy,
+		AccountKeyCheckError:    accountKeyCheckError,
+		HasInnerAccount:         s.d.Store.InnerAccount() != nil,
+		AccountUnreadable:       s.d.Store.AccountUnreadable(),
+		DefaultWAN:              defaultWAN,
+		Routes:                  routes,
+		ObfuscationSources:      obfSources,
+		UsedIPv4:                usedIPv4,
+		Config:                  cfg,
+		Scan:                    scan,
+		FindJunk:                findJunk,
+		Watch:                   watch,
+		Stats:                   stats,
+		History:                 s.d.Store.History(),
+		MasqueTunnels:           s.masque.Statuses(),
+		SupportsASC3:            s.supportsASC3(),
+		SupportsKernelAWG31:     s.supportsKernelAWG31(),
+		Proton:                  s.d.Store.Proton(),
+		ProtonUnreadable:        s.d.Store.ProtonUnreadable(),
 	}
 }
 
@@ -2586,6 +2608,7 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 				Endpoint:     req.Endpoint,
 				Masque:       mp,
 				ReuseAccount: req.ReuseAccount,
+				DefaultRoute: req.DefaultRoute,
 			})
 			if err != nil {
 				return nil, err

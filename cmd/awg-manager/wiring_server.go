@@ -571,7 +571,9 @@ func (a *app) setupRouter() {
 			a.routerScheduler.Wake()
 		}
 	}))
-	a.tunnelService.SetBoundOutboundChecker(boundOutbounds{awg: a.awgoutboundsSvc, router: routerSvc})
+	boundChecker := boundOutbounds{awg: a.awgoutboundsSvc, router: routerSvc}
+	a.tunnelService.SetBoundOutboundChecker(boundChecker)
+	a.srv.SetBoundOutboundChecker(boundChecker)
 	a.singboxHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc)
 	a.singboxHandler.SetBindValidator(subscriptionBindValidator{adapter: bindableAdapter}.ValidateBindInterface)
 	a.deviceProxySvc.SetRouterOutbounds(&deviceproxyRouterOutboundsAdapter{src: routerSvc})

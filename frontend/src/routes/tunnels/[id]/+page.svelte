@@ -549,7 +549,7 @@
 								...otherTunnels.map((t) => ({ value: `tunnel:${t.id}`, label: t.name, group: m.tunnel_detail_isp_via_tunnel_group() })),
 								...(tunnel?.backend === 'nativewg'
 									? masqueTunnels
-											.filter((mt) => mt.ndmsName)
+											.filter((mt) => mt.ndmsName && (!mt.unreadable || mt.ndmsName === ispValue))
 											.map((mt) => ({
 												value: mt.ndmsName,
 												label: `${mt.name} (${mt.ndmsName})`,

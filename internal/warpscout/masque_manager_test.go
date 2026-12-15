@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,12 +18,14 @@ import (
 )
 
 type fakeMasqueRuntime struct {
-	mu         sync.Mutex
-	supported  bool
-	nextIdx    int
-	calls      []string
-	failConfig error
-	failDelete error
+	mu           sync.Mutex
+	supported    bool
+	nextIdx      int
+	calls        []string
+	failConfig   error
+	failKernel   error
+	failDefRoute error
+	failDelete   error
 }
 
 func (f *fakeMasqueRuntime) record(call string) {
@@ -56,9 +59,19 @@ func (f *fakeMasqueRuntime) EnsureNDMS(_ context.Context, ndmsName, ifaceName, _
 	return nil
 }
 
-func (f *fakeMasqueRuntime) ConfigureNDMS(_ context.Context, ndmsName, ifaceName, addrV4 string, _ int) error {
-	f.record("configure:" + ndmsName + ":" + ifaceName + ":" + addrV4)
+func (f *fakeMasqueRuntime) ConfigureNDMS(_ context.Context, ndmsName, ifaceName, addrV4 string, _ int, defaultRoute bool) error {
+	f.record(fmt.Sprintf("configure:%s:%s:%s:def=%v", ndmsName, ifaceName, addrV4, defaultRoute))
 	return f.failConfig
+}
+
+func (f *fakeMasqueRuntime) ApplyKernelIface(_ context.Context, ifaceName, addrV4 string, _ int) error {
+	f.record("kernel:" + ifaceName + ":" + addrV4)
+	return f.failKernel
+}
+
+func (f *fakeMasqueRuntime) SetDefaultRouteNDMS(_ context.Context, ndmsName, _, _ string, enabled bool) error {
+	f.record(fmt.Sprintf("default-route:%s:%v", ndmsName, enabled))
+	return f.failDefRoute
 }
 
 func (f *fakeMasqueRuntime) DownNDMS(_ context.Context, ndmsName, _, _ string) error {
@@ -79,6 +92,7 @@ func (f *fakeMasqueRuntime) RenameNDMS(_ context.Context, ndmsName, newDesc, _ s
 type fakeMasqueProc struct {
 	doneCh  chan struct{}
 	stopped bool
+	pid     int
 	mu      sync.Mutex
 }
 
@@ -89,6 +103,7 @@ func newFakeMasqueProc() *fakeMasqueProc {
 func (p *fakeMasqueProc) Done() <-chan struct{} { return p.doneCh }
 func (p *fakeMasqueProc) Err() error            { return nil }
 func (p *fakeMasqueProc) Output() string        { return "mock proc output" }
+func (p *fakeMasqueProc) PID() int              { return p.pid }
 func (p *fakeMasqueProc) Stop(_ time.Duration) {
 	p.mu.Lock()
 	if !p.stopped {
@@ -147,6 +162,7 @@ func setupTestMasqueService(t *testing.T, rt MasqueRuntime) (*Service, string) {
 	svc.usque.candidates = []string{usqueBin}
 	svc.usque.installPath = usqueBin
 	svc.usque.versionFn = func(context.Context, string) string { return "usque 4.2.1" }
+	svc.masque.preStartFn = func(context.Context, string, string, string) error { return nil }
 	t.Cleanup(svc.Stop)
 	return svc, dir
 }
@@ -183,7 +199,7 @@ func TestMasqueManager_CreateF569OrderSwapStopAndDelete(t *testing.T) {
 	ensureIdx := slices.Index(calls, "ensure:OpkgTun14:opkgtun14")
 	spawnIdx := slices.IndexFunc(calls, func(s string) bool { return strings.HasPrefix(s, "spawn:") })
 	waitIdx := slices.Index(calls, "wait:opkgtun14")
-	cfgIdx := slices.Index(calls, "configure:OpkgTun14:opkgtun14:172.16.0.2")
+	cfgIdx := slices.Index(calls, "configure:OpkgTun14:opkgtun14:172.16.0.2:def=true")
 	if ensureIdx < 0 || spawnIdx < 0 || waitIdx < 0 || cfgIdx < 0 || !(ensureIdx < spawnIdx && spawnIdx < waitIdx && waitIdx < cfgIdx) {
 		t.Fatalf("F569 call order violated: %v", calls)
 	}
@@ -1272,5 +1288,629 @@ func TestMasqueValidationPortSyncAndDeleteCleanup(t *testing.T) {
 		ViaID:    "outerSame",
 	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for same-endpoint IP in SetTunnelVia, got %v", err)
+	}
+}
+
+func TestMasqueManager_SuperviseSkipsNDMSAndPreservesBackoffOnFastCrash(t *testing.T) {
+	rt := &fakeMasqueRuntime{supported: true, nextIdx: 30}
+	svc, _ := setupTestMasqueService(t, rt)
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	svc.d.Now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	spawnCh := make(chan *fakeMasqueProc, 10)
+	svc.masque.spawnFn = func(string, []string) (masqueProcessHandle, error) {
+		p := newFakeMasqueProc()
+		spawnCh <- p
+		return p, nil
+	}
+	svc.masque.ifaceWaitFn = func(context.Context, string, masqueProcessHandle) error { return nil }
+
+	sleepWaits := make(chan time.Duration, 10)
+	sleepGate := make(chan struct{}, 10)
+	svc.masque.sleepFn = func(ctx context.Context, d time.Duration) error {
+		sleepWaits <- d
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-sleepGate:
+			return nil
+		}
+	}
+
+	tun, _, _, err := svc.masque.Create(context.Background(), MasqueCreateRequest{
+		Name: "WARP MASQUE Backoff", Endpoint: "162.159.198.1:443",
+		Masque: MasqueParams{Transport: MasqueTransportHTTP3, SNI: "yandex.ru", Port: 443},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	p0 := <-spawnCh
+
+	// Fast crash #1 (after 1s < masqueStableUptime): expects backoff[0] = 2s, NO NDMS Ensure/Configure on restart!
+	advance(1 * time.Second)
+	p0.Stop(0)
+	if w := <-sleepWaits; w != masqueRestartBackoff[0] {
+		t.Fatalf("crash #1 backoff = %v, want %v", w, masqueRestartBackoff[0])
+	}
+	beforeRestartCalls := len(rt.snapshotCalls())
+	sleepGate <- struct{}{}
+	p1 := <-spawnCh
+
+	restartCalls := rt.snapshotCalls()[beforeRestartCalls:]
+	for _, c := range restartCalls {
+		if strings.HasPrefix(c, "ensure:") || strings.HasPrefix(c, "configure:") {
+			t.Fatalf("supervise restart must not mutate NDMS, got call %q (%v)", c, restartCalls)
+		}
+	}
+	if !slices.Contains(restartCalls, "kernel:"+tun.Iface+":"+tun.AddressV4) {
+		t.Fatalf("expected ApplyKernelIface on supervise restart, got %v", restartCalls)
+	}
+
+	// Fast crash #2 (after 2s < masqueStableUptime): backoff MUST advance to backoff[1] = 5s (not reset to 2s!).
+	advance(2 * time.Second)
+	p1.Stop(0)
+	if w := <-sleepWaits; w != masqueRestartBackoff[1] {
+		t.Fatalf("crash #2 backoff = %v, want %v", w, masqueRestartBackoff[1])
+	}
+	sleepGate <- struct{}{}
+	p2 := <-spawnCh
+
+	// Fast crash #3 (after 2s < masqueStableUptime): backoff advances to backoff[2] = 15s.
+	advance(2 * time.Second)
+	p2.Stop(0)
+	if w := <-sleepWaits; w != masqueRestartBackoff[2] {
+		t.Fatalf("crash #3 backoff = %v, want %v", w, masqueRestartBackoff[2])
+	}
+	sleepGate <- struct{}{}
+	p3 := <-spawnCh
+
+	// Stable run (>= masqueStableUptime) followed by crash resets backoff back to backoff[0] = 2s.
+	advance(masqueStableUptime + 5*time.Second)
+	p3.Stop(0)
+	if w := <-sleepWaits; w != masqueRestartBackoff[0] {
+		t.Fatalf("post-stable crash backoff = %v, want reset to %v", w, masqueRestartBackoff[0])
+	}
+}
+
+func TestMasqueManager_DefaultRouteCreateToggleAndPreStartCheck(t *testing.T) {
+	rt := &fakeMasqueRuntime{supported: true, nextIdx: 31}
+	svc, _ := setupTestMasqueService(t, rt)
+	svc.masque.spawnFn = func(string, []string) (masqueProcessHandle, error) { return newFakeMasqueProc(), nil }
+	svc.masque.ifaceWaitFn = func(context.Context, string, masqueProcessHandle) error { return nil }
+
+	var preCalls []string
+	svc.masque.preStartFn = func(_ context.Context, id, iface, _ string) error {
+		preCalls = append(preCalls, id+":"+iface)
+		rt.record("prestart:" + iface)
+		return nil
+	}
+
+	defFalse := false
+	tun, _, _, err := svc.masque.Create(context.Background(), MasqueCreateRequest{
+		Name: "WARP MASQUE NoDef", Endpoint: "162.159.198.1:443",
+		Masque:       MasqueParams{Transport: MasqueTransportHTTP3, SNI: "yandex.ru", Port: 443},
+		DefaultRoute: &defFalse,
+	})
+	if err != nil {
+		t.Fatalf("Create defaultRoute=false: %v", err)
+	}
+	if tun.DefaultRoute {
+		t.Fatal("expected tun.DefaultRoute=false")
+	}
+	calls := rt.snapshotCalls()
+	preIdx := slices.Index(calls, "prestart:opkgtun31")
+	ensureIdx := slices.Index(calls, "ensure:OpkgTun31:opkgtun31")
+	cfgIdx := slices.Index(calls, "configure:OpkgTun31:opkgtun31:172.16.0.2:def=false")
+	if preIdx < 0 || ensureIdx < 0 || cfgIdx < 0 || !(preIdx < ensureIdx && ensureIdx < cfgIdx) {
+		t.Fatalf("expected prestart -> ensure -> configure(def=false), got %v", calls)
+	}
+
+	// Toggle DefaultRoute -> true
+	st, err := svc.SetMasqueDefaultRoute(context.Background(), tun.ID, true)
+	if err != nil {
+		t.Fatalf("SetMasqueDefaultRoute(true): %v", err)
+	}
+	if st == nil || !st.DefaultRoute {
+		t.Fatalf("expected DefaultRoute=true after toggle, got %+v", st)
+	}
+	if !slices.Contains(rt.snapshotCalls(), "default-route:OpkgTun31:true") {
+		t.Fatalf("expected SetDefaultRouteNDMS(true), got %v", rt.snapshotCalls())
+	}
+
+	// PreStart error (e.g. lingering kernel device) must abort Start BEFORE EnsureNDMS or spawn.
+	if err := svc.masque.Stop(context.Background(), tun.ID); err != nil {
+		t.Fatal(err)
+	}
+	spawned := false
+	svc.masque.spawnFn = func(string, []string) (masqueProcessHandle, error) {
+		spawned = true
+		return newFakeMasqueProc(), nil
+	}
+	svc.masque.preStartFn = func(context.Context, string, string, string) error {
+		return errors.New("интерфейс opkgtun31 уже существует")
+	}
+	if err := svc.masque.Start(context.Background(), tun.ID); err == nil {
+		t.Fatal("expected Start to fail when preStartFn reports lingering device")
+	}
+	if spawned {
+		t.Fatal("usque must not be spawned when preStartFn fails")
+	}
+}
+
+func TestMasqueManager_DeleteRefCheckerBlocksBeforeStopOrNDMS(t *testing.T) {
+	rt := &fakeMasqueRuntime{supported: true, nextIdx: 32}
+	svc, _ := setupTestMasqueService(t, rt)
+	proc := newFakeMasqueProc()
+	svc.masque.spawnFn = func(string, []string) (masqueProcessHandle, error) { return proc, nil }
+	svc.masque.ifaceWaitFn = func(context.Context, string, masqueProcessHandle) error { return nil }
+
+	tun, _, _, err := svc.masque.Create(context.Background(), MasqueCreateRequest{
+		Name: "WARP MASQUE Ref", Endpoint: "162.159.198.1:443",
+		Masque: MasqueParams{Transport: MasqueTransportHTTP3, SNI: "yandex.ru", Port: 443},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refErr := errors.New("referenced by cascade")
+	svc.d.MasqueRefChecker = func(_ context.Context, got MasqueTunnel) error {
+		if got.ID != tun.ID || got.NDMSName != "OpkgTun32" {
+			t.Errorf("unexpected tunnel in MasqueRefChecker: %+v", got)
+		}
+		return refErr
+	}
+	if err := svc.masque.Delete(context.Background(), tun.ID); !errors.Is(err, refErr) {
+		t.Fatalf("expected refErr, got %v", err)
+	}
+	// Process must still be running, DeleteNDMS must NOT have been called, and store entry must stay intact.
+	select {
+	case <-proc.Done():
+		t.Fatal("process was stopped despite MasqueRefChecker refusal")
+	default:
+	}
+	if slices.Contains(rt.snapshotCalls(), "delete:OpkgTun32") {
+		t.Fatalf("DeleteNDMS called despite refusal: %v", rt.snapshotCalls())
+	}
+	if _, ok := svc.d.Store.GetMasqueTunnel(tun.ID); !ok {
+		t.Fatal("tunnel removed from store despite refusal")
+	}
+}
+
+func TestMasqueManager_UnreadableTunnelLifecycle(t *testing.T) {
+	dir1 := t.TempDir()
+	st1, err := NewStore(dir1, NewLocalCipher(dir1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.SaveMasqueTunnel(MasqueTunnel{
+		ID: "masque-badkey", Name: "WARP MASQUE OLD", Enabled: true, DefaultRoute: true,
+		OpkgIndex: 33, Iface: "opkgtun33", NDMSName: "OpkgTun33", NDMSDesc: "WARP MASQUE OLD",
+		AddressV4: "172.16.0.5", Endpoint: "162.159.198.1:443",
+		Masque:  MasqueParams{Transport: MasqueTransportHTTP3, SNI: "yandex.ru", Port: 443},
+		Account: MasqueAccount{ID: "reg-1", Token: "t1", PrivateKey: "pk1", EndpointPubKey: "pub1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir2 := t.TempDir()
+	raw, _ := os.ReadFile(filepath.Join(dir1, FileName))
+	if err := os.WriteFile(filepath.Join(dir2, FileName), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := NewStore(dir2, NewLocalCipher(dir2))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rt := &fakeMasqueRuntime{supported: true, nextIdx: 34}
+	svc := New(Deps{Store: st2, MasqueRuntime: rt})
+	t.Cleanup(svc.Stop)
+	spawned := false
+	svc.masque.spawnFn = func(string, []string) (masqueProcessHandle, error) {
+		spawned = true
+		return newFakeMasqueProc(), nil
+	}
+	svc.masque.preStartFn = func(context.Context, string, string, string) error { return nil }
+
+	// StartAllEnabled must skip unreadable tunnels.
+	svc.masque.StartAllEnabled(context.Background())
+	if spawned {
+		t.Fatal("StartAllEnabled must not spawn unreadable tunnel")
+	}
+	// Statuses exposes unreadable tunnel; TunnelRefs hides it from autopilot.
+	statuses := svc.masque.Statuses()
+	if len(statuses) != 1 || !statuses[0].Unreadable || statuses[0].Enabled || statuses[0].OpkgIndex != 33 {
+		t.Fatalf("unexpected statuses for unreadable tunnel: %+v", statuses)
+	}
+	if refs := svc.masque.TunnelRefs(); len(refs) != 0 {
+		t.Fatalf("expected unreadable tunnel hidden from TunnelRefs, got %+v", refs)
+	}
+	// Start / Swap / Rename / SetDefaultRoute must reject unreadable tunnel.
+	if err := svc.masque.Start(context.Background(), "masque-badkey"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on Start unreadable, got %v", err)
+	}
+	if err := svc.masque.Swap(context.Background(), "masque-badkey", "162.159.198.1:443", MasqueParams{Transport: MasqueTransportHTTP3, SNI: "yandex.ru"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on Swap unreadable, got %v", err)
+	}
+	if err := svc.masque.Rename(context.Background(), "masque-badkey", "New"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on Rename unreadable, got %v", err)
+	}
+	if err := svc.masque.SetDefaultRoute(context.Background(), "masque-badkey", false); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on SetDefaultRoute unreadable, got %v", err)
+	}
+	// Delete MUST succeed, removing NDMS record and store entry.
+	if err := svc.masque.Delete(context.Background(), "masque-badkey"); err != nil {
+		t.Fatalf("Delete unreadable failed: %v", err)
+	}
+	if !slices.Contains(rt.snapshotCalls(), "delete:OpkgTun33") {
+		t.Fatalf("expected DeleteNDMS(OpkgTun33), got %v", rt.snapshotCalls())
+	}
+	if len(st2.MasqueTunnels()) != 0 {
+		t.Fatal("expected unreadable tunnel removed from store")
+	}
+}
+
+func TestMasqueManager_DeregistersDedicatedAccountOnCreateFailureAndDelete(t *testing.T) {
+	const pemPub = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1234567890abcdef\n-----END PUBLIC KEY-----"
+	var mu sync.Mutex
+	var deletedIDs []string
+	nextReg := 0
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case http.MethodPost:
+			nextReg++
+			id := fmt.Sprintf("11111111-2222-3333-4444-%012d", nextReg)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "token": "tok-" + id})
+		case http.MethodPatch:
+			id := strings.TrimPrefix(r.URL.Path, "/v0a4471/reg/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": id,
+				"config": map[string]any{
+					"peers":     []any{map[string]any{"public_key": pemPub, "endpoint": map[string]any{"v4": "162.159.198.1:0"}}},
+					"interface": map[string]any{"addresses": map[string]any{"v4": "172.16.0.2"}},
+				},
+			})
+		case http.MethodDelete:
+			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			deletedIDs = append(deletedIDs, strings.TrimPrefix(r.URL.Path, "/v0a4471/reg/"))
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	t.Cleanup(apiSrv.Close)
+
+	prevBase, prevAlt := cfAPIBase, cfAPIBaseAlt
+	cfAPIBase, cfAPIBaseAlt = apiSrv.URL+"/v0a4005", ""
+	t.Cleanup(func() { cfAPIBase, cfAPIBaseAlt = prevBase, prevAlt })
+
+	dir := t.TempDir()
+	st, err := NewStore(dir, NewLocalCipher(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	usqueBin := filepath.Join(dir, "usque")
+	_ = os.WriteFile(usqueBin, []byte("#!/bin/sh\n"), 0o755)
+
+	rt := &fakeMasqueRuntime{supported: true, nextIdx: 35, failConfig: errors.New("ndms fail")}
+	svc := New(Deps{
+		Store:         st,
+		MasqueRuntime: rt,
+		HTTP:          func(string) (*http.Client, error) { return apiSrv.Client(), nil },
+	})
+	svc.usque.candidates = []string{usqueBin}
+	svc.usque.installPath = usqueBin
+	svc.usque.versionFn = func(context.Context, string) string { return "usque 4.2.1" }
+	svc.masque.preStartFn = func(context.Context, string, string, string) error { return nil }
+	svc.masque.spawnFn = func(string, []string) (masqueProcessHandle, error) { return newFakeMasqueProc(), nil }
+	svc.masque.ifaceWaitFn = func(context.Context, string, masqueProcessHandle) error { return nil }
+	t.Cleanup(svc.Stop)
+
+	// 1. Failed Create must deregister newly enrolled device.
+	if _, _, _, err := svc.masque.Create(context.Background(), MasqueCreateRequest{
+		Name: "Fail", Endpoint: "162.159.198.1:443",
+		Masque: MasqueParams{Transport: MasqueTransportHTTP3, SNI: "yandex.ru", Port: 443},
+	}); err == nil {
+		t.Fatal("expected Create to fail")
+	}
+	mu.Lock()
+	gotAfterFail := slices.Clone(deletedIDs)
+	mu.Unlock()
+	if len(gotAfterFail) != 1 || gotAfterFail[0] != "11111111-2222-3333-4444-000000000001" {
+		t.Fatalf("expected failed Create to deregister device 1, got %v", gotAfterFail)
+	}
+
+	// 2. Successful Create + Delete of dedicated account deregisters device 2.
+	rt.failConfig = nil
+	tun, _, _, err := svc.masque.Create(context.Background(), MasqueCreateRequest{
+		Name: "OK", Endpoint: "162.159.198.1:443",
+		Masque: MasqueParams{Transport: MasqueTransportHTTP3, SNI: "yandex.ru", Port: 443},
+	})
+	if err != nil {
+		t.Fatalf("Create ok: %v", err)
+	}
+	if err := svc.masque.Delete(context.Background(), tun.ID); err != nil {
+		t.Fatalf("Delete ok: %v", err)
+	}
+	mu.Lock()
+	gotAfterDel := slices.Clone(deletedIDs)
+	mu.Unlock()
+	if len(gotAfterDel) != 2 || gotAfterDel[1] != "11111111-2222-3333-4444-000000000002" {
+		t.Fatalf("expected Delete to deregister dedicated device 2, got %v", gotAfterDel)
+	}
+
+	// 3. Reused primary MasqueAccount must NOT be deregistered on Delete.
+	if err := st.SaveMasqueAccount(&MasqueAccount{
+		ID: "11111111-2222-3333-4444-999999999999", Token: "tok-primary",
+		PrivateKey: "priv", EndpointPubKey: pemPub, AddressV4: "172.16.0.2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tunReused, _, reused, err := svc.masque.Create(context.Background(), MasqueCreateRequest{
+		Name: "Reused", Endpoint: "162.159.198.1:443", ReuseAccount: true,
+		Masque: MasqueParams{Transport: MasqueTransportHTTP3, SNI: "yandex.ru", Port: 443},
+	})
+	if err != nil || !reused {
+		t.Fatalf("Create reused: err=%v reused=%v", err, reused)
+	}
+	if err := svc.masque.Delete(context.Background(), tunReused.ID); err != nil {
+		t.Fatalf("Delete reused: %v", err)
+	}
+	mu.Lock()
+	gotAfterReused := slices.Clone(deletedIDs)
+	mu.Unlock()
+	if len(gotAfterReused) != 2 {
+		t.Fatalf("shared primary MasqueAccount must NOT be deregistered, got %v", gotAfterReused)
+	}
+}
+
+func TestMasqueCleaner_StopsProcessesDeletesNDMSAndRemovesFiles(t *testing.T) {
+	dir1 := t.TempDir()
+	st1, err := NewStore(dir1, NewLocalCipher(dir1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.SaveMasqueTunnel(MasqueTunnel{
+		ID: "masque-unr", Name: "WARP MASQUE UNR", OpkgIndex: 10,
+		Iface: "opkgtun10", NDMSName: "OpkgTun10", NDMSDesc: "WARP MASQUE UNR",
+		Account: MasqueAccount{ID: "r1", Token: "t1", PrivateKey: "p1", EndpointPubKey: "pub1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Reload in dir2 with a different key so masque-unr is unreadable, plus add a readable tunnel.
+	dir2 := t.TempDir()
+	raw, _ := os.ReadFile(filepath.Join(dir1, FileName))
+	if err := os.WriteFile(filepath.Join(dir2, FileName), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := NewStore(dir2, NewLocalCipher(dir2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.SaveMasqueTunnel(MasqueTunnel{
+		ID: "masque-ok", Name: "WARP MASQUE OK", OpkgIndex: 11,
+		Iface: "opkgtun11", NDMSName: "OpkgTun11", NDMSDesc: "WARP MASQUE OK",
+		Account: MasqueAccount{ID: "r2", Token: "t2", PrivateKey: "p2", EndpointPubKey: "pub2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runtimeDir := filepath.Join(dir2, "run", "usque")
+	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runtimeDir, "masque-ok.pid"), []byte("4242\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	usqueBin := filepath.Join(dir2, "usque-bin")
+	if err := os.WriteFile(usqueBin, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := &fakeMasqueRuntime{supported: true}
+	cleaner := NewMasqueCleaner(dir2, st2, rt, usqueBin)
+	cleaner.verifyPIDFn = func(pid int, iface, _ string) bool { return pid == 4242 && iface == "opkgtun11" }
+	cleaner.findOrphansFn = func(iface, _, _ string) []int {
+		if iface == "opkgtun10" {
+			return []int{5151}
+		}
+		return nil
+	}
+	var killed []int
+	cleaner.killPIDsFn = func(_ context.Context, pids []int) { killed = append(killed, pids...) }
+
+	if err := cleaner.Cleanup(context.Background()); err != nil {
+		t.Fatalf("Cleanup failed: %v", err)
+	}
+	if !slices.Contains(killed, 4242) || !slices.Contains(killed, 5151) {
+		t.Fatalf("expected both PIDs killed, got %v", killed)
+	}
+	calls := rt.snapshotCalls()
+	if !slices.Contains(calls, "delete:OpkgTun10") || !slices.Contains(calls, "delete:OpkgTun11") {
+		t.Fatalf("expected DeleteNDMS for both unreadable and readable tunnels, got %v", calls)
+	}
+	if _, err := os.Stat(runtimeDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected runtime dir removed, err=%v", err)
+	}
+	if _, err := os.Stat(usqueBin); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected usque binary removed, err=%v", err)
+	}
+	if rem := st2.MasqueTunnels(); len(rem) != 0 {
+		t.Fatalf("expected all cleaned MASQUE tunnels removed from store, got %+v", rem)
+	}
+	// Reload from disk to confirm warpscout.json no longer carries ghost tunnels.
+	st2Reloaded, err := NewStore(dir2, NewLocalCipher(dir2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rem := st2Reloaded.MasqueTunnels(); len(rem) != 0 {
+		t.Fatalf("expected reloaded store to have 0 MASQUE tunnels, got %+v", rem)
+	}
+
+	// If DeleteNDMS fails, tunnel entry must stay in store so a retry of --cleanup can remove OpkgTunN.
+	dir3 := t.TempDir()
+	st3, err := NewStore(dir3, NewLocalCipher(dir3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st3.SaveMasqueTunnel(MasqueTunnel{
+		ID: "masque-retry", Name: "WARP MASQUE RETRY", OpkgIndex: 12,
+		Iface: "opkgtun12", NDMSName: "OpkgTun12", NDMSDesc: "WARP MASQUE RETRY",
+		Account: MasqueAccount{ID: "r3", Token: "t3", PrivateKey: "p3", EndpointPubKey: "pub3"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtFail := &fakeMasqueRuntime{supported: true, failDelete: errors.New("ndms busy")}
+	cleanerFail := NewMasqueCleaner(dir3, st3, rtFail, filepath.Join(dir3, "no-usque"))
+	cleanerFail.verifyPIDFn = func(int, string, string) bool { return false }
+	cleanerFail.findOrphansFn = func(string, string, string) []int { return nil }
+	cleanerFail.killPIDsFn = func(context.Context, []int) {}
+	if err := cleanerFail.Cleanup(context.Background()); err == nil {
+		t.Fatal("expected Cleanup to return error when DeleteNDMS fails")
+	}
+	if rem := st3.MasqueTunnels(); len(rem) != 1 || rem[0].ID != "masque-retry" {
+		t.Fatalf("expected tunnel retained in store on DeleteNDMS failure, got %+v", rem)
+	}
+}
+
+func TestMasqueManager_SuperviseReReadsFreshDefaultRouteUnderNDMSLock(t *testing.T) {
+	rt := &fakeMasqueRuntime{supported: true, nextIdx: 30}
+	svc, _ := setupTestMasqueService(t, rt)
+	svc.masque.sleepFn = func(_ context.Context, _ time.Duration) error { return nil }
+
+	if err := svc.d.Store.SaveMasqueTunnel(MasqueTunnel{
+		ID: "masque-race-1", Name: "Race Tunnel", Enabled: true, DefaultRoute: true,
+		OpkgIndex: 30, Iface: "opkgtun30", NDMSName: "OpkgTun30", NDMSDesc: "Race Tunnel",
+		AddressV4: "172.16.0.9", Endpoint: "162.159.198.1:443",
+		Masque:  MasqueParams{Transport: MasqueTransportHTTP3, SNI: "yandex.ru", Port: 443},
+		Account: MasqueAccount{ID: "r1", Token: "t1", PrivateKey: "p1", EndpointPubKey: "pub1", AddressV4: "172.16.0.9"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	attempt := 0
+	inSecondWait := make(chan struct{})
+	releaseSecondWait := make(chan struct{})
+	configuredDone := make(chan struct{})
+	var doneOnce sync.Once
+
+	svc.d.OnWatchChanged = func() {
+		for _, c := range rt.snapshotCalls() {
+			if strings.HasPrefix(c, "configure:OpkgTun30:") {
+				doneOnce.Do(func() { close(configuredDone) })
+			}
+		}
+	}
+	svc.masque.spawnFn = func(string, []string) (masqueProcessHandle, error) {
+		return newFakeMasqueProc(), nil
+	}
+	svc.masque.ifaceWaitFn = func(ctx context.Context, _ string, _ masqueProcessHandle) error {
+		mu.Lock()
+		attempt++
+		cur := attempt
+		mu.Unlock()
+		if cur == 1 {
+			return errors.New("initial boot wait timeout")
+		}
+		if cur == 2 {
+			close(inSecondWait)
+			select {
+			case <-releaseSecondWait:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+
+	// Start with keepSupervisorOnErr=true so supervise retries with ndmsConfigured=false.
+	if err := svc.masque.start(context.Background(), "masque-race-1", true, true); err == nil {
+		t.Fatal("expected initial start attempt to fail and hand off to supervisor")
+	}
+
+	select {
+	case <-inSecondWait:
+	case <-time.After(15 * time.Second):
+		t.Fatal("supervisor did not reach second ifaceWait")
+	}
+
+	// Toggle DefaultRoute to false concurrently while supervise is inside ifaceWait.
+	if err := svc.masque.SetDefaultRoute(context.Background(), "masque-race-1", false); err != nil {
+		t.Fatalf("SetDefaultRoute failed: %v", err)
+	}
+	close(releaseSecondWait)
+
+	select {
+	case <-configuredDone:
+	case <-time.After(15 * time.Second):
+		t.Fatal("supervisor did not reach ConfigureNDMS")
+	}
+
+	calls := rt.snapshotCalls()
+	if !slices.Contains(calls, "configure:OpkgTun30:opkgtun30:172.16.0.9:def=false") {
+		t.Fatalf("expected supervisor ConfigureNDMS to use fresh DefaultRoute=false, got calls=%v", calls)
+	}
+	if slices.Contains(calls, "configure:OpkgTun30:opkgtun30:172.16.0.9:def=true") {
+		t.Fatalf("supervisor overwrote NDMS with stale DefaultRoute=true: calls=%v", calls)
+	}
+}
+
+func TestMasqueManager_StopCleansUpOrphanBeforeRemovingPIDAndDownNDMS(t *testing.T) {
+	rt := &fakeMasqueRuntime{supported: true, nextIdx: 31}
+	svc, _ := setupTestMasqueService(t, rt)
+
+	if err := svc.d.Store.SaveMasqueTunnel(MasqueTunnel{
+		ID: "masque-orphan-stop", Name: "Orphan Stop", Enabled: false, DefaultRoute: true,
+		OpkgIndex: 31, Iface: "opkgtun31", NDMSName: "OpkgTun31", NDMSDesc: "Orphan Stop",
+		AddressV4: "172.16.0.11", Endpoint: "162.159.198.1:443",
+		Masque:  MasqueParams{Transport: MasqueTransportHTTP3, SNI: "yandex.ru", Port: 443},
+		Account: MasqueAccount{ID: "r1", Token: "t1", PrivateKey: "p1", EndpointPubKey: "pub1", AddressV4: "172.16.0.11"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate surviving runtime PID file from a crashed daemon while no supervisor is active.
+	svc.masque.writeRuntimePID("masque-orphan-stop", 55555)
+	pidPath := svc.masque.runtimePIDPath("masque-orphan-stop")
+
+	var events []string
+	var pidExistedDuringCleanup bool
+	svc.masque.orphanCleanupFn = func(_ context.Context, id, iface, _ string) {
+		if _, err := os.Stat(pidPath); err == nil {
+			pidExistedDuringCleanup = true
+		}
+		events = append(events, "orphan:"+id+":"+iface)
+	}
+
+	if err := svc.masque.Stop(context.Background(), "masque-orphan-stop"); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if !pidExistedDuringCleanup {
+		t.Fatal("expected PID file to still exist when orphanCleanupFn runs")
+	}
+	if !slices.Contains(events, "orphan:masque-orphan-stop:opkgtun31") {
+		t.Fatalf("expected Stop to run orphan cleanup, got %v", events)
+	}
+	if _, err := os.Stat(pidPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected PID file removed after Stop, err=%v", err)
+	}
+	if !slices.Contains(rt.snapshotCalls(), "down:OpkgTun31") {
+		t.Fatalf("expected DownNDMS after orphan cleanup, calls=%v", rt.snapshotCalls())
 	}
 }

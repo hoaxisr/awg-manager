@@ -195,9 +195,20 @@ export class WarpScoutClient extends SubscriptionsClient {
 	}
 
 	async warpscoutMasqueDelete(id: string): Promise<{ ok: boolean }> {
-		return this.request<{ ok: boolean }>('/warpscout/masque/tunnels/delete', {
+		return this.fetchDelete<{ ok: boolean }>(
+			`${this.baseUrl}/warpscout/masque/tunnels/delete`,
+			{
+				method: 'POST',
+				body: JSON.stringify({ id }),
+			},
+			id,
+		);
+	}
+
+	async warpscoutMasqueDefaultRoute(id: string, defaultRoute: boolean): Promise<WarpMasqueTunnelStatus> {
+		return this.request<WarpMasqueTunnelStatus>('/warpscout/masque/tunnels/default-route', {
 			method: 'POST',
-			body: JSON.stringify({ id }),
+			body: JSON.stringify({ id, defaultRoute }),
 		});
 	}
 

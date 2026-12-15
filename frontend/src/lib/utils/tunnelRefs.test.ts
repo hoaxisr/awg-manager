@@ -73,4 +73,37 @@ describe('describeRouterReference', () => {
 			plane: 'tproxy'
 		});
 	});
+
+	it('describes direct non-sing-box references with dedicated links', () => {
+		expect(describeRouterReference('cascade:Proton NL')).toEqual({
+			text: 'Каскад через этот туннель: «Proton NL»',
+			known: true,
+			plane: 'direct',
+			href: '/'
+		});
+		expect(describeRouterReference('dns_route:YouTube')).toEqual({
+			text: 'DNS-маршрут: «YouTube»',
+			known: true,
+			plane: 'direct',
+			href: '/routing?tab=dns'
+		});
+		expect(describeRouterReference('static_route:Corp')).toEqual({
+			text: 'Статический маршрут: «Corp»',
+			known: true,
+			plane: 'direct',
+			href: '/routing?tab=ip'
+		});
+		expect(describeRouterReference('client_route:Phone')).toEqual({
+			text: 'Клиентский маршрут: «Phone»',
+			known: true,
+			plane: 'direct',
+			href: '/routing?tab=clientvpn'
+		});
+		expect(describeRouterReference('keendns_cloud:OpkgTun10')).toEqual({
+			text: 'KeenDNS Cloud (OpkgTun10)',
+			known: true,
+			plane: 'direct',
+			href: '/diagnostics?tab=keendns'
+		});
+	});
 });

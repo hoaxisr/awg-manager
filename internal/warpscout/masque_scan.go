@@ -561,6 +561,7 @@ func (s *Service) ensureMasqueAccount(ctx context.Context) (*MasqueAccount, erro
 		return nil, err
 	}
 	if err := s.d.Store.SaveMasqueAccount(acct); err != nil {
+		s.deregisterMasqueAccount(ctx, acct)
 		return nil, err
 	}
 	return acct, nil

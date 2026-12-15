@@ -71,4 +71,17 @@ describe('TunnelReferencedModal: ссылки по уровню', () => {
 		await show('advanced', 'tproxy');
 		expect(reloadSettings).not.toHaveBeenCalled();
 	});
+
+	it('прямые ссылки (каскад, DNS-маршрут, KeenDNS) всегда видны со ссылкой', async () => {
+		setSettings({ usageLevel: 'basic' } as Settings);
+		routerSettings.set(null);
+		const directDetails = {
+			routerOther: ['cascade:Proton NL', 'dns_route:YouTube', 'keendns_cloud:OpkgTun10'],
+		} as unknown as TunnelReferencedError;
+		render(TunnelReferencedModal, { props: { open: true, details: directDetails, onclose: () => {} } });
+		await tick();
+		const links = screen.queryAllByRole('link');
+		expect(links).toHaveLength(3);
+		expect(links.map((a) => a.getAttribute('href'))).toEqual(['/', '/routing?tab=dns', '/diagnostics?tab=keendns']);
+	});
 });

@@ -42,6 +42,7 @@ const api = vi.hoisted(() => ({
 	warpscoutMasqueStart: vi.fn(),
 	warpscoutMasqueStop: vi.fn(),
 	warpscoutMasqueDelete: vi.fn(),
+	warpscoutMasqueDefaultRoute: vi.fn(),
 }));
 vi.mock('$lib/api/client', () => ({ api }));
 

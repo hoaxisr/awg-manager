@@ -4,7 +4,6 @@ package warpscout
 
 import (
 	"os"
-	"os/exec"
 	"syscall"
 )
 
@@ -13,13 +12,6 @@ func terminate(p *os.Process) error {
 		return nil
 	}
 	return p.Signal(syscall.SIGTERM)
-}
-
-func setMasqueCmdAttr(cmd *exec.Cmd) {
-	if cmd == nil {
-		return
-	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
 func terminateMasqueProcess(p *os.Process) error {

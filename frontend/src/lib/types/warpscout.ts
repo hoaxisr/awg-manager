@@ -40,6 +40,8 @@ export interface WarpMasqueTunnelStatus {
 	name: string;
 	enabled: boolean;
 	running: boolean;
+	defaultRoute?: boolean;
+	unreadable?: boolean;
 	opkgIndex: number;
 	iface: string;
 	ndmsName: string;
@@ -274,6 +276,7 @@ export interface WarpScoutState {
 	usque?: WarpUsqueInfo;
 	account: WarpAccount | null;
 	masqueAccount?: WarpMasqueAccount | null;
+	masqueAccountUnreadable?: boolean;
 	accountKeyInUseBy?: string;
 	accountKeyCheckError?: string;
 	hasInnerAccount?: boolean;
@@ -412,6 +415,7 @@ export interface WarpApplyRequest {
 	enableAutopilot: boolean;
 	filters?: WarpFilters;
 	reuseAccount?: boolean;
+	defaultRoute?: boolean;
 	provider?: 'proton';
 }
 

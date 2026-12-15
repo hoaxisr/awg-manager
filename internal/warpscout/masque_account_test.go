@@ -143,3 +143,59 @@ func TestValidateMasqueSNI(t *testing.T) {
 		}
 	}
 }
+
+func TestEnrollMasqueWithBase_DeregistersOnPostPatchValidationFailure(t *testing.T) {
+	const regID = "aabbccdd-1122-3344-5566-778899aabbcc"
+	const regTok = "tok-rollback"
+
+	cases := []struct {
+		name      string
+		patchResp map[string]any
+	}{
+		{
+			name: "missing peer public key",
+			patchResp: map[string]any{
+				"id":     regID,
+				"config": map[string]any{"peers": []any{}},
+			},
+		},
+		{
+			name: "invalid IPv4 address",
+			patchResp: map[string]any{
+				"id": regID,
+				"config": map[string]any{
+					"peers":     []any{map[string]any{"public_key": "PEM-KEY"}},
+					"interface": map[string]any{"addresses": map[string]any{"v4": "not-an-ip"}},
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var deletedPath, deletedAuth string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/reg":
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": regID, "token": regTok})
+				case r.Method == http.MethodPatch && r.URL.Path == "/reg/"+regID:
+					_ = json.NewEncoder(w).Encode(tc.patchResp)
+				case r.Method == http.MethodDelete && r.URL.Path == "/reg/"+regID:
+					deletedPath = r.URL.Path
+					deletedAuth = r.Header.Get("Authorization")
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			if _, err := enrollMasqueWithBase(context.Background(), srv.Client(), srv.URL); err == nil {
+				t.Fatalf("expected enrollMasqueWithBase to fail for %s", tc.name)
+			}
+			if deletedPath != "/reg/"+regID || deletedAuth != "Bearer "+regTok {
+				t.Fatalf("expected DELETE /reg/%s with bearer token on failure, got path=%q auth=%q", regID, deletedPath, deletedAuth)
+			}
+		})
+	}
+}

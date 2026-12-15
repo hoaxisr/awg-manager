@@ -103,36 +103,40 @@ type MasqueAccount struct {
 
 // MasqueTunnel — сохранённый управляемый туннель WARP MASQUE поверх OpkgTun.
 type MasqueTunnel struct {
-	ID        string        `json:"id"`
-	Name      string        `json:"name"`
-	Enabled   bool          `json:"enabled"`
-	OpkgIndex int           `json:"opkgIndex"`
-	Iface     string        `json:"iface"`
-	NDMSName  string        `json:"ndmsName"`
-	NDMSDesc  string        `json:"ndmsDesc"`
-	AddressV4 string        `json:"addressV4"`
-	Endpoint  string        `json:"endpoint"`
-	Masque    MasqueParams  `json:"masque"`
-	Account   MasqueAccount `json:"-"`
-	CreatedAt time.Time     `json:"createdAt"`
+	ID           string        `json:"id"`
+	Name         string        `json:"name"`
+	Enabled      bool          `json:"enabled"`
+	DefaultRoute bool          `json:"defaultRoute"`
+	Unreadable   bool          `json:"unreadable,omitempty"`
+	OpkgIndex    int           `json:"opkgIndex"`
+	Iface        string        `json:"iface"`
+	NDMSName     string        `json:"ndmsName"`
+	NDMSDesc     string        `json:"ndmsDesc"`
+	AddressV4    string        `json:"addressV4"`
+	Endpoint     string        `json:"endpoint"`
+	Masque       MasqueParams  `json:"masque"`
+	Account      MasqueAccount `json:"-"`
+	CreatedAt    time.Time     `json:"createdAt"`
 }
 
 // MasqueTunnelStatus — публичное состояние MASQUE-туннеля для UI (без секретов).
 type MasqueTunnelStatus struct {
-	ID        string       `json:"id"`
-	Name      string       `json:"name"`
-	Enabled   bool         `json:"enabled"`
-	Running   bool         `json:"running"`
-	OpkgIndex int          `json:"opkgIndex"`
-	Iface     string       `json:"iface"`
-	NDMSName  string       `json:"ndmsName"`
-	AddressV4 string       `json:"addressV4"`
-	Endpoint  string       `json:"endpoint"`
-	Masque    MasqueParams `json:"masque"`
-	WarpPlus  bool         `json:"warpPlus"`
-	LastError string       `json:"lastError,omitempty"`
-	StartedAt time.Time    `json:"startedAt,omitzero"`
-	CreatedAt time.Time    `json:"createdAt"`
+	ID           string       `json:"id"`
+	Name         string       `json:"name"`
+	Enabled      bool         `json:"enabled"`
+	Running      bool         `json:"running"`
+	DefaultRoute bool         `json:"defaultRoute"`
+	Unreadable   bool         `json:"unreadable,omitempty"`
+	OpkgIndex    int          `json:"opkgIndex"`
+	Iface        string       `json:"iface"`
+	NDMSName     string       `json:"ndmsName"`
+	AddressV4    string       `json:"addressV4"`
+	Endpoint     string       `json:"endpoint"`
+	Masque       MasqueParams `json:"masque"`
+	WarpPlus     bool         `json:"warpPlus"`
+	LastError    string       `json:"lastError,omitempty"`
+	StartedAt    time.Time    `json:"startedAt,omitzero"`
+	CreatedAt    time.Time    `json:"createdAt"`
 }
 
 // UsqueInfo — состояние установленного бинарника usque и доступности MASQUE.

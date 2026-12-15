@@ -160,6 +160,7 @@
 	let obfSourceKey = $state('');
 	let autopilot = $state(false);
 	let reuseAccount = $state(false);
+	let defaultRoute = $state(true);
 	let applying = $state(false);
 
 	const selectedObf = $derived(
@@ -214,6 +215,7 @@
 					? sanitizeFilters({ ...filters, protocol: isMasque ? 'masque' : protocol })
 					: undefined,
 				reuseAccount: (!isMasque && reuseAccount) || undefined,
+				defaultRoute: isMasque ? defaultRoute : undefined,
 			});
 			const created = res.tunnel?.name || res.tunnel?.id || name;
 			notifications.success(
@@ -342,6 +344,15 @@
 					})}{#if hit.awg.generatedDomain} · <span class="mono">{hit.awg.generatedDomain}</span>{/if}{#if awg3Tag} · {awg3Tag}{/if}
 				</p>
 			{/if}
+		{/if}
+		{#if isMasque}
+			<Toggle
+				checked={defaultRoute}
+				size="sm"
+				label={m.warpscout_masque_default_route_label()}
+				hint={m.warpscout_masque_default_route_hint()}
+				onchange={(v) => (defaultRoute = v)}
+			/>
 		{/if}
 		<Toggle
 			checked={autopilot && !autopilotLocked}

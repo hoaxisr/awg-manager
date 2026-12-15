@@ -899,6 +899,7 @@ const api_MasqueParamsDTO: v.GenericSchema = v.looseObject({
 const api_MasqueTunnelDTO: v.GenericSchema = v.looseObject({
 	addressV4: v.optional(v.nullable(v.string())),
 	createdAt: v.optional(v.nullable(v.string())),
+	defaultRoute: v.optional(v.nullable(v.boolean())),
 	enabled: v.optional(v.nullable(v.boolean())),
 	endpoint: v.optional(v.nullable(v.string())),
 	id: v.optional(v.nullable(v.string())),
@@ -912,6 +913,7 @@ const api_MasqueTunnelDTO: v.GenericSchema = v.looseObject({
 	rxBytes: v.optional(v.nullable(v.number())),
 	startedAt: v.optional(v.nullable(v.string())),
 	txBytes: v.optional(v.nullable(v.number())),
+	unreadable: v.optional(v.nullable(v.boolean())),
 	warpAutopilot: v.optional(v.nullable(v.lazy(() => api_WarpAutopilotDTO))),
 	warpPlus: v.optional(v.nullable(v.boolean())),
 });
@@ -3777,6 +3779,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /warpscout/find-junk/start": v.record(v.string(), v.unknown()),
 	"POST /warpscout/find-junk/stop": v.record(v.string(), v.unknown()),
 	"POST /warpscout/history/clear": v.record(v.string(), v.unknown()),
+	"POST /warpscout/masque/tunnels/default-route": v.record(v.string(), v.unknown()),
 	"POST /warpscout/masque/tunnels/delete": v.record(v.string(), v.unknown()),
 	"POST /warpscout/masque/tunnels/probe": v.record(v.string(), v.unknown()),
 	"POST /warpscout/masque/tunnels/start": v.record(v.string(), v.unknown()),

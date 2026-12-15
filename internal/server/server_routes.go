@@ -938,6 +938,7 @@ func (s *Server) registerWarpScoutRoutes(mux *http.ServeMux, h *routeHandlers) {
 	mux.HandleFunc("/api/warpscout/masque/tunnels/start", h.guarded(ws.MasqueStart))
 	mux.HandleFunc("/api/warpscout/masque/tunnels/stop", h.guarded(ws.MasqueStop))
 	mux.HandleFunc("/api/warpscout/masque/tunnels/delete", h.guarded(ws.MasqueDelete))
+	mux.HandleFunc("/api/warpscout/masque/tunnels/default-route", h.guarded(ws.MasqueDefaultRoute))
 	mux.HandleFunc("/api/warpscout/masque/tunnels/probe", h.guarded(ws.MasqueProbe))
 	mux.HandleFunc("/api/warpscout/masque/tunnels/test-connectivity", h.guarded(ws.MasqueTestConnectivity))
 	mux.HandleFunc("/api/warpscout/masque/tunnels/test-ip", h.guarded(ws.MasqueTestIP))

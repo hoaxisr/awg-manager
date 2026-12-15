@@ -392,3 +392,42 @@ func TestCompositeTrafficLister_IncludesEnabledMasque(t *testing.T) {
 		t.Fatalf("unexpected MASQUE entry in TrafficIfaces: %+v", got[1])
 	}
 }
+
+func TestMasqueHolders_IncludesUnreadableMasqueTunnel(t *testing.T) {
+	dir1 := t.TempDir()
+	st1, err := warpscout.NewStore(dir1, warpscout.NewLocalCipher(dir1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.SaveMasqueTunnel(warpscout.MasqueTunnel{
+		ID: "masque-unr-7", Name: "WARP MASQUE OLD", Enabled: true, OpkgIndex: 7,
+		Iface: "opkgtun7", NDMSName: "OpkgTun7",
+		Account: warpscout.MasqueAccount{ID: "r", Token: "t", PrivateKey: "p", EndpointPubKey: "pub"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Reload in a new dir without .warpscout-key so secrets fail to decrypt.
+	dir2 := t.TempDir()
+	raw, err := os.ReadFile(filepath.Join(dir1, warpscout.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, warpscout.FileName), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := warpscout.NewStore(dir2, warpscout.NewLocalCipher(dir2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken, err := masqueHolders(st2)(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, ok := taken[7]
+	if !ok {
+		t.Fatalf("expected unreadable MASQUE tunnel to keep holding index 7, got %v", taken)
+	}
+	if holderRelationForTest(h, opkgtun.MasqueHolder("masque-unr-7", "WARP MASQUE OLD")) != relSelf {
+		t.Fatalf("unexpected holder for unreadable MASQUE tunnel: %v", h)
+	}
+}

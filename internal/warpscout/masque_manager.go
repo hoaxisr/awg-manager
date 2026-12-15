@@ -20,22 +20,30 @@ const (
 	masqueTailBufBytes    = 2048
 	masqueStopGrace       = 3 * time.Second
 	masqueIfaceReadyWait  = 8 * time.Second
+	masqueIfaceGoneWait   = 3 * time.Second
 	masqueIfacePollPeriod = 100 * time.Millisecond
 )
 
-var masqueRestartBackoff = []time.Duration{
-	2 * time.Second,
-	5 * time.Second,
-	15 * time.Second,
-	30 * time.Second,
-}
+var (
+	masqueRestartBackoff = []time.Duration{
+		2 * time.Second,
+		5 * time.Second,
+		15 * time.Second,
+		30 * time.Second,
+	}
+	// masqueStableUptime — минимальное время непрерывной работы usque, после
+	// которого счётчик бэкоффа сбрасывается обратно на минимальную паузу.
+	masqueStableUptime = 60 * time.Second
+)
 
 // MasqueRuntime связывает MasqueManager с пулом OpkgTun и NDMS RCI.
 type MasqueRuntime interface {
 	Supported() bool
 	ReserveIndex(ctx context.Context, id, name string) (idx int, release func(), err error)
 	EnsureNDMS(ctx context.Context, ndmsName, ifaceName, desc, prevDesc string) error
-	ConfigureNDMS(ctx context.Context, ndmsName, ifaceName, addrV4 string, mtu int) error
+	ConfigureNDMS(ctx context.Context, ndmsName, ifaceName, addrV4 string, mtu int, defaultRoute bool) error
+	ApplyKernelIface(ctx context.Context, ifaceName, addrV4 string, mtu int) error
+	SetDefaultRouteNDMS(ctx context.Context, ndmsName, desc, prevDesc string, enabled bool) error
 	DownNDMS(ctx context.Context, ndmsName, desc, prevDesc string) error
 	DeleteNDMS(ctx context.Context, ndmsName, desc, prevDesc string) error
 	RenameNDMS(ctx context.Context, ndmsName, newDesc, prevDesc string) error
@@ -48,6 +56,9 @@ type MasqueCreateRequest struct {
 	Endpoint     string
 	Masque       MasqueParams
 	ReuseAccount bool
+	// DefaultRoute включает ip global и ip route default OpkgTunN («Использовать в политиках доступа»).
+	// nil трактуется как true (по аналогии с обычными туннелями).
+	DefaultRoute *bool
 }
 
 type limitedTailBuffer struct {
@@ -82,6 +93,7 @@ type masqueProcessHandle interface {
 	Err() error
 	Stop(grace time.Duration)
 	Output() string
+	PID() int
 }
 
 type realMasqueProcess struct {
@@ -107,6 +119,13 @@ func (p *realMasqueProcess) Output() string {
 	return strings.TrimSpace(p.out.String())
 }
 
+func (p *realMasqueProcess) PID() int {
+	if p.cmd == nil || p.cmd.Process == nil {
+		return 0
+	}
+	return p.cmd.Process.Pid
+}
+
 func (p *realMasqueProcess) Stop(grace time.Duration) {
 	if p.cmd == nil || p.cmd.Process == nil {
 		return
@@ -127,14 +146,19 @@ func (p *realMasqueProcess) Stop(grace time.Duration) {
 }
 
 type masqueProcState struct {
-	opMu      sync.Mutex
-	desiredUp bool
-	running   bool
-	cancel    context.CancelFunc
-	done      chan struct{}
-	proc      masqueProcessHandle
-	startedAt time.Time
-	lastError string
+	opMu sync.Mutex
+	// ndmsMu сериализует обращения к NDMS/Store между supervise (при needNDMS=true)
+	// и SetDefaultRoute / Rename. Порядок захвата строго opMu -> ndmsMu;
+	// supervise никогда не берёт opMu (stopSupervisorLocked ждёт supervise под opMu).
+	ndmsMu         sync.Mutex
+	desiredUp      bool
+	running        bool
+	ndmsConfigured bool
+	cancel         context.CancelFunc
+	done           chan struct{}
+	proc           masqueProcessHandle
+	startedAt      time.Time
+	lastError      string
 }
 
 // MasqueManager управляет жизненным циклом туннелей usque nativetun поверх OpkgTun.
@@ -146,9 +170,11 @@ type MasqueManager struct {
 	closed bool
 
 	// Хуки для юнит-тестов.
-	spawnFn     func(usqueBin string, args []string) (masqueProcessHandle, error)
-	ifaceWaitFn func(ctx context.Context, iface string, proc masqueProcessHandle) error
-	sleepFn     func(ctx context.Context, d time.Duration) error
+	spawnFn         func(usqueBin string, args []string) (masqueProcessHandle, error)
+	preStartFn      func(ctx context.Context, id, iface, cfgPath string) error
+	orphanCleanupFn func(ctx context.Context, id, iface, cfgPath string)
+	ifaceWaitFn     func(ctx context.Context, iface string, proc masqueProcessHandle) error
+	sleepFn         func(ctx context.Context, d time.Duration) error
 }
 
 func newMasqueManager(svc *Service) *MasqueManager {
@@ -157,6 +183,8 @@ func newMasqueManager(svc *Service) *MasqueManager {
 		procs: map[string]*masqueProcState{},
 	}
 	m.spawnFn = m.defaultSpawn
+	m.preStartFn = m.defaultPreStart
+	m.orphanCleanupFn = m.cleanupOrphanForTunnel
 	m.ifaceWaitFn = waitSysNetIface
 	m.sleepFn = sleepWithContext
 	return m
@@ -192,21 +220,73 @@ func (m *MasqueManager) pruneIdleStateLocked(id string, st *masqueProcState) {
 	m.mu.Unlock()
 }
 
-func (m *MasqueManager) runtimeConfigPath(id string) string {
-	safe := strings.Map(func(r rune) rune {
+func safeMasqueID(id string) string {
+	return strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
 			return r
 		}
 		return '-'
 	}, id)
-	return filepath.Join(m.svc.d.Store.DataDir(), "run", "usque", safe+".json")
 }
 
-func (m *MasqueManager) removeRuntimeConfig(id string) {
+func (m *MasqueManager) runtimeConfigPath(id string) string {
+	return filepath.Join(m.svc.d.Store.DataDir(), "run", "usque", safeMasqueID(id)+".json")
+}
+
+func (m *MasqueManager) runtimePIDPath(id string) string {
+	return filepath.Join(m.svc.d.Store.DataDir(), "run", "usque", safeMasqueID(id)+".pid")
+}
+
+func (m *MasqueManager) writeRuntimePID(id string, pid int) {
+	if m.svc == nil || m.svc.d.Store == nil || pid <= 0 {
+		return
+	}
+	pidPath := m.runtimePIDPath(id)
+	_ = os.MkdirAll(filepath.Dir(pidPath), 0o700)
+	_ = os.WriteFile(pidPath, []byte(strconv.Itoa(pid)+"\n"), 0o600)
+}
+
+func (m *MasqueManager) removeRuntimeFiles(id string) {
 	if m.svc == nil || m.svc.d.Store == nil {
 		return
 	}
 	_ = os.Remove(m.runtimeConfigPath(id))
+	_ = os.Remove(m.runtimePIDPath(id))
+}
+
+func readPIDFile(path string) int {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 1 {
+		return 0
+	}
+	return pid
+}
+
+func (m *MasqueManager) cleanupOrphanForTunnel(ctx context.Context, id, iface, cfgPath string) {
+	var pids []int
+	if m.svc != nil && m.svc.d.Store != nil {
+		pidPath := m.runtimePIDPath(id)
+		if pid := readPIDFile(pidPath); pid > 0 && verifyUsquePID(pid, iface, cfgPath) {
+			pids = append(pids, pid)
+		}
+		_ = os.Remove(pidPath)
+	}
+	pids = append(pids, findOrphanUsquePIDs(iface, cfgPath, "")...)
+	if len(pids) > 0 {
+		m.svc.logWarn("masque", id, fmt.Sprintf("Обнаружен осиротевший процесс usque для %s — завершаем", iface))
+		killOrphanPIDs(ctx, pids, masqueStopGrace)
+	}
+}
+
+func (m *MasqueManager) defaultPreStart(ctx context.Context, id, iface, cfgPath string) error {
+	if m.orphanCleanupFn != nil {
+		m.orphanCleanupFn(ctx, id, iface, cfgPath)
+	}
+	return waitTunReadyForUsque(ctx, iface, masqueIfaceGoneWait)
 }
 
 func (m *MasqueManager) defaultSpawn(usqueBin string, args []string) (masqueProcessHandle, error) {
@@ -240,16 +320,43 @@ func waitSysNetIface(ctx context.Context, iface string, proc masqueProcessHandle
 	tick := time.NewTicker(masqueIfacePollPeriod)
 	defer tick.Stop()
 
+	procExitedErr := func() error {
+		if msg := proc.Output(); msg != "" {
+			return fmt.Errorf("usque завершился до поднятия %s: %s", iface, msg)
+		}
+		return fmt.Errorf("usque завершился до поднятия %s: %v", iface, proc.Err())
+	}
+
 	for {
+		// Сначала проверяем, жив ли именно наш процесс: умерший процесс не может
+		// «унаследовать» готовый /sys/class/net/<iface>.
+		select {
+		case <-proc.Done():
+			return procExitedErr()
+		default:
+		}
 		if _, err := os.Stat(sysPath); err == nil {
-			return nil
+			select {
+			case <-proc.Done():
+				return procExitedErr()
+			default:
+			}
+			if pid := proc.PID(); pid > 0 {
+				if owned, supported := procOwnsTunIface(pid, iface); !supported || owned {
+					select {
+					case <-proc.Done():
+						return procExitedErr()
+					default:
+					}
+					return nil
+				}
+			} else {
+				return nil
+			}
 		}
 		select {
 		case <-proc.Done():
-			if msg := proc.Output(); msg != "" {
-				return fmt.Errorf("usque завершился до поднятия %s: %s", iface, msg)
-			}
-			return fmt.Errorf("usque завершился до поднятия %s: %v", iface, proc.Err())
+			return procExitedErr()
 		case <-timer.C:
 			return fmt.Errorf("интерфейс %s не появился в системе за %s", iface, masqueIfaceReadyWait)
 		case <-ctx.Done():
@@ -316,7 +423,9 @@ func normalizeMasqueParams(in MasqueParams) (MasqueParams, error) {
 }
 
 // Create регистрирует отдельный MASQUE-аккаунт (или переиспользует основной), резервирует
-// OpkgTunN в общем пуле и запускает туннель без создания маршрута по умолчанию.
+// OpkgTunN в общем пуле и запускает туннель. При DefaultRoute=true (по умолчанию) настраивает
+// ip global и ip route default OpkgTunN для политик доступа и каскадов connect via.
+// При ошибке на любом этапе свежезарегистрированное устройство best-effort снимается у Cloudflare.
 func (m *MasqueManager) Create(ctx context.Context, req MasqueCreateRequest) (*MasqueTunnel, LicenseWarning, bool, error) {
 	if m.svc.d.MasqueRuntime == nil || !m.svc.d.MasqueRuntime.Supported() {
 		return nil, "", false, errors.New("MASQUE OpkgTun поддерживается только на Keenetic OS 5+")
@@ -369,11 +478,24 @@ func (m *MasqueManager) Create(ctx context.Context, req MasqueCreateRequest) (*M
 		name = "WARP MASQUE"
 	}
 
+	defaultRoute := true
+	if req.DefaultRoute != nil {
+		defaultRoute = *req.DefaultRoute
+	}
+
 	var (
 		acct          *MasqueAccount
+		enrolledAcct  *MasqueAccount
 		licWarn       LicenseWarning
 		accountReused bool
+		committed     bool
 	)
+	defer func() {
+		if !committed && enrolledAcct != nil {
+			m.svc.deregisterMasqueAccount(ctx, enrolledAcct)
+		}
+	}()
+
 	if req.ReuseAccount {
 		acct = m.svc.d.Store.MasqueAccount()
 		if acct == nil || acct.PrivateKey == "" || acct.EndpointPubKey == "" {
@@ -389,6 +511,7 @@ func (m *MasqueManager) Create(ctx context.Context, req MasqueCreateRequest) (*M
 		if err != nil {
 			return nil, "", false, fmt.Errorf("регистрация учётной записи MASQUE: %w", err)
 		}
+		enrolledAcct = acct
 	}
 
 	addrV4 := explicitAddrV4
@@ -412,18 +535,19 @@ func (m *MasqueManager) Create(ctx context.Context, req MasqueCreateRequest) (*M
 	iface := fmt.Sprintf("opkgtun%d", idx)
 	ndmsName := fmt.Sprintf("OpkgTun%d", idx)
 	tun := MasqueTunnel{
-		ID:        id,
-		Name:      name,
-		Enabled:   true,
-		OpkgIndex: idx,
-		Iface:     iface,
-		NDMSName:  ndmsName,
-		NDMSDesc:  name,
-		AddressV4: addrV4,
-		Endpoint:  ep,
-		Masque:    params,
-		Account:   *acct,
-		CreatedAt: m.svc.d.Now(),
+		ID:           id,
+		Name:         name,
+		Enabled:      true,
+		DefaultRoute: defaultRoute,
+		OpkgIndex:    idx,
+		Iface:        iface,
+		NDMSName:     ndmsName,
+		NDMSDesc:     name,
+		AddressV4:    addrV4,
+		Endpoint:     ep,
+		Masque:       params,
+		Account:      *acct,
+		CreatedAt:    m.svc.d.Now(),
 	}
 
 	st := m.stateFor(tun.ID)
@@ -442,7 +566,7 @@ func (m *MasqueManager) Create(ctx context.Context, req MasqueCreateRequest) (*M
 		delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		_ = m.svc.d.MasqueRuntime.DeleteNDMS(delCtx, tun.NDMSName, masqueNDMSDesc(&tun), "")
 		delCancel()
-		m.removeRuntimeConfig(tun.ID)
+		m.removeRuntimeFiles(tun.ID)
 		_ = m.svc.d.Store.DeleteMasqueTunnel(tun.ID)
 		m.mu.Lock()
 		delete(m.procs, tun.ID)
@@ -450,6 +574,7 @@ func (m *MasqueManager) Create(ctx context.Context, req MasqueCreateRequest) (*M
 		st.opMu.Unlock()
 		return nil, "", false, err
 	}
+	committed = true
 	st.opMu.Unlock()
 	saved, ok := m.svc.d.Store.GetMasqueTunnel(tun.ID)
 	if !ok {
@@ -475,7 +600,6 @@ func (m *MasqueManager) start(ctx context.Context, id string, keepSupervisorOnEr
 }
 
 func (m *MasqueManager) startLocked(ctx context.Context, id string, st *masqueProcState, keepSupervisorOnErr, suppressErrNotify bool) error {
-
 	m.mu.Lock()
 	closed := m.closed
 	alreadyRunning := st.running
@@ -493,6 +617,10 @@ func (m *MasqueManager) startLocked(ctx context.Context, id string, st *masquePr
 	if !ok {
 		m.pruneIdleStateLocked(id, st)
 		return fmt.Errorf("MASQUE-туннель %q не найден", id)
+	}
+	if tun.Unreadable {
+		m.pruneIdleStateLocked(id, st)
+		return fmt.Errorf("%w: секреты MASQUE-туннеля «%s» не расшифрованы — удалите туннель и создайте его заново", ErrInvalidInput, tun.Name)
 	}
 	if m.svc.d.MasqueRuntime == nil || !m.svc.d.MasqueRuntime.Supported() {
 		return errors.New("MASQUE OpkgTun поддерживается только на Keenetic OS 5+")
@@ -515,10 +643,10 @@ func (m *MasqueManager) startLocked(ctx context.Context, id string, st *masquePr
 		}
 	}
 
-	proc, err := m.startProcessOnce(ctx, info.Path, tun)
+	proc, err := m.startProcessOnce(ctx, st, info.Path, tun, true)
 	if err != nil {
 		if hasSup || keepSupervisorOnErr {
-			m.launchSupervisorLocked(tun.ID, st, nil, err.Error())
+			m.launchSupervisorLocked(tun.ID, st, nil, false, err.Error())
 		} else {
 			if !prevEnabled {
 				tun.Enabled = false
@@ -529,7 +657,7 @@ func (m *MasqueManager) startLocked(ctx context.Context, id string, st *masquePr
 		return err
 	}
 
-	m.launchSupervisorLocked(tun.ID, st, proc, "")
+	m.launchSupervisorLocked(tun.ID, st, proc, true, "")
 	return nil
 }
 
@@ -540,14 +668,14 @@ func (m *MasqueManager) notifyTunnelsChanged() {
 	m.svc.d.OnWatchChanged()
 }
 
-func (m *MasqueManager) launchSupervisorLocked(id string, st *masqueProcState, proc masqueProcessHandle, errMsg string) {
+func (m *MasqueManager) launchSupervisorLocked(id string, st *masqueProcState, proc masqueProcessHandle, ndmsConfigured bool, errMsg string) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		if proc != nil {
 			proc.Stop(masqueStopGrace)
 		}
-		m.removeRuntimeConfig(id)
+		m.removeRuntimeFiles(id)
 		return
 	}
 	supCtx, supCancel := context.WithCancel(m.svc.rootCtx)
@@ -555,6 +683,7 @@ func (m *MasqueManager) launchSupervisorLocked(id string, st *masqueProcState, p
 	st.desiredUp = true
 	st.done = done
 	st.cancel = supCancel
+	st.ndmsConfigured = ndmsConfigured
 	if proc != nil {
 		st.running = true
 		st.proc = proc
@@ -583,14 +712,37 @@ func masqueNDMSDesc(tun *MasqueTunnel) string {
 	return tun.Name
 }
 
-func (m *MasqueManager) startProcessOnce(ctx context.Context, usqueBin string, tun *MasqueTunnel) (masqueProcessHandle, error) {
-	// Шаг 1 (F569): запись OpkgTunN в NDMS обязана существовать ДО создания opkgtunN в ядре.
-	desc := masqueNDMSDesc(tun)
-	if err := m.svc.d.MasqueRuntime.EnsureNDMS(ctx, tun.NDMSName, tun.Iface, desc, ""); err != nil {
-		return nil, err
+func (m *MasqueManager) startProcessOnce(ctx context.Context, st *masqueProcState, usqueBin string, tun *MasqueTunnel, configureNDMS bool) (masqueProcessHandle, error) {
+	cfgPath := m.runtimeConfigPath(tun.ID)
+
+	// Шаг 0: добиваем возможный осиротевший usque (после kill -9/OOM прошлого демона)
+	// и проверяем готовность opkgtunN (отсутствие чужого держателя и не-plain-tun DEVTYPE;
+	// persistent plain tun от NDMS OS 5 допускается).
+	if m.preStartFn != nil {
+		if err := m.preStartFn(ctx, tun.ID, tun.Iface, cfgPath); err != nil {
+			return nil, err
+		}
 	}
 
-	cfgPath := m.runtimeConfigPath(tun.ID)
+	// Шаг 1 (F569): запись OpkgTunN в NDMS обязана существовать ДО создания opkgtunN в ядре.
+	// В цикле автоперезапуска (configureNDMS=false) NDMS не трогаем, чтобы не крутить мутации/сохранения конфига.
+	if configureNDMS {
+		if st != nil {
+			st.ndmsMu.Lock()
+		}
+		if latest, ok := m.svc.d.Store.GetMasqueTunnel(tun.ID); ok {
+			tun = latest
+		}
+		desc := masqueNDMSDesc(tun)
+		err := m.svc.d.MasqueRuntime.EnsureNDMS(ctx, tun.NDMSName, tun.Iface, desc, "")
+		if st != nil {
+			st.ndmsMu.Unlock()
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	runtimeDir := filepath.Dir(cfgPath)
 	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
 		return nil, fmt.Errorf("создание каталога runtime usque: %w", err)
@@ -612,27 +764,47 @@ func (m *MasqueManager) startProcessOnce(ctx context.Context, usqueBin string, t
 
 	args, err := buildMasqueNativetunArgs(cfgPath, tun.Iface, tun.Masque)
 	if err != nil {
-		_ = os.Remove(cfgPath)
+		m.removeRuntimeFiles(tun.ID)
 		return nil, err
 	}
 
 	proc, err := m.spawnFn(usqueBin, args)
 	if err != nil {
-		_ = os.Remove(cfgPath)
+		m.removeRuntimeFiles(tun.ID)
 		return nil, fmt.Errorf("запуск usque nativetun: %w", err)
 	}
+	m.writeRuntimePID(tun.ID, proc.PID())
 
 	if err := m.ifaceWaitFn(ctx, tun.Iface, proc); err != nil {
 		proc.Stop(masqueStopGrace)
-		_ = os.Remove(cfgPath)
+		m.removeRuntimeFiles(tun.ID)
 		return nil, err
 	}
 
-	// Шаг 2: настройка OpkgTunN в NDMS (ip global + default route в таблице интерфейса для каскадов и политик).
-	if err := m.svc.d.MasqueRuntime.ConfigureNDMS(ctx, tun.NDMSName, tun.Iface, tun.AddressV4, DefaultMTU); err != nil {
-		proc.Stop(masqueStopGrace)
-		_ = os.Remove(cfgPath)
-		return nil, fmt.Errorf("настройка %s в NDMS: %w", tun.NDMSName, err)
+	// Шаг 2: на первом запуске сверяем/применяем NDMS (только при расхождении с running-config)
+	// и поднимаем адрес/MTU в ядре; при рестарте внутри supervise обновляем только ядро без RCI.
+	if configureNDMS {
+		if st != nil {
+			st.ndmsMu.Lock()
+		}
+		if latest, ok := m.svc.d.Store.GetMasqueTunnel(tun.ID); ok {
+			tun = latest
+		}
+		err := m.svc.d.MasqueRuntime.ConfigureNDMS(ctx, tun.NDMSName, tun.Iface, tun.AddressV4, DefaultMTU, tun.DefaultRoute)
+		if st != nil {
+			st.ndmsMu.Unlock()
+		}
+		if err != nil {
+			proc.Stop(masqueStopGrace)
+			m.removeRuntimeFiles(tun.ID)
+			return nil, fmt.Errorf("настройка %s в NDMS: %w", tun.NDMSName, err)
+		}
+	} else {
+		if err := m.svc.d.MasqueRuntime.ApplyKernelIface(ctx, tun.Iface, tun.AddressV4, DefaultMTU); err != nil {
+			proc.Stop(masqueStopGrace)
+			m.removeRuntimeFiles(tun.ID)
+			return nil, fmt.Errorf("настройка интерфейса ядра %s: %w", tun.Iface, err)
+		}
 	}
 
 	return proc, nil
@@ -640,9 +812,10 @@ func (m *MasqueManager) startProcessOnce(ctx context.Context, usqueBin string, t
 
 func (m *MasqueManager) supervise(id string, st *masqueProcState, supCtx context.Context, proc masqueProcessHandle, done chan struct{}) {
 	defer close(done)
-	defer m.removeRuntimeConfig(id)
+	defer m.removeRuntimeFiles(id)
 
 	curProc := proc
+	procStartedAt := m.svc.d.Now()
 	attempt := 0
 	for {
 		errMsg := ""
@@ -657,6 +830,10 @@ func (m *MasqueManager) supervise(id string, st *masqueProcState, supCtx context
 			// Процесс завершился сам: проверяем, нужно ли перезапускать.
 			if supCtx.Err() != nil {
 				return
+			}
+			// Сбрасываем бэкофф только если процесс стабильно проработал заметное время.
+			if m.svc.d.Now().Sub(procStartedAt) >= masqueStableUptime {
+				attempt = 0
 			}
 			errMsg = "usque завершился"
 			if out := curProc.Output(); out != "" {
@@ -677,7 +854,7 @@ func (m *MasqueManager) supervise(id string, st *masqueProcState, supCtx context
 		}
 
 		tun, ok := m.svc.d.Store.GetMasqueTunnel(id)
-		if !ok || !tun.Enabled {
+		if !ok || !tun.Enabled || tun.Unreadable {
 			return
 		}
 		info := m.svc.usqueInfo()
@@ -685,7 +862,11 @@ func (m *MasqueManager) supervise(id string, st *masqueProcState, supCtx context
 			continue
 		}
 
-		nextProc, startErr := m.startProcessOnce(supCtx, info.Path, tun)
+		m.mu.Lock()
+		needNDMS := !st.ndmsConfigured
+		m.mu.Unlock()
+
+		nextProc, startErr := m.startProcessOnce(supCtx, st, info.Path, tun, needNDMS)
 		if startErr != nil {
 			if supCtx.Err() != nil {
 				return
@@ -693,13 +874,16 @@ func (m *MasqueManager) supervise(id string, st *masqueProcState, supCtx context
 			m.setProcError(st, startErr.Error(), true)
 			continue
 		}
-		attempt = 0
 		curProc = nextProc
+		procStartedAt = m.svc.d.Now()
 		m.mu.Lock()
 		st.running = true
 		st.proc = curProc
-		st.startedAt = m.svc.d.Now()
+		st.startedAt = procStartedAt
 		st.lastError = ""
+		if needNDMS {
+			st.ndmsConfigured = true
+		}
 		m.mu.Unlock()
 		m.notifyTunnelsChanged()
 	}
@@ -737,7 +921,7 @@ func (m *MasqueManager) Stop(ctx context.Context, id string) error {
 	defer st.opMu.Unlock()
 
 	tun, ok := m.svc.d.Store.GetMasqueTunnel(id)
-	if ok && tun.Enabled {
+	if ok && tun.Enabled && !tun.Unreadable {
 		tun.Enabled = false
 		if err := m.svc.d.Store.SaveMasqueTunnel(*tun); err != nil {
 			return err
@@ -745,10 +929,14 @@ func (m *MasqueManager) Stop(ctx context.Context, id string) error {
 	}
 
 	m.stopSupervisorLocked(st)
+	if ok && m.orphanCleanupFn != nil {
+		m.orphanCleanupFn(ctx, tun.ID, tun.Iface, m.runtimeConfigPath(tun.ID))
+	}
 	m.mu.Lock()
 	st.lastError = ""
+	st.ndmsConfigured = false
 	m.mu.Unlock()
-	m.removeRuntimeConfig(id)
+	m.removeRuntimeFiles(id)
 
 	if ok && m.svc.d.MasqueRuntime != nil {
 		_ = m.svc.d.MasqueRuntime.DownNDMS(ctx, tun.NDMSName, masqueNDMSDesc(tun), "")
@@ -782,7 +970,23 @@ func (m *MasqueManager) stopSupervisorLocked(st *masqueProcState) {
 	m.mu.Unlock()
 }
 
-// Delete останавливает туннель, удаляет NDMS OpkgTunN, временный конфиг и запись в хранилище.
+func (m *MasqueManager) isMasqueAccountShared(accountID string) bool {
+	if accountID == "" || m.svc == nil || m.svc.d.Store == nil {
+		return true
+	}
+	if primary := m.svc.d.Store.MasqueAccount(); primary != nil && primary.ID == accountID {
+		return true
+	}
+	for _, t := range m.svc.d.Store.MasqueTunnels() {
+		if t.Account.ID == accountID {
+			return true
+		}
+	}
+	return false
+}
+
+// Delete проверяет отсутствие ссылок на туннель, останавливает процесс, удаляет NDMS OpkgTunN,
+// временный конфиг и запись в хранилище, а для выделенной регистрации best-effort снимает её у Cloudflare.
 func (m *MasqueManager) Delete(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -790,41 +994,106 @@ func (m *MasqueManager) Delete(ctx context.Context, id string) error {
 	}
 	st := m.stateFor(id)
 	st.opMu.Lock()
+
+	tun, ok := m.svc.d.Store.GetMasqueTunnel(id)
+	if !ok {
+		m.pruneIdleStateLocked(id, st)
+		st.opMu.Unlock()
+		return fmt.Errorf("MASQUE-туннель %q не найден", id)
+	}
+
+	// Проверяем ссылки (каскады, DNS/Static/Client маршруты, sing-box, KeenDNS) ДО любой мутации.
+	if m.svc.d.MasqueRefChecker != nil {
+		if err := m.svc.d.MasqueRefChecker(ctx, *tun); err != nil {
+			st.opMu.Unlock()
+			return err
+		}
+	}
+
+	m.stopSupervisorLocked(st)
+	if m.orphanCleanupFn != nil {
+		m.orphanCleanupFn(ctx, tun.ID, tun.Iface, m.runtimeConfigPath(tun.ID))
+	}
+	m.mu.Lock()
+	st.lastError = ""
+	st.ndmsConfigured = false
+	m.mu.Unlock()
+	m.removeRuntimeFiles(id)
+
+	if m.svc.d.MasqueRuntime != nil {
+		if err := m.svc.d.MasqueRuntime.DeleteNDMS(ctx, tun.NDMSName, masqueNDMSDesc(tun), ""); err != nil {
+			if tun.Enabled && !tun.Unreadable {
+				tun.Enabled = false
+				_ = m.svc.d.Store.SaveMasqueTunnel(*tun)
+			}
+			m.setProcError(st, err.Error(), true)
+			st.opMu.Unlock()
+			return err
+		}
+	}
+	if err := m.svc.d.Store.DeleteMasqueTunnel(id); err != nil {
+		if tun.Enabled && !tun.Unreadable {
+			tun.Enabled = false
+			_ = m.svc.d.Store.SaveMasqueTunnel(*tun)
+		}
+		m.setProcError(st, err.Error(), true)
+		st.opMu.Unlock()
+		return err
+	}
+	m.mu.Lock()
+	delete(m.procs, id)
+	m.mu.Unlock()
+	st.opMu.Unlock()
+	m.notifyTunnelsChanged()
+
+	// После успешного удаления снимаем выделенную регистрацию Cloudflare, если она не разделяется
+	// ни основным MASQUE-аккаунтом сканера, ни другими оставшимися туннелями.
+	if !tun.Unreadable && tun.Account.ID != "" && tun.Account.Token != "" && !m.isMasqueAccountShared(tun.Account.ID) {
+		m.svc.deregisterMasqueAccount(ctx, &tun.Account)
+	}
+	return nil
+}
+
+// SetDefaultRoute переключает ip global и ip route default OpkgTunN («Использовать в политиках доступа»).
+func (m *MasqueManager) SetDefaultRoute(ctx context.Context, id string, enabled bool) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: не указан id туннеля", ErrInvalidInput)
+	}
+	st := m.stateFor(id)
+	st.opMu.Lock()
 	defer st.opMu.Unlock()
+	st.ndmsMu.Lock()
+	defer st.ndmsMu.Unlock()
 
 	tun, ok := m.svc.d.Store.GetMasqueTunnel(id)
 	if !ok {
 		m.pruneIdleStateLocked(id, st)
 		return fmt.Errorf("MASQUE-туннель %q не найден", id)
 	}
-
-	m.stopSupervisorLocked(st)
-	m.mu.Lock()
-	st.lastError = ""
-	m.mu.Unlock()
-	m.removeRuntimeConfig(id)
-
+	if tun.Unreadable {
+		return fmt.Errorf("%w: секреты MASQUE-туннеля «%s» не расшифрованы — удалите туннель и создайте его заново", ErrInvalidInput, tun.Name)
+	}
+	if tun.DefaultRoute == enabled {
+		return nil
+	}
+	prev := tun.DefaultRoute
+	ndmsChanged := false
 	if m.svc.d.MasqueRuntime != nil {
-		if err := m.svc.d.MasqueRuntime.DeleteNDMS(ctx, tun.NDMSName, masqueNDMSDesc(tun), ""); err != nil {
-			if tun.Enabled {
-				tun.Enabled = false
-				_ = m.svc.d.Store.SaveMasqueTunnel(*tun)
-			}
-			m.setProcError(st, err.Error(), true)
+		if err := m.svc.d.MasqueRuntime.SetDefaultRouteNDMS(ctx, tun.NDMSName, masqueNDMSDesc(tun), "", enabled); err != nil {
 			return err
 		}
+		ndmsChanged = true
 	}
-	if err := m.svc.d.Store.DeleteMasqueTunnel(id); err != nil {
-		if tun.Enabled {
-			tun.Enabled = false
-			_ = m.svc.d.Store.SaveMasqueTunnel(*tun)
+	tun.DefaultRoute = enabled
+	if err := m.svc.d.Store.SaveMasqueTunnel(*tun); err != nil {
+		if ndmsChanged {
+			undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			_ = m.svc.d.MasqueRuntime.SetDefaultRouteNDMS(undoCtx, tun.NDMSName, masqueNDMSDesc(tun), "", prev)
+			cancel()
 		}
-		m.setProcError(st, err.Error(), true)
 		return err
 	}
-	m.mu.Lock()
-	delete(m.procs, id)
-	m.mu.Unlock()
 	m.notifyTunnelsChanged()
 	return nil
 }
@@ -843,6 +1112,9 @@ func (m *MasqueManager) Swap(ctx context.Context, id, endpoint string, rawParams
 	if !ok {
 		m.pruneIdleStateLocked(id, st)
 		return fmt.Errorf("MASQUE-туннель %q не найден", id)
+	}
+	if tun.Unreadable {
+		return fmt.Errorf("%w: секреты MASQUE-туннеля «%s» не расшифрованы — удалите туннель и создайте его заново", ErrInvalidInput, tun.Name)
 	}
 	ep := strings.TrimSpace(endpoint)
 	var epAddr netip.Addr
@@ -881,6 +1153,7 @@ func (m *MasqueManager) Swap(ctx context.Context, id, endpoint string, rawParams
 	m.mu.Lock()
 	closed := m.closed
 	wasActive := st.running || st.cancel != nil
+	needNDMS := !st.ndmsConfigured
 	m.mu.Unlock()
 	if (!wasActive && !tun.Enabled) || closed {
 		m.notifyTunnelsChanged()
@@ -895,15 +1168,15 @@ func (m *MasqueManager) Swap(ctx context.Context, id, endpoint string, rawParams
 		startErr = errors.New("бинарник usque не установлен")
 	} else {
 		var proc masqueProcessHandle
-		proc, startErr = m.startProcessOnce(ctx, info.Path, tun)
+		proc, startErr = m.startProcessOnce(ctx, st, info.Path, tun, needNDMS)
 		if startErr == nil {
-			m.launchSupervisorLocked(tun.ID, st, proc, "")
+			m.launchSupervisorLocked(tun.ID, st, proc, true, "")
 			return nil
 		}
 	}
 	m.setProcError(st, startErr.Error(), true)
 	if tun.Enabled {
-		m.launchSupervisorLocked(tun.ID, st, nil, startErr.Error())
+		m.launchSupervisorLocked(tun.ID, st, nil, !needNDMS, startErr.Error())
 	}
 	return startErr
 }
@@ -921,11 +1194,16 @@ func (m *MasqueManager) Rename(ctx context.Context, id, newName string) error {
 	st := m.stateFor(id)
 	st.opMu.Lock()
 	defer st.opMu.Unlock()
+	st.ndmsMu.Lock()
+	defer st.ndmsMu.Unlock()
 
 	tun, ok := m.svc.d.Store.GetMasqueTunnel(id)
 	if !ok {
 		m.pruneIdleStateLocked(id, st)
 		return fmt.Errorf("MASQUE-туннель %q не найден", id)
+	}
+	if tun.Unreadable {
+		return fmt.Errorf("%w: секреты MASQUE-туннеля «%s» не расшифрованы — переименование недоступно", ErrInvalidInput, tun.Name)
 	}
 	prevDesc := masqueNDMSDesc(tun)
 	renamedNDMS := false
@@ -949,7 +1227,7 @@ func (m *MasqueManager) Rename(ctx context.Context, id, newName string) error {
 	return nil
 }
 
-// StartAllEnabled поднимает все включённые MASQUE-туннели (при старте демона).
+// StartAllEnabled поднимает все включённые читаемые MASQUE-туннели (при старте демона).
 func (m *MasqueManager) StartAllEnabled(ctx context.Context) {
 	if m == nil || m.svc == nil || m.svc.d.Store == nil {
 		return
@@ -957,6 +1235,10 @@ func (m *MasqueManager) StartAllEnabled(ctx context.Context) {
 	for _, tun := range m.svc.d.Store.MasqueTunnels() {
 		if ctx.Err() != nil {
 			return
+		}
+		if tun.Unreadable {
+			m.svc.logWarn("masque", tun.Name, "Секреты MASQUE-туннеля не расшифрованы (ключ устройства сменился) — автозапуск пропущен; удалите и создайте заново")
+			continue
 		}
 		if !tun.Enabled {
 			continue
@@ -988,7 +1270,7 @@ func (m *MasqueManager) StopAll() {
 	}
 }
 
-// Statuses возвращает публичные статусы всех MASQUE-туннелей (для UI).
+// Statuses возвращает публичные статусы всех MASQUE-туннелей (для UI), включая нечитаемые.
 func (m *MasqueManager) Statuses() []MasqueTunnelStatus {
 	if m == nil || m.svc == nil || m.svc.d.Store == nil {
 		return []MasqueTunnelStatus{}
@@ -1000,19 +1282,21 @@ func (m *MasqueManager) Statuses() []MasqueTunnelStatus {
 	for _, t := range list {
 		st := m.procs[t.ID]
 		s := MasqueTunnelStatus{
-			ID:        t.ID,
-			Name:      t.Name,
-			Enabled:   t.Enabled,
-			OpkgIndex: t.OpkgIndex,
-			Iface:     t.Iface,
-			NDMSName:  t.NDMSName,
-			AddressV4: t.AddressV4,
-			Endpoint:  t.Endpoint,
-			Masque:    t.Masque,
-			WarpPlus:  t.Account.WarpPlus,
-			CreatedAt: t.CreatedAt,
+			ID:           t.ID,
+			Name:         t.Name,
+			Enabled:      t.Enabled && !t.Unreadable,
+			DefaultRoute: t.DefaultRoute,
+			Unreadable:   t.Unreadable,
+			OpkgIndex:    t.OpkgIndex,
+			Iface:        t.Iface,
+			NDMSName:     t.NDMSName,
+			AddressV4:    t.AddressV4,
+			Endpoint:     t.Endpoint,
+			Masque:       t.Masque,
+			WarpPlus:     t.Account.WarpPlus,
+			CreatedAt:    t.CreatedAt,
 		}
-		if st != nil {
+		if st != nil && !t.Unreadable {
 			s.Running = st.running
 			s.LastError = st.lastError
 			if st.running {
@@ -1024,11 +1308,14 @@ func (m *MasqueManager) Statuses() []MasqueTunnelStatus {
 	return out
 }
 
-// TunnelRefs возвращает представления MASQUE-туннелей для Targets/автопилота.
+// TunnelRefs возвращает представления читаемых MASQUE-туннелей для Targets/автопилота.
 func (m *MasqueManager) TunnelRefs() []TunnelRef {
 	statuses := m.Statuses()
 	out := make([]TunnelRef, 0, len(statuses))
 	for _, s := range statuses {
+		if s.Unreadable {
+			continue
+		}
 		out = append(out, TunnelRef{
 			Mode:      TargetMasque,
 			ID:        s.ID,

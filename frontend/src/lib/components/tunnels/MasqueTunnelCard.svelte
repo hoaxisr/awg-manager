@@ -7,6 +7,7 @@
 	import type { StatusDotVariant } from '$lib/components/ui/StatusDot.svelte';
 	import TunnelTitleRow from './TunnelTitleRow.svelte';
 	import TunnelPingButton from './TunnelPingButton.svelte';
+	import DefaultRouteBadge from './DefaultRouteBadge.svelte';
 	import WarpAutopilotBadge from './WarpAutopilotBadge.svelte';
 	import TunnelDiagnosticsModal from '$lib/components/testing/TunnelDiagnosticsModal.svelte';
 	import { formatDuration, secondsSince, formatBitRate } from '$lib/utils/format';
@@ -37,7 +38,10 @@
 		ondetail,
 	}: Props = $props();
 
-	let isOn = $derived(tunnel.enabled || tunnel.running);
+	let isUnreadable = $derived(Boolean(tunnel.unreadable));
+	let isOn = $derived(!isUnreadable && (tunnel.enabled || tunnel.running));
+	let hasDefaultRoute = $derived(tunnel.defaultRoute !== false);
+	let effectiveError = $derived(isUnreadable ? m.warpscout_masque_unreadable_hint() : (tunnel.lastError ?? ''));
 
 	const masqueProbeMap = tunnels.masqueProbeMap;
 	let probe = $derived($masqueProbeMap.get(tunnel.id));
@@ -50,6 +54,9 @@
 	let probeDown = $derived(tunnel.running && probe?.state === 'disconnected');
 
 	let statusDot = $derived.by((): { variant: StatusDotVariant; pulse: boolean; label: string } => {
+		if (isUnreadable) {
+			return { variant: 'warning', pulse: false, label: m.warpscout_masque_unreadable_badge() };
+		}
 		if (tunnel.running) {
 			if (probeDown) {
 				return { variant: 'error', pulse: false, label: m.tunnels_card_status_no_link() };
@@ -63,6 +70,7 @@
 	});
 
 	let borderState = $derived.by<'running' | 'recovering' | 'transitional' | 'disabled'>(() => {
+		if (isUnreadable) return 'recovering';
 		if (tunnel.running) return probeDown ? 'recovering' : 'running';
 		if (tunnel.enabled && tunnel.lastError) return 'recovering';
 		if (tunnel.enabled) return 'transitional';
@@ -160,6 +168,11 @@
 					{#if tunnel.warpPlus}
 						<Badge variant="success" size="sm">WARP+</Badge>
 					{/if}
+					{#if isUnreadable}
+						<Badge variant="warning" size="sm">{m.warpscout_masque_unreadable_badge()}</Badge>
+					{:else}
+						<DefaultRouteBadge defaultRoute={hasDefaultRoute} />
+					{/if}
 					<WarpAutopilotBadge autopilot={tunnel.warpAutopilot} />
 				</div>
 			</div>
@@ -170,10 +183,10 @@
 						controlled
 						onchange={() => onToggleOnOff?.()}
 						loading={toggleLoading}
-						disabled={toggleLoading}
+						disabled={toggleLoading || isUnreadable}
 						size="sm"
 						variant="flip"
-						tint={!tunnel.running && tunnel.enabled ? (tunnel.lastError ? 'recovering' : 'starting') : undefined}
+						tint={!isUnreadable && !tunnel.running && tunnel.enabled ? (tunnel.lastError ? 'recovering' : 'starting') : undefined}
 					/>
 				</div>
 				{#if tunnel.running}
@@ -205,10 +218,15 @@
 					{#if tunnel.warpPlus}
 						<Badge variant="success" size="sm">WARP+</Badge>
 					{/if}
+					{#if isUnreadable}
+						<Badge variant="warning" size="sm">{m.warpscout_masque_unreadable_badge()}</Badge>
+					{:else}
+						<DefaultRouteBadge defaultRoute={hasDefaultRoute} />
+					{/if}
 					<WarpAutopilotBadge autopilot={tunnel.warpAutopilot} />
 				</div>
-				{#if tunnel.lastError}
-					<span class="status-hint status-hint-left" title={tunnel.lastError}>{tunnel.lastError}</span>
+				{#if effectiveError}
+					<span class="status-hint status-hint-left" title={effectiveError}>{effectiveError}</span>
 				{/if}
 			</div>
 			<div class="head-right">
@@ -218,9 +236,9 @@
 						controlled
 						onchange={() => onToggleOnOff?.()}
 						loading={toggleLoading}
-						disabled={toggleLoading}
+						disabled={toggleLoading || isUnreadable}
 						variant="flip"
-						tint={!tunnel.running && tunnel.enabled ? (tunnel.lastError ? 'recovering' : 'starting') : undefined}
+						tint={!isUnreadable && !tunnel.running && tunnel.enabled ? (tunnel.lastError ? 'recovering' : 'starting') : undefined}
 					/>
 				</div>
 				{#if tunnel.running}
@@ -239,8 +257,8 @@
 		{/if}
 	</div>
 
-	{#if isDenseCard && tunnel.lastError}
-		<div class="masque-error" title={tunnel.lastError}>{tunnel.lastError}</div>
+	{#if isDenseCard && effectiveError}
+		<div class="masque-error" title={effectiveError}>{effectiveError}</div>
 	{/if}
 
 	{#if view !== 'list'}
@@ -356,7 +374,7 @@
 			variant="labeled"
 			editHref="/diagnostics?tab=warpscout"
 			editTitle={m.tunnels_masque_edit_title()}
-			onTest={() => (diagnosticsOpen = true)}
+			onTest={isUnreadable ? undefined : () => (diagnosticsOpen = true)}
 			onDelete={() => ondelete?.()}
 			deleteDisabled={deleteLoading}
 			deleteTitle={m.tunnels_delete_tunnel_title({ name: tunnel.name })}

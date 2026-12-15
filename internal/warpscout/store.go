@@ -73,18 +73,19 @@ type masqueAccountDisk struct {
 }
 
 type masqueTunnelDisk struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	Enabled   bool              `json:"enabled"`
-	OpkgIndex int               `json:"opkgIndex"`
-	Iface     string            `json:"iface"`
-	NDMSName  string            `json:"ndmsName"`
-	NDMSDesc  string            `json:"ndmsDesc"`
-	AddressV4 string            `json:"addressV4"`
-	Endpoint  string            `json:"endpoint"`
-	Masque    MasqueParams      `json:"masque"`
-	Account   masqueAccountDisk `json:"account"`
-	CreatedAt time.Time         `json:"createdAt"`
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Enabled      bool              `json:"enabled"`
+	DefaultRoute *bool             `json:"defaultRoute,omitempty"`
+	OpkgIndex    int               `json:"opkgIndex"`
+	Iface        string            `json:"iface"`
+	NDMSName     string            `json:"ndmsName"`
+	NDMSDesc     string            `json:"ndmsDesc"`
+	AddressV4    string            `json:"addressV4"`
+	Endpoint     string            `json:"endpoint"`
+	Masque       MasqueParams      `json:"masque"`
+	Account      masqueAccountDisk `json:"account"`
+	CreatedAt    time.Time         `json:"createdAt"`
 }
 
 type fileState struct {
@@ -185,12 +186,38 @@ func (s *Store) load() error {
 	}
 	for i := range st.MasqueTunnels {
 		d := &st.MasqueTunnels[i]
+		defRoute := true
+		if d.DefaultRoute != nil {
+			defRoute = *d.DefaultRoute
+		}
 		ma, err := s.decryptMasqueAccount(&d.Account)
 		if err != nil {
+			// Ключ устройства (.warpscout-key) сменился или запись перенесена из бэкапа:
+			// туннель оставляем видимым как «нечитаемый», чтобы его номер OpkgTun
+			// удерживался в пуле и пользователь/cleanup могли удалить запись и NDMS OpkgTunN.
+			s.masqueTunnels = append(s.masqueTunnels, MasqueTunnel{
+				ID: d.ID, Name: d.Name, Enabled: false, DefaultRoute: defRoute, Unreadable: true,
+				OpkgIndex: d.OpkgIndex, Iface: d.Iface, NDMSName: d.NDMSName, NDMSDesc: d.NDMSDesc,
+				AddressV4: d.AddressV4, Endpoint: d.Endpoint, Masque: d.Masque,
+				Account: MasqueAccount{
+					ID:             d.Account.ID,
+					EndpointPubKey: d.Account.EndpointPubKey,
+					EndpointV4:     d.Account.EndpointV4,
+					EndpointV6:     d.Account.EndpointV6,
+					EndpointH2V4:   d.Account.EndpointH2V4,
+					EndpointH2V6:   d.Account.EndpointH2V6,
+					AddressV4:      d.Account.AddressV4,
+					AddressV6:      d.Account.AddressV6,
+					AccountType:    d.Account.AccountType,
+					WarpPlus:       d.Account.WarpPlus,
+					CreatedAt:      d.Account.CreatedAt,
+				},
+				CreatedAt: d.CreatedAt,
+			})
 			continue
 		}
 		s.masqueTunnels = append(s.masqueTunnels, MasqueTunnel{
-			ID: d.ID, Name: d.Name, Enabled: d.Enabled,
+			ID: d.ID, Name: d.Name, Enabled: d.Enabled, DefaultRoute: defRoute,
 			OpkgIndex: d.OpkgIndex, Iface: d.Iface, NDMSName: d.NDMSName, NDMSDesc: d.NDMSDesc,
 			AddressV4: d.AddressV4, Endpoint: d.Endpoint, Masque: d.Masque,
 			Account: *ma, CreatedAt: d.CreatedAt,
@@ -442,6 +469,13 @@ func (s *Store) MasqueAccount() *MasqueAccount {
 	return &c
 }
 
+// MasqueAccountUnreadable — основная запись MASQUE на диске есть, но не расшифровывается.
+func (s *Store) MasqueAccountUnreadable() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.MasqueAccount != nil && s.masqueAcct == nil
+}
+
 // SaveMasqueAccount шифрует и сохраняет основную учётную запись MASQUE (nil — удалить).
 func (s *Store) SaveMasqueAccount(a *MasqueAccount) error {
 	s.mu.Lock()
@@ -496,6 +530,9 @@ func (s *Store) GetMasqueTunnel(id string) (*MasqueTunnel, bool) {
 
 // SaveMasqueTunnel создаёт или обновляет запись MASQUE-туннеля.
 func (s *Store) SaveMasqueTunnel(t MasqueTunnel) error {
+	if t.Unreadable {
+		return fmt.Errorf("%w: секреты MASQUE-туннеля %q не расшифрованы — удалите и создайте его заново", ErrInvalidInput, t.ID)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	acctCopy := t.Account
@@ -504,8 +541,9 @@ func (s *Store) SaveMasqueTunnel(t MasqueTunnel) error {
 	if err != nil {
 		return err
 	}
+	defRoute := t.DefaultRoute
 	diskRec := masqueTunnelDisk{
-		ID: t.ID, Name: t.Name, Enabled: t.Enabled,
+		ID: t.ID, Name: t.Name, Enabled: t.Enabled, DefaultRoute: &defRoute,
 		OpkgIndex: t.OpkgIndex, Iface: t.Iface, NDMSName: t.NDMSName, NDMSDesc: t.NDMSDesc,
 		AddressV4: t.AddressV4, Endpoint: t.Endpoint, Masque: t.Masque,
 		Account: *dAcct, CreatedAt: t.CreatedAt,

@@ -14,7 +14,10 @@ import (
 // finalSaveTimeout — бюджет финального сохранения уборки: ожидание
 // удержаний и паузы после сноса плюс POST. Событие конца записи Flush ждёт
 // сверх него, не дольше SaveEventCap.
-const finalSaveTimeout = 30 * time.Second
+const (
+	masqueCleanupTimeout = 30 * time.Second
+	finalSaveTimeout     = 30 * time.Second
+)
 
 // TunnelDeleter deletes individual tunnels.
 type TunnelDeleter interface {
@@ -58,6 +61,13 @@ type ProbeHostCleaner interface {
 	RemoveProbeHost(ctx context.Context) error
 }
 
+// MasqueCleaner stops WARP MASQUE (usque) processes, removes their NDMS OpkgTun
+// records (including unreadable entries), and deletes runtime configs and the
+// on-demand installed usque binary.
+type MasqueCleaner interface {
+	Cleanup(ctx context.Context) error
+}
+
 // ConfigSaver persists NDMS configuration.
 type ConfigSaver interface {
 	Save(ctx context.Context) error
@@ -73,6 +83,7 @@ type Service struct {
 	clientRoutes  ClientRouteCleaner
 	singbox       SingboxCleaner
 	probeHost     ProbeHostCleaner
+	masque        MasqueCleaner
 	saver         ConfigSaver
 }
 
@@ -99,6 +110,11 @@ func New(
 		probeHost:     probeHost,
 		saver:         saver,
 	}
+}
+
+// SetMasqueCleaner wires the WARP MASQUE cleanup step (runs before final NDMS Save).
+func (s *Service) SetMasqueCleaner(m MasqueCleaner) {
+	s.masque = m
 }
 
 // CleanupAll removes all resources created by awg-manager.
@@ -178,6 +194,21 @@ func (s *Service) CleanupAll(ctx context.Context) error {
 	if s.probeHost != nil {
 		if err := s.probeHost.RemoveProbeHost(ctx); err != nil {
 			fmt.Fprintf(os.Stderr, "    Warning: DNS check probe record: %v\n", err)
+		}
+	}
+
+	// 4.6. Stop WARP MASQUE (usque) processes, remove their NDMS OpkgTun records
+	// (after AWG tunnels, routes and access policies that could reference them),
+	// and remove runtime configs + downloaded /opt/sbin/usque BEFORE final NDMS Save.
+	// Свой бюджет, а не остаток общего ctx: иначе исчерпание 60с на шагах 0–4
+	// оставило бы OpkgTunN сиротами в startup-config после Step 5.
+	if s.masque != nil {
+		fmt.Println("  Cleaning WARP MASQUE tunnels...")
+		masqueCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), masqueCleanupTimeout)
+		err := s.masque.Cleanup(masqueCtx)
+		cancel()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "    Warning: WARP MASQUE: %v\n", err)
 		}
 	}
 

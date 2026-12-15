@@ -86,15 +86,17 @@ func (b *TunnelsSnapshotBuilder) Build(ctx context.Context) map[string]interface
 		masqueItems := make([]MasqueTunnelDTO, 0, len(raw))
 		for _, st := range raw {
 			dto := MasqueTunnelDTO{
-				ID:        st.ID,
-				Name:      st.Name,
-				Enabled:   st.Enabled,
-				Running:   st.Running,
-				OpkgIndex: st.OpkgIndex,
-				Iface:     st.Iface,
-				NDMSName:  st.NDMSName,
-				AddressV4: st.AddressV4,
-				Endpoint:  st.Endpoint,
+				ID:           st.ID,
+				Name:         st.Name,
+				Enabled:      st.Enabled,
+				Running:      st.Running,
+				DefaultRoute: st.DefaultRoute,
+				Unreadable:   st.Unreadable,
+				OpkgIndex:    st.OpkgIndex,
+				Iface:        st.Iface,
+				NDMSName:     st.NDMSName,
+				AddressV4:    st.AddressV4,
+				Endpoint:     st.Endpoint,
 				Masque: MasqueParamsDTO{
 					Transport: st.Masque.Transport,
 					SNI:       st.Masque.SNI,

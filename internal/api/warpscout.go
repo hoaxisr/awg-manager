@@ -640,6 +640,9 @@ func (o *WarpTunnelOps) resolveOuterNDMS(ctx context.Context, viaMode warpscout.
 			if mt.ID != viaID {
 				continue
 			}
+			if mt.Unreadable {
+				return "", "", fmt.Errorf("%w: секреты внешнего MASQUE-туннеля %s не расшифрованы", warpscout.ErrInvalidInput, mt.Name)
+			}
 			ndmsName := strings.TrimSpace(mt.NDMSName)
 			if ndmsName == "" {
 				return "", "", fmt.Errorf("у внешнего туннеля %s не назначен интерфейс OpkgTun", mt.Name)
@@ -1024,11 +1027,7 @@ func (o *WarpTunnelOps) SetVia(ctx context.Context, mode warpscout.TargetMode, i
 	if outerLabel != "" {
 		newLabel = "Через " + outerLabel
 	}
-	newActiveWAN := ""
-	if outerNDMS != "" && o.Queries != nil && o.Queries.Interfaces != nil {
-		newActiveWAN = strings.TrimSpace(o.Queries.Interfaces.ResolveSystemName(ctx, outerNDMS))
-	}
-	return o.applyViaRaw(ctx, mode, id, outerNDMS, newLabel, newActiveWAN)
+	return o.applyViaRaw(ctx, mode, id, outerNDMS, newLabel)
 }
 
 // BackupVia снимает текущую привязку маршрута (в т.ч. сырой WAN-интерфейс)
@@ -1045,9 +1044,8 @@ func (o *WarpTunnelOps) BackupVia(ctx context.Context, mode warpscout.TargetMode
 		}
 		prevISP := cur.ISPInterface
 		prevLabel := cur.ISPInterfaceLabel
-		prevActiveWAN := cur.ActiveWAN
 		return func(rctx context.Context) error {
-			return o.applyViaRaw(rctx, mode, id, prevISP, prevLabel, prevActiveWAN)
+			return o.applyViaRaw(rctx, mode, id, prevISP, prevLabel)
 		}, nil
 	case warpscout.TargetSystem:
 		if o.System == nil {
@@ -1062,13 +1060,13 @@ func (o *WarpTunnelOps) BackupVia(ctx context.Context, mode warpscout.TargetMode
 			prevVia = strings.TrimSpace(sys.Peer.Via)
 		}
 		return func(rctx context.Context) error {
-			return o.applyViaRaw(rctx, mode, id, prevVia, "", "")
+			return o.applyViaRaw(rctx, mode, id, prevVia, "")
 		}, nil
 	}
 	return nil, fmt.Errorf("неизвестный тип туннеля %q", mode)
 }
 
-func (o *WarpTunnelOps) applyViaRaw(ctx context.Context, mode warpscout.TargetMode, id, viaNDMS, newLabel, newActiveWAN string) error {
+func (o *WarpTunnelOps) applyViaRaw(ctx context.Context, mode warpscout.TargetMode, id, viaNDMS, newLabel string) error {
 	ref, err := o.Get(ctx, mode, id)
 	if err != nil {
 		return err
@@ -1094,11 +1092,10 @@ func (o *WarpTunnelOps) applyViaRaw(ctx context.Context, mode warpscout.TargetMo
 		}
 		prevISP := cur.ISPInterface
 		prevLabel := cur.ISPInterfaceLabel
-		prevActiveWAN := cur.ActiveWAN
+		// ActiveWAN — runtime-поле оркестратора; API-слой меняет только ISPInterface/ISPInterfaceLabel.
 		if err := o.Store.Update(id, func(t *storage.AWGTunnel) error {
 			t.ISPInterface = viaNDMS
 			t.ISPInterfaceLabel = newLabel
-			t.ActiveWAN = newActiveWAN
 			return nil
 		}); err != nil {
 			return err
@@ -1107,7 +1104,6 @@ func (o *WarpTunnelOps) applyViaRaw(ctx context.Context, mode warpscout.TargetMo
 			_ = o.Store.Update(id, func(t *storage.AWGTunnel) error {
 				t.ISPInterface = prevISP
 				t.ISPInterfaceLabel = prevLabel
-				t.ActiveWAN = prevActiveWAN
 				return nil
 			})
 		}
@@ -1868,8 +1864,11 @@ func (h *WarpScoutHandler) findMasqueStatus(id string) (*warpscout.MasqueTunnelS
 }
 
 func (h *WarpScoutHandler) fail(w http.ResponseWriter, err error) {
+	var refErr service.ErrTunnelReferenced
 	var editErr *TunnelEditError
 	switch {
+	case errors.As(err, &refErr):
+		WriteTunnelReferenced(w, refErr)
 	case errors.Is(err, warpscout.ErrNoAccount):
 		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "WARP_NO_ACCOUNT")
 	case errors.Is(err, warpscout.ErrScanRunning), errors.Is(err, warpscout.ErrEngineBusy):
@@ -2286,6 +2285,11 @@ type warpMasqueIDRequest struct {
 	ID string `json:"id"`
 }
 
+type warpMasqueDefaultRouteRequest struct {
+	ID           string `json:"id"`
+	DefaultRoute bool   `json:"defaultRoute"`
+}
+
 // UsqueInstall скачивает и устанавливает бинарник usque для WARP MASQUE.
 //
 //	@Summary	Install usque binary for WARP MASQUE
@@ -2359,6 +2363,7 @@ func (h *WarpScoutHandler) MasqueStop(w http.ResponseWriter, r *http.Request) {
 //	@Produce	json
 //	@Security	CookieAuth
 //	@Success	200	{object}	map[string]interface{}
+//	@Failure	409	{object}	TunnelReferencedResponse
 //	@Router		/warpscout/masque/tunnels/delete [post]
 func (h *WarpScoutHandler) MasqueDelete(w http.ResponseWriter, r *http.Request) {
 	req, ok := parseJSON[warpMasqueIDRequest](w, r, http.MethodPost)
@@ -2370,6 +2375,28 @@ func (h *WarpScoutHandler) MasqueDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	response.Success(w, map[string]bool{"ok": true})
+}
+
+// MasqueDefaultRoute включает или выключает ip global и маршрут по умолчанию («Использовать в политиках доступа»).
+//
+//	@Summary	Toggle default route and ip global for WARP MASQUE tunnel
+//	@Tags		warpscout
+//	@Accept		json
+//	@Produce	json
+//	@Security	CookieAuth
+//	@Success	200	{object}	map[string]interface{}
+//	@Router		/warpscout/masque/tunnels/default-route [post]
+func (h *WarpScoutHandler) MasqueDefaultRoute(w http.ResponseWriter, r *http.Request) {
+	req, ok := parseJSON[warpMasqueDefaultRouteRequest](w, r, http.MethodPost)
+	if !ok {
+		return
+	}
+	st, err := h.svc.SetMasqueDefaultRoute(r.Context(), strings.TrimSpace(req.ID), req.DefaultRoute)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	response.Success(w, st)
 }
 
 // MasqueProbe проверяет живую связность работающего MASQUE-туннеля через trace.

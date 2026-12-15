@@ -242,4 +242,31 @@ describe('MasqueTunnelCard', () => {
 			expect(screen.getByText(/MASQUE.*WARP MASQUE DME/)).toBeTruthy();
 		});
 	});
+
+	it('disables toggle and keeps delete active for unreadable MASQUE tunnels', async () => {
+		const ondelete = vi.fn();
+		render(MasqueTunnelCard, {
+			props: {
+				tunnel: { ...base, enabled: false, running: false, unreadable: true },
+				view: 'compact',
+				ondelete,
+			},
+		});
+		expect(screen.getByText('Ключ недоступен')).toBeTruthy();
+		const toggle = screen.getByRole('checkbox');
+		expect(toggle).toHaveProperty('disabled', true);
+		const delBtn = screen.getByRole('button', { name: /Удалить туннель «WARP MASQUE DME»/i });
+		await fireEvent.click(delBtn);
+		expect(ondelete).toHaveBeenCalledTimes(1);
+	});
+
+	it('shows DefaultRouteBadge when defaultRoute is false', () => {
+		const { container } = render(MasqueTunnelCard, {
+			props: {
+				tunnel: { ...base, defaultRoute: false },
+				view: 'compact',
+			},
+		});
+		expect(container.querySelector('[title*="политиках доступа"]')).toBeTruthy();
+	});
 });

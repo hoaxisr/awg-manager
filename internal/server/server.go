@@ -55,6 +55,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
 	"github.com/hoaxisr/awg-manager/internal/traffic"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
+	tunnelservice "github.com/hoaxisr/awg-manager/internal/tunnel/service"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/systemtunnel"
 	"github.com/hoaxisr/awg-manager/internal/updater"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
@@ -155,6 +156,7 @@ type Server struct {
 	obfuscatorRelayChanged     func()
 	dnsCheckService            *dnscheck.Service
 	opkgPool                   *opkgtun.Pool
+	boundOutbounds             tunnelservice.BoundOutboundChecker
 	warpScoutStore             *warpscout.Store
 	warpScout                  *warpscout.Service
 	authMiddleware             *auth.Middleware
@@ -410,6 +412,11 @@ func (s *Server) SetDownloadService(svc *downloader.Service) {
 // SetOpkgTunPool wires the shared OpkgTun index pool.
 func (s *Server) SetOpkgTunPool(pool *opkgtun.Pool) {
 	s.opkgPool = pool
+}
+
+// SetBoundOutboundChecker wires the sing-box bind_interface reference checker (15-awg.json + router slots).
+func (s *Server) SetBoundOutboundChecker(c tunnelservice.BoundOutboundChecker) {
+	s.boundOutbounds = c
 }
 
 // SetWarpScoutStore wires the pre-initialized WarpScout store so the pool and service share it.

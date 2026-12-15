@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/accesspolicy"
+	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/autolistdetect"
 	"github.com/hoaxisr/awg-manager/internal/cleanup"
 	"github.com/hoaxisr/awg-manager/internal/clientroute"
@@ -48,6 +49,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wan"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wg"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
+	"github.com/hoaxisr/awg-manager/internal/warpscout"
 )
 
 // configSaver adapts *ndmscommand.SaveCoordinator to the cleanup.ConfigSaver
@@ -280,6 +282,12 @@ func runCleanup(dataDir string) {
 	// Single cleanup call — all business logic in CleanupService
 	probeHostSvc := dnscheck.NewProbeHost(cleanupNDMSTransport, cleanupNDMSQueries.IPHost, loggingService)
 	cleanupSvc := cleanup.New(tunnelService, awgStore, dnsSvc, managedSvc, accessPolicySvc, clientRouteSvc, singboxOp, probeHostSvc, configSaver{sc: cleanupNDMSSave})
+	wsCleanupStore, wsErr := warpscout.NewStore(dataDir, warpscout.NewLocalCipher(dataDir))
+	if wsErr != nil {
+		fmt.Fprintf(os.Stderr, "  Warning: warpscout store: %v\n", wsErr)
+	}
+	masqueCleanupRT := api.NewWarpMasqueRuntime(nil, cleanupNDMSCommands, cleanupNDMSQueries)
+	cleanupSvc.SetMasqueCleaner(warpscout.NewMasqueCleaner(dataDir, wsCleanupStore, masqueCleanupRT, warpscout.UsqueDefaultInstallPath))
 	if err := cleanupSvc.CleanupAll(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "Cleanup error: %v\n", err)
 	}

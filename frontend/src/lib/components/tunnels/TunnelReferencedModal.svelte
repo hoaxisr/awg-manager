@@ -19,7 +19,7 @@
 
 	let { open, details, tunnelName, entityLabel, onclose }: Props = $props();
 
-	const PLANE_HREF: Record<RouterReference['plane'], string> = {
+	const PLANE_HREF: Record<'tproxy' | 'fakeip', string> = {
 		tproxy: '/routing?tab=singbox',
 		fakeip: '/routing?tab=fakeip'
 	};
@@ -30,7 +30,8 @@
 	// говорим, с какого уровня раздел доступен.
 	const routerSettings = singboxRouter.settings;
 	let tproxyVisible = $derived(isRoutingSubTabVisible($usageLevel, 'singboxRouter'));
-	let planeVisible = $derived<Record<RouterReference['plane'], boolean>>({
+	let ipRoutesVisible = $derived(isRoutingSubTabVisible($usageLevel, 'ipRoutes'));
+	let planeVisible = $derived<Record<'tproxy' | 'fakeip', boolean>>({
 		tproxy: tproxyVisible,
 		fakeip: tproxyVisible || $routerSettings?.routingMode === 'fakeip-tun'
 	});
@@ -42,16 +43,28 @@
 
 	// DNS-серверы и группы TProxy видны только в экспертном режиме; ?mode=
 	// modeStore читает лишь при загрузке, поэтому режим ставим после перехода.
-	async function openPlane(e: MouseEvent, plane: RouterReference['plane']) {
+	async function openPlane(e: MouseEvent, plane: 'tproxy' | 'fakeip') {
 		e.preventDefault();
 		onclose();
 		await goto(PLANE_HREF[plane]);
 		if (plane === 'tproxy') setMode('expert');
 	}
+
+	async function openDirect(e: MouseEvent, href: string) {
+		e.preventDefault();
+		onclose();
+		await goto(href);
+	}
 </script>
 
-{#snippet openLink(plane: RouterReference['plane'])}
-	{#if planeVisible[plane]}
+{#snippet openLink(plane: RouterReference['plane'], href?: string)}
+	{#if plane === 'direct'}
+		{#if href === '/routing?tab=ip' && !ipRoutesVisible}
+			<span class="level-note">{m.tunnels_referenced_needs_level({ level: usageLevelLabel(routingSubTabMinLevel('ipRoutes')) })}</span>
+		{:else if href}
+			<a {href} onclick={(e) => openDirect(e, href)}>{m.tunnels_referenced_open()}</a>
+		{/if}
+	{:else if planeVisible[plane]}
 		<a href={PLANE_HREF[plane]} onclick={(e) => openPlane(e, plane)}>{m.tunnels_referenced_open()}</a>
 	{:else}
 		<span class="level-note">{m.tunnels_referenced_needs_level({ level: usageLevelLabel(routingSubTabMinLevel('singboxRouter')) })}</span>
@@ -81,7 +94,7 @@
 					{@const ref = describeRouterReference(loc)}
 					<li>
 						{#if ref.known}{ref.text}{:else}<code>{ref.text}</code>{/if}
-						{@render openLink(ref.plane)}
+						{@render openLink(ref.plane, ref.href)}
 					</li>
 				{/each}
 			{/if}

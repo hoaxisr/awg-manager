@@ -170,6 +170,17 @@ func enrollMasqueWithBase(ctx context.Context, c *http.Client, baseURL string) (
 		return nil, errors.New("Cloudflare MASQUE API: некорректный id регистрации")
 	}
 
+	// Шаг 1 уже создал регистрацию в Cloudflare — при любой ошибке до успешного завершения
+	// best-effort снимаем её, чтобы не плодить «осиротевшие» устройства.
+	committed := false
+	defer func() {
+		if !committed {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = deregisterMasqueWithBase(cleanupCtx, c, reg.ID, reg.Token, baseURL)
+		}
+	}()
+
 	// Шаг 2: генерируем P-256 ECDSA и переводим регистрацию в secp256r1 / masque.
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -236,6 +247,7 @@ func enrollMasqueWithBase(ctx context.Context, c *http.Client, baseURL string) (
 	if isPlus {
 		lic = strings.TrimSpace(enrolled.Account.License)
 	}
+	committed = true
 	return &MasqueAccount{
 		ID:             enrolled.ID,
 		Token:          enrolled.Token,
@@ -290,6 +302,43 @@ func (s *Service) enrollMasqueAccount(ctx context.Context, license string) (*Mas
 		}
 	}
 	return enrolled, licWarn, nil
+}
+
+// deregisterMasqueWithBase снимает регистрацию MASQUE-устройства (DELETE /reg/{id}).
+// HTTP 404 считается успехом (устройство уже удалено у Cloudflare).
+func deregisterMasqueWithBase(ctx context.Context, c *http.Client, id, token, baseURL string) error {
+	id = strings.TrimSpace(id)
+	token = strings.TrimSpace(token)
+	if id == "" || token == "" {
+		return nil
+	}
+	if !importedIDRe.MatchString(id) {
+		return nil
+	}
+	base := resolveMasqueAPIBase(baseURL)
+	err := masqueAPIDo(ctx, c, http.MethodDelete, base+"/reg/"+id, token, nil, nil)
+	if err != nil && isAccountNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+const masqueDeregisterTimeout = 8 * time.Second
+
+// deregisterMasqueAccount снимает выделенную регистрацию MASQUE-устройства у Cloudflare (best-effort).
+// Никогда не вызывается для общей учётной записи, используемой другими туннелями или сканером.
+func (s *Service) deregisterMasqueAccount(ctx context.Context, acct *MasqueAccount) {
+	if s == nil || acct == nil || strings.TrimSpace(acct.ID) == "" || strings.TrimSpace(acct.Token) == "" {
+		return
+	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), masqueDeregisterTimeout)
+	defer cancel()
+	err := s.doAccountOpWithBase(dctx, RegisterOptions{}, func(hc *http.Client, base string) error {
+		return deregisterMasqueWithBase(dctx, hc, acct.ID, acct.Token, base)
+	})
+	if err != nil {
+		s.logWarn("masque-deregister", acct.ID, "не удалось снять регистрацию MASQUE в Cloudflare: "+err.Error())
+	}
 }
 
 // usqueConfigFile соответствует JSON-конфигу Diniboy1123/usque v4.2.1.

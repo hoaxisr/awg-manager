@@ -2470,6 +2470,9 @@ definitions:
         type: string
       createdAt:
         type: string
+      defaultRoute:
+        example: true
+        type: boolean
       enabled:
         example: true
         type: boolean
@@ -2506,6 +2509,8 @@ definitions:
       txBytes:
         example: 524288
         type: integer
+      unreadable:
+        type: boolean
       warpAutopilot:
         $ref: '#/definitions/api.WarpAutopilotDTO'
       warpPlus:
@@ -22276,6 +22281,23 @@ paths:
       summary: Clear WARP autopilot swap history
       tags:
       - warpscout
+  /warpscout/masque/tunnels/default-route:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Toggle default route and ip global for WARP MASQUE tunnel
+      tags:
+      - warpscout
   /warpscout/masque/tunnels/delete:
     post:
       consumes:
@@ -22288,6 +22310,10 @@ paths:
           schema:
             additionalProperties: true
             type: object
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.TunnelReferencedResponse'
       security:
       - CookieAuth: []
       summary: Delete WARP MASQUE tunnel

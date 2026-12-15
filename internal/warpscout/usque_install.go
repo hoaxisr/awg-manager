@@ -25,7 +25,8 @@ const UsquePinnedVersion = "4.2.1"
 var UsqueCandidates = []string{"/opt/sbin/usque", "/opt/bin/usque", "/usr/local/bin/usque", "/usr/bin/usque"}
 
 const (
-	usqueDefaultInstallPath = "/opt/sbin/usque"
+	// UsqueDefaultInstallPath — путь установки бинарника usque по требованию.
+	UsqueDefaultInstallPath = "/opt/sbin/usque"
 	usqueMaxZipBytes        = 12 << 20 // 12 MiB
 	usqueMaxBinBytes        = 25 << 20 // 25 MiB
 	usqueDownloadTimeout    = 3 * time.Minute
@@ -128,7 +129,7 @@ func NewUsqueInstaller(
 ) *UsqueInstaller {
 	return &UsqueInstaller{
 		candidates:  append([]string(nil), UsqueCandidates...),
-		installPath: usqueDefaultInstallPath,
+		installPath: UsqueDefaultInstallPath,
 		goarch:      runtime.GOARCH,
 		specs:       usqueReleaseSpecs,
 		clientsFn:   clientsFn,
