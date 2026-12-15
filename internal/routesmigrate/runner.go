@@ -38,13 +38,15 @@ type Firc interface {
 	DeleteGroup(ctx context.Context, groupID string) error
 }
 
-// NDMS снимает объекты правила в NDMS.
+// NDMS снимает объекты правила в NDMS. Объектов у правила несколько, поэтому
+// removedAny сообщает, был ли до ошибки снят ХОТЯ БЫ ОДИН объект роутера:
+// при removedAny правило в NDMS уже неполное, и группу firc откатывать нельзя.
 type NDMS interface {
 	// RemoveDNSList — object-group'ы <slug>_pN и их dns-proxy route.
-	RemoveDNSList(ctx context.Context, slug string) error
+	RemoveDNSList(ctx context.Context, slug string) (removedAny bool, err error)
 	// RemoveStaticList — маршруты подсетей (CIDR без «!комментария») на
 	// интерфейс ndmsName.
-	RemoveStaticList(ctx context.Context, ndmsName string, subnets []string) error
+	RemoveStaticList(ctx context.Context, ndmsName string, subnets []string) (removedAny bool, err error)
 }
 
 // Settings — часть *storage.SettingsStore, нужная переносу.
@@ -123,7 +125,7 @@ func (r *Runner) Preview(ctx context.Context) ([]RuleResult, error) {
 	for _, ru := range rules {
 		res, names := r.assess(ctx, ru, live, taken)
 		if len(names) > 0 {
-			if _, err := r.ndmsRemover(ctx, ru); err != nil {
+			if _, _, err := r.ndmsRemover(ctx, ru); err != nil {
 				res.Reason = err.Error() + ": правило осталось в NDMS"
 				res.GroupName = ""
 			}
@@ -141,6 +143,9 @@ func (r *Runner) Preview(ctx context.Context) ([]RuleResult, error) {
 // отчёте), остальные продолжаются. При ошибке завершения (отчёт, флаг)
 // Report всё равно действителен: правила уже перенесены.
 func (r *Runner) Run(ctx context.Context) (Report, error) {
+	// Отмена запроса не должна обрывать перенос на середине: finish всё
+	// равно удалит файлы. Свои таймауты на запрос у клиента firc есть.
+	ctx = context.WithoutCancel(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.Pending() {
@@ -159,14 +164,19 @@ func (r *Runner) Run(ctx context.Context) (Report, error) {
 		return Report{}, fmt.Errorf("группы firc: %w", err)
 	}
 	taken := groupNames(groups)
+	known := make(map[string]bool, len(groups))
+	for _, g := range groups {
+		known[g.ID] = true
+	}
 	rep := Report{Outcome: "moved"}
 	for _, ru := range rules {
-		rep.Rules = append(rep.Rules, r.move(ctx, ru, live, taken))
+		rep.Rules = append(rep.Rules, r.move(ctx, ru, live, taken, known))
 	}
 	return r.finish(rep)
 }
 
-// Decline фиксирует отказ: объекты NDMS не трогаются.
+// Decline фиксирует отказ: объекты NDMS не трогаются, ctx не нужен (только
+// файлы).
 func (r *Runner) Decline(ctx context.Context) (Report, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -180,7 +190,7 @@ func (r *Runner) Decline(ctx context.Context) (Report, error) {
 	rep := Report{Outcome: "declined"}
 	for _, ru := range rules {
 		rep.Rules = append(rep.Rules, RuleResult{
-			Kind: ru.plan.Kind, Name: ru.plan.Name,
+			Kind: ru.plan.Kind, Name: ru.plan.Name, Interfaces: []string{},
 			Reason: "перенос отклонён: правило осталось в NDMS",
 		})
 	}
@@ -202,6 +212,9 @@ func (r *Runner) finish(rep Report) (Report, error) {
 	}); err != nil {
 		errs = append(errs, fmt.Errorf("отметка переноса не сохранена: %w", err))
 	}
+	// Принятый риск: если не сохранились и флаг, и удаление файлов, Pending
+	// останется true, и повторный запуск создаст группы второй раз (нужны два
+	// одновременных отказа записи).
 	for _, f := range legacyFiles {
 		_ = os.Remove(filepath.Join(r.dataDir, f))
 	}
@@ -215,7 +228,8 @@ func (r *Runner) assess(ctx context.Context, ru legacyRule, live []fircpkg.Iface
 	names, losses := KernelNames(ctx, p.Targets, live, r.names)
 	res := RuleResult{
 		Kind: p.Kind, Name: p.Name, Stricter: p.Stricter,
-		Losses: append(append([]string(nil), p.Losses...), losses...),
+		Interfaces: append([]string{}, names...),
+		Losses:     append(append([]string(nil), p.Losses...), losses...),
 	}
 	if len(names) == 0 {
 		res.Reason = "ни одна цель не найдена: правило осталось в NDMS"
@@ -225,56 +239,66 @@ func (r *Runner) assess(ctx context.Context, ru legacyRule, live []fircpkg.Iface
 	return res, names
 }
 
-// move переносит одно правило: группа firc → чтение обратно → снос NDMS;
-// отказ после создания группы удаляет её обратно.
-func (r *Runner) move(ctx context.Context, ru legacyRule, live []fircpkg.Iface, taken map[string]bool) RuleResult {
+// move переносит одно правило: группа firc → чтение обратно → снос NDMS.
+// Снос отказал, ничего не сняв, — группа удаляется обратно (правило осталось
+// в NDMS); снял часть — группа остаётся (иначе часть правила не шла бы никуда).
+func (r *Runner) move(ctx context.Context, ru legacyRule, live []fircpkg.Iface, taken, known map[string]bool) RuleResult {
 	res, names := r.assess(ctx, ru, live, taken)
 	if len(names) == 0 {
 		return res
 	}
-	remove, err := r.ndmsRemover(ctx, ru)
+	remove, what, err := r.ndmsRemover(ctx, ru)
 	if err != nil {
 		res.Reason = err.Error() + ": правило осталось в NDMS"
 		return res
 	}
 	res.Losses = append(res.Losses, r.subscriptionLosses(ctx, ru.plan.Lists)...)
-	id, err := r.createGroup(ctx, res.GroupName, ru.plan, names)
-	if id != "" || err == nil {
-		// Создана — имя занято, даже если откат ниже не удастся.
-		taken[res.GroupName] = true
-	}
+	id, err := r.createGroup(ctx, res.GroupName, ru.plan, names, known)
+	// Имя занято после любой попытки: группа могла остаться и при ошибке.
+	taken[res.GroupName] = true
 	if err != nil {
 		res.Reason = "группа firc не создана: " + err.Error()
 		return res
 	}
-	if err := remove(ctx); err != nil {
+	known[id] = true
+	removedAny, err := remove(ctx)
+	if err != nil && !removedAny {
 		res.Reason = r.undo(ctx, id, fmt.Errorf("объекты NDMS не сняты: %w", err)).Error()
 		return res
+	}
+	if err != nil {
+		res.Losses = append(res.Losses, fmt.Sprintf(
+			"объекты NDMS сняты не полностью (%s): %v; остаток снять вручную", what, err))
 	}
 	res.Moved = true
 	return res
 }
 
-// ndmsRemover — снос объектов правила; имя интерфейса NDMS статического
-// списка выясняется до создания группы, чтобы не откатывать её зря.
-func (r *Runner) ndmsRemover(ctx context.Context, ru legacyRule) (func(context.Context) error, error) {
+// ndmsRemover — снос объектов правила и их описание для отчёта; имя
+// интерфейса NDMS статического списка выясняется до создания группы, чтобы
+// не откатывать её зря.
+func (r *Runner) ndmsRemover(ctx context.Context, ru legacyRule) (func(context.Context) (bool, error), string, error) {
 	if ru.plan.Kind == "dns" {
-		return func(ctx context.Context) error { return r.ndms.RemoveDNSList(ctx, ru.slug) }, nil
+		return func(ctx context.Context) (bool, error) { return r.ndms.RemoveDNSList(ctx, ru.slug) },
+			fmt.Sprintf("группы %s_pN и их dns-proxy route", ru.slug), nil
 	}
 	name, err := r.names.ResolveInterface(ctx, ru.tunnelID)
 	if err != nil || name == "" {
-		return nil, fmt.Errorf("интерфейс NDMS туннеля %s не найден", ru.tunnelID)
+		return nil, "", fmt.Errorf("интерфейс NDMS туннеля %s не найден", ru.tunnelID)
 	}
 	subnets := make([]string, 0, len(ru.plan.Rules))
 	for _, rule := range ru.plan.Rules {
 		subnets = append(subnets, rule.Rule)
 	}
-	return func(ctx context.Context) error { return r.ndms.RemoveStaticList(ctx, name, subnets) }, nil
+	return func(ctx context.Context) (bool, error) { return r.ndms.RemoveStaticList(ctx, name, subnets) },
+		"маршруты подсетей на " + name, nil
 }
 
-// createGroup создаёт группу (большую — порциями) и читает её обратно.
-// Ненулевой id вместе с ошибкой — группа создана, но откат не удался.
-func (r *Runner) createGroup(ctx context.Context, name string, p Plan, names []string) (string, error) {
+// createGroup создаёт группу (большую — порциями) и читает её обратно. При
+// ошибке группы в firc быть не должно: созданное удаляется, а неудачная
+// уборка дописывается в ошибку. known — id групп, существовавших до этого
+// правила.
+func (r *Runner) createGroup(ctx context.Context, name string, p Plan, names []string, known map[string]bool) (string, error) {
 	lists := make([]fircpkg.NewList, 0, len(p.Lists))
 	for _, u := range p.Lists {
 		lists = append(lists, fircpkg.NewList{URL: u, Interval: listInterval})
@@ -287,15 +311,9 @@ func (r *Runner) createGroup(ctx context.Context, name string, p Plan, names []s
 	}
 	id, err := r.firc.CreateGroup(ctx, first)
 	if err != nil {
-		return "", err
+		return "", r.dropOrphans(ctx, name, known, err)
 	}
-	fail := func(cause error) (string, error) {
-		err := r.undo(ctx, id, cause)
-		if errors.Is(err, errUndo) {
-			return id, err
-		}
-		return "", err
-	}
+	fail := func(cause error) (string, error) { return "", r.undo(ctx, id, cause) }
 	for _, rule := range rest {
 		if err := r.firc.AddGroupRuleNoSave(ctx, id, rule); err != nil {
 			return fail(fmt.Errorf("правило %s не добавлено: %w", rule.Rule, err))
@@ -316,14 +334,31 @@ func (r *Runner) createGroup(ctx context.Context, name string, p Plan, names []s
 	return id, nil
 }
 
-var errUndo = errors.New("откат не удался")
+// dropOrphans — CreateGroup отказал на стороне клиента (таймаут), а демон
+// мог группу создать и сохранить: такую (имя name, id не из known) удаляем.
+func (r *Runner) dropOrphans(ctx context.Context, name string, known map[string]bool, cause error) error {
+	ctx = context.WithoutCancel(ctx)
+	groups, err := r.firc.Groups(ctx)
+	if err != nil {
+		return fmt.Errorf("%w; группа «%s» может остаться в firc: список групп не прочитан: %v", cause, name, err)
+	}
+	for _, g := range groups {
+		if g.Name != name || known[g.ID] {
+			continue
+		}
+		if err := r.firc.DeleteGroup(ctx, g.ID); err != nil {
+			return fmt.Errorf("%w; группа «%s» (%s) может остаться в firc: %v", cause, name, g.ID, err)
+		}
+	}
+	return cause
+}
 
 // undo удаляет созданную группу и возвращает cause; неудачный откат
 // дописывается к причине (двух действующих маршрутов на правило быть не
-// должно — человек должен это увидеть). Отменённый ctx откат не отменяет.
+// должно — человек должен это увидеть).
 func (r *Runner) undo(ctx context.Context, id string, cause error) error {
 	if err := r.firc.DeleteGroup(context.WithoutCancel(ctx), id); err != nil {
-		return fmt.Errorf("%w; %w: группа %s осталась в firc: %v", cause, errUndo, id, err)
+		return fmt.Errorf("%w; откат не удался: группа %s осталась в firc: %v", cause, id, err)
 	}
 	return cause
 }

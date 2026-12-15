@@ -22,11 +22,15 @@ type fakeFirc struct {
 	groups      []fircpkg.GroupBrief
 	createErr   map[string]error // по имени группы
 	hideCreated bool             // Groups не видит созданные (провал чтения обратно)
-	created     []fircpkg.NewGroup
-	addedRules  int
-	saves       int
-	deleted     []string
-	nextID      int
+	// createdThenErr — по имени группы: демон создал и сохранил группу, а
+	// клиент получил ошибку (таймаут).
+	createdThenErr map[string]error
+	sawCancelled   bool
+	created        []fircpkg.NewGroup
+	addedRules     int
+	saves          int
+	deleted        []string
+	nextID         int
 }
 
 func (f *fakeFirc) Interfaces(context.Context) ([]fircpkg.Iface, error) { return f.ifaces, nil }
@@ -37,9 +41,12 @@ func (f *fakeFirc) Groups(context.Context) ([]fircpkg.GroupBrief, error) {
 	return append([]fircpkg.GroupBrief(nil), f.groups...), nil
 }
 
-func (f *fakeFirc) CreateGroup(_ context.Context, g fircpkg.NewGroup) (string, error) {
+func (f *fakeFirc) CreateGroup(ctx context.Context, g fircpkg.NewGroup) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if ctx.Err() != nil {
+		f.sawCancelled = true
+	}
 	if err := f.createErr[g.Name]; err != nil {
 		return "", err
 	}
@@ -48,6 +55,9 @@ func (f *fakeFirc) CreateGroup(_ context.Context, g fircpkg.NewGroup) (string, e
 	f.created = append(f.created, g)
 	if !f.hideCreated {
 		f.groups = append(f.groups, fircpkg.GroupBrief{ID: id, Name: g.Name})
+	}
+	if err := f.createdThenErr[g.Name]; err != nil {
+		return "", err
 	}
 	return id, nil
 }
@@ -85,30 +95,38 @@ type staticRemoval struct {
 }
 
 type fakeNDMS struct {
-	mu        sync.Mutex
-	dnsErr    error
-	dns       []string
-	static    []staticRemoval
-	callCount int
+	mu           sync.Mutex
+	dnsErr       error
+	dnsPartial   bool // при dnsErr часть объектов уже снята
+	sawCancelled bool
+	dns          []string
+	static       []staticRemoval
+	callCount    int
 }
 
-func (n *fakeNDMS) RemoveDNSList(_ context.Context, slug string) error {
+func (n *fakeNDMS) RemoveDNSList(ctx context.Context, slug string) (bool, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.callCount++
+	if ctx.Err() != nil {
+		n.sawCancelled = true
+	}
 	if n.dnsErr != nil {
-		return n.dnsErr
+		return n.dnsPartial, n.dnsErr
 	}
 	n.dns = append(n.dns, slug)
-	return nil
+	return true, nil
 }
 
-func (n *fakeNDMS) RemoveStaticList(_ context.Context, ndmsName string, subnets []string) error {
+func (n *fakeNDMS) RemoveStaticList(ctx context.Context, ndmsName string, subnets []string) (bool, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.callCount++
+	if ctx.Err() != nil {
+		n.sawCancelled = true
+	}
 	n.static = append(n.static, staticRemoval{ndmsName, subnets})
-	return nil
+	return true, nil
 }
 
 var testNames = fakeNames{resolve: map[string]string{"awg10": "OpkgTun10"}}
@@ -192,6 +210,9 @@ func TestRun_MovesAndRemovesNDMS(t *testing.T) {
 	}
 	if len(f.created) != 2 {
 		t.Fatalf("создано групп %d", len(f.created))
+	}
+	if !reflect.DeepEqual(rep.Rules[0].Interfaces, []string{"nwg0"}) || !reflect.DeepEqual(rep.Rules[1].Interfaces, []string{"opkgtun10"}) {
+		t.Errorf("interfaces = %v / %v", rep.Rules[0].Interfaces, rep.Rules[1].Interfaces)
 	}
 	if g := f.created[0]; g.Name != "Ютуб" || !reflect.DeepEqual(g.Interface, []string{"nwg0"}) || g.Lists == nil {
 		t.Errorf("dns-группа = %+v", g)
@@ -434,7 +455,8 @@ func TestPreview_DoesNotChangeAnything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rules) != 2 || rules[1].GroupName != "Office (NDMS)" || !rules[1].Stricter {
+	if len(rules) != 2 || rules[1].GroupName != "Office (NDMS)" || !rules[1].Stricter ||
+		!reflect.DeepEqual(rules[0].Interfaces, []string{"nwg0"}) {
 		t.Errorf("preview = %+v", rules)
 	}
 	if len(f.created) != 0 || n.callCount != 0 || !r.Pending() {
@@ -456,5 +478,62 @@ func TestRun_SubscriptionOnlyListSendsEmptyRules(t *testing.T) {
 	raw, _ := json.Marshal(f.created[0])
 	if !strings.Contains(string(raw), `"rules":[]`) {
 		t.Errorf("тело группы = %s", raw)
+	}
+}
+
+func TestRun_NDMSPartialRemoveKeepsGroup(t *testing.T) {
+	r, f, n, _, _ := newTestRunner(t, []DNSList{dnsYT}, nil)
+	n.dnsErr = errors.New("rci down")
+	n.dnsPartial = true
+	rep, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := rep.Rules[0]
+	if !rr.Moved || len(f.deleted) != 0 {
+		t.Errorf("правило = %+v, DeleteGroup = %v", rr, f.deleted)
+	}
+	text := rr.Reason + strings.Join(rr.Losses, "\n")
+	if !strings.Contains(text, "yutub") || !strings.Contains(text, "rci down") {
+		t.Errorf("нет строки о частичном сносе: reason=%q losses=%v", rr.Reason, rr.Losses)
+	}
+}
+
+func TestRun_CancelledCtxStillMovesAll(t *testing.T) {
+	r, f, n, st, dir := newTestRunner(t, []DNSList{dnsYT}, []StaticList{staticOffice})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rep, err := r.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rr := range rep.Rules {
+		if !rr.Moved {
+			t.Errorf("правило = %+v", rr)
+		}
+	}
+	if f.sawCancelled || n.sawCancelled {
+		t.Errorf("фейки видели отменённый ctx: firc=%v ndms=%v", f.sawCancelled, n.sawCancelled)
+	}
+	assertFinished(t, r, st, dir, "moved")
+}
+
+func TestRun_CreateErrAfterDaemonCreatedRecovers(t *testing.T) {
+	r, f, n, _, _ := newTestRunner(t, []DNSList{dnsYT}, nil)
+	f.groups = []fircpkg.GroupBrief{{ID: "0000aaaa", Name: "Другая"}}
+	f.createdThenErr = map[string]error{"Ютуб": errors.New("context deadline exceeded")}
+	rep, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := rep.Rules[0]
+	if rr.Moved || !strings.Contains(rr.Reason, "deadline") {
+		t.Errorf("правило = %+v", rr)
+	}
+	if !reflect.DeepEqual(f.deleted, []string{"00000001"}) {
+		t.Errorf("DeleteGroup = %v", f.deleted)
+	}
+	if n.callCount != 0 {
+		t.Errorf("ndms calls = %d", n.callCount)
 	}
 }

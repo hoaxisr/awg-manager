@@ -13,13 +13,15 @@ const reportFile = "routes-migration-report.json"
 
 // RuleResult — итог (или прогноз) по одному правилу NDMS.
 type RuleResult struct {
-	Kind      string   `json:"kind"` // "dns" | "static"
-	Name      string   `json:"name"`
-	GroupName string   `json:"groupName,omitempty"`
-	Moved     bool     `json:"moved"`
-	Reason    string   `json:"reason,omitempty"` // почему правило осталось в NDMS
-	Losses    []string `json:"losses,omitempty"`
-	Stricter  bool     `json:"stricter,omitempty"`
+	Kind      string `json:"kind"` // "dns" | "static"
+	Name      string `json:"name"`
+	GroupName string `json:"groupName,omitempty"`
+	// Interfaces — имена ядра выходов группы, по порядку.
+	Interfaces []string `json:"interfaces"`
+	Moved      bool     `json:"moved"`
+	Reason     string   `json:"reason,omitempty"` // почему правило осталось в NDMS
+	Losses     []string `json:"losses,omitempty"`
+	Stricter   bool     `json:"stricter,omitempty"`
 }
 
 // Report — итог переноса или отказа.
