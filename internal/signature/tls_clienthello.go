@@ -21,8 +21,10 @@ const quicActiveConnectionIDLimit = 8
 
 // buildClientHello собирает TLS 1.3 ClientHello для QUIC: 14 расширений в
 // порядке §1.7.2 (GREASE первым, вторичный GREASE предпоследним, padding
-// последним). Отступление от payloadGen: key_share x25519 — настоящий
-// публичный ключ crypto/ecdh, а не 32 случайных байта.
+// последним). Отступления от payloadGen: key_share x25519 — настоящий
+// публичный ключ crypto/ecdh, а не 32 случайных байта; legacy_session_id
+// пустой — QUIC-клиенту режим совместимости запрещён (RFC 9001 §8.4), с
+// 32 байтами сервер рвёт рукопожатие (#1432).
 func buildClientHello(r *mrand.Rand, host string, scid []byte) ([]byte, error) {
 	i1 := r.Intn(len(greasePool))
 	// Вторичный GREASE обязан отличаться от первого (§1.7).
@@ -53,8 +55,7 @@ func buildClientHello(r *mrand.Rand, host string, scid []byte) ([]byte, error) {
 	body := &wire{}
 	body.u16(0x0303)
 	body.raw(randBytes(32))
-	body.u8(32)
-	body.raw(randBytes(32))
+	body.u8(0) // legacy_session_id
 	body.u16(2 * (1 + len(quicCipherSuites)))
 	body.u16(int(grease1))
 	for _, cs := range quicCipherSuites {
@@ -172,14 +173,15 @@ func quicTransportParams(scid []byte) []byte {
 	return w.bytes()
 }
 
-// tlsPaddingLen — формула payloadGen (§1.7.3): 109 — фиксированная оценка
-// префикса ClientHello, 4 — заголовок самого расширения padding.
+// tlsPaddingLen — формула payloadGen (§1.7.3): 77 — фиксированная оценка
+// префикса ClientHello (у payloadGen 109, из них 32 — session_id, которого у
+// нас нет), 4 — заголовок самого расширения padding.
 func tlsPaddingLen(parts [][]byte) int {
 	current := 0
 	for _, p := range parts {
 		current += len(p)
 	}
-	n := tlsPaddingTarget - 109 - current - 4
+	n := tlsPaddingTarget - 77 - current - 4
 	if n < 0 {
 		return 0
 	}

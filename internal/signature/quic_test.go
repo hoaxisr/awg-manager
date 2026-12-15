@@ -171,8 +171,10 @@ func assertValidInitial(t *testing.T, seed int64) {
 	q := 2 + 32
 	sid := int(body[q])
 	q += 1 + sid
-	if sid != 32 {
-		t.Fatalf("session_id len %d, want 32", sid)
+	// RFC 9001 §8.4: QUIC-клиент без режима совместимости — сервер иначе рвёт
+	// рукопожатие (#1432).
+	if sid != 0 {
+		t.Fatalf("session_id len %d, want 0", sid)
 	}
 	csLen := int(binary.BigEndian.Uint16(body[q:]))
 	q += 2
