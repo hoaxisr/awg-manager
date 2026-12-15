@@ -96,7 +96,7 @@
 						<RotateCw size={15} />
 					</IconButton>
 				{/if}
-				{#if canRestart && !st.conflict}
+				{#if canRestart && st.running && !st.conflict}
 					<FircCatalogButton />
 				{/if}
 				{#if canStop || strayRunning}
