@@ -411,3 +411,22 @@ func TestClient_GroupWritesPaths(t *testing.T) {
 		t.Fatalf("seen %v", seen)
 	}
 }
+
+// Новые методы переноса показывают причину отказа из поля error и ничего
+// сверх него.
+func TestClient_AddGroupRuleNoSaveRefusalText(t *testing.T) {
+	body := `{"error":"bad rule X"}`
+	c := NewClient(serveSocket(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, body, http.StatusUnprocessableEntity)
+	}))
+	err := c.AddGroupRuleNoSave(context.Background(), "a0000001", NewRule{Type: "namespace", Rule: "x"})
+	if err == nil || !strings.Contains(err.Error(), "bad rule X") {
+		t.Fatalf("err = %v", err)
+	}
+	body = "echo of SECRET-BODY"
+	err = c.AddGroupRuleNoSave(context.Background(), "a0000001", NewRule{Type: "namespace", Rule: "x"})
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != 422 || strings.Contains(err.Error(), "SECRET-BODY") {
+		t.Fatalf("err = %v", err)
+	}
+}

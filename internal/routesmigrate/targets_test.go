@@ -13,6 +13,14 @@ import (
 type fakeNames struct {
 	resolve map[string]string
 	nwg     map[string]int
+	system  map[string]string
+}
+
+func (f fakeNames) ResolveSystemName(_ context.Context, ndms string) string {
+	if k, ok := f.system[ndms]; ok {
+		return k
+	}
+	return ndms
 }
 
 func (f fakeNames) ResolveInterface(_ context.Context, id string) (string, error) {
@@ -94,5 +102,20 @@ func TestKernelNames_OrderAndDedupe(t *testing.T) {
 	}, liveIfaces, fakeNames{})
 	if !reflect.DeepEqual(names, []string{"ppp0", "nwg0"}) {
 		t.Fatalf("names=%v", names)
+	}
+}
+
+func TestKernelNames_StoppedSystemTunnel(t *testing.T) {
+	src := fakeNames{system: map[string]string{"Wireguard1": "nwg1"}}
+	names, losses := KernelNames(context.Background(),
+		[]Target{{TunnelID: "system:Wireguard1", NDMSName: "Wireguard1"}}, liveIfaces, src)
+	if !reflect.DeepEqual(names, []string{"nwg1"}) || len(losses) != 0 {
+		t.Fatalf("names=%v losses=%v", names, losses)
+	}
+	// Резолвер вернул то же имя — это «не знаю».
+	names, losses = KernelNames(context.Background(),
+		[]Target{{TunnelID: "system:Wireguard9", NDMSName: "Wireguard9"}}, liveIfaces, fakeNames{})
+	if len(names) != 0 || len(losses) != 1 {
+		t.Fatalf("names=%v losses=%v", names, losses)
 	}
 }

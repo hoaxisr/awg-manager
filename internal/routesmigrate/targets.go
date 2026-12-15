@@ -16,6 +16,9 @@ type NameSource interface {
 	ResolveInterface(ctx context.Context, tunnelID string) (string, error)
 	// IsNativeWG — туннель NativeWG и его индекс WireguardN.
 	IsNativeWG(tunnelID string) (index int, ok bool)
+	// ResolveSystemName — имя ядра системного туннеля по имени NDMS; само
+	// ndmsName (или пусто) значит «не знаю».
+	ResolveSystemName(ctx context.Context, ndmsName string) string
 }
 
 // KernelNames переводит цели правил NDMS в id выходов firc. Порядок целей
@@ -66,7 +69,12 @@ func resolveTarget(ctx context.Context, t Target, byNDMS map[string]string, live
 	if idx, ok := src.IsNativeWG(t.TunnelID); ok {
 		return nwg.NewNWGNames(idx).IfaceName
 	}
-	if t.TunnelID != "" && !tunnel.IsSystemTunnel(t.TunnelID) {
+	if tunnel.IsSystemTunnel(t.TunnelID) {
+		sys := tunnel.SystemTunnelName(t.TunnelID)
+		if k := src.ResolveSystemName(ctx, sys); k != "" && k != sys {
+			return k
+		}
+	} else if t.TunnelID != "" {
 		return tunnel.NewNames(t.TunnelID).IfaceName
 	}
 	if ndms != "" && liveID[ndms] {

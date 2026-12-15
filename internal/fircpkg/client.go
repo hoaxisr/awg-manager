@@ -297,15 +297,16 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("firc %s: HTTP %d: %s", e.Path, e.Code, e.Detail)
 }
 
-// errorDetail достаёт текст ошибки из тела ответа демона.
+// errorDetail достаёт текст ошибки из поля error ответа демона; тело, не
+// похожее на {"error":…}, в ошибку не попадает.
 func errorDetail(raw []byte) string {
 	var e struct {
 		Error string `json:"error"`
 	}
-	if json.Unmarshal(raw, &e) == nil && e.Error != "" {
+	if json.Unmarshal(raw, &e) == nil {
 		return clip(e.Error, 256)
 	}
-	return clip(strings.TrimSpace(string(raw)), 256)
+	return ""
 }
 
 // idShape — идентификатор группы, правила или списка у демона (firc-ui
