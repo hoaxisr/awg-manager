@@ -13,6 +13,7 @@
 		statusNoteTone?: 'recovering' | 'transitional';
 		checking?: boolean;
 		disabled?: boolean;
+		title?: string;
 		onclick?: (e: MouseEvent) => void;
 	}
 
@@ -24,6 +25,7 @@
 		statusNoteTone = 'transitional',
 		checking = false,
 		disabled = false,
+		title,
 		onclick,
 	}: Props = $props();
 
@@ -38,6 +40,7 @@
 	{statusNoteTone}
 	{checking}
 	{disabled}
+	{title}
 	size={isDense ? 'sm' : 'md'}
 	forceBorder={isList}
 	{onclick}

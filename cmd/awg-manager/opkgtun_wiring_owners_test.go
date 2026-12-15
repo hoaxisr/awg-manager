@@ -8,6 +8,8 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/opkgtun"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/traffic"
+	"github.com/hoaxisr/awg-manager/internal/warpscout"
 )
 
 // Состав — контракт: выпавший поставщик не ломает ни сборку, ни прогон, он
@@ -25,7 +27,7 @@ func TestOwnersInventory(t *testing.T) {
 		return out
 	}
 	wantAll := []string{"записи туннелей", "запись режима роутера",
-		"сторонние интерфейсы", "записи NDMS", "живые интерфейсы"}
+		"MASQUE-туннели", "сторонние интерфейсы", "записи NDMS", "живые интерфейсы"}
 	if got := names(owners.all()); !equalStrings(got, wantAll) {
 		t.Errorf("состав all() = %v, want %v", got, wantAll)
 	}
@@ -239,6 +241,26 @@ func TestOwnerKeyIsPinnedForEverySource(t *testing.T) {
 			why:  "потеряв ключ, режим роутера не узнаёт СВОЮ удерживающую запись и уезжает с номера, обрывая permit'ы",
 		},
 		{
+			name:  "MASQUE-туннели",
+			setup: func(*occEnv) {},
+			src: func(*occEnv) opkgtun.Source {
+				wsStore, err := warpscout.NewStore(t.TempDir(), noopCipherForOwnersTest{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := wsStore.SaveMasqueTunnel(warpscout.MasqueTunnel{
+					ID: "masque-pin5", Name: "WARP MASQUE", OpkgIndex: 5,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return opkgtun.Source{Name: "m", Read: masqueHolders(wsStore)}
+			},
+			idx:  5,
+			self: opkgtun.MasqueHolder("masque-pin5", "WARP MASQUE"),
+			want: relSelf,
+			why:  "потеряв ключ, MASQUE-туннель не узнаёт собственный индекс",
+		},
+		{
 			name:  "записи NDMS",
 			setup: func(*occEnv) {},
 			src:   func(*occEnv) opkgtun.Source { return opkgtun.Source{Name: "n", Read: ndmsHolders(adapter, nil)} },
@@ -278,5 +300,95 @@ func mustCreateTunnel(t *testing.T, e *occEnv, id, name string) {
 	t.Helper()
 	if err := e.awg.Create(&storage.AWGTunnel{ID: id, Name: name}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOwnersAll_AndOwnedIndices_IncludeMasque(t *testing.T) {
+	e := newOccEnv(t)
+	wsStore, err := warpscout.NewStore(t.TempDir(), noopCipherForOwnersTest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wsStore.SaveMasqueTunnel(warpscout.MasqueTunnel{
+		ID: "masque-abc123", Name: "WARP MASQUE HEL", Enabled: true,
+		OpkgIndex: 14, Iface: "opkgtun14", NDMSName: "OpkgTun14",
+		AddressV4: "172.16.0.2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ndms := opkgtun.Source{Name: "записи NDMS", Read: func(context.Context) (opkgtun.Taken, error) {
+		return opkgtun.Taken{}, nil
+	}}
+	live := opkgtun.Source{Name: "живые интерфейсы", Read: func(context.Context) (opkgtun.Taken, error) {
+		return opkgtun.Taken{}, nil
+	}}
+	owners := newOpkgTunOwners(ndms, live, e.awg, e.settings, wsStore)
+
+	owned, err := owners.ownedIndices(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// MASQUE намеренно не скрывается в ownedIndices, чтобы CatalogImpl.systemEntries
+	// отдавал OpkgTun14 для DNS/статических/клиентских маршрутов.
+	if owned[14] {
+		t.Fatalf("ownedIndices не должен скрывать индекс 14 MASQUE-туннеля от каталога маршрутизации: %v", owned)
+	}
+
+	pool := opkgtun.NewPool(opkgtun.CeilingForHost(), owners.all()...)
+	res, err := pool.Reserve(context.Background(), opkgtun.Want(opkgtun.TunnelHolder("awg-other", "other")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	if res.Numbers()[0] == 14 {
+		t.Fatal("пул отдал номер 14, занятый MASQUE-туннелем")
+	}
+}
+
+type noopCipherForOwnersTest struct{}
+
+func (noopCipherForOwnersTest) Encrypt(s string) (string, error) { return "enc:" + s, nil }
+func (noopCipherForOwnersTest) Decrypt(s string) (string, error) {
+	if len(s) >= 4 && s[:4] == "enc:" {
+		return s[4:], nil
+	}
+	return s, nil
+}
+
+type fakeBaseTrafficLister struct {
+	items []traffic.RunningTunnel
+}
+
+func (f fakeBaseTrafficLister) TrafficIfaces() []traffic.RunningTunnel {
+	return append([]traffic.RunningTunnel(nil), f.items...)
+}
+
+func TestCompositeTrafficLister_IncludesEnabledMasque(t *testing.T) {
+	wsStore, err := warpscout.NewStore(t.TempDir(), noopCipherForOwnersTest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mt := range []warpscout.MasqueTunnel{
+		{ID: "masque-on", Name: "DME", Enabled: true, OpkgIndex: 10, Iface: "opkgtun10", NDMSName: "OpkgTun10"},
+		{ID: "masque-off", Name: "OFF", Enabled: false, OpkgIndex: 11, Iface: "opkgtun11", NDMSName: "OpkgTun11"},
+		{ID: "masque-noif", Name: "NOIF", Enabled: true, OpkgIndex: 12, Iface: "", NDMSName: "OpkgTun12"},
+	} {
+		if err := wsStore.SaveMasqueTunnel(mt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	lister := compositeTrafficLister{
+		tunnels: fakeBaseTrafficLister{
+			items: []traffic.RunningTunnel{{ID: "awg0", BackendType: "kernel", IfaceName: "opkgtun0"}},
+		},
+		wsStore: wsStore,
+	}
+	got := lister.TrafficIfaces()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 traffic ifaces (awg0 + masque-on), got %+v", got)
+	}
+	if got[1].ID != "masque-on" || got[1].IfaceName != "opkgtun10" || got[1].NDMSName != "OpkgTun10" || got[1].BackendType != "masque" {
+		t.Fatalf("unexpected MASQUE entry in TrafficIfaces: %+v", got[1])
 	}
 }

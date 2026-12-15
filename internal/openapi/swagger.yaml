@@ -2448,6 +2448,70 @@ definitions:
         example: true
         type: boolean
     type: object
+  api.MasqueParamsDTO:
+    properties:
+      port:
+        example: 443
+        type: integer
+      sni:
+        example: yandex.ru
+        type: string
+      transport:
+        enum:
+        - http3
+        - http2
+        example: http3
+        type: string
+    type: object
+  api.MasqueTunnelDTO:
+    properties:
+      addressV4:
+        example: 172.16.0.3
+        type: string
+      createdAt:
+        type: string
+      enabled:
+        example: true
+        type: boolean
+      endpoint:
+        example: 162.159.198.2:443
+        type: string
+      id:
+        example: masque-3b602ff0
+        type: string
+      iface:
+        example: opkgtun10
+        type: string
+      lastError:
+        type: string
+      masque:
+        $ref: '#/definitions/api.MasqueParamsDTO'
+      name:
+        example: WARP MASQUE DME
+        type: string
+      ndmsName:
+        example: OpkgTun10
+        type: string
+      opkgIndex:
+        example: 10
+        type: integer
+      running:
+        example: true
+        type: boolean
+      rxBytes:
+        example: 1048576
+        type: integer
+      startedAt:
+        type: string
+      txBytes:
+        example: 524288
+        type: integer
+      warpAutopilot:
+        $ref: '#/definitions/api.WarpAutopilotDTO'
+      warpPlus:
+        example: false
+        type: boolean
+    type: object
   api.McpKeyCreateRequest:
     properties:
       name:
@@ -7408,6 +7472,10 @@ definitions:
       external:
         items:
           $ref: '#/definitions/api.ExternalTunnelDTO'
+        type: array
+      masque:
+        items:
+          $ref: '#/definitions/api.MasqueTunnelDTO'
         type: array
       system:
         items:
@@ -22208,6 +22276,153 @@ paths:
       summary: Clear WARP autopilot swap history
       tags:
       - warpscout
+  /warpscout/masque/tunnels/delete:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Delete WARP MASQUE tunnel
+      tags:
+      - warpscout
+  /warpscout/masque/tunnels/probe:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Probe WARP MASQUE tunnel connectivity
+      tags:
+      - warpscout
+  /warpscout/masque/tunnels/start:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Start WARP MASQUE tunnel
+      tags:
+      - warpscout
+  /warpscout/masque/tunnels/stop:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Stop WARP MASQUE tunnel
+      tags:
+      - warpscout
+  /warpscout/masque/tunnels/test-connectivity:
+    get:
+      parameters:
+      - description: MASQUE tunnel ID
+        in: query
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.ConnectivityResultResponse'
+      security:
+      - CookieAuth: []
+      summary: Test WARP MASQUE tunnel connectivity
+      tags:
+      - warpscout
+  /warpscout/masque/tunnels/test-ip:
+    get:
+      parameters:
+      - description: MASQUE tunnel ID
+        in: query
+        name: id
+        required: true
+        type: string
+      - description: IP check service name
+        in: query
+        name: service
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.IPResultResponse'
+      security:
+      - CookieAuth: []
+      summary: Check external IP through WARP MASQUE tunnel
+      tags:
+      - warpscout
+  /warpscout/masque/tunnels/test-speed:
+    get:
+      parameters:
+      - description: MASQUE tunnel ID
+        in: query
+        name: id
+        required: true
+        type: string
+      - description: iperf3 server host
+        in: query
+        name: server
+        required: true
+        type: string
+      - description: iperf3 server port
+        in: query
+        name: port
+        required: true
+        type: integer
+      - description: download or upload
+        in: query
+        name: direction
+        required: true
+        type: string
+      produces:
+      - text/event-stream
+      responses:
+        "200":
+          description: SSE stream
+          schema:
+            type: string
+      security:
+      - CookieAuth: []
+      summary: Stream speed test through WARP MASQUE tunnel
+      tags:
+      - warpscout
   /warpscout/proton/connect:
     post:
       consumes:
@@ -22368,6 +22583,38 @@ paths:
       security:
       - CookieAuth: []
       summary: WARP autopilot targets
+      tags:
+      - warpscout
+  /warpscout/tunnel/via:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Set cascade via route for a tunnel
+      tags:
+      - warpscout
+  /warpscout/usque/install:
+    post:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - CookieAuth: []
+      summary: Install usque binary for WARP MASQUE
       tags:
       - warpscout
 securityDefinitions:

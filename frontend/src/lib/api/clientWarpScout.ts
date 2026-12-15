@@ -1,4 +1,6 @@
 import { SubscriptionsClient } from './clientSubscriptions';
+import { m } from '$lib/i18n';
+import type { ConnectivityResult, IPResult, SpeedTestResult } from '$lib/types';
 import type {
 	ProtonAccount,
 	WarpAccount,
@@ -11,11 +13,15 @@ import type {
 	WarpFindJunkApplyRequest,
 	WarpFindJunkRequest,
 	WarpFindJunkStatus,
+	WarpMasqueProbeResult,
+	WarpMasqueTunnelStatus,
 	WarpRegisterOptions,
 	WarpScanRequest,
 	WarpScanStatus,
 	WarpScoutState,
+	WarpSetTunnelViaRequest,
 	WarpTunnelRef,
+	WarpUsqueInfo,
 } from '$lib/types/warpscout';
 
 // «WARP Сканер» (вкладка страницы диагностики): учётная запись Cloudflare
@@ -107,6 +113,13 @@ export class WarpScoutClient extends SubscriptionsClient {
 		});
 	}
 
+	async warpscoutSetTunnelVia(req: WarpSetTunnelViaRequest): Promise<WarpTunnelRef> {
+		return this.request<WarpTunnelRef>('/warpscout/tunnel/via', {
+			method: 'POST',
+			body: JSON.stringify(req),
+		});
+	}
+
 	async warpscoutSaveConfig(cfg: WarpConfig): Promise<WarpConfig> {
 		return this.request<WarpConfig>('/warpscout/config', {
 			method: 'POST',
@@ -158,5 +171,80 @@ export class WarpScoutClient extends SubscriptionsClient {
 
 	async protonDelete(): Promise<{ ok: boolean }> {
 		return this.request<{ ok: boolean }>('/warpscout/proton/delete', { method: 'POST', body: '{}' });
+	}
+
+	async warpscoutUsqueInstall(): Promise<WarpUsqueInfo> {
+		return this.request<WarpUsqueInfo>('/warpscout/usque/install', {
+			method: 'POST',
+			body: JSON.stringify({}),
+		});
+	}
+
+	async warpscoutMasqueStart(id: string): Promise<WarpMasqueTunnelStatus> {
+		return this.request<WarpMasqueTunnelStatus>('/warpscout/masque/tunnels/start', {
+			method: 'POST',
+			body: JSON.stringify({ id }),
+		});
+	}
+
+	async warpscoutMasqueStop(id: string): Promise<WarpMasqueTunnelStatus> {
+		return this.request<WarpMasqueTunnelStatus>('/warpscout/masque/tunnels/stop', {
+			method: 'POST',
+			body: JSON.stringify({ id }),
+		});
+	}
+
+	async warpscoutMasqueDelete(id: string): Promise<{ ok: boolean }> {
+		return this.request<{ ok: boolean }>('/warpscout/masque/tunnels/delete', {
+			method: 'POST',
+			body: JSON.stringify({ id }),
+		});
+	}
+
+	async warpscoutMasqueProbe(id: string): Promise<WarpMasqueProbeResult> {
+		return this.request<WarpMasqueProbeResult>('/warpscout/masque/tunnels/probe', {
+			method: 'POST',
+			body: JSON.stringify({ id }),
+			signal: AbortSignal.timeout(15000),
+		});
+	}
+
+	async checkMasqueTunnelConnectivity(id: string): Promise<ConnectivityResult> {
+		return this.request(`/warpscout/masque/tunnels/test-connectivity?id=${encodeURIComponent(id)}`);
+	}
+
+	async checkMasqueTunnelIP(id: string, serviceURL?: string): Promise<IPResult> {
+		let url = `/warpscout/masque/tunnels/test-ip?id=${encodeURIComponent(id)}`;
+		if (serviceURL) url += `&service=${encodeURIComponent(serviceURL)}`;
+		return this.request(url);
+	}
+
+	masqueTunnelSpeedTestStream(
+		id: string,
+		server: string,
+		port: number,
+		direction: 'download' | 'upload',
+		onInterval: (data: { second: number; bandwidth: number }) => void,
+		onResult: (result: SpeedTestResult) => void,
+		onError: (error: string) => void,
+	): EventSource {
+		const url = `${this.baseUrl}/warpscout/masque/tunnels/test-speed?id=${encodeURIComponent(id)}&server=${encodeURIComponent(server)}&port=${port}&direction=${direction}`;
+		const es = new EventSource(url);
+		es.addEventListener('interval', (e) => {
+			onInterval(JSON.parse(e.data));
+		});
+		es.addEventListener('result', (e) => {
+			onResult(JSON.parse(e.data));
+			es.close();
+		});
+		es.addEventListener('error', (e) => {
+			if (e instanceof MessageEvent) {
+				onError(e.data);
+			} else {
+				onError(m.api_connection_lost());
+			}
+			es.close();
+		});
+		return es;
 	}
 }

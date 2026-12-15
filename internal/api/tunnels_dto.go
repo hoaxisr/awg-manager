@@ -1,6 +1,8 @@
 package api
 
 import (
+	"time"
+
 	"github.com/hoaxisr/awg-manager/internal/tunnelid"
 )
 
@@ -68,11 +70,40 @@ type TunnelListResponse struct {
 	Data    []TunnelListItemDTO `json:"data"`
 }
 
+// MasqueParamsDTO mirrors warpscout.MasqueParams for OpenAPI responses.
+type MasqueParamsDTO struct {
+	Transport string `json:"transport" example:"http3" enums:"http3,http2"`
+	SNI       string `json:"sni,omitempty" example:"yandex.ru"`
+	Port      int    `json:"port,omitempty" example:"443"`
+}
+
+// MasqueTunnelDTO mirrors frontend MasqueDashboardTunnel for GET /tunnels/all.
+type MasqueTunnelDTO struct {
+	ID            string            `json:"id" example:"masque-3b602ff0"`
+	Name          string            `json:"name" example:"WARP MASQUE DME"`
+	Enabled       bool              `json:"enabled" example:"true"`
+	Running       bool              `json:"running" example:"true"`
+	OpkgIndex     int               `json:"opkgIndex" example:"10"`
+	Iface         string            `json:"iface" example:"opkgtun10"`
+	NDMSName      string            `json:"ndmsName" example:"OpkgTun10"`
+	AddressV4     string            `json:"addressV4" example:"172.16.0.3"`
+	Endpoint      string            `json:"endpoint" example:"162.159.198.2:443"`
+	Masque        MasqueParamsDTO   `json:"masque"`
+	WarpPlus      bool              `json:"warpPlus" example:"false"`
+	LastError     string            `json:"lastError,omitempty"`
+	StartedAt     string            `json:"startedAt,omitempty"`
+	CreatedAt     time.Time         `json:"createdAt,omitzero"`
+	RxBytes       int64             `json:"rxBytes,omitempty" example:"1048576"`
+	TxBytes       int64             `json:"txBytes,omitempty" example:"524288"`
+	WarpAutopilot *WarpAutopilotDTO `json:"warpAutopilot,omitempty"`
+}
+
 // TunnelsAllSnapshotData is the payload for GET /tunnels/all.
 type TunnelsAllSnapshotData struct {
 	Tunnels  []TunnelListItemDTO `json:"tunnels"`
 	External []ExternalTunnelDTO `json:"external"`
 	System   []SystemTunnelDTO   `json:"system"`
+	Masque   []MasqueTunnelDTO   `json:"masque,omitempty"`
 }
 
 // TunnelsAllResponse is the envelope for GET /tunnels/all.

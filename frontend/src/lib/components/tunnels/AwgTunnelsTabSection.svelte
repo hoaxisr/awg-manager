@@ -4,7 +4,7 @@
 	// состоянию страницы на ctx.* — единый проп-контекст с live-геттерами
 	// (см. awgTabContext.ts). Сторы сортировки — прямым импортом.
 	import { StatStrip, Stat, LayoutViewToggle, Button, IconButton, Badge, TableSortHeader, StatusDot, TrafficSparkline, StoreStatusBadge, Toggle } from '$lib/components/ui';
-	import { TunnelCard, ExternalTunnelCard, SystemTunnelCard, TunnelToolbarViewRow, AdoptTunnelDialog, TunnelLockGlyph } from '$lib/components/tunnels';
+	import { TunnelCard, ExternalTunnelCard, MasqueTunnelCard, SystemTunnelCard, TunnelToolbarViewRow, AdoptTunnelDialog, TunnelLockGlyph } from '$lib/components/tunnels';
 	import { EmptyState } from '$lib/components/layout';
 	import { awgTunnelTableSort } from '$lib/stores/tunnelTableSort';
 	import { formatBitRate, formatBytes } from '$lib/utils/format';
@@ -16,7 +16,7 @@
 	import { formatRelativeTime, formatDuration } from '$lib/utils/format';
 	import { type AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
 	import { goto } from '$app/navigation';
-	import { tunnels } from '$lib/stores/tunnels';
+	import { tunnels, formatMasqueProbeTitle } from '$lib/stores/tunnels';
 	import TunnelListActions from '$lib/components/ui/TunnelListActions.svelte';
 	import DefaultRouteBadge from '$lib/components/tunnels/DefaultRouteBadge.svelte';
 	import WarpAutopilotBadge from '$lib/components/tunnels/WarpAutopilotBadge.svelte';
@@ -34,6 +34,7 @@
 
 	// Свёрнутость секции «Внешние» — удобство одного зрителя, в localStorage.
 	const externalCollapsed = createPersistedFlag('awg-manager-external-tunnels-collapsed', false);
+	const masqueProbeMap = tunnels.masqueProbeMap;
 </script>
 
 {#snippet externalToggle()}
@@ -53,7 +54,7 @@
 	<Download size={14} strokeWidth={2} aria-hidden="true" />
 {/snippet}
 
-{#if ctx.awgList.length === 0 && ctx.systemList.length === 0}
+{#if ctx.awgList.length === 0 && ctx.masqueList.length === 0 && ctx.systemList.length === 0}
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
 	class="ghost-terminal"
@@ -206,7 +207,7 @@
 				<Stat
 					value={`${ctx.awgSummaryActive}/${ctx.awgSummaryTotal}`}
 					label={m.tunnels_unit_tunnels({ count: ctx.awgSummaryActive })}
-					sub={`AWG ${ctx.awgList.length} · system ${ctx.visibleSystemList.length} · external ${ctx.externalList.length}`}
+					sub={`AWG ${ctx.awgList.length}${ctx.masqueList.length > 0 ? ` · MASQUE ${ctx.masqueList.length}` : ''} · system ${ctx.visibleSystemList.length} · external ${ctx.externalList.length}`}
 				/>
 				<Stat
 					value={formatBitRate(ctx.awgSummaryPeak.rate)}
@@ -427,6 +428,137 @@
 							onDelete={() => ctx.requestDelete(tunnel.id)}
 							deleteDisabled={!!tunnel.locked}
 							deleteTitle={tunnel.locked ? m.tunnels_card_locked_title() : m.tunnels_delete_tunnel_title({ name: tunnel.name })}
+							deleting={ctx.deleteLoading[tunnel.id] ?? false}
+						/>
+					</div>
+				</div>
+			{/each}
+
+			{#each ctx.sortedFilteredMasqueList as tunnel (tunnel.id)}
+				{@const isEndpointShown = ctx.endpointVisible('masque', tunnel.id)}
+				{@const rate = ctx.latestRate(tunnel.id)}
+				{@const spark = ctx.sparklineSeries(tunnel.id)}
+				{@const transportLabel = tunnel.masque?.transport === 'http2' ? 'HTTP/2' : 'HTTP/3'}
+				{@const probe = $masqueProbeMap.get(tunnel.id)}
+				{@const probeDown = tunnel.running && probe?.state === 'disconnected'}
+				{@const dotVariant = tunnel.running ? (probeDown ? 'error' : 'success') : tunnel.enabled ? 'warning' : 'muted'}
+				{@const dotLabel = tunnel.running ? (probeDown ? m.tunnels_card_status_no_link() : m.tunnels_status_active()) : tunnel.enabled ? m.tunnels_masque_connecting() : m.tunnels_status_off()}
+				<div class="awg-list-row">
+					<div class="awg-list-cell awg-list-cell-toggle">
+						<Toggle
+							checked={tunnel.enabled || tunnel.running}
+							controlled
+							size="sm"
+							variant="flip"
+							tint={!tunnel.running && tunnel.enabled ? (tunnel.lastError ? 'recovering' : 'starting') : undefined}
+							disabled={ctx.toggleLoading[tunnel.id] ?? false}
+							onchange={() => ctx.handleMasqueToggleOnOff(tunnel.id)}
+						/>
+					</div>
+					<div class="awg-list-cell awg-list-cell-name">
+						<div class="tunnel-list-name-stack">
+							<TunnelTitleRow
+								title={tunnel.name}
+								showDot={false}
+								onTitleClick={() => ctx.openDetail(tunnel.id)}
+							>
+								{#snippet badges()}
+									<WarpAutopilotBadge autopilot={tunnel.warpAutopilot} />
+									<span class="awg-inline-badge">MASQUE</span>
+									<span class="awg-inline-badge awg-inline-badge--muted">{transportLabel}</span>
+									{#if tunnel.warpPlus}
+										<span class="awg-inline-badge">WARP+</span>
+									{/if}
+								{/snippet}
+							</TunnelTitleRow>
+							<TunnelMetaText>
+								{tunnel.addressV4 || '—'}
+								<span class="meta-dot" aria-hidden="true">·</span>
+								{tunnel.iface || tunnel.ndmsName}
+								<span class="meta-dot" aria-hidden="true">·</span>
+								MTU 1280
+							</TunnelMetaText>
+							<TunnelMetaText mono>
+								Uptime {tunnel.running && tunnel.startedAt ? formatDuration(secondsSince(tunnel.startedAt)) : '—'}
+							</TunnelMetaText>
+						</div>
+					</div>
+					<div class="awg-list-cell awg-list-cell-status">
+						<div class="awg-list-status-stack">
+							<div class="awg-list-status-line">
+								<StatusDot
+									variant={dotVariant}
+									pulse={tunnel.enabled && !tunnel.running}
+									ariaLabel={dotLabel}
+								/>
+								<span class="awg-list-status-text">{dotLabel}</span>
+							</div>
+							{#if tunnel.lastError}
+								<div class="awg-list-sub awg-list-sub--error awg-list-sub--clamped" title={tunnel.lastError}>{tunnel.lastError}</div>
+							{:else}
+								<div class="awg-list-sub">{tunnel.ndmsName}</div>
+							{/if}
+							{#if tunnel.running}
+								<div class="awg-list-connectivity-row">
+									<TunnelPingButton
+										layout="list"
+										connectivity={probe ? probe.state : 'idle'}
+										latencyMs={probe?.latencyMs ?? null}
+										checking={probe?.state === 'checking'}
+										title={formatMasqueProbeTitle(probe)}
+										onclick={() => void tunnels.probeMasque(tunnel.id)}
+									/>
+								</div>
+							{/if}
+						</div>
+					</div>
+					<div class="awg-list-cell">
+						<div class="awg-list-kv-primary awg-list-mono awg-endpoint-line">
+							<span class="awg-endpoint-value" title={isEndpointShown ? ctx.endpointHost(tunnel.endpoint) : ''}>
+								{#if tunnel.endpoint}
+									{isEndpointShown ? ctx.endpointHost(tunnel.endpoint) : '•••••••••'}
+								{:else}
+									—
+								{/if}
+							</span>
+							{#if tunnel.endpoint}
+								<button
+									type="button"
+									class="awg-endpoint-eye"
+									onclick={() => ctx.toggleEndpointVisible('masque', tunnel.id)}
+									title={isEndpointShown ? m.common_hide() : m.common_show()}
+								>
+									{#if isEndpointShown}
+										<Eye size={14} aria-hidden="true" />
+									{:else}
+										<EyeOff size={14} aria-hidden="true" />
+									{/if}
+								</button>
+							{/if}
+							{#if ctx.endpointPort(tunnel.endpoint)}
+								<span class="awg-endpoint-port">:{ctx.endpointPort(tunnel.endpoint)}</span>
+							{/if}
+						</div>
+						<div class="awg-list-sub">{tunnel.masque?.sni || '—'}</div>
+					</div>
+					<div class="awg-list-cell awg-list-cell-rate">
+						<TunnelListTrafficCell
+							rxRate={rate.rx}
+							txRate={rate.tx}
+							rxData={spark.rx}
+							txData={spark.tx}
+							onclick={() => ctx.openDetail(tunnel.id)}
+							title={m.tunnels_awg_open_details()}
+						/>
+					</div>
+					<div class="awg-list-cell awg-list-cell-actions tunnel-list-cell--actions">
+						<TunnelListActions
+							editHref="/diagnostics?tab=warpscout"
+							editTitle={m.tunnels_masque_edit_title()}
+							onTest={() => ctx.openAwgDiagnostics(tunnel.id, tunnel.name, 'masque')}
+							onDelete={() => ctx.requestMasqueDelete(tunnel.id)}
+							deleteDisabled={ctx.deleteLoading[tunnel.id] ?? false}
+							deleteTitle={m.tunnels_delete_tunnel_title({ name: tunnel.name })}
 							deleting={ctx.deleteLoading[tunnel.id] ?? false}
 						/>
 					</div>
@@ -706,6 +838,19 @@
 					onLockClick={() => ctx.handleLockClick(tunnel.id)}
 				/>
 			{/each}
+			{#each ctx.sortedFilteredMasqueList as tunnel, i (tunnel.id)}
+				<MasqueTunnelCard
+					{tunnel}
+					view={awgGridView}
+					toggleLoading={ctx.toggleLoading[tunnel.id] ?? false}
+					deleteLoading={ctx.deleteLoading[tunnel.id] ?? false}
+					autoConnectivityNonce={ctx.awgAutoConnectivityNonce}
+					autoConnectivityDelayMs={(ctx.sortedFilteredAwgList.length + i) * 180}
+					onToggleOnOff={() => ctx.handleMasqueToggleOnOff(tunnel.id)}
+					ondelete={() => ctx.requestMasqueDelete(tunnel.id)}
+					ondetail={(id) => ctx.openDetail(id)}
+				/>
+			{/each}
 			{#each ctx.sortedFilteredSystemList as tunnel (tunnel.id)}
 				<SystemTunnelCard
 					{tunnel}
@@ -750,6 +895,15 @@
 {/if}
 
 <style>
+	.awg-list-sub--clamped {
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+		overflow-wrap: anywhere;
+	}
+
 	.awg-ext-conflict {
 		color: var(--color-warning, #e0af68);
 	}

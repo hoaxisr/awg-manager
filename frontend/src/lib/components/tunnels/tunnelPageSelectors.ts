@@ -7,6 +7,7 @@ import type {
 	TunnelListItem,
 	SystemTunnel,
 	ExternalTunnel,
+	MasqueDashboardTunnel,
 	SingboxTunnel,
 	Subscription,
 	SingboxTraffic,
@@ -178,6 +179,59 @@ export function sortFilterAwgList(
 					),
 					asc,
 				);
+		}
+	});
+}
+
+function masqueStartedMs(t: MasqueDashboardTunnel): number | null {
+	if (!t.running || !t.startedAt) return null;
+	const ms = new Date(t.startedAt).getTime();
+	return Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
+export function sortFilterMasqueList(
+	list: MasqueDashboardTunnel[],
+	rawQuery: string,
+	sortBy: AwgTunnelSortKey | null,
+	asc: boolean,
+): MasqueDashboardTunnel[] {
+	const query = rawQuery.trim().toLowerCase();
+	const filtered = list.filter((tunnel) =>
+		matchQuery(
+			[
+				tunnel.name,
+				tunnel.iface,
+				tunnel.ndmsName,
+				tunnel.id,
+				tunnel.addressV4,
+				tunnel.endpoint,
+				tunnel.masque?.transport,
+				tunnel.masque?.sni,
+				'masque',
+				'warp',
+			],
+			query,
+		),
+	);
+	if (!sortBy) return filtered;
+	return [...filtered].sort((a, b) => {
+		switch (sortBy) {
+			case 'name':
+				return applyDirection(compareString(a.name, b.name), asc);
+			case 'status':
+				return applyDirection(
+					compareNullableNumber(a.running ? 0 : a.enabled ? 1 : 2, b.running ? 0 : b.enabled ? 1 : 2, false),
+					asc,
+				);
+			case 'endpoint':
+				return applyDirection(compareString(a.endpoint, b.endpoint), asc);
+			case 'traffic':
+				return applyDirection(
+					compareNullableNumber((a.rxBytes ?? 0) + (a.txBytes ?? 0), (b.rxBytes ?? 0) + (b.txBytes ?? 0), false),
+					asc,
+				);
+			case 'handshake':
+				return applyDirection(compareNullableNumber(masqueStartedMs(a), masqueStartedMs(b)), asc);
 		}
 	});
 }
@@ -473,12 +527,22 @@ export function computeAwgSummaryPeak(
 	awgList: TunnelListItem[],
 	visibleSystemList: SystemTunnel[],
 	windowRates: (id: string) => { rx: number[]; tx: number[] },
+	masqueList: MasqueDashboardTunnel[] = [],
 ): { rate: number; name: string } {
 	let rate = 0;
 	let name = '—';
 
 	for (const tunnel of awgList) {
 		if (!isManagedTunnelOn(tunnel)) continue;
+		const combined = peakCombinedRate(windowRates(tunnel.id));
+		if (combined > rate) {
+			rate = combined;
+			name = tunnel.name;
+		}
+	}
+
+	for (const tunnel of masqueList) {
+		if (!tunnel.running) continue;
 		const combined = peakCombinedRate(windowRates(tunnel.id));
 		if (combined > rate) {
 			rate = combined;
@@ -502,11 +566,20 @@ export function computeAwgTrafficLeader(
 	awgList: TunnelListItem[],
 	visibleSystemList: SystemTunnel[],
 	externalList: ExternalTunnel[],
+	masqueList: MasqueDashboardTunnel[] = [],
 ): { bytes: number; name: string } {
 	let bytes = 0;
 	let name = '—';
 
 	for (const tunnel of awgList) {
+		const total = (tunnel.rxBytes ?? 0) + (tunnel.txBytes ?? 0);
+		if (total > bytes) {
+			bytes = total;
+			name = tunnel.name;
+		}
+	}
+
+	for (const tunnel of masqueList) {
 		const total = (tunnel.rxBytes ?? 0) + (tunnel.txBytes ?? 0);
 		if (total > bytes) {
 			bytes = total;

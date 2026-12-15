@@ -13,6 +13,7 @@ import {
 	matchQuery,
 	sortFilterAwgList,
 	sortFilterExternalList,
+	sortFilterMasqueList,
 	sortFilterSingboxTunnels,
 	sortFilterSubscriptionsActiveCards,
 	sortFilterSubscriptionsListRows,
@@ -25,6 +26,7 @@ import type {
 	TunnelListItem,
 	SystemTunnel,
 	ExternalTunnel,
+	MasqueDashboardTunnel,
 	SingboxTunnel,
 	Subscription,
 	SingboxTraffic,
@@ -290,5 +292,70 @@ describe('сводные статистики', () => {
 		expect(stats.avgDelayMs).toBe(40); // только активные сэмплируют
 		expect(stats.leaderName).toBe('Act');
 		expect(stats.leaderSharePct).toBe(75);
+	});
+});
+describe('MASQUE селекторы дашборда', () => {
+	const m1: MasqueDashboardTunnel = {
+		id: 'masque-1',
+		name: 'WARP MASQUE DME',
+		enabled: true,
+		running: true,
+		opkgIndex: 10,
+		iface: 'opkgtun10',
+		ndmsName: 'OpkgTun10',
+		addressV4: '172.16.0.3',
+		endpoint: '162.159.198.2:443',
+		masque: { transport: 'http3', sni: 'consumer-masque.cloudflareclient.com', port: 443 },
+		warpPlus: false,
+		createdAt: '2026-12-02T10:00:00Z',
+		rxBytes: 500,
+		txBytes: 300,
+	};
+	const m2: MasqueDashboardTunnel = {
+		id: 'masque-2',
+		name: 'WARP MASQUE HEL',
+		enabled: false,
+		running: false,
+		opkgIndex: 11,
+		iface: 'opkgtun11',
+		ndmsName: 'OpkgTun11',
+		addressV4: '172.16.0.4',
+		endpoint: '162.159.198.2:443',
+		masque: { transport: 'http2', sni: 'ozon.ru', port: 443 },
+		warpPlus: true,
+		createdAt: '2026-12-02T10:00:00Z',
+		rxBytes: 100,
+		txBytes: 50,
+	};
+
+	it('sortFilterMasqueList фильтрует по sni/transport/iface и сортирует по статусу/трафику/handshake', () => {
+		expect(sortFilterMasqueList([m1, m2], 'ozon', null, true).map((x) => x.id)).toEqual(['masque-2']);
+		expect(sortFilterMasqueList([m2, m1], '', 'status', true).map((x) => x.id)).toEqual(['masque-1', 'masque-2']);
+		expect(sortFilterMasqueList([m2, m1], '', 'traffic', false).map((x) => x.id)).toEqual(['masque-1', 'masque-2']);
+
+		const runningOlder: MasqueDashboardTunnel = { ...m1, startedAt: '2026-12-02T10:00:00Z' };
+		const stoppedZeroTime: MasqueDashboardTunnel = { ...m2, startedAt: '0001-01-01T00:00:00Z' };
+		expect(sortFilterMasqueList([stoppedZeroTime, runningOlder], '', 'handshake', true).map((x) => x.id)).toEqual([
+			'masque-1',
+			'masque-2',
+		]);
+	});
+
+	it('computeAwgSummaryPeak и computeAwgTrafficLeader учитывают MASQUE-туннели', () => {
+		const peak = computeAwgSummaryPeak(
+			[awg({ id: 'a1', name: 'A1' })],
+			[],
+			(id) => (id === 'masque-1' ? { rx: [2_000_000], tx: [1_000_000] } : { rx: [100], tx: [100] }),
+			[m1],
+		);
+		expect(peak).toEqual({ rate: 3_000_000, name: 'WARP MASQUE DME' });
+
+		const leader = computeAwgTrafficLeader(
+			[awg({ id: 'a1', name: 'A1', rxBytes: 10, txBytes: 10 })],
+			[],
+			[],
+			[m1],
+		);
+		expect(leader).toEqual({ bytes: 800, name: 'WARP MASQUE DME' });
 	});
 });

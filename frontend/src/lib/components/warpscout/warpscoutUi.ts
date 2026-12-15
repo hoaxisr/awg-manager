@@ -10,6 +10,7 @@ import type {
 	WarpFindJunkStatus,
 	WarpHit,
 	WarpJunkAttempt,
+	WarpMasqueParams,
 	WarpProfile,
 	WarpProfileMode,
 	WarpRouteRef,
@@ -166,9 +167,25 @@ export function modeLabel(mode: WarpTargetMode): string {
 			return 'Native WG';
 		case 'system':
 			return m.warpscout_mode_system();
+		case 'masque':
+			return m.warpscout_mode_masque();
 		default:
 			return mode;
 	}
+}
+
+export function masqueTransportLabel(tr: string | undefined): string {
+	return tr === 'http2' ? 'HTTP/2' : 'HTTP/3';
+}
+
+export function masqueSummary(p: WarpMasqueParams | undefined | null): string {
+	if (!p) return '';
+	const tr = masqueTransportLabel(p.transport);
+	return p.sni ? `${tr} · ${p.sni}` : tr;
+}
+
+export function hitKey(h: WarpHit): string {
+	return h.masque ? `${h.endpoint}|${h.masque.transport}|${h.masque.sni}` : h.endpoint;
 }
 
 /** Эмодзи-флаг по ISO 3166-1 alpha-2 (пусто для нестандартных кодов). */
@@ -461,6 +478,19 @@ export function sanitizeFilters(f: WarpFilters): WarpFilters {
 		delete out.adaptive;
 		delete out.searchSeconds;
 	}
+	if (out.protocol === 'masque') {
+		const mt = (out.masqueTransport ?? '').trim().toLowerCase();
+		out.masqueTransport = mt === 'http3' || mt === 'http2' || mt === 'auto' ? mt : undefined;
+		const sp = (out.masqueSniPreset ?? '').trim().toLowerCase();
+		out.masqueSniPreset =
+			sp === 'ru_whitelist' || sp === 'cdn' || sp === 'custom' ? sp : undefined;
+		const sni = (out.masqueSni ?? '').trim();
+		out.masqueSni = sni || undefined;
+	} else {
+		delete out.masqueTransport;
+		delete out.masqueSniPreset;
+		delete out.masqueSni;
+	}
 	return out;
 }
 
@@ -526,6 +556,12 @@ function canonicalFiltersView(f: WarpFilters): Record<string, unknown> {
 		: rawSec === null || rawSec === undefined || rawSec === ''
 			? LIMITS.searchSeconds.def
 			: Number(rawSec);
+	const isMasque = f.protocol === 'masque';
+	const mt = isMasque ? (f.masqueTransport ?? '').trim().toLowerCase() : '';
+	const masqueTransport = mt === 'http3' || mt === 'http2' ? mt : '';
+	const sp = isMasque ? (f.masqueSniPreset ?? '').trim().toLowerCase() : '';
+	const masqueSniPreset = sp === 'ru_whitelist' || sp === 'cdn' || sp === 'custom' ? sp : '';
+	const masqueSni = isMasque && masqueSniPreset === 'custom' ? (f.masqueSni ?? '').trim() : '';
 	return {
 		protocol: f.protocol,
 		excludeColos: f.excludeColos ?? [],
@@ -536,6 +572,9 @@ function canonicalFiltersView(f: WarpFilters): Record<string, unknown> {
 		ports: f.ports && f.ports.length > 0 ? f.ports : undefined,
 		adaptive,
 		searchSeconds,
+		masqueTransport,
+		masqueSniPreset,
+		masqueSni,
 	};
 }
 
@@ -780,9 +819,10 @@ export function suggestFreeTunnelIpv4(
 		const candidate = `${a}.${b}.${c}.${last}`;
 		if (!occupied.has(candidate)) return candidate + suffix;
 	}
-	for (let sub = 1; sub <= 254; sub++) {
+	for (let offset = 1; offset <= 16; offset++) {
+		const sub = (c + offset) & 0xff;
 		for (let last = 2; last <= 254; last++) {
-			const candidate = `172.16.${sub}.${last}`;
+			const candidate = `${a}.${b}.${sub}.${last}`;
 			if (!occupied.has(candidate)) return candidate + suffix;
 		}
 	}

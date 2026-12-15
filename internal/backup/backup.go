@@ -414,6 +414,9 @@ func shouldSkip(rel string) bool {
 	if rel == "run" || strings.HasPrefix(rel, "run/") {
 		return true
 	}
+	if rel == "usque-runtime" || strings.HasPrefix(rel, "usque-runtime/") {
+		return true
+	}
 	if rel == "locks" || strings.HasPrefix(rel, "locks/") {
 		return true
 	}

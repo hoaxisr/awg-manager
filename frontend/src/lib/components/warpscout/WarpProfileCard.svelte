@@ -20,6 +20,7 @@
 		onenable: (on: boolean) => void;
 		ondelete: () => void;
 		onresetstats?: () => void;
+		ontargetschanged?: () => void | Promise<void>;
 	}
 
 	let {
@@ -32,6 +33,7 @@
 		onenable,
 		ondelete,
 		onresetstats,
+		ontargetschanged,
 	}: Props = $props();
 
 	// Новый профиль (туннель ещё не выбран) открыт сразу и остаётся открытым
@@ -77,6 +79,10 @@
 					<span class="tgt-pill warn">{m.warpscout_target_missing_pill({ id: profile.targetId })}</span>
 				{:else}
 					<span class="tgt-pill warn">{m.warpscout_pick_tunnel_pill()}</span>
+				{/if}
+
+				{#if tgt?.viaLabel}
+					<span class="tgt-pill">{m.warpscout_via_route_pill({ name: tgt.viaLabel })}</span>
 				{/if}
 
 				{#if ep}
@@ -142,7 +148,7 @@
 				<span class="dot">·</span>
 				<span>ISO: <span class="mono">{profile.filters.allowedCountries.join(', ')}</span></span>
 			{/if}
-			{#if profile.filters.protocol !== 'wg' && profile.filters.adaptive}
+			{#if profile.filters.protocol === 'awg' && profile.filters.adaptive}
 				<span class="dot">·</span>
 				<span>{m.warpscout_filters_summary_adaptive()}</span>
 			{/if}
@@ -182,7 +188,7 @@
 	{/if}
 
 	{#if expanded}
-		<WarpProfileEditor bind:profile {targets} {idPrefix} />
+		<WarpProfileEditor bind:profile {targets} {idPrefix} {ontargetschanged} />
 	{/if}
 </div>
 

@@ -17,6 +17,7 @@
 		WarpRouteRef,
 		WarpScanStatus,
 		WarpTunnelRef,
+		WarpUsqueInfo,
 	} from '$lib/types/warpscout';
 	import WarpCreateTunnelModal from './WarpCreateTunnelModal.svelte';
 	import WarpFiltersEditor from './WarpFiltersEditor.svelte';
@@ -36,6 +37,7 @@
 	interface Props {
 		scan: WarpScanStatus;
 		engineAvailable: boolean;
+		usque?: WarpUsqueInfo;
 		hasAccount: boolean;
 		accountAddressV4?: string;
 		targets: WarpTunnelRef[];
@@ -56,6 +58,7 @@
 	let {
 		scan,
 		engineAvailable,
+		usque,
 		hasAccount,
 		accountAddressV4 = '',
 		targets,
@@ -76,8 +79,32 @@
 	let maxHitsInput = $state(String(LIMITS.maxHits.def));
 	let starting = $state(false);
 	let stopping = $state(false);
+	let installingUsque = $state(false);
 	let now = $state(Date.now());
 	let mobileFiltersOpen = $state(false);
+
+	const isMasqueProto = $derived(filters.protocol === 'masque');
+	const usqueAvailable = $derived(Boolean(usque?.available));
+	const scanDisabled = $derived(
+		isMasqueProto
+			? !usqueAvailable || findJunkRunning
+			: !engineAvailable || !hasAccount || findJunkRunning,
+	);
+	const scanDisabledTitle = $derived(
+		isMasqueProto
+			? !usqueAvailable
+				? m.warpscout_masque_need_usque()
+				: findJunkRunning
+					? m.warpscout_err_busy()
+					: undefined
+			: !engineAvailable
+				? m.warpscout_err_engine_missing()
+				: !hasAccount
+					? m.warpscout_scan_need_account_hint()
+					: findJunkRunning
+						? m.warpscout_err_busy()
+						: undefined,
+	);
 
 	const filterSummaryChips = $derived.by(() => {
 		const out: string[] = [];
@@ -131,7 +158,22 @@
 	const headerProtocolOptions = $derived<SegmentedOption<WarpProtocol>[]>([
 		{ value: 'awg', label: m.warpscout_proto_awg_short() },
 		{ value: 'wg', label: 'WireGuard' },
+		{ value: 'masque', label: m.warpscout_proto_masque() },
 	]);
+
+	async function installUsque(): Promise<void> {
+		if (installingUsque) return;
+		installingUsque = true;
+		try {
+			const res = await api.warpscoutUsqueInstall();
+			notifications.success(m.warpscout_masque_installed_ok({ path: res.path || '/opt/sbin/usque' }));
+			await onchanged();
+		} catch (e) {
+			notifications.error(warpErrorMessage(e));
+		} finally {
+			installingUsque = false;
+		}
+	}
 
 	$effect(() => {
 		if (!running) return;
@@ -191,15 +233,16 @@
 	}
 
 	async function exportConf(h: WarpHit): Promise<void> {
-		if (exportingEp) return;
+		if (exportingEp || h.masque) return;
+		const protocol = filters.protocol === 'wg' ? 'wg' : 'awg';
 		exportingEp = h.endpoint;
 		try {
 			const req: WarpExportRequest = {
 				endpoint: h.endpoint,
 				colo: h.colo || undefined,
-				protocol: filters.protocol,
+				protocol,
 			};
-			if (filters.protocol === 'awg' && h.awg) {
+			if (protocol === 'awg' && h.awg) {
 				req.awg = h.awg;
 			}
 			const res = await api.warpscoutExport(req);
@@ -263,14 +306,8 @@
 					size="sm"
 					loading={starting}
 					onclick={startScan}
-					disabled={!engineAvailable || !hasAccount || findJunkRunning}
-					title={!engineAvailable
-						? m.warpscout_err_engine_missing()
-						: !hasAccount
-							? m.warpscout_scan_need_account_hint()
-							: findJunkRunning
-								? m.warpscout_err_busy()
-								: undefined}
+					disabled={scanDisabled}
+					title={scanDisabledTitle}
 				>
 					{#snippet iconBefore()}<Play size={13} />{/snippet}
 					{m.warpscout_scan_btn()}
@@ -301,6 +338,30 @@
 			<WarpFiltersEditor bind:filters hideProtocol disabled={running} idPrefix="scan" />
 		</div>
 	</div>
+
+	<!-- Плашка установки usque при выборе MASQUE -->
+	{#if isMasqueProto && !usqueAvailable}
+		<div class="usque-install-bar">
+			<div class="uib-text">
+				<b>{m.warpscout_masque_install_title({ version: usque?.pinnedVersion || '4.2.1' })}</b>
+				<span class="uib-desc">
+					{usque?.installAvailable === false
+						? m.warpscout_masque_install_unsupported()
+						: m.warpscout_masque_install_desc()}
+				</span>
+			</div>
+			{#if usque?.installAvailable !== false}
+				<Button
+					size="sm"
+					variant="primary"
+					loading={installingUsque || Boolean(usque?.installing)}
+					onclick={installUsque}
+				>
+					{m.warpscout_masque_install_btn()}
+				</Button>
+			{/if}
+		</div>
+	{/if}
 
 	<!-- Прогресс сканирования -->
 	{#if running || scan.total > 0 || scan.error}
@@ -337,7 +398,7 @@
 
 	<!-- Область результатов / пустое состояние -->
 	<div class="results-area">
-		{#if !hasAccount}
+		{#if !hasAccount && !isMasqueProto}
 			<EmptyState title={m.warpscout_empty_need_acct_title()} description={m.warpscout_empty_need_acct_desc()}>
 				{#snippet icon()}<Radar />{/snippet}
 			</EmptyState>
@@ -353,9 +414,11 @@
 		{:else if !running}
 			<EmptyState
 				title={m.warpscout_empty_ready_title()}
-				description={filters.protocol === 'awg'
-					? m.warpscout_empty_ready_awg({ route: effectiveRoute })
-					: m.warpscout_empty_ready_wg({ route: effectiveRoute })}
+				description={isMasqueProto
+					? m.warpscout_masque_ready_desc()
+					: filters.protocol === 'awg'
+						? m.warpscout_empty_ready_awg({ route: effectiveRoute })
+						: m.warpscout_empty_ready_wg({ route: effectiveRoute })}
 			>
 				{#snippet icon()}<Radar />{/snippet}
 			</EmptyState>
@@ -367,6 +430,7 @@
 	<WarpCreateTunnelModal
 		hit={createHit}
 		{filters}
+		{usque}
 		{accountAddressV4}
 		{targets}
 		{usedIpv4}
@@ -544,6 +608,28 @@
 	}
 	.results-area {
 		padding: 0.65rem 0.85rem;
+	}
+	.usque-install-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.65rem;
+		padding: 0.55rem 0.85rem;
+		background: var(--color-warning-tint);
+		border-bottom: 1px solid var(--color-warning-border);
+		flex-wrap: wrap;
+	}
+	.uib-text {
+		display: flex;
+		flex-direction: column;
+		gap: 0.12rem;
+		font-size: 0.77rem;
+		min-width: 0;
+		flex: 1 1 14rem;
+	}
+	.uib-desc {
+		font-size: 0.72rem;
+		color: var(--color-text-secondary);
 	}
 	.mono {
 		font-family: var(--font-mono);

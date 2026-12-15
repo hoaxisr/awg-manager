@@ -47,6 +47,7 @@ func skipSlowRequestLog(path string) bool {
 		"/api/terminal/ws",
 		"/api/test/speed/stream",
 		"/api/system-tunnels/test-speed",
+		"/api/warpscout/masque/tunnels/test-speed",
 		"/api/singbox/tunnels/test/speed/stream":
 		return true
 	default:

@@ -40,6 +40,22 @@
 	</Modal>
 {/if}
 
+{#if ctx.deleteMasqueConfirmId}
+	{@const tunnelName = ctx.masqueList.find(t => t.id === ctx.deleteMasqueConfirmId)?.name ?? ctx.deleteMasqueConfirmId}
+	<Modal
+		open={true}
+		title={m.tunnels_modals_delete_tunnel_title()}
+		size="sm"
+		onclose={() => ctx.deleteMasqueConfirmId = null}
+	>
+		<p class="confirm-text">{m.tunnels_modals_delete_tunnel_lead()} <strong>{tunnelName}</strong>?</p>
+		{#snippet actions()}
+			<Button variant="secondary" size="md" onclick={() => ctx.deleteMasqueConfirmId = null}>{m.common_cancel()}</Button>
+			<Button variant="danger" size="md" onclick={() => ctx.handleMasqueDelete(ctx.deleteMasqueConfirmId!)}>{m.common_delete()}</Button>
+		{/snippet}
+	</Modal>
+{/if}
+
 {#if ctx.confirmExternalDelete}
 	<Modal
 		open={true}
@@ -135,13 +151,14 @@
 
 {#if ctx.detailId}
 	{@const managed = ctx.awgList.find((x) => x.id === ctx.detailId)}
+	{@const masque = ctx.masqueList.find((x) => x.id === ctx.detailId)}
 	{@const sys = ctx.systemList.find((x) => x.id === ctx.detailId)}
-	{#if managed || sys}
+	{#if managed || masque || sys}
 		<TrafficChartModal
 			open={true}
 			tunnelId={ctx.detailId}
-			tunnelName={managed?.name ?? sys?.description ?? ctx.detailId}
-			ifaceName={managed?.interfaceName ?? sys?.interfaceName ?? ''}
+			tunnelName={managed?.name ?? masque?.name ?? sys?.description ?? ctx.detailId}
+			ifaceName={managed?.interfaceName ?? masque?.iface ?? sys?.interfaceName ?? ''}
 			onclose={ctx.closeDetail}
 		/>
 	{/if}

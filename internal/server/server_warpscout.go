@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -48,10 +49,14 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 		return nil
 	}
 	log := logging.NewScopedLogger(s.loggingService, logging.GroupTunnel, logging.SubWarpScout)
-	store, err := warpscout.NewStore(s.settings.DataDir(), warpscout.NewLocalCipher(s.settings.DataDir()))
-	if err != nil {
-		log.Warn("init", "warpscout", "Хранилище недоступно: "+err.Error())
-		return nil
+	store := s.warpScoutStore
+	if store == nil {
+		var err error
+		store, err = warpscout.NewStore(s.settings.DataDir(), warpscout.NewLocalCipher(s.settings.DataDir()))
+		if err != nil {
+			log.Warn("init", "warpscout", "Хранилище недоступно: "+err.Error())
+			return nil
+		}
 	}
 	// Восстановление из резервной копии заменяет warpscout.json на диске и
 	// перезапускает демон; до перезапуска состояние из памяти писать нельзя —
@@ -172,12 +177,46 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 					})
 				}
 			}
+			if ops.MasqueStatuses != nil {
+				for _, mt := range ops.MasqueStatuses() {
+					if mt.Iface == "" || seen[mt.Iface] {
+						continue
+					}
+					seen[mt.Iface] = true
+					out = append(out, warpscout.RouteRef{
+						Name:       mt.Iface,
+						Label:      mt.Name,
+						Kind:       "warp",
+						Up:         mt.Running,
+						TunnelMode: warpscout.TargetMasque,
+						TunnelID:   mt.ID,
+					})
+				}
+			}
 			return out
 		},
-		ObfuscationSources:  ops.ObfuscationSources,
-		UsedIPv4:            ops.UsedIPv4,
+		ObfuscationSources: ops.ObfuscationSources,
+		UsedIPv4: func(ctx context.Context) []string {
+			seen := map[string]bool{}
+			for _, ip := range ops.UsedIPv4(ctx) {
+				seen[ip] = true
+			}
+			for _, mt := range store.MasqueTunnels() {
+				if mt.AddressV4 != "" {
+					seen[mt.AddressV4] = true
+				}
+			}
+			out := make([]string, 0, len(seen))
+			for ip := range seen {
+				out = append(out, ip)
+			}
+			sort.Strings(out)
+			return out
+		},
 		SupportsASC3:        ndmsinfo.SupportsWireguardASC3,
 		SupportsKernelAWG31: supportsKernelAWG31,
+		MasqueRuntime:       api.NewWarpMasqueRuntime(s.opkgPool, s.ndmsCommands, s.ndmsQueries),
+		UsqueClients:        api.NewUsqueDownloadClients(s.deviceProxySvc, s.downloadSvc),
 		OnWatchChanged: func() {
 			if h.tunnelsHandler != nil {
 				h.tunnelsHandler.PublishTunnelList(context.Background())
@@ -188,5 +227,6 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 		deps.Bus = s.bus
 	}
 	s.warpScout = warpscout.New(deps)
+	ops.MasqueStatuses = s.warpScout.MasqueStatuses
 	return api.NewWarpScoutHandler(s.warpScout, s.loggingService)
 }

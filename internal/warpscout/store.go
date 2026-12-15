@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/signature"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -54,6 +55,38 @@ type tunnelAccountDisk struct {
 	TunnelID   string     `json:"tunnelId"`
 }
 
+type masqueAccountDisk struct {
+	ID               string    `json:"id"`
+	TokenCipher      string    `json:"tokenCipher"`
+	PrivateKeyCipher string    `json:"privateKeyCipher"`
+	LicenseCipher    string    `json:"licenseCipher,omitempty"`
+	EndpointPubKey   string    `json:"endpointPubKey"`
+	EndpointV4       string    `json:"endpointV4"`
+	EndpointV6       string    `json:"endpointV6,omitempty"`
+	EndpointH2V4     string    `json:"endpointH2V4"`
+	EndpointH2V6     string    `json:"endpointH2V6,omitempty"`
+	AddressV4        string    `json:"addressV4"`
+	AddressV6        string    `json:"addressV6,omitempty"`
+	AccountType      string    `json:"accountType,omitempty"`
+	WarpPlus         bool      `json:"warpPlus"`
+	CreatedAt        time.Time `json:"createdAt"`
+}
+
+type masqueTunnelDisk struct {
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Enabled   bool              `json:"enabled"`
+	OpkgIndex int               `json:"opkgIndex"`
+	Iface     string            `json:"iface"`
+	NDMSName  string            `json:"ndmsName"`
+	NDMSDesc  string            `json:"ndmsDesc"`
+	AddressV4 string            `json:"addressV4"`
+	Endpoint  string            `json:"endpoint"`
+	Masque    MasqueParams      `json:"masque"`
+	Account   masqueAccountDisk `json:"account"`
+	CreatedAt time.Time         `json:"createdAt"`
+}
+
 type fileState struct {
 	SchemaVersion int          `json:"schemaVersion"`
 	Account       *accountDisk `json:"account,omitempty"`
@@ -61,6 +94,8 @@ type fileState struct {
 	// TunnelAccounts — по записи на каждый созданный туннель: общий ключ
 	// у нескольких туннелей Cloudflare не обслуживает (#1192).
 	TunnelAccounts []tunnelAccountDisk     `json:"tunnelAccounts,omitempty"`
+	MasqueAccount  *masqueAccountDisk      `json:"masqueAccount,omitempty"`
+	MasqueTunnels  []masqueTunnelDisk      `json:"masqueTunnels,omitempty"`
 	Config         Config                  `json:"config"`
 	History        []SwapEvent             `json:"history,omitempty"`
 	Stats          map[string]ProfileStats `json:"stats,omitempty"`
@@ -83,9 +118,11 @@ type Store struct {
 	innerAcct *Account // расшифрованная копия 2-го слота для WARP-in-WARP
 	// tunnelAccts — расшифрованные записи туннелей; нерасшифрованные
 	// остаются только на диске (как и основная после смены секрета).
-	tunnelAccts  []TunnelAccount
-	proton       *ProtonAccount // расшифрованная копия; nil при сменившемся секрете
-	testSaveHook func() error
+	tunnelAccts   []TunnelAccount
+	proton        *ProtonAccount // расшифрованная копия; nil при сменившемся секрете
+	masqueAcct    *MasqueAccount
+	masqueTunnels []MasqueTunnel
+	testSaveHook  func() error
 }
 
 // ErrFrozen — запись отклонена: идёт восстановление из резервной копии.
@@ -140,6 +177,24 @@ func (s *Store) load() error {
 		if a, err := s.decryptAccount(&d.accountDisk); err == nil {
 			s.tunnelAccts = append(s.tunnelAccts, TunnelAccount{Account: *a, TunnelMode: d.TunnelMode, TunnelID: d.TunnelID})
 		}
+	}
+	if st.MasqueAccount != nil {
+		if ma, err := s.decryptMasqueAccount(st.MasqueAccount); err == nil {
+			s.masqueAcct = ma
+		}
+	}
+	for i := range st.MasqueTunnels {
+		d := &st.MasqueTunnels[i]
+		ma, err := s.decryptMasqueAccount(&d.Account)
+		if err != nil {
+			continue
+		}
+		s.masqueTunnels = append(s.masqueTunnels, MasqueTunnel{
+			ID: d.ID, Name: d.Name, Enabled: d.Enabled,
+			OpkgIndex: d.OpkgIndex, Iface: d.Iface, NDMSName: d.NDMSName, NDMSDesc: d.NDMSDesc,
+			AddressV4: d.AddressV4, Endpoint: d.Endpoint, Masque: d.Masque,
+			Account: *ma, CreatedAt: d.CreatedAt,
+		})
 	}
 	return nil
 }
@@ -324,6 +379,200 @@ func (s *Store) RemoveTunnelAccount(publicKey string) error {
 	return s.saveLocked()
 }
 
+// DataDir возвращает каталог хранения warpscout.json.
+func (s *Store) DataDir() string {
+	return filepath.Dir(s.path)
+}
+
+func (s *Store) encryptMasqueAccount(a *MasqueAccount) (*masqueAccountDisk, error) {
+	tok, err := s.cipher.Encrypt(a.Token)
+	if err != nil {
+		return nil, fmt.Errorf("encrypt masque token: %w", err)
+	}
+	pk, err := s.cipher.Encrypt(a.PrivateKey)
+	if err != nil {
+		return nil, fmt.Errorf("encrypt masque private key: %w", err)
+	}
+	lic := ""
+	if a.License != "" {
+		if lic, err = s.cipher.Encrypt(a.License); err != nil {
+			return nil, fmt.Errorf("encrypt masque license: %w", err)
+		}
+	}
+	return &masqueAccountDisk{
+		ID: a.ID, TokenCipher: tok, PrivateKeyCipher: pk, LicenseCipher: lic,
+		EndpointPubKey: a.EndpointPubKey, EndpointV4: a.EndpointV4, EndpointV6: a.EndpointV6,
+		EndpointH2V4: a.EndpointH2V4, EndpointH2V6: a.EndpointH2V6,
+		AddressV4: a.AddressV4, AddressV6: a.AddressV6,
+		AccountType: a.AccountType, WarpPlus: a.WarpPlus, CreatedAt: a.CreatedAt,
+	}, nil
+}
+
+func (s *Store) decryptMasqueAccount(d *masqueAccountDisk) (*MasqueAccount, error) {
+	tok, err := s.cipher.Decrypt(d.TokenCipher)
+	if err != nil {
+		return nil, err
+	}
+	pk, err := s.cipher.Decrypt(d.PrivateKeyCipher)
+	if err != nil {
+		return nil, err
+	}
+	lic := ""
+	if d.LicenseCipher != "" {
+		lic, _ = s.cipher.Decrypt(d.LicenseCipher)
+	}
+	return &MasqueAccount{
+		ID: d.ID, Token: tok, PrivateKey: pk, License: lic,
+		EndpointPubKey: d.EndpointPubKey, EndpointV4: d.EndpointV4, EndpointV6: d.EndpointV6,
+		EndpointH2V4: d.EndpointH2V4, EndpointH2V6: d.EndpointH2V6,
+		AddressV4: d.AddressV4, AddressV6: d.AddressV6,
+		AccountType: d.AccountType, WarpPlus: d.WarpPlus,
+		HasToken: d.ID != "" && tok != "", CreatedAt: d.CreatedAt,
+	}, nil
+}
+
+// MasqueAccount — копия основной учётной записи MASQUE (или nil).
+func (s *Store) MasqueAccount() *MasqueAccount {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.masqueAcct == nil {
+		return nil
+	}
+	c := *s.masqueAcct
+	return &c
+}
+
+// SaveMasqueAccount шифрует и сохраняет основную учётную запись MASQUE (nil — удалить).
+func (s *Store) SaveMasqueAccount(a *MasqueAccount) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prevDisk := s.state.MasqueAccount
+	prevMem := s.masqueAcct
+	if a == nil {
+		s.state.MasqueAccount = nil
+		s.masqueAcct = nil
+		if err := s.saveLocked(); err != nil {
+			s.state.MasqueAccount = prevDisk
+			s.masqueAcct = prevMem
+			return err
+		}
+		return nil
+	}
+	c := *a
+	c.HasToken = c.ID != "" && c.Token != ""
+	d, err := s.encryptMasqueAccount(&c)
+	if err != nil {
+		return err
+	}
+	s.state.MasqueAccount = d
+	s.masqueAcct = &c
+	if err := s.saveLocked(); err != nil {
+		s.state.MasqueAccount = prevDisk
+		s.masqueAcct = prevMem
+		return err
+	}
+	return nil
+}
+
+// MasqueTunnels возвращает копию всех сохранённых MASQUE-туннелей.
+func (s *Store) MasqueTunnels() []MasqueTunnel {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]MasqueTunnel(nil), s.masqueTunnels...)
+}
+
+// GetMasqueTunnel возвращает копию MASQUE-туннеля по ID.
+func (s *Store) GetMasqueTunnel(id string) (*MasqueTunnel, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.masqueTunnels {
+		if t.ID == id {
+			c := t
+			return &c, true
+		}
+	}
+	return nil, false
+}
+
+// SaveMasqueTunnel создаёт или обновляет запись MASQUE-туннеля.
+func (s *Store) SaveMasqueTunnel(t MasqueTunnel) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acctCopy := t.Account
+	acctCopy.HasToken = acctCopy.ID != "" && acctCopy.Token != ""
+	dAcct, err := s.encryptMasqueAccount(&acctCopy)
+	if err != nil {
+		return err
+	}
+	diskRec := masqueTunnelDisk{
+		ID: t.ID, Name: t.Name, Enabled: t.Enabled,
+		OpkgIndex: t.OpkgIndex, Iface: t.Iface, NDMSName: t.NDMSName, NDMSDesc: t.NDMSDesc,
+		AddressV4: t.AddressV4, Endpoint: t.Endpoint, Masque: t.Masque,
+		Account: *dAcct, CreatedAt: t.CreatedAt,
+	}
+	t.Account = acctCopy
+	prevDisk := append([]masqueTunnelDisk(nil), s.state.MasqueTunnels...)
+	prevMem := append([]MasqueTunnel(nil), s.masqueTunnels...)
+
+	updated := false
+	for i := range s.state.MasqueTunnels {
+		if s.state.MasqueTunnels[i].ID == t.ID {
+			s.state.MasqueTunnels[i] = diskRec
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		s.state.MasqueTunnels = append(s.state.MasqueTunnels, diskRec)
+	}
+	memUpdated := false
+	for i := range s.masqueTunnels {
+		if s.masqueTunnels[i].ID == t.ID {
+			s.masqueTunnels[i] = t
+			memUpdated = true
+			break
+		}
+	}
+	if !memUpdated {
+		s.masqueTunnels = append(s.masqueTunnels, t)
+	}
+	if err := s.saveLocked(); err != nil {
+		s.state.MasqueTunnels = prevDisk
+		s.masqueTunnels = prevMem
+		return err
+	}
+	return nil
+}
+
+// DeleteMasqueTunnel удаляет запись MASQUE-туннеля.
+func (s *Store) DeleteMasqueTunnel(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prevDisk := append([]masqueTunnelDisk(nil), s.state.MasqueTunnels...)
+	prevMem := append([]MasqueTunnel(nil), s.masqueTunnels...)
+
+	disk := s.state.MasqueTunnels[:0]
+	for _, d := range s.state.MasqueTunnels {
+		if d.ID != id {
+			disk = append(disk, d)
+		}
+	}
+	s.state.MasqueTunnels = disk
+	mem := s.masqueTunnels[:0]
+	for _, t := range s.masqueTunnels {
+		if t.ID != id {
+			mem = append(mem, t)
+		}
+	}
+	s.masqueTunnels = mem
+	if err := s.saveLocked(); err != nil {
+		s.state.MasqueTunnels = prevDisk
+		s.masqueTunnels = prevMem
+		return err
+	}
+	return nil
+}
+
 // Config — копия конфигурации.
 func (s *Store) Config() Config {
 	s.mu.Lock()
@@ -497,16 +746,38 @@ const maxFilterPorts = 256
 const maxProfileSec = 86400
 
 func normalizeFilters(f Filters) Filters {
-	if f.Protocol != ProtocolWG {
-		f.Protocol = ProtocolAWG
-	} else {
+	switch f.Protocol {
+	case ProtocolWG, ProtocolMasque:
 		f.Adaptive = false
+	default:
+		f.Protocol = ProtocolAWG
 	}
 	if !f.Adaptive {
 		f.SearchSeconds = 0
 	} else {
 		f.SearchSeconds = adaptiveSearchSeconds(f)
 	}
+	switch strings.ToLower(strings.TrimSpace(f.MasqueTransport)) {
+	case MasqueTransportHTTP3:
+		f.MasqueTransport = MasqueTransportHTTP3
+	case MasqueTransportHTTP2:
+		f.MasqueTransport = MasqueTransportHTTP2
+	case MasqueTransportAuto:
+		f.MasqueTransport = MasqueTransportAuto
+	default:
+		f.MasqueTransport = ""
+	}
+	if strings.TrimSpace(f.MasqueSNIPreset) != "" {
+		c := signature.CanonicalHostPreset(f.MasqueSNIPreset)
+		if c == "" || c == signature.HostPresetDefault {
+			f.MasqueSNIPreset = ""
+		} else {
+			f.MasqueSNIPreset = c
+		}
+	} else {
+		f.MasqueSNIPreset = ""
+	}
+	f.MasqueSNI = strings.TrimSpace(f.MasqueSNI)
 	f.ExcludeColos = normCodes(f.ExcludeColos)
 	f.AllowedCountries = normCodes(f.AllowedCountries)
 	if f.MaxRTTMs < 0 {

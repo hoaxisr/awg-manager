@@ -13,6 +13,7 @@
 	import WarpAwgPopover from './WarpAwgPopover.svelte';
 	import WarpRoutePicker from './WarpRoutePicker.svelte';
 	import WarpScannerCard from './WarpScannerCard.svelte';
+	import WarpMasqueTunnelsCard from './WarpMasqueTunnelsCard.svelte';
 	import WarpAutopilotCard from './WarpAutopilotCard.svelte';
 	import ProtonCard from './ProtonCard.svelte';
 	import {
@@ -403,6 +404,7 @@
 					<WarpScannerCard
 						scan={ws.scan}
 						engineAvailable={ws.engine.available}
+						usque={ws.usque}
 						hasAccount={!!account}
 						accountAddressV4={account?.addressV4 ?? ''}
 						{targets}
@@ -418,6 +420,14 @@
 						onchanged={refreshNow}
 						ontargetschanged={loadTargets}
 					/>
+					{#if (ws.masqueTunnels ?? []).length > 0}
+						<WarpMasqueTunnelsCard
+							tunnels={ws.masqueTunnels ?? []}
+							onchanged={async () => {
+								await Promise.all([refreshNow(), loadTargets()]);
+							}}
+						/>
+					{/if}
 				{/if}
 			</div>
 
@@ -437,6 +447,7 @@
 					onreset={() => resetSection('profiles')}
 					onresetstats={resetProfileStats}
 					onclearhistory={clearSwapHistory}
+					ontargetschanged={loadTargets}
 				/>
 			</div>
 		</div>

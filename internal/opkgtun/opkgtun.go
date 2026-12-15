@@ -82,6 +82,7 @@ const (
 	kindTunnel
 	kindSystemTunnel
 	kindProxy
+	kindMasque
 	kindRouterMode
 	kindForeign
 )
@@ -94,6 +95,8 @@ func (k kind) String() string {
 		return "системный туннель"
 	case kindProxy:
 		return "прокси"
+	case kindMasque:
+		return "WARP MASQUE"
 	case kindRouterMode:
 		return "режим роутера"
 	case kindForeign:
@@ -163,6 +166,11 @@ func ProxyHolder(recKey, field, name string) Holder {
 		name = recKey
 	}
 	return Holder{k: k, name: "прокси " + name, kind: kindProxy}
+}
+
+// MasqueHolder — управляемый туннель WARP MASQUE (usque nativetun).
+func MasqueHolder(id, name string) Holder {
+	return Holder{k: "masque:" + id, name: describe(kindMasque, id, name), kind: kindMasque}
 }
 
 // RouterModeHolder — fakeip-tun или policy-tun. Ключ ОДИН на оба режима:

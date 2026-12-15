@@ -28,6 +28,7 @@ import type {
 	AWGTunnel,
 	ExternalTunnel,
 	SystemTunnel,
+	MasqueDashboardTunnel,
 	DeleteResult,
 	MonitoringSnapshot,
 	ImportConfRequest,
@@ -38,6 +39,7 @@ export interface TunnelsSnapshot {
 	tunnels: TunnelListItem[];
 	external: ExternalTunnel[];
 	system: SystemTunnel[];
+	masque?: MasqueDashboardTunnel[];
 }
 
 async function fetchTunnels(): Promise<TunnelsSnapshot> {
@@ -125,6 +127,104 @@ function clearConnectivity(): void {
 }
 
 // ─────────────────────────────────────────────
+// MASQUE live probe side-channel (shared across MasqueTunnelCard, table row, scanner)
+// ─────────────────────────────────────────────
+export interface MasqueProbeEntry {
+	state: 'checking' | 'connected' | 'disconnected';
+	latencyMs: number | null;
+	colo?: string;
+	loc?: string;
+	warp?: string;
+	ip?: string;
+	error?: string;
+}
+
+const masqueProbeMap = writable<Map<string, MasqueProbeEntry>>(new Map());
+const masqueProbeInFlight = new Map<string, number>();
+const masqueProbeSeq = new Map<string, number>();
+
+export function formatMasqueProbeTitle(entry: MasqueProbeEntry | undefined): string | undefined {
+	if (!entry || entry.state === 'checking') return undefined;
+	if (entry.state === 'disconnected') return entry.error || undefined;
+	const parts = [entry.colo, entry.loc, entry.warp ? `warp=${entry.warp}` : '', entry.ip].filter(
+		(v): v is string => !!v && v.trim() !== '',
+	);
+	return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
+function clearMasqueProbe(id: string): void {
+	masqueProbeSeq.set(id, (masqueProbeSeq.get(id) ?? 0) + 1);
+	masqueProbeInFlight.delete(id);
+	masqueProbeMap.update((cur) => {
+		if (!cur.has(id)) return cur;
+		const next = new Map(cur);
+		next.delete(id);
+		return next;
+	});
+}
+
+async function probeMasque(id: string): Promise<void> {
+	if (!id || masqueProbeInFlight.has(id)) return;
+	const seq = (masqueProbeSeq.get(id) ?? 0) + 1;
+	masqueProbeSeq.set(id, seq);
+	masqueProbeInFlight.set(id, seq);
+
+	masqueProbeMap.update((cur) => {
+		const prev = cur.get(id);
+		const next = new Map(cur);
+		next.set(id, {
+			state: 'checking',
+			latencyMs: prev?.latencyMs ?? null,
+			colo: prev?.colo,
+			loc: prev?.loc,
+			warp: prev?.warp,
+			ip: prev?.ip,
+		});
+		return next;
+	});
+
+	try {
+		const res = await api.warpscoutMasqueProbe(id);
+		if (masqueProbeSeq.get(id) !== seq) return;
+		masqueProbeMap.update((cur) => {
+			const next = new Map(cur);
+			if (res.ok) {
+				next.set(id, {
+					state: 'connected',
+					latencyMs: typeof res.latencyMs === 'number' ? res.latencyMs : null,
+					colo: res.colo,
+					loc: res.loc,
+					warp: res.warp,
+					ip: res.ip,
+				});
+			} else {
+				next.set(id, {
+					state: 'disconnected',
+					latencyMs: null,
+					error: res.error || m.common_error(),
+				});
+			}
+			return next;
+		});
+	} catch (e) {
+		if (masqueProbeSeq.get(id) !== seq) return;
+		masqueProbeMap.update((cur) => {
+			const next = new Map(cur);
+			next.set(id, {
+				state: 'disconnected',
+				latencyMs: null,
+				error: e instanceof Error ? e.message : m.common_error(),
+			});
+			return next;
+		});
+	} finally {
+		if (masqueProbeInFlight.get(id) === seq) {
+			masqueProbeInFlight.delete(id);
+		}
+	}
+}
+
+// ─────────────────────────────────────────────
 // Traffic stream bridge
 // The NDMS traffic collector keys events by NDMS interface name (e.g.
 // "Wireguard0" for NativeWG, or the kernel iface name for kernel mode).
@@ -177,8 +277,22 @@ function updateTraffic(data: TunnelTrafficEvent): string | null {
 		return { ...st, peer };
 	});
 
+	const masque = (snap?.masque ?? []).map((mt) => {
+		if (resolved !== null || (mt.id !== data.id && mt.ndmsName !== data.id && mt.iface !== data.id)) {
+			return mt;
+		}
+		resolved = mt.id;
+		patched = true;
+		return { ...mt, rxBytes: data.rxBytes, txBytes: data.txBytes };
+	});
+
 	if (patched && snap) {
-		basePolling.applyMutationResponse({ ...snap, tunnels, system });
+		basePolling.applyMutationResponse({
+			...snap,
+			tunnels,
+			system,
+			...(snap.masque !== undefined ? { masque } : {}),
+		});
 	}
 	return resolved;
 }
@@ -271,14 +385,57 @@ async function adoptExternal(
 	return tunnel;
 }
 
+async function startMasque(id: string): Promise<void> {
+	if (!startOperation(id)) {
+		throw new Error(m.store_tunnels_operation_busy());
+	}
+	try {
+		await api.warpscoutMasqueStart(id);
+		clearMasqueProbe(id);
+		basePolling.invalidate();
+	} finally {
+		endOperation(id);
+	}
+}
+
+async function stopMasque(id: string): Promise<void> {
+	if (!startOperation(id)) {
+		throw new Error(m.store_tunnels_operation_busy());
+	}
+	try {
+		await api.warpscoutMasqueStop(id);
+		clearMasqueProbe(id);
+		basePolling.invalidate();
+	} finally {
+		endOperation(id);
+	}
+}
+
+async function deleteMasque(id: string): Promise<void> {
+	if (!startOperation(id)) {
+		throw new Error(m.store_tunnels_operation_busy());
+	}
+	try {
+		await api.warpscoutMasqueDelete(id);
+		clearMasqueProbe(id);
+		clearTraffic(id);
+		basePolling.invalidate();
+	} finally {
+		endOperation(id);
+	}
+}
+
 // ─────────────────────────────────────────────
 // Public store surface — polling contract + legacy helpers
 // ─────────────────────────────────────────────
 export interface TunnelsStore extends PollingStore<TunnelsSnapshot> {
 	connectivityMap: { subscribe: typeof connectivityMap.subscribe };
+	masqueProbeMap: { subscribe: typeof masqueProbeMap.subscribe };
 	updateConnectivity: typeof updateConnectivity;
 	applyMatrixSnapshot: typeof applyMatrixSnapshot;
 	clearConnectivity: () => void;
+	probeMasque: typeof probeMasque;
+	clearMasqueProbe: typeof clearMasqueProbe;
 	updateTraffic: typeof updateTraffic;
 	update: typeof updateTunnel;
 	remove: typeof remove;
@@ -287,6 +444,9 @@ export interface TunnelsStore extends PollingStore<TunnelsSnapshot> {
 	restart: typeof restart;
 	importConfig: typeof importConfig;
 	adoptExternal: typeof adoptExternal;
+	startMasque: typeof startMasque;
+	stopMasque: typeof stopMasque;
+	deleteMasque: typeof deleteMasque;
 }
 
 export const tunnels: TunnelsStore = {
@@ -296,9 +456,12 @@ export const tunnels: TunnelsStore = {
 	invalidate: basePolling.invalidate,
 	applyMutationResponse: basePolling.applyMutationResponse,
 	connectivityMap: { subscribe: connectivityMap.subscribe },
+	masqueProbeMap: { subscribe: masqueProbeMap.subscribe },
 	updateConnectivity,
 	applyMatrixSnapshot,
 	clearConnectivity,
+	probeMasque,
+	clearMasqueProbe,
 	updateTraffic,
 	update: updateTunnel,
 	remove,
@@ -307,6 +470,9 @@ export const tunnels: TunnelsStore = {
 	restart,
 	importConfig,
 	adoptExternal,
+	startMasque,
+	stopMasque,
+	deleteMasque,
 };
 
 // Re-export the polling state type so callers know what $tunnels yields.
