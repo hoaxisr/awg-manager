@@ -77,7 +77,7 @@ func TestPlanDNS_LossesNamed(t *testing.T) {
 		ExcludeSubnets: []string{"10.0.0.0/8"},
 		IconURL:        "http://icon/1.png",
 	})
-	if len(p.Losses) != 3 || !hasLoss(p, "http://icon/1.png") {
+	if len(p.Losses) != 3 || !hasLoss(p, "http://icon/1.png") || !hasLoss(p, "x.com") || !hasLoss(p, "10.0.0.0/8") {
 		t.Fatalf("losses = %v", p.Losses)
 	}
 }
@@ -125,8 +125,17 @@ func TestPlanStatic_SubnetComment(t *testing.T) {
 
 func TestPlanStatic_Disabled(t *testing.T) {
 	p := PlanStatic(StaticList{Enabled: false, Subnets: []string{"10.0.0.0/8"}})
-	if p.Enable || p.Rules[0].Enable {
+	if p.Enable || !p.Rules[0].Enable {
 		t.Fatalf("plan = %+v", p)
+	}
+	d := PlanDNS(DNSList{Enabled: false, ManualDomains: []string{"a.com"}, Subnets: []string{"1.2.3.0/24"}})
+	if d.Enable {
+		t.Fatalf("dns plan enabled: %+v", d)
+	}
+	for _, r := range d.Rules {
+		if !r.Enable {
+			t.Fatalf("dns rule disabled: %+v", r)
+		}
 	}
 }
 

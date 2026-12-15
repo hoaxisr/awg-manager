@@ -75,10 +75,10 @@ func PlanDNS(l DNSList) Plan {
 		p.Lists = append(p.Lists, sub.URL)
 	}
 	if len(l.Excludes) > 0 {
-		p.Losses = append(p.Losses, fmt.Sprintf("исключения доменов не переносятся: %d", len(l.Excludes)))
+		p.Losses = append(p.Losses, fmt.Sprintf("исключения доменов не переносятся: %s", strings.Join(l.Excludes, ", ")))
 	}
 	if len(l.ExcludeSubnets) > 0 {
-		p.Losses = append(p.Losses, fmt.Sprintf("исключения подсетей не переносятся: %d", len(l.ExcludeSubnets)))
+		p.Losses = append(p.Losses, fmt.Sprintf("исключения подсетей не переносятся: %s", strings.Join(l.ExcludeSubnets, ", ")))
 	}
 	if l.IconURL != "" {
 		p.Losses = append(p.Losses, "значок "+l.IconURL+" не переносится")
@@ -109,7 +109,7 @@ func PlanStatic(l StaticList) Plan {
 	p := Plan{Kind: "static", SourceID: l.ID, Name: l.Name, Enable: l.Enabled}
 	for _, s := range l.Subnets {
 		cidr, comment := parseSubnetComment(s)
-		p.Rules = append(p.Rules, fircpkg.NewRule{Type: "subnet", Rule: cidr, Enable: l.Enabled, Comment: comment})
+		p.Rules = append(p.Rules, fircpkg.NewRule{Type: "subnet", Rule: cidr, Enable: true, Comment: comment})
 	}
 	if l.IconURL != "" {
 		p.Losses = append(p.Losses, "значок "+l.IconURL+" не переносится")
