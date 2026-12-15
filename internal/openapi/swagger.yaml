@@ -12456,7 +12456,7 @@ paths:
   /routes-migration/decline:
     post:
       description: 'Records the refusal: NDMS objects stay as they are, legacy rule
-        files are dropped.'
+        files are kept as .bak copies.'
       produces:
       - application/json
       responses:

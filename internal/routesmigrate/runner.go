@@ -102,12 +102,37 @@ func (r *Runner) loadRules() ([]legacyRule, error) {
 // Pending — есть правила для переноса и выбор ещё не сделан. Нечитаемые
 // настройки или файлы правил — не ожидается.
 func (r *Runner) Pending() bool {
+	ok, err := r.pending()
+	return ok && err == nil
+}
+
+// pending — Pending с ошибкой чтения: Run и Decline отдают её как есть, а не
+// как ErrNotPending.
+func (r *Runner) pending() (bool, error) {
 	s, err := r.settings.Get()
-	if err != nil || s.RoutesMigrationOffered {
-		return false
+	if err != nil {
+		return false, fmt.Errorf("настройки: %w", err)
+	}
+	if s.RoutesMigrationOffered {
+		return false, nil
 	}
 	dns, static, err := LoadLegacy(r.dataDir)
-	return err == nil && len(dns)+len(static) > 0
+	if err != nil {
+		return false, err
+	}
+	return len(dns)+len(static) > 0, nil
+}
+
+// checkPending — ошибка чтения или ErrNotPending, если переносить нечего.
+func (r *Runner) checkPending() error {
+	ok, err := r.pending()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNotPending
+	}
+	return nil
 }
 
 // Preview — прогноз по каждому правилу без изменений. Недоступный демон firc
@@ -144,12 +169,13 @@ func (r *Runner) Preview(ctx context.Context) ([]RuleResult, error) {
 // Report всё равно действителен: правила уже перенесены.
 func (r *Runner) Run(ctx context.Context) (Report, error) {
 	// Отмена запроса не должна обрывать перенос на середине: finish всё
-	// равно удалит файлы. Свои таймауты на запрос у клиента firc есть.
+	// равно уберёт файлы правил в .bak. Свои таймауты на запрос у клиента
+	// firc есть.
 	ctx = context.WithoutCancel(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.Pending() {
-		return Report{}, ErrNotPending
+	if err := r.checkPending(); err != nil {
+		return Report{}, err
 	}
 	rules, err := r.loadRules()
 	if err != nil {
@@ -180,8 +206,8 @@ func (r *Runner) Run(ctx context.Context) (Report, error) {
 func (r *Runner) Decline(ctx context.Context) (Report, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.Pending() {
-		return Report{}, ErrNotPending
+	if err := r.checkPending(); err != nil {
+		return Report{}, err
 	}
 	rules, err := r.loadRules()
 	if err != nil {
@@ -189,17 +215,22 @@ func (r *Runner) Decline(ctx context.Context) (Report, error) {
 	}
 	rep := Report{Outcome: "declined"}
 	for _, ru := range rules {
+		reason := "перенос отклонён: правило осталось в NDMS"
+		if !hasTarget(ru.plan) {
+			reason = noTargetReason(ru.plan.Kind)
+		}
 		rep.Rules = append(rep.Rules, RuleResult{
-			Kind: ru.plan.Kind, Name: ru.plan.Name, Interfaces: []string{},
-			Reason: "перенос отклонён: правило осталось в NDMS",
+			Kind: ru.plan.Kind, Name: ru.plan.Name, Interfaces: []string{}, Reason: reason,
 		})
 	}
 	return r.finish(rep)
 }
 
-// finish: отчёт → флаг → удаление файлов. Шаги не прерывают друг друга:
-// после переноса повторный запуск недопустим, поэтому флаг ставится и при
-// несохранённом отчёте. Отказ удаления файла не ошибка — флаг уже стоит.
+// finish: отчёт → флаг → переименование файлов правил в .bak (прежний .bak
+// перезаписывается). Шаги не прерывают друг друга: после переноса повторный
+// запуск недопустим, поэтому флаг ставится и при несохранённом отчёте. Отказ
+// переименования не ошибка — флаг уже стоит. Копия нужна правилам, которых в
+// NDMS нет (списки «Без туннеля» 2.22): их подсети есть только в файле.
 func (r *Runner) finish(rep Report) (Report, error) {
 	rep.At = time.Now().UTC().Format(time.RFC3339)
 	var errs []error
@@ -212,11 +243,12 @@ func (r *Runner) finish(rep Report) (Report, error) {
 	}); err != nil {
 		errs = append(errs, fmt.Errorf("отметка переноса не сохранена: %w", err))
 	}
-	// Принятый риск: если не сохранились и флаг, и удаление файлов, Pending
-	// останется true, и повторный запуск создаст группы второй раз (нужны два
-	// одновременных отказа записи).
+	// Принятый риск: если не сохранились и флаг, и переименование файлов,
+	// Pending останется true, и повторный запуск создаст группы второй раз
+	// (нужны два одновременных отказа записи).
 	for _, f := range legacyFiles {
-		_ = os.Remove(filepath.Join(r.dataDir, f))
+		p := filepath.Join(r.dataDir, f)
+		_ = os.Rename(p, p+".bak")
 	}
 	return rep, errors.Join(errs...)
 }
@@ -225,6 +257,12 @@ func (r *Runner) finish(rep Report) (Report, error) {
 // и имя будущей группы. Нет ни одного выхода — Reason, имени группы нет.
 func (r *Runner) assess(ctx context.Context, ru legacyRule, live []fircpkg.Iface, taken map[string]bool) (RuleResult, []string) {
 	p := ru.plan
+	if !hasTarget(p) {
+		return RuleResult{
+			Kind: p.Kind, Name: p.Name, Interfaces: []string{},
+			Losses: p.Losses, Reason: noTargetReason(p.Kind),
+		}, nil
+	}
 	names, losses := KernelNames(ctx, p.Targets, live, r.names)
 	res := RuleResult{
 		Kind: p.Kind, Name: p.Name, Stricter: p.Stricter,
@@ -237,6 +275,30 @@ func (r *Runner) assess(ctx context.Context, ru legacyRule, live []fircpkg.Iface
 	}
 	res.GroupName = freeName(p.Name, taken)
 	return res, names
+}
+
+// hasTarget — у правила задана хоть одна цель. Без цели (список «Без
+// туннеля» 2.22) правило в NDMS ничего не направляло.
+func hasTarget(p Plan) bool {
+	return slices.ContainsFunc(p.Targets, func(t Target) bool { return t.TunnelID != "" || t.NDMSName != "" })
+}
+
+func noTargetReason(kind string) string {
+	f := legacyFiles[0]
+	if kind == "static" {
+		f = legacyFiles[1]
+	}
+	return "цель не задана: правило не действовало в NDMS; исходный список сохранён в " + f + ".bak"
+}
+
+// RemoveFiles — все файлы переноса в dataDir (удаление пакета): файлы
+// правил, их .bak и отчёт.
+func RemoveFiles(dataDir string) {
+	for _, f := range legacyFiles {
+		os.Remove(filepath.Join(dataDir, f))
+		os.Remove(filepath.Join(dataDir, f+".bak"))
+	}
+	os.Remove(filepath.Join(dataDir, reportFile))
 }
 
 // move переносит одно правило: группа firc → чтение обратно → снос NDMS.

@@ -29,6 +29,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/obfuscator"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/realityserver"
+	"github.com/hoaxisr/awg-manager/internal/routesmigrate"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
 	"github.com/hoaxisr/awg-manager/internal/storage"
@@ -333,9 +334,7 @@ func runCleanup(dataDir string) {
 		os.Remove(f)
 	}
 	os.Remove(filepath.Join(dataDir, "port"))
-	os.Remove(filepath.Join(dataDir, "dns-routes.json"))
-	os.Remove(filepath.Join(dataDir, "static-routes.json"))
-	os.Remove(filepath.Join(dataDir, "routes-migration-report.json"))
+	routesmigrate.RemoveFiles(dataDir)
 	os.RemoveAll(obfuscator.ConfDir)
 	os.RemoveAll(obfuscator.RunDir)
 	os.Remove(autolistdetect.KeyFile)

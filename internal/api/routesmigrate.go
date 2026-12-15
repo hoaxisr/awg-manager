@@ -112,7 +112,7 @@ func (h *RoutesMigrationHandler) handleRun(w http.ResponseWriter, r *http.Reques
 }
 
 // @Summary Decline NDMS routes migration
-// @Description Records the refusal: NDMS objects stay as they are, legacy rule files are dropped.
+// @Description Records the refusal: NDMS objects stay as they are, legacy rule files are kept as .bak copies.
 // @Tags routes-migration
 // @Produce json
 // @Security CookieAuth

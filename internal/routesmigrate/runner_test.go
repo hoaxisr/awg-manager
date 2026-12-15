@@ -174,11 +174,29 @@ var (
 	}
 )
 
-func assertFinished(t *testing.T, r *Runner, st *storage.SettingsStore, dir, outcome string) {
+// legacySnapshot — содержимое файлов правил до переноса.
+func legacySnapshot(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	out := map[string][]byte{}
+	for _, f := range []string{"dns-routes.json", "static-routes.json"} {
+		if raw, err := os.ReadFile(filepath.Join(dir, f)); err == nil {
+			out[f] = raw
+		}
+	}
+	return out
+}
+
+// assertFinished: файлы правил переименованы в .bak с прежним содержимым
+// (before — legacySnapshot до вызова), флаг стоит, отчёт сохранён.
+func assertFinished(t *testing.T, r *Runner, st *storage.SettingsStore, dir, outcome string, before map[string][]byte) {
 	t.Helper()
 	for _, f := range []string{"dns-routes.json", "static-routes.json"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
-			t.Errorf("%s не удалён: %v", f, err)
+			t.Errorf("%s не переименован: %v", f, err)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, f+".bak"))
+		if want, ok := before[f]; ok && (err != nil || string(raw) != string(want)) {
+			t.Errorf("%s.bak = %q, %v; ждали %q", f, raw, err, want)
 		}
 	}
 	s, err := st.Get()
@@ -196,6 +214,7 @@ func assertFinished(t *testing.T, r *Runner, st *storage.SettingsStore, dir, out
 
 func TestRun_MovesAndRemovesNDMS(t *testing.T) {
 	r, f, n, st, dir := newTestRunner(t, []DNSList{dnsYT}, []StaticList{staticOffice})
+	before := legacySnapshot(t, dir)
 	if !r.Pending() {
 		t.Fatal("Pending = false при непустых файлах")
 	}
@@ -233,7 +252,7 @@ func TestRun_MovesAndRemovesNDMS(t *testing.T) {
 	if len(f.deleted) != 0 {
 		t.Errorf("лишний DeleteGroup: %v", f.deleted)
 	}
-	assertFinished(t, r, st, dir, "moved")
+	assertFinished(t, r, st, dir, "moved", before)
 }
 
 func TestRun_DNSSlugStoredWins(t *testing.T) {
@@ -274,6 +293,7 @@ func TestRun_SameNameTwiceInRun(t *testing.T) {
 
 func TestRun_NDMSRemoveFailsRollsBackGroup(t *testing.T) {
 	r, f, n, st, dir := newTestRunner(t, []DNSList{dnsYT}, nil)
+	before := legacySnapshot(t, dir)
 	n.dnsErr = errors.New("rci down")
 	rep, err := r.Run(context.Background())
 	if err != nil {
@@ -286,7 +306,7 @@ func TestRun_NDMSRemoveFailsRollsBackGroup(t *testing.T) {
 	if !reflect.DeepEqual(f.deleted, []string{"00000001"}) {
 		t.Errorf("DeleteGroup = %v", f.deleted)
 	}
-	assertFinished(t, r, st, dir, "moved")
+	assertFinished(t, r, st, dir, "moved", before)
 }
 
 func TestRun_ReadBackMissingRollsBack(t *testing.T) {
@@ -445,8 +465,12 @@ func TestRun_ParallelExactlyOne(t *testing.T) {
 	}
 }
 
-func TestDecline_KeepsNDMSRemovesFiles(t *testing.T) {
+func TestDecline_KeepsNDMSRenamesFiles(t *testing.T) {
 	r, f, n, st, dir := newTestRunner(t, []DNSList{dnsYT}, []StaticList{staticOffice})
+	if err := os.WriteFile(filepath.Join(dir, "dns-routes.json.bak"), []byte("старый"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := legacySnapshot(t, dir)
 	rep, err := r.Decline(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -457,7 +481,7 @@ func TestDecline_KeepsNDMSRemovesFiles(t *testing.T) {
 	if n.callCount != 0 || len(f.created) != 0 {
 		t.Errorf("ndms calls=%d created=%d", n.callCount, len(f.created))
 	}
-	assertFinished(t, r, st, dir, "declined")
+	assertFinished(t, r, st, dir, "declined", before)
 }
 
 func TestPending_NoFilesOrOffered(t *testing.T) {
@@ -530,6 +554,7 @@ func TestRun_NDMSPartialRemoveKeepsGroup(t *testing.T) {
 
 func TestRun_CancelledCtxStillMovesAll(t *testing.T) {
 	r, f, n, st, dir := newTestRunner(t, []DNSList{dnsYT}, []StaticList{staticOffice})
+	before := legacySnapshot(t, dir)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	rep, err := r.Run(ctx)
@@ -544,7 +569,7 @@ func TestRun_CancelledCtxStillMovesAll(t *testing.T) {
 	if f.sawCancelled || n.sawCancelled {
 		t.Errorf("фейки видели отменённый ctx: firc=%v ndms=%v", f.sawCancelled, n.sawCancelled)
 	}
-	assertFinished(t, r, st, dir, "moved")
+	assertFinished(t, r, st, dir, "moved", before)
 }
 
 func TestRun_CreateErrAfterDaemonCreatedRecovers(t *testing.T) {
@@ -564,5 +589,89 @@ func TestRun_CreateErrAfterDaemonCreatedRecovers(t *testing.T) {
 	}
 	if n.callCount != 0 {
 		t.Errorf("ndms calls = %d", n.callCount)
+	}
+}
+
+// 2.22 хранил списки «Без туннеля»: в NDMS они ничего не направляли, их
+// подсети живут только в файле — он остаётся в .bak, причина это говорит.
+func TestRun_NoTargetRuleKeptInBak(t *testing.T) {
+	s := staticOffice
+	s.TunnelID = ""
+	d := dnsYT
+	d.Routes = nil
+	for _, decline := range []bool{false, true} {
+		r, f, n, _, dir := newTestRunner(t, []DNSList{d}, []StaticList{s})
+		pv, err := r.Preview(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := r.Run
+		if decline {
+			run = r.Decline
+		}
+		rep, err := run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{
+			"dns":    "цель не задана: правило не действовало в NDMS; исходный список сохранён в dns-routes.json.bak",
+			"static": "цель не задана: правило не действовало в NDMS; исходный список сохранён в static-routes.json.bak",
+		}
+		for i, rr := range rep.Rules {
+			if rr.Moved || rr.Reason != want[rr.Kind] || len(rr.Losses) != 0 {
+				t.Errorf("decline=%v правило = %+v", decline, rr)
+			}
+			if !decline && (pv[i].Reason != want[pv[i].Kind] || pv[i].GroupName != "") {
+				t.Errorf("прогноз = %+v", pv[i])
+			}
+		}
+		if len(f.created) != 0 || n.callCount != 0 {
+			t.Errorf("created=%d ndms calls=%d", len(f.created), n.callCount)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "static-routes.json.bak")); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+type failingSettings struct{}
+
+func (failingSettings) Get() (*storage.Settings, error) { return nil, errors.New("settings.json: EIO") }
+func (failingSettings) Update(func(*storage.Settings) error) error {
+	return errors.New("settings.json: EIO")
+}
+
+// Нечитаемые настройки внутри Run/Decline — ошибка, а не «не ожидается».
+func TestRun_SettingsReadErrorIsError(t *testing.T) {
+	dir := t.TempDir()
+	writeLegacy(t, dir, []DNSList{dnsYT}, nil)
+	r := NewRunner(dir, &fakeFirc{}, &fakeNDMS{}, testNames, failingSettings{})
+	for name, call := range map[string]func(context.Context) (Report, error){"Run": r.Run, "Decline": r.Decline} {
+		if _, err := call(context.Background()); err == nil || errors.Is(err, ErrNotPending) || !strings.Contains(err.Error(), "EIO") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if r.Pending() {
+		t.Error("Pending при нечитаемых настройках")
+	}
+}
+
+func TestRemoveFiles(t *testing.T) {
+	dir := t.TempDir()
+	names := []string{"dns-routes.json", "static-routes.json", "dns-routes.json.bak",
+		"static-routes.json.bak", "routes-migration-report.json"}
+	for _, f := range append(names, "settings.json") {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	RemoveFiles(dir)
+	for _, f := range names {
+		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
+			t.Errorf("%s остался: %v", f, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "settings.json")); err != nil {
+		t.Errorf("чужой файл снесён: %v", err)
 	}
 }
