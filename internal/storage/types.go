@@ -111,6 +111,9 @@ type Settings struct {
 	// preset (see DNSChainPresetState). Pointer so it's absent from JSON when
 	// never enabled; nil = no preset. Written ONLY via SetDNSChainPresetState.
 	DNSChainPreset *DNSChainPresetState `json:"dnsChainPreset,omitempty"`
+	// RoutesMigrationOffered — перенос правил NDMS в firc предложен и решён
+	// (перенесено или отказ); окно переноса больше не показывается.
+	RoutesMigrationOffered bool `json:"routesMigrationOffered,omitempty"`
 }
 
 // DNSChainPresetState is backend-managed state of the DNS-chain preset
