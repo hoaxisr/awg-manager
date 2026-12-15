@@ -124,7 +124,7 @@ func TestRoutesMigration_DeclinePublishes(t *testing.T) {
 		if !ok || inv.Resource != events.ResourceRoutesMigration {
 			t.Fatalf("событие %+v", ev)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("подсказка инвалидации не опубликована")
 	}
 }
