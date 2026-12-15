@@ -61,6 +61,9 @@ const (
 	ResourceSingboxDesyncScan Resource = "singbox.router.desyncScan"
 	// ResourceObfuscatorBinaries — установка и удаление бинарей wg-obfuscator.
 	ResourceObfuscatorBinaries Resource = "obfuscator.binaries"
+	// ResourceRoutesMigration — перенос правил NDMS в группы firc: ожидание,
+	// прогноз и отчёт. Публикует RoutesMigrationHandler после run/decline.
+	ResourceRoutesMigration Resource = "routesMigration"
 )
 
 // AllResources — перечень всего набора для сверки с фронтом.
@@ -94,6 +97,7 @@ var AllResources = []Resource{
 	ResourceKeenDNSCloud,
 	ResourceSingboxDesyncScan,
 	ResourceObfuscatorBinaries,
+	ResourceRoutesMigration,
 }
 
 // Publisher — минимум шины, которого хватает для подсказки инвалидации.

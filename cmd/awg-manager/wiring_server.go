@@ -210,6 +210,7 @@ func (a *app) setupServer() {
 			},
 			SingboxHandler:           a.singboxHandler,
 			FircPkgHandler:           a.fircPkgHandler,
+			RoutesMigrationHandler:   a.routesMigrationHandler,
 			FircReader:               a.fircReader,
 			VlessServerService:       a.vlessServerService,
 			TgWebProxyService:        a.tgWebProxyService,

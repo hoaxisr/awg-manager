@@ -3238,6 +3238,21 @@ definitions:
       tag:
         type: string
     type: object
+  api.RoutesMigrationState:
+    properties:
+      fircBlocked:
+        description: 'FircBlocked — AWGM Route не запустится: работает или запустится
+          sing-box.'
+        type: boolean
+      pending:
+        type: boolean
+      report:
+        $ref: '#/definitions/routesmigrate.Report'
+      rules:
+        items:
+          $ref: '#/definitions/routesmigrate.RuleResult'
+        type: array
+    type: object
   api.RoutingRefreshData:
     properties:
       missing:
@@ -8465,6 +8480,45 @@ definitions:
       transport:
         type: string
     type: object
+  routesmigrate.Report:
+    properties:
+      at:
+        description: RFC3339 UTC
+        type: string
+      outcome:
+        description: '"moved" | "declined"'
+        type: string
+      rules:
+        items:
+          $ref: '#/definitions/routesmigrate.RuleResult'
+        type: array
+    type: object
+  routesmigrate.RuleResult:
+    properties:
+      groupName:
+        type: string
+      interfaces:
+        description: Interfaces — имена ядра выходов группы, по порядку.
+        items:
+          type: string
+        type: array
+      kind:
+        description: '"dns" | "static"'
+        type: string
+      losses:
+        items:
+          type: string
+        type: array
+      moved:
+        type: boolean
+      name:
+        type: string
+      reason:
+        description: почему правило осталось в NDMS
+        type: string
+      stricter:
+        type: boolean
+    type: object
   services.Item:
     properties:
       enabled:
@@ -12955,6 +13009,94 @@ paths:
       summary: Select device proxy outbound
       tags:
       - device-proxy
+  /routes-migration:
+    get:
+      description: Whether legacy NDMS DNS/IP routes await migration to firc groups,
+        a per-rule forecast and the last report.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.RoutesMigrationState'
+              type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Get NDMS routes migration state
+      tags:
+      - routes-migration
+  /routes-migration/decline:
+    post:
+      description: 'Records the refusal: NDMS objects stay as they are, legacy rule
+        files are dropped.'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/routesmigrate.Report'
+              type: object
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Decline NDMS routes migration
+      tags:
+      - routes-migration
+  /routes-migration/run:
+    post:
+      description: Moves every legacy NDMS DNS/IP route rule into a firc group and
+        removes its NDMS objects. Rules that cannot be moved stay in NDMS; the report
+        gives the reason. May take minutes (subscriptions are fetched).
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/routesmigrate.Report'
+              type: object
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Migrate NDMS routes to firc groups
+      tags:
+      - routes-migration
   /routing/access-policies:
     get:
       description: 'Works on both KeeneticOS 4.x and 5.x: `ip policy` exists since

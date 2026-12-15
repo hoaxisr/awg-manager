@@ -1045,6 +1045,9 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.fircPkgHandler != nil {
 		s.fircPkgHandler.RegisterRoutes(mux, h.guarded)
 	}
+	if s.routesMigrationHandler != nil {
+		s.routesMigrationHandler.RegisterRoutes(mux, h.guarded)
+	}
 	if s.clashProxy != nil {
 		mux.HandleFunc("/api/singbox/clash/", h.guarded(s.clashProxy.ServeHTTP))
 		mux.HandleFunc("/api/singbox/clash", h.guarded(s.clashProxy.ServeHTTP))

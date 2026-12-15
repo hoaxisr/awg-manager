@@ -38,7 +38,8 @@ export type ResourceKey =
 	| 'servers.ingress'             // ResourceServersIngress — VLESS, Telegram-прокси, CDN-диспетчер
 	| 'keendnsCloud'                // ResourceKeenDNSCloud — модуль KeenDNS Cloud
 	| 'singbox.router.desyncScan'   // ResourceSingboxDesyncScan — ход подбора desync
-	| 'obfuscator.binaries';        // ResourceObfuscatorBinaries — установка/удаление бинарей wg-obfuscator
+	| 'obfuscator.binaries'         // ResourceObfuscatorBinaries — установка/удаление бинарей wg-obfuscator
+	| 'routesMigration';            // ResourceRoutesMigration — перенос правил NDMS в firc
 
 /**
  * Resource key → list of polling stores. Multiple stores can register under

@@ -201,6 +201,9 @@ type app struct {
 	fircReader     server.FircReader
 	fircPkgHandler *api.FircPkgHandler
 
+	// перенос правил NDMS в группы firc
+	routesMigrationHandler *api.RoutesMigrationHandler
+
 	// HTTP
 	srv *server.Server
 

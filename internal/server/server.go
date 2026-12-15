@@ -117,6 +117,7 @@ type Server struct {
 	exposureGuardStop          context.CancelFunc
 	singboxHandler             *api.SingboxHandler
 	fircPkgHandler             *api.FircPkgHandler
+	routesMigrationHandler     *api.RoutesMigrationHandler
 	fircReader                 FircReader
 	vlessServerService         *vlessserver.Service
 	tgWebProxyService          *tgwebproxy.Service
@@ -234,6 +235,7 @@ type Deps struct {
 	AutolistRemovedBackupProbe func(ctx context.Context) (bool, time.Time, error)
 	SingboxHandler             *api.SingboxHandler
 	FircPkgHandler             *api.FircPkgHandler
+	RoutesMigrationHandler     *api.RoutesMigrationHandler
 	FircReader                 FircReader
 	VlessServerService         *vlessserver.Service
 	TgWebProxyService          *tgwebproxy.Service
@@ -321,6 +323,7 @@ func New(cfg Config, deps Deps) *Server {
 		bus:                        deps.Bus,
 		singboxHandler:             deps.SingboxHandler,
 		fircPkgHandler:             deps.FircPkgHandler,
+		routesMigrationHandler:     deps.RoutesMigrationHandler,
 		fircReader:                 deps.FircReader,
 		vlessServerService:         deps.VlessServerService,
 		tgWebProxyService:          deps.TgWebProxyService,

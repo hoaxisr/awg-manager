@@ -1208,6 +1208,13 @@ const api_RouterValidationErrorDTO: v.GenericSchema = v.looseObject({
 	tag: v.optional(v.nullable(v.string())),
 });
 
+const api_RoutesMigrationState: v.GenericSchema = v.looseObject({
+	fircBlocked: v.optional(v.nullable(v.boolean())),
+	pending: v.optional(v.nullable(v.boolean())),
+	report: v.optional(v.nullable(v.lazy(() => routesmigrate_Report))),
+	rules: v.optional(v.nullable(v.array(v.lazy(() => routesmigrate_RuleResult)))),
+});
+
 const api_RoutingRefreshData: v.GenericSchema = v.looseObject({
 	missing: v.optional(v.nullable(v.array(v.string()))),
 });
@@ -3068,6 +3075,23 @@ const realityserver_Status: v.GenericSchema = v.looseObject({
 	transport: v.optional(v.nullable(v.string())),
 });
 
+const routesmigrate_Report: v.GenericSchema = v.looseObject({
+	at: v.optional(v.nullable(v.string())),
+	outcome: v.optional(v.nullable(v.string())),
+	rules: v.optional(v.nullable(v.array(v.lazy(() => routesmigrate_RuleResult)))),
+});
+
+const routesmigrate_RuleResult: v.GenericSchema = v.looseObject({
+	groupName: v.optional(v.nullable(v.string())),
+	interfaces: v.optional(v.nullable(v.array(v.string()))),
+	kind: v.optional(v.nullable(v.string())),
+	losses: v.optional(v.nullable(v.array(v.string()))),
+	moved: v.optional(v.nullable(v.boolean())),
+	name: v.optional(v.nullable(v.string())),
+	reason: v.optional(v.nullable(v.string())),
+	stricter: v.optional(v.nullable(v.boolean())),
+});
+
 const services_Item: v.GenericSchema = v.looseObject({
 	enabled: v.optional(v.nullable(v.boolean())),
 	logPath: v.optional(v.nullable(v.string())),
@@ -3306,6 +3330,9 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /proxy/listen-choices": v.lazy(() => api_ProxyListenChoicesResponse),
 	"GET /proxy/outbounds": v.lazy(() => api_ProxyOutboundsResponse),
 	"GET /proxy/runtime": v.lazy(() => api_ProxyRuntimeResponse),
+	"GET /routes-migration": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => api_RoutesMigrationState))),
+})]),
 	"GET /routing/access-policies": v.lazy(() => api_AccessPoliciesListResponse),
 	"GET /routing/client-routes": v.lazy(() => api_ClientRoutesListResponse),
 	"GET /routing/dns-routes": v.lazy(() => api_DnsRoutesListResponse),
@@ -3512,6 +3539,12 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /proxy/instance/runtime/select": v.lazy(() => api_ProxyRuntimeResponse),
 	"POST /proxy/instances/apply": v.lazy(() => api_APIEnvelope),
 	"POST /proxy/runtime/select": v.lazy(() => api_ProxyRuntimeResponse),
+	"POST /routes-migration/decline": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => routesmigrate_Report))),
+})]),
+	"POST /routes-migration/run": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => routesmigrate_Report))),
+})]),
 	"POST /routing/refresh": v.lazy(() => api_RoutingRefreshResponse),
 	"POST /server/listen/change": v.lazy(() => api_ServerListenChangeResponse),
 	"POST /server/listen/confirm": v.lazy(() => api_OkResponse),
