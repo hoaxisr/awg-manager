@@ -142,13 +142,6 @@ type SettingsData struct {
 	DnsRoute                  DNSRouteSettingsDTO  `json:"dnsRoute"`
 	GeoFile                   GeoFileSettingsDTO   `json:"geoFile"`
 	ConnectivityCheckURL      string               `json:"connectivityCheckUrl" example:"http://connectivitycheck.gstatic.com/generate_204"`
-	// UsageLevel controls which UI sections are visible to the user.
-	// Filtering is frontend-only — the API does not enforce it.
-	// enums: expert,advanced,basic
-	// First enum is the prism mock default (prism picks the first
-	// enum value over the example tag); putting `expert` first means
-	// dev:mock surfaces all advanced UI without manual toggling.
-	UsageLevel string `json:"usageLevel" example:"expert" enums:"expert,advanced,basic"`
 	// SingboxBootstrapDNS is the address of the dns-bootstrap resolver in
 	// 00-base.json — the resolver sing-box uses for domain addresses in
 	// dial fields (tunnel endpoints, subscription servers). It answers
@@ -418,7 +411,6 @@ func settingsResponse(s *storage.Settings) SettingsData {
 			RefreshDailyTime:     s.GeoFile.RefreshDailyTime,
 		},
 		ConnectivityCheckURL: s.ConnectivityCheckURL,
-		UsageLevel:           s.UsageLevel,
 		SingboxBootstrapDNS:  s.SingboxBootstrapDNS,
 		SingboxClashPort:     s.SingboxClashPort,
 	}
@@ -683,9 +675,6 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if oldSettings.Download != want.Download {
 		h.log.Info("download-route", "", fmt.Sprintf("Download route changed: %s -> %s", formatDownloadRoute(oldSettings.Download), formatDownloadRoute(want.Download)))
-	}
-	if oldSettings.UsageLevel != want.UsageLevel {
-		h.log.Info("usage-level", "", fmt.Sprintf("Usage level changed: %s -> %s", oldSettings.UsageLevel, want.UsageLevel))
 	}
 	// Сравниваем отрендеренные расписания, а не структуры: правка поля,
 	// не влияющего на действующее расписание (интервал при выключенном

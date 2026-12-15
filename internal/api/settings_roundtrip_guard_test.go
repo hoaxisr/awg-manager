@@ -185,7 +185,6 @@ func settingsFixtureOverrides() map[string]any {
 		"Settings.SessionTtlHours":                 137, // 1..720
 		"Settings.PingCheck.Defaults.Target":       "9.9.9.9",
 		"Settings.ConnectivityCheckURL":            "http://probe.test/generate_204",
-		"Settings.UsageLevel":                      "advanced",
 		"Settings.Logging.SingboxLogLevel":         "trace",
 		"Settings.Updates.AutoInstallIntervalDays": 23, // 1..30
 		"Settings.Updates.AutoInstallTime":         "19:41",

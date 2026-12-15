@@ -6,7 +6,6 @@ export { default as InstallSettings } from './InstallSettings.svelte';
 export { default as DownloadSettings } from './DownloadSettings.svelte';
 export { default as DnsRouteSettings } from './DnsRouteSettings.svelte';
 export { default as ThemeSchemeCard } from './ThemeSchemeCard.svelte';
-export { default as UsageLevelCard } from './UsageLevelCard.svelte';
 export { default as SettingsFooter } from './SettingsFooter.svelte';
 export { default as DevelopChannelGateModal } from './DevelopChannelGateModal.svelte';
 export { default as ExperimentalSettingsCard } from './ExperimentalSettingsCard.svelte';

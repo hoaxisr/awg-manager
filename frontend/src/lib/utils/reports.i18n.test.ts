@@ -13,7 +13,6 @@ afterEach(() => {
 
 const snapshot = () =>
 	buildAwgmServicesSnapshot({
-		level: 'advanced',
 		theme: null,
 		settings: null,
 		authDisabled: true,

@@ -179,7 +179,7 @@
 		<div class="toolbar-actions">
 			<TunnelToolbarViewRow
 				sourceRowCount={ctx.awgSourceRowCount}
-				showViewToggle={ctx.showAwgViewModeSwitch}
+				showViewToggle
 				searchQuery={ctx.awgListSearchQuery}
 				onSearchChange={(value) => (ctx.awgListSearchQuery = value)}
 			>

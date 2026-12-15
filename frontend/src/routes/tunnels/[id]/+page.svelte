@@ -4,7 +4,6 @@
 	import { goto } from '$app/navigation';
 	import { onMount, onDestroy } from 'svelte';
 	import { tunnels } from '$lib/stores/tunnels';
-	import { usageLevel } from '$lib/stores/settings';
 	import { notifications } from '$lib/stores/notifications';
 	import { api } from '$lib/api/client';
 	import type { AWGTunnel, SystemInfo, WANInterface, RouterInterface, TunnelListItem, TunnelObfuscator } from '$lib/types';
@@ -568,21 +567,19 @@
 						</div>
 					</section>
 
-					{#if $usageLevel === 'expert'}
-						<section class="card tunnel-section">
-							<SettingsSectionLabel label={m.tunnel_detail_section_default_route()} icon={Route} tone="green" header />
-							<div class="setting-row toggle-inline-row">
-								<div class="flex flex-col gap-1">
-									<span class="font-medium">NDMS Default Route</span>
-									<span class="setting-description">
-										{m.tunnel_detail_default_route_desc_1()} <br>
-										{m.tunnel_detail_default_route_desc_2()} <br>
-										{m.tunnel_detail_default_route_desc_3()}</span>
-								</div>
-								<Toggle checked={tunnel.defaultRoute} onchange={() => toggleDefaultRoute()} />
+					<section class="card tunnel-section">
+						<SettingsSectionLabel label={m.tunnel_detail_section_default_route()} icon={Route} tone="green" header />
+						<div class="setting-row toggle-inline-row">
+							<div class="flex flex-col gap-1">
+								<span class="font-medium">NDMS Default Route</span>
+								<span class="setting-description">
+									{m.tunnel_detail_default_route_desc_1()} <br>
+									{m.tunnel_detail_default_route_desc_2()} <br>
+									{m.tunnel_detail_default_route_desc_3()}</span>
 							</div>
-						</section>
-					{/if}
+							<Toggle checked={tunnel.defaultRoute} onchange={() => toggleDefaultRoute()} />
+						</div>
+					</section>
 				</div>
 			{/if}
 		</div>

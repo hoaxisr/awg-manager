@@ -27,7 +27,7 @@
     import ClientRoutesTab from './ClientRoutesTab.svelte';
     import { SingboxRouterRedesignPage } from '$lib/components/sb-router';
     import { AutolistTab } from '$lib/components/autolist';
-    import { autolistStatusIfExpert } from '$lib/stores/autolist';
+    import { autolistStatus } from '$lib/stores/autolist';
     import FakeIPTab from '$lib/components/fakeip/FakeIPTab.svelte';
     import ModeSwitchHost from '$lib/components/routing/ModeSwitchHost.svelte';
     import { modeSwitch, modeSwitchBusy } from '$lib/stores/modeSwitch';
@@ -36,8 +36,7 @@
     import { hasUnsavedFircUi } from '$lib/firc-ui/FircUiRoot.svelte';
     import { fircOwnsRouting as engineIsFirc, fircStatus, watchFircStatus } from '$lib/stores/firc';
     import { LoadingSpinner } from '$lib/components/layout';
-    import { isRoutingSubTabVisible, type RoutingSubTab, type UsageLevel } from '$lib/types/usageLevel';
-    import { usageLevel, settings, settingsUnavailable } from '$lib/stores/settings';
+    import { settings } from '$lib/stores/settings';
 
     // Per-section polling stores — subscribe here so all 8 fetch while
     // the routing page is open. Unsubscribed on destroy to stop polling.
@@ -131,13 +130,12 @@
     let isOS5 = $derived($systemInfo.data?.isOS5 ?? false);
     let singboxInstalled = $derived($systemInfo.data?.singbox?.installed ?? false);
 
-    // awgmautolist: вкладка видна expert-уровню всегда, когда статус получен, —
-    // и неустановленному сателлиту (там кнопка установки), и отключённому.
+    // awgmautolist: вкладка видна всегда, когда статус получен, — и
+    // неустановленному сателлиту (там кнопка установки), и отключённому.
     // Но автолист работает только с маршрутизацией sing-box: без установленного
     // sing-box кандидаты бессмысленны, поэтому вкладки не показываем.
-    // Ниже expert статус не опрашивается (autolistStatusIfExpert в сторе).
-    let autolistWaitingCount = $derived($autolistStatusIfExpert?.data?.waitingCandidates ?? 0);
-    let autolistAvailable = $derived($autolistStatusIfExpert?.data != null && singboxInstalled);
+    let autolistWaitingCount = $derived($autolistStatus.data?.waitingCandidates ?? 0);
+    let autolistAvailable = $derived($autolistStatus.data != null && singboxInstalled);
 
     let pendingTab = $state<string | null>(null);
 
@@ -279,22 +277,6 @@
         children?: TabChildItem[];
     };
 
-    const TAB_TO_SUBTAB: Record<string, RoutingSubTab> = {
-        policy: 'accessPolicies',
-        clientvpn: 'clientRoutes',
-        dns: 'dnsRoutes',
-        ip: 'ipRoutes',
-        autolist: 'autolist',
-        geodata: 'geoData',
-        singbox: 'singboxRouter',
-    };
-
-    function tabVisible(localId: string, level?: UsageLevel): boolean {
-        const sub = TAB_TO_SUBTAB[localId];
-        const lvl = level ?? $usageLevel;
-        return sub ? isRoutingSubTabVisible(lvl, sub) : true;
-    }
-
     function tabLeafIds(tab: TabItem): string[] {
         return tab.children?.map((c) => c.id) ?? [tab.id];
     }
@@ -317,14 +299,8 @@
             (fircOwnsRouting || ($fircStatus === null && $singboxSettings === null)),
     );
 
-    const showSingboxTproxy = $derived(singboxSectionsVisible && tabVisible('singbox'));
-    // FakeIP is expert-gated (mirrors the 'singbox' tab's 'expert' level) BUT
-    // stays visible whenever the engine is actually in fakeip-tun mode — that's
-    // the in-use case the auto-select effect lands on, and hiding the chip there
-    // would strand activeTab on a tab with no chip to navigate back from.
-    const showSingboxFakeip = $derived(
-        singboxSectionsVisible && (tabVisible('singbox') || $singboxSettings?.routingMode === 'fakeip-tun'),
-    );
+    const showSingboxTproxy = $derived(singboxSectionsVisible);
+    const showSingboxFakeip = $derived(singboxSectionsVisible);
     const singboxMenuChildren = $derived(
         (
             [
@@ -373,7 +349,6 @@
             isOS5 ? { id: 'dns', label: 'NDMS', badge: dnsActiveCount, separatorBefore: true } : null,
         ] as (TabItem | null)[])
             .filter((t): t is TabItem => t !== null)
-            .filter((t) => (t.children ? true : tabVisible(t.id)))
     );
 
     // If the user deep-linked / had the tab active and sing-box disappeared
@@ -386,7 +361,7 @@
         }
     });
 
-    // Пока список вкладок меняется (systemInfo, уровень), не держим
+    // Пока список вкладок меняется (systemInfo), не держим
     // active на id, которого ещё нет в tabItems — иначе пустой контент.
     // Не сбрасываем NDMS/sing-box до прихода systemInfo: до fetch
     // isOS5=false и вкладки dns ещё нет в списке — иначе F5 с NDMS
@@ -408,24 +383,15 @@
             return;
         }
         if (activeTab === 'geodata' && geoFileCount === null && !tabsInclude(items, activeTab)) return;
-        // Стартовую (из ссылки или любимую) не сбрасываем, пока не пришло то,
-        // от чего зависит её видимость: до загрузки настроек usageLevel = 'advanced' и
-        // expert-вкладки скрыты; FakeIP ниже expert виден только по
-        // routingMode из настроек sing-box. Ждём лишь эти вкладки и лишь
-        // пока настройки не отказали, чтобы упавшая загрузка не держала
-        // их вечно.
-        if (activeTab === startTab && !tabsInclude(items, activeTab)) {
-            const levelGated = activeTab === 'geodata' || activeTab === 'singbox' || activeTab === 'fakeip';
-            if (levelGated && $settings === null && !$settingsUnavailable) return;
-            if (activeTab === 'fakeip' && $singboxSettings === null) return;
-        }
+        // Стартовую FakeIP (из ссылки или любимую) не сбрасываем, пока не
+        // пришли настройки sing-box, от которых зависит её видимость.
+        if (activeTab === startTab && !tabsInclude(items, activeTab) && activeTab === 'fakeip' && $singboxSettings === null) return;
 
-        // Autolist гейтится уровнем и статусом сателлита: пока не пришли
-        // настройки или (у expert) статус, ждём, чтобы deep-link
-        // ?tab=autolist не откатили на первую вкладку.
-        const expert = $autolistStatusIfExpert;
-        const autolistPending = expert !== null && expert.lastFetchedAt === 0 && expert.status !== 'error';
-        if (activeTab === 'autolist' && !tabsInclude(items, activeTab) && (($settings === null && !$settingsUnavailable) || autolistPending)) {
+        // Autolist гейтится статусом сателлита: пока он не пришёл, ждём,
+        // чтобы deep-link ?tab=autolist не откатили на первую вкладку.
+        const al = $autolistStatus;
+        const autolistPending = al.lastFetchedAt === 0 && al.status !== 'error';
+        if (activeTab === 'autolist' && !tabsInclude(items, activeTab) && autolistPending) {
             return;
         }
 

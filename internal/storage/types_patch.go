@@ -34,7 +34,6 @@ type SettingsPatch struct {
 	DNSRoute                    *DNSRouteSettingsPatch  `json:"dnsRoute,omitempty"`
 	GeoFile                     *GeoFileSettingsPatch   `json:"geoFile,omitempty"`
 	ConnectivityCheckURL        *string                 `json:"connectivityCheckUrl,omitempty"`
-	UsageLevel                  *string                 `json:"usageLevel,omitempty"`
 	ServerInterfaces            *[]string               `json:"serverInterfaces,omitempty"`
 	ManagedPolicies             *[]string               `json:"managedPolicies,omitempty"`
 	MonitoringExcludedTunnels   *[]string               `json:"monitoringExcludedTunnels,omitempty"`

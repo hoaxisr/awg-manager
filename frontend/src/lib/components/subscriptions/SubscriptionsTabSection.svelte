@@ -37,7 +37,6 @@
 		singboxInstalled: boolean;
 		singboxStatusLoading: boolean;
 		singboxAutoDelayCheckNonce: number;
-		showSingboxGridListToggle: boolean;
 		effectiveSingboxSubscriptionsEffectiveLayout: SingboxLayoutMode;
 		effectiveSingboxSubscriptionsRenderMode: TunnelRenderMode;
 		liveActives: Record<string, string>;
@@ -64,7 +63,6 @@
 		singboxInstalled,
 		singboxStatusLoading,
 		singboxAutoDelayCheckNonce,
-		showSingboxGridListToggle,
 		effectiveSingboxSubscriptionsEffectiveLayout,
 		effectiveSingboxSubscriptionsRenderMode,
 		liveActives,
@@ -111,7 +109,6 @@
 						{#snippet viewToggle()}
 							<LayoutViewToggle
 								value={singboxSubscriptionsLayoutMode}
-								showListOption={showSingboxGridListToggle}
 								ariaLabel={m.subscriptions_tab_view_aria()}
 								onchange={(v) => (singboxSubscriptionsLayoutMode = v)}
 							/>

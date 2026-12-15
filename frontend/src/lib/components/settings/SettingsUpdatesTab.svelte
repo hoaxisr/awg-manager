@@ -13,14 +13,9 @@
 		ensureDownloadOutboundsLoaded,
 	} from '$lib/stores/downloadRoute';
 	import { notifications } from '$lib/stores/notifications';
-	import { setSettings as setGlobalSettings, usageLevel } from '$lib/stores/settings';
+	import { setSettings as setGlobalSettings } from '$lib/stores/settings';
 	import { systemInfo } from '$lib/stores/system';
 	import type { DownloadOutbound, Settings, UpdateInfo } from '$lib/types';
-	import {
-		areDownloadRouteDetailsVisible,
-		isRoutingSubTabVisible,
-		isUpdateChannelSwitchVisible,
-	} from '$lib/types/usageLevel';
 	import { hasDevelopChannelQuizPassed } from '$lib/utils/developChannelGate';
 	import { downloadErrorToText } from '$lib/utils/downloadError';
 	import { CalendarClock, CircleArrowDown, CloudDownload, ListRestart } from 'lucide-svelte';
@@ -40,11 +35,9 @@
 	let { editor }: Props = $props();
 
 	const update = pageState<{ info: UpdateInfo | null }>('update-info', () => ({ info: null }));
-	const showDownloadRoute = $derived(areDownloadRouteDetailsVisible($usageLevel));
-	const showDnsRoute = $derived(Boolean($systemInfo.data?.isOS5) && isRoutingSubTabVisible($usageLevel, 'dnsRoutes'));
-	// Кнопка отзыва есть только на канале develop; её тумблер — у того же уровня,
-	// что и выбор канала.
-	const showFeedback = $derived($usageLevel === 'expert' && editor.settings.updates.channel === 'develop');
+	const showDnsRoute = $derived(Boolean($systemInfo.data?.isOS5));
+	// Кнопка отзыва есть только на канале develop.
+	const showFeedback = $derived(editor.settings.updates.channel === 'develop');
 	let developGateOpen = $state(false);
 
 	onMount(() => {
@@ -56,9 +49,7 @@
 		);
 	});
 
-	$effect(() => {
-		if (showDownloadRoute) void ensureDownloadOutboundsLoaded();
-	});
+	onMount(() => void ensureDownloadOutboundsLoaded());
 
 	function toggleUpdateCheck(enabled: boolean) {
 		return editor.save(
@@ -172,24 +163,22 @@
 						disabled={editor.saving}
 					/>
 				</div>
-				{#if isUpdateChannelSwitchVisible(editor.settings.usageLevel)}
-					<div class="setting-row">
-						<div class="flex flex-col gap-1">
-							<span class="font-medium">{m.settings_page_channel_label()}</span>
-							<span class="setting-description">{m.settings_page_channel_description()}</span>
-						</div>
-						<SegmentedControl
-							value={editor.settings.updates.channel}
-							options={[
-								{ value: 'stable', label: m.settings_page_channel_option_stable() },
-								{ value: 'develop', label: m.settings_page_channel_option_develop() },
-							] satisfies Array<{ value: 'stable' | 'develop'; label: string }>}
-							ariaLabel={m.settings_page_channel_label()}
-							disabled={editor.saving}
-							onchange={requestChannel}
-						/>
+				<div class="setting-row">
+					<div class="flex flex-col gap-1">
+						<span class="font-medium">{m.settings_page_channel_label()}</span>
+						<span class="setting-description">{m.settings_page_channel_description()}</span>
 					</div>
-				{/if}
+					<SegmentedControl
+						value={editor.settings.updates.channel}
+						options={[
+							{ value: 'stable', label: m.settings_page_channel_option_stable() },
+							{ value: 'develop', label: m.settings_page_channel_option_develop() },
+						] satisfies Array<{ value: 'stable' | 'develop'; label: string }>}
+						ariaLabel={m.settings_page_channel_label()}
+						disabled={editor.saving}
+						onchange={requestChannel}
+					/>
+				</div>
 				{#if showFeedback}
 					<div class="setting-sub" id="feedback-fab">
 						<div class="setting-row toggle-inline-row">
@@ -203,7 +192,7 @@
 				{/if}
 			</div>
 		</div>
-		{#if showDnsRoute && showDownloadRoute}
+		{#if showDnsRoute}
 			{@render dnsLists()}
 		{/if}
 	</div>
@@ -214,29 +203,21 @@
 				<InstallSettings updateInfo={update.info} bind:settings={editor.settings} />
 			</div>
 		</div>
-		{#if showDownloadRoute}
-			<div class="settings-block">
-				<div class="card">
-					<SettingsSectionLabel label={m.settings_page_downloads_title()} icon={CloudDownload} tone="orange" header />
-					<DownloadSettings
-						settings={editor.settings}
-						saving={editor.saving}
-						outbounds={$downloadOutbounds}
-						loading={$downloadOutboundsLoading}
-						error={$downloadOutboundsError}
-						onRefresh={refreshDownloadOutbounds}
-						onSelectRoute={selectDownloadRoute}
-					/>
-				</div>
+		<div class="settings-block">
+			<div class="card">
+				<SettingsSectionLabel label={m.settings_page_downloads_title()} icon={CloudDownload} tone="orange" header />
+				<DownloadSettings
+					settings={editor.settings}
+					saving={editor.saving}
+					outbounds={$downloadOutbounds}
+					loading={$downloadOutboundsLoading}
+					error={$downloadOutboundsError}
+					onRefresh={refreshDownloadOutbounds}
+					onSelectRoute={selectDownloadRoute}
+				/>
 			</div>
-		{/if}
-	</div>
-	<!-- Без «Служебных загрузок» колонки равны и так: списки — под обеими. -->
-	{#if showDnsRoute && !showDownloadRoute}
-		<div class="settings-wide">
-			{@render dnsLists()}
 		</div>
-	{/if}
+	</div>
 </div>
 
 {#snippet dnsLists()}

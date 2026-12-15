@@ -24,7 +24,6 @@
 		singboxTunnelsSourceRowCount: number;
 		singboxTunnelsSearchEmpty: boolean;
 		singboxAutoDelayCheckNonce: number;
-		showSingboxGridListToggle: boolean;
 		effectiveSingboxTunnelsEffectiveLayout: SingboxLayoutMode;
 		effectiveSingboxTunnelsRenderMode: TunnelRenderMode;
 		subscriptionsActiveCards: SubscriptionActiveCardVM[];
@@ -42,7 +41,6 @@
 		singboxTunnelsSourceRowCount,
 		singboxTunnelsSearchEmpty,
 		singboxAutoDelayCheckNonce,
-		showSingboxGridListToggle,
 		effectiveSingboxTunnelsEffectiveLayout,
 		effectiveSingboxTunnelsRenderMode,
 		subscriptionsActiveCards,
@@ -76,7 +74,6 @@
 					{#snippet viewToggle()}
 						<LayoutViewToggle
 							value={singboxTunnelsLayoutMode}
-							showListOption={showSingboxGridListToggle}
 							ariaLabel={m.tunnels_dashboard_view_aria()}
 							onchange={(v) => (singboxTunnelsLayoutMode = v)}
 						/>

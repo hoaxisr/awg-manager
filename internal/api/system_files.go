@@ -18,9 +18,9 @@ import (
 // Файловый менеджер: список, чтение и запись, права, скачивание и загрузка
 // внутри разрешённых корней песочницы.
 // GET /api/system/files/roots
-// @Summary FilesRoots (Expert only)
-// @Description FilesRoots (Expert only)
-// @Tags system,expert
+// @Summary FilesRoots
+// @Description FilesRoots
+// @Tags system
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -43,9 +43,9 @@ func (h *SystemToolsHandler) FilesRoots(w http.ResponseWriter, r *http.Request) 
 }
 
 // GET /api/system/files/list?path=
-// @Summary FilesList (Expert only)
-// @Description FilesList (Expert only)
-// @Tags system,expert
+// @Summary FilesList
+// @Description FilesList
+// @Tags system
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -69,9 +69,9 @@ func (h *SystemToolsHandler) FilesList(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET /api/system/files/read?path=
-// @Summary FilesRead (Expert only)
-// @Description FilesRead (Expert only)
-// @Tags system,expert
+// @Summary FilesRead
+// @Description FilesRead
+// @Tags system
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -100,9 +100,9 @@ type filesWriteRequest struct {
 }
 
 // POST /api/system/files/write
-// @Summary FilesWrite (Expert only)
-// @Description FilesWrite (Expert only)
-// @Tags system,expert
+// @Summary FilesWrite
+// @Description FilesWrite
+// @Tags system
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -138,9 +138,9 @@ type filesPathRequest struct {
 }
 
 // POST /api/system/files/mkdir
-// @Summary FilesMkdir (Expert only)
-// @Description FilesMkdir (Expert only)
-// @Tags system,expert
+// @Summary FilesMkdir
+// @Description FilesMkdir
+// @Tags system
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -168,9 +168,9 @@ func (h *SystemToolsHandler) FilesMkdir(w http.ResponseWriter, r *http.Request) 
 }
 
 // POST /api/system/files/remove
-// @Summary FilesRemove (Expert only)
-// @Description FilesRemove (Expert only)
-// @Tags system,expert
+// @Summary FilesRemove
+// @Description FilesRemove
+// @Tags system
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -203,9 +203,9 @@ type filesRenameRequest struct {
 }
 
 // POST /api/system/files/rename
-// @Summary FilesRename (Expert only)
-// @Description FilesRename (Expert only)
-// @Tags system,expert
+// @Summary FilesRename
+// @Description FilesRename
+// @Tags system
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -238,9 +238,9 @@ type filesCopyRequest struct {
 }
 
 // POST /api/system/files/copy
-// @Summary FilesCopy (Expert only)
-// @Description FilesCopy (Expert only)
-// @Tags system,expert
+// @Summary FilesCopy
+// @Description FilesCopy
+// @Tags system
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -273,9 +273,9 @@ type filesChmodRequest struct {
 }
 
 // POST /api/system/files/chmod
-// @Summary FilesChmod (Expert only)
-// @Description FilesChmod (Expert only)
-// @Tags system,expert
+// @Summary FilesChmod
+// @Description FilesChmod
+// @Tags system
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -303,9 +303,9 @@ func (h *SystemToolsHandler) FilesChmod(w http.ResponseWriter, r *http.Request) 
 }
 
 // GET /api/system/files/checksum?path=&algo=md5|sha256
-// @Summary FilesChecksum (Expert only)
-// @Description FilesChecksum (Expert only)
-// @Tags system,expert
+// @Summary FilesChecksum
+// @Description FilesChecksum
+// @Tags system
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -330,9 +330,9 @@ func (h *SystemToolsHandler) FilesChecksum(w http.ResponseWriter, r *http.Reques
 }
 
 // GET /api/system/files/download?path=
-// @Summary FilesDownload (Expert only)
-// @Description FilesDownload (Expert only)
-// @Tags system,expert
+// @Summary FilesDownload
+// @Description FilesDownload
+// @Tags system
 // @Accept json
 // @Produce json
 // @Param path query string false "Path"
@@ -361,9 +361,9 @@ func (h *SystemToolsHandler) FilesDownload(w http.ResponseWriter, r *http.Reques
 }
 
 // POST /api/system/files/upload  multipart: file + path (target directory)
-// @Summary FilesUpload (Expert only)
-// @Description FilesUpload (Expert only)
-// @Tags system,expert
+// @Summary FilesUpload
+// @Description FilesUpload
+// @Tags system
 // @Accept json
 // @Produce json
 // @Param path query string false "Path"

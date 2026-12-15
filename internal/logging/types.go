@@ -84,7 +84,7 @@ const (
 	SubNDMSEvents     = "ndms-events"  // NDMS hook events
 	SubNDMSMetrics    = "ndms-metrics" // NDMS metrics poller
 	SubServerListen   = "server-listen"
-	SubTools          = "tools" // expert system tools (files, services, opkg)
+	SubTools          = "tools" // system tools (files, services, opkg)
 
 	// Singbox bucket subgroups
 	SubSBInbound  = "inbound"

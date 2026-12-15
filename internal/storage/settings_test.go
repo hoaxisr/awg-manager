@@ -2,6 +2,7 @@ package storage
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -277,16 +278,13 @@ func TestSettingsStore_GetManagedServersDedupes(t *testing.T) {
 	}
 }
 
-func TestLoadFreshInstallSetsBasic(t *testing.T) {
+func TestLoadFreshInstallPersistsSchema(t *testing.T) {
 	tmpDir := t.TempDir()
 	store := NewSettingsStore(tmpDir)
 
 	settings, err := store.Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
-	}
-	if settings.UsageLevel != UsageLevelBasic {
-		t.Errorf("fresh install UsageLevel = %q, want %q", settings.UsageLevel, UsageLevelBasic)
 	}
 	if settings.SchemaVersion != CurrentSchemaVersion {
 		t.Errorf("fresh install SchemaVersion = %d, want %d", settings.SchemaVersion, CurrentSchemaVersion)
@@ -297,8 +295,8 @@ func TestLoadFreshInstallSetsBasic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read settings.json: %v", err)
 	}
-	if !strings.Contains(string(data), `"usageLevel": "basic"`) {
-		t.Errorf("settings.json missing basic usageLevel:\n%s", data)
+	if !strings.Contains(string(data), fmt.Sprintf(`"schemaVersion": %d`, CurrentSchemaVersion)) {
+		t.Errorf("settings.json missing schemaVersion:\n%s", data)
 	}
 }
 
@@ -336,26 +334,6 @@ func TestSettingsStore_GetSingboxLogLevel_Normalized(t *testing.T) {
 	}
 	if got := store.GetSingboxLogLevel(); got != DefaultSingboxLogLevel {
 		t.Fatalf("GetSingboxLogLevel() invalid fallback = %q, want %q", got, DefaultSingboxLogLevel)
-	}
-}
-
-func TestNormalizeUsageLevel(t *testing.T) {
-	tests := []struct {
-		in   string
-		want string
-	}{
-		{"basic", "basic"},
-		{"advanced", "advanced"},
-		{"expert", "expert"},
-		{"", "advanced"},
-		{"garbage", "advanced"},
-		{"BASIC", "advanced"}, // case-sensitive
-	}
-	for _, tc := range tests {
-		got := NormalizeUsageLevel(tc.in)
-		if got != tc.want {
-			t.Errorf("NormalizeUsageLevel(%q) = %q, want %q", tc.in, got, tc.want)
-		}
 	}
 }
 

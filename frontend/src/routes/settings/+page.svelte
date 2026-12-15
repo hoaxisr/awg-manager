@@ -120,7 +120,7 @@
 	{:else if editor}
 		<div class="settings-layout">
 			{#if activeTab === 'general'}
-				<SettingsGeneralTab {editor} expandLevel={target?.anchor === 'usage-level'} />
+				<SettingsGeneralTab />
 			{:else if activeTab === 'updates'}
 				<SettingsUpdatesTab {editor} />
 			{:else if activeTab === 'components'}
@@ -130,7 +130,7 @@
 			{:else if activeTab === 'logs'}
 				<SettingsLogsTab {editor} />
 			{:else if activeTab === 'system'}
-				<SettingsSystemTab {editor} />
+				<SettingsSystemTab />
 			{/if}
 
 			<div id="settings-footer-block" class="settings-footer-patrol-host" bind:clientWidth={footerPatrolWidth}>

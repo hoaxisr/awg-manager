@@ -13,7 +13,6 @@ vi.mock('$lib/stores/notifications', () => ({
 
 function settingsWith(snapshotDisabled?: boolean): Settings {
 	return {
-		usageLevel: 'basic',
 		updates: {
 			checkEnabled: false,
 			channel: 'stable',
