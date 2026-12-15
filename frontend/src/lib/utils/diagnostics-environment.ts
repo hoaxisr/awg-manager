@@ -57,9 +57,6 @@ type AwgmCounts = {
 	clientRoutesTotal?: number;
 	clientRoutesEnabled?: number;
 	clientRoutesLoaded?: boolean;
-	dnsRoutesTotal?: number;
-	dnsRoutesEnabled?: number;
-	dnsRoutesLoaded?: boolean;
 	awgRunning?: number;
 	awgTotal?: number;
 	awgCountsLoaded?: boolean;
@@ -215,25 +212,6 @@ export async function collectDiagnosticsEnvironmentSnapshot(): Promise<Diagnosti
 	}
 
 	await capture(
-		'dnsRoutes',
-		async () => {
-			const res = await fetch('/api/routing/dns-routes');
-			if (!res.ok) {
-				throw new Error(`dns-routes ${res.status}`);
-			}
-			const body = await res.json();
-			const lists = (body.data ?? []) as { enabled?: boolean }[];
-			counts.dnsRoutesTotal = lists.length;
-			counts.dnsRoutesEnabled = lists.filter((l) => l.enabled).length;
-			counts.dnsRoutesLoaded = true;
-			return true;
-		},
-		false,
-		errors,
-		markPartial,
-	);
-
-	await capture(
 		'clientRoutes',
 		async () => {
 			const res = await fetch('/api/routing/client-routes');
@@ -280,9 +258,6 @@ export async function collectDiagnosticsEnvironmentSnapshot(): Promise<Diagnosti
 				clientRoutesTotal: counts.clientRoutesTotal ?? 0,
 				clientRoutesEnabled: counts.clientRoutesEnabled ?? 0,
 				clientRoutesLoaded: counts.clientRoutesLoaded ?? false,
-				dnsRoutesTotal: counts.dnsRoutesTotal ?? 0,
-				dnsRoutesEnabled: counts.dnsRoutesEnabled ?? 0,
-				dnsRoutesLoaded: counts.dnsRoutesLoaded ?? false,
 				awgRunning: counts.awgRunning ?? 0,
 				awgTotal: counts.awgTotal ?? 0,
 				awgCountsLoaded: counts.awgCountsLoaded ?? false,

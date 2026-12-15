@@ -15,8 +15,6 @@ describe('awgmServicesRows', () => {
 		clientRoutesTotal: 1,
 		clientRoutesEnabled: 1,
 		clientRoutesLoaded: true,
-		dnsRoutesTotal: 0,
-		dnsRoutesEnabled: 0,
 		awgRunning: 0,
 		awgTotal: 0,
 		subscriptionsEnabled: 0,

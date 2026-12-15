@@ -187,17 +187,6 @@
 			onGeoProgress: (data) => geoDownloadProgress.ingest(data),
 			onSingboxInstallProgress: (data) => singboxInstallProgress.ingest(data),
 
-			// DNS-route failover — user-visible notification, not a state stream
-			onDnsRouteFailover: (data) => {
-				if (data.action === 'switched') {
-					notifications.warning(m.app_dns_failover_switched({ list: data.listName, from: data.fromTunnel || '—', to: data.toTunnel || m.app_dns_failover_no_reserve() }));
-				} else if (data.action === 'restored') {
-					notifications.success(m.app_dns_failover_restored({ list: data.listName, to: data.toTunnel || '—' }));
-				} else if (data.action === 'error') {
-					notifications.error(m.app_dns_failover_error({ list: data.listName, error: data.error || m.app_unknown_error() }));
-				}
-			},
-
 			// Generic resource invalidation hint (state-sync redesign)
 			onResourceInvalidated: (data) => {
 				invalidateResource(data.resource, data.reason);
@@ -332,7 +321,7 @@
 	});
 
 	// Preset catalog needs an authenticated session; onMount alone races login
-	// and a cold backend — DnsRoutePresetModal would show "Каталог пуст" until F5.
+	// and a cold backend — the service catalog would show "Каталог пуст" until F5.
 	$effect(() => {
 		if ($isAuthenticated) {
 			void loadPresetCatalog();

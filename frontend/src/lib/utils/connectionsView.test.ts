@@ -7,7 +7,7 @@ function conn(over: Partial<ConntrackConnection>): ConntrackConnection {
 		protocol: 'tcp', src: '192.168.0.5', dst: '1.2.3.4', srcPort: 1000, dstPort: 443,
 		state: 'ESTABLISHED', packets: 1, bytes: 30, bytesIn: 20, bytesOut: 10, ttl: 100,
 		routeClass: 'direct', interface: 'eth3', tunnelId: '', tunnelName: '',
-		clientMac: '', clientName: '', rules: [],
+		clientMac: '', clientName: '',
 		...over,
 	};
 }
@@ -37,15 +37,13 @@ describe('groupConnections', () => {
 		expect(groups[1].sub).toBe('');
 	});
 
-	it('host: группирует по FQDN первого правила с fallback на dst, отдаёт rule', () => {
-		const rule = { listId: 'l1', listName: 'YouTube', fqdn: 'm.youtube.com' };
+	it('host: группирует по dst', () => {
 		const groups = groupConnections(
-			[conn({ rules: [rule] }), conn({ rules: [rule], srcPort: 2 }), conn({ dst: '9.9.9.9' })],
+			[conn({}), conn({ srcPort: 2 }), conn({ dst: '9.9.9.9' })],
 			'host',
 		);
-		expect(groups[0].name).toBe('m.youtube.com');
-		expect(groups[0].rule?.listName).toBe('YouTube');
-		expect(groups[0].sub).toBe('1.2.3.4');
+		expect(groups[0].name).toBe('1.2.3.4');
+		expect(groups[0].conns).toHaveLength(2);
 		expect(groups[1].name).toBe('9.9.9.9');
 	});
 });

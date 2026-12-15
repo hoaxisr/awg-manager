@@ -2,11 +2,9 @@
 	import { untrack } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
-	import type { DnsRoute, StaticRouteList } from '$lib/types';
 	import type { FircGroup } from '$lib/types/firc';
 	import { Badge, Button, Modal } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
-	import { dnsRoutesStore, staticRoutesStore } from '$lib/stores/routing';
 	import { detectIpFamily, extractRootDomain, ipToHostCidr } from '$lib/utils/domainUtils';
 
 	interface Props {
@@ -35,8 +33,6 @@
 	let loadingTargets = $state(false);
 	let saving = $state(false);
 	let fircGroups = $state<FircGroup[]>([]);
-	let dnsRoutes = $state<DnsRoute[]>([]);
-	let staticRoutes = $state<StaticRouteList[]>([]);
 
 	let selectedTargetId = $state<'root' | 'exact' | 'prefix' | 'host' | ''>('');
 	let selectedDestKey = $state('');
@@ -102,22 +98,8 @@
 		})),
 	);
 
-	let compatibleDns = $derived<DestOption[]>(
-		activeTarget?.kind === 'domain'
-			? dnsRoutes.map((r) => ({ key: `dns:${r.id}`, label: r.name || r.id }))
-			: [],
-	);
-
-	let compatibleStatic = $derived<DestOption[]>(
-		activeTarget?.kind === 'cidr'
-			? staticRoutes.map((r) => ({ key: `static:${r.id}`, label: r.name || r.id }))
-			: [],
-	);
-
 	let allCompatibleKeys = $derived([
 		...compatibleFirc.map((o) => o.key),
-		...compatibleDns.map((o) => o.key),
-		...compatibleStatic.map((o) => o.key),
 	]);
 
 	let wasOpen = false;
@@ -125,19 +107,7 @@
 	async function loadDestinations(): Promise<void> {
 		loadingTargets = true;
 		try {
-			const [fgRes, dnsRes, staticRes] = await Promise.allSettled([
-				loadFircGroups(),
-				typeof api.listDnsRoutes === 'function' ? api.listDnsRoutes() : Promise.resolve([]),
-				typeof api.listStaticRoutes === 'function'
-					? api.listStaticRoutes()
-					: Promise.resolve([]),
-			]);
-			fircGroups = fgRes.status === 'fulfilled' && Array.isArray(fgRes.value) ? fgRes.value : [];
-			dnsRoutes = dnsRes.status === 'fulfilled' && Array.isArray(dnsRes.value) ? dnsRes.value : [];
-			staticRoutes =
-				staticRes.status === 'fulfilled' && Array.isArray(staticRes.value)
-					? staticRes.value
-					: [];
+			fircGroups = await loadFircGroups().catch(() => []);
 		} finally {
 			loadingTargets = false;
 		}
@@ -203,62 +173,6 @@
 				onclose();
 				return;
 			}
-
-			if (selectedDestKey.startsWith('dns:')) {
-				const routeId = selectedDestKey.slice(4);
-				const route = dnsRoutes.find((r) => r.id === routeId);
-				if (!route) return;
-				const destName = route.name || route.id;
-				const valLower = value.toLowerCase();
-				const existingAll = [...(route.manualDomains ?? []), ...(route.domains ?? [])];
-				if (existingAll.some((d) => d.trim().toLowerCase() === valLower)) {
-					notifications.info(
-						m.ip_inspect_quick_add_duplicate({ value, dest: destName }),
-					);
-					onclose();
-					return;
-				}
-				const nextManualDomains = [...(route.manualDomains ?? []), value];
-				const baseText = route.manualText ?? (route.manualDomains ?? []).join('\n');
-				const nextManualText = baseText.trim()
-					? `${baseText.replace(/\s+$/, '')}\n${value}`
-					: value;
-				const patch: Partial<DnsRoute> = {
-					...route,
-					manualDomains: nextManualDomains,
-					manualText: nextManualText,
-				};
-				await api.updateDnsRoute(route.id, patch);
-				dnsRoutesStore.refetch().catch(() => {});
-				notifications.success(m.ip_inspect_quick_add_added({ value, dest: destName }));
-				onadded?.(destName, value);
-				onclose();
-				return;
-			}
-
-			if (selectedDestKey.startsWith('static:')) {
-				const routeId = selectedDestKey.slice(7);
-				const route = staticRoutes.find((r) => r.id === routeId);
-				if (!route) return;
-				const destName = route.name || route.id;
-				const valLower = value.toLowerCase();
-				if ((route.subnets ?? []).some((s) => s.trim().toLowerCase() === valLower)) {
-					notifications.info(
-						m.ip_inspect_quick_add_duplicate({ value, dest: destName }),
-					);
-					onclose();
-					return;
-				}
-				const patch: StaticRouteList = {
-					...route,
-					subnets: [...(route.subnets ?? []), value],
-				};
-				await api.updateStaticRoute(patch);
-				staticRoutesStore.refetch().catch(() => {});
-				notifications.success(m.ip_inspect_quick_add_added({ value, dest: destName }));
-				onadded?.(destName, value);
-				onclose();
-			}
 		} catch (e) {
 			notifications.error(
 				e instanceof Error && e.message ? e.message : m.ip_inspect_quick_add_failed(),
@@ -318,20 +232,6 @@
 					{#if compatibleFirc.length > 0}
 						<optgroup label={m.ip_inspect_quick_add_group_firc()}>
 							{#each compatibleFirc as opt (opt.key)}
-								<option value={opt.key}>{opt.label}</option>
-							{/each}
-						</optgroup>
-					{/if}
-					{#if compatibleDns.length > 0}
-						<optgroup label={m.ip_inspect_quick_add_group_dns()}>
-							{#each compatibleDns as opt (opt.key)}
-								<option value={opt.key}>{opt.label}</option>
-							{/each}
-						</optgroup>
-					{/if}
-					{#if compatibleStatic.length > 0}
-						<optgroup label={m.ip_inspect_quick_add_group_static()}>
-							{#each compatibleStatic as opt (opt.key)}
 								<option value={opt.key}>{opt.label}</option>
 							{/each}
 						</optgroup>

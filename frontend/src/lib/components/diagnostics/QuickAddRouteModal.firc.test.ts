@@ -61,9 +61,8 @@ describe('быстрое добавление маршрута: группы AWG
 		for (const state of ['absent', 'unsupported'] as const) {
 			pkg(state);
 			api.fircGetGroups.mockResolvedValue([vpn()]);
-			api.listDnsRoutes.mockResolvedValue([{ id: 'd1', name: 'DNS' }]);
 			render(QuickAddRouteModal, { props: { open: true, onclose: vi.fn(), domain: 'a.example' } });
-			await waitFor(() => expect(document.querySelector('#qa-dest-select option[value="dns:d1"]')).toBeTruthy());
+			await waitFor(() => expect(screen.getByText(m.ip_inspect_quick_add_empty())).toBeTruthy());
 			expect(fircOption('g1')).toBeNull();
 			expect(api.fircGetGroups).not.toHaveBeenCalled();
 			cleanup();

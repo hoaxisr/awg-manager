@@ -76,16 +76,6 @@ export interface SingboxInstallProgressEvent {
 	error?: string;
 }
 
-export interface DnsRouteFailoverEvent {
-	listId: string;
-	listName: string;
-	tunnelId: string;
-	fromTunnel?: string;
-	toTunnel?: string;
-	action: 'switched' | 'restored' | 'error';
-	error?: string;
-}
-
 export interface ResourceInvalidatedEvent {
 	resource: string;
 	reason?: string;
@@ -130,9 +120,6 @@ export interface SSEEventHandlers {
 
 	// Sing-box install/update lifecycle progress
 	onSingboxInstallProgress?: (data: SingboxInstallProgressEvent) => void;
-
-	// DNS-route failover notification (user-visible toast)
-	onDnsRouteFailover?: (data: DnsRouteFailoverEvent) => void;
 
 	// Generic resource invalidation hint (state-sync redesign)
 	onResourceInvalidated?: (data: ResourceInvalidatedEvent) => void;
@@ -206,9 +193,6 @@ export function connectSSE(handlers: SSEEventHandlers): () => void {
 
 	// Sing-box install/update progress
 	handle('singbox:install-progress', handlers.onSingboxInstallProgress);
-
-	// DNS-route failover
-	handle('dnsroute:failover', handlers.onDnsRouteFailover);
 
 	// Generic resource invalidation hint (state-sync redesign)
 	handle('resource:invalidated', handlers.onResourceInvalidated);

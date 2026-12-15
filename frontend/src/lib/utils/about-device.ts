@@ -75,7 +75,6 @@ export interface AwgmServicesSnapshot {
 	/** null — строка скрыта (ещё грузится). */
 	deviceProxy: string;
 	clientRoutes: string;
-	dnsRoutes: string;
 	awgTunnels: string;
 	subscriptions: string;
 }
@@ -368,9 +367,6 @@ export function buildAwgmServicesSnapshot(input: {
 	clientRoutesTotal: number;
 	clientRoutesEnabled: number;
 	clientRoutesLoaded?: boolean;
-	dnsRoutesTotal: number;
-	dnsRoutesEnabled: number;
-	dnsRoutesLoaded?: boolean;
 	awgRunning: number;
 	awgTotal: number;
 	awgCountsLoaded?: boolean;
@@ -426,10 +422,6 @@ export function buildAwgmServicesSnapshot(input: {
 		? m.about_device_value_counts({ enabled: input.clientRoutesEnabled, total: input.clientRoutesTotal })
 		: '…';
 
-	const dnsRoutes = input.dnsRoutesLoaded
-		? m.about_device_value_counts({ enabled: input.dnsRoutesEnabled, total: input.dnsRoutesTotal })
-		: '…';
-
 	const awgTunnels = input.awgCountsLoaded
 		? m.about_device_value_awg_counts({ running: input.awgRunning, total: input.awgTotal })
 		: '…';
@@ -447,7 +439,6 @@ export function buildAwgmServicesSnapshot(input: {
 		singbox,
 		deviceProxy,
 		clientRoutes,
-		dnsRoutes,
 		awgTunnels,
 		subscriptions,
 	};
@@ -467,7 +458,6 @@ export function awgmServicesRows(s: AwgmServicesSnapshot): AboutInfoRow[] {
 		// подсистемы; до #663 прокси показывался под именем вкладки client routes.
 		{ id: 'deviceProxy', label: m.about_device_label_device_proxy(), value: s.deviceProxy },
 		{ id: 'clientRoutes', label: m.about_device_label_device_vpn(), value: s.clientRoutes },
-		{ id: 'dnsRoutes', label: m.about_device_label_dns_routes(), value: s.dnsRoutes },
 		{ id: 'awgTunnels', label: m.about_device_label_awg_tunnels(), value: s.awgTunnels },
 		{ id: 'subscriptions', label: m.about_device_label_singbox_subs(), value: s.subscriptions },
 	);

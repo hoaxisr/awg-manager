@@ -18,8 +18,6 @@ export type ResourceKey =
 	| 'pingcheck'                   // ResourcePingcheck
 	| 'saveStatus'                  // ResourceSaveStatus
 	| 'settings'                    // ResourceSettings
-	| 'routing.dnsRoutes'           // ResourceRoutingDnsRoutes
-	| 'routing.staticRoutes'        // ResourceRoutingStaticRoutes
 	| 'routing.accessPolicies'      // ResourceRoutingAccessPolicies
 	| 'routing.policyDevices'       // ResourceRoutingPolicyDevices
 	| 'routing.policyInterfaces'    // ResourceRoutingPolicyInterfaces
