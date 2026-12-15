@@ -26,14 +26,26 @@ func buildQUICProfile(r *mrand.Rand) (GeneratedPackets, error) {
 }
 
 func buildQUICProfileWithHost(r *mrand.Rand, customHost string) (GeneratedPackets, string, error) {
-	dcid, scid, pn := randBytes(8), randBytes(8), randBytes(4)
 	host := customHost
 	if host == "" {
 		host = pickHost(r)
 	}
-	ch, err := buildClientHello(r, host, scid)
+	pkt, err := buildQUICInitialPacket(r, host)
 	if err != nil {
 		return GeneratedPackets{}, "", err
+	}
+	return GeneratedPackets{I1: tokB(pkt)}, host, nil
+}
+
+// buildQUICInitialPacket — зашифрованный QUIC v1 Initial ровно в
+// quicInitialSize байт с ClientHello на host. Его же шлёт захват по домену:
+// сервер отвечает настоящим рукопожатием, только если в ClientHello есть
+// quic_transport_parameters (RFC 9001 §8.2).
+func buildQUICInitialPacket(r *mrand.Rand, host string) ([]byte, error) {
+	dcid, scid, pn := randBytes(8), randBytes(8), randBytes(4)
+	ch, err := buildClientHello(r, host, scid)
+	if err != nil {
+		return nil, err
 	}
 	frame := &wire{}
 	frame.u8(0x06) // CRYPTO
@@ -43,12 +55,12 @@ func buildQUICProfileWithHost(r *mrand.Rand, customHost string) (GeneratedPacket
 	payload := padInitial(frame.bytes(), len(dcid), len(scid), len(pn))
 	pkt, err := protectInitial(dcid, scid, pn, payload)
 	if err != nil {
-		return GeneratedPackets{}, "", err
+		return nil, err
 	}
 	if len(pkt) != quicInitialSize {
-		return GeneratedPackets{}, "", fmt.Errorf("quic initial: %d bytes, want %d", len(pkt), quicInitialSize)
+		return nil, fmt.Errorf("quic initial: %d bytes, want %d", len(pkt), quicInitialSize)
 	}
-	return GeneratedPackets{I1: tokB(pkt)}, host, nil
+	return pkt, nil
 }
 
 // padInitial добивает payload нулями (PADDING-фреймы) до пакета в
