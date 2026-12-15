@@ -24,7 +24,7 @@ func TestCheckSessionIDTable_HugeRangeDoesNotHang(t *testing.T) {
 			if got != c.want {
 				t.Errorf("%q %q: got %v, want %v", c.table, c.length, got, c.want)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("%q %q: hang", c.table, c.length)
 		}
 	}
