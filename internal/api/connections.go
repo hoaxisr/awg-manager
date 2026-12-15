@@ -31,32 +31,23 @@ type ConnectionStatsDTO struct {
 
 // ConntrackConnectionDTO mirrors frontend ConntrackConnection.
 type ConntrackConnectionDTO struct {
-	Protocol   string                 `json:"protocol" example:"tcp"`
-	Src        string                 `json:"src" example:"192.168.1.100"`
-	Dst        string                 `json:"dst" example:"8.8.8.8"`
-	SrcPort    int                    `json:"srcPort" example:"54321"`
-	DstPort    int                    `json:"dstPort" example:"443"`
-	State      string                 `json:"state" example:"ESTABLISHED"`
-	Packets    int                    `json:"packets" example:"15"`
-	Bytes      int                    `json:"bytes" example:"4096"`
-	BytesIn    int                    `json:"bytesIn" example:"3072"`
-	BytesOut   int                    `json:"bytesOut" example:"1024"`
-	TTL        int                    `json:"ttl" example:"1183"`
-	RouteClass string                 `json:"routeClass" example:"tunnel"`
-	Interface  string                 `json:"interface" example:"nwg0"`
-	TunnelId   string                 `json:"tunnelId" example:"tun_abc123"`
-	TunnelName string                 `json:"tunnelName" example:"My VPN"`
-	ClientMac  string                 `json:"clientMac" example:"aa:bb:cc:dd:ee:ff"`
-	ClientName string                 `json:"clientName" example:"My Phone"`
-	Rules      []ConnectionRuleHitDTO `json:"rules,omitempty"`
-}
-
-// ConnectionRuleHitDTO mirrors connections.RuleHit.
-type ConnectionRuleHitDTO struct {
-	ListID   string `json:"listId" example:"list_6"`
-	ListName string `json:"listName,omitempty" example:"YouTube"`
-	FQDN     string `json:"fqdn,omitempty" example:"m.youtube.com"`
-	Pattern  string `json:"pattern,omitempty" example:"youtube.com"`
+	Protocol   string `json:"protocol" example:"tcp"`
+	Src        string `json:"src" example:"192.168.1.100"`
+	Dst        string `json:"dst" example:"8.8.8.8"`
+	SrcPort    int    `json:"srcPort" example:"54321"`
+	DstPort    int    `json:"dstPort" example:"443"`
+	State      string `json:"state" example:"ESTABLISHED"`
+	Packets    int    `json:"packets" example:"15"`
+	Bytes      int    `json:"bytes" example:"4096"`
+	BytesIn    int    `json:"bytesIn" example:"3072"`
+	BytesOut   int    `json:"bytesOut" example:"1024"`
+	TTL        int    `json:"ttl" example:"1183"`
+	RouteClass string `json:"routeClass" example:"tunnel"`
+	Interface  string `json:"interface" example:"nwg0"`
+	TunnelId   string `json:"tunnelId" example:"tun_abc123"`
+	TunnelName string `json:"tunnelName" example:"My VPN"`
+	ClientMac  string `json:"clientMac" example:"aa:bb:cc:dd:ee:ff"`
+	ClientName string `json:"clientName" example:"My Phone"`
 }
 
 // ConnectionBucketDTO mirrors connections.Bucket.

@@ -496,7 +496,6 @@ var blockPatches = map[reflect.Type]reflect.Type{
 	reflect.TypeOf(PingCheckSettingsPatch{}): reflect.TypeOf(PingCheckSettings{}),
 	reflect.TypeOf(PingCheckDefaultsPatch{}): reflect.TypeOf(PingCheckDefaults{}),
 	reflect.TypeOf(UpdateSettingsPatch{}):    reflect.TypeOf(UpdateSettings{}),
-	reflect.TypeOf(DNSRouteSettingsPatch{}):  reflect.TypeOf(DNSRouteSettings{}),
 	reflect.TypeOf(GeoFileSettingsPatch{}):   reflect.TypeOf(GeoFileSettings{}),
 }
 

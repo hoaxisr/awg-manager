@@ -53,14 +53,13 @@ const MaxDescribeTools = 8
 //
 // The router runs one routing engine, and the two slots that belong to
 // the engine follow it: on an AWGM Route router the sing-box router's
-// status and the firmware's domain lists answer nothing, while a group's
+// status answers nothing, while a group's
 // rules and the daemon's decisions are what every routing question needs.
 var (
 	coreTools = []string{
 		"get_system_status",
 		"list_tunnels",
 		"list_routing_targets",
-		"list_dns_routes",
 		"explain_route",
 		"get_singbox_router_status",
 		"get_firc_status",

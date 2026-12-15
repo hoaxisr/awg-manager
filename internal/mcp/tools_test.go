@@ -81,8 +81,6 @@ func TestTools_TunnelIDIsValidatedBeforeDeps(t *testing.T) {
 		"test_connectivity":     {"tunnelId": "../settings"},
 		"control_tunnel":        {"tunnelId": "../settings", "action": "enable"},
 		"replace_tunnel_config": {"tunnelId": "../settings", "config": "[Interface]\n[Peer]\n"},
-		"add_dns_route":         {"name": "x", "domains": []string{"example.com"}, "tunnelId": "../settings"},
-		"add_static_route":      {"name": "x", "subnets": []string{"10.0.0.0/8"}, "tunnelId": "../settings"},
 		"set_client_route":      {"clientIp": "192.168.1.10", "tunnelId": "../settings"},
 	}
 	for name, args := range calls {
@@ -91,19 +89,14 @@ func TestTools_TunnelIDIsValidatedBeforeDeps(t *testing.T) {
 			t.Errorf("%s accepted a traversal id", name)
 			continue
 		}
-		// add_static_route takes any routing target (wan:, system:), so its
-		// refusal names a target id; the traversal is refused all the same.
-		if txt := toolText(res); !strings.Contains(txt, "not a valid tunnel id") && !strings.Contains(txt, "not a target id") {
+		if txt := toolText(res); !strings.Contains(txt, "not a valid tunnel id") {
 			t.Errorf("%s: error does not name the cause: %s", name, txt)
 		}
 	}
-	// Nothing reached Deps: the fake's route tables are as New() left them.
-	ctx := context.Background()
-	dns, _ := fake.ListDNSRoutes(ctx)
-	static, _ := fake.ListStaticRoutes(ctx)
-	clients, _ := fake.ListClientRoutes(ctx)
-	if len(dns) != 1 || len(static) != 1 || len(clients) != 0 {
-		t.Fatalf("Deps was reached with a malformed id: dns=%d static=%d clients=%d", len(dns), len(static), len(clients))
+	// Nothing reached Deps: the fake's route table is as New() left it.
+	clients, _ := fake.ListClientRoutes(context.Background())
+	if len(clients) != 0 {
+		t.Fatalf("Deps was reached with a malformed id: clients=%d", len(clients))
 	}
 }
 
@@ -138,48 +131,7 @@ func TestTools_ControlTunnelUnknownStateIsNotFabricated(t *testing.T) {
 func TestTools_Routing(t *testing.T) {
 	s, _ := newTestSession(t)
 
-	res, out := callTool(t, s, "add_dns_route", map[string]any{"name": "GH", "domains": []string{"github.com"}, "tunnelId": "tn-1"})
-	if res.IsError {
-		t.Fatal(toolText(res))
-	}
-	id := out["id"].(string)
-	_, out = callTool(t, s, "list_dns_routes", nil)
-	if len(out["routes"].([]any)) != 2 {
-		t.Fatalf("routes = %v", out["routes"])
-	}
-	// The deletion is permanent, so remove_* must hand back what it
-	// destroyed — an agent has nothing else left to show the user.
-	res, out = callTool(t, s, "remove_dns_route", map[string]any{"routeId": id})
-	if res.IsError {
-		t.Fatal(toolText(res))
-	}
-	gone, _ := out["route"].(map[string]any)
-	if gone == nil || gone["id"] != id || gone["name"] != "GH" {
-		t.Fatalf("remove_dns_route must return the deleted record, got %v", out)
-	}
-	if res, _ = callTool(t, s, "remove_dns_route", map[string]any{"routeId": id}); !res.IsError {
-		t.Fatal("second remove must fail")
-	}
-
-	res, out = callTool(t, s, "add_static_route", map[string]any{"name": "Lab", "subnets": []string{"10.99.0.0/16"}, "tunnelId": "tn-1"})
-	if res.IsError {
-		t.Fatal(toolText(res))
-	}
-	srID := out["id"]
-	res, out = callTool(t, s, "remove_static_route", map[string]any{"routeId": srID})
-	if res.IsError {
-		t.Fatal(toolText(res))
-	}
-	gone, _ = out["route"].(map[string]any)
-	if gone == nil || gone["id"] != srID || gone["name"] != "Lab" {
-		t.Fatalf("remove_static_route must return the deleted record, got %v", out)
-	}
-	res, _ = callTool(t, s, "add_static_route", map[string]any{"name": "Bad", "subnets": []string{"not-a-cidr"}, "tunnelId": "tn-1"})
-	if !res.IsError {
-		t.Fatal("invalid CIDR accepted")
-	}
-
-	res, out = callTool(t, s, "set_client_route", map[string]any{"clientIp": "192.168.1.20", "tunnelId": "tn-1"})
+	res, out := callTool(t, s, "set_client_route", map[string]any{"clientIp": "192.168.1.20", "tunnelId": "tn-1"})
 	if res.IsError || out["route"] == nil {
 		t.Fatalf("set_client_route: %s %v", toolText(res), out)
 	}
@@ -284,23 +236,6 @@ func TestTools_SetClientRouteKeepsDropFallback(t *testing.T) {
 	route, _ = out["route"].(map[string]any)
 	if route == nil || route["fallback"] != "bypass" {
 		t.Fatalf("a new route must default to bypass: %v", out)
-	}
-}
-
-// TestTools_AddDNSRouteAcceptsGeositeAndCIDR — грамматика доменов
-// принадлежит сервису dnsroute, который принимает geosite:/geoip:-теги и
-// CIDR; второй, более строгой грамматики в слое инструментов быть не должно.
-func TestTools_AddDNSRouteAcceptsGeositeAndCIDR(t *testing.T) {
-	s, _ := newTestSession(t)
-	for _, entry := range []string{"geosite:GOOGLE", "geoip:RU", "5.8.0.0/21"} {
-		res, _ := callTool(t, s, "add_dns_route", map[string]any{"name": entry, "domains": []string{entry}, "tunnelId": "tn-1"})
-		if res.IsError {
-			t.Fatalf("%q rejected: %s", entry, toolText(res))
-		}
-	}
-	res, _ := callTool(t, s, "add_dns_route", map[string]any{"name": "Blank", "domains": []string{"   "}, "tunnelId": "tn-1"})
-	if !res.IsError {
-		t.Fatal("a blank domain must still be rejected")
 	}
 }
 

@@ -40,7 +40,6 @@ var settingsResponseKeys = []string{
 	"disableMemorySaving",
 	"updates",
 	"download",
-	"dnsRoute",
 	"geoFile",
 	"connectivityCheckUrl",
 	"singboxBootstrapDNS",
@@ -60,8 +59,6 @@ func seedAllResponseFields(t *testing.T, store *storage.SettingsStore) {
 		cur.SingboxClashPort = 9099
 		cur.Server.Interfaces = []string{"br0"}
 		cur.Download.RouteKind = "direct"
-		cur.DNSRoute.RefreshMode = "interval"
-		cur.DNSRoute.RefreshDailyTime = "03:00"
 		cur.GeoFile.RefreshMode = "interval"
 		cur.GeoFile.RefreshDailyTime = "03:00"
 		return nil
@@ -152,7 +149,7 @@ func TestSettingsResponse_CoversHandwrittenFrontendType(t *testing.T) {
 		"schemaVersion", "authEnabled", "sessionTtlHours",
 		"mcpEnabled", "obfuscatorRelayProcess", "obfuscatorKmodTripped",
 		"apiKey", "server", "pingCheck", "logging",
-		"disableMemorySaving", "updates", "download", "dnsRoute", "geoFile",
+		"disableMemorySaving", "updates", "download", "geoFile",
 		"connectivityCheckUrl", "monitoringExcludedTunnels",
 		"singboxBootstrapDNS", "singboxClashPort",
 	}

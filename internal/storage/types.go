@@ -40,7 +40,6 @@ type Settings struct {
 	DisableMemorySaving    bool              `json:"disableMemorySaving"` // false = auto, true = soft mode
 	Updates                UpdateSettings    `json:"updates"`
 	Download               DownloadSettings  `json:"download"`
-	DNSRoute               DNSRouteSettings  `json:"dnsRoute"`
 	GeoFile                GeoFileSettings   `json:"geoFile"`
 	ConnectivityCheckURL   string            `json:"connectivityCheckUrl"`
 	ServerInterfaces       []string          `json:"serverInterfaces,omitempty"`
@@ -554,16 +553,8 @@ type UpdateSettings struct {
 	SnapshotDisabled bool `json:"snapshotDisabled"`
 }
 
-// DNSRouteSettings contains DNS route auto-refresh configuration.
-type DNSRouteSettings struct {
-	AutoRefreshEnabled   bool   `json:"autoRefreshEnabled"`         // default: false
-	RefreshIntervalHours int    `json:"refreshIntervalHours"`       // default: 0 (user must choose)
-	RefreshMode          string `json:"refreshMode,omitempty"`      // "interval" (default/empty) or "daily"
-	RefreshDailyTime     string `json:"refreshDailyTime,omitempty"` // "HH:MM" 24h format, e.g. "03:00"
-}
-
 // GeoFileSettings contains geo-file (geoip/geosite) auto-refresh configuration.
-// Mirrors DNSRouteSettings. The download route is NOT stored here — background
+// The download route is NOT stored here — background
 // refresh reuses the global Download route via downloader.ResolveClient(ctx, nil).
 type GeoFileSettings struct {
 	AutoRefreshEnabled   bool   `json:"autoRefreshEnabled"`         // default: false

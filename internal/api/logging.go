@@ -237,8 +237,6 @@ func (h *LoggingHandler) GetLogs(w http.ResponseWriter, r *http.Request) {
 			groups, subgroups = []string{logging.GroupSystem}, []string{logging.SubSettings}
 		case "system":
 			groups = []string{logging.GroupSystem}
-		case "dns-route":
-			groups, subgroups = []string{logging.GroupRouting}, []string{logging.SubDnsRoute}
 		}
 	}
 

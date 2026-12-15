@@ -23,11 +23,6 @@ const probeDomain = "awgm-dnscheck.test"
 // остальное — запас на медленный RCI.
 var probeTeardownDelay = 15 * time.Second
 
-// DnsRouteProvider provides DNS route list statistics.
-type DnsRouteProvider interface {
-	ListEnabledCount(ctx context.Context) (total int, enabled int)
-}
-
 // TunnelStateProvider provides running tunnel information.
 type TunnelStateProvider interface {
 	RunningTunnelNames(ctx context.Context) []string
@@ -67,7 +62,6 @@ type Service struct {
 	hotspot        hotspotStore
 	ipHost         ipHostStore
 	dnsProxyConfig dnsProxyConfigStore
-	dns            DnsRouteProvider
 	tunnels        TunnelStateProvider
 	appLog         *logging.ScopedLogger
 	save           interface{ Request() } // очередь сохранения NDMS; nil — не заказывать
@@ -83,7 +77,6 @@ func NewService(
 	hotspot hotspotStore,
 	ipHost ipHostStore,
 	dnsProxyConfig dnsProxyConfigStore,
-	dns DnsRouteProvider,
 	tunnels TunnelStateProvider,
 	appLogger logging.AppLogger,
 ) *Service {
@@ -92,7 +85,6 @@ func NewService(
 		hotspot:        hotspot,
 		ipHost:         ipHost,
 		dnsProxyConfig: dnsProxyConfig,
-		dns:            dns,
 		tunnels:        tunnels,
 		appLog:         logging.NewScopedLogger(appLogger, logging.GroupSystem, logging.SubDnsCheck),
 	}
@@ -243,22 +235,21 @@ func (s *Service) RemoveProbeHost(ctx context.Context) error {
 // SetSaveRequester подключает очередь сохранения конфигурации NDMS.
 func (s *Service) SetSaveRequester(save interface{ Request() }) { s.save = save }
 
-// Start runs server-side checks (tunnel, routes, policy, encryption) and returns
-// the results along with client info. Check 3 (DNS probe) is left pending —
+// Start runs server-side checks (tunnel, policy, encryption) and returns
+// the results along with client info. The DNS probe check is left pending —
 // the frontend performs it directly via fetch to the probe domain.
 func (s *Service) Start(ctx context.Context, clientIP string) (*StartResponse, error) {
 	s.appLog.Info("start", clientIP, "DNS check started")
 	hostname := s.resolveHostname(ctx, clientIP)
 
 	tunnelCheck := s.checkTunnel(ctx)
-	routesCheck := s.checkRoutes(ctx)
 	policyCheck := s.checkPolicy(ctx, clientIP)
 	encryptionCheck := s.checkEncryption(ctx)
 	// Последней: окно жизни записи отсчитывается от ответа клиенту, а не от
 	// начала серверных проверок — на холодных кэшах те стоят секунды.
 	probeCheck := s.armProbeCheck(ctx)
 
-	checks := []CheckResult{tunnelCheck, routesCheck, probeCheck, policyCheck, encryptionCheck}
+	checks := []CheckResult{tunnelCheck, probeCheck, policyCheck, encryptionCheck}
 
 	failures := 0
 	for _, c := range checks {
@@ -307,26 +298,6 @@ func (s *Service) checkTunnel(ctx context.Context) CheckResult {
 		Status:  "ok",
 		Title:   "Туннель запущен",
 		Message: fmt.Sprintf("Запущено туннелей: %d (%s)", len(names), strings.Join(names, ", ")),
-	}
-}
-
-// checkRoutes checks that at least one DNS route list is enabled.
-func (s *Service) checkRoutes(ctx context.Context) CheckResult {
-	total, enabled := s.dns.ListEnabledCount(ctx)
-	if enabled == 0 {
-		return CheckResult{
-			ID:      "dns_routes",
-			Status:  "fail",
-			Title:   "Списки DNS-маршрутизации",
-			Message: "Нет активных списков DNS-маршрутизации",
-			Detail:  fmt.Sprintf("Всего списков: %d, активных: 0. Включите хотя бы один список.", total),
-		}
-	}
-	return CheckResult{
-		ID:      "dns_routes",
-		Status:  "ok",
-		Title:   "Списки DNS-маршрутизации",
-		Message: fmt.Sprintf("Активных списков: %d из %d", enabled, total),
 	}
 }
 

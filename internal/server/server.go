@@ -97,8 +97,6 @@ type Server struct {
 	ndmsQueries                *ndmsquery.Queries
 	ndmsCommands               *ndmscommand.Commands
 	trafficHistory             *traffic.History
-	dnsRouteService            api.DNSRouteService
-	staticRouteService         api.StaticRouteService
 	systemTunnelService        systemtunnel.Service
 	managedService             managed.ManagedServerService
 	managedServiceImpl         *managed.Service
@@ -212,8 +210,6 @@ type Deps struct {
 	NdmsQueries         *ndmsquery.Queries
 	NdmsCommands        *ndmscommand.Commands
 	TrafficHistory      *traffic.History
-	DnsRouteService     api.DNSRouteService
-	StaticRouteService  api.StaticRouteService
 	SystemTunnelService systemtunnel.Service
 	ManagedService      managed.ManagedServerService
 	ManagedServiceImpl  *managed.Service
@@ -306,8 +302,6 @@ func New(cfg Config, deps Deps) *Server {
 		ndmsQueries:                deps.NdmsQueries,
 		ndmsCommands:               deps.NdmsCommands,
 		trafficHistory:             deps.TrafficHistory,
-		dnsRouteService:            deps.DnsRouteService,
-		staticRouteService:         deps.StaticRouteService,
 		systemTunnelService:        deps.SystemTunnelService,
 		managedService:             deps.ManagedService,
 		managedServiceImpl:         deps.ManagedServiceImpl,

@@ -13,8 +13,7 @@ import (
 )
 
 // autoInstallTick is how often the scheduler goroutine checks whether the
-// configured auto-install slot has arrived. Mirrors the dnsroute scheduler's
-// unified 15-minute cadence (internal/dnsroute/scheduler.go).
+// configured auto-install slot has arrived.
 const autoInstallTick = 15 * time.Minute
 
 // autoInstallMarkerFile is the marker filename inside dataDir.

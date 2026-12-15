@@ -84,14 +84,6 @@ type DownloadSettingsDTO struct {
 	RouteKind string `json:"routeKind,omitempty" example:"direct"`
 }
 
-// DNSRouteSettingsDTO mirrors frontend DNSRouteSettings.
-type DNSRouteSettingsDTO struct {
-	AutoRefreshEnabled   bool   `json:"autoRefreshEnabled" example:"true"`
-	RefreshIntervalHours int    `json:"refreshIntervalHours" example:"24"`
-	RefreshMode          string `json:"refreshMode" example:"interval"`
-	RefreshDailyTime     string `json:"refreshDailyTime" example:"03:00"`
-}
-
 // GeoFileSettingsDTO mirrors frontend GeoFileSettings.
 type GeoFileSettingsDTO struct {
 	AutoRefreshEnabled   bool   `json:"autoRefreshEnabled" example:"false"`
@@ -139,7 +131,6 @@ type SettingsData struct {
 	DisableMemorySaving       bool                 `json:"disableMemorySaving" example:"false"`
 	Updates                   UpdateSettingsDTO    `json:"updates"`
 	Download                  DownloadSettingsDTO  `json:"download"`
-	DnsRoute                  DNSRouteSettingsDTO  `json:"dnsRoute"`
 	GeoFile                   GeoFileSettingsDTO   `json:"geoFile"`
 	ConnectivityCheckURL      string               `json:"connectivityCheckUrl" example:"http://connectivitycheck.gstatic.com/generate_204"`
 	// SingboxBootstrapDNS is the address of the dns-bootstrap resolver in
@@ -334,8 +325,8 @@ func (h *SettingsHandler) SetEventBus(bus *events.Bus) { h.bus = bus }
 // Цена ошибки ЗДЕСЬ — не «поле не видно в интерфейсе»: страница настроек шлёт
 // тело ответа обратно PATCH-ем, поэтому забытое или перепутанное присваивание
 // СТИРАЕТ хранимое на первом же сохранении (пропущенный authEnabled выключает
-// авторизацию панели). То же и у вложенных блоков: server, pingCheck, updates,
-// dnsRoute и geoFile патчатся ЦЕЛИКОМ (applyStructPatch), так что поле,
+// авторизацию панели). То же и у вложенных блоков: server, pingCheck, updates
+// и geoFile патчатся ЦЕЛИКОМ (applyStructPatch), так что поле,
 // добавленное в storage-структуру и забытое в DTO, обнуляется. Стережёт
 // TestSettingsRoundTrip_ResponseBodyPatchedBack_KeepsSecrets: он заполняет
 // всё дерево настроек разными значениями и сверяет хранимое до и после
@@ -398,12 +389,6 @@ func settingsResponse(s *storage.Settings) SettingsData {
 			RouteTag:  s.Download.RouteTag,
 			RouteKind: s.Download.RouteKind,
 		},
-		DnsRoute: DNSRouteSettingsDTO{
-			AutoRefreshEnabled:   s.DNSRoute.AutoRefreshEnabled,
-			RefreshIntervalHours: s.DNSRoute.RefreshIntervalHours,
-			RefreshMode:          s.DNSRoute.RefreshMode,
-			RefreshDailyTime:     s.DNSRoute.RefreshDailyTime,
-		},
 		GeoFile: GeoFileSettingsDTO{
 			AutoRefreshEnabled:   s.GeoFile.AutoRefreshEnabled,
 			RefreshIntervalHours: s.GeoFile.RefreshIntervalHours,
@@ -419,7 +404,7 @@ func settingsResponse(s *storage.Settings) SettingsData {
 // Get returns current settings.
 //
 //	@Summary		Get settings
-//	@Description	Returns the settings whitelist (SettingsData): server, pingCheck, logging, updates, download, dnsRoute, geoFile, apiKey and the rest of the fields the UI reads. Server-internal state (managed servers, peer secrets, sing-box router, OpkgTun ownership) is NOT part of the response.
+//	@Description	Returns the settings whitelist (SettingsData): server, pingCheck, logging, updates, download, geoFile, apiKey and the rest of the fields the UI reads. Server-internal state (managed servers, peer secrets, sing-box router, OpkgTun ownership) is NOT part of the response.
 //	@Tags			settings
 //	@Produce		json
 //	@Security		CookieAuth
@@ -447,7 +432,7 @@ func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 // Update saves settings.
 //
 //	@Summary		Update settings
-//	@Description	Persists Settings via patch semantics: any field omitted from the payload is preserved, including top-level bool flags and fields inside nested blocks (server, pingCheck and pingCheck.defaults, logging, updates, download, dnsRoute, geoFile) — send only the fields you want to change. ApiKey preserved when omitted (rotate via /settings/regenerate-api-key). singboxRouter is not accepted here: use /singbox/router/settings, /singbox/router/mode and the enable/disable endpoints. obfuscatorRelayProcess is ignored: switch it via POST /settings/obfuscator-relay.
+//	@Description	Persists Settings via patch semantics: any field omitted from the payload is preserved, including top-level bool flags and fields inside nested blocks (server, pingCheck and pingCheck.defaults, logging, updates, download, geoFile) — send only the fields you want to change. ApiKey preserved when omitted (rotate via /settings/regenerate-api-key). singboxRouter is not accepted here: use /singbox/router/settings, /singbox/router/mode and the enable/disable endpoints. obfuscatorRelayProcess is ignored: switch it via POST /settings/obfuscator-relay.
 //	@Tags			settings
 //	@Accept			json
 //	@Produce		json
@@ -679,10 +664,6 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// Сравниваем отрендеренные расписания, а не структуры: правка поля,
 	// не влияющего на действующее расписание (интервал при выключенном
 	// авто-обновлении), не должна давать строку «off -> off».
-	if from, to := formatRefreshSchedule(oldSettings.DNSRoute.AutoRefreshEnabled, oldSettings.DNSRoute.RefreshMode, oldSettings.DNSRoute.RefreshIntervalHours, oldSettings.DNSRoute.RefreshDailyTime),
-		formatRefreshSchedule(want.DNSRoute.AutoRefreshEnabled, want.DNSRoute.RefreshMode, want.DNSRoute.RefreshIntervalHours, want.DNSRoute.RefreshDailyTime); from != to {
-		h.log.Info("dns-route-schedule", "", fmt.Sprintf("DNS route auto-refresh schedule changed: %s -> %s", from, to))
-	}
 	if from, to := formatRefreshSchedule(oldSettings.GeoFile.AutoRefreshEnabled, oldSettings.GeoFile.RefreshMode, oldSettings.GeoFile.RefreshIntervalHours, oldSettings.GeoFile.RefreshDailyTime),
 		formatRefreshSchedule(want.GeoFile.AutoRefreshEnabled, want.GeoFile.RefreshMode, want.GeoFile.RefreshIntervalHours, want.GeoFile.RefreshDailyTime); from != to {
 		h.log.Info("geo-file-schedule", "", fmt.Sprintf("Geo file auto-refresh schedule changed: %s -> %s", from, to))
@@ -849,7 +830,7 @@ func formatDownloadRoute(d storage.DownloadSettings) string {
 	return d.RouteTag + " (" + d.RouteKind + ")"
 }
 
-// formatRefreshSchedule renders an auto-refresh schedule (dnsRoute/geoFile)
+// formatRefreshSchedule renders an auto-refresh schedule (geoFile)
 // for the settings diff log, e.g. "off", "every 24h" or "daily at 03:00".
 func formatRefreshSchedule(enabled bool, mode string, intervalHours int, dailyTime string) string {
 	if !enabled {

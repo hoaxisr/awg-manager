@@ -8,7 +8,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/auth"
 	"github.com/hoaxisr/awg-manager/internal/autolistdetect"
 	"github.com/hoaxisr/awg-manager/internal/clientroute"
-	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/geodata"
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -162,21 +161,10 @@ func (a *app) setupTunnels() {
 	}()
 }
 
-// setupServices constructs the auxiliary services: dns-route/static-route
-// stores, presets, external tunnels, testing, pingcheck, auth, traffic
-// history, updater, terminal and client routes.
+// setupServices constructs the auxiliary services: presets, external
+// tunnels, testing, pingcheck, auth, traffic history, updater, terminal and
+// client routes.
 func (a *app) setupServices() {
-	// DNS route service (OS5 only — routes domains through tunnels via NDMS)
-	// (constructed later, after ndmsCommands is available.)
-	a.dnsRouteStore = dnsroute.NewStore(a.dataDir)
-	if _, err := a.dnsRouteStore.Load(); err != nil {
-		a.bootLog.Warn("dns-routes-load", "", err.Error())
-	}
-
-	// Static route service for IP-based routing through tunnels
-	// (constructed later, after ndmsCommands is available).
-	a.staticRouteStore = storage.NewStaticRouteStore(a.dataDir)
-
 	// Unified preset catalog (U0: read-only, no CRUD yet)
 	presetStore := presets.NewStore(a.dataDir)
 	a.presetCatalog = presets.NewCatalog(presetStore)

@@ -45,12 +45,6 @@ func (a *app) setupServer() {
 	// Register routing snapshot providers with catalog. Each returns (data, err);
 	// errors cause the section to appear in RoutingSnapshot.Missing so the UI can
 	// show a "not loaded" state and offer a refresh action.
-	a.catalog.SetSnapshotProvider("dnsRoutes", func(ctx context.Context) (interface{}, error) {
-		return a.dnsRouteService.List(ctx)
-	})
-	a.catalog.SetSnapshotProvider("staticRoutes", func(ctx context.Context) (interface{}, error) {
-		return a.staticRouteService.List()
-	})
 	a.catalog.SetSnapshotProvider("accessPolicies", func(ctx context.Context) (interface{}, error) {
 		return a.accessPolicySvc.List(ctx)
 	})
@@ -185,8 +179,6 @@ func (a *app) setupServer() {
 			NdmsQueries:         a.ndmsQueries,
 			NdmsCommands:        a.ndmsCommands,
 			TrafficHistory:      a.trafficHistory,
-			DnsRouteService:     a.dnsRouteService,
-			StaticRouteService:  a.staticRouteService,
 			SystemTunnelService: a.systemTunnelSvc,
 			ManagedService:      a.managedService,
 			ManagedServiceImpl:  a.managedService,
@@ -404,8 +396,6 @@ func (a *app) setupDeviceProxy() {
 		},
 	)
 	a.downloadSvc = sharedDownloadSvc
-	a.dnsRouteService.SetDownloader(&dnsRouteDownloaderAdapter{svc: sharedDownloadSvc})
-	a.dnsRefreshScheduler.Start()
 	a.geoRefreshScheduler.Start()
 	a.updaterService.SetDownloader(sharedDownloadSvc)
 	a.updaterService.SetFeatures(a.usageFeatures)
@@ -819,7 +809,6 @@ func (a *app) setupListen() {
 		a.ndmsQueries.Hotspot,
 		a.ndmsQueries.IPHost,
 		a.ndmsQueries.DNSProxyConfig,
-		&dnsRouteCountAdapter{store: a.dnsRouteStore},
 		&runningTunnelAdapter{svc: a.tunnelService},
 		a.loggingService,
 	)
@@ -882,7 +871,6 @@ func (a *app) setupShutdown() {
 	// to the reconnect path.
 	a.srv.AddShutdownHook(a.pingCheckService.Stop)
 	a.srv.AddShutdownHook(a.monitoringService.Stop)
-	a.srv.AddShutdownHook(a.dnsRefreshScheduler.Stop)
 	a.srv.AddShutdownHook(a.geoRefreshScheduler.Stop)
 	a.srv.AddShutdownHook(a.routerScheduler.Stop)
 	a.srv.AddShutdownHook(a.sessionStore.Stop)

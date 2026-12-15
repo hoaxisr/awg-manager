@@ -26,7 +26,7 @@ func TestDecide_IfDestroyed_KernelRunning_Stops(t *testing.T) {
 	if len(want) == 0 || !slices.Equal(got, want) {
 		t.Fatalf("actions = %+v, want %+v", got, want)
 	}
-	for _, a := range []ActionType{ActionStopKernel, ActionRemoveStaticRoutes, ActionRemoveClientRoutes, ActionPersistStopped} {
+	for _, a := range []ActionType{ActionStopKernel, ActionRemoveClientRoutes, ActionPersistStopped} {
 		if !hasAction(got, a) {
 			t.Errorf("нет действия %v", a)
 		}

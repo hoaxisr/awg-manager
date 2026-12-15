@@ -31,7 +31,6 @@ type SettingsPatch struct {
 	DisableMemorySaving         *bool                   `json:"disableMemorySaving,omitempty"`
 	Updates                     *UpdateSettingsPatch    `json:"updates,omitempty"`
 	Download                    *DownloadSettingsPatch  `json:"download,omitempty"`
-	DNSRoute                    *DNSRouteSettingsPatch  `json:"dnsRoute,omitempty"`
 	GeoFile                     *GeoFileSettingsPatch   `json:"geoFile,omitempty"`
 	ConnectivityCheckURL        *string                 `json:"connectivityCheckUrl,omitempty"`
 	ServerInterfaces            *[]string               `json:"serverInterfaces,omitempty"`
@@ -93,14 +92,6 @@ type UpdateSettingsPatch struct {
 	AutoInstallTime         *string `json:"autoInstallTime,omitempty"`
 	StatsEnabled            *bool   `json:"statsEnabled,omitempty"`
 	SnapshotDisabled        *bool   `json:"snapshotDisabled,omitempty"`
-}
-
-// DNSRouteSettingsPatch — блок dnsRoute (F684).
-type DNSRouteSettingsPatch struct {
-	AutoRefreshEnabled   *bool   `json:"autoRefreshEnabled,omitempty"`
-	RefreshIntervalHours *int    `json:"refreshIntervalHours,omitempty"`
-	RefreshMode          *string `json:"refreshMode,omitempty"`
-	RefreshDailyTime     *string `json:"refreshDailyTime,omitempty"`
 }
 
 // GeoFileSettingsPatch — блок geoFile (F684).

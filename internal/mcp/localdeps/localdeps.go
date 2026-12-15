@@ -5,13 +5,10 @@ package localdeps
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,7 +20,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/clientroute"
 	"github.com/hoaxisr/awg-manager/internal/connections"
 	"github.com/hoaxisr/awg-manager/internal/diagnostics"
-	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -255,13 +251,10 @@ type Config struct {
 	// TunnelEdit is api.TunnelsHandler.EditTunnel: the tunnel card's edit,
 	// checks and side effects included. nil makes update_tunnel_settings
 	// report it unavailable.
-	TunnelEdit   func(ctx context.Context, id string, build func(existing storage.AWGTunnel) (storage.AWGTunnel, error)) (api.EditedTunnel, error)
-	Orch         Orchestrator
-	Traffic      TrafficStats
-	DNSRoutes    api.DNSRouteService
-	StaticRoutes api.StaticRouteService
-	// Targets lists what a routing list can send traffic through. nil
-	// leaves target ids unchecked here; the routing services resolve them.
+	TunnelEdit func(ctx context.Context, id string, build func(existing storage.AWGTunnel) (storage.AWGTunnel, error)) (api.EditedTunnel, error)
+	Orch       Orchestrator
+	Traffic    TrafficStats
+	// Targets lists what traffic can be sent through (list_routing_targets).
 	Targets      RoutingCatalog
 	ClientRoutes clientroute.Service
 	Policies     accesspolicy.Service
@@ -352,12 +345,11 @@ type Local struct {
 	sweepMinInterval time.Duration
 
 	// Journal loggers scoped like their REST counterparts (api.ControlHandler,
-	// api.DNSRouteHandler, ...). Messages end in "(MCP)" so the source is
+	// api.ClientRouteHandler, ...). Messages end in "(MCP)" so the source is
 	// visible in a group-filtered view; the per-call line under system/mcp
 	// carries the key name.
 	tunnelLog  *logging.ScopedLogger
-	dnsLog     *logging.ScopedLogger
-	staticLog  *logging.ScopedLogger
+	geoLog     *logging.ScopedLogger
 	clientLog  *logging.ScopedLogger
 	policyLog  *logging.ScopedLogger
 	serverLog  *logging.ScopedLogger
@@ -375,8 +367,7 @@ func New(cfg Config) *Local {
 		epoch:            time.Now(),
 		sweepMinInterval: defaultSweepMinInterval,
 		tunnelLog:        logging.NewScopedLogger(cfg.AppLog, logging.GroupTunnel, logging.SubLifecycle),
-		dnsLog:           logging.NewScopedLogger(cfg.AppLog, logging.GroupRouting, logging.SubDnsRoute),
-		staticLog:        logging.NewScopedLogger(cfg.AppLog, logging.GroupRouting, logging.SubStaticRoute),
+		geoLog:           logging.NewScopedLogger(cfg.AppLog, logging.GroupRouting, logging.SubGeoData),
 		clientLog:        logging.NewScopedLogger(cfg.AppLog, logging.GroupRouting, logging.SubClientRoute),
 		policyLog:        logging.NewScopedLogger(cfg.AppLog, logging.GroupRouting, logging.SubAccessPolicy),
 		serverLog:        logging.NewScopedLogger(cfg.AppLog, logging.GroupServer, logging.SubManaged),
@@ -964,448 +955,6 @@ func (l *Local) ExportTunnelConfig(_ context.Context, id string) (string, error)
 
 // ---- routing --------------------------------------------------------------
 
-func (l *Local) ListDNSRoutes(ctx context.Context) ([]mcpsrv.DNSRoute, error) {
-	if l.c.DNSRoutes == nil {
-		return nil, errUnavailable("dns routes")
-	}
-	list, err := l.c.DNSRoutes.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]mcpsrv.DNSRoute, 0, len(list))
-	for i := range list {
-		out = append(out, dnsRoute(&list[i]))
-	}
-	return out, nil
-}
-
-// dnsRouteDetail maps a domain list field by field, uncapped. Everything
-// the editor keeps for round-tripping (raw texts, dedupe reports, icon)
-// stays behind.
-func dnsRouteDetail(dl *dnsroute.DomainList) mcpsrv.DNSRouteDetail {
-	out := mcpsrv.DNSRouteDetail{
-		ID:             dl.ID,
-		Name:           dl.Name,
-		Enabled:        dl.Enabled,
-		Domains:        dl.Domains,
-		ManualDomains:  dl.ManualDomains,
-		Subnets:        dl.Subnets,
-		Excludes:       dl.Excludes,
-		ExcludeSubnets: dl.ExcludeSubnets,
-		Backend:        dl.Backend,
-		CreatedAt:      dl.CreatedAt,
-		UpdatedAt:      dl.UpdatedAt,
-		Routes:         make([]mcpsrv.RouteTarget, 0, len(dl.Routes)),
-	}
-	for _, r := range dl.Routes {
-		out.Routes = append(out.Routes, mcpsrv.RouteTarget{Interface: r.Interface, TunnelID: r.TunnelID, Fallback: r.Fallback})
-	}
-	for _, sub := range dl.Subscriptions {
-		out.Subscriptions = append(out.Subscriptions, mcpsrv.DNSSubscription{
-			Ref: subscriptionRef(sub.URL), URL: logging.RedactURLs(sub.URL), Name: sub.Name, LastFetched: sub.LastFetched, LastCount: sub.LastCount, LastFetchFailed: sub.LastError != "",
-		})
-	}
-	out.SkipIPv6 = dl.SkipsIPv6()
-	return out
-}
-
-// dnsRoute is the capped list projection; see mcp.MaxDomainsInOutput. It
-// goes through DNSRouteDetail.Summary so the two views cannot drift.
-func dnsRoute(dl *dnsroute.DomainList) mcpsrv.DNSRoute {
-	return dnsRouteDetail(dl).Summary()
-}
-
-// findDNSList reads one list by id.
-func (l *Local) findDNSList(ctx context.Context, id string) (*dnsroute.DomainList, error) {
-	if l.c.DNSRoutes == nil {
-		return nil, errUnavailable("dns routes")
-	}
-	return l.c.DNSRoutes.Get(ctx, id)
-}
-
-// ListDNSRouteDetails reads every list in full with one List call.
-func (l *Local) ListDNSRouteDetails(ctx context.Context) ([]mcpsrv.DNSRouteDetail, error) {
-	if l.c.DNSRoutes == nil {
-		return nil, errUnavailable("dns routes")
-	}
-	list, err := l.c.DNSRoutes.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]mcpsrv.DNSRouteDetail, 0, len(list))
-	for i := range list {
-		out = append(out, dnsRouteDetail(&list[i]))
-	}
-	return out, nil
-}
-
-// GetDNSRoute reads one list in full for get_dns_route.
-func (l *Local) GetDNSRoute(ctx context.Context, id string) (mcpsrv.DNSRouteDetail, error) {
-	existing, err := l.findDNSList(ctx, id)
-	if err != nil {
-		return mcpsrv.DNSRouteDetail{}, err
-	}
-	return dnsRouteDetail(existing), nil
-}
-
-func (l *Local) AddDNSRoute(ctx context.Context, in mcpsrv.DNSRouteInput) (mcpsrv.DNSRoute, error) {
-	if l.c.DNSRoutes == nil {
-		return mcpsrv.DNSRoute{}, errUnavailable("dns routes")
-	}
-	// Only ManualDomains is passed: dnsroute.Create recomputes Domains (and
-	// Subnets) from it, and handing the same backing array to both fields
-	// would alias one slice across two fields of the same struct.
-	targets := in.Targets
-	if len(targets) == 0 {
-		targets = []string{in.TunnelID}
-	}
-	if err := l.checkTargets(ctx, targets); err != nil {
-		return mcpsrv.DNSRoute{}, err
-	}
-	list := dnsroute.DomainList{
-		Name: in.Name, ManualDomains: in.Domains, Excludes: in.Excludes,
-		Routes: routeTargets(targets, in.KillSwitch),
-	}
-	for _, u := range in.SubscriptionURLs {
-		list.Subscriptions = append(list.Subscriptions, dnsroute.Subscription{URL: u})
-	}
-	created, err := l.c.DNSRoutes.Create(ctx, list)
-	if err != nil {
-		l.dnsLog.Warn("create", in.Name, "Failed to create DNS route list (MCP): "+err.Error())
-		return mcpsrv.DNSRoute{}, err
-	}
-	if created == nil {
-		return mcpsrv.DNSRoute{}, fmt.Errorf("dns route create returned no list")
-	}
-	l.dnsLog.Info("create", created.Name, "DNS route list created (MCP)")
-	// dnsroute.Create hard-sets Enabled=true and pushes routing into NDMS
-	// immediately, so the list is live from here on — MCP offers no
-	// enabled:false (see mcp.DNSRouteInput). staticroute.Create honours its
-	// own Enabled flag, which is why add_static_route still has one.
-	l.publish(events.ResourceRoutingDnsRoutes, "mcp-create")
-	return dnsRoute(created), nil
-}
-
-// UpdateDNSRoute applies a partial edit. Only the fields the caller
-// actually changed are sent: dnsroute.Update reads a zero value as "not
-// sent" and restores it from the stored list, so a sparse payload is what
-// keeps subscriptions, excludes and the backend intact. Sending a full
-// record built from mcp.DNSRoute would wipe every field MCP cannot carry.
-//
-// A stored list is patched through UpdateWith: the patch is built from the
-// list as it is under the write's lock, so a subscription named by ref, the
-// kill switch on the stored targets and the warnings all refer to what is
-// written, not to a copy read before a web-interface edit. The targets are
-// checked first, outside that lock: the check asks NDMS.
-func (l *Local) UpdateDNSRoute(ctx context.Context, in mcpsrv.DNSRouteUpdate) (mcpsrv.DNSRoute, []string, error) {
-	if l.c.DNSRoutes == nil {
-		return mcpsrv.DNSRoute{}, nil, errUnavailable("dns routes")
-	}
-	existing, err := l.findDNSList(ctx, in.RouteID)
-	if err != nil {
-		return mcpsrv.DNSRoute{}, nil, err
-	}
-	if in.TunnelID != "" {
-		in.Targets = []string{in.TunnelID}
-	}
-	if in.Targets != nil {
-		if err := l.checkTargets(ctx, in.Targets); err != nil {
-			return mcpsrv.DNSRoute{}, nil, err
-		}
-	}
-
-	var warnings []string
-	updated, err := l.c.DNSRoutes.UpdateWith(ctx, in.RouteID, func(stored dnsroute.DomainList) (dnsroute.DomainList, error) {
-		patch, w, err := dnsRoutePatch(stored, in)
-		warnings = w
-		return patch, err
-	})
-	if err != nil {
-		l.dnsLog.Warn("update", existing.Name, "Failed to update DNS route list (MCP): "+err.Error())
-		return mcpsrv.DNSRoute{}, nil, err
-	}
-	if updated == nil {
-		return mcpsrv.DNSRoute{}, nil, fmt.Errorf("dns route update returned no list")
-	}
-	l.dnsLog.Info("update", updated.Name, "DNS route list updated (MCP)")
-	l.publish(events.ResourceRoutingDnsRoutes, "mcp-update")
-	return dnsRoute(updated), warnings, nil
-}
-
-// dnsRoutePatch builds the sparse patch for in from the stored list. It
-// must not modify existing's slices: under UpdateWith they are the store's
-// cache. in.Targets is already normalised (tunnelId folded in) and checked.
-func dnsRoutePatch(existing dnsroute.DomainList, in mcpsrv.DNSRouteUpdate) (dnsroute.DomainList, []string, error) {
-	patch := dnsroute.DomainList{ID: in.RouteID, Name: in.Name}
-	var warnings []string
-	if in.ManualDomains != nil {
-		// ManualDomains only: the service recomputes Domains (and Subnets)
-		// from it and merges in whatever the subscriptions resolved to.
-		patch.ManualDomains = in.ManualDomains
-		if dropped := droppedManualSubnets(existing.ManualDomains, in.ManualDomains); len(dropped) > 0 {
-			warnings = append(warnings, fmt.Sprintf(
-				"manualDomains replaced every manual entry, so the list's manual subnets %s are gone — include them in manualDomains as well to keep them", strings.Join(dropped, ", ")))
-		}
-	}
-	if in.TunnelID != "" {
-		if n := len(existing.Routes); n > 1 {
-			warnings = append(warnings, fmt.Sprintf(
-				"the list routed to %d targets; they were replaced by the single tunnel %q — pass targets instead to keep several", n, in.TunnelID))
-		}
-	}
-	if in.Targets != nil {
-		// A new target list keeps the kill switch as it was unless the
-		// caller sets it: the fallback rides on the last target.
-		killSwitch := lastFallback(existing.Routes) == "reject"
-		if in.KillSwitch != nil {
-			killSwitch = *in.KillSwitch
-		}
-		patch.Routes = routeTargets(in.Targets, killSwitch)
-	} else if in.KillSwitch != nil {
-		if len(existing.Routes) == 0 {
-			return dnsroute.DomainList{}, nil, fmt.Errorf("dns route %q has no target to put a kill switch on; pass targets as well", in.RouteID)
-		}
-		patch.Routes = slices.Clone(existing.Routes)
-		patch.Routes[len(patch.Routes)-1].Fallback = fallbackFor(*in.KillSwitch)
-	}
-	if in.Excludes != nil {
-		// Non-nil and empty clears them: dnsroute.Update restores only a
-		// nil slice from the stored list.
-		patch.Excludes = append([]string{}, in.Excludes...)
-	}
-	if len(in.AddSubscriptionURLs) > 0 || len(in.RemoveSubscriptions) > 0 {
-		subs, err := editSubscriptions(existing.Subscriptions, in.AddSubscriptionURLs, in.RemoveSubscriptions)
-		if err != nil {
-			return dnsroute.DomainList{}, nil, err
-		}
-		patch.Subscriptions = subs
-	}
-	return patch, warnings, nil
-}
-
-// routeTargets builds a failover list in priority order. The fallback
-// rides on the last target: NDMS applies it when every target is down
-// (dnsroute sync.go, buildTargetState).
-func routeTargets(ids []string, killSwitch bool) []dnsroute.RouteTarget {
-	out := make([]dnsroute.RouteTarget, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, dnsroute.RouteTarget{TunnelID: id})
-	}
-	if len(out) > 0 {
-		out[len(out)-1].Fallback = fallbackFor(killSwitch)
-	}
-	return out
-}
-
-func fallbackFor(killSwitch bool) string {
-	if killSwitch {
-		return "reject"
-	}
-	return ""
-}
-
-func lastFallback(routes []dnsroute.RouteTarget) string {
-	if len(routes) == 0 {
-		return ""
-	}
-	return routes[len(routes)-1].Fallback
-}
-
-// subscriptionRef names a subscription for removeSubscriptions. The agent
-// sees only the host of a stored URL (dnsRouteDetail), so it could never
-// name one exactly, and a position shifts with every removal. The ref is a
-// truncated SHA-256 of the URL: stable while the subscription stays, and
-// nothing of a token in the URL can be read back from it.
-func subscriptionRef(url string) string {
-	sum := sha256.Sum256([]byte(url))
-	return hex.EncodeToString(sum[:6])
-}
-
-// editSubscriptions removes the subscriptions named by ref and appends new
-// ones. A ref the list does not have is refused: the agent read a list that
-// has changed since, and removing nothing would read as done.
-func editSubscriptions(existing []dnsroute.Subscription, add []string, remove []string) ([]dnsroute.Subscription, error) {
-	drop := make(map[string]bool, len(remove))
-	for _, ref := range remove {
-		if !slices.ContainsFunc(existing, func(s dnsroute.Subscription) bool { return subscriptionRef(s.URL) == ref }) {
-			return nil, fmt.Errorf("removeSubscriptions: %q is not among the list's subscriptions — it may be removed already; nothing was changed: read get_dns_route again", ref)
-		}
-		drop[ref] = true
-	}
-	out := make([]dnsroute.Subscription, 0, len(existing)+len(add))
-	for _, sub := range existing {
-		if !drop[subscriptionRef(sub.URL)] {
-			out = append(out, sub)
-		}
-	}
-	for _, u := range add {
-		// A URL the list already has is not added twice: dnsroute.Update
-		// dedups only the new subscriptions against each other.
-		if !slices.ContainsFunc(out, func(s dnsroute.Subscription) bool { return s.URL == u }) {
-			out = append(out, dnsroute.Subscription{URL: u})
-		}
-	}
-	return out, nil
-}
-
-// droppedManualSubnets lists the CIDR entries of before that after no
-// longer carries. dnsroute.Update rebuilds Subnets from ManualDomains
-// ("Merge domains" in impl.go), so a manual subnet the caller did not
-// repeat is gone after the write — unlike excludes or subscriptions, which
-// the sparse payload leaves alone.
-func droppedManualSubnets(before, after []string) []string {
-	kept := make(map[string]bool, len(after))
-	for _, e := range after {
-		kept[strings.TrimSpace(e)] = true
-	}
-	var dropped []string
-	for _, e := range before {
-		e = strings.TrimSpace(e)
-		if _, _, err := net.ParseCIDR(e); err == nil && !kept[e] {
-			dropped = append(dropped, e)
-		}
-	}
-	return dropped
-}
-
-// SetDNSRouteEnabled flips one list and reads it back, so the caller
-// sees the state the change produced rather than the one it asked for.
-func (l *Local) SetDNSRouteEnabled(ctx context.Context, id string, enabled bool) (mcpsrv.DNSRoute, error) {
-	if l.c.DNSRoutes == nil {
-		return mcpsrv.DNSRoute{}, errUnavailable("dns routes")
-	}
-	// Read first: SetEnabled on a missing id is a no-op in some backends,
-	// and reporting success for a list that does not exist is worse than
-	// an error the agent can act on.
-	existing, err := l.findDNSList(ctx, id)
-	if err != nil {
-		return mcpsrv.DNSRoute{}, err
-	}
-	action := "disable"
-	if enabled {
-		action = "enable"
-	}
-	if err := l.c.DNSRoutes.SetEnabled(ctx, id, enabled); err != nil {
-		l.dnsLog.Warn(action, existing.Name, "Failed to switch DNS route list (MCP): "+err.Error())
-		return mcpsrv.DNSRoute{}, err
-	}
-	l.dnsLog.Info(action, existing.Name, "DNS route list switched "+onOff(enabled)+" (MCP)")
-	l.publish(events.ResourceRoutingDnsRoutes, "mcp-"+action)
-	updated, err := l.findDNSList(ctx, id)
-	if err != nil {
-		// The switch itself succeeded; fall back to the pre-change record
-		// with the flag we know was applied rather than failing the call.
-		existing.Enabled = enabled
-		return dnsRoute(existing), nil
-	}
-	return dnsRoute(updated), nil
-}
-
-func (l *Local) RemoveDNSRoute(ctx context.Context, id string) (mcpsrv.DNSRoute, error) {
-	if l.c.DNSRoutes == nil {
-		return mcpsrv.DNSRoute{}, errUnavailable("dns routes")
-	}
-	// Read the record before destroying it: the tool returns it so the
-	// agent can show the user what it deleted.
-	existing, err := l.findDNSList(ctx, id)
-	if err != nil {
-		return mcpsrv.DNSRoute{}, err
-	}
-	out := dnsRoute(existing)
-	if err := l.c.DNSRoutes.Delete(ctx, id); err != nil {
-		l.dnsLog.Warn("delete", existing.Name, "Failed to delete DNS route list (MCP): "+err.Error())
-		return mcpsrv.DNSRoute{}, err
-	}
-	l.dnsLog.Info("delete", existing.Name, "DNS route list deleted (MCP)")
-	l.publish(events.ResourceRoutingDnsRoutes, "mcp-delete")
-	return out, nil
-}
-
-func (l *Local) ListStaticRoutes(context.Context) ([]mcpsrv.StaticRoute, error) {
-	if l.c.StaticRoutes == nil {
-		return nil, errUnavailable("static routes")
-	}
-	list, err := l.c.StaticRoutes.List()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]mcpsrv.StaticRoute, 0, len(list))
-	for i := range list {
-		out = append(out, staticRoute(&list[i]))
-	}
-	return out, nil
-}
-
-// staticRoute maps a stored list to the tool shape (no icon, no timestamps).
-func staticRoute(rl *storage.StaticRouteList) mcpsrv.StaticRoute {
-	return mcpsrv.StaticRoute{ID: rl.ID, Name: rl.Name, TunnelID: rl.TunnelID, Subnets: rl.Subnets, Fallback: rl.Fallback, Enabled: rl.Enabled}
-}
-
-func (l *Local) AddStaticRoute(ctx context.Context, in mcpsrv.StaticRouteInput) (mcpsrv.StaticRoute, error) {
-	if l.c.StaticRoutes == nil {
-		return mcpsrv.StaticRoute{}, errUnavailable("static routes")
-	}
-	if err := l.checkTargets(ctx, []string{in.TunnelID}); err != nil {
-		return mcpsrv.StaticRoute{}, err
-	}
-	enabled := in.Enabled == nil || *in.Enabled
-	created, err := l.c.StaticRoutes.Create(ctx, storage.StaticRouteList{
-		Name: in.Name, TunnelID: in.TunnelID, Subnets: in.Subnets, Enabled: enabled, Fallback: fallbackFor(in.KillSwitch),
-	})
-	if err != nil {
-		l.staticLog.Warn("create", in.Name, "Failed to create static route list (MCP): "+err.Error())
-		return mcpsrv.StaticRoute{}, err
-	}
-	l.staticLog.Info("create", in.Name, "Static route list created (MCP)")
-	l.publish(events.ResourceRoutingStaticRoutes, "mcp-create")
-	if created == nil {
-		return mcpsrv.StaticRoute{}, fmt.Errorf("static route create returned no list")
-	}
-	return staticRoute(created), nil
-}
-
-// UpdateStaticRoute edits a subnet list. staticroute.Update restores only
-// the name, the target and the subnets when they are zero; the fallback,
-// the icon and the on/off state it takes as sent. So the stored record is
-// the base and the caller's fields are laid over it: a sparse patch would
-// switch the kill switch off and the list with it.
-func (l *Local) UpdateStaticRoute(ctx context.Context, in mcpsrv.StaticRouteUpdate) (mcpsrv.StaticRoute, error) {
-	if l.c.StaticRoutes == nil {
-		return mcpsrv.StaticRoute{}, errUnavailable("static routes")
-	}
-	existing, err := l.c.StaticRoutes.Get(in.RouteID)
-	if err != nil || existing == nil {
-		return mcpsrv.StaticRoute{}, fmt.Errorf("static route %q not found (use list_static_routes)", in.RouteID)
-	}
-	next := *existing
-	if in.Name != "" {
-		next.Name = in.Name
-	}
-	if in.TunnelID != "" {
-		if err := l.checkTargets(ctx, []string{in.TunnelID}); err != nil {
-			return mcpsrv.StaticRoute{}, err
-		}
-		next.TunnelID = in.TunnelID
-	}
-	if in.Subnets != nil {
-		next.Subnets = slices.Clone(in.Subnets)
-	}
-	if in.KillSwitch != nil {
-		next.Fallback = fallbackFor(*in.KillSwitch)
-	}
-	updated, err := l.c.StaticRoutes.Update(ctx, next)
-	if err != nil {
-		l.staticLog.Warn("update", existing.Name, "Failed to update static route list (MCP): "+err.Error())
-		return mcpsrv.StaticRoute{}, err
-	}
-	if updated == nil {
-		return mcpsrv.StaticRoute{}, fmt.Errorf("static route update returned no list")
-	}
-	l.staticLog.Info("update", updated.Name, "Static route list updated (MCP)")
-	l.publish(events.ResourceRoutingStaticRoutes, "mcp-update")
-	return staticRoute(updated), nil
-}
-
 // ListRoutingTargets lists the catalog the way the web interface's picker
 // does, without the WireGuard servers: a server is where clients come in,
 // not a way out.
@@ -1423,80 +972,6 @@ func (l *Local) ListRoutingTargets(ctx context.Context) ([]mcpsrv.RoutingTarget,
 			Warning: sanitizeText(e.Warning, maxMessageRunes),
 		})
 	}
-	return out, nil
-}
-
-// checkTargets refuses an id the catalog does not list. The routing
-// services resolve an id when they install routes, and an unknown managed
-// or system id is not caught there (dnsroute resolveRouteInterfaces): the
-// list would be saved routing nowhere.
-func (l *Local) checkTargets(ctx context.Context, ids []string) error {
-	if l.c.Targets == nil {
-		return nil
-	}
-	known := map[string]bool{}
-	for _, e := range l.c.Targets.ListAll(ctx) {
-		if !e.Server {
-			known[e.ID] = true
-		}
-	}
-	for _, id := range ids {
-		if !known[id] {
-			return fmt.Errorf("%q is not a routing target (use list_routing_targets)", id)
-		}
-	}
-	return nil
-}
-
-// SetStaticRouteEnabled flips one subnet list and reads it back.
-func (l *Local) SetStaticRouteEnabled(ctx context.Context, id string, enabled bool) (mcpsrv.StaticRoute, error) {
-	if l.c.StaticRoutes == nil {
-		return mcpsrv.StaticRoute{}, errUnavailable("static routes")
-	}
-	existing, err := l.c.StaticRoutes.Get(id)
-	if err != nil {
-		return mcpsrv.StaticRoute{}, err
-	}
-	if existing == nil {
-		return mcpsrv.StaticRoute{}, fmt.Errorf("static route %q not found", id)
-	}
-	action := "disable"
-	if enabled {
-		action = "enable"
-	}
-	if err := l.c.StaticRoutes.SetEnabled(ctx, id, enabled); err != nil {
-		l.staticLog.Warn(action, existing.Name, "Failed to switch static route list (MCP): "+err.Error())
-		return mcpsrv.StaticRoute{}, err
-	}
-	l.staticLog.Info(action, existing.Name, "Static route list switched "+onOff(enabled)+" (MCP)")
-	l.publish(events.ResourceRoutingStaticRoutes, "mcp-"+action)
-	updated, err := l.c.StaticRoutes.Get(id)
-	if err != nil || updated == nil {
-		existing.Enabled = enabled
-		return staticRoute(existing), nil
-	}
-	return staticRoute(updated), nil
-}
-
-func (l *Local) RemoveStaticRoute(ctx context.Context, id string) (mcpsrv.StaticRoute, error) {
-	if l.c.StaticRoutes == nil {
-		return mcpsrv.StaticRoute{}, errUnavailable("static routes")
-	}
-	// Read before destroying — same contract as RemoveDNSRoute.
-	existing, err := l.c.StaticRoutes.Get(id)
-	if err != nil {
-		return mcpsrv.StaticRoute{}, err
-	}
-	if existing == nil {
-		return mcpsrv.StaticRoute{}, fmt.Errorf("static route %q not found", id)
-	}
-	out := staticRoute(existing)
-	if err := l.c.StaticRoutes.Delete(ctx, id); err != nil {
-		l.staticLog.Warn("delete", existing.Name, "Failed to delete static route list (MCP): "+err.Error())
-		return mcpsrv.StaticRoute{}, err
-	}
-	l.staticLog.Info("delete", existing.Name, "Static route list deleted (MCP)")
-	l.publish(events.ResourceRoutingStaticRoutes, "mcp-delete")
 	return out, nil
 }
 

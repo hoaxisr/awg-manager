@@ -500,7 +500,6 @@ func newTestService(ndms ndmsClient, ipHost ipHostStore) *Service {
 		ipHost:         ipHost,
 		hotspot:        stubHotspot{},
 		dnsProxyConfig: stubDNSProxyConfig{},
-		dns:            stubDNSRoutes{},
 		tunnels:        stubTunnels{},
 	}
 }
@@ -512,10 +511,6 @@ func (stubHotspot) List(context.Context) ([]ndms.Device, error) { return nil, ni
 type stubDNSProxyConfig struct{}
 
 func (stubDNSProxyConfig) HasEncryptedTransport(context.Context) (bool, error) { return true, nil }
-
-type stubDNSRoutes struct{}
-
-func (stubDNSRoutes) ListEnabledCount(context.Context) (int, int) { return 1, 1 }
 
 type stubTunnels struct{}
 

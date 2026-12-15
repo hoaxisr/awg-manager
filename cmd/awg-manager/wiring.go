@@ -11,7 +11,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
 	"github.com/hoaxisr/awg-manager/internal/clientroute"
 	"github.com/hoaxisr/awg-manager/internal/deviceproxy"
-	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
@@ -40,7 +39,6 @@ import (
 	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
-	"github.com/hoaxisr/awg-manager/internal/staticroute"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/kmod"
 	"github.com/hoaxisr/awg-manager/internal/terminal"
@@ -146,12 +144,6 @@ type app struct {
 	autolistService     *autolistdetect.Service
 	geoDataStore        *geodata.GeoDataStore
 	geoRefreshScheduler *geodata.GeoRefreshScheduler
-	dnsRouteStore       *dnsroute.Store
-	dnsRouteService     *dnsroute.ServiceImpl
-	dnsFailover         *dnsroute.FailoverManager
-	dnsRefreshScheduler *dnsroute.Scheduler
-	staticRouteStore    *storage.StaticRouteStore
-	staticRouteService  *staticroute.ServiceImpl
 	presetCatalog       *presets.Catalog
 	externalService     *external.Service
 	systemTunnelSvc     *systemtunnel.ServiceImpl

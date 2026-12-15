@@ -36,8 +36,6 @@ const (
 	ResourceBypassSet            Resource = "bypass-set"
 
 	ResourceRoutingTunnels          Resource = "routing.tunnels"
-	ResourceRoutingDnsRoutes        Resource = "routing.dnsRoutes"
-	ResourceRoutingStaticRoutes     Resource = "routing.staticRoutes"
 	ResourceRoutingAccessPolicies   Resource = "routing.accessPolicies"
 	ResourceRoutingPolicyDevices    Resource = "routing.policyDevices"
 	ResourceRoutingPolicyInterfaces Resource = "routing.policyInterfaces"
@@ -84,8 +82,6 @@ var AllResources = []Resource{
 	ResourceSingboxRouterRules,
 	ResourceBypassSet,
 	ResourceRoutingTunnels,
-	ResourceRoutingDnsRoutes,
-	ResourceRoutingStaticRoutes,
 	ResourceRoutingAccessPolicies,
 	ResourceRoutingPolicyDevices,
 	ResourceRoutingPolicyInterfaces,

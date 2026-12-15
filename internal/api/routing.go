@@ -116,8 +116,6 @@ func (h *RoutingHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 	snap := h.catalog.SnapshotAll(r.Context())
 	// Notify every routing polling store to refetch.
-	h.bus.PublishInvalidated(events.ResourceRoutingDnsRoutes, "refresh")
-	h.bus.PublishInvalidated(events.ResourceRoutingStaticRoutes, "refresh")
 	h.bus.PublishInvalidated(events.ResourceRoutingAccessPolicies, "refresh")
 	h.bus.PublishInvalidated(events.ResourceRoutingPolicyDevices, "refresh")
 	h.bus.PublishInvalidated(events.ResourceRoutingPolicyInterfaces, "refresh")

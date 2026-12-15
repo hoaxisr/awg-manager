@@ -34,9 +34,9 @@ func NewEventsHandler(bus *events.Bus, instanceID string) *EventsHandler {
 //
 // The stream forwards EVERY bus event unfiltered — push-only ones
 // (traffic, connectivity, logs, ping-check logs, sing-box delay/traffic,
-// geo download progress, DNS-route failover notifications, the generic
+// geo download progress, the generic
 // resource:invalidated hint) and the internal dual-publish ones
-// (tunnel:state, tunnel:deleted, pingcheck:state), which the frontend
+// (tunnel:state, tunnel:deleted), which the frontend
 // simply does not subscribe to. All cold-tier state is fetched via REST
 // by the frontend polling stores; the initial "connected" marker lets
 // the client confirm the stream is open before any push event arrives.

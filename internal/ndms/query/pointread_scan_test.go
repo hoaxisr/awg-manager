@@ -268,8 +268,6 @@ var zeroProofVarExceptions = map[string]int{
 	"internal/managed/service_peers.go:AddPeer":       1, // обе ветки присваивают до rciAddPeer
 	"internal/managed/service_peers.go:UpdatePeer":    1, // команды — под теми же условиями, что и присваивание
 	"internal/managed/service_server.go:Update":       1, // команды — только внутри ветки с присваиванием
-	"internal/staticroute/impl.go:applyRoutes":        1, // OS4-ядро: маршрут через ip route, не NDMS
-	"internal/staticroute/impl.go:removeRoutes":       1, // то же для снятия
 	"internal/tunnel/service/impl.go:syncDescription": 1, // присваивание и команда в одном if
 	"internal/tunnel/service/impl.go:applyDiffNWG":    1, // команды — под флагами, которые и вызвали RequireIface
 	"internal/tunnel/service/impl.go:ReplaceConfig":   1, // команды — в той же nwg-ветке и только при nwgIfaceErr == nil

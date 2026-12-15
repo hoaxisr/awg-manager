@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
+	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
 // ctxRecorder запоминает контекст, под которым его позвали.
@@ -13,14 +14,28 @@ type ctxRecorder struct {
 	got   context.Context
 }
 
-func (r *ctxRecorder) OnTunnelStart(context.Context, string, string) error { return nil }
-func (r *ctxRecorder) OnTunnelStop(context.Context, string) error          { return nil }
-func (r *ctxRecorder) OnTunnelDelete(context.Context, string) error        { return nil }
-func (r *ctxRecorder) ForgetTunnel(context.Context, string) error          { return nil }
-func (r *ctxRecorder) Reconcile(ctx context.Context) error {
+func (r *ctxRecorder) OnTunnelStart(ctx context.Context, _, _ string) error {
 	r.calls++
 	r.got = ctx
 	return nil
+}
+func (r *ctxRecorder) OnTunnelStop(context.Context, string) error   { return nil }
+func (r *ctxRecorder) OnTunnelDelete(context.Context, string) error { return nil }
+func (r *ctxRecorder) ForgetTunnel(context.Context, string) error   { return nil }
+
+// bootableOrchestrator — один включённый nativewg-туннель: бут стартует его и
+// ставит клиентские маршруты, а их исполнитель видит контекст исполнения.
+func bootableOrchestrator(t *testing.T, rec *ctxRecorder) *Orchestrator {
+	t.Helper()
+	o := &Orchestrator{
+		state:       newState(),
+		store:       lifecycleStore(t, &storage.AWGTunnel{ID: "awg0", Name: "awg0", Backend: "nativewg"}),
+		nwgOp:       &fakeNWGOp{},
+		clientRoute: rec,
+		appLog:      logging.NewScopedLogger(&capturingLog{}, logging.GroupTunnel, logging.SubOrchestrator),
+	}
+	o.state.tunnels["awg0"] = &tunnelState{ID: "awg0", Backend: "nativewg", Enabled: true, Obfuscated: true}
+	return o
 }
 
 // Проводка отложенного бута целиком: HandleEvent обязан пройти через
@@ -30,19 +45,14 @@ func (r *ctxRecorder) Reconcile(ctx context.Context) error {
 // (internal/api/hook.go); бут на нескольких туннелях с медленным NDMS в него
 // не укладывается и обрывался бы посередине, без повтора.
 func TestHandleEvent_DeferredBootRunsUnderDaemonContext(t *testing.T) {
-	o := &Orchestrator{
-		state:  newState(),
-		appLog: logging.NewScopedLogger(&capturingLog{}, logging.GroupTunnel, logging.SubOrchestrator),
-	}
+	rec := &ctxRecorder{}
+	o := bootableOrchestrator(t, rec)
 	o.state.bootPending = true
 	o.state.anyWANUpFn = func() bool { return true }
 
 	base, cancelBase := context.WithCancel(context.Background())
 	defer cancelBase()
 	o.SetBaseContext(base)
-
-	rec := &ctxRecorder{}
-	o.SetStaticRoute(rec)
 
 	// Контекст вызывающего уже отменён — так выглядит хук, чей дедлайн истёк.
 	callerCtx, cancelCaller := context.WithCancel(context.Background())
@@ -66,15 +76,10 @@ func TestHandleEvent_DeferredBootRunsUnderDaemonContext(t *testing.T) {
 // Обычное событие идёт под контекстом вызывающего: подмена его на baseCtx
 // увела бы одиночные операции из-под дедлайна HTTP-запроса.
 func TestHandleEvent_OrdinaryEventKeepsCallerContext(t *testing.T) {
-	o := &Orchestrator{
-		state:  newState(),
-		appLog: logging.NewScopedLogger(&capturingLog{}, logging.GroupTunnel, logging.SubOrchestrator),
-	}
+	rec := &ctxRecorder{}
+	o := bootableOrchestrator(t, rec)
 	o.state.anyWANUpFn = func() bool { return true }
 	o.SetBaseContext(context.Background())
-
-	rec := &ctxRecorder{}
-	o.SetStaticRoute(rec)
 
 	type ключ struct{}
 	callerCtx := context.WithValue(context.Background(), ключ{}, "вызывающий")
