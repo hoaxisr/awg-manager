@@ -8815,5 +8815,7 @@
 	"routes_migration_err_install": "Не удалось установить AWGM Route: {error}",
 	"routes_migration_err_timeout": "AWGM Route не успел подготовиться. Повторите позже.",
 	"routes_migration_err_unsupported": "Установленная версия AWGM Route не поддерживается.",
-	"routes_migration_err_failed": "Не удалось выполнить действие: {error}"
+	"routes_migration_err_failed": "Не удалось выполнить действие: {error}",
+	"routes_migration_unsupported": "Установленная версия AWGM Route слишком старая для переноса. Обновите её на вкладке AWGM Route.",
+	"routes_migration_err_conflict": "AWGM Route конфликтует с работающим sing-box."
 }

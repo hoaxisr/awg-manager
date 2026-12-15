@@ -8429,5 +8429,7 @@
 	"routes_migration_err_install": "Could not install AWGM Route: {error}",
 	"routes_migration_err_timeout": "AWGM Route was not ready in time. Try again later.",
 	"routes_migration_err_unsupported": "The installed AWGM Route version is not supported.",
-	"routes_migration_err_failed": "Action failed: {error}"
+	"routes_migration_err_failed": "Action failed: {error}",
+	"routes_migration_unsupported": "The installed AWGM Route version is too old to move rules. Update it on the AWGM Route tab.",
+	"routes_migration_err_conflict": "AWGM Route conflicts with the running sing-box."
 }

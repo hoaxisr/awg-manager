@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
+	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { notifications } from '$lib/stores/notifications';
 	import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
 	import { fircStatus, fircStatusError, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
@@ -20,10 +21,17 @@
 	let migration = $state<RoutesMigrationState | null>(null);
 	let reportOpen = $state(false);
 
+	// Отчёт о переносе правил NDMS: сбой чтения не мешает панели.
+	const loadMigration = () => api.routesMigrationGet().then((s) => (migration = s)).catch(() => undefined);
+
 	onMount(() => {
-		// Отчёт о переносе правил NDMS: сбой чтения не мешает панели.
-		api.routesMigrationGet().then((s) => (migration = s)).catch(() => undefined);
-		return watchFircStatus();
+		void loadMigration();
+		const offMigration = onResourceInvalidated('routesMigration', () => void loadMigration());
+		const offStatus = watchFircStatus();
+		return () => {
+			offMigration();
+			offStatus();
+		};
 	});
 
 	const st = $derived($fircStatus);

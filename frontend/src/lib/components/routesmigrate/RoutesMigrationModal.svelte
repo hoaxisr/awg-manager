@@ -19,6 +19,7 @@
 	let { open, data, onclose, onchange }: Props = $props();
 
 	const POLL_MS = 1500;
+	const ABORTED = 'aborted';
 	const WAIT_MS = 5 * 60 * 1000;
 
 	let result = $state<RoutesMigrationReport | null>(null);
@@ -46,11 +47,13 @@
 	/** Ждёт условия по статусу firc; сбой операции пакета и таймаут — исключение. */
 	async function waitFirc(cond: (s: FircStatus) => boolean) {
 		const deadline = Date.now() + WAIT_MS;
-		while (!dead) {
+		for (;;) {
 			await refreshFircStatus().catch(() => undefined);
+			if (dead) throw new Error(ABORTED);
 			const s = get(fircStatus);
 			if (s) {
 				if (cond(s)) return;
+				if (s.conflict) throw new Error(m.routes_migration_err_conflict());
 				if (s.op.error) throw new Error(m.routes_migration_err_install({ error: s.op.error }));
 				if (s.state === 'unsupported') throw new Error(m.routes_migration_err_unsupported());
 			}
@@ -65,7 +68,10 @@
 		try {
 			await fn();
 		} catch (e) {
+			if (dead) return;
 			error = m.routes_migration_err_failed({ error: (e as Error).message });
+			// Исход неизвестен (409 из другой вкладки, обрыв сети): перечитываем состояние.
+			onchange?.();
 		} finally {
 			phase = 'idle';
 		}
@@ -86,16 +92,20 @@
 			if (st?.state === 'absent') {
 				phase = 'installing';
 				await api.fircPackageOp('install');
+				if (dead) return;
 				await waitFirc((s) => s.state === 'ready' && !s.op.busy);
 			}
 			if (!ownsRouting || get(fircStatus)?.state !== 'ready' || !get(fircStatus)?.running) {
 				phase = 'starting';
 				const next = await api.fircControl('start');
+				if (dead) return;
 				if (next) fircStatus.set(next);
 				await waitFirc((s) => s.selected && s.running);
 			}
 			await finish(() => api.routesMigrationRun());
 		});
+
+	const unsupported = $derived(st?.state === 'unsupported');
 
 	const moveLabel = $derived(
 		st?.state === 'absent'
@@ -118,6 +128,8 @@
 			</p>
 		{:else if data.fircBlocked}
 			<p class="rm-note rm-warn" role="alert">{m.routes_migration_blocked()}</p>
+		{:else if unsupported}
+			<p class="rm-note rm-warn" role="alert">{m.routes_migration_unsupported()}</p>
 		{:else}
 			<p class="rm-note">{m.routes_migration_intro()}</p>
 		{/if}
@@ -160,7 +172,9 @@
 			<Button variant="primary" onclick={decline} loading={busy}>{m.routes_migration_btn_ok()}</Button>
 		{:else}
 			<Button variant="secondary" onclick={decline} disabled={busy}>{m.routes_migration_btn_decline()}</Button>
-			<Button variant="primary" onclick={move} loading={busy} disabled={st === null}>{moveLabel}</Button>
+			{#if !unsupported}
+				<Button variant="primary" onclick={move} loading={busy} disabled={st === null}>{moveLabel}</Button>
+			{/if}
 		{/if}
 	{/snippet}
 </Modal>

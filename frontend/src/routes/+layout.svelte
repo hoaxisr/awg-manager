@@ -397,7 +397,9 @@
 	{#if !$isAuthenticated && $page.url.pathname !== '/terms'}
 		<LoginForm />
 	{:else}
-		<RoutesMigrationBanner />
+		{#if $isAuthenticated}
+			<RoutesMigrationBanner />
+		{/if}
 		<main class="main">
 			{@render children()}
 		</main>
