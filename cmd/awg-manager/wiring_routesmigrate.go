@@ -42,6 +42,12 @@ func (n migrationNames) IsNativeWG(tunnelID string) (int, bool) {
 	return t.NWGIndex, true
 }
 
+// Exists — каталог маршрутизации: запись туннеля, имя ядра системного
+// интерфейса, WAN в модели из списка интерфейсов NDMS.
+func (n migrationNames) Exists(ctx context.Context, tunnelID string) bool {
+	return n.a.catalog.Exists(ctx, tunnelID)
+}
+
 func (n migrationNames) ResolveSystemName(ctx context.Context, ndmsName string) string {
 	return n.a.ndmsQueries.Interfaces.ResolveSystemName(ctx, ndmsName)
 }

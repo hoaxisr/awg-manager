@@ -129,7 +129,10 @@ func (n *fakeNDMS) RemoveStaticList(ctx context.Context, ndmsName string, subnet
 	return true, nil
 }
 
-var testNames = fakeNames{resolve: map[string]string{"awg10": "OpkgTun10"}}
+var testNames = fakeNames{
+	resolve: map[string]string{"awg10": "OpkgTun10", "awg11": "OpkgTun11"},
+	exists:  map[string]bool{"awg10": true, "awg12": true},
+}
 
 func writeLegacy(t *testing.T, dir string, dns []DNSList, static []StaticList) {
 	t.Helper()
@@ -336,9 +339,35 @@ func TestRun_UnresolvedTargetStaysInNDMS(t *testing.T) {
 	}
 }
 
+// Туннель удалён: группа указала бы на несуществующий выход, а снос NDMS
+// заблокировал бы то, что шло через провайдера.
+func TestRun_DeletedTunnelStaysInNDMS(t *testing.T) {
+	s := staticOffice
+	s.TunnelID = "awg11" // ResolveInterface знает, записи туннеля нет
+	d := dnsYT
+	d.Routes = []RouteTarget{{Interface: "OpkgTun11", TunnelID: "awg11"}, {TunnelID: "wan:ppp9"}}
+	r, f, n, _, _ := newTestRunner(t, []DNSList{d}, []StaticList{s})
+	rep, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rr := range rep.Rules {
+		text := strings.Join(rr.Losses, "\n")
+		if rr.Moved || rr.Reason == "" || !strings.Contains(text, "11") {
+			t.Errorf("правило = %+v", rr)
+		}
+	}
+	if !strings.Contains(strings.Join(rep.Rules[0].Losses, "\n"), "wan:ppp9") {
+		t.Errorf("нет потери wan:ppp9: %v", rep.Rules[0].Losses)
+	}
+	if len(f.created) != 0 || n.callCount != 0 {
+		t.Errorf("created=%d ndms calls=%d", len(f.created), n.callCount)
+	}
+}
+
 func TestRun_StaticNDMSNameUnresolvedStays(t *testing.T) {
 	s := staticOffice
-	s.TunnelID = "awg11" // ResolveInterface не знает
+	s.TunnelID = "awg12" // туннель есть, ResolveInterface не знает
 	r, f, n, _, _ := newTestRunner(t, nil, []StaticList{s})
 	if pv, _ := r.Preview(context.Background()); pv[0].Reason == "" || pv[0].GroupName != "" {
 		t.Errorf("preview = %+v", pv[0])
