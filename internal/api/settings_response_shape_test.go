@@ -43,7 +43,6 @@ var settingsResponseKeys = []string{
 	"dnsRoute",
 	"geoFile",
 	"connectivityCheckUrl",
-	"usageLevel",
 	"singboxBootstrapDNS",
 	"singboxClashPort",
 }
@@ -84,7 +83,7 @@ func TestSettingsResponse_TopLevelKeysAreWhitelisted(t *testing.T) {
 			return perform(h.Get, http.MethodGet, "/settings/get", "")
 		}},
 		{"Update", func(h *SettingsHandler) *httptest.ResponseRecorder {
-			return perform(h.Update, http.MethodPost, "/settings/update", `{"usageLevel":"expert"}`)
+			return perform(h.Update, http.MethodPost, "/settings/update", `{"sessionTtlHours":48}`)
 		}},
 		{"RegenerateApiKey", func(h *SettingsHandler) *httptest.ResponseRecorder {
 			return perform(h.RegenerateApiKey, http.MethodPost, "/settings/regenerate-api-key", "")
@@ -154,7 +153,7 @@ func TestSettingsResponse_CoversHandwrittenFrontendType(t *testing.T) {
 		"mcpEnabled", "obfuscatorRelayProcess", "obfuscatorKmodTripped",
 		"apiKey", "server", "pingCheck", "logging",
 		"disableMemorySaving", "updates", "download", "dnsRoute", "geoFile",
-		"connectivityCheckUrl", "usageLevel", "monitoringExcludedTunnels",
+		"connectivityCheckUrl", "monitoringExcludedTunnels",
 		"singboxBootstrapDNS", "singboxClashPort",
 	}
 

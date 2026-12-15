@@ -31,7 +31,7 @@ import (
 // гард, в который обёрнут handler на месте регистрации.
 type routeReg struct {
 	path  string
-	guard string // "auth" | "expert" | "none"
+	guard string // "auth" | "none"
 }
 
 // routeRegistrations читает таблицу маршрутов ИЗ ИСХОДНИКА: все вызовы
@@ -115,18 +115,13 @@ func routeRegistrations(t *testing.T) []routeReg {
 }
 
 // guardOfExpr — каким гардом обёрнут handler в этом выражении: прямым
-// вызовом h.guarded/h.expertGuarded либо переменной, которой такой вызов
+// вызовом h.guarded либо переменной, которой такой вызов
 // присвоили (identGuards; nil при разборе самих присваиваний).
 func guardOfExpr(e ast.Expr, identGuards map[string]string) string {
 	switch v := e.(type) {
 	case *ast.CallExpr:
-		if gs, ok := v.Fun.(*ast.SelectorExpr); ok {
-			switch gs.Sel.Name {
-			case "guarded":
-				return "auth"
-			case "expertGuarded":
-				return "expert"
-			}
+		if gs, ok := v.Fun.(*ast.SelectorExpr); ok && gs.Sel.Name == "guarded" {
+			return "auth"
 		}
 	case *ast.Ident:
 		if g, ok := identGuards[v.Name]; ok {
@@ -149,35 +144,8 @@ var noAuthRoutes = map[string]string{
 	"/api/singbox/router/rulesets/dat-srs": "отдача .srs для sing-box по URL без сессии",
 }
 
-// expertPrefixes — раздел «Система»: root-доступ к файлам, процессам и opkg.
-var expertPrefixes = []string{
-	"/api/system/files/", "/api/system/opkg/", "/api/system/ports/",
-	"/api/system/proc/", "/api/system/services/",
-}
-
-// expertRoutes — ручки вне «Системы», закрытые expert.
-var expertRoutes = map[string]bool{
-	"/api/autolist/control": true,
-	"/api/autolist/install": true,
-	"/api/autolist/dismiss": true,
-	"/api/autolist/proxy":   true,
-}
-
-func isExpertPath(p string) bool {
-	if expertRoutes[p] {
-		return true
-	}
-	for _, pre := range expertPrefixes {
-		if strings.HasPrefix(p, pre) {
-			return true
-		}
-	}
-	return false
-}
-
 // Каждая регистрация /api/* обёрнута в гард на месте регистрации: auth —
-// везде, кроме allow-списка; expert — ровно на разделе «Система» и
-// expertRoutes. Читается из исходника, поэтому новая ручка без
+// везде, кроме allow-списка. Читается из исходника, поэтому новая ручка без
 // h.guarded(...) роняет тест сама.
 func TestAPIRoutes_EveryRegistrationGuarded(t *testing.T) {
 	for _, r := range routeRegistrations(t) {
@@ -190,10 +158,6 @@ func TestAPIRoutes_EveryRegistrationGuarded(t *testing.T) {
 			t.Errorf("%s в allow-списке (%s), но обёрнут в гард %q — список устарел", r.path, reason, r.guard)
 		case !allowed && r.guard == "none":
 			t.Errorf("%s зарегистрирован БЕЗ гарда", r.path)
-		case isExpertPath(r.path) && r.guard != "expert":
-			t.Errorf("%s — expert-ручка («Система» или expertRoutes), ждали expertGuarded, получили %q", r.path, r.guard)
-		case !isExpertPath(r.path) && r.guard == "expert":
-			t.Errorf("%s обёрнут в expertGuarded вне раздела «Система» и expertRoutes", r.path)
 		}
 	}
 }
@@ -272,8 +236,8 @@ func newGuardServer(t *testing.T) (*Server, *auth.SessionStore) {
 	return s, sessions
 }
 
-// Без сессии каждый /api/* отвечает 401 AUTH_REQUIRED (кроме allow-списка);
-// с сессией уровня basic раздел «Система» отвечает 403. Это живой
+// Без сессии каждый /api/* отвечает 401 AUTH_REQUIRED (кроме allow-списка).
+// Это живой
 // auth.Middleware на живой таблице маршрутов — мутант «guarded = identity в
 // buildRouteHandlers» статический тест не видит, этот роняет.
 //
@@ -288,8 +252,8 @@ func newGuardServer(t *testing.T) (*Server, *auth.SessionStore) {
 // отклонённая правка: recover() вокруг ServeHTTP делает сообщение внятнее, но
 // проносит прогон мимо паники прямо в зависание — красный тогда приходит
 // только по таймауту go test. Проверено, откачено.
-func TestAPIRoutes_RejectWithoutSessionAndGateExpert(t *testing.T) {
-	s, sessions := newGuardServer(t)
+func TestAPIRoutes_RejectWithoutSession(t *testing.T) {
+	s, _ := newGuardServer(t)
 	mux := http.NewServeMux()
 	s.registerRoutes(mux)
 
@@ -325,26 +289,6 @@ func TestAPIRoutes_RejectWithoutSessionAndGateExpert(t *testing.T) {
 		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"AUTH_REQUIRED"`) {
 			t.Errorf("%s без сессии: код %d, тело %s — гард не стоит", p, rec.Code, rec.Body.String())
-		}
-	}
-
-	token, err := sessions.Create("admin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range sorted {
-		if !isExpertPath(p) {
-			continue
-		}
-		req := httptest.NewRequest(http.MethodGet, p, nil)
-		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: token})
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-		// Код без кода ошибки не различает «гейт отказал» и «хендлер сам
-		// вернул 403 по своей причине»: ждём ровно ответ ExpertOnly
-		// (internal/api/system_tools.go:81).
-		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"FORBIDDEN"`) {
-			t.Errorf("%s с сессией basic: код %d, тело %s — ждали 403 FORBIDDEN, expert-гейт не стоит", p, rec.Code, rec.Body.String())
 		}
 	}
 }

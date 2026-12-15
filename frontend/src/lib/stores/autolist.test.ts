@@ -10,8 +10,7 @@ vi.mock('$lib/api/client', () => ({
 }));
 
 import { invalidateResource } from './storeRegistry';
-import { settings } from './settings';
-import { autolistStatus, autolistStatusIfExpert } from './autolist';
+import { autolistStatus } from './autolist';
 
 function status(running: boolean): AutolistStatus {
 	return {
@@ -69,23 +68,5 @@ describe('Autolist status store', () => {
 		expect(autolistStatus.peek().data?.running).toBe(true);
 
 		unsubscribe();
-	});
-});
-
-describe('Autolist status for the routing page', () => {
-	it('does not request status below expert and starts once the level is expert', async () => {
-		autolistStatus.invalidate();
-		settings.set({ usageLevel: 'advanced' } as never);
-		const seen: unknown[] = [];
-		const unsubscribe = autolistStatusIfExpert.subscribe((v) => seen.push(v));
-		await flushPromises();
-		expect(mocks.getStatus).not.toHaveBeenCalled();
-		expect(seen.at(-1)).toBeNull();
-
-		settings.set({ usageLevel: 'expert' } as never);
-		await flushPromises();
-		expect(mocks.getStatus).toHaveBeenCalledTimes(1);
-		unsubscribe();
-		settings.set(null);
 	});
 });

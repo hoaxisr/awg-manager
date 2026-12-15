@@ -1,4 +1,3 @@
-import type { UsageLevel } from './usageLevel';
 
 // ─────────────────────────────────────────────
 // #region System — info, WAN, interfaces
@@ -261,7 +260,6 @@ export interface Settings {
 	dnsRoute: DNSRouteSettings;
 	geoFile: GeoFileSettings;
 	connectivityCheckUrl: string;
-	usageLevel: UsageLevel;
 	monitoringExcludedTunnels?: string[];
 	/**
 	 * Адрес bootstrap-резолвера sing-box (dns-bootstrap в 00-base.json):

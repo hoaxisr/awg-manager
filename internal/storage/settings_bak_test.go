@@ -12,7 +12,7 @@ import (
 func TestLoad_RepeatedCorruptionPreservesCopies(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "settings.json")
-	backup := []byte(fmt.Sprintf(`{"schemaVersion":%d,"usageLevel":"expert"}`, CurrentSchemaVersion))
+	backup := []byte(fmt.Sprintf(`{"schemaVersion":%d,"connectivityCheckUrl":"http://marker.test/"}`, CurrentSchemaVersion))
 	if err := os.WriteFile(path+".bak", backup, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +21,7 @@ func TestLoad_RepeatedCorruptionPreservesCopies(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := NewSettingsStore(dir).Load()
-		if err != nil || got.UsageLevel != "expert" {
+		if err != nil || got.ConnectivityCheckURL != "http://marker.test/" {
 			t.Fatalf("backup restoration: %v, %v", got, err)
 		}
 		for j := 0; j <= i; j++ {
@@ -42,10 +42,10 @@ func TestLoad_RestoresFromBakWhenCorrupt(t *testing.T) {
 	if _, err := store.Load(); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Update(func(s *Settings) error { s.UsageLevel = "expert"; return nil }); err != nil {
+	if err := store.Update(func(s *Settings) error { s.ConnectivityCheckURL = "http://marker.test/"; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Update(func(s *Settings) error { s.UsageLevel = "expert"; s.ApiKey = "k-1"; return nil }); err != nil {
+	if err := store.Update(func(s *Settings) error { s.ConnectivityCheckURL = "http://marker.test/"; s.ApiKey = "k-1"; return nil }); err != nil {
 		t.Fatal(err) // вторая запись — .bak содержит первую версию с expert
 	}
 	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{garbage"), 0o644); err != nil {
@@ -63,8 +63,8 @@ func TestLoad_RestoresFromBakWhenCorrupt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load обязан восстановиться из .bak: %v", err)
 	}
-	if got.UsageLevel != "expert" {
-		t.Fatalf("восстановлено %+v, want usageLevel=expert из .bak", got)
+	if got.ConnectivityCheckURL != "http://marker.test/" {
+		t.Fatalf("восстановлено %+v, want connectivityCheckUrl=marker из .bak", got)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "settings.json.corrupt")); err != nil {
 		t.Fatal("битый файл обязан уйти в .corrupt")
@@ -81,8 +81,8 @@ func TestLoad_RestoresFromBakWhenCorrupt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.UsageLevel != "expert" {
-		t.Fatalf("после восстановления на диске %+v, want usageLevel=expert", again)
+	if again.ConnectivityCheckURL != "http://marker.test/" {
+		t.Fatalf("после восстановления на диске %+v, want connectivityCheckUrl=marker", again)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "settings.json"))
 	if err != nil {
@@ -92,8 +92,8 @@ func TestLoad_RestoresFromBakWhenCorrupt(t *testing.T) {
 	if err := json.Unmarshal(raw, &onDisk); err != nil {
 		t.Fatalf("settings.json не валидный JSON: %v (%s)", err, raw)
 	}
-	if onDisk.UsageLevel != "expert" {
-		t.Fatalf("в файле %+v, want usageLevel=expert", onDisk)
+	if onDisk.ConnectivityCheckURL != "http://marker.test/" {
+		t.Fatalf("в файле %+v, want connectivityCheckUrl=marker", onDisk)
 	}
 }
 
@@ -106,7 +106,7 @@ func TestLoad_CorruptQuarantineFailureIsReported(t *testing.T) {
 	if _, err := store.Load(); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Update(func(s *Settings) error { s.UsageLevel = "expert"; return nil }); err != nil {
+	if err := store.Update(func(s *Settings) error { s.ConnectivityCheckURL = "http://marker.test/"; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Update(func(s *Settings) error { s.ApiKey = "k-1"; return nil }); err != nil {
@@ -132,7 +132,7 @@ func TestLoad_CorruptQuarantineFailureIsReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load обязан восстановиться из .bak и при отказе карантина: %v", err)
 	}
-	if got.UsageLevel != "expert" {
+	if got.ConnectivityCheckURL != "http://marker.test/" {
 		t.Fatalf("восстановлено %+v", got)
 	}
 	backupAfter, err := os.ReadFile(backupPath)
@@ -160,7 +160,7 @@ func TestLoad_CorruptQuarantineFailureIsReported(t *testing.T) {
 func TestLoad_RecoveryWriteFailurePreservesBackup(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "settings.json")
-	backup := fmt.Sprintf(`{"schemaVersion":%d,"usageLevel":"expert"}`, CurrentSchemaVersion)
+	backup := fmt.Sprintf(`{"schemaVersion":%d,"connectivityCheckUrl":"http://marker.test/"}`, CurrentSchemaVersion)
 	if err := os.WriteFile(path, []byte("{broken"), 0600); err != nil {
 		t.Fatal(err)
 	}

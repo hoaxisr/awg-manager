@@ -18,14 +18,12 @@ vi.mock('$lib/api/client', () => ({ api }));
 
 // Вкладки проверяются своими тестами: здесь — только маршрутизация между ними.
 const mounted = vi.hoisted(() => [] as string[]);
-const expandLevel = vi.hoisted(() => [] as unknown[]);
 vi.mock('$lib/components/settings', () => new Proxy({}, {
 	get: (_, name) =>
 		name === 'then'
 			? undefined
-			: (_anchor: unknown, props: Record<string, unknown>) => {
+			: () => {
 					mounted.push(String(name));
-					if (name === 'SettingsGeneralTab') expandLevel.push(props.expandLevel);
 				},
 	has: () => true,
 }));
@@ -44,7 +42,6 @@ const activeTab = (c: Element) => c.querySelector('.overflow-tabs .tab.active:no
 beforeEach(() => {
 	vi.clearAllMocks();
 	mounted.length = 0;
-	expandLevel.length = 0;
 	nav.goto.mockImplementation(async (href: string) => nav.page.set({ url: new URL(href, 'http://router:2222') }));
 	api.getSettings.mockReturnValue(new Promise(() => {}));
 	api.serverListenConfirm.mockResolvedValue(undefined);
@@ -95,7 +92,6 @@ describe('страница настроек: вкладки', () => {
 	it.each([
 		['/settings', 'Общие'],
 		['/settings?tab=logs', 'Журнал и проверки'],
-		['/settings?mode', 'Общие'],
 		['/settings?feedbackFab', 'Обновления'],
 		['/settings?highlight=downloads#downloads', 'Обновления'],
 		['/settings#logging', 'Журнал и проверки'],
@@ -107,7 +103,7 @@ describe('страница настроек: вкладки', () => {
 
 	it.each([
 		['/settings?tab=system', 'Система', '/settings#awgm-update', 'Обновления'],
-		['/settings?tab=logs', 'Журнал и проверки', '/settings?mode', 'Общие'],
+		['/settings?tab=logs', 'Журнал и проверки', '/settings?feedbackFab', 'Обновления'],
 	])('ссылка поверх другой вкладки переключает её: %s (%s) → %s (%s)', async (from, before, link, after) => {
 		const { container } = open(from);
 		await waitFor(() => expect(activeTab(container)).toBe(before));
@@ -116,18 +112,6 @@ describe('страница настроек: вкладки', () => {
 		// Не отскочила назад, когда Tabs и страница дописали адрес.
 		await new Promise((r) => setTimeout(r, 20));
 		expect(activeTab(container)).toBe(after);
-	});
-
-	it('ручная смена вкладки забывает, куда вела ссылка', async () => {
-		api.getSettings.mockResolvedValue({});
-		const { container } = open('/settings?mode');
-		await waitFor(() => expect(expandLevel).toEqual([true]));
-		const tabButton = (name: string) => screen.getAllByRole('button', { name }).find((b) => !b.hasAttribute('tabindex'))!;
-		await fireEvent.click(tabButton('Доступ'));
-		await waitFor(() => expect(activeTab(container)).toBe('Доступ'));
-		await fireEvent.click(tabButton('Общие'));
-		await waitFor(() => expect(expandLevel).toHaveLength(2));
-		expect(expandLevel[1]).toBe(false);
 	});
 
 	// Опросы и подписки вкладки живут, пока она смонтирована.

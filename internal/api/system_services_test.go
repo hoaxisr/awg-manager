@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
 // newServicesForTest — SystemToolsHandler с init.d в TempDir: боевой
@@ -16,7 +14,7 @@ import (
 // найденный скрипт, поэтому корень обязан быть подставным.
 func newServicesForTest(t *testing.T) *SystemToolsHandler {
 	t.Helper()
-	h, _ := newSystemToolsForTest(t, storage.UsageLevelExpert)
+	h, _ := newSystemToolsForTest(t)
 	h.services.InitDir = t.TempDir()
 	return h
 }

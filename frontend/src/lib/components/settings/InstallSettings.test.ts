@@ -11,7 +11,6 @@ vi.mock('$lib/stores/settings', () => ({ setSettings: vi.fn() }));
 const settings = {
 	authEnabled: true,
 	apiKey: 'old-key',
-	usageLevel: 'expert',
 	updates: { checkEnabled: true, channel: 'stable', autoInstallEnabled: false, autoInstallIntervalDays: 7, autoInstallTime: '05:00', statsEnabled: true },
 } as unknown as Settings;
 

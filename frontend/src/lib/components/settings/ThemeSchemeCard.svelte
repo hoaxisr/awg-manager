@@ -9,7 +9,6 @@
 	} from '$lib/stores/settingsSectionIconMode';
 	import { serviceLetterIcons } from '$lib/stores/serviceLetterIcons';
 	import { showSummary } from '$lib/stores/showSummary';
-	import { usageLevel } from '$lib/stores/settings';
 	import {
 		theme,
 		THEME_PRESETS,
@@ -41,8 +40,6 @@
 	]);
 
 	let expanded = $state(false);
-	const compactForced = $derived($usageLevel === 'basic');
-	const compactChecked = $derived(compactForced || $compactLayout);
 
 	const currentThemeLabel = $derived.by(() => {
 		const name = $theme.label;
@@ -219,17 +216,10 @@
 	<div class="setting-row compact-layout-row">
 		<div class="flex flex-col gap-1">
 			<span class="font-medium">{m.settings_compact_title()}</span>
-			<span class="setting-description">
-				{#if compactForced}
-					{m.settings_compact_forced()}
-				{:else}
-					{m.settings_compact_description()}
-				{/if}
-			</span>
+			<span class="setting-description">{m.settings_compact_description()}</span>
 		</div>
 		<Toggle
-			checked={compactChecked}
-			disabled={compactForced}
+			checked={$compactLayout}
 			onchange={(enabled) => compactLayout.setEnabled(enabled)}
 		/>
 	</div>

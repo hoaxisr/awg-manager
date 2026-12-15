@@ -808,11 +808,6 @@ body:has(> .modal-backdrop) .toast-container {
 	.settings-columns:has(> .settings-column + .settings-column) {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
-
-	/* Карточка на обе колонки — под ними. */
-	.settings-columns > .settings-wide {
-		grid-column: 1 / -1;
-	}
 }
 
 .settings-column {

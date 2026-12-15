@@ -43,7 +43,6 @@ type Settings struct {
 	DNSRoute               DNSRouteSettings  `json:"dnsRoute"`
 	GeoFile                GeoFileSettings   `json:"geoFile"`
 	ConnectivityCheckURL   string            `json:"connectivityCheckUrl"`
-	UsageLevel             string            `json:"usageLevel"`
 	ServerInterfaces       []string          `json:"serverInterfaces,omitempty"`
 	// ForeignInterfaces — имена ядра интерфейсов других программ, отмеченных
 	// пользователем как сторонние (issue #935): выход sing-box, а номер

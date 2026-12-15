@@ -155,7 +155,6 @@ func (s *SettingsStore) defaultSettings() *Settings {
 		SchemaVersion:   CurrentSchemaVersion,
 		AuthEnabled:     false,
 		SessionTtlHours: DefaultSessionTTLHours,
-		UsageLevel:      UsageLevelBasic,
 		Server: ServerSettings{
 			Port:       DefaultPort,
 			Interface:  DefaultInterface,

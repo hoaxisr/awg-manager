@@ -10,7 +10,6 @@
 	import { singboxStatus, singboxTunnels } from '$lib/stores/singbox';
 	import { subscriptionsStore } from '$lib/stores/subscriptions';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
-	import { usageLevel } from '$lib/stores/settings';
 	import {
 		DEFAULT_SUBSCRIPTION_URLTEST,
 		type SubscriptionBandwidthTest,
@@ -644,11 +643,9 @@
 							autocomplete="off"
 							spellcheck="false"
 						/>
-						{#if $usageLevel === 'expert'}
-							<Button variant="secondary" size="sm" onclick={() => (showFilePicker = true)}>
-								{m.subscriptions_wizard_pick_file()}
-							</Button>
-						{/if}
+						<Button variant="secondary" size="sm" onclick={() => (showFilePicker = true)}>
+							{m.subscriptions_wizard_pick_file()}
+						</Button>
 					</div>
 					<span class="hint">
 						{m.subscriptions_wizard_path_hint()}
