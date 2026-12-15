@@ -223,10 +223,10 @@ func TestClip_KeepsValidUTF8(t *testing.T) {
 }
 
 func TestSetWebUI_RefusedUnlessReadyOrBusy(t *testing.T) {
-	h := newOpsHost(t, StateLegacy)
+	h := newOpsHost(t, StateUnsupported)
 	var nr ErrNotReady
 	if err := h.manager().SetWebUI(context.Background(), false); !errors.As(err, &nr) {
-		t.Fatalf("legacy err = %v", err)
+		t.Fatalf("unsupported err = %v", err)
 	}
 	h = newOpsHost(t, StateReady)
 	m := h.manager()

@@ -59,9 +59,6 @@ type Manager struct {
 	onProgress   func()
 	warn         func(action, msg string) // SetWarn
 	now          func() time.Time
-	// SetMigrationHooks: отказ снятия при незаконченном переезде и сброс после.
-	migrationUnfinished func() bool
-	afterUninstall      func() error
 
 	mu sync.Mutex
 	st OpStatus
@@ -169,9 +166,6 @@ func (m *Manager) StartUninstall() error {
 		if engine == "firc" {
 			return ErrFircActive
 		}
-		if m.migrationUnfinished != nil && m.migrationUnfinished() {
-			return ErrMigrationUnfinished
-		}
 		return nil
 	}, m.uninstall)
 }
@@ -221,15 +215,14 @@ func (m *Manager) start(action string, check, run func(context.Context) error) e
 // пакета и только потом, если AWGM Route включён, демон запускается: интерфейс
 // не слушает ни секунды (п. 6.3 спеки).
 func (m *Manager) install(ctx context.Context) error {
-	// Поверх файлов, которые mt-c отвергнет, пакет не ставится никогда — и
-	// после законченного переезда, когда детектор признаки по файлам уже не
-	// видит (восстановленный бэкап). Нечитаемый tunnels.yaml — то же самое.
+	// Поверх файлов, которые mt-c отвергнет, пакет не ставится. Нечитаемый
+	// tunnels.yaml — то же самое.
 	files, err := legacyFormat(filepath.Dir(m.conf))
 	if err != nil {
 		return err
 	}
 	if len(files) > 0 {
-		return fmt.Errorf("файлы прежнего формата, их пакет firc не примет: %s — удалите или исправьте их либо верните конфигурацию из копии переезда", strings.Join(files, ", "))
+		return fmt.Errorf("файлы прежнего формата, их пакет firc не примет: %s — удалите или исправьте их", strings.Join(files, ", "))
 	}
 	_, err = os.Stat(m.conf)
 	fresh := errors.Is(err, os.ErrNotExist)
@@ -326,27 +319,8 @@ func (m *Manager) upgrade(ctx context.Context) error {
 }
 
 // uninstall: конфиги остаются, метку снимает prerm пакета.
-// ErrMigrationUnfinished — переезд за точкой невозврата не закончен: журнал и
-// копия нужны для повтора, пакет не снимается.
-var ErrMigrationUnfinished = errors.New("Переезд на пакет firc не закончен: снять пакет можно после него.")
-
-// SetMigrationHooks — переезд для снятия пакета: unfinished — отказ до opkg,
-// reset — сброс журнала после удачного opkg remove.
-func (m *Manager) SetMigrationHooks(unfinished func() bool, reset func() error) {
-	m.migrationUnfinished, m.afterUninstall = unfinished, reset
-}
-
 func (m *Manager) uninstall(ctx context.Context) error {
-	if err := m.o.Remove(ctx, PackageName); err != nil {
-		return err
-	}
-	if m.afterUninstall == nil {
-		return nil
-	}
-	if err := m.afterUninstall(); err != nil {
-		return fmt.Errorf("пакет снят, журнал переезда остался прежним: %w", err)
-	}
-	return nil
+	return m.o.Remove(ctx, PackageName)
 }
 
 // checkInstalled — после opkg пакет в ready; иначе (старая версия) демон

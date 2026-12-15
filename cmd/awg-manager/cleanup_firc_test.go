@@ -78,9 +78,6 @@ func (d *cleanupFircd) Autostart() bool {
 	return d.autostart
 }
 
-// noCmd — роутер без следов: каждая команда отвечает пусто.
-func noCmd(context.Context, string, ...string) ([]byte, error) { return nil, nil }
-
 type cleanupCase struct {
 	installed, running, disabled, offByPanel, webOn bool
 }
@@ -113,7 +110,6 @@ func cleanupEnv(t *testing.T, c cleanupCase) (fircCleanup, *cleanupFircd) {
 	d := &cleanupFircd{conf: conf, running: c.running, autostart: !c.disabled}
 	return fircCleanup{
 		root:     root,
-		run:      noCmd,
 		daemon:   d,
 		settings: settings,
 		note:     filepath.Join(t.TempDir(), "awg-manager-firc.note"),
@@ -127,45 +123,6 @@ func readNote(t *testing.T, path string) []string {
 		t.Fatal(err)
 	}
 	return strings.Split(strings.TrimRight(string(b), "\n"), "\n")
-}
-
-// Удаление панели снимает следы прежнего рантайма той же функцией уборки, и
-// без пакета firc тоже; без пакета файла строк нет и демон не трогается.
-func TestCleanup_SweepsLegacy(t *testing.T) {
-	c, d := cleanupEnv(t, cleanupCase{webOn: true})
-	hook := filepath.Join(c.root, "/opt/etc/ndm/netfilter.d/66-awgm-firc-ext.sh")
-	if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(hook, nil, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	var mu sync.Mutex
-	var cmds []string
-	c.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
-		mu.Lock()
-		cmds = append(cmds, name+" "+strings.Join(args, " "))
-		mu.Unlock()
-		if name == "iptables" && slices.Equal(args, []string{"-w", "-t", "nat", "-S"}) {
-			return []byte("-N FEXT_DNS\n"), nil
-		}
-		return nil, nil
-	}
-	if err := c.do(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(hook); !os.IsNotExist(err) {
-		t.Errorf("хук прежнего рантайма на месте: %v", err)
-	}
-	if !slices.Contains(cmds, "iptables -w -t nat -X FEXT_DNS") {
-		t.Errorf("цепочка FEXT_DNS не снята: %v", cmds)
-	}
-	if _, err := os.Stat(c.note); !os.IsNotExist(err) {
-		t.Errorf("без пакета firc файл строк создан: %v", err)
-	}
-	if len(d.calls) != 0 {
-		t.Errorf("без пакета firc демон тронут: %v", d.calls)
-	}
 }
 
 // Признак неснятого конфликта — наш файл в каталоге пакета: уходит с панелью,
@@ -243,33 +200,6 @@ func TestCleanup_LeavesDisabledFlag(t *testing.T) {
 		if got := readNote(t, c.note); !slices.Equal(got, want) {
 			t.Errorf("running=%v: строки %q", running, got)
 		}
-	}
-}
-
-// Удаление панели переезд не продолжает: незапущенный демон не запускается,
-// а уборка не собирает переезд.
-func TestCleanup_DoesNotResumeMigration(t *testing.T) {
-	c, d := cleanupEnv(t, cleanupCase{installed: true, webOn: true})
-	if err := c.do(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(d.calls) != 0 || d.running {
-		t.Errorf("демон тронут: %v", d.calls)
-	}
-	src, err := os.ReadFile("cleanup.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range []string{"fircmigrate.NewRunner", "fircmigrate.NewAuto", "NewOSSteps", ".Retry(", ".Loop("} {
-		if strings.Contains(string(src), s) {
-			t.Errorf("cleanup.go собирает переезд: %s", s)
-		}
-	}
-	// Уборка заведена в runCleanup.
-	body := string(src)
-	start := strings.Index(body, "func runCleanup(")
-	if start < 0 || !strings.Contains(body[start:], "fircCleanup{") {
-		t.Error("runCleanup не зовёт уборку firc")
 	}
 }
 

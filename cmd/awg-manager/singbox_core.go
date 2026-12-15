@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
-	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/fpclient"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	ndmscommand "github.com/hoaxisr/awg-manager/internal/ndms/command"
@@ -173,7 +173,7 @@ func (a *app) setupSingboxRuntime() {
 	// конфиг FIRC, и будим вернувшиеся.
 	a.sbOrch.SetAfterReload(func() {
 		// Конфиги пакета firc всегда в /opt/etc/firc, при любом каталоге данных.
-		roots := []string{a.sbOrch.ConfigDir(), fircmigrate.LiveDir}
+		roots := []string{a.sbOrch.ConfigDir(), fircpkg.ConfDir}
 		if err := fpclient.ReconcileReferenced(roots, 2*time.Minute); err != nil {
 			a.bootLog.Warn("fpclient-reconcile", "", err.Error())
 		}

@@ -444,22 +444,6 @@ func TestUpgrade_StillUnsupportedRunningKeepsRunning(t *testing.T) {
 	}
 }
 
-// I-1, раунд 3: «Установить» поверх файлов прежнего рантайма недоступна —
-// состояние legacy, их переводит переезд.
-func TestInstall_RefusedOverLegacyFiles(t *testing.T) {
-	h := newOpsHost(t, StateAbsent)
-	writeFile(t, h.root, "/opt/etc/firc/awgm-ext.json", "{}")
-	writeFile(t, h.root, "/opt/etc/firc/groups.yaml", legacyGroupsYAML)
-	err := h.manager().StartInstall()
-	var nr ErrNotReady
-	if !errors.As(err, &nr) || nr.Info.State != StateLegacy {
-		t.Fatalf("StartInstall = %v, want ErrNotReady legacy", err)
-	}
-	if len(h.calls) != 0 {
-		t.Errorf("calls = %v", h.calls)
-	}
-}
-
 // N-8, R3-6: нечитаемый tunnels.yaml без пакета держит только «Установить»;
 // текст говорит, какой файл и что с ним сделать. opkg не зовётся.
 func TestInstall_UnreadableTunnelsYAML(t *testing.T) {
@@ -481,12 +465,10 @@ func TestInstall_UnreadableTunnelsYAML(t *testing.T) {
 	}
 }
 
-// «Установить» никогда не ставит пакет поверх файлов, которые mt-c отвергнет:
-// и после законченного переезда (признаки по файлам детектор уже не видит),
-// например при восстановленном из бэкапа tunnels.yaml с configVersion.
-func TestInstall_RefusedOverOldFormatAfterMigration(t *testing.T) {
+// «Установить» никогда не ставит пакет поверх файлов, которые mt-c отвергнет,
+// например tunnels.yaml с configVersion.
+func TestInstall_RefusedOverOldFormat(t *testing.T) {
 	h := newOpsHost(t, StateAbsent)
-	h.engine.det.SetMigrated(func() bool { return true })
 	path := filepath.Join(h.root, "/opt/etc/firc/tunnels.yaml")
 	writeFile(t, h.root, "/opt/etc/firc/tunnels.yaml", "configVersion: 1\ntunnels: []\n")
 	m := h.manager()
@@ -495,7 +477,7 @@ func TestInstall_RefusedOverOldFormatAfterMigration(t *testing.T) {
 	}
 	h.wait(t)
 	st := m.Status().Error
-	for _, want := range []string{path, "удалите", "копии переезда"} {
+	for _, want := range []string{path, "удалите"} {
 		if !strings.Contains(st, want) {
 			t.Errorf("error = %q, нет %q", st, want)
 		}
@@ -555,41 +537,6 @@ func TestUninstall_KeepsConfigs(t *testing.T) {
 	}
 }
 
-// R3-4: снятие пакета панелью сбрасывает переезд; не снялся — не сбрасывает.
-func TestUninstall_ResetsMigration(t *testing.T) {
-	for _, removed := range []bool{true, false} {
-		h := newOpsHost(t, StateReady)
-		if !removed {
-			h.removeErr = errors.New("opkg remove: сбой")
-		}
-		m := h.manager()
-		resets := 0
-		m.SetMigrationHooks(func() bool { return false }, func() error { resets++; return nil })
-		if err := m.StartUninstall(); err != nil {
-			t.Fatal(err)
-		}
-		h.wait(t)
-		if want := map[bool]int{true: 1, false: 0}[removed]; resets != want {
-			t.Errorf("removed=%v: resets = %d, want %d", removed, resets, want)
-		}
-	}
-}
-
-// N4-2: переезд за точкой невозврата не закончен — пакет не снимается, opkg
-// и сброс журнала не зовутся.
-func TestUninstall_RefusedWhileMigrationUnfinished(t *testing.T) {
-	h := newOpsHost(t, StateReady)
-	m := h.manager()
-	resets := 0
-	m.SetMigrationHooks(func() bool { return true }, func() error { resets++; return nil })
-	if err := m.StartUninstall(); !errors.Is(err, ErrMigrationUnfinished) {
-		t.Fatalf("err = %v, want ErrMigrationUnfinished", err)
-	}
-	if len(h.calls) != 0 || resets != 0 || m.Status().Busy {
-		t.Fatalf("calls = %v resets = %d status = %+v", h.calls, resets, m.Status())
-	}
-}
-
 // Провал и отказ операции пакета — в журнал приложения, не только в
 // status.op.error (приёмка #1381, наблюдение 2).
 func TestOps_FailureAndRefusalLogged(t *testing.T) {
@@ -619,10 +566,8 @@ func TestOps_RefusedInWrongState(t *testing.T) {
 		op    func(*Manager) error
 	}{
 		{StateReady, (*Manager).StartInstall},
-		{StateLegacy, (*Manager).StartInstall},
 		{StateAbsent, (*Manager).StartUpgrade},
 		{StateAbsent, (*Manager).StartUninstall},
-		{StateLegacy, (*Manager).StartUninstall},
 	}
 	for _, c := range cases {
 		h := newOpsHost(t, c.state)

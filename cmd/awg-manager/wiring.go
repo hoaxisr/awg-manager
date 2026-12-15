@@ -14,7 +14,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/events"
-	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/geodata"
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -201,21 +200,6 @@ type app struct {
 	fircClient     *fircpkg.Client
 	fircReader     server.FircReader
 	fircPkgHandler *api.FircPkgHandler
-	// legacyFircHold — проверка «прежний рантайм на месте, переезд не идёт» для
-	// снятия Multi-WAN; nil — состояние неизвестно, уборка firc откладывается.
-	legacyFircHold legacyFircHold
-	// переезд с прежнего рантайма на пакет firc: одна задача на процесс
-	fircRunner    *fircmigrate.Runner
-	fircMigration *fircmigrate.Auto
-	// fircMigCtx — ctx цикла переезда для перезапуска по «Повторить»
-	fircMigCtx atomic.Pointer[context.Context]
-	// uplinkRetired закрывается, когда фоновая уборка Multi-WAN кончилась
-	// (или её нет); nil — не заводилась. Переезд firc ждёт её.
-	uplinkRetired chan struct{}
-	fircMigLog    fircMigrationLog
-	// fircSweep снимает следы прежнего рантайма (fircmigrate.SweepLegacy);
-	// на старте зовётся sweepLegacyOnStartup.
-	fircSweep func(context.Context) error
 
 	// HTTP
 	srv *server.Server

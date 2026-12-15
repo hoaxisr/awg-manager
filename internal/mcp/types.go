@@ -14,7 +14,7 @@ type FIRCStatus struct {
 	GroupsTotal         *int              `json:"groupsTotal,omitempty" jsonschema:"group count in this source before the output cap; omitted if unknown"`
 	GroupsComplete      bool              `json:"groupsComplete" jsonschema:"this response includes every group from groupsSource"`
 	Groups              []FIRCGroupStatus `json:"groups"`
-	Package             *FIRCPackage      `json:"package,omitempty" jsonschema:"the firc package behind AWGM Route: what is installed, whether its daemon runs, and the migration from the old runtime. Omitted when it could not be read"`
+	Package             *FIRCPackage      `json:"package,omitempty" jsonschema:"the firc package behind AWGM Route: what is installed, and whether its daemon runs. Omitted when it could not be read"`
 	Outbounds           []FIRCOutboundRef `json:"outbounds" jsonschema:"which tunnel each interface named in the groups' outbounds is. An interface missing here is not a tunnel this router manages: a connection made in the router itself, or one of the actions dns, block and blackhole — unless outboundsIncomplete is set"`
 	OutboundsIncomplete bool              `json:"outboundsIncomplete,omitempty" jsonschema:"the tunnel lists could not all be read, or there are more interfaces than fit: an interface missing from outbounds may still be a tunnel"`
 }
@@ -22,41 +22,16 @@ type FIRCStatus struct {
 // FIRCPackage is the state of the firc package and its daemon, as the
 // AWGM Route tab of the web interface shows it.
 type FIRCPackage struct {
-	State           string         `json:"state" jsonschema:"ready: the firc package is installed and supported. absent: nothing is installed. legacy: the old built-in runtime is still there and the migration to the package is pending or running. unsupported: firc is older than minVersion or a daemon runs without the package — routing may still work, but the panel does not manage it"`
-	Version         string         `json:"version,omitempty" jsonschema:"installed firc version"`
-	MinVersion      string         `json:"minVersion" jsonschema:"oldest firc version this panel works with"`
-	Reason          string         `json:"reason,omitempty" jsonschema:"why the state is unsupported"`
-	DaemonRunning   bool           `json:"daemonRunning" jsonschema:"the routing daemon process is up. Selected with the daemon down means AWGM Route is on but not routing"`
-	Conflict        bool           `json:"conflict,omitempty" jsonschema:"sing-box and AWGM Route were both found running at start-up; the user picks one in the web interface"`
-	Operation       string         `json:"operation,omitempty" jsonschema:"package operation running now: install, upgrade or uninstall. Start and stop are refused meanwhile"`
-	OperationError  string         `json:"operationError,omitempty" jsonschema:"how the last package operation failed"`
-	LatestVersion   string         `json:"latestVersion,omitempty" jsonschema:"version in the repository at the last check made from the web interface; empty when never checked"`
-	UpdateAvailable bool           `json:"updateAvailable,omitempty"`
-	Migration       *FIRCMigration `json:"migration,omitempty" jsonschema:"the move from the old built-in runtime to the firc package; absent when there was none"`
-}
-
-// MaxFIRCMigrationNames caps the names listed per kind of loss.
-const MaxFIRCMigrationNames = 8
-
-// FIRCMigration is the one-time move to the firc package and what it
-// could not carry over.
-type FIRCMigration struct {
-	Phase         string              `json:"phase" jsonschema:"plan, fetch, copy, cutover, install, verify or done. From cutover on there is no way back to the old runtime"`
-	Finished      bool                `json:"finished" jsonschema:"phase is done"`
-	Running       bool                `json:"running" jsonschema:"a step is running now"`
-	AwaitingStart bool                `json:"awaitingStart,omitempty" jsonschema:"the migration waits for the user to start it in the web interface"`
-	Attempts      int                 `json:"attempts"`
-	Error         string              `json:"error,omitempty" jsonschema:"why the last attempt stopped"`
-	Lost          []FIRCMigrationLoss `json:"lost" jsonschema:"what the migration does not carry over, by kind; empty when nothing is lost or the report is not ready"`
-	Notes         []string            `json:"notes,omitempty" jsonschema:"other consequences of the migration"`
-}
-
-// FIRCMigrationLoss is one kind of thing the migration dropped.
-type FIRCMigrationLoss struct {
-	What       string   `json:"what"`
-	Count      int      `json:"count"`
-	Names      []string `json:"names" jsonschema:"user supplied names, at most 8"`
-	NamesTotal int      `json:"namesTotal"`
+	State           string `json:"state" jsonschema:"ready: the firc package is installed and supported. absent: nothing is installed. unsupported: firc is older than minVersion or a daemon runs without the package — routing may still work, but the panel does not manage it"`
+	Version         string `json:"version,omitempty" jsonschema:"installed firc version"`
+	MinVersion      string `json:"minVersion" jsonschema:"oldest firc version this panel works with"`
+	Reason          string `json:"reason,omitempty" jsonschema:"why the state is unsupported"`
+	DaemonRunning   bool   `json:"daemonRunning" jsonschema:"the routing daemon process is up. Selected with the daemon down means AWGM Route is on but not routing"`
+	Conflict        bool   `json:"conflict,omitempty" jsonschema:"sing-box and AWGM Route were both found running at start-up; the user picks one in the web interface"`
+	Operation       string `json:"operation,omitempty" jsonschema:"package operation running now: install, upgrade or uninstall. Start and stop are refused meanwhile"`
+	OperationError  string `json:"operationError,omitempty" jsonschema:"how the last package operation failed"`
+	LatestVersion   string `json:"latestVersion,omitempty" jsonschema:"version in the repository at the last check made from the web interface; empty when never checked"`
+	UpdateAvailable bool   `json:"updateAvailable,omitempty"`
 }
 
 // FIRCControl actions.

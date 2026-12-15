@@ -85,9 +85,6 @@ type (
 	FIRCPackage interface {
 		Status(ctx context.Context) (api.FircStatus, error)
 		Control(ctx context.Context, action string) error
-		// MigrationUnfinished: the move to the firc package is under way
-		// and the daemon must not be written to.
-		MigrationUnfinished() bool
 	}
 	// AWGOutbounds is *api.AWGOutboundsHandler: the list its page shows.
 	AWGOutbounds interface {

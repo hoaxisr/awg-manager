@@ -1,21 +1,47 @@
 #!/bin/sh
 
-# 3.x не мигрирует настройки старше 2.22.0 (схема 42): отказ preinst
-# прерывает opkg, и установленная версия продолжает работать. Чистая
-# установка (settings.json нет) проходит.
+# Отказ preinst прерывает opkg, и установленная версия продолжает работать.
+# prerm старой версии уже остановил демон, а отката opkg не делает: файлы
+# старой версии на месте, запускаем её обратно.
+refuse() {
+    echo ""
+    for line in "$@"; do echo "$line"; done
+    echo ""
+    [ -x /opt/etc/init.d/S99awg-manager ] && /opt/etc/init.d/S99awg-manager start >/dev/null 2>&1
+    exit 1
+}
+
+# 3.x не переезжает со встроенного рантайма AWGM Route на пакет firc: переезд
+# делает 2.22.0. Признаки — как у детектора 2.22 (fircpkg) и журнала переезда.
+INFO=/opt/lib/opkg/info
+JOURNAL=/opt/etc/awg-manager/firc-migration.json
+FIRC_LEGACY=""
+if [ -f "$INFO/awgm-route.list" ] || [ -f "$INFO/awg-firc-runtime.list" ] ||
+    grep -q '^/opt/sbin/fircd' "$INFO/awg-manager.list" 2>/dev/null; then
+    FIRC_LEGACY="стоит встроенный рантайм AWGM Route"
+elif [ -f "$JOURNAL" ] && sed -n 's/.*"phase"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' "$JOURNAL" |
+    grep -qxE 'cutover|install|verify'; then
+    FIRC_LEGACY="переезд AWGM Route на пакет firc не закончен"
+elif [ ! -f "$INFO/firc.control" ] && { [ -e /opt/etc/firc/awgm-ext.json ] ||
+    grep -qE '^"?configVersion"?[[:space:]]*:' /opt/etc/firc/tunnels.yaml 2>/dev/null; }; then
+    FIRC_LEGACY="в /opt/etc/firc настройки встроенного рантайма AWGM Route"
+    FIRC_HINT="Не нужны — удалите /opt/etc/firc. "
+fi
+[ -n "$FIRC_LEGACY" ] && refuse \
+    "awg-manager: $FIRC_LEGACY." \
+    "Перенесите настройки на пакет firc в 2.22.0: «Маршрутизация · AWGM Route» → «Перенести настройки»." \
+    "${FIRC_HINT}Затем повторите установку этой версии."
+
+# 3.x не мигрирует настройки старше 2.22.0 (схема 42). Чистая установка
+# (settings.json нет) проходит.
 SETTINGS=/opt/etc/awg-manager/settings.json
 [ -f "$SETTINGS" ] || exit 0
 
 SCHEMA=$(sed -n 's/.*"schemaVersion"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$SETTINGS" | head -n 1)
 [ "${SCHEMA:-0}" -ge 42 ] && exit 0
 
-echo ""
-echo "awg-manager: настройки старше 2.22.0 (схема ${SCHEMA:-нет}, нужна 42)."
-echo "Сначала обновитесь до 2.22.0 и запустите её хотя бы раз:"
-echo "  opkg install https://github.com/hoaxisr/awg-manager/releases/download/v2.22.0/awg-manager_2.22.0_@ARCH@-kn.ipk"
-echo "Затем повторите установку этой версии."
-echo ""
-# prerm старой версии уже остановил демон, а отката opkg не делает:
-# файлы старой версии на месте, запускаем её обратно.
-[ -x /opt/etc/init.d/S99awg-manager ] && /opt/etc/init.d/S99awg-manager start >/dev/null 2>&1
-exit 1
+refuse \
+    "awg-manager: настройки старше 2.22.0 (схема ${SCHEMA:-нет}, нужна 42)." \
+    "Сначала обновитесь до 2.22.0 и запустите её хотя бы раз:" \
+    "  opkg install https://github.com/hoaxisr/awg-manager/releases/download/v2.22.0/awg-manager_2.22.0_@ARCH@-kn.ipk" \
+    "Затем повторите установку этой версии."

@@ -15,7 +15,7 @@ import (
 func TestRegisterSingboxRoutes_FircPkgHandler(t *testing.T) {
 	root := t.TempDir()
 	det := fircpkg.NewDetector(root)
-	d := fircpkg.NewInitDaemon(root, nil, func() string { return fircpkg.FlagPath })
+	d := fircpkg.NewInitDaemon(root, nil)
 	eng := fircpkg.NewEngine(det, d, fircpkg.Hooks{
 		GetCurrentEngine: func(context.Context) (string, error) { return "sing-box", nil },
 	})

@@ -49,11 +49,9 @@ type Fake struct {
 	// two feature reads when set.
 	SingboxAWGOutbounds []mcpsrv.SingboxAWGOutbound
 	KeenDNSCloud        *mcpsrv.KeenDNSCloud
-	// FIRCMigrating: the move to the firc package is under way, and the
-	// daemon is not written to. FIRCSynced counts started list downloads.
-	FIRCMigrating bool
-	FIRCSynced    int
-	fircRuleSeq   int
+	// FIRCSynced counts started list downloads.
+	FIRCSynced  int
+	fircRuleSeq int
 	// FIRCDaemonStopped: the daemon process is down, as after stop.
 	FIRCDaemonStopped bool
 	// FIRCEngineUnknown: settings were not read yet, the selection is
@@ -428,9 +426,6 @@ func (f *Fake) fircUp() error {
 func (f *Fake) fircWritable(groupID string) error {
 	if err := f.fircUp(); err != nil {
 		return err
-	}
-	if f.FIRCMigrating {
-		return fmt.Errorf("the migration to the firc package is still under way and AWGM Route is not changed meanwhile (get_firc_status, package.migration). Nothing was changed")
 	}
 	if groupID != "a0000001" {
 		return fmt.Errorf("no AWGM Route group has id %q; get_firc_status lists them", groupID)

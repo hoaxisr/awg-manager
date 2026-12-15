@@ -1,14 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import type { FircMigrationStatus, FircStatus } from '$lib/types/firc';
+import type { FircStatus } from '$lib/types/firc';
 
 const { api, fircUiRoot } = vi.hoisted(() => ({
 	api: {
 		fircControl: vi.fn(),
 		fircPackageOp: vi.fn(),
 		fircSetWebUi: vi.fn(),
-		fircMigrationAction: vi.fn(),
 	},
 	// Маркер на месте копии mt-c: виден в DOM и порядке узлов.
 	fircUiRoot: vi.fn((anchor: Comment) => {
@@ -43,16 +42,6 @@ const base = (over: Partial<FircStatus>): FircStatus => ({
 	...over,
 });
 
-const migration = (over: Partial<FircMigrationStatus>): FircMigrationStatus => ({
-	phase: 'plan',
-	running: false,
-	attempts: 0,
-	copyDeleted: false,
-	dismissed: false,
-	copiesDir: '/opt/etc/awg-manager/firc-migration',
-	...over,
-});
-
 const v1Calls = () =>
 	(globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(([url]) => String(url).includes('/api/firc/v1'));
 
@@ -84,67 +73,7 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(fircUiRoot).not.toHaveBeenCalled();
 	});
 
-	it('legacy: карточка переезда и стоп прежнего рантайма, копия mt-c не смонтирована', async () => {
-		setStatus(base({ state: 'legacy', version: undefined, selected: true, running: true, migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
-		render(FircRouterPanel);
-		expect(screen.getByText(m.firc_mig_title())).toBeInTheDocument();
-		expect(screen.getByRole('button', { name: m.firc_router_restart() })).toBeInTheDocument();
-		await fireEvent.click(screen.getByRole('button', { name: m.firc_router_stop() }));
-		expect(api.fircControl).toHaveBeenCalledWith('stop');
-		expect(screen.queryByRole('checkbox', { name: m.firc_pkg_webui() })).not.toBeInTheDocument();
-		expect(fircUiRoot).not.toHaveBeenCalled();
-	});
-
-	it('legacy по файлам прежнего рантайма без пакета: карточка переезда, установки в обход нет', () => {
-		setStatus(base({ state: 'legacy', version: undefined, reason: 'файлы прежнего рантайма без пакета', migration: migration({ phase: 'plan' }) }));
-		render(FircRouterPanel);
-		expect(screen.getByText(m.firc_mig_title())).toBeInTheDocument();
-		expect(screen.queryByRole('button', { name: m.firc_runtime_install() })).not.toBeInTheDocument();
-		expect(fircUiRoot).not.toHaveBeenCalled();
-	});
-
-	it('legacy без прежнего рантайма: ни «Запустить», ни «Перезапустить»', () => {
-		for (const selected of [false, true]) {
-			cleanup();
-			setStatus(base({ state: 'legacy', version: undefined, noRuntime: true, selected, migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
-			render(FircRouterPanel);
-			expect(screen.queryByRole('button', { name: m.firc_router_start() })).not.toBeInTheDocument();
-			expect(screen.queryByRole('button', { name: m.firc_router_restart() })).not.toBeInTheDocument();
-		}
-	});
-
 	// N5-1, вариант A: legacy по одним файлам — переезд по «Перенести настройки».
-	it('legacy по файлам ждёт «Перенести настройки»', async () => {
-		setStatus(base({ state: 'legacy', version: undefined, noRuntime: true, migration: migration({ phase: 'plan', awaitingStart: true }) }));
-		render(FircRouterPanel);
-		await fireEvent.click(screen.getByRole('button', { name: m.firc_mig_start() }));
-		expect(api.fircMigrationAction).toHaveBeenCalledWith('start', undefined);
-	});
-
-	it('legacy после «Стоп»: «Запустить» поднимает прежний демон', async () => {
-		setStatus(base({ state: 'legacy', version: undefined, selected: false, running: false, migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
-		render(FircRouterPanel);
-		await fireEvent.click(screen.getByRole('button', { name: m.firc_router_start() }));
-		expect(api.fircControl).toHaveBeenCalledWith('start');
-	});
-
-	it('незаконченный переезд после cutover (пакета ещё нет) — карточка переезда, не установка', () => {
-		setStatus(base({ state: 'absent', version: undefined, migration: migration({ phase: 'install', error: 'opkg' }) }));
-		render(FircRouterPanel);
-		expect(screen.getByText(m.firc_mig_failed_step({ step: m.firc_mig_step_install() }))).toBeInTheDocument();
-		expect(screen.queryByText(m.firc_pkg_absent_title())).not.toBeInTheDocument();
-		expect(fircUiRoot).not.toHaveBeenCalled();
-	});
-
-	it('ready с журналом фазы до cutover (firc поставлен руками) — не переезд', async () => {
-		setStatus(base({ state: 'ready', migration: migration({ phase: 'fetch', error: 'нет сети' }) }));
-		render(FircRouterPanel);
-		expect(screen.getByTestId('firc-ui-root')).toBeInTheDocument();
-		expect(screen.queryByText(m.firc_mig_title())).not.toBeInTheDocument();
-		await fireEvent.click(screen.getByRole('button', { name: m.firc_router_start() }));
-		expect(api.fircControl).toHaveBeenCalledWith('start');
-	});
-
 	it('ready: копия mt-c смонтирована, переключатель веб-интерфейса в полосе', async () => {
 		setStatus(base({ state: 'ready', selected: true, running: true }));
 		render(FircRouterPanel);
@@ -152,21 +81,6 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(screen.getByText(m.firc_pkg_webui_off_hint())).toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('checkbox', { name: m.firc_pkg_webui() }));
 		expect(api.fircSetWebUi).toHaveBeenCalledWith(true);
-	});
-
-	it('ready с незакрытым отчётом переезда — отчёт над копией mt-c', () => {
-		setStatus(base({ state: 'ready', migration: migration({ phase: 'done', stamp: 's', copyPath: '/c/s' }) }));
-		render(FircRouterPanel);
-		const report = screen.getByText(m.firc_mig_done_title());
-		const root = screen.getByTestId('firc-ui-root');
-		expect(report.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-	});
-
-	it('ready с закрытым отчётом — отчёта нет', () => {
-		setStatus(base({ state: 'ready', migration: migration({ phase: 'done', dismissed: true }) }));
-		render(FircRouterPanel);
-		expect(screen.queryByText(m.firc_mig_done_title())).not.toBeInTheDocument();
-		expect(screen.getByTestId('firc-ui-root')).toBeInTheDocument();
 	});
 
 	it('unsupported: заметка с обеими версиями, без копии mt-c и запросов к /api/firc/v1', async () => {
@@ -210,13 +124,5 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(api.fircControl).toHaveBeenCalledWith('start');
 	});
 
-	it('незаконченный переезд в ready: без «Запустить» и переключателя веб-интерфейса', () => {
-		setStatus(base({ state: 'ready', migration: migration({ phase: 'verify', error: 'групп 3, ожидалось 4' }) }));
-		render(FircRouterPanel);
-		expect(screen.queryByRole('button', { name: m.firc_router_start() })).not.toBeInTheDocument();
-		expect(screen.queryByRole('checkbox', { name: m.firc_pkg_webui() })).not.toBeInTheDocument();
-		expect(screen.getByRole('button', { name: m.firc_mig_retry() })).toBeInTheDocument();
-		expect(fircUiRoot).not.toHaveBeenCalled();
-	});
 });
 

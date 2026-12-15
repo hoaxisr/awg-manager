@@ -7,10 +7,10 @@
 	import { fircStatus, fircStatusError, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { LoadingSpinner } from '$lib/components/layout';
 	import { Badge, Button, IconButton, StatusDot, Toggle } from '$lib/components/ui';
-	import { FircMigrationCard, FircStateCard, type FircStateCardAction } from '$lib/components/firc';
+	import { FircStateCard, type FircStateCardAction } from '$lib/components/firc';
 	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
 	import { RotateCw, Power } from 'lucide-svelte';
-	import { fircMigrating, fircWebUiUrl, type FircControlAction, type FircMigrationAction, type FircStatus } from '$lib/types/firc';
+	import { fircWebUiUrl, type FircControlAction, type FircStatus } from '$lib/types/firc';
 
 	let fircUiTab = $state<'groups' | 'tunnels' | 'logs' | 'settings'>('groups');
 	let busy = $state(false);
@@ -18,29 +18,19 @@
 	onMount(() => watchFircStatus());
 
 	const st = $derived($fircStatus);
-	const mig = $derived(st?.migration ?? null);
-	// Переезд не закончен: в legacy и после точки невозврата, пока пакета нет.
-	const migrating = $derived(fircMigrating(st));
-	const showReport = $derived(!!mig && mig.phase === 'done' && !mig.dismissed);
-	const ready = $derived(st?.state === 'ready' && !migrating);
-	// Запуск — пакета firc и прежнего рантайма, пока переезд ждёт (обратно
-	// «Стопу»); стоп и перезапуск — ещё неподдерживаемой версии (иначе sing-box
-	// не разблокировать). После точки невозврата AWGM Route включает только
-	// переезд (п. 7.1). При конфликте с sing-box — только выбор из двух (п. 6.5).
-	const canStart = $derived(
-		((st?.state === 'ready' && !migrating) || (st?.state === 'legacy' && !st.noRuntime)) && !st.selected && !st.conflict
-	);
-	const canStop = $derived(st?.state === 'ready' || st?.state === 'legacy' ? !!st?.selected : st?.state === 'unsupported' && (st.running || st.selected));
+	const ready = $derived(st?.state === 'ready');
+	// Запуск — пакета firc; стоп — ещё и неподдерживаемой версии (иначе sing-box
+	// не разблокировать). При конфликте с sing-box — только выбор из двух (п. 6.5).
+	const canStart = $derived(ready && !st?.selected && !st?.conflict);
+	const canStop = $derived(ready ? !!st?.selected : st?.state === 'unsupported' && (st.running || st.selected));
 	// Демон поднят мимо панели (поставлен или запущен при работающей панели):
 	// конфликт ищется только на её старте, поэтому — «Стоп» рядом с «Запустить».
 	const strayRunning = $derived(ready && !!st?.running && !st.selected && !st.conflict);
-	// Legacy по файлам: прежнего рантайма нет — запускать и перезапускать нечего.
-	const canRestart = $derived((st?.state === 'ready' || (st?.state === 'legacy' && !st.noRuntime)) && !!st?.selected);
+	const canRestart = $derived(ready && !!st?.selected);
 	const webUrl = $derived(st ? fircWebUiUrl(st.webUi.port, window.location) : null);
 
 	const STATE_LABEL: Record<FircStatus['state'], (s: FircStatus) => string> = {
 		absent: () => m.firc_pkg_state_absent(),
-		legacy: () => m.firc_pkg_state_legacy(),
 		ready: (s) => m.firc_pkg_state_ready({ version: s.version ?? '' }),
 		unsupported: () => m.firc_pkg_state_unsupported(),
 	};
@@ -74,7 +64,6 @@
 		return control(action);
 	}
 
-	const migrationAction = (action: FircMigrationAction, name?: string) => run(() => api.fircMigrationAction(action, name));
 	const setWebUi = (on: boolean) => run(() => api.fircSetWebUi(on));
 </script>
 
@@ -136,16 +125,10 @@
 			<FircStateCard kind="conflict" status={st} {busy} onaction={stateCardAction} />
 		{/if}
 
-		{#if migrating && mig}
-			<FircMigrationCard migration={mig} {busy} onaction={migrationAction} />
-		{:else if st.state === 'absent'}
+		{#if st.state === 'absent'}
 			<FircStateCard kind="absent" status={st} {busy} onaction={stateCardAction} />
 		{:else if st.state === 'unsupported'}
 			<FircStateCard kind="unsupported" status={st} {busy} onaction={stateCardAction} />
-		{/if}
-
-		{#if showReport && mig}
-			<FircMigrationCard migration={mig} {busy} onaction={migrationAction} />
 		{/if}
 
 		{#if ready}

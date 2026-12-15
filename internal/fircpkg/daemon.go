@@ -18,9 +18,6 @@ import (
 // запускает (п. 6.7 спеки). Уже работающий демон метка не останавливает.
 const FlagPath = "/opt/etc/firc/disabled"
 
-// LegacyFlagPath — та же метка у прежнего рантайма.
-const LegacyFlagPath = "/opt/etc/firc/.awgm-disabled"
-
 // SocketPath — сокет API демона firc (RUNDIR скрипта S99firc).
 const SocketPath = "/tmp/firc/firc.sock"
 
@@ -64,7 +61,6 @@ type Runner func(ctx context.Context, name string, args ...string) ([]byte, erro
 type initDaemon struct {
 	root string
 	run  Runner
-	flag func() string
 
 	readyTimeout, poll time.Duration
 
@@ -77,15 +73,14 @@ type initDaemon struct {
 }
 
 // NewInitDaemon — демон через /opt/etc/init.d/S99firc под корнем root ("" —
-// сам роутер). flag отдаёт путь метки по текущему состоянию пакета: FlagPath
-// или LegacyFlagPath.
-func NewInitDaemon(root string, run Runner, flag func() string) Daemon {
-	return &initDaemon{root: root, run: run, flag: flag, readyTimeout: readyTimeout, poll: readyPoll}
+// сам роутер).
+func NewInitDaemon(root string, run Runner) Daemon {
+	return &initDaemon{root: root, run: run, readyTimeout: readyTimeout, poll: readyPoll}
 }
 
 func (d *initDaemon) path(p string) string { return filepath.Join(d.root, p) }
 
-func (d *initDaemon) flagPath() string { return d.path(d.flag()) }
+func (d *initDaemon) flagPath() string { return d.path(FlagPath) }
 
 // flagged — есть ли метка. Не смогли прочитать — выключено: запустить демон
 // вопреки намерению хуже, чем не запустить.
