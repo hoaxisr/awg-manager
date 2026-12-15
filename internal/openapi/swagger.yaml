@@ -2806,17 +2806,6 @@ definitions:
         example: sub-demo-003
         type: string
     type: object
-  api.ResolveResponse:
-    properties:
-      domain:
-        type: string
-      error:
-        type: string
-      ips:
-        items:
-          type: string
-        type: array
-    type: object
   api.RestoreMembersRequest:
     properties:
       memberTags:
@@ -12635,43 +12624,6 @@ paths:
       security:
       - CookieAuth: []
       summary: Invalidate routing caches
-      tags:
-      - routing
-  /routing/resolve:
-    get:
-      parameters:
-      - description: Hostname to resolve
-        in: query
-        name: domain
-        required: true
-        type: string
-      - description: 'Address family: all returns IPv4 and IPv6 (default IPv4 only)'
-        in: query
-        name: family
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            allOf:
-            - $ref: '#/definitions/api.APIEnvelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/api.ResolveResponse'
-              type: object
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Resolve domain
       tags:
       - routing
   /routing/tunnels:

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
-	import { m } from '$lib/i18n';
+	import { m, uiText, type UiText } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { fircStatus, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { Badge, Button, Modal } from '$lib/components/ui';
@@ -24,7 +24,7 @@
 
 	let result = $state<RoutesMigrationReport | null>(null);
 	let phase = $state<'idle' | 'installing' | 'starting' | 'moving'>('idle');
-	let error = $state('');
+	let error = $state<UiText>('');
 	let dead = false;
 	onDestroy(() => (dead = true));
 
@@ -69,7 +69,8 @@
 			await fn();
 		} catch (e) {
 			if (dead) return;
-			error = m.routes_migration_err_failed({ error: (e as Error).message });
+			const message = (e as Error).message;
+			error = () => m.routes_migration_err_failed({ error: message });
 			// Исход неизвестен (409 из другой вкладки, обрыв сети): перечитываем состояние.
 			onchange?.();
 		} finally {
@@ -162,7 +163,7 @@
 		{/if}
 
 		{#if busy}<p class="rm-note" role="status">{phaseText}</p>{/if}
-		{#if error}<p class="rm-note rm-warn" role="alert">{error}</p>{/if}
+		{#if error}<p class="rm-note rm-warn" role="alert">{uiText(error)}</p>{/if}
 	</div>
 
 	{#snippet actions()}

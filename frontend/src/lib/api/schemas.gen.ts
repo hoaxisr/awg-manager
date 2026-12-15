@@ -1083,12 +1083,6 @@ const api_ProxyRuntimeResponse: v.GenericSchema = v.looseObject({
 	success: v.optional(v.nullable(v.boolean())),
 });
 
-const api_ResolveResponse: v.GenericSchema = v.looseObject({
-	domain: v.optional(v.nullable(v.string())),
-	error: v.optional(v.nullable(v.string())),
-	ips: v.optional(v.nullable(v.array(v.string()))),
-});
-
 const api_RestoreOutcomeDTO: v.GenericSchema = v.looseObject({
 	action: v.optional(v.nullable(v.string())),
 	addedPeers: v.optional(v.nullable(v.number())),
@@ -3258,9 +3252,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /routing/client-routes": v.lazy(() => api_ClientRoutesListResponse),
 	"GET /routing/policy-devices": v.lazy(() => api_PolicyDevicesListResponse),
 	"GET /routing/policy-interfaces": v.lazy(() => api_PolicyInterfacesListResponse),
-	"GET /routing/resolve": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => api_ResolveResponse))),
-})]),
 	"GET /routing/tunnels": v.lazy(() => api_RoutingTunnelsResponse),
 	"GET /server/listen": v.lazy(() => api_ServerListenStateResponse),
 	"GET /servers/{name}/peers/{pubkey}/conf": v.lazy(() => api_PeerConfResponse),

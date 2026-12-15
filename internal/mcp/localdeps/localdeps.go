@@ -328,8 +328,7 @@ type Config struct {
 	AppLog logging.AppLogger
 }
 
-// resolveTimeout bounds one explain_route lookup. The daemon's own
-// /routing/resolve uses the same 5 s.
+// resolveTimeout bounds one explain_route lookup.
 const resolveTimeout = 5 * time.Second
 
 // Local is the production Deps.

@@ -499,10 +499,6 @@ func (s *Server) registerRoutingRoutes(mux *http.ServeMux, h *routeHandlers) {
 	// further below once their handlers exist (see "Routing polling GET
 	// aliases" below).
 
-	// DNS resolve for routing search
-	resolveHandler := api.NewResolveHandler()
-	mux.HandleFunc("/api/routing/resolve", h.guarded(resolveHandler.Resolve))
-
 	// Autolist operational API; the satellite itself listens on loopback and has no diagnostic endpoints.
 	if s.autolistService != nil {
 		autolistHandler := api.NewAutolistHandler(s.autolistService)
@@ -1271,7 +1267,7 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		logs = s.loggingService
 	}
 	// explain_route sweeps the routing lists for a domain, so it needs the
-	// domain's addresses; the same IPv4-only lookup /routing/resolve does.
+	// domain's addresses.
 	resolveHost := func(ctx context.Context, host string) ([]string, error) {
 		return (&net.Resolver{}).LookupHost(ctx, host)
 	}
