@@ -8,8 +8,8 @@ import (
 
 // SplitRules отрезает от base столько правил, сколько помещается в тело
 // создания группы размером maxBody; остальные возвращаются в rest в прежнем
-// порядке (их добавляют по одному). Первое правило остаётся в first, даже если
-// не влезло само по себе: группе без правил здесь делать нечего.
+// порядке (их добавляют по одному). Если не влезает и одно правило, first
+// остаётся без правил, а все правила уходят в rest.
 func SplitRules(base fircpkg.NewGroup, maxBody int) (first fircpkg.NewGroup, rest []fircpkg.NewRule) {
 	all := base.Rules
 	fits := func(n int) bool {
