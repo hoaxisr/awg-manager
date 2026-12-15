@@ -371,6 +371,9 @@ func buildTLSClientHello(domain string) ([]byte, error) {
 		NextProtos:         []string{"h3"},
 		MinVersion:         tls.VersionTLS13,
 		MaxVersion:         tls.VersionTLS13,
+		// Без X25519MLKEM768: его ключ раздувает ClientHello до ~1.5 КБ,
+		// Initial перестаёт влезать в MTU и сервер молчит (#1432).
+		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
 	})
 
 	// Handshake will write the ClientHello and then fail — that's expected
