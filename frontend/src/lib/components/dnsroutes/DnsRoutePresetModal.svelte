@@ -1,5 +1,5 @@
 <script lang="ts">
-    import ServiceCatalogModal from './ServiceCatalogModal.svelte';
+    import { ServiceCatalogModal } from '$lib/components/catalog';
     import type { RoutingTunnel, CatalogPreset } from '$lib/types';
 
     interface Props {

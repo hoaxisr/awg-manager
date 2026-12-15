@@ -3,7 +3,7 @@
 	import type { StaticRouteList, RoutingTunnel } from '$lib/types';
 	import { Toggle, Badge } from '$lib/components/ui';
 	import RoutingTargetBadges from '$lib/components/routing/RoutingTargetBadges.svelte';
-	import { ServiceIcon } from '$lib/components/dnsroutes';
+	import { ServiceIcon } from '$lib/components/catalog';
 	import { parseSubnetComment } from '$lib/utils/cidr';
 	import { SquarePen, Trash2 } from 'lucide-svelte';
 

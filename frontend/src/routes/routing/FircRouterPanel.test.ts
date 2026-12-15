@@ -115,6 +115,23 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(refreshFircStatus).toHaveBeenCalled();
 	});
 
+	it('каталог сервисов: только при выбранном и работающем демоне без конфликта', () => {
+		const btn = () => screen.queryByRole('button', { name: m.firc_catalog_button() });
+		const cases: [Partial<FircStatus>, boolean][] = [
+			[{ selected: true, running: true }, true],
+			[{ selected: true, running: false }, false],
+			[{ selected: false, running: true }, false],
+			[{ selected: true, running: true, conflict: true }, false],
+			[{ state: 'unsupported', selected: true, running: true }, false],
+		];
+		for (const [over, shown] of cases) {
+			setStatus(base(over));
+			render(FircRouterPanel);
+			expect(btn() !== null, JSON.stringify(over)).toBe(shown);
+			cleanup();
+		}
+	});
+
 	it('ready: демон работает мимо панели, AWGM Route не выбран — и «Стоп», и «Запустить»', async () => {
 		setStatus(base({ state: 'ready', selected: false, running: true }));
 		render(FircRouterPanel);

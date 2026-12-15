@@ -1,6 +1,6 @@
 <script lang="ts">
     import { m } from '$lib/i18n';
-    import { ServiceIcon } from '$lib/components/dnsroutes';
+    import { ServiceIcon } from '$lib/components/catalog';
     import type { MatchedRule, ResolveMatch, SourceSummary } from './types';
     import { X } from 'lucide-svelte';
 

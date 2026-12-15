@@ -7,7 +7,7 @@
 	import { fircStatus, fircStatusError, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { LoadingSpinner } from '$lib/components/layout';
 	import { Badge, Button, IconButton, StatusDot, Toggle } from '$lib/components/ui';
-	import { FircStateCard, type FircStateCardAction } from '$lib/components/firc';
+	import { FircCatalogButton, FircStateCard, type FircStateCardAction } from '$lib/components/firc';
 	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
 	import { RotateCw, Power } from 'lucide-svelte';
 	import { fircWebUiUrl, type FircControlAction, type FircStatus } from '$lib/types/firc';
@@ -95,6 +95,9 @@
 					<IconButton size="md" onclick={() => control('restart')} disabled={busy} title={m.firc_router_restart()} ariaLabel={m.firc_router_restart()}>
 						<RotateCw size={15} />
 					</IconButton>
+				{/if}
+				{#if canRestart && st.running && !st.conflict}
+					<FircCatalogButton />
 				{/if}
 				{#if canStop || strayRunning}
 					<Button variant="secondary" size="sm" onclick={() => control('stop')} disabled={busy}>

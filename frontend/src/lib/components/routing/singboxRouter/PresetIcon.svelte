@@ -19,7 +19,7 @@
 	import { getPresetInlineIcon, type ServiceIconConfig } from '$lib/utils/service-icons';
 	import { resolveNeutralServiceIconStyle } from '$lib/utils/ndms-card-icon-style';
 	import { settingsSectionIconMode } from '$lib/stores/settingsSectionIconMode';
-	import LetterIconTile from '$lib/components/dnsroutes/LetterIconTile.svelte';
+	import { LetterIconTile } from '$lib/components/catalog';
 
 	interface Props {
 		slug?: string;

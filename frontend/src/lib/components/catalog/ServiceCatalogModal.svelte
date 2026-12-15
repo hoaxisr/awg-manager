@@ -391,9 +391,11 @@
                             />
                         </div>
                     </div>
-                    <DownloadRouteNote
-                        text={m.dns_routes_catalog_url_list_note()}
-                    />
+                    {#if !hideDownloadRouteNote}
+                        <DownloadRouteNote
+                            text={m.dns_routes_catalog_url_list_note()}
+                        />
+                    {/if}
                     {#if noTunnels}
                         <p class="no-tunnels">{m.dns_routes_catalog_no_tunnels()}</p>
                     {/if}
