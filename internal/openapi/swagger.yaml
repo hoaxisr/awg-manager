@@ -654,21 +654,6 @@ definitions:
         example: 12
         type: integer
     type: object
-  api.ConnectionRuleHitDTO:
-    properties:
-      fqdn:
-        example: m.youtube.com
-        type: string
-      listId:
-        example: list_6
-        type: string
-      listName:
-        example: YouTube
-        type: string
-      pattern:
-        example: youtube.com
-        type: string
-    type: object
   api.ConnectionStatsDTO:
     properties:
       direct:
@@ -800,10 +785,6 @@ definitions:
       routeClass:
         example: tunnel
         type: string
-      rules:
-        items:
-          $ref: '#/definitions/api.ConnectionRuleHitDTO'
-        type: array
       src:
         example: 192.168.1.100
         type: string
@@ -953,21 +934,6 @@ definitions:
       success:
         example: true
         type: boolean
-    type: object
-  api.DNSRouteSettingsDTO:
-    properties:
-      autoRefreshEnabled:
-        example: true
-        type: boolean
-      refreshDailyTime:
-        example: "03:00"
-        type: string
-      refreshIntervalHours:
-        example: 24
-        type: integer
-      refreshMode:
-        example: interval
-        type: string
     type: object
   api.DeleteOrphanIfaceRequest:
     properties:
@@ -1206,206 +1172,6 @@ definitions:
     properties:
       data:
         $ref: '#/definitions/api.DnsProxyInfoData'
-      success:
-        example: true
-        type: boolean
-    type: object
-  api.DnsRouteDTO:
-    properties:
-      backend:
-        enum:
-        - ndms
-        example: ndms
-        type: string
-      createdAt:
-        example: "2024-01-01T00:00:00Z"
-        type: string
-      domains:
-        example:
-        - example.com
-        items:
-          type: string
-        type: array
-      enabled:
-        example: true
-        type: boolean
-      excludeSubnets:
-        example:
-        - 10.0.0.0/24
-        items:
-          type: string
-        type: array
-      excludes:
-        example:
-        - ads.example.com
-        items:
-          type: string
-        type: array
-      excludesText:
-        example: |-
-          # local bypass
-          .local
-          10.0.0.0/8
-        type: string
-      iconUrl:
-        example: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA...
-        type: string
-      id:
-        example: dns_xyz789
-        type: string
-      manualDomains:
-        example:
-        - corp.internal
-        items:
-          type: string
-        type: array
-      manualText:
-        example: |-
-          # streaming
-          youtube.com
-          # backup
-          googlevideo.com
-        type: string
-      name:
-        example: Work VPN
-        type: string
-      routes:
-        items:
-          $ref: '#/definitions/api.DnsRouteTargetDTO'
-        type: array
-      skipIPv6:
-        example: true
-        type: boolean
-      subnets:
-        example:
-        - 10.0.0.0/8
-        items:
-          type: string
-        type: array
-      subscriptions:
-        items:
-          $ref: '#/definitions/api.DnsRouteSubscriptionDTO'
-        type: array
-      updatedAt:
-        example: "2024-01-15T12:00:00Z"
-        type: string
-    type: object
-  api.DnsRouteDeleteBatchRequest:
-    properties:
-      ids:
-        example:
-        - dns_a
-        - dns_b
-        items:
-          type: string
-        type: array
-    type: object
-  api.DnsRouteResponse:
-    properties:
-      data:
-        $ref: '#/definitions/api.DnsRouteDTO'
-      success:
-        example: true
-        type: boolean
-    type: object
-  api.DnsRouteSubscriptionDTO:
-    properties:
-      lastCount:
-        example: 1500
-        type: integer
-      lastFetched:
-        example: "2024-01-15T02:00:00Z"
-        type: string
-      name:
-        example: Block list
-        type: string
-      url:
-        example: https://example.com/list.txt
-        type: string
-    type: object
-  api.DnsRouteTargetDTO:
-    properties:
-      fallback:
-        example: auto
-        type: string
-      interface:
-        example: nwg0
-        type: string
-      tunnelId:
-        example: tun_abc123
-        type: string
-    type: object
-  api.DnsRouteUpsertRequest:
-    properties:
-      backend:
-        enum:
-        - ndms
-        example: ndms
-        type: string
-      enabled:
-        example: true
-        type: boolean
-      excludeSubnets:
-        example:
-        - 10.0.0.0/24
-        items:
-          type: string
-        type: array
-      excludes:
-        example:
-        - ads.youtube.com
-        items:
-          type: string
-        type: array
-      excludesText:
-        example: |-
-          # local bypass
-          .local
-          10.0.0.0/8
-        type: string
-      iconUrl:
-        example: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA...
-        type: string
-      manualDomains:
-        example:
-        - youtube.com
-        - .googlevideo.com
-        items:
-          type: string
-        type: array
-      manualText:
-        example: |-
-          # game servers
-          example.com
-          203.0.113.0/24
-        type: string
-      name:
-        example: Youtube
-        type: string
-      routes:
-        items:
-          $ref: '#/definitions/api.DnsRouteTargetDTO'
-        type: array
-      skipIPv6:
-        example: true
-        type: boolean
-      subnets:
-        example:
-        - 142.250.0.0/15
-        items:
-          type: string
-        type: array
-      subscriptions:
-        items:
-          $ref: '#/definitions/api.DnsRouteSubscriptionDTO'
-        type: array
-    type: object
-  api.DnsRoutesListResponse:
-    properties:
-      data:
-        items:
-          $ref: '#/definitions/api.DnsRouteDTO'
-        type: array
       success:
         example: true
         type: boolean
@@ -3624,8 +3390,6 @@ definitions:
       disableMemorySaving:
         example: false
         type: boolean
-      dnsRoute:
-        $ref: '#/definitions/api.DNSRouteSettingsDTO'
       download:
         $ref: '#/definitions/api.DownloadSettingsDTO'
       geoFile:
@@ -6012,55 +5776,6 @@ definitions:
       port:
         example: 5201
         type: integer
-    type: object
-  api.StaticRouteDTO:
-    properties:
-      createdAt:
-        example: "2024-01-01T00:00:00Z"
-        type: string
-      enabled:
-        example: true
-        type: boolean
-      fallback:
-        example: ""
-        type: string
-      iconUrl:
-        example: https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Cloudflare.png
-        type: string
-      id:
-        example: sr_001
-        type: string
-      name:
-        example: Office subnets
-        type: string
-      pending:
-        description: |-
-          Pending — список включён, но записи OS5-туннеля ещё нет: маршруты
-          встанут при старте туннеля (R37b). Не хранится — статус службы.
-        example: false
-        type: boolean
-      subnets:
-        example:
-        - 192.168.10.0/24
-        items:
-          type: string
-        type: array
-      tunnelID:
-        example: tun_abc123
-        type: string
-      updatedAt:
-        example: "2024-01-15T12:00:00Z"
-        type: string
-    type: object
-  api.StaticRoutesListResponse:
-    properties:
-      data:
-        items:
-          $ref: '#/definitions/api.StaticRouteDTO'
-        type: array
-      success:
-        example: true
-        type: boolean
     type: object
   api.SubgroupsData:
     properties:
@@ -8538,17 +8253,6 @@ definitions:
       statusText:
         type: string
     type: object
-  storage.DNSRouteSettingsPatch:
-    properties:
-      autoRefreshEnabled:
-        type: boolean
-      refreshDailyTime:
-        type: string
-      refreshIntervalHours:
-        type: integer
-      refreshMode:
-        type: string
-    type: object
   storage.DownloadSettingsPatch:
     properties:
       routeKind:
@@ -8623,8 +8327,6 @@ definitions:
         type: boolean
       disableMemorySaving:
         type: boolean
-      dnsRoute:
-        $ref: '#/definitions/storage.DNSRouteSettingsPatch'
       download:
         $ref: '#/definitions/storage.DownloadSettingsPatch'
       geoFile:
@@ -10201,278 +9903,6 @@ paths:
       summary: Start DNS check
       tags:
       - dns-check
-  /dns-routes/create:
-    post:
-      consumes:
-      - application/json
-      parameters:
-      - description: DNS route list payload
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/api.DnsRouteUpsertRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.DnsRouteResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Create DNS route list
-      tags:
-      - dns-routes
-  /dns-routes/create-batch:
-    post:
-      consumes:
-      - application/json
-      parameters:
-      - description: DNS route list payloads
-        in: body
-        name: body
-        required: true
-        schema:
-          items:
-            $ref: '#/definitions/api.DnsRouteUpsertRequest'
-          type: array
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.APIEnvelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Create DNS route lists (batch)
-      tags:
-      - dns-routes
-  /dns-routes/delete:
-    post:
-      parameters:
-      - description: List id
-        in: query
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.APIEnvelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Delete DNS route list
-      tags:
-      - dns-routes
-  /dns-routes/delete-batch:
-    post:
-      consumes:
-      - application/json
-      parameters:
-      - description: IDs to delete
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/api.DnsRouteDeleteBatchRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.APIEnvelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Delete DNS route lists (batch)
-      tags:
-      - dns-routes
-  /dns-routes/get:
-    get:
-      parameters:
-      - description: List id
-        in: query
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.DnsRouteResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Get DNS route list
-      tags:
-      - dns-routes
-  /dns-routes/list:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.DnsRoutesListResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: List DNS route lists
-      tags:
-      - dns-routes
-  /dns-routes/refresh:
-    post:
-      parameters:
-      - description: List id (omit for all)
-        in: query
-        name: id
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.APIEnvelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Refresh DNS route subscriptions
-      tags:
-      - dns-routes
-  /dns-routes/set-enabled:
-    post:
-      consumes:
-      - application/json
-      parameters:
-      - description: List id
-        in: query
-        name: id
-        required: true
-        type: string
-      - description: Enabled flag
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/api.EnabledToggleRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.APIEnvelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Set DNS route list enabled
-      tags:
-      - dns-routes
-  /dns-routes/update:
-    post:
-      consumes:
-      - application/json
-      parameters:
-      - description: List id
-        in: query
-        name: id
-        required: true
-        type: string
-      - description: DNS route list payload
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/api.DnsRouteUpsertRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.DnsRouteResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Update DNS route list
-      tags:
-      - dns-routes
   /download/outbounds:
     get:
       produces:
@@ -13144,28 +12574,6 @@ paths:
       summary: List client routes
       tags:
       - client-routes
-  /routing/dns-routes:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.DnsRoutesListResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: List DNS route lists
-      tags:
-      - dns-routes
   /routing/policy-devices:
     get:
       parameters:
@@ -13266,28 +12674,6 @@ paths:
       summary: Resolve domain
       tags:
       - routing
-  /routing/static-routes:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.StaticRoutesListResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: List static routes
-      tags:
-      - static-routes
   /routing/tunnels:
     get:
       produces:
@@ -14113,9 +13499,9 @@ paths:
   /settings/get:
     get:
       description: 'Returns the settings whitelist (SettingsData): server, pingCheck,
-        logging, updates, download, dnsRoute, geoFile, apiKey and the rest of the
-        fields the UI reads. Server-internal state (managed servers, peer secrets,
-        sing-box router, OpkgTun ownership) is NOT part of the response.'
+        logging, updates, download, geoFile, apiKey and the rest of the fields the
+        UI reads. Server-internal state (managed servers, peer secrets, sing-box router,
+        OpkgTun ownership) is NOT part of the response.'
       produces:
       - application/json
       responses:
@@ -14207,11 +13593,11 @@ paths:
       description: 'Persists Settings via patch semantics: any field omitted from
         the payload is preserved, including top-level bool flags and fields inside
         nested blocks (server, pingCheck and pingCheck.defaults, logging, updates,
-        download, dnsRoute, geoFile) — send only the fields you want to change. ApiKey
-        preserved when omitted (rotate via /settings/regenerate-api-key). singboxRouter
-        is not accepted here: use /singbox/router/settings, /singbox/router/mode and
-        the enable/disable endpoints. obfuscatorRelayProcess is ignored: switch it
-        via POST /settings/obfuscator-relay.'
+        download, geoFile) — send only the fields you want to change. ApiKey preserved
+        when omitted (rotate via /settings/regenerate-api-key). singboxRouter is not
+        accepted here: use /singbox/router/settings, /singbox/router/mode and the
+        enable/disable endpoints. obfuscatorRelayProcess is ignored: switch it via
+        POST /settings/obfuscator-relay.'
       parameters:
       - description: Settings patch — any subset of fields
         in: body
@@ -19648,173 +19034,6 @@ paths:
       summary: Update managed sing-box binary
       tags:
       - singbox
-  /static-routes/create:
-    post:
-      consumes:
-      - application/json
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            allOf:
-            - $ref: '#/definitions/api.APIEnvelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/api.StaticRouteDTO'
-              type: object
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Create static route
-      tags:
-      - static-routes
-  /static-routes/delete:
-    post:
-      parameters:
-      - description: List id
-        in: query
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.APIEnvelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Delete static route
-      tags:
-      - static-routes
-  /static-routes/import:
-    post:
-      consumes:
-      - application/json
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            allOf:
-            - $ref: '#/definitions/api.APIEnvelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/api.StaticRouteDTO'
-              type: object
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Import static routes
-      tags:
-      - static-routes
-  /static-routes/list:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.StaticRoutesListResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: List static routes
-      tags:
-      - static-routes
-  /static-routes/set-enabled:
-    post:
-      consumes:
-      - application/json
-      parameters:
-      - description: List id
-        in: query
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/api.APIEnvelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Set static route enabled
-      tags:
-      - static-routes
-  /static-routes/update:
-    post:
-      consumes:
-      - application/json
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            allOf:
-            - $ref: '#/definitions/api.APIEnvelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/api.StaticRouteDTO'
-              type: object
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Update static route
-      tags:
-      - static-routes
   /system-tunnels:
     get:
       description: Returns all WireGuard tunnels managed by the router OS itself (non-hidden).
