@@ -454,16 +454,9 @@ func (s *Service) rollbackLocked(txID string, manifest *SnapshotManifest) error 
 			rollbackErrs = append(rollbackErrs, fmt.Errorf("read backup settings: %w", err))
 		} else if err := storage.AtomicWritePerm(s.cfgPath(), data, 0600); err != nil {
 			rollbackErrs = append(rollbackErrs, fmt.Errorf("restore settings: %w", err))
-		} else {
-			// Вернулся прежний файл — вместе с ним и сохранённый в нём router.
-			var saved struct {
-				OutboundMode string `json:"outbound_mode"`
-			}
-			s.loadedRouterMode = json.Unmarshal(data, &saved) == nil && saved.OutboundMode == "router"
 		}
 	} else {
 		_ = os.Remove(s.cfgPath())
-		s.loadedRouterMode = false
 	}
 
 	if len(rollbackErrs) > 0 {

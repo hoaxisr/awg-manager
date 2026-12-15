@@ -10,9 +10,9 @@ import (
 	"time"
 )
 
-func newTestDaemon(t *testing.T, root string, run Runner, flag string) *initDaemon {
+func newTestDaemon(t *testing.T, root string, run Runner) *initDaemon {
 	t.Helper()
-	d := NewInitDaemon(root, run, func() string { return flag }).(*initDaemon)
+	d := NewInitDaemon(root, run).(*initDaemon)
 	d.readyTimeout = 300 * time.Millisecond
 	d.poll = 10 * time.Millisecond
 	return d
@@ -61,7 +61,7 @@ func listen(t *testing.T, root string) net.Listener {
 
 func TestInitDaemon_AutostartIsFlagFile(t *testing.T) {
 	root := t.TempDir()
-	d := newTestDaemon(t, root, noRun(t), FlagPath)
+	d := newTestDaemon(t, root, noRun(t))
 	if !d.Autostart() {
 		t.Error("Autostart() = false without flag")
 	}
@@ -73,7 +73,7 @@ func TestInitDaemon_AutostartIsFlagFile(t *testing.T) {
 
 func TestInitDaemon_SetAutostartCreatesDirAndIsAtomic(t *testing.T) {
 	root := t.TempDir()
-	d := newTestDaemon(t, root, noRun(t), FlagPath)
+	d := newTestDaemon(t, root, noRun(t))
 	if err := d.SetAutostart(false); err != nil {
 		t.Fatalf("SetAutostart(false): %v", err)
 	}
@@ -126,7 +126,7 @@ func TestInitDaemon_StartRemovesFlagFirstAndRestoresOnFailure(t *testing.T) {
 				}
 				return []byte("out"), tc.runErr
 			}
-			d := newTestDaemon(t, root, run, FlagPath)
+			d := newTestDaemon(t, root, run)
 			err := d.Start(context.Background())
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Start err = %v, wantErr %v", err, tc.wantErr)
@@ -150,7 +150,7 @@ func TestInitDaemon_StartRemovesFlagFirstAndRestoresOnFailure(t *testing.T) {
 func TestInitDaemon_StartFailureWithoutFlagLeavesNoFlag(t *testing.T) {
 	root := t.TempDir()
 	run := func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("boom") }
-	d := newTestDaemon(t, root, run, FlagPath)
+	d := newTestDaemon(t, root, run)
 	if err := d.Start(context.Background()); err == nil {
 		t.Fatal("Start: want error")
 	}
@@ -159,23 +159,9 @@ func TestInitDaemon_StartFailureWithoutFlagLeavesNoFlag(t *testing.T) {
 	}
 }
 
-func TestInitDaemon_LegacyFlagPath(t *testing.T) {
-	root := t.TempDir()
-	d := newTestDaemon(t, root, noRun(t), LegacyFlagPath)
-	if err := d.SetAutostart(false); err != nil {
-		t.Fatal(err)
-	}
-	if !exists(t, filepath.Join(root, LegacyFlagPath)) || exists(t, filepath.Join(root, FlagPath)) {
-		t.Error("flag written to the wrong path")
-	}
-	if d.Autostart() {
-		t.Error("Autostart() = true with legacy flag")
-	}
-}
-
 func TestInitDaemon_RunningBySocketOrPid(t *testing.T) {
 	root := t.TempDir()
-	d := newTestDaemon(t, root, noRun(t), FlagPath)
+	d := newTestDaemon(t, root, noRun(t))
 	ctx := context.Background()
 
 	writeCmdline := func(pid, cmdline string) {
@@ -215,7 +201,7 @@ func TestInitDaemon_NoProcessCachedUntilStartStop(t *testing.T) {
 	root := t.TempDir()
 	touch(t, filepath.Join(root, initScript))
 	run := func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
-	d := newTestDaemon(t, root, run, FlagPath)
+	d := newTestDaemon(t, root, run)
 	ctx := context.Background()
 	if d.Running(ctx) {
 		t.Fatal("Running() = true with nothing running")
@@ -242,7 +228,7 @@ func TestInitDaemon_FlagUnreadableMeansDisabled(t *testing.T) {
 	root := t.TempDir()
 	// Каталог метки — файл: Lstat отдаёт ENOTDIR, а не «нет файла».
 	touch(t, filepath.Join(root, filepath.Dir(FlagPath)))
-	d := newTestDaemon(t, root, noRun(t), FlagPath)
+	d := newTestDaemon(t, root, noRun(t))
 	if d.Autostart() {
 		t.Error("Autostart() = true when the flag cannot be read")
 	}
@@ -257,7 +243,7 @@ func TestInitDaemon_Stop(t *testing.T) {
 			ran = append(ran, name+" "+args[0])
 			return nil, nil
 		}
-		d := newTestDaemon(t, root, run, FlagPath)
+		d := newTestDaemon(t, root, run)
 		if err := d.Stop(context.Background()); err != nil {
 			t.Fatalf("Stop: %v", err)
 		}
@@ -273,13 +259,13 @@ func TestInitDaemon_Stop(t *testing.T) {
 		touch(t, filepath.Join(root, initScript))
 		listen(t, root)
 		run := func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
-		d := newTestDaemon(t, root, run, FlagPath)
+		d := newTestDaemon(t, root, run)
 		if err := d.Stop(context.Background()); err == nil {
 			t.Error("Stop: want error while socket answers")
 		}
 	})
 	t.Run("no script, nothing running", func(t *testing.T) {
-		d := newTestDaemon(t, t.TempDir(), noRun(t), FlagPath)
+		d := newTestDaemon(t, t.TempDir(), noRun(t))
 		if err := d.Stop(context.Background()); err != nil {
 			t.Errorf("Stop: %v", err)
 		}
@@ -287,7 +273,7 @@ func TestInitDaemon_Stop(t *testing.T) {
 	t.Run("no script, daemon running", func(t *testing.T) {
 		root := t.TempDir()
 		listen(t, root)
-		d := newTestDaemon(t, root, noRun(t), FlagPath)
+		d := newTestDaemon(t, root, noRun(t))
 		if err := d.Stop(context.Background()); !errors.Is(err, ErrForeignDaemon) {
 			t.Errorf("Stop err = %v, want ErrForeignDaemon", err)
 		}
@@ -307,7 +293,7 @@ func TestInitDaemon_StartRestoresFlagWhenRemovalFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(dir, 0o755) })
-	d := newTestDaemon(t, root, noRun(t), FlagPath)
+	d := newTestDaemon(t, root, noRun(t))
 	if err := d.Start(context.Background()); err == nil {
 		t.Fatal("Start: want error")
 	}

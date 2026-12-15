@@ -69,33 +69,12 @@ describe('карточка пакета firc в «Компонентах»', () 
 		await waitFor(() => expect(op).toHaveBeenCalledWith('uninstall'));
 	});
 
-	it('legacy: пояснение про переезд, без операций пакета', () => {
-		setStatus(st({ state: 'legacy', version: undefined }));
-		render(FircIntegrationSection);
-		expect(screen.getByText(m.firc_pkg_legacy_settings_note())).toBeInTheDocument();
-		expect(screen.queryAllByRole('button')).toHaveLength(0);
-	});
-
 	it('идёт операция: ход и ошибка прошлой — из статуса, кнопки заблокированы', () => {
 		setStatus(st({ op: { busy: true, busyAction: 'upgrade', progress: 0.5, error: 'opkg: сбой' } }));
 		render(FircIntegrationSection);
 		expect(screen.getByText(m.firc_runtime_upgrading())).toBeInTheDocument();
 		expect(screen.getByRole('alert')).toHaveTextContent('opkg: сбой');
 		for (const b of screen.getAllByRole('button')) expect(b).toBeDisabled();
-	});
-
-	it('незаконченный переезд (пакета ещё нет) — установки нет', () => {
-		setStatus(st({ state: 'absent', version: undefined, migration: { phase: 'install', running: false, attempts: 1, copyDeleted: false, dismissed: false, copiesDir: '/c' } }));
-		render(FircIntegrationSection);
-		expect(screen.queryByRole('button', { name: m.firc_runtime_install() })).not.toBeInTheDocument();
-		expect(screen.getByText(m.firc_pkg_legacy_settings_note())).toBeInTheDocument();
-	});
-
-	it('ready с журналом фазы до cutover (firc поставлен руками) — операции пакета есть', () => {
-		setStatus(st({ migration: { phase: 'fetch', running: false, attempts: 3, copyDeleted: false, dismissed: false, copiesDir: '/c' } }));
-		render(FircIntegrationSection);
-		expect(screen.getByRole('button', { name: m.firc_runtime_upgrade() })).toBeInTheDocument();
-		expect(screen.queryByText(m.firc_pkg_legacy_settings_note())).not.toBeInTheDocument();
 	});
 
 	it('ход операции — по op.progress', () => {

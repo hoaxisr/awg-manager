@@ -32,7 +32,6 @@ type Service struct {
 	nginxPatchErr       string // отказ правки nginx для stream-one (nginx_body_timeout.go)
 	secrets             SecretStore
 	orch                *orchestrator.Orchestrator
-	loadedRouterMode    bool // в файле — снятый выход router (в памяти уже direct); для отчёта переезда на firc, снимает DropLoadedRouterMode
 	daemon              *xhttpserver.Server
 	configRev           uint64
 	saveSettingsHook    func(path string, data []byte) error
@@ -347,7 +346,6 @@ func defaultConfig() Config {
 
 func (s *Service) loadConfig() {
 	s.config = defaultConfig()
-	s.loadedRouterMode = false
 
 	data, err := os.ReadFile(s.cfgPath())
 	if err != nil {
@@ -420,8 +418,6 @@ func (s *Service) loadConfig() {
 			s.config.OutboundMode = "direct"
 		}
 	}
-	// Файл не переписывается: direct на диск запишет переезд (DropLoadedRouterMode).
-	s.loadedRouterMode = s.config.OutboundMode == "router"
 	s.config.OutboundMode = NormalizeOutboundMode(s.config.OutboundMode)
 	if s.config.Clients == nil {
 		s.config.Clients = []Client{}
@@ -440,25 +436,13 @@ func (s *Service) writeSettingsBytes(data []byte) error {
 	return storage.AtomicWritePerm(s.cfgPath(), data, 0600)
 }
 
-// saveConfig пишет настройки. Снятый выход router (в памяти уже direct) в файле
-// остаётся до переезда на пакет firc: строка его отчёта «переведён на direct»
-// нужна и после сохранения, и после перезапуска панели. Выбран другой выход —
-// переводить нечего, router из файла уходит.
+// saveConfig пишет настройки.
 func (s *Service) saveConfig() error {
-	cfg := s.config
-	keepRouter := s.loadedRouterMode && cfg.OutboundMode == "direct"
-	if keepRouter {
-		cfg.OutboundMode = "router"
-	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
+	data, err := json.MarshalIndent(s.config, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := s.writeSettingsBytes(data); err != nil {
-		return err
-	}
-	s.loadedRouterMode = keepRouter
-	return nil
+	return s.writeSettingsBytes(data)
 }
 
 // NormalizeOutboundMode — снятый выход «по правилам AWGM Route» (режим router,
@@ -470,31 +454,6 @@ func NormalizeOutboundMode(mode string) string {
 		return "direct"
 	}
 	return m
-}
-
-// DropLoadedRouterMode записывает снятый выход router в файл как direct — шаг
-// переезда на пакет firc, когда строка отчёта уже в его журнале.
-func (s *Service) DropLoadedRouterMode() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.loadedRouterMode {
-		return nil
-	}
-	s.loadedRouterMode = false
-	if err := s.saveConfig(); err != nil {
-		s.loadedRouterMode = true
-		return err
-	}
-	return nil
-}
-
-// LoadedRouterMode — в файле настроек сохранён выход router: он был там при
-// загрузке (или вернулся откатом), и с тех пор не выбран другой выход и
-// переезд не записал direct (DropLoadedRouterMode).
-func (s *Service) LoadedRouterMode() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.loadedRouterMode
 }
 
 func (s *Service) GetConfig() Config {
@@ -1060,7 +1019,6 @@ func (s *Service) FactoryReset(ctx context.Context) error {
 	s.realityNetCache = nil
 	s.realityNetCachedAt = time.Time{}
 	s.lastRuntimeErr = ""
-	s.loadedRouterMode = false
 	s.recoveryRequired = false
 	s.recoveryReason = ""
 	s.recoveryFingerprint = ""

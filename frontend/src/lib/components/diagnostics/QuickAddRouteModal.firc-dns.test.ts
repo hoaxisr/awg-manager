@@ -58,7 +58,7 @@ describe('быстрое добавление маршрута: группы AWG
 	});
 
 	it('пакет firc не готов — групп AWGM Route в списке нет и демон не спрашивается', async () => {
-		for (const state of ['absent', 'legacy', 'unsupported'] as const) {
+		for (const state of ['absent', 'unsupported'] as const) {
 			pkg(state);
 			api.fircGetGroups.mockResolvedValue([vpn()]);
 			api.listDnsRoutes.mockResolvedValue([{ id: 'd1', name: 'DNS' }]);

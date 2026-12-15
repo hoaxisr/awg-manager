@@ -17,7 +17,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/dnscheck"
 	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
-	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/keendnscloud"
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -251,15 +250,13 @@ func runCleanup(dataDir string) {
 		HookPath: keendnsCloudHookPath,
 	}).Teardown(nfCtx)
 
-	// Пакет firc остаётся (спека п. 8): снять следы прежнего рантайма, вернуть
-	// веб-интерфейс, если его выключала панель, и оставить строки для рамки prerm.
-	fmt.Println("  Removing legacy AWGM Route rules...")
-	fircDet := fircpkg.NewDetector("")
+	// Пакет firc остаётся (спека п. 8): вернуть веб-интерфейс, если его
+	// выключала панель, и оставить строки для рамки prerm.
+	fmt.Println("  Releasing AWGM Route (firc)...")
 	fircCtx, fircCancel := context.WithTimeout(context.Background(), 2*fircpkg.ControlTimeout)
 	defer fircCancel()
 	if err := (fircCleanup{
-		run:      fircExecRunner,
-		daemon:   fircpkg.NewInitDaemon("", fircExecRunner, fircFlagPath(fircDet)),
+		daemon:   fircpkg.NewInitDaemon("", fircExecRunner),
 		settings: settingsStore,
 		note:     fircNotePath,
 	}).do(fircCtx); err != nil {
@@ -360,21 +357,17 @@ const fircNotePath = "/tmp/awg-manager-firc.note"
 // fircCleanup — часть удаления панели, касающаяся firc (спека п. 8).
 type fircCleanup struct {
 	root     string // "" — сам роутер
-	run      fircmigrate.Cmd
 	daemon   fircpkg.Daemon
 	settings *storage.SettingsStore
 	note     string
 }
 
-// do снимает следы прежнего рантайма той же функцией, что переезд и старт.
-// Если стоит пакет firc: веб-интерфейс включается обратно, только если его
+// do: если стоит пакет firc: веб-интерфейс включается обратно, только если его
 // выключила панель (стоп → правка → запуск, если работал); метка «выключено»
-// остаётся как была; переезд не продолжается. Строки для рамки пишутся в
+// остаётся как была. Строки для рамки пишутся в
 // c.note; без пакета файла нет.
 func (c fircCleanup) do(ctx context.Context) error {
-	errs := []error{fircmigrate.SweepLegacy(ctx, c.run, c.root, func(msg string) {
-		fmt.Fprintf(os.Stderr, "  Warning: firc: %s\n", msg)
-	})}
+	var errs []error
 	// Признак неснятого конфликта — наш файл в каталоге пакета.
 	if err := os.Remove(filepath.Join(c.root, fircpkg.ConflictMarkPath)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		errs = append(errs, err)

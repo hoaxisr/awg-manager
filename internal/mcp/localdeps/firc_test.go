@@ -13,7 +13,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/accesspolicy"
 	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/events"
-	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
@@ -610,8 +609,6 @@ type fakeFIRCPackage struct {
 	block   chan struct{}
 	// returned gets the action context's error each time Control returns.
 	returned chan error
-	// migrating: the move to the firc package is under way.
-	migrating bool
 
 	mu      sync.Mutex
 	actions []string
@@ -637,8 +634,6 @@ func (f *fakeFIRCPackage) Control(ctx context.Context, action string) error {
 	return f.control
 }
 
-func (f *fakeFIRCPackage) MigrationUnfinished() bool { return f.migrating }
-
 func (f *fakeFIRCPackage) done() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -647,13 +642,8 @@ func (f *fakeFIRCPackage) done() []string {
 
 func TestFIRCStatusCarriesThePackage(t *testing.T) {
 	pkg := &fakeFIRCPackage{status: api.FircStatus{
-		State: "legacy", Version: "0.8.0", MinVersion: "0.9.1", Reason: "old\nruntime", Running: true,
+		State: "unsupported", Version: "0.8.0", MinVersion: "0.9.1", Reason: "old\nversion", Running: true,
 		Op: fircpkg.OpStatus{Busy: true, Action: "upgrade", Error: "opkg: /opt/secret/path failed"},
-		Migration: &api.FircMigrationStatus{Phase: "copy", Running: true, Attempts: 2, Error: "no route to repo", Report: &fircmigrate.Report{
-			DroppedTunnels:  []fircmigrate.Dropped{{Name: "ss-1", Why: "protocol"}, {Name: "ss\n2", Why: "protocol"}},
-			LostProxyGroups: []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"},
-			LostGlobal:      true,
-		}},
 	}}
 	// Another engine is selected: the package is reported all the same.
 	local := New(Config{FIRC: &fakeFIRC{}, FIRCPackage: pkg, RoutingEngine: func() (string, bool) { return "sing-box", true }})
@@ -662,21 +652,8 @@ func TestFIRCStatusCarriesThePackage(t *testing.T) {
 		t.Fatalf("status %+v %v", out, err)
 	}
 	p := out.Package
-	if p.State != "legacy" || p.Version != "0.8.0" || p.MinVersion != "0.9.1" || p.Reason != "old runtime" || !p.DaemonRunning || p.Operation != "upgrade" {
+	if p.State != "unsupported" || p.Version != "0.8.0" || p.MinVersion != "0.9.1" || p.Reason != "old version" || !p.DaemonRunning || p.Operation != "upgrade" {
 		t.Fatalf("package %+v", p)
-	}
-	m := p.Migration
-	if m == nil || m.Phase != "copy" || m.Finished || !m.Running || m.Attempts != 2 || m.Error != "no route to repo" {
-		t.Fatalf("migration %+v", m)
-	}
-	if len(m.Lost) != 2 || m.Lost[0].Count != 2 || !reflect.DeepEqual(m.Lost[0].Names, []string{"ss-1", "ss 2"}) {
-		t.Fatalf("lost %+v", m.Lost)
-	}
-	if groups := m.Lost[1]; groups.Count != 10 || groups.NamesTotal != 10 || len(groups.Names) != mcpsrv.MaxFIRCMigrationNames {
-		t.Fatalf("proxy groups %+v", groups)
-	}
-	if len(m.Notes) != 1 || !strings.Contains(m.Notes[0], "Global") {
-		t.Fatalf("notes %q", m.Notes)
 	}
 
 	// Unreadable package state costs the package part, not the answer.
@@ -716,7 +693,6 @@ func TestFIRCControlErrors(t *testing.T) {
 		"sing-box":   {fircpkg.ErrSingboxActive, "stop sing-box first"},
 		"busy":       {fircpkg.ErrBusy, "in progress"},
 		"foreign":    {fircpkg.ErrForeignDaemon, "cannot stop it"},
-		"no runtime": {fircpkg.ErrNoLegacyRuntime, "migration"},
 		"unselected": {fircpkg.ErrNotSelected, "use start"},
 		"not ready":  {fircpkg.ErrNotReady{Info: fircpkg.Info{State: fircpkg.StateUnsupported, Reason: "/opt/secret"}}, "unsupported"},
 	} {
@@ -940,8 +916,8 @@ func TestFIRCSyncGroup(t *testing.T) {
 	}
 }
 
-// The writes pass the reads' gate and two more: the writes must be
-// wired, and the migration must be over. A refusal of the daemon says
+// The writes pass the reads' gate and one more: the writes must be
+// wired. A refusal of the daemon says
 // nothing changed; a daemon that vanished mid-request says it is unknown.
 func TestFIRCWritesGate(t *testing.T) {
 	rule := mcpsrv.FIRCNewRule{Type: "namespace", Rule: "example.com"}
@@ -959,9 +935,6 @@ func TestFIRCWritesGate(t *testing.T) {
 		unwired := New(Config{FIRC: d, RoutingEngine: func() (string, bool) { return "firc", true }})
 		if err := write(unwired); err == nil || !strings.Contains(err.Error(), "not available") {
 			t.Errorf("%s without the writes wired: %v", name, err)
-		}
-		if err := write(fircWriteLocal(d, &fakeFIRCPackage{migrating: true}, nil)); err == nil || !strings.Contains(err.Error(), "migration") {
-			t.Errorf("%s during the migration: %v", name, err)
 		}
 		if len(d.writes) != 0 {
 			t.Errorf("%s: a gated write reached the daemon: %v", name, d.writes)

@@ -48,8 +48,8 @@ const (
 
 	// ResourceFirc — состояние пакета firc: статус и управление демоном,
 	// установка/обновление/удаление пакета и ход операции, веб-интерфейс,
-	// переезд с прежнего AWGM Route, мутации через прокси /api/firc/v1/*.
-	// Публикуют FircPkgHandler и проводка fircpkg (Manager, переезд).
+	// мутации через прокси /api/firc/v1/*.
+	// Публикуют FircPkgHandler и проводка fircpkg (Manager).
 	ResourceFirc Resource = "firc"
 	// ResourceServersIngress — VLESS/XHTTP, Telegram-прокси и CDN-диспетчер:
 	// конфиг и рантайм. Отдельно от ResourceServers, который приходит на

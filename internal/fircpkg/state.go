@@ -25,8 +25,7 @@ var MinVersion = "0.9.1" // вендорная копия UI (frontend/src/lib/f
 type State string
 
 const (
-	StateAbsent      State = "absent"      // ни пакета firc, ни прежнего рантайма, ни fircd
-	StateLegacy      State = "legacy"      // прежний рантайм: идёт переезд
+	StateAbsent      State = "absent"      // ни пакета firc, ни fircd
 	StateReady       State = "ready"       // пакет firc подходящей версии
 	StateUnsupported State = "unsupported" // firc старой версии или fircd без пакета
 )
@@ -37,47 +36,30 @@ type Info struct {
 	State   State
 	Version string
 	Reason  string
-	// NoRuntime — legacy только по файлам: прежнего рантайма (пакета, скрипта,
-	// демона) нет, запускать и перезапускать нечего.
-	NoRuntime bool
 }
 
 const (
 	opkgInfoDir = "/opt/lib/opkg/info"
 	sbinFircd   = "/opt/sbin/fircd"
 	binFircd    = "/opt/bin/fircd"
-	fircConfDir = "/opt/etc/firc"
 )
 
-// legacyPackages — пакеты прежнего рантайма. Пакет awg-manager прежний рантайм,
-// только если в его списке есть /opt/sbin/fircd (сборка с рантаймом внутри).
-var legacyPackages = []string{"awgm-route", "awg-firc-runtime"}
+// ConfDir — каталог конфигурации пакета firc.
+const ConfDir = "/opt/etc/firc"
 
 // stampWindow — насколько свежую отметку времени кэш не принимает: повторная
 // запись в тот же такт часов ФС отметку не меняет.
 const stampWindow = 2 * time.Second
 
 // Detector определяет состояние пакета под корнем root ("" — сам роутер).
-// Результат кэшируется до смены отметок каталога opkg, firc.control, бинарей
-// и файлов прежнего формата в /opt/etc/firc.
+// Результат кэшируется до смены отметок каталога opkg, firc.control и бинарей.
 type Detector struct {
 	root string
 
-	mu       sync.Mutex
-	migrated func() bool
-	// ignoreFiles — снимок migrated для scan и кэша.
-	ignoreFiles bool
-	cached      bool
-	key         [9]fileStamp
-	result      Info
-}
-
-// SetMigrated — переезд хоть раз доходил до конца: признаки прежнего рантайма
-// по одним файлам больше не действуют (п. 6.1).
-func (d *Detector) SetMigrated(f func() bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.migrated = f
+	mu     sync.Mutex
+	cached bool
+	key    [6]fileStamp
+	result Info
 }
 
 // NewDetector создаёт детектор для установки под корнем root.
@@ -109,22 +91,18 @@ func stampOf(info os.FileInfo, err error) fileStamp {
 func (d *Detector) Detect() (Info, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	key := [9]fileStamp{
+	key := [6]fileStamp{
 		stampOf(os.Stat(d.path(opkgInfoDir))),
 		stampOf(os.Stat(d.path(filepath.Join(opkgInfoDir, PackageName+".control")))),
 		stampOf(os.Lstat(d.path(sbinFircd))),
 		stampOf(os.Stat(d.path(sbinFircd))),
 		stampOf(os.Lstat(d.path(binFircd))),
 		stampOf(os.Stat(d.path(binFircd))),
-		stampOf(os.Lstat(d.path(filepath.Join(fircConfDir, "awgm-ext.json")))),
-		stampOf(os.Stat(d.path(filepath.Join(fircConfDir, "tunnels.yaml")))),
-		stampOf(os.Lstat(d.path(initScript))),
 	}
-	ignore := d.migrated != nil && d.migrated()
-	if d.cached && d.key == key && d.ignoreFiles == ignore {
+	if d.cached && d.key == key {
 		return d.result, nil
 	}
-	d.cached, d.ignoreFiles = false, ignore
+	d.cached = false
 	info, err := d.scan()
 	if err != nil {
 		return Info{}, fmt.Errorf("состояние пакета firc: %w", err)
@@ -150,23 +128,6 @@ func (d *Detector) scan() (Info, error) {
 		names[e.Name()] = true
 	}
 
-	// Прежний рантайм проверяется первым: пока он в opkg, переезд не закончен,
-	// даже если пакет firc уже поставлен.
-	for _, pkg := range legacyPackages {
-		if names[pkg+".list"] {
-			return Info{State: StateLegacy}, nil
-		}
-	}
-	if names["awg-manager.list"] {
-		owns, err := listHas(filepath.Join(infoDir, "awg-manager.list"), sbinFircd)
-		if err != nil {
-			return Info{}, err
-		}
-		if owns {
-			return Info{State: StateLegacy}, nil
-		}
-	}
-
 	if names[PackageName+".control"] {
 		version, err := controlVersion(filepath.Join(infoDir, PackageName+".control"))
 		if err != nil {
@@ -177,25 +138,6 @@ func (d *Detector) scan() (Info, error) {
 				Reason: fmt.Sprintf("версия firc %s ниже минимальной %s", version, MinVersion)}, nil
 		}
 		return Info{State: StateReady, Version: version}, nil
-	}
-
-	// Пакета нет, а файлы прежнего рантайма лежат (его сняла прежняя панель,
-	// сохранив конфигурацию) — их переводит обычный переезд: пакет, поставленный
-	// поверх, встал бы с включённым веб-интерфейсом и отверг бы tunnels.yaml.
-	// Нечитаемый файл — не признак и не сбой детектора для всей панели:
-	// ошибку покажет «Установить» (Manager.install).
-	if files, _ := legacyFormat(d.path(fircConfDir)); len(files) > 0 && !d.ignoreFiles {
-		// Бинарь или скрипт вне opkg — рантайм есть (п. 6.1): запуск через
-		// S99firc и обычная парковка sing-box на старте.
-		runtime := false
-		for _, p := range []string{sbinFircd, binFircd, initScript} {
-			if _, err := os.Lstat(d.path(p)); err == nil {
-				runtime = true
-			} else if !os.IsNotExist(err) {
-				return Info{}, err
-			}
-		}
-		return Info{State: StateLegacy, Reason: "файлы прежнего рантайма без пакета", NoRuntime: !runtime}, nil
 	}
 
 	for _, p := range []string{sbinFircd, binFircd} {
@@ -249,25 +191,6 @@ func hasConfigVersion(path string) (bool, error) {
 	}
 	_, cv := top["configVersion"]
 	return cv, nil
-}
-
-// listHas — есть ли файл в списке пакета opkg. Снятый между чтением каталога и
-// списка пакет — «нет».
-func listHas(listPath, file string) (bool, error) {
-	data, err := os.ReadFile(listPath)
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		name, _, _ := strings.Cut(line, "\t") // новый opkg дописывает режим файла
-		if strings.TrimSpace(name) == file {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // controlVersion — поле Version из control-файла пакета; "" если его нет.
