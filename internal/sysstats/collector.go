@@ -116,9 +116,12 @@ func (c *Collector) tick() {
 	if cur, ok := c.readCPU(); ok {
 		if c.prev != nil && cur.total > c.prev.total {
 			dt := cur.total - c.prev.total
-			di := cur.idle - c.prev.idle
-			pct := float64(dt-di) / float64(dt) * 100
-			s.CPUPercent = &pct
+			// iowait может уменьшаться (proc(5)): idle назад или больше dt —
+			// замер пропускаем, иначе uint64 переполняется.
+			if cur.idle >= c.prev.idle && cur.idle-c.prev.idle <= dt {
+				pct := float64(dt-(cur.idle-c.prev.idle)) / float64(dt) * 100
+				s.CPUPercent = &pct
+			}
 		}
 		c.prev = &cur
 	}

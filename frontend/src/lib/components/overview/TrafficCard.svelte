@@ -2,10 +2,9 @@
 <script lang="ts">
 	import { TrafficChart } from '$lib/components/ui';
 	import { tunnels } from '$lib/stores/tunnels';
-	import { getTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
+	import { getTotalTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { m } from '$lib/i18n';
-	import { sumRates } from './sumRates';
 
 	const ids = $derived(($tunnels.data?.tunnels ?? []).filter((t) => isTunnelOn(t.status)).map((t) => t.id));
 	let tick = $state(0);
@@ -17,7 +16,7 @@
 
 	const total = $derived.by(() => {
 		void tick;
-		return sumRates(ids.map(getTrafficRates));
+		return getTotalTrafficRates(ids);
 	});
 </script>
 

@@ -212,6 +212,22 @@ export function getTrafficRates(tunnelId: string): { rx: number[]; tx: number[] 
 	};
 }
 
+/**
+ * Суммарный ряд по туннелям для «Обзора»: сырые 10-секундные ряды складываются
+ * по хвосту (последняя точка — «сейчас» у всех) и прореживаются уже суммой —
+ * иначе ряды разной длины прорежены с разным шагом и складываются не по времени.
+ */
+export function getTotalTrafficRates(tunnelIds: string[]): { rx: number[]; tx: number[] } {
+	const sum = (key: 'rxRates' | 'txRates'): number[] => {
+		const tails = tunnelIds.map((id) => (history.get(id)?.[key] ?? []).slice(-CARD_WINDOW_POINTS));
+		const len = Math.max(0, ...tails.map((t) => t.length));
+		const out = new Array<number>(len).fill(0);
+		for (const t of tails) t.forEach((v, i) => (out[len - t.length + i] += v));
+		return downsampleMax(out, CARD_DISPLAY_POINTS);
+	};
+	return { rx: sum('rxRates'), tx: sum('txRates') };
+}
+
 /** Aligned RX/TX slices for inline sparklines (list rows, compact headers). */
 export function getTrafficSparklineSeries(
 	tunnelId: string,

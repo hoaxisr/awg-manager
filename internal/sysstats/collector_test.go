@@ -133,3 +133,17 @@ func TestModelFromFunc(t *testing.T) {
 		t.Fatalf("model = %q, want empty", pub2.events[0].Model)
 	}
 }
+
+// iowait в /proc/stat может уменьшаться (proc(5)) — idle меньше прошлого не
+// должен давать переполнение и мусорный процент.
+func TestCPUIdleDecreaseStaysInRange(t *testing.T) {
+	c, pub, _, root := newTest(t, 1, nil)
+	writeProc(t, root, "cpu  100 0 100 800 50 0 0 0\n")
+	c.tick()
+	writeProc(t, root, "cpu  160 0 100 800 40 0 0 0\n")
+	c.tick()
+	got := pub.events[1].CPUPercent
+	if got != nil && (*got < 0 || *got > 100) {
+		t.Fatalf("cpu = %v, want within [0,100] or absent", *got)
+	}
+}

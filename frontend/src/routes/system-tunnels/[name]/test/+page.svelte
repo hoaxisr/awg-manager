@@ -11,7 +11,7 @@
 	mode="page"
 	targetId={tunnelName}
 	displayName={tunnelName}
-	backHref="/"
+	backHref="/tunnels"
 	backLabel={m.tunnels_back_to_list()}
 	subject="tunnel"
 />

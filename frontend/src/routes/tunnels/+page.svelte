@@ -724,7 +724,7 @@
 	}
 
 	$effect(() => {
-		const surface = $page.url.pathname === '/' ? activeTab : 'outside';
+		const surface = $page.url.pathname === '/tunnels' ? activeTab : 'outside';
 		if (surface === currentTunnelSurface) return;
 		currentTunnelSurface = surface;
 		tunnelSurfaceEntryNonce += 1;
@@ -734,7 +734,7 @@
 		const path = $page.url.pathname;
 		const tab = activeTab;
 		const entry = tunnelSurfaceEntryNonce;
-		if (path !== '/' || tab !== 'awg' || loading) return;
+		if (path !== '/tunnels' || tab !== 'awg' || loading) return;
 
 		const ids = activeAwgConnectivityIds();
 		if (!ids) return;
@@ -789,7 +789,7 @@
 		const path = $page.url.pathname;
 		const tab = activeTab;
 		const entry = tunnelSurfaceEntryNonce;
-		if (path !== '/') return;
+		if (path !== '/tunnels') return;
 
 		if (tab !== 'singbox' && tab !== 'subscriptions') return;
 
