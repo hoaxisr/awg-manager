@@ -1,17 +1,18 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { Button, type ButtonSize } from '$lib/components/ui';
+	import { Button, type ButtonSize, type ButtonVariant } from '$lib/components/ui';
 
 	interface Props {
 		label: string;
 		size?: ButtonSize;
+		variant?: ButtonVariant;
 		disabled?: boolean;
 		iconBefore?: Snippet;
 		/** Тело меню; получает close(), чтобы пункт закрыл меню до вызова действия. */
 		menu: Snippet<[() => void]>;
 	}
 
-	let { label, size = 'sm', disabled = false, iconBefore, menu }: Props = $props();
+	let { label, size = 'sm', variant = 'primary', disabled = false, iconBefore, menu }: Props = $props();
 
 	let open = $state(false);
 	let rootEl = $state<HTMLDivElement | null>(null);
@@ -48,7 +49,7 @@
 </script>
 
 <div class="dropdown-wrapper" bind:this={rootEl} aria-haspopup="menu" aria-expanded={open}>
-	<Button variant="primary" {size} {disabled} onclick={toggle} {iconBefore}>
+	<Button {variant} {size} {disabled} onclick={toggle} {iconBefore}>
 		{label}
 		{#snippet iconAfter()}
 			<svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">

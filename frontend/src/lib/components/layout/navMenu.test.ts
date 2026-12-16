@@ -5,10 +5,11 @@ import { NAV_SECTIONS, activeNavItemId } from './navMenu';
 const at = (href: string) => activeNavItemId(new URL('http://r' + href));
 
 const TABLE: [string, string][] = [
+	['overview', '/'],
 	['connections', '/diagnostics?tab=connections'],
 	['pingcheck', '/diagnostics?tab=monitoring'],
-	['tunnels', '/'],
-	['subscriptions', '/?tab=subscriptions'],
+	['tunnels', '/tunnels'],
+	['subscriptions', '/tunnels?tab=subscriptions'],
 	['warpscout', '/diagnostics?tab=warpscout'],
 	['srv-wireguard', '/servers'],
 	['srv-vless', '/servers'],
@@ -59,8 +60,9 @@ describe('navMenu', () => {
 		expect(at('/settings')).toBe('settings');
 		expect(at('/settings?tab=general')).toBe('settings');
 		expect(at('/settings?tab=updates')).toBe('updates');
-		expect(at('/')).toBe('tunnels');
-		expect(at('/?tab=singbox')).toBe('tunnels');
+		expect(at('/')).toBe('overview');
+		expect(at('/tunnels')).toBe('tunnels');
+		expect(at('/tunnels?tab=xray')).toBe('tunnels');
 	});
 
 	it('подсветка следует за фактическим URL после отскока', () => {

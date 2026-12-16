@@ -34,7 +34,7 @@
 	kind="singbox"
 	targetId={tunnelTag}
 	{displayName}
-	backHref="/?tab=singbox"
+	backHref="/tunnels?tab=singbox"
 	backLabel={m.tunnels_back_to_list()}
 	subject="tunnel"
 	iface={tunnel?.kernelInterface}

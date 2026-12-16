@@ -316,7 +316,7 @@
 				{singboxUpdating ? m.settings_integrations_updating() : m.common_update()}
 			</Button>
 		{:else}
-			<Button variant="secondary" size="sm" href="/?tab=singbox">{m.settings_integrations_open()}</Button>
+			<Button variant="secondary" size="sm" href="/tunnels?tab=singbox">{m.settings_integrations_open()}</Button>
 		{/if}
 		{#if onuninstallSingbox}
 			<Button

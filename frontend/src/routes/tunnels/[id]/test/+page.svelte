@@ -26,7 +26,7 @@
 	kind="awg"
 	targetId={tunnelId}
 	{displayName}
-	backHref="/"
+	backHref="/tunnels"
 	backLabel={m.tunnels_back_to_list()}
 	subject="tunnel"
 />

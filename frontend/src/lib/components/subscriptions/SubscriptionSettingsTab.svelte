@@ -158,7 +158,7 @@
 		deleting = true;
 		try {
 			await api.deleteSubscription(subscription.id);
-			goto('/?tab=subscriptions');
+			goto('/tunnels?tab=subscriptions');
 		} catch (e) {
 			const name = subscription.label || subscription.selectorTag || subscription.id;
 			if (!showOutboundReferencedError(e, name, m.tunnels_entity_subscription())) {

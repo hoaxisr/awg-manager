@@ -305,7 +305,7 @@
 	{:else if !subscription && error}
 		<div class="err">{uiText(error)}</div>
 	{:else if subscription}
-		<PageHeader title={subscriptionName(subscription)} backTo="/?tab=subscriptions" />
+		<PageHeader title={subscriptionName(subscription)} backTo="/tunnels?tab=subscriptions" />
 		{@const excludedCount = subscription.excludedMembers?.length ?? 0}
 		<Tabs
 			tabs={[

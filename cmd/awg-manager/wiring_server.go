@@ -890,6 +890,7 @@ func (a *app) setupShutdown() {
 	a.srv.AddShutdownHook(a.flushSaveOnShutdown)
 	a.srv.AddShutdownHook(a.ndmsDispatcher.Stop)
 	a.srv.AddShutdownHook(a.sysfsTrafficPoller.Stop)
+	a.srv.AddShutdownHook(a.sysStats.Stop)
 	a.srv.AddShutdownHook(a.ndmsMetricsPoller.Stop)
 	a.srv.AddShutdownHook(a.loggingService.Stop)
 	a.srv.AddShutdownHook(a.trafficHistory.Stop)

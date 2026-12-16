@@ -18,6 +18,7 @@ import (
 	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/sys/ndmsinfo"
+	"github.com/hoaxisr/awg-manager/internal/sysstats"
 	"github.com/hoaxisr/awg-manager/internal/traffic"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/systemtunnel"
 )
@@ -125,6 +126,15 @@ func (a *app) setupEventWiring() {
 	// шаг разрежается, публикация всё равно уходила бы в никуда.
 	a.sysfsTrafficPoller.SetClientCounter(a.eventBus)
 	a.sysfsTrafficPoller.Start()
+
+	// CPU и память для «Обзора»: читает /proc, только пока открыта панель.
+	a.sysStats = sysstats.New(a.eventBus, a.eventBus, func() string {
+		if v := ndmsinfo.Get(); v != nil {
+			return v.Model
+		}
+		return ""
+	})
+	a.sysStats.Start()
 
 	a.orch.SetEventBus(a.eventBus)
 	// Refresh the NDMS interface cache when a kernel tunnel is confirmed up:
