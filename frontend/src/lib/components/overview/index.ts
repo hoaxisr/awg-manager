@@ -1,3 +1,4 @@
 export { default as OverviewCard } from './OverviewCard.svelte';
 export { default as OverviewGrid } from './OverviewGrid.svelte';
 export { overviewOrder, DEFAULT_ORDER, type OverviewCardId } from './cardOrder';
+export { default as TunnelsCard } from './TunnelsCard.svelte';

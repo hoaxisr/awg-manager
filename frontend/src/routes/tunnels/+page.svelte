@@ -65,6 +65,7 @@
 	import type { ExternalTunnel, Subscription, SubscriptionMember, SystemTunnel, TunnelListItem } from '$lib/types';
 	import { formatDuration, formatRelativeTime, secondsSince } from '$lib/utils/format';
 	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
+	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import {
 		awgConnectivityDown,
 		awgListShowsPingButton,
@@ -301,7 +302,7 @@
 		if (!tunnel) return;
 		// needs_start is NOT "on" — it means "intent up but not actually running",
 		// so the toggle should show OFF and the click should fire Start, not Stop.
-		const isOn = ['running', 'starting', 'broken'].includes(tunnel.status);
+		const isOn = isTunnelOn(tunnel.status);
 		toggleLoading = { ...toggleLoading, [id]: true };
 		try {
 			if (isOn) {
