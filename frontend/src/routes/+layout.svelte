@@ -372,13 +372,11 @@
 		authenticated={$isAuthenticated}
 		authDisabled={$auth.authDisabled}
 		username={$auth.login}
-		theme={$theme}
 		{currentVersion}
 		versionPending={$isAuthenticated && updateFetchState === 'loading'}
 		{hasUpdate}
 		{isPreRelease}
 		bind:mobileMenuOpen
-		onToggleThemeMode={() => theme.toggleMode()}
 		onLogout={() => auth.logout()}
 		onOpenDonate={openDonateModal}
 	/>

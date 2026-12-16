@@ -283,7 +283,6 @@
     padding-bottom: 0.25rem;
   }
 
-  :global(html.light) .row.expanded,
   :global([data-theme="light"]) .row.expanded {
     background: rgba(0, 0, 0, 0.03);
   }

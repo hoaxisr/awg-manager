@@ -1,3 +1,4 @@
+import { theme, readThemeTokens } from '$lib/stores/theme';
 type ThemeTokenMap = Record<string, string>;
 
 export type XtermTheme = {
@@ -201,4 +202,21 @@ export function buildXtermTheme(tokens: ThemeTokenMap): XtermTheme {
 		brightCyan: brightVariant(cyan, dark),
 		brightWhite,
 	};
+}
+
+/** CSS-переменные, из которых строится тема xterm. */
+const XTERM_TOKEN_KEYS = [
+	'--color-accent',
+	'--color-bg-hover',
+	'--color-bg-primary',
+	'--color-error',
+	'--color-info',
+	'--color-success',
+	'--color-text-primary',
+	'--color-warning',
+];
+
+/** Подписка на смену режима: тема xterm из вычисленных CSS-переменных активной темы. */
+export function subscribeXtermTheme(apply: (t: XtermTheme) => void): () => void {
+	return theme.subscribe(() => apply(buildXtermTheme(readThemeTokens(XTERM_TOKEN_KEYS))));
 }

@@ -5,11 +5,10 @@
 	import BrandLogoMark from './BrandLogoMark.svelte';
 	import SaveStatusLed from './SaveStatusLed.svelte';
 	import NotificationCenter from './NotificationCenter.svelte';
-	import type { ThemeState } from '$lib/stores/theme';
 	import { handleVersionBadgeClick } from '$lib/utils/versionBadgeEasterEgg';
 	import { UPDATE_SETTINGS_HREF } from '$lib/utils/settingsLink';
 	import { m } from '$lib/i18n';
-	import { Sun, Moon, Heart, LogOut, X, Menu, Terminal, ChevronRight } from 'lucide-svelte';
+	import { Heart, LogOut, X, Menu, Terminal, ChevronRight } from 'lucide-svelte';
 
 	type NavItem = {
 		href: string;
@@ -51,14 +50,12 @@
 		authenticated: boolean;
 		authDisabled?: boolean;
 		username?: string | null;
-		theme?: ThemeState;
 		currentVersion?: string;
 		/** Первый запрос версии ещё идёт — показываем плейсхолдер вместо пустоты. */
 		versionPending?: boolean;
 		hasUpdate?: boolean;
 		isPreRelease?: boolean;
 		mobileMenuOpen?: boolean;
-		onToggleThemeMode: () => void;
 		onLogout: () => void;
 		onOpenDonate: () => void;
 	}
@@ -67,25 +64,11 @@
 		authenticated,
 		authDisabled = false,
 		username = null,
-		theme = {
-			preset: 'legacy',
-			modePreference: 'dark',
-			mode: 'dark',
-			legacyMode: 'dark',
-			custom: {
-				accent: '#8b5cf6',
-				background: '#111827',
-				text: '#f8fafc',
-			},
-			label: 'AWGM - Legacy',
-			supportsModeToggle: true,
-		},
 		currentVersion = '',
 		versionPending = false,
 		hasUpdate = false,
 		isPreRelease = false,
 		mobileMenuOpen = $bindable(false),
-		onToggleThemeMode,
 		onLogout,
 		onOpenDonate,
 	}: Props = $props();
@@ -109,8 +92,6 @@
 		mobileMenuOpen = !mobileMenuOpen;
 	}
 
-	/** Для Neo вторая ветка визуально тёмная, но `mode` остаётся dark ради color-scheme — в шапке показываем legacyMode */
-	const themeDisplayMode = $derived(theme.preset === 'neo' ? theme.legacyMode : theme.mode);
 
 	const onSettingsPage = $derived($page.url.pathname.startsWith('/settings'));
 	const versionClickableOnSettings = $derived(onSettingsPage);
@@ -124,18 +105,6 @@
 		});
 	}
 
-	// Целые фразы, а не склейка «на ${next} тему»: падежи и порядок слов
-	// у языков разные, переводчику нужна фраза целиком.
-	const themeButtonLabel = $derived.by(() => {
-		const inputs = { theme: theme.label };
-		const toDark = themeDisplayMode === 'light';
-		if (theme.modePreference === 'system') {
-			return toDark
-				? m.header_theme_system_to_dark(inputs)
-				: m.header_theme_system_to_light(inputs);
-		}
-		return toDark ? m.header_theme_to_dark(inputs) : m.header_theme_to_light(inputs);
-	});
 </script>
 
 <header class="app-header" class:unauthenticated={!authenticated}>
@@ -218,15 +187,6 @@
 				</IconButton>
 			{/if}
 
-			{#if theme.preset !== 'custom'}
-				<IconButton ariaLabel={themeButtonLabel} onclick={onToggleThemeMode}>
-					{#if themeDisplayMode === 'dark'}
-						<Sun size={16} aria-hidden="true" />
-					{:else}
-						<Moon size={16} aria-hidden="true" />
-					{/if}
-				</IconButton>
-			{/if}
 
 			{#if authenticated}
 				<IconButton variant="warm" ariaLabel={m.header_donate()} onclick={onOpenDonate}>

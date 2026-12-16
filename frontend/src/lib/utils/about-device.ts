@@ -121,7 +121,7 @@ function estimatePageZoom(): string {
 }
 
 export function formatAwgmTheme(theme: ThemeState | null): string {
-	return theme ? `${theme.label} (${theme.mode})` : '—';
+	return theme ? `${theme.preference} (${theme.mode})` : '—';
 }
 
 /** Фактически применённая ширина (data-layout-compact на html). */

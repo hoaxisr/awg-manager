@@ -14,7 +14,6 @@ const baseProps = {
 	authenticated: true,
 	username: 'admin',
 	currentVersion: '2.20.0',
-	onToggleThemeMode: () => {},
 	onLogout: () => {},
 	onOpenDonate: () => {},
 };
@@ -52,30 +51,4 @@ describe('AppHeader i18n', () => {
 		expect(mobileNav.textContent).toContain('Log out');
 	});
 
-	it('подпись кнопки темы — целая фраза под каждый случай', () => {
-		const theme = {
-			preset: 'legacy' as const,
-			modePreference: 'dark' as const,
-			mode: 'dark' as const,
-			legacyMode: 'dark' as const,
-			custom: { accent: '#8b5cf6', background: '#111827', text: '#f8fafc' },
-			label: 'AWGM - Legacy',
-			supportsModeToggle: true,
-		};
-		const { rerender } = render(AppHeader, { props: { ...baseProps, theme } });
-		expect(
-			screen.getByRole('button', {
-				name: 'Переключить AWGM - Legacy на светлую тему. Сейчас тёмная.',
-			}),
-		).toBeTruthy();
-
-		locale.set('en');
-		rerender({ ...baseProps, theme: { ...theme, modePreference: 'system' } });
-		flushSync();
-		expect(
-			screen.getByRole('button', {
-				name: 'Switch AWGM - Legacy from system to the light theme. Currently dark (system).',
-			}),
-		).toBeTruthy();
-	});
 });

@@ -81,138 +81,82 @@ async function initThemeStore() {
 }
 
 function latestState(spy: ReturnType<typeof vi.fn>) {
-	const current = spy.mock.calls.at(-1)?.[0] as
-		| {
-			preset: string;
-			modePreference: string;
-			legacyMode: string;
-			mode: string;
-		}
-		| undefined;
+	const current = spy.mock.calls.at(-1)?.[0] as { preference: string; mode: string } | undefined;
 	if (!current) throw new Error('Theme state is missing');
 	return current;
 }
 
-
-describe('theme store system mode', () => {
+describe('theme store', () => {
 	beforeEach(() => {
 		vi.stubGlobal('localStorage', createLocalStorageMock());
 		installMatchMediaMock(false);
+		document.documentElement.removeAttribute('data-theme');
+		document.documentElement.removeAttribute('style');
 		document.head.innerHTML = `
-			<meta name="theme-color" content="#1a1b26" />
+			<meta name="theme-color" content="#000000" />
 			<meta name="apple-mobile-web-app-status-bar-style" content="black" />
 		`;
 	});
 
-	it('uses system mode by default when storage is empty', async () => {
+	it('по умолчанию system и режим по prefers-color-scheme', async () => {
 		installMatchMediaMock(true);
 		const { theme } = await initThemeStore();
-		const state = vi.fn();
-		const unsub = theme.subscribe(state);
-		const current = latestState(state);
-
-		expect(current.modePreference).toBe('system');
-		expect(current.legacyMode).toBe('light');
-		expect(current.mode).toBe('light');
-
-		unsub();
+		const spy = vi.fn();
+		theme.subscribe(spy);
+		expect(latestState(spy)).toEqual({ preference: 'system', mode: 'light' });
+		expect(document.documentElement.dataset.theme).toBe('light');
 	});
 
-	it('migrates legacy string/object storage to explicit dark/light mode', async () => {
-		localStorage.setItem('awg-manager-theme', 'dark');
-		let module = await initThemeStore();
-		let state = vi.fn();
-		let unsub = module.theme.subscribe(state);
-		let current = latestState(state);
-
-		expect(current.modePreference).toBe('dark');
-		expect(current.legacyMode).toBe('dark');
-
-		unsub();
-
-		localStorage.setItem(
-			'awg-manager-theme',
-			JSON.stringify({
-				preset: 'neo',
-				legacyMode: 'light',
-				custom: { accent: '#123456', background: '#111111', text: '#eeeeee' },
-			}),
-		);
-		module = await initThemeStore();
-		state = vi.fn();
-		unsub = module.theme.subscribe(state);
-		current = latestState(state);
-
-		expect(current.preset).toBe('neo');
-		expect(current.modePreference).toBe('light');
-		expect(current.legacyMode).toBe('light');
-
-		unsub();
+	it('переносит режим из хранилища 2.x', async () => {
+		const cases: [string, string][] = [
+			['{"preset":"neo","modePreference":"dark","custom":{}}', 'dark'],
+			['{"preset":"custom","legacyMode":"light"}', 'light'],
+			['light', 'light'],
+			['{не json', 'system'],
+			['{"preset":"mint","modePreference":"purple"}', 'system'],
+		];
+		for (const [stored, expected] of cases) {
+			localStorage.setItem('awg-manager-theme', stored);
+			const { theme } = await initThemeStore();
+			const spy = vi.fn();
+			theme.subscribe(spy);
+			expect(latestState(spy).preference, stored).toBe(expected);
+			expect(localStorage.getItem('awg-manager-theme'), stored).toBe(expected);
+		}
 	});
 
-	it('follows system changes in realtime when modePreference is system', async () => {
+	it('setMode пишет хранилище и data-theme, ставит color-scheme и meta theme-color', async () => {
 		const { theme } = await initThemeStore();
-		const state = vi.fn();
-		const unsub = theme.subscribe(state);
-
-		let current = latestState(state);
-		expect(current.modePreference).toBe('system');
-		expect(current.legacyMode).toBe('dark');
-
-		emitSystemPreference(true);
-		current = latestState(state);
-		expect(current.modePreference).toBe('system');
-		expect(current.legacyMode).toBe('light');
-		expect(current.mode).toBe('light');
-
-		unsub();
-	});
-
-	it('ignores system changes when explicit dark/light is selected', async () => {
-		localStorage.setItem(
-			'awg-manager-theme',
-			JSON.stringify({
-				preset: 'legacy',
-				modePreference: 'dark',
-				custom: { accent: '#8b5cf6', background: '#111827', text: '#f8fafc' },
-			}),
-		);
-		const { theme } = await initThemeStore();
-		const state = vi.fn();
-		const unsub = theme.subscribe(state);
-
-		let current = latestState(state);
-		expect(current.modePreference).toBe('dark');
-		expect(current.legacyMode).toBe('dark');
-
-		emitSystemPreference(true);
-		current = latestState(state);
-		expect(current.modePreference).toBe('dark');
-		expect(current.legacyMode).toBe('dark');
-		expect(current.mode).toBe('dark');
-
-		unsub();
-	});
-
-	it('updates theme-color and apple status-bar metadata for each active theme', async () => {
-		const { theme } = await initThemeStore();
-		const state = vi.fn();
-		const unsub = theme.subscribe(state);
-
-		const themeMeta = document.querySelector('meta[name="theme-color"]');
-		const appleMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
-
-		expect(themeMeta?.getAttribute('content')).toBe('#16161e');
-		expect(appleMeta?.getAttribute('content')).toBe('black');
-
-		theme.setPreset('mint');
-		expect(themeMeta?.getAttribute('content')).toBe('#3b4252');
-		expect(appleMeta?.getAttribute('content')).toBe('black');
-
+		theme.setMode('dark');
+		expect(localStorage.getItem('awg-manager-theme')).toBe('dark');
+		expect(document.documentElement.dataset.theme).toBe('dark');
+		expect(document.documentElement.style.colorScheme).toBe('dark');
+		expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#1e2533');
 		theme.setMode('light');
-		expect(themeMeta?.getAttribute('content')).toBe('#f0f0f3');
-		expect(appleMeta?.getAttribute('content')).toBe('default');
+		expect(document.documentElement.dataset.theme).toBe('light');
+		expect(document.documentElement.style.colorScheme).toBe('light');
+		expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#ffffff');
+		expect(
+			document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.getAttribute('content'),
+		).toBe('default');
+	});
 
-		unsub();
+	it('system следует за сменой системной темы, явный режим — нет', async () => {
+		const { theme } = await initThemeStore();
+		const spy = vi.fn();
+		theme.subscribe(spy);
+		expect(latestState(spy).mode).toBe('dark');
+		emitSystemPreference(true);
+		expect(latestState(spy).mode).toBe('light');
+		theme.setMode('dark');
+		emitSystemPreference(false);
+		emitSystemPreference(true);
+		expect(latestState(spy)).toEqual({ preference: 'dark', mode: 'dark' });
+	});
+
+	it('не ставит инлайн-переменные --color-* на html', async () => {
+		await initThemeStore();
+		expect(document.documentElement.style.getPropertyValue('--color-accent')).toBe('');
+		expect(document.documentElement.style.getPropertyValue('--color-bg-primary')).toBe('');
 	});
 });

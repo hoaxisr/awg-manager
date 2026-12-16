@@ -112,7 +112,6 @@
     background: rgba(247, 118, 168, 0.1);
     color: #f7a8ce;
   }
-  :global(html.light) .variant-warm:hover:not(:disabled):not(.is-disabled),
   :global([data-theme="light"]) .variant-warm:hover:not(:disabled):not(.is-disabled) {
     color: #c2185b;
   }

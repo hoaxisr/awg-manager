@@ -4,6 +4,7 @@
    ложится на элементы копии поверх её scoped-стилей. */
 @source not './lib/firc-ui';
 @import '@skeletonlabs/skeleton';
+@import './lib/styles/ndw-tokens.css';
 @import './lib/styles/route-actions.css';
 @import './lib/styles/tunnel-layout.css';
 @import './lib/components/servers/serverCardShared.css';
@@ -96,42 +97,44 @@
 
 /* ─── Design tokens (Tailwind v4 @theme — single source of truth) ─── */
 @theme {
-  /* Colors — semantic */
-  --color-accent: #7aa2f7;
-  --color-accent-hover: #6e8bbb;
-  --color-success: #9ece6a;
-  --color-error: #f7768e;
-  --color-warning: #e0af68;
-  --color-info: #7dcfff;
+  /* Colors — semantic. Значения — палитра ndw-ui-kit (lib/styles/ndw-tokens.css),
+     тёмная переопределяет --ndwu-* под [data-theme='dark']; роли ступеней — по
+     токенам компонентов кита (card-bg gray-0, card-color gray-80, рамка gray-20). */
+  --color-accent: var(--ndwu-color-brand-50);
+  --color-accent-hover: var(--ndwu-color-brand-60);
+  --color-success: var(--ndwu-color-green-70);
+  --color-error: var(--ndwu-color-red-50);
+  --color-warning: var(--ndwu-color-yellow-60);
+  --color-info: var(--ndwu-color-brand-50);
 
-  /* Surfaces — Tokyo Night ramp: editor → sidebar/inset → highlight */
-  --color-bg-primary: #1a1b26;
-  --color-bg-secondary: #16161e;
-  --color-bg-tertiary: #24283b;
-  --color-bg-hover: #292e42;
+  /* Surfaces: фон страницы → карточка/шапка → подложка → наведение */
+  --color-bg-primary: var(--ndwu-color-gray-10);
+  --color-bg-secondary: var(--ndwu-color-gray-0);
+  --color-bg-tertiary: var(--ndwu-color-gray-5);
+  --color-bg-hover: var(--ndwu-color-gray-15);
   /** Settings cards/panels — inset (secondary); controls — highlight (tertiary) */
   --color-settings-surface-bg: var(--color-bg-secondary);
-  /** Settings controls — highlight layer; light theme uses darker inset (tertiary) */
+  /** Settings controls — highlight layer */
   --color-settings-control-bg: var(--color-bg-tertiary);
   /** Icon tile on route cards — contrasts with --color-bg-secondary card surface */
   --color-icon-tile-bg: var(--color-bg-tertiary);
 
   /* Text */
-  --color-text-primary: #c0caf5;
-  --color-text-secondary: #a9b1d6;
-  --color-text-muted: #737aa2;
+  --color-text-primary: var(--ndwu-color-gray-80);
+  --color-text-secondary: var(--ndwu-color-gray-60);
+  --color-text-muted: var(--ndwu-color-gray-50);
 
   /* Borders */
-  --color-border: #3b4261;
-  --color-border-hover: #565f89;
+  --color-border: var(--ndwu-color-gray-20);
+  --color-border-hover: var(--ndwu-color-brand-30);
 
   /* Typography */
   --font-sans: 'Twemoji Country Flags', 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: 'Twemoji Country Flags', 'IBM Plex Mono', 'SF Mono', SFMono-Regular, ui-monospace, monospace;
 
-  /* Radii — bumped 8/4 → 12/6 per design */
-  --radius: 12px;
-  --radius-sm: 6px;
+  /* Radii — ndw-ui-kit radius-L / radius-S */
+  --radius: 8px;
+  --radius-sm: 4px;
   --radius-pill: 999px;
 
   /* Motion */
@@ -139,10 +142,10 @@
   --t-med: 200ms;
 
   /* Shadow */
-  --shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  --shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 
   /* Tunneled row tint (3% accent wash for tables) */
-  --color-tunneled-row: rgba(122, 162, 247, 0.03);
+  --color-tunneled-row: color-mix(in srgb, var(--color-accent) 4%, transparent);
 
   /* Semantic tints — derived from semantic colors so light theme tracks automatically */
   --color-error-tint: color-mix(in srgb, var(--color-error) 18%, transparent);
@@ -196,32 +199,13 @@
   --settings-gap: 0.765rem;
 }
 
-/* ─── Light theme override ─── */
-html.light, [data-theme="light"] {
-  --color-accent: #4f6e9c;
-  --color-accent-hover: #6082b0;
-  --color-success: #5b8568;
-  --color-error: #9a4f60;
-  --color-warning: #a07a3f;
-  --color-info: #547e91;
-
-  --color-bg-primary: #e9e9ed;
-  --color-bg-secondary: #f0f0f3;
-  --color-bg-tertiary: #d5d6db;
-  --color-bg-hover: #cacbd2;
-  --color-settings-surface-bg: var(--color-bg-secondary);
-  --color-settings-control-bg: var(--color-bg-tertiary);
-
-  --color-text-primary: #343b58;
-  --color-text-secondary: #434754;
-  --color-text-muted: #545760;
-
-  --color-border: #b8b9c0;
-  --color-border-hover: #9a9ba2;
-
-  --shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-
-  --color-tunneled-row: rgba(46, 125, 233, 0.05);
+/* ─── Тёмная: у кита gray-10 тёмной = #000 и gray-5 = #16181f — фон страницы
+   берём gray-5 (темнее карточки gray-0), подложку и наведение — gray-15/gray-20 ─── */
+[data-theme='dark'] {
+  --color-bg-primary: var(--ndwu-color-gray-5);
+  --color-bg-tertiary: var(--ndwu-color-gray-15);
+  --color-bg-hover: var(--ndwu-color-gray-20);
+  --shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
 }
 
 /* ─── Backwards-compatible aliases (will be removed phase-by-phase) ─── */
