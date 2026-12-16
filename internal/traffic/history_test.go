@@ -48,11 +48,12 @@ func TestCounterReset(t *testing.T) {
 	h.tunnels["t1"].lastTime -= 5
 	h.mu.Unlock()
 
-	// Counter reset (rxBytes decreased) — should be skipped.
+	// Counter reset (rxBytes decreased) — rate unknown: a single zero point
+	// marks the reset moment (next segment starts there, see Buckets).
 	h.Feed("t1", 500, 3000)
 	pts := h.Get("t1", time.Hour, 0)
-	if len(pts) != 0 {
-		t.Fatalf("expected 0 points after counter reset, got %d", len(pts))
+	if len(pts) != 1 || pts[0].RxRate != 0 || pts[0].TxRate != 0 {
+		t.Fatalf("expected one zero point after counter reset, got %+v", pts)
 	}
 }
 

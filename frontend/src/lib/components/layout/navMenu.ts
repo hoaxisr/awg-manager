@@ -23,6 +23,7 @@ export const NAV_SECTIONS: NavSection[] = [
 		icon: 'stat',
 		items: [
 			{ id: 'overview', label: m.nav_item_overview, href: '/' },
+			{ id: 'traffic', label: m.nav_item_traffic, href: '/traffic' },
 			{ id: 'connections', label: m.nav_item_connections, href: '/diagnostics?tab=connections' },
 			{ id: 'pingcheck', label: m.nav_item_pingcheck, href: '/diagnostics?tab=monitoring' },
 		],

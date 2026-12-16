@@ -2427,6 +2427,30 @@ const api_TerminalStatusResponse: v.GenericSchema = v.looseObject({
 	sessionActive: v.optional(v.nullable(v.boolean())),
 });
 
+const api_TrafficMonitorBucket: v.GenericSchema = v.looseObject({
+	rx: v.optional(v.nullable(v.number())),
+	t: v.optional(v.nullable(v.number())),
+	tx: v.optional(v.nullable(v.number())),
+});
+
+const api_TrafficMonitorData: v.GenericSchema = v.looseObject({
+	now: v.optional(v.nullable(v.number())),
+	period: v.optional(v.nullable(v.string())),
+	stepSec: v.optional(v.nullable(v.number())),
+	tunnels: v.optional(v.nullable(v.array(v.lazy(() => api_TrafficMonitorTunnel)))),
+});
+
+const api_TrafficMonitorResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => api_TrafficMonitorData))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
+const api_TrafficMonitorTunnel: v.GenericSchema = v.looseObject({
+	buckets: v.optional(v.nullable(v.array(v.lazy(() => api_TrafficMonitorBucket)))),
+	id: v.optional(v.nullable(v.string())),
+	name: v.optional(v.nullable(v.string())),
+});
+
 const api_TunnelConnectionInfoDTO: v.GenericSchema = v.looseObject({
 	count: v.optional(v.nullable(v.number())),
 	interface: v.optional(v.nullable(v.string())),
@@ -3364,6 +3388,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /test/ip/services": v.lazy(() => api_IPServicesResponse),
 	"GET /test/speed": v.lazy(() => api_SpeedTestResultResponse),
 	"GET /test/speed/servers": v.lazy(() => api_SpeedTestInfoResponse),
+	"GET /traffic/monitor": v.lazy(() => api_TrafficMonitorResponse),
 	"GET /tunnels/all": v.lazy(() => api_TunnelsAllResponse),
 	"GET /tunnels/get": v.lazy(() => api_TunnelDetailResponse),
 	"GET /tunnels/list": v.lazy(() => api_TunnelListResponse),

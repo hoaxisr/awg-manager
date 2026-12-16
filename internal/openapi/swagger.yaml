@@ -6699,6 +6699,58 @@ definitions:
       enabled:
         type: boolean
     type: object
+  api.TrafficMonitorBucket:
+    properties:
+      rx:
+        example: 52428800
+        type: integer
+      t:
+        example: 1734372000
+        type: integer
+      tx:
+        example: 1048576
+        type: integer
+    type: object
+  api.TrafficMonitorData:
+    properties:
+      now:
+        description: |-
+          Now — момент ответа (unix с): последний интервал содержит его и ещё не
+          закончился, скорость в нём — на (now - t), а не на stepSec.
+        example: 1734372030
+        type: integer
+      period:
+        example: 1h
+        type: string
+      stepSec:
+        example: 60
+        type: integer
+      tunnels:
+        items:
+          $ref: '#/definitions/api.TrafficMonitorTunnel'
+        type: array
+    type: object
+  api.TrafficMonitorResponse:
+    properties:
+      data:
+        $ref: '#/definitions/api.TrafficMonitorData'
+      success:
+        example: true
+        type: boolean
+    type: object
+  api.TrafficMonitorTunnel:
+    properties:
+      buckets:
+        items:
+          $ref: '#/definitions/api.TrafficMonitorBucket'
+        type: array
+      id:
+        example: awg1
+        type: string
+      name:
+        example: WARP
+        type: string
+    type: object
   api.TunnelConnectionInfoDTO:
     properties:
       count:
@@ -20667,6 +20719,34 @@ paths:
       summary: Speed test stream
       tags:
       - test
+  /traffic/monitor:
+    get:
+      parameters:
+      - description: 3m, 1h, 3h, or 24h
+        in: query
+        name: period
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.TrafficMonitorResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Traffic monitor
+      tags:
+      - tunnels
   /tunnels/all:
     get:
       produces:

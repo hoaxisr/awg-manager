@@ -376,6 +376,7 @@ func (s *Server) registerTunnelRoutes(mux *http.ServeMux, h *routeHandlers) {
 	mux.HandleFunc("/api/tunnels/export-all", h.guarded(h.tunnelsHandler.ExportAll))
 	mux.HandleFunc("/api/tunnels/replace", h.guarded(h.tunnelsHandler.ReplaceConf))
 	mux.HandleFunc("/api/tunnels/traffic", h.guarded(h.tunnelsHandler.Traffic))
+	mux.HandleFunc("/api/traffic/monitor", h.guarded(h.tunnelsHandler.TrafficMonitor))
 
 	// Control operations (protected + boot guarded)
 	mux.HandleFunc("/api/control/start", h.guarded(h.controlHandler.Start))
