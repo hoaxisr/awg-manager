@@ -5,6 +5,7 @@ import { averages, barSeries, tunnelColor } from './monitorSeries';
 const data: TrafficMonitorData = {
 	period: '3m',
 	stepSec: 10,
+	now: 120, // последний интервал [110,120) завершён
 	tunnels: [
 		{ id: 'a', name: 'WARP', buckets: [{ t: 100, rx: 100, tx: 0 }, { t: 110, rx: 0, tx: 0 }] },
 		{ id: 'b', name: 'Дом', buckets: [{ t: 100, rx: 0, tx: 50 }, { t: 110, rx: 500, tx: 500 }] },
@@ -23,6 +24,15 @@ describe('barSeries', () => {
 	});
 	it('нет туннелей — пустой ряд', () => {
 		expect(barSeries({ ...data, tunnels: [] }, 'speed')).toEqual([]);
+	});
+});
+
+describe('незавершённый последний интервал', () => {
+	it('скорость последнего столбца — на прошедшее время, не на шаг', () => {
+		expect(barSeries({ ...data, now: 112 }, 'speed')[1].parts[1].value).toBe(500);
+	});
+	it('средняя — на фактическую длину окна', () => {
+		expect(averages({ ...data, now: 112 })[0]).toEqual({ id: 'b', name: 'Дом', rx: 500 / 12, tx: 550 / 12 });
 	});
 });
 

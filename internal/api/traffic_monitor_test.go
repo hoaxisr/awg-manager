@@ -47,6 +47,7 @@ type monitorResp struct {
 	Data struct {
 		Period  string `json:"period"`
 		StepSec int    `json:"stepSec"`
+		Now     int64  `json:"now"`
 		Tunnels []struct {
 			ID      string           `json:"id"`
 			Name    string           `json:"name"`
@@ -88,5 +89,14 @@ func TestTrafficMonitor_NoHistoryWired(t *testing.T) {
 	r := decodeMonitor(t, getMonitor(monitorHandler(t, false), "3m"))
 	if r.Data.StepSec != 10 || len(r.Data.Tunnels) != 2 || len(r.Data.Tunnels[0].Buckets) != 18 {
 		t.Fatalf("got %+v", r.Data)
+	}
+}
+
+// now — чтобы фронт делил незавершённый последний интервал на прошедшее время.
+func TestTrafficMonitor_ReturnsNowInsideLastBucket(t *testing.T) {
+	r := decodeMonitor(t, getMonitor(monitorHandler(t, true), "3m"))
+	last := r.Data.Tunnels[0].Buckets[len(r.Data.Tunnels[0].Buckets)-1].Start
+	if r.Data.Now < last || r.Data.Now >= last+10 {
+		t.Fatalf("now %d not inside last bucket [%d,%d)", r.Data.Now, last, last+10)
 	}
 }

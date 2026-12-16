@@ -2434,6 +2434,7 @@ const api_TrafficMonitorBucket: v.GenericSchema = v.looseObject({
 });
 
 const api_TrafficMonitorData: v.GenericSchema = v.looseObject({
+	now: v.optional(v.nullable(v.number())),
 	period: v.optional(v.nullable(v.string())),
 	stepSec: v.optional(v.nullable(v.number())),
 	tunnels: v.optional(v.nullable(v.array(v.lazy(() => api_TrafficMonitorTunnel)))),

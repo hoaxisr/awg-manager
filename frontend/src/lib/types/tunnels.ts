@@ -382,5 +382,7 @@ export type MonitorPeriod = '3m' | '1h' | '3h' | '24h';
 export interface TrafficMonitorData {
 	period: MonitorPeriod;
 	stepSec: number;
+	/** Момент ответа, unix с: последний интервал ещё идёт. */
+	now: number;
 	tunnels: { id: string; name: string; buckets: { t: number; rx: number; tx: number }[] }[];
 }

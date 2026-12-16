@@ -48,10 +48,12 @@ func New() *History {
 
 // Feed records a new byte-counter snapshot for a tunnel.
 // The first call per tunnel is a baseline (no point emitted).
-// Counter resets (dRx < 0 or dTx < 0) are skipped.
+// Counter resets (dRx < 0 or dTx < 0) emit a zero point at the reset moment.
 func (h *History) Feed(tunnelID string, rxBytes, txBytes int64) {
-	now := time.Now().Unix()
+	h.feedAt(tunnelID, time.Now().Unix(), rxBytes, txBytes)
+}
 
+func (h *History) feedAt(tunnelID string, now, rxBytes, txBytes int64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -82,8 +84,11 @@ func (h *History) Feed(tunnelID string, rxBytes, txBytes int64) {
 	th.lastTx = txBytes
 	th.lastTime = now
 
-	// Counter reset — skip this point.
+	// Counter reset (tunnel restart): rate unknown for this interval. A zero
+	// point at the reset moment starts the next segment here — otherwise the
+	// next rate would be spread over the whole outage before the reset.
 	if dRx < 0 || dTx < 0 {
+		th.points = append(th.points, Point{Timestamp: now})
 		return
 	}
 

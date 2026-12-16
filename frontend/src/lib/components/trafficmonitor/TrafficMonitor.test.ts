@@ -7,7 +7,7 @@ vi.mock('$lib/api/client', () => ({ api: { getTrafficMonitor: h.get } }));
 
 import TrafficMonitor from './TrafficMonitor.svelte';
 
-const resp = (tunnels: TrafficMonitorData['tunnels']): TrafficMonitorData => ({ period: '3m', stepSec: 10, tunnels });
+const resp = (tunnels: TrafficMonitorData['tunnels']): TrafficMonitorData => ({ period: '3m', stepSec: 10, now: 110, tunnels });
 
 afterEach(() => vi.clearAllMocks());
 

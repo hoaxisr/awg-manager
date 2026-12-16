@@ -5,18 +5,24 @@ export type MonitorMode = 'speed' | 'traffic';
 /** Столбцы: в каждом — доля каждого туннеля (скорость в байт/с или объём в байтах). */
 export function barSeries(d: TrafficMonitorData, mode: MonitorMode): { t: number; parts: { id: string; value: number }[] }[] {
 	if (d.tunnels.length === 0) return [];
-	const div = mode === 'speed' ? d.stepSec : 1;
-	return d.tunnels[0].buckets.map((b, i) => ({
-		t: b.t,
-		parts: d.tunnels.map((tn) => ({ id: tn.id, value: (tn.buckets[i].rx + tn.buckets[i].tx) / div })),
-	}));
+	const n = d.tunnels[0].buckets.length;
+	return d.tunnels[0].buckets.map((b, i) => {
+		const div = mode === 'speed' ? (i === n - 1 ? lastSpan(d) : d.stepSec) : 1;
+		return { t: b.t, parts: d.tunnels.map((tn) => ({ id: tn.id, value: (tn.buckets[i].rx + tn.buckets[i].tx) / div })) };
+	});
+}
+
+/** Прошедшая часть последнего (ещё идущего) интервала, с: от 1 до stepSec. */
+function lastSpan(d: TrafficMonitorData): number {
+	const last = d.tunnels[0]?.buckets.at(-1);
+	return last ? Math.min(d.stepSec, Math.max(1, d.now - last.t)) : d.stepSec;
 }
 
 /** Средняя скорость туннеля за всё окно, байт/с; самые нагруженные — первыми. */
 export function averages(d: TrafficMonitorData): { id: string; name: string; rx: number; tx: number }[] {
 	return d.tunnels
 		.map((tn) => {
-			const span = tn.buckets.length * d.stepSec || 1;
+			const span = Math.max(0, tn.buckets.length - 1) * d.stepSec + lastSpan(d);
 			const sum = (k: 'rx' | 'tx') => tn.buckets.reduce((s, b) => s + b[k], 0) / span;
 			return { id: tn.id, name: tn.name, rx: sum('rx'), tx: sum('tx') };
 		})

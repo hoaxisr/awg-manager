@@ -53,7 +53,7 @@ func (h *TunnelsHandler) TrafficMonitor(w http.ResponseWriter, r *http.Request) 
 		hist = &traffic.History{} // нет истории — нулевые интервалы, список тот же
 	}
 	now := time.Now()
-	out := TrafficMonitorData{Period: period, StepSec: int(p.step / time.Second), Tunnels: make([]TrafficMonitorTunnel, 0, len(list))}
+	out := TrafficMonitorData{Period: period, StepSec: int(p.step / time.Second), Now: now.Unix(), Tunnels: make([]TrafficMonitorTunnel, 0, len(list))}
 	for _, t := range list {
 		bs := hist.Buckets(t.ID, now, p.step, p.n)
 		dto := make([]TrafficMonitorBucket, len(bs))
@@ -81,8 +81,11 @@ type TrafficMonitorTunnel struct {
 
 // TrafficMonitorData is the payload of GET /traffic/monitor.
 type TrafficMonitorData struct {
-	Period  string                 `json:"period" example:"1h"`
-	StepSec int                    `json:"stepSec" example:"60"`
+	Period  string `json:"period" example:"1h"`
+	StepSec int    `json:"stepSec" example:"60"`
+	// Now — момент ответа (unix с): последний интервал содержит его и ещё не
+	// закончился, скорость в нём — на (now - t), а не на stepSec.
+	Now     int64                  `json:"now" example:"1734372030"`
 	Tunnels []TrafficMonitorTunnel `json:"tunnels"`
 }
 

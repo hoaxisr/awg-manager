@@ -94,3 +94,17 @@ func TestBucketsUnknownTunnelZeros(t *testing.T) {
 		t.Fatalf("len=%d sum=%d", len(bs), sumRx(bs))
 	}
 }
+
+// Сброс счётчика (перезапуск туннеля): скорость следующей точки посчитана от
+// момента сброса — объём не должен растягиваться на простой до сброса.
+func TestBucketsCounterResetNoPhantomVolume(t *testing.T) {
+	h := &History{tunnels: map[string]*tunnelHistory{}, stopCh: make(chan struct{})}
+	h.tunnels["a"] = &tunnelHistory{points: []Point{{Timestamp: 1_000_000}}, lastRx: 5_000, lastTx: 5_000, lastTime: 1_000_000}
+	// 30 минут простоя, затем сброс и 10 с по 100 байт/с.
+	h.feedAt("a", 1_001_800, 0, 0)
+	h.feedAt("a", 1_001_810, 1_000, 0)
+	bs := h.Buckets("a", time.Unix(1_001_815, 0), time.Minute, 60)
+	if s := sumRx(bs); s != 1_000 {
+		t.Fatalf("volume = %d, want 1000 (no phantom over the outage)", s)
+	}
+}

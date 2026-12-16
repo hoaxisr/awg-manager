@@ -6713,6 +6713,12 @@ definitions:
     type: object
   api.TrafficMonitorData:
     properties:
+      now:
+        description: |-
+          Now — момент ответа (unix с): последний интервал содержит его и ещё не
+          закончился, скорость в нём — на (now - t), а не на stepSec.
+        example: 1734372030
+        type: integer
       period:
         example: 1h
         type: string
