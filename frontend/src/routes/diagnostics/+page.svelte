@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/stores';
+	import { goto } from '$app/navigation';
 	import { m } from '$lib/i18n';
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api/client';
@@ -11,7 +12,7 @@
 	import { settings } from '$lib/stores/settings';
 	import ConnectionsTab from './ConnectionsTab.svelte';
 	import ChecksTab from './ChecksTab.svelte';
-	import { initialDiagnosticsTab, type ActiveTab } from './initialTab';
+	import { initialDiagnosticsTab, legacyTabRedirect, type ActiveTab } from './initialTab';
 	import DnsInfoTab from './DnsInfoTab.svelte';
 	import KeenDnsCloudTab from './KeenDnsCloudTab.svelte';
 	import { MonitoringTab } from '$lib/components/pingcheck';
@@ -50,6 +51,8 @@
 	]);
 
 	onMount(async () => {
+		const redirect = legacyTabRedirect($page.url.searchParams.get('tab'));
+		if (redirect) void goto(redirect, { replaceState: true });
 		// Combine three target sources for the diagnostics rail:
 		//   1. AWG/managed tunnels (snap.tunnels) — system NativeWG and external
 		//      adopted tunnels are excluded; diagnostics must not run against them.

@@ -464,14 +464,6 @@ export function awgmServicesRows(s: AwgmServicesSnapshot): AboutInfoRow[] {
 	return rows;
 }
 
-export function formatAboutSection(title: string, rows: AboutInfoRow[]): string {
-	const lines = [`## ${title}`];
-	for (const row of rows) {
-		lines.push(`${row.label}: ${row.value}`);
-	}
-	return lines.join('\n');
-}
-
 export function formatLocalTimestampForFilename(d: Date): string {
 	const pad2 = (n: number): string => String(n).padStart(2, '0');
 	const year = d.getFullYear();

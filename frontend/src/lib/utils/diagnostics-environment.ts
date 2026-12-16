@@ -88,15 +88,28 @@ function nowWithOffset(offsetMinutes?: number): string {
 	return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}T${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())}.${String(shifted.getUTCMilliseconds()).padStart(3, '0')}${formatOffset(offsetMinutes)}`;
 }
 
-function sanitizeRouterClientContext(ctx: RouterClientContext | null): RouterClientContext | null {
+const CLIENT_PUBLIC_IP_PLACEHOLDER = 'PUBLIC-IP';
+
+// LAN, CGNAT, loopback, link-local, ULA — адреса без привязки к человеку.
+const LOCAL_IP = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|127\.|169\.254\.|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:|::1$)/i;
+
+/** Публичный адрес (панель открыта с WAN) заменяется плейсхолдером; адрес LAN остаётся. */
+function maskPublicIp(ip: string): string {
+	return !ip || LOCAL_IP.test(ip) ? ip : CLIENT_PUBLIC_IP_PLACEHOLDER;
+}
+
+/** Экспорт — для теста маскирования (diagnostics-environment.test.ts). */
+export function sanitizeRouterClientContext(ctx: RouterClientContext | null): RouterClientContext | null {
 	if (!ctx) return ctx;
 	return {
 		...ctx,
+		clientIP: maskPublicIp(ctx.clientIP),
 		hostname: ctx.hostname ? CLIENT_HOST_PLACEHOLDER : ctx.hostname,
 		device: ctx.device
 			? {
 				...ctx.device,
 				mac: ctx.device.mac ? CLIENT_MAC_PLACEHOLDER : ctx.device.mac,
+				ip: maskPublicIp(ctx.device.ip),
 				name: ctx.device.name ? CLIENT_HOST_PLACEHOLDER : ctx.device.name,
 				hostname: ctx.device.hostname ? CLIENT_HOST_PLACEHOLDER : ctx.device.hostname,
 			}
@@ -284,7 +297,7 @@ export async function collectDiagnosticsEnvironmentSnapshot(): Promise<Diagnosti
 		partial,
 		privacy: {
 			sanitized: true,
-			rules: ['client-mac', 'client-hostname', 'panel-login', 'page-host'],
+			rules: ['client-mac', 'client-hostname', 'client-public-ip', 'panel-login', 'page-host'],
 		},
 		sections: [
 			{ title: m.diag_about_section_router(), rows: routerRows },

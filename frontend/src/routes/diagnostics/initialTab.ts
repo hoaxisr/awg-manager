@@ -7,3 +7,8 @@ export function initialDiagnosticsTab(tab: string | null): ActiveTab {
 	if (tab === 'about') return 'checks';
 	return TABS.find((t) => t === tab) ?? 'logs';
 }
+
+/** Адрес взамен ссылки на удалённую вкладку; null — менять нечего. */
+export function legacyTabRedirect(tab: string | null): string | null {
+	return tab === 'about' ? '/diagnostics?tab=checks' : null;
+}
