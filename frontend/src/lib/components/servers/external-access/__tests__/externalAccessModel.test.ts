@@ -654,7 +654,7 @@ describe('externalAccessModel', () => {
 		const directReq = buildPlanRequestFromDraft(draft);
 		expect(directReq.mode).toBe('xhttp_get');
 		expect(directReq.cdn_profile_id).toBe('direct');
-		expect(directReq.carrier_mode).toBe('websocket');
+		expect(directReq.carrier_mode).toBe('websocket-lanes');
 
 		// 2. External HTTPS + direct_fake_tls: tgwebproxy-only forces 'direct',
 		//    while 'both' keeps VLESS's 'cdn_get' (backend forTelegram() normalizes Telegram to 'direct')

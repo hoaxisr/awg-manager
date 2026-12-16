@@ -119,7 +119,7 @@ func GenerateProfilesJSON(cfg Config) ([]byte, error) {
 		Preset:      cfg.NetworkPreset,
 		CarrierMode: cfg.CarrierMode,
 		IsCDN: (cfg.Scenario == ScenarioCDNHTTP || cfg.Scenario == ScenarioDual) &&
-			!strings.EqualFold(cfg.CarrierMode, "websocket") &&
+			!isWebSocketCarrier(cfg.CarrierMode) &&
 			cfg.NetworkPreset != PresetKeenDNS && cfg.NetworkPreset != PresetStaticIP,
 	}, cfg)
 }

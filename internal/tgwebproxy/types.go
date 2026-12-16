@@ -123,8 +123,8 @@ func ResolvePresetSpec(preset string) (PresetSpec, bool) {
 			Badge:                "KeenDNS",
 			Description:          "Прямой облачный домен KeenDNS без промежуточного CDN",
 			IsCDN:                false,
-			CarrierMode:          "websocket",
-			CarrierBatchBytes:    1024 * 1024,      // 1 MiB
+			CarrierMode:          "websocket-lanes",
+			CarrierBatchBytes:    256 * 1024,       // 256 KiB (prevents HoL stalls & loopback bloat over KeenDNS Cloud)
 			MaxPendingPerSession: 32 * 1024 * 1024, // 32 MiB
 			MaxStreamsPerSession: 128,
 			IdleTimeout:          "180s",
@@ -151,12 +151,67 @@ func ResolvePresetSpec(preset string) (PresetSpec, bool) {
 	}
 }
 
+var keenDNSCloudZones = []string{
+	".keenetic.pro",
+	".keenetic.link",
+	".keenetic.name",
+	".keenetic.io",
+	".keenetic.ru",
+	".keenetic.cloud",
+	".keenetic.com",
+	".netcraze.club",
+	".netcraze.pro",
+	".netcraze.link",
+	".netcraze.name",
+	".netcraze.io",
+	".netcraze.ru",
+	".netcraze.net",
+	".netcraze.cloud",
+	".netcraze.com",
+	".crazedns.ru",
+	".crazedns.net",
+	".crazedns.com",
+}
+
 func isKeenDNSCloudHostname(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	return strings.Contains(h, ".netcraze.club") ||
-		strings.Contains(h, ".keenetic.pro") ||
-		strings.Contains(h, ".keenetic.link") ||
-		strings.Contains(h, ".keenetic.name")
+	for _, part := range strings.Split(host, ",") {
+		h := strings.ToLower(strings.TrimSpace(part))
+		if h == "" || strings.ContainsAny(h, "/@?#[] \t\r\n") {
+			continue
+		}
+		if colon := strings.LastIndexByte(h, ':'); colon >= 0 {
+			port := h[colon+1:]
+			h = h[:colon]
+			if port == "" || strings.IndexByte(h, ':') >= 0 {
+				continue
+			}
+			validPort := true
+			for i := 0; i < len(port); i++ {
+				if port[i] < '0' || port[i] > '9' {
+					validPort = false
+					break
+				}
+			}
+			if !validPort {
+				continue
+			}
+		}
+		h = strings.TrimSuffix(h, ".")
+		if h == "" || strings.HasPrefix(h, ".") || strings.Contains(h, "..") {
+			continue
+		}
+		for _, z := range keenDNSCloudZones {
+			if len(h) > len(z) && strings.HasSuffix(h, z) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isWebSocketCarrier(mode string) bool {
+	m := strings.TrimSpace(mode)
+	return strings.EqualFold(m, "websocket") || strings.EqualFold(m, "websocket-lanes")
 }
 
 func InferEndpointPreset(ep WebProxyEndpoint, cfg Config) string {
@@ -609,7 +664,7 @@ func (c Config) GetEndpoints() []WebProxyEndpoint {
 			strings.Contains(hostLower, "selcdn")
 		isExplicitDirect := strings.EqualFold(c.NetworkPreset, PresetKeenDNS) ||
 			strings.EqualFold(c.NetworkPreset, PresetStaticIP) ||
-			(c.NetworkPreset == "" && strings.EqualFold(c.CarrierMode, "websocket") && !isCDNHint)
+			(c.NetworkPreset == "" && isWebSocketCarrier(c.CarrierMode) && !isCDNHint)
 		isCDN := isCDNHint || (!isExplicitDirect && (c.Scenario == ScenarioCDNHTTP || c.Scenario == ScenarioDual))
 		return []WebProxyEndpoint{
 			{

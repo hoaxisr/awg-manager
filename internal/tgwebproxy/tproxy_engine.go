@@ -267,11 +267,12 @@ func (e *TproxyEngine) reconcileInstanceLocked(spec tproxySpec) error {
 		return fmt.Errorf("init tproxy %s: %w", spec.key, err)
 	}
 
-	lis, err := net.Listen("tcp", parsed.Listen)
+	rawLis, err := net.Listen("tcp", parsed.Listen)
 	if err != nil {
 		app.Shutdown()
 		return fmt.Errorf("listen tproxy %s on %s: %w", spec.key, parsed.Listen, err)
 	}
+	lis := &loopbackBufListener{Listener: rawLis}
 
 	var adminLis net.Listener
 	var adminSrv *http.Server

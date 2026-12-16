@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,15 +23,17 @@ import (
 // Dispatcher coordinates HTTP traffic from the router's origin proxy port (default :9009)
 // to either Xray (for VPN path e.g. /cdn-bridge) or Telegram WEB Proxy (for /?bridge= and /api/v1).
 type Dispatcher struct {
-	mu       sync.Mutex
-	dataDir  string
-	cfg      Config
-	snapshot atomic.Pointer[routeSnapshot]
-	server   *http.Server
-	listener net.Listener
-	exited   chan struct{}
-	running  bool
-	rci      RCIReader // ставится до Start; nil — preserve-host не проверяем
+	mu              sync.Mutex
+	dataDir         string
+	cfg             Config
+	snapshot        atomic.Pointer[routeSnapshot]
+	server          *http.Server
+	listener        net.Listener
+	exited          chan struct{}
+	running         bool
+	rci             RCIReader // ставится до Start; nil — preserve-host не проверяем
+	inProcessTgMux  http.Handler
+	inProcessTgPort func() int
 }
 
 // RCIReader — чтение RCI через общий NDMS-клиент (семафор, токен, User-Agent).
@@ -40,6 +43,146 @@ type RCIReader interface {
 
 // SetRCI задаёт читателя RCI; вызывать до Start.
 func (d *Dispatcher) SetRCI(rci RCIReader) { d.rci = rci }
+
+// SetInProcessTgMux registers the in-process Telegram Web Proxy multiplexer handler and its
+// active TCP port getter. When a Telegram route targets that loopback port, Dispatcher invokes
+// the multiplexer directly in-process instead of making an extra loopback TCP ReverseProxy hop.
+func (d *Dispatcher) SetInProcessTgMux(h http.Handler, portFn func() int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.inProcessTgMux = h
+	d.inProcessTgPort = portFn
+	if snap, err := d.buildSnapshot(d.cfg); err == nil && snap != nil {
+		d.snapshot.Store(snap)
+	}
+}
+
+func parseLoopbackHTTPPort(u *url.URL) (int, bool) {
+	if u == nil || !strings.EqualFold(u.Scheme, "http") {
+		return 0, false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return 0, false
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.User != nil || u.Opaque != "" {
+		return 0, false
+	}
+	host, portStr, err := net.SplitHostPort(u.Host)
+	if err != nil || portStr == "" {
+		return 0, false
+	}
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(strings.Trim(host, "[]"))
+		if ip == nil || !ip.IsLoopback() {
+			return 0, false
+		}
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p <= 0 || p > 65535 {
+		return 0, false
+	}
+	return p, true
+}
+
+func headerContainsToken(h http.Header, key, token string) bool {
+	for _, v := range h.Values(key) {
+		for _, part := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stripInProcessHopByHop mirrors httputil.ReverseProxy's hop-by-hop and forwarding header
+// sanitization before Dispatcher injects its own Host, X-Forwarded-*, and X-Awgm-Proxy-Hop
+// headers for an in-process Mux call.
+func stripInProcessHopByHop(h http.Header) {
+	upgradeType := ""
+	if headerContainsToken(h, "Connection", "upgrade") {
+		upgradeType = strings.TrimSpace(h.Get("Upgrade"))
+	}
+	for _, connVal := range h.Values("Connection") {
+		for _, f := range strings.Split(connVal, ",") {
+			f = strings.TrimSpace(f)
+			if f == "" || strings.EqualFold(f, "X-Awgm-Proxy-Hop") {
+				continue
+			}
+			h.Del(f)
+		}
+	}
+	for _, key := range []string{
+		"Connection",
+		"Keep-Alive",
+		"Proxy-Authenticate",
+		"Proxy-Authorization",
+		"Proxy-Connection",
+		"Te",
+		"Trailer",
+		"Trailers",
+		"Transfer-Encoding",
+		"Upgrade",
+		"Forwarded",
+		"X-Forwarded-For",
+		"X-Forwarded-Host",
+		"X-Forwarded-Proto",
+	} {
+		h.Del(key)
+	}
+	if upgradeType != "" {
+		h.Set("Connection", "Upgrade")
+		h.Set("Upgrade", upgradeType)
+	}
+}
+
+// tgResponseHeaderWriter mirrors Dispatcher's ModifyResponse headers for in-process Mux calls
+// while implementing Unwrap so http.NewResponseController(w).Hijack()/Flush() reach the
+// underlying TCP response writer cleanly without falsely advertising Hijacker on recorders.
+type tgResponseHeaderWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (rw *tgResponseHeaderWriter) applyTgHeaders() {
+	h := rw.Header()
+	h.Set("X-CDN-Route", "tgwebproxy")
+	h.Set("X-Accel-Buffering", "no")
+	h.Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0, s-maxage=0, no-transform")
+	h.Set("Pragma", "no-cache")
+	h.Set("Expires", "0")
+}
+
+func (rw *tgResponseHeaderWriter) WriteHeader(code int) {
+	// Forward non-101 1xx informational responses without locking out final response headers.
+	if code >= 100 && code <= 199 && code != http.StatusSwitchingProtocols {
+		rw.ResponseWriter.WriteHeader(code)
+		return
+	}
+	if !rw.wroteHeader {
+		rw.wroteHeader = true
+		rw.applyTgHeaders()
+	}
+	rw.ResponseWriter.WriteHeader(code)
+}
+
+func (rw *tgResponseHeaderWriter) Write(p []byte) (int, error) {
+	if !rw.wroteHeader {
+		rw.WriteHeader(http.StatusOK)
+	}
+	return rw.ResponseWriter.Write(p)
+}
+
+func (rw *tgResponseHeaderWriter) Flush() {
+	if !rw.wroteHeader {
+		rw.WriteHeader(http.StatusOK)
+	}
+	_ = http.NewResponseController(rw.ResponseWriter).Flush()
+}
+
+func (rw *tgResponseHeaderWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
+}
 
 // CDNRouteRule defines a domain routing rule for CDN Ingress.
 type CDNRouteRule struct {
@@ -676,6 +819,45 @@ func (d *Dispatcher) wrapXrayStreamHandler(prefixes []string, next http.Handler)
 	})
 }
 
+const loopbackSocketBufBytes = 128 * 1024 // Linux doubles setsockopt value (~256 KiB actual), preventing 16 MiB loopback bufferbloat
+
+func isLoopbackAddr(addr net.Addr) bool {
+	if addr == nil {
+		return false
+	}
+	if ta, ok := addr.(*net.TCPAddr); ok && ta != nil && ta.IP != nil {
+		return ta.IP.IsLoopback()
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		host = addr.String()
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+func tuneLoopbackTCPConn(conn net.Conn) {
+	tc, ok := conn.(*net.TCPConn)
+	if !ok || tc == nil || !isLoopbackAddr(tc.RemoteAddr()) {
+		return
+	}
+	_ = tc.SetReadBuffer(loopbackSocketBufBytes)
+	_ = tc.SetWriteBuffer(loopbackSocketBufBytes)
+}
+
+type loopbackBufListener struct {
+	net.Listener
+}
+
+func (l *loopbackBufListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	tuneLoopbackTCPConn(conn)
+	return conn, nil
+}
+
 func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 	normPrefix := NormalizePathPrefix(cfg.XrayPathPrefix)
 	xrayPrefixes := []string{normPrefix}
@@ -747,12 +929,19 @@ func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 		snap.hasRules = len(snap.routeMap) > 0
 	}
 
+	proxyDialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
 	proxyTransport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   5 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := proxyDialer.DialContext(ctx, network, addr)
+			if err == nil {
+				tuneLoopbackTCPConn(conn)
+			}
+			return conn, err
+		},
 		ForceAttemptHTTP2:     false,
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   50,
@@ -841,12 +1030,15 @@ func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 		})
 	}
 
+	inProcMux := d.inProcessTgMux
+	inProcPort := d.inProcessTgPort
+
 	newTgProxy := func(target string) (http.Handler, error) {
 		tgURL, err := url.Parse(target)
 		if err != nil {
 			return nil, fmt.Errorf("invalid tg target %q: %w", target, err)
 		}
-		return &httputil.ReverseProxy{
+		rp := &httputil.ReverseProxy{
 			Transport:  proxyTransport,
 			BufferPool: sharedProxyBufPool,
 			Rewrite: func(pr *httputil.ProxyRequest) {
@@ -905,7 +1097,66 @@ func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 				w.Header().Set("X-CDN-Route", "tgwebproxy")
 				http.Error(w, "Telegram service unavailable", http.StatusServiceUnavailable)
 			},
-		}, nil
+		}
+		targetPort, isLoopbackHTTP := parseLoopbackHTTPPort(tgURL)
+		if inProcMux == nil || inProcPort == nil || !isLoopbackHTTP {
+			return rp, nil
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if inProcPort() != targetPort {
+				rp.ServeHTTP(w, r)
+				return
+			}
+			outReq := r.Clone(r.Context())
+			outReq.Close = false
+			if outReq.Header == nil {
+				outReq.Header = make(http.Header)
+			}
+			stripInProcessHopByHop(outReq.Header)
+			outReq.Header.Add("X-Awgm-Proxy-Hop", "dispatcher:"+listenAddr)
+			inHost := r.Header.Get("X-Forwarded-Host")
+			if inHost == "" {
+				inHost = r.Host
+			}
+			inHost = normalizeHost(inHost)
+			if inHost != "" && !strings.HasPrefix(inHost, "127.") && inHost != "localhost" {
+				outReq.Host = inHost
+				outReq.Header.Set("Host", inHost)
+				outReq.Header.Set("X-Forwarded-Host", inHost)
+			} else if normTg != "" {
+				outReq.Host = normTg
+				outReq.Header.Set("Host", normTg)
+			} else if cfg.PublicHostname != "" {
+				outReq.Host = cfg.PublicHostname
+				outReq.Header.Set("Host", cfg.PublicHostname)
+			} else {
+				outReq.Host = r.Host
+			}
+			var resolvedIP string
+			for _, hName := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
+				if v := r.Header.Get(hName); v != "" {
+					firstIP := strings.TrimSpace(strings.Split(v, ",")[0])
+					if ip := net.ParseIP(firstIP); ip != nil {
+						resolvedIP = firstIP
+						break
+					}
+				}
+			}
+			if resolvedIP == "" && r.RemoteAddr != "" {
+				if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+					if ip := net.ParseIP(host); ip != nil {
+						resolvedIP = host
+					}
+				}
+			}
+			if resolvedIP != "" {
+				outReq.Header.Set("X-Forwarded-For", resolvedIP)
+			}
+			// Pre-populate all Dispatcher headers so hijacked WebSocket 101 responses carry them too.
+			tgRW := &tgResponseHeaderWriter{ResponseWriter: w}
+			tgRW.applyTgHeaders()
+			inProcMux.ServeHTTP(tgRW, outReq)
+		}), nil
 	}
 
 	if cfg.TgTarget != "" {
@@ -1174,10 +1425,11 @@ func (d *Dispatcher) startLocked() error {
 	}
 	d.snapshot.Store(snap)
 
-	ln, err := net.Listen("tcp", d.cfg.ListenAddr)
+	rawLn, err := net.Listen("tcp", d.cfg.ListenAddr)
 	if err != nil {
 		return fmt.Errorf("cdn dispatcher bind %s: %w", d.cfg.ListenAddr, err)
 	}
+	ln := &loopbackBufListener{Listener: rawLn}
 
 	server := newDispatcherServer(d)
 
@@ -1290,10 +1542,11 @@ func (d *Dispatcher) applyConfigLocked(cfg Config, mode applyMode) error {
 
 	// Two-phase listener switch if address changed
 	if newCfg.ListenAddr != d.cfg.ListenAddr {
-		newLn, err := net.Listen("tcp", newCfg.ListenAddr)
+		rawNewLn, err := net.Listen("tcp", newCfg.ListenAddr)
 		if err != nil {
 			return fmt.Errorf("cdn dispatcher reconfigure bind %s: %w", newCfg.ListenAddr, err)
 		}
+		newLn := &loopbackBufListener{Listener: rawNewLn}
 
 		oldServer := d.server
 		oldExited := d.exited

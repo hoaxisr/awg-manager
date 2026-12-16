@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -371,7 +372,7 @@ func (s *Service) loadAndMigrateConfig() error {
 				epCarrier = loaded.CarrierMode
 			}
 			isDirectCarrier := epPreset == PresetKeenDNS || epPreset == PresetStaticIP ||
-				(epPreset == "" && strings.EqualFold(epCarrier, "websocket"))
+				(epPreset == "" && isWebSocketCarrier(epCarrier))
 			if idLower == "edge" || strings.Contains(hostLower, "edge.") ||
 				strings.Contains(hostLower, "cdn.") || strings.Contains(hostLower, "selcdn") ||
 				(!isDirectCarrier && len(loaded.Endpoints) == 1 && (loaded.Scenario == ScenarioCDNHTTP || loaded.Scenario == ScenarioDual)) {
@@ -980,7 +981,7 @@ func (s *Service) updateConfig(cfg Config, setDirectHost bool) error {
 					epCarrier = newCfg.CarrierMode
 				}
 				isDirectCarrier := epPreset == PresetKeenDNS || epPreset == PresetStaticIP ||
-					(epPreset == "" && strings.EqualFold(epCarrier, "websocket"))
+					(epPreset == "" && isWebSocketCarrier(epCarrier))
 				if idLower == "edge" || strings.Contains(hostLower, "edge.") ||
 					strings.Contains(hostLower, "cdn.") || strings.Contains(hostLower, "selcdn") ||
 					(!isDirectCarrier && len(newCfg.Endpoints) == 1 && (newCfg.Scenario == ScenarioCDNHTTP || newCfg.Scenario == ScenarioDual)) {
@@ -1793,6 +1794,15 @@ func (s *Service) EnsureMuxRunning() {
 			_ = s.mux.StartWithSecrets(s.config.ListenPort, s.config.GetEndpoints(), s.config.ActiveSecrets())
 		}
 	}
+}
+
+// MuxHandler returns the in-process HTTP handler for the Telegram Web Proxy multiplexer
+// along with a dynamic getter for its active listen port (0 when stopped).
+func (s *Service) MuxHandler() (http.Handler, func() int) {
+	if s == nil || s.mux == nil {
+		return nil, nil
+	}
+	return s.mux, s.mux.ListenPort
 }
 
 // IsRunning reports whether any managed daemon workers are actively running.
