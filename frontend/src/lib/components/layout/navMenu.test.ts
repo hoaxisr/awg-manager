@@ -61,12 +61,16 @@ describe('navMenu', () => {
 		expect(at('/settings?tab=updates')).toBe('updates');
 		expect(at('/')).toBe('tunnels');
 		expect(at('/?tab=singbox')).toBe('tunnels');
-		expect(at('/diagnostics')).toBeNull();
 	});
 
 	it('подсветка следует за фактическим URL после отскока', () => {
-		expect(at('/routing')).toBeNull();
 		expect(at('/routing?tab=firc')).toBe('firc');
+		expect(at('/routing?tab=fakeip')).toBeNull();
+	});
+
+	it('адрес без вкладки = вкладка по умолчанию страницы (Tabs убирает её из адреса)', () => {
+		expect(at('/routing')).toBe('firc');
+		expect(at('/diagnostics')).toBe('logs');
 	});
 
 	it('неизвестная страница → null', () => {

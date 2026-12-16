@@ -190,10 +190,22 @@
     // Sets urlConsumed in every terminal branch except "tab not yet known" —
     // that branch leaves urlConsumed=false so outbound holds off until
     // `tabs` updates (effect re-fires on the tabs.find dependency).
+    // The param going from a value to absent is a navigation to the bare page
+    // (menu item, back button): open the default tab. Our own writeUrl drops the
+    // param only for the default tab, so it never triggers a switch here.
+    // Plain let on purpose: a reactive copy would re-run this effect.
+    let prevFromUrl: string | null | undefined;
     $effect(() => {
         if (!urlParam) { urlConsumed = restoreLastTab(); return; }
         const fromUrl = $page.url.searchParams.get(urlParam);
-        if (fromUrl == null) { urlConsumed = restoreLastTab(); return; }
+        const wasSet = prevFromUrl != null;
+        prevFromUrl = fromUrl;
+        if (fromUrl == null) {
+            const fallback = defaultTab ?? tabs[0]?.id;
+            if (wasSet && fallback && fallback !== untrack(() => active)) onchange(fallback);
+            urlConsumed = restoreLastTab();
+            return;
+        }
         memoryChecked = true;
         if (fromUrl === untrack(() => active)) { urlConsumed = true; return; }
         if (!findTabForId(fromUrl)) return;

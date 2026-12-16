@@ -85,12 +85,22 @@ export const NAV_SECTIONS: NavSection[] = [
 	},
 ];
 
+// Вкладки по умолчанию: Tabs убирает такую вкладку из адреса, и голый путь значит её.
+// Сверять с defaultTab страниц. ponytail: «любимая вкладка» маршрутизации (favoriteTab)
+// сюда не попадает — при ней голый /routing подсветит FIRC.
+const DEFAULT_TABS: Record<string, string> = { '/routing': 'firc', '/diagnostics': 'logs' };
+
 /**
  * Пункт меню для текущего адреса: путь совпадает, и каждый параметр пункта есть в адресе
  * с тем же значением (лишние параметры адреса не мешают). Из совпавших — с наибольшим
  * числом параметров; при равенстве — первый по порядку меню.
  */
 export function activeNavItemId(url: URL): string | null {
+	const fallback = DEFAULT_TABS[url.pathname];
+	if (fallback && !url.searchParams.has('tab')) {
+		url = new URL(url);
+		url.searchParams.set('tab', fallback);
+	}
 	let best: { id: string; params: number } | null = null;
 	for (const item of NAV_SECTIONS.flatMap((s) => s.items)) {
 		const target = new URL(item.href, url);

@@ -72,7 +72,7 @@
 	.sidebar {
 		display: flex;
 		flex-direction: column;
-		width: 264px;
+		width: var(--app-sidebar-width);
 		height: 100%;
 		background: var(--color-bg-tertiary);
 		border-right: 1px solid var(--color-border);
@@ -82,7 +82,7 @@
 	}
 
 	.sidebar.mini {
-		width: 64px;
+		width: var(--app-sidebar-width-mini);
 	}
 
 	.sections {

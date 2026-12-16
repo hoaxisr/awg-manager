@@ -135,7 +135,7 @@
 
 <style>
 	.terminal-page {
-		height: calc(100vh - var(--header-height, 56px));
+		height: calc(100vh - var(--app-header-height));
 		padding: 0.75rem;
 		box-sizing: border-box;
 	}

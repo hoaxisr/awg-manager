@@ -2,6 +2,7 @@
      Состояние мобильного меню и панели по шестерёнке живёт здесь. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { afterNavigate } from '$app/navigation';
 	import { navCollapsed } from '$lib/stores/navCollapsed';
 	import AppHeader from './AppHeader.svelte';
 	import AppSidebar from './AppSidebar.svelte';
@@ -23,6 +24,17 @@
 
 	let mobileMenuOpen = $state(false);
 	let drawerOpen = $state(false);
+
+	function closeAll() {
+		mobileMenuOpen = false;
+		drawerOpen = false;
+	}
+	// Любой переход (логотип, ссылки панели, «назад») закрывает меню и панель.
+	afterNavigate(closeAll);
+	// Шелл не размонтируется при выходе: без сброса панель откроется после нового входа.
+	$effect(() => {
+		if (!authenticated) closeAll();
+	});
 </script>
 
 <AppHeader

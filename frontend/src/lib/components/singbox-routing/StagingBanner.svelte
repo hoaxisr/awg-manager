@@ -198,7 +198,7 @@
 
 	.staging-inline.sticky-errors {
 		position: sticky;
-		top: 56px;
+		top: var(--app-header-height);
 		z-index: var(--z-sticky-secondary);
 	}
 
@@ -221,7 +221,7 @@
 
 	.staging-float {
 		position: fixed;
-		top: 56px;
+		top: var(--app-header-height);
 		z-index: var(--z-sticky-secondary);
 		box-sizing: border-box;
 		padding-top: 0.375rem;
