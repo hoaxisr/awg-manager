@@ -1,0 +1,90 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { locale } from '$lib/i18n';
+import { NAV_SECTIONS, activeNavItemId } from './navMenu';
+
+const at = (href: string) => activeNavItemId(new URL('http://r' + href));
+
+const TABLE: [string, string][] = [
+	['connections', '/diagnostics?tab=connections'],
+	['pingcheck', '/diagnostics?tab=monitoring'],
+	['tunnels', '/'],
+	['subscriptions', '/?tab=subscriptions'],
+	['warpscout', '/diagnostics?tab=warpscout'],
+	['srv-wireguard', '/servers'],
+	['srv-vless', '/servers'],
+	['srv-telegram', '/servers'],
+	['srv-external', '/diagnostics?tab=keendns'],
+	['deviceproxy', '/routing?tab=fakeip&chip=inbounds'],
+	['clientvpn', '/routing?tab=clientvpn'],
+	['policy', '/routing?tab=policy'],
+	['dns', '/diagnostics?tab=dns'],
+	['firc', '/routing?tab=firc'],
+	['singbox', '/routing?tab=singbox'],
+	['autolist', '/routing?tab=autolist'],
+	['geodata', '/routing?tab=geodata'],
+	['settings', '/settings'],
+	['updates', '/settings?tab=updates'],
+	['packages', '/diagnostics?tab=system'],
+	['system', '/diagnostics?tab=system'],
+	['logs', '/diagnostics?tab=logs'],
+	['report', '/diagnostics?tab=checks'],
+	['backup', '/settings?tab=system'],
+];
+
+afterEach(() => locale.set('ru'));
+
+describe('navMenu', () => {
+	it('пункты и адреса — по таблице, в порядке разделов', () => {
+		expect(NAV_SECTIONS.flatMap((s) => s.items.map((i) => [i.id, i.href]))).toEqual(TABLE);
+		expect(NAV_SECTIONS.map((s) => [s.id, s.icon])).toEqual([
+			['status', 'stat'],
+			['internet', 'globe'],
+			['servers', 'router'],
+			['home', 'lan'],
+			['rules', 'shield'],
+			['manage', 'settings'],
+		]);
+	});
+
+	it.each(TABLE)('%s: адрес %s подсвечивает первый пункт с этим адресом', (_id, href) => {
+		expect(at(href)).toBe(TABLE.find(([, h]) => h === href)![0]);
+	});
+
+	it('лишние параметры не мешают', () => {
+		expect(at('/routing?tab=fakeip&chip=inbounds&x=1')).toBe('deviceproxy');
+		expect(at('/routing?tab=fakeip&chip=dns')).toBeNull();
+	});
+
+	it('пункт без параметров совпадает с любой вкладкой своей страницы, если нет более точного', () => {
+		expect(at('/settings')).toBe('settings');
+		expect(at('/settings?tab=general')).toBe('settings');
+		expect(at('/settings?tab=updates')).toBe('updates');
+		expect(at('/')).toBe('tunnels');
+		expect(at('/?tab=singbox')).toBe('tunnels');
+		expect(at('/diagnostics')).toBeNull();
+	});
+
+	it('подсветка следует за фактическим URL после отскока', () => {
+		expect(at('/routing')).toBeNull();
+		expect(at('/routing?tab=firc')).toBe('firc');
+	});
+
+	it('неизвестная страница → null', () => {
+		expect(at('/terms')).toBeNull();
+		expect(at('/tunnels/abc')).toBeNull();
+	});
+
+	it('у каждого пункта есть подпись на обоих языках', () => {
+		for (const lang of ['ru', 'en'] as const) {
+			locale.set(lang);
+			for (const s of NAV_SECTIONS) {
+				expect(s.label()).toBeTruthy();
+				expect(s.label()).not.toMatch(/^nav_/);
+				for (const i of s.items) {
+					expect(i.label()).toBeTruthy();
+					expect(i.label()).not.toMatch(/^nav_/);
+				}
+			}
+		}
+	});
+});
