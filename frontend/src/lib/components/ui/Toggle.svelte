@@ -175,12 +175,13 @@
 
     /* ===== Slider variant (default) ===== */
 
+    /* ndw: toggle/ndwu-toggle.tokens.scss, ndwu-toggle.component.scss — L 44×24 (ручка 20), S 36×20 (ручка 16), отступ 2 */
     .toggle-slider {
         position: relative;
         width: 44px;
         height: 24px;
-        background: var(--color-bg-tertiary);
-        border-radius: var(--radius);
+        background: var(--ndwu-color-gray-30);
+        border-radius: 9999px;
         transition: background 0.2s ease;
     }
 
@@ -191,67 +192,40 @@
         left: 2px;
         width: 20px;
         height: 20px;
-        background: var(--color-text-muted);
-        border: 1px solid color-mix(in srgb, var(--color-text-primary) 10%, transparent);
+        background: var(--ndwu-color-gray-0);
         border-radius: 50%;
-        box-shadow:
-            0 1px 2px rgba(0, 0, 0, 0.28),
-            inset 0 1px 0 rgba(255, 255, 255, 0.08);
-        transition:
-            transform 0.2s ease,
-            background 0.2s ease,
-            border-color 0.2s ease,
-            box-shadow 0.2s ease;
+        transition: transform 0.2s ease;
     }
 
     .toggle-container input:checked ~ .toggle-slider {
-        background: var(--color-accent);
+        background: var(--ndwu-color-brand-50);
     }
 
     .toggle-container input:checked ~ .toggle-slider::before {
         transform: translateX(20px);
-        background: color-mix(in srgb, #fffdf2 92%, var(--color-bg-primary) 8%);
-        border-color: color-mix(in srgb, var(--color-text-primary) 20%, transparent);
-        box-shadow:
-            0 1px 3px rgba(0, 0, 0, 0.34),
-            0 0 0 1px color-mix(in srgb, var(--color-text-primary) 8%, transparent),
-            inset 0 1px 0 rgba(255, 255, 255, 0.45);
-    }
-
-    /* Neo: жёлтый трек — почти белый бегунок теряется; затемняем в обеих ветках пресета */
-    :global(html[data-theme-preset='neo']) .toggle-container input:checked ~ .toggle-slider::before {
-        background: color-mix(in srgb, #8a8000 48%, var(--color-bg-primary) 52%);
-        border-color: color-mix(in srgb, var(--color-text-primary) 32%, transparent);
-        box-shadow:
-            0 1px 3px rgba(0, 0, 0, 0.42),
-            0 0 0 1px color-mix(in srgb, var(--color-text-primary) 14%, transparent),
-            inset 0 1px 0 rgba(255, 255, 255, 0.22);
     }
 
     .toggle-container:hover .toggle-slider {
-        background: var(--color-border);
+        background: var(--ndwu-color-brand-20);
     }
 
     .toggle-container input:checked:hover ~ .toggle-slider {
-        filter: brightness(1.1);
+        background: var(--ndwu-color-brand-60);
     }
 
     /* Small variant */
     .toggle-container.sm .toggle-slider {
-        width: 32px;
-        height: 18px;
-        border-radius: 9px;
+        width: 36px;
+        height: 20px;
     }
 
     .toggle-container.sm .toggle-slider::before {
-        width: 14px;
-        height: 14px;
-        top: 2px;
-        left: 2px;
+        width: 16px;
+        height: 16px;
     }
 
     .toggle-container.sm input:checked ~ .toggle-slider::before {
-        transform: translateX(14px);
+        transform: translateX(16px);
     }
 
     /* ===== Flip switch variant ===== */

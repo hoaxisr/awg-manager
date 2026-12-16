@@ -492,9 +492,6 @@
 		gap: 0.85rem;
 		align-items: start;
 	}
-	:global(html[data-layout-compact='true']) .cockpit-grid {
-		grid-template-columns: 1fr;
-	}
 	.col-scanner,
 	.col-autopilot {
 		min-width: 0;

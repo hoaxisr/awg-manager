@@ -120,7 +120,7 @@
 	/* Sticky header */
 	.sticky-header {
 		position: sticky;
-		top: 56px;
+		top: var(--app-header-height);
 		z-index: var(--z-sticky-secondary);
 		display: flex;
 		justify-content: space-between;

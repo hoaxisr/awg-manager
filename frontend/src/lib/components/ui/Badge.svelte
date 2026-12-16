@@ -55,22 +55,25 @@
 </span>
 
 <style>
+  /* ndw: tag/ndwu-tag.component.scss, badge/ndwu-badge.tokens.scss — тон задают фон и рамка,
+     текст у всех тонов один (gray-80); скругление radius-XL */
   .badge {
     display: inline-flex;
     align-items: center;
-    gap: 0.25rem;
-    padding: 0.125rem 0.4375rem;
-    border-radius: var(--radius-sm);
+    gap: 4px;
+    padding: 0.125rem 0.5rem;
+    border-radius: 12px;
     border: 1px solid transparent;
-    font-weight: 500;
+    color: var(--ndwu-color-gray-80);
+    font-weight: 400;
     line-height: 1.4;
     white-space: nowrap;
   }
 
-  .size-xs { font-size: 10px; padding: 2px 6px; line-height: 1.2; border-radius: 3px; }
+  .size-xs { font-size: 10px; padding: 1px 6px; line-height: 1.2; }
   .size-xs.is-compact { padding: 2px 2px; min-width: 0; }
-  .size-sm { font-size: 11px; padding: 0.0625rem 0.375rem; }
-  .size-md { font-size: 12px; padding: 0.125rem 0.4375rem; }
+  .size-sm { font-size: 11px; padding: 1px 8px; }
+  .size-md { font-size: 12px; padding: 2px 8px; }
 
   .is-pill {
     border-radius: var(--radius-pill);
@@ -80,51 +83,40 @@
   .is-mono { font-family: var(--font-mono); }
 
   .variant-default {
-    background: var(--color-bg-tertiary);
-    color: var(--color-text-secondary);
-    border-color: var(--color-border);
+    background: var(--ndwu-color-gray-10);
+    border-color: var(--ndwu-color-gray-20);
   }
 
-  .variant-accent {
-    background: var(--color-accent-tint);
-    color: var(--color-accent);
-    border-color: var(--color-accent-border);
+  .variant-accent,
+  .variant-info {
+    background: var(--ndwu-color-brand-10);
+    border-color: var(--ndwu-color-brand-15);
   }
 
   .variant-purple {
-    background: color-mix(in srgb, #9c8aff 14%, transparent);
-    color: #9c8aff;
-    border-color: color-mix(in srgb, #9c8aff 36%, transparent);
+    background: var(--ndwu-color-violet-10);
+    border-color: var(--ndwu-color-violet-15);
   }
 
   .variant-success {
-    background: var(--color-success-tint);
-    color: var(--color-success);
-    border-color: var(--color-success-border);
+    background: var(--ndwu-color-green-10);
+    border-color: var(--ndwu-color-green-15);
   }
 
   .variant-error {
-    background: var(--color-error-tint);
-    color: var(--color-error);
-    border-color: var(--color-error-border);
+    background: var(--ndwu-color-red-10);
+    border-color: var(--ndwu-color-red-15);
   }
 
   .variant-warning {
-    background: var(--color-warning-tint);
-    color: var(--color-warning);
-    border-color: var(--color-warning-border);
-  }
-
-  .variant-info {
-    background: var(--color-info-tint);
-    color: var(--color-info);
-    border-color: var(--color-info-border);
+    background: var(--ndwu-color-yellow-10);
+    border-color: var(--ndwu-color-yellow-15);
   }
 
   .variant-muted {
-    background: var(--color-muted-tint);
-    color: var(--color-text-muted);
-    border-color: var(--color-border);
+    background: var(--ndwu-color-gray-5);
+    color: var(--ndwu-color-gray-50);
+    border-color: var(--ndwu-color-gray-20);
   }
 
   .variant-dotted {

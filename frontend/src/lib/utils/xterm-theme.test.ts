@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildXtermTheme } from './xterm-theme';
 
 const LEGACY_LIGHT_TOKENS = {
@@ -76,5 +76,22 @@ describe('buildXtermTheme', () => {
 		expect(theme.blue.toLowerCase()).not.toBe('#faff69');
 		expect(theme.yellow.toLowerCase()).not.toBe('#faff69');
 		expect(theme.brightBlue).not.toBe(theme.blue);
+	});
+});
+
+describe('subscribeXtermTheme', () => {
+	it('перекрашивает xterm при смене режима', async () => {
+		const { theme } = await import('$lib/stores/theme');
+		const { subscribeXtermTheme } = await import('./xterm-theme');
+		const apply = vi.fn();
+		const stop = subscribeXtermTheme(apply);
+		const before = apply.mock.calls.length;
+		expect(before).toBeGreaterThan(0);
+		theme.setMode('dark');
+		expect(apply.mock.calls.length).toBeGreaterThan(before);
+		expect(apply.mock.calls.at(-1)?.[0]).toHaveProperty('background');
+		stop();
+		theme.setMode('light');
+		expect(apply.mock.calls.length).toBe(before + 1);
 	});
 });

@@ -73,10 +73,10 @@
 </script>
 
 <div class="field" class:full-width={fullWidth} class:has-error={!!error}>
-  {#if label}
-    <label for={fieldId} class="field-label">{label}{#if required}<span class="required">*</span>{/if}</label>
-  {/if}
   <div class="control">
+    {#if label}
+      <label for={fieldId} class="field-label">{label}{#if required}<span class="required">*</span>{/if}</label>
+    {/if}
     {#if prefix}<span class="affix prefix">{@render prefix()}</span>{/if}
     <input
       id={fieldId}
@@ -114,14 +114,23 @@
   }
   .field.full-width { width: 100%; }
 
+  /* ndw: field-frame/ndwu-form-field.component.scss — плавающая подпись на рамке (floating label, gray-50) */
   .field-label {
-    font-size: 13px;
-    color: var(--color-text-secondary);
-    font-weight: 500;
+    position: absolute;
+    top: 0;
+    left: 6px;
+    z-index: 1;
+    transform: translateY(-50%);
+    padding: 0 2px;
+    background: var(--ndwu-color-gray-0);
+    color: var(--ndwu-color-gray-50);
+    font-size: 11px;
+    line-height: 1;
+    pointer-events: none;
   }
 
   .required {
-    color: var(--color-error);
+    color: var(--ndwu-color-red-40);
     margin-left: 0.25rem;
   }
 
@@ -131,26 +140,33 @@
     align-items: stretch;
   }
 
+  /* ndw: field-frame/ndwu-form-field.tokens.scss + size L: 32px, padding 6/8, radius-M, 12px */
   .input-control {
     width: 100%;
-    background: var(--color-bg-primary);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    color: var(--color-text-primary);
+    box-sizing: border-box;
+    height: 32px;
+    background: var(--ndwu-color-gray-0);
+    border: 1px solid var(--ndwu-color-gray-20);
+    border-radius: 6px;
+    color: var(--ndwu-color-gray-80);
     font: inherit;
-    font-size: 13px;
-    padding: 0.4375rem 0.625rem;
-    line-height: 1.4;
+    font-size: 12px;
+    padding: 6px 8px;
+    line-height: 17px;
     transition: border-color var(--t-fast) ease;
   }
 
   .input-control::placeholder {
-    color: var(--color-text-muted);
+    color: var(--ndwu-color-gray-40);
+  }
+
+  .input-control:hover:not(:disabled):not(:focus) {
+    border-color: var(--ndwu-color-brand-30);
   }
 
   .input-control:focus {
     outline: none;
-    border-color: var(--color-accent);
+    border-color: var(--ndwu-color-brand-50);
   }
 
   .input-control:disabled {
@@ -159,7 +175,7 @@
   }
 
   .has-error .input-control {
-    border-color: var(--color-error);
+    border-color: var(--ndwu-color-red-40);
   }
 
   .input-control.has-prefix { padding-left: 2rem; border-top-left-radius: 0; border-bottom-left-radius: 0; }

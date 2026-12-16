@@ -72,6 +72,14 @@ describe('tab memory across sections', () => {
         expect(readTabMemory(key, ['first', 'second'])).toBe('first');
     });
 
+    it('a link to the bare page opens the default tab (menu item on the same page)', async () => {
+        location.set({ url: new URL('http://localhost/routing?tab=second'), route: { id: '/routing' } });
+        const view = render(Host, { tabs });
+        await waitFor(() => expect(view.getByTestId('active').textContent).toBe('second'));
+        location.set({ url: new URL('http://localhost/routing'), route: { id: '/routing' } });
+        await waitFor(() => expect(view.getByTestId('active').textContent).toBe('first'));
+    });
+
     it('persists an accepted user click', async () => {
         const view = render(Host, { tabs, persistKey: 'routing-sections' });
         await fireEvent.click(view.getByRole('button', { name: 'Second' }));

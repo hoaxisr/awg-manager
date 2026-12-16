@@ -18,7 +18,6 @@
 	import { brandIcons } from '$lib/generated/brandIcons';
 	import { getPresetInlineIcon, type ServiceIconConfig } from '$lib/utils/service-icons';
 	import { resolveNeutralServiceIconStyle } from '$lib/utils/ndms-card-icon-style';
-	import { settingsSectionIconMode } from '$lib/stores/settingsSectionIconMode';
 	import { LetterIconTile } from '$lib/components/catalog';
 
 	interface Props {
@@ -106,7 +105,7 @@
 		return Math.round(size * (cfg.scale ?? 0.56));
 	});
 
-	const neutralGlobeStyle = $derived(resolveNeutralServiceIconStyle($settingsSectionIconMode));
+	const neutralGlobeStyle = resolveNeutralServiceIconStyle();
 	const isNeutralGlobeLucide = $derived(
 		resolved?.kind === 'lucide' &&
 			(slug === 'lucide-globe' || slug === 'lucide-globe-lock'),

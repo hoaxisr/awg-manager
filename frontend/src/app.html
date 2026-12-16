@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="ru" data-theme="dark">
+<html lang="ru">
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 
-		<meta name="theme-color" content="#16161e" />
-		<meta name="apple-mobile-web-app-status-bar-style" content="black" />
+		<meta name="theme-color" content="#ffffff" />
+		<meta name="apple-mobile-web-app-status-bar-style" content="default" />
 		<link data-awgm-static-favicon rel="icon" type="image/png" href="%sveltekit.assets%/favicon-96x96.png" sizes="96x96" />
 		<link data-awgm-static-favicon rel="icon" type="image/svg+xml" href="%sveltekit.assets%/favicon.svg" />
 		<link data-awgm-static-favicon rel="shortcut icon" href="%sveltekit.assets%/favicon.ico" />
@@ -13,37 +13,17 @@
 		<meta name="apple-mobile-web-app-title" content="AWGM" />
 		<link rel="manifest" href="%sveltekit.assets%/site.webmanifest" />
 		<script>
+			// Режим темы до первой отрисовки (без вспышки); полная логика — lib/stores/theme.ts.
 			(() => {
+				let mode = 'light';
 				try {
-					const raw = localStorage.getItem('awg-manager-dynamic-favicon');
-					if (!raw) return;
-
-					const cached = JSON.parse(raw);
-					if (
-						!cached ||
-						cached.version !== 1 ||
-						typeof cached.accent !== 'string' ||
-						typeof cached.href !== 'string' ||
-						!cached.href.startsWith('data:image/svg+xml')
-					) {
-						return;
-					}
-
-					document
-						.querySelectorAll('link[data-awgm-static-favicon], link[data-awgm-dynamic-favicon]')
-						.forEach((link) => link.remove());
-
-					const link = document.createElement('link');
-					link.rel = 'icon';
-					link.type = 'image/svg+xml';
-					link.href = cached.href;
-					link.setAttribute('sizes', 'any');
-					link.setAttribute('data-awgm-dynamic-favicon', '');
-					link.setAttribute('data-awgm-accent', cached.accent);
-					document.head.appendChild(link);
+					localStorage.removeItem('awg-manager-dynamic-favicon');
+					const p = localStorage.getItem('awg-manager-theme');
+					mode = p === 'light' || p === 'dark' ? p : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 				} catch {
-					/* keep static favicon fallback */
+					/* режим по умолчанию */
 				}
+				document.documentElement.setAttribute('data-theme', mode);
 			})();
 		</script>
 		<title>AWG Manager</title>

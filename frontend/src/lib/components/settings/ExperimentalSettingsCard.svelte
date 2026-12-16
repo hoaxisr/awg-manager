@@ -20,7 +20,7 @@
 
 <div class="settings-block" id="experimental-settings">
 	<div class="card">
-		<SettingsSectionLabel label={m.settings_experimental_title()} icon={FlaskConical} tone="info" header cycleInVivid />
+		<SettingsSectionLabel label={m.settings_experimental_title()} icon={FlaskConical} tone="info" header />
 		<div class="setting-row">
 			<div class="flex flex-col gap-1">
 				<span class="font-medium">{m.settings_experimental_vacuum_label()}</span>

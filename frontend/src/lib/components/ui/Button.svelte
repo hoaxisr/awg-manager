@@ -122,9 +122,9 @@
     gap: 0.4375rem;
     box-sizing: border-box;
     font-family: inherit;
-    font-weight: 500;
+    font-weight: 400; /* ndw: button/ndwu-button.mixins.scss — fontWeight-L */
     line-height: 1;
-    border-radius: var(--radius-sm);
+    border-radius: 6px; /* ndw: button/ndwu-button.mixins.scss — radius-M (size L) */
     border: 1px solid transparent;
     cursor: pointer;
     transition: background var(--t-fast) ease, color var(--t-fast) ease,
@@ -177,12 +177,13 @@
   .btn:disabled, .btn.is-disabled { opacity: 0.5; cursor: not-allowed; }
   .btn:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 
+  /* ndw: button/ndwu-button.mixins.scss — size L: 32px, padding 8/12, 12px; sm — наш промежуточный 28px */
   .size-sm {
     height: 28px;
     min-height: 28px;
     max-height: 28px;
     padding-block: 0;
-    padding-inline: 0.625rem;
+    padding-inline: 10px;
     font-size: 12px;
   }
   .size-md {
@@ -190,16 +191,20 @@
     min-height: 32px;
     max-height: 32px;
     padding-block: 0;
-    padding-inline: 0.875rem;
-    font-size: 13px;
+    padding-inline: 12px;
+    font-size: 12px;
   }
 
+  /* ndw: button/button/ndwu-button.tokens.scss — primary/secondary/ghost */
   .variant-primary {
-    background: var(--color-accent);
-    color: var(--color-accent-contrast, #ffffff);
+    background: var(--ndwu-color-brand-50);
+    color: var(--ndwu-color-gray-0);
   }
   .variant-primary:hover:not(:disabled):not(.is-disabled) {
-    background: var(--color-accent-hover);
+    background: var(--ndwu-color-brand-30);
+  }
+  .variant-primary:active:not(:disabled):not(.is-disabled) {
+    background: var(--ndwu-color-brand-60);
   }
   .variant-primary:disabled:not([aria-busy='true']),
   .variant-primary.is-disabled:not([aria-busy='true']) {
@@ -210,27 +215,27 @@
   }
 
   .variant-secondary {
-    background: transparent;
-    color: var(--color-text-primary);
-    border-color: var(--color-border);
+    background: var(--ndwu-color-gray-0);
+    color: var(--ndwu-color-gray-80);
+    border-color: var(--ndwu-color-brand-30);
   }
   .variant-secondary:hover:not(:disabled):not(.is-disabled) {
-    background: var(--color-bg-hover);
-    border-color: var(--color-border-hover);
+    background: var(--ndwu-color-brand-10);
+    border-color: var(--ndwu-color-brand-40);
   }
 
   .variant-ghost {
     background: transparent;
-    color: var(--color-text-secondary);
+    color: var(--ndwu-color-brand-50);
   }
   .variant-ghost:hover:not(:disabled):not(.is-disabled) {
-    background: var(--color-bg-hover);
-    color: var(--color-text-primary);
+    background: var(--ndwu-color-brand-5);
   }
 
+  /* ndw: styles/aliases.scss — primary-color-bg-negative-default (red-50) */
   .variant-danger {
-    background: var(--color-error);
-    color: var(--color-error-contrast, #ffffff);
+    background: var(--ndwu-color-red-50);
+    color: var(--ndwu-color-gray-0);
   }
   .variant-danger:hover:not(:disabled):not(.is-disabled) {
     filter: brightness(1.1);

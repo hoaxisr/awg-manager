@@ -117,7 +117,7 @@
 	.backdrop {
 		position: fixed;
 		inset: 0;
-		background: rgba(0, 0, 0, 0.45);
+		background: rgb(0 0 0 / 40%);
 		z-index: var(--z-drawer-backdrop);
 		animation: fade-in 150ms ease;
 	}
@@ -130,6 +130,7 @@
 		width: var(--drawer-width);
 		max-width: 100%;
 		background: var(--color-bg-secondary);
+		border-radius: 16px 0 0 16px; /* ndw: modal/drawer/ndwu-drawer-container.tokens.scss — radius-XXL */
 		border-left: 1px solid var(--color-border);
 		box-shadow: -2px 0 16px rgba(0, 0, 0, 0.3);
 		z-index: var(--z-drawer);
@@ -147,8 +148,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		padding: 0.875rem 1rem;
-		border-bottom: 1px solid var(--color-border);
+		padding: 24px 24px 16px; /* ndw: drawer — разделителей нет */
 	}
 
 	.drawer-header h3 {
@@ -159,7 +159,7 @@
 
 	.drawer-body {
 		flex: 1;
-		padding: 1rem;
+		padding: 0 24px 24px;
 		overflow-y: auto;
 	}
 
@@ -167,8 +167,7 @@
 		display: flex;
 		justify-content: flex-end;
 		gap: 0.5rem;
-		padding: 0.75rem 1rem;
-		border-top: 1px solid var(--color-border);
+		padding: 16px 24px 24px; /* ndw: drawer-footer-gap 16 */
 		background: var(--color-bg-secondary);
 	}
 

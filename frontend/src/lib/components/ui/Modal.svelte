@@ -239,7 +239,7 @@
         align-items: center;
         justify-content: center;
         padding: 1rem;
-        background: rgba(0, 0, 0, 0.5);
+        background: rgb(0 0 0 / 40%); /* ndw: modal/dialog/ndwu-dialog-container.tokens.scss */
         overflow-y: auto;
         cursor: pointer;
     }
@@ -285,13 +285,12 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 1rem;
-        border-bottom: 1px solid var(--border);
+        padding: 24px 24px 16px; /* ndw: dialog-padding 32/24, modal-header-margin-bottom 16; разделителя у кита нет */
     }
 
     .modal-header h3 {
-        font-size: 1.125rem;
-        font-weight: 600;
+        font-size: 20px; /* ndw: typography.scss — H3 (мобильный) */
+        font-weight: 500;
     }
 
     .modal-close {
@@ -319,7 +318,7 @@
     }
 
     .modal-body {
-        padding: 1rem;
+        padding: 0 24px 16px;
         overflow-y: auto;
         overflow-x: hidden;
         flex: 1;
@@ -343,8 +342,7 @@
         display: flex;
         justify-content: flex-end;
         gap: 0.5rem;
-        padding: 1rem;
-        border-top: 1px solid var(--border);
+        padding: 8px 24px 24px; /* ndw: modal-footer-gap 8, margin-top 24 */
     }
 
     @media (max-width: 640px) {

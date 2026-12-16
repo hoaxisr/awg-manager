@@ -4,52 +4,34 @@
    ложится на элементы копии поверх её scoped-стилей. */
 @source not './lib/firc-ui';
 @import '@skeletonlabs/skeleton';
+@import './lib/styles/ndw-tokens.css';
 @import './lib/styles/route-actions.css';
 @import './lib/styles/tunnel-layout.css';
 @import './lib/components/servers/serverCardShared.css';
 @import './lib/components/sb-router/outboundTone.css';
 
-/* ─── Self-hosted IBM Plex (Latin + Cyrillic subsets) ─── */
+/* ─── Self-hosted Roboto (Latin + Cyrillic subsets); 600/700 — синтетический жирный от 500 ─── */
 @font-face {
-  font-family: 'IBM Plex Sans'; font-weight: 400; font-style: normal; font-display: swap;
-  src: url('/fonts/ibm-plex-sans-latin-400-normal.woff2') format('woff2');
+  font-family: 'Roboto'; font-weight: 400; font-style: normal; font-display: swap;
+  src: url('/fonts/roboto-latin-400-normal.woff2') format('woff2');
   unicode-range: U+0000-007F, U+0080-00FF, U+0100-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
 }
 @font-face {
-  font-family: 'IBM Plex Sans'; font-weight: 400; font-style: normal; font-display: swap;
-  src: url('/fonts/ibm-plex-sans-cyrillic-400-normal.woff2') format('woff2');
+  font-family: 'Roboto'; font-weight: 400; font-style: normal; font-display: swap;
+  src: url('/fonts/roboto-cyrillic-400-normal.woff2') format('woff2');
   unicode-range: U+0400-04FF, U+0500-052F;
 }
 @font-face {
-  font-family: 'IBM Plex Sans'; font-weight: 500; font-style: normal; font-display: swap;
-  src: url('/fonts/ibm-plex-sans-latin-500-normal.woff2') format('woff2');
+  font-family: 'Roboto'; font-weight: 500; font-style: normal; font-display: swap;
+  src: url('/fonts/roboto-latin-500-normal.woff2') format('woff2');
   unicode-range: U+0000-007F, U+0080-00FF, U+0100-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
 }
 @font-face {
-  font-family: 'IBM Plex Sans'; font-weight: 500; font-style: normal; font-display: swap;
-  src: url('/fonts/ibm-plex-sans-cyrillic-500-normal.woff2') format('woff2');
+  font-family: 'Roboto'; font-weight: 500; font-style: normal; font-display: swap;
+  src: url('/fonts/roboto-cyrillic-500-normal.woff2') format('woff2');
   unicode-range: U+0400-04FF, U+0500-052F;
 }
-@font-face {
-  font-family: 'IBM Plex Sans'; font-weight: 600; font-style: normal; font-display: swap;
-  src: url('/fonts/ibm-plex-sans-latin-600-normal.woff2') format('woff2');
-  unicode-range: U+0000-007F, U+0080-00FF, U+0100-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
-}
-@font-face {
-  font-family: 'IBM Plex Sans'; font-weight: 600; font-style: normal; font-display: swap;
-  src: url('/fonts/ibm-plex-sans-cyrillic-600-normal.woff2') format('woff2');
-  unicode-range: U+0400-04FF, U+0500-052F;
-}
-@font-face {
-  font-family: 'IBM Plex Sans'; font-weight: 700; font-style: normal; font-display: swap;
-  src: url('/fonts/ibm-plex-sans-latin-700-normal.woff2') format('woff2');
-  unicode-range: U+0000-007F, U+0080-00FF, U+0100-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
-}
-@font-face {
-  font-family: 'IBM Plex Sans'; font-weight: 700; font-style: normal; font-display: swap;
-  src: url('/fonts/ibm-plex-sans-cyrillic-700-normal.woff2') format('woff2');
-  unicode-range: U+0400-04FF, U+0500-052F;
-}
+/* ─── Self-hosted IBM Plex Mono (Latin + Cyrillic subsets) ─── */
 @font-face {
   font-family: 'IBM Plex Mono'; font-weight: 400; font-style: normal; font-display: swap;
   src: url('/fonts/ibm-plex-mono-latin-400-normal.woff2') format('woff2');
@@ -96,42 +78,44 @@
 
 /* ─── Design tokens (Tailwind v4 @theme — single source of truth) ─── */
 @theme {
-  /* Colors — semantic */
-  --color-accent: #7aa2f7;
-  --color-accent-hover: #6e8bbb;
-  --color-success: #9ece6a;
-  --color-error: #f7768e;
-  --color-warning: #e0af68;
-  --color-info: #7dcfff;
+  /* Colors — semantic. Значения — палитра ndw-ui-kit (lib/styles/ndw-tokens.css),
+     тёмная переопределяет --ndwu-* под [data-theme='dark']; роли ступеней — по
+     токенам компонентов кита (card-bg gray-0, card-color gray-80, рамка gray-20). */
+  --color-accent: var(--ndwu-color-brand-50);
+  --color-accent-hover: var(--ndwu-color-brand-60);
+  --color-success: var(--ndwu-color-green-70);
+  --color-error: var(--ndwu-color-red-50);
+  --color-warning: var(--ndwu-color-yellow-60);
+  --color-info: var(--ndwu-color-brand-50);
 
-  /* Surfaces — Tokyo Night ramp: editor → sidebar/inset → highlight */
-  --color-bg-primary: #1a1b26;
-  --color-bg-secondary: #16161e;
-  --color-bg-tertiary: #24283b;
-  --color-bg-hover: #292e42;
+  /* Surfaces: фон страницы → карточка/шапка → подложка → наведение */
+  --color-bg-primary: var(--ndwu-color-gray-10);
+  --color-bg-secondary: var(--ndwu-color-gray-0);
+  --color-bg-tertiary: var(--ndwu-color-gray-5);
+  --color-bg-hover: var(--ndwu-color-gray-15);
   /** Settings cards/panels — inset (secondary); controls — highlight (tertiary) */
   --color-settings-surface-bg: var(--color-bg-secondary);
-  /** Settings controls — highlight layer; light theme uses darker inset (tertiary) */
+  /** Settings controls — highlight layer */
   --color-settings-control-bg: var(--color-bg-tertiary);
   /** Icon tile on route cards — contrasts with --color-bg-secondary card surface */
   --color-icon-tile-bg: var(--color-bg-tertiary);
 
   /* Text */
-  --color-text-primary: #c0caf5;
-  --color-text-secondary: #a9b1d6;
-  --color-text-muted: #737aa2;
+  --color-text-primary: var(--ndwu-color-gray-80);
+  --color-text-secondary: var(--ndwu-color-gray-60);
+  --color-text-muted: var(--ndwu-color-gray-50);
 
   /* Borders */
-  --color-border: #3b4261;
-  --color-border-hover: #565f89;
+  --color-border: var(--ndwu-color-gray-20);
+  --color-border-hover: var(--ndwu-color-brand-30);
 
   /* Typography */
-  --font-sans: 'Twemoji Country Flags', 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-sans: 'Twemoji Country Flags', Roboto, 'Helvetica Neue', sans-serif; /* ndw: $font-family-default */
   --font-mono: 'Twemoji Country Flags', 'IBM Plex Mono', 'SF Mono', SFMono-Regular, ui-monospace, monospace;
 
-  /* Radii — bumped 8/4 → 12/6 per design */
-  --radius: 12px;
-  --radius-sm: 6px;
+  /* Radii — ndw-ui-kit radius-L / radius-S */
+  --radius: 8px;
+  --radius-sm: 4px;
   --radius-pill: 999px;
 
   /* Motion */
@@ -139,10 +123,10 @@
   --t-med: 200ms;
 
   /* Shadow */
-  --shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  --shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 
   /* Tunneled row tint (3% accent wash for tables) */
-  --color-tunneled-row: rgba(122, 162, 247, 0.03);
+  --color-tunneled-row: color-mix(in srgb, var(--color-accent) 4%, transparent);
 
   /* Semantic tints — derived from semantic colors so light theme tracks automatically */
   --color-error-tint: color-mix(in srgb, var(--color-error) 18%, transparent);
@@ -196,32 +180,13 @@
   --settings-gap: 0.765rem;
 }
 
-/* ─── Light theme override ─── */
-html.light, [data-theme="light"] {
-  --color-accent: #4f6e9c;
-  --color-accent-hover: #6082b0;
-  --color-success: #5b8568;
-  --color-error: #9a4f60;
-  --color-warning: #a07a3f;
-  --color-info: #547e91;
-
-  --color-bg-primary: #e9e9ed;
-  --color-bg-secondary: #f0f0f3;
-  --color-bg-tertiary: #d5d6db;
-  --color-bg-hover: #cacbd2;
-  --color-settings-surface-bg: var(--color-bg-secondary);
-  --color-settings-control-bg: var(--color-bg-tertiary);
-
-  --color-text-primary: #343b58;
-  --color-text-secondary: #434754;
-  --color-text-muted: #545760;
-
-  --color-border: #b8b9c0;
-  --color-border-hover: #9a9ba2;
-
-  --shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-
-  --color-tunneled-row: rgba(46, 125, 233, 0.05);
+/* ─── Тёмная: у кита gray-10 тёмной = #000 и gray-5 = #16181f — фон страницы
+   берём gray-5 (темнее карточки gray-0), подложку и наведение — gray-15/gray-20 ─── */
+[data-theme='dark'] {
+  --color-bg-primary: var(--ndwu-color-gray-5);
+  --color-bg-tertiary: var(--ndwu-color-gray-15);
+  --color-bg-hover: var(--ndwu-color-gray-20);
+  --shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
 }
 
 /* ─── Backwards-compatible aliases (will be removed phase-by-phase) ─── */
@@ -288,7 +253,12 @@ html.light, [data-theme="light"] {
   --sbx-status-dot: 8px;
   --sbx-status-dot-dense: 6px;
 
-  /* Page / header gutters (по умолчанию; компакт — data-layout-compact). */
+  /* Шапка (fixed) и меню слева — размеры каркаса. */
+  --app-header-height: 64px;
+  --app-sidebar-width: 264px;
+  --app-sidebar-width-mini: 64px;
+
+  /* Page / header gutters. */
   --layout-gutter-x: 1.5rem;
   --layout-gutter-y: 1.5rem;
   --layout-gutter-y-top: var(--layout-gutter-y);
@@ -326,18 +296,6 @@ html.light, [data-theme="light"] {
 }
 
 /* List mode rem scale — see tunnel-layout.css */
-
-/* Компактная ширина — как в v2.8.2 / базовом режиме: main 960px, узкие боковые поля. */
-html[data-layout-compact='true'] {
-  --layout-gutter-x: 0;
-  --layout-gutter-y-top: 2.5rem;
-  --layout-gutter-y-bottom: 1.5rem;
-  --header-gutter-x: 1rem;
-}
-
-html[data-layout-compact='true'] .page-container {
-  max-width: 100% !important;
-}
 
 @media (max-width: 640px) {
   :root {
@@ -445,6 +403,7 @@ label {
 }
 
 /* Cards */
+/* ndw: card/ndwu-card.tokens.scss, card/ndwu-card.component.scss — size S: padding 16, radius-L */
 .card {
 	background: var(--bg-secondary);
 	border: 1px solid var(--border);
@@ -462,30 +421,43 @@ label {
 	border-bottom: 1px solid var(--border);
 }
 
-/* Status badges */
+/* Таблицы (по снимкам роутера): строка заголовков на подложке, 500; строки через линию 1px.
+   :where — нулевой вес, стили таблиц в компонентах перебивают. */
+:where(th) {
+	background: var(--color-bg-tertiary);
+	font-weight: 500;
+}
+
+:where(th, td) {
+	border-bottom: 1px solid var(--color-border);
+}
+
+/* Status badges — ndw: tag/ndwu-tag.tokens.scss (тон — фон и рамка, текст gray-80) */
 .badge {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.25rem;
-	padding: 0.25rem 0.5rem;
-	border-radius: var(--radius-sm);
+	padding: 0.125rem 0.5rem;
+	border: 1px solid transparent;
+	border-radius: 12px;
 	font-size: 0.75rem;
-	font-weight: 500;
+	font-weight: 400;
+	color: var(--ndwu-color-gray-80);
 }
 
 .badge-success {
-	background: rgba(158, 206, 106, 0.15);
-	color: var(--success);
+	background: var(--ndwu-color-green-10);
+	border-color: var(--ndwu-color-green-15);
 }
 
 .badge-error {
-	background: rgba(247, 118, 142, 0.15);
-	color: var(--error);
+	background: var(--ndwu-color-red-10);
+	border-color: var(--ndwu-color-red-15);
 }
 
 .badge-warning {
-	background: rgba(224, 175, 104, 0.15);
-	color: var(--warning);
+	background: var(--ndwu-color-yellow-10);
+	border-color: var(--ndwu-color-yellow-15);
 }
 
 /* Layout utilities */

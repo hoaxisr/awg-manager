@@ -66,7 +66,6 @@ export function buildPolicyNameLookup(policies: AccessPolicy[]): PolicyNameLooku
 }
 
 export interface AwgmServicesSnapshot {
-	interfaceWidth: string;
 	theme: string;
 	auth: string;
 	logging: string;
@@ -121,15 +120,7 @@ function estimatePageZoom(): string {
 }
 
 export function formatAwgmTheme(theme: ThemeState | null): string {
-	return theme ? `${theme.label} (${theme.mode})` : '—';
-}
-
-/** Фактически применённая ширина (data-layout-compact на html). */
-export function formatInterfaceWidth(): string {
-	if (!browser) return '—';
-	return document.documentElement.getAttribute('data-layout-compact') === 'true'
-		? m.about_device_width_compact()
-		: m.about_device_width_classic();
+	return theme ? `${theme.preference} (${theme.mode})` : '—';
 }
 
 function connectionSummary(): string {
@@ -431,7 +422,6 @@ export function buildAwgmServicesSnapshot(input: {
 		: '…';
 
 	return {
-		interfaceWidth: formatInterfaceWidth(),
 		theme: formatAwgmTheme(input.theme),
 		auth,
 		logging,
@@ -446,7 +436,6 @@ export function buildAwgmServicesSnapshot(input: {
 
 export function awgmServicesRows(s: AwgmServicesSnapshot): AboutInfoRow[] {
 	const rows: AboutInfoRow[] = [
-		{ id: 'interfaceWidth', label: m.about_device_label_ui_width(), value: s.interfaceWidth },
 		{ id: 'theme', label: m.about_device_label_theme(), value: s.theme },
 		{ id: 'auth', label: m.about_device_label_auth(), value: s.auth },
 		{ id: 'logging', label: m.about_device_label_logging(), value: s.logging },

@@ -190,10 +190,22 @@
     // Sets urlConsumed in every terminal branch except "tab not yet known" —
     // that branch leaves urlConsumed=false so outbound holds off until
     // `tabs` updates (effect re-fires on the tabs.find dependency).
+    // The param going from a value to absent is a navigation to the bare page
+    // (menu item, back button): open the default tab. Our own writeUrl drops the
+    // param only for the default tab, so it never triggers a switch here.
+    // Plain let on purpose: a reactive copy would re-run this effect.
+    let prevFromUrl: string | null | undefined;
     $effect(() => {
         if (!urlParam) { urlConsumed = restoreLastTab(); return; }
         const fromUrl = $page.url.searchParams.get(urlParam);
-        if (fromUrl == null) { urlConsumed = restoreLastTab(); return; }
+        const wasSet = prevFromUrl != null;
+        prevFromUrl = fromUrl;
+        if (fromUrl == null) {
+            const fallback = defaultTab ?? tabs[0]?.id;
+            if (wasSet && fallback && fallback !== untrack(() => active)) onchange(fallback);
+            urlConsumed = restoreLastTab();
+            return;
+        }
         memoryChecked = true;
         if (fromUrl === untrack(() => active)) { urlConsumed = true; return; }
         if (!findTabForId(fromUrl)) return;
@@ -493,6 +505,8 @@
         border-bottom: 1px solid var(--border);
     }
 
+    /* ndw: tabs/ndwu-tabs.tokens.scss — текст gray-80, наведение gray-60, выбранная — brand-50
+       (подчёркивание вместо заливки brand-10: вкладки страниц в роутере подчёркнутые) */
     .tab {
         display: flex;
         align-items: center;
@@ -501,16 +515,16 @@
         background: none;
         border: none;
         border-bottom: 2px solid transparent;
-        color: var(--text-muted);
+        color: var(--ndwu-color-gray-80);
         font-size: 0.875rem;
-        font-weight: 500;
+        font-weight: 400;
         cursor: pointer;
         white-space: nowrap;
         transition: color 0.15s, border-color 0.15s;
     }
 
     .tab:hover:not(:disabled) {
-        color: var(--text-primary);
+        color: var(--ndwu-color-gray-60);
     }
 
     .tab:disabled,
@@ -520,8 +534,9 @@
     }
 
     .tab.active {
-        color: var(--text-primary);
-        border-bottom-color: var(--accent);
+        color: var(--ndwu-color-gray-80);
+        font-weight: 500;
+        border-bottom-color: var(--ndwu-color-brand-50);
     }
 
     .menu-tab-wrap {

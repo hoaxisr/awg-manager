@@ -4,9 +4,7 @@
 	import type { Terminal } from '@xterm/xterm';
 	import type { FitAddon } from '@xterm/addon-fit';
 	import { onMount, onDestroy } from 'svelte';
-	import { get } from 'svelte/store';
-	import { theme, resolveThemeTokens } from '$lib/stores/theme';
-	import { buildXtermTheme } from '$lib/utils/xterm-theme';
+	import { subscribeXtermTheme } from '$lib/utils/xterm-theme';
 	import { type TerminalAutoLogin } from '$lib/utils/terminalCredentials';
 	import { stripAnsi } from '$lib/utils/ansi';
 	import {
@@ -347,18 +345,15 @@
 			getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() ||
 			'Menlo, Monaco, "Courier New", monospace';
 
-		const applyXtermTheme = (term: InstanceType<typeof Terminal>) => {
-			term.options.theme = buildXtermTheme(resolveThemeTokens(get(theme)));
-		};
-
 		const term = new Terminal({
 			cursorBlink: true,
 			fontSize: 14,
 			fontFamily: monoStack,
-			theme: buildXtermTheme(resolveThemeTokens(get(theme))),
 		});
 
-		themeUnsub = theme.subscribe(() => applyXtermTheme(term));
+		themeUnsub = subscribeXtermTheme((t) => {
+			term.options.theme = t;
+		});
 
 		term.loadAddon(fitAddon);
 		term.open(containerEl);

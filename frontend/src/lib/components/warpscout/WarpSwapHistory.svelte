@@ -110,10 +110,6 @@
 		max-height: 15rem;
 		overflow: auto;
 	}
-	:global(html[data-layout-compact='true']) .timeline-list {
-		max-height: none;
-		overflow: visible;
-	}
 	.swap-item {
 		display: flex;
 		align-items: flex-start;

@@ -5,8 +5,6 @@
 	import { page } from '$app/stores';
 	import { theme } from '$lib/stores/theme';
 	import { locale, m } from '$lib/i18n';
-	import { compactLayout } from '$lib/stores/compactLayout';
-	import { settingsSectionIconMode } from '$lib/stores/settingsSectionIconMode';
 	import { serviceLetterIcons } from '$lib/stores/serviceLetterIcons';
 	import { showSummary } from '$lib/stores/showSummary';
 	import { auth, isAuthenticated, isLoading } from '$lib/stores/auth';
@@ -41,20 +39,17 @@
 	import type { UpdateInfo } from '$lib/types';
 	import LoginForm from '$lib/components/LoginForm.svelte';
 	import { Modal } from '$lib/components/ui';
-	import { AppHeader } from '$lib/components/layout';
+	import { AppShell } from '$lib/components/layout';
 	import { RoutesMigrationBanner } from '$lib/components/routesmigrate';
 	import '../app.css';
 
 	let { children }: { children: Snippet } = $props();
 
-	let mobileMenuOpen = $state(false);
 	let booting = $state(false);
 
 	let backendOffline = $derived(!$serverOnline);
 
 	let updateInfo = $state<UpdateInfo | null>(null);
-	/** idle | loading | done — чтобы в шапке не мигал бейдж при первом checkUpdate. */
-	let updateFetchState = $state<'idle' | 'loading' | 'done'>('idle');
 	const currentVersion = $derived(updateInfo?.currentVersion ?? '');
 	const isPreRelease = $derived(
 		currentVersion.includes('-rc') ||
@@ -289,14 +284,12 @@
 		}
 	});
 
-	// Fetch update info when authenticated (placeholder in header until done)
+	// Fetch update info when authenticated
 	$effect(() => {
 		if (!$isAuthenticated) {
 			updateInfo = null;
-			updateFetchState = 'idle';
 			return;
 		}
-		updateFetchState = 'loading';
 		let cancelled = false;
 		api.checkUpdate()
 			.then((info) => {
@@ -304,9 +297,6 @@
 			})
 			.catch(() => {
 				if (!cancelled) updateInfo = null;
-			})
-			.finally(() => {
-				if (!cancelled) updateFetchState = 'done';
 			});
 		return () => {
 			cancelled = true;
@@ -328,15 +318,8 @@
 		}
 	});
 
-	// Sync compact layout to <html> for gutter tokens.
-	$effect(() => {
-		document.documentElement.setAttribute('data-layout-compact', $compactLayout ? 'true' : 'false');
-	});
-
 	onMount(async () => {
 		theme.init();
-		compactLayout.init();
-		settingsSectionIconMode.init();
 		serviceLetterIcons.init();
 		showSummary.init();
 		await auth.checkStatus();
@@ -368,57 +351,51 @@
 		<div class="loading-spinner"></div>
 	</div>
 {:else}
-	<AppHeader
+	<AppShell
 		authenticated={$isAuthenticated}
 		authDisabled={$auth.authDisabled}
-		username={$auth.login}
-		theme={$theme}
 		{currentVersion}
-		versionPending={$isAuthenticated && updateFetchState === 'loading'}
-		{hasUpdate}
 		{isPreRelease}
-		bind:mobileMenuOpen
-		onToggleThemeMode={() => theme.toggleMode()}
+		updateAvailable={hasUpdate}
 		onLogout={() => auth.logout()}
 		onOpenDonate={openDonateModal}
-	/>
-
-	{#if !$isAuthenticated && $page.url.pathname !== '/terms'}
-		<LoginForm />
-	{:else}
-		{#if $isAuthenticated}
-			<RoutesMigrationBanner />
-		{/if}
-		<main class="main">
-			{@render children()}
-		</main>
-
-		<div class="toast-container">
-			{#if $notifications.length > 1}
-				<button class="toast-dismiss-all" onclick={() => notifications.clearAll()}>
-					{m.app_toast_dismiss_all({ count: $notifications.length })}
-				</button>
+	>
+		{#if !$isAuthenticated && $page.url.pathname !== '/terms'}
+			<LoginForm />
+		{:else}
+			{#if $isAuthenticated}
+				<RoutesMigrationBanner />
 			{/if}
-			{#each $notifications as notification (notification.id)}
-				<div class="toast toast-{notification.type}">
-					<button
-						type="button"
-						class="toast-message"
-						onclick={() => notifications.remove(notification.id)}
-						aria-label={m.app_toast_dismiss_aria()}
-					>{notification.message}</button>
-					{#if notification.action}
-						<a
-							class="toast-action"
-							href={notification.action.href}
-							onclick={() => notifications.remove(notification.id)}
-						>{notification.action.label}</a>
-					{/if}
-				</div>
-			{/each}
-		</div>
+			<main class="main">
+				{@render children()}
+			</main>
 
-	{/if}
+			<div class="toast-container">
+				{#if $notifications.length > 1}
+					<button class="toast-dismiss-all" onclick={() => notifications.clearAll()}>
+						{m.app_toast_dismiss_all({ count: $notifications.length })}
+					</button>
+				{/if}
+				{#each $notifications as notification (notification.id)}
+					<div class="toast toast-{notification.type}">
+						<button
+							type="button"
+							class="toast-message"
+							onclick={() => notifications.remove(notification.id)}
+							aria-label={m.app_toast_dismiss_aria()}
+						>{notification.message}</button>
+						{#if notification.action}
+							<a
+								class="toast-action"
+								href={notification.action.href}
+								onclick={() => notifications.remove(notification.id)}
+							>{notification.action.label}</a>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		{/if}
+	</AppShell>
 
 	<Modal
 		open={$donateModalOpen}
@@ -497,14 +474,6 @@
 		width: 100%;
 		display: flex;
 		flex-direction: column;
-	}
-
-	/* v2.8.2: колонка контента 960px, боковые поля 1rem (компактная ширина). */
-	:global(html[data-layout-compact='true']) .main {
-		max-width: 960px;
-		margin-left: auto;
-		margin-right: auto;
-		padding: 0 1rem;
 	}
 
 	.offline-screen {

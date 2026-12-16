@@ -144,7 +144,7 @@
 
 <style>
 	.login-container {
-		min-height: calc(100dvh - 56px);
+		min-height: calc(100dvh - var(--app-header-height));
 		display: flex;
 		align-items: center;
 		justify-content: center;
