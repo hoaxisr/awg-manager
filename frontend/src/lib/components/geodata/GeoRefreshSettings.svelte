@@ -39,7 +39,7 @@
 	}
 	$effect(syncFromSettings);
 
-	// Same as DnsRouteSettings: after a failed save the saved values do not
+	// After a failed save the saved values do not
 	// change, so the fields are re-synced explicitly instead of keeping the
 	// rejected ones.
 	async function handleSave() {

@@ -17,8 +17,8 @@ import (
 )
 
 // ndmsClient is the subset of *transport.Client used by this service.
-// Both endpoints we read (/show/ip/hotspot and /show/object-group/fqdn) are
-// ad-hoc raw RCI reads decoded once — GetStream avoids buffering the full
+// The endpoint we read (/show/ip/hotspot) is an
+// ad-hoc raw RCI read decoded once — GetStream avoids buffering the full
 // response body into memory before parsing.
 type ndmsClient interface {
 	GetStream(ctx context.Context, path string, fn func(io.Reader) error) error
@@ -27,11 +27,10 @@ type ndmsClient interface {
 // compile-time check: *transport.Client must satisfy ndmsClient
 var _ ndmsClient = (*transport.Client)(nil)
 
-// Service provides connection listing with tunnel and DNS-rule resolution.
+// Service provides connection listing with tunnel resolution.
 type Service struct {
 	catalog routing.Catalog
 	ndms    ndmsClient
-	lister  DNSListLister
 	appLog  *logging.ScopedLogger
 
 	// ifaceAddrs перечисляет локальные адреса kernel-интерфейса.
@@ -55,10 +54,6 @@ type Service struct {
 	markCached  uint32
 	markOK      bool
 	markFetched time.Time
-
-	rulesMu      sync.Mutex
-	rulesCached  map[string][]RuleHit
-	rulesFetched time.Time
 
 	// snapshots кэширует дорогую часть List: разбор всего conntrack и
 	// обогащение КАЖДОЙ записи. Агрегаты (stats, byTunnel, byClient, byDst)
@@ -141,15 +136,10 @@ type listSnapshot struct {
 }
 
 // NewService creates a new connections service.
-//
-// The lister is used to resolve DNS-route list IDs into display names when
-// attributing connections to rules. Pass nil to disable name resolution
-// (rule attribution still works, just without ListName).
-func NewService(catalog routing.Catalog, ndmsClient ndmsClient, lister DNSListLister, appLogger logging.AppLogger) *Service {
+func NewService(catalog routing.Catalog, ndmsClient ndmsClient, appLogger logging.AppLogger) *Service {
 	s := &Service{
 		catalog: catalog,
 		ndms:    ndmsClient,
-		lister:  lister,
 		appLog:  logging.NewScopedLogger(appLogger, logging.GroupSystem, logging.SubConnections),
 		ifaceAddrs: func(name string) ([]net.Addr, error) {
 			ifi, err := net.InterfaceByName(name)
@@ -312,11 +302,6 @@ func (s *Service) buildSnapshot(ctx context.Context) (*listSnapshot, error) {
 	// 4. Resolve client MACs
 	clientNames := s.resolveClientNames(ctx)
 
-	// 4.5. Lazy fetch DNS-route runtime cache and build IP -> rules map.
-	// Best-effort: any failure leaves the map empty and connections still
-	// return without rule attribution.
-	ipRules := s.fetchIPRules(ctx)
-
 	// 5. Enrich connections. Записи без ifw НЕ отбрасываются — классифицируются.
 	localIPs := s.tunnelLocalIPs(tunnelByIface)
 	wanIPs := s.wanLocalIPs(s.wanIfaces(ctx))
@@ -329,9 +314,6 @@ func (s *Service) buildSnapshot(ctx context.Context) (*listSnapshot, error) {
 
 		if c.ClientMAC != "" {
 			c.ClientName = clientNames[strings.ToLower(c.ClientMAC)]
-		}
-		if rules, ok := ipRules[c.Dst]; ok {
-			c.Rules = rules
 		}
 		if name, ok := fircGroups[rc.mark&fircMarkMask]; ok {
 			c.FircGroup = name
@@ -538,43 +520,6 @@ func (s *Service) resolveClientNames(ctx context.Context) map[string]string {
 	}
 
 	return result
-}
-
-// ipRulesTTL bounds how often the NDMS object-group runtime is re-fetched.
-// The /show/object-group/fqdn response is large (сотни KB) и стоит ndm ~1s
-// на сериализацию; перечитывание на каждый List доминировало в CPU-профиле
-// (стенд 2026-07-16: ~40% под опросом страницы соединений). Атрибуция
-// меняется только когда DNS-правила резолвят новые IP — лёгкая несвежесть
-// бейджей незаметна.
-const ipRulesTTL = 30 * time.Second
-
-// fetchIPRules queries the NDMS object-group runtime cache and returns
-// a map from destination IP to matched DNS-route rule hits, served from a
-// TTL cache (mirrors singboxMark: мьютекс держится на время фетча — второй
-// конкурентный List ждёт и получает кэш, а не дублирует 730KB-запрос;
-// ошибка negative-кэшируется на тот же TTL). Best-effort: любая ошибка
-// даёт пустую карту — список соединений работает без атрибуции правил.
-// Возвращаемая карта разделяется между вызовами — НЕ мутировать.
-func (s *Service) fetchIPRules(ctx context.Context) map[string][]RuleHit {
-	s.rulesMu.Lock()
-	defer s.rulesMu.Unlock()
-	if time.Since(s.rulesFetched) < ipRulesTTL {
-		return s.rulesCached
-	}
-	s.rulesFetched = time.Now()
-	s.rulesCached = nil
-	var groups []runtimeGroup
-	err := s.ndms.GetStream(ctx, "/show/object-group/fqdn", func(r io.Reader) error {
-		var parseErr error
-		groups, parseErr = parseObjectGroupRuntime(r)
-		return parseErr
-	})
-	if err != nil {
-		s.appLog.Warn("fetch-rules", "ndms.object-group/fqdn", err.Error())
-		return nil
-	}
-	s.rulesCached = buildIPRuleMap(ctx, groups, s.lister)
-	return s.rulesCached
 }
 
 // computeStats calculates aggregate statistics and per-tunnel counts.

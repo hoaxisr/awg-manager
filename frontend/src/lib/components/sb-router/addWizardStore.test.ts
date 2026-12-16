@@ -32,7 +32,7 @@ describe('addWizardStore', () => {
   });
 
   it('openAddWizard sets URL ?add=1&tab=singbox + open=true (push)', async () => {
-    resetEnv('/routing?tab=ip');
+    resetEnv('/routing?tab=policy');
     const m = await import('./addWizardStore');
     m.openAddWizard();
     expect(get(m.addWizardOpen)).toBe(true);

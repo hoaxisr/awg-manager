@@ -129,14 +129,8 @@ func (s *Service) sensorTick(m *tunnelMonitor, config *checkConfig) {
 			s.logInfo(m.tunnelID, "Connectivity restored")
 		}
 
-		// Публикуем на каждом успехе, как NWG-монитор: dnsroute-фейловер
-		// снимает туннель с failedSet только по «pass» (#855).
 		if s.bus != nil {
-			s.bus.Publish("pingcheck:state", events.PingCheckStateEvent{
-				TunnelID: m.tunnelID,
-				Status:   "pass",
-			})
-			// И подсказку инвалидации — тоже на КАЖДОЙ проверке. Прежний
+			// Подсказка инвалидации — на КАЖДОЙ проверке. Прежний
 			// комментарий «состояние карточки не менялось» был неверен:
 			// страница мониторинга показывает время последней проверки,
 			// задержку и счётчики, а они меняются каждый раз. Из-за этого
@@ -234,13 +228,6 @@ func (s *Service) doRepair(m *tunnelMonitor, config *checkConfig, ifaceName stri
 	msg := fmt.Sprintf("Connectivity lost (%d/%d fails)", m.failCount, config.FailThreshold)
 	s.logInfo(m.tunnelID, msg)
 
-	if s.bus != nil {
-		s.bus.Publish("pingcheck:state", events.PingCheckStateEvent{
-			TunnelID:  m.tunnelID,
-			Status:    "fail",
-			FailCount: m.failCount,
-		})
-	}
 	s.bus.PublishInvalidated(events.ResourcePingcheck, "state-change")
 
 	s.releasePolicies(m.tunnelID)

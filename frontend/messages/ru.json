@@ -179,14 +179,6 @@
 	"settings_changelog_group_changed": "Изменено",
 	"settings_changelog_group_removed": "Удалено",
 	"settings_changelog_group_security": "Безопасность",
-	"settings_dnsroute_auto_label": "Автообновление подписок DNS",
-	"settings_dnsroute_auto_description": "Периодически обновлять списки доменов из подписок DNS-маршрутизации.",
-	"settings_dnsroute_mode_label": "Режим обновления",
-	"settings_dnsroute_mode_interval": "каждые N часов",
-	"settings_dnsroute_mode_daily": "ежедневно",
-	"settings_dnsroute_hours_suffix": "ч.",
-	"settings_dnsroute_interval_hint": "Рекомендуется от 6 до 24 часов",
-	"settings_dnsroute_daily_hint": "Локальное время роутера",
 	"settings_logging_label": "Логирование",
 	"settings_logging_description": "Запись событий приложения в память для отладки и аудита. Ошибки записываются и при выключенном логировании.",
 	"settings_logging_retention_label": "Срок хранения",
@@ -207,7 +199,7 @@
 	"settings_download_group_subscription": "Sing-box подписки",
 	"settings_download_unavailable_route": "Недоступный маршрут: {route}",
 	"settings_download_label": "Служебные загрузки AWGM",
-	"settings_download_description": "Маршрут для служебных задач: обновления AWGM и Sing-Box, загрузок geo.dat и DNSRoute-списков.",
+	"settings_download_description": "Маршрут для служебных задач: обновления AWGM и Sing-Box, загрузок geo.dat.",
 	"settings_download_info_aria": "Через что идут загрузки",
 	"settings_download_info_title": "Через какой маршрут идёт загрузка",
 	"settings_download_info_awg_term": "AWG-туннели",
@@ -511,9 +503,6 @@
 	"settings_page_logging_enabled": "Логирование включено",
 	"settings_page_logging_disabled": "Логирование отключено",
 	"settings_page_logging_saved": "Настройки логирования сохранены",
-	"settings_page_dns_auto_enabled": "Автообновление подписок включено",
-	"settings_page_dns_auto_disabled": "Автообновление подписок отключено",
-	"settings_page_dns_auto_saved": "Настройки автообновления сохранены",
 	"settings_page_ping_targets_saved": "Цели проверки пинга сохранены",
 	"settings_page_ping_targets_save_failed": "Ошибка сохранения целей проверки",
 	"settings_page_bootstrap_set": "Bootstrap-DNS: {value}",
@@ -549,7 +538,6 @@
 	"settings_page_session_ttl_description": "Бездействие дольше этого срока завершает сессию. Активность продлевает её.",
 	"settings_page_hours_suffix": "ч.",
 	"settings_page_downloads_title": "Служебные загрузки",
-	"settings_page_dns_lists_title": "Списки DNS-маршрутизации",
 	"settings_page_update_check_label": "Автопроверка обновлений",
 	"settings_page_update_check_description": "Проверять наличие новых версий раз в сутки.",
 	"settings_page_channel_label": "Канал обновлений",
@@ -1189,8 +1177,6 @@
 	"diag_logs_sub_state": "Состояние",
 	"diag_logs_sub_test": "Тестирование",
 	"diag_logs_sub_signature": "Подпись",
-	"diag_logs_sub_dns_route": "DNS-маршруты",
-	"diag_logs_sub_static_route": "Статические маршруты",
 	"diag_logs_sub_bypass_set": "Набор обхода",
 	"diag_logs_sub_subscription": "Подписки",
 	"diag_logs_sub_catalog": "Каталог",
@@ -2316,13 +2302,6 @@
 	"routing_drop_description_prefix": "Файл",
 	"routing_drop_description_suffix": "с {subject}, экспортированными ранее из AWG Manager.",
 	"routing_drop_hint": "или нажмите для выбора",
-	"routing_search_placeholder": "Поиск домена или IP по всем правилам...",
-	"routing_search_button": "Поиск",
-	"routing_search_resolve_error": "Ошибка резолва",
-	"routing_search_close": "Закрыть (Esc)",
-	"routing_search_close_aria": "Закрыть результаты",
-	"routing_search_dns_rules": "DNS-правила",
-	"routing_search_ip_rules": "IP-правила",
 	"routing_search_domains": [
 		{
 			"declarations": [
@@ -2340,48 +2319,6 @@
 			}
 		}
 	],
-	"routing_more_count": "+{count} ещё",
-	"routing_search_resolving": "Резолв домена...",
-	"routing_search_resolve_result": "Резолв: {domain}",
-	"routing_search_matches_in": "попадает в {matches}",
-	"routing_search_no_subnet": "Не попадает ни в одну подсеть",
-	"routing_search_not_found": "Не найдено ни в одном правиле",
-	"routing_search_lists": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} лист",
-				"countPlural=few": "{count} листа",
-				"countPlural=many": "{count} листов",
-				"countPlural=*": "{count} листа"
-			}
-		}
-	],
-	"routing_search_lists_manual": [
-		{
-			"declarations": [
-				"input lists",
-				"input manual",
-				"local listsPlural = lists: plural"
-			],
-			"selectors": [
-				"listsPlural"
-			],
-			"match": {
-				"listsPlural=one": "{lists} лист + {manual} вручную",
-				"listsPlural=few": "{lists} листа + {manual} вручную",
-				"listsPlural=many": "{lists} листов + {manual} вручную",
-				"listsPlural=*": "{lists} листа + {manual} вручную"
-			}
-		}
-	],
-	"routing_search_all_manual": "все вручную",
 	"routing_subnets_count": [
 		{
 			"declarations": [
@@ -2399,59 +2336,7 @@
 			}
 		}
 	],
-	"routing_group_user": "Пользовательские",
-	"routing_group_system": "Системные",
-	"routing_ip_card_change_icon": "Сменить иконку",
-	"routing_ip_card_orphan_title": "Туннель, к которому был привязан этот список, удалён. Нажмите «Изменить» и выберите новый туннель.",
-	"routing_ip_card_no_tunnel": "Без туннеля",
-	"routing_ip_card_pending": "Ждёт старта туннеля",
-	"routing_ip_card_pending_title": "Туннель ещё не создан на роутере. Маршруты применятся при его запуске.",
-	"routing_ip_card_edit_title": "Изменить IP-маршрут «{name}»",
-	"routing_ip_card_delete_title": "Удалить IP-маршрут «{name}»",
-	"routing_ip_edit_title": "Редактирование: {name}",
-	"routing_ip_new_title": "Новый IP-маршрут",
-	"routing_ip_name": "Название",
-	"routing_ip_name_placeholder": "Заблокированные подсети",
-	"routing_ip_name_required": "Введите название",
-	"routing_ip_icon": "Иконка",
-	"routing_ip_icon_custom": "Кастомная иконка",
-	"routing_ip_icon_auto": "Авто-определение по имени",
-	"routing_ip_icon_auto_for": "Подбирается по «{name}»",
-	"routing_ip_icon_auto_empty": "Введите имя — иконка подберётся автоматически",
-	"routing_ip_icon_choose": "Выбрать иконку",
 	"routing_ip_tunnel": "Туннель",
-	"routing_ip_tunnel_required": "Выберите туннель",
-	"routing_ip_fallback_bypass": "Bypass — трафик пойдёт обычным маршрутом",
-	"routing_ip_fallback_kill": "Kill Switch — трафик будет заблокирован",
-	"routing_ip_fallback_label": "При недоступности интерфейса",
-	"routing_ip_subnets_title": "Подсети (по одной на строку, CIDR)",
-	"routing_ip_from_bat": "Из .bat файла",
-	"routing_ip_subnets_required": "Добавьте хотя бы одну подсеть",
-	"routing_import_title": "Загрузить набор маршрутов",
-	"routing_import_subject": "IP-маршрутами",
-	"routing_import_no_routes": "Не найдено валидных маршрутов в файле",
-	"routing_import_read_error": "Ошибка чтения файла",
-	"routing_import_tunnel_for_all": "Туннель для всех:",
-	"routing_import_no_tunnels": "Создайте хотя бы один туннель перед импортом",
-	"routing_import_found_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Найдено {count} маршрут",
-				"countPlural=few": "Найдено {count} маршрута",
-				"countPlural=many": "Найдено {count} маршрутов",
-				"countPlural=*": "Найдено {count} маршрута"
-			}
-		}
-	],
-	"routing_import_duplicate": "Дубликат",
-	"routing_import_submit": "Импортировать ({count})",
 	"routing_singbox_all": "Все",
 	"routing_singbox_conn_search_placeholder": "Поиск host / IP / клиент",
 	"routing_singbox_no_data": "Нет данных",
@@ -2949,11 +2834,9 @@
 	"routing_page_refreshed": "Данные получены",
 	"routing_page_missing": "Не удалось загрузить: {items}",
 	"routing_page_refresh_error": "Ошибка обновления: {message}",
-	"routing_page_tab_ip": "IP-адреса",
 	"routing_page_tab_clientvpn": "VPN для устройств",
 	"routing_page_tab_policy": "Политики доступа",
 	"routing_page_tab_geodata": "Гео-данные",
-	"routing_page_search": "Поиск",
 	"routing_page_load_missing": "Загрузить недостающее ({count})",
 	"routing_page_unsaved_title": "Несохранённые правки маршрутизации",
 	"routing_page_unsaved_pre": "Правки sing-box сохранены как черновик, но",
@@ -2962,7 +2845,6 @@
 	"routing_page_unsaved_firc": "Несохранённые правки групп и туннелей AWGM Route пропадут, если уйти с вкладки.",
 	"routing_page_stay": "Остаться",
 	"routing_page_leave": "Уйти всё равно",
-	"routing_page_search_title": "Поиск по правилам маршрутизации NDMS",
 	"routing_page_favorite_set": "Открывать эту вкладку первой",
 	"routing_page_favorite_unset": "Не открывать эту вкладку первой",
 	"routing_geo_autorefresh_on": "Автообновление гео-файлов включено",
@@ -2978,19 +2860,10 @@
 	"routing_bulk_tunnel_label": "Туннель:",
 	"routing_bulk_apply": "Применить ({count})",
 	"routing_delete_title": "Удаление",
-	"routing_orphan_title": "Без туннеля — {count}",
-	"routing_orphan_hint_ip": "Туннель удалён, правила сохранены. Нажмите «Изменить», чтобы привязать список к другому туннелю.",
-	"routing_orphan_hint_dns": "Туннель удалён, списки доменов сохранены. Нажмите «Изменить», чтобы привязать список к другому туннелю.",
-	"routing_unknown_error": "неизвестная ошибка",
 	"routing_error_create": "Ошибка создания",
 	"routing_error_update": "Ошибка обновления",
-	"routing_error_save": "Ошибка сохранения",
 	"routing_error_delete": "Ошибка удаления",
 	"routing_error_toggle": "Ошибка переключения",
-	"routing_icon_changed": "Иконка изменена",
-	"routing_icon_reset": "Иконка сброшена",
-	"routing_icon_update_failed": "Не удалось обновить иконку",
-	"routing_import_error": "Ошибка импорта \"{name}\": {message}",
 	"routing_bulk_enabled_rules": [
 		{
 			"declarations": [
@@ -3191,206 +3064,6 @@
 			}
 		}
 	],
-	"routing_bulk_enabled_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Включено {count} маршрут",
-				"countPlural=few": "Включено {count} маршрута",
-				"countPlural=many": "Включено {count} маршрутов",
-				"countPlural=*": "Включено {count} маршрута"
-			}
-		}
-	],
-	"routing_bulk_enabled_routes_partial": [
-		{
-			"declarations": [
-				"input ok",
-				"input total",
-				"input fail",
-				"local totalPlural = total: plural",
-				"local failPlural = fail: plural"
-			],
-			"selectors": [
-				"totalPlural",
-				"failPlural"
-			],
-			"match": {
-				"totalPlural=one, failPlural=one": "Включено {ok} из {total} маршрута ({fail} ошибка)",
-				"totalPlural=one, failPlural=few": "Включено {ok} из {total} маршрута ({fail} ошибки)",
-				"totalPlural=one, failPlural=many": "Включено {ok} из {total} маршрута ({fail} ошибок)",
-				"totalPlural=one, failPlural=*": "Включено {ok} из {total} маршрута ({fail} ошибки)",
-				"totalPlural=few, failPlural=one": "Включено {ok} из {total} маршрутов ({fail} ошибка)",
-				"totalPlural=few, failPlural=few": "Включено {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=few, failPlural=many": "Включено {ok} из {total} маршрутов ({fail} ошибок)",
-				"totalPlural=few, failPlural=*": "Включено {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=many, failPlural=one": "Включено {ok} из {total} маршрутов ({fail} ошибка)",
-				"totalPlural=many, failPlural=few": "Включено {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=many, failPlural=many": "Включено {ok} из {total} маршрутов ({fail} ошибок)",
-				"totalPlural=many, failPlural=*": "Включено {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=*, failPlural=one": "Включено {ok} из {total} маршрута ({fail} ошибка)",
-				"totalPlural=*, failPlural=few": "Включено {ok} из {total} маршрута ({fail} ошибки)",
-				"totalPlural=*, failPlural=many": "Включено {ok} из {total} маршрута ({fail} ошибок)",
-				"totalPlural=*, failPlural=*": "Включено {ok} из {total} маршрута ({fail} ошибки)"
-			}
-		}
-	],
-	"routing_bulk_disabled_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Выключено {count} маршрут",
-				"countPlural=few": "Выключено {count} маршрута",
-				"countPlural=many": "Выключено {count} маршрутов",
-				"countPlural=*": "Выключено {count} маршрута"
-			}
-		}
-	],
-	"routing_bulk_disabled_routes_partial": [
-		{
-			"declarations": [
-				"input ok",
-				"input total",
-				"input fail",
-				"local totalPlural = total: plural",
-				"local failPlural = fail: plural"
-			],
-			"selectors": [
-				"totalPlural",
-				"failPlural"
-			],
-			"match": {
-				"totalPlural=one, failPlural=one": "Выключено {ok} из {total} маршрута ({fail} ошибка)",
-				"totalPlural=one, failPlural=few": "Выключено {ok} из {total} маршрута ({fail} ошибки)",
-				"totalPlural=one, failPlural=many": "Выключено {ok} из {total} маршрута ({fail} ошибок)",
-				"totalPlural=one, failPlural=*": "Выключено {ok} из {total} маршрута ({fail} ошибки)",
-				"totalPlural=few, failPlural=one": "Выключено {ok} из {total} маршрутов ({fail} ошибка)",
-				"totalPlural=few, failPlural=few": "Выключено {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=few, failPlural=many": "Выключено {ok} из {total} маршрутов ({fail} ошибок)",
-				"totalPlural=few, failPlural=*": "Выключено {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=many, failPlural=one": "Выключено {ok} из {total} маршрутов ({fail} ошибка)",
-				"totalPlural=many, failPlural=few": "Выключено {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=many, failPlural=many": "Выключено {ok} из {total} маршрутов ({fail} ошибок)",
-				"totalPlural=many, failPlural=*": "Выключено {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=*, failPlural=one": "Выключено {ok} из {total} маршрута ({fail} ошибка)",
-				"totalPlural=*, failPlural=few": "Выключено {ok} из {total} маршрута ({fail} ошибки)",
-				"totalPlural=*, failPlural=many": "Выключено {ok} из {total} маршрута ({fail} ошибок)",
-				"totalPlural=*, failPlural=*": "Выключено {ok} из {total} маршрута ({fail} ошибки)"
-			}
-		}
-	],
-	"routing_bulk_deleted_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Удалено {count} маршрут",
-				"countPlural=few": "Удалено {count} маршрута",
-				"countPlural=many": "Удалено {count} маршрутов",
-				"countPlural=*": "Удалено {count} маршрута"
-			}
-		}
-	],
-	"routing_bulk_deleted_routes_partial": [
-		{
-			"declarations": [
-				"input ok",
-				"input total",
-				"input fail",
-				"local totalPlural = total: plural",
-				"local failPlural = fail: plural"
-			],
-			"selectors": [
-				"totalPlural",
-				"failPlural"
-			],
-			"match": {
-				"totalPlural=one, failPlural=one": "Удалено {ok} из {total} маршрута ({fail} ошибка)",
-				"totalPlural=one, failPlural=few": "Удалено {ok} из {total} маршрута ({fail} ошибки)",
-				"totalPlural=one, failPlural=many": "Удалено {ok} из {total} маршрута ({fail} ошибок)",
-				"totalPlural=one, failPlural=*": "Удалено {ok} из {total} маршрута ({fail} ошибки)",
-				"totalPlural=few, failPlural=one": "Удалено {ok} из {total} маршрутов ({fail} ошибка)",
-				"totalPlural=few, failPlural=few": "Удалено {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=few, failPlural=many": "Удалено {ok} из {total} маршрутов ({fail} ошибок)",
-				"totalPlural=few, failPlural=*": "Удалено {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=many, failPlural=one": "Удалено {ok} из {total} маршрутов ({fail} ошибка)",
-				"totalPlural=many, failPlural=few": "Удалено {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=many, failPlural=many": "Удалено {ok} из {total} маршрутов ({fail} ошибок)",
-				"totalPlural=many, failPlural=*": "Удалено {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=*, failPlural=one": "Удалено {ok} из {total} маршрута ({fail} ошибка)",
-				"totalPlural=*, failPlural=few": "Удалено {ok} из {total} маршрута ({fail} ошибки)",
-				"totalPlural=*, failPlural=many": "Удалено {ok} из {total} маршрута ({fail} ошибок)",
-				"totalPlural=*, failPlural=*": "Удалено {ok} из {total} маршрута ({fail} ошибки)"
-			}
-		}
-	],
-	"routing_bulk_tunnel_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Туннель изменён для {count} маршрут",
-				"countPlural=few": "Туннель изменён для {count} маршрута",
-				"countPlural=many": "Туннель изменён для {count} маршрутов",
-				"countPlural=*": "Туннель изменён для {count} маршрута"
-			}
-		}
-	],
-	"routing_bulk_tunnel_routes_partial": [
-		{
-			"declarations": [
-				"input ok",
-				"input total",
-				"input fail",
-				"local totalPlural = total: plural",
-				"local failPlural = fail: plural"
-			],
-			"selectors": [
-				"totalPlural",
-				"failPlural"
-			],
-			"match": {
-				"totalPlural=one, failPlural=one": "Туннель изменён для {ok} из {total} маршрута ({fail} ошибка)",
-				"totalPlural=one, failPlural=few": "Туннель изменён для {ok} из {total} маршрута ({fail} ошибки)",
-				"totalPlural=one, failPlural=many": "Туннель изменён для {ok} из {total} маршрута ({fail} ошибок)",
-				"totalPlural=one, failPlural=*": "Туннель изменён для {ok} из {total} маршрута ({fail} ошибки)",
-				"totalPlural=few, failPlural=one": "Туннель изменён для {ok} из {total} маршрутов ({fail} ошибка)",
-				"totalPlural=few, failPlural=few": "Туннель изменён для {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=few, failPlural=many": "Туннель изменён для {ok} из {total} маршрутов ({fail} ошибок)",
-				"totalPlural=few, failPlural=*": "Туннель изменён для {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=many, failPlural=one": "Туннель изменён для {ok} из {total} маршрутов ({fail} ошибка)",
-				"totalPlural=many, failPlural=few": "Туннель изменён для {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=many, failPlural=many": "Туннель изменён для {ok} из {total} маршрутов ({fail} ошибок)",
-				"totalPlural=many, failPlural=*": "Туннель изменён для {ok} из {total} маршрутов ({fail} ошибки)",
-				"totalPlural=*, failPlural=one": "Туннель изменён для {ok} из {total} маршрута ({fail} ошибка)",
-				"totalPlural=*, failPlural=few": "Туннель изменён для {ok} из {total} маршрута ({fail} ошибки)",
-				"totalPlural=*, failPlural=many": "Туннель изменён для {ok} из {total} маршрута ({fail} ошибок)",
-				"totalPlural=*, failPlural=*": "Туннель изменён для {ok} из {total} маршрута ({fail} ошибки)"
-			}
-		}
-	],
 	"routing_bulk_deleted_policies": [
 		{
 			"declarations": [
@@ -3441,74 +3114,6 @@
 			}
 		}
 	],
-	"routing_exported_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Экспортировано {count} маршрут",
-				"countPlural=few": "Экспортировано {count} маршрута",
-				"countPlural=many": "Экспортировано {count} маршрутов",
-				"countPlural=*": "Экспортировано {count} маршрута"
-			}
-		}
-	],
-	"routing_exported_rules": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Экспортировано {count} правило",
-				"countPlural=few": "Экспортировано {count} правила",
-				"countPlural=many": "Экспортировано {count} правил",
-				"countPlural=*": "Экспортировано {count} правила"
-			}
-		}
-	],
-	"routing_imported_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Импортировано {count} маршрут",
-				"countPlural=few": "Импортировано {count} маршрута",
-				"countPlural=many": "Импортировано {count} маршрутов",
-				"countPlural=*": "Импортировано {count} маршрута"
-			}
-		}
-	],
-	"routing_imported_rules": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Импортировано {count} правило",
-				"countPlural=few": "Импортировано {count} правила",
-				"countPlural=many": "Импортировано {count} правил",
-				"countPlural=*": "Импортировано {count} правила"
-			}
-		}
-	],
 	"routing_rules_count": [
 		{
 			"declarations": [
@@ -3526,25 +3131,6 @@
 			}
 		}
 	],
-	"routing_rules_active_summary": [
-		{
-			"declarations": [
-				"input count",
-				"input active",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} правило, {active} активных",
-				"countPlural=few": "{count} правила, {active} активных",
-				"countPlural=many": "{count} правил, {active} активных",
-				"countPlural=*": "{count} правила, {active} активных"
-			}
-		}
-	],
-	"routing_ip_orphan_count": "несвязанных: {count}",
 	"routing_policies_devices_summary": [
 		{
 			"declarations": [
@@ -3594,40 +3180,6 @@
 			}
 		}
 	],
-	"routing_ip_bulk_delete_message": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Удалить {count} IP-маршрут?",
-				"countPlural=few": "Удалить {count} IP-маршрута?",
-				"countPlural=many": "Удалить {count} IP-маршрутов?",
-				"countPlural=*": "Удалить {count} IP-маршрута?"
-			}
-		}
-	],
-	"routing_dns_bulk_delete_message": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Удалить {count} DNS-маршрут?",
-				"countPlural=few": "Удалить {count} DNS-маршрута?",
-				"countPlural=many": "Удалить {count} DNS-маршрутов?",
-				"countPlural=*": "Удалить {count} DNS-маршрута?"
-			}
-		}
-	],
 	"routing_policy_bulk_delete_message": [
 		{
 			"declarations": [
@@ -3645,79 +3197,6 @@
 			}
 		}
 	],
-	"routing_dns_created_from_catalog": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Создано {count} правило из каталога",
-				"countPlural=few": "Создано {count} правила из каталога",
-				"countPlural=many": "Создано {count} правил из каталога",
-				"countPlural=*": "Создано {count} правила из каталога"
-			}
-		}
-	],
-	"routing_dns_created_dedupe": [
-		{
-			"declarations": [
-				"input total",
-				"input exact",
-				"input wildcard",
-				"local totalPlural = total: plural"
-			],
-			"selectors": [
-				"totalPlural"
-			],
-			"match": {
-				"totalPlural=one": "DNS-маршрут создан. Убрано {total} дубль ({exact} точных, {wildcard} wildcard).",
-				"totalPlural=few": "DNS-маршрут создан. Убрано {total} дубля ({exact} точных, {wildcard} wildcard).",
-				"totalPlural=many": "DNS-маршрут создан. Убрано {total} дублей ({exact} точных, {wildcard} wildcard).",
-				"totalPlural=*": "DNS-маршрут создан. Убрано {total} дубля ({exact} точных, {wildcard} wildcard)."
-			}
-		}
-	],
-	"routing_dns_created": "DNS-маршрут создан",
-	"routing_dns_updated_dedupe": [
-		{
-			"declarations": [
-				"input total",
-				"input exact",
-				"input wildcard",
-				"local totalPlural = total: plural"
-			],
-			"selectors": [
-				"totalPlural"
-			],
-			"match": {
-				"totalPlural=one": "DNS-маршрут обновлён. Убрано {total} дубль ({exact} точных, {wildcard} wildcard).",
-				"totalPlural=few": "DNS-маршрут обновлён. Убрано {total} дубля ({exact} точных, {wildcard} wildcard).",
-				"totalPlural=many": "DNS-маршрут обновлён. Убрано {total} дублей ({exact} точных, {wildcard} wildcard).",
-				"totalPlural=*": "DNS-маршрут обновлён. Убрано {total} дубля ({exact} точных, {wildcard} wildcard)."
-			}
-		}
-	],
-	"routing_dns_updated": "DNS-маршрут обновлён",
-	"routing_dns_deleted": "DNS-маршрут удалён",
-	"routing_dns_subs_updated": "Подписки обновлены",
-	"routing_dns_subs_error": "Обновление подписок: {message}",
-	"routing_dns_no_records": "У выбранных пресетов нет DNS-записей",
-	"routing_dns_none_created": "Не удалось создать ни одного правила",
-	"routing_dns_empty_title": "DNS-маршрутов пока нет",
-	"routing_dns_empty_desc": "Выберите сервисы из каталога или создайте правило вручную",
-	"routing_dns_create_manual": "+ Создать вручную",
-	"routing_dns_delete_title": "Удалить DNS-маршрут",
-	"routing_dns_delete_message": "Удалить DNS-маршрут «{name}»?",
-	"routing_ip_updated": "IP-маршрут обновлён",
-	"routing_ip_created": "IP-маршрут создан",
-	"routing_ip_deleted": "IP-маршрут удалён",
-	"routing_ip_import_set": "Загрузить набор правил",
-	"routing_ip_empty": "Нет IP-маршрутов",
-	"routing_ip_delete_message": "Удалить список маршрутов «{name}»?",
 	"routing_client_created": "Правило создано",
 	"routing_client_updated": "Правило обновлено",
 	"routing_client_deleted": "Правило удалено",
@@ -3736,82 +3215,6 @@
 	"access_policy_delete_title": "Удаление политики",
 	"access_policy_delete_message": "Удалить политику «{name}»?",
 	"access_policy_delete_secondary": "Все устройства будут отвязаны от этой политики.",
-	"dns_routes_card_download_via": "Обновление через {route}",
-	"dns_routes_card_dedup_exact": "{domain} — дубль {coveredBy} ({list})",
-	"dns_routes_card_dedup_covered": "{domain} — покрыт {coveredBy} ({list})",
-	"dns_routes_card_removed": "{count} убрано",
-	"dns_routes_card_ipv6_only": "Только IPv6 — на роутер не отправлен",
-	"dns_routes_card_ipv6_only_title": "Все записи списка — IPv6, а включено «Не отправлять IPv6 на роутер». Список не попадает на роутер, хотя включён. Добавьте IPv4-записи или выключите эту настройку.",
-	"dns_routes_card_edit_title": "Изменить DNS-маршрут «{name}»",
-	"dns_routes_card_refresh_via_title": "Обновить подписки DNS-маршрута «{name}» через {route}",
-	"dns_routes_card_refresh_title": "Обновить подписки DNS-маршрута «{name}»",
-	"dns_routes_card_delete_title": "Удалить DNS-маршрут «{name}»",
-	"dns_routes_editor_entries_count": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} запись",
-				"countPlural=few": "{count} записи",
-				"countPlural=many": "{count} записей",
-				"countPlural=*": "{count} записи"
-			}
-		}
-	],
-	"dns_routes_editor_errors_label": "Ошибки в строках:",
-	"dns_routes_editor_goto_line": "Перейти к строке {line}",
-	"dns_routes_editor_placeholder": "# Видео-сервисы\nyoutube.com\ninstagram.com\ntiktok.com\n\n# Подсети\n10.0.0.0/8\n2001:db8::/32",
-	"dns_routes_editor_hint": "Один домен или CIDR на строку.\nКомментарии начинаются с #\nCtrl+/ или Cmd+/ комментирует выбранные строки.",
-	"dns_routes_import_title": "Загрузить набор правил",
-	"dns_routes_import_subject": "правилами DNS-маршрутизации",
-	"dns_routes_import_no_rules": "Не найдено валидных правил в файле",
-	"dns_routes_import_found": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Найдено {count} правило",
-				"countPlural=few": "Найдено {count} правила",
-				"countPlural=many": "Найдено {count} правил",
-				"countPlural=*": "Найдено {count} правила"
-			}
-		}
-	],
-	"dns_routes_ndms_limit_policy": "Маршрут работает только для клиентов в политике «Политика по умолчанию». Устройство, привязанное к своей политике доступа, под DNS-маршруты не попадает.",
-	"dns_routes_ndms_limit_doh": "Своё шифрованное DNS (DoH/DoT) на устройстве или в браузере обходит маршрут — запрос не проходит через резолвер роутера.",
-	"dns_routes_ndms_limit_first_requests": "Первые запросы к домену могут уйти мимо маршрута: адреса попадают в таблицу маршрутизации уже после ответа DNS.",
-	"dns_routes_ndms_limit_suffix": "Совпадение идёт по суффиксу: правило на x.com поймает и yandex.com.",
-	"dns_routes_ndms_limit_ttl": "Домены с коротким TTL могут не попадать в таблицу маршрутизации.",
-	"dns_routes_ndms_limit_entware": "Стороннее ПО в Entware, перехватывающее DNS-запросы, ломает механизм.",
-	"dns_routes_ndms_quiz1_question": "Устройство привязано к своей политике доступа, а не к «Политике по умолчанию». Попадёт ли его трафик в DNS-маршрут?",
-	"dns_routes_ndms_quiz1_option_yes": "Да, политика на DNS-маршруты не влияет",
-	"dns_routes_ndms_quiz_option_no": "Нет",
-	"dns_routes_ndms_quiz1_explain": "DNS-маршрутизация обслуживает только «Политику по умолчанию».",
-	"dns_routes_ndms_quiz2_question": "В браузере на устройстве включён свой DoH. Сработает ли DNS-маршрут?",
-	"dns_routes_ndms_quiz2_option_yes": "Да, роутер всё равно увидит запрос",
-	"dns_routes_ndms_quiz2_option_no": "Нет: запрос уходит мимо резолвера роутера",
-	"dns_routes_ndms_quiz2_explain": "Роутер не видит шифрованный запрос и не может добавить адрес в маршрут.",
-	"dns_routes_ndms_quiz3_question": "Правило создано на домен x.com. Что ещё попадёт под правило?",
-	"dns_routes_ndms_quiz3_option_exact": "Только x.com и его поддомены",
-	"dns_routes_ndms_quiz3_option_suffix": "Любой домен с таким суффиксом, например yandex.com",
-	"dns_routes_ndms_quiz3_explain": "Совпадение идёт по суффиксу строки, а не по границе домена.",
-	"dns_routes_ndms_accepted": "Ограничения NDMS-маршрутизации приняты",
-	"dns_routes_ndms_title": "Ограничения DNS-маршрутизации NDMS",
-	"dns_routes_ndms_sources": "Подробности на форуме Keenetic:",
-	"dns_routes_ndms_source_dns_routes": "маршруты DNS",
-	"dns_routes_ndms_source_dns_routing": "вопросы по DNS routing",
-	"dns_routes_ndms_collapse": "Свернуть",
-	"dns_routes_ndms_check_yourself": "Я прочитал — проверить себя",
 	"dns_routes_catalog_title": "Каталог сервисов",
 	"dns_routes_catalog_cat_social": "Соцсети",
 	"dns_routes_catalog_cat_media": "Медиа",
@@ -3849,169 +3252,6 @@
 	"dns_routes_catalog_member_of_composite_aria": "уже входит в добавленный композитный список",
 	"dns_routes_catalog_url_list_note": "Если сервис использует URL-лист, он будет получен через",
 	"dns_routes_catalog_no_tunnels": "Создайте хотя бы один туннель",
-	"dns_routes_icon_embedded_svg": "Встроенный SVG",
-	"dns_routes_icon_apply_failed": "Не удалось применить иконку",
-	"dns_routes_icon_upload_failed": "Не удалось загрузить файл",
-	"dns_routes_icon_default_hint": "Без выбора используется встроенная иконка ({slug}), как в SingBox",
-	"dns_routes_icon_custom_bg_hint": "Свой цвет сохранится в настройках маршрута",
-	"dns_routes_icon_auto_bg_hint": "Авто — единый фон плитки, контрастный с карточкой маршрута",
-	"dns_routes_icon_bg_label": "Фон иконки",
-	"dns_routes_icon_pick_color": "Выбрать цвет",
-	"dns_routes_icon_pick_tile_color_aria": "Выбрать цвет фона плитки",
-	"dns_routes_icon_hex_aria": "HEX цвета фона",
-	"dns_routes_icon_auto": "Авто",
-	"dns_routes_icon_title": "Выбрать иконку",
-	"dns_routes_icon_source_aria": "Источник иконки",
-	"dns_routes_icon_tab_catalog": "Каталог Qure",
-	"dns_routes_icon_tab_custom": "Своя иконка",
-	"dns_routes_icon_search_placeholder": "Поиск (telegram, netflix, github...)",
-	"dns_routes_icon_search_aria": "Поиск иконки",
-	"dns_routes_icon_count": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} иконка",
-				"countPlural=few": "{count} иконки",
-				"countPlural=many": "{count} иконок",
-				"countPlural=*": "{count} иконки"
-			}
-		}
-	],
-	"dns_routes_icon_count_filtered": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} иконка (отфильтровано)",
-				"countPlural=few": "{count} иконки (отфильтровано)",
-				"countPlural=many": "{count} иконок (отфильтровано)",
-				"countPlural=*": "{count} иконки (отфильтровано)"
-			}
-		}
-	],
-	"dns_routes_icon_url_label": "URL картинки",
-	"dns_routes_icon_or": "или",
-	"dns_routes_icon_svg_label": "Код SVG",
-	"dns_routes_icon_svg_hint": "Вставьте фрагмент <svg>…</svg> или целый файл.",
-	"dns_routes_icon_file_aria": "Загрузка файла иконки",
-	"dns_routes_icon_drop_title": "Перетащите файл сюда",
-	"dns_routes_icon_drop_sub": "или нажмите для выбора · PNG, JPG, WebP, SVG · до 96 КБ",
-	"dns_routes_icon_remove_file": "Убрать файл",
-	"dns_routes_icon_invalid_svg": "Некорректный SVG — нужен тег <svg> без скриптов",
-	"dns_routes_icon_saved_hint": "Иконка сохраняется в настройках маршрута. URL — ссылка; SVG и файлы — встроенные data URL.",
-	"dns_routes_icon_reset": "↺ Сбросить (на авто)",
-	"dns_routes_edit_new_title": "Новый DNS-маршрут",
-	"dns_routes_edit_name_placeholder": "Заблокированные сайты",
-	"dns_routes_edit_manual_domains": "Домены (вручную)",
-	"dns_routes_edit_subscriptions": "Подписки",
-	"dns_routes_edit_url_lists_note": "URL-листы будут проверены и обновлены через",
-	"dns_routes_edit_remove_subscription": "Удалить подписку",
-	"dns_routes_edit_route_order": "Маршрут (порядок = приоритет)",
-	"dns_routes_edit_route_required": "Добавьте хотя бы один туннель для маршрутизации",
-	"dns_routes_edit_move_up": "Вверх",
-	"dns_routes_edit_move_down": "Вниз",
-	"dns_routes_edit_fallback_label": "Если все недоступны:",
-	"dns_routes_edit_fallback_provider": "провайдер",
-	"dns_routes_edit_fallback_exclusive": "эксклюзивный",
-	"dns_routes_edit_excludes": "Исключения",
-	"dns_routes_edit_excludes_placeholder": "# Домены, которые НЕ маршрутизировать\nexample.com\n.local\n\n# Подсети, которые НЕ маршрутизировать\n10.0.0.0/8\n2001:db8::/32",
-	"dns_routes_edit_excludes_hint": "Эти домены будут исключены из маршрутизации через туннель.\nКомментарии начинаются с #\nCtrl+/ или Cmd+/ комментирует выбранные строки.",
-	"dns_routes_edit_skip_ipv6": "Не отправлять IPv6 на роутер",
-	"dns_routes_edit_skip_ipv6_hint": "IPv6-адреса и подсети из списка не попадают в маршруты роутера и не занимают место в лимите. В самом списке они остаются — выключите, чтобы вернуть.",
-	"dns_routes_edit_dedup_summary": [
-		{
-			"declarations": [
-				"input total",
-				"input exact",
-				"input wildcard",
-				"local totalPlural = total: plural",
-				"local exactPlural = exact: plural"
-			],
-			"selectors": [
-				"totalPlural",
-				"exactPlural"
-			],
-			"match": {
-				"totalPlural=one, exactPlural=one": "Убрано {total} дубль ({exact} точный, {wildcard} wildcard)",
-				"totalPlural=one, exactPlural=*": "Убрано {total} дубль ({exact} точных, {wildcard} wildcard)",
-				"totalPlural=few, exactPlural=one": "Убрано {total} дубля ({exact} точный, {wildcard} wildcard)",
-				"totalPlural=few, exactPlural=*": "Убрано {total} дубля ({exact} точных, {wildcard} wildcard)",
-				"totalPlural=many, exactPlural=one": "Убрано {total} дублей ({exact} точный, {wildcard} wildcard)",
-				"totalPlural=many, exactPlural=*": "Убрано {total} дублей ({exact} точных, {wildcard} wildcard)",
-				"totalPlural=*, exactPlural=one": "Убрано {total} дубля ({exact} точный, {wildcard} wildcard)",
-				"totalPlural=*, exactPlural=*": "Убрано {total} дубля ({exact} точных, {wildcard} wildcard)"
-			}
-		}
-	],
-	"dns_routes_edit_dedup_exact": "дубль",
-	"dns_routes_edit_dedup_exact_in_name": "дубль в «{list}»",
-	"dns_routes_edit_dedup_exact_in_id": "дубль в {list}",
-	"dns_routes_edit_dedup_wildcard": "покрыт {coveredBy}",
-	"dns_routes_edit_dedup_wildcard_in_name": "покрыт {coveredBy} в «{list}»",
-	"dns_routes_edit_dedup_wildcard_in_id": "покрыт {coveredBy} в {list}",
-	"dns_routes_edit_dedup_subnet": "покрыт подсетью {coveredBy}",
-	"dns_routes_edit_dedup_subnet_in_name": "покрыт подсетью {coveredBy} в «{list}»",
-	"dns_routes_edit_dedup_subnet_in_id": "покрыт подсетью {coveredBy} в {list}",
-	"dns_routes_edit_total_domains": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Итого: {count} домен",
-				"countPlural=few": "Итого: {count} домена",
-				"countPlural=many": "Итого: {count} доменов",
-				"countPlural=*": "Итого: {count} домена"
-			}
-		}
-	],
-	"dns_routes_edit_total_groups": [
-		{
-			"declarations": [
-				"input domains",
-				"input groups",
-				"local domainsPlural = domains: plural",
-				"local groupsPlural = groups: plural"
-			],
-			"selectors": [
-				"domainsPlural",
-				"groupsPlural"
-			],
-			"match": {
-				"domainsPlural=one, groupsPlural=one": "Итого: {domains} домен → {groups} группа по 300",
-				"domainsPlural=one, groupsPlural=few": "Итого: {domains} домен → {groups} группы по 300",
-				"domainsPlural=one, groupsPlural=many": "Итого: {domains} домен → {groups} групп по 300",
-				"domainsPlural=one, groupsPlural=*": "Итого: {domains} домен → {groups} группы по 300",
-				"domainsPlural=few, groupsPlural=one": "Итого: {domains} домена → {groups} группа по 300",
-				"domainsPlural=few, groupsPlural=few": "Итого: {domains} домена → {groups} группы по 300",
-				"domainsPlural=few, groupsPlural=many": "Итого: {domains} домена → {groups} групп по 300",
-				"domainsPlural=few, groupsPlural=*": "Итого: {domains} домена → {groups} группы по 300",
-				"domainsPlural=many, groupsPlural=one": "Итого: {domains} доменов → {groups} группа по 300",
-				"domainsPlural=many, groupsPlural=few": "Итого: {domains} доменов → {groups} группы по 300",
-				"domainsPlural=many, groupsPlural=many": "Итого: {domains} доменов → {groups} групп по 300",
-				"domainsPlural=many, groupsPlural=*": "Итого: {domains} доменов → {groups} группы по 300",
-				"domainsPlural=*, groupsPlural=one": "Итого: {domains} домена → {groups} группа по 300",
-				"domainsPlural=*, groupsPlural=few": "Итого: {domains} домена → {groups} группы по 300",
-				"domainsPlural=*, groupsPlural=many": "Итого: {domains} домена → {groups} групп по 300",
-				"domainsPlural=*, groupsPlural=*": "Итого: {domains} домена → {groups} группы по 300"
-			}
-		}
-	],
 	"singbox_routing_slot_draft_saved": "Черновик сохранён",
 	"singbox_routing_slot_config_applied": "Конфигурация применена",
 	"singbox_routing_slot_draft_discarded": "Черновик отменён",
@@ -6105,11 +5345,6 @@
 	"ui_traffic_chart_rx": "Прием:",
 	"ui_traffic_chart_tx": "Передача:",
 	"ui_traffic_chart_updating": "Обновляем график…",
-	"app_dns_failover_switched": "DNS-маршрут \"{list}\" переключён: {from} → {to}",
-	"app_dns_failover_no_reserve": "нет резерва",
-	"app_dns_failover_restored": "DNS-маршрут \"{list}\" восстановлен: → {to}",
-	"app_dns_failover_error": "Ошибка переключения DNS-маршрута \"{list}\": {error}",
-	"app_unknown_error": "неизвестная ошибка",
 	"app_offline_title": "Сервер недоступен",
 	"app_offline_status": "Не удалось подключиться к AWG Manager",
 	"app_offline_reconnecting": "Переподключение...",
@@ -6136,7 +5371,6 @@
 	"connections_col_client": "Клиент",
 	"connections_col_dst": "Назначение",
 	"connections_firc_group": "Группа AWGM Route",
-	"connections_col_rule": "Правило",
 	"connections_col_route": "Маршрут",
 	"connections_col_state": "Состояние",
 	"connections_col_traffic": "Трафик",
@@ -6429,7 +5663,7 @@
 	"develop_gate_q_issue_minimum_o3": "Только модель роутера — остальное и так ясно",
 	"develop_gate_q_issue_minimum_o4": "Ничего: заголовок «баг» достаточен",
 	"develop_gate_q_awgm_download_route_text": "Зачем в настройках AWGM задаётся маршрут «служебных загрузок»?",
-	"develop_gate_q_awgm_download_route_o1": "Чтобы обновления AWGM, списки DNSRoute и geo-файлы шли через выбранный outbound",
+	"develop_gate_q_awgm_download_route_o1": "Чтобы обновления AWGM и geo-файлы шли через выбранный outbound",
 	"develop_gate_q_awgm_download_route_o2": "Только для скачивания прошивки Keenetic",
 	"develop_gate_q_awgm_download_route_o3": "Чтобы весь трафик LAN автоматически шёл через VPN",
 	"develop_gate_q_awgm_download_route_o4": "Чтобы отключить проверку обновлений",
@@ -6702,7 +5936,6 @@
 	"diag_checks_global_group": "Глобальные",
 	"singbox_router_load_failed": "Не удалось загрузить singbox-router",
 	"fakeip_config_load_failed": "Не удалось загрузить fakeip-конфиг",
-	"export_file_must_be_array": "Файл должен содержать JSON массив",
 	"device_proxy_outbound_unavailable_via": "выход недоступен — через {via}",
 	"bind_interface_label": "{label} · {name}",
 	"bind_interface_label_absent": "{label} · {name} (нет в системе)",
@@ -6766,7 +5999,6 @@
 	"about_device_label_logging": "Журналирование",
 	"about_device_label_device_proxy": "Прокси для устройств",
 	"about_device_label_device_vpn": "VPN для устройств",
-	"about_device_label_dns_routes": "DNS-маршруты",
 	"about_device_label_awg_tunnels": "AWG-туннели",
 	"about_device_label_singbox_subs": "SingBox подписки",
 	"about_device_report_heading": "AWG Manager — окружение",
@@ -7679,8 +6911,6 @@
 	"ip_inspect_quick_add_target_host": "IP-адрес хоста",
 	"ip_inspect_quick_add_dest_label": "Куда добавить",
 	"ip_inspect_quick_add_group_firc": "Группы AWGM Route",
-	"ip_inspect_quick_add_group_dns": "Списки DNS-маршрутов",
-	"ip_inspect_quick_add_group_static": "Статические IP-маршруты",
 	"ip_inspect_quick_add_loading": "Загрузка списков маршрутизации…",
 	"ip_inspect_quick_add_empty": "Нет подходящих групп или списков маршрутизации для выбранного типа цели.",
 	"ip_inspect_quick_add_submit": "Добавить",
@@ -8783,5 +8013,36 @@
 	"firc_pkg_webui_off_hint": "Выключен: интерфейс firc доступен здесь, во вкладке.",
 	"firc_pkg_webui_open": "Открыть на порту {port}",
 	"servers_card_ingress_firc_hint": "Маршрутизация включена через AWGM Route: чтобы клиенты сервера шли по его правилам, добавьте интерфейс сервера в «Настройки → Сегменты» на вкладке AWGM Route.",
-	"firc_router_load_failed": "Не удалось загрузить статус AWGM Route: {error}"
+	"firc_router_load_failed": "Не удалось загрузить статус AWGM Route: {error}",
+	"routes_migration_banner": "Правила NDMS (DNS- и IP-маршруты) можно перенести в группы AWGM Route.",
+	"routes_migration_banner_open": "Открыть",
+	"routes_migration_title": "Перенос маршрутов NDMS в AWGM Route",
+	"routes_migration_report_title": "Отчёт о переносе маршрутов",
+	"routes_migration_report_link": "Отчёт о переносе",
+	"routes_migration_intro": "Правила маршрутизации NDMS (DNS-маршруты и статические IP-маршруты) переедут в группы AWGM Route. Ниже прогноз по каждому правилу.",
+	"routes_migration_blocked": "AWGM Route не запустится: работает или будет работать sing-box. Правила остаются в NDMS.",
+	"routes_migration_outcome_moved": "Перенос выполнен: {at}",
+	"routes_migration_outcome_declined": "Вы отказались от переноса: {at}",
+	"routes_migration_kind_dns": "DNS",
+	"routes_migration_kind_static": "IP",
+	"routes_migration_moved": "Перенесено",
+	"routes_migration_not_moved": "Осталось в NDMS",
+	"routes_migration_stricter": "Стало строже",
+	"routes_migration_stricter_hint": "Если все интерфейсы цели недоступны, AWGM Route блокирует трафик группы, а не пускает его через провайдера.",
+	"routes_migration_empty": "Правил для переноса нет.",
+	"routes_migration_btn_ok": "Понятно",
+	"routes_migration_btn_close": "Закрыть",
+	"routes_migration_btn_move": "Перенести",
+	"routes_migration_btn_install": "Установить AWGM Route и перенести",
+	"routes_migration_btn_start": "Включить AWGM Route и перенести",
+	"routes_migration_btn_decline": "Не переносить",
+	"routes_migration_phase_installing": "Установка AWGM Route…",
+	"routes_migration_phase_starting": "Запуск AWGM Route…",
+	"routes_migration_phase_moving": "Перенос правил…",
+	"routes_migration_err_install": "Не удалось установить AWGM Route: {error}",
+	"routes_migration_err_timeout": "AWGM Route не успел подготовиться. Повторите позже.",
+	"routes_migration_err_unsupported": "Установленная версия AWGM Route не поддерживается.",
+	"routes_migration_err_failed": "Не удалось выполнить действие: {error}",
+	"routes_migration_unsupported": "Установленная версия AWGM Route слишком старая для переноса. Обновите её на вкладке AWGM Route.",
+	"routes_migration_err_conflict": "AWGM Route конфликтует с работающим sing-box."
 }

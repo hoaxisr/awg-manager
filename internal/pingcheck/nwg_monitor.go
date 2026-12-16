@@ -154,8 +154,7 @@ func (m *nwgMonitor) processDelta(failCount, successCount int, status string, bo
 		// Warmup: a freshly started tunnel reports NDMS's provisional fail/0/0
 		// before the check interval has ticked. That is not a real failure, so
 		// emit NO initial log entry (a bogus "✗" would drive the UI to 100% loss
-		// and a red history bar) and publish a neutral "" status so dnsroute
-		// failover does not treat the warmup as down. The first real check
+		// and a red history bar). The first real check
 		// (fail or success counter > 0) flows through the delta path below.
 		warmup := status == "fail" && failCount == 0 && successCount == 0
 		if !warmup {
@@ -175,21 +174,8 @@ func (m *nwgMonitor) processDelta(failCount, successCount int, status string, bo
 			m.publishLog(entry)
 		}
 
-		// Still publish current state immediately so internal subscribers
-		// (dnsroute failover) react. Frontend polls the status list; the
-		// invalidation hint below prompts an immediate refetch.
-		if m.bus != nil {
-			publishStatus := status
-			if warmup {
-				publishStatus = "" // pending — not a real fail
-			}
-			m.bus.Publish("pingcheck:state", events.PingCheckStateEvent{
-				TunnelID:     m.tunnelID,
-				Status:       publishStatus,
-				FailCount:    failCount,
-				SuccessCount: successCount,
-			})
-		}
+		// Frontend polls the status list; the invalidation hint prompts an
+		// immediate refetch.
 		m.bus.PublishInvalidated(events.ResourcePingcheck, "state-change")
 		return
 	}
@@ -324,18 +310,6 @@ func (m *nwgMonitor) processDelta(failCount, successCount int, status string, bo
 		m.publishLog(entry)
 	}
 
-	// Publish state on every poll for internal subscribers (dnsroute
-	// failover). Frontend polls the list; the invalidation hint below
-	// prompts an immediate refetch on state changes.
-	if m.bus != nil {
-		m.bus.Publish("pingcheck:state", events.PingCheckStateEvent{
-			TunnelID:        m.tunnelID,
-			Status:          status,
-			FailCount:       failCount,
-			SuccessCount:    successCount,
-			RestartDetected: m.restartDetected,
-		})
-	}
 	// Инвалидируем, когда изменилось то, ЧТО ПОКАЗАНО: время последней
 	// проверки, задержка и счётчики. Меняются они при ненулевой дельте, то
 	// есть когда NDMS реально выполнил проверку, — а не на каждом нашем тике

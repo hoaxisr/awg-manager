@@ -24,7 +24,7 @@ import (
 //     кладёт его в файл (authEnabled:false выключает авторизацию панели);
 //   - перепутали источник — в файл уезжает чужое значение;
 //   - добавили поле во вложенную структуру storage мимо DTO — блок
-//     (server, pingCheck, updates, dnsRoute, geoFile) патчится ЦЕЛИКОМ
+//     (server, pingCheck, updates, geoFile) патчится ЦЕЛИКОМ
 //     (applyStructPatch, internal/storage/patch.go), и поле обнуляется.
 //
 // Проверка идёт на РЕАЛЬНЫХ ручках и по РЕЗУЛЬТАТУ: сравнивается всё

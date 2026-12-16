@@ -13,10 +13,7 @@ import type {
 	AutolistSatellitePath,
 	AutolistStatus,
 	ClientRoute,
-	DnsRoute,
-	PolicyDevice,
-	ResolveResult,
-	StaticRouteList
+	PolicyDevice
 } from '$lib/types';
 import { ServersClient } from './clientServers';
 
@@ -38,123 +35,11 @@ function emptyAutolistStatus(): AutolistStatus {
 
 export class RoutingClient extends ServersClient {
 	// ─────────────────────────────────────────────
-	// #region Static IP Routes
+	// #region Routing — refresh, tunnels
 	// ─────────────────────────────────────────────
-
-	async listStaticRoutes(): Promise<StaticRouteList[]> {
-		return this.request('/routing/static-routes');
-	}
-
-	async createStaticRoute(rl: Partial<StaticRouteList>): Promise<StaticRouteList> {
-		return this.request('/static-routes/create', {
-			method: 'POST',
-			body: JSON.stringify(rl)
-		});
-	}
-
-	async updateStaticRoute(rl: StaticRouteList): Promise<StaticRouteList> {
-		return this.request('/static-routes/update', {
-			method: 'POST',
-			body: JSON.stringify(rl)
-		});
-	}
-
-	async deleteStaticRoute(id: string): Promise<void> {
-		return this.request(`/static-routes/delete?id=${encodeURIComponent(id)}`, {
-			method: 'POST'
-		});
-	}
-
-	async setStaticRouteEnabled(id: string, enabled: boolean): Promise<void> {
-		return this.request(`/static-routes/set-enabled?id=${encodeURIComponent(id)}`, {
-			method: 'POST',
-			body: JSON.stringify({ enabled })
-		});
-	}
-
-	async importStaticRoutes(tunnelID: string, name: string, content: string): Promise<StaticRouteList> {
-		return this.request('/static-routes/import', {
-			method: 'POST',
-			body: JSON.stringify({ tunnelID, name, content })
-		});
-	}
-
-	// #endregion
-
-
-	// ─────────────────────────────────────────────
-	// #region Routing — resolve, tunnels
-	// ─────────────────────────────────────────────
-
-	async resolveDomain(domain: string): Promise<ResolveResult> {
-		return this.request(`/routing/resolve?domain=${encodeURIComponent(domain)}`);
-	}
 
 	async refreshRouting(): Promise<{ missing: string[] }> {
 		return this.request('/routing/refresh', { method: 'POST' });
-	}
-
-	// #endregion
-
-
-	// ─────────────────────────────────────────────
-	// #region DNS Routes — CRUD, batch, subscriptions
-	// ─────────────────────────────────────────────
-
-	async listDnsRoutes(): Promise<DnsRoute[]> {
-		return this.request('/routing/dns-routes');
-	}
-
-	async getDnsRoute(id: string): Promise<DnsRoute> {
-		return this.request(`/dns-routes/get?id=${encodeURIComponent(id)}`);
-	}
-
-	async createDnsRoute(route: Partial<DnsRoute>): Promise<DnsRoute> {
-		return this.request('/dns-routes/create', {
-			method: 'POST',
-			body: JSON.stringify(route)
-		});
-	}
-
-	async updateDnsRoute(id: string, route: Partial<DnsRoute>): Promise<DnsRoute> {
-		return this.request(`/dns-routes/update?id=${encodeURIComponent(id)}`, {
-			method: 'POST',
-			body: JSON.stringify(route)
-		});
-	}
-
-	async deleteDnsRoute(id: string): Promise<DnsRoute[]> {
-		return this.request(`/dns-routes/delete?id=${encodeURIComponent(id)}`, {
-			method: 'POST'
-		});
-	}
-
-	async setDnsRouteEnabled(id: string, enabled: boolean): Promise<DnsRoute[]> {
-		return this.request(`/dns-routes/set-enabled?id=${encodeURIComponent(id)}`, {
-			method: 'POST',
-			body: JSON.stringify({ enabled })
-		});
-	}
-
-	async createDnsRouteBatch(lists: Array<Partial<DnsRoute>>): Promise<{ created: number; lists: DnsRoute[] }> {
-		return this.request('/dns-routes/create-batch', {
-			method: 'POST',
-			body: JSON.stringify(lists)
-		});
-	}
-
-	async deleteDnsRouteBatch(ids: string[]): Promise<DnsRoute[]> {
-		return this.request('/dns-routes/delete-batch', {
-			method: 'POST',
-			body: JSON.stringify({ ids })
-		});
-	}
-
-	async refreshDnsRouteSubscriptions(id?: string): Promise<DnsRoute[]> {
-		const endpoint = id
-			? `/dns-routes/refresh?id=${encodeURIComponent(id)}`
-			: '/dns-routes/refresh';
-		return this.request(endpoint, { method: 'POST' });
 	}
 
 	// #endregion

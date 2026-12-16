@@ -15,12 +15,12 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/cleanup"
 	"github.com/hoaxisr/awg-manager/internal/clientroute"
 	"github.com/hoaxisr/awg-manager/internal/dnscheck"
-	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/keendnscloud"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/managed"
+	"github.com/hoaxisr/awg-manager/internal/ndms"
 	ndmscommand "github.com/hoaxisr/awg-manager/internal/ndms/command"
 	ndmsevents "github.com/hoaxisr/awg-manager/internal/ndms/events"
 	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
@@ -29,6 +29,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/obfuscator"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/realityserver"
+	"github.com/hoaxisr/awg-manager/internal/routesmigrate"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
 	"github.com/hoaxisr/awg-manager/internal/storage"
@@ -82,7 +83,7 @@ func runCleanup(dataDir string) {
 	awgStore := storage.NewAWGTunnelStore(filepath.Join(dataDir, "tunnels"))
 
 	// Build minimal NDMS CQRS layer first — state.Manager consumes
-	// Queries.Interfaces, and ProxyManager / dnsroute / accesspolicy share
+	// Queries.Interfaces, and ProxyManager / accesspolicy share
 	// the same transport + commands further down.
 	cleanupEventBus := events.NewBus()
 	cleanupNDMSTransport := ndmstransport.New(ndmstransport.NewSemaphore(4))
@@ -133,7 +134,7 @@ func runCleanup(dataDir string) {
 	)
 	// Шина событий ndm — как у демона (M2 финального ревью F595): уборка
 	// сносит записи (туннели, managed `no interface` после сохранения
-	// dnsRoutes.CleanupAll), и `no` во время записи — D-N3. ndm при `opkg
+	// сноса остатков DNS-маршрутов), и `no` во время записи — D-N3. ndm при `opkg
 	// remove` жив; сокета нет — сохранения ждут saveFallback (fail-closed).
 	cleanupBus := ndmsevents.NewSaveBusReader(ndmsevents.DefaultBusPath, cleanupNDMSSave, eventsLogger(loggingService))
 	if err := cleanupBus.Start(); err != nil {
@@ -178,11 +179,6 @@ func runCleanup(dataDir string) {
 	cleanupOrch := orchestrator.New(awgStore, operator, nwgOp, stateMgr, wan.NewModel(), nil)
 	tunnelService.SetOrchestrator(cleanupOrch)
 
-	// Create auxiliary services
-	dnsStore := dnsroute.NewStore(dataDir)
-	dnsStore.Load()
-	// dnsSvc is constructed later, after cleanup NDMS CQRS layer is built.
-
 	// Client route service for cleanup
 	clientRouteStore := storage.NewClientRouteStore(dataDir)
 	clientRouteSvc := clientroute.New(clientRouteStore, operator, nil, nil)
@@ -197,10 +193,6 @@ func runCleanup(dataDir string) {
 		slog.Default(),
 		nil,
 	)
-
-	// DNS route service wired to cleanup NDMS CQRS layer (OS5 only — OS4
-	// short-circuits inside reconcile via ErrNotSupportedOnOS4).
-	dnsSvc := dnsroute.NewService(dnsStore, cleanupNDMSQueries, cleanupNDMSCommands, nil, nil)
 
 	// Cleanup собирает то же sing-box-ядро тем же конструктором, что демон
 	// (buildSingboxCore); сам cleanup зовёт только singboxOp.Cleanup.
@@ -276,7 +268,7 @@ func runCleanup(dataDir string) {
 
 	// Single cleanup call — all business logic in CleanupService
 	probeHostSvc := dnscheck.NewProbeHost(cleanupNDMSTransport, cleanupNDMSQueries.IPHost, loggingService)
-	cleanupSvc := cleanup.New(tunnelService, awgStore, dnsSvc, managedSvc, accessPolicySvc, clientRouteSvc, singboxOp, probeHostSvc, configSaver{sc: cleanupNDMSSave})
+	cleanupSvc := cleanup.New(tunnelService, awgStore, dnsRouteObjects{q: cleanupNDMSQueries, c: cleanupNDMSCommands}, managedSvc, accessPolicySvc, clientRouteSvc, singboxOp, probeHostSvc, configSaver{sc: cleanupNDMSSave})
 	if err := cleanupSvc.CleanupAll(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "Cleanup error: %v\n", err)
 	}
@@ -342,12 +334,38 @@ func runCleanup(dataDir string) {
 		os.Remove(f)
 	}
 	os.Remove(filepath.Join(dataDir, "port"))
-	os.Remove(filepath.Join(dataDir, "dns-routes.json"))
+	routesmigrate.RemoveFiles(dataDir)
 	os.RemoveAll(obfuscator.ConfDir)
 	os.RemoveAll(obfuscator.RunDir)
 	os.Remove(autolistdetect.KeyFile)
 
 	fmt.Println("Done.")
+}
+
+// dnsRouteObjects — объекты DNS-маршрутов NDMS для уборки (cleanup.DNSRouteObjects).
+type dnsRouteObjects struct {
+	q *ndmsquery.Queries
+	c *ndmscommand.Commands
+}
+
+func (d dnsRouteObjects) FlushPendingSave(ctx context.Context) error {
+	return d.c.DNSRoutes.FlushPendingSave(ctx)
+}
+
+func (d dnsRouteObjects) FetchRoutes(ctx context.Context) ([]ndms.DNSRouteRule, error) {
+	return d.q.DNSProxy.Fetch(ctx)
+}
+
+func (d dnsRouteObjects) FetchGroups(ctx context.Context) ([]ndms.FQDNGroup, error) {
+	return d.q.ObjectGroups.Fetch(ctx)
+}
+
+func (d dnsRouteObjects) DeleteRoutes(ctx context.Context, refs []ndmscommand.DNSRouteRef) error {
+	return d.c.DNSRoutes.DeleteRoutes(ctx, refs)
+}
+
+func (d dnsRouteObjects) DeleteGroups(ctx context.Context, names []string) error {
+	return d.c.ObjectGroups.DeleteGroups(ctx, names)
 }
 
 // fircNotePath — строки о пакете firc для заключительной рамки prerm; prerm

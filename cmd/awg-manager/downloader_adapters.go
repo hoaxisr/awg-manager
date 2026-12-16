@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/singbox/installer"
 	"github.com/hoaxisr/awg-manager/internal/sys/appver"
@@ -12,31 +11,6 @@ import (
 
 type installerDownloaderAdapter struct {
 	svc *downloader.Service
-}
-
-type dnsRouteDownloaderAdapter struct {
-	svc *downloader.Service
-}
-
-func (a *dnsRouteDownloaderAdapter) ReadAll(
-	ctx context.Context,
-	req dnsroute.SubscriptionDownloadRequest,
-) ([]byte, dnsroute.SubscriptionDownloadMeta, error) {
-	if a == nil || a.svc == nil {
-		return nil, dnsroute.SubscriptionDownloadMeta{}, fmt.Errorf("downloader service is not configured")
-	}
-	body, meta, err := a.svc.ReadAll(ctx, downloader.Request{
-		Purpose:       "dnsroute-subscription",
-		URL:           req.URL,
-		Timeout:       req.Timeout,
-		MaxBodyBytes:  req.MaxBodyBytes,
-		AllowedStatus: req.AllowedStatus,
-		RedirectGuard: req.RedirectGuard,
-	})
-	if err != nil {
-		return nil, dnsroute.SubscriptionDownloadMeta{}, err
-	}
-	return body, dnsroute.SubscriptionDownloadMeta{ContentType: meta.ContentType}, nil
 }
 
 func (a *installerDownloaderAdapter) DownloadFile(ctx context.Context, req installer.DownloadFileRequest) (installer.DownloadFileResult, error) {

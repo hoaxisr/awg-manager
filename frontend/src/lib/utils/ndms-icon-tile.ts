@@ -1,4 +1,4 @@
-/** NDMS DNS / policy icon tile — same geometry as IconTile / DnsRouteCard. */
+/** NDMS DNS / policy icon tile — same geometry as IconTile. */
 export const NDMS_ICON_TILE_SIZE = 36;
 export const NDMS_ICON_TILE_RADIUS = 6;
 

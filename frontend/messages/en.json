@@ -173,14 +173,6 @@
 	"settings_changelog_group_changed": "Changed",
 	"settings_changelog_group_removed": "Removed",
 	"settings_changelog_group_security": "Security",
-	"settings_dnsroute_auto_label": "DNS subscriptions auto-refresh",
-	"settings_dnsroute_auto_description": "Periodically refresh domain lists from DNS routing subscriptions.",
-	"settings_dnsroute_mode_label": "Refresh mode",
-	"settings_dnsroute_mode_interval": "every N hours",
-	"settings_dnsroute_mode_daily": "daily",
-	"settings_dnsroute_hours_suffix": "h",
-	"settings_dnsroute_interval_hint": "6 to 24 hours is recommended",
-	"settings_dnsroute_daily_hint": "Router local time",
 	"settings_logging_label": "Logging",
 	"settings_logging_description": "Record application events in memory for debugging and auditing. Errors are recorded even when logging is off.",
 	"settings_logging_retention_label": "Retention",
@@ -201,7 +193,7 @@
 	"settings_download_group_subscription": "Sing-box subscriptions",
 	"settings_download_unavailable_route": "Unavailable route: {route}",
 	"settings_download_label": "AWGM service downloads",
-	"settings_download_description": "Route for service tasks: AWGM and sing-box updates, geo.dat and DNSRoute list downloads.",
+	"settings_download_description": "Route for service tasks: AWGM and sing-box updates, geo.dat downloads.",
 	"settings_download_info_aria": "What downloads go through",
 	"settings_download_info_title": "Which route a download uses",
 	"settings_download_info_awg_term": "AWG tunnels",
@@ -501,9 +493,6 @@
 	"settings_page_logging_enabled": "Logging enabled",
 	"settings_page_logging_disabled": "Logging disabled",
 	"settings_page_logging_saved": "Logging settings saved",
-	"settings_page_dns_auto_enabled": "Subscription auto-refresh enabled",
-	"settings_page_dns_auto_disabled": "Subscription auto-refresh disabled",
-	"settings_page_dns_auto_saved": "Auto-refresh settings saved",
 	"settings_page_ping_targets_saved": "Ping check targets saved",
 	"settings_page_ping_targets_save_failed": "Failed to save check targets",
 	"settings_page_bootstrap_set": "Bootstrap-DNS: {value}",
@@ -539,7 +528,6 @@
 	"settings_page_session_ttl_description": "Inactivity longer than this period ends the session. Activity extends it.",
 	"settings_page_hours_suffix": "h",
 	"settings_page_downloads_title": "Service downloads",
-	"settings_page_dns_lists_title": "DNS routing lists",
 	"settings_page_update_check_label": "Automatic update check",
 	"settings_page_update_check_description": "Check for new versions once a day.",
 	"settings_page_channel_label": "Update channel",
@@ -1165,8 +1153,6 @@
 	"diag_logs_sub_state": "State",
 	"diag_logs_sub_test": "Testing",
 	"diag_logs_sub_signature": "Signature",
-	"diag_logs_sub_dns_route": "DNS routes",
-	"diag_logs_sub_static_route": "Static routes",
 	"diag_logs_sub_bypass_set": "Bypass set",
 	"diag_logs_sub_subscription": "Subscriptions",
 	"diag_logs_sub_catalog": "Catalog",
@@ -2244,13 +2230,6 @@
 	"routing_drop_description_prefix": "File",
 	"routing_drop_description_suffix": "with {subject} previously exported from AWG Manager.",
 	"routing_drop_hint": "or click to choose",
-	"routing_search_placeholder": "Search for a domain or IP across all rules...",
-	"routing_search_button": "Search",
-	"routing_search_resolve_error": "Resolve error",
-	"routing_search_close": "Close (Esc)",
-	"routing_search_close_aria": "Close results",
-	"routing_search_dns_rules": "DNS rules",
-	"routing_search_ip_rules": "IP rules",
 	"routing_search_domains": [
 		{
 			"declarations": [
@@ -2266,44 +2245,6 @@
 			}
 		}
 	],
-	"routing_more_count": "+{count} more",
-	"routing_search_resolving": "Resolving domain...",
-	"routing_search_resolve_result": "Resolved: {domain}",
-	"routing_search_matches_in": "matches {matches}",
-	"routing_search_no_subnet": "Does not match any subnet",
-	"routing_search_not_found": "Not found in any rule",
-	"routing_search_lists": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} list",
-				"countPlural=*": "{count} lists"
-			}
-		}
-	],
-	"routing_search_lists_manual": [
-		{
-			"declarations": [
-				"input lists",
-				"input manual",
-				"local listsPlural = lists: plural"
-			],
-			"selectors": [
-				"listsPlural"
-			],
-			"match": {
-				"listsPlural=one": "{lists} list + {manual} manual",
-				"listsPlural=*": "{lists} lists + {manual} manual"
-			}
-		}
-	],
-	"routing_search_all_manual": "all manual",
 	"routing_subnets_count": [
 		{
 			"declarations": [
@@ -2319,57 +2260,7 @@
 			}
 		}
 	],
-	"routing_group_user": "User",
-	"routing_group_system": "System",
-	"routing_ip_card_change_icon": "Change icon",
-	"routing_ip_card_orphan_title": "The tunnel this list was bound to has been deleted. Click “Edit” and choose a new tunnel.",
-	"routing_ip_card_no_tunnel": "No tunnel",
-	"routing_ip_card_pending": "Waiting for tunnel start",
-	"routing_ip_card_pending_title": "The tunnel has not been created on the router yet. The routes will be applied when it starts.",
-	"routing_ip_card_edit_title": "Edit IP route “{name}”",
-	"routing_ip_card_delete_title": "Delete IP route “{name}”",
-	"routing_ip_edit_title": "Editing: {name}",
-	"routing_ip_new_title": "New IP route",
-	"routing_ip_name": "Name",
-	"routing_ip_name_placeholder": "Blocked subnets",
-	"routing_ip_name_required": "Enter a name",
-	"routing_ip_icon": "Icon",
-	"routing_ip_icon_custom": "Custom icon",
-	"routing_ip_icon_auto": "Auto-detected by name",
-	"routing_ip_icon_auto_for": "Matched by “{name}”",
-	"routing_ip_icon_auto_empty": "Enter a name — the icon will be picked automatically",
-	"routing_ip_icon_choose": "Choose icon",
 	"routing_ip_tunnel": "Tunnel",
-	"routing_ip_tunnel_required": "Select a tunnel",
-	"routing_ip_fallback_bypass": "Bypass — traffic will use the normal route",
-	"routing_ip_fallback_kill": "Kill Switch — traffic will be blocked",
-	"routing_ip_fallback_label": "When the interface is unavailable",
-	"routing_ip_subnets_title": "Subnets (one per line, CIDR)",
-	"routing_ip_from_bat": "From .bat file",
-	"routing_ip_subnets_required": "Add at least one subnet",
-	"routing_import_title": "Upload a route set",
-	"routing_import_subject": "IP routes",
-	"routing_import_no_routes": "No valid routes found in the file",
-	"routing_import_read_error": "File read error",
-	"routing_import_tunnel_for_all": "Tunnel for all:",
-	"routing_import_no_tunnels": "Create at least one tunnel before importing",
-	"routing_import_found_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} route found",
-				"countPlural=*": "{count} routes found"
-			}
-		}
-	],
-	"routing_import_duplicate": "Duplicate",
-	"routing_import_submit": "Import ({count})",
 	"routing_singbox_all": "All",
 	"routing_singbox_conn_search_placeholder": "Search host / IP / client",
 	"routing_singbox_no_data": "No data",
@@ -2855,11 +2746,9 @@
 	"routing_page_refreshed": "Data received",
 	"routing_page_missing": "Failed to load: {items}",
 	"routing_page_refresh_error": "Update error: {message}",
-	"routing_page_tab_ip": "IP addresses",
 	"routing_page_tab_clientvpn": "VPN for devices",
 	"routing_page_tab_policy": "Access policies",
 	"routing_page_tab_geodata": "Geo data",
-	"routing_page_search": "Search",
 	"routing_page_load_missing": "Load missing ({count})",
 	"routing_page_unsaved_title": "Unsaved routing changes",
 	"routing_page_unsaved_pre": "The sing-box changes are saved as a draft but",
@@ -2868,7 +2757,6 @@
 	"routing_page_unsaved_firc": "Unsaved AWGM Route group and tunnel changes will be lost if you leave this tab.",
 	"routing_page_stay": "Stay",
 	"routing_page_leave": "Leave anyway",
-	"routing_page_search_title": "Search NDMS routing rules",
 	"routing_page_favorite_set": "Open this tab first",
 	"routing_page_favorite_unset": "Stop opening this tab first",
 	"routing_geo_autorefresh_on": "Geo file auto-update enabled",
@@ -2884,19 +2772,10 @@
 	"routing_bulk_tunnel_label": "Tunnel:",
 	"routing_bulk_apply": "Apply ({count})",
 	"routing_delete_title": "Deletion",
-	"routing_orphan_title": "No tunnel — {count}",
-	"routing_orphan_hint_ip": "The tunnel was deleted, the rules are kept. Click “Edit” to bind the list to another tunnel.",
-	"routing_orphan_hint_dns": "The tunnel was deleted, the domain lists are kept. Click “Edit” to bind the list to another tunnel.",
-	"routing_unknown_error": "unknown error",
 	"routing_error_create": "Creation error",
 	"routing_error_update": "Update error",
-	"routing_error_save": "Save error",
 	"routing_error_delete": "Deletion error",
 	"routing_error_toggle": "Toggle error",
-	"routing_icon_changed": "Icon changed",
-	"routing_icon_reset": "Icon reset",
-	"routing_icon_update_failed": "Failed to update the icon",
-	"routing_import_error": "Import error \"{name}\": {message}",
 	"routing_bulk_enabled_rules": [
 		{
 			"declarations": [
@@ -3041,150 +2920,6 @@
 			}
 		}
 	],
-	"routing_bulk_enabled_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Enabled {count} route",
-				"countPlural=*": "Enabled {count} routes"
-			}
-		}
-	],
-	"routing_bulk_enabled_routes_partial": [
-		{
-			"declarations": [
-				"input ok",
-				"input total",
-				"input fail",
-				"local totalPlural = total: plural",
-				"local failPlural = fail: plural"
-			],
-			"selectors": [
-				"totalPlural",
-				"failPlural"
-			],
-			"match": {
-				"totalPlural=one, failPlural=one": "Enabled {ok} of {total} route ({fail} error)",
-				"totalPlural=one, failPlural=*": "Enabled {ok} of {total} route ({fail} errors)",
-				"totalPlural=*, failPlural=one": "Enabled {ok} of {total} routes ({fail} error)",
-				"totalPlural=*, failPlural=*": "Enabled {ok} of {total} routes ({fail} errors)"
-			}
-		}
-	],
-	"routing_bulk_disabled_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Disabled {count} route",
-				"countPlural=*": "Disabled {count} routes"
-			}
-		}
-	],
-	"routing_bulk_disabled_routes_partial": [
-		{
-			"declarations": [
-				"input ok",
-				"input total",
-				"input fail",
-				"local totalPlural = total: plural",
-				"local failPlural = fail: plural"
-			],
-			"selectors": [
-				"totalPlural",
-				"failPlural"
-			],
-			"match": {
-				"totalPlural=one, failPlural=one": "Disabled {ok} of {total} route ({fail} error)",
-				"totalPlural=one, failPlural=*": "Disabled {ok} of {total} route ({fail} errors)",
-				"totalPlural=*, failPlural=one": "Disabled {ok} of {total} routes ({fail} error)",
-				"totalPlural=*, failPlural=*": "Disabled {ok} of {total} routes ({fail} errors)"
-			}
-		}
-	],
-	"routing_bulk_deleted_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Deleted {count} route",
-				"countPlural=*": "Deleted {count} routes"
-			}
-		}
-	],
-	"routing_bulk_deleted_routes_partial": [
-		{
-			"declarations": [
-				"input ok",
-				"input total",
-				"input fail",
-				"local totalPlural = total: plural",
-				"local failPlural = fail: plural"
-			],
-			"selectors": [
-				"totalPlural",
-				"failPlural"
-			],
-			"match": {
-				"totalPlural=one, failPlural=one": "Deleted {ok} of {total} route ({fail} error)",
-				"totalPlural=one, failPlural=*": "Deleted {ok} of {total} route ({fail} errors)",
-				"totalPlural=*, failPlural=one": "Deleted {ok} of {total} routes ({fail} error)",
-				"totalPlural=*, failPlural=*": "Deleted {ok} of {total} routes ({fail} errors)"
-			}
-		}
-	],
-	"routing_bulk_tunnel_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Tunnel changed for {count} route",
-				"countPlural=*": "Tunnel changed for {count} routes"
-			}
-		}
-	],
-	"routing_bulk_tunnel_routes_partial": [
-		{
-			"declarations": [
-				"input ok",
-				"input total",
-				"input fail",
-				"local totalPlural = total: plural",
-				"local failPlural = fail: plural"
-			],
-			"selectors": [
-				"totalPlural",
-				"failPlural"
-			],
-			"match": {
-				"totalPlural=one, failPlural=one": "Tunnel changed for {ok} of {total} route ({fail} error)",
-				"totalPlural=one, failPlural=*": "Tunnel changed for {ok} of {total} route ({fail} errors)",
-				"totalPlural=*, failPlural=one": "Tunnel changed for {ok} of {total} routes ({fail} error)",
-				"totalPlural=*, failPlural=*": "Tunnel changed for {ok} of {total} routes ({fail} errors)"
-			}
-		}
-	],
 	"routing_bulk_deleted_policies": [
 		{
 			"declarations": [
@@ -3221,66 +2956,6 @@
 			}
 		}
 	],
-	"routing_exported_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Exported {count} route",
-				"countPlural=*": "Exported {count} routes"
-			}
-		}
-	],
-	"routing_exported_rules": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Exported {count} rule",
-				"countPlural=*": "Exported {count} rules"
-			}
-		}
-	],
-	"routing_imported_routes": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Imported {count} route",
-				"countPlural=*": "Imported {count} routes"
-			}
-		}
-	],
-	"routing_imported_rules": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Imported {count} rule",
-				"countPlural=*": "Imported {count} rules"
-			}
-		}
-	],
 	"routing_rules_count": [
 		{
 			"declarations": [
@@ -3296,23 +2971,6 @@
 			}
 		}
 	],
-	"routing_rules_active_summary": [
-		{
-			"declarations": [
-				"input count",
-				"input active",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} rule, {active} active",
-				"countPlural=*": "{count} rules, {active} active"
-			}
-		}
-	],
-	"routing_ip_orphan_count": "unlinked: {count}",
 	"routing_policies_devices_summary": [
 		{
 			"declarations": [
@@ -3348,36 +3006,6 @@
 			}
 		}
 	],
-	"routing_ip_bulk_delete_message": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Delete {count} IP route?",
-				"countPlural=*": "Delete {count} IP routes?"
-			}
-		}
-	],
-	"routing_dns_bulk_delete_message": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Delete {count} DNS route?",
-				"countPlural=*": "Delete {count} DNS routes?"
-			}
-		}
-	],
 	"routing_policy_bulk_delete_message": [
 		{
 			"declarations": [
@@ -3393,73 +3021,6 @@
 			}
 		}
 	],
-	"routing_dns_created_from_catalog": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Created {count} rule from the catalog",
-				"countPlural=*": "Created {count} rules from the catalog"
-			}
-		}
-	],
-	"routing_dns_created_dedupe": [
-		{
-			"declarations": [
-				"input total",
-				"input exact",
-				"input wildcard",
-				"local totalPlural = total: plural"
-			],
-			"selectors": [
-				"totalPlural"
-			],
-			"match": {
-				"totalPlural=one": "DNS route created. Removed {total} duplicate ({exact} exact, {wildcard} wildcard).",
-				"totalPlural=*": "DNS route created. Removed {total} duplicates ({exact} exact, {wildcard} wildcard)."
-			}
-		}
-	],
-	"routing_dns_created": "DNS route created",
-	"routing_dns_updated_dedupe": [
-		{
-			"declarations": [
-				"input total",
-				"input exact",
-				"input wildcard",
-				"local totalPlural = total: plural"
-			],
-			"selectors": [
-				"totalPlural"
-			],
-			"match": {
-				"totalPlural=one": "DNS route updated. Removed {total} duplicate ({exact} exact, {wildcard} wildcard).",
-				"totalPlural=*": "DNS route updated. Removed {total} duplicates ({exact} exact, {wildcard} wildcard)."
-			}
-		}
-	],
-	"routing_dns_updated": "DNS route updated",
-	"routing_dns_deleted": "DNS route deleted",
-	"routing_dns_subs_updated": "Subscriptions updated",
-	"routing_dns_subs_error": "Subscription update: {message}",
-	"routing_dns_no_records": "The selected presets have no DNS records",
-	"routing_dns_none_created": "Could not create any rules",
-	"routing_dns_empty_title": "No DNS routes yet",
-	"routing_dns_empty_desc": "Choose services from the catalog or create a rule manually",
-	"routing_dns_create_manual": "+ Create manually",
-	"routing_dns_delete_title": "Delete DNS route",
-	"routing_dns_delete_message": "Delete DNS route “{name}”?",
-	"routing_ip_updated": "IP route updated",
-	"routing_ip_created": "IP route created",
-	"routing_ip_deleted": "IP route deleted",
-	"routing_ip_import_set": "Upload a rule set",
-	"routing_ip_empty": "No IP routes",
-	"routing_ip_delete_message": "Delete the route list “{name}”?",
 	"routing_client_created": "Rule created",
 	"routing_client_updated": "Rule updated",
 	"routing_client_deleted": "Rule deleted",
@@ -3478,78 +3039,6 @@
 	"access_policy_delete_title": "Delete policy",
 	"access_policy_delete_message": "Delete policy “{name}”?",
 	"access_policy_delete_secondary": "All devices will be unbound from this policy.",
-	"dns_routes_card_download_via": "Updating via {route}",
-	"dns_routes_card_dedup_exact": "{domain} — duplicate of {coveredBy} ({list})",
-	"dns_routes_card_dedup_covered": "{domain} — covered by {coveredBy} ({list})",
-	"dns_routes_card_removed": "{count} removed",
-	"dns_routes_card_ipv6_only": "IPv6 only — not sent to the router",
-	"dns_routes_card_ipv6_only_title": "Every entry of this list is IPv6, and \"Do not send IPv6 to the router\" is on. The list does not reach the router even though it is enabled. Add IPv4 entries or turn this setting off.",
-	"dns_routes_card_edit_title": "Edit DNS route “{name}”",
-	"dns_routes_card_refresh_via_title": "Refresh subscriptions of DNS route “{name}” via {route}",
-	"dns_routes_card_refresh_title": "Refresh subscriptions of DNS route “{name}”",
-	"dns_routes_card_delete_title": "Delete DNS route “{name}”",
-	"dns_routes_editor_entries_count": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} entry",
-				"countPlural=*": "{count} entries"
-			}
-		}
-	],
-	"dns_routes_editor_errors_label": "Errors on lines:",
-	"dns_routes_editor_goto_line": "Go to line {line}",
-	"dns_routes_editor_placeholder": "# Video services\nyoutube.com\ninstagram.com\ntiktok.com\n\n# Subnets\n10.0.0.0/8\n2001:db8::/32",
-	"dns_routes_editor_hint": "One domain or CIDR per line.\nComments start with #\nCtrl+/ or Cmd+/ toggles comments on selected lines.",
-	"dns_routes_import_title": "Upload a rule set",
-	"dns_routes_import_subject": "DNS routing rules",
-	"dns_routes_import_no_rules": "No valid rules found in the file",
-	"dns_routes_import_found": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} rule found",
-				"countPlural=*": "{count} rules found"
-			}
-		}
-	],
-	"dns_routes_ndms_limit_policy": "The route only works for clients in the “Default policy” access policy. A device bound to its own access policy is not covered by DNS routes.",
-	"dns_routes_ndms_limit_doh": "Encrypted DNS (DoH/DoT) on the device or in the browser bypasses the route — the query does not go through the router resolver.",
-	"dns_routes_ndms_limit_first_requests": "The first requests to a domain may bypass the route: addresses reach the routing table only after the DNS reply.",
-	"dns_routes_ndms_limit_suffix": "Matching is by suffix: a rule for x.com also catches yandex.com.",
-	"dns_routes_ndms_limit_ttl": "Domains with a short TTL may not make it into the routing table.",
-	"dns_routes_ndms_limit_entware": "Third-party Entware software that intercepts DNS queries breaks the mechanism.",
-	"dns_routes_ndms_quiz1_question": "The device is bound to its own access policy, not to the “Default policy”. Will its traffic go through the DNS route?",
-	"dns_routes_ndms_quiz1_option_yes": "Yes, the policy does not affect DNS routes",
-	"dns_routes_ndms_quiz_option_no": "No",
-	"dns_routes_ndms_quiz1_explain": "DNS routing only serves the “Default policy”.",
-	"dns_routes_ndms_quiz2_question": "The browser on the device has its own DoH enabled. Will the DNS route work?",
-	"dns_routes_ndms_quiz2_option_yes": "Yes, the router will still see the query",
-	"dns_routes_ndms_quiz2_option_no": "No: the query bypasses the router resolver",
-	"dns_routes_ndms_quiz2_explain": "The router cannot see the encrypted query and cannot add the address to the route.",
-	"dns_routes_ndms_quiz3_question": "A rule is created for the domain x.com. What else will the rule match?",
-	"dns_routes_ndms_quiz3_option_exact": "Only x.com and its subdomains",
-	"dns_routes_ndms_quiz3_option_suffix": "Any domain with that suffix, for example yandex.com",
-	"dns_routes_ndms_quiz3_explain": "Matching is by string suffix, not by domain boundary.",
-	"dns_routes_ndms_accepted": "NDMS routing limitations accepted",
-	"dns_routes_ndms_title": "NDMS DNS routing limitations",
-	"dns_routes_ndms_sources": "Details on the Keenetic forum:",
-	"dns_routes_ndms_source_dns_routes": "DNS routes",
-	"dns_routes_ndms_source_dns_routing": "DNS routing questions",
-	"dns_routes_ndms_collapse": "Collapse",
-	"dns_routes_ndms_check_yourself": "I have read it — check myself",
 	"dns_routes_catalog_title": "Service catalog",
 	"dns_routes_catalog_cat_social": "Social",
 	"dns_routes_catalog_cat_media": "Media",
@@ -3585,147 +3074,6 @@
 	"dns_routes_catalog_member_of_composite_aria": "already part of an added composite list",
 	"dns_routes_catalog_url_list_note": "If a service uses a URL list, it will be fetched via",
 	"dns_routes_catalog_no_tunnels": "Create at least one tunnel",
-	"dns_routes_icon_embedded_svg": "Embedded SVG",
-	"dns_routes_icon_apply_failed": "Failed to apply the icon",
-	"dns_routes_icon_upload_failed": "Failed to upload the file",
-	"dns_routes_icon_default_hint": "If nothing is selected, the built-in icon ({slug}) is used, as in sing-box",
-	"dns_routes_icon_custom_bg_hint": "The custom color will be saved in the route settings",
-	"dns_routes_icon_auto_bg_hint": "Auto — a uniform tile background that contrasts with the route card",
-	"dns_routes_icon_bg_label": "Icon background",
-	"dns_routes_icon_pick_color": "Choose color",
-	"dns_routes_icon_pick_tile_color_aria": "Choose tile background color",
-	"dns_routes_icon_hex_aria": "Background color HEX",
-	"dns_routes_icon_auto": "Auto",
-	"dns_routes_icon_title": "Choose an icon",
-	"dns_routes_icon_source_aria": "Icon source",
-	"dns_routes_icon_tab_catalog": "Qure catalog",
-	"dns_routes_icon_tab_custom": "Custom icon",
-	"dns_routes_icon_search_placeholder": "Search (telegram, netflix, github...)",
-	"dns_routes_icon_search_aria": "Search icons",
-	"dns_routes_icon_count": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} icon",
-				"countPlural=*": "{count} icons"
-			}
-		}
-	],
-	"dns_routes_icon_count_filtered": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} icon (filtered)",
-				"countPlural=*": "{count} icons (filtered)"
-			}
-		}
-	],
-	"dns_routes_icon_url_label": "Image URL",
-	"dns_routes_icon_or": "or",
-	"dns_routes_icon_svg_label": "SVG code",
-	"dns_routes_icon_svg_hint": "Paste an <svg>…</svg> snippet or a whole file.",
-	"dns_routes_icon_file_aria": "Icon file upload",
-	"dns_routes_icon_drop_title": "Drag a file here",
-	"dns_routes_icon_drop_sub": "or click to choose · PNG, JPG, WebP, SVG · up to 96 KB",
-	"dns_routes_icon_remove_file": "Remove file",
-	"dns_routes_icon_invalid_svg": "Invalid SVG — an <svg> tag without scripts is required",
-	"dns_routes_icon_saved_hint": "The icon is saved in the route settings. A URL is a link; SVG and files are embedded as data URLs.",
-	"dns_routes_icon_reset": "↺ Reset (to auto)",
-	"dns_routes_edit_new_title": "New DNS route",
-	"dns_routes_edit_name_placeholder": "Blocked sites",
-	"dns_routes_edit_manual_domains": "Domains (manual)",
-	"dns_routes_edit_subscriptions": "Subscriptions",
-	"dns_routes_edit_url_lists_note": "URL lists will be checked and updated via",
-	"dns_routes_edit_remove_subscription": "Remove subscription",
-	"dns_routes_edit_route_order": "Route (order = priority)",
-	"dns_routes_edit_route_required": "Add at least one tunnel for routing",
-	"dns_routes_edit_move_up": "Up",
-	"dns_routes_edit_move_down": "Down",
-	"dns_routes_edit_fallback_label": "If all are unavailable:",
-	"dns_routes_edit_fallback_provider": "provider",
-	"dns_routes_edit_fallback_exclusive": "exclusive",
-	"dns_routes_edit_excludes": "Exclusions",
-	"dns_routes_edit_excludes_placeholder": "# Domains that should NOT be routed\nexample.com\n.local\n\n# Subnets that should NOT be routed\n10.0.0.0/8\n2001:db8::/32",
-	"dns_routes_edit_excludes_hint": "These domains will be excluded from routing through the tunnel.\nComments start with #\nCtrl+/ or Cmd+/ toggles comments on selected lines.",
-	"dns_routes_edit_skip_ipv6": "Do not send IPv6 to the router",
-	"dns_routes_edit_skip_ipv6_hint": "IPv6 addresses and networks from the list are not added to the router’s routes and do not count against its limit. They stay in the list — turn this off to bring them back.",
-	"dns_routes_edit_dedup_summary": [
-		{
-			"declarations": [
-				"input total",
-				"input exact",
-				"input wildcard",
-				"local totalPlural = total: plural",
-				"local exactPlural = exact: plural"
-			],
-			"selectors": [
-				"totalPlural",
-				"exactPlural"
-			],
-			"match": {
-				"totalPlural=one, exactPlural=one": "Removed {total} duplicate ({exact} exact, {wildcard} wildcard)",
-				"totalPlural=one, exactPlural=*": "Removed {total} duplicate ({exact} exact, {wildcard} wildcard)",
-				"totalPlural=*, exactPlural=one": "Removed {total} duplicates ({exact} exact, {wildcard} wildcard)",
-				"totalPlural=*, exactPlural=*": "Removed {total} duplicates ({exact} exact, {wildcard} wildcard)"
-			}
-		}
-	],
-	"dns_routes_edit_dedup_exact": "duplicate",
-	"dns_routes_edit_dedup_exact_in_name": "duplicate in “{list}”",
-	"dns_routes_edit_dedup_exact_in_id": "duplicate in {list}",
-	"dns_routes_edit_dedup_wildcard": "covered by {coveredBy}",
-	"dns_routes_edit_dedup_wildcard_in_name": "covered by {coveredBy} in “{list}”",
-	"dns_routes_edit_dedup_wildcard_in_id": "covered by {coveredBy} in {list}",
-	"dns_routes_edit_dedup_subnet": "covered by subnet {coveredBy}",
-	"dns_routes_edit_dedup_subnet_in_name": "covered by subnet {coveredBy} in “{list}”",
-	"dns_routes_edit_dedup_subnet_in_id": "covered by subnet {coveredBy} in {list}",
-	"dns_routes_edit_total_domains": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Total: {count} domain",
-				"countPlural=*": "Total: {count} domains"
-			}
-		}
-	],
-	"dns_routes_edit_total_groups": [
-		{
-			"declarations": [
-				"input domains",
-				"input groups",
-				"local domainsPlural = domains: plural",
-				"local groupsPlural = groups: plural"
-			],
-			"selectors": [
-				"domainsPlural",
-				"groupsPlural"
-			],
-			"match": {
-				"domainsPlural=one, groupsPlural=one": "Total: {domains} domain → {groups} group of 300",
-				"domainsPlural=one, groupsPlural=*": "Total: {domains} domain → {groups} groups of 300",
-				"domainsPlural=*, groupsPlural=one": "Total: {domains} domains → {groups} group of 300",
-				"domainsPlural=*, groupsPlural=*": "Total: {domains} domains → {groups} groups of 300"
-			}
-		}
-	],
 	"singbox_routing_slot_draft_saved": "Draft saved",
 	"singbox_routing_slot_config_applied": "Configuration applied",
 	"singbox_routing_slot_draft_discarded": "Draft discarded",
@@ -5741,11 +5089,6 @@
 	"ui_traffic_chart_rx": "Received:",
 	"ui_traffic_chart_tx": "Sent:",
 	"ui_traffic_chart_updating": "Updating chart…",
-	"app_dns_failover_switched": "DNS route \"{list}\" switched: {from} → {to}",
-	"app_dns_failover_no_reserve": "no backup",
-	"app_dns_failover_restored": "DNS route \"{list}\" restored: → {to}",
-	"app_dns_failover_error": "DNS route \"{list}\" failover error: {error}",
-	"app_unknown_error": "unknown error",
 	"app_offline_title": "Server unavailable",
 	"app_offline_status": "Could not connect to AWG Manager",
 	"app_offline_reconnecting": "Reconnecting...",
@@ -5772,7 +5115,6 @@
 	"connections_col_client": "Client",
 	"connections_col_dst": "Destination",
 	"connections_firc_group": "AWGM Route group",
-	"connections_col_rule": "Rule",
 	"connections_col_route": "Route",
 	"connections_col_state": "State",
 	"connections_col_traffic": "Traffic",
@@ -6061,7 +5403,7 @@
 	"develop_gate_q_issue_minimum_o3": "Just the router model — the rest is obvious",
 	"develop_gate_q_issue_minimum_o4": "Nothing: the title “bug” is enough",
 	"develop_gate_q_awgm_download_route_text": "Why is the “service downloads” route set in AWGM settings?",
-	"develop_gate_q_awgm_download_route_o1": "So AWGM updates, DNSRoute lists and geo files go through the chosen outbound",
+	"develop_gate_q_awgm_download_route_o1": "So AWGM updates and geo files go through the chosen outbound",
 	"develop_gate_q_awgm_download_route_o2": "Only for downloading Keenetic firmware",
 	"develop_gate_q_awgm_download_route_o3": "So all LAN traffic automatically goes through the VPN",
 	"develop_gate_q_awgm_download_route_o4": "To disable update checks",
@@ -6330,7 +5672,6 @@
 	"diag_checks_global_group": "Global",
 	"singbox_router_load_failed": "Could not load singbox-router",
 	"fakeip_config_load_failed": "Could not load the fakeip config",
-	"export_file_must_be_array": "The file must contain a JSON array",
 	"device_proxy_outbound_unavailable_via": "outbound unavailable — via {via}",
 	"bind_interface_label": "{label} · {name}",
 	"bind_interface_label_absent": "{label} · {name} (not in the system)",
@@ -6394,7 +5735,6 @@
 	"about_device_label_logging": "Logging",
 	"about_device_label_device_proxy": "Proxy for devices",
 	"about_device_label_device_vpn": "VPN for devices",
-	"about_device_label_dns_routes": "DNS routes",
 	"about_device_label_awg_tunnels": "AWG tunnels",
 	"about_device_label_singbox_subs": "Sing-box subscriptions",
 	"about_device_report_heading": "AWG Manager — environment",
@@ -7295,8 +6635,6 @@
 	"ip_inspect_quick_add_target_host": "Host IP CIDR",
 	"ip_inspect_quick_add_dest_label": "Destination",
 	"ip_inspect_quick_add_group_firc": "AWGM Route groups",
-	"ip_inspect_quick_add_group_dns": "DNS route lists",
-	"ip_inspect_quick_add_group_static": "Static IP routes",
 	"ip_inspect_quick_add_loading": "Loading routing targets…",
 	"ip_inspect_quick_add_empty": "No compatible AWGM Route groups or route lists for this target type.",
 	"ip_inspect_quick_add_submit": "Add",
@@ -8397,5 +7735,36 @@
 	"firc_pkg_webui_off_hint": "Off: the firc interface is available here, in this tab.",
 	"firc_pkg_webui_open": "Open on port {port}",
 	"servers_card_ingress_firc_hint": "Routing runs through AWGM Route: to route this server's clients by its rules, add the server interface to Settings → Segments on the AWGM Route tab.",
-	"firc_router_load_failed": "Could not load the AWGM Route status: {error}"
+	"firc_router_load_failed": "Could not load the AWGM Route status: {error}",
+	"routes_migration_banner": "NDMS rules (DNS and IP routes) can be moved to AWGM Route groups.",
+	"routes_migration_banner_open": "Open",
+	"routes_migration_title": "Move NDMS routes to AWGM Route",
+	"routes_migration_report_title": "Routes migration report",
+	"routes_migration_report_link": "Migration report",
+	"routes_migration_intro": "NDMS routing rules (DNS routes and static IP routes) will move into AWGM Route groups. The forecast for each rule is below.",
+	"routes_migration_blocked": "AWGM Route cannot start: sing-box is running or will run. The rules stay in NDMS.",
+	"routes_migration_outcome_moved": "Moved: {at}",
+	"routes_migration_outcome_declined": "You declined the move: {at}",
+	"routes_migration_kind_dns": "DNS",
+	"routes_migration_kind_static": "IP",
+	"routes_migration_moved": "Moved",
+	"routes_migration_not_moved": "Left in NDMS",
+	"routes_migration_stricter": "Stricter",
+	"routes_migration_stricter_hint": "If all target interfaces are down, AWGM Route blocks the group's traffic instead of letting it go through the provider.",
+	"routes_migration_empty": "No rules to move.",
+	"routes_migration_btn_ok": "Got it",
+	"routes_migration_btn_close": "Close",
+	"routes_migration_btn_move": "Move",
+	"routes_migration_btn_install": "Install AWGM Route and move",
+	"routes_migration_btn_start": "Enable AWGM Route and move",
+	"routes_migration_btn_decline": "Do not move",
+	"routes_migration_phase_installing": "Installing AWGM Route…",
+	"routes_migration_phase_starting": "Starting AWGM Route…",
+	"routes_migration_phase_moving": "Moving rules…",
+	"routes_migration_err_install": "Could not install AWGM Route: {error}",
+	"routes_migration_err_timeout": "AWGM Route was not ready in time. Try again later.",
+	"routes_migration_err_unsupported": "The installed AWGM Route version is not supported.",
+	"routes_migration_err_failed": "Action failed: {error}",
+	"routes_migration_unsupported": "The installed AWGM Route version is too old to move rules. Update it on the AWGM Route tab.",
+	"routes_migration_err_conflict": "AWGM Route conflicts with the running sing-box."
 }

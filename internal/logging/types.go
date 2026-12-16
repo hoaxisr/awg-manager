@@ -46,8 +46,6 @@ const (
 	SubTest           = "test"
 	SubSignature      = "signature"
 	SubWarpScout      = "warpscout"
-	SubDnsRoute       = "dns-route"
-	SubStaticRoute    = "static-route"
 	SubAccessPolicy   = "access-policy"
 	SubClientRoute    = "client-route"
 	SubSingboxRouter  = "singbox-router"
@@ -123,7 +121,7 @@ var KnownSubgroups = map[string][]string{
 		SubPingcheck, SubConnectivity, SubTest, SubSignature, SubWarpScout,
 	},
 	GroupRouting: {
-		SubDnsRoute, SubStaticRoute, SubAccessPolicy, SubClientRoute,
+		SubAccessPolicy, SubClientRoute,
 		SubSingboxRouter, SubAutolist, SubBypassSet, SubSubscription, SubDeviceProxy, SubGeoData, SubRoutingCatalog,
 		SubAWGOutbounds, SubProxy,
 	},

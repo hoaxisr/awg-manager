@@ -26,7 +26,7 @@ func newStatsTestService(t *testing.T, enabled bool) (*Service, *[]downloader.Re
 		},
 	})
 	s.SetFeatures(func() Features {
-		return Features{SingboxRouter: true, SingboxMode: "policy-tun", DNSRoute: true, DeviceProxy: true}
+		return Features{SingboxRouter: true, SingboxMode: "policy-tun", DeviceProxy: true}
 	})
 	return s, &seen
 }
@@ -47,7 +47,7 @@ func TestStats_HeadersOnPackagesCheck(t *testing.T) {
 	if second.Get(headerInstance) != id {
 		t.Fatalf("ID сменился: %q → %q", id, second.Get(headerInstance))
 	}
-	if got := first.Get(headerFeatures); got != "sb-policy-tun,dnsroute,deviceproxy" {
+	if got := first.Get(headerFeatures); got != "sb-policy-tun,deviceproxy" {
 		t.Fatalf("features = %q", got)
 	}
 }

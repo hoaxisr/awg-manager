@@ -10,8 +10,6 @@ export type SubgroupFamily =
 
 export const SUBGROUP_FAMILY: Record<string, SubgroupFamily> = {
   // routing
-  'dns-route': 'routing',
-  'static-route': 'routing',
   'client-route': 'routing',
   'singbox-router': 'routing',
   'autolist': 'routing',

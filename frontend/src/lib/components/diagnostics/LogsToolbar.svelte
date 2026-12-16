@@ -44,8 +44,6 @@
     signature: m.diag_logs_sub_signature,
     warpscout: m.diag_tab_warpscout,
     // routing
-    'dns-route': m.diag_logs_sub_dns_route,
-    'static-route': m.diag_logs_sub_static_route,
     'access-policy': () => 'Access policies',
     'client-route': () => 'Per-client routes',
     'singbox-router': () => 'Sing-box router',

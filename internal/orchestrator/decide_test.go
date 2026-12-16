@@ -141,20 +141,6 @@ func TestDecide_Boot_IncludesMonitoring(t *testing.T) {
 	}
 }
 
-func TestDecide_Boot_IncludesRouting(t *testing.T) {
-	s := newState()
-	s.tunnels["awg0"] = &tunnelState{ID: "awg0", Backend: "kernel", Enabled: true}
-
-	actions := decide(Event{Type: EventBoot, WANUp: true}, &s)
-
-	if !hasAction(actions, ActionReconcileStaticRoutes) {
-		t.Error("expected ActionReconcileStaticRoutes")
-	}
-	if !hasAction(actions, ActionReconcileDNSRoutes) {
-		t.Error("expected ActionReconcileDNSRoutes")
-	}
-}
-
 func TestDecide_Boot_NativeWGConfiguresPingCheck(t *testing.T) {
 	s := newState()
 	s.supportsASC = false
@@ -306,19 +292,6 @@ func TestDecide_Reconnect_RestoresEndpointTracking(t *testing.T) {
 	}
 }
 
-func TestDecide_Reconnect_IncludesRoutingReconcile(t *testing.T) {
-	s := newState()
-
-	actions := decide(Event{Type: EventReconnect}, &s)
-
-	if !hasAction(actions, ActionReconcileStaticRoutes) {
-		t.Error("expected ActionReconcileStaticRoutes")
-	}
-	if !hasAction(actions, ActionReconcileDNSRoutes) {
-		t.Error("expected ActionReconcileDNSRoutes")
-	}
-}
-
 func TestDecide_Reconnect_ASCResyncsRunningNativeWG(t *testing.T) {
 	s := newState()
 	s.supportsASC = true
@@ -379,8 +352,8 @@ func TestDecide_Start_KernelTunnel(t *testing.T) {
 	if !hasAction(actions, ActionStartMonitoring) {
 		t.Error("expected ActionStartMonitoring")
 	}
-	if !hasAction(actions, ActionApplyDNSRoutes) {
-		t.Error("expected ActionApplyDNSRoutes")
+	if !hasAction(actions, ActionApplyClientRoutes) {
+		t.Error("expected ActionApplyClientRoutes")
 	}
 	if !hasAction(actions, ActionPersistRunning) {
 		t.Error("expected ActionPersistRunning")
@@ -507,9 +480,6 @@ func TestDecide_Stop_RunningKernel(t *testing.T) {
 	if !hasAction(actions, ActionStopKernel) {
 		t.Error("expected ActionStopKernel")
 	}
-	if !hasAction(actions, ActionRemoveStaticRoutes) {
-		t.Error("expected ActionRemoveStaticRoutes")
-	}
 	if !hasAction(actions, ActionRemoveClientRoutes) {
 		t.Error("expected ActionRemoveClientRoutes")
 	}
@@ -541,7 +511,7 @@ func TestDecide_Quiesce_StopsRunningWithoutPersist(t *testing.T) {
 	if hasAction(actions, ActionPersistStopped) {
 		t.Error("quiesce must not persist stopped/enabled=false")
 	}
-	if hasAction(actions, ActionRemoveStaticRoutes) {
+	if hasAction(actions, ActionRemoveClientRoutes) {
 		t.Error("quiesce must not remove routes")
 	}
 }
@@ -889,14 +859,8 @@ func TestDecide_Delete_RunningTunnel(t *testing.T) {
 	if !hasAction(actions, ActionDeleteKernel) {
 		t.Error("expected ActionDeleteKernel")
 	}
-	if !hasAction(actions, ActionDeleteStaticRoutes) {
-		t.Error("expected static route delete cleanup")
-	}
 	if !hasAction(actions, ActionDeleteClientRoutes) {
 		t.Error("expected client route delete cleanup")
-	}
-	if !hasAction(actions, ActionDeleteDNSRoutes) {
-		t.Error("expected DNS route delete cleanup")
 	}
 }
 
@@ -946,20 +910,6 @@ func TestDecide_Delete_RunningNativeWG_RemovesPingCheck(t *testing.T) {
 	}
 }
 
-func TestDecide_Delete_DNSRouteCleanup(t *testing.T) {
-	s := newState()
-	s.tunnels["awg0"] = &tunnelState{ID: "awg0", Backend: "kernel", Running: false}
-
-	actions := decide(Event{Type: EventDelete, Tunnel: "awg0"}, &s)
-
-	if !hasAction(actions, ActionDeleteDNSRoutes) {
-		t.Error("delete should call OnTunnelDelete for DNS routes")
-	}
-	if hasAction(actions, ActionApplyDNSRoutes) {
-		t.Error("delete should NOT use ApplyDNSRoutes (reconcile without cleanup)")
-	}
-}
-
 func TestDecide_Delete_RouteCleanupBeforeInterfaceDelete(t *testing.T) {
 	s := newState()
 	s.tunnels["awg0"] = &tunnelState{
@@ -980,7 +930,7 @@ func TestDecide_Delete_RouteCleanupBeforeInterfaceDelete(t *testing.T) {
 		t.Fatal("missing ActionDeleteNativeWG")
 	}
 
-	for _, routeAction := range []ActionType{ActionDeleteDNSRoutes, ActionDeleteStaticRoutes, ActionDeleteClientRoutes} {
+	for _, routeAction := range []ActionType{ActionDeleteClientRoutes} {
 		idx := -1
 		for i, a := range actions {
 			if a.Type == routeAction {
@@ -1688,7 +1638,7 @@ func TestDecideReconnect_KeepsBootPendingWithoutWAN(t *testing.T) {
 // Проводка отложенного бута: первое WAN-событие обязано выполнить именно БУТ,
 // а не реконнект и не обычный decideWANUp. Разница с реконнектом видна по
 // ActionRestoreEndpointTracking (его даёт только он), разница с decideWANUp —
-// по глобальному sweep'у маршрутов (его decideWANUp не даёт вовсе).
+// по старту nativewg (ASC-ветка decideWANUp его пропускает).
 func TestDecideLocked_DeferredBootRunsBoot(t *testing.T) {
 	o := &Orchestrator{state: newState()}
 	o.state.supportsASC = true
@@ -1706,9 +1656,6 @@ func TestDecideLocked_DeferredBootRunsBoot(t *testing.T) {
 	}
 	if len(filterActions(actions, ActionStartNativeWG)) != 1 {
 		t.Errorf("бут обязан стартовать nativewg с EndpointMayV6: %v", actions)
-	}
-	if len(filterActions(actions, ActionReconcileStaticRoutes)) != 1 {
-		t.Errorf("бут обязан дать глобальный sweep маршрутов: %v", actions)
 	}
 	if n := len(filterActions(actions, ActionRestoreEndpointTracking)); n != 0 {
 		t.Errorf("это бут, а не реконнект: RestoreEndpointTracking не ожидается (%d)", n)

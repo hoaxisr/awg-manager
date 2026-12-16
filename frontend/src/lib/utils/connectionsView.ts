@@ -1,4 +1,4 @@
-import type { ConntrackConnection, RuleHit } from '$lib/types';
+import type { ConntrackConnection } from '$lib/types';
 import { m } from '$lib/i18n';
 
 /** Стабильный ключ соединения (в conntrack нет id). */
@@ -10,13 +10,12 @@ export interface ConnGroup {
 	key: string;
 	name: string;
 	sub: string;
-	rule?: RuleHit;
 	conns: ConntrackConnection[];
 	bytesIn: number;
 	bytesOut: number;
 }
 
-/** Клиентская группировка текущей страницы (client: имя/срц, host: fqdn/dst). */
+/** Клиентская группировка текущей страницы (client: имя/срц, host: dst). */
 export function groupConnections(
 	conns: ConntrackConnection[],
 	mode: 'client' | 'host',
@@ -26,21 +25,18 @@ export function groupConnections(
 		let key: string;
 		let name: string;
 		let sub: string;
-		let rule: RuleHit | undefined;
 		if (mode === 'client') {
 			key = c.clientName || c.src;
 			name = key;
 			sub = c.clientName ? c.src : '';
 		} else {
-			const fqdn = c.rules?.[0]?.fqdn;
-			key = fqdn || c.dst;
+			key = c.dst;
 			name = key;
-			sub = fqdn ? c.dst : '';
-			rule = c.rules?.[0];
+			sub = '';
 		}
 		let g = map.get(key);
 		if (!g) {
-			g = { key, name, sub, rule, conns: [], bytesIn: 0, bytesOut: 0 };
+			g = { key, name, sub, conns: [], bytesIn: 0, bytesOut: 0 };
 			map.set(key, g);
 		}
 		g.conns.push(c);
@@ -48,10 +44,6 @@ export function groupConnections(
 		g.bytesOut += c.bytesOut;
 	}
 	return Array.from(map.values()).sort((a, b) => b.conns.length - a.conns.length);
-}
-
-export function dstFqdn(c: ConntrackConnection): string | undefined {
-	return c.rules?.[0]?.fqdn || undefined;
 }
 
 export function routeLabel(c: ConntrackConnection): string {

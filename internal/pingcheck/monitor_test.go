@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/httpprobe"
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -228,29 +227,6 @@ func stubIfaceUp(t *testing.T, v bool) {
 	t.Cleanup(func() { ifaceUp = old })
 }
 
-// #855: провал до порога → лечение → проверка снова успешна. Туннель
-// обязан выйти из failedSet dnsroute-фейловера.
-func TestSensorTick_SuccessAfterRepairRecoversFailover(t *testing.T) {
-	orig := httpprobe.Client
-	t.Cleanup(func() { httpprobe.Client = orig })
-	s, m, config, _ := newKernelSensorService(t)
-	bus := events.NewBus()
-	s.bus = bus
-	fm := dnsroute.NewFailoverManager(nil)
-	fm.StartListener(bus)
-	t.Cleanup(fm.StopListener)
-
-	httpprobe.Client = alwaysFailDoer{}
-	for i := 0; i < 3; i++ {
-		s.sensorTick(m, config)
-	}
-	waitFor(t, func() bool { return fm.IsFailed("awg7") }, "после порога туннель должен попасть в failedSet")
-
-	httpprobe.Client = okDoer{}
-	s.sensorTick(m, config)
-	waitFor(t, func() bool { return !fm.IsFailed("awg7") }, "успешная проверка после лечения обязана вывести туннель из failedSet")
-}
-
 func waitFor(t *testing.T, cond func() bool, msg string) {
 	t.Helper()
 	// Окно — потолок, а не ожидание: условие проверяется каждые 5 мс и
@@ -340,7 +316,7 @@ func TestStopMonitoring_WaitsForCheckNow(t *testing.T) {
 }
 
 // Лечение само по себе не восстановление: до успешной проверки статус
-// «recovering» и ни одного pass (F747 — прежде pass давало рукопожатие при
+// «recovering» (F747 — прежде pass давало рукопожатие при
 // мёртвом трафике). Первая успешная проверка — «alive» и переход «recovered».
 func TestSensorTick_RecoveringUntilSuccessfulCheck(t *testing.T) {
 	orig := httpprobe.Client
@@ -348,26 +324,12 @@ func TestSensorTick_RecoveringUntilSuccessfulCheck(t *testing.T) {
 	httpprobe.Client = alwaysFailDoer{}
 	s, m, config, _ := newKernelSensorService(t)
 	s.monitors = map[string]*tunnelMonitor{"awg7": m}
-	bus := events.NewBus()
-	s.bus = bus
-	_, ch, unsub := bus.Subscribe()
-	t.Cleanup(unsub)
 
 	for i := 0; i < 3; i++ {
 		s.sensorTick(m, config)
 	}
 	if got := s.GetTunnelPingStatus("awg7").Status; got != "recovering" {
 		t.Fatalf("после лечения без успешной проверки статус %q, want recovering", got)
-	}
-	for drained := false; !drained; {
-		select {
-		case ev := <-ch:
-			if ev.Type == "pingcheck:state" && ev.Data.(events.PingCheckStateEvent).Status == "pass" {
-				t.Fatal("pass без успешной проверки")
-			}
-		default:
-			drained = true
-		}
 	}
 
 	httpprobe.Client = okDoer{}

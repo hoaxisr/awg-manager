@@ -11,7 +11,7 @@ import (
 )
 
 // F684: блок, присланный частично, меняет только присланные поля — соседние
-// сохраняются. Раньше блоки server/pingCheck/updates/dnsRoute/geoFile
+// сохраняются. Раньше блоки server/pingCheck/updates/geoFile
 // присваивались целиком: {"server":{"port":N}} обнулял interfaces (панель после
 // рестарта слушала на всех интерфейсах), а {"updates":{"statsEnabled":false}}
 // падал на обнулённом расписании автоустановки.
@@ -44,12 +44,6 @@ func TestUpdate_PartialBlockKeepsSiblings(t *testing.T) {
 				t.Errorf("updates = %+v", u)
 			}
 		}},
-		{"dnsRoute", `{"dnsRoute":{"refreshDailyTime":"02:00"}}`, func(t *testing.T, s *storage.Settings) {
-			d := s.DNSRoute
-			if !d.AutoRefreshEnabled || d.RefreshIntervalHours != 6 || d.RefreshMode != "daily" || d.RefreshDailyTime != "02:00" {
-				t.Errorf("dnsRoute = %+v", d)
-			}
-		}},
 		{"geoFile", `{"geoFile":{"autoRefreshEnabled":false}}`, func(t *testing.T, s *storage.Settings) {
 			g := s.GeoFile
 			if g.AutoRefreshEnabled || g.RefreshIntervalHours != 12 || g.RefreshMode != "interval" {
@@ -65,8 +59,6 @@ func TestUpdate_PartialBlockKeepsSiblings(t *testing.T) {
 					Method: "icmp", Target: "8.8.8.8", Interval: 45, FailThreshold: 7}}
 				cur.Updates = storage.UpdateSettings{CheckEnabled: true, Channel: "develop", StatsEnabled: true,
 					AutoInstallIntervalDays: 14, AutoInstallTime: "04:30"}
-				cur.DNSRoute = storage.DNSRouteSettings{AutoRefreshEnabled: true, RefreshIntervalHours: 6,
-					RefreshMode: "daily", RefreshDailyTime: "03:00"}
 				cur.GeoFile = storage.GeoFileSettings{AutoRefreshEnabled: true, RefreshIntervalHours: 12, RefreshMode: "interval"}
 				return nil
 			}); err != nil {

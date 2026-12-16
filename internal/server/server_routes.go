@@ -69,7 +69,6 @@ type routeHandlers struct {
 	loggingHandler           *api.LoggingHandler
 	externalHandler          *api.ExternalTunnelsHandler
 	updateHandler            *api.UpdateHandler
-	dnsRouteHandler          *api.DNSRouteHandler
 	diagRunner               *diagnostics.Runner
 	diagHandler              *api.DiagnosticsHandler
 	orphanIfaceHandler       *api.OrphanIfaceHandler
@@ -80,7 +79,6 @@ type routeHandlers struct {
 	terminalHandler          *api.TerminalHandler
 	eventsHandler            *api.EventsHandler
 	hookHandler              *api.HookHandler
-	staticRouteHandler       *api.StaticRouteHandler
 	systemTunnelHandler      *api.SystemTunnelsHandler
 	serverHandler            *api.ServersHandler
 	managedHandler           *api.ManagedServerHandler
@@ -188,7 +186,6 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	h.externalHandler = api.NewExternalTunnelsHandler(s.externalService, s.tunnelService, s.tunnels, h.appLog)
 	h.externalHandler.SetTunnelListPublisher(h.tunnelsHandler.PublishTunnelList)
 	h.updateHandler = api.NewUpdateHandler(s.updaterService, h.appLog)
-	h.dnsRouteHandler = api.NewDNSRouteHandler(s.dnsRouteService, h.appLog)
 	h.diagRunner = diagnostics.NewRunner(diagnostics.Deps{
 		TunnelService:        s.tunnelService,
 		NDMSQueries:          s.ndmsQueries,
@@ -212,7 +209,7 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	}
 
 	// Connections viewer
-	h.connectionsService = connections.NewService(s.catalog, s.ndmsTransport, s.dnsRouteService, s.loggingService)
+	h.connectionsService = connections.NewService(s.catalog, s.ndmsTransport, s.loggingService)
 	if s.connectionsMarkProvider != nil {
 		h.connectionsService.SetSingboxMarkProvider(s.connectionsMarkProvider)
 	}
@@ -486,47 +483,17 @@ func (s *Server) registerSystemRoutes(mux *http.ServeMux, h *routeHandlers) {
 
 }
 
-// registerRoutingRoutes — DNS routes, static routes, routing catalog/sections, resolve.
+// registerRoutingRoutes — routing catalog: tunnel listing and refresh.
 func (s *Server) registerRoutingRoutes(mux *http.ServeMux, h *routeHandlers) {
-	// DNS routes (NDMS, OS5)
-	mux.HandleFunc("/api/dns-routes/list", h.guarded(h.dnsRouteHandler.List))
-	mux.HandleFunc("/api/dns-routes/get", h.guarded(h.dnsRouteHandler.Get))
-	mux.HandleFunc("/api/dns-routes/create", h.guarded(h.dnsRouteHandler.Create))
-	mux.HandleFunc("/api/dns-routes/update", h.guarded(h.dnsRouteHandler.Update))
-	mux.HandleFunc("/api/dns-routes/delete", h.guarded(h.dnsRouteHandler.Delete))
-	mux.HandleFunc("/api/dns-routes/delete-batch", h.guarded(h.dnsRouteHandler.DeleteBatch))
-	mux.HandleFunc("/api/dns-routes/create-batch", h.guarded(h.dnsRouteHandler.CreateBatch))
-	mux.HandleFunc("/api/dns-routes/set-enabled", h.guarded(h.dnsRouteHandler.SetEnabled))
-	mux.HandleFunc("/api/dns-routes/refresh", h.guarded(h.dnsRouteHandler.Refresh))
-
-	// Static IP routes (protected + boot guarded)
-	h.staticRouteHandler = api.NewStaticRouteHandler(s.staticRouteService, h.appLog)
-	mux.HandleFunc("/api/static-routes/list", h.guarded(h.staticRouteHandler.List))
-	mux.HandleFunc("/api/static-routes/create", h.guarded(h.staticRouteHandler.Create))
-	mux.HandleFunc("/api/static-routes/update", h.guarded(h.staticRouteHandler.Update))
-	mux.HandleFunc("/api/static-routes/delete", h.guarded(h.staticRouteHandler.Delete))
-	mux.HandleFunc("/api/static-routes/set-enabled", h.guarded(h.staticRouteHandler.SetEnabled))
-	mux.HandleFunc("/api/static-routes/import", h.guarded(h.staticRouteHandler.Import))
-
 	// Routing: unified tunnel listing for all routing subsystems
 	routingHandler := api.NewRoutingHandler(s.catalog, s.ndmsQueries)
 	routingHandler.SetEventBus(s.bus)
 	mux.HandleFunc("/api/routing/tunnels", h.guarded(routingHandler.Tunnels))
 	mux.HandleFunc("/api/routing/refresh", h.guarded(routingHandler.Refresh))
 
-	// Routing: per-section GET endpoints (Task 11 — polling stores).
-	// Reuse the dedicated service handlers so there is a single source of
-	// truth per section. These URLs mirror the frontend store paths
-	// (frontend/src/lib/stores/routing.ts).
-	mux.HandleFunc("/api/routing/dns-routes", h.guarded(h.dnsRouteHandler.List))
-	mux.HandleFunc("/api/routing/static-routes", h.guarded(h.staticRouteHandler.List))
-	// Access policies + client routes + policy interfaces are registered
-	// further below once their handlers exist (see "Routing polling GET
-	// aliases" below).
-
-	// DNS resolve for routing search
-	resolveHandler := api.NewResolveHandler()
-	mux.HandleFunc("/api/routing/resolve", h.guarded(resolveHandler.Resolve))
+	// Per-section routing GETs (access policies, client routes, policy
+	// interfaces) are registered further below once their handlers exist
+	// (see "Routing polling GET aliases").
 
 	// Autolist operational API; the satellite itself listens on loopback and has no diagnostic endpoints.
 	if s.autolistService != nil {
@@ -932,8 +899,6 @@ func (s *Server) wireCrossHandlers(mux *http.ServeMux, h *routeHandlers) {
 	// Wire event bus to CRUD handlers for SSE publishing
 	h.tunnelsHandler.SetEventBus(s.bus)
 	h.tunnelsHandler.SetCatalog(s.catalog)
-	h.dnsRouteHandler.SetEventBus(s.bus)
-	h.staticRouteHandler.SetEventBus(s.bus)
 	h.accessPolicyHandler.SetEventBus(s.bus)
 	h.crHandler.SetEventBus(s.bus)
 	h.serverHandler.SetEventBus(s.bus)
@@ -1044,6 +1009,9 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 	}
 	if s.fircPkgHandler != nil {
 		s.fircPkgHandler.RegisterRoutes(mux, h.guarded)
+	}
+	if s.routesMigrationHandler != nil {
+		s.routesMigrationHandler.RegisterRoutes(mux, h.guarded)
 	}
 	if s.clashProxy != nil {
 		mux.HandleFunc("/api/singbox/clash/", h.guarded(s.clashProxy.ServeHTTP))
@@ -1295,7 +1263,7 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		logs = s.loggingService
 	}
 	// explain_route sweeps the routing lists for a domain, so it needs the
-	// domain's addresses; the same IPv4-only lookup /routing/resolve does.
+	// domain's addresses.
 	resolveHost := func(ctx context.Context, host string) ([]string, error) {
 		return (&net.Resolver{}).LookupHost(ctx, host)
 	}
@@ -1433,8 +1401,6 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		TunnelStore:     s.tunnels,
 		Orch:            orch,
 		Traffic:         trafficStats,
-		DNSRoutes:       s.dnsRouteService,
-		StaticRoutes:    s.staticRouteService,
 		Targets:         s.catalog,
 		ClientRoutes:    s.clientRouteService,
 		Policies:        s.accessPolicyService,

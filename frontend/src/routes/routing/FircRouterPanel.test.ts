@@ -8,6 +8,7 @@ const { api, fircUiRoot } = vi.hoisted(() => ({
 		fircControl: vi.fn(),
 		fircPackageOp: vi.fn(),
 		fircSetWebUi: vi.fn(),
+		routesMigrationGet: vi.fn(),
 	},
 	// Маркер на месте копии mt-c: виден в DOM и порядке узлов.
 	fircUiRoot: vi.fn((anchor: Comment) => {
@@ -28,6 +29,7 @@ vi.mock('$lib/firc-ui/FircUiRoot.svelte', () => ({ default: fircUiRoot }));
 import FircRouterPanel from './FircRouterPanel.svelte';
 import { fircStatus, fircStatusError, refreshFircStatus } from '$lib/stores/firc';
 import { m } from '$lib/i18n';
+import { invalidateResource } from '$lib/stores/storeRegistry';
 
 const setStatus = (v: FircStatus | null) => (fircStatus as never as { set(v: unknown): void }).set(v);
 
@@ -55,6 +57,44 @@ afterEach(() => {
 	setStatus(null);
 	(fircStatusError as never as { set(v: unknown): void }).set(null);
 	vi.unstubAllGlobals();
+});
+
+describe('отчёт о переносе маршрутов NDMS', () => {
+	it('ссылка есть только когда отчёт существует', async () => {
+		setStatus(base({}));
+		api.routesMigrationGet.mockResolvedValue({
+			pending: false,
+			fircBlocked: false,
+			rules: [],
+			report: { outcome: 'moved', at: '2026-12-15T10:00:00Z', rules: [] },
+		});
+		render(FircRouterPanel);
+		expect(await screen.findByText(m.routes_migration_report_link())).toBeInTheDocument();
+	});
+
+	it('ссылка появляется после подсказки routesMigration', async () => {
+		setStatus(base({}));
+		api.routesMigrationGet.mockResolvedValue({ pending: true, fircBlocked: false, rules: [], report: null });
+		render(FircRouterPanel);
+		await screen.findByText(m.firc_router_title());
+		expect(screen.queryByText(m.routes_migration_report_link())).toBeNull();
+		api.routesMigrationGet.mockResolvedValue({
+			pending: false,
+			fircBlocked: false,
+			rules: [],
+			report: { outcome: 'moved', at: '2026-12-15T10:00:00Z', rules: [] },
+		});
+		invalidateResource('routesMigration');
+		expect(await screen.findByText(m.routes_migration_report_link())).toBeInTheDocument();
+	});
+
+	it('без отчёта ссылки нет', async () => {
+		setStatus(base({}));
+		api.routesMigrationGet.mockResolvedValue({ pending: false, fircBlocked: false, rules: [], report: null });
+		render(FircRouterPanel);
+		await screen.findByText(m.firc_router_title());
+		expect(screen.queryByText(m.routes_migration_report_link())).toBeNull();
+	});
 });
 
 describe('вкладка AWGM Route по состоянию пакета', () => {

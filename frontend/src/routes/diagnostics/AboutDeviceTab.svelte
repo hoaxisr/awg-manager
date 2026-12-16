@@ -49,9 +49,6 @@
 		clientRoutesTotal?: number;
 		clientRoutesEnabled?: number;
 		clientRoutesLoaded?: boolean;
-		dnsRoutesTotal?: number;
-		dnsRoutesEnabled?: number;
-		dnsRoutesLoaded?: boolean;
 		awgRunning?: number;
 		awgTotal?: number;
 		awgCountsLoaded?: boolean;
@@ -77,9 +74,6 @@
 			clientRoutesTotal: c.clientRoutesTotal ?? 0,
 			clientRoutesEnabled: c.clientRoutesEnabled ?? 0,
 			clientRoutesLoaded: c.clientRoutesLoaded ?? false,
-			dnsRoutesTotal: c.dnsRoutesTotal ?? 0,
-			dnsRoutesEnabled: c.dnsRoutesEnabled ?? 0,
-			dnsRoutesLoaded: c.dnsRoutesLoaded ?? false,
 			awgRunning: c.awgRunning ?? 0,
 			awgTotal: c.awgTotal ?? 0,
 			awgCountsLoaded: c.awgCountsLoaded ?? false,
@@ -132,19 +126,6 @@
 					awgTotal: list.length,
 					awgRunning: list.filter((t) => t.status === 'running').length,
 					awgCountsLoaded: true,
-				});
-			})
-			.catch(() => {});
-
-		void fetch('/api/routing/dns-routes')
-			.then(async (res) => {
-				if (!res.ok) return;
-				const body = await res.json();
-				const lists = (body.data ?? []) as { enabled?: boolean }[];
-				patchAwgmFromStores({
-					dnsRoutesTotal: lists.length,
-					dnsRoutesEnabled: lists.filter((l) => l.enabled).length,
-					dnsRoutesLoaded: true,
 				});
 			})
 			.catch(() => {});

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
-import type { ConntrackConnection, IpInspectResult, StaticRouteList } from '$lib/types';
+import type { ConntrackConnection, IpInspectResult } from '$lib/types';
 import type { FircGroup } from '$lib/types/firc';
 
 const {
@@ -10,19 +10,11 @@ const {
 	fircGetStatusMock,
 	fircGetGroupsMock,
 	fircAddGroupRuleMock,
-	listDnsRoutesMock,
-	updateDnsRouteMock,
-	listStaticRoutesMock,
-	updateStaticRouteMock,
 } = vi.hoisted(() => ({
 	inspectIpMock: vi.fn<(ip: string) => Promise<IpInspectResult>>(),
 	fircGetStatusMock: vi.fn(),
 	fircGetGroupsMock: vi.fn<() => Promise<FircGroup[]>>(),
 	fircAddGroupRuleMock: vi.fn(),
-	listDnsRoutesMock: vi.fn(),
-	updateDnsRouteMock: vi.fn(),
-	listStaticRoutesMock: vi.fn<() => Promise<StaticRouteList[]>>(),
-	updateStaticRouteMock: vi.fn(),
 }));
 
 vi.mock('$lib/api/client', () => ({
@@ -31,10 +23,6 @@ vi.mock('$lib/api/client', () => ({
 		fircGetStatus: fircGetStatusMock,
 		fircGetGroups: fircGetGroupsMock,
 		fircAddGroupRule: fircAddGroupRuleMock,
-		listDnsRoutes: listDnsRoutesMock,
-		updateDnsRoute: updateDnsRouteMock,
-		listStaticRoutes: listStaticRoutesMock,
-		updateStaticRoute: updateStaticRouteMock,
 	},
 }));
 
@@ -130,8 +118,6 @@ describe('QuickAddRouteModal', () => {
 		fircGetStatusMock.mockResolvedValue({ state: 'ready' });
 		fircGetGroupsMock.mockResolvedValue(groups);
 		fircAddGroupRuleMock.mockResolvedValue(undefined);
-		listDnsRoutesMock.mockResolvedValue([]);
-		listStaticRoutesMock.mockResolvedValue([]);
 
 		const onadded = vi.fn();
 		const onclose = vi.fn();
@@ -182,44 +168,6 @@ describe('QuickAddRouteModal', () => {
 		await waitFor(() => expect(onclose).toHaveBeenCalledTimes(2));
 		expect(fircAddGroupRuleMock).toHaveBeenCalledTimes(1);
 	});
-
-	it('preserves all existing fields when adding a CIDR prefix to StaticRouteList', async () => {
-		const staticList: StaticRouteList = {
-			id: 'sr-1',
-			name: 'CDN Subnets',
-			tunnelID: 'tun-wg0',
-			subnets: ['1.0.0.0/24'],
-			fallback: 'reject',
-			enabled: true,
-			createdAt: '2026-01-01T00:00:00Z',
-			updatedAt: '2026-01-02T00:00:00Z',
-			iconUrl: 'https://example.com/icon.png',
-		};
-		fircGetGroupsMock.mockResolvedValue([]);
-		listDnsRoutesMock.mockResolvedValue([]);
-		listStaticRoutesMock.mockResolvedValue([staticList]);
-		updateStaticRouteMock.mockResolvedValue({ ...staticList, subnets: ['1.0.0.0/24', '1.1.1.0/24'] });
-
-		render(QuickAddRouteModal, {
-			props: {
-				open: true,
-				ip: '1.1.1.1',
-				prefix: '1.1.1.0/24',
-				onclose: vi.fn(),
-			},
-		});
-
-		await waitFor(() =>
-			expect(screen.getByRole('button', { name: m.ip_inspect_quick_add_submit() })).toBeEnabled(),
-		);
-		await fireEvent.click(screen.getByRole('button', { name: m.ip_inspect_quick_add_submit() }));
-
-		await waitFor(() => expect(updateStaticRouteMock).toHaveBeenCalledTimes(1));
-		expect(updateStaticRouteMock.mock.calls[0][0]).toEqual({
-			...staticList,
-			subnets: ['1.0.0.0/24', '1.1.1.0/24'],
-		});
-	});
 });
 
 describe('ConnectionDetailsPanel IP inspector integration', () => {
@@ -260,13 +208,6 @@ describe('ConnectionDetailsPanel IP inspector integration', () => {
 			tunnelName: 'WG Home',
 			clientMac: 'aa:bb:cc:dd:ee:ff',
 			clientName: 'Laptop',
-			rules: [
-				{
-					listId: 'l1',
-					listName: 'Work',
-					fqdn: 'very-long-subdomain.edge.eu-central.cloudflare.com',
-				},
-			],
 		};
 
 		render(ConnectionDetailsPanel, {

@@ -333,3 +333,100 @@ func TestClient_WriteRefusalIsAStatusError(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestClient_CreateGroupReturnsID(t *testing.T) {
+	sock := serveSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.RequestURI() != "/api/v1/groups?save=true" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), `"interval":86400`) || !strings.Contains(string(body), `"interface":["nwg0"]`) {
+			t.Errorf("body = %s", body)
+		}
+		_, _ = w.Write([]byte(`{"id":"0a1b2c3d","name":"VPN"}`))
+	})
+	id, err := NewClient(sock).CreateGroup(context.Background(), NewGroup{
+		Name: "VPN", Enable: true, Interface: []string{"nwg0"},
+		Lists: []NewList{{URL: "https://x/l.txt", Interval: 86400}},
+	})
+	if err != nil || id != "0a1b2c3d" {
+		t.Fatalf("id=%q err=%v", id, err)
+	}
+}
+
+func TestClient_CreateGroupErrorCarriesDaemonText(t *testing.T) {
+	sock := serveSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"bad rule"}`))
+	})
+	_, err := NewClient(sock).CreateGroup(context.Background(), NewGroup{Name: "x"})
+	if err == nil || !strings.Contains(err.Error(), "bad rule") {
+		t.Fatalf("err = %v", err)
+	}
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != 400 {
+		t.Fatalf("not a StatusError 400: %v", err)
+	}
+}
+
+func TestClient_Interfaces(t *testing.T) {
+	sock := serveSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/api/v1/system/interfaces" {
+			t.Errorf("unexpected %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"interfaces":[{"id":"nwg0","name":"x","ndmsName":"Wireguard0","role":"tunnel"},{"id":"blackhole"}]}`))
+	})
+	got, err := NewClient(sock).Interfaces(context.Background())
+	want := []Iface{{ID: "nwg0", NDMSName: "Wireguard0"}, {ID: "blackhole"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v err %v", got, err)
+	}
+}
+
+func TestClient_GroupWritesPaths(t *testing.T) {
+	var seen []string
+	sock := serveSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.RequestURI())
+	})
+	c := NewClient(sock)
+	ctx := context.Background()
+	if err := c.AddGroupRuleNoSave(ctx, "0a1b2c3d", NewRule{Type: "namespace", Rule: "a.b", Enable: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SaveConfig(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteGroup(ctx, "0a1b2c3d"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteGroup(ctx, "../x"); !errors.Is(err, ErrBadID) {
+		t.Fatalf("bad id err = %v", err)
+	}
+	want := []string{
+		"POST /api/v1/groups/0a1b2c3d/rules",
+		"POST /api/v1/system/config/save",
+		"DELETE /api/v1/groups/0a1b2c3d?save=true",
+	}
+	if !reflect.DeepEqual(seen, want) {
+		t.Fatalf("seen %v", seen)
+	}
+}
+
+// Новые методы переноса показывают причину отказа из поля error и ничего
+// сверх него.
+func TestClient_AddGroupRuleNoSaveRefusalText(t *testing.T) {
+	body := `{"error":"bad rule X"}`
+	c := NewClient(serveSocket(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, body, http.StatusUnprocessableEntity)
+	}))
+	err := c.AddGroupRuleNoSave(context.Background(), "a0000001", NewRule{Type: "namespace", Rule: "x"})
+	if err == nil || !strings.Contains(err.Error(), "bad rule X") {
+		t.Fatalf("err = %v", err)
+	}
+	body = "echo of SECRET-BODY"
+	err = c.AddGroupRuleNoSave(context.Background(), "a0000001", NewRule{Type: "namespace", Rule: "x"})
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != 422 || strings.Contains(err.Error(), "SECRET-BODY") {
+		t.Fatalf("err = %v", err)
+	}
+}

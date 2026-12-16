@@ -86,7 +86,7 @@ func TestGetLogs_MultiSelectAppGroups(t *testing.T) {
 	defer svc.Stop()
 
 	svc.AppLog(logging.LevelInfo, logging.GroupTunnel, logging.SubLifecycle, "a", "x", "tunnel")
-	svc.AppLog(logging.LevelInfo, logging.GroupRouting, logging.SubDnsRoute, "b", "x", "routing")
+	svc.AppLog(logging.LevelInfo, logging.GroupRouting, logging.SubAccessPolicy, "b", "x", "routing")
 	svc.AppLog(logging.LevelInfo, logging.GroupSystem, logging.SubSettings, "c", "x", "system")
 
 	h := NewLoggingHandler(svc, svc)

@@ -4,7 +4,7 @@
 	import { m } from '$lib/i18n';
 	import { Button, Badge } from '$lib/components/ui';
 	import { X, ChevronRight, ChevronDown } from 'lucide-svelte';
-	import { connKey, dstFqdn, routeLabel, routeVariant, normProto, groupConnections, type ConnGroup } from '$lib/utils/connectionsView';
+	import { connKey, routeLabel, routeVariant, normProto, groupConnections, type ConnGroup } from '$lib/utils/connectionsView';
 
 	interface Props {
 		connections: ConntrackConnection[];
@@ -67,7 +67,6 @@
 
 {#snippet connRow(conn: ConntrackConnection)}
 	{@const key = connKey(conn)}
-	{@const fqdn = dstFqdn(conn)}
 	<div
 		class="row"
 		class:tunneled={conn.routeClass === 'tunnel'}
@@ -92,22 +91,14 @@
 			{#if conn.clientName}<span class="secondary mono">{conn.src}</span>{/if}
 		</span>
 		<span class="cell c-dst">
-			<span class="primary mono" title={fqdn ? `${fqdn} (${conn.dst})` : conn.dst}>
-				{fqdn ?? conn.dst}{#if conn.dstPort > 0}<span class="muted">:{conn.dstPort}</span>{/if}
-				{#if conn.rules && conn.rules.length > 0}
-					{#each conn.rules as r (r.listId)}
-						<span class="rule-badge" title={`${r.fqdn ?? ''}${r.pattern ? ' (pattern: ' + r.pattern + ')' : ''}`}>
-							<Badge variant="accent" size="sm">{r.listName || r.listId}</Badge>
-						</span>
-					{/each}
-				{/if}
+			<span class="primary mono" title={conn.dst}>
+				{conn.dst}{#if conn.dstPort > 0}<span class="muted">:{conn.dstPort}</span>{/if}
 				{#if conn.fircGroup}
 					<span class="rule-badge" title={m.connections_firc_group()}>
 						<Badge variant="info" size="sm">{conn.fircGroup}</Badge>
 					</span>
 				{/if}
 			</span>
-			{#if fqdn}<span class="secondary mono">{conn.dst}</span>{/if}
 		</span>
 		<span class="cell c-route">
 			<Badge variant={routeVariant(conn)} size="sm" title={routeLabel(conn)}>{routeLabel(conn)}</Badge>
@@ -159,9 +150,6 @@
 				</span>
 				<span class="g-name">{g.name}</span>
 				{#if g.sub}<span class="g-sub mono">{g.sub}</span>{/if}
-				{#if group === 'host' && g.rule}
-					<Badge variant="accent" size="sm">{g.rule.listName || g.rule.listId}</Badge>
-				{/if}
 				<span class="g-agg mono">{g.conns.length} conn · ↑{formatBytes(g.bytesOut)} · ↓{formatBytes(g.bytesIn)}</span>
 			</button>
 			{#if !collapsed[g.key]}

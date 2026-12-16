@@ -47,26 +47,6 @@ type PingCheckExecutor interface {
 	StopMonitoring(tunnelID string)
 }
 
-// DNSRouteExecutor is the interface for DNS route operations.
-type DNSRouteExecutor interface {
-	Reconcile(ctx context.Context) error
-	OnTunnelDelete(ctx context.Context, tunnelID string) error
-	// ForgetTunnel убирает удалённый туннель из хранилища правил — только
-	// после успешного удаления туннеля (F609).
-	ForgetTunnel(ctx context.Context, tunnelID string) error
-}
-
-// StaticRouteExecutor is the interface for static route operations.
-type StaticRouteExecutor interface {
-	OnTunnelStart(ctx context.Context, tunnelID, tunnelIface string) error
-	OnTunnelStop(ctx context.Context, tunnelID string) error
-	OnTunnelDelete(ctx context.Context, tunnelID string) error
-	// ForgetTunnel убирает удалённый туннель из хранилища правил — только
-	// после успешного удаления туннеля (F609).
-	ForgetTunnel(ctx context.Context, tunnelID string) error
-	Reconcile(ctx context.Context) error
-}
-
 // ClientRouteExecutor is the interface for client route operations.
 type ClientRouteExecutor interface {
 	OnTunnelStart(ctx context.Context, tunnelID string, kernelIface string) error
@@ -114,8 +94,6 @@ type Orchestrator struct {
 
 	// Downstream executors
 	pingCheck   PingCheckExecutor
-	dnsRoute    DNSRouteExecutor
-	staticRoute StaticRouteExecutor
 	clientRoute ClientRouteExecutor
 
 	// baseCtx — контекст жизни демона. Нужен отложенному буту: тот приезжает
@@ -202,12 +180,6 @@ func New(
 
 // SetPingCheck sets the monitoring executor.
 func (o *Orchestrator) SetPingCheck(pc PingCheckExecutor) { o.pingCheck = pc }
-
-// SetDNSRoute sets the DNS route executor.
-func (o *Orchestrator) SetDNSRoute(dr DNSRouteExecutor) { o.dnsRoute = dr }
-
-// SetStaticRoute sets the static route executor.
-func (o *Orchestrator) SetStaticRoute(sr StaticRouteExecutor) { o.staticRoute = sr }
 
 // SetClientRoute sets the client route executor.
 func (o *Orchestrator) SetClientRoute(cr ClientRouteExecutor) { o.clientRoute = cr }

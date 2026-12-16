@@ -86,7 +86,7 @@ func (noNDMS) GetStream(context.Context, string, func(io.Reader) error) error {
 
 func newCacheTestService(t *testing.T) *Service {
 	t.Helper()
-	svc := NewService(emptyCatalog{}, noNDMS{}, nil, nil)
+	svc := NewService(emptyCatalog{}, noNDMS{}, nil)
 	// Локальных адресов интерфейсов в тесте нет — иначе полезли бы в ядро.
 	svc.ifaceAddrs = func(string) ([]net.Addr, error) { return nil, nil }
 	return svc
@@ -193,7 +193,7 @@ func TestList_ReadFailureIsNotMaskedByStaleCache(t *testing.T) {
 func TestList_CancelledRequestStillEnriches(t *testing.T) {
 	withConntrack(t, connLine("192.168.1.15", 3389))
 	ndms := &ctxNDMS{}
-	svc := NewService(emptyCatalog{}, ndms, nil, nil)
+	svc := NewService(emptyCatalog{}, ndms, nil)
 	svc.ifaceAddrs = func(string) ([]net.Addr, error) { return nil, nil }
 
 	ctx, cancel := context.WithCancel(context.Background())

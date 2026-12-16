@@ -24,15 +24,8 @@ const (
 	ActionRemovePingCheck
 
 	// Routing
-	ActionApplyDNSRoutes
-	ActionApplyStaticRoutes
-	ActionRemoveStaticRoutes
 	ActionApplyClientRoutes
 	ActionRemoveClientRoutes
-	ActionReconcileStaticRoutes
-	ActionReconcileDNSRoutes
-	ActionDeleteDNSRoutes
-	ActionDeleteStaticRoutes
 	ActionDeleteClientRoutes
 
 	// Persistence

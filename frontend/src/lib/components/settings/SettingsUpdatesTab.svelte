@@ -1,4 +1,4 @@
-<!-- Вкладка «Обновления»: сама панель, служебные загрузки, списки DNS-маршрутизации. -->
+<!-- Вкладка «Обновления»: сама панель и служебные загрузки. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { get } from 'svelte/store';
@@ -14,13 +14,11 @@
 	} from '$lib/stores/downloadRoute';
 	import { notifications } from '$lib/stores/notifications';
 	import { setSettings as setGlobalSettings } from '$lib/stores/settings';
-	import { systemInfo } from '$lib/stores/system';
-	import type { DownloadOutbound, Settings, UpdateInfo } from '$lib/types';
+	import type { DownloadOutbound, UpdateInfo } from '$lib/types';
 	import { hasDevelopChannelQuizPassed } from '$lib/utils/developChannelGate';
 	import { downloadErrorToText } from '$lib/utils/downloadError';
-	import { CalendarClock, CircleArrowDown, CloudDownload, ListRestart } from 'lucide-svelte';
+	import { CalendarClock, CircleArrowDown, CloudDownload } from 'lucide-svelte';
 	import DevelopChannelGateModal from './DevelopChannelGateModal.svelte';
-	import DnsRouteSettings from './DnsRouteSettings.svelte';
 	import DownloadSettings from './DownloadSettings.svelte';
 	import InstallSettings from './InstallSettings.svelte';
 	import SettingsSectionLabel from './SettingsSectionLabel.svelte';
@@ -35,7 +33,6 @@
 	let { editor }: Props = $props();
 
 	const update = pageState<{ info: UpdateInfo | null }>('update-info', () => ({ info: null }));
-	const showDnsRoute = $derived(Boolean($systemInfo.data?.isOS5));
 	// Кнопка отзыва есть только на канале develop.
 	const showFeedback = $derived(editor.settings.updates.channel === 'develop');
 	let developGateOpen = $state(false);
@@ -118,31 +115,6 @@
 			m.settings_page_download_route_save_failed(),
 		);
 	}
-
-	function toggleDnsAutoRefresh(enabled: boolean) {
-		const current = editor.settings.dnsRoute;
-		return editor.save(
-			() =>
-				api.updateSettings({
-					dnsRoute: {
-						autoRefreshEnabled: enabled,
-						// Дефолты дописываем, только если их нет: остальное блока не трогаем.
-						...(enabled && current.refreshIntervalHours === 0 ? { refreshIntervalHours: 6 } : {}),
-						...(current.refreshMode ? {} : { refreshMode: 'interval' as const }),
-					},
-				}),
-			enabled ? m.settings_page_dns_auto_enabled() : m.settings_page_dns_auto_disabled(),
-			m.settings_page_save_error(),
-		);
-	}
-
-	function saveDnsRouteSettings(dnsRoute: Settings['dnsRoute']) {
-		return editor.save(
-			() => api.updateSettings({ dnsRoute }),
-			m.settings_page_dns_auto_saved(),
-			m.settings_page_save_error(),
-		);
-	}
 </script>
 
 <div class="settings-columns">
@@ -192,9 +164,6 @@
 				{/if}
 			</div>
 		</div>
-		{#if showDnsRoute}
-			{@render dnsLists()}
-		{/if}
 	</div>
 	<div class="settings-column">
 		<div class="settings-block">
@@ -219,20 +188,6 @@
 		</div>
 	</div>
 </div>
-
-{#snippet dnsLists()}
-	<div class="settings-block">
-		<div class="card">
-			<SettingsSectionLabel label={m.settings_page_dns_lists_title()} icon={ListRestart} tone="indigo" header />
-			<DnsRouteSettings
-				settings={editor.settings}
-				saving={editor.saving}
-				onToggle={toggleDnsAutoRefresh}
-				onSave={saveDnsRouteSettings}
-			/>
-		</div>
-	</div>
-{/snippet}
 
 <DevelopChannelGateModal
 	open={developGateOpen}

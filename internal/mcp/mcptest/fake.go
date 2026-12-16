@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"net"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,12 +21,10 @@ import (
 // Fake is a mutable in-memory Deps. Writes change state for the life of
 // the process so a client can observe its own effects.
 type Fake struct {
-	mu           sync.Mutex
-	seq          int
-	Tunnels      []mcpsrv.TunnelDetail
-	Configs      map[string]string
-	DNSRoutes    []mcpsrv.DNSRouteDetail
-	StaticRoutes []mcpsrv.StaticRoute
+	mu      sync.Mutex
+	seq     int
+	Tunnels []mcpsrv.TunnelDetail
+	Configs map[string]string
 	// ExtraTargets are routing targets besides the tunnels: NDMS
 	// interfaces and WAN, as routing.Catalog lists them.
 	ExtraTargets []mcpsrv.RoutingTarget
@@ -186,9 +183,7 @@ func New() *Fake {
 			{At: "2026-12-09T10:00:05Z", Kind: "dns", Client: "192.168.1.10", Name: "youtube.com", QType: "A", RCode: "NOERROR", Decision: "issued", Resolver: "group", GroupID: "a0000001", GroupName: "VPN", Reals: []string{"198.51.100.7"}},
 			{At: "2026-12-09T10:00:09Z", Kind: "bypass", Client: "192.168.1.50", Name: "youtube.com", Dst: "198.51.100.7", Port: 443, Proto: "tcp", How: "sni", GroupID: "a0000001", GroupName: "VPN", Repeats: 2},
 		},
-		DNSRoutes:    []mcpsrv.DNSRouteDetail{{ID: "dl-1", Name: "Video", Enabled: true, Domains: []string{"youtube.com", "googlevideo.com"}, ManualDomains: []string{"youtube.com", "googlevideo.com"}, Routes: []mcpsrv.RouteTarget{{TunnelID: "tn-1"}}}},
-		StaticRoutes: []mcpsrv.StaticRoute{{ID: "sr-1", Name: "Office", TunnelID: "tn-1", Subnets: []string{"10.20.0.0/16"}, Enabled: true}},
-		Policies:     []mcpsrv.AccessPolicy{{Name: "Policy0", Description: "Amsterdam only", Interfaces: []string{"Wireguard0"}, DeviceCount: 1, IsStandard: true}},
+		Policies: []mcpsrv.AccessPolicy{{Name: "Policy0", Description: "Amsterdam only", Interfaces: []string{"Wireguard0"}, DeviceCount: 1, IsStandard: true}},
 		Devices: []mcpsrv.Device{
 			{MAC: "aa:bb:cc:00:00:01", IP: "192.168.1.10", Name: "laptop", Hostname: "laptop", Active: true, Policy: "Policy0"},
 			{MAC: "aa:bb:cc:00:00:02", IP: "192.168.1.20", Name: "tv", Hostname: "samsung-tv", Active: true},
@@ -681,45 +676,6 @@ func (f *Fake) ExportTunnelConfig(_ context.Context, id string) (string, error) 
 	return f.Configs[id], nil
 }
 
-func (f *Fake) ListDNSRoutes(context.Context) ([]mcpsrv.DNSRoute, error) {
-	if f.Err != nil {
-		return nil, f.Err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	// Projected through Summary, exactly as localdeps does: the fake must
-	// truncate what production truncates, or a tool that over-reports
-	// domains passes its tests and fails on a router.
-	out := make([]mcpsrv.DNSRoute, 0, len(f.DNSRoutes))
-	for _, r := range f.DNSRoutes {
-		out = append(out, r.Summary())
-	}
-	return out, nil
-}
-
-func (f *Fake) ListDNSRouteDetails(context.Context) ([]mcpsrv.DNSRouteDetail, error) {
-	if f.Err != nil {
-		return nil, f.Err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]mcpsrv.DNSRouteDetail(nil), f.DNSRoutes...), nil
-}
-
-func (f *Fake) GetDNSRoute(_ context.Context, id string) (mcpsrv.DNSRouteDetail, error) {
-	if f.Err != nil {
-		return mcpsrv.DNSRouteDetail{}, f.Err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, r := range f.DNSRoutes {
-		if r.ID == id {
-			return r, nil
-		}
-	}
-	return mcpsrv.DNSRouteDetail{}, fmt.Errorf("dns route %q not found", id)
-}
-
 // routingTargets lists the tunnels and ExtraTargets, as the catalog does.
 // Called with f.mu held.
 func (f *Fake) routingTargets() []mcpsrv.RoutingTarget {
@@ -739,269 +695,11 @@ func (f *Fake) ListRoutingTargets(context.Context) ([]mcpsrv.RoutingTarget, erro
 	return f.routingTargets(), nil
 }
 
-// checkTargets mirrors localdeps: an id the catalog does not list is
-// refused. Called with f.mu held.
-func (f *Fake) checkTargets(ids []string) error {
-	for _, id := range ids {
-		if !slices.ContainsFunc(f.routingTargets(), func(t mcpsrv.RoutingTarget) bool { return t.ID == id }) {
-			return fmt.Errorf("%q is not a routing target (use list_routing_targets)", id)
-		}
-	}
-	return nil
-}
-
-func fakeRouteTargets(ids []string, killSwitch bool) []mcpsrv.RouteTarget {
-	out := make([]mcpsrv.RouteTarget, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, mcpsrv.RouteTarget{TunnelID: id})
-	}
-	if killSwitch && len(out) > 0 {
-		out[len(out)-1].Fallback = "reject"
-	}
-	return out
-}
-
-// fakeSubscriptionURL keeps what dnsRouteDetail keeps of a URL: scheme and
-// host.
+// fakeSubscriptionURL keeps scheme and host of a URL.
 func fakeSubscriptionURL(raw string) string {
 	scheme, rest, _ := strings.Cut(raw, "://")
 	host, _, _ := strings.Cut(rest, "/")
 	return scheme + "://" + host
-}
-
-// fakeSubscription is a subscription as get_dns_route shows it: the host
-// of the URL and a ref derived from the whole URL, as localdeps derives it.
-func fakeSubscription(raw string) mcpsrv.DNSSubscription {
-	sum := sha256.Sum256([]byte(raw))
-	return mcpsrv.DNSSubscription{Ref: hex.EncodeToString(sum[:6]), URL: fakeSubscriptionURL(raw)}
-}
-
-func (f *Fake) AddDNSRoute(_ context.Context, in mcpsrv.DNSRouteInput) (mcpsrv.DNSRoute, error) {
-	if f.Err != nil {
-		return mcpsrv.DNSRoute{}, f.Err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	targets := in.Targets
-	if len(targets) == 0 {
-		targets = []string{in.TunnelID}
-	}
-	if err := f.checkTargets(targets); err != nil {
-		return mcpsrv.DNSRoute{}, err
-	}
-	// Always enabled — same as dnsroute.Create; MCP has no enabled input.
-	r := mcpsrv.DNSRouteDetail{ID: f.nextID("dl"), Name: in.Name, Enabled: true, Domains: in.Domains, ManualDomains: in.Domains,
-		Excludes: in.Excludes, Routes: fakeRouteTargets(targets, in.KillSwitch)}
-	for _, u := range in.SubscriptionURLs {
-		r.Subscriptions = append(r.Subscriptions, fakeSubscription(u))
-	}
-	f.DNSRoutes = append(f.DNSRoutes, r)
-	return r.Summary(), nil
-}
-
-func (f *Fake) UpdateDNSRoute(_ context.Context, in mcpsrv.DNSRouteUpdate) (mcpsrv.DNSRoute, []string, error) {
-	if f.Err != nil {
-		return mcpsrv.DNSRoute{}, nil, f.Err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for i := range f.DNSRoutes {
-		if f.DNSRoutes[i].ID != in.RouteID {
-			continue
-		}
-		r := &f.DNSRoutes[i]
-		var warnings []string
-		if in.Name != "" {
-			r.Name = in.Name
-		}
-		if in.ManualDomains != nil {
-			// Mirrors dnsroute.Update ("Merge domains" in impl.go): the manual
-			// entries are replaced and Domains/Subnets are split out of them
-			// again, so a CIDR the caller did not repeat is gone — and said so.
-			var dropped []string
-			for _, e := range r.ManualDomains {
-				if _, _, err := net.ParseCIDR(e); err == nil && !slices.Contains(in.ManualDomains, e) {
-					dropped = append(dropped, e)
-				}
-			}
-			if len(dropped) > 0 {
-				warnings = append(warnings, fmt.Sprintf("manualDomains replaced every manual entry, so the list's manual subnets %s are gone", strings.Join(dropped, ", ")))
-			}
-			r.ManualDomains = in.ManualDomains
-			r.Domains, r.Subnets = nil, nil
-			for _, e := range in.ManualDomains {
-				if _, _, err := net.ParseCIDR(e); err == nil {
-					r.Subnets = append(r.Subnets, e)
-				} else {
-					r.Domains = append(r.Domains, e)
-				}
-			}
-		}
-		if in.TunnelID != "" {
-			if len(r.Routes) > 1 {
-				warnings = append(warnings, fmt.Sprintf("the list had %d route targets; they were replaced by tunnel %q", len(r.Routes), in.TunnelID))
-			}
-			in.Targets = []string{in.TunnelID}
-		}
-		killSwitch := len(r.Routes) > 0 && r.Routes[len(r.Routes)-1].Fallback == "reject"
-		if in.KillSwitch != nil {
-			killSwitch = *in.KillSwitch
-		}
-		if in.Targets != nil {
-			if err := f.checkTargets(in.Targets); err != nil {
-				return mcpsrv.DNSRoute{}, nil, err
-			}
-			r.Routes = fakeRouteTargets(in.Targets, killSwitch)
-		} else if in.KillSwitch != nil && len(r.Routes) > 0 {
-			ids := make([]string, 0, len(r.Routes))
-			for _, t := range r.Routes {
-				ids = append(ids, t.TunnelID)
-			}
-			r.Routes = fakeRouteTargets(ids, killSwitch)
-		}
-		if in.Excludes != nil {
-			r.Excludes = append([]string{}, in.Excludes...)
-		}
-		for _, ref := range in.RemoveSubscriptions {
-			if !slices.ContainsFunc(r.Subscriptions, func(s mcpsrv.DNSSubscription) bool { return s.Ref == ref }) {
-				return mcpsrv.DNSRoute{}, nil, fmt.Errorf("removeSubscriptions: %q is not among the list's subscriptions — read get_dns_route again", ref)
-			}
-		}
-		if len(in.RemoveSubscriptions) > 0 {
-			var kept []mcpsrv.DNSSubscription
-			for _, sub := range r.Subscriptions {
-				if !slices.Contains(in.RemoveSubscriptions, sub.Ref) {
-					kept = append(kept, sub)
-				}
-			}
-			r.Subscriptions = kept
-		}
-		for _, u := range in.AddSubscriptionURLs {
-			r.Subscriptions = append(r.Subscriptions, fakeSubscription(u))
-		}
-		return r.Summary(), warnings, nil
-	}
-	return mcpsrv.DNSRoute{}, nil, fmt.Errorf("dns route %q not found", in.RouteID)
-}
-
-func (f *Fake) SetDNSRouteEnabled(_ context.Context, id string, enabled bool) (mcpsrv.DNSRoute, error) {
-	if f.Err != nil {
-		return mcpsrv.DNSRoute{}, f.Err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for i := range f.DNSRoutes {
-		if f.DNSRoutes[i].ID == id {
-			f.DNSRoutes[i].Enabled = enabled
-			return f.DNSRoutes[i].Summary(), nil
-		}
-	}
-	return mcpsrv.DNSRoute{}, fmt.Errorf("dns route %q not found", id)
-}
-
-func (f *Fake) RemoveDNSRoute(_ context.Context, id string) (mcpsrv.DNSRoute, error) {
-	if f.Err != nil {
-		return mcpsrv.DNSRoute{}, f.Err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for i, r := range f.DNSRoutes {
-		if r.ID == id {
-			f.DNSRoutes = append(f.DNSRoutes[:i], f.DNSRoutes[i+1:]...)
-			return r.Summary(), nil
-		}
-	}
-	return mcpsrv.DNSRoute{}, fmt.Errorf("dns route %q not found", id)
-}
-
-func (f *Fake) ListStaticRoutes(context.Context) ([]mcpsrv.StaticRoute, error) {
-	if f.Err != nil {
-		return nil, f.Err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]mcpsrv.StaticRoute(nil), f.StaticRoutes...), nil
-}
-
-func (f *Fake) AddStaticRoute(_ context.Context, in mcpsrv.StaticRouteInput) (mcpsrv.StaticRoute, error) {
-	if f.Err != nil {
-		return mcpsrv.StaticRoute{}, f.Err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.checkTargets([]string{in.TunnelID}); err != nil {
-		return mcpsrv.StaticRoute{}, err
-	}
-	enabled := in.Enabled == nil || *in.Enabled
-	r := mcpsrv.StaticRoute{ID: f.nextID("sr"), Name: in.Name, TunnelID: in.TunnelID, Subnets: in.Subnets, Enabled: enabled}
-	if in.KillSwitch {
-		r.Fallback = "reject"
-	}
-	f.StaticRoutes = append(f.StaticRoutes, r)
-	return r, nil
-}
-
-func (f *Fake) UpdateStaticRoute(_ context.Context, in mcpsrv.StaticRouteUpdate) (mcpsrv.StaticRoute, error) {
-	if f.Err != nil {
-		return mcpsrv.StaticRoute{}, f.Err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	i := slices.IndexFunc(f.StaticRoutes, func(r mcpsrv.StaticRoute) bool { return r.ID == in.RouteID })
-	if i < 0 {
-		return mcpsrv.StaticRoute{}, fmt.Errorf("static route %q not found (use list_static_routes)", in.RouteID)
-	}
-	r := f.StaticRoutes[i]
-	if in.Name != "" {
-		r.Name = in.Name
-	}
-	if in.TunnelID != "" {
-		if err := f.checkTargets([]string{in.TunnelID}); err != nil {
-			return mcpsrv.StaticRoute{}, err
-		}
-		r.TunnelID = in.TunnelID
-	}
-	if in.Subnets != nil {
-		r.Subnets = slices.Clone(in.Subnets)
-	}
-	if in.KillSwitch != nil {
-		r.Fallback = ""
-		if *in.KillSwitch {
-			r.Fallback = "reject"
-		}
-	}
-	f.StaticRoutes[i] = r
-	return r, nil
-}
-
-func (f *Fake) SetStaticRouteEnabled(_ context.Context, id string, enabled bool) (mcpsrv.StaticRoute, error) {
-	if f.Err != nil {
-		return mcpsrv.StaticRoute{}, f.Err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for i := range f.StaticRoutes {
-		if f.StaticRoutes[i].ID == id {
-			f.StaticRoutes[i].Enabled = enabled
-			return f.StaticRoutes[i], nil
-		}
-	}
-	return mcpsrv.StaticRoute{}, fmt.Errorf("static route %q not found", id)
-}
-
-func (f *Fake) RemoveStaticRoute(_ context.Context, id string) (mcpsrv.StaticRoute, error) {
-	if f.Err != nil {
-		return mcpsrv.StaticRoute{}, f.Err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for i, r := range f.StaticRoutes {
-		if r.ID == id {
-			f.StaticRoutes = append(f.StaticRoutes[:i], f.StaticRoutes[i+1:]...)
-			return r, nil
-		}
-	}
-	return mcpsrv.StaticRoute{}, fmt.Errorf("static route %q not found", id)
 }
 
 func (f *Fake) ListClientRoutes(context.Context) ([]mcpsrv.ClientRoute, error) {

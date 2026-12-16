@@ -99,7 +99,7 @@ func TestCompact_CoreToolsFollowTheEngine(t *testing.T) {
 	}
 	engineOnly := map[bool][]string{
 		true:  {"get_firc_group", "get_firc_events"},
-		false: {"list_dns_routes", "get_singbox_router_status"},
+		false: {"get_singbox_router_status"},
 	}
 	for _, state := range []struct {
 		name      string
@@ -127,10 +127,10 @@ func TestCompact_CoreToolsFollowTheEngine(t *testing.T) {
 			t.Errorf("%s: %d tools listed", state.name, len(got))
 		}
 	}
-	// With AWGM Route selected list_dns_routes is no longer listed; it
-	// still runs, under its own name and through the proxy.
+	// With AWGM Route selected get_singbox_router_status is no longer
+	// listed; it still runs, under its own name and through the proxy.
 	fake.FIRCNotSelected, fake.FIRCEngineUnknown = false, false
-	if res, _ := callTool(t, s, "list_dns_routes", nil); res.IsError {
+	if res, _ := callTool(t, s, "get_singbox_router_status", nil); res.IsError {
 		t.Fatalf("an unlisted core tool by its own name: %s", toolText(res))
 	}
 	if res, _ := proxied(t, s, mcpsrv.ToolCallRead, "get_singbox_router_status", nil); res.IsError {
@@ -223,9 +223,9 @@ func TestCompact_EveryToolIsIndexedUnderExactlyOneTier(t *testing.T) {
 
 	// The tier is a safety property for these, not just bookkeeping.
 	for name, via := range map[string]string{
-		"list_dns_routes":         mcpsrv.ToolCallRead,
+		"list_access_policies":    mcpsrv.ToolCallRead,
 		"control_tunnel":          mcpsrv.ToolCallChange,
-		"remove_dns_route":        mcpsrv.ToolCallSensitive,
+		"delete_access_policy":    mcpsrv.ToolCallSensitive,
 		"export_tunnel_config":    mcpsrv.ToolCallSensitive, // a read, but it hands out a private key
 		"get_server_peer_config":  mcpsrv.ToolCallSensitive,
 		"get_singbox_user_config": mcpsrv.ToolCallSensitive,
@@ -251,18 +251,17 @@ func TestCompact_ProxiedCallRunsTheRealTool(t *testing.T) {
 	}
 
 	// A tool with no arguments must not need an "arguments" field.
-	res, out = proxied(t, s, mcpsrv.ToolCallRead, "list_static_routes", nil)
+	res, _ = proxied(t, s, mcpsrv.ToolCallRead, "list_access_policies", nil)
 	if res.IsError {
-		t.Fatalf("list_static_routes without arguments: %s", toolText(res))
+		t.Fatalf("list_access_policies without arguments: %s", toolText(res))
 	}
 
-	res, _ = proxied(t, s, mcpsrv.ToolCallChange, "set_dns_route_enabled", map[string]any{"routeId": "dl-1", "enabled": false})
+	res, _ = proxied(t, s, mcpsrv.ToolCallChange, "update_access_policy", map[string]any{"policy": "Policy0", "description": "Renamed"})
 	if res.IsError {
-		t.Fatalf("set_dns_route_enabled through %s: %s", mcpsrv.ToolCallChange, toolText(res))
+		t.Fatalf("update_access_policy through %s: %s", mcpsrv.ToolCallChange, toolText(res))
 	}
-	_, route := proxied(t, s, mcpsrv.ToolCallRead, "get_dns_route", map[string]any{"routeId": "dl-1"})
-	if enabled, _ := route["enabled"].(bool); enabled {
-		t.Fatalf("the proxied write did not reach the router: %v", route)
+	if d := policy0Description(t, s); d != "Renamed" {
+		t.Fatalf("the proxied write did not reach the router: description %q", d)
 	}
 }
 
@@ -270,16 +269,16 @@ func TestCompact_WrongTierIsRefusedAndNothingRuns(t *testing.T) {
 	s, _ := compactSession(t, nil)
 
 	for _, via := range []string{mcpsrv.ToolCallRead, mcpsrv.ToolCallChange} {
-		res, _ := proxied(t, s, via, "remove_dns_route", map[string]any{"routeId": "dl-1"})
+		res, _ := proxied(t, s, via, "delete_access_policy", map[string]any{"policy": "Policy0"})
 		if !res.IsError {
-			t.Fatalf("remove_dns_route ran through %s", via)
+			t.Fatalf("delete_access_policy ran through %s", via)
 		}
 		if text := toolText(res); !strings.Contains(text, mcpsrv.ToolCallSensitive) || !strings.Contains(text, "Nothing was run") {
 			t.Errorf("refusal through %s does not name the right tool: %q", via, text)
 		}
 	}
-	if res, _ := proxied(t, s, mcpsrv.ToolCallRead, "get_dns_route", map[string]any{"routeId": "dl-1"}); res.IsError {
-		t.Fatalf("the route is gone after refused removals: %s", toolText(res))
+	if d := policy0Description(t, s); d == "" {
+		t.Fatal("the policy is gone after refused removals")
 	}
 
 	res, _ := proxied(t, s, mcpsrv.ToolCallRead, "export_tunnel_config", map[string]any{"tunnelId": "tn-1"})
@@ -301,16 +300,16 @@ func TestCompact_ReadOnlyKeyStillCannotWriteThroughTheProxies(t *testing.T) {
 	if res, _ := proxied(t, s, mcpsrv.ToolCallRead, "get_tunnel", map[string]any{"tunnelId": "tn-1"}); res.IsError {
 		t.Fatalf("a read-only key must still read through the proxy: %s", toolText(res))
 	}
-	res, _ := proxied(t, s, mcpsrv.ToolCallChange, "set_dns_route_enabled", map[string]any{"routeId": "dl-1", "enabled": false})
+	res, _ := proxied(t, s, mcpsrv.ToolCallChange, "update_access_policy", map[string]any{"policy": "Policy0", "description": "Renamed"})
 	if !res.IsError || !strings.Contains(toolText(res), "read-only") {
 		t.Fatalf("a read-only key wrote through the proxy: %q", toolText(res))
 	}
-	if _, route := proxied(t, s, mcpsrv.ToolCallRead, "get_dns_route", map[string]any{"routeId": "dl-1"}); route["enabled"] != true {
-		t.Fatalf("the refused write was applied: %v", route)
+	if d := policy0Description(t, s); d != "Amsterdam only" {
+		t.Fatalf("the refused write was applied: description %q", d)
 	}
-	res, _ = proxied(t, s, mcpsrv.ToolCallSensitive, "remove_dns_route", map[string]any{"routeId": "dl-1"})
+	res, _ = proxied(t, s, mcpsrv.ToolCallSensitive, "delete_access_policy", map[string]any{"policy": "Policy0"})
 	if !res.IsError || !strings.Contains(toolText(res), "read-only") {
-		t.Fatalf("a read-only key removed a route through the proxy: %q", toolText(res))
+		t.Fatalf("a read-only key removed a policy through the proxy: %q", toolText(res))
 	}
 	res, _ = proxied(t, s, mcpsrv.ToolCallSensitive, "export_tunnel_config", map[string]any{"tunnelId": "tn-1"})
 	if !res.IsError || !strings.Contains(toolText(res), "credentials") {
@@ -321,7 +320,7 @@ func TestCompact_ReadOnlyKeyStillCannotWriteThroughTheProxies(t *testing.T) {
 func TestCompact_DescribeToolReturnsInputSchemaAndTier(t *testing.T) {
 	s, _ := compactSession(t, nil)
 
-	res, _ := callTool(t, s, mcpsrv.ToolDescribe, map[string]any{"names": []string{"remove_dns_route", "get_tunnel", "no_such_tool"}})
+	res, _ := callTool(t, s, mcpsrv.ToolDescribe, map[string]any{"names": []string{"delete_access_policy", "get_tunnel", "no_such_tool"}})
 	if res.IsError {
 		t.Fatalf("describe_tool: %s", toolText(res))
 	}
@@ -338,7 +337,7 @@ func TestCompact_DescribeToolReturnsInputSchemaAndTier(t *testing.T) {
 	if err := json.Unmarshal([]byte(toolText(res)), &out); err != nil {
 		t.Fatalf("describe_tool text is not JSON: %v\n%s", err, toolText(res))
 	}
-	if len(out.Tools) != 2 || out.Tools[0].Name != "remove_dns_route" || out.Tools[1].Name != "get_tunnel" {
+	if len(out.Tools) != 2 || out.Tools[0].Name != "delete_access_policy" || out.Tools[1].Name != "get_tunnel" {
 		t.Fatalf("tools = %+v", out.Tools)
 	}
 	if out.Tools[0].CallWith != mcpsrv.ToolCallSensitive || out.Tools[1].CallWith != mcpsrv.ToolCallRead {
@@ -440,4 +439,19 @@ func TestCompact_InstructionsExplainTheCatalogue(t *testing.T) {
 	if !strings.Contains(got, "list_tunnels") {
 		t.Error("the server's own instructions were lost")
 	}
+}
+
+// policy0Description reads Policy0 through the read proxy; "" when it is
+// gone.
+func policy0Description(t *testing.T, s *sdk.ClientSession) string {
+	t.Helper()
+	_, out := proxied(t, s, mcpsrv.ToolCallRead, "list_access_policies", nil)
+	policies, _ := out["policies"].([]any)
+	for _, p := range policies {
+		if m := p.(map[string]any); m["name"] == "Policy0" {
+			d, _ := m["description"].(string)
+			return d
+		}
+	}
+	return ""
 }

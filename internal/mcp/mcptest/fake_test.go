@@ -31,22 +31,6 @@ func TestFake_ImplementsDepsAndMutates(t *testing.T) {
 		t.Fatal("unknown action accepted")
 	}
 
-	r, err := f.AddDNSRoute(ctx, mcpsrv.DNSRouteInput{Name: "yt", Domains: []string{"youtube.com"}, TunnelID: "tn-1"})
-	if err != nil || r.ID == "" {
-		t.Fatalf("AddDNSRoute = %+v, %v", r, err)
-	}
-	routes, _ := f.ListDNSRoutes(ctx)
-	if len(routes) != 2 {
-		t.Fatalf("ListDNSRoutes len = %d, want 2", len(routes))
-	}
-	deleted, err := f.RemoveDNSRoute(ctx, r.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if deleted.ID != r.ID || deleted.Name != "yt" {
-		t.Fatalf("RemoveDNSRoute returned %+v, want the deleted record", deleted)
-	}
-
 	cr, err := f.SetClientRoute(ctx, mcpsrv.ClientRouteInput{ClientIP: "192.168.1.50", TunnelID: "tn-1"})
 	if err != nil || cr == nil || cr.TunnelID != "tn-1" {
 		t.Fatalf("SetClientRoute = %+v, %v", cr, err)
@@ -167,19 +151,5 @@ func TestFake_ImportTunnelIsDisabled(t *testing.T) {
 	}
 	if got.Enabled || got.State != "stopped" {
 		t.Fatalf("an imported tunnel is disabled and stopped, got %+v", got)
-	}
-}
-
-// TestFake_AddDNSRouteIsAlwaysEnabled — dnsroute.Create поднимает
-// маршрутизацию сразу и не умеет создавать выключенный список; входа
-// enabled у MCP больше нет.
-func TestFake_AddDNSRouteIsAlwaysEnabled(t *testing.T) {
-	f := New()
-	got, err := f.AddDNSRoute(context.Background(), mcpsrv.DNSRouteInput{Name: "GH", Domains: []string{"github.com"}, TunnelID: "tn-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !got.Enabled {
-		t.Fatalf("a list created through MCP is always enabled, got %+v", got)
 	}
 }

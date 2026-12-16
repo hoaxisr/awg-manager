@@ -2,6 +2,7 @@
 // (цепочка наследования от CoreClient); публичная поверхность не менялась:
 // `api` и сопутствующие экспорты доступны по прежнему пути $lib/api/client.
 import { FircClient } from './clientFirc';
+import type { RoutesMigrationReport, RoutesMigrationState } from '$lib/types/routesmigrate';
 
 export { ApiGatewayError } from './clientCore';
 export type { TrafficPeriod } from './clientCore';
@@ -26,6 +27,15 @@ export interface KeenDnsCloudData {
 }
 
 class ApiClient extends FircClient {
+	async routesMigrationGet(): Promise<RoutesMigrationState> {
+		return this.request<RoutesMigrationState>('/routes-migration');
+	}
+	async routesMigrationRun(): Promise<RoutesMigrationReport> {
+		return this.request<RoutesMigrationReport>('/routes-migration/run', { method: 'POST' });
+	}
+	async routesMigrationDecline(): Promise<RoutesMigrationReport> {
+		return this.request<RoutesMigrationReport>('/routes-migration/decline', { method: 'POST' });
+	}
 	async keenDnsCloud(): Promise<KeenDnsCloudData> {
 		return this.request<KeenDnsCloudData>('/keendns-cloud');
 	}

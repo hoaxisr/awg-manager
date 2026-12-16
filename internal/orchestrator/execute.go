@@ -107,26 +107,6 @@ func (o *Orchestrator) executeOne(ctx context.Context, action Action) error {
 		return o.nwgOp.RemovePingCheck(ctx, stored)
 
 	// Routing
-	case ActionApplyDNSRoutes, ActionReconcileDNSRoutes:
-		if o.dnsRoute == nil {
-			return nil
-		}
-		return o.dnsRoute.Reconcile(ctx)
-	case ActionApplyStaticRoutes:
-		if o.staticRoute == nil {
-			return nil
-		}
-		return o.staticRoute.OnTunnelStart(ctx, action.Tunnel, action.Iface)
-	case ActionRemoveStaticRoutes:
-		if o.staticRoute == nil {
-			return nil
-		}
-		return o.staticRoute.OnTunnelStop(ctx, action.Tunnel)
-	case ActionReconcileStaticRoutes:
-		if o.staticRoute == nil {
-			return nil
-		}
-		return o.staticRoute.Reconcile(ctx)
 	case ActionApplyClientRoutes:
 		if o.clientRoute == nil {
 			return nil
@@ -139,16 +119,6 @@ func (o *Orchestrator) executeOne(ctx context.Context, action Action) error {
 		return o.clientRoute.OnTunnelStop(ctx, action.Tunnel)
 
 	// Delete-specific route cleanup: removes storage + NDMS routes before interface is destroyed.
-	case ActionDeleteDNSRoutes:
-		if o.dnsRoute == nil {
-			return nil
-		}
-		return o.dnsRoute.OnTunnelDelete(ctx, action.Tunnel)
-	case ActionDeleteStaticRoutes:
-		if o.staticRoute == nil {
-			return nil
-		}
-		return o.staticRoute.OnTunnelDelete(ctx, action.Tunnel)
 	case ActionDeleteClientRoutes:
 		if o.clientRoute == nil {
 			return nil
@@ -664,36 +634,9 @@ func (o *Orchestrator) executeRestoreEndpointTracking(ctx context.Context) error
 // уходят из хранилищ только теперь, когда туннель и его запись удалены
 // (F609). Отказ — Warn: туннель уже удалён, повторять нечего.
 func (o *Orchestrator) forgetTunnelRoutes(ctx context.Context, tunnelID string) {
-	if o.dnsRoute != nil {
-		if err := o.dnsRoute.ForgetTunnel(ctx, tunnelID); err != nil {
-			o.appLog.Warn("delete", tunnelID, "forget dns route targets: "+err.Error())
-		}
-	}
-	if o.staticRoute != nil {
-		if err := o.staticRoute.ForgetTunnel(ctx, tunnelID); err != nil {
-			o.appLog.Warn("delete", tunnelID, "forget static route lists: "+err.Error())
-		}
-	}
 	if o.clientRoute != nil {
 		if err := o.clientRoute.ForgetTunnel(ctx, tunnelID); err != nil {
 			o.appLog.Warn("delete", tunnelID, "forget client routes: "+err.Error())
-		}
-	}
-}
-
-// restoreRoutesAfterRefusedDelete — удаление интерфейса отказало (список не
-// прочитан), а строки DNS- и статических маршрутов туннеля в NDMS уже сняты
-// (OnTunnelDelete). Правила в хранилище целы — сверка ставит строки обратно.
-// Клиентские правила вернёт следующий старт туннеля (F609). Best-effort.
-func (o *Orchestrator) restoreRoutesAfterRefusedDelete(ctx context.Context, tunnelID string) {
-	if o.dnsRoute != nil {
-		if err := o.dnsRoute.Reconcile(ctx); err != nil {
-			o.appLog.Warn("delete", tunnelID, "restore dns routes after refused delete: "+err.Error())
-		}
-	}
-	if o.staticRoute != nil {
-		if err := o.staticRoute.Reconcile(ctx); err != nil {
-			o.appLog.Warn("delete", tunnelID, "restore static routes after refused delete: "+err.Error())
 		}
 	}
 }
@@ -706,7 +649,6 @@ func (o *Orchestrator) executeDeleteKernel(ctx context.Context, action Action) e
 	}
 
 	if err := o.kernelOp.Delete(ctx, stored); err != nil {
-		o.restoreRoutesAfterRefusedDelete(ctx, action.Tunnel)
 		return err
 	}
 
@@ -733,7 +675,6 @@ func (o *Orchestrator) executeDeleteNativeWG(ctx context.Context, action Action)
 	}
 
 	if err := o.nwgOp.Delete(ctx, stored); err != nil {
-		o.restoreRoutesAfterRefusedDelete(ctx, action.Tunnel)
 		return err
 	}
 

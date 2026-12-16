@@ -15,7 +15,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/clientroute"
 	"github.com/hoaxisr/awg-manager/internal/connections"
 	"github.com/hoaxisr/awg-manager/internal/diagnostics"
-	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/managed"
@@ -128,152 +127,6 @@ func (b *recBus) has(res events.Resource) bool {
 	return false
 }
 
-type fakeDNSRoutes struct {
-	api.DNSRouteService
-	lists   []dnsroute.DomainList
-	created dnsroute.DomainList
-	updated dnsroute.DomainList
-	enabled map[string]bool
-	deleted []string
-	// beforeEdit runs inside UpdateWith before the stored list is read: a
-	// web-interface edit landing between the adapter's read and the write.
-	beforeEdit func(f *fakeDNSRoutes)
-	updateWith int
-}
-
-// UpdateWith mirrors dnsroute.ServiceImpl.UpdateWith: edit sees the list
-// as stored at the write, and its patch goes through Update.
-func (f *fakeDNSRoutes) UpdateWith(ctx context.Context, id string, edit func(dnsroute.DomainList) (dnsroute.DomainList, error)) (*dnsroute.DomainList, error) {
-	f.updateWith++
-	if f.beforeEdit != nil {
-		f.beforeEdit(f)
-	}
-	for i := range f.lists {
-		if f.lists[i].ID == id {
-			patch, err := edit(f.lists[i])
-			if err != nil {
-				return nil, err
-			}
-			patch.ID = id
-			return f.Update(ctx, patch)
-		}
-	}
-	return nil, errNotFound(id)
-}
-
-func (f *fakeDNSRoutes) Create(_ context.Context, l dnsroute.DomainList) (*dnsroute.DomainList, error) {
-	f.created = l
-	l.ID = "dl-new"
-	// Mirrors dnsroute.ServiceImpl.Create: Enabled is hard-set and Domains
-	// is recomputed from ManualDomains, whatever the payload said.
-	l.Enabled = true
-	l.Domains = append([]string(nil), l.ManualDomains...)
-	f.lists = append(f.lists, l)
-	return &l, nil
-}
-
-// Update records the sparse payload verbatim: what the adapter leaves
-// unset is exactly what dnsroute.ServiceImpl.Update preserves.
-func (f *fakeDNSRoutes) Update(_ context.Context, l dnsroute.DomainList) (*dnsroute.DomainList, error) {
-	f.updated = l
-	for i := range f.lists {
-		if f.lists[i].ID != l.ID {
-			continue
-		}
-		merged := f.lists[i]
-		if l.Name != "" {
-			merged.Name = l.Name
-		}
-		if l.ManualDomains != nil {
-			merged.ManualDomains = l.ManualDomains
-			merged.Domains = l.ManualDomains
-		}
-		if l.Routes != nil {
-			merged.Routes = l.Routes
-		}
-		f.lists[i] = merged
-		return &merged, nil
-	}
-	return nil, errNotFound(l.ID)
-}
-
-func (f *fakeDNSRoutes) List(context.Context) ([]dnsroute.DomainList, error) {
-	return append([]dnsroute.DomainList(nil), f.lists...), nil
-}
-
-func (f *fakeDNSRoutes) Get(_ context.Context, id string) (*dnsroute.DomainList, error) {
-	for i := range f.lists {
-		if f.lists[i].ID == id {
-			return &f.lists[i], nil
-		}
-	}
-	return nil, errNotFound(id)
-}
-
-func (f *fakeDNSRoutes) SetEnabled(_ context.Context, id string, v bool) error {
-	f.enabled[id] = v
-	// Mirrors dnsroute.ServiceImpl.SetEnabled: the stored list is updated,
-	// so a read-back sees the new flag.
-	for i := range f.lists {
-		if f.lists[i].ID == id {
-			f.lists[i].Enabled = v
-		}
-	}
-	return nil
-}
-
-func (f *fakeDNSRoutes) Delete(_ context.Context, id string) error {
-	for i := range f.lists {
-		if f.lists[i].ID == id {
-			f.lists = append(f.lists[:i], f.lists[i+1:]...)
-			f.deleted = append(f.deleted, id)
-			return nil
-		}
-	}
-	return errNotFound(id)
-}
-
-type fakeStaticRoutes struct {
-	api.StaticRouteService
-	lists   []storage.StaticRouteList
-	enabled map[string]bool
-}
-
-// SetEnabled mirrors staticroute.ServiceImpl: the stored list is updated,
-// so a read-back sees the new flag.
-func (f *fakeStaticRoutes) SetEnabled(_ context.Context, id string, v bool) error {
-	for i := range f.lists {
-		if f.lists[i].ID == id {
-			f.lists[i].Enabled = v
-			if f.enabled == nil {
-				f.enabled = map[string]bool{}
-			}
-			f.enabled[id] = v
-			return nil
-		}
-	}
-	return errNotFound(id)
-}
-
-func (f *fakeStaticRoutes) Get(id string) (*storage.StaticRouteList, error) {
-	for i := range f.lists {
-		if f.lists[i].ID == id {
-			return &f.lists[i], nil
-		}
-	}
-	return nil, errNotFound(id)
-}
-
-func (f *fakeStaticRoutes) Delete(_ context.Context, id string) error {
-	for i := range f.lists {
-		if f.lists[i].ID == id {
-			f.lists = append(f.lists[:i], f.lists[i+1:]...)
-			return nil
-		}
-	}
-	return errNotFound(id)
-}
-
 func newLocal(t *testing.T) (*Local, *fakeTunnels, *fakeOrch, *fakeClientRoutes) {
 	t.Helper()
 	dir := t.TempDir()
@@ -293,15 +146,13 @@ func newLocal(t *testing.T) (*Local, *fakeTunnels, *fakeOrch, *fakeClientRoutes)
 	return l, ft, fo, fc
 }
 
-// harness is newLocal plus the routing fakes and a recording bus, for the
+// harness is newLocal plus a recording bus, for the
 // tests that assert on published invalidation hints.
 type harness struct {
 	l      *Local
 	tun    *fakeTunnels
 	orch   *fakeOrch
 	client *fakeClientRoutes
-	dns    *fakeDNSRoutes
-	static *fakeStaticRoutes
 	bus    *recBus
 }
 
@@ -310,12 +161,10 @@ func newHarness(t *testing.T) *harness {
 	l, ft, fo, fc := newLocal(t)
 	h := &harness{
 		tun: ft, orch: fo, client: fc,
-		dns:    &fakeDNSRoutes{enabled: map[string]bool{}},
-		static: &fakeStaticRoutes{lists: []storage.StaticRouteList{{ID: "sr-1", Name: "Office", TunnelID: "tn-1", Subnets: []string{"10.20.0.0/16"}, Enabled: true}}},
-		bus:    &recBus{},
+		bus: &recBus{},
 	}
 	cfg := l.c
-	cfg.DNSRoutes, cfg.StaticRoutes, cfg.Bus = h.dns, h.static, h.bus
+	cfg.Bus = h.bus
 	h.l = New(cfg)
 	return h
 }
@@ -325,41 +174,6 @@ func newHarness(t *testing.T) *harness {
 // открытая вкладка веб-интерфейса показывает состояние до правки.
 func TestLocal_MutationsPublishInvalidation(t *testing.T) {
 	ctx := context.Background()
-
-	t.Run("dns route create and delete", func(t *testing.T) {
-		h := newHarness(t)
-		if _, err := h.l.AddDNSRoute(ctx, mcpsrv.DNSRouteInput{Name: "GH", Domains: []string{"github.com"}, TunnelID: "tn-1"}); err != nil {
-			t.Fatal(err)
-		}
-		if !h.bus.has(events.ResourceRoutingDnsRoutes) {
-			t.Fatalf("create published %v", h.bus.pub)
-		}
-		h.bus.pub = nil
-		gone, err := h.l.RemoveDNSRoute(ctx, "dl-new")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if gone.ID != "dl-new" || gone.Name != "GH" {
-			t.Fatalf("RemoveDNSRoute must return the deleted record, got %+v", gone)
-		}
-		if !h.bus.has(events.ResourceRoutingDnsRoutes) {
-			t.Fatalf("delete published %v", h.bus.pub)
-		}
-	})
-
-	t.Run("static route delete", func(t *testing.T) {
-		h := newHarness(t)
-		gone, err := h.l.RemoveStaticRoute(ctx, "sr-1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if gone.ID != "sr-1" || gone.Name != "Office" || len(gone.Subnets) != 1 {
-			t.Fatalf("RemoveStaticRoute must return the deleted record, got %+v", gone)
-		}
-		if !h.bus.has(events.ResourceRoutingStaticRoutes) {
-			t.Fatalf("published %v", h.bus.pub)
-		}
-	})
 
 	t.Run("client route upsert and delete", func(t *testing.T) {
 		h := newHarness(t)
@@ -427,77 +241,6 @@ func TestLocal_MutationsPublishInvalidation(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-}
-
-// TestLocal_ListDNSRoutesCapsExpandedDomains — список по подписке
-// разворачивается в десятки тысяч доменов; в вывод идут первые
-// MaxDomainsInOutput плюс честный domainCount, а ManualDomains (то, что
-// нужно add_dns_route для пересоздания) — целиком.
-func TestLocal_ListDNSRoutesCapsExpandedDomains(t *testing.T) {
-	h := newHarness(t)
-	big := make([]string, 0, 3*mcpsrv.MaxDomainsInOutput)
-	for i := range cap(big) {
-		big = append(big, fmt.Sprintf("d%d.example", i))
-	}
-	h.dns.lists = []dnsroute.DomainList{{
-		ID: "dl-big", Name: "Geo", Enabled: true, Domains: big, ManualDomains: []string{"my.example"},
-		Subnets: []string{"10.0.0.0/8"}, Backend: "ndms",
-		Routes:        []dnsroute.RouteTarget{{Interface: "nwg0", TunnelID: "tn-1", Fallback: "bypass"}},
-		Subscriptions: []dnsroute.Subscription{{URL: "https://example.invalid/list"}},
-	}}
-	got, err := h.l.ListDNSRoutes(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("routes = %d", len(got))
-	}
-	r := got[0]
-	if len(r.Domains) != mcpsrv.MaxDomainsInOutput || r.DomainCount != len(big) {
-		t.Fatalf("domains=%d count=%d, want %d/%d", len(r.Domains), r.DomainCount, mcpsrv.MaxDomainsInOutput, len(big))
-	}
-	if r.Domains[0] != "d0.example" {
-		t.Fatalf("cap must keep the head of the list, got %q first", r.Domains[0])
-	}
-	if len(r.ManualDomains) != 1 || r.ManualDomains[0] != "my.example" {
-		t.Fatalf("manual domains must not be capped: %v", r.ManualDomains)
-	}
-	want := mcpsrv.RouteTarget{Interface: "nwg0", TunnelID: "tn-1", Fallback: "bypass"}
-	if r.ID != "dl-big" || r.Name != "Geo" || !r.Enabled || r.Backend != "ndms" || len(r.Subnets) != 1 || len(r.Routes) != 1 || r.Routes[0] != want {
-		t.Fatalf("field mapping: %+v", r)
-	}
-	// Truncating the output must not touch the service's slice.
-	if len(h.dns.lists[0].Domains) != len(big) {
-		t.Fatal("the source list was truncated")
-	}
-}
-
-// TestLocal_AddDNSRouteInputMapping — dnsroute.Create пересчитывает Domains
-// из ManualDomains, поэтому Domains не передаётся вовсе (иначе один и тот же
-// слайс лежал бы в двух полях одной структуры). Плюс: MCP НЕ отключает
-// созданный список вторым вызовом — Create уже поднял маршрутизацию в NDMS,
-// и SetEnabled(false) сразу после этого либо лишний, либо (при ошибке)
-// оставляет список включённым вопреки запросу.
-func TestLocal_AddDNSRouteInputMapping(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t)
-
-	got, err := h.l.AddDNSRoute(ctx, mcpsrv.DNSRouteInput{Name: "GH", Domains: []string{"github.com"}, TunnelID: "tn-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h.dns.created.Domains != nil {
-		t.Errorf("Domains must not be sent (it is derived from ManualDomains), got %v", h.dns.created.Domains)
-	}
-	if len(h.dns.created.ManualDomains) != 1 || h.dns.created.ManualDomains[0] != "github.com" {
-		t.Errorf("ManualDomains = %v", h.dns.created.ManualDomains)
-	}
-	if !got.Enabled {
-		t.Error("a list created through MCP is always enabled")
-	}
-	if len(h.dns.enabled) != 0 {
-		t.Errorf("no SetEnabled follow-up may be issued, got %v", h.dns.enabled)
-	}
 }
 
 // TestLocal_SetClientRoutePreservesEnabled — перенаправление устройства на
@@ -1227,7 +970,7 @@ func TestLocal_MutationsAreJournaledLikeREST(t *testing.T) {
 	if err := l.ControlTunnel(ctx, "tn-1", mcpsrv.ActionStop); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.AddDNSRoute(ctx, mcpsrv.DNSRouteInput{Name: "GH", Domains: []string{"github.com"}, TunnelID: "tn-1"}); err != nil {
+	if _, err := l.SetClientRoute(ctx, mcpsrv.ClientRouteInput{ClientIP: "192.168.1.9", TunnelID: "tn-1"}); err != nil {
 		t.Fatal(err)
 	}
 	h.orch.err = errors.New("boom")
@@ -1237,7 +980,7 @@ func TestLocal_MutationsAreJournaledLikeREST(t *testing.T) {
 
 	want := []journalLine{
 		{"info", logging.GroupTunnel, logging.SubLifecycle, "stop", "tn-1"},
-		{"info", logging.GroupRouting, logging.SubDnsRoute, "create", "GH"},
+		{"info", logging.GroupRouting, logging.SubClientRoute, "create", "192.168.1.9"},
 		{"warn", logging.GroupTunnel, logging.SubLifecycle, "restart", "tn-1"},
 	}
 	if !reflect.DeepEqual(j.lines, want) {
@@ -1354,111 +1097,6 @@ func TestLocal_LockedTunnelRejectsChanges(t *testing.T) {
 	}
 }
 
-// TestLocal_GetDNSRouteIsUncappedAndCarriesTheDroppedFields — get_dns_route
-// exists precisely because the list view truncates. If this adapter
-// applied the list cap too, the tool would answer "that domain is not in
-// the list" from a silently cut record.
-func TestLocal_GetDNSRouteIsUncappedAndCarriesTheDroppedFields(t *testing.T) {
-	h := newHarness(t)
-	big := make([]string, 0, 3*mcpsrv.MaxDomainsInOutput)
-	for i := range cap(big) {
-		big = append(big, fmt.Sprintf("d%d.example", i))
-	}
-	h.dns.lists = []dnsroute.DomainList{{
-		ID: "dl-big", Name: "Geo", Enabled: true, Domains: big, ManualDomains: []string{"my.example"},
-		Excludes: []string{"ads.example"}, ExcludeSubnets: []string{"10.1.0.0/16"},
-		Subnets: []string{"10.0.0.0/8"}, Backend: "ndms", CreatedAt: "2026-09-01T00:00:00Z",
-		Routes:        []dnsroute.RouteTarget{{Interface: "nwg0", TunnelID: "tn-1", Fallback: "bypass"}},
-		Subscriptions: []dnsroute.Subscription{{URL: "https://example.invalid/list", Name: "Geo feed", LastCount: 12, LastError: "timeout"}},
-	}}
-
-	got, err := h.l.GetDNSRoute(context.Background(), "dl-big")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Domains) != len(big) {
-		t.Fatalf("domains = %d, want all %d — the detail view must not cap", len(got.Domains), len(big))
-	}
-	if len(got.Excludes) != 1 || got.Excludes[0] != "ads.example" {
-		t.Errorf("excludes = %v", got.Excludes)
-	}
-	if len(got.ExcludeSubnets) != 1 {
-		t.Errorf("excludeSubnets = %v", got.ExcludeSubnets)
-	}
-	if len(got.Subscriptions) != 1 {
-		t.Fatalf("subscriptions = %v", got.Subscriptions)
-	}
-	sub := got.Subscriptions[0]
-	if sub.URL != "https://example.invalid/…" || sub.Name != "Geo feed" || sub.LastCount != 12 || !sub.LastFetchFailed {
-		t.Errorf("subscription mapping lost fields: %+v", sub)
-	}
-	want := mcpsrv.RouteTarget{Interface: "nwg0", TunnelID: "tn-1", Fallback: "bypass"}
-	if got.ID != "dl-big" || got.Name != "Geo" || !got.Enabled || got.Backend != "ndms" || got.CreatedAt == "" || len(got.Routes) != 1 || got.Routes[0] != want {
-		t.Errorf("record = %+v", got)
-	}
-
-	if _, err := h.l.GetDNSRoute(context.Background(), "nope"); err == nil {
-		t.Error("unknown id must be an error")
-	}
-}
-
-// TestLocal_SetDNSRouteEnabled — переключатель должен возвращать запись
-// уже в новом состоянии и публиковать инвалидацию: MCP пишет мимо HTTP-
-// обработчиков, которые этим занимаются, и открытая вкладка иначе покажет
-// список включённым после выключения.
-func TestLocal_SetDNSRouteEnabled(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t)
-	h.dns.lists = []dnsroute.DomainList{{ID: "dl-1", Name: "Video", Enabled: true, Domains: []string{"youtube.com"}}}
-
-	got, err := h.l.SetDNSRouteEnabled(ctx, "dl-1", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v, ok := h.dns.enabled["dl-1"]; !ok || v {
-		t.Fatalf("service SetEnabled was called with %v (present=%v), want false", v, ok)
-	}
-	if got.Enabled {
-		t.Error("the returned record must show the state AFTER the change")
-	}
-	if got.ID != "dl-1" || got.Name != "Video" {
-		t.Errorf("record = %+v", got)
-	}
-	if !h.bus.has(events.ResourceRoutingDnsRoutes) {
-		t.Errorf("published %v, want a dns-routes invalidation", h.bus.pub)
-	}
-
-	if _, err := h.l.SetDNSRouteEnabled(ctx, "nope", true); err == nil {
-		t.Error("unknown id must be an error")
-	}
-}
-
-// TestLocal_SetStaticRouteEnabled — как и у доменных списков, ответ
-// обязан отражать состояние после применения, а веб-интерфейс — узнать
-// об изменении.
-func TestLocal_SetStaticRouteEnabled(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t)
-
-	got, err := h.l.SetStaticRouteEnabled(ctx, "sr-1", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Enabled {
-		t.Error("the returned record must show the state AFTER the change")
-	}
-	if got.ID != "sr-1" || got.Name != "Office" || got.TunnelID != "tn-1" {
-		t.Errorf("record = %+v", got)
-	}
-	if !h.bus.has(events.ResourceRoutingStaticRoutes) {
-		t.Errorf("published %v, want a static-routes invalidation", h.bus.pub)
-	}
-
-	if _, err := h.l.SetStaticRouteEnabled(ctx, "nope", true); err == nil {
-		t.Error("unknown id must be an error")
-	}
-}
-
 // TestLocal_SetClientRouteEnabled — переключатель ищет маршрут по IP
 // устройства, потому что это то, чем оперирует агент (list_devices), а
 // служба работает по внутреннему id.
@@ -1483,118 +1121,6 @@ func TestLocal_SetClientRouteEnabled(t *testing.T) {
 
 	if _, err := h.l.SetClientRouteEnabled(ctx, "192.168.1.99", true); err == nil {
 		t.Error("an IP with no route must be an error, not a silent no-op")
-	}
-}
-
-// TestLocal_UpdateDNSRouteSendsOnlyWhatChanged — dnsroute.Update трактует
-// нулевое значение как «поле не прислали» и сохраняет прежнее. Значит
-// адаптер обязан отправлять именно разреженную запись: пришли он список
-// целиком, любое непереносимое через MCP поле (подписки, excludes) было
-// бы затёрто нулём.
-func TestLocal_UpdateDNSRouteSendsOnlyWhatChanged(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t)
-	h.dns.lists = []dnsroute.DomainList{{
-		ID: "dl-1", Name: "Video", Enabled: true,
-		Domains: []string{"youtube.com"}, ManualDomains: []string{"youtube.com"},
-		Excludes: []string{"ads.example"}, Backend: "ndms",
-		Subscriptions: []dnsroute.Subscription{{URL: "https://example.invalid/list"}},
-		Routes:        []dnsroute.RouteTarget{{TunnelID: "tn-1"}},
-	}}
-
-	if _, _, err := h.l.UpdateDNSRoute(ctx, mcpsrv.DNSRouteUpdate{RouteID: "dl-1", Name: "Видео"}); err != nil {
-		t.Fatal(err)
-	}
-	sent := h.dns.updated
-	if sent.ID != "dl-1" || sent.Name != "Видео" {
-		t.Fatalf("sent = %+v", sent)
-	}
-	if sent.ManualDomains != nil || sent.Routes != nil || sent.Subscriptions != nil || sent.Excludes != nil || sent.Backend != "" {
-		t.Fatalf("a rename must send nothing but the name; the service preserves the rest: %+v", sent)
-	}
-
-	if _, _, err := h.l.UpdateDNSRoute(ctx, mcpsrv.DNSRouteUpdate{RouteID: "dl-1", ManualDomains: []string{"a.example"}}); err != nil {
-		t.Fatal(err)
-	}
-	sent = h.dns.updated
-	if len(sent.ManualDomains) != 1 || sent.ManualDomains[0] != "a.example" {
-		t.Fatalf("manualDomains must go into ManualDomains, got %+v", sent)
-	}
-	if sent.Domains != nil {
-		t.Errorf("Domains is derived by the service and must not be sent: %v", sent.Domains)
-	}
-	if sent.Name != "" {
-		t.Errorf("an omitted name must not be sent, the service keeps it: %q", sent.Name)
-	}
-
-	if !h.bus.has(events.ResourceRoutingDnsRoutes) {
-		t.Errorf("published %v, want a dns-routes invalidation", h.bus.pub)
-	}
-	if _, _, err := h.l.UpdateDNSRoute(ctx, mcpsrv.DNSRouteUpdate{RouteID: "nope", Name: "x"}); err == nil {
-		t.Error("unknown id must be an error")
-	}
-}
-
-// TestLocal_UpdateDNSRouteWarnsAboutDroppedTargets — tunnelId задаёт ровно
-// одну цель, поэтому у списка с несколькими целями остальные пропадают.
-func TestLocal_UpdateDNSRouteWarnsAboutDroppedTargets(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t)
-	h.dns.lists = []dnsroute.DomainList{{
-		ID: "dl-multi", Name: "Split", Enabled: true,
-		Routes: []dnsroute.RouteTarget{{TunnelID: "tn-1"}, {TunnelID: "tn-2"}},
-	}}
-
-	_, warnings, err := h.l.UpdateDNSRoute(ctx, mcpsrv.DNSRouteUpdate{RouteID: "dl-multi", TunnelID: "tn-2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(warnings) == 0 {
-		t.Fatal("dropping a route target must warn")
-	}
-	if len(h.dns.updated.Routes) != 1 || h.dns.updated.Routes[0].TunnelID != "tn-2" {
-		t.Fatalf("sent routes = %+v", h.dns.updated.Routes)
-	}
-
-	_, warnings, err = h.l.UpdateDNSRoute(ctx, mcpsrv.DNSRouteUpdate{RouteID: "dl-multi", Name: "Split 2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("a rename touches no targets and must not warn: %v", warnings)
-	}
-}
-
-// TestLocal_UpdateDNSRouteWarnsAboutDroppedManualSubnets — dnsroute.Update
-// пересобирает Domains и Subnets из ManualDomains (impl.go, «Merge
-// domains»), поэтому CIDR среди ручных записей живёт ровно до первой
-// замены manualDomains, в которой его не повторили. Молча — нельзя.
-func TestLocal_UpdateDNSRouteWarnsAboutDroppedManualSubnets(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t)
-	h.dns.lists = []dnsroute.DomainList{{
-		ID: "dl-mixed", Name: "Mixed", Enabled: true,
-		Domains:       []string{"a.example"},
-		ManualDomains: []string{"a.example", "10.0.0.0/8", "192.168.0.0/16"},
-		Subnets:       []string{"10.0.0.0/8", "192.168.0.0/16"},
-		Routes:        []dnsroute.RouteTarget{{TunnelID: "tn-1"}},
-	}}
-
-	_, warnings, err := h.l.UpdateDNSRoute(ctx, mcpsrv.DNSRouteUpdate{RouteID: "dl-mixed", ManualDomains: []string{"b.example", "10.0.0.0/8"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "192.168.0.0/16") || strings.Contains(warnings[0], "10.0.0.0/8") {
-		t.Fatalf("warnings = %v, want exactly the dropped subnet named", warnings)
-	}
-
-	// The subnets are sent back whole: nothing was lost, nothing to say.
-	_, warnings, err = h.l.UpdateDNSRoute(ctx, mcpsrv.DNSRouteUpdate{RouteID: "dl-mixed", ManualDomains: []string{"c.example", "10.0.0.0/8"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("re-sending every subnet must not warn: %v", warnings)
 	}
 }
 
@@ -2842,83 +2368,6 @@ func TestLocal_CheckSingboxDelayReportsABusyProbeAsBusy(t *testing.T) {
 	}
 	if got.Reachable {
 		t.Fatalf("got %+v: reachable carries no information while busy and must not claim the proxy answered", got)
-	}
-}
-
-// TestLocal_ListDNSRouteDetailsIsOneListCall — для explain_route: все
-// списки целиком за один List, без Get на каждый.
-func TestLocal_ListDNSRouteDetailsIsOneListCall(t *testing.T) {
-	h := newHarness(t)
-	h.dns.lists = []dnsroute.DomainList{
-		{ID: "dl-1", Name: "A", Domains: []string{"a.example"}},
-		{ID: "dl-2", Name: "B", Domains: []string{"b.example"}},
-	}
-	got, err := h.l.ListDNSRouteDetails(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 2 || got[1].ID != "dl-2" || got[1].Domains[0] != "b.example" {
-		t.Fatalf("got %+v", got)
-	}
-}
-
-// TestLocal_DNSRouteDetailRedactsSubscriptionSecrets — URL подписки часто
-// несёт токен в query, userinfo или в пути. Ключ только для чтения не
-// должен уносить его вместе со списком, поэтому от адреса остаются схема
-// и хост: по ним список узнаётся, а полный адрес есть в веб-интерфейсе.
-func TestLocal_DNSRouteDetailRedactsSubscriptionSecrets(t *testing.T) {
-	h := newHarness(t)
-	h.dns.lists = []dnsroute.DomainList{{
-		ID: "dl-1", Name: "A",
-		Subscriptions: []dnsroute.Subscription{
-			{URL: "https://user:s3cret@lists.example/a.txt?token=abc123&x=1", Name: "A"},
-			{URL: "https://lists.example/plain.txt", Name: "B"},
-		},
-	}}
-	got, err := h.l.GetDNSRoute(context.Background(), "dl-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if u := got.Subscriptions[0].URL; strings.Contains(u, "s3cret") || strings.Contains(u, "abc123") {
-		t.Fatalf("subscription URL leaked credentials: %q", u)
-	}
-	for i, u := range []string{got.Subscriptions[0].URL, got.Subscriptions[1].URL} {
-		if u != "https://lists.example/…" {
-			t.Fatalf("subscription %d url = %q, want scheme and host only", i, u)
-		}
-	}
-}
-
-// TestLocal_GetDNSRouteCarriesNoFetchErrorText — the url field loses its
-// path, query and userinfo (logging.RedactURLs), and the fetch error quoted the address
-// whole: net/http writes Get "https://host/path?token=…". The text does
-// not cross the boundary at all; the agent learns that the fetch failed
-// and reads the reason in the web interface.
-func TestLocal_GetDNSRouteCarriesNoFetchErrorText(t *testing.T) {
-	h := newHarness(t)
-	h.dns.lists = []dnsroute.DomainList{{
-		ID: "dl-1", Name: "Geo", Enabled: true,
-		Subscriptions: []dnsroute.Subscription{
-			{URL: "https://lists.example/l/Tok3n?token=Tok3n", LastError: `Get "https://lists.example/l?token=Tok3n": i/o timeout`},
-			{URL: "https://ok.example/list", LastCount: 3},
-		},
-	}}
-	got, err := h.l.GetDNSRoute(context.Background(), "dl-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := json.Marshal(got)
-	for _, leak := range []string{"Tok3n", "i/o timeout", "lastError"} {
-		if strings.Contains(string(raw), leak) {
-			t.Fatalf("%q crossed the boundary: %s", leak, raw)
-		}
-	}
-	// The path can carry the token as well as the query can.
-	if got.Subscriptions[0].URL != "https://lists.example/…" {
-		t.Fatalf("url = %q, want scheme and host only", got.Subscriptions[0].URL)
-	}
-	if !got.Subscriptions[0].LastFetchFailed || got.Subscriptions[1].LastFetchFailed {
-		t.Fatalf("lastFetchFailed = %v, %v; want true, false", got.Subscriptions[0].LastFetchFailed, got.Subscriptions[1].LastFetchFailed)
 	}
 }
 
