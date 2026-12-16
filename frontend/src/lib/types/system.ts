@@ -30,6 +30,17 @@ export interface GeoTag {
 	count: number;
 }
 
+/** Снимок события `system:stats` (internal/sysstats). */
+export interface SystemStats {
+	cpuPercent?: number;
+	memTotalKb: number;
+	memAvailableKb: number;
+	daemonRssKb: number;
+	uptimeSec: number;
+	daemonUptimeSec: number;
+	model?: string;
+}
+
 export interface SystemInfo {
 	version: string;
 	goVersion: string;

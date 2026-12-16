@@ -8,6 +8,7 @@ import type {
 	SingboxRouterRuleSet,
 	SingboxRouterOutbound,
 	SingboxRouterTransitionData,
+	SystemStats,
 } from '$lib/types';
 import type { WarpFindJunkStatus, WarpScanStatus, WarpWatchStatus } from '$lib/types/warpscout';
 
@@ -91,6 +92,7 @@ export interface SSEEventHandlers {
 	// System events
 	onSystemReady?: (data: { ok: boolean; instanceId: string }) => void;
 	onSystemBooting?: (data: SystemBootingEvent) => void;
+	onSystemStats?: (data: SystemStats) => void;
 
 	// Incremental streams (push-only — no REST equivalent)
 	onTunnelTraffic?: (data: TunnelTrafficEvent) => void;
@@ -166,6 +168,7 @@ export function connectSSE(handlers: SSEEventHandlers): () => void {
 	// System events
 	handle('system:ready', handlers.onSystemReady);
 	handle('system:booting', handlers.onSystemBooting);
+	handle('system:stats', handlers.onSystemStats);
 
 	// Incremental streams
 	handle('tunnel:traffic', handlers.onTunnelTraffic);

@@ -41,6 +41,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/kmod"
+	"github.com/hoaxisr/awg-manager/internal/sysstats"
 	"github.com/hoaxisr/awg-manager/internal/terminal"
 	"github.com/hoaxisr/awg-manager/internal/testing"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
@@ -155,6 +156,7 @@ type app struct {
 	sessionStore        *auth.SessionStore
 	trafficHistory      *traffic.History
 	sysfsTrafficPoller  *traffic.SysfsPoller
+	sysStats            *sysstats.Collector
 	updaterService      *updater.Service
 	managedService      *managed.Service
 	vlessServerService  *vlessserver.Service
