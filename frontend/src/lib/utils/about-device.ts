@@ -192,7 +192,8 @@ export function collectBrowserSnapshot(): BrowserSnapshot {
 		secureContext: window.isSecureContext ? m.about_device_value_yes() : m.about_device_value_no(),
 		maxTouchPoints: String(navigator.maxTouchPoints ?? 0),
 		connection: connectionSummary(),
-		pageUrl: location.href,
+		// Без хоста: панель открывают и по имени KeenDNS, и по публичному IP.
+		pageUrl: location.pathname + location.search + location.hash,
 	};
 }
 
@@ -360,7 +361,6 @@ export function buildAwgmServicesSnapshot(input: {
 	settings: Settings | null;
 	authDisabled: boolean;
 	authenticated: boolean;
-	login: string | null;
 	singbox: SingboxStatus | null;
 	deviceProxy: DeviceProxyConfig | null;
 	deviceProxyRuntime: DeviceProxyRuntime | null;
@@ -377,7 +377,7 @@ export function buildAwgmServicesSnapshot(input: {
 	let auth = '—';
 	if (input.settings) {
 		if (input.authDisabled) auth = m.about_device_value_auth_disabled();
-		else if (input.authenticated) auth = m.about_device_value_auth_login({ login: input.login || '?' });
+		else if (input.authenticated) auth = m.about_device_value_auth_enabled();
 		else auth = m.about_device_value_auth_none();
 	}
 

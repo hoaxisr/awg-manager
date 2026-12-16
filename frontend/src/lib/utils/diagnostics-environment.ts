@@ -251,7 +251,6 @@ export async function collectDiagnosticsEnvironmentSnapshot(): Promise<Diagnosti
 				settings: get(settings),
 				authDisabled: get(auth).authDisabled,
 				authenticated: get(auth).authenticated,
-				login: get(auth).login,
 				singbox: get(singboxStatus).data,
 				deviceProxy: counts.deviceProxy ?? null,
 				deviceProxyRuntime: counts.deviceProxyRuntime ?? null,
@@ -285,7 +284,7 @@ export async function collectDiagnosticsEnvironmentSnapshot(): Promise<Diagnosti
 		partial,
 		privacy: {
 			sanitized: true,
-			rules: ['client-mac', 'client-hostname'],
+			rules: ['client-mac', 'client-hostname', 'panel-login', 'page-host'],
 		},
 		sections: [
 			{ title: m.diag_about_section_router(), rows: routerRows },

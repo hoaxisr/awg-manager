@@ -5721,7 +5721,7 @@
 	"about_device_label_active": "Active",
 	"about_device_value_device_not_found": "Device not found in the client list",
 	"about_device_value_auth_disabled": "disabled",
-	"about_device_value_auth_login": "signed in: {login}",
+	"about_device_value_auth_enabled": "enabled",
 	"about_device_value_auth_none": "not signed in",
 	"about_device_value_logging_on": "on, {level}, app {app}, sing-box {singbox}",
 	"about_device_value_running_version": "running (v{version})",

@@ -5985,7 +5985,7 @@
 	"about_device_label_active": "Активен",
 	"about_device_value_device_not_found": "Устройство не найдено в списке клиентов",
 	"about_device_value_auth_disabled": "отключена",
-	"about_device_value_auth_login": "вход: {login}",
+	"about_device_value_auth_enabled": "включена",
 	"about_device_value_auth_none": "не авторизован",
 	"about_device_value_logging_on": "вкл, {level}, app {app}, sing-box {singbox}",
 	"about_device_value_running_version": "работает (v{version})",
