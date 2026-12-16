@@ -7,7 +7,6 @@
 	import { iconImageSrc } from '$lib/utils/icon-url-meta';
 	import { resolveNeutralServiceIconStyle } from '$lib/utils/ndms-card-icon-style';
 	import PresetIcon from '$lib/components/routing/singboxRouter/PresetIcon.svelte';
-	import { settingsSectionIconMode } from '$lib/stores/settingsSectionIconMode';
 	import { serviceLetterIcons } from '$lib/stores/serviceLetterIcons';
 	import { presetCatalog } from '$lib/stores/presets';
 	import IconTile from './IconTile.svelte';
@@ -48,7 +47,7 @@
 	);
 
 	let inlineIcon = $derived(getServiceIcon(name));
-	let neutralGlobeStyle = $derived(resolveNeutralServiceIconStyle($settingsSectionIconMode));
+	let neutralGlobeStyle = resolveNeutralServiceIconStyle();
 	let innerSize = $derived.by(() => {
 		if (inlineIcon.assetSrc && inlineIcon.assetFit === 'cover') return size;
 		return Math.round(size * (inlineIcon.scale ?? 0.56));

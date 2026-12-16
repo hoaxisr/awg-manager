@@ -5,8 +5,6 @@
 	import { page } from '$app/stores';
 	import { theme } from '$lib/stores/theme';
 	import { locale, m } from '$lib/i18n';
-	import { compactLayout } from '$lib/stores/compactLayout';
-	import { settingsSectionIconMode } from '$lib/stores/settingsSectionIconMode';
 	import { serviceLetterIcons } from '$lib/stores/serviceLetterIcons';
 	import { showSummary } from '$lib/stores/showSummary';
 	import { auth, isAuthenticated, isLoading } from '$lib/stores/auth';
@@ -328,15 +326,8 @@
 		}
 	});
 
-	// Sync compact layout to <html> for gutter tokens.
-	$effect(() => {
-		document.documentElement.setAttribute('data-layout-compact', $compactLayout ? 'true' : 'false');
-	});
-
 	onMount(async () => {
 		theme.init();
-		compactLayout.init();
-		settingsSectionIconMode.init();
 		serviceLetterIcons.init();
 		showSummary.init();
 		await auth.checkStatus();
@@ -495,14 +486,6 @@
 		width: 100%;
 		display: flex;
 		flex-direction: column;
-	}
-
-	/* v2.8.2: колонка контента 960px, боковые поля 1rem (компактная ширина). */
-	:global(html[data-layout-compact='true']) .main {
-		max-width: 960px;
-		margin-left: auto;
-		margin-right: auto;
-		padding: 0 1rem;
 	}
 
 	.offline-screen {

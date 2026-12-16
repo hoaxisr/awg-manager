@@ -272,7 +272,7 @@
   --sbx-status-dot: 8px;
   --sbx-status-dot-dense: 6px;
 
-  /* Page / header gutters (по умолчанию; компакт — data-layout-compact). */
+  /* Page / header gutters. */
   --layout-gutter-x: 1.5rem;
   --layout-gutter-y: 1.5rem;
   --layout-gutter-y-top: var(--layout-gutter-y);
@@ -310,18 +310,6 @@
 }
 
 /* List mode rem scale — see tunnel-layout.css */
-
-/* Компактная ширина — как в v2.8.2 / базовом режиме: main 960px, узкие боковые поля. */
-html[data-layout-compact='true'] {
-  --layout-gutter-x: 0;
-  --layout-gutter-y-top: 2.5rem;
-  --layout-gutter-y-bottom: 1.5rem;
-  --header-gutter-x: 1rem;
-}
-
-html[data-layout-compact='true'] .page-container {
-  max-width: 100% !important;
-}
 
 @media (max-width: 640px) {
   :root {

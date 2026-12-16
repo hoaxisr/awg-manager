@@ -1363,47 +1363,6 @@ button.tunnel-list-traffic-cell:focus-visible {
 		--tunnel-list-kv-size: 0.71875rem;
 	}
 }
-
-html[data-layout-compact='true'] .awg-list-table:not(.singbox-tunnel-table):not(.singbox-sub-table) {
-	--tunnel-list-min-width: 0px;
-	--tunnel-list-col-toggle: 52px;
-	--awg-list-columns:
-		var(--tunnel-list-col-toggle)
-		minmax(150px, 1fr)
-		minmax(120px, 0.78fr)
-		minmax(112px, 0.68fr)
-		minmax(var(--tunnel-list-col-traffic-awg-min), var(--tunnel-list-col-traffic-awg-max))
-		var(--tunnel-list-col-actions-awg);
-}
-
-html[data-layout-compact='true'] .awg-list-row {
-	column-gap: 0.5rem !important;
-	padding-left: 0.625rem !important;
-	padding-right: 0.625rem !important;
-	min-width: 100% !important;
-}
-
-html[data-layout-compact='true'] .singbox-sub-table .tunnel-list-cell--delay,
-html[data-layout-compact='true'] .singbox-tunnel-table .tunnel-list-cell--delay {
-	padding-left: 0.25rem !important;
-	padding-right: 0.25rem !important;
-}
-
-html[data-layout-compact='true'] .awg-list-cell-rate,
-html[data-layout-compact='true'] .awg-rate-button,
-html[data-layout-compact='true'] .tunnel-list-traffic-stack,
-html[data-layout-compact='true'] .singbox-tunnel-table .tunnel-list-cell--traffic,
-html[data-layout-compact='true'] .singbox-sub-table .tunnel-list-cell--traffic {
-	min-width: 0 !important;
-	width: 100% !important;
-}
-
-html[data-layout-compact='true'] .singbox-sub-table .tunnel-list-cell--actions {
-	gap: var(--tunnel-actions-gap) !important;
-	padding-left: 0.25rem !important;
-	padding-right: 0 !important;
-}
-
 @media (max-width: 760px) {
 	.awg-list-table {
 		overflow: hidden;

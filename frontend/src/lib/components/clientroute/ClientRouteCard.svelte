@@ -5,13 +5,11 @@
 	import RoutingTargetBadges from '$lib/components/routing/RoutingTargetBadges.svelte';
 	import NdmsIconTile from '$lib/components/ui/NdmsIconTile.svelte';
 	import { SquarePen, Trash2, Bot } from 'lucide-svelte';
-	import { settingsSectionIconMode } from '$lib/stores/settingsSectionIconMode';
 	import { resolveNdmsCardIconStyle } from '$lib/utils/ndms-card-icon-style';
 	import {
 		ndmsIconTileInnerSize,
 		NDMS_ICON_TILE_SIZE,
 	} from '$lib/utils/ndms-icon-tile';
-	import { CLIENT_ROUTE_ICON_COLOR } from '$lib/utils/policy-icon';
 
 	interface Props {
 		route: ClientRoute;
@@ -39,9 +37,7 @@
 
 	let clientLabel = $derived(route.clientHostname || route.clientIp);
 	let iconSize = $derived(ndmsIconTileInnerSize(NDMS_ICON_TILE_SIZE));
-	const tileStyle = $derived(
-		resolveNdmsCardIconStyle($settingsSectionIconMode, CLIENT_ROUTE_ICON_COLOR),
-	);
+	const tileStyle = resolveNdmsCardIconStyle();
 </script>
 
 <div
@@ -58,11 +54,9 @@
 				onchange={() => onselect?.()}
 			/>
 		{/if}
-		{#key $settingsSectionIconMode}
 			<NdmsIconTile background={tileStyle.background} foreground={tileStyle.foreground} size={NDMS_ICON_TILE_SIZE}>
 				<Bot size={iconSize} strokeWidth={1.75} aria-hidden="true" />
 			</NdmsIconTile>
-		{/key}
 		<div class="card-info">
 			<div class="card-title">
 				<span

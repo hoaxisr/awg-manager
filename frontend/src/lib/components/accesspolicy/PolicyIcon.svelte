@@ -1,6 +1,5 @@
 <script lang="ts">
 	import NdmsIconTile from '$lib/components/ui/NdmsIconTile.svelte';
-	import { settingsSectionIconMode } from '$lib/stores/settingsSectionIconMode';
 	import { resolveNdmsCardIconStyle } from '$lib/utils/ndms-card-icon-style';
 	import {
 		ndmsIconTileInnerSize,
@@ -8,7 +7,6 @@
 	} from '$lib/utils/ndms-icon-tile';
 	import {
 		getPolicyInlineSvg,
-		getPolicyIconColor,
 		getPolicyIconComponent,
 		resolvePolicyIcon,
 	} from '$lib/utils/policy-icon';
@@ -33,12 +31,9 @@
 	const inlineSvg = $derived(getPolicyInlineSvg(iconId));
 	const Icon = $derived(getPolicyIconComponent(iconId));
 	const innerSize = $derived(ndmsIconTileInnerSize(size));
-	const tileStyle = $derived(
-		resolveNdmsCardIconStyle($settingsSectionIconMode, getPolicyIconColor(iconId)),
-	);
+	const tileStyle = resolveNdmsCardIconStyle();
 </script>
 
-{#key $settingsSectionIconMode}
 	<NdmsIconTile background={tileStyle.background} foreground={tileStyle.foreground} {size}>
 		{#if inlineSvg}
 			<svg
@@ -56,7 +51,6 @@
 			<Icon size={innerSize} {strokeWidth} color="currentColor" />
 		{/if}
 	</NdmsIconTile>
-{/key}
 
 <style>
 	.policy-inline-icon {
