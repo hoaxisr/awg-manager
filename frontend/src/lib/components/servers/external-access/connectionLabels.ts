@@ -201,12 +201,16 @@ export const TELEGRAM_WEB_PRESETS: TgWebPresetMeta[] = [
 		badge: 'KeenDNS',
 		badgeClass: 'badge-purple',
 		is_cdn: false,
-		carrier_mode: 'websocket',
+		carrier_mode: 'websocket-lanes',
 		get subtitle() {
 			return m.servers_ext_tgp_keendns_sub();
 		},
 		get specs() {
-			return m.servers_ext_tgp_spec_1mb_32mb({ mode: 'websocket' });
+			return m.servers_tg_preset_specs({
+				mode: 'websocket-lanes',
+				batch: m.servers_tg_size_kb({ n: 256 }),
+				buffer: m.servers_tg_size_mb({ n: 32 }),
+			});
 		},
 	},
 	{

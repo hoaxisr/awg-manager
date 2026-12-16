@@ -6912,7 +6912,6 @@
 	"servers_ext_tgp_spec_2mb_32mb": "{mode} · 2 MB batch · 32 MB buffer",
 	"servers_ext_tgp_spec_512kb_64mb": "{mode} · 512 KB batch · 64 MB buffer",
 	"servers_ext_tgp_spec_2kb_16mb": "{mode} · 2 KB batch · 16 MB buffer",
-	"servers_ext_tgp_spec_1mb_32mb": "{mode} · 1 MB batch · 32 MB buffer",
 	"servers_ext_tgp_spec_2mb_64mb": "{mode} · 2 MB batch · 64 MB buffer",
 	"servers_ext_carrier_https_lanes": "HTTPS lanes (https-lanes)",
 	"servers_ext_carrier_file_https": "File HTTPS GET (file-https-v1)",

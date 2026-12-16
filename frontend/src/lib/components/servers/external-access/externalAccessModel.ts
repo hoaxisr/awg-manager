@@ -1085,9 +1085,11 @@ export function buildPlanRequestFromDraft(
 	const effectiveCarrierMode =
 		draft.selectedKind === 'xray'
 			? undefined
-			: effectiveCdnProfileId === 'direct' || effectiveCdnProfileId === 'cdn_ws'
-				? 'websocket'
-				: draft.tgCarrierMode;
+			: effectiveCdnProfileId === 'direct'
+				? 'websocket-lanes'
+				: effectiveCdnProfileId === 'cdn_ws'
+					? 'websocket'
+					: draft.tgCarrierMode;
 
 	return {
 		kind: draft.selectedKind,

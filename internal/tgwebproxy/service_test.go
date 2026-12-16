@@ -1429,7 +1429,7 @@ func TestPresets_FourPresetsAndPerEndpointConfigGen(t *testing.T) {
 		t.Errorf("unexpected cdn_keendns spec: %+v", specCDNKeen)
 	}
 	specKeen, ok := ResolvePresetSpec(PresetKeenDNS)
-	if !ok || specKeen.IsCDN || specKeen.CarrierMode != "websocket" || specKeen.CarrierBatchBytes != 1024*1024 {
+	if !ok || specKeen.IsCDN || specKeen.CarrierMode != "websocket-lanes" || specKeen.CarrierBatchBytes != 256*1024 {
 		t.Errorf("unexpected keendns spec: %+v", specKeen)
 	}
 }
@@ -1711,15 +1711,23 @@ func TestConstrainTproxyLimitsForRAMMB_AndDirectKeenDNSNonCDN(t *testing.T) {
 	if constrained["max_pending_global"] != 16*1024*1024 || constrained["max_sessions_global"] != 16 {
 		t.Fatalf("expected 16 MiB / 16 sessions global cap on 248 MB device, got %+v", constrained)
 	}
-	if constrained["carrier_batch_bytes"] != 512*1024 {
-		t.Fatalf("expected 512 KiB carrier_batch_bytes on 248 MB device, got %v", constrained["carrier_batch_bytes"])
+	if constrained["carrier_batch_bytes"] != 256*1024 {
+		t.Fatalf("expected 256 KiB carrier_batch_bytes preserved on 248 MB device, got %v", constrained["carrier_batch_bytes"])
+	}
+	constrainedBigBatch := constrainTproxyLimitsForRAMMB(map[string]interface{}{
+		"carrier_batch_bytes":     2 * 1024 * 1024,
+		"max_pending_per_session": 32 * 1024 * 1024,
+		"max_streams_per_session": 128,
+	}, 248)
+	if constrainedBigBatch["carrier_batch_bytes"] != 512*1024 {
+		t.Fatalf("expected 2 MiB carrier_batch_bytes capped to 512 KiB on 248 MB device, got %v", constrainedBigBatch["carrier_batch_bytes"])
 	}
 
 	tmp := t.TempDir()
 	profPath := filepath.Join(tmp, "profiles.json")
 	tokPath := filepath.Join(tmp, "token.key")
 	cfgPath := filepath.Join(tmp, "config.json")
-	if err := os.WriteFile(profPath, []byte(`{"profiles":[{"name":"default","secret":"000102030405060708090a0b0c0d0e0f","backend":"127.0.0.1:2398","carrier_mode":"websocket"}]}`), 0600); err != nil {
+	if err := os.WriteFile(profPath, []byte(fmt.Sprintf(`{"profiles":[{"name":"default","secret":"000102030405060708090a0b0c0d0e0f","backend":"127.0.0.1:2398","carrier_mode":%q}]}`, specKeen.CarrierMode)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(tokPath, bytes.Repeat([]byte{0x11}, 32), 0600); err != nil {
@@ -1785,6 +1793,70 @@ func TestConstrainTproxyLimitsForRAMMB_AndDirectKeenDNSNonCDN(t *testing.T) {
 	}
 	if eps := prep.GetEndpoints(); len(eps) != 1 || eps[0].IsCDN {
 		t.Fatalf("expected endpoint IsCDN=false for direct KeenDNS websocket, got %+v", eps)
+	}
+
+	// 3. Direct CrazeDNS (.crazedns.ru) with websocket-lanes infers PresetKeenDNS and stays IsCDN=false
+	svcCraze, _, _ := setupTestService(t)
+	candCraze := Config{
+		Enabled:        true,
+		Scenario:       ScenarioCDNHTTP,
+		PublicHostname: "connect.example.crazedns.ru",
+		DirectHost:     "connect.example.crazedns.ru",
+		Secret:         "000102030405060708090a0b0c0d0e0f",
+		CarrierMode:    "websocket-lanes",
+	}
+	txCraze, err := svcCraze.PrepareCandidate("tx-craze-wslanes", candCraze)
+	if err != nil {
+		t.Fatalf("PrepareCandidate crazedns: %v", err)
+	}
+	if err := svcCraze.CommitPrepared(txCraze); err != nil {
+		t.Fatalf("CommitPrepared crazedns: %v", err)
+	}
+	if err := svcCraze.FinalizePrepared(txCraze); err != nil {
+		t.Fatalf("FinalizePrepared crazedns: %v", err)
+	}
+	prepCraze := svcCraze.GetInternalConfig()
+	if prepCraze.NetworkPreset != PresetKeenDNS || prepCraze.CarrierMode != "websocket-lanes" {
+		t.Fatalf("expected crazedns websocket-lanes to infer preset=%s carrier=websocket-lanes, got preset=%s carrier=%s", PresetKeenDNS, prepCraze.NetworkPreset, prepCraze.CarrierMode)
+	}
+	if eps := prepCraze.GetEndpoints(); len(eps) != 1 || eps[0].IsCDN || eps[0].Preset != PresetKeenDNS {
+		t.Fatalf("expected crazedns endpoint non-CDN PresetKeenDNS, got %+v", eps)
+	}
+}
+
+func TestIsKeenDNSCloudHostname(t *testing.T) {
+	cases := []struct {
+		host string
+		want bool
+	}{
+		{"connect.example.crazedns.ru", true},
+		{"CONNECT.ROUTER.CRAZEDNS.RU:443", true},
+		{"router.crazedns.net.", true},
+		{"connect.example.netcraze.club", true},
+		{"home.netcraze.io", true},
+		{"home.netcraze.pro", true},
+		{"home.keenetic.pro", true},
+		{"home.keenetic.link", true},
+		{"home.keenetic.name", true},
+		{"connect.example.crazedns.ru, edge.example.com", true},
+		{"edge.example.com, connect.example.crazedns.ru", true},
+		{"..crazedns.ru", false},
+		{".router.crazedns.ru", false},
+		{"a..b.crazedns.ru", false},
+		{"https://connect.example.crazedns.ru", false},
+		{"evil.com/foo.crazedns.ru", false},
+		{"router.crazedns.ru:abc", false},
+		{"router.crazedns.ru:", false},
+		{"[router.crazedns.ru]:443", false},
+		{"evil.crazedns.ru.attacker.com", false},
+		{"crazedns.ru", false},
+		{"tg.example.com", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := isKeenDNSCloudHostname(tc.host); got != tc.want {
+			t.Errorf("isKeenDNSCloudHostname(%q) = %v, want %v", tc.host, got, tc.want)
+		}
 	}
 }
 

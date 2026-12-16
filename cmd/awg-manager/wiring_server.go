@@ -94,6 +94,9 @@ func (a *app) setupServer() {
 	}
 	a.tgWebProxyService = tgwebproxy.New(a.dataDir, onReload)
 	a.tgWebProxyService.SetAppLogger(a.loggingService)
+	if muxH, muxPortFn := a.tgWebProxyService.MuxHandler(); muxH != nil {
+		a.cdnDispatcher.SetInProcessTgMux(muxH, muxPortFn)
+	}
 
 	// Cross-Component Ingress Coordinator and Crash Recovery
 	a.ingressCoordinator = serveringress.New(a.dataDir, a.vlessServerService, a.cdnDispatcher, a.tgWebProxyService)

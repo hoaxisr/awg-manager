@@ -1,7 +1,9 @@
 package tgwebproxy
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -280,17 +282,63 @@ func (m *Mux) buildEndpoints(listenPort int, eps []WebProxyEndpoint, secretHex s
 	return m.buildEndpointsWithSecrets(listenPort, eps, secrets)
 }
 
+const loopbackSocketBufBytes = 128 * 1024 // Linux doubles setsockopt value (~256 KiB actual), preventing 16 MiB loopback bufferbloat
+
+func isLoopbackAddr(addr net.Addr) bool {
+	if addr == nil {
+		return false
+	}
+	if ta, ok := addr.(*net.TCPAddr); ok && ta != nil && ta.IP != nil {
+		return ta.IP.IsLoopback()
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		host = addr.String()
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+func tuneLoopbackTCPConn(conn net.Conn) {
+	tc, ok := conn.(*net.TCPConn)
+	if !ok || tc == nil || !isLoopbackAddr(tc.RemoteAddr()) {
+		return
+	}
+	_ = tc.SetReadBuffer(loopbackSocketBufBytes)
+	_ = tc.SetWriteBuffer(loopbackSocketBufBytes)
+}
+
+type loopbackBufListener struct {
+	net.Listener
+}
+
+func (l *loopbackBufListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	tuneLoopbackTCPConn(conn)
+	return conn, nil
+}
+
 func (m *Mux) buildEndpointsWithSecrets(muxListenPort int, eps []WebProxyEndpoint, secrets []string) []muxEndpoint {
 	if muxListenPort <= 0 {
 		muxListenPort = DefaultListenPort
 	}
 	var built []muxEndpoint
+	dialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   5 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dialer.DialContext(ctx, network, addr)
+			if err == nil {
+				tuneLoopbackTCPConn(conn)
+			}
+			return conn, err
+		},
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   50,
 		IdleConnTimeout:       90 * time.Second,
@@ -557,7 +605,317 @@ func (m *Mux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if isWebSocketUpgradeRequest(r) && target.Port > 0 && canHijack(w) {
+		m.proxyWebSocketSplice(w, r, target, muxPort)
+		return
+	}
+
 	target.proxy.ServeHTTP(w, r)
+}
+
+func headerHasToken(h http.Header, key, token string) bool {
+	for _, v := range h.Values(key) {
+		for _, part := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isWebSocketUpgradeRequest(r *http.Request) bool {
+	if r == nil || r.Method != http.MethodGet || r.ProtoMajor != 1 || r.ProtoMinor != 1 {
+		return false
+	}
+	// Never bypass body validation on body-bearing requests (prevents smuggling body bytes into WS).
+	if r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
+		return false
+	}
+	if !headerHasToken(r.Header, "Connection", "upgrade") {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+		return false
+	}
+	return strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key")) != ""
+}
+
+func canHijack(w http.ResponseWriter) bool {
+	for w != nil {
+		if _, ok := w.(http.Hijacker); ok {
+			return true
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false
+		}
+		w = u.Unwrap()
+	}
+	return false
+}
+
+func stripHopByHopExceptUpgrade(h http.Header, preserveProxyHop bool) {
+	for _, connVal := range h.Values("Connection") {
+		for _, f := range strings.Split(connVal, ",") {
+			f = strings.TrimSpace(f)
+			if f == "" ||
+				strings.EqualFold(f, "Upgrade") ||
+				(preserveProxyHop && strings.EqualFold(f, "X-Awgm-Proxy-Hop")) ||
+				strings.EqualFold(f, "Sec-WebSocket-Accept") ||
+				strings.EqualFold(f, "Sec-WebSocket-Key") ||
+				strings.EqualFold(f, "Sec-WebSocket-Version") ||
+				strings.EqualFold(f, "Sec-WebSocket-Protocol") ||
+				strings.EqualFold(f, "Sec-WebSocket-Extensions") {
+				continue
+			}
+			h.Del(f)
+		}
+	}
+	for _, key := range []string{
+		"Keep-Alive",
+		"Proxy-Authenticate",
+		"Proxy-Authorization",
+		"Proxy-Connection",
+		"Te",
+		"Trailer",
+		"Trailers",
+		"Transfer-Encoding",
+	} {
+		h.Del(key)
+	}
+	h.Set("Connection", "Upgrade")
+	h.Set("Upgrade", "websocket")
+}
+
+// proxyWebSocketSplice proxies a WebSocket upgrade directly between raw *net.TCPConn endpoints
+// so Linux Go stdlib (*net.TCPConn).ReadFrom uses zero-copy kernel splice(2) instead of
+// httputil.ReverseProxy's wrapped userspace io.Copy.
+func (m *Mux) proxyWebSocketSplice(w http.ResponseWriter, r *http.Request, target *muxEndpoint, muxPort int) {
+	dialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	rawBack, err := dialer.DialContext(r.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", target.Port))
+	if err != nil {
+		http.Error(w, "Telegram Web Proxy backend unavailable", http.StatusBadGateway)
+		return
+	}
+	defer rawBack.Close()
+
+	tuneLoopbackTCPConn(rawBack)
+	if bt, ok := rawBack.(*net.TCPConn); ok {
+		_ = bt.SetNoDelay(true)
+	}
+
+	outReq := r.Clone(r.Context())
+	outReq.RequestURI = ""
+	outReq.Close = false
+	outReq.Body = nil
+	outReq.ContentLength = 0
+	outReq.URL.Scheme = "http"
+	outReq.URL.Host = fmt.Sprintf("127.0.0.1:%d", target.Port)
+	outReq.Host = target.Hostname
+	outReq.Header.Del("Host")
+	stripHopByHopExceptUpgrade(outReq.Header, true)
+	if _, ok := outReq.Header["User-Agent"]; !ok {
+		outReq.Header.Set("User-Agent", "")
+	}
+	// Strip forwarding headers before setting normalized X-Forwarded-For (matching ReverseProxy).
+	for _, key := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+		outReq.Header.Del(key)
+	}
+	outReq.Header.Add("X-Awgm-Proxy-Hop", fmt.Sprintf("mux:%d", muxPort))
+
+	// Mirror mux ReverseProxy X-Forwarded-For normalization (tproxy-server requires a single IP).
+	var resolvedIP string
+	for _, hName := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
+		if v := r.Header.Get(hName); v != "" {
+			firstIP := strings.TrimSpace(strings.Split(v, ",")[0])
+			if ip := net.ParseIP(firstIP); ip != nil {
+				resolvedIP = firstIP
+				break
+			}
+		}
+	}
+	if resolvedIP == "" && r.RemoteAddr != "" {
+		if remoteHost, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			if ip := net.ParseIP(remoteHost); ip != nil {
+				resolvedIP = remoteHost
+			}
+		}
+	}
+	if resolvedIP != "" {
+		outReq.Header.Set("X-Forwarded-For", resolvedIP)
+	}
+
+	_ = rawBack.SetDeadline(time.Now().Add(15 * time.Second))
+	if err := outReq.Write(rawBack); err != nil {
+		http.Error(w, "Telegram Web Proxy backend write failed", http.StatusBadGateway)
+		return
+	}
+
+	backBR := bufio.NewReaderSize(rawBack, 4096)
+	var resp *http.Response
+	for attempts := 0; attempts < 5; attempts++ {
+		resp, err = http.ReadResponse(backBR, outReq)
+		if err != nil {
+			http.Error(w, "Telegram Web Proxy backend response failed", http.StatusBadGateway)
+			return
+		}
+		if resp.StatusCode >= 100 && resp.StatusCode <= 199 && resp.StatusCode != http.StatusSwitchingProtocols {
+			_ = resp.Body.Close()
+			resp = nil
+			continue
+		}
+		break
+	}
+	if resp == nil {
+		http.Error(w, "Telegram Web Proxy backend informational overflow", http.StatusBadGateway)
+		return
+	}
+
+	if sToken := resp.Header.Get("X-Session-Token"); sToken != "" {
+		m.cache.recordSession(sToken, target.ID)
+	}
+
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		defer resp.Body.Close()
+		skipH := make(map[string]struct{})
+		for _, cv := range resp.Header.Values("Connection") {
+			for _, f := range strings.Split(cv, ",") {
+				if f = strings.TrimSpace(f); f != "" {
+					skipH[http.CanonicalHeaderKey(f)] = struct{}{}
+				}
+			}
+		}
+		dstH := w.Header()
+		for k, vv := range resp.Header {
+			ck := http.CanonicalHeaderKey(k)
+			if _, drop := skipH[ck]; drop ||
+				ck == "Connection" ||
+				ck == "Keep-Alive" ||
+				ck == "Proxy-Authenticate" ||
+				ck == "Proxy-Authorization" ||
+				ck == "Proxy-Connection" ||
+				ck == "Te" ||
+				ck == "Trailer" ||
+				ck == "Trailers" ||
+				ck == "Transfer-Encoding" ||
+				ck == "Upgrade" {
+				continue
+			}
+			for _, v := range vv {
+				dstH.Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		if _, copyErr := io.Copy(w, resp.Body); copyErr != nil {
+			if r.Context().Value(http.ServerContextKey) != nil {
+				panic(http.ErrAbortHandler)
+			}
+		}
+		return
+	}
+
+	// Verify backend actually upgraded solely to WebSocket (matching ReverseProxy.handleUpgradeResponse).
+	upgradeOK := false
+	for _, uv := range resp.Header.Values("Upgrade") {
+		if !strings.EqualFold(strings.TrimSpace(uv), "websocket") {
+			upgradeOK = false
+			break
+		}
+		upgradeOK = true
+	}
+	if !headerHasToken(resp.Header, "Connection", "upgrade") || !upgradeOK {
+		_ = resp.Body.Close()
+		http.Error(w, "Telegram Web Proxy invalid upgrade protocol", http.StatusBadGateway)
+		return
+	}
+	stripHopByHopExceptUpgrade(resp.Header, false)
+
+	clientConn, clientRW, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		http.Error(w, "WebSocket hijack failed", http.StatusBadGateway)
+		return
+	}
+	defer clientConn.Close()
+
+	if ct, ok := clientConn.(*net.TCPConn); ok {
+		_ = ct.SetNoDelay(true)
+	}
+
+	// Outer middleware headers (e.g. Dispatcher X-CDN-Route / X-Accel-Buffering / Cache-Control)
+	// override backend response headers, preserving WebSocket negotiation headers intact.
+	for k, vv := range w.Header() {
+		if strings.EqualFold(k, "Upgrade") ||
+			strings.EqualFold(k, "Connection") ||
+			strings.EqualFold(k, "Sec-WebSocket-Accept") ||
+			strings.EqualFold(k, "Sec-WebSocket-Protocol") ||
+			strings.EqualFold(k, "Sec-WebSocket-Extensions") {
+			continue
+		}
+		resp.Header.Del(k)
+		for _, v := range vv {
+			resp.Header.Add(k, v)
+		}
+	}
+
+	var hdrBuf bytes.Buffer
+	fmt.Fprintf(&hdrBuf, "HTTP/1.1 %d %s\r\n", resp.StatusCode, http.StatusText(resp.StatusCode))
+	_ = resp.Header.Write(&hdrBuf)
+	hdrBuf.WriteString("\r\n")
+
+	// Keep 15s write deadlines active across both response headers and pre-buffered payload drains.
+	drainDeadline := time.Now().Add(15 * time.Second)
+	_ = clientConn.SetWriteDeadline(drainDeadline)
+	_ = rawBack.SetWriteDeadline(drainDeadline)
+	if _, err := clientConn.Write(hdrBuf.Bytes()); err != nil {
+		return
+	}
+
+	// Flush any pre-buffered WS payload bytes before handing raw *net.TCPConn to splice(2).
+	if n := backBR.Buffered(); n > 0 {
+		if _, err := io.CopyN(clientConn, backBR, int64(n)); err != nil {
+			return
+		}
+	}
+	if clientRW != nil && clientRW.Reader != nil {
+		if n := clientRW.Reader.Buffered(); n > 0 {
+			if _, err := io.CopyN(rawBack, clientRW.Reader, int64(n)); err != nil {
+				return
+			}
+		}
+	}
+
+	_ = clientConn.SetDeadline(time.Time{})
+	_ = rawBack.SetDeadline(time.Time{})
+
+	type closeWriter interface {
+		CloseWrite() error
+	}
+	done := make(chan struct{}, 2)
+	go func() {
+		_, _ = io.Copy(clientConn, rawBack)
+		if cw, ok := clientConn.(closeWriter); ok {
+			_ = cw.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(rawBack, clientConn)
+		if cw, ok := rawBack.(closeWriter); ok {
+			_ = cw.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+
+	<-done
+	// Bound half-close teardown so neither goroutine leaks if a peer drops without FIN.
+	teardownDeadline := time.Now().Add(2 * time.Second)
+	_ = clientConn.SetDeadline(teardownDeadline)
+	_ = rawBack.SetDeadline(teardownDeadline)
+	<-done
 }
 
 // Start starts the Mux HTTP listener on listenPort (default 8085).
@@ -586,10 +944,11 @@ func (m *Mux) StartWithSecrets(listenPort int, eps []WebProxyEndpoint, secrets [
 	}
 
 	addr := fmt.Sprintf("127.0.0.1:%d", listenPort)
-	ln, err := net.Listen("tcp", addr)
+	rawLn, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("mux listen on %s failed: %w", addr, err)
 	}
+	ln := &loopbackBufListener{Listener: rawLn}
 
 	srv := &http.Server{
 		Handler: m,

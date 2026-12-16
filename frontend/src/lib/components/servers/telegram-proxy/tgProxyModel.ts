@@ -72,9 +72,9 @@ export const WEBPROXY_PRESETS: PresetMeta[] = [
 		badge: () => 'KeenDNS',
 		badgeClass: 'badge-purple',
 		is_cdn: false,
-		carrier_mode: 'websocket',
+		carrier_mode: 'websocket-lanes',
 		subtitle: () => m.servers_tg_preset_keendns_subtitle(),
-		specs: () => m.servers_tg_preset_specs({ mode: 'websocket', batch: m.servers_tg_size_mb({ n: 1 }), buffer: m.servers_tg_size_mb({ n: 32 }) }),
+		specs: () => m.servers_tg_preset_specs({ mode: 'websocket-lanes', batch: m.servers_tg_size_kb({ n: 256 }), buffer: m.servers_tg_size_mb({ n: 32 }) }),
 	},
 	{
 		id: 'static_ip',
@@ -88,14 +88,47 @@ export const WEBPROXY_PRESETS: PresetMeta[] = [
 	},
 ];
 
+const KEEN_CLOUD_ZONES = [
+	'.keenetic.pro',
+	'.keenetic.link',
+	'.keenetic.name',
+	'.keenetic.io',
+	'.keenetic.ru',
+	'.keenetic.cloud',
+	'.keenetic.com',
+	'.netcraze.club',
+	'.netcraze.pro',
+	'.netcraze.link',
+	'.netcraze.name',
+	'.netcraze.io',
+	'.netcraze.ru',
+	'.netcraze.net',
+	'.netcraze.cloud',
+	'.netcraze.com',
+	'.crazedns.ru',
+	'.crazedns.net',
+	'.crazedns.com',
+];
+
 function isKeenCloudDomain(host?: string): boolean {
-	const h = (host || '').toLowerCase();
-	return (
-		h.includes('.netcraze.club') ||
-		h.includes('.keenetic.pro') ||
-		h.includes('.keenetic.link') ||
-		h.includes('.keenetic.name')
-	);
+	for (const part of (host || '').split(',')) {
+		let h = part.trim().toLowerCase();
+		if (!h || /[/@?#[\]\s]/.test(h)) continue;
+		const colon = h.lastIndexOf(':');
+		if (colon >= 0) {
+			const port = h.slice(colon + 1);
+			h = h.slice(0, colon);
+			if (!/^\d+$/.test(port) || h.includes(':')) continue;
+		}
+		if (h.endsWith('.')) {
+			h = h.slice(0, -1);
+		}
+		if (!h || h.startsWith('.') || h.includes('..')) continue;
+		if (KEEN_CLOUD_ZONES.some((z) => h.length > z.length && h.endsWith(z))) {
+			return true;
+		}
+	}
+	return false;
 }
 
 export function inferEndpointPreset(
@@ -311,17 +344,41 @@ export function egressEntriesFrom(options: EgressOption[], currentUpstream?: str
 
 /** Подписи выходов на текущем языке. */
 export function egressChoices(entries: EgressEntry[]): EgressChoice[] {
-	return entries.map((e) => ({
-		value: e.value,
-		available: e.available,
-		label: !e.name
-			? EXTERNAL_ACCESS_LABELS.egressDirect
-			: e.current
-				? m.servers_tg_egress_current_iface({ name: e.name })
-				: e.available
-					? e.name
-					: `${e.name}${unavailableSuffix()}`, // formatTelegramEgressLabel срезает именно этот суффикс
-	}));
+	const nameCounts = new Map<string, number>();
+	for (const e of entries) {
+		const key = e.name.trim().toLowerCase();
+		if (key) {
+			nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+		}
+	}
+	return entries.map((e) => {
+		const trimmedName = e.name.trim();
+		if (!trimmedName) {
+			return {
+				value: e.value,
+				available: e.available,
+				label: EXTERNAL_ACCESS_LABELS.egressDirect,
+			};
+		}
+		if (e.current) {
+			return {
+				value: e.value,
+				available: e.available,
+				label: m.servers_tg_egress_current_iface({ name: trimmedName }),
+			};
+		}
+		const key = trimmedName.toLowerCase();
+		const isDup = (nameCounts.get(key) || 0) > 1;
+		const displayName =
+			isDup && e.value && e.value.toLowerCase() !== key && !key.includes(`(${e.value.toLowerCase()})`)
+				? `${trimmedName} (${e.value})`
+				: trimmedName;
+		return {
+			value: e.value,
+			available: e.available,
+			label: e.available ? displayName : `${displayName}${unavailableSuffix()}`, // formatTelegramEgressLabel срезает именно этот суффикс
+		};
+	});
 }
 
 function summarizeUpstream(u: TelegramUpstream, options: EgressChoice[]): string {

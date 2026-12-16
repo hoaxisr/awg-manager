@@ -1,15 +1,28 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
+	"github.com/hoaxisr/awg-manager/internal/testutil"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
@@ -127,5 +140,136 @@ func TestSetupServer_StartsIngressServices(t *testing.T) {
 	end := strings.Index(body[start:], "\n}\n")
 	if start < 0 || end < 0 || !strings.Contains(body[start:start+end], "a.startIngressServices(") {
 		t.Fatal("setupServer не поднимает серверы")
+	}
+}
+
+func TestWiringServer_InProcessDispatcherToMuxWebSocketSpliceE2E(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		gotHops []string
+		gotXFF  string
+		gotHost string
+	)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotHops = append([]string(nil), r.Header.Values("X-Awgm-Proxy-Hop")...)
+		gotXFF = r.Header.Get("X-Forwarded-For")
+		gotHost = r.Host
+		mu.Unlock()
+
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			http.Error(w, "hijack failed", http.StatusInternalServerError)
+			return
+		}
+		defer conn.Close()
+		_, _ = rw.WriteString(
+			"HTTP/1.1 101 Switching Protocols\r\n" +
+				"Upgrade: websocket\r\n" +
+				"Connection: Upgrade\r\n" +
+				"Cache-Control: no-store\r\n" +
+				"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
+		)
+		_ = rw.Flush()
+		_, _ = io.Copy(conn, rw.Reader)
+	}))
+	defer backend.Close()
+
+	bu, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backPort, err := strconv.Atoi(bu.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pick a free port for the real Mux listener so Dispatcher's in-process check matches dynamically.
+	muxPort := testutil.FreePort(t)
+
+	mux := tgwebproxy.NewMux()
+	if err := mux.Start(muxPort, []tgwebproxy.WebProxyEndpoint{
+		{ID: "ep-e2e", Hostname: "edge.example.test", ListenPort: backPort, Enabled: true},
+	}, "0123456789abcdef0123456789abcdef"); err != nil {
+		t.Fatalf("mux start: %v", err)
+	}
+	defer mux.Stop()
+
+	disp := cdndispatcher.NewWithDataDir(t.TempDir(), cdndispatcher.Config{
+		ListenAddr: ":9009",
+		TgTarget:   fmt.Sprintf("http://127.0.0.1:%d", muxPort),
+		Routes: []cdndispatcher.CDNRouteRule{
+			{ID: "r-e2e", Domain: "edge.example.test", RouteTelegram: true, Enabled: true},
+		},
+	})
+	var inProcHits atomic.Int32
+	disp.SetInProcessTgMux(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inProcHits.Add(1)
+		mux.ServeHTTP(w, r)
+	}), mux.ListenPort)
+
+	dispSrv := httptest.NewServer(disp)
+	defer dispSrv.Close()
+
+	conn, err := net.DialTimeout("tcp", dispSrv.Listener.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial dispatcher: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	_, _ = conn.Write([]byte(
+		"GET /api/v1/ws HTTP/1.1\r\n" +
+			"Host: edge.example.test\r\n" +
+			"Connection: Upgrade, X-Awgm-Proxy-Hop\r\n" +
+			"Upgrade: websocket\r\n" +
+			"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+			"Sec-WebSocket-Version: 13\r\n" +
+			"X-Forwarded-For: 203.0.113.42, 198.51.100.1\r\n\r\n",
+	))
+
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("read 101: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("expected 101, got %d", resp.StatusCode)
+	}
+	if inProcHits.Load() != 1 {
+		t.Fatalf("expected in-process Mux fast path (inProcHits=1), got %d", inProcHits.Load())
+	}
+	if resp.Header.Get("X-CDN-Route") != "tgwebproxy" ||
+		resp.Header.Get("X-Accel-Buffering") != "no" ||
+		resp.Header.Get("Pragma") != "no-cache" ||
+		resp.Header.Get("Expires") != "0" ||
+		!strings.Contains(resp.Header.Get("Cache-Control"), "no-transform") {
+		t.Fatalf("expected all 5 Dispatcher headers overriding backend on 101, got %v", resp.Header)
+	}
+
+	mu.Lock()
+	hopsJoined := strings.Join(gotHops, ",")
+	xff, host := gotXFF, gotHost
+	mu.Unlock()
+	if !strings.Contains(hopsJoined, "dispatcher::9009") || !strings.Contains(hopsJoined, fmt.Sprintf("mux:%d", muxPort)) {
+		t.Fatalf("expected both dispatcher and mux hops, got %q", hopsJoined)
+	}
+	if xff != "203.0.113.42" || host != "edge.example.test" {
+		t.Fatalf("unexpected backend metadata: xff=%q host=%q", xff, host)
+	}
+
+	payload := bytes.Repeat([]byte("E2E-SPLICE-DATA!"), 4096) // 64 KiB
+	go func() {
+		_, _ = conn.Write(payload)
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+	echoed, err := io.ReadAll(br)
+	if err != nil {
+		t.Fatalf("read echoed bytes: %v", err)
+	}
+	if !bytes.Equal(echoed, payload) {
+		t.Fatalf("echoed bytes mismatch: got %d, want %d", len(echoed), len(payload))
 	}
 }
