@@ -8,14 +8,13 @@ import { locale } from '$lib/i18n';
 vi.mock('$app/stores', () => ({
 	page: readable({ url: new URL('http://router.local/') }),
 }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
-const baseProps = {
+const props = {
 	authenticated: true,
-	username: 'admin',
-	currentVersion: '2.20.0',
-	onLogout: () => {},
-	onOpenDonate: () => {},
+	onToggleMobileMenu: () => {},
+	mobileMenuOpen: false,
+	onOpenDrawer: () => {},
+	drawerOpen: false,
 };
 
 afterEach(() => {
@@ -23,32 +22,35 @@ afterEach(() => {
 	localStorage.clear();
 });
 
-describe('AppHeader i18n', () => {
-	it('меню и кнопки шапки переключаются на английский без перемонтирования', async () => {
-		render(AppHeader, { props: baseProps });
-
-		expect(screen.getByText('ТУННЕЛИ')).toBeTruthy();
-		expect(screen.getByText('НАСТРОЙКИ')).toBeTruthy();
-		expect(screen.getByRole('navigation', { name: 'Главная навигация' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Выйти' })).toBeTruthy();
-		expect(screen.getByRole('link', { name: 'Терминал' })).toBeTruthy();
-
-		locale.set('en');
-		flushSync();
-
-		expect(screen.getByText('TUNNELS')).toBeTruthy();
-		expect(screen.getByText('SETTINGS')).toBeTruthy();
-		expect(screen.queryByText('ТУННЕЛИ')).toBeNull();
-		expect(screen.getByRole('navigation', { name: 'Main navigation' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Log out' })).toBeTruthy();
-		expect(screen.getByRole('link', { name: 'Terminal' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Support the project' })).toBeTruthy();
-
-		// Мобильное меню: подписи в обычном регистре, «Выйти» — тоже переведено.
-		await fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
-		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
-		expect(mobileNav.textContent).toContain('Tunnels');
-		expect(mobileNav.textContent).toContain('Log out');
+describe('AppHeader', () => {
+	it('надпись, индикатор, колокольчик и шестерёнка', () => {
+		render(AppHeader, { props });
+		const brand = screen.getByRole('link', { name: 'AWG MANAGER' });
+		expect(brand.getAttribute('href')).toBe('/');
+		expect(screen.getByRole('button', { name: 'Уведомления' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Панель настроек' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Меню' })).toBeTruthy();
 	});
 
+	it('без входа — только надпись', () => {
+		render(AppHeader, { props: { ...props, authenticated: false } });
+		expect(screen.getByRole('link', { name: 'AWG MANAGER' })).toBeTruthy();
+		expect(screen.queryByRole('button')).toBeNull();
+	});
+
+	it('шестерёнка вызывает onOpenDrawer', async () => {
+		const onOpenDrawer = vi.fn();
+		render(AppHeader, { props: { ...props, onOpenDrawer } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Панель настроек' }));
+		expect(onOpenDrawer).toHaveBeenCalledTimes(1);
+	});
+
+	it('i18n aria-подписи переключаются ru→en', () => {
+		render(AppHeader, { props: { ...props, mobileMenuOpen: true } });
+		expect(screen.getByRole('button', { name: 'Закрыть меню' })).toBeTruthy();
+		locale.set('en');
+		flushSync();
+		expect(screen.getByRole('button', { name: 'Settings panel' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Close menu' })).toBeTruthy();
+	});
 });

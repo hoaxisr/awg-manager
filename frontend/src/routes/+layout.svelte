@@ -39,20 +39,17 @@
 	import type { UpdateInfo } from '$lib/types';
 	import LoginForm from '$lib/components/LoginForm.svelte';
 	import { Modal } from '$lib/components/ui';
-	import { AppHeader } from '$lib/components/layout';
+	import { AppShell } from '$lib/components/layout';
 	import { RoutesMigrationBanner } from '$lib/components/routesmigrate';
 	import '../app.css';
 
 	let { children }: { children: Snippet } = $props();
 
-	let mobileMenuOpen = $state(false);
 	let booting = $state(false);
 
 	let backendOffline = $derived(!$serverOnline);
 
 	let updateInfo = $state<UpdateInfo | null>(null);
-	/** idle | loading | done — чтобы в шапке не мигал бейдж при первом checkUpdate. */
-	let updateFetchState = $state<'idle' | 'loading' | 'done'>('idle');
 	const currentVersion = $derived(updateInfo?.currentVersion ?? '');
 	const isPreRelease = $derived(
 		currentVersion.includes('-rc') ||
@@ -287,14 +284,12 @@
 		}
 	});
 
-	// Fetch update info when authenticated (placeholder in header until done)
+	// Fetch update info when authenticated
 	$effect(() => {
 		if (!$isAuthenticated) {
 			updateInfo = null;
-			updateFetchState = 'idle';
 			return;
 		}
-		updateFetchState = 'loading';
 		let cancelled = false;
 		api.checkUpdate()
 			.then((info) => {
@@ -302,9 +297,6 @@
 			})
 			.catch(() => {
 				if (!cancelled) updateInfo = null;
-			})
-			.finally(() => {
-				if (!cancelled) updateFetchState = 'done';
 			});
 		return () => {
 			cancelled = true;
@@ -359,55 +351,51 @@
 		<div class="loading-spinner"></div>
 	</div>
 {:else}
-	<AppHeader
+	<AppShell
 		authenticated={$isAuthenticated}
 		authDisabled={$auth.authDisabled}
-		username={$auth.login}
 		{currentVersion}
-		versionPending={$isAuthenticated && updateFetchState === 'loading'}
-		{hasUpdate}
 		{isPreRelease}
-		bind:mobileMenuOpen
+		updateAvailable={hasUpdate}
 		onLogout={() => auth.logout()}
 		onOpenDonate={openDonateModal}
-	/>
-
-	{#if !$isAuthenticated && $page.url.pathname !== '/terms'}
-		<LoginForm />
-	{:else}
-		{#if $isAuthenticated}
-			<RoutesMigrationBanner />
-		{/if}
-		<main class="main">
-			{@render children()}
-		</main>
-
-		<div class="toast-container">
-			{#if $notifications.length > 1}
-				<button class="toast-dismiss-all" onclick={() => notifications.clearAll()}>
-					{m.app_toast_dismiss_all({ count: $notifications.length })}
-				</button>
+	>
+		{#if !$isAuthenticated && $page.url.pathname !== '/terms'}
+			<LoginForm />
+		{:else}
+			{#if $isAuthenticated}
+				<RoutesMigrationBanner />
 			{/if}
-			{#each $notifications as notification (notification.id)}
-				<div class="toast toast-{notification.type}">
-					<button
-						type="button"
-						class="toast-message"
-						onclick={() => notifications.remove(notification.id)}
-						aria-label={m.app_toast_dismiss_aria()}
-					>{notification.message}</button>
-					{#if notification.action}
-						<a
-							class="toast-action"
-							href={notification.action.href}
-							onclick={() => notifications.remove(notification.id)}
-						>{notification.action.label}</a>
-					{/if}
-				</div>
-			{/each}
-		</div>
+			<main class="main">
+				{@render children()}
+			</main>
 
-	{/if}
+			<div class="toast-container">
+				{#if $notifications.length > 1}
+					<button class="toast-dismiss-all" onclick={() => notifications.clearAll()}>
+						{m.app_toast_dismiss_all({ count: $notifications.length })}
+					</button>
+				{/if}
+				{#each $notifications as notification (notification.id)}
+					<div class="toast toast-{notification.type}">
+						<button
+							type="button"
+							class="toast-message"
+							onclick={() => notifications.remove(notification.id)}
+							aria-label={m.app_toast_dismiss_aria()}
+						>{notification.message}</button>
+						{#if notification.action}
+							<a
+								class="toast-action"
+								href={notification.action.href}
+								onclick={() => notifications.remove(notification.id)}
+							>{notification.action.label}</a>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		{/if}
+	</AppShell>
 
 	<Modal
 		open={$donateModalOpen}

@@ -253,6 +253,11 @@
   --sbx-status-dot: 8px;
   --sbx-status-dot-dense: 6px;
 
+  /* Шапка (fixed) и меню слева — размеры каркаса. */
+  --app-header-height: 64px;
+  --app-sidebar-width: 264px;
+  --app-sidebar-width-mini: 64px;
+
   /* Page / header gutters. */
   --layout-gutter-x: 1.5rem;
   --layout-gutter-y: 1.5rem;

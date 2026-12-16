@@ -1,0 +1,91 @@
+<!-- Каркас страницы: шапка (fixed) + меню слева + содержимое; без входа — только шапка.
+     Состояние мобильного меню и панели по шестерёнке живёт здесь. -->
+<script lang="ts">
+	import type { Snippet } from 'svelte';
+	import { navCollapsed } from '$lib/stores/navCollapsed';
+	import AppHeader from './AppHeader.svelte';
+	import AppSidebar from './AppSidebar.svelte';
+	import AppDrawer from './AppDrawer.svelte';
+
+	interface Props {
+		authenticated: boolean;
+		authDisabled: boolean;
+		currentVersion: string;
+		isPreRelease: boolean;
+		updateAvailable: boolean;
+		onLogout: () => void;
+		onOpenDonate: () => void;
+		children: Snippet;
+	}
+
+	let { authenticated, authDisabled, currentVersion, isPreRelease, updateAvailable, onLogout, onOpenDonate, children }: Props =
+		$props();
+
+	let mobileMenuOpen = $state(false);
+	let drawerOpen = $state(false);
+</script>
+
+<AppHeader
+	{authenticated}
+	{mobileMenuOpen}
+	onToggleMobileMenu={() => (mobileMenuOpen = !mobileMenuOpen)}
+	{drawerOpen}
+	onOpenDrawer={() => (drawerOpen = !drawerOpen)}
+/>
+
+{#if authenticated}
+	<div class="sidebar-slot">
+		<AppSidebar mobileOpen={mobileMenuOpen} onCloseMobile={() => (mobileMenuOpen = false)} {updateAvailable} />
+	</div>
+	<AppDrawer
+		open={drawerOpen}
+		onClose={() => (drawerOpen = false)}
+		{authDisabled}
+		{currentVersion}
+		{isPreRelease}
+		{onLogout}
+		onOpenDonate={() => {
+			drawerOpen = false;
+			onOpenDonate();
+		}}
+	/>
+{/if}
+
+<div class="shell-content" class:with-sidebar={authenticated} class:mini={$navCollapsed}>
+	{@render children()}
+</div>
+
+<style>
+	.sidebar-slot {
+		position: fixed;
+		top: var(--app-header-height);
+		bottom: 0;
+		left: 0;
+		z-index: var(--z-sticky-secondary);
+	}
+
+	.shell-content {
+		padding-top: var(--app-header-height);
+		transition: margin-left 0.15s;
+	}
+
+	.shell-content.with-sidebar {
+		margin-left: var(--app-sidebar-width);
+	}
+
+	.shell-content.with-sidebar.mini {
+		margin-left: var(--app-sidebar-width-mini);
+	}
+
+	@media (max-width: 960px) {
+		/* Выезжающее меню — поверх оверлеев страницы (слот fixed задаёт свой контекст наложения). */
+		.sidebar-slot {
+			z-index: var(--z-drawer);
+		}
+
+		.shell-content.with-sidebar,
+		.shell-content.with-sidebar.mini {
+			margin-left: 0;
+		}
+	}
+</style>

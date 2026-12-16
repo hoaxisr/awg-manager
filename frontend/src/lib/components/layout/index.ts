@@ -9,3 +9,5 @@ export { default as DevelopFeedbackFab } from './DevelopFeedbackFab.svelte';
 export { default as NotificationCenter } from './NotificationCenter.svelte';
 export { default as SaveStatusLed } from './SaveStatusLed.svelte';
 export { default as AppSidebar } from './AppSidebar.svelte';
+export { default as AppShell } from './AppShell.svelte';
+export { default as AppDrawer } from './AppDrawer.svelte';

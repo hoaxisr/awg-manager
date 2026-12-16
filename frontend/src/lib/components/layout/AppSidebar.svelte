@@ -161,10 +161,10 @@
 		.sidebar.mobile-open {
 			display: flex;
 			position: fixed;
-			top: var(--app-header-height, 64px);
+			top: var(--app-header-height);
 			bottom: 0;
 			left: 0;
-			z-index: 41;
+			z-index: var(--z-drawer);
 		}
 
 		.sidebar.mobile-open .hide {
@@ -174,8 +174,8 @@
 		.shade {
 			display: block;
 			position: fixed;
-			inset: var(--app-header-height, 64px) 0 0 0;
-			z-index: 40;
+			inset: var(--app-header-height) 0 0 0;
+			z-index: var(--z-drawer-backdrop);
 			border: none;
 			background: rgba(0, 0, 0, 0.25);
 		}
