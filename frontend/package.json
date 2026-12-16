@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@fontsource/ibm-plex-mono": "^5.2.7",
-    "@fontsource/ibm-plex-sans": "^5.2.8",
+    "@fontsource/roboto": "^5.3.1",
     "@inlang/paraglide-js": "2.25.4",
     "@inlang/plugin-message-format": "4.4.4",
     "@lucide/svelte": "1.25.0",
