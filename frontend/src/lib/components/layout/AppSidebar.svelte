@@ -77,6 +77,7 @@
 		background: var(--color-bg-tertiary);
 		border-right: 1px solid var(--color-border);
 		overflow-y: auto;
+		scrollbar-width: thin;
 		transition: width 0.15s;
 	}
 

@@ -41,6 +41,7 @@
 </div>
 
 <style>
+  /* ndw: card/ndwu-card.tokens.scss — bg gray-0, border gray-20, radius-L; тени у карточки кита нет */
   .card {
     border: 1px solid var(--color-border);
     border-radius: var(--radius);
@@ -56,7 +57,7 @@
 
   .variant-default {
     background: var(--color-bg-secondary);
-    box-shadow: var(--shadow);
+    color: var(--ndwu-color-gray-80);
   }
 
   .variant-nested {

@@ -79,8 +79,8 @@
     justify-content: center;
     background: transparent;
     border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    color: var(--color-text-muted);
+    border-radius: 6px; /* ndw: radius-M */
+    color: var(--ndwu-color-gray-40); /* ndw: button/icon-button/ndwu-icon-button.tokens.scss — flat */
     cursor: pointer;
     transition: background var(--t-fast) ease, color var(--t-fast) ease;
     text-decoration: none;
@@ -99,13 +99,13 @@
   .size-md { width: 32px; height: 32px; }
 
   .variant-default:hover:not(:disabled):not(.is-disabled) {
-    background: var(--color-bg-hover);
-    color: var(--color-accent);
+    background: var(--ndwu-color-brand-5);
+    color: var(--ndwu-color-gray-80);
   }
 
   .variant-danger:hover:not(:disabled):not(.is-disabled) {
-    background: rgba(247, 118, 142, 0.1);
-    color: var(--color-error);
+    background: var(--ndwu-color-red-10);
+    color: var(--ndwu-color-red-50);
   }
 
   .variant-warm:hover:not(:disabled):not(.is-disabled) {

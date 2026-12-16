@@ -403,6 +403,7 @@ label {
 }
 
 /* Cards */
+/* ndw: card/ndwu-card.tokens.scss, card/ndwu-card.component.scss — size S: padding 16, radius-L */
 .card {
 	background: var(--bg-secondary);
 	border: 1px solid var(--border);
@@ -420,30 +421,43 @@ label {
 	border-bottom: 1px solid var(--border);
 }
 
-/* Status badges */
+/* Таблицы (по снимкам роутера): строка заголовков на подложке, 500; строки через линию 1px.
+   :where — нулевой вес, стили таблиц в компонентах перебивают. */
+:where(th) {
+	background: var(--color-bg-tertiary);
+	font-weight: 500;
+}
+
+:where(th, td) {
+	border-bottom: 1px solid var(--color-border);
+}
+
+/* Status badges — ndw: tag/ndwu-tag.tokens.scss (тон — фон и рамка, текст gray-80) */
 .badge {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.25rem;
-	padding: 0.25rem 0.5rem;
-	border-radius: var(--radius-sm);
+	padding: 0.125rem 0.5rem;
+	border: 1px solid transparent;
+	border-radius: 12px;
 	font-size: 0.75rem;
-	font-weight: 500;
+	font-weight: 400;
+	color: var(--ndwu-color-gray-80);
 }
 
 .badge-success {
-	background: rgba(158, 206, 106, 0.15);
-	color: var(--success);
+	background: var(--ndwu-color-green-10);
+	border-color: var(--ndwu-color-green-15);
 }
 
 .badge-error {
-	background: rgba(247, 118, 142, 0.15);
-	color: var(--error);
+	background: var(--ndwu-color-red-10);
+	border-color: var(--ndwu-color-red-15);
 }
 
 .badge-warning {
-	background: rgba(224, 175, 104, 0.15);
-	color: var(--warning);
+	background: var(--ndwu-color-yellow-10);
+	border-color: var(--ndwu-color-yellow-15);
 }
 
 /* Layout utilities */

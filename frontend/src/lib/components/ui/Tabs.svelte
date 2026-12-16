@@ -493,6 +493,8 @@
         border-bottom: 1px solid var(--border);
     }
 
+    /* ndw: tabs/ndwu-tabs.tokens.scss — текст gray-80, наведение gray-60, выбранная — brand-50
+       (подчёркивание вместо заливки brand-10: вкладки страниц в роутере подчёркнутые) */
     .tab {
         display: flex;
         align-items: center;
@@ -501,16 +503,16 @@
         background: none;
         border: none;
         border-bottom: 2px solid transparent;
-        color: var(--text-muted);
+        color: var(--ndwu-color-gray-80);
         font-size: 0.875rem;
-        font-weight: 500;
+        font-weight: 400;
         cursor: pointer;
         white-space: nowrap;
         transition: color 0.15s, border-color 0.15s;
     }
 
     .tab:hover:not(:disabled) {
-        color: var(--text-primary);
+        color: var(--ndwu-color-gray-60);
     }
 
     .tab:disabled,
@@ -520,8 +522,9 @@
     }
 
     .tab.active {
-        color: var(--text-primary);
-        border-bottom-color: var(--accent);
+        color: var(--ndwu-color-gray-80);
+        font-weight: 500;
+        border-bottom-color: var(--ndwu-color-brand-50);
     }
 
     .menu-tab-wrap {

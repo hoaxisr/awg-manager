@@ -48,10 +48,12 @@
         min-width: 0;
     }
 
+    /* ndw: styles/typography.scss — H2 32/38, на узком экране 28/33 */
     .page-header h1 {
-        font-size: 1.5rem;
-        font-weight: 600;
-        color: var(--text-primary);
+        font-size: 32px;
+        line-height: 38px;
+        font-weight: 400;
+        color: var(--ndwu-color-gray-80);
         margin: 0;
     }
 
@@ -78,6 +80,11 @@
        mirrors the `.setting-row` / `.section-header` patterns already
        in app.css. */
     @media (max-width: 768px) {
+        .page-header h1 {
+            font-size: 28px;
+            line-height: 33px;
+        }
+
         .page-header {
             flex-direction: column;
             align-items: stretch;
