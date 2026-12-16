@@ -374,3 +374,13 @@ export interface PingLogEntry {
 }
 
 // #endregion
+
+/** Период «Монитора трафика». */
+export type MonitorPeriod = '3m' | '1h' | '3h' | '24h';
+
+/** GET /traffic/monitor: объём туннеля по равным интервалам (t — начало, unix с). */
+export interface TrafficMonitorData {
+	period: MonitorPeriod;
+	stepSec: number;
+	tunnels: { id: string; name: string; buckets: { t: number; rx: number; tx: number }[] }[];
+}

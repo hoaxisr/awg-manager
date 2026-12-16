@@ -15,6 +15,8 @@ import type {
 	PingLogEntry,
 	SpeedTestResult,
 	SystemTunnel,
+	MonitorPeriod,
+	TrafficMonitorData,
 	TunnelListItem,
 	TunnelReferencedError
 } from '$lib/types';
@@ -66,6 +68,10 @@ export class TunnelsClient extends CoreClient {
 		return this.request(
 			`/tunnels/traffic?id=${encodeURIComponent(id)}&period=${encodeURIComponent(period)}`
 		);
+	}
+
+	async getTrafficMonitor(period: MonitorPeriod): Promise<TrafficMonitorData> {
+		return this.request(`/traffic/monitor?period=${period}`);
 	}
 
 	protected throwTunnelReferencedFrom409(body: unknown, fallbackId: string): never {

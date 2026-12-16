@@ -8026,6 +8026,8 @@
 	"overview_card_down": "Ниже",
 	"overview_card_reset": "Вернуть по умолчанию",
 	"nav_item_overview": "Обзор",
+	"nav_item_traffic": "Монитор трафика",
+	"traffic_monitor_desc": "Сколько трафика прошло через каждый туннель: столбцы по времени и средняя скорость за выбранный период.",
 	"nav_item_connections": "Соединения",
 	"nav_item_pingcheck": "Пингчек",
 	"nav_item_tunnels": "Туннели",

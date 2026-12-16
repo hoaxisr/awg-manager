@@ -6,6 +6,7 @@ const at = (href: string) => activeNavItemId(new URL('http://r' + href));
 
 const TABLE: [string, string][] = [
 	['overview', '/'],
+	['traffic', '/traffic'],
 	['connections', '/diagnostics?tab=connections'],
 	['pingcheck', '/diagnostics?tab=monitoring'],
 	['tunnels', '/tunnels'],

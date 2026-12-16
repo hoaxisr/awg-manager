@@ -7748,6 +7748,8 @@
 	"overview_card_down": "Move down",
 	"overview_card_reset": "Restore default order",
 	"nav_item_overview": "Overview",
+	"nav_item_traffic": "Traffic monitor",
+	"traffic_monitor_desc": "How much traffic went through each tunnel: bars over time and average speed for the selected period.",
 	"nav_item_connections": "Connections",
 	"nav_item_pingcheck": "Ping check",
 	"nav_item_tunnels": "Tunnels",
