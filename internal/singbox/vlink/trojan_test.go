@@ -117,3 +117,48 @@ func TestParseTrojan_HeaderTypeWithoutTLS(t *testing.T) {
 		t.Errorf("transport=%v, want type=http path=/p", tr)
 	}
 }
+
+func TestParseTrojan_PasswordWithColon(t *testing.T) {
+	cases := []struct {
+		name string
+		link string
+		want string
+	}{
+		{
+			name: "user_and_secret",
+			link: "trojan://user:secret@example.com:443?security=tls&sni=h.example.com#srv",
+			want: "user:secret",
+		},
+		{
+			name: "leading_colon",
+			link: "trojan://:secret@example.com:443?security=tls&sni=h.example.com#srv",
+			want: ":secret",
+		},
+		{
+			name: "trailing_colon",
+			link: "trojan://secret:@example.com:443?security=tls&sni=h.example.com#srv",
+			want: "secret:",
+		},
+		{
+			name: "multiple_colons",
+			link: "trojan://a:b:c@example.com:443?security=tls&sni=h.example.com#srv",
+			want: "a:b:c",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseLink(tc.link)
+			if err != nil {
+				t.Fatalf("ParseLink(%q) err: %v", tc.link, err)
+			}
+			var ob map[string]any
+			if err := json.Unmarshal(got.Outbound, &ob); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if ob["password"] != tc.want {
+				t.Errorf("password=%q, want %q", ob["password"], tc.want)
+			}
+		})
+	}
+}
