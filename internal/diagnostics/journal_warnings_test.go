@@ -181,3 +181,27 @@ func TestCollectJournalWarningBucketNormalizesNilEntriesAndLimit(t *testing.T) {
 		t.Fatalf("Truncated = true, want false for empty bucket")
 	}
 }
+
+// Неудачный вход пишет WARN с логином в target; отчёт уходит в публичный
+// инцидент, поэтому логин скрывается. Буфер журнала при этом не трогается.
+func TestCollectJournalWarningBucketMasksLoginTarget(t *testing.T) {
+	entries := []logging.LogEntry{
+		{Level: "warn", Group: logging.GroupSystem, Subgroup: logging.SubAuth, Action: "login", Target: "admin-secret"},
+		{Level: "warn", Group: logging.GroupSystem, Subgroup: logging.SubAuth, Action: "login-throttle", Target: "10.0.0.5"},
+	}
+	fake := &fakeJournalWarningsLogService{
+		logs:   map[logging.Bucket][]logging.LogEntry{logging.BucketApp: entries},
+		totals: map[logging.Bucket]int{logging.BucketApp: 2},
+	}
+	got := NewRunner(Deps{LogService: fake}).collectJournalWarningBucket(logging.BucketApp, 0)
+
+	if got.Entries[0].Target == "admin-secret" {
+		t.Fatal("login leaked into report")
+	}
+	if got.Entries[1].Target != "10.0.0.5" {
+		t.Fatalf("non-login target changed: %q", got.Entries[1].Target)
+	}
+	if entries[0].Target != "admin-secret" {
+		t.Fatal("journal buffer entry mutated")
+	}
+}

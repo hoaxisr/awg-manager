@@ -276,6 +276,11 @@ func (a *anonymizer) registerSensitiveFromLogEntry(entry logging.LogEntry) {
 }
 
 func (a *anonymizer) registerFromReport(report *Report) {
+	if report.Firc != nil {
+		for _, g := range report.Firc.Groups {
+			a.registerHostsFromOutput(g.Name)
+		}
+	}
 	for i := range report.Tunnels {
 		t := &report.Tunnels[i]
 

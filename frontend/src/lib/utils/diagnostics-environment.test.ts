@@ -15,7 +15,7 @@ vi.hoisted(() => {
 	});
 });
 import { routerClientRows, type RouterClientContext } from './about-device';
-import { reportClientRows, sanitizeClientRows } from './diagnostics-environment';
+import { reportClientRows, sanitizeClientRows, sanitizeRouterClientContext } from './diagnostics-environment';
 
 const MAC = 'aa:bb:cc:dd:ee:ff';
 const HOSTNAME = 'secret-laptop';
@@ -54,5 +54,23 @@ describe('маскирование клиента в отчёте окружен
 
 	it('строки отчёта целиком не содержат исходных значений', () => {
 		expect(leaked(reportClientRows(ctx))).toEqual([]);
+	});
+});
+
+describe('IP клиента в отчёте окружения', () => {
+	const PUBLIC = '203.0.113.9';
+	const pub: RouterClientContext = {
+		...ctx,
+		clientIP: PUBLIC,
+		device: { ...ctx.device!, ip: PUBLIC },
+	};
+
+	it('публичный IP (панель открыта с WAN) скрыт и в строках, и в сыром контексте', () => {
+		expect(JSON.stringify(reportClientRows(pub))).not.toContain(PUBLIC);
+		expect(JSON.stringify(sanitizeRouterClientContext(pub))).not.toContain(PUBLIC);
+	});
+
+	it('адрес LAN остаётся — по нему разбирают политику клиента', () => {
+		expect(JSON.stringify(reportClientRows(ctx))).toContain('192.168.1.42');
 	});
 });

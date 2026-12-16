@@ -199,6 +199,8 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 		SingboxSubMembers:    s.singboxSubMembersFn,
 		SingboxConfigPreview: s.singboxConfigPreviewFn,
 		AppLogger:            s.loggingService,
+		Firc:                 s.fircReader,
+		FircDetect:           s.fircDetect,
 	})
 	h.diagHandler = api.NewDiagnosticsHandler(h.diagRunner)
 	h.orphanIfaceHandler = api.NewOrphanIfaceHandler(s.orphanExclusiveFn, s.orphanNDMS, s.loggingService)

@@ -42,8 +42,13 @@ func (r *Runner) collectJournalWarningBucket(bucket logging.Bucket, limit int) J
 		limit,
 		0,
 	)
-	if logs == nil {
-		logs = []logging.LogEntry{}
+	// Копия: записи ниже правятся, а срез может делить память с буфером журнала.
+	logs = append([]logging.LogEntry{}, logs...)
+	for i := range logs {
+		// Неудачный вход пишет логин в target, а отчёт прикладывают к публичному инциденту.
+		if logs[i].Subgroup == logging.SubAuth && logs[i].Action == "login" {
+			logs[i].Target = "***"
+		}
 	}
 
 	stats := r.deps.LogService.GetBucketStats(bucket)
