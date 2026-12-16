@@ -7734,6 +7734,7 @@
 	"overview_system_version": "Version",
 	"overview_system_update": "Update",
 	"overview_system_firmware": "Firmware",
+	"overview_traffic_empty": "No running tunnels",
 	"overview_card_drag": "Drag",
 	"overview_card_menu": "Actions",
 	"overview_card_up": "Move up",

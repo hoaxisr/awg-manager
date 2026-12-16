@@ -8012,6 +8012,7 @@
 	"overview_system_version": "Версия",
 	"overview_system_update": "Обновить",
 	"overview_system_firmware": "Прошивка",
+	"overview_traffic_empty": "Нет включённых туннелей",
 	"overview_card_drag": "Перетащить",
 	"overview_card_menu": "Действия",
 	"overview_card_up": "Выше",
