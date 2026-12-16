@@ -23,7 +23,8 @@ export function averages(d: TrafficMonitorData): { id: string; name: string; rx:
 		.sort((a, b) => b.rx + b.tx - (a.rx + a.tx));
 }
 
-const PALETTE = ['violet', 'cyan', 'red', 'yellow', 'green', 'brand'];
+// cyan нет: в тёмной палитре ndw-ui-kit всё семейство cyan — #ffffff.
+const PALETTE = ['violet', 'brand', 'red', 'yellow', 'green'];
 
 /** Цвет туннеля по его месту в ответе — одинаковый в столбцах, кольце и списке. */
 export function tunnelColor(index: number): string {

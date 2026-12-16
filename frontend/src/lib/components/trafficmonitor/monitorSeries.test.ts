@@ -39,6 +39,9 @@ describe('tunnelColor', () => {
 	it('цвета по кругу из токенов', () => {
 		expect(tunnelColor(0)).toMatch(/^var\(--ndwu-color-/);
 		expect(tunnelColor(0)).not.toBe(tunnelColor(1));
-		expect(tunnelColor(0)).toBe(tunnelColor(6));
+		expect(tunnelColor(0)).toBe(tunnelColor(5));
+	});
+	it('без cyan: в тёмной палитре ndw-ui-kit всё семейство cyan — #ffffff', () => {
+		for (let i = 0; i < 10; i++) expect(tunnelColor(i)).not.toContain('cyan');
 	});
 });
