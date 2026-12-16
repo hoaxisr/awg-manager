@@ -8018,5 +8018,7 @@
 	"nav_item_system": "Система",
 	"nav_item_logs": "Журнал",
 	"nav_item_report": "Диагностический отчёт",
-	"nav_item_backup": "Бэкап"
+	"nav_item_backup": "Бэкап",
+	"nav_hide_menu": "Скрыть меню",
+	"nav_show_menu": "Показать меню"
 }

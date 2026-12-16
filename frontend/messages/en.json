@@ -7740,5 +7740,7 @@
 	"nav_item_system": "System",
 	"nav_item_logs": "Log",
 	"nav_item_report": "Diagnostic report",
-	"nav_item_backup": "Backup"
+	"nav_item_backup": "Backup",
+	"nav_hide_menu": "Hide menu",
+	"nav_show_menu": "Show menu"
 }
