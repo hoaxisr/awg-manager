@@ -76,7 +76,6 @@
 				<li>{m.terms_s7_li1()}</li>
 				<li>{m.terms_s7_li2()}</li>
 				<li>{m.terms_s7_li3()}</li>
-				<li>{m.terms_s7_li4()}</li>
 				<li>{m.terms_s7_li5()}</li>
 				<li style="opacity: 0.5;">{m.terms_s7_li6()}</li>
 			</ol>

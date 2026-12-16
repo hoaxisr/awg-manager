@@ -11,27 +11,10 @@
 	import { settings } from '$lib/stores/settings';
 	import ConnectionsTab from './ConnectionsTab.svelte';
 	import ChecksTab from './ChecksTab.svelte';
-	import AboutDeviceTab from './AboutDeviceTab.svelte';
+	import { initialDiagnosticsTab, type ActiveTab } from './initialTab';
 	import DnsInfoTab from './DnsInfoTab.svelte';
 	import KeenDnsCloudTab from './KeenDnsCloudTab.svelte';
 	import { MonitoringTab } from '$lib/components/pingcheck';
-
-	type ActiveTab = 'logs' | 'monitoring' | 'connections' | 'checks' | 'about' | 'warpscout' | 'dns' | 'system' | 'keendns';
-
-	function initialDiagnosticsTab(): ActiveTab {
-		const tab = $page.url.searchParams.get('tab');
-
-		if (tab === 'monitoring') return 'monitoring';
-		if (tab === 'connections') return 'connections';
-		if (tab === 'checks') return 'checks';
-		if (tab === 'about') return 'about';
-		if (tab === 'warpscout') return 'warpscout';
-		if (tab === 'dns') return 'dns';
-		if (tab === 'system') return 'system';
-		if (tab === 'keendns') return 'keendns';
-
-		return 'logs';
-	}
 
 	function singboxKind(protocol: string, security?: string): string {
 		if (protocol === 'vless' && security === 'reality') return 'xray';
@@ -41,7 +24,7 @@
 		return protocol;
 	}
 
-	let activeTab = $state<ActiveTab>(initialDiagnosticsTab());
+	let activeTab = $state<ActiveTab>(initialDiagnosticsTab($page.url.searchParams.get('tab')));
 	let tunnels = $state<DiagnosticsTargetSeed[]>([]);
 
 	const tabLabels = $derived<Record<ActiveTab, string>>({
@@ -49,7 +32,6 @@
 		monitoring: m.diag_tab_monitoring(),
 		connections: m.diag_tab_connections(),
 		checks: m.diag_tab_checks(),
-		about: m.diag_tab_about(),
 		warpscout: m.diag_tab_warpscout(),
 		dns: m.diag_tab_dns(),
 		system: m.diag_tab_system(),
@@ -61,7 +43,6 @@
 		{ id: 'monitoring', label: tabLabels.monitoring },
 		{ id: 'connections', label: tabLabels.connections },
 		{ id: 'checks', label: tabLabels.checks },
-		{ id: 'about', label: tabLabels.about },
 		{ id: 'warpscout', label: tabLabels.warpscout },
 		{ id: 'keendns', label: tabLabels.keendns },
 		{ id: 'dns', label: tabLabels.dns },
@@ -159,8 +140,6 @@
 		<ConnectionsTab />
 	{:else if activeTab === 'checks'}
 		<ChecksTab {tunnels} />
-	{:else if activeTab === 'about'}
-		<AboutDeviceTab />
 	{:else if activeTab === 'warpscout'}
 		{#await import('$lib/components/warpscout/WarpScoutTab.svelte') then { default: WarpScoutTab }}
 			<WarpScoutTab />
