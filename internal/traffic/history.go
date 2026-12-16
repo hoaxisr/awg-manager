@@ -145,6 +145,57 @@ func (h *History) Get(tunnelID string, since time.Duration, maxPoints int) []Poi
 	return downsample(window, maxPoints)
 }
 
+// Bucket — объём туннеля за интервал [Start, Start+шаг).
+type Bucket struct {
+	Start   int64 `json:"t"`
+	RxBytes int64 `json:"rx"`
+	TxBytes int64 `json:"tx"`
+}
+
+// Buckets раскладывает историю туннеля на n интервалов длиной step; последний
+// содержит now, границы кратны step от эпохи — столбцы разных туннелей и
+// разных запросов совпадают. Скорость точки считается постоянной на отрезке
+// от предыдущей точки до неё, и объём делится между интервалами пропорционально
+// — при редком сборе (60 с без открытой панели) столбцы не скачут. Первая
+// точка истории объёма не даёт; отрезок, начатый до окна, обрезается окном.
+func (h *History) Buckets(tunnelID string, now time.Time, step time.Duration, n int) []Bucket {
+	st := int64(step / time.Second)
+	end := now.Unix() - now.Unix()%st + st
+	start := end - int64(n)*st
+	out := make([]Bucket, n)
+	rx := make([]float64, n)
+	tx := make([]float64, n)
+	for i := range out {
+		out[i].Start = start + int64(i)*st
+	}
+
+	h.mu.RLock()
+	if th := h.tunnels[tunnelID]; th != nil {
+		i := windowStart(th.points, start)
+		if i == 0 {
+			i = 1 // у первой точки истории нет предшественника
+		}
+		for ; i < len(th.points); i++ {
+			p := th.points[i]
+			a, b := max(th.points[i-1].Timestamp, start), min(p.Timestamp, end)
+			for a < b {
+				k := (a - start) / st
+				seg := min(b, start+(k+1)*st) - a
+				rx[k] += p.RxRate * float64(seg)
+				tx[k] += p.TxRate * float64(seg)
+				a += seg
+			}
+		}
+	}
+	h.mu.RUnlock()
+
+	for i := range out {
+		out[i].RxBytes = int64(math.Round(rx[i]))
+		out[i].TxBytes = int64(math.Round(tx[i]))
+	}
+	return out
+}
+
 // Clear removes all history for a tunnel (e.g. on delete).
 func (h *History) Clear(tunnelID string) {
 	h.mu.Lock()
