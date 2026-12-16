@@ -31,6 +31,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/dnscheck"
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/geodata"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/presets"
@@ -117,6 +118,7 @@ type Server struct {
 	fircPkgHandler             *api.FircPkgHandler
 	routesMigrationHandler     *api.RoutesMigrationHandler
 	fircReader                 FircReader
+	fircDetect                 func() (fircpkg.Info, error)
 	vlessServerService         *vlessserver.Service
 	tgWebProxyService          *tgwebproxy.Service
 	cdnDispatcher              *cdndispatcher.Dispatcher
@@ -233,6 +235,7 @@ type Deps struct {
 	FircPkgHandler             *api.FircPkgHandler
 	RoutesMigrationHandler     *api.RoutesMigrationHandler
 	FircReader                 FircReader
+	FircDetect                 func() (fircpkg.Info, error)
 	VlessServerService         *vlessserver.Service
 	TgWebProxyService          *tgwebproxy.Service
 	CDNDispatcher              *cdndispatcher.Dispatcher
@@ -319,6 +322,7 @@ func New(cfg Config, deps Deps) *Server {
 		fircPkgHandler:             deps.FircPkgHandler,
 		routesMigrationHandler:     deps.RoutesMigrationHandler,
 		fircReader:                 deps.FircReader,
+		fircDetect:                 deps.FircDetect,
 		vlessServerService:         deps.VlessServerService,
 		tgWebProxyService:          deps.TgWebProxyService,
 		cdnDispatcher:              deps.CDNDispatcher,

@@ -20,6 +20,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/diagnostics"
 	"github.com/hoaxisr/awg-manager/internal/dnscheck"
 	"github.com/hoaxisr/awg-manager/internal/downloader"
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/geodata"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/monitoring"
@@ -200,10 +201,16 @@ func (a *app) setupServer() {
 				}
 				return a.routerSvc.AutolistBackupInfo(ctx)
 			},
-			SingboxHandler:           a.singboxHandler,
-			FircPkgHandler:           a.fircPkgHandler,
-			RoutesMigrationHandler:   a.routesMigrationHandler,
-			FircReader:               a.fircReader,
+			SingboxHandler:         a.singboxHandler,
+			FircPkgHandler:         a.fircPkgHandler,
+			RoutesMigrationHandler: a.routesMigrationHandler,
+			FircReader:             a.fircReader,
+			FircDetect: func() (fircpkg.Info, error) {
+				if a.fircDetector == nil {
+					return fircpkg.Info{State: fircpkg.StateAbsent}, nil
+				}
+				return a.fircDetector.Detect()
+			},
 			VlessServerService:       a.vlessServerService,
 			TgWebProxyService:        a.tgWebProxyService,
 			CDNDispatcher:            a.cdnDispatcher,

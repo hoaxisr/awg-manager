@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/pingcheck"
@@ -35,6 +36,7 @@ type Report struct {
 	AWGMRelay       AWGMRelayModule      `json:"awgmRelay"`
 	SingboxConfig   *SingboxConfigInfo   `json:"singboxConfig,omitempty"`
 	JournalWarnings *JournalWarningsInfo `json:"journalWarnings,omitempty"`
+	Firc            *FircInfo            `json:"firc,omitempty"`
 	Tunnels         []TunnelInfo         `json:"tunnels"`
 	Tests           []TestResult         `json:"tests"`
 }
@@ -448,6 +450,8 @@ type Deps struct {
 	SingboxSubMembers    func() []SingboxSubMember
 	SingboxConfigPreview func() (string, error)
 	AppLogger            logging.AppLogger
+	Firc                 FircForDiag
+	FircDetect           func() (fircpkg.Info, error)
 }
 
 // Runner executes diagnostic runs.
@@ -718,6 +722,9 @@ func (r *Runner) executeStream(ctx context.Context) {
 		r.emitPhase("collect_journal_warnings", "Сбор WARN/ERROR из журнала...")
 		report.JournalWarnings = r.collectJournalWarnings()
 		convertJournalWarningsToRouterTime(report.JournalWarnings, clock.Location)
+
+		r.emitPhase("collect_firc", "Состояние AWGM Route...")
+		report.Firc = r.collectFirc(ctx)
 	}
 
 	convertReportTimesToRouterTime(report, clock.Location)
