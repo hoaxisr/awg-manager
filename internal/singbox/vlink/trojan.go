@@ -22,6 +22,9 @@ func parseTrojan(input string) (*ParsedOutbound, error) {
 		return nil, errors.New("trojan: missing or invalid port")
 	}
 	password := u.User.Username()
+	if pw, ok := u.User.Password(); ok {
+		password = password + ":" + pw
+	}
 	if password == "" {
 		return nil, errors.New("trojan: missing password")
 	}
