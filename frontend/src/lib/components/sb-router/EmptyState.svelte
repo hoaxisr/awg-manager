@@ -101,7 +101,7 @@
     {:else if $optionsReady}
       <div class="empty-tunnels">
         {m.sb_router_wizard_no_tunnels()}
-        <button type="button" class="link" onclick={() => goto('/')}>{m.sb_router_empty_create_tunnel()}</button>
+        <button type="button" class="link" onclick={() => goto('/tunnels')}>{m.sb_router_empty_create_tunnel()}</button>
         {m.sb_router_empty_and_return()}
       </div>
     {/if}

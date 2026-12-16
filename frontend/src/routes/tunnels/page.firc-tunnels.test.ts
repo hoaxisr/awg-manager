@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 const read = (p: string) => readFileSync(resolve(process.cwd(), p), 'utf8');
 
 describe('страница «Туннели» без туннелей firc', () => {
-	it.each(['src/routes/+page.svelte'])('%s', (file) => {
+	it.each(['src/routes/tunnels/+page.svelte'])('%s', (file) => {
 		const src = read(file);
 		expect(src).not.toMatch(/FircTunnelsTabSection|FircTunnelEditModal|FircResource\w*Card|\bfircTunnels\b|createAndOpenFircTunnel|onCreateFircTunnel/);
 	});

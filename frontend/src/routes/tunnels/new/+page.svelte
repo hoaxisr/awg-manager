@@ -147,7 +147,7 @@
 
 <PageContainer>
 <div class="page-header">
-	<BackLink href="/" />
+	<BackLink href="/tunnels" />
 	<h2 class="page-title">{m.tunnel_edit_new_heading()}</h2>
 </div>
 

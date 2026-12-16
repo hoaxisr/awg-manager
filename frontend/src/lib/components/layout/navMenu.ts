@@ -22,6 +22,7 @@ export const NAV_SECTIONS: NavSection[] = [
 		label: m.nav_section_status,
 		icon: 'stat',
 		items: [
+			{ id: 'overview', label: m.nav_item_overview, href: '/' },
 			{ id: 'connections', label: m.nav_item_connections, href: '/diagnostics?tab=connections' },
 			{ id: 'pingcheck', label: m.nav_item_pingcheck, href: '/diagnostics?tab=monitoring' },
 		],
@@ -31,8 +32,8 @@ export const NAV_SECTIONS: NavSection[] = [
 		label: m.nav_section_internet,
 		icon: 'globe',
 		items: [
-			{ id: 'tunnels', label: m.nav_item_tunnels, href: '/' },
-			{ id: 'subscriptions', label: m.nav_item_subscriptions, href: '/?tab=subscriptions' },
+			{ id: 'tunnels', label: m.nav_item_tunnels, href: '/tunnels' },
+			{ id: 'subscriptions', label: m.nav_item_subscriptions, href: '/tunnels?tab=subscriptions' },
 			{ id: 'warpscout', label: m.nav_item_warpscout, href: '/diagnostics?tab=warpscout' },
 		],
 	},

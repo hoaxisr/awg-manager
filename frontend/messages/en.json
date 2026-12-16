@@ -7714,6 +7714,7 @@
 	"nav_section_home": "Home network",
 	"nav_section_rules": "Network rules",
 	"nav_section_manage": "Management",
+	"nav_item_overview": "Overview",
 	"nav_item_connections": "Connections",
 	"nav_item_pingcheck": "Ping check",
 	"nav_item_tunnels": "Tunnels",

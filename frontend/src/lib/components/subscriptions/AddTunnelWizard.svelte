@@ -329,7 +329,7 @@
 			if ((res.imported?.length ?? 0) > 0) {
 				open = false;
 				reset();
-				goto('/?tab=singbox');
+				goto('/tunnels?tab=singbox');
 			}
 		} catch (e) {
 			const n = isTrustTunnelMultiAddress(e);

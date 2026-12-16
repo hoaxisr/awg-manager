@@ -51,7 +51,7 @@
 			? `/subscriptions/${egress.subscriptionId}`
 			: egress.source === 'tunnel'
 				? `/singbox/${encodeURIComponent(egress.tag)}`
-				: '/',
+				: '/tunnels',
 	);
 	const manageLabel = $derived(
 		egress.source === 'subscription'
