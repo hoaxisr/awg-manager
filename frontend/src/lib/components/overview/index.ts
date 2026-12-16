@@ -4,3 +4,4 @@ export { overviewOrder, DEFAULT_ORDER, type OverviewCardId } from './cardOrder';
 export { default as TunnelsCard } from './TunnelsCard.svelte';
 export { default as SystemCard } from './SystemCard.svelte';
 export { default as TrafficCard } from './TrafficCard.svelte';
+export { default as RoutingCard } from './RoutingCard.svelte';
