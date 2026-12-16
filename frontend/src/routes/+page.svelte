@@ -3,7 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { PageContainer, PageHeader } from '$lib/components/layout';
-	import { OverviewCard, OverviewGrid, TunnelsCard, type OverviewCardId } from '$lib/components/overview';
+	import { OverviewCard, OverviewGrid, SystemCard, TunnelsCard, type OverviewCardId } from '$lib/components/overview';
 	import { legacyTunnelsHref } from '$lib/utils/legacyRoutes';
 	import { m } from '$lib/i18n';
 
@@ -29,6 +29,8 @@
 	<OverviewCard {id} title={CARDS[id].title()} href={CARDS[id].href}>
 		{#if id === 'tunnels'}
 			<TunnelsCard />
+		{:else if id === 'system'}
+			<SystemCard />
 		{/if}
 	</OverviewCard>
 {/snippet}

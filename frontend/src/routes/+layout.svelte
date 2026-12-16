@@ -26,6 +26,7 @@
 	import { applyTraffic as singboxApplyTraffic, applyTrafficTotals as singboxApplyTrafficTotals, applyDelay as singboxApplyDelay } from '$lib/stores/singbox';
 	import { applySingboxMemory } from '$lib/stores/singboxMemory';
 	import { applySystemStats } from '$lib/stores/systemStats';
+	import { updateAvailable } from '$lib/stores/updateAvailable';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
 	import { fakeipTransition } from '$lib/stores/fakeipTransition';
 	import { invalidateResource, invalidateAll } from '$lib/stores/storeRegistry';
@@ -59,6 +60,7 @@
 		currentVersion.includes('-dev')
 	);
 	const hasUpdate = $derived(updateInfo?.available ?? false);
+	$effect(() => updateAvailable.set(hasUpdate));
 
 	let disconnectSSE: (() => void) | null = null;
 	let unsubSysInfo: (() => void) | null = null;
