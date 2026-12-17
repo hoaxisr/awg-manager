@@ -4,13 +4,14 @@ import { awgManagedStatusDot } from '$lib/utils/statusDot';
 import { awgConnectivityCheckEnabled, awgPingStatusNote, awgShowConnectivityRow } from '$lib/utils/awgPingStatus';
 import type { AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
 import type { TunnelListItem, SystemTunnel, ExternalTunnel } from '$lib/types';
-import type { EndpointScope } from '../awgTabContext';
 import { externalActive, externalStatusLabel, isManagedTunnelOn, systemStatusLabel } from '../tunnelPageSelectors';
 import type { RowTone, TunnelRowView } from '../table/types';
 
 type Connectivity = { connected: boolean; latency: number | null };
 
-/** Подмножество контекста страницы, нужное строкам и меню AWG (имена — как в awgTabContext). */
+export type EndpointScope = 'managed' | 'system' | 'external';
+
+/** Обработчики страницы, нужные строкам и меню AWG. */
 export interface AwgRowHandlers {
 	openDetail(id: string): void;
 	handleToggleOnOff(id: string): void | Promise<void>;

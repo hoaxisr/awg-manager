@@ -7850,5 +7850,8 @@
 	"tunnels_menu_traffic_chart": "Traffic chart",
 	"tunnels_firc_section_title": "AWGM Route",
 	"tunnels_firc_section_desc": "Tunnels of the firc routing engine",
-	"tunnels_firc_unavailable": "AWGM Route is not responding"
+	"tunnels_firc_unavailable": "AWGM Route is not responding",
+	"tunnels_page_desc": "Router VPN connections: AmneziaWG and WireGuard tunnels, sing-box outbounds and AWGM Route",
+	"tunnels_search_label": "Search by name and server",
+	"tunnels_search_nothing": "Nothing found"
 }

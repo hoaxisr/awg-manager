@@ -8128,5 +8128,8 @@
 	"tunnels_menu_traffic_chart": "График трафика",
 	"tunnels_firc_section_title": "AWGM Route",
 	"tunnels_firc_section_desc": "Туннели движка маршрутизации firc",
-	"tunnels_firc_unavailable": "AWGM Route не отвечает"
+	"tunnels_firc_unavailable": "AWGM Route не отвечает",
+	"tunnels_page_desc": "VPN-подключения роутера: туннели AmneziaWG и WireGuard, выходы sing-box и AWGM Route",
+	"tunnels_search_label": "Поиск по имени и серверу",
+	"tunnels_search_nothing": "Ничего не найдено"
 }

@@ -1,1210 +1,208 @@
 <script lang="ts">
-	import { onMount, onDestroy, untrack } from 'svelte';
-	import { startVisiblePoll } from '$lib/utils/visiblePoll';
-	import { goto } from '$app/navigation';
+	import { untrack } from 'svelte';
 	import { page } from '$app/stores';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { systemInfo as systemInfoStore } from '$lib/stores/system';
-	import { notifications } from '$lib/stores/notifications';
-	import { api } from '$lib/api/client';
-	import {
-		TunnelListTrafficCell,
-		TunnelPingButton,
-		TunnelTitleRow,
-		TunnelMetaText,
-		TunnelToolbarViewRow,
-		DefaultRouteBadge,
-		TunnelCardSkeleton,
-	} from '$lib/components/tunnels';
-	import { TunnelListActions } from '$lib/components/ui';
-	import { PageContainer, PageHeader, EmptyState } from '$lib/components/layout';
-	import { tunnelsSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
-	import {
-		TrafficSparkline,
-		Badge,
-		Tabs,
-		Toggle,
-		StatusDot,
-		Stat,
-		StatStrip,
-		LayoutViewToggle,
-		TableSortHeader,
-	} from '$lib/components/ui';
 	import { singboxDelayHistory, singboxStatus, singboxTraffic, singboxTunnels } from '$lib/stores/singbox';
-	import { getTrafficRates, getTrafficSparklineSeries, subscribeTraffic } from '$lib/stores/traffic';
-	import { settings } from '$lib/stores/settings';
 	import { subscriptionsStore } from '$lib/stores/subscriptions';
-	import SubscriptionsTabSection from '$lib/components/subscriptions/SubscriptionsTabSection.svelte';
-	import SingboxTunnelsTabSection from '$lib/components/singbox/SingboxTunnelsTabSection.svelte';
-	import AwgTunnelsTabSection from '$lib/components/tunnels/AwgTunnelsTabSection.svelte';
-	import { fircOwnsRouting as engineIsFirc, fircStatus, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
+	import { fircOwnsRouting, fircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
+	import { tunnelsSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
+	import { awgTunnelTableSort, singboxSubscriptionTableSort, singboxTunnelTableSort } from '$lib/stores/tunnelTableSort';
+	import { PageContainer, PageHeader, EmptyState } from '$lib/components/layout';
+	import { Input } from '$lib/components/ui';
+	import { AwgSection, SystemSection, ExternalSection } from '$lib/components/tunnels';
+	import SingboxSection from '$lib/components/tunnels/sections/SingboxSection.svelte';
+	import FircRouteSection from '$lib/components/tunnels/sections/FircRouteSection.svelte';
 	import TunnelPageModals from '$lib/components/tunnels/TunnelPageModals.svelte';
-	import type { TunnelPageModalsContext } from '$lib/components/tunnels/tunnelPageModalsContext';
+	import { SingboxInstallBanner } from '$lib/components/singbox';
+	import SubscriptionsTabSection from '$lib/components/subscriptions/SubscriptionsTabSection.svelte';
 	import {
 		buildSingboxDelayMap,
-		computeAwgSummaryPeak,
-		computeAwgTrafficLeader,
-		computeSingboxTunnelListStats,
 		computeSubscriptionsTrafficStats,
-		externalActive,
-		externalStatusLabel,
-		externalStatusVariant,
-		isManagedTunnelOn,
-		managedRouteMeta,
 		sortFilterAwgList,
 		sortFilterExternalList,
 		sortFilterSingboxTunnels,
 		sortFilterSubscriptionsActiveCards,
 		sortFilterSubscriptionsListRows,
 		sortFilterSystemList,
-		systemStatusLabel,
-		systemStatusVariant,
 	} from '$lib/components/tunnels/tunnelPageSelectors';
-	import type { AwgTabContext } from '$lib/components/tunnels/awgTabContext';
-	import type { ExternalTunnel, Subscription, SubscriptionMember, SystemTunnel, TunnelListItem } from '$lib/types';
-	import { formatDuration, formatRelativeTime, secondsSince } from '$lib/utils/format';
-	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
-	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import {
-		awgConnectivityDown,
-		awgListShowsPingButton,
-		awgPingStatusNote,
-		awgRecoveringVisual,
-		awgShowConnectivityRow,
-		awgToggleTint,
-	} from '$lib/utils/awgPingStatus';
-	import { awgManagedStatusDot } from '$lib/utils/statusDot';
-	import { resolveSubscriptionMemberTag, subscriptionName } from '$lib/utils/subscriptionMember';
-	import { nativewgUnavailableHint } from '$lib/utils/backendAvailability';
-	import {
-		SINGBOX_LAYOUT_STORAGE_KEY,
 		parseSingboxLayoutMode,
 		readTunnelMobileLayout,
 		subscribeTunnelMobileLayout,
 		type SingboxLayoutMode,
-		type TunnelRenderMode,
 	} from '$lib/constants/singboxLayout';
-	import { isMockDevMode as getIsMockDevMode } from '$lib/env';
-	import { Eye, EyeOff, Server, Upload, LayoutGrid, Link, Globe, TriangleAlert } from 'lucide-svelte';
-	import { m } from '$lib/i18n';
-	import { isAutoSelectMode } from '$lib/utils/subscriptionMode';
 	import { tunnelEngineVisibility, shouldShowSingboxListTab } from '$lib/utils/tunnelTabVisibility';
-	import {
-		awgTunnelTableSort,
-		singboxSubscriptionTableSort,
-		singboxTunnelTableSort,
-		type AwgTunnelSortKey,
-		type SingboxTunnelSortKey,
-		type SubscriptionSortKey,
-	} from '$lib/stores/tunnelTableSort';
+	import { TriangleAlert } from 'lucide-svelte';
+	import { m } from '$lib/i18n';
+	import { TunnelsPageState } from './tunnelsPageState.svelte';
 
-	type TunnelTab = 'awg' | 'singbox' | 'subscriptions';
-	type AwgTunnelViewMode = 'cards' | 'compact' | 'list';
-	type TunnelSurfaceLayout = SingboxLayoutMode | 'cards';
+	const STAGGER_MS = 180;
+	const SUBS_LAYOUT_KEY = 'singbox_subscriptions_layout_mode';
 
-	function resolveTunnelRenderMode(mobile: boolean, layout: TunnelSurfaceLayout): TunnelRenderMode {
-		if (layout === 'list') return mobile ? 'list-card' : 'table';
-		if (layout === 'dense' || layout === 'cards') return 'dense';
-		return 'compact';
-	}
-	type EndpointScope = 'managed' | 'system' | 'external';
-
-	const AWG_TUNNEL_VIEW_STORAGE_KEY = 'awg_tunnel_view_mode';
-	const SINGBOX_TUNNELS_LAYOUT_STORAGE_KEY = 'singbox_tunnels_layout_mode';
-	const SINGBOX_SUBSCRIPTIONS_LAYOUT_STORAGE_KEY = 'singbox_subscriptions_layout_mode';
-	const isMockDevMode = getIsMockDevMode();
-
-	// Polling-store subscription: first subscriber triggers the fetch,
-	// the last unsubscribe stops polling. `$tunnels` yields a
-	// PollingState<TunnelsSnapshot> — unwrap below.
-	let unsubTunnels: (() => void) | undefined;
-	onMount(() => {
-		unsubTunnels = tunnels.subscribe(() => {});
-	});
-	onDestroy(() => {
-		unsubTunnels?.();
-	});
 	$effect(() => watchFircStatus());
 
-	let trafficTick = $state(0);
-	let unsubTraffic: (() => void) | undefined;
-	onMount(() => {
-		unsubTraffic = subscribeTraffic(() => {
-			trafficTick += 1;
-		});
-	});
-	onDestroy(() => unsubTraffic?.());
+	const sysInfo = $derived($systemInfoStore.data);
+	const tunnelSnap = $derived($tunnels);
+	const awgList = $derived(tunnelSnap.data?.tunnels ?? []);
+	const externalList = $derived(tunnelSnap.data?.external ?? []);
+	const connectivityStore = tunnels.connectivityMap;
+	const singboxTunnelsList = $derived($singboxTunnels.data ?? []);
+	const subscriptionsList = $derived($subscriptionsStore.data ?? []);
 
-	let sysInfo = $derived($systemInfoStore.data);
-	let tunnelSnap = $derived($tunnels);
-	let awgList = $derived(tunnelSnap.data?.tunnels ?? []);
-	let externalList = $derived(tunnelSnap.data?.external ?? []);
-	let systemList = $derived(tunnelSnap.data?.system ?? []);
-	const awgConnectivityStore = tunnels.connectivityMap;
-	let awgConnectivityMap = $derived($awgConnectivityStore);
-	// Wait for both system info AND the first tunnels snapshot before leaving
-	// the loading state — otherwise sysInfo arrives first and the empty-state
-	// flashes until /api/tunnels/all lands.
-	let loading = $derived(
-		!sysInfo ||
-		tunnelSnap.status === 'idle' ||
-		tunnelSnap.status === 'loading',
+	const s = new TunnelsPageState({
+		awgList: () => awgList,
+		systemList: () => tunnelSnap.data?.system ?? [],
+		externalList: () => externalList,
+		singboxTunnelsList: () => singboxTunnelsList,
+		subscriptionsList: () => subscriptionsList,
+		connectivity: () => $connectivityStore,
+		sysInfo: () => sysInfo,
+	});
+
+	$effect(() => s.syncFromUrl($page.url));
+
+	// Ждём и системную информацию, и первый снимок туннелей — иначе мигает пустой список.
+	const loading = $derived(!sysInfo || tunnelSnap.status === 'idle' || tunnelSnap.status === 'loading');
+	const showUnsupportedBlock = $derived(
+		sysInfo !== null && !sysInfo.kernelModuleExists && !sysInfo.kernelModuleLoaded && !sysInfo.backendAvailability?.nativewg,
 	);
 
-	const goArch = $derived(sysInfo?.goArch ?? '');
-	let singboxStatusState = $derived($singboxStatus);
+	// Память формы скелетона: число туннелей прошлого визита.
+	$effect(() => {
+		if (awgList.length > 0) tunnelsSkeletonCount.set(clampSkeletonCount(awgList.length, 3));
+	});
+
+	// --- видимость разделов ---
+	const sbRouterSettings = singboxRouter.settings;
+	const engines = $derived(
+		tunnelEngineVisibility({
+			fircSelected: fircOwnsRouting($fircStatus, $sbRouterSettings?.routingEngine),
+			singboxRunning: Boolean($singboxStatus.data?.running),
+		}),
+	);
 	const singboxInstalled = $derived($singboxStatus.data?.installed ?? false);
 	const singboxStatusLoading = $derived(
-		singboxStatusState.lastFetchedAt === 0 &&
-		(singboxStatusState.status === 'idle' || singboxStatusState.status === 'loading'),
+		$singboxStatus.lastFetchedAt === 0 && ($singboxStatus.status === 'idle' || $singboxStatus.status === 'loading'),
+	);
+	const listLoading = (st: { data: unknown; status: string }) => st.data === null && (st.status === 'idle' || st.status === 'loading');
+	const showSingbox = (loadingList: boolean, savedCount: number) =>
+		shouldShowSingboxListTab({
+			showSingboxTabs: engines.singbox,
+			singboxInstalledOrLoading: engines.singbox && (singboxStatusLoading || singboxInstalled),
+			listLoading: loadingList,
+			savedCount,
+		});
+	const singboxVisible = $derived(showSingbox(listLoading($singboxTunnels), singboxTunnelsList.length));
+	const subscriptionsVisible = $derived(showSingbox(listLoading($subscriptionsStore), subscriptionsList.length));
+	const fircVisible = $derived(engines.firc && $fircStatus?.state === 'ready');
+	// ?tab=subscriptions — подписки (выбор узла, настройки, удаление есть только там); иначе — список.
+	const view = $derived(
+		$page.url.searchParams.get('tab') === 'subscriptions' && subscriptionsVisible ? 'subscriptions' : 'list',
 	);
 
-	let showUnsupportedBlock = $derived(
-		sysInfo !== null &&
-		!sysInfo.kernelModuleExists &&
-		!sysInfo.kernelModuleLoaded &&
-		!sysInfo.backendAvailability?.nativewg
+	// --- поиск по всем разделам ---
+	let query = $state('');
+	let fircMatches = $state(0);
+	const searching = $derived(query.trim() !== '');
+	const awgRows = $derived(sortFilterAwgList(awgList, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc));
+	const systemRows = $derived(sortFilterSystemList(s.visibleSystemList, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc));
+	const externalRows = $derived(sortFilterExternalList(externalList, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc));
+	const singboxRows = $derived(
+		sortFilterSingboxTunnels(
+			singboxTunnelsList,
+			query,
+			$singboxTunnelTableSort.sortBy,
+			$singboxTunnelTableSort.sortAsc,
+			() => buildSingboxDelayMap(singboxTunnelsList, $singboxDelayHistory),
+			() => $singboxTraffic,
+		),
+	);
+	const activeCardRows = $derived(
+		sortFilterSubscriptionsActiveCards(s.subscriptionsActiveCards, query, null, true, () => $singboxTraffic, () => $singboxDelayHistory),
+	);
+	const showAwg = $derived(!searching || awgRows.length > 0);
+	const showSb = $derived(singboxVisible && (!searching || singboxRows.length + activeCardRows.length > 0));
+	const nothingFound = $derived(
+		searching && !showAwg && !showSb && systemRows.length + externalRows.length === 0 && (!fircVisible || fircMatches === 0),
 	);
 
-	let toggleLoading = $state<Record<string, boolean>>({});
-	let pingChecking = $state<Record<string, boolean>>({});
-	let connectivitySettingsOpen = $state(false);
-	let connectivitySettingsTunnel = $state<TunnelListItem | null>(null);
-	let deleteLoading = $state<Record<string, boolean>>({});
-	let deleteConfirmId = $state<string | null>(null);
-	let unlockConfirmId = $state<string | null>(null);
-	let referencedDetails = $state<import('$lib/types').TunnelReferencedError | null>(null);
-	let referencedTunnelName = $state<string>('');
-
-	let detailId = $state<string | null>(null);
-	let singboxDetailTag = $state<string | null>(null);
-	let awgDiagnosticsTarget = $state<{ id: string; name: string; kind: 'awg' | 'system' } | null>(null);
-	let endpointVisibility = $state<Record<string, boolean>>({});
-	let awgListSearchQuery = $state('');
-	let singboxTunnelsSearchQuery = $state('');
-	let singboxSubscriptionsSearchQuery = $state('');
-
-	function endpointVisibilityKey(scope: EndpointScope, id: string): string {
-		return `${scope}:${id}`;
-	}
-
-	function endpointVisible(scope: EndpointScope, id: string): boolean {
-		return endpointVisibility[endpointVisibilityKey(scope, id)] ?? false;
-	}
-
-	function toggleEndpointVisible(scope: EndpointScope, id: string): void {
-		const key = endpointVisibilityKey(scope, id);
-		endpointVisibility = {
-			...endpointVisibility,
-			[key]: !endpointVisibility[key],
-		};
-	}
-
-	function endpointHost(endpoint?: string | null): string {
-		const value = endpoint ?? '';
-		const match = value.match(/^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/);
-		if (match) return match[1] || match[2] || value;
-		return value;
-	}
-
-	function endpointPort(endpoint?: string | null): string {
-		const value = endpoint ?? '';
-		const match = value.match(/:(\d+)$/);
-		return match ? match[1] : '';
-	}
-
-	function openDetail(id: string) {
-		detailId = id;
-		singboxDetailTag = null;
-		const url = new URL(window.location.href);
-		url.searchParams.set('detail', id);
-		url.searchParams.delete('sbDetail');
-		history.replaceState(history.state, '', url);
-	}
-
-	function closeDetail() {
-		detailId = null;
-		const url = new URL(window.location.href);
-		url.searchParams.delete('detail');
-		history.replaceState(history.state, '', url);
-	}
-
-	function openAwgDiagnostics(id: string, name: string, kind: 'awg' | 'system' = 'awg'): void {
-		awgDiagnosticsTarget = { id, name, kind };
-	}
-
-	function closeAwgDiagnostics(): void {
-		awgDiagnosticsTarget = null;
-	}
-
-	function openSingboxDetail(tag: string) {
-		singboxDetailTag = tag;
-		detailId = null;
-		const url = new URL(window.location.href);
-		url.searchParams.set('sbDetail', tag);
-		url.searchParams.delete('detail');
-		history.replaceState(history.state, '', url);
-	}
-
-	function closeSingboxDetail() {
-		singboxDetailTag = null;
-		const url = new URL(window.location.href);
-		url.searchParams.delete('sbDetail');
-		history.replaceState(history.state, '', url);
-	}
-
-	// Sync from URL on mount + whenever the page store changes (back/forward).
+	// --- автопроверки: связь AWG при открытии списка (разбежка 180 мс), задержки
+	// sing-box — только после запуска всех AWG-проверок, чтобы не грузить роутер двумя волнами.
+	const onList = $derived($page.url.pathname === '/tunnels' && view === 'list' && !loading);
+	const awgCheckIds = $derived(
+		awgList
+			.filter((t) => t.enabled && (t.status === 'running' || t.status === 'broken') && (t.connectivityCheck?.method ?? 'http') !== 'disabled')
+			.map((t) => t.id)
+			.sort()
+			.join(','),
+	);
+	let awgLaunched = $state(false);
+	let delayCheckNonce = $state(0);
 	$effect(() => {
-		const awgQ = $page.url.searchParams.get('detail');
-		const sbQ = $page.url.searchParams.get('sbDetail');
-		detailId = awgQ && awgQ.length > 0 ? awgQ : null;
-		singboxDetailTag = sbQ && sbQ.length > 0 ? sbQ : null;
-	});
-
-	async function markAsServer(id: string) {
-		try {
-			await api.markServerInterface(id);
-			// markServerInterface returns fresh ServersSnapshot; the tunnels
-			// list also changes (the system card disappears) — invalidate.
-			tunnels.invalidate();
-			notifications.success(m.tunnels_moved_to_servers({ name: id }));
-		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.tunnels_move_to_servers_failed());
-		}
-	}
-
-	async function checkPing(id: string) {
-		if (pingChecking[id]) return;
-		pingChecking[id] = true;
-		try {
-			const result = await api.checkConnectivity(id);
-			tunnels.updateConnectivity(id, result.connected, result.latency ?? null);
-		} catch {
-			tunnels.updateConnectivity(id, false, null);
-		} finally {
-			pingChecking[id] = false;
-		}
-	}
-
-	function openConnectivitySettings(tunnel: TunnelListItem): void {
-		connectivitySettingsTunnel = tunnel;
-		connectivitySettingsOpen = true;
-	}
-
-	function closeConnectivitySettings(): void {
-		connectivitySettingsOpen = false;
-		connectivitySettingsTunnel = null;
-	}
-
-	async function handleToggleOnOff(id: string) {
-		const tunnel = awgList.find(t => t.id === id);
-		if (!tunnel) return;
-		// needs_start is NOT "on" — it means "intent up but not actually running",
-		// so the toggle should show OFF and the click should fire Start, not Stop.
-		const isOn = isTunnelOn(tunnel.status);
-		toggleLoading = { ...toggleLoading, [id]: true };
-		try {
-			if (isOn) {
-				await tunnels.stop(id);
-				notifications.success(m.tunnels_stopped_toast());
-			} else {
-				await tunnels.start(id);
-				notifications.success(m.tunnels_started_toast());
-			}
-		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.common_error());
-		} finally {
-			const { [id]: _, ...rest } = toggleLoading;
-			toggleLoading = rest;
-		}
-	}
-
-	function requestDelete(id: string) {
-		deleteConfirmId = id;
-	}
-
-	// Замок на карточке (#818). Включение — сразу, снятие — через подтверждение:
-	// защита затем и ставится, чтобы её нельзя было снять случайным кликом.
-	function handleLockClick(id: string) {
-		if (awgList.find((t) => t.id === id)?.locked) {
-			unlockConfirmId = id;
+		const ids = awgCheckIds ? awgCheckIds.split(',') : [];
+		if (!onList) {
+			awgLaunched = false;
 			return;
 		}
-		void setLock(id, true);
-	}
-
-	async function setLock(id: string, locked: boolean) {
-		try {
-			await api.setTunnelLock(id, locked);
-			notifications.success(locked ? m.tunnels_lock_on_toast() : m.tunnels_lock_off_toast());
-		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.tunnels_lock_failed());
-		}
-	}
-
-	async function handleDelete(id: string) {
-		deleteConfirmId = null;
-		deleteLoading = { ...deleteLoading, [id]: true };
-		try {
-			const result = await tunnels.remove(id);
-			if (result.success && result.verified) {
-				notifications.success(m.tunnels_deleted_toast());
-			} else {
-				notifications.error(m.tunnels_delete_unverified());
-			}
-		} catch (e) {
-			if (e instanceof Error && e.message === 'tunnel_referenced') {
-				const refErr = e as Error & {
-					details: import('$lib/types').TunnelReferencedError;
-				};
-				referencedDetails = refErr.details;
-				referencedTunnelName = awgList.find((t) => t.id === id)?.name ?? id;
-			} else {
-				notifications.error(e instanceof Error ? e.message : m.tunnels_delete_failed());
-			}
-		} finally {
-			const { [id]: _, ...rest } = deleteLoading;
-			deleteLoading = rest;
-		}
-	}
-
-	async function confirmUnlock() {
-		const id = unlockConfirmId;
-		unlockConfirmId = null;
-		if (id) await setLock(id, false);
-	}
-
-	// Polling-store subscriptions for sing-box status + tunnels list.
-	// First subscribe triggers fetch; last unsubscribe stops polling.
-	let unsubSingboxStatus: (() => void) | undefined;
-	let unsubSingboxTunnels: (() => void) | undefined;
-	onMount(() => {
-		unsubSingboxStatus = singboxStatus.subscribe(() => {});
-		unsubSingboxTunnels = singboxTunnels.subscribe(() => {});
+		const timers = ids.map((id, i) => setTimeout(() => s.autoCheck(id), i * STAGGER_MS));
+		timers.push(setTimeout(() => (awgLaunched = true), Math.max(0, ids.length - 1) * STAGGER_MS));
+		return () => timers.forEach(clearTimeout);
 	});
-	onDestroy(() => {
-		unsubSingboxStatus?.();
-		unsubSingboxTunnels?.();
-	});
-
-	let singboxTunnelsList = $derived($singboxTunnels.data ?? []);
-	let singboxTunnelsInitialLoading = $derived(
-		$singboxTunnels.data === null &&
-		($singboxTunnels.status === 'idle' || $singboxTunnels.status === 'loading'),
+	const delayTags = $derived(
+		[
+			...(view === 'list' ? singboxTunnelsList.filter((t) => t.running === true).map((t) => t.tag) : []),
+			...s.subscriptionsActiveCards.map((c) => c.activeMember.tag).filter(Boolean),
+		]
+			.sort()
+			.join(','),
 	);
-
-	const singboxTunnelListStats = $derived.by(() => {
-		void trafficTick;
-		return computeSingboxTunnelListStats(singboxTunnelsList, $singboxTraffic, $singboxDelayHistory);
-	});
-
-	let subscriptionsState = $derived($subscriptionsStore);
-	let subscriptionsList = $derived(subscriptionsState.data ?? []);
-	let subscriptionsInitialLoading = $derived(
-		subscriptionsState.data === null &&
-		(subscriptionsState.status === 'idle' || subscriptionsState.status === 'loading'),
-	);
-	let subscriptionsFetchFailed = $derived(
-		subscriptionsState.data === null && subscriptionsState.status === 'error',
-	);
-	let createModalOpen = $state(false);
-	let wizardPreselect = $state<'choose' | 'single' | 'inline' | 'url'>('choose');
-
-	function openWizard(preselect: 'choose' | 'single' | 'inline' | 'url'): void {
-		wizardPreselect = preselect;
-		createModalOpen = true;
-	}
-
-	let pendingSubscriptionDelete = $state<string | null>(null);
-	let deletingSubscription = $state(false);
-
-	function requestSubscriptionDelete(id: string): void {
-		pendingSubscriptionDelete = id;
-	}
-	async function confirmSubscriptionDelete(): Promise<void> {
-		if (!pendingSubscriptionDelete || deletingSubscription) return;
-		const id = pendingSubscriptionDelete;
-		deletingSubscription = true;
-		try {
-			await api.deleteSubscription(id);
-			pendingSubscriptionDelete = null;
-			await subscriptionsStore.refetch();
-		} catch (e) {
-			const name = pendingSubscriptionLabel || id;
-			if (showOutboundReferencedError(e, name, m.tunnels_entity_subscription())) {
-				pendingSubscriptionDelete = null;
-			} else {
-				notifications.error(e instanceof Error ? e.message : m.tunnels_subscription_delete_failed());
-			}
-		} finally {
-			deletingSubscription = false;
-		}
-	}
-	const pendingSubscriptionLabel = $derived.by(() => {
-		const id = pendingSubscriptionDelete;
-		if (!id) return '';
-		const s = subscriptionsList.find((x) => x.id === id);
-		return s ? subscriptionName(s) : id;
-	});
-
-	// Указатель «сейчас активен» меняет сам sing-box, и не чаще своего
-	// urltest-интервала (IntervalSec, по умолчанию 60 с). Прежние 5 с
-	// опрашивали значение в 12 раз чаще, чем оно способно измениться, —
-	// и это на ГЛАВНОЙ, то есть на вкладке, которую держат открытой.
-	// На странице подписки шаг оставлен прежним: туда заходят осознанно
-	// и ненадолго.
-	const URLTEST_POLL_MS = 30_000;
-
-	let liveActives = $state<Record<string, string>>({});
-
 	$effect(() => {
-		const urltestSubs = ($subscriptionsStore.data ?? []).filter(
-			(s) => s.enabled && isAutoSelectMode(s.mode),
-		);
-		if (urltestSubs.length === 0) {
-			liveActives = {};
-			return;
-		}
-		let cancelled = false;
-		const tick = async (): Promise<void> => {
-			try {
-				const results = await Promise.all(
-					urltestSubs.map((s) =>
-						api
-							.getSubscriptionActiveNow(s.id)
-							.then((r) => [s.id, r.now] as const)
-							.catch(() => [s.id, ''] as const),
-					),
-				);
-				if (cancelled) return;
-				const next: Record<string, string> = {};
-				for (const [id, now] of results) {
-					if (now) next[id] = now;
-				}
-				liveActives = next;
-			} catch {
-				/* ignore — keep last known */
-			}
-		};
-		const stop = startVisiblePoll(tick, URLTEST_POLL_MS);
-		return () => {
-			cancelled = true;
-			stop();
-		};
+		const ready = view === 'subscriptions' ? $page.url.pathname === '/tunnels' : awgLaunched;
+		if (!ready || !delayTags) return;
+		untrack(() => (delayCheckNonce += 1));
 	});
 
-	const subscriptionsActiveCards = $derived(
-		($subscriptionsStore.data ?? [])
-			// Selector-mode subs ship with activeMember="" — resolve first member instead of hiding the card.
-			.filter((s) => s.enabled && (s.members?.length ?? 0) > 0)
-			.map((s) => {
-				const tag = resolveSubscriptionMemberTag(s, liveActives[s.id] || null);
-				let member = s.members?.find((mm) => mm.tag === tag);
-				if (!member && isMockDevMode && s.members?.length) {
-					const first = s.members[0];
-					member = tag
-						? { ...first, tag, label: first.label || tag }
-						: first;
-				}
-				return member ? { subscription: s, activeMember: member } : null;
-			})
-			.filter((x): x is { subscription: Subscription; activeMember: SubscriptionMember } => x !== null),
+	// --- вид подписок ---
+	let subsQuery = $state('');
+	let subsLayout = $state<SingboxLayoutMode>(parseSingboxLayoutMode(localStorage.getItem(SUBS_LAYOUT_KEY)) ?? 'compact');
+	let isMobile = $state(readTunnelMobileLayout());
+	$effect(() => subscribeTunnelMobileLayout((mobile) => (isMobile = mobile)));
+	$effect(() => localStorage.setItem(SUBS_LAYOUT_KEY, subsLayout));
+	const subsRenderMode = $derived(subsLayout === 'list' ? (isMobile ? 'list-card' : 'table') : subsLayout);
+	const subsActive = $derived(
+		sortFilterSubscriptionsActiveCards(
+			s.subscriptionsActiveCards,
+			subsQuery,
+			$singboxSubscriptionTableSort.sortBy,
+			$singboxSubscriptionTableSort.sortAsc,
+			() => $singboxTraffic,
+			() => $singboxDelayHistory,
+		),
 	);
-
-	const subscriptionActiveIds = $derived(
-		new Set(subscriptionsActiveCards.map((card) => card.subscription.id)),
+	const subsRows = $derived(
+		sortFilterSubscriptionsListRows(
+			s.subscriptionsListRows,
+			subsQuery,
+			$singboxSubscriptionTableSort.sortBy,
+			$singboxSubscriptionTableSort.sortAsc,
+			s.liveActives,
+			() => $singboxTraffic,
+			() => $singboxDelayHistory,
+		),
 	);
-
-	const subscriptionsListRows = $derived(
-		subscriptionsList.filter((subscription) => !subscriptionActiveIds.has(subscription.id)),
-	);
-
-	const singboxSubscriptionsTrafficStats = $derived.by(() => {
-		void trafficTick;
+	const subsStats = $derived.by(() => {
+		void s.trafficTick;
 		return computeSubscriptionsTrafficStats(
 			subscriptionsList,
-			subscriptionsActiveCards,
-			subscriptionsListRows,
-			liveActives,
+			s.subscriptionsActiveCards,
+			s.subscriptionsListRows,
+			s.liveActives,
 			$singboxTraffic,
 			$singboxDelayHistory,
 		);
 	});
-
-	// Tabs
-	let activeTab = $state<TunnelTab>('awg');
-	let awgViewMode = $state<AwgTunnelViewMode>('compact');
-	let awgViewModeReady = false;
-	let isAwgMobile = $state(readTunnelMobileLayout());
-	let singboxTunnelsLayoutMode = $state<SingboxLayoutMode>('compact');
-	let singboxSubscriptionsLayoutMode = $state<SingboxLayoutMode>('compact');
-	let singboxTunnelsLayoutReady = false;
-	let singboxSubscriptionsLayoutReady = false;
-	let awgRenderMode = $derived(resolveTunnelRenderMode(isAwgMobile, awgViewMode));
-	let singboxTunnelsRenderMode = $derived(
-		resolveTunnelRenderMode(isAwgMobile, singboxTunnelsLayoutMode),
-	);
-	let singboxSubscriptionsRenderMode = $derived(
-		resolveTunnelRenderMode(isAwgMobile, singboxSubscriptionsLayoutMode),
-	);
-	let awgCardViewMode = $derived<'cards' | 'compact'>(
-		awgViewMode === 'cards' ? 'cards' : 'compact',
-	);
-
-	const sbRouterSettings = singboxRouter.settings;
-	const fircOwnsRouting = $derived(engineIsFirc($fircStatus, $sbRouterSettings?.routingEngine));
-	const engines = $derived(
-		tunnelEngineVisibility({
-			fircSelected: fircOwnsRouting,
-			singboxRunning: Boolean($singboxStatus.data?.running),
-		}),
-	);
-	const singboxInstalledOrLoading = $derived(engines.singbox && (singboxStatusLoading || singboxInstalled));
-
-	function isAwgTunnelViewMode(value: string | null): value is AwgTunnelViewMode {
-		return value === 'cards' || value === 'compact' || value === 'list';
-	}
-
-	onMount(() => void refreshFircStatus().catch(() => {}));
-	// Без sing-box вкладки «Туннели» и «Подписки» бесполезны, кроме случая,
-	// когда там уже лежат сохранённые записи (или они ещё грузятся).
-	const singboxTunnelsTabVisible = $derived(
-		shouldShowSingboxListTab({
-			showSingboxTabs: engines.singbox,
-			singboxInstalledOrLoading,
-			listLoading: singboxTunnelsInitialLoading,
-			savedCount: singboxTunnelsList.length,
-		}),
-	);
-	const subscriptionsTabVisible = $derived(
-		shouldShowSingboxListTab({
-			showSingboxTabs: engines.singbox,
-			singboxInstalledOrLoading,
-			listLoading: subscriptionsInitialLoading,
-			savedCount: subscriptionsList.length,
-		}),
-	);
-	type MenuChild = { id: string; label: string; badge: number };
-	const singboxMenuChildren = $derived(
-		([
-			singboxTunnelsTabVisible
-				? { id: 'singbox', label: m.tunnels_tab_tunnels(), badge: singboxTunnelsList.length }
-				: null,
-			subscriptionsTabVisible
-				? { id: 'subscriptions', label: m.tunnels_tab_subscriptions(), badge: subscriptionsList.length }
-				: null,
-		] as (MenuChild | null)[]).filter((c): c is MenuChild => c !== null),
-	);
-	const singboxTabCluster = $derived(singboxMenuChildren.length > 0);
-	const tunnelTabs = $derived(
-		(
-			[
-				{ id: 'awg', label: 'AmneziaWG', badge: awgList.length + systemList.length },
-				singboxTabCluster
-					? {
-							id: singboxMenuChildren[0].id,
-							label: 'Sing-box',
-							separatorBefore: true,
-							children: singboxMenuChildren,
-						}
-					: null,
-			] as ({
-				id: string;
-				label: string;
-				badge?: number;
-				separatorBefore?: boolean;
-				children?: { id: string; label: string; badge?: number }[];
-			} | null)[]
-		).filter(
-			(
-				t,
-			): t is {
-				id: string;
-				label: string;
-				badge?: number;
-				separatorBefore?: boolean;
-				children?: { id: string; label: string; badge?: number }[];
-			} => t !== null,
-		),
-	);
-
-	function tunnelTabLeafIds(
-		tab: (typeof tunnelTabs)[number],
-	): string[] {
-		return tab.children?.map((c) => c.id) ?? [tab.id];
-	}
-
-	// Auto-switch off sing-box tab if it becomes hidden (basic mode).
-	$effect(() => {
-		if (!tunnelTabs.some((t) => tunnelTabLeafIds(t).includes(activeTab))) {
-			activeTab = 'awg';
-		}
-	});
-
-	onMount(() => {
-		const stored = localStorage.getItem(AWG_TUNNEL_VIEW_STORAGE_KEY);
-		if (isAwgTunnelViewMode(stored)) {
-			awgViewMode = stored;
-		}
-		awgViewModeReady = true;
-
-		const sbTunnels = localStorage.getItem(SINGBOX_TUNNELS_LAYOUT_STORAGE_KEY);
-		const parsedTunnels = parseSingboxLayoutMode(sbTunnels);
-		if (parsedTunnels) singboxTunnelsLayoutMode = parsedTunnels;
-		singboxTunnelsLayoutReady = true;
-
-		const sbSubscriptions = localStorage.getItem(SINGBOX_SUBSCRIPTIONS_LAYOUT_STORAGE_KEY);
-		const parsedSubscriptions = parseSingboxLayoutMode(sbSubscriptions);
-		if (parsedSubscriptions) singboxSubscriptionsLayoutMode = parsedSubscriptions;
-		singboxSubscriptionsLayoutReady = true;
-	});
-
-	onMount(() => subscribeTunnelMobileLayout((mobile) => {
-		isAwgMobile = mobile;
-	}));
-
-	$effect(() => {
-		if (!awgViewModeReady) return;
-		localStorage.setItem(AWG_TUNNEL_VIEW_STORAGE_KEY, awgViewMode);
-	});
-
-	// Память формы скелетона: фактическое число AWG-карточек прошлого визита.
-	$effect(() => {
-		if (awgList.length > 0) {
-			tunnelsSkeletonCount.set(clampSkeletonCount(awgList.length, 3));
-		}
-	});
-
-	$effect(() => {
-		if (!singboxTunnelsLayoutReady) return;
-		localStorage.setItem(SINGBOX_TUNNELS_LAYOUT_STORAGE_KEY, singboxTunnelsLayoutMode);
-	});
-
-	$effect(() => {
-		if (!singboxSubscriptionsLayoutReady) return;
-		localStorage.setItem(
-			SINGBOX_SUBSCRIPTIONS_LAYOUT_STORAGE_KEY,
-			singboxSubscriptionsLayoutMode,
-		);
-	});
-
-	let awgAutoConnectivityNonce = $state(0);
-	let singboxAutoDelayCheckNonce = $state(0);
-	let lastAutoCheckKey = '';
-	let currentTunnelSurface = '';
-	let tunnelSurfaceEntryNonce = $state(0);
-
-	function activeAwgConnectivityIds(): string {
-		return awgList
-			.filter((t) =>
-				t.enabled &&
-				(t.status === 'running' || t.status === 'broken') &&
-				(t.connectivityCheck?.method ?? 'http') !== 'disabled'
-			)
-			.map((t) => t.id)
-			.sort()
-			.join(',');
-	}
-
-	function activeSingboxDelayTags(): string {
-		return singboxTunnelsList
-			.filter((t) => t.running === true)
-			.map((t) => t.tag)
-			.sort()
-			.join(',');
-	}
-
-	function activeSubscriptionDelayTags(): string {
-		return subscriptionsActiveCards
-			.map((card) => card.activeMember.tag)
-			.filter(Boolean)
-			.sort()
-			.join(',');
-	}
-
-	$effect(() => {
-		const surface = $page.url.pathname === '/tunnels' ? activeTab : 'outside';
-		if (surface === currentTunnelSurface) return;
-		currentTunnelSurface = surface;
-		tunnelSurfaceEntryNonce += 1;
-	});
-
-	$effect(() => {
-		const path = $page.url.pathname;
-		const tab = activeTab;
-		const entry = tunnelSurfaceEntryNonce;
-		if (path !== '/tunnels' || tab !== 'awg' || loading) return;
-
-		const ids = activeAwgConnectivityIds();
-		if (!ids) return;
-
-		const key = `awg:${entry}:${ids}`;
-		if (key === lastAutoCheckKey) return;
-		lastAutoCheckKey = key;
-		awgAutoConnectivityNonce += 1;
-	});
-
-	// Только в табличном рендере не рендерятся TunnelCard — там срабатывает autoConnectivity.
-	// Иначе connectivityMap не заполняется и подстрока статуса залипает на «Проверка…».
-	// В list-card (мобильный «список») карточки сами
-	// проверяются по тому же nonce — дублировать запросы со страницы нельзя.
-	$effect(() => {
-		const mode = awgRenderMode;
-		const nonce = awgAutoConnectivityNonce;
-		if (mode !== 'table' || loading || nonce <= 0) return;
-
-		const targets = untrack(() =>
-			awgList.filter(
-				(t) =>
-					t.enabled &&
-					(t.status === 'running' || t.status === 'broken') &&
-					(t.connectivityCheck?.method ?? 'http') !== 'disabled',
-			),
-		);
-		if (targets.length === 0) return;
-
-		const timers: ReturnType<typeof setTimeout>[] = [];
-		for (let i = 0; i < targets.length; i++) {
-			const id = targets[i].id;
-			timers.push(
-				setTimeout(() => {
-					void api
-						.checkConnectivity(id)
-						.then((result) => {
-							tunnels.updateConnectivity(id, result.connected, result.latency ?? null);
-						})
-						.catch(() => {
-							tunnels.updateConnectivity(id, false, null);
-						});
-				}, i * 180),
-			);
-		}
-		return () => {
-			for (const t of timers) clearTimeout(t);
-		};
-	});
-
-	$effect(() => {
-		const path = $page.url.pathname;
-		const tab = activeTab;
-		const entry = tunnelSurfaceEntryNonce;
-		if (path !== '/tunnels') return;
-
-		if (tab !== 'singbox' && tab !== 'subscriptions') return;
-
-		const tags = tab === 'singbox' ? activeSingboxDelayTags() : activeSubscriptionDelayTags();
-		if (!tags) return;
-
-		const key = `${tab}:${entry}:${tags}`;
-		if (key === lastAutoCheckKey) return;
-		lastAutoCheckKey = key;
-		singboxAutoDelayCheckNonce += 1;
-	});
-
-	// External tunnels
-	let adoptDialogOpen = $state(false);
-	let adoptingInterface = $state('');
-	let confirmExternalDelete = $state<{
-		interfaceName: string;
-		label: string;
-		live: boolean;
-		conflictsWith: string;
-		address: string;
-	} | null>(null);
-	let confirmExternalDeleteBusy = $state(false);
-	let adoptError = $state('');
-	let adoptLoading = $state(false);
-
-	function handleAdoptClick(interfaceName: string): void {
-		adoptingInterface = interfaceName;
-		adoptDialogOpen = true;
-	}
-
-	// Удаление чужого интерфейса необратимо и уносит вместе с ним адреса,
-	// маршруты и permit'ы в политиках, поэтому спрашиваем подтверждение и
-	// называем в нём описание — по нему пользователь и опознаёт интерфейс.
-	function handleExternalDelete(interfaceName: string): void {
-		const ext = externalList.find((t) => t.interfaceName === interfaceName);
-		confirmExternalDelete = {
-			interfaceName,
-			label: ext?.description ? ` «${ext.description}»` : '',
-			// Живой чужой туннель — отдельная строка предупреждения: снос оборвёт работающее.
-			live: !!ext && externalActive(ext),
-			conflictsWith: ext?.conflictsWith ?? '',
-			address: ext?.addresses?.[0] ?? '',
-		};
-	}
-
-	async function handleForeignUnmark(interfaceName: string): Promise<void> {
-		try {
-			await api.unmarkForeignIface(interfaceName);
-			notifications.success(m.tunnels_unmark_done({ name: interfaceName }));
-			await tunnels.refetch();
-		} catch (e) {
-			notifications.error(m.tunnels_unmark_failed({ name: interfaceName, error: e instanceof Error ? e.message : String(e) }));
-		}
-	}
-
-	async function confirmExternalDeleteNow(): Promise<void> {
-		const target = confirmExternalDelete;
-		if (!target) return;
-		confirmExternalDeleteBusy = true;
-		try {
-			await api.deleteOrphanIface(target.interfaceName);
-			notifications.success(m.tunnels_iface_deleted({ name: target.interfaceName }));
-			confirmExternalDelete = null;
-			await tunnels.refetch();
-		} catch (e) {
-			notifications.error(
-				m.tunnels_iface_delete_failed({ name: target.interfaceName, error: e instanceof Error ? e.message : String(e) }),
-			);
-		} finally {
-			confirmExternalDeleteBusy = false;
-		}
-	}
-
-	async function handleAdopt(data: { content: string; name: string }): Promise<void> {
-		adoptLoading = true;
-		adoptError = '';
-		try {
-			const adopted = await tunnels.adoptExternal(adoptingInterface, data.content, data.name);
-			if (adopted.warnings?.length) {
-				adopted.warnings.forEach(w => notifications.warning(w));
-			}
-			notifications.success(m.tunnel_edit_imported());
-			adoptDialogOpen = false;
-		} catch (e) {
-			adoptError = e instanceof Error ? e.message : m.tunnels_adopt_failed();
-		} finally {
-			adoptLoading = false;
-		}
-	}
-
-	// Empty state: inline drag-and-drop import
-	let dragOver = $state(false);
-	let importing = $state(false);
-
-	let exporting = $state(false);
-
-	async function handleExportAll() {
-		exporting = true;
-		try {
-			const blob = await api.exportAllTunnels();
-			const { downloadBlob } = await import('$lib/utils/download');
-			downloadBlob(blob, 'awg-tunnels.zip');
-		} catch (e) {
-			notifications.error(m.tunnels_export_failed());
-		} finally {
-			exporting = false;
-		}
-	}
-
-	function handleDrop(event: DragEvent) {
-		event.preventDefault();
-		dragOver = false;
-		if (event.dataTransfer?.files?.[0]) {
-			readAndImport(event.dataTransfer.files[0]);
-		}
-	}
-
-	function handleDragOver(event: DragEvent) {
-		event.preventDefault();
-		dragOver = true;
-	}
-
-	function handleDragLeave() {
-		dragOver = false;
-	}
-
-	let selectedBackend = $state<'nativewg' | 'kernel'>('nativewg');
-
-	let nativewgHint = $derived(
-		sysInfo !== null && !sysInfo.backendAvailability?.nativewg
-			? nativewgUnavailableHint(sysInfo.nativewgReason)
-			: ''
-	);
-
-	// Auto-select backend based on availability
-	$effect(() => {
-		if (sysInfo?.backendAvailability && !sysInfo.backendAvailability.nativewg && sysInfo.backendAvailability.kernel) {
-			selectedBackend = 'kernel';
-		}
-	});
-
-	let fileInput = $state<HTMLInputElement>();
-
-	function handleFileSelect(event: Event) {
-		const input = event.target as HTMLInputElement;
-		if (input.files?.[0]) {
-			readAndImport(input.files[0]);
-		}
-	}
-
-	function readAndImport(file: File) {
-		const reader = new FileReader();
-		reader.onload = async (e) => {
-			const content = e.target?.result as string;
-			if (!content?.trim()) return;
-			importing = true;
-			try {
-				const name = file.name.replace(/\.conf$/i, '');
-				const tunnel = await tunnels.importConfig({ content, name, backend: selectedBackend });
-				if (tunnel.warnings?.length) {
-					tunnel.warnings.forEach(w => notifications.warning(w));
-				}
-				notifications.success(m.tunnels_imported());
-				goto(`/tunnels/${tunnel.id}`);
-			} catch (err) {
-				notifications.error(err instanceof Error ? err.message : m.tunnel_edit_import_error());
-			} finally {
-				importing = false;
-			}
-		};
-		reader.readAsText(file);
-	}
-
-	// Terminal status line
-	let statusLine = $derived.by(() => {
-		if (!sysInfo) return '';
-		const count = awgList.length;
-		return `${sysInfo.version}  ·  ${sysInfo.goArch}  ·  ${count} ${m.tunnels_unit_tunnels({ count })}`;
-	});
-
-	let visibleSystemList = $derived(
-		systemList.filter((st) =>
-			!awgList.some((mt) =>
-				(mt.ndmsName && mt.ndmsName === st.id) ||
-				(mt.interfaceName && mt.interfaceName === st.id)
-			)
-		),
-	);
-
-	function showManagedPing(
-		tunnel: TunnelListItem,
-		connectivity: { connected: boolean; latency: number | null } | undefined,
-	): boolean {
-		return awgListShowsPingButton(tunnel, connectivity);
-	}
-
-	function latestRate(id: string): { rx: number; tx: number } {
-		void trafficTick;
-		const rates = getTrafficRates(id);
-		return {
-			rx: rates.rx.length > 0 ? rates.rx[rates.rx.length - 1] : 0,
-			tx: rates.tx.length > 0 ? rates.tx[rates.tx.length - 1] : 0,
-		};
-	}
-
-	function sparklineSeries(id: string): { rx: number[]; tx: number[] } {
-		void trafficTick;
-		return getTrafficSparklineSeries(id, 28);
-	}
-
-	// #576: окно истории для «Пиковой скорости» — те же точки, что рисует
-	// график карточки, а не только последний сэмпл.
-	function windowRates(id: string): { rx: number[]; tx: number[] } {
-		void trafficTick;
-		return getTrafficRates(id);
-	}
-
-	let awgSummaryTotal = $derived(awgList.length + visibleSystemList.length + externalList.length);
-	let awgSummaryActive = $derived(
-		awgList.filter((t) => isManagedTunnelOn(t)).length +
-		visibleSystemList.filter((t) => t.status === 'up').length +
-		externalList.filter((t) => !!t.lastHandshake).length,
-	);
-
-	let awgSummaryPeak = $derived(computeAwgSummaryPeak(awgList, visibleSystemList, windowRates));
-
-	let awgSummaryRx = $derived(
-		awgList.reduce((sum, tunnel) => sum + (tunnel.rxBytes ?? 0), 0) +
-		visibleSystemList.reduce((sum, tunnel) => sum + (tunnel.peer?.rxBytes ?? 0), 0) +
-		externalList.reduce((sum, tunnel) => sum + tunnel.rxBytes, 0),
-	);
-
-	let awgSummaryTx = $derived(
-		awgList.reduce((sum, tunnel) => sum + (tunnel.txBytes ?? 0), 0) +
-		visibleSystemList.reduce((sum, tunnel) => sum + (tunnel.peer?.txBytes ?? 0), 0) +
-		externalList.reduce((sum, tunnel) => sum + tunnel.txBytes, 0),
-	);
-
-	let awgTrafficLeader = $derived(computeAwgTrafficLeader(awgList, visibleSystemList, externalList));
-
-	function handleAwgSortChange(key: AwgTunnelSortKey): void {
-		awgTunnelTableSort.toggleSort(key);
-	}
-
-	function handleSingboxTunnelSortChange(key: SingboxTunnelSortKey): void {
-		singboxTunnelTableSort.toggleSort(key);
-	}
-
-	function handleSubscriptionSortChange(key: SubscriptionSortKey): void {
-		singboxSubscriptionTableSort.toggleSort(key);
-	}
-
-	let sortedFilteredAwgList = $derived(
-		sortFilterAwgList(awgList, awgListSearchQuery, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc),
-	);
-
-	let sortedFilteredSystemList = $derived(
-		sortFilterSystemList(visibleSystemList, awgListSearchQuery, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc),
-	);
-
-	let sortedFilteredExternalList = $derived(
-		sortFilterExternalList(externalList, awgListSearchQuery, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc),
-	);
-
-	let singboxTunnelDelayValue = $derived(buildSingboxDelayMap(singboxTunnelsList, $singboxDelayHistory));
-
-	let sortedFilteredSingboxTunnels = $derived(
-		sortFilterSingboxTunnels(
-			singboxTunnelsList,
-			singboxTunnelsSearchQuery,
-			$singboxTunnelTableSort.sortBy,
-			$singboxTunnelTableSort.sortAsc,
-			() => singboxTunnelDelayValue,
-			() => $singboxTraffic,
-		),
-	);
-
-	let sortedFilteredSubscriptionsActiveCards = $derived(
-		sortFilterSubscriptionsActiveCards(
-			subscriptionsActiveCards,
-			singboxSubscriptionsSearchQuery,
-			$singboxSubscriptionTableSort.sortBy,
-			$singboxSubscriptionTableSort.sortAsc,
-			() => $singboxTraffic,
-			() => $singboxDelayHistory,
-		),
-	);
-
-	let sortedFilteredSubscriptionsListRows = $derived(
-		sortFilterSubscriptionsListRows(
-			subscriptionsListRows,
-			singboxSubscriptionsSearchQuery,
-			$singboxSubscriptionTableSort.sortBy,
-			$singboxSubscriptionTableSort.sortAsc,
-			liveActives,
-			() => $singboxTraffic,
-			() => $singboxDelayHistory,
-		),
-	);
-
-	let awgSourceRowCount = $derived(awgList.length + visibleSystemList.length + externalList.length);
-	let singboxTunnelsSourceRowCount = $derived(singboxTunnelsList.length);
-	let singboxSubscriptionsSourceRowCount = $derived(
-		subscriptionsActiveCards.length + subscriptionsListRows.length,
-	);
-	let awgFilteredRowsCount = $derived(
-		sortedFilteredAwgList.length + sortedFilteredSystemList.length + sortedFilteredExternalList.length,
-	);
-	let singboxTunnelsFilteredRowsCount = $derived(sortedFilteredSingboxTunnels.length);
-	let singboxSubscriptionsFilteredRowsCount = $derived(
-		sortedFilteredSubscriptionsActiveCards.length + sortedFilteredSubscriptionsListRows.length,
-	);
-	let awgSearchEmpty = $derived(
-		awgListSearchQuery.trim() !== '' &&
-			awgFilteredRowsCount === 0,
-	);
-	let singboxTunnelsSearchEmpty = $derived(
-		singboxTunnelsSearchQuery.trim() !== '' &&
-			singboxTunnelsFilteredRowsCount === 0,
-	);
-	let singboxSubscriptionsSearchEmpty = $derived(
-		singboxSubscriptionsSearchQuery.trim() !== '' &&
-			singboxSubscriptionsFilteredRowsCount === 0,
-	);
-
-	// Live-контекст AWG-вкладки: геттеры замыкают $state/$derived страницы,
-	// сеттеры мутируют её состояние (см. awgTabContext.ts).
-	const awgTabCtx: AwgTabContext = {
-		get awgList() { return awgList; },
-		get systemList() { return systemList; },
-		get visibleSystemList() { return visibleSystemList; },
-		get externalList() { return externalList; },
-		get sortedFilteredAwgList() { return sortedFilteredAwgList; },
-		get sortedFilteredSystemList() { return sortedFilteredSystemList; },
-		get sortedFilteredExternalList() { return sortedFilteredExternalList; },
-		get awgConnectivityMap() { return awgConnectivityMap; },
-		get statusLine() { return statusLine; },
-		get sysInfo() { return sysInfo; },
-		get awgSummaryActive() { return awgSummaryActive; },
-		get awgSummaryPeak() { return awgSummaryPeak; },
-		get awgSummaryRx() { return awgSummaryRx; },
-		get awgSummaryTx() { return awgSummaryTx; },
-		get awgSummaryTotal() { return awgSummaryTotal; },
-		get awgTrafficLeader() { return awgTrafficLeader; },
-		get nativewgHint() { return nativewgHint; },
-		get awgSearchEmpty() { return awgSearchEmpty; },
-		get awgSourceRowCount() { return awgSourceRowCount; },
-		get effectiveAwgCardViewMode() { return awgCardViewMode; },
-		get effectiveAwgEffectiveViewMode() { return awgViewMode; },
-		get effectiveAwgRenderMode() { return awgRenderMode; },
-		get awgAutoConnectivityNonce() { return awgAutoConnectivityNonce; },
-		get deleteLoading() { return deleteLoading; },
-		get dragOver() { return dragOver; },
-		get exporting() { return exporting; },
-		get importing() { return importing; },
-		get pingChecking() { return pingChecking; },
-		get toggleLoading() { return toggleLoading; },
-		get adoptDialogOpen() { return adoptDialogOpen; },
-		set adoptDialogOpen(v) { adoptDialogOpen = v; },
-		get adoptingInterface() { return adoptingInterface; },
-		set adoptingInterface(v) { adoptingInterface = v; },
-		get awgListSearchQuery() { return awgListSearchQuery; },
-		set awgListSearchQuery(v) { awgListSearchQuery = v; },
-		get awgViewMode() { return awgViewMode; },
-		set awgViewMode(v) { awgViewMode = v; },
-		get selectedBackend() { return selectedBackend; },
-		set selectedBackend(v) { selectedBackend = v; },
-		get fileInput() { return fileInput; },
-		set fileInput(v) { fileInput = v; },
-		endpointHost, endpointPort, endpointVisible, toggleEndpointVisible, externalStatusLabel, externalStatusVariant, systemStatusLabel, systemStatusVariant, isManagedTunnelOn, managedRouteMeta, showManagedPing, latestRate, sparklineSeries, handleAdoptClick, handleExternalDelete, handleForeignUnmark, handleAwgSortChange, handleDragLeave, handleDragOver, handleDrop, handleFileSelect, openAwgDiagnostics, openConnectivitySettings, openDetail, requestDelete, handleLockClick, markAsServer, handleToggleOnOff, checkPing, handleExportAll,
-	};
-
-	// Live-контекст модалок страницы (см. tunnelPageModalsContext.ts).
-	const pageModalsCtx: TunnelPageModalsContext = {
-		get confirmExternalDelete() { return confirmExternalDelete; },
-		set confirmExternalDelete(v) { confirmExternalDelete = v; },
-		get confirmExternalDeleteBusy() { return confirmExternalDeleteBusy; },
-		confirmExternalDeleteNow,
-		get awgList() { return awgList; },
-		get systemList() { return systemList; },
-		get singboxTunnelsList() { return singboxTunnelsList; },
-		get subscriptionsActiveCards() { return subscriptionsActiveCards; },
-		get subscriptionsListRows() { return subscriptionsListRows; },
-		get liveActives() { return liveActives; },
-		get pendingSubscriptionLabel() { return pendingSubscriptionLabel; },
-		get adoptDialogOpen() { return adoptDialogOpen; },
-		set adoptDialogOpen(v) { adoptDialogOpen = v; },
-		get adoptError() { return adoptError; },
-		set adoptError(v) { adoptError = v; },
-		get adoptLoading() { return adoptLoading; },
-		set adoptLoading(v) { adoptLoading = v; },
-		get adoptingInterface() { return adoptingInterface; },
-		get deleteConfirmId() { return deleteConfirmId; },
-		set deleteConfirmId(v) { deleteConfirmId = v; },
-		get unlockConfirmId() { return unlockConfirmId; },
-		set unlockConfirmId(v) { unlockConfirmId = v; },
-		get referencedDetails() { return referencedDetails; },
-		set referencedDetails(v) { referencedDetails = v; },
-		get referencedTunnelName() { return referencedTunnelName; },
-		set referencedTunnelName(v) { referencedTunnelName = v; },
-		get createModalOpen() { return createModalOpen; },
-		set createModalOpen(v) { createModalOpen = v; },
-		get wizardPreselect() { return wizardPreselect; },
-		get pendingSubscriptionDelete() { return pendingSubscriptionDelete; },
-		set pendingSubscriptionDelete(v) { pendingSubscriptionDelete = v; },
-		get deletingSubscription() { return deletingSubscription; },
-		get detailId() { return detailId; },
-		get singboxDetailTag() { return singboxDetailTag; },
-		get awgDiagnosticsTarget() { return awgDiagnosticsTarget; },
-		get connectivitySettingsTunnel() { return connectivitySettingsTunnel; },
-		get connectivitySettingsOpen() { return connectivitySettingsOpen; },
-		set connectivitySettingsOpen(v) { connectivitySettingsOpen = v; },
-		handleAdopt, handleDelete, confirmUnlock, confirmSubscriptionDelete, closeDetail, closeSingboxDetail, closeAwgDiagnostics, closeConnectivitySettings,
-	};
 </script>
 
 <svelte:head>
@@ -1212,104 +210,92 @@
 </svelte:head>
 
 <PageContainer width="full">
-	<PageHeader title={m.tunnels_page_heading()} />
+	<PageHeader title={m.tunnels_page_heading()} description={view === 'list' ? m.tunnels_page_desc() : undefined} />
 	{#if loading}
-		<div aria-hidden="true">
-			<!-- полоса на месте Tabs -->
-			<div class="skeleton" style="height: 2rem; width: 260px; margin-bottom: 14px;"></div>
-			{#if awgViewMode === 'list' && !isAwgMobile}
-				<!-- desktop-таблица: строки-полоски (mobile list рендерится карточками — ветка ниже) -->
-				<div class="skel-table">
-					{#each Array.from({ length: $tunnelsSkeletonCount }) as _, i (i)}
-						<div class="skel-row">
-							{#each ['28%', '18%', '14%', '12%', '10%'] as w, ci (ci)}
-								<span class="skeleton" style="height: 0.75rem; width: {w}"></span>
-							{/each}
-						</div>
+		<div class="skel-table" aria-hidden="true">
+			{#each Array.from({ length: $tunnelsSkeletonCount }) as _, i (i)}
+				<div class="skel-row">
+					{#each ['28%', '18%', '14%', '12%', '10%'] as w, ci (ci)}
+						<span class="skeleton" style="height: 0.75rem; width: {w}"></span>
 					{/each}
 				</div>
-			{:else}
-				<div
-					class="tunnel-grid"
-					class:tunnel-grid--dense={awgViewMode === 'cards'}
-					class:tunnel-grid--compact={awgViewMode === 'compact'}
-				>
-					{#each Array.from({ length: $tunnelsSkeletonCount }) as _, i (i)}
-						<TunnelCardSkeleton compact={awgViewMode === 'compact'} />
-					{/each}
-				</div>
-			{/if}
+			{/each}
 		</div>
 	{:else if tunnelSnap.status === 'error' && !tunnelSnap.data}
-		<EmptyState
-			title={m.tunnels_load_error_title()}
-			description={tunnelSnap.error ?? m.tunnels_load_error_desc()}
+		<EmptyState title={m.tunnels_load_error_title()} description={tunnelSnap.error ?? m.tunnels_load_error_desc()} />
+	{:else if view === 'subscriptions'}
+		<SubscriptionsTabSection
+			{loading}
+			subscriptionsInitialLoading={listLoading($subscriptionsStore)}
+			subscriptionsFetchFailed={$subscriptionsStore.data === null && $subscriptionsStore.status === 'error'}
+			subscriptionsError={$subscriptionsStore.error ?? null}
+			{subscriptionsList}
+			subscriptionsActiveCards={s.subscriptionsActiveCards}
+			sortedFilteredSubscriptionsActiveCards={subsActive}
+			sortedFilteredSubscriptionsListRows={subsRows}
+			singboxSubscriptionsTrafficStats={subsStats}
+			singboxSubscriptionsSourceRowCount={s.subscriptionsActiveCards.length + s.subscriptionsListRows.length}
+			singboxSubscriptionsSearchEmpty={subsQuery.trim() !== '' && subsActive.length + subsRows.length === 0}
+			{singboxInstalled}
+			{singboxStatusLoading}
+			singboxAutoDelayCheckNonce={delayCheckNonce}
+			effectiveSingboxSubscriptionsEffectiveLayout={subsLayout}
+			effectiveSingboxSubscriptionsRenderMode={subsRenderMode}
+			liveActives={s.liveActives}
+			bind:singboxSubscriptionsSearchQuery={subsQuery}
+			bind:singboxSubscriptionsLayoutMode={subsLayout}
+			handleSubscriptionSortChange={(key) => singboxSubscriptionTableSort.toggleSort(key)}
+			openSingboxDetail={s.openSingboxDetail}
+			openWizard={s.openWizard}
+			requestSubscriptionDelete={s.requestSubscriptionDelete}
 		/>
 	{:else}
-		<Tabs
-			tabs={tunnelTabs}
-			active={activeTab}
-			onchange={(id) => (activeTab = id as TunnelTab)}
-			urlParam="tab"
-			persistKey="dashboard-tunnels"
-			memoryReady={$settings !== null && $systemInfoStore.lastFetchedAt > 0}
-			defaultTab="awg"
-		/>
-
-		{#if activeTab === 'awg'}
-			<AwgTunnelsTabSection ctx={awgTabCtx} />
-		{/if}
-
-		{#if activeTab === 'singbox'}
-			<SingboxTunnelsTabSection
-				{singboxTunnelsList}
-				{sortedFilteredSingboxTunnels}
-				{singboxTunnelListStats}
-				{singboxTunnelsSourceRowCount}
-				{singboxTunnelsSearchEmpty}
-				{singboxAutoDelayCheckNonce}
-				effectiveSingboxTunnelsEffectiveLayout={singboxTunnelsLayoutMode}
-				effectiveSingboxTunnelsRenderMode={singboxTunnelsRenderMode}
-				{subscriptionsActiveCards}
-				bind:singboxTunnelsSearchQuery
-				bind:singboxTunnelsLayoutMode
-				{handleSingboxTunnelSortChange}
-				{openSingboxDetail}
-				{openWizard}
+		<div class="tunnels-search">
+			<Input type="search" bind:value={query} placeholder={m.tunnels_search_label()} ariaLabel={m.tunnels_search_label()} />
+		</div>
+		{#if showAwg}
+			<AwgSection
+				list={awgRows}
+				handlers={s}
+				view={s.rowView}
+				externals={externalList}
+				{sysInfo}
+				nativewgHint={s.nativewgHint}
+				bind:selectedBackend={s.selectedBackend}
+				dragOver={s.dragOver}
+				importing={s.importing}
+				exporting={s.exporting}
 			/>
 		{/if}
-
-		{#if activeTab === 'subscriptions'}
-			<SubscriptionsTabSection
-				{loading}
-				{subscriptionsInitialLoading}
-				{subscriptionsFetchFailed}
-				subscriptionsError={subscriptionsState.error ?? null}
-				{subscriptionsList}
-				{subscriptionsActiveCards}
-				{sortedFilteredSubscriptionsActiveCards}
-				{sortedFilteredSubscriptionsListRows}
-				{singboxSubscriptionsTrafficStats}
-				{singboxSubscriptionsSourceRowCount}
-				{singboxSubscriptionsSearchEmpty}
-				{singboxInstalled}
-				{singboxStatusLoading}
-				{singboxAutoDelayCheckNonce}
-				effectiveSingboxSubscriptionsEffectiveLayout={singboxSubscriptionsLayoutMode}
-				effectiveSingboxSubscriptionsRenderMode={singboxSubscriptionsRenderMode}
-				{liveActives}
-				bind:singboxSubscriptionsSearchQuery
-				bind:singboxSubscriptionsLayoutMode
-				{handleSubscriptionSortChange}
-				{openSingboxDetail}
-				{openWizard}
-				{requestSubscriptionDelete}
+		{#if singboxVisible && !searching}
+			<SingboxInstallBanner />
+		{/if}
+		{#if showSb}
+			<SingboxSection
+				tunnels={singboxRows}
+				activeCards={activeCardRows}
+				ondetail={s.openSingboxDetail}
+				openWizard={s.openWizard}
+				onsort={(key) => singboxTunnelTableSort.toggleSort(key)}
+				autoDelayCheckNonce={delayCheckNonce}
 			/>
+		{/if}
+		{#if fircVisible}
+			<FircRouteSection {query} bind:matches={fircMatches} />
+		{/if}
+		{#if systemRows.length > 0}
+			<SystemSection list={systemRows} handlers={s} view={s.rowView} />
+		{/if}
+		{#if externalRows.length > 0}
+			<ExternalSection list={externalRows} handlers={s} view={s.rowView} />
+		{/if}
+		{#if nothingFound}
+			<EmptyState title={m.tunnels_search_nothing()} />
 		{/if}
 	{/if}
 </PageContainer>
 
-<TunnelPageModals ctx={pageModalsCtx} />
+<TunnelPageModals ctx={s} />
 
 {#if showUnsupportedBlock}
 	<div class="unsupported-overlay">
@@ -1334,6 +320,11 @@
 {/if}
 
 <style>
+	.tunnels-search {
+		max-width: 360px;
+		margin-bottom: 16px;
+	}
+
 	/* "Kernel module unavailable" full-screen overlay — page-specific */
 	.unsupported-overlay {
 		position: fixed;
@@ -1419,6 +410,7 @@
 		gap: 12px;
 		padding: 8px 4px;
 	}
+
 	.skel-row {
 		display: flex;
 		gap: 16px;

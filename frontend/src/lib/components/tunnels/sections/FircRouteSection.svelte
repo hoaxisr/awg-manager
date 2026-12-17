@@ -15,9 +15,11 @@
 
 	interface Props {
 		query: string;
+		/** Сколько строк прошло поиск — странице для «Ничего не найдено». */
+		matches?: number;
 	}
 
-	let { query }: Props = $props();
+	let { query, matches = $bindable(0) }: Props = $props();
 
 	const EDITOR_URL = '/routing?tab=firc&firc=tunnels';
 	const POLL_MS = 10_000;
@@ -89,6 +91,11 @@
 		}),
 	);
 	const count = $derived(routeTunnels?.length ?? 0);
+	const searching = $derived(query.trim() !== '');
+
+	$effect(() => {
+		matches = rows.length;
+	});
 </script>
 
 {#snippet createIcon()}
@@ -106,7 +113,9 @@
 	<RowMenuItem {close} onclick={() => void restart(row.key)}>{m.common_restart()}</RowMenuItem>
 {/snippet}
 
-{#if unavailable}
+{#if searching && rows.length === 0}
+	<!-- Поиск без совпадений: раздел скрыт, как и остальные. -->
+{:else if unavailable}
 	<section class="firc-unavailable">
 		<h2 class="firc-unavailable-title">{m.tunnels_firc_section_title()}</h2>
 		<p class="firc-unavailable-text">{m.tunnels_firc_unavailable()}</p>
