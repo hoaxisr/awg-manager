@@ -112,6 +112,16 @@ describe('SubscriptionsSection', () => {
 		expect(screen.getByRole('button', { name: 'Развернуть' })).toBeTruthy();
 	});
 
+	it('свёрнутая руками найденная поиском раскрывается снова при новом запросе', async () => {
+		const p = (query: string) => ({ subscriptions: [sub()], query, liveActives: {}, onadd: vi.fn(), ondetail: vi.fn() });
+		const { rerender } = mount([sub()], { query: 'bravo' });
+		expect(await screen.findByText('Bravo')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Свернуть' }));
+		expect(screen.queryByText('Bravo')).toBeNull();
+		await rerender(p('brav'));
+		expect(await screen.findByText('Bravo')).toBeTruthy();
+	});
+
 	it('раскрытие и смена поиска не запускают проверку задержек', async () => {
 		const { rerender } = mount();
 		await fireEvent.click(screen.getByRole('button', { name: 'Развернуть' }));

@@ -41,7 +41,7 @@
 
 	// Раскрытые руками; раскрытие поиском сюда не пишется.
 	const expanded = new SvelteSet<string>();
-	// Раскрытые поиском, но свёрнутые руками; сбрасывается вместе с поиском.
+	// Раскрытые поиском, но свёрнутые руками; сбрасывается при смене запроса.
 	const collapsedInSearch = new SvelteSet<string>();
 	let busy = $state<Record<string, boolean>>({});
 	let trafficTick = $state(0);
@@ -180,8 +180,10 @@
 		return sub ? subscriptionName(sub) : (pendingDelete ?? '');
 	});
 
+	// Новый запрос — новое раскрытие: свёрнутое руками при прежнем не переносится.
 	$effect(() => {
-		if (!searching) collapsedInSearch.clear();
+		void query;
+		untrack(() => collapsedInSearch.clear());
 	});
 
 	$effect(() => {
