@@ -28,3 +28,7 @@ export { default as TunnelReferencedModal } from './TunnelReferencedModal.svelte
 export { default as TunnelTable } from './table/TunnelTable.svelte';
 export { default as TunnelSection } from './table/TunnelSection.svelte';
 export type { RowTone, TunnelRowToggle, TunnelRowView, TunnelColumn } from './table/types';
+export { default as AwgSection } from './sections/AwgSection.svelte';
+export { default as SystemSection } from './sections/SystemSection.svelte';
+export { default as ExternalSection } from './sections/ExternalSection.svelte';
+export type { AwgRowHandlers, AwgSectionHandlers, SystemRowHandlers, ExternalRowHandlers, AwgRowView } from './sections/awgRows';
