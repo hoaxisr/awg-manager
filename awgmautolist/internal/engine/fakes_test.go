@@ -512,7 +512,7 @@ func (h *testHarness) waitFor(fn func() bool) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	h.t.Fatal("condition not reached in 2s")
+	h.t.Fatal("condition not reached in 10s")
 }
 
 func (h *testHarness) captureStarts() int { return h.capture.captureStarts() }
