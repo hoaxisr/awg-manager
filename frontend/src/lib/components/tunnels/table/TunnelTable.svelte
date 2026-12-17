@@ -302,7 +302,7 @@
 		color: var(--color-text-muted);
 	}
 
-	/* Телефон: 760 = TUNNEL_MOBILE_LAYOUT_MAX_WIDTH_PX (isAwgMobile); CSS константу не импортирует. Строка = [переключатель | две линии | ⋮]. */
+	/* Телефон: 760 = TUNNEL_MOBILE_LAYOUT_MAX_WIDTH_PX; CSS константу не импортирует. Строка = [переключатель | две линии | ⋮]. */
 	@media (max-width: 760px) {
 		thead,
 		.col-server,

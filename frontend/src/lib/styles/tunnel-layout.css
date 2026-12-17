@@ -1,4 +1,4 @@
-/* ─── Tunnel layout contract: list / dense / compact (3 tabs × 3 modes) ─── */
+/* ─── Раскладка списков серверов подписки (list / dense / compact) и полоски задержек ─── */
 
 :root {
 	--tunnel-list-min-width: 764px;

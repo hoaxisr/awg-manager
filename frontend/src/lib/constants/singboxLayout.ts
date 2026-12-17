@@ -1,9 +1,9 @@
-/** Sing-box surfaces: main tunnels tab, subscriptions tab, subscription detail members. */
+/** Раскладка серверов подписки: страница подписки, окно «Все серверы», состав группы. */
 export type SingboxLayoutMode = 'dense' | 'compact' | 'list';
 
 /**
- * Same breakpoint as the AWG tunnels tab (`isAwgMobile` on the home page).
- * Below this width: list mode uses compact card rows (dense header + actions).
+ * Порог телефона; тот же, что в медиа-запросах таблицы туннелей и списка серверов подписки (CSS константу не импортирует).
+ * Ниже него режим list рисуется компактными карточками.
  */
 export const TUNNEL_MOBILE_LAYOUT_MAX_WIDTH_PX = 760;
 
