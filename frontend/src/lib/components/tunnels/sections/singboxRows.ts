@@ -1,5 +1,6 @@
 import { formatBitRate } from '$lib/utils/format';
 import { singboxDelayFromHistory, type SingboxDelayState } from '$lib/utils/singboxDelay';
+import { protocolLabel } from '$lib/utils/singboxProtocol';
 import { subscriptionName } from '$lib/utils/subscriptionMember';
 import type { SingboxTunnel } from '$lib/types';
 import type { SubscriptionActiveCardVM } from '$lib/components/subscriptions/subscriptionVMs';
@@ -14,16 +15,6 @@ export interface SingboxRowHandlers {
 	latestRate(tag: string): { rx: number; tx: number };
 }
 
-const PROTOCOL: Record<string, string> = {
-	vless: 'VLESS',
-	hysteria2: 'Hysteria2',
-	trojan: 'Trojan',
-	shadowsocks: 'Shadowsocks',
-	naive: 'Naive',
-	mieru: 'Mieru',
-	trusttunnel: 'TrustTunnel',
-};
-
 const DELAY_TONE: Record<SingboxDelayState, RowTone> = {
 	ok: 'success',
 	slow: 'warning',
@@ -31,12 +22,6 @@ const DELAY_TONE: Record<SingboxDelayState, RowTone> = {
 	unknown: 'muted',
 	stopped: 'muted',
 };
-
-/** Метка протокола; неизвестный (новее фронта) — с заглавной буквы. */
-export function protocolLabel(protocol: string | undefined): string {
-	if (!protocol) return '—';
-	return PROTOCOL[protocol] ?? protocol.charAt(0).toUpperCase() + protocol.slice(1);
-}
 
 function delayState(history: number[] | undefined, running: boolean): TunnelRowView['state'] {
 	const d = singboxDelayFromHistory(history ?? [], { running });

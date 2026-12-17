@@ -4,7 +4,7 @@ import { formatRelativeTime } from '$lib/utils/format';
 import { singboxDelayState, type SingboxDelayState } from '$lib/utils/singboxDelay';
 import { isAutoSelectMode, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
 import { subscriptionName } from '$lib/utils/subscriptionMember';
-import { protocolLabel } from '$lib/components/tunnels/sections/singboxRows';
+import { protocolLabel } from '$lib/utils/singboxProtocol';
 import type { Subscription, SubscriptionGroup } from '$lib/types';
 import type { RowTone, TunnelRowView } from '$lib/components/tunnels/table/types';
 
