@@ -63,22 +63,3 @@ export function singboxDelayStatusDot(
 			return { variant: 'muted', pulse: false, label: 'unknown' };
 	}
 }
-
-export function awgLedToStatusDot(
-	ledColor: 'green' | 'yellow' | 'orange' | 'red' | 'gray' | string,
-	pulse: boolean,
-): { variant: StatusDotVariant; pulse: boolean } {
-	const color = ledColor as 'green' | 'yellow' | 'orange' | 'red' | 'gray';
-	switch (color) {
-		case 'green':
-			return { variant: 'success', pulse };
-		case 'yellow':
-			return { variant: 'warning', pulse };
-		case 'orange':
-			return { variant: 'broken', pulse };
-		case 'red':
-			return { variant: 'error', pulse };
-		default:
-			return { variant: 'muted', pulse: false };
-	}
-}

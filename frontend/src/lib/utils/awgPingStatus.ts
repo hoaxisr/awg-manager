@@ -3,7 +3,6 @@ import type { TunnelListItem } from '$lib/types';
 
 export type AwgPingStatusNote = { text: string; tone: 'recovering' | 'transitional' };
 export type AwgPingLabelVariant = 'short' | 'full';
-export type AwgToggleTint = 'recovering' | 'starting' | 'unreachable';
 
 /** Label for the ping row during start / stop / ping-check recovery / broken. */
 export function awgPingStatusNote(
@@ -38,25 +37,6 @@ export function awgPingStatusNote(
 	return null;
 }
 
-/** Orange recovering visuals — active ping recovery or broken tunnel. */
-export function awgRecoveringVisual(
-	tunnel: Pick<TunnelListItem, 'status' | 'pingCheck'>,
-): boolean {
-	if (tunnel.status === 'broken') return true;
-	return tunnel.status === 'running' && tunnel.pingCheck.status === 'recovering';
-}
-
-/** Flip toggle tint — mirrors card borderState priority. */
-export function awgToggleTint(
-	tunnel: Pick<TunnelListItem, 'status' | 'pingCheck' | 'connectivityCheck'>,
-	conn?: { connected: boolean; latency?: number | null },
-): AwgToggleTint | undefined {
-	if (awgRecoveringVisual(tunnel)) return 'recovering';
-	if (tunnel.status === 'starting') return 'starting';
-	if (awgConnectivityDown(tunnel, conn)) return 'unreachable';
-	return undefined;
-}
-
 export function awgConnectivityCheckEnabled(
 	tunnel: Pick<TunnelListItem, 'connectivityCheck'>,
 ): boolean {
@@ -80,15 +60,4 @@ export function awgShowConnectivityRow(status: string): boolean {
 		status === 'starting' ||
 		status === 'needs_stop'
 	);
-}
-
-/** List layout: ping chip only when there is a numeric latency to show. */
-export function awgListShowsPingButton(
-	tunnel: Pick<TunnelListItem, 'status' | 'connectivityCheck' | 'pingCheck' | 'statusDetails'>,
-	connectivity: { connected: boolean; latency: number | null } | undefined,
-): boolean {
-	if (tunnel.status !== 'running') return false;
-	if (!awgConnectivityCheckEnabled(tunnel)) return false;
-	if (awgPingStatusNote(tunnel)) return false;
-	return connectivity?.connected === true && connectivity.latency !== null;
 }

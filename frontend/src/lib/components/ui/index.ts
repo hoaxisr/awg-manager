@@ -1,4 +1,3 @@
-export { default as FormRow } from './FormRow.svelte';
 export { default as FormToggle } from './FormToggle.svelte';
 export { default as Modal } from './Modal.svelte';
 export { default as ConfirmModal } from './ConfirmModal.svelte';
@@ -39,7 +38,7 @@ export { default as BackLink } from './BackLink.svelte';
 export { default as LayoutViewToggle } from './LayoutViewToggle.svelte';
 /** @deprecated Use LayoutViewToggle */
 export { default as GridListToggle } from './LayoutViewToggle.svelte';
-export type { AwgTunnelViewMode, LayoutViewMode, LayoutViewDense } from './layoutViewToggle';
+export type { LayoutViewMode } from './layoutViewToggle';
 export { default as SegmentedControl } from './SegmentedControl.svelte';
 export type { SegmentedOption } from './segmentedControl';
 export type { ViewLayoutIconName } from './segmentedControl';
@@ -50,3 +49,5 @@ export { default as FieldHint } from './FieldHint.svelte';
 export { default as WizardSteps } from './WizardSteps.svelte';
 export { default as NdwIcon } from './NdwIcon.svelte';
 export type { NdwIconName } from './NdwIcon.svelte';
+export { default as RowMenu } from './RowMenu.svelte';
+export { default as RowMenuItem } from './RowMenuItem.svelte';

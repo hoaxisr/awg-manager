@@ -3,6 +3,8 @@ import { WarpScoutClient } from './clientWarpScout';
 import type {
 	FircControlAction,
 	FircGroup,
+	FircRouteState,
+	FircRouteTunnel,
 	FircRuleType,
 	FircStatus,
 } from '$lib/types/firc';
@@ -111,5 +113,26 @@ export class FircClient extends WarpScoutClient {
 			method: 'POST',
 			body: JSON.stringify(rule),
 		});
+	}
+
+	async fircGetRouteTunnels(): Promise<FircRouteTunnel[]> {
+		const res = await this.requestV1<{ tunnels?: FircRouteTunnel[] }>('/tunnels');
+		return res?.tunnels ?? [];
+	}
+
+	async fircGetRouteStates(): Promise<FircRouteState[]> {
+		const res = await this.requestV1<{ tunnels?: FircRouteState[] }>('/tunnels/state');
+		return res?.tunnels ?? [];
+	}
+
+	async fircPutRouteTunnels(list: FircRouteTunnel[]): Promise<void> {
+		await this.requestV1('/tunnels', {
+			method: 'PUT',
+			body: JSON.stringify({ tunnels: list }),
+		});
+	}
+
+	async fircRestartRouteTunnel(id: string): Promise<void> {
+		await this.requestV1(`/tunnels/${encodeURIComponent(id)}/restart`, { method: 'POST' });
 	}
 }

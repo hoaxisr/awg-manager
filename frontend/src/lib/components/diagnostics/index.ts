@@ -1,5 +1,4 @@
 export { default as DiagnosticsTestItem } from './DiagnosticsTestItem.svelte';
-export { default as LogsLiveIndicator } from './LogsLiveIndicator.svelte';
 export { default as LogRow } from './LogRow.svelte';
 export { default as LogsToolbar } from './LogsToolbar.svelte';
 export type { LogsFilter } from './LogsToolbar.svelte';

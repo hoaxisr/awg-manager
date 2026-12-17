@@ -2,7 +2,6 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import RebindCard from './RebindCard.svelte';
-import LogsLiveIndicator from './LogsLiveIndicator.svelte';
 import StaticRecordsCard from './StaticRecordsCard.svelte';
 import { locale } from '$lib/i18n';
 import { tunnelNameError } from '$lib/utils/tunnelName';
@@ -31,26 +30,6 @@ describe('diagnostics i18n', () => {
 		expect(screen.getByText('Rebind protection')).toBeTruthy();
 		expect(screen.getByText('enabled')).toBeTruthy();
 		expect(screen.getByText('Protected networks')).toBeTruthy();
-	});
-
-	it('LogsLiveIndicator: множественные формы счётчика записей', () => {
-		const { container } = render(LogsLiveIndicator, { props: { paused: false, bufferCount: 0, entries: 1 } });
-		const count = () => container.querySelector('.entries-count')?.textContent;
-		expect(count()).toBe('1 запись');
-
-		locale.set('en');
-		flushSync();
-		expect(count()).toBe('1 entry');
-	});
-
-	it('LogsLiveIndicator: русские формы one/few/many', () => {
-		const forms = [1, 2, 5, 21].map((entries) => {
-			const { container, unmount } = render(LogsLiveIndicator, { props: { paused: false, bufferCount: 0, entries } });
-			const text = container.querySelector('.entries-count')?.textContent;
-			unmount();
-			return text;
-		});
-		expect(forms).toEqual(['1 запись', '2 записи', '5 записей', '21 запись']);
 	});
 
 	it('StaticRecordsCard: заголовок карточки', () => {
