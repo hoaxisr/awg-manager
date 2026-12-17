@@ -246,6 +246,10 @@
 		vertical-align: middle;
 	}
 
+	tr:has(+ .row-expansion) td {
+		border-bottom: 0;
+	}
+
 	.row-expansion td {
 		background: var(--color-bg-secondary);
 	}
@@ -311,9 +315,18 @@
 			border: 0;
 		}
 
+		tbody tr:has(+ .row-expansion) {
+			border-bottom: 0;
+		}
+
 		tbody tr.row-expansion {
 			display: block;
 			padding: 8px 12px;
+		}
+
+		tbody tr.row-expansion td {
+			display: block;
+			width: 100%;
 		}
 
 		tbody tr .col-toggle {
