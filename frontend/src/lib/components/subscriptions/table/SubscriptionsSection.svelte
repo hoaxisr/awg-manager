@@ -169,7 +169,8 @@
 	const windowSub = $derived(windowId ? byId.get(windowId) : undefined);
 	const diagSub = $derived(diagnosticsId ? byId.get(diagnosticsId) : undefined);
 	const historySub = $derived(historyId ? byId.get(historyId) : undefined);
-	const history = $derived(historySub ? ($singboxDelayHistory.get(activeTag(historySub)) ?? []) : []);
+	const historyTag = $derived(historySub ? activeTag(historySub) : '');
+	const history = $derived($singboxDelayHistory.get(historyTag) ?? []);
 	const deleteLabel = $derived.by(() => {
 		const sub = pendingDelete ? byId.get(pendingDelete) : undefined;
 		return sub ? subscriptionName(sub) : (pendingDelete ?? '');
@@ -292,8 +293,8 @@
 			maxBars={40}
 			layout="list"
 			title={m.subscriptions_card_delay_history()}
+			onclick={() => void triggerDelayCheck(historyTag)}
 		/>
-		<p>{history.slice(-40).map((ms) => (ms > 0 ? m.tunnels_state_delay_ms({ ms }) : m.tunnels_state_delay_timeout())).join(' · ')}</p>
 	{/if}
 </Modal>
 

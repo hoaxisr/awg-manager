@@ -37,6 +37,7 @@ vi.mock('../SubscriptionMembersTab.svelte', () => ({
 }));
 vi.stubGlobal('matchMedia', () => ({ matches: h.mobile, addEventListener() {}, removeEventListener() {} }));
 
+import { singboxDelayHistory } from '$lib/stores/singbox';
 import SubscriptionsSection from './SubscriptionsSection.svelte';
 import type { Subscription } from '$lib/types';
 
@@ -259,5 +260,17 @@ describe('SubscriptionsSection', () => {
 		await fireEvent.click(await screen.findByRole('button', { name: /Открыть в окне/ }));
 		await waitFor(() => expect(h.tabProps).not.toBeNull());
 		expect(h.tabProps?.layout).toBe('compact');
+	});
+
+	it('история задержек: столбики проверяют задержку, перечня значений нет', async () => {
+		singboxDelayHistory.set(new Map([['a', [120, 0, 300]]]));
+		mount();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Действия' })[0]);
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'История задержек' }));
+		const bars = await screen.findByRole('button', { name: 'Delay за последние проверки' });
+		expect(screen.queryByText(/120 мс · нет ответа/)).toBeNull();
+		h.check.mockClear();
+		await fireEvent.click(bars);
+		expect(h.check).toHaveBeenCalledWith('a');
 	});
 });
