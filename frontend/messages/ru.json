@@ -7991,5 +7991,10 @@
 	"tunnels_firc_unavailable": "AWGM Route не отвечает",
 	"tunnels_page_desc": "VPN-подключения роутера: туннели AmneziaWG и WireGuard, выходы sing-box и AWGM Route",
 	"tunnels_search_label": "Поиск по имени и серверу",
-	"tunnels_search_nothing": "Ничего не найдено"
+	"tunnels_search_nothing": "Ничего не найдено",
+	"subscriptions_row_type_subscription": "Подписка",
+	"subscriptions_row_type_group": "Группа",
+	"subscriptions_row_auto": "авто",
+	"subscriptions_row_refresh_every": "авто, каждые {hours} ч",
+	"subscriptions_row_refresh_off": "обновление выкл."
 }

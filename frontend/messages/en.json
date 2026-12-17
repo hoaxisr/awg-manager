@@ -7721,5 +7721,10 @@
 	"tunnels_firc_unavailable": "AWGM Route is not responding",
 	"tunnels_page_desc": "Router VPN connections: AmneziaWG and WireGuard tunnels, sing-box outbounds and AWGM Route",
 	"tunnels_search_label": "Search by name and server",
-	"tunnels_search_nothing": "Nothing found"
+	"tunnels_search_nothing": "Nothing found",
+	"subscriptions_row_type_subscription": "Subscription",
+	"subscriptions_row_type_group": "Group",
+	"subscriptions_row_auto": "auto",
+	"subscriptions_row_refresh_every": "auto, every {hours} h",
+	"subscriptions_row_refresh_off": "refresh off"
 }

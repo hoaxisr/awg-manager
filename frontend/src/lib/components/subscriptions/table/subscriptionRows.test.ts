@@ -1,0 +1,115 @@
+import { describe, it, expect } from 'vitest';
+import type { Subscription, SubscriptionGroup, SubscriptionMember } from '$lib/types';
+import {
+	canPickActive,
+	serverGroupRowView,
+	serverViews,
+	subscriptionMatches,
+	subscriptionRowView,
+} from './subscriptionRows';
+
+function member(tag: string, protocol = 'vless', label = tag): SubscriptionMember {
+	return { tag, label, protocol, server: `${tag}.example.com`, port: 443 };
+}
+
+function sub(over: Partial<Subscription> = {}): Subscription {
+	const members = [member('a'), member('b', 'trojan'), member('c')];
+	return {
+		id: 's1',
+		label: 'Alpha',
+		url: 'https://x.test/sub',
+		path: '',
+		isInline: false,
+		isFile: false,
+		headers: [],
+		refreshHours: 6,
+		lastFetched: '',
+		selectorTag: 'sel',
+		inboundTag: 'in',
+		listenPort: 7890,
+		proxyIndex: 0,
+		memberTags: members.map((x) => x.tag),
+		members,
+		orphanTags: [],
+		activeMember: 'a',
+		enabled: true,
+		mode: 'selector',
+		...over,
+	};
+}
+
+const ctx = {
+	activeName: 'a',
+	activeDelayMs: 87,
+	traffic: undefined,
+	expanded: false,
+	busy: false,
+	onopen: () => {},
+	ontoggle: () => {},
+	onexpand: () => {},
+	now: Date.now(),
+};
+
+describe('subscriptionMatches', () => {
+	it('совпадение по имени сервера не затрагивает имя подписки', () => {
+		const r = subscriptionMatches(sub({ members: [member('x1', 'vless', 'Berlin')] }), ' berlin ');
+		expect(r.name).toBe(false);
+		expect([...r.tags]).toEqual(['x1']);
+	});
+	it('пустой запрос — всё', () => {
+		const r = subscriptionMatches(sub(), '  ');
+		expect(r.name).toBe(true);
+		expect(r.tags.size).toBe(3);
+	});
+});
+
+describe('serverViews', () => {
+	const delays: Record<string, number | null> = { a: 300, b: null, c: 87 };
+	const d = (t: string) => delays[t];
+	it('сортирует по задержке, null в конец, активный не двигается', () => {
+		const v = serverViews(sub(), { activeTag: 'a', delays: d });
+		expect(v.map((x) => x.tag)).toEqual(['c', 'a', 'b']);
+		expect(v.find((x) => x.active)?.tag).toBe('a');
+		expect(v[0].address).toBe('c.example.com:443');
+	});
+	it('фильтр протокола убирает trojan', () => {
+		const v = serverViews(sub(), { activeTag: null, delays: d, excludedProtocols: new Set(['trojan']) });
+		expect(v.map((x) => x.tag)).not.toContain('b');
+	});
+});
+
+describe('subscriptionRowView', () => {
+	it('urltest дописывает «авто»', () => {
+		expect(subscriptionRowView(sub({ mode: 'urltest' }), ctx).state.label).toContain('авто');
+		expect(subscriptionRowView(sub(), ctx).state.label).not.toContain('авто');
+	});
+	it('isInline — «Группа»', () => {
+		expect(subscriptionRowView(sub({ isInline: true }), ctx).type).toBe('Группа');
+		expect(subscriptionRowView(sub(), ctx).type).toBe('Подписка');
+	});
+	it('ячейки и раскрытие', () => {
+		const r = subscriptionRowView(sub(), { ...ctx, expanded: true });
+		expect(r.cells).toEqual({ servers: '3', updated: '—' });
+		expect(r.expand?.open).toBe(true);
+	});
+});
+
+describe('canPickActive', () => {
+	it('только selector', () => {
+		expect(canPickActive(sub({ mode: 'fallback' }))).toBe(false);
+		expect(canPickActive(sub({ mode: 'selector' }))).toBe(true);
+	});
+});
+
+describe('serverGroupRowView', () => {
+	it('порт и источники', () => {
+		const g = {
+			id: 'g1', label: 'G', tag: 'agg', inboundTag: 'i', listenPort: 7891, proxyIndex: 1,
+			mode: 'urltest', useSubscriptionIds: ['s1'], enabled: true, memberCount: 5, members: [],
+		} as SubscriptionGroup;
+		const r = serverGroupRowView(g, [sub()], { busy: false, onopen: () => {}, ontoggle: () => {} });
+		expect(r.cells?.port).toBe('7891');
+		expect(r.cells?.from).toBe('Alpha');
+		expect(r.cells?.servers).toBe('5');
+	});
+});
