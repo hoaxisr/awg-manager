@@ -99,7 +99,7 @@
 	{:else if $subscriptionsAvailable === 'not-installed'}
 		<SingboxInstallBanner />
 		<EmptyState title={m.subscriptions_page_unavailable_singbox()} />
-	{:else if initialLoading}
+	{:else if $subscriptionsAvailable === 'loading' || initialLoading}
 		<div class="loading-centered">
 			<LoadingSpinner size="md" message={m.subscriptions_tab_loading()} />
 		</div>

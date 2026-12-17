@@ -41,6 +41,7 @@ describe('shouldShowSingboxListTab', () => {
 
 describe('subscriptionsAvailability', () => {
 	const base = {
+		engineLoading: false,
 		fircSelected: false,
 		singboxRunning: false,
 		singboxInstalled: false,
@@ -58,11 +59,17 @@ describe('subscriptionsAvailability', () => {
 	it('не установлен, но подписки сохранены — available', () => {
 		expect(subscriptionsAvailability({ ...base, savedCount: 2 })).toBe('available');
 	});
-	it('статус грузится — available', () => {
-		expect(subscriptionsAvailability({ ...base, singboxStatusLoading: true })).toBe('available');
+	it('движок ещё не известен — loading, даже при сохранённых подписках', () => {
+		expect(subscriptionsAvailability({ ...base, engineLoading: true, singboxInstalled: true })).toBe('loading');
 	});
-	it('список грузится — available', () => {
-		expect(subscriptionsAvailability({ ...base, listLoading: true })).toBe('available');
+	it('статус грузится — loading', () => {
+		expect(subscriptionsAvailability({ ...base, singboxStatusLoading: true })).toBe('loading');
+	});
+	it('не установлен, список грузится — loading', () => {
+		expect(subscriptionsAvailability({ ...base, listLoading: true })).toBe('loading');
+	});
+	it('установлен — available, список не нужен', () => {
+		expect(subscriptionsAvailability({ ...base, singboxInstalled: true, listLoading: true })).toBe('available');
 	});
 	it('sing-box установлен — available', () => {
 		expect(subscriptionsAvailability({ ...base, singboxInstalled: true })).toBe('available');

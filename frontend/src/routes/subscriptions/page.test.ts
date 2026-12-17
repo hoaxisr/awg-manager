@@ -18,7 +18,7 @@ const h = await vi.hoisted(async () => {
 		page: writable({ url: new URL('http://router/subscriptions') }),
 		subs: polling<unknown>([]),
 		groups: polling<unknown>([]),
-		availability: writable<'available' | 'firc' | 'not-installed'>('available'),
+		availability: writable<'loading' | 'available' | 'firc' | 'not-installed'>('available'),
 		triggerDelayCheck: vi.fn(() => Promise.resolve()),
 		api: new Proxy(api, {
 			get: (target, key: string) => (target[key] ??= vi.fn(() => new Promise(() => {}))),
@@ -83,6 +83,15 @@ describe('«Подписки»: страница', () => {
 		render(Page);
 		expect(await screen.findByText('Подписки работают через sing-box — установите его')).toBeTruthy();
 		expect(headings()).toEqual([]);
+	});
+
+	it('доступность грузится — загрузка, без разделов и без волны задержек', async () => {
+		h.availability.set('loading');
+		render(Page);
+		expect(await screen.findByText('Загружаем подписки...')).toBeTruthy();
+		expect(headings()).toEqual([]);
+		await new Promise((r) => setTimeout(r, 300));
+		expect(h.triggerDelayCheck).not.toHaveBeenCalled();
 	});
 
 	it('доступны — раздел «Подписки» с подпиской и раздел «Группы серверов»', async () => {

@@ -85,4 +85,10 @@ describe('AppSidebar', () => {
 		flushSync();
 		expect(screen.queryByRole('link', { name: 'Подписки' })).toBeNull();
 	});
+
+	it('«Подписки» видна, пока доступность грузится', () => {
+		availability.store?.set('loading');
+		render(AppSidebar, { props });
+		expect(screen.getByRole('link', { name: 'Подписки' })).toBeTruthy();
+	});
 });

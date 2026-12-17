@@ -23,7 +23,10 @@
 	const sections = $derived(
 		NAV_SECTIONS.map((section) => ({
 			...section,
-			items: section.items.filter((item) => item.when !== 'subscriptions' || $subscriptionsAvailable === 'available'),
+			// Пока доступность грузится — пункт виден, чтобы меню не мигало.
+			items: section.items.filter(
+				(item) => item.when !== 'subscriptions' || $subscriptionsAvailable === 'available' || $subscriptionsAvailable === 'loading',
+			),
 		})),
 	);
 	const activeId = $derived(activeNavItemId($page.url));
