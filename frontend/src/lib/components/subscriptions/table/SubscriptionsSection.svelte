@@ -24,7 +24,7 @@
 	import { rateText } from '$lib/components/tunnels/sections/singboxRows';
 	import SubscriptionMembersTab from '../SubscriptionMembersTab.svelte';
 	import SubscriptionServerList from './SubscriptionServerList.svelte';
-	import { subscriptionMatches, subscriptionRowView } from './subscriptionRows';
+	import { matchingSubscriptions, subscriptionMatches, subscriptionRowView } from './subscriptionRows';
 
 	interface Props {
 		subscriptions: Subscription[];
@@ -33,11 +33,9 @@
 		onadd: () => void;
 		/** График трафика активного сервера. */
 		ondetail: (tag: string) => void;
-		/** Сколько строк прошло поиск — странице для «Ничего не найдено». */
-		matches?: number;
 	}
 
-	let { subscriptions, query, liveActives, onadd, ondetail, matches = $bindable(0) }: Props = $props();
+	let { subscriptions, query, liveActives, onadd, ondetail }: Props = $props();
 
 	// Раскрытые руками; раскрытие поиском сюда не пишется.
 	const expanded = new SvelteSet<string>();
@@ -58,11 +56,7 @@
 	$effect(() => subscribeTunnelMobileLayout((v) => (mobile = v)));
 
 	const searching = $derived(query.trim() !== '');
-	const visible = $derived(
-		subscriptions
-			.map((sub) => ({ sub, found: subscriptionMatches(sub, query) }))
-			.filter((x) => !searching || x.found.name || x.found.tags.size > 0),
-	);
+	const visible = $derived(matchingSubscriptions(subscriptions, query));
 	const byId = $derived(new Map(subscriptions.map((s) => [s.id, s])));
 
 	function activeTag(sub: Subscription): string {
@@ -185,10 +179,6 @@
 	$effect(() => {
 		void query;
 		untrack(() => collapsedInSearch.clear());
-	});
-
-	$effect(() => {
-		matches = rows.length;
 	});
 </script>
 

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { page } from '$app/stores';
-	import { subscriptionsStore } from '$lib/stores/subscriptions';
+	import { subscriptionGroupsStore, subscriptionsStore } from '$lib/stores/subscriptions';
 	import { subscriptionsAvailable } from '$lib/stores/subscriptionsAvailability';
 	import { triggerDelayCheck } from '$lib/stores/singbox';
 	import { PageContainer, PageHeader, EmptyState, LoadingSpinner } from '$lib/components/layout';
@@ -10,6 +10,7 @@
 	import AddTunnelWizard from '$lib/components/subscriptions/AddTunnelWizard.svelte';
 	import SubscriptionsSection from '$lib/components/subscriptions/table/SubscriptionsSection.svelte';
 	import ServerGroupsSection from '$lib/components/subscriptions/table/ServerGroupsSection.svelte';
+	import { matchingGroups, matchingSubscriptions } from '$lib/components/subscriptions/table/subscriptionRows';
 	import { resolveSubscriptionMemberTag } from '$lib/utils/subscriptionMember';
 	import { liveActiveIds, watchLiveActives } from '$lib/utils/subscriptionLiveActives';
 	import { isAutoSelectMode } from '$lib/utils/subscriptionMode';
@@ -44,9 +45,10 @@
 
 	// --- поиск по обоим разделам ---
 	let query = $state('');
-	let subsMatches = $state(0);
-	let groupsMatches = $state(0);
-	const nothingFound = $derived(query.trim() !== '' && subsMatches + groupsMatches === 0);
+	const nothingFound = $derived(
+		query.trim() !== '' &&
+			matchingSubscriptions(subscriptions, query).length + matchingGroups($subscriptionGroupsStore.data ?? [], query).length === 0,
+	);
 
 	// --- волна задержек: один раз после загрузки списка — активные серверы
 	// включённых подписок, разбежка 180 мс. Поиск и раскрытие её не повторяют.
@@ -118,9 +120,8 @@
 			{liveActives}
 			onadd={() => (wizardOpen = true)}
 			ondetail={setDetail}
-			bind:matches={subsMatches}
 		/>
-		<ServerGroupsSection {subscriptions} {query} bind:matches={groupsMatches} />
+		<ServerGroupsSection {subscriptions} {query} />
 		{#if nothingFound}
 			<EmptyState title={m.tunnels_search_nothing()} />
 		{/if}

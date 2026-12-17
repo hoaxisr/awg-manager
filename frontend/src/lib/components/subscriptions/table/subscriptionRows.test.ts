@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import type { Subscription, SubscriptionGroup, SubscriptionMember } from '$lib/types';
 import {
 	canPickActive,
+	matchingGroups,
+	matchingSubscriptions,
 	serverGroupRowView,
 	serverViews,
 	subscriptionMatches,
@@ -141,5 +143,28 @@ describe('serverGroupRowView', () => {
 		expect(r.cells?.port).toBe('7891');
 		expect(r.cells?.from).toBe('Alpha');
 		expect(r.cells?.servers).toBe('5');
+		// У таблицы групп нет колонки состояния: поле только удовлетворяет типу.
+		expect(r.state).toEqual({ label: '', tone: 'muted' });
+	});
+});
+
+describe('matchingSubscriptions / matchingGroups', () => {
+	const group = (over: Partial<SubscriptionGroup>): SubscriptionGroup =>
+		({ id: 'g', label: 'Fast', tag: 'agg-1', ...over }) as SubscriptionGroup;
+
+	it('подписки: пустой запрос — все; иначе по имени или серверу', () => {
+		const subs = [sub(), sub({ id: 's2', label: 'Other', members: [], memberTags: [] })];
+		expect(matchingSubscriptions(subs, '  ').map((x) => x.sub.id)).toEqual(['s1', 's2']);
+		expect(matchingSubscriptions(subs, 'other').map((x) => x.sub.id)).toEqual(['s2']);
+		expect(matchingSubscriptions(subs, 'b.example').map((x) => x.sub.id)).toEqual(['s1']);
+		expect(matchingSubscriptions(subs, 'zzz')).toEqual([]);
+	});
+
+	it('группы: совпадение по label ИЛИ tag', () => {
+		const groups = [group({}), group({ id: 'g2', label: 'Slow', tag: 'agg-2' })];
+		expect(matchingGroups(groups, '').length).toBe(2);
+		expect(matchingGroups(groups, 'fast').map((g) => g.id)).toEqual(['g']);
+		expect(matchingGroups(groups, 'agg-2').map((g) => g.id)).toEqual(['g2']);
+		expect(matchingGroups(groups, 'zzz')).toEqual([]);
 	});
 });

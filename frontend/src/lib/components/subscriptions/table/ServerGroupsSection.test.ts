@@ -85,12 +85,14 @@ describe('ServerGroupsSection', () => {
 		await waitFor(() => expect(h.api.deleteSubscriptionGroup).toHaveBeenCalledWith('g1'));
 	});
 
-	it('matches = число показанных строк; поиск без совпадений скрывает раздел', async () => {
-		let value = -1;
-		const props = { subscriptions: subs, query: 'zzz', get matches() { return value; }, set matches(v: number) { value = v; } };
-		render(ServerGroupsSection, { props });
-		await waitFor(() => expect(value).toBe(0));
+	it('поиск без совпадений скрывает раздел', () => {
+		render(ServerGroupsSection, { props: { subscriptions: subs, query: 'zzz' } });
 		expect(screen.queryByText('Fast')).toBeNull();
+	});
+
+	it('поиск находит группу по тегу', () => {
+		render(ServerGroupsSection, { props: { subscriptions: subs, query: 'agg-1' } });
+		expect(screen.getByText('Fast')).toBeTruthy();
 	});
 
 	it('до первой загрузки — «Загрузка…», а не «нет групп»', () => {

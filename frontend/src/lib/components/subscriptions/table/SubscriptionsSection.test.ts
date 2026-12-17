@@ -105,18 +105,18 @@ describe('SubscriptionsSection', () => {
 		const p = (query: string) => ({ subscriptions: [sub()], query, liveActives: {}, onadd: vi.fn(), ondetail: vi.fn() });
 		const { rerender } = mount([sub()], { query: 'bravo' });
 		expect(await screen.findByText('Bravo')).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'Свернуть' }));
+		await fireEvent.click(screen.getByRole('button', { name: /^Свернуть/ }));
 		expect(screen.queryByText('Bravo')).toBeNull();
 		await rerender(p(''));
 		expect(screen.queryByText('Bravo')).toBeNull();
-		expect(screen.getByRole('button', { name: 'Развернуть' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Развернуть/ })).toBeTruthy();
 	});
 
 	it('свёрнутая руками найденная поиском раскрывается снова при новом запросе', async () => {
 		const p = (query: string) => ({ subscriptions: [sub()], query, liveActives: {}, onadd: vi.fn(), ondetail: vi.fn() });
 		const { rerender } = mount([sub()], { query: 'bravo' });
 		expect(await screen.findByText('Bravo')).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'Свернуть' }));
+		await fireEvent.click(screen.getByRole('button', { name: /^Свернуть/ }));
 		expect(screen.queryByText('Bravo')).toBeNull();
 		await rerender(p('brav'));
 		expect(await screen.findByText('Bravo')).toBeTruthy();
@@ -124,7 +124,7 @@ describe('SubscriptionsSection', () => {
 
 	it('раскрытие и смена поиска не запускают проверку задержек', async () => {
 		const { rerender } = mount();
-		await fireEvent.click(screen.getByRole('button', { name: 'Развернуть' }));
+		await fireEvent.click(screen.getByRole('button', { name: /^Развернуть/ }));
 		await rerender({ subscriptions: [sub()], query: 'bravo', liveActives: {}, onadd: vi.fn(), ondetail: vi.fn() });
 		await rerender({ subscriptions: [sub()], query: 'alp', liveActives: {}, onadd: vi.fn(), ondetail: vi.fn() });
 		expect(h.check).not.toHaveBeenCalled();
@@ -138,12 +138,11 @@ describe('SubscriptionsSection', () => {
 		expect(props.onadd).toHaveBeenCalled();
 	});
 
-	it('matches = число показанных строк', async () => {
+	it('поиск оставляет только совпавшие подписки', () => {
 		const subs = [sub(), sub({ id: 's2', label: 'Other', members: [], memberTags: [] })];
-		let value = -1;
-		const props = { subscriptions: subs, query: 'myvpn', liveActives: {}, onadd: vi.fn(), ondetail: vi.fn(), get matches() { return value; }, set matches(v: number) { value = v; } };
-		render(SubscriptionsSection, { props });
-		await waitFor(() => expect(value).toBe(1));
+		render(SubscriptionsSection, { props: { subscriptions: subs, query: 'myvpn', liveActives: {}, onadd: vi.fn(), ondetail: vi.fn() } });
+		expect(screen.getByText('MyVPN')).toBeTruthy();
+		expect(screen.queryByText('Other')).toBeNull();
 	});
 
 	it('переключатель зовёт updateSubscription, ошибка уведомляет', async () => {

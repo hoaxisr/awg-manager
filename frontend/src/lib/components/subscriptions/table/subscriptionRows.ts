@@ -60,6 +60,23 @@ export function subscriptionMatches(sub: Subscription, q: string): { name: boole
 	};
 }
 
+/** Подписки, прошедшие поиск (пустой запрос — все), с разбором совпадения. */
+export function matchingSubscriptions(
+	subs: Subscription[],
+	q: string,
+): { sub: Subscription; found: ReturnType<typeof subscriptionMatches> }[] {
+	return subs
+		.map((sub) => ({ sub, found: subscriptionMatches(sub, q) }))
+		.filter((x) => x.found.name || x.found.tags.size > 0);
+}
+
+/** Группы, прошедшие поиск по подписи или тегу (пустой запрос — все). */
+export function matchingGroups(groups: SubscriptionGroup[], q: string): SubscriptionGroup[] {
+	const needle = norm(q);
+	if (!needle) return groups;
+	return groups.filter((g) => g.label.toLowerCase().includes(needle) || g.tag.toLowerCase().includes(needle));
+}
+
 /** Серверы подписки для раскрытия: по задержке (без замера — в конец); активный — флагом. */
 export function serverViews(
 	sub: Subscription,
@@ -158,7 +175,8 @@ export function serverGroupRowView(
 		onopen: ctx.onopen,
 		toggle: { checked: g.enabled, busy: ctx.busy, onchange: ctx.ontoggle },
 		type: m.subscriptions_row_type_group(),
-		state: { label: g.enabled ? '—' : m.subscriptions_card_feed_off(), tone: 'muted' },
+		// Колонки состояния у таблицы групп нет; поле нужно только типу строки.
+		state: { label: '', tone: 'muted' },
 		cells: {
 			mode: subscriptionModeLabel(g.mode),
 			servers: String(g.memberCount),

@@ -14,16 +14,14 @@
 	import { notifications } from '$lib/stores/notifications';
 	import type { Subscription, SubscriptionGroup } from '$lib/types';
 	import SubscriptionGroupModal from '../SubscriptionGroupModal.svelte';
-	import { serverGroupRowView } from './subscriptionRows';
+	import { matchingGroups, serverGroupRowView } from './subscriptionRows';
 
 	interface Props {
 		subscriptions: Subscription[];
 		query: string;
-		/** Сколько строк прошло поиск — странице для «Ничего не найдено». */
-		matches?: number;
 	}
 
-	let { subscriptions, query, matches = $bindable(0) }: Props = $props();
+	let { subscriptions, query }: Props = $props();
 
 	let busy = $state<Record<string, boolean>>({});
 	let modalOpen = $state(false);
@@ -47,11 +45,7 @@
 	});
 
 	const searching = $derived(query.trim() !== '');
-	const groups = $derived.by(() => {
-		const all = snap.data ?? [];
-		const needle = query.trim().toLowerCase();
-		return needle ? all.filter((g) => (g.label || g.tag).toLowerCase().includes(needle)) : all;
-	});
+	const groups = $derived(matchingGroups(snap.data ?? [], query));
 	const byId = $derived(new Map(groups.map((g) => [g.id, g])));
 
 	async function toggle(g: SubscriptionGroup): Promise<void> {
@@ -106,10 +100,6 @@
 		),
 	);
 	const count = $derived(rows.length);
-
-	$effect(() => {
-		matches = rows.length;
-	});
 </script>
 
 {#snippet createIcon()}

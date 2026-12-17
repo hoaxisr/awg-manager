@@ -94,6 +94,13 @@ describe('«Подписки»: страница', () => {
 		expect(h.triggerDelayCheck).not.toHaveBeenCalled();
 	});
 
+	it('список не загрузился — ошибка вместо разделов', async () => {
+		h.subs.state.update((s) => ({ ...s, data: null, status: 'error', error: 'boom' }));
+		render(Page);
+		expect(await screen.findByText('boom')).toBeTruthy();
+		expect(headings()).toEqual([]);
+	});
+
 	it('доступны — раздел «Подписки» с подпиской и раздел «Группы серверов»', async () => {
 		render(Page);
 		await waitFor(() => expect(headings().some((t) => t.startsWith('Подписки'))).toBe(true));
