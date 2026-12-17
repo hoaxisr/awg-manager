@@ -209,6 +209,26 @@ describe('«Туннели»: поиск', () => {
 	});
 });
 
+describe('«Туннели»: опрос активного у подписок в авторежиме', () => {
+	it('перечитанный список с тем же набором не перезапускает опрос', async () => {
+		const api = h.api;
+		const now = vi.fn(() => Promise.resolve({ now: 'a' }));
+		api.getSubscriptionActiveNow = now;
+		const auto = () => ({ id: 's1', label: 'S', mode: 'urltest', enabled: true, activeMember: 'a', members: [{ tag: 'a' }], memberTags: ['a'] });
+		h.subs.state.update((s) => ({ ...s, data: [auto()] }));
+		try {
+			open();
+			await waitFor(() => expect(now).toHaveBeenCalledTimes(1));
+			h.subs.state.update((s) => ({ ...s, data: [auto()] }));
+			await new Promise((r) => setTimeout(r, 50));
+			expect(now).toHaveBeenCalledTimes(1);
+		} finally {
+			h.subs.state.update((s) => ({ ...s, data: [] }));
+			delete api.getSubscriptionActiveNow;
+		}
+	});
+});
+
 describe('«Туннели»: закладка вкладки подписок', () => {
 	it('?tab=subscriptions — переезд на /subscriptions с прочими параметрами', async () => {
 		open('/tunnels?tab=subscriptions&sbDetail=a');

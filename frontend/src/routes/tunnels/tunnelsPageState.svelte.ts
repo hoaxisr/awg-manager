@@ -31,7 +31,7 @@ import type {
 } from '$lib/types';
 import { nativewgUnavailableHint } from '$lib/utils/backendAvailability';
 import { resolveSubscriptionMemberTag } from '$lib/utils/subscriptionMember';
-import { watchLiveActives } from '$lib/utils/subscriptionLiveActives';
+import { liveActiveIds, watchLiveActives } from '$lib/utils/subscriptionLiveActives';
 import { isTunnelOn } from '$lib/utils/tunnelStatus';
 
 type WizardPreselect = 'choose' | 'single' | 'inline' | 'url';
@@ -91,7 +91,8 @@ export class TunnelsPageState
 			if (avail && !avail.nativewg && avail.kernel) this.selectedBackend = 'kernel';
 		});
 
-		$effect(() => watchLiveActives(src.subscriptionsList(), (actives) => (this.liveActives = actives)));
+		const liveIds = $derived(liveActiveIds(src.subscriptionsList()));
+		$effect(() => watchLiveActives(liveIds, (actives) => (this.liveActives = actives)));
 	}
 
 	get awgList(): TunnelListItem[] {

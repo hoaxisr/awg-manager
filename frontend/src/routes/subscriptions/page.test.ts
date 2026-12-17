@@ -131,6 +131,25 @@ describe('«Подписки»: страница', () => {
 		}
 	});
 
+	it('авторежим: перечитанный список с тем же набором не перезапускает опрос активного', async () => {
+		const api = h.api;
+		const now = vi.fn(() => Promise.resolve({ now: 'a' }));
+		api.getSubscriptionActiveNow = now;
+		const auto = () => sub({ mode: 'urltest' });
+		h.subs.state.update((s) => ({ ...s, data: [auto()] }));
+		try {
+			render(Page);
+			await waitFor(() => expect(now).toHaveBeenCalledTimes(1));
+			h.subs.state.update((s) => ({ ...s, data: [auto()] }));
+			await new Promise((r) => setTimeout(r, 50));
+			expect(now).toHaveBeenCalledTimes(1);
+			h.subs.state.update((s) => ({ ...s, data: [auto(), sub({ id: 's2', mode: 'fallback' })] }));
+			await waitFor(() => expect(now).toHaveBeenCalledTimes(3));
+		} finally {
+			delete api.getSubscriptionActiveNow;
+		}
+	});
+
 	it('авторежим: живой активный не пришёл — волна через 3 с по сохранённому', async () => {
 		h.subs.state.update((s) => ({ ...s, data: [sub({ mode: 'fallback' })] }));
 		render(Page);

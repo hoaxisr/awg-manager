@@ -11,7 +11,7 @@
 	import SubscriptionsSection from '$lib/components/subscriptions/table/SubscriptionsSection.svelte';
 	import ServerGroupsSection from '$lib/components/subscriptions/table/ServerGroupsSection.svelte';
 	import { resolveSubscriptionMemberTag } from '$lib/utils/subscriptionMember';
-	import { watchLiveActives } from '$lib/utils/subscriptionLiveActives';
+	import { liveActiveIds, watchLiveActives } from '$lib/utils/subscriptionLiveActives';
 	import { isAutoSelectMode } from '$lib/utils/subscriptionMode';
 	import { m } from '$lib/i18n';
 
@@ -28,11 +28,12 @@
 	let liveActives = $state<Record<string, string>>({});
 	// Пришёл первый ответ опроса по подпискам в авторежиме (или ждать надоело).
 	let liveReady = $state(false);
+	const liveIds = $derived(liveActiveIds(subscriptions));
 	$effect(() => {
-		const auto = subscriptions.some((s) => s.enabled && isAutoSelectMode(s.mode));
-		return watchLiveActives(subscriptions, (actives) => {
+		const ids = liveIds;
+		return watchLiveActives(ids, (actives) => {
 			liveActives = actives;
-			if (auto) liveReady = true;
+			if (ids !== '') liveReady = true;
 		});
 	});
 

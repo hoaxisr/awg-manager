@@ -9,21 +9,32 @@ import { startVisiblePoll } from '$lib/utils/visiblePoll';
 // чаще 30 с опрашивать незачем.
 const URLTEST_POLL_MS = 30_000;
 
-/** Опрашивает активный сервер включённых подписок в авторежиме; возвращает остановку. */
-export function watchLiveActives(subscriptions: Subscription[], onChange: (actives: Record<string, string>) => void): () => void {
-	const urltestSubs = subscriptions.filter((s) => s.enabled && isAutoSelectMode(s.mode));
-	if (urltestSubs.length === 0) {
+/**
+ * Ключ опроса — id включённых подписок в авторежиме. Перечитанный список с тем
+ * же набором даёт ту же строку: эффект, зависящий от ключа, опрос не перезапускает.
+ */
+export function liveActiveIds(subscriptions: Subscription[]): string {
+	return subscriptions
+		.filter((s) => s.enabled && isAutoSelectMode(s.mode))
+		.map((s) => s.id)
+		.join(',');
+}
+
+/** Опрашивает активный сервер подписок из ключа liveActiveIds; возвращает остановку. */
+export function watchLiveActives(ids: string, onChange: (actives: Record<string, string>) => void): () => void {
+	if (ids === '') {
 		onChange({});
 		return () => {};
 	}
+	const list = ids.split(',');
 	let cancelled = false;
 	const stop = startVisiblePoll(async () => {
 		const results = await Promise.all(
-			urltestSubs.map((s) =>
+			list.map((id) =>
 				api
-					.getSubscriptionActiveNow(s.id)
-					.then((r) => [s.id, r.now] as const)
-					.catch(() => [s.id, ''] as const),
+					.getSubscriptionActiveNow(id)
+					.then((r) => [id, r.now] as const)
+					.catch(() => [id, ''] as const),
 			),
 		);
 		if (cancelled) return;
