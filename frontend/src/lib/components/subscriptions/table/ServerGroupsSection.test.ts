@@ -52,6 +52,18 @@ describe('ServerGroupsSection', () => {
 		await waitFor(() => expect(h.notify.error).toHaveBeenCalledWith('nope'));
 	});
 
+	it('после успешного переключения тумблер занят, пока стор не перечитан', async () => {
+		let release = () => {};
+		h.invalidate.mockImplementationOnce(() => new Promise<void>((r) => (release = r)));
+		h.api.updateSubscriptionGroup.mockResolvedValueOnce({});
+		const { container } = render(ServerGroupsSection, { props: { subscriptions: subs, query: '' } });
+		await fireEvent.click(screen.getByRole('checkbox'));
+		await waitFor(() => expect(h.invalidate).toHaveBeenCalled());
+		expect(container.querySelector('.toggle-spinner')).not.toBeNull();
+		release();
+		await waitFor(() => expect(container.querySelector('.toggle-spinner')).toBeNull());
+	});
+
 	it('меню: Открыть, Изменить, Удалить; Открыть ведёт на страницу группы', async () => {
 		render(ServerGroupsSection, { props: { subscriptions: subs, query: '' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Действия' }));

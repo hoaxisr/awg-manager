@@ -42,7 +42,8 @@
 		busy[g.id] = true;
 		try {
 			await api.updateSubscriptionGroup(g.id, { enabled: !g.enabled });
-			subscriptionGroupsStore.invalidate();
+			// Занят до свежего списка: иначе тумблер на миг вернулся бы в прежнее положение.
+			await subscriptionGroupsStore.refetch();
 		} catch (e) {
 			// Переключатель управляемый: без записи в стор он остаётся в прежнем положении.
 			notifications.error(e instanceof Error ? e.message : String(e));

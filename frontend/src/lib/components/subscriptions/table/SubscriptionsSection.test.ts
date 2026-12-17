@@ -155,6 +155,18 @@ describe('SubscriptionsSection', () => {
 		expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
 	});
 
+	it('после успешного переключения тумблер занят, пока стор не перечитан', async () => {
+		let release = () => {};
+		h.invalidate.mockImplementationOnce(() => new Promise<void>((r) => (release = r)));
+		h.api.updateSubscription.mockResolvedValueOnce({});
+		const { container } = mount();
+		await fireEvent.click(screen.getByRole('checkbox'));
+		await waitFor(() => expect(h.invalidate).toHaveBeenCalled());
+		expect(container.querySelector('.toggle-spinner')).not.toBeNull();
+		release();
+		await waitFor(() => expect(container.querySelector('.toggle-spinner')).toBeNull());
+	});
+
 	it('успешное переключение инвалидирует стор', async () => {
 		h.api.updateSubscription.mockResolvedValueOnce({});
 		mount();
