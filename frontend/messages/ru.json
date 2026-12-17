@@ -5938,6 +5938,8 @@
 	"common_disable": "Выключить",
 	"common_hide": "Скрыть",
 	"common_show": "Показать",
+	"common_expand": "Развернуть",
+	"common_collapse": "Свернуть",
 	"common_back": "Назад",
 	"common_continue": "Продолжить",
 	"common_download": "Скачать",

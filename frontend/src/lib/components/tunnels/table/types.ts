@@ -32,10 +32,16 @@ export interface TunnelRowView {
 	traffic?: string;
 	/** Активный узел; на телефоне не показывается. */
 	node?: string;
+	/** Значения текстовых колонок по key. На телефоне не показываются. */
+	cells?: Record<string, string>;
+	/** Есть — у имени стрелка; open — под строкой рисуется expansion. */
+	expand?: { open: boolean; ontoggle: () => void };
 }
 
 export interface TunnelColumn {
-	id: 'type' | 'server' | 'node' | 'state' | 'traffic';
+	id: 'type' | 'server' | 'node' | 'state' | 'traffic' | 'text';
+	/** Для id 'text': ключ в row.cells; уникален среди колонок. */
+	key?: string;
 	label: string;
 	sortKey?: string;
 }

@@ -154,4 +154,45 @@ describe('TunnelTable', () => {
 		expect(screen.queryByText('меню a')).toBeNull();
 		expect(screen.getByText('меню b')).toBeTruthy();
 	});
+
+	it('рисует текстовую колонку по key', () => {
+		render(TunnelTable, {
+			props: {
+				columns: [{ id: 'text', key: 'servers', label: 'Серверов' }],
+				rows: [row({ cells: { servers: '24' } })],
+				ariaLabel: 'Туннели',
+			},
+		});
+		expect(screen.getAllByRole('columnheader').some((h) => h.textContent?.includes('Серверов'))).toBe(true);
+		expect(screen.getByText('24')).toBeTruthy();
+	});
+
+	it('раскрытие: стрелка зовёт ontoggle, open рисует expansion', async () => {
+		const ontoggle = vi.fn();
+		const expansion = createRawSnippet(() => ({ render: () => '<span>внутри</span>' }));
+		const view = mount([row({ expand: { open: false, ontoggle } })], { expansion });
+		await fireEvent.click(screen.getByRole('button', { expanded: false }));
+		expect(ontoggle).toHaveBeenCalledOnce();
+		expect(screen.queryByText('внутри')).toBeNull();
+		view.unmount();
+		mount([row({ expand: { open: true, ontoggle } })], { expansion });
+		expect(screen.getByRole('button', { expanded: true })).toBeTruthy();
+		expect(screen.getByText('внутри')).toBeTruthy();
+	});
+
+	it('без expand стрелки нет', () => {
+		mount([row()]);
+		expect(screen.queryByRole('button', { expanded: false })).toBeNull();
+	});
+
+	it('неизвестная колонка не рисуется как трафик', () => {
+		render(TunnelTable, {
+			props: {
+				columns: [{ id: 'type', label: 'Тип' }, { id: 'bogus' as TunnelColumn['id'], label: 'X' }],
+				rows: [row()],
+				ariaLabel: 'Туннели',
+			},
+		});
+		expect(screen.queryByText('↓ 12 Мбит/с ↑ 1 Мбит/с')).toBeNull();
+	});
 });

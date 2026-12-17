@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { Eye, EyeOff, Lock } from 'lucide-svelte';
+	import { ChevronDown, ChevronRight, Eye, EyeOff, Lock } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
 	import { Toggle, TableSortHeader, RowMenu, Badge } from '$lib/components/ui';
 	import WarpAutopilotBadge from '../WarpAutopilotBadge.svelte';
@@ -16,10 +16,12 @@
 		nameSortKey?: string;
 		/** Содержимое меню ⋮; получает строку и close(). */
 		menu?: Snippet<[TunnelRowView, () => void]>;
+		/** Содержимое раскрытой строки (row.expand.open). */
+		expansion?: Snippet<[TunnelRowView]>;
 		ariaLabel: string;
 	}
 
-	let { columns, rows, sortBy, sortAsc = true, onsort, nameSortKey, menu: rowMenu, ariaLabel }: Props = $props();
+	let { columns, rows, sortBy, sortAsc = true, onsort, nameSortKey, menu: rowMenu, expansion, ariaLabel }: Props = $props();
 </script>
 
 <table class="tunnel-table" aria-label={ariaLabel}>
@@ -39,7 +41,7 @@
 					{m.tunnels_col_name()}
 				{/if}
 			</th>
-			{#each columns as col (col.id)}
+			{#each columns as col (col.key ?? col.id)}
 				<th class="col-{col.id}">
 					{#if col.sortKey && onsort}
 						<TableSortHeader
@@ -76,6 +78,21 @@
 					{/if}
 				</td>
 				<td class="col-name row-line1">
+					{#if row.expand}
+						<button
+							type="button"
+							class="expander"
+							aria-expanded={row.expand.open}
+							aria-label={row.expand.open ? m.common_collapse() : m.common_expand()}
+							onclick={row.expand.ontoggle}
+						>
+							{#if row.expand.open}
+								<ChevronDown size={14} aria-hidden="true" />
+							{:else}
+								<ChevronRight size={14} aria-hidden="true" />
+							{/if}
+						</button>
+					{/if}
 					{#if row.locked}
 						<span class="lock" title={m.tunnels_lock_on_toast()}><Lock size={13} aria-hidden="true" /></span>
 					{/if}
@@ -93,7 +110,7 @@
 						<span class="name-badge"><WarpAutopilotBadge autopilot={row.warpAutopilot} /></span>
 					{/if}
 				</td>
-				{#each columns as col (col.id)}
+				{#each columns as col (col.key ?? col.id)}
 					{#if col.id === 'type'}
 						<td class="col-type row-line2">
 							<span>{row.type}</span>
@@ -128,7 +145,9 @@
 						<td class="col-state row-line1" title={row.state.title}>
 							<span class="state tone-{row.state.tone}">{row.state.label}</span>
 						</td>
-					{:else}
+					{:else if col.id === 'text'}
+						<td class="col-text">{(col.key && row.cells?.[col.key]) ?? ''}</td>
+					{:else if col.id === 'traffic'}
 						<td class="col-traffic row-line2">{row.traffic ?? ''}</td>
 					{/if}
 				{/each}
@@ -142,6 +161,11 @@
 					{/if}
 				</td>
 			</tr>
+			{#if row.expand?.open && expansion}
+				<tr class="row-expansion">
+					<td colspan={columns.length + 3}>{@render expansion(row)}</td>
+				</tr>
+			{/if}
 		{/each}
 	</tbody>
 </table>
@@ -211,6 +235,21 @@
 		color: var(--color-warning);
 	}
 
+	.expander {
+		display: inline-flex;
+		margin-right: 4px;
+		padding: 2px;
+		border: 0;
+		background: none;
+		color: var(--color-text-muted);
+		cursor: pointer;
+		vertical-align: middle;
+	}
+
+	.row-expansion td {
+		background: var(--color-bg-secondary);
+	}
+
 	.col-server {
 		font-family: var(--font-mono);
 	}
@@ -250,7 +289,8 @@
 	@media (max-width: 760px) {
 		thead,
 		.col-server,
-		.col-node {
+		.col-node,
+		.col-text {
 			display: none;
 		}
 
@@ -269,6 +309,11 @@
 		td {
 			padding: 0;
 			border: 0;
+		}
+
+		tbody tr.row-expansion {
+			display: block;
+			padding: 8px 12px;
 		}
 
 		tbody tr .col-toggle {

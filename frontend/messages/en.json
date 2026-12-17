@@ -5676,6 +5676,8 @@
 	"common_disable": "Disable",
 	"common_hide": "Hide",
 	"common_show": "Show",
+	"common_expand": "Expand",
+	"common_collapse": "Collapse",
 	"common_back": "Back",
 	"common_continue": "Continue",
 	"common_download": "Download",
