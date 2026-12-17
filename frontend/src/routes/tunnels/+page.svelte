@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { systemInfo as systemInfoStore } from '$lib/stores/system';
@@ -27,18 +26,11 @@
 	import { tunnelEngineVisibility, shouldShowSingboxListTab } from '$lib/utils/tunnelTabVisibility';
 	import { TriangleAlert } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
-	import { legacySubscriptionsHref } from '$lib/utils/legacyRoutes';
 	import { TunnelsPageState } from './tunnelsPageState.svelte';
 
 	const STAGGER_MS = 180;
 
 	$effect(() => watchFircStatus());
-
-	// Закладка вкладки подписок — на их страницу.
-	$effect(() => {
-		const href = legacySubscriptionsHref($page.url);
-		if (href) void goto(href, { replaceState: true });
-	});
 
 	const sysInfo = $derived($systemInfoStore.data);
 	const tunnelSnap = $derived($tunnels);

@@ -1,5 +1,5 @@
 // «Туннели» — одна страница разделов: порядок, видимость по движку, общий
-// поиск, переезд ?tab=subscriptions на /subscriptions и порядок автопроверок.
+// поиск и порядок автопроверок.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -77,7 +77,6 @@ vi.mock('$lib/components/singbox', () => ({ SingboxInstallBanner: () => {} }));
 
 vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 
-import { goto } from '$app/navigation';
 import Page from './+page.svelte';
 
 const awg = (id: string, name: string, endpoint: string): TunnelListItem => ({
@@ -226,19 +225,6 @@ describe('«Туннели»: опрос активного у подписок 
 			h.subs.state.update((s) => ({ ...s, data: [] }));
 			delete api.getSubscriptionActiveNow;
 		}
-	});
-});
-
-describe('«Туннели»: закладка вкладки подписок', () => {
-	it('?tab=subscriptions — переезд на /subscriptions с прочими параметрами', async () => {
-		open('/tunnels?tab=subscriptions&sbDetail=a');
-		await waitFor(() => expect(goto).toHaveBeenCalledWith('/subscriptions?sbDetail=a', { replaceState: true }));
-	});
-
-	it('?tab=awg — список, без переезда', async () => {
-		open('/tunnels?tab=awg');
-		await waitFor(() => expect(headings()).toEqual(order));
-		expect(goto).not.toHaveBeenCalled();
 	});
 });
 
