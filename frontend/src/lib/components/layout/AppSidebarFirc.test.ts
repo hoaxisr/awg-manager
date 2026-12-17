@@ -21,6 +21,7 @@ vi.mock('$lib/stores/subscriptions', async () => {
 });
 
 import AppSidebar from './AppSidebar.svelte';
+import { invalidateResource } from '$lib/stores/storeRegistry';
 
 describe('AppSidebar: статус firc на любой странице', () => {
 	it('сам запрашивает статус; selected — «Подписки» пропадает', async () => {
@@ -31,5 +32,14 @@ describe('AppSidebar: статус firc на любой странице', () =>
 		expect(screen.getByRole('link', { name: 'Подписки' })).toBeTruthy();
 		resolve({ selected: true, state: 'ready' });
 		await waitFor(() => expect(screen.queryByRole('link', { name: 'Подписки' })).toBeNull());
+	});
+
+	it('подсказка firc — статус запрашивается повторно', async () => {
+		getStatus.mockReset();
+		getStatus.mockResolvedValue({ selected: false, state: 'ready' });
+		render(AppSidebar, { props: { mobileOpen: false, onCloseMobile: () => {}, updateAvailable: false } });
+		await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(1));
+		invalidateResource('firc');
+		await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(2));
 	});
 });

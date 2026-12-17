@@ -27,7 +27,7 @@
 			items: section.items.filter(
 				(item) => item.when !== 'subscriptions' || $subscriptionsAvailable === 'available' || $subscriptionsAvailable === 'loading',
 			),
-		})),
+		})).filter((section) => section.items.length > 0),
 	);
 	const activeId = $derived(activeNavItemId($page.url));
 	// На телефоне меню всегда полное: свёрнутый вид — только для широкого экрана.
