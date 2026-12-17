@@ -167,6 +167,15 @@ describe('SubscriptionsSection', () => {
 		await waitFor(() => expect(h.check).toHaveBeenCalledWith('a'));
 	});
 
+	it('«Проверить связь» без интерфейса — окно с объяснением, пункт не серый', async () => {
+		mount([sub({ proxyIndex: -1 })]);
+		await menu();
+		const item = screen.getByRole('menuitem', { name: 'Проверить связь' });
+		expect((item as HTMLButtonElement).disabled).toBe(false);
+		await fireEvent.click(item);
+		expect(await screen.findByText('Для подписки не удалось определить интерфейс тестирования.')).toBeTruthy();
+	});
+
 	it('меню: Открыть, Изменить, График', async () => {
 		const { props } = mount();
 		await menu();

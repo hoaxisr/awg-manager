@@ -215,12 +215,8 @@
 		<RowMenuItem {close} disabled={!tag} onclick={() => void triggerDelayCheck(tag)}>
 			{m.subscriptions_server_check_delays()}
 		</RowMenuItem>
-		<RowMenuItem
-			{close}
-			disabled={!sub.selectorTag || sub.proxyIndex < 0}
-			title={!sub.selectorTag || sub.proxyIndex < 0 ? m.subscriptions_test_no_iface() : undefined}
-			onclick={() => (diagnosticsId = sub.id)}
-		>
+		<!-- Не disabled: окно само объясняет, почему проверка недоступна (title на телефоне не виден). -->
+		<RowMenuItem {close} onclick={() => (diagnosticsId = sub.id)}>
 			{m.tunnels_menu_check()}
 		</RowMenuItem>
 		<RowMenuItem {close} disabled={!tag} onclick={() => (historyId = sub.id)}>
