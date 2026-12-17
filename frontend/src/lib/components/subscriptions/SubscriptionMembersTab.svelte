@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { isAutoSelectMode, subscriptionModeHint, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
+	import { subscriptionModeHint, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
 	import { onDestroy, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import type { Subscription, SubscriptionMember } from '$lib/types';
@@ -9,12 +9,12 @@
 	import { MAX_SUBSCRIPTION_INFO_ITEMS } from '$lib/constants/subscription';
 	import { Button, Modal, Stat, StatStrip } from '$lib/components/ui';
 	import { runWithConcurrency } from '$lib/utils/runWithConcurrency';
-	import { singboxDelayHistory, singboxTunnels, triggerDelayCheck } from '$lib/stores/singbox';
+	import { singboxDelayHistory, triggerDelayCheck } from '$lib/stores/singbox';
 	import { subscriptionMembersTableSort } from '$lib/stores/tunnelTableSort';
 	import { bandwidthCheck, bandwidthKbps, bandwidthSupported, checkBandwidth, stopBandwidthChecks } from '$lib/stores/memberBandwidth.svelte';
 	import { notifications } from '$lib/stores/notifications';
 	import { translateKnownError, groupLinkImportErrors } from '$lib/utils/linkImportError';
-	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
+	import { createTunnelFromMember, excludeMembers, pickActiveMember, removeMember } from './memberActions';
 	import SubscriptionMemberList from './SubscriptionMemberList.svelte';
 	import { extractMemberProtocols, filterAndSortMembers } from './memberSelectors';
 	import type { SingboxLayoutMode } from '$lib/constants/singboxLayout';
@@ -135,19 +135,15 @@
 		removingTag = tag;
 		lastError = '';
 		try {
-			const updated = await api.removeSubscriptionMember(subscription.id, tag);
-			pendingRemove = null;
-			if (updated === null) {
+			const result = await removeMember(subscription, tag);
+			if (result === 'deleted') {
+				pendingRemove = null;
 				goto('/tunnels?tab=subscriptions');
 				return;
 			}
-			onUpdated();
+			pendingRemove = null;
+			if (result === 'ok') onUpdated();
 		} catch (e) {
-			const name = subscription.label || subscription.selectorTag || subscription.id;
-			if (showOutboundReferencedError(e, name, m.tunnels_entity_subscription())) {
-				pendingRemove = null;
-				return;
-			}
 			lastError = e instanceof Error ? e.message : m.subscriptions_members_delete_failed();
 		} finally {
 			removingTag = null;
@@ -297,20 +293,10 @@
 	}
 
 	async function pickActive(memberTag: string): Promise<void> {
-		// Urltest auto-selects fastest member; manual pick is rejected by backend
-		// with 409. Tell the user how to switch to selector mode.
-		if (isAutoSelectMode(subscription.mode)) {
-			notifications.info(
-				m.subscriptions_members_urltest_notice({ mode: subscriptionModeLabel(subscription.mode) }),
-				{ duration: 9000 },
-			);
-			return;
-		}
-		if (memberTag === subscription.activeMember) return;
 		switching = memberTag;
 		lastError = '';
 		try {
-			await api.setSubscriptionActiveMember(subscription.id, memberTag);
+			if (!(await pickActiveMember(subscription, memberTag))) return;
 			if (onActiveMemberChanged) {
 				onActiveMemberChanged(memberTag);
 			} else {
@@ -328,30 +314,9 @@
 		creatingTunnelTag = member.tag;
 		lastError = '';
 		try {
-			const created = await api.createTunnelFromSubscriptionMember(subscription.id, member.tag);
-			singboxTunnels.invalidate();
-			const msg = created.kernelInterface
-				? m.subscriptions_members_to_tunnel_created_iface({ tag: created.tag, iface: created.kernelInterface })
-				: m.subscriptions_members_to_tunnel_created({ tag: created.tag });
-			notifications.success(msg);
+			await createTunnelFromMember(subscription, member);
 		} catch (e) {
-			const err = e as {
-				status?: number;
-				body?: { code?: string; data?: { existingTag?: string } };
-				message?: string;
-			};
-			if (err?.status === 409 && err?.body?.code === 'TUNNEL_DUPLICATE') {
-				const existingTag = err.body.data?.existingTag;
-				notifications.warning(
-					existingTag
-						? m.subscriptions_members_to_tunnel_duplicate({ tag: existingTag })
-						: translateKnownError(err.message ?? m.subscriptions_members_to_tunnel_failed()),
-				);
-				return;
-			}
-			const msg = e instanceof Error ? translateKnownError(e.message) : m.subscriptions_members_to_tunnel_failed();
-			lastError = msg;
-			notifications.error(msg);
+			lastError = e instanceof Error ? e.message : m.subscriptions_members_to_tunnel_failed();
 		} finally {
 			creatingTunnelTag = null;
 		}
@@ -436,7 +401,7 @@
 		excluding = true;
 		lastError = '';
 		try {
-			await api.excludeSubscriptionMembers(subscription.id, [pendingExclude.tag]);
+			await excludeMembers(subscription, [pendingExclude.tag]);
 			pendingExclude = null;
 			onUpdated();
 		} catch (e) {
@@ -451,7 +416,7 @@
 		excluding = true;
 		lastError = '';
 		try {
-			await api.excludeSubscriptionMembers(subscription.id, [...selectedVisible]);
+			await excludeMembers(subscription, [...selectedVisible]);
 			selected = new Set();
 			selectMode = false;
 			confirmExcludeSelected = false;

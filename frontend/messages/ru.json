@@ -7996,5 +7996,14 @@
 	"subscriptions_row_type_group": "Группа",
 	"subscriptions_row_auto": "авто",
 	"subscriptions_row_refresh_every": "авто, каждые {hours} ч",
-	"subscriptions_row_refresh_off": "обновление выкл."
+	"subscriptions_row_refresh_off": "обновление выкл.",
+	"subscriptions_server_activate": "Сделать активным",
+	"subscriptions_server_check_delay": "Проверить задержку",
+	"subscriptions_server_check_delays": "Проверить задержки",
+	"subscriptions_server_check_speed": "Проверить скорость",
+	"subscriptions_server_to_tunnel": "Сделать отдельным туннелем",
+	"subscriptions_server_exclude": "Исключить из подписки",
+	"subscriptions_server_open_all": "Открыть в окне",
+	"subscriptions_server_none": "Нет серверов",
+	"subscriptions_server_menu": "Действия сервера"
 }
