@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { page } from '$app/stores';
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
@@ -14,8 +15,10 @@
 	import type { RoutesMigrationState } from '$lib/types/routesmigrate';
 	import { RotateCw, Power } from 'lucide-svelte';
 	import { fircWebUiUrl, type FircControlAction, type FircStatus } from '$lib/types/firc';
+	import { fircSubTab, type FircSubTab } from './fircSubTab';
 
-	let fircUiTab = $state<'groups' | 'tunnels' | 'logs' | 'settings'>('groups');
+	// Начальная подвкладка — из ссылки «Открыть» на странице туннелей (?firc=tunnels).
+	let fircUiTab = $state<FircSubTab>(fircSubTab($page.url.searchParams.get('firc')));
 	let busy = $state(false);
 
 	let migration = $state<RoutesMigrationState | null>(null);

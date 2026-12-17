@@ -7847,5 +7847,8 @@
 	"tunnels_menu_check_delay": "Check delay",
 	"tunnels_state_delay_ms": "{ms} ms",
 	"tunnels_state_delay_timeout": "no response",
-	"tunnels_menu_traffic_chart": "Traffic chart"
+	"tunnels_menu_traffic_chart": "Traffic chart",
+	"tunnels_firc_section_title": "AWGM Route",
+	"tunnels_firc_section_desc": "Tunnels of the firc routing engine",
+	"tunnels_firc_unavailable": "AWGM Route is not responding"
 }

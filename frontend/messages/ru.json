@@ -8125,5 +8125,8 @@
 	"tunnels_menu_check_delay": "Проверить задержку",
 	"tunnels_state_delay_ms": "{ms} мс",
 	"tunnels_state_delay_timeout": "нет ответа",
-	"tunnels_menu_traffic_chart": "График трафика"
+	"tunnels_menu_traffic_chart": "График трафика",
+	"tunnels_firc_section_title": "AWGM Route",
+	"tunnels_firc_section_desc": "Туннели движка маршрутизации firc",
+	"tunnels_firc_unavailable": "AWGM Route не отвечает"
 }

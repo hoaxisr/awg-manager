@@ -3,7 +3,8 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import type { FircStatus } from '$lib/types/firc';
 
-const { api, fircUiRoot } = vi.hoisted(() => ({
+const { api, fircUiRoot, pageUrl } = vi.hoisted(() => ({
+	pageUrl: { value: new URL('http://localhost/routing?tab=firc') },
 	api: {
 		fircControl: vi.fn(),
 		fircPackageOp: vi.fn(),
@@ -11,13 +12,17 @@ const { api, fircUiRoot } = vi.hoisted(() => ({
 		routesMigrationGet: vi.fn(),
 	},
 	// Маркер на месте копии mt-c: виден в DOM и порядке узлов.
-	fircUiRoot: vi.fn((anchor: Comment) => {
+	fircUiRoot: vi.fn((anchor: Comment, _props?: { tab?: string }) => {
 		const el = document.createElement('div');
 		el.dataset.testid = 'firc-ui-root';
 		anchor.before(el);
 	}),
 }));
 vi.mock('$lib/api/client', () => ({ api }));
+vi.mock('$app/stores', async () => {
+	const { readable } = await import('svelte/store');
+	return { page: { subscribe: (fn: (v: unknown) => void) => readable({ url: pageUrl.value }).subscribe(fn) } };
+});
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('$lib/stores/singboxRouter', () => ({ singboxRouter: { reloadSettings: vi.fn() } }));
 vi.mock('$lib/stores/firc', async () => {
@@ -54,6 +59,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	pageUrl.value = new URL('http://localhost/routing?tab=firc');
 	setStatus(null);
 	(fircStatusError as never as { set(v: unknown): void }).set(null);
 	vi.unstubAllGlobals();
@@ -183,3 +189,16 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 
 });
 
+
+describe('начальная подвкладка редактора firc', () => {
+	it.each([
+		['?tab=firc&firc=tunnels', 'tunnels'],
+		['?tab=firc', 'groups'],
+		['?tab=firc&firc=bogus', 'groups'],
+	])('%s -> %s', (query, expected) => {
+		pageUrl.value = new URL(`http://localhost/routing${query}`);
+		setStatus(base({}));
+		render(FircRouterPanel);
+		expect(fircUiRoot.mock.calls[0][1]).toMatchObject({ tab: expected });
+	});
+});
