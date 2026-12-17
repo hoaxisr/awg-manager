@@ -7841,5 +7841,11 @@
 	"tunnels_menu_check_off": "Turn off connectivity check",
 	"tunnels_menu_check_on": "Turn on connectivity check",
 	"tunnels_state_up_for": "Active {duration}",
-	"tunnels_state_latency": "Latency {ms} ms"
+	"tunnels_state_latency": "Latency {ms} ms",
+	"tunnels_sb_section_title": "Sing-box",
+	"tunnels_sb_section_desc": "Sing-box outbounds and active subscription nodes",
+	"tunnels_menu_check_delay": "Check delay",
+	"tunnels_state_delay_ms": "{ms} ms",
+	"tunnels_state_delay_timeout": "no response",
+	"tunnels_menu_traffic_chart": "Traffic chart"
 }

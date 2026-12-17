@@ -8119,5 +8119,11 @@
 	"tunnels_menu_check_off": "Выключить проверку связи",
 	"tunnels_menu_check_on": "Включить проверку связи",
 	"tunnels_state_up_for": "Активен {duration}",
-	"tunnels_state_latency": "Задержка {ms} мс"
+	"tunnels_state_latency": "Задержка {ms} мс",
+	"tunnels_sb_section_title": "Sing-box",
+	"tunnels_sb_section_desc": "Выходы sing-box и активные узлы подписок",
+	"tunnels_menu_check_delay": "Проверить задержку",
+	"tunnels_state_delay_ms": "{ms} мс",
+	"tunnels_state_delay_timeout": "нет ответа",
+	"tunnels_menu_traffic_chart": "График трафика"
 }
