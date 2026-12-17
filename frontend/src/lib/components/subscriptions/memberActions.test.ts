@@ -29,10 +29,19 @@ describe('memberActions', () => {
 		expect(h.api.setSubscriptionActiveMember).toHaveBeenCalledWith('s1', 'b');
 	});
 
-	it('exclude и remove инвалидируют стор', async () => {
+	it('exclude и remove не трогают стор', async () => {
 		await excludeMembers(sub('selector'), ['b']);
 		expect(await removeMember(sub('selector'), 'b')).toBe('ok');
-		expect(h.invalidate).toHaveBeenCalledTimes(2);
+		expect(h.invalidate).not.toHaveBeenCalled();
+	});
+
+	it('onstart не зовётся при раннем выходе', async () => {
+		const onstart = vi.fn();
+		await pickActiveMember(sub('urltest'), 'b', onstart);
+		await pickActiveMember(sub('selector'), 'a', onstart);
+		expect(onstart).not.toHaveBeenCalled();
+		await pickActiveMember(sub('selector'), 'b', onstart);
+		expect(onstart).toHaveBeenCalledTimes(1);
 	});
 
 	it('remove: null от API — «deleted»', async () => {

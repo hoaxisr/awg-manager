@@ -2,7 +2,7 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import { Eye, EyeOff } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
-	import { Button, ConfirmModal, Input, RowMenu, RowMenuItem } from '$lib/components/ui';
+	import { Button, ConfirmModal, IconButton, Input, RowMenu, RowMenuItem } from '$lib/components/ui';
 	import { singboxDelayHistory, triggerDelayCheck } from '$lib/stores/singbox';
 	import { subscriptionsStore } from '$lib/stores/subscriptions';
 	import { bandwidthSupported, checkBandwidth } from '$lib/stores/memberBandwidth.svelte';
@@ -114,6 +114,7 @@
 			} else {
 				await removeMember(subscription, member.tag);
 			}
+			subscriptionsStore.invalidate();
 			pending = null;
 		} catch (e) {
 			notifications.error(
@@ -169,15 +170,15 @@
 			<div class="server-row" class:active={v.active}>
 				<span class="pick-cell">
 					{#if canPick}
-						<button
-							type="button"
+						<input
+							type="radio"
 							class="pick"
-							class:on={v.active}
-							aria-pressed={v.active}
+							name="active-{subscription.id}"
+							checked={v.active}
 							aria-label={m.subscriptions_list_activate_aria({ name: v.name })}
 							disabled={switching !== null}
-							onclick={() => pick(v.tag)}
-						></button>
+							onchange={() => pick(v.tag)}
+						/>
 					{/if}
 				</span>
 				<span class="name">{v.name}</span>
@@ -185,10 +186,8 @@
 				<span class="protocol">{v.protocol}</span>
 				<span class="address">
 					{shown.has(v.tag) ? v.address : '••••••••'}
-					<button
-						type="button"
-						class="eye"
-						aria-label={shown.has(v.tag) ? m.common_hide() : m.common_show()}
+					<IconButton
+						ariaLabel={shown.has(v.tag) ? m.common_hide() : m.common_show()}
 						onclick={() => toggleAddress(v.tag)}
 					>
 						{#if shown.has(v.tag)}
@@ -196,7 +195,7 @@
 						{:else}
 							<Eye size={12} aria-hidden="true" />
 						{/if}
-					</button>
+					</IconButton>
 				</span>
 				<span class="menu">
 					<RowMenu ariaLabel={m.subscriptions_server_menu()}>
@@ -315,30 +314,10 @@
 		white-space: nowrap;
 	}
 
-	.eye {
-		display: inline-flex;
-		margin-left: 6px;
-		padding: 2px;
-		border: 0;
-		background: none;
-		color: var(--color-text-muted);
-		cursor: pointer;
-		vertical-align: middle;
-	}
-
 	.pick {
-		width: 16px;
-		height: 16px;
-		padding: 0;
-		border: 2px solid var(--color-border);
-		border-radius: 50%;
-		background: transparent;
+		margin: 0;
+		accent-color: var(--color-accent);
 		cursor: pointer;
-	}
-
-	.pick.on {
-		border-color: var(--color-accent);
-		background: radial-gradient(circle, var(--color-accent) 40%, transparent 45%);
 	}
 
 	.delay.tone-success {
@@ -365,10 +344,10 @@
 	/* Телефон: 760 = TUNNEL_MOBILE_LAYOUT_MAX_WIDTH_PX. Две линии: кружок+имя / задержка+протокол. */
 	@media (max-width: 760px) {
 		.server-row {
-			grid-template-columns: 24px minmax(0, 1fr) auto auto;
+			grid-template-columns: 24px auto minmax(0, 1fr) auto;
 			grid-template-areas:
-				'pick name  name menu'
-				'.    delay proto proto';
+				'pick name  name  menu'
+				'.    delay proto menu';
 			row-gap: 2px;
 			padding: 6px 8px;
 		}
@@ -383,7 +362,6 @@
 
 		.menu {
 			grid-area: menu;
-			grid-row: 1 / span 2;
 		}
 
 		.delay-cell {

@@ -51,13 +51,13 @@ beforeEach(() => {
 describe('SubscriptionServerList', () => {
 	it('клик по кружку выбирает активный сервер', async () => {
 		mount();
-		await fireEvent.click(screen.getByRole('button', { name: /Bravo/ }));
+		await fireEvent.click(screen.getByRole('radio', { name: /Bravo/ }));
 		await waitFor(() => expect(h.api.setSubscriptionActiveMember).toHaveBeenCalledWith('s1', 'b'));
 	});
 
 	it('urltest: кружков и пункта «Сделать активным» нет', async () => {
 		mount(sub({ mode: 'urltest' }));
-		expect(screen.queryByRole('button', { name: /Bravo/ })).toBeNull();
+		expect(screen.queryByRole('radio')).toBeNull();
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Действия сервера' })[0]);
 		expect(screen.queryByRole('menuitem', { name: 'Сделать активным' })).toBeNull();
 	});

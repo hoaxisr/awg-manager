@@ -293,10 +293,12 @@
 	}
 
 	async function pickActive(memberTag: string): Promise<void> {
-		switching = memberTag;
-		lastError = '';
 		try {
-			if (!(await pickActiveMember(subscription, memberTag))) return;
+			const picked = await pickActiveMember(subscription, memberTag, () => {
+				switching = memberTag;
+				lastError = '';
+			});
+			if (!picked) return;
 			if (onActiveMemberChanged) {
 				onActiveMemberChanged(memberTag);
 			} else {

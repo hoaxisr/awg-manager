@@ -2,7 +2,6 @@ import { api } from '$lib/api/client';
 import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import { singboxTunnels } from '$lib/stores/singbox';
-import { subscriptionsStore } from '$lib/stores/subscriptions';
 import { translateKnownError } from '$lib/utils/linkImportError';
 import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 import { isAutoSelectMode, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
@@ -10,9 +9,9 @@ import type { Subscription, SubscriptionMember } from '$lib/types';
 
 /**
  * Ручной выбор активного сервера. В urltest бэкенд отвечает 409 — вместо вызова
- * подсказываем, как перейти на selector. true — выбор записан; ошибки API пробрасываются.
+ * подсказываем, как перейти на selector. onstart — после ранних выходов, перед вызовом API. true — выбор записан; ошибки API пробрасываются.
  */
-export async function pickActiveMember(sub: Subscription, tag: string): Promise<boolean> {
+export async function pickActiveMember(sub: Subscription, tag: string, onstart?: () => void): Promise<boolean> {
 	if (isAutoSelectMode(sub.mode)) {
 		notifications.info(
 			m.subscriptions_members_urltest_notice({ mode: subscriptionModeLabel(sub.mode) }),
@@ -21,6 +20,7 @@ export async function pickActiveMember(sub: Subscription, tag: string): Promise<
 		return false;
 	}
 	if (tag === sub.activeMember) return false;
+	onstart?.();
 	await api.setSubscriptionActiveMember(sub.id, tag);
 	return true;
 }
@@ -57,7 +57,6 @@ export async function createTunnelFromMember(sub: Subscription, member: Subscrip
 
 export async function excludeMembers(sub: Subscription, tags: string[]): Promise<void> {
 	await api.excludeSubscriptionMembers(sub.id, tags);
-	subscriptionsStore.invalidate();
 }
 
 /**
@@ -67,7 +66,6 @@ export async function excludeMembers(sub: Subscription, tags: string[]): Promise
 export async function removeMember(sub: Subscription, tag: string): Promise<'ok' | 'deleted' | 'referenced'> {
 	try {
 		const updated = await api.removeSubscriptionMember(sub.id, tag);
-		subscriptionsStore.invalidate();
 		return updated === null ? 'deleted' : 'ok';
 	} catch (e) {
 		const name = sub.label || sub.selectorTag || sub.id;
