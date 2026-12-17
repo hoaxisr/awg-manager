@@ -7796,5 +7796,21 @@
 	"drawer_terminal": "Open terminal",
 	"drawer_terms": "Help and terms",
 	"tunnels_row_menu": "Actions",
-	"tunnels_col_name": "Name"
+	"tunnels_col_name": "Name",
+	"tunnels_firc_type": "AWGM Route",
+	"tunnels_firc_in_router": "{name} · in router",
+	"tunnels_firc_changed": "Tunnel changed, list refreshed",
+	"tunnels_firc_state_none": "No data",
+	"tunnels_firc_state_off": "Off",
+	"tunnels_firc_state_starting": "Starting",
+	"tunnels_firc_state_up": "Up {since}",
+	"tunnels_firc_state_no_node": "No node",
+	"tunnels_firc_state_backoff": "Retrying",
+	"tunnels_firc_state_bad_config": "Bad config",
+	"tunnels_firc_state_waiting": "Waiting",
+	"tunnels_firc_state_uplink_down": "Uplink down",
+	"tunnels_firc_state_router_pending": "Waiting for router",
+	"tunnels_firc_state_router_ready": "In router",
+	"tunnels_firc_state_router_failed": "Router error",
+	"tunnels_firc_state_router_foreign": "Foreign in router"
 }

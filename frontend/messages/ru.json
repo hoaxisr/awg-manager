@@ -8074,5 +8074,21 @@
 	"drawer_terminal": "Открыть терминал",
 	"drawer_terms": "Справка и условия",
 	"tunnels_row_menu": "Действия",
-	"tunnels_col_name": "Имя"
+	"tunnels_col_name": "Имя",
+	"tunnels_firc_type": "AWGM Route",
+	"tunnels_firc_in_router": "{name} · в роутере",
+	"tunnels_firc_changed": "Туннель изменился, список обновлён",
+	"tunnels_firc_state_none": "Нет данных",
+	"tunnels_firc_state_off": "Выключен",
+	"tunnels_firc_state_starting": "Запускается",
+	"tunnels_firc_state_up": "Работает {since}",
+	"tunnels_firc_state_no_node": "Нет узла",
+	"tunnels_firc_state_backoff": "Повтор запуска",
+	"tunnels_firc_state_bad_config": "Ошибка конфигурации",
+	"tunnels_firc_state_waiting": "Ожидание",
+	"tunnels_firc_state_uplink_down": "Нет связи с аплинком",
+	"tunnels_firc_state_router_pending": "Ожидает роутер",
+	"tunnels_firc_state_router_ready": "В роутере",
+	"tunnels_firc_state_router_failed": "Ошибка роутера",
+	"tunnels_firc_state_router_foreign": "Чужой в роутере"
 }

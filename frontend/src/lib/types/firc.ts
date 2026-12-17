@@ -132,3 +132,19 @@ export function fircWebUiUrl(port: number | undefined, page: { protocol: string;
 	if (!v6 && !WEB_HOST_V4.test(host) && !WEB_HOST_NAME.test(host)) return null;
 	return `http://${v6 ? `[${host}]` : host}:${port}/`;
 }
+
+/** Запись туннеля firc как пришла: известные поля + всё остальное без изменений. */
+export type FircRouteTunnel = { id: string; device: string; description: string; enable: boolean } & Record<string, unknown>;
+
+export type FircRouteStatus = 'off' | 'starting' | 'up' | 'no_node' | 'backoff' | 'bad_config' | 'waiting' | 'uplink_down' | 'router';
+
+export interface FircRouteState {
+	id: string;
+	status: FircRouteStatus;
+	since: number;
+	active: string[];
+	nodes: { key?: string; name?: string }[];
+	rxBps: number;
+	txBps: number;
+	router?: { name: string; state: 'pending' | 'ready' | 'failed' | 'foreign' };
+}
