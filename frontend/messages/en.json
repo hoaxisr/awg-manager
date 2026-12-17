@@ -7635,6 +7635,8 @@
 	"subscriptions_server_exclude": "Exclude from subscription",
 	"subscriptions_server_open_all": "Open in window",
 	"subscriptions_server_none": "No servers",
+	"subscriptions_server_show_address_aria": "Show address of {name}",
+	"subscriptions_server_hide_address_aria": "Hide address of {name}",
 	"subscriptions_server_menu": "Server actions",
 	"subscriptions_section_title": "Subscriptions",
 	"subscriptions_section_desc": "Server lists fetched by link and groups made of pasted links",

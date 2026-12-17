@@ -203,16 +203,20 @@
 				</span>
 				<span class="address">
 					{shown.has(v.tag) ? v.address : '••••••••'}
-					<IconButton
-						ariaLabel={shown.has(v.tag) ? m.common_hide() : m.common_show()}
-						onclick={() => toggleAddress(v.tag)}
-					>
-						{#if shown.has(v.tag)}
-							<EyeOff size={12} aria-hidden="true" />
-						{:else}
-							<Eye size={12} aria-hidden="true" />
-						{/if}
-					</IconButton>
+					<span class="eye">
+						<IconButton
+							ariaLabel={shown.has(v.tag)
+								? m.subscriptions_server_hide_address_aria({ name: v.name })
+								: m.subscriptions_server_show_address_aria({ name: v.name })}
+							onclick={() => toggleAddress(v.tag)}
+						>
+							{#if shown.has(v.tag)}
+								<EyeOff size={12} aria-hidden="true" />
+							{:else}
+								<Eye size={12} aria-hidden="true" />
+							{/if}
+						</IconButton>
+					</span>
 				</span>
 				<span class="menu">
 					<RowMenu ariaLabel={m.subscriptions_server_menu()}>
@@ -329,6 +333,10 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	.eye {
+		margin-left: 6px;
 	}
 
 	.pick {

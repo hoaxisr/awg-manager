@@ -7899,6 +7899,8 @@
 	"subscriptions_server_exclude": "Исключить из подписки",
 	"subscriptions_server_open_all": "Открыть в окне",
 	"subscriptions_server_none": "Нет серверов",
+	"subscriptions_server_show_address_aria": "Показать адрес {name}",
+	"subscriptions_server_hide_address_aria": "Скрыть адрес {name}",
 	"subscriptions_server_menu": "Действия сервера",
 	"subscriptions_section_title": "Подписки",
 	"subscriptions_section_desc": "Списки серверов по ссылке и группы из вставленных ссылок",

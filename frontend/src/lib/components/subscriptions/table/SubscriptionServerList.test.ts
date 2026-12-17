@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import SubscriptionServerList from './SubscriptionServerList.svelte';
 import { singboxDelayHistory } from '$lib/stores/singbox';
 import { bandwidthSamples, formatBandwidth } from '$lib/stores/memberBandwidth.svelte';
+import { notifications } from '$lib/stores/notifications';
 import type { Subscription } from '$lib/types';
 
 const h = vi.hoisted(() => ({
@@ -136,8 +137,10 @@ describe('SubscriptionServerList', () => {
 	it('адрес скрыт, глаз показывает', async () => {
 		mount();
 		expect(screen.queryByText('a.example.com:443')).toBeNull();
-		await fireEvent.click(screen.getAllByRole('button', { name: 'Показать' })[0]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Показать адрес Alpha' }));
 		expect(screen.getByText('a.example.com:443')).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Скрыть адрес Alpha' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Показать адрес Bravo' })).toBeTruthy();
 	});
 
 	it('замер скорости виден в строке сервера', () => {
@@ -159,5 +162,44 @@ describe('SubscriptionServerList', () => {
 		await fireEvent.click(radio);
 		await waitFor(() => expect(h.api.setSubscriptionActiveMember).toHaveBeenCalledWith('s1', 'b'));
 		await waitFor(() => expect(radio.checked).toBe(false));
+	});
+
+	it('неудачный выбор показывает ошибку уведомлением', async () => {
+		const error = vi.spyOn(notifications, 'error');
+		h.api.setSubscriptionActiveMember.mockRejectedValueOnce(new Error('boom'));
+		mount();
+		await fireEvent.click(screen.getByRole('radio', { name: /Bravo/ }));
+		await waitFor(() => expect(error).toHaveBeenCalledWith('boom'));
+	});
+
+	it('фильтр протокола скрывает серверы снятого протокола', async () => {
+		mount();
+		await fireEvent.click(screen.getByRole('button', { name: /фильтр/i }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: /vless/i }));
+		await waitFor(() => expect(screen.queryByText('Alpha')).toBeNull());
+		expect(screen.getByText('Bravo')).toBeTruthy();
+	});
+
+	it('поиск оставляет подходящие серверы', async () => {
+		mount();
+		await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'brav' } });
+		await waitFor(() => expect(screen.queryByText('Alpha')).toBeNull());
+		expect(screen.getByText('Bravo')).toBeTruthy();
+	});
+
+	it('«Исключить из подписки» — после подтверждения', async () => {
+		mount();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Действия сервера' })[0]);
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Исключить из подписки' }));
+		expect(h.api.excludeSubscriptionMembers).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Исключить' }));
+		await waitFor(() => expect(h.api.excludeSubscriptionMembers).toHaveBeenCalledWith('s1', ['a']));
+	});
+
+	it('«Сделать отдельным туннелем» создаёт туннель из сервера', async () => {
+		mount();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Действия сервера' })[0]);
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Сделать отдельным туннелем' }));
+		await waitFor(() => expect(h.api.createTunnelFromSubscriptionMember).toHaveBeenCalledWith('s1', 'a'));
 	});
 });
