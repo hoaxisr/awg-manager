@@ -186,9 +186,11 @@ describe('TunnelTable', () => {
 	});
 
 	it('неизвестная колонка не рисуется как трафик', () => {
+		// Тип такую колонку не пропустит; проверяем рантайм-ветку на случай данных извне.
+		const bogus = { id: 'bogus', label: 'X' } as unknown as TunnelColumn;
 		render(TunnelTable, {
 			props: {
-				columns: [{ id: 'type', label: 'Тип' }, { id: 'bogus', label: 'X' }],
+				columns: [{ id: 'type', label: 'Тип' }, bogus],
 				rows: [row()],
 				ariaLabel: 'Туннели',
 			},

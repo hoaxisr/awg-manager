@@ -7,7 +7,7 @@ import type { Subscription } from '$lib/types';
 const h = await vi.hoisted(async () => {
 	const { writable } = await import('svelte/store');
 	const polling = <T>(data: T) => {
-		const state = writable({ data, status: 'fresh', error: null, lastFetchedAt: 1, consecutiveFailures: 0 });
+		const state = writable({ data, status: 'fresh', error: null as string | null, lastFetchedAt: 1, consecutiveFailures: 0 });
 		return {
 			state,
 			store: { subscribe: state.subscribe, refetch: vi.fn(() => Promise.resolve()), invalidate: vi.fn(), peek: vi.fn() },
