@@ -10,7 +10,7 @@ const TABLE: [string, string][] = [
 	['connections', '/diagnostics?tab=connections'],
 	['pingcheck', '/diagnostics?tab=monitoring'],
 	['tunnels', '/tunnels'],
-	['subscriptions', '/tunnels?tab=subscriptions'],
+	['subscriptions', '/subscriptions'],
 	['warpscout', '/diagnostics?tab=warpscout'],
 	['srv-wireguard', '/servers'],
 	['srv-vless', '/servers'],

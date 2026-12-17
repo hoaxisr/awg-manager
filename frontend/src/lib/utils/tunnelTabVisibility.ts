@@ -26,3 +26,28 @@ export function shouldShowSingboxListTab(input: {
 		(input.singboxInstalledOrLoading || input.listLoading || input.savedCount > 0)
 	);
 }
+
+export type SubscriptionsAvailability = 'available' | 'firc' | 'not-installed';
+
+/**
+ * Доступность «Подписок»: 'firc' — движок маршрутизации AWGM Route (sing-box не
+ * показываем); 'available' — по правилам вкладки sing-box; иначе 'not-installed'.
+ */
+export function subscriptionsAvailability(input: {
+	fircSelected: boolean;
+	singboxRunning: boolean;
+	singboxInstalled: boolean;
+	singboxStatusLoading: boolean;
+	listLoading: boolean;
+	savedCount: number;
+}): SubscriptionsAvailability {
+	const engines = tunnelEngineVisibility(input);
+	if (!engines.singbox) return 'firc';
+	const visible = shouldShowSingboxListTab({
+		showSingboxTabs: engines.singbox,
+		singboxInstalledOrLoading: input.singboxStatusLoading || input.singboxInstalled,
+		listLoading: input.listLoading,
+		savedCount: input.savedCount,
+	});
+	return visible ? 'available' : 'not-installed';
+}

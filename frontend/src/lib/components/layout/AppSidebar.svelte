@@ -5,6 +5,7 @@
 	import { m } from '$lib/i18n';
 	import { NdwIcon } from '$lib/components/ui';
 	import { navCollapsed } from '$lib/stores/navCollapsed';
+	import { subscriptionsAvailable } from '$lib/stores/subscriptionsAvailability';
 	import { NAV_SECTIONS, activeNavItemId } from './navMenu';
 
 	interface Props {
@@ -15,6 +16,12 @@
 
 	let { mobileOpen, onCloseMobile, updateAvailable }: Props = $props();
 
+	const sections = $derived(
+		NAV_SECTIONS.map((section) => ({
+			...section,
+			items: section.items.filter((item) => item.when !== 'subscriptions' || $subscriptionsAvailable === 'available'),
+		})),
+	);
 	const activeId = $derived(activeNavItemId($page.url));
 	// На телефоне меню всегда полное: свёрнутый вид — только для широкого экрана.
 	const mini = $derived($navCollapsed && !mobileOpen);
@@ -32,7 +39,7 @@
 
 <nav class="sidebar" class:mini class:mobile-open={mobileOpen} aria-label={m.header_nav_aria()}>
 	<div class="sections">
-		{#each NAV_SECTIONS as section (section.id)}
+		{#each sections as section (section.id)}
 			{#if mini}
 				<a class="sec sec-link" href={section.items[0].href} title={section.label()} aria-label={section.label()}>
 					<NdwIcon name={section.icon} />

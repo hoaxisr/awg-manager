@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { tunnelEngineVisibility, shouldShowSingboxListTab } from './tunnelTabVisibility';
+import { tunnelEngineVisibility, shouldShowSingboxListTab, subscriptionsAvailability } from './tunnelTabVisibility';
 
 describe('tunnelEngineVisibility', () => {
 	it('AWGM Route включён — только его', () => {
@@ -36,5 +36,35 @@ describe('shouldShowSingboxListTab', () => {
 
 	it('hides when the sing-box engine is not shown', () => {
 		expect(shouldShowSingboxListTab({ ...base, showSingboxTabs: false, savedCount: 2 })).toBe(false);
+	});
+});
+
+describe('subscriptionsAvailability', () => {
+	const base = {
+		fircSelected: false,
+		singboxRunning: false,
+		singboxInstalled: false,
+		singboxStatusLoading: false,
+		listLoading: false,
+		savedCount: 0,
+	};
+
+	it('AWGM Route выбран — firc', () => {
+		expect(subscriptionsAvailability({ ...base, fircSelected: true, savedCount: 3 })).toBe('firc');
+	});
+	it('sing-box не установлен, подписок нет — not-installed', () => {
+		expect(subscriptionsAvailability(base)).toBe('not-installed');
+	});
+	it('не установлен, но подписки сохранены — available', () => {
+		expect(subscriptionsAvailability({ ...base, savedCount: 2 })).toBe('available');
+	});
+	it('статус грузится — available', () => {
+		expect(subscriptionsAvailability({ ...base, singboxStatusLoading: true })).toBe('available');
+	});
+	it('список грузится — available', () => {
+		expect(subscriptionsAvailability({ ...base, listLoading: true })).toBe('available');
+	});
+	it('sing-box установлен — available', () => {
+		expect(subscriptionsAvailability({ ...base, singboxInstalled: true })).toBe('available');
 	});
 });

@@ -7,6 +7,14 @@ import { locale } from '$lib/i18n';
 const page = vi.hoisted(() => ({ url: new URL('http://router.local/routing?tab=firc') }));
 vi.mock('$app/stores', () => ({ page: writable(page) }));
 
+const availability = vi.hoisted(() => ({ store: null as null | { set: (v: string) => void } }));
+vi.mock('$lib/stores/subscriptionsAvailability', async () => {
+	const { writable } = await import('svelte/store');
+	const store = writable('available');
+	availability.store = store;
+	return { subscriptionsAvailable: store };
+});
+
 import AppSidebar from './AppSidebar.svelte';
 import { navCollapsed } from '$lib/stores/navCollapsed';
 
@@ -16,6 +24,7 @@ afterEach(() => {
 	locale.set('ru');
 	localStorage.clear();
 	navCollapsed.set(false);
+	availability.store?.set('available');
 });
 
 describe('AppSidebar', () => {
@@ -62,5 +71,16 @@ describe('AppSidebar', () => {
 		expect(onCloseMobile).toHaveBeenCalledTimes(1);
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(onCloseMobile).toHaveBeenCalledTimes(2);
+	});
+
+	it('«Подписки» ведёт на /subscriptions и скрыта, когда недоступна', () => {
+		render(AppSidebar, { props });
+		expect(screen.getByRole('link', { name: 'Подписки' }).getAttribute('href')).toBe('/subscriptions');
+		availability.store?.set('firc');
+		flushSync();
+		expect(screen.queryByRole('link', { name: 'Подписки' })).toBeNull();
+		availability.store?.set('not-installed');
+		flushSync();
+		expect(screen.queryByRole('link', { name: 'Подписки' })).toBeNull();
 	});
 });
