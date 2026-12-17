@@ -1130,7 +1130,7 @@
 	"tunnel_test_unavailable": "Тестирование недоступно",
 	"tunnel_test_aux_title": "Дополнительные проверки",
 	"tunnel_test_aux_desc": "Проверка соединения и Проверка IP",
-	"tunnel_test_title": "{prefix} тестирование: {name}",
+	"tunnel_test_title": "Тестирование ({prefix}): {name}",
 	"tunnel_test_prefix_subscription": "Подписка",
 	"servers_asc_generated": "Параметры сгенерированы",
 	"servers_asc_generate_failed": "Ошибка генерации",

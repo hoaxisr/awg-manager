@@ -35,7 +35,7 @@
 		if (kind === 'system') return 'AWG';
 		if (kind === 'singbox') return 'Sing-box';
 		if (kind === 'firc') return 'AWGM Route';
-		return 'Subscription';
+		return m.tunnel_test_prefix_subscription();
 	});
 	let modalTitle = $derived(m.tunnel_test_title({ prefix: diagnosticsTitlePrefix, name: displayName }));
 </script>

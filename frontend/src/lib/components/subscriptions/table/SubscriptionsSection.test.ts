@@ -196,6 +196,7 @@ describe('SubscriptionsSection', () => {
 		expect((item as HTMLButtonElement).disabled).toBe(false);
 		await fireEvent.click(item);
 		expect(await screen.findByText('Для подписки не удалось определить интерфейс тестирования.')).toBeTruthy();
+		expect(screen.getByText('Тестирование (Подписка): MyVPN')).toBeTruthy();
 	});
 
 	it('меню: Открыть, Изменить, График', async () => {
