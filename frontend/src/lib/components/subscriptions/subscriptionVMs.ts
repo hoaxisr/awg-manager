@@ -19,14 +19,3 @@ export interface SubscriptionsTrafficStats {
 	leaderName: string;
 	leaderSharePct: number;
 }
-
-export interface SingboxTunnelListStats {
-	count: number;
-	running: number;
-	stopped: number;
-	down: number;
-	up: number;
-	avgDelayMs: number | null;
-	leaderBytes: number;
-	leaderName: string;
-}

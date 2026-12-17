@@ -2,14 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
 	awgStatusRank,
 	buildSingboxDelayMap,
-	computeAwgSummaryPeak,
-	computeAwgTrafficLeader,
-	computeSingboxTunnelListStats,
 	computeSubscriptionsTrafficStats,
 	externalStatusLabel,
-	externalStatusVariant,
 	isManagedTunnelOn,
-	managedRouteMeta,
 	matchQuery,
 	sortFilterAwgList,
 	sortFilterExternalList,
@@ -18,7 +13,6 @@ import {
 	sortFilterSubscriptionsListRows,
 	sortFilterSystemList,
 	systemStatusLabel,
-	systemStatusVariant,
 	tunnelStatusBucket,
 } from './tunnelPageSelectors';
 import type {
@@ -83,24 +77,14 @@ describe('статусные хелперы', () => {
 		expect(isManagedTunnelOn(awg({ status: 'stopped' }))).toBe(false);
 	});
 
-	it('managedRouteMeta собирает метку маршрута', () => {
-		expect(managedRouteMeta(awg({ ispInterface: 'ppp0', ispInterfaceLabel: 'Dom.Ru' }))).toBe('Dom.Ru (ppp0)');
-		expect(managedRouteMeta(awg({ ispInterface: 'ppp0', ispInterfaceLabel: 'ppp0' }))).toBe('ppp0');
-		expect(managedRouteMeta(awg({}))).toBe('Маршрут не установлен');
-	});
-
 	it('system/external статусы', () => {
-		expect(systemStatusVariant(sys({ status: 'up' }))).toBe('success');
 		expect(systemStatusLabel(sys({ status: 'down' }))).toBe('Выключен');
 		expect(systemStatusLabel(sys({ status: 'up', peer: { online: true } as SystemTunnel['peer'] }))).toBe('Активен');
-		expect(externalStatusVariant(ext({ isAWG: true, lastHandshake: 'x' }))).toBe('success');
 		expect(externalStatusLabel(ext({}))).toBe('Неактивен');
 		// TUN без рукопожатия: живой по поднятому устройству (usque, #F784)
-		expect(externalStatusVariant(ext({ isAWG: false, up: true }))).toBe('success');
 		expect(externalStatusLabel(ext({ isAWG: false, up: true }))).toBe('Активен');
 		expect(externalStatusLabel(ext({ isAWG: false, up: false }))).toBe('Неактивен');
 		// AWG по-прежнему по рукопожатию, поднятое устройство его не оживляет
-		expect(externalStatusVariant(ext({ isAWG: true, up: true }))).toBe('muted');
 		expect(externalStatusLabel(ext({ isAWG: true, lastHandshake: 'x' }))).toBe('Подключён');
 	});
 
@@ -211,60 +195,6 @@ describe('подписки', () => {
 });
 
 describe('сводные статистики', () => {
-	it('computeAwgSummaryPeak учитывает только включённые туннели', () => {
-		const rates: Record<string, { rx: number[]; tx: number[] }> = {
-			t1: { rx: [100], tx: [100] },
-			t2: { rx: [5], tx: [5] },
-			w1: { rx: [50], tx: [0] },
-		};
-		const peak = computeAwgSummaryPeak(
-			[awg({ id: 't1', name: 'Off', status: 'stopped' }), awg({ id: 't2', name: 'On', status: 'running' })],
-			[sys({ id: 'w1', description: 'Sys', status: 'up' })],
-			(id) => rates[id] ?? { rx: [], tx: [] },
-		);
-		expect(peak).toEqual({ rate: 50, name: 'Sys' });
-	});
-
-	// #576: «Пиковая скорость» показывала последнюю точку (текущую скорость),
-	// а не максимум по окну истории — при затишье плитка расходилась с
-	// пиками на графиках карточек на порядки.
-	it('computeAwgSummaryPeak берёт максимум по окну, а не последнюю точку', () => {
-		const rates: Record<string, { rx: number[]; tx: number[] }> = {
-			t1: { rx: [10, 25_000_000, 20], tx: [5, 400_000, 22] },
-			w1: { rx: [100, 200], tx: [100, 300] },
-		};
-		const peak = computeAwgSummaryPeak(
-			[awg({ id: 't1', name: 'Fi', status: 'running' })],
-			[sys({ id: 'w1', description: 'Sys', status: 'up' })],
-			(id) => rates[id] ?? { rx: [], tx: [] },
-		);
-		expect(peak).toEqual({ rate: 25_400_000, name: 'Fi' });
-	});
-
-	it('computeAwgTrafficLeader выбирает максимум по трём спискам', () => {
-		const leader = computeAwgTrafficLeader(
-			[awg({ name: 'A', rxBytes: 10, txBytes: 10 })],
-			[sys({ description: 'S', peer: { rxBytes: 100, txBytes: 0 } as SystemTunnel['peer'] })],
-			[ext({ interfaceName: 'E', rxBytes: 30, txBytes: 30 })],
-		);
-		expect(leader).toEqual({ bytes: 100, name: 'S' });
-	});
-
-	it('computeSingboxTunnelListStats: счётчики, лидер, средняя задержка', () => {
-		const stats = computeSingboxTunnelListStats(
-			[sbt({ tag: 'a', running: true }), sbt({ tag: 'b', running: false })],
-			traffic([['a', 100, 50], ['b', 10, 0]]),
-			delays([['a', [100]], ['b', [200]]]),
-		);
-		expect(stats.count).toBe(2);
-		expect(stats.running).toBe(1);
-		expect(stats.stopped).toBe(1);
-		expect(stats.down).toBe(110);
-		expect(stats.up).toBe(50);
-		expect(stats.leaderName).toBe('a');
-		expect(stats.avgDelayMs).toBe(150);
-	});
-
 	it('computeSubscriptionsTrafficStats: активные сэмплируют delay, лидер и доля', () => {
 		const active: SubscriptionActiveCardVM[] = [
 			{

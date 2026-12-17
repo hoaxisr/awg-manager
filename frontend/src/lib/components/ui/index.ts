@@ -39,7 +39,7 @@ export { default as BackLink } from './BackLink.svelte';
 export { default as LayoutViewToggle } from './LayoutViewToggle.svelte';
 /** @deprecated Use LayoutViewToggle */
 export { default as GridListToggle } from './LayoutViewToggle.svelte';
-export type { AwgTunnelViewMode, LayoutViewMode, LayoutViewDense } from './layoutViewToggle';
+export type { LayoutViewMode } from './layoutViewToggle';
 export { default as SegmentedControl } from './SegmentedControl.svelte';
 export type { SegmentedOption } from './segmentedControl';
 export type { ViewLayoutIconName } from './segmentedControl';

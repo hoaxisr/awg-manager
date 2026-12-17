@@ -26,7 +26,6 @@ import {
 import type {
 	SubscriptionActiveCardVM,
 	SubscriptionsTrafficStats,
-	SingboxTunnelListStats,
 } from '$lib/components/subscriptions/subscriptionVMs';
 import { resolveSubscriptionMemberTag } from '$lib/utils/subscriptionMember';
 
@@ -76,19 +75,6 @@ export function isManagedTunnelOn(tunnel: TunnelListItem): boolean {
 	return ['running', 'starting', 'broken'].includes(tunnel.status);
 }
 
-export function managedRouteMeta(tunnel: TunnelListItem): string {
-	const iface = tunnel.resolvedIspInterface || tunnel.ispInterface || '';
-	const label = tunnel.resolvedIspInterfaceLabel || tunnel.ispInterfaceLabel || '';
-	if (label && iface) return label === iface ? label : `${label} (${iface})`;
-	if (label) return label;
-	if (iface) return iface;
-	return m.tunnels_route_not_set();
-}
-
-export function systemStatusVariant(tunnel: SystemTunnel): 'success' | 'muted' {
-	return tunnel.status === 'up' ? 'success' : 'muted';
-}
-
 export function systemStatusLabel(tunnel: SystemTunnel): string {
 	if (tunnel.status !== 'up') return m.tunnels_status_off();
 	return tunnel.peer?.online ? m.tunnels_status_active() : m.tunnels_status_no_handshake();
@@ -98,10 +84,6 @@ export function systemStatusLabel(tunnel: SystemTunnel): string {
 // он живой, пока устройство в ядре поднято.
 export function externalActive(tunnel: ExternalTunnel): boolean {
 	return tunnel.isAWG ? !!tunnel.lastHandshake : tunnel.up === true;
-}
-
-export function externalStatusVariant(tunnel: ExternalTunnel): 'success' | 'muted' {
-	return externalActive(tunnel) ? 'success' : 'muted';
 }
 
 export function externalStatusLabel(tunnel: ExternalTunnel): string {
@@ -456,126 +438,6 @@ export function sortFilterSubscriptionsListRows(
 }
 
 // --- сводные статистики ---
-
-// #576: пик — максимум суммарной скорости по окну истории (тому же, что
-// рисуют графики карточек), а не последняя точка.
-function peakCombinedRate(win: { rx: number[]; tx: number[] }): number {
-	const n = Math.min(win.rx.length, win.tx.length);
-	let peak = 0;
-	for (let i = 0; i < n; i++) {
-		const combined = win.rx[i] + win.tx[i];
-		if (combined > peak) peak = combined;
-	}
-	return peak;
-}
-
-export function computeAwgSummaryPeak(
-	awgList: TunnelListItem[],
-	visibleSystemList: SystemTunnel[],
-	windowRates: (id: string) => { rx: number[]; tx: number[] },
-): { rate: number; name: string } {
-	let rate = 0;
-	let name = '—';
-
-	for (const tunnel of awgList) {
-		if (!isManagedTunnelOn(tunnel)) continue;
-		const combined = peakCombinedRate(windowRates(tunnel.id));
-		if (combined > rate) {
-			rate = combined;
-			name = tunnel.name;
-		}
-	}
-
-	for (const tunnel of visibleSystemList) {
-		if (tunnel.status !== 'up') continue;
-		const combined = peakCombinedRate(windowRates(tunnel.id));
-		if (combined > rate) {
-			rate = combined;
-			name = tunnel.description || tunnel.interfaceName;
-		}
-	}
-
-	return { rate, name };
-}
-
-export function computeAwgTrafficLeader(
-	awgList: TunnelListItem[],
-	visibleSystemList: SystemTunnel[],
-	externalList: ExternalTunnel[],
-): { bytes: number; name: string } {
-	let bytes = 0;
-	let name = '—';
-
-	for (const tunnel of awgList) {
-		const total = (tunnel.rxBytes ?? 0) + (tunnel.txBytes ?? 0);
-		if (total > bytes) {
-			bytes = total;
-			name = tunnel.name;
-		}
-	}
-
-	for (const tunnel of visibleSystemList) {
-		const total = (tunnel.peer?.rxBytes ?? 0) + (tunnel.peer?.txBytes ?? 0);
-		if (total > bytes) {
-			bytes = total;
-			name = tunnel.description || tunnel.interfaceName;
-		}
-	}
-
-	for (const tunnel of externalList) {
-		const total = tunnel.rxBytes + tunnel.txBytes;
-		if (total > bytes) {
-			bytes = total;
-			name = tunnel.interfaceName;
-		}
-	}
-
-	return { bytes, name };
-}
-
-export function computeSingboxTunnelListStats(
-	list: SingboxTunnel[],
-	traffic: TrafficMap,
-	delayHistory: DelayHistoryMap,
-): SingboxTunnelListStats {
-	let running = 0;
-	let down = 0;
-	let up = 0;
-	let delaySum = 0;
-	let delayN = 0;
-	let leaderBytes = 0;
-	let leaderName = '—';
-	for (const t of list) {
-		if (t.running === true) running++;
-		const tr = traffic.get(t.tag);
-		if (tr) {
-			const tunnelDown = tr.download ?? 0;
-			const tunnelUp = tr.upload ?? 0;
-			const total = tunnelDown + tunnelUp;
-			down += tunnelDown;
-			up += tunnelUp;
-			if (total > leaderBytes) {
-				leaderBytes = total;
-				leaderName = t.tag;
-			}
-		}
-		const last = latestPositiveDelay(delayHistory.get(t.tag) ?? []);
-		if (last !== null) {
-			delaySum += last;
-			delayN++;
-		}
-	}
-	return {
-		count: list.length,
-		running,
-		stopped: list.length - running,
-		down,
-		up,
-		avgDelayMs: delayN > 0 ? Math.round(delaySum / delayN) : null,
-		leaderBytes,
-		leaderName,
-	};
-}
 
 export function computeSubscriptionsTrafficStats(
 	subscriptionsList: Subscription[],
