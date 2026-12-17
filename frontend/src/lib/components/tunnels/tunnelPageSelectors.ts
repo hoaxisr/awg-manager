@@ -75,6 +75,15 @@ export function isManagedTunnelOn(tunnel: TunnelListItem): boolean {
 	return ['running', 'starting', 'broken'].includes(tunnel.status);
 }
 
+export function managedRouteMeta(tunnel: TunnelListItem): string {
+	const iface = tunnel.resolvedIspInterface || tunnel.ispInterface || '';
+	const label = tunnel.resolvedIspInterfaceLabel || tunnel.ispInterfaceLabel || '';
+	if (label && iface) return label === iface ? label : `${label} (${iface})`;
+	if (label) return label;
+	if (iface) return iface;
+	return m.tunnels_route_not_set();
+}
+
 export function systemStatusLabel(tunnel: SystemTunnel): string {
 	if (tunnel.status !== 'up') return m.tunnels_status_off();
 	return tunnel.peer?.online ? m.tunnels_status_active() : m.tunnels_status_no_handshake();

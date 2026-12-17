@@ -31,6 +31,18 @@ function mount(rows: TunnelRowView[], extra: Record<string, unknown> = {}) {
 }
 
 describe('TunnelTable', () => {
+	it('значки у имени: not default и автопилот WARP', () => {
+		mount([row({ notDefaultRoute: true, warpAutopilot: { state: 'degraded' } as TunnelRowView['warpAutopilot'] })]);
+		expect(screen.getByText('not default')).toBeTruthy();
+		expect(document.querySelector('a.warp-autopilot-badge')).toBeTruthy();
+	});
+
+	it('без флагов значков нет', () => {
+		mount([row()]);
+		expect(screen.queryByText('not default')).toBeNull();
+		expect(document.querySelector('a.warp-autopilot-badge')).toBeNull();
+	});
+
 	it('рисует заголовки колонок и строку', () => {
 		mount([row()]);
 		const heads = screen.getAllByRole('columnheader').map((h) => h.textContent);

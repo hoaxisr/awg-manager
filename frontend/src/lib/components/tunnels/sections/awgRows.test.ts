@@ -53,9 +53,20 @@ describe('awgRows', () => {
 		expect(r.state.label).toContain(formatDuration(7200));
 		expect(r.state.title).toContain('42');
 		expect(r.type).toBe('AmneziaWG 2.0');
-		expect(r.typeSub).toBe('ядро');
+		expect(r.typeSub).toBe('ядро · Маршрут не установлен');
 		expect(r.server).toMatchObject({ host: 'nl.example', port: '51820', hidden: true });
 		expect(r.toggle).toMatchObject({ checked: true, disabled: false });
+	});
+
+	it('маршрут: WAN в typeSub, «not default» и автопилот WARP — полями строки', () => {
+		const [a] = awgRows([tunnel({ ispInterface: 'ISP', ispInterfaceLabel: 'Провайдер', defaultRoute: true })], handlers(), view());
+		expect(a.typeSub).toBe('ядро · Провайдер (ISP)');
+		expect(a.notDefaultRoute).toBe(false);
+		expect(a.warpAutopilot).toBeUndefined();
+		const warp = { state: 'degraded' } as TunnelListItem['warpAutopilot'];
+		const [b] = awgRows([tunnel({ defaultRoute: false, warpAutopilot: warp })], handlers(), view());
+		expect(b.notDefaultRoute).toBe(true);
+		expect(b.warpAutopilot).toBe(warp);
 	});
 
 	it('без рукопожатия -> warning', () => {

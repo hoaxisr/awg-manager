@@ -162,7 +162,8 @@
 	// когда поиск прячет и возвращает его, и видит только отфильтрованные выходы.
 	$effect(() => {
 		const tags = delayTags ? delayTags.split(',') : [];
-		if (view !== 'list' || !awgLaunched) return;
+		// Раздел Sing-box скрыт (маршрутизацией владеет firc) — выходы не трогаем.
+		if (view !== 'list' || !singboxVisible || !awgLaunched) return;
 		const timers = tags.map((tag, i) => setTimeout(() => void triggerDelayCheck(tag), i * STAGGER_MS));
 		return () => timers.forEach(clearTimeout);
 	});
@@ -290,8 +291,8 @@
 		{#if fircVisible}
 			<FircRouteSection {query} bind:matches={fircMatches} />
 		{/if}
-		{#if systemRows.length > 0}
-			<SystemSection list={systemRows} handlers={s} view={s.rowView} />
+		{#if s.visibleSystemList.length > 0}
+			<SystemSection list={systemRows} pollList={s.visibleSystemList} handlers={s} view={s.rowView} />
 		{/if}
 		{#if externalRows.length > 0}
 			<ExternalSection list={externalRows} handlers={s} view={s.rowView} />

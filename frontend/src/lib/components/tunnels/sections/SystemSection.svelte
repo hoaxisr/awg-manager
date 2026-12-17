@@ -13,12 +13,15 @@
 	import { systemRows, type AwgRowView, type SystemRowHandlers } from './awgRows';
 
 	interface Props {
+		/** Показываемые строки (после поиска). */
 		list: SystemTunnel[];
+		/** Все видимые системные туннели: проверки связи идут по ним, а не по `list`. */
+		pollList: SystemTunnel[];
 		handlers: SystemRowHandlers & { handleAwgSortChange(key: AwgTunnelSortKey): void };
 		view: AwgRowView;
 	}
 
-	let { list, handlers, view }: Props = $props();
+	let { list, pollList, handlers, view }: Props = $props();
 
 	const columns: TunnelColumn[] = [
 		{ id: 'type', label: m.tunnels_col_interface() },
@@ -61,15 +64,27 @@
 	// Строка, а не массив: снимок туннелей новый на каждом событии трафика, и
 	// эффект на массиве перезапускал бы опрос (а с ним немедленную проверку).
 	const pollIds = $derived(
-		list
+		pollList
 			.filter((t) => t.status === 'up' && !checkOff(t.id))
 			.map((t) => t.id)
 			.join(','),
 	);
+	// Опросы ведём по id: появился или пропал один туннель — остальные не перезапускаются.
+	const stops = new Map<string, () => void>();
 	$effect(() => {
-		const ids = pollIds ? pollIds.split(',') : [];
-		const stops = untrack(() => ids.map((id) => startVisiblePoll(() => check(id), 60000)));
-		return () => stops.forEach((stop) => stop());
+		const want = new Set(pollIds ? pollIds.split(',') : []);
+		untrack(() => {
+			for (const [id, stop] of stops) {
+				if (want.has(id)) continue;
+				stop();
+				stops.delete(id);
+			}
+			for (const id of want) if (!stops.has(id)) stops.set(id, startVisiblePoll(() => check(id), 60000));
+		});
+	});
+	$effect(() => () => {
+		stops.forEach((stop) => stop());
+		stops.clear();
 	});
 
 	const rows = $derived(
@@ -106,15 +121,17 @@
 	{/if}
 {/snippet}
 
-<TunnelSection title={m.tunnels_system_section_title()} description={m.tunnels_system_section_desc()} count={list.length}>
-	<TunnelTable
-		{columns}
-		{rows}
-		nameSortKey="name"
-		sortBy={$awgTunnelTableSort.sortBy ?? undefined}
-		sortAsc={$awgTunnelTableSort.sortAsc}
-		onsort={(key) => handlers.handleAwgSortChange(key as AwgTunnelSortKey)}
-		menu={rowMenu}
-		ariaLabel={m.tunnels_system_section_title()}
-	/>
-</TunnelSection>
+{#if list.length > 0}
+	<TunnelSection title={m.tunnels_system_section_title()} description={m.tunnels_system_section_desc()} count={list.length}>
+		<TunnelTable
+			{columns}
+			{rows}
+			nameSortKey="name"
+			sortBy={$awgTunnelTableSort.sortBy ?? undefined}
+			sortAsc={$awgTunnelTableSort.sortAsc}
+			onsort={(key) => handlers.handleAwgSortChange(key as AwgTunnelSortKey)}
+			menu={rowMenu}
+			ariaLabel={m.tunnels_system_section_title()}
+		/>
+	</TunnelSection>
+{/if}

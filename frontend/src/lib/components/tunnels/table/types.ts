@@ -1,3 +1,5 @@
+import type { WarpAutopilotInfo } from '$lib/types';
+
 export type RowTone = 'success' | 'warning' | 'danger' | 'muted';
 
 export interface TunnelRowToggle {
@@ -20,6 +22,10 @@ export interface TunnelRowView {
 	/** «AmneziaWG 2.0», «ядро». */
 	type: string;
 	typeSub?: string;
+	/** Красный значок «not default»: интерфейс может не работать в политиках доступа. */
+	notDefaultRoute?: boolean;
+	/** Автопилот WARP: значок у имени, ведёт в диагностику. */
+	warpAutopilot?: WarpAutopilotInfo;
 	server?: { host: string; port?: string; hidden: boolean; ontoggle: () => void };
 	state: { label: string; tone: RowTone; title?: string };
 	/** «↓ 12 Мбит/с ↑ 1 Мбит/с». */

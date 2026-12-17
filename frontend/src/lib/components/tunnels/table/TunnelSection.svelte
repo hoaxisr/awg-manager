@@ -17,7 +17,7 @@
 <section class="tunnel-section">
 	<header class="section-head">
 		<div class="section-titles">
-			<h2 class="section-title">{title}<span class="section-count">{count}</span></h2>
+			<h2 class="section-title">{title}{' '}<span class="section-count">{count}</span></h2>
 			{#if description}
 				<p class="section-desc">{description}</p>
 			{/if}
@@ -76,8 +76,8 @@
 		flex-shrink: 0;
 	}
 
-	/* Телефон (порог как у таблицы): заголовок сверху, кнопки под ним с переносом. */
-	@media (max-width: 640px) {
+	/* Телефон: 760 = TUNNEL_MOBILE_LAYOUT_MAX_WIDTH_PX, как у таблицы. заголовок сверху, кнопки под ним с переносом. */
+	@media (max-width: 760px) {
 		.section-head {
 			flex-direction: column;
 			align-items: stretch;

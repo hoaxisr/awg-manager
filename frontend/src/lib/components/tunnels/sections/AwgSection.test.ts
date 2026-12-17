@@ -178,7 +178,7 @@ function sys(over: Partial<SystemTunnel> = {}): SystemTunnel {
 describe('SystemSection', () => {
 	it('меню: открыть, изменить, диагностика, сделать сервером', async () => {
 		const h = { openDetail: vi.fn(), toggleEndpointVisible: vi.fn(), openAwgDiagnostics: vi.fn(), markAsServer: vi.fn(), handleAwgSortChange: vi.fn() };
-		render(SystemSection, { props: { list: [sys()], handlers: h, view } });
+		render(SystemSection, { props: { list: [sys()], pollList: [sys()], handlers: h, view } });
 		expect(screen.queryByRole('checkbox')).toBeNull();
 		const items = await openMenu();
 		expect(items).toEqual(['Открыть', 'Изменить', 'Диагностика', 'Сделать сервером']);
@@ -186,9 +186,16 @@ describe('SystemSection', () => {
 		expect(h.markAsServer).toHaveBeenCalledWith('Wireguard0');
 	});
 
+	it('автопилот WARP — значок у имени', () => {
+		const h = { openDetail: vi.fn(), toggleEndpointVisible: vi.fn(), openAwgDiagnostics: vi.fn(), markAsServer: vi.fn(), handleAwgSortChange: vi.fn() };
+		const t = sys({ warpAutopilot: { state: 'backoff' } as SystemTunnel['warpAutopilot'] });
+		render(SystemSection, { props: { list: [t], pollList: [t], handlers: h, view } });
+		expect(document.querySelector('a.warp-autopilot-badge')).toBeTruthy();
+	});
+
 	it('поднятый: пункты проверки связи', async () => {
 		const h = { openDetail: vi.fn(), toggleEndpointVisible: vi.fn(), openAwgDiagnostics: vi.fn(), markAsServer: vi.fn(), handleAwgSortChange: vi.fn() };
-		render(SystemSection, { props: { list: [sys({ status: 'up' })], handlers: h, view } });
+		render(SystemSection, { props: { list: [sys({ status: 'up' })], pollList: [], handlers: h, view } });
 		const items = await openMenu();
 		expect(items).toContain('Проверить связь');
 		expect(items).toContain('Выключить проверку связи');

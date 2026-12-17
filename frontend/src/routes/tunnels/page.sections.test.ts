@@ -255,6 +255,30 @@ describe('«Туннели»: автопроверки', () => {
 	});
 });
 
+describe('«Туннели»: поиск и фоновые проверки', () => {
+	it('поиск не перезапускает проверки связи системных туннелей', async () => {
+		const check = h.api.checkSystemTunnelConnectivity as ReturnType<typeof vi.fn>;
+		check.mockImplementation(() => Promise.resolve({ connected: true, latency: 5 }));
+		open('/tunnels', { system: [{ ...sys, status: 'up' }], external: [] });
+		await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+		const search = screen.getByRole('searchbox');
+		for (const q of ['n', 'nl', 'zzz', 'nl', '']) {
+			await fireEvent.input(search, { target: { value: q } });
+			await waitFor(() => expect(screen.queryAllByRole('heading', { level: 2 }).length).toBeGreaterThanOrEqual(0));
+		}
+		await new Promise((r) => setTimeout(r, 300));
+		expect(check).toHaveBeenCalledTimes(1);
+	});
+
+	it('маршрутизацией владеет firc — задержки sing-box не запрашиваются', async () => {
+		h.fircStatus.set({ state: 'ready', selected: true, running: true });
+		open();
+		await waitFor(() => expect(h.calls).toContain('awg:awg0'));
+		await new Promise((r) => setTimeout(r, 600));
+		expect(h.triggerDelayCheck).not.toHaveBeenCalled();
+	});
+});
+
 describe('«Туннели»: без элементов вида', () => {
 	it('нет переключателя вида, плашек и мини-графиков', () => {
 		const src = readFileSync(resolve(process.cwd(), 'src/routes/tunnels/+page.svelte'), 'utf8');

@@ -4,7 +4,7 @@ import { awgManagedStatusDot } from '$lib/utils/statusDot';
 import { awgConnectivityCheckEnabled, awgPingStatusNote, awgShowConnectivityRow } from '$lib/utils/awgPingStatus';
 import type { AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
 import type { TunnelListItem, SystemTunnel, ExternalTunnel } from '$lib/types';
-import { externalActive, externalStatusLabel, isManagedTunnelOn, systemStatusLabel } from '../tunnelPageSelectors';
+import { externalActive, externalStatusLabel, isManagedTunnelOn, managedRouteMeta, systemStatusLabel } from '../tunnelPageSelectors';
 import type { RowTone, TunnelRowView } from '../table/types';
 
 type Connectivity = { connected: boolean; latency: number | null };
@@ -132,7 +132,12 @@ export function awgRows(list: TunnelListItem[], h: AwgRowHandlers, view: AwgRowV
 				onchange: () => void h.handleToggleOnOff(t.id),
 			},
 			type: AWG_VERSION[t.awgVersion ?? ''] ?? 'AmneziaWG',
-			typeSub: t.backend === 'nativewg' ? 'NativeWG' : t.backend === 'kernel' ? m.tunnels_card_kernel_badge() : undefined,
+			typeSub:
+				[t.backend === 'nativewg' ? 'NativeWG' : t.backend === 'kernel' ? m.tunnels_card_kernel_badge() : '', managedRouteMeta(t)]
+					.filter(Boolean)
+					.join(' · ') || undefined,
+			notDefaultRoute: !t.defaultRoute,
+			warpAutopilot: t.warpAutopilot,
 			server: server(t.endpoint, 'managed', t.id, h, view),
 			state: awgState(t, view.connectivity.get(t.id), view.pingChecking[t.id] ?? false),
 			traffic: rateText(view.latestRate(t.id)),
@@ -165,6 +170,7 @@ export function systemRows(list: SystemTunnel[], h: SystemRowHandlers, view: Awg
 			name: t.description || t.id,
 			onopen: () => h.openDetail(t.id),
 			type: t.interfaceName,
+			warpAutopilot: t.warpAutopilot,
 			server: server(t.peer?.endpoint, 'system', t.id, h, view),
 			state: { ...state, title: latencyTitle(conn) },
 		};

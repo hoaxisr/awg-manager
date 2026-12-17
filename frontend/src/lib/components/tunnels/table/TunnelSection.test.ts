@@ -12,6 +12,11 @@ describe('TunnelSection', () => {
 		expect(screen.queryByText('тело')).toBeNull();
 	});
 
+	it('заголовок читается с числом через пробел', () => {
+		render(TunnelSection, { props: { title: 'AWG', count: 2, children: snip('тело') } });
+		expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('AWG 2');
+	});
+
 	it('count>0: рисует children и заголовок', () => {
 		render(TunnelSection, { props: { title: 'AWG', count: 2, children: snip('тело'), empty: snip('пусто') } });
 		expect(screen.getByText('тело')).toBeTruthy();

@@ -2,7 +2,8 @@
 	import type { Snippet } from 'svelte';
 	import { Eye, EyeOff, Lock } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
-	import { Toggle, TableSortHeader, RowMenu } from '$lib/components/ui';
+	import { Toggle, TableSortHeader, RowMenu, Badge } from '$lib/components/ui';
+	import WarpAutopilotBadge from '../WarpAutopilotBadge.svelte';
 	import type { TunnelColumn, TunnelRowView } from './types';
 
 	interface Props {
@@ -82,6 +83,14 @@
 						<button type="button" class="name-link" onclick={row.onopen}>{row.name}</button>
 					{:else}
 						<span class="name-text">{row.name}</span>
+					{/if}
+					{#if row.notDefaultRoute}
+						<span class="name-badge">
+							<Badge variant="error" size="xs" title={m.tunnels_default_route_badge_title()}>not default</Badge>
+						</span>
+					{/if}
+					{#if row.warpAutopilot}
+						<span class="name-badge"><WarpAutopilotBadge autopilot={row.warpAutopilot} /></span>
 					{/if}
 				</td>
 				{#each columns as col (col.id)}
@@ -190,6 +199,11 @@
 		font-weight: 500;
 	}
 
+	.name-badge {
+		margin-left: 6px;
+		vertical-align: middle;
+	}
+
 	.lock {
 		display: inline-flex;
 		margin-right: 4px;
@@ -232,8 +246,8 @@
 		color: var(--color-text-muted);
 	}
 
-	/* Телефон (порог как у isAwgMobile): строка = [переключатель | две линии | ⋮]. */
-	@media (max-width: 640px) {
+	/* Телефон: 760 = TUNNEL_MOBILE_LAYOUT_MAX_WIDTH_PX (isAwgMobile); CSS константу не импортирует. Строка = [переключатель | две линии | ⋮]. */
+	@media (max-width: 760px) {
 		thead,
 		.col-server,
 		.col-node {
@@ -242,7 +256,7 @@
 
 		tbody tr {
 			display: grid;
-			grid-template-columns: auto 1fr auto auto;
+			grid-template-columns: auto minmax(0, 1fr) auto auto;
 			grid-template-areas:
 				'toggle name state menu'
 				'toggle type traffic menu';
@@ -263,6 +277,19 @@
 
 		tbody tr .col-name {
 			grid-area: name;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		.name-link,
+		.name-text {
+			max-width: 100%;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+			vertical-align: middle;
 		}
 
 		tbody tr .col-state {
@@ -271,6 +298,10 @@
 
 		tbody tr .col-type {
 			grid-area: type;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 			font-size: 12px;
 			color: var(--color-text-muted);
 		}
