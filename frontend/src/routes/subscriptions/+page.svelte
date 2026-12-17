@@ -12,9 +12,12 @@
 	import ServerGroupsSection from '$lib/components/subscriptions/table/ServerGroupsSection.svelte';
 	import { resolveSubscriptionMemberTag } from '$lib/utils/subscriptionMember';
 	import { watchLiveActives } from '$lib/utils/subscriptionLiveActives';
+	import { isAutoSelectMode } from '$lib/utils/subscriptionMode';
 	import { m } from '$lib/i18n';
 
 	const STAGGER_MS = 180;
+	// Сколько волна ждёт первого живого активного у подписок в авторежиме.
+	const LIVE_WAIT_MS = 3000;
 
 	const subsSnap = $derived($subscriptionsStore);
 	const subscriptions = $derived(subsSnap.data ?? []);
@@ -23,7 +26,15 @@
 	const ready = $derived($subscriptionsAvailable === 'available' && subsSnap.data !== null);
 
 	let liveActives = $state<Record<string, string>>({});
-	$effect(() => watchLiveActives(subscriptions, (actives) => (liveActives = actives)));
+	// Пришёл первый ответ опроса по подпискам в авторежиме (или ждать надоело).
+	let liveReady = $state(false);
+	$effect(() => {
+		const auto = subscriptions.some((s) => s.enabled && isAutoSelectMode(s.mode));
+		return watchLiveActives(subscriptions, (actives) => {
+			liveActives = actives;
+			if (auto) liveReady = true;
+		});
+	});
 
 	const activeTag = (id: string) => {
 		const sub = subscriptions.find((s) => s.id === id);
@@ -38,11 +49,18 @@
 
 	// --- волна задержек: один раз после загрузки списка — активные серверы
 	// включённых подписок, разбежка 180 мс. Поиск и раскрытие её не повторяют.
+	// Есть подписки в авторежиме — ждём их живой активный (не дольше LIVE_WAIT_MS),
+	// иначе мерили бы сохранённый activeMember вместо выбранного sing-box.
 	let waveStarted = $state(false);
 	const waveTimers: ReturnType<typeof setTimeout>[] = [];
 	$effect(() => () => waveTimers.forEach(clearTimeout));
 	$effect(() => {
 		if (!ready || untrack(() => waveStarted)) return;
+		const needsLive = untrack(() => subscriptions.some((s) => s.enabled && isAutoSelectMode(s.mode)));
+		if (needsLive && !liveReady) {
+			const timer = setTimeout(() => (liveReady = true), LIVE_WAIT_MS);
+			return () => clearTimeout(timer);
+		}
 		waveStarted = true;
 		const tags = untrack(() =>
 			subscriptions.filter((s) => s.enabled && (s.members?.length ?? 0) > 0).map((s) => activeTag(s.id)),

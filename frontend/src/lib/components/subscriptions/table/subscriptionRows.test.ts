@@ -97,8 +97,12 @@ describe('subscriptionRowView', () => {
 		expect(r.state.label).toContain('нет ответа');
 		expect(r.state.tone).toBe('danger');
 	});
-	it('lastError — в state.title; refreshHours 0 — «обновление выкл.»', () => {
-		expect(subscriptionRowView(sub({ lastError: 'boom' }), ctx).state.title).toBe('boom');
+	it('lastError — красным в «Обновлена» с текстом в title, не в активном сервере', () => {
+		const r = subscriptionRowView(sub({ lastError: 'boom' }), ctx);
+		expect(r.cells?.updated).toEqual({ text: '—', tone: 'danger', title: 'boom' });
+		expect(r.state.title).toBeUndefined();
+	});
+	it('refreshHours 0 — «обновление выкл.»', () => {
 		expect(subscriptionRowView(sub({ refreshHours: 0 }), ctx).typeSub).toBe('обновление выкл.');
 	});
 	it('isInline — «Группа»', () => {

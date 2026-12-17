@@ -146,7 +146,12 @@
 							<span class="state tone-{row.state.tone}">{row.state.label}</span>
 						</td>
 					{:else if col.id === 'text'}
-						<td class="col-text">{(col.key && row.cells?.[col.key]) ?? ''}</td>
+						{@const cell = col.key ? row.cells?.[col.key] : undefined}
+						{#if typeof cell === 'object'}
+							<td class="col-text" title={cell.title}><span class="state tone-{cell.tone}">{cell.text}</span></td>
+						{:else}
+							<td class="col-text">{cell ?? ''}</td>
+						{/if}
 					{:else if col.id === 'traffic'}
 						<td class="col-traffic row-line2">{row.traffic ?? ''}</td>
 					{/if}

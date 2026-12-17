@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
 	invalidate: vi.fn(),
 	goto: vi.fn(),
 	check: vi.fn(() => Promise.resolve()),
+	tabProps: null as null | Record<string, unknown>,
+	mobile: false,
 }));
 
 vi.mock('$lib/api/client', () => ({ api: h.api }));
@@ -26,6 +28,14 @@ vi.mock('$lib/stores/singbox', async (orig) => ({
 	...(await orig<typeof import('$lib/stores/singbox')>()),
 	triggerDelayCheck: h.check,
 }));
+
+// Окно «Все серверы»: проверяются только пропсы, вкладка — своими тестами.
+vi.mock('../SubscriptionMembersTab.svelte', () => ({
+	default: (_anchor: unknown, props: Record<string, unknown>) => {
+		h.tabProps = props;
+	},
+}));
+vi.stubGlobal('matchMedia', () => ({ matches: h.mobile, addEventListener() {}, removeEventListener() {} }));
 
 import SubscriptionsSection from './SubscriptionsSection.svelte';
 import type { Subscription } from '$lib/types';
@@ -62,7 +72,11 @@ async function menu(): Promise<string[]> {
 	return screen.getAllByRole('menuitem').map((el) => el.textContent?.trim() ?? '');
 }
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+	vi.clearAllMocks();
+	h.tabProps = null;
+	h.mobile = false;
+});
 
 describe('SubscriptionsSection', () => {
 	it('стрелка раскрывает и показывает серверы', async () => {
@@ -184,5 +198,36 @@ describe('SubscriptionsSection', () => {
 		const { props } = mount();
 		await fireEvent.click(screen.getByRole('button', { name: 'Добавить подписку' }));
 		expect(props.onadd).toHaveBeenCalled();
+	});
+
+	it('тип и подпись обновления видны в строке', () => {
+		mount([sub(), sub({ id: 's2', label: 'Off', refreshHours: 0 })]);
+		expect(screen.getByText(/каждые 24 ч/)).toBeTruthy();
+		expect(screen.getByText(/обновление выкл\./)).toBeTruthy();
+	});
+
+	it('lastError — ячейка «Обновлена» красная, текст ошибки в title', () => {
+		mount([sub({ lastError: 'boom' })]);
+		const cell = screen.getByTitle('boom');
+		expect(cell.classList.contains('col-text')).toBe(true);
+		expect(cell.querySelector('.tone-danger')?.textContent).toBe('—');
+	});
+
+	it('окно «Все серверы»: живой активный и вид list на десктопе', async () => {
+		mount([sub({ mode: 'urltest' })], { liveActives: { s1: 'b' } });
+		await fireEvent.click(screen.getByRole('button', { name: /Развернуть/ }));
+		await fireEvent.click(await screen.findByRole('button', { name: /Открыть в окне/ }));
+		await waitFor(() => expect(h.tabProps).not.toBeNull());
+		expect(h.tabProps?.liveActiveMember).toBe('b');
+		expect(h.tabProps?.layout).toBe('list');
+	});
+
+	it('окно «Все серверы» на телефоне — вид compact', async () => {
+		h.mobile = true;
+		mount();
+		await fireEvent.click(screen.getByRole('button', { name: /Развернуть/ }));
+		await fireEvent.click(await screen.findByRole('button', { name: /Открыть в окне/ }));
+		await waitFor(() => expect(h.tabProps).not.toBeNull());
+		expect(h.tabProps?.layout).toBe('compact');
 	});
 });

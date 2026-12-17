@@ -10,6 +10,7 @@
 	import { runWithConcurrency } from '$lib/utils/runWithConcurrency';
 	import { formatHostPort } from '$lib/utils/endpoint';
 	import type { Subscription, SubscriptionMember } from '$lib/types';
+	import MemberBandwidthButton from '../MemberBandwidthButton.svelte';
 	import MemberProtocolFilter from '../MemberProtocolFilter.svelte';
 	import { extractMemberProtocols } from '../memberSelectors';
 	import {
@@ -80,12 +81,14 @@
 		return subscription.members.find((x) => x.tag === tag);
 	}
 
-	async function pick(tag: string): Promise<void> {
+	/** radio — кружок, которым выбрали: при отказе снимаем отметку руками (checked={v.active} не сменился). */
+	async function pick(tag: string, radio?: HTMLInputElement): Promise<void> {
 		if (switching) return;
 		switching = tag;
 		try {
 			if (await pickActiveMember(subscription, tag)) subscriptionsStore.invalidate();
 		} catch (e) {
+			if (radio) radio.checked = false;
 			notifications.error(e instanceof Error ? e.message : m.subscriptions_picker_switch_failed());
 		} finally {
 			switching = null;
@@ -170,20 +173,25 @@
 			<div class="server-row" class:active={v.active}>
 				<span class="pick-cell">
 					{#if canPick}
+						<!-- Своё имя у каждого кружка: в общей группе стрелки двигали бы выбор и
+							каждый шаг переключал бы сервер на роутере. Выбор — только клик/пробел. -->
 						<input
 							type="radio"
 							class="pick"
-							name="active-{subscription.id}"
+							name="active-{subscription.id}-{v.tag}"
 							checked={v.active}
 							aria-label={m.subscriptions_list_activate_aria({ name: v.name })}
 							disabled={switching !== null}
-							onchange={() => pick(v.tag)}
+							onchange={(e) => pick(v.tag, e.currentTarget)}
 						/>
 					{/if}
 				</span>
 				<span class="name">{v.name}</span>
 				<span class="delay-cell">{@render delayCell(v)}</span>
 				<span class="protocol">{v.protocol}</span>
+				<span class="speed">
+					<MemberBandwidthButton tag={v.tag} name={v.name} minKbps={subscription.urlTest?.bandwidthTest?.minKbps} />
+				</span>
 				<span class="address">
 					{shown.has(v.tag) ? v.address : '••••••••'}
 					<IconButton
@@ -282,7 +290,7 @@
 
 	.server-row {
 		display: grid;
-		grid-template-columns: 24px minmax(0, 2fr) 90px 90px minmax(0, 1.5fr) auto;
+		grid-template-columns: 24px minmax(0, 2fr) 90px 90px auto minmax(0, 1.5fr) auto;
 		align-items: center;
 		gap: 8px;
 		min-height: 40px;
@@ -344,10 +352,10 @@
 	/* Телефон: 760 = TUNNEL_MOBILE_LAYOUT_MAX_WIDTH_PX. Две линии: кружок+имя / задержка+протокол. */
 	@media (max-width: 760px) {
 		.server-row {
-			grid-template-columns: 24px auto minmax(0, 1fr) auto;
+			grid-template-columns: 24px auto minmax(0, 1fr) auto auto;
 			grid-template-areas:
-				'pick name  name  menu'
-				'.    delay proto menu';
+				'pick name  name  name  menu'
+				'.    delay proto speed menu';
 			row-gap: 2px;
 			padding: 6px 8px;
 		}
@@ -371,6 +379,10 @@
 		.protocol {
 			grid-area: proto;
 			font-size: 13px;
+		}
+
+		.speed {
+			grid-area: speed;
 		}
 
 		.address {

@@ -14,9 +14,10 @@
 	import type { TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
 	import { singboxDelayHistory, triggerDelayCheck } from '$lib/stores/singbox';
 	import { subscriptionsStore } from '$lib/stores/subscriptions';
+	import { readTunnelMobileLayout, subscribeTunnelMobileLayout } from '$lib/constants/singboxLayout';
 	import { notifications } from '$lib/stores/notifications';
 	import { getTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
-		import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
+	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { singboxDelayFromHistory } from '$lib/utils/singboxDelay';
 	import { resolveSubscriptionMemberTag, subscriptionName } from '$lib/utils/subscriptionMember';
 	import type { Subscription } from '$lib/types';
@@ -50,7 +51,11 @@
 	let pendingDelete = $state<string | null>(null);
 	let deleting = $state(false);
 
+	// Окно «Все серверы»: таблица, на телефоне — карточки (как на странице подписки).
+	let mobile = $state(readTunnelMobileLayout());
+
 	$effect(() => subscribeTraffic(() => (trafficTick += 1)));
+	$effect(() => subscribeTunnelMobileLayout((v) => (mobile = v)));
 
 	const searching = $derived(query.trim() !== '');
 	const visible = $derived(
@@ -142,6 +147,7 @@
 	}
 
 	const columns: TunnelColumn[] = [
+		{ id: 'type', label: m.tunnels_col_type() },
 		{ id: 'state', label: m.subscriptions_col_active() },
 		{ id: 'text', key: 'servers', label: m.subscriptions_col_servers() },
 		{ id: 'text', key: 'updated', label: m.subscriptions_col_updated() },
@@ -261,7 +267,12 @@
 	onclose={() => (windowId = null)}
 >
 	{#if windowSub}
-		<SubscriptionMembersTab subscription={windowSub} onUpdated={() => subscriptionsStore.invalidate()} />
+		<SubscriptionMembersTab
+			subscription={windowSub}
+			liveActiveMember={liveActives[windowSub.id]}
+			layout={mobile ? 'compact' : 'list'}
+			onUpdated={() => subscriptionsStore.invalidate()}
+		/>
 	{/if}
 </Modal>
 

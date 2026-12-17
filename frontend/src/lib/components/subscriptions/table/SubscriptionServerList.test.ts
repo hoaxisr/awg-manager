@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import SubscriptionServerList from './SubscriptionServerList.svelte';
 import { singboxDelayHistory } from '$lib/stores/singbox';
+import { bandwidthSamples, formatBandwidth } from '$lib/stores/memberBandwidth.svelte';
 import type { Subscription } from '$lib/types';
 
 const h = vi.hoisted(() => ({
@@ -15,6 +16,10 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('$lib/api/client', () => ({ api: h.api }));
+vi.mock('$lib/stores/memberBandwidth.svelte', async (orig) => {
+	const { readable } = await import('svelte/store');
+	return { ...(await orig<typeof import('$lib/stores/memberBandwidth.svelte')>()), bandwidthSupported: readable(true) };
+});
 vi.mock('$lib/stores/singbox', async (orig) => ({
 	...(await orig<typeof import('$lib/stores/singbox')>()),
 	triggerDelayCheck: h.trigger,
@@ -46,6 +51,7 @@ function mount(s: Subscription = sub(), extra: Record<string, unknown> = {}) {
 beforeEach(() => {
 	vi.clearAllMocks();
 	singboxDelayHistory.set(new Map());
+	bandwidthSamples.clear();
 });
 
 describe('SubscriptionServerList', () => {
@@ -109,5 +115,26 @@ describe('SubscriptionServerList', () => {
 		expect(screen.queryByText('a.example.com:443')).toBeNull();
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Показать' })[0]);
 		expect(screen.getByText('a.example.com:443')).toBeTruthy();
+	});
+
+	it('замер скорости виден в строке сервера', () => {
+		bandwidthSamples.set('b', { kbps: 8000, at: Date.now() });
+		mount();
+		expect(screen.getByText(formatBandwidth(8000))).toBeTruthy();
+	});
+
+	it('у кружков нет общей группы: стрелки не переключают сервер', () => {
+		mount();
+		const names = screen.getAllByRole<HTMLInputElement>('radio').map((r) => r.name);
+		expect(new Set(names).size).toBe(names.length);
+	});
+
+	it('неудачный выбор оставляет кружок пустым', async () => {
+		h.api.setSubscriptionActiveMember.mockRejectedValueOnce(new Error('boom'));
+		mount();
+		const radio = screen.getByRole<HTMLInputElement>('radio', { name: /Bravo/ });
+		await fireEvent.click(radio);
+		await waitFor(() => expect(h.api.setSubscriptionActiveMember).toHaveBeenCalledWith('s1', 'b'));
+		await waitFor(() => expect(radio.checked).toBe(false));
 	});
 });

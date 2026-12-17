@@ -107,11 +107,7 @@ function activeState(sub: Subscription, activeName: string | null, delayMs: numb
 			: `${activeName} · ${delayMs > 0 ? m.tunnels_state_delay_ms({ ms: delayMs }) : m.tunnels_state_delay_timeout()}`;
 		if (isAutoSelectMode(sub.mode)) label += ` · ${m.subscriptions_row_auto()}`;
 	}
-	return {
-		label,
-		tone: delayTone(delayMs),
-		title: sub.lastError || undefined,
-	};
+	return { label, tone: delayTone(delayMs) };
 }
 
 export function subscriptionRowView(
@@ -128,6 +124,7 @@ export function subscriptionRowView(
 	},
 ): TunnelRowView {
 	const isGroup = sub.isInline || (!sub.isFile && !sub.url?.trim());
+	const updated = sub.lastFetched ? formatRelativeTime(new Date(sub.lastFetched)) : '—';
 	return {
 		key: sub.id,
 		name: subscriptionName(sub),
@@ -142,7 +139,7 @@ export function subscriptionRowView(
 		traffic: ctx.traffic,
 		cells: {
 			servers: String(sub.memberTags.length),
-			updated: sub.lastFetched ? formatRelativeTime(new Date(sub.lastFetched)) : '—',
+			updated: sub.lastError ? { text: updated, tone: 'danger', title: sub.lastError } : updated,
 		},
 		expand: { open: ctx.expanded, ontoggle: ctx.onexpand },
 	};

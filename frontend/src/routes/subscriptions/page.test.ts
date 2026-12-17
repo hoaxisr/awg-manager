@@ -114,4 +114,29 @@ describe('«Подписки»: страница', () => {
 		await new Promise((r) => setTimeout(r, 500));
 		expect(h.triggerDelayCheck).toHaveBeenCalledTimes(2);
 	});
+
+	it('авторежим: волна ждёт живой активный и меряет его, а не сохранённый', async () => {
+		const api = h.api;
+		api.getSubscriptionActiveNow = vi.fn(() => new Promise((r) => setTimeout(() => r({ now: 'b' }), 300)));
+		h.subs.state.update((s) => ({
+			...s,
+			data: [sub({ mode: 'urltest', members: [{ tag: 'a' }, { tag: 'b' }] as never, memberTags: ['a', 'b'] })],
+		}));
+		try {
+			render(Page);
+			await waitFor(() => expect(h.triggerDelayCheck).toHaveBeenCalledTimes(1), { timeout: 2000 });
+			expect(h.triggerDelayCheck).toHaveBeenCalledWith('b');
+		} finally {
+			delete api.getSubscriptionActiveNow;
+		}
+	});
+
+	it('авторежим: живой активный не пришёл — волна через 3 с по сохранённому', async () => {
+		h.subs.state.update((s) => ({ ...s, data: [sub({ mode: 'fallback' })] }));
+		render(Page);
+		await new Promise((r) => setTimeout(r, 1000));
+		expect(h.triggerDelayCheck).not.toHaveBeenCalled();
+		await waitFor(() => expect(h.triggerDelayCheck).toHaveBeenCalledWith('a'), { timeout: 3500 });
+		expect(h.triggerDelayCheck).toHaveBeenCalledTimes(1);
+	});
 });
