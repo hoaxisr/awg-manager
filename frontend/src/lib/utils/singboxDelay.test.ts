@@ -6,14 +6,13 @@ afterEach(() => locale.set('ru'));
 
 describe('singboxDelayState', () => {
 	it('первый же ноль — fail: бэкенд уже повторил пробу', () => {
-		expect(singboxDelayState({ latest: 0, history: [0] })).toBe('fail');
-		expect(singboxDelayState({ latest: 0, history: [120, 0] })).toBe('fail');
+		expect(singboxDelayState({ latest: 0 })).toBe('fail');
 	});
 	it('замер — ok/slow по порогам; нет данных — unknown; остановлен — stopped', () => {
-		expect(singboxDelayState({ latest: 120, history: [120] })).toBe('ok');
-		expect(singboxDelayState({ latest: 300, history: [300] })).toBe('slow');
-		expect(singboxDelayState({ latest: undefined, history: [] })).toBe('unknown');
-		expect(singboxDelayState({ latest: 120, history: [120], running: false })).toBe('stopped');
+		expect(singboxDelayState({ latest: 120 })).toBe('ok');
+		expect(singboxDelayState({ latest: 300 })).toBe('slow');
+		expect(singboxDelayState({ latest: undefined })).toBe('unknown');
+		expect(singboxDelayState({ latest: 120, running: false })).toBe('stopped');
 	});
 });
 
