@@ -7735,5 +7735,17 @@
 	"subscriptions_server_exclude": "Exclude from subscription",
 	"subscriptions_server_open_all": "Open in window",
 	"subscriptions_server_none": "No servers",
-	"subscriptions_server_menu": "Server actions"
+	"subscriptions_server_menu": "Server actions",
+	"subscriptions_section_title": "Subscriptions",
+	"subscriptions_section_desc": "Server lists fetched by link and groups made of pasted links",
+	"subscriptions_col_active": "Active server",
+	"subscriptions_col_servers": "Servers",
+	"subscriptions_col_updated": "Updated",
+	"subscriptions_col_mode": "Mode",
+	"subscriptions_col_from": "From subscriptions",
+	"subscriptions_col_port": "Port",
+	"subscriptions_menu_delay_history": "Delay history",
+	"subscriptions_history_empty": "No measurements yet",
+	"subscriptions_servers_window_title": "{name} — servers",
+	"subscriptions_groups_section_title": "Server groups"
 }

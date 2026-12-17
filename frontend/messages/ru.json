@@ -8005,5 +8005,17 @@
 	"subscriptions_server_exclude": "Исключить из подписки",
 	"subscriptions_server_open_all": "Открыть в окне",
 	"subscriptions_server_none": "Нет серверов",
-	"subscriptions_server_menu": "Действия сервера"
+	"subscriptions_server_menu": "Действия сервера",
+	"subscriptions_section_title": "Подписки",
+	"subscriptions_section_desc": "Списки серверов по ссылке и группы из вставленных ссылок",
+	"subscriptions_col_active": "Активный сервер",
+	"subscriptions_col_servers": "Серверов",
+	"subscriptions_col_updated": "Обновлена",
+	"subscriptions_col_mode": "Режим",
+	"subscriptions_col_from": "Из подписок",
+	"subscriptions_col_port": "Порт",
+	"subscriptions_menu_delay_history": "История задержек",
+	"subscriptions_history_empty": "Замеров пока нет",
+	"subscriptions_servers_window_title": "{name} — серверы",
+	"subscriptions_groups_section_title": "Группы серверов"
 }

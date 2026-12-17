@@ -1,0 +1,161 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+
+const h = vi.hoisted(() => ({
+	api: {
+		updateSubscription: vi.fn(),
+		refreshSubscription: vi.fn(),
+		deleteSubscription: vi.fn(),
+		setSubscriptionActiveMember: vi.fn().mockResolvedValue(undefined),
+		getTraffic: vi.fn(() => new Promise(() => {})),
+	},
+	notify: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
+	invalidate: vi.fn(),
+	goto: vi.fn(),
+	check: vi.fn(() => Promise.resolve()),
+}));
+
+vi.mock('$lib/api/client', () => ({ api: h.api }));
+vi.mock('$app/navigation', () => ({ goto: h.goto }));
+vi.mock('$lib/stores/notifications', () => ({ notifications: h.notify }));
+vi.mock('$lib/stores/subscriptions', async (orig) => {
+	const actual = await orig<typeof import('$lib/stores/subscriptions')>();
+	return { ...actual, subscriptionsStore: { ...actual.subscriptionsStore, invalidate: h.invalidate, refetch: h.invalidate } };
+});
+vi.mock('$lib/stores/singbox', async (orig) => ({
+	...(await orig<typeof import('$lib/stores/singbox')>()),
+	triggerDelayCheck: h.check,
+}));
+
+import SubscriptionsSection from './SubscriptionsSection.svelte';
+import type { Subscription } from '$lib/types';
+
+function sub(over: Partial<Subscription> = {}): Subscription {
+	return {
+		id: 's1',
+		label: 'MyVPN',
+		url: 'https://x/sub',
+		mode: 'selector',
+		enabled: true,
+		refreshHours: 24,
+		activeMember: 'a',
+		selectorTag: 'sel',
+		proxyIndex: 1,
+		members: [
+			{ tag: 'a', label: 'Alpha', protocol: 'vless', server: 'a.example.com', port: 443 },
+			{ tag: 'b', label: 'Bravo', protocol: 'trojan', server: 'b.example.com', port: 8443 },
+		],
+		memberTags: ['a', 'b'],
+		orphanTags: [],
+		...over,
+	} as unknown as Subscription;
+}
+
+function mount(subs: Subscription[] = [sub()], extra: Record<string, unknown> = {}) {
+	const props = { subscriptions: subs, query: '', liveActives: {}, onadd: vi.fn(), ondetail: vi.fn(), ...extra };
+	const r = render(SubscriptionsSection, { props });
+	return { props, ...r };
+}
+
+async function menu(): Promise<string[]> {
+	await fireEvent.click(screen.getAllByRole('button', { name: 'Действия' })[0]);
+	return screen.getAllByRole('menuitem').map((el) => el.textContent?.trim() ?? '');
+}
+
+beforeEach(() => vi.clearAllMocks());
+
+describe('SubscriptionsSection', () => {
+	it('стрелка раскрывает и показывает серверы', async () => {
+		mount();
+		expect(screen.queryByText('Bravo')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: /Развернуть/ }));
+		expect(await screen.findByText('Bravo')).toBeTruthy();
+	});
+
+	it('query, совпавший только с сервером, раскрывает и фильтрует; очистка не закрывает раскрытое руками', async () => {
+		const subs = [sub(), sub({ id: 's2', label: 'Other', memberTags: ['c'], members: [{ tag: 'c', label: 'Charlie', protocol: 'vless', server: 'c.example.com', port: 1 }] as never })];
+		const { rerender } = mount(subs, { query: 'bravo' });
+		expect(await screen.findByText('Bravo')).toBeTruthy();
+		expect(screen.getAllByRole('radio')).toHaveLength(1);
+		expect(screen.queryByText('Other')).toBeNull();
+		await rerender({ subscriptions: subs, query: '', liveActives: {}, onadd: vi.fn(), ondetail: vi.fn() });
+		expect(screen.queryByText('Bravo')).toBeNull();
+		// раскрыли руками, поиск пришёл и ушёл — раскрытие осталось
+		await fireEvent.click(screen.getAllByRole('button', { name: /Развернуть/ })[0]);
+		await rerender({ subscriptions: subs, query: 'bravo', liveActives: {}, onadd: vi.fn(), ondetail: vi.fn() });
+		await rerender({ subscriptions: subs, query: '', liveActives: {}, onadd: vi.fn(), ondetail: vi.fn() });
+		expect(await screen.findByText('Bravo')).toBeTruthy();
+	});
+
+	it('matches = число показанных строк', async () => {
+		const subs = [sub(), sub({ id: 's2', label: 'Other', members: [], memberTags: [] })];
+		let value = -1;
+		const props = { subscriptions: subs, query: 'myvpn', liveActives: {}, onadd: vi.fn(), ondetail: vi.fn(), get matches() { return value; }, set matches(v: number) { value = v; } };
+		render(SubscriptionsSection, { props });
+		await waitFor(() => expect(value).toBe(1));
+	});
+
+	it('переключатель зовёт updateSubscription, ошибка уведомляет', async () => {
+		h.api.updateSubscription.mockRejectedValueOnce(new Error('boom'));
+		mount();
+		await fireEvent.click(screen.getByRole('checkbox'));
+		await waitFor(() => expect(h.api.updateSubscription).toHaveBeenCalledWith('s1', { enabled: false }));
+		await waitFor(() => expect(h.notify.error).toHaveBeenCalledWith('boom'));
+		expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
+	});
+
+	it('успешное переключение инвалидирует стор', async () => {
+		h.api.updateSubscription.mockResolvedValueOnce({});
+		mount();
+		await fireEvent.click(screen.getByRole('checkbox'));
+		await waitFor(() => expect(h.invalidate).toHaveBeenCalled());
+	});
+
+	it('меню: все пункты, обновление и проверка задержек активного', async () => {
+		h.api.refreshSubscription.mockResolvedValue({ skippedDuplicate: 0, skippedVmess: 0, parseErrors: [] });
+		mount();
+		const items = await menu();
+		expect(items).toEqual([
+			'Открыть', 'Обновить сейчас', 'Проверить задержки', 'Проверить связь', 'История задержек',
+			'График трафика', 'Изменить', 'Удалить',
+		]);
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Обновить сейчас' }));
+		await waitFor(() => expect(h.api.refreshSubscription).toHaveBeenCalledWith('s1'));
+		await menu();
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Проверить задержки' }));
+		await waitFor(() => expect(h.check).toHaveBeenCalledWith('a'));
+	});
+
+	it('меню: Открыть, Изменить, График', async () => {
+		const { props } = mount();
+		await menu();
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Изменить' }));
+		expect(h.goto).toHaveBeenCalledWith('/subscriptions/s1?tab=settings');
+		await menu();
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'График трафика' }));
+		expect(props.ondetail).toHaveBeenCalledWith('a');
+	});
+
+	it('удаление: диалог, подтверждение зовёт deleteSubscription', async () => {
+		h.api.deleteSubscription.mockResolvedValue(undefined);
+		mount();
+		await menu();
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Удалить' }));
+		expect(await screen.findByText('Удалить подписку?')).toBeTruthy();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Удалить' }).at(-1)!);
+		await waitFor(() => expect(h.api.deleteSubscription).toHaveBeenCalledWith('s1'));
+	});
+
+	it('«Открыть в окне» показывает диалог «MyVPN — серверы»', async () => {
+		mount();
+		await fireEvent.click(screen.getByRole('button', { name: /Развернуть/ }));
+		await fireEvent.click(await screen.findByRole('button', { name: /Открыть в окне/ }));
+		expect(await screen.findByText('MyVPN — серверы')).toBeTruthy();
+	});
+
+	it('«Добавить подписку» зовёт onadd', async () => {
+		const { props } = mount();
+		await fireEvent.click(screen.getByRole('button', { name: 'Добавить подписку' }));
+		expect(props.onadd).toHaveBeenCalled();
+	});
+});
