@@ -1664,7 +1664,7 @@
 			}
 		}
 	],
-	"subscriptions_card_delay_history": "Delay за последние проверки",
+	"subscriptions_card_delay_history": "Задержка за последние проверки — нажмите, чтобы проверить",
 	"subscriptions_card_detail_servers": "Серверов",
 	"subscriptions_card_detail_auto_refresh": "Авто-обновление",
 	"subscriptions_form_name": "Название",

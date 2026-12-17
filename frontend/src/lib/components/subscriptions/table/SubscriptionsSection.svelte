@@ -171,6 +171,8 @@
 	const historySub = $derived(historyId ? byId.get(historyId) : undefined);
 	const historyTag = $derived(historySub ? activeTag(historySub) : '');
 	const history = $derived($singboxDelayHistory.get(historyTag) ?? []);
+	const historyName = $derived(historySub?.members?.find((x) => x.tag === historyTag)?.label || historyTag);
+	const historyLast = $derived(history.at(-1) ?? 0);
 	const deleteLabel = $derived.by(() => {
 		const sub = pendingDelete ? byId.get(pendingDelete) : undefined;
 		return sub ? subscriptionName(sub) : (pendingDelete ?? '');
@@ -295,6 +297,7 @@
 			title={m.subscriptions_card_delay_history()}
 			onclick={() => void triggerDelayCheck(historyTag)}
 		/>
+		<p>{historyName} · {historyLast > 0 ? m.tunnels_state_delay_ms({ ms: historyLast }) : m.tunnels_state_delay_timeout()}</p>
 	{/if}
 </Modal>
 

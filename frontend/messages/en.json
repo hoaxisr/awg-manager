@@ -1618,7 +1618,7 @@
 			}
 		}
 	],
-	"subscriptions_card_delay_history": "Delay over the last checks",
+	"subscriptions_card_delay_history": "Delay over the last checks — click to check",
 	"subscriptions_card_detail_servers": "Servers",
 	"subscriptions_card_detail_auto_refresh": "Auto-refresh",
 	"subscriptions_form_name": "Name",

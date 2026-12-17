@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
 	api: {
@@ -268,8 +268,9 @@ describe('SubscriptionsSection', () => {
 		mount();
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Действия' })[0]);
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'История задержек' }));
-		const bars = await screen.findByRole('button', { name: 'Delay за последние проверки' });
+		const bars = await screen.findByRole('button', { name: 'Задержка за последние проверки — нажмите, чтобы проверить' });
 		expect(screen.queryByText(/120 мс · нет ответа/)).toBeNull();
+		expect(within(screen.getByRole('dialog')).getByText('Alpha · 300 мс')).toBeTruthy();
 		h.check.mockClear();
 		await fireEvent.click(bars);
 		expect(h.check).toHaveBeenCalledWith('a');
