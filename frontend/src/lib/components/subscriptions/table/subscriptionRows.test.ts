@@ -47,7 +47,6 @@ const ctx = {
 	onopen: () => {},
 	ontoggle: () => {},
 	onexpand: () => {},
-	now: Date.now(),
 };
 
 describe('subscriptionMatches', () => {
@@ -64,13 +63,23 @@ describe('subscriptionMatches', () => {
 });
 
 describe('serverViews', () => {
-	const delays: Record<string, number | null> = { a: 300, b: null, c: 87 };
+	const delays: Record<string, number | null> = { a: 300, b: null, c: 87, z: 0 };
 	const d = (t: string) => delays[t];
 	it('сортирует по задержке, null в конец, активный не двигается', () => {
 		const v = serverViews(sub(), { activeTag: 'a', delays: d });
 		expect(v.map((x) => x.tag)).toEqual(['c', 'a', 'b']);
 		expect(v.find((x) => x.active)?.tag).toBe('a');
 		expect(v[0].address).toBe('c.example.com:443');
+	});
+	it('тайм-аут (0) после замеров, перед null; тон danger', () => {
+		const subz = sub({ members: [member('a'), member('b'), member('c'), member('z')] });
+		const v = serverViews(subz, { activeTag: null, delays: d });
+		expect(v.map((x) => x.tag)).toEqual(['c', 'a', 'z', 'b']);
+		expect(v[2].delayTone).toBe('danger');
+	});
+	it('only и query сужают список', () => {
+		expect(serverViews(sub(), { activeTag: null, delays: d, only: new Set(['a']) }).map((x) => x.tag)).toEqual(['a']);
+		expect(serverViews(sub(), { activeTag: null, delays: d, query: 'C.EXAMPLE' }).map((x) => x.tag)).toEqual(['c']);
 	});
 	it('фильтр протокола убирает trojan', () => {
 		const v = serverViews(sub(), { activeTag: null, delays: d, excludedProtocols: new Set(['trojan']) });
@@ -82,6 +91,15 @@ describe('subscriptionRowView', () => {
 	it('urltest дописывает «авто»', () => {
 		expect(subscriptionRowView(sub({ mode: 'urltest' }), ctx).state.label).toContain('авто');
 		expect(subscriptionRowView(sub(), ctx).state.label).not.toContain('авто');
+	});
+	it('задержка 0 — «нет ответа», danger', () => {
+		const r = subscriptionRowView(sub(), { ...ctx, activeDelayMs: 0 });
+		expect(r.state.label).toContain('нет ответа');
+		expect(r.state.tone).toBe('danger');
+	});
+	it('lastError — в state.title; refreshHours 0 — «обновление выкл.»', () => {
+		expect(subscriptionRowView(sub({ lastError: 'boom' }), ctx).state.title).toBe('boom');
+		expect(subscriptionRowView(sub({ refreshHours: 0 }), ctx).typeSub).toBe('обновление выкл.');
 	});
 	it('isInline — «Группа»', () => {
 		expect(subscriptionRowView(sub({ isInline: true }), ctx).type).toBe('Группа');

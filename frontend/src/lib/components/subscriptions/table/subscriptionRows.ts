@@ -29,7 +29,14 @@ const DELAY_TONE: Record<SingboxDelayState, RowTone> = {
 
 function delayTone(ms: number | null): RowTone {
 	if (ms === null) return 'muted';
+	if (ms <= 0) return 'danger';
 	return DELAY_TONE[singboxDelayState({ latest: ms, history: [ms] })];
+}
+
+/** Замеры по возрастанию, затем тайм-ауты (<= 0), затем «нет данных». */
+function delayRank(ms: number | null): number {
+	if (ms === null) return 2;
+	return ms > 0 ? 0 : 1;
 }
 
 function memberName(label: string | undefined, tag: string): string {
@@ -84,7 +91,7 @@ export function serverViews(
 				active: x.tag === opts.activeTag,
 			};
 		})
-		.sort((a, b) => (a.delayMs ?? Infinity) - (b.delayMs ?? Infinity));
+		.sort((a, b) => delayRank(a.delayMs) - delayRank(b.delayMs) || (a.delayMs ?? 0) - (b.delayMs ?? 0));
 }
 
 /** Ручной выбор сервера доступен только в режиме selector. */
@@ -95,7 +102,9 @@ export function canPickActive(sub: Subscription): boolean {
 function activeState(sub: Subscription, activeName: string | null, delayMs: number | null): TunnelRowView['state'] {
 	let label = '—';
 	if (activeName) {
-		label = delayMs === null ? activeName : `${activeName} · ${m.tunnels_state_delay_ms({ ms: delayMs })}`;
+		label = delayMs === null
+			? activeName
+			: `${activeName} · ${delayMs > 0 ? m.tunnels_state_delay_ms({ ms: delayMs }) : m.tunnels_state_delay_timeout()}`;
 		if (isAutoSelectMode(sub.mode)) label += ` · ${m.subscriptions_row_auto()}`;
 	}
 	return {
@@ -116,7 +125,6 @@ export function subscriptionRowView(
 		onopen: () => void;
 		ontoggle: () => void;
 		onexpand: () => void;
-		now: number;
 	},
 ): TunnelRowView {
 	const isGroup = sub.isInline || (!sub.isFile && !sub.url?.trim());
