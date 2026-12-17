@@ -100,13 +100,14 @@ export function canPickActive(sub: Subscription): boolean {
 }
 
 function activeState(sub: Subscription, activeName: string | null, delayMs: number | null): TunnelRowView['state'] {
+	if (!sub.enabled) return { label: m.subscriptions_card_feed_off(), tone: 'muted' };
 	let label = '—';
 	if (activeName) {
 		label = delayMs === null
 			? activeName
 			: `${activeName} · ${delayMs > 0 ? m.tunnels_state_delay_ms({ ms: delayMs }) : m.tunnels_state_delay_timeout()}`;
-		if (isAutoSelectMode(sub.mode)) label += ` · ${m.subscriptions_row_auto()}`;
 	}
+	if (isAutoSelectMode(sub.mode)) label += ` · ${m.subscriptions_row_auto()}`;
 	return { label, tone: delayTone(delayMs) };
 }
 

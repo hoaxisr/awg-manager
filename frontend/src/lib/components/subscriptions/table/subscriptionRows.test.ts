@@ -92,6 +92,14 @@ describe('subscriptionRowView', () => {
 		expect(subscriptionRowView(sub({ mode: 'urltest' }), ctx).state.label).toContain('авто');
 		expect(subscriptionRowView(sub(), ctx).state.label).not.toContain('авто');
 	});
+	it('выключенная — «Выключена» серым, без активного и задержки', () => {
+		expect(subscriptionRowView(sub({ enabled: false }), ctx).state).toEqual({ label: 'Выключена', tone: 'muted' });
+	});
+	it('авторежим без активного — «— · авто»', () => {
+		const r = subscriptionRowView(sub({ mode: 'urltest' }), { ...ctx, activeName: null, activeDelayMs: null });
+		expect(r.state.label).toBe('— · авто');
+		expect(subscriptionRowView(sub(), { ...ctx, activeName: null, activeDelayMs: null }).state.label).toBe('—');
+	});
 	it('задержка 0 — «нет ответа», danger', () => {
 		const r = subscriptionRowView(sub(), { ...ctx, activeDelayMs: 0 });
 		expect(r.state.label).toContain('нет ответа');
