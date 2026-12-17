@@ -37,6 +37,7 @@
 	let switching = $state<string | null>(null);
 	let pending = $state<{ kind: 'exclude' | 'remove'; member: SubscriptionMember } | null>(null);
 	let busy = $state(false);
+	let rowsEl = $state<HTMLElement>();
 
 	const canPick = $derived(canPickActive(subscription));
 	const protocolOptions = $derived(extractMemberProtocols(subscription.members));
@@ -81,12 +82,20 @@
 		return subscription.members.find((x) => x.tag === tag);
 	}
 
-	/** radio — кружок, которым выбрали: при отказе снимаем отметку руками (checked={v.active} не сменился). */
+	/**
+	 * radio — кружок, которым выбрали. checked={v.active} сменится только со свежим
+	 * списком, поэтому отметки правим руками: при отказе снимаем выбранный, при
+	 * успехе оставляем отмеченным только выбранный (у кружков разные name).
+	 */
 	async function pick(tag: string, radio?: HTMLInputElement): Promise<void> {
 		if (switching) return;
 		switching = tag;
 		try {
-			if (await pickActiveMember(subscription, tag)) subscriptionsStore.invalidate();
+			if (await pickActiveMember(subscription, tag)) {
+				const picked = `active-${subscription.id}-${tag}`;
+				rowsEl?.querySelectorAll<HTMLInputElement>('input.pick').forEach((el) => (el.checked = el.name === picked));
+				subscriptionsStore.invalidate();
+			}
 		} catch (e) {
 			if (radio) radio.checked = false;
 			notifications.error(e instanceof Error ? e.message : m.subscriptions_picker_switch_failed());
@@ -168,7 +177,7 @@
 		<Button variant="ghost" size="sm" onclick={onopenall}>{m.subscriptions_server_open_all()}</Button>
 	</div>
 
-	<div class="rows">
+	<div class="rows" bind:this={rowsEl}>
 		{#each views as v (v.tag)}
 			<div class="server-row" class:active={v.active}>
 				<span class="pick-cell">

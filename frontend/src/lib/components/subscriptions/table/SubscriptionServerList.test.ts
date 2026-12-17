@@ -61,6 +61,29 @@ describe('SubscriptionServerList', () => {
 		await waitFor(() => expect(h.api.setSubscriptionActiveMember).toHaveBeenCalledWith('s1', 'b'));
 	});
 
+	it('удачный выбор сразу снимает отметку с прежнего активного, не дожидаясь списка', async () => {
+		mount();
+		const alpha = screen.getByRole<HTMLInputElement>('radio', { name: /Alpha/ });
+		const bravo = screen.getByRole<HTMLInputElement>('radio', { name: /Bravo/ });
+		expect(alpha.checked).toBe(true);
+		await fireEvent.click(bravo);
+		await waitFor(() => expect(h.api.setSubscriptionActiveMember).toHaveBeenCalledWith('s1', 'b'));
+		await waitFor(() => expect(alpha.checked).toBe(false));
+		expect(bravo.checked).toBe(true);
+	});
+
+	it('выбор из меню отмечает выбранный кружок и снимает прежний', async () => {
+		mount();
+		const alpha = screen.getByRole<HTMLInputElement>('radio', { name: /Alpha/ });
+		const bravo = screen.getByRole<HTMLInputElement>('radio', { name: /Bravo/ });
+		const menus = screen.getAllByRole('button', { name: 'Действия сервера' });
+		await fireEvent.click(menus[menus.length - 1]);
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Сделать активным' }));
+		await waitFor(() => expect(h.api.setSubscriptionActiveMember).toHaveBeenCalledWith('s1', 'b'));
+		await waitFor(() => expect(bravo.checked).toBe(true));
+		expect(alpha.checked).toBe(false);
+	});
+
 	it('urltest: кружков и пункта «Сделать активным» нет', async () => {
 		mount(sub({ mode: 'urltest' }));
 		expect(screen.queryByRole('radio')).toBeNull();
