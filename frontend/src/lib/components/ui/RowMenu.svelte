@@ -16,9 +16,9 @@
 		open = false;
 	}
 
-	function toggle(event: MouseEvent): void {
-		// stopPropagation: иначе открывающий клик дойдёт до document и сразу закроет меню.
-		event.stopPropagation();
+	function toggle(): void {
+		// stopPropagation не звать: клик по ⋮ другой строки обязан дойти до document
+		// и закрыть это меню. Свои клики обработчик документа игнорирует (rootEl.contains).
 		open = !open;
 	}
 

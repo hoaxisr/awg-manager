@@ -11,19 +11,33 @@
 		sortBy?: string;
 		sortAsc?: boolean;
 		onsort?: (key: string) => void;
+		/** Ключ сортировки колонки «Имя»; нет — заголовок без сортировки. */
+		nameSortKey?: string;
 		/** Содержимое меню ⋮; получает строку и close(). */
 		menu?: Snippet<[TunnelRowView, () => void]>;
 		ariaLabel: string;
 	}
 
-	let { columns, rows, sortBy, sortAsc = true, onsort, menu: rowMenu, ariaLabel }: Props = $props();
+	let { columns, rows, sortBy, sortAsc = true, onsort, nameSortKey, menu: rowMenu, ariaLabel }: Props = $props();
 </script>
 
 <table class="tunnel-table" aria-label={ariaLabel}>
 	<thead>
 		<tr>
 			<th class="col-toggle"></th>
-			<th class="col-name">{m.tunnels_col_name()}</th>
+			<th class="col-name">
+				{#if nameSortKey && onsort}
+					<TableSortHeader
+						label={m.tunnels_col_name()}
+						sortKey={nameSortKey}
+						activeSortKey={sortBy ?? null}
+						{sortAsc}
+						onchange={onsort}
+					/>
+				{:else}
+					{m.tunnels_col_name()}
+				{/if}
+			</th>
 			{#each columns as col (col.id)}
 				<th class="col-{col.id}">
 					{#if col.sortKey && onsort}
@@ -77,7 +91,7 @@
 							{#if row.typeSub}<span class="sub"> · {row.typeSub}</span>{/if}
 						</td>
 					{:else if col.id === 'server'}
-						<td class="col-server mono">
+						<td class="col-server">
 							{#if row.server}
 								{#if !row.server.hidden}
 									<span>{row.server.host}{row.server.port ? ':' + row.server.port : ''}</span>
@@ -179,6 +193,10 @@
 		margin-right: 4px;
 		vertical-align: middle;
 		color: var(--color-warning);
+	}
+
+	.col-server {
+		font-family: var(--font-mono);
 	}
 
 	.sub {

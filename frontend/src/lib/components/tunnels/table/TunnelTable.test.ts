@@ -122,4 +122,24 @@ describe('TunnelTable', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Тип/ }));
 		expect(onsort).toHaveBeenCalledWith('type');
 	});
+
+	it('nameSortKey: заголовок «Имя» сортирует', async () => {
+		const onsort = vi.fn();
+		mount([row()], { onsort, nameSortKey: 'name' });
+		await fireEvent.click(screen.getByRole('button', { name: /Имя/ }));
+		expect(onsort).toHaveBeenCalledWith('name');
+	});
+
+	it('открытие меню другой строки закрывает первое', async () => {
+		const menu = createRawSnippet<[TunnelRowView, () => void]>((r) => ({
+			render: () => `<span>меню ${r().key}</span>`,
+		}));
+		mount([row({ key: 'a' }), row({ key: 'b', name: 'Other' })], { menu });
+		const [btnA, btnB] = screen.getAllByRole('button', { name: 'Действия' });
+		await fireEvent.click(btnA);
+		expect(screen.getByText('меню a')).toBeTruthy();
+		await fireEvent.click(btnB);
+		expect(screen.queryByText('меню a')).toBeNull();
+		expect(screen.getByText('меню b')).toBeTruthy();
+	});
 });
