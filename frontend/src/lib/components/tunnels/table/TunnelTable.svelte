@@ -305,7 +305,8 @@
 
 		tbody tr {
 			display: grid;
-			grid-template-columns: auto minmax(0, 1fr) auto auto;
+			/* Имени не меньше 40%; колонка справа не уже трафика, длинное состояние (сервер · задержка · авто) обрезается. */
+			grid-template-columns: auto minmax(40%, 1fr) auto auto;
 			grid-template-areas:
 				'toggle name state menu'
 				'toggle type traffic menu';
@@ -357,6 +358,10 @@
 
 		tbody tr .col-state {
 			grid-area: state;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 		}
 
 		tbody tr .col-type {
@@ -371,6 +376,7 @@
 
 		tbody tr .col-traffic {
 			grid-area: traffic;
+			white-space: nowrap;
 			font-size: 12px;
 			color: var(--color-text-muted);
 		}
