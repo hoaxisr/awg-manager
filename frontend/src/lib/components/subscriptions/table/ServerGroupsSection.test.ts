@@ -76,4 +76,10 @@ describe('ServerGroupsSection', () => {
 		await waitFor(() => expect(value).toBe(0));
 		expect(screen.queryByText('Fast')).toBeNull();
 	});
+
+	it('пусто: кнопка «Создать группу» есть и в сером блоке', () => {
+		setGroups([]);
+		render(ServerGroupsSection, { props: { subscriptions: subs, query: '' } });
+		expect(screen.getAllByRole('button', { name: 'Создать группу' })).toHaveLength(2);
+	});
 });

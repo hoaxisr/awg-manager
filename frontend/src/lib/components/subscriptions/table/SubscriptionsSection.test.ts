@@ -87,6 +87,33 @@ describe('SubscriptionsSection', () => {
 		expect(await screen.findByText('Bravo')).toBeTruthy();
 	});
 
+	it('свёрнутая руками найденная поиском остаётся свёрнутой и после очистки', async () => {
+		const p = (query: string) => ({ subscriptions: [sub()], query, liveActives: {}, onadd: vi.fn(), ondetail: vi.fn() });
+		const { rerender } = mount([sub()], { query: 'bravo' });
+		expect(await screen.findByText('Bravo')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Свернуть' }));
+		expect(screen.queryByText('Bravo')).toBeNull();
+		await rerender(p(''));
+		expect(screen.queryByText('Bravo')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Развернуть' })).toBeTruthy();
+	});
+
+	it('раскрытие и смена поиска не запускают проверку задержек', async () => {
+		const { rerender } = mount();
+		await fireEvent.click(screen.getByRole('button', { name: 'Развернуть' }));
+		await rerender({ subscriptions: [sub()], query: 'bravo', liveActives: {}, onadd: vi.fn(), ondetail: vi.fn() });
+		await rerender({ subscriptions: [sub()], query: 'alp', liveActives: {}, onadd: vi.fn(), ondetail: vi.fn() });
+		expect(h.check).not.toHaveBeenCalled();
+	});
+
+	it('пусто: кнопка добавления в сером блоке', async () => {
+		const { props } = mount([]);
+		const buttons = screen.getAllByRole('button', { name: 'Добавить подписку' });
+		expect(buttons).toHaveLength(2);
+		await fireEvent.click(buttons[1]);
+		expect(props.onadd).toHaveBeenCalled();
+	});
+
 	it('matches = число показанных строк', async () => {
 		const subs = [sub(), sub({ id: 's2', label: 'Other', members: [], memberTags: [] })];
 		let value = -1;

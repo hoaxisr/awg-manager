@@ -16,11 +16,11 @@
 	import { subscriptionsStore } from '$lib/stores/subscriptions';
 	import { notifications } from '$lib/stores/notifications';
 	import { getTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
-	import { formatBitRate } from '$lib/utils/format';
-	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
+		import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { singboxDelayFromHistory } from '$lib/utils/singboxDelay';
 	import { resolveSubscriptionMemberTag, subscriptionName } from '$lib/utils/subscriptionMember';
 	import type { Subscription } from '$lib/types';
+	import { rateText } from '$lib/components/tunnels/sections/singboxRows';
 	import SubscriptionMembersTab from '../SubscriptionMembersTab.svelte';
 	import SubscriptionServerList from './SubscriptionServerList.svelte';
 	import { subscriptionMatches, subscriptionRowView } from './subscriptionRows';
@@ -40,6 +40,8 @@
 
 	// Раскрытые руками; раскрытие поиском сюда не пишется.
 	const expanded = new SvelteSet<string>();
+	// Раскрытые поиском, но свёрнутые руками; сбрасывается вместе с поиском.
+	const collapsedInSearch = new SvelteSet<string>();
 	let busy = $state<Record<string, boolean>>({});
 	let trafficTick = $state(0);
 	let windowId = $state<string | null>(null);
@@ -73,11 +75,11 @@
 		return history && history.length > 0 ? history[history.length - 1] : null;
 	}
 
-	function rateText(tag: string): string | undefined {
-		if (!tag || byId.size === 0) return undefined;
+	function activeRate(tag: string): string | undefined {
+		if (!tag) return undefined;
 		void trafficTick;
 		const r = getTrafficRates(tag);
-		return `↓ ${formatBitRate(r.rx.at(-1) ?? 0)} ↑ ${formatBitRate(r.tx.at(-1) ?? 0)}`;
+		return rateText({ rx: r.rx.at(-1) ?? 0, tx: r.tx.at(-1) ?? 0 });
 	}
 
 	function autoExpanded(found: ReturnType<typeof subscriptionMatches>): boolean {
@@ -127,8 +129,15 @@
 		}
 	}
 
-	function flip(id: string): void {
-		if (expanded.has(id)) expanded.delete(id);
+	function isOpen(id: string, found: ReturnType<typeof subscriptionMatches>): boolean {
+		return expanded.has(id) || (autoExpanded(found) && !collapsedInSearch.has(id));
+	}
+
+	function flip(id: string, found: ReturnType<typeof subscriptionMatches>): void {
+		if (!expanded.has(id) && autoExpanded(found)) {
+			if (collapsedInSearch.has(id)) collapsedInSearch.delete(id);
+			else collapsedInSearch.add(id);
+		} else if (expanded.has(id)) expanded.delete(id);
 		else expanded.add(id);
 	}
 
@@ -146,12 +155,12 @@
 			return subscriptionRowView(sub, {
 				activeName: tag ? member?.label?.trim() || tag : null,
 				activeDelayMs: tag ? lastDelay(tag) : null,
-				traffic: sub.lastError ? undefined : rateText(tag),
-				expanded: expanded.has(sub.id) || autoExpanded(found),
+				traffic: sub.lastError ? undefined : activeRate(tag),
+				expanded: isOpen(sub.id, found),
 				busy: busy[sub.id] === true,
 				onopen: () => void goto(`/subscriptions/${sub.id}`),
 				ontoggle: () => void toggle(sub),
-				onexpand: () => flip(sub.id),
+				onexpand: () => flip(sub.id, found),
 			});
 		}),
 	);
@@ -160,7 +169,14 @@
 	const diagSub = $derived(diagnosticsId ? byId.get(diagnosticsId) : undefined);
 	const historySub = $derived(historyId ? byId.get(historyId) : undefined);
 	const history = $derived(historySub ? ($singboxDelayHistory.get(activeTag(historySub)) ?? []) : []);
-	const deleteLabel = $derived(pendingDelete ? subscriptionName(byId.get(pendingDelete) ?? { id: pendingDelete, label: '', url: '', path: '' }) : '');
+	const deleteLabel = $derived.by(() => {
+		const sub = pendingDelete ? byId.get(pendingDelete) : undefined;
+		return sub ? subscriptionName(sub) : (pendingDelete ?? '');
+	});
+
+	$effect(() => {
+		if (!searching) collapsedInSearch.clear();
+	});
 
 	$effect(() => {
 		matches = rows.length;
@@ -179,6 +195,9 @@
 
 {#snippet emptyBlock()}
 	<p>{m.subscriptions_tab_empty_title()}</p>
+	<Button variant="primary" size="md" iconBefore={createIcon} onclick={onadd}>
+		{m.subscriptions_tab_add()}
+	</Button>
 {/snippet}
 
 {#snippet rowMenu(row: TunnelRowView, close: () => void)}

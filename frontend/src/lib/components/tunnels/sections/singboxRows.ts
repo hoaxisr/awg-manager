@@ -49,7 +49,7 @@ function delayState(history: number[] | undefined, running: boolean): TunnelRowV
 	return { label: m.tunnels_state_delay_ms({ ms: d.latest }), tone };
 }
 
-function rateText(rate: { rx: number; tx: number }): string {
+export function rateText(rate: { rx: number; tx: number }): string {
 	return `↓ ${formatBitRate(rate.rx)} ↑ ${formatBitRate(rate.tx)}`;
 }
 

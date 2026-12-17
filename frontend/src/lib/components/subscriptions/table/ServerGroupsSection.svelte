@@ -106,6 +106,9 @@
 
 {#snippet emptyBlock()}
 	<p>{m.subscriptions_groups_empty()}</p>
+	<Button variant="primary" size="md" iconBefore={createIcon} onclick={() => openEditor(null)}>
+		{m.subscriptions_groups_create()}
+	</Button>
 {/snippet}
 
 {#snippet rowMenu(row: TunnelRowView, close: () => void)}
