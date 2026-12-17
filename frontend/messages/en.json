@@ -753,7 +753,6 @@
 	"tunnels_delete_failed": "Failed to delete the tunnel",
 	"tunnels_entity_subscription": "Subscription",
 	"tunnels_subscription_delete_failed": "Failed to delete the subscription",
-	"singbox_stopped_pill": "Stopped",
 	"firc_daemon_running": "Running",
 	"firc_daemon_stopped": "Stopped",
 	"tunnels_unmark_done": "Mark removed from {name}",

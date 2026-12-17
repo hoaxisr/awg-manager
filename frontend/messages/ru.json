@@ -767,7 +767,6 @@
 	"tunnels_delete_failed": "Не удалось удалить туннель",
 	"tunnels_entity_subscription": "Подписка",
 	"tunnels_subscription_delete_failed": "Не удалось удалить подписку",
-	"singbox_stopped_pill": "Остановлен",
 	"firc_daemon_running": "Запущен",
 	"firc_daemon_stopped": "Остановлен",
 	"tunnels_unmark_done": "Отметка с {name} снята",
