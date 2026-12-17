@@ -44,10 +44,12 @@ export interface TunnelRowView {
 	expand?: { open: boolean; ontoggle: () => void };
 }
 
-export interface TunnelColumn {
-	id: 'type' | 'server' | 'node' | 'state' | 'traffic' | 'text';
-	/** Для id 'text': ключ в row.cells; уникален среди колонок. */
-	key?: string;
+interface TunnelColumnBase {
 	label: string;
 	sortKey?: string;
 }
+
+export type TunnelColumn =
+	| (TunnelColumnBase & { id: 'type' | 'server' | 'node' | 'state' | 'traffic' })
+	/** 'text': key — ключ в row.cells, уникален среди колонок. */
+	| (TunnelColumnBase & { id: 'text'; key: string });

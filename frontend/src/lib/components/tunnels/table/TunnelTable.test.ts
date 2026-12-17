@@ -188,11 +188,39 @@ describe('TunnelTable', () => {
 	it('неизвестная колонка не рисуется как трафик', () => {
 		render(TunnelTable, {
 			props: {
-				columns: [{ id: 'type', label: 'Тип' }, { id: 'bogus' as TunnelColumn['id'], label: 'X' }],
+				columns: [{ id: 'type', label: 'Тип' }, { id: 'bogus', label: 'X' }],
 				rows: [row()],
 				ariaLabel: 'Туннели',
 			},
 		});
 		expect(screen.queryByText('↓ 12 Мбит/с ↑ 1 Мбит/с')).toBeNull();
+	});
+
+	it('стрелка раскрытия называет строку и ссылается на строку раскрытия', async () => {
+		const expansion = createRawSnippet(() => ({ render: () => '<span>внутри</span>' }));
+		const view = mount([row({ expand: { open: false, ontoggle: vi.fn() } })], { expansion });
+		const closed = screen.getByRole('button', { expanded: false });
+		expect(closed.getAttribute('aria-label')).toBe('Развернуть NL Amsterdam');
+		expect(closed.getAttribute('aria-controls')).toBeNull();
+		view.unmount();
+		mount([row({ expand: { open: true, ontoggle: vi.fn() } })], { expansion });
+		const open = screen.getByRole('button', { expanded: true });
+		expect(open.getAttribute('aria-label')).toBe('Свернуть NL Amsterdam');
+		const target = document.getElementById(open.getAttribute('aria-controls')!);
+		expect(target?.classList.contains('row-expansion')).toBe(true);
+	});
+
+	it('раскрытая строка помечена классом row-open (без :has)', () => {
+		const expansion = createRawSnippet(() => ({ render: () => '<span>внутри</span>' }));
+		const { container } = mount(
+			[row({ expand: { open: true, ontoggle: vi.fn() } }), row({ key: 'b', name: 'B', expand: { open: false, ontoggle: vi.fn() } })],
+			{ expansion },
+		);
+		expect(container.querySelectorAll('tr.row-open').length).toBe(1);
+	});
+
+	it('состояние: без своей подсказки title = подпись (на телефоне она обрезается)', () => {
+		const { container } = mount([row()]);
+		expect(container.querySelector('td.col-state')?.getAttribute('title')).toBe('Подключён');
 	});
 });

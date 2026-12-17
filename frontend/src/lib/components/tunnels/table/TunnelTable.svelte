@@ -21,6 +21,7 @@
 		ariaLabel: string;
 	}
 
+	const uid = $props.id();
 	let { columns, rows, sortBy, sortAsc = true, onsort, nameSortKey, menu: rowMenu, expansion, ariaLabel }: Props = $props();
 </script>
 
@@ -41,7 +42,7 @@
 					{m.tunnels_col_name()}
 				{/if}
 			</th>
-			{#each columns as col (col.key ?? col.id)}
+			{#each columns as col (col.id === 'text' ? col.key : col.id)}
 				<th class="col-{col.id}">
 					{#if col.sortKey && onsort}
 						<TableSortHeader
@@ -61,7 +62,7 @@
 	</thead>
 	<tbody>
 		{#each rows as row (row.key)}
-			<tr>
+			<tr class:row-open={row.expand?.open && expansion}>
 				<td class="col-toggle">
 					{#if row.toggle}
 						<span title={row.toggle.title}>
@@ -83,7 +84,8 @@
 							type="button"
 							class="expander"
 							aria-expanded={row.expand.open}
-							aria-label={row.expand.open ? m.common_collapse() : m.common_expand()}
+							aria-label={row.expand.open ? m.tunnels_row_collapse_aria({ name: row.name }) : m.tunnels_row_expand_aria({ name: row.name })}
+							aria-controls={row.expand.open ? `${uid}-${row.key}` : undefined}
 							onclick={row.expand.ontoggle}
 						>
 							{#if row.expand.open}
@@ -110,7 +112,7 @@
 						<span class="name-badge"><WarpAutopilotBadge autopilot={row.warpAutopilot} /></span>
 					{/if}
 				</td>
-				{#each columns as col (col.key ?? col.id)}
+				{#each columns as col (col.id === 'text' ? col.key : col.id)}
 					{#if col.id === 'type'}
 						<td class="col-type row-line2">
 							<span>{row.type}</span>
@@ -142,11 +144,11 @@
 					{:else if col.id === 'node'}
 						<td class="col-node sub">{row.node ?? ''}</td>
 					{:else if col.id === 'state'}
-						<td class="col-state row-line1" title={row.state.title}>
+						<td class="col-state row-line1" title={row.state.title ?? row.state.label}>
 							<span class="state tone-{row.state.tone}">{row.state.label}</span>
 						</td>
 					{:else if col.id === 'text'}
-						{@const cell = col.key ? row.cells?.[col.key] : undefined}
+						{@const cell = row.cells?.[col.key]}
 						{#if typeof cell === 'object'}
 							<td class="col-text" title={cell.title}><span class="state tone-{cell.tone}">{cell.text}</span></td>
 						{:else}
@@ -167,7 +169,7 @@
 				</td>
 			</tr>
 			{#if row.expand?.open && expansion}
-				<tr class="row-expansion">
+				<tr class="row-expansion" id="{uid}-{row.key}">
 					<td colspan={columns.length + 3}>{@render expansion(row)}</td>
 				</tr>
 			{/if}
@@ -251,7 +253,13 @@
 		vertical-align: middle;
 	}
 
-	tr:has(+ .row-expansion) td {
+	.expander:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 1px;
+		border-radius: 4px;
+	}
+
+	tr.row-open td {
 		border-bottom: 0;
 	}
 
@@ -321,7 +329,7 @@
 			border: 0;
 		}
 
-		tbody tr:has(+ .row-expansion) {
+		tbody tr.row-open {
 			border-bottom: 0;
 		}
 
