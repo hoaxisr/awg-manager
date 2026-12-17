@@ -30,7 +30,7 @@ const DELAY_TONE: Record<SingboxDelayState, RowTone> = {
 function delayTone(ms: number | null): RowTone {
 	if (ms === null) return 'muted';
 	if (ms <= 0) return 'danger';
-	return DELAY_TONE[singboxDelayState({ latest: ms, history: [ms] })];
+	return DELAY_TONE[singboxDelayState({ latest: ms })];
 }
 
 /** Замеры по возрастанию, затем тайм-ауты (<= 0), затем «нет данных». */

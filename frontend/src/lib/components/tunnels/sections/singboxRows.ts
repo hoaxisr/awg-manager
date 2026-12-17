@@ -1,4 +1,3 @@
-import { m } from '$lib/i18n';
 import { formatBitRate } from '$lib/utils/format';
 import { singboxDelayFromHistory, type SingboxDelayState } from '$lib/utils/singboxDelay';
 import { subscriptionName } from '$lib/utils/subscriptionMember';
@@ -41,12 +40,7 @@ export function protocolLabel(protocol: string | undefined): string {
 
 function delayState(history: number[] | undefined, running: boolean): TunnelRowView['state'] {
 	const d = singboxDelayFromHistory(history ?? [], { running });
-	const tone = DELAY_TONE[d.state];
-	if (d.state === 'stopped') return { label: m.singbox_stopped_pill(), tone };
-	if (d.state === 'unknown') return { label: '—', tone };
-	if (d.state === 'fail') return { label: m.tunnels_state_delay_timeout(), tone };
-	if (d.latest === undefined || d.latest <= 0) return { label: m.ping_status_checking(), tone };
-	return { label: m.tunnels_state_delay_ms({ ms: d.latest }), tone };
+	return { label: d.label, tone: DELAY_TONE[d.state] };
 }
 
 export function rateText(rate: { rx: number; tx: number }): string {

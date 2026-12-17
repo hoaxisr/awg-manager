@@ -99,14 +99,14 @@ describe('aggregate group members', () => {
 		});
 		showGroup();
 		await fireEvent.click(screen.getByRole('button', { name: m.subscriptions_bandwidth_check_delays() }));
-		expect(await memberRow('Alpha').findByText('17ms')).toBeTruthy();
+		expect(await memberRow('Alpha').findByText(m.tunnels_state_delay_ms({ ms: 17 }))).toBeTruthy();
 		const summary = within(screen.getByTitle(m.subscriptions_list_min_delay_hint()));
 		expect(summary.getByText('17 ms')).toBeTruthy();
 		applyDelay('sub-b', 100);
-		expect(await memberRow('Bravo').findByText('100ms')).toBeTruthy();
+		expect(await memberRow('Bravo').findByText(m.tunnels_state_delay_ms({ ms: 100 }))).toBeTruthy();
 		expect(summary.getByText('17 ms')).toBeTruthy();
 		applyDelay('sub-a', 31);
-		expect(await memberRow('Alpha').findByText('31ms')).toBeTruthy();
+		expect(await memberRow('Alpha').findByText(m.tunnels_state_delay_ms({ ms: 31 }))).toBeTruthy();
 		expect(summary.getByText('31 ms')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: m.common_stop() }));
 		expect(pending?.aborted).toBe(true);
@@ -122,7 +122,7 @@ describe('aggregate group members', () => {
 		const check = screen.getByRole('button', { name: m.subscriptions_bandwidth_check_delays() });
 		await fireEvent.click(check);
 		await screen.findByRole('button', { name: m.subscriptions_bandwidth_check_delays() });
-		expect(memberRow('Alpha').getByText('23ms')).toBeTruthy();
+		expect(memberRow('Alpha').getByText(m.tunnels_state_delay_ms({ ms: 23 }))).toBeTruthy();
 		expect(within(screen.getByTitle(m.subscriptions_list_min_delay_hint())).getByText('23 ms')).toBeTruthy();
 	});
 
@@ -131,9 +131,8 @@ describe('aggregate group members', () => {
 		applyDelay('sub-a', 48);
 		vi.spyOn(api, 'singboxDelayCheck').mockResolvedValue({ tag: 'sub-a', delay: 0 });
 		showGroup();
-		await fireEvent.click(memberRow('Alpha').getByText('48ms'));
-		await fireEvent.click(await memberRow('Alpha').findByText('check...'));
-		expect(await memberRow('Alpha').findByText('timeout')).toBeTruthy();
+		await fireEvent.click(memberRow('Alpha').getByText(m.tunnels_state_delay_ms({ ms: 48 })));
+		expect(await memberRow('Alpha').findByText(m.tunnels_state_delay_timeout())).toBeTruthy();
 		expect(within(screen.getByTitle(m.subscriptions_list_min_delay_hint())).getByText('—')).toBeTruthy();
 	});
 
@@ -144,13 +143,13 @@ describe('aggregate group members', () => {
 		const check = vi.spyOn(api, 'singboxDelayCheck').mockImplementation(tag =>
 			tag === 'sub-a' ? pending : Promise.resolve({ tag, delay: 0 }));
 		showGroup();
-		await fireEvent.click(memberRow('Alpha').getByText('48ms'));
+		await fireEvent.click(memberRow('Alpha').getByText(m.tunnels_state_delay_ms({ ms: 48 })));
 		await fireEvent.click(screen.getByRole('button', { name: m.subscriptions_bandwidth_check_delays() }));
 		expect(check).toHaveBeenCalledTimes(2);
 		await fireEvent.click(screen.getByRole('button', { name: m.common_stop() }));
 		await screen.findByRole('button', { name: m.subscriptions_bandwidth_check_delays() });
 		finish({ tag: 'sub-a', delay: 75 });
-		expect(await memberRow('Alpha').findByText('75ms')).toBeTruthy();
+		expect(await memberRow('Alpha').findByText(m.tunnels_state_delay_ms({ ms: 75 }))).toBeTruthy();
 	});
 
 	it('shows configured servers when the engine is offline', () => {
