@@ -1,9 +1,11 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { Button, Modal, RowMenuItem } from '$lib/components/ui';
 	import RichText from '$lib/components/ui/RichText.svelte';
+	import LoadingSpinner from '$lib/components/layout/LoadingSpinner.svelte';
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
 	import TunnelSection from '$lib/components/tunnels/table/TunnelSection.svelte';
 	import TunnelTable from '$lib/components/tunnels/table/TunnelTable.svelte';
@@ -28,10 +30,25 @@
 	let editing = $state<SubscriptionGroup | null>(null);
 	let pendingDelete = $state<SubscriptionGroup | null>(null);
 	let deleting = $state(false);
+	let subsSeen = $state(false);
+
+	const snap = $derived($subscriptionGroupsStore);
+	const firstLoad = $derived(snap.data === null && (snap.status === 'idle' || snap.status === 'loading'));
+	const loadFailed = $derived(snap.data === null && snap.status === 'error');
+
+	// Состав групп (memberCount) считает сервер из серверов подписок: список
+	// подписок сменился — перечитать. Первый проход — монтирование, стор и так грузит.
+	$effect(() => {
+		void subscriptions;
+		untrack(() => {
+			if (subsSeen) subscriptionGroupsStore.invalidate();
+			else subsSeen = true;
+		});
+	});
 
 	const searching = $derived(query.trim() !== '');
 	const groups = $derived.by(() => {
-		const all = $subscriptionGroupsStore.data ?? [];
+		const all = snap.data ?? [];
 		const needle = query.trim().toLowerCase();
 		return needle ? all.filter((g) => (g.label || g.tag).toLowerCase().includes(needle)) : all;
 	});
@@ -106,10 +123,16 @@
 {/snippet}
 
 {#snippet emptyBlock()}
-	<p>{m.subscriptions_groups_empty()}</p>
-	<Button variant="primary" size="md" iconBefore={createIcon} onclick={() => openEditor(null)}>
-		{m.subscriptions_groups_create()}
-	</Button>
+	{#if firstLoad}
+		<LoadingSpinner size="sm" message={m.common_loading()} />
+	{:else if loadFailed}
+		<p>{m.subscriptions_groups_load_failed({ error: snap.error ?? '' })}</p>
+	{:else}
+		<p>{m.subscriptions_groups_empty()}</p>
+		<Button variant="primary" size="md" iconBefore={createIcon} onclick={() => openEditor(null)}>
+			{m.subscriptions_groups_create()}
+		</Button>
+	{/if}
 {/snippet}
 
 {#snippet rowMenu(row: TunnelRowView, close: () => void)}

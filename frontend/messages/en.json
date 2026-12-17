@@ -7648,6 +7648,7 @@
 	"subscriptions_menu_delay_history": "Delay history",
 	"subscriptions_history_empty": "No measurements yet",
 	"subscriptions_servers_window_title": "{name} — servers",
+	"subscriptions_groups_load_failed": "Failed to load groups: {error}",
 	"subscriptions_groups_section_title": "Server groups",
 	"subscriptions_page_desc": "sing-box subscriptions: server sets from a provider, updated automatically",
 	"subscriptions_page_unavailable_firc": "Subscriptions are unavailable: routing is managed by AWGM Route",

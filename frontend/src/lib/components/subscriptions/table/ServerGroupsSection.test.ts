@@ -28,8 +28,12 @@ const group = {
 } as unknown as SubscriptionGroup;
 const subs = [{ id: 's1', label: 'MyVPN', members: [], memberTags: [] } as unknown as Subscription];
 
+function setState(v: unknown) {
+	(subscriptionGroupsStore as unknown as { set: (v: unknown) => void }).set(v);
+}
+
 function setGroups(g: SubscriptionGroup[]) {
-	(subscriptionGroupsStore as unknown as { set: (v: unknown) => void }).set({ data: g, status: 'fresh', error: null, lastFetchedAt: 1, consecutiveFailures: 0 });
+	setState({ data: g, status: 'fresh', error: null, lastFetchedAt: 1, consecutiveFailures: 0 });
 }
 
 beforeEach(() => {
@@ -87,6 +91,28 @@ describe('ServerGroupsSection', () => {
 		render(ServerGroupsSection, { props });
 		await waitFor(() => expect(value).toBe(0));
 		expect(screen.queryByText('Fast')).toBeNull();
+	});
+
+	it('до первой загрузки — «Загрузка…», а не «нет групп»', () => {
+		setState({ data: null, status: 'loading', error: null, lastFetchedAt: 0, consecutiveFailures: 0 });
+		render(ServerGroupsSection, { props: { subscriptions: subs, query: '' } });
+		expect(screen.getByText('Загрузка…')).toBeTruthy();
+		expect(screen.queryByText(/Нет сводных групп/)).toBeNull();
+	});
+
+	it('ошибка первой загрузки — текст ошибки', () => {
+		setState({ data: null, status: 'error', error: 'boom', lastFetchedAt: 0, consecutiveFailures: 1 });
+		render(ServerGroupsSection, { props: { subscriptions: subs, query: '' } });
+		expect(screen.getByText('Не удалось загрузить группы: boom')).toBeTruthy();
+		expect(screen.queryByText(/Нет сводных групп/)).toBeNull();
+	});
+
+	it('смена списка подписок перечитывает группы (счётчики считает сервер), монтирование — нет', async () => {
+		const { rerender } = render(ServerGroupsSection, { props: { subscriptions: subs, query: '' } });
+		await Promise.resolve();
+		expect(h.invalidate).not.toHaveBeenCalled();
+		await rerender({ subscriptions: [...subs], query: '' });
+		expect(h.invalidate).toHaveBeenCalledTimes(1);
 	});
 
 	it('пусто: кнопка «Создать группу» есть и в сером блоке', () => {
