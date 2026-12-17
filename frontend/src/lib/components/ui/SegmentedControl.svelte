@@ -1,5 +1,4 @@
 <script lang="ts" generics="T extends string">
-	import ViewLayoutIcon from './ViewLayoutIcon.svelte';
 	import type { SegmentedOption } from './segmentedControl';
 
 	interface Props {
@@ -24,7 +23,7 @@
 		onchange,
 	}: Props = $props();
 
-	const isIcon = $derived(variant === 'icon' || options.some((o) => o.icon != null));
+	const isIcon = $derived(variant === 'icon');
 
 	function isOptionDisabled(option: SegmentedOption<T>): boolean {
 		return disabled || !!option.disabled;
@@ -55,11 +54,7 @@
 			disabled={isOptionDisabled(option)}
 			onclick={() => select(option.value)}
 		>
-			{#if option.icon}
-				<ViewLayoutIcon name={option.icon} />
-			{:else}
-				{option.label}
-			{/if}
+			{option.label}
 		</button>
 	{/each}
 </div>

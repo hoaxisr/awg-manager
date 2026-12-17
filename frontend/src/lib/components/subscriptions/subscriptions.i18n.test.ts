@@ -103,7 +103,6 @@ describe('subscriptions i18n', () => {
 		expect(m.subscriptions_card_servers_count({ count: 1 })).toBe('1 сервер');
 		expect(m.subscriptions_card_servers_count({ count: 3 })).toBe('3 сервера');
 		expect(m.subscriptions_card_servers_count({ count: 5 })).toBe('5 серверов');
-		expect(m.subscriptions_groups_meta({ mode: 'селектор', count: 21 })).toBe('селектор · 21 сервер');
 		expect(m.subscriptions_page_loaded_of_total({ loaded: 3, total: 100 })).toBe('Загружено 3 из 100 серверов');
 
 		locale.set('en');
@@ -111,7 +110,6 @@ describe('subscriptions i18n', () => {
 
 		expect(m.subscriptions_card_servers_count({ count: 1 })).toBe('1 server');
 		expect(m.subscriptions_card_servers_count({ count: 5 })).toBe('5 servers');
-		expect(m.subscriptions_groups_meta({ mode: 'selector', count: 2 })).toBe('selector · 2 servers');
 		expect(m.subscriptions_page_loaded_of_total({ loaded: 3, total: 100 })).toBe('Loaded 3 of 100 servers');
 	});
 });

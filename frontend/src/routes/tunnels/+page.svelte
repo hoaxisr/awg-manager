@@ -21,7 +21,7 @@
 		sortFilterAwgList,
 		sortFilterExternalList,
 		sortFilterSingboxTunnels,
-		sortFilterSubscriptionsActiveCards,
+		filterSubscriptionsActiveCards,
 		sortFilterSystemList,
 	} from '$lib/components/tunnels/tunnelPageSelectors';
 	import { tunnelEngineVisibility, shouldShowSingboxListTab } from '$lib/utils/tunnelTabVisibility';
@@ -111,9 +111,7 @@
 			() => $singboxTraffic,
 		),
 	);
-	const activeCardRows = $derived(
-		sortFilterSubscriptionsActiveCards(s.subscriptionsActiveCards, query, null, true, () => $singboxTraffic, () => $singboxDelayHistory),
-	);
+	const activeCardRows = $derived(filterSubscriptionsActiveCards(s.subscriptionsActiveCards, query));
 	const showAwg = $derived(!searching || awgRows.length > 0);
 	const showSb = $derived(singboxVisible && (!searching || singboxRows.length + activeCardRows.length > 0));
 	const nothingFound = $derived(

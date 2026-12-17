@@ -555,7 +555,6 @@
 		}
 	],
 	"tunnels_search_placeholder": "Search...",
-	"tunnels_traffic_open_chart": "Open chart",
 	"tunnels_sort_default": "Original order",
 	"tunnels_sort_direction": "Sort direction",
 	"tunnels_delay_refresh": "Click to refresh delay",
@@ -646,7 +645,6 @@
 	"tunnels_external_unmark": "Remove mark",
 	"tunnels_card_server": "Server",
 	"tunnels_card_port": "Port",
-	"tunnels_card_open_traffic_chart": "Open traffic chart",
 	"tunnels_status_active": "Active",
 	"tunnels_status_off": "Off",
 	"tunnels_status_no_handshake": "No handshake",
@@ -668,14 +666,11 @@
 	"tunnels_modals_unlock_confirm": "Remove protection",
 	"tunnels_modals_delete_sub_title": "Delete subscription?",
 	"tunnels_modals_deleting": "Deleting...",
-	"tunnels_dashboard_empty_title": "Nothing found",
 	"tunnels_move_to_servers_title": "Move tunnel \"{name}\" to servers",
 	"tunnels_awg_drop_release": "Release to import",
 	"tunnels_awg_importing": "Importing...",
 	"tunnels_awg_drop_hint": "Drop a .conf file here",
-	"tunnels_awg_stat_leader": "Top by traffic",
 	"tunnels_awg_col_status": "Status",
-	"tunnels_awg_col_traffic": "Traffic",
 	"tunnels_awg_col_actions": "Actions",
 	"tunnels_awg_iface_only": "interface only",
 	"tunnels_awg_adopt_title": "Adopt: {name}",
@@ -768,21 +763,6 @@
 	"tunnels_adopt_failed": "Failed to import the tunnel",
 	"tunnels_export_failed": "Failed to export configs",
 	"tunnels_imported": "Tunnel imported",
-	"tunnels_unit_subscriptions": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "subscription",
-				"countPlural=*": "subscriptions"
-			}
-		}
-	],
 	"tunnels_page_title": "Tunnels - AWG Manager",
 	"tunnels_page_heading": "Tunnels",
 	"tunnels_load_error_title": "Load error",
@@ -1420,8 +1400,6 @@
 	"singbox_bind_default_auto": "— default (auto) —",
 	"singbox_bind_loading": "Loading interfaces…",
 	"singbox_bind_default": "— default —",
-	"singbox_card_chart_detail": "Open detailed chart",
-	"singbox_card_delay_5m": "Delay (5 min)",
 	"singbox_card_delete_title": "Deletion",
 	"singbox_banner_not_installed_title": "Sing-box is not installed",
 	"singbox_banner_not_installed_desc": "Install it to support VLESS/Reality, Hysteria2, NaiveProxy",
@@ -1443,8 +1421,6 @@
 	"singbox_tabs_one_server_desc": "Paste a share link — you get a sing-box tunnel with its own NDMS Proxy.",
 	"singbox_tabs_group_desc": "Several links as one group with a shared Proxy: manual selection or auto-selection by speed.",
 	"singbox_tabs_subscription_desc": "The provider’s subscription URL — the list updates automatically.",
-	"singbox_tabs_running_sub": "running {active} · stopped {stopped}",
-	"singbox_tabs_total_traffic": "Total traffic",
 	"singbox_tabs_avg_delay": "Average delay",
 	"singbox_tabs_avg_delay_sub": "from the latest checks",
 	"singbox_edit_export_unsupported": "Export is not supported for protocol {protocol}",
@@ -1558,38 +1534,12 @@
 	"subscriptions_happ_saving": "Saving…",
 	"subscriptions_groups_deleted": "Group deleted",
 	"subscriptions_groups_delete_failed": "Failed to delete the group",
-	"subscriptions_groups_no_subs": "no subscriptions",
-	"subscriptions_groups_title": "Combined groups",
 	"subscriptions_groups_hint": "One tunnel over servers from several subscriptions — with a shared filter and automatic fastest-server selection.",
 	"subscriptions_groups_create": "Create group",
-	"subscriptions_groups_off": "off",
-	"subscriptions_groups_mode_urltest": "auto-select",
-	"subscriptions_groups_mode_selector": "selector",
-	"subscriptions_groups_meta": [
-		{
-			"declarations": [
-				"input mode",
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{mode} · {count} server",
-				"countPlural=*": "{mode} · {count} servers"
-			}
-		}
-	],
-	"subscriptions_groups_port": "port",
-	"subscriptions_groups_from": "from: {names}",
 	"subscriptions_group_missing": "Group not found.",
 	"subscriptions_groups_servers": "Servers in “{label}”",
 	"subscriptions_groups_runtime_unavailable": "Live group status is unavailable.",
 	"subscriptions_groups_edit": "Edit group",
-	"subscriptions_groups_edit_aria": "Edit group {label}",
-	"subscriptions_groups_delete": "Delete group",
-	"subscriptions_groups_delete_aria": "Delete group {label}",
 	"subscriptions_groups_empty": "No combined groups. Create a group to combine servers from several subscriptions into one tunnel.",
 	"subscriptions_groups_delete_title": "Delete group?",
 	"subscriptions_groups_deleting": "Deleting...",
@@ -1648,36 +1598,10 @@
 	"subscriptions_tab_loading": "Loading subscriptions...",
 	"subscriptions_tab_load_failed": "Failed to load subscriptions",
 	"subscriptions_tab_load_failed_desc": "Check the connection to the router and reload the page.",
-	"subscriptions_tab_view_aria": "Subscriptions view",
 	"subscriptions_tab_empty_title": "No subscriptions",
-	"subscriptions_tab_empty_desc": "Add a subscription — the wizard will download the server list and create a selector tunnel.",
 	"subscriptions_tab_add": "Add subscription",
-	"subscriptions_tab_avg_delay_sub": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "across {count} active subscription",
-				"countPlural=*": "across {count} active subscriptions"
-			}
-		}
-	],
-	"subscriptions_tab_no_delay_samples": "no active measurements",
-	"subscriptions_tab_leader_share": "{name} · {pct}% of total",
-	"subscriptions_tab_col_subscription": "Subscription",
-	"subscriptions_tab_stopped": "Stopped",
-	"subscriptions_tab_stopped_count": "Stopped · {count}",
 	"subscriptions_servers_short": "{count} srv.",
 	"subscriptions_card_feed_off": "Disabled",
-	"subscriptions_card_kind_group": "group",
-	"subscriptions_card_kind_subscription": "subscription",
-	"subscriptions_card_hours_ago": "{hours}h ago",
-	"subscriptions_card_days_ago": "{days}d ago",
 	"subscriptions_card_servers_count": [
 		{
 			"declarations": [
@@ -1694,26 +1618,8 @@
 		}
 	],
 	"subscriptions_card_delay_history": "Delay over the last checks",
-	"subscriptions_card_edit_title": "Subscription settings: \"{name}\"",
-	"subscriptions_card_test_title": "Open subscription diagnostics: \"{name}\"",
-	"subscriptions_card_delete_title": "Delete subscription \"{name}\"",
-	"subscriptions_card_updated": "updated {time}",
 	"subscriptions_card_detail_servers": "Servers",
-	"subscriptions_card_detail_active": "Active",
-	"subscriptions_card_detail_updated": "Updated",
 	"subscriptions_card_detail_auto_refresh": "Auto-refresh",
-	"subscriptions_card_detail_every_hours": "every {hours} h",
-	"subscriptions_active_server": "Active server",
-	"subscriptions_active_test_title": "Test subscription \"{name}\"",
-	"subscriptions_active_updated_colon": "updated: {time}",
-	"subscriptions_active_is_active": "· active",
-	"subscriptions_active_auto_refresh_hours": "· auto {hours}h",
-	"subscriptions_active_auto": "Auto",
-	"subscriptions_active_hide_ip": "Hide IP",
-	"subscriptions_active_show_ip": "Show IP",
-	"subscriptions_active_hide_server_ip": "Hide server IP",
-	"subscriptions_active_show_server_ip": "Show server IP",
-	"subscriptions_active_urltest_info": "sing-box picks the server ({mode} mode). To pick a server manually, open the subscription → \"Settings\" tab → \"Manual\" mode.",
 	"subscriptions_form_name": "Name",
 	"subscriptions_form_mode": "Server selection mode",
 	"subscriptions_form_mode_urltest_title": "Auto-select by speed",
@@ -4860,10 +4766,6 @@
 	"ui_chip_select_empty": "Nothing found",
 	"ui_dropdown_placeholder": "— select —",
 	"ui_dropdown_empty": "No options",
-	"ui_layout_toggle_aria": "List view",
-	"ui_layout_toggle_dense": "Dense grid",
-	"ui_layout_toggle_grid": "Grid",
-	"ui_layout_toggle_list": "List",
 	"ui_modal_discard_title": "Close without saving?",
 	"ui_modal_discard_message": "All changes will be lost.",
 	"ui_ping_refresh_delay": "Refresh delay",
@@ -4876,7 +4778,6 @@
 	"ui_table_sort_title": "Sort by column “{label}”. Click again to reverse the direction, a third click restores the original order",
 	"ui_traffic_chart_open_detail": "Open detailed chart",
 	"ui_traffic_chart_total": "total: {total}",
-	"ui_tunnel_actions_test": "Test",
 	"ui_traffic_chart_period_hours": "{hours} h",
 	"ui_traffic_chart_range_5m": "last 5 minutes",
 	"ui_traffic_chart_range_10m": "last 10 minutes",

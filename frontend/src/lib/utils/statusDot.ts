@@ -2,7 +2,6 @@ import { m } from '$lib/i18n';
 import type { StatusDotVariant } from '$lib/components/ui/StatusDot.svelte';
 import type { TunnelListItem } from '$lib/types';
 import { awgConnectivityDown } from '$lib/utils/awgPingStatus';
-import type { SingboxDelayState } from '$lib/utils/singboxDelay';
 
 export type StatusDotPresentation = {
 	variant: StatusDotVariant;
@@ -42,24 +41,5 @@ export function awgManagedStatusDot(
 			return { variant: 'muted', pulse: false, label: m.tunnels_status_off() };
 		default:
 			return { variant: 'muted', pulse: false, label: tunnel.status || '—' };
-	}
-}
-
-export function singboxDelayStatusDot(
-	state: SingboxDelayState,
-	running: boolean,
-): StatusDotPresentation {
-	if (!running) {
-		return { variant: 'muted', pulse: false, label: 'stopped' };
-	}
-	switch (state) {
-		case 'ok':
-			return { variant: 'success', pulse: false, label: 'ok' };
-		case 'slow':
-			return { variant: 'warning', pulse: false, label: 'slow' };
-		case 'fail':
-			return { variant: 'error', pulse: false, label: 'fail' };
-		default:
-			return { variant: 'muted', pulse: false, label: 'unknown' };
 	}
 }

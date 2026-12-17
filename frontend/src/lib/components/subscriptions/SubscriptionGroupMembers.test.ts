@@ -7,7 +7,6 @@ import { applyDelay, singboxDelayHistory } from '$lib/stores/singbox';
 import { singboxProxies } from '$lib/stores/singboxProxies';
 import type { SingboxProxyGroup, SubscriptionGroup } from '$lib/types';
 import OutboundsCompact from '../sb-router/OutboundsCompact.svelte';
-import SubscriptionGroupsSection from './SubscriptionGroupsSection.svelte';
 import SubscriptionGroupMembers from './SubscriptionGroupMembers.svelte';
 
 const group: SubscriptionGroup = {
@@ -53,15 +52,13 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('aggregate group members', () => {
-	it('links both entry points to the same group page', async () => {
-		vi.spyOn(api, 'listSubscriptionGroups').mockResolvedValue([group]);
-		render(SubscriptionGroupsSection, { subscriptions: [] });
+	it('links the outbounds entry point to the group page', async () => {
 		render(OutboundsCompact, {
 			outbounds: [{ tag: group.tag, type: 'selector', source: 'subscription' }],
 			groups: [group], onEdit: vi.fn(),
 		});
 		const name = m.subscriptions_groups_servers({ label: group.label });
-		await vi.waitFor(() => expect(screen.getAllByRole('button', { name })).toHaveLength(2));
+		await vi.waitFor(() => expect(screen.getAllByRole('button', { name })).toHaveLength(1));
 		for (const link of screen.getAllByRole('button', { name })) {
 			expect(link.getAttribute('href')).toBe('/subscriptions/groups/123');
 		}
