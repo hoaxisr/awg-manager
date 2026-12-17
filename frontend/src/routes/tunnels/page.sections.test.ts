@@ -236,6 +236,23 @@ describe('«Туннели»: автопроверки', () => {
 		const firstSb = h.calls.indexOf('sb:fi-helsinki');
 		expect(h.calls.slice(0, firstSb).sort()).toEqual(['awg:awg0', 'awg:awg1']);
 	});
+
+	it('волна задержек — по всем запущенным выходам, поиск её не повторяет', async () => {
+		h.sbTunnels.state.update((st) => ({ ...st, data: [sb(), sb({ tag: 'se-stockholm', server: 'se.example' }), sb({ tag: 'off', running: false })] }));
+		open();
+		await waitFor(() => expect(h.triggerDelayCheck).toHaveBeenCalledTimes(2), { timeout: 2000 });
+		expect(h.triggerDelayCheck.mock.calls.map((c) => c[0]).sort()).toEqual(['fi-helsinki', 'se-stockholm']);
+
+		const search = screen.getByRole('searchbox');
+		await fireEvent.input(search, { target: { value: 'zzz' } });
+		await waitFor(() => expect(headings()).toEqual([]));
+		await fireEvent.input(search, { target: { value: 'helsinki' } });
+		await waitFor(() => expect(headings()).toEqual([T.sb]));
+		await fireEvent.input(search, { target: { value: '' } });
+		await waitFor(() => expect(headings()).toEqual(order));
+		await new Promise((r) => setTimeout(r, 500));
+		expect(h.triggerDelayCheck).toHaveBeenCalledTimes(2);
+	});
 });
 
 describe('«Туннели»: без элементов вида', () => {

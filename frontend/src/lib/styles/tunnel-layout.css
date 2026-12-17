@@ -2,37 +2,18 @@
 
 :root {
 	/* List column widths — fixed px, no clamp */
-	/* Замок защиты (#818) стоит слева от тумблера в той же колонке. */
-	--tunnel-list-col-toggle: 60px;
 	--tunnel-list-col-delay: 82px;
-	--tunnel-list-col-name: 140px;
-	--tunnel-list-col-name-max: 100px;
 	--tunnel-list-col-sub-name: 140px;
 	--tunnel-list-col-sub-name-max: 100px;
 	--tunnel-list-col-sub-active: 120px;
 	--tunnel-list-col-sub-active-max: 120px;
-	--tunnel-list-col-name-min: 220px;
-	--tunnel-list-col-name-fr: 1fr;
-	--tunnel-list-col-meta-a: 96px;
-	--tunnel-list-col-meta-b: 86px;
-	--tunnel-list-col-status: 155px;
-	--tunnel-list-col-traffic: 134px;
-	--tunnel-list-col-traffic-max: 134px;
 	--tunnel-list-col-sub-traffic: 101px;
 	--tunnel-list-col-sub-traffic-max: 101px;
-	--tunnel-list-col-traffic-awg-min: 110px;
-	--tunnel-list-col-traffic-awg-max: 210px;
 	--tunnel-list-col-ping: 78px;
 	--tunnel-list-col-actions: 92px;
-	/* AWG list: every row is its own grid, so the actions track must not depend
-	   on the row's content. Fixed to the widest regular row (three icon
-	   buttons, 95px); the external row's «Взять» + «Удалить» wrap onto two
-	   lines inside it (.awg-ext-actions wraps) instead of widening the track. */
-	--tunnel-list-col-actions-awg: 96px;
 
 	--tunnel-list-min-width: 764px;
 	--tunnel-list-row-padding: 0.75rem;
-	--tunnel-list-col-gap: 8px;
 	--tunnel-list-head-min-height: 2rem;
 	--tunnel-list-head-padding-y: 0.65rem;
 	--tunnel-list-head-padding-x: 0.75rem;
@@ -66,13 +47,6 @@
 /* AWG list grid columns from tokens */
 .awg-list-table {
 	--awg-list-min-width: var(--tunnel-list-min-width);
-	--awg-list-columns:
-		var(--tunnel-list-col-toggle)
-		minmax(var(--tunnel-list-col-name-min), var(--tunnel-list-col-name-fr))
-		minmax(var(--tunnel-list-col-status), 0.85fr)
-		minmax(145px, 0.75fr)
-		minmax(var(--tunnel-list-col-traffic-awg-min), var(--tunnel-list-col-traffic-awg-max))
-		var(--tunnel-list-col-actions-awg);
 	border: 1px solid var(--color-border);
 	border-radius: 12px;
 	background: var(--color-bg-secondary);
@@ -84,83 +58,11 @@
 	margin-bottom: 0.75rem;
 }
 
-.awg-list-row {
-	display: grid;
-	grid-template-columns: var(--awg-list-columns);
-	gap: var(--tunnel-list-col-gap);
-	align-items: center;
-	padding: var(--tunnel-list-row-padding);
-	border-bottom: 1px solid var(--color-border);
-	min-width: max(100%, var(--awg-list-min-width, 0px));
-}
-
-.awg-list-row:last-child {
-	border-bottom: none;
-}
-
-.awg-list-row--head {
-	padding-top: var(--tunnel-list-head-padding-y);
-	padding-bottom: var(--tunnel-list-head-padding-y);
-	padding-left: var(--tunnel-list-head-padding-x);
-	padding-right: var(--tunnel-list-head-padding-x);
-	background: var(--color-bg-tertiary);
-	font-size: var(--tunnel-list-head-font-size);
-	font-weight: 700;
-	line-height: var(--tunnel-list-head-line-height);
-	letter-spacing: var(--tunnel-list-head-letter-spacing);
-	text-transform: uppercase;
-	color: var(--color-text-muted);
-	min-height: var(--tunnel-list-head-min-height);
-	align-items: center;
-}
-
-.awg-list-row--head :global(.sort-header-btn) {
-	justify-content: flex-start;
-}
-
-.awg-list-row--section {
-	grid-template-columns: minmax(0, 1fr);
-	background: var(--color-bg-tertiary);
-	padding-top: 0.625rem;
-	padding-bottom: 0.625rem;
-	min-width: 100%;
-}
-
-.awg-list-head-actions {
-	text-align: center;
-}
-
-@media (hover: hover) and (pointer: fine) {
-	.awg-list-row:not(.awg-list-row--head):not(.awg-list-row--section):hover {
-		background: color-mix(in srgb, var(--bg-hover) 70%, transparent);
-	}
-}
-
-.awg-list-section-title {
-	font-size: var(--tunnel-list-head-font-size);
-	font-weight: 700;
-	letter-spacing: var(--tunnel-list-head-letter-spacing);
-	text-transform: uppercase;
-	color: var(--color-text-muted);
-}
-
-.tunnel-list-cell,
-.awg-list-cell {
+.tunnel-list-cell {
 	min-width: 0;
 }
 
-.awg-list-cell-toggle {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-}
-
-.awg-list-cell-toggle .toggle-spinner-slot {
-	display: none;
-}
-
-.tunnel-list-name-line,
-.awg-list-name-line {
+.tunnel-list-name-line {
 	display: flex;
 	align-items: center;
 	flex-wrap: wrap;
@@ -169,8 +71,7 @@
 
 .tunnel-list-name-button,
 .tunnel-list-name-static,
-.awg-list-name-button,
-.awg-list-name-static {
+.awg-list-name-button {
 	font: inherit;
 	font-size: var(--tunnel-list-name-size);
 	font-weight: 600;
@@ -187,8 +88,7 @@
 	white-space: nowrap;
 }
 
-.tunnel-list-name-static,
-.awg-list-name-static {
+.tunnel-list-name-static {
 	cursor: default;
 }
 
@@ -197,8 +97,7 @@
 	color: var(--color-accent);
 }
 
-.tunnel-meta-text,
-.awg-list-sub {
+.tunnel-meta-text {
 	margin-top: 0.125rem;
 	font-size: var(--tunnel-list-meta-size);
 	line-height: 1.2;
@@ -224,42 +123,17 @@
 	margin-top: 0;
 }
 
-.tunnel-meta-text--error,
-.awg-list-sub--error {
+.tunnel-meta-text--error {
 	color: var(--color-error);
 }
 
 .tunnel-meta-text--mono,
-.awg-list-uptime,
-.awg-list-handshake {
+.awg-list-uptime {
 	font-family: var(--font-mono);
 	white-space: normal;
 }
 
-.awg-list-dot {
-	padding: 0 0.25rem;
-}
-
-.awg-inline-badge {
-	display: inline-flex;
-	align-items: center;
-	padding: 0.125rem 0.375rem;
-	border-radius: 999px;
-	background: var(--color-accent-tint);
-	color: var(--color-accent);
-	font-size: 0.625rem;
-	font-family: var(--font-mono);
-	text-transform: uppercase;
-	letter-spacing: 0.05em;
-}
-
-.awg-inline-badge--muted {
-	background: var(--color-bg-tertiary);
-	color: var(--color-text-muted);
-}
-
-.tunnel-list-status-stack,
-.awg-list-status-stack {
+.tunnel-list-status-stack {
 	display: flex;
 	flex-direction: column;
 	align-items: flex-start;
@@ -267,106 +141,40 @@
 	min-width: 0;
 }
 
-.tunnel-list-status-stack :global(.ping-btn),
-.awg-list-status-stack :global(.ping-btn) {
+.tunnel-list-status-stack :global(.ping-btn) {
 	width: auto;
 	max-width: 100%;
 }
 
-.tunnel-list-connectivity-row,
-.awg-list-connectivity-row {
+.tunnel-list-connectivity-row {
 	display: flex;
 	align-items: center;
 	gap: 0.35rem;
 	flex-wrap: wrap;
 }
 
-.tunnel-list-connectivity-row.recovering :global(.ping-btn),
-.awg-list-connectivity-row.recovering :global(.ping-btn) {
+.tunnel-list-connectivity-row.recovering :global(.ping-btn) {
 	color: var(--color-broken);
 }
 
-.awg-connectivity-gear {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	flex-shrink: 0;
-	border: none;
-	cursor: pointer;
-	padding: 2px;
-	background: none;
-	color: var(--color-text-muted);
-	border-radius: var(--radius-sm);
-	transition: color var(--t-fast) ease;
-}
-
-.awg-connectivity-gear:hover {
-	color: var(--color-accent);
-}
-
-.tunnel-list-status-line,
-.awg-list-status-line {
+.tunnel-list-status-line {
 	display: flex;
 	align-items: center;
 	gap: 0.5rem;
 }
 
-.tunnel-list-status-text,
-.awg-list-status-text {
+.tunnel-list-status-text {
 	font-size: var(--tunnel-list-status-size);
 	font-weight: 600;
 	color: var(--color-text-secondary);
 }
 
-.tunnel-list-kv-primary,
-.awg-list-kv-primary {
+.tunnel-list-kv-primary {
 	font-size: var(--tunnel-list-kv-size);
 	color: var(--color-text-secondary);
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
-}
-
-.awg-endpoint-line {
-	display: flex;
-	align-items: center;
-	gap: 0.25rem;
-	min-width: 0;
-}
-
-.awg-endpoint-value {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.awg-endpoint-eye {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	padding: 0.125rem;
-	border: none;
-	background: none;
-	color: var(--color-text-muted);
-	cursor: pointer;
-	border-radius: 6px;
-	flex-shrink: 0;
-	transition: color var(--t-fast) ease;
-}
-
-.awg-endpoint-eye:hover {
-	color: var(--color-text-secondary);
-}
-
-.awg-endpoint-eye:focus-visible {
-	outline: 2px solid var(--color-accent);
-	outline-offset: 2px;
-}
-
-.awg-endpoint-port {
-	flex-shrink: 0;
-	color: var(--color-text-muted);
 }
 
 .tunnel-list-endpoint-line {
@@ -421,20 +229,6 @@
 	opacity: 0.75;
 }
 
-.awg-list-cell-rate {
-	display: flex;
-	align-items: stretch;
-	width: 100%;
-	min-width: var(--tunnel-list-col-traffic-awg-min);
-	max-width: var(--tunnel-list-col-traffic-awg-max);
-}
-
-.awg-list-cell-rate .tunnel-list-traffic-cell,
-.awg-list-cell-rate .awg-rate-button {
-	min-width: var(--tunnel-list-col-traffic-awg-min);
-	max-width: var(--tunnel-list-col-traffic-awg-max);
-}
-
 .awg-rate-button {
 	display: flex;
 	align-items: stretch;
@@ -464,8 +258,7 @@ button.tunnel-list-traffic-cell:focus-visible {
 	border-radius: 4px;
 }
 
-.tunnel-list-traffic-stack,
-.awg-list-rate-stack {
+.tunnel-list-traffic-stack {
 	display: flex;
 	flex-direction: column;
 	align-items: stretch;
@@ -477,49 +270,20 @@ button.tunnel-list-traffic-cell:focus-visible {
 	text-align: left;
 }
 
-.tunnel-list-traffic-stack :global(svg.responsive),
-.awg-list-rate-stack :global(svg.responsive) {
+.tunnel-list-traffic-stack :global(svg.responsive) {
 	width: 100%;
 	min-width: 0;
 	max-width: 100%;
 	flex: 1 1 auto;
 }
 
-.awg-list-mono {
-	font-family: var(--font-mono);
-}
-
-.tunnel-list-cell-actions,
-.awg-list-cell-actions {
+.tunnel-list-cell-actions {
 	display: flex;
 	justify-content: center;
 	align-items: center;
 	flex-wrap: nowrap;
 	gap: var(--tunnel-actions-gap);
 	white-space: nowrap;
-}
-
-/* Текстовая кнопка в колонке действий («Взять») обрезается, а не выпирает
-   за ячейку: колонка узкая и на маленьких экранах ей места не хватает. */
-.awg-list-cell-actions > .btn {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-.awg-row-placeholder {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	min-width: 2rem;
-	padding: 0.125rem 0.375rem;
-	border-radius: 999px;
-	background: var(--color-bg-tertiary);
-	color: var(--color-text-muted);
-	font-size: 0.625rem;
-	font-family: var(--font-mono);
-	text-transform: uppercase;
-	letter-spacing: 0.06em;
 }
 
 /* ─── Shared list actions ─── */
@@ -666,11 +430,6 @@ button.tunnel-list-traffic-cell:focus-visible {
 .tunnel-list-actions__btn--test:hover:not(:disabled) {
 	color: var(--color-success);
 	background: var(--color-success-tint);
-}
-
-.tunnel-list-actions__btn--primary:hover:not(:disabled) {
-	color: var(--color-accent);
-	background: var(--color-accent-tint);
 }
 
 .tunnel-list-actions__spinner {
@@ -903,8 +662,7 @@ button.tunnel-list-traffic-cell:focus-visible {
 }
 
 .tunnel-grid.tunnel-grid--dense .tunnel-card-shell,
-.tunnel-grid.tunnel-grid--dense .card,
-.tunnel-grid.tunnel-grid--dense .ext-card {
+.tunnel-grid.tunnel-grid--dense .card {
 	gap: var(--tunnel-card-dense-gap);
 	padding: var(--tunnel-card-dense-padding);
 }
@@ -915,9 +673,7 @@ button.tunnel-list-traffic-cell:focus-visible {
 }
 
 .tunnel-grid.tunnel-grid--dense .iface-name,
-.tunnel-grid.tunnel-grid--dense .status-hint,
 .tunnel-grid.tunnel-grid--dense .detail-label,
-.tunnel-grid.tunnel-grid--dense .kv-label,
 .tunnel-grid.tunnel-grid--dense .iface,
 .tunnel-grid.tunnel-grid--dense .btn-label,
 .tunnel-grid.tunnel-grid--dense .chart-label {
@@ -925,7 +681,6 @@ button.tunnel-list-traffic-cell:focus-visible {
 }
 
 .tunnel-grid.tunnel-grid--dense .detail-value,
-.tunnel-grid.tunnel-grid--dense .kv-value,
 .tunnel-grid.tunnel-grid--dense .value,
 .tunnel-grid.tunnel-grid--dense .port {
 	font-size: var(--tunnel-card-value-size);
@@ -980,21 +735,8 @@ button.tunnel-list-traffic-cell:focus-visible {
 	font-size: 12px;
 }
 
-.singbox-tunnel-table col.col-delay,
 .singbox-sub-table col.col-delay {
 	width: var(--tunnel-list-col-delay);
-}
-
-.singbox-tunnel-table col.col-name {
-	width: var(--tunnel-list-col-name);
-	max-width: var(--tunnel-list-col-name-max);
-}
-
-.singbox-tunnel-table td.list-cell-name,
-.singbox-tunnel-table th:nth-child(2) {
-	max-width: var(--tunnel-list-col-name-max);
-	width: var(--tunnel-list-col-name);
-	overflow: hidden;
 }
 
 .singbox-sub-table col.col-name {
@@ -1021,15 +763,6 @@ button.tunnel-list-traffic-cell:focus-visible {
 	overflow: hidden;
 }
 
-.singbox-tunnel-table col.col-traffic {
-	width: var(--tunnel-list-col-traffic);
-	max-width: var(--tunnel-list-col-traffic-max);
-}
-
-.singbox-tunnel-table td.list-cell-traffic {
-	max-width: var(--tunnel-list-col-traffic-max);
-}
-
 .singbox-sub-table col.col-traffic {
 	width: var(--tunnel-list-col-sub-traffic);
 	max-width: var(--tunnel-list-col-sub-traffic-max);
@@ -1039,25 +772,14 @@ button.tunnel-list-traffic-cell:focus-visible {
 	max-width: var(--tunnel-list-col-sub-traffic-max);
 }
 
-.singbox-tunnel-table col.col-protocol {
-	width: var(--tunnel-list-col-meta-a);
-}
-
-.singbox-tunnel-table col.col-run {
-	width: var(--tunnel-list-col-meta-b);
-}
-
-.singbox-tunnel-table col.col-ping,
 .singbox-sub-table col.col-ping {
 	width: var(--tunnel-list-col-ping);
 }
 
-.singbox-tunnel-table col.col-actions,
 .singbox-sub-table col.col-actions {
 	width: var(--tunnel-list-col-actions);
 }
 
-.singbox-tunnel-table th,
 .singbox-sub-table th {
 	background: var(--color-bg-tertiary);
 	color: var(--color-text-muted);
@@ -1073,18 +795,14 @@ button.tunnel-list-traffic-cell:focus-visible {
 	vertical-align: middle;
 }
 
-.singbox-tunnel-table th .sort-header-btn.active,
 .singbox-sub-table th .sort-header-btn.active {
 	color: var(--accent, var(--color-accent));
 }
 
-.singbox-tunnel-table th .sort-header-btn.active .sort-indicator,
 .singbox-sub-table th .sort-header-btn.active .sort-indicator {
 	color: inherit;
 }
 
-.singbox-tunnel-table th,
-.singbox-tunnel-table td,
 .singbox-sub-table th,
 .singbox-sub-table td {
 	overflow: hidden;
@@ -1118,9 +836,7 @@ button.tunnel-list-traffic-cell:focus-visible {
 }
 
 .singbox-sub-table .col-actions,
-.singbox-sub-table td.col-actions,
-.singbox-tunnel-table .col-actions,
-.singbox-tunnel-table td.col-actions {
+.singbox-sub-table td.col-actions {
 	text-align: center;
 }
 
@@ -1143,7 +859,6 @@ button.tunnel-list-traffic-cell:focus-visible {
 /* Табличный display здесь не форсируется (F376): сброс через !important
    прятал не-табличный display на ячейках, и ошибка проявлялась в одной
    колонке из семи (#921). Ячейка с flex обязана ломать вёрстку сразу. */
-.singbox-tunnel-table td.tunnel-list-cell,
 .singbox-sub-table td.tunnel-list-cell {
 	vertical-align: middle;
 	min-width: 0;
@@ -1152,9 +867,7 @@ button.tunnel-list-traffic-cell:focus-visible {
 .tunnel-list-cell--delay,
 .tunnel-list-cell--ping,
 .singbox-sub-table .lc-delay,
-.singbox-sub-table .lc-ping-mini,
-.singbox-tunnel-table .list-cell-delay,
-.singbox-tunnel-table .list-cell-ping-mini {
+.singbox-sub-table .lc-ping-mini {
 	text-align: center;
 }
 
@@ -1164,9 +877,7 @@ button.tunnel-list-traffic-cell:focus-visible {
    этих колонках не нужны: содержимое и так по центру. */
 .singbox-sub-table td.lc-ping-mini,
 .singbox-sub-table td.lc-actions,
-.singbox-sub-table td.tunnel-list-cell--ping,
-.singbox-tunnel-table td.list-cell-ping-mini,
-.singbox-tunnel-table td.list-cell-actions {
+.singbox-sub-table td.tunnel-list-cell--ping {
 	padding-inline: 0;
 }
 
@@ -1175,14 +886,10 @@ button.tunnel-list-traffic-cell:focus-visible {
 .tunnel-list-cell--traffic,
 .singbox-sub-table .lc-name,
 .singbox-sub-table .lc-endpoint,
-.singbox-sub-table .lc-traffic,
-.singbox-tunnel-table .list-cell-name,
-.singbox-tunnel-table .list-cell-traffic {
+.singbox-sub-table .lc-traffic {
 	text-align: left;
 }
 
-.singbox-tunnel-table .list-cell-actions,
-.singbox-tunnel-table .tunnel-list-cell--actions,
 .tunnel-list-cell--actions:not(.lc-actions) {
 	text-align: center;
 }
@@ -1192,15 +899,12 @@ button.tunnel-list-traffic-cell:focus-visible {
 	text-align: center;
 }
 
-.awg-list-cell-actions .tunnel-list-actions,
-.singbox-tunnel-table .tunnel-list-actions,
 .singbox-sub-table .lc-actions .tunnel-list-actions,
 .tunnel-list-cell--actions:not(.lc-actions) .tunnel-list-actions {
 	justify-content: center;
 }
 
 .tunnel-delay-spark--list,
-.singbox-tunnel-table .list-cell-ping-mini .tunnel-delay-spark,
 .singbox-sub-table .lc-ping-mini .tunnel-delay-spark {
 	width: 78px;
 	max-width: 78px;
@@ -1289,12 +993,6 @@ button.tunnel-list-traffic-cell:focus-visible {
 	align-items: stretch;
 }
 
-/* Dense card — dashed divider between left/right details columns (AWG + SB tunnels) */
-.card.view-dense .details-dense-col-lead {
-	padding-right: 10px;
-	border-right: 1px dashed var(--color-border);
-}
-
 .tunnel-delay-spark--compact {
 	width: 100%;
 	max-width: none;
@@ -1311,7 +1009,6 @@ button.tunnel-list-traffic-cell:focus-visible {
 
 /* List typography rem scale */
 :is(
-	.singbox-tunnel-table,
 	.singbox-sub-table,
 	.member-list-table,
 	.awg-list-table-track > .sub-list-group,
@@ -1328,32 +1025,14 @@ button.tunnel-list-traffic-cell:focus-visible {
 
 /* Responsive AWG list */
 @media (max-width: 1280px) {
-	.awg-list-table:not(.singbox-tunnel-table):not(.singbox-sub-table) {
+	.awg-list-table:not(.singbox-sub-table) {
 		--tunnel-list-min-width: 784px;
-		--awg-list-columns:
-			58px
-			minmax(180px, 1fr)
-			minmax(140px, 0.78fr)
-			minmax(132px, 0.72fr)
-			minmax(var(--tunnel-list-col-traffic-awg-min), var(--tunnel-list-col-traffic-awg-max))
-			var(--tunnel-list-col-actions-awg);
 	}
 }
 
 @media (max-width: 1120px) {
-	.awg-list-table:not(.singbox-tunnel-table):not(.singbox-sub-table) {
+	.awg-list-table:not(.singbox-sub-table) {
 		--tunnel-list-min-width: 744px;
-		--awg-list-columns:
-			56px
-			minmax(168px, 0.95fr)
-			minmax(128px, 0.72fr)
-			minmax(122px, 0.68fr)
-			minmax(var(--tunnel-list-col-traffic-awg-min), var(--tunnel-list-col-traffic-awg-max))
-			var(--tunnel-list-col-actions-awg);
-	}
-
-	.awg-list-row {
-		padding: 0.75rem 0.8125rem;
 	}
 
 	:root {

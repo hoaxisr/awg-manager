@@ -29,13 +29,9 @@
 		ondetail: (tag: string) => void;
 		openWizard: (preselect: 'choose' | 'single' | 'inline' | 'url') => void;
 		onsort: (key: SingboxTunnelSortKey) => void;
-		/** Растёт — страница просит замерить задержки (после проверок AWG). */
-		autoDelayCheckNonce?: number;
 	}
 
-	let { tunnels, activeCards, ondetail, openWizard, onsort, autoDelayCheckNonce = 0 }: Props = $props();
-
-	const STAGGER_MS = 180;
+	let { tunnels, activeCards, ondetail, openWizard, onsort }: Props = $props();
 
 	let shownServers = $state<Record<string, boolean>>({});
 	let checking = $state<Record<string, boolean>>({});
@@ -50,19 +46,6 @@
 	$effect(() => {
 		const tags = [...tunnels.map((t) => t.tag), ...activeCards.map((c) => c.activeMember.tag)];
 		untrack(() => tags.forEach((tag) => void loadHistory(tag)));
-	});
-
-	let lastNonce = 0;
-	$effect(() => {
-		const nonce = autoDelayCheckNonce;
-		if (nonce <= 0 || nonce === lastNonce) return;
-		lastNonce = nonce;
-		const tags = untrack(() => [
-			...tunnels.filter((t) => t.running === true).map((t) => t.tag),
-			...activeCards.map((c) => c.activeMember.tag).filter(Boolean),
-		]);
-		const timers = tags.map((tag, i) => setTimeout(() => void check(tag), i * STAGGER_MS));
-		return () => timers.forEach(clearTimeout);
 	});
 
 	async function check(tag: string): Promise<void> {

@@ -39,7 +39,7 @@ function card() {
 }
 
 function mount(tunnels: SingboxTunnel[], cards: ReturnType<typeof card>[] = [], extra: Record<string, unknown> = {}) {
-	const props = { tunnels, activeCards: cards, ondetail: vi.fn(), openWizard: vi.fn(), onsort: vi.fn(), autoDelayCheckNonce: 0, ...extra };
+	const props = { tunnels, activeCards: cards, ondetail: vi.fn(), openWizard: vi.fn(), onsort: vi.fn(), ...extra };
 	render(SingboxSection, { props });
 	return props;
 }
@@ -139,12 +139,5 @@ describe('SingboxSection', () => {
 		const p = mount([tunnel()]);
 		await fireEvent.click(screen.getByRole('button', { name: /Сервер/ }));
 		expect(p.onsort).toHaveBeenCalledWith('server');
-	});
-
-	it('массовый замер: только запущенные выходы и узлы подписок', async () => {
-		mount([tunnel(), tunnel({ tag: 'off', running: false })], [card()], { autoDelayCheckNonce: 1 });
-		await waitFor(() => expect(triggerDelayCheck).toHaveBeenCalledTimes(2));
-		const tags = vi.mocked(triggerDelayCheck).mock.calls.map((c) => c[0]);
-		expect(tags).toEqual(['vless-nl', 'sub-1-a']);
 	});
 });

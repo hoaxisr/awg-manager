@@ -3,7 +3,7 @@
 	import { page } from '$app/stores';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { systemInfo as systemInfoStore } from '$lib/stores/system';
-	import { singboxDelayHistory, singboxStatus, singboxTraffic, singboxTunnels } from '$lib/stores/singbox';
+	import { singboxDelayHistory, singboxStatus, singboxTraffic, singboxTunnels, triggerDelayCheck } from '$lib/stores/singbox';
 	import { subscriptionsStore } from '$lib/stores/subscriptions';
 	import { fircOwnsRouting, fircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
@@ -158,9 +158,17 @@
 			.sort()
 			.join(','),
 	);
+	// Волну задержек списка ведёт страница, а не раздел: раздел перемонтируется,
+	// когда поиск прячет и возвращает его, и видит только отфильтрованные выходы.
 	$effect(() => {
-		const ready = view === 'subscriptions' ? $page.url.pathname === '/tunnels' : awgLaunched;
-		if (!ready || !delayTags) return;
+		const tags = delayTags ? delayTags.split(',') : [];
+		if (view !== 'list' || !awgLaunched) return;
+		const timers = tags.map((tag, i) => setTimeout(() => void triggerDelayCheck(tag), i * STAGGER_MS));
+		return () => timers.forEach(clearTimeout);
+	});
+	const onSubscriptions = $derived($page.url.pathname === '/tunnels' && view === 'subscriptions');
+	$effect(() => {
+		if (!onSubscriptions || !delayTags) return;
 		untrack(() => (delayCheckNonce += 1));
 	});
 
@@ -277,7 +285,6 @@
 				ondetail={s.openSingboxDetail}
 				openWizard={s.openWizard}
 				onsort={(key) => singboxTunnelTableSort.toggleSort(key)}
-				autoDelayCheckNonce={delayCheckNonce}
 			/>
 		{/if}
 		{#if fircVisible}
