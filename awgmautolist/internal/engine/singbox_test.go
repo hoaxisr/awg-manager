@@ -49,6 +49,7 @@ func TestSingboxPauseAndResumeLifecycle(t *testing.T) {
 	h.waitFor(func() bool { return h.engine.Status().CapturePaused })
 	sb.set(ready)
 	h.waitFor(func() bool { return !h.engine.Status().CapturePaused && h.engine.Status().CaptureRunning })
+	h.waitFor(func() bool { return h.captureStarts() == 2 })
 	if got := h.captureStarts(); got != 2 {
 		t.Fatalf("capture starts=%d, want initial resume and restart resume", got)
 	}
