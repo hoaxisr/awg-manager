@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { systemInfo as systemInfoStore } from '$lib/stores/system';
@@ -8,7 +8,7 @@
 	import { fircOwnsRouting, fircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
 	import { tunnelsSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
-	import { awgTunnelTableSort, singboxSubscriptionTableSort, singboxTunnelTableSort } from '$lib/stores/tunnelTableSort';
+	import { awgTunnelTableSort, singboxTunnelTableSort } from '$lib/stores/tunnelTableSort';
 	import { PageContainer, PageHeader, EmptyState } from '$lib/components/layout';
 	import { Input } from '$lib/components/ui';
 	import { AwgSection, SystemSection, ExternalSection } from '$lib/components/tunnels';
@@ -16,32 +16,29 @@
 	import FircRouteSection from '$lib/components/tunnels/sections/FircRouteSection.svelte';
 	import TunnelPageModals from '$lib/components/tunnels/TunnelPageModals.svelte';
 	import { SingboxInstallBanner } from '$lib/components/singbox';
-	import SubscriptionsTabSection from '$lib/components/subscriptions/SubscriptionsTabSection.svelte';
 	import {
 		buildSingboxDelayMap,
-		computeSubscriptionsTrafficStats,
 		sortFilterAwgList,
 		sortFilterExternalList,
 		sortFilterSingboxTunnels,
 		sortFilterSubscriptionsActiveCards,
-		sortFilterSubscriptionsListRows,
 		sortFilterSystemList,
 	} from '$lib/components/tunnels/tunnelPageSelectors';
-	import {
-		parseSingboxLayoutMode,
-		readTunnelMobileLayout,
-		subscribeTunnelMobileLayout,
-		type SingboxLayoutMode,
-	} from '$lib/constants/singboxLayout';
 	import { tunnelEngineVisibility, shouldShowSingboxListTab } from '$lib/utils/tunnelTabVisibility';
 	import { TriangleAlert } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
+	import { legacySubscriptionsHref } from '$lib/utils/legacyRoutes';
 	import { TunnelsPageState } from './tunnelsPageState.svelte';
 
 	const STAGGER_MS = 180;
-	const SUBS_LAYOUT_KEY = 'singbox_subscriptions_layout_mode';
 
 	$effect(() => watchFircStatus());
+
+	// Закладка вкладки подписок — на их страницу.
+	$effect(() => {
+		const href = legacySubscriptionsHref($page.url);
+		if (href) void goto(href, { replaceState: true });
+	});
 
 	const sysInfo = $derived($systemInfoStore.data);
 	const tunnelSnap = $derived($tunnels);
@@ -95,12 +92,7 @@
 			savedCount,
 		});
 	const singboxVisible = $derived(showSingbox(listLoading($singboxTunnels), singboxTunnelsList.length));
-	const subscriptionsVisible = $derived(showSingbox(listLoading($subscriptionsStore), subscriptionsList.length));
 	const fircVisible = $derived(engines.firc && $fircStatus?.state === 'ready');
-	// ?tab=subscriptions — подписки (выбор узла, настройки, удаление есть только там); иначе — список.
-	const view = $derived(
-		$page.url.searchParams.get('tab') === 'subscriptions' && subscriptionsVisible ? 'subscriptions' : 'list',
-	);
 
 	// --- поиск по всем разделам ---
 	let query = $state('');
@@ -130,7 +122,7 @@
 
 	// --- автопроверки: связь AWG при открытии списка (разбежка 180 мс), задержки
 	// sing-box — только после запуска всех AWG-проверок, чтобы не грузить роутер двумя волнами.
-	const onList = $derived($page.url.pathname === '/tunnels' && view === 'list' && !loading);
+	const onList = $derived($page.url.pathname === '/tunnels' && !loading);
 	const awgCheckIds = $derived(
 		awgList
 			.filter((t) => t.enabled && (t.status === 'running' || t.status === 'broken') && (t.connectivityCheck?.method ?? 'http') !== 'disabled')
@@ -139,7 +131,6 @@
 			.join(','),
 	);
 	let awgLaunched = $state(false);
-	let delayCheckNonce = $state(0);
 	$effect(() => {
 		const ids = awgCheckIds ? awgCheckIds.split(',') : [];
 		if (!onList) {
@@ -152,7 +143,7 @@
 	});
 	const delayTags = $derived(
 		[
-			...(view === 'list' ? singboxTunnelsList.filter((t) => t.running === true).map((t) => t.tag) : []),
+			...singboxTunnelsList.filter((t) => t.running === true).map((t) => t.tag),
 			...s.subscriptionsActiveCards.map((c) => c.activeMember.tag).filter(Boolean),
 		]
 			.sort()
@@ -163,54 +154,9 @@
 	$effect(() => {
 		const tags = delayTags ? delayTags.split(',') : [];
 		// Раздел Sing-box скрыт (маршрутизацией владеет firc) — выходы не трогаем.
-		if (view !== 'list' || !singboxVisible || !awgLaunched) return;
+		if (!singboxVisible || !awgLaunched) return;
 		const timers = tags.map((tag, i) => setTimeout(() => void triggerDelayCheck(tag), i * STAGGER_MS));
 		return () => timers.forEach(clearTimeout);
-	});
-	const onSubscriptions = $derived($page.url.pathname === '/tunnels' && view === 'subscriptions');
-	$effect(() => {
-		if (!onSubscriptions || !delayTags) return;
-		untrack(() => (delayCheckNonce += 1));
-	});
-
-	// --- вид подписок ---
-	let subsQuery = $state('');
-	let subsLayout = $state<SingboxLayoutMode>(parseSingboxLayoutMode(localStorage.getItem(SUBS_LAYOUT_KEY)) ?? 'compact');
-	let isMobile = $state(readTunnelMobileLayout());
-	$effect(() => subscribeTunnelMobileLayout((mobile) => (isMobile = mobile)));
-	$effect(() => localStorage.setItem(SUBS_LAYOUT_KEY, subsLayout));
-	const subsRenderMode = $derived(subsLayout === 'list' ? (isMobile ? 'list-card' : 'table') : subsLayout);
-	const subsActive = $derived(
-		sortFilterSubscriptionsActiveCards(
-			s.subscriptionsActiveCards,
-			subsQuery,
-			$singboxSubscriptionTableSort.sortBy,
-			$singboxSubscriptionTableSort.sortAsc,
-			() => $singboxTraffic,
-			() => $singboxDelayHistory,
-		),
-	);
-	const subsRows = $derived(
-		sortFilterSubscriptionsListRows(
-			s.subscriptionsListRows,
-			subsQuery,
-			$singboxSubscriptionTableSort.sortBy,
-			$singboxSubscriptionTableSort.sortAsc,
-			s.liveActives,
-			() => $singboxTraffic,
-			() => $singboxDelayHistory,
-		),
-	);
-	const subsStats = $derived.by(() => {
-		void s.trafficTick;
-		return computeSubscriptionsTrafficStats(
-			subscriptionsList,
-			s.subscriptionsActiveCards,
-			s.subscriptionsListRows,
-			s.liveActives,
-			$singboxTraffic,
-			$singboxDelayHistory,
-		);
 	});
 </script>
 
@@ -219,7 +165,7 @@
 </svelte:head>
 
 <PageContainer width="full">
-	<PageHeader title={m.tunnels_page_heading()} description={view === 'list' ? m.tunnels_page_desc() : undefined} />
+	<PageHeader title={m.tunnels_page_heading()} description={m.tunnels_page_desc()} />
 	{#if loading}
 		<div class="skel-table" aria-hidden="true">
 			{#each Array.from({ length: $tunnelsSkeletonCount }) as _, i (i)}
@@ -232,32 +178,6 @@
 		</div>
 	{:else if tunnelSnap.status === 'error' && !tunnelSnap.data}
 		<EmptyState title={m.tunnels_load_error_title()} description={tunnelSnap.error ?? m.tunnels_load_error_desc()} />
-	{:else if view === 'subscriptions'}
-		<SubscriptionsTabSection
-			{loading}
-			subscriptionsInitialLoading={listLoading($subscriptionsStore)}
-			subscriptionsFetchFailed={$subscriptionsStore.data === null && $subscriptionsStore.status === 'error'}
-			subscriptionsError={$subscriptionsStore.error ?? null}
-			{subscriptionsList}
-			subscriptionsActiveCards={s.subscriptionsActiveCards}
-			sortedFilteredSubscriptionsActiveCards={subsActive}
-			sortedFilteredSubscriptionsListRows={subsRows}
-			singboxSubscriptionsTrafficStats={subsStats}
-			singboxSubscriptionsSourceRowCount={s.subscriptionsActiveCards.length + s.subscriptionsListRows.length}
-			singboxSubscriptionsSearchEmpty={subsQuery.trim() !== '' && subsActive.length + subsRows.length === 0}
-			{singboxInstalled}
-			{singboxStatusLoading}
-			singboxAutoDelayCheckNonce={delayCheckNonce}
-			effectiveSingboxSubscriptionsEffectiveLayout={subsLayout}
-			effectiveSingboxSubscriptionsRenderMode={subsRenderMode}
-			liveActives={s.liveActives}
-			bind:singboxSubscriptionsSearchQuery={subsQuery}
-			bind:singboxSubscriptionsLayoutMode={subsLayout}
-			handleSubscriptionSortChange={(key) => singboxSubscriptionTableSort.toggleSort(key)}
-			openSingboxDetail={s.openSingboxDetail}
-			openWizard={s.openWizard}
-			requestSubscriptionDelete={s.requestSubscriptionDelete}
-		/>
 	{:else}
 		<div class="tunnels-search">
 			<Input type="search" bind:value={query} placeholder={m.tunnels_search_label()} ariaLabel={m.tunnels_search_label()} />

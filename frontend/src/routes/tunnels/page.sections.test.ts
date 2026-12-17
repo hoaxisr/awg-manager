@@ -1,5 +1,5 @@
 // «Туннели» — одна страница разделов: порядок, видимость по движку, общий
-// поиск, вид подписок по ?tab=subscriptions и порядок автопроверок.
+// поиск, переезд ?tab=subscriptions на /subscriptions и порядок автопроверок.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -74,16 +74,10 @@ vi.mock('$lib/stores/firc', async (orig) => ({
 // Модалки и баннер проверяются своими тестами.
 vi.mock('$lib/components/tunnels/TunnelPageModals.svelte', () => ({ default: () => {} }));
 vi.mock('$lib/components/singbox', () => ({ SingboxInstallBanner: () => {} }));
-vi.mock('$lib/components/subscriptions/SubscriptionsTabSection.svelte', () => ({
-	default: (anchor: Comment) => {
-		const el = document.createElement('div');
-		el.textContent = 'SUBSCRIPTIONS-VIEW';
-		anchor.before(el);
-	},
-}));
 
 vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 
+import { goto } from '$app/navigation';
 import Page from './+page.svelte';
 
 const awg = (id: string, name: string, endpoint: string): TunnelListItem => ({
@@ -215,17 +209,16 @@ describe('«Туннели»: поиск', () => {
 	});
 });
 
-describe('«Туннели»: вид подписок', () => {
-	it('?tab=subscriptions — подписки без разделов туннелей', async () => {
-		open('/tunnels?tab=subscriptions');
-		await screen.findByText('SUBSCRIPTIONS-VIEW');
-		expect(headings()).toEqual([]);
+describe('«Туннели»: закладка вкладки подписок', () => {
+	it('?tab=subscriptions — переезд на /subscriptions с прочими параметрами', async () => {
+		open('/tunnels?tab=subscriptions&sbDetail=a');
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/subscriptions?sbDetail=a', { replaceState: true }));
 	});
 
-	it('?tab=awg — список', async () => {
+	it('?tab=awg — список, без переезда', async () => {
 		open('/tunnels?tab=awg');
 		await waitFor(() => expect(headings()).toEqual(order));
-		expect(screen.queryByText('SUBSCRIPTIONS-VIEW')).toBeNull();
+		expect(goto).not.toHaveBeenCalled();
 	});
 });
 

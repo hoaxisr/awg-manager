@@ -138,7 +138,7 @@
 			const result = await removeMember(subscription, tag);
 			if (result === 'deleted') {
 				pendingRemove = null;
-				goto('/tunnels?tab=subscriptions');
+				goto('/subscriptions');
 				return;
 			}
 			pendingRemove = null;
