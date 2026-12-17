@@ -51,6 +51,21 @@ describe('FircRouteSection', () => {
 		expect(api.fircGetRouteStates).toHaveBeenCalled();
 	});
 
+	it('шапка: Устройство, Узел, Состояние, Трафик', async () => {
+		setup();
+		render(FircRouteSection, { props: { query: '' } });
+		await screen.findByText('Desc a');
+		for (const l of ['Устройство', 'Узел', 'Состояние', 'Трафик']) expect(screen.getByRole('columnheader', { name: l })).toBeTruthy();
+		expect(screen.queryByRole('columnheader', { name: 'Тип' })).toBeNull();
+	});
+
+	it('счётчик в шапке — число строк после поиска', async () => {
+		setup();
+		const { container } = render(FircRouteSection, { props: { query: 'Desc a' } });
+		await screen.findByText('Desc a');
+		expect(container.querySelector('.section-count')?.textContent).toBe('1');
+	});
+
 	it('переключение блокирует все переключатели до конца PUT, потом перечитывает', async () => {
 		setup();
 		let release!: () => void;

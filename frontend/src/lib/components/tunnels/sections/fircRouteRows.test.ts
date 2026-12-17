@@ -36,18 +36,26 @@ const opts = (over = {}) => ({ now: NOW, query: '', busy: false, ontoggle: vi.fn
 
 describe('fircRouteRows', () => {
 	const tunnels = [tun('1', 'Обход', 'opkgtun2'), tun('2', '', 'tun5', false)];
-	const states = [st({ id: '1', status: 'up', since: NOW - 10, rxBps: 125000, txBps: 0, router: { name: 'OpkgTun2', state: 'ready' } })];
+	const states = [st({ id: '1', status: 'up', since: NOW - 10, rxBps: 125000, txBps: 0, active: ['B'], nodes: [{ name: 'A' }, { name: 'B' }, { name: 'C' }], router: { name: 'OpkgTun2', state: 'ready' } })];
 
 	it('имя, тип, typeSub, трафик', () => {
 		const rows = fircRouteRows(tunnels, states, opts());
 		expect(rows[0].name).toBe('Обход');
 		expect(rows[1].name).toBe('tun5');
-		expect(rows[0].type).toBe('AWGM Route');
+		expect(rows[0].type).toBe('opkgtun2');
+		expect(rows[1].type).toBe('tun5');
 		expect(rows[0].typeSub).toBe('OpkgTun2 · в роутере');
 		expect(rows[1].typeSub).toBeUndefined();
 		expect(rows[0].traffic).toContain('1');
 		expect(rows[0].toggle?.checked).toBe(true);
 		expect(rows[1].toggle?.checked).toBe(false);
+	});
+	it('узел: активный, N из M; нет активного — прочерк', () => {
+		const rows = fircRouteRows(tunnels, states, opts());
+		expect(rows[0].node).toBe('B · 2 из 3');
+		expect(rows[1].node).toBe('—');
+		const lone = fircRouteRows(tunnels, [st({ id: '1', active: ['X'], nodes: [{ name: 'A' }] })], opts());
+		expect(lone[0].node).toBe('X');
 	});
 	it('busy блокирует переключатели', () => {
 		const rows = fircRouteRows(tunnels, states, opts({ busy: true }));

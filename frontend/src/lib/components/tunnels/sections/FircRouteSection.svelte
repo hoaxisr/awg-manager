@@ -76,7 +76,8 @@
 	}
 
 	const columns: TunnelColumn[] = [
-		{ id: 'type', label: m.tunnels_col_type() },
+		{ id: 'type', label: m.tunnels_col_device() },
+		{ id: 'node', label: m.tunnels_col_node() },
 		{ id: 'state', label: m.tunnels_col_state() },
 		{ id: 'traffic', label: m.tunnels_col_traffic() },
 	];
@@ -90,7 +91,7 @@
 			onopen: () => void goto(EDITOR_URL),
 		}),
 	);
-	const count = $derived(routeTunnels?.length ?? 0);
+	const count = $derived(rows.length);
 	const searching = $derived(query.trim() !== '');
 
 	$effect(() => {

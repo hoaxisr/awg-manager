@@ -40,6 +40,13 @@ export function fircStateView(state: FircRouteState | undefined, now: number): {
 	}
 }
 
+function fircNodeLabel(s: FircRouteState | undefined): string {
+	const active = s?.active?.[0];
+	if (!s || !active) return '—';
+	const idx = s.nodes.findIndex((n) => n.name === active);
+	return idx < 0 ? active : `${active} · ${m.tunnels_firc_node_of({ n: idx + 1, total: s.nodes.length })}`;
+}
+
 export function fircRouteRows(
 	tunnels: FircRouteTunnel[],
 	states: FircRouteState[],
@@ -56,9 +63,10 @@ export function fircRouteRows(
 				name: t.description || t.device,
 				onopen: () => opts.onopen(t.id),
 				toggle: { checked: t.enable, disabled: opts.busy, onchange: () => opts.ontoggle(t.id) },
-				type: m.tunnels_firc_type(),
+				type: t.device,
 				typeSub: s?.router?.name ? m.tunnels_firc_in_router({ name: s.router.name }) : undefined,
 				state: fircStateView(s, opts.now),
+				node: fircNodeLabel(s),
 				traffic: s ? `↓ ${formatBitRate(s.rxBps)} ↑ ${formatBitRate(s.txBps)}` : undefined,
 			};
 		});

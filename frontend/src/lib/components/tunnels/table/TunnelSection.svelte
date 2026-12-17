@@ -76,6 +76,19 @@
 		flex-shrink: 0;
 	}
 
+	/* Телефон (порог как у таблицы): заголовок сверху, кнопки под ним с переносом. */
+	@media (max-width: 640px) {
+		.section-head {
+			flex-direction: column;
+			align-items: stretch;
+		}
+
+		.section-actions {
+			flex-wrap: wrap;
+			flex-shrink: 1;
+		}
+	}
+
 	.section-empty {
 		padding: 16px;
 		border-radius: 8px;

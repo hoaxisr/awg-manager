@@ -24,10 +24,12 @@ export interface TunnelRowView {
 	state: { label: string; tone: RowTone; title?: string };
 	/** «↓ 12 Мбит/с ↑ 1 Мбит/с». */
 	traffic?: string;
+	/** Активный узел; на телефоне не показывается. */
+	node?: string;
 }
 
 export interface TunnelColumn {
-	id: 'type' | 'server' | 'state' | 'traffic';
+	id: 'type' | 'server' | 'node' | 'state' | 'traffic';
 	label: string;
 	sortKey?: string;
 }

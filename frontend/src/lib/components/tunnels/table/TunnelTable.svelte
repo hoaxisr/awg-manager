@@ -113,6 +113,8 @@
 								</button>
 							{/if}
 						</td>
+					{:else if col.id === 'node'}
+						<td class="col-node sub">{row.node ?? ''}</td>
 					{:else if col.id === 'state'}
 						<td class="col-state row-line1" title={row.state.title}>
 							<span class="state tone-{row.state.tone}">{row.state.label}</span>
@@ -233,7 +235,8 @@
 	/* Телефон (порог как у isAwgMobile): строка = [переключатель | две линии | ⋮]. */
 	@media (max-width: 640px) {
 		thead,
-		.col-server {
+		.col-server,
+		.col-node {
 			display: none;
 		}
 
