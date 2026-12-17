@@ -16,7 +16,7 @@
 	const rate = $derived(sample && 'kbps' in sample ? sample.kbps : undefined);
 	const label = $derived.by(() => {
 		if (rate !== undefined) return formatBandwidth(rate);
-		if (sample && 'error' in sample) return sample.error === 'timeout' ? 'timeout' : m.subscriptions_bandwidth_failed_short();
+		if (sample && 'error' in sample) return sample.error === 'timeout' ? m.subscriptions_bandwidth_timeout_short() : m.subscriptions_bandwidth_failed_short();
 		return m.subscriptions_bandwidth_speed();
 	});
 	const state = $derived.by(() => {

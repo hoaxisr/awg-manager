@@ -122,7 +122,7 @@ it('keeps rate and time separate and distinguishes slow, timed out and failed ch
 	await view.rerender({ tag: 'a', name: 'Alpha', minKbps: 2499 });
 	expect(button.classList.contains('tier-ok')).toBe(true);
 	bandwidthSamples.set('a', { error: 'timeout', at });
-	await waitFor(() => expect(button.textContent?.trim()).toBe('timeout'));
+	await waitFor(() => expect(button.textContent?.trim()).toBe(m.subscriptions_bandwidth_timeout_short()));
 	bandwidthSamples.set('a', { error: 'failed', at });
 	await waitFor(() => expect(button.textContent?.trim()).toBe(m.subscriptions_bandwidth_failed_short()));
 	expect(button.classList.contains('tier-fail')).toBe(true);

@@ -113,3 +113,12 @@ describe('subscriptions i18n', () => {
 		expect(m.subscriptions_page_loaded_of_total({ loaded: 3, total: 100 })).toBe('Loaded 3 of 100 servers');
 	});
 });
+
+describe('diagnostics title prefix for subscription', () => {
+	it('is a localized message in both locales', () => {
+		locale.set('ru');
+		expect(m.tunnel_test_prefix_subscription()).toBe('Подписка');
+		locale.set('en');
+		expect(m.tunnel_test_prefix_subscription()).toBe('Subscription');
+	});
+});

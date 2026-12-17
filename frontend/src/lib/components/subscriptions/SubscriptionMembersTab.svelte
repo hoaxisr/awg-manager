@@ -790,7 +790,7 @@
 		<div class="rejected-list">
 			{#each rejectedMembers as row, idx (`rej:${idx}:${row.tag ?? ''}:${row.reason}:${row.label ?? ''}`)}
 				<div class="rejected-card">
-					<div class="rejected-main">
+					<div>
 						<div class="rejected-title">{row.label || row.tag || '—'}</div>
 						<div class="rejected-meta mono">
 							{#if row.protocol}{row.protocol}{/if}
