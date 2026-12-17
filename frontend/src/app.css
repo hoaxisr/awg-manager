@@ -120,7 +120,6 @@
 
   /* Motion */
   --t-fast: 150ms;
-  --t-med: 200ms;
 
   /* Shadow */
   --shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
@@ -152,9 +151,6 @@
   --latency-bar-ok: color-mix(in srgb, var(--color-success) 72%, transparent);
   --latency-bar-slow: color-mix(in srgb, var(--color-warning) 72%, transparent);
   --latency-bar-fail: color-mix(in srgb, var(--color-error) 72%, transparent);
-  --latency-dot-ok-shadow: var(--color-success-border);
-  --latency-dot-slow-shadow: var(--color-warning-border);
-  --latency-dot-fail-shadow: var(--color-error-border);
 
   /* Override Tailwind utility radii to match our scale */
   --radius-md: var(--radius-sm);
@@ -250,7 +246,6 @@
   --sbx-card-action: 11px;
   --sbx-card-action-dense: 10px;
   /* Status LED beside tunnel/subscription titles (list delay column uses --sbx-status-dot). */
-  --sbx-status-dot: 8px;
   --sbx-status-dot-dense: 6px;
 
   /* Шапка (fixed) и меню слева — размеры каркаса. */
@@ -1705,9 +1700,7 @@ input.api-key-input {
 
 .awg-list-table-track > :is(
 	.member-list-meta-row,
-	.member-list-line,
-	.sub-list-group,
-	.sub-active-list-group
+	.member-list-line
 ) {
 	min-width: max(100%, max-content);
 	box-sizing: border-box;
@@ -1719,12 +1712,6 @@ input.api-key-input {
 	.sbx-member-list-row
 ) {
 	min-width: max(100%, max-content);
-	box-sizing: border-box;
-}
-
-.awg-list-table-track > :is(.sub-list-group, .sub-active-list-group) .sbx-sub-active-row {
-	width: 100%;
-	min-width: 100%;
 	box-sizing: border-box;
 }
 

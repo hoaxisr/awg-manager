@@ -917,36 +917,6 @@
 	"diag_upstreams_col_host_sni": "Host / SNI",
 	"diag_upstreams_col_domains": "Domains",
 	"diag_upstreams_scope_all": "all",
-	"diag_logs_new_entries": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "+{count} new ↑",
-				"countPlural=*": "+{count} new ↑"
-			}
-		}
-	],
-	"diag_logs_entries_count": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} entry",
-				"countPlural=*": "{count} entries"
-			}
-		}
-	],
 	"diag_logs_menu_copy_line": "Copy line",
 	"diag_logs_menu_copy_message": "Copy message",
 	"diag_logs_menu_filter_scope": "Filter by scope",
@@ -2069,9 +2039,6 @@
 	"client_route_block": "Block",
 	"client_route_direct": "Direct",
 	"client_route_static_ip_warning": "For reliable operation, assign a static IP address to the device in the router settings",
-	"routing_load_config": "Upload configuration",
-	"routing_from_catalog": "From catalog",
-	"routing_create_manual": "Create manually",
 	"routing_drop_title": "Drop a .json file here",
 	"routing_drop_description_prefix": "File",
 	"routing_drop_description_suffix": "with {subject} previously exported from AWG Manager.",
@@ -4064,8 +4031,6 @@
 		}
 	],
 	"sb_router_outbound_overflow_title": "{label} ({count} more)",
-	"sb_router_wizard_edit_bar_label": "Change settings",
-	"sb_router_wizard_edit_bar_hint": "Unlocks the configuration steps for editing (link import, password, NAT, etc.)",
 	"fakeip_mode_off": "Off",
 	"fakeip_delay_timeout": "timeout",
 	"fakeip_not_enabled_title": "FakeIP mode is not enabled",
@@ -4904,8 +4869,6 @@
 	"ui_ping_refresh_delay": "Refresh delay",
 	"ui_ping_no_link_retry": "No connection. Click to check",
 	"ui_ping_check_link": "Check connection",
-	"ui_qr_zoom_trigger_title": "Click to enlarge",
-	"ui_qr_zoom_caption": "Click outside the QR code or press Esc to close",
 	"ui_store_status_updated_never": "never updated",
 	"ui_store_status_updated_secs": "updated {secs}s ago",
 	"ui_store_status_updated_mins": "updated {mins}min ago",

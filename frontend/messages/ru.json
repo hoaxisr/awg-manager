@@ -933,40 +933,6 @@
 	"diag_upstreams_col_host_sni": "Хост / SNI",
 	"diag_upstreams_col_domains": "Домены",
 	"diag_upstreams_scope_all": "все",
-	"diag_logs_new_entries": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "+{count} новая ↑",
-				"countPlural=few": "+{count} новых ↑",
-				"countPlural=many": "+{count} новых ↑",
-				"countPlural=*": "+{count} новых ↑"
-			}
-		}
-	],
-	"diag_logs_entries_count": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} запись",
-				"countPlural=few": "{count} записи",
-				"countPlural=many": "{count} записей",
-				"countPlural=*": "{count} записей"
-			}
-		}
-	],
 	"diag_logs_menu_copy_line": "Скопировать строку",
 	"diag_logs_menu_copy_message": "Скопировать сообщение",
 	"diag_logs_menu_filter_scope": "Фильтр по scope",
@@ -2137,9 +2103,6 @@
 	"client_route_block": "Блокировать",
 	"client_route_direct": "Напрямую",
 	"client_route_static_ip_warning": "Для гарантированной работы назначьте устройству статический IP-адрес в настройках роутера",
-	"routing_load_config": "Загрузить конфигурацию",
-	"routing_from_catalog": "Из каталога",
-	"routing_create_manual": "Создать вручную",
 	"routing_drop_title": "Перетащите .json файл сюда",
 	"routing_drop_description_prefix": "Файл",
 	"routing_drop_description_suffix": "с {subject}, экспортированными ранее из AWG Manager.",
@@ -4282,8 +4245,6 @@
 		}
 	],
 	"sb_router_outbound_overflow_title": "{label} (ещё {count})",
-	"sb_router_wizard_edit_bar_label": "Изменить настройки",
-	"sb_router_wizard_edit_bar_hint": "Разблокирует шаги конфигурации для правок (импорт ссылки, пароль, NAT и т.д.)",
 	"fakeip_mode_off": "Выключен",
 	"fakeip_delay_timeout": "таймаут",
 	"fakeip_not_enabled_title": "Режим FakeIP не включён",
@@ -5156,8 +5117,6 @@
 	"ui_ping_refresh_delay": "Обновить delay",
 	"ui_ping_no_link_retry": "Нет связи. Нажать для проверки",
 	"ui_ping_check_link": "Проверить связь",
-	"ui_qr_zoom_trigger_title": "Нажмите для увеличения",
-	"ui_qr_zoom_caption": "Нажмите вне QR или Esc, чтобы закрыть",
 	"ui_store_status_updated_never": "обновлено никогда",
 	"ui_store_status_updated_secs": "обновлено {secs}с назад",
 	"ui_store_status_updated_mins": "обновлено {mins}мин назад",
