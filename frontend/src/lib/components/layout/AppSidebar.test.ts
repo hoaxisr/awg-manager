@@ -15,6 +15,8 @@ vi.mock('$lib/stores/subscriptionsAvailability', async () => {
 	return { subscriptionsAvailable: store };
 });
 
+vi.mock('$lib/stores/firc', () => ({ watchFircStatus: () => () => {} }));
+
 import AppSidebar from './AppSidebar.svelte';
 import { navCollapsed } from '$lib/stores/navCollapsed';
 

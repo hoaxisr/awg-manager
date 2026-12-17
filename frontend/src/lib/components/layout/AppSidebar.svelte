@@ -5,6 +5,7 @@
 	import { m } from '$lib/i18n';
 	import { NdwIcon } from '$lib/components/ui';
 	import { navCollapsed } from '$lib/stores/navCollapsed';
+	import { watchFircStatus } from '$lib/stores/firc';
 	import { subscriptionsAvailable } from '$lib/stores/subscriptionsAvailability';
 	import { NAV_SECTIONS, activeNavItemId } from './navMenu';
 
@@ -15,6 +16,9 @@
 	}
 
 	let { mobileOpen, onCloseMobile, updateAvailable }: Props = $props();
+
+	// Меню видно на любой странице: без этого статус firc знали бы только «Туннели» и «Маршрутизация».
+	$effect(() => watchFircStatus());
 
 	const sections = $derived(
 		NAV_SECTIONS.map((section) => ({
