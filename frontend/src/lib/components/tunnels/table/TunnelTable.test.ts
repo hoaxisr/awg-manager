@@ -1,0 +1,125 @@
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/svelte';
+import { createRawSnippet } from 'svelte';
+import TunnelTable from './TunnelTable.svelte';
+import type { TunnelColumn, TunnelRowView } from './types';
+
+const columns: TunnelColumn[] = [
+	{ id: 'type', label: 'Тип', sortKey: 'type' },
+	{ id: 'server', label: 'Сервер' },
+	{ id: 'state', label: 'Состояние', sortKey: 'state' },
+	{ id: 'traffic', label: 'Трафик' },
+];
+
+function row(over: Partial<TunnelRowView> = {}): TunnelRowView {
+	return {
+		key: 'a',
+		name: 'NL Amsterdam',
+		onopen: vi.fn(),
+		toggle: { checked: true, onchange: vi.fn() },
+		type: 'AmneziaWG 2.0',
+		typeSub: 'ядро',
+		server: { host: 'nl.example', port: '51820', hidden: false, ontoggle: vi.fn() },
+		state: { label: 'Подключён', tone: 'success' },
+		traffic: '↓ 12 Мбит/с ↑ 1 Мбит/с',
+		...over,
+	};
+}
+
+function mount(rows: TunnelRowView[], extra: Record<string, unknown> = {}) {
+	return render(TunnelTable, { props: { columns, rows, ariaLabel: 'Туннели', ...extra } });
+}
+
+describe('TunnelTable', () => {
+	it('рисует заголовки колонок и строку', () => {
+		mount([row()]);
+		const heads = screen.getAllByRole('columnheader').map((h) => h.textContent);
+		for (const l of ['Тип', 'Сервер', 'Состояние', 'Трафик']) {
+			expect(heads.some((t) => t?.includes(l))).toBe(true);
+		}
+		expect(screen.getByText('NL Amsterdam')).toBeTruthy();
+		expect(screen.getByText('AmneziaWG 2.0')).toBeTruthy();
+		expect(screen.getByText('nl.example:51820')).toBeTruthy();
+		expect(screen.getByText('Подключён')).toBeTruthy();
+		expect(screen.getByText('↓ 12 Мбит/с ↑ 1 Мбит/с')).toBeTruthy();
+	});
+
+	it('переключатель вызывает onchange и уважает disabled', async () => {
+		const onchange = vi.fn();
+		const { unmount } = mount([row({ toggle: { checked: false, onchange } })]);
+		await fireEvent.click(screen.getByRole('checkbox'));
+		expect(onchange).toHaveBeenCalledTimes(1);
+		unmount();
+
+		const off = vi.fn();
+		mount([row({ toggle: { checked: false, disabled: true, onchange: off } })]);
+		await fireEvent.click(screen.getByRole('checkbox'));
+		expect(off).not.toHaveBeenCalled();
+	});
+
+	it('без toggle переключателя нет', () => {
+		mount([row({ toggle: undefined })]);
+		expect(screen.queryByRole('checkbox')).toBeNull();
+	});
+
+	it('имя вызывает onopen', async () => {
+		const onopen = vi.fn();
+		mount([row({ onopen })]);
+		await fireEvent.click(screen.getByRole('button', { name: 'NL Amsterdam' }));
+		expect(onopen).toHaveBeenCalledTimes(1);
+	});
+
+	it('меню открывается и закрывается', async () => {
+		const menu = createRawSnippet<[TunnelRowView, () => void]>((_r, close) => ({
+			render: () => '<div><span>пункт меню</span><button id="close-it">x</button></div>',
+			setup: (el) => {
+				el.querySelector('#close-it')!.addEventListener('click', () => close()());
+			},
+		}));
+		mount([row()], { menu });
+		expect(screen.queryByText('пункт меню')).toBeNull();
+		const trigger = screen.getByRole('button', { name: 'Действия' });
+		expect(trigger.getAttribute('aria-expanded')).toBe('false');
+		await fireEvent.click(trigger);
+		expect(screen.getByText('пункт меню')).toBeTruthy();
+		expect(trigger.getAttribute('aria-expanded')).toBe('true');
+		await fireEvent.click(document.getElementById('close-it')!);
+		expect(screen.queryByText('пункт меню')).toBeNull();
+	});
+
+	it('Escape закрывает меню', async () => {
+		const menu = createRawSnippet<[TunnelRowView, () => void]>(() => ({
+			render: () => '<span>пункт меню</span>',
+		}));
+		mount([row()], { menu });
+		await fireEvent.click(screen.getByRole('button', { name: 'Действия' }));
+		expect(screen.getByText('пункт меню')).toBeTruthy();
+		await fireEvent.keyDown(document, { key: 'Escape' });
+		expect(screen.queryByText('пункт меню')).toBeNull();
+	});
+
+	it('сервер скрыт: адреса нет в DOM, кнопка показа вызывает ontoggle', async () => {
+		const ontoggle = vi.fn();
+		mount([row({ server: { host: 'nl.example', port: '51820', hidden: true, ontoggle } })]);
+		expect(screen.queryByText(/nl\.example/)).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Показать' }));
+		expect(ontoggle).toHaveBeenCalledTimes(1);
+	});
+
+	it('строка для телефона: .row-line1 и .row-line2', () => {
+		const { container } = mount([row()]);
+		const l1 = Array.from(container.querySelectorAll('.row-line1')).map((e) => e.textContent);
+		const l2 = Array.from(container.querySelectorAll('.row-line2')).map((e) => e.textContent);
+		expect(l1.join(' ')).toContain('NL Amsterdam');
+		expect(l1.join(' ')).toContain('Подключён');
+		expect(l2.join(' ')).toContain('AmneziaWG 2.0');
+		expect(l2.join(' ')).toContain('↓ 12 Мбит/с');
+	});
+
+	it('клик по заголовку с sortKey вызывает onsort(sortKey)', async () => {
+		const onsort = vi.fn();
+		mount([row()], { onsort });
+		await fireEvent.click(screen.getByRole('button', { name: /Тип/ }));
+		expect(onsort).toHaveBeenCalledWith('type');
+	});
+});

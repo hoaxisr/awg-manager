@@ -25,3 +25,6 @@ export { default as AdoptTunnelDialog } from './AdoptTunnelDialog.svelte';
 export { default as ReplaceTunnelConfigModal } from './ReplaceTunnelConfigModal.svelte';
 export { default as SystemTunnelCard } from './SystemTunnelCard.svelte';
 export { default as TunnelReferencedModal } from './TunnelReferencedModal.svelte';
+export { default as TunnelTable } from './table/TunnelTable.svelte';
+export { default as TunnelSection } from './table/TunnelSection.svelte';
+export type { RowTone, TunnelRowToggle, TunnelRowView, TunnelColumn } from './table/types';

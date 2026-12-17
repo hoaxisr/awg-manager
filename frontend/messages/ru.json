@@ -8072,5 +8072,7 @@
 	"drawer_theme_dark": "Тёмная",
 	"drawer_language": "Язык",
 	"drawer_terminal": "Открыть терминал",
-	"drawer_terms": "Справка и условия"
+	"drawer_terms": "Справка и условия",
+	"tunnels_row_menu": "Действия",
+	"tunnels_col_name": "Имя"
 }

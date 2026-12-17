@@ -7794,5 +7794,7 @@
 	"drawer_theme_dark": "Dark",
 	"drawer_language": "Language",
 	"drawer_terminal": "Open terminal",
-	"drawer_terms": "Help and terms"
+	"drawer_terms": "Help and terms",
+	"tunnels_row_menu": "Actions",
+	"tunnels_col_name": "Name"
 }

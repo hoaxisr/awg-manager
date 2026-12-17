@@ -1,0 +1,267 @@
+<script lang="ts">
+	import type { Snippet } from 'svelte';
+	import { Eye, EyeOff, Lock } from 'lucide-svelte';
+	import { m } from '$lib/i18n';
+	import { Toggle, TableSortHeader, RowMenu } from '$lib/components/ui';
+	import type { TunnelColumn, TunnelRowView } from './types';
+
+	interface Props {
+		columns: TunnelColumn[];
+		rows: TunnelRowView[];
+		sortBy?: string;
+		sortAsc?: boolean;
+		onsort?: (key: string) => void;
+		/** Содержимое меню ⋮; получает строку и close(). */
+		menu?: Snippet<[TunnelRowView, () => void]>;
+		ariaLabel: string;
+	}
+
+	let { columns, rows, sortBy, sortAsc = true, onsort, menu: rowMenu, ariaLabel }: Props = $props();
+</script>
+
+<table class="tunnel-table" aria-label={ariaLabel}>
+	<thead>
+		<tr>
+			<th class="col-toggle"></th>
+			<th class="col-name">{m.tunnels_col_name()}</th>
+			{#each columns as col (col.id)}
+				<th class="col-{col.id}">
+					{#if col.sortKey && onsort}
+						<TableSortHeader
+							label={col.label}
+							sortKey={col.sortKey}
+							activeSortKey={sortBy ?? null}
+							{sortAsc}
+							onchange={onsort}
+						/>
+					{:else}
+						{col.label}
+					{/if}
+				</th>
+			{/each}
+			<th class="col-menu"></th>
+		</tr>
+	</thead>
+	<tbody>
+		{#each rows as row (row.key)}
+			<tr>
+				<td class="col-toggle">
+					{#if row.toggle}
+						<span title={row.toggle.title}>
+							<Toggle
+								size="sm"
+								checked={row.toggle.checked}
+								loading={row.toggle.busy}
+								disabled={row.toggle.disabled}
+								ariaLabel={row.name}
+								controlled
+								onchange={() => row.toggle?.onchange()}
+							/>
+						</span>
+					{/if}
+				</td>
+				<td class="col-name row-line1">
+					{#if row.locked}
+						<span class="lock" title={m.tunnels_lock_on_toast()}><Lock size={13} aria-hidden="true" /></span>
+					{/if}
+					{#if row.onopen}
+						<button type="button" class="name-link" onclick={row.onopen}>{row.name}</button>
+					{:else}
+						<span class="name-text">{row.name}</span>
+					{/if}
+				</td>
+				{#each columns as col (col.id)}
+					{#if col.id === 'type'}
+						<td class="col-type row-line2">
+							<span>{row.type}</span>
+							{#if row.typeSub}<span class="sub"> · {row.typeSub}</span>{/if}
+						</td>
+					{:else if col.id === 'server'}
+						<td class="col-server mono">
+							{#if row.server}
+								{#if !row.server.hidden}
+									<span>{row.server.host}{row.server.port ? ':' + row.server.port : ''}</span>
+								{:else}
+									<span class="sub">••••••••</span>
+								{/if}
+								<button
+									type="button"
+									class="eye"
+									aria-label={row.server.hidden ? m.common_show() : m.common_hide()}
+									title={row.server.hidden ? m.common_show() : m.common_hide()}
+									onclick={row.server.ontoggle}
+								>
+									{#if row.server.hidden}
+										<EyeOff size={12} aria-hidden="true" />
+									{:else}
+										<Eye size={12} aria-hidden="true" />
+									{/if}
+								</button>
+							{/if}
+						</td>
+					{:else if col.id === 'state'}
+						<td class="col-state row-line1" title={row.state.title}>
+							<span class="state tone-{row.state.tone}">{row.state.label}</span>
+						</td>
+					{:else}
+						<td class="col-traffic row-line2">{row.traffic ?? ''}</td>
+					{/if}
+				{/each}
+				<td class="col-menu">
+					{#if rowMenu}
+						<RowMenu ariaLabel={m.tunnels_row_menu()}>
+							{#snippet menu(close)}
+								{@render rowMenu(row, close)}
+							{/snippet}
+						</RowMenu>
+					{/if}
+				</td>
+			</tr>
+		{/each}
+	</tbody>
+</table>
+
+<style>
+	.tunnel-table {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: 14px;
+		color: var(--color-text-primary);
+	}
+
+	th {
+		padding: 8px 12px;
+		text-align: left;
+		font-size: 12px;
+		font-weight: 500;
+		color: var(--color-text-muted);
+		background: var(--color-bg-tertiary);
+		white-space: nowrap;
+	}
+
+	td {
+		padding: 10px 12px;
+		border-bottom: 1px solid var(--color-border);
+		vertical-align: middle;
+	}
+
+	.col-toggle,
+	.col-menu {
+		width: 1%;
+		white-space: nowrap;
+	}
+
+	.col-menu {
+		text-align: right;
+	}
+
+	.name-link {
+		padding: 0;
+		border: 0;
+		background: none;
+		font: inherit;
+		font-weight: 500;
+		color: var(--color-accent);
+		cursor: pointer;
+		text-align: left;
+	}
+
+	.name-link:hover {
+		text-decoration: underline;
+	}
+
+	.name-text {
+		font-weight: 500;
+	}
+
+	.lock {
+		display: inline-flex;
+		margin-right: 4px;
+		vertical-align: middle;
+		color: var(--color-warning);
+	}
+
+	.sub {
+		color: var(--color-text-muted);
+	}
+
+	.eye {
+		display: inline-flex;
+		margin-left: 6px;
+		padding: 2px;
+		border: 0;
+		background: none;
+		color: var(--color-text-muted);
+		cursor: pointer;
+		vertical-align: middle;
+	}
+
+	.state.tone-success {
+		color: var(--color-success);
+	}
+
+	.state.tone-warning {
+		color: var(--color-warning);
+	}
+
+	.state.tone-danger {
+		color: var(--color-error);
+	}
+
+	.state.tone-muted {
+		color: var(--color-text-muted);
+	}
+
+	/* Телефон (порог как у isAwgMobile): строка = [переключатель | две линии | ⋮]. */
+	@media (max-width: 640px) {
+		thead,
+		.col-server {
+			display: none;
+		}
+
+		tbody tr {
+			display: grid;
+			grid-template-columns: auto 1fr auto auto;
+			grid-template-areas:
+				'toggle name state menu'
+				'toggle type traffic menu';
+			align-items: center;
+			column-gap: 8px;
+			padding: 8px 12px;
+			border-bottom: 1px solid var(--color-border);
+		}
+
+		td {
+			padding: 0;
+			border: 0;
+		}
+
+		tbody tr .col-toggle {
+			grid-area: toggle;
+		}
+
+		tbody tr .col-name {
+			grid-area: name;
+		}
+
+		tbody tr .col-state {
+			grid-area: state;
+		}
+
+		tbody tr .col-type {
+			grid-area: type;
+			font-size: 12px;
+			color: var(--color-text-muted);
+		}
+
+		tbody tr .col-traffic {
+			grid-area: traffic;
+			font-size: 12px;
+			color: var(--color-text-muted);
+		}
+
+		tbody tr .col-menu {
+			grid-area: menu;
+		}
+	}
+</style>
