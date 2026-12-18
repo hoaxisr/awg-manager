@@ -1,81 +1,127 @@
-<!-- «Обзор» → Система: CPU и память из system:stats, версия и прошивка из systemInfo. -->
+<!-- «Обзор» → Система: как «О системе» у роутера. ЦП/ОЗУ/температуры/uptime из system:stats, версия и прошивка из systemInfo. -->
 <script lang="ts">
 	import { systemStats } from '$lib/stores/systemStats';
 	import { systemInfo } from '$lib/stores/system';
 	import { updateAvailable } from '$lib/stores/updateAvailable';
-	import { formatBytes, formatDuration } from '$lib/utils/format';
-	import { m } from '$lib/i18n';
+	import { formatUptimeClock } from '$lib/utils/format';
+	import { SparkBars } from '$lib/components/ui';
+	import { m, formatLocale } from '$lib/i18n';
 
 	const s = $derived($systemStats);
 	const info = $derived($systemInfo.data);
-	const memUsedPct = $derived(
-		s && s.memTotalKb > 0 ? Math.round(((s.memTotalKb - s.memAvailableKb) / s.memTotalKb) * 100) : 0,
+
+	const mb = (kb: number, digits = 0) =>
+		(kb / 1024).toLocaleString(formatLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+	const memUsedKb = $derived(s ? s.memTotalKb - s.memAvailableKb : 0);
+	const memPct = $derived(s && s.memTotalKb > 0 ? Math.round((memUsedKb / s.memTotalKb) * 100) : 0);
+	const rssMax = $derived(s ? Math.max(0, ...s.rssHistoryKb) * 1.25 : 0);
+	const memPctHistory = $derived(
+		s && s.memTotalKb > 0 ? s.memUsedHistoryKb.map((kb) => (kb / s.memTotalKb) * 100) : [],
+	);
+	const temps = $derived(
+		s
+			? [
+					s.cpuTempC !== undefined ? m.overview_system_temp_cpu({ v: Math.round(s.cpuTempC) }) : '',
+					s.wifi24TempC !== undefined ? m.overview_system_temp_wifi24({ v: Math.round(s.wifi24TempC) }) : '',
+					s.wifi5TempC !== undefined ? m.overview_system_temp_wifi5({ v: Math.round(s.wifi5TempC) }) : '',
+				].filter(Boolean)
+			: [],
 	);
 </script>
 
-<dl class="rows">
-	<dt>{m.overview_system_cpu()}</dt>
-	<dd>{s?.cpuPercent === undefined || s?.cpuPercent === null ? '—' : `${Math.round(s.cpuPercent)} %`}</dd>
+<div class="sys">
+	<h3>{m.overview_system_section_state()}</h3>
+	<dl>
+		<dt>{m.overview_system_cpu()}</dt>
+		<dd>
+			<SparkBars values={s?.cpuHistory ?? []} max={100} label={m.overview_system_cpu()} width={100} />
+			<span>{s?.cpuPercent === undefined || s?.cpuPercent === null ? '—' : `${Math.round(s.cpuPercent)}%`}</span>
+		</dd>
 
-	<dt>{m.overview_system_router_ram()}</dt>
-	<dd class="mem">
-		{#if s}
-			<span>{formatBytes((s.memTotalKb - s.memAvailableKb) * 1024, 0)} / {formatBytes(s.memTotalKb * 1024, 0)}</span>
-			<span class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={memUsedPct} aria-label={m.overview_system_router_ram()}>
-				<span class="fill" style:width="{memUsedPct}%"></span>
-			</span>
-		{:else}—{/if}
-	</dd>
+		<dt>{m.overview_system_ram()}</dt>
+		<dd>
+			<SparkBars values={memPctHistory} max={100} label={m.overview_system_ram()} width={100} />
+			<span>{s ? m.overview_system_ram_value({ pct: memPct, used: mb(memUsedKb), total: mb(s.memTotalKb) }) : '—'}</span>
+		</dd>
 
-	<dt>{m.overview_system_daemon_ram()}</dt>
-	<dd>{s ? formatBytes(s.daemonRssKb * 1024, 1) : '—'}</dd>
+		{#if temps.length}
+			<dt>{m.overview_system_temp()}</dt>
+			<dd>{temps.join(' · ')}</dd>
+		{/if}
 
-	<dt>{m.overview_system_uptime()}</dt>
-	<dd>{s ? m.overview_system_uptime_value({ router: formatDuration(s.uptimeSec), daemon: formatDuration(s.daemonUptimeSec) }) : '—'}</dd>
+		<dt>{m.overview_system_uptime()}</dt>
+		<dd>{s ? formatUptimeClock(s.uptimeSec) : '—'}</dd>
+	</dl>
 
-	<dt>{m.overview_system_version()}</dt>
-	<dd>
-		<span>v{info?.version ?? ''}</span>
-		{#if $updateAvailable}<a href="/settings?tab=updates">{m.overview_system_update()}</a>{/if}
-	</dd>
+	<h3>{m.overview_system_section_mgr()}</h3>
+	<dl>
+		<dt>{m.overview_system_version()}</dt>
+		<dd>{info?.version ?? '—'}</dd>
 
-	<dt>{m.overview_system_firmware()}</dt>
-	<dd>{[s?.model, info?.firmwareVersion].filter(Boolean).join(' · ') || '—'}</dd>
-</dl>
+		<dt></dt>
+		<dd>
+			{#if $updateAvailable}
+				<a href="/settings?tab=updates">{m.overview_system_update()}</a>
+			{:else}
+				{m.overview_system_no_update()}
+			{/if}
+		</dd>
+
+		<dt>{m.overview_system_panel_ram()}</dt>
+		<dd>
+			<SparkBars values={s?.rssHistoryKb ?? []} max={rssMax} label={m.overview_system_panel_ram()} width={100} />
+			<span>{s ? m.overview_system_mb({ v: mb(s.daemonRssKb, 1) }) : '—'}</span>
+		</dd>
+
+		<dt>{m.overview_system_daemon_uptime()}</dt>
+		<dd>{s ? formatUptimeClock(s.daemonUptimeSec) : '—'}</dd>
+	</dl>
+
+	<h3>{m.overview_system_section_device()}</h3>
+	<dl>
+		<dt>{m.overview_system_model()}</dt>
+		<dd>{s?.model ?? '—'}</dd>
+
+		<dt>{m.overview_system_os()}</dt>
+		<dd>{info?.firmwareVersion || '—'}</dd>
+	</dl>
+</div>
 
 <style>
-	.rows {
+	h3 {
+		margin: 1rem 0 0.5rem;
+		padding-top: 0.875rem;
+		border-top: 1px solid var(--color-border);
+		font-size: 0.875rem;
+		font-weight: 700;
+	}
+	h3:first-child {
+		margin-top: 0;
+		padding-top: 0;
+		border-top: 0;
+	}
+	dl {
 		display: grid;
-		grid-template-columns: max-content 1fr;
-		gap: 0.5rem 1rem;
+		grid-template-columns: 170px 1fr;
+		margin: 0;
+	}
+	dt,
+	dd {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		min-height: 34px;
 		margin: 0;
 	}
 	dt {
 		color: var(--color-text-muted);
 	}
-	dd {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		margin: 0;
-	}
-	.mem {
-		flex-wrap: wrap;
-	}
-	.bar {
-		flex: 1;
-		min-width: 6rem;
-		height: 6px;
-		overflow: hidden;
-		border-radius: 3px;
-		background: var(--color-bg-tertiary);
-	}
-	.fill {
-		display: block;
-		height: 100%;
-		background: var(--color-accent);
-	}
 	a {
 		color: var(--color-accent);
+	}
+	@media (max-width: 760px) {
+		dl {
+			grid-template-columns: 120px 1fr;
+		}
 	}
 </style>
