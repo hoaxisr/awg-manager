@@ -10,6 +10,7 @@
  * classifies the error once and returns a friendly user-facing message plus
  * the raw text (kept for logs / "details"). See humanizeDownloadError().
  */
+import { downloadCause, retainedHint } from './downloadProgress';
 import { m } from '$lib/i18n';
 
 export type DownloadErrorKind =
@@ -195,7 +196,9 @@ export function humanizeDownloadError(err: unknown): HumanizedDownloadError {
 export function downloadErrorToText(input: unknown): string {
 	const h =
 		isHumanized(input) ? input : humanizeDownloadError(input);
-	const parts = [h.title];
+	const parts = [downloadCause(h.title)];
+	const hint = retainedHint(input);
+	if (hint) parts.push(hint);
 	if (h.detail) parts.push(h.detail);
 	else if (h.needsDownloadSettings) parts.push(m.download_error_open_settings());
 	return parts.join(' ');

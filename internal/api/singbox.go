@@ -24,24 +24,31 @@ import (
 
 // SingboxStatusData mirrors frontend SingboxStatus.
 type SingboxStatusData struct {
-	Installed        bool     `json:"installed" example:"true"`
-	Version          string   `json:"version,omitempty" example:"1.9.3"`
-	Running          bool     `json:"running" example:"true"`
-	PID              int      `json:"pid,omitempty" example:"12345"`
-	TunnelCount      int      `json:"tunnelCount" example:"2"`
-	ProxyComponent   bool     `json:"proxyComponent" example:"true"`
-	NDMSProxyEnabled bool     `json:"ndmsProxyEnabled" example:"true"`
-	Features         []string `json:"features,omitempty" example:"with_quic"`
-	Capabilities     []string `json:"capabilities,omitempty" example:"bandwidth-test-v1"`
-	LastError        string   `json:"lastError,omitempty" example:"+0000 2026-05-14 21:45:56 FATAL[0000] failed to initialize"`
-	CurrentVersion   string   `json:"currentVersion,omitempty" example:"1.13.11"`
-	RequiredVersion  string   `json:"requiredVersion" example:"1.13.11"`
-	CurrentSHA256    string   `json:"currentSha256,omitempty" example:"76e67bb07b5c2bf4cef108c2f21a5ffaa684d124c21ffe220fc89b39cf1de934"`
-	RequiredSHA256   string   `json:"requiredSha256,omitempty" example:"76e67bb07b5c2bf4cef108c2f21a5ffaa684d124c21ffe220fc89b39cf1de934"`
-	UpdateAvailable  bool     `json:"updateAvailable" example:"false"`
-	InstallState     string   `json:"installState" example:"outdated_no_space"`
-	RequiredBytes    int64    `json:"requiredBytes" example:"32145678"`
-	FreeBytes        int64    `json:"freeBytes" example:"8221456"`
+	Installed         bool                                `json:"installed" example:"true"`
+	Version           string                              `json:"version,omitempty" example:"1.9.3"`
+	Running           bool                                `json:"running" example:"true"`
+	PID               int                                 `json:"pid,omitempty" example:"12345"`
+	TunnelCount       int                                 `json:"tunnelCount" example:"2"`
+	ProxyComponent    bool                                `json:"proxyComponent" example:"true"`
+	NDMSProxyEnabled  bool                                `json:"ndmsProxyEnabled" example:"true"`
+	Features          []string                            `json:"features,omitempty" example:"with_quic"`
+	Capabilities      []string                            `json:"capabilities,omitempty" example:"bandwidth-test-v1"`
+	LastError         string                              `json:"lastError,omitempty" example:"+0000 2026-05-14 21:45:56 FATAL[0000] failed to initialize"`
+	CurrentVersion    string                              `json:"currentVersion,omitempty" example:"1.13.11"`
+	RequiredVersion   string                              `json:"requiredVersion" example:"1.13.11"`
+	CurrentSHA256     string                              `json:"currentSha256,omitempty" example:"76e67bb07b5c2bf4cef108c2f21a5ffaa684d124c21ffe220fc89b39cf1de934"`
+	RequiredSHA256    string                              `json:"requiredSha256,omitempty" example:"76e67bb07b5c2bf4cef108c2f21a5ffaa684d124c21ffe220fc89b39cf1de934"`
+	UpdateAvailable   bool                                `json:"updateAvailable" example:"false"`
+	Progress          *events.SingboxInstallProgressEvent `json:"progress,omitempty"`
+	RemovalPending    bool                                `json:"removalPending,omitempty"`
+	CleanupPending    bool                                `json:"cleanupPending,omitempty"`
+	RecoveryAvailable bool                                `json:"recoveryAvailable,omitempty"`
+	SyncID            string                              `json:"syncId,omitempty"`
+	SyncPending       bool                                `json:"syncPending,omitempty"`
+	InstallBusy       bool                                `json:"installBusy"`
+	InstallState      string                              `json:"installState" example:"outdated_no_space"`
+	RequiredBytes     int64                               `json:"requiredBytes" example:"32145678"`
+	FreeBytes         int64                               `json:"freeBytes" example:"8221456"`
 }
 
 func singboxStatusData(s singbox.Status) SingboxStatusData {
@@ -61,9 +68,10 @@ func singboxStatusData(s singbox.Status) SingboxStatusData {
 		CurrentSHA256:    s.CurrentSHA256,
 		RequiredSHA256:   s.RequiredSHA256,
 		UpdateAvailable:  s.UpdateAvailable,
-		InstallState:     s.InstallState,
-		RequiredBytes:    s.RequiredBytes,
-		FreeBytes:        s.FreeBytes,
+		Progress:         s.Progress, SyncPending: s.SyncPending, RecoveryAvailable: s.RecoveryAvailable, RemovalPending: s.RemovalPending, CleanupPending: s.CleanupPending, SyncID: s.SyncID, InstallBusy: s.InstallBusy,
+		InstallState:  s.InstallState,
+		RequiredBytes: s.RequiredBytes,
+		FreeBytes:     s.FreeBytes,
 	}
 }
 
@@ -366,13 +374,30 @@ func (h *SingboxHandler) Status(w http.ResponseWriter, r *http.Request) {
 //	@Failure		400	{object}	APIErrorEnvelope
 //	@Failure		409	{object}	APIErrorEnvelope
 //	@Failure		500	{object}	APIErrorEnvelope
+//
+// @Param syncId query string false "Retry only this synchronization task"
+// @Param reinstall query bool false "Explicitly replace an installed binary"
+//
 //	@Router			/singbox/install [post]
 func (h *SingboxHandler) Install(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.MethodNotAllowed(w)
 		return
 	}
-	if err := h.op.Install(r.Context()); err != nil {
+	q := r.URL.Query()
+	id := q.Get("syncId")
+	if q.Has("syncId") && (id == "" || q.Has("reinstall")) {
+		response.ErrorWithStatus(w, http.StatusBadRequest, "Missing sync ID", "SYNC_CHANGED")
+		return
+	}
+	if err := h.op.InstallRequest(r.Context(), id, q.Get("reinstall") == "true"); err != nil {
+		if errors.Is(err, singbox.ErrRecoveryRunning) {
+			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "RECOVERY_RUNNING")
+			return
+		}
+		if h.syncFailure(w, err) {
+			return
+		}
 		if errors.Is(err, singbox.ErrInstallInProgress) {
 			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "INSTALL_IN_PROGRESS")
 			return
@@ -381,10 +406,13 @@ func (h *SingboxHandler) Install(w http.ResponseWriter, r *http.Request) {
 			// Статус мог устареть с последнего опроса — пусть UI перечитает
 			// required/free и покажет баннер «нет места».
 			h.bus.PublishInvalidated(events.ResourceSingboxStatus, "no-space")
-			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "NO_SPACE")
+			writeDownloadFailure(w, http.StatusConflict, err, "NO_SPACE")
 			return
 		}
-		response.InternalError(w, err.Error())
+		h.bus.PublishInvalidated(events.ResourceSingboxStatus, "install-failed")
+		if !partialDownloadError(w, err) {
+			response.InternalError(w, err.Error())
+		}
 		return
 	}
 	s := h.op.GetStatus(r.Context())
@@ -431,6 +459,7 @@ func (h *SingboxHandler) Uninstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.op.Uninstall(r.Context()); err != nil {
+		h.bus.PublishInvalidated(events.ResourceSingboxStatus, "uninstall-failed")
 		if errors.Is(err, singbox.ErrInstallInProgress) {
 			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "INSTALL_IN_PROGRESS")
 			return
@@ -479,6 +508,9 @@ func (h *SingboxHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.op.Update(r.Context()); err != nil {
+		if h.syncFailure(w, err) {
+			return
+		}
 		if errors.Is(err, singbox.ErrInstallInProgress) {
 			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "INSTALL_IN_PROGRESS")
 			return
@@ -487,10 +519,13 @@ func (h *SingboxHandler) Update(w http.ResponseWriter, r *http.Request) {
 			// Статус мог устареть с последнего опроса — пусть UI перечитает
 			// required/free и покажет баннер «нет места».
 			h.bus.PublishInvalidated(events.ResourceSingboxStatus, "no-space")
-			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "NO_SPACE")
+			writeDownloadFailure(w, http.StatusConflict, err, "NO_SPACE")
 			return
 		}
-		response.InternalError(w, err.Error())
+		h.bus.PublishInvalidated(events.ResourceSingboxStatus, "update-failed")
+		if !partialDownloadError(w, err) {
+			response.InternalError(w, err.Error())
+		}
 		return
 	}
 	s := h.op.GetStatus(r.Context())
@@ -1206,4 +1241,19 @@ func (h *SingboxHandler) DeleteTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Success(w, out)
+}
+
+func (h *SingboxHandler) syncFailure(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, singbox.ErrSyncChanged) {
+		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "SYNC_CHANGED")
+		return true
+	}
+	var incomplete *singbox.SyncIncomplete
+	if errors.As(err, &incomplete) {
+		h.bus.PublishInvalidated(events.ResourceSingboxStatus, "sync-pending")
+		h.bus.PublishInvalidated(events.ResourceSysInfo, "singbox-installed")
+		response.ErrorWithData(w, http.StatusConflict, err.Error(), "SYNC_INCOMPLETE", incomplete)
+		return true
+	}
+	return false
 }

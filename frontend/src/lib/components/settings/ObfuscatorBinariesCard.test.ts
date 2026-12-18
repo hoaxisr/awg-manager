@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { render, screen, fireEvent } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import ObfuscatorBinariesCard, { type ObfuscatorBinaryRow } from './ObfuscatorBinariesCard.svelte';
 
@@ -55,4 +55,14 @@ describe('ObfuscatorBinariesCard', () => {
 		const del = screen.getByRole('button', { name: 'Удалить' });
 		expect((del as HTMLButtonElement).disabled).toBe(true);
 	});
+});
+
+it('clears only a pending first download after confirmation', async () => {
+	const item = { ...row('obf-phobos', 'Phobos'), hasDownload: true, onclear: vi.fn() };
+	render(ObfuscatorBinariesCard, { rows: [item] });
+	await fireEvent.click(screen.getByRole('button', { name: 'Очистить загрузку' }));
+	expect(item.onclear).not.toHaveBeenCalled();
+	await fireEvent.click(await screen.findByRole('button', { name: 'Удалить' }));
+	expect(item.onclear).toHaveBeenCalledOnce();
+	expect(item.onuninstall).not.toHaveBeenCalled();
 });

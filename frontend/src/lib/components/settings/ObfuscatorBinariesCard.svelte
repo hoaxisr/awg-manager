@@ -11,6 +11,10 @@
 		label: string;
 		/** Бинарь лежит на диске. */
 		present: boolean;
+		hasDownload?: boolean;
+		clearBlocked?: boolean;
+		recheck?: () => void;
+		onclear?: () => void;
 		installAvailable: boolean;
 		updateAvailable: boolean;
 		installedVersion?: string;
@@ -88,6 +92,13 @@
 								{m.settings_integrations_install()}
 							</Button>
 						{/if}
+						{#if p.clearBlocked && p.hasDownload}
+							<Button variant="secondary" size="sm" onclick={p.recheck}>{m.phobos_recheck()}</Button>
+						{:else if !p.present && p.hasDownload && p.onclear}
+							<Button variant="outline-danger" size="sm" disabled={p.instances > 0 || p.busy} onclick={() => (confirmRow = p)}>
+								{m.settings_obf_clear()}
+							</Button>
+						{/if}
 					{/snippet}
 				</ComponentRow>
 				{#if p.key === 'obf-phobos'}
@@ -104,15 +115,16 @@
 {#if confirmRow}
 	<ConfirmModal
 		open={confirmRow !== null}
-		title={m.settings_obf_remove_title({ label: confirmRow.label })}
-		message={m.settings_obf_remove_message()}
-		secondary={m.settings_obf_remove_secondary()}
+		title={confirmRow.present ? m.settings_obf_remove_title({ label: confirmRow.label }) : m.settings_obf_clear_title({ label: confirmRow.label })}
+		message={confirmRow.present ? m.settings_obf_remove_message() : m.settings_obf_clear_message()}
+		secondary={confirmRow.present ? m.settings_obf_remove_secondary() : ''}
 		confirmLabel={m.common_delete()}
 		variant="danger"
 		onConfirm={() => {
 			const row = confirmRow;
 			confirmRow = null;
-			row?.onuninstall();
+			if (row?.present) row.onuninstall();
+			else row?.onclear?.();
 		}}
 		onClose={() => (confirmRow = null)}
 	/>

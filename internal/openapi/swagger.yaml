@@ -5564,6 +5564,8 @@ definitions:
         items:
           type: string
         type: array
+      cleanupPending:
+        type: boolean
       currentSha256:
         example: 76e67bb07b5c2bf4cef108c2f21a5ffaa684d124c21ffe220fc89b39cf1de934
         type: string
@@ -5579,6 +5581,8 @@ definitions:
       freeBytes:
         example: 8221456
         type: integer
+      installBusy:
+        type: boolean
       installState:
         example: outdated_no_space
         type: string
@@ -5594,8 +5598,14 @@ definitions:
       pid:
         example: 12345
         type: integer
+      progress:
+        $ref: '#/definitions/events.SingboxInstallProgressEvent'
       proxyComponent:
         example: true
+        type: boolean
+      recoveryAvailable:
+        type: boolean
+      removalPending:
         type: boolean
       requiredBytes:
         example: 32145678
@@ -5608,6 +5618,10 @@ definitions:
         type: string
       running:
         example: true
+        type: boolean
+      syncId:
+        type: string
+      syncPending:
         type: boolean
       tunnelCount:
         example: 2
@@ -7134,9 +7148,20 @@ definitions:
     type: object
   api.UpdateApplyData:
     properties:
+      operationId:
+        type: string
       status:
         example: updating
         type: string
+      version:
+        type: string
+    type: object
+  api.UpdateApplyRequest:
+    properties:
+      candidateId:
+        type: string
+    required:
+    - candidateId
     type: object
   api.UpdateApplyResponse:
     properties:
@@ -7167,6 +7192,8 @@ definitions:
       available:
         example: false
         type: boolean
+      candidateId:
+        type: string
       checkedAt:
         example: "2024-01-15T10:00:00Z"
         type: string
@@ -7190,6 +7217,8 @@ definitions:
           the cached and force=true branches of Check (task #559-4, MAJOR-2).
         example: "2024-01-16T05:00:00Z"
         type: string
+      progress:
+        $ref: '#/definitions/events.UpdateProgressEvent'
       upgradeError:
         description: |-
           UpgradeError — строки ошибок opkg, если последнее обновление не
@@ -7206,6 +7235,10 @@ definitions:
         - lock
         example: dns
         type: string
+      upgradeId:
+        type: string
+      upgrading:
+        type: boolean
     type: object
   api.UpdatePeerRequestDTO:
     properties:
@@ -7878,6 +7911,46 @@ definitions:
       sni:
         type: string
     type: object
+  events.SingboxInstallProgressEvent:
+    properties:
+      downloaded:
+        description: bytes received so far
+        type: integer
+      error:
+        type: string
+      op:
+        description: '"install" | "update"'
+        type: string
+      operationId:
+        type: string
+      phase:
+        description: '"download"|"retry"|"activate"|"stop"|"start"|"done"|"error"'
+        type: string
+      retryDelayMs:
+        type: integer
+      retryUntil:
+        type: integer
+      sequence:
+        type: integer
+      total:
+        description: 0 when unknown
+        type: integer
+    type: object
+  events.UpdateProgressEvent:
+    properties:
+      downloaded:
+        type: integer
+      operationId:
+        type: string
+      phase:
+        type: string
+      retryUntil:
+        type: integer
+      sequence:
+        type: integer
+      total:
+        type: integer
+    type: object
   files.Entry:
     properties:
       isDir:
@@ -7899,15 +7972,44 @@ definitions:
         type: boolean
       busyAction:
         type: string
+      download:
+        $ref: '#/definitions/httpdownload.Failure'
       error:
         type: string
+      keepChoiceId:
+        type: string
+      pending:
+        type: boolean
       progress:
         type: number
+      stage:
+        type: string
+    type: object
+  httpdownload.Failure:
+    properties:
+      downloaded:
+        type: integer
+      httpStatus:
+        type: integer
+      reason:
+        type: string
+      retained:
+        type: string
+      retryAfterSeconds:
+        type: integer
+      retryable:
+        type: boolean
+      total:
+        type: integer
     type: object
   install.Status:
     properties:
       binariesPresent:
         description: BinariesPresent — исполняемый бинарь лежит на диске.
+        type: boolean
+      clearBlocked:
+        type: boolean
+      hasDownload:
         type: boolean
       installAvailable:
         description: InstallAvailable — для этой арки есть пин и подключён загрузчик.
@@ -10189,6 +10291,11 @@ paths:
   /firc/upgrade:
     post:
       description: Asynchronous; progress and result are in status.op.
+      parameters:
+      - description: Retire this legacy recovery keeping the current engine
+        in: query
+        name: keepChoiceId
+        type: string
       produces:
       - application/json
       responses:
@@ -11938,6 +12045,43 @@ paths:
       security:
       - CookieAuth: []
       summary: Установить бинарь обфускатора
+      tags:
+      - obfuscator
+  /obfuscator/install/clear:
+    post:
+      consumes:
+      - application/json
+      description: Отклоняется, пока существует хоть один туннель с этим обфускатором,
+        включая выключенные.
+      parameters:
+      - description: Подсистема
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/api.ObfuscatorInstallRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.ObfuscatorInstallResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "405":
+          description: Method Not Allowed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Очистить незавершённую загрузку обфускатора
       tags:
       - obfuscator
   /obfuscator/install/status:
@@ -15178,6 +15322,15 @@ paths:
       - singbox
   /singbox/install:
     post:
+      parameters:
+      - description: Retry only this synchronization task
+        in: query
+        name: syncId
+        type: string
+      - description: Explicitly replace an installed binary
+        in: query
+        name: reinstall
+        type: boolean
       produces:
       - application/json
       responses:
@@ -20346,6 +20499,15 @@ paths:
       - system
   /system/update/apply:
     post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Confirmed package
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/api.UpdateApplyRequest'
       produces:
       - application/json
       responses:
@@ -20358,8 +20520,8 @@ paths:
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "409":
-          description: UPGRADE_IN_PROGRESS — an update is being installed; RESTORE_IN_PROGRESS
-            — a restore is running
+          description: UPDATE_CANDIDATE_CHANGED, UPGRADE_IN_PROGRESS, RESTORE_IN_PROGRESS
+            or MAINTENANCE_IN_PROGRESS
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":

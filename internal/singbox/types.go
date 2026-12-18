@@ -3,6 +3,7 @@ package singbox
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/hoaxisr/awg-manager/internal/events"
 )
 
 // TunnelInfo is the UI-facing summary of one sing-box tunnel.
@@ -94,7 +95,14 @@ type Status struct {
 	UpdateAvailable bool `json:"updateAvailable"`
 	// InstallState классифицирует состояние managed binary относительно
 	// pin-версии и доступного места. UI рендерит на его основе.
-	InstallState string `json:"installState"`
+	Progress          *events.SingboxInstallProgressEvent `json:"progress,omitempty"`
+	RemovalPending    bool                                `json:"removalPending,omitempty"`
+	CleanupPending    bool                                `json:"cleanupPending,omitempty"`
+	RecoveryAvailable bool                                `json:"recoveryAvailable,omitempty"`
+	SyncID            string                              `json:"syncId,omitempty"`
+	SyncPending       bool                                `json:"syncPending,omitempty"`
+	InstallBusy       bool                                `json:"installBusy"`
+	InstallState      string                              `json:"installState"`
 	// RequiredBytes — сколько свободного места нужно гейту установки (байты),
 	// см. installer.RequiredDiskBytes; резерв уже внутри.
 	RequiredBytes int64 `json:"requiredBytes"`

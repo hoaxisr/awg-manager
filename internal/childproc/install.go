@@ -2,15 +2,14 @@ package childproc
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"io"
+	"github.com/hoaxisr/awg-manager/internal/maintenance"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/sys/httpdownload"
 )
 
 // downloadSlack tops up the transfer cap over the expected size so a
@@ -39,8 +38,12 @@ func (e *ChecksumError) Error() string {
 	return fmt.Sprintf("контрольная сумма не совпала (получено %s, ожидалось %s)", e.Got, e.Want)
 }
 
+type pinnedDownloader interface {
+	DownloadPinned(context.Context, string, string, string, int64, int64) error
+}
+
 // Install downloads url into binPath.tmp, verifies its SHA256, chmods it 0755
-// and atomically renames it into place. On any failure the tmp file is removed
+// and atomically renames it into place. A verified candidate survives cancellation
 // and binPath is left untouched. An empty expected sha256hex is treated as a
 // spec misconfiguration and rejected (fail-closed) — installing an unverified
 // executable is never allowed. A SHA256 mismatch is reported as *ChecksumError.
@@ -49,23 +52,45 @@ func Install(ctx context.Context, d Downloader, binPath, url, sha256hex string, 
 		return err
 	}
 	tmp := binPath + ".tmp"
-	_ = os.Remove(tmp)
-	if err := d.DownloadFile(ctx, url, tmp, size+downloadSlack); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("загрузка %s: %w", url, err)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx = httpdownload.VerificationScope(ctx)
+	ready, err := httpdownload.Candidate(ctx, tmp, sha256hex, size, size+downloadSlack)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if pinned, ok := d.(pinnedDownloader); ok && sha256hex != "" {
+			err = pinned.DownloadPinned(ctx, url, tmp, sha256hex, size, size+downloadSlack)
+		} else {
+			err = d.DownloadFile(ctx, url, tmp, size+downloadSlack)
+		}
+		if err != nil {
+			_ = os.Remove(tmp)
+			return fmt.Errorf("загрузка %s: %w", url, err)
+		}
 	}
 	if sha256hex == "" {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("childproc: пустой ожидаемый SHA256 для %s — отказ установки", url)
 	}
-	got, err := sha256File(tmp)
+	got, err := httpdownload.Digest(ctx, tmp)
 	if err != nil {
-		_ = os.Remove(tmp)
+		if _, pinned := d.(pinnedDownloader); pinned && ctx.Err() != nil {
+			return httpdownload.Ready(err, tmp)
+		}
 		return err
 	}
 	if !strings.EqualFold(got, sha256hex) {
 		_ = os.Remove(tmp)
 		return &ChecksumError{Got: got, Want: sha256hex}
+	}
+	if err := maintenance.Commit(ctx); err != nil {
+		return httpdownload.Ready(err, tmp)
 	}
 	if err := os.Chmod(tmp, 0755); err != nil {
 		_ = os.Remove(tmp)
@@ -77,17 +102,4 @@ func Install(ctx context.Context, d Downloader, binPath, url, sha256hex string, 
 		return err
 	}
 	return nil
-}
-
-func sha256File(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }

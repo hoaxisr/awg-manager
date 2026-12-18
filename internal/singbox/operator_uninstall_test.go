@@ -243,3 +243,32 @@ func TestOperator_Cleanup_BrokenTunnelsFileStillRemovesSubscriptionProxies(t *te
 		t.Fatalf("сняты прокси %v, want [7]", proxies.removed)
 	}
 }
+
+func TestOperator_Install_ClientDisconnectDuringCommit(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "sing-box")
+	op := NewOperator(OperatorDeps{Dir: dir, Binary: binary})
+	body := []byte("#!/bin/sh\nexit 0\n")
+	sum := sha256.Sum256(body)
+	inst := installer.New(binary, "test-arch", installer.BinarySpec{
+		Version: "1.2.3", URL: "u", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body)),
+	}, nil)
+	inst.SetFreeDiskFn(func(string) (int64, bool) { return 1 << 30, true })
+	inst.SetDownloader(fileDownloader{body: body})
+	op.SetInstaller(inst)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	last := ""
+	called := false
+	op.SetInstallProgressReporter(func(_, phase string, _, _ int64, _ string, _ int64) {
+		last = phase
+		if phase == "activate" {
+			cancel()
+		}
+	})
+	op.SetSubscriptionProxySync(func(c context.Context) error { called = true; return c.Err() })
+	if e := op.Install(ctx); e != nil || !called || last != "done" {
+		t.Fatal(e, last, called)
+	}
+}

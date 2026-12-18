@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
@@ -6,6 +7,8 @@
 	import ChangelogModal from './ChangelogModal.svelte';
 	import DownloadErrorNotice from '$lib/components/downloads/DownloadErrorNotice.svelte';
 	import { downloadErrorToText } from '$lib/utils/downloadError';
+	import { updateProgress } from '$lib/stores/singboxInstall';
+	import { downloadLabel } from '$lib/utils/downloadProgress';
 	import { formatDate } from '$lib/utils/format';
 	import type { UpdateInfo } from '$lib/types';
 	import { pageState } from './pageState.svelte';
@@ -17,7 +20,44 @@
 	let { updateInfo = $bindable() }: Props = $props();
 
 	// Обновление идёт минуту и дольше — признак переживает уход со вкладки.
-	const op = pageState('update-op', () => ({ checking: false, upgrading: false }));
+	const op = pageState('update-op', () => ({ checking: false, upgrading: false, operationId: '', target: '' }));
+	const remoteBusy = updateProgress.busy;
+	const upgrading = $derived(op.upgrading || ($remoteBusy ?? updateInfo?.upgrading === true));
+	let choice = $state<UpdateInfo | null>(null);
+	let disposed = false;
+	let pollSoon: (() => void) | undefined;
+	let revision = 0;
+	onMount(() => {
+		let timer: ReturnType<typeof setTimeout>;
+		async function observe() {
+			if (disposed) return;
+			if (!op.upgrading && !op.checking) {
+				try {
+					const token = revision;
+					const accept = updateProgress.begin();
+					const info = await api.checkUpdate(false);
+					if (token === revision && !disposed && !op.upgrading && !op.checking && info && accept(info)) {
+						updateInfo = info;
+					}
+				} catch {
+					/* keep last confirmed state */
+				}
+			}
+			if (!disposed) {
+				clearTimeout(timer);
+				timer = setTimeout(observe, upgrading ? 3000 : 15000);
+			}
+		}
+		pollSoon = () => {
+			clearTimeout(timer);
+			timer = setTimeout(observe, 3000);
+		};
+		void observe();
+		return () => {
+			disposed = true;
+			clearTimeout(timer);
+		};
+	});
 	let showConfirm = $state(false);
 	let showChangelog = $state(false);
 
@@ -28,21 +68,29 @@
 				? m.settings_update_failed_hint_space()
 				: updateInfo?.upgradeErrorHint === 'lock'
 					? m.settings_update_failed_hint_lock()
-					: ''
+					: '',
 	);
 
 	const manualCheckTitle = $derived(
-		updateInfo?.available ? m.settings_update_check_newer_title() : m.settings_update_check_title()
+		updateInfo?.available ? m.settings_update_check_newer_title() : m.settings_update_check_title(),
 	);
 	const manualCheckLabel = $derived(
-		op.checking ? m.settings_update_checking() : updateInfo?.available ? m.settings_update_check_again() : m.common_check()
+		op.checking
+			? m.settings_update_checking()
+			: updateInfo?.available
+				? m.settings_update_check_again()
+				: m.common_check(),
 	);
 
 	async function checkForUpdates() {
 		if (op.checking) return;
+		revision++;
 		op.checking = true;
 		try {
-			updateInfo = await api.checkUpdate(true);
+			const accept = updateProgress.begin();
+			const fresh = await api.checkUpdate(true);
+			if (!accept(fresh)) return;
+			updateInfo = fresh;
 			if (updateInfo.error) {
 				notifications.error(m.settings_update_check_failed({ error: downloadErrorToText(updateInfo.error) }));
 			} else if (updateInfo.available) {
@@ -61,13 +109,30 @@
 	}
 
 	function confirmUpgrade() {
-		if (op.checking || !updateInfo?.available) return;
+		if (upgrading || op.checking || !updateInfo?.available) return;
+		if (!updateInfo.candidateId) {
+			notifications.error(m.settings_candidate_changed());
+			return;
+		}
+		choice = { ...updateInfo };
 		showConfirm = true;
 	}
 
 	async function applyUpgrade() {
-		if (op.checking || !updateInfo?.available) return;
+		if (upgrading || op.checking) return;
 		showConfirm = false;
+		if (!updateInfo?.available) {
+			notifications.error(m.settings_candidate_changed());
+			return;
+		}
+		const selected = choice;
+		if (!selected?.candidateId || selected.candidateId !== updateInfo.candidateId) {
+			notifications.error(m.settings_candidate_changed());
+			return;
+		}
+		op.target = selected.latestVersion ?? '';
+		op.operationId = '';
+		revision++;
 		op.upgrading = true;
 
 		// Capture instanceId before upgrade to detect restart
@@ -75,11 +140,39 @@
 		try {
 			const status = await api.getBootStatus();
 			previousInstanceId = status.instanceId;
-		} catch { /* proceed anyway */ }
+		} catch {
+			/* proceed anyway */
+		}
 
 		try {
-			await api.applyUpdate();
+			if ($remoteBusy || disposed || selected.candidateId !== updateInfo?.candidateId) {
+				op.upgrading = false;
+				return;
+			}
+			const accepted = await api.applyUpdate(selected.candidateId);
+			op.operationId = accepted.operationId;
+			op.target = accepted.version ?? op.target;
 		} catch (e) {
+			const code = (e as { body?: { code?: string } })?.body?.code;
+			if (code === 'UPDATE_CANDIDATE_CHANGED' || code === 'UPDATE_CONFIRMATION_REQUIRED') {
+				op.upgrading = false;
+				notifications.error(m.settings_candidate_changed());
+				await checkForUpdates();
+				return;
+			}
+			if (code === 'MAINTENANCE_IN_PROGRESS') {
+				op.upgrading = false;
+				notifications.error(m.settings_maintenance_busy());
+				return;
+			}
+			if (code === 'UPGRADE_IN_PROGRESS') {
+				updateProgress.conflict();
+				pollSoon?.();
+				op.upgrading = false;
+				void updateProgress.refresh();
+				return;
+			}
+			void updateProgress.refresh();
 			notifications.error(m.settings_update_start_failed({ error: downloadErrorToText(e) }));
 			op.upgrading = false;
 			return;
@@ -87,14 +180,32 @@
 
 		// Poll boot-status (public endpoint — no auth, no connection-lost callbacks).
 		// Detect restart via instanceId change, then reload to pick up new frontend.
-		// opkg update перед установкой удлиняет её — ждём до двух минут.
+		// Ждём до двух минут с последнего подтверждения работы установщика.
 		const maxAttempts = 60;
 
 		for (let i = 0; i < maxAttempts; i++) {
-			await new Promise(r => setTimeout(r, 2000));
+			await new Promise((r) => setTimeout(r, 2000));
 			try {
 				const status = await api.getBootStatus();
+				const accept = updateProgress.begin();
 				if (status.instanceId !== previousInstanceId && !status.initializing) {
+					const info = await api.checkUpdate(false);
+					if (!accept(info) || info.upgrading) {
+						i = -1;
+						continue;
+					}
+					if (op.operationId && info.upgradeId && op.operationId !== info.upgradeId) {
+						updateInfo = info;
+						op.upgrading = false;
+						notifications.info(m.settings_candidate_changed());
+						return;
+					}
+					if (info.upgradeError || (op.target && info.currentVersion !== op.target)) {
+						updateInfo = info;
+						notifications.error(m.settings_update_failed());
+						op.upgrading = false;
+						return;
+					}
 					window.location.reload();
 					return;
 				}
@@ -102,9 +213,19 @@
 					// Демон прежний: opkg мог отказать до остановки старой версии.
 					// Прошлую причину сервер сбросил при запуске, так что любая — эта.
 					const info = await api.checkUpdate(false);
-					if (info.upgradeError) {
+					if (!accept(info) || info.upgrading) {
+						i = -1;
+						continue;
+					}
+					if (op.operationId && info.upgradeId && op.operationId !== info.upgradeId) {
 						updateInfo = info;
-						notifications.error(m.settings_update_failed());
+						op.upgrading = false;
+						notifications.info(m.settings_candidate_changed());
+						return;
+					}
+					if (info.upgradeError || info.currentVersion === op.target) {
+						updateInfo = info;
+						if (info.upgradeError) notifications.error(m.settings_update_failed());
 						op.upgrading = false;
 						return;
 					}
@@ -121,9 +242,9 @@
 
 <div class="setting-row">
 	<div class="flex flex-col gap-1">
-		{#if op.upgrading}
+		{#if upgrading}
 			<span class="font-medium update-status">
-				{m.settings_update_in_progress()}
+				{downloadLabel($updateProgress ?? ($remoteBusy === undefined ? updateInfo?.progress : null) ?? null) || m.settings_update_in_progress()}
 			</span>
 		{:else if updateInfo?.available}
 			<span class="font-medium update-available">
@@ -136,7 +257,7 @@
 				{m.settings_update_latest()}
 			</span>
 		{/if}
-		{#if updateInfo && !op.upgrading}
+		{#if updateInfo && !upgrading}
 			<span class="setting-description">
 				{m.settings_update_checked({ version: updateInfo.currentVersion, date: formatDate(updateInfo.checkedAt) })}
 			</span>
@@ -146,7 +267,7 @@
 				{updateInfo.warning}
 			</span>
 		{/if}
-		{#if updateInfo?.upgradeError && !op.upgrading}
+		{#if updateInfo?.upgradeError && !upgrading}
 			<span class="font-medium update-failed">{m.settings_update_failed()}</span>
 			{#if failureHint}
 				<span class="setting-description">{failureHint}</span>
@@ -155,7 +276,7 @@
 		{/if}
 	</div>
 	<div class="setting-actions">
-		{#if op.upgrading}
+		{#if upgrading}
 			<div class="update-spinner"></div>
 		{:else}
 			{#if updateInfo?.currentVersion}
@@ -198,12 +319,12 @@
 	onclose={() => showConfirm = false}
 >
 	<p class="modal-text">
-		{m.settings_update_confirm_text({ version: updateInfo?.latestVersion ?? '' })}
+		{m.settings_update_confirm_text({ version: choice?.latestVersion ?? '' })}
 	</p>
 
 	{#snippet actions()}
 		<Button variant="secondary" size="md" onclick={() => showConfirm = false}>{m.common_cancel()}</Button>
-		<Button variant="primary" size="md" onclick={applyUpgrade}>{m.common_update()}</Button>
+		<Button variant="primary" size="md" onclick={applyUpgrade} disabled={upgrading}>{m.common_update()}</Button>
 	{/snippet}
 </Modal>
 

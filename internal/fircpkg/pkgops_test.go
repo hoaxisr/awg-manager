@@ -328,7 +328,7 @@ func TestUpgrade_SyncsFlagToEngineStateFirst(t *testing.T) {
 			}
 			h.wait(t)
 			flag := map[string]string{"sing-box": "autostart:off", "firc": "autostart:on"}[engine]
-			if want := []string{flag, "fetch", "install:/tmp/firc_new.ipk"}; !slices.Equal(h.calls, want) {
+			if want := []string{"fetch", flag, "install:/tmp/firc_new.ipk"}; !slices.Equal(h.calls, want) {
 				t.Fatalf("calls = %v, want %v", h.calls, want)
 			}
 			if st := m.Status(); st.Error != "" || h.running != (engine == "firc") {
@@ -851,3 +851,171 @@ func TestManager_ProgressPublishThrottled(t *testing.T) {
 		t.Fatalf("подсказки на %v, want %v", pubs, want)
 	}
 }
+
+func TestUpgradeNetworkDeadlineAndStateChange(t *testing.T) {
+	h := newOpsHost(t, StateReady)
+	h.engineName = "sing-box"
+	m := h.manager()
+	m.fetch = func(ctx context.Context) (string, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) < 2*time.Hour {
+			t.Error("short budget")
+		}
+		if err := m.StartUninstall(); !errors.Is(err, ErrBusy) {
+			t.Error("second package operation", err)
+		}
+		release, ok := h.engine.TryLock()
+		if !ok {
+			t.Error("engine held during fetch")
+			return "", ErrBusy
+		}
+		h.engineName = "firc"
+		release()
+		return "unused.ipk", nil
+	}
+	if e := m.StartUpgrade(); e != nil {
+		t.Fatal(e)
+	}
+	h.wait(t)
+	if m.Status().Error == "" || len(h.calls) != 0 {
+		t.Fatal(m.Status(), h.calls)
+	}
+}
+
+func TestShutdownCancelsFircFetch(t *testing.T) {
+	h := newOpsHost(t, StateReady)
+	h.engineName = "sing-box"
+	m := h.manager()
+	entered := make(chan struct{})
+	m.fetch = func(ctx context.Context) (string, error) { close(entered); <-ctx.Done(); return "", ctx.Err() }
+	if e := m.StartUpgrade(); e != nil {
+		t.Fatal(e)
+	}
+	<-entered
+	m.Shutdown()
+	if m.Status().Busy || len(h.calls) != 0 {
+		t.Fatal(m.Status(), h.calls)
+	}
+}
+
+type reviewNoChange struct{ *opsHost }
+
+func (o reviewNoChange) Install(context.Context, string) error { return nil }
+func TestUnsupportedInstallNoChangePreservesCandidate(t *testing.T) {
+	h, _ := unsupportedRunning(t, false)
+	m := h.manager()
+	m.o = reviewNoChange{h}
+	path := filepath.Join(t.TempDir(), "firc.ipk")
+	if e := os.WriteFile(path, []byte("ready"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	m.fetch = func(context.Context) (string, error) { return path, nil }
+	if e := m.StartUpgrade(); e != nil {
+		t.Fatal(e)
+	}
+	h.wait(t)
+	_, e := os.Stat(path)
+	if e != nil || m.Status().Error == "" {
+		t.Fatal(e, m.Status())
+	}
+}
+func TestUpgradeFailAfterStopRestoresRunning(t *testing.T) {
+	h := newOpsHost(t, StateReady)
+	h.engineName = "firc"
+	h.running = true
+	h.autostart = true
+	m := h.manager()
+	m.o = reviewStops{h}
+	if e := m.StartUpgrade(); e != nil {
+		t.Fatal(e)
+	}
+	h.wait(t)
+	if !h.running || !h.autostart || m.Status().Error == "" {
+		t.Fatal(h.calls)
+	}
+}
+
+type reviewStops struct{ *opsHost }
+
+func (o reviewStops) Install(context.Context, string) error {
+	o.running = false
+	return errors.New("install failed after stop")
+}
+
+type versionRecorder struct {
+	*opsHost
+	installed []string
+}
+
+func (v *versionRecorder) Install(_ context.Context, path string) error {
+	v.installed = append(v.installed, path)
+	return nil
+}
+func TestUpgradeRequiresRequestedVersion(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		h := newOpsHost(t, StateReady)
+		m := h.manager()
+		v := &versionRecorder{opsHost: h}
+		m.o = v
+		path := filepath.Join(t.TempDir(), "candidate.ipk")
+		if !missing {
+			if e := os.WriteFile(path, []byte("ipk"), 0600); e != nil {
+				t.Fatal(e)
+			}
+		}
+		m.SetVersionedFetch(func(context.Context) (string, string, error) { return path, "99.99.99", nil })
+		if e := m.StartUpgrade(); e != nil {
+			t.Fatal(e)
+		}
+		h.wait(t)
+		st := m.Status()
+		if missing {
+			if st.Error == "" || len(v.installed) != 0 {
+				t.Fatal(st, v.installed)
+			}
+			continue
+		}
+		if !slices.Equal(v.installed, []string{path}) || !strings.Contains(st.Error, "expected 99.99.99, installed 1.0") || st.Pending {
+			t.Fatal(st, v.installed)
+		}
+		if _, e := os.Stat(path); e != nil {
+			t.Fatal(e)
+		}
+	}
+}
+
+func TestCandidateAfterStateChange(t *testing.T) {
+	for _, mode := range []string{"verified", "no-pin", "missing", "changed"} {
+		h := newOpsHost(t, StateReady)
+		m := h.manager()
+		path := t.TempDir() + "/test.ipk"
+		m.SetCandidateFetch(func(context.Context, string) (Candidate, error) {
+			h.running = !h.running
+			sum := fmt.Sprintf("%x", sha256.Sum256([]byte("ipk")))
+			if mode == "no-pin" {
+				sum = ""
+			}
+			if mode == "changed" {
+				sum = fmt.Sprintf("%x", sha256.Sum256([]byte("old")))
+			}
+			var e error
+			if mode != "missing" {
+				e = os.WriteFile(path, []byte("ipk"), 0600)
+			}
+			return Candidate{Path: path, Version: "9", SHA: sum, Size: 3}, e
+		})
+		if e := m.StartUpgrade(); e != nil {
+			t.Fatal(e)
+		}
+		h.wait(t)
+		st := m.Status()
+		if st.Stage != "prepare" || st.Error == "" || st.Pending || st.Busy || len(h.calls) != 0 {
+			t.Fatal(mode, st, h.calls)
+		}
+		if (mode == "verified") != (st.Download != nil && st.Download.Retained == "ready" && st.Download.Downloaded == 3) {
+			t.Fatal(mode, st)
+		}
+	}
+}
+
+func (h *opsHost) Configured(context.Context, string) bool { return true }

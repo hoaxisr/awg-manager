@@ -393,6 +393,9 @@ var nonPatchableSettings = map[string]struct{}{
 	// fircWebUiOffByPanel — отметка ядра firc (markWebUIOff Manager'а); пишется
 	// ТОЛЬКО проводкой пакета firc.
 	"fircWebUiOffByPanel": {},
+	// Only the engine transaction may bind a selection to its recovery journal.
+	"fircAdoptionId":     {},
+	"fircChoiceRevision": {},
 	// routesMigrationOffered — отметка «перенос правил NDMS в firc решён»;
 	// пишется ТОЛЬКО routesmigrate.Runner. Сброс общим PATCH вернул бы окно
 	// переноса уже без файлов правил.

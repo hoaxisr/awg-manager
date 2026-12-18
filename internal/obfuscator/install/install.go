@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/hoaxisr/awg-manager/internal/maintenance"
+	"github.com/hoaxisr/awg-manager/internal/sys/httpdownload"
 	"io"
 	"os"
 	"path/filepath"
@@ -47,6 +49,8 @@ type Deps struct {
 
 // Status — статус установки одной подсистемы. Имена полей — контракт фронта.
 type Status struct {
+	ClearBlocked bool `json:"clearBlocked,omitempty"`
+	HasDownload  bool `json:"hasDownload,omitempty"`
 	// BinariesPresent — исполняемый бинарь лежит на диске.
 	BinariesPresent bool `json:"binariesPresent"`
 	// InstallAvailable — для этой арки есть пин и подключён загрузчик.
@@ -74,9 +78,10 @@ type subsys struct {
 	spec *BinarySpec
 
 	// Кеш сверки бинаря с пином (см. binaryMatchesSpec).
-	matchMu  sync.Mutex
-	matchKey string
-	matchVal bool
+	matchMu   sync.Mutex
+	matchKey  string
+	matchFile os.FileInfo
+	matchVal  bool
 
 	installMu sync.Mutex
 }
@@ -112,6 +117,11 @@ func archSpec(table map[string]BinarySpec, arch string) *BinarySpec {
 // если бинаря нет или он не совпадает с пином, докачивает. Установка
 // сериализована: второй параллельный вызов получает отказ.
 func (s *Service) EnsureInstalled(ctx context.Context, subsystem string) (string, error) {
+	ctx, leave, err := maintenance.Default.Begin(ctx, true)
+	if err != nil {
+		return "", err
+	}
+	defer leave()
 	sub, err := s.pick(subsystem)
 	if err != nil {
 		return "", err
@@ -127,6 +137,46 @@ func (s *Service) EnsureInstalled(ctx context.Context, subsystem string) (string
 	}
 	defer sub.installMu.Unlock()
 
+	if sub.binaryMatchesSpec() {
+		return sub.bin, nil
+	}
+	if st, e := os.Lstat(sub.bin); e == nil {
+		if !st.Mode().IsRegular() {
+			return "", errors.New("неподходящий тип файла бинарника")
+		}
+		if st.Mode().Perm()&0111 == 0 {
+			valid, e := httpdownload.Candidate(ctx, sub.bin, sub.spec.SHA256, sub.spec.Size, sub.spec.Size)
+			if e != nil {
+				return "", e
+			}
+			if valid {
+				f, e := os.Open(sub.bin)
+				if e != nil {
+					return "", e
+				}
+				defer f.Close()
+				now, e := f.Stat()
+				if e != nil {
+					return "", e
+				}
+				if !os.SameFile(st, now) || st.Size() != now.Size() || !st.ModTime().Equal(now.ModTime()) {
+					return "", errors.New("бинарник изменился")
+				}
+				if e = maintenance.Commit(ctx); e != nil {
+					return "", e
+				}
+				if e = f.Chmod(0755); e != nil {
+					return "", e
+				}
+				if !sub.binaryMatchesSpec() {
+					return "", errors.New("не удалось подтвердить исполняемый файл")
+				}
+				return sub.bin, nil
+			}
+		}
+	} else if !os.IsNotExist(e) {
+		return "", e
+	}
 	err = childproc.Install(ctx, s.deps.Downloader, sub.bin, sub.spec.URL, sub.spec.SHA256, sub.spec.Size)
 	var ce *childproc.ChecksumError
 	if errors.As(err, &ce) {
@@ -150,6 +200,12 @@ func (s *Service) Status(subsystem string) (Status, error) {
 		InstallAvailable: sub.spec != nil && s.deps.Downloader != nil,
 		Installing:       sub.isBusy(),
 	}
+	if reader, ok := s.deps.Downloader.(interface{ HasRemainder(string) bool }); ok && !st.BinariesPresent {
+		st.HasDownload = reader.HasRemainder(sub.bin + ".tmp")
+		_, statErr := os.Lstat(sub.bin)
+		_, cleaner := s.deps.Downloader.(interface{ DiscardPartial(string) error })
+		st.ClearBlocked = st.HasDownload && (!os.IsNotExist(statErr) || !cleaner || s.deps.InstanceCount == nil)
+	}
 	if sub.spec != nil {
 		st.InstallVersion = sub.spec.Version
 	}
@@ -163,6 +219,8 @@ func (s *Service) Status(subsystem string) (Status, error) {
 		// статус опрашивается постоянно.
 		if n, err := s.deps.InstanceCount(sub.name); err == nil {
 			st.Instances = n
+		} else if st.HasDownload {
+			st.ClearBlocked = true
 		}
 	}
 	return st, nil
@@ -172,7 +230,18 @@ func (s *Service) Status(subsystem string) (Status, error) {
 // обфускатором, включая выключенные, — снятый из-под живой записи бинарь
 // оставил бы туннель, который нечем запустить. Без счётчика удаление не
 // пускается (fail-closed). Идемпотентно: отсутствующий файл не ошибка.
-func (s *Service) Uninstall(subsystem string) error {
+func (s *Service) Uninstall(subsystem string) error     { return s.remove(subsystem, false) }
+func (s *Service) ClearDownload(subsystem string) error { return s.remove(subsystem, true) }
+func (s *Service) remove(subsystem string, partialOnly bool) error {
+	ctx := context.Background()
+	ctx, leave, err := maintenance.Default.Begin(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	if err := maintenance.Commit(ctx); err != nil {
+		return err
+	}
 	sub, err := s.pick(subsystem)
 	if err != nil {
 		return err
@@ -193,6 +262,23 @@ func (s *Service) Uninstall(subsystem string) error {
 	}
 	if n > 0 {
 		return fmt.Errorf("%w: их %d", ErrInstancesExist, n)
+	}
+	if partialOnly {
+		if _, e := os.Lstat(sub.bin); e == nil {
+			return errors.New("бинарь уже установлен, обновите статус")
+		} else if !os.IsNotExist(e) {
+			return e
+		}
+	}
+	if cleaner, ok := s.deps.Downloader.(interface{ DiscardPartial(string) error }); ok {
+		if err := cleaner.DiscardPartial(sub.bin + ".tmp"); err != nil {
+			return err
+		}
+		if partialOnly {
+			return nil
+		}
+	} else if partialOnly {
+		return errors.New("очистка загрузки недоступна")
 	}
 	if err := os.Remove(sub.bin); err != nil && !os.IsNotExist(err) {
 		return err
@@ -221,8 +307,8 @@ func (sub *subsys) isBusy() bool {
 
 // binaryPresent — по пути лежит исполняемый обычный файл.
 func binaryPresent(path string) bool {
-	st, err := os.Stat(path)
-	return err == nil && !st.IsDir() && st.Mode().Perm()&0111 != 0
+	st, err := os.Lstat(path)
+	return err == nil && st.Mode().IsRegular() && st.Size() > 0 && st.Mode().Perm()&0111 != 0
 }
 
 // binaryMatchesSpec — совпадает ли бинарь на диске с SHA256 из пина сборки.
@@ -237,16 +323,20 @@ func (sub *subsys) binaryMatchesSpec() bool {
 	if sub.spec == nil || sub.spec.SHA256 == "" {
 		return false
 	}
+	st, e := os.Lstat(sub.bin)
+	if e != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 || st.Size() == 0 {
+		return false
+	}
 	key := sub.spec.SHA256 + "|" + fileFingerprint(sub.bin)
 
 	sub.matchMu.Lock()
 	defer sub.matchMu.Unlock()
-	if key == sub.matchKey {
+	if key == sub.matchKey && sub.matchFile != nil && os.SameFile(st, sub.matchFile) {
 		return sub.matchVal
 	}
 	got, err := sha256File(sub.bin)
 	match := err == nil && strings.EqualFold(got, sub.spec.SHA256)
-	sub.matchKey, sub.matchVal = key, match
+	sub.matchKey, sub.matchVal, sub.matchFile = key, match, st
 	return match
 }
 

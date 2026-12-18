@@ -2,7 +2,13 @@ package installer
 
 import (
 	"context"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"github.com/hoaxisr/awg-manager/internal/maintenance"
+	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/sys/httpdownload"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -29,6 +35,9 @@ var defaultOpkgListInstalled = func(ctx context.Context) (string, error) {
 	cmd := exec.CommandContext(ctx, "opkg", "list-installed")
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if err != nil {
 		return "", err
 	}
@@ -39,20 +48,26 @@ var defaultOpkgListInstalled = func(ctx context.Context) (string, error) {
 // in the opkg database. False on systems without opkg, on errors, or
 // when the package is absent.
 func (i *Installer) IsLegacyOpkgInstalled(ctx context.Context) bool {
+	ok, _ := i.LegacyInstalled(ctx)
+	return ok
+}
+
+// LegacyInstalled distinguishes absence from a failed package query.
+func (i *Installer) LegacyInstalled(ctx context.Context) (bool, error) {
 	list := i.opkgListInstalled
 	if list == nil {
 		list = defaultOpkgListInstalled
 	}
 	out, err := list(ctx)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "sing-box-naive ") {
-			return true
+		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == "sing-box-naive" {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // defaultOpkgRemove invokes `opkg remove sing-box-naive`. Overridable
@@ -69,61 +84,114 @@ var defaultOpkgRemove = func(ctx context.Context) error {
 	return nil
 }
 
-// Migrate orchestrates the legacy → managed transition. Sequence:
-// download+verify → stop → opkg-remove → activate → start.
-// (Download() does SHA256 verification before returning — there is no
-// separate verify step that could be reordered.)
-//
-// Aborts BEFORE opkg-remove on download or verification failure so a
-// flaky network does not strand the user without a working sing-box.
-// The opkg-remove error is logged but is NOT fatal — the managed
-// binary is activated regardless, so the user ends up with our binary
-// even if opkg lock contention prevented removing the legacy package
-// (a follow-up boot can clean it up).
-//
-// Idempotent: when the managed binary is already in place Migrate returns
-// nil without side effects.
-func (i *Installer) Migrate(ctx context.Context, lc Lifecycle) error {
-	if i.HasManagedBinary() {
-		i.appLog.Info("migrate", "", "managed binary already present, skipping")
+// A marker is written before the swap, so even a crash immediately after
+// rename can be reconciled. A managed binary alone never authorizes removal.
+func (i *Installer) journal() string { return i.binaryPath + ".migration.tmp" }
+func (i *Installer) ClearMigration() error {
+	e := os.Remove(i.journal())
+	if errors.Is(e, os.ErrNotExist) {
 		return nil
 	}
-
-	i.appLog.Info("migrate", "", "starting auto-migration from sing-box-naive opkg package")
-
-	tmp, err := i.Download(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("download: %w", err)
+	return e
+}
+func (i *Installer) PendingMigration() (bool, error) {
+	b, e := os.ReadFile(i.journal())
+	if errors.Is(e, os.ErrNotExist) {
+		return false, nil
 	}
-
-	if err := lc.Stop(ctx); err != nil {
-		i.appLog.Warn("migrate", "", fmt.Sprintf("Lifecycle.Stop error (continuing): %v", err))
-		// Best-effort — even if we can't stop the legacy proc, continue.
+	if e != nil {
+		return false, e
 	}
-
+	if sum, e := hex.DecodeString(string(b)); e != nil || len(sum) != 32 {
+		return false, errors.New("migration candidate changed; verify legacy and managed installations manually")
+	}
+	return true, nil
+}
+func (i *Installer) Migrate(ctx context.Context, lc Lifecycle) error {
+	pending, e := i.PendingMigration()
+	if e != nil {
+		return e
+	}
+	if i.HasManagedBinary() {
+		if !pending {
+			return nil
+		}
+		sum, e := httpdownload.Digest(ctx, i.binaryPath)
+		if e != nil {
+			return e
+		}
+		record, e := os.ReadFile(i.journal())
+		if e != nil {
+			return e
+		}
+		if !strings.EqualFold(sum, string(record)) {
+			return errors.New("managed file changed during migration; legacy retained")
+		}
+	} else {
+		tmp, e := i.Download(ctx, nil)
+		if e != nil {
+			return fmt.Errorf("download: %w", e)
+		}
+		if e = ctx.Err(); e != nil {
+			return e
+		}
+		if e = storage.AtomicWritePerm(i.journal(), []byte(i.spec.SHA256), 0600); e != nil {
+			return e
+		}
+		if e = maintenance.Commit(ctx); e != nil {
+			return e
+		}
+		if e = i.ActivationSpace(tmp); e != nil {
+			return e
+		}
+		commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), opkgTimeout+time.Minute)
+		defer cancel()
+		if e = lc.Stop(commit); e != nil {
+			return fmt.Errorf("stop before migration: %w", e)
+		}
+		if e = i.Activate(tmp); e != nil {
+			return fmt.Errorf("activate: %w; legacy retained, check its service before retry", e)
+		}
+		ctx = commit
+	}
+	if e = maintenance.Commit(ctx); e != nil {
+		return e
+	}
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), opkgTimeout+time.Minute)
+	defer cancel()
+	// The production lifecycle verifies the executable even on a cleanup retry.
+	if e = lc.Start(finish); e != nil {
+		return fmt.Errorf("start managed binary (legacy package retained): %w", e)
+	}
 	remove := i.opkgRemove
 	if remove == nil {
 		remove = defaultOpkgRemove
 	}
-	if err := remove(ctx); err != nil {
-		// opkg may be locked; we still want to land the managed binary.
-		i.appLog.Warn("migrate", "opkg", err.Error())
+	if e = remove(finish); e != nil {
+		i.appLog.Warn("migrate", "opkg", "legacy cleanup pending: "+e.Error())
+		return nil
 	}
+	return i.ClearMigration()
+}
 
-	if err := i.Activate(tmp); err != nil {
-		// Critical state: opkg-remove ran (or was attempted) and the
-		// managed binary failed to land. The user has no working
-		// sing-box until they retry install. Loud-log so the failure
-		// is unmistakable in /logs.
-		i.appLog.Error("migrate", "", fmt.Sprintf("CRITICAL: legacy package removed but managed binary activation failed — no sing-box available until reinstall: %v", err))
-		return fmt.Errorf("activate: %w", err)
+func (i *Installer) MigrationDigest() (string, error) {
+	pending, e := i.PendingMigration()
+	if e != nil || !pending {
+		return "", e
 	}
-
-	if err := lc.Start(ctx); err != nil {
-		i.appLog.Warn("migrate", "", fmt.Sprintf("Lifecycle.Start failed after activation: %v", err))
-		return fmt.Errorf("start: %w", err)
+	b, e := os.ReadFile(i.journal())
+	return string(b), e
+}
+func (i *Installer) BindMigration(previous, target string) error {
+	current, e := i.MigrationDigest()
+	if e != nil {
+		return e
 	}
-
-	i.appLog.Info("migrate", "", "migration complete")
-	return nil
+	if current == "" || strings.EqualFold(current, target) {
+		return nil
+	}
+	if !strings.EqualFold(current, previous) {
+		return errors.New("migration changed before activation")
+	}
+	return storage.AtomicWritePerm(i.journal(), []byte(target), 0600)
 }

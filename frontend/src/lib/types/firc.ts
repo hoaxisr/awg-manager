@@ -92,6 +92,10 @@ export type FircPkgState = 'absent' | 'ready' | 'unsupported';
 
 /** Ход операции с пакетом: установка, обновление, удаление. */
 export interface FircOpStatus {
+ keepChoiceId?: string;
+ pending?: boolean;
+ stage?: string;
+ download?: { reason: string; retained?: string; downloaded: number; total: number; retryable: boolean; retryAfterSeconds?: number; httpStatus?: number };
 	busy: boolean;
 	busyAction: string;
 	progress: number;

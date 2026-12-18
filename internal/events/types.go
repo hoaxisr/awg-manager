@@ -1,5 +1,12 @@
 package events
 
+import (
+	"crypto/rand"
+	"encoding/hex"
+)
+
+func OperationID() string { var id [12]byte; rand.Read(id[:]); return hex.EncodeToString(id[:]) }
+
 // Event represents a server-sent event.
 type Event struct {
 	ID   uint64 `json:"-"`    // monotonic, sent as SSE "id:" field
@@ -96,16 +103,32 @@ type GeoDownloadProgressEvent struct {
 	Error      string `json:"error,omitempty"`
 }
 
+// UpdateProgressEvent reports package transfer progress before opkg runs.
+type UpdateProgressEvent struct {
+	OperationID string `json:"operationId,omitempty"`
+	Sequence    uint64 `json:"sequence,omitempty"`
+	RetryUntil  int64  `json:"retryUntil,omitempty"`
+
+	Phase      string `json:"phase"`
+	Downloaded int64  `json:"downloaded"`
+	Total      int64  `json:"total"`
+}
+
 // SingboxInstallProgressEvent reports lifecycle of an Install or Update
 // flow for the managed sing-box binary. Total may be 0 when the server
-// didn't send Content-Length. Byte counters are populated only for the
-// "download" phase; later phases report progress purely by name.
+// didn't send Content-Length. Byte counters are populated during
+// "download" and "retry"; later phases report progress purely by name.
 type SingboxInstallProgressEvent struct {
-	Op         string `json:"op"`         // "install" | "update"
-	Phase      string `json:"phase"`      // "download"|"activate"|"stop"|"start"|"done"|"error"
-	Downloaded int64  `json:"downloaded"` // bytes received so far (download phase only)
-	Total      int64  `json:"total"`      // 0 when unknown
-	Error      string `json:"error,omitempty"`
+	OperationID string `json:"operationId,omitempty"`
+	Sequence    uint64 `json:"sequence,omitempty"`
+	RetryUntil  int64  `json:"retryUntil,omitempty"`
+
+	RetryDelayMs int64  `json:"retryDelayMs,omitempty"`
+	Op           string `json:"op"`         // "install" | "update"
+	Phase        string `json:"phase"`      // "download"|"retry"|"activate"|"stop"|"start"|"done"|"error"
+	Downloaded   int64  `json:"downloaded"` // bytes received so far
+	Total        int64  `json:"total"`      // 0 when unknown
+	Error        string `json:"error,omitempty"`
 }
 
 // ResourceInvalidatedEvent is the single state-invalidation hint.

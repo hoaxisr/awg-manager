@@ -28,7 +28,9 @@ export class SingboxClient extends RoutingClient {
 	// ─────────────────────────────────────────────
 
 	async singboxGetStatus(): Promise<SingboxStatus> {
-		return this.request('/singbox/status');
+		return this.request('/singbox/status', {
+   signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(12000) : undefined,
+  });
 	}
 
 	async singboxGetClientsByIP(): Promise<{ clientsByIP: Record<string, string> }> {
@@ -96,8 +98,9 @@ export class SingboxClient extends RoutingClient {
 		return { ok, total: ids.length };
 	}
 
-	async singboxInstall(): Promise<SingboxStatus> {
-		return this.request('/singbox/install', { method: 'POST' });
+	async singboxInstall(syncId?: string, reinstall = false): Promise<SingboxStatus> {
+		const query = syncId === undefined ? (reinstall ? '?reinstall=true' : '') : '?syncId=' + encodeURIComponent(syncId);
+		return this.request('/singbox/install' + query, { method: 'POST' });
 	}
 
 	/**

@@ -26,7 +26,10 @@ func (a *singboxUpdaterAdapter) UpdateStatus(ctx context.Context) (installed, up
 }
 
 func (a *singboxUpdaterAdapter) Update(ctx context.Context) error {
-	err := a.op.Update(ctx)
+	return a.UpdateIf(ctx, nil)
+}
+func (a *singboxUpdaterAdapter) UpdateIf(ctx context.Context, allowed func() error) error {
+	err := a.op.UpdateIf(ctx, allowed)
 	if errors.Is(err, singbox.ErrInstallInProgress) {
 		return updater.ErrSingboxInstallInProgress
 	}

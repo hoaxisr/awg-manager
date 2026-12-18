@@ -50,6 +50,8 @@ type ResponseMeta struct {
 }
 
 type FileRequest struct {
+	Resume        *ResumePolicy
+	ExpectedBytes int64 // optional exact length for ordinary atomic downloads
 	Request
 	DestPath     string
 	TempPath     string
@@ -151,6 +153,10 @@ func (s *Service) DownloadFile(ctx context.Context, req FileRequest) (FileResult
 		return FileResult{}, fmt.Errorf("max file bytes must be > 0")
 	}
 
+	if req.Resume != nil {
+		return s.resume(ctx, req)
+	}
+
 	lease, err := s.ResolveClient(ctx, req.RouteOverride)
 	if err != nil {
 		return FileResult{}, fmt.Errorf("resolve download route: %w", err)
@@ -197,6 +203,9 @@ func (s *Service) DownloadFile(ctx context.Context, req FileRequest) (FileResult
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return result, fmt.Errorf("download via %s: status %d: %s", lease.Route.DisplayName(), resp.StatusCode, strings.TrimSpace(string(snippet)))
 	}
+	if req.ExpectedBytes > 0 && resp.ContentLength >= 0 && resp.ContentLength != req.ExpectedBytes {
+		return result, fmt.Errorf("unexpected size: got %d, want %d", resp.ContentLength, req.ExpectedBytes)
+	}
 	if resp.ContentLength > req.MaxFileBytes {
 		return result, fmt.Errorf("download via %s: content-length %d exceeds limit %d", lease.Route.DisplayName(), resp.ContentLength, req.MaxFileBytes)
 	}
@@ -240,6 +249,9 @@ func (s *Service) DownloadFile(ctx context.Context, req FileRequest) (FileResult
 	if err != nil {
 		result.Size = written
 		return result, fmt.Errorf("download via %s: write file: %w", lease.Route.DisplayName(), err)
+	}
+	if req.ExpectedBytes > 0 && written != req.ExpectedBytes {
+		return result, fmt.Errorf("unexpected size: got %d, want %d", written, req.ExpectedBytes)
 	}
 	if written > req.MaxFileBytes {
 		result.Size = written

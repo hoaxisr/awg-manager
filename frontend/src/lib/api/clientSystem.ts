@@ -209,11 +209,13 @@ export class SystemClient extends TunnelsClient {
 
 	async checkUpdate(force = false): Promise<UpdateInfo> {
 		const query = force ? '?force=true' : '';
-		return this.request(`/system/update/check${query}`);
+		return this.request(`/system/update/check${query}`, {
+			signal: !force && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(12000) : undefined,
+		});
 	}
 
-	async applyUpdate(): Promise<{ status: string }> {
-		return this.request('/system/update/apply', { method: 'POST' });
+	async applyUpdate(candidateId: string): Promise<{ status: string; operationId: string; version: string }> {
+		return this.request('/system/update/apply', { method: 'POST', body: JSON.stringify({ candidateId }) });
 	}
 
 	async getUpdateChangelog(from: string, to: string): Promise<{ entries: ChangelogEntry[] }> {
@@ -274,6 +276,10 @@ export class SystemClient extends TunnelsClient {
 
 	async obfuscatorInstall(subsystem: ObfuscatorSubsystem): Promise<void> {
 		await this.request('/obfuscator/install', { method: 'POST', body: JSON.stringify({ subsystem }) });
+	}
+
+	async obfuscatorClearDownload(subsystem: ObfuscatorSubsystem): Promise<void> {
+		await this.request('/obfuscator/install/clear', { method: 'POST', body: JSON.stringify({ subsystem }) });
 	}
 
 	/** Снять бинарь. Отклоняется, пока есть туннели с этим обфускатором. */

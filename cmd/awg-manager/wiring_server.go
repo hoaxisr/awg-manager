@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/hoaxisr/awg-manager/internal/maintenance"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -407,30 +408,17 @@ func (a *app) setupDeviceProxy() {
 	a.updaterService.SetDownloader(sharedDownloadSvc)
 	a.updaterService.SetFeatures(a.usageFeatures)
 	a.updaterService.Start()
-	a.deferOnExit(a.updaterService.Stop)
+	maintenance.Default.OnDrain(a.updaterService.Stop)
 	if a.singboxInstaller != nil {
+
 		a.singboxInstaller.SetDownloader(&installerDownloaderAdapter{svc: sharedDownloadSvc})
-		// Auto-migration goroutine: when legacy sing-box-naive opkg
-		// package is present but managed binary is missing, run the
-		// jump from opkg → managed in the background. Failures keep
-		// awg-manager on the legacy install — retry happens on next boot.
+		ctx, cancelMigration := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		maintenance.Default.OnDrain(func() { cancelMigration(); <-done })
 		go func() {
-			ctx := context.Background()
-			if a.singboxInstaller.HasManagedBinary() {
-				return // managed binary already in place
-			}
-			if !a.singboxInstaller.IsLegacyOpkgInstalled(ctx) {
-				return // nothing to migrate
-			}
-			// Skip migration if there is not enough disk space — GetStatus
-			// will surface InstallStateMissingNoSpace automatically; no
-			// point burning bandwidth on a download that will fail.
-			if a.singboxInstaller.EvaluateInstallState("").NoSpace() {
-				a.bootLog.Warn("singbox-auto-migration", "", "skipped: not enough disk space")
-				return
-			}
+			defer close(done)
 			lc := &operatorLifecycle{op: a.singboxOp}
-			if err := a.singboxInstaller.Migrate(ctx, lc); err != nil {
+			if err := a.singboxOp.MigrateLegacy(ctx, lc); err != nil {
 				a.bootLog.Warn("singbox-auto-migration", "", "deferred: "+err.Error())
 			}
 		}()

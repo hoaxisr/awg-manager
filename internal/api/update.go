@@ -2,11 +2,14 @@ package api
 
 import (
 	"errors"
+	"github.com/hoaxisr/awg-manager/internal/events"
 	"net/http"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/response"
+	"github.com/hoaxisr/awg-manager/internal/sys/httpdownload"
 	"github.com/hoaxisr/awg-manager/internal/updater"
 )
 
@@ -14,6 +17,8 @@ import (
 
 // UpdateInfoData mirrors frontend UpdateInfo.
 type UpdateInfoData struct {
+	UpgradeID      string `json:"upgradeId,omitempty"`
+	CandidateID    string `json:"candidateId,omitempty"`
 	Available      bool   `json:"available" example:"false"`
 	CurrentVersion string `json:"currentVersion" example:"2.5.0"`
 	LatestVersion  string `json:"latestVersion,omitempty" example:"2.5.0"`
@@ -27,9 +32,11 @@ type UpdateInfoData struct {
 	LastAutoInstallAt string `json:"lastAutoInstallAt,omitempty" example:"2024-01-15T05:00:00Z"`
 	// UpgradeError — строки ошибок opkg, если последнее обновление не
 	// установилось, а демон остался жив (internal/updater.Service.LastUpgradeFailure).
-	UpgradeError     string `json:"upgradeError,omitempty" example:"wget: bad address 'bin.entware.net'"`
-	UpgradeErrorHint string `json:"upgradeErrorHint,omitempty" enums:"dns,space,lock" example:"dns"`
-	UpgradeErrorAt   string `json:"upgradeErrorAt,omitempty" example:"2024-01-15T05:00:00Z"`
+	UpgradeError     string                      `json:"upgradeError,omitempty" example:"wget: bad address 'bin.entware.net'"`
+	Progress         *events.UpdateProgressEvent `json:"progress,omitempty"`
+	Upgrading        bool                        `json:"upgrading,omitempty"`
+	UpgradeErrorHint string                      `json:"upgradeErrorHint,omitempty" enums:"dns,space,lock" example:"dns"`
+	UpgradeErrorAt   string                      `json:"upgradeErrorAt,omitempty" example:"2024-01-15T05:00:00Z"`
 }
 
 // UpdateCheckResponse is the envelope for GET /system/update/check.
@@ -63,8 +70,13 @@ type ChangelogResponse struct {
 }
 
 // UpdateApplyData is the payload for POST /system/update/apply.
+type UpdateApplyRequest struct {
+	CandidateID string `json:"candidateId" binding:"required"`
+}
 type UpdateApplyData struct {
-	Status string `json:"status" example:"updating"`
+	OperationID string `json:"operationId"`
+	Version     string `json:"version"`
+	Status      string `json:"status" example:"updating"`
 }
 
 // UpdateApplyResponse is the envelope for POST /system/update/apply.
@@ -80,12 +92,15 @@ type UpdateApplyResponse struct {
 // scheduler's on-disk-adjacent cache, which doCheck/CheckNow replace
 // wholesale on every check (task #559-4, MAJOR-2).
 type updateCheckResponseData struct {
+	UpgradeID string `json:"upgradeId,omitempty"`
 	updater.UpdateInfo
-	NextAutoInstallAt string `json:"nextAutoInstallAt,omitempty"`
-	LastAutoInstallAt string `json:"lastAutoInstallAt,omitempty"`
-	UpgradeError      string `json:"upgradeError,omitempty"`
-	UpgradeErrorHint  string `json:"upgradeErrorHint,omitempty"`
-	UpgradeErrorAt    string `json:"upgradeErrorAt,omitempty"`
+	NextAutoInstallAt string                      `json:"nextAutoInstallAt,omitempty"`
+	LastAutoInstallAt string                      `json:"lastAutoInstallAt,omitempty"`
+	UpgradeError      string                      `json:"upgradeError,omitempty"`
+	Progress          *events.UpdateProgressEvent `json:"progress,omitempty"`
+	Upgrading         bool                        `json:"upgrading,omitempty"`
+	UpgradeErrorHint  string                      `json:"upgradeErrorHint,omitempty"`
+	UpgradeErrorAt    string                      `json:"upgradeErrorAt,omitempty"`
 }
 
 // UpdateHandler handles update check and apply endpoints.
@@ -129,7 +144,11 @@ func (h *UpdateHandler) Check(w http.ResponseWriter, r *http.Request) {
 		info = h.updater.GetCached()
 	}
 
-	data := updateCheckResponseData{UpdateInfo: *info}
+	busy, frame, f, operation := h.updater.UpgradeState()
+	data := updateCheckResponseData{UpgradeID: operation, UpdateInfo: *info, Upgrading: busy, Progress: frame}
+	if data.Progress != nil {
+		data.Upgrading = true
+	}
 	next, last := h.updater.NextAutoInstallAt()
 	if !next.IsZero() {
 		data.NextAutoInstallAt = next.Format(time.RFC3339)
@@ -137,7 +156,7 @@ func (h *UpdateHandler) Check(w http.ResponseWriter, r *http.Request) {
 	if !last.IsZero() {
 		data.LastAutoInstallAt = last.Format(time.RFC3339)
 	}
-	if f := h.updater.LastUpgradeFailure(); f.Reason != "" {
+	if f.Reason != "" {
 		data.UpgradeError = f.Reason
 		data.UpgradeErrorHint = f.Hint
 		data.UpgradeErrorAt = f.At.Format(time.RFC3339)
@@ -150,12 +169,16 @@ func (h *UpdateHandler) Check(w http.ResponseWriter, r *http.Request) {
 // POST /api/system/update/apply
 //
 //	@Summary		Apply system update
+//
+// @Accept json
+// @Param request body UpdateApplyRequest true "Confirmed package"
+//
 //	@Tags			update
 //	@Produce		json
 //	@Security		CookieAuth
 //	@Success		200	{object}	UpdateApplyResponse
 //	@Failure		400	{object}	APIErrorEnvelope
-//	@Failure		409	{object}	APIErrorEnvelope	"UPGRADE_IN_PROGRESS — an update is being installed; RESTORE_IN_PROGRESS — a restore is running"
+//	@Failure		409	{object}	APIErrorEnvelope	"UPDATE_CANDIDATE_CHANGED, UPGRADE_IN_PROGRESS, RESTORE_IN_PROGRESS or MAINTENANCE_IN_PROGRESS"
 //	@Failure		500	{object}	APIErrorEnvelope
 //	@Router			/system/update/apply [post]
 func (h *UpdateHandler) Apply(w http.ResponseWriter, r *http.Request) {
@@ -164,29 +187,39 @@ func (h *UpdateHandler) Apply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.log.Info("update", "", "Starting update from GitHub release")
-
-	if err := h.updater.ApplyUpgrade(r.Context()); err != nil {
+	var request UpdateApplyRequest
+	if r.Body == nil || decodeOperationJSON(w, r, &request) != nil || request.CandidateID == "" {
+		response.ErrorWithStatus(w, http.StatusBadRequest, "Refresh the page and confirm the update", "UPDATE_CONFIRMATION_REQUIRED")
+		return
+	}
+	accepted, err := h.updater.ApplyCandidate(r.Context(), request.CandidateID)
+	if err != nil {
+		if errors.Is(err, updater.ErrCandidateChanged) {
+			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "UPDATE_CANDIDATE_CHANGED")
+			return
+		}
 		if message, code, ok := applyConflict(err); ok {
 			response.ErrorWithStatus(w, http.StatusConflict, message, code)
 			return
 		}
-		response.InternalError(w, "Failed to start upgrade: "+err.Error())
+		if !partialDownloadError(w, err) {
+			response.InternalError(w, "Failed to start upgrade: "+err.Error())
+		}
 		return
 	}
 
 	// Flush response before process dies
-	response.Success(w, map[string]string{"status": "upgrading"})
+	response.Success(w, UpdateApplyData{Status: "upgrading", OperationID: accepted.OperationID, Version: accepted.Version})
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
 	}
 }
 
-// applyConflict maps ApplyUpgrade's refusals to a 409: an update already
-// being installed or a restore in progress is a state to wait out and
-// retry, not a server fault.
+// applyConflict distinguishes the current lock owner so only a real upgrade opens progress UI.
 func applyConflict(err error) (message, code string, ok bool) {
 	switch {
+	case errors.Is(err, updater.ErrMaintenanceBusy):
+		return err.Error(), "MAINTENANCE_IN_PROGRESS", true
 	case errors.Is(err, updater.ErrUpgradeInProgress):
 		return "Upgrade already in progress", "UPGRADE_IN_PROGRESS", true
 	case errors.Is(err, updater.ErrRestoreInProgress):
@@ -241,4 +274,27 @@ func (h *UpdateHandler) Changelog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Success(w, map[string]interface{}{"entries": entries})
+}
+
+func partialDownloadError(w http.ResponseWriter, err error) bool {
+	var f *httpdownload.Failure
+	if !errors.As(err, &f) && !errors.Is(err, downloader.ErrPartial) {
+		return false
+	}
+	code := "DOWNLOAD_FAILED"
+	if f != nil && f.Retained == "ready" {
+		code = "DOWNLOAD_READY"
+	} else if (f == nil && errors.Is(err, downloader.ErrPartial)) || (f != nil && f.Retained == "partial" && f.Retryable) {
+		code = "DOWNLOAD_PARTIAL"
+	}
+	writeDownloadFailure(w, http.StatusInternalServerError, err, code)
+	return true
+}
+func writeDownloadFailure(w http.ResponseWriter, status int, err error, code string) {
+	var f *httpdownload.Failure
+	if errors.As(err, &f) {
+		response.ErrorWithData(w, status, err.Error(), code, f)
+		return
+	}
+	response.ErrorWithStatus(w, status, err.Error(), code)
 }

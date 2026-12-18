@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,12 @@ type upgradeScriptRun struct {
 // opkg update всегда успешен; opkgExit — код opkg install.
 func runUpgradeScriptFull(t *testing.T, opkgExit string, binContent []byte) upgradeScriptRun {
 	t.Helper()
+	return runVersionScript(t, opkgExit, binContent, "2")
+}
+func runVersionScript(t *testing.T, opkgExit string, binContent []byte, target string) upgradeScriptRun {
+	return runStatusScript(t, opkgExit, binContent, target, "Package: awg-manager\nVersion: 2\nStatus: install ok installed", 0)
+}
+func runStatusScript(t *testing.T, opkgExit string, binContent []byte, target, status string, rc int) upgradeScriptRun {
 	dir := t.TempDir()
 
 	ipkPath := filepath.Join(dir, "awg-manager.ipk")
@@ -52,14 +59,23 @@ func runUpgradeScriptFull(t *testing.T, opkgExit string, binContent []byte) upgr
 		}
 	}
 	argsFile := filepath.Join(dir, "opkg.args")
-	writeStub("opkg", `echo "$@" >> `+argsFile+`
+	writeStub("opkg", `[ "$(readlink /proc/self/fd/3)" = "`+dir+`" ] || exit 97
+[ "$1" = status ] && { printf '%s' "$fixture";exit "$statusrc"; }
+echo "$@" >> `+argsFile+`
 [ "$1" = update ] && exit 0
 exit `+opkgExit)
 	writeStub("logger", `echo "$@" >> `+logFile)
 
 	script := strings.Replace(buildUpgradeScript(ipkPath, binPath), "sleep 2;", ":;", 1)
+	script = strings.Replace(script, `"`+binPath+`" -version`, "echo awg-manager version 2", 1)
 	cmd := exec.Command("sh", "-c", script)
-	cmd.Env = append(os.Environ(), "PATH="+stubs+":"+os.Getenv("PATH"))
+	guard, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Close()
+	cmd.ExtraFiles = []*os.File{guard}
+	cmd.Env = append(os.Environ(), "fixture="+status, "statusrc="+strconv.Itoa(rc), "target="+target, "statusfile="+dir+"/status", "journal=", "PATH="+stubs+":"+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 	code := 0
 	if ee, ok := err.(*exec.ExitError); ok {
@@ -144,6 +160,35 @@ func TestUpgradeScript_FailureExitsNonZeroWithMarker(t *testing.T) {
 		r := runUpgradeScriptFull(t, tc.opkgExit, tc.bin)
 		if r.exitCode == 0 || !strings.Contains(r.stdout, "upgrade FAILED: opkg rc="+tc.opkgExit) {
 			t.Errorf("%s: exit=%d stdout=%q, want non-zero and FAILED marker", tc.name, r.exitCode, r.stdout)
+		}
+	}
+}
+
+func TestUnchangedELFIsNotUpgrade(t *testing.T) {
+	r := runVersionScript(t, "0", elfBytes(), "3")
+	if r.exitCode == 0 || !r.ipkKept {
+		t.Fatal(r)
+	}
+}
+
+func TestE1176OpkgRecords(t *testing.T) {
+	good := "Package: awg-manager\nVersion: 2\nStatus: install ok installed"
+	unpacked := strings.Replace(good, "installed", "unpacked", 1)
+	old := strings.Replace(good, "Version: 2", "Version: 1", 1)
+	for _, tc := range []struct {
+		text string
+		rc   int
+		ok   bool
+	}{
+		{good, 0, true}, {strings.ReplaceAll(good, "\n", "\r\n"), 0, true}, {good, 1, false},
+		{old + "\n\n" + unpacked, 0, false}, {unpacked + "\n\n" + old, 0, false}, {unpacked, 0, false},
+		{good + "\n\n" + unpacked, 0, false}, {good + "\nVersion: 2", 0, false},
+		{strings.Replace(good, "awg-manager", "other", 1), 0, false},
+		{strings.Replace(good, " ok ", " user ", 1), 0, true}, {"", 0, false},
+	} {
+		r := runStatusScript(t, "0", elfBytes(), "2", tc.text, tc.rc)
+		if (r.exitCode == 0) != tc.ok || r.ipkKept == tc.ok {
+			t.Fatal(tc, r)
 		}
 	}
 }

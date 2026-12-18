@@ -142,3 +142,25 @@ func TestObfuscatorInstall_Uninstall(t *testing.T) {
 		t.Fatalf("отказ: %s", rec.Body.String())
 	}
 }
+
+type clearStub struct {
+	obfInstallerStub
+	calls int
+}
+
+func (s *clearStub) ClearDownload(string) error { s.calls++; return s.uninstallErr }
+func TestClearDownloadCannotUninstall(t *testing.T) {
+	s := &clearStub{}
+	h := NewObfuscatorInstallHandler(s)
+	for _, want := range []int{200, 409} {
+		if want == 409 {
+			s.uninstallErr = install.ErrInstancesExist
+		}
+		if w := obfPost(h.ClearDownload, `{"subsystem":"obf-phobos"}`); w.Code != want {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if s.calls != 2 || len(s.uninstalled) != 0 {
+		t.Fatal(s.calls, s.uninstalled)
+	}
+}

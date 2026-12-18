@@ -34,6 +34,9 @@ Size: 4354993
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	if pkg.Size != 4354993 {
+		t.Fatal(pkg.Size)
+	}
 	if pkg.Version != "2.7.3" {
 		t.Errorf("Version = %q, want 2.7.3", pkg.Version)
 	}
@@ -167,6 +170,16 @@ func TestArchRepoDir(t *testing.T) {
 		got := archSuffixToRepoDir(tt.suffix)
 		if got != tt.want {
 			t.Errorf("archSuffixToRepoDir(%q) = %q, want %q", tt.suffix, got, tt.want)
+		}
+	}
+}
+
+func TestIndexMalformedHashNeverFallsBackToUnsigned(t *testing.T) {
+	valid := strings.Repeat("ab", 32)
+	for _, line := range []string{"SHA256sum:", "SHA256sum:xx", "SHA256sum:" + valid + "\nSHA256sum: " + valid} {
+		body := "Package: awg-manager\nVersion: 1\nFilename: a.ipk\n" + line + "\n"
+		if _, err := parsePackagesGz(bytes.NewReader(gzipBytes(t, body)), "awg-manager", semver.Compare); err == nil {
+			t.Fatal(line)
 		}
 	}
 }

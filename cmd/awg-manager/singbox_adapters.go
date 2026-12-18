@@ -16,11 +16,14 @@ type operatorLifecycle struct {
 }
 
 func (l *operatorLifecycle) Stop(ctx context.Context) error {
-	return l.op.Control(ctx, "stop")
+	if running, _ := l.op.IsRunning(); !running {
+		return nil
+	}
+	return l.op.QuiesceStop(ctx)
 }
 
 func (l *operatorLifecycle) Start(ctx context.Context) error {
-	return l.op.Control(ctx, "start")
+	return l.op.StartMigrated(ctx)
 }
 
 // singboxAndSubLister satisfies singbox.tunnelLister by combining the regular

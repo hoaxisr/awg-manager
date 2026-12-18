@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { downloadErrorToText, humanizeDownloadError } from './downloadError';
 import { ApiNetworkError } from '$lib/api/clientCore';
-import { locale } from '$lib/i18n';
+import { locale, m } from '$lib/i18n';
 
 describe('сетевой сбой клиента', () => {
 	afterEach(() => {
@@ -95,4 +95,17 @@ describe('downloadErrorToText', () => {
 		const h = humanizeDownloadError('download timed out');
 		expect(downloadErrorToText(h)).toBe(downloadErrorToText('download timed out'));
 	});
+});
+
+it('offers resume only for a retained prefix', () => {
+	const message = downloadErrorToText({ body: { code: 'DOWNLOAD_PARTIAL', data: { retained: 'partial' }, message: 'timeout' } });
+	expect(message).toContain(m.settings_download_partial());
+	expect(downloadErrorToText('timeout')).not.toContain(m.settings_download_partial());
+});
+
+it('separates retained data from retry advice', () => {
+	const message = (data: object) => downloadErrorToText({ body: { message: 'HTTP status 404', data } });
+	expect(message({ retained: 'partial', retryable: false })).toContain(m.settings_download_saved());
+	expect(message({ retained: 'ready' })).toContain(m.settings_download_ready());
+	expect(message({ retryAfterSeconds: 60 })).toContain(m.settings_download_wait({ seconds: 60 }));
 });

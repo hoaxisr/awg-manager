@@ -322,8 +322,11 @@ func TestInstaller_Download_UsesDownloaderRequestFields(t *testing.T) {
 	if fdl.lastReq.URL != "https://example.org/sing-box" {
 		t.Fatalf("url = %q", fdl.lastReq.URL)
 	}
-	if fdl.lastReq.Timeout != 5*time.Minute {
-		t.Fatalf("timeout = %s, want 5m", fdl.lastReq.Timeout)
+	if fdl.lastReq.ExpectedSHA256 != hexSum {
+		t.Fatal("missing binary digest")
+	}
+	if fdl.lastReq.Timeout != 3*time.Hour {
+		t.Fatalf("timeout = %s, want 3h", fdl.lastReq.Timeout)
 	}
 	if fdl.lastReq.DestPath != target+".tmp" {
 		t.Fatalf("dest path = %q", fdl.lastReq.DestPath)
@@ -554,5 +557,131 @@ func TestInstaller_Download_ENOSPC_IsErrNoSpace(t *testing.T) {
 	}})
 	if _, err := inst.Download(context.Background(), nil); !errors.Is(err, ErrNoSpace) {
 		t.Fatalf("got %v, want ErrNoSpace", err)
+	}
+}
+
+type partialDownloader struct {
+	fakeDownloader
+	saved int64
+}
+
+func (d *partialDownloader) PartialBytes(_, _ string, _ int64) int64 { return d.saved }
+
+func TestResumeDiskGate(t *testing.T) {
+	for _, ubifs := range []bool{false, true} {
+		inst := New(filepath.Join(t.TempDir(), "managed"), "arch", BinarySpec{Size: 70 << 20}, nil)
+		inst.isUBIFS = func(string) bool { return ubifs }
+		inst.SetFreeDiskFn(func(string) (int64, bool) { return 42 << 20, true })
+		if !inst.EvaluateInstallState("").NoSpace() {
+			t.Fatal("missing gate")
+		}
+		dl := &partialDownloader{saved: 50 << 20}
+		inst.SetDownloader(dl)
+		want := int64(20<<20)/inst.compressRatio() + safetyMargin + diskReserveBytes
+		if got := inst.RequiredDiskBytes(); got != want {
+			t.Fatal(got, want)
+		}
+		if inst.EvaluateInstallState("").NoSpace() {
+			t.Fatal("double-counted partial")
+		}
+	}
+}
+
+type staleCache struct {
+	fakeDownloader
+	stale bool
+}
+
+func (c *staleCache) HasStale(string, string, int64) bool      { return c.stale }
+func (c *staleCache) DiscardStale(string, string, int64) error { c.stale = false; return nil }
+func TestExpiredCacheBeforeSpaceGate(t *testing.T) {
+	i := New(filepath.Join(t.TempDir(), "managed"), "x", BinarySpec{Size: 70 << 20}, nil)
+	c := &staleCache{stale: true}
+	i.SetDownloader(c)
+	free := int64(92 << 20)
+	i.isUBIFS = func(string) bool { return false }
+	i.SetFreeDiskFn(func(string) (int64, bool) {
+		if c.stale {
+			return 42 << 20, true
+		}
+		return free, true
+	})
+	if i.EvaluateInstallState("").NoSpace() || !c.stale {
+		t.Fatal("status must allow preparation without mutating disk")
+	}
+	if err := i.Prepare(context.Background()); err != nil || c.stale || i.EvaluateInstallState("").NoSpace() {
+		t.Fatal(err)
+	}
+	free = 90 << 20
+	if !i.EvaluateInstallState("").NoSpace() {
+		t.Fatal("free space not measured again")
+	}
+}
+
+func TestReadyNeedsReserve(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "managed")
+	b := []byte("managed")
+	if e := os.WriteFile(path+".tmp", b, 0644); e != nil {
+		t.Fatal(e)
+	}
+	sum := sha256.Sum256(b)
+	i := New(path, "x", BinarySpec{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(b))}, nil)
+	for _, free := range []int64{1, 21<<20 - 1, 21 << 20, 21<<20 + 1} {
+		i.SetFreeDiskFn(func(string) (int64, bool) { return free, true })
+		if e := i.Prepare(context.Background()); e != nil {
+			t.Fatal(e)
+		}
+		_, e := i.Download(context.Background(), nil)
+		if (free < 21<<20) != errors.Is(e, ErrNoSpace) {
+			t.Fatal(free, e)
+		}
+	}
+}
+
+func TestTemporaryCopySpace(t *testing.T) {
+	i := New(filepath.Join(t.TempDir(), "managed"), "arch", BinarySpec{Size: 70 << 20}, nil)
+	for _, compressed := range []bool{false, true} {
+		i.isUBIFS = func(string) bool { return compressed }
+		for _, prefix := range []int64{0, 50 << 20, 70 << 20} {
+			ratio := int64(1)
+			if compressed {
+				ratio = 2
+			}
+			want := (70<<20-prefix)/ratio + (21 << 20)
+			if got := i.requiredFor(prefix); got != want {
+				t.Fatal(got, want)
+			}
+		}
+	}
+}
+
+func TestReplacementBudgetBoundaries(t *testing.T) {
+	for _, compressed := range []bool{false, true} {
+		i := New(filepath.Join(t.TempDir(), "managed"), "arch", BinarySpec{Size: 70 << 20}, nil)
+		i.isUBIFS = func(string) bool { return compressed }
+		free := int64(75 << 20)
+		i.SetFreeDiskFn(func(string) (int64, bool) { return free, true })
+		dl := &partialDownloader{saved: 50 << 20}
+		stop := errors.New("stop after budget check")
+		called := false
+		dl.downloadFileFn = func(_ context.Context, r DownloadFileRequest) (DownloadFileResult, error) {
+			called = true
+			if r.CheckSpace(50<<20) != nil || (!compressed && !errors.Is(r.CheckSpace(0), syscall.ENOSPC)) {
+				t.Fatal("wrong credit")
+			}
+			for _, written := range []int64{0, 50 << 20, 70 << 20} {
+				for _, delta := range []int64{-1, 0, 1} {
+					free = i.requiredFor(written) + delta
+					if errors.Is(r.CheckSpace(written), syscall.ENOSPC) != (delta < 0) {
+						t.Fatal(compressed, written, delta)
+					}
+				}
+			}
+			return DownloadFileResult{}, stop
+		}
+		i.SetDownloader(dl)
+		if _, e := i.DownloadWithRetry(context.Background(), nil, nil); !called || !errors.Is(e, stop) {
+			t.Fatal(called, e)
+		}
 	}
 }

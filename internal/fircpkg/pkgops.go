@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/hoaxisr/awg-manager/internal/maintenance"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/sys/httpdownload"
 	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 )
 
@@ -39,29 +41,39 @@ type Opkg interface {
 
 // OpStatus — ход операции с пакетом (карточка «Компоненты»).
 type OpStatus struct {
-	Busy     bool    `json:"busy"`
-	Action   string  `json:"busyAction"`
-	Progress float64 `json:"progress"`
-	Error    string  `json:"error,omitempty"`
+	KeepChoiceID string                `json:"keepChoiceId,omitempty"`
+	Pending      bool                  `json:"pending,omitempty"`
+	Stage        string                `json:"stage,omitempty"`
+	Download     *httpdownload.Failure `json:"download,omitempty"`
+	Busy         bool                  `json:"busy"`
+	Action       string                `json:"busyAction"`
+	Progress     float64               `json:"progress"`
+	Error        string                `json:"error,omitempty"`
 }
 
 // Manager ставит, обновляет и удаляет пакет firc. Операции асинхронные и идут
-// под общим локом Engine: пока идёт одна, другие и включение отвечают ErrBusy.
+// сериализованы. Сетевой этап обновления не удерживает блокировку движка.
 type Manager struct {
-	e            *Engine
-	det          *Detector
-	d            Daemon
-	o            Opkg
-	fetch        func(context.Context) (string, error) // ipk из канала панели — для «Обновить»
-	conf         string
-	markWebUIOff func(bool) error
-	onFinished   func()
-	onProgress   func()
-	warn         func(action, msg string) // SetWarn
-	now          func() time.Time
+	e              *Engine
+	det            *Detector
+	d              Daemon
+	o              Opkg
+	candidateFetch func(context.Context, string) (Candidate, error)
+	changedFetch   func(context.Context, string) (string, string, error)
+	versionedFetch func(context.Context) (string, string, error)
+	fetch          func(context.Context) (string, error) // ipk из канала панели — для «Обновить»
+	conf           string
+	markWebUIOff   func(bool) error
+	onFinished     func()
+	onProgress     func()
+	warn           func(action, msg string) // SetWarn
+	now            func() time.Time
 
-	mu sync.Mutex
-	st OpStatus
+	mu     sync.Mutex
+	closed bool
+	stop   context.CancelFunc
+	done   chan struct{}
+	st     OpStatus
 	// Последняя ушедшая подсказка хода: время и доля.
 	pubAt time.Time
 	pubP  float64
@@ -78,6 +90,11 @@ const (
 // операции с любым исходом.
 func NewManager(e *Engine, det *Detector, d Daemon, o Opkg, confPath string, markWebUIOff func(bool) error, onFinished func(), fetch func(context.Context) (string, error)) *Manager {
 	return &Manager{e: e, det: det, d: d, o: o, conf: confPath, markWebUIOff: markWebUIOff, onFinished: onFinished, fetch: fetch, now: time.Now}
+}
+
+// SetVersionedFetch wires the repository version and path as a single snapshot.
+func (m *Manager) SetVersionedFetch(fn func(context.Context) (string, string, error)) {
+	m.versionedFetch = fn
 }
 
 // SetWarn — журнал приложения для провалов и отказов операций пакета:
@@ -98,7 +115,24 @@ func (m *Manager) SetOnProgress(fn func()) { m.onProgress = fn }
 func (m *Manager) Status() OpStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.st
+	v := m.st
+	if v.Download != nil {
+		d := *v.Download
+		v.Download = &d
+	}
+	if r, e := m.pending(); e != nil {
+		v.Pending = true
+		if v.Error == "" {
+			v.Error = e.Error()
+		}
+	} else if r != nil {
+		v.Pending = true
+		v.Stage = r.Stage
+		if r.Format < 2 && !m.ownsAdoption(r) {
+			v.KeepChoiceID = strconv.FormatInt(r.ID, 10)
+		}
+	}
+	return v
 }
 
 func (m *Manager) setProgress(p float64) {
@@ -148,7 +182,7 @@ func (m *Manager) StartInstall() error {
 
 // StartUpgrade обновляет пакет firc.
 func (m *Manager) StartUpgrade() error {
-	return m.start("upgrade", func(context.Context) error { return m.needPackage() }, m.upgrade)
+	return m.start("upgrade", func(context.Context) error { return m.needPackage() }, nil)
 }
 
 // StartUninstall снимает пакет firc; при включённом AWGM Route — ErrFircActive.
@@ -173,9 +207,26 @@ func (m *Manager) StartUninstall() error {
 // start берёт лок и проверяет check синхронно, run идёт в фоне. Лок
 // отпускается до onFinished: подписчик может сразу начать следующую.
 func (m *Manager) start(action string, check, run func(context.Context) error) error {
+	base, leave, gateErr := maintenance.Default.Begin(context.Background(), true)
+	if gateErr != nil {
+		return ErrBusy
+	}
+	handed := false
+	defer func() {
+		if !handed {
+			leave()
+		}
+	}()
 	unlock, ok := m.e.TryLock()
 	if !ok {
 		m.logWarn(action, "отказ: "+ErrBusy.Error())
+		return ErrBusy
+	}
+	m.mu.Lock()
+	busy := m.st.Busy || m.closed
+	m.mu.Unlock()
+	if busy {
+		unlock()
 		return ErrBusy
 	}
 	if err := check(context.Background()); err != nil {
@@ -183,23 +234,69 @@ func (m *Manager) start(action string, check, run func(context.Context) error) e
 		m.logWarn(action, "отказ: "+err.Error())
 		return err
 	}
+	var initial upgradeSnapshot
+	if run == nil {
+		var err error
+		initial, err = m.snapshot(context.Background())
+		if err != nil {
+			unlock()
+			return err
+		}
+	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		unlock()
+		return ErrBusy
+	}
+	opCtx, stop := context.WithCancel(base)
+	done := make(chan struct{})
+	m.done = done
+	m.stop = stop
 	m.st = OpStatus{Busy: true, Action: action}
 	m.pubAt, m.pubP = time.Time{}, 0
 	m.mu.Unlock()
+	if run == nil {
+		unlock()
+	}
+	handed = true
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
-		err := run(ctx)
-		cancel()
+		defer leave()
+		defer close(done)
+		defer stop()
+		var err error
+		if run == nil {
+			err = m.downloadUpgrade(opCtx, initial)
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+			if err = maintenance.Commit(opCtx); err == nil {
+				err = run(ctx)
+			}
+			cancel()
+			unlock()
+		}
 		m.mu.Lock()
+		if err == nil && (action == "uninstall" || action == "install") {
+			if e := m.clearPending(); e != nil {
+				m.logWarn("cleanup", e.Error())
+			}
+		}
 		m.st.Busy, m.st.Action = false, ""
 		if err != nil {
 			m.st.Error = err.Error()
+			var failure *httpdownload.Failure
+			if errors.As(err, &failure) {
+				d := *failure
+				m.st.Download = &d
+				if m.st.Stage == "" {
+					m.st.Stage = "download"
+				}
+			}
 		} else {
+			m.st.Stage = ""
 			m.st.Progress = 1
 		}
 		m.mu.Unlock()
-		unlock()
 		if err != nil {
 			m.logWarn(action, err.Error())
 		}
@@ -241,7 +338,7 @@ func (m *Manager) install(ctx context.Context) error {
 		return errors.Join(err, updErr)
 	}
 	m.setProgress(.85)
-	if err := m.checkInstalled(ctx); err != nil {
+	if err := m.checkInstalled(ctx, ""); err != nil {
 		// Старая версия стоит, демон остановлен: интерфейс выключается и здесь.
 		if fresh {
 			err = errors.Join(err, m.webUIOff())
@@ -267,38 +364,189 @@ func (m *Manager) webUIOff() error {
 	return SetWebUIEnabled(m.conf, false)
 }
 
+// Shutdown cancels pending network work and waits for any committed package operation.
+func (m *Manager) Shutdown() {
+	m.mu.Lock()
+	m.closed = true
+	stop, done := m.stop, m.done
+	m.mu.Unlock()
+	if stop != nil {
+		stop()
+		<-done
+	}
+}
+
+type upgradeSnapshot struct {
+	revision           uint64
+	version, engine    string
+	state              State
+	running, autostart bool
+}
+
+func (m *Manager) snapshot(ctx context.Context) (upgradeSnapshot, error) {
+	info, err := m.det.Detect()
+	if err != nil {
+		return upgradeSnapshot{}, err
+	}
+	engine, err := m.e.currentEngine(ctx)
+	if err != nil {
+		return upgradeSnapshot{}, err
+	}
+	var rev uint64
+	if read := m.e.h.ChoiceRevision; read != nil {
+		rev, err = read()
+		if err != nil {
+			return upgradeSnapshot{}, err
+		}
+	}
+	return upgradeSnapshot{rev, info.Version, engine, info.State, m.d.Running(ctx), m.d.Autostart()}, nil
+}
+
 // upgrade: prerm пакета останавливает демон, postinst запускает, если нет метки.
 // Работавший в unsupported при выбранном sing-box firc (принятие чужого firc
 // на старте идёт только в ready) после обновления проходит развилку Startup (п. 6.5), а
 // не остаётся выключенным. Версия не сменилась (новее в репозитории нет) —
 // opkg ничего не делал: демон и метка остаются как были.
-func (m *Manager) upgrade(ctx context.Context) error {
-	before, err := m.det.Detect()
+func (m *Manager) downloadUpgrade(parent context.Context, initial upgradeSnapshot) (result error) {
+	if r, e := m.pending(); e != nil {
+		return e
+	} else if r != nil {
+		return m.retry(parent, initial, r)
+	}
+	m.setProgress(.1)
+	network, cancel := context.WithTimeout(parent, httpdownload.ArtifactTimeout)
+	var path, want string
+	var err error
+	var candidate Candidate
+	if m.changedFetch != nil || m.candidateFetch != nil {
+		current := ""
+		if initial.state == StateReady || initial.state == StateUnsupported {
+			current = initial.version
+		}
+		if m.candidateFetch != nil {
+			candidate, err = m.candidateFetch(network, current)
+			path, want = candidate.Path, candidate.Version
+		} else {
+			path, want, err = m.changedFetch(network, current)
+		}
+	} else if m.versionedFetch != nil {
+		path, want, err = m.versionedFetch(network)
+	} else if m.fetch != nil {
+		path, err = m.fetch(network)
+	} else {
+		cancel()
+		return errors.New("firc repository unavailable")
+	}
+	if err == nil {
+		if path != "" {
+			m.mu.Lock()
+			m.st.Stage = "prepare"
+			m.mu.Unlock()
+			defer func() {
+				if result == nil || candidate.SHA == "" {
+					return
+				}
+				m.mu.Lock()
+				preparing := m.st.Stage == "prepare"
+				m.mu.Unlock()
+				if preparing {
+					check, stop := context.WithTimeout(context.Background(), opTimeout)
+					defer stop()
+					valid, e := httpdownload.Candidate(check, path, candidate.SHA, candidate.Size, 64<<20)
+					if e == nil && valid {
+						result = httpdownload.Ready(result, path)
+					}
+				}
+			}()
+		}
+		err = network.Err()
+	}
+	cancel()
 	if err != nil {
 		return err
 	}
-	selected := m.e.Selected(ctx)
-	adopt := before.State == StateUnsupported && !selected && m.d.Running(ctx)
-	autostart := m.d.Autostart()
+	unlock, ok := m.e.TryLock()
+	if !ok {
+		return ErrBusy
+	}
+	defer unlock()
+	ctx, finish := context.WithTimeout(context.Background(), opTimeout)
+	defer finish()
+	if err := m.needPackage(); err != nil {
+		return err
+	}
+	current, err := m.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if current != initial {
+		return errors.New("состояние firc изменилось во время скачивания — повторите обновление")
+	}
+	if err := maintenance.Commit(parent); err != nil {
+		return err
+	}
+	if path == "" && want != "" && current.version == want && current.state == StateUnsupported {
+		return ErrNotReady{Info: Info{State: current.state, Version: want, Reason: "version below " + MinVersion}}
+	}
+	if want != "" && current.state == StateReady && current.version == want {
+		return nil
+	}
+	before := Info{Version: current.version, State: current.state}
+	selected := current.engine == "firc"
+	adopt := before.State == StateUnsupported && !selected && current.running
+
+	r := &recovery{Format: 2, Revision: current.revision, OldState: current.state, Old: current.version, Engine: current.engine, Running: current.running, Auto: current.autostart, Adopt: adopt, Target: want, Path: path, Stage: "package", ID: time.Now().UnixNano()}
+	if want != "" {
+		if path != "" {
+			r.Digest, err = httpdownload.Digest(ctx, path)
+			if err == nil && candidate.SHA != "" && !strings.EqualFold(r.Digest, candidate.SHA) {
+				return errors.New("firc candidate changed before install")
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if err = m.save(r); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	m.st.Stage = ""
+	m.mu.Unlock()
 	if err := m.d.SetAutostart(selected); err != nil {
 		return err
 	}
-	m.setProgress(.1)
-	// Ставим тот файл, версию которого показала проверка (канал панели), а не
-	// opkg upgrade по фидам: их содержимое может разойтись с проверкой.
-	path, err := m.fetch(ctx)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(path)
 	m.setProgress(.5)
 	if err := m.o.Install(ctx, path); err != nil {
-		return err
+		re := m.recoverUpgrade(current)
+		if re == nil && want != "" {
+			re = m.clearPending()
+		}
+		return errors.Join(err, re)
 	}
 	m.setProgress(.85)
-	if after, err := m.det.Detect(); err == nil && after.State != StateReady {
+	after, err := m.det.Detect()
+	if err != nil {
+		return fmt.Errorf("cannot confirm firc installation: %w", err)
+	}
+	if want != "" && after.Version != want {
+		re := m.recoverUpgrade(current)
+		if re == nil {
+			re = m.clearPending()
+		}
+		return errors.Join(fmt.Errorf("firc: expected %s, installed %s", want, after.Version), re)
+	}
+	if want != "" && after.State != StateReady {
+		if e := m.confirmPackage(ctx, want); e != nil {
+			return e
+		}
+	}
+	if want != "" && after.State == StateUnsupported && !Supported(after.Version, MinVersion) {
+		return m.finishUnsupported(ctx, r)
+	}
+	if after.State != StateReady {
 		if after.Version == before.Version {
-			return errors.Join(ErrNotReady{Info: after}, m.d.SetAutostart(autostart))
+			return errors.Join(ErrNotReady{Info: after}, m.recoverUpgrade(current))
 		}
 		if adopt {
 			// Новее, но всё ещё ниже минимальной: демон работал мимо AWGM Route
@@ -306,8 +554,18 @@ func (m *Manager) upgrade(ctx context.Context) error {
 			return errors.Join(ErrNotReady{Info: after}, m.d.Start(ctx))
 		}
 	}
-	if err := m.checkInstalled(ctx); err != nil {
+	if err := m.checkInstalled(ctx, want); err != nil {
 		return err
+	}
+	if want != "" {
+		r.Stage = "service"
+		if err = m.save(r); err != nil {
+			return err
+		}
+		return m.finishService(ctx, r)
+	}
+	if e := os.Remove(path); e != nil && !os.IsNotExist(e) {
+		m.logWarn("upgrade", e.Error())
 	}
 	if adopt {
 		if err := m.d.Start(ctx); err != nil {
@@ -318,6 +576,31 @@ func (m *Manager) upgrade(ctx context.Context) error {
 	return m.startIfSelected(ctx, selected)
 }
 
+// Never restart an unknown or partially replaced package after an opkg error.
+func (m *Manager) recoverUpgrade(old upgradeSnapshot) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	actual, e := m.det.Detect()
+	if e != nil {
+		return fmt.Errorf("cannot verify firc for recovery: %w", e)
+	}
+	if actual.Version != old.version || actual.State != old.state || actual.Version == "" {
+		return errors.New("firc changed during installation; verify package and service before restarting")
+	}
+	if err := m.confirmPackage(ctx, old.version); err != nil {
+		return err
+	}
+	var restart error
+	if old.running && !m.d.Running(ctx) {
+		restart = m.d.Start(ctx)
+		if !m.d.Running(ctx) {
+			restart = errors.Join(restart, errors.New("firc did not resume"))
+		}
+	}
+	// Start may itself enable autostart, restore the original flag last.
+	return errors.Join(restart, m.d.SetAutostart(old.autostart))
+}
+
 // uninstall: конфиги остаются, метку снимает prerm пакета.
 func (m *Manager) uninstall(ctx context.Context) error {
 	return m.o.Remove(ctx, PackageName)
@@ -325,13 +608,17 @@ func (m *Manager) uninstall(ctx context.Context) error {
 
 // checkInstalled — после opkg пакет в ready; иначе (старая версия) демон
 // останавливается и ставится метка.
-func (m *Manager) checkInstalled(ctx context.Context) error {
+func (m *Manager) checkInstalled(ctx context.Context, expected string) error {
 	info, err := m.det.Detect()
 	if err != nil {
 		return err
 	}
 	if info.State == StateReady {
-		return nil
+		if info.Version == "" || (expected != "" && info.Version != expected) {
+			return errors.New("firc version changed before service start")
+		}
+		// The control file can exist before postinst has configured the package.
+		return m.confirmPackage(ctx, info.Version)
 	}
 	return errors.Join(ErrNotReady{Info: info}, m.d.Stop(ctx), m.d.SetAutostart(false))
 }
@@ -572,4 +859,13 @@ func (o opkgCLI) feeds() ([]string, error) {
 		}
 	}
 	return feeds, nil
+}
+
+type Candidate struct {
+	Path, Version, SHA string
+	Size               int64
+}
+
+func (m *Manager) SetCandidateFetch(fn func(context.Context, string) (Candidate, error)) {
+	m.candidateFetch = fn
 }

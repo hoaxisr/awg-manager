@@ -113,7 +113,7 @@ func (r *compositeTransportResolver) Resolve(ctx context.Context, ob Outbound) (
 	case "awg", KindIface:
 		iface := strings.TrimSpace(ob.Detail)
 		if iface == "" {
-			return TransportSpec{}, fmt.Errorf("outbound %q has no kernel interface", ob.Tag)
+			return TransportSpec{}, routeConfigurationError{fmt.Errorf("outbound %q has no kernel interface", ob.Tag)}
 		}
 		if !r.ifaceExists(iface) {
 			return TransportSpec{}, fmt.Errorf("outbound %q interface %q is not present", ob.Tag, iface)
@@ -129,7 +129,7 @@ func (r *compositeTransportResolver) Resolve(ctx context.Context, ob Outbound) (
 			return TransportSpec{}, fmt.Errorf("outbound %q is unavailable: sing-box is not running", ob.Tag)
 		}
 		if r.tunnels == nil {
-			return TransportSpec{}, fmt.Errorf("outbound %q is unavailable: sing-box tunnel lookup is not configured", ob.Tag)
+			return TransportSpec{}, routeConfigurationError{fmt.Errorf("outbound %q is unavailable: sing-box tunnel lookup is not configured", ob.Tag)}
 		}
 		port, ok := r.tunnels.ListenPortByTag(ctx, ob.Tag)
 		if !ok || port <= 0 {
@@ -142,7 +142,7 @@ func (r *compositeTransportResolver) Resolve(ctx context.Context, ob Outbound) (
 			return TransportSpec{}, fmt.Errorf("outbound %q is unavailable: sing-box is not running", ob.Tag)
 		}
 		if r.subs == nil {
-			return TransportSpec{}, fmt.Errorf("outbound %q is unavailable: subscription lookup is not configured", ob.Tag)
+			return TransportSpec{}, routeConfigurationError{fmt.Errorf("outbound %q is unavailable: subscription lookup is not configured", ob.Tag)}
 		}
 		port, ok := r.subs.ListenPortBySelectorTag(ctx, ob.Tag)
 		if !ok || port <= 0 {
@@ -151,7 +151,7 @@ func (r *compositeTransportResolver) Resolve(ctx context.Context, ob Outbound) (
 		return TransportSpec{Mode: TransportModeProxy, ProxyPort: port}, nil
 
 	default:
-		return TransportSpec{}, fmt.Errorf("outbound %q kind %q is not supported for download transport", ob.Tag, ob.Kind)
+		return TransportSpec{}, routeConfigurationError{fmt.Errorf("outbound %q kind %q is not supported for download transport", ob.Tag, ob.Kind)}
 	}
 }
 

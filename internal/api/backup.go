@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/hoaxisr/awg-manager/internal/maintenance"
 	"io"
 	"net/http"
 	"strings"
@@ -185,10 +186,31 @@ func (h *BackupHandler) Import(w http.ResponseWriter, r *http.Request) {
 // SSE-подсказки здесь нет: успех кончается перезапуском демона, а на
 // переподключении SSE фронт перечитывает все сторы (invalidateAll).
 func (h *BackupHandler) restoreFrom(w http.ResponseWriter, r *http.Request, src io.Reader, op string) {
+	finish, gateErr := maintenance.Default.Restore()
+	if gateErr != nil {
+		response.ErrorWithStatus(w, http.StatusConflict, gateErr.Error(), "BACKUP_UPGRADE_IN_PROGRESS")
+		return
+	}
+	success := false
+	defer func() { finish(success, h.partial.Load()) }()
 	if h.upgrading != nil && h.upgrading() {
 		response.ErrorWithStatus(w, http.StatusConflict,
 			"идёт установка обновления — восстановление будет доступно после перезапуска AWG Manager", "BACKUP_UPGRADE_IN_PROGRESS")
 		return
+	}
+	if h.upgrading != nil {
+		guard, e := backup.LockOperation(h.dataDir)
+		if e != nil {
+			if errors.Is(e, backup.ErrOperationBusy) {
+				response.ErrorWithStatus(w, http.StatusConflict, e.Error(), "BACKUP_UPGRADE_IN_PROGRESS")
+			} else {
+				response.InternalError(w, e.Error())
+			}
+			return
+		}
+		if guard != nil {
+			defer guard.Close()
+		}
 	}
 	// Повтор после частичной замены: службы уже стоят, а LoadState внутри
 	// quiesce читал бы смесь данных.
@@ -222,6 +244,7 @@ func (h *BackupHandler) restoreFrom(w http.ResponseWriter, r *http.Request, src 
 		h.log.Info(op, "", "full data-dir restore applied, scheduling restart")
 	}
 	if h.restart != nil {
+		success = true
 		h.restart()
 	}
 	response.Success(w, map[string]string{

@@ -69,7 +69,7 @@ func writeWizardJSON(w http.ResponseWriter, status int, data any) {
 	})
 }
 
-func decodeWizardJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+func decodeOperationJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -246,7 +246,7 @@ func (h *ServerWizardHandler) Preflight(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	var req serverwizard.WizardPlanRequest
-	if err := decodeWizardJSON(w, r, &req); err != nil {
+	if err := decodeOperationJSON(w, r, &req); err != nil {
 		WriteError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
@@ -262,7 +262,7 @@ func (h *ServerWizardHandler) Plan(w http.ResponseWriter, r *http.Request, kind 
 		return
 	}
 	var req serverwizard.WizardPlanRequest
-	if err := decodeWizardJSON(w, r, &req); err != nil {
+	if err := decodeOperationJSON(w, r, &req); err != nil {
 		WriteError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
@@ -295,7 +295,7 @@ func (h *ServerWizardHandler) Apply(w http.ResponseWriter, r *http.Request, kind
 	}
 
 	var req serverwizard.ApplyRequest
-	if err := decodeWizardJSON(w, r, &req); err != nil {
+	if err := decodeOperationJSON(w, r, &req); err != nil {
 		WriteError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}

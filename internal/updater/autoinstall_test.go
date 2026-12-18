@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -629,4 +630,27 @@ func newAutoInstallTestSettings(t *testing.T, enabled bool) *storage.SettingsSto
 // action sequencing itself can be exercised in isolation.
 func (s *Service) runAutoInstallSlotForced() {
 	s.runAutoInstallActions(context.Background())
+}
+
+func TestCanceledAutoDownloadDoesNotConsumeWindow(t *testing.T) {
+	su := &fakeSingboxUpdater{installed: true, updateAvailable: true, updateErr: context.Canceled}
+	s := newTestUpdateService(t, su)
+	s.runAutoInstallSlotForced()
+	if su.updateCalls != 1 || s.readAutoInstallMarker() != nil {
+		t.Fatal("canceled transfer consumed update window")
+	}
+}
+func TestCanceledManagerPreservesHistory(t *testing.T) {
+	dl := managerUpdateDownloader(t, "9.9.9", func(ctx context.Context, r downloader.FileRequest) (downloader.FileResult, error) {
+		return downloader.FileResult{}, fmt.Errorf("read: %w", context.Canceled)
+	})
+	svc := &Service{version: "2.12.0", dataDir: t.TempDir(), downloader: dl, changelog: newChangelogFetcher(changelogURLForChannel(channelStable), time.Minute, dl)}
+	svc.writeAutoInstallMarker(&autoInstallMarker{LastAttemptAt: time.Now().Add(-48 * time.Hour), Reported: true})
+	if svc.readAutoInstallMarker() == nil {
+		t.Fatal("setup")
+	}
+	svc.runAutoInstallActions(context.Background())
+	if m := svc.readAutoInstallMarker(); m == nil || !m.Reported || time.Since(m.LastAttemptAt) < 47*time.Hour {
+		t.Fatal(m)
+	}
 }

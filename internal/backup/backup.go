@@ -171,6 +171,8 @@ var (
 // Restoring сообщает, идёт ли сейчас восстановление.
 func Restoring() bool { return restoring.Load() }
 
+var ErrOperationBusy = errors.New("restore or update in progress")
+
 // ErrPartialRestore — данные заменены не до конца. Поднимать службы поверх них
 // нельзя: они прочли бы смесь старого и нового и начали бы её дописывать.
 var ErrPartialRestore = errors.New("данные заменены частично, службы остановлены: повторите восстановление тем же файлом или перезапустите AWG Manager")

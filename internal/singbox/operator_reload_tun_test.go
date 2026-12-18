@@ -281,3 +281,18 @@ func TestOperator_ReplySocketIsolated(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrationCleanupRequiresManagedProcess(t *testing.T) {
+	dir := t.TempDir()
+	op := NewOperator(OperatorDeps{Dir: dir, Binary: filepath.Join(dir, "sing-box")})
+	if err := os.WriteFile(op.pidPath, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+		t.Fatal(err)
+	}
+	op.proc.matchBinaryFn = func(int) bool { return true }
+	for _, same := range []bool{false, true} {
+		op.exeMatches = func(int, string) bool { return same }
+		if err := op.StartMigrated(context.Background()); (err == nil) != same {
+			t.Fatalf("same=%v: %v", same, err)
+		}
+	}
+}

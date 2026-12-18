@@ -412,6 +412,7 @@ func (h *FircPkgHandler) handleCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 // @Summary Upgrade the firc package
+// @Param keepChoiceId query string false "Retire this legacy recovery keeping the current engine"
 // @Description Asynchronous; progress and result are in status.op.
 // @Tags firc
 // @Produce json
@@ -420,7 +421,16 @@ func (h *FircPkgHandler) handleCheck(w http.ResponseWriter, r *http.Request) {
 // @Failure 409 {object} APIErrorEnvelope
 // @Failure 500 {object} APIErrorEnvelope
 // @Router /firc/upgrade [post]
-func (h *FircPkgHandler) handleUpgrade(w http.ResponseWriter, _ *http.Request) {
+func (h *FircPkgHandler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
+	if id := r.URL.Query().Get("keepChoiceId"); id != "" {
+		mgr, ok := h.mgr.(interface{ StartKeepChoice(string) error })
+		if !ok {
+			response.InternalError(w, "Recovery unavailable")
+			return
+		}
+		h.startOp(w, "upgrade", func() error { return mgr.StartKeepChoice(id) })
+		return
+	}
 	h.startOp(w, "upgrade", h.mgr.StartUpgrade)
 }
 

@@ -69,9 +69,22 @@ export interface GeoDownloadProgressEvent {
 	error?: string;
 }
 
+export interface UpdateProgressEvent {
+	operationId?: string;
+	sequence?: number;
+	retryUntil?: number;
+	phase: 'download' | 'retry' | 'install' | 'error';
+	downloaded: number;
+	total: number;
+}
+
 export interface SingboxInstallProgressEvent {
+	operationId?: string;
+	sequence?: number;
+	retryUntil?: number;
+	retryDelayMs?: number;
 	op: 'install' | 'update';
-	phase: 'download' | 'activate' | 'stop' | 'start' | 'done' | 'error';
+	phase: 'download' | 'retry' | 'activate' | 'stop' | 'start' | 'done' | 'error';
 	downloaded: number;
 	total: number; // 0 when unknown
 	error?: string;
@@ -121,6 +134,7 @@ export interface SSEEventHandlers {
 	onGeoProgress?: (data: GeoDownloadProgressEvent) => void;
 
 	// Sing-box install/update lifecycle progress
+	onUpdateProgress?: (data: UpdateProgressEvent) => void;
 	onSingboxInstallProgress?: (data: SingboxInstallProgressEvent) => void;
 
 	// Generic resource invalidation hint (state-sync redesign)
@@ -195,6 +209,7 @@ export function connectSSE(handlers: SSEEventHandlers): () => void {
 	handle('geo:progress', handlers.onGeoProgress);
 
 	// Sing-box install/update progress
+	handle('update:progress', handlers.onUpdateProgress);
 	handle('singbox:install-progress', handlers.onSingboxInstallProgress);
 
 	// Generic resource invalidation hint (state-sync redesign)
