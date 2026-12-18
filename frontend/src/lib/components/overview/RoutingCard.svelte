@@ -11,7 +11,11 @@
 	type Row = { name: string; href: string; text: string; tone: 'ok' | 'off' | 'warn'; desc: string };
 
 	function withVersion(desc: string, version?: string): string {
-		return version ? `${desc} · v${version}` : desc;
+		return version ? m.overview_routing_desc_version({ desc, version }) : desc;
+	}
+
+	function withExtra(desc: string, extra?: string): string {
+		return extra ? m.overview_routing_desc_extra({ desc, extra }) : desc;
 	}
 
 	const rows = $derived.by((): Row[] => {
@@ -22,9 +26,10 @@
 			{
 				name: 'AWGM Route',
 				href: '/routing?tab=firc',
-				desc:
-					withVersion(m.overview_routing_desc_firc(), f?.state === 'ready' ? f.version : undefined) +
-					(f?.state === 'ready' && f.updateAvailable ? ` · ${m.overview_routing_update()}` : ''),
+				desc: withExtra(
+					withVersion(m.overview_routing_desc_firc(), f?.state === 'ready' ? f.version : undefined),
+					f?.state === 'ready' && f.updateAvailable ? m.overview_routing_update() : undefined,
+				),
 				...(!f
 					? { text: '—', tone: 'off' as const }
 					: f.state !== 'ready'
@@ -48,7 +53,7 @@
 			{
 				name: m.nav_item_deviceproxy(),
 				href: '/routing?tab=fakeip&chip=inbounds',
-				desc: m.overview_routing_desc_proxy() + (dp?.alive ? ` · ${dp.activeTag}` : ''),
+				desc: withExtra(m.overview_routing_desc_proxy(), dp?.alive ? dp.activeTag : undefined),
 				...(dp?.alive
 					? { text: m.overview_routing_running(), tone: 'ok' as const }
 					: { text: m.overview_routing_off(), tone: 'off' as const }),

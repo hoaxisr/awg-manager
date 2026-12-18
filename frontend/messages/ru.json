@@ -7792,6 +7792,8 @@
 	"overview_routing_absent": "не установлен",
 	"overview_routing_off": "выключен",
 	"overview_routing_update": "есть обновление",
+	"overview_routing_desc_version": "{desc} · v{version}",
+	"overview_routing_desc_extra": "{desc} · {extra}",
 	"overview_tunnels_all": "Все туннели",
 	"overview_routing_all": "Вся маршрутизация",
 	"overview_routing_desc_firc": "Маршрутизация по доменам и спискам",
