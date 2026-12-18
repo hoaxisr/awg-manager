@@ -817,14 +817,3 @@ export function routeDisplayLabel(routes: WarpRouteRef[], defaultWan: string, if
 	const found = routes.find((r) => r.name === ifname);
 	return found ? routeNamed(found) : ifname;
 }
-
-/** Короткая подпись маршрута для чипа в шапке. */
-export function routeChipText(routes: WarpRouteRef[], defaultWan: string, ifname: string): string {
-	if (!ifname) {
-		const def = routes.find((r) => r.name === defaultWan);
-		if (def) return `WAN · ${routeNamed(def)}`;
-		return defaultWan ? `WAN · ${defaultWan}` : m.warpscout_route_auto_default();
-	}
-	const found = routes.find((r) => r.name === ifname);
-	return found ? routeNamed(found) : ifname;
-}

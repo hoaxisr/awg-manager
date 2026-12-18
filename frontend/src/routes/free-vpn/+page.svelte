@@ -9,11 +9,10 @@
 	import RichText from '$lib/components/ui/RichText.svelte';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpConfig, WarpRouteRef } from '$lib/types/warpscout';
-	import WarpRoutePicker from '$lib/components/warpscout/WarpRoutePicker.svelte';
-	import WarpScannerCard from '$lib/components/warpscout/WarpScannerCard.svelte';
 	import WarpAutopilotCard from '$lib/components/warpscout/WarpAutopilotCard.svelte';
 	import WarpAccountSection from '$lib/components/warpscout/sections/WarpAccountSection.svelte';
 	import WarpObfuscationSection from '$lib/components/warpscout/sections/WarpObfuscationSection.svelte';
+	import WarpSearchSection from '$lib/components/warpscout/sections/WarpSearchSection.svelte';
 	import ProtonCard from '$lib/components/warpscout/ProtonCard.svelte';
 	import { createFreeVpnState } from '$lib/components/warpscout/freeVpnState.svelte';
 	import {
@@ -73,15 +72,6 @@
 		if (ws) draft = withSection(draft, ws.config, 'profiles');
 	}
 
-	// Маршрут сканера сохраняется сразу, одним щелчком.
-	async function selectScanRoute(ifname: string): Promise<void> {
-		const name = ifname.trim();
-		const label = name ? routeDisplayLabel(routes, defaultWan, name) : m.warpscout_route_main_wan();
-		if (await st.saveConfig({ scanInterface: name || undefined })) {
-			notifications.success(m.warpscout_route_saved({ label }));
-		}
-	}
-
 	async function resetProfileStats(profileId: string): Promise<void> {
 		try {
 			await api.warpscoutResetStats(profileId);
@@ -108,8 +98,6 @@
 	const routeSummary = $derived(routeDisplayLabel(routes, defaultWan, scanIface));
 
 	const history = $derived((ws?.history ?? []).slice(0, 30));
-	const account = $derived(ws?.account ?? null);
-	const usedIpv4 = $derived(ws?.usedIpv4 ?? []);
 
 	const fromUrl = $page.url.searchParams.get('tab');
 	let activeTab = $state<TabId>(TAB_IDS.find((t) => t === fromUrl) ?? 'search');
@@ -180,30 +168,7 @@
 
 			<WarpObfuscationSection {st} />
 
-			<div class="top-bar">
-				<div class="chips-right">
-					<WarpRoutePicker {routes} {defaultWan} selected={scanIface} onselect={selectScanRoute} />
-				</div>
-			</div>
-
-			<WarpScannerCard
-				scan={ws.scan}
-				engineAvailable={ws.engine.available}
-				hasAccount={!!account}
-				accountAddressV4={account?.addressV4 ?? ''}
-				targets={st.targets}
-				{usedIpv4}
-				{routes}
-				obfuscationSources={ws.obfuscationSources ?? []}
-				globalAwg={ws.config.awg}
-				scanInterface={scanIface}
-				{routeSummary}
-				autoRename={ws.config.autoRename !== false}
-				autopilotLocked={profilesDirty}
-				findJunkRunning={ws.findJunk?.running ?? false}
-				onchanged={() => st.reload()}
-				ontargetschanged={() => st.reloadTargets()}
-			/>
+			<WarpSearchSection {st} />
 		{:else if activeTab === 'autopilot'}
 			<WarpAutopilotCard
 				bind:config={draft}
@@ -247,20 +212,6 @@
 		line-height: 1.38;
 		color: var(--color-text-muted);
 	}
-	.top-bar {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.5rem 0.75rem;
-		flex-wrap: wrap;
-	}
-	.chips-right {
-		display: flex;
-		align-items: center;
-		margin-left: auto;
-		min-width: 0;
-		max-width: 100%;
-	}
 	.banner {
 		display: flex;
 		align-items: flex-start;
@@ -299,21 +250,6 @@
 	@media (max-width: 768px) {
 		.free-vpn {
 			padding-bottom: 3.75rem;
-		}
-	}
-
-	@media (max-width: 720px) {
-		.chips-right {
-			width: 100%;
-			margin-left: 0;
-		}
-		/* Чип маршрута на узком экране занимает всю строку. */
-		.chips-right :global(.pop-anchor),
-		.chips-right :global(.status-chip) {
-			width: 100%;
-		}
-		.chips-right :global(.chev) {
-			margin-left: auto;
 		}
 	}
 </style>

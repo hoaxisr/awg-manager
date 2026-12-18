@@ -6,8 +6,14 @@ import { api } from '$lib/api/client';
 import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import { warpFindJunkPush, warpScanPush, warpWatchPush } from '$lib/stores/warpscout';
-import type { WarpAWGParams, WarpConfig, WarpScoutState, WarpTunnelRef } from '$lib/types/warpscout';
-import { warpErrorMessage, type ConfigSection } from './warpscoutUi';
+import type {
+	WarpAWGParams,
+	WarpConfig,
+	WarpFilters,
+	WarpScoutState,
+	WarpTunnelRef,
+} from '$lib/types/warpscout';
+import { LIMITS, defaultFilters, warpErrorMessage, type ConfigSection } from './warpscoutUi';
 
 // Состояние приходит по SSE (`warpscout:scan`, `warpscout:watchdog`);
 // опрос — редкая страховка на случай потерянного события.
@@ -26,6 +32,10 @@ export class FreeVpnState {
 	ws = $state<WarpScoutState | null>(null);
 	targets = $state<WarpTunnelRef[]>([]);
 	saving = $state(false);
+	// Настройки поиска узлов не сохраняются на сервере, но переживают смену вкладок.
+	scanFilters = $state<WarpFilters>(defaultFilters(0));
+	/** «Сколько найти» как введено: пустая строка допустима, пока поле в фокусе. */
+	scanMaxHits = $state(String(LIMITS.maxHits.def));
 	onConfig: ConfigListener | null = null;
 
 	#loadErr = $state<unknown>(null);

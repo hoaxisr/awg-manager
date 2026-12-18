@@ -1893,6 +1893,22 @@ input.api-key-input {
 .kv-link-danger:not(:disabled) {
 	color: var(--color-error);
 }
+/* Пустое состояние раздела: серая плашка с пояснением. */
+.kv-plate {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-top: 16px;
+	padding: 16px;
+	border-radius: 8px;
+	background: var(--color-bg-tertiary);
+	color: var(--color-text-muted);
+	font-size: 14px;
+}
+.kv-plate b {
+	color: var(--color-text-primary);
+	font-weight: 500;
+}
 
 /* ─── Chip primitive (filter pills, action pills, level toggles) ─── */
 .chip {

@@ -25,7 +25,6 @@ import {
 	parseGoTime,
 	parseTunnelIpv4,
 	resolveSelectedJunkAttempt,
-	routeChipText,
 	routeDisplayLabel,
 	sampleBarHeight,
 	sanitizeConfig,
@@ -345,10 +344,6 @@ describe('warpscoutUi', () => {
 			{ name: 'ppp0', label: 'Provider', kind: 'wan', up: true },
 			{ name: 'nwg1', label: 'nwg1', kind: 'tunnel', up: true },
 		];
-		expect(routeChipText(routes, 'ppp0', '')).toBe('WAN · Provider (ppp0)');
-		expect(routeChipText(routes, 'eth3', '')).toBe('WAN · eth3');
-		expect(routeChipText(routes, 'ppp0', 'nwg1')).toBe('nwg1');
-		expect(routeChipText(routes, 'ppp0', 'gone0')).toBe('gone0');
 		expect(routeDisplayLabel(routes, 'ppp0', 'ppp0')).toBe('Provider (ppp0)');
 		expect(routeDisplayLabel(routes, 'ppp0', '')).toContain('Provider');
 		expect(routeDisplayLabel(routes, '', '')).not.toBe('');
