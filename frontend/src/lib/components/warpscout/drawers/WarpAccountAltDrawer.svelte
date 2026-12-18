@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button, ConfirmModal, SegmentedControl } from '$lib/components/ui';
-	import type { SegmentedOption } from '$lib/components/ui';
+	import { Button, ConfirmModal, Tabs } from '$lib/components/ui';
+	import type { Tab } from '$lib/components/ui/tabs-model';
 	import { notifications } from '$lib/stores/notifications';
 	import WarpAccountImportForm from '../WarpAccountImportForm.svelte';
 	import WarpAccountProxyForm from '../WarpAccountProxyForm.svelte';
@@ -36,9 +36,9 @@
 	const viaRelay = $derived(!!relayUrl.trim());
 	const keyLocked = $derived(!!accountKeyInUseBy.trim() || !!accountKeyCheckError.trim());
 	const dirty = $derived(!!importRaw.trim() || !!proxyUrl.trim() || !!relayUrl.trim());
-	const tabOptions: SegmentedOption<'import' | 'proxy'>[] = $derived([
-		{ value: 'import', label: m.warpscout_alt_tab_import() },
-		{ value: 'proxy', label: m.warpscout_alt_tab_proxy() },
+	const tabs = $derived<Tab[]>([
+		{ id: 'import', label: m.warpscout_alt_tab_import() },
+		{ id: 'proxy', label: m.warpscout_alt_tab_proxy() },
 	]);
 
 	async function run(action: () => Promise<unknown>, okMessage: string): Promise<void> {
@@ -93,12 +93,7 @@
 	{onclose}
 >
 	<div class="alt-body">
-		<SegmentedControl
-			value={tab}
-			options={tabOptions}
-			ariaLabel={m.warpscout_alt_modal_title()}
-			onchange={(v) => (tab = v)}
-		/>
+		<Tabs {tabs} active={tab} onchange={(id) => (tab = id as 'import' | 'proxy')} />
 		{#if tab === 'import'}
 			<WarpAccountImportForm bind:raw={importRaw} {busy} />
 		{:else}

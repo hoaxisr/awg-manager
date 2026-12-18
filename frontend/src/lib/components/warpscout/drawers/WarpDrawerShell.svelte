@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { onDestroy, onMount, tick, type Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { ConfirmModal, SideDrawer } from '$lib/components/ui';
 
@@ -18,6 +18,22 @@
 	let { title, dirty, locked = false, onclose, children, actions }: Props = $props();
 
 	let askDiscard = $state(false);
+	let marker = $state<HTMLElement | null>(null);
+
+	// Окно монтируется при открытии: в фокусе сейчас то, что его открыло.
+	// Фокус уходит в окно, а при закрытии возвращается открывшему, если тот
+	// ещё на странице (пункт меню строки, например, уже исчез).
+	const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+	const FOCUSABLE =
+		'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+	onMount(async () => {
+		await tick();
+		marker?.closest('[role="dialog"]')?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+	});
+	onDestroy(() => {
+		if (opener?.isConnected) opener.focus();
+	});
 
 	// Esc, крестик, фон и «Отмена» идут сюда. Пока открыто подтверждение,
 	// Esc принадлежит ему, а не окну под ним.
@@ -29,6 +45,7 @@
 </script>
 
 <SideDrawer open {title} onClose={requestClose}>
+	<span hidden bind:this={marker}></span>
 	{@render children()}
 	{#snippet footer()}
 		{@render actions(requestClose)}

@@ -5,6 +5,19 @@ import { get } from 'svelte/store';
 import { m } from '$lib/i18n';
 import type { WarpAccount, WarpScoutState, WarpTunnelRef } from '$lib/types/warpscout';
 
+// Вкладки окна «Импорт / Прокси» следят за шириной через ResizeObserver; в jsdom его нет.
+vi.hoisted(() => {
+	Object.defineProperty(globalThis, 'ResizeObserver', {
+		writable: true,
+		configurable: true,
+		value: class {
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		},
+	});
+});
+
 const api = vi.hoisted(() => ({
 	warpscoutState: vi.fn(),
 	warpscoutTargets: vi.fn(),
@@ -128,6 +141,15 @@ describe('WarpAccountSection', () => {
 		expect(get(notifications).some((n) => n.message === m.warpscout_acct_registered())).toBe(true);
 	});
 
+	it('without an account shows a grey plate with both ways to get one inside', () => {
+		mount({ account: null });
+		const plate = screen.getByText(m.freevpn_acct_none()).closest('.kv-plate');
+		expect(plate).not.toBeNull();
+		expect(plate!.contains(link(m.warpscout_register_btn()))).toBe(true);
+		expect(plate!.contains(link(m.freevpn_acct_alt_link()))).toBe(true);
+		expect(screen.queryByText(m.freevpn_acct_row_account())).toBeNull();
+	});
+
 	it('suggests a free IPv4, saves it and closes the address editor', async () => {
 		api.warpscoutSetAddress.mockImplementation(async (addressV4: string) => account({ addressV4 }));
 		mount({}, [
@@ -167,6 +189,26 @@ describe('WarpAccountSection', () => {
 		await fireEvent.click(await screen.findByRole('button', { name: m.freevpn_discard_confirm() }));
 		await waitFor(() => expect(screen.queryByLabelText(m.warpscout_acct_ipv4())).toBeNull());
 		expect(api.warpscoutSetAddress).not.toHaveBeenCalled();
+	});
+
+	it('moves focus into the editor and returns it to the opener on Esc and Cancel', async () => {
+		mount();
+		const alt = link(m.freevpn_acct_alt_link());
+		alt.focus();
+		await fireEvent.click(alt);
+		const dlg = await screen.findByRole('dialog');
+		await waitFor(() => expect(dlg.contains(document.activeElement)).toBe(true));
+		await fireEvent.keyDown(document, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		expect(document.activeElement).toBe(alt);
+
+		const address = link(m.freevpn_acct_change_address());
+		address.focus();
+		await fireEvent.click(address);
+		await screen.findByLabelText(m.warpscout_acct_ipv4());
+		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		expect(document.activeElement).toBe(address);
 	});
 
 	it('closes the editor on Cancel without edits and without a question', async () => {

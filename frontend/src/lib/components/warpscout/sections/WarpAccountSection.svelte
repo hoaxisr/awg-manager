@@ -122,15 +122,12 @@
 			</button>
 		</div>
 	{:else}
-		<div class="kv-row">
-			<span class="kv-label">{m.freevpn_acct_row_account()}</span>
-			<span class="kv-value"><Badge state="off">{m.freevpn_acct_none()}</Badge></span>
-		</div>
-		<div class="kv-actions">
-			<Button variant="primary" loading={busy} onclick={register}>{m.warpscout_register_btn()}</Button>
-			<button type="button" class="kv-link" disabled={busy} onclick={() => (drawer = 'alt')}>
-				{m.freevpn_acct_alt_link()}
-			</button>
+		<div class="kv-plate">
+			<b>{m.freevpn_acct_none()}</b>
+			<div class="kv-actions">
+				<Button variant="primary" loading={busy} onclick={register}>{m.warpscout_register_btn()}</Button>
+				<Button disabled={busy} onclick={() => (drawer = 'alt')}>{m.freevpn_acct_alt_link()}</Button>
+			</div>
 		</div>
 	{/if}
 </section>
