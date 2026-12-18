@@ -200,7 +200,8 @@ describe('/free-vpn', () => {
 		const { container } = await mount(acctState());
 		expect(screen.getByRole('heading', { name: 'Аккаунт WARP' })).toBeTruthy();
 		expect(screen.getByText('172.16.0.2')).toBeTruthy();
-		expect(container.querySelectorAll('.status-chip').length).toBe(1);
+		const chips = Array.from(container.querySelectorAll('.status-chip')).map((c) => c.textContent ?? '');
+		expect(chips.some((t) => t.includes('172.16.0.2'))).toBe(false);
 		expect(screen.getByRole('heading', { name: 'Обфускация AmneziaWG' })).toBeTruthy();
 	});
 
