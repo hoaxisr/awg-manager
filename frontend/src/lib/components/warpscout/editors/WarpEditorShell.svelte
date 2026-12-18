@@ -36,10 +36,16 @@
 	const FOCUSABLE =
 		'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+	// Сначала поле: кнопка «?» у подписи стоит в DOM раньше своего поля.
+	const FIELD =
+		'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [aria-haspopup="listbox"]:not([disabled])';
+
 	onMount(async () => {
 		await tick();
+		const body = marker?.closest('.modal-body');
 		const target =
-			marker?.closest('.modal-body')?.querySelector<HTMLElement>(FOCUSABLE) ??
+			body?.querySelector<HTMLElement>(FIELD) ??
+			body?.querySelector<HTMLElement>(FOCUSABLE) ??
 			marker?.closest('[role="dialog"]')?.querySelector<HTMLElement>(FOCUSABLE);
 		target?.focus();
 	});

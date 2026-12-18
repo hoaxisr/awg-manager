@@ -246,7 +246,9 @@ describe('WarpAccountSection', () => {
 		const address = link(m.freevpn_acct_change_address());
 		address.focus();
 		await fireEvent.click(address);
-		await screen.findByLabelText(m.warpscout_acct_ipv4());
+		// Фокус в самом поле, а не на «?» его подписи (она стоит в DOM раньше).
+		const ipv4 = await screen.findByLabelText<HTMLInputElement>(m.warpscout_acct_ipv4());
+		await waitFor(() => expect(document.activeElement).toBe(ipv4));
 		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 		expect(document.activeElement).toBe(address);
