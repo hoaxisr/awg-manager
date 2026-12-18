@@ -36,6 +36,28 @@ func TestCleanCrossSlotUnknownRefs(t *testing.T) {
 	}
 }
 
+// A dangling detour is not a group member: cleanup cannot fix it, so it must
+// not be reported as cleaned (that would retry flush for nothing and record a
+// false drop reason). The validator reports it with an InRule ending in ".detour".
+func TestCleanCrossSlotUnknownRefs_SkipsDetour(t *testing.T) {
+	cfg := &slotConfig{
+		Outbounds: []any{
+			map[string]any{"type": "vless", "tag": "s1", "detour": "gone"},
+			map[string]any{"type": "urltest", "tag": "g", "outbounds": []any{"s1"}},
+		},
+	}
+	res := orchestrator.ValidationResult{Errors: []orchestrator.ValidationError{
+		{Slot: orchestrator.SlotSubscriptions, Kind: "unknown-outbound", Tag: "gone", InRule: `outbounds[0="s1"].detour`},
+	}}
+
+	if cleaned := cleanCrossSlotUnknownRefs(cfg, res); len(cleaned) != 0 {
+		t.Fatalf("cleaned = %v, want none for a dangling detour", cleaned)
+	}
+	if len(cfg.Outbounds) != 2 {
+		t.Fatalf("config must stay untouched, got %d outbounds", len(cfg.Outbounds))
+	}
+}
+
 // When the group loses ALL members to dangling-ref cleanup, the group
 // itself is dropped (cascade) — verifies cleanReferencesToTag cascade is
 // reached via the cross-slot path.

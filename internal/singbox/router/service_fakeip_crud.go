@@ -275,8 +275,13 @@ func (s *ServiceImpl) FakeIPUpdateCompositeOutbound(ctx context.Context, tag str
 	})
 }
 
+// reservedCompositeTags — имена, которые нельзя давать композиту, хотя sing-box
+// 1.13+ неявно объявляет только "direct": "block" и "dns" — бывшие встроенные
+// выходы, и композит с таким тегом читался бы как встроенный.
+var reservedCompositeTags = map[string]bool{"direct": true, "block": true, "dns": true}
+
 // validateCompositeTag отклоняет тег группы, занятый выходом другого каталога:
-// туннелем sing-box, AWG-выходом, композитом подписки или встроенным
+// туннелем sing-box, AWG-выходом, композитом подписки или зарезервированным
 // (direct/block/dns). Конфликт внутри своего слота ловит сам RouterConfig;
 // пустой конфиг здесь оставляет в isKnownOutboundTag только чужие каталоги.
 // Каталоги знают не всё (серверы подписок, прокси устройств, ручной слот),
@@ -288,7 +293,7 @@ func (s *ServiceImpl) validateCompositeTag(ctx context.Context, oldTag string, o
 	if tag == "" || tag == oldTag {
 		return nil
 	}
-	taken := s.isKnownOutboundTag(ctx, tag, NewEmptyConfig())
+	taken := reservedCompositeTags[tag] || s.isKnownOutboundTag(ctx, tag, NewEmptyConfig())
 	if !taken && s.deps.Orch != nil {
 		taken = s.deps.Orch.EnabledOutboundTags(orchestrator.SlotRouter, orchestrator.SlotFakeIP)[tag]
 	}
