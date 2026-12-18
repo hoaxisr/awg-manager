@@ -57,6 +57,13 @@ describe('TunnelsCard', () => {
 		expect(screen.getAllByText(/↓/).length).toBe(1);
 	});
 
+	it('startedAt не разбирается — просто «подключён», без NaN', () => {
+		setList([item({ startedAt: 'не дата' })]);
+		render(TunnelsCard);
+		expect(screen.getByText('подключён')).toBeTruthy();
+		expect(screen.queryByText(/NaN/)).toBeNull();
+	});
+
 	it('ссылка «Все туннели» ведёт на /tunnels', () => {
 		setList([item({})]);
 		render(TunnelsCard);

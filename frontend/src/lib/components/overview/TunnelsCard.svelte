@@ -54,7 +54,7 @@
 		switch (t.status) {
 			case 'running':
 				return {
-					text: t.startedAt
+					text: Number.isFinite(Date.parse(t.startedAt ?? ''))
 						? m.overview_tunnel_connected_for({ duration: formatUptimeClock((now - Date.parse(t.startedAt)) / 1000) })
 						: m.overview_tunnel_connected(),
 					tone: 'ok',

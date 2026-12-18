@@ -185,6 +185,30 @@
   --shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
 }
 
+/* ─── Плашки состояния «Обзора» (эталон роутера); ndw-tokens.css — копия кита, свои токены не кладём туда ─── */
+:root {
+  --awgm-state-ok-fg: #1e7049;
+  --awgm-state-ok-bg: #e8f6ee;
+  --awgm-state-ok-border: #c9ead6;
+  --awgm-state-off-fg: #6e6e6e;
+  --awgm-state-off-bg: #f3f3f3;
+  --awgm-state-off-border: #e0e0e0;
+  --awgm-state-warn-fg: #c77700;
+  --awgm-state-warn-bg: #fff4e0;
+  --awgm-state-warn-border: #f6dfb5;
+}
+[data-theme='dark'] {
+  --awgm-state-ok-fg: #92eab1;
+  --awgm-state-ok-bg: #164126;
+  --awgm-state-ok-border: #2c7e4c;
+  --awgm-state-off-fg: #a8acc9;
+  --awgm-state-off-bg: #16181f;
+  --awgm-state-off-border: #4b4f68;
+  --awgm-state-warn-fg: #ffd469;
+  --awgm-state-warn-bg: #5c2500;
+  --awgm-state-warn-border: #894500;
+}
+
 /* ─── Backwards-compatible aliases (will be removed phase-by-phase) ─── */
 :root {
   --accent: var(--color-accent);
