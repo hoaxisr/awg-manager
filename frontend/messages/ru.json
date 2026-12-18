@@ -7920,6 +7920,7 @@
 	"freevpn_search_less": "Скрыть настройки поиска",
 	"warpscout_filters_none": "без ограничений",
 	"warpscout_filters_summary_excl": "искл. {list}",
+	"warpscout_filters_summary_countries": "выход: {list}",
 	"warpscout_filters_summary_rtt": "≤ {ms} мс",
 	"warpscout_filters_summary_tg": "TG ✓",
 	"warpscout_filters_summary_adaptive": "Авто AWG",

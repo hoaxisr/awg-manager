@@ -76,7 +76,7 @@
 		const f = st.scanFilters;
 		const out: string[] = [];
 		if (f.excludeColos.length > 0) out.push(m.warpscout_filters_summary_excl({ list: f.excludeColos.join(', ') }));
-		if (f.allowedCountries.length > 0) out.push(f.allowedCountries.join(', '));
+		if (f.allowedCountries.length > 0) out.push(m.warpscout_filters_summary_countries({ list: f.allowedCountries.join(', ') }));
 		if (f.maxRttMs > 0) out.push(m.warpscout_filters_summary_rtt({ ms: f.maxRttMs }));
 		if (f.requireTelegram) out.push(m.warpscout_filters_summary_tg());
 		if (f.protocol === 'awg' && f.adaptive) out.push(m.warpscout_filters_summary_adaptive());

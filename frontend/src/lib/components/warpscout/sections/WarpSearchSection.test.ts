@@ -173,6 +173,14 @@ describe('WarpSearchSection', () => {
 			expect(less).toBe('искл. DME, LED · TG ✓');
 		});
 
+		it('labels exit countries in the filter summary', async () => {
+			const st = await mount();
+			st.scanFilters = { ...st.scanFilters, allowedCountries: ['NL', 'DE'] };
+			await tick();
+			const summary = btn(m.freevpn_search_more()).parentElement?.querySelector('.kv-muted')?.textContent?.trim();
+			expect(summary).toBe('искл. DME, LED · выход: NL, DE');
+		});
+
 		it('stops a manual search', async () => {
 			api.warpscoutScanStop.mockResolvedValue({ ok: true });
 			await mount({ scan: { running: true, owner: 'manual', total: 10, done: 2, hits: [] } });

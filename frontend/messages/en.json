@@ -7656,6 +7656,7 @@
 	"freevpn_search_less": "Hide search settings",
 	"warpscout_filters_none": "no limits",
 	"warpscout_filters_summary_excl": "excl. {list}",
+	"warpscout_filters_summary_countries": "exit: {list}",
 	"warpscout_filters_summary_rtt": "≤ {ms} ms",
 	"warpscout_filters_summary_tg": "TG ✓",
 	"warpscout_filters_summary_adaptive": "Auto AWG",
