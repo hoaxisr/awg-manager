@@ -2,15 +2,13 @@ import { describe, it, expect } from 'vitest';
 import {
 	awgStatusRank,
 	buildSingboxDelayMap,
-	computeSubscriptionsTrafficStats,
+	filterSubscriptionsActiveCards,
 	externalStatusLabel,
 	isManagedTunnelOn,
 	matchQuery,
 	sortFilterAwgList,
 	sortFilterExternalList,
 	sortFilterSingboxTunnels,
-	sortFilterSubscriptionsActiveCards,
-	sortFilterSubscriptionsListRows,
 	sortFilterSystemList,
 	systemStatusLabel,
 	tunnelStatusBucket,
@@ -158,67 +156,16 @@ describe('sing-box туннели', () => {
 
 describe('подписки', () => {
 	const cardA: SubscriptionActiveCardVM = {
-		subscription: sub({ id: 's1', label: 'Alpha', lastFetched: '2026-01-01T00:00:00Z' }),
+		subscription: sub({ id: 's1', label: 'Alpha' }),
 		activeMember: { tag: 'm1', label: 'M1', server: 'srv1' } as SubscriptionActiveCardVM['activeMember'],
 	};
 	const cardB: SubscriptionActiveCardVM = {
-		subscription: sub({ id: 's2', label: 'Beta', lastFetched: '2026-01-02T00:00:00Z' }),
+		subscription: sub({ id: 's2', label: 'Beta' }),
 		activeMember: { tag: 'm2', label: 'M2', server: 'srv2' } as SubscriptionActiveCardVM['activeMember'],
 	};
 
-	it('активные карточки: фильтр по member-тегу и сортировка по updated', () => {
-		expect(
-			sortFilterSubscriptionsActiveCards([cardA, cardB], 'm2', null, true, () => traffic([]), () => delays([])).map(
-				(c) => c.subscription.id,
-			),
-		).toEqual(['s2']);
-		expect(
-			sortFilterSubscriptionsActiveCards([cardB, cardA], '', 'updated', true, () => traffic([]), () => delays([])).map(
-				(c) => c.subscription.id,
-			),
-		).toEqual(['s1', 's2']);
-	});
-
-	it('строки списка: сортировка по delay активного member из liveActives', () => {
-		const rows = [
-			sub({ id: 's1', label: 'One', members: [{ tag: 'a' }] as Subscription['members'] }),
-			sub({ id: 's2', label: 'Two', members: [{ tag: 'b' }] as Subscription['members'] }),
-		];
-		const sorted = sortFilterSubscriptionsListRows(
-			rows, '', 'delay', true,
-			{ s1: 'a', s2: 'b' },
-			() => traffic([]),
-			() => delays([['a', [200]], ['b', [30]]]),
-		);
-		expect(sorted.map((s) => s.id)).toEqual(['s2', 's1']);
-	});
-});
-
-describe('сводные статистики', () => {
-	it('computeSubscriptionsTrafficStats: активные сэмплируют delay, лидер и доля', () => {
-		const active: SubscriptionActiveCardVM[] = [
-			{
-				subscription: sub({ id: 's1', label: 'Act' }),
-				activeMember: { tag: 'm1', label: 'M1' } as SubscriptionActiveCardVM['activeMember'],
-			},
-		];
-		const rows = [
-			sub({ id: 's2', label: 'Row', memberTags: ['m2'], members: [{ tag: 'm2' }] as Subscription['members'] }),
-		];
-		const stats = computeSubscriptionsTrafficStats(
-			[...active.map((a) => a.subscription), ...rows],
-			active,
-			rows,
-			{ s2: 'm2' },
-			traffic([['m1', 75, 0], ['m2', 25, 0]]),
-			delays([['m1', [40]], ['m2', [999]]]),
-		);
-		expect(stats.count).toBe(2);
-		expect(stats.activeCount).toBe(1);
-		expect(stats.inactiveCount).toBe(1);
-		expect(stats.down).toBe(100);
-		expect(stats.avgDelayMs).toBe(40); // только активные сэмплируют
-		expect(stats.leaderName).toBe('Act');
-		expect(stats.leaderSharePct).toBe(75);
+	it('активные узлы: фильтр по member-тегу, пустой запрос — все в исходном порядке', () => {
+		expect(filterSubscriptionsActiveCards([cardA, cardB], 'm2').map((c) => c.subscription.id)).toEqual(['s2']);
+		expect(filterSubscriptionsActiveCards([cardB, cardA], '').map((c) => c.subscription.id)).toEqual(['s2', 's1']);
 	});
 });

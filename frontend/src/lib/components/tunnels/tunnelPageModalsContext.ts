@@ -7,7 +7,6 @@ import type {
 	TunnelListItem,
 	SystemTunnel,
 	SingboxTunnel,
-	Subscription,
 	TunnelReferencedError,
 } from '$lib/types';
 import type { SubscriptionActiveCardVM } from '$lib/components/subscriptions/subscriptionVMs';
@@ -18,9 +17,6 @@ export interface TunnelPageModalsContext {
 	readonly systemList: SystemTunnel[];
 	readonly singboxTunnelsList: SingboxTunnel[];
 	readonly subscriptionsActiveCards: SubscriptionActiveCardVM[];
-	readonly subscriptionsListRows: Subscription[];
-	readonly liveActives: Record<string, string>;
-	readonly pendingSubscriptionLabel: string;
 	// --- state (страница владеет; часть пишется модалками) ---
 	adoptDialogOpen: boolean;
 	adoptError: string;
@@ -35,8 +31,6 @@ export interface TunnelPageModalsContext {
 	referencedTunnelName: string;
 	createModalOpen: boolean;
 	readonly wizardPreselect: 'choose' | 'single' | 'inline' | 'url';
-	pendingSubscriptionDelete: string | null;
-	readonly deletingSubscription: boolean;
 	readonly detailId: string | null;
 	readonly singboxDetailTag: string | null;
 	readonly awgDiagnosticsTarget: { id: string; name: string; kind: 'awg' | 'system' } | null;
@@ -46,7 +40,6 @@ export interface TunnelPageModalsContext {
 	handleAdopt: (data: { content: string; name: string }) => Promise<void>;
 	handleDelete: (id: string) => Promise<void>;
 	confirmUnlock: () => Promise<void>;
-	confirmSubscriptionDelete: () => Promise<void>;
 	closeDetail: () => void;
 	closeSingboxDetail: () => void;
 	closeAwgDiagnostics: () => void;

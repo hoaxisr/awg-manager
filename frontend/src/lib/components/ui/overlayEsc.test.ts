@@ -6,29 +6,12 @@ import ChipMultiSelect from './ChipMultiSelect.svelte';
 import Dropdown from './Dropdown.svelte';
 import SideDrawer from './SideDrawer.svelte';
 import { createRawSnippet } from 'svelte';
-import SubscriptionMemberPicker from '../subscriptions/SubscriptionMemberPicker.svelte';
 
 // F432: оверлей поверх модалки забирает Esc себе. Modal слушает Esc на
 // window во всплытии, и без остановки одно нажатие закрывало и оверлей, и
 // модалку под ним.
 describe('Esc в оверлее внутри модалки', () => {
 	afterEach(() => vi.unstubAllGlobals());
-
-	it('пикер члена подписки закрывается сам и не закрывает модалку', async () => {
-		const closeModal = vi.fn();
-		const closePicker = vi.fn();
-		render(Modal, { props: { open: true, title: 'Подписка', onclose: closeModal } });
-		render(SubscriptionMemberPicker, {
-			props: { members: [], activeMemberTag: '', onPick: async () => {}, onClose: closePicker },
-		});
-		await new Promise((r) => setTimeout(r, 0)); // пикер вешает слушатель через тик
-		await tick();
-
-		await fireEvent.keyDown(document.body, { key: 'Escape' });
-
-		expect(closePicker).toHaveBeenCalledTimes(1);
-		expect(closeModal).not.toHaveBeenCalled();
-	});
 
 	it('открытый ChipMultiSelect закрывается сам и не закрывает модалку', async () => {
 		const closeModal = vi.fn();

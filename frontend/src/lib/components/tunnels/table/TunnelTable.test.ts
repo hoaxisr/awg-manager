@@ -154,4 +154,75 @@ describe('TunnelTable', () => {
 		expect(screen.queryByText('меню a')).toBeNull();
 		expect(screen.getByText('меню b')).toBeTruthy();
 	});
+
+	it('рисует текстовую колонку по key', () => {
+		render(TunnelTable, {
+			props: {
+				columns: [{ id: 'text', key: 'servers', label: 'Серверов' }],
+				rows: [row({ cells: { servers: '24' } })],
+				ariaLabel: 'Туннели',
+			},
+		});
+		expect(screen.getAllByRole('columnheader').some((h) => h.textContent?.includes('Серверов'))).toBe(true);
+		expect(screen.getByText('24')).toBeTruthy();
+	});
+
+	it('раскрытие: стрелка зовёт ontoggle, open рисует expansion', async () => {
+		const ontoggle = vi.fn();
+		const expansion = createRawSnippet(() => ({ render: () => '<span>внутри</span>' }));
+		const view = mount([row({ expand: { open: false, ontoggle } })], { expansion });
+		await fireEvent.click(screen.getByRole('button', { expanded: false }));
+		expect(ontoggle).toHaveBeenCalledOnce();
+		expect(screen.queryByText('внутри')).toBeNull();
+		view.unmount();
+		mount([row({ expand: { open: true, ontoggle } })], { expansion });
+		expect(screen.getByRole('button', { expanded: true })).toBeTruthy();
+		expect(screen.getByText('внутри')).toBeTruthy();
+	});
+
+	it('без expand стрелки нет', () => {
+		mount([row()]);
+		expect(screen.queryByRole('button', { expanded: false })).toBeNull();
+	});
+
+	it('неизвестная колонка не рисуется как трафик', () => {
+		// Тип такую колонку не пропустит; проверяем рантайм-ветку на случай данных извне.
+		const bogus = { id: 'bogus', label: 'X' } as unknown as TunnelColumn;
+		render(TunnelTable, {
+			props: {
+				columns: [{ id: 'type', label: 'Тип' }, bogus],
+				rows: [row()],
+				ariaLabel: 'Туннели',
+			},
+		});
+		expect(screen.queryByText('↓ 12 Мбит/с ↑ 1 Мбит/с')).toBeNull();
+	});
+
+	it('стрелка раскрытия называет строку и ссылается на строку раскрытия', async () => {
+		const expansion = createRawSnippet(() => ({ render: () => '<span>внутри</span>' }));
+		const view = mount([row({ expand: { open: false, ontoggle: vi.fn() } })], { expansion });
+		const closed = screen.getByRole('button', { expanded: false });
+		expect(closed.getAttribute('aria-label')).toBe('Развернуть NL Amsterdam');
+		expect(closed.getAttribute('aria-controls')).toBeNull();
+		view.unmount();
+		mount([row({ expand: { open: true, ontoggle: vi.fn() } })], { expansion });
+		const open = screen.getByRole('button', { expanded: true });
+		expect(open.getAttribute('aria-label')).toBe('Свернуть NL Amsterdam');
+		const target = document.getElementById(open.getAttribute('aria-controls')!);
+		expect(target?.classList.contains('row-expansion')).toBe(true);
+	});
+
+	it('раскрытая строка помечена классом row-open (без :has)', () => {
+		const expansion = createRawSnippet(() => ({ render: () => '<span>внутри</span>' }));
+		const { container } = mount(
+			[row({ expand: { open: true, ontoggle: vi.fn() } }), row({ key: 'b', name: 'B', expand: { open: false, ontoggle: vi.fn() } })],
+			{ expansion },
+		);
+		expect(container.querySelectorAll('tr.row-open').length).toBe(1);
+	});
+
+	it('состояние: без своей подсказки title = подпись (на телефоне она обрезается)', () => {
+		const { container } = mount([row()]);
+		expect(container.querySelector('td.col-state')?.getAttribute('title')).toBe('Подключён');
+	});
 });

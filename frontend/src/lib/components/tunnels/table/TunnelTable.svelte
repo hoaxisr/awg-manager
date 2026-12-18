@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { Eye, EyeOff, Lock } from 'lucide-svelte';
+	import { ChevronDown, ChevronRight, Eye, EyeOff, Lock } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
 	import { Toggle, TableSortHeader, RowMenu, Badge } from '$lib/components/ui';
 	import WarpAutopilotBadge from '../WarpAutopilotBadge.svelte';
@@ -16,10 +16,13 @@
 		nameSortKey?: string;
 		/** Содержимое меню ⋮; получает строку и close(). */
 		menu?: Snippet<[TunnelRowView, () => void]>;
+		/** Содержимое раскрытой строки (row.expand.open). */
+		expansion?: Snippet<[TunnelRowView]>;
 		ariaLabel: string;
 	}
 
-	let { columns, rows, sortBy, sortAsc = true, onsort, nameSortKey, menu: rowMenu, ariaLabel }: Props = $props();
+	const uid = $props.id();
+	let { columns, rows, sortBy, sortAsc = true, onsort, nameSortKey, menu: rowMenu, expansion, ariaLabel }: Props = $props();
 </script>
 
 <table class="tunnel-table" aria-label={ariaLabel}>
@@ -39,7 +42,7 @@
 					{m.tunnels_col_name()}
 				{/if}
 			</th>
-			{#each columns as col (col.id)}
+			{#each columns as col (col.id === 'text' ? col.key : col.id)}
 				<th class="col-{col.id}">
 					{#if col.sortKey && onsort}
 						<TableSortHeader
@@ -59,7 +62,7 @@
 	</thead>
 	<tbody>
 		{#each rows as row (row.key)}
-			<tr>
+			<tr class:row-open={row.expand?.open && expansion}>
 				<td class="col-toggle">
 					{#if row.toggle}
 						<span title={row.toggle.title}>
@@ -76,6 +79,22 @@
 					{/if}
 				</td>
 				<td class="col-name row-line1">
+					{#if row.expand}
+						<button
+							type="button"
+							class="expander"
+							aria-expanded={row.expand.open}
+							aria-label={row.expand.open ? m.tunnels_row_collapse_aria({ name: row.name }) : m.tunnels_row_expand_aria({ name: row.name })}
+							aria-controls={row.expand.open ? `${uid}-${row.key}` : undefined}
+							onclick={row.expand.ontoggle}
+						>
+							{#if row.expand.open}
+								<ChevronDown size={14} aria-hidden="true" />
+							{:else}
+								<ChevronRight size={14} aria-hidden="true" />
+							{/if}
+						</button>
+					{/if}
 					{#if row.locked}
 						<span class="lock" title={m.tunnels_lock_on_toast()}><Lock size={13} aria-hidden="true" /></span>
 					{/if}
@@ -93,7 +112,7 @@
 						<span class="name-badge"><WarpAutopilotBadge autopilot={row.warpAutopilot} /></span>
 					{/if}
 				</td>
-				{#each columns as col (col.id)}
+				{#each columns as col (col.id === 'text' ? col.key : col.id)}
 					{#if col.id === 'type'}
 						<td class="col-type row-line2">
 							<span>{row.type}</span>
@@ -125,10 +144,17 @@
 					{:else if col.id === 'node'}
 						<td class="col-node sub">{row.node ?? ''}</td>
 					{:else if col.id === 'state'}
-						<td class="col-state row-line1" title={row.state.title}>
+						<td class="col-state row-line1" title={row.state.title ?? row.state.label}>
 							<span class="state tone-{row.state.tone}">{row.state.label}</span>
 						</td>
-					{:else}
+					{:else if col.id === 'text'}
+						{@const cell = row.cells?.[col.key]}
+						{#if typeof cell === 'object'}
+							<td class="col-text" title={cell.title}><span class="state tone-{cell.tone}">{cell.text}</span></td>
+						{:else}
+							<td class="col-text">{cell ?? ''}</td>
+						{/if}
+					{:else if col.id === 'traffic'}
 						<td class="col-traffic row-line2">{row.traffic ?? ''}</td>
 					{/if}
 				{/each}
@@ -142,6 +168,11 @@
 					{/if}
 				</td>
 			</tr>
+			{#if row.expand?.open && expansion}
+				<tr class="row-expansion" id="{uid}-{row.key}">
+					<td colspan={columns.length + 3}>{@render expansion(row)}</td>
+				</tr>
+			{/if}
 		{/each}
 	</tbody>
 </table>
@@ -211,6 +242,31 @@
 		color: var(--color-warning);
 	}
 
+	.expander {
+		display: inline-flex;
+		margin-right: 4px;
+		padding: 2px;
+		border: 0;
+		background: none;
+		color: var(--color-text-muted);
+		cursor: pointer;
+		vertical-align: middle;
+	}
+
+	.expander:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 1px;
+		border-radius: 4px;
+	}
+
+	tr.row-open td {
+		border-bottom: 0;
+	}
+
+	.row-expansion td {
+		background: var(--color-bg-secondary);
+	}
+
 	.col-server {
 		font-family: var(--font-mono);
 	}
@@ -246,17 +302,19 @@
 		color: var(--color-text-muted);
 	}
 
-	/* Телефон: 760 = TUNNEL_MOBILE_LAYOUT_MAX_WIDTH_PX (isAwgMobile); CSS константу не импортирует. Строка = [переключатель | две линии | ⋮]. */
+	/* Телефон: 760 = TUNNEL_MOBILE_LAYOUT_MAX_WIDTH_PX; CSS константу не импортирует. Строка = [переключатель | две линии | ⋮]. */
 	@media (max-width: 760px) {
 		thead,
 		.col-server,
-		.col-node {
+		.col-node,
+		.col-text {
 			display: none;
 		}
 
 		tbody tr {
 			display: grid;
-			grid-template-columns: auto minmax(0, 1fr) auto auto;
+			/* Имени не меньше 40%; колонка справа не уже трафика, длинное состояние (сервер · задержка · авто) обрезается. */
+			grid-template-columns: auto minmax(40%, 1fr) auto auto;
 			grid-template-areas:
 				'toggle name state menu'
 				'toggle type traffic menu';
@@ -269,6 +327,20 @@
 		td {
 			padding: 0;
 			border: 0;
+		}
+
+		tbody tr.row-open {
+			border-bottom: 0;
+		}
+
+		tbody tr.row-expansion {
+			display: block;
+			padding: 8px 12px;
+		}
+
+		tbody tr.row-expansion td {
+			display: block;
+			width: 100%;
 		}
 
 		tbody tr .col-toggle {
@@ -294,6 +366,10 @@
 
 		tbody tr .col-state {
 			grid-area: state;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 		}
 
 		tbody tr .col-type {
@@ -308,6 +384,7 @@
 
 		tbody tr .col-traffic {
 			grid-area: traffic;
+			white-space: nowrap;
 			font-size: 12px;
 			color: var(--color-text-muted);
 		}

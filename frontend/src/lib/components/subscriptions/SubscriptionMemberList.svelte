@@ -262,7 +262,7 @@
 		<strong class:measured={minDelayMs !== null}>{minDelayMs === null ? '—' : `${minDelayMs} ms`}</strong>
 	</span>
 	{#if $bandwidthSupported}
-		<span class="metric metric-speed" title={m.subscriptions_list_max_speed_hint()}>
+		<span class="metric" title={m.subscriptions_list_max_speed_hint()}>
 			<span class="metric-label">{m.subscriptions_list_max_speed()}</span>
 			<strong class:measured={maxKbps !== undefined}>{maxKbps === undefined ? '—' : formatBandwidth(maxKbps)}</strong>
 		</span>

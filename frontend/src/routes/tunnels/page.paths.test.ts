@@ -10,8 +10,8 @@ describe('список туннелей на /tunnels', () => {
 	it('автопроверки страницы списка завязаны на /tunnels, а не на /', () => {
 		const src = read('src/routes/tunnels/+page.svelte');
 		expect(src).not.toMatch(/pathname\s*===\s*'\/'|path\s*!==\s*'\/'/);
-		// Две автопроверки: связь AWG (список) и задержки sing-box (подписки).
-		expect(src.match(/pathname\s*===\s*'\/tunnels'/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+		// Автопроверки списка (связь AWG, затем задержки sing-box) ждут /tunnels.
+		expect(src).toMatch(/pathname\s*===\s*'\/tunnels'/);
 	});
 
 	it.each(['src/routes/tunnels/[id]/test/+page.svelte', 'src/routes/system-tunnels/[name]/test/+page.svelte'])(

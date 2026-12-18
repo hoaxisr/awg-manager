@@ -147,7 +147,7 @@
 		if (kind === 'system') return 'AWG';
 		if (kind === 'singbox') return 'Sing-box';
 		if (kind === 'firc') return 'AWGM Route';
-		return 'subscription';
+		return m.tunnel_test_prefix_subscription();
 	});
 
 	onMount(async () => {

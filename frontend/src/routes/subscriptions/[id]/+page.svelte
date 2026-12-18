@@ -8,17 +8,11 @@
 	import { api } from '$lib/api/client';
 	import type { Subscription, SubscriptionMember } from '$lib/types';
 	import { PageContainer, PageHeader, LoadingSpinner } from '$lib/components/layout';
-	import { Tabs, LayoutViewToggle } from '$lib/components/ui';
+	import { Tabs } from '$lib/components/ui';
 	import SubscriptionMembersTab from '$lib/components/subscriptions/SubscriptionMembersTab.svelte';
 	import SubscriptionExcludedSection from '$lib/components/subscriptions/SubscriptionExcludedSection.svelte';
 	import SubscriptionSettingsTab from '$lib/components/subscriptions/SubscriptionSettingsTab.svelte';
-	import {
-		SINGBOX_LAYOUT_STORAGE_KEY,
-		parseSingboxLayoutMode,
-		readTunnelMobileLayout,
-		subscribeTunnelMobileLayout,
-		type SingboxLayoutMode,
-	} from '$lib/constants/singboxLayout';
+	import { readTunnelMobileLayout, subscribeTunnelMobileLayout } from '$lib/constants/singboxLayout';
 	import { isMockDevMode } from '$lib/env';
 
 	// Poll Clash for the live "now" pointer this often when on members tab in urltest
@@ -45,18 +39,8 @@
 	let subscriptionSurfaceEntryNonce = $state(0);
 	let lastAutoDelayCheckKey = '';
 
-	let singboxLayoutMode = $state<SingboxLayoutMode>('compact');
-	let singboxLayoutReady = false;
+	// Без переключателя вида: таблица, на телефоне — карточки (как у группы серверов).
 	let isSingboxMembersMobile = $state(readTunnelMobileLayout());
-	const singboxEffectiveLayout = $derived.by((): SingboxLayoutMode => {
-		if (isSingboxMembersMobile) {
-			return 'compact';
-		}
-		// Members tab has no dense cards — same grid as compact.
-		if (singboxLayoutMode === 'dense') return 'compact';
-		return singboxLayoutMode;
-	});
-	const showSingboxLayoutPicker = $derived(!isSingboxMembersMobile);
 
 	let evtSrc: EventSource | null = null;
 
@@ -213,10 +197,6 @@
 	}
 
 	onMount(() => {
-		const sb = localStorage.getItem(SINGBOX_LAYOUT_STORAGE_KEY);
-		const parsed = parseSingboxLayoutMode(sb);
-		if (parsed) singboxLayoutMode = parsed;
-		singboxLayoutReady = true;
 		loadStream();
 	});
 
@@ -281,11 +261,6 @@
 	});
 
 	$effect(() => {
-		if (!singboxLayoutReady) return;
-		localStorage.setItem(SINGBOX_LAYOUT_STORAGE_KEY, singboxLayoutMode);
-	});
-
-	$effect(() => {
 		if (!loading && active === 'excluded' && subscription && (subscription.excludedMembers?.length ?? 0) === 0) {
 			active = 'members';
 		}
@@ -305,7 +280,7 @@
 	{:else if !subscription && error}
 		<div class="err">{uiText(error)}</div>
 	{:else if subscription}
-		<PageHeader title={subscriptionName(subscription)} backTo="/tunnels?tab=subscriptions" />
+		<PageHeader title={subscriptionName(subscription)} backTo="/subscriptions" />
 		{@const excludedCount = subscription.excludedMembers?.length ?? 0}
 		<Tabs
 			tabs={[
@@ -335,22 +310,13 @@
 		{/if}
 		<section class="content">
 			{#if active === 'members'}
-				{#if subscription.memberTags.length > 0 && showSingboxLayoutPicker}
-					<div class="members-toolbar">
-						<LayoutViewToggle
-							value={singboxLayoutMode}
-							showDenseOption={false}
-							onchange={(v) => (singboxLayoutMode = v)}
-						/>
-					</div>
-				{/if}
 				<SubscriptionMembersTab
 					{subscription}
 					{liveActiveMember}
 					onUpdated={loadStream}
 					onActiveMemberChanged={patchActiveMember}
 					autoDelayCheckNonce={membersAutoDelayCheckNonce}
-					layout={singboxEffectiveLayout}
+					layout={isSingboxMembersMobile ? 'compact' : 'list'}
 				/>
 			{:else if active === 'excluded'}
 				<SubscriptionExcludedSection
@@ -374,17 +340,6 @@
 <style>
 	.err { color: #f85149; margin-top: 1rem; }
 	.content { margin-top: 1rem; }
-	.members-toolbar {
-		display: flex;
-		justify-content: flex-end;
-		margin-bottom: 0.75rem;
-	}
-
-	@media (max-width: 760px) {
-		.members-toolbar {
-			display: none;
-		}
-	}
 	.loading-progress {
 		margin: 1rem 0;
 		display: flex;

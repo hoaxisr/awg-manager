@@ -22,6 +22,13 @@ export function singboxProtocolLabel(protocol: string): string {
 	}
 }
 
+/** Метка для таблиц; неизвестный (новее фронта) — с заглавной буквы, пусто — «—». */
+export function protocolLabel(protocol: string | undefined): string {
+	if (!protocol) return '—';
+	const label = singboxProtocolLabel(protocol);
+	return label === protocol ? protocol.charAt(0).toUpperCase() + protocol.slice(1) : label;
+}
+
 /**
  * Extra search keywords associated with a protocol (for example, `hy2` -> `hysteria2`).
  */

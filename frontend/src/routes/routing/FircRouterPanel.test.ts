@@ -24,7 +24,11 @@ vi.mock('$app/stores', async () => {
 	return { page: { subscribe: (fn: (v: unknown) => void) => readable({ url: pageUrl.value }).subscribe(fn) } };
 });
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: vi.fn(), error: vi.fn() } }));
-vi.mock('$lib/stores/singboxRouter', () => ({ singboxRouter: { reloadSettings: vi.fn() } }));
+// settings — для стора доступности подписок (меню тянется через импорты панели).
+vi.mock('$lib/stores/singboxRouter', async () => {
+	const { writable } = await import('svelte/store');
+	return { singboxRouter: { reloadSettings: vi.fn(), settings: writable(null) } };
+});
 vi.mock('$lib/stores/firc', async () => {
 	const { writable } = await import('svelte/store');
 	return { fircStatus: writable(null), fircStatusError: writable(null), watchFircStatus: () => () => {}, refreshFircStatus: vi.fn().mockResolvedValue(undefined) };

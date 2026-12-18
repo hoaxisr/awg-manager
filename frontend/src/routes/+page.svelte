@@ -4,7 +4,7 @@
 	import { page } from '$app/stores';
 	import { PageContainer, PageHeader } from '$lib/components/layout';
 	import { OverviewCard, OverviewGrid, RoutingCard, SystemCard, TrafficCard, TunnelsCard, type OverviewCardId } from '$lib/components/overview';
-	import { legacyTunnelsHref } from '$lib/utils/legacyRoutes';
+	import { legacySubscriptionsHref, legacyTunnelsHref } from '$lib/utils/legacyRoutes';
 	import { m } from '$lib/i18n';
 
 	const CARDS: Record<OverviewCardId, { title: () => string; href: string }> = {
@@ -17,7 +17,7 @@
 
 	onMount(() => {
 		const href = legacyTunnelsHref($page.url);
-		if (href) void goto(href, { replaceState: true });
+		if (href) void goto(legacySubscriptionsHref(new URL(href, $page.url)) ?? href, { replaceState: true });
 	});
 </script>
 

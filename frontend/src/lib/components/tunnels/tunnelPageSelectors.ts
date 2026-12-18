@@ -1,6 +1,6 @@
 // Чистые селекторы списков страницы туннелей (класс 2 декомпозиции
 // +page.svelte): фильтрация по поисковому запросу + сортировка табличных
-// представлений и сводные статистики. Никакой реактивности — страница
+// представлений. Никакой реактивности — страница
 // оборачивает вызовы в $derived, передавая значения сторов параметрами.
 import { m } from '$lib/i18n';
 import type {
@@ -8,14 +8,9 @@ import type {
 	SystemTunnel,
 	ExternalTunnel,
 	SingboxTunnel,
-	Subscription,
 	SingboxTraffic,
 } from '$lib/types';
-import type {
-	AwgTunnelSortKey,
-	SingboxTunnelSortKey,
-	SubscriptionSortKey,
-} from '$lib/stores/tunnelTableSort';
+import type { AwgTunnelSortKey, SingboxTunnelSortKey } from '$lib/stores/tunnelTableSort';
 import {
 	applyDirection,
 	compareBool,
@@ -23,11 +18,7 @@ import {
 	compareNullableNumber,
 	compareString,
 } from '$lib/utils/tunnelTableSort';
-import type {
-	SubscriptionActiveCardVM,
-	SubscriptionsTrafficStats,
-} from '$lib/components/subscriptions/subscriptionVMs';
-import { resolveSubscriptionMemberTag } from '$lib/utils/subscriptionMember';
+import type { SubscriptionActiveCardVM } from '$lib/components/subscriptions/subscriptionVMs';
 
 type TrafficMap = Map<string, SingboxTraffic>;
 type DelayHistoryMap = Map<string, number[]>;
@@ -324,29 +315,11 @@ export function sortFilterSingboxTunnels(
 	});
 }
 
-// --- сортировка/фильтрация подписок ---
+// --- активные узлы подписок (раздел Sing-box «Туннелей») ---
 
-export function subscriptionTrafficBytes(traffic: TrafficMap, activeTag: string | null): number {
-	if (!activeTag) return 0;
-	const tr = traffic.get(activeTag);
-	return (tr?.download ?? 0) + (tr?.upload ?? 0);
-}
-
-export function subscriptionDelayValue(delayHistory: DelayHistoryMap, activeTag: string | null): number | null {
-	if (!activeTag) return null;
-	return latestPositiveDelay(delayHistory.get(activeTag) ?? []);
-}
-
-export function sortFilterSubscriptionsActiveCards(
-	cards: SubscriptionActiveCardVM[],
-	rawQuery: string,
-	sortBy: SubscriptionSortKey | null,
-	asc: boolean,
-	getTraffic: () => TrafficMap,
-	getDelayHistory: () => DelayHistoryMap,
-): SubscriptionActiveCardVM[] {
+export function filterSubscriptionsActiveCards(cards: SubscriptionActiveCardVM[], rawQuery: string): SubscriptionActiveCardVM[] {
 	const query = rawQuery.trim().toLowerCase();
-	const filtered = cards.filter(({ subscription, activeMember }) =>
+	return cards.filter(({ subscription, activeMember }) =>
 		matchQuery(
 			[
 				subscription.label,
@@ -363,150 +336,4 @@ export function sortFilterSubscriptionsActiveCards(
 			query,
 		),
 	);
-	if (!sortBy) return filtered;
-	const delayHistory = sortBy === 'delay' || sortBy === 'ping' ? getDelayHistory() : null;
-	const traffic = sortBy === 'traffic' ? getTraffic() : null;
-	return [...filtered].sort((a, b) => {
-		switch (sortBy) {
-			case 'delay':
-			case 'ping':
-				return compareDelayLike(subscriptionDelayValue(delayHistory!, a.activeMember.tag), subscriptionDelayValue(delayHistory!, b.activeMember.tag), asc);
-			case 'label':
-				return applyDirection(compareString(a.subscription.label, b.subscription.label), asc);
-			case 'mode':
-				return applyDirection(compareString(a.subscription.mode, b.subscription.mode), asc);
-			case 'active':
-				return applyDirection(compareString(a.activeMember.label || a.activeMember.tag, b.activeMember.label || b.activeMember.tag), asc);
-			case 'traffic':
-				return applyDirection(compareNullableNumber(subscriptionTrafficBytes(traffic!, a.activeMember.tag), subscriptionTrafficBytes(traffic!, b.activeMember.tag), false), asc);
-			case 'updated':
-				return applyDirection(compareNullableNumber(
-					a.subscription.lastFetched ? new Date(a.subscription.lastFetched).getTime() : null,
-					b.subscription.lastFetched ? new Date(b.subscription.lastFetched).getTime() : null,
-				), asc);
-		}
-	});
-}
-
-export function sortFilterSubscriptionsListRows(
-	rows: Subscription[],
-	rawQuery: string,
-	sortBy: SubscriptionSortKey | null,
-	asc: boolean,
-	liveActives: Record<string, string>,
-	getTraffic: () => TrafficMap,
-	getDelayHistory: () => DelayHistoryMap,
-): Subscription[] {
-	const query = rawQuery.trim().toLowerCase();
-	const filtered = rows.filter((subscription) => {
-		const activeTag = liveActives[subscription.id] || null;
-		const member = subscription.members?.find((m) => m.tag === activeTag) ?? null;
-		return matchQuery(
-			[
-				subscription.label,
-				subscription.url,
-				subscription.path,
-				subscription.inboundTag,
-				subscription.selectorTag,
-				member?.tag,
-				member?.label,
-				member?.server,
-				`Proxy${subscription.proxyIndex}`,
-				`t2s${subscription.proxyIndex}`,
-			],
-			query,
-		);
-	});
-	if (!sortBy) return filtered;
-	const delayHistory = sortBy === 'delay' || sortBy === 'ping' ? getDelayHistory() : null;
-	const traffic = sortBy === 'traffic' ? getTraffic() : null;
-	return [...filtered].sort((a, b) => {
-		const activeA = liveActives[a.id] || resolveSubscriptionMemberTag(a, null);
-		const activeB = liveActives[b.id] || resolveSubscriptionMemberTag(b, null);
-		const memberA = a.members?.find((m) => m.tag === activeA) ?? null;
-		const memberB = b.members?.find((m) => m.tag === activeB) ?? null;
-		switch (sortBy) {
-			case 'delay':
-			case 'ping':
-				return compareDelayLike(subscriptionDelayValue(delayHistory!, activeA), subscriptionDelayValue(delayHistory!, activeB), asc);
-			case 'label':
-				return applyDirection(compareString(a.label, b.label), asc);
-			case 'mode':
-				return applyDirection(compareString(a.mode, b.mode), asc);
-			case 'active':
-				return applyDirection(compareString(memberA?.label || memberA?.tag, memberB?.label || memberB?.tag), asc);
-			case 'traffic':
-				return applyDirection(compareNullableNumber(subscriptionTrafficBytes(traffic!, activeA), subscriptionTrafficBytes(traffic!, activeB), false), asc);
-			case 'updated':
-				return applyDirection(compareNullableNumber(
-					a.lastFetched ? new Date(a.lastFetched).getTime() : null,
-					b.lastFetched ? new Date(b.lastFetched).getTime() : null,
-				), asc);
-		}
-	});
-}
-
-// --- сводные статистики ---
-
-export function computeSubscriptionsTrafficStats(
-	subscriptionsList: Subscription[],
-	activeCards: SubscriptionActiveCardVM[],
-	listRows: Subscription[],
-	liveActives: Record<string, string>,
-	traffic: TrafficMap,
-	delayHistory: DelayHistoryMap,
-): SubscriptionsTrafficStats {
-	let down = 0;
-	let up = 0;
-	let delaySum = 0;
-	let delaySamples = 0;
-	let leaderBytes = 0;
-	let leaderName = '—';
-
-	function ingestMember(tag: string, label: string, sampleDelay = false): void {
-		const tr = traffic.get(tag);
-		const memberDown = tr?.download ?? 0;
-		const memberUp = tr?.upload ?? 0;
-		const memberTotal = memberDown + memberUp;
-		down += memberDown;
-		up += memberUp;
-		if (memberTotal > leaderBytes) {
-			leaderBytes = memberTotal;
-			leaderName = label || tag;
-		}
-
-		if (sampleDelay) {
-			const lastDelay = latestPositiveDelay(delayHistory.get(tag) ?? []);
-			if (lastDelay !== null) {
-				delaySum += lastDelay;
-				delaySamples += 1;
-			}
-		}
-	}
-
-	for (const card of activeCards) {
-		ingestMember(
-			card.activeMember.tag,
-			card.subscription.label || card.activeMember.label || card.activeMember.tag,
-			true,
-		);
-	}
-	for (const sub of listRows) {
-		const tag = resolveSubscriptionMemberTag(sub, liveActives[sub.id] || null);
-		if (!tag) continue;
-		ingestMember(tag, sub.label || tag);
-	}
-	const totalTraffic = down + up;
-	return {
-		count: subscriptionsList.length,
-		activeCount: activeCards.length,
-		inactiveCount: listRows.length,
-		down,
-		up,
-		avgDelayMs: delaySamples > 0 ? Math.round(delaySum / delaySamples) : null,
-		delaySamples,
-		leaderBytes,
-		leaderName,
-		leaderSharePct: totalTraffic > 0 ? Math.round((leaderBytes / totalTraffic) * 100) : 0,
-	};
 }

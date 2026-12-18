@@ -47,7 +47,7 @@
 	kind="subscription"
 	targetId={selectorTag}
 	{displayName}
-	backHref="/tunnels?tab=subscriptions"
+	backHref="/subscriptions"
 	backLabel={m.subscriptions_test_back()}
 	subject="subscription"
 	iface={kernelIface}

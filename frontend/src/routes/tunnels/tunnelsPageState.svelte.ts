@@ -8,7 +8,6 @@ import { m } from '$lib/i18n';
 import { isMockDevMode } from '$lib/env';
 import { tunnels } from '$lib/stores/tunnels';
 import { notifications } from '$lib/stores/notifications';
-import { subscriptionsStore } from '$lib/stores/subscriptions';
 import { getTrafficRates, subscribeTraffic } from '$lib/stores/traffic';
 import { awgTunnelTableSort, type AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
 import { externalActive } from '$lib/components/tunnels/tunnelPageSelectors';
@@ -31,11 +30,9 @@ import type {
 	TunnelReferencedError,
 } from '$lib/types';
 import { nativewgUnavailableHint } from '$lib/utils/backendAvailability';
-import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
-import { resolveSubscriptionMemberTag, subscriptionName } from '$lib/utils/subscriptionMember';
-import { isAutoSelectMode } from '$lib/utils/subscriptionMode';
+import { resolveSubscriptionMemberTag } from '$lib/utils/subscriptionMember';
+import { liveActiveIds, watchLiveActives } from '$lib/utils/subscriptionLiveActives';
 import { isTunnelOn } from '$lib/utils/tunnelStatus';
-import { startVisiblePoll } from '$lib/utils/visiblePoll';
 
 type WizardPreselect = 'choose' | 'single' | 'inline' | 'url';
 type Connectivity = { connected: boolean; latency: number | null };
@@ -49,10 +46,6 @@ export interface TunnelsPageSources {
 	connectivity(): Map<string, Connectivity>;
 	sysInfo(): SystemInfo | null;
 }
-
-// Указатель «сейчас активен» меняет сам sing-box, и не чаще своего
-// urltest-интервала (IntervalSec, по умолчанию 60 с) — чаще 30 с опрашивать незачем.
-const URLTEST_POLL_MS = 30_000;
 
 export class TunnelsPageState
 	implements TunnelPageModalsContext, AwgSectionHandlers, SystemRowHandlers, ExternalRowHandlers
@@ -84,8 +77,6 @@ export class TunnelsPageState
 	selectedBackend = $state<'nativewg' | 'kernel'>('nativewg');
 	createModalOpen = $state(false);
 	wizardPreselect = $state<WizardPreselect>('choose');
-	pendingSubscriptionDelete = $state<string | null>(null);
-	deletingSubscription = $state(false);
 	liveActives = $state<Record<string, string>>({});
 	trafficTick = $state(0);
 
@@ -100,30 +91,8 @@ export class TunnelsPageState
 			if (avail && !avail.nativewg && avail.kernel) this.selectedBackend = 'kernel';
 		});
 
-		$effect(() => {
-			const urltestSubs = src.subscriptionsList().filter((s) => s.enabled && isAutoSelectMode(s.mode));
-			if (urltestSubs.length === 0) {
-				this.liveActives = {};
-				return;
-			}
-			let cancelled = false;
-			const stop = startVisiblePoll(async () => {
-				const results = await Promise.all(
-					urltestSubs.map((s) =>
-						api
-							.getSubscriptionActiveNow(s.id)
-							.then((r) => [s.id, r.now] as const)
-							.catch(() => [s.id, ''] as const),
-					),
-				);
-				if (cancelled) return;
-				this.liveActives = Object.fromEntries(results.filter(([, now]) => now));
-			}, URLTEST_POLL_MS);
-			return () => {
-				cancelled = true;
-				stop();
-			};
-		});
+		const liveIds = $derived(liveActiveIds(src.subscriptionsList()));
+		$effect(() => watchLiveActives(liveIds, (actives) => (this.liveActives = actives)));
 	}
 
 	get awgList(): TunnelListItem[] {
@@ -160,18 +129,6 @@ export class TunnelsPageState
 			})
 			.filter((x): x is SubscriptionActiveCardVM => x !== null),
 	);
-
-	readonly subscriptionsListRows = $derived.by(() => {
-		const active = new Set(this.subscriptionsActiveCards.map((c) => c.subscription.id));
-		return this.#src.subscriptionsList().filter((s) => !active.has(s.id));
-	});
-
-	readonly pendingSubscriptionLabel = $derived.by(() => {
-		const id = this.pendingSubscriptionDelete;
-		if (!id) return '';
-		const s = this.#src.subscriptionsList().find((x) => x.id === id);
-		return s ? subscriptionName(s) : id;
-	});
 
 	readonly nativewgHint = $derived.by(() => {
 		const info = this.#src.sysInfo();
@@ -488,33 +445,10 @@ export class TunnelsPageState
 		}
 	};
 
-	// --- sing-box: мастер и подписки ---
+	// --- sing-box: мастер ---
 
 	openWizard = (preselect: WizardPreselect): void => {
 		this.wizardPreselect = preselect;
 		this.createModalOpen = true;
-	};
-
-	requestSubscriptionDelete = (id: string): void => {
-		this.pendingSubscriptionDelete = id;
-	};
-
-	confirmSubscriptionDelete = async (): Promise<void> => {
-		const id = this.pendingSubscriptionDelete;
-		if (!id || this.deletingSubscription) return;
-		this.deletingSubscription = true;
-		try {
-			await api.deleteSubscription(id);
-			this.pendingSubscriptionDelete = null;
-			await subscriptionsStore.refetch();
-		} catch (e) {
-			if (showOutboundReferencedError(e, this.pendingSubscriptionLabel || id, m.tunnels_entity_subscription())) {
-				this.pendingSubscriptionDelete = null;
-			} else {
-				notifications.error(e instanceof Error ? e.message : m.tunnels_subscription_delete_failed());
-			}
-		} finally {
-			this.deletingSubscription = false;
-		}
 	};
 }

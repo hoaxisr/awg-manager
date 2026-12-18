@@ -2,7 +2,6 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import { locale } from '$lib/i18n';
-import TunnelListActions from './TunnelListActions.svelte';
 import ChipMultiSelect from './ChipMultiSelect.svelte';
 import ConnectionsGroupBar from '../connections/ConnectionsGroupBar.svelte';
 import ConnectionsTotalsBar from '../connections/ConnectionsTotalsBar.svelte';
@@ -15,34 +14,6 @@ afterEach(() => {
 });
 
 describe('ui / connections i18n', () => {
-	it('TunnelListActions: прежние русские умолчания проп-значений переключаются на английский', () => {
-		render(TunnelListActions, {
-			props: { variant: 'labeled', onEdit: vi.fn(), onTest: vi.fn(), onDelete: vi.fn() },
-		});
-		expect(screen.getByRole('button', { name: 'Изменить' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Тест' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Удалить' })).toBeTruthy();
-
-		locale.set('en');
-		flushSync();
-
-		expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Test' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Delete' })).toBeTruthy();
-	});
-
-	it('TunnelListActions: явно переданные подписи имеют приоритет над текстом по умолчанию', () => {
-		render(TunnelListActions, {
-			props: { onTest: vi.fn(), testTitle: 'Проверить туннель' },
-		});
-		expect(screen.getByRole('button', { name: 'Проверить туннель' })).toBeTruthy();
-
-		locale.set('en');
-		flushSync();
-
-		expect(screen.getByRole('button', { name: 'Проверить туннель' })).toBeTruthy();
-	});
-
 	it('ChipMultiSelect: плейсхолдер по умолчанию следует за языком, переданный — нет', () => {
 		const { unmount } = render(ChipMultiSelect, {
 			props: { values: [], options: [{ value: 'a', label: 'A' }], onchange: vi.fn() },

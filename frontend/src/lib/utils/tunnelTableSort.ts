@@ -16,16 +16,6 @@ export const SINGBOX_TUNNEL_SORT_DEFAULTS = {
 	ping: true,
 } as const;
 
-export const SUBSCRIPTION_SORT_DEFAULTS = {
-	delay: true,
-	label: true,
-	mode: true,
-	active: true,
-	traffic: false,
-	updated: false,
-	ping: true,
-} as const;
-
 export const SUBSCRIPTION_MEMBERS_SORT_DEFAULTS = {
 	speed: false,
 	delay: true,
@@ -63,11 +53,6 @@ export function compareBool(a: boolean | null | undefined, b: boolean | null | u
 
 export function applyDirection(result: number, asc: boolean): number {
 	return asc ? result : -result;
-}
-
-export function ariaSort(activeSortKey: string | null, key: string, asc: boolean): 'ascending' | 'descending' | 'none' {
-	if (activeSortKey !== key) return 'none';
-	return asc ? 'ascending' : 'descending';
 }
 
 function delayRank(value: number | null | undefined): number {

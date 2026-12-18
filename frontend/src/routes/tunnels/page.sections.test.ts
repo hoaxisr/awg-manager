@@ -1,5 +1,5 @@
 // «Туннели» — одна страница разделов: порядок, видимость по движку, общий
-// поиск, вид подписок по ?tab=subscriptions и порядок автопроверок.
+// поиск и порядок автопроверок.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -74,13 +74,6 @@ vi.mock('$lib/stores/firc', async (orig) => ({
 // Модалки и баннер проверяются своими тестами.
 vi.mock('$lib/components/tunnels/TunnelPageModals.svelte', () => ({ default: () => {} }));
 vi.mock('$lib/components/singbox', () => ({ SingboxInstallBanner: () => {} }));
-vi.mock('$lib/components/subscriptions/SubscriptionsTabSection.svelte', () => ({
-	default: (anchor: Comment) => {
-		const el = document.createElement('div');
-		el.textContent = 'SUBSCRIPTIONS-VIEW';
-		anchor.before(el);
-	},
-}));
 
 vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 
@@ -215,17 +208,23 @@ describe('«Туннели»: поиск', () => {
 	});
 });
 
-describe('«Туннели»: вид подписок', () => {
-	it('?tab=subscriptions — подписки без разделов туннелей', async () => {
-		open('/tunnels?tab=subscriptions');
-		await screen.findByText('SUBSCRIPTIONS-VIEW');
-		expect(headings()).toEqual([]);
-	});
-
-	it('?tab=awg — список', async () => {
-		open('/tunnels?tab=awg');
-		await waitFor(() => expect(headings()).toEqual(order));
-		expect(screen.queryByText('SUBSCRIPTIONS-VIEW')).toBeNull();
+describe('«Туннели»: опрос активного у подписок в авторежиме', () => {
+	it('перечитанный список с тем же набором не перезапускает опрос', async () => {
+		const api = h.api;
+		const now = vi.fn(() => Promise.resolve({ now: 'a' }));
+		api.getSubscriptionActiveNow = now;
+		const auto = () => ({ id: 's1', label: 'S', mode: 'urltest', enabled: true, activeMember: 'a', members: [{ tag: 'a' }], memberTags: ['a'] });
+		h.subs.state.update((s) => ({ ...s, data: [auto()] }));
+		try {
+			open();
+			await waitFor(() => expect(now).toHaveBeenCalledTimes(1));
+			h.subs.state.update((s) => ({ ...s, data: [auto()] }));
+			await new Promise((r) => setTimeout(r, 50));
+			expect(now).toHaveBeenCalledTimes(1);
+		} finally {
+			h.subs.state.update((s) => ({ ...s, data: [] }));
+			delete api.getSubscriptionActiveNow;
+		}
 	});
 });
 

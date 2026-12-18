@@ -7,10 +7,8 @@
 	import { Modal, TrafficChartModal, Button, ConfirmModal } from '$lib/components/ui';
 	import TunnelDiagnosticsModal from '$lib/components/testing/TunnelDiagnosticsModal.svelte';
 	import AddTunnelWizard from '$lib/components/subscriptions/AddTunnelWizard.svelte';
-	import { resolveSubscriptionMemberTag } from '$lib/utils/subscriptionMember';
 	import type { TunnelPageModalsContext } from './tunnelPageModalsContext';
 	import { m } from '$lib/i18n';
-	import RichText from '$lib/components/ui/RichText.svelte';
 
 	let { ctx }: { ctx: TunnelPageModalsContext } = $props();
 </script>
@@ -102,37 +100,6 @@
 	preselect={ctx.wizardPreselect}
 />
 
-<Modal
-	open={ctx.pendingSubscriptionDelete !== null}
-	title={m.tunnels_modals_delete_sub_title()}
-	size="md"
-	onclose={() => {
-		if (ctx.deletingSubscription) return;
-		ctx.pendingSubscriptionDelete = null;
-	}}
->
-	<p>
-		<RichText text={m.tunnels_modals_delete_sub_message({ label: ctx.pendingSubscriptionLabel })} />
-	</p>
-	{#snippet actions()}
-		<Button
-			variant="ghost"
-			disabled={ctx.deletingSubscription}
-			onclick={() => (ctx.pendingSubscriptionDelete = null)}
-		>
-			{m.common_cancel()}
-		</Button>
-		<Button
-			variant="danger"
-			disabled={ctx.deletingSubscription}
-			loading={ctx.deletingSubscription}
-			onclick={ctx.confirmSubscriptionDelete}
-		>
-			{ctx.deletingSubscription ? m.tunnels_modals_deleting() : m.common_delete()}
-		</Button>
-	{/snippet}
-</Modal>
-
 {#if ctx.detailId}
 	{@const managed = ctx.awgList.find((x) => x.id === ctx.detailId)}
 	{@const sys = ctx.systemList.find((x) => x.id === ctx.detailId)}
@@ -150,20 +117,11 @@
 {#if ctx.singboxDetailTag}
 	{@const sb = ctx.singboxTunnelsList.find((x) => x.tag === ctx.singboxDetailTag)}
 	{@const subActiveCard = ctx.subscriptionsActiveCards.find((c) => c.activeMember.tag === ctx.singboxDetailTag)}
-	{@const subListRow = ctx.subscriptionsListRows.find(
-		(s) => resolveSubscriptionMemberTag(s, ctx.liveActives[s.id] || null) === ctx.singboxDetailTag,
-	)}
-	{@const detailName =
-		subActiveCard?.subscription.label
-		?? subListRow?.label
-		?? sb?.tag
-		?? ctx.singboxDetailTag}
+	{@const detailName = subActiveCard?.subscription.label ?? sb?.tag ?? ctx.singboxDetailTag}
 	{@const detailIface =
 		subActiveCard
 			? (subActiveCard.subscription.proxyIndex >= 0 ? `Proxy${subActiveCard.subscription.proxyIndex}` : '')
-			: (subListRow
-				? (subListRow.proxyIndex >= 0 ? `Proxy${subListRow.proxyIndex}` : '')
-				: (sb?.proxyInterface ?? ''))}
+			: (sb?.proxyInterface ?? '')}
 	<TrafficChartModal
 		open={true}
 		tunnelId={ctx.singboxDetailTag}

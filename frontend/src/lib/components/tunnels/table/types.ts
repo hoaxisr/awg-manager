@@ -10,6 +10,12 @@ export interface TunnelRowToggle {
 	onchange: () => void;
 }
 
+export interface TunnelCell {
+	text: string;
+	tone: RowTone;
+	title?: string;
+}
+
 export interface TunnelRowView {
 	key: string;
 	name: string;
@@ -32,10 +38,18 @@ export interface TunnelRowView {
 	traffic?: string;
 	/** Активный узел; на телефоне не показывается. */
 	node?: string;
+	/** Значения текстовых колонок по key; объект — с цветом и подсказкой. На телефоне не показываются. */
+	cells?: Record<string, string | TunnelCell>;
+	/** Есть — у имени стрелка; open — под строкой рисуется expansion. */
+	expand?: { open: boolean; ontoggle: () => void };
 }
 
-export interface TunnelColumn {
-	id: 'type' | 'server' | 'node' | 'state' | 'traffic';
+interface TunnelColumnBase {
 	label: string;
 	sortKey?: string;
 }
+
+export type TunnelColumn =
+	| (TunnelColumnBase & { id: 'type' | 'server' | 'node' | 'state' | 'traffic' })
+	/** 'text': key — ключ в row.cells, уникален среди колонок. */
+	| (TunnelColumnBase & { id: 'text'; key: string });

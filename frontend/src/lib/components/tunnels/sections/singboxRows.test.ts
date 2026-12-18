@@ -55,9 +55,9 @@ describe('singboxRows', () => {
 		expect(r.state.tone).toBe('warning');
 	});
 
-	it('таймаут подряд — красная', () => {
-		const [r] = singboxRows([tunnel()], [], handlers(), new Map([['vless-nl', [0, 0]]]));
-		expect(r.state.tone).toBe('danger');
+	it('первый же таймаут — красная, «нет ответа»', () => {
+		const [r] = singboxRows([tunnel()], [], handlers(), new Map([['vless-nl', [120, 0]]]));
+		expect(r.state).toEqual({ label: 'нет ответа', tone: 'danger' });
 	});
 
 	it('нет замера — «—» серым', () => {

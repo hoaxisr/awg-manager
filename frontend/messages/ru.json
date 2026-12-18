@@ -569,7 +569,6 @@
 		}
 	],
 	"tunnels_search_placeholder": "Поиск...",
-	"tunnels_traffic_open_chart": "Открыть график",
 	"tunnels_sort_default": "Исходный порядок",
 	"tunnels_sort_direction": "Направление сортировки",
 	"tunnels_delay_refresh": "Клик — обновить delay",
@@ -660,7 +659,6 @@
 	"tunnels_external_unmark": "Снять отметку",
 	"tunnels_card_server": "Сервер",
 	"tunnels_card_port": "Порт",
-	"tunnels_card_open_traffic_chart": "Открыть график трафика",
 	"tunnels_status_active": "Активен",
 	"tunnels_status_off": "Выключен",
 	"tunnels_status_no_handshake": "Без handshake",
@@ -682,14 +680,11 @@
 	"tunnels_modals_unlock_confirm": "Снять защиту",
 	"tunnels_modals_delete_sub_title": "Удалить подписку?",
 	"tunnels_modals_deleting": "Удаляем...",
-	"tunnels_dashboard_empty_title": "Ничего не найдено",
 	"tunnels_move_to_servers_title": "Перенести туннель «{name}» в серверы",
 	"tunnels_awg_drop_release": "Отпустите для импорта",
 	"tunnels_awg_importing": "Импорт...",
 	"tunnels_awg_drop_hint": "Перетащите .conf сюда",
-	"tunnels_awg_stat_leader": "Лидер по трафику",
 	"tunnels_awg_col_status": "Статус",
-	"tunnels_awg_col_traffic": "Трафик",
 	"tunnels_awg_col_actions": "Действия",
 	"tunnels_awg_iface_only": "только интерфейс",
 	"tunnels_awg_adopt_title": "Взять под управление: {name}",
@@ -772,7 +767,6 @@
 	"tunnels_delete_failed": "Не удалось удалить туннель",
 	"tunnels_entity_subscription": "Подписка",
 	"tunnels_subscription_delete_failed": "Не удалось удалить подписку",
-	"singbox_stopped_pill": "Остановлен",
 	"firc_daemon_running": "Запущен",
 	"firc_daemon_stopped": "Остановлен",
 	"tunnels_unmark_done": "Отметка с {name} снята",
@@ -782,23 +776,6 @@
 	"tunnels_adopt_failed": "Не удалось импортировать туннель",
 	"tunnels_export_failed": "Не удалось экспортировать конфиги",
 	"tunnels_imported": "Туннель импортирован",
-	"tunnels_unit_subscriptions": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "подписка",
-				"countPlural=few": "подписки",
-				"countPlural=many": "подписок",
-				"countPlural=*": "подписок"
-			}
-		}
-	],
 	"tunnels_page_title": "Туннели - AWG Manager",
 	"tunnels_page_heading": "Туннели",
 	"tunnels_load_error_title": "Ошибка загрузки",
@@ -1153,7 +1130,8 @@
 	"tunnel_test_unavailable": "Тестирование недоступно",
 	"tunnel_test_aux_title": "Дополнительные проверки",
 	"tunnel_test_aux_desc": "Проверка соединения и Проверка IP",
-	"tunnel_test_title": "{prefix} тестирование: {name}",
+	"tunnel_test_title": "Тестирование ({prefix}): {name}",
+	"tunnel_test_prefix_subscription": "Подписка",
 	"servers_asc_generated": "Параметры сгенерированы",
 	"servers_asc_generate_failed": "Ошибка генерации",
 	"servers_asc_prepared_to_disable": "ASC подготовлен к отключению — нажмите «Сохранить»",
@@ -1462,8 +1440,6 @@
 	"singbox_bind_default_auto": "— по умолчанию (auto) —",
 	"singbox_bind_loading": "Загрузка интерфейсов…",
 	"singbox_bind_default": "— по умолчанию —",
-	"singbox_card_chart_detail": "Открыть детальный график",
-	"singbox_card_delay_5m": "Delay (5 мин)",
 	"singbox_card_delete_title": "Удаление",
 	"singbox_banner_not_installed_title": "Sing-box не установлен",
 	"singbox_banner_not_installed_desc": "Установите для поддержки VLESS/Reality, Hysteria2, NaiveProxy",
@@ -1485,8 +1461,6 @@
 	"singbox_tabs_one_server_desc": "Вставь share-link — получишь sing-box туннель со своим Proxy NDMS.",
 	"singbox_tabs_group_desc": "Несколько ссылок одной группой с общим Proxy: ручной выбор или автовыбор по скорости.",
 	"singbox_tabs_subscription_desc": "URL подписки провайдера — список обновляется автоматически.",
-	"singbox_tabs_running_sub": "в работе {active} · остановлено {stopped}",
-	"singbox_tabs_total_traffic": "Суммарный трафик",
 	"singbox_tabs_avg_delay": "Средний delay",
 	"singbox_tabs_avg_delay_sub": "по последним проверкам",
 	"singbox_edit_export_unsupported": "Экспорт не поддерживается для протокола {protocol}",
@@ -1604,40 +1578,12 @@
 	"subscriptions_happ_saving": "Сохранение…",
 	"subscriptions_groups_deleted": "Группа удалена",
 	"subscriptions_groups_delete_failed": "Не удалось удалить группу",
-	"subscriptions_groups_no_subs": "нет подписок",
-	"subscriptions_groups_title": "Сводные группы",
 	"subscriptions_groups_hint": "Один туннель поверх серверов из нескольких подписок — с общим фильтром и авто-выбором быстрейшего.",
 	"subscriptions_groups_create": "Создать группу",
-	"subscriptions_groups_off": "выкл",
-	"subscriptions_groups_mode_urltest": "авто-выбор",
-	"subscriptions_groups_mode_selector": "селектор",
-	"subscriptions_groups_meta": [
-		{
-			"declarations": [
-				"input mode",
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{mode} · {count} сервер",
-				"countPlural=few": "{mode} · {count} сервера",
-				"countPlural=many": "{mode} · {count} серверов",
-				"countPlural=*": "{mode} · {count} серверов"
-			}
-		}
-	],
-	"subscriptions_groups_port": "порт",
-	"subscriptions_groups_from": "из: {names}",
 	"subscriptions_group_missing": "Группа не найдена.",
 	"subscriptions_groups_servers": "Серверы группы «{label}»",
 	"subscriptions_groups_runtime_unavailable": "Текущее состояние группы недоступно.",
 	"subscriptions_groups_edit": "Изменить группу",
-	"subscriptions_groups_edit_aria": "Изменить группу {label}",
-	"subscriptions_groups_delete": "Удалить группу",
-	"subscriptions_groups_delete_aria": "Удалить группу {label}",
 	"subscriptions_groups_empty": "Нет сводных групп. Создайте группу, чтобы объединить серверы нескольких подписок в один туннель.",
 	"subscriptions_groups_delete_title": "Удалить группу?",
 	"subscriptions_groups_deleting": "Удаляем...",
@@ -1647,6 +1593,7 @@
 	"subscriptions_list_col_status": "Статус",
 	"subscriptions_list_min_delay": "Мин. задержка",
 	"subscriptions_bandwidth_failed_short": "Сбой",
+	"subscriptions_bandwidth_timeout_short": "Тайм-аут",
 	"subscriptions_bandwidth_threshold": "{rate} кбит/с при пороге {threshold} кбит/с",
 	"subscriptions_list_max_speed": "Макс. скорость",
 	"subscriptions_list_max_speed_hint": "Максимум из последних замеров скорости серверов",
@@ -1696,38 +1643,10 @@
 	"subscriptions_tab_loading": "Загружаем подписки...",
 	"subscriptions_tab_load_failed": "Не удалось загрузить подписки",
 	"subscriptions_tab_load_failed_desc": "Проверьте соединение с роутером и обновите страницу.",
-	"subscriptions_tab_view_aria": "Вид подписок",
 	"subscriptions_tab_empty_title": "Нет подписок",
-	"subscriptions_tab_empty_desc": "Добавьте подписку — мастер скачает список серверов и создаст selector-туннель.",
 	"subscriptions_tab_add": "Добавить подписку",
-	"subscriptions_tab_avg_delay_sub": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "по {count} активной подписке",
-				"countPlural=few": "по {count} активным подпискам",
-				"countPlural=many": "по {count} активным подпискам",
-				"countPlural=*": "по {count} активным подпискам"
-			}
-		}
-	],
-	"subscriptions_tab_no_delay_samples": "нет активных замеров",
-	"subscriptions_tab_leader_share": "{name} · {pct}% всего",
-	"subscriptions_tab_col_subscription": "Подписка",
-	"subscriptions_tab_stopped": "Остановлено",
-	"subscriptions_tab_stopped_count": "Остановлено · {count}",
 	"subscriptions_servers_short": "{count} серв.",
 	"subscriptions_card_feed_off": "Выключена",
-	"subscriptions_card_kind_group": "группа",
-	"subscriptions_card_kind_subscription": "подписка",
-	"subscriptions_card_hours_ago": "{hours}ч назад",
-	"subscriptions_card_days_ago": "{days}д назад",
 	"subscriptions_card_servers_count": [
 		{
 			"declarations": [
@@ -1745,27 +1664,9 @@
 			}
 		}
 	],
-	"subscriptions_card_delay_history": "Delay за последние проверки",
-	"subscriptions_card_edit_title": "Настройки подписки «{name}»",
-	"subscriptions_card_test_title": "Открыть диагностику подписки «{name}»",
-	"subscriptions_card_delete_title": "Удалить подписку «{name}»",
-	"subscriptions_card_updated": "обновлено {time}",
+	"subscriptions_card_delay_history": "Задержка за последние проверки — нажмите, чтобы проверить",
 	"subscriptions_card_detail_servers": "Серверов",
-	"subscriptions_card_detail_active": "Активный",
-	"subscriptions_card_detail_updated": "Обновлено",
 	"subscriptions_card_detail_auto_refresh": "Авто-обновление",
-	"subscriptions_card_detail_every_hours": "каждые {hours} ч",
-	"subscriptions_active_server": "Активный сервер",
-	"subscriptions_active_test_title": "Тест подписки «{name}»",
-	"subscriptions_active_updated_colon": "обновлено: {time}",
-	"subscriptions_active_is_active": "· активен",
-	"subscriptions_active_auto_refresh_hours": "· auto {hours}ч",
-	"subscriptions_active_auto": "Авто",
-	"subscriptions_active_hide_ip": "Скрыть IP",
-	"subscriptions_active_show_ip": "Показать IP",
-	"subscriptions_active_hide_server_ip": "Скрыть IP сервера",
-	"subscriptions_active_show_server_ip": "Показать IP сервера",
-	"subscriptions_active_urltest_info": "Сервер выбирает sing-box (режим {mode}). Чтобы выбирать сервер вручную, откройте подписку → вкладка «Настройки» → режим «Вручную».",
 	"subscriptions_form_name": "Название",
 	"subscriptions_form_mode": "Режим выбора сервера",
 	"subscriptions_form_mode_urltest_title": "Автовыбор по скорости",
@@ -5108,10 +5009,6 @@
 	"ui_chip_select_empty": "Ничего не найдено",
 	"ui_dropdown_placeholder": "— выбрать —",
 	"ui_dropdown_empty": "Нет вариантов",
-	"ui_layout_toggle_aria": "Вид списка",
-	"ui_layout_toggle_dense": "Мелкая сетка",
-	"ui_layout_toggle_grid": "Сетка",
-	"ui_layout_toggle_list": "Список",
 	"ui_modal_discard_title": "Закрыть без сохранения?",
 	"ui_modal_discard_message": "Все правки будут потеряны.",
 	"ui_ping_refresh_delay": "Обновить delay",
@@ -5124,7 +5021,6 @@
 	"ui_table_sort_title": "Сортировать по колонке «{label}». Повторный клик — смена направления, третий — исходный порядок",
 	"ui_traffic_chart_open_detail": "Открыть детальный график",
 	"ui_traffic_chart_total": "всего: {total}",
-	"ui_tunnel_actions_test": "Тест",
 	"ui_traffic_chart_period_hours": "{hours} ч",
 	"ui_traffic_chart_range_5m": "последние 5 минут",
 	"ui_traffic_chart_range_10m": "последние 10 минут",
@@ -5938,6 +5834,8 @@
 	"common_disable": "Выключить",
 	"common_hide": "Скрыть",
 	"common_show": "Показать",
+	"tunnels_row_expand_aria": "Развернуть {name}",
+	"tunnels_row_collapse_aria": "Свернуть {name}",
 	"common_back": "Назад",
 	"common_continue": "Продолжить",
 	"common_download": "Скачать",
@@ -7989,5 +7887,37 @@
 	"tunnels_firc_unavailable": "AWGM Route не отвечает",
 	"tunnels_page_desc": "VPN-подключения роутера: туннели AmneziaWG и WireGuard, выходы sing-box и AWGM Route",
 	"tunnels_search_label": "Поиск по имени и серверу",
-	"tunnels_search_nothing": "Ничего не найдено"
+	"tunnels_search_nothing": "Ничего не найдено",
+	"subscriptions_row_type_subscription": "Подписка",
+	"subscriptions_row_type_group": "Группа",
+	"subscriptions_row_auto": "авто",
+	"subscriptions_row_refresh_every": "авто, каждые {hours} ч",
+	"subscriptions_row_refresh_off": "обновление выкл.",
+	"subscriptions_server_activate": "Сделать активным",
+	"subscriptions_server_check_delay": "Проверить задержку",
+	"subscriptions_server_check_delays": "Проверить задержки",
+	"subscriptions_server_check_speed": "Проверить скорость",
+	"subscriptions_server_to_tunnel": "Сделать отдельным туннелем",
+	"subscriptions_server_exclude": "Исключить из подписки",
+	"subscriptions_server_open_all": "Открыть в окне",
+	"subscriptions_server_none": "Нет серверов",
+	"subscriptions_server_show_address_aria": "Показать адрес {name}",
+	"subscriptions_server_hide_address_aria": "Скрыть адрес {name}",
+	"subscriptions_server_menu": "Действия сервера",
+	"subscriptions_section_title": "Подписки",
+	"subscriptions_section_desc": "Списки серверов по ссылке и группы из вставленных ссылок",
+	"subscriptions_col_active": "Активный сервер",
+	"subscriptions_col_servers": "Серверов",
+	"subscriptions_col_updated": "Обновлена",
+	"subscriptions_col_mode": "Режим",
+	"subscriptions_col_from": "Из подписок",
+	"subscriptions_col_port": "Порт",
+	"subscriptions_menu_delay_history": "История задержек",
+	"subscriptions_history_empty": "Замеров пока нет",
+	"subscriptions_servers_window_title": "{name} — серверы",
+	"subscriptions_groups_load_failed": "Не удалось загрузить группы: {error}",
+	"subscriptions_groups_section_title": "Группы серверов",
+	"subscriptions_page_desc": "Подписки sing-box: наборы серверов от провайдера, обновляются автоматически",
+	"subscriptions_page_unavailable_firc": "Подписки недоступны: маршрутизацией управляет AWGM Route",
+	"subscriptions_page_unavailable_singbox": "Подписки работают через sing-box — установите его"
 }

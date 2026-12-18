@@ -122,7 +122,7 @@
 	}
 </script>
 
-<PageHeader title={group.label} backTo="/tunnels?tab=subscriptions" />
+<PageHeader title={group.label} backTo="/subscriptions" />
 <Tabs tabs={[{ id: 'members', label: m.subscriptions_page_tab_servers({ count: members.length }) }]} active={tab} onchange={(id) => (tab = id)} />
 <div class="toolbar">
 	{#if probe}
