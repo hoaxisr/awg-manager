@@ -25,12 +25,7 @@ const stats: SystemStats = {
 	rssHistoryKb: [30000, 40000],
 };
 
-function stubMedia(matches: boolean) {
-	vi.stubGlobal('matchMedia', () => ({ matches, addEventListener: () => {}, removeEventListener: () => {} }));
-}
-
 beforeEach(() => {
-	stubMedia(false);
 	systemStats.set(null);
 	updateAvailable.set(false);
 });
@@ -108,14 +103,12 @@ describe('SystemCard', () => {
 		expect(rects[rects.length - 1].getAttribute('height')).toBe('16');
 	});
 
-	it('ширина мини-истории: 160 на компьютере, 80 на телефоне', () => {
+	it('мини-история масштабируется: viewBox от ширины по умолчанию', () => {
 		systemStats.set(stats);
-		const { unmount } = render(SystemCard);
-		expect(screen.getByRole('img', { name: 'ЦП' }).getAttribute('width')).toBe('160');
-		unmount();
-		stubMedia(true);
 		render(SystemCard);
-		expect(screen.getByRole('img', { name: 'ЦП' }).getAttribute('width')).toBe('80');
+		const svg = screen.getByRole('img', { name: 'ЦП' });
+		expect(svg.getAttribute('viewBox')).toBe('0 0 160 20');
+		expect(svg.getAttribute('preserveAspectRatio')).toBe('none');
 	});
 
 	it('память панели — по языку интерфейса (запятая в ru)', () => {

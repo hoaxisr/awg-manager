@@ -57,6 +57,7 @@
 	});
 </script>
 
+<div class="routing">
 <ul class="rows">
 	{#each rows as r (r.href)}
 		<li>
@@ -71,8 +72,12 @@
 	{/each}
 </ul>
 <a class="all" href="/routing">{m.overview_routing_all()}</a>
+</div>
 
 <style>
+	.routing {
+		container-type: inline-size;
+	}
 	.rows {
 		list-style: none;
 		margin: 0;
@@ -105,7 +110,7 @@
 		line-height: 1.4;
 		overflow-wrap: anywhere;
 	}
-	@media (max-width: 760px) {
+	@container (max-width: 560px) {
 		li a {
 			grid-template-columns: minmax(0, 1fr);
 			gap: 0.25rem;

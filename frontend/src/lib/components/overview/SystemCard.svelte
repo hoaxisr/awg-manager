@@ -5,12 +5,7 @@
 	import { updateAvailable } from '$lib/stores/updateAvailable';
 	import { formatUptimeClock } from '$lib/utils/format';
 	import { SparkBars } from '$lib/components/ui';
-	import { readTunnelMobileLayout, subscribeTunnelMobileLayout } from '$lib/constants/singboxLayout';
 	import { m, locale } from '$lib/i18n';
-
-	let mobile = $state(readTunnelMobileLayout());
-	$effect(() => subscribeTunnelMobileLayout((v) => (mobile = v)));
-	const sparkWidth = $derived(mobile ? 80 : 160);
 
 	const s = $derived($systemStats);
 	const info = $derived($systemInfo.data);
@@ -39,13 +34,13 @@
 	<dl>
 		<dt>{m.overview_system_cpu()}</dt>
 		<dd>
-			<SparkBars values={s?.cpuHistory ?? []} max={100} label={m.overview_system_cpu()} width={sparkWidth} />
+			<SparkBars values={s?.cpuHistory ?? []} max={100} label={m.overview_system_cpu()} />
 			<span>{s?.cpuPercent === undefined || s?.cpuPercent === null ? '—' : `${Math.round(s.cpuPercent)}%`}</span>
 		</dd>
 
 		<dt>{m.overview_system_ram()}</dt>
 		<dd>
-			<SparkBars values={memPctHistory} max={100} label={m.overview_system_ram()} width={sparkWidth} />
+			<SparkBars values={memPctHistory} max={100} label={m.overview_system_ram()} />
 			<span>{s ? m.overview_system_ram_value({ pct: memPct, used: mb(memUsedKb), total: mb(s.memTotalKb) }) : '—'}</span>
 		</dd>
 
@@ -72,7 +67,7 @@
 
 		<dt>{m.overview_system_panel_ram()}</dt>
 		<dd>
-			<SparkBars values={s?.rssHistoryKb ?? []} max={rssMax} label={m.overview_system_panel_ram()} width={sparkWidth} />
+			<SparkBars values={s?.rssHistoryKb ?? []} max={rssMax} label={m.overview_system_panel_ram()} />
 			<span>{s ? m.overview_system_mb({ v: mb(s.daemonRssKb, 1) }) : '—'}</span>
 		</dd>
 
@@ -91,6 +86,9 @@
 </div>
 
 <style>
+	.sys {
+		container-type: inline-size;
+	}
 	h3 {
 		margin: 1rem 0 0.5rem;
 		padding-top: 0.875rem;
@@ -116,15 +114,22 @@
 		min-height: 34px;
 		margin: 0;
 	}
+	dd {
+		flex-wrap: wrap;
+		min-width: 0;
+	}
 	dt {
 		color: var(--color-text-muted);
 	}
 	a {
 		color: var(--color-accent);
 	}
-	@media (max-width: 760px) {
+	@container (max-width: 560px) {
 		dl {
-			grid-template-columns: 120px 1fr;
+			grid-template-columns: 120px minmax(0, 1fr);
+		}
+		.sys :global(svg) {
+			width: 80px;
 		}
 	}
 </style>

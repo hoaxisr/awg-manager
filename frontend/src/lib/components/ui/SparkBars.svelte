@@ -16,7 +16,7 @@
 	const offset = $derived(width - (shown.length - 1) * STEP - BAR);
 </script>
 
-<svg {width} height={HEIGHT} viewBox="0 0 {width} {HEIGHT}" role="img" aria-label={label}>
+<svg {width} height={HEIGHT} viewBox="0 0 {width} {HEIGHT}" preserveAspectRatio="none" role="img" aria-label={label}>
 	{#each shown as v, i (i)}
 		{@const h = max > 0 ? Math.min(HEIGHT, Math.max(1, Math.round((v / max) * HEIGHT))) : 1}
 		<rect x={offset + i * STEP} y={HEIGHT - h} width={BAR} height={h} style="fill: var(--spark-color, rgba(0,152,217,0.7))" />
