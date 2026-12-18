@@ -11,7 +11,7 @@ const TABLE: [string, string][] = [
 	['pingcheck', '/diagnostics?tab=monitoring'],
 	['tunnels', '/tunnels'],
 	['subscriptions', '/subscriptions'],
-	['warpscout', '/diagnostics?tab=warpscout'],
+	['freevpn', '/free-vpn'],
 	['srv-wireguard', '/servers'],
 	['srv-vless', '/servers'],
 	['srv-telegram', '/servers'],
@@ -64,6 +64,7 @@ describe('navMenu', () => {
 		expect(at('/')).toBe('overview');
 		expect(at('/tunnels')).toBe('tunnels');
 		expect(at('/tunnels?tab=xray')).toBe('tunnels');
+		expect(at('/free-vpn?tab=autopilot')).toBe('freevpn');
 	});
 
 	it('подсветка следует за фактическим URL после отскока', () => {
@@ -79,6 +80,11 @@ describe('navMenu', () => {
 	it('неизвестная страница → null', () => {
 		expect(at('/terms')).toBeNull();
 		expect(at('/tunnels/abc')).toBeNull();
+	});
+
+	it('пункт «Бесплатные VPN» подписан по-русски', () => {
+		const item = NAV_SECTIONS.flatMap((s) => s.items).find((i) => i.id === 'freevpn');
+		expect(item?.label()).toBe('Бесплатные VPN');
 	});
 
 	it('у каждого пункта есть подпись на обоих языках', () => {

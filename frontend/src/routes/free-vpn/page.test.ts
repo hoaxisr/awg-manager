@@ -5,7 +5,7 @@ import { tick } from 'svelte';
 import { notifications } from '$lib/stores/notifications';
 import type { WarpConfig, WarpFindJunkStatus, WarpProfile, WarpScoutState, WarpSwapEvent } from '$lib/types/warpscout';
 import { warpFindJunkPush, warpScanPush } from '$lib/stores/warpscout';
-import { defaultFilters } from './warpscoutUi';
+import { defaultFilters } from '$lib/components/warpscout/warpscoutUi';
 
 // Панель Dropdown читает ResizeObserver при открытии; в jsdom его нет.
 vi.hoisted(() => {
@@ -40,7 +40,19 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('$lib/api/client', () => ({ api }));
 
-import WarpScoutTab from './WarpScoutTab.svelte';
+// Адрес страницы: Tabs читает ?tab= и пишет его через goto.
+const nav = await vi.hoisted(async () => {
+	const { writable } = await import('svelte/store');
+	const page = writable({ url: new URL('http://router/free-vpn') });
+	const goto = vi.fn(async (href: string) => {
+		page.set({ url: new URL(href, 'http://router') });
+	});
+	return { page, goto };
+});
+vi.mock('$app/stores', () => ({ page: nav.page }));
+vi.mock('$app/navigation', () => ({ goto: nav.goto }));
+
+import Page from './+page.svelte';
 
 function profile(id: string): WarpProfile {
 	return {
@@ -80,9 +92,15 @@ function state(config: Partial<WarpConfig> = {}, over: Partial<WarpScoutState> =
 async function mount(initial: WarpScoutState) {
 	api.warpscoutState.mockResolvedValue(initial);
 	api.warpscoutTargets.mockResolvedValue([]);
-	const view = render(WarpScoutTab);
+	const view = render(Page);
 	await waitFor(() => expect(view.container.querySelector('.top-bar')).not.toBeNull());
 	return view;
+}
+
+/** Перейти на вкладку страницы по подписи. */
+async function openTab(label: string) {
+	await fireEvent.click(screen.getByRole('button', { name: label }));
+	await tick();
 }
 
 function chip(container: HTMLElement, index: number): HTMLButtonElement {
@@ -108,12 +126,13 @@ function acctState(): WarpScoutState {
 	);
 }
 
-describe('WarpScoutTab', () => {
+describe('/free-vpn', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		notifications.clearAll();
 		warpScanPush.set(null);
 		warpFindJunkPush.set(null);
+		nav.page.set({ url: new URL('http://router/free-vpn') });
 	});
 	afterEach(cleanup);
 
@@ -122,6 +141,7 @@ describe('WarpScoutTab', () => {
 		const { container } = await mount(initial);
 
 		// Несохранённая правка профиля: переключение режима.
+		await openTab('Автопилот');
 		const multi = [...container.querySelectorAll<HTMLButtonElement>('.auto-card button')].find(
 			(b) => b.getAttribute('aria-pressed') === 'false' || b.getAttribute('aria-checked') === 'false',
 		);
@@ -130,6 +150,7 @@ describe('WarpScoutTab', () => {
 		await waitFor(() => expect(container.querySelector('.save-bar')).not.toBeNull());
 
 		api.warpscoutSaveConfig.mockImplementation(async (cfg: WarpConfig) => cfg);
+		await openTab('Поиск WARP');
 		await fireEvent.click(chip(container, 1));
 		const option = [...container.querySelectorAll<HTMLButtonElement>('.route-opt')].at(-1)!;
 		await fireEvent.click(option);
@@ -140,6 +161,7 @@ describe('WarpScoutTab', () => {
 		expect(sent.profileMode).toBe('single');
 		// Правка профилей осталась в черновике и по-прежнему не сохранена.
 		await tick();
+		await openTab('Автопилот');
 		expect(container.querySelector('.save-bar')).not.toBeNull();
 	});
 
@@ -195,7 +217,7 @@ describe('WarpScoutTab', () => {
 			addressV4,
 		}));
 
-		const view = render(WarpScoutTab);
+		const view = render(Page);
 		await waitFor(() => expect(view.container.querySelector('.top-bar')).not.toBeNull());
 		await fireEvent.click(chip(view.container, 0));
 
@@ -291,6 +313,7 @@ describe('WarpScoutTab', () => {
 		const { container } = await mount(initial);
 
 		// Вносим несохранённую правку профиля автопилота до работы с find-junk.
+		await openTab('Автопилот');
 		const multi = [...container.querySelectorAll<HTMLButtonElement>('.auto-card button')].find(
 			(b) => b.getAttribute('aria-pressed') === 'false' || b.getAttribute('aria-checked') === 'false',
 		);
@@ -299,6 +322,7 @@ describe('WarpScoutTab', () => {
 		await waitFor(() => expect(container.querySelector('.save-bar')).not.toBeNull());
 
 		// Открываем поповер обфускации AWG (chip 0 при account=null).
+		await openTab('Поиск WARP');
 		await fireEvent.click(chip(container, 0));
 		const dialog = () => container.querySelector('[role="dialog"]')!;
 		expect(dialog()).not.toBeNull();
@@ -392,6 +416,7 @@ describe('WarpScoutTab', () => {
 		await waitFor(() => expect(chip(container, 0).textContent).toContain('stun'));
 		expect(chip(container, 0).textContent).toContain('Jc 6');
 		// Черновик автопилота остался несохранённым.
+		await openTab('Автопилот');
 		expect(container.querySelector('.save-bar')).not.toBeNull();
 	});
 
@@ -411,6 +436,7 @@ describe('WarpScoutTab', () => {
 			ok: true,
 		};
 		const { container } = await mount(state({}, { history: [item] }));
+		await openTab('Автопилот');
 		expect(container.querySelectorAll('.swap-item')).toHaveLength(1);
 
 		const clearBtn = container.querySelector<HTMLButtonElement>('.timeline-head button');
@@ -463,7 +489,7 @@ describe('WarpScoutTab', () => {
 			},
 		]);
 
-		const view = render(WarpScoutTab);
+		const view = render(Page);
 		await waitFor(() => expect(view.container.querySelector('.actions-cell')).not.toBeNull());
 
 		// Open swap modal in AWG mode: summary shows active Jc/Jmin/Jmax and Swap is enabled.
@@ -658,31 +684,58 @@ describe('WarpScoutTab', () => {
 		expect(pressed()).toEqual(['false', 'true']);
 	});
 
-	it('hides the inactive section on mobile', async () => {
-		const { container } = await mount(acctState());
-		const hidden = () =>
-			['.col-scanner', '.col-autopilot'].map((sel) =>
-				container.querySelector(sel)!.classList.contains('mobile-hidden'),
-			);
-		expect(hidden()).toEqual([false, true]);
-		const buttons = container.querySelectorAll<HTMLButtonElement>('.mobile-section-bar button');
-		await fireEvent.click(buttons[2]);
-		expect(hidden()).toEqual([true, false]);
-		await fireEvent.click(buttons[0]);
-		expect(hidden()).toEqual([false, true]);
+	it('opens the tab from ?tab= and writes the clicked tab back to the address', async () => {
+		nav.page.set({ url: new URL('http://router/free-vpn?tab=autopilot') });
+		api.warpscoutState.mockResolvedValue(acctState());
+		api.warpscoutTargets.mockResolvedValue([]);
+		const { container } = render(Page);
+		await waitFor(() => expect(container.querySelector('.auto-card')).not.toBeNull());
+		expect(container.querySelector('.tab.active')?.textContent?.trim()).toBe('Автопилот');
+		expect(container.querySelector('.top-bar')).toBeNull();
+
+		await openTab('ProtonVPN');
+		await waitFor(() => expect(nav.goto).toHaveBeenLastCalledWith('/free-vpn?tab=proton', expect.anything()));
+		const proton = () => [...container.querySelectorAll('h3')].some((h) => h.textContent?.trim() === 'ProtonVPN');
+		expect(proton()).toBe(true);
+		expect(container.querySelector('.auto-card')).toBeNull();
+
+		// Вкладка по умолчанию убирает параметр из адреса.
+		await openTab('Поиск WARP');
+		await waitFor(() => expect(nav.goto).toHaveBeenLastCalledWith('/free-vpn', expect.anything()));
+		expect(container.querySelector('.top-bar')).not.toBeNull();
+		expect(proton()).toBe(false);
 	});
 
-	it('switches the left column between WARP scanner and ProtonVPN', async () => {
-		const { container } = await mount(acctState());
-		const proton = () => [...container.querySelectorAll('h3')].some((h) => h.textContent?.trim() === 'ProtonVPN');
-		expect(proton()).toBe(false);
-		const mobile = container.querySelectorAll<HTMLButtonElement>('.mobile-section-bar button');
-		await fireEvent.click(mobile[1]);
-		expect(proton()).toBe(true);
-		const source = container.querySelectorAll<HTMLButtonElement>('.source-bar button');
-		await fireEvent.click(source[0]);
-		expect(proton()).toBe(false);
-		expect(container.querySelector('.col-scanner')!.classList.contains('mobile-hidden')).toBe(false);
+	it('shows the engine, connection and account banners above the tabs', async () => {
+		const initial = state({}, { engine: { path: '/opt/sbin/x', available: false }, accountUnreadable: true });
+		const { container } = await mount(initial);
+		const banners = () => [...container.querySelectorAll('.banner')].map((b) => b.textContent ?? '');
+		expect(banners()).toHaveLength(2);
+		expect(banners()[0]).toContain('/opt/sbin/x');
+
+		// Опрос не удался после загрузки — снимок остаётся, сверху «связь потеряна».
+		api.warpscoutState.mockRejectedValueOnce(new Error('offline'));
+		document.dispatchEvent(new Event('visibilitychange'));
+		await waitFor(() => expect(banners()).toHaveLength(3));
+		expect(banners().some((t) => t.includes('offline'))).toBe(true);
+		expect(container.querySelector('.top-bar')).not.toBeNull();
+		const tabs = container.querySelector('.overflow-tabs')!;
+		for (const b of container.querySelectorAll('.banner')) {
+			expect(b.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		}
+	});
+
+	it('shows a failed first load with Retry that loads again', async () => {
+		api.warpscoutState.mockRejectedValueOnce(new Error('boom'));
+		api.warpscoutTargets.mockResolvedValue([]);
+		const { container } = render(Page);
+		const retry = await screen.findByRole('button', { name: 'Повторить' });
+		expect(container.textContent).toContain('boom');
+
+		api.warpscoutState.mockResolvedValue(state());
+		await fireEvent.click(retry);
+		await waitFor(() => expect(container.querySelector('.top-bar')).not.toBeNull());
+		expect(api.warpscoutState).toHaveBeenCalledTimes(2);
 	});
 
 	it('displays AWG 3.1 badge when DisableCookies toggle is enabled', async () => {
@@ -904,6 +957,7 @@ describe('WarpScoutTab', () => {
 			autoRename: false,
 		});
 		const { container } = await mount(initial);
+		await openTab('Автопилот');
 		const checkbox = container.querySelector<HTMLInputElement>('.auto-pref-check input[type="checkbox"]');
 		expect(checkbox).not.toBeNull();
 		expect(checkbox!.checked).toBe(true);
@@ -1298,7 +1352,7 @@ describe('WarpScoutTab', () => {
 		const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
 		const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 		try {
-			const view = render(WarpScoutTab);
+			const view = render(Page);
 			await waitFor(() => expect(view.container.querySelector('.awg-pill')).not.toBeNull());
 			expect(view.container.querySelector('.awg-pill')?.textContent?.trim()).toBe('gosuslugi.ru');
 

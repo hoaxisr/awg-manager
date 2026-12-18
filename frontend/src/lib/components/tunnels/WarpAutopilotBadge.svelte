@@ -53,7 +53,7 @@
 {#if autopilot}
 	<a
 		class="warp-autopilot-badge"
-		href="/diagnostics?tab=warpscout"
+		href="/free-vpn?tab=autopilot"
 		title={tooltip}
 		onclick={(e) => e.stopPropagation()}
 	>
