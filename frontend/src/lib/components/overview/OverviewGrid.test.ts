@@ -22,11 +22,17 @@ describe('OverviewGrid', () => {
 		expect(screen.getByRole('link', { name: 'system' }).getAttribute('href')).toBe('/system');
 	});
 
-	it('пункт меню «Ниже» у первой карточки меняет порядок', async () => {
+	it('заголовок — h2, кнопки «Действия» нет', () => {
+		render(Host);
+		expect(screen.getByRole('heading', { level: 2, name: 'system' })).toBeTruthy();
+		expect(screen.queryByText('Действия')).toBeNull();
+		expect(document.querySelector('[aria-haspopup="menu"]')).toBeNull();
+	});
+
+	it('ArrowDown на ⋮⋮ двигает карточку ниже', async () => {
 		render(Host);
 		const first = document.querySelector('[data-card-id="tunnels"]') as HTMLElement;
-		await fireEvent.click(first.querySelector('[aria-haspopup="menu"] button') as HTMLElement);
-		await fireEvent.click(screen.getByRole('menuitem', { name: 'Ниже' }));
+		await fireEvent.keyDown(first.querySelector('button[aria-label="Переместить карточку"]') as HTMLElement, { key: 'ArrowDown' });
 		expect(order()).toEqual(['system', 'tunnels', 'traffic', 'routing']);
 	});
 

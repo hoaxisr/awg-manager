@@ -3,7 +3,8 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { PageContainer, PageHeader } from '$lib/components/layout';
-	import { OverviewCard, OverviewGrid, RoutingCard, SystemCard, TrafficCard, TunnelsCard, type OverviewCardId } from '$lib/components/overview';
+	import Button from '$lib/components/ui/Button.svelte';
+	import { OverviewCard, overviewOrder, OverviewGrid, RoutingCard, SystemCard, TrafficCard, TunnelsCard, type OverviewCardId } from '$lib/components/overview';
 	import { legacySubscriptionsHref, legacyTunnelsHref } from '$lib/utils/legacyRoutes';
 	import { m } from '$lib/i18n';
 
@@ -43,4 +44,16 @@
 	<PageHeader title={m.nav_item_overview()} />
 
 	<OverviewGrid {card} />
+
+	<div class="ov-footer">
+		<Button variant="secondary" size="sm" onclick={() => overviewOrder.reset()}>{m.overview_card_reset()}</Button>
+	</div>
 </PageContainer>
+
+<style>
+	.ov-footer {
+		display: flex;
+		justify-content: flex-end;
+		margin-top: 1rem;
+	}
+</style>
