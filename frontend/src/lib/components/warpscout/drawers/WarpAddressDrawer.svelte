@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { Button, Input } from '$lib/components/ui';
@@ -20,7 +21,9 @@
 
 	// Окно монтируется при открытии: черновик — копия сохранённого на этот момент,
 	// обновления аккаунта под открытым окном его не трогают.
-	const saved = parseTunnelIpv4(account.addressV4 || '172.16.0.2')?.normalized ?? '172.16.0.2';
+	const saved = untrack(
+		() => parseTunnelIpv4(account.addressV4 || '172.16.0.2')?.normalized ?? '172.16.0.2',
+	);
 	let value = $state(saved);
 	let busy = $state(false);
 

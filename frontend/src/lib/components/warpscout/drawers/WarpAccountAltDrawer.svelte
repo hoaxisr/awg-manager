@@ -57,17 +57,21 @@
 		}
 	}
 
-	const doImport = () =>
-		run(() => api.warpscoutImportAccount(importRaw.trim()), m.warpscout_acct_imported_ok());
-	const doProxyRegister = () =>
-		run(
-			() =>
-				api.warpscoutRegister({
-					proxyUrl: proxyUrl.trim() || undefined,
-					relayUrl: relayUrl.trim() || undefined,
-				}),
+	async function doImport(): Promise<void> {
+		const raw = importRaw.trim();
+		if (!raw) return;
+		await run(() => api.warpscoutImportAccount(raw), m.warpscout_acct_imported_ok());
+	}
+
+	async function doProxyRegister(): Promise<void> {
+		const p = proxyUrl.trim();
+		const r = relayUrl.trim();
+		if (!p && !r) return;
+		await run(
+			() => api.warpscoutRegister({ proxyUrl: p || undefined, relayUrl: r || undefined }),
 			m.warpscout_acct_registered(),
 		);
+	}
 
 	function requestImport(): void {
 		if (!importRaw.trim() || busy) return;

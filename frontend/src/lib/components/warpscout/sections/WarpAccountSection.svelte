@@ -23,6 +23,10 @@
 	const account = $derived(ws?.account ?? null);
 	const inUseBy = $derived((ws?.accountKeyInUseBy ?? '').trim());
 	const checkError = $derived((ws?.accountKeyCheckError ?? '').trim());
+	// Аккаунта не стало (удалён, в том числе из другой вкладки): окно без него не нужно.
+	$effect(() => {
+		if (!account && (drawer === 'address' || drawer === 'license')) drawer = null;
+	});
 	const keyLocked = $derived(!!inUseBy || !!checkError);
 
 	async function run(action: () => Promise<unknown>, okMessage: string): Promise<void> {
@@ -59,7 +63,9 @@
 						? 'WARP+'
 						: account.licenseUnverified
 							? m.warpscout_acct_unverified_pill()
-							: 'WARP Free'}
+							: !account.accountType || account.accountType === 'free'
+								? 'WARP Free'
+								: account.accountType}
 				</Badge>
 				{#if account.imported}
 					<Badge state="off" uppercase>{m.warpscout_acct_imported_pill()}</Badge>
@@ -92,13 +98,13 @@
 		{/if}
 
 		<div class="acct-links">
-			<button type="button" class="acct-link" onclick={() => (drawer = 'address')}>
+			<button type="button" class="acct-link" disabled={busy} onclick={() => (drawer = 'address')}>
 				{m.freevpn_acct_change_address()}
 			</button>
-			<button type="button" class="acct-link" onclick={() => (drawer = 'license')}>
+			<button type="button" class="acct-link" disabled={busy} onclick={() => (drawer = 'license')}>
 				{m.freevpn_acct_license_link()}
 			</button>
-			<button type="button" class="acct-link" onclick={() => (drawer = 'alt')}>
+			<button type="button" class="acct-link" disabled={busy} onclick={() => (drawer = 'alt')}>
 				{m.freevpn_acct_alt_link()}
 			</button>
 			<button
@@ -125,7 +131,7 @@
 		</div>
 		<div class="acct-links">
 			<Button variant="primary" loading={busy} onclick={register}>{m.warpscout_register_btn()}</Button>
-			<button type="button" class="acct-link" onclick={() => (drawer = 'alt')}>
+			<button type="button" class="acct-link" disabled={busy} onclick={() => (drawer = 'alt')}>
 				{m.freevpn_acct_alt_link()}
 			</button>
 		</div>
