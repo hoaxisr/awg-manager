@@ -259,6 +259,7 @@
 			<Input
 				ariaLabel={m.warpscout_awg_domain_custom_hint()}
 				placeholder={m.warpscout_awg_domain_custom_placeholder()}
+				spellcheck={false}
 				autocomplete="off"
 				fullWidth
 				value={awg.signatureDomain ?? ''}
@@ -320,6 +321,7 @@
 			<Input
 				maxlength={11}
 				placeholder={m.warpscout_awg3_padding_placeholder()}
+				spellcheck={false}
 				autocomplete="off"
 				fullWidth
 				value={awg.contentPadding ?? ''}

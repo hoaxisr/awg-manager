@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import RadioGroup from './RadioGroup.svelte';
 import radioSource from './RadioGroup.svelte?raw';
-import { phoneBlock } from '../warpscout/phoneCss.test-helper';
+import { phoneBlock, ruleFor } from '$lib/test-utils/cssRules';
 
 const options = [
 	{ value: 'a', label: 'Alpha' },
@@ -55,7 +55,8 @@ describe('RadioGroup', () => {
 	});
 
 	it('on a phone puts the caption on its own line and the options one per line', () => {
-		const rule = /\.radios\s*\{([^}]*)\}/.exec(phoneBlock(radioSource))?.[1] ?? '';
+		render(RadioGroup, { label: 'Pick', name: 'pick', value: 'a', options, onchange: vi.fn() });
+		const rule = ruleFor(phoneBlock(radioSource), '.radios', screen.getByRole('radiogroup'));
 		expect(rule).toMatch(/flex-direction:\s*column/);
 		expect(rule).toMatch(/align-items:\s*flex-start/);
 	});

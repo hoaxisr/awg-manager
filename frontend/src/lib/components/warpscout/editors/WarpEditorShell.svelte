@@ -106,13 +106,12 @@
 		gap: 0 40px;
 		align-items: start;
 	}
-	/* Поля на всю ширину колонки; подпись на рамке требует места сверху. */
+	/* Поля на всю ширину колонки. */
 	.editor-col {
 		display: flex;
 		flex-direction: column;
 		gap: 18px;
 		min-width: 0;
-		padding-top: 6px;
 	}
 	@media (max-width: 760px) {
 		.editor-cols {

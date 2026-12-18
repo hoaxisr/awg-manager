@@ -85,7 +85,7 @@
 	{/if}
 	<!-- Подпись лежит на верхней рамке, как у ui/Input. -->
 	<div class="chips-frame">
-		{#if label}<span class="frame-label">{label}</span>{/if}
+		{#if label}<span class="frame-label" title={label}>{label}</span>{/if}
 		<div class="chips" class:invalid role="group" aria-label={ariaLabel || label}>
 			{#each values as code (code)}
 				<span class="code-chip">
@@ -151,12 +151,16 @@
 		left: 10px;
 		z-index: 1;
 		transform: translateY(-50%);
+		max-width: calc(100% - 20px);
 		padding: 0 2px;
-		background: var(--ndwu-color-gray-0);
+		/* Как у ui/Input: над рамкой видна поверхность, ниже — фон поля. */
+		background: linear-gradient(transparent 50%, var(--ndwu-color-gray-0) 50%);
 		color: var(--ndwu-color-gray-50);
 		font-size: 11px;
 		line-height: 1;
 		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		pointer-events: none;
 	}
 	.chips {

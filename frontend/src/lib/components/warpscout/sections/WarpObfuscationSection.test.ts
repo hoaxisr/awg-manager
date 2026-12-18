@@ -414,6 +414,19 @@ describe('WarpObfuscationSection', () => {
 		expect(get(notifications).some((n) => n.message === m.warpscout_findjunk_applied_ok())).toBe(true);
 	});
 
+	it('turns spellcheck off in the domain and content padding fields', async () => {
+		const st = mount({ ...BASE_AWG, signatureHostPreset: 'custom', signatureDomain: 'a.com', contentPadding: '10-100' });
+		st.junkForm.hostPreset = 'custom';
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		const fields = [
+			...screen.getAllByPlaceholderText<HTMLInputElement>(m.warpscout_awg_domain_custom_placeholder()),
+			screen.getByPlaceholderText<HTMLInputElement>(m.warpscout_awg3_padding_placeholder()),
+		];
+		// Свой домен в «Параметрах», свои домены в «Подборе», паддинг.
+		expect(fields).toHaveLength(3);
+		for (const f of fields) expect(f.getAttribute('spellcheck')).toBe('false');
+	});
+
 	it('asks before an attempt overwrites unsaved «Параметры»', async () => {
 		mount();
 		await fireEvent.click(btn(m.freevpn_obf_configure()));

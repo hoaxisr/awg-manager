@@ -124,9 +124,9 @@
 		</div>
 
 		<div class="field">
+			<label class="field-label" for="npc-mode">{m.pingcheck_method()}</label>
 			<Dropdown
 				id="npc-mode"
-				label={m.pingcheck_method()}
 				bind:value={mode}
 				options={[
 					{ value: 'icmp', label: 'ICMP' },
@@ -227,6 +227,12 @@
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
 		gap: 0.75rem;
+	}
+
+	/* В одной сетке с Dropdown (рамка 40px) поля той же высоты, подписи — над
+	   полями у всех, иначе рамки в ряду стоят на разной высоте. */
+	.form-grid .field-input {
+		height: 40px;
 	}
 
 	.field {

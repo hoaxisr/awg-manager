@@ -244,6 +244,7 @@
 				<Input
 					ariaLabel={m.warpscout_awg_domain_custom_hint()}
 					placeholder={m.warpscout_awg_domain_custom_placeholder()}
+					spellcheck={false}
 					autocomplete="off"
 					fullWidth
 					bind:value={form.domains}
@@ -384,7 +385,6 @@
 		grid-template-columns: minmax(0, 1.8fr) minmax(0, 0.75fr) minmax(0, 0.75fr);
 		gap: 18px 0.5rem;
 		align-items: end;
-		padding-top: 6px;
 	}
 	.fj-prof {
 		min-width: 0;
@@ -393,7 +393,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: 18px;
-		padding-top: 6px;
 	}
 	.fj-err {
 		margin: 0;

@@ -146,9 +146,6 @@
 		/* Рамки полей — по нижнему краю: над рамкой «Исключить дата-центры» ещё ряд быстрых кодов. */
 		align-items: end;
 	}
-	.field-rtt {
-		padding-top: 6px;
-	}
 	.filters-grid:not(.no-proto) .field-proto {
 		order: 1;
 	}
@@ -185,10 +182,9 @@
 		gap: 0.45rem 0.9rem;
 		flex-wrap: wrap;
 	}
-	/* Бюджет поиска — узкое поле в строке переключателей; место сверху — под подпись на рамке. */
+	/* Бюджет поиска — узкое поле в строке переключателей. */
 	.budget-field {
 		width: 9.5rem;
-		padding-top: 6px;
 	}
 
 	@media (max-width: 820px) {

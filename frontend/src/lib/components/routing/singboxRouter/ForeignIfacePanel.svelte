@@ -72,7 +72,7 @@
 				</div>
 			{/each}
 		{/if}
-		<div class="foreign-row">
+		<div class="foreign-row field-row">
 			<Input label={m.routing_singbox_foreign_iface_label()} placeholder={m.routing_singbox_foreign_iface_placeholder()} bind:value={name} />
 			<Button size="sm" variant="secondary" disabled={busy || !name.trim()} onclick={() => pick(name.trim())}>
 				{m.routing_singbox_foreign_mark()}
@@ -107,6 +107,10 @@
 		justify-content: space-between;
 		gap: 8px;
 		flex-wrap: wrap;
+	}
+	/* Подпись поля на рамке поднимает его над кнопкой: ряд — по нижнему краю. */
+	.foreign-row.field-row {
+		align-items: flex-end;
 	}
 	.foreign-name {
 		display: inline-flex;

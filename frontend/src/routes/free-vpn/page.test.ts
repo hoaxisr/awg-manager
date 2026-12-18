@@ -53,7 +53,7 @@ vi.mock('$app/navigation', () => ({ goto: nav.goto }));
 
 import Page from './+page.svelte';
 import pageSource from './+page.svelte?raw';
-import { phoneBlock } from '$lib/components/warpscout/phoneCss.test-helper';
+import { phoneBlock, ruleFor } from '$lib/test-utils/cssRules';
 
 function profile(id: string): WarpProfile {
 	return {
@@ -195,10 +195,10 @@ describe('/free-vpn', () => {
 
 		// Две равные колонки — по ширине самой страницы (container query), узко — одна.
 		const style = pageSource.slice(pageSource.indexOf('<style>'));
-		expect(style).toMatch(/\.free-vpn\s*\{[^}]*container-type:\s*inline-size/);
+		expect(ruleFor(style, '.free-vpn', top!.closest('.free-vpn'))).toMatch(/container-type:\s*inline-size/);
 		const wide = /@container\s*\(min-width:\s*900px\)\s*\{([\s\S]*?)\n\t\}/.exec(style)?.[1] ?? '';
-		expect(wide).toMatch(/\.search-top\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
-		expect(/\.search-top\s*\{([^}]*)\}/.exec(style)?.[1]).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+		expect(ruleFor(wide, '.search-top', top)).toMatch(/grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+		expect(ruleFor(style, '.search-top', top)).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
 	});
 
 	it('applying a find-junk attempt leaves the saved profiles alone and saves nothing', async () => {

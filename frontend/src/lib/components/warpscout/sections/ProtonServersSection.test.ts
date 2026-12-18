@@ -28,7 +28,7 @@ vi.hoisted(() => {
 import { createFreeVpnState } from '../freeVpnState.svelte';
 import ProtonServersSection from './ProtonServersSection.svelte';
 import serversSource from './ProtonServersSection.svelte?raw';
-import { phoneAreas, phoneHidden } from '../phoneCss.test-helper';
+import { phoneAreas, phoneHidden } from '$lib/test-utils/cssRules';
 
 const srv = (name: string, endpoint: string, over: Partial<ProtonServer> = {}): ProtonServer => ({
 	name,

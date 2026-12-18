@@ -3,7 +3,7 @@ import { render, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import Modal from './Modal.svelte';
 import modalSource from './Modal.svelte?raw';
-import { phoneBlock } from '../warpscout/phoneCss.test-helper';
+import { phoneBlock, ruleFor } from '$lib/test-utils/cssRules';
 
 // Слушатель Esc у Modal висит на window и живёт всё время жизни компонента,
 // а не пока окно открыто. Значит один Esc физически приходит в КАЖДУЮ
@@ -109,10 +109,13 @@ describe('Modal: router-style editor window', () => {
 		expect(dialogs[0].querySelector('.modal-card')?.classList.contains('modal-editor')).toBe(false);
 	});
 
-	it('editor: 24px bold title and a full-screen window on a phone', () => {
-		const style = modalSource.slice(modalSource.indexOf('<style>'));
-		expect(/\.modal-editor \.modal-header h3\s*\{([^}]*)\}/.exec(style)?.[1]).toMatch(/font-size:\s*24px[\s\S]*font-weight:\s*700/);
-		const phone = phoneBlock(modalSource);
-		expect(/\.modal-card\.modal-editor\s*\{([^}]*)\}/.exec(phone)?.[1]).toMatch(/max-width:\s*none !important[\s\S]*height:\s*100dvh/);
+	it('editor: 24px bold title and a full-screen window on a phone', async () => {
+		render(Modal, { props: { open: true, title: 'Профиль', variant: 'editor', onclose: vi.fn() } });
+		await tick();
+		const card = document.body.querySelector('.modal-card');
+		const title = ruleFor(modalSource, '.modal-editor .modal-header h3', card?.querySelector('h3'));
+		expect(title).toMatch(/font-size:\s*24px[\s\S]*font-weight:\s*700/);
+		const phone = ruleFor(phoneBlock(modalSource), '.modal-card.modal-editor', card);
+		expect(phone).toMatch(/max-width:\s*none !important[\s\S]*height:\s*100dvh/);
 	});
 });

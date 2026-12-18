@@ -14,7 +14,7 @@ import type {
 import { defaultFilters, formatTime, humanizeSwapReason } from '../warpscoutUi';
 import sectionSource from './WarpProfilesSection.svelte?raw';
 import shellSource from '../editors/WarpEditorShell.svelte?raw';
-import { phoneAreas, phoneBlock, phoneHidden } from '../phoneCss.test-helper';
+import { phoneAreas, phoneBlock, phoneHidden, ruleFor } from '$lib/test-utils/cssRules';
 
 // Панель Dropdown читает ResizeObserver при открытии; в jsdom его нет.
 vi.hoisted(() => {
@@ -265,7 +265,9 @@ describe('WarpProfilesSection', () => {
 		expect(dialog().querySelector('.kpi-tile')).toBeNull();
 		expect(within(cols[1]).getByRole('button', { name: m.freevpn_profile_reset_stats() })).toBeTruthy();
 		// На телефоне колонки встают друг под другом (окно там на весь экран — Modal variant="editor").
-		expect(/\.editor-cols\s*\{([^}]*)\}/.exec(phoneBlock(shellSource))?.[1]).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/);
+		expect(ruleFor(phoneBlock(shellSource), '.editor-cols', dialog().querySelector('.editor-cols'))).toMatch(
+			/grid-template-columns:\s*minmax\(0, 1fr\)/,
+		);
 	});
 
 	it('hides the rare pick filters under «Show additional settings»', async () => {
@@ -428,27 +430,45 @@ describe('WarpProfilesSection', () => {
 		expect(b.checkIntervalSec).toBe(90);
 	});
 
-	it('on a phone keeps the endpoint and the watchdog message in the two lines', () => {
-		const hidden = phoneHidden(sectionSource).join(' ');
-		const areas = phoneAreas(sectionSource);
-		expect(hidden).not.toMatch(/\.col-node\b/);
-		expect(hidden).not.toMatch(/\.col-state\b/);
-		expect(hidden).not.toMatch(/\.state-msg\b/);
-		expect(areas).toContain('node');
-		expect(areas).toContain('state');
-	});
-
-	it('on a phone gives the endpoint its own unbroken line and lets the watch message wrap', () => {
+	it('on a phone gives the endpoint its own unbroken line and lets the watch message wrap', async () => {
+		await mount(
+			scoutState(
+				{},
+				{
+					watch: [
+						{
+							profileId: 'a',
+							state: 'degraded',
+							fails: 1,
+							message: 'trace timeout',
+							endpoint: '162.159.192.9:2408',
+							trace: { colo: 'HEL', loc: 'FI', warp: 'on', ip: '1.1.1.1', latencyMs: 42 },
+						},
+					],
+				},
+			),
+		);
 		const block = phoneBlock(sectionSource);
-		const rule = (cls: string) => new RegExp(`\\.${cls}\\s*\\{([^}]*)\\}`).exec(block)?.[1] ?? '';
+		const row = screen.getByRole('button', { name: 'WARP A' }).closest('tr')!;
+		const rule = (selector: string) => ruleFor(block, selector, row.querySelector(selector));
+		// Строка: имя и состояние, туннель, адрес узла — каждый на своей строке сетки.
+		const grid = ruleFor(block, 'tbody tr', row);
+		expect(/grid-template-columns:([^;]*);/.exec(grid)?.[1].trim()).toBe('auto minmax(0, 1fr) minmax(0, 1fr) auto');
+		expect(phoneAreas(sectionSource)).toMatch(/'toggle name state menu'\s*'toggle tunnel tunnel menu'\s*'toggle node node menu'/);
 		// Адрес узла не переносится внутри: своя строка во всю ширину, обрезка многоточием.
-		expect(phoneAreas(sectionSource)).toMatch(/'toggle node node menu'/);
-		expect(rule('col-node')).toContain('white-space: nowrap');
-		expect(rule('col-node')).toContain('text-overflow: ellipsis');
-		expect(rule('col-node')).not.toContain('overflow-wrap');
+		const node = rule('.col-node');
+		expect(node).toContain('grid-area: node');
+		expect(node).toContain('white-space: nowrap');
+		expect(node).toContain('text-overflow: ellipsis');
+		expect(node).not.toContain('overflow-wrap');
 		// Сообщение сторожа переносится по словам и не распирает колонку.
-		expect(rule('col-state')).toContain('min-width: 0');
-		expect(rule('col-state')).toContain('overflow-wrap: break-word');
-		expect(/grid-template-columns:([^;]*);/.exec(block)?.[1].trim()).toBe('auto minmax(0, 1fr) minmax(0, 1fr) auto');
+		const state = rule('.col-state');
+		expect(row.querySelector('.col-state .state-msg')).not.toBeNull();
+		expect(state).toContain('grid-area: state');
+		expect(state).toContain('min-width: 0');
+		expect(state).toContain('overflow-wrap: break-word');
+		// Подстрока «HEL · на узле …» на телефоне скрыта, сам адрес — нет.
+		expect(ruleFor(block, '.col-ping,\n\t\t.col-checks,\n\t\t.sub.node-sub', row.querySelector('.node-sub'))).toMatch(/display:\s*none/);
+		expect(phoneHidden(sectionSource).join(' ')).not.toMatch(/\.col-node\b|\.col-state\b|\.state-msg\b/);
 	});
 });

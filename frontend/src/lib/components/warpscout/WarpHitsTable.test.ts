@@ -3,7 +3,7 @@ import { cleanup, render } from '@testing-library/svelte';
 import type { WarpHit } from '$lib/types/warpscout';
 import WarpHitsTable from './WarpHitsTable.svelte';
 import source from './WarpHitsTable.svelte?raw';
-import { phoneAreas, phoneBlock, phoneHidden } from './phoneCss.test-helper';
+import { phoneAreas, phoneBlock, phoneHidden } from '$lib/test-utils/cssRules';
 
 afterEach(cleanup);
 

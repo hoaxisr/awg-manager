@@ -13,7 +13,7 @@ vi.mock('$lib/api/client', () => ({ api }));
 import { createFreeVpnState } from '../freeVpnState.svelte';
 import WarpSwapHistorySection from './WarpSwapHistorySection.svelte';
 import historySource from './WarpSwapHistorySection.svelte?raw';
-import { phoneAreas, phoneHidden } from '../phoneCss.test-helper';
+import { phoneAreas, phoneHidden } from '$lib/test-utils/cssRules';
 import { humanizeSwapReason } from '../warpscoutUi';
 
 function swap(over: Partial<WarpSwapEvent> = {}): WarpSwapEvent {

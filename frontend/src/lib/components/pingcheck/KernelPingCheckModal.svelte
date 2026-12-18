@@ -89,9 +89,9 @@
 	{:else}
 		<div class="form-grid">
 			<div class="field">
+				<label class="field-label" for="kpc-method">{m.pingcheck_method()}</label>
 				<Dropdown
 					id="kpc-method"
-					label={m.pingcheck_method()}
 					bind:value={method}
 					options={[
 						{ value: 'http', label: 'HTTP 204' },
@@ -131,6 +131,12 @@
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
 		gap: 0.75rem;
+	}
+
+	/* В одной сетке с Dropdown (рамка 40px) поля той же высоты, подписи — над
+	   полями у всех, иначе рамки в ряду стоят на разной высоте. */
+	.form-grid .field-input {
+		height: 40px;
 	}
 
 	.field {
