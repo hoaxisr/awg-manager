@@ -34,6 +34,7 @@
 />
 <Input
 	label={m.warpscout_relay_url_label()}
+	help={m.warpscout_relay_hint()}
 	id="warp-relay-url"
 	type="text"
 	placeholder="https://warp-relay.example.com"

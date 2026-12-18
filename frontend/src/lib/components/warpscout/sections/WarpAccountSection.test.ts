@@ -196,6 +196,7 @@ describe('WarpAccountSection', () => {
 		await expectFieldHelp(m.warpscout_import_paste_label(), m.warpscout_import_hint());
 		await fireEvent.click(screen.getByRole('button', { name: m.warpscout_alt_tab_proxy() }));
 		await expectFieldHelp(m.warpscout_proxy_url_label(), m.warpscout_proxy_hint());
+		await expectFieldHelp(m.warpscout_relay_url_label(), m.warpscout_relay_hint());
 	});
 
 	it('asks to discard edits on Cancel and keeps the editor on "stay"', async () => {
