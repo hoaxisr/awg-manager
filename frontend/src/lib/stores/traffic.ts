@@ -228,6 +228,20 @@ export function getTotalTrafficRates(tunnelIds: string[]): { rx: number[]; tx: n
 	return { rx: sum('rxRates'), tx: sum('txRates') };
 }
 
+/** Сумма последних счётчиков байт (из feedTraffic) по туннелям — «принято/отправлено». */
+export function getTotalTrafficBytes(tunnelIds: string[]): { rx: number; tx: number } {
+	let rx = 0;
+	let tx = 0;
+	for (const id of tunnelIds) {
+		const snap = history.get(id)?.lastSnapshot;
+		if (snap) {
+			rx += snap.rxBytes;
+			tx += snap.txBytes;
+		}
+	}
+	return { rx, tx };
+}
+
 /** Clear history for a tunnel (e.g. on delete). */
 export function clearTraffic(tunnelId: string): void {
 	history.delete(tunnelId);

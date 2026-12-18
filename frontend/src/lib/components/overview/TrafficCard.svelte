@@ -1,8 +1,10 @@
-<!-- «Обзор» → Трафик туннелей: суммарный приём/отдача включённых туннелей за час. -->
+<!-- «Обзор» → Трафик туннелей: суммарный приём/отдача включённых туннелей за час,
+     под графиком — текущая скорость и счётчики байт. -->
 <script lang="ts">
 	import { TrafficChart } from '$lib/components/ui';
 	import { tunnels } from '$lib/stores/tunnels';
-	import { getTotalTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
+	import { getTotalTrafficBytes, getTotalTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
+	import { formatBitRate, formatBytes, formatTime } from '$lib/utils/format';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { m } from '$lib/i18n';
 
@@ -18,15 +20,58 @@
 		void tick;
 		return getTotalTrafficRates(ids);
 	});
+	const bytes = $derived.by(() => {
+		void tick;
+		return getTotalTrafficBytes(ids);
+	});
+
+	// Точка ряда — 10 с; полный ряд (60 точек после прореживания) — окно в час.
+	const edges = $derived.by(() => {
+		void tick;
+		const spanSec = total.rx.length >= 60 ? 3600 : total.rx.length * 10;
+		const now = Date.now();
+		return { start: formatTime(new Date(now - spanSec * 1000).toISOString()), end: formatTime(new Date(now).toISOString()) };
+	});
+	const last = (a: number[]): number => a[a.length - 1] ?? 0;
 </script>
 
 {#if ids.length === 0}
 	<p class="empty">{m.overview_traffic_empty()}</p>
 {:else}
-	<TrafficChart rxRates={total.rx} txRates={total.tx} height={160} />
+	<TrafficChart rxRates={total.rx} txRates={total.tx} height={160} startLabel={edges.start} endLabel={edges.end} />
+	<dl class="stats">
+		<div><dt>{m.overview_traffic_rx()}</dt><dd>{formatBitRate(last(total.rx))}</dd></div>
+		<div><dt>{m.overview_traffic_tx()}</dt><dd>{formatBitRate(last(total.tx))}</dd></div>
+		<div><dt>{m.overview_traffic_rx_total()}</dt><dd>{formatBytes(bytes.rx)}</dd></div>
+		<div><dt>{m.overview_traffic_tx_total()}</dt><dd>{formatBytes(bytes.tx)}</dd></div>
+	</dl>
+	<a class="all" href="/traffic">{m.nav_item_traffic()}</a>
 {/if}
 
 <style>
+	.stats {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
+		gap: 0.5rem 1rem;
+		margin: 0.75rem 0 0;
+	}
+	dt {
+		color: var(--color-text-muted);
+	}
+	dd {
+		margin: 0;
+		color: var(--color-text-primary);
+		font-variant-numeric: tabular-nums;
+	}
+	.all {
+		display: inline-block;
+		margin-top: 0.5rem;
+		color: var(--color-accent);
+		text-decoration: none;
+	}
+	.all:hover {
+		text-decoration: underline;
+	}
 	.empty {
 		padding: 1.5rem;
 		border-radius: 8px;

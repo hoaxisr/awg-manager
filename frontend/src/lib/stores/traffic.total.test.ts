@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$lib/api/client', () => ({ api: {} }));
 
-import { clearTraffic, feedTraffic, getTotalTrafficRates } from './traffic';
+import { clearTraffic, feedTraffic, getTotalTrafficBytes, getTotalTrafficRates } from './traffic';
 
 // n точек по 10 с с постоянной скоростью rate байт/с.
 function feed(id: string, n: number, rate: number) {
@@ -35,5 +35,15 @@ describe('getTotalTrafficRates', () => {
 
 	it('нет туннелей — пустые ряды', () => {
 		expect(getTotalTrafficRates([])).toEqual({ rx: [], tx: [] });
+	});
+});
+
+describe('getTotalTrafficBytes', () => {
+	it('суммирует последние счётчики двух туннелей', () => {
+		vi.useFakeTimers();
+		feedTraffic('a', 100, 10);
+		feedTraffic('a', 300, 30);
+		feedTraffic('b', 1000, 100);
+		expect(getTotalTrafficBytes(['a', 'b', 'нет'])).toEqual({ rx: 1300, tx: 130 });
 	});
 });
