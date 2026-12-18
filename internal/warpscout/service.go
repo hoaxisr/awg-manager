@@ -1780,6 +1780,10 @@ func (s *Service) StartScan(req ScanRequest) error {
 					}
 					s.scan.Hits = append(s.scan.Hits, hit)
 					sortHits(s.scan.Hits)
+					// Параллельные проверки движка дают находок больше лимита.
+					if len(s.scan.Hits) > maxHits {
+						s.scan.Hits = s.scan.Hits[:maxHits]
+					}
 				case "done":
 					s.scan.Done = ev.Scanned
 					s.scan.Aborted = ev.Aborted
