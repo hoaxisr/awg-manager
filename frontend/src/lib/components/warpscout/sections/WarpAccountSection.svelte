@@ -129,7 +129,7 @@
 			<span class="kv-label">{m.freevpn_acct_row_account()}</span>
 			<span class="kv-value"><Badge state="off" uppercase>{m.freevpn_acct_none()}</Badge></span>
 		</div>
-		<div class="kv-links">
+		<div class="kv-actions">
 			<Button variant="primary" loading={busy} onclick={register}>{m.warpscout_register_btn()}</Button>
 			<button type="button" class="kv-link" disabled={busy} onclick={() => (drawer = 'alt')}>
 				{m.freevpn_acct_alt_link()}
