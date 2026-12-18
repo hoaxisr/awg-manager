@@ -17,6 +17,7 @@
 
 	let { label, name, value, options, disabled = false, controlled = false, onchange }: Props = $props();
 
+	const labelId = $props.id();
 	let root = $state<HTMLDivElement | null>(null);
 
 	function pick(v: T): void {
@@ -30,8 +31,8 @@
 	}
 </script>
 
-<div class="radios" role="radiogroup" aria-label={label} bind:this={root}>
-	<span class="radios-label">{label}</span>
+<div class="radios" role="radiogroup" aria-labelledby={labelId} bind:this={root}>
+	<span class="radios-label" id={labelId}>{label}</span>
 	{#each options as o (o.value)}
 		<label class="radio-opt" class:is-disabled={disabled || o.disabled}>
 			<input

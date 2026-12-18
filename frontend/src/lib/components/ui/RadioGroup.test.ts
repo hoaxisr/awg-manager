@@ -21,6 +21,15 @@ describe('RadioGroup', () => {
 		expect(onchange).toHaveBeenCalledWith('b');
 	});
 
+	it('names the group by its visible caption, not a duplicate aria-label', () => {
+		render(RadioGroup, { label: 'Pick', name: 'pick', value: 'a', options, onchange: vi.fn() });
+		const group = screen.getByRole('radiogroup', { name: 'Pick' });
+		expect(group.hasAttribute('aria-label')).toBe(false);
+		const caption = document.getElementById(group.getAttribute('aria-labelledby') ?? '');
+		expect(caption?.textContent).toBe('Pick');
+		expect(group.contains(caption)).toBe(true);
+	});
+
 	it('disables single options or the whole group', () => {
 		render(RadioGroup, { label: 'Pick', name: 'pick', value: 'a', options, onchange: vi.fn() });
 		expect(screen.getByLabelText<HTMLInputElement>('Gamma').disabled).toBe(true);
