@@ -1826,6 +1826,16 @@ input.api-key-input {
 	color: var(--color-text-secondary);
 }
 
+/* Подпись поля и значок «?» с пояснением (FieldHint) в одну строку. */
+.field-label-row {
+	display: flex;
+	align-items: center;
+}
+
+.field-label-row > label {
+	margin-bottom: 0;
+}
+
 .field-callout-warn {
 	margin: 0;
 	padding: 0.45rem 0.6rem;

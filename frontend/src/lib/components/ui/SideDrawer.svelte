@@ -9,12 +9,14 @@
 		open: boolean;
 		onClose: () => void;
 		title?: string;
+		/** Короткое пояснение под заголовком, как в диалогах роутера. */
+		description?: string;
 		children: Snippet;
 		footer?: Snippet;
 		width?: number;
 	}
 
-	let { open, onClose, title = '', children, footer, width = 480 }: Props = $props();
+	let { open, onClose, title = '', description = '', children, footer, width = 480 }: Props = $props();
 
 	/** Min downward drag (px) before the mobile sheet closes on release */
 	const SHEET_CLOSE_DRAG_PX = 140;
@@ -95,7 +97,10 @@
 	>
 		<div class="drawer-handle" aria-hidden="true" use:sheetSwipeTarget></div>
 		<header class="drawer-header" use:sheetSwipeTarget>
-			<h3>{title}</h3>
+			<div class="drawer-heading">
+				<h3>{title}</h3>
+				{#if description}<p class="drawer-desc">{description}</p>{/if}
+			</div>
 			<span class="drawer-close">
 				<IconButton ariaLabel={m.common_close()} onclick={onClose}>
 					<X size={16} aria-hidden="true" />
@@ -148,13 +153,34 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		gap: 12px;
 		padding: 24px 24px 16px; /* ndw: drawer — разделителей нет */
 	}
 
+	.drawer-header:has(.drawer-desc) {
+		align-items: flex-start;
+	}
+
+	.drawer-heading {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		min-width: 0;
+	}
+
+	/* Заголовок окна — как у диалогов роутера: крупный и жирный. */
 	.drawer-header h3 {
 		margin: 0;
-		font-size: 14px;
-		font-weight: 600;
+		font-size: 22px;
+		font-weight: 700;
+		line-height: 1.25;
+	}
+
+	.drawer-desc {
+		margin: 0;
+		font-size: 13px;
+		line-height: 1.45;
+		color: var(--color-text-muted);
 	}
 
 	.drawer-body {

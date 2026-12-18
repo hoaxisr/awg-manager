@@ -15,6 +15,7 @@
   import { m } from '$lib/i18n';
   import { onDestroy, tick } from 'svelte';
   import { ChevronDown, Check } from 'lucide-svelte';
+  import FieldHint from './FieldHint.svelte';
 
   interface Props {
     value?: T;
@@ -22,6 +23,8 @@
     placeholder?: string;
     label?: string;
     hint?: string;
+    /** Пояснение за значком «?» у подписи (как в интерфейсе роутера). */
+    help?: string;
     error?: string;
     disabled?: boolean;
     required?: boolean;
@@ -37,6 +40,7 @@
     placeholder,
     label,
     hint,
+    help,
     error,
     disabled = false,
     required = false,
@@ -265,7 +269,10 @@
 
 <div class="field" class:full-width={fullWidth} class:has-error={!!error}>
   {#if label}
-    <label for={fieldId} class="field-label">{label}{#if required}<span class="required">*</span>{/if}</label>
+    <span class="field-label">
+      <label for={fieldId} class="field-caption">{label}{#if required}<span class="required">*</span>{/if}</label>
+      {#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label })} />{/if}
+    </span>
   {/if}
   <div class="control">
     <button
@@ -371,9 +378,21 @@
   .field.full-width { width: 100%; }
 
   .field-label {
+    display: flex;
+    align-items: center;
+    /* Отступ, который раньше давал глобальный стиль label. */
+    margin-bottom: 0.25rem;
     font-size: 13px;
     color: var(--color-text-secondary);
     font-weight: 500;
+  }
+
+  /* Отступ и размер даёт плашка .field-label, а не глобальный стиль label. */
+  .field-caption {
+    display: inline;
+    margin: 0;
+    font: inherit;
+    color: inherit;
   }
 
   .required {

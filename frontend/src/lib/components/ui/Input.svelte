@@ -6,6 +6,9 @@
 </script>
 
 <script lang="ts">
+  import { m } from '$lib/i18n';
+  import FieldHint from './FieldHint.svelte';
+
   interface Props {
     type?: InputType;
     value?: string;
@@ -13,6 +16,8 @@
     label?: string;
     ariaLabel?: string;
     hint?: string;
+    /** Пояснение за значком «?» у подписи (как в интерфейсе роутера). */
+    help?: string;
     error?: string;
     disabled?: boolean;
     required?: boolean;
@@ -39,6 +44,7 @@
     label,
     ariaLabel,
     hint,
+    help,
     error,
     disabled = false,
     required = false,
@@ -77,7 +83,10 @@
 <div class="field" class:full-width={fullWidth} class:has-error={!!error}>
   <div class="control">
     {#if label}
-      <label for={fieldId} class="field-label">{label}{#if required}<span class="required">*</span>{/if}</label>
+      <span class="field-label">
+        <label for={fieldId} class="field-caption">{label}{#if required}<span class="required">*</span>{/if}</label>
+        {#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label })} />{/if}
+      </span>
     {/if}
     {#if prefix}<span class="affix prefix">{@render prefix()}</span>{/if}
     <input
@@ -130,6 +139,20 @@
     font-size: 11px;
     line-height: 1;
     pointer-events: none;
+  }
+
+  /* <label> внутри плашки: глобальный стиль label (block, отступ, свой
+     размер) здесь не нужен — подпись берёт вид у .field-label. */
+  .field-caption {
+    display: inline;
+    margin: 0;
+    font: inherit;
+    color: inherit;
+  }
+
+  /* Плашка подписи не ловит клики (их получает поле), а «?» — ловит. */
+  .field-label :global(.param-help) {
+    pointer-events: auto;
   }
 
   .required {

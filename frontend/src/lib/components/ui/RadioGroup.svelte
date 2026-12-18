@@ -1,6 +1,11 @@
 <script lang="ts" generics="T extends string">
+	import { m } from '$lib/i18n';
+	import FieldHint from './FieldHint.svelte';
+
 	interface Props {
 		label: string;
+		/** Пояснение за значком «?» после подписи (как в интерфейсе роутера). */
+		help?: string;
 		/** Имя группы радиокнопок: уникально на странице. */
 		name: string;
 		value: T;
@@ -15,7 +20,7 @@
 		onchange: (v: T) => void;
 	}
 
-	let { label, name, value, options, disabled = false, controlled = false, onchange }: Props = $props();
+	let { label, help = '', name, value, options, disabled = false, controlled = false, onchange }: Props = $props();
 
 	const labelId = $props.id();
 	let root = $state<HTMLDivElement | null>(null);
@@ -32,7 +37,10 @@
 </script>
 
 <div class="radios" role="radiogroup" aria-labelledby={labelId} bind:this={root}>
-	<span class="radios-label" id={labelId}>{label}</span>
+	<span class="radios-head">
+		<span class="radios-label" id={labelId}>{label}</span>
+		{#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label })} />{/if}
+	</span>
 	{#each options as o (o.value)}
 		<label class="radio-opt" class:is-disabled={disabled || o.disabled}>
 			<input
@@ -57,8 +65,12 @@
 		min-height: 34px;
 		font-size: 14px;
 	}
-	.radios-label {
+	.radios-head {
+		display: inline-flex;
+		align-items: center;
 		min-width: 6.5rem;
+	}
+	.radios-label {
 		color: var(--color-text-muted);
 	}
 	.radio-opt {
