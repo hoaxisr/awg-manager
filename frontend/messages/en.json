@@ -6206,7 +6206,6 @@
 	"warpscout_findjunk_apply_selected_btn": "Apply #{attempt}",
 	"warpscout_findjunk_selected_label": "Selected #{attempt}",
 	"warpscout_exported_conf_ok": "Downloaded config {filename}",
-	"warpscout_findjunk_best_short": "Best (#{attempt})",
 	"warpscout_awg3_tag_timers": "timers",
 	"warpscout_awg31_tag_no_cookies": "no cookies",
 	"warpscout_awg31_tag_trailers": "trailers",

@@ -6468,7 +6468,6 @@
 	"warpscout_findjunk_apply_selected_btn": "Применить #{attempt}",
 	"warpscout_findjunk_selected_label": "Выбран #{attempt}",
 	"warpscout_exported_conf_ok": "Конфиг {filename} скачан",
-	"warpscout_findjunk_best_short": "Лучший (#{attempt})",
 	"warpscout_awg3_tag_timers": "таймеры",
 	"warpscout_awg31_tag_no_cookies": "без куки",
 	"warpscout_awg31_tag_trailers": "хвост",

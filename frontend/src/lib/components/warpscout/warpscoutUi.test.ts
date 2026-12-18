@@ -2,25 +2,21 @@ import { describe, expect, it } from 'vitest';
 import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef } from '$lib/types/warpscout';
 import {
 	LIMITS,
-	SPARK_SLOTS,
 	awg3SummaryTag,
 	awgVersionBadge,
 	buildSparkBars,
 	canApplyFindJunk,
 	countryFlag,
 	defaultFilters,
-	findJunkSummaryText,
 	findTunnelIpv4Conflict,
 	formatElapsed,
 	formatSlaPct,
 	formatUptime,
-	hasUsableFindJunkBest,
 	humanizeSwapReason,
 	isAttemptAlreadyApplied,
 	isUsableJunkAttempt,
 	isValidContentPadding,
 	isValidDomainListInput,
-	isValidTunnelIpv4,
 	latencyTone,
 	parseGoTime,
 	parseTunnelIpv4,
@@ -286,7 +282,7 @@ describe('warpscoutUi', () => {
 	});
 
 	it('buildSparkBars pads on the left and keeps the newest samples', () => {
-		expect(SPARK_SLOTS).toBe(20);
+		expect(buildSparkBars([])).toHaveLength(20);
 		const samples = [1, 2, 3].map((n) => ({ at: `2026-11-12T10:00:0${n}Z`, ok: true, latencyMs: n }));
 		expect(buildSparkBars(samples, 5).map((s) => s?.latencyMs ?? null)).toEqual([null, null, 1, 2, 3]);
 		expect(buildSparkBars(samples, 2).map((s) => s?.latencyMs)).toEqual([2, 3]);
@@ -305,9 +301,9 @@ describe('warpscoutUi', () => {
 	it('validates tunnel IPv4, detects conflicts and suggests a free address', () => {
 		expect(parseTunnelIpv4(' 172.16.0.4/32 ')?.normalized).toBe('172.16.0.4');
 		expect(parseTunnelIpv4('10.66.66.2/24')?.normalized).toBe('10.66.66.2/24');
-		expect(isValidTunnelIpv4('127.0.0.1')).toBe(false);
-		expect(isValidTunnelIpv4('169.254.1.10')).toBe(false);
-		expect(isValidTunnelIpv4('2001:db8::1')).toBe(false);
+		expect(parseTunnelIpv4('127.0.0.1')).toBeNull();
+		expect(parseTunnelIpv4('169.254.1.10')).toBeNull();
+		expect(parseTunnelIpv4('2001:db8::1')).toBeNull();
 
 		const targets = [
 			{ mode: 'kernel' as const, id: 't1', name: 'WARP HEL', iface: 'nwg3', endpoint: '', addressV4: '172.16.0.2', isWarp: true, running: true, protected: false },
@@ -349,7 +345,7 @@ describe('warpscoutUi', () => {
 		expect(routeDisplayLabel(routes, '', '')).not.toBe('');
 	});
 
-	it('hasUsableFindJunkBest and canApplyFindJunk reject running, 0/N and incomplete bests', () => {
+	it('canApplyFindJunk rejects running, 0/N and incomplete bests', () => {
 		const baseAttempt = {
 			attempt: 1,
 			awg: { signatureProfile: 'quic_initial', jc: 5, jmin: 30, jmax: 80, i1: '<b 0x11>' },
@@ -360,28 +356,7 @@ describe('warpscoutUi', () => {
 			pct: 80,
 			durationMs: 2500,
 		};
-		expect(hasUsableFindJunkBest(null)).toBe(false);
 		expect(canApplyFindJunk(null)).toBe(false);
-		expect(
-			hasUsableFindJunkBest({
-				running: false,
-				attempt: 1,
-				maxAttempts: 5,
-				thresholdPct: 95,
-				attempts: [{ ...baseAttempt, working: 0, pct: 0 }],
-				best: { ...baseAttempt, working: 0, pct: 0 },
-			}),
-		).toBe(false);
-		expect(
-			hasUsableFindJunkBest({
-				running: false,
-				attempt: 1,
-				maxAttempts: 5,
-				thresholdPct: 95,
-				attempts: [{ ...baseAttempt, incomplete: true }],
-				best: { ...baseAttempt, incomplete: true },
-			}),
-		).toBe(false);
 		expect(
 			canApplyFindJunk({
 				running: true,
@@ -454,12 +429,10 @@ describe('warpscoutUi', () => {
 		expect(resolveSelectedJunkAttempt(fjAppliedBest, null)?.attempt).toBe(1);
 		expect(isAttemptAlreadyApplied(fjAppliedBest, a1)).toBe(true);
 		expect(canApplyFindJunk(fjAppliedBest, 1)).toBe(false);
-		expect(findJunkSummaryText(fjAppliedBest, 1)).toContain('Лучший (#1): Jc 5');
 
 		expect(resolveSelectedJunkAttempt(fjAppliedBest, 2)?.attempt).toBe(2);
 		expect(isAttemptAlreadyApplied(fjAppliedBest, a2)).toBe(false);
 		expect(canApplyFindJunk(fjAppliedBest, 2)).toBe(true);
-		expect(findJunkSummaryText(fjAppliedBest, 2)).toContain('Выбран #2: Jc 4');
 
 		expect(resolveSelectedJunkAttempt(fjAppliedBest, 3)?.attempt).toBe(1);
 	});
@@ -556,27 +529,6 @@ describe('warpscoutUi', () => {
 		expect(sanitized.awg.contentPadding).toBe('10-100');
 		expect(sanitized.awg.signatureDomain).toBe('ya.ru');
 
-		expect(
-			findJunkSummaryText({
-				running: false,
-				attempt: 1,
-				maxAttempts: 3,
-				thresholdPct: 80,
-				attempts: [
-					{
-						attempt: 1,
-						awg: { signatureProfile: 'quic_initial', jc: 5, jmin: 40, jmax: 70 },
-						profile: 'quic_initial',
-						domain: 'gosuslugi.ru',
-						working: 28,
-						scanned: 30,
-						total: 30,
-						pct: 93,
-						durationMs: 1200,
-					},
-				],
-			}),
-		).toBe('Выбран #1: Jc 5 · 40–70 · quic_initial · gosuslugi.ru (28/30)');
 	});
 
 	it('autoRename defaults to true and tracks profiles dirty state', () => {

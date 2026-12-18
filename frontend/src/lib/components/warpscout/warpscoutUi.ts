@@ -52,10 +52,6 @@ export function isAttemptAlreadyApplied(
 	return appliedId === att.attempt;
 }
 
-export function hasUsableFindJunkBest(status: WarpFindJunkStatus | null | undefined): boolean {
-	return isUsableJunkAttempt(status?.best);
-}
-
 export function canApplyFindJunk(
 	status: WarpFindJunkStatus | null | undefined,
 	selectedAttempt?: number | null,
@@ -64,26 +60,6 @@ export function canApplyFindJunk(
 	const target = resolveSelectedJunkAttempt(status, selectedAttempt);
 	if (!target) return false;
 	return !isAttemptAlreadyApplied(status, target);
-}
-
-export function findJunkSummaryText(
-	fj: WarpFindJunkStatus | null | undefined,
-	selectedAttempt?: number | null,
-): string {
-	if (!fj) return '';
-	const target = resolveSelectedJunkAttempt(fj, selectedAttempt);
-	if (target) {
-		const isBest = fj.best?.attempt === target.attempt;
-		const prefix = isBest
-			? m.warpscout_findjunk_best_short({ attempt: target.attempt })
-			: m.warpscout_findjunk_selected_label({ attempt: target.attempt });
-		const domainSuffix = target.domain ? ` · ${target.domain}` : '';
-		return `${prefix}: Jc ${target.awg.jc} · ${target.awg.jmin}–${target.awg.jmax} · ${target.profile}${domainSuffix} (${target.working}/${target.total})`;
-	}
-	if (!fj.running && (fj.attempts?.length ?? 0) > 0) {
-		return m.warpscout_findjunk_no_working();
-	}
-	return '';
 }
 
 /** Проверка ContentPaddingAddition: пусто или целое 0..65535 / диапазон min-max. */
@@ -129,7 +105,7 @@ export function awg3SummaryTag(awg: WarpAWGParams | null | undefined): string {
 const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 /** Проверяет одно доменное имя для подстановки в SNI/QNAME (I1). */
-export function isValidDomainItem(raw: string): boolean {
+function isValidDomainItem(raw: string): boolean {
 	const d = raw.trim().replace(/\.$/, '').toLowerCase();
 	if (d.length < 3 || d.length > 253) return false;
 	if (d.includes('://') || d.includes('/') || d.includes(':')) return false;
@@ -351,7 +327,7 @@ export function defaultFilters(maxRttMs = 0): WarpFilters {
 	};
 }
 
-export function newProfileId(): string {
+function newProfileId(): string {
 	// crypto.randomUUID недоступен вне secure context (UI роутера по http).
 	let out = '';
 	for (let i = 0; i < 12; i++) out += Math.floor(Math.random() * 16).toString(16);
@@ -372,7 +348,7 @@ export function newProfile(index: number): WarpProfile {
 	};
 }
 
-export function cloneConfig(c: WarpConfig): WarpConfig {
+function cloneConfig(c: WarpConfig): WarpConfig {
 	return JSON.parse(JSON.stringify(c)) as WarpConfig;
 }
 
@@ -390,7 +366,7 @@ export function profileTargetSelectable(t: WarpTunnelRef): boolean {
 	return (t.isWarp || !!t.isProton) && !t.protected;
 }
 
-export function targetDisabledReason(t: WarpTunnelRef): string {
+function targetDisabledReason(t: WarpTunnelRef): string {
 	if (t.protected) return t.protectReason || m.warpscout_target_protected_short();
 	if (!t.isWarp) return m.warpscout_target_not_warp_short();
 	return '';
@@ -655,7 +631,7 @@ export function setProfileMode(config: WarpConfig, mode: WarpProfileMode): void 
 
 // ── Лента проверок ───────────────────────────────────────────────
 
-export const SPARK_SLOTS = 20;
+const SPARK_SLOTS = 20;
 
 /** Последние замеры, дополненные слева пустыми ячейками до ширины ленты. */
 export function buildSparkBars(
@@ -720,11 +696,7 @@ export function parseTunnelIpv4(raw: string | undefined | null): ParsedTunnelIPv
 	};
 }
 
-export function isValidTunnelIpv4(raw: string | undefined | null): boolean {
-	return parseTunnelIpv4(raw) !== null;
-}
-
-export function normalizeIpv4Host(raw: string | undefined | null): string | null {
+function normalizeIpv4Host(raw: string | undefined | null): string | null {
 	return parseTunnelIpv4(raw)?.host ?? null;
 }
 
