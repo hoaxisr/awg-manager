@@ -362,7 +362,9 @@ describe('WarpAccountSection', () => {
 		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
 		await screen.findByText(m.freevpn_discard_title());
 		await fireEvent.keyDown(document, { key: 'Escape' });
-		expect(screen.queryByLabelText(m.warpscout_license_label())).not.toBeNull();
+		// Esc снял только верхнее окно: вопроса нет, окно ключа и введённое на месте.
+		await waitFor(() => expect(screen.queryByText(m.freevpn_discard_title())).toBeNull());
+		expect(screen.getByLabelText<HTMLInputElement>(m.warpscout_license_label()).value).toBe('k');
 	});
 
 	it('asks to discard a typed license key and closes on confirm', async () => {
