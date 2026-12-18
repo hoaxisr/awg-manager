@@ -249,6 +249,52 @@ describe('/free-vpn', () => {
 		await fireEvent.keyDown(window, { key: 'Escape' });
 	});
 
+	it('applying a find-junk attempt keeps the unsaved autopilot profile edits', async () => {
+		const { container } = await mount(state());
+		await openTab('Автопилот');
+		const multi = [...container.querySelectorAll<HTMLButtonElement>('.auto-card button')].find(
+			(b) => b.getAttribute('aria-pressed') === 'false' || b.getAttribute('aria-checked') === 'false',
+		);
+		expect(multi).toBeDefined();
+		await fireEvent.click(multi!);
+		await waitFor(() => expect(container.querySelector('.save-bar')).not.toBeNull());
+
+		const picked = { signatureProfile: 'stun', jc: 6, jmin: 30, jmax: 90, i1: '<b 0xabcd>' };
+		const attempt = {
+			attempt: 1,
+			awg: picked,
+			profile: 'stun',
+			working: 14,
+			scanned: 15,
+			total: 15,
+			pct: 93,
+			durationMs: 2200,
+		};
+		api.warpscoutState.mockResolvedValue(
+			state(
+				{ awg: picked },
+				{ findJunk: { runId: 2, running: false, attempt: 1, maxAttempts: 8, thresholdPct: 95, attempts: [attempt], best: attempt, applied: true, appliedAttempt: 1 } },
+			),
+		);
+		warpFindJunkPush.set({
+			runId: 2,
+			running: false,
+			attempt: 1,
+			maxAttempts: 8,
+			thresholdPct: 95,
+			attempts: [attempt],
+			best: attempt,
+			applied: true,
+			appliedAttempt: 1,
+		});
+		await openTab('Поиск WARP');
+		await waitFor(() => expect(container.textContent).toContain('Jc 6 · 30–90'));
+
+		await openTab('Автопилот');
+		expect(container.querySelector('.save-bar')).not.toBeNull();
+		expect(api.warpscoutSaveConfig).not.toHaveBeenCalled();
+	});
+
 	it('asks for confirmation before clearing auto-swap history and reloads state', async () => {
 		const item: WarpSwapEvent = {
 			at: '2026-11-14T10:00:00Z',

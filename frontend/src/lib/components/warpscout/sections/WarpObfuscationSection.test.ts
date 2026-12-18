@@ -85,7 +85,7 @@ function mount(awg?: WarpAWGParams, over: Partial<WarpScoutState> = {}): FreeVpn
 const btn = (name: string | RegExp) => screen.getByRole('button', { name });
 const dialog = () => document.body.querySelector('[role="dialog"]');
 const activeTab = () => document.body.querySelector('.tab.active')?.textContent?.trim();
-const saveBtn = () => btn(m.common_save()) as HTMLButtonElement;
+const saveBtn = () => screen.getByRole<HTMLButtonElement>('button', { name: m.common_save() });
 
 function attempt(n: number, awg: Partial<WarpAWGParams> = {}, over: Partial<WarpJunkAttempt> = {}): WarpJunkAttempt {
 	return {
@@ -150,6 +150,12 @@ describe('WarpObfuscationSection', () => {
 		expect(activeTab()).toBe(m.warpscout_awg_tab_findjunk());
 	});
 
+	it('opens «Настроить» on «Подбор» while a run is in progress', async () => {
+		mount(BASE_AWG, { findJunk: junk({ running: true, attempt: 2 }) });
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		expect(activeTab()).toBe(m.warpscout_awg_tab_findjunk());
+	});
+
 	it('closes at once on Cancel without edits and asks first with edits', async () => {
 		mount();
 		await fireEvent.click(btn(m.freevpn_obf_configure()));
@@ -171,7 +177,7 @@ describe('WarpObfuscationSection', () => {
 		expect(screen.getByText('Jc 6 · 42–128')).toBeTruthy();
 		// Повторное открытие начинается с сохранённого.
 		await fireEvent.click(btn(m.freevpn_obf_configure()));
-		expect((screen.getByLabelText('Jc')).value).toBe('6');
+		expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe('6');
 	});
 
 	it('does not touch draft fields when the saved config changes under an open editor', async () => {
@@ -180,7 +186,7 @@ describe('WarpObfuscationSection', () => {
 		await fireEvent.input(screen.getByLabelText('Jc'), { target: { value: '9' } });
 		st.ws!.config = { ...st.ws!.config, awg: { ...BASE_AWG, jc: 7 } };
 		await tick();
-		expect((screen.getByLabelText('Jc')).value).toBe('9');
+		expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe('9');
 	});
 
 	it('saves only the awg part of the saved config and closes', async () => {
@@ -273,7 +279,7 @@ describe('WarpObfuscationSection', () => {
 		await fireEvent.click(screen.getByLabelText(m.warpscout_awg_copy_label()));
 		await fireEvent.click(screen.getByRole('option', { name: /NuxtAWG/ }));
 		await tick();
-		expect((screen.getByLabelText('Jmin')).value).toBe('15');
+		expect(screen.getByLabelText<HTMLInputElement>('Jmin').value).toBe('15');
 		expect(saveBtn().disabled).toBe(false);
 		expect(screen.getByText('Jc 6 · 42–128')).toBeTruthy();
 	});
@@ -332,7 +338,7 @@ describe('WarpObfuscationSection', () => {
 		// Применённая попытка стала сохранённой, а поля открытого окна приняли её.
 		await waitFor(() => expect(st.ws!.config.awg.jc).toBe(6));
 		await fireEvent.click(btn(m.warpscout_awg_tab_params()));
-		await waitFor(() => expect((screen.getByLabelText('Jc')).value).toBe('6'));
+		await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe('6'));
 		expect(saveBtn().disabled).toBe(true);
 		expect(api.warpscoutSaveConfig).not.toHaveBeenCalled();
 		expect(get(notifications).some((n) => n.message === m.warpscout_findjunk_applied_ok())).toBe(true);
@@ -350,7 +356,7 @@ describe('WarpObfuscationSection', () => {
 		await tick();
 		await waitFor(() => expect(st.ws!.config.awg.jc).toBe(a2.awg.jc));
 		await waitFor(() =>
-			expect((screen.getByLabelText('Jc')).value).toBe(String(a2.awg.jc)),
+			expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe(String(a2.awg.jc)),
 		);
 	});
 

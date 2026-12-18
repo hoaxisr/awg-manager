@@ -47,14 +47,14 @@
 	const remove = () => run(() => api.warpscoutDeleteAccount(), m.warpscout_acct_deleted());
 </script>
 
-<section class="acct-section">
-	<h2 class="acct-title">{m.freevpn_acct_title()}</h2>
-	<p class="acct-desc">{m.freevpn_acct_desc()}</p>
+<section class="kv-section">
+	<h2 class="kv-title">{m.freevpn_acct_title()}</h2>
+	<p class="kv-desc">{m.freevpn_acct_desc()}</p>
 
 	{#if account}
-		<div class="acct-row">
-			<span class="acct-label">{m.freevpn_acct_row_account()}</span>
-			<span class="acct-value">
+		<div class="kv-row">
+			<span class="kv-label">{m.freevpn_acct_row_account()}</span>
+			<span class="kv-value">
 				<Badge
 					state={account.licenseUnverified && !account.warpPlus ? 'warn' : 'ok'}
 					uppercase
@@ -72,20 +72,20 @@
 				{/if}
 			</span>
 		</div>
-		<div class="acct-row">
-			<span class="acct-label">{m.freevpn_acct_row_address()}</span>
-			<span class="acct-value acct-mono">{account.addressV4 || '—'}</span>
+		<div class="kv-row">
+			<span class="kv-label">{m.freevpn_acct_row_address()}</span>
+			<span class="kv-value kv-mono">{account.addressV4 || '—'}</span>
 		</div>
-		<div class="acct-row">
-			<span class="acct-label">{m.freevpn_acct_row_device()}</span>
-			<span class="acct-value">
-				<span class="acct-mono" title={account.id}>{shortId(account.id)}</span>
-				<span class="acct-muted">· {m.warpscout_acct_created()} {formatTime(account.createdAt)}</span>
+		<div class="kv-row">
+			<span class="kv-label">{m.freevpn_acct_row_device()}</span>
+			<span class="kv-value">
+				<span class="kv-mono" title={account.id}>{shortId(account.id)}</span>
+				<span class="kv-muted">· {m.warpscout_acct_created()} {formatTime(account.createdAt)}</span>
 			</span>
 		</div>
-		<div class="acct-row">
-			<span class="acct-label">{m.warpscout_acct_keys()}</span>
-			<span class="acct-value">{m.warpscout_acct_encrypted()}</span>
+		<div class="kv-row">
+			<span class="kv-label">{m.warpscout_acct_keys()}</span>
+			<span class="kv-value">{m.warpscout_acct_encrypted()}</span>
 		</div>
 
 		{#if account.licenseUnverified && !account.warpPlus}
@@ -97,19 +97,19 @@
 			<p class="field-callout-warn">{m.warpscout_acct_key_check_err({ err: checkError })}</p>
 		{/if}
 
-		<div class="acct-links">
-			<button type="button" class="acct-link" disabled={busy} onclick={() => (drawer = 'address')}>
+		<div class="kv-links">
+			<button type="button" class="kv-link" disabled={busy} onclick={() => (drawer = 'address')}>
 				{m.freevpn_acct_change_address()}
 			</button>
-			<button type="button" class="acct-link" disabled={busy} onclick={() => (drawer = 'license')}>
+			<button type="button" class="kv-link" disabled={busy} onclick={() => (drawer = 'license')}>
 				{m.freevpn_acct_license_link()}
 			</button>
-			<button type="button" class="acct-link" disabled={busy} onclick={() => (drawer = 'alt')}>
+			<button type="button" class="kv-link" disabled={busy} onclick={() => (drawer = 'alt')}>
 				{m.freevpn_acct_alt_link()}
 			</button>
 			<button
 				type="button"
-				class="acct-link"
+				class="kv-link"
 				disabled={busy || keyLocked}
 				onclick={() => (confirm = 'reissue')}
 			>
@@ -117,7 +117,7 @@
 			</button>
 			<button
 				type="button"
-				class="acct-link acct-link-danger"
+				class="kv-link kv-link-danger"
 				disabled={busy || keyLocked}
 				onclick={() => (confirm = 'delete')}
 			>
@@ -125,13 +125,13 @@
 			</button>
 		</div>
 	{:else}
-		<div class="acct-row">
-			<span class="acct-label">{m.freevpn_acct_row_account()}</span>
-			<span class="acct-value"><Badge state="off" uppercase>{m.freevpn_acct_none()}</Badge></span>
+		<div class="kv-row">
+			<span class="kv-label">{m.freevpn_acct_row_account()}</span>
+			<span class="kv-value"><Badge state="off" uppercase>{m.freevpn_acct_none()}</Badge></span>
 		</div>
-		<div class="acct-links">
+		<div class="kv-links">
 			<Button variant="primary" loading={busy} onclick={register}>{m.warpscout_register_btn()}</Button>
-			<button type="button" class="acct-link" disabled={busy} onclick={() => (drawer = 'alt')}>
+			<button type="button" class="kv-link" disabled={busy} onclick={() => (drawer = 'alt')}>
 				{m.freevpn_acct_alt_link()}
 			</button>
 		</div>
@@ -181,73 +181,3 @@
 	onConfirm={remove}
 	onClose={() => (confirm = null)}
 />
-
-<style>
-	.acct-section {
-		margin-bottom: 24px;
-	}
-	.acct-title {
-		margin: 0;
-		font-size: 16px;
-		font-weight: 600;
-		color: var(--color-text-primary);
-	}
-	.acct-desc {
-		margin: 2px 0 8px;
-		font-size: 13px;
-		color: var(--color-text-muted);
-	}
-	.acct-row {
-		display: grid;
-		grid-template-columns: minmax(7rem, 200px) 1fr;
-		align-items: center;
-		gap: 12px;
-		min-height: 34px;
-		font-size: 14px;
-	}
-	.acct-label {
-		color: var(--color-text-muted);
-	}
-	.acct-value {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 6px;
-		min-width: 0;
-		color: var(--color-text-primary);
-	}
-	.acct-mono {
-		font-family: var(--font-mono);
-		font-size: 13px;
-	}
-	.acct-muted {
-		font-size: 12px;
-		color: var(--color-text-muted);
-	}
-	.acct-links {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 8px 18px;
-		margin-top: 10px;
-	}
-	.acct-link {
-		padding: 0;
-		border: 0;
-		background: none;
-		font: inherit;
-		font-size: 14px;
-		color: var(--color-accent);
-		cursor: pointer;
-	}
-	.acct-link:hover:not(:disabled) {
-		text-decoration: underline;
-	}
-	.acct-link:disabled {
-		color: var(--color-text-muted);
-		cursor: not-allowed;
-	}
-	.acct-link-danger:not(:disabled) {
-		color: var(--color-error);
-	}
-</style>

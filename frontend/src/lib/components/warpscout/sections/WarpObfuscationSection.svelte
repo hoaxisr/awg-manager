@@ -49,20 +49,20 @@
 </script>
 
 {#if awg}
-	<section class="obf-section">
-		<h2 class="obf-title">{m.freevpn_obf_title()}</h2>
-		<p class="obf-desc">{m.freevpn_obf_desc()}</p>
+	<section class="kv-section">
+		<h2 class="kv-title">{m.freevpn_obf_title()}</h2>
+		<p class="kv-desc">{m.freevpn_obf_desc()}</p>
 
-		<div class="obf-row">
-			<span class="obf-label">{m.freevpn_obf_row_signature()}</span>
-			<span class="obf-value">
+		<div class="kv-row">
+			<span class="kv-label">{m.freevpn_obf_row_signature()}</span>
+			<span class="kv-value">
 				<span>{signatureProfileLabel(awg.signatureProfile)}</span>
 				{#if awg.generatedDomain && hasDomain}
-					<span class="obf-muted">· {awg.generatedDomain}</span>
+					<span class="kv-muted">· {awg.generatedDomain}</span>
 				{/if}
 				{#if version}<Badge variant="info" size="xs">{version}</Badge>{/if}
 				{#if findJunk?.running}
-					<span class="obf-muted">
+					<span class="kv-muted">
 						· {m.freevpn_obf_progress({
 							n: Math.max(1, findJunk.attempt),
 							max: findJunk.maxAttempts || LIMITS.findJunkAttempts.def,
@@ -71,31 +71,31 @@
 				{/if}
 			</span>
 		</div>
-		<div class="obf-row">
-			<span class="obf-label">{m.freevpn_obf_row_junk()}</span>
-			<span class="obf-value obf-mono">Jc {awg.jc} · {awg.jmin}–{awg.jmax}</span>
+		<div class="kv-row">
+			<span class="kv-label">{m.freevpn_obf_row_junk()}</span>
+			<span class="kv-value kv-mono">Jc {awg.jc} · {awg.jmin}–{awg.jmax}</span>
 		</div>
-		<div class="obf-row">
-			<span class="obf-label">{m.freevpn_obf_row_awg30()}</span>
-			<span class="obf-value">
+		<div class="kv-row">
+			<span class="kv-label">{m.freevpn_obf_row_awg30()}</span>
+			<span class="kv-value">
 				{awg.timingJitter ? m.freevpn_obf_timers_on() : m.freevpn_obf_timers_off()}
-				<span class="obf-muted">
+				<span class="kv-muted">
 					· {padding ? `pad ${padding}` : m.freevpn_obf_padding_off()}
 				</span>
 			</span>
 		</div>
-		<div class="obf-row">
-			<span class="obf-label">{m.freevpn_obf_row_awg31()}</span>
-			<span class="obf-value">
+		<div class="kv-row">
+			<span class="kv-label">{m.freevpn_obf_row_awg31()}</span>
+			<span class="kv-value">
 				{awg.disableCookies ? m.freevpn_obf_cookies_off() : m.freevpn_obf_cookies_on()}
-				<span class="obf-muted">
+				<span class="kv-muted">
 					· {awg.randomTrailers ? m.freevpn_obf_trailers_on() : m.freevpn_obf_trailers_off()}
 				</span>
 			</span>
 		</div>
 
-		<div class="obf-actions">
-			<Button onclick={() => (drawer = 'params')}>{m.freevpn_obf_configure()}</Button>
+		<div class="kv-links">
+			<Button onclick={() => (drawer = findJunk?.running ? 'findjunk' : 'params')}>{m.freevpn_obf_configure()}</Button>
 			<Button onclick={() => (drawer = 'findjunk')}>{m.freevpn_obf_find()}</Button>
 		</div>
 	</section>
@@ -104,54 +104,3 @@
 		<WarpObfuscationDrawer {st} initialTab={drawer} bind:junkForm onclose={() => (drawer = null)} />
 	{/if}
 {/if}
-
-<style>
-	.obf-section {
-		margin-bottom: 24px;
-	}
-	.obf-title {
-		margin: 0;
-		font-size: 16px;
-		font-weight: 600;
-		color: var(--color-text-primary);
-	}
-	.obf-desc {
-		margin: 2px 0 8px;
-		font-size: 13px;
-		color: var(--color-text-muted);
-	}
-	.obf-row {
-		display: grid;
-		grid-template-columns: minmax(7rem, 200px) 1fr;
-		align-items: center;
-		gap: 12px;
-		min-height: 34px;
-		font-size: 14px;
-	}
-	.obf-label {
-		color: var(--color-text-muted);
-	}
-	.obf-value {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 6px;
-		min-width: 0;
-		color: var(--color-text-primary);
-	}
-	.obf-mono {
-		font-family: var(--font-mono);
-		font-size: 13px;
-	}
-	.obf-muted {
-		font-size: 12px;
-		color: var(--color-text-muted);
-	}
-	.obf-actions {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 8px 10px;
-		margin-top: 10px;
-	}
-</style>

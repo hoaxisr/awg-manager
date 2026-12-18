@@ -1825,6 +1825,75 @@ input.api-key-input {
 	border: 1px solid var(--color-warning-border);
 }
 
+/* ─── Раздел в стиле роутера: заголовок, описание, строки «подпись — значение», ссылки-действия ─── */
+.kv-section {
+	margin-bottom: 24px;
+}
+.kv-title {
+	margin: 0;
+	font-size: 16px;
+	font-weight: 600;
+	color: var(--color-text-primary);
+}
+.kv-desc {
+	margin: 2px 0 8px;
+	font-size: 13px;
+	color: var(--color-text-muted);
+}
+.kv-row {
+	display: grid;
+	grid-template-columns: minmax(7rem, 200px) 1fr;
+	align-items: center;
+	gap: 12px;
+	min-height: 34px;
+	font-size: 14px;
+}
+.kv-label {
+	color: var(--color-text-muted);
+}
+.kv-value {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	min-width: 0;
+	color: var(--color-text-primary);
+}
+.kv-mono {
+	font-family: var(--font-mono);
+	font-size: 13px;
+}
+.kv-muted {
+	font-size: 12px;
+	color: var(--color-text-muted);
+}
+.kv-links {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px 18px;
+	margin-top: 10px;
+}
+.kv-link {
+	padding: 0;
+	border: 0;
+	background: none;
+	font: inherit;
+	font-size: 14px;
+	color: var(--color-accent);
+	cursor: pointer;
+}
+.kv-link:hover:not(:disabled) {
+	text-decoration: underline;
+}
+.kv-link:disabled {
+	color: var(--color-text-muted);
+	cursor: not-allowed;
+}
+.kv-link-danger:not(:disabled) {
+	color: var(--color-error);
+}
+
 /* ─── Chip primitive (filter pills, action pills, level toggles) ─── */
 .chip {
 	display: inline-flex;
