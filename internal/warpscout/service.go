@@ -654,14 +654,6 @@ func (s *Service) resolveScanIface(ctx context.Context, override string) string 
 	return wan
 }
 
-// doAccountOp выполняет запрос к Cloudflare API сначала напрямую через WAN, а
-// при сетевой блокировке ТСПУ перебирает TLS-bypass, запасной хост и резервные выходы.
-func (s *Service) doAccountOp(ctx context.Context, fn func(*http.Client) error) error {
-	return s.doAccountOpWithBase(ctx, RegisterOptions{}, func(hc *http.Client, _ string) error {
-		return fn(hc)
-	})
-}
-
 func (s *Service) doAccountOpWithBase(ctx context.Context, opts RegisterOptions, fn func(*http.Client, string) error) error {
 	relayBase, err := NormalizeRelayBaseURL(opts.RelayURL)
 	if err != nil {
