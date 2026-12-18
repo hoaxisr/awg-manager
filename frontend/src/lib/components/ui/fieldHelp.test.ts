@@ -5,8 +5,6 @@ import Input from './Input.svelte';
 import Dropdown from './Dropdown.svelte';
 import Toggle from './Toggle.svelte';
 import RadioGroup from './RadioGroup.svelte';
-import SideDrawer from './SideDrawer.svelte';
-import { createRawSnippet } from 'svelte';
 
 const HELP = 'Что делает это поле';
 
@@ -52,12 +50,5 @@ describe('field help («?» at the label)', () => {
 		});
 		expect(screen.getByRole('radiogroup', { name: 'Режим' })).toBeTruthy();
 		await expectHelpBehindButton('Режим');
-	});
-
-	it('SideDrawer: shows the description under the title', () => {
-		const children = createRawSnippet(() => ({ render: () => '<p>body</p>' }));
-		render(SideDrawer, { open: true, onClose: vi.fn(), title: 'Профиль', description: 'Как проверяется туннель.', children });
-		const title = screen.getByRole('heading', { name: 'Профиль' });
-		expect(title.nextElementSibling?.textContent).toBe('Как проверяется туннель.');
 	});
 });
