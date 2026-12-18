@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { overviewOrder } from './cardOrder';
@@ -11,7 +11,12 @@ function dataTransfer() {
 	return { setData: (k: string, v: string) => (data[k] = v), getData: (k: string) => data[k] ?? '', effectAllowed: '', dropEffect: '' };
 }
 
+function stubMedia(matches: boolean) {
+	vi.stubGlobal('matchMedia', () => ({ matches, addEventListener: () => {}, removeEventListener: () => {} }));
+}
+
 beforeEach(() => {
+	stubMedia(true);
 	localStorage.clear();
 	overviewOrder.reset();
 });
@@ -67,5 +72,18 @@ describe('OverviewGrid', () => {
 		await fireEvent.dragOver(target, { dataTransfer: dt });
 		await fireEvent.drop(target, { dataTransfer: dt });
 		expect(order()).toEqual(['traffic', 'tunnels', 'system', 'routing']);
+	});
+
+	it('компьютер: две колонки, слева 1-я и 3-я, справа 2-я и 4-я', () => {
+		stubMedia(false);
+		render(Host);
+		const cols = [...document.querySelectorAll('.ov-col')].map((c) => [...c.querySelectorAll('[data-card-id]')].map((e) => e.getAttribute('data-card-id')));
+		expect(cols).toEqual([['tunnels', 'traffic'], ['system', 'routing']]);
+	});
+
+	it('телефон: одна колонка 1..4', () => {
+		render(Host);
+		const cols = [...document.querySelectorAll('.ov-col')].map((c) => [...c.querySelectorAll('[data-card-id]')].map((e) => e.getAttribute('data-card-id')));
+		expect(cols).toEqual([['tunnels', 'system', 'traffic', 'routing']]);
 	});
 });
