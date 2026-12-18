@@ -72,7 +72,7 @@
 </script>
 
 <div class="hits-table-wrap">
-	<table class="hits">
+	<table class="kv-table" aria-label={m.freevpn_search_title()}>
 		<thead>
 			<tr>
 				<th>Endpoint</th>
@@ -160,33 +160,21 @@
 />
 
 <style>
-	/* Вид таблицы — как у «Туннелей» (TunnelTable). */
+	/* Вид таблицы — общий .kv-table; здесь только прокрутка, колонки и телефонная раскладка. */
 	.hits-table-wrap {
 		max-height: 32rem;
 		overflow: auto;
-	}
-	.hits {
-		width: 100%;
-		border-collapse: collapse;
-		font-size: 14px;
-		color: var(--color-text-primary);
 	}
 	th {
 		position: sticky;
 		top: 0;
 		z-index: 1;
-		padding: 8px 12px;
-		text-align: left;
-		font-size: 12px;
-		font-weight: 500;
-		color: var(--color-text-muted);
-		background: var(--color-bg-tertiary);
-		white-space: nowrap;
 	}
-	td {
-		padding: 10px 12px;
-		border-bottom: 1px solid var(--color-border);
-		vertical-align: middle;
+	.col-ep,
+	.col-lat,
+	.col-tg,
+	.col-actions,
+	.col-menu {
 		white-space: nowrap;
 	}
 	.ep-cell {
@@ -197,9 +185,6 @@
 	.ep {
 		font-family: var(--font-mono);
 		font-size: 13px;
-	}
-	.col-geo {
-		white-space: normal;
 	}
 	.colo {
 		font-weight: 500;
@@ -244,30 +229,12 @@
 			max-height: none;
 			overflow: visible;
 		}
-		thead {
-			display: none;
-		}
-		.hits,
-		tbody {
-			display: block;
-		}
 		tbody tr {
-			display: grid;
 			grid-template-columns: minmax(0, 1fr) auto auto;
 			grid-template-areas:
 				'ep lat menu'
 				'geo tg menu'
 				'actions actions actions';
-			align-items: center;
-			column-gap: 8px;
-			row-gap: 4px;
-			padding: 8px 12px;
-			border-bottom: 1px solid var(--color-border);
-		}
-		td {
-			padding: 0;
-			border: 0;
-			min-width: 0;
 		}
 		.col-ep {
 			grid-area: ep;

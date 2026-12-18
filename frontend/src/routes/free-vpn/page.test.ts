@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import type { WarpConfig, WarpProfile, WarpScoutState } from '$lib/types/warpscout';
 import { warpFindJunkPush, warpScanPush } from '$lib/stores/warpscout';
@@ -233,7 +234,7 @@ describe('/free-vpn', () => {
 
 		await openTab('ProtonVPN');
 		await waitFor(() => expect(nav.goto).toHaveBeenLastCalledWith('/free-vpn?tab=proton', expect.anything()));
-		const proton = () => [...container.querySelectorAll('h3')].some((h) => h.textContent?.trim() === 'ProtonVPN');
+		const proton = () => [...container.querySelectorAll('h2')].some((h) => h.textContent?.trim() === m.freevpn_proton_title());
 		expect(proton()).toBe(true);
 		expect(autopilotShown()).toBe(false);
 

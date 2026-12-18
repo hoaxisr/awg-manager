@@ -6,15 +6,14 @@
 	import { Button, Card, Tabs } from '$lib/components/ui';
 	import type { Tab } from '$lib/components/ui/tabs-model';
 	import RichText from '$lib/components/ui/RichText.svelte';
-	import type { WarpRouteRef } from '$lib/types/warpscout';
 	import WarpAccountSection from '$lib/components/warpscout/sections/WarpAccountSection.svelte';
 	import WarpObfuscationSection from '$lib/components/warpscout/sections/WarpObfuscationSection.svelte';
 	import WarpSearchSection from '$lib/components/warpscout/sections/WarpSearchSection.svelte';
 	import WarpProfilesSection from '$lib/components/warpscout/sections/WarpProfilesSection.svelte';
 	import WarpSwapHistorySection from '$lib/components/warpscout/sections/WarpSwapHistorySection.svelte';
-	import ProtonCard from '$lib/components/warpscout/ProtonCard.svelte';
+	import ProtonAccountSection from '$lib/components/warpscout/sections/ProtonAccountSection.svelte';
+	import ProtonServersSection from '$lib/components/warpscout/sections/ProtonServersSection.svelte';
 	import { createFreeVpnState } from '$lib/components/warpscout/freeVpnState.svelte';
-	import { routeDisplayLabel } from '$lib/components/warpscout/warpscoutUi';
 
 	type TabId = 'search' | 'autopilot' | 'proton';
 	const TAB_IDS: readonly TabId[] = ['search', 'autopilot', 'proton'];
@@ -24,10 +23,7 @@
 	$effect(() => st.start());
 
 	const ws = $derived(st.ws);
-	const routes = $derived<WarpRouteRef[]>(ws?.routes ?? []);
-	const defaultWan = $derived(ws?.defaultWan ?? '');
-	const scanIface = $derived((ws?.config.scanInterface ?? '').trim());
-	const routeSummary = $derived(routeDisplayLabel(routes, defaultWan, scanIface));
+	let protonReplacing = $state(false);
 
 	const fromUrl = $page.url.searchParams.get('tab');
 	let activeTab = $state<TabId>(TAB_IDS.find((t) => t === fromUrl) ?? 'search');
@@ -104,14 +100,11 @@
 
 			<WarpSwapHistorySection {st} />
 		{:else}
-			<ProtonCard
-				account={ws.proton ?? null}
-				unreadable={ws.protonUnreadable ?? false}
-				targets={st.targets}
-				{routeSummary}
-				onchanged={() => st.reload()}
-				ontargetschanged={() => st.reloadTargets()}
-			/>
+			<ProtonAccountSection {st} bind:replacing={protonReplacing} />
+
+			{#if ws.proton && !protonReplacing}
+				<ProtonServersSection {st} />
+			{/if}
 		{/if}
 	</div>
 </PageContainer>

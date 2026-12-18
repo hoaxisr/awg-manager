@@ -33,9 +33,9 @@
 	}
 </script>
 
-<div class="proton-connect">
+<div class="kv-plate proton-connect">
 	<section class="block">
-		<h4>{m.proton_free_title()}</h4>
+		<b>{m.proton_free_title()}</b>
 		<div class="disclaimer">
 			<p>
 				{m.proton_disclaimer_who()}
@@ -58,7 +58,7 @@
 	</section>
 
 	<section class="block">
-		<h4>{m.proton_custom_title()}</h4>
+		<b>{m.proton_custom_title()}</b>
 		<div class="field-hint">{m.proton_custom_hint()}</div>
 		<input bind:this={fileInputEl} type="file" accept=".conf,.txt" multiple class="file-hidden" onchange={onFiles} />
 		<div class="head-row">
@@ -93,11 +93,6 @@
 		flex-direction: column;
 		gap: 0.5rem;
 		min-width: 0;
-	}
-	h4 {
-		margin: 0;
-		font-size: 0.85rem;
-		font-weight: 600;
 	}
 	.disclaimer {
 		font-size: 0.78rem;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef } from '$lib/types/warpscout';
+import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef, WarpTunnelRef } from '$lib/types/warpscout';
 import { m } from '$lib/i18n';
 import {
 	LIMITS,
@@ -23,6 +23,7 @@ import {
 	parseGoTime,
 	profileStatePlate,
 	parseTunnelIpv4,
+	profileTargetSelectable,
 	resolveSelectedJunkAttempt,
 	routeDisplayLabel,
 	sampleBarHeight,
@@ -579,5 +580,16 @@ describe('warpscoutUi', () => {
 			profiles: [profile('a', { filters: { ...defaultFilters(0), adaptive: true, searchSeconds: 60 } })],
 		});
 		expect(sectionEqual(enabled, changedBudget, 'profiles')).toBe(false);
+	});
+});
+
+describe('profileTargetSelectable', () => {
+	const warp: WarpTunnelRef = { mode: 'native', id: 'w1', name: 'WARP', iface: 'nwg1', endpoint: '', isWarp: true, running: true, protected: false };
+
+	it('профилю доступны туннели WARP и ProtonVPN, но не защищённые и не чужие', () => {
+		expect(profileTargetSelectable(warp)).toBe(true);
+		expect(profileTargetSelectable({ ...warp, isWarp: false, isProton: true })).toBe(true);
+		expect(profileTargetSelectable({ ...warp, isWarp: false })).toBe(false);
+		expect(profileTargetSelectable({ ...warp, isProton: true, protected: true })).toBe(false);
 	});
 });
