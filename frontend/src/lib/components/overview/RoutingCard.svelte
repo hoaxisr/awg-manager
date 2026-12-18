@@ -103,6 +103,13 @@
 	}
 	.desc {
 		line-height: 1.4;
+		overflow-wrap: anywhere;
+	}
+	@media (max-width: 760px) {
+		li a {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 0.25rem;
+		}
 	}
 	.all {
 		display: inline-block;

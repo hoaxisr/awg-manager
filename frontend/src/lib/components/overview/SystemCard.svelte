@@ -10,7 +10,7 @@
 
 	let mobile = $state(readTunnelMobileLayout());
 	$effect(() => subscribeTunnelMobileLayout((v) => (mobile = v)));
-	const sparkWidth = $derived(mobile ? 100 : 160);
+	const sparkWidth = $derived(mobile ? 80 : 160);
 
 	const s = $derived($systemStats);
 	const info = $derived($systemInfo.data);

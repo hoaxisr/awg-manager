@@ -108,14 +108,14 @@ describe('SystemCard', () => {
 		expect(rects[rects.length - 1].getAttribute('height')).toBe('16');
 	});
 
-	it('ширина мини-истории: 160 на компьютере, 100 на телефоне', () => {
+	it('ширина мини-истории: 160 на компьютере, 80 на телефоне', () => {
 		systemStats.set(stats);
 		const { unmount } = render(SystemCard);
 		expect(screen.getByRole('img', { name: 'ЦП' }).getAttribute('width')).toBe('160');
 		unmount();
 		stubMedia(true);
 		render(SystemCard);
-		expect(screen.getByRole('img', { name: 'ЦП' }).getAttribute('width')).toBe('100');
+		expect(screen.getByRole('img', { name: 'ЦП' }).getAttribute('width')).toBe('80');
 	});
 
 	it('память панели — по языку интерфейса (запятая в ru)', () => {
