@@ -32,8 +32,8 @@ describe('TrafficCard', () => {
 	it('четыре значения под графиком и ссылка на монитор трафика', () => {
 		render(TrafficCard);
 		for (const l of ['Приём', 'Отдача', 'Принято', 'Отправлено']) expect(screen.getByText(l)).toBeTruthy();
-		expect(screen.getByText('2 KB')).toBeTruthy();
-		expect(screen.getByText('1 KB')).toBeTruthy();
+		expect(screen.getByText('2 КБ')).toBeTruthy();
+		expect(screen.getByText('1 КБ')).toBeTruthy();
 		const a = screen.getByRole('link', { name: 'Монитор трафика' });
 		expect(a.getAttribute('href')).toBe('/traffic');
 	});

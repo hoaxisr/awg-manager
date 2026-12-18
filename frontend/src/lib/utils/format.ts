@@ -1,4 +1,4 @@
-import { m, formatLocale } from '$lib/i18n';
+import { m, formatLocale, locale } from '$lib/i18n';
 
 /**
  * Format bytes to human readable string
@@ -15,6 +15,14 @@ export function formatBytes(bytes: number, decimals = 2): string {
     const i = Math.min(Math.max(Math.floor(Math.log(bytes) / Math.log(k)), 0), sizes.length - 1);
 
     return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
+}
+
+/** Объём с единицами и разделителем по языку интерфейса (ru «1,69 ГБ», en «1.69 GB»). */
+export function formatBytesLocale(bytes: number, digits = 2): string {
+    const units = [m.format_bytes_b(), m.format_bytes_kb(), m.format_bytes_mb(), m.format_bytes_gb(), m.format_bytes_tb()];
+    const i = bytes > 0 ? Math.min(Math.max(Math.floor(Math.log(bytes) / Math.log(1024)), 0), units.length - 1) : 0;
+    const n = (bytes / Math.pow(1024, i)).toLocaleString(locale.current, { maximumFractionDigits: Math.max(digits, 0) });
+    return `${n} ${units[i]}`;
 }
 
 /**

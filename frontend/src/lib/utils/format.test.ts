@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	formatBitRate,
 	formatByteRate,
+	formatBytesLocale,
 	formatDate,
 	formatDuration,
 	formatRelativeTime,
@@ -159,5 +160,18 @@ describe('formatUptimeClock', () => {
 		expect(formatUptimeClock(3 * 86400 + 4 * 3600 + 12 * 60)).toBe('3 д 04:12:00');
 		locale.set('en');
 		expect(formatUptimeClock(3 * 86400 + 4 * 3600 + 12 * 60)).toBe('3 d 04:12:00');
+	});
+});
+
+describe('formatBytesLocale', () => {
+	it('ru: запятая и русские единицы', () => {
+		expect(formatBytesLocale(1.69 * 1024 ** 3)).toBe('1,69 ГБ');
+		expect(formatBytesLocale(0)).toBe('0 Б');
+	});
+
+	it('en: точка и английские единицы', () => {
+		locale.set('en');
+		expect(formatBytesLocale(1.69 * 1024 ** 3)).toBe('1.69 GB');
+		expect(formatBytesLocale(2048, 0)).toBe('2 KB');
 	});
 });
