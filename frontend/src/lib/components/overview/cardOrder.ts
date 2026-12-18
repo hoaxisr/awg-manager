@@ -1,53 +1,100 @@
-// Порядок карточек «Обзора» — личное удобство браузера, хранится в localStorage.
-import { get } from 'svelte/store';
+// Порядок карточек «Обзора» — личное удобство браузера, хранится в localStorage:
+// две колонки { left, right }, как их видно на компьютере (на телефоне — left, затем right).
 import { createPersistedStore } from '$lib/stores/persisted';
 
 export type OverviewCardId = 'tunnels' | 'system' | 'traffic' | 'routing';
+export type OverviewColumn = 'left' | 'right';
+export type OverviewColumns = Record<OverviewColumn, OverviewCardId[]>;
 
-export const DEFAULT_ORDER: OverviewCardId[] = ['tunnels', 'system', 'traffic', 'routing'];
+const ALL: OverviewCardId[] = ['tunnels', 'system', 'traffic', 'routing'];
 
-/** Сохранённый порядок → валидный: чужие и повторные id выкинуты, недостающие дописаны. */
-export function readOrder(raw: string | null): OverviewCardId[] {
+export const DEFAULT_COLUMNS: OverviewColumns = { left: ['tunnels', 'traffic'], right: ['system', 'routing'] };
+
+const isCard = (v: unknown): v is OverviewCardId => ALL.includes(v as OverviewCardId);
+
+/** Сохранённое → валидные колонки. Прежний линейный порядок: чётные индексы влево, нечётные
+ *  вправо (так он и выглядел). Чужие и повторные id выкинуты, недостающие — в конец левой. */
+export function readOrder(raw: string | null): OverviewColumns {
 	let parsed: unknown = null;
 	try {
 		parsed = raw === null ? null : JSON.parse(raw);
 	} catch {
 		parsed = null;
 	}
-	const known = Array.isArray(parsed)
-		? parsed.filter((id, i): id is OverviewCardId => DEFAULT_ORDER.includes(id) && parsed.indexOf(id) === i)
-		: [];
-	return [...known, ...DEFAULT_ORDER.filter((id) => !known.includes(id))];
+	let left: unknown[];
+	let right: unknown[];
+	if (Array.isArray(parsed)) {
+		const linear = parsed.filter((id, i) => isCard(id) && parsed.indexOf(id) === i);
+		left = linear.filter((_, i) => i % 2 === 0);
+		right = linear.filter((_, i) => i % 2 === 1);
+	} else if (parsed && typeof parsed === 'object' && 'left' in parsed && 'right' in parsed && Array.isArray(parsed.left) && Array.isArray(parsed.right)) {
+		left = parsed.left;
+		right = parsed.right;
+	} else {
+		return { left: [...DEFAULT_COLUMNS.left], right: [...DEFAULT_COLUMNS.right] };
+	}
+	const seen = new Set<OverviewCardId>();
+	const keep = (ids: unknown[]) =>
+		ids.filter((id): id is OverviewCardId => {
+			if (!isCard(id) || seen.has(id)) return false;
+			seen.add(id);
+			return true;
+		});
+	const l = keep(left);
+	const r = keep(right);
+	return { left: [...l, ...ALL.filter((id) => !seen.has(id))], right: r };
 }
 
-const store = createPersistedStore<OverviewCardId[]>('awg-manager-overview-order', {
-	defaultValue: DEFAULT_ORDER,
+const store = createPersistedStore<OverviewColumns>('awg-manager-overview-order', {
+	defaultValue: DEFAULT_COLUMNS,
 	deserialize: readOrder,
 	serialize: (v) => JSON.stringify(v),
 });
 
+function columnOf(cols: OverviewColumns, id: OverviewCardId): OverviewColumn {
+	return cols.left.includes(id) ? 'left' : 'right';
+}
+
+/** Колонки без id (копии массивов). */
+function without(cols: OverviewColumns, id: OverviewCardId): OverviewColumns {
+	return { left: cols.left.filter((x) => x !== id), right: cols.right.filter((x) => x !== id) };
+}
+
 export const overviewOrder = {
 	subscribe: store.subscribe,
-	/** Сдвиг на одну позицию (меню карточки — замена перетаскиванию на телефоне и с клавиатуры). */
-	move(id: OverviewCardId, delta: -1 | 1): void {
-		store.update((order) => {
-			const i = order.indexOf(id);
-			const j = i + delta;
-			if (i < 0 || j < 0 || j >= order.length) return order;
-			const next = [...order];
-			[next[i], next[j]] = [next[j], next[i]];
+	/** Клавиатура на ручке: ↑/↓ — внутри колонки, ←/→ — в соседнюю на ту же позицию или в конец. */
+	move(id: OverviewCardId, dir: 'up' | 'down' | 'left' | 'right'): void {
+		store.update((cols) => {
+			const from = columnOf(cols, id);
+			const i = cols[from].indexOf(id);
+			if (dir === 'up' || dir === 'down') {
+				const j = i + (dir === 'up' ? -1 : 1);
+				if (j < 0 || j >= cols[from].length) return cols;
+				const list = [...cols[from]];
+				[list[i], list[j]] = [list[j], list[i]];
+				return { ...cols, [from]: list };
+			}
+			if (dir === from) return cols;
+			const next = without(cols, id);
+			next[dir].splice(Math.min(i, next[dir].length), 0, id);
 			return next;
 		});
 	},
-	/** Поставить id перед beforeId (null — в конец). */
-	place(id: OverviewCardId, beforeId: OverviewCardId | null): void {
-		if (id === beforeId) return;
-		const rest = get(store).filter((x) => x !== id);
-		const at = beforeId === null ? rest.length : rest.indexOf(beforeId);
-		rest.splice(at < 0 ? rest.length : at, 0, id);
-		store.set(rest);
+	/** Бросок: на карточку — до/после неё в её колонке; на колонку — в её конец. */
+	drop(id: OverviewCardId, target: OverviewCardId | OverviewColumn, edge: 'before' | 'after'): void {
+		if (id === target) return;
+		store.update((cols) => {
+			const next = without(cols, id);
+			if (target === 'left' || target === 'right') {
+				next[target].push(id);
+				return next;
+			}
+			const col = columnOf(next, target);
+			next[col].splice(next[col].indexOf(target) + (edge === 'after' ? 1 : 0), 0, id);
+			return next;
+		});
 	},
 	reset(): void {
-		store.set([...DEFAULT_ORDER]);
+		store.set({ left: [...DEFAULT_COLUMNS.left], right: [...DEFAULT_COLUMNS.right] });
 	},
 };

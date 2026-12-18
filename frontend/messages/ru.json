@@ -7798,7 +7798,7 @@
 	"overview_routing_desc_singbox": "Подписки и прокси-выходы",
 	"overview_routing_desc_proxy": "SOCKS5/HTTP для устройств домашней сети через выбранный туннель",
 	"overview_card_move": "Переместить карточку",
-	"overview_card_move_hint": "Перетащите или нажмите ↑/↓",
+	"overview_card_move_hint": "Перетащите или нажмите стрелки: ↑/↓ — в колонке, ←/→ — в соседнюю колонку",
 	"overview_card_reset": "Вернуть порядок по умолчанию",
 	"nav_item_overview": "Обзор",
 	"nav_item_traffic": "Монитор трафика",

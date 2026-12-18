@@ -1,5 +1,6 @@
 <!-- Карточка «Обзора» как у роутера: заголовок прописными слева, ручка ⋮⋮ справа
-     серым — тянется мышью, стрелки ↑/↓ на ней двигают карточку. -->
+     серым — тянется указателем (lib/dnd в OverviewGrid), стрелки на ней двигают карточку:
+     ↑/↓ — в своей колонке, ←/→ — в соседнюю. -->
 <script lang="ts">
 	import { tick, type Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
@@ -14,15 +15,12 @@
 
 	let { id, title, href, children }: Props = $props();
 
-	function onDragStart(e: DragEvent): void {
-		e.dataTransfer?.setData('text/plain', id);
-		if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-	}
+	const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' } as const;
 
 	async function onKeydown(e: KeyboardEvent): Promise<void> {
-		if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+		if (!(e.key in KEYS)) return;
 		e.preventDefault();
-		overviewOrder.move(id, e.key === 'ArrowUp' ? -1 : 1);
+		overviewOrder.move(id, KEYS[e.key as keyof typeof KEYS]);
 		// keyed each переставляет/пересоздаёт узел и фокус теряется — вернуть на ручку этой карточки.
 		await tick();
 		document.querySelector<HTMLElement>(`[data-card-id="${id}"] .ov-handle`)?.focus();
@@ -34,16 +32,13 @@
 		<h2 class="ov-title">
 			{#if href}<a {href}>{title}</a>{:else}{title}{/if}
 		</h2>
-		<!-- Один элемент без вложенного <button>: Firefox не начинает drag с кнопки внутри draggable. -->
 		<span
 			class="ov-handle"
-			draggable="true"
 			role="button"
 			tabindex="0"
 			aria-label={m.overview_card_move()}
-			aria-keyshortcuts="ArrowUp ArrowDown"
+			aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
 			title={m.overview_card_move_hint()}
-			ondragstart={onDragStart}
 			onkeydown={onKeydown}>⋮⋮</span
 		>
 	</header>
@@ -90,6 +85,8 @@
 		height: 28px;
 		border-radius: 6px;
 		cursor: grab;
+		/* Иначе на телефоне палец прокручивает страницу и браузер шлёт pointercancel. */
+		touch-action: none;
 		color: var(--ndwu-color-gray-40);
 		letter-spacing: -0.2em;
 		user-select: none;

@@ -1,89 +1,109 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
+import { get } from 'svelte/store';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { overviewOrder } from './cardOrder';
 import Host from './OverviewGridHost.svelte';
 
+const HANDLE = '[aria-label="Переместить карточку"]';
 const order = () => [...document.querySelectorAll('[data-card-id]')].map((e) => e.getAttribute('data-card-id'));
-
-function dataTransfer() {
-	const data: Record<string, string> = {};
-	return { setData: (k: string, v: string) => (data[k] = v), getData: (k: string) => data[k] ?? '', effectAllowed: '', dropEffect: '' };
-}
+const cols = () => [...document.querySelectorAll('.ov-col')].map((c) => [...c.querySelectorAll('[data-card-id]')].map((e) => e.getAttribute('data-card-id')));
+const handleOf = (id: string) => document.querySelector(`[data-card-id="${id}"] ${HANDLE}`) as HTMLElement;
 
 function stubMedia(matches: boolean) {
 	vi.stubGlobal('matchMedia', () => ({ matches, addEventListener: () => {}, removeEventListener: () => {} }));
 }
 
+function pointer(target: EventTarget, type: string, x: number, y: number): void {
+	target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y }));
+}
+
+function placeAt(id: string, top: number): void {
+	const cell = document.querySelector(`[data-card-id="${id}"]`) as HTMLElement;
+	cell.getBoundingClientRect = () => ({ left: 0, top, width: 300, height: 200, right: 300, bottom: top + 200, x: 0, y: top, toJSON: () => ({}) });
+}
+
 beforeEach(() => {
-	stubMedia(true);
+	stubMedia(false);
 	localStorage.clear();
 	overviewOrder.reset();
 });
 
 describe('OverviewGrid', () => {
-	it('карточки по порядку; заголовок — ссылка на раздел', () => {
-		render(Host);
-		expect(order()).toEqual(['tunnels', 'system', 'traffic', 'routing']);
-		expect(screen.getByRole('link', { name: 'system' }).getAttribute('href')).toBe('/system');
-	});
-
-	it('заголовок — h2, кнопки «Действия» нет', () => {
+	it('заголовок — h2-ссылка на раздел, кнопки «Действия» нет', () => {
 		render(Host);
 		expect(screen.getByRole('heading', { level: 2, name: 'system' })).toBeTruthy();
+		expect(screen.getByRole('link', { name: 'system' }).getAttribute('href')).toBe('/system');
 		expect(screen.queryByText('Действия')).toBeNull();
 		expect(document.querySelector('[aria-haspopup="menu"]')).toBeNull();
 	});
 
-	it('ArrowDown на ⋮⋮ двигает карточку ниже', async () => {
+	it('компьютер: две колонки по сохранённому порядку', () => {
 		render(Host);
-		const first = document.querySelector('[data-card-id="tunnels"]') as HTMLElement;
-		await fireEvent.keyDown(first.querySelector('[aria-label="Переместить карточку"]') as HTMLElement, { key: 'ArrowDown' });
-		expect(order()).toEqual(['system', 'tunnels', 'traffic', 'routing']);
+		expect(cols()).toEqual([['tunnels', 'traffic'], ['system', 'routing']]);
 	});
 
-	it('после стрелки фокус на ручке той же карточки', async () => {
+	it('телефон: одна колонка — левая, затем правая', () => {
+		stubMedia(true);
 		render(Host);
-		const handle = document.querySelector('[data-card-id="tunnels"] [aria-label="Переместить карточку"]') as HTMLElement;
-		handle.focus();
-		await fireEvent.keyDown(handle, { key: 'ArrowDown' });
-		await tick();
-		const now = document.querySelector('[data-card-id="tunnels"] [aria-label="Переместить карточку"]');
-		expect(document.activeElement).toBe(now);
+		expect(cols()).toEqual([['tunnels', 'traffic', 'system', 'routing']]);
 	});
 
-	it('ручка — один элемент: draggable, role=button, без вложенной кнопки', () => {
+	it('ручка — один элемент role=button без HTML5 drag, стрелки в aria-keyshortcuts', () => {
 		render(Host);
-		const handle = document.querySelector('[data-card-id="tunnels"] [aria-label="Переместить карточку"]') as HTMLElement;
-		expect(handle.getAttribute('draggable')).toBe('true');
+		const handle = handleOf('tunnels');
 		expect(handle.getAttribute('role')).toBe('button');
 		expect(handle.getAttribute('tabindex')).toBe('0');
+		expect(handle.getAttribute('aria-keyshortcuts')).toBe('ArrowUp ArrowDown ArrowLeft ArrowRight');
+		expect(document.querySelector('[draggable="true"]')).toBeNull();
 		expect(handle.querySelector('button')).toBeNull();
-		expect(handle.closest('button')).toBeNull();
 		expect(document.querySelectorAll('.ov-card button').length).toBe(0);
 	});
 
-	it('перетаскивание за ручку ставит карточку перед целью', async () => {
+	it('ArrowDown на ⋮⋮ — ниже в своей колонке', async () => {
 		render(Host);
-		const dt = dataTransfer();
-		const handle = document.querySelector('[data-card-id="traffic"] [draggable="true"]') as HTMLElement;
-		await fireEvent.dragStart(handle, { dataTransfer: dt });
-		const target = document.querySelector('[data-card-id="tunnels"]') as HTMLElement;
-		await fireEvent.dragOver(target, { dataTransfer: dt });
-		await fireEvent.drop(target, { dataTransfer: dt });
-		expect(order()).toEqual(['traffic', 'tunnels', 'system', 'routing']);
+		await fireEvent.keyDown(handleOf('tunnels'), { key: 'ArrowDown' });
+		expect(cols()).toEqual([['traffic', 'tunnels'], ['system', 'routing']]);
 	});
 
-	it('компьютер: две колонки, слева 1-я и 3-я, справа 2-я и 4-я', () => {
-		stubMedia(false);
+	it('ArrowRight переносит в соседнюю колонку, фокус на ручке той же карточки', async () => {
 		render(Host);
-		const cols = [...document.querySelectorAll('.ov-col')].map((c) => [...c.querySelectorAll('[data-card-id]')].map((e) => e.getAttribute('data-card-id')));
-		expect(cols).toEqual([['tunnels', 'traffic'], ['system', 'routing']]);
+		handleOf('traffic').focus();
+		await fireEvent.keyDown(handleOf('traffic'), { key: 'ArrowRight' });
+		await tick();
+		expect(cols()).toEqual([['tunnels'], ['system', 'traffic', 'routing']]);
+		expect(document.activeElement).toBe(handleOf('traffic'));
+		await fireEvent.keyDown(handleOf('traffic'), { key: 'ArrowLeft' });
+		await tick();
+		expect(cols()).toEqual([['tunnels', 'traffic'], ['system', 'routing']]);
+		expect(document.activeElement).toBe(handleOf('traffic'));
 	});
 
-	it('телефон: одна колонка 1..4', () => {
+	it('перетаскивание за ⋮⋮ на верхнюю половину карточки другой колонки — перед ней', async () => {
 		render(Host);
-		const cols = [...document.querySelectorAll('.ov-col')].map((c) => [...c.querySelectorAll('[data-card-id]')].map((e) => e.getAttribute('data-card-id')));
-		expect(cols).toEqual([['tunnels', 'system', 'traffic', 'routing']]);
+		placeAt('tunnels', 0);
+		placeAt('routing', 300);
+		pointer(handleOf('routing'), 'pointerdown', 10, 310);
+		pointer(window, 'pointermove', 10, 330);
+		expect(document.querySelector('.awgm-dnd-chip')?.textContent).toBe('⋮⋮routing');
+		pointer(window, 'pointermove', 50, 50);
+		pointer(window, 'pointerup', 50, 50);
+		await tick();
+		expect(get(overviewOrder)).toEqual({ left: ['routing', 'tunnels', 'traffic'], right: ['system'] });
+		expect(cols()).toEqual([['routing', 'tunnels', 'traffic'], ['system']]);
+	});
+
+	it('телефон: бросок после карточки левой части — в левую колонку', async () => {
+		stubMedia(true);
+		render(Host);
+		placeAt('tunnels', 0);
+		placeAt('system', 300);
+		pointer(handleOf('system'), 'pointerdown', 10, 310);
+		pointer(window, 'pointermove', 10, 330);
+		pointer(window, 'pointermove', 50, 150);
+		pointer(window, 'pointerup', 50, 150);
+		await tick();
+		expect(get(overviewOrder)).toEqual({ left: ['tunnels', 'system', 'traffic'], right: ['routing'] });
+		expect(order()).toEqual(['tunnels', 'system', 'traffic', 'routing']);
 	});
 });
