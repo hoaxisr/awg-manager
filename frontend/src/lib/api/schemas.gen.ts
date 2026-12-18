@@ -1892,28 +1892,28 @@ const api_SingboxRouterWANInterfacesListResponse: v.GenericSchema = v.looseObjec
 });
 
 const api_SingboxStatusData: v.GenericSchema = v.looseObject({
-	removalPending: v.optional(v.nullable(v.boolean())),
-	cleanupPending: v.optional(v.nullable(v.boolean())),
-	recoveryAvailable: v.optional(v.nullable(v.boolean())),
-	syncId: v.optional(v.nullable(v.string())),
 	capabilities: v.optional(v.nullable(v.array(v.string()))),
+	cleanupPending: v.optional(v.nullable(v.boolean())),
 	currentSha256: v.optional(v.nullable(v.string())),
 	currentVersion: v.optional(v.nullable(v.string())),
 	features: v.optional(v.nullable(v.array(v.string()))),
 	freeBytes: v.optional(v.nullable(v.number())),
-	syncPending: v.optional(v.nullable(v.boolean())),
-	progress: v.optional(v.nullable(v.lazy(() => events_SingboxInstallProgressEvent))),
 	installBusy: v.optional(v.nullable(v.boolean())),
 	installState: v.optional(v.nullable(v.string())),
 	installed: v.optional(v.nullable(v.boolean())),
 	lastError: v.optional(v.nullable(v.string())),
 	ndmsProxyEnabled: v.optional(v.nullable(v.boolean())),
 	pid: v.optional(v.nullable(v.number())),
+	progress: v.optional(v.nullable(v.lazy(() => events_SingboxInstallProgressEvent))),
 	proxyComponent: v.optional(v.nullable(v.boolean())),
+	recoveryAvailable: v.optional(v.nullable(v.boolean())),
+	removalPending: v.optional(v.nullable(v.boolean())),
 	requiredBytes: v.optional(v.nullable(v.number())),
 	requiredSha256: v.optional(v.nullable(v.string())),
 	requiredVersion: v.optional(v.nullable(v.string())),
 	running: v.optional(v.nullable(v.boolean())),
+	syncId: v.optional(v.nullable(v.string())),
+	syncPending: v.optional(v.nullable(v.boolean())),
 	tunnelCount: v.optional(v.nullable(v.number())),
 	updateAvailable: v.optional(v.nullable(v.boolean())),
 	version: v.optional(v.nullable(v.string())),
@@ -2610,8 +2610,8 @@ const api_TunnelsAllSnapshotData: v.GenericSchema = v.looseObject({
 
 const api_UpdateApplyData: v.GenericSchema = v.looseObject({
 	operationId: v.optional(v.nullable(v.string())),
-	version: v.optional(v.nullable(v.string())),
 	status: v.optional(v.nullable(v.string())),
+	version: v.optional(v.nullable(v.string())),
 });
 
 const api_UpdateApplyResponse: v.GenericSchema = v.looseObject({
@@ -2625,19 +2625,19 @@ const api_UpdateCheckResponse: v.GenericSchema = v.looseObject({
 });
 
 const api_UpdateInfoData: v.GenericSchema = v.looseObject({
-	upgradeId: v.optional(v.nullable(v.string())),
-	candidateId: v.optional(v.nullable(v.string())),
 	available: v.optional(v.nullable(v.boolean())),
+	candidateId: v.optional(v.nullable(v.string())),
 	checkedAt: v.optional(v.nullable(v.string())),
 	checking: v.optional(v.nullable(v.boolean())),
 	currentVersion: v.optional(v.nullable(v.string())),
 	lastAutoInstallAt: v.optional(v.nullable(v.string())),
 	latestVersion: v.optional(v.nullable(v.string())),
 	nextAutoInstallAt: v.optional(v.nullable(v.string())),
+	progress: v.optional(v.nullable(v.lazy(() => events_UpdateProgressEvent))),
 	upgradeError: v.optional(v.nullable(v.string())),
 	upgradeErrorAt: v.optional(v.nullable(v.string())),
 	upgradeErrorHint: v.optional(v.nullable(v.string())),
-	progress: v.optional(v.nullable(v.lazy(() => events_UpdateProgressEvent))),
+	upgradeId: v.optional(v.nullable(v.string())),
 	upgrading: v.optional(v.nullable(v.boolean())),
 });
 
@@ -2856,23 +2856,23 @@ const diagnostics_DNSUpstream: v.GenericSchema = v.looseObject({
 });
 
 const events_SingboxInstallProgressEvent: v.GenericSchema = v.looseObject({
-	operationId: v.optional(v.nullable(v.string())),
-	sequence: v.optional(v.nullable(v.number())),
-	retryUntil: v.optional(v.nullable(v.number())),
-	phase: v.optional(v.nullable(v.string())),
 	downloaded: v.optional(v.nullable(v.number())),
-	total: v.optional(v.nullable(v.number())),
-	op: v.optional(v.nullable(v.string())),
 	error: v.optional(v.nullable(v.string())),
+	op: v.optional(v.nullable(v.string())),
+	operationId: v.optional(v.nullable(v.string())),
+	phase: v.optional(v.nullable(v.string())),
 	retryDelayMs: v.optional(v.nullable(v.number())),
+	retryUntil: v.optional(v.nullable(v.number())),
+	sequence: v.optional(v.nullable(v.number())),
+	total: v.optional(v.nullable(v.number())),
 });
 
 const events_UpdateProgressEvent: v.GenericSchema = v.looseObject({
-	operationId: v.optional(v.nullable(v.string())),
-	sequence: v.optional(v.nullable(v.number())),
-	retryUntil: v.optional(v.nullable(v.number())),
-	phase: v.optional(v.nullable(v.string())),
 	downloaded: v.optional(v.nullable(v.number())),
+	operationId: v.optional(v.nullable(v.string())),
+	phase: v.optional(v.nullable(v.string())),
+	retryUntil: v.optional(v.nullable(v.number())),
+	sequence: v.optional(v.nullable(v.number())),
 	total: v.optional(v.nullable(v.number())),
 });
 
@@ -2886,24 +2886,24 @@ const files_Entry: v.GenericSchema = v.looseObject({
 });
 
 const fircpkg_OpStatus: v.GenericSchema = v.looseObject({
-	keepChoiceId: v.optional(v.nullable(v.string())),
-	download: v.optional(v.nullable(v.lazy(() => httpdownload_Failure))),
-	stage: v.optional(v.nullable(v.string())),
-	pending: v.optional(v.nullable(v.boolean())),
 	busy: v.optional(v.nullable(v.boolean())),
 	busyAction: v.optional(v.nullable(v.string())),
+	download: v.optional(v.nullable(v.lazy(() => httpdownload_Failure))),
 	error: v.optional(v.nullable(v.string())),
+	keepChoiceId: v.optional(v.nullable(v.string())),
+	pending: v.optional(v.nullable(v.boolean())),
 	progress: v.optional(v.nullable(v.number())),
+	stage: v.optional(v.nullable(v.string())),
 });
 
 const httpdownload_Failure: v.GenericSchema = v.looseObject({
-	reason: v.optional(v.nullable(v.string())),
 	downloaded: v.optional(v.nullable(v.number())),
-	total: v.optional(v.nullable(v.number())),
-	retained: v.optional(v.nullable(v.string())),
-	retryable: v.optional(v.nullable(v.boolean())),
-	retryAfterSeconds: v.optional(v.nullable(v.number())),
 	httpStatus: v.optional(v.nullable(v.number())),
+	reason: v.optional(v.nullable(v.string())),
+	retained: v.optional(v.nullable(v.string())),
+	retryAfterSeconds: v.optional(v.nullable(v.number())),
+	retryable: v.optional(v.nullable(v.boolean())),
+	total: v.optional(v.nullable(v.number())),
 });
 
 const install_Status: v.GenericSchema = v.looseObject({
