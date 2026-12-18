@@ -2,7 +2,7 @@
 	import { Play, Square } from 'lucide-svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Badge, Button } from '$lib/components/ui';
+	import { Badge, Button, RadioGroup } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpExportRequest, WarpHit, WarpScanStatus } from '$lib/types/warpscout';
 	import WarpCreateDrawer from '../drawers/WarpCreateDrawer.svelte';
@@ -10,7 +10,6 @@
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import WarpFiltersEditor from '../WarpFiltersEditor.svelte';
 	import WarpHitsTable from '../WarpHitsTable.svelte';
-	import WarpRadios from '../WarpRadios.svelte';
 	import WarpRouteField from '../WarpRouteField.svelte';
 	import {
 		LIMITS,
@@ -158,7 +157,7 @@
 		<p class="kv-desc">{m.freevpn_search_desc()}</p>
 
 		<div class="search-form">
-			<WarpRadios
+			<RadioGroup
 				label={m.warpscout_proto_label()}
 				name="warp-search-protocol"
 				value={st.scanFilters.protocol}

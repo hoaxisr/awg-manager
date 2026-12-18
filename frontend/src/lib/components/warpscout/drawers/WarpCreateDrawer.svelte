@@ -2,13 +2,12 @@
 	import { untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button, Dropdown, Input, Toggle } from '$lib/components/ui';
+	import { Button, Dropdown, Input, RadioGroup, Toggle } from '$lib/components/ui';
 	import type { DropdownOption } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpHit, WarpLicenseWarning, WarpProtocol, WarpTargetMode } from '$lib/types/warpscout';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import WarpIpv4Notice from '../WarpIpv4Notice.svelte';
-	import WarpRadios from '../WarpRadios.svelte';
 	import {
 		awg3SummaryTag,
 		countryFlag,
@@ -253,7 +252,7 @@
 			/>
 		</div>
 		<div class="stack">
-			<WarpRadios
+			<RadioGroup
 				label={m.warpscout_field_tunnel_mode()}
 				name="warp-create-mode"
 				value={mode}
@@ -265,7 +264,7 @@
 			{/if}
 		</div>
 		<div class="stack">
-			<WarpRadios
+			<RadioGroup
 				label={m.warpscout_field_protocol()}
 				name="warp-create-protocol"
 				value={protocol}
