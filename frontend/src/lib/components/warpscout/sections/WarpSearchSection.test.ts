@@ -162,6 +162,17 @@ describe('WarpSearchSection', () => {
 			expect(screen.queryByRole('button', { name: m.freevpn_search_start() })).toBeNull();
 		});
 
+		it('summarises the active filters next to the settings link', async () => {
+			await mount();
+			const summary = () => btn(m.freevpn_search_more()).parentElement?.querySelector('.kv-muted')?.textContent?.trim();
+			expect(summary()).toBe('искл. DME, LED');
+
+			await openSettings();
+			await fireEvent.click(screen.getByLabelText<HTMLInputElement>(m.warpscout_require_tg()));
+			const less = btn(m.freevpn_search_less()).parentElement?.querySelector('.kv-muted')?.textContent?.trim();
+			expect(less).toBe('искл. DME, LED · TG ✓');
+		});
+
 		it('stops a manual search', async () => {
 			api.warpscoutScanStop.mockResolvedValue({ ok: true });
 			await mount({ scan: { running: true, owner: 'manual', total: 10, done: 2, hits: [] } });

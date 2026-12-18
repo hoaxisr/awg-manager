@@ -71,6 +71,17 @@
 		scan.total > 0 ? Math.min(100, Math.round((scan.done / scan.total) * 100)) : 0,
 	);
 	const hits = $derived(sortHits(scan.hits));
+	// Сводка активных фильтров рядом со ссылкой на настройки.
+	const filtersSummary = $derived.by(() => {
+		const f = st.scanFilters;
+		const out: string[] = [];
+		if (f.excludeColos.length > 0) out.push(m.warpscout_filters_summary_excl({ list: f.excludeColos.join(', ') }));
+		if (f.allowedCountries.length > 0) out.push(f.allowedCountries.join(', '));
+		if (f.maxRttMs > 0) out.push(m.warpscout_filters_summary_rtt({ ms: f.maxRttMs }));
+		if (f.requireTelegram) out.push(m.warpscout_filters_summary_tg());
+		if (f.protocol === 'awg' && f.adaptive) out.push(m.warpscout_filters_summary_adaptive());
+		return out.length > 0 ? out.join(' · ') : m.warpscout_filters_none();
+	});
 	const showTgCol = $derived(st.scanFilters.requireTelegram || hits.some((h) => h.tgOk));
 
 	function onMaxHitsInput(e: Event): void {
@@ -195,6 +206,7 @@
 					{showSettings ? m.freevpn_search_less() : m.freevpn_search_more()}
 					<span aria-hidden="true">{showSettings ? '⌃' : '⌄'}</span>
 				</button>
+				<span class="kv-muted">{filtersSummary}</span>
 			</div>
 			{#if showSettings}
 				<WarpFiltersEditor bind:filters={st.scanFilters} hideProtocol disabled={running} idPrefix="scan" />
