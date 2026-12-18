@@ -1,0 +1,82 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dnd_state, draggable, droppable } from '.';
+
+function rect(left: number, top: number, width: number, height: number): DOMRect {
+	return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) };
+}
+
+function pointer(target: EventTarget, type: string, x: number, y: number): void {
+	target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y }));
+}
+
+let source: HTMLElement;
+let handle: HTMLElement;
+let target: HTMLElement;
+let onDrop: ReturnType<typeof vi.fn>;
+let cleanup: (() => void)[] = [];
+
+beforeEach(() => {
+	source = document.createElement('div');
+	handle = document.createElement('span');
+	handle.className = 'grip';
+	source.appendChild(handle);
+	target = document.createElement('div');
+	document.body.append(source, target);
+	source.getBoundingClientRect = () => rect(0, 0, 200, 80);
+	target.getBoundingClientRect = () => rect(0, 100, 200, 100);
+	onDrop = vi.fn();
+	const d = draggable(source, { data: 'a', scope: 't', handle: '.grip', chip: () => ({ grip: true, parts: ['Туннели'] }), onDrop });
+	const t = droppable(target, { data: 'b', scope: 't' });
+	cleanup = [() => d.destroy(), () => t.destroy()];
+});
+
+afterEach(() => {
+	cleanup.forEach((f) => f());
+	document.body.innerHTML = '';
+});
+
+describe('lib/dnd', () => {
+	it('сдвиг меньше 4 px — перетаскивания нет', () => {
+		pointer(handle, 'pointerdown', 10, 10);
+		pointer(window, 'pointermove', 12, 12);
+		expect(dnd_state.is_dragging).toBe(false);
+		expect(document.documentElement.classList.contains('awgm-dnd-dragging')).toBe(false);
+		expect(document.querySelector('.awgm-dnd-chip')).toBeNull();
+		pointer(window, 'pointerup', 12, 12);
+	});
+
+	it('больше 4 px — перетаскивание, фишка с названием, бросок над целью зовёт onDrop', () => {
+		pointer(handle, 'pointerdown', 10, 10);
+		pointer(window, 'pointermove', 10, 30);
+		expect(dnd_state.is_dragging).toBe(true);
+		expect(document.documentElement.classList.contains('awgm-dnd-dragging')).toBe(true);
+		expect(document.documentElement.dataset.awgmDndScope).toBe('t');
+		expect(source.classList.contains('awgm-dnd-origin')).toBe(true);
+		expect(document.querySelector('.awgm-dnd-chip')?.textContent).toBe('⋮⋮Туннели');
+		pointer(window, 'pointermove', 50, 170);
+		expect(dnd_state.target).toBe('b');
+		expect(target.nextElementSibling?.classList.contains('awgm-dnd-slot')).toBe(true);
+		pointer(window, 'pointerup', 50, 170);
+		expect(onDrop).toHaveBeenCalledWith('a', 'b', 'after');
+		expect(dnd_state.is_dragging).toBe(false);
+		expect(document.documentElement.classList.contains('awgm-dnd-dragging')).toBe(false);
+		expect(document.querySelector('.awgm-dnd-chip')).toBeNull();
+	});
+
+	it('верхняя половина цели — edge before', () => {
+		pointer(handle, 'pointerdown', 10, 10);
+		pointer(window, 'pointermove', 50, 120);
+		pointer(window, 'pointerup', 50, 120);
+		expect(onDrop).toHaveBeenCalledWith('a', 'b', 'before');
+	});
+
+	it('Esc отменяет без onDrop', () => {
+		pointer(handle, 'pointerdown', 10, 10);
+		pointer(window, 'pointermove', 50, 170);
+		window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+		expect(dnd_state.is_dragging).toBe(false);
+		expect(document.querySelector('.awgm-dnd-chip')).toBeNull();
+		pointer(window, 'pointerup', 50, 170);
+		expect(onDrop).not.toHaveBeenCalled();
+	});
+});
