@@ -363,6 +363,7 @@
 			scanInterface={(config.scanInterface ?? '').trim()}
 			{cpValid}
 			{domainPresetOptions}
+			{dirty}
 			onfindjunkapplied={onApplied}
 			onfindjunkchanged={() => st.reload()}
 		/>

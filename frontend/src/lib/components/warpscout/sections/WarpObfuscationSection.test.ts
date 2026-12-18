@@ -414,6 +414,29 @@ describe('WarpObfuscationSection', () => {
 		expect(get(notifications).some((n) => n.message === m.warpscout_findjunk_applied_ok())).toBe(true);
 	});
 
+	it('asks before an attempt overwrites unsaved «Параметры»', async () => {
+		mount();
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		await fireEvent.input(screen.getByLabelText('Jc'), { target: { value: '12' } });
+		const best = attempt(1, { jc: 7, jmin: 31, jmax: 91 });
+		api.warpscoutFindJunkApply.mockResolvedValue(best.awg);
+		warpFindJunkPush.set(junk({ runId: 2, attempt: 1, attempts: [best], best }));
+		await tick();
+
+		await fireEvent.click(dialog()!.querySelector<HTMLButtonElement>('.fj-foot button')!);
+		expect(await screen.findByText(m.freevpn_findjunk_overwrite_title())).toBeTruthy();
+		expect(api.warpscoutFindJunkApply).not.toHaveBeenCalled();
+
+		await fireEvent.click(btn(m.routing_page_stay()));
+		await waitFor(() => expect(screen.queryByText(m.freevpn_findjunk_overwrite_title())).toBeNull());
+		expect(api.warpscoutFindJunkApply).not.toHaveBeenCalled();
+		expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe('12');
+
+		await fireEvent.click(dialog()!.querySelector<HTMLButtonElement>('.fj-foot button')!);
+		await fireEvent.click(await screen.findByRole('button', { name: m.freevpn_findjunk_overwrite_confirm() }));
+		await waitFor(() => expect(api.warpscoutFindJunkApply).toHaveBeenCalledTimes(1));
+	});
+
 	it('shows the applied attempt even when the reload after applying fails', async () => {
 		const st = mount();
 		await fireEvent.click(btn(m.freevpn_obf_find()));

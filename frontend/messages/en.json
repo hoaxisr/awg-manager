@@ -7727,5 +7727,8 @@
 	"freevpn_stat_swaps": "Swaps",
 	"freevpn_stat_on_node": "On node",
 	"freevpn_node_row_endpoint": "Address",
-	"freevpn_reuse_acct_warn": "Two simultaneous WARP tunnels cannot share one key at Cloudflare; while a tunnel uses this key, reissuing and deleting are blocked."
+	"freevpn_reuse_acct_warn": "Two simultaneous WARP tunnels cannot share one key at Cloudflare; while a tunnel uses this key, reissuing and deleting are blocked.",
+	"freevpn_findjunk_overwrite_title": "Replace unsaved parameters?",
+	"freevpn_findjunk_overwrite_message": "The attempt will be applied and saved; your edits in «Parameters» will be lost.",
+	"freevpn_findjunk_overwrite_confirm": "Apply attempt"
 }

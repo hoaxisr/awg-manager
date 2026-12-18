@@ -16,7 +16,7 @@
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
-	import { Badge, Button, Dropdown, Input } from '$lib/components/ui';
+	import { Badge, Button, ConfirmModal, Dropdown, Input } from '$lib/components/ui';
 	import type { DropdownOption } from '$lib/components/ui';
 	import type { WarpAWGParams, WarpFindJunkStatus } from '$lib/types/warpscout';
 	import {
@@ -45,6 +45,8 @@
 		scanInterface: string;
 		cpValid: boolean;
 		domainPresetOptions: DropdownOption[];
+		/** В окне есть несохранённые параметры: применение попытки их заменит, поэтому сначала вопрос. */
+		dirty?: boolean;
 		onfindjunkapplied?: (awg: WarpAWGParams) => void | Promise<void>;
 		onfindjunkchanged?: () => void | Promise<void>;
 	}
@@ -59,6 +61,7 @@
 		scanInterface,
 		cpValid,
 		domainPresetOptions,
+		dirty = false,
 		onfindjunkapplied,
 		onfindjunkchanged,
 	}: Props = $props();
@@ -66,6 +69,7 @@
 	let startingJunk = $state(false);
 	let stoppingJunk = $state(false);
 	let applyingJunk = $state(false);
+	let askApply = $state(false);
 
 	const junkRunning = $derived(findJunk?.running ?? false);
 	const junkAttempts = $derived(findJunk?.attempts ?? []);
@@ -138,7 +142,13 @@
 		}
 	}
 
+	function requestApply(): void {
+		if (dirty) askApply = true;
+		else void applySelectedJunk();
+	}
+
 	async function applySelectedJunk(): Promise<void> {
+		askApply = false;
 		if (!cpValid) {
 			notifications.error(m.warpscout_awg3_padding_invalid());
 			return;
@@ -323,7 +333,7 @@
 							variant="secondary"
 							loading={applyingJunk}
 							disabled={!junkCanApply || !cpValid}
-							onclick={applySelectedJunk}
+							onclick={requestApply}
 						>
 							{isBestSelected
 								? m.warpscout_findjunk_apply_btn()
@@ -341,6 +351,17 @@
 		{/if}
 	{/if}
 </div>
+
+<ConfirmModal
+	open={askApply}
+	title={m.freevpn_findjunk_overwrite_title()}
+	message={m.freevpn_findjunk_overwrite_message()}
+	confirmLabel={m.freevpn_findjunk_overwrite_confirm()}
+	cancelLabel={m.routing_page_stay()}
+	variant="primary"
+	onConfirm={applySelectedJunk}
+	onClose={() => (askApply = false)}
+/>
 
 <style>
 	.findjunk-box {

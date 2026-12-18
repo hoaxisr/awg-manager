@@ -7991,5 +7991,8 @@
 	"freevpn_stat_swaps": "Подмены",
 	"freevpn_stat_on_node": "На узле",
 	"freevpn_node_row_endpoint": "Адрес",
-	"freevpn_reuse_acct_warn": "Два одновременно работающих WARP-туннеля с одним ключом Cloudflare отключает, а пока туннель использует этот ключ, перевыпуск и удаление заблокированы."
+	"freevpn_reuse_acct_warn": "Два одновременно работающих WARP-туннеля с одним ключом Cloudflare отключает, а пока туннель использует этот ключ, перевыпуск и удаление заблокированы.",
+	"freevpn_findjunk_overwrite_title": "Заменить несохранённые параметры?",
+	"freevpn_findjunk_overwrite_message": "Попытка подбора применится и сохранится, а правки в «Параметрах» пропадут.",
+	"freevpn_findjunk_overwrite_confirm": "Применить попытку"
 }
