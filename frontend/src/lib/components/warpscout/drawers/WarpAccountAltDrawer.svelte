@@ -1,16 +1,15 @@
 <script lang="ts">
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button, ConfirmModal, Modal, SegmentedControl } from '$lib/components/ui';
+	import { Button, ConfirmModal, SegmentedControl } from '$lib/components/ui';
 	import type { SegmentedOption } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
-	import WarpAccountImportForm from './WarpAccountImportForm.svelte';
-	import WarpAccountProxyForm from './WarpAccountProxyForm.svelte';
-	import { warpErrorMessage } from './warpscoutUi';
+	import WarpAccountImportForm from '../WarpAccountImportForm.svelte';
+	import WarpAccountProxyForm from '../WarpAccountProxyForm.svelte';
+	import { warpErrorMessage } from '../warpscoutUi';
+	import WarpDrawerShell from './WarpDrawerShell.svelte';
 
 	interface Props {
-		open: boolean;
-		initialTab?: 'import' | 'proxy';
 		hasExistingAccount: boolean;
 		accountKeyInUseBy?: string;
 		accountKeyCheckError?: string;
@@ -19,8 +18,6 @@
 	}
 
 	let {
-		open,
-		initialTab = 'import',
 		hasExistingAccount,
 		accountKeyInUseBy = '',
 		accountKeyCheckError = '',
@@ -28,126 +25,85 @@
 		onchanged,
 	}: Props = $props();
 
-	let altTab = $state<'import' | 'proxy'>('import');
+	let tab = $state<'import' | 'proxy'>('import');
 	let importRaw = $state('');
 	let proxyUrl = $state('');
 	let relayUrl = $state('');
 	let busy = $state(false);
 	let confirmImport = $state(false);
 	let confirmProxyRegister = $state(false);
-	// Не $state намеренно: эффект ниже и читает, и пишет защёлку, реактивная
-	// переменная запускала бы его повторно.
-	let wasOpen = false;
-	const viaRelay = $derived(!!relayUrl.trim());
-	const proxyKeyLocked = $derived(!!accountKeyInUseBy.trim() || !!accountKeyCheckError.trim());
 
-	const altTabOptions: SegmentedOption<'import' | 'proxy'>[] = $derived([
+	const viaRelay = $derived(!!relayUrl.trim());
+	const keyLocked = $derived(!!accountKeyInUseBy.trim() || !!accountKeyCheckError.trim());
+	const dirty = $derived(!!importRaw.trim() || !!proxyUrl.trim() || !!relayUrl.trim());
+	const tabOptions: SegmentedOption<'import' | 'proxy'>[] = $derived([
 		{ value: 'import', label: m.warpscout_alt_tab_import() },
 		{ value: 'proxy', label: m.warpscout_alt_tab_proxy() },
 	]);
 
-	function resetForm(): void {
-		importRaw = '';
-		proxyUrl = '';
-		relayUrl = '';
-		confirmImport = false;
-		confirmProxyRegister = false;
-	}
-
-	$effect(() => {
-		if (open && !wasOpen) {
-			wasOpen = true;
-			altTab = initialTab;
-		} else if (!open && wasOpen) {
-			wasOpen = false;
-			resetForm();
-		}
-	});
-
-	function closeModal(): void {
-		if (busy) return;
-		resetForm();
-		onclose();
-	}
-
-	async function doImport(): Promise<void> {
-		const raw = importRaw.trim();
-		if (!raw) return;
+	async function run(action: () => Promise<unknown>, okMessage: string): Promise<void> {
 		busy = true;
 		try {
-			await api.warpscoutImportAccount(raw);
-			notifications.success(m.warpscout_acct_imported_ok());
-			resetForm();
+			await action();
+			notifications.success(okMessage);
 			onclose();
 			await onchanged();
 		} catch (e) {
 			notifications.error(warpErrorMessage(e));
 		} finally {
 			busy = false;
+			confirmImport = false;
+			confirmProxyRegister = false;
 		}
 	}
+
+	const doImport = () =>
+		run(() => api.warpscoutImportAccount(importRaw.trim()), m.warpscout_acct_imported_ok());
+	const doProxyRegister = () =>
+		run(
+			() =>
+				api.warpscoutRegister({
+					proxyUrl: proxyUrl.trim() || undefined,
+					relayUrl: relayUrl.trim() || undefined,
+				}),
+			m.warpscout_acct_registered(),
+		);
 
 	function requestImport(): void {
 		if (!importRaw.trim() || busy) return;
-		if (hasExistingAccount) {
-			confirmImport = true;
-			return;
-		}
-		void doImport();
-	}
-
-	async function doProxyRegister(): Promise<void> {
-		const p = proxyUrl.trim();
-		const r = relayUrl.trim();
-		if (!p && !r) return;
-		busy = true;
-		try {
-			await api.warpscoutRegister({
-				proxyUrl: p || undefined,
-				relayUrl: r || undefined,
-			});
-			notifications.success(m.warpscout_acct_registered());
-			resetForm();
-			onclose();
-			await onchanged();
-		} catch (e) {
-			notifications.error(warpErrorMessage(e));
-		} finally {
-			busy = false;
-		}
+		if (hasExistingAccount) confirmImport = true;
+		else void doImport();
 	}
 
 	function requestProxyRegister(): void {
-		if ((!proxyUrl.trim() && !relayUrl.trim()) || proxyKeyLocked || busy) return;
-		if (hasExistingAccount) {
-			confirmProxyRegister = true;
-			return;
-		}
-		void doProxyRegister();
+		if ((!proxyUrl.trim() && !relayUrl.trim()) || keyLocked || busy) return;
+		if (hasExistingAccount) confirmProxyRegister = true;
+		else void doProxyRegister();
 	}
 </script>
 
-<Modal {open} title={m.warpscout_alt_modal_title()} size="md" onclose={closeModal}>
-	<div class="alt-modal-body">
+<WarpDrawerShell
+	title={m.warpscout_alt_modal_title()}
+	{dirty}
+	locked={busy || confirmImport || confirmProxyRegister}
+	{onclose}
+>
+	<div class="alt-body">
 		<SegmentedControl
-			value={altTab}
-			options={altTabOptions}
+			value={tab}
+			options={tabOptions}
 			ariaLabel={m.warpscout_alt_modal_title()}
-			onchange={(v) => (altTab = v)}
+			onchange={(v) => (tab = v)}
 		/>
-
-		{#if altTab === 'import'}
+		{#if tab === 'import'}
 			<WarpAccountImportForm bind:raw={importRaw} {busy} />
 		{:else}
 			<WarpAccountProxyForm bind:proxyUrl bind:relayUrl {accountKeyInUseBy} {accountKeyCheckError} />
 		{/if}
 	</div>
-
-	{#snippet actions()}
-		<Button variant="ghost" onclick={closeModal} disabled={busy}>
-			{m.common_cancel()}
-		</Button>
-		{#if altTab === 'import'}
+	{#snippet actions(cancel)}
+		<Button variant="ghost" disabled={busy} onclick={cancel}>{m.common_cancel()}</Button>
+		{#if tab === 'import'}
 			<Button variant="primary" loading={busy} disabled={!importRaw.trim()} onclick={requestImport}>
 				{m.warpscout_import_btn()}
 			</Button>
@@ -155,14 +111,14 @@
 			<Button
 				variant="primary"
 				loading={busy}
-				disabled={(!proxyUrl.trim() && !relayUrl.trim()) || proxyKeyLocked}
+				disabled={(!proxyUrl.trim() && !relayUrl.trim()) || keyLocked}
 				onclick={requestProxyRegister}
 			>
 				{m.warpscout_proxy_register_btn()}
 			</Button>
 		{/if}
 	{/snippet}
-</Modal>
+</WarpDrawerShell>
 
 <ConfirmModal
 	open={confirmImport}
@@ -191,7 +147,7 @@
 />
 
 <style>
-	.alt-modal-body {
+	.alt-body {
 		display: flex;
 		flex-direction: column;
 		gap: 0.7rem;

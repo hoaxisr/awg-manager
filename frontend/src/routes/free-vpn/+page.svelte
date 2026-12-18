@@ -9,11 +9,11 @@
 	import RichText from '$lib/components/ui/RichText.svelte';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpConfig, WarpRouteRef } from '$lib/types/warpscout';
-	import WarpAccountChip from '$lib/components/warpscout/WarpAccountChip.svelte';
 	import WarpAwgPopover from '$lib/components/warpscout/WarpAwgPopover.svelte';
 	import WarpRoutePicker from '$lib/components/warpscout/WarpRoutePicker.svelte';
 	import WarpScannerCard from '$lib/components/warpscout/WarpScannerCard.svelte';
 	import WarpAutopilotCard from '$lib/components/warpscout/WarpAutopilotCard.svelte';
+	import WarpAccountSection from '$lib/components/warpscout/sections/WarpAccountSection.svelte';
 	import ProtonCard from '$lib/components/warpscout/ProtonCard.svelte';
 	import { createFreeVpnState } from '$lib/components/warpscout/freeVpnState.svelte';
 	import {
@@ -202,17 +202,11 @@
 		{:else if !ws}
 			<Card padding="sm"><p class="note">{m.common_loading()}</p></Card>
 		{:else if activeTab === 'search'}
-			<!-- Шапка: слева учётная запись и обфускация AWG, справа — маршрут сканера -->
+			<WarpAccountSection {st} />
+
+			<!-- Шапка: слева обфускация AWG, справа — маршрут сканера -->
 			<div class="top-bar">
 				<div class="chips-left">
-					<WarpAccountChip
-						{account}
-						targets={st.targets}
-						{usedIpv4}
-						accountKeyInUseBy={ws.accountKeyInUseBy ?? ''}
-						accountKeyCheckError={ws.accountKeyCheckError ?? ''}
-						onchanged={() => st.reload()}
-					/>
 					<WarpAwgPopover
 						bind:awg={draft.awg}
 						obfuscationSources={ws.obfuscationSources ?? []}
