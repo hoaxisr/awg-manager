@@ -200,7 +200,7 @@
 				<WarpFiltersEditor bind:filters={st.scanFilters} hideProtocol disabled={running} idPrefix="scan" />
 			{/if}
 
-			<div class="kv-links">
+			<div class="kv-actions">
 				{#if running}
 					<Button variant="danger" loading={stopping} onclick={stopScan} disabled={!manualOwner}>
 						{#snippet iconBefore()}<Square size={13} />{/snippet}

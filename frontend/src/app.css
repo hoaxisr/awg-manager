@@ -1874,6 +1874,14 @@ input.api-key-input {
 	gap: 8px 18px;
 	margin-top: 10px;
 }
+/* Ряд кнопок раздела (kv-links — только для ссылок-действий). */
+.kv-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px 10px;
+	margin-top: 10px;
+}
 .kv-link {
 	padding: 0;
 	border: 0;

@@ -94,7 +94,7 @@
 			</span>
 		</div>
 
-		<div class="kv-links">
+		<div class="kv-actions">
 			<Button onclick={() => (drawer = findJunk?.running ? 'findjunk' : 'params')}>{m.freevpn_obf_configure()}</Button>
 			<Button onclick={() => (drawer = 'findjunk')}>{m.freevpn_obf_find()}</Button>
 		</div>
