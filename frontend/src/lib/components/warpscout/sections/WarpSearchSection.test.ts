@@ -9,6 +9,7 @@ import type {
 	WarpAccount,
 	WarpAWGParams,
 	WarpHit,
+	WarpScanStatus,
 	WarpScoutState,
 	WarpTunnelRef,
 } from '$lib/types/warpscout';
@@ -234,6 +235,10 @@ describe('WarpSearchSection', () => {
 			expect(input.value).toBe('20');
 			await fireEvent.input(input, { target: { value: '200' } });
 			expect(input.value).toBe('100');
+			await fireEvent.input(input, { target: { value: '1005' } });
+			expect(input.value).toBe('100');
+			await fireEvent.input(input, { target: { value: '0' } });
+			expect(input.value).toBe('1');
 			await fireEvent.input(input, { target: { value: '' } });
 			expect(input.value).toBe('');
 			await fireEvent.blur(input);
@@ -258,6 +263,20 @@ describe('WarpSearchSection', () => {
 			await openSettings();
 			expect(screen.getByLabelText<HTMLInputElement>(m.warpscout_require_tg()).checked).toBe(true);
 		});
+
+		it.each([
+			['manual run', { running: true, owner: 'manual', total: 10, done: 2, hits: [] }, () => m.warpscout_badge_scanning(), 'state-off'],
+			['autopilot run', { running: true, owner: 'autopilot', total: 10, done: 2, hits: [] }, () => m.warpscout_badge_auto_scan(), 'state-off'],
+			['stopped', { running: false, aborted: true, total: 10, done: 4, hits: [] }, () => m.warpscout_badge_stopped(), 'state-warn'],
+			['done', { running: false, total: 10, done: 10, hits: [] }, () => m.warpscout_badge_done(), 'state-ok'],
+		] as [string, WarpScanStatus, () => string, string][])(
+			'marks the phase with its own plate: %s',
+			async (_name, scan, label, cls) => {
+				await mount({ scan });
+				const badge = screen.getByText(label()).closest<HTMLElement>('.badge');
+				expect(badge?.classList.contains(cls)).toBe(true);
+			},
+		);
 
 		it('shows the progress, the found count and the state badge', async () => {
 			await mount({
@@ -330,6 +349,10 @@ describe('WarpSearchSection', () => {
 			await waitFor(() => expect(get(notifications).some((n) => n.type === 'error')).toBe(true));
 			await waitFor(() =>
 				expect(screen.getByLabelText<HTMLButtonElement>(m.freevpn_route_label()).textContent).toContain('Provider'),
+			);
+			// Поле пересоздано — фокус на его новой кнопке, а не в body.
+			await waitFor(() =>
+				expect(document.activeElement).toBe(screen.getByLabelText<HTMLButtonElement>(m.freevpn_route_label())),
 			);
 		});
 
@@ -551,6 +574,75 @@ describe('WarpSearchSection', () => {
 			);
 		});
 
+		const warpRoute = {
+			name: 'nwg3',
+			label: 'WARP HEL',
+			kind: 'warp',
+			up: true,
+			tunnelMode: 'native' as const,
+			tunnelId: 'awg50',
+		};
+		const viaWarp = (): Partial<WarpScoutState> => ({
+			routes: [warpRoute],
+			usedIpv4: ['172.16.0.2', '172.16.0.3'],
+			config: {
+				profileMode: 'single',
+				profiles: [],
+				awg: { signatureProfile: 'quic_initial', jc: 4, jmin: 40, jmax: 70 },
+				scanInterface: 'nwg3',
+			},
+		});
+		const addressField = () => within(drawer()).getByLabelText<HTMLInputElement>(m.warpscout_acct_ipv4());
+		const viaField = () => within(drawer()).getByLabelText<HTMLButtonElement>(m.warpscout_modal_via_label());
+
+		it('starts a cascade through the WARP search route: Native, free address, Kernel disabled', async () => {
+			await openCreate(viaWarp());
+			const d = within(drawer());
+			expect(viaField().textContent).toContain('WARP HEL');
+			expect(d.getByLabelText<HTMLInputElement>('Native WG').checked).toBe(true);
+			expect(d.getByLabelText<HTMLInputElement>('Kernel AWG').disabled).toBe(true);
+			// Первый свободный адрес: .2 и .3 заняты.
+			expect(addressField().value).toBe('172.16.0.4');
+			expect(d.getByLabelText<HTMLInputElement>(m.warpscout_field_name()).value).toBe('WARP-in-WARP HEL');
+
+			// Напрямую: адрес и имя возвращаются к аккаунту, Kernel снова доступен.
+			await fireEvent.click(viaField());
+			await fireEvent.click(screen.getByRole('option', { name: m.warpscout_modal_via_direct() }));
+			expect(addressField().value).toBe('172.16.0.2');
+			expect(d.getByLabelText<HTMLInputElement>(m.warpscout_field_name()).value).toBe('WARP HEL');
+			expect(d.getByLabelText<HTMLInputElement>('Kernel AWG').disabled).toBe(false);
+		});
+
+		it('blocks Create when the chosen WARP route disappears and when it comes back under Kernel AWG', async () => {
+			const st = await openCreate(viaWarp());
+			const d = within(drawer());
+			expect(submit().disabled).toBe(false);
+
+			st.ws!.routes = [];
+			await tick();
+			expect(d.getByText(m.warpscout_modal_via_lost())).toBeTruthy();
+			expect(submit().disabled).toBe(true);
+
+			// Без маршрута Kernel доступен; маршрут вернулся — Kernel с каскадом запрещён.
+			await fireEvent.click(d.getByLabelText<HTMLInputElement>('Kernel AWG'));
+			st.ws!.routes = [warpRoute];
+			await tick();
+			expect(d.queryByText(m.warpscout_modal_via_lost())).toBeNull();
+			expect(d.getByText(m.warpscout_modal_via_kernel_warn())).toBeTruthy();
+			expect(submit().disabled).toBe(true);
+		});
+
+		it('sends «the same account» when it is turned on', async () => {
+			api.warpscoutApply.mockResolvedValue({ tunnel: KERNEL_TARGET, accountReused: true });
+			await openCreate();
+			await fireEvent.click(within(drawer()).getByLabelText<HTMLInputElement>(m.warpscout_reuse_acct_create()));
+			await fireEvent.click(submit());
+			await waitFor(() => expect(api.warpscoutApply).toHaveBeenCalledWith(expect.objectContaining({ reuseAccount: true })));
+			await waitFor(() =>
+				expect(get(notifications).some((n) => n.message === m.warpscout_created_reused_ok({ name: 'WARP HEL' }))).toBe(true),
+			);
+		});
+
 		it('asks before discarding edits and closes without a question when untouched', async () => {
 			await openCreate();
 			await fireEvent.click(within(drawer()).getByRole('button', { name: m.common_cancel() }));
@@ -593,6 +685,18 @@ describe('WarpSearchSection', () => {
 			await screen.findByRole('dialog');
 			expect(swapSubmit().disabled).toBe(true);
 			expect(within(drawer()).getByText(m.warpscout_swap_native_wg_incompatible())).toBeTruthy();
+		});
+
+		it('warns that the tunnel keeps its name when auto-rename is off', async () => {
+			await mount(
+				withHits([hit()], {
+					config: { profileMode: 'single', profiles: [], awg: dtls, autoRename: false },
+				}),
+				[KERNEL_TARGET],
+			);
+			await fireEvent.click(btn(m.freevpn_hit_swap()));
+			await screen.findByRole('dialog');
+			expect(within(drawer()).getByText(m.warpscout_swap_autorename_off({ name: 'WARP HEL' }))).toBeTruthy();
 		});
 
 		it('swaps with the autopilot turned on', async () => {
@@ -651,6 +755,7 @@ describe('WarpSearchSection', () => {
 			await fireEvent.click(btn(m.freevpn_hit_swap()));
 			await screen.findByRole('dialog');
 			expect(drawer().textContent).toContain('22–88');
+			expect(drawer().textContent).toContain('gosuslugi.ru');
 			await fireEvent.click(within(drawer()).getByRole('button', { name: m.warpscout_swap_btn() }));
 			await waitFor(() => expect(api.warpscoutApply).toHaveBeenCalledTimes(2));
 			expect(api.warpscoutApply).toHaveBeenLastCalledWith(

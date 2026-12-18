@@ -241,9 +241,9 @@
 						· {formatElapsed(elapsedMs)}
 					</span>
 					{#if running && !manualOwner}
-						<Badge state="ok" uppercase>{m.warpscout_badge_auto_scan()}</Badge>
+						<Badge state="off" uppercase>{m.warpscout_badge_auto_scan()}</Badge>
 					{:else if running}
-						<Badge state="ok" uppercase>{m.warpscout_badge_scanning()}</Badge>
+						<Badge state="off" uppercase>{m.warpscout_badge_scanning()}</Badge>
 					{:else if scan.aborted}
 						<Badge state="warn" uppercase>{m.warpscout_badge_stopped()}</Badge>
 					{:else if scan.total > 0 && !scan.error}
