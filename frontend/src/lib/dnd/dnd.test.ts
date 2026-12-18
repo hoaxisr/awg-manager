@@ -79,4 +79,28 @@ describe('lib/dnd', () => {
 		pointer(window, 'pointerup', 50, 170);
 		expect(onDrop).not.toHaveBeenCalled();
 	});
+
+	it('указатель в зазоре между карточками колонки сохраняет текущую цель', () => {
+		const col = document.createElement('div');
+		const c1 = document.createElement('div');
+		const c2 = document.createElement('div');
+		col.append(c1, c2);
+		document.body.append(col);
+		col.getBoundingClientRect = () => rect(300, 0, 200, 300);
+		c1.getBoundingClientRect = () => rect(300, 0, 200, 100);
+		c2.getBoundingClientRect = () => rect(300, 150, 200, 100);
+		const dc = droppable(col, { data: 'col', scope: 't', inside: true });
+		const d1 = droppable(c1, { data: 'c1', scope: 't' });
+		const d2 = droppable(c2, { data: 'c2', scope: 't' });
+		cleanup.push(() => dc.destroy(), () => d1.destroy(), () => d2.destroy());
+		pointer(handle, 'pointerdown', 10, 10);
+		pointer(window, 'pointermove', 350, 60);
+		expect(dnd_state.target).toBe('c1');
+		pointer(window, 'pointermove', 350, 125);
+		expect(dnd_state.target).toBe('c1');
+		expect(col.lastElementChild?.classList.contains('awgm-dnd-slot')).toBe(false);
+		pointer(window, 'pointermove', 350, 280);
+		expect(dnd_state.target).toBe('col');
+		pointer(window, 'pointerup', 350, 280);
+	});
 });
