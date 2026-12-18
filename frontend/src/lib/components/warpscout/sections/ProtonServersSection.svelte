@@ -14,7 +14,6 @@
 
 	let { st }: Props = $props();
 
-	let busy = $state(false);
 	let mode = $state<WarpTargetMode>('native');
 	let viaKey = $state('');
 	let autopilot = $state(true);
@@ -45,7 +44,7 @@
 			const via = mode === 'native' && ix > 0 ? { viaMode: viaKey.slice(0, ix) as WarpTargetMode, viaId: viaKey.slice(ix + 1) } : {};
 			req = { action: 'create', provider: 'proton', endpoint: srv.endpoint, mode, enableAutopilot: autopilot, ...via };
 		}
-		busy = true;
+		st.protonBusy = true;
 		try {
 			await api.warpscoutApply(req);
 			notifications.success(req.action === 'create' ? m.proton_created() : m.proton_switched());
@@ -53,7 +52,7 @@
 		} catch (e) {
 			notifications.error(warpErrorMessage(e));
 		} finally {
-			busy = false;
+			st.protonBusy = false;
 		}
 	}
 </script>
@@ -104,7 +103,7 @@
 						<td class="col-load">{srv.load ? `${srv.load}%` : '—'}</td>
 						<td class="col-ping">{srv.pingMs ? m.warpscout_ms({ ms: srv.pingMs }) : '—'}</td>
 						<td class="col-act">
-							<Button size="sm" variant={current ? 'ghost' : 'secondary'} disabled={busy || current} onclick={() => apply(srv)}>
+							<Button size="sm" variant={current ? 'ghost' : 'secondary'} disabled={st.protonBusy || current} onclick={() => apply(srv)}>
 								{current ? m.proton_current() : tunnel ? m.proton_switch() : m.proton_create()}
 							</Button>
 						</td>

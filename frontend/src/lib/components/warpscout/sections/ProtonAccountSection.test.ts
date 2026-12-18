@@ -14,11 +14,13 @@ const api = vi.hoisted(() => ({
 	protonRefresh: vi.fn(),
 	protonPing: vi.fn(),
 	protonDelete: vi.fn(),
+	warpscoutApply: vi.fn(),
 }));
 vi.mock('$lib/api/client', () => ({ api }));
 
 import { createFreeVpnState, type FreeVpnState } from '../freeVpnState.svelte';
 import ProtonAccountSection from './ProtonAccountSection.svelte';
+import ProtonServersSection from './ProtonServersSection.svelte';
 
 const KEY = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789=';
 
@@ -123,6 +125,30 @@ describe('ProtonAccountSection', () => {
 		await fireEvent.click(btn(m.freevpn_proton_ping_link()));
 		await waitFor(() => expect(api.protonPing).toHaveBeenCalledTimes(1));
 		expect(get(notifications).some((n) => n.message === m.proton_pinged())).toBe(true);
+	});
+
+	it('shares one lock with the servers section: no request starts while another runs', async () => {
+		let finishPing!: () => void;
+		api.protonPing.mockReturnValue(new Promise<void>((r) => (finishPing = r)));
+		api.warpscoutTargets.mockResolvedValue([]);
+		const st = mount();
+		render(ProtonServersSection, { st });
+		const create = () => screen.getAllByRole<HTMLButtonElement>('button', { name: m.proton_create() });
+
+		await fireEvent.click(btn(m.freevpn_proton_ping_link()));
+		await waitFor(() => expect(create().every((b) => b.disabled)).toBe(true));
+		finishPing();
+		await waitFor(() => expect(create().every((b) => !b.disabled)).toBe(true));
+
+		let finishApply!: () => void;
+		api.warpscoutApply.mockReturnValue(new Promise<void>((r) => (finishApply = r)));
+		await fireEvent.click(create()[0]);
+		await waitFor(() => expect(btn(m.freevpn_proton_ping_link()).disabled).toBe(true));
+		expect(btn(m.freevpn_proton_refresh_link()).disabled).toBe(true);
+		expect(btn(m.freevpn_proton_replace_link()).disabled).toBe(true);
+		expect(btn(m.common_delete()).disabled).toBe(true);
+		finishApply();
+		await waitFor(() => expect(btn(m.freevpn_proton_ping_link()).disabled).toBe(false));
 	});
 
 	it('blocks delete while a Proton tunnel exists', () => {

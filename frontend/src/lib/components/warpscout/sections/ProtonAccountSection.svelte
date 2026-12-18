@@ -17,7 +17,6 @@
 
 	let { st, replacing = $bindable(false) }: Props = $props();
 
-	let busy = $state(false);
 	let confirmDelete = $state(false);
 	let editingRoute = $state(false);
 
@@ -33,7 +32,7 @@
 	});
 
 	async function run(action: () => Promise<unknown>, okMessage: string): Promise<void> {
-		busy = true;
+		st.protonBusy = true;
 		try {
 			await action();
 			notifications.success(okMessage);
@@ -42,7 +41,7 @@
 		} catch (e) {
 			notifications.error(warpErrorMessage(e));
 		} finally {
-			busy = false;
+			st.protonBusy = false;
 			confirmDelete = false;
 		}
 	}
@@ -97,22 +96,22 @@
 				<button
 					type="button"
 					class="kv-link"
-					disabled={busy}
+					disabled={st.protonBusy}
 					onclick={() => run(() => api.protonRefresh(), m.proton_refreshed())}
 				>
 					{m.freevpn_proton_refresh_link()}
 				</button>
 			{/if}
-			<button type="button" class="kv-link" disabled={busy} onclick={() => run(() => api.protonPing(), m.proton_pinged())}>
+			<button type="button" class="kv-link" disabled={st.protonBusy} onclick={() => run(() => api.protonPing(), m.proton_pinged())}>
 				{m.freevpn_proton_ping_link()}
 			</button>
-			<button type="button" class="kv-link" disabled={busy} onclick={() => (replacing = !replacing)}>
+			<button type="button" class="kv-link" disabled={st.protonBusy} onclick={() => (replacing = !replacing)}>
 				{replacing ? m.freevpn_proton_replace_cancel() : m.freevpn_proton_replace_link()}
 			</button>
 			<button
 				type="button"
 				class="kv-link kv-link-danger"
-				disabled={busy || !!tunnel}
+				disabled={st.protonBusy || !!tunnel}
 				onclick={() => (confirmDelete = true)}
 			>
 				{m.common_delete()}
@@ -122,7 +121,7 @@
 
 	{#if !account || replacing}
 		<ProtonConnectForm
-			{busy}
+			busy={st.protonBusy}
 			onconnect={() => run(() => api.protonConnect(true), m.proton_connected())}
 			onimport={(confs) => run(() => api.protonImport(confs), m.proton_imported())}
 		/>
@@ -135,7 +134,7 @@
 	message={m.proton_delete_confirm()}
 	confirmLabel={m.common_delete()}
 	variant="danger"
-	{busy}
+	busy={st.protonBusy}
 	onConfirm={() => run(() => api.protonDelete(), m.proton_deleted())}
 	onClose={() => (confirmDelete = false)}
 />
