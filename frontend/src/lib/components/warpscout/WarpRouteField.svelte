@@ -85,7 +85,7 @@
 	{#key failures}
 		<Dropdown
 			label={m.freevpn_route_label()}
-			hint={m.warpscout_route_pop_hint()}
+			help={m.warpscout_route_pop_hint()}
 			value={selected}
 			{options}
 			disabled={st.saving}

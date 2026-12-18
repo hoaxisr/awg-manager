@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { Dropdown } from '$lib/components/ui';
+	import { Dropdown, FieldHint } from '$lib/components/ui';
 	import type { DropdownOption } from '$lib/components/ui';
 	import type { WarpProfile, WarpTargetMode, WarpTunnelRef } from '$lib/types/warpscout';
 	import WarpFiltersEditor from './WarpFiltersEditor.svelte';
@@ -92,16 +92,23 @@
 				bind:value={profile.failThreshold}
 			/>
 		</label>
-		<label class="num-field" title={m.warpscout_cooldown_tip()}>
-			<span>{m.warpscout_cooldown_sec()}</span>
+		<div class="num-field">
+			<span class="field-label-row">
+				<label for={`${idPrefix}-cooldown`}>{m.warpscout_cooldown_sec()}</label>
+				<FieldHint
+					text={m.warpscout_cooldown_tip()}
+					ariaLabel={m.ui_field_help_aria({ label: m.warpscout_cooldown_sec() })}
+				/>
+			</span>
 			<input
+				id={`${idPrefix}-cooldown`}
 				class="field-input mono"
 				type="number"
 				min={LIMITS.cooldownSec.min}
 				max={LIMITS.cooldownSec.max}
 				bind:value={profile.cooldownSec}
 			/>
-		</label>
+		</div>
 	</div>
 
 	<div class="editor-filters">
@@ -137,10 +144,20 @@
 		min-width: 0;
 	}
 	.field-col span,
-	.num-field span {
+	.num-field > span,
+	.num-field label {
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+	/* Подпись с «?»: вид берёт у .num-field, а не у глобального стиля label. */
+	.num-field label {
+		min-width: 0;
+		font: inherit;
+		color: inherit;
+	}
+	.num-field > .field-label-row {
+		overflow: visible;
 	}
 	.editor-filters {
 		padding-top: 0.55rem;

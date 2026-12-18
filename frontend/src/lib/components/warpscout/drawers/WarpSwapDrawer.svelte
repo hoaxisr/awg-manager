@@ -88,7 +88,13 @@
 	}
 </script>
 
-<WarpDrawerShell title={m.warpscout_modal_swap_title()} {dirty} locked={applying} {onclose}>
+<WarpDrawerShell
+	title={m.warpscout_modal_swap_title()}
+	description={m.freevpn_drawer_desc_swap()}
+	{dirty}
+	locked={applying}
+	{onclose}
+>
 	<div class="drawer-form">
 		<p class="kv-desc">
 			{m.warpscout_modal_new_ep()} <span class="kv-mono">{hit.endpoint}</span>
@@ -130,6 +136,7 @@
 		<Toggle
 			checked={autopilot}
 			size="sm"
+			spinner="none"
 			label={m.warpscout_enable_auto_swap()}
 			onchange={(v) => (autopilot = v)}
 		/>

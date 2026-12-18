@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { Badge, Button, ConfirmModal, RadioGroup, RowMenu, RowMenuItem, Toggle } from '$lib/components/ui';
+	import { Badge, Button, ConfirmModal, FieldHint, RadioGroup, RowMenu, RowMenuItem, Toggle } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpConfig, WarpProfileMode } from '$lib/types/warpscout';
 	import WarpProfileDrawer from '../drawers/WarpProfileDrawer.svelte';
@@ -100,15 +100,21 @@
 			controlled
 			onchange={(mode) => void saveWith((c) => setProfileMode(c, mode))}
 		/>
-		<label class="check-row" title={m.warpscout_autorename_tip()}>
-			<input
-				type="checkbox"
-				checked={config.autoRename !== false}
-				disabled={st.saving}
-				onchange={changeAutoRename}
+		<span class="field-label-row">
+			<label class="check-row">
+				<input
+					type="checkbox"
+					checked={config.autoRename !== false}
+					disabled={st.saving}
+					onchange={changeAutoRename}
+				/>
+				{m.warpscout_autorename_toggle()}
+			</label>
+			<FieldHint
+				text={m.warpscout_autorename_tip()}
+				ariaLabel={m.ui_field_help_aria({ label: m.warpscout_autorename_toggle() })}
 			/>
-			{m.warpscout_autorename_toggle()}
-		</label>
+		</span>
 
 		<div class="kv-actions">
 			<Button onclick={() => (editing = null)}>{m.freevpn_add_profile()}</Button>

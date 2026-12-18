@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { Button } from '$lib/components/ui';
+	import { Button, FieldHint } from '$lib/components/ui';
 
 	interface Props {
 		busy: boolean;
@@ -59,10 +59,15 @@
 
 	<section class="block">
 		<b>{m.proton_custom_title()}</b>
-		<div class="field-hint">{m.proton_custom_hint()}</div>
 		<input bind:this={fileInputEl} type="file" accept=".conf,.txt" multiple class="file-hidden" onchange={onFiles} />
 		<div class="head-row">
-			<label class="field-label" for="proton-confs">{m.proton_custom_paste()}</label>
+			<span class="field-label-row">
+				<label class="field-label" for="proton-confs">{m.proton_custom_paste()}</label>
+				<FieldHint
+					text={m.proton_custom_hint()}
+					ariaLabel={m.ui_field_help_aria({ label: m.proton_custom_paste() })}
+				/>
+			</span>
 			<Button size="sm" variant="ghost" disabled={busy} onclick={() => fileInputEl?.click()}>
 				{m.warpscout_import_file_btn()}
 			</Button>

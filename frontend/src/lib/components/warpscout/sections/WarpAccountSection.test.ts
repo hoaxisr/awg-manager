@@ -31,6 +31,7 @@ vi.mock('$lib/api/client', () => ({ api }));
 
 import { createFreeVpnState, type FreeVpnState } from '../freeVpnState.svelte';
 import WarpAccountSection from './WarpAccountSection.svelte';
+import { expectDrawerDescription, expectFieldHelp } from '../fieldHelp.test-helper';
 
 function account(over: Partial<WarpAccount> = {}): WarpAccount {
 	return {
@@ -172,6 +173,29 @@ describe('WarpAccountSection', () => {
 		await fireEvent.click(screen.getByRole('button', { name: m.common_save() }));
 		await waitFor(() => expect(api.warpscoutSetAddress).toHaveBeenCalledWith('172.16.0.3'));
 		await waitFor(() => expect(screen.queryByLabelText(m.warpscout_acct_ipv4())).toBeNull());
+	});
+
+	it('describes the drawers and hides field explanations behind «?»', async () => {
+		mount();
+		await fireEvent.click(link(m.freevpn_acct_change_address()));
+		await screen.findByLabelText(m.warpscout_acct_ipv4());
+		expectDrawerDescription(m.freevpn_acct_change_address(), m.freevpn_drawer_desc_address());
+		await expectFieldHelp(m.warpscout_acct_ipv4(), m.warpscout_ipv4_hint());
+		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+		await fireEvent.click(link(m.freevpn_acct_license_link()));
+		await screen.findByRole('dialog');
+		expectDrawerDescription(m.freevpn_acct_license_link(), m.freevpn_drawer_desc_license());
+		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+		await fireEvent.click(link(m.freevpn_acct_alt_link()));
+		await screen.findByRole('dialog');
+		expectDrawerDescription(m.warpscout_alt_modal_title(), m.freevpn_drawer_desc_alt());
+		await expectFieldHelp(m.warpscout_import_paste_label(), m.warpscout_import_hint());
+		await fireEvent.click(screen.getByRole('button', { name: m.warpscout_alt_tab_proxy() }));
+		await expectFieldHelp(m.warpscout_proxy_url_label(), m.warpscout_proxy_hint());
 	});
 
 	it('asks to discard edits on Cancel and keeps the editor on "stay"', async () => {

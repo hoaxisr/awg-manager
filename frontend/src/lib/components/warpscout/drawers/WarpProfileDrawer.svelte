@@ -117,6 +117,7 @@
 
 <WarpDrawerShell
 	title={isNew ? m.freevpn_profile_new_title() : m.freevpn_profile_title()}
+	description={m.freevpn_drawer_desc_profile()}
 	{dirty}
 	locked={st.saving || askResetStats}
 	{onclose}

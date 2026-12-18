@@ -224,7 +224,13 @@
 	}
 </script>
 
-<WarpDrawerShell title={m.warpscout_awg_pop_title()} {dirty} locked={st.saving} {onclose}>
+<WarpDrawerShell
+	title={m.warpscout_awg_pop_title()}
+	description={m.freevpn_drawer_desc_obf()}
+	{dirty}
+	locked={st.saving}
+	{onclose}
+>
 	<div class="awg-drawer-content">
 		<Tabs {tabs} active={tab} onchange={(id) => (tab = id as TabId)} />
 
@@ -241,6 +247,7 @@
 
 			<Dropdown
 				label={m.warpscout_awg_sig_label()}
+				help={awg.signatureProfile === 'custom' ? m.warpscout_awg_custom_hint() : m.warpscout_awg_hint()}
 				value={awg.signatureProfile}
 				options={signatureOptions}
 				fullWidth
@@ -251,6 +258,7 @@
 				<div class="sig-domain-box">
 					<Dropdown
 						label={m.warpscout_awg_domain_label()}
+						help={awg.signatureHostPreset === 'custom' ? m.warpscout_awg_domain_custom_hint() : undefined}
 						value={awg.signatureHostPreset ?? 'default'}
 						options={domainPresetOptions}
 						fullWidth
@@ -267,7 +275,6 @@
 							value={awg.signatureDomain ?? ''}
 							oninput={(e) => onSignatureDomainInput((e.currentTarget as HTMLInputElement).value)}
 						/>
-						<p class="pop-hint">{m.warpscout_awg_domain_custom_hint()}</p>
 						{#if !customDomainValid}
 							<p class="fj-err">{m.warpscout_awg_domain_invalid()}</p>
 						{/if}
@@ -367,10 +374,6 @@
 					</p>
 				{/if}
 			</div>
-
-			<p class="pop-hint">
-				{awg.signatureProfile === 'custom' ? m.warpscout_awg_custom_hint() : m.warpscout_awg_hint()}
-			</p>
 		</div>
 
 		<div class:tab-hidden={tab !== 'findjunk'}>

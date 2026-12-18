@@ -4,6 +4,7 @@ import { get } from 'svelte/store';
 import { notifications } from '$lib/stores/notifications';
 import { m } from '$lib/i18n';
 import type { ProtonServer, WarpScoutState, WarpTunnelRef } from '$lib/types/warpscout';
+import { expectFieldHelp } from '../fieldHelp.test-helper';
 
 const api = vi.hoisted(() => ({
 	warpscoutState: vi.fn(),
@@ -122,6 +123,13 @@ describe('ProtonServersSection', () => {
 		);
 		await waitFor(() => expect(get(notifications).some((n) => n.message === m.proton_created())).toBe(true));
 		await waitFor(() => expect(api.warpscoutTargets).toHaveBeenCalled());
+	});
+
+	it('hides the WARP route explanation behind «?» and lines the autopilot up with the fields', async () => {
+		mount([warp], servers);
+		await expectFieldHelp(m.proton_create_via(), m.proton_via_hint());
+		const row = screen.getByLabelText<HTMLInputElement>(m.proton_create_autopilot()).closest('.toggle-group');
+		expect(row?.querySelector('.toggle-spinner-slot')).toBeNull();
 	});
 
 	it('native create through a WARP tunnel sends viaMode and viaId', async () => {

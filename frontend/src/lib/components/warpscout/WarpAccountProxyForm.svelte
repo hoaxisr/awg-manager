@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { Input } from '$lib/components/ui';
+	import { FieldHint, Input } from '$lib/components/ui';
 
 	interface Props {
 		proxyUrl: string;
@@ -17,14 +17,19 @@
 	}: Props = $props();
 </script>
 
-<div class="field-hint">{m.warpscout_proxy_hint()}</div>
 {#if accountKeyInUseBy.trim()}
 	<p class="field-callout-warn">{m.warpscout_acct_key_in_use_warn({ name: accountKeyInUseBy })}</p>
 {:else if accountKeyCheckError.trim()}
 	<p class="field-callout-warn">{m.warpscout_acct_key_check_err({ err: accountKeyCheckError })}</p>
 {/if}
 <div class="alt-field">
-	<label class="field-label" for="warp-proxy-url">{m.warpscout_proxy_url_label()}</label>
+	<span class="field-label-row">
+		<label class="field-label" for="warp-proxy-url">{m.warpscout_proxy_url_label()}</label>
+		<FieldHint
+			text={m.warpscout_proxy_hint()}
+			ariaLabel={m.ui_field_help_aria({ label: m.warpscout_proxy_url_label() })}
+		/>
+	</span>
 	<Input
 		id="warp-proxy-url"
 		type="text"

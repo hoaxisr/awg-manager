@@ -45,7 +45,13 @@
 	}
 </script>
 
-<WarpDrawerShell title={m.freevpn_acct_license_link()} {dirty} locked={busy} {onclose}>
+<WarpDrawerShell
+	title={m.freevpn_acct_license_link()}
+	description={m.freevpn_drawer_desc_license()}
+	{dirty}
+	locked={busy}
+	{onclose}
+>
 	{#if hasToken}
 		<form class="drawer-form" onsubmit={bind}>
 			<label class="field-label" for="warp-license">{m.warpscout_license_label()}</label>

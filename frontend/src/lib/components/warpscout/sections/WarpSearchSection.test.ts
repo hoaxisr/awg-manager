@@ -47,6 +47,7 @@ vi.mock('$app/navigation', () => ({ goto: nav.goto }));
 
 import { createFreeVpnState, type FreeVpnState } from '../freeVpnState.svelte';
 import WarpSearchSection from './WarpSearchSection.svelte';
+import { expectDrawerDescription, expectFieldHelp } from '../fieldHelp.test-helper';
 
 const ACCOUNT: WarpAccount = {
 	id: 'dev-1',
@@ -160,6 +161,26 @@ describe('WarpSearchSection', () => {
 
 			expect(btn(m.common_stop()).disabled).toBe(false);
 			expect(screen.queryByRole('button', { name: m.freevpn_search_start() })).toBeNull();
+		});
+
+		it('hides field explanations behind «?» at the labels', async () => {
+			await mount();
+			expect(screen.getByLabelText<HTMLInputElement>(m.freevpn_search_count()).closest('[title]')).toBeNull();
+			await expectFieldHelp(m.freevpn_route_label(), m.warpscout_route_pop_hint());
+			await expectFieldHelp(m.freevpn_search_count(), m.warpscout_limit_title());
+			await openSettings();
+			expect(screen.queryByText('0 = ∞')).toBeNull();
+			await expectFieldHelp(m.warpscout_max_rtt(), m.warpscout_max_rtt_hint());
+			await fireEvent.click(screen.getByLabelText<HTMLInputElement>(m.warpscout_adaptive_label()));
+			expect(screen.getByLabelText<HTMLInputElement>(m.warpscout_search_seconds()).closest('[title]')).toBeNull();
+			await expectFieldHelp(m.warpscout_search_seconds(), m.warpscout_search_seconds_hint());
+		});
+
+		it('lines the filter toggles up with the fields: no spinner slot before the switch', async () => {
+			await mount();
+			await openSettings();
+			const row = screen.getByLabelText<HTMLInputElement>(m.warpscout_require_tg()).closest('.toggle-group');
+			expect(row?.querySelector('.toggle-spinner-slot')).toBeNull();
 		});
 
 		it('summarises the active filters next to the settings link', async () => {
@@ -651,6 +672,14 @@ describe('WarpSearchSection', () => {
 			expect(submit().disabled).toBe(true);
 		});
 
+		it('describes the drawer and hides field explanations behind «?»', async () => {
+			await openCreate(viaWarp());
+			expectDrawerDescription(m.warpscout_modal_create_title(), m.freevpn_drawer_desc_create());
+			await expectFieldHelp(m.warpscout_modal_via_label(), m.warpscout_modal_via_hint({ name: 'WARP HEL' }));
+			await expectFieldHelp(m.warpscout_reuse_acct_create(), m.warpscout_reuse_acct_hint());
+			expect(drawer().querySelector('.toggle-spinner-slot')).toBeNull();
+		});
+
 		it('sends «the same account» when it is turned on', async () => {
 			api.warpscoutApply.mockResolvedValue({ tunnel: KERNEL_TARGET, accountReused: true });
 			await openCreate();
@@ -692,6 +721,8 @@ describe('WarpSearchSection', () => {
 			);
 			await fireEvent.click(btn(m.freevpn_hit_swap()));
 			await screen.findByRole('dialog', { name: m.warpscout_modal_swap_title() });
+			expectDrawerDescription(m.warpscout_modal_swap_title(), m.freevpn_drawer_desc_swap());
+			expect(drawer().querySelector('.toggle-spinner-slot')).toBeNull();
 			expect(drawer().textContent).toContain('Jc 5');
 			expect(drawer().textContent).toContain('24');
 			expect(drawer().textContent).toContain('105');

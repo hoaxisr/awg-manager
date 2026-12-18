@@ -73,11 +73,17 @@
 		/>
 		{#if mode === 'native'}
 			<div class="via">
-				<Dropdown label={m.proton_create_via()} value={viaKey} options={viaOptions} fullWidth onchange={(v) => (viaKey = v)} />
-				<p class="kv-muted">{m.proton_via_hint()}</p>
+				<Dropdown
+					label={m.proton_create_via()}
+					help={m.proton_via_hint()}
+					value={viaKey}
+					options={viaOptions}
+					fullWidth
+					onchange={(v) => (viaKey = v)}
+				/>
 			</div>
 		{/if}
-		<Toggle checked={autopilot} size="sm" label={m.proton_create_autopilot()} onchange={(v) => (autopilot = v)} />
+		<Toggle checked={autopilot} size="sm" spinner="none" label={m.proton_create_autopilot()} onchange={(v) => (autopilot = v)} />
 	{/if}
 
 	<div class="proton-table-wrap">

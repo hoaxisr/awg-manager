@@ -88,6 +88,7 @@
 
 <WarpDrawerShell
 	title={m.warpscout_alt_modal_title()}
+	description={m.freevpn_drawer_desc_alt()}
 	{dirty}
 	locked={busy || confirmImport || confirmProxyRegister}
 	{onclose}

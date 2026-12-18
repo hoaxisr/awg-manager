@@ -195,7 +195,13 @@
 	}
 </script>
 
-<WarpDrawerShell title={m.warpscout_modal_create_title()} {dirty} locked={applying} {onclose}>
+<WarpDrawerShell
+	title={m.warpscout_modal_create_title()}
+	description={m.freevpn_drawer_desc_create()}
+	{dirty}
+	locked={applying}
+	{onclose}
+>
 	<div class="drawer-form">
 		<p class="kv-desc">
 			{m.warpscout_modal_node()} <span class="kv-mono">{hit.endpoint}</span>
@@ -216,18 +222,14 @@
 			<p class="field-callout-warn">{m.warpscout_modal_via_lost()}</p>
 		{/if}
 		{#if warpRoutes.length > 0}
-			<div class="stack">
-				<Dropdown
-					label={m.warpscout_modal_via_label()}
-					value={viaKey}
-					options={viaOptions}
-					fullWidth
-					onchange={onViaChange}
-				/>
-				{#if viaRoute}
-					<p class="kv-muted">{m.warpscout_modal_via_hint({ name: viaRoute.label || viaRoute.name })}</p>
-				{/if}
-			</div>
+			<Dropdown
+				label={m.warpscout_modal_via_label()}
+				help={viaRoute ? m.warpscout_modal_via_hint({ name: viaRoute.label || viaRoute.name }) : undefined}
+				value={viaKey}
+				options={viaOptions}
+				fullWidth
+				onchange={onViaChange}
+			/>
 		{/if}
 		<div class="stack">
 			<Input
@@ -297,14 +299,16 @@
 		<Toggle
 			checked={autopilot}
 			size="sm"
+			spinner="none"
 			label={m.warpscout_enable_auto_create()}
 			onchange={(v) => (autopilot = v)}
 		/>
 		<Toggle
 			checked={reuseAccount}
 			size="sm"
+			spinner="none"
 			label={m.warpscout_reuse_acct_create()}
-			hint={m.warpscout_reuse_acct_hint()}
+			help={m.warpscout_reuse_acct_hint()}
 			onchange={(v) => (reuseAccount = v)}
 		/>
 	</div>

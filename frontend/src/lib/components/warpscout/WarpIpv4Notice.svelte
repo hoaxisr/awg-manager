@@ -11,13 +11,11 @@
 		/** Известные туннели и занятые IPv4-адреса роутера. */
 		targets: WarpTunnelRef[];
 		usedIpv4: string[];
-		/** Подсказка, когда адрес корректен и свободен. */
-		hint?: string;
 		/** Пользователь выбрал предложенный свободный адрес. */
 		onsuggest: (ip: string) => void;
 	}
 
-	let { value, targets, usedIpv4, hint = '', onsuggest }: Props = $props();
+	let { value, targets, usedIpv4, onsuggest }: Props = $props();
 
 	const valid = $derived(parseTunnelIpv4(value) !== null);
 	const conflict = $derived(findTunnelIpv4Conflict(value, targets, usedIpv4));
@@ -46,16 +44,9 @@
 			</Button>
 		</div>
 	{/if}
-{:else if hint}
-	<span class="ipv4-hint">{hint}</span>
 {/if}
 
 <style>
-	.ipv4-hint {
-		font-size: 0.69rem;
-		color: var(--color-text-muted);
-		line-height: 1.3;
-	}
 	.ipv4-msg {
 		display: flex;
 		align-items: flex-start;

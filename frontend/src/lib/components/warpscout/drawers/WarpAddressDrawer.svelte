@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button, Input } from '$lib/components/ui';
+	import { Button, FieldHint, Input } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpAccount, WarpTunnelRef } from '$lib/types/warpscout';
 	import WarpIpv4Notice from '../WarpIpv4Notice.svelte';
@@ -47,9 +47,21 @@
 	}
 </script>
 
-<WarpDrawerShell title={m.freevpn_acct_change_address()} {dirty} locked={busy} {onclose}>
+<WarpDrawerShell
+	title={m.freevpn_acct_change_address()}
+	description={m.freevpn_drawer_desc_address()}
+	{dirty}
+	locked={busy}
+	{onclose}
+>
 	<form class="drawer-form" onsubmit={save}>
-		<label class="field-label" for="warp-acct-ipv4">{m.warpscout_acct_ipv4()}</label>
+		<span class="field-label-row">
+			<label class="field-label" for="warp-acct-ipv4">{m.warpscout_acct_ipv4()}</label>
+			<FieldHint
+				text={m.warpscout_ipv4_hint()}
+				ariaLabel={m.ui_field_help_aria({ label: m.warpscout_acct_ipv4() })}
+			/>
+		</span>
 		<Input
 			id="warp-acct-ipv4"
 			type="text"
@@ -62,7 +74,6 @@
 			{value}
 			{targets}
 			{usedIpv4}
-			hint={m.warpscout_ipv4_hint()}
 			onsuggest={(ip) => (value = ip)}
 		/>
 	</form>

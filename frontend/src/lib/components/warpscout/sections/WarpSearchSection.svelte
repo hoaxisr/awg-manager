@@ -2,7 +2,7 @@
 	import { Play, Square } from 'lucide-svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Badge, Button, RadioGroup } from '$lib/components/ui';
+	import { Badge, Button, FieldHint, RadioGroup } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpExportRequest, WarpHit, WarpScanStatus } from '$lib/types/warpscout';
 	import WarpCreateDrawer from '../drawers/WarpCreateDrawer.svelte';
@@ -180,8 +180,14 @@
 				onchange={(v) => (st.scanFilters.protocol = v)}
 			/>
 			<WarpRouteField {st} />
-			<div class="count-field" title={m.warpscout_limit_title()}>
-				<label class="field-label" for="warp-search-count">{m.freevpn_search_count()}</label>
+			<div class="count-field">
+				<span class="field-label-row">
+					<label class="field-label" for="warp-search-count">{m.freevpn_search_count()}</label>
+					<FieldHint
+						text={m.warpscout_limit_title()}
+						ariaLabel={m.ui_field_help_aria({ label: m.freevpn_search_count() })}
+					/>
+				</span>
 				<input
 					id="warp-search-count"
 					class="field-input"

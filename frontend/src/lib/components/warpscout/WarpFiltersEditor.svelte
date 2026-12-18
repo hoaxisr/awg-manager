@@ -1,8 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
-	import { SegmentedControl, Toggle } from '$lib/components/ui';
-	import type { SegmentedOption } from '$lib/components/ui';
+	import { FieldHint, RadioGroup, Toggle } from '$lib/components/ui';
 	import type { WarpFilters, WarpProtocol } from '$lib/types/warpscout';
 	import ChipCodesEditor from './ChipCodesEditor.svelte';
 	import { LIMITS, QUICK_COLOS } from './warpscoutUi';
@@ -26,7 +25,7 @@
 		actions,
 	}: Props = $props();
 
-	const protocolOptions = $derived<SegmentedOption<WarpProtocol>[]>([
+	const protocolOptions = $derived<{ value: WarpProtocol; label: string }[]>([
 		{ value: 'awg', label: m.warpscout_proto_awg_full() },
 		{ value: 'wg', label: 'WireGuard' },
 	]);
@@ -36,18 +35,14 @@
 	<div class="filters-grid" class:no-proto={hideProtocol || proton}>
 		{#if !hideProtocol && !proton}
 			<div class="field field-proto">
-				<div class="field-head">
-					<span class="ws-label">{m.warpscout_proto_label()}</span>
-				</div>
-				<div class="seg-wrap">
-					<SegmentedControl
-						value={filters.protocol}
-						options={protocolOptions}
-						ariaLabel={m.warpscout_proto_label()}
-						{disabled}
-						onchange={(v) => (filters.protocol = v)}
-					/>
-				</div>
+				<RadioGroup
+					label={m.warpscout_proto_label()}
+					name={`${idPrefix}-protocol`}
+					value={filters.protocol}
+					options={protocolOptions}
+					{disabled}
+					onchange={(v) => (filters.protocol = v)}
+				/>
 			</div>
 		{/if}
 
@@ -83,8 +78,13 @@
 
 		<div class="field field-rtt">
 			<div class="field-head">
-				<label class="ws-label" for={`${idPrefix}-rtt`}>{m.warpscout_max_rtt()}</label>
-				<span class="hint" title={m.warpscout_max_rtt_hint()}>0 = ∞</span>
+				<span class="field-label-row">
+					<label class="ws-label" for={`${idPrefix}-rtt`}>{m.warpscout_max_rtt()}</label>
+					<FieldHint
+						text={m.warpscout_max_rtt_hint()}
+						ariaLabel={m.ui_field_help_aria({ label: m.warpscout_max_rtt() })}
+					/>
+				</span>
 			</div>
 			<input
 				id={`${idPrefix}-rtt`}
@@ -94,7 +94,6 @@
 				max={LIMITS.maxRttMs.max}
 				step="10"
 				placeholder="0"
-				title={m.warpscout_max_rtt_hint()}
 				bind:value={filters.maxRttMs}
 				{disabled}
 			/>
@@ -107,6 +106,7 @@
 				<Toggle
 					checked={filters.requireTelegram}
 					size="sm"
+					spinner="none"
 					label={m.warpscout_require_tg()}
 					{disabled}
 					onchange={(v) => (filters.requireTelegram = v)}
@@ -115,6 +115,7 @@
 					<Toggle
 						checked={Boolean(filters.adaptive)}
 						size="sm"
+						spinner="none"
 						label={m.warpscout_adaptive_label()}
 						{disabled}
 						onchange={(v) => {
@@ -125,12 +126,14 @@
 						}}
 					/>
 					{#if filters.adaptive}
-						<label
-							class="budget-field"
-							for={`${idPrefix}-search-sec`}
-							title={m.warpscout_search_seconds_hint()}
-						>
-							<span class="ws-label">{m.warpscout_search_seconds()}</span>
+						<span class="budget-field">
+							<span class="field-label-row">
+								<label class="ws-label" for={`${idPrefix}-search-sec`}>{m.warpscout_search_seconds()}</label>
+								<FieldHint
+									text={m.warpscout_search_seconds_hint()}
+									ariaLabel={m.ui_field_help_aria({ label: m.warpscout_search_seconds() })}
+								/>
+							</span>
 							<input
 								id={`${idPrefix}-search-sec`}
 								class="field-input compact mono budget-input"
@@ -142,7 +145,7 @@
 								bind:value={filters.searchSeconds}
 								{disabled}
 							/>
-						</label>
+						</span>
 					{/if}
 				{/if}
 			</div>
@@ -198,24 +201,12 @@
 		flex-wrap: nowrap;
 		min-height: 1.125rem;
 	}
-	.seg-wrap {
-		align-self: flex-start;
-		max-width: 100%;
-	}
 	.ws-label {
 		font-size: 0.73rem;
 		font-weight: 500;
 		color: var(--color-text-secondary);
 		line-height: 1.2;
 		white-space: nowrap;
-	}
-	.hint {
-		font-size: 0.68rem;
-		color: var(--color-text-muted);
-		font-family: var(--font-mono);
-		line-height: 1.2;
-		white-space: nowrap;
-		flex-shrink: 0;
 	}
 	.mono {
 		font-family: var(--font-mono);
@@ -273,10 +264,6 @@
 		.filters-grid.no-proto .field-iata {
 			order: unset;
 			grid-column: auto;
-		}
-		.seg-wrap {
-			align-self: stretch;
-			width: 100%;
 		}
 		.bar-actions {
 			width: 100%;

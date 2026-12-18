@@ -5,6 +5,8 @@
 
 	interface Props {
 		title: string;
+		/** Короткое пояснение под заголовком окна. */
+		description: string;
 		/** Есть несохранённые правки: закрытие спросит «Отменить изменения?». */
 		dirty: boolean;
 		/** Идёт запрос или открыто подтверждение поверх окна: закрыть окно нельзя. */
@@ -15,7 +17,7 @@
 		actions: Snippet<[cancel: () => void]>;
 	}
 
-	let { title, dirty, locked = false, onclose, children, actions }: Props = $props();
+	let { title, description, dirty, locked = false, onclose, children, actions }: Props = $props();
 
 	let askDiscard = $state(false);
 	let marker = $state<HTMLElement | null>(null);
@@ -44,7 +46,7 @@
 	}
 </script>
 
-<SideDrawer open {title} onClose={requestClose}>
+<SideDrawer open {title} {description} onClose={requestClose}>
 	<span hidden bind:this={marker}></span>
 	{@render children()}
 	{#snippet footer()}

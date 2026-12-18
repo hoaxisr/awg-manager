@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { Button } from '$lib/components/ui';
+	import { Button, FieldHint } from '$lib/components/ui';
 
 	interface Props {
 		raw: string;
@@ -22,7 +22,6 @@
 	}
 </script>
 
-<div class="field-hint">{m.warpscout_import_hint()}</div>
 <input
 	bind:this={fileInputEl}
 	type="file"
@@ -31,7 +30,13 @@
 	onchange={onFileSelected}
 />
 <div class="alt-head-row">
-	<label class="field-label" for="warp-import-raw">{m.warpscout_import_paste_label()}</label>
+	<span class="field-label-row">
+		<label class="field-label" for="warp-import-raw">{m.warpscout_import_paste_label()}</label>
+		<FieldHint
+			text={m.warpscout_import_hint()}
+			ariaLabel={m.ui_field_help_aria({ label: m.warpscout_import_paste_label() })}
+		/>
+	</span>
 	<Button size="sm" variant="ghost" disabled={busy} onclick={() => fileInputEl?.click()}>
 		{m.warpscout_import_file_btn()}
 	</Button>

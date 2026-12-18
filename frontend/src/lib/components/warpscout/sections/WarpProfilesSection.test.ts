@@ -38,6 +38,7 @@ vi.mock('$lib/api/client', () => ({ api }));
 
 import { createFreeVpnState, type FreeVpnState } from '../freeVpnState.svelte';
 import WarpProfilesSection from './WarpProfilesSection.svelte';
+import { expectDrawerDescription, expectFieldHelp } from '../fieldHelp.test-helper';
 
 function profile(id: string, over: Partial<WarpProfile> = {}): WarpProfile {
 	return {
@@ -215,6 +216,28 @@ describe('WarpProfilesSection', () => {
 		await waitFor(() => expect(within(dialog()).getByText('100%')).toBeTruthy(), { timeout: 2000 });
 		expect(st.ws?.stats?.[0].checksOk).toBe(20);
 		expect(intervalInput().value).toBe('90');
+	});
+
+	it('hides the auto-rename explanation behind «?»', async () => {
+		await mount();
+		expect(screen.getByLabelText<HTMLInputElement>(m.warpscout_autorename_toggle()).closest('[title]')).toBeNull();
+		await expectFieldHelp(m.warpscout_autorename_toggle(), m.warpscout_autorename_tip());
+	});
+
+	it('describes the editor, explains fields behind «?» and picks the protocol with radios', async () => {
+		await mount();
+		await fireEvent.click(screen.getByRole('button', { name: 'WARP B' }));
+		expectDrawerDescription(m.freevpn_profile_title(), m.freevpn_drawer_desc_profile());
+		await expectFieldHelp(m.warpscout_cooldown_sec(), m.warpscout_cooldown_tip());
+		await expectFieldHelp(m.warpscout_max_rtt(), m.warpscout_max_rtt_hint());
+		expect(within(dialog()).queryByText('0 = ∞')).toBeNull();
+
+		const proto = within(dialog()).getByRole('radiogroup', { name: m.warpscout_proto_label() });
+		expect(within(proto).getByLabelText<HTMLInputElement>(m.warpscout_proto_awg_full()).checked).toBe(true);
+		await fireEvent.click(within(proto).getByLabelText<HTMLInputElement>('WireGuard'));
+		await fireEvent.click(saveBtn());
+		await waitFor(() => expect(api.warpscoutSaveConfig).toHaveBeenCalledTimes(1));
+		expect(sent().profiles[1].filters.protocol).toBe('wg');
 	});
 
 	it('saves the edited profile replacing only it and closes the editor', async () => {

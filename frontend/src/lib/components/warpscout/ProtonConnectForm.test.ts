@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { m } from '$lib/i18n';
 import ProtonConnectForm from './ProtonConnectForm.svelte';
+import { expectFieldHelp } from './fieldHelp.test-helper';
 
 afterEach(cleanup);
 
@@ -14,6 +16,11 @@ describe('ProtonConnectForm', () => {
 		expect(btn.hasAttribute('disabled')).toBe(false);
 		await fireEvent.click(btn);
 		expect(onconnect).toHaveBeenCalledOnce();
+	});
+
+	it('прячет пояснение к своим конфигам за «?»', async () => {
+		render(ProtonConnectForm, { busy: false, onconnect: vi.fn(), onimport: vi.fn() });
+		await expectFieldHelp(m.proton_custom_paste(), m.proton_custom_hint());
 	});
 
 	it('делит вставку на конфиги по [Interface]', async () => {

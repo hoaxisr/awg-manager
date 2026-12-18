@@ -45,6 +45,7 @@ vi.mock('$app/navigation', () => ({ goto: nav.goto }));
 
 import { createFreeVpnState, type FreeVpnState } from '../freeVpnState.svelte';
 import WarpObfuscationSection from './WarpObfuscationSection.svelte';
+import { expectDrawerDescription, expectFieldHelp } from '../fieldHelp.test-helper';
 
 const BASE_AWG: WarpAWGParams = {
 	signatureProfile: 'sip',
@@ -260,6 +261,16 @@ describe('WarpObfuscationSection', () => {
 		expect(saveBtn().disabled).toBe(true);
 		await fireEvent.input(pad, { target: { value: '10-100' } });
 		expect(saveBtn().disabled).toBe(false);
+	});
+
+	it('describes the editor and hides field explanations behind «?»', async () => {
+		mount();
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		expectDrawerDescription(m.warpscout_awg_pop_title(), m.freevpn_drawer_desc_obf());
+		await expectFieldHelp(m.warpscout_awg_sig_label(), m.warpscout_awg_hint());
+		await fireEvent.click(screen.getByLabelText(m.warpscout_awg_domain_label()));
+		await fireEvent.click(screen.getByRole('option', { name: /custom|свой|Свой/i }));
+		await expectFieldHelp(m.warpscout_awg_domain_label(), m.warpscout_awg_domain_custom_hint());
 	});
 
 	it('blocks Save on invalid custom domains', async () => {
