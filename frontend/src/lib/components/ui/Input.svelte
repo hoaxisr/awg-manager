@@ -129,8 +129,10 @@
   /* ndw: field-frame/ndwu-form-field.component.scss — плавающая подпись на рамке (floating label, gray-50) */
   .field-label {
     position: absolute;
+    display: inline-flex;
+    align-items: center;
     top: 0;
-    left: 6px;
+    left: 10px;
     z-index: 1;
     transform: translateY(-50%);
     padding: 0 2px;
@@ -166,19 +168,20 @@
     align-items: stretch;
   }
 
-  /* ndw: field-frame/ndwu-form-field.tokens.scss + size L: 32px, padding 6/8, radius-M, 12px */
+  /* Поле как в интерфейсе роутера (диалоги «Connection Settings»): белое,
+     рамка 1px, радиус 3px, высота 40px, подпись на верхней рамке. */
   .input-control {
     width: 100%;
     box-sizing: border-box;
-    height: 32px;
+    height: 40px;
     background: var(--ndwu-color-gray-0);
     border: 1px solid var(--ndwu-color-gray-20);
-    border-radius: 6px;
+    border-radius: 3px;
     color: var(--ndwu-color-gray-80);
     font: inherit;
-    font-size: 12px;
-    padding: 6px 8px;
-    line-height: 17px;
+    font-size: 14px;
+    padding: 0 12px;
+    line-height: 20px;
     transition: border-color var(--t-fast) ease;
   }
 
@@ -233,6 +236,6 @@
     color: var(--color-text-muted);
   }
   .hint-error {
-    color: var(--color-error);
+    color: var(--ndwu-color-red-40);
   }
 </style>
