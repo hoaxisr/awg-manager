@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { MoreVertical } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
 	import { Badge, Button } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
@@ -129,16 +128,20 @@
 						</span>
 					</td>
 					<td class="col-menu">
-						<!-- Переключатель с aria-expanded: IconButton его не умеет, поэтому кнопка своя. -->
+						<!-- Вид — общий .row-menu-btn (как в RowMenu); row-more-btn — метка для WarpHitRowMenu. -->
 						<button
 							type="button"
-							class="row-more-btn"
+							class="row-menu-btn row-more-btn"
 							aria-label={m.warpscout_row_more_aria()}
 							title={m.warpscout_row_more_aria()}
 							aria-expanded={rowMenuHit?.endpoint === h.endpoint}
 							onclick={(e) => toggleRowMenu(h, e)}
 						>
-							<MoreVertical size={16} aria-hidden="true" />
+							<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+								<circle cx="8" cy="3" r="1.4" />
+								<circle cx="8" cy="8" r="1.4" />
+								<circle cx="8" cy="13" r="1.4" />
+							</svg>
 						</button>
 					</td>
 				</tr>
@@ -235,29 +238,6 @@
 		display: inline-flex;
 		gap: 8px;
 	}
-	.row-more-btn {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 28px;
-		height: 28px;
-		padding: 0;
-		border: 1px solid transparent;
-		border-radius: 6px;
-		background: transparent;
-		color: var(--color-text-muted);
-		cursor: pointer;
-	}
-	.row-more-btn:hover,
-	.row-more-btn[aria-expanded='true'] {
-		background: var(--color-bg-hover);
-		color: var(--color-text-primary);
-	}
-	.row-more-btn:focus-visible {
-		outline: 2px solid var(--color-accent);
-		outline-offset: 2px;
-	}
-
 	/* Телефон — как у TunnelTable: строка = [две линии | ⋮], кнопки действий третьей линией. */
 	@media (max-width: 760px) {
 		.hits-table-wrap {
