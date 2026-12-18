@@ -1,16 +1,14 @@
 <script lang="ts">
-	import { Copy } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
-	import { IconButton } from '$lib/components/ui';
+	import { Badge, Button } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import type { WarpHit } from '$lib/types/warpscout';
-	import WarpHitActions from './WarpHitActions.svelte';
 	import WarpHitRowMenu from './WarpHitRowMenu.svelte';
 	import { countryFlag, latencyTone, signatureProfileLabel } from './warpscoutUi';
 
 	interface Props {
-		/** Уже отсортированные результаты: первая строка получает метку TOP. */
+		/** Уже отсортированные результаты: первая строка получает метку «лучший». */
 		hits: WarpHit[];
 		showTgCol?: boolean;
 		oncreate: (h: WarpHit) => void;
@@ -74,76 +72,77 @@
 </script>
 
 <div class="hits-table-wrap">
-	<table class="hits">
+	<table class="kv-table" aria-label={m.freevpn_search_title()}>
 		<thead>
 			<tr>
 				<th>Endpoint</th>
 				<th>{m.warpscout_col_location()}</th>
-				<th class="r">{m.warpscout_col_latency()}</th>
-				{#if showTgCol}<th class="c hide-xs">TG</th>{/if}
-				<th></th>
+				<th>{m.warpscout_col_latency()}</th>
+				{#if showTgCol}<th>Telegram</th>{/if}
+				<th class="col-actions"></th>
+				<th class="col-menu"></th>
 			</tr>
 		</thead>
 		<tbody>
 			{#each hits as h, i (h.endpoint)}
 				{@const tone = latencyTone(h.pingMs)}
-				<tr class:top-hit={i === 0}>
-					<td class="mono cell-ep">
-						<span class="ep">
-							{#if i === 0}<span class="top-badge">TOP</span>{/if}
-							<span>{h.endpoint}</span>
-							<IconButton
-								ariaLabel={m.warpscout_copy_ep_aria()}
-								title={m.common_copy()}
-								onclick={() => copyEndpoint(h.endpoint)}
+				<tr>
+					<td class="col-ep">
+						<span class="ep-cell">
+							<span class="ep">{h.endpoint}</span>
+							{#if i === 0}<Badge state="ok">{m.freevpn_hit_best()}</Badge>{/if}
+						</span>
+					</td>
+					<td class="col-geo">
+						{#if h.loc}<span class="flag">{countryFlag(h.loc)}</span>{/if}
+						<span class="colo">{h.colo || h.loc || '—'}</span>
+						{#if h.colo && h.loc}<span class="sub">· {h.loc}</span>{/if}
+						{#if h.awg}
+							<span
+								class="sub awg"
+								title={`${signatureProfileLabel(h.awg.signatureProfile)} · Jc ${h.awg.jc} · ${h.awg.jmin}–${h.awg.jmax}${h.awg.generatedDomain ? ` · ${h.awg.generatedDomain}` : ''}`}
 							>
-								<Copy size={12} />
-							</IconButton>
-						</span>
-					</td>
-					<td class="cell-geo">
-						<span class="geo">
-							{#if h.loc}<span class="flag">{countryFlag(h.loc)}</span>{/if}
-							<span class="mono colo-cell">{h.colo || h.loc || '—'}</span>
-							{#if h.colo && h.loc}<span class="mono muted">· {h.loc}</span>{/if}
-							{#if h.awg}
-								{@const awgLabel = h.awg.generatedDomain || signatureProfileLabel(h.awg.signatureProfile)}
-								<span
-									class="awg-pill mono"
-									title={`${signatureProfileLabel(h.awg.signatureProfile)} · Jc ${h.awg.jc} · ${h.awg.jmin}–${h.awg.jmax}${h.awg.generatedDomain ? ` · ${h.awg.generatedDomain}` : ''}`}
-								>
-									{awgLabel}
-								</span>
-							{/if}
-						</span>
-					</td>
-					<td
-						class="r mono cell-lat"
-						title={h.handshakeMs > 0 ? m.warpscout_handshake_tip({ ms: h.handshakeMs }) : undefined}
-					>
-						{#if h.pingMs > 0}
-							<span class="lat-pill {tone}">
-								<span class="lat-dot"></span>
-								{m.warpscout_ms({ ms: h.pingMs })}
+								{h.awg.generatedDomain || signatureProfileLabel(h.awg.signatureProfile)}
 							</span>
-						{:else}
-							—
 						{/if}
 					</td>
+					<td
+						class="col-lat lat-{tone}"
+						title={h.handshakeMs > 0 ? m.warpscout_handshake_tip({ ms: h.handshakeMs }) : undefined}
+					>
+						{h.pingMs > 0 ? m.warpscout_ms({ ms: h.pingMs }) : '—'}
+					</td>
 					{#if showTgCol}
-						<td class="c hide-xs cell-tg">
-							{#if h.tgOk}<span class="ok">✓</span>{:else}<span class="muted">—</span>{/if}
+						<td class="col-tg">
+							{#if h.tgOk}<span class="tg-ok">✓</span>{:else}<span class="sub">—</span>{/if}
 						</td>
 					{/if}
-					<td class="actions-cell">
-						<WarpHitActions
-							hit={h}
-							menuOpen={rowMenuHit?.endpoint === h.endpoint}
-							{oncreate}
-							{onswap}
-							{onexport}
-							ontogglemenu={toggleRowMenu}
-						/>
+					<td class="col-actions">
+						<span class="actions">
+							<Button size="sm" title={m.warpscout_create_tunnel_tip()} onclick={() => oncreate(h)}>
+								{m.freevpn_hit_create()}
+							</Button>
+							<Button size="sm" title={m.warpscout_swap_ep_tip()} onclick={() => onswap(h)}>
+								{m.freevpn_hit_swap()}
+							</Button>
+						</span>
+					</td>
+					<td class="col-menu">
+						<!-- Вид — общий .row-menu-btn (как в RowMenu); row-more-btn — метка для WarpHitRowMenu. -->
+						<button
+							type="button"
+							class="row-menu-btn row-more-btn"
+							aria-label={m.warpscout_row_more_aria()}
+							title={m.warpscout_row_more_aria()}
+							aria-expanded={rowMenuHit?.endpoint === h.endpoint}
+							onclick={(e) => toggleRowMenu(h, e)}
+						>
+							<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+								<circle cx="8" cy="3" r="1.4" />
+								<circle cx="8" cy="8" r="1.4" />
+								<circle cx="8" cy="13" r="1.4" />
+							</svg>
+						</button>
 					</td>
 				</tr>
 			{/each}
@@ -161,213 +160,107 @@
 />
 
 <style>
+	/* Вид таблицы — общий .kv-table; здесь только прокрутка, колонки и телефонная раскладка. */
 	.hits-table-wrap {
-		max-height: 22rem;
+		max-height: 32rem;
 		overflow: auto;
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
 	}
-	.hits {
-		width: 100%;
-		border-collapse: collapse;
-		font-size: 0.78rem;
-	}
-	.hits th {
+	th {
 		position: sticky;
 		top: 0;
 		z-index: 1;
-		text-align: left;
-		font-weight: 500;
-		font-size: 0.7rem;
-		color: var(--color-text-muted);
-		padding: 0.38rem 0.55rem;
-		background: var(--color-bg-secondary);
-		border-bottom: 1px solid var(--color-border);
+	}
+	.col-ep,
+	.col-lat,
+	.col-tg,
+	.col-actions,
+	.col-menu {
 		white-space: nowrap;
 	}
-	.hits td {
-		padding: 0.32rem 0.55rem;
-		border-bottom: 1px solid var(--color-border);
-		color: var(--color-text-primary);
-		white-space: nowrap;
-		vertical-align: middle;
-	}
-	.hits tr:last-child td {
-		border-bottom: 0;
-	}
-	.hits tr.top-hit td {
-		background: color-mix(in srgb, var(--color-accent-tint) 45%, transparent);
-	}
-	.hits tr:hover td {
-		background: var(--color-bg-hover);
-	}
-	.top-badge {
+	.ep-cell {
 		display: inline-flex;
 		align-items: center;
-		padding: 0.05rem 0.32rem;
-		border-radius: 4px;
-		font-family: var(--font-sans);
-		font-size: 0.62rem;
-		font-weight: 700;
-		letter-spacing: 0.03em;
-		background: var(--color-accent-tint);
-		color: var(--color-accent);
-		border: 1px solid var(--color-accent-border);
-	}
-	.colo-cell {
-		font-weight: 600;
-	}
-	.geo {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.28rem;
-		flex-wrap: wrap;
-	}
-	.awg-pill {
-		display: inline-block;
-		vertical-align: middle;
-		max-width: 9.5rem;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		padding: 0.04rem 0.35rem;
-		border-radius: 999px;
-		border: 1px solid var(--color-border);
-		background: var(--color-bg-tertiary);
-		color: var(--color-text-secondary);
-		font-size: 0.66rem;
-		line-height: 1.3;
-	}
-	.lat-pill {
-		display: inline-flex;
-		align-items: center;
-		justify-content: flex-end;
-		gap: 0.32rem;
-		font-weight: 600;
-	}
-	.lat-dot {
-		width: 6px;
-		height: 6px;
-		border-radius: 50%;
-		background: var(--color-text-muted);
-	}
-	.lat-pill.ok {
-		color: var(--latency-color-ok, var(--color-success));
-	}
-	.lat-pill.ok .lat-dot {
-		background: var(--latency-color-ok, var(--color-success));
-	}
-	.lat-pill.slow {
-		color: var(--latency-color-slow, var(--color-warning));
-	}
-	.lat-pill.slow .lat-dot {
-		background: var(--latency-color-slow, var(--color-warning));
-	}
-	.lat-pill.fail {
-		color: var(--latency-color-fail, var(--color-error));
-	}
-	.lat-pill.fail .lat-dot {
-		background: var(--latency-color-fail, var(--color-error));
-	}
-	.r {
-		text-align: right !important;
-	}
-	.c {
-		text-align: center !important;
+		gap: 8px;
 	}
 	.ep {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.32rem;
+		font-family: var(--font-mono);
+		font-size: 13px;
 	}
-	.actions-cell {
-		width: 1%;
+	.colo {
+		font-weight: 500;
 	}
-	.ok {
-		color: var(--color-success);
-		font-weight: 600;
-	}
-	.muted {
+	.sub {
 		color: var(--color-text-muted);
 	}
-	.mono {
-		font-family: var(--font-mono);
+	.awg {
+		display: inline-block;
+		max-width: 10rem;
+		margin-left: 4px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		vertical-align: bottom;
+		white-space: nowrap;
+		font-size: 12px;
 	}
-
-	@media (max-width: 580px) {
-		.hide-xs {
-			display: none;
-		}
+	.lat-ok {
+		color: var(--latency-color-ok, var(--color-success));
 	}
-
-	@media (max-width: 600px) {
+	.lat-slow {
+		color: var(--latency-color-slow, var(--color-warning));
+	}
+	.lat-fail {
+		color: var(--latency-color-fail, var(--color-error));
+	}
+	.tg-ok {
+		color: var(--color-success);
+	}
+	.col-actions,
+	.col-menu {
+		width: 1%;
+		text-align: right;
+	}
+	.actions {
+		display: inline-flex;
+		gap: 8px;
+	}
+	/* Телефон — как у TunnelTable: строка = [две линии | ⋮], кнопки действий третьей линией. */
+	@media (max-width: 760px) {
 		.hits-table-wrap {
 			max-height: none;
 			overflow: visible;
 		}
-		.hits thead {
-			display: none;
-		}
-		.hits,
-		.hits tbody {
-			display: block;
-			width: 100%;
-		}
-		.hits tbody tr {
-			display: grid;
-			grid-template-columns: minmax(0, 1fr) auto;
+		tbody tr {
+			grid-template-columns: minmax(0, 1fr) auto auto;
 			grid-template-areas:
-				'ep lat'
-				'geo tg'
-				'actions actions';
-			align-items: center;
-			gap: 0.35rem 0.5rem;
-			padding: 0.65rem 0.7rem;
-			border-bottom: 1px solid var(--color-border);
+				'ep lat menu'
+				'geo tg menu'
+				'actions actions actions';
 		}
-		.hits tbody tr:last-child {
-			border-bottom: 0;
-		}
-		/* Строка — сетка с отступами: фон на ячейках оставлял бы полосы между ними. */
-		.hits tr.top-hit {
-			background: color-mix(in srgb, var(--color-accent-tint) 45%, transparent);
-		}
-		.hits tr:hover {
-			background: var(--color-bg-hover);
-		}
-		.hits tr.top-hit td,
-		.hits tr:hover td {
-			background: transparent;
-		}
-		.hits td {
-			border-bottom: 0;
-			padding: 0;
-			min-width: 0;
-			white-space: normal;
-		}
-		.hits td.cell-ep {
+		.col-ep {
 			grid-area: ep;
 		}
-		.hits td.cell-geo {
+		.col-geo {
 			grid-area: geo;
+			font-size: 12px;
+			color: var(--color-text-muted);
 		}
-		.hits td.cell-lat {
+		.col-lat {
 			grid-area: lat;
-			justify-self: end;
-			white-space: nowrap;
 		}
-		.hits td.cell-tg {
+		.col-tg {
 			grid-area: tg;
-			display: block;
-			justify-self: end;
-			font-size: 0.72rem;
+			font-size: 12px;
 		}
-		.hits td.actions-cell {
+		.col-menu {
+			grid-area: menu;
+		}
+		.col-actions {
 			grid-area: actions;
-			width: 100%;
-			padding-top: 0.25rem;
+			width: auto;
+			padding-top: 4px;
+			text-align: left;
 		}
-		.ep {
+		.actions {
 			flex-wrap: wrap;
 		}
 	}

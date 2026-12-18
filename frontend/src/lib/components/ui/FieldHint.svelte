@@ -41,9 +41,20 @@
 		open = false;
 	}
 
+	// Esc снимает только подсказку. Перехват на window раньше всех и полная
+	// остановка: Modal слушает Esc на window и иначе закрылся бы тем же нажатием.
 	function closeOnEscape(e: KeyboardEvent) {
-		if (e.key === 'Escape') open = false;
+		if (e.key !== 'Escape') return;
+		e.preventDefault();
+		e.stopImmediatePropagation();
+		open = false;
 	}
+
+	$effect(() => {
+		if (!open) return;
+		window.addEventListener('keydown', closeOnEscape, true);
+		return () => window.removeEventListener('keydown', closeOnEscape, true);
+	});
 
 	function reposition() {
 		if (!open || !triggerEl) return;
@@ -97,7 +108,7 @@
 	});
 </script>
 
-<svelte:window onclick={closeOnOutside} onkeydown={closeOnEscape} />
+<svelte:window onclick={closeOnOutside} />
 
 <span class="param-help" bind:this={rootEl}>
 	<button

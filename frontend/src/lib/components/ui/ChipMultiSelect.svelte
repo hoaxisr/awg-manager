@@ -314,11 +314,17 @@
         flex-wrap: wrap;
         gap: 0.3rem;
         align-items: center;
-        padding: 0.35rem 0.45rem;
-        background: var(--bg-secondary);
-        border: 1px solid var(--border);
-        border-radius: 4px;
-        min-height: 2rem;
+        box-sizing: border-box;
+        padding: 0.35rem 0.6rem;
+        /* Рамка как у полей роутера (Input/Dropdown). */
+        background: var(--ndwu-color-gray-0);
+        border: 1px solid var(--ndwu-color-gray-20);
+        border-radius: 3px;
+        min-height: 40px;
+        transition: border-color var(--t-fast) ease;
+    }
+    .chips:focus-within {
+        border-color: var(--ndwu-color-brand-50);
     }
     .chips-placeholder {
         color: var(--text-muted);

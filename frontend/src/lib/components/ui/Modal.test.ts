@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import Modal from './Modal.svelte';
+import modalSource from './Modal.svelte?raw';
+import { phoneBlock, ruleFor } from '$lib/test-utils/cssRules';
 
 // Слушатель Esc у Modal висит на window и живёт всё время жизни компонента,
 // а не пока окно открыто. Значит один Esc физически приходит в КАЖДУЮ
@@ -87,5 +89,33 @@ describe('Modal: width prop', () => {
 		const card = document.body.querySelector<HTMLElement>('.modal-card');
 		expect(card).not.toBeNull();
 		expect(card?.style.maxWidth).toBe('');
+	});
+});
+
+describe('Modal: router-style editor window', () => {
+	it('shows the description right under the title and names the dialog by its own title', async () => {
+		render(Modal, { props: { open: true, title: 'Нижняя', onclose: vi.fn() } });
+		render(Modal, {
+			props: { open: true, title: 'Профиль', description: 'Как проверяется туннель.', variant: 'editor', onclose: vi.fn() },
+		});
+		await tick();
+
+		const dialogs = [...document.body.querySelectorAll<HTMLElement>('[role="dialog"]')];
+		const titles = dialogs.map((d) => document.getElementById(d.getAttribute('aria-labelledby')!)?.textContent);
+		expect(titles).toEqual(['Нижняя', 'Профиль']);
+		const heading = dialogs[1].querySelector('h3')!;
+		expect(heading.nextElementSibling?.textContent).toBe('Как проверяется туннель.');
+		expect(dialogs[1].querySelector('.modal-card')?.classList.contains('modal-editor')).toBe(true);
+		expect(dialogs[0].querySelector('.modal-card')?.classList.contains('modal-editor')).toBe(false);
+	});
+
+	it('editor: 24px bold title and a full-screen window on a phone', async () => {
+		render(Modal, { props: { open: true, title: 'Профиль', variant: 'editor', onclose: vi.fn() } });
+		await tick();
+		const card = document.body.querySelector('.modal-card');
+		const title = ruleFor(modalSource, '.modal-editor .modal-header h3', card?.querySelector('h3'));
+		expect(title).toMatch(/font-size:\s*24px[\s\S]*font-weight:\s*700/);
+		const phone = ruleFor(phoneBlock(modalSource), '.modal-card.modal-editor', card);
+		expect(phone).toMatch(/max-width:\s*none !important[\s\S]*height:\s*100dvh/);
 	});
 });

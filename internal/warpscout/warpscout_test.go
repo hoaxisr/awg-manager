@@ -593,6 +593,25 @@ func TestManualScan_CollectsSortedHits(t *testing.T) {
 	}
 }
 
+// Движок проверяет параллельно и присылает находок больше maxHits — в снимке
+// остаются только лучшие по пингу.
+func TestManualScan_TrimsHitsToMaxHits(t *testing.T) {
+	s, r, _, _ := newTestService(t)
+	r.hits = []Hit{{Endpoint: "a:1", PingMs: 90}, {Endpoint: "b:2", PingMs: 30}, {Endpoint: "c:3", PingMs: 70},
+		{Endpoint: "d:4", PingMs: 20}, {Endpoint: "e:5", PingMs: 50}}
+	if err := s.StartScan(ScanRequest{Filters: Filters{Protocol: ProtocolWG}, MaxHits: 2}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for s.State().Scan.Running && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	sc := s.State().Scan
+	if sc.Running || len(sc.Hits) != 2 || sc.Hits[0].Endpoint != "d:4" || sc.Hits[1].Endpoint != "b:2" {
+		t.Fatalf("ожидались 2 лучшие находки d:4, b:2: %+v", sc.Hits)
+	}
+}
+
 func TestWatchdog_PostSwapTunnelStoppedOrGetError(t *testing.T) {
 	t.Run("stopped_after_swap", func(t *testing.T) {
 		s, r, tun, pr := newTestService(t)

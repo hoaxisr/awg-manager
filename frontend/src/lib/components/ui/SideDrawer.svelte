@@ -148,13 +148,16 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		gap: 12px;
 		padding: 24px 24px 16px; /* ndw: drawer — разделителей нет */
 	}
 
+	/* Заголовок окна — как у диалогов роутера: крупный и жирный. */
 	.drawer-header h3 {
 		margin: 0;
-		font-size: 14px;
-		font-weight: 600;
+		font-size: 22px;
+		font-weight: 700;
+		line-height: 1.25;
 	}
 
 	.drawer-body {

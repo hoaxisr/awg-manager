@@ -196,6 +196,10 @@
   --awgm-state-warn-fg: #c77700;
   --awgm-state-warn-bg: #fff4e0;
   --awgm-state-warn-border: #f6dfb5;
+  /* Ошибка — из палитры ndw: те же имена токенов дают и светлую, и тёмную тему. */
+  --awgm-state-err-fg: var(--ndwu-color-red-60);
+  --awgm-state-err-bg: var(--ndwu-color-red-10);
+  --awgm-state-err-border: var(--ndwu-color-red-15);
 }
 [data-theme='dark'] {
   --awgm-state-ok-fg: #92eab1;
@@ -1716,16 +1720,17 @@ input.api-key-input {
 }
 
 /* ─── Bare form-control primitives (for inline grid contexts where the Input/Select
-       components' column-layout doesn't fit). Visual styling matches Input.svelte
-       and Select.svelte — keep them in sync if either one changes. ─── */
+       components' column-layout doesn't fit). Colours, border and radius match
+       ui/Input (вид полей роутера); высота и отступы свои — плотные строки
+       панели не должны расти до 40px. ─── */
 .field-input,
 .field-select,
 .field-textarea {
 	width: 100%;
-	background: var(--color-bg-primary);
-	border: 1px solid var(--color-border);
-	border-radius: var(--radius-sm);
-	color: var(--color-text-primary);
+	background: var(--ndwu-color-gray-0);
+	border: 1px solid var(--ndwu-color-gray-20);
+	border-radius: 3px;
+	color: var(--ndwu-color-gray-80);
 	font: inherit;
 	font-size: 13px;
 	padding: 0.4375rem 0.625rem;
@@ -1735,14 +1740,14 @@ input.api-key-input {
 
 .field-input::placeholder,
 .field-textarea::placeholder {
-	color: var(--color-text-muted);
+	color: var(--ndwu-color-gray-40);
 }
 
 .field-input:focus,
 .field-select:focus,
 .field-textarea:focus {
 	outline: none;
-	border-color: var(--color-accent);
+	border-color: var(--ndwu-color-brand-50);
 }
 
 .field-input:disabled,
@@ -1755,7 +1760,7 @@ input.api-key-input {
 .field-input.is-error,
 .field-select.is-error,
 .field-textarea.is-error {
-	border-color: var(--color-error);
+	border-color: var(--ndwu-color-red-40);
 }
 
 .field-input[type="number"] {
@@ -1808,10 +1813,28 @@ input.api-key-input {
 	color: var(--color-error);
 }
 
+/* Мелкая подсказка в окнах «Бесплатных VPN» (обфускация, подбор). */
+.pop-hint {
+	margin: 0;
+	font-size: 0.72rem;
+	line-height: 1.38;
+	color: var(--color-text-muted);
+}
+
 .field-label {
 	font-size: 13px;
 	font-weight: 500;
 	color: var(--color-text-secondary);
+}
+
+/* Подпись поля и значок «?» с пояснением (FieldHint) в одну строку. */
+.field-label-row {
+	display: flex;
+	align-items: center;
+}
+
+.field-label-row > label {
+	margin-bottom: 0;
 }
 
 .field-callout-warn {
@@ -1823,6 +1846,185 @@ input.api-key-input {
 	color: var(--color-warning);
 	background: var(--color-warning-tint);
 	border: 1px solid var(--color-warning-border);
+}
+
+/* ─── Раздел в стиле роутера: заголовок, описание, строки «подпись — значение», ссылки-действия ─── */
+.kv-section {
+	margin-bottom: 24px;
+}
+.kv-title {
+	margin: 0;
+	font-size: 16px;
+	font-weight: 600;
+	color: var(--color-text-primary);
+}
+.kv-desc {
+	margin: 2px 0 8px;
+	font-size: 13px;
+	color: var(--color-text-muted);
+}
+.kv-row {
+	display: grid;
+	grid-template-columns: minmax(7rem, 200px) 1fr;
+	align-items: center;
+	gap: 12px;
+	min-height: 34px;
+	font-size: 14px;
+}
+.kv-label {
+	color: var(--color-text-muted);
+}
+.kv-value {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	min-width: 0;
+	color: var(--color-text-primary);
+}
+.kv-mono {
+	font-family: var(--font-mono);
+	font-size: 13px;
+}
+.kv-muted {
+	font-size: 12px;
+	color: var(--color-text-muted);
+}
+.kv-links {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px 18px;
+	margin-top: 10px;
+}
+/* Ряд кнопок раздела (kv-links — только для ссылок-действий). */
+.kv-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px 10px;
+	margin-top: 10px;
+}
+.kv-link {
+	padding: 0;
+	border: 0;
+	background: none;
+	font: inherit;
+	font-size: 14px;
+	color: var(--color-accent);
+	cursor: pointer;
+}
+.kv-link:hover:not(:disabled) {
+	text-decoration: underline;
+}
+.kv-link:disabled {
+	color: var(--color-text-muted);
+	cursor: not-allowed;
+}
+.kv-link-danger:not(:disabled) {
+	color: var(--color-error);
+}
+/* Пустое состояние раздела: серая плашка с пояснением. */
+.kv-plate {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-top: 16px;
+	padding: 16px;
+	border-radius: 8px;
+	background: var(--color-bg-tertiary);
+	color: var(--color-text-muted);
+	font-size: 14px;
+}
+.kv-plate b {
+	color: var(--color-text-primary);
+	font-weight: 500;
+}
+
+/* Окна-редакторы в стиле роутера: жирный подзаголовок группы полей и ссылка
+   «Показать дополнительные настройки ⌄». */
+.editor-group-title {
+	margin: 10px 0 0;
+	font-size: 16px;
+	font-weight: 700;
+	color: var(--color-text-primary);
+}
+.editor-more {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	align-self: flex-start;
+}
+
+/* Таблица раздела — вид «Туннелей» (TunnelTable). На телефоне строка — сетка:
+   раскладку (grid-template-*) и скрытые колонки задаёт таблица раздела. */
+.kv-table {
+	width: 100%;
+	margin-top: 12px;
+	border-collapse: collapse;
+	font-size: 14px;
+	color: var(--color-text-primary);
+}
+.kv-table th {
+	padding: 8px 12px;
+	text-align: left;
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--color-text-muted);
+	background: var(--color-bg-tertiary);
+	white-space: nowrap;
+}
+.kv-table td {
+	padding: 10px 12px;
+	border-bottom: 1px solid var(--color-border);
+	vertical-align: middle;
+}
+@media (max-width: 760px) {
+	.kv-table thead {
+		display: none;
+	}
+	.kv-table,
+	.kv-table tbody {
+		display: block;
+	}
+	.kv-table tbody tr {
+		display: grid;
+		align-items: center;
+		column-gap: 8px;
+		row-gap: 2px;
+		padding: 8px 12px;
+		border-bottom: 1px solid var(--color-border);
+	}
+	.kv-table td {
+		padding: 0;
+		border: 0;
+		min-width: 0;
+	}
+}
+
+/* Кнопка «⋮» меню строки таблицы: RowMenu и таблицы со своим плавающим меню.
+   Своя кнопка, а не IconButton: aria-expanded/aria-haspopup обязаны стоять на самой кнопке. */
+.row-menu-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--ndwu-color-gray-40);
+	cursor: pointer;
+}
+.row-menu-btn:hover,
+.row-menu-btn[aria-expanded='true'] {
+	background: var(--ndwu-color-brand-5);
+	color: var(--ndwu-color-gray-80);
+}
+.row-menu-btn:focus-visible {
+	outline: 2px solid var(--color-accent);
+	outline-offset: 2px;
 }
 
 /* ─── Chip primitive (filter pills, action pills, level toggles) ─── */

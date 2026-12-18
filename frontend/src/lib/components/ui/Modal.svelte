@@ -21,6 +21,13 @@
     interface Props {
         open: boolean;
         title: string;
+        /** Абзац под заголовком, как в диалогах роутера. */
+        description?: string;
+        /**
+         * `editor` — окно-редактор в стиле роутера: крупный заголовок (24px, 700),
+         * кнопки слева внизу, на телефоне (≤760px) — на весь экран.
+         */
+        variant?: 'default' | 'editor';
         size?: 'sm' | 'md' | 'lg' | 'xl' | 'wide';
         width?: string;
         allowMaximize?: boolean;
@@ -58,6 +65,8 @@
     let {
         open = $bindable(false),
         title,
+        description,
+        variant = 'default',
         size = 'md',
         width,
         bodyLayout = 'default',
@@ -119,6 +128,9 @@
     // Снятие со стека — в teardown эффекта, поэтому размонтирование открытой
     // модалки (её вырезали из разметки) учитывается наравне с закрытием.
     const instanceId = Symbol('modal');
+    // Свой id заголовка у каждого окна: с общим id окно поверх другого
+    // получало бы имя нижнего (aria-labelledby берёт первый в документе).
+    const titleId = `modal-title-${Math.random().toString(36).slice(2, 8)}`;
     $effect(() => {
         if (!open) return;
         openStack.push(instanceId);
@@ -173,9 +185,10 @@
         bind:this={backdropEl}
         use:portal
         class="modal-backdrop"
+        class:modal-editor-backdrop={variant === 'editor'}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="modal-title"
+        aria-labelledby={titleId}
         tabindex="-1"
         onpointerdown={handleBackdropPointerDown}
         onclick={handleBackdropClick}
@@ -183,11 +196,15 @@
     >
         <div
             class="modal-card {sizeClasses[size]}"
+            class:modal-editor={variant === 'editor'}
             style:max-width={width ? `min(${width}, calc(100vw - 2rem))` : undefined}
             role="document"
         >
             <header class="modal-header">
-                <h3 id="modal-title">{title}</h3>
+                <div class="modal-heading">
+                    <h3 id={titleId}>{title}</h3>
+                    {#if description}<p class="modal-desc">{description}</p>{/if}
+                </div>
                 <button
                     class="modal-close"
                     onclick={attemptClose}
@@ -293,6 +310,38 @@
         font-weight: 500;
     }
 
+    .modal-heading {
+        min-width: 0;
+    }
+
+    .modal-desc {
+        margin: 8px 0 0;
+        font-size: 14px;
+        line-height: 1.5;
+        color: var(--text-secondary);
+    }
+
+    /* Окно-редактор как диалоги роутера: крупный заголовок, описание под ним. */
+    .modal-editor .modal-header {
+        align-items: flex-start;
+        padding: 32px 32px 20px;
+    }
+
+    .modal-editor .modal-header h3 {
+        font-size: 24px;
+        font-weight: 700;
+        line-height: 1.25;
+    }
+
+    .modal-editor .modal-body {
+        padding: 6px 32px 16px;
+    }
+
+    .modal-editor .modal-footer {
+        justify-content: flex-start;
+        padding: 8px 32px 32px;
+    }
+
     .modal-close {
         display: flex;
         align-items: center;
@@ -343,6 +392,30 @@
         justify-content: flex-end;
         gap: 0.5rem;
         padding: 8px 24px 24px; /* ndw: modal-footer-gap 8, margin-top 24 */
+    }
+
+    /* Редактор на телефоне — на весь экран. !important перебивает инлайновую
+       ширину из пропа width. */
+    @media (max-width: 760px) {
+        .modal-backdrop.modal-editor-backdrop {
+            padding: 0;
+        }
+        .modal-card.modal-editor {
+            max-width: none !important;
+            height: 100dvh;
+            max-height: 100dvh;
+            border: 0;
+            border-radius: 0;
+        }
+        .modal-editor .modal-header {
+            padding: 20px 16px 12px;
+        }
+        .modal-editor .modal-body {
+            padding: 4px 16px 12px;
+        }
+        .modal-editor .modal-footer {
+            padding: 8px 16px 16px;
+        }
     }
 
     @media (max-width: 640px) {

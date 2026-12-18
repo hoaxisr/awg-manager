@@ -1,7 +1,6 @@
 <script lang="ts">
-	import { Activity, RotateCcw } from 'lucide-svelte';
+	import { Activity } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
-	import { Button } from '$lib/components/ui';
 	import type { WarpCheckSample, WarpProfileStats } from '$lib/types/warpscout';
 	import {
 		buildSparkBars,
@@ -45,8 +44,9 @@
 	}
 </script>
 
-<!-- Мини-дашборд статистики автопилота: KPI, лента проверок, дата-центры -->
+<!-- Статистика автопилота строками «подпись — значение», серия проверок, дата-центры. -->
 <div class="stats-panel">
+	<h4 class="editor-group-title">{m.freevpn_profile_group_stats()}</h4>
 	{#if !hasStats || !stats}
 		<div class="stats-waiting">
 			<Activity size={13} />
@@ -56,88 +56,82 @@
 		{@const slaPct = formatSlaPct(stats.checksOk, stats.checksTotal)}
 		{@const slaRatio = stats.checksTotal > 0 ? stats.checksOk / stats.checksTotal : 1}
 		{@const avgTone = latencyTone(stats.avgLatencyMs)}
-		<div class="kpi-grid">
+		<div>
 			<div
-				class="kpi-tile"
+				class="kv-row"
 				title={m.warpscout_kpi_success_tip({
 					ok: stats.checksOk,
 					total: stats.checksTotal,
 					fail: stats.checksFail,
 				})}
 			>
-				<span class="kpi-label">{m.warpscout_kpi_success()}</span>
-				<span
-					class="kpi-val mono"
-					class:ok={slaRatio >= 0.97}
-					class:warn={slaRatio < 0.97 && slaRatio >= 0.85}
-					class:err={slaRatio < 0.85}
-				>
-					{slaPct}
-				</span>
-				<span class="kpi-sub">{m.warpscout_kpi_ok_ratio({ ok: stats.checksOk, total: stats.checksTotal })}</span>
-			</div>
-
-			<div class="kpi-tile" title={m.warpscout_kpi_ping_tip()}>
-				<span class="kpi-label">{m.warpscout_kpi_avg_ping()}</span>
-				<span class="kpi-val mono {avgTone}">
-					{stats.avgLatencyMs && stats.avgLatencyMs > 0 ? m.warpscout_ms({ ms: stats.avgLatencyMs }) : '—'}
-				</span>
-				<span class="kpi-sub mono">
-					{#if stats.minLatencyMs && stats.maxLatencyMs}
-						{m.warpscout_ms_range({ min: stats.minLatencyMs, max: stats.maxLatencyMs })}
-					{:else}
-						{m.warpscout_kpi_no_samples()}
-					{/if}
+				<span class="kv-label">{m.freevpn_stat_success()}</span>
+				<span class="kv-value">
+					<span
+						class="stat-val"
+						class:ok={slaRatio >= 0.97}
+						class:warn={slaRatio < 0.97 && slaRatio >= 0.85}
+						class:err={slaRatio < 0.85}
+					>
+						{slaPct}
+					</span>
+					<span class="kv-muted">{m.warpscout_kpi_ok_ratio({ ok: stats.checksOk, total: stats.checksTotal })}</span>
 				</span>
 			</div>
-
-			<div class="kpi-tile" title={m.warpscout_kpi_swaps_tip({ ok: stats.swapsOk, fail: stats.swapsFail })}>
-				<span class="kpi-label">{m.warpscout_kpi_swaps()}</span>
-				<span class="kpi-val mono">
-					{stats.swapsOk}
+			<div class="kv-row" title={m.warpscout_kpi_ping_tip()}>
+				<span class="kv-label">{m.freevpn_stat_ping()}</span>
+				<span class="kv-value">
+					<span class="stat-val {avgTone}">
+						{stats.avgLatencyMs && stats.avgLatencyMs > 0 ? m.warpscout_ms({ ms: stats.avgLatencyMs }) : '—'}
+					</span>
+					<span class="kv-muted">
+						{#if stats.minLatencyMs && stats.maxLatencyMs}
+							{m.warpscout_ms_range({ min: stats.minLatencyMs, max: stats.maxLatencyMs })}
+						{:else}
+							{m.warpscout_kpi_no_samples()}
+						{/if}
+					</span>
+				</span>
+			</div>
+			<div class="kv-row" title={m.warpscout_kpi_swaps_tip({ ok: stats.swapsOk, fail: stats.swapsFail })}>
+				<span class="kv-label">{m.freevpn_stat_swaps()}</span>
+				<span class="kv-value">
+					<span class="stat-val">{stats.swapsOk}</span>
 					{#if stats.swapsFail > 0}
-						<span class="kpi-err-inline">{m.warpscout_kpi_err_short({ n: stats.swapsFail })}</span>
+						<span class="stat-val err">{m.warpscout_kpi_err_short({ n: stats.swapsFail })}</span>
 					{/if}
-				</span>
-				<span class="kpi-sub">
-					{stats.checksFail > 0 ? m.warpscout_kpi_fails_count({ n: stats.checksFail }) : m.warpscout_kpi_no_fails()}
+					<span class="kv-muted">
+						{stats.checksFail > 0 ? m.warpscout_kpi_fails_count({ n: stats.checksFail }) : m.warpscout_kpi_no_fails()}
+					</span>
 				</span>
 			</div>
-
 			<div
-				class="kpi-tile"
+				class="kv-row"
 				title={parseGoTime(stats.endpointSince)
 					? m.warpscout_kpi_node_since_tip({ time: formatTime(stats.endpointSince) })
 					: m.warpscout_kpi_node_time_tip()}
 			>
-				<span class="kpi-label">{m.warpscout_kpi_on_node()}</span>
-				<span class="kpi-val mono">{formatUptime(stats.endpointSince || stats.startedAt)}</span>
-				<span class="kpi-sub">
-					{parseGoTime(stats.startedAt)
-						? m.warpscout_kpi_since({ time: formatTime(stats.startedAt) })
-						: m.warpscout_kpi_session()}
+				<span class="kv-label">{m.freevpn_stat_on_node()}</span>
+				<span class="kv-value">
+					<span class="stat-val">{formatUptime(stats.endpointSince || stats.startedAt)}</span>
+					<span class="kv-muted">
+						{parseGoTime(stats.startedAt)
+							? m.warpscout_kpi_since({ time: formatTime(stats.startedAt) })
+							: m.warpscout_kpi_session()}
+					</span>
 				</span>
 			</div>
 		</div>
 
 		<div class="spark-bar-wrap">
-			<div class="spark-header">
-				<span class="spark-caption">
-					{m.warpscout_spark_title()}
-					{#if samples.length > 0}
-						<span class="muted">({samples.length})</span>
-					{:else}
-						<span class="muted">{m.warpscout_spark_collecting()}</span>
-					{/if}
-				</span>
-
-				{#if onreset}
-					<Button size="sm" variant="ghost" title={m.warpscout_reset_stats_tip()} onclick={onreset}>
-						{#snippet iconBefore()}<RotateCcw size={11} />{/snippet}
-						{m.warpscout_reset_btn()}
-					</Button>
+			<span class="spark-caption">
+				{m.warpscout_spark_title()}
+				{#if samples.length > 0}
+					<span class="muted">({samples.length})</span>
+				{:else}
+					<span class="muted">{m.warpscout_spark_collecting()}</span>
 				{/if}
-			</div>
+			</span>
 
 			{#if samples.length > 0}
 				<div class="spark-strip" role="img" aria-label={m.warpscout_spark_aria()}>
@@ -174,6 +168,12 @@
 				</div>
 			{/if}
 		</div>
+
+		{#if onreset}
+			<button type="button" class="kv-link stats-reset" title={m.warpscout_reset_stats_tip()} onclick={onreset}>
+				{m.freevpn_profile_reset_stats()}
+			</button>
+		{/if}
 	{/if}
 </div>
 
@@ -181,92 +181,40 @@
 	.stats-panel {
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
-		padding: 0.5rem 0.75rem 0.6rem;
-		border-top: 1px solid var(--color-border);
-		background: color-mix(in srgb, var(--color-bg-secondary) 55%, transparent);
+		gap: 10px;
 	}
 	.stats-waiting {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.4rem;
-		font-size: 0.73rem;
+		font-size: 13px;
 		color: var(--color-text-muted);
 	}
-	.kpi-grid {
-		display: grid;
-		grid-template-columns: repeat(4, minmax(0, 1fr));
-		gap: 1px;
-		background: var(--color-border);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		overflow: hidden;
-	}
-	.kpi-tile {
-		display: flex;
-		flex-direction: column;
-		gap: 0.08rem;
-		padding: 0.4rem 0.55rem;
-		border-radius: 0;
-		background: var(--color-bg-primary);
-		border: 0;
-		min-width: 0;
-	}
-	.kpi-label {
-		font-size: 0.67rem;
-		font-weight: 500;
-		text-transform: uppercase;
-		letter-spacing: 0.025em;
-		color: var(--color-text-muted);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	.kpi-val {
-		font-size: 0.84rem;
-		font-weight: 700;
+	.stat-val {
+		font-weight: 600;
 		color: var(--color-text-primary);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
 	}
-	.kpi-val.ok {
+	.stat-val.ok {
 		color: var(--latency-color-ok, var(--color-success));
 	}
-	.kpi-val.slow,
-	.kpi-val.warn {
+	.stat-val.slow,
+	.stat-val.warn {
 		color: var(--latency-color-slow, var(--color-warning));
 	}
-	.kpi-val.fail,
-	.kpi-val.err {
+	.stat-val.fail,
+	.stat-val.err {
 		color: var(--latency-color-fail, var(--color-error));
 	}
-	.kpi-err-inline {
-		font-size: 0.7rem;
-		font-weight: 600;
-		color: var(--color-error);
-		margin-left: 0.2rem;
-	}
-	.kpi-sub {
-		font-size: 0.68rem;
-		color: var(--color-text-muted);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
+	.stats-reset {
+		align-self: flex-start;
 	}
 	.spark-bar-wrap {
 		display: flex;
 		flex-direction: column;
 		gap: 0.32rem;
 	}
-	.spark-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.5rem;
-		font-size: 0.7rem;
-	}
 	.spark-caption {
+		font-size: 13px;
 		color: var(--color-text-secondary);
 		font-weight: 500;
 	}
@@ -345,9 +293,4 @@
 		color: var(--color-text-muted);
 	}
 
-	@media (max-width: 640px) {
-		.kpi-grid {
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-		}
-	}
 </style>

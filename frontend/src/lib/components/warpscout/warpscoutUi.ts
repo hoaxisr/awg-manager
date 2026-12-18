@@ -52,10 +52,6 @@ export function isAttemptAlreadyApplied(
 	return appliedId === att.attempt;
 }
 
-export function hasUsableFindJunkBest(status: WarpFindJunkStatus | null | undefined): boolean {
-	return isUsableJunkAttempt(status?.best);
-}
-
 export function canApplyFindJunk(
 	status: WarpFindJunkStatus | null | undefined,
 	selectedAttempt?: number | null,
@@ -64,26 +60,6 @@ export function canApplyFindJunk(
 	const target = resolveSelectedJunkAttempt(status, selectedAttempt);
 	if (!target) return false;
 	return !isAttemptAlreadyApplied(status, target);
-}
-
-export function findJunkSummaryText(
-	fj: WarpFindJunkStatus | null | undefined,
-	selectedAttempt?: number | null,
-): string {
-	if (!fj) return '';
-	const target = resolveSelectedJunkAttempt(fj, selectedAttempt);
-	if (target) {
-		const isBest = fj.best?.attempt === target.attempt;
-		const prefix = isBest
-			? m.warpscout_findjunk_best_short({ attempt: target.attempt })
-			: m.warpscout_findjunk_selected_label({ attempt: target.attempt });
-		const domainSuffix = target.domain ? ` · ${target.domain}` : '';
-		return `${prefix}: Jc ${target.awg.jc} · ${target.awg.jmin}–${target.awg.jmax} · ${target.profile}${domainSuffix} (${target.working}/${target.total})`;
-	}
-	if (!fj.running && (fj.attempts?.length ?? 0) > 0) {
-		return m.warpscout_findjunk_no_working();
-	}
-	return '';
 }
 
 /** Проверка ContentPaddingAddition: пусто или целое 0..65535 / диапазон min-max. */
@@ -129,7 +105,7 @@ export function awg3SummaryTag(awg: WarpAWGParams | null | undefined): string {
 const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 /** Проверяет одно доменное имя для подстановки в SNI/QNAME (I1). */
-export function isValidDomainItem(raw: string): boolean {
+function isValidDomainItem(raw: string): boolean {
 	const d = raw.trim().replace(/\.$/, '').toLowerCase();
 	if (d.length < 3 || d.length > 253) return false;
 	if (d.includes('://') || d.includes('/') || d.includes(':')) return false;
@@ -217,6 +193,20 @@ export function watchStateView(state: string | undefined): WatchStateView {
 		default:
 			return { label: state, variant: 'default', tone: 'muted' };
 	}
+}
+
+/**
+ * Плашка состояния профиля (Badge state): выключенный — «выключен»; включённый —
+ * по состоянию сторожа, подмена идёт — предупреждением, чтобы не сливаться с серым.
+ */
+export function profileStatePlate(
+	enabled: boolean,
+	state: string | undefined,
+): { label: string; plate: 'ok' | 'warn' | 'err' | 'off' } {
+	if (!enabled) return { label: m.warpscout_badge_off(), plate: 'off' };
+	const v = watchStateView(state);
+	const plate = v.tone === 'muted' ? 'off' : v.tone === 'info' ? 'warn' : v.tone;
+	return { label: v.label, plate };
 }
 
 export type LatencyTone = 'ok' | 'slow' | 'fail' | 'none';
@@ -351,7 +341,7 @@ export function defaultFilters(maxRttMs = 0): WarpFilters {
 	};
 }
 
-export function newProfileId(): string {
+function newProfileId(): string {
 	// crypto.randomUUID недоступен вне secure context (UI роутера по http).
 	let out = '';
 	for (let i = 0; i < 12; i++) out += Math.floor(Math.random() * 16).toString(16);
@@ -361,7 +351,7 @@ export function newProfileId(): string {
 export function newProfile(index: number): WarpProfile {
 	return {
 		id: newProfileId(),
-		name: `Профиль ${index}`,
+		name: m.freevpn_profile_default_name({ n: index }),
 		enabled: false,
 		targetMode: 'kernel',
 		targetId: '',
@@ -372,7 +362,7 @@ export function newProfile(index: number): WarpProfile {
 	};
 }
 
-export function cloneConfig(c: WarpConfig): WarpConfig {
+function cloneConfig(c: WarpConfig): WarpConfig {
 	return JSON.parse(JSON.stringify(c)) as WarpConfig;
 }
 
@@ -390,7 +380,7 @@ export function profileTargetSelectable(t: WarpTunnelRef): boolean {
 	return (t.isWarp || !!t.isProton) && !t.protected;
 }
 
-export function targetDisabledReason(t: WarpTunnelRef): string {
+function targetDisabledReason(t: WarpTunnelRef): string {
 	if (t.protected) return t.protectReason || m.warpscout_target_protected_short();
 	if (!t.isWarp) return m.warpscout_target_not_warp_short();
 	return '';
@@ -444,6 +434,19 @@ export function sanitizeInt(v: unknown, lim: NumLimit): number {
 	const n = Math.round(Number(v));
 	if (!Number.isFinite(n)) return lim.def;
 	return Math.min(lim.max, Math.max(lim.min, n));
+}
+
+/**
+ * Числовое поле на Input: поле отдаёт строку. Пустое поле — NaN, его перед
+ * отправкой заменит значение по умолчанию (sanitizeInt).
+ */
+export function numberFromField(v: string): number {
+	return v.trim() === '' ? NaN : Number(v);
+}
+
+/** Число в поле Input; NaN и отсутствие — пустое поле. */
+export function fieldFromNumber(n: number | null | undefined): string {
+	return n === null || n === undefined || Number.isNaN(n) ? '' : String(n);
 }
 
 /** Фильтры в нормализованном виде перед отправкой на сервер. */
@@ -509,14 +512,13 @@ export function sanitizeConfig(cfg: WarpConfig): WarpConfig {
 	return out;
 }
 
-// ── Черновик конфигурации ────────────────────────────────────────
+// ── Черновик окна против сохранённого ────────────────────────────
 
 /**
- * Части конфигурации с независимым «Сохранить»: профили автопилота и
+ * Части конфигурации, которые правят окна-редакторы: профили автопилота и
  * параметры AWG. Маршрут сканера сохраняется сразу и черновика не имеет.
  */
 export type ConfigSection = 'profiles' | 'awg';
-const SECTIONS: ConfigSection[] = ['profiles', 'awg'];
 
 function canonicalFiltersView(f: WarpFilters): Record<string, unknown> {
 	const adaptive = f.protocol === 'awg' && Boolean(f.adaptive);
@@ -599,40 +601,6 @@ export function sectionEqual(a: WarpConfig, b: WarpConfig, s: ConfigSection): bo
 	return JSON.stringify(sectionView(a, s)) === JSON.stringify(sectionView(b, s));
 }
 
-/** `base`, в котором одна часть взята из `from`. */
-export function withSection(base: WarpConfig, from: WarpConfig, s: ConfigSection): WarpConfig {
-	const src = cloneConfig(from);
-	if (s === 'awg') return { ...base, awg: src.awg };
-	return {
-		...base,
-		autoRename: src.autoRename !== false,
-		profileMode: src.profileMode,
-		activeProfileId: src.activeProfileId || undefined,
-		profiles: src.profiles,
-	};
-}
-
-/**
- * Принять серверную конфигурацию в черновик. Часть без локальных правок (и
- * любая из `force` — только что сохранённая или сброшенная) берётся с
- * сервера, часть с правками остаётся как есть. Возвращает тот же объект,
- * если менять нечего.
- */
-export function syncDraft(
-	draft: WarpConfig,
-	prevServer: WarpConfig | null,
-	nextServer: WarpConfig,
-	force: ConfigSection[] = [],
-): WarpConfig {
-	if (!prevServer) return cloneConfig(nextServer);
-	let out = draft;
-	for (const s of SECTIONS) {
-		const take = force.includes(s) || sectionEqual(draft, prevServer, s);
-		if (take && !sectionEqual(out, nextServer, s)) out = withSection(out, nextServer, s);
-	}
-	return out;
-}
-
 /** Включить или выключить профиль; в режиме одного активного остальные гаснут. */
 export function setProfileEnabled(config: WarpConfig, id: string, on: boolean): void {
 	for (const p of config.profiles) {
@@ -655,7 +623,7 @@ export function setProfileMode(config: WarpConfig, mode: WarpProfileMode): void 
 
 // ── Лента проверок ───────────────────────────────────────────────
 
-export const SPARK_SLOTS = 20;
+const SPARK_SLOTS = 20;
 
 /** Последние замеры, дополненные слева пустыми ячейками до ширины ленты. */
 export function buildSparkBars(
@@ -720,11 +688,7 @@ export function parseTunnelIpv4(raw: string | undefined | null): ParsedTunnelIPv
 	};
 }
 
-export function isValidTunnelIpv4(raw: string | undefined | null): boolean {
-	return parseTunnelIpv4(raw) !== null;
-}
-
-export function normalizeIpv4Host(raw: string | undefined | null): string | null {
+function normalizeIpv4Host(raw: string | undefined | null): string | null {
 	return parseTunnelIpv4(raw)?.host ?? null;
 }
 
@@ -813,17 +777,6 @@ export function routeDisplayLabel(routes: WarpRouteRef[], defaultWan: string, if
 		return defaultWan
 			? m.warpscout_route_auto_named({ name: defaultWan })
 			: m.warpscout_route_auto_default();
-	}
-	const found = routes.find((r) => r.name === ifname);
-	return found ? routeNamed(found) : ifname;
-}
-
-/** Короткая подпись маршрута для чипа в шапке. */
-export function routeChipText(routes: WarpRouteRef[], defaultWan: string, ifname: string): string {
-	if (!ifname) {
-		const def = routes.find((r) => r.name === defaultWan);
-		if (def) return `WAN · ${routeNamed(def)}`;
-		return defaultWan ? `WAN · ${defaultWan}` : m.warpscout_route_auto_default();
 	}
 	const found = routes.find((r) => r.name === ifname);
 	return found ? routeNamed(found) : ifname;

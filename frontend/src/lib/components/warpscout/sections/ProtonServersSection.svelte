@@ -1,0 +1,191 @@
+<script lang="ts">
+	import { api } from '$lib/api/client';
+	import { m } from '$lib/i18n';
+	import { Button, Dropdown, RadioGroup, Toggle } from '$lib/components/ui';
+	import type { DropdownOption } from '$lib/components/ui';
+	import { notifications } from '$lib/stores/notifications';
+	import type { ProtonServer, WarpApplyRequest, WarpTargetMode } from '$lib/types/warpscout';
+	import type { FreeVpnState } from '../freeVpnState.svelte';
+	import { warpErrorMessage } from '../warpscoutUi';
+
+	interface Props {
+		st: FreeVpnState;
+	}
+
+	let { st }: Props = $props();
+
+	let mode = $state<WarpTargetMode>('native');
+	let viaKey = $state('');
+	let autopilot = $state(true);
+
+	const servers = $derived(st.ws?.proton?.servers ?? []);
+	// Туннель на ключе Proton, если уже создан: сервер меняется в нём.
+	const tunnel = $derived(st.targets.find((t) => t.isProton) ?? null);
+
+	const modeOptions: { value: WarpTargetMode; label: string }[] = [
+		{ value: 'native', label: 'Native WG' },
+		{ value: 'kernel', label: 'Kernel' },
+	];
+
+	// Каскад через WARP — только Native: внешний туннель WARP верхнего уровня.
+	const viaOptions = $derived<DropdownOption[]>([
+		{ value: '', label: m.proton_via_none() },
+		...st.targets
+			.filter((t) => t.isWarp && !t.protected && !t.viaIface && t.mode !== 'kernel')
+			.map((t) => ({ value: `${t.mode}:${t.id}`, label: t.name })),
+	]);
+
+	async function apply(srv: ProtonServer): Promise<void> {
+		let req: WarpApplyRequest;
+		if (tunnel) {
+			req = { action: 'swap', provider: 'proton', endpoint: srv.endpoint, mode: tunnel.mode, targetId: tunnel.id, enableAutopilot: false };
+		} else {
+			const ix = viaKey.indexOf(':');
+			const via = mode === 'native' && ix > 0 ? { viaMode: viaKey.slice(0, ix) as WarpTargetMode, viaId: viaKey.slice(ix + 1) } : {};
+			req = { action: 'create', provider: 'proton', endpoint: srv.endpoint, mode, enableAutopilot: autopilot, ...via };
+		}
+		st.protonBusy = true;
+		try {
+			await api.warpscoutApply(req);
+			notifications.success(req.action === 'create' ? m.proton_created() : m.proton_switched());
+			await Promise.all([st.reload(), st.reloadTargets()]);
+		} catch (e) {
+			notifications.error(warpErrorMessage(e));
+		} finally {
+			st.protonBusy = false;
+		}
+	}
+</script>
+
+<section class="kv-section">
+	<h2 class="kv-title">{m.freevpn_proton_servers_title()}</h2>
+	<p class="kv-desc">{m.freevpn_proton_servers_desc()}</p>
+
+	{#if tunnel}
+		<p class="kv-muted">{m.proton_tunnel_exists({ name: tunnel.name, endpoint: tunnel.endpoint || '—' })}</p>
+	{:else}
+		<RadioGroup
+			label={m.proton_create_mode()}
+			name="proton-create-mode"
+			value={mode}
+			options={modeOptions}
+			onchange={(v) => (mode = v)}
+		/>
+		{#if mode === 'native'}
+			<div class="via">
+				<Dropdown
+					label={m.proton_create_via()}
+					help={m.proton_via_hint()}
+					value={viaKey}
+					options={viaOptions}
+					fullWidth
+					onchange={(v) => (viaKey = v)}
+				/>
+			</div>
+		{/if}
+		<Toggle checked={autopilot} size="sm" spinner="none" label={m.proton_create_autopilot()} onchange={(v) => (autopilot = v)} />
+	{/if}
+
+	<div class="proton-table-wrap">
+		<table class="kv-table" aria-label={m.freevpn_proton_servers_title()}>
+			<thead>
+				<tr>
+					<th>{m.proton_col_server()}</th>
+					<th>{m.proton_col_country()}</th>
+					<th>{m.proton_col_load()}</th>
+					<th>{m.proton_col_ping()}</th>
+					<th class="col-act"></th>
+				</tr>
+			</thead>
+			<tbody>
+				{#each servers as srv (srv.endpoint)}
+					{@const current = tunnel?.endpoint === srv.endpoint}
+					<tr class:current>
+						<td class="col-srv">
+							<div>{srv.name}</div>
+							<div class="sub">{srv.endpoint}</div>
+						</td>
+						<td class="col-geo">{srv.country}{srv.city ? ` · ${srv.city}` : ''}</td>
+						<td class="col-load">{srv.load ? `${srv.load}%` : '—'}</td>
+						<td class="col-ping">{srv.pingMs ? m.warpscout_ms({ ms: srv.pingMs }) : '—'}</td>
+						<td class="col-act">
+							<Button size="sm" variant={current ? 'ghost' : 'secondary'} disabled={st.protonBusy || current} onclick={() => apply(srv)}>
+								{current ? m.proton_current() : tunnel ? m.proton_switch() : m.proton_create()}
+							</Button>
+						</td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
+	</div>
+</section>
+
+<style>
+	.via {
+		max-width: 350px;
+		margin: 6px 0;
+	}
+	.proton-table-wrap {
+		max-height: 24rem;
+		overflow: auto;
+	}
+	th {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+	}
+	.sub {
+		font-family: var(--font-mono);
+		font-size: 12px;
+		color: var(--color-text-muted);
+	}
+	.col-load,
+	.col-ping,
+	.col-act {
+		white-space: nowrap;
+	}
+	.col-act {
+		width: 1%;
+		text-align: right;
+	}
+	tr.current {
+		background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+	}
+
+	/* Телефон: [сервер | действие], [страна · нагрузка · пинг]. */
+	@media (max-width: 760px) {
+		.proton-table-wrap {
+			max-height: none;
+			overflow: visible;
+		}
+		tbody tr {
+			grid-template-columns: minmax(0, 1fr) auto auto auto;
+			grid-template-areas:
+				'srv srv srv act'
+				'geo load ping act';
+		}
+		.col-srv {
+			grid-area: srv;
+			overflow-wrap: anywhere;
+		}
+		.col-geo {
+			grid-area: geo;
+			font-size: 12px;
+			color: var(--color-text-muted);
+		}
+		.col-load {
+			grid-area: load;
+			font-size: 12px;
+			color: var(--color-text-muted);
+		}
+		.col-ping {
+			grid-area: ping;
+			font-size: 12px;
+			color: var(--color-text-muted);
+		}
+		.col-act {
+			grid-area: act;
+			width: auto;
+		}
+	}
+</style>

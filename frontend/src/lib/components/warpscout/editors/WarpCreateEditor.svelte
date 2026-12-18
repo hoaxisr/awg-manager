@@ -2,21 +2,12 @@
 	import { untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button, Dropdown, Modal, SegmentedControl, Toggle } from '$lib/components/ui';
-	import type { DropdownOption, SegmentedOption } from '$lib/components/ui';
+	import { Button, Dropdown, Input, RadioGroup, Toggle } from '$lib/components/ui';
+	import type { DropdownOption } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
-	import type {
-		WarpAWGParams,
-		WarpFilters,
-		WarpHit,
-		WarpLicenseWarning,
-		WarpObfuscationSource,
-		WarpProtocol,
-		WarpRouteRef,
-		WarpTargetMode,
-		WarpTunnelRef,
-	} from '$lib/types/warpscout';
-	import WarpIpv4Notice from './WarpIpv4Notice.svelte';
+	import type { WarpHit, WarpLicenseWarning, WarpProtocol, WarpTargetMode } from '$lib/types/warpscout';
+	import type { FreeVpnState } from '../freeVpnState.svelte';
+	import WarpIpv4Notice from '../WarpIpv4Notice.svelte';
 	import {
 		awg3SummaryTag,
 		countryFlag,
@@ -25,26 +16,14 @@
 		signatureProfileLabel,
 		suggestFreeTunnelIpv4,
 		warpErrorMessage,
-	} from './warpscoutUi';
+	} from '../warpscoutUi';
+	import WarpEditorShell from './WarpEditorShell.svelte';
 
 	interface Props {
-		/** Узел, из которого создаётся туннель. Модалка монтируется на время диалога. */
+		st: FreeVpnState;
+		/** Узел, из которого создаётся туннель. Окно монтируется на время правки. */
 		hit: WarpHit;
-		/** Текущие фильтры сканера: протокол по умолчанию и фильтры профиля автопилота. */
-		filters: WarpFilters;
-		/** Адрес IPv4 по умолчанию из учётной записи WARP. */
-		accountAddressV4?: string;
-		/** Известные туннели и занятые IPv4-адреса роутера для проверки конфликтов. */
-		targets?: WarpTunnelRef[];
-		usedIpv4?: string[];
-		routes?: WarpRouteRef[];
-		scanIface?: string;
-		obfuscationSources?: WarpObfuscationSource[];
-		globalAwg?: WarpAWGParams;
-		/** В автопилоте есть несохранённые правки — включать его отсюда нельзя. */
-		autopilotLocked: boolean;
 		onclose: () => void;
-		ondone: () => void | Promise<void>;
 	}
 
 	const licenseWarnReason: Record<WarpLicenseWarning, () => string> = {
@@ -56,20 +35,18 @@
 		no_key: m.warpscout_license_warn_no_key,
 	};
 
-	let {
-		hit,
-		filters,
-		accountAddressV4 = '',
-		targets = [],
-		usedIpv4 = [],
-		routes = [],
-		scanIface = '',
-		obfuscationSources = [],
-		globalAwg,
-		autopilotLocked,
-		onclose,
-		ondone,
-	}: Props = $props();
+	let { st, hit, onclose }: Props = $props();
+
+	// Фильтры поиска: протокол по умолчанию и фильтры профиля автопилота.
+	const filters = $derived(st.scanFilters);
+	const accountAddressV4 = $derived(st.ws?.account?.addressV4 ?? '');
+	const targets = $derived(st.targets);
+	const usedIpv4 = $derived(st.ws?.usedIpv4 ?? []);
+	const routes = $derived(st.ws?.routes ?? []);
+	const scanIface = $derived((st.ws?.config.scanInterface ?? '').trim());
+	const obfuscationSources = $derived(st.ws?.obfuscationSources ?? []);
+	// Сохранённая обфускация, не черновик окна обфускации.
+	const globalAwg = $derived(st.ws?.config.awg);
 
 	const warpRoutes = $derived(
 		routes.filter((r) => r.kind === 'warp' && !!r.tunnelId && !!r.tunnelMode),
@@ -86,15 +63,15 @@
 		warpRoutes.find((r) => `${r.tunnelMode}:${r.tunnelId}` === viaKey),
 	);
 
-	const modeOptions = $derived<SegmentedOption<WarpTargetMode>[]>([
+	const modeOptions = $derived<{ value: WarpTargetMode; label: string; disabled?: boolean }[]>([
 		{ value: 'kernel', label: 'Kernel AWG', disabled: !!viaRoute },
 		{ value: 'native', label: 'Native WG' },
 		{ value: 'system', label: m.warpscout_mode_system_short() },
 	]);
-	const protocolOptions = $derived<SegmentedOption<WarpProtocol>[]>([
+	const protocolOptions: { value: WarpProtocol; label: string }[] = [
 		{ value: 'awg', label: 'AmneziaWG' },
 		{ value: 'wg', label: 'WG' },
-	]);
+	];
 	const viaOptions = $derived<DropdownOption[]>([
 		{ value: '', label: m.warpscout_modal_via_direct() },
 		...warpRoutes.map((r) => ({
@@ -119,22 +96,33 @@
 		}),
 	]);
 
-	let name = $state(initialVia ? defaultCascadeName : defaultDirectName);
+	const initialName = initialVia ? defaultCascadeName : defaultDirectName;
+	let name = $state(initialName);
 	let nameEdited = $state(false);
 	let addressEdited = $state(false);
-	let addressV4 = $state(
-		untrack(() =>
-			initialVia
-				? suggestFreeTunnelIpv4('172.16.0.3', targets, usedIpv4)
-				: accountAddressV4 || '172.16.0.2',
-		),
+	const initialAddress = untrack(() =>
+		initialVia ? suggestFreeTunnelIpv4('172.16.0.3', targets, usedIpv4) : accountAddressV4 || '172.16.0.2',
 	);
-	let mode = $state<WarpTargetMode>(initialVia ? 'native' : 'kernel');
-	let protocol = $state<WarpProtocol>(untrack(() => filters.protocol));
+	let addressV4 = $state(initialAddress);
+	const initialMode: WarpTargetMode = initialVia ? 'native' : 'kernel';
+	let mode = $state<WarpTargetMode>(initialMode);
+	const initialProtocol = untrack(() => filters.protocol);
+	let protocol = $state<WarpProtocol>(initialProtocol);
 	let obfSourceKey = $state('');
 	let autopilot = $state(false);
 	let reuseAccount = $state(false);
 	let applying = $state(false);
+
+	const dirty = $derived(
+		name !== initialName ||
+			addressV4 !== initialAddress ||
+			viaKey !== initialVia ||
+			mode !== initialMode ||
+			protocol !== initialProtocol ||
+			obfSourceKey !== '' ||
+			autopilot ||
+			reuseAccount,
+	);
 
 	const selectedObf = $derived(
 		obfuscationSources.find((s) => `${s.mode}:${s.id}` === obfSourceKey),
@@ -167,7 +155,6 @@
 
 	async function submit(): Promise<void> {
 		if (!parsedIp || viaLost || isCascadeKernel || isNativePlainWg) return;
-		const enableAutopilot = autopilot && !autopilotLocked;
 		applying = true;
 		try {
 			const res = await api.warpscoutApply({
@@ -181,15 +168,15 @@
 				viaMode: viaRoute?.tunnelMode,
 				viaId: viaRoute?.tunnelId,
 				awg: protocol === 'awg' ? (selectedObf ? selectedObf.awg : hit.awg) : undefined,
-				enableAutopilot,
-				filters: enableAutopilot ? sanitizeFilters({ ...filters, protocol }) : undefined,
+				enableAutopilot: autopilot,
+				filters: autopilot ? sanitizeFilters({ ...filters, protocol }) : undefined,
 				reuseAccount: reuseAccount || undefined,
 			});
 			const created = res.tunnel?.name || res.tunnel?.id || name;
 			notifications.success(
 				res.accountReused
 					? m.warpscout_created_reused_ok({ name: created })
-					: enableAutopilot && res.profileId
+					: autopilot && res.profileId
 						? m.warpscout_created_with_auto({ name: created })
 						: m.warpscout_created_ok({ name: created }),
 			);
@@ -199,7 +186,7 @@
 				);
 			}
 			onclose();
-			await ondone();
+			await Promise.all([st.reload(), st.reloadTargets()]);
 		} catch (e) {
 			notifications.error(warpErrorMessage(e));
 		} finally {
@@ -208,84 +195,105 @@
 	}
 </script>
 
-<Modal open title={m.warpscout_modal_create_title()} size="md" {onclose}>
-	<div class="modal-body">
-		<p class="note">
-			{m.warpscout_modal_node()} <span class="mono">{hit.endpoint}</span>
-			{#if hit.colo}· {hit.colo}{/if}
-			{#if hit.loc}{countryFlag(hit.loc)} {hit.loc}{/if}
-		</p>
-		<label class="stack">
-			<span class="ws-label">{m.warpscout_field_name()}</span>
-			<input
-				class="field-input"
-				type="text"
-				bind:value={name}
-				oninput={() => (nameEdited = true)}
-				maxlength={64}
-			/>
-		</label>
-		{#if viaLost}
-			<p class="note warn">{m.warpscout_modal_via_lost()}</p>
-		{/if}
-		{#if warpRoutes.length > 0}
-			<div class="stack">
-				<Dropdown
-					label={m.warpscout_modal_via_label()}
-					value={viaKey}
-					options={viaOptions}
-					fullWidth
-					onchange={onViaChange}
-				/>
-				{#if viaRoute}
-					<p class="note">{m.warpscout_modal_via_hint({ name: viaRoute.label || viaRoute.name })}</p>
-				{/if}
+<WarpEditorShell
+	title={m.warpscout_modal_create_title()}
+	description={m.freevpn_drawer_desc_create()}
+	{dirty}
+	locked={applying}
+	{onclose}
+>
+	<h4 class="editor-group-title">{m.warpscout_modal_node()}</h4>
+	<div class="node-rows">
+		<div class="kv-row">
+			<span class="kv-label">{m.freevpn_node_row_endpoint()}</span>
+			<span class="kv-value kv-mono">{hit.endpoint}</span>
+		</div>
+		{#if hit.colo || hit.loc}
+			<div class="kv-row">
+				<span class="kv-label">{m.warpscout_col_location()}</span>
+				<span class="kv-value">
+					{#if hit.colo}<span class="kv-mono">{hit.colo}</span>{/if}
+					{#if hit.loc}<span>{countryFlag(hit.loc)} {hit.loc}</span>{/if}
+				</span>
 			</div>
 		{/if}
-		<label class="stack">
-			<span class="ws-label">{m.warpscout_acct_ipv4()}</span>
-			<input
-				class="field-input mono"
-				type="text"
-				placeholder="172.16.0.2"
-				bind:value={addressV4}
-				oninput={() => (addressEdited = true)}
-				maxlength={20}
-			/>
-			<WarpIpv4Notice
-				value={addressV4}
-				{targets}
-				{usedIpv4}
-				onsuggest={(ip) => {
-					addressV4 = ip;
-					addressEdited = true;
-				}}
-			/>
-		</label>
-		<div class="stack">
-			<span class="ws-label">{m.warpscout_field_tunnel_mode()}</span>
-			<SegmentedControl
-				value={mode}
-				options={modeOptions}
-				ariaLabel={m.warpscout_field_tunnel_mode()}
-				onchange={(v) => (mode = v)}
-			/>
-			{#if isCascadeKernel}
-				<p class="note warn">{m.warpscout_modal_via_kernel_warn()}</p>
-			{/if}
-		</div>
-		<div class="stack">
-			<span class="ws-label">{m.warpscout_field_protocol()}</span>
-			<SegmentedControl
-				value={protocol}
-				options={protocolOptions}
-				ariaLabel={m.warpscout_field_protocol()}
-				onchange={(v) => (protocol = v)}
-			/>
-			{#if isNativePlainWg}
-				<p class="note warn">{m.warpscout_modal_native_wg_warn()}</p>
-			{/if}
-		</div>
+		{#if hit.pingMs > 0}
+			<div class="kv-row">
+				<span class="kv-label">{m.freevpn_col_ping()}</span>
+				<span class="kv-value">{m.warpscout_ms({ ms: hit.pingMs })}</span>
+			</div>
+		{/if}
+	</div>
+	<Input
+		label={m.warpscout_field_name()}
+		id="warp-create-name"
+		type="text"
+		autocomplete="off"
+		fullWidth
+		maxlength={64}
+		bind:value={name}
+		oninput={() => (nameEdited = true)}
+	/>
+	{#if viaLost}
+		<p class="field-callout-warn">{m.warpscout_modal_via_lost()}</p>
+	{/if}
+	{#if warpRoutes.length > 0}
+		<Dropdown
+			label={m.warpscout_modal_via_label()}
+			help={viaRoute ? m.warpscout_modal_via_hint({ name: viaRoute.label || viaRoute.name }) : undefined}
+			value={viaKey}
+			options={viaOptions}
+			fullWidth
+			onchange={onViaChange}
+		/>
+	{/if}
+	<div class="stack">
+		<Input
+			label={m.warpscout_acct_ipv4()}
+			id="warp-create-ipv4"
+			type="text"
+			placeholder="172.16.0.2"
+			autocomplete="off"
+			fullWidth
+			maxlength={20}
+			bind:value={addressV4}
+			oninput={() => (addressEdited = true)}
+		/>
+		<WarpIpv4Notice
+			value={addressV4}
+			{targets}
+			{usedIpv4}
+			onsuggest={(ip) => {
+				addressV4 = ip;
+				addressEdited = true;
+			}}
+		/>
+	</div>
+	<div class="stack">
+		<RadioGroup
+			label={m.warpscout_field_tunnel_mode()}
+			name="warp-create-mode"
+			value={mode}
+			options={modeOptions}
+			onchange={(v) => (mode = v)}
+		/>
+		{#if isCascadeKernel}
+			<p class="field-callout-warn">{m.warpscout_modal_via_kernel_warn()}</p>
+		{/if}
+	</div>
+	<div class="stack">
+		<RadioGroup
+			label={m.warpscout_field_protocol()}
+			name="warp-create-protocol"
+			value={protocol}
+			options={protocolOptions}
+			onchange={(v) => (protocol = v)}
+		/>
+		{#if isNativePlainWg}
+			<p class="field-callout-warn">{m.warpscout_modal_native_wg_warn()}</p>
+		{/if}
+	</div>
+	{#snippet aside()}
 		{#if protocol === 'awg' && obfuscationSources.length > 0}
 			<Dropdown
 				label={m.warpscout_modal_obf_label()}
@@ -296,35 +304,38 @@
 			/>
 		{:else if protocol === 'awg' && hit.awg}
 			{@const awg3Tag = awg3SummaryTag(hit.awg)}
-			<p class="note">
+			<h4 class="editor-group-title">{m.warpscout_modal_obf_label()}</h4>
+			<p class="kv-muted">
 				{m.warpscout_create_obf_matched({
 					profile: signatureProfileLabel(hit.awg.signatureProfile),
 					jc: String(hit.awg.jc),
 					jmin: String(hit.awg.jmin),
 					jmax: String(hit.awg.jmax),
-				})}{#if hit.awg.generatedDomain} · <span class="mono">{hit.awg.generatedDomain}</span>{/if}{#if awg3Tag} · {awg3Tag}{/if}
+				})}{#if hit.awg.generatedDomain} · <span class="kv-mono">{hit.awg.generatedDomain}</span>{/if}{#if awg3Tag} · {awg3Tag}{/if}
 			</p>
 		{/if}
 		<Toggle
-			checked={autopilot && !autopilotLocked}
+			checked={autopilot}
 			size="sm"
+			spinner="none"
 			label={m.warpscout_enable_auto_create()}
-			hint={autopilotLocked ? m.warpscout_autopilot_locked_hint() : ''}
-			disabled={autopilotLocked}
 			onchange={(v) => (autopilot = v)}
 		/>
-		<Toggle
-			checked={reuseAccount}
-			size="sm"
-			label={m.warpscout_reuse_acct_create()}
-			hint={m.warpscout_reuse_acct_hint()}
-			onchange={(v) => (reuseAccount = v)}
-		/>
-	</div>
-	{#snippet actions()}
-		<Button variant="ghost" onclick={onclose} disabled={applying}>
-			{m.common_cancel()}
-		</Button>
+		<div class="stack">
+			<Toggle
+				checked={reuseAccount}
+				size="sm"
+				spinner="none"
+				label={m.warpscout_reuse_acct_create()}
+				help={m.warpscout_reuse_acct_hint()}
+				onchange={(v) => (reuseAccount = v)}
+			/>
+			{#if reuseAccount}
+				<p class="field-callout-warn">{m.freevpn_reuse_acct_warn()}</p>
+			{/if}
+		</div>
+	{/snippet}
+	{#snippet actions(cancel)}
 		<Button
 			variant="primary"
 			loading={applying}
@@ -333,35 +344,26 @@
 		>
 			{m.common_create()}
 		</Button>
+		<Button variant="ghost" onclick={cancel} disabled={applying}>
+			{m.common_cancel()}
+		</Button>
 	{/snippet}
-</Modal>
+</WarpEditorShell>
 
 <style>
-	.modal-body {
+	.node-rows {
 		display: flex;
 		flex-direction: column;
-		gap: 0.8rem;
+	}
+	.editor-group-title + .node-rows {
+		margin-top: -10px;
+	}
+	.kv-muted {
+		margin: 0;
 	}
 	.stack {
 		display: flex;
 		flex-direction: column;
-		gap: 0.3rem;
-	}
-	.ws-label {
-		font-size: 0.75rem;
-		font-weight: 500;
-		color: var(--color-text-secondary);
-	}
-	.note {
-		margin: 0;
-		font-size: 0.76rem;
-		color: var(--color-text-secondary);
-		line-height: 1.4;
-	}
-	.note.warn {
-		color: var(--color-warning);
-	}
-	.mono {
-		font-family: var(--font-mono);
+		gap: 6px;
 	}
 </style>

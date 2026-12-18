@@ -1,47 +1,46 @@
 import { describe, expect, it } from 'vitest';
-import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef } from '$lib/types/warpscout';
+import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef, WarpTunnelRef } from '$lib/types/warpscout';
+import { m } from '$lib/i18n';
 import {
 	LIMITS,
-	SPARK_SLOTS,
 	awg3SummaryTag,
 	awgVersionBadge,
 	buildSparkBars,
 	canApplyFindJunk,
 	countryFlag,
 	defaultFilters,
-	findJunkSummaryText,
 	findTunnelIpv4Conflict,
 	formatElapsed,
 	formatSlaPct,
 	formatUptime,
-	hasUsableFindJunkBest,
 	humanizeSwapReason,
 	isAttemptAlreadyApplied,
 	isUsableJunkAttempt,
 	isValidContentPadding,
 	isValidDomainListInput,
-	isValidTunnelIpv4,
 	latencyTone,
+	newProfile,
 	parseGoTime,
+	profileStatePlate,
 	parseTunnelIpv4,
+	profileTargetSelectable,
 	resolveSelectedJunkAttempt,
-	routeChipText,
 	routeDisplayLabel,
 	sampleBarHeight,
 	sanitizeConfig,
 	sanitizeFilters,
 	sanitizeInt,
+	numberFromField,
+	fieldFromNumber,
 	sectionEqual,
 	setProfileEnabled,
 	setProfileMode,
 	sortHits,
 	suggestFreeTunnelIpv4,
-	syncDraft,
 	targetSelectable,
 	topColos,
 	warpErrorMessage,
 	watchStateView,
-	withSection,
 } from './warpscoutUi';
 
 function profile(id: string, over: Partial<WarpProfile> = {}): WarpProfile {
@@ -164,6 +163,15 @@ describe('warpscoutUi', () => {
 		]);
 	});
 
+	it('numberFromField / fieldFromNumber: an empty field is NaN and NaN shows as empty', () => {
+		expect(numberFromField('90')).toBe(90);
+		expect(numberFromField(' ')).toBeNaN();
+		expect(sanitizeInt(numberFromField(''), LIMITS.checkIntervalSec)).toBe(LIMITS.checkIntervalSec.def);
+		expect(fieldFromNumber(90)).toBe('90');
+		expect(fieldFromNumber(NaN)).toBe('');
+		expect(fieldFromNumber(undefined)).toBe('');
+	});
+
 	it('sanitizeInt clamps to the field limits and falls back to the default', () => {
 		expect(sanitizeInt(5, LIMITS.checkIntervalSec)).toBe(15);
 		expect(sanitizeInt(999999, LIMITS.checkIntervalSec)).toBe(86400);
@@ -219,37 +227,19 @@ describe('warpscoutUi', () => {
 		expect(sectionEqual(customEdited, custom, 'awg')).toBe(false);
 	});
 
-	it('syncDraft takes untouched sections from the server and keeps edited ones', () => {
-		const prev = config({ profiles: [profile('a')] });
-		const next = config({ profiles: [profile('a'), profile('b')], awg: { ...prev.awg, jc: 9 } });
+	it('profileStatePlate: off when disabled, swapping stands out from grey', () => {
+		expect(profileStatePlate(false, 'ok')).toEqual({ label: m.warpscout_badge_off(), plate: 'off' });
+		expect(profileStatePlate(true, 'ok').plate).toBe('ok');
+		expect(profileStatePlate(true, 'swapping')).toEqual({ label: m.warpscout_state_swapping(), plate: 'warn' });
+		expect(profileStatePlate(true, 'wan_down').plate).toBe('err');
+		expect(profileStatePlate(true, undefined).plate).toBe('off');
+	});
 
-		// Первая загрузка — черновик целиком с сервера.
-		expect(syncDraft(config(), null, next)).toEqual(next);
-
-		// Правок нет — обе части с сервера.
-		const clean = syncDraft(structuredClone(prev), prev, next);
-		expect(clean.profiles.map((p) => p.id)).toEqual(['a', 'b']);
-		expect(clean.awg.jc).toBe(9);
-
-		// Правки в профилях: они остаются, AWG всё равно обновляется.
-		const edited = structuredClone(prev);
-		edited.profiles[0].name = 'edited';
-		const kept = syncDraft(edited, prev, next);
-		expect(kept.profiles.map((p) => p.name)).toEqual(['edited']);
-		expect(kept.awg.jc).toBe(9);
-
-		// force — часть только что сохранена: берётся с сервера даже с правками.
-		expect(syncDraft(edited, prev, next, ['profiles']).profiles.map((p) => p.id)).toEqual(['a', 'b']);
-
-		// Правки в AWG не мешают принять новые профили (и наоборот).
-		const awgEdited = structuredClone(prev);
-		awgEdited.awg.jmax = 99;
-		const mixed = syncDraft(awgEdited, prev, next);
-		expect(mixed.awg.jmax).toBe(99);
-		expect(mixed.profiles.map((p) => p.id)).toEqual(['a', 'b']);
-
-		// Сервер не изменился — возвращается тот же объект, без лишней перерисовки.
-		expect(syncDraft(edited, prev, structuredClone(prev))).toBe(edited);
+	it('newProfile names the profile in the interface language', () => {
+		const p = newProfile(3);
+		expect(p.name).toBe(m.freevpn_profile_default_name({ n: 3 }));
+		expect(p.enabled).toBe(false);
+		expect(p.targetId).toBe('');
 	});
 
 	it('setProfileEnabled keeps a single active profile and never writes an empty id', () => {
@@ -287,7 +277,7 @@ describe('warpscoutUi', () => {
 	});
 
 	it('buildSparkBars pads on the left and keeps the newest samples', () => {
-		expect(SPARK_SLOTS).toBe(20);
+		expect(buildSparkBars([])).toHaveLength(20);
 		const samples = [1, 2, 3].map((n) => ({ at: `2026-11-12T10:00:0${n}Z`, ok: true, latencyMs: n }));
 		expect(buildSparkBars(samples, 5).map((s) => s?.latencyMs ?? null)).toEqual([null, null, 1, 2, 3]);
 		expect(buildSparkBars(samples, 2).map((s) => s?.latencyMs)).toEqual([2, 3]);
@@ -306,9 +296,9 @@ describe('warpscoutUi', () => {
 	it('validates tunnel IPv4, detects conflicts and suggests a free address', () => {
 		expect(parseTunnelIpv4(' 172.16.0.4/32 ')?.normalized).toBe('172.16.0.4');
 		expect(parseTunnelIpv4('10.66.66.2/24')?.normalized).toBe('10.66.66.2/24');
-		expect(isValidTunnelIpv4('127.0.0.1')).toBe(false);
-		expect(isValidTunnelIpv4('169.254.1.10')).toBe(false);
-		expect(isValidTunnelIpv4('2001:db8::1')).toBe(false);
+		expect(parseTunnelIpv4('127.0.0.1')).toBeNull();
+		expect(parseTunnelIpv4('169.254.1.10')).toBeNull();
+		expect(parseTunnelIpv4('2001:db8::1')).toBeNull();
 
 		const targets = [
 			{ mode: 'kernel' as const, id: 't1', name: 'WARP HEL', iface: 'nwg3', endpoint: '', addressV4: '172.16.0.2', isWarp: true, running: true, protected: false },
@@ -345,16 +335,12 @@ describe('warpscoutUi', () => {
 			{ name: 'ppp0', label: 'Provider', kind: 'wan', up: true },
 			{ name: 'nwg1', label: 'nwg1', kind: 'tunnel', up: true },
 		];
-		expect(routeChipText(routes, 'ppp0', '')).toBe('WAN · Provider (ppp0)');
-		expect(routeChipText(routes, 'eth3', '')).toBe('WAN · eth3');
-		expect(routeChipText(routes, 'ppp0', 'nwg1')).toBe('nwg1');
-		expect(routeChipText(routes, 'ppp0', 'gone0')).toBe('gone0');
 		expect(routeDisplayLabel(routes, 'ppp0', 'ppp0')).toBe('Provider (ppp0)');
 		expect(routeDisplayLabel(routes, 'ppp0', '')).toContain('Provider');
 		expect(routeDisplayLabel(routes, '', '')).not.toBe('');
 	});
 
-	it('hasUsableFindJunkBest and canApplyFindJunk reject running, 0/N and incomplete bests', () => {
+	it('canApplyFindJunk rejects running, 0/N and incomplete bests', () => {
 		const baseAttempt = {
 			attempt: 1,
 			awg: { signatureProfile: 'quic_initial', jc: 5, jmin: 30, jmax: 80, i1: '<b 0x11>' },
@@ -365,28 +351,7 @@ describe('warpscoutUi', () => {
 			pct: 80,
 			durationMs: 2500,
 		};
-		expect(hasUsableFindJunkBest(null)).toBe(false);
 		expect(canApplyFindJunk(null)).toBe(false);
-		expect(
-			hasUsableFindJunkBest({
-				running: false,
-				attempt: 1,
-				maxAttempts: 5,
-				thresholdPct: 95,
-				attempts: [{ ...baseAttempt, working: 0, pct: 0 }],
-				best: { ...baseAttempt, working: 0, pct: 0 },
-			}),
-		).toBe(false);
-		expect(
-			hasUsableFindJunkBest({
-				running: false,
-				attempt: 1,
-				maxAttempts: 5,
-				thresholdPct: 95,
-				attempts: [{ ...baseAttempt, incomplete: true }],
-				best: { ...baseAttempt, incomplete: true },
-			}),
-		).toBe(false);
 		expect(
 			canApplyFindJunk({
 				running: true,
@@ -459,12 +424,10 @@ describe('warpscoutUi', () => {
 		expect(resolveSelectedJunkAttempt(fjAppliedBest, null)?.attempt).toBe(1);
 		expect(isAttemptAlreadyApplied(fjAppliedBest, a1)).toBe(true);
 		expect(canApplyFindJunk(fjAppliedBest, 1)).toBe(false);
-		expect(findJunkSummaryText(fjAppliedBest, 1)).toContain('Лучший (#1): Jc 5');
 
 		expect(resolveSelectedJunkAttempt(fjAppliedBest, 2)?.attempt).toBe(2);
 		expect(isAttemptAlreadyApplied(fjAppliedBest, a2)).toBe(false);
 		expect(canApplyFindJunk(fjAppliedBest, 2)).toBe(true);
-		expect(findJunkSummaryText(fjAppliedBest, 2)).toContain('Выбран #2: Jc 4');
 
 		expect(resolveSelectedJunkAttempt(fjAppliedBest, 3)?.attempt).toBe(1);
 	});
@@ -561,27 +524,6 @@ describe('warpscoutUi', () => {
 		expect(sanitized.awg.contentPadding).toBe('10-100');
 		expect(sanitized.awg.signatureDomain).toBe('ya.ru');
 
-		expect(
-			findJunkSummaryText({
-				running: false,
-				attempt: 1,
-				maxAttempts: 3,
-				thresholdPct: 80,
-				attempts: [
-					{
-						attempt: 1,
-						awg: { signatureProfile: 'quic_initial', jc: 5, jmin: 40, jmax: 70 },
-						profile: 'quic_initial',
-						domain: 'gosuslugi.ru',
-						working: 28,
-						scanned: 30,
-						total: 30,
-						pct: 93,
-						durationMs: 1200,
-					},
-				],
-			}),
-		).toBe('Выбран #1: Jc 5 · 40–70 · quic_initial · gosuslugi.ru (28/30)');
 	});
 
 	it('autoRename defaults to true and tracks profiles dirty state', () => {
@@ -591,7 +533,6 @@ describe('warpscoutUi', () => {
 		expect(sanitizeConfig(off).autoRename).toBe(false);
 		expect(sectionEqual(def, config({ autoRename: true }), 'profiles')).toBe(true);
 		expect(sectionEqual(def, off, 'profiles')).toBe(false);
-		expect(withSection(def, off, 'profiles').autoRename).toBe(false);
 	});
 
 	it('sanitizes adaptive filter bounds and tracks profile dirty state cleanly', () => {
@@ -650,5 +591,16 @@ describe('warpscoutUi', () => {
 			profiles: [profile('a', { filters: { ...defaultFilters(0), adaptive: true, searchSeconds: 60 } })],
 		});
 		expect(sectionEqual(enabled, changedBudget, 'profiles')).toBe(false);
+	});
+});
+
+describe('profileTargetSelectable', () => {
+	const warp: WarpTunnelRef = { mode: 'native', id: 'w1', name: 'WARP', iface: 'nwg1', endpoint: '', isWarp: true, running: true, protected: false };
+
+	it('профилю доступны туннели WARP и ProtonVPN, но не защищённые и не чужие', () => {
+		expect(profileTargetSelectable(warp)).toBe(true);
+		expect(profileTargetSelectable({ ...warp, isWarp: false, isProton: true })).toBe(true);
+		expect(profileTargetSelectable({ ...warp, isWarp: false })).toBe(false);
+		expect(profileTargetSelectable({ ...warp, isProton: true, protected: true })).toBe(false);
 	});
 });

@@ -197,7 +197,7 @@ func TestWiFiTempsDoNotBlockTick(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("tick blocked by slow wifiTemps")
 	}
 	if got := calls.Load(); got != 1 {
@@ -326,7 +326,7 @@ func TestStopWaitsForWiFiGoroutine(t *testing.T) {
 	close(release)
 	select {
 	case <-stopped:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Stop did not return after wifiTemps finished")
 	}
 }

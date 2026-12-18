@@ -72,32 +72,6 @@
 		display: inline-block;
 	}
 
-	/* Своя кнопка, а не IconButton: aria-expanded/aria-haspopup обязаны стоять на самой кнопке. */
-	.row-menu-btn {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 28px;
-		height: 28px;
-		padding: 0;
-		border: 1px solid transparent;
-		border-radius: 6px;
-		background: transparent;
-		color: var(--ndwu-color-gray-40);
-		cursor: pointer;
-	}
-
-	.row-menu-btn:hover,
-	.row-menu-btn[aria-expanded='true'] {
-		background: var(--ndwu-color-brand-5);
-		color: var(--ndwu-color-gray-80);
-	}
-
-	.row-menu-btn:focus-visible {
-		outline: 2px solid var(--color-accent);
-		outline-offset: 2px;
-	}
-
 	.row-menu-list {
 		position: absolute;
 		top: calc(100% + 4px);

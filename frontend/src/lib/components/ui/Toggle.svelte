@@ -5,6 +5,9 @@
 </script>
 
 <script lang="ts">
+    import { m } from '$lib/i18n';
+    import FieldHint from './FieldHint.svelte';
+
     interface Props {
         checked: boolean;
         onchange: (checked: boolean) => void;
@@ -12,6 +15,8 @@
         disabled?: boolean;
         label?: string;
         hint?: string;
+        /** Пояснение за значком «?» после подписи (как в интерфейсе роутера); без подписи — сразу за переключателем. */
+        help?: string;
         /** Accessible name for the checkbox input — for toggles without a visible label. */
         ariaLabel?: string;
         size?: 'sm' | 'md';
@@ -36,6 +41,7 @@
         disabled = false,
         label = '',
         hint = '',
+        help = '',
         ariaLabel = '',
         size = 'md',
         variant = 'slider',
@@ -103,7 +109,10 @@
             {/if}
         </label>
         <div class="toggle-text">
-            <label class="toggle-label" for={fieldId}>{label}</label>
+            <span class="toggle-label-row">
+                <label class="toggle-label" for={fieldId}>{label}</label>
+                {#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label })} />{/if}
+            </span>
             {#if hint}
                 <span class="toggle-hint">{hint}</span>
             {/if}
@@ -142,6 +151,8 @@
             <span class="toggle-slider"></span>
         {/if}
     </label>
+    <!-- Без видимой подписи «?» стоит сразу за переключателем и называет его по ariaLabel. -->
+    {#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label: ariaLabel })} />{/if}
 {/if}
 
 <style>
@@ -458,6 +469,11 @@
     .toggle-text {
         display: flex;
         flex-direction: column;
+    }
+
+    .toggle-label-row {
+        display: flex;
+        align-items: center;
     }
 
     .toggle-label {

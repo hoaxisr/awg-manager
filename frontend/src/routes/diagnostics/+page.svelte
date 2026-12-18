@@ -6,8 +6,8 @@
 	import { api } from '$lib/api/client';
 	import type { TunnelListItem, SingboxTunnel, Subscription } from '$lib/types';
 	import type { DiagnosticsTargetSeed } from '$lib/stores/diagnostics';
-	import { EmptyState, PageContainer, PageHeader } from '$lib/components/layout';
-	import { Button, Tabs } from '$lib/components/ui';
+	import { PageContainer, PageHeader } from '$lib/components/layout';
+	import { Tabs } from '$lib/components/ui';
 	import { LogsTerminal } from '$lib/components/diagnostics';
 	import { settings } from '$lib/stores/settings';
 	import ConnectionsTab from './ConnectionsTab.svelte';
@@ -33,7 +33,6 @@
 		monitoring: m.diag_tab_monitoring(),
 		connections: m.diag_tab_connections(),
 		checks: m.diag_tab_checks(),
-		warpscout: m.diag_tab_warpscout(),
 		dns: m.diag_tab_dns(),
 		system: m.diag_tab_system(),
 		keendns: m.diag_tab_keendns(),
@@ -44,7 +43,6 @@
 		{ id: 'monitoring', label: tabLabels.monitoring },
 		{ id: 'connections', label: tabLabels.connections },
 		{ id: 'checks', label: tabLabels.checks },
-		{ id: 'warpscout', label: tabLabels.warpscout },
 		{ id: 'keendns', label: tabLabels.keendns },
 		{ id: 'dns', label: tabLabels.dns },
 		{ id: 'system', label: tabLabels.system },
@@ -143,17 +141,6 @@
 		<ConnectionsTab />
 	{:else if activeTab === 'checks'}
 		<ChecksTab {tunnels} />
-	{:else if activeTab === 'warpscout'}
-		{#await import('$lib/components/warpscout/WarpScoutTab.svelte') then { default: WarpScoutTab }}
-			<WarpScoutTab />
-		{:catch}
-			<!-- После самообновления чанк с прежним хэшем отдаёт 404. -->
-			<EmptyState title={m.diag_tab_load_failed_title()} description={m.diag_tab_load_failed_desc()}>
-				{#snippet action()}
-					<Button variant="primary" onclick={() => location.reload()}>{m.diag_tab_reload_page()}</Button>
-				{/snippet}
-			</EmptyState>
-		{/await}
 	{:else if activeTab === 'keendns'}
 		<KeenDnsCloudTab />
 	{:else if activeTab === 'dns'}

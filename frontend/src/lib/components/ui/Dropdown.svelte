@@ -15,6 +15,7 @@
   import { m } from '$lib/i18n';
   import { onDestroy, tick } from 'svelte';
   import { ChevronDown, Check } from 'lucide-svelte';
+  import FieldHint from './FieldHint.svelte';
 
   interface Props {
     value?: T;
@@ -22,6 +23,8 @@
     placeholder?: string;
     label?: string;
     hint?: string;
+    /** Пояснение за значком «?» у подписи (как в интерфейсе роутера). */
+    help?: string;
     error?: string;
     disabled?: boolean;
     required?: boolean;
@@ -37,6 +40,7 @@
     placeholder,
     label,
     hint,
+    help,
     error,
     disabled = false,
     required = false,
@@ -263,11 +267,14 @@
   });
 </script>
 
-<div class="field" class:full-width={fullWidth} class:has-error={!!error}>
-  {#if label}
-    <label for={fieldId} class="field-label">{label}{#if required}<span class="required">*</span>{/if}</label>
-  {/if}
+<div class="field" class:full-width={fullWidth} class:has-error={!!error} class:labelled={!!label} class:is-disabled={disabled}>
   <div class="control">
+    {#if label}
+      <span class="field-label">
+        <label for={fieldId} class="field-caption" title={label}>{label}{#if required}<span class="required">*</span>{/if}</label>
+        {#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label })} />{/if}
+      </span>
+    {/if}
     <button
       bind:this={triggerEl}
       id={fieldId}
@@ -369,15 +376,50 @@
     gap: 0.25rem;
   }
   .field.full-width { width: 100%; }
+  /* Подпись выступает над рамкой (с «?» — на ~9px): место под неё резервирует
+     само поле, иначе она налезает на то, что стоит выше. */
+  .field.labelled { padding-top: 9px; }
 
+  /* Подпись на верхней рамке — как у Input (вид полей роутера). */
   .field-label {
-    font-size: 13px;
-    color: var(--color-text-secondary);
-    font-weight: 500;
+    position: absolute;
+    display: inline-flex;
+    align-items: center;
+    top: 0;
+    left: 10px;
+    z-index: 1;
+    transform: translateY(-50%);
+    padding: 0 2px;
+    max-width: calc(100% - 20px);
+    /* Над рамкой плашка прозрачна (видна поверхность, на которой стоит поле,
+       какой бы она ни была), ниже — фон поля: он и скрывает линию рамки. */
+    background: linear-gradient(transparent 50%, var(--ndwu-color-gray-0) 50%);
+    color: var(--ndwu-color-gray-50);
+    font-size: 11px;
+    line-height: 1;
+    pointer-events: none;
+  }
+  .is-disabled .field-label { opacity: 0.5; }
+
+  /* <label> внутри плашки: вид берёт у .field-label, а не у глобального стиля label. */
+  .field-caption {
+    min-width: 0;
+    margin: 0;
+    font: inherit;
+    color: inherit;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Плашка подписи не ловит клики (их получает поле), а «?» — ловит. */
+  .field-label :global(.param-help) {
+    pointer-events: auto;
+    flex-shrink: 0;
   }
 
   .required {
-    color: var(--color-error);
+    color: var(--ndwu-color-red-40);
     margin-left: 0.25rem;
   }
 
@@ -385,33 +427,38 @@
     position: relative;
   }
 
+  /* Поле как в интерфейсе роутера: белое, рамка 1px, радиус 3px, высота 40px. */
   .trigger {
     width: 100%;
+    box-sizing: border-box;
+    height: 40px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    background: var(--color-bg-primary);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    color: var(--color-text-primary);
+    background: var(--ndwu-color-gray-0);
+    border: 1px solid var(--ndwu-color-gray-20);
+    border-radius: 3px;
+    color: var(--ndwu-color-gray-80);
     font: inherit;
-    font-size: 13px;
-    padding: 0.4375rem 0.75rem 0.4375rem 0.625rem;
-    line-height: 1.4;
+    font-size: 14px;
+    padding: 0 10px 0 12px;
+    line-height: 20px;
     cursor: pointer;
     text-align: left;
-    transition: border-color var(--t-fast) ease, background var(--t-fast) ease;
+    /* Как у Input: анимируется только рамка. Фон не анимируется — иначе при
+       смене темы поле на мгновение остаётся светлым. */
+    transition: border-color var(--t-fast) ease;
   }
 
-  .trigger:hover:not(:disabled) {
-    border-color: var(--color-border-hover);
+  .trigger:hover:not(:disabled):not(.open) {
+    border-color: var(--ndwu-color-brand-30);
   }
 
   .trigger:focus-visible,
   .trigger.open {
     outline: none;
-    border-color: var(--color-accent);
+    border-color: var(--ndwu-color-brand-50);
   }
 
   .trigger:disabled {
@@ -420,7 +467,7 @@
   }
 
   .has-error .trigger {
-    border-color: var(--color-error);
+    border-color: var(--ndwu-color-red-40);
   }
 
   .trigger-content {
@@ -444,7 +491,7 @@
   }
 
   .trigger-placeholder {
-    color: var(--color-text-muted);
+    color: var(--ndwu-color-gray-40);
   }
 
   .chevron {
@@ -582,6 +629,6 @@
     color: var(--color-text-muted);
   }
   .hint-error {
-    color: var(--color-error);
+    color: var(--ndwu-color-red-40);
   }
 </style>

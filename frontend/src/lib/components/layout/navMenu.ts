@@ -37,7 +37,7 @@ export const NAV_SECTIONS: NavSection[] = [
 		items: [
 			{ id: 'tunnels', label: m.nav_item_tunnels, href: '/tunnels' },
 			{ id: 'subscriptions', label: m.nav_item_subscriptions, href: '/subscriptions', when: 'subscriptions' },
-			{ id: 'warpscout', label: m.nav_item_warpscout, href: '/diagnostics?tab=warpscout' },
+			{ id: 'freevpn', label: m.nav_item_freevpn, href: '/free-vpn' },
 		],
 	},
 	{
