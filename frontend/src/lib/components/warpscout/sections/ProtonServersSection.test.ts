@@ -12,6 +12,18 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('$lib/api/client', () => ({ api }));
 
+// Панель Dropdown читает ResizeObserver при открытии; в jsdom его нет.
+vi.hoisted(() => {
+	Object.defineProperty(globalThis, 'ResizeObserver', {
+		writable: true,
+		value: class {
+			observe(): void {}
+			unobserve(): void {}
+			disconnect(): void {}
+		},
+	});
+});
+
 import { createFreeVpnState } from '../freeVpnState.svelte';
 import ProtonServersSection from './ProtonServersSection.svelte';
 
@@ -101,6 +113,25 @@ describe('ProtonServersSection', () => {
 		);
 		await waitFor(() => expect(get(notifications).some((n) => n.message === m.proton_created())).toBe(true));
 		await waitFor(() => expect(api.warpscoutTargets).toHaveBeenCalled());
+	});
+
+	it('native create through a WARP tunnel sends viaMode and viaId', async () => {
+		api.warpscoutApply.mockResolvedValue(undefined);
+		mount([warp], servers);
+		await fireEvent.click(screen.getByLabelText<HTMLButtonElement>(m.proton_create_via()));
+		await fireEvent.click(screen.getByRole('option', { name: 'WARP' }));
+		await fireEvent.click(screen.getAllByRole('button', { name: m.proton_create() })[1]);
+		await waitFor(() =>
+			expect(api.warpscoutApply).toHaveBeenCalledWith({
+				action: 'create',
+				provider: 'proton',
+				endpoint: '203.0.113.20:51820',
+				mode: 'native',
+				enableAutopilot: true,
+				viaMode: 'native',
+				viaId: 'w1',
+			}),
+		);
 	});
 
 	it('kernel mode hides the cascade choice', async () => {

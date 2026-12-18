@@ -38,12 +38,12 @@
 			await action();
 			notifications.success(okMessage);
 			replacing = false;
-			confirmDelete = false;
 			await st.reload();
 		} catch (e) {
 			notifications.error(warpErrorMessage(e));
 		} finally {
 			busy = false;
+			confirmDelete = false;
 		}
 	}
 </script>
@@ -75,20 +75,23 @@
 			<span class="kv-label">{m.freevpn_proton_row_servers()}</span>
 			<span class="kv-value">{account.servers?.length ?? 0}</span>
 		</div>
-		<div class="kv-row">
-			<span class="kv-label">{m.freevpn_proton_row_route()}</span>
-			<span class="kv-value">
-				{routeLabel}
-				<button type="button" class="kv-link" aria-expanded={editingRoute} onclick={() => (editingRoute = !editingRoute)}>
-					{m.freevpn_proton_route_change()}
-				</button>
-			</span>
-		</div>
-		{#if editingRoute}
-			<WarpRouteField {st} />
-			<p class="kv-muted">{m.proton_route_note({ route: routeLabel })}</p>
-		{/if}
+	{/if}
 
+	<div class="kv-row">
+		<span class="kv-label">{m.freevpn_proton_row_route()}</span>
+		<span class="kv-value">
+			{routeLabel}
+			<button type="button" class="kv-link" aria-expanded={editingRoute} onclick={() => (editingRoute = !editingRoute)}>
+				{m.freevpn_proton_route_change()}
+			</button>
+		</span>
+	</div>
+	{#if editingRoute}
+		<WarpRouteField {st} />
+	{/if}
+	<p class="kv-muted">{m.proton_route_note({ route: routeLabel })}</p>
+
+	{#if account}
 		<div class="kv-links">
 			{#if account.source === 'free'}
 				<button

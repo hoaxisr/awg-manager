@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { notifications } from '$lib/stores/notifications';
 import { m } from '$lib/i18n';
@@ -134,9 +134,20 @@ describe('ProtonAccountSection', () => {
 		api.protonDelete.mockResolvedValue(undefined);
 		mount();
 		await fireEvent.click(btn(m.common_delete()));
-		const all = await screen.findAllByRole('button', { name: m.common_delete() });
-		await fireEvent.click(all[all.length - 1]);
+		const dialog = await screen.findByRole('dialog');
+		await fireEvent.click(within(dialog).getByRole<HTMLButtonElement>('button', { name: m.common_delete() }));
 		await waitFor(() => expect(api.protonDelete).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+	});
+
+	it('closes the confirmation and reports the error when delete fails', async () => {
+		api.protonDelete.mockRejectedValue(new Error('boom'));
+		mount();
+		await fireEvent.click(btn(m.common_delete()));
+		const dialog = await screen.findByRole('dialog');
+		await fireEvent.click(within(dialog).getByRole<HTMLButtonElement>('button', { name: m.common_delete() }));
+		await waitFor(() => expect(get(notifications).some((n) => n.type === 'error')).toBe(true));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 	});
 
 	it('route row shows the scanner route and «изменить» opens the route choice in the section', async () => {
@@ -150,10 +161,13 @@ describe('ProtonAccountSection', () => {
 
 	it('replace opens the two-path plate, «Отмена» closes it', async () => {
 		mount();
+		expect(screen.getByText(m.proton_route_note({ route: m.warpscout_route_auto_named({ name: 'Provider' }) }))).toBeTruthy();
 		expect(screen.queryByText(m.proton_free_title())).toBeNull();
 		await fireEvent.click(btn(m.freevpn_proton_replace_link()));
 		expect(screen.getByText(m.proton_free_title())).toBeTruthy();
 		expect(screen.getByText(m.proton_custom_title())).toBeTruthy();
+		expect(screen.getByText(m.freevpn_proton_row_route())).toBeTruthy();
+		expect(screen.getByText(m.proton_route_note({ route: m.warpscout_route_auto_named({ name: 'Provider' }) }))).toBeTruthy();
 		await fireEvent.click(btn(m.freevpn_proton_replace_cancel()));
 		expect(screen.queryByText(m.proton_free_title())).toBeNull();
 	});
@@ -164,6 +178,16 @@ describe('ProtonAccountSection', () => {
 			expect(screen.getByText(m.proton_free_title())).toBeTruthy();
 			expect(screen.getByText(m.proton_custom_title())).toBeTruthy();
 			expect(screen.queryByText(m.freevpn_proton_row_source())).toBeNull();
+		});
+
+		it('shows the route row and the Russian-WAN warning above the plate', async () => {
+			mount({ proton: undefined });
+			expect(screen.getByText(m.freevpn_proton_row_route())).toBeTruthy();
+			expect(screen.getByText(m.warpscout_route_auto_named({ name: 'Provider' }))).toBeTruthy();
+			expect(screen.getByText(m.proton_route_note({ route: m.warpscout_route_auto_named({ name: 'Provider' }) }))).toBeTruthy();
+			expect(document.querySelector('.route-field')).toBeNull();
+			await fireEvent.click(btn(m.freevpn_proton_route_change()));
+			expect(document.querySelector('.route-field')).not.toBeNull();
 		});
 
 		it('«Согласен» enables «Подключить», which connects and reloads', async () => {
