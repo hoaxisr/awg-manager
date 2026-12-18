@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { notifications } from '$lib/stores/notifications';
 import { get } from 'svelte/store';
 import { m } from '$lib/i18n';
@@ -213,6 +213,23 @@ describe('WarpAccountSection', () => {
 		await fireEvent.click(await screen.findByRole('button', { name: m.freevpn_discard_confirm() }));
 		await waitFor(() => expect(screen.queryByLabelText(m.warpscout_acct_ipv4())).toBeNull());
 		expect(api.warpscoutSetAddress).not.toHaveBeenCalled();
+	});
+
+	it('opens the light editors as one-column router-style windows', async () => {
+		mount();
+		for (const name of [m.freevpn_acct_change_address(), m.freevpn_acct_license_link(), m.freevpn_acct_alt_link()]) {
+			await fireEvent.click(link(name));
+			const dlg = await screen.findByRole('dialog');
+			expect(dlg.querySelector('.modal-card')?.classList.contains('modal-editor')).toBe(true);
+			expect(dlg.querySelector<HTMLElement>('.modal-card')!.style.maxWidth).toContain('560px');
+			expect(dlg.querySelector('.editor-cols')).toBeNull();
+			expect(dlg.querySelectorAll('.editor-col')).toHaveLength(1);
+			// Основная кнопка первой, «Отмена» за ней.
+			const buttons = [...dlg.querySelectorAll<HTMLButtonElement>('.modal-footer button')];
+			expect(buttons.at(-1)?.textContent?.trim()).toBe(m.common_cancel());
+			await fireEvent.click(within(dlg).getByRole('button', { name: m.common_cancel() }));
+			await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		}
 	});
 
 	it('moves focus into the editor and returns it to the opener on Esc and Cancel', async () => {

@@ -86,7 +86,11 @@ function mount(awg?: WarpAWGParams, over: Partial<WarpScoutState> = {}): FreeVpn
 
 const btn = (name: string | RegExp) => screen.getByRole('button', { name });
 const dialog = () => document.body.querySelector('[role="dialog"]');
-const activeTab = () => document.body.querySelector('.tab.active')?.textContent?.trim();
+/** Колонки окна: в каждой — заголовки её групп. */
+const columns = () =>
+	[...document.body.querySelectorAll('.editor-cols > .editor-col')].map((col) =>
+		[...col.querySelectorAll('h4')].map((h) => h.textContent?.trim()),
+	);
 const saveBtn = () => screen.getByRole<HTMLButtonElement>('button', { name: m.common_save() });
 
 function attempt(n: number, awg: Partial<WarpAWGParams> = {}, over: Partial<WarpJunkAttempt> = {}): WarpJunkAttempt {
@@ -138,24 +142,29 @@ describe('WarpObfuscationSection', () => {
 		expect(screen.getByText(m.freevpn_obf_progress({ n: 3, max: 8 }), { exact: false })).toBeTruthy();
 	});
 
-	it('opens the editor on «Параметры» from «Настроить» and on «Подбор» from the auto-pick link', async () => {
+	it('opens one wide window with «Параметры» and «Подбор» side by side from both buttons', async () => {
 		mount();
 		expect(dialog()).toBeNull();
-		await fireEvent.click(btn(m.freevpn_obf_configure()));
-		expect(dialog()).not.toBeNull();
-		expect(activeTab()).toBe(m.warpscout_awg_tab_params());
+		for (const open of [m.freevpn_obf_configure(), m.freevpn_obf_find()]) {
+			await fireEvent.click(btn(open));
+			expect(dialog()).not.toBeNull();
+			expect(columns()).toEqual([[m.warpscout_awg_tab_params()], [m.warpscout_awg_tab_findjunk()]]);
+			// Вкладок внутри окна больше нет: поля параметров и запуск подбора видны сразу.
+			expect(document.body.querySelector('.tab')).toBeNull();
+			expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe('6');
+			expect(btn(m.warpscout_findjunk_start_btn())).toBeTruthy();
+			expect(document.body.querySelector<HTMLElement>('.modal-card')!.style.maxWidth).toContain('1100px');
 
-		await fireEvent.click(btn(m.common_cancel()));
-		await waitFor(() => expect(dialog()).toBeNull());
-
-		await fireEvent.click(btn(m.freevpn_obf_find()));
-		expect(activeTab()).toBe(m.warpscout_awg_tab_findjunk());
+			await fireEvent.click(btn(m.common_cancel()));
+			await waitFor(() => expect(dialog()).toBeNull());
+		}
 	});
 
-	it('opens «Настроить» on «Подбор» while a run is in progress', async () => {
+	it('shows a running find-junk next to the draft parameters', async () => {
 		mount(BASE_AWG, { findJunk: junk({ running: true, attempt: 2 }) });
 		await fireEvent.click(btn(m.freevpn_obf_configure()));
-		expect(activeTab()).toBe(m.warpscout_awg_tab_findjunk());
+		expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe('6');
+		expect(btn(m.common_stop())).toBeTruthy();
 	});
 
 	it('closes at once on Cancel without edits and asks first with edits', async () => {
@@ -273,6 +282,21 @@ describe('WarpObfuscationSection', () => {
 		await expectFieldHelp(m.warpscout_awg_domain_label(), m.warpscout_awg_domain_custom_hint());
 	});
 
+	it('AWG 3.0/3.1 options are switches with the compatibility note behind «?»', async () => {
+		mount(BASE_AWG, { supportsAsc3: false, supportsKernelAwg31: true });
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		const jitter = screen.getByLabelText<HTMLInputElement>(m.warpscout_awg3_jitter_label());
+		expect(jitter.type).toBe('checkbox');
+		expect(jitter.closest('.toggle-container')).not.toBeNull();
+		await expectFieldHelp(m.warpscout_awg3_jitter_label(), m.warpscout_awg3_fw_hint());
+		await expectFieldHelp(m.warpscout_awg31_cookies_label(), m.warpscout_awg31_compat_kernel_only());
+		// Esc у подсказки не закрыл окно.
+		expect(dialog()).not.toBeNull();
+		expect(screen.queryByText(m.warpscout_awg31_warp_warn())).toBeNull();
+		await fireEvent.click(screen.getByLabelText(m.warpscout_awg31_trailers_label()));
+		expect(screen.getByText(m.warpscout_awg31_warp_warn())).toBeTruthy();
+	});
+
 	it('blocks Save on invalid custom domains', async () => {
 		mount();
 		await fireEvent.click(btn(m.freevpn_obf_configure()));
@@ -343,26 +367,14 @@ describe('WarpObfuscationSection', () => {
 		expect(start.hasAttribute('title')).toBe(false);
 	});
 
-	it('switches the editor to «Подбор» when a run starts, once per run', async () => {
+	it('keeps the draft parameters when a run starts under the open editor', async () => {
 		mount();
 		await fireEvent.click(btn(m.freevpn_obf_configure()));
-		expect(activeTab()).toBe(m.warpscout_awg_tab_params());
-
-		const run = junk({ running: true, attempt: 1 });
-		warpFindJunkPush.set(run);
+		await fireEvent.input(screen.getByLabelText('Jc'), { target: { value: '9' } });
+		warpFindJunkPush.set(junk({ running: true, attempt: 1 }));
 		await tick();
-		expect(activeTab()).toBe(m.warpscout_awg_tab_findjunk());
-
-		await fireEvent.click(btn(m.warpscout_awg_tab_params()));
-		warpFindJunkPush.set({ ...run, attempt: 2 });
-		await tick();
-		expect(activeTab()).toBe(m.warpscout_awg_tab_params());
-
-		warpFindJunkPush.set({ ...run, running: false });
-		await tick();
-		warpFindJunkPush.set({ ...run, runId: 2 });
-		await tick();
-		expect(activeTab()).toBe(m.warpscout_awg_tab_findjunk());
+		expect(btn(m.common_stop())).toBeTruthy();
+		expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe('9');
 	});
 
 	it('streams attempts, guards zero/incomplete results and applies the best one', async () => {
@@ -396,7 +408,6 @@ describe('WarpObfuscationSection', () => {
 		await waitFor(() => expect(api.warpscoutFindJunkApply).toHaveBeenCalledTimes(1));
 		// Применённая попытка стала сохранённой, а поля открытого окна приняли её.
 		await waitFor(() => expect(st.ws!.config.awg.jc).toBe(6));
-		await fireEvent.click(btn(m.warpscout_awg_tab_params()));
 		await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe('6'));
 		expect(saveBtn().disabled).toBe(true);
 		expect(api.warpscoutSaveConfig).not.toHaveBeenCalled();
@@ -416,7 +427,6 @@ describe('WarpObfuscationSection', () => {
 		await waitFor(() => expect(api.warpscoutFindJunkApply).toHaveBeenCalledTimes(1));
 		await waitFor(() => expect(st.loadError).toContain('offline'));
 		expect(st.ws!.config.awg.jc).toBe(7);
-		await fireEvent.click(btn(m.warpscout_awg_tab_params()));
 		expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe('7');
 	});
 

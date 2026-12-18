@@ -1940,6 +1940,21 @@ input.api-key-input {
 	font-weight: 500;
 }
 
+/* Окна-редакторы в стиле роутера: жирный подзаголовок группы полей и ссылка
+   «Показать дополнительные настройки ⌄». */
+.editor-group-title {
+	margin: 10px 0 0;
+	font-size: 16px;
+	font-weight: 700;
+	color: var(--color-text-primary);
+}
+.editor-more {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	align-self: flex-start;
+}
+
 /* Таблица раздела — вид «Туннелей» (TunnelTable). На телефоне строка — сетка:
    раскладку (grid-template-*) и скрытые колонки задаёт таблица раздела. */
 .kv-table {

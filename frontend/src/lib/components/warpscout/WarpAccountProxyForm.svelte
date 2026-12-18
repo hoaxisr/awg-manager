@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { FieldHint, Input } from '$lib/components/ui';
+	import { Input } from '$lib/components/ui';
 
 	interface Props {
 		proxyUrl: string;
@@ -22,40 +22,23 @@
 {:else if accountKeyCheckError.trim()}
 	<p class="field-callout-warn">{m.warpscout_acct_key_check_err({ err: accountKeyCheckError })}</p>
 {/if}
-<div class="alt-field">
-	<span class="field-label-row">
-		<label class="field-label" for="warp-proxy-url">{m.warpscout_proxy_url_label()}</label>
-		<FieldHint
-			text={m.warpscout_proxy_hint()}
-			ariaLabel={m.ui_field_help_aria({ label: m.warpscout_proxy_url_label() })}
-		/>
-	</span>
-	<Input
-		id="warp-proxy-url"
-		type="text"
-		placeholder="socks5://127.0.0.1:1080"
-		autocomplete="off"
-		fullWidth
-		bind:value={proxyUrl}
-	/>
-</div>
-<div class="alt-field">
-	<label class="field-label" for="warp-relay-url">{m.warpscout_relay_url_label()}</label>
-	<Input
-		id="warp-relay-url"
-		type="text"
-		placeholder="https://warp-relay.example.com"
-		autocomplete="off"
-		fullWidth
-		bind:value={relayUrl}
-	/>
-</div>
+<Input
+	label={m.warpscout_proxy_url_label()}
+	help={m.warpscout_proxy_hint()}
+	id="warp-proxy-url"
+	type="text"
+	placeholder="socks5://127.0.0.1:1080"
+	autocomplete="off"
+	fullWidth
+	bind:value={proxyUrl}
+/>
+<Input
+	label={m.warpscout_relay_url_label()}
+	id="warp-relay-url"
+	type="text"
+	placeholder="https://warp-relay.example.com"
+	autocomplete="off"
+	fullWidth
+	bind:value={relayUrl}
+/>
 <p class="field-callout-warn">{m.warpscout_relay_trust_warn()}</p>
-
-<style>
-	.alt-field {
-		display: flex;
-		flex-direction: column;
-		gap: 0.3rem;
-	}
-</style>

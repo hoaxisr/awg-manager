@@ -436,6 +436,19 @@ export function sanitizeInt(v: unknown, lim: NumLimit): number {
 	return Math.min(lim.max, Math.max(lim.min, n));
 }
 
+/**
+ * Числовое поле на Input: поле отдаёт строку. Пустое поле — NaN, его перед
+ * отправкой заменит значение по умолчанию (sanitizeInt).
+ */
+export function numberFromField(v: string): number {
+	return v.trim() === '' ? NaN : Number(v);
+}
+
+/** Число в поле Input; NaN и отсутствие — пустое поле. */
+export function fieldFromNumber(n: number | null | undefined): string {
+	return n === null || n === undefined || Number.isNaN(n) ? '' : String(n);
+}
+
 /** Фильтры в нормализованном виде перед отправкой на сервер. */
 export function sanitizeFilters(f: WarpFilters): WarpFilters {
 	const out: WarpFilters = {

@@ -7,7 +7,7 @@
 	import WarpAccountImportForm from '../WarpAccountImportForm.svelte';
 	import WarpAccountProxyForm from '../WarpAccountProxyForm.svelte';
 	import { warpErrorMessage } from '../warpscoutUi';
-	import WarpDrawerShell from './WarpDrawerShell.svelte';
+	import WarpEditorShell from './WarpEditorShell.svelte';
 
 	interface Props {
 		hasExistingAccount: boolean;
@@ -86,7 +86,7 @@
 	}
 </script>
 
-<WarpDrawerShell
+<WarpEditorShell
 	title={m.warpscout_alt_modal_title()}
 	description={m.freevpn_drawer_desc_alt()}
 	{dirty}
@@ -102,7 +102,6 @@
 		{/if}
 	</div>
 	{#snippet actions(cancel)}
-		<Button variant="ghost" disabled={busy} onclick={cancel}>{m.common_cancel()}</Button>
 		{#if tab === 'import'}
 			<Button variant="primary" loading={busy} disabled={!importRaw.trim()} onclick={requestImport}>
 				{m.warpscout_import_btn()}
@@ -117,8 +116,9 @@
 				{m.warpscout_proxy_register_btn()}
 			</Button>
 		{/if}
+		<Button variant="ghost" disabled={busy} onclick={cancel}>{m.common_cancel()}</Button>
 	{/snippet}
-</WarpDrawerShell>
+</WarpEditorShell>
 
 <ConfirmModal
 	open={confirmImport}
@@ -150,6 +150,6 @@
 	.alt-body {
 		display: flex;
 		flex-direction: column;
-		gap: 0.7rem;
+		gap: 18px;
 	}
 </style>

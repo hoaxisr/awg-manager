@@ -5,6 +5,7 @@ import Modal from './Modal.svelte';
 import ChipMultiSelect from './ChipMultiSelect.svelte';
 import Dropdown from './Dropdown.svelte';
 import SideDrawer from './SideDrawer.svelte';
+import FieldHint from './FieldHint.svelte';
 import { createRawSnippet } from 'svelte';
 
 // F432: оверлей поверх модалки забирает Esc себе. Modal слушает Esc на
@@ -90,5 +91,24 @@ describe('Esc в оверлее внутри модалки', () => {
 
 		expect(closeDrawer).not.toHaveBeenCalled();
 		expect(document.querySelector('.dropdown-panel')).toBeNull();
+	});
+});
+
+// Подсказка «?» живёт в окне: Esc снимает только её.
+describe('Esc у открытой подсказки «?»', () => {
+	it('закрывает подсказку и не закрывает модалку под ней', async () => {
+		const closeModal = vi.fn();
+		render(Modal, { props: { open: true, title: 'Профиль', onclose: closeModal } });
+		const hint = render(FieldHint, { props: { text: 'Пояснение', ariaLabel: 'Справка' } });
+		await tick();
+		await fireEvent.click(hint.getByRole('button', { name: 'Справка' }));
+		expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
+
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(document.querySelector('[role="tooltip"]')).toBeNull();
+		expect(closeModal).not.toHaveBeenCalled();
+
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(closeModal).toHaveBeenCalledTimes(1);
 	});
 });

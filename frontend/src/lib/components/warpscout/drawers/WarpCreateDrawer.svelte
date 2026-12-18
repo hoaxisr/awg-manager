@@ -17,7 +17,7 @@
 		suggestFreeTunnelIpv4,
 		warpErrorMessage,
 	} from '../warpscoutUi';
-	import WarpDrawerShell from './WarpDrawerShell.svelte';
+	import WarpEditorShell from './WarpEditorShell.svelte';
 
 	interface Props {
 		st: FreeVpnState;
@@ -195,88 +195,105 @@
 	}
 </script>
 
-<WarpDrawerShell
+<WarpEditorShell
 	title={m.warpscout_modal_create_title()}
 	description={m.freevpn_drawer_desc_create()}
 	{dirty}
 	locked={applying}
 	{onclose}
 >
-	<div class="drawer-form">
-		<p class="kv-desc">
-			{m.warpscout_modal_node()} <span class="kv-mono">{hit.endpoint}</span>
-			{#if hit.colo}· {hit.colo}{/if}
-			{#if hit.loc}{countryFlag(hit.loc)} {hit.loc}{/if}
-		</p>
+	<h4 class="editor-group-title">{m.warpscout_modal_node()}</h4>
+	<div class="node-rows">
+		<div class="kv-row">
+			<span class="kv-label">{m.freevpn_node_row_endpoint()}</span>
+			<span class="kv-value kv-mono">{hit.endpoint}</span>
+		</div>
+		{#if hit.colo || hit.loc}
+			<div class="kv-row">
+				<span class="kv-label">{m.warpscout_col_location()}</span>
+				<span class="kv-value">
+					{#if hit.colo}<span class="kv-mono">{hit.colo}</span>{/if}
+					{#if hit.loc}<span>{countryFlag(hit.loc)} {hit.loc}</span>{/if}
+				</span>
+			</div>
+		{/if}
+		{#if hit.pingMs > 0}
+			<div class="kv-row">
+				<span class="kv-label">{m.freevpn_col_ping()}</span>
+				<span class="kv-value">{m.warpscout_ms({ ms: hit.pingMs })}</span>
+			</div>
+		{/if}
+	</div>
+	<Input
+		label={m.warpscout_field_name()}
+		id="warp-create-name"
+		type="text"
+		autocomplete="off"
+		fullWidth
+		maxlength={64}
+		bind:value={name}
+		oninput={() => (nameEdited = true)}
+	/>
+	{#if viaLost}
+		<p class="field-callout-warn">{m.warpscout_modal_via_lost()}</p>
+	{/if}
+	{#if warpRoutes.length > 0}
+		<Dropdown
+			label={m.warpscout_modal_via_label()}
+			help={viaRoute ? m.warpscout_modal_via_hint({ name: viaRoute.label || viaRoute.name }) : undefined}
+			value={viaKey}
+			options={viaOptions}
+			fullWidth
+			onchange={onViaChange}
+		/>
+	{/if}
+	<div class="stack">
 		<Input
-			label={m.warpscout_field_name()}
-			id="warp-create-name"
+			label={m.warpscout_acct_ipv4()}
+			id="warp-create-ipv4"
 			type="text"
+			placeholder="172.16.0.2"
 			autocomplete="off"
 			fullWidth
-			maxlength={64}
-			bind:value={name}
-			oninput={() => (nameEdited = true)}
+			maxlength={20}
+			bind:value={addressV4}
+			oninput={() => (addressEdited = true)}
 		/>
-		{#if viaLost}
-			<p class="field-callout-warn">{m.warpscout_modal_via_lost()}</p>
+		<WarpIpv4Notice
+			value={addressV4}
+			{targets}
+			{usedIpv4}
+			onsuggest={(ip) => {
+				addressV4 = ip;
+				addressEdited = true;
+			}}
+		/>
+	</div>
+	<div class="stack">
+		<RadioGroup
+			label={m.warpscout_field_tunnel_mode()}
+			name="warp-create-mode"
+			value={mode}
+			options={modeOptions}
+			onchange={(v) => (mode = v)}
+		/>
+		{#if isCascadeKernel}
+			<p class="field-callout-warn">{m.warpscout_modal_via_kernel_warn()}</p>
 		{/if}
-		{#if warpRoutes.length > 0}
-			<Dropdown
-				label={m.warpscout_modal_via_label()}
-				help={viaRoute ? m.warpscout_modal_via_hint({ name: viaRoute.label || viaRoute.name }) : undefined}
-				value={viaKey}
-				options={viaOptions}
-				fullWidth
-				onchange={onViaChange}
-			/>
+	</div>
+	<div class="stack">
+		<RadioGroup
+			label={m.warpscout_field_protocol()}
+			name="warp-create-protocol"
+			value={protocol}
+			options={protocolOptions}
+			onchange={(v) => (protocol = v)}
+		/>
+		{#if isNativePlainWg}
+			<p class="field-callout-warn">{m.warpscout_modal_native_wg_warn()}</p>
 		{/if}
-		<div class="stack">
-			<Input
-				label={m.warpscout_acct_ipv4()}
-				id="warp-create-ipv4"
-				type="text"
-				placeholder="172.16.0.2"
-				autocomplete="off"
-				fullWidth
-				maxlength={20}
-				bind:value={addressV4}
-				oninput={() => (addressEdited = true)}
-			/>
-			<WarpIpv4Notice
-				value={addressV4}
-				{targets}
-				{usedIpv4}
-				onsuggest={(ip) => {
-					addressV4 = ip;
-					addressEdited = true;
-				}}
-			/>
-		</div>
-		<div class="stack">
-			<RadioGroup
-				label={m.warpscout_field_tunnel_mode()}
-				name="warp-create-mode"
-				value={mode}
-				options={modeOptions}
-				onchange={(v) => (mode = v)}
-			/>
-			{#if isCascadeKernel}
-				<p class="field-callout-warn">{m.warpscout_modal_via_kernel_warn()}</p>
-			{/if}
-		</div>
-		<div class="stack">
-			<RadioGroup
-				label={m.warpscout_field_protocol()}
-				name="warp-create-protocol"
-				value={protocol}
-				options={protocolOptions}
-				onchange={(v) => (protocol = v)}
-			/>
-			{#if isNativePlainWg}
-				<p class="field-callout-warn">{m.warpscout_modal_native_wg_warn()}</p>
-			{/if}
-		</div>
+	</div>
+	{#snippet aside()}
 		{#if protocol === 'awg' && obfuscationSources.length > 0}
 			<Dropdown
 				label={m.warpscout_modal_obf_label()}
@@ -287,6 +304,7 @@
 			/>
 		{:else if protocol === 'awg' && hit.awg}
 			{@const awg3Tag = awg3SummaryTag(hit.awg)}
+			<h4 class="editor-group-title">{m.warpscout_modal_obf_label()}</h4>
 			<p class="kv-muted">
 				{m.warpscout_create_obf_matched({
 					profile: signatureProfileLabel(hit.awg.signatureProfile),
@@ -303,19 +321,21 @@
 			label={m.warpscout_enable_auto_create()}
 			onchange={(v) => (autopilot = v)}
 		/>
-		<Toggle
-			checked={reuseAccount}
-			size="sm"
-			spinner="none"
-			label={m.warpscout_reuse_acct_create()}
-			help={m.warpscout_reuse_acct_hint()}
-			onchange={(v) => (reuseAccount = v)}
-		/>
-	</div>
+		<div class="stack">
+			<Toggle
+				checked={reuseAccount}
+				size="sm"
+				spinner="none"
+				label={m.warpscout_reuse_acct_create()}
+				help={m.warpscout_reuse_acct_hint()}
+				onchange={(v) => (reuseAccount = v)}
+			/>
+			{#if reuseAccount}
+				<p class="field-callout-warn">{m.freevpn_reuse_acct_warn()}</p>
+			{/if}
+		</div>
+	{/snippet}
 	{#snippet actions(cancel)}
-		<Button variant="ghost" onclick={cancel} disabled={applying}>
-			{m.common_cancel()}
-		</Button>
 		<Button
 			variant="primary"
 			loading={applying}
@@ -324,21 +344,26 @@
 		>
 			{m.common_create()}
 		</Button>
+		<Button variant="ghost" onclick={cancel} disabled={applying}>
+			{m.common_cancel()}
+		</Button>
 	{/snippet}
-</WarpDrawerShell>
+</WarpEditorShell>
 
 <style>
-	.drawer-form {
+	.node-rows {
 		display: flex;
 		flex-direction: column;
-		gap: 0.8rem;
 	}
-	.drawer-form .kv-desc {
+	.editor-group-title + .node-rows {
+		margin-top: -10px;
+	}
+	.kv-muted {
 		margin: 0;
 	}
 	.stack {
 		display: flex;
 		flex-direction: column;
-		gap: 0.3rem;
+		gap: 6px;
 	}
 </style>

@@ -551,14 +551,20 @@ describe('WarpSearchSection', () => {
 		}
 		const submit = () => within(drawer()).getByRole<HTMLButtonElement>('button', { name: m.common_create() });
 
-		it('creates a tunnel in a side drawer and reports the license warning', async () => {
+		it('creates a tunnel in a wide two-column window and reports the license warning', async () => {
 			api.warpscoutApply.mockResolvedValue({
 				tunnel: { ...KERNEL_TARGET, id: 'awg9', name: 'WARP HEL', iface: 'awg9' },
 				licenseWarning: 'device_limit',
 			});
 			await openCreate();
-			expect(drawer().classList.contains('drawer')).toBe(true);
-			expect(within(drawer()).getByText('162.159.193.9:2408')).toBeTruthy();
+			const cols = [...drawer().querySelectorAll<HTMLElement>('.editor-cols > .editor-col')];
+			expect(cols).toHaveLength(2);
+			// Слева узел и поля туннеля, справа обфускация и переключатели.
+			expect(within(cols[0]).getByText('162.159.193.9:2408')).toBeTruthy();
+			expect(within(cols[0]).getByLabelText<HTMLInputElement>(m.warpscout_field_name())).toBeTruthy();
+			expect(within(cols[0]).getByRole('radiogroup', { name: m.warpscout_field_protocol() })).toBeTruthy();
+			expect(within(cols[1]).getByLabelText<HTMLInputElement>(m.warpscout_reuse_acct_create())).toBeTruthy();
+			expect(drawer().querySelector<HTMLElement>('.modal-card')!.style.maxWidth).toContain('1100px');
 			await fireEvent.click(submit());
 
 			await waitFor(() => expect(api.warpscoutApply).toHaveBeenCalledTimes(1));
@@ -683,7 +689,10 @@ describe('WarpSearchSection', () => {
 		it('sends «the same account» when it is turned on', async () => {
 			api.warpscoutApply.mockResolvedValue({ tunnel: KERNEL_TARGET, accountReused: true });
 			await openCreate();
+			expect(within(drawer()).queryByText(m.freevpn_reuse_acct_warn())).toBeNull();
 			await fireEvent.click(within(drawer()).getByLabelText<HTMLInputElement>(m.warpscout_reuse_acct_create()));
+			// Предупреждение о ключе видно сразу при включении, не за «?».
+			expect(within(drawer()).getByText(m.freevpn_reuse_acct_warn())).toBeTruthy();
 			await fireEvent.click(submit());
 			await waitFor(() => expect(api.warpscoutApply).toHaveBeenCalledWith(expect.objectContaining({ reuseAccount: true })));
 			await waitFor(() =>
@@ -722,6 +731,10 @@ describe('WarpSearchSection', () => {
 			await fireEvent.click(btn(m.freevpn_hit_swap()));
 			await screen.findByRole('dialog', { name: m.warpscout_modal_swap_title() });
 			expectDrawerDescription(m.warpscout_modal_swap_title(), m.freevpn_drawer_desc_swap());
+			// Лёгкое окно: одна колонка, обычная ширина.
+			expect(drawer().querySelector('.editor-cols')).toBeNull();
+			expect(drawer().querySelectorAll('.editor-col')).toHaveLength(1);
+			expect(drawer().querySelector<HTMLElement>('.modal-card')!.style.maxWidth).toContain('560px');
 			expect(drawer().querySelector('.toggle-spinner-slot')).toBeNull();
 			expect(drawer().textContent).toContain('Jc 5');
 			expect(drawer().textContent).toContain('24');

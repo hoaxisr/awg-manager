@@ -152,18 +152,19 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.25rem;
-		padding: 0.2rem 0.4rem;
-		min-height: 32px;
+		padding: 0.25rem 0.6rem;
+		min-height: 40px;
 		box-sizing: border-box;
-		background: var(--color-bg-tertiary);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
+		/* Рамка как у полей роутера (ui/Input, ui/Dropdown). */
+		background: var(--ndwu-color-gray-0);
+		border: 1px solid var(--ndwu-color-gray-20);
+		border-radius: 3px;
 	}
 	.chips:focus-within {
-		border-color: var(--color-accent);
+		border-color: var(--ndwu-color-brand-50);
 	}
 	.chips.invalid {
-		border-color: var(--color-error);
+		border-color: var(--ndwu-color-red-40);
 	}
 	.code-chip {
 		display: inline-flex;

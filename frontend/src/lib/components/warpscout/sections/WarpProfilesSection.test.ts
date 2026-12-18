@@ -13,6 +13,7 @@ import type {
 } from '$lib/types/warpscout';
 import { defaultFilters, formatTime, humanizeSwapReason } from '../warpscoutUi';
 import sectionSource from './WarpProfilesSection.svelte?raw';
+import shellSource from '../drawers/WarpEditorShell.svelte?raw';
 import { phoneAreas, phoneBlock, phoneHidden } from '../phoneCss.test-helper';
 
 // Панель Dropdown читает ResizeObserver при открытии; в jsdom его нет.
@@ -240,6 +241,39 @@ describe('WarpProfilesSection', () => {
 		expect(sent().profiles[1].filters.protocol).toBe('wg');
 	});
 
+	it('lays the editor out in two columns: settings left, state and stats as rows right', async () => {
+		await mount();
+		await fireEvent.click(screen.getByRole('button', { name: 'WARP A' }));
+		const cols = [...dialog().querySelectorAll<HTMLElement>('.editor-cols > .editor-col')];
+		expect(cols).toHaveLength(2);
+		const groups = (col: HTMLElement) => [...col.querySelectorAll('h4')].map((h) => h.textContent?.trim());
+		expect(groups(cols[0])).toEqual([m.freevpn_profile_group_check(), m.freevpn_profile_group_pick()]);
+		expect(groups(cols[1])).toEqual([m.freevpn_col_state(), m.freevpn_profile_group_stats()]);
+		expect(within(cols[0]).getByLabelText<HTMLInputElement>(m.warpscout_profile_name()).value).toBe('WARP A');
+		expect(within(cols[0]).getByLabelText<HTMLInputElement>(m.warpscout_interval_sec())).toBeTruthy();
+
+		// Показатели — строки «подпись — значение», плиток нет.
+		const rows = [...cols[1].querySelectorAll('.kv-row')].map((r) => r.querySelector('.kv-label')?.textContent?.trim());
+		expect(rows).toEqual([m.freevpn_stat_success(), m.freevpn_stat_ping(), m.freevpn_stat_swaps(), m.freevpn_stat_on_node()]);
+		expect(cols[1].querySelector('.kv-row')?.textContent).toContain('90%');
+		expect(dialog().querySelector('.kpi-tile')).toBeNull();
+		expect(within(cols[1]).getByRole('button', { name: m.freevpn_profile_reset_stats() })).toBeTruthy();
+		// На телефоне колонки встают друг под другом (окно там на весь экран — Modal variant="editor").
+		expect(/\.editor-cols\s*\{([^}]*)\}/.exec(phoneBlock(shellSource))?.[1]).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/);
+	});
+
+	it('hides the rare pick filters under «Show additional settings»', async () => {
+		await mount();
+		await fireEvent.click(screen.getByRole('button', { name: 'WARP B' }));
+		const d = within(dialog());
+		expect(d.queryByLabelText(m.warpscout_require_tg())).toBeNull();
+		expect(d.queryByRole('group', { name: m.warpscout_exclude_colos_aria() })).toBeNull();
+		await fireEvent.click(d.getByRole('button', { name: m.freevpn_editor_more() }));
+		expect(d.getByLabelText<HTMLInputElement>(m.warpscout_require_tg())).toBeTruthy();
+		expect(d.getByRole('group', { name: m.warpscout_exclude_colos_aria() })).toBeTruthy();
+		expect(d.getByRole('button', { name: m.freevpn_editor_less() }).getAttribute('aria-expanded')).toBe('true');
+	});
+
 	it('saves the edited profile replacing only it and closes the editor', async () => {
 		await mount();
 		await fireEvent.click(screen.getByRole('button', { name: 'WARP B' }));
@@ -274,7 +308,7 @@ describe('WarpProfilesSection', () => {
 		api.warpscoutResetStats.mockResolvedValue({ ok: true });
 		await mount();
 		await fireEvent.click(screen.getByRole('button', { name: 'WARP A' }));
-		await fireEvent.click(within(dialog()).getByRole('button', { name: m.warpscout_reset_btn() }));
+		await fireEvent.click(within(dialog()).getByRole('button', { name: m.freevpn_profile_reset_stats() }));
 		expect(api.warpscoutResetStats).not.toHaveBeenCalled();
 		const confirm = screen.getAllByRole('button', { name: m.warpscout_reset_btn() }).at(-1)!;
 		await fireEvent.click(confirm);

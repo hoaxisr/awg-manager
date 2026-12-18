@@ -10,8 +10,6 @@
 		filters: WarpFilters;
 		disabled?: boolean;
 		hideProtocol?: boolean;
-		/** Профиль ProtonVPN: колокейшны, протокол и Telegram к нему не относятся. */
-		proton?: boolean;
 		idPrefix: string;
 		actions?: Snippet;
 	}
@@ -20,7 +18,6 @@
 		filters = $bindable(),
 		disabled = false,
 		hideProtocol = false,
-		proton = false,
 		idPrefix,
 		actions,
 	}: Props = $props();
@@ -32,8 +29,8 @@
 </script>
 
 <div class="filters-root">
-	<div class="filters-grid" class:no-proto={hideProtocol || proton}>
-		{#if !hideProtocol && !proton}
+	<div class="filters-grid" class:no-proto={hideProtocol}>
+		{#if !hideProtocol}
 			<div class="field field-proto">
 				<RadioGroup
 					label={m.warpscout_proto_label()}
@@ -46,21 +43,19 @@
 			</div>
 		{/if}
 
-		{#if !proton}
-			<div class="field field-iata">
-				<ChipCodesEditor
-					label={m.warpscout_exclude_colos()}
-					values={filters.excludeColos ?? []}
-					codeLength={3}
-					quick={QUICK_COLOS}
-					placeholder={m.warpscout_iata_placeholder()}
-					emptyLabel={m.warpscout_empty_none()}
-					ariaLabel={m.warpscout_exclude_colos_aria()}
-					{disabled}
-					onchange={(next) => (filters.excludeColos = next)}
-				/>
-			</div>
-		{/if}
+		<div class="field field-iata">
+			<ChipCodesEditor
+				label={m.warpscout_exclude_colos()}
+				values={filters.excludeColos ?? []}
+				codeLength={3}
+				quick={QUICK_COLOS}
+				placeholder={m.warpscout_iata_placeholder()}
+				emptyLabel={m.warpscout_empty_none()}
+				ariaLabel={m.warpscout_exclude_colos_aria()}
+				{disabled}
+				onchange={(next) => (filters.excludeColos = next)}
+			/>
+		</div>
 
 		<div class="field field-iso">
 			<ChipCodesEditor
@@ -101,55 +96,53 @@
 	</div>
 
 	<div class="filters-bar">
-		{#if !proton}
-			<div class="bar-toggles">
+		<div class="bar-toggles">
+			<Toggle
+				checked={filters.requireTelegram}
+				size="sm"
+				spinner="none"
+				label={m.warpscout_require_tg()}
+				{disabled}
+				onchange={(v) => (filters.requireTelegram = v)}
+			/>
+			{#if filters.protocol === 'awg'}
 				<Toggle
-					checked={filters.requireTelegram}
+					checked={Boolean(filters.adaptive)}
 					size="sm"
 					spinner="none"
-					label={m.warpscout_require_tg()}
+					label={m.warpscout_adaptive_label()}
 					{disabled}
-					onchange={(v) => (filters.requireTelegram = v)}
+					onchange={(v) => {
+						filters.adaptive = v;
+						if (v && !filters.searchSeconds) {
+							filters.searchSeconds = LIMITS.searchSeconds.def;
+						}
+					}}
 				/>
-				{#if filters.protocol === 'awg'}
-					<Toggle
-						checked={Boolean(filters.adaptive)}
-						size="sm"
-						spinner="none"
-						label={m.warpscout_adaptive_label()}
-						{disabled}
-						onchange={(v) => {
-							filters.adaptive = v;
-							if (v && !filters.searchSeconds) {
-								filters.searchSeconds = LIMITS.searchSeconds.def;
-							}
-						}}
-					/>
-					{#if filters.adaptive}
-						<span class="budget-field">
-							<span class="field-label-row">
-								<label class="ws-label" for={`${idPrefix}-search-sec`}>{m.warpscout_search_seconds()}</label>
-								<FieldHint
-									text={m.warpscout_search_seconds_hint()}
-									ariaLabel={m.ui_field_help_aria({ label: m.warpscout_search_seconds() })}
-								/>
-							</span>
-							<input
-								id={`${idPrefix}-search-sec`}
-								class="field-input compact mono budget-input"
-								type="number"
-								min={LIMITS.searchSeconds.min}
-								max={LIMITS.searchSeconds.max}
-								step="1"
-								placeholder={String(LIMITS.searchSeconds.def)}
-								bind:value={filters.searchSeconds}
-								{disabled}
+				{#if filters.adaptive}
+					<span class="budget-field">
+						<span class="field-label-row">
+							<label class="ws-label" for={`${idPrefix}-search-sec`}>{m.warpscout_search_seconds()}</label>
+							<FieldHint
+								text={m.warpscout_search_seconds_hint()}
+								ariaLabel={m.ui_field_help_aria({ label: m.warpscout_search_seconds() })}
 							/>
 						</span>
-					{/if}
+						<input
+							id={`${idPrefix}-search-sec`}
+							class="field-input compact mono budget-input"
+							type="number"
+							min={LIMITS.searchSeconds.min}
+							max={LIMITS.searchSeconds.max}
+							step="1"
+							placeholder={String(LIMITS.searchSeconds.def)}
+							bind:value={filters.searchSeconds}
+							{disabled}
+						/>
+					</span>
 				{/if}
+			{/if}
 			</div>
-		{/if}
 		{#if actions}
 			<div class="bar-actions">
 				{@render actions()}

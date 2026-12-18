@@ -18,7 +18,7 @@
 		targetSelectable,
 		warpErrorMessage,
 	} from '../warpscoutUi';
-	import WarpDrawerShell from './WarpDrawerShell.svelte';
+	import WarpEditorShell from './WarpEditorShell.svelte';
 
 	interface Props {
 		st: FreeVpnState;
@@ -88,14 +88,14 @@
 	}
 </script>
 
-<WarpDrawerShell
+<WarpEditorShell
 	title={m.warpscout_modal_swap_title()}
 	description={m.freevpn_drawer_desc_swap()}
 	{dirty}
 	locked={applying}
 	{onclose}
 >
-	<div class="drawer-form">
+	<div class="editor-form">
 		<p class="kv-desc">
 			{m.warpscout_modal_new_ep()} <span class="kv-mono">{hit.endpoint}</span>
 			{#if hit.colo}· {hit.colo}{/if}
@@ -142,22 +142,23 @@
 		/>
 	</div>
 	{#snippet actions(cancel)}
-		<Button variant="ghost" onclick={cancel} disabled={applying}>
-			{m.common_cancel()}
-		</Button>
 		<Button variant="primary" loading={applying} disabled={!target || !anyTarget || protoIncompatible} onclick={submit}>
 			{m.warpscout_swap_btn()}
 		</Button>
+		<Button variant="ghost" onclick={cancel} disabled={applying}>
+			{m.common_cancel()}
+		</Button>
 	{/snippet}
-</WarpDrawerShell>
+</WarpEditorShell>
 
 <style>
-	.drawer-form {
+	.editor-form {
 		display: flex;
 		flex-direction: column;
-		gap: 0.8rem;
+		gap: 18px;
 	}
-	.drawer-form .kv-desc {
+	.editor-form .kv-desc,
+	.editor-form .kv-muted {
 		margin: 0;
 	}
 </style>

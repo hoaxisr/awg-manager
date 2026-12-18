@@ -15,7 +15,7 @@
 
 	let { st }: Props = $props();
 
-	let drawer = $state<'params' | 'findjunk' | null>(null);
+	let editing = $state(false);
 
 	const ws = $derived(st.ws);
 	const awg = $derived(ws?.config.awg ?? null);
@@ -83,12 +83,13 @@
 		</div>
 
 		<div class="kv-actions">
-			<Button onclick={() => (drawer = findJunk?.running ? 'findjunk' : 'params')}>{m.freevpn_obf_configure()}</Button>
-			<Button onclick={() => (drawer = 'findjunk')}>{m.freevpn_obf_find()}</Button>
+			<!-- Окно одно: «Параметры» и «Подбор» в нём видны рядом. -->
+			<Button onclick={() => (editing = true)}>{m.freevpn_obf_configure()}</Button>
+			<Button onclick={() => (editing = true)}>{m.freevpn_obf_find()}</Button>
 		</div>
 	</section>
 
-	{#if drawer}
-		<WarpObfuscationDrawer {st} initialTab={drawer} onclose={() => (drawer = null)} />
+	{#if editing}
+		<WarpObfuscationDrawer {st} onclose={() => (editing = false)} />
 	{/if}
 {/if}

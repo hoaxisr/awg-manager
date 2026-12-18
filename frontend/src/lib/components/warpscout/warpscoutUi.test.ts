@@ -30,6 +30,8 @@ import {
 	sanitizeConfig,
 	sanitizeFilters,
 	sanitizeInt,
+	numberFromField,
+	fieldFromNumber,
 	sectionEqual,
 	setProfileEnabled,
 	setProfileMode,
@@ -159,6 +161,15 @@ describe('warpscoutUi', () => {
 			{ colo: 'HEL', count: 15, pct: 60 },
 			{ colo: 'ARN', count: 5, pct: 20 },
 		]);
+	});
+
+	it('numberFromField / fieldFromNumber: an empty field is NaN and NaN shows as empty', () => {
+		expect(numberFromField('90')).toBe(90);
+		expect(numberFromField(' ')).toBeNaN();
+		expect(sanitizeInt(numberFromField(''), LIMITS.checkIntervalSec)).toBe(LIMITS.checkIntervalSec.def);
+		expect(fieldFromNumber(90)).toBe('90');
+		expect(fieldFromNumber(NaN)).toBe('');
+		expect(fieldFromNumber(undefined)).toBe('');
 	});
 
 	it('sanitizeInt clamps to the field limits and falls back to the default', () => {

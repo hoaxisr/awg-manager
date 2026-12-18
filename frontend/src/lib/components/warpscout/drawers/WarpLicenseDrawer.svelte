@@ -5,7 +5,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpAccount } from '$lib/types/warpscout';
 	import { warpErrorMessage } from '../warpscoutUi';
-	import WarpDrawerShell from './WarpDrawerShell.svelte';
+	import WarpEditorShell from './WarpEditorShell.svelte';
 
 	interface Props {
 		account: WarpAccount;
@@ -45,7 +45,7 @@
 	}
 </script>
 
-<WarpDrawerShell
+<WarpEditorShell
 	title={m.freevpn_acct_license_link()}
 	description={m.freevpn_drawer_desc_license()}
 	{dirty}
@@ -53,9 +53,9 @@
 	{onclose}
 >
 	{#if hasToken}
-		<form class="drawer-form" onsubmit={bind}>
-			<label class="field-label" for="warp-license">{m.warpscout_license_label()}</label>
+		<form onsubmit={bind}>
 			<Input
+				label={m.warpscout_license_label()}
 				id="warp-license"
 				type="password"
 				placeholder="xxxxxxxx-xxxxxxxx-xxxxxxxx"
@@ -68,19 +68,11 @@
 		<p class="field-hint">{m.warpscout_acct_notoken_hint()}</p>
 	{/if}
 	{#snippet actions(cancel)}
-		<Button variant="ghost" disabled={busy} onclick={cancel}>{m.common_cancel()}</Button>
 		{#if hasToken}
 			<Button variant="primary" loading={busy} disabled={!dirty} onclick={() => bind()}>
 				{m.warpscout_license_bind()}
 			</Button>
 		{/if}
+		<Button variant="ghost" disabled={busy} onclick={cancel}>{m.common_cancel()}</Button>
 	{/snippet}
-</WarpDrawerShell>
-
-<style>
-	.drawer-form {
-		display: flex;
-		flex-direction: column;
-		gap: 0.4rem;
-	}
-</style>
+</WarpEditorShell>

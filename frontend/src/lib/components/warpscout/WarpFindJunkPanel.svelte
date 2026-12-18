@@ -16,16 +16,18 @@
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
-	import { Badge, Button, Dropdown } from '$lib/components/ui';
+	import { Badge, Button, Dropdown, Input } from '$lib/components/ui';
 	import type { DropdownOption } from '$lib/components/ui';
 	import type { WarpAWGParams, WarpFindJunkStatus } from '$lib/types/warpscout';
 	import {
 		FIND_JUNK_PROFILES,
 		LIMITS,
 		canApplyFindJunk,
+		fieldFromNumber,
 		isAttemptAlreadyApplied,
 		isUsableJunkAttempt,
 		isValidDomainListInput,
+		numberFromField,
 		resolveSelectedJunkAttempt,
 		sanitizeInt,
 		signatureProfileLabel,
@@ -161,7 +163,7 @@
 
 <div class="findjunk-box">
 	<div class="fj-head">
-		<span class="fj-title">{m.warpscout_findjunk_title()}</span>
+		<h4 class="editor-group-title">{m.warpscout_awg_tab_findjunk()}</h4>
 		{#if junkRunning}
 			<Button size="sm" variant="danger" loading={stoppingJunk} onclick={stopFindJunk}>
 				{#snippet iconBefore()}<Square size={12} />{/snippet}
@@ -198,28 +200,24 @@
 				onchange={(v) => (form.profile = v)}
 			/>
 		</div>
-		<label class="num-field">
-			<span>{m.warpscout_findjunk_attempts_label()}</span>
-			<input
-				class="field-input mono"
-				type="number"
-				min={LIMITS.findJunkAttempts.min}
-				max={LIMITS.findJunkAttempts.max}
-				bind:value={form.maxAttempts}
-				disabled={junkRunning}
-			/>
-		</label>
-		<label class="num-field">
-			<span>{m.warpscout_findjunk_threshold_label()}</span>
-			<input
-				class="field-input mono"
-				type="number"
-				min={LIMITS.findJunkThreshold.min}
-				max={LIMITS.findJunkThreshold.max}
-				bind:value={form.thresholdPct}
-				disabled={junkRunning}
-			/>
-		</label>
+		<Input
+			label={m.warpscout_findjunk_attempts_label()}
+			type="number"
+			min={String(LIMITS.findJunkAttempts.min)}
+			max={String(LIMITS.findJunkAttempts.max)}
+			value={fieldFromNumber(form.maxAttempts)}
+			disabled={junkRunning}
+			oninput={(v) => (form.maxAttempts = numberFromField(v))}
+		/>
+		<Input
+			label={m.warpscout_findjunk_threshold_label()}
+			type="number"
+			min={String(LIMITS.findJunkThreshold.min)}
+			max={String(LIMITS.findJunkThreshold.max)}
+			value={fieldFromNumber(form.thresholdPct)}
+			disabled={junkRunning}
+			oninput={(v) => (form.thresholdPct = numberFromField(v))}
+		/>
 	</div>
 
 	{#if form.profile !== 'none'}
@@ -233,19 +231,15 @@
 				onchange={(v) => (form.hostPreset = v as SignatureHostPreset)}
 			/>
 			{#if form.hostPreset === 'custom'}
-				<input
-					class="field-input mono"
-					class:input-invalid={!junkCustomDomainsValid}
-					type="text"
+				<Input
+					ariaLabel={m.warpscout_awg_domain_custom_hint()}
 					placeholder={m.warpscout_awg_domain_custom_placeholder()}
-					spellcheck="false"
 					autocomplete="off"
+					fullWidth
 					bind:value={form.domains}
 					disabled={junkRunning}
+					error={junkCustomDomainsValid ? undefined : m.warpscout_awg_domain_invalid()}
 				/>
-				{#if !junkCustomDomainsValid}
-					<p class="fj-err">{m.warpscout_awg_domain_invalid()}</p>
-				{/if}
 			{/if}
 		</div>
 	{/if}
@@ -361,40 +355,24 @@
 		flex-wrap: wrap;
 		gap: 0.6rem;
 	}
-	.fj-title {
-		font-size: 0.85rem;
-		font-weight: 600;
-		color: var(--color-text-primary);
+	.fj-head .editor-group-title {
+		margin: 0;
 	}
 	.fj-controls {
 		display: grid;
 		grid-template-columns: minmax(0, 1.8fr) minmax(0, 0.75fr) minmax(0, 0.75fr);
-		gap: 0.5rem;
+		gap: 18px 0.5rem;
 		align-items: end;
+		padding-top: 6px;
 	}
 	.fj-prof {
 		min-width: 0;
 	}
-	.num-field {
-		display: flex;
-		flex-direction: column;
-		gap: 0.25rem;
-		font-size: 0.78rem;
-		font-weight: 500;
-		color: var(--color-text-secondary);
-	}
 	.sig-domain-box {
 		display: flex;
 		flex-direction: column;
-		gap: 0.4rem;
-		padding: 0.65rem 0 0;
-		border-radius: 0;
-		border: 0;
-		border-top: 1px solid var(--color-border);
-		background: transparent;
-	}
-	.input-invalid {
-		border-color: var(--color-error);
+		gap: 18px;
+		padding-top: 6px;
 	}
 	.fj-err {
 		margin: 0;

@@ -19,7 +19,7 @@
 		sectionEqual,
 		warpErrorMessage,
 	} from '../warpscoutUi';
-	import WarpDrawerShell from './WarpDrawerShell.svelte';
+	import WarpEditorShell from './WarpEditorShell.svelte';
 
 	interface Props {
 		st: FreeVpnState;
@@ -115,58 +115,56 @@
 	}
 </script>
 
-<WarpDrawerShell
+<WarpEditorShell
 	title={isNew ? m.freevpn_profile_new_title() : m.freevpn_profile_title()}
 	description={m.freevpn_drawer_desc_profile()}
 	{dirty}
 	locked={st.saving || askResetStats}
 	{onclose}
 >
-	<div class="profile-drawer">
-		<WarpProfileEditor bind:profile={draft} targets={st.targets} idPrefix="profile-drawer" />
-		{#if missingTarget && !draft.targetId}
-			<p class="field-error" role="alert">{m.freevpn_profile_pick_tunnel()}</p>
-		{/if}
-		{#if !isNew}
-			<div class="live">
-				<div class="live-head">
-					<span class="live-title">{m.freevpn_col_state()}</span>
-					<Badge state={plate.plate}>{plate.label}</Badge>
-				</div>
-				{#if savedProfile?.enabled && watch?.message}
-					<p class="live-msg">{humanizeSwapReason(watch.message)}</p>
-				{/if}
-				{#if endpoint}
-					<p class="live-node">
-						<span class="mono">{endpoint}</span>
-						{#if trace}
-							<span class="muted">
-								{#if trace.loc}· {countryFlag(trace.loc)} {trace.loc}{/if}
-								{#if trace.colo}· {trace.colo}{/if}
-								{#if trace.warp}· warp={trace.warp}{/if}
-								{#if trace.latencyMs > 0}· {m.warpscout_ms({ ms: trace.latencyMs })}{/if}
-							</span>
-						{/if}
-					</p>
-				{/if}
-				{#if facts.length > 0}
-					<p class="muted">{facts.join(' · ')}</p>
-				{/if}
-			</div>
-			<WarpProfileStatsPanel
-				{stats}
-				checkIntervalSec={draft.checkIntervalSec}
-				onreset={() => (askResetStats = true)}
-			/>
-		{/if}
-	</div>
+	<WarpProfileEditor
+		bind:profile={draft}
+		targets={st.targets}
+		idPrefix="profile-drawer"
+		targetError={missingTarget && !draft.targetId ? m.freevpn_profile_pick_tunnel() : undefined}
+	/>
+	{#snippet aside()}
+		<div class="live">
+			<h4 class="editor-group-title">{m.freevpn_col_state()}</h4>
+			<div><Badge state={plate.plate}>{plate.label}</Badge></div>
+			{#if savedProfile?.enabled && watch?.message}
+				<p class="live-msg">{humanizeSwapReason(watch.message)}</p>
+			{/if}
+			{#if endpoint}
+				<p class="live-node">
+					<span class="mono">{endpoint}</span>
+					{#if trace}
+						<span class="muted">
+							{#if trace.loc}· {countryFlag(trace.loc)} {trace.loc}{/if}
+							{#if trace.colo}· {trace.colo}{/if}
+							{#if trace.warp}· warp={trace.warp}{/if}
+							{#if trace.latencyMs > 0}· {m.warpscout_ms({ ms: trace.latencyMs })}{/if}
+						</span>
+					{/if}
+				</p>
+			{/if}
+			{#if facts.length > 0}
+				<p class="muted">{facts.join(' · ')}</p>
+			{/if}
+		</div>
+		<WarpProfileStatsPanel
+			{stats}
+			checkIntervalSec={savedProfile?.checkIntervalSec ?? initial.checkIntervalSec}
+			onreset={isNew ? undefined : () => (askResetStats = true)}
+		/>
+	{/snippet}
 	{#snippet actions(cancel)}
-		<Button variant="ghost" disabled={st.saving} onclick={cancel}>{m.common_cancel()}</Button>
 		<Button variant="primary" loading={st.saving} disabled={!dirty && !isNew} onclick={save}>
 			{m.common_save()}
 		</Button>
+		<Button variant="ghost" disabled={st.saving} onclick={cancel}>{m.common_cancel()}</Button>
 	{/snippet}
-</WarpDrawerShell>
+</WarpEditorShell>
 
 <ConfirmModal
 	open={askResetStats}
@@ -181,28 +179,14 @@
 />
 
 <style>
-	.profile-drawer {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-	}
 	.live {
 		display: flex;
 		flex-direction: column;
-		gap: 4px;
-		font-size: 13px;
+		gap: 6px;
+		font-size: 14px;
 	}
 	.live p {
 		margin: 0;
-	}
-	.live-head {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-	.live-title {
-		font-weight: 500;
-		color: var(--color-text-primary);
 	}
 	.live-msg {
 		color: var(--color-warning);
@@ -218,10 +202,5 @@
 	}
 	.muted {
 		color: var(--color-text-muted);
-	}
-	.field-error {
-		margin: 0;
-		font-size: 0.78rem;
-		color: var(--color-error);
 	}
 </style>

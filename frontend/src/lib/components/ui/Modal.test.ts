@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import Modal from './Modal.svelte';
+import modalSource from './Modal.svelte?raw';
+import { phoneBlock } from '../warpscout/phoneCss.test-helper';
 
 // Слушатель Esc у Modal висит на window и живёт всё время жизни компонента,
 // а не пока окно открыто. Значит один Esc физически приходит в КАЖДУЮ
@@ -87,5 +89,30 @@ describe('Modal: width prop', () => {
 		const card = document.body.querySelector<HTMLElement>('.modal-card');
 		expect(card).not.toBeNull();
 		expect(card?.style.maxWidth).toBe('');
+	});
+});
+
+describe('Modal: router-style editor window', () => {
+	it('shows the description right under the title and names the dialog by its own title', async () => {
+		render(Modal, { props: { open: true, title: 'Нижняя', onclose: vi.fn() } });
+		render(Modal, {
+			props: { open: true, title: 'Профиль', description: 'Как проверяется туннель.', variant: 'editor', onclose: vi.fn() },
+		});
+		await tick();
+
+		const dialogs = [...document.body.querySelectorAll<HTMLElement>('[role="dialog"]')];
+		const titles = dialogs.map((d) => document.getElementById(d.getAttribute('aria-labelledby')!)?.textContent);
+		expect(titles).toEqual(['Нижняя', 'Профиль']);
+		const heading = dialogs[1].querySelector('h3')!;
+		expect(heading.nextElementSibling?.textContent).toBe('Как проверяется туннель.');
+		expect(dialogs[1].querySelector('.modal-card')?.classList.contains('modal-editor')).toBe(true);
+		expect(dialogs[0].querySelector('.modal-card')?.classList.contains('modal-editor')).toBe(false);
+	});
+
+	it('editor: 24px bold title and a full-screen window on a phone', () => {
+		const style = modalSource.slice(modalSource.indexOf('<style>'));
+		expect(/\.modal-editor \.modal-header h3\s*\{([^}]*)\}/.exec(style)?.[1]).toMatch(/font-size:\s*24px[\s\S]*font-weight:\s*700/);
+		const phone = phoneBlock(modalSource);
+		expect(/\.modal-card\.modal-editor\s*\{([^}]*)\}/.exec(phone)?.[1]).toMatch(/max-width:\s*none !important[\s\S]*height:\s*100dvh/);
 	});
 });

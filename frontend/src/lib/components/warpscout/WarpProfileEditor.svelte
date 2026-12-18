@@ -1,20 +1,41 @@
 <script lang="ts">
+	import { ChevronDown, ChevronUp } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
-	import { Dropdown, FieldHint } from '$lib/components/ui';
+	import { Dropdown, Input, RadioGroup, Toggle } from '$lib/components/ui';
 	import type { DropdownOption } from '$lib/components/ui';
-	import type { WarpProfile, WarpTargetMode, WarpTunnelRef } from '$lib/types/warpscout';
-	import WarpFiltersEditor from './WarpFiltersEditor.svelte';
-	import { LIMITS, modeLabel, profileTargetDescription, profileTargetSelectable, targetKey } from './warpscoutUi';
+	import type { WarpProfile, WarpProtocol, WarpTargetMode, WarpTunnelRef } from '$lib/types/warpscout';
+	import ChipCodesEditor from './ChipCodesEditor.svelte';
+	import {
+		LIMITS,
+		QUICK_COLOS,
+		fieldFromNumber,
+		modeLabel,
+		numberFromField,
+		profileTargetDescription,
+		profileTargetSelectable,
+		targetKey,
+	} from './warpscoutUi';
 
 	interface Props {
 		profile: WarpProfile;
 		targets: WarpTunnelRef[];
 		idPrefix: string;
+		/** Ошибка у поля туннеля (например, не выбран при сохранении). */
+		targetError?: string;
 	}
 
-	let { profile = $bindable(), targets, idPrefix }: Props = $props();
+	let { profile = $bindable(), targets, idPrefix, targetError }: Props = $props();
 
 	const MODE_ORDER: WarpTargetMode[] = ['kernel', 'native', 'system'];
+	const proton = $derived(profile.provider === 'proton');
+
+	// Редкие фильтры — под «Показать дополнительные настройки», как в диалогах роутера.
+	let showMore = $state(false);
+
+	const protocolOptions = $derived<{ value: WarpProtocol; label: string }[]>([
+		{ value: 'awg', label: m.warpscout_proto_awg_full() },
+		{ value: 'wg', label: 'WireGuard' },
+	]);
 
 	const targetOptions = $derived.by((): DropdownOption[] => {
 		const sorted = [...targets].sort(
@@ -48,122 +69,161 @@
 		if (t?.isProton) profile.provider = 'proton';
 		else delete profile.provider;
 	}
+
+	function setAdaptive(v: boolean): void {
+		profile.filters.adaptive = v;
+		if (v && !profile.filters.searchSeconds) profile.filters.searchSeconds = LIMITS.searchSeconds.def;
+	}
 </script>
 
-<div class="profile-editor">
-	<div class="editor-top">
-		<label class="field-col">
-			<span>{m.warpscout_profile_name()}</span>
-			<input
-				class="field-input"
-				type="text"
-				bind:value={profile.name}
-				maxlength={64}
-				placeholder={m.warpscout_profile_name_ph()}
-			/>
-		</label>
-		<div class="target-col">
-			<Dropdown
-				label={m.warpscout_target_tunnel()}
-				value={profile.targetId ? targetKey(profile.targetMode, profile.targetId) : ''}
-				options={targetOptions}
-				placeholder={m.warpscout_target_tunnel_ph()}
-				fullWidth
-				onchange={setTarget}
-			/>
-		</div>
-		<label class="num-field">
-			<span>{m.warpscout_interval_sec()}</span>
-			<input
-				class="field-input mono"
-				type="number"
-				min={LIMITS.checkIntervalSec.min}
-				max={LIMITS.checkIntervalSec.max}
-				bind:value={profile.checkIntervalSec}
-			/>
-		</label>
-		<label class="num-field">
-			<span>{m.warpscout_fail_threshold()}</span>
-			<input
-				class="field-input mono"
-				type="number"
-				min={LIMITS.failThreshold.min}
-				max={LIMITS.failThreshold.max}
-				bind:value={profile.failThreshold}
-			/>
-		</label>
-		<div class="num-field">
-			<span class="field-label-row">
-				<label for={`${idPrefix}-cooldown`}>{m.warpscout_cooldown_sec()}</label>
-				<FieldHint
-					text={m.warpscout_cooldown_tip()}
-					ariaLabel={m.ui_field_help_aria({ label: m.warpscout_cooldown_sec() })}
-				/>
-			</span>
-			<input
-				id={`${idPrefix}-cooldown`}
-				class="field-input mono"
-				type="number"
-				min={LIMITS.cooldownSec.min}
-				max={LIMITS.cooldownSec.max}
-				bind:value={profile.cooldownSec}
-			/>
-		</div>
-	</div>
-
-	<div class="editor-filters">
-		<WarpFiltersEditor bind:filters={profile.filters} {idPrefix} proton={profile.provider === 'proton'} />
-	</div>
+<Input
+	label={m.warpscout_profile_name()}
+	id={`${idPrefix}-name`}
+	placeholder={m.warpscout_profile_name_ph()}
+	maxlength={64}
+	fullWidth
+	bind:value={profile.name}
+/>
+<div class="field-stack">
+	<Dropdown
+		label={m.warpscout_target_tunnel()}
+		value={profile.targetId ? targetKey(profile.targetMode, profile.targetId) : ''}
+		options={targetOptions}
+		placeholder={m.warpscout_target_tunnel_ph()}
+		fullWidth
+		onchange={setTarget}
+	/>
+	{#if targetError}
+		<p class="field-hint is-error" role="alert">{targetError}</p>
+	{/if}
 </div>
 
+<h4 class="editor-group-title">{m.freevpn_profile_group_check()}</h4>
+<Input
+	label={m.warpscout_interval_sec()}
+	id={`${idPrefix}-interval`}
+	type="number"
+	min={String(LIMITS.checkIntervalSec.min)}
+	max={String(LIMITS.checkIntervalSec.max)}
+	fullWidth
+	value={fieldFromNumber(profile.checkIntervalSec)}
+	oninput={(v) => (profile.checkIntervalSec = numberFromField(v))}
+/>
+<Input
+	label={m.warpscout_fail_threshold()}
+	id={`${idPrefix}-fails`}
+	type="number"
+	min={String(LIMITS.failThreshold.min)}
+	max={String(LIMITS.failThreshold.max)}
+	fullWidth
+	value={fieldFromNumber(profile.failThreshold)}
+	oninput={(v) => (profile.failThreshold = numberFromField(v))}
+/>
+<Input
+	label={m.warpscout_cooldown_sec()}
+	help={m.warpscout_cooldown_tip()}
+	id={`${idPrefix}-cooldown`}
+	type="number"
+	min={String(LIMITS.cooldownSec.min)}
+	max={String(LIMITS.cooldownSec.max)}
+	fullWidth
+	value={fieldFromNumber(profile.cooldownSec)}
+	oninput={(v) => (profile.cooldownSec = numberFromField(v))}
+/>
+
+<h4 class="editor-group-title">{m.freevpn_profile_group_pick()}</h4>
+{#if !proton}
+	<RadioGroup
+		label={m.warpscout_proto_label()}
+		name={`${idPrefix}-protocol`}
+		value={profile.filters.protocol}
+		options={protocolOptions}
+		onchange={(v) => (profile.filters.protocol = v)}
+	/>
+{/if}
+<Input
+	label={m.warpscout_max_rtt()}
+	help={m.warpscout_max_rtt_hint()}
+	id={`${idPrefix}-rtt`}
+	type="number"
+	min={String(LIMITS.maxRttMs.min)}
+	max={String(LIMITS.maxRttMs.max)}
+	placeholder="0"
+	fullWidth
+	value={fieldFromNumber(profile.filters.maxRttMs)}
+	oninput={(v) => (profile.filters.maxRttMs = numberFromField(v))}
+/>
+<ChipCodesEditor
+	label={m.warpscout_allowed_countries()}
+	values={profile.filters.allowedCountries ?? []}
+	codeLength={2}
+	placeholder="FI, DE…"
+	emptyLabel={m.warpscout_empty_any()}
+	showFlags
+	ariaLabel={m.warpscout_allowed_countries_aria()}
+	onchange={(next) => (profile.filters.allowedCountries = next)}
+/>
+{#if !proton}
+	{#if profile.filters.protocol === 'awg'}
+		<Toggle
+			checked={Boolean(profile.filters.adaptive)}
+			size="sm"
+			spinner="none"
+			label={m.warpscout_adaptive_label()}
+			onchange={setAdaptive}
+		/>
+		{#if profile.filters.adaptive}
+			<Input
+				label={m.warpscout_search_seconds()}
+				help={m.warpscout_search_seconds_hint()}
+				id={`${idPrefix}-search-sec`}
+				type="number"
+				min={String(LIMITS.searchSeconds.min)}
+				max={String(LIMITS.searchSeconds.max)}
+				placeholder={String(LIMITS.searchSeconds.def)}
+				fullWidth
+				value={fieldFromNumber(profile.filters.searchSeconds)}
+				oninput={(v) => (profile.filters.searchSeconds = numberFromField(v))}
+			/>
+		{/if}
+	{/if}
+	<button
+		type="button"
+		class="kv-link editor-more"
+		aria-expanded={showMore}
+		onclick={() => (showMore = !showMore)}
+	>
+		{showMore ? m.freevpn_editor_less() : m.freevpn_editor_more()}
+		{#if showMore}<ChevronUp size={16} aria-hidden="true" />{:else}<ChevronDown size={16} aria-hidden="true" />{/if}
+	</button>
+	{#if showMore}
+		<ChipCodesEditor
+			label={m.warpscout_exclude_colos()}
+			values={profile.filters.excludeColos ?? []}
+			codeLength={3}
+			quick={QUICK_COLOS}
+			placeholder={m.warpscout_iata_placeholder()}
+			emptyLabel={m.warpscout_empty_none()}
+			ariaLabel={m.warpscout_exclude_colos_aria()}
+			onchange={(next) => (profile.filters.excludeColos = next)}
+		/>
+		<Toggle
+			checked={profile.filters.requireTelegram}
+			size="sm"
+			spinner="none"
+			label={m.warpscout_require_tg()}
+			onchange={(v) => (profile.filters.requireTelegram = v)}
+		/>
+	{/if}
+{/if}
+
 <style>
-	/* Окно профиля узкое: название и туннель во всю ширину, три числа в ряд. */
-	.profile-editor {
+	.field-stack {
 		display: flex;
 		flex-direction: column;
-		gap: 0.65rem;
+		gap: 4px;
 	}
-	.editor-top {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 0.5rem;
-		align-items: end;
-	}
-	.field-col,
-	.target-col {
-		grid-column: 1 / -1;
-	}
-	.field-col,
-	.num-field {
-		display: flex;
-		flex-direction: column;
-		gap: 0.25rem;
-		font-size: 0.73rem;
-		font-weight: 500;
-		color: var(--color-text-secondary);
-		min-width: 0;
-	}
-	.field-col span,
-	.num-field > span,
-	.num-field label {
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	/* Подпись с «?»: вид берёт у .num-field, а не у глобального стиля label. */
-	.num-field label {
-		min-width: 0;
-		font: inherit;
-		color: inherit;
-	}
-	.num-field > .field-label-row {
-		overflow: visible;
-	}
-	.editor-filters {
-		padding-top: 0.55rem;
-		border-top: 1px dashed var(--color-border);
-	}
-	.mono {
-		font-family: var(--font-mono);
+	.field-stack .field-hint {
+		margin: 0;
 	}
 </style>
