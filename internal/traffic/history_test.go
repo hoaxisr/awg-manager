@@ -218,3 +218,30 @@ func TestStopIsIdempotent(t *testing.T) {
 	}()
 	h.Stop()
 }
+
+func TestPrunePreservesFreshBaseline(t *testing.T) {
+	h := New()
+	t.Cleanup(h.Stop)
+
+	now := time.Now().Unix()
+	h.feedAt("fresh", now-5, 1000, 2000)
+	h.feedAt("stale", now-int64((25*time.Hour)/time.Second), 500, 500)
+
+	h.prune()
+
+	h.feedAt("fresh", now, 1500, 3000)
+	pts := h.Get("fresh", time.Hour, 0)
+	if len(pts) != 1 {
+		t.Fatalf("expected 1 point after prune kept fresh baseline, got %d", len(pts))
+	}
+	if pts[0].RxRate != 100 || pts[0].TxRate != 200 {
+		t.Fatalf("unexpected rates after prune: rx=%f tx=%f", pts[0].RxRate, pts[0].TxRate)
+	}
+
+	h.mu.RLock()
+	_, staleExists := h.tunnels["stale"]
+	h.mu.RUnlock()
+	if staleExists {
+		t.Fatal("expected expired baseline-only tunnel to be pruned")
+	}
+}
