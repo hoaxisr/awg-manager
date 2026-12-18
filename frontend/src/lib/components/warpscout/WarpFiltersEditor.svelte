@@ -1,10 +1,10 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
-	import { FieldHint, RadioGroup, Toggle } from '$lib/components/ui';
+	import { Input, RadioGroup, Toggle } from '$lib/components/ui';
 	import type { WarpFilters, WarpProtocol } from '$lib/types/warpscout';
 	import ChipCodesEditor from './ChipCodesEditor.svelte';
-	import { LIMITS, QUICK_COLOS } from './warpscoutUi';
+	import { LIMITS, QUICK_COLOS, fieldFromNumber, numberFromField } from './warpscoutUi';
 
 	interface Props {
 		filters: WarpFilters;
@@ -72,24 +72,18 @@
 		</div>
 
 		<div class="field field-rtt">
-			<div class="field-head">
-				<span class="field-label-row">
-					<label class="ws-label" for={`${idPrefix}-rtt`}>{m.warpscout_max_rtt()}</label>
-					<FieldHint
-						text={m.warpscout_max_rtt_hint()}
-						ariaLabel={m.ui_field_help_aria({ label: m.warpscout_max_rtt() })}
-					/>
-				</span>
-			</div>
-			<input
+			<Input
+				label={m.warpscout_max_rtt()}
+				help={m.warpscout_max_rtt_hint()}
 				id={`${idPrefix}-rtt`}
-				class="field-input mono"
 				type="number"
-				min={LIMITS.maxRttMs.min}
-				max={LIMITS.maxRttMs.max}
+				min={String(LIMITS.maxRttMs.min)}
+				max={String(LIMITS.maxRttMs.max)}
 				step="10"
 				placeholder="0"
-				bind:value={filters.maxRttMs}
+				fullWidth
+				value={fieldFromNumber(filters.maxRttMs)}
+				oninput={(v) => (filters.maxRttMs = numberFromField(v))}
 				{disabled}
 			/>
 		</div>
@@ -121,22 +115,18 @@
 				/>
 				{#if filters.adaptive}
 					<span class="budget-field">
-						<span class="field-label-row">
-							<label class="ws-label" for={`${idPrefix}-search-sec`}>{m.warpscout_search_seconds()}</label>
-							<FieldHint
-								text={m.warpscout_search_seconds_hint()}
-								ariaLabel={m.ui_field_help_aria({ label: m.warpscout_search_seconds() })}
-							/>
-						</span>
-						<input
+						<Input
+							label={m.warpscout_search_seconds()}
+							help={m.warpscout_search_seconds_hint()}
 							id={`${idPrefix}-search-sec`}
-							class="field-input compact mono budget-input"
 							type="number"
-							min={LIMITS.searchSeconds.min}
-							max={LIMITS.searchSeconds.max}
+							min={String(LIMITS.searchSeconds.min)}
+							max={String(LIMITS.searchSeconds.max)}
 							step="1"
 							placeholder={String(LIMITS.searchSeconds.def)}
-							bind:value={filters.searchSeconds}
+							fullWidth
+							value={fieldFromNumber(filters.searchSeconds)}
+							oninput={(v) => (filters.searchSeconds = numberFromField(v))}
 							{disabled}
 						/>
 					</span>
@@ -161,7 +151,11 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 		gap: 0.5rem 0.65rem;
-		align-items: start;
+		/* Рамки полей — по нижнему краю: над рамкой «Исключить дата-центры» ещё ряд быстрых кодов. */
+		align-items: end;
+	}
+	.field-rtt {
+		padding-top: 6px;
 	}
 	.filters-grid:not(.no-proto) .field-proto {
 		order: 1;
@@ -186,24 +180,6 @@
 		gap: 0.25rem;
 		min-width: 0;
 	}
-	.field-head {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.25rem;
-		flex-wrap: nowrap;
-		min-height: 1.125rem;
-	}
-	.ws-label {
-		font-size: 0.73rem;
-		font-weight: 500;
-		color: var(--color-text-secondary);
-		line-height: 1.2;
-		white-space: nowrap;
-	}
-	.mono {
-		font-family: var(--font-mono);
-	}
 	.filters-bar {
 		display: flex;
 		align-items: center;
@@ -217,15 +193,10 @@
 		gap: 0.45rem 0.9rem;
 		flex-wrap: wrap;
 	}
+	/* Бюджет поиска — узкое поле в строке переключателей; место сверху — под подпись на рамке. */
 	.budget-field {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.35rem;
-		white-space: nowrap;
-	}
-	.budget-input {
-		width: 4.1rem;
-		text-align: center;
+		width: 9.5rem;
+		padding-top: 6px;
 	}
 	.bar-actions {
 		display: flex;

@@ -2,7 +2,7 @@
 	import { Play, Square } from 'lucide-svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Badge, Button, FieldHint, RadioGroup } from '$lib/components/ui';
+	import { Badge, Button, Input, RadioGroup } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpExportRequest, WarpHit, WarpScanStatus } from '$lib/types/warpscout';
 	import WarpCreateDrawer from '../drawers/WarpCreateDrawer.svelte';
@@ -84,20 +84,16 @@
 	});
 	const showTgCol = $derived(st.scanFilters.requireTelegram || hits.some((h) => h.tgOk));
 
-	function onMaxHitsInput(e: Event): void {
-		const el = e.currentTarget as HTMLInputElement;
-		const raw = el.value.trim();
-		if (raw === '') {
+	// Поле привязано к st.scanMaxHits: здесь введённое уже записано, остаётся
+	// зажать его в пределы. Нечисловое у type="number" приходит пустой строкой.
+	function onMaxHitsInput(v: string): void {
+		const raw = v.trim();
+		const n = Math.trunc(Number(raw));
+		if (raw === '' || !Number.isFinite(n)) {
 			st.scanMaxHits = '';
 			return;
 		}
-		const n = Math.trunc(Number(raw));
-		if (!Number.isFinite(n)) {
-			el.value = st.scanMaxHits;
-			return;
-		}
 		st.scanMaxHits = String(Math.min(LIMITS.maxHits.max, Math.max(LIMITS.maxHits.min, n)));
-		if (el.value !== st.scanMaxHits) el.value = st.scanMaxHits;
 	}
 
 	function onMaxHitsBlur(): void {
@@ -181,21 +177,16 @@
 			/>
 			<WarpRouteField {st} />
 			<div class="count-field">
-				<span class="field-label-row">
-					<label class="field-label" for="warp-search-count">{m.freevpn_search_count()}</label>
-					<FieldHint
-						text={m.warpscout_limit_title()}
-						ariaLabel={m.ui_field_help_aria({ label: m.freevpn_search_count() })}
-					/>
-				</span>
-				<input
+				<Input
+					label={m.freevpn_search_count()}
+					help={m.warpscout_limit_title()}
 					id="warp-search-count"
-					class="field-input"
 					type="number"
-					min={LIMITS.maxHits.min}
-					max={LIMITS.maxHits.max}
+					min={String(LIMITS.maxHits.min)}
+					max={String(LIMITS.maxHits.max)}
 					step="1"
-					value={st.scanMaxHits}
+					fullWidth
+					bind:value={st.scanMaxHits}
 					oninput={onMaxHitsInput}
 					onblur={onMaxHitsBlur}
 					disabled={running}

@@ -29,12 +29,15 @@
     min?: string;
     /** Верхняя граница для type="number" (проксируется в input). */
     max?: string;
+    /** Шаг для type="number" (проксируется в input). */
+    step?: string;
     maxlength?: number;
     prefix?: Snippet;
     suffix?: Snippet;
     fullWidth?: boolean;
     onchange?: (v: string) => void;
     oninput?: (v: string) => void;
+    onblur?: () => void;
   }
 
   let {
@@ -54,12 +57,14 @@
     id,
     min,
     max,
+    step,
     maxlength,
     prefix,
     suffix,
     fullWidth = false,
     onchange,
     oninput,
+    onblur,
   }: Props = $props();
 
   const fallbackId = `input-${Math.random().toString(36).slice(2, 8)}`;
@@ -70,8 +75,12 @@
   // строкой (`.trim()` на такой переменной падает). Наружу поле отдаёт СТРОКУ
   // при любом типе.
   function handleInput(e: Event) {
-    value = (e.currentTarget as HTMLInputElement).value;
+    const el = e.currentTarget as HTMLInputElement;
+    value = el.value;
     oninput?.(value);
+    // Родитель мог поправить привязанное значение в oninput (зажать в пределы).
+    // Если оно совпало с прежним, Svelte DOM не тронет — показываем сами.
+    if (el.value !== value) el.value = value;
   }
 
   function handleChange(e: Event) {
@@ -101,10 +110,12 @@
       {name}
       {min}
       {max}
+      {step}
       {maxlength}
       {value}
       oninput={handleInput}
       onchange={handleChange}
+      {onblur}
       class="input-control"
       class:has-prefix={!!prefix}
       class:has-suffix={!!suffix}

@@ -253,6 +253,10 @@ describe('WarpSearchSection', () => {
 				return el!;
 			});
 			expect(budget.value).toBe('30');
+			// Поля настроек поиска — ui/Input с подписью на рамке.
+			expect(budget.closest('.control')?.querySelector('.field-label')?.textContent).toContain(m.warpscout_search_seconds());
+			const rtt = screen.getByLabelText<HTMLInputElement>(m.warpscout_max_rtt());
+			expect(rtt.closest('.control')?.querySelector('.field-label')).not.toBeNull();
 			await fireEvent.input(budget, { target: { value: '45' } });
 
 			await fireEvent.click(startBtn());
@@ -272,6 +276,8 @@ describe('WarpSearchSection', () => {
 		it('clamps the limit to 1..100 while typing and restores the default on blur when empty', async () => {
 			await mount();
 			const input = screen.getByLabelText<HTMLInputElement>(m.freevpn_search_count());
+			// Поле — ui/Input: подпись на рамке.
+			expect(input.closest('.control')?.querySelector('.field-label')?.textContent).toContain(m.freevpn_search_count());
 			expect(input.value).toBe('20');
 			await fireEvent.input(input, { target: { value: '200' } });
 			expect(input.value).toBe('100');
