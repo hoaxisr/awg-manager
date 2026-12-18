@@ -212,6 +212,24 @@ export function getTrafficRates(tunnelId: string): { rx: number[]; tx: number[] 
 	};
 }
 
+/** Текущая скорость — последняя СЫРАЯ точка (ряд карточки прорежен максимумом минуты и «сейчас» не показывает). */
+export function getCurrentTrafficRate(tunnelId: string): { rx: number; tx: number } {
+	const entry = history.get(tunnelId);
+	return { rx: entry?.rxRates.at(-1) ?? 0, tx: entry?.txRates.at(-1) ?? 0 };
+}
+
+/** Сумма текущих скоростей по туннелям. */
+export function getTotalCurrentRate(tunnelIds: string[]): { rx: number; tx: number } {
+	let rx = 0;
+	let tx = 0;
+	for (const id of tunnelIds) {
+		const r = getCurrentTrafficRate(id);
+		rx += r.rx;
+		tx += r.tx;
+	}
+	return { rx, tx };
+}
+
 /**
  * Суммарный ряд по туннелям для «Обзора»: сырые 10-секундные ряды складываются
  * по хвосту (последняя точка — «сейчас» у всех) и прореживаются уже суммой —

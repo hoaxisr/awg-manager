@@ -3,8 +3,8 @@
 <script lang="ts">
 	import { TrafficChart } from '$lib/components/ui';
 	import { tunnels } from '$lib/stores/tunnels';
-	import { getTotalTrafficBytes, getTotalTrafficRates, getTotalTrafficSpanSec, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
-	import { formatBitRate, formatBytes, formatTime } from '$lib/utils/format';
+	import { getTotalCurrentRate, getTotalTrafficBytes, getTotalTrafficRates, getTotalTrafficSpanSec, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
+	import { formatBytes, formatChartRate, formatTime } from '$lib/utils/format';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { m } from '$lib/i18n';
 
@@ -20,6 +20,10 @@
 		void tick;
 		return getTotalTrafficRates(ids);
 	});
+	const current = $derived.by(() => {
+		void tick;
+		return getTotalCurrentRate(ids);
+	});
 	const bytes = $derived.by(() => {
 		void tick;
 		return getTotalTrafficBytes(ids);
@@ -32,16 +36,15 @@
 		const now = Date.now();
 		return { start: formatTime(new Date(now - spanSec * 1000).toISOString()), end: formatTime(new Date(now).toISOString()) };
 	});
-	const last = (a: number[]): number => a[a.length - 1] ?? 0;
 </script>
 
 {#if ids.length === 0}
 	<p class="empty">{m.overview_traffic_empty()}</p>
 {:else}
-	<TrafficChart rxRates={total.rx} txRates={total.tx} height={160} startLabel={edges.start} endLabel={edges.end} />
+	<TrafficChart rxRates={total.rx} txRates={total.tx} currentRx={current.rx} currentTx={current.tx} height={160} startLabel={edges.start} endLabel={edges.end} />
 	<dl class="stats">
-		<div><dt>{m.overview_traffic_rx()}</dt><dd>{formatBitRate(last(total.rx))}</dd></div>
-		<div><dt>{m.overview_traffic_tx()}</dt><dd>{formatBitRate(last(total.tx))}</dd></div>
+		<div><dt>{m.overview_traffic_rx()}</dt><dd>{formatChartRate(current.rx)}</dd></div>
+		<div><dt>{m.overview_traffic_tx()}</dt><dd>{formatChartRate(current.tx)}</dd></div>
 		<div><dt>{m.overview_traffic_rx_total()}</dt><dd>{formatBytes(bytes.rx)}</dd></div>
 		<div><dt>{m.overview_traffic_tx_total()}</dt><dd>{formatBytes(bytes.tx)}</dd></div>
 	</dl>

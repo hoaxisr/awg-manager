@@ -8,6 +8,8 @@ vi.mock('$lib/stores/tunnels', async () => {
 });
 vi.mock('$lib/stores/traffic', () => ({
 	getTotalTrafficRates: () => ({ rx: [0, 125000], tx: [0, 12500] }),
+	// последняя точка прореженного ряда (125000) отличается от текущей сырой (1300 Б/с = 10.4 Кбит/с)
+	getTotalCurrentRate: () => ({ rx: 1300, tx: 0 }),
 	getTotalTrafficSpanSec: () => 900,
 	getTotalTrafficBytes: () => ({ rx: 2048, tx: 1024 }),
 	loadHistory: vi.fn(),
@@ -34,5 +36,14 @@ describe('TrafficCard', () => {
 		expect(screen.getByText('1 KB')).toBeTruthy();
 		const a = screen.getByRole('link', { name: 'Монитор трафика' });
 		expect(a.getAttribute('href')).toBe('/traffic');
+	});
+
+	it('«Приём/Отдача» — текущая скорость, формат как в легенде графика', () => {
+		const { container } = render(TrafficCard);
+		const legend = container.querySelector('.legend')?.textContent ?? '';
+		expect(legend).toContain('Приём: 10 Кбит/с');
+		const dd = [...container.querySelectorAll('dd')].map((e) => e.textContent);
+		expect(dd[0]).toBe('10 Кбит/с');
+		expect(dd[1]).toBe('0 бит/с');
 	});
 });

@@ -10,7 +10,8 @@ vi.mock('$lib/stores/tunnels', async () => {
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: vi.fn(), error: vi.fn() } }));
 
 vi.mock('$lib/stores/traffic', () => ({
-	getTrafficRates: (id: string) => (id === 't1' ? { rx: [100, 125000], tx: [10, 12500] } : { rx: [], tx: [] }),
+	getTrafficRates: (id: string) => (id === 't1' ? { rx: [125000, 100], tx: [12500, 10] } : { rx: [], tx: [] }),
+	getCurrentTrafficRate: (id: string) => (id === 't1' ? { rx: 125000, tx: 12500 } : { rx: 0, tx: 0 }),
 	loadHistory: vi.fn(),
 	subscribeTraffic: () => () => {},
 }));

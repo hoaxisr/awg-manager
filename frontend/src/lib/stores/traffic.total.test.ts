@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$lib/api/client', () => ({ api: {} }));
 
-import { clearTraffic, feedTraffic, getTotalTrafficBytes, getTotalTrafficRates, getTotalTrafficSpanSec } from './traffic';
+import { clearTraffic, feedTraffic, getCurrentTrafficRate, getTotalCurrentRate, getTotalTrafficBytes, getTotalTrafficRates, getTotalTrafficSpanSec } from './traffic';
 
 // n точек по 10 с с постоянной скоростью rate байт/с.
 function feed(id: string, n: number, rate: number) {
@@ -53,5 +53,33 @@ describe('getTotalTrafficSpanSec', () => {
 		vi.useFakeTimers();
 		feed('a', n, 1);
 		expect(getTotalTrafficSpanSec(['a'])).toBe(sec);
+	});
+});
+
+// Пик в начале, ноль в конце: n точек по 10 с.
+function feedPeakThenIdle(id: string, n: number, peak: number) {
+	let t = Date.now();
+	let bytes = 0;
+	for (let i = 0; i <= n; i++) {
+		vi.setSystemTime(t);
+		feedTraffic(id, bytes, bytes);
+		t += 10_000;
+		if (i < 3) bytes += peak * 10;
+	}
+}
+
+describe('getCurrentTrafficRate', () => {
+	it('120 сырых точек, пик в начале и ноль в конце — текущая 0 (не максимум прореженного окна)', () => {
+		vi.useFakeTimers();
+		feedPeakThenIdle('a', 120, 1000);
+		expect(getCurrentTrafficRate('a')).toEqual({ rx: 0, tx: 0 });
+	});
+
+	it('нет данных — нули; сумма по туннелям', () => {
+		vi.useFakeTimers();
+		expect(getCurrentTrafficRate('нет')).toEqual({ rx: 0, tx: 0 });
+		feed('a', 5, 3);
+		feed('b', 5, 4);
+		expect(getTotalCurrentRate(['a', 'b', 'нет'])).toEqual({ rx: 7, tx: 7 });
 	});
 });

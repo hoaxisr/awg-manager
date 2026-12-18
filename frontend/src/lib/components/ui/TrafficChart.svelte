@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { formatBitRate } from '$lib/utils/format';
+	import { formatBitRate, formatChartRate } from '$lib/utils/format';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -9,11 +9,14 @@
 		/** Время левого/правого края окна — подписи в нижних углах. */
 		startLabel?: string;
 		endLabel?: string;
+		/** Текущая скорость, байт/с; без неё — последняя точка ряда. */
+		currentRx?: number;
+		currentTx?: number;
 		/** Fires on click over the chart area — used by host to open detail modal. */
 		onclick?: () => void;
 	}
 
-	let { rxRates, txRates, height = 100, startLabel, endLabel, onclick }: Props = $props();
+	let { rxRates, txRates, height = 100, startLabel, endLabel, currentRx: curRx, currentTx: curTx, onclick }: Props = $props();
 
 	// Эталон — график соединений роутера: рамка пунктиром, сплошная база, без сетки,
 	// ломаные в 1 px с градиентной заливкой. Градиенту нужен свой id на экземпляр.
@@ -35,12 +38,11 @@
 		return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * pow;
 	});
 
-	let currentRx = $derived(hasData ? rxRates[len - 1] : 0);
-	let currentTx = $derived(hasData ? txRates[len - 1] : 0);
+	let currentRx = $derived(curRx ?? (hasData ? rxRates[len - 1] : 0));
+	let currentTx = $derived(curTx ?? (hasData ? txRates[len - 1] : 0));
 
-	// Без дробной части, чтобы живое значение не дёргалось ("819.9 бит/с" -> "819 бит/с").
 	function fmtRate(bytesPerSec: number): string {
-		return hasData ? formatBitRate(bytesPerSec).replace(/(\d+)\.\d+/, '$1') : '—';
+		return hasData ? formatChartRate(bytesPerSec) : '—';
 	}
 
 	function rateToY(rate: number): number {
@@ -97,19 +99,19 @@
 		>
 			<defs>
 				<linearGradient id="{uid}-rx" x1="0" y1="0" x2="0" y2="1">
-					<stop offset="0%" stop-color="rgb(55,157,216)" stop-opacity="0.45" />
-					<stop offset="100%" stop-color="rgb(55,157,216)" stop-opacity="0" />
+					<stop offset="0%" stop-color="var(--tc-rx)" stop-opacity="0.45" />
+					<stop offset="100%" stop-color="var(--tc-rx)" stop-opacity="0" />
 				</linearGradient>
 				<linearGradient id="{uid}-tx" x1="0" y1="0" x2="0" y2="1">
-					<stop offset="0%" stop-color="rgb(30,112,73)" stop-opacity="0.45" />
-					<stop offset="100%" stop-color="rgb(30,112,73)" stop-opacity="0" />
+					<stop offset="0%" stop-color="var(--tc-tx)" stop-opacity="0.45" />
+					<stop offset="100%" stop-color="var(--tc-tx)" stop-opacity="0" />
 				</linearGradient>
 			</defs>
 			{#if hasData}
 				<path d={rxArea} fill="url(#{uid}-rx)" />
-				<path d={rxLine} fill="none" stroke="rgb(55,157,216)" stroke-width="1" vector-effect="non-scaling-stroke" />
+				<path d={rxLine} fill="none" stroke="var(--tc-rx)" stroke-width="1" vector-effect="non-scaling-stroke" />
 				<path d={txArea} fill="url(#{uid}-tx)" />
-				<path d={txLine} fill="none" stroke="rgb(30,112,73)" stroke-width="1" vector-effect="non-scaling-stroke" />
+				<path d={txLine} fill="none" stroke="var(--tc-tx)" stroke-width="1" vector-effect="non-scaling-stroke" />
 			{/if}
 			<rect
 				class="frame"
@@ -151,6 +153,8 @@
 		--tc-frame: rgba(0, 0, 0, 0.25);
 		--tc-axis: rgba(0, 0, 0, 0.5);
 		--tc-label: var(--color-text-muted);
+		--tc-rx: rgb(55, 157, 216);
+		--tc-tx: rgb(30, 112, 73);
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
@@ -162,6 +166,8 @@
 	:global([data-theme='dark']) .traffic-chart {
 		--tc-frame: rgba(255, 255, 255, 0.3);
 		--tc-axis: rgba(255, 255, 255, 0.6);
+		--tc-rx: rgb(96, 180, 235);
+		--tc-tx: rgb(70, 170, 120);
 	}
 
 	.traffic-chart.clickable {
@@ -231,10 +237,10 @@
 	}
 
 	.rx .dot {
-		background: rgb(55, 157, 216);
+		background: var(--tc-rx);
 	}
 
 	.tx .dot {
-		background: rgb(30, 112, 73);
+		background: var(--tc-tx);
 	}
 </style>

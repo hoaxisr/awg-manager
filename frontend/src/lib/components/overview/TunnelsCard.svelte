@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { Badge, Button, Toggle } from '$lib/components/ui';
 	import { tunnels } from '$lib/stores/tunnels';
-	import { getTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
+	import { getCurrentTrafficRate, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 	import { notifications } from '$lib/stores/notifications';
 	import { formatBitRate, formatUptimeClock } from '$lib/utils/format';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
@@ -24,12 +24,11 @@
 		return () => clearInterval(timer);
 	});
 
-	/** Текущие приём/отдача (последняя точка истории); у выключенного туннеля — нет. */
+	/** Текущие приём/отдача (последняя сырая точка); у выключенного туннеля — нет. */
 	function rate(t: TunnelListItem): { rx: number; tx: number } | null {
 		void tick;
 		if (!isTunnelOn(t.status)) return null;
-		const { rx, tx } = getTrafficRates(t.id);
-		return { rx: rx.at(-1) ?? 0, tx: tx.at(-1) ?? 0 };
+		return getCurrentTrafficRate(t.id);
 	}
 
 	async function toggle(t: TunnelListItem): Promise<void> {
@@ -151,6 +150,7 @@
 	.actions {
 		display: flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: 0.75rem;
 		margin-top: 1rem;
 	}

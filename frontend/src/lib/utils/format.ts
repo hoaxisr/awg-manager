@@ -51,6 +51,11 @@ export function formatBitRate(bytesPerSec: number): string {
     return `${parseFloat((bits / Math.pow(k, idx)).toFixed(1))} ${sizes[idx]}`;
 }
 
+/** Скорость для легенды и колонок под графиком: без дробной части, чтобы живое значение не дёргалось. */
+export function formatChartRate(bytesPerSec: number): string {
+	return formatBitRate(bytesPerSec).replace(/(\d+)\.\d+/, '$1');
+}
+
 /**
  * Format duration in seconds to human readable string
  */

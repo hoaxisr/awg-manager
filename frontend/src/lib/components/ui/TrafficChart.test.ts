@@ -44,4 +44,17 @@ describe('TrafficChart', () => {
 		expect(container.querySelector('.t-start')?.textContent).toBe('14:19:05');
 		expect(container.querySelector('.t-end')?.textContent).toBe('14:22:14');
 	});
+
+	it('текущие значения из пропсов важнее последней точки ряда', () => {
+		const { container } = render(TrafficChart, { rxRates: rx, txRates: tx, currentRx: 0, currentTx: 125000 });
+		const legend = container.querySelector('.legend')?.textContent ?? '';
+		expect(legend).toContain('Приём: 0 бит/с');
+		expect(legend).toContain('Отдача: 1 Мбит/с');
+	});
+
+	it('цвета линий и легенды — токены --tc-rx/--tc-tx', () => {
+		const { container } = render(TrafficChart, { rxRates: rx, txRates: tx });
+		const strokes = [...container.querySelectorAll('path[stroke]')].map((p) => p.getAttribute('stroke'));
+		expect(strokes).toEqual(['var(--tc-rx)', 'var(--tc-tx)']);
+	});
 });
