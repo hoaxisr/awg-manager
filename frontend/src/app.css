@@ -1812,6 +1812,14 @@ input.api-key-input {
 	color: var(--color-error);
 }
 
+/* Мелкая подсказка в окнах «Бесплатных VPN» (обфускация, подбор). */
+.pop-hint {
+	margin: 0;
+	font-size: 0.72rem;
+	line-height: 1.38;
+	color: var(--color-text-muted);
+}
+
 .field-label {
 	font-size: 13px;
 	font-weight: 500;

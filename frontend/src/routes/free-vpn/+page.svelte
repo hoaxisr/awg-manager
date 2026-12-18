@@ -116,12 +116,6 @@
 		gap: 0.75rem;
 		margin-top: 0.55rem;
 	}
-	.free-vpn :global(.pop-hint) {
-		margin: 0;
-		font-size: 0.72rem;
-		line-height: 1.38;
-		color: var(--color-text-muted);
-	}
 	.banner {
 		display: flex;
 		align-items: flex-start;
@@ -157,7 +151,7 @@
 		color: var(--color-text-muted);
 	}
 
-	@media (max-width: 768px) {
+	@media (max-width: 760px) {
 		.free-vpn {
 			padding-bottom: 3.75rem;
 		}

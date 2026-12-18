@@ -2,7 +2,6 @@
 	import { m } from '$lib/i18n';
 	import { Badge, Button } from '$lib/components/ui';
 	import WarpObfuscationDrawer from '../drawers/WarpObfuscationDrawer.svelte';
-	import type { FindJunkForm } from '../WarpFindJunkPanel.svelte';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import {
 		LIMITS,
@@ -18,28 +17,17 @@
 
 	let drawer = $state<'params' | 'findjunk' | null>(null);
 
-	// Поля подбора живут здесь, а не в окне: окно размонтируется при закрытии,
-	// а параметры запуска и выбранную попытку нужно сохранить до следующего открытия.
-	let junkForm = $state<FindJunkForm>({
-		profile: 'random',
-		hostPreset: 'default',
-		domains: '',
-		maxAttempts: LIMITS.findJunkAttempts.def,
-		thresholdPct: LIMITS.findJunkThreshold.def,
-		selectedAttempt: null,
-	});
-
 	const ws = $derived(st.ws);
 	const awg = $derived(ws?.config.awg ?? null);
 	const findJunk = $derived(ws?.findJunk ?? null);
 
-	// Не $state: хранит предыдущий runId для сброса выбора только при новом запуске.
-	let lastRunId = 0;
+	// Новый запуск подбора сбрасывает выбранную попытку. Номер запуска хранится
+	// в общем состоянии: раздел размонтируется при смене вкладки.
 	$effect(() => {
 		const rid = findJunk?.runId ?? 0;
-		if (rid !== lastRunId) {
-			lastRunId = rid;
-			junkForm.selectedAttempt = null;
+		if (rid !== st.junkRunId) {
+			st.junkRunId = rid;
+			st.junkForm.selectedAttempt = null;
 		}
 	});
 
@@ -101,6 +89,6 @@
 	</section>
 
 	{#if drawer}
-		<WarpObfuscationDrawer {st} initialTab={drawer} bind:junkForm onclose={() => (drawer = null)} />
+		<WarpObfuscationDrawer {st} initialTab={drawer} onclose={() => (drawer = null)} />
 	{/if}
 {/if}

@@ -6,6 +6,7 @@ import { notifications } from '$lib/stores/notifications';
 import { warpFindJunkPush } from '$lib/stores/warpscout';
 import { m } from '$lib/i18n';
 import type {
+	WarpAccount,
 	WarpAWGParams,
 	WarpFindJunkStatus,
 	WarpJunkAttempt,
@@ -189,6 +190,17 @@ describe('WarpObfuscationSection', () => {
 		expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe('9');
 	});
 
+	it('stays clean when the awg is saved elsewhere under an open editor without edits', async () => {
+		const st = mount();
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		st.ws!.config = { ...st.ws!.config, awg: { ...BASE_AWG, jc: 7 } };
+		await tick();
+		expect(saveBtn().disabled).toBe(true);
+		await fireEvent.click(btn(m.common_cancel()));
+		expect(screen.queryByText(m.freevpn_discard_message())).toBeNull();
+		await waitFor(() => expect(dialog()).toBeNull());
+	});
+
 	it('saves only the awg part of the saved config and closes', async () => {
 		api.warpscoutSaveConfig.mockImplementation(async (cfg) => cfg);
 		mount(BASE_AWG, {
@@ -282,6 +294,42 @@ describe('WarpObfuscationSection', () => {
 		expect(screen.getByLabelText<HTMLInputElement>('Jmin').value).toBe('15');
 		expect(saveBtn().disabled).toBe(false);
 		expect(screen.getByText('Jc 6 · 42–128')).toBeTruthy();
+	});
+
+	const ACCOUNT: WarpAccount = {
+		id: 'dev-1',
+		warpPlus: false,
+		accountType: 'free',
+		addressV4: '172.16.0.2',
+		addressV6: '',
+		publicKey: 'pub',
+		peerPublicKey: 'peer',
+		createdAt: '2026-11-12T10:00:00Z',
+	};
+	const junkBlocked: [string, Partial<WarpScoutState>, () => string][] = [
+		['no engine', { account: ACCOUNT, engine: { path: '/x', available: false } }, () => m.warpscout_err_engine_missing()],
+		['no account', {}, () => m.warpscout_scan_need_account_hint()],
+		[
+			'search running',
+			{ account: ACCOUNT, scan: { running: true, owner: 'manual', total: 10, done: 1, hits: [] } },
+			() => m.warpscout_err_busy(),
+		],
+	];
+	it.each(junkBlocked)('blocks the find-junk start and says why: %s', async (_name, over, reason) => {
+		mount(BASE_AWG, over);
+		await fireEvent.click(btn(m.freevpn_obf_find()));
+		const start = btn(m.warpscout_findjunk_start_btn()) as HTMLButtonElement;
+		expect(start.disabled).toBe(true);
+		expect(start.getAttribute('title')).toBe(reason());
+		expect(screen.getByText(reason())).toBeTruthy();
+	});
+
+	it('does not explain a block when the find-junk start is open', async () => {
+		mount(BASE_AWG, { account: ACCOUNT });
+		await fireEvent.click(btn(m.freevpn_obf_find()));
+		const start = btn(m.warpscout_findjunk_start_btn()) as HTMLButtonElement;
+		expect(start.disabled).toBe(false);
+		expect(start.hasAttribute('title')).toBe(false);
 	});
 
 	it('switches the editor to «Подбор» when a run starts, once per run', async () => {

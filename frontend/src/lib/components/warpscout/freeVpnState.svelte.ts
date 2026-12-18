@@ -7,6 +7,7 @@ import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import { warpFindJunkPush, warpScanPush, warpWatchPush } from '$lib/stores/warpscout';
 import type { WarpConfig, WarpFilters, WarpScoutState, WarpTunnelRef } from '$lib/types/warpscout';
+import type { FindJunkForm } from './WarpFindJunkPanel.svelte';
 import { LIMITS, defaultFilters, warpErrorMessage } from './warpscoutUi';
 
 // Состояние приходит по SSE (`warpscout:scan`, `warpscout:watchdog`);
@@ -33,6 +34,17 @@ export class FreeVpnState {
 	scanFilters = $state<WarpFilters>(defaultFilters(0));
 	/** «Сколько найти» как введено: пустая строка допустима, пока поле в фокусе. */
 	scanMaxHits = $state(String(LIMITS.maxHits.def));
+	// Поля подбора обфускации и выбранная попытка тоже переживают смену вкладок.
+	junkForm = $state<FindJunkForm>({
+		profile: 'random',
+		hostPreset: 'default',
+		domains: '',
+		maxAttempts: LIMITS.findJunkAttempts.def,
+		thresholdPct: LIMITS.findJunkThreshold.def,
+		selectedAttempt: null,
+	});
+	/** Запуск подбора, к которому относится выбранная попытка; новый запуск сбрасывает выбор. */
+	junkRunId = 0;
 
 	#loadErr = $state<unknown>(null);
 	loadError = $derived(this.#loadErr ? warpErrorMessage(this.#loadErr) : '');

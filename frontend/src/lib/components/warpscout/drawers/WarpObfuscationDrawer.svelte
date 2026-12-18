@@ -9,7 +9,6 @@
 	import type { WarpAWGParams, WarpSignatureHostPreset } from '$lib/types/warpscout';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import WarpFindJunkPanel from '../WarpFindJunkPanel.svelte';
-	import type { FindJunkForm } from '../WarpFindJunkPanel.svelte';
 	import {
 		LIMITS,
 		SIGNATURE_PROFILES,
@@ -26,17 +25,18 @@
 	interface Props {
 		st: FreeVpnState;
 		initialTab: TabId;
-		/** Поля подбора: живут у раздела, чтобы пережить закрытие окна. */
-		junkForm: FindJunkForm;
 		onclose: () => void;
 	}
 
-	let { st, initialTab, junkForm = $bindable(), onclose }: Props = $props();
+	let { st, initialTab, onclose }: Props = $props();
 
 	// Окно монтируется при открытии: черновик — копия сохранённого на этот момент.
 	// Обновления конфигурации под открытым окном поля не трогают; исключение —
 	// применённая попытка подбора, это и есть сохранение (см. takeSaved).
 	let awg = $state<WarpAWGParams>(untrack(() => ({ ...st.ws!.config.awg })));
+	// Снимок, с которым сравнивается черновик: сохранение awg извне (другая
+	// вкладка) не делает окно без правок «грязным».
+	let initialAwg = $state<WarpAWGParams>(untrack(() => ({ ...st.ws!.config.awg })));
 	let tab = $state<TabId>(untrack(() => initialTab));
 	let cpFieldOpen = $state(untrack(() => Boolean(st.ws!.config.awg.contentPadding)));
 
@@ -46,7 +46,7 @@
 	const obfuscationSources = $derived(ws?.obfuscationSources ?? []);
 	const supportsAsc3 = $derived(ws?.supportsAsc3 ?? false);
 	const supportsKernelAwg31 = $derived(ws?.supportsKernelAwg31 ?? false);
-	const dirty = $derived(!sectionEqual({ ...config, awg }, config, 'awg'));
+	const dirty = $derived(!sectionEqual({ ...config, awg }, { ...config, awg: initialAwg }, 'awg'));
 
 	const tabs = $derived<Tab[]>([
 		{ id: 'params', label: m.warpscout_awg_tab_params() },
@@ -78,6 +78,7 @@
 		const saved = untrack(() => st.ws?.config.awg);
 		if (!saved) return;
 		awg = { ...saved };
+		initialAwg = { ...saved };
 		cpFieldOpen = Boolean(saved.contentPadding);
 	}
 
@@ -374,7 +375,7 @@
 
 		<div class:tab-hidden={tab !== 'findjunk'}>
 			<WarpFindJunkPanel
-				bind:form={junkForm}
+				bind:form={st.junkForm}
 				{awg}
 				{findJunk}
 				engineAvailable={ws?.engine.available ?? false}
@@ -409,12 +410,6 @@
 		min-width: 0;
 		max-width: 100%;
 		overflow-x: hidden;
-	}
-	.pop-hint {
-		margin: 0;
-		font-size: 0.72rem;
-		line-height: 1.38;
-		color: var(--color-text-muted);
 	}
 	.tab-hidden {
 		display: none !important;

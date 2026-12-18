@@ -74,6 +74,18 @@
 		form.profile === 'none' || form.hostPreset !== 'custom' || isValidDomainListInput(form.domains),
 	);
 
+	// Причина, по которой подбор сейчас не запустить; пусто — можно.
+	// Неверные свои домены объясняет подсказка у поля.
+	const blockedReason = $derived(
+		!engineAvailable
+			? m.warpscout_err_engine_missing()
+			: !hasAccount
+				? m.warpscout_scan_need_account_hint()
+				: scanRunning
+					? m.warpscout_err_busy()
+					: '',
+	);
+
 	const findJunkProfileOptions = $derived<DropdownOption[]>(
 		FIND_JUNK_PROFILES.map((s) => ({
 			value: s,
@@ -160,7 +172,8 @@
 				size="sm"
 				variant="secondary"
 				loading={startingJunk}
-				disabled={!engineAvailable || !hasAccount || scanRunning || !junkCustomDomainsValid}
+				disabled={!!blockedReason || !junkCustomDomainsValid}
+				title={blockedReason || undefined}
 				onclick={startFindJunk}
 			>
 				{#snippet iconBefore()}<Sparkles size={12} />{/snippet}
@@ -168,6 +181,9 @@
 			</Button>
 		{/if}
 	</div>
+	{#if !junkRunning && blockedReason}
+		<p class="pop-hint">{blockedReason}</p>
+	{/if}
 
 	<p class="pop-hint">{m.warpscout_findjunk_hint()}</p>
 

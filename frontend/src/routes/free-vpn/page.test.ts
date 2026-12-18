@@ -52,6 +52,8 @@ vi.mock('$app/stores', () => ({ page: nav.page }));
 vi.mock('$app/navigation', () => ({ goto: nav.goto }));
 
 import Page from './+page.svelte';
+import pageSource from './+page.svelte?raw';
+import { phoneBlock } from '$lib/components/warpscout/phoneCss.test-helper';
 
 function profile(id: string): WarpProfile {
 	return {
@@ -275,6 +277,43 @@ describe('/free-vpn', () => {
 		await fireEvent.click(retry);
 		await waitFor(() => expect(searchShown()).toBe(true));
 		expect(api.warpscoutState).toHaveBeenCalledTimes(2);
+	});
+
+	it('keeps the find-junk fields and the picked attempt when leaving for Автопилот and back', async () => {
+		const att = (n: number) => ({
+			attempt: n,
+			awg: { signatureProfile: 'stun', jc: n + 3, jmin: 30, jmax: 90 },
+			profile: 'stun',
+			working: 14,
+			scanned: 15,
+			total: 15,
+			pct: 93,
+			durationMs: 2200,
+		});
+		const findJunk = { runId: 3, running: false, attempt: 2, maxAttempts: 8, thresholdPct: 95, attempts: [att(1), att(2)], best: att(1) };
+		await mount({ ...acctState(), findJunk });
+		const attemptsField = () => screen.getByLabelText<HTMLInputElement>(m.warpscout_findjunk_attempts_label());
+		const row = (n: number) => screen.getByRole<HTMLButtonElement>('button', { name: new RegExp(`^#${n}`) });
+
+		await fireEvent.click(screen.getByRole('button', { name: m.freevpn_obf_find() }));
+		await fireEvent.input(attemptsField(), { target: { value: '5' } });
+		await fireEvent.click(row(2));
+		expect(row(2).getAttribute('aria-pressed')).toBe('true');
+		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+		await openTab('Автопилот');
+		await openTab('Поиск WARP');
+		await fireEvent.click(screen.getByRole('button', { name: m.freevpn_obf_find() }));
+
+		expect(attemptsField().value).toBe('5');
+		expect(row(2).getAttribute('aria-pressed')).toBe('true');
+		expect(row(1).getAttribute('aria-pressed')).toBe('false');
+	});
+
+	it('switches to the phone layout at 760 px like the tables', () => {
+		expect(() => phoneBlock(pageSource)).not.toThrow();
+		expect(pageSource).not.toContain('768px');
 	});
 
 	it('keeps the search settings when leaving for Автопилот and back', async () => {
