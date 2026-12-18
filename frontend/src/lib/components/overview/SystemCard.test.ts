@@ -25,7 +25,12 @@ const stats: SystemStats = {
 	rssHistoryKb: [30000, 40000],
 };
 
+function stubMedia(matches: boolean) {
+	vi.stubGlobal('matchMedia', () => ({ matches, addEventListener: () => {}, removeEventListener: () => {} }));
+}
+
 beforeEach(() => {
+	stubMedia(false);
 	systemStats.set(null);
 	updateAvailable.set(false);
 });
@@ -101,5 +106,21 @@ describe('SystemCard', () => {
 		// пик 40000 → max 50000 → последний столбик 40000/50000*20 = 16
 		const rects = screen.getByRole('img', { name: 'Память панели' }).querySelectorAll('rect');
 		expect(rects[rects.length - 1].getAttribute('height')).toBe('16');
+	});
+
+	it('ширина мини-истории: 160 на компьютере, 100 на телефоне', () => {
+		systemStats.set(stats);
+		const { unmount } = render(SystemCard);
+		expect(screen.getByRole('img', { name: 'ЦП' }).getAttribute('width')).toBe('160');
+		unmount();
+		stubMedia(true);
+		render(SystemCard);
+		expect(screen.getByRole('img', { name: 'ЦП' }).getAttribute('width')).toBe('100');
+	});
+
+	it('память панели — по языку интерфейса (запятая в ru)', () => {
+		systemStats.set(stats);
+		render(SystemCard);
+		expect(screen.getByText('39,8 МБ')).toBeTruthy();
 	});
 });

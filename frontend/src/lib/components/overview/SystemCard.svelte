@@ -5,13 +5,18 @@
 	import { updateAvailable } from '$lib/stores/updateAvailable';
 	import { formatUptimeClock } from '$lib/utils/format';
 	import { SparkBars } from '$lib/components/ui';
-	import { m, formatLocale } from '$lib/i18n';
+	import { readTunnelMobileLayout, subscribeTunnelMobileLayout } from '$lib/constants/singboxLayout';
+	import { m, locale } from '$lib/i18n';
+
+	let mobile = $state(readTunnelMobileLayout());
+	$effect(() => subscribeTunnelMobileLayout((v) => (mobile = v)));
+	const sparkWidth = $derived(mobile ? 100 : 160);
 
 	const s = $derived($systemStats);
 	const info = $derived($systemInfo.data);
 
 	const mb = (kb: number, digits = 0) =>
-		(kb / 1024).toLocaleString(formatLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+		(kb / 1024).toLocaleString(locale.current, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 	const memUsedKb = $derived(s ? s.memTotalKb - s.memAvailableKb : 0);
 	const memPct = $derived(s && s.memTotalKb > 0 ? Math.round((memUsedKb / s.memTotalKb) * 100) : 0);
 	const rssMax = $derived(s ? Math.max(0, ...s.rssHistoryKb) * 1.25 : 0);
@@ -34,13 +39,13 @@
 	<dl>
 		<dt>{m.overview_system_cpu()}</dt>
 		<dd>
-			<SparkBars values={s?.cpuHistory ?? []} max={100} label={m.overview_system_cpu()} width={100} />
+			<SparkBars values={s?.cpuHistory ?? []} max={100} label={m.overview_system_cpu()} width={sparkWidth} />
 			<span>{s?.cpuPercent === undefined || s?.cpuPercent === null ? '—' : `${Math.round(s.cpuPercent)}%`}</span>
 		</dd>
 
 		<dt>{m.overview_system_ram()}</dt>
 		<dd>
-			<SparkBars values={memPctHistory} max={100} label={m.overview_system_ram()} width={100} />
+			<SparkBars values={memPctHistory} max={100} label={m.overview_system_ram()} width={sparkWidth} />
 			<span>{s ? m.overview_system_ram_value({ pct: memPct, used: mb(memUsedKb), total: mb(s.memTotalKb) }) : '—'}</span>
 		</dd>
 
@@ -56,10 +61,8 @@
 	<h3>{m.overview_system_section_mgr()}</h3>
 	<dl>
 		<dt>{m.overview_system_version()}</dt>
-		<dd>{info?.version ?? '—'}</dd>
-
-		<dt></dt>
 		<dd>
+			<span>{info?.version ?? '—'}</span>
 			{#if $updateAvailable}
 				<a href="/settings?tab=updates">{m.overview_system_update()}</a>
 			{:else}
@@ -69,7 +72,7 @@
 
 		<dt>{m.overview_system_panel_ram()}</dt>
 		<dd>
-			<SparkBars values={s?.rssHistoryKb ?? []} max={rssMax} label={m.overview_system_panel_ram()} width={100} />
+			<SparkBars values={s?.rssHistoryKb ?? []} max={rssMax} label={m.overview_system_panel_ram()} width={sparkWidth} />
 			<span>{s ? m.overview_system_mb({ v: mb(s.daemonRssKb, 1) }) : '—'}</span>
 		</dd>
 
