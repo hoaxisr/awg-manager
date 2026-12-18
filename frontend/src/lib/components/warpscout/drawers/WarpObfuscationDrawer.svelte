@@ -81,9 +81,11 @@
 		cpFieldOpen = Boolean(saved.contentPadding);
 	}
 
-	// Сервер уже записал попытку в конфигурацию: перечитать и показать сохранённое.
-	async function onApplied(): Promise<void> {
+	// Сервер уже записал попытку в конфигурацию: принять её сразу (перечитывание
+	// может не пройти) и перечитать состояние.
+	async function onApplied(next: WarpAWGParams): Promise<void> {
 		notifications.success(m.warpscout_findjunk_applied_ok());
+		if (st.ws) st.ws.config = { ...st.ws.config, awg: { ...next } };
 		await st.reload();
 		takeSaved();
 	}

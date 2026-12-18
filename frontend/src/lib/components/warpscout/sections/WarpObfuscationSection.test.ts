@@ -344,6 +344,23 @@ describe('WarpObfuscationSection', () => {
 		expect(get(notifications).some((n) => n.message === m.warpscout_findjunk_applied_ok())).toBe(true);
 	});
 
+	it('shows the applied attempt even when the reload after applying fails', async () => {
+		const st = mount();
+		await fireEvent.click(btn(m.freevpn_obf_find()));
+		const best = attempt(1, { jc: 7, jmin: 31, jmax: 91 });
+		api.warpscoutFindJunkApply.mockResolvedValue(best.awg);
+		api.warpscoutState.mockRejectedValue(new Error('offline'));
+		warpFindJunkPush.set(junk({ runId: 2, attempt: 1, attempts: [best], best }));
+		await tick();
+
+		await fireEvent.click(dialog()!.querySelector<HTMLButtonElement>('.fj-foot button')!);
+		await waitFor(() => expect(api.warpscoutFindJunkApply).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(st.loadError).toContain('offline'));
+		expect(st.ws!.config.awg.jc).toBe(7);
+		await fireEvent.click(btn(m.warpscout_awg_tab_params()));
+		expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe('7');
+	});
+
 	it('takes an attempt applied elsewhere (SSE) into the open editor fields', async () => {
 		const a1 = attempt(1);
 		const a2 = attempt(2);
