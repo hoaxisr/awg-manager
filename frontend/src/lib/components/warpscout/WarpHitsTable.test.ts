@@ -3,6 +3,7 @@ import { cleanup, render } from '@testing-library/svelte';
 import type { WarpHit } from '$lib/types/warpscout';
 import WarpHitsTable from './WarpHitsTable.svelte';
 import source from './WarpHitsTable.svelte?raw';
+import { phoneAreas, phoneBlock, phoneHidden } from './phoneCss.test-helper';
 
 afterEach(cleanup);
 
@@ -16,12 +17,12 @@ describe('WarpHitsTable', () => {
 	});
 
 	it('on a phone places every cell in the grid and hides none', () => {
-		const block = source.slice(source.indexOf('@media (max-width: 760px)'));
-		const hidden = [...block.matchAll(/([^{}]*)\{\s*display:\s*none;\s*\}/g)].map((x) => x[1]).join(' ');
+		const block = phoneBlock(source);
+		const hidden = phoneHidden(source).join(' ');
 		for (const c of ['col-ep', 'col-geo', 'col-lat', 'col-tg', 'col-actions', 'col-menu']) {
 			expect(hidden).not.toContain(c);
 		}
-		const areas = /grid-template-areas:([^;]*);/.exec(block)?.[1] ?? '';
+		const areas = phoneAreas(source);
 		for (const a of ['ep', 'geo', 'lat', 'tg', 'actions', 'menu']) {
 			expect(areas).toMatch(new RegExp(`\\b${a}\\b`));
 			expect(block).toContain(`grid-area: ${a};`);

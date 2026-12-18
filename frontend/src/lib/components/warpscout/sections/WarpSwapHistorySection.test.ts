@@ -13,6 +13,7 @@ vi.mock('$lib/api/client', () => ({ api }));
 import { createFreeVpnState } from '../freeVpnState.svelte';
 import WarpSwapHistorySection from './WarpSwapHistorySection.svelte';
 import historySource from './WarpSwapHistorySection.svelte?raw';
+import { phoneAreas, phoneHidden } from '../phoneCss.test-helper';
 import { humanizeSwapReason } from '../warpscoutUi';
 
 function swap(over: Partial<WarpSwapEvent> = {}): WarpSwapEvent {
@@ -72,10 +73,8 @@ describe('WarpSwapHistorySection', () => {
 	});
 
 	it('on a phone keeps the reason and the error in the row', () => {
-		const block = historySource.slice(historySource.indexOf('@media (max-width: 760px)'));
-		const hidden = /([^{}]*)\{\s*display:\s*none;\s*\}/.exec(block)?.[1] ?? '';
-		expect(hidden).not.toMatch(/\.col-reason\b|\.swap-error\b/);
-		expect(/grid-template-areas:([^;]*);/.exec(block)?.[1]).toContain('reason');
+		expect(phoneHidden(historySource).join(' ')).not.toMatch(/\.col-reason\b|\.swap-error\b/);
+		expect(phoneAreas(historySource)).toContain('reason');
 	});
 
 	it('shows a plate when there were no swaps', () => {

@@ -26,6 +26,8 @@ vi.hoisted(() => {
 
 import { createFreeVpnState } from '../freeVpnState.svelte';
 import ProtonServersSection from './ProtonServersSection.svelte';
+import serversSource from './ProtonServersSection.svelte?raw';
+import { phoneAreas, phoneHidden } from '../phoneCss.test-helper';
 
 const srv = (name: string, endpoint: string, over: Partial<ProtonServer> = {}): ProtonServer => ({
 	name,
@@ -100,6 +102,13 @@ describe('ProtonServersSection', () => {
 		expect(first.textContent).toContain('NL · Amsterdam');
 		expect(first.textContent).toContain('42%');
 		expect(first.textContent).toContain(m.warpscout_ms({ ms: 31 }));
+	});
+
+	it('on a phone places every cell in the grid and hides none', () => {
+		expect(phoneHidden(serversSource)).toEqual([]);
+		for (const a of ['srv', 'geo', 'load', 'ping', 'act']) {
+			expect(phoneAreas(serversSource)).toMatch(new RegExp(`\\b${a}\\b`));
+		}
 	});
 
 	it('without a tunnel creates one: native by default with autopilot on', async () => {

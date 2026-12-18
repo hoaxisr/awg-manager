@@ -13,6 +13,7 @@ import type {
 } from '$lib/types/warpscout';
 import { defaultFilters, formatTime, humanizeSwapReason } from '../warpscoutUi';
 import sectionSource from './WarpProfilesSection.svelte?raw';
+import { phoneAreas, phoneBlock, phoneHidden } from '../phoneCss.test-helper';
 
 // Панель Dropdown читает ResizeObserver при открытии; в jsdom его нет.
 vi.hoisted(() => {
@@ -110,15 +111,6 @@ async function mount(s: WarpScoutState = scoutState()): Promise<FreeVpnState> {
 
 const toggle = (name: string) =>
 	screen.getByRole<HTMLInputElement>('checkbox', { name: `${m.warpscout_toggle_active()}: ${name}` });
-
-/** Правила телефонной раскладки: что скрыто и какие области у строки. */
-function phoneRules(src: string): { hidden: string; areas: string } {
-	const block = src.slice(src.indexOf('@media (max-width: 760px)'));
-	return {
-		hidden: /([^{}]*)\{\s*display:\s*none;\s*\}/.exec(block)?.[1] ?? '',
-		areas: /grid-template-areas:([^;]*);/.exec(block)?.[1] ?? '',
-	};
-}
 
 const sent = (i = 0) => api.warpscoutSaveConfig.mock.calls[i][0] as WarpConfig;
 const dialog = () => screen.getByRole('dialog');
@@ -374,11 +366,22 @@ describe('WarpProfilesSection', () => {
 	});
 
 	it('on a phone keeps the endpoint and the watchdog message in the two lines', () => {
-		const { hidden, areas } = phoneRules(sectionSource);
+		const hidden = phoneHidden(sectionSource).join(' ');
+		const areas = phoneAreas(sectionSource);
 		expect(hidden).not.toMatch(/\.col-node\b/);
 		expect(hidden).not.toMatch(/\.col-state\b/);
 		expect(hidden).not.toMatch(/\.state-msg\b/);
 		expect(areas).toContain('node');
 		expect(areas).toContain('state');
+	});
+
+	it('on a phone lets long state and endpoint text wrap instead of widening the columns', () => {
+		const block = phoneBlock(sectionSource);
+		for (const cls of ['col-state', 'col-node']) {
+			const rule = new RegExp(`\\.${cls}\\s*\\{([^}]*)\\}`).exec(block)?.[1] ?? '';
+			expect(rule).toContain('min-width: 0');
+			expect(rule).toContain('overflow-wrap: anywhere');
+		}
+		expect(/grid-template-columns:([^;]*);/.exec(block)?.[1]).not.toMatch(/\bauto\b.*\bauto\b.*\bauto\b/);
 	});
 });

@@ -334,7 +334,7 @@
 			display: none;
 		}
 		tbody tr {
-			grid-template-columns: auto minmax(0, 1fr) auto auto;
+			grid-template-columns: auto minmax(0, 3fr) minmax(0, 2fr) auto;
 			grid-template-areas:
 				'toggle name state menu'
 				'toggle tunnel node menu';
@@ -358,6 +358,8 @@
 		}
 		.col-node {
 			grid-area: node;
+			min-width: 0;
+			overflow-wrap: anywhere;
 			text-align: right;
 		}
 		.col-node .mono {
@@ -365,6 +367,8 @@
 		}
 		.col-state {
 			grid-area: state;
+			min-width: 0;
+			overflow-wrap: anywhere;
 			text-align: right;
 		}
 		.col-menu {
