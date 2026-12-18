@@ -228,6 +228,12 @@ export function getTotalTrafficRates(tunnelIds: string[]): { rx: number[]; tx: n
 	return { rx: sum('rxRates'), tx: sum('txRates') };
 }
 
+/** Реальная длина окна суммарного ряда в секундах: самый длинный сырой ряд (не больше окна карточки) × 10 с. */
+export function getTotalTrafficSpanSec(tunnelIds: string[]): number {
+	const n = Math.max(0, ...tunnelIds.map((id) => history.get(id)?.rxRates.length ?? 0));
+	return Math.min(n, CARD_WINDOW_POINTS) * 10;
+}
+
 /** Сумма последних счётчиков байт (из feedTraffic) по туннелям — «принято/отправлено». */
 export function getTotalTrafficBytes(tunnelIds: string[]): { rx: number; tx: number } {
 	let rx = 0;

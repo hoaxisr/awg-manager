@@ -3,7 +3,7 @@
 <script lang="ts">
 	import { TrafficChart } from '$lib/components/ui';
 	import { tunnels } from '$lib/stores/tunnels';
-	import { getTotalTrafficBytes, getTotalTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
+	import { getTotalTrafficBytes, getTotalTrafficRates, getTotalTrafficSpanSec, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 	import { formatBitRate, formatBytes, formatTime } from '$lib/utils/format';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { m } from '$lib/i18n';
@@ -25,10 +25,10 @@
 		return getTotalTrafficBytes(ids);
 	});
 
-	// Точка ряда — 10 с; полный ряд (60 точек после прореживания) — окно в час.
+	// Окно берём из сырой истории: после прореживания длина ряда его не выражает.
 	const edges = $derived.by(() => {
 		void tick;
-		const spanSec = total.rx.length >= 60 ? 3600 : total.rx.length * 10;
+		const spanSec = getTotalTrafficSpanSec(ids);
 		const now = Date.now();
 		return { start: formatTime(new Date(now - spanSec * 1000).toISOString()), end: formatTime(new Date(now).toISOString()) };
 	});

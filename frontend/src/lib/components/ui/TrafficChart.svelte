@@ -137,12 +137,12 @@
 		{/if}
 	</div>
 	<div class="foot">
-		<span class="t-start">{startLabel ?? ''}</span>
+		<span class="t-start">{hasData ? (startLabel ?? '') : ''}</span>
 		<span class="legend">
 			<span class="rx"><i class="dot"></i>{m.ui_traffic_chart_legend_rx({ rate: fmtRate(currentRx) })}</span>
 			<span class="tx"><i class="dot"></i>{m.ui_traffic_chart_legend_tx({ rate: fmtRate(currentTx) })}</span>
 		</span>
-		<span class="t-end">{endLabel ?? ''}</span>
+		<span class="t-end">{hasData ? (endLabel ?? '') : ''}</span>
 	</div>
 </div>
 

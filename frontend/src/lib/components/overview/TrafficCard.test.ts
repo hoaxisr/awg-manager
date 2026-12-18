@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 
 vi.mock('$lib/stores/tunnels', async () => {
@@ -8,14 +8,25 @@ vi.mock('$lib/stores/tunnels', async () => {
 });
 vi.mock('$lib/stores/traffic', () => ({
 	getTotalTrafficRates: () => ({ rx: [0, 125000], tx: [0, 12500] }),
+	getTotalTrafficSpanSec: () => 900,
 	getTotalTrafficBytes: () => ({ rx: 2048, tx: 1024 }),
 	loadHistory: vi.fn(),
 	subscribeTraffic: () => () => {},
 }));
 
+import { formatTime } from '$lib/utils/format';
 import TrafficCard from './TrafficCard.svelte';
 
+afterEach(() => vi.useRealTimers());
+
 describe('TrafficCard', () => {
+	it('время начала = сейчас минус реальный охват истории', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 0, 1, 12, 0, 0));
+		const { container } = render(TrafficCard);
+		expect(container.querySelector('.t-start')?.textContent).toBe(formatTime(new Date(2026, 0, 1, 11, 45, 0).toISOString()));
+	});
+
 	it('четыре значения под графиком и ссылка на монитор трафика', () => {
 		render(TrafficCard);
 		for (const l of ['Приём', 'Отдача', 'Принято', 'Отправлено']) expect(screen.getByText(l)).toBeTruthy();
