@@ -6,13 +6,31 @@
 		value: T;
 		options: { value: T; label: string; disabled?: boolean }[];
 		disabled?: boolean;
+		/**
+		 * Как у Toggle: выбор не применяется сам — отметка остаётся на `value`,
+		 * пока родитель его не сменит (нужно, когда onchange сохраняет и может
+		 * не сохранить).
+		 */
+		controlled?: boolean;
 		onchange: (v: T) => void;
 	}
 
-	let { label, name, value, options, disabled = false, onchange }: Props = $props();
+	let { label, name, value, options, disabled = false, controlled = false, onchange }: Props = $props();
+
+	let root = $state<HTMLDivElement | null>(null);
+
+	function pick(v: T): void {
+		if (controlled) {
+			// Браузер уже переставил отметку — вернуть её на текущее значение.
+			for (const r of root?.querySelectorAll<HTMLInputElement>('input[type="radio"]') ?? []) {
+				r.checked = r.value === value;
+			}
+		}
+		onchange(v);
+	}
 </script>
 
-<div class="radios" role="radiogroup" aria-label={label}>
+<div class="radios" role="radiogroup" aria-label={label} bind:this={root}>
 	<span class="radios-label">{label}</span>
 	{#each options as o (o.value)}
 		<label class="radio-opt" class:is-disabled={disabled || o.disabled}>
@@ -22,7 +40,7 @@
 				value={o.value}
 				checked={value === o.value}
 				disabled={disabled || o.disabled}
-				onchange={() => onchange(o.value)}
+				onchange={() => pick(o.value)}
 			/>
 			{o.label}
 		</label>

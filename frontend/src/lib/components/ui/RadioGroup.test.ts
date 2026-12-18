@@ -29,4 +29,17 @@ describe('RadioGroup', () => {
 		render(RadioGroup, { label: 'Pick', name: 'pick', value: 'a', options, disabled: true, onchange: vi.fn() });
 		expect(screen.getByLabelText<HTMLInputElement>('Beta').disabled).toBe(true);
 	});
+
+	it('in controlled mode keeps the mark on value until the parent changes it', async () => {
+		const onchange = vi.fn();
+		const view = render(RadioGroup, { label: 'Pick', name: 'pick', value: 'a', options, controlled: true, onchange });
+		await fireEvent.click(screen.getByLabelText<HTMLInputElement>('Beta'));
+		expect(onchange).toHaveBeenCalledWith('b');
+		expect(screen.getByLabelText<HTMLInputElement>('Alpha').checked).toBe(true);
+		expect(screen.getByLabelText<HTMLInputElement>('Beta').checked).toBe(false);
+
+		await view.rerender({ value: 'b' });
+		expect(screen.getByLabelText<HTMLInputElement>('Beta').checked).toBe(true);
+		expect(screen.getByLabelText<HTMLInputElement>('Alpha').checked).toBe(false);
+	});
 });
