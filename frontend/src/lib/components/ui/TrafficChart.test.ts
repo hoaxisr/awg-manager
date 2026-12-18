@@ -38,7 +38,7 @@ describe('TrafficChart', () => {
 			startLabel: '14:19:05',
 			endLabel: '14:22:14'
 		});
-		const legend = container.querySelector('.legend')?.textContent ?? '';
+		const legend = container.querySelector('.chart-legend')?.textContent ?? '';
 		expect(legend).toContain('Приём: 1 Мбит/с');
 		expect(legend).toContain('Отдача: 100 Кбит/с');
 		expect(container.querySelector('.t-start')?.textContent).toBe('14:19:05');
@@ -47,7 +47,7 @@ describe('TrafficChart', () => {
 
 	it('текущие значения из пропсов важнее последней точки ряда', () => {
 		const { container } = render(TrafficChart, { rxRates: rx, txRates: tx, currentRx: 0, currentTx: 125000 });
-		const legend = container.querySelector('.legend')?.textContent ?? '';
+		const legend = container.querySelector('.chart-legend')?.textContent ?? '';
 		expect(legend).toContain('Приём: 0 бит/с');
 		expect(legend).toContain('Отдача: 1 Мбит/с');
 	});

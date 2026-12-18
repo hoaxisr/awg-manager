@@ -40,7 +40,7 @@ describe('TrafficCard', () => {
 
 	it('«Приём/Отдача» — текущая скорость, формат как в легенде графика', () => {
 		const { container } = render(TrafficCard);
-		const legend = container.querySelector('.legend')?.textContent ?? '';
+		const legend = container.querySelector('.chart-legend')?.textContent ?? '';
 		expect(legend).toContain('Приём: 10 Кбит/с');
 		const dd = [...container.querySelectorAll('dd')].map((e) => e.textContent);
 		expect(dd[0]).toBe('10 Кбит/с');
