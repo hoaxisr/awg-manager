@@ -11,8 +11,7 @@
 	const CARDS: Record<OverviewCardId, { title: () => string; href: string }> = {
 		tunnels: { title: m.overview_title_tunnels, href: '/tunnels' },
 		system: { title: m.overview_title_system, href: '/diagnostics?tab=system' },
-		// До «Монитора трафика» (шаг 2b) заголовок ведёт на список туннелей.
-		traffic: { title: m.overview_title_traffic, href: '/tunnels' },
+		traffic: { title: m.overview_title_traffic, href: '/traffic' },
 		routing: { title: m.overview_title_routing, href: '/routing' },
 	};
 

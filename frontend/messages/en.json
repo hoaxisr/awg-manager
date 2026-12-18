@@ -7529,6 +7529,7 @@
 	"overview_routing_desc_singbox": "Subscriptions and proxy outbounds",
 	"overview_routing_desc_proxy": "SOCKS5/HTTP for home-network devices through a chosen tunnel",
 	"overview_card_move": "Move card",
+	"overview_card_move_hint": "Drag or press ↑/↓",
 	"overview_card_reset": "Restore default order",
 	"nav_item_overview": "Overview",
 	"nav_item_traffic": "Traffic monitor",

@@ -1,8 +1,7 @@
 <!-- Карточка «Обзора» как у роутера: заголовок прописными слева, ручка ⋮⋮ справа
      серым — тянется мышью, стрелки ↑/↓ на ней двигают карточку. -->
 <script lang="ts">
-	import type { Snippet } from 'svelte';
-	import IconButton from '$lib/components/ui/IconButton.svelte';
+	import { tick, type Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { overviewOrder, type OverviewCardId } from './cardOrder';
 
@@ -20,10 +19,13 @@
 		if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
 	}
 
-	function onKeydown(e: KeyboardEvent): void {
+	async function onKeydown(e: KeyboardEvent): Promise<void> {
 		if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
 		e.preventDefault();
 		overviewOrder.move(id, e.key === 'ArrowUp' ? -1 : 1);
+		// keyed each переставляет/пересоздаёт узел и фокус теряется — вернуть на ручку этой карточки.
+		await tick();
+		document.querySelector<HTMLElement>(`[data-card-id="${id}"] .ov-handle`)?.focus();
 	}
 </script>
 
@@ -32,9 +34,18 @@
 		<h2 class="ov-title">
 			{#if href}<a {href}>{title}</a>{:else}{title}{/if}
 		</h2>
-		<span class="ov-handle" draggable="true" ondragstart={onDragStart} onkeydown={onKeydown} role="presentation">
-			<IconButton ariaLabel={m.overview_card_move()} title={m.overview_card_move()}>⋮⋮</IconButton>
-		</span>
+		<!-- Один элемент без вложенного <button>: Firefox не начинает drag с кнопки внутри draggable. -->
+		<span
+			class="ov-handle"
+			draggable="true"
+			role="button"
+			tabindex="0"
+			aria-label={m.overview_card_move()}
+			aria-keyshortcuts="ArrowUp ArrowDown"
+			title={m.overview_card_move_hint()}
+			ondragstart={onDragStart}
+			onkeydown={onKeydown}>⋮⋮</span
+		>
 	</header>
 	<div class="ov-body">{@render children()}</div>
 </section>
@@ -72,13 +83,25 @@
 		text-decoration: underline;
 	}
 	.ov-handle {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 28px;
+		height: 28px;
+		border-radius: 6px;
 		cursor: grab;
-		color: var(--color-text-muted);
+		color: var(--ndwu-color-gray-40);
 		letter-spacing: -0.2em;
 		user-select: none;
+		transition: background var(--t-fast) ease, color var(--t-fast) ease;
 	}
-	.ov-handle :global(.icon-btn) {
-		color: inherit;
+	.ov-handle:hover {
+		background: var(--ndwu-color-brand-5);
+		color: var(--ndwu-color-gray-80);
+	}
+	.ov-handle:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 2px;
 	}
 	.ov-body {
 		flex: 1;
