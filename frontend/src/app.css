@@ -1720,16 +1720,17 @@ input.api-key-input {
 }
 
 /* ─── Bare form-control primitives (for inline grid contexts where the Input/Select
-       components' column-layout doesn't fit). Visual styling matches Input.svelte
-       and Select.svelte — keep them in sync if either one changes. ─── */
+       components' column-layout doesn't fit). Colours, border and radius match
+       ui/Input (вид полей роутера); высота и отступы свои — плотные строки
+       панели не должны расти до 40px. ─── */
 .field-input,
 .field-select,
 .field-textarea {
 	width: 100%;
-	background: var(--color-bg-primary);
-	border: 1px solid var(--color-border);
-	border-radius: var(--radius-sm);
-	color: var(--color-text-primary);
+	background: var(--ndwu-color-gray-0);
+	border: 1px solid var(--ndwu-color-gray-20);
+	border-radius: 3px;
+	color: var(--ndwu-color-gray-80);
 	font: inherit;
 	font-size: 13px;
 	padding: 0.4375rem 0.625rem;
@@ -1739,14 +1740,14 @@ input.api-key-input {
 
 .field-input::placeholder,
 .field-textarea::placeholder {
-	color: var(--color-text-muted);
+	color: var(--ndwu-color-gray-40);
 }
 
 .field-input:focus,
 .field-select:focus,
 .field-textarea:focus {
 	outline: none;
-	border-color: var(--color-accent);
+	border-color: var(--ndwu-color-brand-50);
 }
 
 .field-input:disabled,
@@ -1759,7 +1760,7 @@ input.api-key-input {
 .field-input.is-error,
 .field-select.is-error,
 .field-textarea.is-error {
-	border-color: var(--color-error);
+	border-color: var(--ndwu-color-red-40);
 }
 
 .field-input[type="number"] {

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/svelte';
 import Input from './Input.svelte';
@@ -5,6 +6,11 @@ import Dropdown from './Dropdown.svelte';
 import inputSource from './Input.svelte?raw';
 import dropdownSource from './Dropdown.svelte?raw';
 import chipSource from './ChipMultiSelect.svelte?raw';
+import ChipCodesEditor from '../warpscout/ChipCodesEditor.svelte';
+import codesSource from '../warpscout/ChipCodesEditor.svelte?raw';
+
+// CSS-импорт vitest подменяет пустым модулем, поэтому app.css читается с диска.
+const appCss = readFileSync(`${process.cwd()}/src/app.css`, 'utf8');
 
 /** Тело первого правила `selector { … }` из <style> исходника. */
 function ruleBody(source: string, selector: string): string {
@@ -55,5 +61,31 @@ describe('router-style field frame', () => {
 
 	it('ChipMultiSelect: chips sit in the same frame', () => {
 		expectRouterFrame(ruleBody(chipSource, '.chips'), 'min-height');
+	});
+
+	it('global .field-input: router colours and radius, height and padding untouched', () => {
+		const rule = /\.field-input,\s*\.field-select,\s*\.field-textarea\s*\{([^}]*)\}/.exec(appCss)?.[1] ?? '';
+		expect(rule).toMatch(/border-radius:\s*3px/);
+		expect(rule).toMatch(/border:\s*1px solid var\(--ndwu-color-gray-20\)/);
+		expect(rule).toMatch(/background:\s*var\(--ndwu-color-gray-0\)/);
+		expect(rule).toMatch(/padding:\s*0\.4375rem 0\.625rem/);
+		expect(rule).not.toMatch(/(^|[\s;])height:/);
+		const focus = /\.field-input:focus,\s*\.field-select:focus,\s*\.field-textarea:focus\s*\{([^}]*)\}/.exec(appCss)?.[1] ?? '';
+		expect(focus).toMatch(/var\(--ndwu-color-brand-50\)/);
+	});
+
+	it('ChipCodesEditor: label on the top border, placeholder in the normal font', () => {
+		const { container } = render(ChipCodesEditor, {
+			label: 'Страны выхода (ISO)',
+			values: [],
+			codeLength: 2,
+			placeholder: 'FI, DE…',
+			onchange: () => {},
+		});
+		const caption = screen.getByText('Страны выхода (ISO)');
+		expect(caption.closest('.chips-frame')).toBe(container.querySelector('.chips-frame'));
+		expect(ruleBody(codesSource, '.frame-label')).toMatch(/position:\s*absolute/);
+		expectRouterFrame(ruleBody(codesSource, '.chips'), 'min-height');
+		expect(ruleBody(codesSource, '.chip-input::placeholder')).toMatch(/font-family:\s*var\(--font-sans\)/);
 	});
 });

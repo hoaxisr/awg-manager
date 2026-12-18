@@ -70,55 +70,56 @@
 </script>
 
 <div class="chip-editor" class:disabled>
-	{#if label || (availableQuick.length > 0 && !disabled)}
+	{#if availableQuick.length > 0 && !disabled}
 		<div class="head-row">
-			{#if label}<span class="ws-label">{label}</span>{/if}
-			{#if availableQuick.length > 0 && !disabled}
-				<div class="quick">
-					{#each availableQuick as q (q)}
-						<button
-							type="button"
-							class="quick-btn mono"
-							onclick={() => add(q)}
-						>+{q}</button>
-					{/each}
-				</div>
-			{/if}
-		</div>
-	{/if}
-	<div class="chips" class:invalid role="group" aria-label={ariaLabel || label}>
-		{#each values as code (code)}
-			<span class="code-chip">
-				{#if showFlags && countryFlag(code)}<span class="flag">{countryFlag(code)}</span>{/if}
-				<span class="mono">{code}</span>
-				{#if !disabled}
+			<div class="quick">
+				{#each availableQuick as q (q)}
 					<button
 						type="button"
-						class="chip-x"
-						aria-label={m.warpscout_chip_remove({ code })}
-						onclick={() => remove(code)}
-					>
-						<X size={11} />
-					</button>
-				{/if}
-			</span>
-		{/each}
-		{#if values.length === 0 && emptyLabel}
-			<span class="empty">{emptyLabel}</span>
-		{/if}
-		<input
-			class="chip-input mono"
-			type="text"
-			bind:value={draft}
-			{placeholder}
-			{disabled}
-			maxlength={64}
-			onkeydown={onKey}
-			onblur={() => add(draft)}
-			aria-label={ariaLabel || label
-				? m.warpscout_chip_add_in({ group: ariaLabel || label })
-				: m.warpscout_chip_add()}
-		/>
+						class="quick-btn mono"
+						onclick={() => add(q)}
+					>+{q}</button>
+				{/each}
+			</div>
+		</div>
+	{/if}
+	<!-- Подпись лежит на верхней рамке, как у ui/Input. -->
+	<div class="chips-frame">
+		{#if label}<span class="frame-label">{label}</span>{/if}
+		<div class="chips" class:invalid role="group" aria-label={ariaLabel || label}>
+			{#each values as code (code)}
+				<span class="code-chip">
+					{#if showFlags && countryFlag(code)}<span class="flag">{countryFlag(code)}</span>{/if}
+					<span class="mono">{code}</span>
+					{#if !disabled}
+						<button
+							type="button"
+							class="chip-x"
+							aria-label={m.warpscout_chip_remove({ code })}
+							onclick={() => remove(code)}
+						>
+							<X size={11} />
+						</button>
+					{/if}
+				</span>
+			{/each}
+			{#if values.length === 0 && emptyLabel}
+				<span class="empty">{emptyLabel}</span>
+			{/if}
+			<input
+				class="chip-input mono"
+				type="text"
+				bind:value={draft}
+				{placeholder}
+				{disabled}
+				maxlength={64}
+				onkeydown={onKey}
+				onblur={() => add(draft)}
+				aria-label={ariaLabel || label
+					? m.warpscout_chip_add_in({ group: ariaLabel || label })
+					: m.warpscout_chip_add()}
+			/>
+		</div>
 	</div>
 </div>
 
@@ -135,17 +136,28 @@
 	.head-row {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
+		justify-content: flex-end;
 		gap: 0.2rem 0.4rem;
 		flex-wrap: wrap;
 		min-height: 1.125rem;
 	}
-	.ws-label {
-		font-size: 0.73rem;
-		font-weight: 500;
-		color: var(--color-text-secondary);
-		line-height: 1.2;
+	.chips-frame {
+		position: relative;
+		padding-top: 6px;
+	}
+	.frame-label {
+		position: absolute;
+		top: 6px;
+		left: 10px;
+		z-index: 1;
+		transform: translateY(-50%);
+		padding: 0 2px;
+		background: var(--ndwu-color-gray-0);
+		color: var(--ndwu-color-gray-50);
+		font-size: 11px;
+		line-height: 1;
 		white-space: nowrap;
+		pointer-events: none;
 	}
 	.chips {
 		display: flex;
@@ -205,6 +217,11 @@
 		text-transform: uppercase;
 		padding: 0.05rem 0.15rem;
 		line-height: 1.25;
+	}
+	.chip-input::placeholder {
+		font-family: var(--font-sans);
+		text-transform: none;
+		color: var(--ndwu-color-gray-40);
 	}
 	.chip-input:focus {
 		box-shadow: none;
