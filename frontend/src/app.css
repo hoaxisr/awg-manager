@@ -196,9 +196,10 @@
   --awgm-state-warn-fg: #c77700;
   --awgm-state-warn-bg: #fff4e0;
   --awgm-state-warn-border: #f6dfb5;
-  --awgm-state-err-fg: #c62828;
-  --awgm-state-err-bg: #fdecec;
-  --awgm-state-err-border: #f5c9c9;
+  /* Ошибка — из палитры ndw: те же имена токенов дают и светлую, и тёмную тему. */
+  --awgm-state-err-fg: var(--ndwu-color-red-60);
+  --awgm-state-err-bg: var(--ndwu-color-red-10);
+  --awgm-state-err-border: var(--ndwu-color-red-15);
 }
 [data-theme='dark'] {
   --awgm-state-ok-fg: #92eab1;
@@ -210,9 +211,6 @@
   --awgm-state-warn-fg: #ffd469;
   --awgm-state-warn-bg: #5c2500;
   --awgm-state-warn-border: #894500;
-  --awgm-state-err-fg: #ff8998;
-  --awgm-state-err-bg: #47141f;
-  --awgm-state-err-border: #7a2939;
 }
 
 /* ─── Backwards-compatible aliases (will be removed phase-by-phase) ─── */
@@ -1922,6 +1920,52 @@ input.api-key-input {
 .kv-plate b {
 	color: var(--color-text-primary);
 	font-weight: 500;
+}
+
+/* Таблица раздела — вид «Туннелей» (TunnelTable). На телефоне строка — сетка:
+   раскладку (grid-template-*) и скрытые колонки задаёт таблица раздела. */
+.kv-table {
+	width: 100%;
+	margin-top: 12px;
+	border-collapse: collapse;
+	font-size: 14px;
+	color: var(--color-text-primary);
+}
+.kv-table th {
+	padding: 8px 12px;
+	text-align: left;
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--color-text-muted);
+	background: var(--color-bg-tertiary);
+	white-space: nowrap;
+}
+.kv-table td {
+	padding: 10px 12px;
+	border-bottom: 1px solid var(--color-border);
+	vertical-align: middle;
+}
+@media (max-width: 760px) {
+	.kv-table thead {
+		display: none;
+	}
+	.kv-table,
+	.kv-table tbody {
+		display: block;
+	}
+	.kv-table tbody tr {
+		display: grid;
+		align-items: center;
+		column-gap: 8px;
+		row-gap: 2px;
+		padding: 8px 12px;
+		border-bottom: 1px solid var(--color-border);
+	}
+	.kv-table td {
+		padding: 0;
+		border: 0;
+		min-width: 0;
+	}
 }
 
 /* Кнопка «⋮» меню строки таблицы: RowMenu и таблицы со своим плавающим меню.

@@ -55,10 +55,7 @@
 		<div class="kv-row">
 			<span class="kv-label">{m.freevpn_acct_row_account()}</span>
 			<span class="kv-value">
-				<Badge
-					state={account.licenseUnverified && !account.warpPlus ? 'warn' : 'ok'}
-					uppercase
-				>
+				<Badge state={account.licenseUnverified && !account.warpPlus ? 'warn' : 'ok'}>
 					{account.warpPlus
 						? 'WARP+'
 						: account.licenseUnverified
@@ -68,7 +65,7 @@
 								: account.accountType}
 				</Badge>
 				{#if account.imported}
-					<Badge state="off" uppercase>{m.warpscout_acct_imported_pill()}</Badge>
+					<Badge state="off">{m.warpscout_acct_imported_pill()}</Badge>
 				{/if}
 			</span>
 		</div>
@@ -127,7 +124,7 @@
 	{:else}
 		<div class="kv-row">
 			<span class="kv-label">{m.freevpn_acct_row_account()}</span>
-			<span class="kv-value"><Badge state="off" uppercase>{m.freevpn_acct_none()}</Badge></span>
+			<span class="kv-value"><Badge state="off">{m.freevpn_acct_none()}</Badge></span>
 		</div>
 		<div class="kv-actions">
 			<Button variant="primary" loading={busy} onclick={register}>{m.warpscout_register_btn()}</Button>

@@ -90,7 +90,7 @@
 					<td class="col-ep">
 						<span class="ep-cell">
 							<span class="ep">{h.endpoint}</span>
-							{#if i === 0}<Badge state="ok" uppercase>{m.freevpn_hit_best()}</Badge>{/if}
+							{#if i === 0}<Badge state="ok">{m.freevpn_hit_best()}</Badge>{/if}
 						</span>
 					</td>
 					<td class="col-geo">
