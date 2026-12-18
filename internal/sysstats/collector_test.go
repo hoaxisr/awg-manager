@@ -310,3 +310,23 @@ func TestCPUHistoryRoundedToTenth(t *testing.T) {
 		t.Fatalf("CPUPercent = %v, want unrounded 66.67", e.CPUPercent)
 	}
 }
+
+func TestStopWaitsForWiFiGoroutine(t *testing.T) {
+	c, _, _, _ := newTest(t, 1, nil)
+	release := make(chan struct{})
+	c.wifiTemps = func() (int, int) { <-release; return 1, 1 }
+	c.tick()
+	stopped := make(chan struct{})
+	go func() { c.Stop(); close(stopped) }()
+	select {
+	case <-stopped:
+		t.Fatal("Stop returned while wifiTemps is still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not return after wifiTemps finished")
+	}
+}

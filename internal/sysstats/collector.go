@@ -88,6 +88,7 @@ type Collector struct {
 	// Температуры Wi-Fi читает отдельная горутина (RCI до 1,5 с), одна за раз.
 	wifi24, wifi5 atomic.Int32
 	wifiBusy      atomic.Bool
+	wifiWG        sync.WaitGroup // Stop ждёт и её: RCI-вызов не переживает остановку
 
 	stopCh    chan struct{}
 	doneCh    chan struct{}
@@ -125,6 +126,7 @@ func (c *Collector) Stop() {
 	if c.running.Load() {
 		<-c.doneCh
 	}
+	c.wifiWG.Wait()
 }
 
 func (c *Collector) run() {
@@ -212,7 +214,9 @@ func (c *Collector) startWifi() {
 	if !c.wifiBusy.CompareAndSwap(false, true) {
 		return
 	}
+	c.wifiWG.Add(1)
 	go func() {
+		defer c.wifiWG.Done()
 		defer c.wifiBusy.Store(false)
 		w24, w5 := c.wifiTemps()
 		c.wifi24.Store(int32(w24))
