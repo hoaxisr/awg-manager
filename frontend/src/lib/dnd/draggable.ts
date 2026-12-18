@@ -104,8 +104,9 @@ function liveNeighbour(el: Element, dir: 'previousElementSibling' | 'nextElement
 
 function openSlot(d: Drag, target: DropTarget, edge: Edge) {
 	if (d.slot) {
-		const settled =
-			edge === 'after'
+		const settled = target.options.inside
+			? d.slot.parentElement === target.node && liveNeighbour(d.slot, 'nextElementSibling') === null
+			: edge === 'after'
 				? liveNeighbour(d.slot, 'previousElementSibling') === target.node
 				: liveNeighbour(d.slot, 'nextElementSibling') === target.node;
 		if (settled) return;
@@ -117,7 +118,8 @@ function openSlot(d: Drag, target: DropTarget, edge: Edge) {
 	slot.style.borderRadius = d.slotRadius;
 	const css = getComputedStyle(target.node);
 	const height = `${d.slotHeight}px`;
-	if (edge === 'after') target.node.after(slot);
+	if (target.options.inside) target.node.append(slot);
+	else if (edge === 'after') target.node.after(slot);
 	else target.node.before(slot);
 	if (reducedMotion()) {
 		slot.style.height = height;
@@ -150,6 +152,7 @@ function hitTest(d: Drag) {
 	const options = d.options();
 	const candidates = dropTargets(options.scope);
 	let union: { top: number; bottom: number; left: number; right: number } | null = null;
+	const hits: { target: DropTarget; r: DOMRect }[] = [];
 	for (const target of candidates) {
 		const r = visibleRect(target.node);
 		if (!r) continue;
@@ -161,7 +164,16 @@ function hitTest(d: Drag) {
 					right: Math.max(union.right, r.right),
 				}
 			: { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
-		if (!inside(r, d.x, d.y)) continue;
+		if (inside(r, d.x, d.y)) hits.push({ target, r });
+	}
+	// awgm: цели бывают вложены (колонка «Обзора» и её карточки) — выигрывает самая
+	// внутренняя, а не первая зарегистрированная. Контейнер (inside) — цель только ниже
+	// своих вложенных целей: зазор между карточками не уводит слот в конец колонки.
+	const hit = hits.find((h) => !hits.some((o) => o !== h && h.target.node.contains(o.target.node)));
+	const belowNested = (h: { target: DropTarget }) =>
+		candidates.every((o) => o === h.target || !h.target.node.contains(o.node) || d.y > (visibleRect(o.node)?.bottom ?? -Infinity));
+	if (hit && (!hit.target.options.inside || belowNested(hit))) {
+		const { target, r } = hit;
 		const allowed = target.options.canDrop?.(options.data, target.options.data) ?? true;
 		if (!allowed) {
 			setTarget(d, null, 'before');

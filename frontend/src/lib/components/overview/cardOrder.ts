@@ -62,13 +62,24 @@ function without(cols: OverviewColumns, id: OverviewCardId): OverviewColumns {
 
 export const overviewOrder = {
 	subscribe: store.subscribe,
-	/** Клавиатура на ручке: ↑/↓ — внутри колонки, ←/→ — в соседнюю на ту же позицию или в конец. */
-	move(id: OverviewCardId, dir: 'up' | 'down' | 'left' | 'right'): void {
+	/** Клавиатура на ручке: ↑/↓ — внутри колонки, ←/→ — в соседнюю на ту же позицию или в конец.
+	 *  linear (телефон, одна колонка: левая, затем правая) — ↑/↓ переходят стык колонок. */
+	move(id: OverviewCardId, dir: 'up' | 'down' | 'left' | 'right', linear = false): void {
 		store.update((cols) => {
 			const from = columnOf(cols, id);
 			const i = cols[from].indexOf(id);
 			if (dir === 'up' || dir === 'down') {
 				const j = i + (dir === 'up' ? -1 : 1);
+				if (linear && from === 'left' && j === cols.left.length) {
+					const next = without(cols, id);
+					next.right.unshift(id);
+					return next;
+				}
+				if (linear && from === 'right' && j < 0) {
+					const next = without(cols, id);
+					next.left.push(id);
+					return next;
+				}
 				if (j < 0 || j >= cols[from].length) return cols;
 				const list = [...cols[from]];
 				[list[i], list[j]] = [list[j], list[i]];

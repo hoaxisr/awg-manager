@@ -6,6 +6,8 @@ export type DroppableOptions<T> = {
 	canDrop?: (source: unknown, target: T) => boolean;
 	onDrop?: (source: unknown, target: T, edge: Edge) => void;
 	edge?: Edge;
+	/** awgm: слот — последним ребёнком цели (бросок «в конец» контейнера), а не соседом. */
+	inside?: boolean;
 };
 
 export type DropTarget = {

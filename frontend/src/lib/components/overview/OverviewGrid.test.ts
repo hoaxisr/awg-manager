@@ -18,9 +18,12 @@ function pointer(target: EventTarget, type: string, x: number, y: number): void 
 	target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y }));
 }
 
+function rectAt(el: Element, left: number, top: number, height: number): void {
+	el.getBoundingClientRect = () => ({ left, top, width: 300, height, right: left + 300, bottom: top + height, x: left, y: top, toJSON: () => ({}) });
+}
+
 function placeAt(id: string, top: number): void {
-	const cell = document.querySelector(`[data-card-id="${id}"]`) as HTMLElement;
-	cell.getBoundingClientRect = () => ({ left: 0, top, width: 300, height: 200, right: 300, bottom: top + 200, x: 0, y: top, toJSON: () => ({}) });
+	rectAt(document.querySelector(`[data-card-id="${id}"]`)!, 0, top, 200);
 }
 
 beforeEach(() => {
@@ -91,6 +94,41 @@ describe('OverviewGrid', () => {
 		await tick();
 		expect(get(overviewOrder)).toEqual({ left: ['routing', 'tunnels', 'traffic'], right: ['system'] });
 		expect(cols()).toEqual([['routing', 'tunnels', 'traffic'], ['system']]);
+	});
+
+	it('ниже карточек колонки — в её конец; начало перетаскивания ничего не вставляет в колонки', async () => {
+		render(Host);
+		const [left, right] = [...document.querySelectorAll('.ov-col')];
+		rectAt(left, 0, 0, 600);
+		rectAt(right, 320, 0, 600);
+		placeAt('tunnels', 0);
+		placeAt('traffic', 216);
+		rectAt(document.querySelector('[data-card-id="system"]')!, 320, 0, 200);
+		rectAt(document.querySelector('[data-card-id="routing"]')!, 320, 216, 200);
+		const before = [left.children.length, right.children.length];
+		pointer(handleOf('tunnels'), 'pointerdown', 10, 10);
+		pointer(window, 'pointermove', 10, 30);
+		expect([left.children.length, right.children.length]).toEqual(before);
+		expect(document.querySelector('.ov-tail')).toBeNull();
+		pointer(window, 'pointermove', 400, 300);
+		expect(right.lastElementChild?.classList.contains('awgm-dnd-slot')).toBe(false);
+		pointer(window, 'pointermove', 400, 500);
+		expect(right.lastElementChild?.classList.contains('awgm-dnd-slot')).toBe(true);
+		pointer(window, 'pointerup', 400, 500);
+		await tick();
+		expect(cols()).toEqual([['traffic'], ['system', 'routing', 'tunnels']]);
+	});
+
+	it('телефон: ↓ у последней левой и ↑ у первой правой переходят стык', async () => {
+		stubMedia(true);
+		render(Host);
+		await fireEvent.keyDown(handleOf('traffic'), { key: 'ArrowDown' });
+		await tick();
+		expect(get(overviewOrder)).toEqual({ left: ['tunnels'], right: ['traffic', 'system', 'routing'] });
+		expect(document.activeElement).toBe(handleOf('traffic'));
+		await fireEvent.keyDown(handleOf('traffic'), { key: 'ArrowUp' });
+		await tick();
+		expect(get(overviewOrder)).toEqual({ left: ['tunnels', 'traffic'], right: ['system', 'routing'] });
 	});
 
 	it('телефон: бросок после карточки левой части — в левую колонку', async () => {

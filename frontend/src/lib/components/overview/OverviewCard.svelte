@@ -1,9 +1,10 @@
 <!-- Карточка «Обзора» как у роутера: заголовок прописными слева, ручка ⋮⋮ справа
      серым — тянется указателем (lib/dnd в OverviewGrid), стрелки на ней двигают карточку:
-     ↑/↓ — в своей колонке, ←/→ — в соседнюю. -->
+     ↑/↓ — в своей колонке (на телефоне — по общему списку), ←/→ — в соседнюю. -->
 <script lang="ts">
 	import { tick, type Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
+	import { readTunnelMobileLayout } from '$lib/constants/singboxLayout';
 	import { overviewOrder, type OverviewCardId } from './cardOrder';
 
 	interface Props {
@@ -20,7 +21,7 @@
 	async function onKeydown(e: KeyboardEvent): Promise<void> {
 		if (!(e.key in KEYS)) return;
 		e.preventDefault();
-		overviewOrder.move(id, KEYS[e.key as keyof typeof KEYS]);
+		overviewOrder.move(id, KEYS[e.key as keyof typeof KEYS], readTunnelMobileLayout());
 		// keyed each переставляет/пересоздаёт узел и фокус теряется — вернуть на ручку этой карточки.
 		await tick();
 		document.querySelector<HTMLElement>(`[data-card-id="${id}"] .ov-handle`)?.focus();

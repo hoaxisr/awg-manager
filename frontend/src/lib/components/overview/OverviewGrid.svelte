@@ -1,9 +1,9 @@
 <!-- «Обзор»: две независимые колонки как у роутера (на телефоне одна: левая, затем правая).
      Перетаскивание за ⋮⋮ — lib/dnd (как в firc): фишка у курсора, слот на месте вставки;
-     бросок на карточку — до/после неё по половине высоты, на хвост колонки — в её конец. -->
+     бросок на карточку — до/после неё по половине высоты, на колонку ниже карточек — в её конец. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { draggable, droppable, type Edge } from '$lib/dnd';
+	import { dnd_state, draggable, droppable, type Edge } from '$lib/dnd';
 	import { readTunnelMobileLayout, subscribeTunnelMobileLayout } from '$lib/constants/singboxLayout';
 	import { overviewOrder, type OverviewCardId, type OverviewColumn } from './cardOrder';
 
@@ -19,13 +19,13 @@
 	let mobile = $state(readTunnelMobileLayout());
 	$effect(() => subscribeTunnelMobileLayout((v) => (mobile = v)));
 
-	// tail — колонка, в конец которой ложится бросок на хвост; на телефоне хвост один, после правой.
-	const columns = $derived<{ ids: OverviewCardId[]; tail: OverviewColumn }[]>(
+	// end — колонка, в конец которой ложится бросок ниже карточек; на телефоне — правая.
+	const columns = $derived<{ ids: OverviewCardId[]; end: OverviewColumn }[]>(
 		mobile
-			? [{ ids: [...$overviewOrder.left, ...$overviewOrder.right], tail: 'right' }]
+			? [{ ids: [...$overviewOrder.left, ...$overviewOrder.right], end: 'right' }]
 			: [
-					{ ids: $overviewOrder.left, tail: 'left' },
-					{ ids: $overviewOrder.right, tail: 'right' },
+					{ ids: $overviewOrder.left, end: 'left' },
+					{ ids: $overviewOrder.right, end: 'right' },
 				],
 	);
 
@@ -41,8 +41,13 @@
 </script>
 
 <div class="ov-grid">
-	{#each columns as col (col.tail)}
-		<div class="ov-col" class:ov-col-empty={col.ids.length === 0}>
+	{#each columns as col (col.end)}
+		<div
+			class="ov-col"
+			class:ov-col-empty={col.ids.length === 0}
+			class:ov-col-target={dnd_state.is_dragging && dnd_state.target === col.end}
+			use:droppable={{ data: col.end, scope: SCOPE, inside: true }}
+		>
 			{#each col.ids as id (id)}
 				<div
 					class="ov-cell"
@@ -54,7 +59,6 @@
 					{@render card(id)}
 				</div>
 			{/each}
-			<div class="ov-tail" aria-hidden="true" use:droppable={{ data: col.tail, scope: SCOPE, edge: 'before' }}></div>
 		</div>
 	{/each}
 </div>
@@ -71,19 +75,17 @@
 		flex-direction: column;
 		gap: 1rem;
 		min-width: 0;
-	}
-	/* Хвост колонки — цель «в конец». Виден только во время перетаскивания карточки «Обзора»:
-	   иначе добавлял бы gap под последней карточкой. Растягивается на пустое место колонки. */
-	.ov-tail {
-		display: none;
-	}
-	:global(html.awgm-dnd-dragging[data-awgm-dnd-scope='overview']) .ov-tail {
-		display: block;
-		flex: 1 0 3rem;
-	}
-	:global(html.awgm-dnd-dragging[data-awgm-dnd-scope='overview']) .ov-col-empty .ov-tail {
-		flex-basis: 120px;
-		border: 1.5px dashed var(--color-border);
+		/* Колонка — цель «в конец»: ниже карточек. Колонки тянутся до общей высоты, у короткой
+		   зоной служит пустое место, у высокой — этот постоянный отступ. Во время перетаскивания
+		   только подсветка (outline/фон), высота не меняется. */
+		padding-bottom: 1rem;
 		border-radius: var(--radius-md, 8px);
+	}
+	:global(html.awgm-dnd-dragging[data-awgm-dnd-scope='overview']) .ov-col-empty {
+		outline: 1.5px dashed var(--color-border);
+		outline-offset: -1.5px;
+	}
+	.ov-col-target {
+		background: color-mix(in oklab, var(--color-accent) 5%, transparent);
 	}
 </style>

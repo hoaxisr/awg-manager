@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { dnd_state, draggable, droppable } from '.';
+import { dnd_state, draggable, droppable, type Edge } from '.';
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
 	return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) };
@@ -12,7 +12,7 @@ function pointer(target: EventTarget, type: string, x: number, y: number): void 
 let source: HTMLElement;
 let handle: HTMLElement;
 let target: HTMLElement;
-let onDrop: ReturnType<typeof vi.fn>;
+let onDrop: ReturnType<typeof vi.fn<(source: string, target: unknown, edge: Edge) => void>>;
 let cleanup: (() => void)[] = [];
 
 beforeEach(() => {
@@ -24,7 +24,7 @@ beforeEach(() => {
 	document.body.append(source, target);
 	source.getBoundingClientRect = () => rect(0, 0, 200, 80);
 	target.getBoundingClientRect = () => rect(0, 100, 200, 100);
-	onDrop = vi.fn();
+	onDrop = vi.fn<(source: string, target: unknown, edge: Edge) => void>();
 	const d = draggable(source, { data: 'a', scope: 't', handle: '.grip', chip: () => ({ grip: true, parts: ['Туннели'] }), onDrop });
 	const t = droppable(target, { data: 'b', scope: 't' });
 	cleanup = [() => d.destroy(), () => t.destroy()];

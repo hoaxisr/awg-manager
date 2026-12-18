@@ -3,8 +3,10 @@
 // Изменено: классы и data-атрибуты с префиксом awgm- (awgm-dnd-dragging и
 // data-awgm-dnd-scope на <html>, awgm-dnd-origin/-slot/-chip*, data-awgm-droppable),
 // чтобы не столкнуться со стилями firc-ui; any → unknown (eslint);
-// MAX_SLOT 120 → 240 под высоту карточек «Обзора»; стиль кода — табы и одинарные
-// кавычки. Стили — app.css, раздел awgm-dnd.
+// MAX_SLOT 120 → 240 под высоту карточек «Обзора»; вложенные цели — выигрывает
+// самая внутренняя; опция droppable inside — слот последним ребёнком цели
+// (колонка как цель «в конец»); стиль кода — табы и одинарные кавычки.
+// Стили — app.css, раздел awgm-dnd.
 export { draggable, type Chip, type DraggableOptions } from './draggable';
 export { droppable, type DroppableOptions, type Edge } from './droppable';
 export { dnd_state } from './dnd.svelte';

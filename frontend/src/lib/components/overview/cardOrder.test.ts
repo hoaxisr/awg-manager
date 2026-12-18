@@ -50,6 +50,20 @@ describe('порядок карточек «Обзора»: две колонк�
 		expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ left: ['traffic', 'tunnels'], right: ['system', 'routing'] });
 	});
 
+	it('телефон (одна колонка): ↓ у последней левой — в начало правой, ↑ у первой правой — в конец левой', () => {
+		overviewOrder.move('traffic', 'down', true);
+		expect(get(overviewOrder)).toEqual({ left: ['tunnels'], right: ['traffic', 'system', 'routing'] });
+		overviewOrder.move('traffic', 'up', true);
+		expect(get(overviewOrder)).toEqual(DEFAULT_COLUMNS);
+		overviewOrder.move('tunnels', 'down', true);
+		expect(get(overviewOrder)).toEqual({ left: ['traffic', 'tunnels'], right: ['system', 'routing'] });
+		overviewOrder.move('tunnels', 'up', true);
+		overviewOrder.move('tunnels', 'up', true);
+		expect(get(overviewOrder)).toEqual(DEFAULT_COLUMNS);
+		overviewOrder.move('routing', 'down', true);
+		expect(get(overviewOrder)).toEqual(DEFAULT_COLUMNS);
+	});
+
 	it('←/→ — в соседнюю колонку на ту же позицию или в конец', () => {
 		overviewOrder.move('tunnels', 'left');
 		expect(get(overviewOrder)).toEqual(DEFAULT_COLUMNS);
