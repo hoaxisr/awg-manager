@@ -44,6 +44,15 @@ describe('router-style field frame', () => {
 		expectRouterFrame(ruleBody(dropdownSource, '.trigger'));
 		expect(ruleBody(dropdownSource, '.trigger.open')).toMatch(/var\(--ndwu-color-brand-50\)/);
 		expect(ruleBody(dropdownSource, '.has-error .trigger')).toMatch(/var\(--ndwu-color-red-40\)/);
+		// Фон и рамка — те же токены, что у Input, и фон не анимируется: при смене
+		// темы поле не проходит через светлый фон.
+		const input = ruleBody(inputSource, '.input-control');
+		const trigger = ruleBody(dropdownSource, '.trigger');
+		for (const prop of ['background', 'border', 'color']) {
+			const pick = (b: string) => new RegExp(`(^|[\\s;])${prop}:\\s*([^;]+);`).exec(b)?.[2];
+			expect(pick(trigger)).toBe(pick(input));
+		}
+		expect(/transition:([^;]+);/.exec(trigger)?.[1]).not.toMatch(/background/);
 		const { container } = render(Dropdown, { label: 'Маршрут', options: [{ value: 'a', label: 'A' }] });
 		const caption = container.querySelector('label.field-caption');
 		expect(caption?.textContent).toBe('Маршрут');

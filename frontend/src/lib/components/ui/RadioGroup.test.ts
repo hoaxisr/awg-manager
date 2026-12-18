@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import RadioGroup from './RadioGroup.svelte';
+import radioSource from './RadioGroup.svelte?raw';
+import { phoneBlock } from '../warpscout/phoneCss.test-helper';
 
 const options = [
 	{ value: 'a', label: 'Alpha' },
@@ -50,5 +52,11 @@ describe('RadioGroup', () => {
 		await view.rerender({ value: 'b' });
 		expect(screen.getByLabelText<HTMLInputElement>('Beta').checked).toBe(true);
 		expect(screen.getByLabelText<HTMLInputElement>('Alpha').checked).toBe(false);
+	});
+
+	it('on a phone puts the caption on its own line and the options one per line', () => {
+		const rule = /\.radios\s*\{([^}]*)\}/.exec(phoneBlock(radioSource))?.[1] ?? '';
+		expect(rule).toMatch(/flex-direction:\s*column/);
+		expect(rule).toMatch(/align-items:\s*flex-start/);
 	});
 });

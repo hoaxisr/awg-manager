@@ -435,7 +435,9 @@
     line-height: 20px;
     cursor: pointer;
     text-align: left;
-    transition: border-color var(--t-fast) ease, background var(--t-fast) ease;
+    /* Как у Input: анимируется только рамка. Фон не анимируется — иначе при
+       смене темы поле на мгновение остаётся светлым. */
+    transition: border-color var(--t-fast) ease;
   }
 
   .trigger:hover:not(:disabled):not(.open) {

@@ -91,4 +91,12 @@
 		color: var(--color-text-muted);
 		cursor: not-allowed;
 	}
+	/* Телефон: подпись своей строкой, варианты — по одному в строке под ней. */
+	@media (max-width: 760px) {
+		.radios {
+			flex-direction: column;
+			align-items: flex-start;
+			gap: 8px;
+		}
+	}
 </style>
