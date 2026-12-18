@@ -16,6 +16,8 @@
     title?: string;
     /** Tighter horizontal padding (e.g. +N overflow chips). */
     compact?: boolean;
+    /** Плашка состояния как у роутера: прописные, точка слева, малый радиус. */
+    state?: 'ok' | 'off' | 'warn';
     children: Snippet;
   }
 
@@ -27,6 +29,7 @@
     pill = false,
     title,
     compact = false,
+    state,
     children,
   }: Props = $props();
 </script>
@@ -49,8 +52,13 @@
   class:is-mono={mono}
   class:is-pill={pill}
   class:is-compact={compact}
+  class:is-state={!!state}
+  class:state-ok={state === 'ok'}
+  class:state-off={state === 'off'}
+  class:state-warn={state === 'warn'}
   {title}
 >
+  {#if state}<span class="state-dot"></span>{/if}
   {@render children()}
 </span>
 
@@ -126,5 +134,28 @@
     border-color: color-mix(in srgb, var(--color-text-muted) 40%, transparent);
     opacity: 0.68;
     cursor: pointer;
+  }
+
+  /* Плашка состояния роутера: цвета из --awgm-state-* (app.css), светлая и тёмная тема */
+  .is-state {
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 3px;
+    font-size: 12px;
+    line-height: 1.4;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    color: var(--awgm-state-fg);
+    background: var(--awgm-state-bg);
+    border-color: var(--awgm-state-border);
+  }
+  .state-ok { --awgm-state-fg: var(--awgm-state-ok-fg); --awgm-state-bg: var(--awgm-state-ok-bg); --awgm-state-border: var(--awgm-state-ok-border); }
+  .state-off { --awgm-state-fg: var(--awgm-state-off-fg); --awgm-state-bg: var(--awgm-state-off-bg); --awgm-state-border: var(--awgm-state-off-border); }
+  .state-warn { --awgm-state-fg: var(--awgm-state-warn-fg); --awgm-state-bg: var(--awgm-state-warn-bg); --awgm-state-border: var(--awgm-state-warn-border); }
+  .state-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
   }
 </style>

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"log/slog"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/accesspolicy"
 	"github.com/hoaxisr/awg-manager/internal/connectivity"
@@ -18,6 +19,7 @@ import (
 	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/sys/ndmsinfo"
+	"github.com/hoaxisr/awg-manager/internal/sys/routerinfo"
 	"github.com/hoaxisr/awg-manager/internal/sysstats"
 	"github.com/hoaxisr/awg-manager/internal/traffic"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/systemtunnel"
@@ -133,6 +135,15 @@ func (a *app) setupEventWiring() {
 			return v.Model
 		}
 		return ""
+	}, func() (int, int) {
+		// Температура радио — из общего снимка списка (как в api/system.go).
+		if a.ndmsQueries == nil || a.ndmsQueries.Interfaces == nil {
+			return 0, 0
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		ifaces, _ := a.ndmsQueries.Interfaces.Snapshot(ctx, ndmsquery.SnapshotRecent)
+		return routerinfo.WiFiTempsC(ifaces)
 	})
 	a.sysStats.Start()
 

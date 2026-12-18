@@ -1,4 +1,4 @@
-import { m, formatLocale } from '$lib/i18n';
+import { m, formatLocale, locale } from '$lib/i18n';
 
 /**
  * Format bytes to human readable string
@@ -15,6 +15,14 @@ export function formatBytes(bytes: number, decimals = 2): string {
     const i = Math.min(Math.max(Math.floor(Math.log(bytes) / Math.log(k)), 0), sizes.length - 1);
 
     return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
+}
+
+/** Объём с единицами и разделителем по языку интерфейса (ru «1,69 ГБ», en «1.69 GB»). */
+export function formatBytesLocale(bytes: number, digits = 2): string {
+    const units = [m.format_bytes_b(), m.format_bytes_kb(), m.format_bytes_mb(), m.format_bytes_gb(), m.format_bytes_tb()];
+    const i = bytes > 0 ? Math.min(Math.max(Math.floor(Math.log(bytes) / Math.log(1024)), 0), units.length - 1) : 0;
+    const n = (bytes / Math.pow(1024, i)).toLocaleString(locale.current, { maximumFractionDigits: Math.max(digits, 0) });
+    return `${n} ${units[i]}`;
 }
 
 /**
@@ -51,6 +59,11 @@ export function formatBitRate(bytesPerSec: number): string {
     return `${parseFloat((bits / Math.pow(k, idx)).toFixed(1))} ${sizes[idx]}`;
 }
 
+/** Скорость для легенды и колонок под графиком: без дробной части, чтобы живое значение не дёргалось. */
+export function formatChartRate(bytesPerSec: number): string {
+	return formatBitRate(bytesPerSec).replace(/(\d+)\.\d+/, '$1');
+}
+
 /**
  * Format duration in seconds to human readable string
  */
@@ -64,6 +77,17 @@ export function formatDuration(seconds: number): string {
         return m.format_duration_hours({ hours, minutes: Math.floor((seconds % 3600) / 60) });
     }
     return m.format_duration_days({ days: Math.floor(hours / 24), hours: hours % 24 });
+}
+
+/**
+ * Uptime as a clock: "19:46:08"; from one day on — "3 d 04:12:00"
+ */
+export function formatUptimeClock(sec: number): string {
+    const t = Math.max(0, Math.floor(sec));
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const hms = `${pad(Math.floor((t % 86400) / 3600))}:${pad(Math.floor((t % 3600) / 60))}:${pad(t % 60)}`;
+    const d = Math.floor(t / 86400);
+    return d > 0 ? m.format_uptime_days({ d, hms }) : hms;
 }
 
 /**
@@ -181,4 +205,13 @@ export function formatRelativeTimeParts(timestamp: string | Date): { main: strin
     if (diffHours < 24) return { main: m.format_hours_count({ count: diffHours }), suffix };
 
     return { main: m.format_days_count({ count: Math.floor(diffSec / 86400) }), suffix };
+}
+
+/**
+ * Склеивает число с единицей и стрелку со значением неразрывным пробелом:
+ * «2.1 Кбит/с», «21 ч», «↓ 535 бит/с» не рвутся при переносе, а между
+ * значениями перенос остаётся.
+ */
+export function glueUnits(s: string): string {
+    return s.replace(/(\d) (?=\S)/g, '$1\u00a0').replace(/([↓↑]) /g, '$1\u00a0');
 }

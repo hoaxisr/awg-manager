@@ -185,6 +185,30 @@
   --shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
 }
 
+/* ─── Плашки состояния «Обзора» (эталон роутера); ndw-tokens.css — копия кита, свои токены не кладём туда ─── */
+:root {
+  --awgm-state-ok-fg: #1e7049;
+  --awgm-state-ok-bg: #e8f6ee;
+  --awgm-state-ok-border: #c9ead6;
+  --awgm-state-off-fg: #6e6e6e;
+  --awgm-state-off-bg: #f3f3f3;
+  --awgm-state-off-border: #e0e0e0;
+  --awgm-state-warn-fg: #c77700;
+  --awgm-state-warn-bg: #fff4e0;
+  --awgm-state-warn-border: #f6dfb5;
+}
+[data-theme='dark'] {
+  --awgm-state-ok-fg: #92eab1;
+  --awgm-state-ok-bg: #164126;
+  --awgm-state-ok-border: #2c7e4c;
+  --awgm-state-off-fg: #a8acc9;
+  --awgm-state-off-bg: #16181f;
+  --awgm-state-off-border: #4b4f68;
+  --awgm-state-warn-fg: #ffd469;
+  --awgm-state-warn-bg: #5c2500;
+  --awgm-state-warn-border: #894500;
+}
+
 /* ─── Backwards-compatible aliases (will be removed phase-by-phase) ─── */
 :root {
   --accent: var(--color-accent);
@@ -1902,3 +1926,81 @@ input.api-key-input {
 .subgroup-pill[data-family="system"]          { color: var(--family-system-fg);          background: var(--family-system-bg);          border-color: var(--family-system-bd); }
 .subgroup-pill[data-family="feature"]         { color: var(--family-feature-fg);         background: var(--family-feature-bg);         border-color: var(--family-feature-bd); }
 .subgroup-pill[data-family="singbox-runtime"] { color: var(--family-singbox-runtime-fg); background: var(--family-singbox-runtime-bg); border-color: var(--family-singbox-runtime-bd); }
+
+/* awgm-dnd — перетаскивание lib/dnd (копия firc mt-c app.css, классы с префиксом awgm-).
+   Цвета — токены ndw: тёмная тема приходит через них, отдельно только тень фишки. */
+html.awgm-dnd-dragging,
+html.awgm-dnd-dragging * {
+	user-select: none;
+	-webkit-user-select: none;
+	cursor: grabbing !important;
+}
+
+.awgm-dnd-origin {
+	opacity: 0.35;
+	outline: 1.5px dashed color-mix(in oklab, var(--color-accent) 70%, transparent);
+	outline-offset: -1.5px;
+}
+
+.awgm-dnd-slot {
+	box-sizing: border-box;
+	border: 1.5px dashed var(--color-accent);
+	background: color-mix(in oklab, var(--color-accent) 9%, transparent);
+	overflow: hidden;
+	pointer-events: none;
+	transition:
+		height 0.14s ease,
+		margin 0.14s ease;
+}
+
+.awgm-dnd-chip {
+	position: fixed;
+	top: 0;
+	left: 0;
+	z-index: 2147483647;
+	pointer-events: none;
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	max-width: min(22rem, calc(100vw - 2rem));
+	padding: 0.4rem 0.7rem;
+	border-radius: 0.6rem;
+	background: var(--color-bg-secondary);
+	border: 1px solid color-mix(in oklab, var(--color-accent) 45%, transparent);
+	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);
+	color: var(--color-text-primary);
+	font: 600 0.85rem/1.2 var(--font-sans);
+	white-space: nowrap;
+	will-change: transform;
+}
+
+[data-theme='dark'] .awgm-dnd-chip {
+	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
+}
+
+.awgm-dnd-chip-grip {
+	display: inline-flex;
+	color: var(--color-text-secondary);
+	letter-spacing: -0.2em;
+}
+
+.awgm-dnd-chip-grip svg {
+	width: 1rem;
+	height: 1rem;
+}
+
+.awgm-dnd-chip-muted {
+	color: var(--color-text-secondary);
+	font-weight: 400;
+}
+
+.awgm-dnd-chip-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.awgm-dnd-slot {
+		transition: none;
+	}
+}

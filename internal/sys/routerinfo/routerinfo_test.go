@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -160,5 +162,24 @@ func TestCollect_ReadsRCIThroughGivenGetter(t *testing.T) {
 		if fake.calls[p] != 1 {
 			t.Errorf("%s: %d чтений, want 1", p, fake.calls[p])
 		}
+	}
+}
+
+func TestThermalZoneC(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "temp")
+	if got := ThermalZoneC(p); got != 0 {
+		t.Fatalf("missing file = %d, want 0", got)
+	}
+	if err := os.WriteFile(p, []byte("79000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ThermalZoneC(p); got != 79 {
+		t.Fatalf("milli = %d, want 79", got)
+	}
+}
+
+func TestWiFiTempsCNoSnapshot(t *testing.T) {
+	if a, b := WiFiTempsC(nil); a != 0 || b != 0 {
+		t.Fatalf("nil snapshot = %d/%d, want 0/0", a, b)
 	}
 }

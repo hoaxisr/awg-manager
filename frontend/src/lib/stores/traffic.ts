@@ -212,6 +212,24 @@ export function getTrafficRates(tunnelId: string): { rx: number[]; tx: number[] 
 	};
 }
 
+/** Текущая скорость — последняя СЫРАЯ точка (ряд карточки прорежен максимумом минуты и «сейчас» не показывает). */
+export function getCurrentTrafficRate(tunnelId: string): { rx: number; tx: number } {
+	const entry = history.get(tunnelId);
+	return { rx: entry?.rxRates.at(-1) ?? 0, tx: entry?.txRates.at(-1) ?? 0 };
+}
+
+/** Сумма текущих скоростей по туннелям. */
+export function getTotalCurrentRate(tunnelIds: string[]): { rx: number; tx: number } {
+	let rx = 0;
+	let tx = 0;
+	for (const id of tunnelIds) {
+		const r = getCurrentTrafficRate(id);
+		rx += r.rx;
+		tx += r.tx;
+	}
+	return { rx, tx };
+}
+
 /**
  * Суммарный ряд по туннелям для «Обзора»: сырые 10-секундные ряды складываются
  * по хвосту (последняя точка — «сейчас» у всех) и прореживаются уже суммой —
@@ -226,6 +244,28 @@ export function getTotalTrafficRates(tunnelIds: string[]): { rx: number[]; tx: n
 		return downsampleMax(out, CARD_DISPLAY_POINTS);
 	};
 	return { rx: sum('rxRates'), tx: sum('txRates') };
+}
+
+/** Реальная длина окна суммарного ряда в секундах: самый длинный сырой ряд (не больше окна карточки) × 10 с. */
+export function getTotalTrafficSpanSec(tunnelIds: string[]): number {
+	const n = Math.max(0, ...tunnelIds.map((id) => history.get(id)?.rxRates.length ?? 0));
+	return Math.min(n, CARD_WINDOW_POINTS) * 10;
+}
+
+/** Сумма последних счётчиков байт (из feedTraffic) по туннелям — «принято/отправлено».
+ *  Пока для туннеля нет SSE-счётчиков, берётся initial[id] (значения из REST-списка). */
+export function getTotalTrafficBytes(tunnelIds: string[], initial: Record<string, { rx: number; tx: number }> = {}): { rx: number; tx: number } {
+	let rx = 0;
+	let tx = 0;
+	for (const id of tunnelIds) {
+		const snap = history.get(id)?.lastSnapshot;
+		const cur = snap ? { rx: snap.rxBytes, tx: snap.txBytes } : initial[id];
+		if (cur) {
+			rx += cur.rx;
+			tx += cur.tx;
+		}
+	}
+	return { rx, tx };
 }
 
 /** Clear history for a tunnel (e.g. on delete). */

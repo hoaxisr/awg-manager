@@ -184,8 +184,8 @@ func Collect(ctx context.Context, rci query.Getter, ifaces *query.Snapshot) *Rou
 
 	out.ModelDisplay, out.PortedBuild = buildModelDisplay(out.Model)
 	out.CPUModel = detectCPUModel()
-	out.CPUTempC = readThermalZoneC("/sys/devices/virtual/thermal/thermal_zone0/temp")
-	out.WiFi24TempC, out.WiFi5TempC = wifiTemp(ifaces, "WifiMaster0"), wifiTemp(ifaces, "WifiMaster1")
+	out.CPUTempC = CPUTempC()
+	out.WiFi24TempC, out.WiFi5TempC = WiFiTempsC(ifaces)
 	out.MemoryUsedMB, out.MemoryTotalMB, out.MemoryUsedPercent = readMemUsage()
 	out.UptimeHuman = formatUptime(readUptimeSeconds())
 	out.LoadAverage = readLoadAverage()
@@ -309,7 +309,19 @@ func wifiTemp(ifaces *query.Snapshot, name string) int {
 	return rec.Temperature
 }
 
-func readThermalZoneC(path string) int {
+// CPUTempC — температура процессора из thermal_zone0, °C; нет датчика — 0.
+func CPUTempC() int {
+	return ThermalZoneC("/sys/devices/virtual/thermal/thermal_zone0/temp")
+}
+
+// WiFiTempsC — температуры радио 2,4 (WifiMaster0) и 5 ГГц (WifiMaster1) из
+// снимка списка интерфейсов; нет снимка или датчика — 0.
+func WiFiTempsC(ifaces *query.Snapshot) (int, int) {
+	return wifiTemp(ifaces, "WifiMaster0"), wifiTemp(ifaces, "WifiMaster1")
+}
+
+// ThermalZoneC читает файл thermal_zone (милли- или градусы Цельсия) в °C.
+func ThermalZoneC(path string) int {
 	raw := strings.TrimSpace(readTextFile(path))
 	if raw == "" {
 		return 0

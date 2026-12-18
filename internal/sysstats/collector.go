@@ -1,10 +1,11 @@
 // Package sysstats — лёгкий сборщик загрузки CPU и памяти для «Обзора».
-// Читает четыре файла /proc (без обхода процессов) и публикует событие
-// system:stats, только пока открыта хоть одна панель.
+// Читает четыре файла /proc (без обхода процессов) каждый шаг, копит кольцо
+// истории и публикует событие system:stats, только пока открыта хоть одна панель.
 package sysstats
 
 import (
 	"bufio"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,13 +13,26 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/sys/routerinfo"
 )
 
 // EventName — тип SSE-события со снимком.
 const EventName = "system:stats"
 
+// historyLen — длина кольца истории (старые значения слева).
+const historyLen = 53
+
+// wifiEvery — раз в сколько замеров с открытой панелью читается температура
+// Wi-Fi (замер раз в 3 с, значит раз в минуту).
+const wifiEvery = 20
+
+// measureEvery — сколько секундных тиков между замерами /proc (шаг истории 3 с).
+const measureEvery = 3
+
 // Stats — снимок для карточки «Система». CPUPercent нет в первом снимке после
-// старта или простоя: загрузка считается по разнице двух чтений /proc/stat.
+// старта: загрузка считается по разнице двух чтений /proc/stat. В истории
+// замер без CPU — 0. Нулевая температура (нет датчика) в JSON не попадает.
 type Stats struct {
 	CPUPercent      *float64 `json:"cpuPercent,omitempty"`
 	MemTotalKB      uint64   `json:"memTotalKb"`
@@ -27,6 +41,14 @@ type Stats struct {
 	UptimeSec       int64    `json:"uptimeSec"`
 	DaemonUptimeSec int64    `json:"daemonUptimeSec"`
 	Model           string   `json:"model,omitempty"`
+
+	CPUTempC    int `json:"cpuTempC,omitempty"`
+	WiFi24TempC int `json:"wifi24TempC,omitempty"`
+	WiFi5TempC  int `json:"wifi5TempC,omitempty"`
+
+	CPUHistory       []float64 `json:"cpuHistory"`
+	MemUsedHistoryKB []uint64  `json:"memUsedHistoryKb"`
+	RSSHistoryKB     []uint64  `json:"rssHistoryKb"`
 }
 
 // Publisher — шина событий (*events.Bus).
@@ -41,16 +63,32 @@ type ClientCounter interface {
 
 type cpuSample struct{ total, idle uint64 }
 
-// Collector публикует Stats раз в interval, пока ClientCount() > 0.
+// Collector читает /proc каждые interval, а публикует Stats, пока ClientCount() > 0.
 type Collector struct {
-	pub      Publisher
-	clients  ClientCounter
-	model    func() string
-	root     string
-	interval time.Duration
-	started  time.Time
+	pub       Publisher
+	clients   ClientCounter
+	model     func() string
+	wifiTemps func() (int, int)
+	root      string
+	thermal   string
+	interval  time.Duration
+	started   time.Time
 
-	prev *cpuSample // трогает только горутина run (и тесты через tick)
+	// Всё ниже трогает только горутина run (и тесты через tick/second).
+	prev        *cpuSample
+	cpuHist     []float64
+	memHist     []uint64
+	rssHist     []uint64
+	last        Stats // последний замер, из него собирается публикация
+	measured    bool
+	watchTicks  int // замеров с открытой панелью подряд
+	secs        int // секундных тиков
+	prevClients int
+
+	// Температуры Wi-Fi читает отдельная горутина (RCI до 1,5 с), одна за раз.
+	wifi24, wifi5 atomic.Int32
+	wifiBusy      atomic.Bool
+	wifiWG        sync.WaitGroup // Stop ждёт и её: RCI-вызов не переживает остановку
 
 	stopCh    chan struct{}
 	doneCh    chan struct{}
@@ -59,14 +97,15 @@ type Collector struct {
 	running   atomic.Bool
 }
 
-// New — прод: корень /proc, шаг 3 с. model может быть nil.
-func New(pub Publisher, clients ClientCounter, model func() string) *Collector {
-	return newCollector(pub, clients, model, "/proc", 3*time.Second)
+// New — прод: корень /proc, замер раз в 3 с. model и wifiTemps (температуры 2,4 и
+// 5 ГГц) могут быть nil.
+func New(pub Publisher, clients ClientCounter, model func() string, wifiTemps func() (int, int)) *Collector {
+	return newCollector(pub, clients, model, wifiTemps, "/proc", "/sys/devices/virtual/thermal/thermal_zone0/temp", time.Second)
 }
 
-func newCollector(pub Publisher, clients ClientCounter, model func() string, root string, interval time.Duration) *Collector {
+func newCollector(pub Publisher, clients ClientCounter, model func() string, wifiTemps func() (int, int), root, thermal string, interval time.Duration) *Collector {
 	return &Collector{
-		pub: pub, clients: clients, model: model, root: root, interval: interval,
+		pub: pub, clients: clients, model: model, wifiTemps: wifiTemps, root: root, thermal: thermal, interval: interval,
 		started: time.Now(),
 		stopCh:  make(chan struct{}),
 		doneCh:  make(chan struct{}),
@@ -87,6 +126,7 @@ func (c *Collector) Stop() {
 	if c.running.Load() {
 		<-c.doneCh
 	}
+	c.wifiWG.Wait()
 }
 
 func (c *Collector) run() {
@@ -98,21 +138,40 @@ func (c *Collector) run() {
 		case <-c.stopCh:
 			return
 		case <-t.C:
-			c.tick()
+			c.second()
 		}
 	}
 }
 
-// tick: при закрытой панели ничего не читает и сбрасывает снимок CPU, чтобы
-// первая загрузка после простоя не усреднялась за всё время простоя.
+// second — секундный тик: каждый measureEvery-й делает замер (tick), на
+// остальных публикует последний замер сразу, если панелей стало больше
+// (новый зритель не ждёт до 3 с).
+func (c *Collector) second() {
+	n := 0
+	if c.clients != nil {
+		n = c.clients.ClientCount()
+	}
+	grew := n > c.prevClients
+	c.prevClients = n
+	due := c.secs%measureEvery == 0
+	c.secs++
+	switch {
+	case due || !c.measured:
+		c.tick()
+	case grew && n > 0:
+		c.publish()
+	}
+}
+
+// tick: всегда читает /proc и дописывает кольцо истории (prev не сбрасывается),
+// публикует только при открытой панели. Температуры Wi-Fi запрашиваются на
+// первом и каждом 20-м замере с открытой панелью: источник — RCI, дёргать его
+// впустую нельзя.
 // ponytail: ошибки чтения /proc не журналируются — поле остаётся нулём; файлы
 // есть на любом Linux, а отказ ничего не даёт сделать.
 func (c *Collector) tick() {
-	if c.clients != nil && c.clients.ClientCount() == 0 {
-		c.prev = nil
-		return
-	}
-	s := Stats{DaemonUptimeSec: int64(time.Since(c.started).Seconds())}
+	s := Stats{}
+	cpu := 0.0
 	if cur, ok := c.readCPU(); ok {
 		if c.prev != nil && cur.total > c.prev.total {
 			dt := cur.total - c.prev.total
@@ -121,6 +180,7 @@ func (c *Collector) tick() {
 			if cur.idle >= c.prev.idle && cur.idle-c.prev.idle <= dt {
 				pct := float64(dt-(cur.idle-c.prev.idle)) / float64(dt) * 100
 				s.CPUPercent = &pct
+				cpu = pct
 			}
 		}
 		c.prev = &cur
@@ -128,6 +188,46 @@ func (c *Collector) tick() {
 	mem := c.readKB("meminfo", "MemTotal:", "MemAvailable:")
 	s.MemTotalKB, s.MemAvailableKB = mem[0], mem[1]
 	s.DaemonRSSKB = c.readKB(filepath.Join("self", "status"), "VmRSS:")[0]
+	var used uint64
+	if mem[0] > mem[1] {
+		used = mem[0] - mem[1]
+	}
+	// До 0.1: график точнее не рисует, а payload SSE вдвое короче.
+	c.cpuHist = pushRing(c.cpuHist, math.Round(cpu*10)/10)
+	c.memHist = pushRing(c.memHist, used)
+	c.rssHist = pushRing(c.rssHist, s.DaemonRSSKB)
+	c.last, c.measured = s, true
+
+	if c.clients != nil && c.clients.ClientCount() == 0 {
+		c.watchTicks = 0
+		return
+	}
+	if c.wifiTemps != nil && c.watchTicks%wifiEvery == 0 {
+		c.startWifi()
+	}
+	c.watchTicks++
+	c.publish()
+}
+
+// startWifi читает температуры в горутине; пока прошлая не вернулась — пропуск.
+func (c *Collector) startWifi() {
+	if !c.wifiBusy.CompareAndSwap(false, true) {
+		return
+	}
+	c.wifiWG.Add(1)
+	go func() {
+		defer c.wifiWG.Done()
+		defer c.wifiBusy.Store(false)
+		w24, w5 := c.wifiTemps()
+		c.wifi24.Store(int32(w24))
+		c.wifi5.Store(int32(w5))
+	}()
+}
+
+// publish отправляет последний замер с текущими uptime, моделью и температурами.
+func (c *Collector) publish() {
+	s := c.last
+	s.DaemonUptimeSec = int64(time.Since(c.started).Seconds())
 	if b, err := os.ReadFile(filepath.Join(c.root, "uptime")); err == nil {
 		if f := strings.Fields(string(b)); len(f) > 0 {
 			if v, err := strconv.ParseFloat(f[0], 64); err == nil {
@@ -138,7 +238,25 @@ func (c *Collector) tick() {
 	if c.model != nil {
 		s.Model = c.model()
 	}
+	s.CPUTempC = routerinfo.ThermalZoneC(c.thermal)
+	s.WiFi24TempC, s.WiFi5TempC = int(c.wifi24.Load()), int(c.wifi5.Load())
+	s.CPUHistory = append([]float64(nil), c.cpuHist...)
+	s.MemUsedHistoryKB = append([]uint64(nil), c.memHist...)
+	s.RSSHistoryKB = append([]uint64(nil), c.rssHist...)
 	c.pub.Publish(EventName, s)
+}
+
+// pushRing дописывает v справа; сверх historyLen старое слева отбрасывается.
+func pushRing[T any](r []T, v T) []T {
+	if len(r) == historyLen {
+		copy(r, r[1:])
+		r[historyLen-1] = v
+		return r
+	}
+	if r == nil {
+		r = make([]T, 0, historyLen)
+	}
+	return append(r, v)
 }
 
 // readCPU — первая строка /proc/stat: busy = всё, кроме idle и iowait.

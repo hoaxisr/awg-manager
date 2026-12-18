@@ -44,3 +44,4 @@ export { default as NdwIcon } from './NdwIcon.svelte';
 export type { NdwIconName } from './NdwIcon.svelte';
 export { default as RowMenu } from './RowMenu.svelte';
 export { default as RowMenuItem } from './RowMenuItem.svelte';
+export { default as SparkBars } from './SparkBars.svelte';

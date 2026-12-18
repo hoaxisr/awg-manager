@@ -2,10 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	formatBitRate,
 	formatByteRate,
+	formatBytesLocale,
 	formatDate,
 	formatDuration,
 	formatRelativeTime,
 	formatRelativeTimeParts,
+	formatUptimeClock,
+	glueUnits,
 } from './format';
 import { locale } from '$lib/i18n';
 
@@ -146,5 +149,37 @@ describe('форматы даты и времени следуют языку и
 		locale.set('en');
 		expect(formatDate(ts)).toContain('/');
 		expect(formatDate(ts)).not.toBe(ru);
+	});
+});
+
+describe('formatUptimeClock', () => {
+	it('до суток — часы:минуты:секунды', () => {
+		expect(formatUptimeClock(71168)).toBe('19:46:08');
+	});
+
+	it('от суток — с днями', () => {
+		expect(formatUptimeClock(3 * 86400 + 4 * 3600 + 12 * 60)).toBe('3 д 04:12:00');
+		locale.set('en');
+		expect(formatUptimeClock(3 * 86400 + 4 * 3600 + 12 * 60)).toBe('3 d 04:12:00');
+	});
+});
+
+describe('formatBytesLocale', () => {
+	it('ru: запятая и русские единицы', () => {
+		expect(formatBytesLocale(1.69 * 1024 ** 3)).toBe('1,69 ГБ');
+		expect(formatBytesLocale(0)).toBe('0 Б');
+	});
+
+	it('en: точка и английские единицы', () => {
+		locale.set('en');
+		expect(formatBytesLocale(1.69 * 1024 ** 3)).toBe('1.69 GB');
+		expect(formatBytesLocale(2048, 0)).toBe('2 KB');
+	});
+});
+
+describe('glueUnits', () => {
+	it('склеивает число с единицей и стрелку со значением, между значениями пробел обычный', () => {
+		expect(glueUnits('↓ 535 бит/с ↑ 2.1 Кбит/с')).toBe('↓\u00a0535\u00a0бит/с ↑\u00a02.1\u00a0Кбит/с');
+		expect(glueUnits('Активен 21 ч 56 мин')).toBe('Активен 21\u00a0ч 56\u00a0мин');
 	});
 });

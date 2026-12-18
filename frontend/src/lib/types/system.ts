@@ -39,6 +39,14 @@ export interface SystemStats {
 	uptimeSec: number;
 	daemonUptimeSec: number;
 	model?: string;
+	/** Температуры, °C; поля нет, если датчика нет. */
+	cpuTempC?: number;
+	wifi24TempC?: number;
+	wifi5TempC?: number;
+	/** История, до 53 значений, старые первыми: CPU в процентах (0 — нет замера), память и RSS в КБ. */
+	cpuHistory: number[];
+	memUsedHistoryKb: number[];
+	rssHistoryKb: number[];
 }
 
 export interface SystemInfo {
