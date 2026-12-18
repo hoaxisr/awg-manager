@@ -382,6 +382,6 @@ describe('WarpProfilesSection', () => {
 			expect(rule).toContain('min-width: 0');
 			expect(rule).toContain('overflow-wrap: anywhere');
 		}
-		expect(/grid-template-columns:([^;]*);/.exec(block)?.[1]).not.toMatch(/\bauto\b.*\bauto\b.*\bauto\b/);
+		expect(/grid-template-columns:([^;]*);/.exec(block)?.[1].trim()).toBe('auto minmax(0, 3fr) minmax(0, 2fr) auto');
 	});
 });
