@@ -3,9 +3,11 @@ package updater
 import (
 	"bufio"
 	"compress/gzip"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -15,6 +17,7 @@ type PackageEntry struct {
 	Version  string
 	Filename string
 	SHA256   string
+	Size     int64
 }
 
 // parsePackagesGz reads a gzipped Debian-style Packages index from r and
@@ -31,13 +34,15 @@ func parsePackagesGz(r io.Reader, pkgName string, cmp func(a, b string) int) (Pa
 	var best PackageEntry
 	var current struct {
 		pkg, ver, fn, sum string
+		size              int64
 	}
 	flush := func() {
 		if current.pkg == pkgName && current.ver != "" && current.fn != "" {
 			if best.Version == "" || cmp(current.ver, best.Version) > 0 {
-				best = PackageEntry{Version: current.ver, Filename: current.fn, SHA256: current.sum}
+				best = PackageEntry{Version: current.ver, Filename: current.fn, SHA256: current.sum, Size: current.size}
 			}
 		}
+		current.size = 0
 		current.pkg, current.ver, current.fn, current.sum = "", "", "", ""
 	}
 
@@ -56,8 +61,20 @@ func parsePackagesGz(r io.Reader, pkgName string, cmp func(a, b string) int) (Pa
 			current.ver = line[len("Version: "):]
 		case strings.HasPrefix(line, "Filename: "):
 			current.fn = line[len("Filename: "):]
-		case strings.HasPrefix(line, "SHA256sum: "):
-			current.sum = strings.TrimSpace(line[len("SHA256sum: "):])
+		case strings.HasPrefix(line, "Size:"):
+			n, err := strconv.ParseUint(strings.TrimSpace(line[len("Size:"):]), 10, 63)
+			if err != nil || n == 0 || current.size != 0 {
+				current.size = -1
+			} else {
+				current.size = int64(n)
+			}
+		case strings.HasPrefix(line, "SHA256sum:"):
+			value := strings.TrimSpace(line[len("SHA256sum:"):])
+			if _, err := hex.DecodeString(value); err != nil || len(value) != 64 || current.sum != "" {
+				current.sum = "invalid"
+			} else {
+				current.sum = value
+			}
 		}
 	}
 	flush()
@@ -67,6 +84,12 @@ func parsePackagesGz(r io.Reader, pkgName string, cmp func(a, b string) int) (Pa
 
 	if best.Version == "" {
 		return PackageEntry{}, fmt.Errorf("package %q not found in index", pkgName)
+	}
+	if best.Size < 0 {
+		return PackageEntry{}, fmt.Errorf("invalid or duplicate package Size")
+	}
+	if best.SHA256 == "invalid" {
+		return PackageEntry{}, fmt.Errorf("invalid or duplicate package SHA256sum")
 	}
 	return best, nil
 }

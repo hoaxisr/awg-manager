@@ -12,6 +12,7 @@
 		downloadOutboundsLoading,
 		ensureDownloadOutboundsLoaded,
 	} from '$lib/stores/downloadRoute';
+	import { updateProgress } from '$lib/stores/singboxInstall';
 	import { notifications } from '$lib/stores/notifications';
 	import { setSettings as setGlobalSettings } from '$lib/stores/settings';
 	import type { DownloadOutbound, UpdateInfo } from '$lib/types';
@@ -37,14 +38,9 @@
 	const showFeedback = $derived(editor.settings.updates.channel === 'develop');
 	let developGateOpen = $state(false);
 
-	onMount(() => {
-		if (update.info) return;
-		// Некритично: при сбое строка статуса просто останется пустой.
-		api.checkUpdate().then(
-			(info) => (update.info = info),
-			() => {},
-		);
-	});
+	// UpdateSection owns the initial snapshot and subsequent polling.
+	let disposed = false;
+	onMount(() => () => { disposed = true; });
 
 	onMount(() => void ensureDownloadOutboundsLoaded());
 
@@ -72,7 +68,10 @@
 			editor.settings = await api.updateSettings({ updates: { channel } });
 			setGlobalSettings(editor.settings);
 			// Кэш проверки относится к прежнему каналу — перепроверяем.
-			update.info = await api.checkUpdate(true);
+			update.info = null;
+			const accept = updateProgress.begin();
+			const fresh = await api.checkUpdate(true);
+			if (!disposed && accept(fresh)) update.info = fresh;
 			notifications.success(
 				channel === 'develop' ? m.settings_page_channel_develop() : m.settings_page_channel_stable(),
 			);

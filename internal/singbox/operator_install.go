@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/maintenance"
+	"github.com/hoaxisr/awg-manager/internal/storage"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/singbox/installer"
+	"github.com/hoaxisr/awg-manager/internal/sys/httpdownload"
 	"github.com/hoaxisr/awg-manager/internal/sys/ndmsinfo"
 	"github.com/hoaxisr/awg-manager/internal/sys/perftrace"
 )
@@ -41,9 +45,26 @@ func (o *Operator) RequiredVersion() string {
 // GetStatus returns install + run status.
 func (o *Operator) GetStatus(ctx context.Context) Status {
 	defer perftrace.LogDuration(o.runtimeLogger, "perf", "GetStatus", "total", time.Now())
-	s := Status{}
+	frame := o.InstallFrame()
+	s := Status{InstallBusy: frame != nil || o.installBusy.Load(), Progress: frame}
+	if p, e := o.pendingSync(); e == nil && p != nil && isExecutable(o.binary) {
+		s.SyncPending = true
+		s.SyncID = o.visibleSyncID(ctx, p)
+	}
+	removal, markerErr := os.ReadFile(o.removalPath())
+	s.RemovalPending = markerErr == nil && string(removal) == "removing-v1"
 	if isExecutable(o.binary) {
 		s.Installed = true
+		if o.inst != nil && !s.SyncPending {
+			migration, _ := o.inst.MigrationDigest()
+			s.RecoveryAvailable = markerErr == nil && !s.RemovalPending
+			if migration != "" && os.IsNotExist(markerErr) {
+				if sum, e := o.inst.CurrentSHA256(); e == nil {
+					s.CleanupPending = strings.EqualFold(sum, migration)
+					s.RecoveryAvailable = !s.CleanupPending
+				}
+			}
+		}
 		s.Version, s.Features = o.detectVersionAndFeaturesCached(ctx)
 		s.Capabilities = o.capabilities(ctx)
 	}
@@ -331,58 +352,159 @@ func (o *Operator) IsPresent() bool {
 // Install downloads the managed sing-box binary, verifies SHA256, and
 // places it at /opt/etc/awg-manager/singbox/awgm-box. Used by the UI
 // "Install" action when sing-box is not yet present.
-func (o *Operator) Install(ctx context.Context) error {
-	if !o.installBusy.CompareAndSwap(false, true) {
+func (o *Operator) Install(ctx context.Context) error { return o.InstallRequest(ctx, "", true) }
+
+var ErrRecoveryRunning = errors.New("stop sing-box before reinstalling")
+
+// A non-empty task ID means sync only. Never fall through to activation.
+func (o *Operator) InstallRequest(ctx context.Context, task string, reinstall bool) (result error) {
+	ctx, leave, err := maintenance.Default.Begin(ctx, true)
+	if errors.Is(err, maintenance.Busy) {
 		return ErrInstallInProgress
 	}
-	defer o.installBusy.Store(false)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	release, err := o.beginInstall()
+	if err != nil {
+		return err
+	}
+	defer release()
 	if o.inst == nil {
 		return fmt.Errorf("installer not wired")
 	}
-	o.inst.DiscardStaleTmp()
+	pending, e := o.pendingSync()
+	if e != nil {
+		return e
+	}
+	if b, e := os.ReadFile(o.removalPath()); e == nil && string(b) == "removing-v1" {
+		return ErrSyncChanged
+	} else if e != nil && !os.IsNotExist(e) {
+		return e
+	}
+	if task == "" && reinstall && pending == nil && isExecutable(o.binary) {
+		if _, err := os.Lstat(o.removalPath()); os.IsNotExist(err) {
+			marker, err := o.inst.MigrationDigest()
+			if err != nil {
+				return err
+			}
+			if marker != "" {
+				sum, err := httpdownload.Digest(ctx, o.binary)
+				if err != nil {
+					return err
+				}
+				if strings.EqualFold(sum, marker) {
+					return nil
+				}
+			}
+		}
+	}
+	if task == "" && !reinstall && isExecutable(o.binary) {
+		return ErrSyncChanged
+	}
+	if task != "" {
+		if pending == nil {
+			return nil
+		}
+		if o.visibleSyncID(ctx, pending) != task {
+			return ErrSyncChanged
+		}
+	}
+	o.installFrame.Store(&events.SingboxInstallProgressEvent{OperationID: events.OperationID(), Sequence: 1, Op: "install", Phase: "download"})
+	defer o.closeFrame("install", &result)
+
+	if pending != nil {
+		if e = o.reconcileActivation(ctx, pending); e != nil {
+			return e
+		}
+		p, e := o.verifiedSync(ctx)
+		if e != nil {
+			return e
+		}
+		if p != nil {
+			if task != "" && p.ID != task {
+				return ErrSyncChanged
+			}
+			if e = maintenance.Commit(ctx); e != nil {
+				return e
+			}
+			retry, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			defer cancel()
+			return o.finishSync(retry, p)
+		}
+		if isExecutable(o.binary) {
+			return nil
+		}
+	}
+	if task != "" {
+		return nil
+	}
+	if isExecutable(o.binary) {
+		if running, _ := o.proc.IsRunning(); running {
+			return ErrRecoveryRunning
+		}
+	}
+	ctx = httpdownload.VerificationScope(ctx)
+	if err := o.inst.Prepare(ctx); err != nil {
+		return err
+	}
 	if o.inst.EvaluateInstallState("").NoSpace() {
 		// Текст ошибки пустой: кадр только закрывает прогресс, а локализованную
 		// причину UI берёт из кода NO_SPACE в ответе.
 		if o.installProgress != nil {
-			o.installProgress("install", "error", 0, 0, "")
+			o.emitInstall("install", "error", 0, 0, "", 0)
 		}
-		return ErrNoSpace
+		return o.inst.SpaceFailure(ctx)
 	}
 	report := func(phase string, downloaded, total int64, errMsg string) {
 		if o.installProgress != nil {
-			o.installProgress("install", phase, downloaded, total, errMsg)
+			o.emitInstall("install", phase, downloaded, total, errMsg, 0)
 		}
 	}
 	bytesProgress := func(downloaded, total int64) {
 		report("download", downloaded, total, "")
 	}
-	tmp, err := o.inst.Download(ctx, bytesProgress)
+	tmp, err := o.inst.DownloadWithRetry(ctx, bytesProgress, func(n, total, delay int64) {
+		if o.installProgress != nil {
+			o.emitInstall("install", "retry", n, total, "", delay)
+		}
+	})
 	if err != nil {
 		report("error", 0, 0, progressErrText(err))
 		return fmt.Errorf("download sing-box: %w", err)
 	}
+	if err := o.inst.ActivationSpace(tmp); err != nil {
+		report("error", 0, 0, "")
+		return err
+	}
+	if err := maintenance.Commit(ctx); err != nil {
+		report("error", 0, 0, err.Error())
+		return httpdownload.Ready(err, tmp)
+	}
+	// Commit starts here. Client disconnect must not interrupt proxy restoration.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	p := &syncWork{SHA: o.inst.RequiredSHA256(), Aux: o.postInstallSync != nil, Subs: o.subProxySync != nil}
+	if running, _ := o.proc.IsRunning(); running {
+		return ErrRecoveryRunning
+	}
+	if e := o.stageActivation(ctx, p, true); e != nil {
+		return httpdownload.Ready(e, tmp)
+	}
 	report("activate", 0, 0, "")
 	if err := o.inst.Activate(tmp); err != nil {
 		report("error", 0, 0, err.Error())
+
 		return fmt.Errorf("activate sing-box: %w", err)
 	}
-	o.recordPinnedVersion()
-	o.EnsureConfigDirInitialized()
-	if o.postInstallSync != nil {
-		if err := o.postInstallSync(ctx); err != nil {
-			o.log.Warn("install: post-install sync failed", "err", err)
-		}
+	if e := o.completeActivation(p); e != nil {
+		return e
 	}
-	// Uninstall снял ProxyN подписок, а сами подписки пережили его в
-	// settings.json: возвращаем их прокси (F723). Движок уже на месте, поэтому
-	// отказ NDMS установку не валит — подписка поднимет прокси при следующей
-	// правке или переключении режима NDMS Proxy.
-	if o.subProxySync != nil {
-		if err := o.subProxySync(ctx); err != nil {
-			o.log.Warn("install: subscription proxies not restored", "err", err)
-		}
+	if err := o.finishSync(ctx, p); err != nil {
+		report("error", 0, 0, err.Error())
+		return err
 	}
-	o.runBinaryChanged(ctx)
 	report("done", 0, 0, "")
 	return nil
 }
@@ -395,6 +517,16 @@ func progressErrText(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+func (o *Operator) removalPath() string { return filepath.Clean(o.dir) + ".removed" }
+func (o *Operator) confirmManualInstall() error {
+	if _, e := os.Lstat(o.removalPath()); os.IsNotExist(e) {
+		return nil
+	} else if e != nil {
+		return e
+	}
+	return os.Remove(o.removalPath())
 }
 
 // Uninstall снимает установленный движок: останавливает процесс и удаляет
@@ -411,11 +543,27 @@ func progressErrText(err error) string {
 // стоит выше, на уровне API: снимать за пользователя правила iptables и
 // OpkgTun эта функция не умеет и не должна.
 func (o *Operator) Uninstall(ctx context.Context) error {
-	if !o.installBusy.CompareAndSwap(false, true) {
+	ctx, leave, err := maintenance.Default.Begin(ctx, true)
+	if errors.Is(err, maintenance.Busy) {
 		return ErrInstallInProgress
 	}
-	defer o.installBusy.Store(false)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	release, err := o.beginInstall()
+	if err != nil {
+		return err
+	}
+	defer release()
 
+	if err := maintenance.Commit(ctx); err != nil {
+		return err
+	}
+	// This preference survives deletion of the managed directory and is backed up with settings.
+	if err := storage.AtomicWritePerm(o.removalPath(), []byte("removing-v1"), 0600); err != nil {
+		return fmt.Errorf("persist manual removal: %w", err)
+	}
 	o.cancelProxyRestore()
 	if err := o.removeEngineProxies(ctx); err != nil {
 		return err
@@ -428,6 +576,9 @@ func (o *Operator) Uninstall(ctx context.Context) error {
 		return fmt.Errorf("stop sing-box: %w", err)
 	}
 
+	if err := os.Remove(o.syncPath()); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	logDir := o.proc.effectiveLogDir()
 	targets := []string{
 		o.dir,
@@ -444,7 +595,7 @@ func (o *Operator) Uninstall(ctx context.Context) error {
 		return errors.Join(errs...)
 	}
 	o.resetVersionCache()
-	return nil
+	return storage.AtomicWritePerm(o.removalPath(), []byte("removed-v1"), 0600)
 }
 
 // ownedEngineProxies — NDMS ProxyN движка: туннелей из 10-tunnels.json и
@@ -506,46 +657,137 @@ func (o *Operator) removeEngineProxies(ctx context.Context) error {
 // awg-manager build is pinned to. Stops sing-box, swaps the binary, restarts.
 // No-op when current binary matches both the required version and SHA256.
 func (o *Operator) Update(ctx context.Context) error {
-	if !o.installBusy.CompareAndSwap(false, true) {
+	return o.UpdateIf(ctx, nil)
+}
+
+// UpdateIf checks the automatic update policy at the commit boundary.
+// Once the managed process has stopped, activation must finish.
+func (o *Operator) UpdateIf(ctx context.Context, allowed func() error) (result error) {
+	commit := func(c context.Context) error {
+		if allowed != nil {
+			if e := allowed(); e != nil {
+				return e
+			}
+		}
+		return maintenance.Commit(c)
+	}
+	ctx, leave, err := maintenance.Default.Begin(ctx, true)
+	if errors.Is(err, maintenance.Busy) {
 		return ErrInstallInProgress
 	}
-	defer o.installBusy.Store(false)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	release, err := o.beginInstall()
+	if err != nil {
+		return err
+	}
+	defer release()
+	o.installFrame.Store(&events.SingboxInstallProgressEvent{OperationID: events.OperationID(), Sequence: 1, Op: "update", Phase: "download"})
+	defer o.closeFrame("update", &result)
+
 	if o.inst == nil {
 		return fmt.Errorf("installer not wired")
 	}
-	o.inst.DiscardStaleTmp()
+	if _, e := os.Lstat(o.removalPath()); e == nil {
+		return ErrSyncChanged
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	prior, e := o.pendingSync()
+	if e != nil {
+		return e
+	}
+	if prior != nil && prior.Activation != nil {
+		if allowed != nil {
+			if e = allowed(); e != nil {
+				return e
+			}
+		}
+		if e = o.reconcileActivation(ctx, prior); e != nil {
+			return e
+		}
+	}
+	pending, e := o.verifiedSync(ctx)
+	if e != nil {
+		return e
+	}
+	ctx = httpdownload.VerificationScope(ctx)
+	if err := o.inst.Prepare(ctx); err != nil {
+		return err
+	}
 	// MatchesPinnedBytes сам требует версию pinned, когда SHA не совпал
 	// (UPX-копия); при совпавшем SHA версия не важна — байты уже наши.
 	cur, _ := o.detectVersionAndFeaturesCached(ctx)
 	if o.inst.MatchesPinnedBytes(cur) {
+		if marker, err := o.inst.MigrationDigest(); err != nil {
+			return err
+		} else if marker != "" {
+			sum, err := httpdownload.Digest(ctx, o.binary)
+			if err != nil {
+				return err
+			}
+			if !strings.EqualFold(sum, marker) {
+				return ErrSyncChanged
+			}
+		}
+		if pending != nil {
+			if e := commit(ctx); e != nil {
+				return e
+			}
+			retry, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			defer cancel()
+			return o.finishSync(retry, pending)
+		}
 		return nil
 	}
 	// "" — UPX-копия pinned-версии уже отсечена проверкой выше,
 	// версия на решение гейта больше не влияет.
 	if o.inst.EvaluateInstallState("").NoSpace() {
 		if o.installProgress != nil {
-			o.installProgress("update", "error", 0, 0, "")
+			o.emitInstall("update", "error", 0, 0, "", 0)
 		}
-		return ErrNoSpace
+		return o.inst.SpaceFailure(ctx)
 	}
 	report := func(phase string, downloaded, total int64, errMsg string) {
 		if o.installProgress != nil {
-			o.installProgress("update", phase, downloaded, total, errMsg)
+			o.emitInstall("update", phase, downloaded, total, errMsg, 0)
 		}
 	}
 	bytesProgress := func(downloaded, total int64) {
 		report("download", downloaded, total, "")
 	}
-	tmp, err := o.inst.Download(ctx, bytesProgress)
+	tmp, err := o.inst.DownloadWithRetry(ctx, bytesProgress, func(n, total, delay int64) {
+		if o.installProgress != nil {
+			o.emitInstall("update", "retry", n, total, "", delay)
+		}
+	})
 	if err != nil {
 		report("error", 0, 0, progressErrText(err))
 		return fmt.Errorf("download sing-box: %w", err)
+	}
+	if err := o.inst.ActivationSpace(tmp); err != nil {
+		report("error", 0, 0, "")
+		return err
+	}
+	if err := commit(ctx); err != nil {
+		report("error", 0, 0, err.Error())
+		return httpdownload.Ready(err, tmp)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if pending == nil {
+		pending = &syncWork{}
+	}
+	if e := o.stageActivation(ctx, pending, false); e != nil {
+		return httpdownload.Ready(e, tmp)
 	}
 	wasRunning, _ := o.proc.IsRunning()
 	if wasRunning {
 		report("stop", 0, 0, "")
 		if err := o.proc.Stop(); err != nil {
-			_ = os.Remove(tmp)
+
 			report("error", 0, 0, err.Error())
 			return fmt.Errorf("stop: %w", err)
 		}
@@ -567,7 +809,13 @@ func (o *Operator) Update(ctx context.Context) error {
 		}
 		return fmt.Errorf("activate: %w", err)
 	}
-	o.recordPinnedVersion()
+	if e := o.completeActivation(pending); e != nil {
+		if wasRunning {
+			_, restart := o.startAndWait(ctx)
+			return errors.Join(e, restart)
+		}
+		return e
+	}
 	if wasRunning {
 		report("start", 0, 0, "")
 		if _, err := o.startAndWait(ctx); err != nil {
@@ -575,7 +823,134 @@ func (o *Operator) Update(ctx context.Context) error {
 			return fmt.Errorf("start: %w", err)
 		}
 	}
-	o.runBinaryChanged(ctx)
+	if e := o.finishSync(ctx, pending); e != nil {
+		return e
+	}
 	report("done", 0, 0, "")
 	return nil
+}
+
+// The operation lock always precedes the shorter download-slot lock.
+func (o *Operator) beginInstall() (func(), error) {
+	if !o.installBusy.CompareAndSwap(false, true) {
+		return nil, ErrInstallInProgress
+	}
+	unlock, err := lockInstall(o.dir)
+	if err != nil {
+		o.installBusy.Store(false)
+		return nil, err
+	}
+	return func() { unlock(); o.installBusy.Store(false) }, nil
+}
+
+// StartMigrated also handles a retry after cleanup failed. A running
+// process is sufficient only if its executable is the published inode.
+func (o *Operator) StartMigrated(ctx context.Context) error {
+	if o.IsStoppedByEngine() || o.IsManuallyStopped() {
+		return fmt.Errorf("sing-box startup suppressed")
+	}
+	if running, _ := o.IsRunning(); !running {
+		if _, err := o.startAndWait(ctx); err != nil {
+			return err
+		}
+	}
+	running, pid := o.IsRunning()
+	if !running || !o.exeIs(pid, o.binary) {
+		return fmt.Errorf("managed sing-box process not confirmed; legacy retained")
+	}
+	return nil
+}
+
+func (o *Operator) MigrateLegacy(ctx context.Context, lc installer.Lifecycle) error {
+	ctx, leave, err := maintenance.Default.Begin(ctx, true)
+	if errors.Is(err, maintenance.Busy) {
+		return ErrInstallInProgress
+	}
+	if err != nil {
+		return err
+	}
+	defer leave()
+	release, err := o.beginInstall()
+	if err != nil {
+		return err
+	}
+	defer release()
+	if o.inst == nil {
+		return nil
+	}
+	work, err := o.pendingSync()
+	if err != nil {
+		return err
+	}
+	if err = o.reconcileActivation(ctx, work); err != nil {
+		return err
+	}
+	if _, e := os.Lstat(o.removalPath()); e == nil {
+		return nil
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	pending, err := o.inst.PendingMigration()
+	if err != nil {
+		return err
+	}
+	if o.inst.HasManagedBinary() && !pending {
+		return nil
+	}
+	legacy, err := o.inst.LegacyInstalled(ctx)
+	if err != nil {
+		if pending {
+			return fmt.Errorf("migration pending: %w", err)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("query legacy package: %w", err)
+	}
+	if !legacy {
+		if pending {
+			return o.inst.ClearMigration()
+		}
+		return nil
+	}
+	if o.IsStoppedByEngine() || o.IsManuallyStopped() {
+		return fmt.Errorf("automatic migration deferred while sing-box is disabled")
+	}
+	if o.inst.HasManagedBinary() {
+		return o.inst.Migrate(ctx, lc)
+	}
+	ctx = httpdownload.VerificationScope(ctx)
+	if err := o.inst.Prepare(ctx); err != nil {
+		return err
+	}
+	if o.inst.EvaluateInstallState("").NoSpace() {
+		return o.inst.SpaceFailure(ctx)
+	}
+	return o.inst.Migrate(ctx, lc)
+}
+
+func (o *Operator) InstallFrame() *events.SingboxInstallProgressEvent {
+	if frame := o.installFrame.Load(); frame != nil {
+		copy := *frame
+		return &copy
+	}
+	return nil
+}
+func (o *Operator) emitInstall(op, phase string, n, total int64, msg string, delay int64) {
+	f := o.InstallFrame()
+	if f == nil {
+		return
+	}
+	f.Sequence++
+	f.Phase = phase
+	f.Downloaded = n
+	f.Total = total
+	f.Error = msg
+	f.RetryDelayMs = delay
+	f.RetryUntil = 0
+	if delay > 0 {
+		f.RetryUntil = time.Now().UnixMilli() + delay
+	}
+	o.installFrame.Store(f)
+	o.installProgress(op, phase, n, total, msg, delay)
 }

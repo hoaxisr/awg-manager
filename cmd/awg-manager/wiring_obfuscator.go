@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/api"
+	"github.com/hoaxisr/awg-manager/internal/childproc"
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/obfuscator"
@@ -24,17 +26,32 @@ import (
 type obfBinaryDownloader struct{ svc *downloader.Service }
 
 func (d obfBinaryDownloader) DownloadFile(ctx context.Context, url, destPath string, maxBytes int64) error {
+	return d.DownloadPinned(ctx, url, destPath, "", 0, maxBytes)
+}
+
+func (d obfBinaryDownloader) DownloadPinned(ctx context.Context, url, destPath, sha string, size, maxBytes int64) error {
 	if d.svc == nil {
 		return fmt.Errorf("загрузчик не подключён")
 	}
+	var resume *downloader.ResumePolicy
+	timeout := 5 * time.Minute
+	if sha != "" {
+		resume = &downloader.ResumePolicy{ExpectedSHA256: sha, ExpectedSize: size}
+		timeout = downloader.ArtifactTimeout
+	}
 	_, err := d.svc.DownloadFile(ctx, downloader.FileRequest{
+		Resume: resume,
 		Request: downloader.Request{
 			Purpose: "obfuscator-binary", UserAgent: appver.UA(),
-			URL: url, Timeout: 5 * time.Minute,
+			URL: url, Timeout: timeout,
 		},
 		DestPath: destPath, TempPath: destPath,
 		MaxFileBytes: maxBytes, Mode: 0o644, Atomic: false,
 	})
+	var mismatch *downloader.ChecksumError
+	if errors.As(err, &mismatch) {
+		return &childproc.ChecksumError{Got: mismatch.Got, Want: mismatch.Want}
+	}
 	return err
 }
 
@@ -151,4 +168,18 @@ func hostRouteHolders(list []storage.AWGTunnel, excludeID, ip string) netutil.Ro
 		}
 	}
 	return h
+}
+
+func (d obfBinaryDownloader) DiscardPartial(path string) error {
+	if err := downloader.DiscardStale(path, "obfuscator-binary", "", 0); err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (d obfBinaryDownloader) HasRemainder(path string) bool {
+	return downloader.HasRemainder(path, "obfuscator-binary")
 }

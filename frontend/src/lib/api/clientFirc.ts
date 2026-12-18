@@ -85,8 +85,9 @@ export class FircClient extends WarpScoutClient {
 	}
 
 	/** Операция пакета асинхронная: ход и итог — в status.op. */
-	async fircPackageOp(action: 'install' | 'upgrade' | 'uninstall'): Promise<void> {
-		await this.request(`/firc/${action}`, { method: 'POST' });
+	async fircPackageOp(action: 'install' | 'upgrade' | 'uninstall', keepChoiceId?: string): Promise<void> {
+		const query = keepChoiceId ? '?keepChoiceId=' + encodeURIComponent(keepChoiceId) : '';
+		await this.request(`/firc/${action}${query}`, { method: 'POST' });
 	}
 
 	/** Версия firc в репозитории — та же проверка, что у обновления панели. */

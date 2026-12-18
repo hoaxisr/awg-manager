@@ -8,7 +8,7 @@
 	import { pageDraft } from './pageState.svelte';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { singboxInstallProgress } from '$lib/stores/singboxInstall';
-	import { formatBytes } from '$lib/utils/format';
+	import { downloadLabel, downloadPercent } from '$lib/utils/downloadProgress';
 	import { stripAnsi } from '$lib/utils/ansi';
 	import { Blocks } from 'lucide-svelte';
 	import { isIPv4, isIPv6 } from '$lib/utils/cidr';
@@ -20,7 +20,7 @@
 		singboxUpdating?: boolean;
 		singboxInstallError: UiText | null;
 		singboxUpdateError?: UiText | null;
-		oninstallSingbox: () => void;
+		oninstallSingbox: (syncId?: string, reinstall?: boolean) => void;
 		onupdateSingbox?: () => void;
 		onuninstallSingbox?: () => void;
 		singboxUninstalling?: boolean;
@@ -90,6 +90,7 @@
 	);
 	const clashPortDirty = $derived(clashPortValue !== (clashPort || DEFAULT_CLASH_PORT));
 
+	let confirmRecovery = $state(false);
 	let confirmUninstall = $state(false);
 
 	const singboxInstalled = $derived(singboxStatus?.installed ?? false);
@@ -111,35 +112,8 @@
 	});
 
 	const installProgress = $derived($singboxInstallProgress);
-	const installPhaseLabel = $derived.by(() => {
-		const p = installProgress;
-		if (!p) return '';
-		switch (p.phase) {
-			case 'download':
-				if (p.total > 0) {
-					const pct = Math.min(100, Math.round((p.downloaded / p.total) * 100));
-					return m.settings_integrations_phase_downloading_pct({ pct, downloaded: formatBytes(p.downloaded), total: formatBytes(p.total) });
-				}
-				return m.settings_integrations_phase_downloading({ downloaded: formatBytes(p.downloaded) });
-			case 'activate':
-				return m.settings_integrations_phase_installing();
-			case 'stop':
-				return m.settings_integrations_phase_stopping();
-			case 'start':
-				return m.settings_integrations_phase_starting();
-			case 'done':
-				return m.common_done();
-			case 'error':
-				return p.error ? m.settings_integrations_phase_error_detail({ error: p.error }) : m.common_error();
-			default:
-				return '';
-		}
-	});
-	const installProgressPct = $derived.by(() => {
-		const p = installProgress;
-		if (!p || p.phase !== 'download' || p.total <= 0) return null;
-		return Math.min(100, Math.round((p.downloaded / p.total) * 100));
-	});
+	const installPhaseLabel = $derived(downloadLabel(installProgress));
+	const installProgressPct = $derived(downloadPercent(installProgress));
 	const errorModalTitle = $derived(singboxUpdateError ? m.settings_integrations_error_title_update() : m.settings_integrations_error_title_install());
 
 	let errorModalOpen = $state(false);
@@ -174,7 +148,7 @@
 				: singboxInstalled && singboxRunning
 					? m.settings_integrations_singbox_running_aria()
 					: m.settings_integrations_singbox_stopped_aria()}
-			actions={installProgress ? undefined : engineActions}
+			actions={installProgress || singboxStatus?.installBusy ? undefined : engineActions}
 			progress={installProgress ? installProgressBar : undefined}
 		>
 			{#if singboxStatusLoading}
@@ -214,6 +188,27 @@
 				{/if}
 			{/if}
 		</ComponentRow>
+		{#if singboxStatus?.removalPending}
+			<span class="setting-description warning">{m.singbox_removal_pending()}</span>
+		{:else if singboxStatus?.cleanupPending}
+			<span class="setting-description">{m.singbox_cleanup_pending()}</span>
+		{:else if singboxStatus?.recoveryAvailable && !singboxStatus.syncPending}
+			<Button size="sm" onclick={() => (confirmRecovery = true)}
+				disabled={singboxInstalling || singboxStatus.installBusy || singboxRunning}>
+				{m.singbox_reinstall_recovery()}
+			</Button>
+			{#if singboxRunning}<span>{m.singbox_reinstall_stop()}</span>{/if}
+		{/if}
+		{#if singboxStatus?.syncPending && !singboxStatus.removalPending}
+			{#if singboxStatus?.syncId}
+				<Button size="sm" onclick={() => oninstallSingbox(singboxStatus?.syncId ?? '')}
+					disabled={singboxInstalling || singboxStatus.installBusy || (!!installProgress && !['done', 'error'].includes(installProgress.phase))}>
+					{m.singbox_sync_pending()}
+				</Button>
+			{:else}
+				<span>{m.singbox_sync_missing_id()}</span>
+			{/if}
+		{/if}
 		{#if singboxInstalled && oncontrol}
 			<ComponentRow label={m.settings_page_process_label()}>
 				<span class="component-sub">
@@ -310,7 +305,12 @@
 </div>
 
 {#snippet engineActions()}
-	{#if singboxInstalled}
+	{#if singboxStatus?.removalPending}
+		{#if onuninstallSingbox}
+			<Button variant="outline-danger" size="sm" loading={singboxUninstalling}
+				onclick={() => (confirmUninstall = true)}>{m.singbox_finish_removal()}</Button>
+		{/if}
+	{:else if singboxInstalled}
 		{#if singboxNeedsUpdate && onupdateSingbox}
 			<Button variant="primary" size="sm" onclick={onupdateSingbox} loading={singboxUpdating}>
 				{singboxUpdating ? m.settings_integrations_updating() : m.common_update()}
@@ -331,7 +331,7 @@
 	{:else if singboxStatusLoading}
 		<Button variant="secondary" size="sm" disabled>{m.settings_integrations_waiting()}</Button>
 	{:else}
-		<Button variant="primary" size="sm" onclick={oninstallSingbox} loading={singboxInstalling}>
+		<Button variant="primary" size="sm" onclick={() => oninstallSingbox()} loading={singboxInstalling}>
 			{singboxInstalling ? m.settings_integrations_installing() : m.settings_integrations_install()}
 		</Button>
 	{/if}
@@ -366,6 +366,20 @@
 	{/snippet}
 </Modal>
 
+{#if confirmRecovery}
+	<ConfirmModal
+		open
+		title={m.singbox_reinstall_recovery()}
+		message={m.singbox_reinstall_confirm()}
+		confirmLabel={m.singbox_reinstall_recovery()}
+		busy={singboxInstalling}
+		onConfirm={() => {
+			confirmRecovery = false;
+			oninstallSingbox(undefined, true);
+		}}
+		onClose={() => (confirmRecovery = false)}
+	/>
+{/if}
 {#if confirmUninstall}
 	<ConfirmModal
 		open={confirmUninstall}

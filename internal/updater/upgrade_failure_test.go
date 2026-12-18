@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/downloader"
@@ -67,7 +68,7 @@ func TestApplyUpgrade_FailureReachesLastUpgradeFailure(t *testing.T) {
 
 	exitErr := errors.New("exit status 1")
 	oldStart := startDetachedUpgrade
-	startDetachedUpgrade = func(_ string, done func(error)) error { done(exitErr); return nil }
+	startDetachedUpgrade = func(_ string, done func(error), _ *os.File, _ string, _ string) error { done(exitErr); return nil }
 	t.Cleanup(func() { startDetachedUpgrade = oldStart })
 
 	s := New("2.20.6", nil, nil, t.TempDir(), nil)
@@ -90,7 +91,7 @@ func TestApplyUpgrade_FailureReachesLastUpgradeFailure(t *testing.T) {
 		t.Fatal("upgrading flag must be cleared once opkg failed")
 	}
 
-	startDetachedUpgrade = func(_ string, _ func(error)) error { return nil }
+	startDetachedUpgrade = func(_ string, _ func(error), _ *os.File, _ string, _ string) error { return nil }
 	if err := s.ApplyUpgrade(context.Background()); err != nil {
 		t.Fatalf("second ApplyUpgrade: %v", err)
 	}
@@ -114,7 +115,7 @@ func TestStartDetachedUpgrade_ReportsScriptExit(t *testing.T) {
 	t.Cleanup(func() { upgradeLogPath = oldLog })
 
 	got := make(chan error, 1)
-	if err := startDetachedUpgrade(filepath.Join(dir, "x.ipk"), func(err error) { got <- err }); err != nil {
+	if err := startDetachedUpgrade(filepath.Join(dir, "x.ipk"), func(err error) { got <- err }, nil, "2.0", ""); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -129,4 +130,29 @@ func TestStartDetachedUpgrade_ReportsScriptExit(t *testing.T) {
 	if !strings.Contains(string(raw), "opkg-ran") || !strings.Contains(string(raw), "upgrade FAILED") {
 		t.Fatalf("upgrade log = %q", raw)
 	}
+}
+func TestLiveInstallerStillOwnsUpgrade(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := startDetachedUpgrade
+		defer func() { startDetachedUpgrade = old }()
+		var done func(error)
+		startDetachedUpgrade = func(_ string, f func(error), _ *os.File, _ string, _ string) error { done = f; return nil }
+		s := newTestUpdateService(t, nil)
+		s.cached = &UpdateInfo{DownloadURL: "http://unused.invalid/awg-manager_1_test.ipk"}
+		s.downloader = &fakeDownloader{downloadFileFn: func(context.Context, downloader.FileRequest) (downloader.FileResult, error) {
+			return downloader.FileResult{}, nil
+		}}
+		if e := s.ApplyUpgrade(context.Background()); e != nil {
+			t.Fatal(e)
+		}
+		time.Sleep(11 * time.Minute)
+		synctest.Wait()
+		if !errors.Is(s.ApplyUpgrade(context.Background()), ErrUpgradeInProgress) {
+			t.Fatal("second apply")
+		}
+		done(nil)
+		if s.isUpgrading() {
+			t.Fatal("not released")
+		}
+	})
 }

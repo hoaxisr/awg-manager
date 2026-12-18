@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hoaxisr/awg-manager/internal/sys/httpdownload"
 	"os"
 	"path/filepath"
 	"time"
@@ -169,7 +170,7 @@ func (s *Service) runAutoInstallSlot() {
 	if !autoInstallDue(time.Now(), s.readAutoInstallMarker(), intervalDays, hhmm) {
 		return
 	}
-	s.runAutoInstallActions(context.Background())
+	s.runAutoInstallActions(s.lifetime)
 }
 
 // runAutoInstallActions performs the actual slot work: prefer an
@@ -177,7 +178,13 @@ func (s *Service) runAutoInstallSlot() {
 // managed sing-box binary. At most one of the two is attempted per slot.
 func (s *Service) runAutoInstallActions(ctx context.Context) {
 	// 1. awg-manager self-update.
+	if ctx.Err() != nil {
+		return
+	}
 	info := s.CheckNow(ctx)
+	if ctx.Err() != nil || s.autoAllowed() != nil {
+		return
+	}
 	if info != nil && info.Available && info.LatestVersion != "" {
 		if s.isUpgrading() || s.isRestoring() {
 			// A manual apply or a restore is running — ApplyUpgrade would
@@ -187,26 +194,37 @@ func (s *Service) runAutoInstallActions(ctx context.Context) {
 			return
 		}
 		s.appLog.Info("auto-install", "", fmt.Sprintf("автообновление: awg-manager %s→%s", s.version, info.LatestVersion))
-		// Stamped BEFORE calling ApplyUpgrade: on success ApplyUpgrade's
-		// detached "opkg install" kills this process a couple of seconds
-		// later, and the in-memory app log does not survive that restart.
-		s.writeAutoInstallMarker(&autoInstallMarker{
-			LastAttemptAt: time.Now(),
-			FromVersion:   s.version,
-			ToVersion:     info.LatestVersion,
-		})
-		if err := s.ApplyUpgrade(ctx); err != nil && !errors.Is(err, ErrUpgradeInProgress) {
+		// Keep the previous attempt intact throughout download and snapshot.
+		// Commit the new attempt immediately before starting the detached process.
+		stamped := false
+		stamp := func() {
+			if stamped {
+				return
+			}
+			stamped = true
+			s.writeAutoInstallMarker(&autoInstallMarker{LastAttemptAt: time.Now(), FromVersion: s.version, ToVersion: info.LatestVersion})
+		}
+		if err := s.applyUpgrade(ctx, *info, stamp); err != nil {
+			if s.autoAllowed() != nil || (info.channel != "" && s.channel() != info.channel) ||
+				errors.Is(err, ErrMaintenanceBusy) || errors.Is(err, errPolicyChanged) ||
+				errors.Is(err, ErrUpgradeInProgress) || errors.Is(err, ErrRestoreInProgress) || canceledTransfer(err) {
+				return
+			}
+			stamp()
 			s.appLog.Warn("auto-install", "", "ApplyUpgrade: "+err.Error())
 		}
 		return
 	}
 
+	if s.autoAllowed() != nil {
+		return
+	}
 	// 2. Managed sing-box binary.
 	if s.singboxUpdater != nil {
 		installed, updateAvailable, cur, req := s.singboxUpdater.UpdateStatus(ctx)
 		if installed && updateAvailable {
-			err := s.singboxUpdater.Update(ctx)
-			if errors.Is(err, ErrSingboxInstallInProgress) {
+			err := s.autoUpdateSingbox(ctx)
+			if errors.Is(err, errPolicyChanged) || errors.Is(err, ErrSingboxInstallInProgress) || canceledTransfer(err) {
 				// A manual install/update is already running — skip without
 				// stamping the marker.
 				return
@@ -251,7 +269,7 @@ func (s *Service) runAutoInstallActions(ctx context.Context) {
 	// is not "checked, nothing available", and stamping would defer an
 	// actually-available update by up to intervalDays if the outage hit the
 	// scheduled window. The next 15-minute tick retries instead.
-	if info != nil && info.Error != "" {
+	if s.autoAllowed() != nil || ctx.Err() != nil || info != nil && info.Error != "" {
 		return
 	}
 	s.writeAutoInstallMarker(&autoInstallMarker{LastAttemptAt: time.Now()})
@@ -273,8 +291,8 @@ func (s *Service) autoInstallStartupCatchUp(ctx context.Context) {
 	if !installed || !updateAvailable {
 		return
 	}
-	err := s.singboxUpdater.Update(ctx)
-	if errors.Is(err, ErrSingboxInstallInProgress) {
+	err := s.autoUpdateSingbox(ctx)
+	if errors.Is(err, errPolicyChanged) || errors.Is(err, ErrSingboxInstallInProgress) || canceledTransfer(err) {
 		return
 	}
 	if err != nil {
@@ -315,7 +333,7 @@ func (s *Service) autoInstallRetrospective() {
 	matched := marker.ToVersion == s.version
 	label := "awg-manager"
 	if !matched && s.singboxUpdater != nil {
-		_, _, cur, _ := s.singboxUpdater.UpdateStatus(context.Background())
+		_, _, cur, _ := s.singboxUpdater.UpdateStatus(s.lifetime)
 		if cur != "" && cur == marker.ToVersion {
 			matched = true
 			label = "sing-box"
@@ -373,4 +391,32 @@ func (s *Service) NextAutoInstallAt() (next, last time.Time) {
 		next = nextDailyWindow(now, t)
 	}
 	return next, last
+}
+
+func canceledTransfer(err error) bool {
+	var f *httpdownload.Failure
+	if errors.As(err, &f) && (f.Reason == "no_space" || f.Reason == "write") {
+		return false
+	}
+	return errors.Is(err, context.Canceled)
+}
+
+func (s *Service) autoAllowed() error {
+	if s.settings != nil {
+		if on, _, _ := s.autoInstallSettings(); !on {
+			return errPolicyChanged
+		}
+	}
+	return nil
+}
+func (s *Service) autoUpdateSingbox(ctx context.Context) error {
+	if e := s.autoAllowed(); e != nil {
+		return e
+	}
+	if guarded, ok := s.singboxUpdater.(interface {
+		UpdateIf(context.Context, func() error) error
+	}); ok {
+		return guarded.UpdateIf(ctx, s.autoAllowed)
+	}
+	return s.singboxUpdater.Update(ctx)
 }

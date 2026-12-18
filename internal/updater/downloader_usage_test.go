@@ -271,11 +271,11 @@ func TestUpgradeWithDownloader_UsesFileRequest(t *testing.T) {
 	}
 
 	oldStart := startDetachedUpgrade
-	startDetachedUpgrade = func(_ string, _ func(error)) error { return nil }
+	startDetachedUpgrade = func(_ string, _ func(error), _ *os.File, _ string, _ string) error { return nil }
 	t.Cleanup(func() { startDetachedUpgrade = oldStart })
 
 	url := "http://repo.local/aarch64-k3.10/awg-manager_2.12.0_aarch64-3.10-kn.ipk?token=x"
-	if err := upgradeWithDownloader(context.Background(), url, "", dl, nil, nil); err != nil {
+	if err := upgradeWithDownloader(context.Background(), artifact{url: url}, dl, nil, nil); err != nil {
 		t.Fatalf("upgradeWithDownloader: %v", err)
 	}
 	if seen.Request.Purpose != "awgm-update-ipk" {
@@ -306,7 +306,10 @@ func TestApplyUpgrade_SnapshotsBeforeInstall(t *testing.T) {
 	}
 	var calls []string
 	oldStart := startDetachedUpgrade
-	startDetachedUpgrade = func(_ string, _ func(error)) error { calls = append(calls, "install"); return nil }
+	startDetachedUpgrade = func(_ string, _ func(error), _ *os.File, _ string, _ string) error {
+		calls = append(calls, "install")
+		return nil
+	}
 	t.Cleanup(func() { startDetachedUpgrade = oldStart })
 
 	s := New("2.11.0", nil, nil, t.TempDir(), nil)
@@ -335,7 +338,7 @@ func TestUpgradeWithDownloader_NoSnapshotWhenPackageRejected(t *testing.T) {
 		},
 	}
 	oldStart := startDetachedUpgrade
-	startDetachedUpgrade = func(_ string, _ func(error)) error {
+	startDetachedUpgrade = func(_ string, _ func(error), _ *os.File, _ string, _ string) error {
 		t.Fatal("установка после отвергнутого пакета")
 		return nil
 	}
@@ -344,7 +347,7 @@ func TestUpgradeWithDownloader_NoSnapshotWhenPackageRejected(t *testing.T) {
 	called := false
 	url := "http://repo.local/aarch64-k3.10/awg-manager_2.12.0_aarch64-3.10-kn.ipk"
 	// Файла нет, контрольная сумма задана — проверка пакета не проходит.
-	if err := upgradeWithDownloader(context.Background(), url, strings.Repeat("0", 64), dl, func(string) { called = true }, nil); err == nil {
+	if err := upgradeWithDownloader(context.Background(), artifact{url: url, sha: strings.Repeat("0", 64)}, dl, func(string) { called = true }, nil); err == nil {
 		t.Fatal("ожидалась ошибка проверки пакета")
 	}
 	if called {
@@ -361,7 +364,10 @@ func TestApplyUpgrade_SnapshotDisabledInSettings(t *testing.T) {
 	}
 	var calls []string
 	oldStart := startDetachedUpgrade
-	startDetachedUpgrade = func(_ string, _ func(error)) error { calls = append(calls, "install"); return nil }
+	startDetachedUpgrade = func(_ string, _ func(error), _ *os.File, _ string, _ string) error {
+		calls = append(calls, "install")
+		return nil
+	}
 	t.Cleanup(func() { startDetachedUpgrade = oldStart })
 
 	dir := t.TempDir()
@@ -403,5 +409,30 @@ func TestSnapshotSpare(t *testing.T) {
 	}
 	if got := snapshotSpare(filepath.Join(dir, "missing.ipk")); got != backup.MinSnapshotSpare {
 		t.Errorf("missing: %d, want floor", got)
+	}
+}
+
+func TestPinnedPackageResumeAndProgress(t *testing.T) {
+	const name = "awg-manager_2.22.0_mipsel-3.4-kn.ipk"
+	digest := strings.Repeat("a", 64)
+	var phases []string
+	stop := errors.New("stop before installation")
+	dl := &fakeDownloader{downloadFileFn: func(ctx context.Context, r downloader.FileRequest) (downloader.FileResult, error) {
+		if r.Resume == nil || r.Resume.ExpectedSize != 100 || r.Resume.ExpectedSHA256 != digest || r.Timeout != downloader.ArtifactTimeout {
+			t.Fatal("missing artifact identity")
+		}
+		r.Progress(11, 100)
+		r.Resume.OnRetry(11, 100)
+		return downloader.FileResult{}, stop
+	}}
+	file := artifact{url: "http://repo.local/" + name, sha: digest, size: 100, report: func(phase string, n, total int64) {
+		if n != 11 || total != 100 {
+			t.Fatal(n, total)
+		}
+		phases = append(phases, phase)
+	}}
+	err := upgradeWithDownloader(context.Background(), file, dl, func(string) { t.Fatal("installed partial") }, nil)
+	if !errors.Is(err, stop) || strings.Join(phases, ",") != "download,retry" {
+		t.Fatal(err, phases)
 	}
 }

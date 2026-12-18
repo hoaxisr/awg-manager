@@ -103,6 +103,9 @@ func describeRouteWithProvider(ctx context.Context, outbounds OutboundsProvider,
 }
 
 func (s *Service) ResolveClient(ctx context.Context, route *Route) (*Lease, error) {
+	return s.resolveClient(ctx, route, nil)
+}
+func (s *Service) resolveClient(ctx context.Context, route *Route, pin *Route) (*Lease, error) {
 	outbounds, transport, routeProvider := s.snapshotDeps()
 	effectiveRoute := route
 	if effectiveRoute == nil || strings.TrimSpace(effectiveRoute.Tag) == "" {
@@ -114,7 +117,7 @@ func (s *Service) ResolveClient(ctx context.Context, route *Route) (*Lease, erro
 			effectiveRoute = providedRoute
 		}
 	}
-	info := describeRouteWithProvider(ctx, outbounds, effectiveRoute)
+	info := describeRouteWithProvider(ctx, nil, effectiveRoute)
 	if info.Tag == "direct" {
 		client, err := newHTTPClientFromSpec(TransportSpec{Mode: TransportModeDirect})
 		if err != nil {
@@ -131,15 +134,15 @@ func (s *Service) ResolveClient(ctx context.Context, route *Route) (*Lease, erro
 
 	tag := info.Tag
 	if outbounds == nil {
-		return nil, errors.New(unavailableRouteMessage(tag, routeKind(effectiveRoute)))
+		return nil, routeConfigurationError{errors.New(unavailableRouteMessage(tag, routeKind(effectiveRoute)))}
 	}
 	if transport == nil {
-		return nil, fmt.Errorf("selected outbound %q is unavailable: download transport resolver is not configured", tag)
+		return nil, routeConfigurationError{fmt.Errorf("selected outbound %q is unavailable: download transport resolver is not configured", tag)}
 	}
 
 	items := outbounds.ListDownloadOutbounds(ctx)
 	if isRuntimeTagAmbiguous(items, tag) {
-		return nil, fmt.Errorf("selected outbound tag %q is ambiguous for download transport: multiple outbounds share the same runtime tag", tag)
+		return nil, routeConfigurationError{fmt.Errorf("selected outbound tag %q is ambiguous for download transport: multiple outbounds share the same runtime tag", tag)}
 	}
 
 	var ob Outbound
@@ -153,16 +156,28 @@ func (s *Service) ResolveClient(ctx context.Context, route *Route) (*Lease, erro
 		}
 	}
 	if !found {
-		return nil, errors.New(unavailableRouteMessage(tag, routeKind(effectiveRoute)))
+		cause := errors.New(unavailableRouteMessage(tag, routeKind(effectiveRoute)))
+		for _, item := range items {
+			if item.Tag == tag && routeKind(effectiveRoute) != "" && strings.TrimSpace(item.Kind) != "" {
+				return nil, routeConfigurationError{cause}
+			}
+		}
+		return nil, cause
 	}
 
+	if pin != nil {
+		if strings.TrimSpace(ob.Kind) == "" {
+			return nil, routeConfigurationError{errors.New("outbound type unknown")}
+		}
+		pin.Kind = ob.Kind
+	}
 	spec, err := transport.Resolve(ctx, ob)
 	if err != nil {
 		return nil, err
 	}
 	client, err := newHTTPClientFromSpec(spec)
 	if err != nil {
-		return nil, fmt.Errorf("build download client for %q: %w", tag, err)
+		return nil, routeConfigurationError{fmt.Errorf("build download client for %q: %w", tag, err)}
 	}
 
 	return &Lease{

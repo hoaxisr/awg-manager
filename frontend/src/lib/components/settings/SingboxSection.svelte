@@ -40,14 +40,15 @@
 		$singboxStatus.lastFetchedAt === 0 && ($singboxStatus.status === 'idle' || $singboxStatus.status === 'loading'),
 	);
 
-	async function install() {
+	async function install(syncId?: string, reinstall = false) {
 		op.installing = true;
 		op.installError = null;
 		try {
-			singboxStatus.applyMutationResponse(await api.singboxInstall());
+			singboxStatus.applyMutationResponse(await api.singboxInstall(syncId, reinstall));
 			notifications.success(m.settings_page_singbox_installed());
 		} catch (e) {
 			op.installError = singboxErrorText(e);
+			if (singboxStatus.refetch) void singboxStatus.refetch().catch(() => {});
 		} finally {
 			op.installing = false;
 		}
@@ -59,6 +60,7 @@
 			singboxStatus.applyMutationResponse(await api.singboxUninstall());
 			notifications.success(m.settings_page_singbox_removed());
 		} catch (e) {
+			singboxStatus.invalidate();
 			notifications.error(e instanceof Error ? e.message : m.settings_page_singbox_remove_failed());
 		} finally {
 			op.uninstalling = false;
@@ -73,6 +75,7 @@
 			notifications.success(m.settings_page_singbox_updated());
 		} catch (e) {
 			op.updateError = singboxErrorText(e);
+			if (singboxStatus.refetch) void singboxStatus.refetch().catch(() => {});
 		} finally {
 			op.updating = false;
 		}

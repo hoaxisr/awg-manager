@@ -5558,6 +5558,14 @@ definitions:
     type: object
   api.SingboxStatusData:
     properties:
+      removalPending:
+        type: boolean
+      cleanupPending:
+        type: boolean
+      recoveryAvailable:
+        type: boolean
+      syncId:
+        type: string
       capabilities:
         example:
         - bandwidth-test-v1
@@ -5579,6 +5587,12 @@ definitions:
       freeBytes:
         example: 8221456
         type: integer
+      syncPending:
+        type: boolean
+      progress:
+        $ref: '#/definitions/events.SingboxInstallProgressEvent'
+      installBusy:
+        type: boolean
       installState:
         example: outdated_no_space
         type: string
@@ -7132,8 +7146,19 @@ definitions:
           $ref: '#/definitions/api.TunnelListItemDTO'
         type: array
     type: object
+  api.UpdateApplyRequest:
+    type: object
+    required:
+    - candidateId
+    properties:
+      candidateId:
+        type: string
   api.UpdateApplyData:
     properties:
+      operationId:
+        type: string
+      version:
+        type: string
       status:
         example: updating
         type: string
@@ -7164,6 +7189,10 @@ definitions:
     type: object
   api.UpdateInfoData:
     properties:
+      upgradeId:
+        type: string
+      candidateId:
+        type: string
       available:
         example: false
         type: boolean
@@ -7206,6 +7235,10 @@ definitions:
         - lock
         example: dns
         type: string
+      progress:
+        $ref: '#/definitions/events.UpdateProgressEvent'
+      upgrading:
+        type: boolean
     type: object
   api.UpdatePeerRequestDTO:
     properties:
@@ -7893,8 +7926,69 @@ definitions:
       size:
         type: integer
     type: object
+  events.UpdateProgressEvent:
+    type: object
+    properties:
+      operationId:
+        type: string
+      sequence:
+        type: integer
+      retryUntil:
+        type: integer
+      phase:
+        type: string
+      downloaded:
+        type: integer
+      total:
+        type: integer
+  events.SingboxInstallProgressEvent:
+    type: object
+    properties:
+      operationId:
+        type: string
+      sequence:
+        type: integer
+      retryUntil:
+        type: integer
+      phase:
+        type: string
+      downloaded:
+        type: integer
+      total:
+        type: integer
+      op:
+        type: string
+      error:
+        type: string
+      retryDelayMs:
+        type: integer
+  httpdownload.Failure:
+    type: object
+    properties:
+      reason:
+        type: string
+      downloaded:
+        type: integer
+      total:
+        type: integer
+      retained:
+        type: string
+      retryable:
+        type: boolean
+      retryAfterSeconds:
+        type: integer
+      httpStatus:
+        type: integer
   fircpkg.OpStatus:
     properties:
+      keepChoiceId:
+        type: string
+      download:
+        $ref: '#/definitions/httpdownload.Failure'
+      stage:
+        type: string
+      pending:
+        type: boolean
       busy:
         type: boolean
       busyAction:
@@ -7908,6 +8002,10 @@ definitions:
     properties:
       binariesPresent:
         description: BinariesPresent — исполняемый бинарь лежит на диске.
+        type: boolean
+      clearBlocked:
+        type: boolean
+      hasDownload:
         type: boolean
       installAvailable:
         description: InstallAvailable — для этой арки есть пин и подключён загрузчик.
@@ -10188,6 +10286,11 @@ paths:
       - firc
   /firc/upgrade:
     post:
+      parameters:
+      - in: query
+        name: keepChoiceId
+        description: Retire this legacy recovery keeping the current engine
+        type: string
       description: Asynchronous; progress and result are in status.op.
       produces:
       - application/json
@@ -11938,6 +12041,43 @@ paths:
       security:
       - CookieAuth: []
       summary: Установить бинарь обфускатора
+      tags:
+      - obfuscator
+  /obfuscator/install/clear:
+    post:
+      consumes:
+      - application/json
+      description: Отклоняется, пока существует хоть один туннель с этим обфускатором,
+        включая выключенные.
+      parameters:
+      - description: Подсистема
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/api.ObfuscatorInstallRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.ObfuscatorInstallResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "405":
+          description: Method Not Allowed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Очистить незавершённую загрузку обфускатора
       tags:
       - obfuscator
   /obfuscator/install/status:
@@ -15178,6 +15318,15 @@ paths:
       - singbox
   /singbox/install:
     post:
+      parameters:
+      - in: query
+        name: syncId
+        description: Retry only this synchronization task
+        type: string
+      - in: query
+        name: reinstall
+        description: Explicitly replace an installed binary
+        type: boolean
       produces:
       - application/json
       responses:
@@ -20346,6 +20495,14 @@ paths:
       - system
   /system/update/apply:
     post:
+      consumes:
+      - application/json
+      parameters:
+      - in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/api.UpdateApplyRequest'
       produces:
       - application/json
       responses:
@@ -20358,8 +20515,7 @@ paths:
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "409":
-          description: UPGRADE_IN_PROGRESS — an update is being installed; RESTORE_IN_PROGRESS
-            — a restore is running
+          description: UPDATE_CANDIDATE_CHANGED, UPGRADE_IN_PROGRESS, RESTORE_IN_PROGRESS or MAINTENANCE_IN_PROGRESS
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":

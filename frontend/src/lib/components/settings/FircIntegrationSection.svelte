@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { retainedHint } from '$lib/utils/downloadProgress';
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { fircStatus, watchFircStatus } from '$lib/stores/firc';
@@ -9,6 +10,7 @@
 
 	type PkgOp = 'install' | 'upgrade' | 'uninstall';
 
+	let keep = $state<string>();
 	let submitting = $state(false);
 	let actionError = $state('');
 	let confirm = $state<'upgrade' | 'uninstall' | null>(null);
@@ -20,7 +22,7 @@
 	const st = $derived($fircStatus);
 	const busy = $derived(submitting || checking || st?.op.busy === true);
 	// Не проверяли или проверка не удалась — «Обновить» доступна, как раньше.
-	const upToDate = $derived(Boolean(st?.latestVersion) && !st?.updateAvailable);
+	const upToDate = $derived(Boolean(st?.latestVersion) && !st?.updateAvailable && !st?.op.pending);
 	const stateLabel = $derived.by(() => {
 		if (!st) return m.firc_runtime_loading();
 		if (st.op.busy) {
@@ -53,7 +55,8 @@
 		submitting = true;
 		actionError = '';
 		try {
-			await api.fircPackageOp(action);
+			if (action === 'upgrade' && keep) await api.fircPackageOp(action, keep);
+			else await api.fircPackageOp(action);
 		} catch (e) {
 			actionError = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -77,7 +80,7 @@
 						<Button size="sm" onclick={() => act('install')} disabled={busy}>{m.firc_runtime_install()}</Button>
 					{:else if st.version}
 						<Button size="sm" variant="secondary" onclick={check} disabled={busy}>{m.firc_runtime_check()}</Button>
-						<Button size="sm" onclick={() => (confirm = 'upgrade')} disabled={busy || upToDate}>{m.firc_runtime_upgrade()}</Button>
+						<Button size="sm" onclick={() => { keep = st?.op.keepChoiceId; confirm = 'upgrade'; }} disabled={busy || upToDate}>{st?.op.keepChoiceId ? m.firc_keep_choice() : m.firc_runtime_upgrade()}</Button>
 						<Button size="sm" variant="outline-danger" onclick={() => (confirm = 'uninstall')} disabled={busy || st.selected}>
 							{m.firc_runtime_remove()}
 						</Button>
@@ -85,7 +88,9 @@
 				</div>
 			{/if}
 		</div>
-		{#if st?.checkError}
+		{#if st?.op.pending}
+   <div class="setting-row text-danger">{st.op.keepChoiceId ? m.firc_keep_choice_hint() : m.firc_upgrade_pending()}</div>
+  {:else if st?.checkError}
 			<div class="setting-row text-danger" role="alert">{m.firc_runtime_check_failed({ error: st.checkError })}</div>
 		{:else if st?.latestVersion}
 			<div class="setting-row text-secondary">
@@ -96,7 +101,7 @@
 			<div class="setting-row"><progress class="op-progress" max="1" value={st.op.progress} aria-label={stateLabel}></progress></div>
 		{/if}
 		{#if actionError || st?.op.error}
-			<div class="setting-row text-danger" role="alert">{actionError || st?.op.error}</div>
+			<div class="setting-row text-danger" role="alert">{actionError || st?.op.error} {actionError ? '' : retainedHint({ body: { data: st?.op.download } })}</div>
 		{/if}
 		{#if st?.state === 'ready' && st.selected}
 			<div class="setting-row text-secondary">{m.firc_runtime_dependency_warning()}</div>
@@ -109,7 +114,7 @@
 {#if confirm === 'uninstall'}
 	<ConfirmModal open title={m.firc_runtime_remove()} message={m.firc_runtime_remove_confirm()} secondary={m.firc_runtime_config_preserved()} confirmLabel={m.firc_runtime_remove()} cancelLabel={m.common_cancel()} variant="danger" onConfirm={() => act('uninstall')} onClose={() => (confirm = null)} />
 {:else if confirm === 'upgrade'}
-	<ConfirmModal open title={m.firc_runtime_upgrade_confirm_title()} message={st?.running ? m.firc_runtime_upgrade_confirm_active() : m.firc_runtime_upgrade_confirm_idle()} confirmLabel={m.firc_runtime_upgrade()} cancelLabel={m.common_cancel()} variant="primary" onConfirm={() => act('upgrade')} onClose={() => (confirm = null)} />
+	<ConfirmModal open title={m.firc_runtime_upgrade_confirm_title()} message={keep ? m.firc_keep_choice_hint() : st?.running ? m.firc_runtime_upgrade_confirm_active() : m.firc_runtime_upgrade_confirm_idle()} confirmLabel={keep ? m.firc_keep_choice() : m.firc_runtime_upgrade()} cancelLabel={m.common_cancel()} variant="primary" onConfirm={() => act('upgrade')} onClose={() => (confirm = null)} />
 {/if}
 
 <style>

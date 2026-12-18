@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/hoaxisr/awg-manager/internal/maintenance"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,11 +71,11 @@ func removeFircMigrationLeftovers(dataDir, pkgCache string) error {
 // fetchFircPackage — ipk firc из стабильного канала репозитория панели:
 // «Обновить» ставит ту версию, которую показала проверка
 // (LatestPackageVersion читает тот же канал). firc публикуется только в нём.
-func (a *app) fetchFircPackage(ctx context.Context) (string, error) {
+func (a *app) fetchFircPackage(ctx context.Context) (string, string, error) {
 	if a.updaterService == nil {
-		return "", errors.New("репозиторий панели недоступен")
+		return "", "", errors.New("репозиторий панели недоступен")
 	}
-	return a.updaterService.DownloadPackage(ctx, "stable", fircpkg.PackageName)
+	return a.updaterService.DownloadVersionedPackage(ctx, "stable", fircpkg.PackageName)
 }
 
 func (a *app) wireFircPkg(det *fircpkg.Detector, daemon fircpkg.Daemon, o fircpkg.Opkg, confPath, socket string) {
@@ -82,7 +83,15 @@ func (a *app) wireFircPkg(det *fircpkg.Detector, daemon fircpkg.Daemon, o fircpk
 	a.fircEngine = fircpkg.NewEngine(det, daemon, a.buildProductionEngineSwitchHooks())
 	a.fircManager = fircpkg.NewManager(a.fircEngine, det, daemon, o, confPath, a.markFircWebUIOff, func() {
 		a.eventBus.PublishInvalidated(events.ResourceFirc, "package-operation-finished")
-	}, a.fetchFircPackage)
+	}, nil)
+	a.fircManager.SetCandidateFetch(func(ctx context.Context, current string) (fircpkg.Candidate, error) {
+		if a.updaterService == nil {
+			return fircpkg.Candidate{}, errors.New("репозиторий панели недоступен")
+		}
+		path, pkg, e := a.updaterService.FetchChangedPackage(ctx, "stable", fircpkg.PackageName, current)
+		return fircpkg.Candidate{Path: path, Version: pkg.Version, SHA: pkg.SHA256, Size: pkg.Size}, e
+	})
+	maintenance.Default.OnDrain(a.fircManager.Shutdown)
 	a.fircManager.SetOnProgress(func() { a.eventBus.PublishInvalidated(events.ResourceFirc, "op") })
 	a.fircManager.SetWarn(func(action, msg string) {
 		if a.bootLog != nil {
@@ -137,7 +146,11 @@ func (a *app) completeFircStartup(ctx context.Context) {
 	a.releaseStaleSingboxBlock()
 	ctx, cancel := context.WithTimeout(ctx, fircpkg.ControlTimeout)
 	defer cancel()
-	err := a.fircEngine.Startup(ctx)
+	startup := a.fircEngine.Startup
+	if a.fircManager != nil {
+		startup = a.fircManager.Startup
+	}
+	err := startup(ctx)
 	if errors.Is(err, fircpkg.ErrBusy) {
 		err = errors.New("сверка AWGM Route отложена: идёт операция с пакетом firc")
 	}

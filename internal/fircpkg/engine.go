@@ -38,6 +38,10 @@ func (e ErrNotReady) Error() string {
 
 // Hooks — связь с sing-box и настройками панели (cmd/awg-manager/wiring_firc.go).
 type Hooks struct {
+	ChoiceRevision   func() (uint64, error)
+	CommitChoice     func(ctx context.Context, id string, revision uint64, expectedEngine string) error
+	CommitAdoption   func(context.Context, string) error
+	OwnsAdoption     func(string) bool
 	GetCurrentEngine func(context.Context) (string, error)
 	CommitSettings   func(context.Context, string) error
 	StopEngine       func(context.Context, string) error
@@ -123,6 +127,11 @@ func (e *Engine) currentEngine(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("determine current routing engine: %w", err)
 	}
+	return NormalizeEngine(raw)
+}
+
+// NormalizeEngine applies the same legacy spelling rules when reading and committing a choice.
+func NormalizeEngine(raw string) (string, error) {
 	// Пустое значение — settings.json старше выбора движка.
 	norm := strings.ToLower(strings.TrimSpace(raw))
 	switch norm {
@@ -245,6 +254,9 @@ func (e *Engine) disable(ctx context.Context, release bool) error {
 		return err
 	}
 	if !release {
+		if e.h.ChoiceRevision != nil {
+			return e.h.CommitSettings(ctx, "sing-box")
+		}
 		return nil
 	}
 	if err := e.h.ReleaseSingbox(ctx); err != nil {
@@ -290,6 +302,15 @@ func (e *Engine) Restart(ctx context.Context) error {
 // Вне ready демон не трогается. При включённом AWGM Route: в absent пакета нет —
 // возврат на sing-box; в unsupported («Стоп» доступен) только паркуется sing-box.
 func (e *Engine) Startup(ctx context.Context) error {
+	return e.startup(ctx, nil)
+}
+
+// Startup preserves an unfinished package transition across daemon restarts.
+func (m *Manager) Startup(ctx context.Context) error {
+	return m.e.startup(ctx, m)
+}
+
+func (e *Engine) startup(ctx context.Context, manager *Manager) error {
 	unlock, ok := e.TryLock()
 	if !ok {
 		return ErrBusy
@@ -299,6 +320,15 @@ func (e *Engine) Startup(ctx context.Context) error {
 	engine, err := e.currentEngine(ctx)
 	if err != nil {
 		return err
+	}
+	// Inspect the journal under the same lock as settings and package changes.
+	if manager != nil {
+		if r, readErr := manager.pending(); r != nil || readErr != nil {
+			if engine == "firc" {
+				return errors.Join(readErr, e.h.ParkForStartup(ctx))
+			}
+			return readErr
+		}
 	}
 	info, derr := e.det.Detect()
 	if derr == nil && info.State == StateAbsent && engine == "firc" {

@@ -13,7 +13,7 @@
 	import { connectSSE } from '$lib/api/events';
 	import { warpFindJunkPush, warpScanPush, warpWatchPush } from '$lib/stores/warpscout';
 	import { geoDownloadProgress } from '$lib/stores/geoDownload';
-	import { singboxInstallProgress } from '$lib/stores/singboxInstall';
+	import { singboxInstallProgress, updateProgress } from '$lib/stores/singboxInstall';
 	import { serverOnline } from '$lib/stores/events';
 	import { healthMonitor } from '$lib/stores/health';
 	import { tunnels } from '$lib/stores/tunnels';
@@ -85,6 +85,8 @@
 		// no eager fetch needed here — components subscribe as they mount.
 		disconnectSSE = connectSSE({
 			onConnected: (data) => {
+				singboxInstallProgress.onConnect(() => api.singboxGetStatus(), data?.instanceId);
+				updateProgress.connect(data?.instanceId, () => api.checkUpdate(false));
 				observeInstanceId(data?.instanceId);
 				// SSE may have been down for minutes. Clear connectivity side-channel
 				// (it's stream-only, not included in the polling snapshot) and force a
@@ -123,11 +125,9 @@
 			onDisconnected: () => {
 				// Phase C: serverOnline.set() is gone (derived from healthMonitor);
 				// nothing else needs to happen on disconnect — health monitor owns the overlay.
-				// Clear in-flight singbox install progress: if SSE drops between
-				// the start of an install/update and its terminal event, the
-				// store would otherwise stay non-null forever and keep the
-				// install button hidden behind the progress widget.
-				singboxInstallProgress.clear();
+				// Keep scheduled retries through a transient SSE outage.
+				// The store expires stale frames even if the terminal event is lost.
+				// Both stores reconcile with the next connected snapshot.
 			},
 
 			// System events
@@ -184,6 +184,7 @@
 
 			// Geo file download progress
 			onGeoProgress: (data) => geoDownloadProgress.ingest(data),
+			onUpdateProgress: (ev) => updateProgress.ingest(ev),
 			onSingboxInstallProgress: (data) => singboxInstallProgress.ingest(data),
 
 			// Generic resource invalidation hint (state-sync redesign)
@@ -241,6 +242,8 @@
 		if (disconnectSSE) {
 			disconnectSSE();
 			disconnectSSE = null;
+			updateProgress.disconnect();
+			singboxInstallProgress.disconnect();
 		}
 	}
 

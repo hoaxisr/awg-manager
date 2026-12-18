@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -157,7 +158,7 @@ func TestIsLegacyOpkgInstalled_ParsesEntwareOutput(t *testing.T) {
 	}
 }
 
-func TestMigrate_TolerantOfStopFailure(t *testing.T) {
+func TestMigrate_StopFailureKeepsLegacy(t *testing.T) {
 	body := []byte("new managed binary")
 	srv, hexSum := newTestServer(t, body)
 
@@ -167,17 +168,13 @@ func TestMigrate_TolerantOfStopFailure(t *testing.T) {
 	inst.SetDownloader(&testHTTPDownloader{})
 	inst.opkgRemove = func(ctx context.Context) error { return nil }
 
-	// Stop returns an error — Migrate should log and continue, NOT abort.
+	removed := false
+	inst.opkgRemove = func(context.Context) error { removed = true; return nil }
 	lc := &fakeLifecycle{stopErr: os.ErrClosed}
-	if err := inst.Migrate(context.Background(), lc); err != nil {
-		t.Fatalf("Migrate should tolerate Stop failure: %v", err)
+	if err := inst.Migrate(context.Background(), lc); err == nil || removed || lc.startCalled || inst.HasManagedBinary() {
+		t.Fatal("unsafe migration after stop failure", err)
 	}
-	if !lc.startCalled {
-		t.Error("Lifecycle.Start should still be called even when Stop failed")
-	}
-	if _, err := os.Stat(target); err != nil {
-		t.Errorf("managed binary not in place: %v", err)
-	}
+
 }
 
 func TestIsLegacyOpkgInstalled_PositivePath(t *testing.T) {
@@ -205,5 +202,89 @@ func TestIsLegacyOpkgInstalled_PositivePath(t *testing.T) {
 	}
 	if inst.IsLegacyOpkgInstalled(context.Background()) {
 		t.Error("IsLegacyOpkgInstalled should return false on opkg error")
+	}
+}
+
+func TestMigrationPublishesBeforeLegacyRemoval(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		srv, sum := newTestServer(t, []byte("managed"))
+		i := New(filepath.Join(t.TempDir(), "managed"), "x", BinarySpec{URL: srv.URL, SHA256: sum}, nil)
+		i.SetDownloader(&testHTTPDownloader{})
+		lc := &fakeLifecycle{}
+		if fail {
+			lc.startErr = os.ErrInvalid
+		}
+		removed := false
+		i.opkgRemove = func(context.Context) error {
+			removed = true
+			if !lc.startCalled || !i.HasManagedBinary() {
+				t.Fatal("candidate unavailable before removal")
+			}
+			i.DiscardStaleTmp()
+			return nil
+		}
+		err := i.Migrate(context.Background(), lc)
+		if (err != nil) != fail || removed == fail {
+			t.Fatal(err, removed)
+		}
+	}
+}
+
+func TestMigrateRetryAfterRestart(t *testing.T) {
+	srv, sum := newTestServer(t, []byte("managed"))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "managed")
+	spec := BinarySpec{URL: srv.URL, SHA256: sum}
+	i := New(path, "x", spec, nil)
+	i.SetDownloader(&testHTTPDownloader{})
+	if e := i.Migrate(context.Background(), &fakeLifecycle{startErr: os.ErrInvalid}); e == nil {
+		t.Fatal("missing failure")
+	}
+	next := New(path, "x", spec, nil)
+	n := 0
+	next.opkgRemove = func(context.Context) error { n++; return nil }
+	lc := &fakeLifecycle{}
+	if e := next.Migrate(context.Background(), lc); e != nil || !lc.startCalled || n != 1 || lc.stopCalled {
+		t.Fatal(e, n, lc)
+	}
+	if e := next.Migrate(context.Background(), lc); e != nil || n != 1 {
+		t.Fatal(e, n)
+	}
+}
+func TestMigrateRetryChangedPin(t *testing.T) {
+	srv, sum := newTestServer(t, []byte("managed"))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "managed")
+	spec := BinarySpec{URL: srv.URL, SHA256: sum}
+	i := New(path, "x", spec, nil)
+	i.SetDownloader(&testHTTPDownloader{})
+	if e := i.Migrate(context.Background(), &fakeLifecycle{startErr: os.ErrInvalid}); e == nil {
+		t.Fatal("missing failure")
+	}
+	spec.SHA256 = fmt.Sprintf("%064x", 123)
+	next := New(path, "x", spec, nil)
+	n := 0
+	next.opkgRemove = func(context.Context) error { n++; return nil }
+	lc := &fakeLifecycle{}
+	if e := next.Migrate(context.Background(), lc); e != nil || !lc.startCalled || n != 1 || lc.stopCalled {
+		t.Fatal(e, n, lc)
+	}
+	if e := next.Migrate(context.Background(), lc); e != nil || n != 1 {
+		t.Fatal(e, n)
+	}
+}
+
+func TestExactLegacyName(t *testing.T) {
+	for list, want := range map[string]bool{"sing-box-naive2 - 1": false, "my-sing-box-naive - 1": false, "sing-box-naive-dev - 1": false, "sing-box-naive\t- 1": true, "": false} {
+		i := &Installer{opkgListInstalled: func(context.Context) (string, error) { return list, nil }}
+		if got, e := i.LegacyInstalled(context.Background()); e != nil || got != want {
+			t.Fatal(list, got, e)
+		}
+	}
+	for _, err := range []error{context.DeadlineExceeded, context.Canceled} {
+		i := &Installer{opkgListInstalled: func(context.Context) (string, error) { return "", err }}
+		if got, e := i.LegacyInstalled(context.Background()); got || e != err {
+			t.Fatal(got, e)
+		}
 	}
 }

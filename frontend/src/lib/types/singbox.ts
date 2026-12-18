@@ -31,6 +31,12 @@ export interface SingboxTunnel {
 }
 
 export interface SingboxStatus {
+	removalPending?: boolean;
+	cleanupPending?: boolean;
+	recoveryAvailable?: boolean;
+ syncId?: string;
+ syncPending?: boolean;
+	progress?: import('../api/events').SingboxInstallProgressEvent;
 	installed: boolean;
 	version?: string;
 	running: boolean;
@@ -68,6 +74,7 @@ export interface SingboxStatus {
 	 * Классификация состояния installation: 'installed' | 'missing' |
 	 * 'missing_no_space' | 'outdated_no_space' | 'installing' | 'error'.
 	 */
+	installBusy?: boolean;
 	installState?: string;
 	/** Требуемое свободное место (байты) для скачивания/обновления sing-box. */
 	requiredBytes?: number;

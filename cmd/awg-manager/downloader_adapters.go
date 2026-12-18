@@ -13,12 +13,21 @@ type installerDownloaderAdapter struct {
 	svc *downloader.Service
 }
 
+func (a *installerDownloaderAdapter) PartialBytes(path, sha string, total int64) int64 {
+	return downloader.PartialBytes(path, "singbox-binary", sha, total)
+}
+
 func (a *installerDownloaderAdapter) DownloadFile(ctx context.Context, req installer.DownloadFileRequest) (installer.DownloadFileResult, error) {
 	if a == nil || a.svc == nil {
 		return installer.DownloadFileResult{}, fmt.Errorf("downloader service is not configured")
 	}
 
+	var resume *downloader.ResumePolicy
+	if req.ExpectedSHA256 != "" {
+		resume = &downloader.ResumePolicy{ExpectedSHA256: req.ExpectedSHA256, ExpectedSize: req.ExpectedSize, OnWait: req.OnRetry, CheckSpace: req.CheckSpace}
+	}
 	res, err := a.svc.DownloadFile(ctx, downloader.FileRequest{
+		Resume: resume,
 		Request: downloader.Request{
 			Purpose:   "singbox-binary",
 			UserAgent: appver.UA(),
@@ -44,4 +53,11 @@ func (a *installerDownloaderAdapter) DownloadFile(ctx context.Context, req insta
 		Path: res.Path,
 		Size: res.Size,
 	}, nil
+}
+
+func (a *installerDownloaderAdapter) DiscardStale(path, sha string, total int64) error {
+	return downloader.DiscardStale(path, "singbox-binary", sha, total)
+}
+func (a *installerDownloaderAdapter) HasStale(path, sha string, total int64) bool {
+	return downloader.HasStale(path, "singbox-binary", sha, total)
 }

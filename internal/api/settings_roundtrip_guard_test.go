@@ -220,6 +220,8 @@ func (f *settingsTreeFiller) fill(v reflect.Value, path string) {
 		return
 	}
 	switch v.Kind() {
+	case reflect.Uint64:
+		v.SetUint(7)
 	case reflect.Bool:
 		// Всегда true: false не отличить от забытого в DTO поля.
 		v.SetBool(true)

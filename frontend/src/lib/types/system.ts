@@ -317,6 +317,8 @@ export interface BootStatus {
 }
 
 export interface UpdateInfo {
+	candidateId?: string;
+	upgradeId?: string;
 	available: boolean;
 	currentVersion: string;
 	latestVersion?: string;
@@ -330,6 +332,8 @@ export interface UpdateInfo {
 	lastAutoInstallAt?: string;
 	/** opkg error lines when the last update was not installed and the daemon stayed alive. */
 	upgradeError?: string;
+	upgrading?: boolean;
+	progress?: import('../api/events').UpdateProgressEvent;
 	upgradeErrorHint?: 'dns' | 'space' | 'lock';
 	upgradeErrorAt?: string;
 }
@@ -442,6 +446,8 @@ export type ObfuscatorSubsystem = 'obf-phobos';
 
 /** Ответ GET /obfuscator/install/status. */
 export interface ObfuscatorInstallStatus {
+	hasDownload?: boolean;
+	clearBlocked?: boolean;
 	/** Исполняемый бинарь лежит на диске. */
 	binariesPresent?: boolean;
 	installAvailable?: boolean;

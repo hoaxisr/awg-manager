@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/hoaxisr/awg-manager/internal/maintenance"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,7 @@ func main() {
 	pprofListen := flag.String("pprof-listen", "", "Dedicated TCP address for Go /debug/pprof only (recommended: 127.0.0.1:6060); empty disables standalone pprof")
 	slowReqMS := flag.Int("slow-request-ms", 0, "Log HTTP handlers slower than this (ms) to stderr via slog (0 disables); long-lived SSE/WS routes are excluded")
 	flag.Parse()
+	maintenance.ReleaseInherited(*dataDir)
 
 	// User-Agent исходящих запросов (сервер обновлений, RCI, /auth роутера).
 	// Ставим до первого HTTP-вызова — ниже по main уже ходят и RCI, и загрузки.
@@ -77,6 +79,8 @@ func main() {
 	// Deferred cleanups collected by the setup phases run when the HTTP
 	// server returns — same LIFO order the original in-main defers had.
 	defer a.runOnExit()
+	maintenance.Configure(a.dataDir)
+	defer maintenance.Default.Drain()
 
 	// Остатки восстановлений бэкапа — до выбора модуля: откатные копии прежних
 	// версий могли съесть место на /opt, и свой модуль из пакета не встал бы.

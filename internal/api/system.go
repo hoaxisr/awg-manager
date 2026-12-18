@@ -258,8 +258,8 @@ func (h *SystemHandler) RestartDaemon(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, "restart not available", "RESTART_UNAVAILABLE")
 		return
 	}
-	response.Success(w, map[string]string{"status": "restarting"})
 	h.restartFn()
+	response.Success(w, map[string]string{"status": "restarting"})
 }
 
 // Info returns system information.

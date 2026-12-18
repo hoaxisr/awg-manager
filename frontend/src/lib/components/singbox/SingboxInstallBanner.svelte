@@ -4,6 +4,7 @@
 	import { singboxInstallProgress } from '$lib/stores/singboxInstall';
 	import { api } from '$lib/api/client';
 	import { Button, IconButton } from '$lib/components/ui';
+	import { downloadLabel, downloadPercent } from '$lib/utils/downloadProgress';
 	import { formatBytes } from '$lib/utils/format';
 	import { singboxErrorText } from '$lib/utils/singboxError';
 
@@ -13,36 +14,8 @@
 	let dismissedKey = $state<string>('');
 
 	const progress = $derived($singboxInstallProgress);
-	const phaseLabel = $derived.by(() => {
-		const p = progress;
-		if (!p) return '';
-		switch (p.phase) {
-			case 'download':
-				if (p.total > 0) {
-					const pct = Math.min(100, Math.round((p.downloaded / p.total) * 100));
-					return m.settings_integrations_phase_downloading_pct({ pct, downloaded: formatBytes(p.downloaded), total: formatBytes(p.total) });
-				}
-				return m.settings_integrations_phase_downloading({ downloaded: formatBytes(p.downloaded) });
-			case 'activate':
-				return m.settings_integrations_phase_installing();
-			case 'stop':
-				return m.settings_integrations_phase_stopping();
-			case 'start':
-				return m.settings_integrations_phase_starting();
-			case 'done':
-				return m.common_done();
-			case 'error':
-				return p.error ? m.settings_integrations_phase_error_detail({ error: p.error }) : m.common_error();
-			default:
-				return '';
-		}
-	});
-	const progressPct = $derived.by(() => {
-		const p = progress;
-		if (!p || p.phase !== 'download' || p.total <= 0) return null;
-		return Math.min(100, Math.round((p.downloaded / p.total) * 100));
-	});
-
+	const phaseLabel = $derived(downloadLabel(progress));
+	const progressPct = $derived(downloadPercent(progress));
 	const STORAGE_KEY = 'awgm:singbox-banner-dismissed';
 
 	// Signature changes when install/proxyComponent/features state
@@ -51,10 +24,11 @@
 	// dismissed.
 	let signature = $derived.by(() => {
 		const s = $singboxStatus.data;
-		if (!s) return '';
+		if (!s || s.removalPending) return '';
 		if (s.installState === 'missing_no_space') {
 			return `missing-no-space:${s.requiredBytes ?? 0}:${s.freeBytes ?? 0}`;
 		}
+		if (s.syncPending) return 'sync';
 		if (!s.installed) return 'not-installed';
 		if (!s.proxyComponent) return 'no-proxy-component';
 		if (s.installState === 'outdated_no_space') {
@@ -80,14 +54,15 @@
 		dismissedKey = signature;
 	}
 
-	async function install(): Promise<void> {
+	async function install(syncId?: string): Promise<void> {
 		installing = true;
 		error = null;
 		try {
-			const fresh = await api.singboxInstall();
+			const fresh = await api.singboxInstall(syncId);
 			singboxStatus.applyMutationResponse(fresh);
 		} catch (e) {
 			error = singboxErrorText(e);
+			if (singboxStatus.refetch) void singboxStatus.refetch()?.catch(() => {});
 		} finally {
 			installing = false;
 		}
@@ -101,13 +76,23 @@
 			singboxStatus.applyMutationResponse(fresh);
 		} catch (e) {
 			error = singboxErrorText(e);
+			if (singboxStatus.refetch) void singboxStatus.refetch().catch(() => {});
 		} finally {
 			updating = false;
 		}
 	}
 </script>
 
-{#if visible && issue === 'not-installed'}
+{#if visible && issue === 'sync'}
+	<div class="banner banner-stack">
+		{#if $singboxStatus.data?.syncId}
+			<Button size="sm" onclick={() => install($singboxStatus.data?.syncId ?? '')} loading={installing} disabled={$singboxStatus.data?.installBusy || installing || (!!progress && !['done', 'error'].includes(progress.phase))}>{m.singbox_sync_pending()}</Button>
+		{:else}
+			<span>{m.singbox_sync_missing_id()}</span>
+		{/if}
+		{#if error}<div class="error" role="alert">{uiText(error)}</div>{/if}
+	</div>
+{:else if visible && issue === 'not-installed'}
 	<div class="banner banner-stack">
 		<div class="banner-row">
 			<div class="text">
@@ -115,8 +100,8 @@
 				<span>{m.singbox_banner_not_installed_desc()}</span>
 				<span class="hint">{m.singbox_banner_not_installed_hint()}</span>
 			</div>
-			{#if !progress}
-				<Button variant="primary" size="sm" onclick={install} loading={installing}>
+			{#if !progress && !$singboxStatus.data?.installBusy}
+				<Button variant="primary" size="sm" onclick={() => install()} loading={installing}>
 					{installing ? m.settings_integrations_installing() : m.settings_integrations_install()}
 				</Button>
 			{/if}
@@ -167,7 +152,7 @@
 					{/if}
 				</span>
 			</div>
-			{#if !progress}
+			{#if !progress && !$singboxStatus.data?.installBusy}
 				<Button variant="primary" size="sm" onclick={update} loading={updating} disabled={updating}>
 					{updating ? m.settings_integrations_updating() : m.singbox_banner_update_btn()}
 				</Button>

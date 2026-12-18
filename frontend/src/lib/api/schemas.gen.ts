@@ -1892,11 +1892,18 @@ const api_SingboxRouterWANInterfacesListResponse: v.GenericSchema = v.looseObjec
 });
 
 const api_SingboxStatusData: v.GenericSchema = v.looseObject({
+	removalPending: v.optional(v.nullable(v.boolean())),
+	cleanupPending: v.optional(v.nullable(v.boolean())),
+	recoveryAvailable: v.optional(v.nullable(v.boolean())),
+	syncId: v.optional(v.nullable(v.string())),
 	capabilities: v.optional(v.nullable(v.array(v.string()))),
 	currentSha256: v.optional(v.nullable(v.string())),
 	currentVersion: v.optional(v.nullable(v.string())),
 	features: v.optional(v.nullable(v.array(v.string()))),
 	freeBytes: v.optional(v.nullable(v.number())),
+	syncPending: v.optional(v.nullable(v.boolean())),
+	progress: v.optional(v.nullable(v.lazy(() => events_SingboxInstallProgressEvent))),
+	installBusy: v.optional(v.nullable(v.boolean())),
 	installState: v.optional(v.nullable(v.string())),
 	installed: v.optional(v.nullable(v.boolean())),
 	lastError: v.optional(v.nullable(v.string())),
@@ -2602,6 +2609,8 @@ const api_TunnelsAllSnapshotData: v.GenericSchema = v.looseObject({
 });
 
 const api_UpdateApplyData: v.GenericSchema = v.looseObject({
+	operationId: v.optional(v.nullable(v.string())),
+	version: v.optional(v.nullable(v.string())),
 	status: v.optional(v.nullable(v.string())),
 });
 
@@ -2616,6 +2625,8 @@ const api_UpdateCheckResponse: v.GenericSchema = v.looseObject({
 });
 
 const api_UpdateInfoData: v.GenericSchema = v.looseObject({
+	upgradeId: v.optional(v.nullable(v.string())),
+	candidateId: v.optional(v.nullable(v.string())),
 	available: v.optional(v.nullable(v.boolean())),
 	checkedAt: v.optional(v.nullable(v.string())),
 	checking: v.optional(v.nullable(v.boolean())),
@@ -2626,6 +2637,8 @@ const api_UpdateInfoData: v.GenericSchema = v.looseObject({
 	upgradeError: v.optional(v.nullable(v.string())),
 	upgradeErrorAt: v.optional(v.nullable(v.string())),
 	upgradeErrorHint: v.optional(v.nullable(v.string())),
+	progress: v.optional(v.nullable(v.lazy(() => events_UpdateProgressEvent))),
+	upgrading: v.optional(v.nullable(v.boolean())),
 });
 
 const api_UpdateSettingsDTO: v.GenericSchema = v.looseObject({
@@ -2842,6 +2855,27 @@ const diagnostics_DNSUpstream: v.GenericSchema = v.looseObject({
 	sni: v.optional(v.nullable(v.string())),
 });
 
+const events_SingboxInstallProgressEvent: v.GenericSchema = v.looseObject({
+	operationId: v.optional(v.nullable(v.string())),
+	sequence: v.optional(v.nullable(v.number())),
+	retryUntil: v.optional(v.nullable(v.number())),
+	phase: v.optional(v.nullable(v.string())),
+	downloaded: v.optional(v.nullable(v.number())),
+	total: v.optional(v.nullable(v.number())),
+	op: v.optional(v.nullable(v.string())),
+	error: v.optional(v.nullable(v.string())),
+	retryDelayMs: v.optional(v.nullable(v.number())),
+});
+
+const events_UpdateProgressEvent: v.GenericSchema = v.looseObject({
+	operationId: v.optional(v.nullable(v.string())),
+	sequence: v.optional(v.nullable(v.number())),
+	retryUntil: v.optional(v.nullable(v.number())),
+	phase: v.optional(v.nullable(v.string())),
+	downloaded: v.optional(v.nullable(v.number())),
+	total: v.optional(v.nullable(v.number())),
+});
+
 const files_Entry: v.GenericSchema = v.looseObject({
 	isDir: v.optional(v.nullable(v.boolean())),
 	modTime: v.optional(v.nullable(v.string())),
@@ -2852,14 +2886,30 @@ const files_Entry: v.GenericSchema = v.looseObject({
 });
 
 const fircpkg_OpStatus: v.GenericSchema = v.looseObject({
+	keepChoiceId: v.optional(v.nullable(v.string())),
+	download: v.optional(v.nullable(v.lazy(() => httpdownload_Failure))),
+	stage: v.optional(v.nullable(v.string())),
+	pending: v.optional(v.nullable(v.boolean())),
 	busy: v.optional(v.nullable(v.boolean())),
 	busyAction: v.optional(v.nullable(v.string())),
 	error: v.optional(v.nullable(v.string())),
 	progress: v.optional(v.nullable(v.number())),
 });
 
+const httpdownload_Failure: v.GenericSchema = v.looseObject({
+	reason: v.optional(v.nullable(v.string())),
+	downloaded: v.optional(v.nullable(v.number())),
+	total: v.optional(v.nullable(v.number())),
+	retained: v.optional(v.nullable(v.string())),
+	retryable: v.optional(v.nullable(v.boolean())),
+	retryAfterSeconds: v.optional(v.nullable(v.number())),
+	httpStatus: v.optional(v.nullable(v.number())),
+});
+
 const install_Status: v.GenericSchema = v.looseObject({
 	binariesPresent: v.optional(v.nullable(v.boolean())),
+	clearBlocked: v.optional(v.nullable(v.boolean())),
+	hasDownload: v.optional(v.nullable(v.boolean())),
 	installAvailable: v.optional(v.nullable(v.boolean())),
 	installVersion: v.optional(v.nullable(v.string())),
 	installedVersion: v.optional(v.nullable(v.string())),
@@ -3459,6 +3509,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /mcp/keys/create": v.lazy(() => api_McpKeyCreatedResponse),
 	"POST /mcp/keys/revoke": v.lazy(() => api_McpKeyRevokedResponse),
 	"POST /obfuscator/install": v.lazy(() => api_ObfuscatorInstallResponse),
+	"POST /obfuscator/install/clear": v.lazy(() => api_ObfuscatorInstallResponse),
 	"POST /obfuscator/install/uninstall": v.lazy(() => api_ObfuscatorInstallResponse),
 	"POST /pingcheck/check-now": v.lazy(() => api_APIEnvelope),
 	"POST /pingcheck/logs/clear": v.lazy(() => api_APIEnvelope),

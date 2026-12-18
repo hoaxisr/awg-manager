@@ -1132,6 +1132,7 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 		oh := s.obfuscatorInstallHandler
 		mux.HandleFunc("/api/obfuscator/install/status", h.guarded(oh.Status))
 		mux.HandleFunc("/api/obfuscator/install", h.guarded(oh.Install))
+		mux.HandleFunc("/api/obfuscator/install/clear", h.guarded(oh.ClearDownload))
 		mux.HandleFunc("/api/obfuscator/install/uninstall", h.guarded(oh.Uninstall))
 	}
 

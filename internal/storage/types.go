@@ -8,8 +8,10 @@ import (
 
 // Settings represents /opt/etc/awg-manager/settings.json
 type Settings struct {
-	SchemaVersion int  `json:"schemaVersion,omitempty"`
-	AuthEnabled   bool `json:"authEnabled"`
+	FircChoiceRevision uint64 `json:"fircChoiceRevision,omitempty"`
+	FircAdoptionID     string `json:"fircAdoptionId,omitempty"`
+	SchemaVersion      int    `json:"schemaVersion,omitempty"`
+	AuthEnabled        bool   `json:"authEnabled"`
 	// ApiKey is an opaque secret accepted in place of a session cookie via
 	// `Authorization: Bearer <key>` header. Empty disables key-based access
 	// (session is still required when AuthEnabled). Generated client-side

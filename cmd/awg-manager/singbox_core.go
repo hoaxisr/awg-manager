@@ -293,14 +293,10 @@ func (a *app) setupSingboxRuntime() {
 
 			// Stream sing-box install/update lifecycle over SSE so the UI
 			// can render a live progress bar instead of a blocking spinner.
-			a.singboxOp.SetInstallProgressReporter(func(op, phase string, downloaded, total int64, errMsg string) {
-				a.eventBus.Publish("singbox:install-progress", events.SingboxInstallProgressEvent{
-					Op:         op,
-					Phase:      phase,
-					Downloaded: downloaded,
-					Total:      total,
-					Error:      errMsg,
-				})
+			a.singboxOp.SetInstallProgressReporter(func(op, phase string, downloaded, total int64, errMsg string, delayMs int64) {
+				if frame := a.singboxOp.InstallFrame(); frame != nil {
+					a.eventBus.Publish("singbox:install-progress", *frame)
+				}
 			})
 
 		}

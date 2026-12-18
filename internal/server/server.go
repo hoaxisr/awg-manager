@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"github.com/hoaxisr/awg-manager/internal/maintenance"
 	"io"
 	"io/fs"
 	"mime"
@@ -184,6 +185,9 @@ type Server struct {
 	ipv4RunningHook func(string)
 
 	// Restart lifecycle
+	restartExec   func(string, []string, []string) error
+	exitMu        sync.Mutex
+	stopping      bool
 	restartOnce   sync.Once  // prevents multiple restart goroutines
 	hooksMu       sync.Mutex // пишет проводка, читает горутина рестарта
 	shutdownHooks []func()   // cleanup functions called before syscall.Exec
@@ -634,6 +638,10 @@ func (s *Server) Start() error {
 
 // Shutdown gracefully shuts down the server.
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.exitMu.Lock()
+	s.stopping = true
+	s.exitMu.Unlock()
+	maintenance.Default.Drain()
 	s.listen.mu.Lock()
 	if s.listen.healStop != nil {
 		close(s.listen.healStop)
@@ -706,6 +714,7 @@ func (s *Server) shutdownHooksSnapshot() []func() {
 // sync.Once prevents multiple restart goroutines from racing.
 func (s *Server) ScheduleRestart() {
 	s.restartOnce.Do(func() {
+		maintenance.Default.Seal()
 		go func() {
 			s.appLog.Info("restart", "", "restart requested")
 
@@ -715,10 +724,18 @@ func (s *Server) ScheduleRestart() {
 			executable, err := os.Executable()
 			if err != nil {
 				s.appLog.Error("restart", "", "failed to get executable path: "+err.Error())
+				maintenance.Default.Drain()
+				os.Exit(1)
 				return
 			}
 			s.appLog.Info("restart", executable, "restarting daemon")
 
+			maintenance.Default.Drain()
+			s.exitMu.Lock()
+			defer s.exitMu.Unlock()
+			if s.stopping {
+				return
+			}
 			// Run shutdown hooks (stop PingCheck, sessions, log buffer, etc.)
 			if s.warpScout != nil {
 				s.warpScout.Stop()
@@ -727,8 +744,13 @@ func (s *Server) ScheduleRestart() {
 				fn()
 			}
 
-			if err := syscall.Exec(executable, os.Args, os.Environ()); err != nil {
-				s.appLog.Error("restart", "", "exec failed: "+err.Error())
+			execFn := s.restartExec
+			if execFn == nil {
+				execFn = syscall.Exec
+			}
+			if err := execFn(executable, os.Args, os.Environ()); err != nil {
+				fmt.Fprintln(os.Stderr, "restart exec failed:", err)
+				os.Exit(1)
 			}
 		}()
 	})

@@ -7,6 +7,7 @@
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { downloadCause, retainedHint } from '$lib/utils/downloadProgress';
 	import { obfuscatorInstallStatus } from '$lib/stores/obfuscatorInstall';
 	import type { ObfuscatorSubsystem } from '$lib/types';
 	import ObfuscatorBinariesCard from './ObfuscatorBinariesCard.svelte';
@@ -41,7 +42,7 @@
 			await action();
 			notifications.success(okMessage);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : failMessage);
+			notifications.error([e instanceof Error ? downloadCause(e.message) : failMessage, retainedHint(e)].filter(Boolean).join(' '));
 		} finally {
 			busyState[subsystem] = false;
 			await obfuscatorInstallStatus[subsystem].refetch();
@@ -55,12 +56,17 @@
 				key,
 				label,
 				present: st?.binariesPresent === true,
+				hasDownload: st?.hasDownload === true,
+				clearBlocked: st?.clearBlocked === true,
+				recheck: () => void obfuscatorInstallStatus[key].refetch(),
 				installAvailable: st?.installAvailable === true,
 				updateAvailable: st?.updateAvailable === true,
 				installedVersion: st?.installedVersion,
 				installVersion: st?.installVersion,
 				instances: st?.instances ?? 0,
-				busy: busyState[key] === true,
+				busy: busyState[key] === true || st?.installing === true,
+				onclear: () => void run(key, () => api.obfuscatorClearDownload(key),
+					m.settings_obf_clear_done(), m.settings_obf_clear_failed()),
 				oninstall: () =>
 					void run(key, () => api.obfuscatorInstall(key),
 						m.settings_obf_installed({ label }), m.settings_obf_install_failed({ label })),
@@ -70,7 +76,7 @@
 			};
 		// Обфускатор без статуса и без возможности установки — не наша арка:
 		// строка была бы мёртвой.
-		}).filter((row) => row.present || row.installAvailable),
+		}).filter((row) => row.present || row.installAvailable || row.hasDownload),
 	);
 </script>
 

@@ -115,12 +115,17 @@ func downloadByteLimit(freeBytes int64, freeOK bool, fallback, reserve, ratio in
 }
 
 type DownloadFileRequest struct {
-	URL          string
-	DestPath     string
-	Timeout      time.Duration
-	MaxFileBytes int64
-	Mode         os.FileMode
-	Progress     httpdownload.ProgressFn
+	CheckSpace func(int64) error
+
+	ExpectedSHA256 string
+	ExpectedSize   int64
+	OnRetry        func(int64, int64, int64)
+	URL            string
+	DestPath       string
+	Timeout        time.Duration
+	MaxFileBytes   int64
+	Mode           os.FileMode
+	Progress       httpdownload.ProgressFn
 }
 
 type DownloadFileResult struct {
@@ -218,52 +223,92 @@ func isUPXPacked(path string) bool {
 }
 
 // Download fetches the binary to <binaryPath>.tmp and verifies SHA256.
-// On verification failure or HTTP error the tmp file is removed so the
-// caller does not activate corrupted contents. Returns the tmp path on
-// success.
-// Download fetches the binary with optional throttled progress callbacks.
+// A verified candidate survives cancellation. Partial transfers managed by
+// the shared downloader are separate from the activation path.
 // onProgress may be nil when no UI feedback is needed (e.g. early-boot
 // migrations). When provided, it receives cumulative byte counters and
 // the expected total (0 if Content-Length absent).
 func (i *Installer) Download(ctx context.Context, onProgress httpdownload.ProgressFn) (string, error) {
+	return i.DownloadWithRetry(ctx, onProgress, nil)
+}
+
+// DownloadWithRetry also notifies the UI when a transfer is waiting to resume.
+func (i *Installer) DownloadWithRetry(ctx context.Context, onProgress httpdownload.ProgressFn, onRetry func(int64, int64, int64)) (string, error) {
 	tmp := i.binaryPath + ".tmp"
 	if err := os.MkdirAll(filepath.Dir(i.binaryPath), 0755); err != nil {
 		return "", fmt.Errorf("mkdir %s: %w", filepath.Dir(i.binaryPath), err)
 	}
-	_ = os.Remove(tmp)
-
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if ready, e := i.ready(ctx); e != nil {
+		return "", e
+	} else if ready {
+		if free, ok := i.FreeBytes(); ok && free < diskReserveBytes+safetyMargin {
+			return "", i.SpaceFailure(ctx)
+		}
+		return tmp, nil
+	}
 	dl := i.downloader
 	if dl == nil {
 		return "", fmt.Errorf("downloader is not configured")
 	}
 
 	free, freeOK := i.FreeBytes()
-	maxBytes := downloadByteLimit(free, freeOK, binaryMaxBytes, diskReserveBytes, i.compressRatio())
+	maxBytes := downloadByteLimit(free, freeOK, binaryMaxBytes, diskReserveBytes+safetyMargin, i.compressRatio())
+	// Existing bytes already occupy disk. Only credit the same verified identity.
+	if freeOK && free >= diskReserveBytes+safetyMargin {
+		maxBytes += i.partialBytes()
+	}
 
+	if maxBytes <= 0 || i.spec.Size > maxBytes {
+		return "", ErrNoSpace
+	}
 	res, err := dl.DownloadFile(ctx, DownloadFileRequest{
-		URL:          i.spec.URL,
-		DestPath:     tmp,
-		Timeout:      5 * time.Minute,
-		MaxFileBytes: maxBytes,
-		Mode:         0o644,
-		Progress:     onProgress,
+		CheckSpace: func(written int64) error {
+			if free, ok := i.FreeBytes(); ok && i.spec.Size > 0 && free < i.requiredFor(written) {
+				return syscall.ENOSPC
+			}
+			return nil
+		},
+		URL:            i.spec.URL,
+		DestPath:       tmp,
+		Timeout:        httpdownload.ArtifactTimeout,
+		ExpectedSHA256: i.spec.SHA256,
+		ExpectedSize:   i.spec.Size,
+		OnRetry:        onRetry,
+		MaxFileBytes:   maxBytes,
+		Mode:           0o644,
+		Progress:       onProgress,
 	})
 	if err != nil {
-		_ = os.Remove(tmp)
+		// Legacy direct writers own their .tmp; the resumable adapter
+		// only publishes complete files and owns its separate partial.
+		if _, managed := dl.(cacheInspector); !managed {
+			_ = os.Remove(tmp)
+		}
 		if errors.Is(err, syscall.ENOSPC) {
 			return "", fmt.Errorf("download %s: %w: %w", i.spec.URL, ErrNoSpace, err)
 		}
 		return "", fmt.Errorf("download %s: %w", i.spec.URL, err)
 	}
-	got, err := sha256File(tmp)
+	got, err := httpdownload.Digest(ctx, tmp)
 	if err != nil {
-		_ = os.Remove(tmp)
+		if _, managed := dl.(cacheInspector); managed && ctx.Err() != nil {
+			return "", httpdownload.Ready(err, tmp)
+		}
 		return "", fmt.Errorf("sha256 %s: %w", tmp, err)
 	}
 	if !strings.EqualFold(got, i.spec.SHA256) {
 		_ = os.Remove(tmp)
 		i.appLog.Warn("download", i.spec.URL, fmt.Sprintf("sha256 mismatch: got %s, want %s", got, i.spec.SHA256))
 		return "", fmt.Errorf("sha256 mismatch (downloaded %d bytes): got %s, want %s", res.Size, got, i.spec.SHA256)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", httpdownload.Ready(err, tmp)
+	}
+	if err := i.ActivationSpace(tmp); err != nil {
+		return "", err
 	}
 	i.appLog.Info("download", i.spec.URL, fmt.Sprintf("downloaded %d bytes, sha256 verified", res.Size))
 	return tmp, nil
@@ -354,10 +399,24 @@ func (i *Installer) compressRatio() int64 {
 }
 
 // RequiredDiskBytes — сколько свободного места (как его видит statfs) нужно
-// гейту установки: бинарь на диске + safetyMargin + diskReserveBytes.
+// гейту установки: остаток бинаря на диске + safetyMargin + diskReserveBytes.
 // Ровно то число, с которым сравнивает EvaluateInstallState.
 func (i *Installer) RequiredDiskBytes() int64 {
-	return i.spec.Size/i.compressRatio() + safetyMargin + diskReserveBytes
+	return i.requiredFor(i.partialBytes())
+}
+func (i *Installer) requiredFor(written int64) int64 {
+	ratio := i.compressRatio()
+	return (max(0, i.spec.Size-written)+ratio-1)/ratio + safetyMargin + diskReserveBytes
+}
+
+func (i *Installer) partialBytes() int64 {
+	type partialReader interface {
+		PartialBytes(path, sha string, total int64) int64
+	}
+	if dl, ok := i.downloader.(partialReader); ok && i.spec.Size > 0 {
+		return min(i.spec.Size, max(0, dl.PartialBytes(i.binaryPath+".tmp", i.spec.SHA256, i.spec.Size)))
+	}
+	return 0
 }
 
 // EvaluateInstallState reports the install state vs pinned spec, gated by
@@ -380,6 +439,15 @@ func (i *Installer) EvaluateInstallState(currentVersion string) InstallState {
 
 	freeBytes, ok := i.FreeBytes()
 	noSpace := ok && i.spec.Size > 0 && freeBytes < i.RequiredDiskBytes()
+	// Permit an explicit prepare-and-recheck when stale storage may be reclaimed.
+	if noSpace && freeBytes >= diskReserveBytes+safetyMargin {
+		if dl, ok := i.downloader.(cacheInspector); ok && dl.HasStale(i.binaryPath+".tmp", i.spec.SHA256, i.spec.Size) {
+			noSpace = false
+		}
+		if st, e := os.Lstat(i.binaryPath + ".tmp"); e == nil && st.Mode().IsRegular() {
+			noSpace = false
+		}
+	}
 
 	if !installed {
 		if noSpace {
@@ -406,4 +474,61 @@ func sha256File(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+type cacheInspector interface {
+	DiscardStale(string, string, int64) error
+	HasStale(string, string, int64) bool
+}
+
+func (i *Installer) ready(ctx context.Context) (bool, error) {
+	return httpdownload.Candidate(ctx, i.binaryPath+".tmp", i.spec.SHA256, i.spec.Size, binaryMaxBytes)
+}
+
+// Prepare runs under the operator lock, before the final space decision.
+func (i *Installer) Prepare(ctx context.Context) error {
+	path := i.binaryPath + ".tmp"
+	if dl, ok := i.downloader.(cacheInspector); ok {
+		if err := dl.DiscardStale(path, i.spec.SHA256, i.spec.Size); err != nil {
+			return err
+		}
+	}
+	if ready, e := i.ready(ctx); e != nil || ready {
+		return e
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// ActivationSpace applies to both freshly verified and staged candidates.
+func (i *Installer) ActivationSpace(tmp string) error {
+	if free, ok := i.FreeBytes(); ok && free < diskReserveBytes+safetyMargin {
+		return noSpaceReady(tmp)
+	}
+	return nil
+}
+func (i *Installer) SpaceFailure(ctx context.Context) error {
+	if ready, e := i.ready(ctx); e != nil {
+		return e
+	} else if ready {
+		return noSpaceReady(i.binaryPath + ".tmp")
+	}
+	f := &httpdownload.Failure{Cause: ErrNoSpace, Reason: "no_space", Total: i.spec.Size}
+	if n := i.partialBytes(); n > 0 {
+		f.Retained = "partial"
+		f.Downloaded = n
+	}
+	return f
+}
+
+func noSpaceReady(path string) error {
+	e := httpdownload.Ready(ErrNoSpace, path)
+	var f *httpdownload.Failure
+	if errors.As(e, &f) {
+		f.Reason = "no_space"
+		f.Retryable = false
+	}
+	return e
 }

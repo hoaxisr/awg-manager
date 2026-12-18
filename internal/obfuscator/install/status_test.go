@@ -171,3 +171,43 @@ func TestUninstall_FailClosed(t *testing.T) {
 		}
 	})
 }
+
+type reviewCleaner struct{ fakeDownloader }
+
+func (*reviewCleaner) HasRemainder(p string) bool { _, e := os.Stat(p); return e == nil }
+func (*reviewCleaner) DiscardPartial(p string) error {
+	e := os.Remove(p)
+	if os.IsNotExist(e) {
+		return nil
+	}
+	return e
+}
+func TestClearOnlyDownload(t *testing.T) {
+	n := 1
+	s := newTestService(t, Deps{Downloader: &reviewCleaner{}, InstanceCount: func(string) (int, error) { return n, nil }}, "x")
+	const key = "obf-phobos"
+	bin := s.subs[key].bin
+	if e := os.WriteFile(bin+".tmp", []byte("x"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	st, e := s.Status(key)
+	if e != nil || !st.HasDownload || s.ClearDownload(key) == nil {
+		t.Fatal(st, e)
+	}
+	n = 0
+	if e = s.ClearDownload(key); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.ClearDownload(key); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(bin, []byte("x"), 0755); e != nil {
+		t.Fatal(e)
+	}
+	if s.ClearDownload(key) == nil {
+		t.Fatal("stale clear accepted")
+	}
+	if _, e = os.Stat(bin); e != nil {
+		t.Fatal(e)
+	}
+}

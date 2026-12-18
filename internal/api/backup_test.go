@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"github.com/hoaxisr/awg-manager/internal/maintenance"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -347,5 +348,36 @@ func TestBackupSnapshot_DeletePublishesInvalidation(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("нет события об удалении снимка")
+	}
+}
+
+func TestRestoreExcludesPackageChanges(t *testing.T) {
+	bh := newBackupHarness(t, nil)
+	maintenance.Configure(bh.dataDir)
+	defer func() { maintenance.Default = nil }()
+	ctx, release, e := maintenance.Default.Begin(context.Background(), true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	data := archiveOf(t, `{"schemaVersion":42}`)
+	apply := func() int {
+		w := httptest.NewRecorder()
+		bh.h.Import(w, backupUpload(t, "backup.tar.gz", data))
+		return w.Code
+	}
+	for range 2 {
+		if apply() != 409 || len(bh.events) != 0 {
+			t.Fatal(bh.events)
+		}
+		if e = maintenance.Commit(ctx); e != nil {
+			t.Fatal(e)
+		}
+	}
+	release()
+	if got := apply(); got != 200 {
+		t.Fatal(got)
+	}
+	if _, _, e = maintenance.Default.Begin(context.Background(), true); e == nil {
+		t.Fatal("restore restart window")
 	}
 }

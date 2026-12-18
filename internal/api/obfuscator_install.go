@@ -103,11 +103,43 @@ func (h *ObfuscatorInstallHandler) Install(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if _, err := h.svc.EnsureInstalled(r.Context(), sub); err != nil {
-		response.Error(w, err.Error(), "OBFUSCATOR_INSTALL_FAILED")
+		writeDownloadFailure(w, http.StatusBadRequest, err, "OBFUSCATOR_INSTALL_FAILED")
 		return
 	}
 	h.invalidated("install")
 	response.Success(w, ObfuscatorInstallMessage{Message: "installed"})
+}
+
+// ClearDownload обслуживает POST /api/obfuscator/install/clear.
+//
+//	@Summary		Очистить незавершённую загрузку обфускатора
+//	@Description	Отклоняется, пока существует хоть один туннель с этим обфускатором, включая выключенные.
+//	@Tags			obfuscator
+//	@Accept			json
+//	@Produce		json
+//	@Security		CookieAuth
+//	@Param			request	body		ObfuscatorInstallRequest	true	"Подсистема"
+//	@Success		200		{object}	ObfuscatorInstallResponse
+//	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		405		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
+//	@Router			/obfuscator/install/clear [post]
+func (h *ObfuscatorInstallHandler) ClearDownload(w http.ResponseWriter, r *http.Request) {
+	sub, ok := h.decodePost(w, r)
+	if !ok {
+		return
+	}
+	cleaner, ok := h.svc.(interface{ ClearDownload(string) error })
+	if !ok {
+		response.Error(w, "cleanup unavailable", "OBFUSCATOR_CLEAR_FAILED")
+		return
+	}
+	if e := cleaner.ClearDownload(sub); e != nil {
+		response.ErrorWithStatus(w, http.StatusConflict, e.Error(), "OBFUSCATOR_CLEAR_FAILED")
+		return
+	}
+	h.invalidated("clear")
+	response.Success(w, ObfuscatorInstallMessage{Message: "cleared"})
 }
 
 // Uninstall обслуживает POST /api/obfuscator/install/uninstall.

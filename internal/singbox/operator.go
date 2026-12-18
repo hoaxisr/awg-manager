@@ -254,6 +254,7 @@ type Operator struct {
 	// publish install/update lifecycle events over SSE. When nil, all
 	// reports are silently dropped (used by unit tests).
 	installProgress InstallProgressFn
+	installFrame    atomic.Pointer[events.SingboxInstallProgressEvent]
 
 	// versionProbeMu guards the in-memory version cache filled by
 	// resolveVersionLocked. Cache key is versionProbeFingerprint =
@@ -648,7 +649,7 @@ func (o *Operator) SetInstaller(inst *installer.Installer) { o.inst = inst }
 // op is "install" or "update". phase is one of "download", "activate",
 // "stop", "start", "done", "error". Byte counters are populated only
 // for the download phase. errMsg is set only for "error".
-type InstallProgressFn func(op, phase string, downloaded, total int64, errMsg string)
+type InstallProgressFn func(op, phase string, downloaded, total int64, errMsg string, delayMs int64)
 
 // SetInstallProgressReporter wires a callback that receives Install/Update
 // lifecycle events. Optional — nil is safe (no reporting). The daemon

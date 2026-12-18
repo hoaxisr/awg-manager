@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// ArtifactTimeout bounds the entire operation, including retries.
+const ArtifactTimeout = 3 * time.Hour
+
 // emitDuration throttles periodic progress callbacks to avoid SSE spam.
 const (
 	emitDuration = 200 * time.Millisecond
