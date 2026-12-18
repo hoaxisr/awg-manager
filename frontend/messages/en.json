@@ -103,6 +103,7 @@
 	"format_duration_minutes": "{minutes} min",
 	"format_duration_hours": "{hours} h {minutes} min",
 	"format_duration_days": "{days} d {hours} h",
+	"format_uptime_days": "{d} d {hms}",
 	"format_per_second": "{value}/s",
 	"format_bitrate_bit": "bit/s",
 	"format_bitrate_kbit": "kbit/s",

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
 import { applySystemStats, systemStats } from './systemStats';
 
-const base = { memTotalKb: 245760, memAvailableKb: 81920, daemonRssKb: 31248, uptimeSec: 90000, daemonUptimeSec: 3600 };
+const base = { memTotalKb: 245760, memAvailableKb: 81920, daemonRssKb: 31248, uptimeSec: 90000, daemonUptimeSec: 3600, cpuHistory: [], memUsedHistoryKb: [], rssHistoryKb: [] };
 
 beforeEach(() => systemStats.set(null));
 

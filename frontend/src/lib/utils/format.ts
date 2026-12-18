@@ -67,6 +67,17 @@ export function formatDuration(seconds: number): string {
 }
 
 /**
+ * Uptime as a clock: "19:46:08"; from one day on — "3 d 04:12:00"
+ */
+export function formatUptimeClock(sec: number): string {
+    const t = Math.max(0, Math.floor(sec));
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const hms = `${pad(Math.floor((t % 86400) / 3600))}:${pad(Math.floor((t % 3600) / 60))}:${pad(t % 60)}`;
+    const d = Math.floor(t / 86400);
+    return d > 0 ? m.format_uptime_days({ d, hms }) : hms;
+}
+
+/**
  * Calculate seconds elapsed since an ISO timestamp
  */
 export function secondsSince(isoTimestamp: string): number {

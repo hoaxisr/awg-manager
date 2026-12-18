@@ -6,6 +6,7 @@ import {
 	formatDuration,
 	formatRelativeTime,
 	formatRelativeTimeParts,
+	formatUptimeClock,
 } from './format';
 import { locale } from '$lib/i18n';
 
@@ -146,5 +147,17 @@ describe('форматы даты и времени следуют языку и
 		locale.set('en');
 		expect(formatDate(ts)).toContain('/');
 		expect(formatDate(ts)).not.toBe(ru);
+	});
+});
+
+describe('formatUptimeClock', () => {
+	it('до суток — часы:минуты:секунды', () => {
+		expect(formatUptimeClock(71168)).toBe('19:46:08');
+	});
+
+	it('от суток — с днями', () => {
+		expect(formatUptimeClock(3 * 86400 + 4 * 3600 + 12 * 60)).toBe('3 д 04:12:00');
+		locale.set('en');
+		expect(formatUptimeClock(3 * 86400 + 4 * 3600 + 12 * 60)).toBe('3 d 04:12:00');
 	});
 });
