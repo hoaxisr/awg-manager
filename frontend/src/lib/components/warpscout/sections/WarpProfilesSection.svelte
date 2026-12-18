@@ -100,21 +100,23 @@
 			controlled
 			onchange={(mode) => void saveWith((c) => setProfileMode(c, mode))}
 		/>
-		<span class="field-label-row">
-			<label class="check-row">
-				<input
-					type="checkbox"
-					checked={config.autoRename !== false}
-					disabled={st.saving}
-					onchange={changeAutoRename}
-				/>
-				{m.warpscout_autorename_toggle()}
-			</label>
-			<FieldHint
-				text={m.warpscout_autorename_tip()}
-				ariaLabel={m.ui_field_help_aria({ label: m.warpscout_autorename_toggle() })}
+		<!-- «?» — сразу за текстом подписи: подпись строчная, а не блок во всю строку. -->
+		<div class="check-row">
+			<input
+				id="warp-autorename"
+				type="checkbox"
+				checked={config.autoRename !== false}
+				disabled={st.saving}
+				onchange={changeAutoRename}
 			/>
-		</span>
+			<span class="check-text">
+				<label for="warp-autorename">{m.warpscout_autorename_toggle()}</label>
+				<FieldHint
+					text={m.warpscout_autorename_tip()}
+					ariaLabel={m.ui_field_help_aria({ label: m.warpscout_autorename_toggle() })}
+				/>
+			</span>
+		</div>
 
 		<div class="kv-actions">
 			<Button onclick={() => (editing = null)}>{m.freevpn_add_profile()}</Button>
@@ -254,13 +256,21 @@
 		min-height: 34px;
 		font-size: 14px;
 		color: var(--color-text-primary);
-		cursor: pointer;
 	}
 	.check-row input {
+		flex-shrink: 0;
 		width: 16px;
 		height: 16px;
 		margin: 0;
 		accent-color: var(--color-accent);
+		cursor: pointer;
+	}
+	.check-text label {
+		display: inline;
+		margin: 0;
+		font: inherit;
+		color: inherit;
+		cursor: pointer;
 	}
 	.col-toggle,
 	.col-menu {
@@ -330,20 +340,22 @@
 		background: var(--color-bg-tertiary);
 	}
 
-	/* Телефон — как у TunnelTable: [переключатель | две линии | ⋮]. Линия 1 — профиль
-	   и состояние (с сообщением сторожа), линия 2 — туннель и endpoint узла; пинг
-	   и серия проверок — в окне профиля. */
+	/* Телефон — как у TunnelTable: [переключатель | строки | ⋮]. Строка 1 — профиль
+	   и состояние (с сообщением сторожа), строка 2 — туннель, строка 3 — endpoint
+	   узла целиком: адрес внутри не переносится. Пинг и серия проверок — в окне
+	   профиля. */
 	@media (max-width: 760px) {
 		.col-ping,
 		.col-checks,
-		.node-sub {
+		.sub.node-sub {
 			display: none;
 		}
 		tbody tr {
-			grid-template-columns: auto minmax(0, 3fr) minmax(0, 2fr) auto;
+			grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
 			grid-template-areas:
 				'toggle name state menu'
-				'toggle tunnel node menu';
+				'toggle tunnel tunnel menu'
+				'toggle node node menu';
 		}
 		.col-toggle {
 			grid-area: toggle;
@@ -365,8 +377,9 @@
 		.col-node {
 			grid-area: node;
 			min-width: 0;
-			overflow-wrap: anywhere;
-			text-align: right;
+			overflow: hidden;
+			white-space: nowrap;
+			text-overflow: ellipsis;
 		}
 		.col-node .mono {
 			font-size: 12px;
@@ -374,7 +387,7 @@
 		.col-state {
 			grid-area: state;
 			min-width: 0;
-			overflow-wrap: anywhere;
+			overflow-wrap: break-word;
 			text-align: right;
 		}
 		.col-menu {

@@ -222,6 +222,12 @@ describe('WarpProfilesSection', () => {
 	it('hides the auto-rename explanation behind «?»', async () => {
 		await mount();
 		expect(screen.getByLabelText<HTMLInputElement>(m.warpscout_autorename_toggle()).closest('[title]')).toBeNull();
+		// «?» стоит сразу за текстом подписи, а не у правого края строки.
+		const caption = [...document.querySelectorAll('label')].find((l) => l.textContent?.trim() === m.warpscout_autorename_toggle());
+		expect(caption?.nextElementSibling?.classList.contains('param-help')).toBe(true);
+		// Подпись — только текст (переключатель отдельно), иначе блок подписи тянется на всю строку.
+		expect(caption?.querySelector('input')).toBeNull();
+		expect(caption?.parentElement?.tagName).toBe('SPAN');
 		await expectFieldHelp(m.warpscout_autorename_toggle(), m.warpscout_autorename_tip());
 	});
 
@@ -432,13 +438,17 @@ describe('WarpProfilesSection', () => {
 		expect(areas).toContain('state');
 	});
 
-	it('on a phone lets long state and endpoint text wrap instead of widening the columns', () => {
+	it('on a phone gives the endpoint its own unbroken line and lets the watch message wrap', () => {
 		const block = phoneBlock(sectionSource);
-		for (const cls of ['col-state', 'col-node']) {
-			const rule = new RegExp(`\\.${cls}\\s*\\{([^}]*)\\}`).exec(block)?.[1] ?? '';
-			expect(rule).toContain('min-width: 0');
-			expect(rule).toContain('overflow-wrap: anywhere');
-		}
-		expect(/grid-template-columns:([^;]*);/.exec(block)?.[1].trim()).toBe('auto minmax(0, 3fr) minmax(0, 2fr) auto');
+		const rule = (cls: string) => new RegExp(`\\.${cls}\\s*\\{([^}]*)\\}`).exec(block)?.[1] ?? '';
+		// Адрес узла не переносится внутри: своя строка во всю ширину, обрезка многоточием.
+		expect(phoneAreas(sectionSource)).toMatch(/'toggle node node menu'/);
+		expect(rule('col-node')).toContain('white-space: nowrap');
+		expect(rule('col-node')).toContain('text-overflow: ellipsis');
+		expect(rule('col-node')).not.toContain('overflow-wrap');
+		// Сообщение сторожа переносится по словам и не распирает колонку.
+		expect(rule('col-state')).toContain('min-width: 0');
+		expect(rule('col-state')).toContain('overflow-wrap: break-word');
+		expect(/grid-template-columns:([^;]*);/.exec(block)?.[1].trim()).toBe('auto minmax(0, 1fr) minmax(0, 1fr) auto');
 	});
 });
