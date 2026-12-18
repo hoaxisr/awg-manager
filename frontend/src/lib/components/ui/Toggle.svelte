@@ -15,7 +15,7 @@
         disabled?: boolean;
         label?: string;
         hint?: string;
-        /** Пояснение за значком «?» после подписи (как в интерфейсе роутера). */
+        /** Пояснение за значком «?» после подписи (как в интерфейсе роутера); без подписи — сразу за переключателем. */
         help?: string;
         /** Accessible name for the checkbox input — for toggles without a visible label. */
         ariaLabel?: string;
@@ -151,6 +151,8 @@
             <span class="toggle-slider"></span>
         {/if}
     </label>
+    <!-- Без видимой подписи «?» стоит сразу за переключателем и называет его по ariaLabel. -->
+    {#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label: ariaLabel })} />{/if}
 {/if}
 
 <style>

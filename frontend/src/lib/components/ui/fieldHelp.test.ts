@@ -39,6 +39,14 @@ describe('field help («?» at the label)', () => {
 		expect(screen.getByLabelText<HTMLInputElement>('Автопилот').checked).toBe(false);
 	});
 
+	it('Toggle without a visible label still shows its help behind «?»', async () => {
+		const onchange = vi.fn();
+		render(Toggle, { checked: false, ariaLabel: 'Автопилот', help: HELP, onchange });
+		await expectHelpBehindButton('Автопилот');
+		expect(onchange).not.toHaveBeenCalled();
+		expect(screen.getByLabelText<HTMLInputElement>('Автопилот').checked).toBe(false);
+	});
+
 	it('RadioGroup: help sits behind «?», the group keeps its caption as name', async () => {
 		render(RadioGroup, {
 			label: 'Режим',
