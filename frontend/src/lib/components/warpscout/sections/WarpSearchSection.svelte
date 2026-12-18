@@ -5,8 +5,8 @@
 	import { Badge, Button, Input, RadioGroup } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpExportRequest, WarpHit, WarpScanStatus } from '$lib/types/warpscout';
-	import WarpCreateDrawer from '../drawers/WarpCreateDrawer.svelte';
-	import WarpSwapDrawer from '../drawers/WarpSwapDrawer.svelte';
+	import WarpCreateEditor from '../editors/WarpCreateEditor.svelte';
+	import WarpSwapEditor from '../editors/WarpSwapEditor.svelte';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import WarpFiltersEditor from '../WarpFiltersEditor.svelte';
 	import WarpHitsTable from '../WarpHitsTable.svelte';
@@ -294,9 +294,9 @@
 	</section>
 
 	{#if createHit}
-		<WarpCreateDrawer {st} hit={createHit} onclose={() => (createHit = null)} />
+		<WarpCreateEditor {st} hit={createHit} onclose={() => (createHit = null)} />
 	{:else if swapHit}
-		<WarpSwapDrawer {st} hit={swapHit} onclose={() => (swapHit = null)} />
+		<WarpSwapEditor {st} hit={swapHit} onclose={() => (swapHit = null)} />
 	{/if}
 {/if}
 

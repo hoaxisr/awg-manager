@@ -6,7 +6,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpProfile } from '$lib/types/warpscout';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
-	import WarpProfileEditor from '../WarpProfileEditor.svelte';
+	import WarpProfileForm from '../WarpProfileForm.svelte';
 	import WarpProfileStatsPanel from '../WarpProfileStats.svelte';
 	import {
 		countryFlag,
@@ -122,7 +122,7 @@
 	locked={st.saving || askResetStats}
 	{onclose}
 >
-	<WarpProfileEditor
+	<WarpProfileForm
 		bind:profile={draft}
 		targets={st.targets}
 		idPrefix="profile-drawer"

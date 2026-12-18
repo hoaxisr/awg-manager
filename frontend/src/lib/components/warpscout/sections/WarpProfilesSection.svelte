@@ -3,7 +3,7 @@
 	import { Badge, Button, ConfirmModal, FieldHint, RadioGroup, RowMenu, RowMenuItem, Toggle } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpConfig, WarpProfileMode } from '$lib/types/warpscout';
-	import WarpProfileDrawer from '../drawers/WarpProfileDrawer.svelte';
+	import WarpProfileEditor from '../editors/WarpProfileEditor.svelte';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import {
 		buildSparkBars,
@@ -231,7 +231,7 @@
 	</section>
 
 	{#if editing !== undefined}
-		<WarpProfileDrawer {st} profileId={editing} onclose={() => (editing = undefined)} />
+		<WarpProfileEditor {st} profileId={editing} onclose={() => (editing = undefined)} />
 	{/if}
 
 	<ConfirmModal

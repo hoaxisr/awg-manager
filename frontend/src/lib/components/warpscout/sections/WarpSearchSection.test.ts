@@ -47,7 +47,7 @@ vi.mock('$app/navigation', () => ({ goto: nav.goto }));
 
 import { createFreeVpnState, type FreeVpnState } from '../freeVpnState.svelte';
 import WarpSearchSection from './WarpSearchSection.svelte';
-import { expectDrawerDescription, expectFieldHelp } from '../fieldHelp.test-helper';
+import { expectEditorDescription, expectFieldHelp } from '../fieldHelp.test-helper';
 
 const ACCOUNT: WarpAccount = {
 	id: 'dev-1',
@@ -686,7 +686,7 @@ describe('WarpSearchSection', () => {
 
 		it('describes the drawer and hides field explanations behind «?»', async () => {
 			await openCreate(viaWarp());
-			expectDrawerDescription(m.warpscout_modal_create_title(), m.freevpn_drawer_desc_create());
+			expectEditorDescription(m.warpscout_modal_create_title(), m.freevpn_drawer_desc_create());
 			await expectFieldHelp(m.warpscout_modal_via_label(), m.warpscout_modal_via_hint({ name: 'WARP HEL' }));
 			await expectFieldHelp(m.warpscout_reuse_acct_create(), m.warpscout_reuse_acct_hint());
 			expect(drawer().querySelector('.toggle-spinner-slot')).toBeNull();
@@ -736,7 +736,7 @@ describe('WarpSearchSection', () => {
 			);
 			await fireEvent.click(btn(m.freevpn_hit_swap()));
 			await screen.findByRole('dialog', { name: m.warpscout_modal_swap_title() });
-			expectDrawerDescription(m.warpscout_modal_swap_title(), m.freevpn_drawer_desc_swap());
+			expectEditorDescription(m.warpscout_modal_swap_title(), m.freevpn_drawer_desc_swap());
 			// Лёгкое окно: одна колонка, обычная ширина.
 			expect(drawer().querySelector('.editor-cols')).toBeNull();
 			expect(drawer().querySelectorAll('.editor-col')).toHaveLength(1);

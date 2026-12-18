@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { Badge, Button } from '$lib/components/ui';
-	import WarpObfuscationDrawer from '../drawers/WarpObfuscationDrawer.svelte';
+	import WarpObfuscationEditor from '../editors/WarpObfuscationEditor.svelte';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import {
 		LIMITS,
@@ -90,6 +90,6 @@
 	</section>
 
 	{#if editing}
-		<WarpObfuscationDrawer {st} onclose={() => (editing = false)} />
+		<WarpObfuscationEditor {st} onclose={() => (editing = false)} />
 	{/if}
 {/if}

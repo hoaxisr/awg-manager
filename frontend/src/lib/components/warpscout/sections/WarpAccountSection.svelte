@@ -3,9 +3,9 @@
 	import { m } from '$lib/i18n';
 	import { Badge, Button, ConfirmModal } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
-	import WarpAccountAltDrawer from '../drawers/WarpAccountAltDrawer.svelte';
-	import WarpAddressDrawer from '../drawers/WarpAddressDrawer.svelte';
-	import WarpLicenseDrawer from '../drawers/WarpLicenseDrawer.svelte';
+	import WarpAccountAltEditor from '../editors/WarpAccountAltEditor.svelte';
+	import WarpAddressEditor from '../editors/WarpAddressEditor.svelte';
+	import WarpLicenseEditor from '../editors/WarpLicenseEditor.svelte';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import { formatTime, shortId, warpErrorMessage } from '../warpscoutUi';
 
@@ -133,7 +133,7 @@
 </section>
 
 {#if drawer === 'address' && account}
-	<WarpAddressDrawer
+	<WarpAddressEditor
 		{account}
 		targets={st.targets}
 		usedIpv4={ws?.usedIpv4 ?? []}
@@ -141,9 +141,9 @@
 		onchanged={() => st.reload()}
 	/>
 {:else if drawer === 'license' && account}
-	<WarpLicenseDrawer {account} onclose={() => (drawer = null)} onchanged={() => st.reload()} />
+	<WarpLicenseEditor {account} onclose={() => (drawer = null)} onchanged={() => st.reload()} />
 {:else if drawer === 'alt'}
-	<WarpAccountAltDrawer
+	<WarpAccountAltEditor
 		hasExistingAccount={!!account}
 		accountKeyInUseBy={inUseBy}
 		accountKeyCheckError={checkError}

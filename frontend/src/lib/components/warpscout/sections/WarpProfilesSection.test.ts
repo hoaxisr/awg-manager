@@ -13,7 +13,7 @@ import type {
 } from '$lib/types/warpscout';
 import { defaultFilters, formatTime, humanizeSwapReason } from '../warpscoutUi';
 import sectionSource from './WarpProfilesSection.svelte?raw';
-import shellSource from '../drawers/WarpEditorShell.svelte?raw';
+import shellSource from '../editors/WarpEditorShell.svelte?raw';
 import { phoneAreas, phoneBlock, phoneHidden } from '../phoneCss.test-helper';
 
 // Панель Dropdown читает ResizeObserver при открытии; в jsdom его нет.
@@ -39,7 +39,7 @@ vi.mock('$lib/api/client', () => ({ api }));
 
 import { createFreeVpnState, type FreeVpnState } from '../freeVpnState.svelte';
 import WarpProfilesSection from './WarpProfilesSection.svelte';
-import { expectDrawerDescription, expectFieldHelp } from '../fieldHelp.test-helper';
+import { expectEditorDescription, expectFieldHelp } from '../fieldHelp.test-helper';
 
 function profile(id: string, over: Partial<WarpProfile> = {}): WarpProfile {
 	return {
@@ -228,7 +228,7 @@ describe('WarpProfilesSection', () => {
 	it('describes the editor, explains fields behind «?» and picks the protocol with radios', async () => {
 		await mount();
 		await fireEvent.click(screen.getByRole('button', { name: 'WARP B' }));
-		expectDrawerDescription(m.freevpn_profile_title(), m.freevpn_drawer_desc_profile());
+		expectEditorDescription(m.freevpn_profile_title(), m.freevpn_drawer_desc_profile());
 		await expectFieldHelp(m.warpscout_cooldown_sec(), m.warpscout_cooldown_tip());
 		await expectFieldHelp(m.warpscout_max_rtt(), m.warpscout_max_rtt_hint());
 		expect(within(dialog()).queryByText('0 = ∞')).toBeNull();

@@ -16,7 +16,7 @@ export async function expectFieldHelp(label: string, text: string): Promise<void
 }
 
 /** Описание окна стоит под его заголовком. */
-export function expectDrawerDescription(title: string, text: string): void {
+export function expectEditorDescription(title: string, text: string): void {
 	const heading = within(screen.getByRole('dialog', { name: title })).getByRole('heading', { name: title });
 	expect(heading.nextElementSibling?.textContent).toBe(text);
 }
