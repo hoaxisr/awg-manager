@@ -17,7 +17,7 @@
     /** Tighter horizontal padding (e.g. +N overflow chips). */
     compact?: boolean;
     /** Плашка состояния как у роутера: прописные, точка слева, малый радиус. */
-    state?: 'ok' | 'off' | 'warn';
+    state?: 'ok' | 'off' | 'warn' | 'err';
     children: Snippet;
   }
 
@@ -56,6 +56,7 @@
   class:state-ok={state === 'ok'}
   class:state-off={state === 'off'}
   class:state-warn={state === 'warn'}
+  class:state-err={state === 'err'}
   {title}
 >
   {#if state}<span class="state-dot"></span>{/if}
@@ -152,6 +153,7 @@
   .state-ok { --awgm-state-fg: var(--awgm-state-ok-fg); --awgm-state-bg: var(--awgm-state-ok-bg); --awgm-state-border: var(--awgm-state-ok-border); }
   .state-off { --awgm-state-fg: var(--awgm-state-off-fg); --awgm-state-bg: var(--awgm-state-off-bg); --awgm-state-border: var(--awgm-state-off-border); }
   .state-warn { --awgm-state-fg: var(--awgm-state-warn-fg); --awgm-state-bg: var(--awgm-state-warn-bg); --awgm-state-border: var(--awgm-state-warn-border); }
+  .state-err { --awgm-state-fg: var(--awgm-state-err-fg); --awgm-state-bg: var(--awgm-state-err-bg); --awgm-state-border: var(--awgm-state-err-border); }
   .state-dot {
     width: 6px;
     height: 6px;

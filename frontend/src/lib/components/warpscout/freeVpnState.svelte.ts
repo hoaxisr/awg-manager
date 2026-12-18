@@ -6,14 +6,8 @@ import { api } from '$lib/api/client';
 import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import { warpFindJunkPush, warpScanPush, warpWatchPush } from '$lib/stores/warpscout';
-import type {
-	WarpAWGParams,
-	WarpConfig,
-	WarpFilters,
-	WarpScoutState,
-	WarpTunnelRef,
-} from '$lib/types/warpscout';
-import { LIMITS, defaultFilters, warpErrorMessage, type ConfigSection } from './warpscoutUi';
+import type { WarpConfig, WarpFilters, WarpScoutState, WarpTunnelRef } from '$lib/types/warpscout';
+import { LIMITS, defaultFilters, warpErrorMessage } from './warpscoutUi';
 
 // Состояние приходит по SSE (`warpscout:scan`, `warpscout:watchdog`);
 // опрос — редкая страховка на случай потерянного события.
@@ -21,22 +15,19 @@ export const SAFETY_POLL_MS = 30_000;
 // Сторож публикует событие на каждый шаг проверки — пачку сводим в один запрос.
 export const WATCHDOG_RELOAD_DELAY_MS = 500;
 
-/**
- * Смена сохранённой конфигурации: `force` — части, которые черновик обязан
- * принять (только что сохранённые или применённые). Нужен, пока черновик
- * карточек живёт у страницы.
- */
-export type ConfigListener = (prev: WarpConfig | null, next: WarpConfig, force: ConfigSection[]) => void;
-
 export class FreeVpnState {
 	ws = $state<WarpScoutState | null>(null);
 	targets = $state<WarpTunnelRef[]>([]);
+	/**
+	 * Идёт сохранение конфигурации. Сохранение отправляет всю конфигурацию,
+	 * поэтому второе, начатое до ответа первого, затёрло бы его: элементы,
+	 * которые сохраняют, блокируются на это время.
+	 */
 	saving = $state(false);
 	// Настройки поиска узлов не сохраняются на сервере, но переживают смену вкладок.
 	scanFilters = $state<WarpFilters>(defaultFilters(0));
 	/** «Сколько найти» как введено: пустая строка допустима, пока поле в фокусе. */
 	scanMaxHits = $state(String(LIMITS.maxHits.def));
-	onConfig: ConfigListener | null = null;
 
 	#loadErr = $state<unknown>(null);
 	loadError = $derived(this.#loadErr ? warpErrorMessage(this.#loadErr) : '');
@@ -47,19 +38,11 @@ export class FreeVpnState {
 	// Поколение запроса состояния: ответ устаревшего запроса не применяется.
 	#loadSeq = 0;
 
-	#setConfig(next: WarpConfig, force: ConfigSection[]): void {
-		if (!this.ws) return;
-		const prev = this.ws.config;
-		this.ws.config = next;
-		this.onConfig?.(prev, next, force);
-	}
-
 	async #loadState(): Promise<void> {
 		const my = ++this.#loadSeq;
 		try {
 			const next = await api.warpscoutState();
 			if (my !== this.#loadSeq) return;
-			this.onConfig?.(this.ws?.config ?? null, next.config, []);
 			this.ws = next;
 			this.#loadErr = null;
 		} catch (e) {
@@ -122,7 +105,7 @@ export class FreeVpnState {
 					if (nextAttempt > 0 && nextAttempt !== prevAttempt) {
 						const pickedAwg =
 							(fj.attempts ?? []).find((a) => a.attempt === nextAttempt)?.awg ?? fj.best?.awg;
-						if (pickedAwg) this.#setConfig({ ...ws.config, awg: { ...pickedAwg } }, ['awg']);
+						if (pickedAwg) ws.config = { ...ws.config, awg: { ...pickedAwg } };
 					}
 				}),
 				// Событие сторожа — статус одного профиля; статистика и журнал
@@ -156,7 +139,7 @@ export class FreeVpnState {
 	}
 
 	/**
-	 * Отправить сохранённую конфигурацию с `patch`: чужие несохранённые правки
+	 * Отправить сохранённую конфигурацию с `patch`: черновики открытых окон
 	 * на сервер не уходят. Ошибка — тостом; true при успехе.
 	 */
 	async saveConfig(patch: Partial<WarpConfig>): Promise<boolean> {
@@ -166,10 +149,7 @@ export class FreeVpnState {
 			const next = await api.warpscoutSaveConfig({ ...this.ws.config, ...patch });
 			// Запрос состояния, начатый до сохранения, вернёт прежнюю конфигурацию.
 			this.#loadSeq++;
-			const force: ConfigSection[] = [];
-			if ('profiles' in patch) force.push('profiles');
-			if ('awg' in patch) force.push('awg');
-			this.#setConfig(next, force);
+			this.ws.config = next;
 			await this.reload();
 			return true;
 		} catch (e) {
@@ -178,13 +158,6 @@ export class FreeVpnState {
 		} finally {
 			this.saving = false;
 		}
-	}
-
-	/** Сервер уже применил параметры AWG (подбор find-junk): принять и перечитать. */
-	async applyAwg(awg: WarpAWGParams): Promise<void> {
-		this.#loadSeq++;
-		if (this.ws) this.#setConfig({ ...this.ws.config, awg: { ...awg } }, ['awg']);
-		await this.reload();
 	}
 }
 

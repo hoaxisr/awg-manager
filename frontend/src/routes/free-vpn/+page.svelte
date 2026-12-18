@@ -1,103 +1,33 @@
 <script lang="ts">
 	import { page } from '$app/stores';
 	import { AlertTriangle, RefreshCcw } from 'lucide-svelte';
-	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { PageContainer, PageHeader } from '$lib/components/layout';
 	import { Button, Card, Tabs } from '$lib/components/ui';
 	import type { Tab } from '$lib/components/ui/tabs-model';
 	import RichText from '$lib/components/ui/RichText.svelte';
-	import { notifications } from '$lib/stores/notifications';
-	import type { WarpConfig, WarpRouteRef } from '$lib/types/warpscout';
-	import WarpAutopilotCard from '$lib/components/warpscout/WarpAutopilotCard.svelte';
+	import type { WarpRouteRef } from '$lib/types/warpscout';
 	import WarpAccountSection from '$lib/components/warpscout/sections/WarpAccountSection.svelte';
 	import WarpObfuscationSection from '$lib/components/warpscout/sections/WarpObfuscationSection.svelte';
 	import WarpSearchSection from '$lib/components/warpscout/sections/WarpSearchSection.svelte';
+	import WarpProfilesSection from '$lib/components/warpscout/sections/WarpProfilesSection.svelte';
+	import WarpSwapHistorySection from '$lib/components/warpscout/sections/WarpSwapHistorySection.svelte';
 	import ProtonCard from '$lib/components/warpscout/ProtonCard.svelte';
 	import { createFreeVpnState } from '$lib/components/warpscout/freeVpnState.svelte';
-	import {
-		routeDisplayLabel,
-		sanitizeConfig,
-		sectionEqual,
-		syncDraft,
-		warpErrorMessage,
-		withSection,
-	} from '$lib/components/warpscout/warpscoutUi';
+	import { routeDisplayLabel } from '$lib/components/warpscout/warpscoutUi';
 
 	type TabId = 'search' | 'autopilot' | 'proton';
 	const TAB_IDS: readonly TabId[] = ['search', 'autopilot', 'proton'];
 
 	const st = createFreeVpnState();
 
-	// Черновик профилей автопилота для нынешней карточки; без локальных правок
-	// он следует за сервером. Параметры AWG правит окно раздела обфускации.
-	let draft = $state<WarpConfig>({
-		profileMode: 'single',
-		autoRename: true,
-		profiles: [],
-		awg: { signatureProfile: 'quic_initial', jc: 4, jmin: 40, jmax: 70 },
-	});
-	st.onConfig = (prev, next, force) => {
-		draft = syncDraft(draft, prev, next, force);
-	};
-
 	$effect(() => st.start());
 
 	const ws = $derived(st.ws);
-	const profilesDirty = $derived(!!ws && !sectionEqual(draft, ws.config, 'profiles'));
-
-	// «Сохранить» отправляет серверную конфигурацию плюс профили: правки
-	// других частей на сервер не уходят.
-	async function saveProfiles(okMessage: string): Promise<boolean> {
-		if (!ws) return false;
-		const payload = withSection(ws.config, sanitizeConfig(draft), 'profiles');
-		const missing = payload.profiles.find((p) => !p.targetId);
-		if (missing) {
-			notifications.error(
-				m.warpscout_profile_missing_target({ name: missing.name || m.warpscout_unnamed() }),
-			);
-			return false;
-		}
-		const ok = await st.saveConfig({
-			autoRename: payload.autoRename,
-			profileMode: payload.profileMode,
-			activeProfileId: payload.activeProfileId,
-			profiles: payload.profiles,
-		});
-		if (ok) notifications.success(okMessage);
-		return ok;
-	}
-
-	function resetProfiles(): void {
-		if (ws) draft = withSection(draft, ws.config, 'profiles');
-	}
-
-	async function resetProfileStats(profileId: string): Promise<void> {
-		try {
-			await api.warpscoutResetStats(profileId);
-			notifications.success(m.warpscout_stats_reset_ok());
-			await st.reload();
-		} catch (e) {
-			notifications.error(warpErrorMessage(e));
-		}
-	}
-
-	async function clearSwapHistory(): Promise<void> {
-		try {
-			await api.warpscoutClearHistory();
-			notifications.success(m.warpscout_history_cleared_ok());
-			await st.reload();
-		} catch (e) {
-			notifications.error(warpErrorMessage(e));
-		}
-	}
-
 	const routes = $derived<WarpRouteRef[]>(ws?.routes ?? []);
 	const defaultWan = $derived(ws?.defaultWan ?? '');
 	const scanIface = $derived((ws?.config.scanInterface ?? '').trim());
 	const routeSummary = $derived(routeDisplayLabel(routes, defaultWan, scanIface));
-
-	const history = $derived((ws?.history ?? []).slice(0, 30));
 
 	const fromUrl = $page.url.searchParams.get('tab');
 	let activeTab = $state<TabId>(TAB_IDS.find((t) => t === fromUrl) ?? 'search');
@@ -170,22 +100,9 @@
 
 			<WarpSearchSection {st} />
 		{:else if activeTab === 'autopilot'}
-			<WarpAutopilotCard
-				bind:config={draft}
-				targets={st.targets}
-				watch={ws.watch ?? []}
-				stats={ws.stats ?? []}
-				{history}
-				savedProfilesCount={ws.config.profiles.length}
-				dirty={profilesDirty}
-				saving={st.saving}
-				onsave={async () => {
-					await saveProfiles(m.warpscout_autopilot_saved());
-				}}
-				onreset={resetProfiles}
-				onresetstats={resetProfileStats}
-				onclearhistory={clearSwapHistory}
-			/>
+			<WarpProfilesSection {st} />
+
+			<WarpSwapHistorySection {st} />
 		{:else}
 			<ProtonCard
 				account={ws.proton ?? null}

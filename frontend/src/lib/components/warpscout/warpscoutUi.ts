@@ -485,14 +485,13 @@ export function sanitizeConfig(cfg: WarpConfig): WarpConfig {
 	return out;
 }
 
-// ── Черновик конфигурации ────────────────────────────────────────
+// ── Черновик окна против сохранённого ────────────────────────────
 
 /**
- * Части конфигурации с независимым «Сохранить»: профили автопилота и
+ * Части конфигурации, которые правят окна-редакторы: профили автопилота и
  * параметры AWG. Маршрут сканера сохраняется сразу и черновика не имеет.
  */
 export type ConfigSection = 'profiles' | 'awg';
-const SECTIONS: ConfigSection[] = ['profiles', 'awg'];
 
 function canonicalFiltersView(f: WarpFilters): Record<string, unknown> {
 	const adaptive = f.protocol === 'awg' && Boolean(f.adaptive);
@@ -573,40 +572,6 @@ function sectionView(c: WarpConfig, s: ConfigSection): unknown {
 
 export function sectionEqual(a: WarpConfig, b: WarpConfig, s: ConfigSection): boolean {
 	return JSON.stringify(sectionView(a, s)) === JSON.stringify(sectionView(b, s));
-}
-
-/** `base`, в котором одна часть взята из `from`. */
-export function withSection(base: WarpConfig, from: WarpConfig, s: ConfigSection): WarpConfig {
-	const src = cloneConfig(from);
-	if (s === 'awg') return { ...base, awg: src.awg };
-	return {
-		...base,
-		autoRename: src.autoRename !== false,
-		profileMode: src.profileMode,
-		activeProfileId: src.activeProfileId || undefined,
-		profiles: src.profiles,
-	};
-}
-
-/**
- * Принять серверную конфигурацию в черновик. Часть без локальных правок (и
- * любая из `force` — только что сохранённая или сброшенная) берётся с
- * сервера, часть с правками остаётся как есть. Возвращает тот же объект,
- * если менять нечего.
- */
-export function syncDraft(
-	draft: WarpConfig,
-	prevServer: WarpConfig | null,
-	nextServer: WarpConfig,
-	force: ConfigSection[] = [],
-): WarpConfig {
-	if (!prevServer) return cloneConfig(nextServer);
-	let out = draft;
-	for (const s of SECTIONS) {
-		const take = force.includes(s) || sectionEqual(draft, prevServer, s);
-		if (take && !sectionEqual(out, nextServer, s)) out = withSection(out, nextServer, s);
-	}
-	return out;
 }
 
 /** Включить или выключить профиль; в режиме одного активного остальные гаснут. */

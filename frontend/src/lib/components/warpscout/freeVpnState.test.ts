@@ -148,26 +148,19 @@ describe('FreeVpnState', () => {
 		expect(st.ws?.scan.running).toBe(false);
 	});
 
-	it('saves the stored config plus the patch and reports the forced sections', async () => {
+	it('saves the stored config plus the patch and reloads', async () => {
 		const initial = state();
 		const st = await started(initial);
-		const seen: [WarpConfig | null, WarpConfig, string[]][] = [];
-		st.onConfig = (prev, next, force) => seen.push([prev, next, force]);
 		api.warpscoutSaveConfig.mockImplementation(async (cfg: WarpConfig) => cfg);
+		const saved = { ...initial.config, scanInterface: 'nwg1' };
+		api.warpscoutState.mockResolvedValue({ ...initial, config: saved });
 
 		expect(await st.saveConfig({ scanInterface: 'nwg1' })).toBe(true);
 		const sent = api.warpscoutSaveConfig.mock.calls[0][0] as WarpConfig;
-		expect(sent).toEqual({ ...initial.config, scanInterface: 'nwg1' });
-		// Ответ сохранения принят до перечитывания; маршрут черновик не трогает.
-		expect(seen[0][1].scanInterface).toBe('nwg1');
-		expect(seen[0][2]).toEqual([]);
+		expect(sent).toEqual(saved);
+		expect(st.ws?.config.scanInterface).toBe('nwg1');
 		expect(api.warpscoutState).toHaveBeenCalledTimes(2);
 		expect(st.saving).toBe(false);
-
-		const awg = { signatureProfile: 'dns', jc: 5, jmin: 20, jmax: 60 };
-		expect(await st.saveConfig({ awg })).toBe(true);
-		const forced = seen.filter(([, , f]) => f.length > 0);
-		expect(forced.at(-1)?.[2]).toEqual(['awg']);
 	});
 
 	it('toasts a failed save and returns false', async () => {

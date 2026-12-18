@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { notifications } from '$lib/stores/notifications';
-import type { WarpConfig, WarpProfile, WarpScoutState, WarpSwapEvent } from '$lib/types/warpscout';
+import type { WarpConfig, WarpProfile, WarpScoutState } from '$lib/types/warpscout';
 import { warpFindJunkPush, warpScanPush } from '$lib/stores/warpscout';
 import { defaultFilters } from '$lib/components/warpscout/warpscoutUi';
 
@@ -31,7 +31,6 @@ const api = vi.hoisted(() => ({
 	warpscoutFindJunkStart: vi.fn(),
 	warpscoutFindJunkStop: vi.fn(),
 	warpscoutFindJunkApply: vi.fn(),
-	warpscoutClearHistory: vi.fn(),
 	warpscoutScanStart: vi.fn(),
 	warpscoutScanStop: vi.fn(),
 	warpscoutApply: vi.fn(),
@@ -101,6 +100,11 @@ function searchShown(): boolean {
 	return screen.queryByRole('heading', { name: 'Поиск узлов' }) !== null;
 }
 
+/** Открыта вкладка «Автопилот»: виден раздел «Профили автопилота». */
+function autopilotShown(): boolean {
+	return screen.queryByRole('heading', { name: 'Профили автопилота' }) !== null;
+}
+
 /** Перейти на вкладку страницы по подписи. */
 async function openTab(label: string) {
 	await fireEvent.click(screen.getByRole('button', { name: label }));
@@ -136,21 +140,10 @@ describe('/free-vpn', () => {
 	});
 	afterEach(cleanup);
 
-	it('saves the scan route without the unsaved profile edits', async () => {
+	it('saves the scan route together with the saved profiles', async () => {
 		const initial = state();
-		const { container } = await mount(initial);
-
-		// Несохранённая правка профиля: переключение режима.
-		await openTab('Автопилот');
-		const multi = [...container.querySelectorAll<HTMLButtonElement>('.auto-card button')].find(
-			(b) => b.getAttribute('aria-pressed') === 'false' || b.getAttribute('aria-checked') === 'false',
-		);
-		expect(multi).toBeDefined();
-		await fireEvent.click(multi!);
-		await waitFor(() => expect(container.querySelector('.save-bar')).not.toBeNull());
-
+		await mount(initial);
 		api.warpscoutSaveConfig.mockImplementation(async (cfg: WarpConfig) => cfg);
-		await openTab('Поиск WARP');
 		await fireEvent.click(screen.getByLabelText<HTMLButtonElement>('Маршрут поиска'));
 		await fireEvent.click(screen.getByRole('option', { name: /Office/ }));
 
@@ -158,10 +151,7 @@ describe('/free-vpn', () => {
 		const sent = api.warpscoutSaveConfig.mock.calls[0][0] as WarpConfig;
 		expect(sent.scanInterface).toBe('nwg1');
 		expect(sent.profileMode).toBe('single');
-		// Правка профилей осталась в черновике и по-прежнему не сохранена.
-		await tick();
-		await openTab('Автопилот');
-		expect(container.querySelector('.save-bar')).not.toBeNull();
+		expect(sent.profiles).toEqual(initial.config.profiles);
 	});
 
 	it('applies a scan event without another state request', async () => {
@@ -191,15 +181,8 @@ describe('/free-vpn', () => {
 		expect(screen.getByText('172.16.0.2')).toBeTruthy();
 	});
 
-	it('applying a find-junk attempt keeps the unsaved autopilot profile edits', async () => {
+	it('applying a find-junk attempt leaves the saved profiles alone and saves nothing', async () => {
 		const { container } = await mount(state());
-		await openTab('Автопилот');
-		const multi = [...container.querySelectorAll<HTMLButtonElement>('.auto-card button')].find(
-			(b) => b.getAttribute('aria-pressed') === 'false' || b.getAttribute('aria-checked') === 'false',
-		);
-		expect(multi).toBeDefined();
-		await fireEvent.click(multi!);
-		await waitFor(() => expect(container.querySelector('.save-bar')).not.toBeNull());
 
 		const picked = { signatureProfile: 'stun', jc: 6, jmin: 30, jmax: 90, i1: '<b 0xabcd>' };
 		const attempt = {
@@ -229,46 +212,12 @@ describe('/free-vpn', () => {
 			applied: true,
 			appliedAttempt: 1,
 		});
-		await openTab('Поиск WARP');
 		await waitFor(() => expect(container.textContent).toContain('Jc 6 · 30–90'));
 
 		await openTab('Автопилот');
-		expect(container.querySelector('.save-bar')).not.toBeNull();
+		expect(screen.getByRole('button', { name: 'a' })).toBeTruthy();
+		expect(screen.getAllByRole('row')).toHaveLength(2);
 		expect(api.warpscoutSaveConfig).not.toHaveBeenCalled();
-	});
-
-	it('asks for confirmation before clearing auto-swap history and reloads state', async () => {
-		const item: WarpSwapEvent = {
-			at: '2026-11-14T10:00:00Z',
-			profileId: 'a',
-			profileName: 'WARP HEL',
-			targetMode: 'kernel',
-			targetId: 't-a',
-			reason: 'trace timeout',
-			oldEndpoint: '162.159.192.1:500',
-			newEndpoint: '162.159.192.2:2408',
-			colo: 'HEL',
-			loc: 'FI',
-			pingMs: 24,
-			ok: true,
-		};
-		const { container } = await mount(state({}, { history: [item] }));
-		await openTab('Автопилот');
-		expect(container.querySelectorAll('.swap-item')).toHaveLength(1);
-
-		const clearBtn = container.querySelector<HTMLButtonElement>('.timeline-head button');
-		expect(clearBtn).not.toBeNull();
-		await fireEvent.click(clearBtn!);
-		expect(api.warpscoutClearHistory).not.toHaveBeenCalled();
-
-		api.warpscoutClearHistory.mockResolvedValue({ ok: true });
-		api.warpscoutState.mockResolvedValue(state({}, { history: [] }));
-
-		const confirmBtn = await screen.findByRole('button', { name: /^(Очистить журнал|Clear history)$/i });
-		await fireEvent.click(confirmBtn);
-
-		await waitFor(() => expect(api.warpscoutClearHistory).toHaveBeenCalledTimes(1));
-		await waitFor(() => expect(container.querySelectorAll('.swap-item')).toHaveLength(0));
 	});
 
 	it('opens the tab from ?tab= and writes the clicked tab back to the address', async () => {
@@ -276,7 +225,9 @@ describe('/free-vpn', () => {
 		api.warpscoutState.mockResolvedValue(acctState());
 		api.warpscoutTargets.mockResolvedValue([]);
 		const { container } = render(Page);
-		await waitFor(() => expect(container.querySelector('.auto-card')).not.toBeNull());
+		await waitFor(() => expect(autopilotShown()).toBe(true));
+		const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent?.trim());
+		expect(headings).toEqual(['Профили автопилота', 'История подмен']);
 		expect(container.querySelector('.tab.active')?.textContent?.trim()).toBe('Автопилот');
 		expect(searchShown()).toBe(false);
 
@@ -284,7 +235,7 @@ describe('/free-vpn', () => {
 		await waitFor(() => expect(nav.goto).toHaveBeenLastCalledWith('/free-vpn?tab=proton', expect.anything()));
 		const proton = () => [...container.querySelectorAll('h3')].some((h) => h.textContent?.trim() === 'ProtonVPN');
 		expect(proton()).toBe(true);
-		expect(container.querySelector('.auto-card')).toBeNull();
+		expect(autopilotShown()).toBe(false);
 
 		// Вкладка по умолчанию убирает параметр из адреса.
 		await openTab('Поиск WARP');
@@ -324,30 +275,6 @@ describe('/free-vpn', () => {
 		await waitFor(() => expect(searchShown()).toBe(true));
 		expect(api.warpscoutState).toHaveBeenCalledTimes(2);
 	});
-
-	it('disables autoRename via toggle and persists it through SaveConfig', async () => {
-		const initial = state();
-		api.warpscoutSaveConfig.mockResolvedValue({
-			...initial.config,
-			autoRename: false,
-		});
-		const { container } = await mount(initial);
-		await openTab('Автопилот');
-		const checkbox = container.querySelector<HTMLInputElement>('.auto-pref-check input[type="checkbox"]');
-		expect(checkbox).not.toBeNull();
-		expect(checkbox!.checked).toBe(true);
-
-		await fireEvent.click(checkbox!);
-		await tick();
-		expect(checkbox!.checked).toBe(false);
-
-		const saveBtn = await screen.findByRole('button', { name: 'Сохранить' });
-		await fireEvent.click(saveBtn);
-
-		await waitFor(() => expect(api.warpscoutSaveConfig).toHaveBeenCalledTimes(1));
-		expect(api.warpscoutSaveConfig.mock.calls[0][0].autoRename).toBe(false);
-	});
-
 
 	it('keeps the search settings when leaving for Автопилот and back', async () => {
 		await mount(acctState());

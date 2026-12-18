@@ -50,7 +50,7 @@
 	}
 </script>
 
-<div class="editor-drawer">
+<div class="profile-editor">
 	<div class="editor-top">
 		<label class="field-col">
 			<span>{m.warpscout_profile_name()}</span>
@@ -110,28 +110,21 @@
 </div>
 
 <style>
-	.editor-drawer {
+	/* Окно профиля узкое: название и туннель во всю ширину, три числа в ряд. */
+	.profile-editor {
 		display: flex;
 		flex-direction: column;
 		gap: 0.65rem;
-		padding: 0.65rem 0.75rem;
-		border-top: 1px solid var(--color-border);
-		background: color-mix(in srgb, var(--color-bg-secondary) 75%, transparent);
 	}
 	.editor-top {
 		display: grid;
-		grid-template-columns: repeat(6, minmax(0, 1fr));
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 		gap: 0.5rem;
 		align-items: end;
 	}
-	.field-col {
-		grid-column: span 3;
-	}
+	.field-col,
 	.target-col {
-		grid-column: span 3;
-	}
-	.num-field {
-		grid-column: span 2;
+		grid-column: 1 / -1;
 	}
 	.field-col,
 	.num-field {
@@ -155,12 +148,5 @@
 	}
 	.mono {
 		font-family: var(--font-mono);
-	}
-
-	@media (max-width: 640px) {
-		.field-col,
-		.target-col {
-			grid-column: 1 / -1;
-		}
 	}
 </style>

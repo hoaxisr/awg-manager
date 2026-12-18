@@ -196,6 +196,9 @@
   --awgm-state-warn-fg: #c77700;
   --awgm-state-warn-bg: #fff4e0;
   --awgm-state-warn-border: #f6dfb5;
+  --awgm-state-err-fg: #c62828;
+  --awgm-state-err-bg: #fdecec;
+  --awgm-state-err-border: #f5c9c9;
 }
 [data-theme='dark'] {
   --awgm-state-ok-fg: #92eab1;
@@ -207,6 +210,9 @@
   --awgm-state-warn-fg: #ffd469;
   --awgm-state-warn-bg: #5c2500;
   --awgm-state-warn-border: #894500;
+  --awgm-state-err-fg: #ff8998;
+  --awgm-state-err-bg: #47141f;
+  --awgm-state-err-border: #7a2939;
 }
 
 /* ─── Backwards-compatible aliases (will be removed phase-by-phase) ─── */

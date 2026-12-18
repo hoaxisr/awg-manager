@@ -31,12 +31,10 @@ import {
 	setProfileMode,
 	sortHits,
 	suggestFreeTunnelIpv4,
-	syncDraft,
 	targetSelectable,
 	topColos,
 	warpErrorMessage,
 	watchStateView,
-	withSection,
 } from './warpscoutUi';
 
 function profile(id: string, over: Partial<WarpProfile> = {}): WarpProfile {
@@ -212,39 +210,6 @@ describe('warpscoutUi', () => {
 		const custom = { ...server, awg: { ...server.awg, signatureProfile: 'custom', i1: '<b 0xdead>' } };
 		const customEdited = { ...server, awg: { ...server.awg, signatureProfile: 'custom', i1: '<b 0xbeef>' } };
 		expect(sectionEqual(customEdited, custom, 'awg')).toBe(false);
-	});
-
-	it('syncDraft takes untouched sections from the server and keeps edited ones', () => {
-		const prev = config({ profiles: [profile('a')] });
-		const next = config({ profiles: [profile('a'), profile('b')], awg: { ...prev.awg, jc: 9 } });
-
-		// Первая загрузка — черновик целиком с сервера.
-		expect(syncDraft(config(), null, next)).toEqual(next);
-
-		// Правок нет — обе части с сервера.
-		const clean = syncDraft(structuredClone(prev), prev, next);
-		expect(clean.profiles.map((p) => p.id)).toEqual(['a', 'b']);
-		expect(clean.awg.jc).toBe(9);
-
-		// Правки в профилях: они остаются, AWG всё равно обновляется.
-		const edited = structuredClone(prev);
-		edited.profiles[0].name = 'edited';
-		const kept = syncDraft(edited, prev, next);
-		expect(kept.profiles.map((p) => p.name)).toEqual(['edited']);
-		expect(kept.awg.jc).toBe(9);
-
-		// force — часть только что сохранена: берётся с сервера даже с правками.
-		expect(syncDraft(edited, prev, next, ['profiles']).profiles.map((p) => p.id)).toEqual(['a', 'b']);
-
-		// Правки в AWG не мешают принять новые профили (и наоборот).
-		const awgEdited = structuredClone(prev);
-		awgEdited.awg.jmax = 99;
-		const mixed = syncDraft(awgEdited, prev, next);
-		expect(mixed.awg.jmax).toBe(99);
-		expect(mixed.profiles.map((p) => p.id)).toEqual(['a', 'b']);
-
-		// Сервер не изменился — возвращается тот же объект, без лишней перерисовки.
-		expect(syncDraft(edited, prev, structuredClone(prev))).toBe(edited);
 	});
 
 	it('setProfileEnabled keeps a single active profile and never writes an empty id', () => {
@@ -538,7 +503,6 @@ describe('warpscoutUi', () => {
 		expect(sanitizeConfig(off).autoRename).toBe(false);
 		expect(sectionEqual(def, config({ autoRename: true }), 'profiles')).toBe(true);
 		expect(sectionEqual(def, off, 'profiles')).toBe(false);
-		expect(withSection(def, off, 'profiles').autoRename).toBe(false);
 	});
 
 	it('sanitizes adaptive filter bounds and tracks profile dirty state cleanly', () => {
