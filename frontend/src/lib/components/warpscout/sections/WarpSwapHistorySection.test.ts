@@ -13,7 +13,7 @@ vi.mock('$lib/api/client', () => ({ api }));
 import { createFreeVpnState } from '../freeVpnState.svelte';
 import WarpSwapHistorySection from './WarpSwapHistorySection.svelte';
 import historySource from './WarpSwapHistorySection.svelte?raw';
-import { phoneAreas, phoneHidden } from '$lib/test-utils/cssRules';
+import { phoneGrid } from '$lib/test-utils/cssRules';
 import { humanizeSwapReason } from '../warpscoutUi';
 
 function swap(over: Partial<WarpSwapEvent> = {}): WarpSwapEvent {
@@ -73,8 +73,14 @@ describe('WarpSwapHistorySection', () => {
 	});
 
 	it('on a phone keeps the reason and the error in the row', () => {
-		expect(phoneHidden(historySource).join(' ')).not.toMatch(/\.col-reason\b|\.swap-error\b/);
-		expect(phoneAreas(historySource)).toContain('reason');
+		mount([swap({ ok: false, error: 'trace timeout' })]);
+		const row = document.querySelector('tbody tr')!;
+		const grid = phoneGrid(historySource, row);
+		expect(row.querySelector('.swap-error')).not.toBeNull();
+		expect(grid.hidden.some((el) => el.matches('.col-reason, .swap-error'))).toBe(false);
+		expect(grid.cells.get('reason')?.classList.contains('col-reason')).toBe(true);
+		// Скрытие страны на телефоне живое, а не мёртвый селектор.
+		expect(grid.hidden).toEqual([row.querySelector('.col-loc')]);
 	});
 
 	it('shows a plate when there were no swaps', () => {

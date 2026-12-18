@@ -328,8 +328,9 @@ describe('/free-vpn', () => {
 		expect(row(1).getAttribute('aria-pressed')).toBe('false');
 	});
 
-	it('switches to the phone layout at 760 px like the tables', () => {
-		expect(() => phoneBlock(pageSource)).not.toThrow();
+	it('switches to the phone layout at 760 px like the tables', async () => {
+		const { container } = await mount(acctState());
+		expect(ruleFor(phoneBlock(pageSource), '.free-vpn', container.querySelector('.free-vpn'))).toMatch(/padding-bottom/);
 		expect(pageSource).not.toContain('768px');
 	});
 

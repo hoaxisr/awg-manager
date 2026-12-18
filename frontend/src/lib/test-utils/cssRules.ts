@@ -11,18 +11,6 @@ export function phoneBlock(source: string): string {
 	throw new Error('unbalanced phone media block');
 }
 
-/** Селекторы всех правил телефонного блока, где `display: none` стоит в любом месте тела. */
-export function phoneHidden(source: string): string[] {
-	return [...phoneBlock(source).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-		.filter((r) => /display:\s*none/.test(r[2]))
-		.map((r) => r[1].trim());
-}
-
-/** Значение `grid-template-areas` телефонного блока. */
-export function phoneAreas(source: string): string {
-	return /grid-template-areas:([^;]*);/.exec(phoneBlock(source))?.[1] ?? '';
-}
-
 /**
  * Тело правила `selector { … }` из CSS: блока <style> исходника компонента,
  * app.css или результата phoneBlock. Правило по регулярке есть и тогда, когда
@@ -36,7 +24,53 @@ export function ruleFor(css: string, selector: string, el: Element | null | unde
 	const body = new RegExp(`(?:^|[\\s,}])${esc}\\s*\\{([^}]*)\\}`).exec(style)?.[1];
 	if (body === undefined) throw new Error(`no rule ${selector}`);
 	if (!el) throw new Error(`no element for ${selector}`);
-	const live = selector.replace(/:global\(([^)]*)\)/g, '$1').replace(/::[\w-]+/g, '');
-	if (!el.matches(live)) throw new Error(`rule ${selector} does not apply to <${el.tagName.toLowerCase()} class="${el.className}">`);
+	if (!el.matches(liveSelector(selector))) throw new Error(`rule ${selector} does not apply to <${el.tagName.toLowerCase()} class="${el.className}">`);
 	return body;
+}
+
+/** Селектор, каким его видит DOM: без `:global(…)` и псевдоэлементов. */
+function liveSelector(selector: string): string {
+	return selector.replace(/:global\(([^)]*)\)/g, '$1').replace(/::[\w-]+/g, '');
+}
+
+export interface PhoneGrid {
+	/** Значение `grid-template-areas` правила, применённого к строке. */
+	areas: string;
+	/** Ячейка строки для каждой области сетки. */
+	cells: Map<string, Element>;
+	/** Элементы строки (и она сама), которые телефонный блок скрывает. */
+	hidden: Element[];
+}
+
+/**
+ * Телефонная сетка строки таблицы, сверенная с отрисованной строкой `row`.
+ * Падает, если правило с `grid-template-areas` к строке не применяется, если
+ * правило с `grid-area` не совпадает ни с одним элементом строки или если у
+ * области сетки нет ячейки: мёртвый селектор не проходит.
+ */
+export function phoneGrid(source: string, row: Element): PhoneGrid {
+	const rules = [...phoneBlock(source).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((r) => ({
+		selector: r[1].trim(),
+		body: r[2],
+	}));
+	const inRow = (sel: string) => [row, ...row.querySelectorAll('*')].filter((e) => e.matches(liveSelector(sel)));
+
+	const areasRule = rules.find((r) => /grid-template-areas:/.test(r.body));
+	if (!areasRule) throw new Error('no grid-template-areas in the phone block');
+	const areas = /grid-template-areas:([^;]*);/.exec(ruleFor(phoneBlock(source), areasRule.selector, row))![1];
+
+	const cells = new Map<string, Element>();
+	for (const r of rules) {
+		const area = /grid-area:\s*([\w-]+)/.exec(r.body)?.[1];
+		if (!area) continue;
+		const [el] = inRow(r.selector);
+		if (!el) throw new Error(`phone rule ${r.selector} (grid-area: ${area}) matches nothing in the row`);
+		cells.set(area, el);
+	}
+	for (const name of new Set(areas.match(/[\w-]+/g) ?? [])) {
+		if (!cells.has(name)) throw new Error(`grid area ${name} has no cell in the row`);
+	}
+
+	const hidden = rules.filter((r) => /display:\s*none/.test(r.body)).flatMap((r) => inRow(r.selector));
+	return { areas, cells, hidden };
 }

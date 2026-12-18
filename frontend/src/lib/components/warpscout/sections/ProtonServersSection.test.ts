@@ -28,7 +28,7 @@ vi.hoisted(() => {
 import { createFreeVpnState } from '../freeVpnState.svelte';
 import ProtonServersSection from './ProtonServersSection.svelte';
 import serversSource from './ProtonServersSection.svelte?raw';
-import { phoneAreas, phoneHidden } from '$lib/test-utils/cssRules';
+import { phoneGrid } from '$lib/test-utils/cssRules';
 
 const srv = (name: string, endpoint: string, over: Partial<ProtonServer> = {}): ProtonServer => ({
 	name,
@@ -106,9 +106,11 @@ describe('ProtonServersSection', () => {
 	});
 
 	it('on a phone places every cell in the grid and hides none', () => {
-		expect(phoneHidden(serversSource)).toEqual([]);
+		mount([warp], servers);
+		const grid = phoneGrid(serversSource, document.querySelector('tbody tr')!);
+		expect(grid.hidden).toEqual([]);
 		for (const a of ['srv', 'geo', 'load', 'ping', 'act']) {
-			expect(phoneAreas(serversSource)).toMatch(new RegExp(`\\b${a}\\b`));
+			expect(grid.cells.get(a)?.classList.contains(`col-${a}`)).toBe(true);
 		}
 	});
 

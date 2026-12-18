@@ -3,7 +3,7 @@ import { cleanup, render } from '@testing-library/svelte';
 import type { WarpHit } from '$lib/types/warpscout';
 import WarpHitsTable from './WarpHitsTable.svelte';
 import source from './WarpHitsTable.svelte?raw';
-import { phoneAreas, phoneBlock, phoneHidden } from '$lib/test-utils/cssRules';
+import { phoneGrid } from '$lib/test-utils/cssRules';
 
 afterEach(cleanup);
 
@@ -17,15 +17,11 @@ describe('WarpHitsTable', () => {
 	});
 
 	it('on a phone places every cell in the grid and hides none', () => {
-		const block = phoneBlock(source);
-		const hidden = phoneHidden(source).join(' ');
-		for (const c of ['col-ep', 'col-geo', 'col-lat', 'col-tg', 'col-actions', 'col-menu']) {
-			expect(hidden).not.toContain(c);
-		}
-		const areas = phoneAreas(source);
+		render(WarpHitsTable, { hits: [hit('162.159.192.1:2408')], oncreate: vi.fn(), onswap: vi.fn() });
+		const grid = phoneGrid(source, document.querySelector('tbody tr')!);
+		expect(grid.hidden).toEqual([]);
 		for (const a of ['ep', 'geo', 'lat', 'tg', 'actions', 'menu']) {
-			expect(areas).toMatch(new RegExp(`\\b${a}\\b`));
-			expect(block).toContain(`grid-area: ${a};`);
+			expect(grid.cells.get(a)?.classList.contains(`col-${a}`)).toBe(true);
 		}
 	});
 });

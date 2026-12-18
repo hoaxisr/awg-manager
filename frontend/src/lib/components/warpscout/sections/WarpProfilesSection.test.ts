@@ -14,7 +14,7 @@ import type {
 import { defaultFilters, formatTime, humanizeSwapReason } from '../warpscoutUi';
 import sectionSource from './WarpProfilesSection.svelte?raw';
 import shellSource from '../editors/WarpEditorShell.svelte?raw';
-import { phoneAreas, phoneBlock, phoneHidden, ruleFor } from '$lib/test-utils/cssRules';
+import { phoneBlock, phoneGrid, ruleFor } from '$lib/test-utils/cssRules';
 
 // Панель Dropdown читает ResizeObserver при открытии; в jsdom его нет.
 vi.hoisted(() => {
@@ -454,7 +454,10 @@ describe('WarpProfilesSection', () => {
 		// Строка: имя и состояние, туннель, адрес узла — каждый на своей строке сетки.
 		const grid = ruleFor(block, 'tbody tr', row);
 		expect(/grid-template-columns:([^;]*);/.exec(grid)?.[1].trim()).toBe('auto minmax(0, 1fr) minmax(0, 1fr) auto');
-		expect(phoneAreas(sectionSource)).toMatch(/'toggle name state menu'\s*'toggle tunnel tunnel menu'\s*'toggle node node menu'/);
+		const phone = phoneGrid(sectionSource, row);
+		expect(phone.areas).toMatch(/'toggle name state menu'\s*'toggle tunnel tunnel menu'\s*'toggle node node menu'/);
+		expect(phone.cells.get('node')).toBe(row.querySelector('.col-node'));
+		expect(phone.cells.get('state')).toBe(row.querySelector('.col-state'));
 		// Адрес узла не переносится внутри: своя строка во всю ширину, обрезка многоточием.
 		const node = rule('.col-node');
 		expect(node).toContain('grid-area: node');
@@ -469,6 +472,6 @@ describe('WarpProfilesSection', () => {
 		expect(state).toContain('overflow-wrap: break-word');
 		// Подстрока «HEL · на узле …» на телефоне скрыта, сам адрес — нет.
 		expect(ruleFor(block, '.col-ping,\n\t\t.col-checks,\n\t\t.sub.node-sub', row.querySelector('.node-sub'))).toMatch(/display:\s*none/);
-		expect(phoneHidden(sectionSource).join(' ')).not.toMatch(/\.col-node\b|\.col-state\b|\.state-msg\b/);
+		expect(phone.hidden.some((el) => el.matches('.col-node, .col-state, .state-msg'))).toBe(false);
 	});
 });
