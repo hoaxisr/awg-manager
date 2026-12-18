@@ -41,10 +41,6 @@
 	let currentRx = $derived(curRx ?? (hasData ? rxRates[len - 1] : 0));
 	let currentTx = $derived(curTx ?? (hasData ? txRates[len - 1] : 0));
 
-	function fmtRate(bytesPerSec: number): string {
-		return hasData ? formatChartRate(bytesPerSec) : '—';
-	}
-
 	function rateToY(rate: number): number {
 		const innerH = height - PAD_TOP - PAD_BOTTOM;
 		return height - PAD_BOTTOM - ((rate * 8) / scaleMax) * innerH;
@@ -141,8 +137,8 @@
 	<div class="foot">
 		<span class="t-start">{hasData ? (startLabel ?? '') : ''}</span>
 		<span class="chart-legend">
-			<span class="rx"><i class="dot"></i>{m.ui_traffic_chart_legend_rx({ rate: fmtRate(currentRx) })}</span>
-			<span class="tx"><i class="dot"></i>{m.ui_traffic_chart_legend_tx({ rate: fmtRate(currentTx) })}</span>
+			<span class="rx"><i class="dot"></i>{m.ui_traffic_chart_legend_rx({ rate: formatChartRate(currentRx) })}</span>
+			<span class="tx"><i class="dot"></i>{m.ui_traffic_chart_legend_tx({ rate: formatChartRate(currentTx) })}</span>
 		</span>
 		<span class="t-end">{hasData ? (endLabel ?? '') : ''}</span>
 	</div>

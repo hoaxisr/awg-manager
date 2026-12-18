@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { render } from '@testing-library/svelte';
 import TrafficChart from './TrafficChart.svelte';
+import chartSource from './TrafficChart.svelte?raw';
 
 // 125000 байт/с = 1 Мбит/с.
 const rx = [0, 125000, 250000, 125000];
@@ -56,5 +57,32 @@ describe('TrafficChart', () => {
 		const { container } = render(TrafficChart, { rxRates: rx, txRates: tx });
 		const strokes = [...container.querySelectorAll('path[stroke]')].map((p) => p.getAttribute('stroke'));
 		expect(strokes).toEqual(['var(--tc-rx)', 'var(--tc-tx)']);
+	});
+
+	it('без данных легенда показывает текущие значения, а не «—»', () => {
+		const { container } = render(TrafficChart, { rxRates: [], txRates: [], currentRx: 125000, currentTx: 12500 });
+		const legend = container.querySelector('.chart-legend')?.textContent ?? '';
+		expect(legend).toContain('Приём: 1 Мбит/с');
+		expect(legend).toContain('Отдача: 100 Кбит/с');
+		expect(legend).not.toContain('—');
+	});
+
+	it('id градиентов у двух экземпляров разные, заливка ссылается на свои', () => {
+		const a = render(TrafficChart, { rxRates: rx, txRates: tx });
+		const b = render(TrafficChart, { rxRates: rx, txRates: tx });
+		const ids = (c: HTMLElement) => [...c.querySelectorAll('linearGradient')].map((g) => g.id);
+		const [ia, ib] = [ids(a.container), ids(b.container)];
+		expect(ia).toHaveLength(2);
+		expect(ia.some((id) => ib.includes(id))).toBe(false);
+		const fills = [...a.container.querySelectorAll('path[fill^="url("]')].map((p) => p.getAttribute('fill'));
+		expect(fills).toEqual(ia.map((id) => `url(#${id})`));
+	});
+
+	it('градиенты на токенах --tc-rx/--tc-tx, в стилях есть тёмная тема', () => {
+		const { container } = render(TrafficChart, { rxRates: rx, txRates: tx });
+		const stops = [...container.querySelectorAll('stop')].map((s) => s.getAttribute('stop-color'));
+		expect(stops).toEqual(['var(--tc-rx)', 'var(--tc-rx)', 'var(--tc-tx)', 'var(--tc-tx)']);
+		// jsdom не отдаёт scoped-стили компонента — проверяем исходник.
+		expect(chartSource).toMatch(/:global\(\[data-theme='dark'\]\) \.traffic-chart \{[^}]*--tc-rx:[^}]*--tc-tx:/);
 	});
 });
