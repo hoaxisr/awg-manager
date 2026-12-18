@@ -1,105 +1,100 @@
 <script lang="ts">
-	import { Shield } from 'lucide-svelte';
+	import { untrack } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { signatureHostPresetOptions } from '$lib/utils/protocols';
-	import { Badge, Button, Dropdown, SegmentedControl, SideDrawer } from '$lib/components/ui';
-	import type { DropdownOption, SegmentedOption } from '$lib/components/ui';
-	import WarpChipButton from './WarpChipButton.svelte';
-	import WarpFindJunkPanel from './WarpFindJunkPanel.svelte';
-	import type { FindJunkForm } from './WarpFindJunkPanel.svelte';
-	import type {
-		WarpAWGParams,
-		WarpFindJunkStatus,
-		WarpObfuscationSource,
-		WarpSignatureHostPreset,
-	} from '$lib/types/warpscout';
+	import { Button, Dropdown, Tabs } from '$lib/components/ui';
+	import type { DropdownOption } from '$lib/components/ui';
+	import type { Tab } from '$lib/components/ui/tabs-model';
+	import { notifications } from '$lib/stores/notifications';
+	import type { WarpAWGParams, WarpSignatureHostPreset } from '$lib/types/warpscout';
+	import type { FreeVpnState } from '../freeVpnState.svelte';
+	import WarpFindJunkPanel from '../WarpFindJunkPanel.svelte';
+	import type { FindJunkForm } from '../WarpFindJunkPanel.svelte';
 	import {
 		LIMITS,
 		SIGNATURE_PROFILES,
 		awg3SummaryTag,
-		awgVersionBadge,
 		isValidContentPadding,
 		isValidDomainListInput,
-		signatureProfileLabel,
-	} from './warpscoutUi';
+		sanitizeConfig,
+		sectionEqual,
+	} from '../warpscoutUi';
+	import WarpDrawerShell from './WarpDrawerShell.svelte';
+
+	type TabId = 'params' | 'findjunk';
 
 	interface Props {
-		awg: WarpAWGParams;
-		obfuscationSources?: WarpObfuscationSource[];
-		dirty: boolean;
-		saving: boolean;
-		findJunk?: WarpFindJunkStatus | null;
-		engineAvailable?: boolean;
-		hasAccount?: boolean;
-		scanRunning?: boolean;
-		scanInterface?: string;
-		supportsAsc3?: boolean;
-		supportsKernelAwg31?: boolean;
-		/** Сохранить параметры AWG; true — сохранено, поповер можно закрыть. */
-		onsave: () => Promise<boolean>;
-		onreset: () => void;
-		onfindjunkapplied?: (awg: WarpAWGParams) => void | Promise<void>;
-		onfindjunkchanged?: () => void | Promise<void>;
+		st: FreeVpnState;
+		initialTab: TabId;
+		/** Поля подбора: живут у раздела, чтобы пережить закрытие окна. */
+		junkForm: FindJunkForm;
+		onclose: () => void;
 	}
 
-	let {
-		awg = $bindable(),
-		obfuscationSources = [],
-		dirty,
-		saving,
-		findJunk = null,
-		engineAvailable = false,
-		hasAccount = false,
-		scanRunning = false,
-		scanInterface = '',
-		supportsAsc3 = false,
-		supportsKernelAwg31 = false,
-		onsave,
-		onreset,
-		onfindjunkapplied,
-		onfindjunkchanged,
-	}: Props = $props();
+	let { st, initialTab, junkForm = $bindable(), onclose }: Props = $props();
 
-	let open = $state(false);
-	let chipEl = $state<HTMLButtonElement | null>(null);
-	let awgTab = $state<'params' | 'findjunk'>('params');
+	// Окно монтируется при открытии: черновик — копия сохранённого на этот момент.
+	// Обновления конфигурации под открытым окном поля не трогают; исключение —
+	// применённая попытка подбора, это и есть сохранение (см. takeSaved).
+	let awg = $state<WarpAWGParams>(untrack(() => ({ ...st.ws!.config.awg })));
+	let tab = $state<TabId>(untrack(() => initialTab));
+	let cpFieldOpen = $state(untrack(() => Boolean(st.ws!.config.awg.contentPadding)));
 
-	const awgTabOptions = $derived<SegmentedOption<'params' | 'findjunk'>[]>([
-		{ value: 'params', label: m.warpscout_awg_tab_params() },
-		{ value: 'findjunk', label: m.warpscout_awg_tab_findjunk() },
+	const ws = $derived(st.ws);
+	const config = $derived(st.ws!.config);
+	const findJunk = $derived(ws?.findJunk ?? null);
+	const obfuscationSources = $derived(ws?.obfuscationSources ?? []);
+	const supportsAsc3 = $derived(ws?.supportsAsc3 ?? false);
+	const supportsKernelAwg31 = $derived(ws?.supportsKernelAwg31 ?? false);
+	const dirty = $derived(!sectionEqual({ ...config, awg }, config, 'awg'));
+
+	const tabs = $derived<Tab[]>([
+		{ id: 'params', label: m.warpscout_awg_tab_params() },
+		{ id: 'findjunk', label: m.warpscout_awg_tab_findjunk() },
 	]);
-
-	function closeDrawer(): void {
-		open = false;
-		chipEl?.focus();
-	}
-
-	let cpFieldOpen = $state(false);
-	let junkForm = $state<FindJunkForm>({
-		profile: 'random',
-		hostPreset: 'default',
-		domains: '',
-		maxAttempts: LIMITS.findJunkAttempts.def,
-		thresholdPct: LIMITS.findJunkThreshold.def,
-		selectedAttempt: null,
-	});
-	// Не $state: хранит предыдущий runId для сброса локального выбора только при новом запуске.
-	let lastRunId = 0;
-	$effect(() => {
-		const rid = findJunk?.runId ?? 0;
-		if (rid !== lastRunId) {
-			lastRunId = rid;
-			junkForm.selectedAttempt = null;
-		}
-	});
 
 	const junkRunning = $derived(findJunk?.running ?? false);
 	// Не $state: хранит предыдущее значение для детекции фронта false -> true без повторного запуска $effect.
-	let prevJunkRunning = false;
+	let prevJunkRunning = untrack(() => junkRunning);
 	$effect(() => {
-		if (junkRunning && !prevJunkRunning) awgTab = 'findjunk';
+		if (junkRunning && !prevJunkRunning) tab = 'findjunk';
 		prevJunkRunning = junkRunning;
 	});
+
+	// Номер применённой попытки; его смена — подбор записал параметры в конфигурацию.
+	const appliedKey = $derived(findJunk?.applied ? findJunk.appliedAttempt || findJunk.best?.attempt || 0 : 0);
+	// Не $state: предыдущий номер для сравнения без повторного запуска $effect.
+	let prevAppliedKey = untrack(() => appliedKey);
+	$effect(() => {
+		const key = appliedKey;
+		if (key === prevAppliedKey) return;
+		prevAppliedKey = key;
+		if (key > 0) takeSaved();
+	});
+
+	// Единственное исключение из «обновления не трогают поля»: применение попытки
+	// подбора сохраняет её на сервере, поэтому окно показывает сохранённое.
+	function takeSaved(): void {
+		const saved = untrack(() => st.ws?.config.awg);
+		if (!saved) return;
+		awg = { ...saved };
+		cpFieldOpen = Boolean(saved.contentPadding);
+	}
+
+	async function onApplied(next: WarpAWGParams): Promise<void> {
+		notifications.success(m.warpscout_findjunk_applied_ok());
+		await st.applyAwg(next);
+		takeSaved();
+	}
+
+	async function save(): Promise<void> {
+		if (!dirty || !cpValid || !customDomainValid) return;
+		if (await st.saveConfig({ awg: sanitizeConfig({ ...config, awg }).awg })) {
+			notifications.success(m.warpscout_awg_saved());
+			onclose();
+		}
+	}
+
 	const cpValid = $derived(isValidContentPadding(awg.contentPadding));
 	const customDomainValid = $derived(
 		awg.signatureProfile === 'custom' ||
@@ -107,8 +102,6 @@
 			awg.signatureHostPreset !== 'custom' ||
 			isValidDomainListInput(awg.signatureDomain),
 	);
-	const chipVerBadge = $derived(awgVersionBadge(awg));
-	const chipAwg3Tag = $derived(awg3SummaryTag(awg));
 	const showDomainPool = $derived(awg.signatureProfile !== 'custom' && awg.signatureProfile !== 'none');
 
 	const domainPresetOptions = $derived<DropdownOption[]>(
@@ -227,37 +220,11 @@
 	}
 </script>
 
-<WarpChipButton bind:buttonEl={chipEl} {open} title={m.warpscout_awg_chip_tip()} onclick={() => (open = !open)}>
-	<Shield size={13} class="chip-ic" />
-	<span class="chip-dim hide-sm">{m.warpscout_awg_chip_label()}</span>
-	<span class="mono chip-strong">{signatureProfileLabel(awg.signatureProfile)}</span>
-	{#if awg.generatedDomain && showDomainPool}
-		<span class="mono chip-dim hide-sm">· {awg.generatedDomain}</span>
-	{/if}
-	<span class="mono chip-dim">· Jc {awg.jc} · {awg.jmin}–{awg.jmax}</span>
-	{#if chipVerBadge}
-		<span class="chip-awg3" title={chipAwg3Tag}>
-			<Badge variant="info" size="xs">{chipVerBadge}</Badge>
-		</span>
-	{/if}
-	{#if junkRunning}
-		<span class="mono chip-dim">· {Math.max(1, findJunk?.attempt ?? 0)}/{findJunk?.maxAttempts ?? LIMITS.findJunkAttempts.def}</span>
-	{/if}
-	{#if dirty}<span class="unsaved-dot" title={m.warpscout_unsaved_tip()}></span>{/if}
-</WarpChipButton>
-
-<SideDrawer {open} title={m.warpscout_awg_pop_title()} width={460} onClose={closeDrawer}>
+<WarpDrawerShell title={m.warpscout_awg_pop_title()} {dirty} locked={st.saving} {onclose}>
 	<div class="awg-drawer-content">
-		<div class="awg-drawer-tabs">
-			<SegmentedControl
-				value={awgTab}
-				options={awgTabOptions}
-				ariaLabel={m.warpscout_awg_tabs_aria()}
-				onchange={(v) => (awgTab = v)}
-			/>
-		</div>
+		<Tabs {tabs} active={tab} onchange={(id) => (tab = id as TabId)} />
 
-		<div class="awg-pop-body" class:tab-hidden={awgTab !== 'params'}>
+		<div class="awg-pop-body" class:tab-hidden={tab !== 'params'}>
 			{#if obfuscationSources.length > 0}
 				<Dropdown
 					label={m.warpscout_awg_copy_label()}
@@ -402,49 +369,34 @@
 			</p>
 		</div>
 
-		<div class:tab-hidden={awgTab !== 'findjunk'}>
+		<div class:tab-hidden={tab !== 'findjunk'}>
 			<WarpFindJunkPanel
 				bind:form={junkForm}
 				{awg}
 				{findJunk}
-				{engineAvailable}
-				{hasAccount}
-				{scanRunning}
-				{scanInterface}
+				engineAvailable={ws?.engine.available ?? false}
+				hasAccount={!!ws?.account}
+				scanRunning={ws?.scan.running ?? false}
+				scanInterface={(config.scanInterface ?? '').trim()}
 				{cpValid}
 				{domainPresetOptions}
-				{onfindjunkapplied}
-				{onfindjunkchanged}
+				onfindjunkapplied={onApplied}
+				onfindjunkchanged={() => st.reload()}
 			/>
 		</div>
 	</div>
-
-	{#snippet footer()}
-		<div class="awg-drawer-footer">
-			<span class="awg-sync-status" class:is-dirty={dirty}>
-				{dirty ? m.warpscout_awg_unsaved() : m.warpscout_awg_synced()}
-			</span>
-			<div class="awg-footer-actions">
-				{#if dirty}
-					<Button size="sm" variant="ghost" onclick={onreset} disabled={saving}>
-						{m.warpscout_reset_btn()}
-					</Button>
-				{/if}
-				<Button
-					size="sm"
-					variant="primary"
-					loading={saving}
-					disabled={!dirty || !cpValid || !customDomainValid}
-					onclick={async () => {
-						if (await onsave()) closeDrawer();
-					}}
-				>
-					{m.common_save()}
-				</Button>
-			</div>
-		</div>
+	{#snippet actions(cancel)}
+		<Button variant="ghost" disabled={st.saving} onclick={cancel}>{m.common_cancel()}</Button>
+		<Button
+			variant="primary"
+			loading={st.saving}
+			disabled={!dirty || !cpValid || !customDomainValid}
+			onclick={save}
+		>
+			{m.common_save()}
+		</Button>
 	{/snippet}
-</SideDrawer>
+</WarpDrawerShell>
 
 <style>
 	.awg-drawer-content {
@@ -455,9 +407,11 @@
 		max-width: 100%;
 		overflow-x: hidden;
 	}
-	.awg-drawer-tabs {
-		display: flex;
-		align-items: center;
+	.pop-hint {
+		margin: 0;
+		font-size: 0.72rem;
+		line-height: 1.38;
+		color: var(--color-text-muted);
 	}
 	.tab-hidden {
 		display: none !important;
@@ -479,10 +433,6 @@
 		font-size: 0.78rem;
 		font-weight: 500;
 		color: var(--color-text-secondary);
-	}
-	.chip-awg3 {
-		display: inline-flex;
-		align-items: center;
 	}
 	.sig-domain-box,
 	.awg3-box {
@@ -532,39 +482,8 @@
 		font-size: 0.78rem;
 		color: var(--color-error);
 	}
-	.awg-drawer-footer {
-		width: 100%;
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.65rem;
-	}
-	.awg-sync-status {
-		font-size: 0.74rem;
-		color: var(--color-text-muted);
-	}
-	.awg-sync-status.is-dirty {
-		color: var(--color-warning);
-		font-weight: 500;
-	}
-	.awg-footer-actions {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.45rem;
-		margin-left: auto;
-	}
 	.mono {
 		font-family: var(--font-mono);
 	}
 
-	@media (max-width: 768px) {
-		.awg-drawer-footer {
-			flex-direction: column;
-			align-items: stretch;
-		}
-		.awg-footer-actions {
-			margin-left: 0;
-			justify-content: flex-end;
-		}
-	}
 </style>

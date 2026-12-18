@@ -1,0 +1,406 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { get } from 'svelte/store';
+import { tick } from 'svelte';
+import { notifications } from '$lib/stores/notifications';
+import { warpFindJunkPush } from '$lib/stores/warpscout';
+import { m } from '$lib/i18n';
+import type {
+	WarpAWGParams,
+	WarpFindJunkStatus,
+	WarpJunkAttempt,
+	WarpScoutState,
+} from '$lib/types/warpscout';
+
+// Панель Dropdown читает ResizeObserver при открытии; в jsdom его нет.
+vi.hoisted(() => {
+	Object.defineProperty(globalThis, 'ResizeObserver', {
+		writable: true,
+		configurable: true,
+		value: class {
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		},
+	});
+});
+
+const api = vi.hoisted(() => ({
+	warpscoutState: vi.fn(),
+	warpscoutTargets: vi.fn(),
+	warpscoutSaveConfig: vi.fn(),
+	warpscoutFindJunkStart: vi.fn(),
+	warpscoutFindJunkStop: vi.fn(),
+	warpscoutFindJunkApply: vi.fn(),
+}));
+vi.mock('$lib/api/client', () => ({ api }));
+
+const nav = await vi.hoisted(async () => {
+	const { writable } = await import('svelte/store');
+	return { page: writable({ url: new URL('http://router/free-vpn') }), goto: vi.fn() };
+});
+vi.mock('$app/stores', () => ({ page: nav.page }));
+vi.mock('$app/navigation', () => ({ goto: nav.goto }));
+
+import { createFreeVpnState, type FreeVpnState } from '../freeVpnState.svelte';
+import WarpObfuscationSection from './WarpObfuscationSection.svelte';
+
+const BASE_AWG: WarpAWGParams = {
+	signatureProfile: 'sip',
+	jc: 6,
+	jmin: 42,
+	jmax: 128,
+	generatedDomain: 'habr.com',
+};
+
+function scoutState(awg: WarpAWGParams = BASE_AWG, over: Partial<WarpScoutState> = {}): WarpScoutState {
+	return {
+		engine: { path: '/opt/sbin/awgm-warpscout', available: true },
+		account: null,
+		accountUnreadable: false,
+		defaultWan: 'ppp0',
+		routes: [],
+		config: { profileMode: 'single', profiles: [], awg },
+		scan: { running: false, total: 0, done: 0, hits: [] },
+		watch: [],
+		stats: [],
+		history: [],
+		...over,
+	};
+}
+
+let stop: (() => void) | null = null;
+
+function mount(awg?: WarpAWGParams, over: Partial<WarpScoutState> = {}): FreeVpnState {
+	const st = createFreeVpnState();
+	const s = scoutState(awg, over);
+	st.ws = s;
+	api.warpscoutState.mockResolvedValue(s);
+	api.warpscoutTargets.mockResolvedValue([]);
+	stop = st.start();
+	render(WarpObfuscationSection, { st });
+	return st;
+}
+
+const btn = (name: string | RegExp) => screen.getByRole('button', { name });
+const dialog = () => document.body.querySelector('[role="dialog"]');
+const activeTab = () => document.body.querySelector('.tab.active')?.textContent?.trim();
+const saveBtn = () => btn(m.common_save()) as HTMLButtonElement;
+
+function attempt(n: number, awg: Partial<WarpAWGParams> = {}, over: Partial<WarpJunkAttempt> = {}): WarpJunkAttempt {
+	return {
+		attempt: n,
+		awg: { signatureProfile: 'stun', jc: 4 + n, jmin: 20, jmax: 70, ...awg },
+		profile: 'stun',
+		working: 14,
+		scanned: 15,
+		total: 15,
+		pct: 93,
+		durationMs: 2000,
+		...over,
+	};
+}
+
+function junk(over: Partial<WarpFindJunkStatus> = {}): WarpFindJunkStatus {
+	return { runId: 1, running: false, attempt: 0, maxAttempts: 8, thresholdPct: 95, attempts: [], ...over };
+}
+
+describe('WarpObfuscationSection', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		notifications.clearAll();
+		warpFindJunkPush.set(null);
+	});
+	afterEach(() => {
+		stop?.();
+		stop = null;
+		cleanup();
+	});
+
+	it('summarises signature, junk packets and AWG 3.1 options of the saved config', () => {
+		mount({ ...BASE_AWG, disableCookies: true });
+		expect(screen.getByRole('heading', { name: m.freevpn_obf_title() })).toBeTruthy();
+		expect(screen.getByText(m.freevpn_obf_row_signature())).toBeTruthy();
+		expect(screen.getByText('sip')).toBeTruthy();
+		expect(screen.getByText('habr.com', { exact: false })).toBeTruthy();
+		expect(screen.getByText('Jc 6 · 42–128')).toBeTruthy();
+		expect(screen.getByText(m.freevpn_obf_row_awg31())).toBeTruthy();
+		expect(screen.getByText(m.freevpn_obf_cookies_off())).toBeTruthy();
+		expect(screen.getByText(m.freevpn_obf_trailers_off(), { exact: false })).toBeTruthy();
+		// Значок версии: 3.1 из-за отключённых cookies.
+		expect(screen.getByText('3.1')).toBeTruthy();
+	});
+
+	it('shows the progress of a running find-junk run', () => {
+		mount(BASE_AWG, { findJunk: junk({ running: true, attempt: 3, maxAttempts: 8 }) });
+		expect(screen.getByText(m.freevpn_obf_progress({ n: 3, max: 8 }), { exact: false })).toBeTruthy();
+	});
+
+	it('opens the editor on «Параметры» from «Настроить» and on «Подбор» from the auto-pick link', async () => {
+		mount();
+		expect(dialog()).toBeNull();
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		expect(dialog()).not.toBeNull();
+		expect(activeTab()).toBe(m.warpscout_awg_tab_params());
+
+		await fireEvent.click(btn(m.common_cancel()));
+		await waitFor(() => expect(dialog()).toBeNull());
+
+		await fireEvent.click(btn(m.freevpn_obf_find()));
+		expect(activeTab()).toBe(m.warpscout_awg_tab_findjunk());
+	});
+
+	it('closes at once on Cancel without edits and asks first with edits', async () => {
+		mount();
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		await fireEvent.click(btn(m.common_cancel()));
+		await waitFor(() => expect(dialog()).toBeNull());
+		expect(screen.queryByText(m.freevpn_discard_message())).toBeNull();
+
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		const jc = screen.getByLabelText('Jc');
+		await fireEvent.input(jc, { target: { value: '9' } });
+		await fireEvent.click(btn(m.common_cancel()));
+		expect(screen.getByText(m.freevpn_discard_message())).toBeTruthy();
+		expect(dialog()).not.toBeNull();
+
+		await fireEvent.click(btn(m.freevpn_discard_confirm()));
+		await waitFor(() => expect(dialog()).toBeNull());
+		expect(api.warpscoutSaveConfig).not.toHaveBeenCalled();
+		// Сводка показывает сохранённое, правка не просочилась.
+		expect(screen.getByText('Jc 6 · 42–128')).toBeTruthy();
+		// Повторное открытие начинается с сохранённого.
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		expect((screen.getByLabelText('Jc')).value).toBe('6');
+	});
+
+	it('does not touch draft fields when the saved config changes under an open editor', async () => {
+		const st = mount();
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		await fireEvent.input(screen.getByLabelText('Jc'), { target: { value: '9' } });
+		st.ws!.config = { ...st.ws!.config, awg: { ...BASE_AWG, jc: 7 } };
+		await tick();
+		expect((screen.getByLabelText('Jc')).value).toBe('9');
+	});
+
+	it('saves only the awg part of the saved config and closes', async () => {
+		api.warpscoutSaveConfig.mockImplementation(async (cfg) => cfg);
+		mount(BASE_AWG, {
+			config: { profileMode: 'single', profiles: [], awg: BASE_AWG, autoRename: false },
+		});
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		expect(saveBtn().disabled).toBe(true);
+		await fireEvent.input(screen.getByLabelText('Jc'), { target: { value: '9' } });
+		expect(saveBtn().disabled).toBe(false);
+		await fireEvent.click(saveBtn());
+
+		await waitFor(() => expect(api.warpscoutSaveConfig).toHaveBeenCalledTimes(1));
+		const sent = api.warpscoutSaveConfig.mock.calls[0][0];
+		expect(sent.awg.jc).toBe(9);
+		expect(sent.awg.generatedDomain).toBeUndefined();
+		expect(sent.autoRename).toBe(false);
+		await waitFor(() => expect(dialog()).toBeNull());
+		expect(get(notifications).some((n) => n.message === m.warpscout_awg_saved())).toBe(true);
+	});
+
+	it('shows the AWG 3.1 badge in the summary only after cookies are disabled and saved', async () => {
+		const scout = scoutState(BASE_AWG, { supportsAsc3: true, supportsKernelAwg31: true });
+		api.warpscoutSaveConfig.mockImplementation(async (cfg) => {
+			scout.config = cfg;
+			return cfg;
+		});
+		mount(BASE_AWG, scout);
+		api.warpscoutState.mockImplementation(async () => scout);
+		expect(screen.queryByText('3.1')).toBeNull();
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		await fireEvent.click(screen.getByLabelText(m.warpscout_awg31_cookies_label()));
+		expect(screen.queryByText('3.1')).toBeNull();
+		await fireEvent.click(saveBtn());
+		await waitFor(() => expect(dialog()).toBeNull());
+		expect(screen.getByText('3.1')).toBeTruthy();
+		expect(screen.getByText(m.freevpn_obf_cookies_off())).toBeTruthy();
+	});
+
+	it('keeps the editor open when saving fails', async () => {
+		api.warpscoutSaveConfig.mockRejectedValue(new Error('boom'));
+		mount();
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		await fireEvent.input(screen.getByLabelText('Jc'), { target: { value: '9' } });
+		await fireEvent.click(saveBtn());
+		await waitFor(() => expect(api.warpscoutSaveConfig).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(saveBtn().disabled).toBe(false));
+		expect(dialog()).not.toBeNull();
+	});
+
+	it('blocks Save on an invalid content padding', async () => {
+		mount();
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		await fireEvent.click(screen.getByLabelText(m.warpscout_awg3_padding_label()));
+		const pad = screen.getByPlaceholderText(m.warpscout_awg3_padding_placeholder());
+		await fireEvent.input(pad, { target: { value: '5-1' } });
+		expect(screen.getByText(m.warpscout_awg3_padding_invalid())).toBeTruthy();
+		expect(saveBtn().disabled).toBe(true);
+		await fireEvent.input(pad, { target: { value: '10-100' } });
+		expect(saveBtn().disabled).toBe(false);
+	});
+
+	it('blocks Save on invalid custom domains', async () => {
+		mount();
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		await fireEvent.click(screen.getByLabelText(m.warpscout_awg_domain_label()));
+		await fireEvent.click(screen.getByRole('option', { name: /custom|свой|Свой/i }));
+		const input = screen.getByPlaceholderText(m.warpscout_awg_domain_custom_placeholder());
+		await fireEvent.input(input, { target: { value: 'not a domain' } });
+		expect(screen.getByText(m.warpscout_awg_domain_invalid())).toBeTruthy();
+		expect(saveBtn().disabled).toBe(true);
+	});
+
+	it('copies obfuscation from an existing tunnel into the draft, not the summary', async () => {
+		mount(BASE_AWG, {
+			obfuscationSources: [
+				{
+					id: 'awg20',
+					name: 'NuxtAWG',
+					iface: 'opkgtun20',
+					mode: 'kernel',
+					running: true,
+					isWarp: false,
+					awg: { signatureProfile: 'custom', jc: 6, jmin: 15, jmax: 65, i1: '<b 0xdead><r 4>' },
+				},
+			],
+		});
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		await fireEvent.click(screen.getByLabelText(m.warpscout_awg_copy_label()));
+		await fireEvent.click(screen.getByRole('option', { name: /NuxtAWG/ }));
+		await tick();
+		expect((screen.getByLabelText('Jmin')).value).toBe('15');
+		expect(saveBtn().disabled).toBe(false);
+		expect(screen.getByText('Jc 6 · 42–128')).toBeTruthy();
+	});
+
+	it('switches the editor to «Подбор» when a run starts, once per run', async () => {
+		mount();
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		expect(activeTab()).toBe(m.warpscout_awg_tab_params());
+
+		const run = junk({ running: true, attempt: 1 });
+		warpFindJunkPush.set(run);
+		await tick();
+		expect(activeTab()).toBe(m.warpscout_awg_tab_findjunk());
+
+		await fireEvent.click(btn(m.warpscout_awg_tab_params()));
+		warpFindJunkPush.set({ ...run, attempt: 2 });
+		await tick();
+		expect(activeTab()).toBe(m.warpscout_awg_tab_params());
+
+		warpFindJunkPush.set({ ...run, running: false });
+		await tick();
+		warpFindJunkPush.set({ ...run, runId: 2 });
+		await tick();
+		expect(activeTab()).toBe(m.warpscout_awg_tab_findjunk());
+	});
+
+	it('streams attempts, guards zero/incomplete results and applies the best one', async () => {
+		const st = mount();
+		await fireEvent.click(btn(m.freevpn_obf_find()));
+
+		warpFindJunkPush.set(
+			junk({
+				attempt: 2,
+				attempts: [
+					attempt(1, { signatureProfile: 'dns' }, { working: 0, pct: 0 }),
+					attempt(2, {}, { working: 10, pct: 67, incomplete: true }),
+				],
+			}),
+		);
+		await tick();
+		expect(dialog()!.querySelectorAll('.junk-row').length).toBe(2);
+		expect(dialog()!.textContent).toMatch(/неполн\.|partial/);
+		expect(dialog()!.querySelector('.fj-foot button')).toBeNull();
+
+		const best = attempt(1, { jc: 6, jmin: 30, jmax: 90, i1: '<b 0xabcd>' });
+		const valid = junk({ runId: 2, attempt: 1, attempts: [best], best });
+		api.warpscoutFindJunkApply.mockResolvedValue(best.awg);
+		api.warpscoutState.mockResolvedValue(
+			scoutState(best.awg, { findJunk: { ...valid, applied: true, appliedAttempt: 1 } }),
+		);
+		warpFindJunkPush.set(valid);
+		await tick();
+
+		await fireEvent.click(dialog()!.querySelector<HTMLButtonElement>('.fj-foot button')!);
+		await waitFor(() => expect(api.warpscoutFindJunkApply).toHaveBeenCalledTimes(1));
+		// Применённая попытка стала сохранённой, а поля открытого окна приняли её.
+		await waitFor(() => expect(st.ws!.config.awg.jc).toBe(6));
+		await fireEvent.click(btn(m.warpscout_awg_tab_params()));
+		await waitFor(() => expect((screen.getByLabelText('Jc')).value).toBe('6'));
+		expect(saveBtn().disabled).toBe(true);
+		expect(api.warpscoutSaveConfig).not.toHaveBeenCalled();
+		expect(get(notifications).some((n) => n.message === m.warpscout_findjunk_applied_ok())).toBe(true);
+	});
+
+	it('takes an attempt applied elsewhere (SSE) into the open editor fields', async () => {
+		const a1 = attempt(1);
+		const a2 = attempt(2);
+		const fj = junk({ runId: 3, attempts: [a1, a2], best: a1, applied: true, appliedAttempt: 1 });
+		const st = mount(a1.awg, { findJunk: fj });
+		await fireEvent.click(btn(m.freevpn_obf_configure()));
+		await fireEvent.input(screen.getByLabelText('Jc'), { target: { value: '12' } });
+
+		warpFindJunkPush.set({ ...fj, appliedAttempt: 2 });
+		await tick();
+		await waitFor(() => expect(st.ws!.config.awg.jc).toBe(a2.awg.jc));
+		await waitFor(() =>
+			expect((screen.getByLabelText('Jc')).value).toBe(String(a2.awg.jc)),
+		);
+	});
+
+	it('lets the user pick another attempt and passes its number on apply', async () => {
+		const a1 = attempt(1, { i1: '<b 0x11>' });
+		const a2 = attempt(2, { signatureProfile: 'dns', i1: '<b 0x22>' }, { pct: 87 });
+		mount(a1.awg, {
+			findJunk: junk({ runId: 10, attempt: 2, maxAttempts: 4, attempts: [a1, a2], best: a1, applied: true, appliedAttempt: 1 }),
+		});
+		await fireEvent.click(btn(m.freevpn_obf_find()));
+		const rows = dialog()!.querySelectorAll<HTMLButtonElement>('.junk-row');
+		expect(rows).toHaveLength(2);
+		expect(dialog()!.querySelector('.fj-foot button')).toBeNull();
+
+		await fireEvent.click(rows[1]);
+		const apply = await waitFor(() => {
+			const b = dialog()!.querySelector<HTMLButtonElement>('.fj-foot button');
+			expect(b).not.toBeNull();
+			return b!;
+		});
+		api.warpscoutFindJunkApply.mockResolvedValueOnce(a2.awg);
+		await fireEvent.click(apply);
+		await waitFor(() =>
+			expect(api.warpscoutFindJunkApply).toHaveBeenCalledWith(expect.objectContaining({ attempt: 2 })),
+		);
+	});
+
+	it('keeps find-junk form fields and the picked attempt after the editor is closed and reopened', async () => {
+		const fj = junk({ runId: 5, attempt: 2, attempts: [attempt(1), attempt(2)], best: attempt(1) });
+		mount(BASE_AWG, { findJunk: fj });
+		const nums = () => [...document.body.querySelectorAll<HTMLInputElement>('.findjunk-box input[type="number"]')];
+		const pressed = () =>
+			[...document.body.querySelectorAll<HTMLButtonElement>('.junk-row')].map((b) => b.getAttribute('aria-pressed'));
+
+		await fireEvent.click(btn(m.freevpn_obf_find()));
+		await fireEvent.input(nums()[0], { target: { value: '7' } });
+		await fireEvent.input(nums()[1], { target: { value: '80' } });
+		await fireEvent.click(document.body.querySelectorAll<HTMLButtonElement>('.junk-row')[1]);
+		expect(pressed()).toEqual(['false', 'true']);
+
+		await fireEvent.click(btn(m.common_cancel()));
+		await waitFor(() => expect(dialog()).toBeNull());
+		await fireEvent.click(btn(m.freevpn_obf_find()));
+		expect(nums().map((i) => i.value)).toEqual(['7', '80']);
+		expect(pressed()).toEqual(['false', 'true']);
+
+		// Новый запуск сбрасывает выбор попытки, но не поля формы.
+		warpFindJunkPush.set({ ...fj, runId: 6 });
+		await tick();
+		expect(pressed()).toEqual(['true', 'false']);
+		expect(nums()[0].value).toBe('7');
+	});
+});

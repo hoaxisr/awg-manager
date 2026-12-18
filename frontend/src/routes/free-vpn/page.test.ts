@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import { get } from 'svelte/store';
 import { tick } from 'svelte';
 import { notifications } from '$lib/stores/notifications';
-import type { WarpConfig, WarpFindJunkStatus, WarpProfile, WarpScoutState, WarpSwapEvent } from '$lib/types/warpscout';
+import type { WarpConfig, WarpProfile, WarpScoutState, WarpSwapEvent } from '$lib/types/warpscout';
 import { warpFindJunkPush, warpScanPush } from '$lib/stores/warpscout';
 import { defaultFilters } from '$lib/components/warpscout/warpscoutUi';
 
@@ -151,7 +151,7 @@ describe('/free-vpn', () => {
 
 		api.warpscoutSaveConfig.mockImplementation(async (cfg: WarpConfig) => cfg);
 		await openTab('Поиск WARP');
-		await fireEvent.click(chip(container, 1));
+		await fireEvent.click(chip(container, 0));
 		const option = [...container.querySelectorAll<HTMLButtonElement>('.route-opt')].at(-1)!;
 		await fireEvent.click(option);
 
@@ -167,7 +167,7 @@ describe('/free-vpn', () => {
 
 	it('closes a popover on Escape and returns focus to its chip', async () => {
 		const { container } = await mount(state());
-		const routeChip = chip(container, 1);
+		const routeChip = chip(container, 0);
 		await fireEvent.click(routeChip);
 		expect(container.querySelector('[role="dialog"]')).not.toBeNull();
 
@@ -200,7 +200,8 @@ describe('/free-vpn', () => {
 		const { container } = await mount(acctState());
 		expect(screen.getByRole('heading', { name: 'Аккаунт WARP' })).toBeTruthy();
 		expect(screen.getByText('172.16.0.2')).toBeTruthy();
-		expect(container.querySelectorAll('.status-chip').length).toBe(2);
+		expect(container.querySelectorAll('.status-chip').length).toBe(1);
+		expect(screen.getByRole('heading', { name: 'Обфускация AmneziaWG' })).toBeTruthy();
 	});
 
 	it('clamps scan limit input to 1..100 on typing and restores default on blur when empty', async () => {
@@ -222,7 +223,7 @@ describe('/free-vpn', () => {
 		expect(input.value).toBe('20');
 	});
 
-	it('shows WARP routes in route picker and copies obfuscation from existing tunnel', async () => {
+	it('shows WARP routes in route picker', async () => {
 		const initial = state(
 			{},
 			{
@@ -237,151 +238,14 @@ describe('/free-vpn', () => {
 						tunnelId: 'awg50',
 					},
 				],
-				obfuscationSources: [
-					{
-						id: 'awg20',
-						name: 'NuxtAWG',
-						iface: 'opkgtun20',
-						mode: 'kernel',
-						running: true,
-						isWarp: false,
-						awg: {
-							signatureProfile: 'custom',
-							jc: 6,
-							jmin: 15,
-							jmax: 65,
-							i1: '<b 0xdead><r 4>',
-						},
-					},
-				],
 			},
 		);
 		const { container } = await mount(initial);
 
 		// Route picker lists the WARP-in-WARP group option
-		await fireEvent.click(chip(container, 1));
+		await fireEvent.click(chip(container, 0));
 		expect(container.textContent).toContain('WARP HEL');
 		await fireEvent.keyDown(window, { key: 'Escape' });
-
-		// AWG popover copies parameters from an existing tunnel
-		await fireEvent.click(chip(container, 0));
-		const copyOption = () => screen.getByRole('option', { name: /NuxtAWG/ });
-		await fireEvent.click(screen.getByLabelText(/Copy from existing tunnel|Скопировать из рабочего туннеля/));
-		await fireEvent.click(copyOption());
-		await tick();
-		expect(chip(container, 0).textContent).toContain('Jc 6');
-	});
-
-	it('streams find-junk SSE attempts, guards zero/incomplete results, and applies best without clobbering unsaved profile draft', async () => {
-		const initial = state();
-		const { container } = await mount(initial);
-
-		// Вносим несохранённую правку профиля автопилота до работы с find-junk.
-		await openTab('Автопилот');
-		const multi = [...container.querySelectorAll<HTMLButtonElement>('.auto-card button')].find(
-			(b) => b.getAttribute('aria-pressed') === 'false' || b.getAttribute('aria-checked') === 'false',
-		);
-		expect(multi).toBeDefined();
-		await fireEvent.click(multi!);
-		await waitFor(() => expect(container.querySelector('.save-bar')).not.toBeNull());
-
-		// Открываем поповер обфускации AWG (chip 0 при account=null).
-		await openTab('Поиск WARP');
-		await fireEvent.click(chip(container, 0));
-		const dialog = () => container.querySelector('[role="dialog"]')!;
-		expect(dialog()).not.toBeNull();
-
-		// 1) При нулевых/неполных результатах кнопка «Применить лучший» не появляется.
-		const zeroOrIncomplete: WarpFindJunkStatus = {
-			runId: 1,
-			running: false,
-			attempt: 2,
-			maxAttempts: 8,
-			thresholdPct: 95,
-			attempts: [
-				{
-					attempt: 1,
-					awg: { signatureProfile: 'dns', jc: 4, jmin: 20, jmax: 50 },
-					profile: 'dns',
-					working: 0,
-					scanned: 15,
-					total: 15,
-					pct: 0,
-					durationMs: 2100,
-				},
-				{
-					attempt: 2,
-					awg: { signatureProfile: 'stun', jc: 5, jmin: 25, jmax: 75 },
-					profile: 'stun',
-					working: 10,
-					scanned: 10,
-					total: 15,
-					pct: 67,
-					durationMs: 1800,
-					incomplete: true,
-				},
-			],
-		};
-		warpFindJunkPush.set(zeroOrIncomplete);
-		await tick();
-
-		expect(dialog().querySelectorAll('.junk-row').length).toBe(2);
-		expect(dialog().textContent).toMatch(/неполн\.|partial/);
-		expect(dialog().querySelector('.fj-foot button')).toBeNull();
-
-		// 2) Полноценный лучший результат появляется и применяется без потери правки профилей.
-		const bestAwg = {
-			signatureProfile: 'stun',
-			jc: 6,
-			jmin: 30,
-			jmax: 90,
-			i1: '<b 0xabcd>',
-		};
-		const validStatus: WarpFindJunkStatus = {
-			runId: 2,
-			running: false,
-			attempt: 1,
-			maxAttempts: 8,
-			thresholdPct: 95,
-			attempts: [
-				{
-					attempt: 1,
-					awg: bestAwg,
-					profile: 'stun',
-					working: 14,
-					scanned: 15,
-					total: 15,
-					pct: 93,
-					durationMs: 2200,
-				},
-			],
-			best: {
-				attempt: 1,
-				awg: bestAwg,
-				profile: 'stun',
-				working: 14,
-				scanned: 15,
-				total: 15,
-				pct: 93,
-				durationMs: 2200,
-			},
-		};
-		api.warpscoutFindJunkApply.mockResolvedValue(bestAwg);
-		api.warpscoutState.mockResolvedValue(state({ awg: bestAwg }, { findJunk: { ...validStatus, applied: true, appliedAttempt: 1 } }));
-
-		warpFindJunkPush.set(validStatus);
-		await tick();
-
-		const applyBtn = dialog().querySelector<HTMLButtonElement>('.fj-foot button');
-		expect(applyBtn).not.toBeNull();
-		await fireEvent.click(applyBtn!);
-
-		await waitFor(() => expect(api.warpscoutFindJunkApply).toHaveBeenCalledTimes(1));
-		await waitFor(() => expect(chip(container, 0).textContent).toContain('stun'));
-		expect(chip(container, 0).textContent).toContain('Jc 6');
-		// Черновик автопилота остался несохранённым.
-		await openTab('Автопилот');
-		expect(container.querySelector('.save-bar')).not.toBeNull();
 	});
 
 	it('asks for confirmation before clearing auto-swap history and reloads state', async () => {
@@ -503,151 +367,6 @@ describe('/free-vpn', () => {
 		expect(wgDialog.textContent).toContain('WireGuard');
 	});
 
-	it('lets user select another usable find-junk attempt row and pass its attempt number on apply', async () => {
-		const a1 = {
-			attempt: 1,
-			awg: { signatureProfile: 'stun', jc: 5, jmin: 20, jmax: 70, i1: '<b 0x11>' },
-			profile: 'stun',
-			working: 14,
-			scanned: 15,
-			total: 15,
-			pct: 93,
-			durationMs: 2000,
-		};
-		const a2 = {
-			attempt: 2,
-			awg: { signatureProfile: 'dns', jc: 6, jmin: 30, jmax: 90, i1: '<b 0x22>' },
-			profile: 'dns',
-			domain: 'gosuslugi.ru',
-			working: 13,
-			scanned: 15,
-			total: 15,
-			pct: 87,
-			durationMs: 2100,
-		};
-		const fj: WarpFindJunkStatus = {
-			runId: 10,
-			running: false,
-			attempt: 2,
-			maxAttempts: 4,
-			thresholdPct: 95,
-			attempts: [a1, a2],
-			best: a1,
-			applied: true,
-			appliedAttempt: 1,
-		};
-		const initial = state({ awg: a1.awg }, { findJunk: fj });
-		const { container } = await mount(initial);
-
-		await fireEvent.click(chip(container, 0));
-		const dialog = container.querySelector('[role="dialog"]')!;
-		const rows = dialog.querySelectorAll<HTMLButtonElement>('.junk-row');
-		expect(rows).toHaveLength(2);
-		expect(rows[1].disabled).toBe(false);
-		expect(dialog.querySelector('.fj-foot button')).toBeNull();
-
-		await fireEvent.click(rows[1]);
-		const applySelBtn = await waitFor(() => {
-			const btn = dialog.querySelector<HTMLButtonElement>('.fj-foot button');
-			expect(btn).not.toBeNull();
-			return btn!;
-		});
-		expect(applySelBtn.disabled).toBe(false);
-
-		api.warpscoutFindJunkApply.mockResolvedValueOnce(a2.awg);
-		api.warpscoutState.mockResolvedValueOnce(state({ awg: a2.awg }, { findJunk: { ...fj, appliedAttempt: 2 } }));
-		await fireEvent.click(applySelBtn);
-
-		await waitFor(() => expect(api.warpscoutFindJunkApply).toHaveBeenCalledTimes(1));
-		expect(api.warpscoutFindJunkApply).toHaveBeenCalledWith(
-			expect.objectContaining({
-				attempt: 2,
-			}),
-		);
-	});
-
-	it('keeps find-junk form fields and the picked attempt after the drawer is closed and reopened', async () => {
-		const attempt = (n: number) => ({
-			attempt: n,
-			awg: { signatureProfile: 'stun', jc: 4 + n, jmin: 20, jmax: 70 },
-			profile: 'stun',
-			working: 15 - n,
-			scanned: 15,
-			total: 15,
-			pct: 95 - n,
-			durationMs: 2000,
-		});
-		const fj: WarpFindJunkStatus = {
-			runId: 5,
-			running: false,
-			attempt: 2,
-			maxAttempts: 8,
-			thresholdPct: 95,
-			attempts: [attempt(1), attempt(2)],
-			best: attempt(1),
-		};
-		const { container } = await mount(state({}, { findJunk: fj }));
-		const numInputs = () =>
-			container.querySelectorAll<HTMLInputElement>('.findjunk-box input[type="number"]');
-		const rows = () => container.querySelectorAll<HTMLButtonElement>('.junk-row');
-		const pressed = () => [...rows()].map((b) => b.getAttribute('aria-pressed'));
-		const reopen = async () => {
-			await fireEvent.click(container.querySelector<HTMLElement>('.drawer .drawer-close button')!);
-			await waitFor(() => expect(container.querySelector('.drawer')).toBeNull());
-			await fireEvent.click(chip(container, 0));
-		};
-
-		await fireEvent.click(chip(container, 0));
-		await fireEvent.input(numInputs()[0], { target: { value: '7' } });
-		await fireEvent.input(numInputs()[1], { target: { value: '80' } });
-		await fireEvent.click(rows()[1]);
-		expect(pressed()).toEqual(['false', 'true']);
-
-		await reopen();
-		expect([...numInputs()].map((i) => i.value)).toEqual(['7', '80']);
-		expect(pressed()).toEqual(['false', 'true']);
-
-		// Новый запуск сбрасывает выбор попытки, но не параметры формы.
-		warpFindJunkPush.set({ ...fj, runId: 6 });
-		await tick();
-		expect(pressed()).toEqual(['true', 'false']);
-		expect(numInputs()[0].value).toBe('7');
-	});
-
-	it('switches the AWG drawer to find-junk when a run starts, once per run', async () => {
-		const { container } = await mount(state());
-		await fireEvent.click(chip(container, 0));
-		const tab = (name: string) => screen.getByRole('button', { name });
-		const pressed = () =>
-			['Параметры', 'Подбор find-junk'].map((n) => tab(n).getAttribute('aria-pressed'));
-		expect(pressed()).toEqual(['true', 'false']);
-
-		const run: WarpFindJunkStatus = {
-			runId: 1,
-			running: true,
-			attempt: 1,
-			maxAttempts: 8,
-			thresholdPct: 95,
-			attempts: [],
-		};
-		warpFindJunkPush.set(run);
-		await tick();
-		expect(pressed()).toEqual(['false', 'true']);
-
-		// Вернулись на «Параметры» — события того же запуска назад не уводят.
-		await fireEvent.click(tab('Параметры'));
-		warpFindJunkPush.set({ ...run, attempt: 2 });
-		await tick();
-		expect(pressed()).toEqual(['true', 'false']);
-
-		// Запуск закончился, начался следующий — снова «Подбор».
-		warpFindJunkPush.set({ ...run, running: false });
-		await tick();
-		warpFindJunkPush.set({ ...run, runId: 2 });
-		await tick();
-		expect(pressed()).toEqual(['false', 'true']);
-	});
-
 	it('opens the tab from ?tab= and writes the clicked tab back to the address', async () => {
 		nav.page.set({ url: new URL('http://router/free-vpn?tab=autopilot') });
 		api.warpscoutState.mockResolvedValue(acctState());
@@ -700,24 +419,6 @@ describe('/free-vpn', () => {
 		await fireEvent.click(retry);
 		await waitFor(() => expect(container.querySelector('.top-bar')).not.toBeNull());
 		expect(api.warpscoutState).toHaveBeenCalledTimes(2);
-	});
-
-	it('displays AWG 3.1 badge when DisableCookies toggle is enabled', async () => {
-		const { container } = await mount(state({}, { supportsAsc3: true, supportsKernelAwg31: true }));
-		await fireEvent.click(chip(container, 0));
-		const dialog = container.querySelector('[role="dialog"]')!;
-
-		const cookiesCheckbox = dialog.querySelector<HTMLInputElement>(
-			'input[type="checkbox"]:checked, .awg3-box input[type="checkbox"]',
-		);
-		expect(cookiesCheckbox).not.toBeNull();
-		const checkboxes = [...dialog.querySelectorAll<HTMLInputElement>('.awg3-box input[type="checkbox"]')];
-		// Checkboxes: [0]=timingJitter, [1]=contentPadding, [2]=disableCookies, [3]=randomTrailers
-		expect(checkboxes.length).toBeGreaterThanOrEqual(4);
-		await fireEvent.click(checkboxes[2]);
-		await tick();
-
-		expect(chip(container, 0).textContent).toContain('3.1');
 	});
 
 	it('exports .conf file from hit row action button', async () => {

@@ -9,16 +9,14 @@
 	import RichText from '$lib/components/ui/RichText.svelte';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpConfig, WarpRouteRef } from '$lib/types/warpscout';
-	import WarpAwgPopover from '$lib/components/warpscout/WarpAwgPopover.svelte';
 	import WarpRoutePicker from '$lib/components/warpscout/WarpRoutePicker.svelte';
 	import WarpScannerCard from '$lib/components/warpscout/WarpScannerCard.svelte';
 	import WarpAutopilotCard from '$lib/components/warpscout/WarpAutopilotCard.svelte';
 	import WarpAccountSection from '$lib/components/warpscout/sections/WarpAccountSection.svelte';
+	import WarpObfuscationSection from '$lib/components/warpscout/sections/WarpObfuscationSection.svelte';
 	import ProtonCard from '$lib/components/warpscout/ProtonCard.svelte';
 	import { createFreeVpnState } from '$lib/components/warpscout/freeVpnState.svelte';
 	import {
-		isValidContentPadding,
-		isValidDomainListInput,
 		routeDisplayLabel,
 		sanitizeConfig,
 		sectionEqual,
@@ -26,16 +24,14 @@
 		warpErrorMessage,
 		withSection,
 	} from '$lib/components/warpscout/warpscoutUi';
-	import type { ConfigSection } from '$lib/components/warpscout/warpscoutUi';
 
 	type TabId = 'search' | 'autopilot' | 'proton';
 	const TAB_IDS: readonly TabId[] = ['search', 'autopilot', 'proton'];
 
 	const st = createFreeVpnState();
 
-	// Черновик конфигурации для нынешних карточек: профили автопилота и
-	// параметры AWG. У каждой части своё «Сохранить»; часть без локальных
-	// правок следует за сервером.
+	// Черновик профилей автопилота для нынешней карточки; без локальных правок
+	// он следует за сервером. Параметры AWG правит окно раздела обфускации.
 	let draft = $state<WarpConfig>({
 		profileMode: 'single',
 		autoRename: true,
@@ -50,53 +46,31 @@
 
 	const ws = $derived(st.ws);
 	const profilesDirty = $derived(!!ws && !sectionEqual(draft, ws.config, 'profiles'));
-	const awgDirty = $derived(!!ws && !sectionEqual(draft, ws.config, 'awg'));
 
-	// Каждое «Сохранить» отправляет серверную конфигурацию плюс только свою
-	// часть: несохранённые правки соседней части на сервер не уходят.
-	async function saveSection(section: ConfigSection, okMessage: string): Promise<boolean> {
+	// «Сохранить» отправляет серверную конфигурацию плюс профили: правки
+	// других частей на сервер не уходят.
+	async function saveProfiles(okMessage: string): Promise<boolean> {
 		if (!ws) return false;
-		if (section === 'awg') {
-			if (!isValidContentPadding(draft.awg.contentPadding)) {
-				notifications.error(m.warpscout_awg3_padding_invalid());
-				return false;
-			}
-			if (
-				draft.awg.signatureProfile !== 'custom' &&
-				draft.awg.signatureProfile !== 'none' &&
-				draft.awg.signatureHostPreset === 'custom' &&
-				!isValidDomainListInput(draft.awg.signatureDomain)
-			) {
-				notifications.error(m.warpscout_awg_domain_invalid());
-				return false;
-			}
+		const payload = withSection(ws.config, sanitizeConfig(draft), 'profiles');
+		const missing = payload.profiles.find((p) => !p.targetId);
+		if (missing) {
+			notifications.error(
+				m.warpscout_profile_missing_target({ name: missing.name || m.warpscout_unnamed() }),
+			);
+			return false;
 		}
-		const payload = withSection(ws.config, sanitizeConfig(draft), section);
-		if (section === 'profiles') {
-			const missing = payload.profiles.find((p) => !p.targetId);
-			if (missing) {
-				notifications.error(
-					m.warpscout_profile_missing_target({ name: missing.name || m.warpscout_unnamed() }),
-				);
-				return false;
-			}
-		}
-		const patch: Partial<WarpConfig> =
-			section === 'awg'
-				? { awg: payload.awg }
-				: {
-						autoRename: payload.autoRename,
-						profileMode: payload.profileMode,
-						activeProfileId: payload.activeProfileId,
-						profiles: payload.profiles,
-					};
-		const ok = await st.saveConfig(patch);
+		const ok = await st.saveConfig({
+			autoRename: payload.autoRename,
+			profileMode: payload.profileMode,
+			activeProfileId: payload.activeProfileId,
+			profiles: payload.profiles,
+		});
 		if (ok) notifications.success(okMessage);
 		return ok;
 	}
 
-	function resetSection(section: ConfigSection): void {
-		if (ws) draft = withSection(draft, ws.config, section);
+	function resetProfiles(): void {
+		if (ws) draft = withSection(draft, ws.config, 'profiles');
 	}
 
 	// Маршрут сканера сохраняется сразу, одним щелчком.
@@ -204,31 +178,9 @@
 		{:else if activeTab === 'search'}
 			<WarpAccountSection {st} />
 
-			<!-- Шапка: слева обфускация AWG, справа — маршрут сканера -->
-			<div class="top-bar">
-				<div class="chips-left">
-					<WarpAwgPopover
-						bind:awg={draft.awg}
-						obfuscationSources={ws.obfuscationSources ?? []}
-						dirty={awgDirty}
-						saving={st.saving}
-						findJunk={ws.findJunk ?? null}
-						engineAvailable={ws.engine.available}
-						hasAccount={!!account}
-						scanRunning={ws.scan.running}
-						scanInterface={scanIface}
-						supportsAsc3={ws.supportsAsc3 ?? false}
-						supportsKernelAwg31={ws.supportsKernelAwg31 ?? false}
-						onsave={() => saveSection('awg', m.warpscout_awg_saved())}
-						onreset={() => resetSection('awg')}
-						onfindjunkchanged={() => st.reload()}
-						onfindjunkapplied={async (awg) => {
-							notifications.success(m.warpscout_findjunk_applied_ok());
-							await st.applyAwg(awg);
-						}}
-					/>
-				</div>
+			<WarpObfuscationSection {st} />
 
+			<div class="top-bar">
 				<div class="chips-right">
 					<WarpRoutePicker {routes} {defaultWan} selected={scanIface} onselect={selectScanRoute} />
 				</div>
@@ -263,9 +215,9 @@
 				dirty={profilesDirty}
 				saving={st.saving}
 				onsave={async () => {
-					await saveSection('profiles', m.warpscout_autopilot_saved());
+					await saveProfiles(m.warpscout_autopilot_saved());
 				}}
-				onreset={() => resetSection('profiles')}
+				onreset={resetProfiles}
 				onresetstats={resetProfileStats}
 				onclearhistory={clearSwapHistory}
 			/>
@@ -301,14 +253,6 @@
 		justify-content: space-between;
 		gap: 0.5rem 0.75rem;
 		flex-wrap: wrap;
-	}
-	.chips-left {
-		display: flex;
-		align-items: center;
-		gap: 0.45rem;
-		flex-wrap: wrap;
-		min-width: 0;
-		max-width: 100%;
 	}
 	.chips-right {
 		display: flex;
