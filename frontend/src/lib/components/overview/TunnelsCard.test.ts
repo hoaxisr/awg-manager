@@ -82,6 +82,6 @@ describe('TunnelsCard', () => {
 		render(TunnelsCard);
 		expect(screen.getByText('Туннелей нет')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Добавить туннель' }).getAttribute('href')).toBe('/tunnels/new');
-		expect(screen.getByRole('button', { name: 'Импорт из файла' }).getAttribute('href')).toBe('/tunnels');
+		expect(screen.getByRole('button', { name: 'Импорт из файла' }).getAttribute('href')).toBe('/tunnels?import=file');
 	});
 });

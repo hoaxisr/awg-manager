@@ -142,6 +142,23 @@ describe('AwgSection', () => {
 		expect(screen.getByRole('button', { name: 'NativeWG' })).toBeTruthy();
 	});
 
+	it('?import=file открывает панель импорта и убирает параметр из адреса', () => {
+		history.replaceState(null, '', '/tunnels?tab=awg&import=file');
+		vi.mocked(goto).mockClear();
+		mountAwg([tunnel()]);
+		expect(screen.getByRole('button', { name: 'NativeWG' })).toBeTruthy();
+		expect(goto).toHaveBeenCalledWith('/tunnels?tab=awg', expect.objectContaining({ replaceState: true }));
+		history.replaceState(null, '', '/');
+	});
+
+	it('без ?import=file панель закрыта, адрес не трогаем', () => {
+		history.replaceState(null, '', '/tunnels');
+		vi.mocked(goto).mockClear();
+		mountAwg([tunnel()]);
+		expect(screen.queryByRole('button', { name: 'NativeWG' })).toBeNull();
+		expect(goto).not.toHaveBeenCalled();
+	});
+
 	it('пустой: серый блок с кнопками, выбор бэкенда, drop файла', async () => {
 		const h = mountAwg([], handlers(), {
 			externals: [{ interfaceName: 'opkgtun9', tunnelNumber: 9, isAWG: true, rxBytes: 0, txBytes: 0 }],

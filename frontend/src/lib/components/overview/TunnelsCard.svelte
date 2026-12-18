@@ -93,7 +93,7 @@
 {/if}
 <div class="actions">
 	<Button variant="secondary" size="sm" href="/tunnels/new">{m.overview_tunnels_add()}</Button>
-	<Button variant="secondary" size="sm" href="/tunnels">{m.overview_tunnels_import()}</Button>
+	<Button variant="secondary" size="sm" href="/tunnels?import=file">{m.overview_tunnels_import()}</Button>
 	<a class="all" href="/tunnels">{m.overview_tunnels_all()}</a>
 </div>
 

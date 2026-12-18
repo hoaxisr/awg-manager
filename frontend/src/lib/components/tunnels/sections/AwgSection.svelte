@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { Upload, Download } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
@@ -43,6 +44,15 @@
 	// там выбор бэкенда, как в пустом состоянии.
 	let importOpen = $state(false);
 	let fileInput = $state<HTMLInputElement>();
+
+	// «Обзор» ведёт сюда по ?import=file: открыть панель и убрать параметр из адреса.
+	onMount(() => {
+		const url = new URL(window.location.href);
+		if (url.searchParams.get('import') !== 'file') return;
+		importOpen = true;
+		url.searchParams.delete('import');
+		void goto(url.pathname + url.search + url.hash, { replaceState: true, noScroll: true, keepFocus: true });
+	});
 
 	const columns: TunnelColumn[] = [
 		{ id: 'type', label: m.tunnels_col_type() },
