@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import { ChevronDown, ChevronRight, Eye, EyeOff, Lock } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
+	import { glueUnits } from '$lib/utils/format';
 	import { Toggle, TableSortHeader, RowMenu, Badge } from '$lib/components/ui';
 	import WarpAutopilotBadge from '../WarpAutopilotBadge.svelte';
 	import type { TunnelColumn, TunnelRowView } from './types';
@@ -145,17 +146,17 @@
 						<td class="col-node sub">{row.node ?? ''}</td>
 					{:else if col.id === 'state'}
 						<td class="col-state row-line1" title={row.state.title ?? row.state.label}>
-							<span class="state tone-{row.state.tone}">{row.state.label}</span>
+							<span class="state tone-{row.state.tone}">{glueUnits(row.state.label)}</span>
 						</td>
 					{:else if col.id === 'text'}
 						{@const cell = row.cells?.[col.key]}
 						{#if typeof cell === 'object'}
-							<td class="col-text" title={cell.title}><span class="state tone-{cell.tone}">{cell.text}</span></td>
+							<td class="col-text" title={cell.title}><span class="state tone-{cell.tone}">{glueUnits(cell.text)}</span></td>
 						{:else}
-							<td class="col-text">{cell ?? ''}</td>
+							<td class="col-text">{glueUnits(cell ?? '')}</td>
 						{/if}
 					{:else if col.id === 'traffic'}
-						<td class="col-traffic row-line2">{row.traffic ?? ''}</td>
+						<td class="col-traffic row-line2">{glueUnits(row.traffic ?? '')}</td>
 					{/if}
 				{/each}
 				<td class="col-menu">
@@ -384,7 +385,7 @@
 
 		tbody tr .col-traffic {
 			grid-area: traffic;
-			white-space: nowrap;
+			/* Значения склеены glueUnits — перенос только между ↓ и ↑. */
 			font-size: 12px;
 			color: var(--color-text-muted);
 		}

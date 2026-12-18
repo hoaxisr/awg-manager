@@ -125,7 +125,7 @@ describe('TunnelTable', () => {
 		expect(l1.join(' ')).toContain('NL Amsterdam');
 		expect(l1.join(' ')).toContain('Подключён');
 		expect(l2.join(' ')).toContain('AmneziaWG 2.0');
-		expect(l2.join(' ')).toContain('↓ 12 Мбит/с');
+		expect(l2.join(' ').replace(/\u00a0/g, ' ')).toContain('↓ 12 Мбит/с');
 	});
 
 	it('клик по заголовку с sortKey вызывает onsort(sortKey)', async () => {

@@ -206,3 +206,12 @@ export function formatRelativeTimeParts(timestamp: string | Date): { main: strin
 
     return { main: m.format_days_count({ count: Math.floor(diffSec / 86400) }), suffix };
 }
+
+/**
+ * Склеивает число с единицей и стрелку со значением неразрывным пробелом:
+ * «2.1 Кбит/с», «21 ч», «↓ 535 бит/с» не рвутся при переносе, а между
+ * значениями перенос остаётся.
+ */
+export function glueUnits(s: string): string {
+    return s.replace(/(\d) (?=\S)/g, '$1\u00a0').replace(/([↓↑]) /g, '$1\u00a0');
+}
