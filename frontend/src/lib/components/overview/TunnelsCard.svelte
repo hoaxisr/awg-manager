@@ -52,13 +52,15 @@
 
 	function stateText(t: TunnelListItem): { text: string; tone: 'ok' | 'warn' | 'off' } {
 		switch (t.status) {
-			case 'running':
+			case 'running': {
+				const started = Date.parse(t.startedAt ?? '');
 				return {
-					text: Number.isFinite(Date.parse(t.startedAt ?? ''))
-						? m.overview_tunnel_connected_for({ duration: formatUptimeClock((now - Date.parse(t.startedAt)) / 1000) })
+					text: Number.isFinite(started)
+						? m.overview_tunnel_connected_for({ duration: formatUptimeClock((now - started) / 1000) })
 						: m.overview_tunnel_connected(),
 					tone: 'ok',
 				};
+			}
 			case 'broken':
 				return { text: m.overview_tunnel_no_handshake(), tone: 'warn' };
 			case 'starting':
