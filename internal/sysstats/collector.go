@@ -23,8 +23,12 @@ const EventName = "system:stats"
 // historyLen — длина кольца истории (старые значения слева).
 const historyLen = 53
 
-// wifiEvery — раз в сколько тиков с открытой панелью читается температура Wi-Fi.
+// wifiEvery — раз в сколько замеров с открытой панелью читается температура
+// Wi-Fi (замер раз в 3 с, значит раз в минуту).
 const wifiEvery = 20
+
+// measureEvery — сколько секундных тиков между замерами /proc (шаг истории 3 с).
+const measureEvery = 3
 
 // Stats — снимок для карточки «Система». CPUPercent нет в первом снимке после
 // старта: загрузка считается по разнице двух чтений /proc/stat. В истории
@@ -70,13 +74,20 @@ type Collector struct {
 	interval  time.Duration
 	started   time.Time
 
-	// Всё ниже трогает только горутина run (и тесты через tick).
-	prev          *cpuSample
-	cpuHist       []float64
-	memHist       []uint64
-	rssHist       []uint64
-	watchTicks    int // тиков с открытой панелью подряд
-	wifi24, wifi5 int
+	// Всё ниже трогает только горутина run (и тесты через tick/second).
+	prev        *cpuSample
+	cpuHist     []float64
+	memHist     []uint64
+	rssHist     []uint64
+	last        Stats // последний замер, из него собирается публикация
+	measured    bool
+	watchTicks  int // замеров с открытой панелью подряд
+	secs        int // секундных тиков
+	prevClients int
+
+	// Температуры Wi-Fi читает отдельная горутина (RCI до 1,5 с), одна за раз.
+	wifi24, wifi5 atomic.Int32
+	wifiBusy      atomic.Bool
 
 	stopCh    chan struct{}
 	doneCh    chan struct{}
@@ -85,10 +96,10 @@ type Collector struct {
 	running   atomic.Bool
 }
 
-// New — прод: корень /proc, шаг 3 с. model и wifiTemps (температуры 2,4 и
+// New — прод: корень /proc, замер раз в 3 с. model и wifiTemps (температуры 2,4 и
 // 5 ГГц) могут быть nil.
 func New(pub Publisher, clients ClientCounter, model func() string, wifiTemps func() (int, int)) *Collector {
-	return newCollector(pub, clients, model, wifiTemps, "/proc", "/sys/devices/virtual/thermal/thermal_zone0/temp", 3*time.Second)
+	return newCollector(pub, clients, model, wifiTemps, "/proc", "/sys/devices/virtual/thermal/thermal_zone0/temp", time.Second)
 }
 
 func newCollector(pub Publisher, clients ClientCounter, model func() string, wifiTemps func() (int, int), root, thermal string, interval time.Duration) *Collector {
@@ -125,18 +136,39 @@ func (c *Collector) run() {
 		case <-c.stopCh:
 			return
 		case <-t.C:
-			c.tick()
+			c.second()
 		}
 	}
 }
 
+// second — секундный тик: каждый measureEvery-й делает замер (tick), на
+// остальных публикует последний замер сразу, если панелей стало больше
+// (новый зритель не ждёт до 3 с).
+func (c *Collector) second() {
+	n := 0
+	if c.clients != nil {
+		n = c.clients.ClientCount()
+	}
+	grew := n > c.prevClients
+	c.prevClients = n
+	due := c.secs%measureEvery == 0
+	c.secs++
+	switch {
+	case due || !c.measured:
+		c.tick()
+	case grew && n > 0:
+		c.publish()
+	}
+}
+
 // tick: всегда читает /proc и дописывает кольцо истории (prev не сбрасывается),
-// публикует только при открытой панели. Температуры Wi-Fi читаются на первом и
-// каждом 20-м тике с открытой панелью: источник — RCI, дёргать его впустую нельзя.
+// публикует только при открытой панели. Температуры Wi-Fi запрашиваются на
+// первом и каждом 20-м замере с открытой панелью: источник — RCI, дёргать его
+// впустую нельзя.
 // ponytail: ошибки чтения /proc не журналируются — поле остаётся нулём; файлы
 // есть на любом Linux, а отказ ничего не даёт сделать.
 func (c *Collector) tick() {
-	s := Stats{DaemonUptimeSec: int64(time.Since(c.started).Seconds())}
+	s := Stats{}
 	cpu := 0.0
 	if cur, ok := c.readCPU(); ok {
 		if c.prev != nil && cur.total > c.prev.total {
@@ -162,16 +194,36 @@ func (c *Collector) tick() {
 	c.cpuHist = pushRing(c.cpuHist, math.Round(cpu*10)/10)
 	c.memHist = pushRing(c.memHist, used)
 	c.rssHist = pushRing(c.rssHist, s.DaemonRSSKB)
+	c.last, c.measured = s, true
 
 	if c.clients != nil && c.clients.ClientCount() == 0 {
 		c.watchTicks = 0
 		return
 	}
 	if c.wifiTemps != nil && c.watchTicks%wifiEvery == 0 {
-		c.wifi24, c.wifi5 = c.wifiTemps()
+		c.startWifi()
 	}
 	c.watchTicks++
+	c.publish()
+}
 
+// startWifi читает температуры в горутине; пока прошлая не вернулась — пропуск.
+func (c *Collector) startWifi() {
+	if !c.wifiBusy.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer c.wifiBusy.Store(false)
+		w24, w5 := c.wifiTemps()
+		c.wifi24.Store(int32(w24))
+		c.wifi5.Store(int32(w5))
+	}()
+}
+
+// publish отправляет последний замер с текущими uptime, моделью и температурами.
+func (c *Collector) publish() {
+	s := c.last
+	s.DaemonUptimeSec = int64(time.Since(c.started).Seconds())
 	if b, err := os.ReadFile(filepath.Join(c.root, "uptime")); err == nil {
 		if f := strings.Fields(string(b)); len(f) > 0 {
 			if v, err := strconv.ParseFloat(f[0], 64); err == nil {
@@ -183,7 +235,7 @@ func (c *Collector) tick() {
 		s.Model = c.model()
 	}
 	s.CPUTempC = routerinfo.ThermalZoneC(c.thermal)
-	s.WiFi24TempC, s.WiFi5TempC = c.wifi24, c.wifi5
+	s.WiFi24TempC, s.WiFi5TempC = int(c.wifi24.Load()), int(c.wifi5.Load())
 	s.CPUHistory = append([]float64(nil), c.cpuHist...)
 	s.MemUsedHistoryKB = append([]uint64(nil), c.memHist...)
 	s.RSSHistoryKB = append([]uint64(nil), c.rssHist...)

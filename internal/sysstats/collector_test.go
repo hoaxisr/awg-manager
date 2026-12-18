@@ -1,11 +1,14 @@
 package sysstats
 
 import (
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -136,15 +139,28 @@ func TestHistoryCappedAt53(t *testing.T) {
 	}
 }
 
-func TestWiFiTempsEvery20TicksOnlyWithClients(t *testing.T) {
-	c, pub, cl, _ := newTest(t, 1, nil)
-	calls := 0
-	c.wifiTemps = func() (int, int) { calls++; return 50 + calls, 60 + calls }
+func waitWifiIdle(t *testing.T, c *Collector) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for c.wifiBusy.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("wifi goroutine did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// 20 замеров по 3 с = раз в минуту; без панели температуры не читаются.
+func TestWiFiTempsEvery20MeasuresOnlyWithClients(t *testing.T) {
+	c, pub, _, _ := newTest(t, 1, nil)
+	var calls atomic.Int32
+	c.wifiTemps = func() (int, int) { n := int(calls.Add(1)); return 50 + n, 60 + n }
 	for i := 0; i < 40; i++ {
 		c.tick()
+		waitWifiIdle(t, c)
 	}
-	if calls != 2 {
-		t.Fatalf("calls = %d, want 2", calls)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("calls = %d, want 2", got)
 	}
 	if e := pub.events[5]; e.WiFi24TempC != 51 || e.WiFi5TempC != 61 {
 		t.Fatalf("between calls temps = %d/%d, want 51/61", e.WiFi24TempC, e.WiFi5TempC)
@@ -154,15 +170,86 @@ func TestWiFiTempsEvery20TicksOnlyWithClients(t *testing.T) {
 	}
 
 	c2, _, _, _ := newTest(t, 0, nil)
-	calls2 := 0
-	c2.wifiTemps = func() (int, int) { calls2++; return 1, 1 }
+	var calls2 atomic.Int32
+	c2.wifiTemps = func() (int, int) { calls2.Add(1); return 1, 1 }
 	for i := 0; i < 40; i++ {
 		c2.tick()
 	}
-	if calls2 != 0 {
-		t.Fatalf("calls with no panel = %d, want 0", calls2)
+	waitWifiIdle(t, c2)
+	if got := calls2.Load(); got != 0 {
+		t.Fatalf("calls with no panel = %d, want 0", got)
 	}
-	_ = cl
+}
+
+// Медленный wifiTemps не задерживает tick; пока он не вернулся, второй не
+// запускается; значения появляются в следующей публикации.
+func TestWiFiTempsDoNotBlockTick(t *testing.T) {
+	c, pub, _, _ := newTest(t, 1, nil)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	c.wifiTemps = func() (int, int) { calls.Add(1); <-release; return 41, 52 }
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < wifiEvery+1; i++ {
+			c.tick()
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tick blocked by slow wifiTemps")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("calls while first is running = %d, want 1", got)
+	}
+	if e := pub.events[0]; e.WiFi24TempC != 0 {
+		t.Fatalf("first publish wifi = %d, want 0 (not ready)", e.WiFi24TempC)
+	}
+	close(release)
+	waitWifiIdle(t, c)
+	c.tick()
+	if e := pub.events[len(pub.events)-1]; e.WiFi24TempC != 41 || e.WiFi5TempC != 52 {
+		t.Fatalf("temps = %d/%d, want 41/52", e.WiFi24TempC, e.WiFi5TempC)
+	}
+}
+
+// Тик 1 с: замер каждый 3-й; новый зритель получает публикацию на ближайшем
+// тике без нового замера в кольце.
+func TestSecondPublishesImmediatelyForNewClient(t *testing.T) {
+	c, pub, cl, _ := newTest(t, 0, nil)
+	c.second() // замер, зрителей нет
+	if len(pub.events) != 0 || len(c.cpuHist) != 1 {
+		t.Fatalf("events=%d ring=%d, want 0/1", len(pub.events), len(c.cpuHist))
+	}
+	c.second() // не замер, зрителей нет
+	cl.n = 1
+	c.second() // не замер, зритель появился
+	if len(pub.events) != 1 {
+		t.Fatalf("events = %d, want 1 right after client appears", len(pub.events))
+	}
+	if len(c.cpuHist) != 1 || len(pub.events[0].CPUHistory) != 1 {
+		t.Fatalf("ring grew: %d", len(c.cpuHist))
+	}
+	c.second() // замер
+	if len(pub.events) != 2 || len(c.cpuHist) != 2 {
+		t.Fatalf("events=%d ring=%d, want 2/2", len(pub.events), len(c.cpuHist))
+	}
+}
+
+// Нет датчиков — температур нет в JSON.
+func TestNoSensorsOmittedFromJSON(t *testing.T) {
+	c, pub, _, _ := newTest(t, 1, nil)
+	c.tick()
+	b, err := json.Marshal(pub.events[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"cpuTempC", "wifi24TempC", "wifi5TempC"} {
+		if strings.Contains(string(b), k) {
+			t.Fatalf("%s present in %s", k, b)
+		}
+	}
 }
 
 func TestCPUTempFromThermalZone(t *testing.T) {
