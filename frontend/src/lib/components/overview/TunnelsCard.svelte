@@ -1,15 +1,36 @@
 <!-- «Обзор» → Туннели: строка на управляемый туннель (системные и внешние — на /tunnels). -->
 <script lang="ts">
-	import { Button, Toggle } from '$lib/components/ui';
+	import { Badge, Button, Toggle } from '$lib/components/ui';
 	import { tunnels } from '$lib/stores/tunnels';
+	import { getTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 	import { notifications } from '$lib/stores/notifications';
-	import { formatDuration, secondsSince } from '$lib/utils/format';
+	import { formatBitRate, formatUptimeClock } from '$lib/utils/format';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { m } from '$lib/i18n';
 	import type { TunnelListItem } from '$lib/types';
 
 	const list = $derived<TunnelListItem[]>($tunnels.data?.tunnels ?? []);
 	let busy = $state<Record<string, boolean>>({});
+	let tick = $state(0);
+	let now = $state(Date.now());
+
+	$effect(() => subscribeTraffic(() => tick++));
+	$effect(() => {
+		for (const t of list) if (isTunnelOn(t.status)) void loadHistory(t.id);
+	});
+	// Часы «подключён чч:мм:сс» идут каждую секунду, пока карточка на экране.
+	$effect(() => {
+		const timer = setInterval(() => (now = Date.now()), 1000);
+		return () => clearInterval(timer);
+	});
+
+	/** Текущие приём/отдача (последняя точка истории); у выключенного туннеля — нет. */
+	function rate(t: TunnelListItem): { rx: number; tx: number } | null {
+		void tick;
+		if (!isTunnelOn(t.status)) return null;
+		const { rx, tx } = getTrafficRates(t.id);
+		return { rx: rx.at(-1) ?? 0, tx: tx.at(-1) ?? 0 };
+	}
 
 	async function toggle(t: TunnelListItem): Promise<void> {
 		busy = { ...busy, [t.id]: true };
@@ -34,7 +55,7 @@
 			case 'running':
 				return {
 					text: t.startedAt
-						? m.overview_tunnel_connected_for({ duration: formatDuration(secondsSince(t.startedAt)) })
+						? m.overview_tunnel_connected_for({ duration: formatUptimeClock((now - Date.parse(t.startedAt)) / 1000) })
 						: m.overview_tunnel_connected(),
 					tone: 'ok',
 				};
@@ -54,20 +75,25 @@
 	<ul class="rows">
 		{#each list as t (t.id)}
 			{@const st = stateText(t)}
+			{@const r = rate(t)}
 			<li class="row">
 				<Toggle checked={isTunnelOn(t.status)} onchange={() => toggle(t)} loading={busy[t.id]} ariaLabel={t.name} size="sm" />
 				<div class="name">
 					<a href="/tunnels/{t.id}">{t.name}</a>
 					<span class="meta">{t.type}{t.backend ? ` · ${t.backend}` : ''}</span>
+					<span class="pill"><Badge state={st.tone}>{st.text}</Badge></span>
 				</div>
-				<span class="state {st.tone}">{st.text}</span>
+				{#if r}
+					<span class="rates">↓ {formatBitRate(r.rx)}<br />↑ {formatBitRate(r.tx)}</span>
+				{/if}
 			</li>
 		{/each}
 	</ul>
 {/if}
 <div class="actions">
-	<Button variant="primary" size="sm" href="/tunnels/new">{m.overview_tunnels_add()}</Button>
+	<Button variant="secondary" size="sm" href="/tunnels/new">{m.overview_tunnels_add()}</Button>
 	<Button variant="secondary" size="sm" href="/tunnels">{m.overview_tunnels_import()}</Button>
+	<a class="all" href="/tunnels">{m.overview_tunnels_all()}</a>
 </div>
 
 <style>
@@ -78,9 +104,9 @@
 	}
 	.row {
 		display: flex;
-		align-items: center;
+		align-items: flex-start;
 		gap: 0.75rem;
-		padding: 0.5rem 0;
+		padding: 0.75rem 0;
 		border-bottom: 1px solid var(--color-border);
 	}
 	.name {
@@ -99,20 +125,19 @@
 	.name a:hover {
 		color: var(--color-accent);
 	}
-	.meta,
-	.state.off {
+	.meta {
+		margin: 2px 0 6px;
 		color: var(--color-text-muted);
 		font-size: 0.75rem;
 	}
-	.state {
-		font-size: 0.75rem;
+	.pill {
+		align-self: flex-start;
+	}
+	.rates {
+		color: var(--color-text-muted);
+		font-size: 0.8125rem;
+		text-align: right;
 		white-space: nowrap;
-	}
-	.state.ok {
-		color: var(--color-success);
-	}
-	.state.warn {
-		color: var(--color-warning);
 	}
 	.empty {
 		padding: 1.5rem;
@@ -123,7 +148,15 @@
 	}
 	.actions {
 		display: flex;
-		gap: 0.5rem;
+		align-items: center;
+		gap: 0.75rem;
 		margin-top: 1rem;
+	}
+	.all {
+		color: var(--color-accent);
+		text-decoration: none;
+	}
+	.all:hover {
+		text-decoration: underline;
 	}
 </style>
