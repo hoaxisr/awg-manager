@@ -90,9 +90,10 @@
 		{:else if !ws}
 			<Card padding="sm"><p class="note">{m.common_loading()}</p></Card>
 		{:else if activeTab === 'search'}
-			<WarpAccountSection {st} />
-
-			<WarpObfuscationSection {st} />
+			<div class="search-top">
+				<WarpAccountSection {st} />
+				<WarpObfuscationSection {st} />
+			</div>
 
 			<WarpSearchSection {st} />
 		{:else if activeTab === 'autopilot'}
@@ -115,6 +116,29 @@
 		flex-direction: column;
 		gap: 0.75rem;
 		margin-top: 0.55rem;
+		container-type: inline-size;
+	}
+	/* «Аккаунт WARP» и «Обфускация AmneziaWG»: рядом на широкой странице,
+	   друг под другом на узкой. Колонки растянуты по высоте, ссылки и кнопки
+	   раздела — внизу своей колонки. */
+	.search-top {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 0.75rem 32px;
+	}
+	.search-top > :global(.kv-section) {
+		display: flex;
+		flex-direction: column;
+	}
+	.search-top > :global(.kv-section > .kv-links),
+	.search-top > :global(.kv-section > .kv-actions) {
+		margin-top: auto;
+		padding-top: 10px;
+	}
+	@container (min-width: 900px) {
+		.search-top {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
 	}
 	.banner {
 		display: flex;

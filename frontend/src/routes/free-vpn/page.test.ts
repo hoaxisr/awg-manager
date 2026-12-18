@@ -184,6 +184,23 @@ describe('/free-vpn', () => {
 		expect(screen.getByText('172.16.0.2')).toBeTruthy();
 	});
 
+	it('puts the account and obfuscation side by side and the search below on a wide page', async () => {
+		const { container } = await mount(acctState());
+		const top = container.querySelector('.search-top');
+		const section = (name: string) => screen.getByRole('heading', { name }).closest('section');
+		expect(top).not.toBeNull();
+		expect(section('Аккаунт WARP')?.parentElement).toBe(top);
+		expect(section('Обфускация AmneziaWG')?.parentElement).toBe(top);
+		expect(top!.contains(section('Поиск узлов'))).toBe(false);
+
+		// Две равные колонки — по ширине самой страницы (container query), узко — одна.
+		const style = pageSource.slice(pageSource.indexOf('<style>'));
+		expect(style).toMatch(/\.free-vpn\s*\{[^}]*container-type:\s*inline-size/);
+		const wide = /@container\s*\(min-width:\s*900px\)\s*\{([\s\S]*?)\n\t\}/.exec(style)?.[1] ?? '';
+		expect(wide).toMatch(/\.search-top\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+		expect(/\.search-top\s*\{([^}]*)\}/.exec(style)?.[1]).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+	});
+
 	it('applying a find-junk attempt leaves the saved profiles alone and saves nothing', async () => {
 		const { container } = await mount(state());
 
