@@ -1,5 +1,4 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { Input, RadioGroup, Toggle } from '$lib/components/ui';
 	import type { WarpFilters, WarpProtocol } from '$lib/types/warpscout';
@@ -11,7 +10,6 @@
 		disabled?: boolean;
 		hideProtocol?: boolean;
 		idPrefix: string;
-		actions?: Snippet;
 	}
 
 	let {
@@ -19,7 +17,6 @@
 		disabled = false,
 		hideProtocol = false,
 		idPrefix,
-		actions,
 	}: Props = $props();
 
 	const protocolOptions = $derived<{ value: WarpProtocol; label: string }[]>([
@@ -132,12 +129,7 @@
 					</span>
 				{/if}
 			{/if}
-			</div>
-		{#if actions}
-			<div class="bar-actions">
-				{@render actions()}
-			</div>
-		{/if}
+		</div>
 	</div>
 </div>
 
@@ -198,13 +190,6 @@
 		width: 9.5rem;
 		padding-top: 6px;
 	}
-	.bar-actions {
-		display: flex;
-		align-items: center;
-		gap: 0.55rem;
-		margin-left: auto;
-		flex-wrap: wrap;
-	}
 
 	@media (max-width: 820px) {
 		.filters-grid.no-proto {
@@ -228,11 +213,6 @@
 		.filters-grid.no-proto .field-iata {
 			order: unset;
 			grid-column: auto;
-		}
-		.bar-actions {
-			width: 100%;
-			justify-content: space-between;
-			margin-left: 0;
 		}
 	}
 </style>
