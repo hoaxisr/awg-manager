@@ -37,4 +37,9 @@ describe('SparkBars', () => {
 		const { container } = render(SparkBars, { props: { values: [5, 10], max: 10, label: 'x' } });
 		expect(rects(container).map((r) => r.getAttribute('height'))).toEqual(['10', '20']);
 	});
+
+	it('NaN и Infinity — как 0, высота 1', () => {
+		const { container } = render(SparkBars, { props: { values: [NaN, Infinity, -Infinity], max: 10, label: 'x' } });
+		expect(rects(container).map((r) => r.getAttribute('height'))).toEqual(['1', '1', '1']);
+	});
 });

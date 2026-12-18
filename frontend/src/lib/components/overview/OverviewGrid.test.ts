@@ -69,6 +69,12 @@ describe('OverviewGrid', () => {
 		expect(cols()).toEqual([['traffic', 'tunnels'], ['system', 'routing']]);
 	});
 
+	it('ArrowUp на ⋮⋮ — выше в своей колонке', async () => {
+		render(Host);
+		await fireEvent.keyDown(handleOf('traffic'), { key: 'ArrowUp' });
+		expect(cols()).toEqual([['traffic', 'tunnels'], ['system', 'routing']]);
+	});
+
 	it('ArrowRight переносит в соседнюю колонку, фокус на ручке той же карточки', async () => {
 		render(Host);
 		handleOf('traffic').focus();
