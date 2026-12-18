@@ -8,7 +8,10 @@
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { m } from '$lib/i18n';
 
-	const ids = $derived(($tunnels.data?.tunnels ?? []).filter((t) => isTunnelOn(t.status)).map((t) => t.id));
+	const on = $derived(($tunnels.data?.tunnels ?? []).filter((t) => isTunnelOn(t.status)));
+	const ids = $derived(on.map((t) => t.id));
+	// До первого SSE (жёсткая перезагрузка) счётчики берём из REST-списка туннелей.
+	const initialBytes = $derived(Object.fromEntries(on.map((t) => [t.id, { rx: t.rxBytes ?? 0, tx: t.txBytes ?? 0 }])));
 	let tick = $state(0);
 
 	$effect(() => subscribeTraffic(() => tick++));
@@ -26,7 +29,7 @@
 	});
 	const bytes = $derived.by(() => {
 		void tick;
-		return getTotalTrafficBytes(ids);
+		return getTotalTrafficBytes(ids, initialBytes);
 	});
 
 	// Окно берём из сырой истории: после прореживания длина ряда его не выражает.

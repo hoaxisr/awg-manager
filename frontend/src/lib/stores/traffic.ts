@@ -252,15 +252,17 @@ export function getTotalTrafficSpanSec(tunnelIds: string[]): number {
 	return Math.min(n, CARD_WINDOW_POINTS) * 10;
 }
 
-/** Сумма последних счётчиков байт (из feedTraffic) по туннелям — «принято/отправлено». */
-export function getTotalTrafficBytes(tunnelIds: string[]): { rx: number; tx: number } {
+/** Сумма последних счётчиков байт (из feedTraffic) по туннелям — «принято/отправлено».
+ *  Пока для туннеля нет SSE-счётчиков, берётся initial[id] (значения из REST-списка). */
+export function getTotalTrafficBytes(tunnelIds: string[], initial: Record<string, { rx: number; tx: number }> = {}): { rx: number; tx: number } {
 	let rx = 0;
 	let tx = 0;
 	for (const id of tunnelIds) {
 		const snap = history.get(id)?.lastSnapshot;
-		if (snap) {
-			rx += snap.rxBytes;
-			tx += snap.txBytes;
+		const cur = snap ? { rx: snap.rxBytes, tx: snap.txBytes } : initial[id];
+		if (cur) {
+			rx += cur.rx;
+			tx += cur.tx;
 		}
 	}
 	return { rx, tx };

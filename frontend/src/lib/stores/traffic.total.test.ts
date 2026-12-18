@@ -46,6 +46,14 @@ describe('getTotalTrafficBytes', () => {
 		feedTraffic('b', 1000, 100);
 		expect(getTotalTrafficBytes(['a', 'b', 'нет'])).toEqual({ rx: 1300, tx: 130 });
 	});
+
+	it('без SSE-счётчиков берёт начальные значения, при их появлении — SSE', () => {
+		vi.useFakeTimers();
+		const initial = { a: { rx: 500, tx: 50 }, b: { rx: 7, tx: 8 } };
+		expect(getTotalTrafficBytes(['a', 'b'], initial)).toEqual({ rx: 507, tx: 58 });
+		feedTraffic('a', 100, 10);
+		expect(getTotalTrafficBytes(['a', 'b'], initial)).toEqual({ rx: 107, tx: 18 });
+	});
 });
 
 describe('getTotalTrafficSpanSec', () => {

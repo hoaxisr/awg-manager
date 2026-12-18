@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/svelte';
 
 vi.mock('$lib/stores/tunnels', async () => {
 	const { writable } = await import('svelte/store');
-	const t = { id: 't1', name: 'A', status: 'running', enabled: true };
+	const t = { id: 't1', name: 'A', status: 'running', enabled: true, rxBytes: 4096, txBytes: 3072 };
 	return { tunnels: writable({ data: { tunnels: [t], external: [], system: [] }, loading: false, error: null }) };
 });
 vi.mock('$lib/stores/traffic', () => ({
@@ -11,7 +11,8 @@ vi.mock('$lib/stores/traffic', () => ({
 	// последняя точка прореженного ряда (125000) отличается от текущей сырой (1300 Б/с = 10.4 Кбит/с)
 	getTotalCurrentRate: () => ({ rx: 1300, tx: 0 }),
 	getTotalTrafficSpanSec: () => 900,
-	getTotalTrafficBytes: () => ({ rx: 2048, tx: 1024 }),
+	// как настоящий: нет SSE-снимка — берём начальные значения из REST-списка
+	getTotalTrafficBytes: (_ids: string[], initial: Record<string, { rx: number; tx: number }> = {}) => ({ rx: initial.t1?.rx ?? 0, tx: initial.t1?.tx ?? 0 }),
 	loadHistory: vi.fn(),
 	subscribeTraffic: () => () => {},
 }));
@@ -32,8 +33,8 @@ describe('TrafficCard', () => {
 	it('четыре значения под графиком и ссылка на монитор трафика', () => {
 		render(TrafficCard);
 		for (const l of ['Приём', 'Отдача', 'Принято', 'Отправлено']) expect(screen.getByText(l)).toBeTruthy();
-		expect(screen.getByText('2 КБ')).toBeTruthy();
-		expect(screen.getByText('1 КБ')).toBeTruthy();
+		expect(screen.getByText('4 КБ')).toBeTruthy();
+		expect(screen.getByText('3 КБ')).toBeTruthy();
 		const a = screen.getByRole('link', { name: 'Монитор трафика' });
 		expect(a.getAttribute('href')).toBe('/traffic');
 	});
