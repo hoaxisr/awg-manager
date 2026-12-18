@@ -11,7 +11,8 @@ import type {
 	WarpScoutState,
 	WarpTunnelRef,
 } from '$lib/types/warpscout';
-import { defaultFilters } from '../warpscoutUi';
+import { defaultFilters, formatTime, humanizeSwapReason } from '../warpscoutUi';
+import sectionSource from './WarpProfilesSection.svelte?raw';
 
 // Панель Dropdown читает ResizeObserver при открытии; в jsdom его нет.
 vi.hoisted(() => {
@@ -107,6 +108,18 @@ async function mount(s: WarpScoutState = scoutState()): Promise<FreeVpnState> {
 	return st;
 }
 
+const toggle = (name: string) =>
+	screen.getByRole<HTMLInputElement>('checkbox', { name: `${m.warpscout_toggle_active()}: ${name}` });
+
+/** Правила телефонной раскладки: что скрыто и какие области у строки. */
+function phoneRules(src: string): { hidden: string; areas: string } {
+	const block = src.slice(src.indexOf('@media (max-width: 760px)'));
+	return {
+		hidden: /([^{}]*)\{\s*display:\s*none;\s*\}/.exec(block)?.[1] ?? '',
+		areas: /grid-template-areas:([^;]*);/.exec(block)?.[1] ?? '',
+	};
+}
+
 const sent = (i = 0) => api.warpscoutSaveConfig.mock.calls[i][0] as WarpConfig;
 const dialog = () => screen.getByRole('dialog');
 const saveBtn = () => within(dialog()).getByRole<HTMLButtonElement>('button', { name: m.common_save() });
@@ -149,16 +162,15 @@ describe('WarpProfilesSection', () => {
 
 	it('in single mode enabling a profile turns the others off in one save', async () => {
 		await mount();
-		await fireEvent.click(screen.getByRole('checkbox', { name: 'WARP B' }));
+		await fireEvent.click(toggle('WARP B'));
 		await waitFor(() => expect(api.warpscoutSaveConfig).toHaveBeenCalledTimes(1));
 		expect(sent().profiles.map((p) => [p.id, p.enabled])).toEqual([
 			['a', false],
 			['b', true],
 		]);
 		expect(sent().activeProfileId).toBe('b');
-		await waitFor(() =>
-			expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'WARP B' }).checked).toBe(true),
-		);
+		await waitFor(() => expect(toggle('WARP B').checked).toBe(true));
+		expect(toggle('WARP A').checked).toBe(false);
 	});
 
 	it('saves the mode right away', async () => {
@@ -253,5 +265,120 @@ describe('WarpProfilesSection', () => {
 		await fireEvent.click(confirm);
 		await waitFor(() => expect(api.warpscoutResetStats).toHaveBeenCalledWith('a'));
 		expect(get(notifications).some((n) => n.message === m.warpscout_stats_reset_ok())).toBe(true);
+	});
+
+	it('names the toggle column «Активен» in single mode and «Включён» in multi mode', async () => {
+		await mount();
+		expect(screen.getByRole('columnheader', { name: m.warpscout_toggle_active() })).toBeTruthy();
+		await fireEvent.click(screen.getByLabelText<HTMLInputElement>(m.freevpn_mode_multi()));
+		await waitFor(() =>
+			expect(screen.getByRole('columnheader', { name: m.warpscout_toggle_enabled() })).toBeTruthy(),
+		);
+		expect(
+			screen.getByRole('checkbox', { name: `${m.warpscout_toggle_enabled()}: WARP A` }),
+		).toBeTruthy();
+	});
+
+	it('puts the autoRename checkbox back when saving fails', async () => {
+		api.warpscoutSaveConfig.mockRejectedValue(new Error('denied'));
+		await mount();
+		const box = screen.getByLabelText<HTMLInputElement>(m.warpscout_autorename_toggle());
+		await fireEvent.click(box);
+		await waitFor(() => expect(api.warpscoutSaveConfig).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(box.checked).toBe(true));
+	});
+
+	it('keeps the profile when the delete confirmation is cancelled', async () => {
+		await mount();
+		const row = screen.getAllByRole('row')[2];
+		await fireEvent.click(within(row).getByRole('button', { name: m.warpscout_row_more_aria() }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: m.common_delete() }));
+		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
+		await waitFor(() => expect(screen.queryByText(m.warpscout_confirm_del_profile_title())).toBeNull());
+		expect(api.warpscoutSaveConfig).not.toHaveBeenCalled();
+		expect(screen.getAllByRole('row')).toHaveLength(3);
+	});
+
+	it('shows the watchdog message under the state badge', async () => {
+		await mount(scoutState({}, { watch: [{ profileId: 'a', state: 'degraded', fails: 1, message: 'trace timeout' }] }));
+		const row = screen.getAllByRole('row')[1];
+		expect(within(row).getByText(m.warpscout_state_degraded())).toBeTruthy();
+		expect(within(row).getByText(humanizeSwapReason('trace timeout'))).toBeTruthy();
+	});
+
+	it('shows the live state of the saved profile in the editor', async () => {
+		const pause = new Date(Date.now() + 3_600_000).toISOString();
+		const checked = new Date(Date.now() - 60_000).toISOString();
+		await mount(
+			scoutState(
+				{},
+				{
+					watch: [
+						{
+							profileId: 'a',
+							state: 'degraded',
+							fails: 3,
+							message: 'trace timeout',
+							endpoint: '162.159.192.9:2408',
+							nextSwapAfter: pause,
+							lastCheck: checked,
+							trace: { colo: 'HEL', loc: 'FI', warp: 'on', ip: '1.1.1.1', latencyMs: 42 },
+						},
+					],
+				},
+			),
+		);
+		await fireEvent.click(screen.getByRole('button', { name: 'WARP A' }));
+		const d = within(dialog());
+		expect(d.getByText(m.warpscout_state_degraded())).toBeTruthy();
+		expect(d.getByText(humanizeSwapReason('trace timeout'))).toBeTruthy();
+		expect(d.getByText('162.159.192.9:2408')).toBeTruthy();
+		const text = dialog().textContent ?? '';
+		expect(text).toContain('HEL');
+		expect(text).toContain('warp=on');
+		expect(text).toContain(m.warpscout_sum_fails({ n: 3 }));
+		expect(text).toContain(m.warpscout_sum_cooldown_until({ time: formatTime(pause) }));
+		expect(text).toContain(m.warpscout_sum_checked_at({ time: formatTime(checked) }));
+	});
+
+	it('does not show a past cooldown in the editor', async () => {
+		const past = new Date(Date.now() - 60_000).toISOString();
+		await mount(scoutState({}, { watch: [{ profileId: 'a', state: 'ok', fails: 0, nextSwapAfter: past }] }));
+		await fireEvent.click(screen.getByRole('button', { name: 'WARP A' }));
+		expect(dialog().textContent).not.toContain(m.warpscout_sum_cooldown_until({ time: formatTime(past) }));
+	});
+
+	it('refuses to save a profile deleted while the editor was open', async () => {
+		const st = await mount();
+		await fireEvent.click(screen.getByRole('button', { name: 'WARP B' }));
+		await fireEvent.input(intervalInput(), { target: { value: '90' } });
+		server = scoutState({ profiles: [profile('a', { enabled: true })] });
+		await st.reload();
+		await fireEvent.click(saveBtn());
+		expect(get(notifications).some((n) => n.type === 'error' && n.message === m.freevpn_profile_gone())).toBe(true);
+		expect(api.warpscoutSaveConfig).not.toHaveBeenCalled();
+		expect(screen.queryByRole('dialog')).not.toBeNull();
+	});
+
+	it('takes enabled from the saved profile, not from the editor copy', async () => {
+		const st = await mount(scoutState({ profileMode: 'multi' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'WARP B' }));
+		await fireEvent.input(intervalInput(), { target: { value: '90' } });
+		server = scoutState({ profileMode: 'multi', profiles: [profile('a', { enabled: true }), profile('b', { enabled: true })] });
+		await st.reload();
+		await fireEvent.click(saveBtn());
+		await waitFor(() => expect(api.warpscoutSaveConfig).toHaveBeenCalledTimes(1));
+		const b = sent().profiles.find((p) => p.id === 'b')!;
+		expect(b.enabled).toBe(true);
+		expect(b.checkIntervalSec).toBe(90);
+	});
+
+	it('on a phone keeps the endpoint and the watchdog message in the two lines', () => {
+		const { hidden, areas } = phoneRules(sectionSource);
+		expect(hidden).not.toMatch(/\.col-node\b/);
+		expect(hidden).not.toMatch(/\.col-state\b/);
+		expect(hidden).not.toMatch(/\.state-msg\b/);
+		expect(areas).toContain('node');
+		expect(areas).toContain('state');
 	});
 });

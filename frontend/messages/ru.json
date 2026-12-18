@@ -7954,5 +7954,12 @@
 	"freevpn_col_reason": "Причина",
 	"freevpn_col_result": "Итог",
 	"freevpn_swap_ok": "Готово",
-	"freevpn_swap_err": "Ошибка"
+	"freevpn_swap_err": "Ошибка",
+	"warpscout_toggle_active": "Активен",
+	"warpscout_toggle_enabled": "Включён",
+	"warpscout_sum_fails": "сбоев подряд: {n}",
+	"warpscout_sum_cooldown_until": "пауза до {time}",
+	"warpscout_sum_checked_at": "проверен {time}",
+	"freevpn_profile_gone": "Профиль удалён — изменения не сохранены",
+	"freevpn_profile_default_name": "Профиль {n}"
 }

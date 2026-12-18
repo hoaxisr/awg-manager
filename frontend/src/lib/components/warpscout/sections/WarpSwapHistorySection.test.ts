@@ -12,6 +12,8 @@ vi.mock('$lib/api/client', () => ({ api }));
 
 import { createFreeVpnState } from '../freeVpnState.svelte';
 import WarpSwapHistorySection from './WarpSwapHistorySection.svelte';
+import historySource from './WarpSwapHistorySection.svelte?raw';
+import { humanizeSwapReason } from '../warpscoutUi';
 
 function swap(over: Partial<WarpSwapEvent> = {}): WarpSwapEvent {
 	return {
@@ -63,6 +65,19 @@ describe('WarpSwapHistorySection', () => {
 		cleanup();
 	});
 
+	it('shows the number of swaps next to the heading', () => {
+		mount([swap(), swap({ at: '2026-11-14T09:00:00Z' })]);
+		const heading = screen.getByRole('heading', { name: m.freevpn_history_title() });
+		expect(heading.parentElement?.textContent).toContain('2');
+	});
+
+	it('on a phone keeps the reason and the error in the row', () => {
+		const block = historySource.slice(historySource.indexOf('@media (max-width: 760px)'));
+		const hidden = /([^{}]*)\{\s*display:\s*none;\s*\}/.exec(block)?.[1] ?? '';
+		expect(hidden).not.toMatch(/\.col-reason\b|\.swap-error\b/);
+		expect(/grid-template-areas:([^;]*);/.exec(block)?.[1]).toContain('reason');
+	});
+
 	it('shows a plate when there were no swaps', () => {
 		mount([]);
 		expect(screen.getByRole('heading', { name: m.freevpn_history_title() })).toBeTruthy();
@@ -81,6 +96,10 @@ describe('WarpSwapHistorySection', () => {
 		expect(within(rows[0]).getByText(m.freevpn_swap_ok())).toBeTruthy();
 		const err = within(rows[1]).getByText(m.freevpn_swap_err());
 		expect(err.closest('[title]')?.getAttribute('title')).toBe('no handshake');
+		// Причина и ошибка — текстом в строке, а не только подсказкой.
+		const reason = within(rows[1]).getByText(humanizeSwapReason('trace timeout'), { exact: false });
+		expect(reason.closest('td')?.classList.contains('col-reason')).toBe(true);
+		expect(within(rows[1]).getByText(humanizeSwapReason('no handshake'))).toBeTruthy();
 	});
 
 	it('asks with the count before clearing and reloads the state', async () => {

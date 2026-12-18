@@ -35,7 +35,10 @@
 </script>
 
 <section class="kv-section">
-	<h2 class="kv-title">{m.freevpn_history_title()}</h2>
+	<div class="title-row">
+		<h2 class="kv-title">{m.freevpn_history_title()}</h2>
+		{#if all.length > 0}<Badge variant="muted" size="xs">{all.length}</Badge>{/if}
+	</div>
 	<p class="kv-desc">{m.freevpn_history_desc()}</p>
 
 	{#if history.length === 0}
@@ -44,7 +47,7 @@
 		<div class="kv-links">
 			<button type="button" class="kv-link" onclick={() => (askClear = true)}>{m.freevpn_history_clear()}</button>
 		</div>
-		<table class="swaps" aria-label={m.freevpn_history_title()}>
+		<table class="kv-table" aria-label={m.freevpn_history_title()}>
 			<thead>
 				<tr>
 					<th>{m.freevpn_col_time()}</th>
@@ -70,12 +73,17 @@
 							{/if}
 						</td>
 						<td class="col-ping">{ev.pingMs > 0 ? m.warpscout_ms({ ms: ev.pingMs }) : '—'}</td>
-						<td class="col-reason" title={ev.reason || undefined}>{humanizeSwapReason(ev.reason)}</td>
+						<td class="col-reason" title={ev.reason || undefined}>
+							{humanizeSwapReason(ev.reason)}
+							{#if !ev.ok && ev.error}
+								<span class="swap-error">{humanizeSwapReason(ev.error)}</span>
+							{/if}
+						</td>
 						<td class="col-result">
 							{#if ev.ok}
-								<Badge state="ok" uppercase>{m.freevpn_swap_ok()}</Badge>
+								<Badge state="ok">{m.freevpn_swap_ok()}</Badge>
 							{:else}
-								<Badge state="err" uppercase title={ev.error || undefined}>{m.freevpn_swap_err()}</Badge>
+								<Badge state="err" title={ev.error || undefined}>{m.freevpn_swap_err()}</Badge>
 							{/if}
 						</td>
 					</tr>
@@ -98,27 +106,10 @@
 />
 
 <style>
-	/* Вид таблицы — как у «Туннелей» (TunnelTable). */
-	.swaps {
-		width: 100%;
-		margin-top: 12px;
-		border-collapse: collapse;
-		font-size: 14px;
-		color: var(--color-text-primary);
-	}
-	th {
-		padding: 8px 12px;
-		text-align: left;
-		font-size: 12px;
-		font-weight: 500;
-		color: var(--color-text-muted);
-		background: var(--color-bg-tertiary);
-		white-space: nowrap;
-	}
-	td {
-		padding: 10px 12px;
-		border-bottom: 1px solid var(--color-border);
-		vertical-align: middle;
+	.title-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
 	}
 	.col-time,
 	.col-ping {
@@ -128,34 +119,23 @@
 		font-family: var(--font-mono);
 		font-size: 13px;
 	}
+	.swap-error {
+		display: block;
+		font-size: 12px;
+		color: var(--color-error);
+	}
 
-	/* Телефон — две строки на запись: [время · профиль | итог], [было → стало | пинг]. */
+	/* Телефон: [время · профиль | итог], [было → стало | пинг], [причина и ошибка]. */
 	@media (max-width: 760px) {
-		thead,
-		.col-loc,
-		.col-reason {
+		.col-loc {
 			display: none;
 		}
-		.swaps,
-		tbody {
-			display: block;
-		}
 		tbody tr {
-			display: grid;
 			grid-template-columns: auto minmax(0, 1fr) auto;
 			grid-template-areas:
 				'time profile result'
-				'swap swap ping';
-			align-items: center;
-			column-gap: 8px;
-			row-gap: 2px;
-			padding: 8px 12px;
-			border-bottom: 1px solid var(--color-border);
-		}
-		td {
-			padding: 0;
-			border: 0;
-			min-width: 0;
+				'swap swap ping'
+				'reason reason reason';
 		}
 		.col-time {
 			grid-area: time;
@@ -180,6 +160,11 @@
 			grid-area: ping;
 			font-size: 12px;
 			text-align: right;
+		}
+		.col-reason {
+			grid-area: reason;
+			font-size: 12px;
+			color: var(--color-text-muted);
 		}
 	}
 </style>

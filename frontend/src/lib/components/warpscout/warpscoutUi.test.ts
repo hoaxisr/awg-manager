@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef } from '$lib/types/warpscout';
+import { m } from '$lib/i18n';
 import {
 	LIMITS,
 	awg3SummaryTag,
@@ -18,7 +19,9 @@ import {
 	isValidContentPadding,
 	isValidDomainListInput,
 	latencyTone,
+	newProfile,
 	parseGoTime,
+	profileStatePlate,
 	parseTunnelIpv4,
 	resolveSelectedJunkAttempt,
 	routeDisplayLabel,
@@ -210,6 +213,21 @@ describe('warpscoutUi', () => {
 		const custom = { ...server, awg: { ...server.awg, signatureProfile: 'custom', i1: '<b 0xdead>' } };
 		const customEdited = { ...server, awg: { ...server.awg, signatureProfile: 'custom', i1: '<b 0xbeef>' } };
 		expect(sectionEqual(customEdited, custom, 'awg')).toBe(false);
+	});
+
+	it('profileStatePlate: off when disabled, swapping stands out from grey', () => {
+		expect(profileStatePlate(false, 'ok')).toEqual({ label: m.warpscout_badge_off(), plate: 'off' });
+		expect(profileStatePlate(true, 'ok').plate).toBe('ok');
+		expect(profileStatePlate(true, 'swapping')).toEqual({ label: m.warpscout_state_swapping(), plate: 'warn' });
+		expect(profileStatePlate(true, 'wan_down').plate).toBe('err');
+		expect(profileStatePlate(true, undefined).plate).toBe('off');
+	});
+
+	it('newProfile names the profile in the interface language', () => {
+		const p = newProfile(3);
+		expect(p.name).toBe(m.freevpn_profile_default_name({ n: 3 }));
+		expect(p.enabled).toBe(false);
+		expect(p.targetId).toBe('');
 	});
 
 	it('setProfileEnabled keeps a single active profile and never writes an empty id', () => {

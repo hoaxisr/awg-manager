@@ -195,6 +195,20 @@ export function watchStateView(state: string | undefined): WatchStateView {
 	}
 }
 
+/**
+ * Плашка состояния профиля (Badge state): выключенный — «выключен»; включённый —
+ * по состоянию сторожа, подмена идёт — предупреждением, чтобы не сливаться с серым.
+ */
+export function profileStatePlate(
+	enabled: boolean,
+	state: string | undefined,
+): { label: string; plate: 'ok' | 'warn' | 'err' | 'off' } {
+	if (!enabled) return { label: m.warpscout_badge_off(), plate: 'off' };
+	const v = watchStateView(state);
+	const plate = v.tone === 'muted' ? 'off' : v.tone === 'info' ? 'warn' : v.tone;
+	return { label: v.label, plate };
+}
+
 export type LatencyTone = 'ok' | 'slow' | 'fail' | 'none';
 
 /** Цветовой уровень задержки в мс для точек и значений пинга. */
@@ -337,7 +351,7 @@ function newProfileId(): string {
 export function newProfile(index: number): WarpProfile {
 	return {
 		id: newProfileId(),
-		name: `Профиль ${index}`,
+		name: m.freevpn_profile_default_name({ n: index }),
 		enabled: false,
 		targetMode: 'kernel',
 		targetId: '',

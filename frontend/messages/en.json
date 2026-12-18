@@ -7690,5 +7690,12 @@
 	"freevpn_col_reason": "Reason",
 	"freevpn_col_result": "Result",
 	"freevpn_swap_ok": "Done",
-	"freevpn_swap_err": "Error"
+	"freevpn_swap_err": "Error",
+	"warpscout_toggle_active": "Active",
+	"warpscout_toggle_enabled": "Enabled",
+	"warpscout_sum_fails": "consecutive fails: {n}",
+	"warpscout_sum_cooldown_until": "cooldown until {time}",
+	"warpscout_sum_checked_at": "checked {time}",
+	"freevpn_profile_gone": "The profile was deleted — changes were not saved",
+	"freevpn_profile_default_name": "Profile {n}"
 }

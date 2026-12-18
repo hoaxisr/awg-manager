@@ -13,10 +13,10 @@
 		humanizeSwapReason,
 		latencyTone,
 		parseGoTime,
+		profileStatePlate,
 		sanitizeConfig,
 		setProfileEnabled,
 		setProfileMode,
-		watchStateView,
 	} from '../warpscoutUi';
 
 	interface Props {
@@ -29,21 +29,21 @@
 	let editing = $state<string | null | undefined>(undefined);
 	let deleteId = $state<string | null>(null);
 	let deleting = $state(false);
-	let modeEl = $state<HTMLDivElement | null>(null);
 
 	const config = $derived(st.ws?.config ?? null);
 	const profiles = $derived(config?.profiles ?? []);
 	const watchById = $derived(new Map((st.ws?.watch ?? []).map((w) => [w.profileId, w])));
 	const statsById = $derived(new Map((st.ws?.stats ?? []).map((s) => [s.profileId, s])));
 	const deleteName = $derived(profiles.find((p) => p.id === deleteId)?.name ?? '');
+	// В режиме «один» переключатель выбирает активный профиль, в «несколько» — включает.
+	const toggleLabel = $derived(
+		config?.profileMode === 'single' ? m.warpscout_toggle_active() : m.warpscout_toggle_enabled(),
+	);
 
 	const modeOptions = $derived<{ value: WarpProfileMode; label: string }[]>([
 		{ value: 'single', label: m.freevpn_mode_single() },
 		{ value: 'multi', label: m.freevpn_mode_multi() },
 	]);
-
-	// Тон watchStateView → плашка состояния роутера.
-	const PLATE: Record<string, 'ok' | 'warn' | 'err'> = { ok: 'ok', warn: 'warn', err: 'err' };
 
 	/**
 	 * Действия таблицы сохраняются сразу: сохранённая конфигурация плюс одно
@@ -62,14 +62,6 @@
 		});
 		if (ok) notifications.success(m.warpscout_autopilot_saved());
 		return ok;
-	}
-
-	async function changeMode(mode: WarpProfileMode): Promise<void> {
-		if (await saveWith((c) => setProfileMode(c, mode))) return;
-		// Не сохранилось: браузер уже отметил выбранную радиокнопку — вернуть сохранённую.
-		for (const r of modeEl?.querySelectorAll<HTMLInputElement>('input[type="radio"]') ?? []) {
-			r.checked = r.value === config?.profileMode;
-		}
 	}
 
 	async function changeAutoRename(e: Event): Promise<void> {
@@ -99,16 +91,15 @@
 		<h2 class="kv-title">{m.freevpn_profiles_title()}</h2>
 		<p class="kv-desc">{m.freevpn_profiles_desc()}</p>
 
-		<div bind:this={modeEl}>
-			<RadioGroup
-				label={m.freevpn_mode_label()}
-				name="warp-profile-mode"
-				value={config.profileMode}
-				options={modeOptions}
-				disabled={st.saving}
-				onchange={changeMode}
-			/>
-		</div>
+		<RadioGroup
+			label={m.freevpn_mode_label()}
+			name="warp-profile-mode"
+			value={config.profileMode}
+			options={modeOptions}
+			disabled={st.saving}
+			controlled
+			onchange={(mode) => void saveWith((c) => setProfileMode(c, mode))}
+		/>
 		<label class="check-row" title={m.warpscout_autorename_tip()}>
 			<input
 				type="checkbox"
@@ -126,15 +117,15 @@
 		{#if profiles.length === 0}
 			<div class="kv-plate">{m.warpscout_empty_profiles()}</div>
 		{:else}
-			<table class="profiles" aria-label={m.freevpn_profiles_title()}>
+			<table class="kv-table" aria-label={m.freevpn_profiles_title()}>
 				<thead>
 					<tr>
-						<th class="col-toggle"></th>
+						<th class="col-toggle">{toggleLabel}</th>
 						<th>{m.freevpn_col_profile()}</th>
 						<th>{m.freevpn_col_tunnel()}</th>
-						<th class="col-node">{m.freevpn_col_node()}</th>
+						<th>{m.freevpn_col_node()}</th>
 						<th>{m.freevpn_col_ping()}</th>
-						<th class="col-checks">{m.freevpn_col_checks()}</th>
+						<th>{m.freevpn_col_checks()}</th>
 						<th>{m.freevpn_col_state()}</th>
 						<th class="col-menu"></th>
 					</tr>
@@ -145,18 +136,20 @@
 						{@const stats = statsById.get(p.id)}
 						{@const tgt = st.targets.find((t) => t.mode === p.targetMode && t.id === p.targetId)}
 						{@const trace = p.enabled ? watch?.trace : undefined}
-						{@const view = watchStateView(watch?.state)}
+						{@const plate = profileStatePlate(p.enabled, watch?.state)}
 						{@const ep = watch?.endpoint || tgt?.endpoint || stats?.currentEndpoint || ''}
 						<tr>
 							<td class="col-toggle">
-								<Toggle
-									size="sm"
-									checked={p.enabled}
-									controlled
-									disabled={st.saving}
-									ariaLabel={p.name}
-									onchange={(on) => void saveWith((c) => setProfileEnabled(c, p.id, on))}
-								/>
+								<span title={toggleLabel}>
+									<Toggle
+										size="sm"
+										checked={p.enabled}
+										controlled
+										disabled={st.saving}
+										ariaLabel={`${toggleLabel}: ${p.name}`}
+										onchange={(on) => void saveWith((c) => setProfileEnabled(c, p.id, on))}
+									/>
+								</span>
 							</td>
 							<td class="col-name">
 								<button type="button" class="name-link" onclick={() => (editing = p.id)}>
@@ -176,7 +169,7 @@
 							<td class="col-node">
 								<span class="mono">{ep || '—'}</span>
 								{#if trace?.colo || parseGoTime(stats?.endpointSince)}
-									<span class="sub line">
+									<span class="sub line node-sub">
 										{#if trace?.colo}
 											{trace.loc ? countryFlag(trace.loc) : ''} {trace.colo}
 										{/if}
@@ -209,16 +202,9 @@
 								{/if}
 							</td>
 							<td class="col-state">
-								{#if p.enabled}
-									<Badge
-										state={PLATE[view.tone] ?? 'off'}
-										uppercase
-										title={watch?.message ? humanizeSwapReason(watch.message) : undefined}
-									>
-										{view.label}
-									</Badge>
-								{:else}
-									<Badge state="off" uppercase>{m.warpscout_badge_off()}</Badge>
+								<Badge state={plate.plate}>{plate.label}</Badge>
+								{#if p.enabled && watch?.message}
+									<span class="sub line state-msg">{humanizeSwapReason(watch.message)}</span>
 								{/if}
 							</td>
 							<td class="col-menu">
@@ -270,28 +256,6 @@
 		margin: 0;
 		accent-color: var(--color-accent);
 	}
-	/* Вид таблицы — как у «Туннелей» (TunnelTable). */
-	.profiles {
-		width: 100%;
-		margin-top: 12px;
-		border-collapse: collapse;
-		font-size: 14px;
-		color: var(--color-text-primary);
-	}
-	th {
-		padding: 8px 12px;
-		text-align: left;
-		font-size: 12px;
-		font-weight: 500;
-		color: var(--color-text-muted);
-		background: var(--color-bg-tertiary);
-		white-space: nowrap;
-	}
-	td {
-		padding: 10px 12px;
-		border-bottom: 1px solid var(--color-border);
-		vertical-align: middle;
-	}
 	.col-toggle,
 	.col-menu {
 		width: 1%;
@@ -321,6 +285,10 @@
 	.sub.line {
 		display: block;
 		margin-left: 0;
+	}
+	.state-msg {
+		margin-top: 4px;
+		color: var(--color-warning);
 	}
 	.mono {
 		font-family: var(--font-mono);
@@ -356,33 +324,20 @@
 		background: var(--color-bg-tertiary);
 	}
 
-	/* Телефон — как у TunnelTable: строка = [переключатель | две линии | ⋮]; узел и серия — в окне профиля. */
+	/* Телефон — как у TunnelTable: [переключатель | две линии | ⋮]. Линия 1 — профиль
+	   и состояние (с сообщением сторожа), линия 2 — туннель и endpoint узла; пинг
+	   и серия проверок — в окне профиля. */
 	@media (max-width: 760px) {
-		thead,
-		.col-node,
-		.col-checks {
+		.col-ping,
+		.col-checks,
+		.node-sub {
 			display: none;
 		}
-		.profiles,
-		tbody {
-			display: block;
-		}
 		tbody tr {
-			display: grid;
 			grid-template-columns: auto minmax(0, 1fr) auto auto;
 			grid-template-areas:
 				'toggle name state menu'
-				'toggle tunnel ping menu';
-			align-items: center;
-			column-gap: 8px;
-			row-gap: 2px;
-			padding: 8px 12px;
-			border-bottom: 1px solid var(--color-border);
-		}
-		td {
-			padding: 0;
-			border: 0;
-			min-width: 0;
+				'toggle tunnel node menu';
 		}
 		.col-toggle {
 			grid-area: toggle;
@@ -401,12 +356,15 @@
 			font-size: 12px;
 			color: var(--color-text-muted);
 		}
+		.col-node {
+			grid-area: node;
+			text-align: right;
+		}
+		.col-node .mono {
+			font-size: 12px;
+		}
 		.col-state {
 			grid-area: state;
-		}
-		.col-ping {
-			grid-area: ping;
-			font-size: 12px;
 			text-align: right;
 		}
 		.col-menu {

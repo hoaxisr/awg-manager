@@ -2,13 +2,23 @@
 	import { untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button, ConfirmModal } from '$lib/components/ui';
+	import { Badge, Button, ConfirmModal } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpProfile } from '$lib/types/warpscout';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import WarpProfileEditor from '../WarpProfileEditor.svelte';
 	import WarpProfileStatsPanel from '../WarpProfileStats.svelte';
-	import { newProfile, sanitizeConfig, sectionEqual, warpErrorMessage } from '../warpscoutUi';
+	import {
+		countryFlag,
+		formatTime,
+		humanizeSwapReason,
+		newProfile,
+		parseGoTime,
+		profileStatePlate,
+		sanitizeConfig,
+		sectionEqual,
+		warpErrorMessage,
+	} from '../warpscoutUi';
 	import WarpDrawerShell from './WarpDrawerShell.svelte';
 
 	interface Props {
@@ -40,6 +50,26 @@
 	);
 	const stats = $derived(st.ws?.stats?.find((s) => s.profileId === draft.id));
 
+	// Живое состояние — по сохранённому профилю, а не по черновику.
+	const savedProfile = $derived(config.profiles.find((p) => p.id === initial.id));
+	const watch = $derived(st.ws?.watch?.find((w) => w.profileId === initial.id));
+	const plate = $derived(profileStatePlate(savedProfile?.enabled ?? false, watch?.state));
+	const trace = $derived(savedProfile?.enabled ? watch?.trace : undefined);
+	const liveTarget = $derived(
+		st.targets.find((t) => t.mode === savedProfile?.targetMode && t.id === savedProfile?.targetId),
+	);
+	const endpoint = $derived(watch?.endpoint || liveTarget?.endpoint || stats?.currentEndpoint || '');
+	const pauseUntil = $derived(
+		(parseGoTime(watch?.nextSwapAfter)?.getTime() ?? 0) > Date.now() ? watch?.nextSwapAfter : undefined,
+	);
+	const facts = $derived(
+		[
+			watch && watch.fails > 0 ? m.warpscout_sum_fails({ n: watch.fails }) : '',
+			pauseUntil ? m.warpscout_sum_cooldown_until({ time: formatTime(pauseUntil) }) : '',
+			parseGoTime(watch?.lastCheck) ? m.warpscout_sum_checked_at({ time: formatTime(watch?.lastCheck) }) : '',
+		].filter(Boolean),
+	);
+
 	async function save(): Promise<void> {
 		if (!draft.targetId) {
 			missingTarget = true;
@@ -47,6 +77,14 @@
 		}
 		const saved = $state.snapshot(config);
 		const edited = $state.snapshot(draft);
+		const stored = saved.profiles.find((p) => p.id === edited.id);
+		if (!isNew && !stored) {
+			// Профиль удалили, пока окно было открыто: не воскрешать его молча.
+			notifications.error(m.freevpn_profile_gone());
+			return;
+		}
+		// Включённость правит таблица, а не окно: берём сохранённую.
+		if (stored) edited.enabled = stored.enabled;
 		const profiles = isNew
 			? [...saved.profiles, edited]
 			: saved.profiles.map((p) => (p.id === edited.id ? edited : p));
@@ -89,6 +127,31 @@
 			<p class="field-error" role="alert">{m.freevpn_profile_pick_tunnel()}</p>
 		{/if}
 		{#if !isNew}
+			<div class="live">
+				<div class="live-head">
+					<span class="live-title">{m.freevpn_col_state()}</span>
+					<Badge state={plate.plate}>{plate.label}</Badge>
+				</div>
+				{#if savedProfile?.enabled && watch?.message}
+					<p class="live-msg">{humanizeSwapReason(watch.message)}</p>
+				{/if}
+				{#if endpoint}
+					<p class="live-node">
+						<span class="mono">{endpoint}</span>
+						{#if trace}
+							<span class="muted">
+								{#if trace.loc}· {countryFlag(trace.loc)} {trace.loc}{/if}
+								{#if trace.colo}· {trace.colo}{/if}
+								{#if trace.warp}· warp={trace.warp}{/if}
+								{#if trace.latencyMs > 0}· {m.warpscout_ms({ ms: trace.latencyMs })}{/if}
+							</span>
+						{/if}
+					</p>
+				{/if}
+				{#if facts.length > 0}
+					<p class="muted">{facts.join(' · ')}</p>
+				{/if}
+			</div>
 			<WarpProfileStatsPanel
 				{stats}
 				checkIntervalSec={draft.checkIntervalSec}
@@ -121,6 +184,39 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.75rem;
+	}
+	.live {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		font-size: 13px;
+	}
+	.live p {
+		margin: 0;
+	}
+	.live-head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.live-title {
+		font-weight: 500;
+		color: var(--color-text-primary);
+	}
+	.live-msg {
+		color: var(--color-warning);
+	}
+	.live-node {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px 6px;
+		overflow-wrap: anywhere;
+	}
+	.mono {
+		font-family: var(--font-mono);
+	}
+	.muted {
+		color: var(--color-text-muted);
 	}
 	.field-error {
 		margin: 0;
