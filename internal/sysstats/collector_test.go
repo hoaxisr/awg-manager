@@ -209,3 +209,17 @@ func TestCPUIdleDecreaseStaysInRange(t *testing.T) {
 		t.Fatalf("cpu = %v, want within [0,100] or absent", *got)
 	}
 }
+
+func TestCPUHistoryRoundedToTenth(t *testing.T) {
+	c, pub, _, root := newTest(t, 1, nil)
+	c.tick()
+	writeProc(t, root, "cpu  150 0 150 850 0 0 0 0\n")
+	c.tick()
+	e := pub.events[1]
+	if got := e.CPUHistory[1]; got != 66.7 {
+		t.Fatalf("history[1] = %v, want 66.7", got)
+	}
+	if e.CPUPercent == nil || math.Abs(*e.CPUPercent-66.67) > 0.01 {
+		t.Fatalf("CPUPercent = %v, want unrounded 66.67", e.CPUPercent)
+	}
+}

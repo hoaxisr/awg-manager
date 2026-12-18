@@ -5,6 +5,7 @@ package sysstats
 
 import (
 	"bufio"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -157,7 +158,8 @@ func (c *Collector) tick() {
 	if mem[0] > mem[1] {
 		used = mem[0] - mem[1]
 	}
-	c.cpuHist = pushRing(c.cpuHist, cpu)
+	// До 0.1: график точнее не рисует, а payload SSE вдвое короче.
+	c.cpuHist = pushRing(c.cpuHist, math.Round(cpu*10)/10)
 	c.memHist = pushRing(c.memHist, used)
 	c.rssHist = pushRing(c.rssHist, s.DaemonRSSKB)
 
