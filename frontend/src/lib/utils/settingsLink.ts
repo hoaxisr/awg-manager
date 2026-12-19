@@ -26,6 +26,7 @@ export function resolveSettingsLink(url: URL): SettingsLink | null {
 		return { tab: 'updates', anchor: 'downloads' };
 	}
 	if (url.hash === '#awgm-update') return { tab: 'updates', anchor: 'awgm-update' };
+	if (url.hash === '#settings-backup') return { tab: 'system', anchor: 'settings-backup' };
 	if (url.hash === '#logging') return { tab: 'logs', anchor: 'logging' };
 	return null;
 }

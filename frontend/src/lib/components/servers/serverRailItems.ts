@@ -33,24 +33,24 @@ export function isMarkedSystemServer(server: { builtIn?: boolean; description: s
 /** Последний выбранный пункт рейла — переживает перезагрузку страницы. */
 const ACTIVE_SERVER_STORAGE_KEY = 'awgm:servers:activeId';
 
-export function readStoredActiveId(): string {
+export function readStoredActiveId(wireguard = false): string {
 	if (!browser) return '';
 
 	try {
-		return localStorage.getItem(ACTIVE_SERVER_STORAGE_KEY) ?? '';
+		return localStorage.getItem(wireguard ? 'awgm:servers:lastWG' : ACTIVE_SERVER_STORAGE_KEY) ?? '';
 	} catch {
 		return '';
 	}
 }
 
-export function persistActiveId(id: string) {
+export function persistActiveId(id: string, wireguard = false) {
 	if (!browser) return;
 
 	try {
 		if (id) {
-			localStorage.setItem(ACTIVE_SERVER_STORAGE_KEY, id);
+			localStorage.setItem(wireguard ? 'awgm:servers:lastWG' : ACTIVE_SERVER_STORAGE_KEY, id);
 		} else {
-			localStorage.removeItem(ACTIVE_SERVER_STORAGE_KEY);
+			localStorage.removeItem(wireguard ? 'awgm:servers:lastWG' : ACTIVE_SERVER_STORAGE_KEY);
 		}
 	} catch {
 		// localStorage can be unavailable; ignore and keep in-memory selection.

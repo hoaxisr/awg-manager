@@ -1,3 +1,4 @@
+vi.mock('./navIndicators', async () => ({ indicators: (await import('svelte/store')).readable({}) }));
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import { writable } from 'svelte/store';
@@ -13,8 +14,13 @@ vi.mock('$lib/stores/firc', () => ({ watchFircStatus: () => () => {} }));
 vi.mock('./navMenu', async (orig) => ({
 	...(await orig<typeof import('./navMenu')>()),
 	NAV_SECTIONS: [
-		{ id: 'a', label: () => 'Пустой раздел', icon: 'globe', items: [{ id: 'x', label: () => 'Скрытый', href: '/x', when: 'subscriptions' }] },
-		{ id: 'b', label: () => 'Живой раздел', icon: 'stat', items: [{ id: 'y', label: () => 'Виден', href: '/y' }] },
+		{ id: 'a', label: () => 'Пустой раздел', icon: 'globe', items: [] },
+		{
+			id: 'b',
+			label: () => 'Живой раздел',
+			icon: 'stat',
+			items: [{ id: 'overview', label: () => 'Виден', href: '/y' }],
+		},
 	],
 }));
 
@@ -34,7 +40,7 @@ describe('AppSidebar: раздел без видимых пунктов', () => 
 	it('не рисуется и в свёрнутом: нет ссылки без пунктов', () => {
 		navCollapsed.set(true);
 		render(AppSidebar, { props });
-		expect(screen.queryByRole('link', { name: 'Пустой раздел' })).toBeNull();
-		expect(screen.getByRole('link', { name: 'Живой раздел' })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Пустой раздел' })).toBeNull();
+		expect(screen.getByRole('button', { name: 'Живой раздел' })).toBeTruthy();
 	});
 });

@@ -77,7 +77,9 @@
 		</span>
 	</div>
 
-	<Tabs tabs={views} active={activeView} onchange={(id) => setView(id as SystemView)} />
+	{#if $poniesUnlocked || activeView === 'ponies'}
+		<Tabs tabs={views} active={activeView} onchange={(id) => setView(id as SystemView)} />
+	{/if}
 
 	<div class="panel">
 		{#if activeView === 'files'}

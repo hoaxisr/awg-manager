@@ -7,9 +7,9 @@
 	import type { TunnelListItem, SingboxTunnel, Subscription } from '$lib/types';
 	import type { DiagnosticsTargetSeed } from '$lib/stores/diagnostics';
 	import { PageContainer, PageHeader } from '$lib/components/layout';
-	import { Tabs } from '$lib/components/ui';
+	import { byId, activeNavItemId } from '$lib/components/layout/navMenu';
 	import { LogsTerminal } from '$lib/components/diagnostics';
-	import { settings } from '$lib/stores/settings';
+
 	import ConnectionsTab from './ConnectionsTab.svelte';
 	import ChecksTab from './ChecksTab.svelte';
 	import { initialDiagnosticsTab, legacyTabRedirect, type ActiveTab } from './initialTab';
@@ -25,7 +25,7 @@
 		return protocol;
 	}
 
-	let activeTab = $state<ActiveTab>(initialDiagnosticsTab($page.url.searchParams.get('tab')));
+	const activeTab = $derived(initialDiagnosticsTab($page.url.searchParams.get('tab')));
 	let tunnels = $state<DiagnosticsTargetSeed[]>([]);
 
 	const tabLabels = $derived<Record<ActiveTab, string>>({
@@ -37,16 +37,6 @@
 		system: m.diag_tab_system(),
 		keendns: m.diag_tab_keendns(),
 	});
-
-	const diagnosticsTabs = $derived<{ id: ActiveTab; label: string }[]>([
-		{ id: 'logs', label: tabLabels.logs },
-		{ id: 'monitoring', label: tabLabels.monitoring },
-		{ id: 'connections', label: tabLabels.connections },
-		{ id: 'checks', label: tabLabels.checks },
-		{ id: 'keendns', label: tabLabels.keendns },
-		{ id: 'dns', label: tabLabels.dns },
-		{ id: 'system', label: tabLabels.system },
-	]);
 
 	onMount(async () => {
 		const redirect = legacyTabRedirect($page.url.searchParams.get('tab'));
@@ -82,9 +72,7 @@
 			for (const sub of subscriptions) {
 				if (!sub.enabled) continue;
 				const activeTag =
-					(sub.activeMember && sub.memberTags.includes(sub.activeMember)
-						? sub.activeMember
-						: sub.memberTags[0]) ?? '';
+					(sub.activeMember && sub.memberTags.includes(sub.activeMember) ? sub.activeMember : sub.memberTags[0]) ?? '';
 				if (!activeTag) continue;
 				const activeMember = (sub.members ?? []).find((member) => member.tag === activeTag);
 				subscriptionMembers.push({
@@ -111,6 +99,7 @@
 		}
 	});
 
+	const selected = $derived(byId.get(activeNavItemId($page.url) ?? '')?.label() ?? tabLabels[activeTab]);
 	const pageTitle = $derived(m.diag_page_title({ section: tabLabels[activeTab] }));
 </script>
 
@@ -119,17 +108,7 @@
 </svelte:head>
 
 <PageContainer width="full">
-	<PageHeader title={m.nav_tools()} />
-
-	<Tabs
-		tabs={diagnosticsTabs}
-		active={activeTab}
-		onchange={(id) => (activeTab = id as ActiveTab)}
-		urlParam="tab"
-		persistKey="diagnostics-sections"
-		memoryReady={$settings !== null}
-		defaultTab="logs"
-	/>
+	<PageHeader title={selected} />
 
 	{#if activeTab === 'logs'}
 		<!-- Журнал — только действия приложения; логи sing-box смотрятся на своих

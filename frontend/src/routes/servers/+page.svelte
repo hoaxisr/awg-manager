@@ -6,6 +6,10 @@
 	import { servers } from '$lib/stores/servers';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { systemInfo } from '$lib/stores/system';
+	import { page } from '$app/stores';
+	import { serverTypes } from '$lib/components/layout/navMenu';
+	import { serverIndicators } from '$lib/components/layout/navIndicators';
+	import { selectedView } from '$lib/components/layout/navPreferences';
 	import { goto } from '$app/navigation';
 	import { PageContainer, PageHeader } from '$lib/components/layout';
 	import { EmptyState } from '$lib/components/layout';
@@ -169,33 +173,70 @@
 
 	// Default to empty; the effect below snaps to the first item once the rail loads
 	// and re-snaps if the current activeId disappears (e.g. after a delete).
-	let activeId = $state<string>(readStoredActiveId());
+
+	let preferredId = $state(readStoredActiveId());
+	let lastWG = $state(readStoredActiveId(true));
+	const requested = $derived($page.url.searchParams.get('type'));
 
 	let railItems = $derived<RailItem[]>(
-		buildRailItems(managedServers, managedStatsMap, serverList, xrayStatus, tgStatus, dispatcherConfig, activeId),
+		buildRailItems(
+			managedServers,
+			managedStatsMap,
+			serverList,
+			xrayStatus,
+			tgStatus,
+			dispatcherConfig,
+			requested === 'dispatcher' ? '__dispatcher__' : preferredId,
+		),
 	);
 
 	let hasServers = $derived(railItems.length > 0);
 
-	function setActiveId(id: string) {
-		activeId = id;
-		persistActiveId(id);
-	}
-
-	$effect(() => {
-		// Пока серверы ещё не загрузились, не трогаем сохранённый activeId.
-		// Иначе при F5 можно преждевременно стереть сохранённый выбор.
-		if (!snap.data) return;
-
-		if (railItems.length === 0) {
-			setActiveId('');
-			return;
-		}
-
-		if (!railItems.some((i) => i.id === activeId)) {
-			setActiveId(railItems[0].id);
-		}
+	const requestedItems = $derived(railItems.filter((item) => serverTypes[item.kind] === requested));
+	const wgEmpty = $derived(requested === 'wireguard' && !requestedItems.length);
+	const activeId = $derived.by(() => {
+		const list = requestedItems.length ? requestedItems : railItems;
+		if (wgEmpty) return '';
+		return (
+			list.find((item) => item.id === preferredId)?.id ??
+			(requested === 'wireguard' ? list.find((item) => item.id === lastWG)?.id : undefined) ??
+			list[0]?.id ??
+			''
+		);
 	});
+	const activeType = $derived.by(() => {
+		const item = railItems.find((i) => i.id === activeId);
+		return item && snap.data ? serverTypes[item.kind] : undefined;
+	});
+	$effect(() => {
+		if (!activeType) return;
+		if (activeType === 'wireguard') {
+			lastWG = activeId;
+			persistActiveId(activeId, true);
+		}
+		persistActiveId(activeId);
+		selectedView.set({ path: '/servers', view: activeType });
+		return () => selectedView.set(null);
+	});
+	$effect(() => {
+		serverIndicators.set({ 'srv-vless': xrayStatus?.running, 'srv-telegram': tgStatus?.running });
+		return () => serverIndicators.set({});
+	});
+	function setActiveId(id: string) {
+		preferredId = id;
+		const kind = railItems.find((i) => i.id === id)?.kind;
+		const type = kind
+			? serverTypes[kind]
+			: id === '__dispatcher__'
+				? 'dispatcher'
+				: id.startsWith(MANAGED_PREFIX)
+					? 'wireguard'
+					: undefined;
+		if (!type || type === requested) return;
+		const url = new URL($page.url);
+		url.searchParams.set('type', type);
+		void goto(url, { keepFocus: true, noScroll: true });
+	}
 
 	// Память формы скелетона: фактическое число пунктов рейла прошлого визита.
 	$effect(() => {
@@ -269,9 +310,9 @@
 			title={m.servers_page_load_error()}
 			description={snap.error ?? m.servers_page_list_failed()}
 		/>
-	{:else if railItems.length === 0}
+	{:else if railItems.length === 0 || wgEmpty}
 		<EmptyState
-			title={m.servers_page_empty_title()}
+			title={wgEmpty ? m.nav_wg_empty() : m.servers_page_empty_title()}
 			description={m.servers_page_empty_desc()}
 		>
 			{#snippet action()}

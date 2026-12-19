@@ -50,8 +50,9 @@ describe('AppShell', () => {
 	it('любой переход закрывает мобильное меню и панель', async () => {
 		render(AppShell, { props });
 		await fireEvent.click(screen.getByRole('button', { name: 'Меню' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Панель настроек' }));
 		expect(screen.getByRole('navigation', { name: 'Главная навигация' }).classList).toContain('mobile-open');
+		await fireEvent.click(screen.getByRole('button', { name: 'Панель настроек' }));
+		expect(screen.getByRole('navigation', { name: 'Главная навигация' }).classList).not.toContain('mobile-open');
 		expect(screen.getByRole('dialog')).toBeTruthy();
 		nav.after.forEach((cb) => cb());
 		await Promise.resolve();

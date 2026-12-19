@@ -19,8 +19,16 @@
 		children: Snippet;
 	}
 
-	let { authenticated, authDisabled, currentVersion, isPreRelease, updateAvailable, onLogout, onOpenDonate, children }: Props =
-		$props();
+	let {
+		authenticated,
+		authDisabled,
+		currentVersion,
+		isPreRelease,
+		updateAvailable,
+		onLogout,
+		onOpenDonate,
+		children,
+	}: Props = $props();
 
 	let mobileMenuOpen = $state(false);
 	let drawerOpen = $state(false);
@@ -40,14 +48,28 @@
 <AppHeader
 	{authenticated}
 	{mobileMenuOpen}
-	onToggleMobileMenu={() => (mobileMenuOpen = !mobileMenuOpen)}
+	onToggleMobileMenu={() => {
+		drawerOpen = false;
+		mobileMenuOpen = !mobileMenuOpen;
+	}}
 	{drawerOpen}
-	onOpenDrawer={() => (drawerOpen = !drawerOpen)}
+	onOpenDrawer={() => {
+		mobileMenuOpen = false;
+		drawerOpen = !drawerOpen;
+	}}
 />
 
 {#if authenticated}
 	<div class="sidebar-slot">
-		<AppSidebar mobileOpen={mobileMenuOpen} onCloseMobile={() => (mobileMenuOpen = false)} {updateAvailable} />
+		<AppSidebar
+			onOpenMobile={() => {
+				drawerOpen = false;
+				mobileMenuOpen = true;
+			}}
+			mobileOpen={mobileMenuOpen}
+			onCloseMobile={() => (mobileMenuOpen = false)}
+			{updateAvailable}
+		/>
 	</div>
 	<AppDrawer
 		open={drawerOpen}

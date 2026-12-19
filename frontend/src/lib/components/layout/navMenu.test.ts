@@ -12,25 +12,31 @@ const TABLE: [string, string][] = [
 	['tunnels', '/tunnels'],
 	['subscriptions', '/subscriptions'],
 	['freevpn', '/free-vpn'],
-	['srv-wireguard', '/servers'],
-	['srv-vless', '/servers'],
-	['srv-telegram', '/servers'],
-	['srv-external', '/diagnostics?tab=keendns'],
-	['deviceproxy', '/routing?tab=fakeip&chip=inbounds'],
-	['clientvpn', '/routing?tab=clientvpn'],
-	['policy', '/routing?tab=policy'],
-	['dns', '/diagnostics?tab=dns'],
 	['firc', '/routing?tab=firc'],
 	['singbox', '/routing?tab=singbox'],
 	['autolist', '/routing?tab=autolist'],
 	['geodata', '/routing?tab=geodata'],
-	['settings', '/settings'],
-	['updates', '/settings?tab=updates'],
-	['packages', '/diagnostics?tab=system'],
-	['system', '/diagnostics?tab=system'],
+	['clientvpn', '/routing?tab=clientvpn'],
+	['deviceproxy', '/routing?tab=fakeip&chip=inbounds'],
+	['policy', '/routing?tab=policy'],
+	['dns', '/diagnostics?tab=dns'],
+	['srv-wireguard', '/servers?type=wireguard'],
+	['srv-vless', '/servers?type=vless'],
+	['srv-telegram', '/servers?type=telegram'],
+	['srv-external', '/diagnostics?tab=keendns'],
 	['logs', '/diagnostics?tab=logs'],
 	['report', '/diagnostics?tab=checks'],
-	['backup', '/settings?tab=system'],
+	['terminal', '/terminal'],
+	['files', '/diagnostics?tab=system&view=files'],
+	['services', '/diagnostics?tab=system&view=services'],
+	['processes', '/diagnostics?tab=system&view=processes'],
+	['ports', '/diagnostics?tab=system&view=ports'],
+	['packages', '/diagnostics?tab=system&view=packages'],
+	['settings', '/settings'],
+	['updates', '/settings?tab=updates'],
+	['components', '/settings?tab=components'],
+	['access', '/settings?tab=access'],
+	['backup', '/settings?tab=system#settings-backup'],
 ];
 
 afterEach(() => locale.set('ru'));
@@ -41,20 +47,21 @@ describe('navMenu', () => {
 		expect(NAV_SECTIONS.map((s) => [s.id, s.icon])).toEqual([
 			['status', 'stat'],
 			['internet', 'globe'],
-			['servers', 'router'],
-			['home', 'lan'],
 			['rules', 'shield'],
+			['home', 'lan'],
+			['servers', 'router'],
+			['tools', 'cli'],
 			['manage', 'settings'],
 		]);
 	});
 
-	it.each(TABLE)('%s: адрес %s подсвечивает первый пункт с этим адресом', (_id, href) => {
-		expect(at(href)).toBe(TABLE.find(([, h]) => h === href)![0]);
+	it.each(TABLE)('%s: адрес %s подсвечивает свой пункт', (id, href) => {
+		expect(at(href)).toBe(id);
 	});
 
 	it('лишние параметры не мешают', () => {
 		expect(at('/routing?tab=fakeip&chip=inbounds&x=1')).toBe('deviceproxy');
-		expect(at('/routing?tab=fakeip&chip=dns')).toBeNull();
+		expect(at('/routing?tab=fakeip&chip=dns')).toBe('singbox');
 	});
 
 	it('пункт без параметров совпадает с любой вкладкой своей страницы, если нет более точного', () => {
@@ -69,7 +76,7 @@ describe('navMenu', () => {
 
 	it('подсветка следует за фактическим URL после отскока', () => {
 		expect(at('/routing?tab=firc')).toBe('firc');
-		expect(at('/routing?tab=fakeip')).toBeNull();
+		expect(at('/routing?tab=fakeip')).toBe('singbox');
 	});
 
 	it('адрес без вкладки = вкладка по умолчанию страницы (Tabs убирает её из адреса)', () => {

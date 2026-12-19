@@ -2,7 +2,9 @@
     import { m } from '$lib/i18n';
     import { onMount, onDestroy } from 'svelte';
     import { get } from 'svelte/store';
-    import { goto } from '$app/navigation';
+    import { selectedView } from '$lib/components/layout/navPreferences';
+    import { activeNavItemId,byId } from '$lib/components/layout/navMenu';
+    import { beforeNavigate, goto } from '$app/navigation';
     import { browser } from '$app/environment';
     import { page } from '$app/stores';
     import {
@@ -29,7 +31,7 @@
     import GeoDataTab from './GeoDataTab.svelte';
     import FircRouterPanel from './FircRouterPanel.svelte';
     import { hasUnsavedFircUi } from '$lib/firc-ui/FircUiRoot.svelte';
-    import { fircOwnsRouting as engineIsFirc, fircStatus, watchFircStatus } from '$lib/stores/firc';
+    import { fircOwnsRouting as engineIsFirc, fircStatus, fircStatusError, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
     import { LoadingSpinner } from '$lib/components/layout';
     import { settings } from '$lib/stores/settings';
 
@@ -131,12 +133,48 @@
     let autolistWaitingCount = $derived($autolistStatus.data?.waitingCandidates ?? 0);
     let autolistAvailable = $derived($autolistStatus.data != null && singboxInstalled);
 
+    $effect(() => {
+        selectedView.set({ path: '/routing', view: activeTab });
+        return () => selectedView.set(null);
+    });
+    function dirtyTab() {
+        return (
+            (activeTab === 'singbox' && get(singboxRouterStore.staging)?.hasDraft) ||
+            (activeTab === 'firc' && hasUnsavedFircUi())
+        );
+    }
+    let approved: string | null = null;
+    beforeNavigate(({ to, cancel }) => {
+        approved = null;
+        const target = to?.url.pathname === '/routing' ? (to.url.searchParams.get('tab') ?? defaultTab) : null;
+        if (target === activeTab) return;
+        if (modeSwitchBusy(get(modeSwitch))) {
+            cancel();
+            return;
+        }
+        if (!dirtyTab()) return;
+        const reason =
+            activeTab === 'firc'
+                ? m.routing_page_unsaved_firc()
+                : [m.routing_page_unsaved_pre(), m.routing_page_unsaved_strong(), m.routing_page_unsaved_post()].join(
+                      ' ',
+                  );
+        if (!window.confirm(reason)) {
+            cancel();
+            return;
+        }
+        approved = target;
+    });
     let pendingTab = $state<string | null>(null);
 
     function requestTab(id: string): void {
         if (modeSwitchBusy(get(modeSwitch))) return;
-        const hasDraft = get(singboxRouterStore.staging)?.hasDraft ?? false;
-        if ((activeTab === 'singbox' && id !== 'singbox' && hasDraft) || (activeTab === 'firc' && id !== 'firc' && hasUnsavedFircUi())) {
+        if (approved === id) {
+            approved = null;
+            activeTab = id as RoutingTab;
+            return;
+        }
+        if (activeTab !== id && dirtyTab()) {
             pendingTab = id;
             return;
         }
@@ -216,13 +254,16 @@
 
     // Derived: tab badges
     // null — ещё не прочитано.
+    let geoFailed = $state(false);
     let geoFileCount = $state<number | null>(null);
 
     async function loadGeoFileCount() {
         try {
             const files = await api.getGeoFiles();
+            geoFailed = false;
             geoFileCount = files?.length ?? 0;
         } catch {
+            geoFailed = true;
             geoFileCount = 0;
         }
     }
@@ -315,58 +356,61 @@
             .filter((t): t is TabItem => t !== null)
     );
 
-    // If the user deep-linked / had the tab active and sing-box disappeared
-    // (uninstall while the page is open), bounce them off. Автолист без
-    // sing-box тоже не работает — его вкладка уходит вместе с движком.
-    $effect(() => {
-        if (!$systemInfo.data) return;
-        if (!singboxInstalled && (activeTab === 'singbox' || activeTab === 'fakeip' || activeTab === 'autolist')) {
-            activeTab = 'firc';
+    // Explicit links remain selectable even when their component is unavailable.
+    // Never mount the inactive engine to explain why it cannot be used.
+
+    const unavailable = $derived(!tabsInclude(tabItems, activeTab) || singboxContentHeld);
+    const loadingTarget = $derived(
+        (!$systemInfo.data && $systemInfo.status !== 'error') ||
+            (activeTab === 'geodata' && geoFileCount === null) ||
+            (singboxInstalled &&
+                activeTab !== 'geodata' &&
+                $fircStatus === null &&
+                !$fircStatusError &&
+                $singboxSettings === null) ||
+            (activeTab === 'autolist' &&
+                singboxSectionsVisible &&
+                !$autolistStatus.lastFetchedAt &&
+                $autolistStatus.status !== 'error'),
+    );
+    const unknown = $derived(
+        !$systemInfo.data || (activeTab === 'geodata' && geoFailed) || (singboxInstalled && !fircOwnsRouting),
+    );
+    const message = $derived(
+        unknown
+            ? m.nav_unknown()
+            : !singboxInstalled
+              ? m.nav_missing()
+              : fircOwnsRouting
+                ? m.nav_blocked()
+                : m.nav_unknown(),
+    );
+    async function retryTarget() {
+        if (refreshing) return;
+        refreshing = true;
+        try {
+            await Promise.allSettled([
+                systemInfo.refetch(),
+                refreshFircStatus(),
+                singboxRouterStore.reloadSettings(),
+                activeTab === 'geodata' && loadGeoFileCount(),
+                activeTab === 'autolist' && singboxSectionsVisible && autolistStatus.refetch(),
+            ]);
+        } finally {
+            refreshing = false;
         }
+    }
+    const explicit = $derived($page.url.searchParams.get('tab'));
+    const visibleTabs = $derived.by(() => {
+        const items = [...tabItems];
+        for (const target of [explicit, activeTab]) {
+            if (!target || !ROUTING_TABS.includes(target as RoutingTab) || tabsInclude(items, target)) continue;
+            const key = target === 'fakeip' ? 'deviceproxy' : target;
+            items.push({ id: target, label: byId.get(key)?.label() ?? target });
+        }
+        return items;
     });
-
-    // Пока список вкладок меняется (systemInfo), не держим
-    // active на id, которого ещё нет в tabItems — иначе пустой контент.
-    // Не сбрасываем sing-box до прихода systemInfo: до fetch
-    // вкладок sing-box ещё нет в списке.
-    $effect(() => {
-        const items = tabItems;
-        if (items.length === 0) return;
-
-        const si = $systemInfo;
-        // Отказ system/info вкладку из ссылки не сбрасывает: сброс ушёл бы в
-        // адрес, и после восстановления ссылка была бы потеряна.
-        const systemKnown = si.lastFetchedAt > 0 || (si.status === 'error' && activeTab !== urlTab);
-
-        if (
-            !systemKnown &&
-            (activeTab === 'singbox' || activeTab === 'fakeip' || activeTab === 'autolist' || activeTab === 'geodata') &&
-            !tabsInclude(items, activeTab)
-        ) {
-            return;
-        }
-        if (activeTab === 'geodata' && geoFileCount === null && !tabsInclude(items, activeTab)) return;
-        // Стартовую FakeIP (из ссылки или любимую) не сбрасываем, пока не
-        // пришли настройки sing-box, от которых зависит её видимость.
-        if (activeTab === startTab && !tabsInclude(items, activeTab) && activeTab === 'fakeip' && $singboxSettings === null) return;
-
-        // Autolist гейтится статусом сателлита: пока он не пришёл, ждём,
-        // чтобы deep-link ?tab=autolist не откатили на первую вкладку.
-        const al = $autolistStatus;
-        const autolistPending = al.lastFetchedAt === 0 && al.status !== 'error';
-        if (activeTab === 'autolist' && !tabsInclude(items, activeTab) && autolistPending) {
-            return;
-        }
-
-        if (!tabsInclude(items, activeTab)) {
-            const first = items[0];
-            activeTab =
-                savedFavoriteTab && tabsInclude(items, savedFavoriteTab)
-                    ? savedFavoriteTab
-                    : ((first.children?.[0]?.id ?? first.id) as typeof activeTab);
-        }
-    });
-
+    const sectionTitle = $derived(byId.get(activeNavItemId($page.url, activeTab) ?? '')?.label() ?? m.nav_routing());
 </script>
 
 <svelte:head>
@@ -375,7 +419,7 @@
 
 <PageContainer width="full">
     <div class="routing-page">
-    <PageHeader title={m.nav_routing()}>
+    <PageHeader title={sectionTitle}>
         {#snippet actions()}
             <!-- TODO Phase 1: warning variant for missing>0 -->
             <Button
@@ -404,7 +448,7 @@
     </PageHeader>
 
     <Tabs
-        tabs={tabItems}
+        tabs={visibleTabs}
         active={activeTab}
         onchange={(id) => requestTab(id)}
         urlParam="tab"
@@ -415,7 +459,18 @@
         defaultTab={defaultTab}
     />
 
-    {#if activeTab === 'policy'}
+    {#if unavailable}
+        {#if loadingTarget}<LoadingSpinner />
+        {:else}
+            <div class="unavailable">
+                <p>{message}</p>
+                {#if unknown}
+                    <Button disabled={refreshing} onclick={retryTarget}>{m.common_retry()}</Button>
+                {/if}
+                <a href="/settings?tab=components">{m.nav_item_components()}</a>
+            </div>
+        {/if}
+    {:else if activeTab === 'policy'}
             <AccessPoliciesTab
                 {accessPolicies}
                 {policyDevices}
@@ -434,8 +489,6 @@
         <GeoDataTab />
     {:else if activeTab === 'firc'}
         <FircRouterPanel />
-    {:else if singboxContentHeld}
-        <LoadingSpinner />
     {:else if activeTab === 'singbox'}
         <SingboxRouterRedesignPage />
     {:else if activeTab === 'fakeip'}
@@ -465,6 +518,8 @@
 </Modal>
 
 <style>
+    .unavailable { padding: 1.25rem; background: var(--color-bg-primary); border-radius: 8px; }
+    .unavailable a { color: var(--color-accent); }
 	@media (max-width: 640px) {
 		.routing-page :global(.page-header .actions) {
 			display: grid;
