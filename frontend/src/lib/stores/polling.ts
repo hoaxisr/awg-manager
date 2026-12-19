@@ -12,6 +12,8 @@ export type PollingState<T> = {
 };
 
 export interface PollingStore<T> extends Readable<PollingState<T>> {
+    /** Observe the cache without starting a fetch or keeping the polling timer alive. */
+    cached?: Readable<PollingState<T>>;
     subscribe: (
         run: (value: PollingState<T>) => void,
         invalidate?: Invalidator<PollingState<T>>,
@@ -160,6 +162,7 @@ export function createPollingStore<T>(
     }
 
     return {
+        cached: { subscribe: state.subscribe },
         subscribe(run, invalidate) {
             subCount++;
             if (subCount === 1) {

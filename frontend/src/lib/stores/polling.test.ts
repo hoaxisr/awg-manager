@@ -6,6 +6,22 @@ describe('createPollingStore', () => {
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());
 
+    it('cache observers see mutations without starting requests or timers', async () => {
+        const fetcher = vi.fn().mockResolvedValue({ v: 1 });
+        const store = createPollingStore<{ v: number }>(fetcher, { staleTime: 100, pollInterval: 1000 });
+        const seen: number[] = [];
+        const unsubscribe = store.cached!.subscribe(({ data }) => {
+            if (data) seen.push(data.v);
+        });
+        store.applyMutationResponse({ v: 42 });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(seen).toContain(42);
+        expect(fetcher).not.toHaveBeenCalled();
+        unsubscribe();
+        store.applyMutationResponse({ v: 43 });
+        expect(seen).not.toContain(43);
+    });
+
     it('fetches once on first subscribe, reuses cache within staleTime', async () => {
         const fetcher = vi.fn().mockResolvedValue({ v: 1 });
         const s = createPollingStore(fetcher, { staleTime: 1000, pollInterval: 10_000 });

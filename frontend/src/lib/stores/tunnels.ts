@@ -291,6 +291,7 @@ export interface TunnelsStore extends PollingStore<TunnelsSnapshot> {
 
 export const tunnels: TunnelsStore = {
 	subscribe: basePolling.subscribe,
+	cached: basePolling.cached,
 	peek: basePolling.peek,
 	refetch: basePolling.refetch,
 	invalidate: basePolling.invalidate,
