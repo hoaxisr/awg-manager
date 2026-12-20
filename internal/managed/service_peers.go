@@ -646,6 +646,10 @@ func (s *Service) TogglePeer(ctx context.Context, id, pubkey string, enabled boo
 
 	ifaceName := server.InterfaceName
 
+	// connect:false/true обнуляет счётчики пира — свежее наблюдение до него.
+	// До LockPeerSubnets: блокировку сервера может держать GetStats на всё
+	// чтение роутера, правки сетей не должны её ждать (как forget в DeletePeer).
+	s.observeLive(ctx, server)
 	// Под блокировкой удаления: проверка наличия пира в rciSetPeerConnect не
 	// устареет до поста (connect на отсутствующий ключ NDMS создаёт пира).
 	defer s.LockPeerSubnets()()
@@ -654,8 +658,6 @@ func (s *Service) TogglePeer(ctx context.Context, id, pubkey string, enabled boo
 	if err != nil {
 		return err
 	}
-	// connect:false/true обнуляет счётчики пира — свежее наблюдение до него.
-	s.observeLive(ctx, server)
 	if err := s.rciSetPeerConnect(ctx, iface, pubkey, enabled, peerName); err != nil {
 		return fmt.Errorf("toggle peer: %w", err)
 	}

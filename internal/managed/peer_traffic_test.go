@@ -380,3 +380,31 @@ func TestDeletePeer_WarmPeersCacheDoesNotRevive(t *testing.T) {
 		t.Fatalf("пир с тем же ключом: итог %d/%d, ждали 2/1", got.RxBytes, got.TxBytes)
 	}
 }
+
+// TogglePeer наблюдает трафик до LockPeerSubnets: блокировку сервера может
+// держать GetStats на всё чтение роутера, и правки сетей ждали бы его. Здесь
+// сети заняты — наблюдение всё равно проходит, операция ждёт только сетей.
+func TestTogglePeer_ObservesOutsidePeerSubnetsLock(t *testing.T) {
+	r := newTrafficRig(t, "up")
+	r.setLive(peer(trafficPK, 10, 5))
+	unlock := r.svc.LockPeerSubnets()
+	done := make(chan error, 1)
+	go func() { done <- r.svc.TogglePeer(context.Background(), "Wireguard0", trafficPK, false) }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, ok := r.seen(trafficPK); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			unlock()
+			<-done
+			t.Fatal("наблюдение ждёт LockPeerSubnets")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("TogglePeer: %v", err)
+	}
+}
