@@ -1,5 +1,6 @@
 // Шаг «Адреса» мастера: состояние ошибки у поля прямого адреса Telegram и
 // подсказка порта источника (пусто — порт диспетчера).
+import type { ComponentProps } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
@@ -11,7 +12,9 @@ vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect()
 
 afterEach(cleanup);
 
-function props(over: Record<string, unknown> = {}) {
+type Props = ComponentProps<typeof ExtWizardStepAddresses>;
+
+function props(over: Partial<Props> = {}): Props {
 	return {
 		draft: createInitialWizardDraft({}, 'tgwebproxy'),
 		isRealityOnly: false, isTgDirectOnly: false, usesReality: false,
