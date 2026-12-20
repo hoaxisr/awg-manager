@@ -16,6 +16,7 @@ const api = vi.hoisted(() => ({
 	verifyWizard: vi.fn(),
 	tgWebProxyAction: vi.fn(),
 	resetTgWebProxy: vi.fn(),
+	retryTgWebProxyRecovery: vi.fn(),
 	revealTgWebProxySecret: vi.fn(),
 	updateTgWebProxyConfig: vi.fn(),
 }));
@@ -573,6 +574,36 @@ describe('TgProxySection: восстановление', () => {
 		expect(within(plate()).getByText('transaction failed: rollback_failed')).toBeTruthy();
 		await fireEvent.click(within(plate()).getByRole('button', { name: m.server_reset_confirm_button() }));
 		expect(await screen.findByRole('dialog', { name: m.server_reset_tg_modal_title() })).toBeTruthy();
+	});
+
+	it('«Повторить восстановление» — без сброса; успех перечитывает статус', async () => {
+		api.retryTgWebProxyRecovery.mockResolvedValue(tgStatus());
+		const { props } = mount(recoveryStatus());
+		await heading();
+		const buttons = within(plate()).getAllByRole('button');
+		expect(buttons.map((b) => b.textContent?.trim())).toEqual([
+			m.servers_tg_recovery_retry(),
+			m.server_reset_confirm_button(),
+		]);
+		props.onrefresh.mockClear();
+		await fireEvent.click(buttons[0]);
+		await waitFor(() => expect(notify.success).toHaveBeenCalledWith(m.servers_tg_recovery_retry_done()));
+		expect(api.retryTgWebProxyRecovery).toHaveBeenCalledTimes(1);
+		expect(api.resetTgWebProxy).not.toHaveBeenCalled();
+		expect(props.onrefresh).toHaveBeenCalled();
+	});
+
+	it('«Повторить восстановление» не помогло — ошибка, статус перечитан, сброс на месте', async () => {
+		api.retryTgWebProxyRecovery.mockRejectedValue(
+			Object.assign(new Error('reconcile failed'), { body: { code: 'RECOVERY_REQUIRED' } }),
+		);
+		const { props } = mount(recoveryStatus());
+		await heading();
+		props.onrefresh.mockClear();
+		await fireEvent.click(within(plate()).getByRole('button', { name: m.servers_tg_recovery_retry() }));
+		await waitFor(() => expect(notify.error).toHaveBeenCalledWith(m.servers_tg_recovery_retry_failed()));
+		expect(props.onrefresh).toHaveBeenCalled();
+		expect(within(plate()).getByRole('button', { name: m.server_reset_confirm_button() })).toBeTruthy();
 	});
 
 	it('не настроен (стартовое восстановление) — плашка всё равно есть; без причины — общий текст', async () => {

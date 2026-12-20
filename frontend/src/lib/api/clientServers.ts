@@ -653,6 +653,11 @@ export class ServersClient extends SystemClient {
 		}
 	}
 
+	/** Повторить стартовую сверку журнала — выход из восстановления без сброса. */
+	async retryTgWebProxyRecovery(): Promise<TgWebProxyStatus> {
+		return this.requestWithCSRF<TgWebProxyStatus>('/servers/tgwebproxy/retry-recovery', { method: 'POST' });
+	}
+
 	// #endregion
 
 	// ─────────────────────────────────────────────

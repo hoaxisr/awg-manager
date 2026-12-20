@@ -253,6 +253,24 @@
 		void load();
 	}
 
+	let retrying = $state(false);
+
+	/** Повтор стартовой сверки журнала; не помогла — причина приходит в статусе. */
+	async function retryRecovery(): Promise<void> {
+		if (retrying) return;
+		retrying = true;
+		try {
+			await api.retryTgWebProxyRecovery();
+			notifications.success(m.servers_tg_recovery_retry_done());
+			await changed();
+		} catch {
+			notifications.error(m.servers_tg_recovery_retry_failed());
+			await onrefresh();
+		} finally {
+			retrying = false;
+		}
+	}
+
 	/** Сброс прошёл: прежняя проверка и раскрытые ссылки больше не актуальны. */
 	async function afterReset(): Promise<void> {
 		report = null;
@@ -268,8 +286,11 @@
 	<div class="kv-plate">
 		<b>{m.servers_tg_recovery_title()}</b>
 		<span>{status.last_startup_error || m.servers_tg_recovery_desc()}</span>
-		<div class="kv-links">
-			<button type="button" class="kv-link kv-link-danger" onclick={() => (resetOpen = true)}>
+		<div class="kv-actions">
+			<Button variant="primary" size="sm" loading={retrying} onclick={retryRecovery}>
+				{m.servers_tg_recovery_retry()}
+			</Button>
+			<button type="button" class="kv-link kv-link-danger" disabled={retrying} onclick={() => (resetOpen = true)}>
 				{m.server_reset_confirm_button()}
 			</button>
 		</div>

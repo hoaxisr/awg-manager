@@ -740,6 +740,7 @@ func (s *Server) registerServerRoutes(mux *http.ServeMux, h *routeHandlers) {
 		mux.HandleFunc("/api/servers/tgwebproxy/reveal", h.guarded(h.tgWebProxyHandler.RevealSecret))
 		mux.HandleFunc("/api/servers/tgwebproxy/action", h.guarded(h.tgWebProxyHandler.Action))
 		mux.HandleFunc("/api/servers/tgwebproxy/reset", h.guarded(h.tgWebProxyHandler.FactoryReset))
+		mux.HandleFunc("/api/servers/tgwebproxy/retry-recovery", h.guarded(h.tgWebProxyHandler.RetryRecovery))
 	}
 
 	// Ingress Dispatcher and XHTTP Tuning

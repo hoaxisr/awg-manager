@@ -339,11 +339,14 @@ func isTgRecovery(err error) bool {
 		errors.Is(err, tgwebproxy.ErrJournalPending)
 }
 
-// writeTgRecovery: отказ мог сам перевести сервис в восстановление (сбой
-// отката, журнал) — подсказка servers.ingress уходит до ответа, чтобы
-// страница показала плашку восстановления сразу.
+// writeTgRecovery: если отказ сам перевёл сервис в восстановление (сбой
+// отката, журнал), подсказка servers.ingress уходит до ответа, чтобы страница
+// показала плашку сразу. Обычный отказ уже в восстановлении ничего не меняет —
+// без подсказки, иначе каждое чтение (reveal) перечитывало бы все вкладки.
 func (h *TgWebProxyHandler) writeTgRecovery(w http.ResponseWriter, err error) {
-	h.publishIngress("tg-recovery")
+	if errors.Is(err, tgwebproxy.ErrRollbackFailed) || errors.Is(err, tgwebproxy.ErrJournalPending) {
+		h.publishIngress("tg-recovery")
+	}
 	response.ErrorWithStatus(w, http.StatusServiceUnavailable, err.Error(), codeRecoveryRequired)
 }
 
@@ -455,6 +458,36 @@ func (h *TgWebProxyHandler) Action(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.publishIngress("tg-action")
+	WriteJSON(w, http.StatusOK, h.svc.GetStatus())
+}
+
+// RetryRecovery handles POST /api/servers/tgwebproxy/retry-recovery: the
+// non-destructive way out of recovery — the startup journal reconcile, run
+// again in process. Recovery stays if it does not help.
+func (h *TgWebProxyHandler) RetryRecovery(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		WriteError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if h.svc == nil {
+		WriteError(w, http.StatusServiceUnavailable, "tgwebproxy service not available")
+		return
+	}
+	if !h.checkCSRF(r) {
+		WriteError(w, http.StatusForbidden, "CSRF_INVALID: missing or invalid csrf token")
+		return
+	}
+	err := h.withIngressLock("retry-recovery", h.svc.RetryRecovery)
+	// Снят флаг или сменилась причина — страница перечитывает в обоих случаях.
+	h.publishIngress("tg-recovery-retry")
+	if err != nil {
+		if isTgRecovery(err) {
+			response.ErrorWithStatus(w, http.StatusServiceUnavailable, err.Error(), codeRecoveryRequired)
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	WriteJSON(w, http.StatusOK, h.svc.GetStatus())
 }
 
