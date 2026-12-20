@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { modeName, hasDimension, hostKey, reconcile, sampleStatus } from '$lib/utils/connectionsView';
-	import { onMount, untrack } from 'svelte';
+	import { getContext, onMount, untrack } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
@@ -37,7 +37,8 @@
 	import Drawer from '$lib/components/connections/MonitorDrawer.svelte';
 	import '$lib/components/connections/monitor.css';
 
-	let { title }: { title: string } = $props();
+	let { title = m.diag_tab_connections() }: { title?: string } = $props();
+	const hasPageHeader = getContext<boolean | undefined>('awgm:diagnostics-page-header') === true;
 	const storageKey = 'awgm.connections.view.v1';
 	const limit = 200;
 	let view = $state<View>(defaults()),
@@ -402,43 +403,49 @@
 	});
 </script>
 
-<PageHeader {title}>
-	{#snippet actions()}
-		<div class="cm cm-line">
-			{#if monitor?.routing?.active}<small title={m.ce_mode()}
-					>{monitor.routing.active === 'firc' ? 'AWGM Route' : 'Sing-box · ' + modeName(monitor.routing.mode)}</small
-				>{/if}
-			<div class="cm-line ca-switch">
-				<button disabled={busy || !!pending} aria-pressed={!analytics} onclick={() => switchMode(false)}
-					>{m.ca_monitor()}</button
-				>
-				<button
-					disabled={busy || !!pending || (!analytics && !monitor?.scope)}
-					aria-pressed={analytics}
-					onclick={() => switchMode(true)}><ChartNoAxesColumn size={16} />{m.ca_analysis()}</button
-				>
-			</div>
-			<span class="cm-status" class:offline={failed || paused} role="status"
-				>{failed ? m.cm_stale() : paused ? m.cm_paused() : loading ? m.cm_loading() : m.cm_live()}</span
-			>
-			{#if data}<time datetime={data.fetchedAt}>{new Date(data.fetchedAt).toLocaleTimeString()}</time>{/if}
-			<button
-				onclick={togglePause}
-				aria-label={paused ? m.cm_resume() : m.cm_pause()}
-				title={paused ? m.cm_resume() : m.cm_pause()}
-				>{#if paused}<Play size={15} />{:else}<Pause size={15} />{/if}<span class="cm-wide"
-					>{paused ? m.cm_resume() : m.cm_pause()}</span
-				></button
+{#snippet toolbar()}
+	<div class="cm cm-line">
+		{#if monitor?.routing?.active}<small title={m.ce_mode()}
+				>{monitor.routing.active === 'firc' ? 'AWGM Route' : 'Sing-box · ' + modeName(monitor.routing.mode)}</small
+			>{/if}
+		<div class="cm-line ca-switch">
+			<button disabled={busy || !!pending} aria-pressed={!analytics} onclick={() => switchMode(false)}
+				>{m.ca_monitor()}</button
 			>
 			<button
-				disabled={loading || busy}
-				onclick={() => load()}
-				aria-label={m.connections_refresh_aria()}
-				title={m.common_refresh()}><RefreshCw size={15} /></button
+				disabled={busy || !!pending || (!analytics && !monitor?.scope)}
+				aria-pressed={analytics}
+				onclick={() => switchMode(true)}><ChartNoAxesColumn size={16} />{m.ca_analysis()}</button
 			>
 		</div>
-	{/snippet}
-</PageHeader>
+		<span class="cm-status" class:offline={failed || paused} role="status"
+			>{failed ? m.cm_stale() : paused ? m.cm_paused() : loading ? m.cm_loading() : m.cm_live()}</span
+		>
+		{#if data}<time datetime={data.fetchedAt}>{new Date(data.fetchedAt).toLocaleTimeString()}</time>{/if}
+		<button
+			onclick={togglePause}
+			aria-label={paused ? m.cm_resume() : m.cm_pause()}
+			title={paused ? m.cm_resume() : m.cm_pause()}
+			>{#if paused}<Play size={15} />{:else}<Pause size={15} />{/if}<span class="cm-wide"
+				>{paused ? m.cm_resume() : m.cm_pause()}</span
+			></button
+		>
+		<button
+			disabled={loading || busy}
+			onclick={() => load()}
+			aria-label={m.connections_refresh_aria()}
+			title={m.common_refresh()}><RefreshCw size={15} /></button
+		>
+	</div>
+{/snippet}
+
+{#if hasPageHeader}
+	<div class="cm-toolbar-row">{@render toolbar()}</div>
+{:else}
+	<PageHeader {title}>
+		{#snippet actions()}{@render toolbar()}{/snippet}
+	</PageHeader>
+{/if}
 {#if changed}<button class="cm" onclick={() => (changed = false)}>{m.ce_changed()} ×</button>{/if}
 {#if monitor?.routing}
 	{@const r = monitor.routing}
@@ -591,3 +598,17 @@
 		}}
 	/>
 {/if}
+
+<style>
+	.cm-toolbar-row {
+		display: flex;
+		justify-content: flex-end;
+		margin-top: -0.75rem;
+		margin-bottom: 0.75rem;
+	}
+	@media (max-width: 768px) {
+		.cm-toolbar-row {
+			justify-content: flex-start;
+		}
+	}
+</style>

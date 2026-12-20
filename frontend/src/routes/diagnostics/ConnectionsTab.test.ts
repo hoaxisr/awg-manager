@@ -434,3 +434,36 @@ it('uses read-only explainConnection probe for no-generation flow without reload
 	expect(ui.queryByText(new RegExp(m.ce_add()))).toBeNull();
 	ui.unmount();
 });
+
+it('renders PageHeader and toolbar actions when no page header context is provided', async () => {
+	vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+	vi.spyOn(api, 'getConnections').mockResolvedValue(fixture());
+	const ui = render(Tab);
+	await waitFor(() => expect(ui.container.querySelector('.row')).toBeTruthy());
+	const header = ui.container.querySelector('.page-header');
+	expect(header).toBeTruthy();
+	expect(ui.container.querySelectorAll('h1')).toHaveLength(1);
+	expect(header?.querySelector('h1')?.textContent).toBe(m.diag_tab_connections());
+	expect(header?.querySelector('.actions')).toBeTruthy();
+	expect(ui.container.querySelector('.cm-toolbar-row')).toBeNull();
+	expect(ui.getByText(m.ca_monitor())).toBeTruthy();
+	expect(ui.getByText(m.ca_analysis())).toBeTruthy();
+	expect(ui.getByLabelText(m.cm_pause())).toBeTruthy();
+	expect(ui.getByLabelText(m.connections_refresh_aria())).toBeTruthy();
+});
+
+it('renders only toolbar without duplicate h1 when diagnostics page header context is present', async () => {
+	vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+	vi.spyOn(api, 'getConnections').mockResolvedValue(fixture());
+	const ctx = new Map<string, unknown>([['awgm:diagnostics-page-header', true]]);
+	const ui = render(Tab, { props: { title: 'Connections' }, context: ctx });
+	await waitFor(() => expect(ui.container.querySelector('.row')).toBeTruthy());
+	expect(ui.container.querySelector('.page-header')).toBeNull();
+	expect(ui.container.querySelectorAll('h1')).toHaveLength(0);
+	const toolbar = ui.container.querySelector('.cm-toolbar-row');
+	expect(toolbar).toBeTruthy();
+	expect(toolbar?.textContent).toContain(m.ca_monitor());
+	expect(toolbar?.textContent).toContain(m.ca_analysis());
+	expect(ui.getByLabelText(m.cm_pause())).toBeTruthy();
+	expect(ui.getByLabelText(m.connections_refresh_aria())).toBeTruthy();
+});
