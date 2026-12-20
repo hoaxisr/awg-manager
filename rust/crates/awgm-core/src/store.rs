@@ -15,8 +15,21 @@ pub enum StoreError {
     Io { path: PathBuf, source: std::io::Error },
     #[error("{}: строка {line}, колонка {column}: {msg}", path.display())]
     Parse { path: PathBuf, line: usize, column: usize, msg: String },
-    #[error("{}: {}, ожидалась schema {want}", path.display(), found.map_or("нет поля schema".to_owned(), |f| format!("schema {f}")))]
-    Schema { path: PathBuf, found: Option<u32>, want: u32 },
+    /// `raw` — значение поля, если оно есть, но не u32 (`"1"`, `1.0`, `-1`): человеку, правящему
+    /// файл руками, нужен текст «что не так», а не «нет поля».
+    #[error("{}: {}, ожидалась schema {want}", path.display(), schema_text(*found, raw.as_deref()))]
+    Schema { path: PathBuf, found: Option<u32>, raw: Option<String>, want: u32 },
+    /// Состояние не сериализуется — ошибка программы, а не диска: файл не тронут.
+    #[error("{}: кодирование: {msg}", path.display())]
+    Encode { path: PathBuf, msg: String },
+}
+
+fn schema_text(found: Option<u32>, raw: Option<&str>) -> String {
+    match (found, raw) {
+        (Some(f), _) => format!("schema {f}"),
+        (None, Some(r)) => format!("schema {r} — не целое 0…{}", u32::MAX),
+        (None, None) => "нет поля schema".to_owned(),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +68,10 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> StoreError + '_ {
     move |source| StoreError::Io { path: path.to_owned(), source }
 }
 
+fn encode_err(path: &Path) -> impl FnOnce(serde_json::Error) -> StoreError + '_ {
+    move |e| StoreError::Encode { path: path.to_owned(), msg: e.to_string() }
+}
+
 fn part_path(path: &Path) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(".part");
@@ -78,8 +95,7 @@ where
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
         Err(e) => return Err(io_err(&path)(e)),
     };
-    let mut bytes = serde_json::to_vec_pretty(&state)
-        .map_err(|e| StoreError::Io { path: path.clone(), source: e.into() })?;
+    let mut bytes = serde_json::to_vec_pretty(&state).map_err(encode_err(&path))?;
     let (snap_tx, snap) = watch::channel(Arc::new(state));
     let (jobs, mut rx) = mpsc::unbounded_channel::<Job<T>>();
     tokio::spawn(async move {
@@ -114,9 +130,11 @@ fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8], want: u32) -> Result<T,
     // deny_unknown_fields; корень обязан быть объектом.
     let probe: serde_json::Map<String, serde_json::Value> =
         serde_json::from_slice(bytes).map_err(parse_err)?;
-    let found = probe.get("schema").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
+    let field = probe.get("schema");
+    let found = field.and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
     if found != Some(want) {
-        return Err(StoreError::Schema { path: path.to_owned(), found, want });
+        let raw = field.filter(|_| found.is_none()).map(|v| v.to_string());
+        return Err(StoreError::Schema { path: path.to_owned(), found, raw, want });
     }
     serde_json::from_slice(bytes).map_err(parse_err)
 }
@@ -160,9 +178,7 @@ fn apply<T: Serialize + Clone, E>(
 ) -> Result<Changed, UpdateError<E>> {
     let mut next = (**cur).clone();
     f(&mut next).map_err(UpdateError::Rejected)?;
-    let bytes = serde_json::to_vec_pretty(&next).map_err(|e| {
-        UpdateError::Io(StoreError::Io { path: path.to_owned(), source: e.into() })
-    })?;
+    let bytes = serde_json::to_vec_pretty(&next).map_err(|e| UpdateError::Io(encode_err(path)(e)))?;
     // Байты, а не PartialEq: у T нет такого требования, а байты — то, что реально лежит на диске.
     if *cur_bytes == bytes {
         return Ok(Changed::Unchanged);
@@ -419,6 +435,65 @@ mod tests {
         assert!(matches!(e, StoreError::Schema { found: None, want: 1, .. }), "{e:?}");
         assert!(e.to_string().ends_with(": нет поля schema, ожидалась schema 1"), "{e}");
         assert_eq!(std::fs::read(&p).unwrap(), b"{}");
+    }
+
+    // Поле есть, но не u32: текст называет значение, а не «нет поля».
+    #[tokio::test]
+    async fn storage_b6_schema_wrong_type_names_value() {
+        let d = TmpDir::new("b6t");
+        let p = d.join("core.json");
+        for (body, shown) in [
+            (r#"{"schema": "1"}"#, r#""1""#),
+            (r#"{"schema": 1.0}"#, "1.0"),
+            (r#"{"schema": -1}"#, "-1"),
+            (r#"{"schema": 4294967296}"#, "4294967296"),
+        ] {
+            std::fs::write(&p, body).unwrap();
+            let e = load::<Counter>(p.clone(), 1).err().unwrap();
+            assert!(matches!(e, StoreError::Schema { found: None, want: 1, .. }), "{e:?}");
+            let t = e.to_string();
+            assert!(t.ends_with(&format!(": schema {shown} — не целое 0…4294967295, ожидалась schema 1")), "{t}");
+            assert_eq!(std::fs::read(&p).unwrap(), body.as_bytes());
+        }
+    }
+
+    /// Сериализация отказывает, когда `poison`: ошибка кодирования, а не диска.
+    #[derive(Debug, Clone, Default, Deserialize)]
+    struct Poison {
+        poison: bool,
+    }
+    impl Serialize for Poison {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            if self.poison {
+                return Err(serde::ser::Error::custom("poison"));
+            }
+            use serde::ser::SerializeStruct;
+            let mut st = s.serialize_struct("Poison", 2)?;
+            st.serialize_field("schema", &1)?;
+            st.serialize_field("poison", &false)?;
+            st.end()
+        }
+    }
+
+    // Мутация: Encode → Io в load или в update → красный.
+    #[tokio::test]
+    async fn storage_b1_encode_error_is_not_io() {
+        let d = TmpDir::new("enc");
+        let p = d.join("core.json");
+        std::fs::write(&p, br#"{"schema":1,"poison":true}"#).unwrap();
+        let e = load::<Poison>(p.clone(), 1).err().unwrap();
+        assert!(matches!(&e, StoreError::Encode { msg, .. } if msg.contains("poison")), "{e:?}");
+        assert!(e.to_string().contains("кодирование"), "{e}");
+
+        std::fs::remove_file(&p).unwrap();
+        let h = load::<Poison>(p.clone(), 1).unwrap();
+        let r = h.update(|c| -> Result<(), ()> {
+            c.poison = true;
+            Ok(())
+        })
+        .await;
+        assert!(matches!(&r, Err(UpdateError::Io(StoreError::Encode { .. }))), "{r:?}");
+        assert!(!p.exists() && !part(&p).exists(), "файл тронут");
     }
 
     #[tokio::test]
