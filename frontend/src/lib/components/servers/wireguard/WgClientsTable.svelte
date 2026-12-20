@@ -53,6 +53,12 @@
 		return props.peers.map((p) => client(p.publicKey, p.description, systemPeerTunnelIP(p), p.enabled, p));
 	});
 
+	// Пир, ни разу не подключавшийся, NDMS отдаёт как «-» или с портом 0
+	// («0.0.0.0:0», «[::]:0») — адреса нет.
+	function knownEndpoint(e: string | undefined): string {
+		return e && e !== '-' && !e.endsWith(':0') ? e : '';
+	}
+
 	function client(
 		key: string,
 		description: string,
@@ -69,7 +75,7 @@
 			rx: s ? s.rxBytes : null,
 			tx: s ? s.txBytes : null,
 			handshake: s?.lastHandshake ?? '',
-			endpoint: s?.endpoint && s.endpoint !== '-' ? s.endpoint : '',
+			endpoint: knownEndpoint(s?.endpoint),
 		};
 	}
 

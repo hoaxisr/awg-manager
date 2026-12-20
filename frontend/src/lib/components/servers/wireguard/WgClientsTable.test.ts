@@ -269,6 +269,20 @@ describe('WgClientsTable: меню', () => {
 	});
 });
 
+describe('WgClientsTable: «Откуда» у ни разу не подключавшегося', () => {
+	it.each(['0.0.0.0:0', '[::]:0', ':0'])('системный пир с %s — прочерк', (endpoint) => {
+		mountSystem([sp({ endpoint })]);
+		const row = screen.getByText('Ноутбук').closest('tr')!;
+		expect(within(row).queryByText(endpoint)).toBeNull();
+	});
+
+	it('managed-клиент с 0.0.0.0:0 — прочерк', () => {
+		mountManaged([mp()], [ms({ endpoint: '0.0.0.0:0' })]);
+		const row = screen.getByText('Телефон').closest('tr')!;
+		expect(within(row).queryByText('0.0.0.0:0')).toBeNull();
+	});
+});
+
 describe('WgClientsTable: поиск', () => {
 	const peers = [
 		mp({ publicKey: 'a', description: 'Телефон Анны', tunnelIP: '10.8.0.2/32' }),
