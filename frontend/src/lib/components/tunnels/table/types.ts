@@ -49,6 +49,9 @@ export interface TunnelRowView {
 	expand?: { open: boolean; ontoggle: () => void };
 }
 
+/** Строка, у которой type и state заданы всегда (туннели, подписки, WARP): читать их можно без проверки. */
+export type TunnelRowViewFull = TunnelRowView & Required<Pick<TunnelRowView, 'type' | 'state'>>;
+
 interface TunnelColumnBase {
 	label: string;
 	sortKey?: string;

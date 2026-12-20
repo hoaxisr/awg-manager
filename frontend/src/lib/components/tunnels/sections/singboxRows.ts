@@ -4,7 +4,7 @@ import { protocolLabel } from '$lib/utils/singboxProtocol';
 import { subscriptionName } from '$lib/utils/subscriptionMember';
 import type { SingboxTunnel } from '$lib/types';
 import type { SubscriptionActiveCardVM } from '$lib/components/subscriptions/subscriptionVMs';
-import type { RowTone, TunnelRowView } from '../table/types';
+import type { RowTone, TunnelRowViewFull } from '../table/types';
 
 /** Что строкам Sing-box нужно от раздела (имя и сервер — по ключу строки). */
 export interface SingboxRowHandlers {
@@ -23,7 +23,7 @@ const DELAY_TONE: Record<SingboxDelayState, RowTone> = {
 	stopped: 'muted',
 };
 
-function delayState(history: number[] | undefined, running: boolean): TunnelRowView['state'] {
+function delayState(history: number[] | undefined, running: boolean): TunnelRowViewFull['state'] {
 	const d = singboxDelayFromHistory(history ?? [], { running });
 	return { label: d.label, tone: DELAY_TONE[d.state] };
 }
@@ -32,7 +32,7 @@ export function rateText(rate: { rx: number; tx: number }): string {
 	return `↓ ${formatBitRate(rate.rx)} ↑ ${formatBitRate(rate.tx)}`;
 }
 
-function server(host: string, port: number, key: string, h: SingboxRowHandlers): TunnelRowView['server'] {
+function server(host: string, port: number, key: string, h: SingboxRowHandlers): TunnelRowViewFull['server'] {
 	return { host, port: String(port), hidden: !h.serverVisible(key), ontoggle: () => h.toggleServer(key) };
 }
 
@@ -45,8 +45,8 @@ export function singboxRows(
 	activeCards: SubscriptionActiveCardVM[],
 	h: SingboxRowHandlers,
 	delays: Map<string, number[]>,
-): TunnelRowView[] {
-	const own = tunnels.map((t): TunnelRowView => ({
+): TunnelRowViewFull[] {
+	const own = tunnels.map((t): TunnelRowViewFull => ({
 		key: t.tag,
 		name: t.tag,
 		onopen: () => h.openTunnel(t.tag),
@@ -55,7 +55,7 @@ export function singboxRows(
 		state: delayState(delays.get(t.tag), t.running === true),
 		traffic: rateText(h.latestRate(t.tag)),
 	}));
-	const nodes = activeCards.map(({ subscription: s, activeMember: n }): TunnelRowView => {
+	const nodes = activeCards.map(({ subscription: s, activeMember: n }): TunnelRowViewFull => {
 		const key = `sub:${s.id}`;
 		return {
 			key,
