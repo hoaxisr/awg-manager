@@ -1,0 +1,462 @@
+{
+ "_meta": {
+  "firmware": "5.02.C.2 (KN-1810)",
+  "date": "2026-12-21",
+  "n": "Wireguard2 (импорт), OpkgTun0 (kernel)",
+  "keys": "<KEY> — ключи пробы"
+ },
+ "describe": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "description": "awgm:t-probe1",
+     "security-level": {
+      "public": true
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": description saved.",
+   "\"<N>\": security level set to \"public\"."
+  ],
+  "kernel_also": "принята и на OpkgTun0"
+ },
+ "set_description": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "description": "awgm:t-probe2"
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": description saved."
+  ]
+ },
+ "address": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "ip": {
+      "address": {
+       "address": "10.250.250.2",
+       "mask": "255.255.255.255"
+      }
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": IP address is 10.250.250.2/32."
+  ],
+  "kernel_also": "принята и на OpkgTun0"
+ },
+ "ipv6_address": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "ipv6": {
+      "address": [
+       {
+        "no": true
+       },
+       {
+        "block": "fd00:250::2/128"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": cleared addresses.",
+   "\"<N>\": added static address fd00:250::2/128."
+  ]
+ },
+ "mtu_mss": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "ip": {
+      "mtu": 1280,
+      "tcp": {
+       "adjust-mss": {
+        "pmtu": true
+       }
+      }
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": static MTU is 1280.",
+   "\"<N>\": TCP-MSS adjustment enabled."
+  ],
+  "kernel_also": "принята и на OpkgTun0"
+ },
+ "asc": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "wireguard": {
+      "asc": {
+       "jc": 4,
+       "jmin": 40,
+       "jmax": 70,
+       "s1": 0,
+       "s2": 0,
+       "h1": "1",
+       "h2": "2",
+       "h3": "3",
+       "h4": "4"
+      }
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": set ASC parameters."
+  ]
+ },
+ "no_asc": {
+  "body": {
+   "parse": "interface <N> no wireguard asc"
+  },
+  "message": [
+   "\"<N>\": reset ASC parameters."
+  ]
+ },
+ "private_key": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "wireguard": {
+      "private-key": "<KEY>"
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": set private key."
+  ]
+ },
+ "peer_endpoint": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "wireguard": {
+      "peer": [
+       {
+        "key": "<KEY>",
+        "endpoint": {
+         "address": "192.0.2.1:51820"
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": set peer \"<KEY>\" endpoint to \"192.0.2.1:51820\"."
+  ]
+ },
+ "peer_keepalive_on": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "wireguard": {
+      "peer": [
+       {
+        "key": "<KEY>",
+        "keepalive-interval": {
+         "interval": 25
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": set peer \"<KEY>\" keepalive interval to 25..25."
+  ]
+ },
+ "peer_keepalive_off": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "wireguard": {
+      "peer": [
+       {
+        "key": "<KEY>",
+        "keepalive-interval": {
+         "no": true
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": reset persistent keepalive interval for peer \"<KEY>\"."
+  ]
+ },
+ "peer_connect_via": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "wireguard": {
+      "peer": [
+       {
+        "key": "<KEY>",
+        "connect": {
+         "via": "PPPoE0"
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": \"<KEY>\": local endpoint is \"91.144.142.72\"."
+  ]
+ },
+ "peer_connect_true": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "wireguard": {
+      "peer": [
+       {
+        "key": "<KEY>",
+        "connect": true
+       }
+      ]
+     }
+    }
+   }
+  },
+  "message": []
+ },
+ "peer_full": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "wireguard": {
+      "peer": [
+       {
+        "key": "<KEY>",
+        "preshared-key": "<KEY>",
+        "endpoint": {
+         "address": "192.0.2.1:51820"
+        },
+        "allow-ips": [
+         {
+          "address": "10.250.250.0",
+          "mask": "255.255.255.252"
+         }
+        ],
+        "keepalive-interval": {
+         "interval": 25
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": add allowed IPs \"10.250.250.0/255.255.255.252\" to peer \"<KEY>\".",
+   "\"<N>\": set peer \"<KEY>\" endpoint to \"192.0.2.1:51820\".",
+   "\"<N>\": set peer \"<KEY>\" keepalive interval to 25..25.",
+   "\"<N>\": set preshared key for peer \"<KEY>\"."
+  ]
+ },
+ "ip_global": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "ip": {
+      "global": {
+       "auto": true
+      }
+     }
+    }
+   }
+  },
+  "message": [
+   "global priority recalculated."
+  ]
+ },
+ "no_ip_global": {
+  "body": {
+   "parse": "interface <N> no ip global"
+  },
+  "message": [
+   "\"<N>\": global priority cleared."
+  ]
+ },
+ "name_server": {
+  "body": {
+   "ip": {
+    "name-server": {
+     "address": "192.0.2.53",
+     "interface": "<N>"
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": name server 192.0.2.53 added, domain (default)."
+  ]
+ },
+ "name_server_no": {
+  "body": {
+   "ip": {
+    "name-server": {
+     "address": "192.0.2.53",
+     "interface": "<N>",
+     "no": true
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": name server 192.0.2.53 deleted, domain (default)."
+  ]
+ },
+ "default_route": {
+  "body": {
+   "ip": {
+    "route": {
+     "default": true,
+     "interface": "<N>"
+    }
+   }
+  },
+  "message": [
+   "added static route: 0.0.0.0/0 via <N>."
+  ]
+ },
+ "default_route_no": {
+  "body": {
+   "ip": {
+    "route": {
+     "default": true,
+     "interface": "<N>",
+     "no": true
+    }
+   }
+  },
+  "message": [
+   "system failed [0xcffd01af], got an error response: file exists."
+  ],
+  "status": [
+   "error"
+  ],
+  "note": "ответ error, действие выполнено (журнал: deleted static route); ложный file exists, терпимо"
+ },
+ "default_route6": {
+  "body": {
+   "ipv6": {
+    "route": {
+     "default": true,
+     "interface": "<N>"
+    }
+   }
+  },
+  "message": [
+   "added static route: ::/0 via <N>."
+  ]
+ },
+ "default_route6_no": {
+  "body": {
+   "ipv6": {
+    "route": {
+     "default": true,
+     "interface": "<N>",
+     "no": true
+    }
+   }
+  },
+  "message": [
+   "deleted static route: ::/0 via <N>."
+  ]
+ },
+ "up(true)": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "up": true
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": interface is up."
+  ]
+ },
+ "up(false)": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "up": false
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": interface is down."
+  ]
+ },
+ "create(kernel)": {
+  "body": {
+   "interface": {
+    "<N>": {}
+   }
+  },
+  "message": [
+   "\"<N>\" interface created."
+  ],
+  "n": "OpkgTun0"
+ },
+ "remove": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "no": true
+    }
+   }
+  },
+  "message": [
+   "interface \"<N>\" removed."
+  ]
+ },
+ "import": {
+  "body": {
+   "interface": {
+    "wireguard": {
+     "import": "<BASE64>",
+     "name": "",
+     "filename": "awgm-probe.conf"
+    }
+   }
+  },
+  "reply": {
+   "interface": {
+    "wireguard": {
+     "import": {
+      "created": "<N>",
+      "intersects": "",
+      "status": [
+       {
+        "status": "message",
+        "message": "\"<N>\": imported settings."
+       }
+      ]
+     }
+    }
+   }
+  }
+ }
+}

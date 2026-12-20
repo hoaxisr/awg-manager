@@ -1,0 +1,126 @@
+{
+ "_meta": {
+  "firmware": "5.02.C.2 (KN-1810)",
+  "date": "2026-12-21",
+  "n": "Wireguard2 (импорт), OpkgTun0 (kernel)",
+  "keys": "<KEY> — ключи пробы"
+ },
+ "name_server_no_absent": {
+  "body": {
+   "ip": {
+    "name-server": {
+     "address": "192.0.2.54",
+     "interface": "<N>",
+     "no": true
+    }
+   }
+  },
+  "message": [],
+  "status": [],
+  "rc": 0,
+  "log": "нет строки"
+ },
+ "no_ip_global_absent": {
+  "body": {
+   "parse": "interface <N> no ip global"
+  },
+  "message": [
+   "\"<N>\": global priority cleared."
+  ],
+  "status": [
+   "message"
+  ],
+  "rc": 0,
+  "log": "нет строки"
+ },
+ "default_route_no_absent": {
+  "body": {
+   "ip": {
+    "route": {
+     "default": true,
+     "interface": "<N>",
+     "no": true
+    }
+   }
+  },
+  "message": [
+   "no such route: 0.0.0.0/0 via <N>."
+  ],
+  "status": [
+   "message"
+  ],
+  "rc": 0,
+  "log": "нет строки"
+ },
+ "no_asc_absent": {
+  "body": {
+   "parse": "interface <N> no wireguard asc"
+  },
+  "message": [
+   "\"<N>\": reset ASC parameters."
+  ],
+  "status": [
+   "message"
+  ],
+  "rc": 0,
+  "log": "нет строки"
+ },
+ "peer_no_absent": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "wireguard": {
+      "peer": [
+       {
+        "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "no": true
+       }
+      ]
+     }
+    }
+   }
+  },
+  "message": [
+   "no input [admin#194(none) from http://{http/rci}@127.0.0.1:/ agent unknown on unknown via browser-direct]."
+  ],
+  "status": [
+   "error"
+  ],
+  "rc": 1,
+  "log": "нет строки (ответ error: no input)"
+ },
+ "up_false_on_disabled": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "up": false
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": interface is down."
+  ],
+  "status": [
+   "message"
+  ],
+  "rc": 0,
+  "log": "нет строки"
+ },
+ "no_interface_absent": {
+  "body": {
+   "interface": {
+    "Wireguard9": {
+     "no": true
+    }
+   }
+  },
+  "message": [
+   "unable to find interface \"Wireguard9\"."
+  ],
+  "status": [
+   "error"
+  ],
+  "rc": 1,
+  "log": "E: Network::Interface::Repository: unable to find interface"
+ }
+}
