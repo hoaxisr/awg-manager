@@ -7,6 +7,7 @@ use std::pin::Pin;
 pub mod bus;
 pub mod facade;
 pub mod firmware;
+pub mod forms;
 pub mod hooks;
 pub mod ifaces;
 pub mod save;

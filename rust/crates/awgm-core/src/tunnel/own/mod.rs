@@ -1,0 +1,379 @@
+//! Доказательство владения записью NDMS (tunnels B1, F517). Тело команды, адресующей
+//! интерфейс, строится только методом `OwnedIface`, а `OwnedIface` — только из `prove`
+//! по свежей записи: модуль форм приватен, обход держит компилятор.
+
+mod forms;
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use serde_json::{Value, json};
+
+use super::link::{self, Link};
+use super::reason::Reason;
+use super::record::{Backend, EnabledProof, TunnelId};
+use crate::ndms::ifaces::Iface;
+
+/// Запись NDMS, доказанно наша.
+#[derive(Debug)]
+pub struct OwnedIface {
+    iface: Iface,
+}
+
+/// На чём держится притязание на запись.
+#[derive(Debug, Clone, Copy)]
+pub enum Claim<'a> {
+    /// `amneziawg` — устройство ядра `link.kernel()` сейчас amneziawg.
+    Link { link: &'a Link, amneziawg: bool },
+    /// `owned.creating`: создание прервалось до записи `link` (Р22).
+    Creating(&'a str),
+    /// id из ответа фасада этой же операции.
+    Created(&'a str),
+}
+
+/// Наша ли запись `iface` для туннеля `id`. Иначе `Foreign(<id записи NDMS>)` (B1).
+pub fn prove(iface: Iface, id: &TunnelId, claim: Claim<'_>) -> Result<OwnedIface, Reason> {
+    let labelled = || link::owner(&iface.description).as_ref() == Some(id);
+    let ours = match claim {
+        // Живое amneziawg под записью создаём только мы — и только у kernel-туннеля.
+        Claim::Link { link, amneziawg } => {
+            iface.id == link.ndms() && (labelled() || (link.backend() == Backend::Kernel && amneziawg))
+        }
+        // Описание пустое — запись только что создана и ещё не помечена (Р22).
+        Claim::Creating(n) => iface.id == n && (iface.description.is_empty() || labelled()),
+        Claim::Created(n) => iface.id == n,
+    };
+    if ours { Ok(OwnedIface { iface }) } else { Err(Reason::Foreign(iface.id)) }
+}
+
+impl OwnedIface {
+    pub fn id(&self) -> &str {
+        &self.iface.id
+    }
+
+    pub fn iface(&self) -> &Iface {
+        &self.iface
+    }
+
+    pub fn describe(&self, description: &str) -> Value {
+        forms::describe(self.id(), description)
+    }
+
+    pub fn set_description(&self, description: &str) -> Value {
+        forms::set_description(self.id(), description)
+    }
+
+    pub fn address(&self, addr: Ipv4Addr, mask: Ipv4Addr) -> Value {
+        forms::address(self.id(), addr, mask)
+    }
+
+    pub fn ipv6_address(&self, addr: Ipv6Addr) -> Value {
+        forms::ipv6_address(self.id(), addr)
+    }
+
+    pub fn mtu_mss(&self, mtu: u16) -> Value {
+        forms::mtu_mss(self.id(), mtu)
+    }
+
+    pub fn ip_global(&self) -> Value {
+        forms::ip_global(self.id())
+    }
+
+    pub fn no_ip_global(&self) -> Value {
+        forms::no_ip_global(self.id())
+    }
+
+    pub fn name_server(&self, addr: IpAddr, no: bool) -> Value {
+        forms::name_server(self.id(), addr, no)
+    }
+
+    pub fn default_route(&self, no: bool) -> Value {
+        forms::default_route(self.id(), no)
+    }
+
+    pub fn default_route6(&self, no: bool) -> Value {
+        forms::default_route6(self.id(), no)
+    }
+
+    /// Поднять — только при доказанном `enabled` (Р5).
+    pub fn up(&self, _proof: &EnabledProof) -> Value {
+        forms::up(self.id(), true)
+    }
+
+    pub fn down(&self) -> Value {
+        forms::up(self.id(), false)
+    }
+
+    pub fn asc(&self, params: Value) -> Value {
+        forms::asc(self.id(), params)
+    }
+
+    pub fn no_asc(&self) -> Value {
+        forms::no_asc(self.id())
+    }
+
+    pub fn private_key(&self, key: &str) -> Value {
+        forms::private_key(self.id(), key)
+    }
+
+    pub fn peer(&self, p: Value) -> Value {
+        forms::peer(self.id(), p)
+    }
+}
+
+// Построители пира: id интерфейса не несут — в тело попадают только через
+// `OwnedIface::peer`. `comment` пира не переносим: импорт оставляет его пустым,
+// стирать нечего (rci B8, стенд 5.02.C.2).
+
+pub fn peer_endpoint(key: &str, endpoint: &str) -> Value {
+    json!({"key": key, "endpoint": {"address": endpoint}})
+}
+
+/// `via: None` — через любой WAN (`"connect":true`).
+pub fn peer_connect(key: &str, via: Option<&str>) -> Value {
+    let connect = via.map_or(json!(true), |v| json!({"via": v}));
+    json!({"key": key, "connect": connect})
+}
+
+pub fn peer_no(key: &str) -> Value {
+    json!({"key": key, "no": true})
+}
+
+/// `None` — выключить: `{"no":true}`, ноль значением прошивка отвергает (rci B10).
+pub fn peer_keepalive(key: &str, v: Option<&str>) -> Value {
+    json!({"key": key, "keepalive-interval": keepalive(v)})
+}
+
+/// NDMS принимает интервал числом (стенд 5.02.C.2); диапазон AWG 3.0 `A-B` — нижней
+/// границей, как 2.x. Запись проверена (`N` | `A-B`, 1..65535); нечисловое ушло бы
+/// строкой и получило бы отказ NDMS, а не тихую подмену.
+fn keepalive(v: Option<&str>) -> Value {
+    match v {
+        None => json!({"no": true}),
+        Some(v) => {
+            let low = v.split_once('-').map_or(v, |(a, _)| a);
+            json!({"interval": low.parse::<u16>().map_or(json!(v), |n| json!(n))})
+        }
+    }
+}
+
+/// `allowed` — пары (адрес, маска); `psk: None` — без поля.
+pub fn peer_full(key: &str, psk: Option<&str>, endpoint: &str, allowed: &[(String, String)], ka: Option<&str>) -> Value {
+    let allow: Vec<Value> = allowed.iter().map(|(a, m)| json!({"address": a, "mask": m})).collect();
+    let mut p = json!({"key": key, "endpoint": {"address": endpoint}, "allow-ips": allow, "keepalive-interval": keepalive(ka)});
+    if let Some(psk) = psk {
+        p["preshared-key"] = json!(psk);
+    }
+    p
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::data::CoreData;
+    use crate::ndms::forms as ndms_forms;
+    use crate::ndms::ifaces::map_from_fixture;
+    use crate::tunnel::record::{self, AwgInterface, AwgParams, AwgPeer, TunnelCreate, WanRef};
+
+    const FORMS: &str = include_str!("../testdata/forms-5.02.C.2.json");
+    const REPLIES: &str = include_str!("../testdata/replies-5.02.C.2.json");
+    const KN1810: &str = include_str!("../../ndms/testdata/show_interface_kn1810.json");
+    const N: &str = "<N>";
+    const K: &str = "<KEY>";
+
+    fn tid(s: &str) -> TunnelId {
+        s.parse().unwrap()
+    }
+
+    fn iface(id: &str, description: &str) -> Iface {
+        let mut i = map_from_fixture(KN1810)["OpkgTun10"].clone();
+        i.id = id.into();
+        i.description = description.into();
+        i
+    }
+
+    fn link(backend: Backend) -> Link {
+        Link::from_system(backend, "OpkgTun3".into(), "opkgtun3".into())
+    }
+
+    fn fixture_body(fixture: &Value, name: &str) -> Value {
+        fixture.get(name).unwrap_or_else(|| panic!("формы {name:?} нет в фикстуре стенда")).get("body").unwrap().clone()
+    }
+
+    // Мутация: любое расхождение формы с принятой на стенде → красный; форма без снятия
+    // на стенде → красный (нет записи в фикстуре).
+    #[test]
+    fn rci_b10_form_matches_stand_fixture() {
+        let asc = json!({"jc":4,"jmin":40,"jmax":70,"s1":0,"s2":0,"h1":"1","h2":"2","h3":"3","h4":"4"});
+        let allowed = [("10.250.250.0".to_owned(), "255.255.255.252".to_owned())];
+        let ns: IpAddr = "192.0.2.53".parse().unwrap();
+        let ep = "192.0.2.1:51820";
+        let ours = [
+            ("describe", forms::describe(N, "awgm:t-probe1")),
+            ("set_description", forms::set_description(N, "awgm:t-probe2")),
+            ("address", forms::address(N, "10.250.250.2".parse().unwrap(), "255.255.255.255".parse().unwrap())),
+            ("ipv6_address", forms::ipv6_address(N, "fd00:250::2".parse().unwrap())),
+            ("mtu_mss", forms::mtu_mss(N, 1280)),
+            ("asc", forms::asc(N, asc)),
+            ("no_asc", forms::no_asc(N)),
+            ("private_key", forms::private_key(N, K)),
+            ("peer_endpoint", forms::peer(N, peer_endpoint(K, ep))),
+            ("peer_keepalive_on", forms::peer(N, peer_keepalive(K, Some("25")))),
+            ("peer_keepalive_off", forms::peer(N, peer_keepalive(K, None))),
+            ("peer_connect_via", forms::peer(N, peer_connect(K, Some("PPPoE0")))),
+            ("peer_connect_true", forms::peer(N, peer_connect(K, None))),
+            ("peer_full", forms::peer(N, peer_full(K, Some(K), ep, &allowed, Some("25")))),
+            ("ip_global", forms::ip_global(N)),
+            ("no_ip_global", forms::no_ip_global(N)),
+            ("name_server", forms::name_server(N, ns, false)),
+            ("name_server_no", forms::name_server(N, ns, true)),
+            ("default_route", forms::default_route(N, false)),
+            ("default_route_no", forms::default_route(N, true)),
+            ("default_route6", forms::default_route6(N, false)),
+            ("default_route6_no", forms::default_route6(N, true)),
+            ("up(true)", forms::up(N, true)),
+            ("up(false)", forms::up(N, false)),
+            ("create(kernel)", ndms_forms::create(N)),
+            ("remove", ndms_forms::remove(N)),
+            ("import", ndms_forms::import("<BASE64>", "awgm-probe.conf")),
+        ];
+        let fixture: Value = serde_json::from_str(FORMS).unwrap();
+        for (name, body) in &ours {
+            assert_eq!(*body, fixture_body(&fixture, name), "{name}");
+        }
+        // Обратно: каждая снятая форма покрыта — фикстура не расходится с таблицей молча.
+        let covered: BTreeSet<&str> = ours.iter().map(|(n, _)| *n).collect();
+        let snapped: BTreeSet<&str> = fixture.as_object().unwrap().keys().map(String::as_str).filter(|k| *k != "_meta").collect();
+        assert_eq!(covered, snapped);
+        // `peer_no` снят только на отсутствующем ключе (ответ «no input», журнал пуст).
+        let replies: Value = serde_json::from_str(REPLIES).unwrap();
+        let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        assert_eq!(forms::peer(N, peer_no(key)), fixture_body(&replies, "peer_no_absent"));
+    }
+
+    // Мутация: `interval: 0` вместо `no` → красный.
+    #[test]
+    fn rci_b10_keepalive_off_is_no_form() {
+        let p = peer_keepalive(K, None);
+        assert_eq!(p["keepalive-interval"], json!({"no": true}));
+        assert!(!p.to_string().contains("\"interval\""), "{p}");
+    }
+
+    #[test]
+    fn rci_b10_keepalive_range_sent_as_lower_bound() {
+        // NDMS принимает интервал числом; диапазон AWG 3.0 — нижней границей (как 2.x).
+        assert_eq!(peer_keepalive(K, Some("20-30"))["keepalive-interval"], json!({"interval": 20}));
+    }
+
+    #[test]
+    fn rci_b10_ipv6_address_replaces_with_no_then_block() {
+        let b = forms::ipv6_address(N, "fd00::2".parse().unwrap());
+        assert_eq!(b["interface"][N]["ipv6"]["address"], json!([{"no": true}, {"block": "fd00::2/128"}]));
+    }
+
+    #[test]
+    fn rci_b4_slash_name_stays_in_body() {
+        let n = "GigabitEthernet0/Vlan2";
+        for b in [forms::default_route(n, false), forms::default_route(n, true)] {
+            assert_eq!(b["ip"]["route"]["interface"], json!(n), "{b}");
+            assert!(!b.to_string().contains(&format!("\"{n}\":")), "id ключом: {b}");
+        }
+    }
+
+    // Мутация: `||` → `&&` / без проверки backend / без проверки id → красный.
+    #[test]
+    fn tunnels_b1_prove_label_or_live_amneziawg() {
+        let me = tid("t-aaaaaa");
+        let k = link(Backend::Kernel);
+        let w = link(Backend::NativeWg);
+        let ok = |i: Iface, c: Claim<'_>| prove(i, &me, c).map(|o| o.id().to_owned());
+        let foreign = Err(Reason::Foreign("OpkgTun3".into()));
+
+        let lk = |amneziawg| Claim::Link { link: &k, amneziawg };
+        assert_eq!(ok(iface("OpkgTun3", "home [awgm:t-aaaaaa]"), lk(false)), Ok("OpkgTun3".into()));
+        for d in ["home [awgm:t-bbbbbb]", "Home VPN", ""] {
+            assert_eq!(ok(iface("OpkgTun3", d), lk(false)), foreign, "{d:?}");
+        }
+        assert_eq!(ok(iface("OpkgTun3", "Home VPN"), lk(true)), Ok("OpkgTun3".into()));
+        assert_eq!(ok(iface("OpkgTun3", ""), Claim::Link { link: &w, amneziawg: true }), foreign);
+        assert_eq!(
+            ok(iface("OpkgTun4", "home [awgm:t-aaaaaa]"), lk(true)),
+            Err(Reason::Foreign("OpkgTun4".into()))
+        );
+        // Created — по id ответа, описания нет (импорт пишет имя файла).
+        assert_eq!(ok(iface("Wireguard2", "awgm-probe"), Claim::Created("Wireguard2")), Ok("Wireguard2".into()));
+        assert_eq!(ok(iface("Wireguard3", ""), Claim::Created("Wireguard2")), Err(Reason::Foreign("Wireguard3".into())));
+    }
+
+    // Мутация: без проверки описания / без проверки id → красный.
+    #[test]
+    fn tunnels_r22_creating_claim_needs_empty_or_own_description() {
+        let me = tid("t-aaaaaa");
+        let c = Claim::Creating("OpkgTun3");
+        assert!(prove(iface("OpkgTun3", ""), &me, c).is_ok());
+        assert!(prove(iface("OpkgTun3", "x [awgm:t-aaaaaa]"), &me, c).is_ok());
+        for d in ["Home VPN", "x [awgm:t-bbbbbb]"] {
+            assert_eq!(prove(iface("OpkgTun3", d), &me, c).unwrap_err(), Reason::Foreign("OpkgTun3".into()), "{d:?}");
+        }
+        assert_eq!(prove(iface("OpkgTun4", ""), &me, c).unwrap_err(), Reason::Foreign("OpkgTun4".into()));
+    }
+
+    fn enabled_proof() -> EnabledProof {
+        let mut d = CoreData::default();
+        let id = tid("t-aaaaaa");
+        let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        let c = TunnelCreate {
+            name: "t".into(),
+            backend: Backend::Kernel,
+            default_route: false,
+            wan: WanRef::Auto,
+            interface: AwgInterface {
+                private_key: key.into(),
+                addresses: vec!["10.0.0.2/32".into()],
+                mtu: 1420,
+                dns: vec![],
+                awg: AwgParams::default(),
+            },
+            peer: AwgPeer {
+                public_key: key.into(),
+                preshared_key: None,
+                endpoint: "192.0.2.1:51820".into(),
+                allowed_ips: vec!["0.0.0.0/0".into()],
+                persistent_keepalive: None,
+            },
+        };
+        record::create(&mut d, id.clone(), c, 1).unwrap();
+        record::set_enabled(&mut d, &id, true).unwrap();
+        record::enabled_proof(&d, &id).unwrap()
+    }
+
+    #[test]
+    fn tunnels_b1_owned_methods_address_own_id_only() {
+        let o = prove(iface("OpkgTun3", ""), &tid("t-aaaaaa"), Claim::Created("OpkgTun3")).unwrap();
+        assert_eq!(o.iface().id, "OpkgTun3");
+        let v4 = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let bodies = [
+            o.describe("d"),
+            o.set_description("d"),
+            o.address(v4("10.0.0.2"), v4("255.255.255.255")),
+            o.ipv6_address("fd00::2".parse().unwrap()),
+            o.mtu_mss(1420),
+            o.ip_global(),
+            o.no_ip_global(),
+            o.name_server("192.0.2.53".parse().unwrap(), false),
+            o.default_route(false),
+            o.default_route6(true),
+            o.up(&enabled_proof()),
+            o.down(),
+            o.asc(json!({"jc": 4})),
+            o.no_asc(),
+            o.private_key(K),
+            o.peer(peer_no(K)),
+        ];
+        for b in bodies {
+            let s = b.to_string();
+            assert!(s.contains("\"OpkgTun3\"") || s.contains("interface OpkgTun3 "), "{s}");
+        }
+    }
+}
