@@ -165,7 +165,8 @@ pub(crate) async fn serve_with(
 ) -> Result<(), String> {
     let addr = l.local_addr().map_err(|e| format!("listen: {e}"))?;
     let mut stop = Box::pin(stop);
-    let running = tokio::select! {
+    // Приёмник хуков брошен: потребителя в serve ещё нет (P4) — насос ведёт карту, наружу ничего.
+    let (running, _) = tokio::select! {
         r = facade::start(cfg) => r.map_err(|e| e.to_string())?,
         () = &mut stop => {
             log::info("остановка во время старта канала NDMS: старт брошен");

@@ -4,16 +4,17 @@
 use serde_json::Value;
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 
 use super::bus;
-use super::hooks::{self, SpoolReader};
-use super::ifaces::{self, Ifaces};
-use super::save::{self, SaveError, Saver};
+use super::forms;
+use super::hooks::{self, Hook, HookKind, SpoolReader};
+use super::ifaces::{self, Ifaces, ListHold};
+use super::save::{self, RemovalHold, SaveError, Saver};
 use super::transport::{self, Rci, RciConfig};
-use super::write::{Tolerate, WriteError, post_batch_checked, post_checked};
+use super::write::{self, Tolerate, WriteError, post_batch_checked, post_checked, tolerate_none};
 
 /// Граница ожидания сохранения при остановке. `flush` ждёт живые удержания сноса без
 /// предела (RemovalHold, задача 7): забытое удержание не должно вешать остановку навсегда.
@@ -21,11 +22,57 @@ use super::write::{Tolerate, WriteError, post_batch_checked, post_checked};
 /// медленный ответ POST; дольше — NDMS не отвечает, и сохранение всё равно не состоится.
 pub const SHUTDOWN_FLUSH_BOUND: Duration = Duration::from_secs(60);
 
+/// Срок ожидания хука `ifcreated` созданной записи (rci B6). Вышел — один полный список,
+/// серии пауз нет (ADR-0012).
+pub const CREATE_CONFIRM: Duration = Duration::from_secs(5);
+
 #[derive(Clone)]
 pub struct Ndms {
     rci: Rci,
     ifaces: Ifaces,
     saver: Saver,
+    watchers: Watchers,
+}
+
+/// Наблюдатели `ifcreated`: id (`None` — все) и копия хука. Брошенный приёмник убирается
+/// насосом. Хук наблюдатель не поглощает: оригинал идёт дальше в приёмник `start` (Р10).
+type Watchers = Arc<Mutex<Vec<(Option<String>, mpsc::UnboundedSender<Hook>)>>>;
+
+/// Запись NDMS, создание которой подтверждено; строится только фасадом.
+#[derive(Debug)]
+pub struct Created {
+    id: String,
+    kernel: String,
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — P3 (создание туннеля)"))]
+impl Created {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn kernel(&self) -> &str {
+        &self.kernel
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CreateError {
+    #[error(transparent)]
+    Write(WriteError),
+    /// Нет признака создания: ни одной команды больше — запись могла быть чужой (B6).
+    #[error("ndms: запись не создана: {}", messages.join("; "))]
+    NotCreated { messages: Vec<String> },
+    /// Создана, но не подтверждена (нет записи или устройства ядра) — уже снесена.
+    #[error("ndms: создание {id} не подтверждено")]
+    Unconfirmed { id: String },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removed {
+    Gone,
+    /// `unable to find interface` — записи уже не было (B9).
+    AlreadyAbsent,
 }
 
 #[cfg_attr(not(test), expect(dead_code, reason = "API записи для P3 (туннели); в serve ещё не вызывается"))]
@@ -40,13 +87,108 @@ impl Ndms {
 
     /// Единственный путь записи в NDMS для ядра (`post_checked` вне `ndms/` — только CLI).
     pub async fn write(&self, body: &Value, tolerate: Tolerate) -> Result<Value, WriteError> {
+        self.send(body, tolerate, write::post_line(std::slice::from_ref(body))).await
+    }
+
+    pub async fn write_batch(&self, cmds: &[Value], tolerate: Tolerate) -> Result<Vec<Value>, WriteError> {
+        crate::log::info(write::post_line(cmds));
+        let _changed = Changed(self);
+        warn_rejected(post_batch_checked(&self.rci, cmds, tolerate).await)
+    }
+
+    /// Строка журнала — до отправки: отменённая запись тоже могла уйти.
+    async fn send(&self, body: &Value, tolerate: Tolerate, line: String) -> Result<Value, WriteError> {
+        crate::log::info(line);
         let _changed = Changed(self);
         warn_rejected(post_checked(&self.rci, body, tolerate).await)
     }
 
-    pub async fn write_batch(&self, cmds: &[Value], tolerate: Tolerate) -> Result<Vec<Value>, WriteError> {
-        let _changed = Changed(self);
-        warn_rejected(post_batch_checked(&self.rci, cmds, tolerate).await)
+    pub async fn hold_lists(&self) -> ListHold {
+        self.ifaces.hold_lists().await
+    }
+
+    /// Создание записи `name` (rci B6): фраза в ответе → хук `ifcreated` (имя ядра) не
+    /// дольше `CREATE_CONFIRM` → иначе один полный список; не подтвердилась — снос.
+    pub async fn create(&self, name: &str) -> Result<Created, CreateError> {
+        // До POST: хук может прийти раньше ответа.
+        let hooks = self.watch_created(Some(name));
+        let resp = self.write(&forms::create(name), tolerate_none).await.map_err(CreateError::Write)?;
+        if !write::created(&resp, name) {
+            return Err(CreateError::NotCreated { messages: write::messages(&resp) });
+        }
+        self.confirm_created(name, hooks).await
+    }
+
+    /// Импорт `.conf` (rci B7): имя записи выбирает NDMS (`created` ответа), дальше — как
+    /// `create`. В журнал — только путь: в теле приватный ключ.
+    pub async fn import_wireguard(&self, conf: &[u8], filename: &str) -> Result<Created, CreateError> {
+        let hooks = self.watch_created(None);
+        let body = forms::import(&forms::base64(conf), filename);
+        let resp = self
+            .send(&body, tolerate_none, "ndms: POST interface.wireguard.import".to_owned())
+            .await
+            .map_err(CreateError::Write)?;
+        let imp = &resp["interface"]["wireguard"]["import"];
+        let name = imp["created"].as_str().unwrap_or_default();
+        if name.is_empty() {
+            return Err(CreateError::NotCreated { messages: write::messages(&resp) });
+        }
+        if let Some(other) = imp["intersects"].as_str().filter(|s| !s.is_empty()) {
+            crate::log::warn(format_args!("ndms: импорт {name} пересекается с {other}"));
+        }
+        self.confirm_created(name, hooks).await
+    }
+
+    /// Снос записи (rci B9). `hold` — удержание сохранения, взятое вызывающим после последней
+    /// проверки, которая может отказать без команд; ссылка доказывает, что оно живо.
+    pub async fn remove(&self, name: &str, _hold: &RemovalHold) -> Result<Removed, WriteError> {
+        let r = self.write(&forms::remove(name), forms::tolerate_missing_interface).await?;
+        // Терпимый отказ — единственный `status: error`, доходящий сюда как `Ok`.
+        Ok(if write::status_errors(&r).is_empty() { Removed::Gone } else { Removed::AlreadyAbsent })
+    }
+
+    fn watch_created(&self, id: Option<&str>) -> mpsc::UnboundedReceiver<Hook> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut w = self.watchers.lock().unwrap_or_else(PoisonError::into_inner);
+        w.retain(|(_, tx)| !tx.is_closed());
+        w.push((id.map(str::to_owned), tx));
+        rx
+    }
+
+    async fn confirm_created(&self, name: &str, mut hooks: mpsc::UnboundedReceiver<Hook>) -> Result<Created, CreateError> {
+        let hooked = tokio::time::timeout(CREATE_CONFIRM, async {
+            while let Some(h) = hooks.recv().await {
+                if h.id == name
+                    && let Some(k) = ifaces::valid_kernel_name(name, &h.system_name)
+                {
+                    return Some(k.to_owned());
+                }
+            }
+            None
+        })
+        .await;
+        if let Ok(Some(kernel)) = hooked {
+            return Ok(Created { id: name.to_owned(), kernel });
+        }
+        // Один список, без повторов. Отказ списка — тоже «не подтверждено»: запись создана
+        // нами (фраза), оставить её висеть хуже, чем снести.
+        let kernel = match self.ifaces.confirm(name).await {
+            Ok(Some(i)) => self.ifaces.kernel_name(&i),
+            Ok(None) => None,
+            Err(e) => {
+                crate::log::warn(format_args!("ndms: подтверждение {name}: {e}"));
+                None
+            }
+        };
+        if let Some(kernel) = kernel {
+            return Ok(Created { id: name.to_owned(), kernel });
+        }
+        let hold = self.saver.hold_for_removal().await;
+        // Отказ NDMS уже в журнале (`warn_rejected`); сбой транспорта — здесь.
+        if let Err(e @ WriteError::Transport(_)) = self.remove(name, &hold).await {
+            crate::log::warn(format_args!("ndms: снос неподтверждённой {name}: {e}"));
+        }
+        Err(CreateError::Unconfirmed { id: name.to_owned() })
     }
 }
 
@@ -113,20 +255,41 @@ pub struct Running {
 /// Порядок (rci B13): читатель spool → насос хуков в карту → первый полный список →
 /// скрипты хуков. Читатель до списка: событие между списком и чтением не теряется;
 /// скрипты после: до каталога spool они пишут в никуда.
-pub async fn start(cfg: NdmsConfig) -> Result<Running, StartError> {
+///
+/// Приёмник хуков (Р23, потолок `HOOKS_CAP`): каждый хук — после применения к карте, в
+/// порядке spool (Q2). Полон — насос ждёт, строки остаются в файле spool. Брошен — насос
+/// ведёт карту дальше, наружу ничего.
+pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), StartError> {
     let rci = transport::spawn(cfg.rci);
     let bus = bus::spawn(cfg.bus_socket);
     let saver = save::spawn(rci.clone(), bus.clone(), cfg.uptime);
     let ifaces = ifaces::spawn(rci.clone(), cfg.sysfs);
     // Каталог и файл spool — tmpfs, не флеш: синхронно.
     let (reader, mut rx) = hooks::spawn_reader(cfg.spool_dir.clone()).map_err(StartError::Spool)?;
-    let pump = ifaces.clone();
+    let (out_tx, out_rx) = mpsc::channel(hooks::HOOKS_CAP);
+    let watchers = Watchers::default();
+    let (pump, pump_watchers) = (ifaces.clone(), watchers.clone());
     let reader_end = Arc::new(Notify::new());
     let pump_end = reader_end.clone();
     // Насос кончается вместе с читателем: тот при остановке или своём конце закрывает канал.
     tokio::spawn(async move {
+        let mut out = Some(out_tx);
         while let Some(h) = rx.recv().await {
-            pump.apply(h);
+            // «После применения»: команды владельцу карты идут одной очередью — вызов
+            // карты, сделанный получившим хук, встаёт за этим хуком.
+            pump.apply(h.clone());
+            if h.kind == HookKind::IfCreated {
+                let mut w = pump_watchers.lock().unwrap_or_else(PoisonError::into_inner);
+                w.retain(|(_, tx)| !tx.is_closed());
+                for (_, tx) in w.iter().filter(|(id, _)| id.as_ref().is_none_or(|id| *id == h.id)) {
+                    let _ = tx.send(h.clone());
+                }
+            }
+            if let Some(tx) = &out
+                && tx.send(h).await.is_err()
+            {
+                out = None;
+            }
         }
         // notify_one хранит разрешение: ждущий, пришедший позже, его получит.
         pump_end.notify_one();
@@ -146,7 +309,7 @@ pub async fn start(cfg: NdmsConfig) -> Result<Running, StartError> {
         reader.stop().await;
         return Err(StartError::Hooks(e));
     }
-    Ok(Running { ndms: Ndms { rci, ifaces, saver }, reader, reader_end })
+    Ok((Running { ndms: Ndms { rci, ifaces, saver, watchers }, reader, reader_end }, out_rx))
 }
 
 impl Running {
@@ -380,7 +543,7 @@ mod tests {
     }
 
     async fn started(f: &Fake, d: &Dirs) -> Running {
-        let r = within(start(d.cfg(f.addr))).await.unwrap();
+        let r = within(start(d.cfg(f.addr))).await.unwrap().0;
         assert_eq!(f.gets(), 1, "первый список");
         r
     }
@@ -599,7 +762,7 @@ mod tests {
     async fn rci_shutdown_flushes_pending_save_then_removes_spool() {
         let (mut f, d) = (fake().await, Dirs::new());
         let cfg = bus_answers_saves(&mut f, &d);
-        let r = within(start(cfg)).await.unwrap();
+        let r = within(start(cfg)).await.unwrap().0;
         r.ndms.write(&json!({"interface":{}}), tolerate_none).await.unwrap();
         assert_eq!(f.saves(), 0, "окно склейки ещё не прошло");
         within(r.shutdown()).await.unwrap();
@@ -611,7 +774,7 @@ mod tests {
     async fn rci_shutdown_without_changes_sends_no_save() {
         let (mut f, d) = (fake().await, Dirs::new());
         let cfg = bus_answers_saves(&mut f, &d);
-        let r = within(start(cfg)).await.unwrap();
+        let r = within(start(cfg)).await.unwrap().0;
         within(r.shutdown()).await.unwrap();
         assert_eq!(f.saves(), 0);
         assert!(!d.spool().exists());
@@ -627,7 +790,7 @@ mod tests {
         let saver = save::spawn(rci.clone(), bus.clone(), up);
         let ifaces = ifaces::spawn(rci.clone(), d.d.join("sysfs"));
         let (reader, _hooks) = hooks::spawn_reader(d.spool()).unwrap();
-        let r = Running { ndms: Ndms { rci, ifaces, saver }, reader, reader_end: Arc::default() };
+        let r = Running { ndms: Ndms { rci, ifaces, saver, watchers: Watchers::default() }, reader, reader_end: Arc::default() };
         let _hold = r.ndms.saver().hold_for_removal().await;
         let t = tokio::time::Instant::now();
         let e = tokio::time::timeout(SHUTDOWN_FLUSH_BOUND * 2, r.shutdown()).await.expect("остановка зависла");
@@ -758,5 +921,297 @@ mod tests {
         }
         assert!(saw_facade, "сканер не видит фасад");
         assert!(found.is_empty(), "запись мимо фасада: {found:?}");
+    }
+    // --- P3, задача 5: хуки наружу, создание и снос записи (FakeNdms + Spool).
+
+    use crate::testutil::{FakeNdms, Reply, Spool, hookcap};
+
+    struct Chan {
+        f: FakeNdms,
+        sp: Spool,
+        _d: TmpDir,
+        r: Running,
+        hooks: mpsc::Receiver<Hook>,
+    }
+
+    /// Канал на фейке; запросы старта (первый список, резолвер) забыты.
+    async fn chan_on(f: FakeNdms) -> Chan {
+        let sp = Spool::new();
+        let d = TmpDir::new("facade5");
+        std::fs::create_dir(d.join("sysfs")).unwrap();
+        let cfg = NdmsConfig {
+            rci: RciConfig { addr: f.addr(), ..RciConfig::router() },
+            bus_socket: d.join("no-bus.sock"),
+            spool_dir: sp.dir().to_owned(),
+            ndm_dir: d.join("ndm"),
+            sysfs: d.join("sysfs"),
+            uptime: up,
+        };
+        let (r, hooks) = within(start(cfg)).await.unwrap();
+        f.clear();
+        Chan { f, sp, _d: d, r, hooks }
+    }
+
+    async fn chan() -> Chan {
+        chan_on(FakeNdms::start(KN1810).await).await
+    }
+
+    fn save_body() -> Value {
+        json!({"system":{"configuration":{"save":{}}}})
+    }
+
+    /// POST записи — без сохранения и резолвера.
+    fn cmds(f: &FakeNdms) -> Vec<Value> {
+        f.posts().into_iter().filter(|p| *p != save_body() && !p.to_string().contains("system-name")).collect()
+    }
+
+    fn list_gets(f: &FakeNdms) -> Vec<tokio::time::Instant> {
+        f.requests().into_iter().filter(|r| r.method == "GET").map(|r| r.at).collect()
+    }
+
+    async fn first_post(f: &FakeNdms) {
+        within(async {
+            while f.posts().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+
+    /// Порядок хуков создания OpkgTunN на стенде 5.02.C.2: ctrl running, ctrl disabled,
+    /// IfCreated, IfIpChanged (hookcap 106–109).
+    fn create_hooks(id: &str, kernel: &str) -> Vec<Hook> {
+        hookcap(106..=109, Some(("OpkgTun0", id, kernel))).into_iter().map(|(_, h)| h).collect()
+    }
+
+    async fn create_with_hook(c: &Chan) -> Result<Created, CreateError> {
+        c.f.rule("OpkgTun3", Reply::Created("OpkgTun3"));
+        let n = c.r.ndms.clone();
+        let task = tokio::spawn(async move { n.create("OpkgTun3").await });
+        first_post(&c.f).await;
+        c.sp.push_all(&create_hooks("OpkgTun3", "opkgtun3"));
+        within(task).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn rci_b6_create_confirmed_by_hook_gives_kernel_name() {
+        let c = chan().await;
+        let created = create_with_hook(&c).await.unwrap();
+        assert_eq!((created.id(), created.kernel()), ("OpkgTun3", "opkgtun3"));
+        assert_eq!(list_gets(&c.f).len(), 0, "список при подтверждении хуком");
+        assert_eq!(cmds(&c.f), vec![json!({"interface":{"OpkgTun3":{}}})]);
+    }
+
+    // Мутация: без проверки фразы → ожидание, список, снос; красный.
+    #[tokio::test(start_paused = true)]
+    async fn rci_b6_no_phrase_touches_nothing() {
+        let c = chan().await;
+        match c.r.ndms.create("OpkgTun3").await {
+            Err(CreateError::NotCreated { .. }) => {}
+            other => panic!("{other:?}"),
+        }
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(cmds(&c.f), vec![json!({"interface":{"OpkgTun3":{}}})], "ровно один POST записи");
+        assert!(list_gets(&c.f).is_empty());
+    }
+
+    // Мутация: повтор списка после первого «нет устройства» → второй GET, красный.
+    #[tokio::test(start_paused = true)]
+    async fn rci_b6_no_hook_one_list_then_removed() {
+        let c = chan().await;
+        c.f.rule("OpkgTun3", Reply::Created("OpkgTun3"));
+        let t0 = tokio::time::Instant::now();
+        match c.r.ndms.create("OpkgTun3").await {
+            Err(CreateError::Unconfirmed { id }) => assert_eq!(id, "OpkgTun3"),
+            other => panic!("{other:?}"),
+        }
+        let gets = list_gets(&c.f);
+        assert_eq!(gets.len(), 1);
+        assert_eq!(gets[0] - t0, CREATE_CONFIRM, "список ровно через срок");
+        let done = c.f.requests().len();
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(cmds(&c.f), vec![json!({"interface":{"OpkgTun3":{}}}), json!({"interface":{"OpkgTun3":{"no":true}}})]);
+        let later: Vec<Value> = c.f.requests()[done..].iter().map(|r| r.body.clone()).collect();
+        assert_eq!(later, vec![save_body()], "после сноса — только сохранение");
+    }
+
+    #[tokio::test]
+    async fn rci_b6_import_takes_name_from_reply() {
+        let c = chan().await;
+        c.f.rule("import", Reply::Imported { created: "Wireguard2", intersects: "" });
+        let n = c.r.ndms.clone();
+        let task = tokio::spawn(async move { n.import_wireguard(b"[Interface]\n", "a.conf").await });
+        first_post(&c.f).await;
+        c.sp.push(&hk(HookKind::IfCreated, "Wireguard2", "nwg2"));
+        let created = within(task).await.unwrap().unwrap();
+        assert_eq!((created.id(), created.kernel()), ("Wireguard2", "nwg2"));
+        c.f.clear_rules();
+        c.f.rule(
+            "import",
+            Reply::Raw(r#"{"interface":{"wireguard":{"import":{"created":"","intersects":"","status":[{"status":"message","message":"no peers"}]}}}}"#),
+        );
+        match c.r.ndms.import_wireguard(b"[Interface]\n", "b.conf").await {
+            Err(CreateError::NotCreated { messages }) => assert_eq!(messages, vec!["no peers"]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn rci_b9_remove_unable_to_find_is_already_absent() {
+        let c = chan().await;
+        c.f.rule("Wireguard9", Reply::Status("unable to find interface \"Wireguard9\"."));
+        c.f.rule("Wireguard8", Reply::Status("boom"));
+        let hold = c.r.ndms.saver().hold_for_removal().await;
+        assert_eq!(c.r.ndms.remove("Wireguard9", &hold).await.unwrap(), Removed::AlreadyAbsent);
+        assert_eq!(c.r.ndms.remove("Wireguard0", &hold).await.unwrap(), Removed::Gone);
+        match c.r.ndms.remove("Wireguard8", &hold).await {
+            Err(WriteError::Status { failures, .. }) => assert_eq!(failures, vec!["boom"]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b9_remove_under_hold_then_5s_before_save() {
+        let c = chan().await;
+        let saves = || c.f.requests().into_iter().filter(|r| r.body == save_body()).map(|r| r.at).collect::<Vec<_>>();
+        let hold = c.r.ndms.saver().hold_for_removal().await;
+        assert_eq!(c.r.ndms.remove("Wireguard0", &hold).await.unwrap(), Removed::Gone);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(saves().is_empty(), "сохранение при живом удержании");
+        drop(hold);
+        let released = tokio::time::Instant::now();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let s = saves();
+        assert_eq!(s.len(), 1);
+        assert!(s[0] - released >= save::SAVE_AFTER_REMOVAL, "{:?}", s[0] - released);
+    }
+
+    fn hk(kind: HookKind, id: &str, system_name: &str) -> Hook {
+        let e = String::new;
+        Hook { kind, id: id.into(), system_name: system_name.into(), layer: e(), level: e(), address: e() }
+    }
+
+    fn filler(i: usize) -> Hook {
+        hk(HookKind::IfIpChanged, &format!("Filler{i}"), "")
+    }
+
+    /// Насос успел разобрать всё, что может (inotify и spool — настоящие).
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    async fn recv(rx: &mut mpsc::Receiver<Hook>) -> Hook {
+        within(rx.recv()).await.expect("приёмник закрыт")
+    }
+
+    // Мутация: хук наружу до применения к карте → насос, ждущий у полного приёмника, хук 23
+    // не применил, карта показывает conf running (строка 11), красный.
+    #[tokio::test]
+    async fn rci_b15_hooks_forwarded_in_spool_order_after_map() {
+        let f = FakeNdms::start(KN1810).await;
+        f.set_iface("Wireguard2", json!({"summary":{"layer":{"conf":"running"}}}));
+        let mut c = chan_on(f).await;
+        let hs: Vec<Hook> = hookcap(5..=34, None).into_iter().map(|(_, h)| h).collect();
+        assert_eq!(hs.len(), 28);
+        assert_eq!((hs[17].layer.as_str(), hs[17].level.as_str()), ("conf", "disabled"), "строка 23");
+        // Заполнители перед захватом: насос встаёт у полного приёмника на строке 8 (после
+        // IfCreated строки 7) — список снимается до хуков 9.., и карта дальше чистая.
+        let pad = hooks::HOOKS_CAP - 3;
+        c.sp.push_all(&(0..pad).map(filler).collect::<Vec<_>>());
+        c.sp.push_all(&hs);
+        settle().await;
+        let m = within(c.r.ndms.ifaces().snapshot(Duration::MAX)).await.unwrap();
+        assert_eq!(m["Wireguard2"].conf, "running");
+        assert_eq!(list_gets(&c.f).len(), 1);
+        // 14 прочитанных — насос применил ещё 14: до строки 23 включительно, и ждёт отдать её.
+        for i in 0..14 {
+            assert_eq!(recv(&mut c.hooks).await, filler(i));
+        }
+        settle().await;
+        let m = within(c.r.ndms.ifaces().snapshot(Duration::MAX)).await.unwrap();
+        assert_eq!(list_gets(&c.f).len(), 1, "карта без нового списка");
+        assert_eq!(m["Wireguard2"].conf, "disabled", "хук 23 применён до выдачи");
+        let mut got = Vec::new();
+        for _ in 14..pad + hs.len() {
+            got.push(recv(&mut c.hooks).await);
+        }
+        let (fill, ours): (Vec<Hook>, Vec<Hook>) = got.into_iter().partition(|h| h.id.starts_with("Filler"));
+        assert_eq!(fill, (14..pad).map(filler).collect::<Vec<_>>());
+        assert_eq!(ours, hs, "порядок spool");
+    }
+
+    // Мутация: приёмник без потолка (unbounded) → насос применил все 200, красный.
+    #[tokio::test]
+    async fn rci_r23_full_receiver_backpressures_spool() {
+        let mut c = chan().await;
+        let conf = |i: usize| Hook { layer: "conf".into(), level: format!("c{i}"), ..hk(HookKind::IfLayerChanged, "OpkgTun10", "opkgtun10") };
+        let hs: Vec<Hook> = (1..=200).map(conf).collect();
+        c.sp.push_all(&hs);
+        settle().await;
+        let m = within(c.r.ndms.ifaces().snapshot(Duration::MAX)).await.unwrap();
+        let applied: usize = m["OpkgTun10"].conf.trim_start_matches('c').parse().unwrap();
+        // Приёмник полон (HOOKS_CAP) + один у насоса; остальное — в канале читателя и в файле.
+        assert!((hooks::HOOKS_CAP..=hooks::HOOKS_CAP + 1).contains(&applied), "применено {applied}");
+        let mut got = Vec::new();
+        for _ in 0..200 {
+            got.push(recv(&mut c.hooks).await);
+        }
+        assert_eq!(got, hs);
+    }
+
+    #[tokio::test]
+    async fn rci_b15_waiter_does_not_swallow_hook() {
+        let mut c = chan().await;
+        create_with_hook(&c).await.unwrap();
+        let mut got = Vec::new();
+        for _ in 0..4 {
+            got.push(recv(&mut c.hooks).await);
+        }
+        assert_eq!(got, create_hooks("OpkgTun3", "opkgtun3"));
+    }
+
+    // Мутация: значения всех листьев в строке → ключ в журнале, красный.
+    #[tokio::test]
+    async fn rci_write_logs_paths_bools_no_secrets() {
+        let c = chan().await;
+        crate::log::take_lines();
+        let n = &c.r.ndms;
+        // Тела — формы tunnel/own/forms.rs (private_key, up, default_route, no_ip_global).
+        n.write(&json!({"interface":{"Wireguard2":{"wireguard":{"private-key":"SECRETKEY="}}}}), tolerate_none).await.unwrap();
+        n.write(&json!({"interface":{"Wireguard2":{"up":true}}}), tolerate_none).await.unwrap();
+        n.write(&json!({"ip":{"route":{"default":true,"interface":"GigabitEthernet0/Vlan2"}}}), tolerate_none).await.unwrap();
+        n.write_batch(&[json!({"interface":{"Wireguard2":{"up":false}}}), json!({"parse":"interface Wireguard2 no ip global"})], tolerate_none)
+            .await
+            .unwrap();
+        c.f.rule("import", Reply::Raw(r#"{"interface":{"wireguard":{"import":{"created":""}}}}"#));
+        let conf = b"[Interface]\nPrivateKey = SECRETCONF\n";
+        n.import_wireguard(conf, "s.conf").await.unwrap_err();
+        let all = crate::log::take_lines();
+        let posts: Vec<&str> = all.iter().map(String::as_str).filter(|l| l.starts_with("I ndms: POST ")).collect();
+        assert_eq!(
+            posts,
+            vec![
+                "I ndms: POST interface.Wireguard2.wireguard.private-key",
+                "I ndms: POST interface.Wireguard2.up=true",
+                "I ndms: POST ip.route.default=true,ip.route.interface=GigabitEthernet0/Vlan2",
+                "I ndms: POST interface.Wireguard2.up=false,parse=interface Wireguard2 no ip global",
+                "I ndms: POST interface.wireguard.import",
+            ]
+        );
+        let b64 = forms::base64(conf);
+        for l in &all {
+            assert!(!l.contains("SECRET") && !l.contains(&b64) && !l.contains("s.conf"), "{l}");
+        }
+    }
+    #[tokio::test]
+    async fn tunnels_b9_facade_hold_lists_is_list_barrier() {
+        let c = chan().await;
+        let hold = c.r.ndms.hold_lists().await;
+        c.r.ndms.write(&json!({"interface":{"OpkgTun10":{"up":false}}}), tolerate_none).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(200), c.r.ndms.ifaces().snapshot(Duration::MAX)).await.is_err());
+        assert!(list_gets(&c.f).is_empty());
+        drop(hold);
+        within(c.r.ndms.ifaces().snapshot(Duration::MAX)).await.unwrap();
+        assert_eq!(list_gets(&c.f).len(), 1);
     }
 }

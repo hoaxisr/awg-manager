@@ -20,6 +20,8 @@ const LIST: &str = "show/interface/";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Iface {
     pub id: String,
+    /// Поле `type` ответа списка (`PPPoE`, `Wireguard`, `OpkgTun`).
+    pub kind: String,
     pub description: String,
     pub state: String,
     pub link_up: bool,
@@ -46,6 +48,8 @@ enum Cmd {
     Snapshot(Duration, Reply),
     Confirm(Reply),
     Listed(u64, Result<Listed, RciError>),
+    Hold(oneshot::Sender<()>),
+    Release,
 }
 
 /// Итог полёта: карта списка и ответы резолвера (`None` — ответа нет или он негоден:
@@ -77,6 +81,8 @@ pub fn spawn(rci: Rci, sysfs: PathBuf) -> Ifaces {
                 Cmd::Snapshot(max_age, reply) => st.snapshot(max_age, reply),
                 Cmd::Confirm(reply) => st.confirm(reply),
                 Cmd::Listed(seq, res) => st.listed(seq, res),
+                Cmd::Hold(reply) => st.hold(reply),
+                Cmd::Release => st.holds -= 1,
             }
             if let Some((seq, known, gone)) = st.start() {
                 let (rci, back) = (rci.clone(), back.clone());
@@ -109,23 +115,45 @@ impl Ifaces {
     }
 
     /// Всегда свежий полный список (rci B12): перед решением о записи.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — P3 (решение о записи, rci B12)"))]
     pub async fn confirm(&self, id: &str) -> Result<Option<Iface>, RciError> {
         Ok(self.ask(Cmd::Confirm).await?.get(id).cloned())
     }
 
     /// Имя ядра — ответ резолвера, если устройство есть в sysfs в момент вызова: после
     /// списка оно могло исчезнуть (hotplug, снос). `stat` по sysfs — не флеш.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — P3 (имя ядра туннеля, rci B17)"))]
     pub fn kernel_name(&self, iface: &Iface) -> Option<String> {
         let name = iface.resolved.as_ref()?;
         std::fs::symlink_metadata(self.sysfs.join(name)).is_ok().then(|| name.clone())
+    }
+
+    /// Барьер списков (D-N1, tunnels B9): ждёт конца списка в полёте; пока жив `ListHold`,
+    /// новый список не стартует, `snapshot`/`confirm` ждут. Нужен на время подмены
+    /// устройства: список посреди неё увидел бы запись без устройства.
+    pub async fn hold_lists(&self) -> ListHold {
+        let (reply, done) = oneshot::channel();
+        let _ = self.cmds.send(Cmd::Hold(reply));
+        // Удержание создано до ожидания: отменённый вызов снимает его своим `drop`.
+        let hold = ListHold { cmds: self.cmds.clone() };
+        let _ = done.await;
+        hold
     }
 
     async fn ask(&self, cmd: impl FnOnce(Reply) -> Cmd) -> Result<Map, RciError> {
         let (tx, rx) = oneshot::channel();
         self.cmds.send(cmd(tx)).map_err(|_| RciError::Closed)?;
         rx.await.map_err(|_| RciError::Closed)?
+    }
+}
+
+/// Удержание списков; `drop` отпускает. Вложенные удержания считаются.
+pub struct ListHold {
+    cmds: mpsc::UnboundedSender<Cmd>,
+}
+
+impl Drop for ListHold {
+    fn drop(&mut self) {
+        // Владелец живёт, пока жив хоть один отправитель, — включая этот.
+        let _ = self.cmds.send(Cmd::Release);
     }
 }
 
@@ -146,6 +174,10 @@ struct State {
     gone: Gone,
     /// Ждущие и минимальный номер списка, который им годится.
     waiters: Vec<(u64, Reply)>,
+    /// Живые `ListHold`: счёт растёт сразу при запросе — запрошенное удержание уже не даёт
+    /// начать следующий список, — а ответ ждёт конца списка в полёте.
+    holds: usize,
+    held: Vec<oneshot::Sender<()>>,
 }
 
 impl Default for State {
@@ -161,6 +193,8 @@ impl Default for State {
             flying: None,
             gone: Gone::default(),
             waiters: Vec::new(),
+            holds: 0,
+            held: Vec::new(),
         }
     }
 }
@@ -185,6 +219,14 @@ impl State {
                 self.gone.lock().unwrap_or_else(PoisonError::into_inner).insert(h.id.clone());
             }
         }
+        // Имя ядра из хука (B17): годное по той же проверке, что ответ резолвера, —
+        // запоминается, резолвер о нём не спрашивают. У `ifdestroyed` имя — о снятой записи.
+        if h.kind != HookKind::IfDestroyed
+            && let Some(name) = valid_kernel_name(&h.id, &h.system_name)
+        {
+            self.names.insert(h.id.clone(), Some(name.to_owned()));
+            self.edit(&h.id, |i| i.resolved = Some(name.to_owned()));
+        }
         match h.kind {
             // Существование правит только список: запись кладёт и убирает только он.
             HookKind::IfCreated => self.mark_dirty(),
@@ -202,6 +244,15 @@ impl State {
             }),
             HookKind::IfIpChanged if !h.address.is_empty() => self.edit(&h.id, |i| i.address = h.address.clone()),
             HookKind::IfIpChanged => {}
+        }
+    }
+
+    fn hold(&mut self, reply: oneshot::Sender<()>) {
+        self.holds += 1;
+        if self.flying.is_some() {
+            self.held.push(reply);
+        } else {
+            let _ = reply.send(());
         }
     }
 
@@ -234,7 +285,7 @@ impl State {
     fn start(&mut self) -> Option<(u64, HashSet<String>, Gone)> {
         // Вызывающий бросил ожидание — список ради него не нужен.
         self.waiters.retain(|(_, r)| !r.is_closed());
-        if self.flying.is_some() || self.waiters.is_empty() {
+        if self.flying.is_some() || self.holds > 0 || self.waiters.is_empty() {
             return None;
         }
         let seq = self.next;
@@ -247,6 +298,9 @@ impl State {
     fn listed(&mut self, seq: u64, res: Result<Listed, RciError>) {
         if self.flying == Some(seq) {
             self.flying = None;
+            for h in self.held.drain(..) {
+                let _ = h.send(());
+            }
         }
         // Ответ списка, начатого раньше применённого, устарел (B14).
         if seq <= self.applied {
@@ -255,7 +309,10 @@ impl State {
         let res = res.map(|Listed { at, mut map, names }| {
             // Ушедший из списка id уходит и из памяти резолвера.
             self.names.retain(|id, _| map.contains_key(id));
-            self.names.extend(names.into_iter().flatten());
+            // Имя из хука, пришедшего во время полёта, ответ резолвера не затирает.
+            for (id, n) in names.into_iter().flatten() {
+                self.names.entry(id).or_insert(n);
+            }
             for (id, i) in &mut map {
                 i.resolved = self.names.get(id).cloned().flatten();
             }
@@ -326,6 +383,7 @@ fn parse_list(v: &Value, at: Instant) -> Result<BTreeMap<String, Iface>, RciErro
         let conf = Some(s(e, "conf-layer")).filter(|c| !c.is_empty()).unwrap_or_else(|| layer(e, "conf"));
         let i = Iface {
             id: id.clone(),
+            kind: s(e, "type"),
             description: s(e, "description"),
             state: s(e, "state"),
             link_up: s(e, "link") == "up",
@@ -380,17 +438,22 @@ async fn resolve(rci: &Rci, todo: &[&String]) -> Option<Vec<(String, Option<Stri
     Some(todo.iter().zip(replies).map(|(id, r)| ((*id).clone(), candidate(id, &r))).collect())
 }
 
-/// Ответ резолвера: `.show.interface."system-name"` строкой или `{"result": ...}`. Годен,
-/// если непуст, не равен id, ≤ 15 символов (IFNAMSIZ-1) и из `[a-z0-9._-]` с буквой первой.
+/// Ответ резолвера: `.show.interface."system-name"` строкой или `{"result": ...}`.
 fn candidate(id: &str, reply: &Value) -> Option<String> {
     let v = &reply["show"]["interface"]["system-name"];
     let name = v.as_str().or_else(|| v.get("result").and_then(Value::as_str))?;
+    valid_kernel_name(id, name).map(str::to_owned)
+}
+
+/// Имя ядра годно, если непусто, не равно id, ≤ 15 символов (IFNAMSIZ-1) и из
+/// `[a-z0-9._-]` с буквой первой. Одна проверка для резолвера и для хука (B17).
+pub(crate) fn valid_kernel_name<'a>(id: &str, name: &'a str) -> Option<&'a str> {
     let b = name.as_bytes();
     let ok = name != id
         && (1..=15).contains(&b.len())
         && b[0].is_ascii_lowercase()
         && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(c));
-    ok.then(|| name.to_owned())
+    ok.then_some(name)
 }
 
 #[cfg(test)]
@@ -997,5 +1060,105 @@ mod tests {
         }
         let own = |n| ("ndms/ifaces.rs".to_owned(), n);
         assert_eq!(found, vec![own("list literal"), own("system-name")]);
+    }
+    // --- P3, задача 5: тип записи, имя ядра из хука, барьер списков (FakeNdms).
+
+    async fn on_fake(f: &crate::testutil::FakeNdms, sysfs: &Path) -> Ifaces {
+        spawn(transport::spawn(RciConfig { addr: f.addr(), ..RciConfig::router() }), sysfs.to_owned())
+    }
+
+    /// POST резолвера имён для `id` (одиночный или в батче).
+    fn resolver_asked(f: &crate::testutil::FakeNdms, id: &str) -> bool {
+        let one = |c: &Value| c["show"]["interface"]["system-name"]["name"] == id;
+        f.posts().iter().any(|p| match p {
+            Value::Array(a) => a.iter().any(one),
+            c => one(c),
+        })
+    }
+
+    #[test]
+    fn rci_b12_iface_kind_from_type() {
+        let m = map_from_fixture(KN1810);
+        assert_eq!(m["PPPoE0"].kind, "PPPoE");
+        assert_eq!(m["OpkgTun10"].kind, "OpkgTun");
+    }
+
+    fn with_name(id: &str, system_name: &str) -> Hook {
+        Hook { system_name: system_name.into(), ..created(id) }
+    }
+
+    // Мутация: имя из хука не запоминается → резолвер спрошен о Wireguard2, красный.
+    #[tokio::test]
+    async fn rci_b17_system_name_from_hook_skips_resolver() {
+        let f = crate::testutil::FakeNdms::start(KN1810).await;
+        let d = TmpDir::new("ifaces");
+        std::fs::create_dir(d.join("nwg2")).unwrap();
+        let ifs = on_fake(&f, &d).await;
+        ifs.snapshot(Duration::MAX).await.unwrap();
+        f.set_iface("Wireguard2", json!({}));
+        ifs.apply(with_name("Wireguard2", "nwg2"));
+        let m = ifs.snapshot(Duration::MAX).await.unwrap();
+        assert_eq!(f.gets("/rci/show/interface"), 2);
+        assert!(!resolver_asked(&f, "Wireguard2"), "{:?}", f.posts());
+        assert_eq!(ifs.kernel_name(&m["Wireguard2"]).as_deref(), Some("nwg2"));
+        // Контроль фейка: id без имени из хука резолвер спрашивает.
+        assert!(resolver_asked(&f, "OpkgTun10"));
+    }
+
+    #[tokio::test]
+    async fn rci_b17_hook_echo_name_does_not_block_resolver() {
+        let f = crate::testutil::FakeNdms::start(KN1810).await;
+        let d = TmpDir::new("ifaces");
+        let ifs = on_fake(&f, &d).await;
+        ifs.snapshot(Duration::MAX).await.unwrap();
+        f.set_iface("Wireguard2", json!({}));
+        f.set_iface("Wireguard3", json!({}));
+        ifs.apply(with_name("Wireguard2", "Wireguard2"));
+        ifs.apply(with_name("Wireguard3", "Nwg3"));
+        ifs.snapshot(Duration::MAX).await.unwrap();
+        assert!(resolver_asked(&f, "Wireguard2"), "эхо id не запомнено");
+        assert!(resolver_asked(&f, "Wireguard3"), "не тот набор символов не запомнен");
+    }
+
+    // Мутация: `start` без проверки удержаний → GET при живом ListHold, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b9_list_waits_for_device_swap() {
+        use crate::testutil::Reply;
+        let f = crate::testutil::FakeNdms::start(KN1810).await;
+        let d = TmpDir::new("ifaces");
+        let ifs = on_fake(&f, &d).await;
+        ifs.snapshot(Duration::MAX).await.unwrap();
+        let gets = || f.gets("/rci/show/interface");
+        assert_eq!(gets(), 1);
+        let hold = ifs.hold_lists().await;
+        let nested = ifs.hold_lists().await;
+        ifs.mark_dirty();
+        let snap = tokio::spawn({
+            let ifs = ifs.clone();
+            async move { ifs.snapshot(Duration::MAX).await.map(|m| m.len()) }
+        });
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(gets(), 1, "список при живом удержании");
+        drop(nested);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(gets(), 1, "вложенное удержание отпустило барьер");
+        drop(hold);
+        snap.await.unwrap().unwrap();
+        assert_eq!(gets(), 2);
+        // Удержание во время списка: ждёт его конца (резолвер нового id отвечает через 10 с).
+        f.set_iface("Wireguard2", json!({}));
+        f.rule("Wireguard2", Reply::Delay(Duration::from_secs(10), Box::new(Reply::Ok)));
+        ifs.mark_dirty();
+        let t = tokio::time::Instant::now();
+        let list = tokio::spawn({
+            let ifs = ifs.clone();
+            async move { ifs.snapshot(Duration::MAX).await.map(|m| m.len()) }
+        });
+        while gets() < 3 {
+            tokio::task::yield_now().await;
+        }
+        let _h = ifs.hold_lists().await;
+        assert!(t.elapsed() >= Duration::from_secs(10), "удержание до конца списка: {:?}", t.elapsed());
+        assert!(list.is_finished() || list.await.is_ok());
     }
 }

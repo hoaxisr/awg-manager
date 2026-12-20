@@ -319,7 +319,6 @@ impl Saver {
     }
 
     /// Ждёт конца текущего полёта; новый полёт не стартует, пока жив `RemovalHold`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — P3 (снос интерфейса, rci B9)"))]
     pub async fn hold_for_removal(&self) -> RemovalHold {
         let (reply, done) = oneshot::channel();
         let _ = self.cmds.send(Cmd::Hold(reply));

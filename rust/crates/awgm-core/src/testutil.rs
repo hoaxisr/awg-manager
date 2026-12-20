@@ -158,6 +158,8 @@ pub(crate) enum Reply {
     /// Каждый GET списка интерфейсов → 500; подстрока правила игнорируется; действует, пока
     /// правило не снято `clear_rules`.
     FailList,
+    /// Тело ответа дословно; список не меняется.
+    Raw(&'static str),
 }
 
 /// Запрос, принятый фейком. Путь — в нижнем регистре: так его отдаёт `read_req`.
@@ -263,6 +265,7 @@ fn reply_json(r: &Reply) -> Option<Value> {
         Reply::Imported { created, intersects } => {
             json!({"interface": {"wireguard": {"import": {"created": created, "intersects": intersects}}}})
         }
+        Reply::Raw(t) => serde_json::from_str(t).unwrap(),
         Reply::Transport => return None,
         Reply::Delay(_, r) => return reply_json(r),
     })
@@ -393,21 +396,27 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>) {
 }
 
 /// Spool хуков в своём `TmpDir`; строки — в формате скрипта хука (`ndms/hook-script.sh`).
+/// Каталог spool — `<TmpDir>/hooks`, а не сам `TmpDir`: читатель берёт `flock` на каталоге
+/// над spool, и общий `/tmp` у параллельных тестов дал бы «занят другим процессом».
 pub(crate) struct Spool {
-    dir: TmpDir,
+    _dir: TmpDir,
+    hooks: PathBuf,
 }
 
 impl Spool {
     pub(crate) fn new() -> Self {
-        Spool { dir: TmpDir::new("spool") }
+        let dir = TmpDir::new("spool");
+        let hooks = dir.join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        Spool { _dir: dir, hooks }
     }
 
     pub(crate) fn dir(&self) -> &Path {
-        &self.dir
+        &self.hooks
     }
 
     pub(crate) fn file(&self) -> PathBuf {
-        self.dir.join(crate::ndms::hooks::SPOOL_FILE)
+        self.hooks.join(crate::ndms::hooks::SPOOL_FILE)
     }
 
     pub(crate) fn push(&self, h: &Hook) {

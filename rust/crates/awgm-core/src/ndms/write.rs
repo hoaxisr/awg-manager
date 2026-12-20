@@ -95,8 +95,44 @@ pub(crate) async fn post_batch_checked(
     }
 }
 
+/// Строка журнала отправки (приёмка, задача 17): пути листьев через запятую, без значений —
+/// в телах ключи и пароли. Значение — только у булевых листьев (`…up=true`), у листа
+/// `interface` (id интерфейса лежит значением в формах маршрута и сервера имён) и у `parse`
+/// (текст команды; секретов в формах `parse` нет). Элементы массива — под путём массива.
+pub(crate) fn post_line(cmds: &[Value]) -> String {
+    let mut out = Vec::new();
+    cmds.iter().for_each(|c| leaves(c, "", "", &mut out));
+    format!("ndms: POST {}", out.join(","))
+}
+
+fn leaves(v: &Value, path: &str, key: &str, out: &mut Vec<String>) {
+    match v {
+        Value::Object(o) if !o.is_empty() => {
+            for (k, c) in o {
+                let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                leaves(c, &p, k, out);
+            }
+        }
+        Value::Array(a) if !a.is_empty() => a.iter().for_each(|c| leaves(c, path, key, out)),
+        Value::Bool(b) => out.push(format!("{path}={b}")),
+        Value::String(s) if key == "interface" || key == "parse" => out.push(format!("{path}={s}")),
+        _ => out.push(path.to_owned()),
+    }
+}
+
+/// Все `message` ответа на любой глубине — текст для `NotCreated` (у импорта — `status[]`
+/// внутри `interface.wireguard.import`).
+pub(crate) fn messages(resp: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    walk(resp, &mut |o| {
+        if let Some(m) = o.get("message").and_then(Value::as_str) {
+            out.push(m.to_owned());
+        }
+    });
+    out
+}
+
 /// NDMS подтвердил создание интерфейса `name`: фраза `"<name>" interface created` в `message` (B6).
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — P3 (создание интерфейса, rci B6)"))]
 pub fn created(resp: &Value, name: &str) -> bool {
     let phrase = format!("\"{name}\" interface created");
     let mut found = false;
