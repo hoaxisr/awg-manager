@@ -13,9 +13,11 @@
 		config: CDNDispatcherConfig;
 		/** Запись прошла — перечитать конфиг. */
 		onsaved: () => void;
+		/** «Обновить»: состояние порта меняется без событий (падение, bind) — перечитать вручную. */
+		onrefresh: () => void;
 	}
 
-	let { config, onsaved }: Props = $props();
+	let { config, onsaved, onrefresh }: Props = $props();
 
 	const port = $derived(dispatcherPort(config.listen_addr));
 	const running = $derived(Boolean(config.running));
@@ -51,6 +53,7 @@
 	</div>
 	<div class="kv-links">
 		<button type="button" class="kv-link" onclick={() => (editorOpen = true)}>{m.servers_ext_dispatcher_configure()}</button>
+		<button type="button" class="kv-link" onclick={onrefresh}>{m.common_refresh()}</button>
 	</div>
 </section>
 

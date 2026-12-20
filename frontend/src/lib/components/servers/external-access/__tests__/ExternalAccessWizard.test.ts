@@ -4,7 +4,7 @@ import { m } from '$lib/i18n';
 import { api } from '$lib/api/client';
 import { notifications } from '$lib/stores/notifications';
 import type { PreflightResponse, ServerPlanRecord, WizardPlanRequest } from '$lib/types/serverWizard';
-import type { TgWebProxyConfig, XrayConfig } from '$lib/types';
+import type { TgWebProxyConfig, TgWebProxyStatus, XrayConfig, XrayStatus } from '$lib/types';
 import type { XrayRealityState } from '$lib/types/xray';
 import ExternalAccessWizard from '../ExternalAccessWizard.svelte';
 
@@ -253,5 +253,49 @@ describe('ExternalAccessWizard', () => {
 		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
 		await fireEvent.input(sni, { target: { value: 'www.example.com' } });
 		await waitFor(() => expect(button(m.proxy_wizard_next())?.disabled).toBe(false));
+	});
+
+	// Сервис в восстановлении: отказ виден на первом шаге, дальше не пускает.
+	it('Telegram в восстановлении — сообщение на первом шаге, «Далее» недоступна', async () => {
+		render(ExternalAccessWizard, {
+			props: {
+				open: true, initialKind: 'tgwebproxy', onclose: vi.fn(),
+				initialInput: {
+					xrayConfig: null, xrayStatus: null, xrayTuning: null, tgConfig: tgConfig(),
+					tgStatus: { installed: true, running: false, recovery_required: true } as unknown as TgWebProxyStatus,
+					dispatcherConfig: null,
+				},
+			},
+		});
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain(m.servers_ext_wiz_recovery_service({ service: 'Telegram' }));
+		await new Promise((r) => setTimeout(r, 0));
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+	});
+
+	it('VLESS в восстановлении — сообщение на первом шаге, «Далее» недоступна', async () => {
+		render(ExternalAccessWizard, {
+			props: {
+				open: true, initialKind: 'xray', onclose: vi.fn(),
+				initialInput: {
+					xrayConfig: { enabled: true, public_domain: 'v.example.com', endpoints: [], clients: [] } as unknown as XrayConfig,
+					xrayStatus: { installed: true, running: false, recovery_required: true } as XrayStatus,
+					xrayTuning: null, tgConfig: null, tgStatus: null, dispatcherConfig: null,
+				},
+			},
+		});
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain(m.servers_ext_wiz_recovery_service({ service: 'VLESS' }));
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+	});
+
+	it('координатор в восстановлении — сообщение на первом шаге', async () => {
+		vi.mocked(api.getWizardCapabilities).mockResolvedValue({
+			egress_options: [], recovery_required: true,
+		} as unknown as Awaited<ReturnType<typeof api.getWizardCapabilities>>);
+		mount();
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain(m.servers_ext_wiz_err_recovery());
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
 	});
 });

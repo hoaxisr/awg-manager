@@ -135,6 +135,16 @@
 		wantTg && (draft.tgScenario === 'dual' || draft.tgScenario === 'cdn_http')
 	);
 	let isTgDirectOnly = $derived(isTgDirectOnlyDraft(draft));
+
+	// Сервис в восстановлении правки не примет (бэкенд откажет на «Применить»):
+	// говорим об этом на первом шаге и дальше не пускаем.
+	let serviceRecovery = $state({ xray: false, tg: false });
+	let recoveryBlock = $derived.by<string>(() => {
+		if (caps?.recovery_required) return m.servers_ext_wiz_err_recovery();
+		if (wantXray && serviceRecovery.xray) return m.servers_ext_wiz_recovery_service({ service: 'VLESS' });
+		if (wantTg && serviceRecovery.tg) return m.servers_ext_wiz_recovery_service({ service: 'Telegram' });
+		return '';
+	});
 	let detectedMtprotoWhiteIP = $derived(
 		(realityState?.network?.white_ip
 			? realityState.network.external_ip || realityState.network.wan_address || ''
@@ -355,6 +365,7 @@
 		realityResultLink = '';
 		realityResultError = null;
 		realityNetChecking = false;
+		serviceRecovery = { xray: false, tg: false };
 
 		initializing = true;
 		try {
@@ -363,6 +374,10 @@
 				api.getXrayReality(false).catch(() => null),
 			]);
 			if (seq !== initSeq || !open) return;
+			serviceRecovery = {
+				xray: Boolean(input.xrayStatus?.recovery_required),
+				tg: Boolean(input.tgStatus?.recovery_required),
+			};
 
 			const draftInput: ExternalAccessInput = {
 				...input,
@@ -766,7 +781,7 @@
 	);
 
 	let canProceedStep = $derived.by(() => {
-		if (stepIndex === 0) return true;
+		if (stepIndex === 0) return !recoveryBlock;
 		if (stepIndex === 1) {
 			if (step2NeedsNATConfirm && !draft.confirmDirectBehindNAT) {
 				return false;
@@ -1123,6 +1138,9 @@
 						: undefined}
 		>
 			{#if stepIndex === 0}
+				{#if recoveryBlock}
+					<p class="field-callout-warn" role="alert">{recoveryBlock}</p>
+				{/if}
 				<ExtWizardStepServices
 					bind:draft
 					{wantTg}

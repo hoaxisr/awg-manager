@@ -14,7 +14,7 @@ const report = (overall_status: VerificationReport['overall_status']) =>
 
 function input(over: Partial<PublishedInput> = {}): PublishedInput {
 	return {
-		xrayStatus: status({ running: true }),
+		xrayStatus: status({ running: true, pid: 42 }),
 		xrayConfig: config({
 			endpoints: [
 				ep({ id: 'pub', public_domain: 'vless.home.keenetic.pro' }),
@@ -68,6 +68,14 @@ describe('buildPublishedRows', () => {
 		expect(st(input({ reality: reality({}, { runtime: { running: false, active_conns: 0 } }) }))).toMatchObject({ 'vless:reality': 'warn' });
 		expect(st(input({ tgStatus: tgStatus({ direct_online: false, webproxy_online: true }) }))).toMatchObject({ 'tg:mtproto': 'warn', 'tg:web:ep-1': 'ok' });
 		expect(st(input({ tgConfig: tgConfig({ enabled: false }), tgStatus: tgStatus({ running: false, direct_online: false, webproxy_online: false }) }))).toMatchObject({ 'tg:mtproto': 'off', 'tg:web:ep-1': 'off' });
+	});
+
+	// Статус «running» — демон XHTTP ИЛИ Reality; точкам XHTTP нужен демон (pid).
+	it('работает только Reality — точки XHTTP не «работают», Reality — да', () => {
+		const st = Object.fromEntries(
+			buildPublishedRows(input({ xrayStatus: status({ running: true, pid: 0 }) })).map((r) => [r.key, r.state]),
+		);
+		expect(st).toMatchObject({ 'vless:pub': 'warn', 'vless:reality': 'ok' });
 	});
 
 	it('итог последней проверки — у строк своего сервиса, без проверки — null', () => {

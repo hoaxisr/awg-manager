@@ -42,7 +42,7 @@ function cfg(over: Partial<CDNDispatcherConfig> = {}): CDNDispatcherConfig {
 }
 
 function mount(config = cfg()) {
-	const props = { config, onsaved: vi.fn() };
+	const props = { config, onsaved: vi.fn(), onrefresh: vi.fn() };
 	render(DispatcherSection, { props });
 	return props;
 }
@@ -158,5 +158,29 @@ describe('DispatcherSection: окно доменов', () => {
 		await fireEvent.click(add);
 		await waitFor(() => expect(screen.queryByRole('dialog', { name: m.servers_cdn_modal_add_title() })).toBeNull());
 		expect(within(dialog()).getByText('edge.example.com')).toBeTruthy();
+	});
+
+	it('справка окна — реальный порт диспетчера, не 9009', async () => {
+		mount(cfg({ listen_addr: ':9443' }));
+		await openEditor();
+		expect(within(dialog()).getByText(m.servers_cdn_info_title({ port: '9443' }))).toBeTruthy();
+		expect(within(dialog()).getByText(m.servers_cdn_info_intro({ port: '9443' }), { exact: false })).toBeTruthy();
+	});
+
+	it('правка узла без смены домена проходит, даже если повтор уже был на роутере', async () => {
+		const dup = { id: 'd2', domain: 'cdn.example.com', description: 'копия', route_xray: true, route_telegram: false, enabled: true };
+		mount(cfg({ routes: [...(cfg().routes ?? []), dup] }));
+		await openEditor();
+		const rowsBefore = within(dialog()).getAllByText('cdn.example.com').length;
+		await fireEvent.click(within(dialog()).getAllByText('cdn.example.com')[1]);
+		const editor = await screen.findByRole('dialog', { name: m.servers_cdn_modal_edit_title() });
+		await fireEvent.input(within(editor).getByLabelText(m.servers_cdn_field_description(), { exact: false }), { target: { value: 'правка' } });
+		const domain = within(editor).getByLabelText(m.servers_cdn_field_domain(), { exact: false });
+		await fireEvent.input(domain, { target: { value: 'CDN.example.com' } });
+		await fireEvent.click(within(editor).getByRole('button', { name: m.common_apply() }));
+		expect(within(editor).queryByText(m.servers_cdn_domain_error_duplicate())).toBeNull();
+		await waitFor(() => expect(screen.queryByRole('dialog', { name: m.servers_cdn_modal_edit_title() })).toBeNull());
+		expect(within(dialog()).getAllByText('cdn.example.com').length).toBe(rowsBefore);
+		expect(within(dialog()).getByText('правка')).toBeTruthy();
 	});
 });

@@ -12,6 +12,7 @@
 	import type { TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
 	import type { CDNDispatcherConfig, CDNRouteRule } from '$lib/types';
 	import { EXTERNAL_ACCESS_LABELS } from '../external-access/connectionLabels';
+	import { dispatcherPort } from './dispatcherModel';
 	import DispatcherRouteEditor from './DispatcherRouteEditor.svelte';
 
 	interface Props {
@@ -141,8 +142,8 @@
 			onchange={(v) => (defaultAction = v === 'reject' ? 'reject' : '404')}
 		/>
 		<p class="kv-desc">
-			<b>{m.servers_cdn_info_title()}</b>
-			{m.servers_cdn_info_intro()}
+			<b>{m.servers_cdn_info_title({ port: dispatcherPort(config.listen_addr) })}</b>
+			{m.servers_cdn_info_intro({ port: dispatcherPort(config.listen_addr) })}
 			{m.servers_cdn_info_xray_before()} <b>VLESS (XHTTP)</b> {m.servers_cdn_info_xray_path()}
 			<code>{opened.xrayPathPrefix}/*</code>, {m.servers_cdn_info_tg_before()} <b>{m.servers_cdn_tg_proxy()}</b> —
 			{m.servers_cdn_info_tg_paths()} <code>/</code> {m.servers_cdn_info_and()} <code>/api/*</code>.

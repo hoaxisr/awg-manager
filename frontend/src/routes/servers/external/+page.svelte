@@ -17,19 +17,29 @@
 	let discovery = $state<KeenDNSDiscovery | null>(null);
 	let discoveryError = $state('');
 
+	function loadDiscovery(): void {
+		api.getWizardKeenDNS('xray').then(
+			(d) => {
+				discovery = d;
+				discoveryError = '';
+			},
+			(e) => (discoveryError = e instanceof Error ? e.message : m.common_error()),
+		);
+	}
+
 	onMount(() => {
 		const unsub = data.subscribe();
 		void data.loadXray();
 		void data.loadTg();
 		void data.loadDispatcher();
-		api.getWizardKeenDNS('xray').then(
-			(d) => (discovery = d),
-			(e) => (discoveryError = e instanceof Error ? e.message : m.common_error()),
-		);
+		loadDiscovery();
 		return unsub;
 	});
 
 	let wizardOpen = $state(false);
+	// Мастер мог завести имя KeenDNS или публикацию: после применения —
+	// одно повторное чтение разведки при закрытии (это не опрос).
+	let wizardApplied = false;
 
 	// Диспетчер служебный: раздел нужен, пока он запущен, в нём есть маршруты
 	// или на страницу перешли «к диспетчеру» из настроек VLESS/Telegram.
@@ -48,8 +58,12 @@
 	});
 
 	// Переход «к диспетчеру» (в том числе с этой же страницы, из окна Telegram) — к разделу.
+	// Один раз на переход: ключ — объект URL навигации и факт «раздел есть»;
+	// SSE-перечитывание меняет data.dispatcher, но не их.
+	const focusUrl = $derived(focusDispatcher ? $page.url : null);
+	const hasDispatcher = $derived(Boolean(data.dispatcher));
 	$effect(() => {
-		if (focusDispatcher && data.dispatcher) {
+		if (focusUrl && hasDispatcher) {
 			void tick().then(() => document.getElementById('dispatcher')?.scrollIntoView?.({ block: 'start' }));
 		}
 	});
@@ -78,7 +92,11 @@
 
 	{#if data.dispatcher}
 		{#if showDispatcher}
-			<DispatcherSection config={data.dispatcher} onsaved={() => void data.loadDispatcher()} />
+			<DispatcherSection
+				config={data.dispatcher}
+				onsaved={() => void data.loadDispatcher()}
+				onrefresh={() => void data.loadDispatcher()}
+			/>
 		{/if}
 	{:else if data.loadError.dispatcher}
 		<!-- Нужен ли раздел, без конфига не узнать: причину показываем всегда. -->
@@ -95,8 +113,15 @@
 			void data.loadXray();
 			void data.loadTg();
 			void data.loadDispatcher();
+			if (wizardApplied) {
+				wizardApplied = false;
+				loadDiscovery();
+			}
 		}}
-		onapplied={() => void data.loadDispatcher()}
+		onapplied={() => {
+			wizardApplied = true;
+			void data.loadDispatcher();
+		}}
 		onsettled={() => void data.loadDispatcher()}
 	/>
 </PageContainer>

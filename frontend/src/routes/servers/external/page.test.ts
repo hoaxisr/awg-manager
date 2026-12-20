@@ -152,4 +152,40 @@ describe('/servers/external', () => {
 			expect(screen.getByTestId('dispatcher-status-badge')).toHaveTextContent(m.servers_dispatcher_status_stopped({ port: '9009' })),
 		);
 	});
+
+	it('?focus=dispatcher — прокрутка один раз, SSE-перечитывание её не повторяет', async () => {
+		const scroll = vi.fn();
+		Element.prototype.scrollIntoView = scroll;
+		pg.store.set({ url: new URL('http://router/servers/external?focus=dispatcher') });
+		render(Page);
+		await screen.findByTestId('dispatcher-status-badge');
+		await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+		invalidateResource('servers.ingress');
+		await waitFor(() => expect(api.getDispatcherConfig).toHaveBeenCalledTimes(2));
+		await new Promise((r) => setTimeout(r, 0));
+		expect(scroll).toHaveBeenCalledTimes(1);
+	});
+
+	it('«Обновить» в разделе диспетчера перечитывает его', async () => {
+		api.getDispatcherConfig.mockResolvedValue(dispatcher({ running: true }));
+		render(Page);
+		await screen.findByTestId('dispatcher-status-badge');
+		await fireEvent.click(screen.getByRole('button', { name: m.common_refresh() }));
+		await waitFor(() => expect(api.getDispatcherConfig).toHaveBeenCalledTimes(2));
+	});
+
+	it('мастер применил и закрылся — разведка KeenDNS перечитывается один раз', async () => {
+		render(Page);
+		await screen.findByText('home.keenetic.pro');
+		await waitFor(() => expect(h.wizard).not.toBeNull());
+		(h.wizard!.onclose as () => void)();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(api.getWizardKeenDNS).toHaveBeenCalledTimes(1);
+		(h.wizard!.onapplied as () => void)();
+		(h.wizard!.onclose as () => void)();
+		await waitFor(() => expect(api.getWizardKeenDNS).toHaveBeenCalledTimes(2));
+		(h.wizard!.onclose as () => void)();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(api.getWizardKeenDNS).toHaveBeenCalledTimes(2);
+	});
 });

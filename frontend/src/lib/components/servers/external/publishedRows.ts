@@ -54,12 +54,14 @@ function vlessRows(i: PublishedInput): PublishedRow[] {
 	if (!st?.installed || !cfg) return [];
 	const endpoints = cfg.endpoints ?? [];
 	const check = i.verification.xray?.overall_status ?? null;
+	// running — «демон XHTTP или Reality»; точкам XHTTP нужен сам демон, его pid есть только у живого.
+	const xhttpUp = st.running && Boolean(st.pid);
 	const rows: PublishedRow[] = endpoints.map((ep) => ({
 		key: `vless:${ep.id}`,
 		address: `${ep.public_domain}:${ep.public_port || cfg.public_port || 443}`,
 		service: 'vless',
 		method: endpointSchemeLabel(getEndpointScheme(ep)),
-		state: stateOf(ep.enabled, st.running, cfg.enabled),
+		state: stateOf(ep.enabled, xhttpUp, cfg.enabled),
 		check,
 		target: { kind: 'vless', endpoint: { kind: 'endpoint', endpoint: ep } },
 		deletable: canDeleteVlessEndpoint(ep.id, endpoints, i.reality),

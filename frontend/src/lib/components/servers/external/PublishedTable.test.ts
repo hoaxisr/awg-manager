@@ -50,7 +50,7 @@ function setup() {
 
 function mount(over: { xrayStatus?: XrayStatus | null; xrayError?: string; tgStatus?: TgWebProxyStatus | null; tgError?: string } = {}) {
 	const props = {
-		xrayStatus: status(),
+		xrayStatus: status({ pid: 42 }),
 		xrayError: '',
 		tgStatus: tgStatus(),
 		tgError: '',
@@ -107,6 +107,14 @@ describe('PublishedTable: строки и плашки', () => {
 		api.getTgWebProxyConfig.mockRejectedValue(new Error('tg config 500'));
 		mount();
 		expect(await screen.findByText('tg config 500')).toBeTruthy();
+		expect(await screen.findByText('vless.home.keenetic.pro:443')).toBeTruthy();
+	});
+
+	it('Reality не прочитан — плашка с причиной, точки XHTTP на месте', async () => {
+		api.getXrayReality.mockRejectedValue(new Error('reality 500'));
+		mount();
+		expect(await screen.findByText('reality 500')).toBeTruthy();
+		expect(screen.getByText(m.servers_ext_published_reality_load_error())).toBeTruthy();
 		expect(await screen.findByText('vless.home.keenetic.pro:443')).toBeTruthy();
 	});
 

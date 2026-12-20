@@ -46,6 +46,7 @@
 	let xrayConfigError = $state('');
 	let tuning = $state<XHTTPTuning | null>(null);
 	let reality = $state<XrayRealityState | null>(null);
+	let realityError = $state('');
 	let tgConfig = $state<TgWebProxyConfig | null>(null);
 	let tgConfigError = $state('');
 	// Ответ устаревшего чтения не перетирает более свежий.
@@ -55,16 +56,21 @@
 	// Сбой перечитывания оставляет прежние данные; причина видна, только если данных нет.
 	async function loadXray(): Promise<void> {
 		const my = ++xraySeq;
+		let rErr = '';
 		try {
 			const [c, t, r] = await Promise.all([
 				api.getXrayServerConfig(),
 				api.getXrayTuning().catch(() => tuning),
-				api.getXrayReality(false).catch(() => reality),
+				api.getXrayReality(false).catch((e) => {
+					rErr = errorText(e);
+					return reality;
+				}),
 			]);
 			if (my !== xraySeq) return;
 			xrayConfig = c;
 			tuning = t;
 			reality = r;
+			realityError = rErr;
 			xrayConfigError = '';
 		} catch (e) {
 			if (my === xraySeq) xrayConfigError = errorText(e);
@@ -108,6 +114,8 @@
 			});
 		else if (xrayConfigError && !xrayConfig)
 			out.push({ key: 'xray', title: m.servers_ext_published_vless_load_error(), reason: xrayConfigError });
+		else if (realityError && !reality && xrayConfig)
+			out.push({ key: 'reality', title: m.servers_ext_published_reality_load_error(), reason: realityError });
 		if (tgError) out.push({ key: 'tg', title: m.servers_ext_published_tg_load_error(), reason: tgError });
 		else if (tgStatus && !tgStatus.installed)
 			out.push({ key: 'tg', title: m.servers_tg_not_installed_title(), reason: m.servers_tg_not_installed_desc() });

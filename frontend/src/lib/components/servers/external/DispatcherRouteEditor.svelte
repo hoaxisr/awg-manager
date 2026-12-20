@@ -45,7 +45,9 @@
 	});
 
 	function save(): void {
-		error = domainError(draft.domain, taken);
+		// Домен не меняли — повтор уже был на роутере до нас, правку узла не держим.
+		const sameDomain = !isNew && draft.domain.trim().toLowerCase() === opened.domain.trim().toLowerCase();
+		error = domainError(draft.domain, sameDomain ? [] : taken);
 		if (error) return;
 		onsave({ ...draft, domain: draft.domain.trim().toLowerCase() });
 	}
