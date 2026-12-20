@@ -610,8 +610,88 @@ definitions:
           $ref: '#/definitions/api.ConfigSlotInfo'
         type: array
     type: object
+  api.ConnAnalyticsDTO:
+    properties:
+      bytesIn:
+        type: integer
+      bytesOut:
+        type: integer
+      count:
+        type: integer
+      counted:
+        type: integer
+      dimension:
+        type: string
+      eligible:
+        type: integer
+      items:
+        items:
+          $ref: '#/definitions/api.ConnRankDTO'
+        type: array
+      metric:
+        type: string
+      offset:
+        type: integer
+      other:
+        $ref: '#/definitions/api.ConnTotalsDTO'
+      unique:
+        type: integer
+    type: object
+  api.ConnRankDTO:
+    properties:
+      address:
+        type: string
+      bytesIn:
+        type: integer
+      bytesOut:
+        type: integer
+      count:
+        type: integer
+      counted:
+        type: integer
+      fake:
+        type: boolean
+      key:
+        type: string
+      label:
+        type: string
+      multiple:
+        type: boolean
+    type: object
+  api.ConnScopeDTO:
+    properties:
+      bytesIn:
+        type: integer
+      bytesOut:
+        type: integer
+      count:
+        type: integer
+      counted:
+        type: integer
+      other:
+        $ref: '#/definitions/api.ConnTotalsDTO'
+      routes:
+        items:
+          $ref: '#/definitions/api.ConnRankDTO'
+        type: array
+      sources:
+        type: integer
+    type: object
+  api.ConnTotalsDTO:
+    properties:
+      bytesIn:
+        type: integer
+      bytesOut:
+        type: integer
+      count:
+        type: integer
+      counted:
+        type: integer
+    type: object
   api.ConnectionBucketDTO:
     properties:
+      address:
+        type: string
       bytesIn:
         example: 4096
         type: integer
@@ -627,6 +707,15 @@ definitions:
       label:
         example: Напрямую
         type: string
+      multiple:
+        type: boolean
+    type: object
+  api.ConnectionExplanationEnvelope:
+    properties:
+      data:
+        $ref: '#/definitions/api.RouteExplanationDTO'
+      success:
+        type: boolean
     type: object
   api.ConnectionKillData:
     properties:
@@ -641,6 +730,61 @@ definitions:
       success:
         example: true
         type: boolean
+    type: object
+  api.ConnectionMonitorDTO:
+    properties:
+      accounting:
+        type: boolean
+      analytics:
+        $ref: '#/definitions/api.ConnAnalyticsDTO'
+      clients:
+        items:
+          $ref: '#/definitions/api.ConnectionBucketDTO'
+        type: array
+      engines:
+        items:
+          $ref: '#/definitions/api.ConnectionBucketDTO'
+        type: array
+      groups:
+        items:
+          $ref: '#/definitions/api.ConnectionBucketDTO'
+        type: array
+      interval:
+        type: number
+      matches:
+        type: integer
+      modes:
+        items:
+          $ref: '#/definitions/api.ConnectionBucketDTO'
+        type: array
+      outbounds:
+        items:
+          $ref: '#/definitions/api.ConnectionBucketDTO'
+        type: array
+      panel:
+        type: boolean
+      partial:
+        type: boolean
+      rateReason:
+        type: string
+      routes:
+        items:
+          $ref: '#/definitions/api.ConnectionBucketDTO'
+        type: array
+      routing:
+        $ref: '#/definitions/api.RoutingDTO'
+      rules:
+        items:
+          $ref: '#/definitions/api.ConnectionBucketDTO'
+        type: array
+      scope:
+        $ref: '#/definitions/api.ConnScopeDTO'
+      selections:
+        items:
+          $ref: '#/definitions/api.ConnectionBucketDTO'
+        type: array
+      sources:
+        type: integer
     type: object
   api.ConnectionProtocolsDTO:
     properties:
@@ -695,6 +839,8 @@ definitions:
       fetchedAt:
         example: "2024-01-15T10:30:00Z"
         type: string
+      monitor:
+        $ref: '#/definitions/api.ConnectionMonitorDTO'
       pagination:
         $ref: '#/definitions/api.ConnectionsPaginationDTO'
       stats:
@@ -752,6 +898,8 @@ definitions:
     type: object
   api.ConntrackConnectionDTO:
     properties:
+      ambiguous:
+        type: boolean
       bytes:
         example: 4096
         type: integer
@@ -761,11 +909,19 @@ definitions:
       bytesOut:
         example: 1024
         type: integer
+      clientKey:
+        type: string
       clientMac:
         example: aa:bb:cc:dd:ee:ff
         type: string
       clientName:
         example: My Phone
+        type: string
+      counted:
+        type: boolean
+      destinationKey:
+        type: string
+      domain:
         type: string
       dst:
         example: 8.8.8.8
@@ -773,17 +929,71 @@ definitions:
       dstPort:
         example: 443
         type: integer
+      engine:
+        type: string
+      exitKey:
+        type: string
+      exitType:
+        type: string
+      fakeIp:
+        type: string
+      fircGroup:
+        type: string
+      flowId:
+        type: string
+      generation:
+        type: string
+      groupId:
+        type: string
+      inRate:
+        type: number
       interface:
         example: nwg0
+        type: string
+      mode:
+        type: string
+      observed:
+        type: integer
+      origin:
+        type: string
+      outRate:
+        type: number
+      outbound:
+        type: string
+      outboundKey:
+        type: string
+      outboundType:
+        type: string
+      owner:
         type: string
       packets:
         example: 15
         type: integer
+      panel:
+        type: boolean
+      poolRisk:
+        type: boolean
       protocol:
         example: tcp
         type: string
+      rate:
+        type: number
+      realIp:
+        type: string
       routeClass:
         example: tunnel
+        type: string
+      routeSource:
+        type: string
+      ruleKey:
+        type: string
+      ruleLabel:
+        type: string
+      selection:
+        type: string
+      selectionKey:
+        type: string
+      selectionType:
         type: string
       src:
         example: 192.168.1.100
@@ -793,6 +1003,8 @@ definitions:
         type: integer
       state:
         example: ESTABLISHED
+        type: string
+      targetIP:
         type: string
       ttl:
         example: 1183
@@ -1316,6 +1528,21 @@ definitions:
         example: true
         type: boolean
     type: object
+  api.FircFlowEdit:
+    properties:
+      confirmed:
+        type: boolean
+      flowId:
+        type: string
+      group:
+        type: string
+      kind:
+        type: string
+      revision:
+        type: string
+      value:
+        type: string
+    type: object
   api.FircStatus:
     properties:
       checkError:
@@ -1351,6 +1578,97 @@ definitions:
         type: boolean
       port:
         type: integer
+    type: object
+  api.FlowEditDTO:
+    properties:
+      confirmed:
+        type: boolean
+      flowId:
+        type: string
+      index:
+        type: integer
+      insert:
+        type: boolean
+      kind:
+        type: string
+      mode:
+        type: string
+      outbound:
+        type: string
+      revision:
+        type: string
+      value:
+        type: string
+    type: object
+  api.FlowEditResponse:
+    properties:
+      data:
+        type: boolean
+      success:
+        type: boolean
+    type: object
+  api.FlowGroup:
+    properties:
+      enable:
+        type: boolean
+      id:
+        type: string
+      interface:
+        items:
+          type: string
+        type: array
+      limited:
+        type: boolean
+      name:
+        type: string
+      revision:
+        type: string
+    type: object
+  api.FlowGroupsResponse:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/api.FlowGroup'
+        type: array
+      success:
+        type: boolean
+    type: object
+  api.FlowOptionsDTO:
+    properties:
+      end:
+        type: integer
+      first:
+        type: integer
+      mode:
+        type: string
+      outbounds:
+        items:
+          type: string
+        type: array
+      revision:
+        type: string
+      rules:
+        items:
+          $ref: '#/definitions/api.FlowRuleDTO'
+        type: array
+    type: object
+  api.FlowOptionsResponse:
+    properties:
+      data:
+        $ref: '#/definitions/api.FlowOptionsDTO'
+      success:
+        type: boolean
+    type: object
+  api.FlowRuleDTO:
+    properties:
+      index:
+        type: integer
+      kind:
+        type: string
+      outbound:
+        type: string
+      sample:
+        type: string
     type: object
   api.ForeignIfaceCandidate:
     properties:
@@ -2842,6 +3160,65 @@ definitions:
         example: Wireguard2
         type: string
     type: object
+  api.RouteEvidenceDTO:
+    properties:
+      id:
+        type: string
+      ifl:
+        type: integer
+      ifw:
+        type: integer
+      mark:
+        type: integer
+      nmark:
+        type: integer
+      replyDst:
+        type: string
+      replyDstPort:
+        type: integer
+      replySrc:
+        type: string
+      replySrcPort:
+        type: integer
+      zone:
+        type: string
+    type: object
+  api.RouteExplanationDTO:
+    properties:
+      addresses:
+        items:
+          type: string
+        type: array
+      dnsAt:
+        type: integer
+      flowId:
+        type: string
+      incomplete:
+        type: boolean
+      start:
+        type: string
+      status:
+        type: string
+      steps:
+        items:
+          $ref: '#/definitions/api.RouteStepDTO'
+        type: array
+      technical:
+        $ref: '#/definitions/api.RouteEvidenceDTO'
+    type: object
+  api.RouteStepDTO:
+    properties:
+      confidence:
+        type: string
+      detail:
+        type: string
+      kind:
+        type: string
+      source:
+        type: string
+      value:
+        type: string
+    type: object
   api.RouterDetails:
     properties:
       architecture:
@@ -3007,6 +3384,33 @@ definitions:
         items:
           $ref: '#/definitions/routesmigrate.RuleResult'
         type: array
+    type: object
+  api.RoutingDTO:
+    properties:
+      active:
+        type: string
+      autoOnly:
+        type: boolean
+      clash:
+        type: string
+      clashReason:
+        type: string
+      configured:
+        type: string
+      dnsReason:
+        type: string
+      firc:
+        type: boolean
+      mixed:
+        type: boolean
+      mode:
+        type: string
+      selection:
+        type: boolean
+      singbox:
+        type: boolean
+      state:
+        type: string
     type: object
   api.RoutingRefreshData:
     properties:
@@ -9486,6 +9890,10 @@ paths:
   /connections:
     delete:
       parameters:
+      - description: Snapshot identity for guarded deletion
+        in: query
+        name: flowId
+        type: string
       - description: source IP
         in: query
         name: src
@@ -9532,6 +9940,122 @@ paths:
       tags:
       - connections
     get:
+      parameters:
+      - description: Hide router services
+        in: query
+        name: hideSystem
+        type: boolean
+      - description: Hide VPN transport
+        in: query
+        name: hideTransport
+        type: boolean
+      - description: Optional monitor or analytics view
+        in: query
+        name: presentation
+        type: string
+      - description: route, client, destination, engine, group, rule, selection or
+          outbound
+        in: query
+        name: dimension
+        type: string
+      - description: count, bytesIn, bytesOut or bytes
+        in: query
+        name: metric
+        type: string
+      - description: Ranking offset, multiple of ten
+        in: query
+        name: rankOffset
+        type: integer
+      - description: Exact Sing-box condition key
+        in: query
+        name: ruleKey
+        type: string
+      - description: Exact Sing-box outbound key
+        in: query
+        name: outboundKey
+        type: string
+      - description: Exact Sing-box selection key
+        in: query
+        name: selectionKey
+        type: string
+      - description: direct, proxy, vpn, local or unknown
+        in: query
+        name: exitType
+        type: string
+      - description: Exact exit key
+        in: query
+        name: routeKey
+        type: string
+      - description: 'Exact dns: or ip: key'
+        in: query
+        name: destinationKey
+        type: string
+      - description: Engine
+        in: query
+        name: engine
+        type: string
+      - description: FIRC group ID
+        in: query
+        name: groupId
+        type: string
+      - description: Ingress mode
+        in: query
+        name: mode
+        type: string
+      - description: Attributed FakeIP only
+        in: query
+        name: onlyFake
+        type: boolean
+      - description: Direct interface only
+        in: query
+        name: onlyDirect
+        type: boolean
+      - description: Include source and route summary
+        in: query
+        name: monitor
+        type: boolean
+      - description: Include up to 50 sources
+        in: query
+        name: clients
+        type: boolean
+      - description: Source offset
+        in: query
+        name: clientOffset
+        type: integer
+      - description: Source catalog query
+        in: query
+        name: clientSearch
+        type: string
+      - description: Exact source key
+        in: query
+        name: clientKey
+        type: string
+      - description: Exact destination address
+        in: query
+        name: dstIP
+        type: string
+      - description: Only verified tunnel flows
+        in: query
+        name: vpn
+        type: boolean
+      - description: Exclude this listener
+        in: query
+        name: hidePanel
+        type: boolean
+      - description: Exclude TIME_WAIT
+        in: query
+        name: hideWait
+        type: boolean
+      - description: Measured positive transfer
+        in: query
+        name: active
+        type: boolean
+      - description: proto, src, dst, iface, state, bytes, bytesIn, bytesOut, packets,
+          rate, inRate, outRate, domain, engine, fircGroup, fakeIp, realIp, rule,
+          selection or outbound
+        in: query
+        name: sortBy
+        type: string
       produces:
       - application/json
       responses:
@@ -9550,6 +10074,48 @@ paths:
       security:
       - CookieAuth: []
       summary: Connections list
+      tags:
+      - connections
+  /connections/explain:
+    get:
+      parameters:
+      - description: Flow identifier from the monitor snapshot
+        in: query
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.ConnectionExplanationEnvelope'
+      summary: Explain a connection route
+      tags:
+      - connections
+  /connections/groups:
+    get:
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.FlowGroupsResponse'
+      tags:
+      - connections
+    post:
+      parameters:
+      - description: Versioned group edit
+        in: body
+        name: edit
+        required: true
+        schema:
+          $ref: '#/definitions/api.FircFlowEdit'
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.FlowEditResponse'
       tags:
       - connections
   /control/restart:
@@ -15461,6 +16027,38 @@ paths:
       security:
       - CookieAuth: []
       summary: Geoip bypass-set status
+      tags:
+      - singbox-router
+  /singbox/router/connection-rule:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.FlowOptionsResponse'
+      summary: Get available Sing-box routing targets
+      tags:
+      - singbox-router
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: FakeIP requires explicit confirmation
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.FlowEditDTO'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.FlowEditResponse'
+      summary: Add a connection target to the active Sing-box profile
       tags:
       - singbox-router
   /singbox/router/desync/probe:

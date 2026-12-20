@@ -21,6 +21,7 @@ import (
 // ── Request DTOs ─────────────────────────────────────────────────
 
 type SingboxRouterHandler struct {
+	FlowGuard       FlowGuard
 	svc             router.Service
 	log             *logging.ScopedLogger
 	deviceProxyRefs tunnelservice.DeviceProxyRefChecker

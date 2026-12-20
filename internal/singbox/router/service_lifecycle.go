@@ -1558,6 +1558,10 @@ func (s *ServiceImpl) GetStatus(ctx context.Context) (Status, error) {
 		// "TPROXY jumps present"). No live DNS query here: that would add
 		// per-poll latency, and the route-presence check is enough once Enable
 		// has finished wiring routes (waitForSingbox already gated on live DNS).
+		// Installed = provisioned dedicated OpkgTun interface owned by fakeip-tun
+		// (mirroring policy-tun): AWGM iptables chains do not describe this mode.
+		fakeIPSt, owned := opkgTunOwned(settings, stateFakeIPTun)
+		installed = owned && fakeIPSt.Provisioned
 		running, _ := s.deps.Singbox.IsRunning()
 		if iface, _, fakeipNet, ok := s.fakeIPReadyInputs(); ok {
 			active = running && tunReadyProbe(iface) && fakeIPPoolRoutePresent(iface, fakeipNet)

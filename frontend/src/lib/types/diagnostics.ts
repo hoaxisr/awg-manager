@@ -140,7 +140,63 @@ export interface DiagEvent {
 // #region Connections viewer
 // ─────────────────────────────────────────────
 
+export interface RouteStep {
+	kind: string;
+	 value?: string;
+	 detail?: string;
+	 source: string;
+	 confidence: string;
+}
+export interface RouteExplanation {
+	flowId: string;
+	status: string;
+	steps: RouteStep[];
+	technical?: {
+		replySrc?: string;
+		replyDst?: string;
+		replySrcPort?: number;
+		replyDstPort?: number;
+		mark: number;
+		nmark: number;
+		ifw?: number;
+		ifl?: number;
+		zone?: string;
+		id?: string;
+	};
+	addresses?: string[];
+	start?: string;
+	incomplete?: boolean;
+	dnsAt?: number;
+}
 export interface ConntrackConnection {
+	flowId?: string; generation?: string; destinationKey?: string; poolRisk?: boolean;
+	engine?: string;
+	mode?: string;
+	domain?: string;
+	ambiguous?:boolean;
+ruleKey?: string;
+ruleLabel?: string;
+outbound?: string;
+outboundKey?: string;
+outboundType?: string;
+selection?: string;
+selectionKey?: string;
+selectionType?: string;
+targetIP?: string;
+exitType?: string;
+groupId?: string;
+	fakeIp?: string;
+	realIp?: string;
+	inRate?: number;
+	outRate?: number;
+	clientKey?: string;
+	origin?: 'system' | 'transport' | 'client' | 'unknown';
+	owner?: string;
+	routeSource?: string;
+	observed?: number;
+	rate?: number | null;
+	counted?: boolean;
+	panel?: boolean;
 	protocol: string;
 	src: string;
 	dst: string;
@@ -152,7 +208,8 @@ export interface ConntrackConnection {
 	bytesIn: number;
 	bytesOut: number;
 	ttl: number;
-	routeClass: 'tunnel' | 'singbox' | 'local' | 'direct';
+	exitKey?:string;
+ routeClass: 'tunnel' | 'singbox' | 'local' | 'direct';
 	interface: string;
 	tunnelId: string;
 	tunnelName: string;
@@ -172,6 +229,8 @@ export interface ConnectionStats {
 }
 
 export interface ConnectionBucketAgg {
+	address?: string;
+	multiple?: boolean;
 	key: string;
 	label?: string;
 	count: number;
@@ -192,7 +251,28 @@ export interface ConnectionsPagination {
 	returned: number;
 }
 
+export interface FlowTotals {count:number;counted:number;bytesIn:number;bytesOut:number}
+export interface FlowRank extends FlowTotals {key:string;label?:string;address?:string;multiple?:boolean;fake?:boolean}
+export interface FlowAnalytics extends FlowTotals {eligible?:number;dimension:string;metric:string;unique:number;offset:number;items:FlowRank[];other?:FlowTotals}
 export interface ConnectionsResponse {
+	monitor?: {
+ scope?:FlowTotals & {sources:number;routes:FlowRank[];other?:FlowTotals};analytics?:FlowAnalytics;
+ sources: number;
+		clients: ConnectionBucketAgg[];
+		engines?: ConnectionBucketAgg[];
+		groups?: ConnectionBucketAgg[];
+routing?: FlowRouting;
+rules?: ConnectionBucketAgg[];
+outbounds?: ConnectionBucketAgg[];
+selections?: ConnectionBucketAgg[];
+		modes?: ConnectionBucketAgg[];
+		matches: number;
+		routes: ConnectionBucketAgg[];
+		interval: number; rateReason?:string;
+		partial?: boolean;
+		accounting: boolean;
+		panel: boolean;
+	};
 	stats: ConnectionStats;
 	tunnels: Record<string, TunnelConnectionInfo>;
 	byTunnel: ConnectionBucketAgg[];
@@ -270,3 +350,16 @@ export type {
 } from '$lib/api/events';
 
 // #endregion
+
+export interface FlowRouting {
+ autoOnly?:boolean;
+ mixed?:boolean;
+ configured: string;
+ active: string;
+ state: string;
+ mode: string;
+ clash: string;clashReason?:string;dnsReason?:string;
+ firc: boolean;
+ singbox: boolean;
+ selection: boolean;
+}

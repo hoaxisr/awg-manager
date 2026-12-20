@@ -6,7 +6,10 @@ import (
 )
 
 type Status struct {
-	Enabled   bool `json:"enabled"`
+	Enabled bool `json:"enabled"`
+	// Installed reports whether the mode's dataplane resource is present:
+	// AWGM iptables chains in tproxy mode, or ownership of the provisioned
+	// dedicated OpkgTun interface in fakeip-tun and policy-tun modes.
 	Installed bool `json:"installed"`
 	// Active reports whether the interception path is actually live: both
 	// AWGM chains exist AND PREROUTING jumps into them. Installed alone only

@@ -47,10 +47,11 @@
 		ip?: string;
 		domain?: string;
 		compact?: boolean;
+		routeCard?: boolean; universal?:boolean;
 		onOpenQuickAdd?: (target: { ip?: string; domain?: string; prefix?: string }) => void;
 	}
 
-	let { ip = '', domain = '', compact = false, onOpenQuickAdd }: Props = $props();
+	let { ip = '', domain = '', compact = false, routeCard = false, universal=false, onOpenQuickAdd }: Props = $props();
 
 	let cleanIp = $derived(ip.trim());
 	let cleanDomain = $derived(domain.trim());
@@ -62,6 +63,7 @@
 	let seqCounter = 0;
 
 	async function runInspect(forceRefresh = false): Promise<void> {
+		const seq = ++seqCounter;
 		const targetIp = cleanIp;
 		const family = detectIpFamily(targetIp);
 		if (!targetIp || family === 'unknown') {
@@ -88,7 +90,6 @@
 			return;
 		}
 
-		const seq = ++seqCounter;
 		loading = true;
 		hasError = false;
 		result = null;
@@ -311,7 +312,7 @@
 							})}
 					>
 						<Plus size={12} aria-hidden="true" />
-						<span>{m.ip_inspect_quick_add_btn().replace(/^\+\s*/, '')}</span>
+						<span>{universal?m.ce_add():routeCard ? m.co_add() : m.ip_inspect_quick_add_btn().replace(/^\+\s*/, '')}</span>
 					</Button>
 				{/if}
 			</div>

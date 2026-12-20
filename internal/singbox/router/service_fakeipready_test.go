@@ -210,3 +210,103 @@ func TestGetStatus_FakeIP_InactiveWhenProcessDown(t *testing.T) {
 		t.Error("Active must be false when sing-box process is down")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// GetStatus.Installed — fakeip-tun without iptables (OpkgTun ownership)
+// ---------------------------------------------------------------------------
+
+func newFakeIPStatusServiceNoIPTables(t *testing.T, store *storage.SettingsStore) *ServiceImpl {
+	t.Helper()
+	singbox := newTestSingbox(t)
+	singbox.isRunningFn = func() (bool, int) { return true, 1234 }
+	return newTestService(t, Deps{
+		Singbox:   singbox,
+		Settings:  store,
+		FakeIPTun: DefaultFakeIPTunParams(),
+		IPTables:  nil,
+	})
+}
+
+func TestGetStatus_FakeIP_InstalledWithoutIPTables_Active(t *testing.T) {
+	svc := newFakeIPStatusServiceNoIPTables(t, newFakeIPSettingsStore(t, 2, true))
+	stubTunReadyProbe(t, func(string) bool { return true })
+	stubFakeIPPoolRoutePresent(t, func(string, netip.Prefix) bool { return true })
+
+	st, err := svc.GetStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if !st.Installed {
+		t.Error("Installed must be true when fakeip-tun owns a provisioned OpkgTun interface (even with IPTables=nil)")
+	}
+	if !st.Active {
+		t.Error("Active must be true when process up + tun carrier + pool route present")
+	}
+}
+
+func TestGetStatus_FakeIP_InstalledWithoutIPTables_NoRoute(t *testing.T) {
+	svc := newFakeIPStatusServiceNoIPTables(t, newFakeIPSettingsStore(t, 2, true))
+	stubTunReadyProbe(t, func(string) bool { return true })
+	stubFakeIPPoolRoutePresent(t, func(string, netip.Prefix) bool { return false })
+
+	st, err := svc.GetStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if !st.Installed {
+		t.Error("Installed must be true when fakeip-tun owns a provisioned OpkgTun interface even without pool route")
+	}
+	if st.Active {
+		t.Error("Active must be false when the fakeip pool auto-route is absent")
+	}
+}
+
+func TestGetStatus_FakeIP_NotInstalledWithoutIPTables_Unprovisioned(t *testing.T) {
+	store := newFakeIPSettingsStore(t, 0, false)
+	if err := store.SetOpkgTunState(&storage.OpkgTunState{
+		Mode:        storage.OpkgTunModeFakeIP,
+		Provisioned: false,
+		Index:       2,
+	}); err != nil {
+		t.Fatalf("SetOpkgTunState: %v", err)
+	}
+	svc := newFakeIPStatusServiceNoIPTables(t, store)
+	stubTunReadyProbe(t, func(string) bool { return true })
+	stubFakeIPPoolRoutePresent(t, func(string, netip.Prefix) bool { return true })
+
+	st, err := svc.GetStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if st.Installed {
+		t.Error("Installed must be false when fakeip-tun OpkgTun is not provisioned")
+	}
+	if st.Active {
+		t.Error("Active must be false when fakeip-tun OpkgTun is not provisioned")
+	}
+}
+
+func TestGetStatus_FakeIP_NotInstalledWithoutIPTables_OwnedByPolicyTun(t *testing.T) {
+	store := newFakeIPSettingsStore(t, 0, false)
+	if err := store.SetOpkgTunState(&storage.OpkgTunState{
+		Mode:        storage.OpkgTunModePolicyTun,
+		Provisioned: true,
+		Index:       2,
+	}); err != nil {
+		t.Fatalf("SetOpkgTunState: %v", err)
+	}
+	svc := newFakeIPStatusServiceNoIPTables(t, store)
+	stubTunReadyProbe(t, func(string) bool { return true })
+	stubFakeIPPoolRoutePresent(t, func(string, netip.Prefix) bool { return true })
+
+	st, err := svc.GetStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if st.Installed {
+		t.Error("Installed must be false in fakeip-tun mode when OpkgTun is owned by policy-tun")
+	}
+	if st.Active {
+		t.Error("Active must be false in fakeip-tun mode when OpkgTun is owned by policy-tun")
+	}
+}

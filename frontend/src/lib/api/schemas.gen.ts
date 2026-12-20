@@ -208,12 +208,62 @@ const api_ConfigSlotsResponse: v.GenericSchema = v.looseObject({
 	slots: v.optional(v.nullable(v.array(v.lazy(() => api_ConfigSlotInfo)))),
 });
 
+const api_ConnAnalyticsDTO: v.GenericSchema = v.looseObject({
+	bytesIn: v.optional(v.nullable(v.number())),
+	bytesOut: v.optional(v.nullable(v.number())),
+	count: v.optional(v.nullable(v.number())),
+	counted: v.optional(v.nullable(v.number())),
+	dimension: v.optional(v.nullable(v.string())),
+	eligible: v.optional(v.nullable(v.number())),
+	items: v.optional(v.nullable(v.array(v.lazy(() => api_ConnRankDTO)))),
+	metric: v.optional(v.nullable(v.string())),
+	offset: v.optional(v.nullable(v.number())),
+	other: v.optional(v.nullable(v.lazy(() => api_ConnTotalsDTO))),
+	unique: v.optional(v.nullable(v.number())),
+});
+
+const api_ConnRankDTO: v.GenericSchema = v.looseObject({
+	address: v.optional(v.nullable(v.string())),
+	bytesIn: v.optional(v.nullable(v.number())),
+	bytesOut: v.optional(v.nullable(v.number())),
+	count: v.optional(v.nullable(v.number())),
+	counted: v.optional(v.nullable(v.number())),
+	fake: v.optional(v.nullable(v.boolean())),
+	key: v.optional(v.nullable(v.string())),
+	label: v.optional(v.nullable(v.string())),
+	multiple: v.optional(v.nullable(v.boolean())),
+});
+
+const api_ConnScopeDTO: v.GenericSchema = v.looseObject({
+	bytesIn: v.optional(v.nullable(v.number())),
+	bytesOut: v.optional(v.nullable(v.number())),
+	count: v.optional(v.nullable(v.number())),
+	counted: v.optional(v.nullable(v.number())),
+	other: v.optional(v.nullable(v.lazy(() => api_ConnTotalsDTO))),
+	routes: v.optional(v.nullable(v.array(v.lazy(() => api_ConnRankDTO)))),
+	sources: v.optional(v.nullable(v.number())),
+});
+
+const api_ConnTotalsDTO: v.GenericSchema = v.looseObject({
+	bytesIn: v.optional(v.nullable(v.number())),
+	bytesOut: v.optional(v.nullable(v.number())),
+	count: v.optional(v.nullable(v.number())),
+	counted: v.optional(v.nullable(v.number())),
+});
+
 const api_ConnectionBucketDTO: v.GenericSchema = v.looseObject({
+	address: v.optional(v.nullable(v.string())),
 	bytesIn: v.optional(v.nullable(v.number())),
 	bytesOut: v.optional(v.nullable(v.number())),
 	count: v.optional(v.nullable(v.number())),
 	key: v.optional(v.nullable(v.string())),
 	label: v.optional(v.nullable(v.string())),
+	multiple: v.optional(v.nullable(v.boolean())),
+});
+
+const api_ConnectionExplanationEnvelope: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => api_RouteExplanationDTO))),
+	success: v.optional(v.nullable(v.boolean())),
 });
 
 const api_ConnectionKillData: v.GenericSchema = v.looseObject({
@@ -223,6 +273,27 @@ const api_ConnectionKillData: v.GenericSchema = v.looseObject({
 const api_ConnectionKillEnvelope: v.GenericSchema = v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_ConnectionKillData))),
 	success: v.optional(v.nullable(v.boolean())),
+});
+
+const api_ConnectionMonitorDTO: v.GenericSchema = v.looseObject({
+	accounting: v.optional(v.nullable(v.boolean())),
+	analytics: v.optional(v.nullable(v.lazy(() => api_ConnAnalyticsDTO))),
+	clients: v.optional(v.nullable(v.array(v.lazy(() => api_ConnectionBucketDTO)))),
+	engines: v.optional(v.nullable(v.array(v.lazy(() => api_ConnectionBucketDTO)))),
+	groups: v.optional(v.nullable(v.array(v.lazy(() => api_ConnectionBucketDTO)))),
+	interval: v.optional(v.nullable(v.number())),
+	matches: v.optional(v.nullable(v.number())),
+	modes: v.optional(v.nullable(v.array(v.lazy(() => api_ConnectionBucketDTO)))),
+	outbounds: v.optional(v.nullable(v.array(v.lazy(() => api_ConnectionBucketDTO)))),
+	panel: v.optional(v.nullable(v.boolean())),
+	partial: v.optional(v.nullable(v.boolean())),
+	rateReason: v.optional(v.nullable(v.string())),
+	routes: v.optional(v.nullable(v.array(v.lazy(() => api_ConnectionBucketDTO)))),
+	routing: v.optional(v.nullable(v.lazy(() => api_RoutingDTO))),
+	rules: v.optional(v.nullable(v.array(v.lazy(() => api_ConnectionBucketDTO)))),
+	scope: v.optional(v.nullable(v.lazy(() => api_ConnScopeDTO))),
+	selections: v.optional(v.nullable(v.array(v.lazy(() => api_ConnectionBucketDTO)))),
+	sources: v.optional(v.nullable(v.number())),
 });
 
 const api_ConnectionProtocolsDTO: v.GenericSchema = v.looseObject({
@@ -246,6 +317,7 @@ const api_ConnectionsData: v.GenericSchema = v.looseObject({
 	byTunnel: v.optional(v.nullable(v.array(v.lazy(() => api_ConnectionBucketDTO)))),
 	connections: v.optional(v.nullable(v.array(v.lazy(() => api_ConntrackConnectionDTO)))),
 	fetchedAt: v.optional(v.nullable(v.string())),
+	monitor: v.optional(v.nullable(v.lazy(() => api_ConnectionMonitorDTO))),
 	pagination: v.optional(v.nullable(v.lazy(() => api_ConnectionsPaginationDTO))),
 	stats: v.optional(v.nullable(v.lazy(() => api_ConnectionStatsDTO))),
 	tunnels: v.optional(v.nullable(v.record(v.string(), v.lazy(() => api_TunnelConnectionInfoDTO)))),
@@ -275,20 +347,53 @@ const api_ConnectivityResultResponse: v.GenericSchema = v.looseObject({
 });
 
 const api_ConntrackConnectionDTO: v.GenericSchema = v.looseObject({
+	ambiguous: v.optional(v.nullable(v.boolean())),
 	bytes: v.optional(v.nullable(v.number())),
 	bytesIn: v.optional(v.nullable(v.number())),
 	bytesOut: v.optional(v.nullable(v.number())),
+	clientKey: v.optional(v.nullable(v.string())),
 	clientMac: v.optional(v.nullable(v.string())),
 	clientName: v.optional(v.nullable(v.string())),
+	counted: v.optional(v.nullable(v.boolean())),
+	destinationKey: v.optional(v.nullable(v.string())),
+	domain: v.optional(v.nullable(v.string())),
 	dst: v.optional(v.nullable(v.string())),
 	dstPort: v.optional(v.nullable(v.number())),
+	engine: v.optional(v.nullable(v.string())),
+	exitKey: v.optional(v.nullable(v.string())),
+	exitType: v.optional(v.nullable(v.string())),
+	fakeIp: v.optional(v.nullable(v.string())),
+	fircGroup: v.optional(v.nullable(v.string())),
+	flowId: v.optional(v.nullable(v.string())),
+	generation: v.optional(v.nullable(v.string())),
+	groupId: v.optional(v.nullable(v.string())),
+	inRate: v.optional(v.nullable(v.number())),
 	interface: v.optional(v.nullable(v.string())),
+	mode: v.optional(v.nullable(v.string())),
+	observed: v.optional(v.nullable(v.number())),
+	origin: v.optional(v.nullable(v.string())),
+	outRate: v.optional(v.nullable(v.number())),
+	outbound: v.optional(v.nullable(v.string())),
+	outboundKey: v.optional(v.nullable(v.string())),
+	outboundType: v.optional(v.nullable(v.string())),
+	owner: v.optional(v.nullable(v.string())),
 	packets: v.optional(v.nullable(v.number())),
+	panel: v.optional(v.nullable(v.boolean())),
+	poolRisk: v.optional(v.nullable(v.boolean())),
 	protocol: v.optional(v.nullable(v.string())),
+	rate: v.optional(v.nullable(v.number())),
+	realIp: v.optional(v.nullable(v.string())),
 	routeClass: v.optional(v.nullable(v.string())),
+	routeSource: v.optional(v.nullable(v.string())),
+	ruleKey: v.optional(v.nullable(v.string())),
+	ruleLabel: v.optional(v.nullable(v.string())),
+	selection: v.optional(v.nullable(v.string())),
+	selectionKey: v.optional(v.nullable(v.string())),
+	selectionType: v.optional(v.nullable(v.string())),
 	src: v.optional(v.nullable(v.string())),
 	srcPort: v.optional(v.nullable(v.number())),
 	state: v.optional(v.nullable(v.string())),
+	targetIP: v.optional(v.nullable(v.string())),
 	ttl: v.optional(v.nullable(v.number())),
 	tunnelId: v.optional(v.nullable(v.string())),
 	tunnelName: v.optional(v.nullable(v.string())),
@@ -466,6 +571,46 @@ const api_FircStatus: v.GenericSchema = v.looseObject({
 const api_FircWebUIStatus: v.GenericSchema = v.looseObject({
 	enabled: v.optional(v.nullable(v.boolean())),
 	port: v.optional(v.nullable(v.number())),
+});
+
+const api_FlowEditResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.boolean())),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
+const api_FlowGroup: v.GenericSchema = v.looseObject({
+	enable: v.optional(v.nullable(v.boolean())),
+	id: v.optional(v.nullable(v.string())),
+	interface: v.optional(v.nullable(v.array(v.string()))),
+	limited: v.optional(v.nullable(v.boolean())),
+	name: v.optional(v.nullable(v.string())),
+	revision: v.optional(v.nullable(v.string())),
+});
+
+const api_FlowGroupsResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.array(v.lazy(() => api_FlowGroup)))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
+const api_FlowOptionsDTO: v.GenericSchema = v.looseObject({
+	end: v.optional(v.nullable(v.number())),
+	first: v.optional(v.nullable(v.number())),
+	mode: v.optional(v.nullable(v.string())),
+	outbounds: v.optional(v.nullable(v.array(v.string()))),
+	revision: v.optional(v.nullable(v.string())),
+	rules: v.optional(v.nullable(v.array(v.lazy(() => api_FlowRuleDTO)))),
+});
+
+const api_FlowOptionsResponse: v.GenericSchema = v.looseObject({
+	data: v.optional(v.nullable(v.lazy(() => api_FlowOptionsDTO))),
+	success: v.optional(v.nullable(v.boolean())),
+});
+
+const api_FlowRuleDTO: v.GenericSchema = v.looseObject({
+	index: v.optional(v.nullable(v.number())),
+	kind: v.optional(v.nullable(v.string())),
+	outbound: v.optional(v.nullable(v.string())),
+	sample: v.optional(v.nullable(v.string())),
 });
 
 const api_ForeignIfaceCandidate: v.GenericSchema = v.looseObject({
@@ -1092,6 +1237,38 @@ const api_RestoreOutcomeDTO: v.GenericSchema = v.looseObject({
 	newName: v.optional(v.nullable(v.string())),
 });
 
+const api_RouteEvidenceDTO: v.GenericSchema = v.looseObject({
+	id: v.optional(v.nullable(v.string())),
+	ifl: v.optional(v.nullable(v.number())),
+	ifw: v.optional(v.nullable(v.number())),
+	mark: v.optional(v.nullable(v.number())),
+	nmark: v.optional(v.nullable(v.number())),
+	replyDst: v.optional(v.nullable(v.string())),
+	replyDstPort: v.optional(v.nullable(v.number())),
+	replySrc: v.optional(v.nullable(v.string())),
+	replySrcPort: v.optional(v.nullable(v.number())),
+	zone: v.optional(v.nullable(v.string())),
+});
+
+const api_RouteExplanationDTO: v.GenericSchema = v.looseObject({
+	addresses: v.optional(v.nullable(v.array(v.string()))),
+	dnsAt: v.optional(v.nullable(v.number())),
+	flowId: v.optional(v.nullable(v.string())),
+	incomplete: v.optional(v.nullable(v.boolean())),
+	start: v.optional(v.nullable(v.string())),
+	status: v.optional(v.nullable(v.string())),
+	steps: v.optional(v.nullable(v.array(v.lazy(() => api_RouteStepDTO)))),
+	technical: v.optional(v.nullable(v.lazy(() => api_RouteEvidenceDTO))),
+});
+
+const api_RouteStepDTO: v.GenericSchema = v.looseObject({
+	confidence: v.optional(v.nullable(v.string())),
+	detail: v.optional(v.nullable(v.string())),
+	kind: v.optional(v.nullable(v.string())),
+	source: v.optional(v.nullable(v.string())),
+	value: v.optional(v.nullable(v.string())),
+});
+
 const api_RouterDetails: v.GenericSchema = v.looseObject({
 	architecture: v.optional(v.nullable(v.string())),
 	bootSlot: v.optional(v.nullable(v.string())),
@@ -1149,6 +1326,21 @@ const api_RoutesMigrationState: v.GenericSchema = v.looseObject({
 	pending: v.optional(v.nullable(v.boolean())),
 	report: v.optional(v.nullable(v.lazy(() => routesmigrate_Report))),
 	rules: v.optional(v.nullable(v.array(v.lazy(() => routesmigrate_RuleResult)))),
+});
+
+const api_RoutingDTO: v.GenericSchema = v.looseObject({
+	active: v.optional(v.nullable(v.string())),
+	autoOnly: v.optional(v.nullable(v.boolean())),
+	clash: v.optional(v.nullable(v.string())),
+	clashReason: v.optional(v.nullable(v.string())),
+	configured: v.optional(v.nullable(v.string())),
+	dnsReason: v.optional(v.nullable(v.string())),
+	firc: v.optional(v.nullable(v.boolean())),
+	mixed: v.optional(v.nullable(v.boolean())),
+	mode: v.optional(v.nullable(v.string())),
+	selection: v.optional(v.nullable(v.boolean())),
+	singbox: v.optional(v.nullable(v.boolean())),
+	state: v.optional(v.nullable(v.string())),
 });
 
 const api_RoutingRefreshData: v.GenericSchema = v.looseObject({
@@ -3217,6 +3409,8 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /boot-status": v.lazy(() => api_BootStatusResponse),
 	"GET /client-routes": v.lazy(() => api_ClientRoutesListResponse),
 	"GET /connections": v.lazy(() => api_ConnectionsResponseEnvelope),
+	"GET /connections/explain": v.lazy(() => api_ConnectionExplanationEnvelope),
+	"GET /connections/groups": v.lazy(() => api_FlowGroupsResponse),
 	"GET /diagnostics/dns-proxy": v.lazy(() => api_DnsProxyInfoEnvelope),
 	"GET /diagnostics/ip-inspect": v.lazy(() => api_IPInspectEnvelope),
 	"GET /diagnostics/status": v.lazy(() => api_DiagnosticsStatusResponse),
@@ -3314,6 +3508,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /singbox/router/bypass-set/status": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_BypassSetStatusData))),
 })]),
+	"GET /singbox/router/connection-rule": v.lazy(() => api_FlowOptionsResponse),
 	"GET /singbox/router/desync/profiles": v.lazy(() => api_SingboxRouterDesyncProfilesResponse),
 	"GET /singbox/router/desync/scan": v.lazy(() => api_SingboxRouterDesyncScanResponse),
 	"GET /singbox/router/desync2/profiles": v.lazy(() => api_SingboxRouterDesync2ProfilesResponse),
@@ -3420,6 +3615,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /client-routes/update": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_ClientRouteDTO))),
 })]),
+	"POST /connections/groups": v.lazy(() => api_FlowEditResponse),
 	"POST /control/restart": v.lazy(() => api_TunnelControlResponse),
 	"POST /control/restart-all": v.lazy(() => api_APIEnvelope),
 	"POST /control/start": v.lazy(() => api_TunnelControlResponse),
@@ -3535,6 +3731,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /singbox/router/bypass-set/install-deps": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_BypassSetStatusData))),
 })]),
+	"POST /singbox/router/connection-rule": v.lazy(() => api_FlowEditResponse),
 	"POST /singbox/router/desync/probe": v.lazy(() => api_SingboxRouterDesyncProbeResponse),
 	"POST /singbox/router/desync/scan": v.lazy(() => api_SingboxRouterDesyncScanResponse),
 	"POST /singbox/router/dns/chain-preset": v.lazy(() => api_OkResponse),

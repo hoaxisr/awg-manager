@@ -5,13 +5,14 @@ import { m } from '$lib/i18n';
 import type { ConntrackConnection, IpInspectResult } from '$lib/types';
 import type { FircGroup } from '$lib/types/firc';
 
-const {
+const { connectionOptions,saveConnectionRule,
 	inspectIpMock,
 	fircGetStatusMock,
 	fircGetGroupsMock,
 	fircAddGroupRuleMock,
 } = vi.hoisted(() => ({
-	inspectIpMock: vi.fn<(ip: string) => Promise<IpInspectResult>>(),
+	connectionOptions:vi.fn(),saveConnectionRule:vi.fn(),
+ inspectIpMock: vi.fn<(ip: string) => Promise<IpInspectResult>>(),
 	fircGetStatusMock: vi.fn(),
 	fircGetGroupsMock: vi.fn<() => Promise<FircGroup[]>>(),
 	fircAddGroupRuleMock: vi.fn(),
@@ -19,7 +20,9 @@ const {
 
 vi.mock('$lib/api/client', () => ({
 	api: {
-		inspectIp: inspectIpMock,
+		connectionOptions,saveConnectionRule,inspectIp: inspectIpMock,
+ explainConnection:async(flowId:string)=>({flowId,status:"snapshot",steps:[]}),
+ flowGroups:fircGetGroupsMock,addFlowGroup:fircAddGroupRuleMock,
 		fircGetStatus: fircGetStatusMock,
 		fircGetGroups: fircGetGroupsMock,
 		fircAddGroupRule: fircAddGroupRuleMock,
@@ -180,7 +183,31 @@ describe('ConnectionDetailsPanel IP inspector integration', () => {
 		cleanup();
 	});
 
-	it('renders IP family badge, snipped FQDN, and triggers IP inspection', async () => {
+	it('passes the raw FakeIP profile and requires confirmation for a domain-only write',async()=>{
+ connectionOptions.mockResolvedValue({mode:'fakeip-tun',revision:'r1',rules:[],first:3,end:3,outbounds:['direct']});
+ saveConnectionRule.mockResolvedValue(true);
+ const conn:ConntrackConnection={
+ flowId:'current',protocol:'tcp',src:'192.168.1.50',srcPort:44333,dst:'198.18.0.5',dstPort:443,engine:'singbox',mode:'fakeip',
+ fakeIp:'198.18.0.5',domain:'example.org',state:'ESTABLISHED',packets:2,bytes:40,bytesIn:10,bytesOut:30,
+ ttl:80,routeClass:'singbox',interface:'opkgtun0',tunnelId:'',tunnelName:'',clientMac:'',clientName:''
+ };
+ render(ConnectionDetailsPanel,{props:{conn,onClose:vi.fn(),onKill:vi.fn(),onFilterClient:vi.fn(),
+ routing:{active:'singbox',configured:'singbox',state:'active',mode:'fakeip-tun',clash:'available',firc:false,singbox:true,selection:false}}});
+ await fireEvent.click(await screen.findByText(m.ce_add()+' · Sing-box'));
+ await screen.findByText(m.ce_new());
+ expect(inspectIpMock).not.toHaveBeenCalled();
+ const [target,dest]=screen.getAllByRole('combobox');
+ expect(target).toHaveValue('domain');
+ expect(Array.from(target.querySelectorAll('option'),o=>o.value)).toEqual(['domain','suffix']);
+ await fireEvent.change(dest,{target:{value:'new'}});
+ await fireEvent.change(screen.getAllByRole('combobox')[2],{target:{value:'direct'}});
+ const submit=screen.getByRole('button',{name:m.ip_inspect_quick_add_submit()});
+ expect(submit).toBeDisabled();
+ await fireEvent.click(screen.getByRole('checkbox'));
+ await fireEvent.click(submit);
+ expect(saveConnectionRule).toHaveBeenCalledWith({flowId:'current',mode:'fakeip-tun',confirmed:true,revision:'r1',index:3,kind:'domain',value:'example.org',outbound:'direct',insert:true});
+ });
+ it('renders IP family badge, snipped FQDN, and triggers IP inspection', async () => {
 		inspectIpMock.mockResolvedValueOnce({
 			ip: '1.1.1.1',
 			family: 'ipv4',
@@ -202,7 +229,7 @@ describe('ConnectionDetailsPanel IP inspector integration', () => {
 			bytesIn: 3072,
 			bytesOut: 1024,
 			ttl: 120,
-			routeClass: 'tunnel',
+			flowId:'current',routeClass: 'tunnel',
 			interface: 'nwg0',
 			tunnelId: 'tun0',
 			tunnelName: 'WG Home',
@@ -211,7 +238,8 @@ describe('ConnectionDetailsPanel IP inspector integration', () => {
 		};
 
 		render(ConnectionDetailsPanel, {
-			props: {
+ props: {
+ routing:{active:'firc',configured:'firc',state:'active',mode:'',clash:'',firc:true,singbox:false,selection:false},
 				conn,
 				onClose: vi.fn(),
 				onKill: vi.fn(),
@@ -219,8 +247,27 @@ describe('ConnectionDetailsPanel IP inspector integration', () => {
 			},
 		});
 
-		expect(screen.getAllByText('IPv4').length).toBeGreaterThanOrEqual(1);
+		expect((await screen.findAllByText('IPv4')).length).toBeGreaterThanOrEqual(1);
 		await waitFor(() => expect(screen.getByText('AS13335')).toBeInTheDocument());
 		expect(screen.getByText('1.1.1.0/24')).toBeInTheDocument();
+		fircGetStatusMock.mockResolvedValue({ state: 'ready',selected:true,running:true });
+		const group = { id: 'net', revision:'ver',name: 'Networks', interface: ['wg0'], enable: true, devices: { allow: [], deny: [] }, rules: [] };
+		fircGetGroupsMock.mockResolvedValue([{ ...group, id: 'dns', interface: 'dns' }, group]);
+		fircAddGroupRuleMock.mockResolvedValue(undefined);
+		await fireEvent.click(screen.getByText(m.ce_add()));
+		const submit = await screen.findByRole('button', { name: m.ip_inspect_quick_add_submit() });
+		await waitFor(()=>expect(screen.getAllByRole('combobox')).toHaveLength(2));
+ const [scope,dest]=screen.getAllByRole('combobox');
+ expect(scope).toHaveValue('host');
+ expect(submit).toBeDisabled();
+ expect(dest.querySelector('option[value="dns"]')).toBeNull();
+ await fireEvent.change(scope,{target:{value:'prefix'}});
+ await fireEvent.change(dest,{target:{value:'net'}});
+ await waitFor(()=>expect(submit).toBeEnabled());
+		expect(screen.getByText(m.co_cidr())).toBeTruthy();
+		expect(fircAddGroupRuleMock).not.toHaveBeenCalled();
+		await fireEvent.click(submit);
+		await waitFor(() => expect(fircAddGroupRuleMock).toHaveBeenCalledWith({flowId:'current',group:'net',revision:'ver',kind:'cidr',value:'1.1.1.0/24',confirmed:false,
+		}));
 	});
 });

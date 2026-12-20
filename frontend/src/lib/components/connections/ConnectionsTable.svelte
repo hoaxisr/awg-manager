@@ -1,29 +1,46 @@
 <script lang="ts">
-	import type { ConntrackConnection, ConnectionsPagination } from '$lib/types';
-	import { formatBytes } from '$lib/utils/format';
+	import { modeName, conditionName } from '$lib/utils/connectionsView';
+	import type { ConntrackConnection as Flow, ConnectionsPagination } from '$lib/types';
 	import { m } from '$lib/i18n';
-	import { Button, Badge } from '$lib/components/ui';
+	import { formatBytes } from '$lib/utils/format';
 	import { X, ChevronRight, ChevronDown } from 'lucide-svelte';
-	import { connKey, routeLabel, routeVariant, normProto, groupConnections, type ConnGroup } from '$lib/utils/connectionsView';
-
+	import {
+		engineName,
+		connKey,
+		groupConnections,
+		labels,
+		defaults,
+		endpoint,
+		canReset,
+		routeName,
+		routeColor,
+		routeKey,
+		originLabel,
+		isRouter,
+		type Group,
+		type Column,
+	} from '$lib/utils/connectionsView';
 	interface Props {
-		connections: ConntrackConnection[];
-		group: 'none' | 'client' | 'host';
+		connections: Flow[];
+		group: Group;
 		pagination: ConnectionsPagination;
 		selectedKey: string | null;
-		sortBy: '' | 'src' | 'dst' | 'bytes';
+		sortBy: Column | '';
 		sortDir: 'asc' | 'desc';
-		onSortChange: (col: 'src' | 'dst' | 'bytes') => void;
+		onSortChange: (col: Column) => void;
 		onPageChange: (offset: number) => void;
 		onSelect: (key: string) => void;
-		onKill: (conn: ConntrackConnection) => void;
+		onKill: (conn: Flow) => void;
 		showSkeleton?: boolean;
+		interval?: number;
+		cols?: Column[];
+		disabled?: boolean;
+		empty?: string;
 	}
-
 	let {
 		connections,
 		group,
-		pagination,
+		pagination: p,
 		selectedKey,
 		sortBy,
 		sortDir,
@@ -32,330 +49,355 @@
 		onSelect,
 		onKill,
 		showSkeleton = false,
+		interval = 0,
+		cols = defaults().cols,
+		disabled = false,
+		empty,
 	}: Props = $props();
-
-	let currentPage = $derived(Math.floor(pagination.offset / pagination.limit) + 1);
-	let totalPages = $derived(Math.ceil(pagination.total / pagination.limit) || 1);
-	let hasPrev = $derived(pagination.offset > 0);
-	let hasNext = $derived(pagination.offset + pagination.limit < pagination.total);
-
-	let collapsed = $state<Record<string, boolean>>({});
-	const groups = $derived<ConnGroup[] | null>(
-		group === 'none' ? null : groupConnections(connections, group),
+	let visible = $derived(
+		cols.filter((k) => k === sortBy || !((group === 'client' && k === 'src') || (group === 'route' && k === 'iface'))),
 	);
-	function toggleGroup(key: string): void {
-		collapsed = { ...collapsed, [key]: !collapsed[key] };
+	let groups = $derived(group === 'none' ? [] : groupConnections(connections, group));
+	let folded = $state<Record<string, boolean>>({});
+	$effect(() => {
+		const keys = groups.map((g) => group + g.key);
+		for (const k in folded) if (!keys.includes(k)) delete folded[k];
+	});
+	function fold(v: boolean) {
+		folded = v ? Object.fromEntries(groups.map((g) => [group + g.key, true])) : {};
 	}
-
-	function stateVariant(state: string): 'success' | 'warning' | 'muted' {
-		if (state === 'ESTABLISHED') return 'success';
-		if (state.startsWith('SYN')) return 'warning';
-		return 'muted';
+	function keyed(rows: Flow[]) {
+		const seen = new Map<string, number>();
+		return rows.map((c) => {
+			const key = c.flowId || connKey(c),
+				i = seen.get(key) ?? 0;
+			seen.set(key, i + 1);
+			return { c, key, id: key + '#' + i };
+		});
 	}
-	function canKill(c: ConntrackConnection): boolean {
-		const p = normProto(c.protocol);
-		return p === 'tcp' || p === 'udp';
+	const sizes = {
+		proto: '68px',
+		dst: 'minmax(145px,2fr)',
+		src: 'minmax(140px,1.5fr)',
+		iface: 'minmax(100px,1.3fr)',
+		state: '108px',
+		bytes: '105px',
+		bytesIn: '100px',
+		bytesOut: '100px',
+		packets: '88px',
+		engine: '130px',
+		domain: '165px',
+		fakeIp: '130px',
+		realIp: '130px',
+		fircGroup: '140px',
+		rule: '190px',
+		outbound: '140px',
+		selection: '140px',
+		inRate: '125px',
+		outRate: '125px',
+		rate: '110px',
+	};
+	let names = $derived(labels());
+	function isProxy(c: Flow) {
+		return ['http', 'mixed', 'socks'].includes(c.mode || '');
+	}
+	function destination(c: Flow) {
+		return isProxy(c) ? c.domain || c.targetIP || m.ce_un() : endpoint(c.dst, c.dstPort);
+	}
+	function listener(c: Flow) {
+		return isProxy(c) ? m.cx_listener() + ' · ' + endpoint(c.dst, c.dstPort) : '';
 	}
 </script>
 
-{#snippet sortHeader(column: 'src' | 'dst' | 'bytes', label: string)}
-	<button type="button" class="th sortable" class:active={sortBy === column} onclick={() => onSortChange(column)}>
-		{label}
-		{#if sortBy === column}<span class="sort-arrow">{sortDir === 'asc' ? '▲' : '▼'}</span>{/if}
-	</button>
-{/snippet}
-
-{#snippet connRow(conn: ConntrackConnection)}
-	{@const key = connKey(conn)}
-	<div
-		class="row"
-		class:tunneled={conn.routeClass === 'tunnel'}
-		class:selected={selectedKey === key}
-		role="button"
-		tabindex="0"
-		onclick={() => onSelect(key)}
-		onkeydown={(e) => {
-			// Enter/пробел на «убить соединение» — нажатие кнопки, а не выбор строки.
-			if (e.target !== e.currentTarget) return;
-			if (e.key === 'Enter' || e.key === ' ') {
-				e.preventDefault();
-				onSelect(key);
-			}
-		}}
-	>
-		<span class="cell c-proto">
-			<span class="proto-badge proto-{normProto(conn.protocol)}">{conn.protocol.toUpperCase()}</span>
-		</span>
-		<span class="cell c-src">
-			<span class="primary">{conn.clientName || conn.src}{#if conn.srcPort > 0}<span class="muted">:{conn.srcPort}</span>{/if}</span>
-			{#if conn.clientName}<span class="secondary mono">{conn.src}</span>{/if}
-		</span>
-		<span class="cell c-dst">
-			<span class="primary mono" title={conn.dst}>
-				{conn.dst}{#if conn.dstPort > 0}<span class="muted">:{conn.dstPort}</span>{/if}
-				{#if conn.fircGroup}
-					<span class="rule-badge" title={m.connections_firc_group()}>
-						<Badge variant="info" size="sm">{conn.fircGroup}</Badge>
-					</span>
-				{/if}
-			</span>
-		</span>
-		<span class="cell c-route">
-			<Badge variant={routeVariant(conn)} size="sm" title={routeLabel(conn)}>{routeLabel(conn)}</Badge>
-		</span>
-		<span class="cell c-state">
-			{#if conn.state}
-				<Badge variant={stateVariant(conn.state)} size="sm">{conn.state}</Badge>
-			{:else}
-				<Badge variant="muted" size="sm">—</Badge>
-			{/if}
-		</span>
-		<span class="cell c-bytes mono">{formatBytes(conn.bytes)}</span>
-		<span class="cell c-kill">
-			{#if canKill(conn)}
-				<button
-					type="button"
+{#snippet rows(items: Flow[])}
+	{#each keyed(items) as { c, key, id } (id)}
+		<div class="row" class:selected={selectedKey === key}>
+			<button
+				type="button"
+				class="open-flow"
+				aria-label={[
+					m.cx_select(),
+					endpoint(c.src, c.srcPort),
+					'→',
+					destination(c),
+					...(isProxy(c) ? ['·', listener(c)] : []),
+				].join(' ')}
+				aria-pressed={selectedKey === key}
+				onclick={() => onSelect(key)}
+			></button>
+			{#each visible as k (k)}
+				<span
+					class={k}
+					data-label={names[k]}
+					title={k === 'rate'
+						? interval
+							? m.cm_interval({ seconds: Math.round(interval) })
+							: m.cm_pending()
+						: undefined}
+					class:num={['bytes', 'bytesIn', 'bytesOut', 'packets', 'rate'].includes(k)}
+				>
+					{#if k === 'proto'}<b class:udp={c.protocol === 'udp'}>{c.protocol.toUpperCase()}</b>
+					{:else if k === 'src'}{originLabel(c)} {endpoint(c.src, c.srcPort)}
+					{:else if k === 'dst'}
+						{#if isProxy(c)}{destination(c)}<small>{listener(c)}</small>
+						{:else}{destination(c)}{#if c.domain && !visible.includes('domain')}<small>{c.domain}</small
+								>{/if}{/if}
+						{#if !visible.includes('src') && isRouter(c)}<small>{originLabel(c)}</small
+							>{/if}{#if group === 'client'}<small> ← {endpoint(c.src, c.srcPort)}</small>{/if}
+						{#if c.fircGroup && !visible.includes('fircGroup')}<small class="firc">{c.fircGroup}</small>{/if}
+					{:else if k === 'iface'}<i style:background={routeColor(routeKey(c))}></i>{routeName(
+							routeKey(c),
+							c.outbound || c.tunnelName,
+						)}{#if c.interface && c.interface !== routeName(routeKey(c), c.outbound || c.tunnelName)}<small
+								title={c.routeSource === 'router_route' ? m.co_route() : undefined}
+								>{c.routeSource === 'router_route' ? '≈ ' : ''}{c.interface}</small
+							>{/if}
+						{#if c.ruleLabel && !visible.includes('rule')}<small>{conditionName(c.ruleLabel)}</small
+							>{/if}{:else if k === 'state'}<span class:ok={c.state === 'ESTABLISHED'}>{c.state || '—'}</span>
+					{:else if k === 'engine'}{engineName(c.engine || 'unknown')}{#if c.mode}<small>{modeName(c.mode)}</small>{/if}
+					{:else if k === 'rule'}{conditionName(c.ruleLabel)}
+					{:else if k === 'selection' || k === 'outbound'}{c[k] || '—'}
+					{:else if k === 'fircGroup' || k === 'domain' || k === 'fakeIp' || k === 'realIp'}{c[k] || '—'}
+					{:else if k === 'inRate' || k === 'outRate'}{c[k] == null ? '—' : formatBytes(c[k] ?? 0) + m.cm_sec()}
+					{:else if k === 'packets'}{c.counted === false ? '—' : c.packets}
+					{:else if k === 'rate'}{c.rate == null ? '—' : formatBytes(c.rate) + m.cm_sec()}
+					{:else}{c.counted === false ? '—' : formatBytes(c[k])}{/if}
+				</span>
+			{/each}
+			{#if canReset(c)}<button
 					class="kill-btn"
-					title={m.connections_kill_connection()}
-					aria-label={m.connections_kill_connection()}
+					{disabled}
+					title={m.connections_kill()}
+					aria-label={m.connections_kill()}
 					onclick={(e) => {
 						e.stopPropagation();
-						onKill(conn);
-					}}
-				>
-					<X size={13} aria-hidden="true" />
-				</button>
-			{/if}
-		</span>
-	</div>
+						onKill(c);
+					}}><X size={14} /></button
+				>{/if}
+		</div>
+	{/each}
 {/snippet}
-
-<div class="conn-grid">
-	<div class="thead">
-		<span class="th">{m.connections_col_proto()}</span>
-		{@render sortHeader('src', m.connections_col_source())}
-		{@render sortHeader('dst', m.connections_col_dst())}
-		<span class="th">{m.connections_col_route()}</span>
-		<span class="th">{m.connections_col_state()}</span>
-		{@render sortHeader('bytes', m.connections_col_traffic())}
-		<span class="th"></span>
-	</div>
-	<!-- Ключ each ОБЯЗАН включать индекс: connKey не уникален для icmp
-	     (порты 0, id не парсим) — иначе each_key_duplicate на живых данных. -->
-	{#if groups}
-		{#each groups as g (g.key)}
-			<button type="button" class="group-head" onclick={() => toggleGroup(g.key)}>
-				<span class="chev">
-					{#if collapsed[g.key]}<ChevronRight size={13} aria-hidden="true" />{:else}<ChevronDown size={13} aria-hidden="true" />{/if}
-				</span>
-				<span class="g-name">{g.name}</span>
-				{#if g.sub}<span class="g-sub mono">{g.sub}</span>{/if}
-				<span class="g-agg mono">{g.conns.length} conn · ↑{formatBytes(g.bytesOut)} · ↓{formatBytes(g.bytesIn)}</span>
-			</button>
-			{#if !collapsed[g.key]}
-				{#each g.conns as conn, i (connKey(conn) + '#' + i)}
-					{@render connRow(conn)}
-				{/each}
-			{/if}
-		{/each}
+{#snippet pager()}
+	{#if p.total > p.limit}
+		<div class="cm-line">
+			<button disabled={!p.offset} onclick={() => onPageChange(Math.max(0, p.offset - p.limit))}
+				>← {m.common_back()}</button
+			>
+			{m.connections_page({ page: Math.floor(p.offset / p.limit) + 1, pages: Math.ceil(p.total / p.limit) })}
+			<button disabled={p.offset + p.limit >= p.total} onclick={() => onPageChange(p.offset + p.limit)}
+				>{m.connections_next()} →</button
+			>
+		</div>
+	{/if}
+{/snippet}
+<div class="cm-card gridbox">
+	{#if showSkeleton}<div class="cm-table-placeholder" role="status">
+			{m.cm_loading()}{#each [1, 2, 3, 4] as n}<div class="skel" style:width={100 - n * 6 + '%'}></div>{/each}
+		</div>
+	{:else if !connections.length}<div class="cm-table-placeholder">{empty ?? m.connections_empty()}</div>
 	{:else}
-		{#each connections as conn, i (connKey(conn) + '#' + i)}
-			{@render connRow(conn)}
-		{/each}
-	{/if}
-	{#if showSkeleton && connections.length === 0}
-		{#each [0, 1, 2] as i (i)}
-			<div class="row row-skel" aria-hidden="true">
-				{#each ['40%', '60%', '70%', '50%', '55%', '45%', '0'] as w, ci (ci)}
-					<span class="cell"><span class="skeleton cell-skel" style:width={w}></span></span>
-				{/each}
+		<div class="cm-line">
+			{@render pager()}
+			{#if groups.length}<button class="cm-push" onclick={() => fold(!Object.keys(folded).length)}
+					>{Object.keys(folded).length ? m.cm_unfold() : m.cm_fold()}</button
+				>{/if}
+		</div>
+		<div class="scroll" style:--grid={visible.map((k) => sizes[k]).join(' ') + ' 32px'}>
+			<div class="inner">
+				<div class="heads">
+					{#each visible as k (k)}<button onclick={() => onSortChange(k)}
+							>{names[k]} {k === sortBy ? (sortDir === 'asc' ? '↑' : '↓') : ''}</button
+						>{/each}
+				</div>
+				{#if group === 'none'}{@render rows(connections)}
+				{:else}
+					{#each groups as g (g.key)}
+						{@const k = group + g.key}
+						<button
+							class="gh"
+							aria-expanded={!folded[k]}
+							onclick={() => {
+								if (folded[k]) delete folded[k];
+								else folded[k] = true;
+							}}
+						>
+							{#if folded[k]}<ChevronRight size={14} />{:else}<ChevronDown size={14} />{/if}
+							<strong>{g.name}</strong> <small>{g.sub}</small> · {g.conns.length}
+							{#if g.conns.some((c) => c.counted === false) && g.conns.some((c) => c.counted)}<small
+									>{m.cx_mixed()}</small
+								>{/if}
+							<small class="cm-push"
+								>{g.conns.every((c) => c.counted === false)
+									? '—'
+									: '↓ ' + formatBytes(g.bytesIn) + '  ↑ ' + formatBytes(g.bytesOut)}</small
+							>
+						</button>
+						{#if !folded[k]}{@render rows(g.conns)}{/if}
+					{/each}
+				{/if}
 			</div>
-		{/each}
-	{/if}
-	{#if !showSkeleton && connections.length === 0}
-		<div class="empty">{m.connections_empty()}</div>
+		</div>
+		{@render pager()}
 	{/if}
 </div>
 
-{#if totalPages > 1}
-	<div class="pagination">
-		<span>{m.connections_page({ page: currentPage, pages: totalPages })}</span>
-		<div class="pagination-btns">
-			<Button variant="ghost" size="sm" disabled={!hasPrev} onclick={() => onPageChange(Math.max(0, pagination.offset - pagination.limit))}>&larr; {m.common_back()}</Button>
-			<Button variant="ghost" size="sm" disabled={!hasNext} onclick={() => onPageChange(pagination.offset + pagination.limit)}>{m.connections_next()} &rarr;</Button>
-		</div>
-	</div>
-{/if}
-
 <style>
-	.conn-grid {
-		font-size: 0.75rem;
-		border: 1px solid var(--color-border);
-		border-radius: 6px;
-		/* НЕ ставить overflow: hidden — он делает контейнер якорем прилипания
-		   и убивает sticky-заголовок (handoff §8). Скругление — на .thead. */
+	.gridbox {
+		padding: 0;
+		overflow: hidden;
 	}
-	.thead,
-	.row {
-		display: grid;
-		/* Маршрут — имя туннеля произвольной длины: колонка растёт за счёт
-		   избытка у источника/назначения, остаток режется многоточием (#643). */
-		grid-template-columns: 52px 1.1fr 1.3fr minmax(96px, 0.45fr) 104px 80px 30px;
-		align-items: center;
-		border-bottom: 1px solid var(--color-border);
+	.gridbox > .cm-line:not(:empty) {
+		padding: 6px 10px;
 	}
-	.thead {
-		position: sticky;
-		top: 0;
-		z-index: 2;
-		background: var(--color-bg-secondary);
-		border-radius: 6px 6px 0 0;
+	.scroll {
+		overflow: auto;
 	}
-	.th {
-		all: unset;
-		box-sizing: border-box;
-		padding: 0.5rem 0.625rem;
-		color: var(--color-text-muted);
-		font-weight: 500;
-		font-size: 0.8125rem;
-		white-space: nowrap;
-	}
-	.sortable { cursor: pointer; user-select: none; }
-	.sortable:hover,
-	.sortable.active { color: var(--color-accent); }
-	.sort-arrow { font-size: 0.6rem; margin-left: 0.25rem; }
-	.group-head {
-		all: unset;
-		box-sizing: border-box;
-		display: flex;
-		align-items: center;
-		gap: 8px;
+	.inner {
 		width: 100%;
-		padding: 7px 12px;
-		background: var(--color-bg-tertiary);
-		border-bottom: 1px solid var(--color-border);
-		cursor: pointer;
+		min-width: min-content;
+	}
+	.row,
+	.heads {
+		display: grid;
+		grid-template-columns: var(--grid);
+		align-items: center;
+		padding: 5px 10px;
+		gap: 6px;
 		font-size: 12px;
 	}
-	.group-head:hover { background: var(--color-bg-hover); }
-	.chev { display: inline-flex; color: var(--color-text-muted); }
-	.g-name { font-weight: 600; }
-	.g-sub {
-		color: var(--color-text-muted);
-		font-size: 10px;
-		overflow: hidden;
-		text-overflow: ellipsis;
+	.row {
+		border-top: 1px solid var(--color-border);
+		cursor: pointer;
+		min-height: 39px;
 	}
-	.g-agg {
-		margin-left: auto;
-		font-size: 11px;
-		color: var(--color-text-secondary);
-		white-space: nowrap;
+	.row:hover,
+	.row.selected {
+		background: var(--color-bg-hover);
 	}
-	.cell {
-		padding: 0.4375rem 0.625rem;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+	.row {
+		position: relative;
 	}
-	.row { cursor: pointer; }
-	.row:hover { background: var(--color-bg-hover); }
-	.row.tunneled { background: var(--color-tunneled-row); }
-	.row.selected { background: color-mix(in srgb, var(--color-accent) 12%, transparent); }
-	.row:last-child { border-bottom: none; }
-	.mono { font-family: var(--font-mono); font-size: 0.6875rem; }
-	.muted { color: var(--color-text-muted); }
-	.primary { display: block; overflow: hidden; text-overflow: ellipsis; }
-	.secondary {
-		display: block;
-		margin-top: 1px;
-		font-size: 0.625rem;
-		color: var(--color-text-muted);
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	.proto-badge {
-		font-family: var(--font-mono);
-		font-size: 10px;
-		padding: 1px 5px;
-		border-radius: 4px;
-	}
-	.proto-tcp { background: var(--color-accent-tint); color: var(--color-accent); }
-	.proto-udp { background: var(--color-warning-tint); color: var(--color-warning); }
-	.proto-icmp { background: var(--color-info-tint); color: var(--color-info); }
-	.rule-badge { margin-left: 0.25rem; }
-	.c-bytes { text-align: right; font-variant-numeric: tabular-nums; }
-	/* Бейдж — не текстовый узел, поэтому ellipsis у .cell на него не действует:
-	   без своего overflow имя туннеля обрезалось рубленым краем (#643).
-	   inline-block вместо inline-flex — text-overflow во flex не работает. */
-	.c-route :global(.badge) {
-		display: inline-block;
-		max-width: 100%;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		vertical-align: middle;
-	}
-	.kill-btn {
-		all: unset;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 20px;
-		height: 20px;
-		border-radius: 4px;
-		color: var(--color-text-muted);
+	.row .open-flow {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		padding: 0;
+		border: 0;
+		background: transparent;
 		cursor: pointer;
 	}
-	.kill-btn:hover {
+	.row .kill-btn {
+		position: relative;
+		z-index: 1;
+	}
+	.row:focus-within {
+		outline: 2px solid var(--color-accent);
+		outline-offset: -2px;
+	}
+	.row > span,
+	.gh strong {
+		overflow-wrap: anywhere;
+		min-width: 0;
+	}
+	.row small {
+		display: block;
+	}
+	.row .firc,
+	.bytesIn {
+		color: var(--color-accent);
+	}
+	.row b {
+		color: var(--color-accent);
+		font-size: 10px;
+		background: var(--color-accent-tint);
+		padding: 3px 5px;
+		border-radius: 4px;
+	}
+	.row .udp {
+		color: var(--color-warning);
+		background: var(--color-warning-tint);
+	}
+	.ok,
+	.bytesOut {
+		color: var(--color-success);
+	}
+	.state {
+		font-size: 11px;
+	}
+	.num {
+		font-variant-numeric: tabular-nums;
+	}
+	.heads button,
+	.row .kill-btn,
+	.inner .gh {
+		border: none;
+		background: none;
+		padding: 0;
+		justify-content: flex-start;
+		font-size: 12px;
+	}
+	.row .kill-btn {
+		justify-content: center;
+		color: var(--color-text-muted);
+	}
+	.row .kill-btn:hover {
 		color: var(--color-error);
-		background: color-mix(in srgb, var(--color-error) 12%, transparent);
 	}
-	.row-skel { cursor: default; }
-	.row-skel:hover { background: transparent; }
-	/* Фон/анимация — общий .skeleton (app.css); локально только размеры:
-	   бар — inline-элемент внутри .cell, block из .skeleton его схлопнул бы. */
-	.cell-skel {
-		display: inline-block;
-		height: 0.6875rem;
-		max-width: 100%;
+	.inner .gh {
+		width: 100%;
+		padding: 7px 12px;
+		border-radius: 0;
+		text-align: left;
+		background: var(--color-bg-tertiary);
+		flex-wrap: wrap;
 	}
-	.empty {
-		padding: 16px;
+	.skel {
+		height: 20px;
+		margin-top: 12px;
+		background: var(--color-bg-tertiary);
+		border-radius: 3px;
+	}
+	.cm-table-placeholder {
+		padding: 38px;
 		text-align: center;
-		color: var(--color-text-muted);
 	}
-	.pagination {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		margin-top: 0.75rem;
-		font-size: 0.75rem;
-		color: var(--color-text-muted);
-	}
-	.pagination-btns { display: flex; gap: 0.375rem; }
-
-	/* Мобильная раскладка (<760px): карточка-строка через grid-areas */
-	@media (max-width: 760px) {
-		.thead { display: none; }
-		.row {
-			grid-template-columns: 52px minmax(0, 1fr) auto;
-			grid-template-areas:
-				'proto src bytes'
-				'proto dst bytes'
-				'proto route kill';
-			row-gap: 2px;
-			padding: 6px 0;
-			min-height: 44px;
+	@media (max-width: 700px) {
+		.heads {
+			display: none;
 		}
-		.c-proto { grid-area: proto; }
-		.c-src { grid-area: src; }
-		.c-dst { grid-area: dst; }
-		.c-route { grid-area: route; }
-		.c-bytes { grid-area: bytes; align-self: start; }
-		.c-kill { grid-area: kill; justify-self: end; }
-		.c-state { display: none; }
-		.cell { padding: 0 0.625rem 0 0; }
-		.c-proto { padding-left: 0.625rem; }
+		.inner {
+			min-width: 0;
+		}
+		.row {
+			display: flex;
+			flex-wrap: wrap;
+			position: relative;
+			padding: 12px 40px 12px 12px;
+			gap: 8px 12px;
+		}
+		.row .dst,
+		.row .src {
+			width: 100%;
+		}
+		.row .kill-btn {
+			position: absolute;
+			right: 4px;
+			top: 6px;
+			width: 32px;
+		}
+		.row > span:not(.src):not(.dst):not(.bytesIn):not(.bytesOut)::before {
+			content: attr(data-label) ' · ';
+			opacity: 0.72;
+		}
+		.bytesIn:before {
+			content: '↓ ';
+		}
+		.bytesOut:before {
+			content: '↑ ';
+		}
+		.gh small {
+			font-size: 10px;
+		}
 	}
 </style>

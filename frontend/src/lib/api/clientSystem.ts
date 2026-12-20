@@ -469,17 +469,54 @@ export class SystemClient extends TunnelsClient {
 	// #region Connections — conntrack viewer
 	// ─────────────────────────────────────────────
 
-	async getConnections(params: {
+	async explainConnection(id: string, signal: AbortSignal){
+		return this.request<import('$lib/types').RouteExplanation>('/connections/explain?id=' + encodeURIComponent(id), { signal });
+	}
+
+	async flowGroups(){return this.request<{id:string;name:string;interface:string[];enable:boolean;limited:boolean;revision:string}[]>('/connections/groups')}
+ async addFlowGroup(body:{flowId:string;group:string;revision:string;kind:string;value:string;confirmed:boolean}){return this.request<boolean>('/connections/groups',{method:'POST',body:JSON.stringify(body)})}
+ async connectionOptions(){
+ return this.request<{mode:string;revision:string;first:number;end:number;outbounds:string[];rules:{index:number;sample:string;kind:string;outbound:string}[]}>('/singbox/router/connection-rule');
+}
+async saveConnectionRule(body:{flowId:string;mode:string;confirmed:boolean;revision:string;index:number;insert:boolean;kind:string;value:string;outbound:string}){
+ return this.request<boolean>('/singbox/router/connection-rule',{method:'POST',body:JSON.stringify(body)});
+}
+async getConnections(params: {
+		hideSystem?: boolean;
+		hideTransport?: boolean;
+ presentation?:'monitor'|'analytics';dimension?:string;metric?:string;rankOffset?:number;routeKey?:string;destinationKey?:string;
+		engine?: string;
+		mode?: string;
+		groupId?: string;ruleKey?:string;selectionKey?:string;outboundKey?:string;exitType?:string;
+		onlyFake?: boolean;
+		onlyDirect?: boolean;
+		monitor?: boolean;
+		clients?: boolean;
+		clientKey?: string;
+		clientOffset?: number;
+		clientSearch?: string;
+		dstIP?: string;
+		vpn?: boolean;
+		hideWait?: boolean;
+		hidePanel?: boolean;
+		active?: boolean;
 		tunnel?: string;
 		protocol?: string;
 		state?: string;
 		search?: string;
 		offset?: number;
 		limit?: number;
-		sortBy?: 'proto' | 'src' | 'dst' | 'iface' | 'state' | 'bytes';
+		sortBy?: 'proto' | 'src' | 'dst' | 'iface' | 'state' | 'bytes' | 'bytesIn' | 'bytesOut' | 'packets' | 'rate'|'inRate'|'outRate'|'engine'|'domain'|'fakeIp'|'realIp'|'fircGroup'|'rule'|'selection'|'outbound';
 		sortDir?: 'asc' | 'desc';
-	} = {}): Promise<ConnectionsResponse> {
+	} = {}, signal?: AbortSignal): Promise<ConnectionsResponse> {
 		const sp = new URLSearchParams();
+		for (const key of [
+			'hideSystem','hideTransport','presentation','dimension','metric','rankOffset','routeKey','destinationKey',
+ 'engine','mode','groupId','ruleKey','outboundKey','selectionKey','exitType','onlyFake','onlyDirect','monitor', 'clients', 'clientKey', 'clientSearch', 'clientOffset',
+			'dstIP', 'vpn', 'hidePanel', 'hideWait', 'active',
+		] as const) {
+			if (params[key]) sp.set(key, String(params[key]));
+		}
 		if (params.tunnel && params.tunnel !== 'all') sp.set('tunnel', params.tunnel);
 		if (params.protocol && params.protocol !== 'all') sp.set('protocol', params.protocol);
 		if (params.state && params.state !== 'all') sp.set('state', params.state);
@@ -489,11 +526,12 @@ export class SystemClient extends TunnelsClient {
 		if (params.sortBy) sp.set('sortBy', params.sortBy);
 		if (params.sortDir) sp.set('sortDir', params.sortDir);
 		const qs = sp.toString();
-		return this.request<ConnectionsResponse>(`/connections${qs ? '?' + qs : ''}`);
+		return this.request<ConnectionsResponse>(`/connections${qs ? '?' + qs : ''}`, { signal });
 	}
 
 	/** Сброс conntrack-записи. true = удалено (или уже истекло), false = ошибка. */
 	async killConnection(c: {
+ flowId?:string;
 		src: string;
 		dst: string;
 		srcPort: number;
@@ -508,7 +546,7 @@ export class SystemClient extends TunnelsClient {
 			protocol: c.protocol,
 		});
 		try {
-			await this.request(`/connections?${sp}`, { method: 'DELETE' });
+			if(c.flowId) sp.set('flowId',c.flowId);await this.request(`/connections?${sp}`, { method: 'DELETE' });
 			return true;
 		} catch {
 			return false;

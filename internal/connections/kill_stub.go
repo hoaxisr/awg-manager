@@ -6,6 +6,8 @@ import "errors"
 
 // KillParams identifies a conntrack entry by its original-direction 5-tuple.
 type KillParams struct {
+	Zone     uint16
+	ID       uint32
 	Src      string
 	Dst      string
 	SrcPort  int

@@ -218,6 +218,98 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	if s.connectionsFircGroups != nil {
 		h.connectionsService.SetFircGroupsProvider(s.connectionsFircGroups)
 	}
+	providers := connections.Providers{Firc: s.fircReader}
+	if p, ok := s.fircReader.(interface {
+		Pools(context.Context) ([]string, error)
+	}); ok {
+		providers.Pools = p.Pools
+	}
+	if s.settings != nil {
+		providers.Runtime = func(ctx context.Context) connections.Routing {
+			st, err := s.settings.Get()
+			v := connections.Routing{State: "unavailable"}
+			if err != nil || st == nil {
+				return v
+			}
+			cfg := st.SingboxRouter
+			v.Configured = "singbox"
+			v.Mode = cfg.RoutingMode
+			if v.Mode == "" {
+				v.Mode = "tproxy"
+			}
+			if cfg.RoutingEngine == "firc" {
+				v.Configured = "firc"
+				v.Mode = ""
+			} else if !cfg.Enabled {
+				v.State = "off"
+			}
+			ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			defer cancel()
+			if v.Configured == "firc" && s.fircPkgHandler != nil {
+				if f, e := s.fircPkgHandler.Status(ctx); e == nil {
+					v.State = "stopped"
+					if f.Conflict {
+						v.State = "conflict"
+					} else if f.Selected && f.Running && f.State == "ready" {
+						v.Active = "firc"
+						v.State = "active"
+					}
+				}
+			}
+			if s.singboxRouterHandler != nil {
+				svc := s.singboxRouterHandler.Service()
+				if v.Configured == "singbox" && cfg.Enabled && s.singboxOp != nil {
+					if sb, e := svc.GetStatus(ctx); e == nil && sb.RoutingEngine != "firc" && sb.Enabled {
+						v.State = "stopped"
+						if running, _ := s.singboxOp.IsRunning(); sb.Active && running {
+							v.Active = "singbox"
+							v.State = "active"
+						}
+					}
+				}
+				if x, ok := svc.(interface {
+					FlowTypes(string) map[string]string
+				}); ok && s.singboxOp != nil {
+					if running, _ := s.singboxOp.IsRunning(); running {
+						v.Types = x.FlowTypes(v.Mode)
+					}
+				}
+			}
+
+			return v
+		}
+		providers.OwnedTun = func() (string, string, string) {
+			st, err := s.settings.Get()
+			if err != nil || st == nil || !st.SingboxRouter.Enabled || st.SingboxRouter.RoutingEngine == "firc" {
+				return "", "", ""
+			}
+			cfg := st.SingboxRouter
+			if t := st.OpkgTun; t != nil && t.Provisioned && t.Mode == cfg.RoutingMode {
+				return fmt.Sprintf("opkgtun%d", t.Index), t.Mode, cfg.PolicyName
+			}
+			return "", cfg.RoutingMode, cfg.PolicyName
+		}
+		providers.Settings = func() (string, string, []string) {
+			st, err := s.settings.Get()
+			if err != nil || st == nil {
+				return "", "", nil
+			}
+			cfg := st.SingboxRouter
+			return cfg.RoutingEngine, cfg.RoutingMode, []string{cfg.FakeIPPool4, cfg.FakeIPPool6}
+		}
+	}
+	if s.singboxOp != nil {
+		providers.Clash = func(ctx context.Context) ([]singbox.ClashConnection, error) {
+			if running, _ := s.singboxOp.IsRunning(); !running {
+				return nil, nil
+			}
+			if clash := s.singboxOp.Clash(); clash != nil {
+				return clash.GetConnectionsContext(ctx)
+			}
+			return nil, nil
+		}
+	}
+	h.connectionsService.SetProviders(providers)
 	h.connectionsHandler = api.NewConnectionsHandler(h.connectionsService)
 
 	h.signatureHandler = api.NewSignatureHandler()
@@ -841,10 +933,35 @@ func (s *Server) registerDiagnosticsRoutes(mux *http.ServeMux, h *routeHandlers)
 	}
 
 	// On-demand IP inspector (PTR + Team Cymru DNS ASN/BGP prefix)
-	ipInspectHandler := api.NewIPInspectHandler(ipinspect.NewService())
+	inspector := ipinspect.NewService()
+	ipInspectHandler := api.NewIPInspectHandler(inspector)
+	guard := func(id, engine, kind, value string) bool {
+		return h.connectionsService.RuleTarget(id, engine, kind, value, inspector.VerifiedPrefix)
+	}
+	if s.singboxRouterHandler != nil {
+		s.singboxRouterHandler.FlowGuard = guard
+	}
+	{
+		store, _ := s.fircReader.(api.FircFlowStore)
+		groups := &api.FircFlowHandler{Store: store, Guard: guard, Active: func(ctx context.Context) bool {
+			if store == nil || s.fircPkgHandler == nil {
+				return false
+			}
+			f, err := s.fircPkgHandler.Status(ctx)
+			return err == nil && f.Selected && f.Running && f.State == "ready" && !f.Conflict
+		}}
+		mux.HandleFunc("/api/connections/groups", h.guarded(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				groups.List(w, r)
+			} else {
+				groups.Save(w, r)
+			}
+		}))
+	}
 	mux.HandleFunc("/api/diagnostics/ip-inspect", h.guarded(ipInspectHandler.Get))
 
 	// Connections viewer (protected)
+	mux.HandleFunc("/api/connections/explain", h.guarded(h.connectionsHandler.Explain))
 	mux.HandleFunc("/api/connections", h.guarded(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			h.connectionsHandler.Kill(w, r)
@@ -1026,6 +1143,13 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 
 	if s.singboxRouterHandler != nil {
 		rh := s.singboxRouterHandler
+		mux.HandleFunc("/api/singbox/router/connection-rule", h.guarded(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				rh.GetConnectionRule(w, r)
+			} else {
+				rh.PostConnectionRule(w, r)
+			}
+		}))
 		mux.HandleFunc("/api/singbox/router/status", h.guarded(rh.GetStatus))
 		mux.HandleFunc("/api/singbox/router/mode", h.guarded(rh.SwitchMode))
 		mux.HandleFunc("/api/singbox/router/settings", h.guarded(func(w http.ResponseWriter, r *http.Request) {

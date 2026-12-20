@@ -9,6 +9,8 @@ import (
 // validSortColumns is the whitelist of accepted SortBy values. Anything else
 // is silently ignored by applySort (no-op, preserve conntrack order).
 var validSortColumns = map[string]bool{
+	"engine": true, "domain": true, "rule": true, "outbound": true, "selection": true, "fircGroup": true, "fakeIp": true, "realIp": true, "inRate": true, "outRate": true,
+	"bytesIn": true, "bytesOut": true, "rate": true, "packets": true,
 	"proto": true,
 	"src":   true,
 	"dst":   true,
@@ -27,13 +29,37 @@ func applySort(conns []Connection, sortBy, sortDir string) {
 	if !validSortColumns[sortBy] {
 		return
 	}
+	idx := make([]int, len(conns))
+	for i := range idx {
+		idx[i] = i
+	}
+	sortIndices(conns, idx, sortBy, sortDir)
+	copy(conns, materialize(conns, idx, ListParams{}))
+}
+func sortIndices(conns []Connection, idx []int, sortBy, sortDir string) {
+	if !validSortColumns[sortBy] {
+		return
+	}
 	desc := sortDir == "desc"
 	less := lessFor(sortBy)
-	sort.SliceStable(conns, func(i, j int) bool {
-		if desc {
-			return less(conns[j], conns[i])
+	sort.SliceStable(idx, func(i, j int) bool {
+		if (sortBy == "rate" || sortBy == "inRate" || sortBy == "outRate") && (conns[idx[i]].Rate == nil || conns[idx[j]].Rate == nil) {
+			return conns[idx[i]].Rate != nil
 		}
-		return less(conns[i], conns[j])
+		if (sortBy == "rule" || sortBy == "selection" || sortBy == "outbound") && !less(conns[idx[i]], conns[idx[j]]) && !less(conns[idx[j]], conns[idx[i]]) {
+			a, b := conns[idx[i]], conns[idx[j]]
+			if a.Src != b.Src || a.SrcPort != b.SrcPort {
+				return ipPortLess(a.Src, a.SrcPort, b.Src, b.SrcPort)
+			}
+			if a.Dst != b.Dst || a.DstPort != b.DstPort {
+				return ipPortLess(a.Dst, a.DstPort, b.Dst, b.DstPort)
+			}
+			return a.Protocol < b.Protocol
+		}
+		if desc {
+			return less(conns[idx[j]], conns[idx[i]])
+		}
+		return less(conns[idx[i]], conns[idx[j]])
 	})
 }
 
@@ -47,7 +73,35 @@ func lessFor(col string) func(a, b Connection) bool {
 	case "state":
 		return func(a, b Connection) bool { return a.State < b.State }
 	case "iface":
-		return func(a, b Connection) bool { return a.TunnelName < b.TunnelName }
+		return func(a, b Connection) bool { return a.Outbound+a.TunnelName < b.Outbound+b.TunnelName }
+	case "engine":
+		return func(a, b Connection) bool { return a.Engine < b.Engine }
+	case "domain":
+		return func(a, b Connection) bool { return a.Domain < b.Domain }
+	case "rule":
+		return func(a, b Connection) bool { return a.RuleLabel < b.RuleLabel }
+	case "outbound":
+		return func(a, b Connection) bool { return a.Outbound < b.Outbound }
+	case "selection":
+		return func(a, b Connection) bool { return a.Selection < b.Selection }
+	case "fircGroup":
+		return func(a, b Connection) bool { return a.FircGroup < b.FircGroup }
+	case "fakeIp":
+		return func(a, b Connection) bool { return ipPortLess(a.FakeIP, 0, b.FakeIP, 0) }
+	case "realIp":
+		return func(a, b Connection) bool { return ipPortLess(a.RealIP, 0, b.RealIP, 0) }
+	case "inRate":
+		return func(a, b Connection) bool { return a.InRate != nil && b.InRate != nil && *a.InRate < *b.InRate }
+	case "outRate":
+		return func(a, b Connection) bool { return a.OutRate != nil && b.OutRate != nil && *a.OutRate < *b.OutRate }
+	case "bytesIn":
+		return func(a, b Connection) bool { return a.BytesIn < b.BytesIn }
+	case "bytesOut":
+		return func(a, b Connection) bool { return a.BytesOut < b.BytesOut }
+	case "packets":
+		return func(a, b Connection) bool { return a.Packets < b.Packets }
+	case "rate":
+		return func(a, b Connection) bool { return a.Rate != nil && b.Rate != nil && *a.Rate < *b.Rate }
 	case "bytes":
 		return func(a, b Connection) bool { return a.Bytes < b.Bytes }
 	case "src":
@@ -56,11 +110,31 @@ func lessFor(col string) func(a, b Connection) bool {
 		}
 	case "dst":
 		return func(a, b Connection) bool {
-			return ipPortLess(a.Dst, a.DstPort, b.Dst, b.DstPort)
+			aIP, aPort := dstSortKey(a)
+			bIP, bPort := dstSortKey(b)
+			return ipPortLess(aIP, aPort, bIP, bPort)
 		}
 	}
 	// Unreachable: applySort already validated col against validSortColumns.
 	return func(a, b Connection) bool { return false }
+}
+
+// dstSortKey returns the visible destination used to order the dst column.
+// In proxy modes Dst/DstPort is the local listener, so the visible target is
+// the domain, then TargetIP, then an empty key (all equal, stable order).
+// Other modes keep sorting by Dst/DstPort.
+func dstSortKey(c Connection) (string, int) {
+	switch c.Mode {
+	case "http", "mixed", "socks":
+		if c.Domain != "" {
+			return c.Domain, 0
+		}
+		if c.TargetIP != "" {
+			return c.TargetIP, 0
+		}
+		return "", 0
+	}
+	return c.Dst, c.DstPort
 }
 
 // ipPortLess compares two host:port pairs. IPv4 addresses parse to uint32

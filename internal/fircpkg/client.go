@@ -184,11 +184,13 @@ type GroupList struct {
 // (firc-ui types.ts: GroupSchema.enable и DEFAULT_RESOLVE — оба true), а
 // обычный bool прочитал бы его как «выключено».
 type GroupDetail struct {
-	ID        string     `json:"id"`
-	Name      string     `json:"name"`
-	Enable    *bool      `json:"enable"`
-	Interface stringList `json:"interface"`
-	Devices   struct {
+	Block      string     `json:"block,omitempty"`
+	Cloudflare bool       `json:"cloudflare,omitempty"`
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Enable     *bool      `json:"enable"`
+	Interface  stringList `json:"interface"`
+	Devices    struct {
 		Allow []string `json:"allow"`
 		Deny  []string `json:"deny"`
 	} `json:"devices"`
@@ -225,6 +227,7 @@ func (c *Client) GroupsWithRules(ctx context.Context) ([]GroupDetail, error) {
 // журнала намеренно не разбирается: он произвольный и может цитировать адреса
 // подписок.
 type Event struct {
+	Fake string `json:"fake,omitempty"`
 	Seq  int64  `json:"seq"`
 	At   int64  `json:"at"` // unix-секунды
 	Kind string `json:"kind"`
@@ -499,4 +502,17 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 		return fmt.Errorf("firc %s: %w", path, err)
 	}
 	return nil
+}
+
+func (c *Client) Pools(ctx context.Context) ([]string, error) {
+	var out struct {
+		Settings struct {
+			V4 string `json:"app.addressPool.v4.pool"`
+			V6 string `json:"app.addressPool.v6.pool"`
+		} `json:"settings"`
+	}
+	if err := c.get(ctx, "/api/v1/system/settings", &out); err != nil {
+		return nil, err
+	}
+	return []string{out.Settings.V4, out.Settings.V6}, nil
 }

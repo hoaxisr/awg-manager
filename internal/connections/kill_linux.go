@@ -11,6 +11,8 @@ import (
 
 // KillParams identifies a conntrack entry by its original-direction 5-tuple.
 type KillParams struct {
+	Zone     uint16
+	ID       uint32
 	Src      string
 	Dst      string
 	SrcPort  int
@@ -88,6 +90,14 @@ func Kill(p KillParams) error {
 	// nfgenmsg{family, version=NFNETLINK_V0(0), res_id(be16)=0} + CTA_TUPLE_ORIG
 	body := append([]byte{family, 0, 0, 0}, nlAttr(nlaFNested|ctaTupleOrig, tuple)...)
 
+	// CTA_ZONE and CTA_ID are network-order attributes. Never fall back
+	// to an unguarded delete when the kernel rejects the condition.
+	if p.Zone != 0 {
+		body = append(body, nlAttr(18, binary.BigEndian.AppendUint16(nil, p.Zone))...)
+	}
+	if p.ID != 0 {
+		body = append(body, nlAttr(12, binary.BigEndian.AppendUint32(nil, p.ID))...)
+	}
 	return nlTransact(nfnlSubsysCtnetlink<<8|ipctnlMsgCtDelete, body)
 }
 

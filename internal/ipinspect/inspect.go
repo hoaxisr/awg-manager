@@ -368,7 +368,9 @@ func (s *Service) Inspect(ctx context.Context, rawIP string) (Result, error) {
 		res.PTRs = ptrs
 	}
 	res.ASN = asn
-	res.Prefix = prefix
+	if block, err := netip.ParsePrefix(prefix); err == nil && block.Bits() > 0 && block.Contains(addr) {
+		res.Prefix = block.Masked().String()
+	}
 	res.Country = country
 	res.Registry = registry
 	res.Organization = org
@@ -536,4 +538,11 @@ func evictCache[K comparable, V any](m map[K]V, now time.Time, maxEntries int, e
 	for i := 0; i < removeCount && i < len(items); i++ {
 		delete(m, items[i].key)
 	}
+}
+
+// VerifiedPrefix uses the same bounded evidence as the inspector. A stale
+// lookup requires refreshing the card, never a DNS request during a write.
+func (s *Service) VerifiedPrefix(ip, value string) bool {
+	r, ok := s.getCachedIP(ip)
+	return ok && value != "" && r.Prefix == value
 }

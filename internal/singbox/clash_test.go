@@ -240,3 +240,20 @@ func TestClashClient_GetConnections(t *testing.T) {
 		t.Fatalf("a numeric port must read as its digits: %q", got[1].Metadata.SourcePort)
 	}
 }
+
+func TestMonitorLimitDoesNotChangeClashReader(t *testing.T) {
+	for _, extra := range []int{0, 1} {
+		body := "{\"connections\":[]}"
+		body += strings.Repeat(" ", (2<<20)-len(body)+extra)
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
+		c := NewClashClient(strings.TrimPrefix(ts.URL, "http://"))
+		_, err := c.GetConnectionsContext(context.Background())
+		if extra == 0 && err != nil || extra == 1 && err != ErrClashLimit {
+			t.Fatal(extra, err)
+		}
+		if _, err = c.GetConnections(); err != nil {
+			t.Fatal(err)
+		}
+		ts.Close()
+	}
+}

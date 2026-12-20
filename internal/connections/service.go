@@ -29,6 +29,8 @@ var _ ndmsClient = (*transport.Client)(nil)
 
 // Service provides connection listing with tunnel resolution.
 type Service struct {
+	origins originCache
+	why     explanationCache
 	catalog routing.Catalog
 	ndms    ndmsClient
 	appLog  *logging.ScopedLogger
@@ -79,7 +81,8 @@ type Service struct {
 //  3. Запись из него не выселяется никогда: снимок на 10k соединений жил бы
 //     в памяти до перезапуска, на устройстве с 256 МБ и флагом isLowMemory.
 type snapshotCache struct {
-	ttl time.Duration
+	samples samples
+	ttl     time.Duration
 
 	// Сборка идёт ПОД мьютексом: это и коалесцирование (второй запрос дождётся
 	// и возьмёт готовое), и защита от параллельного разбора всей таблицы.
@@ -101,6 +104,8 @@ func (c *snapshotCache) get(ctx context.Context, build func(context.Context) (*l
 	if err != nil {
 		return nil, err
 	}
+	v.catalog()
+	c.samples.measure(v)
 	c.val, c.at = v, time.Now()
 	return v, nil
 }
@@ -108,6 +113,7 @@ func (c *snapshotCache) get(ctx context.Context, build func(context.Context) (*l
 func (c *snapshotCache) invalidate() {
 	c.mu.Lock()
 	c.val, c.at = nil, time.Time{}
+
 	c.mu.Unlock()
 }
 
@@ -122,17 +128,31 @@ const snapshotBuildTimeout = 15 * time.Second
 
 // InvalidateSnapshot сбрасывает кэш разбора. Зовётся после убийства соединения:
 // иначе пользователь жмёт «Убить», список перечитывается — и соединение на месте.
-func (s *Service) InvalidateSnapshot() { s.snapshots.invalidate() }
+func (s *Service) InvalidateSnapshot() {
+	s.snapshots.invalidate()
+	w := &s.why
+	w.mu.Lock()
+	w.latest = nil
+	w.history = nil
+	w.historyBytes = 0
+	w.invalidated = time.Now()
+	w.mu.Unlock()
+}
 
 // listSnapshot — всё, что не зависит от параметров запроса.
 type listSnapshot struct {
-	conns         []Connection
-	stats         ConnectionStats
-	tunnelSummary map[string]TunnelConnectionInfo
-	byTunnel      []Bucket
-	byClient      []Bucket
-	byDst         []Bucket
-	fetchedAt     time.Time
+	clients, routes        []Bucket
+	addresses              map[string][]string
+	rateReason             string
+	interval               float64
+	accounting, incomplete bool
+	conns                  []Connection
+	stats                  ConnectionStats
+	tunnelSummary          map[string]TunnelConnectionInfo
+	byTunnel               []Bucket
+	byClient               []Bucket
+	byDst                  []Bucket
+	fetchedAt              time.Time
 }
 
 // NewService creates a new connections service.
@@ -236,14 +256,22 @@ func (s *Service) List(ctx context.Context, params ListParams) (*ListResponse, e
 	}
 
 	// 7. Filter
-	filtered := applyFilters(snap.conns, params)
+	records := snap.conns
+	var routing Routing
+	var source *routeSnapshot
+	if params.Monitor || params.Engine != "" || params.Mode != "" || params.GroupID != "" || params.OnlyFake || params.OnlyDirect {
+		records = s.resolveSnapshot(ctx, snap, &source, &routing)
+	}
+	filtered := filterIndices(records, params)
 
 	// 7.5. Optional sort over the filtered set (before pagination so sort
 	// spans the full dataset, not just the current page).
 	//
 	// applyFilters ВСЕГДА строит новый срез, поэтому сортировка на месте не
 	// достаёт до кэшированного snap.conns. Сторож — TestList_CacheNotReordered.
-	applySort(filtered, params.SortBy, params.SortDir)
+	if params.View != "analytics" {
+		sortIndices(records, filtered, params.SortBy, params.SortDir)
+	}
 
 	// 8. Paginate
 	total := len(filtered)
@@ -255,21 +283,99 @@ func (s *Service) List(ctx context.Context, params ListParams) (*ListResponse, e
 	if end > total {
 		end = total
 	}
-	page := filtered[start:end]
+	page := materialize(records, filtered[start:end], params)
 
 	if page == nil {
 		page = []Connection{}
 	}
+	if params.Monitor {
+		w := &s.why
+		w.mu.Lock()
+		if r := source; r != nil && r.stamp.After(w.invalidated) {
+			if r.delivered == nil {
+				r.delivered = map[string]bool{}
+			}
+			for _, c := range page {
+				r.delivered[c.FlowID] = true
+			}
+			if w.latest != r {
+				w.archive(r)
+			}
+		}
+		w.mu.Unlock()
+	}
+	stats := snap.stats
 	tunnelSummary := snap.tunnelSummary
+	byTunnel := snap.byTunnel
+	if source != nil {
+		source.summaryOnce.Do(func() {
+			source.stats, source.tunnelSummary = computeStats(records)
+			for key, info := range snap.tunnelSummary {
+				if key != "" && key[0] != '@' {
+					if _, exists := source.tunnelSummary[key]; !exists {
+						info.Count = 0
+						source.tunnelSummary[key] = info
+					}
+				}
+			}
+			if info, ok := source.tunnelSummary["@singbox"]; ok && info.Name == "" {
+				info.Name = "sing-box"
+				source.tunnelSummary["@singbox"] = info
+			}
+			source.routes = allBuckets(records, tunnelBucketKey)
+			source.byTunnel = topBuckets(source.routes)
+		})
+		stats = source.stats
+		tunnelSummary = source.tunnelSummary
+		byTunnel = source.byTunnel
+	}
 	if tunnelSummary == nil {
 		tunnelSummary = make(map[string]TunnelConnectionInfo)
 	}
 
+	byClient := snap.byClient
+	var monitor *Monitor
+	if params.Monitor {
+		monitor = snap.monitor(params)
+		if source != nil {
+			monitor.Routes = source.routes
+		}
+		if params.View != "" {
+			monitor.Routing = &routing
+			source.dims.Do(func() {
+				source.ruleList = allBuckets(records, func(c Connection) (string, string) { return rankKey(&c, "rule") })
+				source.outList = allBuckets(records, func(c Connection) (string, string) { return rankKey(&c, "outbound") })
+				source.choiceList = allBuckets(records, func(c Connection) (string, string) { return rankKey(&c, "selection") })
+				source.engines = allBuckets(records, func(c Connection) (string, string) { return c.Engine, "" })
+				source.groupList = allBuckets(records, func(c Connection) (string, string) { return c.GroupID, c.FircGroup })
+				source.modes = allBuckets(records, func(c Connection) (string, string) { return c.Mode, "" })
+			})
+			monitor.Rules = selectedBuckets(source.ruleList, params.RuleKey)
+			monitor.Outbounds = selectedBuckets(source.outList, params.OutboundKey, params.RouteKey)
+			monitor.Selections = selectedBuckets(source.choiceList, params.SelectionKey)
+		}
+		if params.View != "" {
+			if err := monitor.summarizeIndex(ctx, records, filtered, params.Presentation); err != nil {
+				return nil, err
+			}
+		}
+		if source != nil && params.View != "" {
+			monitor.Engines = source.engines
+			monitor.Groups = source.groupList
+			monitor.Modes = source.modes
+		} else {
+			monitor.Engines = allBuckets(records, func(c Connection) (string, string) { return c.Engine, "" })
+			monitor.Groups = allBuckets(records, func(c Connection) (string, string) { return c.GroupID, c.FircGroup })
+			monitor.Modes = allBuckets(records, func(c Connection) (string, string) { return c.Mode, "" })
+		}
+		byClient = topBuckets(snap.clients)
+	}
 	return &ListResponse{
-		Stats:       snap.stats,
+		Monitor:     monitor,
+		Stats:       stats,
 		Tunnels:     tunnelSummary,
-		ByTunnel:    snap.byTunnel,
-		ByClient:    snap.byClient,
+		ByTunnel:    byTunnel,
+		ByClient:    byClient,
 		ByDst:       snap.byDst,
 		Connections: page,
 		Pagination: PaginationInfo{
@@ -300,7 +406,11 @@ func (s *Service) buildSnapshot(ctx context.Context) (*listSnapshot, error) {
 	tunnelByIface := s.buildTunnelMap(ctx)
 
 	// 4. Resolve client MACs
-	clientNames := s.resolveClientNames(ctx)
+	clientNames, hosts := s.resolveClientNames(ctx)
+	var tun, mode, policy string
+	if p := s.why.providers.OwnedTun; p != nil {
+		tun, mode, policy = p()
+	}
 
 	// 5. Enrich connections. Записи без ifw НЕ отбрасываются — классифицируются.
 	localIPs := s.tunnelLocalIPs(tunnelByIface)
@@ -308,16 +418,35 @@ func (s *Service) buildSnapshot(ctx context.Context) (*listSnapshot, error) {
 	sbMark, sbMarkOK := s.singboxMark(ctx)
 	fircGroups := s.fircGroups(ctx)
 
+	origins := s.origins.read(ctx)
 	conns := make([]Connection, 0, len(rawConns))
 	for _, rc := range rawConns {
-		c := s.classify(rc, ifMap, tunnelByIface, localIPs, wanIPs, sbMark, sbMarkOK)
+		c := s.classify(*rc, ifMap, tunnelByIface, localIPs, wanIPs, sbMark, sbMarkOK)
+		c.evidence = &Evidence{ReplySrc: rc.replySrc, ReplyDst: rc.replyDst, ReplySP: rc.replySP, ReplyDP: rc.replyDP, Ifw: rc.ifw, Ifl: rc.ifl, Mark: rc.mark, NMark: rc.nmark, Zone: rc.zone, ID: rc.id}
 
+		if tun != "" && c.Interface == tun && c.RouteSource == "ifw" {
+			c.RouteClass = "singbox"
+			c.RouteSource = "singbox_tun"
+			c.TunnelID = ""
+			c.TunnelName = "Sing-box"
+			c.Mode = mode
+			if mode == "fakeip-tun" {
+				c.Mode = "fakeip"
+			}
+		}
+		if sbMarkOK && rc.mark == sbMark && c.RouteClass == "singbox" {
+			c.policy = policy
+		}
+		if c.ClientMAC == "" {
+			c.ClientMAC = hosts[c.Src]
+		}
 		if c.ClientMAC != "" {
 			c.ClientName = clientNames[strings.ToLower(c.ClientMAC)]
 		}
 		if name, ok := fircGroups[rc.mark&fircMarkMask]; ok {
 			c.FircGroup = name
 		}
+		origins.annotate(&c, tunnelByIface, rc.mark == 0 && rc.nmark == 0 && rc.replyDst == c.Src && rc.replySrc == c.Dst)
 		conns = append(conns, c)
 	}
 
@@ -328,7 +457,8 @@ func (s *Service) buildSnapshot(ctx context.Context) (*listSnapshot, error) {
 	// 6. Compute stats (over ALL connections, before filtering)
 	stats, tunnelSummary := computeStats(conns)
 
-	byTunnel := computeBuckets(conns, tunnelBucketKey)
+	routes := allBuckets(conns, tunnelBucketKey)
+	byTunnel := topBuckets(routes)
 	byClient := computeBuckets(conns, clientBucketKey)
 	byDst := computeBuckets(conns, dstBucketKey)
 
@@ -347,10 +477,10 @@ func (s *Service) buildSnapshot(ctx context.Context) (*listSnapshot, error) {
 		conns:         conns,
 		stats:         stats,
 		tunnelSummary: tunnelSummary,
-		byTunnel:      byTunnel,
-		byClient:      byClient,
-		byDst:         byDst,
-		fetchedAt:     time.Now(),
+		routes:        routes, byTunnel: byTunnel,
+		byClient:  byClient,
+		byDst:     byDst,
+		fetchedAt: time.Now(),
 	}, nil
 }
 
@@ -450,6 +580,7 @@ func (s *Service) classify(rc rawConn, ifMap map[int]string,
 
 	c := rc.Connection
 	if rc.ifw != 0 {
+		c.RouteSource = "ifw"
 		c.Interface = ifMap[rc.ifw]
 		if info, ok := tunnelByIface[c.Interface]; ok {
 			c.TunnelID, c.TunnelName, c.RouteClass = info.id, info.name, "tunnel"
@@ -463,39 +594,47 @@ func (s *Service) classify(rc rawConn, ifMap map[int]string,
 		return c
 	}
 	if hit, ok := localIPs[c.Src]; ok {
+		c.RouteSource = "source"
 		c.Interface = hit.iface
 		c.TunnelID, c.TunnelName, c.RouteClass = hit.info.id, hit.info.name, "tunnel"
 		return c
 	}
 	if hit, ok := localIPs[rc.replyDst]; ok {
+		c.RouteSource = "reply"
 		c.Interface = hit.iface
 		c.TunnelID, c.TunnelName, c.RouteClass = hit.info.id, hit.info.name, "tunnel"
 		return c
 	}
 	// Форвардный SNAT в WAN без ifw — это трафик клиента напрямую, не «Локально».
 	if iface, ok := wanIPs[rc.replyDst]; ok {
+		c.RouteSource = "wan"
 		c.Interface = iface
 		c.TunnelName = fmt.Sprintf("Direct (%s)", iface)
 		c.RouteClass = "direct"
 		return c
 	}
 	if sbMarkOK && rc.mark == sbMark {
+		c.RouteSource = "mark"
 		c.TunnelName = "sing-box"
 		c.RouteClass = "singbox"
 		return c
 	}
+	c.RouteSource = "fallback"
 	c.TunnelName = "Локально"
 	c.RouteClass = "local"
 	return c
 }
 
 // resolveClientNames queries NDMS hotspot for MAC → device name mapping.
-func (s *Service) resolveClientNames(ctx context.Context) map[string]string {
+func (s *Service) resolveClientNames(ctx context.Context) (map[string]string, map[string]string) {
+	hosts := map[string]string{}
 	result := make(map[string]string)
 
 	var resp struct {
 		Host []struct {
 			MAC      string `json:"mac"`
+			IP       string `json:"ip"`
+			Active   any    `json:"active"`
 			Name     string `json:"name"`
 			Hostname string `json:"hostname"`
 		} `json:"host"`
@@ -505,11 +644,17 @@ func (s *Service) resolveClientNames(ctx context.Context) map[string]string {
 	})
 	if err != nil {
 		s.appLog.Warn("resolve-clients", "ndms.hotspot", err.Error())
-		return result
+		return result, hosts
 	}
-
 	for _, h := range resp.Host {
 		mac := strings.ToLower(h.MAC)
+		if h.IP != "" && mac != "" && (h.Active == true || h.Active == "yes" || h.Active == "true" || h.Active == float64(1)) {
+			if existing, ok := hosts[h.IP]; ok && existing != mac {
+				hosts[h.IP] = ""
+			} else {
+				hosts[h.IP] = mac
+			}
+		}
 		name := h.Name
 		if name == "" {
 			name = h.Hostname
@@ -519,7 +664,7 @@ func (s *Service) resolveClientNames(ctx context.Context) map[string]string {
 		}
 	}
 
-	return result
+	return result, hosts
 }
 
 // computeStats calculates aggregate statistics and per-tunnel counts.
@@ -568,11 +713,45 @@ func computeStats(conns []Connection) (ConnectionStats, map[string]TunnelConnect
 
 // applyFilters returns connections matching the given params.
 func applyFilters(conns []Connection, params ListParams) []Connection {
-	var result []Connection
+	return materialize(conns, filterIndices(conns, params), params)
+}
+func materialize(conns []Connection, idx []int, p ListParams) []Connection {
+	out := make([]Connection, len(idx))
+	for j, i := range idx {
+		c := conns[i]
+		c.Panel = p.PanelIP != "" && c.Protocol == "tcp" && c.Dst == p.PanelIP && c.DstPort == p.PanelPort
+		if p.View != "" {
+			c.ExitKey = exitKey(&c)
+		}
+		out[j] = c
+	}
+	return out
+}
+func filterIndices(conns []Connection, params ListParams) []int {
+	result := []int{}
 
 	search := strings.ToLower(params.Search)
 
-	for _, c := range conns {
+	for i, c := range conns {
+		if params.HideTransport && c.Origin == "transport" || params.HideSystem && c.Origin == "system" {
+			continue
+		}
+		if params.View != "" {
+			c.ExitKey = exitKey(&c)
+			if params.RuleKey != "" && params.RuleKey != c.RuleKey || params.OutboundKey != "" && params.OutboundKey != c.OutboundKey || params.SelectionKey != "" && params.SelectionKey != c.SelectionKey || params.ExitType != "" && params.ExitType != c.ExitType {
+				continue
+			}
+			if params.RouteKey != "" && params.RouteKey != c.ExitKey && !(params.RouteKey == "@singbox" && (c.Engine == "singbox" || c.RouteClass == "singbox")) || params.DestinationKey != "" && params.DestinationKey != destinationKey(&c) {
+				continue
+			}
+		}
+		c.Panel = params.PanelIP != "" && c.Protocol == "tcp" && c.Dst == params.PanelIP && c.DstPort == params.PanelPort
+		if (params.HidePanel && c.Panel) || (params.HideWait && c.State == "TIME_WAIT") || (params.VPN && c.RouteClass != "tunnel") || (params.ClientKey != "" && c.ClientKey != params.ClientKey) || (params.DstIP != "" && c.Dst != params.DstIP) || (params.Active && (c.Rate == nil || *c.Rate <= 0)) {
+			continue
+		}
+		if (params.Engine != "" && c.Engine != params.Engine) || (params.GroupID != "" && c.GroupID != params.GroupID) || (params.Mode != "" && c.Mode != params.Mode) || (params.OnlyFake && c.FakeIP == "") || (params.OnlyDirect && (c.RouteClass != "direct" || c.Interface == "")) {
+			continue
+		}
 		// Tunnel filter
 		switch params.Tunnel {
 		case "all":
@@ -596,7 +775,10 @@ func applyFilters(conns []Connection, params ListParams) []Connection {
 		}
 
 		// State filter (точное совпадение; "all"/"" = любое).
-		if params.State != "" && params.State != "all" && c.State != params.State {
+		if params.State == "none" && c.State != "" {
+			continue
+		}
+		if params.State != "none" && params.State != "" && params.State != "all" && c.State != params.State {
 			continue
 		}
 
@@ -616,14 +798,14 @@ func applyFilters(conns []Connection, params ListParams) []Connection {
 			haystack := strings.ToLower(
 				c.Src + ":" + strconv.Itoa(c.SrcPort) + " " +
 					c.Dst + ":" + strconv.Itoa(c.DstPort) + " " +
-					c.ClientName,
+					c.RuleLabel + " " + c.Selection + " " + c.Outbound + " " + c.OutboundType + " " + c.TargetIP + " " + c.Owner + " " + c.Domain + " " + c.RealIP + " " + c.FakeIP + " " + c.FircGroup + " " + c.ClientName + " " + c.Interface + " " + c.TunnelName,
 			)
 			if !strings.Contains(haystack, search) {
 				continue
 			}
 		}
 
-		result = append(result, c)
+		result = append(result, i)
 	}
 
 	return result

@@ -224,3 +224,10 @@ func (r fircReadyReader) SyncGroup(ctx context.Context, groupID string) error {
 	}
 	return r.c.SyncGroup(ctx, groupID)
 }
+
+func (r fircReadyReader) Pools(ctx context.Context) ([]string, error) {
+	if err := r.ready(); err != nil {
+		return nil, err
+	}
+	return r.c.Pools(ctx)
+}

@@ -12,35 +12,51 @@ import (
 // rawConn extends Connection with internal fields used during parsing.
 type rawConn struct {
 	Connection
-	ifw      int    // output interface index (Keenetic conntrack extension)
-	replyDst string // reply-tuple dst — при SNAT это локальный IP исходящего интерфейса
-	mark     uint32 // conntrack mark (connmark) — сигнал tproxy-политики sb-router
+	replySrc              string
+	replySP, replyDP, ifl int
+	nmark                 uint32
+	zone, id              string
+	ifw                   int    // output interface index (Keenetic conntrack extension)
+	replyDst              string // reply-tuple dst — при SNAT это локальный IP исходящего интерфейса
+	mark                  uint32 // conntrack mark (connmark) — сигнал tproxy-политики sb-router
 }
 
 // conntrackPath is the default conntrack file. Overridable for testing.
 var conntrackPath = "/proc/net/nf_conntrack"
 
-// readConntrackFile reads and parses the system conntrack file.
-func readConntrackFile() ([]rawConn, error) {
+// Do not accept a partial scan, especially when checking uniqueness for reset.
+func walkConntrack(visit func(rawConn)) error {
 	f, err := os.Open(conntrackPath)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
-	return parseConntrack(f), nil
+	return scanConntrack(f, visit)
 }
 
-// parseConntrack reads all lines and returns parsed connections.
-// Skips loopback entries (IPv4 and IPv6).
-func parseConntrack(r io.Reader) []rawConn {
-	var result []rawConn
+func scanConntrack(r io.Reader, visit func(rawConn)) error {
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
-		if conn, ok := parseConntrackLine(scanner.Text()); ok {
-			result = append(result, conn)
+		if c, ok := parseConntrackLine(scanner.Text()); ok {
+			visit(c)
 		}
 	}
-	return result
+	return scanner.Err()
+}
+
+// Grow only a pointer index, not a repeatedly copied array of large records.
+func readConntrackFile() ([]*rawConn, error) {
+	var rows []*rawConn
+	var block []rawConn
+	err := walkConntrack(func(c rawConn) {
+		if len(block) == 0 {
+			block = make([]rawConn, 64)
+		}
+		block[0] = c
+		rows = append(rows, &block[0])
+		block = block[1:]
+	})
+	return rows, err
 }
 
 // parseConntrackLine parses a single /proc/net/nf_conntrack line.
@@ -112,6 +128,8 @@ func parseConntrackLine(line string) (rawConn, bool) {
 			if !srcSeen {
 				conn.Src = val
 				srcSeen = true
+			} else {
+				conn.replySrc = val
 			}
 		case "dst":
 			if !dstSeen {
@@ -120,6 +138,15 @@ func parseConntrackLine(line string) (rawConn, bool) {
 			} else if conn.replyDst == "" {
 				conn.replyDst = val
 			}
+		case "nmark":
+			n, _ := strconv.ParseUint(val, 10, 32)
+			conn.nmark = uint32(n)
+		case "ifl":
+			conn.ifl, _ = strconv.Atoi(val)
+		case "zone":
+			conn.zone = val
+		case "id":
+			conn.id = val
 		case "mark":
 			if n, err := strconv.ParseUint(val, 10, 32); err == nil {
 				conn.mark = uint32(n)
@@ -128,11 +155,15 @@ func parseConntrackLine(line string) (rawConn, bool) {
 			if !sportSeen {
 				conn.SrcPort, _ = strconv.Atoi(val)
 				sportSeen = true
+			} else {
+				conn.replySP, _ = strconv.Atoi(val)
 			}
 		case "dport":
 			if !dportSeen {
 				conn.DstPort, _ = strconv.Atoi(val)
 				dportSeen = true
+			} else {
+				conn.replyDP, _ = strconv.Atoi(val)
 			}
 		case "packets":
 			if packetsSeen == 0 {
@@ -142,10 +173,15 @@ func parseConntrackLine(line string) (rawConn, bool) {
 			}
 			packetsSeen++
 		case "bytes":
+			n, err := strconv.ParseInt(val, 10, 64)
+			if err != nil || n < 0 {
+				bytesSeen = 3
+				continue
+			}
 			if bytesSeen == 0 {
-				bytes1, _ = strconv.ParseInt(val, 10, 64)
+				bytes1 = n
 			} else if bytesSeen == 1 {
-				bytes2, _ = strconv.ParseInt(val, 10, 64)
+				bytes2 = n
 			}
 			bytesSeen++
 		case "ifw":
@@ -156,9 +192,10 @@ func parseConntrackLine(line string) (rawConn, bool) {
 	}
 
 	conn.Packets = packets1 + packets2
+	conn.Counted = bytesSeen == 2
 	conn.BytesOut = bytes1
 	conn.BytesIn = bytes2
-	conn.Bytes = bytes1 + bytes2
+	conn.Bytes = safeBytes(bytes1, bytes2)
 
 	// nf_conntrack печатает v6 развёрнуто (fe80:0000:...), а обе lookup-карты
 	// (object-group rules и локальные IP интерфейсов) — в сжатой RFC 5952
@@ -167,6 +204,7 @@ func parseConntrackLine(line string) (rawConn, bool) {
 		conn.Src = canonIP(conn.Src)
 		conn.Dst = canonIP(conn.Dst)
 		conn.replyDst = canonIP(conn.replyDst)
+		conn.replySrc = canonIP(conn.replySrc)
 	}
 
 	if srcIP, dstIP := net.ParseIP(conn.Src), net.ParseIP(conn.Dst); srcIP != nil && dstIP != nil &&

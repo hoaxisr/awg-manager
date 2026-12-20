@@ -5,8 +5,8 @@ import { locale } from '$lib/i18n';
 import ChipMultiSelect from './ChipMultiSelect.svelte';
 import ConnectionsGroupBar from '../connections/ConnectionsGroupBar.svelte';
 import ConnectionsTotalsBar from '../connections/ConnectionsTotalsBar.svelte';
-import { routeLabel } from '$lib/utils/connectionsView';
-import type { ConntrackConnection } from '$lib/types';
+import { defaults, emptyFilters, routeLabel } from '$lib/utils/connectionsView';
+import type { ConnectionsResponse, ConntrackConnection } from '$lib/types';
 
 afterEach(() => {
 	locale.set('ru');
@@ -32,52 +32,23 @@ describe('ui / connections i18n', () => {
 		expect(screen.getByText('Свой текст')).toBeTruthy();
 	});
 
-	it('ConnectionsGroupBar: сегменты группировки и счётчик переключаются на английский', () => {
+	it('connections: grouping, matched counts and totals switch with locale', () => {
+		const data = {
+			stats: { total: 10, protocols: { tcp: 10, udp: 0, icmp: 0 } },
+			pagination: { total: 3, limit: 200 }, byTunnel: []
+		} as unknown as ConnectionsResponse;
 		render(ConnectionsGroupBar, {
-			props: { group: 'none', visible: 3, total: 10, onChange: vi.fn() },
+			props: { filters: emptyFilters(), view: defaults(), data, filter: vi.fn(), changeView: vi.fn(), sortBy: vi.fn() },
 		});
-		expect(screen.getByText('Группировка:')).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'По клиенту' })).toBeTruthy();
-
+		render(ConnectionsTotalsBar, { props: { data, active: 'all', onpick: vi.fn() } });
+		expect(screen.getByText('По клиенту')).toBeTruthy();
+		expect(screen.getByText('Найдено 3 из 10')).toBeTruthy();
+		expect(screen.getByText('Соединения')).toBeTruthy();
 		locale.set('en');
 		flushSync();
-
-		expect(screen.getByText('Group:')).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'By client' })).toBeTruthy();
-		expect(screen.getByText(/Visible:/)).toBeTruthy();
-	});
-
-	it('ConnectionsTotalsBar: слово «соединение» склоняется по числу в обоих языках', () => {
-		const props = {
-			bytesOut: 0,
-			bytesIn: 0,
-			fetchedAt: '',
-			loading: false,
-			progress: 0,
-			onRefresh: vi.fn(),
-		};
-		const stats = (total: number) => ({ total, protocols: { tcp: 0, udp: 0, icmp: 0 } });
-		const { container, rerender } = render(ConnectionsTotalsBar, {
-			props: { ...props, stats: stats(1) } as never,
-		});
-		const seg = () => container.querySelector('.seg')?.textContent?.replace(/\s+/g, ' ').trim();
-		expect(seg()).toBe('Всего: 1 соединение');
-
-		rerender({ ...props, stats: stats(3) } as never);
-		flushSync();
-		expect(seg()).toBe('Всего: 3 соединения');
-
-		rerender({ ...props, stats: stats(7) } as never);
-		flushSync();
-		expect(seg()).toBe('Всего: 7 соединений');
-
-		locale.set('en');
-		flushSync();
-		expect(seg()).toBe('Total: 7 connections');
-
-		rerender({ ...props, stats: stats(1) } as never);
-		flushSync();
-		expect(seg()).toBe('Total: 1 connection');
+		expect(screen.getByText('By client')).toBeTruthy();
+		expect(screen.getByText('Matched 3 of 10')).toBeTruthy();
+		expect(screen.getByText('Connections')).toBeTruthy();
 	});
 
 	it('routeLabel: подпись локального маршрута берётся из словаря при вызове', () => {

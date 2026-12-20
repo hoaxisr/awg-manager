@@ -1,149 +1,117 @@
 <script lang="ts">
-	import { RefreshCw } from 'lucide-svelte';
-	import type { ConnectionStats } from '$lib/types';
-	import { formatBytes } from '$lib/utils/format';
-	import { m, formatLocale } from '$lib/i18n';
-
-	interface Props {
-		stats: ConnectionStats | null;
-		bytesOut: number;
-		bytesIn: number;
-		fetchedAt: string;
-		loading: boolean;
-		progress: number;
-		onRefresh: () => void;
-	}
-
-	let { stats, bytesOut, bytesIn, fetchedAt, loading, progress, onRefresh }: Props = $props();
-
-	const time = $derived(
-		fetchedAt
-			? new Date(fetchedAt).toLocaleTimeString(formatLocale(), {
-					hour: '2-digit',
-					minute: '2-digit',
-					second: '2-digit',
-				})
-			: '',
+	import { m } from '$lib/i18n';
+	import type { ConnectionsResponse } from '$lib/types';
+	import { formatBytesLocale as fmt } from '$lib/utils/format';
+	import { routeColor, routeName, filterRoute } from '$lib/utils/connectionsView';
+	let {
+		data,
+		disabled = false,
+		active,
+		onpick,
+	}: {
+		data: ConnectionsResponse;
+		disabled?: boolean;
+		active: string;
+		onpick: (type: 'route', key: string) => void;
+	} = $props();
+	let scope = $derived(data.monitor?.scope);
+	let routes = $derived(
+		scope
+			? [...scope.routes, ...(scope.other ? [{ ...scope.other, key: '@other', label: '' }] : [])]
+			: (data.monitor?.routes ?? data.byTunnel),
 	);
+	let total = $derived(scope?.count ?? data.stats.total);
+	let counted = $derived(scope ? scope.counted > 0 : data.monitor?.accounting !== false);
+	let metrics = $derived([
+		total === data.stats.total ? total : m.ca_of({ n: total, total: data.stats.total }),
+		scope?.sources ?? data.monitor?.sources ?? '—',
+		...(['bytesIn', 'bytesOut'] as const).map((k) =>
+			counted ? fmt(scope?.[k] ?? routes.reduce((s, b) => s + b[k], 0)) : '—',
+		),
+	]);
 </script>
 
-<div class="totals">
-	<span
-		class="seg"
-		title={m.connections_total_title()}
-	>{m.connections_total_label()} <strong class="num">{stats?.total ?? 0}</strong> {m.connections_total_noun({ count: stats?.total ?? 0 })}</span>
-	<span class="seg num bytes">↑ {formatBytes(bytesOut)} · ↓ {formatBytes(bytesIn)}</span>
-	<span class="seg num protos">
-		<span class="p-tcp">TCP {stats?.protocols.tcp ?? 0}</span> /
-		<span class="p-udp">UDP {stats?.protocols.udp ?? 0}</span> /
-		<span class="p-icmp">ICMP {stats?.protocols.icmp ?? 0}</span>
-	</span>
-	<span class="tail">
-		<span class="live-dot" class:live-dot-loading={loading}></span>
-		{#if time}<span class="num time">{time}</span>{/if}
-		<button
-			type="button"
-			class="refresh-btn"
-			onclick={onRefresh}
-			disabled={loading}
-			aria-label={m.connections_refresh_aria()}
-			title={m.common_refresh()}
-			style={`--refresh-progress:${progress * 360}deg;`}
-		>
-			<RefreshCw size={15} aria-hidden="true" style="position:relative;z-index:1" />
-		</button>
-	</span>
-</div>
+<section class="cm-card summary" title={m.ca_help()}>
+	<div class="metrics">
+		{#each [m.ca_connections(), m.ca_clients(), '↓ ' + m.cm_received(), '↑ ' + m.cm_sent()] as name, i (i)}
+			<div class="metric">
+				<div><small>{name}</small><strong>{metrics[i]}</strong></div>
+			</div>{/each}
+	</div>
+	{#if total > 0}
+		<div class="cm-line cm-route-legend">
+			{#each routes as item (item.key)}
+				<button
+					disabled={disabled || (!scope && item.key === '@other')}
+					aria-pressed={active === (scope ? item.key : filterRoute(item.key))}
+					onclick={() => onpick('route', item.key)}
+					><i style:background={routeColor(item.key)}></i>{routeName(item.key, item.label)} <b>{item.count}</b>
+					<small>{Math.round((item.count * 100) / total)}%</small></button
+				>
+			{/each}
+		</div>
+		{#if !scope}<small>{m.ca_all()}</small>{/if}{#if !counted}<small>{m.cm_unavailable()}</small
+			>{:else if scope && scope.counted < total}<small>{m.ca_known({ n: scope.counted, total })}</small
+			>{:else if !scope && data.monitor?.partial}<small>{m.cm_partial()}</small>{/if}
+	{/if}
+</section>
 
 <style>
-	.totals {
+	.metrics {
+		display: grid;
+		grid-template-columns: repeat(4, 1fr);
+		margin: 0 0 10px;
+		gap: 12px;
+	}
+	.metric {
 		display: flex;
-		flex-wrap: wrap;
 		align-items: center;
-		gap: 20px;
-		padding: 9px 14px;
-		background: var(--color-bg-secondary);
-		border: 1px solid var(--color-border);
-		border-radius: 6px;
-		font-size: 13px;
-		margin-bottom: 12px;
+		min-width: 0;
+		overflow-wrap: anywhere;
+		border-right: 1px solid var(--color-border);
+		padding: 0 12px;
 	}
-	.num {
-		font-family: var(--font-mono);
-		font-variant-numeric: tabular-nums;
+	.metric:last-child {
+		border: 0;
 	}
-	.bytes,
-	.protos {
-		white-space: nowrap;
-		font-size: 12px;
+	.metric strong {
+		display: inline-block;
+		margin-left: 8px;
+		font-size: clamp(15px, 1.35vw, 19px);
+		font-weight: 600;
+		margin-top: 3px;
 	}
-	.p-tcp { color: var(--color-accent); }
-	.p-udp { color: var(--color-warning); }
-	.p-icmp { color: var(--color-info); }
-	.tail {
-		margin-left: auto;
-		display: inline-flex;
-		align-items: center;
-		gap: 0.5rem;
+
+	.cm-route-legend {
+		margin-top: 7px;
+		gap: 3px;
 	}
-	.time {
-		font-size: 11px;
-		color: var(--color-text-muted);
+	.cm-route-legend button {
+		border: 0;
+		white-space: normal;
+		overflow-wrap: anywhere;
+		padding: 3px 7px;
+		min-height: 26px;
 	}
-	.live-dot {
-		width: 7px;
-		height: 7px;
-		border-radius: 50%;
-		background: var(--color-success);
-		box-shadow: 0 0 0 3px var(--color-success-tint);
-		animation: totals-pulse 2s ease-in-out infinite;
+	@media (max-width: 900px) {
+		.metric {
+			padding: 0 6px;
+		}
+		.metrics {
+			gap: 4px;
+		}
 	}
-	.live-dot-loading {
-		background: var(--color-warning);
-		animation-duration: 1s;
-	}
-	@keyframes totals-pulse {
-		0%, 100% { opacity: 1; }
-		50% { opacity: 0.35; }
-	}
-	.refresh-btn {
-		position: relative;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 28px;
-		height: 28px;
-		border-radius: 6px;
-		border: 1px solid var(--color-border);
-		background: transparent;
-		color: var(--color-text-muted);
-		cursor: pointer;
-		transition: all var(--t-fast) ease;
-	}
-	.refresh-btn::before {
-		content: '';
-		position: absolute;
-		inset: -1px;
-		border-radius: inherit;
-		padding: 1px;
-		background: conic-gradient(var(--color-accent) var(--refresh-progress), transparent 0deg);
-		-webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-		mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-		-webkit-mask-composite: xor;
-		mask-composite: exclude;
-		pointer-events: none;
-		opacity: 0.95;
-	}
-	.refresh-btn:hover:not(:disabled) {
-		color: var(--color-accent);
-		background: var(--color-bg-hover);
-	}
-	.refresh-btn:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-	@media (max-width: 640px) {
-		.totals { gap: 10px 14px; }
-		.tail { margin-left: 0; width: 100%; justify-content: flex-end; }
+	@media (max-width: 650px) {
+		.metrics {
+			grid-template-columns: 1fr 1fr;
+			gap: 12px 0;
+		}
+		.metric:nth-child(even) {
+			border: 0;
+		}
+		.cm-route-legend button {
+			font-size: 11px;
+			padding: 2px 4px;
+		}
 	}
 </style>

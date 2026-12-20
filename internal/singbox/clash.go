@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -74,6 +77,8 @@ type ClashConnection struct {
 		Network         string     `json:"network"`
 		Type            string     `json:"type"`
 		SourceIP        string     `json:"sourceIP"`
+		InboundIP       string     `json:"inboundIP,omitempty"`
+		InboundPort     FlexString `json:"inboundPort,omitempty"`
 		SourcePort      FlexString `json:"sourcePort"`
 		DestinationIP   string     `json:"destinationIP"`
 		DestinationPort FlexString `json:"destinationPort"`
@@ -108,8 +113,50 @@ func (f *FlexString) UnmarshalJSON(b []byte) error {
 
 // GetConnections reads the open connections once (GET /connections).
 func (c *ClashClient) GetConnections() ([]ClashConnection, error) {
-	u := fmt.Sprintf("http://%s/connections", c.Address())
-	resp, err := c.http.Get(u)
+	return c.readConnections(context.Background(), c.Address(), 0)
+}
+
+var ErrClashLimit = errors.New("Clash response exceeds monitor budget")
+
+func (c *ClashClient) GetConnectionsContext(ctx context.Context) ([]ClashConnection, error) {
+	// Pin the address for the whole operation: the version probe must go to
+	// the same endpoint that served /connections even if SetAddress races.
+	addr := c.Address()
+	conns, err := c.readConnections(ctx, addr, 2<<20)
+	if err != nil {
+		return nil, err
+	}
+	if len(conns) > 8192 {
+		return conns, nil
+	}
+	needsNormalize := false
+	for i := range conns {
+		if len(conns[i].Chains) > 1 {
+			needsNormalize = true
+			break
+		}
+	}
+	if !needsNormalize {
+		return conns, nil
+	}
+	if !c.isAWGMCoreVersionAt(ctx, addr) {
+		return conns, nil
+	}
+	for i := range conns {
+		slices.Reverse(conns[i].Chains)
+	}
+	return conns, nil
+}
+
+// readConnections reads /connections from addr. Its response body is closed
+// before it returns, so callers can safely issue the /version probe afterwards.
+func (c *ClashClient) readConnections(ctx context.Context, addr string, limit int64) ([]ClashConnection, error) {
+	u := fmt.Sprintf("http://%s/connections", addr)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -120,10 +167,70 @@ func (c *ClashClient) GetConnections() ([]ClashConnection, error) {
 	var wrap struct {
 		Connections []ClashConnection `json:"connections"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&wrap); err != nil {
+	if limit > 0 {
+		if resp.ContentLength > limit {
+			return nil, ErrClashLimit
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > limit {
+			return nil, ErrClashLimit
+		}
+		if err = json.Unmarshal(data, &wrap); err != nil {
+			return nil, err
+		}
+	} else if err := json.NewDecoder(resp.Body).Decode(&wrap); err != nil {
 		return nil, err
 	}
 	return wrap.Connections, nil
+}
+
+const (
+	connectionVersionTimeout = 250 * time.Millisecond
+	connectionVersionLimit   = 4 << 10
+)
+
+// isAWGMCoreVersionAt asks addr for /version once and reports whether the
+// running engine is awgm-core. Any failure, oversized/malformed response or
+// unknown engine is treated as "not awgm-core" so callers keep the existing
+// chain order.
+func (c *ClashClient) isAWGMCoreVersionAt(ctx context.Context, addr string) bool {
+	vctx, cancel := context.WithTimeout(ctx, connectionVersionTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(vctx, http.MethodGet, fmt.Sprintf("http://%s/version", addr), nil)
+	if err != nil {
+		return false
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	if resp.ContentLength > connectionVersionLimit {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, connectionVersionLimit+1))
+	if err != nil || len(data) > connectionVersionLimit {
+		return false
+	}
+	var body struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(data, &body); err != nil {
+		return false
+	}
+	return hasAWGMCoreVersionPrefix(body.Version)
+}
+
+func hasAWGMCoreVersionPrefix(version string) bool {
+	version = strings.TrimSpace(version)
+	const prefix = "awgm-core"
+	return version == prefix || strings.HasPrefix(version, prefix+" ")
 }
 
 // HasOutbound reports whether an outbound with the given tag is

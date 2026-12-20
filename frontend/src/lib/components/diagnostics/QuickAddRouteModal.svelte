@@ -191,6 +191,7 @@
 	width="520px"
 >
 	<div class="qa-body">
+		{#if activeTarget?.id === 'prefix'}<small>{m.co_cidr()}</small>{/if}
 		{#if candidates.length > 0}
 			<div class="qa-field">
 				<span class="qa-label">{m.ip_inspect_quick_add_target_label()}</span>

@@ -1,0 +1,144 @@
+.cm {
+	font-size: 13px;
+	color: var(--color-text-primary);
+	font-variant-numeric: tabular-nums;
+}
+.cm-monitor,
+.cm-results {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 12px;
+	min-width: 0;
+	align-content: start;
+}
+.cm-layout {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-items: start;
+	gap: 14px;
+}
+.cm-layout.rail {
+	grid-template-columns: clamp(182px, 15vw, 238px) minmax(0, 1fr);
+}
+.cm-layout > aside {
+	position: sticky;
+	top: 72px;
+	max-height: calc(100dvh - 90px);
+	overflow: auto;
+}
+:where(.cm) .cm-card {
+	background: var(--color-bg-secondary);
+	border: 1px solid var(--color-border);
+	border-radius: 7px;
+	padding: 12px;
+	min-width: 0;
+}
+.cm-line {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	flex-wrap: wrap;
+}
+.cm-push {
+	margin-left: auto;
+}
+.cm-options {
+	border-top: 1px solid var(--color-border);
+	margin-top: 10px;
+	padding-top: 10px;
+	gap: 10px 15px;
+}
+.cm .cm-line select {
+	width: auto;
+	min-width: 0;
+	padding-right: 26px;
+}
+.cm .cm-line label {
+	flex-wrap: nowrap;
+}
+.cm .cm-line select:focus-visible {
+	outline: 2px solid var(--color-accent);
+}
+.cm-options label,
+.cm-line label {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	max-width: 100%;
+	flex-wrap: wrap;
+}
+:where(.cm-line.cm, .cm-monitor > .cm-card, .cm-layout, .devices) :where(button, select, input[type='search']) {
+	background: var(--color-bg-secondary);
+	border: 1px solid var(--color-border);
+	border-radius: 5px;
+	min-height: 31px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	padding: 4px 9px;
+	color: var(--color-text-primary);
+	font: inherit;
+	cursor: pointer;
+	max-width: 100%;
+}
+.cm input[type='search'] {
+	cursor: text;
+}
+.cm input[type='checkbox'] {
+	accent-color: var(--color-accent);
+}
+.cm button:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+.cm button:not(:disabled):hover {
+	background-color: var(--color-bg-hover);
+	color: var(--color-accent);
+}
+.cm :where(button[aria-pressed='true'], button[aria-expanded='true']:not(.gh), .chip) {
+	background-color: var(--color-accent-tint);
+	color: var(--color-accent);
+	border-color: var(--color-accent);
+}
+.cm small,
+.cm time {
+	font-size: 12px;
+	color: var(--color-text-secondary);
+}
+.cm i,
+.cm-status:before {
+	content: '';
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	margin-right: 5px;
+	background: #18ae82;
+}
+.cm-status.offline:before {
+	background: #de9741;
+}
+@media (max-width: 700px) {
+	.cm-wide {
+		display: none;
+	}
+	.cm-line {
+		gap: 5px;
+	}
+	.cm-line select {
+		max-width: 100%;
+	}
+	.cm-results {
+		gap: 8px;
+	}
+	.cm-card:not(.gridbox) {
+		padding: 8px;
+	}
+	.cm-push {
+		margin-left: 0;
+	}
+	.cm-line .cm-status {
+		font-size: 11px;
+	}
+}

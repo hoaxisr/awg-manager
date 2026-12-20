@@ -310,3 +310,13 @@ func TestServiceInspect_RetriesOnceOnTransientTimeout(t *testing.T) {
 		t.Fatalf("expected transient timeout retry to populate full metadata, got %+v", res)
 	}
 }
+
+func TestRejectMismatchedOrDefaultPrefix(t *testing.T) {
+	for _, prefix := range []string{"1.0.0.0/24", "0.0.0.0/0", "2001:db8::/32"} {
+		r := &fakeResolver{txts: map[string][]string{"1.1.1.1.origin.asn.cymru.com": {"13335 | " + prefix + " | AU | apnic | 2011-08-11"}}}
+		got, err := NewServiceWithResolver(r, time.Now).Inspect(context.Background(), "1.1.1.1")
+		if err != nil || got.ASN != 13335 || got.Prefix != "" {
+			t.Fatalf("%s: %+v %v", prefix, got, err)
+		}
+	}
+}

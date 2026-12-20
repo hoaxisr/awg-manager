@@ -138,7 +138,7 @@
 	{:else if activeTab === 'monitoring'}
 		<MonitoringTab />
 	{:else if activeTab === 'connections'}
-		<ConnectionsTab />
+		<ConnectionsTab title={tabLabels.connections} />
 	{:else if activeTab === 'checks'}
 		<ChecksTab {tunnels} />
 	{:else if activeTab === 'keendns'}

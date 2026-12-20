@@ -152,7 +152,10 @@ func TestParseConntrack_MultiLine(t *testing.T) {
 ipv4     2 tcp      6 1187 ESTABLISHED src=192.168.1.150 dst=198.51.100.179 sport=59460 dport=443 packets=317 bytes=17187 src=198.51.100.179 dst=198.51.100.207 sport=443 dport=59460 packets=318 bytes=49226 [ASSURED] [FASTNAT] mark=0 nmark=256 sc=0 ifw=36 ifl=35 mac=00:00:5e:00:53:02 slan attrs= use=3
 ipv4     2 tcp      6 1186 ESTABLISHED src=127.0.0.1 dst=127.0.0.1 sport=55006 dport=79 packets=1338 bytes=142918 src=127.0.0.1 dst=127.0.0.1 sport=79 dport=55006 packets=930 bytes=1427210 [ASSURED] mark=0 nmark=0 sc=0 use=2`
 
-	conns := parseConntrack(strings.NewReader(data))
+	var conns []rawConn
+	if err := scanConntrack(strings.NewReader(data), func(c rawConn) { conns = append(conns, c) }); err != nil {
+		t.Fatal(err)
+	}
 	if len(conns) != 2 {
 		t.Fatalf("expected 2 connections (loopback filtered), got %d", len(conns))
 	}
