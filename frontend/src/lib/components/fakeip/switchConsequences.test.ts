@@ -25,11 +25,11 @@ describe('switchConsequences', () => {
 		expect(items.some((s) => s.includes('TPROXY-цепочек'))).toBe(true);
 	});
 
-	it('switching out to off lists anti-leak teardown without TPROXY bring-up', () => {
+	it('switching out to off describes route removal and retained bindings without TPROXY bring-up', () => {
 		const items = switchConsequences('fakeip-tun', 'off');
-		expect(items.some((s) => s.includes('reject-маршрут'))).toBe(true);
-		expect(items.some((s) => s.includes('дренаж соединений'))).toBe(true);
-		expect(items.some((s) => s.includes('удаление OpkgTun'))).toBe(true);
+		expect(items.some((s) => s.includes('снимет маршруты NDMS'))).toBe(true);
+		expect(items.some((s) => s.includes('сохранения привязок политик'))).toBe(true);
+		expect(items.some((s) => s.includes('OpkgTun останется выключенным'))).toBe(true);
 		expect(items.join(' ')).not.toContain('TPROXY');
 	});
 
@@ -73,9 +73,9 @@ describe('switchConsequences', () => {
 		expect(joined).toContain('TPROXY-цепочек');
 		expect(joined).toContain('outbounds сохраняются');
 	});
-	it('policy-tun→off restores segment NAT and removes the interface', () => {
+	it('policy-tun→off restores segment NAT and disables the interface', () => {
 		const joined = switchConsequences('policy-tun', 'off').join(' ');
-		expect(joined).toContain('OpkgTun удалён');
+		expect(joined).toContain('OpkgTun выключен');
 		expect(joined).toContain('NAT сегментов восстановлен');
 	});
 });
