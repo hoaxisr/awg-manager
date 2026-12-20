@@ -3,12 +3,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import { isRedirect } from '@sveltejs/kit';
-import type { Component } from 'svelte';
+import { tick, type Component } from 'svelte';
 import { invalidateResource } from '$lib/stores/storeRegistry';
 import { m } from '$lib/i18n';
 import type { PollingState } from '$lib/stores/polling';
 import type { ServersSnapshot } from '$lib/stores/servers';
-import type { WireguardServer } from '$lib/types';
+import type { ManagedServer, WireguardServer } from '$lib/types';
 
 // Любой метод api по умолчанию висит: страница остаётся в загрузке.
 const api = vi.hoisted(() => {
@@ -129,6 +129,21 @@ describe('WireGuard', () => {
 		expect(screen.queryByText(m.servers_page_empty_title())).toBeNull();
 	});
 
+	it('дубликат interfaceName managed-сервера не роняет страницу', () => {
+		const dup: ManagedServer = {
+			interfaceName: 'Wireguard5',
+			description: 'Home',
+			address: '10.9.0.1',
+			mask: '255.255.255.0',
+			listenPort: 51821,
+			policy: '',
+			peers: [],
+		};
+		serversState({ status: 'fresh', data: { servers: [], managed: [dup, dup], managedStats: {} } });
+		expect(() => render(Wireguard)).not.toThrow();
+		expect(screen.queryByText(m.servers_page_empty_title())).toBeNull();
+	});
+
 	it('грузит настройки входящих и сегменты LAN, но не VLESS/Telegram/диспетчер', () => {
 		render(Wireguard);
 		expect(api.singboxRouterGetSettings).toHaveBeenCalled();
@@ -190,11 +205,16 @@ describe('Внешний доступ: диспетчер', () => {
 		api.getDispatcherConfig = vi.fn().mockResolvedValue({ running: true, routes: [] });
 		render(External);
 		await waitFor(() => expect(subtitle()).not.toBeNull());
-		api.getDispatcherConfig = vi.fn().mockResolvedValue({ running: false, routes: [] });
+		// Перечитывание отдаёт управляемый промис: дождаться его, затем tick() —
+		// к этому моменту IngressData уже присвоил running:false и DOM обновлён.
+		let resolveReload!: (v: unknown) => void;
+		const reload = vi.fn(() => new Promise((r) => (resolveReload = r)));
+		api.getDispatcherConfig = reload;
 		invalidateResource('servers.ingress');
-		await waitFor(() => expect(api.getDispatcherConfig).toHaveBeenCalled());
-		await Promise.resolve();
-		await Promise.resolve();
+		await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+		resolveReload({ running: false, routes: [] });
+		await reload.mock.results[0].value;
+		await tick();
 		expect(subtitle()).not.toBeNull();
 	});
 });
