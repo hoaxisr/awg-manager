@@ -61,6 +61,11 @@ describe('WgServerRows: системный', () => {
 		expect(api.getManagedServerASC).not.toHaveBeenCalled();
 	});
 
+	it('адреса нет (сервер выключен) — прочерк, не «/0»', () => {
+		render(WgServerRows, { props: { kind: 'system', server: system({ address: '', mask: '' }), ...common } });
+		expect(value(m.servers_wg_row_address())).toBe(`— · ${m.servers_wg_port({ port: 41495 })}`);
+	});
+
 	it('без NAT; политика не прочитана — «неизвестно»', () => {
 		render(WgServerRows, {
 			props: { kind: 'system', server: system({ natMode: 'none', policyKnown: false }), ...common },

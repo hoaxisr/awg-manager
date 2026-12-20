@@ -79,7 +79,7 @@
 
 <div class="kv-row">
 	<span class="kv-label">{m.servers_wg_row_address()}</span>
-	<span class="kv-value kv-mono">{address}/{maskToPrefix(props.server.mask)} · {m.servers_wg_port({ port })}</span>
+	<span class="kv-value kv-mono">{address ? `${address}/${maskToPrefix(props.server.mask)}` : '—'} · {m.servers_wg_port({ port })}</span>
 </div>
 <div class="kv-row">
 	<span class="kv-label">{m.servers_wg_row_endpoint()}</span>

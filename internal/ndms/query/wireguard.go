@@ -477,6 +477,9 @@ func (s *WGServerStore) fetchAll(ctx context.Context) ([]ndms.WireguardServer, e
 		}
 		for i := range servers {
 			byKey, err := s.peerRCByKey(servers[i].ID, tree[servers[i].ID])
+			if err == nil {
+				err = applyRCAddress(&servers[i], tree[servers[i].ID])
+			}
 			if err != nil {
 				return nil, fmt.Errorf("enrich wireguard server %s: %w", servers[i].ID, err)
 			}
@@ -509,6 +512,9 @@ func (s *WGServerStore) fetchItem(ctx context.Context, name string) (*ndms.Wireg
 		return nil, fmt.Errorf("enrich wireguard server %s: %w", name, err)
 	}
 	rcByKey, err := s.peerRCByKey(name, rc)
+	if err == nil {
+		err = applyRCAddress(&srv, rc)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("enrich wireguard server %s: %w", name, err)
 	}
@@ -518,6 +524,24 @@ func (s *WGServerStore) fetchItem(ctx context.Context, name string) (*ndms.Wireg
 		}
 	}
 	return &srv, nil
+}
+
+// applyRCAddress — адрес сервера из конфигурации, когда runtime его не дал:
+// выключенный интерфейс в `show interface` идёт без address/mask, и сервер
+// показывался с адресом «/0». Дерево rc уже прочитано ради пиров — лишнего
+// запроса нет.
+func applyRCAddress(srv *ndms.WireguardServer, raw json.RawMessage) error {
+	if srv.Address != "" || raw == nil {
+		return nil
+	}
+	var rc rciRCInterface
+	if err := json.Unmarshal(raw, &rc); err != nil {
+		return err
+	}
+	if rc.IP != nil && rc.IP.Address != nil {
+		srv.Address, srv.Mask = rc.IP.Address.Address, rc.IP.Address.Mask
+	}
+	return nil
 }
 
 type peerRCFields struct {
