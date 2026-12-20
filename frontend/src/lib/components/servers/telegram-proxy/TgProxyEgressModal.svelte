@@ -1,11 +1,13 @@
 <script lang="ts">
-	// Быстрая смена выхода в интернет для Telegram. Сохранение — здесь, у формы;
-	// владелец получает новый конфиг через onsaved.
-	import { m } from '$lib/i18n';
+	// Окно «Выход в интернет» Telegram: вышестоящие каналы. Монтируется при
+	// открытии; черновик — с момента открытия, «Сохранить» шлёт только каналы
+	// (бэкенд принимает часть настроек, остальное не трогает).
+	import { untrack } from 'svelte';
+	import { m, uiText, type UiText } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import type { TgWebProxyConfig, TelegramUpstream } from '$lib/types';
-	import { Button, Modal } from '$lib/components/ui';
+	import { Button, EditorShell } from '$lib/components/ui';
 	import TelegramUpstreamsEditor from '../TelegramUpstreamsEditor.svelte';
 	import {
 		buildEditableUpstreams,
@@ -16,86 +18,62 @@
 	} from './tgProxyModel';
 
 	interface Props {
-		config: TgWebProxyConfig | null;
+		config: TgWebProxyConfig;
 		egressOptions: EgressChoice[];
 		currentEgressUnavailable: boolean;
-		onsaved: (config: TgWebProxyConfig) => void | Promise<void>;
+		onclose: () => void;
+		onsaved: () => void;
 	}
 
-	let { config, egressOptions, currentEgressUnavailable, onsaved }: Props = $props();
+	let { config, egressOptions, currentEgressUnavailable, onclose, onsaved }: Props = $props();
 
-	let open = $state(false);
-	let quickUpstreams = $state<TelegramUpstream[]>([]);
-	let quickEgressSaving = $state(false);
+	const initial = untrack(() => buildEditableUpstreams(config));
+	const saved = JSON.stringify(initial);
+	let upstreams = $state<TelegramUpstream[]>(structuredClone(initial));
+	const dirty = $derived(JSON.stringify(upstreams) !== saved);
 
-	export function show() {
-		quickUpstreams = buildEditableUpstreams(config);
-		open = true;
-	}
+	let busy = $state(false);
+	let error = $state<UiText>('');
 
-	async function saveQuickEgress() {
-		if (!config) return;
-		const draftError = upstreamsDraftError(quickUpstreams);
-		if (draftError) {
-			notifications.error(draftError);
+	async function save(): Promise<void> {
+		if (busy) return;
+		error = '';
+		if (!dirty) {
+			onclose();
 			return;
 		}
-		quickEgressSaving = true;
+		const invalid = upstreamsDraftError(upstreams);
+		if (invalid) {
+			error = invalid;
+			return;
+		}
+		busy = true;
 		try {
-			const clean = cleanUpstreams(quickUpstreams);
-			const saved = await api.updateTgWebProxyConfig({
-				...config,
-				upstreams: clean,
-				upstream_device: primaryDirectDevice(clean),
-			});
+			const clean = cleanUpstreams(upstreams);
+			await api.updateTgWebProxyConfig({ upstreams: clean, upstream_device: primaryDirectDevice(clean) });
 			notifications.success(m.servers_tg_egress_saved());
-			open = false;
-			await onsaved(saved);
+			onsaved();
+			onclose();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_tg_egress_save_error());
+			const msg = e instanceof Error ? e.message : m.servers_tg_egress_save_error();
+			error = () => m.servers_tg_save_failed({ error: msg });
 		} finally {
-			quickEgressSaving = false;
+			busy = false;
 		}
 	}
 </script>
 
-<Modal bind:open title={m.servers_tg_egress_title()} onclose={() => (open = false)} size="md">
-	<div class="egress-modal-body">
-		<p class="field-hint">
-			{m.servers_tg_egress_hint()}
-		</p>
-		<TelegramUpstreamsEditor bind:upstreams={quickUpstreams} {egressOptions} />
-		{#if currentEgressUnavailable}
-			<div class="field-warn">
-				{m.servers_tg_egress_current_unavailable()}
-			</div>
-		{/if}
-	</div>
+<EditorShell title={m.servers_tg_egress_title()} description={m.servers_tg_egress_hint()} {dirty} locked={busy} {onclose}>
+	{#if currentEgressUnavailable}
+		<p class="field-callout-warn">{m.servers_tg_egress_current_unavailable()}</p>
+	{/if}
+	<TelegramUpstreamsEditor bind:upstreams {egressOptions} disabled={busy} />
+	{#if error}
+		<p class="field-callout-warn" role="alert">{uiText(error)}</p>
+	{/if}
 
-	{#snippet actions()}
-		<Button variant="secondary" onclick={() => (open = false)}>{m.common_cancel()}</Button>
-		<Button variant="primary" onclick={saveQuickEgress} disabled={quickEgressSaving}>
-			{quickEgressSaving ? m.common_saving() : m.common_save()}
-		</Button>
+	{#snippet actions(cancel)}
+		<Button variant="primary" onclick={save} loading={busy}>{m.common_save()}</Button>
+		<Button variant="ghost" disabled={busy} onclick={cancel}>{m.common_cancel()}</Button>
 	{/snippet}
-</Modal>
-
-<style>
-	.egress-modal-body {
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
-	}
-
-	.field-hint {
-		font-size: 11.5px;
-		color: var(--color-text-muted);
-		margin: 0;
-	}
-
-	.field-warn {
-		font-size: 12px;
-		color: var(--color-warning);
-		margin-top: 6px;
-	}
-</style>
+</EditorShell>

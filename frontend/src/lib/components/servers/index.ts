@@ -6,7 +6,6 @@ export { default as ManagedServerBackupToolbar } from './ManagedServerBackupTool
 export { default as ManagedServerImportModal } from './ManagedServerImportModal.svelte';
 export { default as ManagedServerDriftBanner } from './ManagedServerDriftBanner.svelte';
 export { default as ServersPageSkeleton } from './ServersPageSkeleton.svelte';
-export { default as TelegramWebProxyCard } from './TelegramWebProxyCard.svelte';
 export { default as CDNDispatcherCard } from './CDNDispatcherCard.svelte';
 export { default as ExternalAccessWizard } from './external-access/ExternalAccessWizard.svelte';
 export { default as PeerSignatureEditor } from './PeerSignatureEditor.svelte';

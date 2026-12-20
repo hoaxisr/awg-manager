@@ -385,3 +385,34 @@ export function egressUnavailable(config: TgWebProxyConfig | null, options: Egre
 	}
 	return deviceDown(config?.upstream_device);
 }
+
+/**
+ * Домены веб-подключения для правки: пресет и режим каждого выведены; без
+ * доменов — один из public_hostname, как раньше показывало окно настроек.
+ */
+export function editableEndpoints(cfg: TgWebProxyConfig): WebProxyEndpoint[] {
+	const list = cfg.endpoints ?? [];
+	if (list.length === 0) {
+		const isCDN =
+			cfg.scenario === 'cdn_http' ||
+			cfg.scenario === 'dual' ||
+			(cfg.public_hostname || '').includes('edge') ||
+			(cfg.public_hostname || '').includes('cdn');
+		const ep: WebProxyEndpoint = {
+			id: 'ep-1',
+			hostname: cfg.public_hostname || '',
+			listen_port: 8084,
+			admin_port: 8086,
+			description: 'Основной домен', // данные на роутере, не зависят от языка UI
+			is_cdn: isCDN,
+			enabled: true,
+		};
+		ep.preset = inferEndpointPreset(ep, cfg);
+		ep.carrier_mode = cfg.carrier_mode || getPresetMeta(ep.preset).carrier_mode;
+		return [ep];
+	}
+	return list.map((ep) => {
+		const meta = getPresetMeta(inferEndpointPreset(ep, cfg));
+		return { ...ep, preset: meta.id, is_cdn: meta.is_cdn, carrier_mode: ep.carrier_mode || meta.carrier_mode };
+	});
+}

@@ -15,11 +15,10 @@
 		TgUserRevealData,
 		WebProxyLink,
 	} from '$lib/types';
-	import { Button, Modal } from '$lib/components/ui';
+	import { Button, Dropdown, Modal, Tabs, type DropdownOption } from '$lib/components/ui';
 	import { EXTERNAL_ACCESS_LABELS } from '../external-access/connectionLabels';
 	import TgProxyRevealLinks from './TgProxyRevealLinks.svelte';
 	import { isValidSecretInput } from './tgProxyModel';
-	import { RefreshCw, Smartphone, Globe, Trash2 } from 'lucide-svelte';
 
 	interface Props {
 		users: TelegramUser[];
@@ -57,6 +56,19 @@
 	// server-side timestamp, so an expired entry is always re-fetchable.
 	const REVEAL_REUSE_MS = 5000;
 	const revealCache = new Map<string, { data: TgWebProxyRevealData; at: number }>();
+
+	const userOptions = $derived<DropdownOption[]>(
+		users.map((u) => ({ value: u.id, label: u.enabled ? u.remark : m.servers_tg_reveal_user_disabled({ name: u.remark }) })),
+	);
+
+	function shareTabs(active: TgUserRevealData | TgWebProxyRevealData | null) {
+		const tabs: { id: string; label: string }[] = [];
+		if (expectsMt || active?.mtproxy_url) tabs.push({ id: 'mtproxy', label: EXTERNAL_ACCESS_LABELS.telegramMtproto });
+		if (expectsWeb || (active?.web_proxies && active.web_proxies.length > 0)) {
+			tabs.push({ id: 'webproxy', label: EXTERNAL_ACCESS_LABELS.telegramWeb });
+		}
+		return tabs;
+	}
 
 	// Any user, secret or config change can alter what a cached reveal shows
 	// (secret, links, enabled flag), so every successful mutation drops it.
@@ -286,185 +298,83 @@
 	}
 </script>
 
-<Modal bind:open={revealOpen} title={m.servers_tg_reveal_title()} onclose={close} size="lg">
+<Modal
+	bind:open={revealOpen}
+	title={m.servers_tg_reveal_title()}
+	variant="editor"
+	width="min(80vw, 900px)"
+	onclose={close}
+>
 	{#if revealLoading}
-		<div class="reveal-loading">
-			<RefreshCw size={24} class="spin mb-2" />
-			<span>{m.servers_tg_reveal_loading()}</span>
-		</div>
+		<div class="reveal-loading" role="status">{m.servers_tg_reveal_loading()}</div>
 	{:else if revealData}
 		{@const activeUser = getActiveUserReveal()}
-		<div class="reveal-content">
-			{#if users.length > 0}
-				<div class="reveal-user-selector">
-					<label for="tg-reveal-user-select" class="ep-selector-label">{m.servers_tg_reveal_user_label()}</label>
-					<select
-						id="tg-reveal-user-select"
-						value={revealData.user_id || selectedRevealUserId || users[0].id}
-						onchange={(e) => selectRevealUser((e.currentTarget as HTMLSelectElement).value)}
-						class="select-input reveal-user-select"
-					>
-						{#each users as u (u.id)}
-							<option value={u.id}>{u.enabled ? u.remark : m.servers_tg_reveal_user_disabled({ name: u.remark })}</option>
-						{/each}
-					</select>
-				</div>
-			{/if}
+		{#if users.length > 0}
+			<Dropdown
+				label={m.servers_tg_reveal_user_label()}
+				value={revealData.user_id || selectedRevealUserId || users[0].id}
+				options={userOptions}
+				onchange={selectRevealUser}
+			/>
+		{/if}
 
-			<div class="reveal-tabs">
-				{#if expectsMt || activeUser?.mtproxy_url}
-					<button
-						type="button"
-						class="reveal-tab"
-						class:active={shareTab === 'mtproxy'}
-						onclick={() => setShareTab('mtproxy')}
-					>
-						<Smartphone size={14} class="mr-1" />
-						{EXTERNAL_ACCESS_LABELS.telegramMtproto}
-					</button>
-				{/if}
-				{#if expectsWeb || (activeUser?.web_proxies && activeUser.web_proxies.length > 0)}
-					<button
-						type="button"
-						class="reveal-tab"
-						class:active={shareTab === 'webproxy'}
-						onclick={() => setShareTab('webproxy')}
-					>
-						<Globe size={14} class="mr-1" />
-						{EXTERNAL_ACCESS_LABELS.telegramWeb}
-					</button>
+		<Tabs tabs={shareTabs(activeUser)} active={shareTab} onchange={(id) => setShareTab(id === 'webproxy' ? 'webproxy' : 'mtproxy')} />
+
+		<div class="reveal-body">
+			<div class="reveal-qr-col">
+				{#if qrGenerating}
+					<div class="qr-placeholder">{m.servers_tg_qr_generating()}</div>
+				{:else if revealQrDataUrl}
+					<div class="qr-wrapper">
+						<img src={revealQrDataUrl} alt={m.servers_tg_qr_alt()} class="qr-img" />
+					</div>
+					<p class="kv-muted qr-hint">
+						{shareTab === 'mtproxy' ? m.servers_tg_qr_hint_mtproxy() : m.servers_tg_qr_hint_web()}
+					</p>
 				{/if}
 			</div>
 
-			<div class="reveal-body">
-				<!-- QR Code Column -->
-				<div class="reveal-qr-col">
-					{#if qrGenerating}
-						<div class="qr-placeholder">{m.servers_tg_qr_generating()}</div>
-					{:else if revealQrDataUrl}
-						<div class="qr-wrapper">
-							<img src={revealQrDataUrl} alt={m.servers_tg_qr_alt()} class="qr-img" />
-						</div>
-						<div class="qr-hint">
-							{#if shareTab === 'mtproxy'}
-								{m.servers_tg_qr_hint_mtproxy()}
-							{:else}
-								{m.servers_tg_qr_hint_web()}
-							{/if}
-						</div>
-					{/if}
-				</div>
-
-				<TgProxyRevealLinks
-					{shareTab}
-					{revealData}
-					{activeUser}
-					activeEp={getActiveWebProxyLink()}
-					{selectedWebProxyId}
-					{config}
-					bind:secretInput={revealSecretInput}
-					secretSaving={revealSecretSaving}
-					onselectendpoint={selectRevealEndpoint}
-					onregenerate={() => updateUserSecret(true)}
-					onsavesecret={() => updateUserSecret(false)}
-					oncopy={copy}
-				/>
-			</div>
+			<TgProxyRevealLinks
+				{shareTab}
+				{revealData}
+				{activeUser}
+				activeEp={getActiveWebProxyLink()}
+				{selectedWebProxyId}
+				{config}
+				bind:secretInput={revealSecretInput}
+				secretSaving={revealSecretSaving}
+				onselectendpoint={selectRevealEndpoint}
+				onregenerate={() => updateUserSecret(true)}
+				onsavesecret={() => updateUserSecret(false)}
+				oncopy={copy}
+			/>
 		</div>
 	{/if}
 
 	{#snippet actions()}
 		{@const activeUserForAction = getActiveUserReveal()}
+		<Button variant="ghost" onclick={close}>{m.common_close()}</Button>
 		{#if activeUserForAction}
 			{@const targetUserObj = users.find((u) => u.id === (activeUserForAction as TgUserRevealData).id) || users[0]}
 			{#if targetUserObj}
-				<Button
-					variant="danger"
-					onclick={() => ondeleteuser(targetUserObj)}
+				<button
+					type="button"
+					class="kv-link kv-link-danger reveal-delete"
 					disabled={revealSecretSaving || deleteBusy}
+					onclick={() => ondeleteuser(targetUserObj)}
 				>
-					<Trash2 size={14} class="mr-1" />
 					{m.tg_user_delete_btn()}
-				</Button>
+				</button>
 			{/if}
 		{/if}
-		<Button variant="secondary" onclick={close}>{m.common_close()}</Button>
 	{/snippet}
 </Modal>
 
 <style>
 	.reveal-loading {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
 		padding: 2.5rem;
+		text-align: center;
 		color: var(--color-text-muted);
-	}
-
-	.reveal-content {
-		display: flex;
-		flex-direction: column;
-		gap: 1rem;
-	}
-
-	.reveal-user-selector {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		padding: 8px 12px;
-		background: var(--color-bg-secondary);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-	}
-
-	.ep-selector-label {
-		font-size: 11px;
-		font-weight: 500;
-		color: var(--color-text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-	}
-
-	.select-input {
-		background: var(--color-bg-primary);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		padding: 6px 10px;
-		font-size: 13px;
-		color: var(--color-text-primary);
-	}
-
-	.reveal-user-select {
-		max-width: 260px;
-	}
-
-	.reveal-tabs {
-		display: flex;
-		gap: 8px;
-		border-bottom: 1px solid var(--color-border);
-		padding-bottom: 8px;
-		flex-wrap: wrap;
-	}
-
-	.reveal-tab {
-		display: flex;
-		align-items: center;
-		padding: 6px 12px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--color-border);
-		background: var(--color-bg-primary);
-		color: var(--color-text-secondary);
-		font-size: 12px;
-		cursor: pointer;
-	}
-
-	.reveal-tab.active {
-		background: var(--color-accent-tint);
-		color: var(--color-accent);
-		border-color: var(--color-accent-border);
-		font-weight: 600;
 	}
 
 	.reveal-body {
@@ -474,7 +384,7 @@
 		align-items: start;
 	}
 
-	@media (max-width: 640px) {
+	@media (max-width: 760px) {
 		.reveal-body {
 			grid-template-columns: 1fr;
 		}
@@ -491,7 +401,6 @@
 		background: white;
 		padding: 8px;
 		border-radius: var(--radius-sm);
-		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 	}
 
 	.qr-img {
@@ -507,17 +416,19 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		background: var(--color-bg-secondary);
-		border: 1px dashed var(--color-border);
+		background: var(--color-bg-tertiary);
 		border-radius: var(--radius-sm);
 		color: var(--color-text-muted);
 		font-size: 12px;
 	}
 
 	.qr-hint {
-		font-size: 11px;
-		color: var(--color-text-muted);
+		margin: 0;
 		text-align: center;
 		line-height: 1.4;
+	}
+
+	.reveal-delete {
+		margin-left: auto;
 	}
 </style>
