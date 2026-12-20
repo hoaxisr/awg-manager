@@ -334,24 +334,38 @@ impl Reader {
                 self.prev = None;
             }
         }
+        // Текущий удалён — ещё один проход: удаление, создание нового файла и запись в него
+        // могли прийти одной пачкой событий, и строка ждала бы следующего хука. Один проход,
+        // не цикл: второе удаление подряд принесёт своё событие.
+        if self.drain_cur().await? {
+            self.drain_cur().await?;
+        }
+        Ok(())
+    }
+
+    /// Дочитывает текущий файл (открывая его, если закрыт). `Ok(true)` — файл оказался
+    /// удалённым и закрыт.
+    async fn drain_cur(&mut self) -> Result<bool, ()> {
         if self.cur.is_none() {
             match File::open(&self.path) {
                 Ok(f) => self.cur = Some(SpoolFile::new(f, 0)),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
                 Err(e) => {
                     eprintln!("хуки ndm: открытие {}: {e}", self.path.display());
-                    return Ok(());
+                    return Ok(false);
                 }
             }
         }
-        let Some(sf) = &mut self.cur else { return Ok(()) };
+        let Some(sf) = &mut self.cur else { return Ok(false) };
         drain_file(sf, &self.tx).await?;
         if unlinked(sf) {
             self.cur = None;
-        } else if sf.pos >= self.cap {
+            return Ok(true);
+        }
+        if sf.pos >= self.cap {
             self.rotate();
         }
-        Ok(())
+        Ok(false)
     }
 
     /// rename в `.1`, не truncate: строка, пришедшая между проверкой размера и усечением,
@@ -639,6 +653,22 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
         let end = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
         assert!(matches!(end, Ok(None)), "канал не закрылся: {end:?}");
+        r.stop().await;
+    }
+
+    /// Файл удалён, каталог остался, скрипт тут же дописал строку в новый файл: удаление,
+    /// создание и запись приходят одной пачкой событий — строка обязана прийти без
+    /// следующего события (новый файл открывается в том же проходе).
+    #[tokio::test]
+    async fn rci_b13_recreated_spool_file_read_at_once() {
+        let d = TmpDir::new("recreate");
+        let (r, mut rx) = spawn_reader(d.to_path_buf()).unwrap();
+        silent(&mut rx).await;
+        // Без await между шагами: задача читателя не успевает проснуться, события копятся.
+        std::fs::remove_file(d.join(SPOOL_FILE)).unwrap();
+        append(&d.join(SPOOL_FILE), &line("Recreated"));
+        assert_eq!(recv(&mut rx).await.id, "Recreated");
+        silent(&mut rx).await;
         r.stop().await;
     }
 
