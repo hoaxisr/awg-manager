@@ -6,6 +6,7 @@ mod ndms;
 mod store;
 #[cfg(test)]
 mod testutil;
+mod tunnel;
 
 use std::future::IntoFuture;
 use std::net::SocketAddr;

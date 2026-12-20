@@ -1,0 +1,907 @@
+//! Запись туннеля в core.json (ADR-0010). Менять запись можно только функциями этого
+//! файла: `Records` без `get_mut`, поля `Tunnel` приватны, а раздел `owned` пишут лишь
+//! сеттеры с видимостью `tunnel/` — «каждый владелец присваивает свои поля» держит
+//! компилятор (storage B3, B12).
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io::{self, Read};
+use std::net::{IpAddr, Ipv6Addr};
+use std::str::FromStr;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use super::link::Link;
+use crate::data::CoreData;
+
+const ID_PREFIX: &str = "t-";
+const ID_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+const ID_LEN: usize = 6;
+/// Длиннее NDMS не примет описание (tunnels B2).
+const NAME_MAX: usize = 256;
+const MTU: std::ops::RangeInclusive<u16> = 576..=1500;
+
+/// ID туннеля: `t-` и 6 символов base32 (30 бит).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TunnelId(String);
+
+impl TunnelId {
+    /// Розыгрыш из 4 байт `rand` (старшие 30 бит); занятый — новый розыгрыш.
+    ///
+    /// Допущение: ADR-0010 «ID никогда не переиспользуется» держится вероятностью — сверка
+    /// только с живыми записями, совпадение с удалённым — 2⁻³⁰ на розыгрыш; списка
+    /// удалённых ID не ведём.
+    pub fn generate(rand: &mut dyn Read, taken: &dyn Fn(&TunnelId) -> bool) -> io::Result<TunnelId> {
+        loop {
+            let mut b = [0u8; 4];
+            rand.read_exact(&mut b)?;
+            let mut v = u32::from_be_bytes(b) >> 2;
+            let mut s = [0u8; ID_LEN];
+            for c in s.iter_mut().rev() {
+                *c = ID_ALPHABET[(v & 31) as usize];
+                v >>= 5;
+            }
+            // Символы — из ASCII-алфавита: from_utf8_lossy ничего не заменит.
+            let id = TunnelId(format!("{ID_PREFIX}{}", String::from_utf8_lossy(&s)));
+            if !taken(&id) {
+                return Ok(id);
+            }
+        }
+    }
+}
+
+impl FromStr for TunnelId {
+    type Err = RecordError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.strip_prefix(ID_PREFIX) {
+            Some(r) if r.len() == ID_LEN && r.bytes().all(|c| ID_ALPHABET.contains(&c)) => Ok(TunnelId(s.to_owned())),
+            _ => Err(RecordError::Invalid(format!("id туннеля {s:?}"))),
+        }
+    }
+}
+
+impl fmt::Display for TunnelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for TunnelId {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for TunnelId {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d)?.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    Kernel,
+    NativeWg,
+}
+
+/// Через что идёт туннель. `Iface` — id NDMS (Q12).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WanRef {
+    Auto,
+    Iface(String),
+    Tunnel(TunnelId),
+}
+
+/// Параметры AmneziaWG; имена JSON — как `storage.AWGObfuscation` Go 2.x.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AwgParams {
+    pub qlen: u32,
+    pub jc: u32,
+    pub jmin: u32,
+    pub jmax: u32,
+    pub s1: u32,
+    pub s2: u32,
+    pub s3: u32,
+    pub s4: u32,
+    pub h1: String,
+    pub h2: String,
+    pub h3: String,
+    pub h4: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub i1: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub i2: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub i3: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub i4: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub i5: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub header_protection_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content_padding_addition: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rekey_after_time: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rekey_timeout: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reject_after_time: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub keepalive_timeout: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub max_handshake_attempts: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub random_trailers: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_cookies: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AwgInterface {
+    pub private_key: String,
+    /// `адрес/префикс`: "10.0.0.2/32", "fd00::2/128".
+    pub addresses: Vec<String>,
+    pub mtu: u16,
+    pub dns: Vec<IpAddr>,
+    pub awg: AwgParams,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AwgPeer {
+    pub public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preshared_key: Option<String>,
+    /// `host:port`.
+    pub endpoint: String,
+    pub allowed_ips: Vec<String>,
+    /// "25" | "20-30"; `None` — выключен.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_keepalive: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EndpointRoute {
+    pub ip: IpAddr,
+    pub dev: String,
+    /// id NDMS WAN; `None` — через родителя.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wan: Option<String>,
+    pub guard: bool,
+}
+
+/// Поставленное нами в системе — пишут только сеттеры `tunnel/`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Owned {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<Link>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint_route: Option<EndpointRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    creating: Option<String>,
+    /// Серверы имён, поставленные в NDMS и ещё не снятые.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dns: Vec<IpAddr>,
+}
+
+impl Owned {
+    fn is_empty(&self) -> bool {
+        *self == Owned::default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Tunnel {
+    name: String,
+    enabled: bool,
+    backend: Backend,
+    default_route: bool,
+    wan: WanRef,
+    interface: AwgInterface,
+    peer: AwgPeer,
+    created_at: u64,
+    #[serde(default, skip_serializing_if = "Owned::is_empty")]
+    owned: Owned,
+}
+
+impl Tunnel {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+    pub fn backend(&self) -> Backend {
+        self.backend
+    }
+    pub fn default_route(&self) -> bool {
+        self.default_route
+    }
+    pub fn wan(&self) -> &WanRef {
+        &self.wan
+    }
+    pub fn interface(&self) -> &AwgInterface {
+        &self.interface
+    }
+    pub fn peer(&self) -> &AwgPeer {
+        &self.peer
+    }
+    pub fn created_at(&self) -> u64 {
+        self.created_at
+    }
+    pub fn link(&self) -> Option<&Link> {
+        self.owned.link.as_ref()
+    }
+    pub fn endpoint_route(&self) -> Option<&EndpointRoute> {
+        self.owned.endpoint_route.as_ref()
+    }
+    pub fn creating(&self) -> Option<&str> {
+        self.owned.creating.as_deref()
+    }
+    pub fn dns_set(&self) -> &[IpAddr] {
+        &self.owned.dns
+    }
+}
+
+/// Все записи. Внутренность приватна и `get_mut` нет: изменить запись можно только
+/// функциями этого файла.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Records(BTreeMap<TunnelId, Tunnel>);
+
+impl Records {
+    pub fn get(&self, id: &TunnelId) -> Option<&Tunnel> {
+        self.0.get(id)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&TunnelId, &Tunnel)> {
+        self.0.iter()
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TunnelCreate {
+    pub name: String,
+    pub backend: Backend,
+    pub default_route: bool,
+    pub wan: WanRef,
+    pub interface: AwgInterface,
+    pub peer: AwgPeer,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TunnelEdit {
+    pub name: Option<String>,
+    pub default_route: Option<bool>,
+    pub wan: Option<WanRef>,
+    pub interface: Option<InterfaceEdit>,
+    pub peer: Option<PeerEdit>,
+}
+
+#[derive(Debug, Clone)]
+pub struct InterfaceEdit {
+    /// `None` — оставить прежний (Р21).
+    pub private_key: Option<String>,
+    pub addresses: Vec<String>,
+    pub mtu: u16,
+    pub dns: Vec<IpAddr>,
+    pub awg: AwgParams,
+}
+
+#[derive(Debug, Clone)]
+pub struct PeerEdit {
+    pub public_key: String,
+    /// `None` — оставить прежний; `Some("")` — снять (Р21).
+    pub preshared_key: Option<String>,
+    pub endpoint: String,
+    pub allowed_ips: Vec<String>,
+    pub persistent_keepalive: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RecordError {
+    #[error("туннель {0} уже есть")]
+    Exists(TunnelId),
+    #[error("туннеля {0} нет")]
+    NotFound(TunnelId),
+    #[error("туннель {id} — родитель для {children:?}: сначала удалить их")]
+    HasChildren { id: TunnelId, children: Vec<TunnelId> },
+    #[error("родительского туннеля {0} нет")]
+    UnknownParent(TunnelId),
+    #[error("туннель {0}: цикл через родителей")]
+    Cycle(TunnelId),
+    #[error("неверное значение: {0}")]
+    Invalid(String),
+}
+
+/// Доказательство «туннель включён» на момент проверки (Р5).
+#[derive(Debug)]
+pub struct EnabledProof(());
+
+pub fn enabled_proof(d: &CoreData, id: &TunnelId) -> Option<EnabledProof> {
+    d.tunnels.get(id).filter(|t| t.enabled).map(|_| EnabledProof(()))
+}
+
+pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, now: u64) -> Result<(), RecordError> {
+    if d.tunnels.0.contains_key(&id) {
+        return Err(RecordError::Exists(id));
+    }
+    let TunnelCreate { name, backend, default_route, wan, interface, peer } = c;
+    let t = Tunnel {
+        name: name.trim().to_owned(),
+        enabled: false,
+        backend,
+        default_route,
+        wan,
+        interface,
+        peer,
+        created_at: now,
+        owned: Owned::default(),
+    };
+    check(&t)?;
+    check_parent(&d.tunnels, &id, &t.wan)?;
+    d.tunnels.0.insert(id, t);
+    Ok(())
+}
+
+/// Запись с применённой правкой, без сохранения. Разбор без `..`: новое поле не
+/// компилируется, пока его не отнесли к правимым или защищённым (storage B12).
+/// Защищены: `enabled`, `backend`, `created_at`, `owned`.
+pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
+    let Tunnel { name, enabled, backend, default_route, wan, interface, peer, created_at, owned } = t.clone();
+    let TunnelEdit { name: e_name, default_route: e_default_route, wan: e_wan, interface: e_interface, peer: e_peer } =
+        e;
+    let interface = match e_interface {
+        None => interface,
+        Some(InterfaceEdit { private_key, addresses, mtu, dns, awg }) => AwgInterface {
+            private_key: private_key.clone().unwrap_or(interface.private_key),
+            addresses: addresses.clone(),
+            mtu: *mtu,
+            dns: dns.clone(),
+            awg: awg.clone(),
+        },
+    };
+    let peer = match e_peer {
+        None => peer,
+        Some(PeerEdit { public_key, preshared_key, endpoint, allowed_ips, persistent_keepalive }) => AwgPeer {
+            public_key: public_key.clone(),
+            preshared_key: match preshared_key.as_deref() {
+                None => peer.preshared_key,
+                Some("") => None,
+                Some(k) => Some(k.to_owned()),
+            },
+            endpoint: endpoint.clone(),
+            allowed_ips: allowed_ips.clone(),
+            persistent_keepalive: persistent_keepalive.clone(),
+        },
+    };
+    let t = Tunnel {
+        name: e_name.as_deref().map_or(name, |n| n.trim().to_owned()),
+        enabled,
+        backend,
+        default_route: e_default_route.unwrap_or(default_route),
+        wan: e_wan.clone().unwrap_or(wan),
+        interface,
+        peer,
+        created_at,
+        owned,
+    };
+    check(&t)?;
+    Ok(t)
+}
+
+pub fn edit(d: &mut CoreData, id: &TunnelId, e: TunnelEdit) -> Result<(), RecordError> {
+    let next = edited(record(&d.tunnels, id)?, &e)?;
+    check_parent(&d.tunnels, id, &next.wan)?;
+    *record_mut(d, id)? = next;
+    Ok(())
+}
+
+pub fn set_enabled(d: &mut CoreData, id: &TunnelId, on: bool) -> Result<(), RecordError> {
+    record_mut(d, id)?.enabled = on;
+    Ok(())
+}
+
+/// Единственный отказ удаления — дети (ADR-0010).
+pub fn remove(d: &mut CoreData, id: &TunnelId) -> Result<(), RecordError> {
+    record(&d.tunnels, id)?;
+    let children: Vec<TunnelId> =
+        d.tunnels.iter().filter(|(_, t)| t.wan == WanRef::Tunnel(id.clone())).map(|(c, _)| c.clone()).collect();
+    if !children.is_empty() {
+        return Err(RecordError::HasChildren { id: id.clone(), children });
+    }
+    d.tunnels.0.remove(id);
+    Ok(())
+}
+
+/// Ссылка на систему появилась — создание закончено, `creating` больше не нужен.
+pub(in crate::tunnel) fn set_link(d: &mut CoreData, id: &TunnelId, l: Option<Link>) -> Result<(), RecordError> {
+    let o = &mut record_mut(d, id)?.owned;
+    o.link = l;
+    o.creating = None;
+    Ok(())
+}
+
+pub(in crate::tunnel) fn set_creating(d: &mut CoreData, id: &TunnelId, name: Option<String>) -> Result<(), RecordError> {
+    record_mut(d, id)?.owned.creating = name;
+    Ok(())
+}
+
+pub(in crate::tunnel) fn set_endpoint_route(
+    d: &mut CoreData,
+    id: &TunnelId,
+    r: Option<EndpointRoute>,
+) -> Result<(), RecordError> {
+    record_mut(d, id)?.owned.endpoint_route = r;
+    Ok(())
+}
+
+pub(in crate::tunnel) fn set_dns(d: &mut CoreData, id: &TunnelId, set: Vec<IpAddr>) -> Result<(), RecordError> {
+    record_mut(d, id)?.owned.dns = set;
+    Ok(())
+}
+
+fn record<'a>(r: &'a Records, id: &TunnelId) -> Result<&'a Tunnel, RecordError> {
+    r.0.get(id).ok_or_else(|| RecordError::NotFound(id.clone()))
+}
+
+fn record_mut<'a>(d: &'a mut CoreData, id: &TunnelId) -> Result<&'a mut Tunnel, RecordError> {
+    d.tunnels.0.get_mut(id).ok_or_else(|| RecordError::NotFound(id.clone()))
+}
+
+/// Проверки значений записи — общие для `create` и `edit`.
+fn check(t: &Tunnel) -> Result<(), RecordError> {
+    let bad = |what: &str, v: &str| Err(RecordError::Invalid(format!("{what}: {v:?}")));
+    if t.name.is_empty() || t.name.len() > NAME_MAX {
+        return bad("имя: не пустое и не длиннее 256 байт", &t.name);
+    }
+    if !MTU.contains(&t.interface.mtu) {
+        return bad("mtu 576…1500", &t.interface.mtu.to_string());
+    }
+    if !is_key(&t.interface.private_key) {
+        return bad("privateKey", "<скрыт>");
+    }
+    if !is_key(&t.peer.public_key) {
+        return bad("publicKey", &t.peer.public_key);
+    }
+    if t.peer.preshared_key.as_deref().is_some_and(|k| !is_key(k)) {
+        return bad("presharedKey", "<скрыт>");
+    }
+    if let Some(a) = t.interface.addresses.iter().find(|a| !is_prefix(a)) {
+        return bad("адрес интерфейса", a);
+    }
+    if let Some(a) = t.peer.allowed_ips.iter().find(|a| !is_prefix(a)) {
+        return bad("allowedIps", a);
+    }
+    if !is_endpoint(&t.peer.endpoint) {
+        return bad("endpoint host:port", &t.peer.endpoint);
+    }
+    // NativeWG через другой туннель не ходит (Р26).
+    if t.backend == Backend::NativeWg && matches!(t.wan, WanRef::Tunnel(_)) {
+        return bad("nativewg через туннель", &t.name);
+    }
+    Ok(())
+}
+
+/// Родитель существует, не сам туннель, цепочка родителей не возвращается к `id` (Q12).
+fn check_parent(r: &Records, id: &TunnelId, wan: &WanRef) -> Result<(), RecordError> {
+    let WanRef::Tunnel(p) = wan else { return Ok(()) };
+    if p == id {
+        return Err(RecordError::Cycle(id.clone()));
+    }
+    let mut cur = record(r, p).map_err(|_| RecordError::UnknownParent(p.clone()))?;
+    // Цепочка длиннее числа записей — сама замкнута (файл правили руками): тоже цикл.
+    for _ in 0..r.len() {
+        match &cur.wan {
+            WanRef::Tunnel(next) if next == id => return Err(RecordError::Cycle(id.clone())),
+            WanRef::Tunnel(next) => match r.0.get(next) {
+                Some(t) => cur = t,
+                None => return Ok(()),
+            },
+            _ => return Ok(()),
+        }
+    }
+    Err(RecordError::Cycle(id.clone()))
+}
+
+/// Ключ WireGuard: каноничный base64 от 32 байт (43 символа и `=`; в последнем символе
+/// данных младшие 2 бита — заполнение, нули).
+fn is_key(s: &str) -> bool {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let b = s.as_bytes();
+    b.len() == 44 && b[43] == b'=' && b[..43].iter().all(|&c| val(c).is_some()) && val(b[42]).is_some_and(|v| v & 3 == 0)
+}
+
+fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// `адрес/префикс`.
+fn is_prefix(s: &str) -> bool {
+    let Some((a, p)) = s.split_once('/') else { return false };
+    let max = match a.parse::<IpAddr>() {
+        Ok(IpAddr::V4(_)) => 32,
+        Ok(IpAddr::V6(_)) => 128,
+        Err(_) => return false,
+    };
+    is_digits(p) && p.parse::<u8>().is_ok_and(|p| p <= max)
+}
+
+/// `host:port`, порт 1…65535; v6 — в скобках.
+fn is_endpoint(s: &str) -> bool {
+    let Some((host, port)) = s.rsplit_once(':') else { return false };
+    let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => v6.parse::<Ipv6Addr>().is_ok(),
+        None => !host.is_empty() && !host.contains([':', '[', ']', '/', ' ']),
+    };
+    host_ok && is_digits(port) && port.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::CORE_SCHEMA;
+    use crate::store::{self, StoreError, UpdateError};
+    use crate::testutil::TmpDir;
+
+    const KEY_A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const KEY_B: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
+    const KEY_C: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=";
+
+    fn id(s: &str) -> TunnelId {
+        s.parse().unwrap()
+    }
+
+    fn new(name: &str) -> TunnelCreate {
+        TunnelCreate {
+            name: name.into(),
+            backend: Backend::Kernel,
+            default_route: false,
+            wan: WanRef::Auto,
+            interface: AwgInterface {
+                private_key: KEY_A.into(),
+                addresses: vec!["10.0.0.2/32".into(), "fd00::2/128".into()],
+                mtu: 1420,
+                dns: vec!["1.1.1.1".parse().unwrap()],
+                awg: AwgParams { jc: 4, h1: "1".into(), i1: "<b 0x01>".into(), ..AwgParams::default() },
+            },
+            peer: AwgPeer {
+                public_key: KEY_B.into(),
+                preshared_key: Some(KEY_C.into()),
+                endpoint: "vpn.example.net:51820".into(),
+                allowed_ips: vec!["0.0.0.0/0".into(), "::/0".into()],
+                persistent_keepalive: Some("25".into()),
+            },
+        }
+    }
+
+    fn with(ids: &[&str]) -> CoreData {
+        let mut d = CoreData::default();
+        for (n, i) in ids.iter().enumerate() {
+            create(&mut d, id(i), new(&format!("tun{n}")), 1_700_000_000 + n as u64).unwrap();
+        }
+        d
+    }
+
+    fn child(name: &str, parent: &str) -> TunnelCreate {
+        TunnelCreate { wan: WanRef::Tunnel(id(parent)), ..new(name) }
+    }
+
+    fn link() -> Link {
+        Link::from_system(Backend::Kernel, "OpkgTun3".into(), "opkgtun3".into())
+    }
+
+    fn route() -> EndpointRoute {
+        EndpointRoute { ip: "203.0.113.5".parse().unwrap(), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: true }
+    }
+
+    fn full_edit() -> TunnelEdit {
+        TunnelEdit {
+            name: Some("renamed".into()),
+            default_route: Some(true),
+            wan: Some(WanRef::Iface("PPPoE0".into())),
+            interface: Some(InterfaceEdit {
+                private_key: Some(KEY_C.into()),
+                addresses: vec!["10.9.9.2/24".into()],
+                mtu: 1280,
+                dns: vec![],
+                awg: AwgParams::default(),
+            }),
+            peer: Some(PeerEdit {
+                public_key: KEY_A.into(),
+                preshared_key: Some(KEY_B.into()),
+                endpoint: "[2001:db8::1]:443".into(),
+                allowed_ips: vec!["10.0.0.0/8".into()],
+                persistent_keepalive: None,
+            }),
+        }
+    }
+
+    fn json(d: &CoreData) -> Vec<u8> {
+        serde_json::to_vec_pretty(d).unwrap()
+    }
+
+    // Мутация: без проверки занятости → вторая create затирает первую, красный.
+    #[tokio::test]
+    async fn storage_b5_create_refuses_existing_id() {
+        let dir = TmpDir::new("t3-b5");
+        let p = dir.join("core.json");
+        let h = store::load::<CoreData>(p.clone(), CORE_SCHEMA).unwrap();
+        h.update(|d| create(d, id("t-aaaaaa"), new("first"), 1)).await.unwrap();
+        let before = std::fs::read(&p).unwrap();
+        let r = h.update(|d| create(d, id("t-aaaaaa"), new("second"), 2)).await;
+        assert!(matches!(r, Err(UpdateError::Rejected(RecordError::Exists(ref i))) if *i == id("t-aaaaaa")), "{r:?}");
+        assert_eq!(std::fs::read(&p).unwrap(), before);
+        assert_eq!(h.get().tunnels.get(&id("t-aaaaaa")).unwrap().name(), "first");
+    }
+
+    fn owned_all(d: &mut CoreData, i: &TunnelId) {
+        set_enabled(d, i, true).unwrap();
+        set_link(d, i, Some(link())).unwrap();
+        set_endpoint_route(d, i, Some(route())).unwrap();
+        set_creating(d, i, Some("OpkgTun4".into())).unwrap();
+        set_dns(d, i, vec!["10.0.0.1".parse().unwrap()]).unwrap();
+    }
+
+    // Мутация: edited сбрасывает `owned`/`enabled` → красный.
+    #[test]
+    fn storage_b12_edit_touches_only_editable() {
+        let i = id("t-aaaaaa");
+        let mut d = with(&["t-aaaaaa"]);
+        owned_all(&mut d, &i);
+        let before = d.tunnels.get(&i).unwrap().clone();
+        edit(&mut d, &i, full_edit()).unwrap();
+        let t = d.tunnels.get(&i).unwrap();
+        assert!(t.enabled());
+        assert_eq!(t.link().map(|l| (l.backend(), l.ndms(), l.kernel())), Some((Backend::Kernel, "OpkgTun3", "opkgtun3")));
+        assert_eq!(t.endpoint_route(), Some(&route()));
+        assert_eq!(t.creating(), Some("OpkgTun4"));
+        assert_eq!(t.dns_set(), before.dns_set());
+        assert_eq!(t.backend(), before.backend());
+        assert_eq!(t.created_at(), before.created_at());
+        // Правимые — новые.
+        assert_eq!(t.name(), "renamed");
+        assert!(t.default_route());
+        assert_eq!(t.wan(), &WanRef::Iface("PPPoE0".into()));
+        assert_eq!(t.interface().mtu, 1280);
+        assert_eq!(t.interface().private_key, KEY_C);
+        assert_eq!(t.peer().endpoint, "[2001:db8::1]:443");
+        assert_eq!(t.peer().persistent_keepalive, None);
+    }
+
+    // Мутация: edit заменяет запись целиком (owned из правки, а не из текущей) → красный.
+    #[tokio::test]
+    async fn storage_b3_edit_keeps_owned_set_between_read_and_write() {
+        for link_first in [true, false] {
+            let dir = TmpDir::new("t3-b3");
+            let p = dir.join("core.json");
+            let h = store::load::<CoreData>(p.clone(), CORE_SCHEMA).unwrap();
+            let i = id("t-aaaaaa");
+            h.update(move |d| create(d, i, new("x"), 1)).await.unwrap();
+            let i = id("t-aaaaaa");
+            let set = {
+                let i = i.clone();
+                move |d: &mut CoreData| set_link(d, &i, Some(link()))
+            };
+            let ed = {
+                let i = i.clone();
+                move |d: &mut CoreData| edit(d, &i, full_edit())
+            };
+            if link_first {
+                h.update(set).await.unwrap();
+                h.update(ed).await.unwrap();
+            } else {
+                h.update(ed).await.unwrap();
+                h.update(set).await.unwrap();
+            }
+            let on_disk: CoreData = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+            let t = on_disk.tunnels.get(&i).unwrap();
+            assert_eq!(t.link(), Some(&link()), "link_first={link_first}");
+            assert_eq!(t.name(), "renamed", "link_first={link_first}");
+        }
+    }
+
+    #[test]
+    fn storage_b11_remove_refuses_parent_with_children() {
+        let mut d = with(&["t-aaaaaa"]);
+        create(&mut d, id("t-bbbbbb"), child("b", "t-aaaaaa"), 2).unwrap();
+        create(&mut d, id("t-cccccc"), child("c", "t-aaaaaa"), 3).unwrap();
+        let r = remove(&mut d, &id("t-aaaaaa"));
+        assert_eq!(
+            r,
+            Err(RecordError::HasChildren { id: id("t-aaaaaa"), children: vec![id("t-bbbbbb"), id("t-cccccc")] })
+        );
+        assert_eq!(d.tunnels.len(), 3);
+        remove(&mut d, &id("t-bbbbbb")).unwrap();
+        remove(&mut d, &id("t-cccccc")).unwrap();
+        remove(&mut d, &id("t-aaaaaa")).unwrap();
+        assert!(d.tunnels.is_empty());
+    }
+
+    #[tokio::test]
+    async fn storage_core_json_with_tunnels_roundtrip() {
+        let dir = TmpDir::new("t3-rt");
+        let p = dir.join("core.json");
+        let mut d = with(&["t-aaaaaa", "t-bbbbbb"]);
+        owned_all(&mut d, &id("t-bbbbbb"));
+        std::fs::write(&p, json(&d)).unwrap();
+        let h = store::load::<CoreData>(p.clone(), CORE_SCHEMA).unwrap();
+        assert_eq!(*h.get(), d);
+        // Пустой `owned` не пишется; заполненный — пишется.
+        let v: serde_json::Value = serde_json::from_slice(&json(&d)).unwrap();
+        assert!(v["tunnels"]["t-aaaaaa"].get("owned").is_none(), "{v}");
+        assert_eq!(v["tunnels"]["t-bbbbbb"]["owned"]["link"]["ndms"], "OpkgTun3");
+        assert_eq!(v["tunnels"]["t-aaaaaa"]["wan"], "auto");
+        assert_eq!(v["tunnels"]["t-aaaaaa"]["backend"], "kernel");
+
+        let mut v = v;
+        v["tunnels"]["t-aaaaaa"]["bogusField"] = serde_json::json!(1);
+        std::fs::write(&p, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+        let r = store::load::<CoreData>(p.clone(), CORE_SCHEMA);
+        assert!(matches!(&r, Err(StoreError::Parse { msg, .. }) if msg.contains("bogusField")), "{:?}", r.err());
+    }
+
+    #[test]
+    fn storage_record_not_found_for_missing_id() {
+        let mut d = with(&["t-aaaaaa"]);
+        let before = d.clone();
+        let m = id("t-zzzzzz");
+        let nf = Err(RecordError::NotFound(m.clone()));
+        assert_eq!(edit(&mut d, &m, full_edit()), nf);
+        assert_eq!(set_enabled(&mut d, &m, true), nf);
+        assert_eq!(remove(&mut d, &m), nf);
+        assert_eq!(set_link(&mut d, &m, Some(link())), nf);
+        assert_eq!(d, before);
+    }
+
+    // Мутация: отсутствующий ключ затирается пустым → красный.
+    #[test]
+    fn storage_r21_edit_without_keys_keeps_them() {
+        let i = id("t-aaaaaa");
+        let mut d = with(&["t-aaaaaa"]);
+        let mut e = full_edit();
+        e.interface.as_mut().unwrap().private_key = None;
+        e.peer.as_mut().unwrap().preshared_key = None;
+        edit(&mut d, &i, e).unwrap();
+        let t = d.tunnels.get(&i).unwrap();
+        assert_eq!(t.interface().mtu, 1280);
+        assert_eq!(t.interface().private_key, KEY_A);
+        assert_eq!(t.peer().preshared_key.as_deref(), Some(KEY_C));
+        let mut e = full_edit();
+        e.peer.as_mut().unwrap().preshared_key = Some(String::new());
+        edit(&mut d, &i, e).unwrap();
+        assert_eq!(d.tunnels.get(&i).unwrap().peer().preshared_key, None);
+    }
+
+    #[test]
+    fn tunnels_b2_name_empty_or_over_256_bytes_rejected() {
+        for n in [String::new(), "  ".into(), "a".repeat(257)] {
+            let mut d = CoreData::default();
+            let r = create(&mut d, id("t-aaaaaa"), new(&n), 1);
+            assert!(matches!(r, Err(RecordError::Invalid(_))), "{n:?}: {r:?}");
+            assert!(d.tunnels.is_empty());
+        }
+        let mut d = with(&["t-aaaaaa"]);
+        let i = id("t-aaaaaa");
+        let r = edit(&mut d, &i, TunnelEdit { name: Some(" ".into()), ..TunnelEdit::default() });
+        assert!(matches!(r, Err(RecordError::Invalid(_))), "{r:?}");
+        create(&mut d, id("t-bbbbbb"), new(&"a".repeat(256)), 1).unwrap();
+    }
+
+    #[test]
+    fn tunnels_record_values_checked() {
+        type Spoil = fn(&mut TunnelCreate);
+        let bad: Vec<(&str, Spoil)> = vec![
+            ("mtu 575", |c| c.interface.mtu = 575),
+            ("mtu 1501", |c| c.interface.mtu = 1501),
+            ("ключ короче", |c| c.interface.private_key = KEY_A[1..].into()),
+            ("ключ не каноничен", |c| c.peer.public_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB=".into()),
+            ("psk мусор", |c| c.peer.preshared_key = Some("x".into())),
+            ("адрес без префикса", |c| c.interface.addresses = vec!["10.0.0.2".into()]),
+            ("префикс > 32", |c| c.peer.allowed_ips = vec!["10.0.0.0/33".into()]),
+            ("порт 0", |c| c.peer.endpoint = "1.2.3.4:0".into()),
+            ("порт 65536", |c| c.peer.endpoint = "1.2.3.4:65536".into()),
+            ("без порта", |c| c.peer.endpoint = "1.2.3.4".into()),
+            ("v6 без скобок", |c| c.peer.endpoint = "2001:db8::1:443".into()),
+        ];
+        for (what, f) in bad {
+            let mut c = new("x");
+            f(&mut c);
+            let r = create(&mut CoreData::default(), id("t-aaaaaa"), c, 1);
+            assert!(matches!(r, Err(RecordError::Invalid(_))), "{what}: {r:?}");
+        }
+        let mut c = new("x");
+        c.interface.mtu = 576;
+        c.peer.endpoint = "[2001:db8::1]:65535".into();
+        c.peer.preshared_key = None;
+        create(&mut CoreData::default(), id("t-aaaaaa"), c, 1).unwrap();
+    }
+
+    #[test]
+    fn tunnels_id_format_and_generate() {
+        let mut zero: &[u8] = &[0, 0, 0, 0];
+        assert_eq!(TunnelId::generate(&mut zero, &|_| false).unwrap(), id("t-aaaaaa"));
+        let mut two: &[u8] = &[0, 0, 0, 0, 0, 0, 0, 4];
+        let g = TunnelId::generate(&mut two, &|t| *t == id("t-aaaaaa")).unwrap();
+        assert_eq!(g, id("t-aaaaab"));
+        let mut ones: &[u8] = &[0xff; 4];
+        assert_eq!(TunnelId::generate(&mut ones, &|_| false).unwrap().to_string(), "t-777777");
+        // Байты кончились — ошибка чтения, а не зацикливание.
+        let mut short: &[u8] = &[0, 0, 0, 0];
+        assert!(TunnelId::generate(&mut short, &|_| true).is_err());
+        for s in ["awg0", "t-AAAAAA", "t-aaaaa", "t-aaaaaaa", "t-aaaaa1", "x-aaaaaa", ""] {
+            assert!(s.parse::<TunnelId>().is_err(), "{s:?}");
+        }
+        assert!(serde_json::from_str::<TunnelId>("\"t-AAAAAA\"").is_err());
+        assert_eq!(serde_json::to_string(&id("t-abc234")).unwrap(), "\"t-abc234\"");
+    }
+
+    #[test]
+    fn tunnels_q12_wan_cycle_and_unknown_parent_rejected() {
+        let mut d = with(&["t-aaaaaa"]);
+        create(&mut d, id("t-bbbbbb"), child("b", "t-aaaaaa"), 2).unwrap();
+        create(&mut d, id("t-cccccc"), child("c", "t-bbbbbb"), 3).unwrap();
+        let before = d.clone();
+        let via = |p: &str| TunnelEdit { wan: Some(WanRef::Tunnel(id(p))), ..TunnelEdit::default() };
+        let a = id("t-aaaaaa");
+        assert_eq!(edit(&mut d, &a, via("t-cccccc")), Err(RecordError::Cycle(a.clone())));
+        assert_eq!(edit(&mut d, &a, via("t-aaaaaa")), Err(RecordError::Cycle(a.clone())));
+        assert_eq!(edit(&mut d, &a, via("t-zzzzzz")), Err(RecordError::UnknownParent(id("t-zzzzzz"))));
+        assert_eq!(
+            create(&mut d, id("t-dddddd"), child("d", "t-zzzzzz"), 4),
+            Err(RecordError::UnknownParent(id("t-zzzzzz")))
+        );
+        assert_eq!(
+            create(&mut d, id("t-dddddd"), child("d", "t-dddddd"), 4),
+            Err(RecordError::Cycle(id("t-dddddd")))
+        );
+        assert_eq!(d, before);
+        // Перевесить внука на корень — не цикл.
+        edit(&mut d, &id("t-cccccc"), via("t-aaaaaa")).unwrap();
+    }
+
+    #[test]
+    fn tunnels_r26_nativewg_via_tunnel_rejected() {
+        let mut d = with(&["t-aaaaaa"]);
+        let c = TunnelCreate { backend: Backend::NativeWg, ..child("n", "t-aaaaaa") };
+        assert!(matches!(create(&mut d, id("t-bbbbbb"), c, 2), Err(RecordError::Invalid(_))));
+        let c = TunnelCreate { backend: Backend::NativeWg, ..new("n") };
+        create(&mut d, id("t-bbbbbb"), c, 2).unwrap();
+        let e = TunnelEdit { wan: Some(WanRef::Tunnel(id("t-aaaaaa"))), ..TunnelEdit::default() };
+        assert!(matches!(edit(&mut d, &id("t-bbbbbb"), e), Err(RecordError::Invalid(_))));
+        assert_eq!(d.tunnels.get(&id("t-bbbbbb")).unwrap().wan(), &WanRef::Auto);
+    }
+
+    #[test]
+    fn tunnels_f1023_enabled_proof_only_when_enabled() {
+        let i = id("t-aaaaaa");
+        let mut d = with(&["t-aaaaaa"]);
+        assert!(enabled_proof(&d, &i).is_none());
+        set_enabled(&mut d, &i, true).unwrap();
+        assert!(enabled_proof(&d, &i).is_some());
+        set_enabled(&mut d, &i, false).unwrap();
+        assert!(enabled_proof(&d, &i).is_none());
+        assert!(enabled_proof(&d, &id("t-zzzzzz")).is_none());
+    }
+}
