@@ -8,6 +8,7 @@ pub mod firmware;
 mod scgi;
 pub mod token;
 pub mod transport;
+pub mod write;
 
 /// Версия прошивки: от неё зависит выпуск токена RCI (Р1, задача 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

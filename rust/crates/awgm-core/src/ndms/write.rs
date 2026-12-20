@@ -1,0 +1,263 @@
+//! Проверка ответа записи (rci B1): 200 от NDMS не значит успех — отказ может лежать
+//! на любой глубине ответа и в любом элементе батча (Go проверял только верх, F1017).
+
+use serde_json::Value;
+
+use super::transport::{Rci, RciError};
+
+/// Терпим ли отказ с этим сообщением (узкий предикат на команду).
+pub type Tolerate = fn(&str) -> bool;
+
+pub fn tolerate_none(_: &str) -> bool {
+    false
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    #[error(transparent)]
+    Transport(#[from] RciError),
+    #[error("ndms: {}", failures.join("; "))]
+    Status { failures: Vec<String>, response: Value },
+    #[error("ndms: батч: {}", failures.iter().map(|(i, m)| format!("[{i}] {m}")).collect::<Vec<_>>().join("; "))]
+    Batch { failures: Vec<(usize, String)>, results: Vec<Value> },
+    #[error("ndms: форма ответа: {msg}")]
+    Shape { msg: String },
+}
+
+/// Все объекты, у которых `status` — `"error"` (без учёта регистра), скаляром или
+/// элементом массива `status[]`, на любой глубине; значение — их `message`.
+pub fn status_errors(resp: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    walk(resp, &mut |o| {
+        let is_err = match o.get("status") {
+            Some(Value::String(s)) => s.eq_ignore_ascii_case("error"),
+            Some(Value::Array(a)) => a.iter().any(|e| e.as_str().is_some_and(|s| s.eq_ignore_ascii_case("error"))),
+            _ => false,
+        };
+        if is_err {
+            out.push(o.get("message").and_then(Value::as_str).unwrap_or_default().to_owned());
+        }
+    });
+    out
+}
+
+/// Обход всех объектов дерева ответа на любой глубине.
+fn walk(v: &Value, f: &mut impl FnMut(&serde_json::Map<String, Value>)) {
+    match v {
+        Value::Object(o) => {
+            f(o);
+            o.values().for_each(|c| walk(c, f));
+        }
+        Value::Array(a) => a.iter().for_each(|c| walk(c, f)),
+        _ => {}
+    }
+}
+
+/// Нетерпимые отказы; ответ терпим, только если терпим каждый (B1).
+fn intolerable(resp: &Value, tolerate: Tolerate) -> Vec<String> {
+    status_errors(resp).into_iter().filter(|m| !tolerate(m)).collect()
+}
+
+pub(crate) async fn post_checked(rci: &Rci, body: &Value, tolerate: Tolerate) -> Result<Value, WriteError> {
+    let response = rci.post(body).await?;
+    let failures = intolerable(&response, tolerate);
+    if failures.is_empty() {
+        Ok(response)
+    } else {
+        Err(WriteError::Status { failures, response })
+    }
+}
+
+pub(crate) async fn post_batch_checked(
+    rci: &Rci,
+    cmds: &[Value],
+    tolerate: Tolerate,
+) -> Result<Vec<Value>, WriteError> {
+    let body = Value::Array(cmds.to_vec());
+    let Value::Array(results) = rci.post(&body).await? else {
+        return Err(WriteError::Shape { msg: format!("ответ на батч из {} команд — не массив", cmds.len()) });
+    };
+    if results.len() != cmds.len() {
+        return Err(WriteError::Shape {
+            msg: format!("в батче {} команд, в ответе {} элементов", cmds.len(), results.len()),
+        });
+    }
+    // Каждый элемент — рекурсивно: отказ 2-й команды не прячется за успехом 1-й (F1017).
+    let failures: Vec<(usize, String)> = results
+        .iter()
+        .enumerate()
+        .flat_map(|(i, r)| intolerable(r, tolerate).into_iter().map(move |m| (i, m)))
+        .collect();
+    if failures.is_empty() {
+        Ok(results)
+    } else {
+        Err(WriteError::Batch { failures, results })
+    }
+}
+
+/// NDMS подтвердил создание интерфейса `name`: фраза `"<name>" interface created` в `message` (B6).
+pub fn created(resp: &Value, name: &str) -> bool {
+    let phrase = format!("\"{name}\" interface created");
+    let mut found = false;
+    walk(resp, &mut |o| {
+        found |= o.get("message").and_then(Value::as_str).is_some_and(|m| m.contains(&phrase));
+    });
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ndms::transport::{spawn, tests::{read_req, resp}, RciConfig, Stage};
+    use serde_json::json;
+    use std::net::SocketAddr;
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    /// Сервер отвечает 200 с этим телом на каждый запрос (`None` — молчит).
+    async fn serve_body(body: Option<String>) -> SocketAddr {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let body = body.clone();
+                tokio::spawn(async move {
+                    while read_req(&mut s).await.is_some() {
+                        match &body {
+                            Some(b) => s.write_all(resp("200 OK", "", b).as_bytes()).await.unwrap(),
+                            None => tokio::time::sleep(Duration::from_secs(5)).await,
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    fn rci(addr: SocketAddr) -> Rci {
+        spawn(RciConfig { addr, ..RciConfig::router() })
+    }
+
+    // Дословно: batcher_nested_error_test.go, client_test.go (F532).
+    const SSTP: &str = r#"{"show":{"rc":{"status":[{"status":"error","code":"1179781","message":"not found: \"show/rc/sstp-server\""}]}}}"#;
+    const DEEP: &str = r#"{"show":{"rc":{"nosuch":{"status":[{"status":"error","message":"not found: \"show/rc/nosuch/deeper\""}]}}}}"#;
+    const OK: &str = r#"{"show":{"version":{"release":"5.02"}}}"#;
+
+    fn v(s: &str) -> Value {
+        serde_json::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn rci_b1_nested_status_error_fails() {
+        assert_eq!(status_errors(&v(SSTP)), vec![r#"not found: "show/rc/sstp-server""#]);
+        assert_eq!(status_errors(&v(DEEP)), vec![r#"not found: "show/rc/nosuch/deeper""#]);
+        assert!(status_errors(&v(OK)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn rci_b1_nested_status_error_post_checked_is_status() {
+        let addr = serve_body(Some(DEEP.to_owned())).await;
+        match post_checked(&rci(addr), &json!({"x":{}}), tolerate_none).await {
+            Err(WriteError::Status { failures, response }) => {
+                assert_eq!(failures.len(), 1);
+                assert!(failures[0].contains("nosuch/deeper"));
+                assert_eq!(response, v(DEEP));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn rci_b1_status_array_error_fails() {
+        let r = json!({"a":{"status":["message","ERROR"],"message":"boom"}});
+        assert_eq!(status_errors(&r), vec!["boom"]);
+        let r = json!([{"status":[{"status":"error","message":"one"},{"status":"message","message":"x"}]}]);
+        assert_eq!(status_errors(&r), vec!["one"]);
+    }
+
+    #[test]
+    fn rci_b1_status_case_insensitive() {
+        assert_eq!(status_errors(&json!({"status":"Error","message":"m"})), vec!["m"]);
+        assert_eq!(status_errors(&json!({"status":"ERROR","message":"n"})), vec!["n"]);
+    }
+
+    #[test]
+    fn rci_b1_message_status_is_not_error() {
+        let r = json!({"interface":{"status":[{"status":"message","code":"6553601","message":"\"Wireguard1\" interface created."}]}});
+        assert!(status_errors(&r).is_empty());
+    }
+
+    fn tol_a(m: &str) -> bool {
+        m == "a"
+    }
+    fn tol_ab(m: &str) -> bool {
+        m == "a" || m == "b"
+    }
+
+    #[tokio::test]
+    async fn rci_b1_tolerated_only_if_all_tolerated() {
+        let body = json!({"p":{"status":[{"status":"error","message":"a"}]},"q":{"status":"error","message":"b"}}).to_string();
+        let addr = serve_body(Some(body)).await;
+        let r = rci(addr);
+        match post_checked(&r, &json!({}), tol_a).await {
+            Err(WriteError::Status { failures, .. }) => assert_eq!(failures, vec!["b"]),
+            other => panic!("{other:?}"),
+        }
+        assert!(post_checked(&r, &json!({}), tol_ab).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn rci_b1_batch_element_nested_error_reported_with_index() {
+        let body = format!("[{OK},{DEEP},{OK}]");
+        let addr = serve_body(Some(body)).await;
+        let cmds = [json!({"a":1}), json!({"b":2}), json!({"c":3})];
+        match post_batch_checked(&rci(addr), &cmds, tolerate_none).await {
+            Err(WriteError::Batch { failures, results }) => {
+                assert_eq!(failures.len(), 1);
+                assert_eq!(failures[0].0, 1);
+                assert!(failures[0].1.contains("nosuch/deeper"));
+                assert_eq!(results.len(), 3);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn rci_b1_batch_ok_returns_all_elements() {
+        let addr = serve_body(Some(format!("[{OK},{OK}]"))).await;
+        let r = post_batch_checked(&rci(addr), &[json!({}), json!({})], tolerate_none).await.unwrap();
+        assert_eq!(r.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn rci_b1_batch_reply_length_mismatch_is_error() {
+        let addr = serve_body(Some(format!("[{OK}]"))).await;
+        let cmds = [json!({}), json!({})];
+        assert!(matches!(post_batch_checked(&rci(addr), &cmds, tolerate_none).await, Err(WriteError::Shape { .. })));
+        let addr = serve_body(Some(OK.to_owned())).await;
+        assert!(matches!(post_batch_checked(&rci(addr), &cmds, tolerate_none).await, Err(WriteError::Shape { .. })));
+    }
+
+    #[tokio::test]
+    async fn rci_b1_transport_error_passed_through() {
+        let addr = serve_body(None).await;
+        let r = spawn(RciConfig { addr, timeout: Duration::from_millis(100), ..RciConfig::router() });
+        match post_checked(&r, &json!({}), tolerate_none).await {
+            Err(WriteError::Transport(RciError::Timeout { stage: Stage::Reply, .. })) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn rci_b6_created_phrase_detected() {
+        let r = json!({"interface":{"status":[{"status":"message","code":"6553601","message":"\"OpkgTun14\" interface created."}]}});
+        assert!(created(&r, "OpkgTun14"));
+        assert!(!created(&r, "OpkgTun1"));
+        assert!(!created(&r, "Wireguard1"));
+        let journal = json!({"status":[{"status":"message","message":"Network::Interface::Repository: \"Wireguard1\" interface created."}]});
+        assert!(created(&journal, "Wireguard1"));
+        assert!(created(&json!([{}, journal]), "Wireguard1"));
+    }
+}
