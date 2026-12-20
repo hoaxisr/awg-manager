@@ -5,6 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 pub mod firmware;
+mod scgi;
 pub mod token;
 pub mod transport;
 

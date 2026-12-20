@@ -3,6 +3,7 @@
 //! Повтор только по причине (Р5): запрос не ушёл в соединение или ушёл GET; и ещё
 //! один — после отказа по токену (B3).
 
+use super::scgi;
 use super::token::{self, TOKEN_HEADER, Token};
 use super::{Firmware, Ndmc};
 use http_body_util::{BodyExt, Full};
@@ -14,13 +15,18 @@ use serde_json::Value;
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+
+/// По User-Agent наш запрос узнаётся в `show authentication session` роутера.
+const USER_AGENT: &str = concat!("awgm-core/", env!("AWGM_VERSION"));
+/// Отказ прошивки 5.01.C.9: loopback :79 закрыт, RCI доступен только через SCGI-сокет.
+const LOOPBACK_CLOSED: &str = "0x1867";
 
 /// Один срок на всю работу с запросом — от момента, когда владелец взял его из очереди:
 /// connect, ожидание готовности соединения, отправка, повторная отправка (Р5) и чтение
@@ -108,8 +114,7 @@ impl Call {
             .method(self.method.clone())
             .uri(self.uri.clone())
             .header(header::HOST, addr.to_string())
-            // По User-Agent наш запрос узнаётся в `show authentication session` роутера.
-            .header(header::USER_AGENT, concat!("awgm-core/", env!("AWGM_VERSION")));
+            .header(header::USER_AGENT, USER_AGENT);
         if self.method == Method::POST {
             b = b.header(header::CONTENT_TYPE, "application/json");
         }
@@ -135,29 +140,46 @@ pub fn spawn(cfg: RciConfig) -> Rci {
     let queue_timeout = cfg.queue_timeout;
     tokio::spawn(async move {
         let mut conn: Option<Conn> = None;
+        let mut use_scgi = false;
         let mut token = Token::new(cfg.ndmc.clone(), cfg.firmware);
         while let Some(Req { call, start, reply }) = rx.recv().await {
             // Вызывающий уже отказался по сроку очереди — запрос не отправляем вовсе.
             if start.send(()).is_err() {
                 continue;
             }
-            // Выпуск токена — вне срока запроса: срок запроса не обрывает выпуск посередине,
-            // между `generate` и снятием прежних токенов (у каждого вызова ndmc свой
-            // NDMC_TIMEOUT; токен, выпущенный убитым по нему ndmc, снимет следующий удачный
-            // выпуск). Цена: в худшем случае выпуск плюс запрос дольше RCI_QUEUE_TIMEOUT, и
-            // следующий в очереди получает Stage::Queue — принято.
-            let sent = token.current().await.map(str::to_owned);
-            let mut deadline = Instant::now() + cfg.timeout;
-            let mut r = exchange_by(deadline, cfg.addr, &mut conn, &call, sent.as_deref()).await;
-            if r.as_ref().is_err_and(token::rejects_token) {
-                let t = Instant::now();
-                let fresh = token.rejected().await.map(str::to_owned);
-                // Перевыпуск в срок не входит — по той же причине, что и первый выпуск.
-                deadline += t.elapsed();
-                // Отказ по токену отбит до исполнения команды — ответ получен, поэтому повтор
-                // допустим и для POST (это не Р5). Токена не было и не появилось — повторять незачем.
-                if sent.is_some() || fresh.is_some() {
-                    r = exchange_by(deadline, cfg.addr, &mut conn, &call, fresh.as_deref()).await;
+            let mut deadline;
+            let mut r;
+            if use_scgi {
+                deadline = Instant::now() + cfg.timeout;
+                // По SCGI токен не шлётся (`AUTH_ALLOWED=1`), выпускать его незачем.
+                r = scgi_by(deadline, &cfg.scgi_socket, &call).await;
+            } else {
+                // Выпуск токена — вне срока запроса: срок запроса не обрывает выпуск посередине,
+                // между `generate` и снятием прежних токенов (у каждого вызова ndmc свой
+                // NDMC_TIMEOUT; токен, выпущенный убитым по нему ndmc, снимет следующий удачный
+                // выпуск). Цена: в худшем случае выпуск плюс запрос дольше RCI_QUEUE_TIMEOUT, и
+                // следующий в очереди получает Stage::Queue — принято.
+                let sent = token.current().await.map(str::to_owned);
+                deadline = Instant::now() + cfg.timeout;
+                r = exchange_by(deadline, cfg.addr, &mut conn, &call, sent.as_deref()).await;
+                if r.as_ref().is_err_and(token::rejects_token) {
+                    let t = Instant::now();
+                    let fresh = token.rejected().await.map(str::to_owned);
+                    // Перевыпуск в срок не входит — по той же причине, что и первый выпуск.
+                    deadline += t.elapsed();
+                    // Отказ по токену отбит до исполнения команды — ответ получен, поэтому повтор
+                    // допустим и для POST (это не Р5). Токена не было и не появилось — повторять незачем.
+                    if sent.is_some() || fresh.is_some() {
+                        r = exchange_by(deadline, cfg.addr, &mut conn, &call, fresh.as_deref()).await;
+                    }
+                }
+                // Тот же довод: 403 0x1867 отбит до исполнения, повтор по SCGI допустим для POST.
+                // Переключение — до конца жизни процесса: прошивка меняется только с ребутом,
+                // а он перезапускает демон. Срок общий с первой попыткой.
+                if r.as_ref().is_err_and(is_loopback_closed) {
+                    use_scgi = true;
+                    conn = None;
+                    r = scgi_by(deadline, &cfg.scgi_socket, &call).await;
                 }
             }
             let _ = reply.send(r);
@@ -208,6 +230,28 @@ impl Rci {
         }
         answer.await.map_err(|_| RciError::Closed)?
     }
+}
+
+fn is_loopback_closed(e: &RciError) -> bool {
+    matches!(e, RciError::Http { status: 403, detail: Some(d), .. } if d.contains(LOOPBACK_CLOSED))
+}
+
+async fn scgi_by(deadline: Instant, path: &Path, req: &Call) -> Result<Value, RciError> {
+    let op = || req.op.clone();
+    let uri = req.uri.path_and_query().map_or("/", |p| p.as_str());
+    let content_type = if req.method == Method::POST { "application/json" } else { "" };
+    let fut = scgi::request(path, req.method.as_str(), uri, content_type, USER_AGENT, &req.body);
+    let reply = match tokio::time::timeout_at(deadline, fut).await {
+        Err(_) => return Err(RciError::Timeout { op: op(), stage: Stage::Reply }),
+        Ok(Ok(r)) => r,
+        Ok(Err(scgi::Failure::Connect(e))) => return Err(RciError::Body { op: op(), msg: format!("scgi {}: {e}", path.display()) }),
+        Ok(Err(scgi::Failure::Lost)) => return Err(RciError::Lost { op: op() }),
+        Ok(Err(scgi::Failure::Bad(msg))) => return Err(RciError::Body { op: op(), msg }),
+    };
+    if !(200..300).contains(&reply.status) {
+        return Err(RciError::Http { op: op(), status: reply.status, detail: reply.detail });
+    }
+    serde_json::from_slice(&reply.body).map_err(|e| RciError::Body { op: op(), msg: e.to_string() })
 }
 
 struct Conn {
@@ -600,6 +644,96 @@ pub(in crate::ndms) mod tests {
         assert!(matches!(e, RciError::Timeout { stage: Stage::Reply, .. }), "{e:?}");
         tokio::time::sleep(timeout).await;
         assert_eq!(seen.load(SeqCst), 1);
+    }
+
+    /// Фейк SCGI-сокета в tempdir: на каждое соединение читает netstring + тело, копит
+    /// (заголовки как есть, тело) и отвечает `reply`.
+    async fn scgi_fake(reply: &'static str) -> (PathBuf, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
+        use std::sync::atomic::AtomicU32;
+        static N: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!("awgm-scgi-{}-{}.sock", std::process::id(), N.fetch_add(1, SeqCst)));
+        let _ = std::fs::remove_file(&path);
+        let l = tokio::net::UnixListener::bind(&path).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // Читаем, пока не набрались netstring и CONTENT_LENGTH тела.
+                let (hdrs, body) = loop {
+                    let n = s.read(&mut chunk).await.unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                    let Some(c) = buf.iter().position(|&b| b == b':') else { continue };
+                    let hl: usize = std::str::from_utf8(&buf[..c]).unwrap().parse().unwrap();
+                    if buf.len() < c + 1 + hl + 1 {
+                        continue;
+                    }
+                    let hdrs = String::from_utf8(buf[c + 1..c + 1 + hl].to_vec()).unwrap();
+                    let cl: usize = hdrs.strip_prefix("CONTENT_LENGTH\0").unwrap().split('\0').next().unwrap().parse().unwrap();
+                    let body = buf[c + 2 + hl..].to_vec();
+                    if body.len() >= cl {
+                        break (hdrs, body);
+                    }
+                };
+                s2.lock().unwrap().push((hdrs, body));
+                s.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        (path, seen)
+    }
+
+    const SCGI_OK: &str = "Status: 200 OK\r\nContent-Type: application/json\r\n\r\n{\"via\":\"scgi\"}";
+
+    #[tokio::test]
+    async fn rci_scgi_switch_on_0x1867_replays_body() {
+        let (addr, heads) = serve(|_| resp("403 Forbidden", "x-detail: 0x1867, invalid query string\r\n", "")).await;
+        let (path, seen) = scgi_fake(SCGI_OK).await;
+        let rci = spawn(RciConfig { scgi_socket: path.clone(), ..cfg(addr) });
+        let body = json!({"interface": {"Wireguard0": {"up": true}}});
+        assert_eq!(rci.post(&body).await.unwrap(), json!({"via": "scgi"}));
+        // Следующий запрос идёт сразу в SCGI: HTTP-фейк его не видит.
+        assert_eq!(rci.get("show/version/").await.unwrap(), json!({"via": "scgi"}));
+        assert_eq!(heads.lock().unwrap().len(), 1);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].1, serde_json::to_vec(&body).unwrap());
+        assert!(seen[0].0.contains("REQUEST_METHOD\0POST\0REQUEST_URI\0/rci/\0"), "{:?}", seen[0].0);
+        assert!(seen[1].0.contains("REQUEST_METHOD\0GET\0REQUEST_URI\0/rci/show/version/\0"), "{:?}", seen[1].0);
+        assert!(seen[1].1.is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn rci_scgi_other_403_stays_on_http() {
+        let (addr, heads) = serve(|_| resp("403 Forbidden", "x-detail: 0x9999\r\n", "")).await;
+        let (path, seen) = scgi_fake(SCGI_OK).await;
+        let rci = spawn(RciConfig { scgi_socket: path.clone(), ..cfg(addr) });
+        for _ in 0..2 {
+            let e = rci.get("show/version/").await.unwrap_err();
+            assert!(matches!(&e, RciError::Http { status: 403, .. }), "{e:?}");
+        }
+        assert_eq!(heads.lock().unwrap().len(), 2);
+        assert!(seen.lock().unwrap().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn rci_scgi_http_error_carries_detail() {
+        let (addr, _) = serve(|_| resp("403 Forbidden", "x-detail: 0x1867\r\n", "")).await;
+        let (path, _) = scgi_fake("Status: 500 Oops\r\nX-Detail: 0x7777\r\n\r\n").await;
+        let e = spawn(RciConfig { scgi_socket: path.clone(), ..cfg(addr) }).get("a/").await.unwrap_err();
+        assert!(matches!(&e, RciError::Http { status: 500, detail: Some(d), .. } if d == "0x7777"), "{e:?}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn rci_scgi_missing_socket_is_error() {
+        let (addr, _) = serve(|_| resp("403 Forbidden", "x-detail: 0x1867\r\n", "")).await;
+        let path = std::env::temp_dir().join("awgm-scgi-absent.sock");
+        let e = spawn(RciConfig { scgi_socket: path, ..cfg(addr) }).get("a/").await.unwrap_err();
+        assert!(matches!(&e, RciError::Body { msg, .. } if msg.starts_with("scgi ")), "{e:?}");
     }
 
     #[tokio::test]
