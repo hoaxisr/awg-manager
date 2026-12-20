@@ -78,7 +78,7 @@ impl fmt::Display for Stage {
 #[derive(Debug, thiserror::Error)]
 pub enum RciError {
     #[error("rci {addr}: {source}")]
-    Connect { addr: SocketAddr, source: io::Error },
+    Connect { addr: String, source: io::Error },
     /// Запрос отправлен, соединение оборвалось до ответа: команда могла примениться.
     #[error("{op}: соединение оборвалось до ответа")]
     Lost { op: String },
@@ -244,7 +244,7 @@ async fn scgi_by(deadline: Instant, path: &Path, req: &Call) -> Result<Value, Rc
     let reply = match tokio::time::timeout_at(deadline, fut).await {
         Err(_) => return Err(RciError::Timeout { op: op(), stage: Stage::Reply }),
         Ok(Ok(r)) => r,
-        Ok(Err(scgi::Failure::Connect(e))) => return Err(RciError::Body { op: op(), msg: format!("scgi {}: {e}", path.display()) }),
+        Ok(Err(scgi::Failure::Connect(e))) => return Err(RciError::Connect { addr: path.display().to_string(), source: e }),
         Ok(Err(scgi::Failure::Lost)) => return Err(RciError::Lost { op: op() }),
         Ok(Err(scgi::Failure::Bad(msg))) => return Err(RciError::Body { op: op(), msg }),
     };
@@ -267,7 +267,7 @@ impl Drop for Conn {
 }
 
 async fn connect(addr: SocketAddr) -> Result<Conn, RciError> {
-    let err = |source| RciError::Connect { addr, source };
+    let err = |source| RciError::Connect { addr: addr.to_string(), source };
     let tcp = TcpStream::connect(addr).await.map_err(err)?;
     let (send, conn) = http1::handshake(TokioIo::new(tcp)).await.map_err(|e| err(io::Error::other(e)))?;
     // Ошибка соединения доходит до запроса через SendRequest; здесь её некому отдать.
@@ -326,7 +326,7 @@ async fn exchange(
                 Err(Fail::Dropped) => return Err(RciError::Lost { op: req.op.clone() }),
                 Err(Fail::Unsent) => {
                     let source = io::Error::new(io::ErrorKind::NotConnected, "соединение закрылось до отправки");
-                    return Err(RciError::Connect { addr, source });
+                    return Err(RciError::Connect { addr: addr.to_string(), source });
                 }
             }
         }
@@ -733,7 +733,7 @@ pub(in crate::ndms) mod tests {
         let (addr, _) = serve(|_| resp("403 Forbidden", "x-detail: 0x1867\r\n", "")).await;
         let path = std::env::temp_dir().join("awgm-scgi-absent.sock");
         let e = spawn(RciConfig { scgi_socket: path, ..cfg(addr) }).get("a/").await.unwrap_err();
-        assert!(matches!(&e, RciError::Body { msg, .. } if msg.starts_with("scgi ")), "{e:?}");
+        assert!(matches!(&e, RciError::Connect { addr, .. } if addr.ends_with("awgm-scgi-absent.sock")), "{e:?}");
     }
 
     #[tokio::test]
