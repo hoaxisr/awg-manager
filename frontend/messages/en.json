@@ -1,11 +1,4 @@
 {
-	"subscriptions_sources": "Sources",
-	"singbox_package_label": "Package",
-	"autolist_link_awg": "Create sing-box outbound for {iface}",
-	"autolist_link_required": "This tunnel needs a sing-box outbound. It will be saved separately even if you cancel AutoList setup.",
-	"autolist_unbound": "AWG · sing-box outbound needed",
-	"firc_switch_confirm": "Stop sing-box and start AWGM Route? Connections through sing-box will be interrupted.",
-	"firc_switch_action": "Switch to AWGM Route",
 	"subscriptions_group_direct_first": "Check the direct connection first",
 	"$schema": "https://inlang.com/schema/inlang-message-format",
 	"common_cancel": "Cancel",
@@ -764,6 +757,8 @@
 	"tunnels_delete_failed": "Failed to delete the tunnel",
 	"tunnels_entity_subscription": "Subscription",
 	"tunnels_subscription_delete_failed": "Failed to delete the subscription",
+	"firc_switch_action": "Switch to AWGM Route",
+	"firc_switch_confirm": "Stop sing-box and start AWGM Route? Connections through sing-box will be interrupted.",
 	"firc_daemon_running": "Running",
 	"firc_daemon_stopped": "Stopped",
 	"tunnels_unmark_done": "Mark removed from {name}",
@@ -1373,6 +1368,7 @@
 			}
 		}
 	],
+	"singbox_package_label": "Package",
 	"singbox_imported_tunnels": [
 		{
 			"declarations": [
@@ -1454,6 +1450,7 @@
 	"singbox_edit_mode_form": "Form",
 	"singbox_edit_json_hint": "Any sing-box outbound option, including those without a form field. The tag is set in the form. The config is checked by sing-box check on save; if udp_over_tcp (naive) or disable_chrome_parrot (hysteria2) is absent, the server may add it.",
 	"singbox_edit_json_not_object": "A JSON object is expected",
+	"subscriptions_sources": "Sources",
 	"subscriptions_headers_preset_comment": "Fill in only the lines you need. Empty ones are ignored on save.",
 	"subscriptions_headers_preset_full": "Full headers template",
 	"subscriptions_headers_replace_confirm": "Replace the current headers with the preset?",
@@ -5622,6 +5619,9 @@
 	"routing_singbox_outbound_move_up_prio": "Move up (towards #1)",
 	"routing_singbox_outbound_move_down_prio": "Move down",
 	"routing_page_tab_autolist": "Autolist",
+	"autolist_unbound": "AWG · sing-box outbound needed",
+	"autolist_link_required": "This tunnel needs a sing-box outbound. It will be saved separately even if you cancel AutoList setup.",
+	"autolist_link_awg": "Create sing-box outbound for {iface}",
 	"autolist_duration_ms": "{value} ms",
 	"autolist_duration_s": "{value} s",
 	"autolist_bytes_b": "{value} B",

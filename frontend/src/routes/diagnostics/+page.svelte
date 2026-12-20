@@ -2,7 +2,7 @@
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
 	import { m } from '$lib/i18n';
-	import { onMount } from 'svelte';
+	import { onMount, setContext } from 'svelte';
 	import { api } from '$lib/api/client';
 	import type { TunnelListItem, SingboxTunnel, Subscription } from '$lib/types';
 	import type { DiagnosticsTargetSeed } from '$lib/stores/diagnostics';
@@ -17,6 +17,8 @@
 	import DnsInfoTab from './DnsInfoTab.svelte';
 	import KeenDnsCloudTab from './KeenDnsCloudTab.svelte';
 	import { MonitoringTab } from '$lib/components/pingcheck';
+
+	setContext('awgm:diagnostics-page-header', true);
 
 	function singboxKind(protocol: string, security?: string): string {
 		if (protocol === 'vless' && security === 'reality') return 'xray';

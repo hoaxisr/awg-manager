@@ -1,11 +1,4 @@
 {
-	"subscriptions_sources": "Источники",
-	"singbox_package_label": "Пакет",
-	"autolist_link_awg": "Создать выход sing-box для {iface}",
-	"autolist_link_required": "Для этого туннеля нужен выход sing-box. Он сохранится отдельно, даже если отменить настройку Автолиста.",
-	"autolist_unbound": "AWG · нужен выход sing-box",
-	"firc_switch_confirm": "Остановить sing-box и запустить AWGM Route? Подключения через sing-box прервутся.",
-	"firc_switch_action": "Переключить на AWGM Route",
 	"subscriptions_group_direct_first": "Проверять прямое подключение первым",
 	"$schema": "https://inlang.com/schema/inlang-message-format",
 	"common_cancel": "Отмена",
@@ -778,6 +771,8 @@
 	"tunnels_delete_failed": "Не удалось удалить туннель",
 	"tunnels_entity_subscription": "Подписка",
 	"tunnels_subscription_delete_failed": "Не удалось удалить подписку",
+	"firc_switch_action": "Переключить на AWGM Route",
+	"firc_switch_confirm": "Остановить sing-box и запустить AWGM Route? Подключения через sing-box прервутся.",
 	"firc_daemon_running": "Запущен",
 	"firc_daemon_stopped": "Остановлен",
 	"tunnels_unmark_done": "Отметка с {name} снята",
@@ -1411,6 +1406,7 @@
 			}
 		}
 	],
+	"singbox_package_label": "Пакет",
 	"singbox_imported_tunnels": [
 		{
 			"declarations": [
@@ -1494,6 +1490,7 @@
 	"singbox_edit_mode_form": "Форма",
 	"singbox_edit_json_hint": "Любые опции outbound sing-box, в том числе без поля в форме. Тег задаётся в форме. При сохранении конфиг проверяется через sing-box check; если нет udp_over_tcp (naive) или disable_chrome_parrot (hysteria2), сервер может добавить их сам.",
 	"singbox_edit_json_not_object": "Ожидается JSON-объект",
+	"subscriptions_sources": "Источники",
 	"subscriptions_headers_preset_comment": "Заполните только нужные строки. Пустые игнорируются при сохранении.",
 	"subscriptions_headers_preset_full": "Полный шаблон заголовков",
 	"subscriptions_headers_replace_confirm": "Заменить текущие заголовки пресетом?",
@@ -5878,6 +5875,9 @@
 	"routing_singbox_outbound_move_up_prio": "Поднять выше (к #1)",
 	"routing_singbox_outbound_move_down_prio": "Опустить ниже",
 	"routing_page_tab_autolist": "Автолист",
+	"autolist_unbound": "AWG · нужен выход sing-box",
+	"autolist_link_required": "Для этого туннеля нужен выход sing-box. Он сохранится отдельно, даже если отменить настройку Автолиста.",
+	"autolist_link_awg": "Создать выход sing-box для {iface}",
 	"autolist_duration_ms": "{value} мс",
 	"autolist_duration_s": "{value} с",
 	"autolist_bytes_b": "{value} Б",
