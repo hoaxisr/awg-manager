@@ -21,7 +21,8 @@ use tokio::process::Command;
 use tokio::time::Instant;
 
 pub const TOKEN_HEADER: &str = "X-NDMA-TKN";
-/// Наши токены. Токены с другим описанием (`awg-manager` — Go-демона 2.x) не трогаем никогда.
+/// Токены `serve`. Токены с другим описанием (`awg-manager` — Go-демона 2.x, `awgm-core-cli` —
+/// CLI стенда) не трогаем никогда: выпуск снимает только токены своего описания.
 pub const TOKEN_DESCRIPTION: &str = "awgm-core";
 /// Ограничение прошивки: выпуск не чаще раза в минуту, включая первый.
 pub const TOKEN_ISSUE_PAUSE: Duration = Duration::from_secs(60);
@@ -85,14 +86,15 @@ pub(in crate::ndms) struct Token {
     tried_at: Option<Instant>,
     /// Последняя попытка выпуска упала; следующая — последняя.
     failed: bool,
+    description: &'static str,
 }
 
 impl Token {
     /// Токен — только по версии из файла (Р1), без пробы командой: на прошивке без
     /// команды проба оставила бы E «no such command» в журнале роутера.
-    pub(in crate::ndms) fn new(ndmc: Option<Arc<dyn Ndmc>>, firmware: Option<Firmware>) -> Self {
+    pub(in crate::ndms) fn new(ndmc: Option<Arc<dyn Ndmc>>, firmware: Option<Firmware>, description: &'static str) -> Self {
         let ndmc = ndmc.filter(|_| firmware.is_some_and(|f| f.supports_token()));
-        Self { ndmc, value: None, tried_at: None, failed: false }
+        Self { ndmc, value: None, tried_at: None, failed: false, description }
     }
 
     /// Токен для очередного запроса; пока его нет — выпуск, если позволяют сроки.
@@ -118,7 +120,7 @@ impl Token {
             return;
         }
         self.tried_at = Some(Instant::now());
-        self.value = issue(&*ndmc).await;
+        self.value = issue(&*ndmc, self.description).await;
         if self.value.is_some() {
             self.failed = false;
         } else if self.failed {
@@ -134,9 +136,9 @@ impl Token {
 
 /// Выпускает токен и только потом снимает прежние наши: упавший выпуск не оставляет
 /// роутер без рабочего токена. Сбои снятия не мешают токену — хвосты снимет следующий выпуск.
-async fn issue(ndmc: &dyn Ndmc) -> Option<String> {
+async fn issue(ndmc: &dyn Ndmc, desc: &str) -> Option<String> {
     // В журнал — только ошибки ndmc и id, никогда значение токена.
-    let out = match ndmc.run(&format!("authentication token generate {TOKEN_DESCRIPTION}")).await {
+    let out = match ndmc.run(&format!("authentication token generate {desc}")).await {
         Ok(out) => out,
         Err(e) => {
             crate::log::warn(format_args!("rci: выпуск токена: {e}"));
@@ -147,21 +149,21 @@ async fn issue(ndmc: &dyn Ndmc) -> Option<String> {
         Some((id, tok)) => {
             // Без id новый токен от старых не отличить — снимать нечем.
             if let Some(id) = id {
-                revoke_ours(ndmc, Some(id)).await;
+                revoke_ours(ndmc, desc, Some(id)).await;
             }
             Some(tok)
         }
         None => {
             // Выпущен, но не разобран: снять, иначе каждый заход оставлял бы бессрочный admin-токен.
             crate::log::warn(format_args!("rci: выпуск токена: вывод generate не разобран"));
-            revoke_ours(ndmc, None).await;
+            revoke_ours(ndmc, desc, None).await;
             None
         }
     }
 }
 
-/// Снимает токены с описанием `awgm-core`, кроме `keep`.
-async fn revoke_ours(ndmc: &dyn Ndmc, keep: Option<&str>) {
+/// Снимает токены с описанием `desc`, кроме `keep`.
+async fn revoke_ours(ndmc: &dyn Ndmc, desc: &str, keep: Option<&str>) {
     let out = match ndmc.run("show authentication token").await {
         Ok(out) => out,
         Err(e) => {
@@ -169,7 +171,17 @@ async fn revoke_ours(ndmc: &dyn Ndmc, keep: Option<&str>) {
             return;
         }
     };
-    for id in ids_by_description(&out, TOKEN_DESCRIPTION) {
+    let ids = ids_by_description(&out, desc);
+    // Выпущенного нет среди наших (иная форма id в выводах generate и show): «снять всех,
+    // кроме него» сняло бы и его — следующий запрос получил бы 403 0x2312. Хвосты снимет
+    // следующий выпуск.
+    if let Some(k) = keep
+        && !ids.contains(&k)
+    {
+        crate::log::warn(format_args!("rci: выпущенный токен {k} не найден в списке — прежние не снимаются"));
+        return;
+    }
+    for id in ids {
         if Some(id) == keep {
             continue;
         }
@@ -212,7 +224,8 @@ fn parse_generated(out: &str) -> Option<(Option<&str>, String)> {
                 break;
             }
             match k {
-                "id" => id = Some(v.trim()).filter(|v| !v.is_empty()),
+                // Только цифры, как в ids_by_description: id идёт в команду ndmc.
+                "id" => id = Some(v.trim()).filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())),
                 "value" => {
                     in_value = true;
                     tok.push_str(v.trim());
@@ -313,6 +326,8 @@ Core::Security::Authenticator: Added a token for user \"admin\".
     struct FakeNdmc {
         cmds: Mutex<Vec<String>>,
         issues: Mutex<VecDeque<Option<String>>>,
+        /// Вывод `show authentication token`; `None` — STAND_SHOW.
+        show: Option<String>,
     }
 
     impl FakeNdmc {
@@ -335,8 +350,8 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         fn run<'a>(&'a self, cmd: &'a str) -> Pin<Box<dyn Future<Output = Result<String, NdmcError>> + Send + 'a>> {
             self.cmds.lock().unwrap().push(cmd.to_owned());
             let r = if cmd == "show authentication token" {
-                Ok(STAND_SHOW.to_owned())
-            } else if cmd == GENERATE {
+                Ok(self.show.clone().unwrap_or_else(|| STAND_SHOW.to_owned()))
+            } else if cmd.starts_with("authentication token generate ") {
                 let next = self.issues.lock().unwrap().pop_front().expect("unexpected generate");
                 next.ok_or(NdmcError::Timeout { cmd: cmd.to_owned() })
             } else {
@@ -490,6 +505,51 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         let ndmc = FakeNdmc::new(&[Some(TOK_A)]);
         rci(addr, Some(ndmc.clone()), FW_502).get("show/version/").await.unwrap();
         assert_eq!(ndmc.cmds(), vec![GENERATE, "show authentication token", "authentication token delete 2"]);
+    }
+
+    /// CLI `--token` рядом с работающим `serve`: у CLI своё описание, и его выпуск снимает
+    /// только свои прежние токены — токен демона (`awgm-core`) не трогается никогда.
+    // Мутация: описание не параметр (константа `awgm-core`) → красный.
+    #[tokio::test]
+    async fn rci_b3_cli_description_never_revokes_core_token() {
+        let (addr, heads) = router(ok).await;
+        let show = format!("{STAND_SHOW}\n token:\n id: 6\n user-data: awgm-core-cli\n\n token:\n id: 7\n user-data: awgm-core-cli\n");
+        let ndmc = Arc::new(FakeNdmc {
+            issues: Mutex::new([Some(format!("id: 7\nvalue: \n   {TOK_A}\n"))].into()),
+            show: Some(show),
+            ..Default::default()
+        });
+        let c = RciConfig { addr, ndmc: Some(ndmc.clone()), firmware: FW_502, token_description: "awgm-core-cli", ..RciConfig::router() };
+        spawn(c).get("show/version/").await.unwrap();
+        assert_eq!(
+            ndmc.cmds(),
+            vec!["authentication token generate awgm-core-cli", "show authentication token", "authentication token delete 6"]
+        );
+        assert_eq!(tokens(&heads), vec![lower(TOK_A)]);
+    }
+
+    /// id выпущенного не нашёлся среди наших (`04` против `4`): снимать нельзя ничего —
+    /// иначе снялся бы и только что выпущенный, и следующий запрос получил бы 403 0x2312.
+    // Мутация: без проверки `keep` в списке → delete 2 и 4, красный.
+    #[tokio::test]
+    async fn rci_b3_fresh_id_absent_from_list_revokes_nothing() {
+        let (addr, heads) = router(ok).await;
+        let ndmc = FakeNdmc::raw(&format!("id: 04\nvalue: \n   {TOK_A}\n"));
+        crate::log::take_lines();
+        rci(addr, Some(ndmc.clone()), FW_502).get("show/version/").await.unwrap();
+        assert_eq!(ndmc.cmds(), vec![GENERATE, "show authentication token"]);
+        assert_eq!(tokens(&heads), vec![lower(TOK_A)]);
+        let w: Vec<_> = crate::log::take_lines().into_iter().filter(|l| l.starts_with("W ") && l.contains("04")).collect();
+        assert_eq!(w.len(), 1, "{w:?}");
+    }
+
+    // id идёт в команду ndmc: не цифры — id нет (снимать нечем), как в ids_by_description.
+    #[test]
+    fn rci_b3_generated_id_digits_only() {
+        let out = |id: &str| format!("id: {id}\nvalue: \n   {TOK_A}\n");
+        assert_eq!(parse_generated(&out("3; reboot")), Some((None, TOK_A.to_owned())));
+        assert_eq!(parse_generated(&out("x1")), Some((None, TOK_A.to_owned())));
+        assert_eq!(parse_generated(&out("12")), Some((Some("12"), TOK_A.to_owned())));
     }
 
     #[tokio::test]

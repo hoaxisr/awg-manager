@@ -26,6 +26,8 @@ pub(crate) const USAGE: &str = "usage: awgm-core --version
        awgm-core ndms save [--rci <addr>] [--token]
        awgm-core ndms watch";
 
+pub(crate) const CLI_TOKEN_DESCRIPTION: &str = "awgm-core-cli";
+
 /// Общие флаги подкоманд `ndms`.
 #[derive(Debug, Default)]
 pub(crate) struct Flags {
@@ -42,6 +44,8 @@ pub(crate) fn rci_config(flags: &Flags) -> RciConfig {
         c.addr = addr;
     }
     if flags.token {
+        // Своё описание: выпуск CLI снимает прежние токены CLI, но не токен работающего `serve`.
+        c.token_description = CLI_TOKEN_DESCRIPTION;
         c.ndmc = Some(Arc::new(SysNdmc));
         c.firmware = firmware::read(Path::new(COMPONENTS_XML));
     }
@@ -202,6 +206,9 @@ mod tests {
     fn cli_token_only_with_flag() {
         assert!(rci_config(&Flags::default()).ndmc.is_none());
         assert!(rci_config(&Flags { rci: None, token: true }).ndmc.is_some());
+        // I-2: у CLI своё описание токена — выпуск не снимает токен работающего `serve`.
+        assert_eq!(rci_config(&Flags { rci: None, token: true }).token_description, "awgm-core-cli");
+        assert_eq!(RciConfig::router().token_description, crate::ndms::token::TOKEN_DESCRIPTION);
         let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
         assert_eq!(rci_config(&Flags { rci: Some(addr), token: false }).addr, addr);
     }

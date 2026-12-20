@@ -45,6 +45,8 @@ pub struct RciConfig {
     pub scgi_socket: PathBuf,
     pub ndmc: Option<Arc<dyn Ndmc>>,
     pub firmware: Option<Firmware>,
+    /// Описание (`user-data`) своих токенов: выпуск снимает только токены с ним.
+    pub token_description: &'static str,
 }
 
 impl RciConfig {
@@ -56,6 +58,7 @@ impl RciConfig {
             scgi_socket: PathBuf::from("/var/run/ndm.scgi.socket"),
             ndmc: None,
             firmware: None,
+            token_description: token::TOKEN_DESCRIPTION,
         }
     }
 }
@@ -144,7 +147,7 @@ pub fn spawn(cfg: RciConfig) -> Rci {
     tokio::spawn(async move {
         let mut conn: Option<Conn> = None;
         let mut use_scgi = false;
-        let mut token = Token::new(cfg.ndmc.clone(), cfg.firmware);
+        let mut token = Token::new(cfg.ndmc.clone(), cfg.firmware, cfg.token_description);
         while let Some(Req { call, start, reply }) = rx.recv().await {
             // Вызывающий уже отказался по сроку очереди — запрос не отправляем вовсе.
             if start.send(()).is_err() {
