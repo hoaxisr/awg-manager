@@ -7,6 +7,7 @@ import type { XrayEndpointConfig } from '$lib/types';
 import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 import type { VlessEndpointContext, VlessEndpointTarget } from './vlessData';
 import { VLESS_PRESET_LABELS } from '../external-access/connectionLabels';
+import { notifications } from '$lib/stores/notifications';
 import { config, ep, reality } from './vlessFixtures.test-util';
 
 const api = vi.hoisted(() => ({
@@ -289,6 +290,31 @@ describe('VlessEndpointEditor: Reality', () => {
 			await waitFor(() => expect(props.onclose).toHaveBeenCalled());
 		});
 	}
+
+	it('Reality уже включён: выбор его в окне другой точки — «сохранено», не «добавлено»', async () => {
+		api.updateXrayReality.mockResolvedValue(reality());
+		mount(NEW);
+		await fireEvent.click(screen.getByRole('radio', { name: m.servers_vless_scheme_reality() }));
+		await save();
+		await waitFor(() => expect(notifications.success).toHaveBeenCalledWith(m.servers_xray_reality_saved()));
+	});
+
+	it('сайт — IP без SNI: подсказка «нужен SNI», сохранение не уходит', async () => {
+		const { props } = mount(REALITY);
+		const sni = screen.getByDisplayValue<HTMLInputElement>('www.microsoft.com');
+		await fireEvent.input(destInput(), { target: { value: '1.2.3.4:443' } });
+		expect(sni.value).toBe('');
+		expect(sni.placeholder).not.toContain('1.2.3.4');
+		expect(screen.getByText(m.servers_xray_reality_sni_required_ip())).toBeTruthy();
+		await save();
+		expect(api.updateXrayReality).not.toHaveBeenCalled();
+		expect(props.onclose).not.toHaveBeenCalled();
+		await fireEvent.input(sni, { target: { value: 'www.example.com' } });
+		await save();
+		await waitFor(() =>
+			expect(api.updateXrayReality).toHaveBeenCalledWith({ dest: '1.2.3.4:443', server_names: ['www.example.com'] }),
+		);
+	});
 
 	it('новый сайт-маскировка: SNI старого сайта очищается, отправляется пустым', async () => {
 		api.updateXrayReality.mockResolvedValue(reality());

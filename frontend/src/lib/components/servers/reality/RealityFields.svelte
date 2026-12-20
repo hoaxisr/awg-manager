@@ -5,6 +5,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import type { XrayRealityState, XrayRealityTransport, XrayRealityDestCheck } from '$lib/types/xray';
 	import { CheckCircle2, AlertTriangle, ShieldCheck, RefreshCw } from 'lucide-svelte';
+	import { realityDestIsIp } from '../xrayEndpointModel';
 
 	/**
 	 * Shared form for the direct VLESS + REALITY route (white-IP routers).
@@ -63,6 +64,9 @@
 
 	// Новый сайт вручную: SNI, выведенный из прежнего сайта, очищается (как у
 	// кнопок-пресетов) — поле показывает то, что запишется; свой SNI остаётся.
+	// Для IP-адреса бэкенд SNI не выводит — подсказка с IP ввела бы в заблуждение.
+	const sniRequired = $derived(realityDestIsIp(dest));
+
 	function setDest(next: string): void {
 		if (serverName.trim() === destHost(dest)) serverName = '';
 		dest = next;
@@ -214,8 +218,16 @@
 
 	<label class="rf-field">
 		<span class="rf-label">SNI (serverName)</span>
-		<input class="rf-input mono" placeholder={destHost(dest)} bind:value={serverName} />
-		<span class="rf-hint">{m.servers_xray_reality_sni_hint()}</span>
+		<input
+			class="rf-input mono"
+			placeholder={sniRequired ? '' : destHost(dest)}
+			bind:value={serverName}
+		/>
+		{#if sniRequired && !serverName.trim()}
+			<span class="field-callout-warn">{m.servers_xray_reality_sni_required_ip()}</span>
+		{:else}
+			<span class="rf-hint">{m.servers_xray_reality_sni_hint()}</span>
+		{/if}
 	</label>
 </div>
 

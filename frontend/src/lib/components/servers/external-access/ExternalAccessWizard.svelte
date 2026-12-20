@@ -39,6 +39,7 @@
 	import ExtWizardStepEgress from './ExtWizardStepEgress.svelte';
 	import ExtWizardStepVerify from './ExtWizardStepVerify.svelte';
 	import type { XrayRealityState, XrayRealityTransport } from '$lib/types/xray';
+	import { realityDestIsIp } from '../xrayEndpointModel';
 
 	interface Props {
 		open: boolean;
@@ -759,6 +760,7 @@
 				Number(realityPort) >= 1024 &&
 				Number(realityPort) <= 65535 &&
 				Boolean(realityDest.trim()) &&
+				!(realityDestIsIp(realityDest) && !realityServerName.trim()) &&
 				!isRealityPublicHostCloudKeenDNS &&
 				!realityPublicHostRequired)
 	);

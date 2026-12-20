@@ -7682,5 +7682,6 @@
 	"servers_vless_share_desc": "Links and a QR code for the client app. Pick the format your app uses.",
 	"servers_vless_autotunnel_desc": "Connect another router, or a tunnel on this router, to this server using the client link.",
 	"servers_vless_autotunnel_target": "What to connect",
-	"servers_vless_ep_gone": "The entry point was deleted in another window — close this window and reopen it"
+	"servers_vless_ep_gone": "The entry point was deleted in another window — close this window and reopen it",
+	"servers_xray_reality_sni_required_ip": "An IP masquerade site needs an SNI: the domain of that site"
 }

@@ -11,6 +11,7 @@
 	} from '$lib/types/serverWizard';
 	import type { XrayRealityState, XrayRealityTransport } from '$lib/types/xray';
 	import { formatDomainList, type ExternalAccessWizardDraft } from './externalAccessModel';
+	import { realityCamouflage } from '../xrayEndpointModel';
 	import { EXTERNAL_ACCESS_LABELS, cleanTunnelDisplayName } from './connectionLabels';
 	import PreflightList from '../wizard/PreflightList.svelte';
 	import PlanSummary from '../wizard/PlanSummary.svelte';
@@ -149,7 +150,7 @@
 				</div>
 				<div class="summary-row-item">
 					<span class="sum-label">{m.servers_ext_wiz_s5_camouflage()}</span>
-					<span class="sum-val mono">{realityServerName.trim() || realityDest.trim()}</span>
+					<span class="sum-val mono">{realityCamouflage(realityServerName, realityDest)}</span>
 				</div>
 				<div class="summary-row-item">
 					<span class="sum-label">{m.servers_ext_wiz_s5_inet_vless()}</span>

@@ -20,6 +20,7 @@
 		getEndpointScheme,
 		modeOnSchemeSwitch,
 		realityDestHost,
+		realityDestIsIp,
 		type EndpointScheme,
 	} from '../xrayEndpointModel';
 	import VlessRealityKeys from './VlessRealityKeys.svelte';
@@ -245,6 +246,10 @@
 		// вся форма и enabled, даже если ключи уже есть.
 		const adding = addingReality() || !editReality;
 		const sn = rf.serverName.trim();
+		if (!sn && realityDestIsIp(dest)) {
+			realityError = () => m.servers_xray_reality_sni_required_ip();
+			return;
+		}
 		const publicHost = rf.publicHost.trim();
 		// Добавление — вся форма и включение. Правка — только изменённое:
 		// enabled не трогаем (выключенный Reality так и остаётся выключенным),
@@ -275,7 +280,9 @@
 		busy = true;
 		try {
 			await api.updateXrayReality(body);
-			notifications.success(adding ? m.servers_xray_reality_added() : m.servers_xray_reality_saved());
+			// «Добавлен» — только если Reality и правда не работал; иначе это сохранение.
+			const wasOn = Boolean(realityState?.settings?.enabled);
+			notifications.success(adding && !wasOn ? m.servers_xray_reality_added() : m.servers_xray_reality_saved());
 			onsaved();
 			onclose();
 		} catch (e) {

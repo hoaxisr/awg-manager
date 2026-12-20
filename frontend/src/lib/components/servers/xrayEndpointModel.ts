@@ -1,6 +1,7 @@
 // Чистая логика маршрутов (эндпоинтов) VLESS: общая для списка маршрутов и
 // окна их настройки в карточке сервера.
 import { m } from '$lib/i18n';
+import { isIPv4, isIPv6 } from '$lib/utils/cidr';
 import type { XHTTPPreset, XHTTPTuning, XrayEndpointConfig } from '$lib/types';
 
 export type EndpointScheme = 'cdn' | 'keendns_public' | 'keendns_cloud' | 'reality';
@@ -10,6 +11,17 @@ export function realityDestHost(d?: string): string {
 	const v = (d || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
 	const idx = v.lastIndexOf(':');
 	return idx > 0 ? v.slice(0, idx) : v;
+}
+
+/** Сайт-маскировка задан IP-адресом: SNI из него не вывести, его надо указать. */
+export function realityDestIsIp(d?: string): boolean {
+	const host = realityDestHost(d).replace(/^\[|\]$/g, '');
+	return isIPv4(host) || isIPv6(host);
+}
+
+/** Чем маскируется Reality в сводке: SNI, иначе хост сайта без порта. */
+export function realityCamouflage(serverName: string, dest: string): string {
+	return serverName.trim() || realityDestHost(dest);
 }
 
 /**
