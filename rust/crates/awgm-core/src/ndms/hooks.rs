@@ -228,6 +228,17 @@ fn lock_exclusive(dir: &Path) -> io::Result<File> {
         }
         return Err(e);
     }
+    locked_at(f, dir)
+}
+
+/// Сверка после flock: замок на иноде, который ещё лежит по пути. Каталог, снесённый и
+/// созданный заново между open и flock (третий процесс), дал бы замок на мёртвом иноде —
+/// и два читателя одного spool рядом.
+fn locked_at(f: File, dir: &Path) -> io::Result<File> {
+    let (held, at) = (f.metadata()?, std::fs::metadata(dir)?);
+    if (held.dev(), held.ino()) != (at.dev(), at.ino()) {
+        return Err(io::Error::other(format!("spool {}: каталог заменён во время захвата", dir.display())));
+    }
     Ok(f)
 }
 
@@ -701,6 +712,22 @@ mod tests {
         drop(r);
         assert!(!root.join("hooks").exists());
         assert_eq!(std::fs::read(root.join("foreign")).unwrap(), b"x", "чужой файл тронут");
+    }
+
+    /// Замок взят на иноде, который уже не лежит по пути (каталог снесли и создали заново
+    /// между open и flock): такой замок никого не исключает — отказ.
+    // Мутация: без сверки инода → Ok, красный.
+    #[test]
+    fn rci_b13_lock_on_replaced_dir_refused() {
+        let t = TmpDir::new("lock-stale");
+        let d = t.join("run");
+        std::fs::create_dir(&d).unwrap();
+        let f = File::open(&d).unwrap();
+        std::fs::remove_dir(&d).unwrap();
+        std::fs::create_dir(&d).unwrap();
+        let e = locked_at(f, &d).expect_err("замок на старом иноде принят");
+        assert!(e.to_string().contains("заменён"), "{e}");
+        assert!(locked_at(File::open(&d).unwrap(), &d).is_ok());
     }
 
     /// M-6: каталог над spool, существовавший до старта, — не наш: остановка его не снимает,
