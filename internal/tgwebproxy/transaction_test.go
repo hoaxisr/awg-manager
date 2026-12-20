@@ -295,3 +295,183 @@ func TestTransaction_CommittedManifestFailureRollsBack(t *testing.T) {
 		t.Errorf("backup removed although the rollback could not update the journal: %v", err)
 	}
 }
+
+// committedManifest puts a "committed" journal on disk for two targets whose
+// old/new contents are "old-N"/"new-N"; target 2 did not exist before.
+func committedManifest(t *testing.T, tc *TransactionCoordinator, dir string) (*TransactionManifest, string, string) {
+	t.Helper()
+	t1, t2 := filepath.Join(dir, "settings.json"), filepath.Join(dir, "config.json")
+	backup := filepath.Join(tc.baseDir, "backup.txc")
+	_ = os.MkdirAll(backup, 0700)
+	_ = os.WriteFile(filepath.Join(backup, "settings.json"), []byte("old-1"), 0600)
+	m := &TransactionManifest{
+		TxID:  "txc",
+		Phase: PhaseCommitted,
+		Files: []ManifestFile{
+			{TargetPath: t1, BackupPath: filepath.Join(backup, "settings.json"), ExistedBefore: true,
+				Sha256Old: calculateSHA256([]byte("old-1")), Sha256New: calculateSHA256([]byte("new-1")), Mode: 0600},
+			{TargetPath: t2, BackupPath: filepath.Join(backup, "config.json"),
+				Sha256New: calculateSHA256([]byte("new-2")), Mode: 0600},
+		},
+	}
+	if err := tc.writeManifestAtomic(m); err != nil {
+		t.Fatal(err)
+	}
+	return m, t1, t2
+}
+
+func TestStartupReconcile_CommittedMixedTargetsKeepsJournal(t *testing.T) {
+	dir := t.TempDir()
+	tc := NewTransactionCoordinator(filepath.Join(dir, "tx"))
+	_, t1, t2 := committedManifest(t, tc, dir)
+	// Partial rollback after the committed mark: target 1 old, target 2 still new.
+	_ = os.WriteFile(t1, []byte("old-1"), 0600)
+	_ = os.WriteFile(t2, []byte("new-2"), 0600)
+
+	if err := tc.StartupReconcile(nil); err == nil {
+		t.Fatal("mixed targets under a committed journal must fail reconcile")
+	}
+	if _, err := os.Stat(tc.manifestPath()); err != nil {
+		t.Errorf("journal removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tc.baseDir, "backup.txc", "settings.json")); err != nil {
+		t.Errorf("backup removed: %v", err)
+	}
+}
+
+func TestStartupReconcile_CommittedUniformTargetsCleanUp(t *testing.T) {
+	for name, write := range map[string]func(t1, t2 string){
+		"all new": func(t1, t2 string) {
+			_ = os.WriteFile(t1, []byte("new-1"), 0600)
+			_ = os.WriteFile(t2, []byte("new-2"), 0600)
+		},
+		"all old": func(t1, t2 string) { _ = os.WriteFile(t1, []byte("old-1"), 0600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			tc := NewTransactionCoordinator(filepath.Join(dir, "tx"))
+			_, t1, t2 := committedManifest(t, tc, dir)
+			write(t1, t2)
+			if err := tc.StartupReconcile(nil); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			if _, err := os.Stat(tc.manifestPath()); !os.IsNotExist(err) {
+				t.Error("journal not removed")
+			}
+		})
+	}
+}
+
+func TestTransaction_RefusesWhenJournalPending(t *testing.T) {
+	dir := t.TempDir()
+	tc := NewTransactionCoordinator(filepath.Join(dir, "tx"))
+	_ = os.MkdirAll(tc.baseDir, 0700)
+	_ = os.WriteFile(tc.manifestPath(), []byte(`{"txid":"A","phase":"applying"}`), 0600)
+	target := filepath.Join(dir, "settings.json")
+
+	err := tc.ExecuteTransaction("B", []FilePayload{{TargetPath: target, Content: []byte("x"), Mode: 0600}}, &mockProcessHook{}, Config{}, nil)
+	if !errors.Is(err, ErrJournalPending) {
+		t.Fatalf("expected ErrJournalPending, got %v", err)
+	}
+	if d, _ := os.ReadFile(tc.manifestPath()); string(d) != `{"txid":"A","phase":"applying"}` {
+		t.Errorf("journal of A overwritten: %s", d)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Error("target written despite pending journal")
+	}
+}
+
+func TestTransaction_RollbackRestoresOriginalMode(t *testing.T) {
+	dir := t.TempDir()
+	tc := NewTransactionCoordinator(filepath.Join(dir, "tx"))
+	target := filepath.Join(dir, "settings.json")
+	_ = os.WriteFile(target, []byte("old"), 0600)
+	_ = os.Chmod(target, 0640)
+
+	err := tc.ExecuteTransaction("tx-mode", []FilePayload{{TargetPath: target, Content: []byte("new"), Mode: 0600}},
+		&mockProcessHook{readinessFail: true}, Config{}, nil)
+	if err == nil {
+		t.Fatal("expected readiness failure")
+	}
+	fi, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0640 {
+		t.Errorf("mode after rollback = %o, want 0640", fi.Mode().Perm())
+	}
+}
+
+// Committed rename lands, its directory fsync fails: the caller keeps the old
+// config, so the transaction rolls back fully and leaves no journal behind.
+func TestTransaction_CommittedFsyncFailureRollsBack(t *testing.T) {
+	dir := t.TempDir()
+	tc := NewTransactionCoordinator(filepath.Join(dir, "tx"))
+	failed := false
+	tc.syncDir = func(d string) error {
+		raw, _ := os.ReadFile(tc.manifestPath())
+		var m TransactionManifest
+		_ = json.Unmarshal(raw, &m)
+		if m.Phase == PhaseCommitted && !failed {
+			failed = true
+			return errors.New("injected fsync failure")
+		}
+		return fsyncDir(d)
+	}
+	target := filepath.Join(dir, "settings.json")
+	_ = os.WriteFile(target, []byte("old"), 0600)
+	hook := &mockProcessHook{}
+
+	err := tc.ExecuteTransaction("tx-fsync", []FilePayload{{TargetPath: target, Content: []byte("new"), Mode: 0600}}, hook, Config{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "rolled back successfully") {
+		t.Fatalf("expected a successful rollback error, got %v", err)
+	}
+	if !failed {
+		t.Fatal("fsync failure was never injected")
+	}
+	if !hook.restoreCalled {
+		t.Error("workers not restored")
+	}
+	if d, _ := os.ReadFile(target); string(d) != "old" {
+		t.Errorf("target not rolled back: %q", d)
+	}
+	if _, err := os.Stat(tc.manifestPath()); !os.IsNotExist(err) {
+		t.Error("journal left behind after a successful rollback")
+	}
+}
+
+func TestService_RollbackFailureSetsRecoveryRequired(t *testing.T) {
+	svc, _, _ := setupTestService(t)
+	if err := svc.UpdateConfig(Config{Scenario: ScenarioDirectFakeTLS, DirectHost: "203.0.113.10", DirectPort: 8443, TlsDomain: "www.example.com"}); err != nil {
+		t.Fatalf("initial UpdateConfig: %v", err)
+	}
+	if err := svc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	svc.directWANFirewall = func(port int, enabled bool) error {
+		if port == 9443 && enabled {
+			return errors.New("simulated firewall error")
+		}
+		return nil
+	}
+	svc.tc.syncDir = func(d string) error {
+		raw, _ := os.ReadFile(svc.tc.manifestPath())
+		var m TransactionManifest
+		_ = json.Unmarshal(raw, &m)
+		if m.Phase == PhaseRollingBack {
+			return errors.New("injected journal failure during rollback")
+		}
+		return fsyncDir(d)
+	}
+
+	err := svc.UpdateConfig(Config{DirectPort: 9443})
+	if !errors.Is(err, ErrRollbackFailed) {
+		t.Fatalf("expected ErrRollbackFailed, got %v", err)
+	}
+	if !svc.recoveryRequired {
+		t.Fatal("recoveryRequired not set after a failed rollback")
+	}
+	if err := svc.UpdateConfig(Config{DirectPort: 8443}); !errors.Is(err, ErrRecoveryRequired) {
+		t.Errorf("next update must be refused with ErrRecoveryRequired, got %v", err)
+	}
+}

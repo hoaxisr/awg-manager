@@ -677,6 +677,11 @@ func (s *Service) applyLocked(newCfg Config, userEdit bool) error {
 	}
 
 	if err := s.tc.ExecuteTransaction(txID, files, txHook, newCfg, validator); err != nil {
+		// Files and workers may no longer match s.config: only recovery from here.
+		if errors.Is(err, ErrRollbackFailed) || errors.Is(err, ErrJournalPending) {
+			s.recoveryRequired = true
+			s.lastStartupError = fmt.Sprintf("transaction failed: %v", err)
+		}
 		return err
 	}
 
