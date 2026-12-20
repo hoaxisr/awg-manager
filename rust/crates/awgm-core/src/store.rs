@@ -37,7 +37,8 @@ pub enum Changed {
 }
 
 /// Работа для задачи-владельца: выполняется в `spawn_blocking` над текущим снимком.
-type Job<T> = Box<dyn FnOnce(&Arc<T>, &Path, &watch::Sender<Arc<T>>) + Send>;
+/// `&mut Vec<u8>` — байты текущего состояния: правка сравнивается с ними без повторной сериализации.
+type Job<T> = Box<dyn FnOnce(&Arc<T>, &mut Vec<u8>, &Path, &watch::Sender<Arc<T>>) + Send>;
 
 pub struct StoreHandle<T> {
     jobs: mpsc::UnboundedSender<Job<T>>,
@@ -67,39 +68,55 @@ where
     T: Serialize + DeserializeOwned + Default + Clone + Send + Sync + 'static,
 {
     // Недописанный `.part` — след оборванной записи; настоящий файл при этом цел.
-    let _ = std::fs::remove_file(part_path(&path));
+    match std::fs::remove_file(part_path(&path)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&part_path(&path))(e)),
+    }
     let state = match std::fs::read(&path) {
         Ok(bytes) => parse::<T>(&path, &bytes, schema)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
         Err(e) => return Err(io_err(&path)(e)),
     };
+    let mut bytes = serde_json::to_vec_pretty(&state)
+        .map_err(|e| StoreError::Io { path: path.clone(), source: e.into() })?;
     let (snap_tx, snap) = watch::channel(Arc::new(state));
     let (jobs, mut rx) = mpsc::unbounded_channel::<Job<T>>();
     tokio::spawn(async move {
         let snap_tx = Arc::new(snap_tx);
         while let Some(job) = rx.recv().await {
             let (cur, p, tx) = (snap_tx.borrow().clone(), path.clone(), snap_tx.clone());
-            // Паника мутатора роняет только эту правку: ответ не придёт — вызывающий получит `Closed`.
-            let _ = tokio::task::spawn_blocking(move || job(&cur, &p, &tx)).await;
+            let mut b = std::mem::take(&mut bytes);
+            // Паника мутатора: в debug/тестах роняет только эту правку (вызывающий получит `Closed`);
+            // в release `panic = "abort"` завершает процесс. Байты при панике теряются —
+            // следующая правка просто не найдёт совпадения и запишется.
+            if let Ok(b) = tokio::task::spawn_blocking(move || {
+                job(&cur, &mut b, &p, &tx);
+                b
+            })
+            .await
+            {
+                bytes = b;
+            }
         }
     });
     Ok(StoreHandle { jobs, snap })
 }
 
 fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8], want: u32) -> Result<T, StoreError> {
-    #[derive(serde::Deserialize)]
-    struct Probe {
-        schema: Option<u32>,
-    }
     let parse_err = |e: serde_json::Error| StoreError::Parse {
         path: path.to_owned(),
         line: e.line(),
         column: e.column(),
         msg: e.to_string(),
     };
-    let probe: Probe = serde_json::from_slice(bytes).map_err(parse_err)?;
-    if probe.schema != Some(want) {
-        return Err(StoreError::Schema { path: path.to_owned(), found: probe.schema, want });
+    // Map, а не структура-проба: serde принимает массив как struct (visit_seq) и обошёл бы
+    // deny_unknown_fields; корень обязан быть объектом.
+    let probe: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(bytes).map_err(parse_err)?;
+    let found = probe.get("schema").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
+    if found != Some(want) {
+        return Err(StoreError::Schema { path: path.to_owned(), found, want });
     }
     serde_json::from_slice(bytes).map_err(parse_err)
 }
@@ -123,8 +140,8 @@ where
         E: Send + 'static,
     {
         let (reply, answer) = oneshot::channel();
-        let job: Job<T> = Box::new(move |cur, path, tx| {
-            let r = apply(cur, path, tx, f);
+        let job: Job<T> = Box::new(move |cur, bytes_cur, path, tx| {
+            let r = apply(cur, bytes_cur, path, tx, f);
             let _ = reply.send(r);
         });
         self.jobs.send(job).map_err(|_| UpdateError::Closed)?;
@@ -134,6 +151,7 @@ where
 
 fn apply<T: Serialize + Clone, E>(
     cur: &Arc<T>,
+    cur_bytes: &mut Vec<u8>,
     path: &Path,
     tx: &watch::Sender<Arc<T>>,
     f: impl FnOnce(&mut T) -> Result<(), E>,
@@ -143,13 +161,14 @@ fn apply<T: Serialize + Clone, E>(
     let bytes = serde_json::to_vec_pretty(&next).map_err(|e| {
         UpdateError::Io(StoreError::Io { path: path.to_owned(), source: e.into() })
     })?;
-    // Сериализация, а не PartialEq: у T нет такого требования, а байты — то, что реально лежит на диске.
-    if serde_json::to_vec_pretty(&**cur).is_ok_and(|old| old == bytes) {
+    // Байты, а не PartialEq: у T нет такого требования, а байты — то, что реально лежит на диске.
+    if *cur_bytes == bytes {
         return Ok(Changed::Unchanged);
     }
     write_atomic(path, &bytes).map_err(UpdateError::Io)?;
     // Память и watch меняются только после rename: ошибка записи оставляет прежнее состояние.
     tx.send_replace(Arc::new(next));
+    *cur_bytes = bytes;
     sync_dir(path);
     Ok(Changed::Written)
 }
@@ -342,6 +361,37 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), body);
         assert_eq!(ino(&p), before);
         assert_eq!(dir_listing(&p), ["core.json"]);
+    }
+
+    #[tokio::test]
+    async fn storage_b6_non_object_is_error() {
+        let p = dir("b6arr").join("core.json");
+        std::fs::write(&p, b"[1]").unwrap();
+        let before = ino(&p);
+        let r = load::<CoreData>(p.clone(), CORE_SCHEMA);
+        assert!(matches!(r, Err(StoreError::Parse { .. })), "{:?}", r.err());
+        assert_eq!(std::fs::read(&p).unwrap(), b"[1]");
+        assert_eq!(ino(&p), before);
+    }
+
+    #[tokio::test]
+    async fn storage_b1_stale_part_undeletable_is_io_error() {
+        let p = dir("partdir").join("core.json");
+        std::fs::create_dir_all(part(&p).join("x")).unwrap();
+        let r = load::<Counter>(p, 1);
+        assert!(matches!(r, Err(StoreError::Io { .. })), "{:?}", r.err());
+    }
+
+    #[tokio::test]
+    async fn storage_b1_part_removed_after_failed_rename() {
+        let p = dir("rnfail").join("core.json");
+        let h = load::<Counter>(p.clone(), 1).unwrap();
+        // Цель rename — непустой каталог: запись .part проходит, rename падает.
+        std::fs::create_dir_all(p.join("x")).unwrap();
+        let r = h.update(inc).await;
+        assert!(matches!(r, Err(UpdateError::Io(_))), "{r:?}");
+        assert!(!part(&p).exists());
+        assert_eq!(h.get().n, 0);
     }
 
     #[tokio::test]
