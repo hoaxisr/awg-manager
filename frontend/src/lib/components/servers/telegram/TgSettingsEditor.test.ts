@@ -331,12 +331,13 @@ describe('TgSettingsEditor: замечания ревью', () => {
 });
 
 describe('TgSettingsEditor: восстановление', () => {
-	it.each([
-		'recovery_required: service requires manual or successful recovery before mutating configuration',
-		'recovery required: coordinator has pending recovery or conflict',
-	])('отказ «%s» — переведённый текст, не английский', async (raw) => {
+	const apiError = (message: string, code?: string) =>
+		Object.assign(new Error(message), { status: 503, body: { error: true, message, code } });
+
+	it('отказ с кодом RECOVERY_REQUIRED — переведённый текст, не английский', async () => {
+		const raw = 'recovery_required: service requires manual or successful recovery before mutating configuration';
 		setup();
-		api.updateTgWebProxyConfig.mockRejectedValue(new Error(raw));
+		api.updateTgWebProxyConfig.mockRejectedValue(apiError(raw, 'RECOVERY_REQUIRED'));
 		const { props } = await mount();
 		await fireEvent.input(input(m.servers_tg_direct_host_label()), { target: { value: 'other.example.com' } });
 		await save();
@@ -345,12 +346,13 @@ describe('TgSettingsEditor: восстановление', () => {
 		expect(props.onclose).not.toHaveBeenCalled();
 	});
 
-	it('прочие ошибки — как есть', async () => {
+	it('текст без кода — как есть, по тексту не угадываем', async () => {
+		const raw = 'recovery_required: looks like recovery, but no code';
 		setup();
-		api.updateTgWebProxyConfig.mockRejectedValue(new Error('port in use'));
+		api.updateTgWebProxyConfig.mockRejectedValue(apiError(raw, 'SERVER_ERROR'));
 		await mount();
 		await fireEvent.input(input(m.servers_tg_direct_host_label()), { target: { value: 'other.example.com' } });
 		await save();
-		expect(await screen.findByText(m.servers_tg_save_failed({ error: 'port in use' }))).toBeTruthy();
+		expect(await screen.findByText(m.servers_tg_save_failed({ error: raw }))).toBeTruthy();
 	});
 });

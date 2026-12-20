@@ -18,6 +18,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/auth"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/response"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
 )
@@ -216,8 +217,8 @@ func (h *TgWebProxyHandler) UpdateConfig(w http.ResponseWriter, r *http.Request)
 	if err := h.withIngressLock("update-config", func() error {
 		return update(body.Config)
 	}); err != nil {
-		if errors.Is(err, tgwebproxy.ErrRecoveryRequired) || errors.Is(err, serveringress.ErrRecoveryRequired) {
-			WriteError(w, http.StatusServiceUnavailable, err.Error())
+		if isTgRecovery(err) {
+			writeTgRecovery(w, err)
 			return
 		}
 		if errors.Is(err, tgwebproxy.ErrOperationInProgress) {
@@ -324,10 +325,28 @@ func (h *TgWebProxyHandler) allowReveal(limitKey string) bool {
 	return true
 }
 
+// codeRecoveryRequired: changes are blocked until a reset. A code, not the
+// message text: the client shows its own localized message.
+const codeRecoveryRequired = "RECOVERY_REQUIRED"
+
+// isTgRecovery: the service refuses changes until a reset (ErrRecoveryRequired,
+// also via the ingress coordinator), or this very call has just put it there
+// (failed rollback, pending journal).
+func isTgRecovery(err error) bool {
+	return errors.Is(err, tgwebproxy.ErrRecoveryRequired) ||
+		errors.Is(err, serveringress.ErrRecoveryRequired) ||
+		errors.Is(err, tgwebproxy.ErrRollbackFailed) ||
+		errors.Is(err, tgwebproxy.ErrJournalPending)
+}
+
+func writeTgRecovery(w http.ResponseWriter, err error) {
+	response.ErrorWithStatus(w, http.StatusServiceUnavailable, err.Error(), codeRecoveryRequired)
+}
+
 func writeRevealError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, tgwebproxy.ErrRecoveryRequired):
-		WriteError(w, http.StatusServiceUnavailable, err.Error())
+	case isTgRecovery(err):
+		writeTgRecovery(w, err)
 	case errors.Is(err, tgwebproxy.ErrUserNotFound):
 		WriteError(w, http.StatusNotFound, err.Error())
 	default:
@@ -412,8 +431,8 @@ func (h *TgWebProxyHandler) Action(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		if errors.Is(err, tgwebproxy.ErrRecoveryRequired) || errors.Is(err, serveringress.ErrRecoveryRequired) {
-			WriteError(w, http.StatusServiceUnavailable, err.Error())
+		if isTgRecovery(err) {
+			writeTgRecovery(w, err)
 			return
 		}
 		if errors.Is(err, tgwebproxy.ErrOperationInProgress) {

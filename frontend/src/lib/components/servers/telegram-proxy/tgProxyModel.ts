@@ -436,11 +436,11 @@ export function editableEndpoints(cfg: TgWebProxyConfig): WebProxyEndpoint[] {
 }
 
 /**
- * Текст ошибки для пользователя. «Нужно восстановление» бэкенд отдаёт
- * английской строкой (код у неё общий, SERVER_ERROR), поэтому узнаём по началу
- * текста: `recovery_required:` (Telegram) и `recovery required:` (координатор).
+ * Текст ошибки для пользователя. Отказ «нужно восстановление» бэкенд помечает
+ * кодом RECOVERY_REQUIRED (текст у него английский) — показываем свой.
  */
 export function tgErrorText(e: unknown, fallback: string): string {
 	if (!(e instanceof Error)) return fallback;
-	return /^recovery[_ ]required\b/i.test(e.message) ? m.servers_tg_recovery_error() : e.message;
+	const code = (e as { body?: { code?: unknown } }).body?.code;
+	return code === 'RECOVERY_REQUIRED' ? m.servers_tg_recovery_error() : e.message;
 }

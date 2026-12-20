@@ -916,3 +916,41 @@ func TestTgWebProxy_UpdateConfig_EmptyDirectHostClears(t *testing.T) {
 		t.Fatalf("адрес не снят: %+v", got)
 	}
 }
+
+// Recovery is reported by code, not by the English message text: the client
+// shows its own localized message. A leftover journal makes the save itself
+// fail with ErrJournalPending (and puts the service into recovery); later calls
+// get ErrRecoveryRequired. Both must carry RECOVERY_REQUIRED.
+func TestTgWebProxy_RecoveryErrorsCarryCode(t *testing.T) {
+	handler, _, _, sessionToken, tempDir := setupTestTgWebProxyHandler(t)
+	token := getValidCSRFToken(t, handler, sessionToken)
+	if err := os.WriteFile(filepath.Join(tempDir, "tproxy", "transaction.json"), []byte(`{"txid":"A","phase":"applying"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	send := func(method, path, body string, h func(http.ResponseWriter, *http.Request)) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://192.168.10.1:2222"+path, bytes.NewReader([]byte(body)))
+		req.Host = "192.168.10.1:2222"
+		req.Header.Set("Origin", "http://192.168.10.1:2222")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionToken})
+		req.Header.Set("X-CSRF-Token", token)
+		w := httptest.NewRecorder()
+		h(w, req)
+		return w
+	}
+	check := func(name string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		var res struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &res)
+		if w.Code != http.StatusServiceUnavailable || res.Code != "RECOVERY_REQUIRED" {
+			t.Errorf("%s: want 503 RECOVERY_REQUIRED, got %d %s", name, w.Code, w.Body.String())
+		}
+	}
+
+	check("update (journal pending)", send(http.MethodPut, "/api/servers/tgwebproxy", `{"tls_domain":"www.example.org"}`, handler.UpdateConfig))
+	check("update (recovery)", send(http.MethodPut, "/api/servers/tgwebproxy", `{"tls_domain":"www.example.net"}`, handler.UpdateConfig))
+	check("action", send(http.MethodPost, "/api/servers/tgwebproxy/action", `{"action":"stop"}`, handler.Action))
+	check("reveal", send(http.MethodPost, "/api/servers/tgwebproxy/reveal", `{}`, handler.RevealSecret))
+}
