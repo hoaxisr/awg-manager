@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { m } from '$lib/i18n';
 import type { XrayEndpointConfig } from '$lib/types';
 import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
-import type { VlessEndpointContext } from './vlessData';
+import type { VlessEndpointContext, VlessEndpointTarget } from './vlessData';
 import { config, ep, reality } from './vlessFixtures.test-util';
 
 const api = vi.hoisted(() => ({
@@ -32,8 +32,12 @@ function ctx(over: Partial<VlessEndpointContext> = {}): VlessEndpointContext {
 	return { config: c, endpoints: c.endpoints ?? [], tuning: null, keendnsDiscovery: keendns, realityState: reality(), ...over };
 }
 
-function mount(endpoint: XrayEndpointConfig | null, context = ctx(), over: Record<string, unknown> = {}) {
-	const props = { endpoint, context, onclose: vi.fn(), onsaved: vi.fn(), ...over };
+const NEW: VlessEndpointTarget = { kind: 'new' };
+const REALITY: VlessEndpointTarget = { kind: 'reality' };
+const edit = (endpoint: XrayEndpointConfig): VlessEndpointTarget => ({ kind: 'endpoint', endpoint });
+
+function mount(target: VlessEndpointTarget, context = ctx()) {
+	const props = { target, context, onclose: vi.fn(), onsaved: vi.fn() };
 	const r = render(VlessEndpointEditor, { props });
 	return { props, ...r };
 }
@@ -46,7 +50,7 @@ afterEach(() => cleanup());
 
 describe('VlessEndpointEditor: точка входа', () => {
 	it('широкое окно: группы «Основное и адрес» и «Транспорт», четыре способа', () => {
-		mount(null);
+		mount(NEW);
 		expect(screen.getByRole('heading', { name: m.servers_vless_ep_group_main() })).toBeTruthy();
 		expect(screen.getByRole('heading', { name: m.servers_vless_ep_group_transport() })).toBeTruthy();
 		for (const label of [
@@ -63,7 +67,7 @@ describe('VlessEndpointEditor: точка входа', () => {
 		const foreign = ep({ id: 'ep-foreign', name: 'Foreign' });
 		api.getXrayServerConfig.mockResolvedValue(config({ endpoints: [ep(), foreign] }));
 		api.updateXrayServerConfig.mockResolvedValue(config());
-		const { props } = mount(null);
+		const { props } = mount(NEW);
 		expect(screen.getByLabelText<HTMLInputElement>(m.servers_vless_ep_domain_keendns()).value).toBe('vless.home.keenetic.pro');
 		await save();
 		await waitFor(() => expect(api.updateXrayServerConfig).toHaveBeenCalledTimes(1));
@@ -75,7 +79,7 @@ describe('VlessEndpointEditor: точка входа', () => {
 	});
 
 	it('пустой домен — ошибка у поля, запроса нет', async () => {
-		mount(null, ctx({ keendnsDiscovery: null }));
+		mount(NEW, ctx({ keendnsDiscovery: null }));
 		await save();
 		expect(await screen.findByText(m.servers_xray_ep_domain_required())).toBeTruthy();
 		expect(api.getXrayServerConfig).not.toHaveBeenCalled();
@@ -86,7 +90,7 @@ describe('VlessEndpointEditor: точка входа', () => {
 		const foreign = ep({ id: 'ep-foreign', name: 'Foreign' });
 		api.getXrayServerConfig.mockResolvedValue(config({ endpoints: [ep(), foreign] }));
 		api.updateXrayServerConfig.mockResolvedValue(config());
-		mount(ep());
+		mount(edit(ep()));
 		await fireEvent.input(screen.getByLabelText(m.servers_vless_ep_name()), { target: { value: 'Renamed' } });
 		await save();
 		await waitFor(() => expect(api.updateXrayServerConfig).toHaveBeenCalledTimes(1));
@@ -96,10 +100,49 @@ describe('VlessEndpointEditor: точка входа', () => {
 		expect(list[1]).toMatchObject({ id: 'ep-foreign', name: 'Foreign' });
 	});
 
+	it('правка не возвращает enabled, выключенный другим окном', async () => {
+		api.getXrayServerConfig.mockResolvedValue(config({ endpoints: [ep({ enabled: false })] }));
+		api.updateXrayServerConfig.mockResolvedValue(config());
+		mount(edit(ep()));
+		await fireEvent.input(screen.getByLabelText(m.servers_vless_ep_name()), { target: { value: 'Renamed' } });
+		await save();
+		await waitFor(() => expect(api.updateXrayServerConfig).toHaveBeenCalledTimes(1));
+		expect(sentEndpoints()[0]).toMatchObject({ id: 'ep-pub', name: 'Renamed', enabled: false });
+	});
+
+	it('правка пишет только изменённое: умолчания транспорта не сохраняются', async () => {
+		api.getXrayServerConfig.mockResolvedValue(config({ endpoints: [ep()] }));
+		api.updateXrayServerConfig.mockResolvedValue(config());
+		mount(edit(ep()));
+		await fireEvent.input(screen.getByLabelText(m.servers_vless_ep_name()), { target: { value: 'Renamed' } });
+		await save();
+		await waitFor(() => expect(api.updateXrayServerConfig).toHaveBeenCalledTimes(1));
+		expect(sentEndpoints()[0]).toEqual({ ...ep(), name: 'Renamed' });
+	});
+
+	it('«Сохранить» без правок — окно закрывается, запроса нет', async () => {
+		const { props } = mount(edit(ep()));
+		await save();
+		await waitFor(() => expect(props.onclose).toHaveBeenCalled());
+		expect(api.getXrayServerConfig).not.toHaveBeenCalled();
+		expect(api.updateXrayServerConfig).not.toHaveBeenCalled();
+		expect(props.onsaved).not.toHaveBeenCalled();
+	});
+
+	it('точку удалили, пока окно открыто — ошибка, не воскрешаем', async () => {
+		api.getXrayServerConfig.mockResolvedValue(config({ endpoints: [] }));
+		const { props } = mount(edit(ep()));
+		await fireEvent.input(screen.getByLabelText(m.servers_vless_ep_name()), { target: { value: 'Renamed' } });
+		await save();
+		expect((await screen.findByRole('alert')).textContent).toContain(m.servers_vless_ep_gone());
+		expect(api.updateXrayServerConfig).not.toHaveBeenCalled();
+		expect(props.onclose).not.toHaveBeenCalled();
+	});
+
 	it('смена способа на CDN: источник — KeenDNS, стандартное имя меняется', async () => {
 		api.getXrayServerConfig.mockResolvedValue(config());
 		api.updateXrayServerConfig.mockResolvedValue(config());
-		mount(null);
+		mount(NEW);
 		await fireEvent.click(screen.getByRole('radio', { name: m.servers_vless_scheme_cdn() }));
 		expect(screen.getByLabelText<HTMLInputElement>(m.servers_vless_ep_origin()).value).toBe('vless.home.keenetic.pro');
 		await fireEvent.input(screen.getByLabelText(m.servers_vless_ep_domain_cdn()), { target: { value: 'cdn.example.com' } });
@@ -113,7 +156,7 @@ describe('VlessEndpointEditor: точка входа', () => {
 	it('сбой — окно открыто, сообщение с ошибкой', async () => {
 		api.getXrayServerConfig.mockResolvedValue(config());
 		api.updateXrayServerConfig.mockRejectedValue(new Error('conflict'));
-		const { props } = mount(ep());
+		const { props } = mount(edit(ep()));
 		await fireEvent.input(screen.getByLabelText(m.servers_vless_ep_name()), { target: { value: 'X' } });
 		await save();
 		const alert = await screen.findByRole('alert');
@@ -123,9 +166,9 @@ describe('VlessEndpointEditor: точка входа', () => {
 	});
 
 	it('новый контекст из SSE не перетирает набранное', async () => {
-		const { rerender } = mount(ep());
+		const { rerender } = mount(edit(ep()));
 		await fireEvent.input(screen.getByLabelText(m.servers_vless_ep_name()), { target: { value: 'Typed' } });
-		await rerender({ endpoint: ep({ name: 'From SSE' }), context: ctx({ endpoints: [ep({ name: 'From SSE' })] }) });
+		await rerender({ target: edit(ep({ name: 'From SSE' })), context: ctx({ endpoints: [ep({ name: 'From SSE' })] }) });
 		expect(screen.getByLabelText<HTMLInputElement>(m.servers_vless_ep_name()).value).toBe('Typed');
 	});
 });
@@ -133,26 +176,56 @@ describe('VlessEndpointEditor: точка входа', () => {
 describe('VlessEndpointEditor: Reality', () => {
 	const destInput = () => screen.getByDisplayValue<HTMLInputElement>('www.microsoft.com:443');
 
-	it('«Сохранить» — updateXrayReality с полями формы', async () => {
+	it('«Сохранить» — updateXrayReality только с изменённым', async () => {
 		api.updateXrayReality.mockResolvedValue(reality());
-		const { props } = mount(null, ctx(), { editReality: true });
+		const { props } = mount(REALITY);
 		await fireEvent.click(screen.getByRole('radio', { name: 'XHTTP (stream-one)' }));
+		await save();
+		await waitFor(() => expect(api.updateXrayReality).toHaveBeenCalledWith({ transport: 'xhttp' }));
+		await waitFor(() => expect(props.onclose).toHaveBeenCalled());
+	});
+
+	it('выключенный Reality после смены сайта-маскировки остаётся выключенным', async () => {
+		api.updateXrayReality.mockResolvedValue(reality({ enabled: false }));
+		mount(REALITY, ctx({ realityState: reality({ enabled: false }) }));
+		await fireEvent.input(destInput(), { target: { value: 'www.example.com:443' } });
+		await save();
+		await waitFor(() => expect(api.updateXrayReality).toHaveBeenCalledWith({ dest: 'www.example.com:443' }));
+	});
+
+	it('Reality без правок — окно закрывается, запроса нет', async () => {
+		const { props } = mount(REALITY);
+		await save();
+		await waitFor(() => expect(props.onclose).toHaveBeenCalled());
+		expect(api.updateXrayReality).not.toHaveBeenCalled();
+	});
+
+	it('добавление Reality (ключей ещё нет) — включает и шлёт всю форму', async () => {
+		api.updateXrayReality.mockResolvedValue(reality());
+		const fresh = reality({ enabled: false, public_key: '', public_host: '' });
+		mount(NEW, ctx({ realityState: fresh }));
+		await fireEvent.click(screen.getByRole('radio', { name: m.servers_vless_scheme_reality() }));
 		await save();
 		await waitFor(() =>
 			expect(api.updateXrayReality).toHaveBeenCalledWith({
 				enabled: true,
 				port: 2053,
-				transport: 'xhttp',
+				transport: 'tcp',
 				dest: 'www.microsoft.com:443',
 				server_names: ['www.microsoft.com'],
-				public_host: '91.144.142.72',
+				public_host: '',
 			}),
 		);
-		await waitFor(() => expect(props.onclose).toHaveBeenCalled());
+	});
+
+	it('у способа Reality — подсказка про белый IP', async () => {
+		mount(NEW);
+		await fireEvent.click(screen.getByRole('button', { name: m.ui_field_help_aria({ label: m.servers_vless_col_scheme() }) }));
+		expect(await screen.findByText(new RegExp(m.servers_xray_needs_white_ip()))).toBeTruthy();
 	});
 
 	it('порт вне 1024–65535 — ошибка, запроса нет', async () => {
-		mount(null, ctx(), { editReality: true });
+		mount(REALITY);
 		await fireEvent.input(screen.getByDisplayValue('2053'), { target: { value: '80' } });
 		await save();
 		expect(await screen.findByText(m.servers_xray_ep_port_range())).toBeTruthy();
@@ -161,14 +234,14 @@ describe('VlessEndpointEditor: Reality', () => {
 
 	it('проверка сайта-маскировки — checkXrayRealityDest', async () => {
 		api.checkXrayRealityDest.mockResolvedValue({ dest: 'www.microsoft.com:443', ok: true, tls13: true, h2: true, x25519: true, latency_ms: 12, server_name: '' });
-		mount(null, ctx(), { editReality: true });
+		mount(REALITY);
 		await fireEvent.click(within(destInput().parentElement!).getByRole('button', { name: m.common_check() }));
 		await waitFor(() => expect(api.checkXrayRealityDest).toHaveBeenCalledWith('www.microsoft.com:443', 'www.microsoft.com'));
 	});
 
 	it('публичный ключ и «Сменить ключи» с подтверждением', async () => {
 		api.updateXrayReality.mockResolvedValue(reality({ public_key: 'NEW' }));
-		const { props } = mount(null, ctx(), { editReality: true });
+		const { props } = mount(REALITY);
 		expect(screen.getByText('PBK')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: m.servers_xray_reality_change_keys() }));
 		expect(api.updateXrayReality).not.toHaveBeenCalled();

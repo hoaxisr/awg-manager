@@ -9,7 +9,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { Button, Dropdown, EditorShell, Input, RadioGroup } from '$lib/components/ui';
 	import type { XrayEndpointConfig, XHTTPPreset } from '$lib/types';
-	import type { XrayRealityState, XrayRealityTransport } from '$lib/types/xray';
+	import type { XrayRealityState, XrayRealityTransport, XrayRealityUpdate } from '$lib/types/xray';
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 	import RealityFields from '../reality/RealityFields.svelte';
 	import XrayEndpointTransport from '../XrayEndpointTransport.svelte';
@@ -23,25 +23,24 @@
 		type EndpointScheme,
 	} from '../xrayEndpointModel';
 	import VlessRealityKeys from './VlessRealityKeys.svelte';
-	import { writeVlessEndpoints, type VlessEndpointContext } from './vlessData';
+	import { writeVlessEndpoints, type VlessEndpointContext, type VlessEndpointTarget } from './vlessData';
 
 	interface Props {
-		/** null — новая точка входа (или Reality при editReality). */
-		endpoint: XrayEndpointConfig | null;
+		target: VlessEndpointTarget;
 		context: VlessEndpointContext;
-		/** Править прямой Reality (он один, отдельной записи в списке у него нет). */
-		editReality?: boolean;
 		onclose: () => void;
 		/** Сохранено (или перевыпущены ключи Reality) — владелец перечитывает данные. */
 		onsaved: () => void;
 	}
 
-	let { endpoint, context, editReality = false, onclose, onsaved }: Props = $props();
+	let { target, context, onclose, onsaved }: Props = $props();
 
 	// Всё — с момента открытия окна.
-	const opened = untrack(() => ({ endpoint, context, editReality }));
+	const opened = untrack(() => ({ target, context }));
 	const { config, tuning, keendnsDiscovery } = opened.context;
-	const editingId = opened.endpoint?.id ?? null;
+	const editReality = opened.target.kind === 'reality';
+	const openedEndpoint = opened.target.kind === 'endpoint' ? opened.target.endpoint : null;
+	const editingId = openedEndpoint?.id ?? null;
 
 	// Имена точек по умолчанию — данные на роутере (сохраняются в конфиг,
 	// правятся пользователем), поэтому фиксированы и не зависят от языка UI:
@@ -117,9 +116,11 @@
 
 	let realityState = $state<XrayRealityState | null>(opened.context.realityState);
 	let scheme = $state<EndpointScheme>(
-		opened.editReality ? 'reality' : opened.endpoint ? getEndpointScheme(opened.endpoint) : 'keendns_public',
+		editReality ? 'reality' : openedEndpoint ? getEndpointScheme(openedEndpoint) : 'keendns_public',
 	);
-	let draft = $state<XrayEndpointConfig>(opened.endpoint ? editedEndpoint(opened.endpoint) : newEndpoint());
+	let draft = $state<XrayEndpointConfig>(openedEndpoint ? editedEndpoint(openedEndpoint) : newEndpoint());
+	// С чем сравнивать при сохранении: пишутся только поля, изменённые в окне.
+	const openedDraft = untrack(() => $state.snapshot(draft) as XrayEndpointConfig);
 	let rf = $state<RealityForm>(realityForm(opened.context.realityState));
 	let showAdvanced = $state(untrack(() => draft.xhttp_tuning?.preset === 'custom'));
 
@@ -132,7 +133,7 @@
 	onMount(() => {
 		if (realityState) return;
 		void api
-			.getXrayReality(opened.editReality)
+			.getXrayReality(editReality)
 			.then((fresh) => applyFreshReality(fresh))
 			.catch(() => {});
 	});
@@ -175,7 +176,7 @@
 			`${endpointSchemeLabel('keendns_public')} — ${m.servers_xray_scheme_keendns_public_desc()}.`,
 			`${endpointSchemeLabel('keendns_cloud')} — ${m.servers_xray_scheme_keendns_cloud_desc()}.`,
 			`${endpointSchemeLabel('cdn')} — ${m.servers_xray_scheme_cdn_desc()}.`,
-			`${endpointSchemeLabel('reality')} — ${m.servers_xray_scheme_reality_desc({ port: rf.port || 2053 })}.`,
+			`${endpointSchemeLabel('reality')} — ${m.servers_xray_scheme_reality_desc({ port: rf.port || 2053 })}. ${m.servers_xray_needs_white_ip()}.`,
 		].join(' '),
 	);
 
@@ -197,10 +198,10 @@
 	}
 
 	const title = $derived(
-		opened.editReality
+		editReality
 			? m.servers_vless_ep_title_edit({ name: m.servers_xray_reality_row_name() })
-			: editingId
-				? m.servers_vless_ep_title_edit({ name: opened.endpoint?.name || opened.endpoint?.public_domain || '' })
+			: openedEndpoint
+				? m.servers_vless_ep_title_edit({ name: openedEndpoint.name || openedEndpoint.public_domain || '' })
 				: m.servers_vless_ep_title_new(),
 	);
 
@@ -219,6 +220,12 @@
 	async function save(): Promise<void> {
 		if (busy) return;
 		saveError = domainError = realityError = '';
+		// Правка без изменений — просто закрыть. Добавление (новая точка, Reality
+		// без ключей) и без правок создаёт запись с умолчаниями формы.
+		if (!dirty && (scheme === 'reality' ? !addingReality() : editingId !== null)) {
+			onclose();
+			return;
+		}
 		if (scheme === 'reality') await saveReality();
 		else await saveEndpoint();
 	}
@@ -234,18 +241,37 @@
 			realityError = () => m.servers_xray_ep_dest_required();
 			return;
 		}
+		const adding = addingReality();
+		const sn = rf.serverName.trim();
+		const publicHost = rf.publicHost.trim();
+		// Добавление — вся форма и включение. Правка — только изменённое:
+		// enabled не трогаем (выключенный Reality так и остаётся выключенным),
+		// без server_names бэкенд сам выводит SNI из нового dest.
+		let body: XrayRealityUpdate = {
+			enabled: true,
+			port,
+			transport: rf.transport,
+			dest,
+			server_names: sn ? [sn] : [realityDestHost(dest)],
+			public_host: publicHost,
+		};
+		if (!adding) {
+			const was = (JSON.parse(pristine) as { rf: RealityForm }).rf;
+			body = {};
+			if (port !== Number(was.port)) body.port = port;
+			if (rf.transport !== was.transport) body.transport = rf.transport;
+			if (dest !== was.dest.trim()) body.dest = dest;
+			if (sn !== was.serverName.trim()) body.server_names = sn ? [sn] : [];
+			if (publicHost !== was.publicHost.trim()) body.public_host = publicHost;
+			if (Object.keys(body).length === 0) {
+				onclose();
+				return;
+			}
+		}
 		busy = true;
 		try {
-			const sn = rf.serverName.trim();
-			await api.updateXrayReality({
-				enabled: true,
-				port,
-				transport: rf.transport,
-				dest,
-				server_names: sn ? [sn] : [realityDestHost(dest)],
-				public_host: rf.publicHost.trim(),
-			});
-			notifications.success(opened.editReality ? m.servers_xray_reality_saved() : m.servers_xray_reality_added());
+			await api.updateXrayReality(body);
+			notifications.success(adding ? m.servers_xray_reality_added() : m.servers_xray_reality_saved());
 			onsaved();
 			onclose();
 		} catch (e) {
@@ -254,6 +280,22 @@
 		} finally {
 			busy = false;
 		}
+	}
+
+	function addingReality(): boolean {
+		return !realityState?.settings?.public_key;
+	}
+
+	function cleanEndpoint(ep: XrayEndpointConfig): XrayEndpointConfig {
+		const domain = (ep.public_domain || '').trim();
+		return {
+			...ep,
+			public_domain: domain,
+			name: (ep.name || '').trim() || domain,
+			public_port: ep.public_port || 443,
+			path: (ep.path || '').trim() || '/cdn-bridge/',
+			uplink_method: ep.xhttp_tuning?.uplink_method || ep.uplink_method || 'POST',
+		};
 	}
 
 	async function saveEndpoint(): Promise<void> {
@@ -266,18 +308,19 @@
 		try {
 			const ep = $state.snapshot(draft) as XrayEndpointConfig;
 			coerceXHTTPTuningForMode(ep);
-			const clean: XrayEndpointConfig = {
-				...ep,
-				public_domain: domain,
-				name: (ep.name || '').trim() || domain,
-				public_port: ep.public_port || 443,
-				path: (ep.path || '').trim() || '/cdn-bridge/',
-				uplink_method: ep.xhttp_tuning?.uplink_method || ep.uplink_method || 'POST',
-			};
+			const clean = cleanEndpoint(ep);
+			// Правка ложится поверх свежей записи только изменёнными полями —
+			// иначе снимок с открытия откатил бы enabled и прочее, сменённое
+			// в другом окне, и записал бы умолчания, которых пользователь не выбирал.
+			const was = cleanEndpoint(openedDraft);
+			const changed = Object.fromEntries(
+				Object.entries(clean).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(was[k as keyof XrayEndpointConfig])),
+			) as Partial<XrayEndpointConfig>;
 			await writeVlessEndpoints((list) => {
-				const idx = editingId ? list.findIndex((e) => e.id === editingId) : -1;
-				if (idx >= 0) list[idx] = clean;
-				else list.push(clean);
+				if (!editingId) return [...list, clean];
+				const idx = list.findIndex((e) => e.id === editingId);
+				if (idx < 0) throw new Error(m.servers_vless_ep_gone());
+				list[idx] = { ...list[idx], ...changed };
 				return list;
 			});
 			notifications.success(editingId ? m.servers_xray_route_updated() : m.servers_xray_route_added());
@@ -306,7 +349,7 @@
 	{#if scheme === 'reality'}
 		{#if editingId}
 			<p class="field-callout-warn">
-				{m.servers_xray_ep_reality_parallel({ name: opened.endpoint?.name || opened.endpoint?.public_domain || '' })}
+				{m.servers_xray_ep_reality_parallel({ name: openedEndpoint?.name || openedEndpoint?.public_domain || '' })}
 			</p>
 		{/if}
 		<RealityFields

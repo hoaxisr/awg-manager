@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Таблица «Точки входа» VLESS: эндпоинты конфига и прямой Reality одной
 	// таблицей. Переключатель и удаление строка делает сама; окно точки входа
-	// открывает раздел (onedit: точка входа или null — Reality).
+	// открывает раздел (onedit: что открыть).
 	import { m } from '$lib/i18n';
 	import type { XrayConfig, XrayEndpointConfig, XHTTPTuning } from '$lib/types';
 	import type { XrayRealityState } from '$lib/types/xray';
@@ -12,7 +12,7 @@
 	import type { TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
 	import { getVlessPresetLabel } from '../external-access/connectionLabels';
 	import { effectiveXHTTPDisplay, endpointSchemeLabel, getEndpointScheme, realityDestHost } from '../xrayEndpointModel';
-	import { writeVlessEndpoints } from './vlessData';
+	import { writeVlessEndpoints, type VlessEndpointTarget } from './vlessData';
 
 	interface Props {
 		config: XrayConfig;
@@ -20,7 +20,7 @@
 		tuning: XHTTPTuning | null;
 		realityState: XrayRealityState | null;
 		onadd: () => void;
-		onedit: (ep: XrayEndpointConfig | null) => void;
+		onedit: (target: VlessEndpointTarget) => void;
 		/** Список изменился — раздел перечитывает данные. */
 		onchanged: () => void;
 	}
@@ -63,7 +63,7 @@
 		const list: TunnelRowView[] = endpoints.map((ep) => ({
 			key: ep.id,
 			name: nameOf(ep),
-			onopen: () => onedit(ep),
+			onopen: () => onedit({ kind: 'endpoint', endpoint: ep }),
 			toggle: {
 				checked: ep.enabled,
 				busy: toggling.has(ep.id),
@@ -84,7 +84,7 @@
 			list.push({
 				key: REALITY,
 				name: m.servers_xray_reality_row_name(),
-				onopen: () => onedit(null),
+				onopen: () => onedit({ kind: 'reality' }),
 				toggle: {
 					checked: realityOn,
 					busy: toggling.has(REALITY),
@@ -210,12 +210,7 @@
 	{:else}
 		<TunnelTable ariaLabel={m.servers_vless_endpoints_title()} nameLabel={m.servers_vless_col_name()} {columns} {rows}>
 			{#snippet menu(row, close)}
-				<RowMenuItem
-					{close}
-					onclick={() => onedit(row.key === REALITY ? null : (endpoints.find((e) => e.id === row.key) ?? null))}
-				>
-					{m.common_edit()}
-				</RowMenuItem>
+				<RowMenuItem {close} onclick={() => row.onopen?.()}>{m.common_edit()}</RowMenuItem>
 				{#if canDelete(row.key)}
 					<RowMenuItem {close} danger onclick={() => (confirmKey = row.key)}>{m.common_delete()}</RowMenuItem>
 				{/if}

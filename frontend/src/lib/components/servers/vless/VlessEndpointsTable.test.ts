@@ -104,15 +104,15 @@ describe('VlessEndpointsTable: вид', () => {
 });
 
 describe('VlessEndpointsTable: меню', () => {
-	it('⋮ Изменить · Удалить; «Изменить» отдаёт точку входа, у Reality — null', async () => {
+	it('⋮ Изменить · Удалить; «Изменить» отдаёт точку входа или Reality', async () => {
 		const props = mount([pub, cdn], reality());
 		await openMenu('Edge');
 		expect(menuItems()).toEqual([m.common_edit(), m.common_delete()]);
 		await fireEvent.click(screen.getByRole('menuitem', { name: m.common_edit() }));
-		expect(props.onedit).toHaveBeenCalledWith(cdn);
+		expect(props.onedit).toHaveBeenCalledWith({ kind: 'endpoint', endpoint: cdn });
 		await openMenu(m.servers_xray_reality_row_name());
 		await fireEvent.click(screen.getByRole('menuitem', { name: m.common_edit() }));
-		expect(props.onedit).toHaveBeenLastCalledWith(null);
+		expect(props.onedit).toHaveBeenLastCalledWith({ kind: 'reality' });
 	});
 
 	it('единственную точку входа удалить нельзя — пункта нет', async () => {

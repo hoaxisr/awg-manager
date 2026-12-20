@@ -15,7 +15,7 @@
 		clearServerVerification,
 	} from '$lib/stores/serverVerification';
 	import { Badge, Button, Modal } from '$lib/components/ui';
-	import type { XrayClient, XrayEndpointConfig, XrayStatus } from '$lib/types';
+	import type { XrayClient, XrayStatus } from '$lib/types';
 	import type { VerificationReport } from '$lib/types/serverWizard';
 	import XrayShareModal from '../XrayShareModal.svelte';
 	import XrayAutoTunnelModal from '../XrayAutoTunnelModal.svelte';
@@ -35,7 +35,7 @@
 	import VlessEndpointEditor from './VlessEndpointEditor.svelte';
 	import VlessEndpointsTable from './VlessEndpointsTable.svelte';
 	import VlessSettingsEditor from './VlessSettingsEditor.svelte';
-	import { loadVlessData, type VlessData } from './vlessData';
+	import { loadVlessData, type VlessData, type VlessEndpointTarget } from './vlessData';
 
 	interface Props {
 		status: XrayStatus;
@@ -223,7 +223,7 @@
 	let resetOpen = $state(false);
 	let checkOpen = $state(false);
 	let addClientOpen = $state(false);
-	let endpointEdit = $state<{ endpoint: XrayEndpointConfig | null; reality: boolean } | null>(null);
+	let endpointTarget = $state<VlessEndpointTarget | null>(null);
 	let shareOpen = $state(false);
 	let autoTunnelOpen = $state(false);
 	let activeClientId = $state('');
@@ -347,8 +347,8 @@
 			endpoints={ctx.endpoints}
 			tuning={ctx.tuning}
 			realityState={ctx.realityState}
-			onadd={() => (endpointEdit = { endpoint: null, reality: false })}
-			onedit={(ep) => (endpointEdit = { endpoint: ep, reality: ep === null })}
+			onadd={() => (endpointTarget = { kind: 'new' })}
+			onedit={(t) => (endpointTarget = t)}
 			onchanged={changed}
 		/>
 		<VlessClientsTable
@@ -387,12 +387,11 @@
 	/>
 {/if}
 
-{#if endpointEdit && ctx}
+{#if endpointTarget && ctx}
 	<VlessEndpointEditor
-		endpoint={endpointEdit.endpoint}
+		target={endpointTarget}
 		context={ctx}
-		editReality={endpointEdit.reality}
-		onclose={() => (endpointEdit = null)}
+		onclose={() => (endpointTarget = null)}
 		onsaved={changed}
 	/>
 {/if}

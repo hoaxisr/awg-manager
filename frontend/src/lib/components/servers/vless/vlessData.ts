@@ -16,6 +16,12 @@ export interface VlessEndpointContext {
 	realityState: XrayRealityState | null;
 }
 
+/** Что открыть в окне точки входа. Reality один и в списке точек не лежит. */
+export type VlessEndpointTarget =
+	| { kind: 'new' }
+	| { kind: 'endpoint'; endpoint: XrayEndpointConfig }
+	| { kind: 'reality' };
+
 export interface VlessData {
 	context: VlessEndpointContext;
 	egressOptions: EgressOption[];
