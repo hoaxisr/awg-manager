@@ -1270,25 +1270,44 @@ func TestWizardService_VerifyTelegramWANFirewallStates(t *testing.T) {
 }
 
 // Apply отказывает в восстановлении: координатор — для любого плана, сервис —
-// только для плана, который его задевает. План при отказе не тратится.
+// только для плана, который его задевает (в том числе «отключить другой»).
+// План при отказе не тратится.
 func TestWizardService_ApplyRefusesInRecovery(t *testing.T) {
 	xrayReq := WizardPlanRequest{Kind: "xray", PublicDomain: "vpn.example.com", Path: "/cdn-bridge/"}
+	xrayDisableTg := xrayReq
+	xrayDisableTg.DisableOtherService = true
+	tgReq := WizardPlanRequest{
+		Kind: "tgwebproxy", Scenario: "dual", DirectHost: "192.168.1.1", PublicDomain: "tg.example.com",
+		DirectPort: 8443, ListenPort: 8085, CdnProfileID: "cdn_get", TlsDomain: "gateway.icloud.com",
+	}
+	tgDisableXray := tgReq
+	tgDisableXray.DisableOtherService = true
+	bothReq := WizardPlanRequest{
+		Kind: "both", PublicDomain: "vpn.example.com", Path: "/cdn-bridge/", Scenario: "dual",
+		DirectHost: "192.168.1.1", DirectPort: 8443, TgListenPort: 8085, CdnProfileID: "cdn_get", TlsDomain: "gateway.icloud.com",
+	}
+	coordRec := func(c *mockCoordinatorBridge, _ *mockXraySvcFull, _ *mockTgSvcFull) { c.recoveryNeed = true }
+	xrayRec := func(_ *mockCoordinatorBridge, x *mockXraySvcFull, _ *mockTgSvcFull) { x.st.RecoveryRequired = true }
+	tgRec := func(_ *mockCoordinatorBridge, _ *mockXraySvcFull, tg *mockTgSvcFull) { tg.st.RecoveryRequired = true }
 	cases := []struct {
 		name   string
+		req    WizardPlanRequest
 		set    func(*mockCoordinatorBridge, *mockXraySvcFull, *mockTgSvcFull)
 		refuse bool
 	}{
-		{"coordinator", func(c *mockCoordinatorBridge, _ *mockXraySvcFull, _ *mockTgSvcFull) { c.recoveryNeed = true }, true},
-		{"xray service", func(_ *mockCoordinatorBridge, x *mockXraySvcFull, _ *mockTgSvcFull) { x.st.RecoveryRequired = true }, true},
-		{"telegram does not block xray plan", func(_ *mockCoordinatorBridge, _ *mockXraySvcFull, tg *mockTgSvcFull) {
-			tg.st.RecoveryRequired = true
-		}, false},
+		{"coordinator", xrayReq, coordRec, true},
+		{"xray service", xrayReq, xrayRec, true},
+		{"telegram does not block xray plan", xrayReq, tgRec, false},
+		{"xray plan disabling telegram", xrayDisableTg, tgRec, true},
+		{"telegram plan disabling xray", tgDisableXray, xrayRec, true},
+		{"both: xray", bothReq, xrayRec, true},
+		{"both: telegram", bothReq, tgRec, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, coord, xray, tg, _ := setupTestWizard(t)
 			ctx := context.Background()
-			rec, err := svc.Plan(ctx, "s", xrayReq)
+			rec, err := svc.Plan(ctx, "s", tc.req)
 			if err != nil {
 				t.Fatalf("plan: %v", err)
 			}
@@ -1303,10 +1322,33 @@ func TestWizardService_ApplyRefusesInRecovery(t *testing.T) {
 			if !errors.Is(err, ErrRecoveryRequired) {
 				t.Fatalf("want ErrRecoveryRequired, got %v", err)
 			}
-			coord.recoveryNeed, xray.st.RecoveryRequired = false, false
+			coord.recoveryNeed, xray.st.RecoveryRequired, tg.st.RecoveryRequired = false, false, false
 			if _, err := svc.Apply(ctx, "s", rec.PlanID); err != nil {
 				t.Fatalf("plan must stay usable after refusal: %v", err)
 			}
 		})
+	}
+}
+
+// Порт диспетчера правится в настройках VLESS: запрос без него проверяется
+// против текущего порта, а не 9009.
+func TestWizardService_PreflightUsesConfiguredDispatcherPort(t *testing.T) {
+	svc, _, xray, _, _ := setupTestWizard(t)
+	xray.cfg.DispatcherPort = 9443
+	resp := svc.Preflight(context.Background(), WizardPlanRequest{
+		Kind: "tgwebproxy", Scenario: "dual", DirectHost: "192.168.1.1", PublicDomain: "tg.example.com",
+		DirectPort: 9443, ListenPort: 8085, CdnProfileID: "cdn_get", TlsDomain: "gateway.icloud.com",
+	})
+	if resp.CanProceed {
+		t.Fatalf("MTProto on the dispatcher port must be blocked, got %+v", resp.Checks)
+	}
+	found := false
+	for _, c := range resp.Checks {
+		if c.ID == "port_direct_conflict" && c.Status == CheckStatusBlocked {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want port_direct_conflict, got %+v", resp.Checks)
 	}
 }

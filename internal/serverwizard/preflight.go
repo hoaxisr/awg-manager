@@ -683,7 +683,7 @@ func (pe *PreflightEngine) checkCombinedPortCollisions(xr, tr WizardPlanRequest,
 
 	used := map[int]string{
 		xrayPort: "VLESS (XHTTP)",
-		dispPort: "Домены внешнего доступа (:9009)",
+		dispPort: fmt.Sprintf("Домены внешнего доступа (:%d)", dispPort),
 	}
 	scenario := tr.Scenario
 	if scenario == "" {
