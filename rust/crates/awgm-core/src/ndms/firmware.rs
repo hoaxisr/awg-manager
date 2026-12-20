@@ -17,14 +17,55 @@ impl Firmware {
     }
 }
 
+/// Выпуск прошивки целиком: `5.02.C.2.0-1` → `{5, 2}`, стадия `C`, сборка `2`; модель —
+/// атрибут `model` того же корня.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub fw: Firmware,
+    pub stage: char,
+    pub build: u32,
+    pub model: String,
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "P3: подключается в задаче 16"))]
+impl Release {
+    /// Q6: на ≥ 5.02.A.11 nativewg — прошивочный WireGuard NDMS с ASC.
+    pub fn supports_nativewg(&self) -> bool {
+        (self.fw.major, self.fw.minor, self.stage, self.build) >= (5, 2, 'A', 11)
+    }
+
+    /// Q6 (решение владельца 20.12): минимум — 5.0.x.
+    pub fn supported(&self) -> bool {
+        self.fw.major >= 5
+    }
+}
+
 /// Атрибут `version` корня `<components>`: `5.02.C.2.0-1` → `{5, 2}`. Любой сбой — `None`.
 pub fn read(path: &Path) -> Option<Firmware> {
+    parse(&read_text(path)?)
+}
+
+/// `Release` из корня `<components>`; нет стадии, сборки или модели — `None`.
+#[cfg_attr(not(test), expect(dead_code, reason = "P3: подключается в задаче 16"))]
+pub fn read_release(path: &Path) -> Option<Release> {
+    let xml = read_text(path)?;
+    let fw = parse(&xml)?;
+    let mut parts = root_attr(&xml, "components", "version")?.split('.').skip(2);
+    let mut stage = parts.next()?.chars();
+    // Стадия — одна буква (A, B, C): сравнение по букве и есть порядок стадий.
+    let stage = stage.next().filter(|c| c.is_ascii_uppercase() && stage.next().is_none())?;
+    let build = parts.next()?.parse().ok()?;
+    let model = root_attr(&xml, "components", "model").filter(|m| !m.is_empty())?.to_owned();
+    Some(Release { fw, stage, build, model })
+}
+
+fn read_text(path: &Path) -> Option<String> {
     let mut buf = Vec::new();
     std::fs::File::open(path).ok()?.take(MAX_SIZE + 1).read_to_end(&mut buf).ok()?;
     if buf.len() as u64 > MAX_SIZE {
         return None;
     }
-    parse(std::str::from_utf8(&buf).ok()?)
+    String::from_utf8(buf).ok()
 }
 
 fn parse(xml: &str) -> Option<Firmware> {
@@ -108,6 +149,35 @@ mod tests {
         assert!(!fw.supports_token());
 
         assert!(Firmware { major: 6, minor: 0 }.supports_token());
+    }
+
+    #[test]
+    fn tunnels_q6_release_parsed_and_nativewg_gate() {
+        let d = TmpDir::new("fw");
+        let rel = |v: &str| read_release(&file(&d, components(v).as_bytes()));
+        let r = rel("5.02.C.2.0-1").unwrap();
+        assert_eq!(r, Release { fw: Firmware { major: 5, minor: 2 }, stage: 'C', build: 2, model: "KN-1810".into() });
+        assert!(r.supports_nativewg() && r.supported());
+
+        assert!(rel("5.02.A.11.0-0").unwrap().supports_nativewg(), "граница");
+        assert!(rel("5.02.B.1.0-0").unwrap().supports_nativewg());
+        assert!(rel("5.03.A.1.0-0").unwrap().supports_nativewg());
+        assert!(rel("6.00.A.0.0-0").unwrap().supports_nativewg());
+        for v in ["5.02.A.10.0-0", "5.02.A.9.0-0", "5.01.C.9.0-1", "4.03.C.6.3-9"] {
+            assert!(!rel(v).unwrap().supports_nativewg(), "{v}");
+        }
+        assert!(rel("5.00.A.1.0-0").unwrap().supported());
+        assert!(!rel("4.03.C.6.3-9").unwrap().supported());
+
+        for v in ["5.02", "5.02.C", "5.02.CC.2.0-1", "5.02.C.x.0-1", "5.02.1.2.0-1", "abc", ""] {
+            assert_eq!(rel(v), None, "{v:?}");
+        }
+        let no_model = components("5.02.C.2.0-1").replace(" model=\"KN-1810\"", "");
+        assert_eq!(read_release(&file(&d, no_model.as_bytes())), None, "нет модели");
+        let foreign = components("5.02.C.2.0-1").replace("components", "packages");
+        assert_eq!(read_release(&file(&d, foreign.as_bytes())), None, "чужой корень");
+        assert_eq!(read_release(&file(&d, b"\x00garbage")), None, "мусор");
+        assert_eq!(read_release(&d.join("missing.xml")), None, "нет файла");
     }
 
     #[test]

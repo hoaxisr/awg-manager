@@ -742,8 +742,19 @@ Core::Security::Authenticator: Added a token for user \"admin\".
                 }
             }
         }
-        let own = |n| ("ndms/token.rs".to_owned(), n);
-        assert_eq!(found, vec![own("/bin/ndmc"), own("tokio::process"), own("process::Command")]);
+        // Порядок файлов у read_dir не задан.
+        found.sort();
+        let at = |f: &str, n| (f.to_owned(), n);
+        assert_eq!(
+            found,
+            vec![
+                at("ndms/token.rs", "/bin/ndmc"),
+                at("ndms/token.rs", "process::Command"),
+                at("ndms/token.rs", "tokio::process"),
+                at("sys/exec.rs", "process::Command"),
+                at("sys/exec.rs", "tokio::process"),
+            ]
+        );
         // Сам вырезатель: `//` внутри литерала — не комментарий.
         assert_eq!(prod_code("let u = \"http://x\"; // c\nlet q = '\"'; // d\n"), "let u = \"http://x\"; \nlet q = '\"'; \n");
         // Режется только тестовый модуль, а не первый `#[cfg(test)]` файла.

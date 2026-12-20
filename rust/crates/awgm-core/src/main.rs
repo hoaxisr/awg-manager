@@ -4,6 +4,7 @@ mod http;
 mod log;
 mod ndms;
 mod store;
+mod sys;
 #[cfg(test)]
 mod testutil;
 mod tunnel;
