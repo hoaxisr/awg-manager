@@ -326,11 +326,12 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
     let Some(l) = t.link() else { return Ok(()) };
     // Обращение к отсутствующей записи создало бы её (rci B8).
     let own = claim(op, l).await?.ok_or(Reason::RemovedExternally)?;
-    // Новый пир без endpoint не ставим (B13): не разрешилось — отказ до любой команды. При
-    // прежнем ключе endpoint не шлётся (у пира остаётся свой) — DNS правку не держит (R2).
+    // Новый пир или новый endpoint — адрес разрешается здесь, отказ — до любой команды
+    // (B13). Ключ и endpoint прежние — endpoint не шлётся (у пира остаётся свой), DNS
+    // правку не держит (R2).
     let swapped = t.peer().public_key != old.peer().public_key;
     let running = own.iface().conf == "running";
-    let ep = if swapped {
+    let ep = if swapped || t.peer().endpoint != old.peer().endpoint {
         Some(route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.map_err(Reason::Dns)?)
     } else {
         None
@@ -403,7 +404,7 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
 
 /// Пир целиком. Сменился ключ — `peer no` старого в том же батче (B13) и `connect` нового:
 /// у свежего пира его нет, а старт идёт только при следующем запуске.
-/// `ep` — только у нового пира (сменился ключ); у прежнего endpoint не шлётся.
+/// `ep` — при смене ключа или endpoint; иначе endpoint не шлётся.
 fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>) -> Vec<Value> {
     let (p, op) = (t.peer(), old.peer());
     let swapped = p.public_key != op.public_key;
@@ -1263,5 +1264,22 @@ mod tests {
             let want = if sent { vec![json!([peer_b(json!({"key": KEY, "connect": true}))])] } else { vec![] };
             assert_eq!(x.posts(), want, "{conf}");
         }
+    }
+
+    // Мутация: endpoint только при смене ключа → новый адрес не уходит, красный.
+    #[tokio::test]
+    async fn tunnels_r2_native_edit_endpoint_change_same_key_resolved() {
+        let mut x = linked(tun_with(|_| {}), LABEL, "running").await;
+        x.dns(&[("vpn.example.com", Ok(vec![ip("192.0.2.7")]))]);
+        let old = x.edit(|p| p.endpoint = "vpn.example.com:51820".into()).await;
+        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+        let want = peer_b(json!({"key": KEY, "endpoint": {"address": "192.0.2.7:51820"},
+            "allow-ips": [{"address": "0.0.0.0", "mask": "0.0.0.0"}], "keepalive-interval": {"no": true}}));
+        assert_eq!(x.posts(), vec![json!([want])]);
+        // Имя не разрешилось — отказ, POST 0.
+        let x = linked(tun_with(|_| {}), LABEL, "running").await;
+        let old = x.edit(|p| p.endpoint = "vpn.example.com:51820".into()).await;
+        assert!(matches!(apply_edit(&x.w, &x.id, &old).await.result, Err(Reason::Dns(_))));
+        assert!(x.posts().is_empty(), "{:?}", x.posts());
     }
 }
