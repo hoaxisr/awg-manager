@@ -176,6 +176,10 @@
 		return m.servers_vless_check_blocked({ time });
 	});
 
+	const checkWarn = $derived(
+		!checking && !uiText(checkError) && (report?.overall_status === 'warning' || report?.overall_status === 'blocked'),
+	);
+
 	const needsCheck = $derived(
 		Boolean(
 			!status.installed ||
@@ -290,7 +294,13 @@
 	{#if loadError}
 		<div class="kv-plate"><b>{m.servers_page_load_error()}</b><span>{loadError}</span></div>
 	{:else}
-		<p class="kv-muted">{m.servers_xray_loading()}</p>
+		<div class="kv-section" role="status" aria-label={m.servers_xray_loading()}>
+			<div class="skeleton" style="height: 1.25rem; width: 35%; margin-bottom: 14px;"></div>
+			{#each [60, 45, 55] as w (w)}
+				<div class="skeleton" style="height: 0.875rem; width: {w}%; margin-bottom: 10px;"></div>
+			{/each}
+			<div class="skeleton" style="height: 6rem; width: 100%; margin-top: 16px;"></div>
+		</div>
 	{/if}
 {:else if !isConfigured}
 	<div class="kv-plate">
@@ -321,7 +331,7 @@
 		<div class="kv-row">
 			<span class="kv-label">{m.servers_vless_row_check()}</span>
 			<span class="kv-value">
-				{checkText}
+				{#if checkWarn}<Badge state="warn">{checkText}</Badge>{:else}{checkText}{/if}
 				<button type="button" class="kv-link" onclick={() => (checkOpen = true)}>{m.servers_xray_details()}</button>
 			</span>
 		</div>

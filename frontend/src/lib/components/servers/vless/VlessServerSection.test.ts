@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
+import { clearServerVerification } from '$lib/stores/serverVerification';
 import type { XrayConfig, XrayStatus } from '$lib/types';
 import type { EgressOption } from '$lib/types/serverWizard';
 import { config, reality, status } from './vlessFixtures.test-util';
@@ -81,12 +82,22 @@ const serverHeading = () => screen.findByRole('heading', { name: new RegExp(`^${
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	clearServerVerification('xray');
 	h.wizard = null;
 	h.checks = null;
 });
 afterEach(() => cleanup());
 
 describe('VlessServerSection: плашки', () => {
+	it('пока данные грузятся — скелет, а не текст', async () => {
+		setup();
+		api.getXrayServerConfig.mockReturnValue(new Promise(() => {}));
+		mount();
+		const busy = await screen.findByRole('status', { name: m.servers_xray_loading() });
+		expect(busy.querySelector('.skeleton')).not.toBeNull();
+		expect(screen.queryByText(m.servers_xray_loading())).toBeNull();
+	});
+
 	it('пакет не установлен — плашка и «Повторить»', async () => {
 		setup();
 		const props = mount(status({ installed: false, running: false }));
@@ -195,6 +206,27 @@ describe('VlessServerSection: раздел «Сервер»', () => {
 		expect(await screen.findByRole('dialog', { name: m.servers_vless_check_title() })).toBeTruthy();
 		expect(h.checks).toMatchObject({ kind: 'xray' });
 	});
+
+	for (const overall of ['warning', 'blocked'] as const) {
+		it(`итог проверки ${overall} — строка «Проверка» выделена`, async () => {
+			setup();
+			api.verifyWizard.mockResolvedValue({
+				kind: 'xray',
+				checked_at: '2026-12-20T12:40:00Z',
+				state_fingerprint: '',
+				scope: '',
+				scope_note: '',
+				overall_status: overall,
+				checks: [],
+			});
+			mount();
+			await serverHeading();
+			const row = screen.getByText(m.servers_vless_row_check()).closest('.kv-row') as HTMLElement;
+			expect(row.querySelector('.state-warn')).toBeNull();
+			await fireEvent.click(screen.getByRole('button', { name: m.common_check() }));
+			await waitFor(() => expect(row.querySelector('.state-warn')).not.toBeNull());
+		});
+	}
 
 	it('«Выход»: окно; недоступный туннель — с причиной', async () => {
 		setup(config({ outbound_mode: 'interface', outbound_interface: 'nwg1' }), [tunnelOff]);
