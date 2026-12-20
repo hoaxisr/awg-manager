@@ -21,6 +21,7 @@ use crate::ndms::forms::tolerate_file_exists;
 use crate::ndms::ifaces::Iface;
 use crate::ndms::write::{Tolerate, WriteError, tolerate_none};
 use crate::sys::exec::{AWG, Cmd, ExecError, IP, Output, Runner};
+use crate::store::UpdateError;
 use crate::sys::netdev::{self, DevKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +44,12 @@ pub struct WanDev<'a> {
     pub src: Option<IpAddr>,
 }
 
-/// Старт (B8). Запись туннеля читается здесь же (`w.store.get()`).
+/// Старт (B8). Запись туннеля читается здесь же (`w.store.get()`). Ни `WAN`, ни родителя —
+/// отказ `WanDown` до любой команды.
+///
+/// Не отменять (не класть в `select!`): брошенный после POST создания шаг оставит запись
+/// без подтверждения и сноса (контракт `Ndms::create`), а начатую подмену устройства — на
+/// середине.
 pub async fn start(
     w: &World,
     id: &TunnelId,
@@ -63,6 +69,8 @@ pub async fn stop(w: &World, id: &TunnelId) -> Report<()> {
 }
 
 /// Снос (B9, B10). Отчёт — и при отказе: упавшее удаление уже могло послать `down`.
+/// Не отменять (не класть в `select!`): брошенный снос оставит запись и устройство на
+/// середине порядка B9.
 pub async fn remove(w: &World, id: &TunnelId) -> Report<()> {
     let mut op = Op::new(w, id);
     let r = remove_steps(&mut op).await;
@@ -114,7 +122,7 @@ impl<'a> Op<'a> {
     async fn updown(&mut self, body: &Value, dir: bool) -> Result<(), Reason> {
         self.mark();
         let r = self.w.ndms.write(body, tolerate_none).await;
-        if matches!(r, Ok(_) | Err(WriteError::Transport(_))) {
+        if may_apply(&r) {
             self.updown = Some(dir);
         }
         r.map(drop).map_err(Reason::from)
@@ -149,6 +157,12 @@ impl Runner for Op<'_> {
         self.mark();
         self.w.run.run(cmd)
     }
+}
+
+/// Команда могла примениться: принята, ответа нет (обрыв, таймаут) или ответ не той
+/// формы — отказом NDMS это не доказано (осторожная сторона).
+fn may_apply<T>(r: &Result<T, WriteError>) -> bool {
+    matches!(r, Ok(_) | Err(WriteError::Transport(_) | WriteError::Shape { .. }))
 }
 
 fn kernel(e: ExecError) -> Reason {
@@ -189,6 +203,10 @@ async fn start_steps(
     let w = op.w;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
+    // Без пути до endpoint шаг 10 не встанет — отказ до любой команды (ревью M3).
+    if wan.is_none() && parent.is_none() {
+        return Err(Reason::WanDown);
+    }
     // 1. Модуль и адрес endpoint — до любой команды в NDMS и ядро (ревью N8): повтор `Dns`
     // не крутит «создать запись → снести».
     w.kmod.ensure(&*op).await.map_err(|e| Reason::NoModule(e.to_string()))?;
@@ -211,14 +229,15 @@ async fn start_steps(
         return adopt_running(op, t, &dev, ep, wan, parent).await.map(|()| Started::Up);
     }
     // 3–9; отказ — откат.
-    match bring_up(op, t, &own, &dev, ep, mode).await {
+    let mut global = false;
+    match bring_up(op, t, &own, &dev, ep, mode, &mut global).await {
         Ok(true) => {}
         Ok(false) => {
-            rollback(op, &own, &dev, created_now).await;
+            rollback(op, &own, &dev, created_now, global).await;
             return Ok(Started::Withdrawn);
         }
         Err(e) => {
-            rollback(op, &own, &dev, created_now).await;
+            rollback(op, &own, &dev, created_now, global).await;
             return Err(e);
         }
     }
@@ -267,6 +286,15 @@ async fn claim(op: &Op<'_>, t: &Tunnel) -> Result<Claimed, Reason> {
                         op.ip(&["link", "del", "dev", k]).await?;
                     }
                 }
+                // Р22: до POST запись переходит из `link` в `creating` одним мутатором —
+                // прерванное пересоздание продолжит ветка `creating`, а не встретит свою
+                // запись без метки как чужую.
+                let n = l.ndms().to_owned();
+                op.save(move |d, id| {
+                    record::set_link(d, id, None)?;
+                    record::set_creating(d, id, Some(n))
+                })
+                .await?;
                 create(op, t, l.ndms(), Some(k)).await
             }
         },
@@ -286,10 +314,8 @@ async fn claim(op: &Op<'_>, t: &Tunnel) -> Result<Claimed, Reason> {
                         .ifaces()
                         .kernel_name(own.iface())
                         .ok_or_else(|| Reason::Ndms(format!("{n}: нет имени ядра")))?;
-                    let l = Link::from_system(Backend::Kernel, n.to_owned(), k.clone());
-                    op.save(move |d, id| record::set_link(d, id, Some(l))).await?;
                     // Создана прерванной попыткой — для отката это создание этой же.
-                    if let Err(e) = op.write(&own.describe(&link::description(t.name(), op.id)), tolerate_none).await {
+                    if let Err(e) = link_described(op, t, &own, &k).await {
                         discard(op, own.id(), &k, None).await;
                         return Err(e);
                     }
@@ -302,22 +328,37 @@ async fn claim(op: &Op<'_>, t: &Tunnel) -> Result<Claimed, Reason> {
 }
 
 /// Младший свободный `OpkgTun` по свежему списку (rci B8): список не прочитан — номер не
-/// выдаётся.
+/// выдаётся. Номер выбирается и занимается (`creating`) одним мутатором: два старта
+/// разом не получат один номер (ревью I4). Входы мутатора — снимки до него.
 async fn create_free(op: &Op<'_>, t: &Tunnel) -> Result<Claimed, Reason> {
     let w = op.w;
     let map = w.ndms.ifaces().confirm_all().await.map_err(|e| Reason::Ndms(e.to_string()))?;
+    let live = link::live_opkgtun_devices(&|d| op.kind(d) != DevKind::Absent);
+    let id = op.id.clone();
+    let picked = w
+        .store
+        .update(move |d| {
+            let name = link::free_opkgtun(&map, &d.tunnels, &|dev| live.contains(dev)).ok_or(None)?;
+            record::set_creating(d, &id, Some(name)).map_err(Some)
+        })
+        .await;
+    match picked {
+        Ok(_) => {}
+        Err(UpdateError::Rejected(None)) => return Err(Reason::Rejected("нет свободного OpkgTun".into())),
+        Err(UpdateError::Rejected(Some(e))) => return Err(Reason::Kernel(e.to_string())),
+        Err(UpdateError::Io(e)) => return Err(Reason::Kernel(format!("core.json: {e}"))),
+        Err(UpdateError::Closed) => return Err(Reason::Kernel("core.json: хранилище закрыто".into())),
+    }
     let snap = w.store.get();
-    let name = link::free_opkgtun(&map, &snap.tunnels, &|d| op.kind(d) != DevKind::Absent)
-        .ok_or_else(|| Reason::Rejected("нет свободного OpkgTun".into()))?;
-    create(op, t, &name, None).await
+    // Только что записано мутатором выше.
+    let name = tunnel(&snap, op.id)?.creating().ok_or_else(|| Reason::Kernel("core.json: creating пропал".into()))?;
+    create(op, t, name, None).await
 }
 
-/// Создание записи `name`; `want` — имя ядра, которое запись обязана получить (оно уже в
-/// `link`). Отказ после создания — созданное сносится (rci B6, F560).
+/// Создание записи `name`, уже записанной в `creating` (Р22: до POST); `want` — имя ядра,
+/// которое запись обязана получить (пересоздание по прежнему `link`). Отказ после
+/// создания — созданное сносится (rci B6, F560).
 async fn create(op: &Op<'_>, t: &Tunnel, name: &str, want: Option<&str>) -> Result<Claimed, Reason> {
-    let n = name.to_owned();
-    // Р22: имя — до POST: падение между созданием и `link` продолжится по нему.
-    op.save(move |d, id| record::set_creating(d, id, Some(n))).await?;
     op.mark();
     let created = match op.w.ndms.create(name).await {
         Ok(c) => c,
@@ -339,12 +380,18 @@ async fn describe_created(op: &Op<'_>, t: &Tunnel, name: &str, k: &str, want: Op
     {
         return Err(Reason::Rejected(format!("{name}: устройство {k}, а не {want}")));
     }
-    let l = Link::from_system(Backend::Kernel, name.to_owned(), k.to_owned());
-    op.save(move |d, id| record::set_link(d, id, Some(l))).await?;
     let iface = confirm(op.w, name).await?.ok_or(Reason::RemovedExternally)?;
     let own = own::prove(iface, op.id, Claim::Created(name))?;
-    op.write(&own.describe(&link::description(t.name(), op.id)), tolerate_none).await?;
+    link_described(op, t, &own, k).await?;
     Ok(own)
+}
+
+/// Метка, затем `link` (он же снимает `creating`). Не наоборот: `link` без метки после
+/// падения доказал бы свою запись чужой; `creating` с меткой — продолжение (Р22).
+async fn link_described(op: &Op<'_>, t: &Tunnel, own: &OwnedIface, k: &str) -> Result<(), Reason> {
+    op.write(&own.describe(&link::description(t.name(), op.id)), tolerate_none).await?;
+    let l = Link::from_system(Backend::Kernel, own.id().to_owned(), k.to_owned());
+    op.save(move |d, id| record::set_link(d, id, Some(l))).await
 }
 
 /// Отказ создания. Запись могла остаться — тогда `creating` держит её имя: следующий старт
@@ -402,7 +449,8 @@ async fn discard(op: &Op<'_>, name: &str, k: &str, global: Option<&OwnedIface>) 
     }
 }
 
-/// Шаги 3–9. `Ok(false)` — намерение сменилось до `up` (ревью C2).
+/// Шаги 3–9. `Ok(false)` — намерение сменилось до `up` (ревью C2). `global` — батч шага 4
+/// ушёл (`ip global` мог встать).
 async fn bring_up(
     op: &mut Op<'_>,
     t: &Tunnel,
@@ -410,6 +458,7 @@ async fn bring_up(
     k: &str,
     ep: SocketAddr,
     mode: StartMode,
+    global: &mut bool,
 ) -> Result<bool, Reason> {
     let w = op.w;
     // 3. Подмена устройства — под барьером списков (B9): список посреди неё увидел бы
@@ -454,6 +503,7 @@ async fn bring_up(
     let ns = cmds.len();
     cmds.extend(i.dns.iter().map(|a| own.name_server(*a, false)));
     op.mark();
+    *global = true;
     let r = w.ndms.write_batch(&cmds, tolerate_none).await;
     let failed: Option<Vec<usize>> = match &r {
         Ok(_) => Some(Vec::new()),
@@ -563,7 +613,7 @@ async fn place_route(
 /// Откат шагов 3–9. `down` не шлём: запись поднимает только шаг 9, а его оборванный `up`
 /// решает задача туннеля по наблюдению (отчёт `updown == Some(true)`). Сбои — W: причина
 /// отказа — исходная.
-async fn rollback(op: &Op<'_>, own: &OwnedIface, k: &str, created_now: bool) {
+async fn rollback(op: &Op<'_>, own: &OwnedIface, k: &str, created_now: bool, global: bool) {
     if let Err(e) = drop_dns(op, Some(own)).await {
         crate::log::warn(format_args!("туннель {}: откат: {e}", op.id));
     }
@@ -571,7 +621,7 @@ async fn rollback(op: &Op<'_>, own: &OwnedIface, k: &str, created_now: bool) {
         crate::log::warn(format_args!("туннель {}: откат: {e}", op.id));
     }
     if created_now {
-        discard(op, own.id(), k, Some(own)).await;
+        discard(op, own.id(), k, global.then_some(own)).await;
     }
 }
 
@@ -644,10 +694,10 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
     let Some(l) = t.link() else {
-        if t.creating().is_some() {
-            op.save(|d, id| record::set_creating(d, id, None)).await?;
-        }
-        return Ok(());
+        return match t.creating() {
+            Some(n) => remove_creating(op, n).await,
+            None => Ok(()),
+        };
     };
     let Some(iface) = confirm(w, l.ndms()).await? else {
         teardown(op, l.kernel(), None).await?;
@@ -673,6 +723,20 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     op.save(|d, id| record::set_link(d, id, None)).await
 }
 
+/// Снос записи прерванного создания (Р22): своя (пустое описание или своя метка) —
+/// сносится с удержанием; нет или чужая — `creating` просто забывается.
+async fn remove_creating(op: &Op<'_>, n: &str) -> Result<(), Reason> {
+    let w = op.w;
+    if let Some(iface) = confirm(w, n).await?
+        && let Ok(own) = own::prove(iface, op.id, Claim::Creating(n))
+    {
+        let hold = w.ndms.saver().hold_for_removal().await;
+        op.mark();
+        w.ndms.remove(own.id(), &hold).await?;
+    }
+    op.save(|d, id| record::set_creating(d, id, None)).await
+}
+
 async fn del_leftover(op: &Op<'_>, k: &str) -> Result<(), Reason> {
     let cmd = Cmd { program: IP, args: vec!["link".into(), "del".into(), "dev".into(), k.to_owned()], stdin: None };
     match op.run(&cmd).await {
@@ -687,6 +751,9 @@ async fn retarget_steps(
     wan: Option<WanDev<'_>>,
     parent: Option<&str>,
 ) -> Result<(), Reason> {
+    if wan.is_none() && parent.is_none() {
+        return Err(Reason::WanDown);
+    }
     let snap = op.w.store.get();
     let t = tunnel(&snap, op.id)?;
     let l = t.link().ok_or_else(|| Reason::Kernel("туннель не запущен".into()))?;
@@ -1251,8 +1318,9 @@ mod tests {
         assert!(matches!(r.result, Err(Reason::Kernel(_))), "{:?}", r.result);
         let rb = x.ribbon();
         let at = |l: &str| rb.iter().position(|x| *x == l).unwrap_or_else(|| panic!("{l}: {rb:#?}"));
-        assert!(at(&awg("setconf opkgtun0 /dev/stdin")) < at(&ip("link del dev opkgtun0")) || rb.iter().filter(|l| **l == ip("link del dev opkgtun0")).count() >= 2, "{rb:#?}");
-        assert!(at(&awg("setconf opkgtun0 /dev/stdin")) < at(&s(remove_b("OpkgTun0"))));
+        let after = &rb[at(&awg("setconf opkgtun0 /dev/stdin"))..];
+        assert!(after.contains(&ip("link del dev opkgtun0")), "{rb:#?}");
+        assert!(after.contains(&s(remove_b("OpkgTun0"))), "{rb:#?}");
         assert!(x.t().link().is_none());
         assert_ne!(x.kind("opkgtun0"), DevKind::Amneziawg);
 
@@ -1523,5 +1591,168 @@ mod tests {
         );
         assert_eq!(x.t().endpoint_route(), Some(&route("203.0.113.9")));
         assert!(x.posts().is_empty());
+    }
+
+    // Мутация: пересоздание без перевода `link` в `creating` до POST → второй старт `Foreign`.
+    #[tokio::test]
+    async fn tunnels_r22_recreate_transport_resumes_by_creating() {
+        let f = FakeNdms::start(KN1810).await;
+        f.rule(&s(create_b("OpkgTun3")), Reply::Transport);
+        f.rule("\"name\":\"OpkgTun3\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"opkgtun3"}}}"#));
+        let x = fx(f).await;
+        x.gw();
+        x.seed(tun_with(|_| {}), Some(("OpkgTun3", "opkgtun3"))).await;
+        let r = x.start(StartMode::Cold).await;
+        assert!(matches!(r.result, Err(Reason::Ndms(_))), "{:?}", r.result);
+        let t = x.t();
+        assert_eq!((t.link(), t.creating()), (None, Some("OpkgTun3")));
+        // POST дошёл: NDMS создал запись (без описания) и устройство.
+        x.f.set_iface("OpkgTun3", json!({"description": ""}));
+        x.dev("opkgtun3", "tun");
+        x.f.clear();
+        let r = x.start(StartMode::Cold).await;
+        assert_eq!(r.result, Ok(Started::Up));
+        assert!(!x.posts().contains(&create_b("OpkgTun3")), "{:?}", x.posts());
+        assert!(x.posts().contains(&describe_b("OpkgTun3")), "{:?}", x.posts());
+        assert_eq!(x.t().link().map(|l| l.ndms().to_owned()), Some("OpkgTun3".into()));
+    }
+
+    // Мутация: `link` до метки → падение между ними, второй старт `Foreign`.
+    #[tokio::test]
+    async fn tunnels_r22_crash_before_describe_resumes_by_creating() {
+        let f = FakeNdms::start(KN1810).await;
+        f.rule(&s(create_b("OpkgTun0")), Reply::Created("OpkgTun0"));
+        // Метка не дошла: ответ не приходит, запись без описания.
+        f.rule("\"description\"", Reply::Delay(Duration::from_millis(500), Box::new(Reply::Status("lost"))));
+        let x = fx(f).await;
+        x.gw();
+        x.seed(tun_with(|_| {}), None).await;
+        let crashed = tokio::select! {
+            r = x.start(StartMode::Cold) => Some(r.result),
+            () = async {
+                x.ndms_creates("OpkgTun0", "opkgtun0").await;
+                until(|| x.f.posts().iter().any(|p| p.to_string().contains("\"description\""))).await;
+            } => None,
+        };
+        assert!(crashed.is_none(), "{crashed:?}");
+        x.f.clear_rules();
+        x.f.clear();
+        assert_eq!(x.start(StartMode::Cold).await.result, Ok(Started::Up));
+        assert!(!x.posts().contains(&create_b("OpkgTun0")), "{:?}", x.posts());
+        let t = x.t();
+        assert_eq!((t.link().map(|l| l.ndms().to_owned()), t.creating()), (Some("OpkgTun0".into()), None));
+    }
+
+    // Мутация: снос без `creating` / снос чужой записи → красный.
+    #[tokio::test]
+    async fn tunnels_r22_remove_with_creating_only() {
+        async fn with_creating(desc: Option<&str>) -> Fx {
+            let f = FakeNdms::start(KN1810).await;
+            if let Some(d) = desc {
+                f.set_iface("OpkgTun3", json!({"description": d}));
+            }
+            let x = fx(f).await;
+            x.seed(tun_with(|_| {}), None).await;
+            x.owned(|d, id| record::set_creating(d, id, Some("OpkgTun3".into()))).await;
+            x
+        }
+        // Записи нет — забыть.
+        let x = with_creating(None).await;
+        assert_eq!(super::remove(&x.w, &x.id).await.result, Ok(()));
+        assert!(x.posts().is_empty());
+        assert_eq!(x.t().creating(), None);
+        // Своя (пустое описание) — снести.
+        let x = with_creating(Some("")).await;
+        assert_eq!(super::remove(&x.w, &x.id).await.result, Ok(()));
+        assert_eq!(x.posts(), vec![remove_b("OpkgTun3")]);
+        assert_eq!(x.t().creating(), None);
+        // Чужая — ни одной команды, забыть.
+        let x = with_creating(Some("Home VPN")).await;
+        assert_eq!(super::remove(&x.w, &x.id).await.result, Ok(()));
+        assert!(x.posts().is_empty(), "{:?}", x.posts());
+        assert_eq!(x.t().creating(), None);
+    }
+
+    // Мутация: номер выбран вне мутатора по снимку → оба `OpkgTun0`, красный.
+    #[tokio::test]
+    async fn tunnels_i4_two_starts_get_different_numbers() {
+        let f = FakeNdms::start(KN1810).await;
+        for n in ["OpkgTun0", "OpkgTun1"] {
+            f.rule(&s(create_b(n)), Reply::Delay(Duration::from_millis(100), Box::new(Reply::Created(n))));
+        }
+        let x = fx(f).await;
+        x.gw();
+        x.seed(tun_with(|_| {}), None).await;
+        let other: TunnelId = "t-bbbbbb".parse().unwrap();
+        let o = other.clone();
+        x.w.store
+            .update(move |d| {
+                record::create(d, o.clone(), sample("two"), 1)?;
+                record::set_enabled(d, &o, true)
+            })
+            .await
+            .unwrap();
+        // Оба старта ждут один и тот же список: выбор номера идёт подряд, по одной карте.
+        let hold = x.w.ndms.hold_lists().await;
+        let hooks = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(hold);
+            until(|| x.f.posts().iter().filter(|p| p.to_string().ends_with(":{}}}")).count() >= 2).await;
+            let created: Vec<String> = x
+                .f
+                .posts()
+                .iter()
+                .filter_map(|p| p["interface"].as_object().filter(|o| o.values().all(|v| *v == json!({}))).and_then(|o| o.keys().next().cloned()))
+                .collect();
+            for n in &created {
+                let k = n.to_lowercase();
+                x.ndms_creates(n, &k).await;
+            }
+            created
+        };
+        let (a, b, created) = tokio::join!(
+            super::start(&x.w, &x.id, Some(WAN), None, StartMode::Cold),
+            super::start(&x.w, &other, Some(WAN), None, StartMode::Cold),
+            hooks
+        );
+        assert_eq!(created.len(), 2, "{created:?}");
+        assert_ne!(created[0], created[1]);
+        assert!(a.result.is_ok() && b.result.is_ok(), "{:?} {:?}", a.result, b.result);
+    }
+
+    #[test]
+    fn tunnels_m1_shape_counts_as_maybe_applied() {
+        use crate::ndms::transport::RciError;
+        assert!(may_apply::<()>(&Err(WriteError::Shape { msg: "x".into() })));
+        assert!(may_apply::<()>(&Err(WriteError::Transport(RciError::Lost { op: "post".into() }))));
+        assert!(may_apply::<()>(&Ok(())));
+        assert!(!may_apply::<()>(&Err(WriteError::Status { failures: vec![], response: json!({}) })));
+    }
+
+    // Мутация: `no ip global` в откате без признака шага 4 → красный.
+    #[tokio::test]
+    async fn tunnels_m2_rollback_before_batch_sends_no_ip_global_removal() {
+        let f = FakeNdms::start(KN1810).await;
+        f.rule(&s(create_b("OpkgTun0")), Reply::Created("OpkgTun0"));
+        let x = fx(f).await;
+        x.rec.rule("link add", Run::Fail);
+        x.seed(tun_with(|_| {}), None).await;
+        let (r, ()) = tokio::join!(x.start(StartMode::Cold), x.ndms_creates("OpkgTun0", "opkgtun0"));
+        assert!(matches!(r.result, Err(Reason::Kernel(_))), "{:?}", r.result);
+        let posts = x.posts();
+        assert!(posts.contains(&remove_b("OpkgTun0")), "{posts:?}");
+        assert!(posts.iter().all(|p| !p.to_string().contains("no ip global")), "{posts:?}");
+    }
+
+    // Мутация: проверка пути на шаге 10 вместо 1 → команды до отказа, красный.
+    #[tokio::test]
+    async fn tunnels_m3_no_wan_no_parent_refused_without_commands() {
+        let x = linked(tun_with(|_| {}), LABEL, "disabled", None).await;
+        let r = super::start(&x.w, &x.id, None, None, StartMode::Cold).await;
+        assert_eq!((r.result, r.sent), (Err(Reason::WanDown), Sent::default()));
+        let ep: SocketAddr = "203.0.113.9:51820".parse().unwrap();
+        let r = super::retarget(&x.w, &x.id, ep, None, None).await;
+        assert_eq!((r.result, r.sent), (Err(Reason::WanDown), Sent::default()));
+        assert!(x.posts().is_empty() && x.lines().is_empty());
     }
 }

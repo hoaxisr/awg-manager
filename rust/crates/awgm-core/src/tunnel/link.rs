@@ -63,13 +63,21 @@ pub const OPKGTUN_POOL: std::ops::Range<u32> = 0..16;
 /// Младший свободный `OpkgTun<N>`: нет записи NDMS с таким id, нет устройства
 /// `opkgtun<N>` — живое устройство без записи создание не переживёт (rci B7), — и id
 /// не держит `link` другого туннеля: запись могла пропасть мимо нас (потерянный
-/// IfDestroyed), и новый туннель на том же id стал бы «чужим» для прежнего (F517).
+/// IfDestroyed), и новый туннель на том же id стал бы «чужим» для прежнего (F517). Не
+/// держит и `creating` другого туннеля: номер выбран им и создаётся сейчас (или его
+/// создание прервалось, Р22).
 pub fn free_opkgtun(listed: &BTreeMap<String, Iface>, records: &Records, device_exists: &dyn Fn(&str) -> bool) -> Option<String> {
-    let linked = |id: &str| records.iter().any(|(_, t)| t.link().is_some_and(|l| l.ndms() == id));
+    let linked = |id: &str| records.iter().any(|(_, t)| t.link().is_some_and(|l| l.ndms() == id) || t.creating() == Some(id));
     OPKGTUN_POOL
         .map(|n| (format!("OpkgTun{n}"), format!("opkgtun{n}")))
         .find(|(id, dev)| !listed.contains_key(id) && !linked(id) && !device_exists(dev))
         .map(|(id, _)| id)
+}
+
+/// Живые устройства пула `OpkgTun` — снимок для `free_opkgtun` внутри мутатора хранилища
+/// (там sysfs не читаем: мутатор чистый и быстрый).
+pub fn live_opkgtun_devices(device_exists: &dyn Fn(&str) -> bool) -> std::collections::BTreeSet<String> {
+    OPKGTUN_POOL.map(|n| format!("opkgtun{n}")).filter(|d| device_exists(d)).collect()
 }
 
 #[cfg(test)]
@@ -144,6 +152,10 @@ mod tests {
         let l = Link::from_system(Backend::Kernel, "OpkgTun1".into(), "opkgtun1".into());
         record::set_link(&mut d, &id("t-aaaaaa"), Some(l)).unwrap();
         assert_eq!(free_opkgtun(&m, &d.tunnels, &|d| d == "opkgtun2").as_deref(), Some("OpkgTun3"));
+        // Номер, выбранный другим туннелем (`creating`), тоже занят.
+        record::set_creating(&mut d, &id("t-bbbbbb"), Some("OpkgTun3".into())).unwrap();
+        assert_eq!(free_opkgtun(&m, &d.tunnels, &|d| d == "opkgtun2").as_deref(), Some("OpkgTun4"));
+        assert_eq!(live_opkgtun_devices(&|d| d == "opkgtun2" || d == "eth0"), ["opkgtun2".to_owned()].into());
     }
 
     const NAMES: [&str; 7] = ["OpkgTun", "opkgtun", "Wireguard", "nwg", "wg", "awg", "t2s"];
