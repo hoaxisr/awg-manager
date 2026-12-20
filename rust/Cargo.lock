@@ -55,7 +55,9 @@ version = "3.0.0"
 dependencies = [
  "axum",
  "http-body-util",
+ "serde",
  "serde_json",
+ "thiserror",
  "tokio",
  "tower",
 ]
@@ -1001,6 +1003,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]

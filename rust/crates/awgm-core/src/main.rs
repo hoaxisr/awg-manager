@@ -1,4 +1,9 @@
 mod http;
+// Хранилище подключает `serve` в P2 Task 10; до тех пор оно не используется.
+#[allow(dead_code)]
+mod data;
+#[allow(dead_code)]
+mod store;
 
 use std::process::ExitCode;
 

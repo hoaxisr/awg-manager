@@ -1,0 +1,416 @@
+//! Атомарное JSON-хранилище с задачей-владельцем (storage B1–B8, ADR-0010).
+//! Правки идут строго по одной через очередь задачи; снимок читается из `watch`
+//! без ожидания, поэтому `get` не зависит от жизни задачи.
+
+use serde::{Serialize, de::DeserializeOwned};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot, watch};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("{}: {source}", path.display())]
+    Io { path: PathBuf, source: std::io::Error },
+    #[error("{}: строка {line}, колонка {column}: {msg}", path.display())]
+    Parse { path: PathBuf, line: usize, column: usize, msg: String },
+    #[error("{}: schema {found:?}, ожидалась {want}", path.display())]
+    Schema { path: PathBuf, found: Option<u32>, want: u32 },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum UpdateError<E> {
+    #[error("правка отклонена: {0}")]
+    Rejected(E),
+    #[error(transparent)]
+    Io(StoreError),
+    /// Задача-владелец завершена: рантайм останавливается.
+    #[error("хранилище закрыто")]
+    Closed,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Changed {
+    Written,
+    Unchanged,
+}
+
+/// Работа для задачи-владельца: выполняется в `spawn_blocking` над текущим снимком.
+type Job<T> = Box<dyn FnOnce(&Arc<T>, &Path, &watch::Sender<Arc<T>>) + Send>;
+
+pub struct StoreHandle<T> {
+    jobs: mpsc::UnboundedSender<Job<T>>,
+    snap: watch::Receiver<Arc<T>>,
+}
+
+impl<T> Clone for StoreHandle<T> {
+    fn clone(&self) -> Self {
+        Self { jobs: self.jobs.clone(), snap: self.snap.clone() }
+    }
+}
+
+fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> StoreError + '_ {
+    move |source| StoreError::Io { path: path.to_owned(), source }
+}
+
+fn part_path(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(".part");
+    s.into()
+}
+
+/// Читает файл и запускает задачу-владельца (нужен tokio-рантайм). Файла нет —
+/// `T::default()`, файл не создаётся. Любой другой сбой — ошибка, файл не трогаем.
+pub fn load<T>(path: PathBuf, schema: u32) -> Result<StoreHandle<T>, StoreError>
+where
+    T: Serialize + DeserializeOwned + Default + Clone + Send + Sync + 'static,
+{
+    // Недописанный `.part` — след оборванной записи; настоящий файл при этом цел.
+    let _ = std::fs::remove_file(part_path(&path));
+    let state = match std::fs::read(&path) {
+        Ok(bytes) => parse::<T>(&path, &bytes, schema)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
+        Err(e) => return Err(io_err(&path)(e)),
+    };
+    let (snap_tx, snap) = watch::channel(Arc::new(state));
+    let (jobs, mut rx) = mpsc::unbounded_channel::<Job<T>>();
+    tokio::spawn(async move {
+        let snap_tx = Arc::new(snap_tx);
+        while let Some(job) = rx.recv().await {
+            let (cur, p, tx) = (snap_tx.borrow().clone(), path.clone(), snap_tx.clone());
+            // Паника мутатора роняет только эту правку: ответ не придёт — вызывающий получит `Closed`.
+            let _ = tokio::task::spawn_blocking(move || job(&cur, &p, &tx)).await;
+        }
+    });
+    Ok(StoreHandle { jobs, snap })
+}
+
+fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8], want: u32) -> Result<T, StoreError> {
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        schema: Option<u32>,
+    }
+    let parse_err = |e: serde_json::Error| StoreError::Parse {
+        path: path.to_owned(),
+        line: e.line(),
+        column: e.column(),
+        msg: e.to_string(),
+    };
+    let probe: Probe = serde_json::from_slice(bytes).map_err(parse_err)?;
+    if probe.schema != Some(want) {
+        return Err(StoreError::Schema { path: path.to_owned(), found: probe.schema, want });
+    }
+    serde_json::from_slice(bytes).map_err(parse_err)
+}
+
+impl<T> StoreHandle<T>
+where
+    T: Serialize + Clone + Send + Sync + 'static,
+{
+    /// Снимок состояния; не ждёт задачу и не отказывает.
+    pub fn get(&self) -> Arc<T> {
+        self.snap.borrow().clone()
+    }
+
+    /// Мутатор получает клон. `Err` мутатора — `Rejected`, ничего не меняется.
+    /// Равные байты сериализации — `Unchanged`, диск не трогается.
+    pub async fn update<E>(
+        &self,
+        f: impl FnOnce(&mut T) -> Result<(), E> + Send + 'static,
+    ) -> Result<Changed, UpdateError<E>>
+    where
+        E: Send + 'static,
+    {
+        let (reply, answer) = oneshot::channel();
+        let job: Job<T> = Box::new(move |cur, path, tx| {
+            let r = apply(cur, path, tx, f);
+            let _ = reply.send(r);
+        });
+        self.jobs.send(job).map_err(|_| UpdateError::Closed)?;
+        answer.await.map_err(|_| UpdateError::Closed)?
+    }
+}
+
+fn apply<T: Serialize + Clone, E>(
+    cur: &Arc<T>,
+    path: &Path,
+    tx: &watch::Sender<Arc<T>>,
+    f: impl FnOnce(&mut T) -> Result<(), E>,
+) -> Result<Changed, UpdateError<E>> {
+    let mut next = (**cur).clone();
+    f(&mut next).map_err(UpdateError::Rejected)?;
+    let bytes = serde_json::to_vec_pretty(&next).map_err(|e| {
+        UpdateError::Io(StoreError::Io { path: path.to_owned(), source: e.into() })
+    })?;
+    // Сериализация, а не PartialEq: у T нет такого требования, а байты — то, что реально лежит на диске.
+    if serde_json::to_vec_pretty(&**cur).is_ok_and(|old| old == bytes) {
+        return Ok(Changed::Unchanged);
+    }
+    write_atomic(path, &bytes).map_err(UpdateError::Io)?;
+    // Память и watch меняются только после rename: ошибка записи оставляет прежнее состояние.
+    tx.send_replace(Arc::new(next));
+    sync_dir(path);
+    Ok(Changed::Written)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let part = part_path(path);
+    match std::fs::remove_file(&part) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&part)(e)),
+    }
+    let r = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&part)
+            .map_err(io_err(&part))?;
+        f.write_all(bytes).map_err(io_err(&part))?;
+        f.sync_all().map_err(io_err(&part))?;
+        std::fs::rename(&part, path).map_err(io_err(path))
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    r
+}
+
+/// Сбой fsync каталога после rename не отменяет правку (Р4): файл уже виден и состояние заменено.
+fn sync_dir(path: &Path) {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+        eprintln!("store: fsync каталога {}: {e}", dir.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::{CORE_SCHEMA, CoreData};
+    use serde::{Deserialize, Serialize};
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Counter {
+        schema: u32,
+        n: u32,
+    }
+    impl Default for Counter {
+        fn default() -> Self {
+            Self { schema: 1, n: 0 }
+        }
+    }
+
+    fn dir(name: &str) -> PathBuf {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!(
+            "awgm-store-{}-{}-{name}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+    fn part(p: &Path) -> PathBuf {
+        let mut s = p.as_os_str().to_owned();
+        s.push(".part");
+        s.into()
+    }
+    fn ino(p: &Path) -> u64 {
+        std::fs::metadata(p).unwrap().ino()
+    }
+    fn inc(c: &mut Counter) -> Result<(), ()> {
+        c.n += 1;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn storage_b1_write_is_atomic_part_then_rename() {
+        let p = dir("b1").join("core.json");
+        std::fs::write(&p, br#"{"schema":1,"n":0}"#).unwrap();
+        let before = ino(&p);
+        let h = load::<Counter>(p.clone(), 1).unwrap();
+        assert!(matches!(h.update(inc).await, Ok(Changed::Written)));
+        assert!(!part(&p).exists());
+        assert_eq!(std::fs::read(&p).unwrap(), serde_json::to_vec_pretty(&*h.get()).unwrap());
+        assert_ne!(ino(&p), before);
+    }
+
+    #[tokio::test]
+    async fn storage_b1_stale_part_is_ignored_on_load() {
+        let p = dir("stale").join("core.json");
+        std::fs::write(&p, br#"{"schema":1,"n":7}"#).unwrap();
+        std::fs::write(part(&p), b"garbage{").unwrap();
+        let before = ino(&p);
+        let h = load::<Counter>(p.clone(), 1).unwrap();
+        assert_eq!(h.get().n, 7);
+        assert!(!part(&p).exists());
+        assert_eq!(ino(&p), before);
+    }
+
+    #[tokio::test]
+    async fn storage_b1_failed_write_keeps_memory_and_file() {
+        let p = dir("failw").join("core.json");
+        std::fs::write(&p, br#"{"schema":1,"n":0}"#).unwrap();
+        let (bytes, before) = (std::fs::read(&p).unwrap(), ino(&p));
+        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let snap = h.get();
+        std::fs::create_dir_all(part(&p).join("x")).unwrap();
+        std::fs::write(part(&p).join("x/f"), b"1").unwrap();
+        let r = h.update(inc).await;
+        assert!(matches!(r, Err(UpdateError::Io(StoreError::Io { .. }))), "{r:?}");
+        assert_eq!(*h.get(), *snap);
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        assert_eq!(ino(&p), before);
+    }
+
+    #[tokio::test]
+    async fn storage_b2_unchanged_bytes_not_written() {
+        let p = dir("b2").join("core.json");
+        std::fs::write(&p, br#"{"schema":1,"n":5}"#).unwrap();
+        let before = ino(&p);
+        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let r = h.update(|c| -> Result<(), ()> { c.n = 5; Ok(()) }).await;
+        assert!(matches!(r, Ok(Changed::Unchanged)));
+        assert_eq!(ino(&p), before);
+    }
+
+    #[tokio::test]
+    async fn storage_b3_updates_are_serialized() {
+        let p = dir("b3").join("core.json");
+        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let tasks: Vec<_> = (0..100)
+            .map(|_| {
+                let h = h.clone();
+                tokio::spawn(async move { h.update(inc).await })
+            })
+            .collect();
+        for t in tasks {
+            assert!(t.await.unwrap().is_ok());
+        }
+        assert_eq!(h.get().n, 100);
+        let on_disk: Counter = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(on_disk.n, 100);
+    }
+
+    #[tokio::test]
+    async fn storage_b3_mutator_error_writes_nothing() {
+        let p = dir("b3err").join("core.json");
+        std::fs::write(&p, br#"{"schema":1,"n":0}"#).unwrap();
+        let before = ino(&p);
+        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let r = h.update(|c| { c.n = 9; Err("no") }).await;
+        assert!(matches!(r, Err(UpdateError::Rejected("no"))));
+        assert_eq!(h.get().n, 0);
+        assert_eq!(ino(&p), before);
+    }
+
+    #[tokio::test]
+    async fn storage_b4_no_change_is_ok_and_not_written() {
+        let p = dir("b4").join("core.json");
+        std::fs::write(&p, br#"{"schema":1,"n":0}"#).unwrap();
+        let before = ino(&p);
+        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let r = h.update(|_| -> Result<(), ()> { Ok(()) }).await;
+        assert!(matches!(r, Ok(Changed::Unchanged)));
+        assert_eq!(ino(&p), before);
+    }
+
+    fn dir_listing(p: &Path) -> Vec<String> {
+        let mut v: Vec<_> = std::fs::read_dir(p.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[tokio::test]
+    async fn storage_b6_parse_error_has_line_and_column() {
+        let p = dir("b6p").join("core.json");
+        let body = "{\n  \"schema\": 1,\n  oops\n}";
+        std::fs::write(&p, body).unwrap();
+        let before = ino(&p);
+        let r = load::<Counter>(p.clone(), 1);
+        assert!(matches!(r, Err(StoreError::Parse { line: 3, column: 3, .. })), "{:?}", r.err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), body);
+        assert_eq!(ino(&p), before);
+        assert_eq!(dir_listing(&p), ["core.json"]);
+    }
+
+    #[tokio::test]
+    async fn storage_b6_schema_mismatch_is_error_file_untouched() {
+        let p = dir("b6s").join("core.json");
+        std::fs::write(&p, br#"{"schema": 2}"#).unwrap();
+        let r = load::<Counter>(p.clone(), 1);
+        assert!(matches!(r, Err(StoreError::Schema { found: Some(2), want: 1, .. })), "{:?}", r.err());
+        assert_eq!(std::fs::read(&p).unwrap(), br#"{"schema": 2}"#);
+    }
+
+    #[tokio::test]
+    async fn storage_b6_schema_missing_is_error_file_untouched() {
+        let p = dir("b6m").join("core.json");
+        std::fs::write(&p, b"{}").unwrap();
+        let r = load::<Counter>(p.clone(), 1);
+        assert!(matches!(r, Err(StoreError::Schema { found: None, want: 1, .. })), "{:?}", r.err());
+        assert_eq!(std::fs::read(&p).unwrap(), b"{}");
+    }
+
+    #[tokio::test]
+    async fn storage_b6_unknown_field_is_error_naming_field() {
+        let p = dir("b6u").join("core.json");
+        let body = br#"{"schema":1,"bogus":true}"#;
+        std::fs::write(&p, body).unwrap();
+        match load::<CoreData>(p.clone(), CORE_SCHEMA) {
+            Err(StoreError::Parse { msg, .. }) => assert!(msg.contains("bogus"), "{msg}"),
+            other => panic!("{:?}", other.err()),
+        }
+        assert_eq!(std::fs::read(&p).unwrap(), body);
+    }
+
+    #[tokio::test]
+    async fn storage_b7_file_mode_0600() {
+        let p = dir("b7").join("core.json");
+        let h = load::<Counter>(p.clone(), 1).unwrap();
+        h.update(inc).await.unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
+    }
+
+    #[tokio::test]
+    async fn storage_b8_unreadable_is_error_not_default() {
+        let p = dir("b8").join("core.json");
+        std::fs::create_dir(&p).unwrap();
+        let r = load::<Counter>(p, 1);
+        assert!(matches!(r, Err(StoreError::Io { .. })), "{:?}", r.err());
+    }
+
+    #[tokio::test]
+    async fn storage_missing_file_is_default() {
+        let p = dir("miss").join("core.json");
+        let h = load::<Counter>(p.clone(), 1).unwrap();
+        assert_eq!(*h.get(), Counter::default());
+        assert!(!p.exists());
+        let r = h.update(|_| -> Result<(), ()> { Ok(()) }).await;
+        assert!(matches!(r, Ok(Changed::Unchanged)));
+        assert!(!p.exists());
+    }
+
+    #[test]
+    fn storage_get_works_after_owner_task_ended() {
+        let p = dir("ended").join("core.json");
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let h = rt.block_on(async {
+            let h = load::<Counter>(p, 1).unwrap();
+            h.update(inc).await.unwrap();
+            h
+        });
+        drop(rt);
+        assert_eq!(h.get().n, 1);
+    }
+}
