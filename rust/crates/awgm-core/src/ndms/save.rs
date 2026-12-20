@@ -3,6 +3,8 @@
 //! шины ndm, а не ответ POST. Пока полёт открыт, снос записи ждёт (D-N3).
 
 use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -138,6 +140,9 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
         // остановка (flush) сохраняет и без нового заказа — сохранение на любом исходе
         // записи (rci B2). Снимает только успешный полёт.
         let mut unsaved = false;
+        // Отключение шины уже в журнале: W — одна на отключение, не на каждый полёт
+        // (решение владельца 20.12); сбрасывается полётом, застающим шину подключённой.
+        let bus_warned = Arc::new(AtomicBool::new(false));
         loop {
             let start_at = match &batch {
                 Some(b) if flight.is_none() && holds == 0 => Some(b.due().max(quiet_until.unwrap_or(b.first))),
@@ -148,7 +153,7 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
                 batch = None;
                 on_end.append(&mut on_next);
                 status_tx.send_replace(SaveStatus::Saving);
-                flight = Some(Box::pin(fly(rci.clone(), bus.clone(), uptime)));
+                flight = Some(Box::pin(fly(rci.clone(), bus.clone(), uptime, bus_warned.clone())));
                 continue;
             }
             tokio::select! {
@@ -244,10 +249,13 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
 }
 
 /// Один полёт: POST сохранения и ожидание его конца. `Err` — текст отказа POST.
-async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Result<SaveClose, String> {
+async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>, bus_warned: Arc<AtomicBool>) -> Result<SaveClose, String> {
     // Полёт — причина попытки подключения шины (ADR-0012). Верим ответу: `state()` мог
     // ещё не дойти до подписчика.
     let bus_up = bus.reconnect().await == BusState::Up;
+    if bus_up {
+        bus_warned.store(false, Ordering::Relaxed);
+    }
     // Подписка до POST: событие нашей записи не должно пройти мимо.
     let mut events = bus.subscribe();
     let mut state = bus.state();
@@ -276,8 +284,10 @@ async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Result<SaveClos
                         }
                     },
                     _ = &mut down => {
-                        // Событие промежутка потеряно: ndm не досылает.
-                        eprintln!("сохранение: шина ndm отключилась во время полёта — конец через {SAVE_FALLBACK:?} от открытия");
+                        // Событие промежутка потеряно: ndm не досылает. Это и есть запись
+                        // об отключении — следующий полёт без шины её не повторяет.
+                        bus_warned.store(true, Ordering::Relaxed);
+                        crate::log::warn(format_args!("сохранение: шина ndm отключилась во время полёта — конец через {SAVE_FALLBACK:?} от открытия"));
                         break;
                     }
                     () = &mut cap => {
@@ -287,11 +297,16 @@ async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Result<SaveClos
                 }
             }
         }
-        _ => eprintln!(
-            "сохранение: конец не виден (шина ndm {}, uptime {}) — конец через {SAVE_FALLBACK:?} от открытия",
-            if bus_up { "подключена" } else { "не подключена" },
-            if t0.is_some() { "прочитан" } else { "не прочитан" },
-        ),
+        _ if !bus_up => {
+            if !bus_warned.swap(true, Ordering::Relaxed) {
+                crate::log::warn(format_args!(
+                    "сохранение: шина ndm не подключена — конец каждого сохранения через {SAVE_FALLBACK:?} от открытия"
+                ));
+            }
+        }
+        // Шина есть, uptime нет: событие не отличить от чужого. procfs не читается — сбой
+        // каждого полёта, пишется каждый раз.
+        _ => eprintln!("сохранение: uptime не прочитан — конец через {SAVE_FALLBACK:?} от открытия"),
     }
     sleep_until(opened + SAVE_FALLBACK).await;
     Ok(SaveClose::Fallback)
@@ -606,6 +621,13 @@ mod tests {
         within(b.bus.state().wait_for(|s| *s == BusState::Down)).await.unwrap();
         let end = status(&mut st, idle).await;
         assert_eq!(end - post, SAVE_FALLBACK);
+        // Отключение уже записано (W «отключилась во время полёта»): следующий полёт без шины
+        // его не повторяет. Мутация: без отметки в ветке `down` → 2 строки, красный.
+        saver.request();
+        within(saver.flush()).await.unwrap();
+        let w: Vec<_> = crate::log::take_warns().into_iter().filter(|l| l.contains("шина ndm")).collect();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("во время полёта"), "{w:?}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -628,6 +650,46 @@ mod tests {
         assert_eq!(end - post, Duration::ZERO);
         assert!(acc.try_recv().is_err(), "попытка сверх одной");
         unlisten(&path, l).await;
+    }
+
+    // Решение владельца 20.12: «шина не подключена» — одна W-строка на отключение, а не на
+    // каждое сохранение; после подключения шины следующее отключение пишется снова.
+    // Мутация: без гейта → 3 строки, красный; без сброса на подключении → 1 строка, красный.
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_bus_down_warned_once_per_disconnect() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let (_d, path) = sock_path();
+        let _ = std::fs::remove_file(&path);
+        let bus = bus::spawn(path.clone());
+        let saver = spawn(f.rci.clone(), bus.clone(), up);
+        let warns = || crate::log::take_warns().into_iter().filter(|l| l.contains("шина ndm")).count();
+        warns();
+        for _ in 0..2 {
+            saver.request();
+            within(saver.flush()).await.unwrap();
+            within(f.posts.recv()).await.unwrap();
+        }
+        assert_eq!(warns(), 1, "на каждое сохранение без шины");
+        let (mut acc, l) = listen(&path);
+        saver.request();
+        let flush = tokio::spawn({
+            let s = saver.clone();
+            async move { s.flush().await }
+        });
+        within(f.posts.recv()).await.unwrap();
+        let mut c = within(acc.recv()).await.unwrap();
+        send_saved(&mut c, "103").await;
+        within(flush).await.unwrap().unwrap();
+        assert_eq!(warns(), 0, "при подключённой шине");
+        unlisten(&path, l).await;
+        hang_up(c).await;
+        within(bus.state().wait_for(|s| *s == BusState::Down)).await.unwrap();
+        for _ in 0..2 {
+            saver.request();
+            within(saver.flush()).await.unwrap();
+            within(f.posts.recv()).await.unwrap();
+        }
+        assert_eq!(warns(), 1, "новое отключение после подключения");
     }
 
     #[tokio::test(start_paused = true)]
