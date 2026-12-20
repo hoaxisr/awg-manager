@@ -39,6 +39,25 @@ pub enum SaveStatus {
     Failed(String),
 }
 
+/// Чем закрыт последний успешный полёт: событием `ConfigurationSaved` (`event`), потолком
+/// ожидания события (`cap`) или границей без сигнала (`fallback`). Читает CLI стенда.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveClose {
+    Event,
+    Cap,
+    Fallback,
+}
+
+impl std::fmt::Display for SaveClose {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SaveClose::Event => "event",
+            SaveClose::Cap => "cap",
+            SaveClose::Fallback => "fallback",
+        })
+    }
+}
+
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("сохранение конфигурации: {0}")]
 pub struct SaveError(pub String);
@@ -55,6 +74,7 @@ enum Cmd {
 pub struct Saver {
     cmds: mpsc::UnboundedSender<Cmd>,
     status: watch::Receiver<SaveStatus>,
+    closed: watch::Receiver<Option<SaveClose>>,
 }
 
 /// Удержание сохранения на время сноса записи: пока живо, полёт не стартует; после
@@ -103,6 +123,7 @@ type Waiter = oneshot::Sender<Result<(), SaveError>>;
 pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
     let (cmds, mut rx) = mpsc::unbounded_channel();
     let (status_tx, status) = watch::channel(SaveStatus::Idle);
+    let (closed_tx, closed) = watch::channel(None);
     tokio::spawn(async move {
         let mut batch: Option<Batch> = None;
         let mut holds = 0usize;
@@ -188,7 +209,11 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
                     }
                 } => {
                     flight = None;
-                    let r = r.map_err(SaveError);
+                    // До ответов ждущим: после `flush()` причина уже читается.
+                    if let Ok(c) = &r {
+                        closed_tx.send_replace(Some(*c));
+                    }
+                    let r = r.map_err(SaveError).map(|_| ());
                     unsaved = r.is_err();
                     status_tx.send_replace(match &r {
                         Ok(()) if batch.is_some() => SaveStatus::Pending,
@@ -215,11 +240,11 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
             }
         }
     });
-    Saver { cmds, status }
+    Saver { cmds, status, closed }
 }
 
 /// Один полёт: POST сохранения и ожидание его конца. `Err` — текст отказа POST.
-async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Result<(), String> {
+async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Result<SaveClose, String> {
     // Полёт — причина попытки подключения шины (ADR-0012). Верим ответу: `state()` мог
     // ещё не дойти до подписчика.
     let bus_up = bus.reconnect().await == BusState::Up;
@@ -240,7 +265,7 @@ async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Result<(), Stri
             loop {
                 tokio::select! {
                     ev = events.recv() => match ev {
-                        Ok(e) if e.raise_time >= t0 + UPTIME_TICK => return Ok(()),
+                        Ok(e) if e.raise_time >= t0 + UPTIME_TICK => return Ok(SaveClose::Event),
                         // Сохранение, законченное до нашего POST.
                         Ok(_) => {}
                         // Отставание теряет события, возможно и наше, — дальше ждём потолок.
@@ -257,7 +282,7 @@ async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Result<(), Stri
                     }
                     () = &mut cap => {
                         eprintln!("сохранение: ConfigurationSaved не пришло за {SAVE_EVENT_CAP:?} — считается законченным");
-                        return Ok(());
+                        return Ok(SaveClose::Cap);
                     }
                 }
             }
@@ -269,7 +294,7 @@ async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Result<(), Stri
         ),
     }
     sleep_until(opened + SAVE_FALLBACK).await;
-    Ok(())
+    Ok(SaveClose::Fallback)
 }
 
 impl Saver {
@@ -299,6 +324,11 @@ impl Saver {
             return Err(SaveError("координатор остановлен".to_owned()));
         }
         done.await.unwrap_or_else(|_| Err(SaveError("координатор остановлен".to_owned())))
+    }
+
+    /// Причина закрытия последнего успешного полёта; `None` — успешных ещё не было.
+    pub fn last_close(&self) -> Option<SaveClose> {
+        *self.closed.borrow()
     }
 
     #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — P4 (статус сохранения в UI)"))]
@@ -496,6 +526,7 @@ mod tests {
         send_saved(&mut b.conn, "104.5").await;
         let end = status(&mut st, idle).await;
         assert_eq!(end - post, Duration::from_secs(1));
+        assert_eq!(saver.last_close(), Some(SaveClose::Event));
         unlisten(&b.path, b.listener).await;
     }
 
@@ -527,6 +558,7 @@ mod tests {
         let post = within(f.posts.recv()).await.unwrap();
         let end = status(&mut st, idle).await;
         assert_eq!(end - post, SAVE_EVENT_CAP);
+        assert_eq!(saver.last_close(), Some(SaveClose::Cap));
         assert_eq!(*b.bus.state().borrow(), BusState::Up);
         unlisten(&b.path, b.listener).await;
     }
@@ -540,6 +572,8 @@ mod tests {
         let post = within(f.posts.recv()).await.unwrap();
         let end = status(&mut st, idle).await;
         assert_eq!(end - post, SAVE_FALLBACK);
+        assert_eq!(saver.last_close(), Some(SaveClose::Fallback));
+        assert_eq!(saver.last_close().unwrap().to_string(), "fallback");
     }
 
     #[tokio::test(start_paused = true)]

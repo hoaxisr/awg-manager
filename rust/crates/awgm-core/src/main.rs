@@ -1,3 +1,4 @@
+mod cli;
 mod data;
 mod http;
 mod ndms;
@@ -24,7 +25,7 @@ use tokio::sync::oneshot;
 /// Версия выпуска из файла VERSION (через build.rs или AWGM_VERSION сборщика).
 pub(crate) const VERSION: &str = env!("AWGM_VERSION");
 
-const USAGE: &str = "usage: awgm-core --version | serve --listen <addr> [--data-dir <dir>] [--rci <addr>]";
+use cli::USAGE;
 
 /// Каталог данных по умолчанию — общий с Go 2.x (global-constraints): на стенде — `--data-dir`.
 const DATA_DIR: &str = "/opt/etc/awg-manager";
@@ -68,6 +69,7 @@ fn main() -> ExitCode {
                 .block_on(serve(a)),
             None => Err(USAGE.to_owned()),
         },
+        ["ndms", rest @ ..] => cli::run(rest),
         _ => Err(USAGE.to_owned()),
     };
     match r {

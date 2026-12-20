@@ -267,7 +267,7 @@ async fn read_events(
 }
 
 #[cfg(test)]
-pub(in crate::ndms) mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testutil::TmpDir;
     use std::path::Path;
@@ -376,14 +376,14 @@ pub(in crate::ndms) mod tests {
 
     /// Путь сокета в своём временном каталоге: каталог (с сокетом) сносится, когда тест
     /// отпускает `TmpDir`, — держать его до конца теста.
-    pub(in crate::ndms) fn sock_path() -> (TmpDir, PathBuf) {
+    pub(crate) fn sock_path() -> (TmpDir, PathBuf) {
         let d = TmpDir::new("bus");
         let p = d.join("bus.sock");
         (d, p)
     }
 
     /// Фейк сокета шины: каждое принятое соединение уходит в канал (счётчик accept'ов).
-    pub(in crate::ndms) fn listen(path: &Path) -> (mpsc::UnboundedReceiver<UnixStream>, JoinHandle<()>) {
+    pub(crate) fn listen(path: &Path) -> (mpsc::UnboundedReceiver<UnixStream>, JoinHandle<()>) {
         let _ = std::fs::remove_file(path);
         let l = UnixListener::bind(path).unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
@@ -414,7 +414,7 @@ pub(in crate::ndms) mod tests {
         c.shutdown().await.unwrap();
     }
 
-    pub(in crate::ndms) async fn send_saved(c: &mut UnixStream, raise: &str) {
+    pub(crate) async fn send_saved(c: &mut UnixStream, raise: &str) {
         let mut d = Vec::new();
         saved_doc(&mut d, raise);
         c.write_all(&d).await.unwrap();
