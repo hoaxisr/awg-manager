@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read};
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -481,6 +481,10 @@ fn check(t: &Tunnel) -> Result<(), RecordError> {
     if t.peer.preshared_key.as_deref().is_some_and(|k| !is_key(k)) {
         return bad("presharedKey", "<скрыт>");
     }
+    // Без адреса интерфейс не работает (Go 2.x требует Address).
+    if t.interface.addresses.is_empty() {
+        return bad("адрес интерфейса", "");
+    }
     if let Some(a) = t.interface.addresses.iter().find(|a| !is_prefix(a)) {
         return bad("адрес интерфейса", a);
     }
@@ -489,6 +493,13 @@ fn check(t: &Tunnel) -> Result<(), RecordError> {
     }
     if !is_endpoint(&t.peer.endpoint) {
         return bad("endpoint host:port", &t.peer.endpoint);
+    }
+    // Выключенный keepalive — только `None`: "0" и "" не значат «выкл.» неявно.
+    if let Some(k) = t.peer.persistent_keepalive.as_deref().filter(|k| !is_keepalive(k)) {
+        return bad("persistentKeepalive N | A-B, 1…65535", k);
+    }
+    if t.wan == WanRef::Iface(String::new()) {
+        return bad("wan: пустой id интерфейса", "");
     }
     // NativeWG через другой туннель не ходит (Р26).
     if t.backend == Backend::NativeWg && matches!(t.wan, WanRef::Tunnel(_)) {
@@ -533,8 +544,30 @@ fn is_key(s: &str) -> bool {
     b.len() == 44 && b[43] == b'=' && b[..43].iter().all(|&c| val(c).is_some()) && val(b[42]).is_some_and(|v| v & 3 == 0)
 }
 
-fn is_digits(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
+/// Десятичное число без ведущих нулей ("0" — можно).
+fn number(s: &str) -> Option<u32> {
+    let canon = !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
+    canon.then(|| s.parse().ok()).flatten()
+}
+
+/// `N` или `A-B`, 1 ≤ A ≤ B ≤ 65535.
+fn is_keepalive(s: &str) -> bool {
+    let secs = |v: &str| number(v).filter(|n| (1..=65535).contains(n));
+    match s.split_once('-') {
+        None => secs(s).is_some(),
+        Some((a, b)) => matches!((secs(a), secs(b)), (Some(a), Some(b)) if a <= b),
+    }
+}
+
+/// Имя хоста LDH: метки 1…63 из `[A-Za-z0-9-]`, не с `-` по краям, всё ≤ 253.
+fn is_hostname(s: &str) -> bool {
+    s.len() <= 253
+        && s.split('.').all(|l| {
+            (1..=63).contains(&l.len())
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
 }
 
 /// `адрес/префикс`.
@@ -545,17 +578,17 @@ fn is_prefix(s: &str) -> bool {
         Ok(IpAddr::V6(_)) => 128,
         Err(_) => return false,
     };
-    is_digits(p) && p.parse::<u8>().is_ok_and(|p| p <= max)
+    number(p).is_some_and(|p| p <= max)
 }
 
-/// `host:port`, порт 1…65535; v6 — в скобках.
+/// `host:port`: имя LDH, IPv4 или IPv6 в скобках; порт 1…65535.
 fn is_endpoint(s: &str) -> bool {
     let Some((host, port)) = s.rsplit_once(':') else { return false };
     let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
         Some(v6) => v6.parse::<Ipv6Addr>().is_ok(),
-        None => !host.is_empty() && !host.contains([':', '[', ']', '/', ' ']),
+        None => host.parse::<Ipv4Addr>().is_ok() || is_hostname(host),
     };
-    host_ok && is_digits(port) && port.parse::<u16>().is_ok_and(|p| p != 0)
+    host_ok && number(port).is_some_and(|p| (1..=65535).contains(&p))
 }
 
 #[cfg(test)]
@@ -668,7 +701,9 @@ mod tests {
     #[test]
     fn storage_b12_edit_touches_only_editable() {
         let i = id("t-aaaaaa");
-        let mut d = with(&["t-aaaaaa"]);
+        let mut d = CoreData::default();
+        // NativeWg — не значение по умолчанию: подмена `backend` в правке видна.
+        create(&mut d, i.clone(), TunnelCreate { backend: Backend::NativeWg, ..new("x") }, 7).unwrap();
         owned_all(&mut d, &i);
         let before = d.tunnels.get(&i).unwrap().clone();
         edit(&mut d, &i, full_edit()).unwrap();
@@ -772,6 +807,9 @@ mod tests {
         assert_eq!(set_enabled(&mut d, &m, true), nf);
         assert_eq!(remove(&mut d, &m), nf);
         assert_eq!(set_link(&mut d, &m, Some(link())), nf);
+        assert_eq!(set_creating(&mut d, &m, Some("OpkgTun4".into())), nf);
+        assert_eq!(set_endpoint_route(&mut d, &m, Some(route())), nf);
+        assert_eq!(set_dns(&mut d, &m, vec!["10.0.0.1".parse().unwrap()]), nf);
         assert_eq!(d, before);
     }
 
@@ -807,6 +845,11 @@ mod tests {
         let r = edit(&mut d, &i, TunnelEdit { name: Some(" ".into()), ..TunnelEdit::default() });
         assert!(matches!(r, Err(RecordError::Invalid(_))), "{r:?}");
         create(&mut d, id("t-bbbbbb"), new(&"a".repeat(256)), 1).unwrap();
+        // Хранится обрезанное имя.
+        create(&mut d, id("t-cccccc"), new(" x "), 1).unwrap();
+        assert_eq!(d.tunnels.get(&id("t-cccccc")).unwrap().name(), "x");
+        edit(&mut d, &i, TunnelEdit { name: Some(" y ".into()), ..TunnelEdit::default() }).unwrap();
+        assert_eq!(d.tunnels.get(&i).unwrap().name(), "y");
     }
 
     #[test]
@@ -824,6 +867,19 @@ mod tests {
             ("порт 65536", |c| c.peer.endpoint = "1.2.3.4:65536".into()),
             ("без порта", |c| c.peer.endpoint = "1.2.3.4".into()),
             ("v6 без скобок", |c| c.peer.endpoint = "2001:db8::1:443".into()),
+            ("порт с ведущим нулём", |c| c.peer.endpoint = "1.2.3.4:0443".into()),
+            ("пустой хост", |c| c.peer.endpoint = ":443".into()),
+            ("пустая метка", |c| c.peer.endpoint = "a..b:443".into()),
+            ("метка с -", |c| c.peer.endpoint = "-a.b:443".into()),
+            ("метка на -", |c| c.peer.endpoint = "a-.b:443".into()),
+            ("метка 64", |c| c.peer.endpoint = format!("{}.b:443", "a".repeat(64))),
+            ("имя > 253", |c| c.peer.endpoint = format!("{}:443", vec!["a".repeat(63); 4].join("."))),
+            ("символ вне LDH", |c| c.peer.endpoint = "a_b.c:443".into()),
+            ("пробел", |c| c.peer.endpoint = "a b:443".into()),
+            ("нет адресов", |c| c.interface.addresses = vec![]),
+            ("префикс /032", |c| c.interface.addresses = vec!["10.0.0.2/032".into()]),
+            ("allowedIps /00", |c| c.peer.allowed_ips = vec!["0.0.0.0/00".into()]),
+            ("пустой wan iface", |c| c.wan = WanRef::Iface(String::new())),
         ];
         for (what, f) in bad {
             let mut c = new("x");
@@ -835,6 +891,32 @@ mod tests {
         c.interface.mtu = 576;
         c.peer.endpoint = "[2001:db8::1]:65535".into();
         c.peer.preshared_key = None;
+        create(&mut CoreData::default(), id("t-aaaaaa"), c, 1).unwrap();
+        let ok = ["1.2.3.4:1", "vpn-1.Example.net:51820", "x:443", &format!("{}.b:443", "a".repeat(63))];
+        for ep in ok {
+            let mut c = new("x");
+            c.peer.endpoint = ep.to_owned();
+            c.wan = WanRef::Iface("PPPoE0".into());
+            create(&mut CoreData::default(), id("t-aaaaaa"), c, 1).unwrap_or_else(|e| panic!("{ep}: {e}"));
+        }
+    }
+
+    // Мутация: без проверки keepalive / без порядка A ≤ B → красный.
+    #[test]
+    fn tunnels_keepalive_forms_checked() {
+        let with_ka = |k: &str| {
+            let mut c = new("x");
+            c.peer.persistent_keepalive = Some(k.into());
+            create(&mut CoreData::default(), id("t-aaaaaa"), c, 1)
+        };
+        for k in ["0", "", "x", "25s", "30-20", "1-65536", "65536", "0-5", "-5", "5-", "025", "1-2-3", " 25"] {
+            assert!(matches!(with_ka(k), Err(RecordError::Invalid(_))), "{k:?}");
+        }
+        for k in ["25", "20-30", "1", "65535", "7-7"] {
+            with_ka(k).unwrap_or_else(|e| panic!("{k:?}: {e}"));
+        }
+        let mut c = new("x");
+        c.peer.persistent_keepalive = None;
         create(&mut CoreData::default(), id("t-aaaaaa"), c, 1).unwrap();
     }
 

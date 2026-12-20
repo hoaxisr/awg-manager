@@ -83,13 +83,16 @@ mod tests {
 
     #[test]
     fn tunnels_adr13_description_truncates_on_char_boundary() {
-        let name = "я".repeat(150);
-        assert_eq!(name.len(), 300);
+        // "a" сдвигает чётность: байт 240 (256 − метка 16) — середина "я", без отступа к
+        // границе символа срез паникует.
+        let name = format!("a{}", "я".repeat(150));
+        assert_eq!(name.len(), 301);
+        assert!(!name.is_char_boundary(DESCRIPTION_MAX - " [awgm:t-aaaaaa]".len()));
         let d = description(&name, &id("t-aaaaaa"));
         assert!(d.len() <= DESCRIPTION_MAX, "{}", d.len());
         assert!(d.ends_with(" [awgm:t-aaaaaa]"), "{d}");
         let kept = d.strip_suffix(" [awgm:t-aaaaaa]").unwrap();
-        assert!(!kept.is_empty() && kept.chars().all(|c| c == 'я'), "{kept}");
+        assert_eq!(kept, format!("a{}", "я".repeat(119)));
         assert_eq!(owner(&d), Some(id("t-aaaaaa")));
         // Короткое имя — целиком.
         assert_eq!(description("home", &id("t-aaaaaa")), "home [awgm:t-aaaaaa]");
@@ -125,6 +128,8 @@ mod tests {
 
     /// Сборка имени форматированием (`OpkgTun{…}`) и разбор строкой
     /// (`strip_prefix("OpkgTun…`, …). Сравнение `type == "Wireguard"` — не разбор.
+    /// Ограничение: страж текстовый — префикс через константу (`const P = "OpkgTun"`,
+    /// `strip_prefix(P)`), `concat!` или `format!("{P}{n}")` он не видит; это ловит ревью.
     fn name_violations(code: &str) -> Vec<String> {
         let mut out = Vec::new();
         for n in NAMES {
