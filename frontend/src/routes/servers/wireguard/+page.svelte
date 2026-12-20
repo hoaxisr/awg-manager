@@ -26,7 +26,10 @@
 		void data.loadIngressSettings();
 		void data.loadLanSegments();
 		// Один запрос на страницу: адрес для клиентов во всех разделах и окнах.
-		void api.getWANIP().then((ip) => (wanIP = ip)).catch(() => {});
+		void api
+			.getWANIP()
+			.then((ip) => (wanIP = ip))
+			.catch(() => (wanFailed = true));
 		return () => {
 			unsubServers();
 			unsubIngress();
@@ -45,6 +48,7 @@
 	let serverCount = $derived(managedServers.length + serverList.length);
 
 	let wanIP = $state('');
+	let wanFailed = $state(false);
 	// Открытое окно сервера; id null — создание.
 	let editing = $state<{ kind: 'managed' | 'system'; id: string | null } | null>(null);
 
@@ -108,7 +112,15 @@
 			description={snap.error ?? m.servers_page_list_failed()}
 		/>
 	{:else if serverCount === 0}
-		<EmptyState title={m.servers_page_empty_title()} description={m.servers_page_empty_desc()} />
+		<div class="kv-plate">
+			<b>{m.servers_page_empty_title()}</b>
+			<span>{m.servers_page_empty_desc()}</span>
+			<div class="kv-actions">
+				<Button variant="primary" onclick={() => (editing = { kind: 'managed', id: null })}>
+					{m.servers_page_add()}
+				</Button>
+			</div>
+		</div>
 	{:else}
 		{#each managedServers as server (server.interfaceName)}
 			<WgServerSection
@@ -116,7 +128,9 @@
 				{server}
 				stats={managedStatsMap[server.interfaceName] ?? null}
 				{wanIP}
+				{wanFailed}
 				{routerIP}
+				lanSegmentOptions={data.lanSegments}
 				onconfigure={() => (editing = { kind: 'managed', id: server.interfaceName })}
 			/>
 		{/each}
@@ -125,7 +139,9 @@
 				kind="system"
 				{server}
 				{wanIP}
+				{wanFailed}
 				{routerIP}
+				lanSegmentOptions={data.lanSegments}
 				onconfigure={() => (editing = { kind: 'system', id: server.id })}
 				onunmark={unmarkServer}
 			/>
@@ -137,9 +153,12 @@
 			kind={editing.kind}
 			serverId={editing.id}
 			ingressRefs={data.singboxIngress}
+			ingressLoaded={data.ingressLoaded}
 			engine={data.engine}
 			lanSegmentOptions={data.lanSegments}
 			{wanIP}
+			{wanFailed}
+			{routerIP}
 			existingListenPorts={occupiedListenPorts}
 			supportsAwg31={!!$systemInfo.data?.supportsWireguardASC3}
 			{setIngress}

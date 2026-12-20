@@ -2,6 +2,7 @@
 // оставляет окно открытым, применённое больше не считается правкой.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import type { ComponentProps } from 'svelte';
 import { m } from '$lib/i18n';
 import type { ServersSnapshot } from '$lib/stores/servers';
 import type { ManagedServer, WireguardServer } from '$lib/types';
@@ -38,6 +39,8 @@ vi.mock('$lib/stores/servers', () => ({ servers: store.servers }));
 
 import WgServerEditor from './WgServerEditor.svelte';
 
+type EditorProps = ComponentProps<typeof WgServerEditor>;
+
 function managed(over: Partial<ManagedServer> = {}): ManagedServer {
 	return {
 		interfaceName: 'Wireguard5',
@@ -56,7 +59,7 @@ function managed(over: Partial<ManagedServer> = {}): ManagedServer {
 function system(over: Partial<WireguardServer> = {}): WireguardServer {
 	return {
 		id: 'Wireguard0',
-		interfaceName: 'Wireguard0',
+		interfaceName: 'nwg0',
 		description: 'Wireguard VPN Server',
 		builtIn: true,
 		status: 'up',
@@ -84,22 +87,25 @@ function setStore(s: ServersSnapshot) {
 function mount(over: Record<string, unknown> = {}) {
 	const onclose = vi.fn();
 	const setIngress = vi.fn(async () => {});
-	render(WgServerEditor, {
-		props: {
-			kind: 'managed',
-			serverId: 'Wireguard5',
-			ingressRefs: [],
-			engine: 'sing-box',
-			lanSegmentOptions: [{ value: 'Home', label: 'Home' }],
-			wanIP: '203.0.113.7',
-			existingListenPorts: [51820],
-			supportsAwg31: false,
-			setIngress,
-			onclose,
-			...over,
-		},
-	});
-	return { onclose, setIngress };
+	const props = {
+		kind: 'managed',
+		serverId: 'Wireguard5',
+		ingressRefs: [],
+		ingressLoaded: true,
+		engine: 'sing-box',
+		lanSegmentOptions: [{ value: 'Home', label: 'Home' }],
+		wanIP: '203.0.113.7',
+		wanFailed: false,
+		routerIP: '192.168.1.1',
+		existingListenPorts: [51820],
+		supportsAwg31: false,
+		setIngress,
+		onclose,
+		...over,
+	} as EditorProps;
+	const view = render(WgServerEditor, { props });
+	const rerender = (next: Partial<EditorProps>) => view.rerender({ ...props, ...next });
+	return { onclose, setIngress, rerender };
 }
 
 const save = () => fireEvent.click(screen.getByRole('button', { name: m.common_save() }));
@@ -170,6 +176,50 @@ describe('WgServerEditor: managed', () => {
 		expect(screen.getByText(m.servers_managed_nat_ingress_warning())).toBeTruthy();
 	});
 
+	// Сравнение — с сохранённым на момент открытия: чужая правка под открытым
+	// окном не откатывается значением из черновика.
+	it('политику сменили в другом месте, пока окно открыто, — её не откатывает', async () => {
+		api.updateManagedServer.mockResolvedValue(snapshot({ managed: [managed({ listenPort: 51830 })] }));
+		const { onclose } = mount();
+		setStore(snapshot({ managed: [managed({ policy: 'Policy0' })] }));
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.tunnels_card_port()), {
+			target: { value: '51830' },
+		});
+		await save();
+		await waitFor(() => expect(onclose).toHaveBeenCalled());
+		expect(api.updateManagedServer).toHaveBeenCalledTimes(1);
+		expect(api.setManagedServerPolicy).not.toHaveBeenCalled();
+	});
+
+	it('настройки sing-box прочитаны после открытия: переключатель закрыт до чтения, затем прочитанное не снимается', async () => {
+		api.updateManagedServer.mockResolvedValue(snapshot({ managed: [managed({ listenPort: 51830 })] }));
+		const { onclose, setIngress, rerender } = mount({ ingressLoaded: false, ingressRefs: [] });
+		const toggle = () => screen.getByLabelText<HTMLInputElement>(m.servers_wg_ingress_label());
+		expect(toggle().disabled).toBe(true);
+		expect(screen.getByText(m.servers_wg_ingress_unread())).toBeTruthy();
+
+		await rerender({ ingressLoaded: true, ingressRefs: ['managed:Wireguard5'] });
+		expect(toggle().disabled).toBe(false);
+		expect(toggle().checked).toBe(true);
+
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.tunnels_card_port()), {
+			target: { value: '51830' },
+		});
+		await save();
+		await waitFor(() => expect(onclose).toHaveBeenCalled());
+		expect(setIngress).not.toHaveBeenCalled();
+	});
+
+	it('пояснение к режимам NAT — за «?»: все три режима с WAN IP, адресом роутера и подсетью', async () => {
+		mount();
+		await fireEvent.click(
+			screen.getByRole('button', { name: m.ui_field_help_aria({ label: m.servers_wg_nat_mode() }) }),
+		);
+		const text = m.servers_wg_nat_help_internet({ wan: ' (203.0.113.7)', subnet: '10.8.0.X/24' });
+		expect(screen.getByText((t) => t.includes(text))).toBeTruthy();
+		expect(screen.getByText((t) => t.includes(m.servers_wg_nat_help_full({ wan: ' (203.0.113.7)', router: ' (192.168.1.1)' })))).toBeTruthy();
+	});
+
 	it('невалидный адрес для клиентов не отправляется', async () => {
 		mount();
 		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint()), {
@@ -205,6 +255,23 @@ describe('WgServerEditor: создание', () => {
 		expect(api.setManagedServerNATMode).toHaveBeenLastCalledWith('Wireguard7', 'none');
 	});
 
+	it('WAN IP пришёл после открытия — подставляется в нетронутый адрес для клиентов', async () => {
+		const { rerender } = mount({ serverId: null, wanIP: '' });
+		const endpoint = () => screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint());
+		expect(endpoint().value).toBe('');
+		await rerender({ wanIP: '198.51.100.4' });
+		expect(endpoint().value).toBe('198.51.100.4');
+	});
+
+	it('WAN IP не определился — видимое предупреждение, пока адрес пуст', async () => {
+		mount({ serverId: null, wanIP: '', wanFailed: true });
+		expect(screen.getByText(m.servers_wg_wan_failed())).toBeTruthy();
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint()), {
+			target: { value: 'vpn.example.com' },
+		});
+		expect(screen.queryByText(m.servers_wg_wan_failed())).toBeNull();
+	});
+
 	it('AWG 3.1 без поддержки прошивки недоступен и назван причиной', async () => {
 		mount({ serverId: null });
 		await fireEvent.click(screen.getByLabelText<HTMLInputElement>(m.servers_create_gen_asc()));
@@ -223,9 +290,50 @@ describe('WgServerEditor: системный', () => {
 		expect(screen.getByText(m.servers_card_policy_unreadable())).toBeTruthy();
 	});
 
+	// I1: NAT не прочитан при открытии (в черновике заглушка «выкл»), потом
+	// SSE принёс настоящее «вкл» — правка только адреса NAT не трогает.
+	it('NAT прочитан после открытия — заглушка не отправляется', async () => {
+		setStore(snapshot({ servers: [system({ natModeKnown: false, natMode: 'none' })] }));
+		api.setWireguardServerEndpoint.mockResolvedValue(snapshot({ servers: [system({ endpoint: 'vpn.example.com' })] }));
+		const { onclose } = mount({ kind: 'system', serverId: 'Wireguard0' });
+		setStore(snapshot({ servers: [system({ natModeKnown: true, natMode: 'full' })] }));
+		await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(m.servers_wg_nat_label()).disabled).toBe(false));
+		expect(screen.getByLabelText<HTMLInputElement>(m.servers_wg_nat_label()).checked).toBe(true);
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint()), {
+			target: { value: 'vpn.example.com' },
+		});
+		await save();
+		await waitFor(() => expect(onclose).toHaveBeenCalled());
+		expect(api.setWireguardServerEndpoint).toHaveBeenCalledTimes(1);
+		expect(api.setWireguardServerNATEnabled).not.toHaveBeenCalled();
+	});
+
+	it('политика прочитана после открытия — заглушка не отправляется', async () => {
+		setStore(snapshot({ servers: [system({ policyKnown: false, policy: 'none' })] }));
+		api.setWireguardServerEndpoint.mockResolvedValue(snapshot({ servers: [system()] }));
+		const { onclose } = mount({ kind: 'system', serverId: 'Wireguard0' });
+		setStore(snapshot({ servers: [system({ policyKnown: true, policy: 'Policy0' })] }));
+		await waitFor(() => expect(screen.getByLabelText<HTMLButtonElement>(m.servers_policy_title()).disabled).toBe(false));
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint()), {
+			target: { value: 'vpn.example.com' },
+		});
+		await save();
+		await waitFor(() => expect(onclose).toHaveBeenCalled());
+		expect(api.setWireguardServerPolicy).not.toHaveBeenCalled();
+	});
+
+	it('NAT выключен — пояснение «без NAT»', async () => {
+		setStore(snapshot({ servers: [system({ natMode: 'none' })] }));
+		mount({ kind: 'system', serverId: 'Wireguard0' });
+		await fireEvent.click(
+			screen.getByRole('button', { name: m.ui_field_help_aria({ label: m.servers_wg_nat_label() }) }),
+		);
+		expect(screen.getByText(m.servers_card_nat_off_desc())).toBeTruthy();
+	});
+
 	it('NAT + sing-box — предупреждение', () => {
 		setStore(snapshot({ servers: [system()] }));
-		mount({ kind: 'system', serverId: 'Wireguard0', ingressRefs: ['iface:Wireguard0'] });
+		mount({ kind: 'system', serverId: 'Wireguard0', ingressRefs: ['iface:nwg0'] });
 		expect(screen.getByText(m.servers_card_nat_ingress_warning())).toBeTruthy();
 	});
 

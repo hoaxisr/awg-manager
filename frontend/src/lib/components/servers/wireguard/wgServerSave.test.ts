@@ -2,11 +2,13 @@
 // запросами по очереди; первая ошибка останавливает цепочку, применённое
 // не откатывается.
 import { describe, expect, it, vi } from 'vitest';
+import { m } from '$lib/i18n';
 import type { ServersSnapshot } from '$lib/stores/servers';
 import {
 	newServerDraft,
 	saveManagedServer,
 	saveSystemServer,
+	systemIngressOn,
 	type WgSaveDeps,
 	type WgServerDraft,
 	type WgSystemSaveDeps,
@@ -94,6 +96,12 @@ describe('saveManagedServer: правка', () => {
 			description: 'Офис',
 			endpoint: 'vpn.example.com',
 		});
+	});
+
+	it('пробелы вокруг адреса для клиентов — не правка', async () => {
+		const { d, calls } = deps();
+		await saveManagedServer(saved({ endpoint: 'vpn.example.com ' }), saved({ endpoint: 'vpn.example.com' }), d);
+		expect(calls).toEqual([]);
 	});
 
 	it('порядок сегментов LAN — не правка', async () => {
@@ -197,6 +205,13 @@ describe('saveManagedServer: создание', () => {
 		expect(api.setManagedServerPolicy).toHaveBeenCalledWith('Wireguard9', 'P');
 	});
 
+	it('ASC_UNVERIFIED, а сервер в списке не найден — сообщение «вероятно, создан»', async () => {
+		const { d, api } = deps({ id: null });
+		api.createManagedServer.mockRejectedValueOnce(apiError('ASC_UNVERIFIED', 'ASC не сверен'));
+		const res = await saveManagedServer(newServerDraft(51821), null, d);
+		expect(res).toMatchObject({ ok: false, id: null, error: m.servers_wg_created_not_found({ error: 'ASC не сверен' }) });
+	});
+
 	it('повтор с saved = перечитанный: create не вызывается, шлётся только оставшееся', async () => {
 		const { d, api, calls } = deps({ id: 'Wireguard7' });
 		const draft = { ...newServerDraft(51820), natMode: 'none' as const };
@@ -255,5 +270,14 @@ describe('saveSystemServer', () => {
 		const res = await saveSystemServer(saved({ endpoint: 'a.example.com', natMode: 'none', policy: 'P' }), saved(), d);
 		expect(res).toEqual({ ok: false, id: 'Wireguard0', error: 'nat', applied: ['basic'] });
 		expect(calls).toEqual(['basic']);
+	});
+});
+
+describe('systemIngressOn', () => {
+	// iface:<id> (имя NDMS) бэкенд не маршрутизирует и вычищает сам.
+	it('только по имени интерфейса ядра', () => {
+		const s = { id: 'Wireguard0', interfaceName: 'nwg0' };
+		expect(systemIngressOn(['iface:nwg0'], s)).toBe(true);
+		expect(systemIngressOn(['iface:Wireguard0'], s)).toBe(false);
 	});
 });

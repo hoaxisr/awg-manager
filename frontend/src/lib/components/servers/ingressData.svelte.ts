@@ -19,6 +19,8 @@ export class IngressData {
 	dispatcher = $state<CDNDispatcherConfig | null>(null);
 	singboxIngress = $state<string[]>([]);
 	engine = $state<'sing-box' | 'firc'>('sing-box');
+	/** singboxIngress прочитан хотя бы раз: до этого «выкл» — не данные, а пустое начальное значение. */
+	ingressLoaded = $state(false);
 	lanSegments = $state<{ value: string; label: string }[]>([]);
 	loadError = $state<Record<StatusKey, string | null>>({ xray: null, tg: null, dispatcher: null });
 
@@ -64,6 +66,7 @@ export class IngressData {
 			const s = await api.singboxRouterGetSettings();
 			this.singboxIngress = s.ingressInterfaces ?? [];
 			this.engine = s.routingEngine === 'firc' ? 'firc' : 'sing-box';
+			this.ingressLoaded = true;
 		} catch (e) {
 			notifications.error(e instanceof Error ? e.message : m.servers_page_egress_load_failed());
 		}

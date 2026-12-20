@@ -20,8 +20,9 @@
 		emptyEndpointDescription,
 		emptyEndpointPlaceholder,
 		isValidEndpointHost,
+		resolveClientEndpointHost,
 	} from '$lib/utils/endpoint';
-	import type { NatMode } from '$lib/utils/network';
+	import { formatSubnetPlaceholder, type NatMode } from '$lib/utils/network';
 	import {
 		afterCreate,
 		changedGroups,
@@ -43,9 +44,15 @@
 		serverId: string | null;
 		/** ingressInterfaces sing-box (IngressData.singboxIngress). */
 		ingressRefs: string[];
+		/** ingressRefs прочитаны; до этого переключатель sing-box закрыт. */
+		ingressLoaded: boolean;
 		engine: 'sing-box' | 'firc';
 		lanSegmentOptions: { value: string; label: string }[];
 		wanIP: string;
+		/** Запрос WAN IP страницы не удался. */
+		wanFailed: boolean;
+		/** LAN-адрес роутера — в пояснении к режимам NAT. */
+		routerIP: string;
 		/** Порты всех серверов — для подсказки свободного при создании. */
 		existingListenPorts: number[];
 		supportsAwg31: boolean;
@@ -58,9 +65,12 @@
 		kind,
 		serverId,
 		ingressRefs,
+		ingressLoaded,
 		engine,
 		lanSegmentOptions,
 		wanIP,
+		wanFailed,
+		routerIP,
 		existingListenPorts,
 		supportsAwg31,
 		setIngress,
@@ -96,22 +106,20 @@
 				: null,
 	);
 
-	// Сохранённое — из свежих данных (снимки мутаций, SSE): черновик сверяется
-	// с ними, а сами поля SSE не перетирает. fallbackSaved — пока записи нет
-	// в списке (только что создан) или она пропала из него.
-	let fallbackSaved = $state<WgServerDraft | null>(untrack(() => liveDraft));
-	const saved = $derived(liveDraft ?? fallbackSaved);
+	// Сохранённое на момент открытия, после частичного сбоя — плюс применённые
+	// группы. Оно решает, что «изменено» и что отправлять. Живые данные — только
+	// для показа: сравнение с ними отправило бы нетронутую группу со значением
+	// из черновика, т. е. откатило бы чужую правку или прочитанное позже.
+	let baseline = $state<WgServerDraft | null>(untrack(() => liveDraft));
 
-	const initial = untrack(
-		() => saved ?? newServerDraft(suggestListenPort(existingListenPorts), wanIP),
-	);
+	const initial = untrack(() => baseline ?? newServerDraft(suggestListenPort(existingListenPorts)));
 	let draft = $state<WgServerDraft>({ ...initial, lanSegments: [...initial.lanSegments] });
-	// Образец «без правок» для окна создания; подсказка адреса двигает и его.
+	// Образец «без правок» для окна создания; подсказки адреса и WAN двигают и его.
 	let createDefaults = $state<WgServerDraft>(initial);
 
 	const dirty = $derived(
-		saved
-			? changedGroups(draft, saved).length > 0
+		baseline
+			? changedGroups(draft, baseline).length > 0
 			: changedGroups(draft, createDefaults).length > 0 || draft.generateAsc || draft.awg31,
 	);
 
@@ -122,6 +130,39 @@
 
 	const natKnown = $derived(kind === 'managed' || (systemLive?.natModeKnown ?? true));
 	const policyKnown = $derived(kind === 'managed' || (systemLive?.policyKnown ?? true));
+
+	// Поля, закрытые до чтения (NAT и политика системного, sing-box до загрузки
+	// настроек), пользователь тронуть не мог: прочитанное значение становится
+	// и черновиком, и сохранённым — иначе в черновике осталась бы заглушка.
+	let natWasKnown = $state(untrack(() => natKnown));
+	let policyWasKnown = $state(untrack(() => policyKnown));
+	let ingressWasLoaded = $state(untrack(() => ingressLoaded));
+	$effect(() => {
+		const live = liveDraft;
+		if (!live || !baseline) return;
+		if (!natWasKnown && natKnown) {
+			draft.natMode = baseline.natMode = live.natMode;
+			natWasKnown = true;
+		}
+		if (!policyWasKnown && policyKnown) {
+			draft.policy = baseline.policy = live.policy;
+			policyWasKnown = true;
+		}
+		if (!ingressWasLoaded && ingressLoaded) {
+			draft.ingress = baseline.ingress = live.ingress;
+			ingressWasLoaded = true;
+		}
+	});
+
+	// Новый сервер: endpoint заполняется WAN IP, когда тот пришёл, если поле не трогали.
+	$effect(() => {
+		const ip = wanIP;
+		untrack(() => {
+			if (!creating || !ip || draft.endpoint !== createDefaults.endpoint) return;
+			draft.endpoint = ip;
+			createDefaults = { ...createDefaults, endpoint: ip };
+		});
+	});
 
 	onMount(() => {
 		void api
@@ -149,7 +190,7 @@
 	// Политика, которой больше нет на роутере, остаётся видимой — иначе поле
 	// молча показало бы «по умолчанию».
 	const policyOptions = $derived.by<DropdownOption[]>(() => {
-		const p = saved?.policy ?? 'none';
+		const p = liveDraft?.policy ?? baseline?.policy ?? 'none';
 		const orphan =
 			p !== 'none' && p !== 'permit' && p !== 'deny' && !policies.some((o) => o.id === p) ? p : null;
 		return [
@@ -171,9 +212,25 @@
 	const keenDns = $derived(systemLive?.keenDnsDomain ?? '');
 	const natOn = $derived(draft.natMode !== 'none');
 
+	// Имя интерфейса ядра системного сервера — с момента открытия. id (имя NDMS)
+	// в ingressInterfaces писать нельзя: такую запись бэкенд не маршрутизирует.
+	const systemIface = untrack(() => systemLive?.interfaceName ?? null);
+
 	function ingressRef(sid: string): string {
-		return kind === 'managed' ? managedIngressRef(sid) : systemIngressRef(systemLive?.interfaceName ?? sid);
+		if (kind === 'managed') return managedIngressRef(sid);
+		if (!systemIface) throw new Error(m.servers_wg_server_gone());
+		return systemIngressRef(systemIface);
 	}
+
+	const subnet = $derived(formatSubnetPlaceholder(draft.address, draft.mask));
+	const natHelp = $derived(
+		[
+			m.servers_wg_nat_help_full({ wan: wanIP ? ` (${wanIP})` : '', router: routerIP ? ` (${routerIP})` : '' }),
+			m.servers_wg_nat_help_internet({ wan: wanIP ? ` (${wanIP})` : '', subnet }),
+			m.servers_wg_nat_help_none({ subnet }),
+		].join(' '),
+	);
+	const endpointUnknown = $derived(wanFailed && !resolveClientEndpointHost(draft.endpoint, keenDns, ''));
 
 	async function save(): Promise<void> {
 		saveError = '';
@@ -181,7 +238,7 @@
 		if (endpointError || busy) return;
 		busy = true;
 		const current = $state.snapshot(draft) as WgServerDraft;
-		const base = saved;
+		const base = baseline;
 		const common = {
 			apply: (s: Parameters<typeof servers.applyMutationResponse>[0]) => servers.applyMutationResponse(s),
 			setIngress: (sid: string, on: boolean) => setIngress(ingressRef(sid), on),
@@ -204,12 +261,12 @@
 				return;
 			}
 			if (res.id) {
-				fallbackSaved = withApplied(base ?? afterCreate(current), current, res.applied);
+				baseline = withApplied(base ?? afterCreate(current), current, res.applied);
 				id = res.id;
 			}
 			const error = res.error;
 			saveError = () => m.servers_wg_save_partial({ error });
-			// Перечитать: сохранённое сверится с тем, что реально на роутере.
+			// Перечитать: разделы покажут то, что реально на роутере.
 			servers.invalidate();
 		} finally {
 			busy = false;
@@ -267,6 +324,9 @@
 		fullWidth
 		bind:value={draft.endpoint}
 	/>
+	{#if endpointUnknown}
+		<p class="field-callout-warn">{m.servers_wg_wan_failed()}</p>
+	{/if}
 	{#if creating}
 		<Toggle
 			label={m.servers_create_gen_asc()}
@@ -303,6 +363,7 @@
 	{#if kind === 'managed'}
 		<RadioGroup
 			label={m.servers_wg_nat_mode()}
+			help={natHelp}
 			name="wg-srv-nat-{id ?? 'new'}"
 			value={draft.natMode}
 			options={natOptions}
@@ -328,7 +389,7 @@
 	{:else}
 		<Toggle
 			label={m.servers_wg_nat_label()}
-			help={m.servers_card_nat_on_desc()}
+			help={natOn ? m.servers_card_nat_on_desc() : m.servers_card_nat_off_desc()}
 			checked={natOn}
 			disabled={!natKnown}
 			onchange={(v) => (draft.natMode = v ? 'full' : 'none')}
@@ -358,7 +419,9 @@
 		<Toggle
 			label={m.servers_wg_ingress_label()}
 			help={m.servers_card_ingress_desc()}
+			hint={ingressLoaded ? '' : m.servers_wg_ingress_unread()}
 			checked={draft.ingress}
+			disabled={!ingressLoaded}
 			onchange={(v) => (draft.ingress = v)}
 		/>
 	{/if}

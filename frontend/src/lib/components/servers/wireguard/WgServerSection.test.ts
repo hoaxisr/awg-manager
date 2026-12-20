@@ -66,18 +66,24 @@ function system(over: Partial<WireguardServer> = {}): WireguardServer {
 const up: ManagedServerStats = { status: 'up', peers: [] };
 const down: ManagedServerStats = { status: 'down', peers: [] };
 
-function mountManaged(stats: ManagedServerStats | null = up, server = managed()) {
+const common = {
+	wanIP: '203.0.113.7',
+	wanFailed: false,
+	routerIP: '192.168.1.1',
+	lanSegmentOptions: [{ value: 'Home', label: 'Домашняя сеть' }],
+};
+
+function mountManaged(stats: ManagedServerStats | null = up, server = managed(), over: Record<string, unknown> = {}) {
 	const onconfigure = vi.fn();
-	render(WgServerSection, {
-		props: { kind: 'managed', server, stats, wanIP: '203.0.113.7', routerIP: '192.168.1.1', onconfigure },
-	});
-	return { onconfigure };
+	const props = { kind: 'managed' as const, server, stats, ...common, onconfigure, ...over };
+	const view = render(WgServerSection, { props });
+	return { onconfigure, rerender: (next: Record<string, unknown>) => view.rerender({ ...props, ...next }) };
 }
 
 function mountSystem(server = system(), onunmark = vi.fn()) {
 	const onconfigure = vi.fn();
 	render(WgServerSection, {
-		props: { kind: 'system', server, wanIP: '203.0.113.7', routerIP: '192.168.1.1', onconfigure, onunmark },
+		props: { kind: 'system', server, ...common, onconfigure, onunmark },
 	});
 	return { onconfigure, onunmark };
 }
@@ -119,7 +125,7 @@ describe('WgServerSection: managed', () => {
 		expect(screen.getByText(m.servers_wg_row_endpoint())).toBeTruthy();
 		expect(screen.getByText('vpn.example.com:51820')).toBeTruthy();
 		expect(screen.getByText(m.servers_wg_row_egress())).toBeTruthy();
-		expect(screen.getByText(`${m.servers_wg_egress_full()} · ${m.servers_wg_egress_segments({ list: 'Home' })}`)).toBeTruthy();
+		expect(screen.getByText(`${m.servers_wg_egress_full()} · ${m.servers_wg_egress_segments({ list: 'Домашняя сеть' })}`)).toBeTruthy();
 		expect(screen.getByText(m.servers_policy_title())).toBeTruthy();
 		expect(screen.getByText('Policy0')).toBeTruthy();
 		expect(screen.getByText(m.tunnel_detail_tab_obfuscation(), { selector: '.kv-label' })).toBeTruthy();
@@ -129,6 +135,21 @@ describe('WgServerSection: managed', () => {
 	it('адрес для клиентов без endpoint — WAN IP страницы', () => {
 		mountManaged(up, managed({ endpoint: '' }));
 		expect(screen.getByText('203.0.113.7:51820')).toBeTruthy();
+	});
+
+	it('WAN IP не определился и endpoint пуст — «—» и пояснение, без «:порт»', () => {
+		mountManaged(up, managed({ endpoint: '' }), { wanIP: '', wanFailed: true });
+		expect(screen.getByText(m.servers_wg_wan_failed_short())).toBeTruthy();
+		expect(screen.queryByText(':51820')).toBeNull();
+	});
+
+	// I2: каждое событие servers приносит новый объект сервера; ASC — запрос к NDMS.
+	it('сводка обфускации не перечитывается на каждое обновление сервера', async () => {
+		const { rerender } = mountManaged();
+		await waitFor(() => expect(api.getManagedServerASC).toHaveBeenCalledTimes(1));
+		await rerender({ server: managed({ peers: [] }), stats: { status: 'up', peers: [] } });
+		await rerender({ server: managed({ policy: 'Policy1' }) });
+		expect(api.getManagedServerASC).toHaveBeenCalledTimes(1);
 	});
 
 	it('ссылки «Настроить · Обфускация · Перезапустить · Удалить»', async () => {
@@ -185,6 +206,22 @@ describe('WgServerSection: системный', () => {
 		const { onunmark } = mountSystem(system({ id: 'Wireguard3', builtIn: false, description: 'Мой' }));
 		await fireEvent.click(link(m.servers_wg_unmark())!);
 		expect(onunmark).toHaveBeenCalledWith('Wireguard3');
+	});
+
+	it('клиент без ключей у встроенного сервера — генератор по ключу, а не «недоступно»', async () => {
+		api.getServerConfig.mockResolvedValue({
+			publicKey: 'S=', listenPort: 41495, mtu: 1420, address: '172.16.6.1',
+			peers: [{ publicKey: 'P=', description: 'phone', presharedKey: '', allowedIPs: [], address: '172.16.6.2' }],
+		});
+		api.getASCParams.mockResolvedValue(null);
+		const peer = {
+			publicKey: 'P=', description: 'phone', endpoint: '', rxBytes: 0, txBytes: 0,
+			lastHandshake: '', online: false, enabled: true, allowedIPs: ['172.16.6.2/32'],
+		};
+		mountSystem(system({ peers: [peer] }));
+		await fireEvent.click(screen.getAllByTitle(m.servers_peer_row_download_conf({ name: 'phone' }))[0]);
+		await waitFor(() => expect(api.getServerConfig).toHaveBeenCalledWith('Wireguard0'));
+		expect(await screen.findByText(m.servers_confgen_title({ peer: 'phone' }))).toBeTruthy();
 	});
 
 	it('NAT не прочитан — строка говорит «неизвестно», а не «без NAT»', () => {

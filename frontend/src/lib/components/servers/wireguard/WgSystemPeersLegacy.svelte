@@ -20,13 +20,12 @@
 
 	interface Props {
 		server: WireguardServer;
-		isMarked: boolean;
 		routerIP: string;
-		/** Клиент без сохранённых ключей у помеченного сервера — генератор по ключу. */
+		/** Клиент без сохранённых ключей — генератор по ключу. */
 		onconfgen: (publicKey: string) => void;
 	}
 
-	let { server, isMarked, routerIP, onconfgen }: Props = $props();
+	let { server, routerIP, onconfgen }: Props = $props();
 
 	let addPeerOpen = $state(false);
 	let editPeerOpen = $state(false);
@@ -154,13 +153,10 @@
 			confModalOpen = true;
 			return;
 		}
-		if (isMarked) {
-			// Ключей нет (клиент создан в веб-интерфейсе Keenetic) — генератор
-			// собирает .conf по вручную введённому приватному ключу.
-			onconfgen(peer.publicKey);
-			return;
-		}
-		notifications.warning(m.servers_card_conf_unavailable());
+		// Ключей нет (клиент создан в веб-интерфейсе Keenetic) — генератор
+		// собирает .conf по вручную введённому приватному ключу. Как и ссылка
+		// раздела «Конфигурация по ключу» — у любого системного сервера.
+		onconfgen(peer.publicKey);
 	}
 </script>
 

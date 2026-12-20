@@ -28,6 +28,10 @@
 	interface Common {
 		/** WAN IP роутера — запрашивается страницей один раз. */
 		wanIP: string;
+		/** Запрос WAN IP не удался. */
+		wanFailed: boolean;
+		/** Сегменты LAN: имя → подпись. */
+		lanSegmentOptions: { value: string; label: string }[];
 		routerIP: string;
 		onconfigure: () => void;
 	}
@@ -84,7 +88,9 @@
 				: mode === 'internet-only'
 					? m.servers_wg_egress_internet()
 					: m.servers_wg_egress_none();
-		const segs = managed.lanSegments ?? [];
+		const segs = (managed.lanSegments ?? []).map(
+			(name) => props.lanSegmentOptions.find((o) => o.value === name)?.label || name,
+		);
 		return segs.length ? `${nat} · ${m.servers_wg_egress_segments({ list: segs.join(', ') })}` : nat;
 	});
 
@@ -95,9 +101,12 @@
 	});
 
 	// Сводка обфускации — только у managed.
+	// Ключ — имя интерфейса (строка): каждое событие servers приносит новый
+	// объект сервера, а чтение ASC — запрос к NDMS.
 	let asc = $state<ASCParams | null>(null);
+	const ascId = $derived(managed?.interfaceName ?? null);
 	$effect(() => {
-		const id = managed?.interfaceName;
+		const id = ascId;
 		if (!id) return;
 		let cancelled = false;
 		api.getManagedServerASC(id)
@@ -211,7 +220,7 @@
 		<span class="kv-label">{m.servers_wg_row_endpoint()}</span>
 		<span class="kv-value kv-mono">
 			{#if !clientHost}
-				—
+				—{#if props.wanFailed}<span class="kv-muted">{m.servers_wg_wan_failed_short()}</span>{/if}
 			{:else if keenDns && clientHost === keenDns}
 				<a href="https://{keenDns}" target="_blank" rel="noopener noreferrer">{formatHostPort(clientHost, port)}</a>
 			{:else}
@@ -278,7 +287,7 @@
 	{#if managed}
 		<WgManagedPeersLegacy server={managed} {stats} routerIP={props.routerIP} />
 	{:else if system}
-		<WgSystemPeersLegacy server={system} {isMarked} routerIP={props.routerIP} onconfgen={(k) => openConfGen(k)} />
+		<WgSystemPeersLegacy server={system} routerIP={props.routerIP} onconfgen={(k) => openConfGen(k)} />
 	{/if}
 </section>
 
@@ -300,7 +309,7 @@
 		peer={gen.peer}
 		peers={gen.choose ? gen.config.peers : undefined}
 		ascParams={gen.asc}
-		wanIP={props.wanIP}
+		endpointHost={clientHost}
 		routerIP={props.routerIP}
 		onclose={() => (gen = null)}
 	/>

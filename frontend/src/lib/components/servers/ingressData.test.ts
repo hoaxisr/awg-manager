@@ -51,6 +51,16 @@ describe('IngressData', () => {
 		expect(d.lanSegments).toEqual([{ value: 'Bridge0', label: 'Home' }]);
 	});
 
+	it('ingressLoaded — только после успешного чтения настроек входящих', async () => {
+		const d = new IngressData();
+		expect(d.ingressLoaded).toBe(false);
+		api.singboxRouterGetSettings.mockRejectedValueOnce(new Error('boom'));
+		await d.loadIngressSettings();
+		expect(d.ingressLoaded).toBe(false);
+		await d.loadIngressSettings();
+		expect(d.ingressLoaded).toBe(true);
+	});
+
 	it('ошибка загрузки — в loadError своего ключа, успех её снимает', async () => {
 		const d = new IngressData();
 		api.getTgWebProxyStatus.mockRejectedValueOnce(new Error('boom'));

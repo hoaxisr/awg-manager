@@ -6,7 +6,6 @@
 	import { theme } from '$lib/stores/theme';
 	import { locale, m } from '$lib/i18n';
 	import { serviceLetterIcons } from '$lib/stores/serviceLetterIcons';
-	import { showSummary } from '$lib/stores/showSummary';
 	import { auth, isAuthenticated, isLoading } from '$lib/stores/auth';
 	import { notifications } from '$lib/stores/notifications';
 	import { api } from '$lib/api/client';
@@ -325,7 +324,6 @@
 	onMount(async () => {
 		theme.init();
 		serviceLetterIcons.init();
-		showSummary.init();
 		await auth.checkStatus();
 	});
 

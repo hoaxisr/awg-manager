@@ -1,7 +1,7 @@
 // Раздел «Серверы»: четыре страницы вместо одной с рельсом. Голый /servers —
 // на WireGuard; у каждой страницы скелетон, пока данных нет, и EmptyState на ошибке.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { isRedirect } from '@sveltejs/kit';
 import { tick, type Component } from 'svelte';
 import { invalidateResource } from '$lib/stores/storeRegistry';
@@ -103,11 +103,14 @@ describe('WireGuard', () => {
 		expect(skeleton(container)).toBeNull();
 	});
 
-	it('серверов нет — пустое состояние (кнопка «Добавить сервер» — в шапке)', () => {
+	it('серверов нет — плашка с «Добавить сервер», кнопка открывает окно создания', async () => {
 		serversState({ status: 'fresh', data: { servers: [], managed: [], managedStats: {} } });
 		render(Wireguard);
-		expect(screen.getByText(m.servers_page_empty_title())).toBeTruthy();
-		expect(screen.getByText(m.servers_page_empty_desc())).toBeTruthy();
+		const plate = screen.getByText(m.servers_page_empty_title()).closest<HTMLElement>('.kv-plate')!;
+		expect(plate).not.toBeNull();
+		expect(within(plate).getByText(m.servers_page_empty_desc())).toBeTruthy();
+		await fireEvent.click(within(plate).getByRole('button', { name: m.servers_page_add() }));
+		expect(await screen.findByText(m.servers_wg_editor_create_title())).toBeTruthy();
 	});
 
 	it('дубликат id системного сервера не роняет страницу', () => {
@@ -196,8 +199,8 @@ describe('WireGuard', () => {
 		expect(await screen.findByText(m.servers_drift_detected({ count: 1 }))).toBeTruthy();
 	});
 
-	it('«Добавить сервер» открывает окно создания', async () => {
-		serversState({ status: 'fresh', data: { servers: [], managed: [], managedStats: {} } });
+	it('«Добавить сервер» в шапке открывает окно создания', async () => {
+		serversState({ status: 'fresh', data: { servers: [], managed: [home], managedStats: {} } });
 		render(Wireguard);
 		await fireEvent.click(screen.getByRole('button', { name: m.servers_page_add() }));
 		expect(await screen.findByText(m.servers_wg_editor_create_title())).toBeTruthy();

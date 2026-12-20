@@ -10,7 +10,8 @@
 		serverConfig: WireguardServerConfig;
 		peer: WireguardServerPeerConfig;
 		ascParams: ASCParams | null;
-		wanIP: string;
+		/** Хост для Endpoint (адрес для клиентов сервера, KeenDNS или WAN IP); пусто — неизвестен. */
+		endpointHost: string;
 		/**
 		 * LAN-адрес роутера — тот же дефолт DNS, что подставляет бэкенд (#933).
 		 * Пусто — строки DNS в файле не будет: подставлять адрес сервера
@@ -22,7 +23,7 @@
 		onclose: () => void;
 	}
 
-	let { open = $bindable(false), serverConfig, peer: initialPeer, ascParams, wanIP, routerIP = '', peers, onclose }: Props = $props();
+	let { open = $bindable(false), serverConfig, peer: initialPeer, ascParams, endpointHost, routerIP = '', peers, onclose }: Props = $props();
 
 	let privateKey = $state('');
 	let selectedKey = $state(untrack(() => initialPeer.publicKey));
@@ -71,7 +72,7 @@
 			lines.push(`PresharedKey = ${peer.presharedKey}`);
 		}
 		lines.push(`AllowedIPs = 0.0.0.0/0, ::/0`);
-		lines.push(`Endpoint = ${wanIP}:${serverConfig.listenPort}`);
+		lines.push(`Endpoint = ${endpointHost}:${serverConfig.listenPort}`);
 		lines.push(`PersistentKeepalive = 25`);
 
 		return lines.join('\n') + '\n';
@@ -88,7 +89,8 @@
 		URL.revokeObjectURL(url);
 	}
 
-	let preview = $derived(privateKey ? generateConf() : '');
+	// Без хоста строка Endpoint была бы «:порт» — такой .conf не нужен.
+	let preview = $derived(privateKey && endpointHost ? generateConf() : '');
 </script>
 
 <Modal {open} title={m.servers_confgen_title({ peer: peer.description || m.servers_confgen_peer_fallback() })} size="lg" {onclose}>
@@ -99,7 +101,11 @@
 				value={selectedKey}
 				options={peers.map((p) => ({ value: p.publicKey, label: p.description ? `${p.description} — ${p.address}` : p.address }))}
 				fullWidth
-				onchange={(v) => (selectedKey = v)}
+				onchange={(v) => {
+					// Ключ одного клиента не должен попасть в .conf другого.
+					if (v !== selectedKey) privateKey = '';
+					selectedKey = v;
+				}}
 			/>
 		{/if}
 		<div class="form-field">
@@ -116,6 +122,9 @@
 			<p class="form-hint">{m.servers_confgen_private_key_hint()}</p>
 		</div>
 
+		{#if !endpointHost}
+			<p class="field-callout-warn">{m.servers_wg_confgen_no_endpoint()}</p>
+		{/if}
 		<div class="conf-info">
 			<div class="info-row">
 				<span class="info-label">{m.servers_confgen_client_address()}</span>
@@ -123,7 +132,7 @@
 			</div>
 			<div class="info-row">
 				<span class="info-label">Endpoint</span>
-				<span class="info-value">{wanIP}:{serverConfig.listenPort}</span>
+				<span class="info-value">{endpointHost ? `${endpointHost}:${serverConfig.listenPort}` : '—'}</span>
 			</div>
 			<div class="info-row">
 				<span class="info-label">MTU</span>
@@ -151,7 +160,7 @@
 
 	{#snippet actions()}
 		<Button variant="secondary" size="md" onclick={onclose}>{m.common_cancel()}</Button>
-		<Button variant="primary" size="md" onclick={download} disabled={!privateKey.trim()}>
+		<Button variant="primary" size="md" onclick={download} disabled={!privateKey.trim() || !endpointHost}>
 			{m.servers_confgen_download()}
 		</Button>
 	{/snippet}

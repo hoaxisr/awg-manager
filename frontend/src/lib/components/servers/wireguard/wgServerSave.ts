@@ -2,6 +2,7 @@
 // бэкенд не умеет «всё разом», поэтому изменённые группы уходят
 // существующими запросами по очереди. Первая ошибка останавливает цепочку;
 // уже применённое не откатывается — окно перечитывает данные и сверяет черновик.
+import { m } from '$lib/i18n';
 import type { api as apiClient } from '$lib/api/client';
 import type { ServersSnapshot } from '$lib/stores/servers';
 import type { ManagedServer, WireguardServer } from '$lib/types';
@@ -128,7 +129,7 @@ export function changedGroups(draft: WgServerDraft, saved: WgServerDraft): WgSav
 			draft.mask !== saved.mask ||
 			draft.listenPort !== saved.listenPort ||
 			draft.mtu !== saved.mtu ||
-			draft.endpoint !== saved.endpoint,
+			draft.endpoint.trim() !== saved.endpoint.trim(),
 		nat: draft.natMode !== saved.natMode,
 		lan: !sameSet(draft.lanSegments, saved.lanSegments),
 		policy: draft.policy !== saved.policy,
@@ -177,7 +178,7 @@ export async function saveManagedServer(
 				mask: draft.mask,
 				listenPort: draft.listenPort,
 				description: draft.description || undefined,
-				endpoint: draft.endpoint || undefined,
+				endpoint: draft.endpoint.trim() || undefined,
 				mtu: draft.mtu,
 				generateAsc: draft.generateAsc,
 				// Сервер 3.1 создаётся только со сгенерированным ASC — бэкенд иное отвергает.
@@ -197,7 +198,8 @@ export async function saveManagedServer(
 			} catch {
 				id = null;
 			}
-			if (!id) return { ok: false, id: null, error: warning, applied };
+			// Не нашли — повтор упёрся бы в занятые адрес/порт: сказать прямо.
+			if (!id) return { ok: false, id: null, error: m.servers_wg_created_not_found({ error: warning }), applied };
 		}
 		applied.push('basic');
 		base = afterCreate(draft);
@@ -215,7 +217,7 @@ export async function saveManagedServer(
 					listenPort: draft.listenPort,
 				};
 				if (draft.description !== prev.description) req.description = draft.description;
-				if (draft.endpoint !== prev.endpoint) req.endpoint = draft.endpoint;
+				if (draft.endpoint.trim() !== prev.endpoint.trim()) req.endpoint = draft.endpoint.trim();
 				// MTU — всегда: бэкенд применяет его идемпотентно и догоняет старые серверы.
 				req.mtu = draft.mtu;
 				apply(await api.updateManagedServer(serverId, req));
@@ -264,9 +266,13 @@ export function withApplied(base: WgServerDraft, draft: WgServerDraft, applied: 
 export const managedIngressRef = (iface: string) => `managed:${iface}`;
 export const systemIngressRef = (iface: string) => `iface:${iface}`;
 
-/** Системный — и по старой записи с id вместо имени интерфейса. */
-export function systemIngressOn(refs: string[], s: Pick<WireguardServer, 'id' | 'interfaceName'>): boolean {
-	return refs.includes(systemIngressRef(s.interfaceName)) || refs.includes(systemIngressRef(s.id));
+/**
+ * Только по имени интерфейса ядра: `iface:<id>` (имя NDMS) бэкенд не
+ * маршрутизирует и сам вычищает (healIngressRefs) — показывать его
+ * «включённым» значило бы врать.
+ */
+export function systemIngressOn(refs: string[], s: Pick<WireguardServer, 'interfaceName'>): boolean {
+	return refs.includes(systemIngressRef(s.interfaceName));
 }
 
 export async function saveSystemServer(
@@ -277,7 +283,7 @@ export async function saveSystemServer(
 	const { api, apply, id } = deps;
 	const groups = changedGroups(draft, saved).filter(
 		(g) =>
-			(g === 'basic' && draft.endpoint !== saved.endpoint) ||
+			(g === 'basic' && draft.endpoint.trim() !== saved.endpoint.trim()) ||
 			(g === 'nat' && deps.natKnown) ||
 			(g === 'policy' && deps.policyKnown) ||
 			g === 'ingress',
