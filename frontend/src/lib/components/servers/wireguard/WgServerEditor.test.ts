@@ -129,6 +129,15 @@ describe('WgServerEditor: managed', () => {
 		expect(onclose).not.toHaveBeenCalled();
 	});
 
+	it('порт 0 — ошибка диапазона видна, запроса нет', async () => {
+		const { onclose } = mount();
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.tunnels_card_port()), { target: { value: '0' } });
+		expect(screen.getByText(m.servers_port_range({ min: '1', max: '65535' }))).toBeTruthy();
+		await save();
+		expect(api.updateManagedServer).not.toHaveBeenCalled();
+		expect(onclose).not.toHaveBeenCalled();
+	});
+
 	it('частичный сбой: окно открыто, сообщение видно, применённое при повторе не шлётся', async () => {
 		// Порт применился (снимок с новым портом), NAT упал.
 		api.updateManagedServer.mockResolvedValue(snapshot({ managed: [managed({ listenPort: 51830 })] }));

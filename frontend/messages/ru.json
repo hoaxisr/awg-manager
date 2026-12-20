@@ -7215,6 +7215,7 @@
 	"servers_wizard_checks_cat_http_origin_any": "Маршрут диспетчера / служба",
 	"servers_ext_wiz_s3_direct_port_dispatcher": "Порт {port} занят диспетчером внешнего доступа",
 	"servers_port_required": "Укажите порт",
+	"servers_port_range": "Порт — от {min} до {max}",
 	"servers_ext_wiz_recovery_service": "{service} требует восстановления: правки недоступны до сброса на странице сервиса.",
 	"servers_ext_published_reality_load_error": "Reality: не удалось загрузить данные",
 	"servers_ext_page_desc": "Как сервисы роутера видны из интернета: доменное имя KeenDNS и опубликованные точки входа VLESS и Telegram.",

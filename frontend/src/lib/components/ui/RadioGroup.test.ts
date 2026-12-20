@@ -30,6 +30,9 @@ describe('RadioGroup', () => {
 		});
 		const hint = screen.getByRole('button', { name: (n) => n.includes('Alpha') });
 		expect(hint.closest('label')).toBeNull();
+		const alpha = screen.getByLabelText<HTMLInputElement>('Alpha');
+		expect(document.getElementById(alpha.getAttribute('aria-describedby') ?? '')?.textContent).toBe('About alpha');
+		expect(screen.getByLabelText('Beta').hasAttribute('aria-describedby')).toBe(false);
 		expect(screen.queryByRole('button', { name: (n) => n.includes('Beta') })).toBeNull();
 	});
 

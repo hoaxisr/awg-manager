@@ -359,4 +359,35 @@ describe('ExternalAccessWizard', () => {
 		await fireEvent.click(screen.getByText(m.servers_ext_wiz_s2_reality_also()));
 		await waitFor(() => expect(toggle.checked).toBe(true));
 	});
+
+	it('публичный порт 0 — ошибка диапазона; свёрнутый блок — причина под переключателем', async () => {
+		render(ExternalAccessWizard, { props: { open: true, initialKind: 'xray', onclose: vi.fn(), initialInput: xrayInput() } });
+		await next();
+		await next();
+		await settled();
+		const toggle = screen.getByRole('button', { name: m.servers_ext_wiz_s3_advanced() });
+		await fireEvent.click(toggle);
+		const port = screen.getByLabelText<HTMLInputElement>(m.servers_ext_wiz_s3_public_port());
+		await fireEvent.input(port, { target: { value: '0' } });
+		expect(screen.getByText(m.servers_port_range({ min: '1', max: '65535' }))).toBeTruthy();
+		await fireEvent.input(port, { target: { value: '' } });
+		await fireEvent.click(toggle);
+		expect(screen.getByRole('alert').textContent).toContain(m.servers_port_required());
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+	});
+
+	it('MTProto на порту диспетчера — текст про диспетчер (поле видно)', async () => {
+		mount(tgConfig({ direct_port: 9009 }));
+		await next();
+		await next();
+		expect(await screen.findByText(m.servers_ext_wiz_s3_direct_port_dispatcher({ port: 9009 }))).toBeTruthy();
+	});
+
+	it('MTProto на порту диспетчера, блок свёрнут — тот же текст под переключателем', async () => {
+		mount(tgConfig({ scenario: 'dual', public_hostname: 'tg.example.com', direct_port: 9009 }));
+		await next();
+		await next();
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain(m.servers_ext_wiz_s3_direct_port_dispatcher({ port: 9009 }));
+	});
 });

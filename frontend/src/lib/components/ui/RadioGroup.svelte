@@ -24,6 +24,7 @@
 	let { label, help = '', name, value, options, disabled = false, controlled = false, onchange }: Props = $props();
 
 	const labelId = $props.id();
+	const helpId = (v: T) => `${labelId}-help-${v}`;
 	let root = $state<HTMLDivElement | null>(null);
 
 	function pick(v: T): void {
@@ -45,6 +46,7 @@
 			value={o.value}
 			checked={value === o.value}
 			disabled={disabled || o.disabled}
+			aria-describedby={o.help ? helpId(o.value) : undefined}
 			onchange={() => pick(o.value)}
 		/>
 		{o.label}
@@ -62,6 +64,8 @@
 			<span class="radio-item">
 				{@render option(o)}
 				<FieldHint text={o.help} ariaLabel={m.ui_field_help_aria({ label: o.label })} />
+				<!-- Описание варианта для экранного чтеца: подсказка «?» рисует текст, только пока открыта. -->
+				<span id={helpId(o.value)} hidden>{o.help}</span>
 			</span>
 		{:else}
 			{@render option(o)}

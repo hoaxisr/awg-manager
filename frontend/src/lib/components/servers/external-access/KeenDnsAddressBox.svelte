@@ -98,7 +98,7 @@
 					oninput={() => onsync()}
 					placeholder="connect"
 				>
-					{#snippet suffix()}.{keendnsInfo?.domain}{/snippet}
+					{#snippet suffix()}<span class="kd-suffix" title=".{keendnsInfo?.domain}">.{keendnsInfo?.domain}</span>{/snippet}
 				</Input>
 
 				{#if !validation.error && !labelConflict}
@@ -185,11 +185,19 @@
 		color: var(--color-accent);
 	}
 
-	/* Длинный базовый домен: суффикс поля переносится, а не выталкивает поле за окно. */
+	/* Длинный базовый домен: суффикс в одну строку внутри поля 40px, лишнее —
+	   многоточием (полностью — в title и в строке «Базовый домен» выше). */
 	.keendns-creator :global(.affix.suffix) {
 		flex: 0 1 auto;
 		min-width: 0;
-		overflow-wrap: anywhere;
+		max-width: 60%;
+	}
+
+	.kd-suffix {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		font-family: var(--font-mono);
 	}
 

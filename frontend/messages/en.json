@@ -6959,6 +6959,7 @@
 	"servers_wizard_checks_cat_http_origin_any": "Dispatcher route / service",
 	"servers_ext_wiz_s3_direct_port_dispatcher": "Port {port} is used by the external access dispatcher",
 	"servers_port_required": "Enter a port",
+	"servers_port_range": "Port must be {min}–{max}",
 	"servers_ext_wiz_recovery_service": "{service} needs recovery: changes are blocked until a reset on the service page.",
 	"servers_ext_published_reality_load_error": "Reality: could not load data",
 	"servers_ext_page_desc": "How the router's services are seen from the internet: the KeenDNS domain name and the published VLESS and Telegram entry points.",

@@ -1,8 +1,9 @@
 <script lang="ts">
 	// Поле порта редакторов «Серверов». Держит текст ввода, а не число:
 	// ui/Input отдаёт строку, и число из очищенного поля (0) вернулось бы в поле
-	// «0». Здесь очищенное поле остаётся пустым, наружу уходит 0 и (для
-	// обязательного порта) видна ошибка; редактор с портом 0 запрос не шлёт.
+	// «0». Здесь очищенное поле остаётся пустым, наружу уходит 0. Ошибка — по
+	// числу: пусто — «Укажите порт» (если обязателен), 0 и вне min–max —
+	// диапазон; редактор с таким портом запрос не шлёт.
 	import { untrack } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { Input } from '$lib/components/ui';
@@ -54,7 +55,12 @@
 		value = emitted;
 	}
 
-	const shownError = $derived(error || (required && !text.trim() ? m.servers_port_required() : undefined));
+	const ownError = $derived.by(() => {
+		if (!text.trim()) return required ? m.servers_port_required() : undefined;
+		const n = value ?? 0;
+		return Number.isInteger(n) && n >= Number(min) && n <= Number(max) ? undefined : m.servers_port_range({ min, max });
+	});
+	const shownError = $derived(error || ownError);
 </script>
 
 <Input

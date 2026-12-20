@@ -337,7 +337,12 @@
 						fullWidth
 					/>
 					<!-- Пустой порт источника — порт диспетчера (так решает бэкенд). -->
-					<PortField label={m.servers_wizard_result_param_port()} required={false} bind:value={draft.originPort} />
+					<PortField
+						label={m.servers_wizard_result_param_port()}
+						required={false}
+						placeholder={String(draft.dispatcherPort)}
+						bind:value={draft.originPort}
+					/>
 				</div>
 			{/snippet}
 		</KeenDnsAddressBox>
@@ -434,9 +439,15 @@
 		{/if}
 		<span>{m.servers_ext_wiz_s3_advanced()}</span>
 	</button>
+	<!-- Поля свёрнутого блока не видны — причина, по которой «Далее» закрыта, здесь. -->
 	{#if !showAdvancedAddresses && wantTgDirect && isDirectPortInvalid}
 		<span class="field-error" role="alert">
-			{m.servers_ext_wiz_s3_direct_port()} {m.servers_ext_wiz_s3_direct_port_invalid()}
+			{m.servers_ext_wiz_s3_direct_port()}: {directPortError}
+		</span>
+	{/if}
+	{#if !showAdvancedAddresses && wantXray && !isRealityOnly && !draft.publicPort}
+		<span class="field-error" role="alert">
+			{m.servers_ext_wiz_s3_public_port()}: {m.servers_port_required()}
 		</span>
 	{/if}
 

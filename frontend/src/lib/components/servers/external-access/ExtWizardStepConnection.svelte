@@ -662,6 +662,7 @@
 		gap: 4px;
 		min-width: 0;
 		flex: 1;
+		cursor: pointer;
 	}
 
 	.reality-opt-head {

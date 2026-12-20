@@ -99,6 +99,14 @@ describe('VlessEndpointEditor: точка входа', () => {
 		expect(api.updateXrayServerConfig).not.toHaveBeenCalled();
 	});
 
+	it('порт 0 — ошибка диапазона видна, запроса нет', async () => {
+		mount(edit(ep()));
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.servers_vless_ep_port()), { target: { value: '0' } });
+		expect(screen.getByText(m.servers_port_range({ min: '1', max: '65535' }))).toBeTruthy();
+		await save();
+		expect(api.updateXrayServerConfig).not.toHaveBeenCalled();
+	});
+
 	it('правка: заменяет точку по id, остальные из свежего конфига не трогает', async () => {
 		const foreign = ep({ id: 'ep-foreign', name: 'Foreign' });
 		api.getXrayServerConfig.mockResolvedValue(config({ endpoints: [ep(), foreign] }));
