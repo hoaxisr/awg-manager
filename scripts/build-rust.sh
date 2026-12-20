@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Сборка Rust-ядра под роутеры: build-rust.sh <mipsel|mips|aarch64|all>
+# Сборка Rust-бинарей под роутеры: build-rust.sh <mipsel|mips|aarch64|all>
+# Результат: build/rust/<bin>-<arch> для awgm-core и awgm-fetch.
 # Рецепт — как в ibbur (scripts/build-keenetic.sh): musl, статика; mips/mipsel
 # без готового std (tier 3) — nightly -Z build-std, unwind из libgcc_eh.a.
 set -euo pipefail
@@ -7,38 +8,58 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="$ROOT/rust/Cargo.toml"
 TARGET_DIR="$ROOT/rust/target"
 OUT="$ROOT/build/rust"
-export AWGM_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+BINS=(awgm-core awgm-fetch)
+# -Z build-std ломается между nightly: дата закреплена.
+NIGHTLY="${NIGHTLY:-nightly-2026-12-10}"
+CORE_BUDGET=3145728 # бюджет ядра mipsel, байт (дизайн 2026-12-20)
+
+AWGM_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+[[ -n "$AWGM_VERSION" ]] || { echo "ERROR: VERSION is empty" >&2; exit 1; }
+export AWGM_VERSION
 mkdir -p "$OUT"
 
+need_toolchain() { # $1 = toolchain, $2 = target or "rust-src"
+    rustup "+$1" component list --installed 2>/dev/null | grep -q "^$2" ||
+        rustup "+$1" target list --installed 2>/dev/null | grep -qx "$2" ||
+        { echo "ERROR: toolchain $1 lacks $2 (rustup toolchain install $1 --component rust-src / rustup target add)" >&2; exit 1; }
+}
+
 # 5-й байт ELF: 01 — little-endian, 02 — big-endian. uname на Keenetic врёт.
-check_endian() {
+# Проверяем ДО копирования, чтобы негодный файл не попал в build/rust.
+install_bin() { # $1 = built file, $2 = dest, $3 = want byte
     local got
     got="$(od -An -tx1 -j5 -N1 "$1" | tr -d ' ')"
-    [[ "$got" == "$2" ]] || { echo "ERROR: $1: ELF byte 5 = $got, want $2" >&2; exit 1; }
+    [[ "$got" == "$3" ]] || { echo "ERROR: $1: ELF byte 5 = $got, want $3" >&2; exit 1; }
+    cp "$1" "$2"
 }
 
 build_mips_family() { # $1 = mipsel|mips
-    local arch="$1" triple="$1-unknown-linux-musl" var
+    local arch="$1" triple="$1-unknown-linux-musl" var want=01 bin
+    [[ "$arch" == mips ]] && want=02
     local cc="${HOME}/toolchains/${arch}-linux-muslsf-cross/bin/${arch}-linux-muslsf-gcc"
     [[ -x "$cc" ]] || { echo "ERROR: no compiler $cc" >&2; exit 1; }
+    need_toolchain "$NIGHTLY" rust-src
     local shim="$TARGET_DIR/${arch}-unwind-shim"
     mkdir -p "$shim"
     ln -sf "$("$cc" -print-file-name=libgcc_eh.a)" "$shim/libunwind.a"
     var="$(echo "$triple" | tr 'a-z-' 'A-Z_')"
     env "CARGO_TARGET_${var}_LINKER=$cc" \
         "CARGO_TARGET_${var}_RUSTFLAGS=-C target-feature=+crt-static -C link-self-contained=no -L native=$shim" \
-        cargo +nightly build -q --manifest-path "$MANIFEST" -Z build-std=std,panic_abort \
-        --release --target "$triple" --bin awgm-core
-    cp "$TARGET_DIR/$triple/release/awgm-core" "$OUT/awgm-core-$arch"
-    if [[ "$arch" == mips ]]; then check_endian "$OUT/awgm-core-$arch" 02; else check_endian "$OUT/awgm-core-$arch" 01; fi
+        cargo "+$NIGHTLY" build -q --locked --manifest-path "$MANIFEST" -Z build-std=std,panic_abort \
+        --release --target "$triple" "${BINS[@]/#/--bin=}"
+    for bin in "${BINS[@]}"; do
+        install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/$bin-$arch" "$want"
+    done
 }
 
 build_aarch64() {
-    local triple=aarch64-unknown-linux-musl
+    local triple=aarch64-unknown-linux-musl bin
+    need_toolchain stable "$triple"
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker=rust-lld -C linker-flavor=ld.lld -C target-feature=+crt-static" \
-        cargo build -q --manifest-path "$MANIFEST" --release --target "$triple" --bin awgm-core
-    cp "$TARGET_DIR/$triple/release/awgm-core" "$OUT/awgm-core-aarch64"
-    check_endian "$OUT/awgm-core-aarch64" 01
+        cargo +stable build -q --locked --manifest-path "$MANIFEST" --release --target "$triple" "${BINS[@]/#/--bin=}"
+    for bin in "${BINS[@]}"; do
+        install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/$bin-aarch64" 01
+    done
 }
 
 case "${1:-all}" in
@@ -48,3 +69,6 @@ case "${1:-all}" in
     *) echo "usage: $0 <mipsel|mips|aarch64|all>" >&2; exit 2 ;;
 esac
 ls -l "$OUT"
+if [[ -f "$OUT/awgm-core-mipsel" ]]; then
+    "$ROOT/scripts/rust-size-gate.sh" "$OUT/awgm-core-mipsel" "$CORE_BUDGET"
+fi
