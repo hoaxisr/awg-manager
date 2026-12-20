@@ -449,7 +449,15 @@
 							draft.confirmDirectBehindNAT = false;
 						}}
 					/>
-					<div class="reality-opt-body">
+					<!-- Текст карточки щёлкается мышью, как прежний <label>; с клавиатуры — переключатель слева. -->
+					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+					<div
+						class="reality-opt-body"
+						onclick={() => {
+							realityMode = realityMode === 'also' ? 'off' : 'also';
+							draft.confirmDirectBehindNAT = false;
+						}}
+					>
 						<div class="reality-opt-head">
 							<Zap size={14} class="icon-accent-soft" />
 							<span class="choice-title">{m.servers_ext_wiz_s2_reality_also()}</span>

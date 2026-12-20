@@ -6,6 +6,7 @@
 	import type { XrayRealityState, XrayRealityTransport, XrayRealityDestCheck } from '$lib/types/xray';
 	import { CheckCircle2, AlertTriangle, ShieldCheck, RefreshCw } from 'lucide-svelte';
 	import { realityDestIsIp } from '../xrayEndpointModel';
+	import PortField from '../PortField.svelte';
 
 	/**
 	 * Shared form for the direct VLESS + REALITY route (white-IP routers).
@@ -28,6 +29,8 @@
 		publicHostRequiredHint?: string;
 		/** Optional switch-to-domain action shown inside cloudHostError. */
 		onswitchtovlessdomain?: () => void;
+		/** Текущий порт диспетчера — в списке занятых портов (его можно сменить с 9009). */
+		dispatcherPort?: number;
 		/** Visual container surface context. */
 		surface?: 'inset' | 'modal';
 		/** Called after a WAN re-check so the parent can store fresh state. */
@@ -46,6 +49,7 @@
 		cloudHostError = '',
 		publicHostRequiredHint = '',
 		onswitchtovlessdomain,
+		dispatcherPort = 9009,
 		surface = 'inset',
 		onrefreshed
 	}: Props = $props();
@@ -55,6 +59,9 @@
 	let netRefreshing = $state(false);
 
 	const net = $derived(rs?.network ?? null);
+	const busy = $derived(
+		['443', '1099', '8443', '9007–9009', '51820', ...(dispatcherPort >= 9007 && dispatcherPort <= 9009 ? [] : [String(dispatcherPort)])].join(', '),
+	);
 
 	function destHost(d: string): string {
 		const v = (d || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
@@ -120,27 +127,22 @@
 	{#if showTransport}
 		<RadioGroup
 			label={m.servers_xray_reality_transport()}
-			help="{m.servers_xray_reality_tcp_title()}: {m.servers_xray_reality_tcp_desc()} XHTTP (stream-one): {m.servers_xray_reality_xhttp_desc()}"
 			name="rf-transport"
 			value={transport}
 			options={[
-				{ value: 'tcp', label: m.servers_xray_reality_tcp_title() },
-				{ value: 'xhttp', label: 'XHTTP (stream-one)' },
+				{ value: 'tcp', label: m.servers_xray_reality_tcp_title(), help: m.servers_xray_reality_tcp_desc() },
+				{ value: 'xhttp', label: 'XHTTP (stream-one)', help: m.servers_xray_reality_xhttp_desc() },
 			]}
 			onchange={(v) => (transport = v)}
 		/>
 	{/if}
 
 	<div class="rf-row">
-		<Input
-			type="number"
+		<PortField
 			label={m.servers_xray_reality_port()}
-			help={m.servers_xray_reality_port_hint({ free: (rs?.port_candidates ?? [2053, 2083, 2087, 2096]).slice(0, 6).join(', ') })}
+			help={m.servers_xray_reality_port_hint({ free: (rs?.port_candidates ?? [2053, 2083, 2087, 2096]).slice(0, 6).join(', '), busy })}
 			min="1024"
-			max="65535"
-			fullWidth
-			value={String(port)}
-			oninput={(v) => (port = Number(v))}
+			bind:value={port}
 		/>
 		{#if showPublicHost}
 			<div class="rf-field">

@@ -7,6 +7,7 @@
 	import type { ExternalAccessWizardDraft, validateKeenDNSLabelClient } from './externalAccessModel';
 	import KeenDnsAddressBox from './KeenDnsAddressBox.svelte';
 	import RealityFields from '../reality/RealityFields.svelte';
+	import PortField from '../PortField.svelte';
 	import { AlertTriangle, ChevronDown, ChevronUp } from 'lucide-svelte';
 
 	type KeenDNSMode = 'manual' | 'existing' | 'create';
@@ -100,6 +101,12 @@
 		{ domain: 'www.apple.com', label: 'Apple (www.apple.com)' },
 		{ domain: 'dl.google.com', label: 'Google Downloads (dl.google.com)' },
 	];
+	const directPortError = $derived(
+		draft.directPort === draft.dispatcherPort
+			? m.servers_ext_wiz_s3_direct_port_dispatcher({ port: draft.dispatcherPort })
+			: m.servers_ext_wiz_s3_direct_port_invalid(),
+	);
+	const cloudHostError = $derived(m.servers_ext_wiz_s3_cloud_host_error({ domain: effectiveDirectHost || draft.directHost.trim() }));
 	const tlsOptions = $derived([
 		...TLS_SNI_PRESETS.map((p) => ({ value: p.domain, label: p.label })),
 		{ value: '__custom__', label: m.servers_ext_wiz_s3_tls_custom() },
@@ -135,6 +142,7 @@
 		<div class="origin-box">
 			<RealityFields
 				rs={realityState}
+				dispatcherPort={draft.dispatcherPort}
 				bind:port={realityPort}
 				bind:transport={realityTransport}
 				bind:dest={realityDest}
@@ -189,25 +197,20 @@
 				<Input
 					label={m.servers_ext_wiz_s3_tg_direct_host_label()}
 					help={m.servers_ext_wiz_s3_tg_direct_only_hint()}
+					error={isDirectHostCloudKeenDNS ? cloudHostError : undefined}
 					spellcheck={false}
 					fullWidth
 					bind:value={draft.directHost}
 					placeholder={detectedMtprotoDirectDomain || detectedMtprotoWhiteIP || m.servers_ext_wiz_s3_tg_direct_host_ph()}
 				/>
 				{#if isDirectHostCloudKeenDNS}
-					<div class="cloud-host-error-box">
-						<AlertTriangle size={14} class="icon-error-soft" />
-						<div class="dual-cgnat-warn-body">
-							<span>{m.servers_ext_wiz_s3_cloud_host_error({ domain: effectiveDirectHost || draft.directHost.trim() })}</span>
-							{#if onswitchtowebbridge}
-								<div>
-									<Button variant="primary" size="sm" onclick={onswitchtowebbridge}>
-										{m.servers_ext_wiz_s2_tg_switch_web()}
-									</Button>
-								</div>
-							{/if}
+					{#if onswitchtowebbridge}
+						<div>
+							<Button variant="primary" size="sm" onclick={onswitchtowebbridge}>
+								{m.servers_ext_wiz_s2_tg_switch_web()}
+							</Button>
 						</div>
-					</div>
+					{/if}
 				{:else if keenDNSBaseDomain && !keenDNSBaseIsDirect}
 					<div class="scheme-warn-note" style="margin-top: 2px;">
 						<AlertTriangle size={14} />
@@ -223,16 +226,12 @@
 					{@render tlsField()}
 				</div>
 
-				<Input
-					type="number"
+				<PortField
 					label={m.servers_ext_wiz_s3_tg_only_port_label()}
 					help={m.servers_ext_wiz_s3_tg_only_port_hint()}
 					min="1024"
-					max="65535"
-					error={isDirectPortInvalid ? m.servers_ext_wiz_s3_direct_port_invalid() : undefined}
-					fullWidth
-					value={String(draft.directPort)}
-					oninput={(v) => (draft.directPort = Number(v))}
+					error={isDirectPortInvalid && draft.directPort ? directPortError : undefined}
+					bind:value={draft.directPort}
 				/>
 			</div>
 		</div>
@@ -337,13 +336,8 @@
 						onchange={(v) => (draft.originScheme = v as 'http' | 'https')}
 						fullWidth
 					/>
-					<Input
-						type="number"
-						label={m.servers_wizard_result_param_port()}
-						fullWidth
-						value={String(draft.originPort)}
-						oninput={(v) => (draft.originPort = Number(v))}
-					/>
+					<!-- Пустой порт источника — порт диспетчера (так решает бэкенд). -->
+					<PortField label={m.servers_wizard_result_param_port()} required={false} bind:value={draft.originPort} />
 				</div>
 			{/snippet}
 		</KeenDnsAddressBox>
@@ -396,6 +390,7 @@
 				<Input
 					label={m.servers_ext_wiz_s3_direct_host()}
 					help={mustSetDirectHost ? m.servers_ext_wiz_s3_tg_direct_only_hint() : m.servers_ext_wiz_s3_direct_host_hint()}
+					error={isDirectHostCloudKeenDNS ? cloudHostError : undefined}
 					spellcheck={false}
 					fullWidth
 					bind:value={draft.directHost}
@@ -404,19 +399,13 @@
 						(mustSetDirectHost ? m.servers_ext_wiz_s3_tg_direct_host_ph() : effectiveDirectHost)}
 				/>
 				{#if isDirectHostCloudKeenDNS}
-					<div class="cloud-host-error-box">
-						<AlertTriangle size={14} class="icon-error-soft" />
-						<div class="dual-cgnat-warn-body">
-							<span>{m.servers_ext_wiz_s3_cloud_host_error({ domain: effectiveDirectHost || draft.directHost.trim() })}</span>
-							{#if onswitchtowebonly}
-								<div>
-									<Button variant="secondary" size="sm" onclick={onswitchtowebonly}>
-										{m.servers_ext_wiz_s3_disable_mtproto_btn()}
-									</Button>
-								</div>
-							{/if}
+					{#if onswitchtowebonly}
+						<div>
+							<Button variant="secondary" size="sm" onclick={onswitchtowebonly}>
+								{m.servers_ext_wiz_s3_disable_mtproto_btn()}
+							</Button>
 						</div>
-					</div>
+					{/if}
 				{:else if keenDNSBaseDomain && !keenDNSBaseIsDirect}
 					<div class="scheme-warn-note" style="margin-top: 2px;">
 						<AlertTriangle size={14} />
@@ -456,26 +445,16 @@
 			{#if wantXray}
 				<div class="form-grid-2">
 					<Input label={m.servers_ext_wiz_s3_vless_path()} spellcheck={false} fullWidth bind:value={draft.path} />
-					<Input
-						type="number"
-						label={m.servers_ext_wiz_s3_public_port()}
-						fullWidth
-						value={String(draft.publicPort)}
-						oninput={(v) => (draft.publicPort = Number(v))}
-					/>
+					<PortField label={m.servers_ext_wiz_s3_public_port()} bind:value={draft.publicPort} />
 				</div>
 			{/if}
 			{#if wantTgDirect}
 				<div class="form-grid-2">
-					<Input
-						type="number"
+					<PortField
 						label={m.servers_ext_wiz_s3_direct_port()}
 						min="1024"
-						max="65535"
-						error={isDirectPortInvalid ? m.servers_ext_wiz_s3_direct_port_invalid() : undefined}
-						fullWidth
-						value={String(draft.directPort)}
-						oninput={(v) => (draft.directPort = Number(v))}
+						error={isDirectPortInvalid && draft.directPort ? directPortError : undefined}
+						bind:value={draft.directPort}
 					/>
 				</div>
 			{/if}
@@ -487,6 +466,7 @@
 			<div class="origin-title">{m.servers_ext_wiz_s3_reality_parallel()}</div>
 			<RealityFields
 				rs={realityState}
+				dispatcherPort={draft.dispatcherPort}
 				bind:port={realityPort}
 				bind:transport={realityTransport}
 				bind:dest={realityDest}
@@ -574,26 +554,6 @@
 		font-size: 11.5px;
 		color: var(--color-error);
 		line-height: 1.4;
-	}
-
-	.cloud-host-error-box {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-		margin-top: 4px;
-		padding: 9px 11px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--color-error-border);
-		background: var(--color-error-tint);
-		font-size: 12px;
-		line-height: 1.45;
-		color: var(--color-text-primary);
-	}
-
-	:global(.icon-error-soft) {
-		color: var(--color-error);
-		flex-shrink: 0;
-		margin-top: 2px;
 	}
 
 	.scheme-warn-note {

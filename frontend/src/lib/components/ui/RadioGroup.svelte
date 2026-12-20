@@ -9,7 +9,8 @@
 		/** Имя группы радиокнопок: уникально на странице. */
 		name: string;
 		value: T;
-		options: { value: T; label: string; disabled?: boolean }[];
+		/** help — пояснение варианта за своим «?» после подписи варианта. */
+		options: { value: T; label: string; help?: string; disabled?: boolean }[];
 		disabled?: boolean;
 		/**
 		 * Как у Toggle: выбор не применяется сам — отметка остаётся на `value`,
@@ -36,23 +37,35 @@
 	}
 </script>
 
+{#snippet option(o: Props['options'][number])}
+	<label class="radio-opt" class:is-disabled={disabled || o.disabled}>
+		<input
+			type="radio"
+			{name}
+			value={o.value}
+			checked={value === o.value}
+			disabled={disabled || o.disabled}
+			onchange={() => pick(o.value)}
+		/>
+		{o.label}
+	</label>
+{/snippet}
+
 <div class="radios" role="radiogroup" aria-labelledby={labelId} bind:this={root}>
 	<span class="radios-head">
 		<span class="radios-label" id={labelId}>{label}</span>
 		{#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label })} />{/if}
 	</span>
 	{#each options as o (o.value)}
-		<label class="radio-opt" class:is-disabled={disabled || o.disabled}>
-			<input
-				type="radio"
-				{name}
-				value={o.value}
-				checked={value === o.value}
-				disabled={disabled || o.disabled}
-				onchange={() => pick(o.value)}
-			/>
-			{o.label}
-		</label>
+		{#if o.help}
+			<!-- «?» вне <label>: щелчок по нему не выбирает вариант. -->
+			<span class="radio-item">
+				{@render option(o)}
+				<FieldHint text={o.help} ariaLabel={m.ui_field_help_aria({ label: o.label })} />
+			</span>
+		{:else}
+			{@render option(o)}
+		{/if}
 	{/each}
 </div>
 
@@ -86,6 +99,10 @@
 		margin: 0;
 		accent-color: var(--color-accent);
 		cursor: inherit;
+	}
+	.radio-item {
+		display: inline-flex;
+		align-items: center;
 	}
 	.radio-opt.is-disabled {
 		color: var(--color-text-muted);

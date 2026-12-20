@@ -423,7 +423,7 @@
 		width="min(80vw, 760px)"
 		onclose={() => (checkOpen = false)}
 	>
-		<ConnectionChecks kind="xray" currentFingerprint={fingerprint} />
+		<ConnectionChecks kind="xray" currentFingerprint={fingerprint} dispatcherPort={config?.dispatcher_port || undefined} />
 		{#snippet actions()}
 			<Button variant="ghost" onclick={() => (checkOpen = false)}>{m.common_close()}</Button>
 		{/snippet}

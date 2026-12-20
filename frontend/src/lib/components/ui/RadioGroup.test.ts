@@ -23,6 +23,16 @@ describe('RadioGroup', () => {
 		expect(onchange).toHaveBeenCalledWith('b');
 	});
 
+	it('per-option help: own «?» after the option, outside its label', () => {
+		render(RadioGroup, {
+			label: 'Pick', name: 'pick', value: 'a', onchange: vi.fn(),
+			options: [{ value: 'a', label: 'Alpha', help: 'About alpha' }, { value: 'b', label: 'Beta' }],
+		});
+		const hint = screen.getByRole('button', { name: (n) => n.includes('Alpha') });
+		expect(hint.closest('label')).toBeNull();
+		expect(screen.queryByRole('button', { name: (n) => n.includes('Beta') })).toBeNull();
+	});
+
 	it('names the group by its visible caption, not a duplicate aria-label', () => {
 		render(RadioGroup, { label: 'Pick', name: 'pick', value: 'a', options, onchange: vi.fn() });
 		const group = screen.getByRole('radiogroup', { name: 'Pick' });

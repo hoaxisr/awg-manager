@@ -13,6 +13,7 @@
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 	import RealityFields from '../reality/RealityFields.svelte';
 	import XrayEndpointTransport from '../XrayEndpointTransport.svelte';
+	import PortField from '../PortField.svelte';
 	import {
 		coerceXHTTPTuningForMode,
 		createDefaultTuning,
@@ -315,6 +316,8 @@
 			domainError = () => m.servers_xray_ep_domain_required();
 			return;
 		}
+		// Пустой порт — ошибка видна в поле, запроса нет (а не молча 443).
+		if (!draft.public_port) return;
 		busy = true;
 		try {
 			const ep = $state.snapshot(draft) as XrayEndpointConfig;
@@ -365,6 +368,7 @@
 		{/if}
 		<RealityFields
 			rs={realityState}
+			dispatcherPort={config.dispatcher_port || 9009}
 			bind:port={rf.port}
 			bind:transport={rf.transport}
 			bind:dest={rf.dest}
@@ -432,17 +436,7 @@
 		{/if}
 		<div class="vless-grid">
 			<Input label={m.servers_vless_ep_path()} id="vless-ep-path" placeholder="/cdn-bridge/" spellcheck={false} fullWidth bind:value={draft.path} />
-			<Input
-				label={m.servers_vless_ep_port()}
-				id="vless-ep-port"
-				type="number"
-				min="1"
-				max="65535"
-				placeholder="443"
-				fullWidth
-				value={String(draft.public_port ?? '')}
-				oninput={(v) => (draft.public_port = Number(v))}
-			/>
+			<PortField label={m.servers_vless_ep_port()} id="vless-ep-port" placeholder="443" bind:value={draft.public_port} />
 		</div>
 	{/if}
 

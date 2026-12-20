@@ -188,4 +188,14 @@ describe('/servers/external', () => {
 		await new Promise((r) => setTimeout(r, 0));
 		expect(api.getWizardKeenDNS).toHaveBeenCalledTimes(2);
 	});
+
+	it('«Обновить» не прочитал — причина видна в разделе', async () => {
+		api.getDispatcherConfig.mockResolvedValue(dispatcher({ running: true }));
+		render(Page);
+		await screen.findByTestId('dispatcher-status-badge');
+		api.getDispatcherConfig.mockRejectedValue(new Error('disp 503'));
+		await fireEvent.click(screen.getByRole('button', { name: m.common_refresh() }));
+		expect(await screen.findByText('disp 503')).toBeTruthy();
+		expect(screen.getByTestId('dispatcher-status-badge')).toBeTruthy();
+	});
 });

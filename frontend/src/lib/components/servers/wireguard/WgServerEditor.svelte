@@ -37,6 +37,7 @@
 		withApplied,
 		type WgServerDraft,
 	} from './wgServerSave';
+	import PortField from '../PortField.svelte';
 
 	interface Props {
 		kind: 'managed' | 'system';
@@ -253,7 +254,8 @@
 	async function save(): Promise<void> {
 		saveError = '';
 		endpointError = isValidEndpointHost(draft.endpoint) ? '' : () => m.servers_edit_endpoint_invalid();
-		if (endpointError || busy) return;
+		// Пустой порт — поле уже показывает ошибку, запроса нет.
+		if (endpointError || busy || !draft.listenPort) return;
 		busy = true;
 		const current = $state.snapshot(draft) as WgServerDraft;
 		const base = baseline;
@@ -317,16 +319,7 @@
 			<Input label={m.servers_edit_label_mask()} id="wg-srv-mask" placeholder="24" fullWidth bind:value={draft.mask} />
 		</div>
 		<div class="wg-grid">
-			<Input
-				label={m.tunnels_card_port()}
-				id="wg-srv-port"
-				type="number"
-				min="1"
-				max="65535"
-				fullWidth
-				value={String(draft.listenPort)}
-				oninput={(v) => (draft.listenPort = Number(v))}
-			/>
+			<PortField label={m.tunnels_card_port()} id="wg-srv-port" bind:value={draft.listenPort} />
 			<Input
 				label="MTU"
 				id="wg-srv-mtu"

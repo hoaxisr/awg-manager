@@ -256,6 +256,10 @@ describe('ExternalAccessWizard', () => {
 	});
 
 	// Сервис в восстановлении: отказ виден на первом шаге, дальше не пускает.
+	// «Далее» с loading тоже недоступна: сначала дождаться конца загрузки,
+	// иначе тест прошёл бы и без запрета по восстановлению.
+	const settled = () => waitFor(() => expect(button(m.proxy_wizard_next())?.getAttribute('aria-busy')).not.toBe('true'));
+
 	it('Telegram в восстановлении — сообщение на первом шаге, «Далее» недоступна', async () => {
 		render(ExternalAccessWizard, {
 			props: {
@@ -269,7 +273,7 @@ describe('ExternalAccessWizard', () => {
 		});
 		const alert = await screen.findByRole('alert');
 		expect(alert.textContent).toContain(m.servers_ext_wiz_recovery_service({ service: 'Telegram' }));
-		await new Promise((r) => setTimeout(r, 0));
+		await settled();
 		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
 	});
 
@@ -286,16 +290,73 @@ describe('ExternalAccessWizard', () => {
 		});
 		const alert = await screen.findByRole('alert');
 		expect(alert.textContent).toContain(m.servers_ext_wiz_recovery_service({ service: 'VLESS' }));
+		await settled();
 		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
 	});
 
-	it('координатор в восстановлении — сообщение на первом шаге', async () => {
+	it('координатор в восстановлении — сообщение на первом шаге, «Далее» недоступна', async () => {
 		vi.mocked(api.getWizardCapabilities).mockResolvedValue({
 			egress_options: [], recovery_required: true,
 		} as unknown as Awaited<ReturnType<typeof api.getWizardCapabilities>>);
 		mount();
 		const alert = await screen.findByRole('alert');
 		expect(alert.textContent).toContain(m.servers_ext_wiz_err_recovery());
+		await settled();
 		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+	});
+
+	it('«отключить другой сервис» при другом в восстановлении — запрет на первом шаге', async () => {
+		render(ExternalAccessWizard, {
+			props: {
+				open: true, initialKind: 'xray', onclose: vi.fn(),
+				initialInput: {
+					xrayConfig: { enabled: true, public_domain: 'v.example.com', endpoints: [], clients: [] } as unknown as XrayConfig,
+					xrayStatus: { installed: true, running: true } as XrayStatus,
+					xrayTuning: null, tgConfig: tgConfig(),
+					tgStatus: { installed: true, running: true, recovery_required: true } as unknown as TgWebProxyStatus,
+					dispatcherConfig: null,
+				},
+			},
+		});
+		// Настроены оба — мастер открыт на «оба»; выбираем только VLESS.
+		await settled();
+		await fireEvent.click(screen.getByRole('button', { name: (n) => n.includes(m.servers_ext_wiz_s1_vless_title()) }));
+		await settled();
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(false);
+		await fireEvent.click(screen.getByRole('checkbox'));
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain(m.servers_ext_wiz_recovery_service({ service: 'Telegram' }));
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+	});
+
+	const xrayInput = () => ({
+		xrayConfig: { enabled: true, public_domain: 'v.example.com', public_port: 443, endpoints: [], clients: [] } as unknown as XrayConfig,
+		xrayStatus: null, xrayTuning: null, tgConfig: null, tgStatus: null, dispatcherConfig: null,
+	});
+
+	it('очищенный публичный порт — поле пустое, «Укажите порт», «Далее» недоступна', async () => {
+		render(ExternalAccessWizard, { props: { open: true, initialKind: 'xray', onclose: vi.fn(), initialInput: xrayInput() } });
+		await next();
+		await next();
+		await settled();
+		await fireEvent.click(screen.getByRole('button', { name: m.servers_ext_wiz_s3_advanced() }));
+		const port = screen.getByLabelText<HTMLInputElement>(m.servers_ext_wiz_s3_public_port());
+		expect(port.value).toBe('443');
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(false);
+		await fireEvent.input(port, { target: { value: '' } });
+		expect(port.value).toBe('');
+		expect(screen.getByText(m.servers_port_required())).toBeTruthy();
+		await waitFor(() => expect(button(m.proxy_wizard_next())?.disabled).toBe(true));
+	});
+
+	it('карточка «Reality параллельно»: щелчок по тексту включает её', async () => {
+		render(ExternalAccessWizard, { props: { open: true, initialKind: 'xray', onclose: vi.fn(), initialInput: xrayInput() } });
+		await next();
+		await fireEvent.click(await screen.findByRole('button', { name: m.servers_ext_wiz_s2_change_scheme() }));
+		const toggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: m.servers_ext_wiz_s2_reality_also() });
+		expect(toggle.checked).toBe(false);
+		await fireEvent.click(screen.getByText(m.servers_ext_wiz_s2_reality_also()));
+		await waitFor(() => expect(toggle.checked).toBe(true));
 	});
 });

@@ -201,6 +201,15 @@ describe('externalAccessModel', () => {
 
 		// edge2.example.test is missing from dispatcher.routes -> should produce a warning
 		expect(summary.dispatcher.warnings.some((w) => w.includes('edge2.example.test'))).toBe(true);
+
+		// Порт диспетчера в тексте — настоящий, а не 9009.
+		const moved = buildExternalAccessSummary({
+			xrayConfig: { ...xrayConfig, dispatcher_port: 9443 },
+			xrayStatus, xrayTuning: null, tgConfig, tgStatus, dispatcherConfig,
+		});
+		const w = moved.dispatcher.warnings.find((x) => x.includes('edge2.example.test'));
+		expect(w).toContain(':9443');
+		expect(w).not.toContain('9009');
 	});
 
 	it('treats the retired router egress as direct in the wizard draft', () => {
@@ -1037,6 +1046,9 @@ describe('externalAccessModel', () => {
 		for (const badPort of [0, 22, 443, 1023, 1099, 2222, 2398, 3553, 8084, 8085, 8086, 9007, 9008, 9009, 51820, 65536, 'abc', 8443.5]) {
 			expect(isValidMtprotoDirectPort(badPort)).toBe(false);
 		}
+		// Диспетчер переехал — его порт занят для MTProto.
+		expect(isValidMtprotoDirectPort(9443, 9443)).toBe(false);
+		expect(isValidMtprotoDirectPort(9443, 9009)).toBe(true);
 
 		// 3. createInitialWizardDraft handles Reality-only VLESS cleanly
 		const realityDraft = createInitialWizardDraft(

@@ -15,9 +15,11 @@
 		onsaved: () => void;
 		/** «Обновить»: состояние порта меняется без событий (падение, bind) — перечитать вручную. */
 		onrefresh: () => void;
+		/** Последнее чтение не удалось (данные выше — прежние). */
+		error?: string;
 	}
 
-	let { config, onsaved, onrefresh }: Props = $props();
+	let { config, onsaved, onrefresh, error = '' }: Props = $props();
 
 	const port = $derived(dispatcherPort(config.listen_addr));
 	const running = $derived(Boolean(config.running));
@@ -37,6 +39,12 @@
 	<p class="kv-desc" data-testid="dispatcher-status-note">
 		{running ? m.servers_dispatcher_running_hint({ port }) : m.servers_dispatcher_stopped_hint({ port })}
 	</p>
+	{#if error}
+		<div class="kv-plate" role="alert">
+			<b>{m.servers_page_load_error()}</b>
+			<span>{error}</span>
+		</div>
+	{/if}
 	<div class="kv-row">
 		<span class="kv-label">{m.servers_ext_dispatcher_port()}</span>
 		<span class="kv-value kv-mono">{port}</span>

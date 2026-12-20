@@ -39,7 +39,7 @@
 	let wizardOpen = $state(false);
 	// Мастер мог завести имя KeenDNS или публикацию: после применения —
 	// одно повторное чтение разведки при закрытии (это не опрос).
-	let wizardApplied = false;
+	let wizardApplied = $state(false);
 
 	// Диспетчер служебный: раздел нужен, пока он запущен, в нём есть маршруты
 	// или на страницу перешли «к диспетчеру» из настроек VLESS/Telegram.
@@ -96,6 +96,7 @@
 				config={data.dispatcher}
 				onsaved={() => void data.loadDispatcher()}
 				onrefresh={() => void data.loadDispatcher()}
+				error={data.loadError.dispatcher ?? ''}
 			/>
 		{/if}
 	{:else if data.loadError.dispatcher}

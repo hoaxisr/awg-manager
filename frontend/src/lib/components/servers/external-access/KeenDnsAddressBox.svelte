@@ -185,6 +185,18 @@
 		color: var(--color-accent);
 	}
 
+	/* Длинный базовый домен: суффикс поля переносится, а не выталкивает поле за окно. */
+	.keendns-creator :global(.affix.suffix) {
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow-wrap: anywhere;
+		font-family: var(--font-mono);
+	}
+
+	.keendns-creator :global(.input-control) {
+		min-width: 6rem;
+	}
+
 	.keendns-preview-box {
 		display: flex;
 		align-items: flex-start;

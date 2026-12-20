@@ -102,16 +102,17 @@ describe('VlessSettingsEditor', () => {
 		expect(listenInput().value).toBe('9100');
 	});
 
-	for (const [what, value] of [
-		['пустой', ''],
-		['0', '0'],
-		['больше 65535', '70000'],
+	for (const [what, value, error] of [
+		['пустой', '', m.servers_port_required()],
+		['0', '0', m.system_ports_invalid_port()],
+		['больше 65535', '70000', m.system_ports_invalid_port()],
 	] as const) {
 		it(`порт ${what} — ошибка у поля, запроса нет`, async () => {
 			const { props } = mount();
 			await fireEvent.input(listenInput(), { target: { value } });
+			expect(listenInput().value).toBe(value);
 			await fireEvent.click(screen.getByRole('button', { name: m.common_save() }));
-			expect(await screen.findByText(m.system_ports_invalid_port())).toBeTruthy();
+			expect(await screen.findByText(error)).toBeTruthy();
 			expect(api.getXrayServerConfig).not.toHaveBeenCalled();
 			expect(api.updateXrayServerConfig).not.toHaveBeenCalled();
 			expect(props.onclose).not.toHaveBeenCalled();

@@ -141,8 +141,12 @@
 	let serviceRecovery = $state({ xray: false, tg: false });
 	let recoveryBlock = $derived.by<string>(() => {
 		if (caps?.recovery_required) return m.servers_ext_wiz_err_recovery();
-		if (wantXray && serviceRecovery.xray) return m.servers_ext_wiz_recovery_service({ service: 'VLESS' });
-		if (wantTg && serviceRecovery.tg) return m.servers_ext_wiz_recovery_service({ service: 'Telegram' });
+		// «Отключить другой сервис» тоже пишет его конфиг.
+		const disableOther = draft.disableOtherService;
+		const touchesXray = wantXray || (draft.selectedKind === 'tgwebproxy' && disableOther);
+		const touchesTg = wantTg || (draft.selectedKind === 'xray' && disableOther);
+		if (touchesXray && serviceRecovery.xray) return m.servers_ext_wiz_recovery_service({ service: 'VLESS' });
+		if (touchesTg && serviceRecovery.tg) return m.servers_ext_wiz_recovery_service({ service: 'Telegram' });
 		return '';
 	});
 	let detectedMtprotoWhiteIP = $derived(
@@ -178,7 +182,7 @@
 	let isDirectHostCloudKeenDNS = $derived(
 		isCloudKeenDNSHost(effectiveDirectHost, keenDNSBaseDomain, keenDNSBaseIsDirect)
 	);
-	let isDirectPortInvalid = $derived(wantTgDirect && !isValidMtprotoDirectPort(draft.directPort));
+	let isDirectPortInvalid = $derived(wantTgDirect && !isValidMtprotoDirectPort(draft.directPort, draft.dispatcherPort));
 	let isRealityPublicHostCloudKeenDNS = $derived(
 		usesReality &&
 			Boolean(realityPublicHost.trim()) &&
@@ -797,7 +801,7 @@
 				return Boolean(
 					draft.directHost.trim() &&
 						effectiveTlsDomain &&
-						isValidMtprotoDirectPort(draft.directPort)
+						isValidMtprotoDirectPort(draft.directPort, draft.dispatcherPort)
 				);
 			}
 			if (draft.keendnsMode === 'create') {
@@ -830,11 +834,13 @@
 				if (
 					!dHost ||
 					!effectiveTlsDomain ||
-					!isValidMtprotoDirectPort(draft.directPort)
+					!isValidMtprotoDirectPort(draft.directPort, draft.dispatcherPort)
 				) {
 					return false;
 				}
 			}
+			// Пустой публичный порт — ошибка в поле, дальше не идём (а не молча 443).
+			if (wantXray && !draft.publicPort) return false;
 			return realityStep2Valid;
 		}
 		if (stepIndex === 3) {

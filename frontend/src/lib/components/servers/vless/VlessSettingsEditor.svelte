@@ -57,7 +57,8 @@
 		const patch: Partial<XrayConfig> = {};
 		for (const k of changed) {
 			const n = validPort(draft[k]);
-			if (n === null) portErrors[k] = () => m.system_ports_invalid_port();
+			if (!draft[k].trim()) portErrors[k] = () => m.servers_port_required();
+			else if (n === null) portErrors[k] = () => m.system_ports_invalid_port();
 			else patch[k] = n;
 		}
 		if (Object.keys(portErrors).length) return;
@@ -163,5 +164,5 @@
 
 {#snippet diagnostics()}
 	<h3 class="editor-group-title">{m.servers_vless_settings_diagnostics()}</h3>
-	<ConnectionChecks kind="xray" currentFingerprint={fingerprint} />
+	<ConnectionChecks kind="xray" currentFingerprint={fingerprint} dispatcherPort={config.dispatcher_port || 9009} />
 {/snippet}

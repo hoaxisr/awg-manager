@@ -418,7 +418,7 @@
 		{/if}
 		{#if !isRealityOnly}
 			<div style="margin-top: 14px;">
-				<ConnectionChecks kind={draft.selectedKind} autoRun={true} />
+				<ConnectionChecks kind={draft.selectedKind} autoRun={true} dispatcherPort={draft.dispatcherPort} />
 			</div>
 		{/if}
 	{/if}
