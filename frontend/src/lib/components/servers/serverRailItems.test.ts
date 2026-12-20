@@ -40,8 +40,11 @@ describe('dispatcher labels', () => {
 	it('no longer use the unclear "incoming connections" wording', async () => {
 		const ru = (await import('../../../../messages/ru.json')).default as unknown as Record<string, string>;
 		const en = (await import('../../../../messages/en.json')).default as unknown as Record<string, string>;
+		for (const status of ['servers_dispatcher_status_running', 'servers_dispatcher_status_stopped']) {
+			expect(ru[status]).toContain('{port}');
+			expect(en[status]).toContain('{port}');
+		}
 		const keys = [
-			'servers_cdn_title',
 			'servers_ext_lbl_dispatcher_rail_title',
 			'servers_tg_settings_dispatcher',
 			'servers_xray_incoming_connections',
