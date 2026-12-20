@@ -116,7 +116,12 @@ impl Ifaces {
 
     /// Всегда свежий полный список (rci B12): перед решением о записи.
     pub async fn confirm(&self, id: &str) -> Result<Option<Iface>, RciError> {
-        Ok(self.ask(Cmd::Confirm).await?.get(id).cloned())
+        Ok(self.confirm_all().await?.get(id).cloned())
+    }
+
+    /// То же — вся карта: выбор свободного `OpkgTun` смотрит весь свежий список (tunnels B8).
+    pub async fn confirm_all(&self) -> Result<Map, RciError> {
+        self.ask(Cmd::Confirm).await
     }
 
     /// Имя ядра — ответ резолвера, если устройство есть в sysfs в момент вызова: после

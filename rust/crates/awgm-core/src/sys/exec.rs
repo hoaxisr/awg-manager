@@ -182,6 +182,8 @@ mod recorder {
     pub(crate) enum Reply {
         Ok(&'static str),
         Fail,
+        /// Отказ с этим stderr (`Cannot find device`, `No such process`).
+        FailWith(&'static str),
         Call(Box<dyn FnMut() + Send>),
     }
 
@@ -225,6 +227,9 @@ mod recorder {
             let stdout = match rules.iter_mut().find(|(s, _)| joined.contains(s.as_str())).map(|(_, r)| r) {
                 Some(Reply::Fail) => {
                     return Err(ExecError::Failed { line: cmd.line(), code: 1, stderr: "recorder".into() });
+                }
+                Some(Reply::FailWith(stderr)) => {
+                    return Err(ExecError::Failed { line: cmd.line(), code: 1, stderr: (*stderr).into() });
                 }
                 Some(Reply::Ok(s)) => s,
                 Some(Reply::Call(f)) => {

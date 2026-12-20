@@ -1,0 +1,101 @@
+//! Окружение шагов туннеля: канал NDMS, `core.json`, команды ядра, резолвер, netlink — и
+//! отчёт шага о том, что ушло в систему (задаче туннеля это нужно и при отказе).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use super::reason::Reason;
+use super::route::Resolve;
+use crate::data::CoreData;
+use crate::ndms::facade::Ndms;
+use crate::ndms::firmware::Release;
+use crate::store::StoreHandle;
+use crate::sys::exec::Runner;
+use crate::sys::kmod::Kmod;
+use crate::sys::wgnl::WgRead;
+
+/// Что ушло в систему за шаг.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Sent {
+    /// Ушла хоть одна команда в NDMS или ядро.
+    pub any: bool,
+    /// Последняя `own.up` (`true`) / `own.down` (`false`), которая могла примениться:
+    /// принята или без ответа (обрыв, таймаут). Отказ NDMS значение не меняет — команда не
+    /// применена и «нашей последней» не становится (ревью T4).
+    pub updown: Option<bool>,
+}
+
+#[derive(Debug)]
+pub struct Report<T> {
+    pub result: Result<T, Reason>,
+    pub sent: Sent,
+}
+
+#[derive(Clone)]
+pub struct World {
+    pub ndms: Ndms,
+    pub store: StoreHandle<CoreData>,
+    pub run: Arc<dyn Runner>,
+    pub dns: Arc<dyn Resolve>,
+    #[cfg_attr(test, expect(dead_code, reason = "читают задачи 11–14"))]
+    pub wg: Arc<dyn WgRead>,
+    pub kmod: Arc<Kmod>,
+    /// В проде — `/sys/class/net`.
+    pub sysfs: PathBuf,
+    /// В проде — `/proc`.
+    pub proc: PathBuf,
+    #[cfg_attr(test, expect(dead_code, reason = "читают задачи 11–14"))]
+    pub release: Option<Release>,
+}
+
+/// Мир на `FakeNdms`: канал с читателем spool в `<dir>/spool`, `core.json`, sysfs и proc —
+/// в `dir`; модуль ядра загружен. Запросы старта канала у фейка забыты.
+#[cfg(test)]
+pub(crate) async fn test_world(
+    fake: &crate::testutil::FakeNdms,
+    dir: &crate::testutil::TmpDir,
+) -> (World, Arc<crate::sys::exec::Recorder>, Arc<super::route::FakeResolve>, Arc<crate::sys::wgnl::FakeWg>) {
+    use crate::ndms::facade::{self, NdmsConfig};
+    use crate::ndms::transport::RciConfig;
+
+    let sysfs = dir.join("sysfs");
+    let proc = dir.join("proc");
+    let kmod = Kmod { dir: dir.join("modules"), sys_module: dir.join("sys_module"), model: Some("KN-1810".into()) };
+    for d in [&sysfs, &proc, &kmod.sys_module.join(crate::sys::kmod::MODULE)] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let cfg = NdmsConfig {
+        rci: RciConfig { addr: fake.addr(), ..RciConfig::router() },
+        bus_socket: dir.join("no-bus.sock"),
+        spool_dir: dir.join("spool"),
+        ndm_dir: dir.join("ndm"),
+        sysfs: sysfs.clone(),
+        uptime: || Some(100.0),
+    };
+    let (running, hooks) = facade::start(cfg).await.unwrap();
+    // Брошенный приёмник хуков насос пропускает — карта ведётся дальше.
+    drop(hooks);
+    let ndms = running.ndms.clone();
+    // `Running` живёт до конца рантайма теста: брошенный остановил бы читателя spool.
+    tokio::spawn(async move {
+        let _running = running;
+        std::future::pending::<()>().await
+    });
+    let store = crate::store::load::<CoreData>(dir.join("core.json"), crate::data::CORE_SCHEMA).unwrap();
+    let rec = Arc::new(crate::sys::exec::Recorder::default().with_sysfs(&sysfs));
+    let dns = Arc::new(super::route::FakeResolve::default());
+    let wg = Arc::new(crate::sys::wgnl::FakeWg::default());
+    fake.clear();
+    let w = World {
+        ndms,
+        store,
+        run: rec.clone(),
+        dns: dns.clone(),
+        wg: wg.clone(),
+        kmod: Arc::new(kmod),
+        sysfs,
+        proc,
+        release: None,
+    };
+    (w, rec, dns, wg)
+}

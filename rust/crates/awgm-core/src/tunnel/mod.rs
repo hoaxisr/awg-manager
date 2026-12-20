@@ -2,12 +2,14 @@
 #![cfg_attr(not(test), expect(dead_code, reason = "P3: подключается в задаче 16"))]
 
 pub mod conf;
+pub mod kernel;
 pub mod link;
 pub mod own;
 pub mod reason;
 pub mod record;
 pub mod route;
 pub mod wan;
+pub mod world;
 
 #[cfg(test)]
 mod tests {
