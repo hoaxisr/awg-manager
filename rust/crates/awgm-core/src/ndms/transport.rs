@@ -141,9 +141,11 @@ pub fn spawn(cfg: RciConfig) -> Rci {
             if start.send(()).is_err() {
                 continue;
             }
-            // Выпуск токена — вне срока запроса: брошенный посреди `generate` ndmc
-            // (kill_on_drop) мог бы оставить на роутере неразобранный бессрочный admin-токен.
-            // Очередь в это время ждёт в пределах RCI_QUEUE_TIMEOUT.
+            // Выпуск токена — вне срока запроса: срок запроса не обрывает выпуск посередине,
+            // между `generate` и снятием прежних токенов (у каждого вызова ndmc свой
+            // NDMC_TIMEOUT; токен, выпущенный убитым по нему ndmc, снимет следующий удачный
+            // выпуск). Цена: в худшем случае выпуск плюс запрос дольше RCI_QUEUE_TIMEOUT, и
+            // следующий в очереди получает Stage::Queue — принято.
             let sent = token.current().await.map(str::to_owned);
             let mut deadline = Instant::now() + cfg.timeout;
             let mut r = exchange_by(deadline, cfg.addr, &mut conn, &call, sent.as_deref()).await;

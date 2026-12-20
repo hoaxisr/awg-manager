@@ -124,6 +124,7 @@ impl Token {
         } else if self.failed {
             // Второй сбой подряд — до перезапуска процесса без токена (решение владельца 20.12):
             // 5.2 пока пускает без него, ценой W в журнале роутера.
+            eprintln!("rci: второй сбой выпуска токена подряд — токен отключён до перезапуска");
             self.ndmc = None;
         } else {
             self.failed = true;
@@ -134,7 +135,14 @@ impl Token {
 /// Выпускает токен и только потом снимает прежние наши: упавший выпуск не оставляет
 /// роутер без рабочего токена. Сбои снятия не мешают токену — хвосты снимет следующий выпуск.
 async fn issue(ndmc: &dyn Ndmc) -> Option<String> {
-    let out = ndmc.run(&format!("authentication token generate {TOKEN_DESCRIPTION}")).await.ok()?;
+    // В журнал — только ошибки ndmc и id, никогда значение токена.
+    let out = match ndmc.run(&format!("authentication token generate {TOKEN_DESCRIPTION}")).await {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("rci: выпуск токена: {e}");
+            return None;
+        }
+    };
     match parse_generated(&out) {
         Some((id, tok)) => {
             // Без id новый токен от старых не отличить — снимать нечем.
@@ -145,6 +153,7 @@ async fn issue(ndmc: &dyn Ndmc) -> Option<String> {
         }
         None => {
             // Выпущен, но не разобран: снять, иначе каждый заход оставлял бы бессрочный admin-токен.
+            eprintln!("rci: выпуск токена: вывод generate не разобран");
             revoke_ours(ndmc, None).await;
             None
         }
@@ -153,9 +162,19 @@ async fn issue(ndmc: &dyn Ndmc) -> Option<String> {
 
 /// Снимает токены с описанием `awgm-core`, кроме `keep`.
 async fn revoke_ours(ndmc: &dyn Ndmc, keep: Option<&str>) {
-    let Ok(out) = ndmc.run("show authentication token").await else { return };
+    let out = match ndmc.run("show authentication token").await {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("rci: список токенов: {e}");
+            return;
+        }
+    };
     for id in ids_by_description(&out, TOKEN_DESCRIPTION) {
-        if Some(id) != keep && ndmc.run(&format!("authentication token delete {id}")).await.is_err() {
+        if Some(id) == keep {
+            continue;
+        }
+        if let Err(e) = ndmc.run(&format!("authentication token delete {id}")).await {
+            eprintln!("rci: снятие токена {id}: {e}");
             return;
         }
     }
@@ -169,6 +188,8 @@ fn ids_by_description<'a>(out: &'a str, desc: &str) -> Vec<&'a str> {
     for line in out.lines() {
         let Some((k, v)) = line.trim().split_once(':') else { continue };
         match k {
+            // Новый блок: id прежнего блока не наследуется блоком без `id:`.
+            "token" => id = None,
             "id" => id = Some(v.trim()).filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())),
             "user-data" if v.trim() == desc => ids.extend(id.take()),
             _ => {}
@@ -429,6 +450,21 @@ Core::Security::Authenticator: Added a token for user \"admin\".
     }
 
     #[test]
+    fn rci_b3_token_block_without_id_not_revoked() {
+        // id чужого блока не переходит к нашему блоку без `id:` — иначе сняли бы чужой токен.
+        let out = "\x1b[K
+            token:
+                   id: 3
+            user-data: xkeen
+
+            token:
+          fingerprint: 6a...c4
+            user-data: awgm-core
+\x1b[K";
+        assert_eq!(ids_by_description(out, TOKEN_DESCRIPTION), Vec::<&str>::new());
+    }
+
+    #[test]
     fn rci_b3_reject_short_or_nonalnum_token() {
         assert_eq!(parse_generated("id: 3\n"), None, "нет value");
         assert_eq!(parse_generated("value: \n   abc def!ghi-jkl-mno-pqr-stu-vwx-yz0123456789\n"), None, "мусор");
@@ -547,6 +583,40 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         assert_eq!(tokens(&heads), vec![None, None, None, lower(TOK_A)]);
     }
 
+    /// Сбои считаются подряд: удачный выпуск между ними сбрасывает счёт, и сбой
+    /// перевыпуска после 403 снова даёт один повтор через 5 мин, а не отключение.
+    #[tokio::test(start_paused = true)]
+    async fn rci_b3_success_resets_failure_count() {
+        let accept_a = Arc::new(Mutex::new(true));
+        let a = accept_a.clone();
+        let (addr, heads) = router(move |head| match token_of(head) {
+            None => resp("200 OK", "", "{}"),
+            Some(t) if t == TOK_A.to_lowercase() && *a.lock().unwrap() => resp("200 OK", "", "{}"),
+            Some(_) => resp("403 Forbidden", "x-detail: 0x2312, not identified\r\n", ""),
+        })
+        .await;
+        let ndmc = FakeNdmc::new(&[None, Some(TOK_A), None, Some(TOK_B)]);
+        let rci = rci(addr, Some(ndmc.clone()), FW_502);
+        let t0 = tokio::time::Instant::now();
+        rci.get("show/version/").await.unwrap();
+        tokio::time::sleep_until(t0 + TOKEN_RETRY_AFTER).await;
+        rci.get("show/version/").await.unwrap();
+        assert_eq!(ndmc.generated(), 2);
+        // Токен отозван на роутере; через 61 с — 403, перевыпуск падает, повтор без заголовка.
+        *accept_a.lock().unwrap() = false;
+        let t1 = t0 + TOKEN_RETRY_AFTER + TOKEN_ISSUE_PAUSE + Duration::from_secs(1);
+        tokio::time::sleep_until(t1).await;
+        rci.get("show/version/").await.unwrap();
+        assert_eq!(ndmc.generated(), 3);
+        tokio::time::sleep_until(t1 + TOKEN_RETRY_AFTER - Duration::from_secs(1)).await;
+        rci.get("show/version/").await.unwrap();
+        assert_eq!(ndmc.generated(), 3, "повтор не раньше 5 мин");
+        tokio::time::sleep_until(t1 + TOKEN_RETRY_AFTER).await;
+        rci.get("show/version/").await.unwrap();
+        assert_eq!(ndmc.generated(), 4, "после удачного выпуска сбой не отключает токен");
+        assert!(tokens(&heads).contains(&lower(TOK_B)), "{:?}", tokens(&heads));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn rci_b3_second_failure_disables_token_until_restart() {
         let (addr, heads) = router(ok).await;
@@ -602,10 +672,31 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         assert!(matches!(&e, NdmcError::Failed { detail, .. } if detail.ends_with(": boom")), "{e:?}");
     }
 
-    /// Прод-часть файла без комментариев: до `#[cfg(test)]`, `//` — до конца строки.
+    /// Прод-часть файла без комментариев: до `#[cfg(test)]`; `//` вне строкового литерала —
+    /// до конца строки. `'"'` — символ, а не начало строки.
     fn prod_code(src: &str) -> String {
         let prod = src.split("#[cfg(test)]").next().unwrap_or_default();
-        prod.lines().map(|l| l.split("//").next().unwrap_or_default()).collect::<Vec<_>>().join("\n")
+        let mut code = String::new();
+        for line in prod.lines() {
+            let b = line.as_bytes();
+            let (mut i, mut in_str, mut end) = (0, false, b.len());
+            while i < b.len() {
+                match b[i] {
+                    b'\\' if in_str => i += 1,
+                    b'"' => in_str = !in_str,
+                    b'\'' if !in_str && b[i..].starts_with(b"'\"'") => i += 2,
+                    b'/' if !in_str && b[i..].starts_with(b"//") => {
+                        end = i;
+                        break;
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            code.push_str(&line[..end]);
+            code.push('\n');
+        }
+        code
     }
 
     fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -629,12 +720,15 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         for f in files {
             let code = prod_code(&std::fs::read_to_string(&f).unwrap());
             let rel = f.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
-            for needle in ["/bin/ndmc", "tokio::process"] {
+            for needle in ["/bin/ndmc", "tokio::process", "process::Command", "\"ndmc\""] {
                 if code.contains(needle) {
                     found.push((rel.clone(), needle));
                 }
             }
         }
-        assert_eq!(found, vec![("ndms/token.rs".to_owned(), "/bin/ndmc"), ("ndms/token.rs".to_owned(), "tokio::process")]);
+        let own = |n| ("ndms/token.rs".to_owned(), n);
+        assert_eq!(found, vec![own("/bin/ndmc"), own("tokio::process"), own("process::Command")]);
+        // Сам вырезатель: `//` внутри литерала — не комментарий.
+        assert_eq!(prod_code("let u = \"http://x\"; // c\nlet q = '\"'; // d\n"), "let u = \"http://x\"; \nlet q = '\"'; \n");
     }
 }

@@ -50,6 +50,7 @@ fn root_attr<'a>(xml: &'a str, root: &str, attr: &str) -> Option<&'a str> {
             break &rest[1..];
         }
     };
+    // Режем по первому `>`: `>` внутри значения атрибута обрежет тег — отказ, а не чужая версия.
     let tag = &tag[..tag.find('>')?];
     let mut attrs = tag.strip_prefix(root)?;
     // Имя корня целиком: `<componentsX` — чужой корень.
