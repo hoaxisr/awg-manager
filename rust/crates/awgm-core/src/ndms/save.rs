@@ -59,6 +59,11 @@ pub struct Saver {
 
 /// Удержание сохранения на время сноса записи: пока живо, полёт не стартует; после
 /// `drop` — пауза `SAVE_AFTER_REMOVAL` до следующего сохранения.
+///
+/// Контракт для P3: `drop` значит «снос состоялся» — пауза берётся на каждом `drop`,
+/// даже если `no interface` не ушёл (удержание этого не знает; ошибиться в эту сторону
+/// безопасно — D-N3). Держать удержание только на время сноса: пока оно живо, и
+/// `flush()` при остановке ждёт.
 pub struct RemovalHold {
     cmds: mpsc::UnboundedSender<Cmd>,
 }
@@ -156,7 +161,9 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
                             on_next.push(reply);
                         }
                         None if flight.is_some() => on_end.push(reply),
-                        None if unsaved => {
+                        // Удержание без заказа — снос в процессе и закажет сохранение: остановка
+                        // ждёт удержание и паузу после сноса и сохраняет (как Go FlushPending).
+                        None if unsaved || holds > 0 => {
                             let now = Instant::now();
                             batch = Some(Batch { first: now, last: now, now: true });
                             on_next.push(reply);
@@ -293,7 +300,7 @@ mod tests {
     use crate::ndms::bus::tests::{listen, send_saved, sock_path, unlisten};
     use crate::ndms::bus::{self, BusState};
     use crate::ndms::transport::tests::{read_req, resp};
-    use crate::ndms::transport::{self, RciConfig};
+    use crate::ndms::transport::{self, RciConfig, Stage};
     use serde_json::Value;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -582,6 +589,11 @@ mod tests {
         saver.request();
         within(f.posts.recv()).await.unwrap();
         status(&mut st, failed).await;
+        match &*st.borrow() {
+            // Срок ответа RCI (Timeout { stage: Reply }) — его текст и попадает в статус.
+            SaveStatus::Failed(m) => assert!(m.ends_with(&Stage::Reply.to_string()), "{m}"),
+            s => panic!("{s:?}"),
+        }
         *f.reply.lock().unwrap() = Reply::Ok;
         tokio::time::sleep(Duration::from_secs(300)).await;
         assert!(f.posts.try_recv().is_err(), "повтор без заказа");
@@ -641,6 +653,74 @@ mod tests {
         send_saved(&mut b.conn, "102").await;
         let (at, _h) = within(hold).await.unwrap();
         assert_eq!(at, sent);
+        unlisten(&b.path, b.listener).await;
+    }
+
+    // [мутация] Удержание без заказа — не «нечего сохранять»: снос вот-вот закажет
+    // сохранение, остановка ждёт удержание и паузу и сохраняет (Go FlushPending).
+    #[tokio::test(start_paused = true)]
+    async fn rci_b9_flush_with_live_hold_waits_and_saves() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let hold = within(saver.hold_for_removal()).await;
+        let s = saver.clone();
+        let flush = tokio::spawn(async move { s.flush().await });
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(!flush.is_finished(), "flush вернулся при живом удержании");
+        assert!(f.posts.try_recv().is_err(), "POST при живом удержании");
+        let released = Instant::now();
+        drop(hold);
+        let at = within(f.posts.recv()).await.unwrap();
+        assert_eq!(at - released, SAVE_AFTER_REMOVAL);
+        within(flush).await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b9_flush_with_order_waits_for_hold_and_pause() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let hold = within(saver.hold_for_removal()).await;
+        saver.request();
+        let s = saver.clone();
+        let flush = tokio::spawn(async move { s.flush().await });
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(f.posts.try_recv().is_err(), "flush обошёл удержание");
+        let released = Instant::now();
+        drop(hold);
+        let at = within(f.posts.recv()).await.unwrap();
+        assert_eq!(at - released, SAVE_AFTER_REMOVAL);
+        within(flush).await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b9_flush_with_order_waits_for_running_pause() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let released = Instant::now();
+        drop(within(saver.hold_for_removal()).await);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        saver.request();
+        within(saver.flush()).await.unwrap();
+        let at = within(f.posts.recv()).await.unwrap();
+        assert_eq!(at - released, SAVE_AFTER_REMOVAL);
+    }
+
+    // [мутация] Отменённое ожидание удержания снимает его: иначе сохранения встали бы навсегда.
+    #[tokio::test(start_paused = true)]
+    async fn rci_b9_cancelled_hold_releases() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let mut b = up_bus().await;
+        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
+        saver.request();
+        within(f.posts.recv()).await.unwrap();
+        let s = saver.clone();
+        let hold = tokio::spawn(async move { s.hold_for_removal().await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        hold.abort();
+        let _ = hold.await;
+        send_saved(&mut b.conn, "102").await;
+        saver.request();
+        within(f.posts.recv()).await.unwrap();
         unlisten(&b.path, b.listener).await;
     }
 
