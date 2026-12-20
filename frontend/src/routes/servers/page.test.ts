@@ -40,6 +40,7 @@ vi.mock('$lib/stores/servers', () => ({ servers: stores.servers }));
 vi.mock('$lib/stores/system', () => ({ systemInfo: stores.systemInfo }));
 
 import { load as serversLoad } from './+page';
+import { load as managedAscLoad } from './managed-asc/+page';
 import { load as diagnosticsLoad } from '../diagnostics/+page';
 import Wireguard from './wireguard/+page.svelte';
 import Vless from './vless/+page.svelte';
@@ -73,6 +74,14 @@ describe('адреса раздела', () => {
 	it('/servers — 307 на /servers/wireguard', () => {
 		const url = new URL('http://router/servers');
 		expect(redirectOf(() => serversLoad({ url } as Parameters<typeof serversLoad>[0]))).toEqual({
+			status: 307,
+			location: '/servers/wireguard',
+		});
+	});
+
+	it('/servers/managed-asc?id= — 307 на /servers/wireguard (обфускация — окно раздела)', () => {
+		const url = new URL('http://router/servers/managed-asc?id=Wireguard5');
+		expect(redirectOf(() => managedAscLoad({ url } as Parameters<typeof managedAscLoad>[0]))).toEqual({
 			status: 307,
 			location: '/servers/wireguard',
 		});

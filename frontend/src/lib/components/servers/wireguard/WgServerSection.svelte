@@ -1,9 +1,8 @@
 <script lang="ts">
 	// Раздел сервера WireGuard в виде роутера: заголовок с переключателем и
-	// плашкой состояния, строки «подпись — значение», ссылки-действия.
-	// Под разделом — прежняя таблица клиентов (до Task 5).
+	// плашкой состояния, строки «подпись — значение», ссылки-действия,
+	// таблица «Клиенты» и окна клиента, конфигурации и обфускации.
 	import { m } from '$lib/i18n';
-	import { goto } from '$app/navigation';
 	import type {
 		ASCParams,
 		ManagedServer,
@@ -21,9 +20,11 @@
 	import { maskToPrefix, resolveNatMode } from '$lib/utils/network';
 	import { patchSystemServerEnabledInSnapshot, systemServerIsUp } from '$lib/utils/systemServerState';
 	import ConfGeneratorModal from '../ConfGeneratorModal.svelte';
+	import PeerConfModal from '../PeerConfModal.svelte';
 	import { isMarkedSystemServer } from '../systemServers';
-	import WgManagedPeersLegacy from './WgManagedPeersLegacy.svelte';
-	import WgSystemPeersLegacy from './WgSystemPeersLegacy.svelte';
+	import WgClientsTable from './WgClientsTable.svelte';
+	import WgObfuscationEditor from './WgObfuscationEditor.svelte';
+	import WgPeerEditor from './WgPeerEditor.svelte';
 
 	interface Common {
 		/** WAN IP роутера — запрашивается страницей один раз. */
@@ -105,8 +106,11 @@
 	// объект сервера, а чтение ASC — запрос к NDMS.
 	let asc = $state<ASCParams | null>(null);
 	const ascId = $derived(managed?.interfaceName ?? null);
+	// Окно обфускации записало параметры — сводку перечитать.
+	let ascRev = $state(0);
 	$effect(() => {
 		const id = ascId;
+		void ascRev;
 		if (!id) return;
 		let cancelled = false;
 		api.getManagedServerASC(id)
@@ -166,6 +170,29 @@
 		} finally {
 			deleting = false;
 		}
+	}
+
+	let ascOpen = $state(false);
+	// Окно клиента: publicKey null — новый клиент.
+	let peerEditing = $state<{ publicKey: string | null } | null>(null);
+	let conf = $state<{ publicKey: string; name: string } | null>(null);
+	const serverId = $derived(managed ? managed.interfaceName : (system?.id ?? ''));
+
+	function openConf(publicKey: string) {
+		if (system) {
+			const p = system.peers?.find((x) => x.publicKey === publicKey);
+			// Клиент, созданный через AWG Manager, имеет сохранённые ключи — готовый
+			// .conf; ключей нет (клиент из веб-интерфейса Keenetic) — генератор по
+			// вручную введённому приватному ключу.
+			if (!p?.confAvailable) {
+				void openConfGen(publicKey);
+				return;
+			}
+			conf = { publicKey, name: p.description || 'peer' };
+			return;
+		}
+		const p = managed?.peers?.find((x) => x.publicKey === publicKey);
+		conf = { publicKey, name: p?.description || 'peer' };
 	}
 
 	// «Конфигурация по ключу»: .conf для клиента, чьих ключей у нас нет.
@@ -257,11 +284,7 @@
 	<div class="kv-links">
 		<button type="button" class="kv-link" onclick={props.onconfigure}>{m.servers_wg_configure()}</button>
 		{#if managed}
-			<button
-				type="button"
-				class="kv-link"
-				onclick={() => goto(`/servers/managed-asc?id=${encodeURIComponent(managed.interfaceName)}`)}
-			>
+			<button type="button" class="kv-link" onclick={() => (ascOpen = true)}>
 				{m.tunnel_detail_tab_obfuscation()}
 			</button>
 		{/if}
@@ -285,11 +308,68 @@
 	</div>
 
 	{#if managed}
-		<WgManagedPeersLegacy server={managed} {stats} routerIP={props.routerIP} />
+		<WgClientsTable
+			kind="managed"
+			serverId={managed.interfaceName}
+			peers={managed.peers ?? []}
+			stats={stats?.peers ?? []}
+			onadd={() => (peerEditing = { publicKey: null })}
+			onedit={(publicKey) => (peerEditing = { publicKey })}
+			onconf={openConf}
+		/>
 	{:else if system}
-		<WgSystemPeersLegacy server={system} routerIP={props.routerIP} onconfgen={(k) => openConfGen(k)} />
+		<WgClientsTable
+			kind="system"
+			serverId={system.id}
+			peers={system.peers ?? []}
+			onadd={() => (peerEditing = { publicKey: null })}
+			onedit={(publicKey) => (peerEditing = { publicKey })}
+			onconf={openConf}
+		/>
 	{/if}
 </section>
+
+{#if peerEditing}
+	{@const key = peerEditing.publicKey}
+	{#if managed}
+		<WgPeerEditor
+			kind="managed"
+			server={managed}
+			peer={key === null ? null : (managed.peers?.find((p) => p.publicKey === key) ?? null)}
+			routerIP={props.routerIP}
+			onclose={() => (peerEditing = null)}
+		/>
+	{:else if system}
+		<WgPeerEditor
+			kind="system"
+			server={system}
+			peer={key === null ? null : (system.peers?.find((p) => p.publicKey === key) ?? null)}
+			routerIP={props.routerIP}
+			onclose={() => (peerEditing = null)}
+		/>
+	{/if}
+{/if}
+
+{#if conf}
+	<PeerConfModal
+		open
+		{serverId}
+		pubkey={conf.publicKey}
+		peerName={conf.name}
+		kind={props.kind}
+		onclose={() => (conf = null)}
+	/>
+{/if}
+
+{#if ascOpen && managed}
+	<WgObfuscationEditor
+		serverId={managed.interfaceName}
+		{name}
+		peerCount={managed.peers?.length ?? 0}
+		onclose={() => (ascOpen = false)}
+		onsaved={() => ascRev++}
+	/>
+{/if}
 
 <ConfirmModal
 	open={confirmDelete}

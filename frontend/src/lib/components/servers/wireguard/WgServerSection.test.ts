@@ -14,9 +14,13 @@ const api = vi.hoisted(() => ({
 	setWireguardServerEnabled: vi.fn(),
 	getServerConfig: vi.fn(),
 	getASCParams: vi.fn(),
+	getManagedPeerConf: vi.fn(async () => '[Interface]\nPrivateKey = sk\n'),
+	getSystemServerPeerConf: vi.fn(async () => '[Interface]\n'),
+	getSystemInfo: vi.fn(async () => ({ supportsExtendedASC: false, supportsHRanges: false })),
 }));
 vi.mock('$lib/api/client', () => ({ api }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+const goto = vi.hoisted(() => vi.fn());
+vi.mock('$app/navigation', () => ({ goto }));
 vi.mock('$lib/stores/servers', async () => {
 	const { writable } = await import('svelte/store');
 	const s = writable({ data: null, status: 'fresh' });
@@ -165,6 +169,30 @@ describe('WgServerSection: managed', () => {
 		expect(onconfigure).toHaveBeenCalledTimes(1);
 	});
 
+	it('«Обфускация» открывает окно, а не уходит на страницу', async () => {
+		mountManaged();
+		await fireEvent.click(link(m.tunnel_detail_tab_obfuscation())!);
+		expect(await screen.findByText(m.servers_wg_obf_editor_title({ name: 'Дом' }))).toBeTruthy();
+		expect(goto).not.toHaveBeenCalled();
+	});
+
+	it('таблица «Клиенты»: «Добавить клиента» открывает окно клиента', async () => {
+		mountManaged();
+		expect(screen.getByText(m.servers_wg_clients_empty())).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: m.servers_peer_add_title() }));
+		expect(await screen.findByRole('dialog')).toBeTruthy();
+		expect(screen.getByLabelText<HTMLInputElement>('Tunnel IP (CIDR)').value).toBe('10.8.0.2/32');
+	});
+
+	it('клиент: «Конфигурация и QR» — готовый .conf нашего сервера', async () => {
+		const peer = { publicKey: 'P=', privateKey: 'sk', presharedKey: '', description: 'phone', tunnelIP: '10.8.0.2/32', enabled: true };
+		mountManaged(up, managed({ peers: [peer] }));
+		const row = screen.getByText('phone').closest('tr')!;
+		await fireEvent.click(within(row).getByRole('button', { name: m.tunnels_row_menu() }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: m.servers_wg_peer_menu_conf() }));
+		await waitFor(() => expect(api.getManagedPeerConf).toHaveBeenCalledWith('Wireguard5', 'P='));
+	});
+
 	it('посторонний список доступа на интерфейсе — видимое предупреждение', () => {
 		mountManaged(up, managed({ foreignAcls: ['_WEBADMIN'] }));
 		expect(screen.getByText(m.servers_managed_foreign_acls({ acls: '_WEBADMIN' }))).toBeTruthy();
@@ -219,7 +247,9 @@ describe('WgServerSection: системный', () => {
 			lastHandshake: '', online: false, enabled: true, allowedIPs: ['172.16.6.2/32'],
 		};
 		mountSystem(system({ peers: [peer] }));
-		await fireEvent.click(screen.getAllByTitle(m.servers_peer_row_download_conf({ name: 'phone' }))[0]);
+		const row = screen.getByText('phone').closest('tr')!;
+		await fireEvent.click(within(row).getByRole('button', { name: m.tunnels_row_menu() }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: m.servers_wg_peer_menu_conf() }));
 		await waitFor(() => expect(api.getServerConfig).toHaveBeenCalledWith('Wireguard0'));
 		expect(await screen.findByText(m.servers_confgen_title({ peer: 'phone' }))).toBeTruthy();
 	});

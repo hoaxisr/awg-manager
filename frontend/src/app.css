@@ -7,7 +7,6 @@
 @import './lib/styles/ndw-tokens.css';
 @import './lib/styles/route-actions.css';
 @import './lib/styles/tunnel-layout.css';
-@import './lib/components/servers/serverCardShared.css';
 @import './lib/components/sb-router/outboundTone.css';
 
 /* ─── Self-hosted Roboto (Latin + Cyrillic subsets); 600/700 — синтетический жирный от 500 ─── */

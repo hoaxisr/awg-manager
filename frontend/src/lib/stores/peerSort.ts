@@ -15,13 +15,7 @@ export const peerSort = {
 	setSort(sortBy: PeerSortKey | null, sortAsc: boolean) {
 		store.mutate(() => ({ sortBy, sortAsc }));
 	},
-	setSortBy(key: PeerSortKey | null) {
-		store.mutate((s) => (s.sortBy === key ? s : { sortBy: key, sortAsc: true }));
-	},
 	toggleSort(key: PeerSortKey) {
 		store.mutate((state) => cycleTableSort(state, key));
-	},
-	toggleDir() {
-		store.mutate((s) => (s.sortBy === null ? s : { ...s, sortAsc: !s.sortAsc }));
 	},
 };

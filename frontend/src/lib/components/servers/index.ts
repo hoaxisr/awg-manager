@@ -1,13 +1,4 @@
-export { default as PeerTableSortHeader } from './PeerTableSortHeader.svelte';
-export { default as PeerSortControls } from './PeerSortControls.svelte';
 export { default as ConfGeneratorModal } from './ConfGeneratorModal.svelte';
-export { default as ManagedPeerTable } from './ManagedPeerTable.svelte';
-export { default as ManagedPeerRow } from './ManagedPeerRow.svelte';
-export { default as ManagedPeerCard } from './ManagedPeerCard.svelte';
-export { default as AddManagedPeerModal } from './AddManagedPeerModal.svelte';
-export { default as EditManagedPeerModal } from './EditManagedPeerModal.svelte';
-export { default as AddSystemPeerModal } from './AddSystemPeerModal.svelte';
-export { default as EditSystemPeerModal } from './EditSystemPeerModal.svelte';
 export { default as PeerConfModal } from './PeerConfModal.svelte';
 export { default as ServerRail } from './ServerRail.svelte';
 export type { RailItem } from './ServerRail.svelte';

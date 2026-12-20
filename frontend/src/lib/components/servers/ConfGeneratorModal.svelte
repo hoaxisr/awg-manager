@@ -2,7 +2,7 @@
 	import { m } from '$lib/i18n';
 	import type { WireguardServerConfig, WireguardServerPeerConfig, ASCParams, ASCParamsExtended } from '$lib/types';
 	import { untrack } from 'svelte';
-	import { Modal, Button, Dropdown } from '$lib/components/ui';
+	import { Modal, Button, Dropdown, Input } from '$lib/components/ui';
 	import { asc3ConfLines, headerProtectionKey } from '$lib/utils/asc3Conf';
 
 	interface Props {
@@ -93,7 +93,14 @@
 	let preview = $derived(privateKey && endpointHost ? generateConf() : '');
 </script>
 
-<Modal {open} title={m.servers_confgen_title({ peer: peer.description || m.servers_confgen_peer_fallback() })} size="lg" {onclose}>
+<Modal
+	{open}
+	title={m.servers_confgen_title({ peer: peer.description || m.servers_confgen_peer_fallback() })}
+	description={m.servers_confgen_private_key_hint()}
+	variant="editor"
+	width="640px"
+	{onclose}
+>
 	<div class="conf-form">
 		{#if peers}
 			<Dropdown
@@ -108,61 +115,57 @@
 				}}
 			/>
 		{/if}
-		<div class="form-field">
-			<label class="field-label" for="private-key">{m.servers_confgen_private_key_label()}</label>
-			<input
-				id="private-key"
-				type="text"
-				class="field-input"
-				placeholder={m.servers_confgen_private_key_placeholder()}
-				bind:value={privateKey}
-				autocomplete="off"
-				spellcheck="false"
-			/>
-			<p class="form-hint">{m.servers_confgen_private_key_hint()}</p>
-		</div>
+		<Input
+			id="private-key"
+			label={m.servers_confgen_private_key_label()}
+			placeholder={m.servers_confgen_private_key_placeholder()}
+			autocomplete="off"
+			spellcheck={false}
+			fullWidth
+			bind:value={privateKey}
+		/>
 
 		{#if !endpointHost}
 			<p class="field-callout-warn">{m.servers_wg_confgen_no_endpoint()}</p>
 		{/if}
-		<div class="conf-info">
-			<div class="info-row">
-				<span class="info-label">{m.servers_confgen_client_address()}</span>
-				<span class="info-value">{peer.address}/32</span>
+		<div>
+			<div class="kv-row">
+				<span class="kv-label">{m.servers_confgen_client_address()}</span>
+				<span class="kv-value kv-mono">{peer.address}/32</span>
 			</div>
-			<div class="info-row">
-				<span class="info-label">Endpoint</span>
-				<span class="info-value">{endpointHost ? `${endpointHost}:${serverConfig.listenPort}` : '—'}</span>
+			<div class="kv-row">
+				<span class="kv-label">Endpoint</span>
+				<span class="kv-value kv-mono">{endpointHost ? `${endpointHost}:${serverConfig.listenPort}` : '—'}</span>
 			</div>
-			<div class="info-row">
-				<span class="info-label">MTU</span>
-				<span class="info-value">{serverConfig.mtu}</span>
+			<div class="kv-row">
+				<span class="kv-label">MTU</span>
+				<span class="kv-value kv-mono">{serverConfig.mtu}</span>
 			</div>
-			<div class="info-row">
-				<span class="info-label">PresharedKey</span>
-				<span class="info-value">{peer.presharedKey ? m.servers_confgen_yes() : m.servers_confgen_no()}</span>
+			<div class="kv-row">
+				<span class="kv-label">PresharedKey</span>
+				<span class="kv-value">{peer.presharedKey ? m.servers_confgen_yes() : m.servers_confgen_no()}</span>
 			</div>
 			{#if ascParams}
-				<div class="info-row">
-					<span class="info-label">ASC (AWG)</span>
-					<span class="info-value">Jc={ascParams.jc} Jmin={ascParams.jmin} Jmax={ascParams.jmax}</span>
+				<div class="kv-row">
+					<span class="kv-label">ASC (AWG)</span>
+					<span class="kv-value kv-mono">Jc={ascParams.jc} Jmin={ascParams.jmin} Jmax={ascParams.jmax}</span>
 				</div>
 			{/if}
 		</div>
 
 		{#if preview}
 			<div class="preview-section">
-				<span class="field-label">{m.servers_confgen_preview()}</span>
+				<h3 class="editor-group-title">{m.servers_confgen_preview()}</h3>
 				<pre class="conf-preview">{preview}</pre>
 			</div>
 		{/if}
 	</div>
 
 	{#snippet actions()}
-		<Button variant="secondary" size="md" onclick={onclose}>{m.common_cancel()}</Button>
-		<Button variant="primary" size="md" onclick={download} disabled={!privateKey.trim() || !endpointHost}>
+		<Button variant="primary" onclick={download} disabled={!privateKey.trim() || !endpointHost}>
 			{m.servers_confgen_download()}
 		</Button>
+		<Button variant="ghost" onclick={onclose}>{m.common_cancel()}</Button>
 	{/snippet}
 </Modal>
 
@@ -170,57 +173,25 @@
 	.conf-form {
 		display: flex;
 		flex-direction: column;
-		gap: 1rem;
-	}
-
-	.form-field {
-		display: flex;
-		flex-direction: column;
-		gap: 0.375rem;
-	}
-
-	.conf-info {
-		display: flex;
-		flex-direction: column;
-		gap: 0.375rem;
-		padding: 0.75rem;
-		background: var(--bg-tertiary);
-		border-radius: var(--radius);
-	}
-
-	.info-row {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		font-size: 0.8125rem;
-	}
-
-	.info-label {
-		color: var(--text-muted);
-	}
-
-	.info-value {
-		font-family: var(--font-mono, monospace);
-		color: var(--text-secondary);
+		gap: 18px;
 	}
 
 	.preview-section {
 		display: flex;
 		flex-direction: column;
-		gap: 0.375rem;
+		gap: 8px;
 	}
 
 	.conf-preview {
-		padding: 0.75rem;
-		background: var(--bg-primary);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		font-family: var(--font-mono, monospace);
-		font-size: 0.75rem;
-		line-height: 1.5;
-		overflow-x: auto;
-		white-space: pre;
-		color: var(--text-secondary);
 		margin: 0;
+		padding: 12px;
+		overflow-x: auto;
+		border-radius: 8px;
+		background: var(--color-bg-tertiary);
+		font-family: var(--font-mono);
+		font-size: 12px;
+		line-height: 1.5;
+		white-space: pre;
+		color: var(--color-text-primary);
 	}
 </style>

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  stripHostMask,
   encodeServerPeerValue,
   decodeServerPeerValue,
   buildServerPeerDropdownOptions,
@@ -122,5 +123,15 @@ describe('systemPeerTunnelIP', () => {
 		);
 		expect(systemPeerTunnelIP({ allowedIPs: ['10.9.0.4'] })).toBe('10.9.0.4/32');
 		expect(systemPeerTunnelIP({})).toBe('');
+	});
+});
+
+describe('stripHostMask', () => {
+	it('срезает только /32', () => {
+		expect(stripHostMask('10.20.0.2/32')).toBe('10.20.0.2');
+	});
+	it('не трогает прочие маски и голый ip', () => {
+		expect(stripHostMask('10.20.0.0/24')).toBe('10.20.0.0/24');
+		expect(stripHostMask('10.20.0.2')).toBe('10.20.0.2');
 	});
 });
