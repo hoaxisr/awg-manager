@@ -52,11 +52,15 @@ export interface TunnelRowView {
 interface TunnelColumnBase {
 	label: string;
 	sortKey?: string;
-	/** Колонка видна на телефоне отдельной строкой (одна строка, многоточие). */
+}
+
+/** Колонка видна на телефоне отдельной строкой (одна строка, многоточие). У type/state/traffic своя область сетки. */
+interface PhoneOptIn {
 	phone?: boolean;
 }
 
 export type TunnelColumn =
-	| (TunnelColumnBase & { id: 'type' | 'server' | 'node' | 'state' | 'traffic' })
+	| (TunnelColumnBase & { id: 'type' | 'state' | 'traffic' })
+	| (TunnelColumnBase & PhoneOptIn & { id: 'server' | 'node' })
 	/** 'text': key — ключ в row.cells, уникален среди колонок. */
-	| (TunnelColumnBase & { id: 'text'; key: string });
+	| (TunnelColumnBase & PhoneOptIn & { id: 'text'; key: string });

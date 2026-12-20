@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import tableSource from './TunnelTable.svelte?raw';
 import { phoneBlock, phoneGrid, ruleFor } from '$lib/test-utils/cssRules';
 import { copyToClipboard } from '$lib/utils/clipboard';
+import { notifications } from '$lib/stores/notifications';
 import { m } from '$lib/i18n';
 import { render, screen, fireEvent } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
@@ -265,6 +266,35 @@ describe('TunnelTable', () => {
 			expect(copyToClipboard).toHaveBeenCalledWith('10.0.0.2');
 		});
 
+		it('copy: успех и сбой показывают уведомление', async () => {
+			const ok = vi.spyOn(notifications, 'success');
+			const fail = vi.spyOn(notifications, 'error');
+			mount([row({ copy: '10.0.0.2' })]);
+			const btn = () => screen.getByRole('button', { name: new RegExp(m.common_copy()) });
+			await fireEvent.click(btn());
+			await vi.waitFor(() => expect(ok).toHaveBeenCalledWith(m.common_copied()));
+			vi.mocked(copyToClipboard).mockResolvedValueOnce(false);
+			await fireEvent.click(btn());
+			await vi.waitFor(() => expect(fail).toHaveBeenCalledWith(m.tunnels_copy_failed()));
+		});
+
+		it('copy-кнопка со своим классом, не .eye', () => {
+			mount([row({ copy: '10.0.0.2' })]);
+			const btn = screen.getByRole('button', { name: new RegExp(m.common_copy()) });
+			expect(btn.classList.contains('copy-btn')).toBe(true);
+			expect(btn.classList.contains('eye')).toBe(false);
+		});
+
+		it('телефон: длинное имя сжимается, точка и кнопка копирования не сжимаются', () => {
+			mount([row({ activity: 'online', copy: 'x', name: 'очень-длинное-имя-сервера.example.com', onopen: undefined })]);
+			const phone = phoneBlock(tableSource);
+			const nameTd = document.querySelector('td.col-name')!;
+			expect(ruleFor(phone, 'tbody tr .col-name', nameTd)).toMatch(/display:\s*flex/);
+			expect(ruleFor(phone, '.name-text', document.querySelector('.name-text'))).toMatch(/min-width:\s*0/);
+			expect(ruleFor(phone, '.activity', document.querySelector('.activity'))).toMatch(/flex:\s*none/);
+			expect(ruleFor(phone, '.copy-btn', document.querySelector('.copy-btn'))).toMatch(/flex:\s*none/);
+		});
+
 		it('без copy кнопки копирования нет', () => {
 			mount([row()]);
 			expect(screen.queryByRole('button', { name: new RegExp(m.common_copy()) })).toBeNull();
@@ -299,6 +329,20 @@ describe('TunnelTable', () => {
 			expect(rule).toMatch(/grid-column:\s*2\s*\/\s*4/);
 			expect(rule).toMatch(/white-space:\s*nowrap/);
 			expect(rule).toMatch(/text-overflow:\s*ellipsis/);
+		});
+
+		it('phone:true у колонки server: адрес виден на телефоне', () => {
+			render(TunnelTable, {
+				props: {
+					columns: [...columns.filter((c) => c.id !== 'server'), { id: 'server', label: 'Сервер', phone: true }],
+					rows: [row()],
+					ariaLabel: 'Серверы',
+				},
+			});
+			const tr = document.querySelector('tbody tr')!;
+			const td = tr.querySelector('td.col-server')!;
+			expect(phoneGrid(tableSource, tr).hidden).not.toContain(td);
+			expect(ruleFor(phoneBlock(tableSource), '.col-phone', td)).toMatch(/grid-column/);
 		});
 
 		it('без phone колонка скрыта, как раньше', () => {

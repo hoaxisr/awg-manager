@@ -7790,6 +7790,7 @@
 	"tunnels_col_name": "Имя",
 	"tunnels_activity_online": "На связи",
 	"tunnels_activity_offline": "Не на связи",
+	"tunnels_copy_failed": "Не удалось скопировать",
 	"tunnels_firc_in_router": "{name} · в роутере",
 	"tunnels_firc_node_of": "{n} из {total}",
 	"tunnels_firc_changed": "Туннель изменился, список обновлён",

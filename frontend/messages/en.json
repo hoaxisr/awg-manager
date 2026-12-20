@@ -7526,6 +7526,7 @@
 	"tunnels_col_name": "Name",
 	"tunnels_activity_online": "Online",
 	"tunnels_activity_offline": "Offline",
+	"tunnels_copy_failed": "Could not copy",
 	"tunnels_firc_in_router": "{name} · in router",
 	"tunnels_firc_node_of": "{n} of {total}",
 	"tunnels_firc_changed": "Tunnel changed, list refreshed",

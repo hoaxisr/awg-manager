@@ -4,6 +4,7 @@
 	import { m } from '$lib/i18n';
 	import { glueUnits } from '$lib/utils/format';
 	import { copyToClipboard } from '$lib/utils/clipboard';
+	import { notifications } from '$lib/stores/notifications';
 	import { Toggle, TableSortHeader, RowMenu, Badge } from '$lib/components/ui';
 	import WarpAutopilotBadge from '../WarpAutopilotBadge.svelte';
 	import type { TunnelColumn, TunnelRowView } from './types';
@@ -26,6 +27,11 @@
 	}
 
 	const uid = $props.id();
+	async function copyValue(value: string): Promise<void> {
+		if (await copyToClipboard(value)) notifications.success(m.common_copied());
+		else notifications.error(m.tunnels_copy_failed());
+	}
+
 	let { columns, rows, sortBy, sortAsc = true, onsort, nameSortKey, nameLabel, menu: rowMenu, expansion, ariaLabel }: Props = $props();
 </script>
 
@@ -47,7 +53,7 @@
 				{/if}
 			</th>
 			{#each columns as col (col.id === 'text' ? col.key : col.id)}
-				<th class="col-{col.id}" class:col-phone={col.phone}>
+				<th class="col-{col.id}">
 					{#if col.sortKey && onsort}
 						<TableSortHeader
 							label={col.label}
@@ -115,10 +121,10 @@
 						{@const value = row.copy}
 						<button
 							type="button"
-							class="eye"
+							class="copy-btn"
 							aria-label="{m.common_copy()}: {row.name}"
 							title={m.common_copy()}
-							onclick={() => copyToClipboard(value)}
+							onclick={() => copyValue(value)}
 						>
 							<Copy size={12} aria-hidden="true" />
 						</button>
@@ -295,7 +301,8 @@
 		color: var(--color-text-muted);
 	}
 
-	.eye {
+	.eye,
+	.copy-btn {
 		display: inline-flex;
 		margin-left: 6px;
 		padding: 2px;
@@ -381,16 +388,27 @@
 			grid-area: toggle;
 		}
 
+		/* Имя сжимается с многоточием, точка, замок и кнопка копирования сохраняют размер. */
 		tbody tr .col-name {
 			grid-area: name;
+			display: flex;
+			align-items: center;
 			min-width: 0;
 			overflow: hidden;
-			text-overflow: ellipsis;
 			white-space: nowrap;
+		}
+
+		.activity {
+			flex: none;
+		}
+
+		.copy-btn {
+			flex: none;
 		}
 
 		.name-link,
 		.name-text {
+			min-width: 0;
 			max-width: 100%;
 			overflow: hidden;
 			text-overflow: ellipsis;

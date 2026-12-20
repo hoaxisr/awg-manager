@@ -33,6 +33,27 @@ describe('EditorShell', () => {
 		expect(await screen.findByText(m.editor_discard_title())).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: m.routing_page_stay() }));
 		expect(onclose).not.toHaveBeenCalled();
+		await vi.waitFor(() => expect(screen.queryByText(m.editor_discard_title())).toBeNull());
+	});
+
+	it('второй Esc при открытом подтверждении закрывает только его, окно остаётся', async () => {
+		const { onclose } = mount({ dirty: true });
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(await screen.findByText(m.editor_discard_title())).toBeTruthy();
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await vi.waitFor(() => expect(screen.queryByText(m.editor_discard_title())).toBeNull());
+		expect(onclose).not.toHaveBeenCalled();
+		expect(screen.getByText('Окно')).toBeTruthy();
+	});
+
+	it('фокус предпочитает поле, а не кнопку «?» перед ним', async () => {
+		const withHelp = createRawSnippet(() => ({
+			render: () => '<div><button type="button" aria-label="help">?</button><input aria-label="field" /></div>',
+		}));
+		mount({ children: withHelp });
+		await tick();
+		await tick();
+		expect(document.activeElement).toBe(screen.getByLabelText('field'));
 	});
 
 	it('подтверждение отмены закрывает окно', async () => {
