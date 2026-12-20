@@ -110,3 +110,4 @@ awgmautolist/ipk/opt/
 /c-core/xhttpd/awgm-xhttpd
 /c-core/xhttpd/xhttpd_audit_test
 /c-core/fpc/awgm-fpc
+rust/target/

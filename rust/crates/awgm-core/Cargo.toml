@@ -1,0 +1,6 @@
+[package]
+name = "awgm-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

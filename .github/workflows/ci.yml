@@ -38,6 +38,25 @@ jobs:
             exit 1
           }
 
+  rust:
+    name: Rust checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Toolchain
+        # rustup есть в образе раннера; без сторонних actions.
+        run: rustup toolchain install stable --profile minimal --component clippy
+
+      - name: cargo test
+        run: cargo +stable test --manifest-path rust/Cargo.toml
+
+      - name: cargo clippy
+        run: cargo +stable clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+
   go:
     name: Go checks
     # До этой джобы Go-код на PR не проверял никто: go test шёл только в
