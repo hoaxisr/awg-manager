@@ -1,6 +1,7 @@
 // Раздел «KeenDNS»: сведения из разведки мастера и «Облако Keenetic через
 // туннель» (бывшая вкладка «Инструментов»): запись и состояние — как раньше.
 import '@testing-library/jest-dom/vitest';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
@@ -8,6 +9,7 @@ import type { KeenDnsCloudData } from '$lib/api/client';
 import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 import { notifications } from '$lib/stores/notifications';
 import { invalidateResource } from '$lib/stores/storeRegistry';
+import { ruleFor } from '$lib/test-utils/cssRules';
 
 const api = vi.hoisted(() => ({
 	keenDnsCloud: vi.fn<() => Promise<KeenDnsCloudData>>(),
@@ -27,6 +29,10 @@ vi.stubGlobal(
 );
 
 import KeenDnsSection from './KeenDnsSection.svelte';
+import source from './KeenDnsSection.svelte?raw';
+
+// CSS-импорт vitest подменяет пустым модулем, поэтому app.css читается с диска.
+const appCss = readFileSync(`${process.cwd()}/src/app.css`, 'utf8');
 
 function disc(over: Partial<KeenDNSDiscovery> = {}): KeenDNSDiscovery {
 	return {
@@ -89,6 +95,24 @@ describe('KeenDnsSection: сведения KeenDNS', () => {
 		expect(screen.getByText(m.servers_ext_keendns_load_error())).toBeTruthy();
 		expect(screen.getByText('ndm timeout')).toBeTruthy();
 		await waitFor(() => expect(cloudToggle().disabled).toBe(false));
+	});
+});
+
+describe('KeenDnsSection: телефон', () => {
+	it('доменное имя переносится, а не вылезает из колонки', () => {
+		mount({ discovery: disc() });
+		const el = row(m.servers_ext_keendns_domain()).querySelector('.kv-mono');
+		expect(ruleFor(appCss, '.kv-mono', el)).toMatch(/overflow-wrap:\s*anywhere/);
+	});
+
+	it('переключатель облака и состояние — одной строкой; колонка подписи не шире 40% строки', async () => {
+		mount({ discovery: disc() });
+		expect(await screen.findByText(m.keendns_cloud_state_off())).toBeTruthy();
+		const value = cloudToggle().closest('.kv-value');
+		expect(ruleFor(source, '.kd-cloud', value)).toMatch(/flex-wrap:\s*nowrap/);
+		expect(ruleFor(appCss, '.kv-row', value!.closest('.kv-row'))).toMatch(
+			/grid-template-columns:\s*minmax\(7rem,\s*min\(200px,\s*40%\)\)\s+1fr/,
+		);
 	});
 });
 

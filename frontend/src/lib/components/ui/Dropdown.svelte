@@ -492,6 +492,9 @@
 
   .trigger-placeholder {
     color: var(--ndwu-color-gray-40);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .chevron {

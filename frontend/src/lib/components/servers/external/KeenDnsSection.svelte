@@ -142,7 +142,7 @@
 			{m.keendns_cloud_title()}
 			<FieldHint text={m.keendns_cloud_hint()} ariaLabel={m.ui_field_help_aria({ label: m.keendns_cloud_title() })} />
 		</span>
-		<span class="kv-value">
+		<span class="kv-value kd-cloud">
 			<Toggle
 				size="sm"
 				checked={cloud?.enabled ?? false}
@@ -203,6 +203,9 @@
 	.kd-error {
 		color: var(--color-error);
 		overflow-wrap: anywhere;
+	}
+	.kd-cloud {
+		flex-wrap: nowrap;
 	}
 	.kd-iface {
 		max-width: 360px;
