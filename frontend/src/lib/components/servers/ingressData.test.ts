@@ -12,7 +12,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('$lib/api/client', () => ({ api }));
 
-import { IngressData } from './ingressData.svelte';
+import { IngressData } from '$lib/components/servers/ingressData.svelte';
 
 let unsub: (() => void) | null = null;
 

@@ -1,7 +1,6 @@
 <script lang="ts">
-	// Скелет страницы «Серверы»: рейл + detail-карточка. Каркас .layout
-	// продублирован из routes/servers/+page.svelte (scoped-стили страницы
-	// из компонента недостижимы) — включая мобильный брейкпоинт 768px.
+	// Скелет страниц «Серверов» в прежней форме (рейл + карточка) — временно,
+	// до замены страниц новыми разделами; брейкпоинт 768px.
 	interface Props {
 		count?: number;
 	}
@@ -9,7 +8,7 @@
 </script>
 
 <div class="layout" aria-hidden="true">
-	<!-- Мобильный (<768px) реальный рейл прячется за компакт-селектором — зеркалим -->
+	<!-- Мобильный (<768px): вместо рейла — полоса -->
 	<div class="skeleton mobile-bar"></div>
 	<aside class="rail">
 		<div class="skeleton" style="height: 0.875rem; width: 60%; margin-bottom: 12px;"></div>
@@ -37,7 +36,7 @@
 		align-items: flex-start;
 	}
 	.rail {
-		/* Геометрия реального ServerRail: 240px + карточный chrome (ревью T4) */
+		/* Ширина рейла — 240px + рамка карточки */
 		width: 240px;
 		flex: none;
 		display: flex;

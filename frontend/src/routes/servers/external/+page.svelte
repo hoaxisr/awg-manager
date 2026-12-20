@@ -20,11 +20,18 @@
 
 	// Диспетчер служебный: раздел нужен, пока он запущен, в нём есть маршруты
 	// или на страницу перешли «к диспетчеру» из настроек VLESS/Telegram.
+	// Показанный раз раздел остаётся до ухода со страницы: иначе «Стоп»
+	// убрал бы карточку из-под руки вместе с кнопкой запуска.
+	let dispatcherPinned = $state(false);
 	let showDispatcher = $derived(
-		$page.url.searchParams.get('focus') === 'dispatcher' ||
+		dispatcherPinned ||
+			$page.url.searchParams.get('focus') === 'dispatcher' ||
 			!!data.dispatcher?.running ||
 			(data.dispatcher?.routes?.length ?? 0) > 0,
 	);
+	$effect(() => {
+		if (showDispatcher) dispatcherPinned = true;
+	});
 </script>
 
 <svelte:head>

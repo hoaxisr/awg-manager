@@ -18,6 +18,7 @@
 	} from '$lib/components/servers';
 	import { isMarkedSystemServer } from '$lib/components/servers/serverRailItems';
 	import { IngressData } from '$lib/components/servers/ingressData.svelte';
+	import { dedupBy } from '$lib/utils/dedupBy';
 	import { serversSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
 
 	const data = new IngressData();
@@ -34,8 +35,11 @@
 	});
 
 	let snap = $derived($servers);
-	let serverList = $derived(snap.data?.servers ?? []);
-	let managedServers = $derived(snap.data?.managed ?? []);
+	// Дубликат ключа в keyed each роняет страницу целиком — отбрасываем, как рельс.
+	let serverList = $derived(dedupBy(snap.data?.servers ?? [], (s) => s.id, { warnTag: 'system server' }));
+	let managedServers = $derived(
+		dedupBy(snap.data?.managed ?? [], (s) => s.interfaceName, { warnTag: 'managed server' }),
+	);
 	let managedStatsMap = $derived(snap.data?.managedStats ?? {});
 	let loading = $derived(snap.status === 'idle' || snap.status === 'loading');
 	let routerIP = $derived($systemInfo.data?.routerIP ?? '');

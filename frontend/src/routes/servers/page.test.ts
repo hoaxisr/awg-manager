@@ -3,9 +3,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import { isRedirect } from '@sveltejs/kit';
+import type { Component } from 'svelte';
+import { invalidateResource } from '$lib/stores/storeRegistry';
 import { m } from '$lib/i18n';
 import type { PollingState } from '$lib/stores/polling';
 import type { ServersSnapshot } from '$lib/stores/servers';
+import type { WireguardServer } from '$lib/types';
 
 // Любой метод api по умолчанию висит: страница остаётся в загрузке.
 const api = vi.hoisted(() => {
@@ -100,11 +103,30 @@ describe('WireGuard', () => {
 		expect(skeleton(container)).toBeNull();
 	});
 
-	it('серверов нет — пустое состояние с «Добавить сервер»', () => {
+	it('серверов нет — пустое состояние (кнопка «Добавить сервер» — в шапке)', () => {
 		serversState({ status: 'fresh', data: { servers: [], managed: [], managedStats: {} } });
 		render(Wireguard);
 		expect(screen.getByText(m.servers_page_empty_title())).toBeTruthy();
-		expect(screen.getByRole('button', { name: m.servers_page_add() })).toBeTruthy();
+		expect(screen.getByText(m.servers_page_empty_desc())).toBeTruthy();
+	});
+
+	it('дубликат id системного сервера не роняет страницу', () => {
+		const dup: WireguardServer = {
+			id: 'Wireguard1',
+			interfaceName: 'Wireguard1',
+			description: 'VPN',
+			status: 'up',
+			connected: true,
+			mtu: 1420,
+			address: '10.8.0.1',
+			mask: '255.255.255.0',
+			publicKey: 'pub',
+			listenPort: 51820,
+			peers: [],
+		};
+		serversState({ status: 'fresh', data: { servers: [dup, dup], managed: [], managedStats: {} } });
+		expect(() => render(Wireguard)).not.toThrow();
+		expect(screen.queryByText(m.servers_page_empty_title())).toBeNull();
 	});
 
 	it('грузит настройки входящих и сегменты LAN, но не VLESS/Telegram/диспетчер', () => {
@@ -118,11 +140,14 @@ describe('WireGuard', () => {
 	});
 });
 
-describe.each([
+type StatusMethod = 'getXrayServerStatus' | 'getTgWebProxyStatus' | 'getDispatcherConfig';
+const STATUS_PAGES: [string, Component, StatusMethod][] = [
 	['VLESS', Vless, 'getXrayServerStatus'],
 	['Telegram', Telegram, 'getTgWebProxyStatus'],
 	['Внешний доступ', External, 'getDispatcherConfig'],
-] as const)('%s', (_name, Page, method) => {
+];
+
+describe.each(STATUS_PAGES)('%s', (_name, Page, method) => {
 	it('скелетон, пока статус грузится', () => {
 		const { container } = render(Page);
 		expect(skeleton(container)).not.toBeNull();
@@ -159,5 +184,17 @@ describe('Внешний доступ: диспетчер', () => {
 		api.getDispatcherConfig = vi.fn().mockResolvedValue({ running: true, routes: [] });
 		render(External);
 		await waitFor(() => expect(subtitle()).not.toBeNull());
+	});
+
+	it('показанный раздел не пропадает, когда диспетчер остановили', async () => {
+		api.getDispatcherConfig = vi.fn().mockResolvedValue({ running: true, routes: [] });
+		render(External);
+		await waitFor(() => expect(subtitle()).not.toBeNull());
+		api.getDispatcherConfig = vi.fn().mockResolvedValue({ running: false, routes: [] });
+		invalidateResource('servers.ingress');
+		await waitFor(() => expect(api.getDispatcherConfig).toHaveBeenCalled());
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(subtitle()).not.toBeNull();
 	});
 });
