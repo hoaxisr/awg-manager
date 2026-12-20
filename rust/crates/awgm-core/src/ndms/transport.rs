@@ -1,7 +1,9 @@
 //! Транспорт RCI: HTTP/1.1 к ndm по одному соединению (Р2). Запросы идут строго
 //! по одному через очередь задачи-владельца — как их и так обрабатывает сам ndm.
-//! Повтор только по причине (Р5): запрос не ушёл в соединение или ушёл GET.
+//! Повтор только по причине (Р5): запрос не ушёл в соединение или ушёл GET; и ещё
+//! один — после отказа по токену (B3).
 
+use super::token::{self, TOKEN_HEADER, Token};
 use super::{Firmware, Ndmc};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -18,10 +20,12 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 /// Один срок на всю работу с запросом — от момента, когда владелец взял его из очереди:
 /// connect, ожидание готовности соединения, отправка, повторная отправка (Р5) и чтение
-/// тела целиком (`show running-config` ~0,9 с). Отсчёт идёт не позже отправки, поэтому
+/// тела целиком (`show running-config` ~0,9 с). Выпуск токена ndmc в срок не входит (B3,
+/// см. `spawn`). Отсчёт идёт не позже отправки, поэтому
 /// срок истекает только раньше, чем «от отправки», и никогда позже — консервативно.
 pub const RCI_TIMEOUT: Duration = Duration::from_secs(30);
 /// От постановки в очередь до отправки: больше `RCI_TIMEOUT`, чтобы пережить
@@ -99,7 +103,7 @@ struct Call {
 }
 
 impl Call {
-    fn build(&self, addr: SocketAddr) -> Request<Full<Bytes>> {
+    fn build(&self, addr: SocketAddr, token: Option<&str>) -> Request<Full<Bytes>> {
         let mut b = Request::builder()
             .method(self.method.clone())
             .uri(self.uri.clone())
@@ -109,7 +113,11 @@ impl Call {
         if self.method == Method::POST {
             b = b.header(header::CONTENT_TYPE, "application/json");
         }
-        // Метод, Uri и значения заголовков уже валидны по типу или постоянны: сборка не отказывает.
+        if let Some(t) = token {
+            b = b.header(TOKEN_HEADER, t);
+        }
+        // Метод, Uri и значения заголовков уже валидны по типу или постоянны, токен — только
+        // [A-Za-z0-9] (token::parse_generated): сборка не отказывает.
         b.body(Full::new(self.body.clone())).expect("valid request parts")
     }
 }
@@ -127,22 +135,29 @@ pub fn spawn(cfg: RciConfig) -> Rci {
     let queue_timeout = cfg.queue_timeout;
     tokio::spawn(async move {
         let mut conn: Option<Conn> = None;
+        let mut token = Token::new(cfg.ndmc.clone(), cfg.firmware);
         while let Some(Req { call, start, reply }) = rx.recv().await {
             // Вызывающий уже отказался по сроку очереди — запрос не отправляем вовсе.
             if start.send(()).is_err() {
                 continue;
             }
-            let r = match tokio::time::timeout(cfg.timeout, exchange(cfg.addr, &mut conn, &call)).await {
-                Ok(r) => r,
-                Err(_) => {
-                    // Опоздавший ответ не должен достаться следующему запросу: соединение закрываем.
-                    // hyper и сам закрывает его, когда брошен ожидающий ответ или недочитанное тело
-                    // (поэтому мутация «убрать строку» остаётся зелёной); строка делает закрытие
-                    // явным, немедленным и не зависящим от внутренностей hyper.
-                    conn = None;
-                    Err(RciError::Timeout { op: call.op, stage: Stage::Reply })
+            // Выпуск токена — вне срока запроса: брошенный посреди `generate` ndmc
+            // (kill_on_drop) мог бы оставить на роутере неразобранный бессрочный admin-токен.
+            // Очередь в это время ждёт в пределах RCI_QUEUE_TIMEOUT.
+            let sent = token.current().await.map(str::to_owned);
+            let mut deadline = Instant::now() + cfg.timeout;
+            let mut r = exchange_by(deadline, cfg.addr, &mut conn, &call, sent.as_deref()).await;
+            if r.as_ref().is_err_and(token::rejects_token) {
+                let t = Instant::now();
+                let fresh = token.rejected().await.map(str::to_owned);
+                // Перевыпуск в срок не входит — по той же причине, что и первый выпуск.
+                deadline += t.elapsed();
+                // Отказ по токену отбит до исполнения команды — ответ получен, поэтому повтор
+                // допустим и для POST (это не Р5). Токена не было и не появилось — повторять незачем.
+                if sent.is_some() || fresh.is_some() {
+                    r = exchange_by(deadline, cfg.addr, &mut conn, &call, fresh.as_deref()).await;
                 }
-            };
+            }
             let _ = reply.send(r);
         }
     });
@@ -225,8 +240,33 @@ enum Fail {
     Other(RciError),
 }
 
-async fn exchange(addr: SocketAddr, conn: &mut Option<Conn>, req: &Call) -> Result<Value, RciError> {
-    let (status, detail, body) = match attempt(addr, conn, req.build(addr)).await {
+async fn exchange_by(
+    deadline: Instant,
+    addr: SocketAddr,
+    conn: &mut Option<Conn>,
+    req: &Call,
+    token: Option<&str>,
+) -> Result<Value, RciError> {
+    match tokio::time::timeout_at(deadline, exchange(addr, conn, req, token)).await {
+        Ok(r) => r,
+        Err(_) => {
+            // Опоздавший ответ не должен достаться следующему запросу: соединение закрываем.
+            // hyper и сам закрывает его, когда брошен ожидающий ответ или недочитанное тело
+            // (поэтому мутация «убрать строку» остаётся зелёной); строка делает закрытие
+            // явным, немедленным и не зависящим от внутренностей hyper.
+            *conn = None;
+            Err(RciError::Timeout { op: req.op.clone(), stage: Stage::Reply })
+        }
+    }
+}
+
+async fn exchange(
+    addr: SocketAddr,
+    conn: &mut Option<Conn>,
+    req: &Call,
+    token: Option<&str>,
+) -> Result<Value, RciError> {
+    let (status, detail, body) = match attempt(addr, conn, req.build(addr, token)).await {
         Ok(r) => r,
         Err(Fail::Other(e)) => return Err(e),
         // Р5: отправленный POST не повторяется никогда — команда могла примениться.
@@ -234,7 +274,7 @@ async fn exchange(addr: SocketAddr, conn: &mut Option<Conn>, req: &Call) -> Resu
         // Неотправленный запрос или оборванный GET — одна повторная отправка на новом соединении, сразу.
         Err(Fail::Unsent | Fail::Dropped) => {
             *conn = None;
-            match attempt(addr, conn, req.build(addr)).await {
+            match attempt(addr, conn, req.build(addr, token)).await {
                 Ok(r) => r,
                 Err(Fail::Other(e)) => return Err(e),
                 Err(Fail::Dropped) => return Err(RciError::Lost { op: req.op.clone() }),
@@ -277,7 +317,7 @@ async fn attempt(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::ndms) mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -291,7 +331,7 @@ mod tests {
     }
 
     /// Один запрос: голова в нижнем регистре и тело по Content-Length. `None` — клиент закрыл.
-    async fn read_req(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+    pub(in crate::ndms) async fn read_req(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
         let end = loop {
@@ -320,7 +360,7 @@ mod tests {
         Some((head, body))
     }
 
-    fn resp(status: &str, headers: &str, body: &str) -> String {
+    pub(in crate::ndms) fn resp(status: &str, headers: &str, body: &str) -> String {
         format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\n{headers}\r\n{body}", body.len())
     }
 

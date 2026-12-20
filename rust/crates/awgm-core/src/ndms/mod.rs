@@ -4,6 +4,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
+pub mod firmware;
+pub mod token;
 pub mod transport;
 
 /// Версия прошивки: от неё зависит выпуск токена RCI (Р1, задача 3).
@@ -13,7 +15,7 @@ pub struct Firmware {
     pub minor: u32,
 }
 
-/// Второй канал к NDMS — `ndmc -c` (rci B5); поведение — в задаче 3.
+/// Второй канал к NDMS — `ndmc -c` (rci B5); в проде — `token::SysNdmc`.
 pub trait Ndmc: Send + Sync {
     fn run<'a>(&'a self, cmd: &'a str) -> Pin<Box<dyn Future<Output = Result<String, NdmcError>> + Send + 'a>>;
 }
