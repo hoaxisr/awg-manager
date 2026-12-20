@@ -684,6 +684,51 @@ mod tests {
         assert_eq!(at - released, SAVE_AFTER_REMOVAL);
     }
 
+    // Go TestSave_NestedHolds: отпускание внутреннего удержания при живом внешнем полёт не
+    // запускает. Мутация: Release обнуляет счётчик → POST через 5 с после внутреннего, красный.
+    #[tokio::test(start_paused = true)]
+    async fn rci_b9_nested_holds_inner_release_no_save() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let outer = within(saver.hold_for_removal()).await;
+        let inner = within(saver.hold_for_removal()).await;
+        saver.request();
+        drop(inner);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(f.posts.try_recv().is_err(), "POST при живом внешнем удержании");
+        let released = Instant::now();
+        drop(outer);
+        let at = within(f.posts.recv()).await.unwrap();
+        assert_eq!(at - released, SAVE_AFTER_REMOVAL);
+    }
+
+    // Go TestSavePayload_OnlyInCoordinator: сохранение мимо координатора — полёт, которого он
+    // не видит (ни склейки, ни паузы после сноса, ни ожидания события).
+    #[test]
+    fn rci_b11_save_payload_only_in_coordinator() {
+        use crate::ndms::token::tests::{prod_code, rust_files};
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        assert!(files.len() > 3, "{files:?}");
+        let (mut found, mut saw_save) = (Vec::new(), false);
+        for f in files {
+            let code: String = prod_code(&std::fs::read_to_string(&f).unwrap()).split_whitespace().collect();
+            let rel = f.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
+            for needle in ["\"configuration\":{\"save\"", "configurationsave"] {
+                if !code.contains(needle) {
+                    continue;
+                }
+                match rel.as_str() {
+                    "ndms/save.rs" => saw_save = true,
+                    _ => found.push((rel.clone(), needle)),
+                }
+            }
+        }
+        assert!(saw_save, "сканер не видит save.rs");
+        assert!(found.is_empty(), "сохранение мимо координатора: {found:?}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn rci_b9_hold_waits_for_flight_end() {
         let mut f = fake_rci(Reply::Ok).await;
