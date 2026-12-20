@@ -59,19 +59,23 @@
 		<span class="radios-label" id={labelId}>{label}</span>
 		{#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label })} />{/if}
 	</span>
-	{#each options as o (o.value)}
-		{#if o.help}
-			<!-- «?» вне <label>: щелчок по нему не выбирает вариант. -->
-			<span class="radio-item">
+	<!-- Варианты — одним блоком: не помещаются рядом с подписью — уходят под
+	     неё целиком, а не по одному под подпись. -->
+	<div class="radios-options">
+		{#each options as o (o.value)}
+			{#if o.help}
+				<!-- «?» вне <label>: щелчок по нему не выбирает вариант. -->
+				<span class="radio-item">
+					{@render option(o)}
+					<FieldHint text={o.help} ariaLabel={m.ui_field_help_aria({ label: o.label })} />
+					<!-- Описание варианта для экранного чтеца: подсказка «?» рисует текст, только пока открыта. -->
+					<span id={helpId(o.value)} hidden>{o.help}</span>
+				</span>
+			{:else}
 				{@render option(o)}
-				<FieldHint text={o.help} ariaLabel={m.ui_field_help_aria({ label: o.label })} />
-				<!-- Описание варианта для экранного чтеца: подсказка «?» рисует текст, только пока открыта. -->
-				<span id={helpId(o.value)} hidden>{o.help}</span>
-			</span>
-		{:else}
-			{@render option(o)}
-		{/if}
-	{/each}
+			{/if}
+		{/each}
+	</div>
 </div>
 
 <style>
@@ -87,6 +91,12 @@
 		display: inline-flex;
 		align-items: center;
 		min-width: 6.5rem;
+	}
+	.radios-options {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px 22px;
 	}
 	.radios-label {
 		color: var(--color-text-muted);
@@ -116,6 +126,11 @@
 	/* Телефон: подпись своей строкой, варианты — по одному в строке под ней. */
 	@media (max-width: 760px) {
 		.radios {
+			flex-direction: column;
+			align-items: flex-start;
+			gap: 8px;
+		}
+		.radios-options {
 			flex-direction: column;
 			align-items: flex-start;
 			gap: 8px;

@@ -82,5 +82,16 @@ describe('RadioGroup', () => {
 		const rule = ruleFor(phoneBlock(radioSource), '.radios', screen.getByRole('radiogroup'));
 		expect(rule).toMatch(/flex-direction:\s*column/);
 		expect(rule).toMatch(/align-items:\s*flex-start/);
+		const opts = screen.getByLabelText('Alpha').closest('.radios-options');
+		expect(ruleFor(phoneBlock(radioSource), '.radios-options', opts)).toMatch(/flex-direction:\s*column/);
+	});
+
+	it('options wrap as one block: in a narrow column they go under the caption, not one by one beside it', () => {
+		render(RadioGroup, { label: 'Pick', name: 'pick', value: 'a', options, onchange: vi.fn() });
+		const opts = screen.getByLabelText('Alpha').closest('.radios-options');
+		expect(ruleFor(radioSource, '.radios-options', opts)).toMatch(/flex-wrap:\s*wrap/);
+		for (const l of ['Beta', 'Gamma']) expect(screen.getByLabelText(l).closest('.radios-options')).toBe(opts);
+		expect(opts!.contains(screen.getByText('Pick'))).toBe(false);
+		expect(opts!.parentElement).toBe(screen.getByRole('radiogroup'));
 	});
 });
