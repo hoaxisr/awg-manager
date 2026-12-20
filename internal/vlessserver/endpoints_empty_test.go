@@ -35,3 +35,23 @@ func TestUpdateConfig_EndpointsAbsentVsEmpty(t *testing.T) {
 		t.Fatalf("deleted endpoint re-synthesized: %+v", syn)
 	}
 }
+
+// Клон конфига уходит во внутренние записи целиком (Reality, links): пустой
+// список точек в памяти (старый конфиг) не должен стать «удалить все» и
+// стереть public_domain.
+func TestCloneConfig_EmptyEndpointsMeanAbsent(t *testing.T) {
+	t.Setenv("AWGM_DISABLE_C_XHTTPD", "1")
+	svc := New(t.TempDir(), nil)
+	svc.mu.Lock()
+	svc.config.Endpoints = []EndpointConfig{}
+	svc.config.PublicDomain = "vless.example.keenetic.pro"
+	clone := svc.cloneConfigLocked()
+	svc.mu.Unlock()
+	if clone.Endpoints != nil {
+		t.Fatalf("empty endpoints cloned as non-nil: %#v", clone.Endpoints)
+	}
+	ResolveEndpoints(&clone, nil)
+	if clone.PublicDomain != "vless.example.keenetic.pro" {
+		t.Fatalf("public_domain wiped: %q", clone.PublicDomain)
+	}
+}

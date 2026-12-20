@@ -106,7 +106,10 @@ func (s *Service) cloneConfigLocked() Config {
 		cfg.Clients = make([]Client, len(s.config.Clients))
 		copy(cfg.Clients, s.config.Clients)
 	}
-	if s.config.Endpoints != nil {
+	// Клон уходит во внутренние записи целиком, а там [] значит «удалить все
+	// точки и public_domain» (ResolveEndpoints): пустой список — как не заданный.
+	cfg.Endpoints = nil
+	if len(s.config.Endpoints) > 0 {
 		cfg.Endpoints = make([]EndpointConfig, len(s.config.Endpoints))
 		for i, ep := range s.config.Endpoints {
 			if ep.XHTTPTuning != nil {
