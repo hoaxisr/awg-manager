@@ -320,6 +320,14 @@ mod tests {
         // Без пробелов вокруг `=`: эхо одного значения ключа тоже вырезается.
         let e = RUN.run(&sh("sed 's/^PrivateKey=//' >&2; exit 1", Some(b"PrivateKey=SECRETKEYVALUE2="))).await.unwrap_err();
         assert!(!e.to_string().contains("SECRETKEYVALUE2"), "{e}");
+        // Слово stdin внутри более длинного: длинное вырезается первым, хвоста не остаётся.
+        let e = RUN.run(&sh("echo SECRETABCDEFGH >&2; exit 1", Some(b"SECRETAB SECRETABCDEFGH"))).await.unwrap_err();
+        assert!(matches!(&e, ExecError::Failed { stderr, .. } if stderr == "<скрыто>"), "{e:?}");
+        // Обрезка до STDERR_MAX попадает внутрь «<скрыто>» (кириллица — 2 байта): по границе
+        // символа, без паники.
+        let e = RUN.run(&sh("printf '%510s' '' | tr ' ' x >&2; cat >&2; exit 1", Some(b"SECRETSECRETKEY"))).await.unwrap_err();
+        let ExecError::Failed { stderr, .. } = &e else { panic!("{e:?}") };
+        assert_eq!(*stderr, format!("{}<", "x".repeat(510)));
         // Успешный вызов: stderr без секретов и там.
         let ok = RUN.run(&sh("cat >&2", Some(b"Key = SECRETSECRETKEY="))).await.unwrap();
         assert!(!ok.stderr.contains("SECRETSECRETKEY"), "{}", ok.stderr);
