@@ -389,6 +389,13 @@ export class ServersClient extends SystemClient {
 		});
 	}
 
+	/** Обнуляет накопленный итог трафика пира (счётчики роутера не трогает). */
+	async resetManagedPeerTraffic(serverId: string, publicKey: string): Promise<import('$lib/stores/servers').ServersSnapshot> {
+		return this.request(`/managed-servers/${encodeURIComponent(serverId)}/peers/${encodeURIComponent(publicKey)}/traffic-reset`, {
+			method: 'POST'
+		});
+	}
+
 	/** endpointHost — хост Endpoint вместо WAN/KeenDNS (прокси-обвязки шлют 127.0.0.1). */
 	async getManagedPeerConf(serverId: string, pubkey: string, endpointHost = ''): Promise<string> {
 		const q = endpointHost ? `?endpoint=${encodeURIComponent(endpointHost)}` : '';

@@ -1959,9 +1959,12 @@ definitions:
         example: FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF=
         type: string
       rxBytes:
+        description: 'накопленный итог: переживает обнуления счётчика роутера, в памяти
+          демона'
         example: 2097152
         type: integer
       txBytes:
+        description: накопленный итог, как rxBytes
         example: 1048576
         type: integer
     type: object
@@ -11445,6 +11448,41 @@ paths:
       security:
       - CookieAuth: []
       summary: Toggle managed-server peer enabled
+      tags:
+      - managed-servers
+  /managed-servers/{id}/peers/{pubkey}/traffic-reset:
+    post:
+      description: Zeroes the in-memory accumulated rx/tx total of the peer (managedStats
+        rxBytes/txBytes). Router counters are not touched.
+      parameters:
+      - description: Server id
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Peer public key (URL-encoded)
+        in: path
+        name: pubkey
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.ServersAllResponse'
+        "400":
+          description: Any failure (code RESET_TRAFFIC_FAILED)
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "405":
+          description: Method Not Allowed
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Reset managed-server peer traffic total
       tags:
       - managed-servers
   /managed-servers/{id}/peers/presets:

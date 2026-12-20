@@ -609,6 +609,7 @@ func (s *Service) DeletePeer(ctx context.Context, id, pubkey string) error {
 	}); err != nil {
 		return fmt.Errorf("save to storage: %w", err)
 	}
+	s.traffic.forget(ifaceName, pubkey)
 	// Правила ACL сетей пира — после того, как пира не стало: best-effort, на
 	// отвязанном ctx, как остальная работа после коммита записи.
 	if present {
@@ -644,6 +645,8 @@ func (s *Service) TogglePeer(ctx context.Context, id, pubkey string, enabled boo
 	if err != nil {
 		return err
 	}
+	// connect:false/true обнуляет счётчики пира — свежее наблюдение до него.
+	s.observeLive(ctx, server)
 	if err := s.rciSetPeerConnect(ctx, iface, pubkey, enabled, peerName); err != nil {
 		return fmt.Errorf("toggle peer: %w", err)
 	}

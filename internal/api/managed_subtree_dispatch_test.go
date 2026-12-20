@@ -125,6 +125,11 @@ func (s *recManagedSvc) TogglePeer(_ context.Context, id, pubkey string, enabled
 	return s.err
 }
 
+func (s *recManagedSvc) ResetPeerTraffic(_ context.Context, id, pubkey string) error {
+	s.record("ResetPeerTraffic:" + id + ":" + pubkey)
+	return s.err
+}
+
 func (s *recManagedSvc) GenerateConf(context.Context, string, string, string) (string, error) {
 	return "", nil
 }

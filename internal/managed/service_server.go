@@ -508,6 +508,8 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error
 		}
 		return errServerGone(server.InterfaceName)
 	}
+	// up/down обнуляет счётчики пиров — свежее наблюдение до команды.
+	s.observeLive(ctx, server)
 	if enabled {
 		if err := s.rciInterfaceUp(ctx, iface); err != nil {
 			return fmt.Errorf("interface up: %w", err)
@@ -536,6 +538,8 @@ func (s *Service) RestartOrStart(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	// Перезапуск обнуляет счётчики пиров — свежее наблюдение до команд.
+	s.observeLive(ctx, server)
 	stats, err := s.GetStats(ctx, id)
 	wasUp := err == nil && stats != nil && stats.Status == "up"
 
@@ -617,6 +621,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := s.settings.DeleteManagedServer(id); err != nil {
 		return fmt.Errorf("delete from storage: %w", err)
 	}
+	s.traffic.forgetServer(server.InterfaceName)
 
 	s.log.Info("managed server deleted", "interface", server.InterfaceName)
 	s.appLog.Info("delete", server.InterfaceName, "Managed server deleted")
@@ -669,21 +674,36 @@ func (s *Service) GetStats(ctx context.Context, id string) (*ManagedServerStats,
 	// держит тёплым поллер метрик (тот же класс, что F476 у системных
 	// серверов). Сбой чтения оставляет данные кэша и не логируется — поллер
 	// пишет ту же ошибку на каждом тике.
+	//
+	// Накопленный итог (peerTraffic) — только по пирам живого ответа: цифры
+	// кэша списка старые, их наблюдение сочлось бы обнулением. Пир без живых
+	// цифр отдаётся цифрами кэша, как раньше.
 	srv := *wgServer
+	totals := map[string]counts{}
 	if s.queries.Peers != nil {
+		s.traffic.live.Lock()
 		if live, err := s.queries.Peers.GetPeers(ctx, server.InterfaceName); err == nil {
 			srv = query.WithLivePeers(srv, live)
+			for _, p := range live {
+				rx, tx := s.traffic.observe(server.InterfaceName, p.PublicKey, p.RxBytes, p.TxBytes)
+				totals[p.PublicKey] = counts{rx, tx}
+			}
 		}
+		s.traffic.live.Unlock()
 	}
 	wgServer = &srv
 
 	peers := make([]ManagedPeerStats, 0, len(wgServer.Peers))
 	for _, p := range wgServer.Peers {
+		rx, tx := p.RxBytes, p.TxBytes
+		if t, ok := totals[p.PublicKey]; ok {
+			rx, tx = t.rx, t.tx
+		}
 		peers = append(peers, ManagedPeerStats{
 			PublicKey:     p.PublicKey,
 			Endpoint:      p.Endpoint,
-			RxBytes:       p.RxBytes,
-			TxBytes:       p.TxBytes,
+			RxBytes:       rx,
+			TxBytes:       tx,
 			LastHandshake: p.LastHandshake,
 			Online:        p.Online,
 		})
