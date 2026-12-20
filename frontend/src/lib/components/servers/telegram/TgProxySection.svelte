@@ -14,7 +14,7 @@
 		pickFresherVerificationReport,
 		clearServerVerification,
 	} from '$lib/stores/serverVerification';
-	import { Badge, Button, ConfirmModal, Modal } from '$lib/components/ui';
+	import { Badge, Button, ConfirmModal, FieldHint, Modal } from '$lib/components/ui';
 	import type { TelegramUser, TgWebProxyConfig, TgWebProxyStatus } from '$lib/types';
 	import type { VerificationReport } from '$lib/types/serverWizard';
 	import ExternalAccessWizard from '../external-access/ExternalAccessWizard.svelte';
@@ -28,6 +28,7 @@
 		egressChoices,
 		egressEntriesFrom,
 		egressUnavailable,
+		fallbackEgressEntries,
 		overallState,
 		partialReason,
 		shortEgressSummary,
@@ -60,14 +61,17 @@
 			]);
 			if (my !== seq) return;
 			config = c;
-			egressEntries = egressEntriesFrom(caps?.egress_options ?? [], c.upstream_device);
+			egressEntries = caps
+				? egressEntriesFrom(caps.egress_options ?? [], c.upstream_device)
+				: fallbackEgressEntries(c.upstream_device);
 			loadError = '';
 		} catch (e) {
 			if (my === seq) loadError = e instanceof Error ? e.message : m.servers_tg_load_error();
 		}
 	}
 
-	// Конфиг меняют правки и рантайм; выходы — только при открытии и после правок.
+	// Конфиг меняют правки и рантайм; выходы — при открытии страницы и окна
+	// «Выход» и после правок.
 	async function reload(): Promise<void> {
 		const my = ++seq;
 		try {
@@ -203,6 +207,12 @@
 	let wizardOpen = $state(false);
 	let settingsOpen = $state(false);
 	let egressOpen = $state(false);
+
+	// Список выходов перечитывается при каждом открытии: туннель мог упасть после загрузки.
+	function openEgress(): void {
+		egressOpen = true;
+		void load();
+	}
 	let resetOpen = $state(false);
 	let checkOpen = $state(false);
 	/** Окно имени: user — переименовать, null — создать. */
@@ -281,7 +291,13 @@
 		</h2>
 		{#if expectsMt}
 			<div class="kv-row">
-				<span class="kv-label">{EXTERNAL_ACCESS_LABELS.telegramMtproto}</span>
+				<span class="kv-label">
+					{EXTERNAL_ACCESS_LABELS.telegramMtproto}
+					<FieldHint
+						text={m.servers_tg_method_mtproto_desc()}
+						ariaLabel={m.ui_field_help_aria({ label: EXTERNAL_ACCESS_LABELS.telegramMtproto })}
+					/>
+				</span>
 				<span class="kv-value">
 					{status.direct_online ? m.servers_tg_row_available() : m.servers_tg_row_unavailable()} ·
 					<span class="kv-mono">
@@ -297,7 +313,13 @@
 		{/if}
 		{#if expectsWeb}
 			<div class="kv-row">
-				<span class="kv-label">{EXTERNAL_ACCESS_LABELS.telegramWeb}</span>
+				<span class="kv-label">
+					{EXTERNAL_ACCESS_LABELS.telegramWeb}
+					<FieldHint
+						text={m.servers_tg_method_web_desc()}
+						ariaLabel={m.ui_field_help_aria({ label: EXTERNAL_ACCESS_LABELS.telegramWeb })}
+					/>
+				</span>
 				<span class="kv-value">
 					{status.webproxy_online ? m.servers_tg_row_available() : m.servers_tg_row_unavailable()} ·
 					{m.servers_tg_row_web_count({ n: webCount })}
@@ -321,7 +343,7 @@
 		<div class="kv-links">
 			<button type="button" class="kv-link" onclick={() => (settingsOpen = true)}>{m.servers_tg_settings_btn()}</button>
 			<button type="button" class="kv-link" disabled={checking} onclick={runCheck}>{m.common_check()}</button>
-			<button type="button" class="kv-link" onclick={() => (egressOpen = true)}>{m.servers_tg_link_egress()}</button>
+			<button type="button" class="kv-link" onclick={openEgress}>{m.servers_tg_link_egress()}</button>
 			<button type="button" class="kv-link" disabled={acting} onclick={() => action(status.running ? 'stop' : 'start')}>
 				{status.running ? m.common_stop() : m.common_start()}
 			</button>
@@ -347,7 +369,7 @@
 		{status}
 		onopenwizard={() => (wizardOpen = true)}
 		onclose={() => (settingsOpen = false)}
-		onsaved={() => void changed()}
+		onsaved={(linksUnchanged) => void (linksUnchanged ? onrefresh() : changed())}
 	/>
 {/if}
 

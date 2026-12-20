@@ -267,3 +267,65 @@ describe('TgSettingsEditor: безопасность', () => {
 		expect(api.tgWebProxyAction).not.toHaveBeenCalled();
 	});
 });
+
+describe('TgSettingsEditor: замечания ревью', () => {
+	it('домен без описания: ввели и стёрли описание — не правка, окно просто закрывается', async () => {
+		const cfg = tgConfig();
+		delete cfg.endpoints![0].description;
+		setup(cfg);
+		const { props } = await mount();
+		const desc = input(m.servers_tg_domain_desc_label());
+		await fireEvent.input(desc, { target: { value: 'x' } });
+		await fireEvent.input(desc, { target: { value: '' } });
+		await save();
+		expect(api.updateTgWebProxyConfig).not.toHaveBeenCalled();
+		expect(props.onclose).toHaveBeenCalled();
+	});
+
+	it('пока идёт сохранение — действия безопасности недоступны', async () => {
+		setup();
+		let finish: () => void = () => {};
+		api.updateTgWebProxyConfig.mockImplementation(() => new Promise<void>((r) => (finish = r)));
+		await mount(tgStatus({ legacy_active: true }));
+		await fireEvent.input(input(m.servers_tg_direct_host_label()), { target: { value: 'other.example.com' } });
+		await save();
+		for (const name of [m.servers_tg_rotate_btn(), m.servers_tg_revoke_now(), m.servers_tg_clear_cache_btn()]) {
+			expect(screen.getByRole<HTMLButtonElement>('button', { name }).disabled).toBe(true);
+		}
+		finish();
+	});
+
+	it('подтверждение отзыва — одним ключом текста', async () => {
+		setup();
+		await mount(tgStatus({ legacy_active: true }));
+		await fireEvent.click(screen.getByRole('button', { name: m.servers_tg_revoke_now() }));
+		const dialog = await screen.findByRole('dialog', { name: m.servers_tg_revoke_title() });
+		expect(within(dialog).getByText(m.servers_tg_revoke_body())).toBeTruthy();
+	});
+
+	it('SOCKS5: адрес не подставляется, пустой не уходит на сервер', async () => {
+		setup();
+		await mount();
+		await pick(m.tg_upstreams_type_label(), m.tg_upstreams_type_socks5());
+		expect(input(m.tg_upstreams_socks_addr_label()).value).toBe('');
+		await save();
+		expect(api.updateTgWebProxyConfig).not.toHaveBeenCalled();
+		expect(screen.getByText(m.tg_upstreams_validation_socks())).toBeTruthy();
+	});
+
+	it('очистка кэша сканеров — onsaved с признаком «ссылки прежние»; ротация — без него', async () => {
+		setup();
+		api.tgWebProxyAction.mockResolvedValue(tgStatus());
+		const { props } = await mount();
+		for (const [btn, title, ok, flag] of [
+			[m.servers_tg_clear_cache_btn(), m.servers_tg_clear_cache_title(), m.servers_tg_clear_cache_confirm(), true],
+			[m.servers_tg_rotate_btn(), m.servers_tg_rotate_title(), m.servers_tg_rotate_confirm(), false],
+		] as const) {
+			props.onsaved.mockClear();
+			await fireEvent.click(screen.getByRole('button', { name: btn }));
+			const dialog = await screen.findByRole('dialog', { name: title });
+			await fireEvent.click(within(dialog).getByRole('button', { name: ok }));
+			await waitFor(() => expect(props.onsaved).toHaveBeenCalledWith(flag));
+		}
+	});
+});

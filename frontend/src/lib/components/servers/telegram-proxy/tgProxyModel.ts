@@ -309,6 +309,17 @@ export function egressEntriesFrom(options: EgressOption[], currentUpstream?: str
 	return list;
 }
 
+/**
+ * Возможности мастера не прочитались: список неизвестен, а не пуст. Текущий
+ * выход не помечаем недоступным (неизвестно ≠ недоступно), как прежняя карточка.
+ */
+export function fallbackEgressEntries(currentUpstream?: string): EgressEntry[] {
+	const list: EgressEntry[] = [{ value: 'direct', name: '', available: true }];
+	const cur = (currentUpstream || '').trim();
+	if (cur && cur !== 'direct') list.push({ value: cur, name: cur, available: true, current: true });
+	return list;
+}
+
 /** Подписи выходов на текущем языке. */
 export function egressChoices(entries: EgressEntry[]): EgressChoice[] {
 	return entries.map((e) => ({
@@ -413,6 +424,13 @@ export function editableEndpoints(cfg: TgWebProxyConfig): WebProxyEndpoint[] {
 	}
 	return list.map((ep) => {
 		const meta = getPresetMeta(inferEndpointPreset(ep, cfg));
-		return { ...ep, preset: meta.id, is_cdn: meta.is_cdn, carrier_mode: ep.carrier_mode || meta.carrier_mode };
+		// Описания у домена может не быть вовсе (omitempty): «нет» и «пусто» — одно и то же.
+		return {
+			...ep,
+			description: ep.description ?? '',
+			preset: meta.id,
+			is_cdn: meta.is_cdn,
+			carrier_mode: ep.carrier_mode || meta.carrier_mode,
+		};
 	});
 }

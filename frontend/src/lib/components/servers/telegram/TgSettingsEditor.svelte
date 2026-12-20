@@ -10,39 +10,36 @@
 	import { m, formatLocale, uiText, type UiText } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
-	import { lastServerVerification } from '$lib/stores/serverVerification';
-	import { Button, ConfirmModal, Dropdown, EditorShell, Input, Toggle, type DropdownOption } from '$lib/components/ui';
-	import type { TgWebProxyConfig, TgWebProxyStatus, TelegramUpstream, WebProxyEndpoint, TgNetworkPreset } from '$lib/types';
+	import { Button, ConfirmModal, EditorShell, Input } from '$lib/components/ui';
+	import type { TgWebProxyConfig, TgWebProxyStatus, TelegramUpstream, WebProxyEndpoint } from '$lib/types';
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
-	import ConnectionChecks from '../wizard/ConnectionChecks.svelte';
 	import TelegramUpstreamsEditor from '../TelegramUpstreamsEditor.svelte';
+	import { directWanState, isCloudKeenDNSHost, isValidMtprotoDirectPort } from '../external-access/externalAccessModel';
 	import {
-		computeConfigFingerprint,
-		directWanState,
-		isCloudKeenDNSHost,
-		isValidMtprotoDirectPort,
-	} from '../external-access/externalAccessModel';
-	import {
-		WEBPROXY_PRESETS,
 		buildEditableUpstreams,
 		cleanUpstreams,
 		editableEndpoints,
 		egressChoices,
 		egressEntriesFrom,
-		egressSummary,
+		fallbackEgressEntries,
 		getPresetMeta,
-		newEndpoint,
 		primaryDirectDevice,
 		upstreamsDraftError,
 		type EgressEntry,
 	} from '../telegram-proxy/tgProxyModel';
+	import TgDiagnostics from './TgDiagnostics.svelte';
+	import TgEndpointsFields from './TgEndpointsFields.svelte';
 
 	interface Props {
 		/** Живой статус: строки безопасности и диагностики, не черновик. */
 		status: TgWebProxyStatus;
 		onclose: () => void;
-		/** Настройки или ключи изменились — владелец перечитывает данные. */
-		onsaved: () => void;
+		/**
+		 * Настройки или ключи изменились — владелец перечитывает данные.
+		 * linksUnchanged — выданные ссылки и секреты прежние (очистка кэша
+		 * сканеров): раскрытые ссылки можно не забывать.
+		 */
+		onsaved: (linksUnchanged?: boolean) => void;
 		/** Нет — ссылки на мастер в окне нет. */
 		onopenwizard?: () => void;
 	}
@@ -82,7 +79,9 @@
 				api.getWizardCapabilities('tgwebproxy').catch(() => null),
 			]);
 			config = c;
-			egressEntries = egressEntriesFrom(caps?.egress_options ?? [], c.upstream_device);
+			egressEntries = caps
+				? egressEntriesFrom(caps.egress_options ?? [], c.upstream_device)
+				: fallbackEgressEntries(c.upstream_device);
 			keendns = caps?.keendns ?? null;
 			saved = fromConfig(c);
 			draft = structuredClone(saved);
@@ -120,22 +119,6 @@
 		draft ? directWanState(config?.scenario, draft.host, Number(draft.port.trim()) || undefined) : 'unused',
 	);
 	const portShown = $derived(Number(draft?.port.trim()) || 8443);
-
-	const presetOptions = $derived<DropdownOption<TgNetworkPreset>[]>(
-		WEBPROXY_PRESETS.map((p) => ({ value: p.id, label: p.label(), description: `${p.subtitle()} — ${p.specs()}` })),
-	);
-
-	function setPreset(ep: WebProxyEndpoint, id: TgNetworkPreset): void {
-		const meta = getPresetMeta(id);
-		ep.preset = meta.id;
-		ep.is_cdn = meta.is_cdn;
-		ep.carrier_mode = meta.carrier_mode;
-	}
-
-	function addEndpoint(): void {
-		if (!draft || !config) return;
-		draft.endpoints.push(newEndpoint({ ...config, endpoints: draft.endpoints }, draft.endpoints.length));
-	}
 
 	let busy = $state(false);
 	let portError = $state<UiText>('');
@@ -217,7 +200,7 @@
 		},
 		revoke_legacy: {
 			title: () => m.servers_tg_revoke_title(),
-			message: () => `${m.servers_tg_revoke_body_before()} ${m.servers_tg_revoke_body_strong()}?`,
+			message: () => m.servers_tg_revoke_body(),
 			secondary: () => m.servers_tg_revoke_note(),
 			label: () => m.servers_tg_revoke_confirm(),
 			ok: () => m.servers_tg_revoke_success(),
@@ -240,7 +223,8 @@
 			await api.tgWebProxyAction(action);
 			notifications.success(SECURITY[action].ok());
 			confirm = null;
-			onsaved();
+			// Кэш сканеров не трогает ссылки и секреты: раскрытое остаётся годным.
+			onsaved(action === 'clear_scanner_cache');
 		} catch (e) {
 			notifications.error(e instanceof Error ? e.message : SECURITY[action].fail());
 		} finally {
@@ -254,41 +238,6 @@
 		if (Number.isNaN(d.getTime())) return iso;
 		return d.toLocaleString(formatLocale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 	}
-
-	// Диагностика.
-	const report = $derived($lastServerVerification.tgwebproxy ?? null);
-	const reachText = $derived.by(() => {
-		if (!report) return m.servers_tg_reach_unchecked();
-		if (report.overall_status === 'ok') return m.servers_tg_reach_ok();
-		if (report.overall_status === 'warning') return m.servers_tg_reach_warning();
-		return m.servers_tg_reach_failed();
-	});
-	const processText = $derived(
-		status.running
-			? m.servers_tg_process_running()
-			: status.direct_online || status.webproxy_online
-				? m.servers_tg_process_partial()
-				: m.servers_tg_process_stopped(),
-	);
-	const directPort = $derived(config?.direct_port || 8443);
-	const listenPort = $derived(config?.listen_port || 8085);
-	const upstreamText = $derived(
-		status.upstream_status === 'ok'
-			? m.servers_tg_diag_upstream_ok()
-			: status.upstream_status === 'degraded'
-				? m.servers_tg_diag_upstream_degraded()
-				: m.servers_tg_diag_upstream_down(),
-	);
-	const fingerprint = $derived(
-		computeConfigFingerprint({
-			xrayConfig: null,
-			xrayStatus: null,
-			xrayTuning: null,
-			tgConfig: config,
-			tgStatus: status,
-			dispatcherConfig: null,
-		}),
-	);
 </script>
 
 <EditorShell
@@ -370,62 +319,9 @@
 			<p class="kv-muted">{m.servers_tg_direct_wan_no_host({ port: portShown })}</p>
 		{/if}
 
-		<h3 class="editor-group-title">{m.servers_tg_domains_title()}</h3>
-		<p class="kv-desc">{m.servers_tg_domains_desc()}</p>
-		{#each draft.endpoints as ep, idx (ep.id || idx)}
-			<div class="tg-endpoint">
-				<div class="tg-endpoint-head">
-					<b>
-						{ep.hostname
-							? m.servers_tg_domain_title_host({ n: idx + 1, host: ep.hostname })
-							: m.servers_tg_domain_title({ n: idx + 1 })}
-					</b>
-					{#if draft.endpoints.length > 1}
-						<button
-							type="button"
-							class="kv-link kv-link-danger"
-							disabled={busy}
-							onclick={() => draft?.endpoints.splice(idx, 1)}
-						>
-							{m.servers_tg_domain_remove()}
-						</button>
-					{/if}
-				</div>
-				<Toggle
-					label={m.servers_tg_domain_enabled()}
-					checked={ep.enabled}
-					disabled={busy}
-					onchange={(v) => (ep.enabled = v)}
-				/>
-				<Dropdown
-					label={m.servers_tg_domain_scheme()}
-					value={getPresetMeta(ep.preset).id}
-					options={presetOptions}
-					disabled={busy}
-					fullWidth
-					onchange={(v) => setPreset(ep, v)}
-				/>
-				<div class="tg-grid">
-					<Input
-						label={m.servers_tg_domain_label()}
-						placeholder="tg.example.com"
-						spellcheck={false}
-						disabled={busy}
-						fullWidth
-						bind:value={ep.hostname}
-					/>
-					<Input
-						label={m.servers_tg_domain_desc_label()}
-						placeholder={m.servers_tg_domain_primary()}
-						disabled={busy}
-						fullWidth
-						value={ep.description ?? ''}
-						oninput={(v) => (ep.description = v)}
-					/>
-				</div>
-			</div>
-		{/each}
-		<button type="button" class="kv-link tg-add" disabled={busy} onclick={addEndpoint}>{m.servers_tg_domain_add()}</button>
+		{#if config}
+			<TgEndpointsFields bind:endpoints={draft.endpoints} {config} disabled={busy} />
+		{/if}
 
 		<h3 class="editor-group-title">{m.servers_tg_group_upstreams()}</h3>
 		<TelegramUpstreamsEditor bind:upstreams={draft.upstreams} {egressOptions} disabled={busy} />
@@ -476,59 +372,20 @@
 		</p>
 	{/if}
 	<div class="kv-links">
-		<button type="button" class="kv-link" disabled={acting} onclick={() => (confirm = 'rotate_secret')}>
+		<button type="button" class="kv-link" disabled={acting || busy} onclick={() => (confirm = 'rotate_secret')}>
 			{m.servers_tg_rotate_btn()}
 		</button>
 		{#if status.legacy_active}
-			<button type="button" class="kv-link kv-link-danger" disabled={acting} onclick={() => (confirm = 'revoke_legacy')}>
+			<button type="button" class="kv-link kv-link-danger" disabled={acting || busy} onclick={() => (confirm = 'revoke_legacy')}>
 				{m.servers_tg_revoke_now()}
 			</button>
 		{/if}
-		<button type="button" class="kv-link" disabled={acting} onclick={() => (confirm = 'clear_scanner_cache')}>
+		<button type="button" class="kv-link" disabled={acting || busy} onclick={() => (confirm = 'clear_scanner_cache')}>
 			{m.servers_tg_clear_cache_btn()}
 		</button>
 	</div>
 
-	<h3 class="editor-group-title">{m.servers_tg_group_diagnostics()}</h3>
-	<div>
-		<div class="kv-row">
-			<span class="kv-label">{m.servers_tg_state_config()}</span>
-			<span class="kv-value">
-				{config ? (config.enabled ? m.servers_tg_config_enabled() : m.servers_tg_config_disabled()) : '—'}
-			</span>
-		</div>
-		<div class="kv-row">
-			<span class="kv-label">{m.servers_tg_state_process()}</span>
-			<span class="kv-value">{processText}</span>
-		</div>
-		<div class="kv-row">
-			<span class="kv-label">{m.servers_tg_state_reach()}</span>
-			<span class="kv-value">{reachText}</span>
-		</div>
-		<div class="kv-row">
-			<span class="kv-label">MTProto (:{directPort})</span>
-			<span class="kv-value">
-				{status.direct_online ? m.servers_tg_diag_online({ port: directPort }) : m.servers_tg_diag_off()}
-			</span>
-		</div>
-		<div class="kv-row">
-			<span class="kv-label">{m.servers_tg_diag_bridge({ port: listenPort })}</span>
-			<span class="kv-value">
-				{status.webproxy_online ? m.servers_tg_diag_online({ port: listenPort }) : m.servers_tg_diag_off()}
-			</span>
-		</div>
-		<div class="kv-row">
-			<span class="kv-label">{m.servers_tg_diag_core()}</span>
-			<span class="kv-value">
-				{status.raw_online ? m.servers_tg_diag_online({ port: 2398 }) : m.servers_tg_diag_core_off()}
-			</span>
-		</div>
-		<div class="kv-row">
-			<span class="kv-label">{m.servers_tg_diag_egress({ label: egressSummary(config, egressOptions) })}</span>
-			<span class="kv-value">{upstreamText}</span>
-		</div>
-	</div>
-	<ConnectionChecks kind="tgwebproxy" currentFingerprint={fingerprint} />
+	<TgDiagnostics {status} {config} {egressOptions} />
 {/snippet}
 
 {#if confirm}
@@ -554,28 +411,6 @@
 	}
 	.tg-fill {
 		margin-top: -8px;
-	}
-	.tg-endpoint {
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
-		padding-top: 12px;
-		border-top: 1px solid var(--color-border);
-	}
-	.tg-endpoint-head {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 10px;
-	}
-	.tg-endpoint-head b {
-		min-width: 0;
-		font-weight: 600;
-		overflow-wrap: anywhere;
-		color: var(--color-text-primary);
-	}
-	.tg-add {
-		align-self: flex-start;
 	}
 	@media (max-width: 760px) {
 		.tg-grid {

@@ -53,10 +53,11 @@
 		if (upstreams.length > 1) upstreams = upstreams.filter((_, i) => i !== idx);
 	}
 
+	// Адрес SOCKS5 не подставляем: пустое поле с примером в placeholder,
+	// пустой адрес не пройдёт проверку перед сохранением.
 	function setType(u: TelegramUpstream, next: Kind): void {
 		u.type = next;
 		if (next === 'direct') u.device = u.device || 'direct';
-		else u.address = u.address || '127.0.0.1:1099';
 	}
 
 	function setIface(u: TelegramUpstream, v: string): void {

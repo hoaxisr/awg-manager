@@ -216,6 +216,71 @@ describe('TgProxySection: раздел «Прокси»', () => {
 		await screen.findByRole('dialog', { name: m.servers_tg_egress_title() });
 		expect(screen.getByLabelText<HTMLInputElement>(m.tg_upstreams_socks_addr_label()).value).toBe('127.0.0.1:1099');
 	});
+	it('пояснения способов подключения — за «?» у строк MTProto и Web-прокси', async () => {
+		mount(tgStatus());
+		await heading();
+		for (const [label, text] of [
+			[EXTERNAL_ACCESS_LABELS.telegramMtproto, m.servers_tg_method_mtproto_desc()],
+			[EXTERNAL_ACCESS_LABELS.telegramWeb, m.servers_tg_method_web_desc()],
+		]) {
+			await fireEvent.click(within(row(label)).getByRole('button', { name: m.ui_field_help_aria({ label }) }));
+			expect((await screen.findByRole('tooltip')).textContent).toContain(text);
+			await fireEvent.click(document.body);
+		}
+	});
+
+	it('возможности не прочитались — текущий туннель не «недоступен» (неизвестно ≠ недоступно)', async () => {
+		const cfg = tgConfig({ upstream_device: 'nwg1', upstreams: [{ id: 'up-1', type: 'direct', device: 'nwg1', weight: 10, enabled: true }] });
+		api.getWizardCapabilities.mockResolvedValue({
+			egress_options: [{ id: 'awg1', kind: 'interface', name: 'Office', iface: 'nwg1', available: false }],
+			keendns: null,
+		});
+		const v = mount(tgStatus(), cfg);
+		await heading();
+		// Контроль: туннель, про который известно, что он лежит, помечен.
+		expect(within(row(m.servers_tg_row_egress())).getByText(m.servers_tg_tunnel_unavailable())).toBeTruthy();
+		v.unmount();
+		api.getWizardCapabilities.mockRejectedValue(new Error('rci timeout'));
+		mount(tgStatus(), cfg);
+		await heading();
+		expect(within(row(m.servers_tg_row_egress())).queryByText(m.servers_tg_tunnel_unavailable())).toBeNull();
+	});
+
+	it('окно «Выход» перечитывает список выходов при открытии', async () => {
+		const cfg = tgConfig({ upstream_device: 'nwg1', upstreams: [{ id: 'up-1', type: 'direct', device: 'nwg1', weight: 10, enabled: true }] });
+		const opts = (available: boolean) => ({
+			egress_options: [{ id: 'awg1', kind: 'interface', name: 'Office', iface: 'nwg1', available }],
+			keendns: null,
+		});
+		api.getWizardCapabilities.mockResolvedValue(opts(true));
+		mount(tgStatus(), cfg);
+		await heading();
+		api.getWizardCapabilities.mockResolvedValue(opts(false));
+		await fireEvent.click(link(m.servers_tg_link_egress()));
+		const dialog = await screen.findByRole('dialog', { name: m.servers_tg_egress_title() });
+		await waitFor(() => expect(within(dialog).getByText(m.servers_tg_egress_current_unavailable())).toBeTruthy());
+	});
+
+	it('окно «Выход» шлёт только каналы и основной интерфейс — без секрета и прочего конфига', async () => {
+		const upstreams = [
+			{ id: 'up-1', type: 'direct' as const, device: 'direct', weight: 10, enabled: true },
+			{ id: 'up-2', type: 'socks5' as const, address: '127.0.0.1:1099', weight: 2, enabled: true },
+		];
+		api.updateTgWebProxyConfig.mockResolvedValue(undefined);
+		mount(tgStatus(), tgConfig({ upstreams }));
+		await heading();
+		await fireEvent.click(link(m.servers_tg_link_egress()));
+		const dialog = await screen.findByRole('dialog', { name: m.servers_tg_egress_title() });
+		await fireEvent.input(within(dialog).getAllByLabelText(m.tg_upstreams_weight_label())[1], { target: { value: '5' } });
+		await fireEvent.click(within(dialog).getByRole('button', { name: m.common_save() }));
+		await waitFor(() => expect(api.updateTgWebProxyConfig).toHaveBeenCalledTimes(1));
+		const sent = api.updateTgWebProxyConfig.mock.calls[0][0];
+		expect(Object.keys(sent).sort()).toEqual(['upstream_device', 'upstreams']);
+		expect(sent).toEqual({
+			upstreams: [expect.objectContaining(upstreams[0]), expect.objectContaining({ ...upstreams[1], weight: 5 })],
+			upstream_device: 'direct',
+		});
+	});
 });
 
 describe('TgProxySection: сброс', () => {
@@ -447,6 +512,24 @@ describe('TgProxySection: ссылки и QR (жизненный цикл рас
 		await closeLinks();
 		await openLinks('Alice');
 		await waitFor(async () => expect((await secretInput()).value).toBe('ab'.repeat(16)));
+		expect(notify.error).not.toHaveBeenCalled();
+	});
+
+	it('очистка кэша сканеров не забывает раскрытые ссылки — повторное открытие без запроса и без лимита', async () => {
+		backend([tgUser({ id: 'u-a', remark: 'Alice' })], { 'u-a': '77'.repeat(16) });
+		await openLinks('Alice');
+		await waitFor(async () => expect((await secretInput()).value).toBe('77'.repeat(16)));
+		await closeLinks();
+		await fireEvent.click(link(m.servers_tg_settings_btn()));
+		await fireEvent.click(await screen.findByRole('button', { name: m.servers_tg_clear_cache_btn() }));
+		const confirm = await screen.findByRole('dialog', { name: m.servers_tg_clear_cache_title() });
+		await fireEvent.click(within(confirm).getByRole('button', { name: m.servers_tg_clear_cache_confirm() }));
+		await waitFor(() => expect(api.tgWebProxyAction).toHaveBeenCalledWith('clear_scanner_cache'));
+		await waitFor(() => expect(screen.queryByRole('dialog', { name: m.servers_tg_clear_cache_title() })).toBeNull());
+		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
+		await openLinks('Alice');
+		await waitFor(async () => expect((await secretInput()).value).toBe('77'.repeat(16)));
+		expect(api.revealTgWebProxySecret).toHaveBeenCalledTimes(1);
 		expect(notify.error).not.toHaveBeenCalled();
 	});
 });
