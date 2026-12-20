@@ -757,9 +757,9 @@ func TestBuildRestoreInput_DNSInterceptUDP(t *testing.T) {
 	}
 }
 
-// #1215: пакет с lo не должен дойти до catch-all при ЛЮБОМ наборе WAN-адресов
-// (в т.ч. пустом/устаревшем), а перехват :53 обязан остаться раньше него.
-func TestBuildRestoreInput_LoopbackReturnsBeforeCatchAll(t *testing.T) {
+// Loopback DNS must reach the system resolver, not re-enter sing-box.
+// LAN DNS still reaches the intercept before the destination bypasses.
+func TestBuildRestoreInput_LoopbackReturnsBeforeDNSAndCatchAll(t *testing.T) {
 	for mark, spec := range map[string]RestoreInputSpec{
 		"policy": {PolicyMark: "0xffffaaa"},
 		"all":    {MatchAll: true},
@@ -767,12 +767,13 @@ func TestBuildRestoreInput_LoopbackReturnsBeforeCatchAll(t *testing.T) {
 		mangle := buildMangleRestoreInput(spec)
 		dns := strings.Index(mangle, "-A AWGM-TPROXY -p udp --dport 53 -j TPROXY")
 		lo := strings.Index(mangle, "-A AWGM-TPROXY -i lo -j RETURN\n")
+		lanBypass := strings.Index(mangle, "-A AWGM-TPROXY -d 192.168.0.0/16 -j RETURN\n")
 		catchAll := strings.Index(mangle, "-A AWGM-TPROXY -p udp -j TPROXY")
-		if dns < 0 || lo < 0 || catchAll < 0 {
-			t.Fatalf("mark %s: dns=%d lo=%d catchAll=%d, все три правила обязательны:\n%s", mark, dns, lo, catchAll, mangle)
+		if dns < 0 || lo < 0 || lanBypass < 0 || catchAll < 0 {
+			t.Fatalf("mark %s: lo=%d dns=%d lanBypass=%d catchAll=%d, missing required rule:\n%s", mark, lo, dns, lanBypass, catchAll, mangle)
 		}
-		if !(dns < lo && lo < catchAll) {
-			t.Errorf("mark %s: порядок dns(%d) < lo(%d) < catch-all(%d) нарушен", mark, dns, lo, catchAll)
+		if !(lo < dns && dns < lanBypass && lanBypass < catchAll) {
+			t.Errorf("mark %s: want lo(%d) < dns(%d) < LAN bypass(%d) < catch-all(%d)", mark, lo, dns, lanBypass, catchAll)
 		}
 	}
 }
