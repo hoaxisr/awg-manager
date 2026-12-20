@@ -27,7 +27,6 @@ use tokio::sync::oneshot;
 /// Версия выпуска из файла VERSION (через build.rs или AWGM_VERSION сборщика).
 pub(crate) const VERSION: &str = env!("AWGM_VERSION");
 
-
 /// Каталог данных по умолчанию — общий с Go 2.x (global-constraints): на стенде — `--data-dir`.
 const DATA_DIR: &str = "/opt/etc/awg-manager";
 const CORE_FILE: &str = "core.json";
@@ -86,7 +85,9 @@ fn main() -> ExitCode {
 /// Срок дренажа HTTP после сигнала: долгое соединение (будущий SSE) не должно съесть время
 /// сохранения. Остановка целиком: HTTP_DRAIN_BOUND 10 с + SHUTDOWN_FLUSH_BOUND 60 с = 70 с <
 /// STOP_WAIT 90 с init-скрипта (Go 2.x, entware/files/etc/init.d/S99awg-manager), после
-/// которого SIGKILL: сохранение успевает закончиться или упасть по своей границе.
+/// которого SIGKILL: сохранение успевает закончиться или упасть по своей границе. Сигнал во
+/// время старта канала (первый список ждёт до 45 + 30 с) старт бросает сразу — время старта
+/// в эту сумму не входит.
 const HTTP_DRAIN_BOUND: Duration = Duration::from_secs(10);
 
 /// `fut` до конца, но после `fired` — не дольше `bound`; `None` — граница вышла.
@@ -135,19 +136,50 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let mut int = signal(SignalKind::interrupt()).map_err(|e| format!("SIGINT: {e}"))?;
     // Порт — до канала: занятый порт не должен ставить скрипты хуков и трогать NDMS.
     let l = tokio::net::TcpListener::bind(a.listen).await.map_err(|e| format!("listen {}: {e}", a.listen))?;
-    let running = facade::start(NdmsConfig { rci, ..NdmsConfig::router() }).await.map_err(|e| e.to_string())?;
-    let (fired_tx, fired) = oneshot::channel();
-    let server = axum::serve(l, http::router()).with_graceful_shutdown(async move {
+    let stop = async move {
         tokio::select! {
             _ = term.recv() => {}
             _ = int.recv() => {}
         }
+    };
+    serve_with(l, NdmsConfig { rci, ..NdmsConfig::router() }, stop).await
+}
+
+/// Канал NDMS и HTTP до `stop` или до конца читателя хуков. Порядок: старт канала (`stop` во
+/// время старта бросает его: Drop читателя снимает spool) → HTTP → дренаж с границей →
+/// сохранение несохранённого и снятие spool. Конец читателя — та же остановка, но код ≠ 0:
+/// без хуков карта молча устаревает (Р6).
+pub(crate) async fn serve_with(
+    l: tokio::net::TcpListener,
+    cfg: NdmsConfig,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), String> {
+    let addr = l.local_addr().map_err(|e| format!("listen: {e}"))?;
+    let mut stop = Box::pin(stop);
+    let running = tokio::select! {
+        r = facade::start(cfg) => r.map_err(|e| e.to_string())?,
+        () = &mut stop => {
+            log::info("остановка во время старта канала NDMS: старт брошен");
+            return Ok(());
+        }
+    };
+    let reader_end = running.reader_end();
+    let (fired_tx, fired) = oneshot::channel();
+    let (died_tx, mut died) = oneshot::channel();
+    let server = axum::serve(l, http::router()).with_graceful_shutdown(async move {
+        tokio::select! {
+            () = stop => {}
+            () = reader_end => {
+                log::error("хуки ndm: читатель spool остановился — остановка ядра");
+                let _ = died_tx.send(());
+            }
+        }
         let _ = fired_tx.send(());
     });
     let served = match bounded_after(server.into_future(), fired, HTTP_DRAIN_BOUND).await {
-        Some(r) => r.map_err(|e| format!("serve {}: {e}", a.listen)),
+        Some(r) => r.map_err(|e| format!("serve {addr}: {e}")),
         None => {
-            crate::log::warn(format_args!("остановка: HTTP-соединения не закрылись за {HTTP_DRAIN_BOUND:?} — сохранение их не ждёт"));
+            log::warn(format_args!("остановка: HTTP-соединения не закрылись за {HTTP_DRAIN_BOUND:?} — сохранение их не ждёт"));
             Ok(())
         }
     };
@@ -157,7 +189,11 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         .shutdown()
         .await
         .map_err(|_| "остановка: конфигурация NDMS могла не попасть во флеш (причина — выше)".to_owned());
-    served.and(saved)
+    let hooks = match died.try_recv() {
+        Ok(()) => Err("остановка: читатель spool хуков ndm остановился (причина — выше)".to_owned()),
+        Err(_) => Ok(()),
+    };
+    served.and(saved).and(hooks)
 }
 
 #[cfg(test)]

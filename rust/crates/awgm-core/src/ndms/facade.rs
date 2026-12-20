@@ -4,9 +4,11 @@
 use serde_json::Value;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
 
-use super::bus::{self, Bus};
+use super::bus;
 use super::hooks::{self, SpoolReader};
 use super::ifaces::{self, Ifaces};
 use super::save::{self, SaveError, Saver};
@@ -26,13 +28,8 @@ pub struct Ndms {
     saver: Saver,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "API записи для P3 (туннели) и задачи 11 (CLI); в serve ещё не вызывается"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "API записи для P3 (туннели); в serve ещё не вызывается"))]
 impl Ndms {
-    #[expect(dead_code, reason = "чтение RCI для P3/P4; в тестах фасада не нужно")]
-    pub fn rci(&self) -> &Rci {
-        &self.rci
-    }
-
     pub fn ifaces(&self) -> &Ifaces {
         &self.ifaces
     }
@@ -108,9 +105,9 @@ pub enum StartError {
 
 pub struct Running {
     pub ndms: Ndms,
-    #[expect(dead_code, reason = "подписчики шины (CLI watch, задача 11; P4)")]
-    pub bus: Bus,
     reader: SpoolReader,
+    /// Насос хуков кончился: читатель spool остановился (сам или по `shutdown`).
+    reader_end: Arc<Notify>,
 }
 
 /// Порядок (rci B13): читатель spool → насос хуков в карту → первый полный список →
@@ -124,11 +121,15 @@ pub async fn start(cfg: NdmsConfig) -> Result<Running, StartError> {
     // Каталог и файл spool — tmpfs, не флеш: синхронно.
     let (reader, mut rx) = hooks::spawn_reader(cfg.spool_dir.clone()).map_err(StartError::Spool)?;
     let pump = ifaces.clone();
-    // Насос кончается вместе с читателем: тот при остановке закрывает канал.
+    let reader_end = Arc::new(Notify::new());
+    let pump_end = reader_end.clone();
+    // Насос кончается вместе с читателем: тот при остановке или своём конце закрывает канал.
     tokio::spawn(async move {
         while let Some(h) = rx.recv().await {
             pump.apply(h);
         }
+        // notify_one хранит разрешение: ждущий, пришедший позже, его получит.
+        pump_end.notify_one();
     });
     // Р6: ndm мог ещё грузиться — карта остаётся «грязной», следующий snapshot спросит снова.
     if let Err(e) = ifaces.snapshot(Duration::ZERO).await {
@@ -145,10 +146,17 @@ pub async fn start(cfg: NdmsConfig) -> Result<Running, StartError> {
         reader.stop().await;
         return Err(StartError::Hooks(e));
     }
-    Ok(Running { ndms: Ndms { rci, ifaces, saver }, bus, reader })
+    Ok(Running { ndms: Ndms { rci, ifaces, saver }, reader, reader_end })
 }
 
 impl Running {
+    /// Читатель spool кончился без `shutdown` (каталог снесли, отказ inotify): без хуков карта
+    /// молча устаревает (Р6) — `serve` останавливается по этой причине. Один ждущий.
+    pub fn reader_end(&self) -> impl Future<Output = ()> + Send + 'static {
+        let end = self.reader_end.clone();
+        async move { end.notified().await }
+    }
+
     /// Сохранение несохранённого (с границей `SHUTDOWN_FLUSH_BOUND`), затем остановка
     /// читателя — каталог spool снят. Читатель останавливается и при сбое сохранения.
     pub async fn shutdown(self) -> Result<(), SaveError> {
@@ -185,7 +193,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
-    use tokio::sync::mpsc;
+    use tokio::sync::{mpsc, oneshot};
 
     const KN1810: &str = include_str!("testdata/show_interface_kn1810.json");
     const HOOK_DIRS: [&str; 4] = ["ifcreated.d", "ifdestroyed.d", "iflayerchanged.d", "ifipchanged.d"];
@@ -534,6 +542,20 @@ mod tests {
         assert_eq!(f.gets(), 1, "хук применён без нового списка");
     }
 
+    /// I-1: читатель кончился сам (каталог spool снесли) — `Running` это отдаёт, `serve`
+    /// останавливается; до того сигнал молчит.
+    // Мутация: насос без сигнала конца → `within` не дожидается, красный.
+    #[tokio::test]
+    async fn rci_b13_reader_end_is_observable() {
+        let (f, d) = (fake().await, Dirs::new());
+        let r = started(&f, &d).await;
+        assert!(tokio::time::timeout(Duration::from_millis(200), r.reader_end()).await.is_err(), "конец без причины");
+        let end = r.reader_end();
+        std::fs::remove_dir_all(d.spool()).unwrap();
+        within(end).await;
+        within(r.shutdown()).await.unwrap();
+    }
+
     #[tokio::test]
     async fn rci_start_first_list_failure_is_not_fatal() {
         let (f, d) = (fake().await, Dirs::new());
@@ -605,13 +627,98 @@ mod tests {
         let saver = save::spawn(rci.clone(), bus.clone(), up);
         let ifaces = ifaces::spawn(rci.clone(), d.d.join("sysfs"));
         let (reader, _hooks) = hooks::spawn_reader(d.spool()).unwrap();
-        let r = Running { ndms: Ndms { rci, ifaces, saver }, bus, reader };
+        let r = Running { ndms: Ndms { rci, ifaces, saver }, reader, reader_end: Arc::default() };
         let _hold = r.ndms.saver().hold_for_removal().await;
         let t = tokio::time::Instant::now();
         let e = tokio::time::timeout(SHUTDOWN_FLUSH_BOUND * 2, r.shutdown()).await.expect("остановка зависла");
         assert!(e.is_err());
         assert_eq!(t.elapsed(), SHUTDOWN_FLUSH_BOUND);
         assert!(!d.spool().exists());
+    }
+
+    // --- `serve_with` (main.rs): проводка старт → сигнал → дренаж → сохранение → код выхода.
+    // Здесь, а не в main.rs: нужен фейк ndm этого модуля, а предок (`crate`) виден потомку.
+    // Сохранение несохранённого на остановке держит rci_shutdown_flushes_pending_save_then_removes_spool:
+    // записи через `serve` в P2 нет, и `serve_with` её не даёт.
+
+    async fn http_listener() -> TcpListener {
+        TcpListener::bind("127.0.0.1:0").await.unwrap()
+    }
+
+    /// GET /api/health по сырому TCP: статусная строка ответа.
+    async fn health(addr: SocketAddr) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.unwrap();
+        String::from_utf8_lossy(&out).lines().next().unwrap_or_default().to_owned()
+    }
+
+    // Мутация: `stop` не доходит до остановки HTTP → `within` не дожидается, красный.
+    #[tokio::test]
+    async fn serve_stop_signal_stops_cleanly() {
+        let (f, d) = (fake().await, Dirs::new());
+        let l = http_listener().await;
+        let addr = l.local_addr().unwrap();
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(crate::serve_with(l, d.cfg(f.addr), async move {
+            let _ = stop_rx.await;
+        }));
+        within(async {
+            while scripts(&d.ndm()) < 4 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(within(health(addr)).await.contains(" 200 "));
+        stop_tx.send(()).unwrap();
+        within(task).await.unwrap().unwrap();
+        assert!(!d.spool().exists(), "spool не снят");
+        assert_eq!(f.saves(), 0, "сохранение без правок");
+    }
+
+    // I-1: читатель кончился сам → обычная остановка и код ≠ 0 с причиной.
+    // Мутация: без ветки reader_end в select → serve не выходит, красный.
+    #[tokio::test]
+    async fn serve_reader_end_stops_with_error() {
+        let (f, d) = (fake().await, Dirs::new());
+        let task = tokio::spawn(crate::serve_with(http_listener().await, d.cfg(f.addr), std::future::pending()));
+        within(async {
+            while scripts(&d.ndm()) < 4 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        std::fs::remove_dir_all(d.spool()).unwrap();
+        let e = within(task).await.unwrap().unwrap_err();
+        assert!(e.contains("читатель spool"), "{e}");
+    }
+
+    // M-5: сигнал во время старта (ndm молчит на первом списке) — старт брошен сразу, а не
+    // после срока RCI; spool снят, как после обычной остановки.
+    // Мутация: старт без select на сигнал → ждёт срок RCI 30 с, `within` 10 с красный.
+    #[tokio::test]
+    async fn serve_stop_during_start_aborts_start() {
+        let d = Dirs::new();
+        // RCI принимает соединение и молчит; приём — признак «старт ждёт первый список».
+        let rci = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rci_addr = rci.local_addr().unwrap();
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (mut s, _) = rci.accept().await.unwrap();
+            let _ = stop_tx.send(());
+            let _ = read_req(&mut s).await;
+            std::future::pending::<()>().await;
+        });
+        let mut cfg = d.cfg(rci_addr);
+        cfg.rci.timeout = Duration::from_secs(30);
+        let r = within(crate::serve_with(http_listener().await, cfg, async move {
+            let _ = stop_rx.await;
+        }))
+        .await;
+        assert_eq!(r, Ok(()));
+        assert!(!d.spool().exists(), "spool не снят");
     }
 
     /// Журнал ядра — только через `log` (уровень в начале строки, P4 подменит приёмник в одном

@@ -14,6 +14,10 @@ pub(crate) fn warn(msg: impl Display) {
     line('W', msg);
 }
 
+pub(crate) fn info(msg: impl Display) {
+    line('I', msg);
+}
+
 fn line(level: char, msg: impl Display) {
     let line = format!("{level} {msg}");
     eprintln!("{line}");
