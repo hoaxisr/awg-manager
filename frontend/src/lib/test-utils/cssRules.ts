@@ -71,8 +71,7 @@ export function phoneGrid(source: string, row: Element): PhoneGrid {
 		if (!cells.has(name)) throw new Error(`grid area ${name} has no cell in the row`);
 	}
 
-	const hidden = rules.filter((r) => /display:\s*none/.test(r.body)).flatMap((r) => inRow(r.selector));
-	return { areas, cells, hidden };
+	return { areas, cells, hidden: phoneHidden(source, row) };
 }
 
 /**
