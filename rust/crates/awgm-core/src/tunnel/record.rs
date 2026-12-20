@@ -533,7 +533,7 @@ fn check_parent(r: &Records, id: &TunnelId, wan: &WanRef) -> Result<(), RecordEr
 
 /// Ключ WireGuard: каноничный base64 от 32 байт (43 символа и `=`; в последнем символе
 /// данных младшие 2 бита — заполнение, нули).
-fn is_key(s: &str) -> bool {
+pub(in crate::tunnel) fn is_key(s: &str) -> bool {
     let val = |c: u8| match c {
         b'A'..=b'Z' => Some(c - b'A'),
         b'a'..=b'z' => Some(c - b'a' + 26),
@@ -553,7 +553,7 @@ fn number(s: &str) -> Option<u32> {
 }
 
 /// `N` или `A-B`, 1 ≤ A ≤ B ≤ 65535.
-fn is_keepalive(s: &str) -> bool {
+pub(in crate::tunnel) fn is_keepalive(s: &str) -> bool {
     let secs = |v: &str| number(v).filter(|n| (1..=65535).contains(n));
     match s.split_once('-') {
         None => secs(s).is_some(),
