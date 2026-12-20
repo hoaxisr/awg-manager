@@ -1,11 +1,10 @@
-export type PeerSortKey = 'name' | 'traffic' | 'ip' | 'endpoint' | 'online' | 'handshake';
+export type PeerSortKey = 'name' | 'traffic' | 'ip' | 'endpoint' | 'handshake';
 
 export const PEER_SORT_DEFAULTS: Record<PeerSortKey, boolean> = {
 	name: true,       // A→Z
 	traffic: false,   // most first
 	ip: true,         // low→high
 	endpoint: true,   // A→Z
-	online: false,    // online first
 	handshake: false, // recent first
 };
 
@@ -15,7 +14,6 @@ export interface PeerSortFields {
 	endpoint: string;
 	rxBytes: number | null;
 	txBytes: number | null;
-	online: boolean | null;
 	lastHandshake: string | null;
 }
 
@@ -82,12 +80,6 @@ function comparePeerFields(a: PeerSortFields, b: PeerSortFields, sortBy: PeerSor
 			if (tb === -1) return -1;
 			return ta - tb;
 		}
-		case 'online': {
-			if (a.online === null && b.online === null) return 0;
-			if (a.online === null) return 1;
-			if (b.online === null) return -1;
-			return (a.online ? 1 : 0) - (b.online ? 1 : 0);
-		}
 		case 'handshake': {
 			const ha = parseHandshakeOrNull(a.lastHandshake);
 			const hb = parseHandshakeOrNull(b.lastHandshake);
@@ -114,11 +106,6 @@ export function comparePeerFieldsDirected(
 		const ea = normalizeEndpointSortValue(a.endpoint);
 		const eb = normalizeEndpointSortValue(b.endpoint);
 		return compareNullableStrings(ea, eb, sortAsc);
-	}
-	if (sortBy === 'online') {
-		const oa = a.online === null ? null : (a.online ? 1 : 0);
-		const ob = b.online === null ? null : (b.online ? 1 : 0);
-		return compareNullableNumbers(oa, ob, sortAsc);
 	}
 	if (sortBy === 'handshake') {
 		const ha = parseHandshakeOrNull(a.lastHandshake);

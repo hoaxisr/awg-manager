@@ -108,6 +108,16 @@ describe('WgObfuscationEditor', () => {
 		expect(onclose).not.toHaveBeenCalled();
 	});
 
+	it('правка параметров снимает сообщение об ошибке', async () => {
+		mount();
+		await waitFor(() => expect(jc().value).toBe('4'));
+		await fireEvent.input(jc(), { target: { value: '0' } });
+		await fireEvent.click(saveBtn());
+		expect(await screen.findByRole('alert')).toBeTruthy();
+		await fireEvent.input(jc(), { target: { value: '5' } });
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
 	it('чтение не удалось — сообщение, «Сохранить» недоступна', async () => {
 		api.getManagedServerASC.mockRejectedValue(new Error('read failed'));
 		mount();

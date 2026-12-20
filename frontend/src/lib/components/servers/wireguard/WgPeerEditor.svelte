@@ -112,15 +112,24 @@
 			),
 	);
 
-	// Правка системного клиента адрес не проверяла и не проверяет: у чужого
-	// пира адреса может не быть, а сохранить имя ему всё равно надо.
-	const ipError = $derived(opened.kind === 'managed' || creating ? validateTunnelIP(draft.tunnelIP) : null);
+	// У чужого пира системного сервера адреса может не быть, а сохранить имя ему
+	// всё равно надо: нетронутый адрес системного клиента не проверяется.
+	const ipError = $derived(
+		opened.kind === 'managed' || creating || draft.tunnelIP !== baseline.tunnelIP
+			? validateTunnelIP(draft.tunnelIP)
+			: null,
+	);
 	const dnsError = $derived(validateDNSList(draft.dns));
 	const netError = $derived(validatePeerNetworks(draft.clientAllowedIPs, draft.remoteSubnets));
 	const sigOver = $derived(sigShown && calcTotalChars(draft.sigPackets) > MAX_SIGNATURE_CHARS);
 
 	let busy = $state(false);
 	let saveError = $state<UiText>('');
+	// Правка полей снимает сообщение прошлой попытки.
+	$effect(() => {
+		JSON.stringify(draft);
+		untrack(() => (saveError = ''));
+	});
 
 	function loadPresets() {
 		return opened.kind === 'managed'

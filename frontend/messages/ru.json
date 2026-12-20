@@ -1202,6 +1202,10 @@
 	"servers_wg_unsent_unread": "не отправлено — {fields}: значение не прочитано с роутера, обновите страницу",
 	"servers_wg_clients_title": "Клиенты",
 	"servers_wg_clients_empty": "Клиентов нет",
+	"servers_wg_clients_online": "{online} из {total} на связи",
+	"servers_wg_clients_total": "всего {total}",
+	"servers_wg_clients_search_aria": "Поиск клиента по имени или адресу",
+	"servers_wg_clients_not_found": "По запросу «{query}» клиентов не найдено",
 	"servers_wg_col_client": "Клиент",
 	"servers_wg_col_address": "Адрес",
 	"servers_wg_col_traffic": "Получено / отправлено",
@@ -5762,59 +5766,6 @@
 	"subscriptions_groups_delete_message": "Группа <strong>{label}</strong> будет удалена вместе с её sing-box outbound'ом и NDMS Proxy. Подписки и их серверы не пострадают.",
 	"subscriptions_delete_confirm_message": "Подписка <strong>{label}</strong> будет удалена вместе с её sing-box outbound'ами и NDMS Proxy <code class=\"mono\">Proxy{index}</code>.",
 	"tunnels_modals_delete_sub_message": "Подписка <strong>{label}</strong> будет удалена вместе с её sing-box outbound'ами и NDMS Proxy-интерфейсом.",
-	"format_ago_suffix": "назад",
-	"format_seconds_count": "{count} сек.",
-	"format_minutes_count": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} минуту",
-				"countPlural=few": "{count} минуты",
-				"countPlural=many": "{count} минут",
-				"countPlural=*": "{count} минуты"
-			}
-		}
-	],
-	"format_hours_count": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} час",
-				"countPlural=few": "{count} часа",
-				"countPlural=many": "{count} часов",
-				"countPlural=*": "{count} часа"
-			}
-		}
-	],
-	"format_days_count": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} день",
-				"countPlural=few": "{count} дня",
-				"countPlural=many": "{count} дней",
-				"countPlural=*": "{count} дня"
-			}
-		}
-	],
 	"common_clear": "Очистить",
 	"common_close": "Закрыть",
 	"common_saving": "Сохранение...",

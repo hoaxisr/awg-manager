@@ -17,9 +17,8 @@ const api = vi.hoisted(() => ({
 	generateSignature: vi.fn(),
 }));
 vi.mock('$lib/api/client', () => ({ api }));
-vi.mock('$lib/stores/notifications', () => ({
-	notifications: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
-}));
+const notifications = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
+vi.mock('$lib/stores/notifications', () => ({ notifications }));
 const servers = vi.hoisted(() => ({ applyMutationResponse: vi.fn(), invalidate: vi.fn() }));
 vi.mock('$lib/stores/servers', () => ({ servers }));
 
@@ -348,16 +347,34 @@ describe('WgPeerEditor: правка клиента системного сер�
 		);
 	});
 
-	it('поздний ответ пресета после переоткрытия окна не затирает новую сессию', async () => {
-		let resolve!: (v: { routerOnly: string; exceptRouter: string }) => void;
-		api.getSystemServerPeerPresets.mockReturnValue(new Promise((r) => (resolve = r)));
+	// Окно монтируется на каждое открытие: поздний отказ пресета закрытого окна
+	// не должен показывать ошибку поверх уже другой работы.
+	it('отказ пресета после закрытия окна не показывает ошибку', async () => {
+		let reject!: (e: Error) => void;
+		api.getSystemServerPeerPresets.mockReturnValue(new Promise((_, r) => (reject = r)));
 		systemEdit(systemPeer({ clientAllowedIPs: '10.0.0.0/8' }));
 		await fireEvent.click(screen.getByText('Только сети роутера'));
 		cleanup();
-		systemEdit(systemPeer({ clientAllowedIPs: '10.0.0.0/8' }));
-		resolve({ routerOnly: '192.168.1.0/24', exceptRouter: '' });
+		reject(new Error('presets 500'));
 		await tick();
 		await tick();
-		expect(area(ALLOWED).value).toBe('10.0.0.0/8');
+		expect(notifications.error).not.toHaveBeenCalled();
+	});
+
+	it('адрес проверяется, только если его меняли', async () => {
+		systemEdit(systemPeer({ allowedIPs: [], tunnelIP: '' }));
+		expect(saveBtn().disabled).toBe(false);
+		await fireEvent.input(field(IP), { target: { value: '10.9.0.5' } });
+		expect(saveBtn().disabled).toBe(true);
+		expect(screen.getByText(/префикс/)).toBeTruthy();
+	});
+
+	it('правка поля снимает сообщение об ошибке сохранения', async () => {
+		api.updateSystemServerPeer.mockRejectedValue(new Error('ndms busy'));
+		systemEdit(systemPeer());
+		await fireEvent.click(saveBtn());
+		expect(await screen.findByRole('alert')).toBeTruthy();
+		await fireEvent.input(field(m.servers_peer_label_desc()), { target: { value: 'laptop' } });
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 });

@@ -1182,6 +1182,10 @@
 	"servers_wg_unsent_unread": "not sent — {fields}: the value could not be read from the router, refresh the page",
 	"servers_wg_clients_title": "Clients",
 	"servers_wg_clients_empty": "No clients",
+	"servers_wg_clients_online": "{online} of {total} connected",
+	"servers_wg_clients_total": "{total} total",
+	"servers_wg_clients_search_aria": "Search clients by name or address",
+	"servers_wg_clients_not_found": "No clients match \"{query}\"",
 	"servers_wg_col_client": "Client",
 	"servers_wg_col_address": "Address",
 	"servers_wg_col_traffic": "Received / sent",
@@ -5512,53 +5516,6 @@
 	"subscriptions_groups_delete_message": "The group <strong>{label}</strong> will be deleted together with its sing-box outbound and NDMS Proxy. The subscriptions and their servers are not affected.",
 	"subscriptions_delete_confirm_message": "Subscription <strong>{label}</strong> will be deleted together with its sing-box outbounds and NDMS Proxy <code class=\"mono\">Proxy{index}</code>.",
 	"tunnels_modals_delete_sub_message": "Subscription <strong>{label}</strong> will be deleted together with its sing-box outbounds and NDMS Proxy interface.",
-	"format_ago_suffix": "ago",
-	"format_seconds_count": "{count} s",
-	"format_minutes_count": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} minute",
-				"countPlural=*": "{count} minutes"
-			}
-		}
-	],
-	"format_hours_count": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} hour",
-				"countPlural=*": "{count} hours"
-			}
-		}
-	],
-	"format_days_count": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "{count} day",
-				"countPlural=*": "{count} days"
-			}
-		}
-	],
 	"common_clear": "Clear",
 	"common_close": "Close",
 	"common_saving": "Saving...",

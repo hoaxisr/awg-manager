@@ -14,16 +14,15 @@
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { servers } from '$lib/stores/servers';
-	import { Badge, ConfirmModal, Toggle, VersionBadge } from '$lib/components/ui';
-	import { classifyAwgVersionFromAsc } from '$lib/utils/classifyAwgVersion';
-	import { formatHostPort, resolveClientEndpointHost } from '$lib/utils/endpoint';
-	import { maskToPrefix, resolveNatMode } from '$lib/utils/network';
+	import { Badge, ConfirmModal, Toggle } from '$lib/components/ui';
+	import { resolveClientEndpointHost } from '$lib/utils/endpoint';
 	import { patchSystemServerEnabledInSnapshot, systemServerIsUp } from '$lib/utils/systemServerState';
 	import ConfGeneratorModal from '../ConfGeneratorModal.svelte';
 	import PeerConfModal from '../PeerConfModal.svelte';
 	import { isMarkedSystemServer } from '../systemServers';
 	import WgClientsTable from './WgClientsTable.svelte';
 	import WgObfuscationEditor from './WgObfuscationEditor.svelte';
+	import WgServerRows from './WgServerRows.svelte';
 	import WgPeerEditor from './WgPeerEditor.svelte';
 
 	interface Common {
@@ -53,8 +52,6 @@
 	const name = $derived(
 		managed ? managed.description || managed.interfaceName : system ? system.description || system.id : '',
 	);
-	const address = $derived(props.server.address);
-	const port = $derived(props.server.listenPort);
 
 	// Managed: статистика не пришла — состояние неизвестно, переключать нельзя.
 	const statusUnknown = $derived(props.kind === 'managed' && stats === null);
@@ -74,53 +71,8 @@
 			: resolveClientEndpointHost(system?.endpoint ?? '', keenDns, props.wanIP),
 	);
 
-	const egress = $derived.by(() => {
-		if (system) {
-			if (system.natModeKnown === false) return m.servers_wg_egress_unknown();
-			return resolveNatMode(system.natMode, system.natEnabled) === 'none'
-				? m.servers_wg_egress_none()
-				: m.servers_wg_egress_nat_on();
-		}
-		if (!managed) return '';
-		const mode = resolveNatMode(managed.natMode, managed.natEnabled);
-		const nat =
-			mode === 'full'
-				? m.servers_wg_egress_full()
-				: mode === 'internet-only'
-					? m.servers_wg_egress_internet()
-					: m.servers_wg_egress_none();
-		const segs = (managed.lanSegments ?? []).map(
-			(name) => props.lanSegmentOptions.find((o) => o.value === name)?.label || name,
-		);
-		return segs.length ? `${nat} · ${m.servers_wg_egress_segments({ list: segs.join(', ') })}` : nat;
-	});
-
-	const policy = $derived.by(() => {
-		if (system?.policyKnown === false) return m.servers_wg_policy_unknown();
-		const p = props.server.policy || 'none';
-		return p === 'none' ? m.servers_policy_default() : p;
-	});
-
-	// Сводка обфускации — только у managed.
-	// Ключ — имя интерфейса (строка): каждое событие servers приносит новый
-	// объект сервера, а чтение ASC — запрос к NDMS.
-	let asc = $state<ASCParams | null>(null);
-	const ascId = $derived(managed?.interfaceName ?? null);
-	// Окно обфускации записало параметры — сводку перечитать.
+	// Окно обфускации записало параметры — сводку строк перечитать.
 	let ascRev = $state(0);
-	$effect(() => {
-		const id = ascId;
-		void ascRev;
-		if (!id) return;
-		let cancelled = false;
-		api.getManagedServerASC(id)
-			.then((p) => !cancelled && (asc = p))
-			.catch(() => !cancelled && (asc = null));
-		return () => {
-			cancelled = true;
-		};
-	});
-	const awgVersion = $derived(classifyAwgVersionFromAsc(asc));
 
 	let toggling = $state(false);
 	let restarting = $state(false);
@@ -239,46 +191,10 @@
 		<Badge state={badge.state}>{badge.text}</Badge>
 	</h2>
 
-	<div class="kv-row">
-		<span class="kv-label">{m.servers_wg_row_address()}</span>
-		<span class="kv-value kv-mono">{address}/{maskToPrefix(props.server.mask)} · {m.servers_wg_port({ port })}</span>
-	</div>
-	<div class="kv-row">
-		<span class="kv-label">{m.servers_wg_row_endpoint()}</span>
-		<span class="kv-value kv-mono">
-			{#if !clientHost}
-				—{#if props.wanFailed}<span class="kv-muted">{m.servers_wg_wan_failed_short()}</span>{/if}
-			{:else if keenDns && clientHost === keenDns}
-				<a href="https://{keenDns}" target="_blank" rel="noopener noreferrer">{formatHostPort(clientHost, port)}</a>
-			{:else}
-				{formatHostPort(clientHost, port)}
-			{/if}
-		</span>
-	</div>
-	<div class="kv-row">
-		<span class="kv-label">{m.servers_wg_row_egress()}</span>
-		<span class="kv-value">{egress}</span>
-	</div>
-	<div class="kv-row">
-		<span class="kv-label">{m.servers_policy_title()}</span>
-		<span class="kv-value">{policy}</span>
-	</div>
 	{#if managed}
-		<div class="kv-row">
-			<span class="kv-label">{m.tunnel_detail_tab_obfuscation()}</span>
-			<span class="kv-value">
-				{#if asc}
-					<VersionBadge kind="awg" value={awgVersion} />
-					<span class="kv-mono">{awgVersion === 'wg' ? m.servers_wg_obf_none() : `Jc ${asc.jc}`}</span>
-				{:else}
-					—
-				{/if}
-			</span>
-		</div>
-	{/if}
-
-	{#if managed?.foreignAcls?.length}
-		<p class="field-callout-warn">{m.servers_managed_foreign_acls({ acls: managed.foreignAcls.join(', ') })}</p>
+		<WgServerRows kind="managed" server={managed} {clientHost} wanFailed={props.wanFailed} lanSegmentOptions={props.lanSegmentOptions} {ascRev} />
+	{:else if system}
+		<WgServerRows kind="system" server={system} {clientHost} wanFailed={props.wanFailed} lanSegmentOptions={props.lanSegmentOptions} {ascRev} />
 	{/if}
 
 	<div class="kv-links">
@@ -312,7 +228,7 @@
 			kind="managed"
 			serverId={managed.interfaceName}
 			peers={managed.peers ?? []}
-			stats={stats?.peers ?? []}
+			stats={stats?.peers ?? null}
 			onadd={() => (peerEditing = { publicKey: null })}
 			onedit={(publicKey) => (peerEditing = { publicKey })}
 			onconf={openConf}

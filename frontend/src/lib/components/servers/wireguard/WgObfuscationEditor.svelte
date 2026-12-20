@@ -2,7 +2,7 @@
 	// Окно «Обфускация» нашего сервера — бывшая страница /servers/managed-asc.
 	// Параметры читаются один раз при открытии; «Сохранить» — прежний запрос
 	// setManagedServerASC.
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { m, uiText, type UiText } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
@@ -44,6 +44,12 @@
 	const awg31Rows = $derived(headerKey ? asc3ConfLines(params).map((l) => l.split(' = ')) : []);
 	const canClear = $derived(params !== null && !isZeroASCState(params));
 	const dirty = $derived(params !== null && JSON.stringify($state.snapshot(params)) !== loadedJson);
+
+	// Правка параметров снимает сообщение прошлой попытки.
+	$effect(() => {
+		JSON.stringify(params);
+		untrack(() => (saveError = ''));
+	});
 
 	onMount(() => {
 		Promise.all([api.getManagedServerASC(serverId), api.getSystemInfo()])

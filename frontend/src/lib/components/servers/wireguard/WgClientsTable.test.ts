@@ -2,6 +2,7 @@
 // по заголовкам, ⋮ со сбросом счётчика у наших серверов.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { get } from 'svelte/store';
 import { m } from '$lib/i18n';
 import { peerSort } from '$lib/stores/peerSort';
 import type { ManagedPeer, ManagedPeerStats, WireguardServerPeer } from '$lib/types';
@@ -61,7 +62,7 @@ function sp(over: Partial<WireguardServerPeer> = {}): WireguardServerPeer {
 	};
 }
 
-function mountManaged(peers: ManagedPeer[], stats: ManagedPeerStats[] = []) {
+function mountManaged(peers: ManagedPeer[], stats: ManagedPeerStats[] | null = []) {
 	const props = { kind: 'managed' as const, serverId: 'Wireguard5', peers, stats, onadd: vi.fn(), onedit: vi.fn(), onconf: vi.fn() };
 	render(WgClientsTable, { props });
 	return props;
@@ -85,14 +86,15 @@ const menuItems = () => screen.getAllByRole('menuitem').map((i) => i.textContent
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	peerSort.setSort(null, true);
+	// Сортировка хранится между тестами: asc → desc → без сортировки.
+	for (let i = 0; i < 2 && get(peerSort).sortBy; i++) peerSort.toggleSort(get(peerSort).sortBy!);
 });
 afterEach(() => cleanup());
 
 describe('WgClientsTable: вид', () => {
 	it('заголовок «Клиенты» и «Добавить клиента»', async () => {
 		const props = mountManaged([mp()]);
-		expect(screen.getByRole('heading', { name: m.servers_wg_clients_title() })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: new RegExp(`^${m.servers_wg_clients_title()}`) })).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: m.servers_peer_add_title() }));
 		expect(props.onadd).toHaveBeenCalledTimes(1);
 	});
@@ -134,6 +136,20 @@ describe('WgClientsTable: вид', () => {
 		mountManaged([mp()], [ms()]);
 		const cell = screen.getByText('5.18.20.11:40112').closest('td')!;
 		expect(cell.classList.contains('col-phone')).toBe(true);
+	});
+
+	it('«Адрес» виден на телефоне', () => {
+		mountManaged([mp()], [ms()]);
+		const cell = screen.getByText('10.8.0.2').closest('td')!;
+		expect(cell.classList.contains('col-phone')).toBe(true);
+	});
+
+	it('в заголовке — сколько на связи из скольких; без статистики — только всего', () => {
+		mountManaged([mp(), mp({ publicKey: 'pk-2', description: 'Ноутбук' })], [ms()]);
+		expect(screen.getByText(m.servers_wg_clients_online({ online: 1, total: 2 }))).toBeTruthy();
+		cleanup();
+		mountManaged([mp()], null);
+		expect(screen.getByText(m.servers_wg_clients_total({ total: 1 }))).toBeTruthy();
 	});
 
 	it('пустая — «Клиентов нет» без таблицы', () => {
@@ -238,5 +254,44 @@ describe('WgClientsTable: меню', () => {
 		expect(within(row).getByText('172.16.6.2')).toBeTruthy();
 		expect(within(row).getByText('1.2.3.4:5')).toBeTruthy();
 		expect(within(row).getByRole('img', { name: m.tunnels_activity_online() })).toBeTruthy();
+	});
+});
+
+describe('WgClientsTable: поиск', () => {
+	const peers = [
+		mp({ publicKey: 'a', description: 'Телефон Анны', tunnelIP: '10.8.0.2/32' }),
+		mp({ publicKey: 'b', description: 'Ноутбук', tunnelIP: '10.8.0.15/32' }),
+	];
+	const search = () => screen.getByRole<HTMLInputElement>('searchbox', { name: m.servers_wg_clients_search_aria() });
+
+	it('по имени, без учёта регистра', async () => {
+		mountManaged(peers);
+		await fireEvent.input(search(), { target: { value: 'анны' } });
+		expect(names()).toEqual(['Телефон Анны']);
+	});
+
+	it('по адресу', async () => {
+		mountManaged(peers);
+		await fireEvent.input(search(), { target: { value: '0.15' } });
+		expect(names()).toEqual(['Ноутбук']);
+	});
+
+	it('ничего не найдено — своя плашка, не «Клиентов нет»', async () => {
+		mountManaged(peers);
+		await fireEvent.input(search(), { target: { value: 'планшет' } });
+		expect(screen.queryByRole('table')).toBeNull();
+		expect(screen.getByText(m.servers_wg_clients_not_found({ query: 'планшет' }))).toBeTruthy();
+		expect(screen.queryByText(m.servers_wg_clients_empty())).toBeNull();
+	});
+
+	it('клиентов нет — поля поиска нет', () => {
+		mountManaged([]);
+		expect(screen.queryByRole('searchbox')).toBeNull();
+	});
+
+	it('у системного сервера тоже', async () => {
+		mountSystem([sp(), sp({ publicKey: 'pk-2', description: 'Планшет', allowedIPs: ['172.16.6.3/32'] })]);
+		await fireEvent.input(search(), { target: { value: 'планш' } });
+		expect(names()).toEqual(['Планшет']);
 	});
 });

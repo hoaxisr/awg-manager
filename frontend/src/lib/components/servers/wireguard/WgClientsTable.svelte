@@ -8,7 +8,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { servers, type ServersSnapshot } from '$lib/stores/servers';
 	import { peerSort } from '$lib/stores/peerSort';
-	import { Button, ConfirmModal, RowMenuItem } from '$lib/components/ui';
+	import { Button, ConfirmModal, Input, RowMenuItem } from '$lib/components/ui';
 	import TunnelTable from '$lib/components/tunnels/table/TunnelTable.svelte';
 	import type { TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
 	import { comparePeerFieldsDirected, type PeerSortKey } from '$lib/utils/peerSort';
@@ -21,9 +21,12 @@
 		onedit: (publicKey: string) => void;
 		onconf: (publicKey: string) => void;
 	}
-	// У системного сервера статистика — в самих пирах.
+	// У системного сервера статистика — в самих пирах; у нашего null — не пришла.
 	type Props = Common &
-		({ kind: 'managed'; peers: ManagedPeer[]; stats: ManagedPeerStats[] } | { kind: 'system'; peers: WireguardServerPeer[] });
+		(
+			| { kind: 'managed'; peers: ManagedPeer[]; stats: ManagedPeerStats[] | null }
+			| { kind: 'system'; peers: WireguardServerPeer[] }
+		);
 
 	const props: Props = $props();
 
@@ -41,7 +44,7 @@
 
 	const clients = $derived.by<Client[]>(() => {
 		if (props.kind === 'managed') {
-			const byKey = new Map(props.stats.map((s) => [s.publicKey, s]));
+			const byKey = new Map((props.stats ?? []).map((s) => [s.publicKey, s]));
 			return props.peers.map((p) => {
 				const s = byKey.get(p.publicKey);
 				return client(p.publicKey, p.description, p.tunnelIP, p.enabled, s);
@@ -70,23 +73,35 @@
 		};
 	}
 
+	// Статистика не пришла — сколько на связи, неизвестно: только общее число.
+	const onlineCount = $derived(
+		props.kind === 'managed' && props.stats === null ? null : clients.filter((c) => c.enabled && c.online).length,
+	);
+
+	// Поиск — только на время просмотра, не запоминается.
+	let query = $state('');
+	const found = $derived.by(() => {
+		const q = query.trim().toLowerCase();
+		if (!q) return clients;
+		return clients.filter((c) => c.name.toLowerCase().includes(q) || c.ip.toLowerCase().includes(q));
+	});
+
 	const sorted = $derived.by(() => {
 		const { sortBy, sortAsc } = $peerSort;
-		if (!sortBy) return clients;
+		if (!sortBy) return found;
 		const fields = (c: Client) => ({
 			name: c.name,
 			ip: c.ip,
 			endpoint: c.endpoint,
 			rxBytes: c.rx,
 			txBytes: c.tx,
-			online: c.online,
 			lastHandshake: c.handshake || null,
 		});
-		return [...clients].sort((a, b) => comparePeerFieldsDirected(fields(a), fields(b), sortBy, sortAsc));
+		return [...found].sort((a, b) => comparePeerFieldsDirected(fields(a), fields(b), sortBy, sortAsc));
 	});
 
 	const columns = $derived<TunnelColumn[]>([
-		{ id: 'text', key: 'address', label: m.servers_wg_col_address(), sortKey: 'ip' },
+		{ id: 'text', key: 'address', label: m.servers_wg_col_address(), sortKey: 'ip', phone: true },
 		{ id: 'traffic', label: m.servers_wg_col_traffic(), sortKey: 'traffic' },
 		{ id: 'text', key: 'handshake', label: m.servers_wg_col_handshake(), sortKey: 'handshake' },
 		{ id: 'text', key: 'from', label: m.servers_wg_col_from(), sortKey: 'endpoint', phone: true },
@@ -166,12 +181,33 @@
 
 <div class="wg-clients">
 	<div class="wg-clients-head">
-		<h3 class="wg-clients-title">{m.servers_wg_clients_title()}</h3>
-		<Button size="sm" onclick={props.onadd}>{m.servers_peer_add_title()}</Button>
+		<h3 class="wg-clients-title">
+			{m.servers_wg_clients_title()}
+			{#if clients.length}
+				<span class="kv-muted">
+					{onlineCount === null
+						? m.servers_wg_clients_total({ total: clients.length })
+						: m.servers_wg_clients_online({ online: onlineCount, total: clients.length })}
+				</span>
+			{/if}
+		</h3>
+		<div class="wg-clients-tools">
+			{#if clients.length}
+				<Input
+					type="search"
+					ariaLabel={m.servers_wg_clients_search_aria()}
+					placeholder={m.tunnels_search_placeholder()}
+					bind:value={query}
+				/>
+			{/if}
+			<Button size="sm" onclick={props.onadd}>{m.servers_peer_add_title()}</Button>
+		</div>
 	</div>
 
 	{#if clients.length === 0}
 		<div class="kv-plate">{m.servers_wg_clients_empty()}</div>
+	{:else if found.length === 0}
+		<div class="kv-plate">{m.servers_wg_clients_not_found({ query: query.trim() })}</div>
 	{:else}
 		<TunnelTable
 			ariaLabel={m.servers_wg_clients_title()}
@@ -247,10 +283,29 @@
 		gap: 12px;
 		margin-bottom: 8px;
 	}
+	.wg-clients-tools {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
 	.wg-clients-title {
 		margin: 0;
 		font-size: 16px;
 		font-weight: 700;
 		color: var(--color-text-primary);
+	}
+	.wg-clients-title .kv-muted {
+		margin-left: 8px;
+		font-weight: 400;
+	}
+	/* Телефон: заголовок сверху, поиск и кнопка под ним с переносом. */
+	@media (max-width: 760px) {
+		.wg-clients-head {
+			flex-direction: column;
+			align-items: stretch;
+		}
+		.wg-clients-tools {
+			flex-wrap: wrap;
+		}
 	}
 </style>
