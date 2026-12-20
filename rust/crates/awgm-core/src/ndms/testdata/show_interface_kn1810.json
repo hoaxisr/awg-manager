@@ -18,7 +18,8 @@
   "state": "up",
   "summary": {
    "layer": {
-    "ipv4": "pending"
+    "ipv4": "pending",
+    "conf": "running"
    }
   }
  },
@@ -69,7 +70,8 @@
   "state": "up",
   "summary": {
    "layer": {
-    "ipv4": "running"
+    "ipv4": "running",
+    "conf": "running"
    }
   }
  },
@@ -89,7 +91,8 @@
   "state": "up",
   "summary": {
    "layer": {
-    "ipv4": "running"
+    "ipv4": "running",
+    "conf": "running"
    }
   }
  },
@@ -112,7 +115,8 @@
   "state": "up",
   "summary": {
    "layer": {
-    "ipv4": "running"
+    "ipv4": "running",
+    "conf": "running"
    }
   }
  },
@@ -126,7 +130,12 @@
    "WifiMaster",
    "MtkWifiMaster"
   ],
-  "state": "up"
+  "state": "up",
+  "summary": {
+   "layer": {
+    "conf": "running"
+   }
+  }
  },
  "WifiMaster0/AccessPoint0": {
   "id": "WifiMaster0/AccessPoint0",
@@ -150,7 +159,8 @@
   "state": "down",
   "summary": {
    "layer": {
-    "ipv4": "disabled"
+    "ipv4": "disabled",
+    "conf": "disabled"
    }
   }
  },
@@ -176,7 +186,8 @@
   "state": "down",
   "summary": {
    "layer": {
-    "ipv4": "disabled"
+    "ipv4": "disabled",
+    "conf": "disabled"
    }
   }
  },
@@ -194,7 +205,12 @@
    "EthernetIp",
    "Vlan"
   ],
-  "state": "up"
+  "state": "up",
+  "summary": {
+   "layer": {
+    "conf": "running"
+   }
+  }
  },
  "Wireguard0": {
   "id": "Wireguard0",
@@ -211,7 +227,8 @@
   "state": "down",
   "summary": {
    "layer": {
-    "ipv4": "disabled"
+    "ipv4": "disabled",
+    "conf": "disabled"
    }
   }
  }

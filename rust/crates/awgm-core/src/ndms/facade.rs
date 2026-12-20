@@ -524,7 +524,7 @@ mod tests {
         let (f, d) = (fake().await, Dirs::new());
         let r = started(&f, &d).await;
         let m = within(r.ndms.ifaces().snapshot(Duration::MAX)).await.unwrap();
-        assert_eq!(m["OpkgTun10"].conf, "");
+        assert_eq!(m["OpkgTun10"].conf, "running");
         let mut spool = std::fs::OpenOptions::new().append(true).open(d.spool().join(SPOOL_FILE)).unwrap();
         spool
             .write_all(b"type=iflayerchanged&id=OpkgTun10&system_name=opkgtun10&layer=conf&level=disabled&address=&t=1.5\n")
