@@ -345,6 +345,20 @@ describe('TunnelTable', () => {
 			expect(ruleFor(phoneBlock(tableSource), '.col-phone', td)).toMatch(/grid-column/);
 		});
 
+		it('phone:true у колонки node: узел виден на телефоне', () => {
+			render(TunnelTable, {
+				props: {
+					columns: [...columns, { id: 'node', label: 'Узел', phone: true }],
+					rows: [row({ node: 'ams-1' })],
+					ariaLabel: 'Серверы',
+				},
+			});
+			const tr = document.querySelector('tbody tr')!;
+			const td = tr.querySelector('td.col-node')!;
+			expect(phoneGrid(tableSource, tr).hidden).not.toContain(td);
+			expect(ruleFor(phoneBlock(tableSource), '.col-phone', td)).toMatch(/grid-column/);
+		});
+
 		it('без phone колонка скрыта, как раньше', () => {
 			mount([row({ cells: { servers: '24' } })], { columns: [...columns, { id: 'text', key: 'servers', label: 'С' }] });
 			const tr = document.querySelector('tbody tr')!;
