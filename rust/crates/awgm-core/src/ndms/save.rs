@@ -108,6 +108,10 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
         let mut hold_waiters: Vec<oneshot::Sender<()>> = Vec::new();
         // flush с заказом: ждут полёта, который этот заказ покроет.
         let mut on_next: Vec<Waiter> = Vec::new();
+        // Последний полёт упал: его правки во флеш не попали. Повтора по таймеру нет, но
+        // остановка (flush) сохраняет и без нового заказа — сохранение на любом исходе
+        // записи (rci B2). Снимает только успешный полёт.
+        let mut unsaved = false;
         loop {
             let start_at = match &batch {
                 Some(b) if flight.is_none() && holds == 0 => Some(b.due().max(quiet_until.unwrap_or(b.first))),
@@ -152,6 +156,11 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
                             on_next.push(reply);
                         }
                         None if flight.is_some() => on_end.push(reply),
+                        None if unsaved => {
+                            let now = Instant::now();
+                            batch = Some(Batch { first: now, last: now, now: true });
+                            on_next.push(reply);
+                        }
                         // F982: правок нет — флеш не трогаем.
                         None => { let _ = reply.send(Ok(())); }
                     },
@@ -164,6 +173,7 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
                 } => {
                     flight = None;
                     let r = r.map_err(SaveError);
+                    unsaved = r.is_err();
                     status_tx.send_replace(match &r {
                         Ok(()) if batch.is_some() => SaveStatus::Pending,
                         Ok(()) => SaveStatus::Idle,
@@ -661,6 +671,27 @@ mod tests {
         send_saved(&mut b.conn, "102").await;
         within(flush).await.unwrap().unwrap();
         unlisten(&b.path, b.listener).await;
+    }
+
+    // [мутация] Правки упавшего полёта во флеш не попали: flush() при остановке шлёт
+    // сохранение снова и без нового заказа (rci B2).
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_flush_after_failed_flight_posts_again() {
+        let mut f = fake_rci(Reply::StatusError).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let mut st = saver.status();
+        saver.request();
+        within(f.posts.recv()).await.unwrap();
+        status(&mut st, failed).await;
+        *f.reply.lock().unwrap() = Reply::Ok;
+        within(saver.flush()).await.unwrap();
+        within(f.posts.recv()).await.unwrap();
+        assert!(f.posts.try_recv().is_err(), "лишний POST");
+        assert_eq!(*st.borrow(), SaveStatus::Idle);
+        // Успешный полёт снял отметку: следующий flush флеш не трогает.
+        within(saver.flush()).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(f.posts.try_recv().is_err(), "POST после успешного сохранения");
     }
 
     #[tokio::test(start_paused = true)]
