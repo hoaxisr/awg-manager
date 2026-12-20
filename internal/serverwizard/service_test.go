@@ -1352,3 +1352,24 @@ func TestWizardService_PreflightUsesConfiguredDispatcherPort(t *testing.T) {
 		t.Fatalf("want port_direct_conflict, got %+v", resp.Checks)
 	}
 }
+
+// Plan тоже берёт текущий порт диспетчера: MTProto на нём план не строит.
+func TestWizardService_PlanUsesConfiguredDispatcherPort(t *testing.T) {
+	svc, _, xray, _, _ := setupTestWizard(t)
+	xray.cfg.DispatcherPort = 9443
+	req := WizardPlanRequest{
+		Kind: "tgwebproxy", Scenario: "dual", DirectHost: "192.168.1.1", PublicDomain: "tg.example.com",
+		DirectPort: 9443, ListenPort: 8085, CdnProfileID: "cdn_get", TlsDomain: "gateway.icloud.com",
+	}
+	if _, err := svc.Plan(context.Background(), "s", req); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("MTProto on the dispatcher port must be refused, got %v", err)
+	}
+	req.DirectPort = 8443
+	rec, err := svc.Plan(context.Background(), "s", req)
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	if rec.Desired.DispatcherPort != 9443 {
+		t.Fatalf("desired dispatcher port = %d, want 9443", rec.Desired.DispatcherPort)
+	}
+}
