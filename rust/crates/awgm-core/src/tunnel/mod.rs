@@ -6,6 +6,8 @@ pub mod link;
 pub mod own;
 pub mod reason;
 pub mod record;
+pub mod route;
+pub mod wan;
 
 #[cfg(test)]
 mod tests {
