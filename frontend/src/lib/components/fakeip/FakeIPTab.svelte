@@ -27,6 +27,8 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { api } from '$lib/api/client';
 
+	let { deviceProxy = false }: { deviceProxy?: boolean } = $props();
+
 	onMount(() => {
 		// routingMode comes from the router SETTINGS, which are only fetched by
 		// loadAll(). On direct navigation to /fakeip the store may still be cold
@@ -35,7 +37,7 @@
 		if (!get(singboxRouter.initialized)) void singboxRouter.loadAll();
 	});
 
-	// FE-spec §3: fixed order + labels of the 8 FakeIP sub-pages. Real chip
+	// FE-spec §3: fixed order + labels of the FakeIP sub-pages. Real chip
 	// counters (badge) are wired inside FakeIPPageShell from the live Status DTO
 	// + DNS sub-stores + Clash connections WS. `live` marks chips whose content
 	// depends on the running engine / Clash runtime (FE-spec §12.1): they show
@@ -43,7 +45,6 @@
 	// chips render regardless of state.
 	const chips = $derived<ShellChip[]>([
 		{ id: 'overview', label: m.fakeip_chip_overview(), live: false },
-		{ id: 'inbounds', label: 'Inbounds', live: false },
 		{ id: 'outbounds', label: 'Outbounds', live: false },
 		{ id: 'rulesets', label: 'Rule sets', live: false },
 		{ id: 'dns', label: 'DNS', live: false },
@@ -131,6 +132,8 @@
 			onEnableRequested={handleEnableRequested}
 			unavailableReason={tunSupported ? undefined : opkgTunUnsupportedReason()}
 		/>
+	{:else if deviceProxy}
+		<InboundsTab {engineState} />
 	{:else}
 		<!--
 			Каркас под мокап fakeip-page-layout-v2: hero (title + панель действий) +
@@ -184,15 +187,6 @@
 				onToggleEngine={handleToggleEngine}
 				onRestart={handleRestart}
 			/>
-		{:else if activeTab === 'inbounds'}
-			<!--
-				Inbounds-чип по мокапу page-inbounds-v2: tun-in (read-only,
-				управляется движком — interface/address/стек·MTU/DNS из бэкенда)
-				+ SOCKS/HTTP-входы (переиспользуют фичу device-proxy: list/runtime/
-				listen-choices + InboundSettingsDrawer для правки, тумблер enabled).
-				Конфиг-инстансы видны всегда; статус-точки деградируют по engineState.
-			-->
-			<InboundsTab {engineState} />
 		{:else if activeTab === 'outbounds'}
 			<!--
 				Outbounds (Slice 3.2): atomic-карточки + composite-группы

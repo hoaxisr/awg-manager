@@ -16,11 +16,14 @@
 	} from '$lib/components/settings';
 	import { providePageState } from '$lib/components/settings/pageState.svelte';
 	import { SettingsEditor } from '$lib/components/settings/settingsEditor.svelte';
+	import BackupRestoreCard from '$lib/components/settings/BackupRestoreCard.svelte';
+	import SnapshotsSection from '$lib/components/settings/SnapshotsSection.svelte';
 	import { Tabs } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
 	import { setSettings as setGlobalSettings } from '$lib/stores/settings';
 	import {
+		SETTINGS_TABS,
 		resolveSettingsLink,
 		revealSettingsTarget,
 		settingsTabHref,
@@ -35,15 +38,24 @@
 	let footerPatrolWidth = $state(0);
 
 	const link = $derived($page.url.pathname === '/settings' ? resolveSettingsLink($page.url) : null);
-	let activeTab = $state<SettingsTab>(resolveSettingsLink($page.url)?.tab ?? 'general');
-	const tabs = $derived([
+	const activeTab = $derived.by(() => {
+		const tab = $page.url.searchParams.get('tab');
+		return link?.tab ?? SETTINGS_TABS.find((id) => id === tab) ?? 'general';
+	});
+	const localTabs = $derived([
 		{ id: 'general', label: m.settings_tab_general() },
-		{ id: 'updates', label: m.settings_tab_updates() },
-		{ id: 'components', label: m.settings_tab_components() },
-		{ id: 'access', label: m.settings_tab_access() },
 		{ id: 'logs', label: m.settings_tab_logs() },
 		{ id: 'system', label: m.settings_tab_system() },
 	] satisfies Array<{ id: SettingsTab; label: string }>);
+	const sectionTitle = $derived.by(() => {
+		switch (activeTab) {
+			case 'updates': return m.settings_tab_updates();
+			case 'components': return m.settings_tab_components();
+			case 'access': return m.nav_item_access();
+			case 'backup': return m.nav_item_backup();
+			default: return m.nav_settings();
+		}
+	});
 
 	/** Куда привела глубокая ссылка; до ручной смены вкладки. */
 	let target = $state.raw<SettingsLink | null>(null);
@@ -64,7 +76,6 @@
 			confirmedToken = link.listenConfirm;
 			void confirmListenChange(link.listenConfirm);
 		}
-		activeTab = link.tab;
 		target = link;
 		void goto(settingsTabHref(link.tab), { replaceState: true, noScroll: true, keepFocus: true });
 	}
@@ -82,12 +93,19 @@
 
 	$effect(() => {
 		const anchor = target?.anchor;
+		if (target && target.tab !== activeTab) {
+			target = null;
+			return;
+		}
 		if (!editor || !anchor) return;
 		void tick().then(() => requestAnimationFrame(() => revealSettingsTarget(anchor)));
 	});
 
 	function selectTab(id: string) {
-		activeTab = id as SettingsTab;
+		const url = new URL($page.url);
+		if (id === 'general') url.searchParams.delete('tab');
+		else url.searchParams.set('tab', id);
+		void goto(url, { keepFocus: true, noScroll: true });
 		target = null;
 	}
 
@@ -105,14 +123,14 @@
 </script>
 
 <svelte:head>
-	<title>{m.settings_page_document_title()}</title>
+	<title>{sectionTitle} - AWG Manager</title>
 </svelte:head>
 
 <PageContainer width="full">
-	<PageHeader title={m.nav_settings()} />
-	<!-- Пока в адресе ссылка, Tabs его не читает и не пишет: иначе прежняя вкладка
-	     вернулась бы в адрес наперегонки с её разбором. -->
-	<Tabs {tabs} active={activeTab} onchange={selectTab} urlParam={link ? undefined : 'tab'} defaultTab="general" />
+	<PageHeader title={sectionTitle} />
+	{#if localTabs.some((item) => item.id === activeTab)}
+		<Tabs tabs={localTabs} active={activeTab} onchange={selectTab} />
+	{/if}
 	{#if loading}
 		<div class="flex justify-center py-8">
 			<LoadingSpinner size="md" />
@@ -131,6 +149,12 @@
 				<SettingsLogsTab {editor} />
 			{:else if activeTab === 'system'}
 				<SettingsSystemTab />
+			{:else if activeTab === 'backup'}
+				<div class="settings-block" id="settings-backup">
+					<BackupRestoreCard>
+						<SnapshotsSection />
+					</BackupRestoreCard>
+				</div>
 			{/if}
 
 			<div id="settings-footer-block" class="settings-footer-patrol-host" bind:clientWidth={footerPatrolWidth}>

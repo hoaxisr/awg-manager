@@ -20,6 +20,8 @@
 
     interface Props {
         tabs: Tab[];
+        /** Keep URL and tab memory in sync when the sidebar owns navigation. */
+        headless?: boolean;
         active: string;
         onchange: (id: string) => void;
         /**
@@ -47,7 +49,7 @@
         disabled?: boolean;
     }
 
-    let { tabs, active, onchange, urlParam, defaultTab, memoryReady = true, persistKey, skipMemorySearchParams = [], restoreMemory = true, disabled = false }: Props = $props();
+    let { tabs, headless = false, active, onchange, urlParam, defaultTab, memoryReady = true, persistKey, skipMemorySearchParams = [], restoreMemory = true, disabled = false }: Props = $props();
 
     let containerEl: HTMLDivElement | undefined = $state();
     let measureEl: HTMLDivElement | undefined = $state();
@@ -406,6 +408,7 @@
     {/if}
 {/snippet}
 
+{#if !headless}
 <div class="overflow-tabs" class:has-dropdown={anyDropdownOpen} bind:this={containerEl}>
     <!-- Hidden measurement row -->
     <div class="measure-row" bind:this={measureEl} aria-hidden="true">
@@ -457,6 +460,7 @@
         {/if}
     </div>
 </div>
+{/if}
 
 <style>
     /* Resting z-index 41 is intentionally raw, not a token. It creates a

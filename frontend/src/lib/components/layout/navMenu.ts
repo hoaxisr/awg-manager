@@ -94,7 +94,7 @@ export const NAV_SECTIONS: NavSection[] = [
 			{ id: 'updates', label: m.nav_item_updates, href: '/settings?tab=updates' },
 			{ id: 'components', label: m.nav_item_components, href: '/settings?tab=components' },
 			{ id: 'access', label: m.nav_item_access, href: '/settings?tab=access' },
-			{ id: 'backup', label: m.nav_item_backup, href: '/settings?tab=system#settings-backup' },
+			{ id: 'backup', label: m.nav_item_backup, href: '/settings?tab=backup' },
 		],
 	},
 ];
@@ -120,7 +120,7 @@ export function activeNavItemId(url: URL, current?: string): string | null {
 	}
 	if (pathname === '/settings') {
 		const tab = resolveSettingsLink(url)?.tab ?? p.get('tab');
-		if (tab === 'system' && url.hash === '#settings-backup') return 'backup';
+		if (tab === 'backup') return 'backup';
 		return ['updates', 'access', 'components'].includes(tab ?? '') ? tab : 'settings';
 	}
 	if (pathname === '/routing') {
