@@ -48,11 +48,11 @@ pub enum BusState {
 #[derive(Debug, thiserror::Error)]
 pub(in crate::ndms) enum BusError {
     /// `UnexpectedEof` — документ ещё не дошёл целиком.
-    #[error("шина ndm: {0}")]
+    #[error("{0}")]
     Io(#[from] io::Error),
-    #[error("шина ndm: строка {0} байт больше {MAX_STRING}")]
+    #[error("строка {0} байт больше {MAX_STRING}")]
     Oversized(u32),
-    #[error("шина ndm: {what} на глубине {depth}")]
+    #[error("{what} на глубине {depth}")]
     Depth { what: &'static str, depth: usize },
 }
 
@@ -149,22 +149,33 @@ pub fn spawn(path: PathBuf) -> Bus {
         // Недочитанный документ живёт здесь, а не в `read_events`: `select!` отменяет её
         // на каждом `reconnect()` при `Up`, и хвост документа не должен теряться.
         let mut buf = Vec::new();
+        // Текущее соединение дало хоть один целый документ (любого класса). Без него
+        // немедленная попытка не положена: ndm, принимающий и сразу закрывающий (или шлющий
+        // неразбираемое), иначе дал бы цикл обрыв → попытка без пауз (ADR-0012: одна
+        // попытка на обрыв, а не на каждое пустое соединение).
+        let mut delivered = false;
         loop {
-            // Только переходы: `changed()` у подписчиков не должен срабатывать на `reconnect()` при `Up`.
-            let now = if conn.is_some() { BusState::Up } else { BusState::Down };
-            state_tx.send_if_modified(|s| std::mem::replace(s, now) != now);
+            publish(&state_tx, &conn);
             let Some(stream) = conn.as_mut() else {
                 // Down: ждём причину.
                 let Some(reply) = rx.recv().await else { return };
                 conn = connect(&path).await;
-                let _ = reply.send(if conn.is_some() { BusState::Up } else { BusState::Down });
+                // До ответа: вызывающий, получив Up, видит Up и в `state()`.
+                let now = publish(&state_tx, &conn);
+                let _ = reply.send(now);
                 continue;
             };
             tokio::select! {
-                why = read_events(stream, &mut buf, &tx) => {
-                    eprintln!("шина ndm: {why}; переподключение");
-                    buf.clear();
-                    conn = connect(&path).await;
+                why = read_events(stream, &mut buf, &mut delivered, &tx) => {
+                    // Новый Vec, а не clear: буфер мог дорасти до MAX_DOC — не держать его всю жизнь.
+                    buf = Vec::new();
+                    if std::mem::take(&mut delivered) {
+                        eprintln!("шина ndm: {why}; переподключение");
+                        conn = connect(&path).await;
+                    } else {
+                        eprintln!("шина ndm: {why}; соединение не дало ни одного документа — ждём reconnect()");
+                        conn = None;
+                    }
                 }
                 r = rx.recv() => match r {
                     Some(reply) => { let _ = reply.send(BusState::Up); }
@@ -195,6 +206,14 @@ impl Bus {
     }
 }
 
+/// Публикует только переходы: `changed()` у подписчиков не должен срабатывать на
+/// `reconnect()` при `Up`.
+fn publish(state_tx: &watch::Sender<BusState>, conn: &Option<UnixStream>) -> BusState {
+    let now = if conn.is_some() { BusState::Up } else { BusState::Down };
+    state_tx.send_if_modified(|s| std::mem::replace(s, now) != now);
+    now
+}
+
 /// Одна попытка подключения; неудача — в журнал.
 async fn connect(path: &Path) -> Option<UnixStream> {
     match tokio::time::timeout(BUS_CONNECT_TIMEOUT, UnixStream::connect(path)).await {
@@ -212,8 +231,13 @@ async fn connect(path: &Path) -> Option<UnixStream> {
 
 /// Читает документы, пока поток цел; наружу — только `ConfigurationSaved`. Возвращает
 /// причину обрыва. Отменяема: ждёт только в `read_buf` (cancel-safe), разбор синхронный,
-/// недочитанное остаётся в `buf` вызывающего.
-async fn read_events(stream: &mut UnixStream, buf: &mut Vec<u8>, tx: &broadcast::Sender<SavedEvent>) -> String {
+/// недочитанное остаётся в `buf` вызывающего. `delivered` — разобран хоть один документ.
+async fn read_events(
+    stream: &mut UnixStream,
+    buf: &mut Vec<u8>,
+    delivered: &mut bool,
+    tx: &broadcast::Sender<SavedEvent>,
+) -> String {
     loop {
         match stream.read_buf(buf).await {
             Ok(0) => return "соединение закрыто".to_owned(),
@@ -226,6 +250,7 @@ async fn read_events(stream: &mut UnixStream, buf: &mut Vec<u8>, tx: &broadcast:
                 Ok((class, raise_time)) => {
                     let used = buf.len() - rest.len();
                     buf.drain(..used);
+                    *delivered = true;
                     if class == CLASS_SAVED {
                         // Нет подписчиков — событие никому не нужно.
                         let _ = tx.send(SavedEvent { raise_time });
@@ -437,8 +462,11 @@ mod tests {
         let (mut acc, l) = listen(&path);
         let bus = spawn(path.clone());
         let mut sub = bus.subscribe();
-        let c1 = within(acc.recv()).await.unwrap();
+        let mut c1 = within(acc.recv()).await.unwrap();
         wait(&bus, BusState::Up).await;
+        // Соединение дало документ — немедленная попытка положена.
+        send_saved(&mut c1, "1").await;
+        assert_eq!(within(sub.recv()).await.unwrap(), SavedEvent { raise_time: 1.0 });
         let t0 = Instant::now();
         drop(c1);
         let mut c2 = within(acc.recv()).await.unwrap();
@@ -457,8 +485,11 @@ mod tests {
         let path = sock_path();
         let (mut acc, l) = listen(&path);
         let bus = spawn(path.clone());
-        let c1 = within(acc.recv()).await.unwrap();
+        let mut sub = bus.subscribe();
+        let mut c1 = within(acc.recv()).await.unwrap();
         wait(&bus, BusState::Up).await;
+        send_saved(&mut c1, "1").await;
+        within(sub.recv()).await.unwrap();
         unlisten(&path, l).await;
         drop(c1);
         wait(&bus, BusState::Down).await;
@@ -479,6 +510,8 @@ mod tests {
         assert_eq!(*bus.state().borrow(), BusState::Down);
         let (mut acc, l) = listen(&path);
         assert_eq!(bus.reconnect().await, BusState::Up);
+        // Состояние опубликовано до ответа вызывающему.
+        assert_eq!(*bus.state().borrow(), BusState::Up);
         let mut c = within(acc.recv()).await.unwrap();
         send_saved(&mut c, "9.5").await;
         assert_eq!(within(sub.recv()).await.unwrap(), SavedEvent { raise_time: 9.5 });
@@ -489,6 +522,8 @@ mod tests {
         unlisten(&path, l).await;
         drop(c);
         wait(&bus, BusState::Down).await;
+        // Подключение к удалённому файлу отказывает сразу: проверяется только «не дольше
+        // срока», ветка таймаута подключения (сокет есть, но не принимает) здесь не задета.
         let t0 = Instant::now();
         assert_eq!(bus.reconnect().await, BusState::Down);
         assert!(t0.elapsed() <= BUS_CONNECT_TIMEOUT, "{:?}", t0.elapsed());
@@ -506,6 +541,47 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(600)).await;
         assert!(acc.try_recv().is_err(), "попытка сверх одной");
         assert_eq!(*bus.state().borrow(), BusState::Down);
+        unlisten(&path, l).await;
+    }
+
+    // [мутация] Немедленная попытка — только если оборвавшееся соединение дало документ:
+    // ndm, принимающий и сразу закрывающий, иначе дал бы цикл без пауз. Ровно 2 accept'а.
+    #[tokio::test(start_paused = true)]
+    async fn rci_bus_reconnect_without_progress_goes_down() {
+        let path = sock_path();
+        let (mut acc, l) = listen(&path);
+        let bus = spawn(path.clone());
+        let mut sub = bus.subscribe();
+        let mut c1 = within(acc.recv()).await.unwrap();
+        send_saved(&mut c1, "1").await;
+        within(sub.recv()).await.unwrap();
+        drop(c1);
+        drop(within(acc.recv()).await.unwrap());
+        wait(&bus, BusState::Down).await;
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(acc.try_recv().is_err(), "переподключение без документа");
+        assert_eq!(*bus.state().borrow(), BusState::Down);
+        unlisten(&path, l).await;
+    }
+
+    // [мутация] То же для неразбираемого кадра: второй обрыв без документа — Down, не цикл.
+    #[tokio::test(start_paused = true)]
+    async fn rci_bus_unparsable_frames_go_down() {
+        const GARBAGE: &[u8] = &[0x00, 0x80, 0x00, 0x00, 0x00];
+        let path = sock_path();
+        let (mut acc, l) = listen(&path);
+        let bus = spawn(path.clone());
+        let mut sub = bus.subscribe();
+        let mut c1 = within(acc.recv()).await.unwrap();
+        send_saved(&mut c1, "1").await;
+        within(sub.recv()).await.unwrap();
+        c1.write_all(GARBAGE).await.unwrap();
+        let mut c2 = within(acc.recv()).await.unwrap();
+        c2.write_all(GARBAGE).await.unwrap();
+        wait(&bus, BusState::Down).await;
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(acc.try_recv().is_err(), "переподключение без документа");
+        drop((c1, c2));
         unlisten(&path, l).await;
     }
 }
