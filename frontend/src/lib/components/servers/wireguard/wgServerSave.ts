@@ -50,6 +50,12 @@ export interface WgSaveDeps {
 	apply: (s: ServersSnapshot) => void;
 	/** «Обрабатывать правилами sing-box» — под ingressLock. */
 	setIngress: (id: string, enabled: boolean) => Promise<void>;
+	/**
+	 * Текущее сохранённое (стор): нетронутые поля группы basic уходят с ним,
+	 * а не со значением на момент открытия — иначе правка одного имени откатила
+	 * бы порт или MTU, сменённые под открытым окном.
+	 */
+	live?: WgServerDraft | null;
 }
 
 export interface WgSystemSaveDeps {
@@ -210,16 +216,19 @@ export async function saveManagedServer(
 	const step = async (g: WgSaveGroup) => {
 		switch (g) {
 			case 'basic': {
+				// Изменённое пользователем — из черновика, остальное — текущее.
+				const pick = <K extends 'address' | 'mask' | 'listenPort' | 'mtu'>(k: K) =>
+					draft[k] !== prev[k] ? draft[k] : (deps.live?.[k] ?? draft[k]);
 				// Семантика бэкенда: нет поля — сохранить, есть — записать (пусто = очистить).
 				const req: Parameters<Api['updateManagedServer']>[1] = {
-					address: draft.address,
-					mask: draft.mask,
-					listenPort: draft.listenPort,
+					address: pick('address'),
+					mask: pick('mask'),
+					listenPort: pick('listenPort'),
 				};
 				if (draft.description !== prev.description) req.description = draft.description;
 				if (draft.endpoint.trim() !== prev.endpoint.trim()) req.endpoint = draft.endpoint.trim();
 				// MTU — всегда: бэкенд применяет его идемпотентно и догоняет старые серверы.
-				req.mtu = draft.mtu;
+				req.mtu = pick('mtu');
 				apply(await api.updateManagedServer(serverId, req));
 				return;
 			}
@@ -281,18 +290,25 @@ export async function saveSystemServer(
 	deps: WgSystemSaveDeps,
 ): Promise<WgSaveResult> {
 	const { api, apply, id } = deps;
-	const groups = changedGroups(draft, saved).filter(
-		(g) =>
-			(g === 'basic' && draft.endpoint.trim() !== saved.endpoint.trim()) ||
-			(g === 'nat' && deps.natKnown) ||
-			(g === 'policy' && deps.policyKnown) ||
-			g === 'ingress',
+	const changed = changedGroups(draft, saved).filter(
+		(g) => g !== 'basic' || draft.endpoint.trim() !== saved.endpoint.trim(),
 	);
+	// Не прочитано с роутера — значение в черновике может быть заглушкой, не шлём.
+	const blocked = (g: WgSaveGroup) => (g === 'nat' && !deps.natKnown) || (g === 'policy' && !deps.policyKnown);
+	const groups = changed.filter((g) => !blocked(g));
+	const unsent = changed.filter(blocked);
 	const step = async (g: WgSaveGroup) => {
 		if (g === 'basic') apply(await api.setWireguardServerEndpoint(id, draft.endpoint.trim()));
 		else if (g === 'nat') apply(await api.setWireguardServerNATEnabled(id, draft.natMode !== 'none'));
 		else if (g === 'policy') apply(await api.setWireguardServerPolicy(id, draft.policy));
 		else if (g === 'ingress') await deps.setIngress(id, draft.ingress);
 	};
-	return runGroups(groups, id, [], step);
+	const applied: WgSaveGroup[] = [];
+	const res = await runGroups(groups, id, applied, step);
+	// Правку, которую не отправили, нельзя выдать за «Сохранено».
+	if (res.ok && unsent.length) {
+		const fields = unsent.map((g) => (g === 'nat' ? m.servers_wg_nat_label() : m.servers_policy_title())).join(', ');
+		return { ok: false, id, error: m.servers_wg_unsent_unread({ fields }), applied };
+	}
+	return res;
 }

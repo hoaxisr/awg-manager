@@ -1185,6 +1185,7 @@
 	"servers_wg_confgen_no_endpoint": "The server address for clients is unknown — set «Address for clients» in the server settings.",
 	"servers_wg_created_not_found": "The server was probably created but is not in the list ({error}). Close the window and check the list before creating again.",
 	"servers_wg_server_gone": "Server not found on the router",
+	"servers_wg_unsent_unread": "not sent — {fields}: the value could not be read from the router, refresh the page",
 	"servers_peer_row_copy_ip": "Copy IP {ip}",
 	"servers_peer_row_download_conf": "Download .conf for “{name}”",
 	"servers_peer_row_edit": "Edit “{name}”",

@@ -1205,6 +1205,7 @@
 	"servers_wg_confgen_no_endpoint": "Адрес сервера для клиентов неизвестен — укажите «Адрес для клиентов» в настройках сервера.",
 	"servers_wg_created_not_found": "Сервер, вероятно, создан, но не найден в списке ({error}). Закройте окно и проверьте список, прежде чем создавать снова.",
 	"servers_wg_server_gone": "Сервер не найден на роутере",
+	"servers_wg_unsent_unread": "не отправлено — {fields}: значение не прочитано с роутера, обновите страницу",
 	"servers_peer_row_copy_ip": "Скопировать IP {ip}",
 	"servers_peer_row_download_conf": "Скачать .conf для «{name}»",
 	"servers_peer_row_edit": "Редактировать «{name}»",

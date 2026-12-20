@@ -139,6 +139,15 @@
 	let ingressWasLoaded = $state(untrack(() => ingressLoaded));
 	$effect(() => {
 		const live = liveDraft;
+		if (!ingressWasLoaded && ingressLoaded) {
+			// Нового сервера в ingressInterfaces нет: «выкл» — настоящее значение,
+			// синхронизировать нечего, и выбор пользователя переживёт create.
+			if (!baseline) ingressWasLoaded = true;
+			else if (live) {
+				draft.ingress = baseline.ingress = live.ingress;
+				ingressWasLoaded = true;
+			}
+		}
 		if (!live || !baseline) return;
 		if (!natWasKnown && natKnown) {
 			draft.natMode = baseline.natMode = live.natMode;
@@ -148,11 +157,11 @@
 			draft.policy = baseline.policy = live.policy;
 			policyWasKnown = true;
 		}
-		if (!ingressWasLoaded && ingressLoaded) {
-			draft.ingress = baseline.ingress = live.ingress;
-			ingressWasLoaded = true;
-		}
 	});
+	// Поле открыто только после синхронизации: несинхронизированное не правится.
+	const natOpen = $derived(natKnown && natWasKnown);
+	const policyOpen = $derived(policyKnown && policyWasKnown);
+	const ingressOpen = $derived(ingressLoaded && ingressWasLoaded);
 
 	// Новый сервер: endpoint заполняется WAN IP, когда тот пришёл, если поле не трогали.
 	$effect(() => {
@@ -189,16 +198,19 @@
 
 	// Политика, которой больше нет на роутере, остаётся видимой — иначе поле
 	// молча показало бы «по умолчанию».
+	// Выбранная в черновике и сохранённая на роутере — обе в списке, даже если
+	// сменились под открытым окном: иначе поле показало бы пустоту.
 	const policyOptions = $derived.by<DropdownOption[]>(() => {
-		const p = liveDraft?.policy ?? baseline?.policy ?? 'none';
-		const orphan =
-			p !== 'none' && p !== 'permit' && p !== 'deny' && !policies.some((o) => o.id === p) ? p : null;
+		const known = policies
+			.filter((o) => isStandardAccessPolicyName(o.id))
+			.map((o) => ({ value: o.id, label: o.description ? `${o.id} — ${o.description}` : o.id }));
+		const orphans = [...new Set([draft.policy, liveDraft?.policy ?? 'none'])].filter(
+			(p) => p !== 'none' && p !== 'permit' && p !== 'deny' && !known.some((o) => o.value === p),
+		);
 		return [
 			{ value: 'none', label: m.servers_policy_default() },
-			...(orphan ? [{ value: orphan, label: m.servers_policy_missing({ policy: orphan }) }] : []),
-			...policies
-				.filter((o) => isStandardAccessPolicyName(o.id))
-				.map((o) => ({ value: o.id, label: o.description ? `${o.id} — ${o.description}` : o.id })),
+			...orphans.map((p) => ({ value: p, label: m.servers_policy_missing({ policy: p }) })),
+			...known,
 		];
 	});
 
@@ -246,12 +258,18 @@
 		try {
 			const res =
 				kind === 'managed'
-					? await saveManagedServer(current, base, { ...common, id, supportsAwg31, api })
+					? await saveManagedServer(current, base, {
+							...common,
+							id,
+							supportsAwg31,
+							api,
+							live: liveDraft,
+						})
 					: await saveSystemServer(current, base as WgServerDraft, {
 							...common,
 							id: id as string,
-							natKnown,
-							policyKnown,
+							natKnown: natOpen,
+							policyKnown: policyOpen,
 							api,
 						});
 			if (res.warning) notifications.warning(res.warning);
@@ -391,7 +409,7 @@
 			label={m.servers_wg_nat_label()}
 			help={natOn ? m.servers_card_nat_on_desc() : m.servers_card_nat_off_desc()}
 			checked={natOn}
-			disabled={!natKnown}
+			disabled={!natOpen}
 			onchange={(v) => (draft.natMode = v ? 'full' : 'none')}
 		/>
 		{#if !natKnown}
@@ -405,7 +423,7 @@
 		help={m.servers_policy_desc()}
 		value={draft.policy}
 		options={policyOptions}
-		disabled={!policyKnown}
+		disabled={!policyOpen}
 		fullWidth
 		onchange={(v) => (draft.policy = v)}
 	/>
@@ -419,9 +437,9 @@
 		<Toggle
 			label={m.servers_wg_ingress_label()}
 			help={m.servers_card_ingress_desc()}
-			hint={ingressLoaded ? '' : m.servers_wg_ingress_unread()}
+			hint={ingressOpen ? '' : m.servers_wg_ingress_unread()}
 			checked={draft.ingress}
-			disabled={!ingressLoaded}
+			disabled={!ingressOpen}
 			onchange={(v) => (draft.ingress = v)}
 		/>
 	{/if}

@@ -98,6 +98,25 @@ describe('saveManagedServer: правка', () => {
 		});
 	});
 
+	// N3: порт и MTU сменили под открытым окном, пользователь правил только имя.
+	it('basic: нетронутые поля — текущие из стора, а не на момент открытия', async () => {
+		const { d, api } = deps({ live: saved({ listenPort: 51830, mtu: 1400 }) });
+		await saveManagedServer(saved({ description: 'Офис' }), saved(), d);
+		expect(api.updateManagedServer).toHaveBeenCalledWith('Wireguard5', {
+			address: '10.8.0.1',
+			mask: '24',
+			listenPort: 51830,
+			mtu: 1400,
+			description: 'Офис',
+		});
+	});
+
+	it('basic: изменённое пользователем побеждает текущее', async () => {
+		const { d, api } = deps({ live: saved({ listenPort: 51830, mtu: 1400 }) });
+		await saveManagedServer(saved({ listenPort: 51840 }), saved(), d);
+		expect(api.updateManagedServer).toHaveBeenCalledWith('Wireguard5', expect.objectContaining({ listenPort: 51840, mtu: 1400 }));
+	});
+
 	it('пробелы вокруг адреса для клиентов — не правка', async () => {
 		const { d, calls } = deps();
 		await saveManagedServer(saved({ endpoint: 'vpn.example.com ' }), saved({ endpoint: 'vpn.example.com' }), d);
@@ -258,10 +277,21 @@ describe('saveSystemServer', () => {
 		expect(d.setIngress).toHaveBeenCalledWith('Wireguard0', true);
 	});
 
-	it('NAT и политика не прочитаны — заглушки не отправляются', async () => {
+	it('NAT и политика не прочитаны — заглушки не отправляются, и это не «Сохранено»', async () => {
 		const { d, calls } = sysDeps({ natKnown: false, policyKnown: false });
-		await saveSystemServer(saved({ natMode: 'none', policy: 'P', ingress: true }), saved(), d);
+		const res = await saveSystemServer(saved({ natMode: 'none', policy: 'P', ingress: true }), saved(), d);
 		expect(calls).toEqual(['ingress']);
+		expect(res).toEqual({
+			ok: false,
+			id: 'Wireguard0',
+			error: m.servers_wg_unsent_unread({ fields: `${m.servers_wg_nat_label()}, ${m.servers_policy_title()}` }),
+			applied: ['ingress'],
+		});
+	});
+
+	it('не прочитано, но и не изменено — обычный успех', async () => {
+		const { d } = sysDeps({ natKnown: false, policyKnown: false });
+		expect(await saveSystemServer(saved({ endpoint: 'a.example.com' }), saved(), d)).toEqual({ ok: true, id: 'Wireguard0' });
 	});
 
 	it('первая ошибка останавливает цепочку', async () => {
