@@ -407,4 +407,17 @@ describe('ExternalAccessWizard', () => {
 		await fireEvent.click(toggle);
 		expect(screen.getByRole('alert').textContent).toContain(m.servers_port_range({ min: '1', max: '65535' }));
 	});
+
+	it('порт источника: негодный закрывает «Далее», пустой — нет (порт диспетчера)', async () => {
+		render(ExternalAccessWizard, { props: { open: true, initialKind: 'xray', onclose: vi.fn(), initialInput: xrayInput() } });
+		await next();
+		await next();
+		await settled();
+		const origin = screen.getByLabelText<HTMLInputElement>(m.servers_wizard_result_param_port());
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(false);
+		await fireEvent.input(origin, { target: { value: '70000' } });
+		await waitFor(() => expect(button(m.proxy_wizard_next())?.disabled).toBe(true));
+		await fireEvent.input(origin, { target: { value: '' } });
+		await waitFor(() => expect(button(m.proxy_wizard_next())?.disabled).toBe(false));
+	});
 });

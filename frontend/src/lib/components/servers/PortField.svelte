@@ -1,10 +1,3 @@
-<script lang="ts" module>
-	/** Годный порт: целое в min..max. Одна проверка для поля и для запрета записи в редакторах. */
-	export function isValidPort(n: number | undefined, min = 1, max = 65535): boolean {
-		return n !== undefined && Number.isInteger(n) && n >= min && n <= max;
-	}
-</script>
-
 <script lang="ts">
 	// Поле порта редакторов «Серверов». Держит текст ввода, а не число:
 	// ui/Input отдаёт строку, и число из очищенного поля (0) вернулось бы в поле
@@ -14,6 +7,7 @@
 	import { untrack } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { Input } from '$lib/components/ui';
+	import { isValidPort } from './portValidation';
 
 	interface Props {
 		value: number | undefined;

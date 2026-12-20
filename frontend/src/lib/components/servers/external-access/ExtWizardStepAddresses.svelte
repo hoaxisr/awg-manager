@@ -7,7 +7,8 @@
 	import type { ExternalAccessWizardDraft, validateKeenDNSLabelClient } from './externalAccessModel';
 	import KeenDnsAddressBox from './KeenDnsAddressBox.svelte';
 	import RealityFields from '../reality/RealityFields.svelte';
-	import PortField, { isValidPort } from '../PortField.svelte';
+	import PortField from '../PortField.svelte';
+	import { isValidPort } from '../portValidation';
 	import { AlertTriangle, ChevronDown, ChevronUp } from 'lucide-svelte';
 
 	type KeenDNSMode = 'manual' | 'existing' | 'create';

@@ -13,7 +13,8 @@
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 	import RealityFields from '../reality/RealityFields.svelte';
 	import XrayEndpointTransport from '../XrayEndpointTransport.svelte';
-	import PortField, { isValidPort } from '../PortField.svelte';
+	import PortField from '../PortField.svelte';
+	import { isValidPort } from '../portValidation';
 	import {
 		coerceXHTTPTuningForMode,
 		createDefaultTuning,

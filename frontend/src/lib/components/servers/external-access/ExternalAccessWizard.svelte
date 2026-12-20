@@ -38,7 +38,7 @@
 	import ExtWizardStepAddresses from './ExtWizardStepAddresses.svelte';
 	import ExtWizardStepEgress from './ExtWizardStepEgress.svelte';
 	import ExtWizardStepVerify from './ExtWizardStepVerify.svelte';
-	import { isValidPort } from '../PortField.svelte';
+	import { isValidPort } from '../portValidation';
 	import type { XrayRealityState, XrayRealityTransport } from '$lib/types/xray';
 	import { realityDestIsIp } from '../xrayEndpointModel';
 

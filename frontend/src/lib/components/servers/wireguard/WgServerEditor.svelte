@@ -37,7 +37,8 @@
 		withApplied,
 		type WgServerDraft,
 	} from './wgServerSave';
-	import PortField, { isValidPort } from '../PortField.svelte';
+	import PortField from '../PortField.svelte';
+	import { isValidPort } from '../portValidation';
 
 	interface Props {
 		kind: 'managed' | 'system';
