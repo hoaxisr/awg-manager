@@ -101,9 +101,9 @@ describe('«Подписки»: страница', () => {
 		expect(headings()).toEqual([]);
 	});
 
-	it('доступны — раздел «Подписки» с подпиской и раздел «Группы серверов»', async () => {
+	it('доступны — раздел «Источники» с подпиской и раздел «Группы серверов»', async () => {
 		render(Page);
-		await waitFor(() => expect(headings().some((t) => t.startsWith('Подписки'))).toBe(true));
+		await waitFor(() => expect(headings().some((t) => t.startsWith('Источники'))).toBe(true));
 		expect(headings().some((t) => t.startsWith('Группы серверов'))).toBe(true);
 		expect(screen.getByText('MyVPN')).toBeTruthy();
 	});
