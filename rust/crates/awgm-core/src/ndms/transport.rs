@@ -19,7 +19,10 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-/// От отправки запроса в соединение до конца тела ответа (`show running-config` ~0,9 с).
+/// Один срок на всю работу с запросом — от момента, когда владелец взял его из очереди:
+/// connect, ожидание готовности соединения, отправка, повторная отправка (Р5) и чтение
+/// тела целиком (`show running-config` ~0,9 с). Отсчёт идёт не позже отправки, поэтому
+/// срок истекает только раньше, чем «от отправки», и никогда позже — консервативно.
 pub const RCI_TIMEOUT: Duration = Duration::from_secs(30);
 /// От постановки в очередь до отправки: больше `RCI_TIMEOUT`, чтобы пережить
 /// один зависший запрос впереди.
@@ -133,6 +136,9 @@ pub fn spawn(cfg: RciConfig) -> Rci {
                 Ok(r) => r,
                 Err(_) => {
                     // Опоздавший ответ не должен достаться следующему запросу: соединение закрываем.
+                    // hyper и сам закрывает его, когда брошен ожидающий ответ или недочитанное тело
+                    // (поэтому мутация «убрать строку» остаётся зелёной); строка делает закрытие
+                    // явным, немедленным и не зависящим от внутренностей hyper.
                     conn = None;
                     Err(RciError::Timeout { op: call.op, stage: Stage::Reply })
                 }
@@ -158,7 +164,15 @@ impl Rci {
 
     async fn call(&self, method: Method, uri: String, body: Bytes) -> Result<Value, RciError> {
         let op = format!("{method} {uri}");
-        let uri: Uri = uri.parse().map_err(|e| RciError::Body { op: op.clone(), msg: format!("путь: {e}") })?;
+        let uri: Uri = match uri.parse() {
+            Ok(u) => u,
+            Err(e) => {
+                // Пути — константы нашего кода, отказ разбора — ошибка программы: в тестах
+                // падаем сразу, в сборке отдаём ошибку вместо паники (вариант Body — без нового).
+                debug_assert!(false, "rci path {uri:?}: {e}");
+                return Err(RciError::Body { op, msg: format!("путь: {e}") });
+            }
+        };
         let (start, mut started) = oneshot::channel();
         let (reply, answer) = oneshot::channel();
         let req = Req { call: Call { method, uri, body, op: op.clone() }, start, reply };
@@ -398,6 +412,13 @@ mod tests {
         let accepts = Arc::new(AtomicUsize::new(0));
         let a = accepts.clone();
         // Слушатель живёт весь тест; каждое соединение — один ответ и закрытие.
+        // Тест держит свойство «сервер закрыл соединение после ответа — следующий GET
+        // проходит по новому соединению, без ошибки». Саму проверку `is_closed()` перед
+        // отправкой он не держит и держать не может: без неё закрытое соединение даёт отказ
+        // `ready()`/неотправленный запрос и тот же переход на новое соединение — снаружи
+        // неотличимо. Гонка: FIN придёт после записи второго GET — тогда это «обрыв после
+        // отправки GET», одна повторная отправка на новом соединении; сервер второй запрос
+        // на первом соединении не читает, поэтому accept всё равно ровно 2.
         tokio::spawn(async move {
             loop {
                 let (mut s, _) = l.accept().await.unwrap();
