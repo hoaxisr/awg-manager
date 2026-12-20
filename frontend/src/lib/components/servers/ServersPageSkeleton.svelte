@@ -1,92 +1,25 @@
 <script lang="ts">
-	// Скелет страниц «Серверов» в прежней форме (рейл + карточка) — временно,
-	// до замены страниц новыми разделами; брейкпоинт 768px.
+	// Скелет страниц «Серверов»: раздел (заголовок, описание) и таблица из count строк.
 	interface Props {
 		count?: number;
 	}
 	let { count = 2 }: Props = $props();
 </script>
 
-<div class="layout" aria-hidden="true">
-	<!-- Мобильный (<768px): вместо рейла — полоса -->
-	<div class="skeleton mobile-bar"></div>
-	<aside class="rail">
-		<div class="skeleton" style="height: 0.875rem; width: 60%; margin-bottom: 12px;"></div>
+<div class="kv-section" aria-hidden="true">
+	<div class="skeleton" style="height: 1rem; width: 30%"></div>
+	<div class="skeleton" style="height: 0.75rem; width: 55%; margin: 8px 0 12px"></div>
+	<div class="rows">
 		{#each Array.from({ length: count }) as _, i (i)}
-			<div class="rail-item">
-				<span class="skeleton-circle dot"></span>
-				<span class="skeleton" style="height: 0.75rem; width: 70%"></span>
-			</div>
+			<div class="skeleton" style="height: 2.5rem; width: 100%"></div>
 		{/each}
-	</aside>
-	<main class="detail">
-		<div class="card">
-			<div class="skeleton" style="height: 1.125rem; width: 40%"></div>
-			<div class="skeleton" style="height: 0.75rem; width: 65%"></div>
-			<div class="skeleton" style="height: 0.75rem; width: 55%"></div>
-			<div class="skeleton" style="height: 8rem; width: 100%; margin-top: 8px;"></div>
-		</div>
-	</main>
+	</div>
 </div>
 
 <style>
-	.layout {
-		display: flex;
-		gap: 1rem;
-		align-items: flex-start;
-	}
-	.rail {
-		/* Ширина рейла — 240px + рамка карточки */
-		width: 240px;
-		flex: none;
+	.rows {
 		display: flex;
 		flex-direction: column;
-		gap: 10px;
-		padding: 8px;
-		border: 1px solid var(--color-border);
-		border-radius: 12px;
-		background: var(--color-bg-secondary);
-	}
-	.mobile-bar {
-		display: none;
-		height: 2.5rem;
-		width: 100%;
-	}
-	.rail-item {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-	.dot {
-		width: 10px;
-		height: 10px;
-		flex: none;
-	}
-	.detail {
-		flex: 1;
-		min-width: 0;
-	}
-	.card {
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
-		border: 1px solid var(--color-border);
-		border-radius: 12px;
-		padding: 16px;
-	}
-	@media (max-width: 768px) {
-		.layout {
-			flex-direction: column;
-			gap: 0.75rem;
-		}
-		.rail {
-			display: none;
-		}
-		.mobile-bar {
-			display: block;
-		}
-		.detail {
-			width: 100%;
-		}
+		gap: 6px;
 	}
 </style>

@@ -3,6 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
+import tableSource from '$lib/components/tunnels/table/TunnelTable.svelte?raw';
+import { phoneBlock, phoneHidden, ruleFor } from '$lib/test-utils/cssRules';
 import type { XrayEndpointConfig } from '$lib/types';
 import type { XrayRealityState } from '$lib/types/xray';
 import { config, ep, reality } from './vlessFixtures.test-util';
@@ -82,6 +84,14 @@ describe('VlessEndpointsTable: вид', () => {
 		mount([pub, cdn]);
 		expect(within(rowOf('Home')).getByText('vless.home.keenetic.pro:443/cdn-bridge/')).toBeTruthy();
 		expect(within(rowOf('Edge')).getByText('cdn.example.com:443/cdn-bridge/ → vless.home.keenetic.pro')).toBeTruthy();
+	});
+
+	it('телефон: адрес виден, без разрыва строки', () => {
+		mount([pub]);
+		const tr = rowOf('Home');
+		const td = within(tr).getByText('vless.home.keenetic.pro:443/cdn-bridge/').closest('td')!;
+		expect(phoneHidden(tableSource, tr)).not.toContain(td);
+		expect(ruleFor(phoneBlock(tableSource), '.col-phone', td)).toMatch(/nowrap/);
 	});
 
 	it('транспорт: XHTTP с режимом; Reality — TCP', () => {

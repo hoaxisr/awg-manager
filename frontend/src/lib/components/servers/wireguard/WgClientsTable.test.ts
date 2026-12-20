@@ -5,6 +5,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { get } from 'svelte/store';
 import { m } from '$lib/i18n';
 import { peerSort } from '$lib/stores/peerSort';
+import tableSource from '$lib/components/tunnels/table/TunnelTable.svelte?raw';
+import { phoneBlock, phoneHidden, ruleFor } from '$lib/test-utils/cssRules';
 import type { ManagedPeer, ManagedPeerStats, WireguardServerPeer } from '$lib/types';
 
 const api = vi.hoisted(() => ({
@@ -117,6 +119,16 @@ describe('WgClientsTable: вид', () => {
 		expect(row.textContent).toMatch(/3.*\/.*5/);
 		expect(within(row).getByText('5.18.20.11:40112')).toBeTruthy();
 		expect(within(row).getByRole('img', { name: m.tunnels_activity_online() })).toBeTruthy();
+	});
+
+	it('телефон: адрес и «Откуда» остаются в раскладке, не скрыты', () => {
+		mountManaged([mp()], [ms()]);
+		const tr = screen.getByText('Телефон').closest('tr')!;
+		for (const text of ['10.8.0.2', '5.18.20.11:40112']) {
+			const td = within(tr).getByText(text).closest('td')!;
+			expect(phoneHidden(tableSource, tr)).not.toContain(td);
+			expect(ruleFor(phoneBlock(tableSource), '.col-phone', td)).toMatch(/nowrap/);
+		}
 	});
 
 	it('без статистики — прочерки, точка «нет активности»', () => {

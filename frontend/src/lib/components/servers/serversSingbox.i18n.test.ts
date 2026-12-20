@@ -1,58 +1,53 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
-import ServerRail, { type RailItem } from './ServerRail.svelte';
-import ManagedServerDriftBanner from './ManagedServerDriftBanner.svelte';
+import WireguardPage from '../../../routes/servers/wireguard/+page.svelte';
 import { routerDnsHint } from './routerDnsHint';
 import { locale, m } from '$lib/i18n';
 
-vi.mock('$lib/api/client', () => ({
-	api: {
+// Всё, чего нет в списке, отвечает отказом: страница ловит ошибки загрузки сама.
+const api = vi.hoisted(() => {
+	const fns: Record<string, ReturnType<typeof vi.fn>> = {
 		managedServerDrift: vi.fn(),
 		managedServerRestoreDrift: vi.fn(),
-	},
-}));
+	};
+	return new Proxy(fns, {
+		get: (t, k: string) => (t[k] ??= vi.fn().mockRejectedValue(new Error('not mocked'))),
+	});
+});
+vi.mock('$lib/api/client', () => ({ api }));
 
-import { api } from '$lib/api/client';
+vi.stubGlobal(
+	'fetch',
+	vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: { servers: [], managed: [], managedStats: {} } }) }),
+);
+vi.stubGlobal(
+	'ResizeObserver',
+	class {
+		observe() {}
+		unobserve() {}
+		disconnect() {}
+	},
+);
 
 afterEach(() => {
 	locale.set('ru');
 	localStorage.clear();
 });
 
-const items: RailItem[] = [
-	{ id: 'managed:Wireguard1', name: 'Home', iface: 'Wireguard1', listenPort: 51820, status: 'running', kind: 'managed' },
-];
-
 describe('servers i18n', () => {
-	it('ServerRail: заголовок, aria-label и кнопка создания переключаются на английский', () => {
-		const { container } = render(ServerRail, {
-			props: { items, activeId: 'managed:Wireguard1', onSelect: () => {}, onCreate: () => {} },
-		});
-		expect(container.querySelector('aside')?.getAttribute('aria-label')).toBe('Список серверов');
-		expect(screen.getByText('Серверы (1)')).toBeTruthy();
-		expect(screen.getAllByText('Новый сервер').length).toBeGreaterThan(0);
-
-		locale.set('en');
-		flushSync();
-
-		expect(container.querySelector('aside')?.getAttribute('aria-label')).toBe('Server list');
-		expect(screen.getByText('Servers (1)')).toBeTruthy();
-		expect(screen.getAllByText('New server').length).toBeGreaterThan(0);
-	});
-
-	it('ManagedServerDriftBanner: множественные формы счётчика серверов', async () => {
+	it('/servers/wireguard, баннер дрейфа: множественные формы счётчика серверов', async () => {
 		const drift = [1, 2, 5].map((n) => ({ interfaceName: `Wireguard${n}` }));
-		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift: drift.slice(0, 1) } as never);
-		const first = render(ManagedServerDriftBanner);
+		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift: drift.slice(0, 1) });
+		const first = render(WireguardPage);
 		await waitFor(() => expect(first.container.querySelector('strong')).toBeTruthy());
 		expect(first.container.querySelector('strong')?.textContent).toBe(
 			'Обнаружен 1 сервер в конфигурации, отсутствующий в NDMS.',
 		);
 		first.unmount();
 
-		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift } as never);
-		const second = render(ManagedServerDriftBanner);
+		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift });
+		const second = render(WireguardPage);
 		await waitFor(() => expect(second.container.querySelector('strong')).toBeTruthy());
 		expect(second.container.querySelector('strong')?.textContent).toBe(
 			'Обнаружено 3 сервера в конфигурации, отсутствующих в NDMS.',

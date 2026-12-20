@@ -1229,27 +1229,6 @@
 	"servers_edit_endpoint_hint": "IP-адрес или доменное имя, по которому клиенты будут подключаться к серверу. Если не указан — используется внешний IP роутера (WAN)",
 	"servers_edit_wan_detecting": "Определение WAN IP...",
 	"servers_edit_mtu_hint": "Применяется к интерфейсу сервера и конфигам клиентов",
-	"servers_rail_aria": "Список серверов",
-	"servers_rail_label": "Серверы ({count})",
-	"servers_rail_new": "Новый сервер",
-	"servers_rail_peers": [
-		{
-			"declarations": [
-				"input active",
-				"input total",
-				"local totalPlural = total: plural"
-			],
-			"selectors": [
-				"totalPlural"
-			],
-			"match": {
-				"totalPlural=one": "{active}/{total} пир",
-				"totalPlural=few": "{active}/{total} пира",
-				"totalPlural=many": "{active}/{total} пиров",
-				"totalPlural=*": "{active}/{total} пира"
-			}
-		}
-	],
 	"servers_create_gen_asc": "Генерировать ASC-параметры",
 	"servers_create_asc_hint": "Если включить, сервер сразу получит случайные параметры обфускации. Если выключить, их можно настроить позже на странице обфускации.",
 	"servers_create_awg31": "Протокол AWG 3.1",
@@ -6571,9 +6550,6 @@
 	"servers_xray_copy_link": "Скопировать ссылку",
 	"servers_xray_reality_link_hint": "Импортируйте в Happ / v2rayNG / Hiddify / Streisand / Mihomo. JSON и YAML — в окне «QR / Ссылка» устройства, маршрут «Reality».",
 	"servers_xray_reality_link_loading": "Получение ссылки Reality…",
-	"servers_rail_xray_sub": "Внешний доступ",
-	"servers_rail_tg_sub": "Прокси и мост",
-	"servers_rail_dispatcher_sub": "Маршруты доменов",
 	"servers_xray_data_load_failed": "Ошибка получения данных",
 	"servers_xray_fp_link_copied": "VLESS FiniteProto ссылка скопирована",
 	"servers_xray_xhttp_link_copied": "VLESS XHTTP ссылка скопирована",

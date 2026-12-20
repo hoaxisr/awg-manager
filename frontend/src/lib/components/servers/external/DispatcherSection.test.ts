@@ -4,6 +4,8 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
+import tableSource from '$lib/components/tunnels/table/TunnelTable.svelte?raw';
+import { phoneBlock, phoneHidden, ruleFor } from '$lib/test-utils/cssRules';
 import type { CDNDispatcherConfig } from '$lib/types';
 import { notifications } from '$lib/stores/notifications';
 
@@ -89,6 +91,15 @@ describe('DispatcherSection: состояние', () => {
 });
 
 describe('DispatcherSection: окно доменов', () => {
+	it('телефон: сервисы домена видны в раскладке, без разрыва строки', async () => {
+		mount();
+		await openEditor();
+		const tr = within(dialog()).getByText('cdn.example.com').closest('tr')!;
+		const td = within(tr).getByText('VLESS (XHTTP)').closest('td')!;
+		expect(phoneHidden(tableSource, tr)).not.toContain(td);
+		expect(ruleFor(phoneBlock(tableSource), '.col-phone', td)).toMatch(/nowrap/);
+	});
+
 	it('без правок «Сохранить» закрывает окно без запроса', async () => {
 		const props = mount();
 		await openEditor();

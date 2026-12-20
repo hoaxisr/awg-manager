@@ -4,6 +4,8 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
+import tableSource from '$lib/components/tunnels/table/TunnelTable.svelte?raw';
+import { phoneBlock, phoneHidden, ruleFor } from '$lib/test-utils/cssRules';
 import type { XrayStatus, TgWebProxyStatus } from '$lib/types';
 import { config, ep, reality, status } from '../vless/vlessFixtures.test-util';
 import { tgConfig, tgStatus } from '../telegram/tgFixtures.test-util';
@@ -87,6 +89,15 @@ describe('PublishedTable: строки и плашки', () => {
 		expect(row).toHaveTextContent(m.servers_ext_published_state_ok());
 		expect(rowOf('tg.example.com:8443')).toHaveTextContent(m.servers_ext_lbl_telegram_mtproto());
 		expect(rowOf('91.144.142.72:2053')).toHaveTextContent(m.servers_vless_scheme_reality());
+	});
+
+	it('телефон: способ виден в раскладке, без разрыва строки', async () => {
+		mount();
+		await screen.findByText('vless.home.keenetic.pro:443');
+		const tr = rowOf('91.144.142.72:2053');
+		const td = within(tr).getByText(m.servers_vless_scheme_reality()).closest('td')!;
+		expect(phoneHidden(tableSource, tr)).not.toContain(td);
+		expect(ruleFor(phoneBlock(tableSource), '.col-phone', td)).toMatch(/nowrap/);
 	});
 
 	it('xray и Telegram не установлены — плашки с причиной, таблицы нет', async () => {
