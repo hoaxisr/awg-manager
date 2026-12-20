@@ -301,6 +301,18 @@ describe('WgServerEditor: managed', () => {
 		expect(screen.getByText(m.servers_edit_mtu_range({ min: 1280, max: 1500 }))).toBeTruthy();
 		expect(api.updateManagedServer).not.toHaveBeenCalled();
 	});
+
+	it('MTU вне диапазона уже в записи и не тронут — правка других полей сохраняется', async () => {
+		setStore(snapshot({ managed: [managed({ mtu: 9000 })] }));
+		api.updateManagedServer.mockResolvedValue(snapshot({ managed: [managed({ mtu: 9000, description: 'Дача' })] }));
+		mount();
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.servers_edit_label_name()), {
+			target: { value: 'Дача' },
+		});
+		expect(screen.queryByText(m.servers_edit_mtu_range({ min: 1280, max: 1500 }))).toBeNull();
+		await save();
+		await waitFor(() => expect(api.updateManagedServer).toHaveBeenCalled());
+	});
 });
 
 describe('WgServerEditor: создание', () => {

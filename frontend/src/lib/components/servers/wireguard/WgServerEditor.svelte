@@ -255,8 +255,12 @@
 	// Диапазон поля MTU; бэкенд границ не проверяет (0 = по умолчанию), поэтому здесь.
 	const MTU_MIN = 1280;
 	const MTU_MAX = 1500;
+	// Проверяется только своя правка: значение из записи вне диапазона (бэкап,
+	// прежние версии) не мешает сохранить другие поля.
 	const mtuError = $derived(
-		kind === 'managed' && !(Number.isInteger(draft.mtu) && draft.mtu >= MTU_MIN && draft.mtu <= MTU_MAX)
+		kind === 'managed' &&
+			draft.mtu !== baseline?.mtu &&
+			!(Number.isInteger(draft.mtu) && draft.mtu >= MTU_MIN && draft.mtu <= MTU_MAX)
 			? m.servers_edit_mtu_range({ min: MTU_MIN, max: MTU_MAX })
 			: '',
 	);
