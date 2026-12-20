@@ -29,45 +29,47 @@ export class IngressData {
 
 	// Что страница уже запросила — только это перечитывает SSE.
 	#loaded = new Set<StatusKey | 'ingress'>();
+	// Номер последнего запроса по ключу: ответ, пришедший после более нового, отбрасывается.
+	#seq: Record<StatusKey | 'ingress', number> = { xray: 0, tg: 0, dispatcher: 0, ingress: 0 };
 
 	// Сбой перечитывания оставляет прежние данные: страница не проваливается
 	// в ошибку из-за одного неудачного обновления.
-	async #loadStatus(key: StatusKey, load: () => Promise<void>) {
+	async #loadStatus<T>(key: StatusKey, fetch: () => Promise<T>, apply: (v: T) => void) {
 		this.#loaded.add(key);
+		const my = ++this.#seq[key];
 		try {
-			await load();
+			const v = await fetch();
+			if (my !== this.#seq[key]) return;
+			apply(v);
 			this.loadError[key] = null;
 		} catch (e) {
-			this.loadError[key] = errorText(e);
+			if (my === this.#seq[key]) this.loadError[key] = errorText(e);
 		}
 	}
 
 	loadXray() {
-		return this.#loadStatus('xray', async () => {
-			this.xray = await api.getXrayServerStatus();
-		});
+		return this.#loadStatus('xray', () => api.getXrayServerStatus(), (v) => (this.xray = v));
 	}
 
 	loadTg() {
-		return this.#loadStatus('tg', async () => {
-			this.tg = await api.getTgWebProxyStatus();
-		});
+		return this.#loadStatus('tg', () => api.getTgWebProxyStatus(), (v) => (this.tg = v));
 	}
 
 	loadDispatcher() {
-		return this.#loadStatus('dispatcher', async () => {
-			this.dispatcher = await api.getDispatcherConfig();
-		});
+		return this.#loadStatus('dispatcher', () => api.getDispatcherConfig(), (v) => (this.dispatcher = v));
 	}
 
 	async loadIngressSettings() {
 		this.#loaded.add('ingress');
+		const my = ++this.#seq.ingress;
 		try {
 			const s = await api.singboxRouterGetSettings();
+			if (my !== this.#seq.ingress) return;
 			this.singboxIngress = s.ingressInterfaces ?? [];
 			this.engine = s.routingEngine === 'firc' ? 'firc' : 'sing-box';
 			this.ingressLoaded = true;
 		} catch (e) {
+			if (my !== this.#seq.ingress) return;
 			notifications.error(e instanceof Error ? e.message : m.servers_page_egress_load_failed());
 		}
 	}

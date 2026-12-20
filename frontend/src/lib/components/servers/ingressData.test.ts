@@ -42,6 +42,41 @@ describe('IngressData', () => {
 		expect(api.listManagedLANSegments).not.toHaveBeenCalled();
 	});
 
+	it('старый ответ статуса, пришедший позже, не перетирает новый', async () => {
+		const d = new IngressData();
+		let releaseOld!: (v: unknown) => void;
+		api.getXrayServerStatus.mockReturnValueOnce(new Promise((r) => (releaseOld = r)));
+		api.getXrayServerStatus.mockResolvedValueOnce({ running: true });
+		const first = d.loadXray();
+		await d.loadXray();
+		releaseOld({ running: false });
+		await first;
+		expect(d.xray).toEqual({ running: true });
+	});
+
+	it('старая ошибка, пришедшая позже, не ставит loadError поверх свежих данных', async () => {
+		const d = new IngressData();
+		let failOld!: (e: unknown) => void;
+		api.getTgWebProxyStatus.mockReturnValueOnce(new Promise((_, rej) => (failOld = rej)));
+		const first = d.loadTg();
+		await d.loadTg();
+		failOld(new Error('stale'));
+		await first;
+		expect(d.loadError.tg).toBeNull();
+	});
+
+	it('старый ответ настроек входящих не перетирает новый', async () => {
+		const d = new IngressData();
+		let releaseOld!: (v: unknown) => void;
+		api.singboxRouterGetSettings.mockReturnValueOnce(new Promise((r) => (releaseOld = r)));
+		const first = d.loadIngressSettings();
+		await d.loadIngressSettings();
+		releaseOld({ ingressInterfaces: [], routingEngine: 'sing-box' });
+		await first;
+		expect(d.singboxIngress).toEqual(['managed:Wireguard5']);
+		expect(d.engine).toBe('firc');
+	});
+
 	it('настройки входящих и сегменты LAN раскладываются по полям', async () => {
 		const d = new IngressData();
 		await d.loadIngressSettings();
