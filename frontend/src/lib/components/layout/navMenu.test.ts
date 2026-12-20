@@ -59,6 +59,15 @@ describe('navMenu', () => {
 		expect(at(href)).toBe(id);
 	});
 
+	it.each([
+		['/settings?tab=system', 'settings'],
+		['/settings?tab=system#settings-backup', 'backup'],
+		['/servers?type=dispatcher', 'srv-external'],
+		['/routing?tab=fakeip&chip=inbounds', 'deviceproxy'],
+	])('keeps the correct sidebar entry for %s', (url, expected) => {
+		expect(at(url)).toBe(expected);
+	});
+
 	it('лишние параметры не мешают', () => {
 		expect(at('/routing?tab=fakeip&chip=inbounds&x=1')).toBe('deviceproxy');
 		expect(at('/routing?tab=fakeip&chip=dns')).toBe('singbox');

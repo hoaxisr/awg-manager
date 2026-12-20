@@ -113,12 +113,14 @@ export function activeNavItemId(url: URL, current?: string): string | null {
 	const { pathname, searchParams: p } = url;
 	if (pathname === '/servers/managed-asc') return 'srv-wireguard';
 	if (pathname === '/servers') {
-		const type = p.get('type') || current;
+		const requested = p.get('type');
+		const type = requested && Object.values(serverTypes).includes(requested) ? requested : current;
+		if (type === 'dispatcher') return 'srv-external';
 		return type && byId.has('srv-' + type) ? 'srv-' + type : null;
 	}
 	if (pathname === '/settings') {
 		const tab = resolveSettingsLink(url)?.tab ?? p.get('tab');
-		if (tab === 'system') return 'backup';
+		if (tab === 'system' && url.hash === '#settings-backup') return 'backup';
 		return ['updates', 'access', 'components'].includes(tab ?? '') ? tab : 'settings';
 	}
 	if (pathname === '/routing') {
