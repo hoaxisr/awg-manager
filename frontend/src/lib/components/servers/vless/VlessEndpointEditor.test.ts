@@ -239,7 +239,7 @@ describe('VlessEndpointEditor: Reality', () => {
 		mount(REALITY, ctx({ realityState: reality({ enabled: false }) }));
 		await fireEvent.input(destInput(), { target: { value: 'www.example.com:443' } });
 		await save();
-		await waitFor(() => expect(api.updateXrayReality).toHaveBeenCalledWith({ dest: 'www.example.com:443' }));
+		await waitFor(() => expect(api.updateXrayReality).toHaveBeenCalledWith({ dest: 'www.example.com:443', server_names: [] }));
 	});
 
 	it('Reality без правок — окно закрывается, запроса нет', async () => {
@@ -265,6 +265,48 @@ describe('VlessEndpointEditor: Reality', () => {
 				public_host: '',
 			}),
 		);
+	});
+
+	for (const [what, target] of [
+		['новой точки', NEW],
+		['XHTTP-точки', edit(ep())],
+	] as const) {
+		it(`выбор Reality в окне ${what} — включает Reality и шлёт форму`, async () => {
+			api.updateXrayReality.mockResolvedValue(reality());
+			const { props } = mount(target, ctx({ realityState: reality({ enabled: false }) }));
+			await fireEvent.click(screen.getByRole('radio', { name: m.servers_vless_scheme_reality() }));
+			await save();
+			await waitFor(() =>
+				expect(api.updateXrayReality).toHaveBeenCalledWith({
+					enabled: true,
+					port: 2053,
+					transport: 'tcp',
+					dest: 'www.microsoft.com:443',
+					server_names: ['www.microsoft.com'],
+					public_host: '91.144.142.72',
+				}),
+			);
+			await waitFor(() => expect(props.onclose).toHaveBeenCalled());
+		});
+	}
+
+	it('новый сайт-маскировка: SNI старого сайта очищается, отправляется пустым', async () => {
+		api.updateXrayReality.mockResolvedValue(reality());
+		mount(REALITY);
+		const sni = screen.getByDisplayValue<HTMLInputElement>('www.microsoft.com');
+		await fireEvent.input(destInput(), { target: { value: 'www.example.com:443' } });
+		expect(sni.value).toBe('');
+		await save();
+		await waitFor(() => expect(api.updateXrayReality).toHaveBeenCalledWith({ dest: 'www.example.com:443', server_names: [] }));
+	});
+
+	it('свой SNI сохраняется при смене сайта и отправляется явно (и для IP-адреса)', async () => {
+		api.updateXrayReality.mockResolvedValue(reality());
+		mount(REALITY, ctx({ realityState: reality({ server_names: ['a.example'] }) }));
+		await fireEvent.input(destInput(), { target: { value: '1.2.3.4:443' } });
+		expect(screen.getByDisplayValue<HTMLInputElement>('a.example')).toBeTruthy();
+		await save();
+		await waitFor(() => expect(api.updateXrayReality).toHaveBeenCalledWith({ dest: '1.2.3.4:443', server_names: ['a.example'] }));
 	});
 
 	it('у способа Reality — подсказка про белый IP', async () => {

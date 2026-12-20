@@ -61,6 +61,14 @@
 		return idx > 0 ? v.slice(0, idx) : v;
 	}
 
+	// Новый сайт вручную: SNI, выведенный из прежнего сайта, очищается (как у
+	// кнопок-пресетов) — поле показывает то, что запишется; свой SNI остаётся.
+	function setDest(next: string): void {
+		if (serverName.trim() === destHost(dest)) serverName = '';
+		dest = next;
+		destCheck = null;
+	}
+
 	async function checkDest() {
 		destChecking = true;
 		destCheck = null;
@@ -168,7 +176,7 @@
 	<div class="rf-field">
 		<span class="rf-label">{m.servers_xray_reality_dest()}</span>
 		<div class="rf-dest-row">
-			<input class="rf-input mono" bind:value={dest} oninput={() => (destCheck = null)} />
+			<input class="rf-input mono" value={dest} oninput={(e) => setDest(e.currentTarget.value)} />
 			<Button variant="secondary" size="sm" onclick={checkDest} disabled={destChecking || !dest.trim()}>
 				<ShieldCheck size={14} class="rf-btn-icon" />
 				{destChecking ? m.servers_xray_checking() : m.common_check()}

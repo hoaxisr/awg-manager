@@ -241,7 +241,9 @@
 			realityError = () => m.servers_xray_ep_dest_required();
 			return;
 		}
-		const adding = addingReality();
+		// Reality выбран в окне другой точки — это «добавить/включить», а не правка:
+		// вся форма и enabled, даже если ключи уже есть.
+		const adding = addingReality() || !editReality;
 		const sn = rf.serverName.trim();
 		const publicHost = rf.publicHost.trim();
 		// Добавление — вся форма и включение. Правка — только изменённое:
@@ -261,7 +263,9 @@
 			if (port !== Number(was.port)) body.port = port;
 			if (rf.transport !== was.transport) body.transport = rf.transport;
 			if (dest !== was.dest.trim()) body.dest = dest;
-			if (sn !== was.serverName.trim()) body.server_names = sn ? [sn] : [];
+			// При смене сайта SNI шлётся всегда: пустой — бэкенд выведет из нового
+			// сайта, свой — сохранится (без него бэкенд молча заменил бы его).
+			if (body.dest !== undefined || sn !== was.serverName.trim()) body.server_names = sn ? [sn] : [];
 			if (publicHost !== was.publicHost.trim()) body.public_host = publicHost;
 			if (Object.keys(body).length === 0) {
 				onclose();
