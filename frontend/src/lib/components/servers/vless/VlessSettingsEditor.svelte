@@ -25,30 +25,44 @@
 
 	let { config, status, shortEgressSummary, fingerprint, onopenwizard, onclose, onsaved }: Props = $props();
 
-	const saved = untrack(() => ({ listen_port: config.listen_port, dispatcher_port: config.dispatcher_port }));
+	type PortKey = 'listen_port' | 'dispatcher_port';
+	const PORTS: PortKey[] = ['listen_port', 'dispatcher_port'];
+	// Черновик — строки полей: пустое поле не превращается молча в 0.
+	const saved = untrack(() => ({ listen_port: String(config.listen_port ?? ''), dispatcher_port: String(config.dispatcher_port ?? '') }));
 	let draft = $state({ ...saved });
 
-	const changed = $derived(
-		(Object.keys(saved) as (keyof typeof saved)[]).filter((k) => draft[k] !== saved[k]),
-	);
+	const changed = $derived(PORTS.filter((k) => draft[k].trim() !== saved[k]));
 	const dirty = $derived(changed.length > 0);
 
 	let busy = $state(false);
 	let saveError = $state<UiText>('');
+	let portErrors = $state<Partial<Record<PortKey, UiText>>>({});
+	let shell = $state<{ requestClose: (then?: () => void) => void } | null>(null);
+
+	function validPort(v: string): number | null {
+		const n = Number(v.trim());
+		return v.trim() !== '' && Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null;
+	}
 
 	const endpoints = $derived(config.endpoints ?? []);
 
 	async function save(): Promise<void> {
 		if (busy) return;
 		saveError = '';
+		portErrors = {};
 		if (!dirty) {
 			onclose();
 			return;
 		}
+		const patch: Partial<XrayConfig> = {};
+		for (const k of changed) {
+			const n = validPort(draft[k]);
+			if (n === null) portErrors[k] = () => m.system_ports_invalid_port();
+			else patch[k] = n;
+		}
+		if (Object.keys(portErrors).length) return;
 		busy = true;
 		try {
-			const patch: Partial<XrayConfig> = {};
-			for (const k of changed) patch[k] = draft[k];
 			await writeVlessConfig(patch);
 			notifications.success(m.servers_xray_settings_saved());
 			onsaved();
@@ -63,6 +77,7 @@
 </script>
 
 <EditorShell
+	bind:this={shell}
 	title={m.servers_vless_settings_title()}
 	description={m.servers_vless_settings_desc()}
 	{dirty}
@@ -78,9 +93,9 @@
 		min="1"
 		max="65535"
 		help={m.servers_vless_listen_port_help()}
+		error={uiText(portErrors.listen_port ?? '')}
 		fullWidth
-		value={String(draft.listen_port ?? '')}
-		oninput={(v) => (draft.listen_port = Number(v))}
+		bind:value={draft.listen_port}
 	/>
 	<Input
 		label={m.servers_vless_dispatcher_port()}
@@ -89,9 +104,9 @@
 		min="1"
 		max="65535"
 		help={m.servers_vless_dispatcher_port_help()}
+		error={uiText(portErrors.dispatcher_port ?? '')}
 		fullWidth
-		value={String(draft.dispatcher_port ?? '')}
-		oninput={(v) => (draft.dispatcher_port = Number(v))}
+		bind:value={draft.dispatcher_port}
 	/>
 
 	<h3 class="editor-group-title">{m.servers_vless_settings_info()}</h3>
@@ -122,8 +137,16 @@
 		</div>
 	</div>
 	<div class="kv-links">
-		<button type="button" class="kv-link" disabled={busy} onclick={onopenwizard}>{m.servers_xray_open_wizard()}</button>
-		<button type="button" class="kv-link" disabled={busy} onclick={() => goto('/servers/external?focus=dispatcher')}>
+		<!-- Уход из окна — с тем же вопросом о правках, что и «Отмена». -->
+		<button type="button" class="kv-link" disabled={busy} onclick={() => shell?.requestClose(onopenwizard)}>
+			{m.servers_xray_open_wizard()}
+		</button>
+		<button
+			type="button"
+			class="kv-link"
+			disabled={busy}
+			onclick={() => shell?.requestClose(() => goto('/servers/external?focus=dispatcher'))}
+		>
 			{m.servers_xray_incoming_connections()}
 		</button>
 	</div>

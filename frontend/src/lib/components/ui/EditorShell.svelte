@@ -28,6 +28,8 @@
 	const NORMAL = '560px';
 
 	let askDiscard = $state(false);
+	// Что сделать после закрытия (переход по ссылке из окна); «Остаться» снимает.
+	let afterClose = $state<(() => void) | undefined>();
 	let marker = $state<HTMLElement | null>(null);
 
 	// Окно монтируется при открытии: в фокусе сейчас то, что его открыло.
@@ -56,15 +58,24 @@
 
 	// Esc, крестик, фон и «Отмена» идут сюда. Пока открыто подтверждение,
 	// Esc принадлежит ему (оно верхнее в стеке модалок), а не окну под ним.
-	function requestClose(): void {
+	// Снаружи (bind:this) — для ссылок из окна: `then` выполнится после закрытия.
+	export function requestClose(then?: () => void): void {
 		if (locked || askDiscard) return;
+		afterClose = then;
 		if (dirty) askDiscard = true;
-		else onclose();
+		else close();
+	}
+
+	function close(): void {
+		const then = afterClose;
+		afterClose = undefined;
+		onclose();
+		then?.();
 	}
 </script>
 
 {#snippet footer()}
-	{@render actions(requestClose)}
+	{@render actions(() => requestClose())}
 {/snippet}
 
 <Modal
@@ -73,7 +84,7 @@
 	{description}
 	variant="editor"
 	width={aside ? WIDE : NORMAL}
-	onclose={requestClose}
+	onclose={() => requestClose()}
 	actions={footer}
 >
 	<span hidden bind:this={marker}></span>
@@ -95,9 +106,12 @@
 	cancelLabel={m.routing_page_stay()}
 	onConfirm={() => {
 		askDiscard = false;
-		onclose();
+		close();
 	}}
-	onClose={() => (askDiscard = false)}
+	onClose={() => {
+		askDiscard = false;
+		afterClose = undefined;
+	}}
 />
 
 <style>

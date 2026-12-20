@@ -102,6 +102,43 @@ describe('VlessSettingsEditor', () => {
 		expect(listenInput().value).toBe('9100');
 	});
 
+	for (const [what, value] of [
+		['пустой', ''],
+		['0', '0'],
+		['больше 65535', '70000'],
+	] as const) {
+		it(`порт ${what} — ошибка у поля, запроса нет`, async () => {
+			const { props } = mount();
+			await fireEvent.input(listenInput(), { target: { value } });
+			await fireEvent.click(screen.getByRole('button', { name: m.common_save() }));
+			expect(await screen.findByText(m.system_ports_invalid_port())).toBeTruthy();
+			expect(api.getXrayServerConfig).not.toHaveBeenCalled();
+			expect(api.updateXrayServerConfig).not.toHaveBeenCalled();
+			expect(props.onclose).not.toHaveBeenCalled();
+		});
+	}
+
+	it('ссылки с правками — сначала вопрос «Отменить изменения?»', async () => {
+		const { props } = mount();
+		await fireEvent.input(listenInput(), { target: { value: '9100' } });
+		await fireEvent.click(screen.getByRole('button', { name: m.servers_xray_open_wizard() }));
+		expect(props.onopenwizard).not.toHaveBeenCalled();
+		await fireEvent.click(await screen.findByRole('button', { name: m.editor_discard_confirm() }));
+		expect(props.onclose).toHaveBeenCalled();
+		expect(props.onopenwizard).toHaveBeenCalled();
+
+		cleanup();
+		mount();
+		await fireEvent.input(listenInput(), { target: { value: '9100' } });
+		await fireEvent.click(screen.getByRole('button', { name: m.servers_xray_incoming_connections() }));
+		await fireEvent.click(await screen.findByRole('button', { name: m.routing_page_stay() }));
+		expect(goto).not.toHaveBeenCalled();
+		// «Остаться» снимает отложенный переход: обычное закрытие его не выполнит.
+		await fireEvent.input(listenInput(), { target: { value: '9008' } });
+		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
+		expect(goto).not.toHaveBeenCalled();
+	});
+
 	it('ссылки: мастер и диспетчер на «Внешнем доступе»', async () => {
 		const { props } = mount();
 		await fireEvent.click(screen.getByRole('button', { name: m.servers_xray_open_wizard() }));
