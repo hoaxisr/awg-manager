@@ -160,10 +160,19 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
                             b.now = true;
                             on_next.push(reply);
                         }
+                        // Удержание без заказа (и взятое во время полёта) — снос в процессе и
+                        // закажет сохранение: остановка ждёт удержание и паузу после сноса и
+                        // сохраняет (как Go Flush/FlushPending). Раньше ветки полёта: его конец —
+                        // ещё не конец сноса.
+                        None if holds > 0 => {
+                            let now = Instant::now();
+                            batch = Some(Batch { first: now, last: now, now: true });
+                            on_next.push(reply);
+                        }
                         None if flight.is_some() => on_end.push(reply),
-                        // Удержание без заказа — снос в процессе и закажет сохранение: остановка
-                        // ждёт удержание и паузу после сноса и сохраняет (как Go FlushPending).
-                        None if unsaved || holds > 0 => {
+                        // После ветки полёта: идущий полёт покрывает правки упавшего и сам
+                        // решит `unsaved`; иначе его успех дал бы лишний POST.
+                        None if unsaved => {
                             let now = Instant::now();
                             batch = Some(Batch { first: now, last: now, now: true });
                             on_next.push(reply);
@@ -279,8 +288,10 @@ impl Saver {
         hold
     }
 
-    /// Для остановки: заказ есть — полёт сразу (без окна, но после удержаний и паузы
-    /// сноса) и его конец; заказа нет — конец текущего полёта или сразу `Ok`.
+    /// Для остановки. Новый полёт сразу (без окна, но после снятия удержаний и паузы
+    /// сноса) и ожидание его конца — если есть заказ, живое удержание (снос в процессе)
+    /// или последний полёт упал (`unsaved`, rci B2). Иначе — конец текущего полёта, а
+    /// полёта нет — сразу `Ok`, флеш не трогается (F982). `Err` — полёт упал.
     pub async fn flush(&self) -> Result<(), SaveError> {
         let (reply, done) = oneshot::channel();
         if self.cmds.send(Cmd::Flush(reply)).is_err() {
@@ -675,6 +686,37 @@ mod tests {
         within(flush).await.unwrap().unwrap();
     }
 
+    // [мутация] Удержание, заказанное во время полёта, держит и flush: конец полёта — ещё
+    // не конец сноса (Go Flush ждёт holds == 0 и паузу).
+    #[tokio::test(start_paused = true)]
+    async fn rci_b9_flush_waits_hold_requested_mid_flight() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let mut b = up_bus().await;
+        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
+        saver.request();
+        within(f.posts.recv()).await.unwrap();
+        let s = saver.clone();
+        let hold = tokio::spawn(async move { s.hold_for_removal().await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let s = saver.clone();
+        let flush = tokio::spawn(async move { s.flush().await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        send_saved(&mut b.conn, "102").await;
+        let hold = within(hold).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(!flush.is_finished(), "flush вернулся при живом удержании");
+        assert!(f.posts.try_recv().is_err(), "POST при живом удержании");
+        let released = Instant::now();
+        drop(hold);
+        let at = within(f.posts.recv()).await.unwrap();
+        assert_eq!(at - released, SAVE_AFTER_REMOVAL);
+        assert!(!flush.is_finished(), "flush вернулся до конца полёта");
+        send_saved(&mut b.conn, "200").await;
+        within(flush).await.unwrap().unwrap();
+        assert!(f.posts.try_recv().is_err(), "лишний POST");
+        unlisten(&b.path, b.listener).await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn rci_b9_flush_with_order_waits_for_hold_and_pause() {
         let mut f = fake_rci(Reply::Ok).await;
@@ -772,6 +814,25 @@ mod tests {
         within(saver.flush()).await.unwrap();
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert!(f.posts.try_recv().is_err(), "POST после успешного сохранения");
+    }
+
+    // [мутация] `unsaved` от прошлого отказа при идущем полёте: flush ждёт этот полёт,
+    // а не заказывает ещё один после его успеха.
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_flush_during_flight_after_failure_no_extra_post() {
+        let mut f = fake_rci(Reply::StatusError).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let mut st = saver.status();
+        saver.request();
+        within(f.posts.recv()).await.unwrap();
+        status(&mut st, failed).await;
+        *f.reply.lock().unwrap() = Reply::Ok;
+        saver.request();
+        within(f.posts.recv()).await.unwrap();
+        within(saver.flush()).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(f.posts.try_recv().is_err(), "лишний POST");
+        assert_eq!(*st.borrow(), SaveStatus::Idle);
     }
 
     #[tokio::test(start_paused = true)]
