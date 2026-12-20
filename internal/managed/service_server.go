@@ -675,28 +675,28 @@ func (s *Service) GetStats(ctx context.Context, id string) (*ManagedServerStats,
 	// серверов). Сбой чтения оставляет данные кэша и не логируется — поллер
 	// пишет ту же ошибку на каждом тике.
 	//
-	// Накопленный итог (peerTraffic) — только по пирам живого ответа: цифры
-	// кэша списка старые, их наблюдение сочлось бы обнулением. Пир без живых
-	// цифр отдаётся цифрами кэша, как раньше.
+	// Накопленный итог (peerTraffic) наблюдается только по пирам живого
+	// ответа: цифры кэша списка старые, их наблюдение сочлось бы обнулением.
+	// Пир без живых цифр (сбой чтения, нет в ответе) отдаётся последним
+	// наблюдённым итогом, без него — цифрами кэша списка; учёт не меняется.
 	srv := *wgServer
-	totals := map[string]counts{}
+	var totals map[string]counts
 	if s.queries.Peers != nil {
-		s.traffic.live.Lock()
-		if live, err := s.queries.Peers.GetPeers(ctx, server.InterfaceName); err == nil {
+		if live, t, ok := s.liveTotals(ctx, server.InterfaceName); ok {
 			srv = query.WithLivePeers(srv, live)
-			for _, p := range live {
-				rx, tx := s.traffic.observe(server.InterfaceName, p.PublicKey, p.RxBytes, p.TxBytes)
-				totals[p.PublicKey] = counts{rx, tx}
-			}
+			totals = t
 		}
-		s.traffic.live.Unlock()
 	}
 	wgServer = &srv
 
 	peers := make([]ManagedPeerStats, 0, len(wgServer.Peers))
 	for _, p := range wgServer.Peers {
 		rx, tx := p.RxBytes, p.TxBytes
-		if t, ok := totals[p.PublicKey]; ok {
+		t, ok := totals[p.PublicKey]
+		if !ok {
+			t, ok = s.traffic.total(server.InterfaceName, p.PublicKey)
+		}
+		if ok {
 			rx, tx = t.rx, t.tx
 		}
 		peers = append(peers, ManagedPeerStats{

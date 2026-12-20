@@ -221,8 +221,9 @@ func TestGetStats_ObservesOnlyLivePeers(t *testing.T) {
 	}
 }
 
-// GetPeers упал — отдаются данные кэша списка, учёт не меняется: иначе
-// старые цифры кэша сочлись бы обнулением и итог удвоился.
+// GetPeers упал — учёт не меняется (иначе старые цифры кэша сочлись бы
+// обнулением и итог удвоился), а отдаётся последний наблюдённый итог, не сырые
+// цифры кэша списка.
 func TestGetStats_StaleFallbackDoesNotObserve(t *testing.T) {
 	r := newTrafficRig(t, "down")
 	r.setLive(peer(trafficPK, 10, 5))
@@ -234,8 +235,8 @@ func TestGetStats_StaleFallbackDoesNotObserve(t *testing.T) {
 	r.fg.SetError("/show/interface/", errors.New("rci down"))
 	r.q.Interfaces.Invalidate("Wireguard0")
 	r.expire()
-	if got := r.stats(); got.RxBytes != 10 || got.TxBytes != 5 {
-		t.Fatalf("ждали данные кэша списка 10/5, а не %+v", got)
+	if got := r.stats(); got.RxBytes != 30 || got.TxBytes != 8 {
+		t.Fatalf("ждали последний итог 30/8, а не %+v", got)
 	}
 	if c, _ := r.seen(trafficPK); c != (counts{30, 8}) {
 		t.Fatalf("увиденное изменилось: %+v", c)
@@ -329,5 +330,53 @@ func TestResetPeerTraffic_ZeroesTotal(t *testing.T) {
 	}
 	if err := r.svc.ResetPeerTraffic(context.Background(), "Wireguard0", "nope"); err == nil {
 		t.Fatal("сброс неизвестного пира без ошибки")
+	}
+}
+
+// Сброс, затем сбой чтения: отдаётся 0/0, а не полный счётчик роутера из
+// кэша списка — иначе сбой RCI на виду отменил бы сброс.
+func TestGetStats_ResetThenReadFailureKeepsZero(t *testing.T) {
+	r := newTrafficRig(t, "down")
+	r.setLive(peer(trafficPK, 30, 8))
+	r.stats() // кэш списка: 30/8
+	if err := r.svc.ResetPeerTraffic(context.Background(), "Wireguard0", trafficPK); err != nil {
+		t.Fatal(err)
+	}
+	r.fg.SetError("/show/interface/", errors.New("rci down"))
+	r.q.Interfaces.Invalidate("Wireguard0")
+	r.expire()
+	if got := r.stats(); got.RxBytes != 0 || got.TxBytes != 0 {
+		t.Fatalf("после сброса и сбоя чтения %d/%d, ждали 0/0", got.RxBytes, got.TxBytes)
+	}
+}
+
+// Тёплый кэш Peers ещё держит удалённого пира: снимок в ответе DeletePeer
+// (GetStats) не заводит его учёт заново, и пир, добавленный снова с тем же
+// ключом, начинает итог с нуля.
+func TestDeletePeer_WarmPeersCacheDoesNotRevive(t *testing.T) {
+	r := newTrafficRig(t, "down")
+	r.setLive(peer(trafficPK, 30, 8))
+	r.stats()                               // учтено 30/8, кэш Peers тёплый
+	r.fg.SetJSON("/show/rc/ip/route", `[]`) // своих маршрутов у пира нет
+	if err := r.svc.DeletePeer(context.Background(), "Wireguard0", trafficPK); err != nil {
+		t.Fatalf("DeletePeer: %v", err)
+	}
+	if _, err := r.svc.GetStats(context.Background(), "Wireguard0"); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := r.seen(trafficPK); ok {
+		t.Fatalf("учёт удалённого пира ожил: %+v", c)
+	}
+
+	if err := r.svc.settings.UpdateManagedServer("Wireguard0", func(sv *storage.ManagedServer) error {
+		sv.Peers = append(sv.Peers, storage.ManagedPeer{PublicKey: trafficPK, Enabled: true})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.setLive(peer(trafficPK, 2, 1))
+	r.expire()
+	if got := r.stats(); got.RxBytes != 2 || got.TxBytes != 1 {
+		t.Fatalf("пир с тем же ключом: итог %d/%d, ждали 2/1", got.RxBytes, got.TxBytes)
 	}
 }
