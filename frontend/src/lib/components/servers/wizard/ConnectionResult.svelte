@@ -370,12 +370,6 @@
 		min-width: 0;
 	}
 
-	.form-group {
-		display: flex;
-		flex-direction: column;
-		gap: 0.375rem;
-	}
-
 	.copy-input-row {
 		display: flex;
 		gap: 0.375rem;

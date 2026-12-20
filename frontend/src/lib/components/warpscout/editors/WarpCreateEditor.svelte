@@ -357,9 +357,6 @@
 	.editor-group-title + .node-rows {
 		margin-top: -10px;
 	}
-	.kv-muted {
-		margin: 0;
-	}
 	.stack {
 		display: flex;
 		flex-direction: column;
