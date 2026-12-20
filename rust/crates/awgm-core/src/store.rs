@@ -209,10 +209,10 @@ fn sync_dir(path: &Path) {
 mod tests {
     use super::*;
     use crate::data::{CORE_SCHEMA, CoreData};
+    use crate::testutil::TmpDir;
     use serde::{Deserialize, Serialize};
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -226,16 +226,6 @@ mod tests {
         }
     }
 
-    fn dir(name: &str) -> PathBuf {
-        static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let d = std::env::temp_dir().join(format!(
-            "awgm-store-{}-{}-{name}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
     fn part(p: &Path) -> PathBuf {
         let mut s = p.as_os_str().to_owned();
         s.push(".part");
@@ -251,7 +241,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b1_write_is_atomic_part_then_rename() {
-        let p = dir("b1").join("core.json");
+        let d = TmpDir::new("b1");
+        let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema":1,"n":0}"#).unwrap();
         let before = ino(&p);
         let h = load::<Counter>(p.clone(), 1).unwrap();
@@ -263,7 +254,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b1_stale_part_is_ignored_on_load() {
-        let p = dir("stale").join("core.json");
+        let d = TmpDir::new("stale");
+        let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema":1,"n":7}"#).unwrap();
         std::fs::write(part(&p), b"garbage{").unwrap();
         let before = ino(&p);
@@ -275,7 +267,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b1_failed_write_keeps_memory_and_file() {
-        let p = dir("failw").join("core.json");
+        let d = TmpDir::new("failw");
+        let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema":1,"n":0}"#).unwrap();
         let (bytes, before) = (std::fs::read(&p).unwrap(), ino(&p));
         let h = load::<Counter>(p.clone(), 1).unwrap();
@@ -291,7 +284,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b2_unchanged_bytes_not_written() {
-        let p = dir("b2").join("core.json");
+        let d = TmpDir::new("b2");
+        let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema":1,"n":5}"#).unwrap();
         let before = ino(&p);
         let h = load::<Counter>(p.clone(), 1).unwrap();
@@ -302,7 +296,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b3_updates_are_serialized() {
-        let p = dir("b3").join("core.json");
+        let d = TmpDir::new("b3");
+        let p = d.join("core.json");
         let h = load::<Counter>(p.clone(), 1).unwrap();
         let tasks: Vec<_> = (0..100)
             .map(|_| {
@@ -320,7 +315,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b3_mutator_error_writes_nothing() {
-        let p = dir("b3err").join("core.json");
+        let d = TmpDir::new("b3err");
+        let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema":1,"n":0}"#).unwrap();
         let before = ino(&p);
         let h = load::<Counter>(p.clone(), 1).unwrap();
@@ -332,7 +328,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b4_no_change_is_ok_and_not_written() {
-        let p = dir("b4").join("core.json");
+        let d = TmpDir::new("b4");
+        let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema":1,"n":0}"#).unwrap();
         let before = ino(&p);
         let h = load::<Counter>(p.clone(), 1).unwrap();
@@ -352,7 +349,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b6_parse_error_has_line_and_column() {
-        let p = dir("b6p").join("core.json");
+        let d = TmpDir::new("b6p");
+        let p = d.join("core.json");
         let body = "{\n  \"schema\": 1,\n  oops\n}";
         std::fs::write(&p, body).unwrap();
         let before = ino(&p);
@@ -365,7 +363,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b6_non_object_is_error() {
-        let p = dir("b6arr").join("core.json");
+        let d = TmpDir::new("b6arr");
+        let p = d.join("core.json");
         std::fs::write(&p, b"[1]").unwrap();
         let before = ino(&p);
         let r = load::<CoreData>(p.clone(), CORE_SCHEMA);
@@ -376,7 +375,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b1_stale_part_undeletable_is_io_error() {
-        let p = dir("partdir").join("core.json");
+        let d = TmpDir::new("partdir");
+        let p = d.join("core.json");
         std::fs::create_dir_all(part(&p).join("x")).unwrap();
         let r = load::<Counter>(p, 1);
         assert!(matches!(r, Err(StoreError::Io { .. })), "{:?}", r.err());
@@ -384,7 +384,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b1_part_removed_after_failed_rename() {
-        let p = dir("rnfail").join("core.json");
+        let d = TmpDir::new("rnfail");
+        let p = d.join("core.json");
         let h = load::<Counter>(p.clone(), 1).unwrap();
         // Цель rename — непустой каталог: запись .part проходит, rename падает.
         std::fs::create_dir_all(p.join("x")).unwrap();
@@ -396,7 +397,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b6_schema_mismatch_is_error_file_untouched() {
-        let p = dir("b6s").join("core.json");
+        let d = TmpDir::new("b6s");
+        let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema": 2}"#).unwrap();
         let r = load::<Counter>(p.clone(), 1);
         assert!(matches!(r, Err(StoreError::Schema { found: Some(2), want: 1, .. })), "{:?}", r.err());
@@ -405,7 +407,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b6_schema_missing_is_error_file_untouched() {
-        let p = dir("b6m").join("core.json");
+        let d = TmpDir::new("b6m");
+        let p = d.join("core.json");
         std::fs::write(&p, b"{}").unwrap();
         let r = load::<Counter>(p.clone(), 1);
         assert!(matches!(r, Err(StoreError::Schema { found: None, want: 1, .. })), "{:?}", r.err());
@@ -414,7 +417,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b6_unknown_field_is_error_naming_field() {
-        let p = dir("b6u").join("core.json");
+        let d = TmpDir::new("b6u");
+        let p = d.join("core.json");
         let body = br#"{"schema":1,"bogus":true}"#;
         std::fs::write(&p, body).unwrap();
         match load::<CoreData>(p.clone(), CORE_SCHEMA) {
@@ -426,7 +430,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b7_file_mode_0600() {
-        let p = dir("b7").join("core.json");
+        let d = TmpDir::new("b7");
+        let p = d.join("core.json");
         let h = load::<Counter>(p.clone(), 1).unwrap();
         h.update(inc).await.unwrap();
         assert_eq!(std::fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
@@ -434,7 +439,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_b8_unreadable_is_error_not_default() {
-        let p = dir("b8").join("core.json");
+        let d = TmpDir::new("b8");
+        let p = d.join("core.json");
         std::fs::create_dir(&p).unwrap();
         let r = load::<Counter>(p, 1);
         assert!(matches!(r, Err(StoreError::Io { .. })), "{:?}", r.err());
@@ -442,7 +448,8 @@ mod tests {
 
     #[tokio::test]
     async fn storage_missing_file_is_default() {
-        let p = dir("miss").join("core.json");
+        let d = TmpDir::new("miss");
+        let p = d.join("core.json");
         let h = load::<Counter>(p.clone(), 1).unwrap();
         assert_eq!(*h.get(), Counter::default());
         assert!(!p.exists());
@@ -453,7 +460,8 @@ mod tests {
 
     #[test]
     fn storage_get_works_after_owner_task_ended() {
-        let p = dir("ended").join("core.json");
+        let d = TmpDir::new("ended");
+        let p = d.join("core.json");
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let h = rt.block_on(async {
             let h = load::<Counter>(p, 1).unwrap();

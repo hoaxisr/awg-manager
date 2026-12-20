@@ -75,16 +75,13 @@ fn root_attr<'a>(xml: &'a str, root: &str, attr: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::TmpDir;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn file(body: &[u8]) -> PathBuf {
+    fn file(d: &TmpDir, body: &[u8]) -> PathBuf {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let p = std::env::temp_dir().join(format!(
-            "awgm-components-{}-{}.xml",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        let p = d.join(format!("components-{}.xml", SEQ.fetch_add(1, Ordering::Relaxed)));
         std::fs::write(&p, body).unwrap();
         p
     }
@@ -97,15 +94,16 @@ mod tests {
 
     #[test]
     fn rci_b3_firmware_version_from_components_xml() {
-        let fw = read(&file(components("5.02.C.2.0-1").as_bytes())).unwrap();
+        let d = TmpDir::new("fw");
+        let fw = read(&file(&d, components("5.02.C.2.0-1").as_bytes())).unwrap();
         assert_eq!(fw, Firmware { major: 5, minor: 2 });
         assert!(fw.supports_token());
 
-        let fw = read(&file(components("5.01.C.3.0-1").as_bytes())).unwrap();
+        let fw = read(&file(&d, components("5.01.C.3.0-1").as_bytes())).unwrap();
         assert_eq!(fw, Firmware { major: 5, minor: 1 });
         assert!(!fw.supports_token());
 
-        let fw = read(&file(components("4.03.C.6.3-9").as_bytes())).unwrap();
+        let fw = read(&file(&d, components("4.03.C.6.3-9").as_bytes())).unwrap();
         assert_eq!(fw, Firmware { major: 4, minor: 3 });
         assert!(!fw.supports_token());
 
@@ -114,21 +112,22 @@ mod tests {
 
     #[test]
     fn rci_b3_firmware_foreign_root_or_garbage_is_none() {
+        let d = TmpDir::new("fw");
         let foreign = components("5.02.C.2.0-1").replace("components", "packages");
-        assert_eq!(read(&file(foreign.as_bytes())), None, "чужой корень");
+        assert_eq!(read(&file(&d, foreign.as_bytes())), None, "чужой корень");
         let prefixed = components("5.02.C.2.0-1").replace("<components ", "<componentsX ");
-        assert_eq!(read(&file(prefixed.as_bytes())), None, "корень с тем же началом");
+        assert_eq!(read(&file(&d, prefixed.as_bytes())), None, "корень с тем же началом");
         let no_attr = "<components platform=\"Keenetic Ltd.\" model=\"KN-1810\">\n</components>\n";
-        assert_eq!(read(&file(no_attr.as_bytes())), None, "нет атрибута");
+        assert_eq!(read(&file(&d, no_attr.as_bytes())), None, "нет атрибута");
         // Версия в значении другого атрибута — не атрибут.
         let in_value = "<components model=\"x version='5.02.A'\">\n</components>\n";
-        assert_eq!(read(&file(in_value.as_bytes())), None, "version внутри значения");
-        assert_eq!(read(&file(components("abc").as_bytes())), None, "version=abc");
-        assert_eq!(read(&file(components("5").as_bytes())), None, "без минорной");
+        assert_eq!(read(&file(&d, in_value.as_bytes())), None, "version внутри значения");
+        assert_eq!(read(&file(&d, components("abc").as_bytes())), None, "version=abc");
+        assert_eq!(read(&file(&d, components("5").as_bytes())), None, "без минорной");
         let mut big = components("5.02.C.2.0-1").into_bytes();
         big.resize(MAX_SIZE as usize + 1, b' ');
-        assert_eq!(read(&file(&big)), None, "больше 256 КиБ");
-        assert_eq!(read(&file(&[0xff, 0xfe, 0x00])), None, "не UTF-8");
-        assert_eq!(read(&std::env::temp_dir().join("awgm-components-missing.xml")), None, "нет файла");
+        assert_eq!(read(&file(&d, &big)), None, "больше 256 КиБ");
+        assert_eq!(read(&file(&d, &[0xff, 0xfe, 0x00])), None, "не UTF-8");
+        assert_eq!(read(&d.join("missing.xml")), None, "нет файла");
     }
 }

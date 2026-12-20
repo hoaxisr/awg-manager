@@ -365,6 +365,7 @@ async fn attempt(
 #[cfg(test)]
 pub(in crate::ndms) mod tests {
     use super::*;
+    use crate::testutil::TmpDir;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::sync::{Arc, Mutex};
@@ -648,11 +649,10 @@ pub(in crate::ndms) mod tests {
 
     /// Фейк SCGI-сокета в tempdir: на каждое соединение читает netstring + тело, копит
     /// (заголовки как есть, тело) и отвечает `reply`.
-    async fn scgi_fake(reply: &'static str) -> (PathBuf, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
-        use std::sync::atomic::AtomicU32;
-        static N: AtomicU32 = AtomicU32::new(0);
-        let path = std::env::temp_dir().join(format!("awgm-scgi-{}-{}.sock", std::process::id(), N.fetch_add(1, SeqCst)));
-        let _ = std::fs::remove_file(&path);
+    /// Сокет лежит во временном каталоге: держать `TmpDir` до конца теста.
+    async fn scgi_fake(reply: &'static str) -> (TmpDir, PathBuf, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
+        let d = TmpDir::new("scgi");
+        let path = d.join("scgi.sock");
         let l = tokio::net::UnixListener::bind(&path).unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s2 = seen.clone();
@@ -681,7 +681,7 @@ pub(in crate::ndms) mod tests {
                 s.write_all(reply.as_bytes()).await.unwrap();
             }
         });
-        (path, seen)
+        (d, path, seen)
     }
 
     const SCGI_OK: &str = "Status: 200 OK\r\nContent-Type: application/json\r\n\r\n{\"via\":\"scgi\"}";
@@ -689,7 +689,7 @@ pub(in crate::ndms) mod tests {
     #[tokio::test]
     async fn rci_scgi_switch_on_0x1867_replays_body() {
         let (addr, heads) = serve(|_| resp("403 Forbidden", "x-detail: 0x1867, invalid query string\r\n", "")).await;
-        let (path, seen) = scgi_fake(SCGI_OK).await;
+        let (_d, path, seen) = scgi_fake(SCGI_OK).await;
         let rci = spawn(RciConfig { scgi_socket: path.clone(), ..cfg(addr) });
         let body = json!({"interface": {"Wireguard0": {"up": true}}});
         assert_eq!(rci.post(&body).await.unwrap(), json!({"via": "scgi"}));
@@ -702,13 +702,12 @@ pub(in crate::ndms) mod tests {
         assert!(seen[0].0.contains("REQUEST_METHOD\0POST\0REQUEST_URI\0/rci/\0"), "{:?}", seen[0].0);
         assert!(seen[1].0.contains("REQUEST_METHOD\0GET\0REQUEST_URI\0/rci/show/version/\0"), "{:?}", seen[1].0);
         assert!(seen[1].1.is_empty());
-        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
     async fn rci_scgi_other_403_stays_on_http() {
         let (addr, heads) = serve(|_| resp("403 Forbidden", "x-detail: 0x9999\r\n", "")).await;
-        let (path, seen) = scgi_fake(SCGI_OK).await;
+        let (_d, path, seen) = scgi_fake(SCGI_OK).await;
         let rci = spawn(RciConfig { scgi_socket: path.clone(), ..cfg(addr) });
         for _ in 0..2 {
             let e = rci.get("show/version/").await.unwrap_err();
@@ -716,24 +715,23 @@ pub(in crate::ndms) mod tests {
         }
         assert_eq!(heads.lock().unwrap().len(), 2);
         assert!(seen.lock().unwrap().is_empty());
-        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
     async fn rci_scgi_http_error_carries_detail() {
         let (addr, _) = serve(|_| resp("403 Forbidden", "x-detail: 0x1867\r\n", "")).await;
-        let (path, _) = scgi_fake("Status: 500 Oops\r\nX-Detail: 0x7777\r\n\r\n").await;
+        let (_d, path, _) = scgi_fake("Status: 500 Oops\r\nX-Detail: 0x7777\r\n\r\n").await;
         let e = spawn(RciConfig { scgi_socket: path.clone(), ..cfg(addr) }).get("a/").await.unwrap_err();
         assert!(matches!(&e, RciError::Http { status: 500, detail: Some(d), .. } if d == "0x7777"), "{e:?}");
-        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
     async fn rci_scgi_missing_socket_is_error() {
         let (addr, _) = serve(|_| resp("403 Forbidden", "x-detail: 0x1867\r\n", "")).await;
-        let path = std::env::temp_dir().join("awgm-scgi-absent.sock");
+        let d = TmpDir::new("scgi");
+        let path = d.join("absent.sock");
         let e = spawn(RciConfig { scgi_socket: path, ..cfg(addr) }).get("a/").await.unwrap_err();
-        assert!(matches!(&e, RciError::Connect { addr, .. } if addr.ends_with("awgm-scgi-absent.sock")), "{e:?}");
+        assert!(matches!(&e, RciError::Connect { addr, .. } if addr.ends_with("absent.sock")), "{e:?}");
     }
 
     #[tokio::test]

@@ -7,6 +7,8 @@ mod store;
 // Канал к NDMS подключает `serve` в P2 Task 10; до тех пор он не используется.
 #[allow(dead_code)]
 mod ndms;
+#[cfg(test)]
+mod testutil;
 
 use std::process::ExitCode;
 

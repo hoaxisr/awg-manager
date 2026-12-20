@@ -269,8 +269,8 @@ async fn read_events(
 #[cfg(test)]
 pub(in crate::ndms) mod tests {
     use super::*;
+    use crate::testutil::TmpDir;
     use std::path::Path;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::AsyncWriteExt;
     use tokio::net::{UnixListener, UnixStream};
     use tokio::task::JoinHandle;
@@ -374,9 +374,12 @@ pub(in crate::ndms) mod tests {
         assert!(e.to_string().contains("больше"), "{e:?}");
     }
 
-    pub(in crate::ndms) fn sock_path() -> PathBuf {
-        static SEQ: AtomicUsize = AtomicUsize::new(0);
-        std::env::temp_dir().join(format!("awgm-bus-{}-{}.sock", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)))
+    /// Путь сокета в своём временном каталоге: каталог (с сокетом) сносится, когда тест
+    /// отпускает `TmpDir`, — держать его до конца теста.
+    pub(in crate::ndms) fn sock_path() -> (TmpDir, PathBuf) {
+        let d = TmpDir::new("bus");
+        let p = d.join("bus.sock");
+        (d, p)
     }
 
     /// Фейк сокета шины: каждое принятое соединение уходит в канал (счётчик accept'ов).
@@ -420,7 +423,7 @@ pub(in crate::ndms) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_bus_other_classes_not_published() {
-        let path = sock_path();
+        let (_d, path) = sock_path();
         let (mut acc, l) = listen(&path);
         let bus = spawn(path.clone());
         let mut sub = bus.subscribe();
@@ -438,7 +441,7 @@ pub(in crate::ndms) mod tests {
     // `reconnect()` при `Up` между половинами голову не теряет (отмена чтения в select!).
     #[tokio::test(start_paused = true)]
     async fn rci_bus_document_split_across_reads() {
-        let path = sock_path();
+        let (_d, path) = sock_path();
         let (mut acc, l) = listen(&path);
         let bus = spawn(path.clone());
         let mut sub = bus.subscribe();
@@ -458,7 +461,7 @@ pub(in crate::ndms) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_bus_one_immediate_reconnect_on_break() {
-        let path = sock_path();
+        let (_d, path) = sock_path();
         let (mut acc, l) = listen(&path);
         let bus = spawn(path.clone());
         let mut sub = bus.subscribe();
@@ -482,7 +485,7 @@ pub(in crate::ndms) mod tests {
     // [мутация] Повтор по таймеру после неудачной попытки → accept через 10 мин, красный.
     #[tokio::test(start_paused = true)]
     async fn rci_bus_failed_reconnect_goes_down_no_retry() {
-        let path = sock_path();
+        let (_d, path) = sock_path();
         let (mut acc, l) = listen(&path);
         let bus = spawn(path.clone());
         let mut sub = bus.subscribe();
@@ -502,7 +505,7 @@ pub(in crate::ndms) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_bus_reconnect_on_demand() {
-        let path = sock_path();
+        let (_d, path) = sock_path();
         let bus = spawn(path.clone());
         let mut sub = bus.subscribe();
         // Стартовая попытка в отсутствующий сокет кончается сразу.
@@ -532,7 +535,7 @@ pub(in crate::ndms) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_bus_absent_socket_at_start_is_down() {
-        let path = sock_path();
+        let (_d, path) = sock_path();
         let _ = std::fs::remove_file(&path);
         let bus = spawn(path.clone());
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -548,7 +551,7 @@ pub(in crate::ndms) mod tests {
     // ndm, принимающий и сразу закрывающий, иначе дал бы цикл без пауз. Ровно 2 accept'а.
     #[tokio::test(start_paused = true)]
     async fn rci_bus_reconnect_without_progress_goes_down() {
-        let path = sock_path();
+        let (_d, path) = sock_path();
         let (mut acc, l) = listen(&path);
         let bus = spawn(path.clone());
         let mut sub = bus.subscribe();
@@ -568,7 +571,7 @@ pub(in crate::ndms) mod tests {
     #[tokio::test(start_paused = true)]
     async fn rci_bus_unparsable_frames_go_down() {
         const GARBAGE: &[u8] = &[0x00, 0x80, 0x00, 0x00, 0x00];
-        let path = sock_path();
+        let (_d, path) = sock_path();
         let (mut acc, l) = listen(&path);
         let bus = spawn(path.clone());
         let mut sub = bus.subscribe();

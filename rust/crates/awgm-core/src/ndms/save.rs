@@ -309,6 +309,7 @@ impl Saver {
 mod tests {
     use super::*;
     use crate::ndms::bus::tests::{listen, send_saved, sock_path, unlisten};
+    use crate::testutil::TmpDir;
     use crate::ndms::bus::{self, BusState};
     use crate::ndms::transport::tests::{read_req, resp};
     use crate::ndms::transport::{self, RciConfig, Stage};
@@ -389,20 +390,21 @@ mod tests {
         conn: UnixStream,
         path: PathBuf,
         listener: JoinHandle<()>,
+        _dir: TmpDir,
     }
 
     async fn up_bus() -> UpBus {
-        let path = sock_path();
+        let (dir, path) = sock_path();
         let (mut acc, listener) = listen(&path);
         let bus = bus::spawn(path.clone());
         let conn = within(acc.recv()).await.unwrap();
         within(bus.state().wait_for(|s| *s == BusState::Up)).await.unwrap();
-        UpBus { bus, conn, path, listener }
+        UpBus { bus, conn, path, listener, _dir: dir }
     }
 
     /// Шина без сокета: стартовая попытка и `reconnect()` отказывают — `Down`.
     async fn down_bus() -> Bus {
-        let path = sock_path();
+        let (_d, path) = sock_path();
         let _ = std::fs::remove_file(&path);
         bus::spawn(path)
     }
@@ -573,7 +575,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn rci_b11_flight_start_reconnects_bus() {
         let mut f = fake_rci(Reply::Ok).await;
-        let path = sock_path();
+        let (_d, path) = sock_path();
         let _ = std::fs::remove_file(&path);
         let bus = bus::spawn(path.clone());
         tokio::time::sleep(Duration::from_secs(1)).await;

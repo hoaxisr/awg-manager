@@ -385,22 +385,11 @@ fn take_lines(sf: &mut SpoolFile) -> Vec<Hook> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::TmpDir;
     use std::io::Write;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    fn tmp(name: &str) -> PathBuf {
-        static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let d = std::env::temp_dir().join(format!(
-            "awgm-hooks-{}-{}-{name}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
     fn ino(p: &Path) -> u64 {
         std::fs::metadata(p).unwrap().ino()
     }
@@ -461,8 +450,8 @@ mod tests {
 
     #[tokio::test]
     async fn rci_b13_empty_and_garbage_lines_skipped() {
-        let d = tmp("garbage");
-        let (r, mut rx) = spawn_reader(d.clone()).unwrap();
+        let d = TmpDir::new("garbage");
+        let (r, mut rx) = spawn_reader(d.to_path_buf()).unwrap();
         let f = d.join(SPOOL_FILE);
         let mut bytes = b"\n\ngarbage\ntype=bogus&id=Z\n\xff\xfe&=\n".to_vec();
         bytes.extend_from_slice(line("Good").as_bytes());
@@ -474,8 +463,8 @@ mod tests {
 
     #[tokio::test]
     async fn rci_b13_partial_line_buffered() {
-        let d = tmp("partial");
-        let (r, mut rx) = spawn_reader(d.clone()).unwrap();
+        let d = TmpDir::new("partial");
+        let (r, mut rx) = spawn_reader(d.to_path_buf()).unwrap();
         let f = d.join(SPOOL_FILE);
         let full = "type=ifipchanged&id=Wireguard3&system_name=nwg3&layer=ipv6&level=running&address=fe80::3%br0&t=7\n";
         let (a, b) = full.split_at(40);
@@ -500,8 +489,8 @@ mod tests {
 
     #[tokio::test]
     async fn rci_b13_rotation_keeps_lines_of_writer_on_old_fd() {
-        let d = tmp("rotate");
-        let (r, mut rx) = spawn_reader_with(d.clone(), 64).unwrap();
+        let d = TmpDir::new("rotate");
+        let (r, mut rx) = spawn_reader_with(d.to_path_buf(), 64).unwrap();
         let f = d.join(SPOOL_FILE);
         let old = d.join(format!("{SPOOL_FILE}.1"));
         let first_ino = ino(&f);
@@ -528,9 +517,9 @@ mod tests {
 
     #[tokio::test]
     async fn rci_b13_reader_starts_at_end() {
-        let d = tmp("end");
+        let d = TmpDir::new("end");
         append(&d.join(SPOOL_FILE), &line("Before"));
-        let (r, mut rx) = spawn_reader(d.clone()).unwrap();
+        let (r, mut rx) = spawn_reader(d.to_path_buf()).unwrap();
         append(&d.join(SPOOL_FILE), &line("After"));
         assert_eq!(recv(&mut rx).await.id, "After");
         silent(&mut rx).await;
@@ -539,8 +528,9 @@ mod tests {
 
     #[tokio::test]
     async fn rci_b13_stop_removes_spool_dir() {
-        let d = tmp("stop").join("hooks");
-        let (r, _rx) = spawn_reader(d.clone()).unwrap();
+        let t = TmpDir::new("stop");
+        let d = t.join("hooks");
+        let (r, _rx) = spawn_reader(d.to_path_buf()).unwrap();
         assert!(d.join(SPOOL_FILE).exists());
         r.stop().await;
         assert!(!d.exists());
@@ -573,7 +563,7 @@ mod tests {
 
     #[test]
     fn rci_b13_script_appends_only_when_dir_exists() {
-        let root = tmp("script");
+        let root = TmpDir::new("script");
         let spool_dir = root.join("run/hooks");
         let spool = spool_dir.join(SPOOL_FILE);
         let hook_dir = root.join("ifcreated.d");
@@ -609,7 +599,7 @@ mod tests {
 
     #[test]
     fn rci_b13_install_writes_four_scripts_0755() {
-        let ndm = tmp("install");
+        let ndm = TmpDir::new("install");
         let spool = Path::new("/var/run/awgm-core/hooks/ndm-hooks");
         let foreign = ndm.join("ifcreated.d/50-awg-manager.sh");
         std::fs::create_dir_all(foreign.parent().unwrap()).unwrap();
@@ -627,7 +617,7 @@ mod tests {
 
     #[test]
     fn rci_b13_install_idempotent() {
-        let ndm = tmp("idem");
+        let ndm = TmpDir::new("idem");
         let spool = Path::new("/var/run/awgm-core/hooks/ndm-hooks");
         install(&ndm, spool).unwrap();
         let inos: Vec<u64> = DIRS.iter().map(|d| ino(&ndm.join(d).join(SCRIPT_NAME))).collect();
@@ -643,7 +633,7 @@ mod tests {
 
     #[test]
     fn rci_b13_install_replaces_changed_content() {
-        let ndm = tmp("replace");
+        let ndm = TmpDir::new("replace");
         let spool = Path::new("/var/run/awgm-core/hooks/ndm-hooks");
         let p = ndm.join("iflayerchanged.d").join(SCRIPT_NAME);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
