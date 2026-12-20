@@ -74,6 +74,8 @@
 	}
 </script>
 
+<!-- requestClose обёрнут намеренно: прямая передача (`onclose={requestClose}`)
+     отдала бы аргумент обработчика (событие) в `then`, и его вызвали бы как функцию. -->
 {#snippet footer()}
 	{@render actions(() => requestClose())}
 {/snippet}
