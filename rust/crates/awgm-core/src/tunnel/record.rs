@@ -498,8 +498,10 @@ fn check(t: &Tunnel) -> Result<(), RecordError> {
     if let Some(k) = t.peer.persistent_keepalive.as_deref().filter(|k| !is_keepalive(k)) {
         return bad("persistentKeepalive N | A-B, 1…65535", k);
     }
-    if t.wan == WanRef::Iface(String::new()) {
-        return bad("wan: пустой id интерфейса", "");
+    if let WanRef::Iface(i) = &t.wan
+        && (i.is_empty() || i.trim() != i)
+    {
+        return bad("wan: id интерфейса пустой или с пробелами", i);
     }
     // NativeWG через другой туннель не ходит (Р26).
     if t.backend == Backend::NativeWg && matches!(t.wan, WanRef::Tunnel(_)) {
@@ -559,9 +561,11 @@ fn is_keepalive(s: &str) -> bool {
     }
 }
 
-/// Имя хоста LDH: метки 1…63 из `[A-Za-z0-9-]`, не с `-` по краям, всё ≤ 253.
+/// Имя хоста LDH: метки 1…63 из `[A-Za-z0-9-]`, не с `-` по краям, всё ≤ 253; последняя
+/// метка не из одних цифр (RFC 3696 §2: такое — испорченный IPv4, а не имя).
 fn is_hostname(s: &str) -> bool {
     s.len() <= 253
+        && !s.rsplit('.').next().is_some_and(|l| l.bytes().all(|c| c.is_ascii_digit()))
         && s.split('.').all(|l| {
             (1..=63).contains(&l.len())
                 && !l.starts_with('-')
@@ -880,6 +884,12 @@ mod tests {
             ("префикс /032", |c| c.interface.addresses = vec!["10.0.0.2/032".into()]),
             ("allowedIps /00", |c| c.peer.allowed_ips = vec!["0.0.0.0/00".into()]),
             ("пустой wan iface", |c| c.wan = WanRef::Iface(String::new())),
+            ("wan iface из пробелов", |c| c.wan = WanRef::Iface(" ".into())),
+            ("wan iface с пробелами", |c| c.wan = WanRef::Iface(" PPPoE0 ".into())),
+            ("числовая последняя метка", |c| c.peer.endpoint = "1.2.3:443".into()),
+            ("испорченный v4", |c| c.peer.endpoint = "999.1.1.1:443".into()),
+            ("v4 с ведущим нулём", |c| c.peer.endpoint = "01.2.3.4:443".into()),
+            ("число", |c| c.peer.endpoint = "123:443".into()),
         ];
         for (what, f) in bad {
             let mut c = new("x");
@@ -892,7 +902,7 @@ mod tests {
         c.peer.endpoint = "[2001:db8::1]:65535".into();
         c.peer.preshared_key = None;
         create(&mut CoreData::default(), id("t-aaaaaa"), c, 1).unwrap();
-        let ok = ["1.2.3.4:1", "vpn-1.Example.net:51820", "x:443", &format!("{}.b:443", "a".repeat(63))];
+        let ok = ["1.2.3.4:1", "vpn-1.Example.net:51820", "x:443", "1.2.3.example:443", "a.b2:443", &format!("{}.b:443", "a".repeat(63))];
         for ep in ok {
             let mut c = new("x");
             c.peer.endpoint = ep.to_owned();
