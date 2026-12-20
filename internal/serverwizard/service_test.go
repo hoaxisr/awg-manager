@@ -1268,3 +1268,45 @@ func TestWizardService_VerifyTelegramWANFirewallStates(t *testing.T) {
 		t.Fatalf("expected Unknown check to yield overall warning, got %q", repUnknown.OverallStatus)
 	}
 }
+
+// Apply отказывает в восстановлении: координатор — для любого плана, сервис —
+// только для плана, который его задевает. План при отказе не тратится.
+func TestWizardService_ApplyRefusesInRecovery(t *testing.T) {
+	xrayReq := WizardPlanRequest{Kind: "xray", PublicDomain: "vpn.example.com", Path: "/cdn-bridge/"}
+	cases := []struct {
+		name   string
+		set    func(*mockCoordinatorBridge, *mockXraySvcFull, *mockTgSvcFull)
+		refuse bool
+	}{
+		{"coordinator", func(c *mockCoordinatorBridge, _ *mockXraySvcFull, _ *mockTgSvcFull) { c.recoveryNeed = true }, true},
+		{"xray service", func(_ *mockCoordinatorBridge, x *mockXraySvcFull, _ *mockTgSvcFull) { x.st.RecoveryRequired = true }, true},
+		{"telegram does not block xray plan", func(_ *mockCoordinatorBridge, _ *mockXraySvcFull, tg *mockTgSvcFull) {
+			tg.st.RecoveryRequired = true
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, coord, xray, tg, _ := setupTestWizard(t)
+			ctx := context.Background()
+			rec, err := svc.Plan(ctx, "s", xrayReq)
+			if err != nil {
+				t.Fatalf("plan: %v", err)
+			}
+			tc.set(coord, xray, tg)
+			_, err = svc.Apply(ctx, "s", rec.PlanID)
+			if !tc.refuse {
+				if err != nil {
+					t.Fatalf("want apply to start, got %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrRecoveryRequired) {
+				t.Fatalf("want ErrRecoveryRequired, got %v", err)
+			}
+			coord.recoveryNeed, xray.st.RecoveryRequired = false, false
+			if _, err := svc.Apply(ctx, "s", rec.PlanID); err != nil {
+				t.Fatalf("plan must stay usable after refusal: %v", err)
+			}
+		})
+	}
+}
