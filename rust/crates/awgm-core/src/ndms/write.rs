@@ -98,7 +98,8 @@ pub(crate) async fn post_batch_checked(
 /// Строка журнала отправки (приёмка, задача 17): пути листьев через запятую, без значений —
 /// в телах ключи и пароли. Значение — только у булевых листьев (`…up=true`), у листа
 /// `interface` (id интерфейса лежит значением в формах маршрута и сервера имён) и у `parse`
-/// (текст команды; секретов в формах `parse` нет). Элементы массива — под путём массива.
+/// (текст команды) — если в нём нет `key`/`preshared`: сегодня секретов в формах `parse` нет,
+/// но форма с ключом не должна молча утечь в журнал. Элементы массива — под путём массива.
 pub(crate) fn post_line(cmds: &[Value]) -> String {
     let mut out = Vec::new();
     cmds.iter().for_each(|c| leaves(c, "", "", &mut out));
@@ -115,9 +116,14 @@ fn leaves(v: &Value, path: &str, key: &str, out: &mut Vec<String>) {
         }
         Value::Array(a) if !a.is_empty() => a.iter().for_each(|c| leaves(c, path, key, out)),
         Value::Bool(b) => out.push(format!("{path}={b}")),
-        Value::String(s) if key == "interface" || key == "parse" => out.push(format!("{path}={s}")),
+        Value::String(s) if key == "interface" || (key == "parse" && !secret_words(s)) => out.push(format!("{path}={s}")),
         _ => out.push(path.to_owned()),
     }
+}
+
+fn secret_words(s: &str) -> bool {
+    let s = s.to_ascii_lowercase();
+    s.contains("key") || s.contains("preshared")
 }
 
 /// Все `message` ответа на любой глубине — текст для `NotCreated` (у импорта — `status[]`

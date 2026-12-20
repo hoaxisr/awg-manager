@@ -129,6 +129,9 @@ impl Ifaces {
     /// Барьер списков (D-N1, tunnels B9): ждёт конца списка в полёте; пока жив `ListHold`,
     /// новый список не стартует, `snapshot`/`confirm` ждут. Нужен на время подмены
     /// устройства: список посреди неё увидел бы запись без устройства.
+    ///
+    /// Пока держишь `ListHold`, не звать `snapshot`/`confirm` (и `create` фасада): они ждут
+    /// список, который удержание не даёт начать, — взаимоблокировка.
     pub async fn hold_lists(&self) -> ListHold {
         let (reply, done) = oneshot::channel();
         let _ = self.cmds.send(Cmd::Hold(reply));
@@ -161,8 +164,12 @@ impl Drop for ListHold {
 struct State {
     map: Map,
     listed_at: Option<Instant>,
-    /// id → ответ резолвера (`None` — спрашивали, годного имени нет). Только id из списка.
+    /// id → имя ядра: ответ резолвера (`None` — спрашивали, годного имени нет) или имя из
+    /// хука. Только id из последнего списка и id, чьё имя хук принёс во время полёта.
     names: HashMap<String, Option<String>>,
+    /// id, чьё имя принёс хук во время текущего полёта: список, снятый до хука, их ещё не
+    /// видит — `listed` их имена не выбрасывает. Новый набор на каждый полёт.
+    hooked: HashSet<String>,
     /// Номер следующего полёта.
     next: u64,
     /// Номер последнего применённого списка (0 — ещё не было).
@@ -195,6 +202,7 @@ impl Default for State {
             waiters: Vec::new(),
             holds: 0,
             held: Vec::new(),
+            hooked: HashSet::new(),
         }
     }
 }
@@ -225,6 +233,9 @@ impl State {
             && let Some(name) = valid_kernel_name(&h.id, &h.system_name)
         {
             self.names.insert(h.id.clone(), Some(name.to_owned()));
+            if self.flying.is_some() {
+                self.hooked.insert(h.id.clone());
+            }
             self.edit(&h.id, |i| i.resolved = Some(name.to_owned()));
         }
         match h.kind {
@@ -292,6 +303,7 @@ impl State {
         self.next += 1;
         self.flying = Some(seq);
         self.gone = Gone::default();
+        self.hooked.clear();
         Some((seq, self.names.keys().cloned().collect(), self.gone.clone()))
     }
 
@@ -307,8 +319,10 @@ impl State {
             return;
         }
         let res = res.map(|Listed { at, mut map, names }| {
-            // Ушедший из списка id уходит и из памяти резолвера.
-            self.names.retain(|id, _| map.contains_key(id));
+            // Ушедший из списка id уходит и из памяти резолвера — кроме имён, принесённых хуком
+            // во время этого полёта: список снят до хука и записи ещё не видит.
+            let hooked = std::mem::take(&mut self.hooked);
+            self.names.retain(|id, _| map.contains_key(id) || hooked.contains(id));
             // Имя из хука, пришедшего во время полёта, ответ резолвера не затирает.
             for (id, n) in names.into_iter().flatten() {
                 self.names.entry(id).or_insert(n);
@@ -1143,7 +1157,8 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(gets(), 1, "вложенное удержание отпустило барьер");
         drop(hold);
-        snap.await.unwrap().unwrap();
+        let n = map_from_fixture(KN1810).len();
+        assert_eq!(snap.await.unwrap().unwrap(), n);
         assert_eq!(gets(), 2);
         // Удержание во время списка: ждёт его конца (резолвер нового id отвечает через 10 с).
         f.set_iface("Wireguard2", json!({}));
@@ -1157,8 +1172,37 @@ mod tests {
         while gets() < 3 {
             tokio::task::yield_now().await;
         }
-        let _h = ifs.hold_lists().await;
+        let _h = tokio::time::timeout(Duration::from_secs(60), ifs.hold_lists()).await.expect("удержание не дождалось конца списка");
         assert!(t.elapsed() >= Duration::from_secs(10), "удержание до конца списка: {:?}", t.elapsed());
-        assert!(list.is_finished() || list.await.is_ok());
+        assert_eq!(list.await.unwrap().unwrap(), n + 1, "список с Wireguard2");
+    }
+    // Имя из хука, пришедшего во время списка, переживает этот список (он снят до хука и
+    // записи ещё не видит). Мутация: `retain` только по карте списка → резолвер спрошен, красный.
+    #[tokio::test(start_paused = true)]
+    async fn rci_b17_hook_name_during_flight_survives_list() {
+        use crate::testutil::Reply;
+        let f = crate::testutil::FakeNdms::start(KN1810).await;
+        let d = TmpDir::new("ifaces");
+        let ifs = on_fake(&f, &d).await;
+        ifs.snapshot(Duration::MAX).await.unwrap();
+        // Полёт держит резолвер нового Wireguard3.
+        f.set_iface("Wireguard3", json!({}));
+        f.rule("Wireguard3", Reply::Delay(Duration::from_secs(10), Box::new(Reply::Ok)));
+        ifs.mark_dirty();
+        let list = tokio::spawn({
+            let ifs = ifs.clone();
+            async move { ifs.snapshot(Duration::MAX).await.map(|m| m.contains_key("Wireguard2")) }
+        });
+        while f.gets("/rci/show/interface") < 2 {
+            tokio::task::yield_now().await;
+        }
+        f.set_iface("Wireguard2", json!({}));
+        ifs.apply(with_name("Wireguard2", "nwg2"));
+        assert!(!list.await.unwrap().unwrap(), "список снят до записи");
+        let m = ifs.snapshot(Duration::MAX).await.unwrap();
+        assert_eq!(f.gets("/rci/show/interface"), 3);
+        assert!(!resolver_asked(&f, "Wireguard2"), "{:?}", f.posts());
+        std::fs::create_dir(d.join("nwg2")).unwrap();
+        assert_eq!(ifs.kernel_name(&m["Wireguard2"]).as_deref(), Some("nwg2"));
     }
 }

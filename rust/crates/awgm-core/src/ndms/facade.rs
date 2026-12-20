@@ -45,7 +45,7 @@ pub struct Created {
     kernel: String,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — P3 (создание туннеля)"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "P3: подключается в задаче 16"))]
 impl Created {
     pub fn id(&self) -> &str {
         &self.id
@@ -63,9 +63,10 @@ pub enum CreateError {
     /// Нет признака создания: ни одной команды больше — запись могла быть чужой (B6).
     #[error("ndms: запись не создана: {}", messages.join("; "))]
     NotCreated { messages: Vec<String> },
-    /// Создана, но не подтверждена (нет записи или устройства ядра) — уже снесена.
-    #[error("ndms: создание {id} не подтверждено")]
-    Unconfirmed { id: String },
+    /// Создана, но не подтверждена (нет записи или устройства ядра). `removed` — снос
+    /// принят NDMS; `false` — POST сноса упал или отвергнут (W в журнале): запись осталась.
+    #[error("ndms: создание {id} не подтверждено (снесена: {removed})")]
+    Unconfirmed { id: String, removed: bool },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -103,12 +104,19 @@ impl Ndms {
         warn_rejected(post_checked(&self.rci, body, tolerate).await)
     }
 
+    /// См. `Ifaces::hold_lists`: пока жив `ListHold`, не звать `create`/`import_wireguard`/
+    /// `snapshot`/`confirm` — они ждут список, который удержание не даёт начать (взаимоблокировка).
     pub async fn hold_lists(&self) -> ListHold {
         self.ifaces.hold_lists().await
     }
 
     /// Создание записи `name` (rci B6): фраза в ответе → хук `ifcreated` (имя ядра) не
     /// дольше `CREATE_CONFIRM` → иначе один полный список; не подтвердилась — снос.
+    ///
+    /// Не звать из задачи, читающей приёмник хуков: подтверждение ждёт хук, который насос
+    /// отдаст только через этот приёмник. Не отменять после POST (не класть в `select!`):
+    /// брошенный вызов оставит созданную запись без подтверждения и без сноса.
+    /// То же — у `import_wireguard`.
     pub async fn create(&self, name: &str) -> Result<Created, CreateError> {
         // До POST: хук может прийти раньше ответа.
         let hooks = self.watch_created(Some(name));
@@ -184,11 +192,16 @@ impl Ndms {
             return Ok(Created { id: name.to_owned(), kernel });
         }
         let hold = self.saver.hold_for_removal().await;
-        // Отказ NDMS уже в журнале (`warn_rejected`); сбой транспорта — здесь.
-        if let Err(e @ WriteError::Transport(_)) = self.remove(name, &hold).await {
-            crate::log::warn(format_args!("ndms: снос неподтверждённой {name}: {e}"));
-        }
-        Err(CreateError::Unconfirmed { id: name.to_owned() })
+        let removed = match self.remove(name, &hold).await {
+            Ok(_) => true,
+            // Отказ NDMS уже в журнале (`warn_rejected`).
+            Err(WriteError::Status { .. } | WriteError::Batch { .. }) => false,
+            Err(e) => {
+                crate::log::warn(format_args!("ndms: снос неподтверждённой {name}: {e}"));
+                false
+            }
+        };
+        Err(CreateError::Unconfirmed { id: name.to_owned(), removed })
     }
 }
 
@@ -259,6 +272,10 @@ pub struct Running {
 /// Приёмник хуков (Р23, потолок `HOOKS_CAP`): каждый хук — после применения к карте, в
 /// порядке spool (Q2). Полон — насос ждёт, строки остаются в файле spool. Брошен — насос
 /// ведёт карту дальше, наружу ничего.
+///
+/// Контракт потребителя: приёмник читает отдельная задача, которая сама не ждёт вызовов
+/// NDMS (`create`, `hold_lists`, `snapshot`…) — их она передаёт другим задачам. Медленный
+/// читатель останавливает и карту: насос, ждущий место в приёмнике, хуки не применяет.
 pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), StartError> {
     let rci = transport::spawn(cfg.rci);
     let bus = bus::spawn(cfg.bus_socket);
@@ -1022,7 +1039,7 @@ mod tests {
         c.f.rule("OpkgTun3", Reply::Created("OpkgTun3"));
         let t0 = tokio::time::Instant::now();
         match c.r.ndms.create("OpkgTun3").await {
-            Err(CreateError::Unconfirmed { id }) => assert_eq!(id, "OpkgTun3"),
+            Err(CreateError::Unconfirmed { id, removed }) => assert_eq!((id.as_str(), removed), ("OpkgTun3", true)),
             other => panic!("{other:?}"),
         }
         let gets = list_gets(&c.f);
@@ -1033,6 +1050,26 @@ mod tests {
         assert_eq!(cmds(&c.f), vec![json!({"interface":{"OpkgTun3":{}}}), json!({"interface":{"OpkgTun3":{"no":true}}})]);
         let later: Vec<Value> = c.f.requests()[done..].iter().map(|r| r.body.clone()).collect();
         assert_eq!(later, vec![save_body()], "после сноса — только сохранение");
+    }
+
+    // Снос отвергнут — `removed: false`, запись осталась: туннель обязан это сообщить.
+    // Мутация: `removed: true` безусловно → красный.
+    #[tokio::test(start_paused = true)]
+    async fn rci_b6_unconfirmed_removal_rejected_reports_not_removed() {
+        let c = chan().await;
+        c.f.rule("\"no\":true", Reply::Status("boom"));
+        c.f.rule("OpkgTun3", Reply::Created("OpkgTun3"));
+        match c.r.ndms.create("OpkgTun3").await {
+            Err(CreateError::Unconfirmed { id, removed }) => assert_eq!((id.as_str(), removed), ("OpkgTun3", false)),
+            other => panic!("{other:?}"),
+        }
+        c.f.clear_rules();
+        c.f.rule("\"no\":true", Reply::Transport);
+        c.f.rule("OpkgTun4", Reply::Created("OpkgTun4"));
+        match c.r.ndms.create("OpkgTun4").await {
+            Err(CreateError::Unconfirmed { removed, .. }) => assert!(!removed, "обрыв POST сноса"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[tokio::test]
@@ -1095,9 +1132,14 @@ mod tests {
         hk(HookKind::IfIpChanged, &format!("Filler{i}"), "")
     }
 
-    /// Насос успел разобрать всё, что может (inotify и spool — настоящие).
-    async fn settle() {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+    /// Ждать условия с потолком `within` (inotify и spool — настоящие, время не подменено).
+    async fn until(mut cond: impl AsyncFnMut() -> bool) {
+        within(async {
+            while !cond().await {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
     }
 
     async fn recv(rx: &mut mpsc::Receiver<Hook>) -> Hook {
@@ -1113,30 +1155,44 @@ mod tests {
         let mut c = chan_on(f).await;
         let hs: Vec<Hook> = hookcap(5..=34, None).into_iter().map(|(_, h)| h).collect();
         assert_eq!(hs.len(), 28);
-        assert_eq!((hs[17].layer.as_str(), hs[17].level.as_str()), ("conf", "disabled"), "строка 23");
-        // Заполнители перед захватом: насос встаёт у полного приёмника на строке 8 (после
-        // IfCreated строки 7) — список снимается до хуков 9.., и карта дальше чистая.
-        let pad = hooks::HOOKS_CAP - 3;
+        let line23 = hs.iter().position(|h| (h.layer.as_str(), h.level.as_str()) == ("conf", "disabled")).unwrap();
+        assert_eq!(line23, 17, "строка 23 захвата");
+        // Заполнители перед захватом: IfCreated (строка 7) — последний, что влезает в
+        // приёмник, — полный приёмник значит «IfCreated применён». Список снимается тогда, и
+        // хуки 9.. ложатся на чистую карту.
+        let created = hs.iter().position(|h| h.kind == HookKind::IfCreated).unwrap();
+        let pad = hooks::HOOKS_CAP - 1 - created;
+        // Сколько прочитать, чтобы насос применил строку 23 и ждал места, чтобы отдать её.
+        // Насос применил HOOKS_CAP + 1 + прочитанные; строка 23 — элемент pad + line23 + 1.
+        let reads = pad + line23 - hooks::HOOKS_CAP;
         c.sp.push_all(&(0..pad).map(filler).collect::<Vec<_>>());
         c.sp.push_all(&hs);
-        settle().await;
+        until(async || c.hooks.len() == hooks::HOOKS_CAP).await;
+        // Хук, применённый во время списка, метит карту снова (B14): список повторяется,
+        // пока snapshot не обойдётся без GET — тогда насос стоит, карта чистая.
+        let n = c.r.ndms.clone();
+        let f = &c.f;
+        until(async || {
+            let before = list_gets(f).len();
+            n.ifaces().snapshot(Duration::MAX).await.unwrap();
+            list_gets(f).len() == before
+        })
+        .await;
+        let base = list_gets(&c.f).len();
         let m = within(c.r.ndms.ifaces().snapshot(Duration::MAX)).await.unwrap();
         assert_eq!(m["Wireguard2"].conf, "running");
-        assert_eq!(list_gets(&c.f).len(), 1);
-        // 14 прочитанных — насос применил ещё 14: до строки 23 включительно, и ждёт отдать её.
-        for i in 0..14 {
+        for i in 0..reads {
             assert_eq!(recv(&mut c.hooks).await, filler(i));
         }
-        settle().await;
-        let m = within(c.r.ndms.ifaces().snapshot(Duration::MAX)).await.unwrap();
-        assert_eq!(list_gets(&c.f).len(), 1, "карта без нового списка");
-        assert_eq!(m["Wireguard2"].conf, "disabled", "хук 23 применён до выдачи");
+        // Мутация «отдать до apply»: строка 23 у насоса, но не применена — условие не наступит.
+        until(async || n.ifaces().snapshot(Duration::MAX).await.unwrap()["Wireguard2"].conf == "disabled").await;
+        assert_eq!(list_gets(&c.f).len(), base, "карта без нового списка");
         let mut got = Vec::new();
-        for _ in 14..pad + hs.len() {
+        for _ in reads..pad + hs.len() {
             got.push(recv(&mut c.hooks).await);
         }
         let (fill, ours): (Vec<Hook>, Vec<Hook>) = got.into_iter().partition(|h| h.id.starts_with("Filler"));
-        assert_eq!(fill, (14..pad).map(filler).collect::<Vec<_>>());
+        assert_eq!(fill, (reads..pad).map(filler).collect::<Vec<_>>());
         assert_eq!(ours, hs, "порядок spool");
     }
 
@@ -1147,9 +1203,16 @@ mod tests {
         let conf = |i: usize| Hook { layer: "conf".into(), level: format!("c{i}"), ..hk(HookKind::IfLayerChanged, "OpkgTun10", "opkgtun10") };
         let hs: Vec<Hook> = (1..=200).map(conf).collect();
         c.sp.push_all(&hs);
-        settle().await;
-        let m = within(c.r.ndms.ifaces().snapshot(Duration::MAX)).await.unwrap();
-        let applied: usize = m["OpkgTun10"].conf.trim_start_matches('c').parse().unwrap();
+        let n = c.r.ndms.clone();
+        let applied = async || -> usize {
+            let m = n.ifaces().snapshot(Duration::MAX).await.unwrap();
+            m["OpkgTun10"].conf.trim_start_matches('c').parse().unwrap_or(0)
+        };
+        until(async || c.hooks.len() >= hooks::HOOKS_CAP && applied().await > hooks::HOOKS_CAP).await;
+        // Отсутствие продвижения проверяется только окном: условия «насос больше не пойдёт»
+        // снаружи не видно. Без потолка 200 хуков разбираются за единицы мс.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let applied = applied().await;
         // Приёмник полон (HOOKS_CAP) + один у насоса; остальное — в канале читателя и в файле.
         assert!((hooks::HOOKS_CAP..=hooks::HOOKS_CAP + 1).contains(&applied), "применено {applied}");
         let mut got = Vec::new();
@@ -1183,6 +1246,7 @@ mod tests {
         n.write_batch(&[json!({"interface":{"Wireguard2":{"up":false}}}), json!({"parse":"interface Wireguard2 no ip global"})], tolerate_none)
             .await
             .unwrap();
+        n.write(&json!({"parse":"interface Wireguard2 wireguard peer AAA= preshared-key SECRETPSK"}), tolerate_none).await.unwrap();
         c.f.rule("import", Reply::Raw(r#"{"interface":{"wireguard":{"import":{"created":""}}}}"#));
         let conf = b"[Interface]\nPrivateKey = SECRETCONF\n";
         n.import_wireguard(conf, "s.conf").await.unwrap_err();
@@ -1195,6 +1259,7 @@ mod tests {
                 "I ndms: POST interface.Wireguard2.up=true",
                 "I ndms: POST ip.route.default=true,ip.route.interface=GigabitEthernet0/Vlan2",
                 "I ndms: POST interface.Wireguard2.up=false,parse=interface Wireguard2 no ip global",
+                "I ndms: POST parse",
                 "I ndms: POST interface.wireguard.import",
             ]
         );
