@@ -1,6 +1,7 @@
 export { default as FormToggle } from './FormToggle.svelte';
 export { default as Modal } from './Modal.svelte';
 export { default as ConfirmModal } from './ConfirmModal.svelte';
+export { default as EditorShell } from './EditorShell.svelte';
 export { default as SpeedGauge } from './SpeedGauge.svelte';
 export { default as StoreStatusBadge } from './StoreStatusBadge.svelte';
 export { default as Toggle } from './Toggle.svelte';

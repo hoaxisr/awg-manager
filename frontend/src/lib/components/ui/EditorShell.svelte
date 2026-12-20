@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick, type Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
-	import { ConfirmModal, Modal } from '$lib/components/ui';
+	import ConfirmModal from './ConfirmModal.svelte';
+	import Modal from './Modal.svelte';
 
 	interface Props {
 		title: string;
@@ -88,9 +89,9 @@
 
 <ConfirmModal
 	open={askDiscard}
-	title={m.freevpn_discard_title()}
-	message={m.freevpn_discard_message()}
-	confirmLabel={m.freevpn_discard_confirm()}
+	title={m.editor_discard_title()}
+	message={m.editor_discard_message()}
+	confirmLabel={m.editor_discard_confirm()}
 	cancelLabel={m.routing_page_stay()}
 	onConfirm={() => {
 		askDiscard = false;

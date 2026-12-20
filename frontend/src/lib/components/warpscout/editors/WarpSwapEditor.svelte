@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button, Dropdown, Toggle } from '$lib/components/ui';
+	import { Button, Dropdown, Toggle, EditorShell } from '$lib/components/ui';
 	import type { DropdownOption } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpHit } from '$lib/types/warpscout';
@@ -18,7 +18,6 @@
 		targetSelectable,
 		warpErrorMessage,
 	} from '../warpscoutUi';
-	import WarpEditorShell from './WarpEditorShell.svelte';
 
 	interface Props {
 		st: FreeVpnState;
@@ -88,7 +87,7 @@
 	}
 </script>
 
-<WarpEditorShell
+<EditorShell
 	title={m.warpscout_modal_swap_title()}
 	description={m.freevpn_drawer_desc_swap()}
 	{dirty}
@@ -149,7 +148,7 @@
 			{m.common_cancel()}
 		</Button>
 	{/snippet}
-</WarpEditorShell>
+</EditorShell>
 
 <style>
 	.editor-form {

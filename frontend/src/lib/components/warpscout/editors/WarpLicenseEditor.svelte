@@ -1,11 +1,10 @@
 <script lang="ts">
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button, Input } from '$lib/components/ui';
+	import { Button, Input, EditorShell } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpAccount } from '$lib/types/warpscout';
 	import { warpErrorMessage } from '../warpscoutUi';
-	import WarpEditorShell from './WarpEditorShell.svelte';
 
 	interface Props {
 		account: WarpAccount;
@@ -45,7 +44,7 @@
 	}
 </script>
 
-<WarpEditorShell
+<EditorShell
 	title={m.freevpn_acct_license_link()}
 	description={m.freevpn_drawer_desc_license()}
 	{dirty}
@@ -75,4 +74,4 @@
 		{/if}
 		<Button variant="ghost" disabled={busy} onclick={cancel}>{m.common_cancel()}</Button>
 	{/snippet}
-</WarpEditorShell>
+</EditorShell>

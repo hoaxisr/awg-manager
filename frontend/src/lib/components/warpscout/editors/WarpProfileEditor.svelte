@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Badge, Button, ConfirmModal } from '$lib/components/ui';
+	import { Badge, Button, ConfirmModal, EditorShell } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpProfile } from '$lib/types/warpscout';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
@@ -19,7 +19,6 @@
 		sectionEqual,
 		warpErrorMessage,
 	} from '../warpscoutUi';
-	import WarpEditorShell from './WarpEditorShell.svelte';
 
 	interface Props {
 		st: FreeVpnState;
@@ -115,7 +114,7 @@
 	}
 </script>
 
-<WarpEditorShell
+<EditorShell
 	title={isNew ? m.freevpn_profile_new_title() : m.freevpn_profile_title()}
 	description={m.freevpn_drawer_desc_profile()}
 	{dirty}
@@ -164,7 +163,7 @@
 		</Button>
 		<Button variant="ghost" disabled={st.saving} onclick={cancel}>{m.common_cancel()}</Button>
 	{/snippet}
-</WarpEditorShell>
+</EditorShell>
 
 <ConfirmModal
 	open={askResetStats}

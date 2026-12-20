@@ -2,12 +2,11 @@
 	import { untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button, Input } from '$lib/components/ui';
+	import { Button, Input, EditorShell } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpAccount, WarpTunnelRef } from '$lib/types/warpscout';
 	import WarpIpv4Notice from '../WarpIpv4Notice.svelte';
 	import { parseTunnelIpv4, warpErrorMessage } from '../warpscoutUi';
-	import WarpEditorShell from './WarpEditorShell.svelte';
 
 	interface Props {
 		account: WarpAccount;
@@ -47,7 +46,7 @@
 	}
 </script>
 
-<WarpEditorShell
+<EditorShell
 	title={m.freevpn_acct_change_address()}
 	description={m.freevpn_drawer_desc_address()}
 	{dirty}
@@ -83,7 +82,7 @@
 		</Button>
 		<Button variant="ghost" disabled={busy} onclick={cancel}>{m.common_cancel()}</Button>
 	{/snippet}
-</WarpEditorShell>
+</EditorShell>
 
 <style>
 	.editor-form {
