@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button } from '$lib/components/ui';
+	import { Button, Input, RadioGroup } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { XrayRealityState, XrayRealityTransport, XrayRealityDestCheck } from '$lib/types/xray';
 	import { CheckCircle2, AlertTriangle, ShieldCheck, RefreshCw } from 'lucide-svelte';
@@ -118,69 +118,62 @@
 	</div>
 
 	{#if showTransport}
-		<div class="rf-field">
-			<span class="rf-label">{m.servers_xray_reality_transport()}</span>
-			<div class="rf-seg">
-				<button type="button" class="rf-seg-btn" class:active={transport === 'tcp'} onclick={() => (transport = 'tcp')}>
-					<b>{m.servers_xray_reality_tcp_title()}</b>
-					<small>{m.servers_xray_reality_tcp_desc()}</small>
-				</button>
-				<button type="button" class="rf-seg-btn" class:active={transport === 'xhttp'} onclick={() => (transport = 'xhttp')}>
-					<b>XHTTP (stream-one)</b>
-					<small>{m.servers_xray_reality_xhttp_desc()}</small>
-				</button>
-			</div>
-		</div>
+		<RadioGroup
+			label={m.servers_xray_reality_transport()}
+			help="{m.servers_xray_reality_tcp_title()}: {m.servers_xray_reality_tcp_desc()} XHTTP (stream-one): {m.servers_xray_reality_xhttp_desc()}"
+			name="rf-transport"
+			value={transport}
+			options={[
+				{ value: 'tcp', label: m.servers_xray_reality_tcp_title() },
+				{ value: 'xhttp', label: 'XHTTP (stream-one)' },
+			]}
+			onchange={(v) => (transport = v)}
+		/>
 	{/if}
 
 	<div class="rf-row">
-		<label class="rf-field">
-			<span class="rf-label">{m.servers_xray_reality_port()}</span>
-			<input class="rf-input mono" type="number" min="1024" max="65535" bind:value={port} />
-			<span class="rf-hint">
-				{m.servers_xray_reality_port_hint({ free: (rs?.port_candidates ?? [2053, 2083, 2087, 2096]).slice(0, 6).join(', ') })}
-			</span>
-		</label>
+		<Input
+			type="number"
+			label={m.servers_xray_reality_port()}
+			help={m.servers_xray_reality_port_hint({ free: (rs?.port_candidates ?? [2053, 2083, 2087, 2096]).slice(0, 6).join(', ') })}
+			min="1024"
+			max="65535"
+			fullWidth
+			value={String(port)}
+			oninput={(v) => (port = Number(v))}
+		/>
 		{#if showPublicHost}
-			<label class="rf-field">
-				<span class="rf-label">{m.servers_xray_reality_public_host()}</span>
-				<input
-					class="rf-input mono"
-					class:rf-input-error={Boolean(cloudHostError || publicHostRequiredHint)}
+			<div class="rf-field">
+				<Input
+					label={m.servers_xray_reality_public_host()}
+					help={m.servers_xray_reality_public_host_hint()}
 					placeholder={net?.public_host || m.servers_xray_auto()}
+					spellcheck={false}
+					error={cloudHostError || publicHostRequiredHint || undefined}
+					fullWidth
 					bind:value={publicHost}
 				/>
-				{#if cloudHostError}
-					<div class="rf-error-box">
-						<AlertTriangle size={14} class="rf-error-icon" />
-						<div class="rf-error-body">
-							<span>{cloudHostError}</span>
-							{#if onswitchtovlessdomain}
-								<div>
-									<Button variant="primary" size="sm" onclick={onswitchtovlessdomain}>
-										{m.servers_ext_wiz_s2_switch_vless_domain()}
-									</Button>
-								</div>
-							{/if}
-						</div>
-					</div>
-				{:else if publicHostRequiredHint}
-					<div class="rf-error-box">
-						<AlertTriangle size={14} class="rf-error-icon" />
-						<div class="rf-error-body">
-							<span>{publicHostRequiredHint}</span>
-						</div>
+				{#if cloudHostError && onswitchtovlessdomain}
+					<div>
+						<Button variant="primary" size="sm" onclick={onswitchtovlessdomain}>
+							{m.servers_ext_wiz_s2_switch_vless_domain()}
+						</Button>
 					</div>
 				{/if}
-				<span class="rf-hint">{m.servers_xray_reality_public_host_hint()}</span>
-			</label>
+			</div>
 		{/if}
 	</div>
 
 	<div class="rf-field">
-		<span class="rf-label">{m.servers_xray_reality_dest()}</span>
 		<div class="rf-dest-row">
-			<input class="rf-input mono" value={dest} oninput={(e) => setDest(e.currentTarget.value)} />
+			<Input
+				label={m.servers_xray_reality_dest()}
+				help={m.servers_xray_reality_dest_hint()}
+				spellcheck={false}
+				fullWidth
+				value={dest}
+				oninput={setDest}
+			/>
 			<Button variant="secondary" size="sm" onclick={checkDest} disabled={destChecking || !dest.trim()}>
 				<ShieldCheck size={14} class="rf-btn-icon" />
 				{destChecking ? m.servers_xray_checking() : m.common_check()}
@@ -202,7 +195,6 @@
 				</button>
 			{/each}
 		</div>
-		<span class="rf-hint">{m.servers_xray_reality_dest_hint()}</span>
 		{#if destCheck}
 			<div class="rf-banner" class:ok={destCheck.ok} class:warn={!destCheck.ok}>
 				{#if destCheck.ok}
@@ -216,19 +208,19 @@
 		{/if}
 	</div>
 
-	<label class="rf-field">
-		<span class="rf-label">SNI (serverName)</span>
-		<input
-			class="rf-input mono"
+	<div class="rf-field">
+		<Input
+			label="SNI (serverName)"
+			help={m.servers_xray_reality_sni_hint()}
 			placeholder={sniRequired ? '' : destHost(dest)}
+			spellcheck={false}
+			fullWidth
 			bind:value={serverName}
 		/>
 		{#if sniRequired && !serverName.trim()}
 			<span class="field-callout-warn">{m.servers_xray_reality_sni_required_ip()}</span>
-		{:else}
-			<span class="rf-hint">{m.servers_xray_reality_sni_hint()}</span>
 		{/if}
-	</label>
+	</div>
 </div>
 
 <style>
@@ -249,109 +241,17 @@
 		gap: 12px;
 	}
 	@media (max-width: 640px) {
-		.rf-row,
-		.rf-seg {
+		.rf-row {
 			grid-template-columns: 1fr;
 		}
-	}
-	.rf-label {
-		font-size: 12px;
-		font-weight: 500;
-		color: var(--color-text-primary);
-	}
-	.rf-hint {
-		font-size: 11px;
-		color: var(--color-text-muted);
-		line-height: 1.4;
-	}
-	.rf-input {
-		width: 100%;
-		box-sizing: border-box;
-		background: var(--color-bg-secondary);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		color: var(--color-text-primary);
-		font-size: 13px;
-		padding: 7px 10px;
-		transition: border-color var(--t-fast) ease;
-	}
-	.rf-input:focus {
-		outline: none;
-		border-color: var(--color-accent);
-	}
-	.rf-input.rf-input-error {
-		border-color: var(--color-error-border);
-	}
-	.rf-input.rf-input-error:focus {
-		border-color: var(--color-error);
-	}
-	.rf-error-box {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-		margin-top: 2px;
-		padding: 8px 10px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--color-error-border);
-		background: var(--color-error-tint);
-		font-size: 12px;
-		line-height: 1.4;
-		color: var(--color-text-primary);
-	}
-	:global(.rf-error-icon) {
-		color: var(--color-error);
-		flex-shrink: 0;
-		margin-top: 2px;
-	}
-	.rf-error-body {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-		min-width: 0;
-		flex: 1;
 	}
 	.mono {
 		font-family: var(--font-mono);
 	}
-	.rf-seg {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 8px;
-	}
-	.rf-seg-btn {
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
-		text-align: left;
-		padding: 9px 11px;
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		background: var(--color-bg-secondary);
-		color: var(--color-text-primary);
-		cursor: pointer;
-		font-size: 12px;
-		transition: border-color var(--t-fast) ease, background var(--t-fast) ease;
-	}
-	.rf-seg-btn:hover {
-		border-color: var(--color-accent);
-	}
-	.rf-seg-btn b {
-		font-weight: 600;
-		color: var(--color-text-primary);
-	}
-	.rf-seg-btn small {
-		font-size: 11px;
-		color: var(--color-text-muted);
-		line-height: 1.35;
-	}
-	.rf-seg-btn.active {
-		border-color: var(--color-accent);
-		background: var(--color-accent-tint);
-	}
 	.rf-dest-row {
 		display: flex;
 		gap: 8px;
-		align-items: center;
+		align-items: flex-end;
 	}
 	.rf-dest-row :global(.rf-btn-icon) {
 		flex-shrink: 0;

@@ -2,6 +2,7 @@
 	// Шаг 5 мастера внешнего доступа: сводка перед применением, ход применения
 	// и результат с данными подключения.
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { Input } from '$lib/components/ui';
 	import type {
 		EgressOption,
 		JobStatusResponse,
@@ -294,19 +295,13 @@
 		{#if wantXray}
 			{#if draft.existingClientCount === 0}
 				<div class="first-device-box">
-					<label class="field-label" for="wiz-first-device">
-						{m.servers_ext_wiz_s5_first_device()}
-					</label>
-					<input
-						id="wiz-first-device"
-						type="text"
-						class="text-input"
+					<Input
+						label={m.servers_ext_wiz_s5_first_device()}
+						help={m.servers_ext_wiz_s5_first_device_hint()}
+						fullWidth
 						bind:value={draft.clientRemark}
 						placeholder={m.servers_ext_wiz_my_phone()}
 					/>
-					<span class="field-hint">
-						{m.servers_ext_wiz_s5_first_device_hint()}
-					</span>
 				</div>
 			{:else}
 				<div class="preserve-note">

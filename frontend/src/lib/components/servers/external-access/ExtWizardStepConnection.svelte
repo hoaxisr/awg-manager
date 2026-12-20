@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Шаг 2 мастера внешнего доступа: как устройства подключаются к роутеру.
 	import { m, uiText } from '$lib/i18n';
-	import { Button } from '$lib/components/ui';
+	import { Button, Toggle } from '$lib/components/ui';
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 	import type { XrayRealityState } from '$lib/types/xray';
 	import type { ExternalAccessWizardDraft } from './externalAccessModel';
@@ -74,7 +74,7 @@
 
 		<div class="origin-box">
 			<div class="question-header-row">
-				<span class="field-label">{m.servers_ext_wiz_s2_q_tg_white_ip()}</span>
+				<span class="step-label">{m.servers_ext_wiz_s2_q_tg_white_ip()}</span>
 				<Button
 					variant="secondary"
 					size="sm"
@@ -112,10 +112,7 @@
 									{m.servers_ext_wiz_s2_tg_switch_web()}
 								</Button>
 							</div>
-							<label class="checkbox-row">
-								<input type="checkbox" bind:checked={draft.confirmDirectBehindNAT} />
-								<span>{m.servers_ext_wiz_s2_confirm_behind_nat()}</span>
-							</label>
+							<Toggle size="sm" label={m.servers_ext_wiz_s2_confirm_behind_nat()} checked={draft.confirmDirectBehindNAT} onchange={(on) => (draft.confirmDirectBehindNAT = on)} />
 						</div>
 					{/if}
 				{:else if keendnsInfo?.wan_ip}
@@ -135,10 +132,7 @@
 									{m.servers_ext_wiz_s2_tg_switch_web()}
 								</Button>
 							</div>
-							<label class="checkbox-row">
-								<input type="checkbox" bind:checked={draft.confirmDirectBehindNAT} />
-								<span>{m.servers_ext_wiz_s2_confirm_behind_nat()}</span>
-							</label>
+							<Toggle size="sm" label={m.servers_ext_wiz_s2_confirm_behind_nat()} checked={draft.confirmDirectBehindNAT} onchange={(on) => (draft.confirmDirectBehindNAT = on)} />
 						</div>
 					{/if}
 				{:else if grayIPDetected}
@@ -152,10 +146,7 @@
 								{m.servers_ext_wiz_s2_tg_switch_web()}
 							</Button>
 						</div>
-						<label class="checkbox-row">
-							<input type="checkbox" bind:checked={draft.confirmDirectBehindNAT} />
-							<span>{m.servers_ext_wiz_s2_confirm_behind_nat()}</span>
-						</label>
+						<Toggle size="sm" label={m.servers_ext_wiz_s2_confirm_behind_nat()} checked={draft.confirmDirectBehindNAT} onchange={(on) => (draft.confirmDirectBehindNAT = on)} />
 					</div>
 				{:else}
 					<AlertTriangle size={15} class="icon-warning-soft" />
@@ -206,7 +197,7 @@
 		{/if}
 
 		<div class="field-block">
-			<span class="field-label">{m.servers_ext_wiz_s2_q_way()}</span>
+			<span class="step-label">{m.servers_ext_wiz_s2_q_way()}</span>
 			<div class="cards-grid cols-2">
 				<button
 					type="button"
@@ -272,7 +263,7 @@
 		{#if isRealityOnly}
 			<div class="origin-box">
 				<div class="question-header-row">
-					<span class="field-label">{m.servers_ext_wiz_s2_q_reality_ip()}</span>
+					<span class="step-label">{m.servers_ext_wiz_s2_q_reality_ip()}</span>
 					<Button
 						variant="secondary"
 						size="sm"
@@ -305,10 +296,7 @@
 									</Button>
 								</div>
 							{/if}
-							<label class="checkbox-row">
-								<input type="checkbox" bind:checked={draft.confirmDirectBehindNAT} />
-								<span>{m.servers_ext_wiz_s2_reality_confirm_behind_nat()}</span>
-							</label>
+							<Toggle size="sm" label={m.servers_ext_wiz_s2_reality_confirm_behind_nat()} checked={draft.confirmDirectBehindNAT} onchange={(on) => (draft.confirmDirectBehindNAT = on)} />
 						</div>
 					{:else}
 						<AlertTriangle size={15} class="icon-warning-soft" />
@@ -319,7 +307,7 @@
 		{:else}
 		<div class="field-block" style="margin-top: 4px;">
 			<div class="question-header-row">
-				<span class="field-label">{m.servers_ext_wiz_s2_q_ip_type()}</span>
+				<span class="step-label">{m.servers_ext_wiz_s2_q_ip_type()}</span>
 				<Button
 					variant="secondary"
 					size="sm"
@@ -389,10 +377,7 @@
 								{m.servers_ext_wiz_s2_switch_private_ip()}
 							</Button>
 						</div>
-						<label class="checkbox-row">
-							<input type="checkbox" bind:checked={draft.confirmDirectBehindNAT} />
-							<span>{m.servers_ext_wiz_s2_public_ip_confirm_behind_nat()}</span>
-						</label>
+						<Toggle size="sm" label={m.servers_ext_wiz_s2_public_ip_confirm_behind_nat()} checked={draft.confirmDirectBehindNAT} onchange={(on) => (draft.confirmDirectBehindNAT = on)} />
 					</div>
 				</div>
 			{/if}
@@ -454,12 +439,13 @@
 
 		{#if wantXray}
 			<div class="reality-opt-box" class:selected={realityMode === 'also'}>
-				<label class="reality-opt-toggle">
-					<input
-						type="checkbox"
+				<div class="reality-opt-toggle">
+					<Toggle
+						size="sm"
+						ariaLabel={m.servers_ext_wiz_s2_reality_also()}
 						checked={realityMode === 'also'}
-						onchange={(e) => {
-							realityMode = e.currentTarget.checked ? 'also' : 'off';
+						onchange={(on) => {
+							realityMode = on ? 'also' : 'off';
 							draft.confirmDirectBehindNAT = false;
 						}}
 					/>
@@ -477,7 +463,7 @@
 							{draft.connectionWay === 'external_https' ? m.servers_ext_wiz_s2_reality_also_ext({ port: realityPort }) : m.servers_ext_wiz_s2_reality_also_direct({ port: realityPort })}
 						</div>
 					</div>
-				</label>
+				</div>
 				{#if realityMode === 'also' && grayIPDetected && !realityWhiteIP}
 					<div class="reality-opt-warn">
 						<div class="scheme-warn-note">
@@ -485,10 +471,7 @@
 							<span>{m.servers_ext_wiz_s2_reality_also_cgnat_note()}</span>
 						</div>
 						{#if draft.originType !== 'public_address'}
-							<label class="checkbox-row">
-								<input type="checkbox" bind:checked={draft.confirmDirectBehindNAT} />
-								<span>{m.servers_ext_wiz_s2_reality_confirm_behind_nat()}</span>
-							</label>
+							<Toggle size="sm" label={m.servers_ext_wiz_s2_reality_confirm_behind_nat()} checked={draft.confirmDirectBehindNAT} onchange={(on) => (draft.confirmDirectBehindNAT = on)} />
 						{/if}
 					</div>
 				{/if}
@@ -656,16 +639,6 @@
 		display: flex;
 		align-items: flex-start;
 		gap: 10px;
-		cursor: pointer;
-	}
-
-	.reality-opt-toggle > input[type='checkbox'] {
-		margin-top: 2px;
-		width: 16px;
-		height: 16px;
-		accent-color: var(--color-accent);
-		cursor: pointer;
-		flex-shrink: 0;
 	}
 
 	.reality-opt-warn {

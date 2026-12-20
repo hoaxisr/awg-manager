@@ -352,7 +352,7 @@ describe('VlessEndpointEditor: Reality', () => {
 	it('проверка сайта-маскировки — checkXrayRealityDest', async () => {
 		api.checkXrayRealityDest.mockResolvedValue({ dest: 'www.microsoft.com:443', ok: true, tls13: true, h2: true, x25519: true, latency_ms: 12, server_name: '' });
 		mount(REALITY);
-		await fireEvent.click(within(destInput().parentElement!).getByRole('button', { name: m.common_check() }));
+		await fireEvent.click(within(destInput().closest('.rf-dest-row') as HTMLElement).getByRole('button', { name: m.common_check() }));
 		await waitFor(() => expect(api.checkXrayRealityDest).toHaveBeenCalledWith('www.microsoft.com:443', 'www.microsoft.com'));
 	});
 

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { WizardKind, RevealCredentials } from '$lib/types/serverWizard';
 	import { m } from '$lib/i18n';
-	import { Button } from '$lib/components/ui';
+	import { Button, Input } from '$lib/components/ui';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { notifications } from '$lib/stores/notifications';
 	import { renderCrispQrDataUrl } from '$lib/utils/qrSvg';
@@ -119,13 +119,8 @@
 				<div class="details-panel">
 					{#if creds.direct_link}
 						<div class="form-group">
-							<span class="field-label">{m.servers_wizard_result_mtproxy_link()}</span>
 							<div class="copy-input-row">
-								<input
-									readonly
-									value={creds.direct_link}
-									class="field-input mono"
-								/>
+								<Input readonly label={m.servers_wizard_result_mtproxy_link()} value={creds.direct_link} fullWidth />
 								<Button size="sm" variant="secondary" ariaLabel={m.common_copy()} onclick={() => copy(creds.direct_link!, 'direct')}>
 									{#if copiedKey === 'direct'}
 										<Check size={14} class="text-success" />
@@ -139,13 +134,8 @@
 
 					{#if creds.web_link}
 						<div class="form-group">
-							<span class="field-label">{m.servers_wizard_result_web_link()}</span>
 							<div class="copy-input-row">
-								<input
-									readonly
-									value={creds.web_link}
-									class="field-input mono"
-								/>
+								<Input readonly label={m.servers_wizard_result_web_link()} value={creds.web_link} fullWidth />
 								<Button size="sm" variant="secondary" ariaLabel={m.common_copy()} onclick={() => copy(creds.web_link!, 'web')}>
 									{#if copiedKey === 'web'}
 										<Check size={14} class="text-success" />
@@ -238,13 +228,8 @@
 							{/if}
 						</div>
 						<div class="details-panel">
-							<span class="field-label">{m.servers_wizard_result_vless_link()}</span>
 							<div class="copy-input-row">
-								<input
-									readonly
-									value={creds.vless_url}
-									class="field-input mono"
-								/>
+								<Input readonly label={m.servers_wizard_result_vless_link()} value={creds.vless_url} fullWidth />
 								<Button size="sm" variant="secondary" ariaLabel={m.common_copy()} onclick={() => copy(creds.vless_url!, 'vless')}>
 									{#if copiedKey === 'vless'}
 										<Check size={14} class="text-success" />
@@ -391,33 +376,10 @@
 		gap: 0.375rem;
 	}
 
-	.field-label {
-		font-size: 0.75rem;
-		font-weight: 600;
-		color: var(--color-text-secondary);
-	}
-
 	.copy-input-row {
 		display: flex;
 		gap: 0.375rem;
-		align-items: center;
-	}
-
-	.field-input {
-		flex: 1;
-		min-width: 0;
-		height: 28px;
-		background: var(--color-bg-primary);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		color: var(--color-text-primary);
-		font-size: 0.75rem;
-		padding: 0 0.625rem;
-		line-height: 1.4;
-	}
-
-	.field-input.mono {
-		font-family: var(--font-mono);
+		align-items: flex-end;
 	}
 
 	.params-box {

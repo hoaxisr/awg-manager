@@ -1456,7 +1456,8 @@
 		min-width: 0;
 	}
 
-	:where(.ext-wizard) :global(.field-label) {
+	/* Подпись вопроса шага; не .field-label — так зовётся плавающая подпись ui/Input. */
+	:where(.ext-wizard) :global(.step-label) {
 		font-size: 12.5px;
 		font-weight: 500;
 		color: var(--color-text-primary);
@@ -1464,57 +1465,8 @@
 		line-height: 1.35;
 	}
 
-	:where(.ext-wizard) :global(.field-hint) {
-		font-size: 11px;
-		color: var(--color-text-muted);
-		line-height: 1.4;
-	}
-
-	/* Поля шагов — как поле роутера (ui/Input): белое, рамка 1px, радиус 3px, высота 40px. */
-	:where(.ext-wizard) :global(.text-input),
-	:where(.ext-wizard) :global(.select-input) {
-		box-sizing: border-box;
-		height: 40px;
-		padding: 0 12px;
-		border-radius: 3px;
-		border: 1px solid var(--ndwu-color-gray-20);
-		background: var(--ndwu-color-gray-0);
-		color: var(--ndwu-color-gray-80);
-		font-size: 14px;
-		transition: border-color var(--t-fast) ease;
-	}
-
-	:where(.ext-wizard) :global(.text-input:hover:not(:disabled):not(:focus)),
-	:where(.ext-wizard) :global(.select-input:hover:not(:disabled):not(:focus)) {
-		border-color: var(--ndwu-color-brand-30);
-	}
-
-	:where(.ext-wizard) :global(.text-input:focus),
-	:where(.ext-wizard) :global(.select-input:focus) {
-		outline: none;
-		border-color: var(--ndwu-color-brand-50);
-	}
-
 	:where(.ext-wizard) :global(.mono) {
 		font-family: var(--font-mono);
-	}
-
-	:where(.ext-wizard) :global(.checkbox-row) {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-		font-size: 12px;
-		line-height: 1.4;
-		margin-bottom: 0;
-		color: var(--color-text-secondary);
-		cursor: pointer;
-	}
-
-	:where(.ext-wizard) :global(.checkbox-row input[type='checkbox']) {
-		margin-top: 2px;
-		flex-shrink: 0;
-		accent-color: var(--color-accent);
-		cursor: pointer;
 	}
 
 	:where(.ext-wizard) :global(.advanced-toggle) {

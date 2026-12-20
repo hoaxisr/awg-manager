@@ -106,7 +106,7 @@
 
 			{#if xrayEgressCategory === 'tunnel'}
 				<div class="tunnel-picker-box">
-					<span class="field-label">{m.servers_ext_wiz_s4_pick_vless()}</span>
+					<span class="step-label">{m.servers_ext_wiz_s4_pick_vless()}</span>
 					{#if xrayTunnelOptions.length === 0}
 						<div class="empty-tunnels-note">
 							{m.servers_ext_wiz_s4_no_tunnels_vless()}
@@ -201,7 +201,7 @@
 
 			{#if tgEgressCategory === 'tunnel'}
 				<div class="tunnel-picker-box">
-					<span class="field-label">{m.servers_ext_wiz_s4_pick_tg()}</span>
+					<span class="step-label">{m.servers_ext_wiz_s4_pick_tg()}</span>
 					{#if tgTunnelOptions.length === 0}
 						<div class="empty-tunnels-note">
 							{m.servers_ext_wiz_s4_no_tunnels_tg()}
