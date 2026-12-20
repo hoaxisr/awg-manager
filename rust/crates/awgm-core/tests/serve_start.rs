@@ -74,6 +74,5 @@ fn serve_refuses_corrupt_core_json() {
 fn serve_refuses_foreign_schema() {
     let (err, core) = refused("schema", br#"{"schema": 99}"#);
     assert!(err.contains(&core.display().to_string()), "{err}");
-    assert!(err.contains("99"), "{err}");
-    assert!(err.contains("ожидалась 1"), "{err}");
+    assert!(err.contains("schema 99, ожидалась schema 1"), "{err}");
 }

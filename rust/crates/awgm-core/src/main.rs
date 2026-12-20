@@ -5,11 +5,13 @@ mod store;
 #[cfg(test)]
 mod testutil;
 
+use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use data::{CORE_SCHEMA, CoreData};
 use ndms::facade::{self, NdmsConfig};
@@ -17,6 +19,7 @@ use ndms::firmware::{self, COMPONENTS_XML};
 use ndms::token::SysNdmc;
 use ndms::transport::RciConfig;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::oneshot;
 
 /// Версия выпуска из файла VERSION (через build.rs или AWGM_VERSION сборщика).
 pub(crate) const VERSION: &str = env!("AWGM_VERSION");
@@ -77,6 +80,23 @@ fn main() -> ExitCode {
     }
 }
 
+/// Срок дренажа HTTP после сигнала: долгое соединение (будущий SSE) не должно съесть время
+/// сохранения. Остановка целиком: HTTP_DRAIN_BOUND 10 с + SHUTDOWN_FLUSH_BOUND 60 с = 70 с <
+/// STOP_WAIT 90 с init-скрипта (Go 2.x, entware/files/etc/init.d/S99awg-manager), после
+/// которого SIGKILL: сохранение успевает закончиться или упасть по своей границе.
+const HTTP_DRAIN_BOUND: Duration = Duration::from_secs(10);
+
+/// `fut` до конца, но после `fired` — не дольше `bound`; `None` — граница вышла.
+async fn bounded_after<F: Future>(fut: F, fired: oneshot::Receiver<()>, bound: Duration) -> Option<F::Output> {
+    tokio::pin!(fut);
+    tokio::select! {
+        r = &mut fut => return Some(r),
+        // Отправитель брошен без сигнала — только вместе с концом `fut`: ниже он сразу готов.
+        _ = fired => {}
+    }
+    tokio::time::timeout(bound, fut).await.ok()
+}
+
 async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let rci_addr = a.rci.map(|v| v.parse::<SocketAddr>().map_err(|e| format!("--rci {v}: {e}"))).transpose()?;
     // Чтение core.json и components.xml — блокирующее, но до того, как рантайм занят
@@ -104,15 +124,63 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     // Порт — до канала: занятый порт не должен ставить скрипты хуков и трогать NDMS.
     let l = tokio::net::TcpListener::bind(a.listen).await.map_err(|e| format!("listen {}: {e}", a.listen))?;
     let running = facade::start(NdmsConfig { rci, ..NdmsConfig::router() }).await.map_err(|e| e.to_string())?;
-    let served = axum::serve(l, http::router())
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = int.recv() => {}
-            }
-        })
+    let (fired_tx, fired) = oneshot::channel();
+    let server = axum::serve(l, http::router()).with_graceful_shutdown(async move {
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = int.recv() => {}
+        }
+        let _ = fired_tx.send(());
+    });
+    let served = match bounded_after(server.into_future(), fired, HTTP_DRAIN_BOUND).await {
+        Some(r) => r.map_err(|e| format!("serve {}: {e}", a.listen)),
+        None => {
+            eprintln!("остановка: HTTP-соединения не закрылись за {HTTP_DRAIN_BOUND:?} — сохранение их не ждёт");
+            Ok(())
+        }
+    };
+    // Причину (граница или отказ полёта) уже напечатали фасад и координатор сохранения —
+    // здесь только итог для кода выхода, без повтора текста.
+    let saved = running
+        .shutdown()
         .await
-        .map_err(|e| format!("serve {}: {e}", a.listen));
-    let saved = running.shutdown().await.map_err(|e| e.to_string());
+        .map_err(|_| "остановка: конфигурация NDMS могла не попасть во флеш (причина — выше)".to_owned());
     served.and(saved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::Instant;
+
+    // Мутация: без границы после сигнала → внешний timeout, красный.
+    #[tokio::test(start_paused = true)]
+    async fn serve_drain_bounded_after_signal() {
+        let (tx, fired) = oneshot::channel();
+        tx.send(()).unwrap();
+        let t = Instant::now();
+        let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, bounded_after(std::future::pending::<()>(), fired, HTTP_DRAIN_BOUND))
+            .await
+            .expect("дренаж без границы");
+        assert_eq!(r, None);
+        assert_eq!(t.elapsed(), HTTP_DRAIN_BOUND);
+    }
+
+    // Без сигнала граница не действует: сервер работает сколько угодно.
+    #[tokio::test(start_paused = true)]
+    async fn serve_no_bound_before_signal() {
+        let (_tx, fired) = oneshot::channel::<()>();
+        let long = HTTP_DRAIN_BOUND * 10;
+        let r = bounded_after(tokio::time::sleep(long), fired, HTTP_DRAIN_BOUND).await;
+        assert_eq!(r, Some(()));
+    }
+
+    // Дренаж, закончившийся до границы, отдаёт итог сервера.
+    #[tokio::test(start_paused = true)]
+    async fn serve_drain_finishing_in_time_returns_result() {
+        let (tx, fired) = oneshot::channel();
+        tx.send(()).unwrap();
+        let r = bounded_after(async { tokio::time::sleep(HTTP_DRAIN_BOUND / 2).await; 7 }, fired, HTTP_DRAIN_BOUND).await;
+        assert_eq!(r, Some(7));
+    }
 }

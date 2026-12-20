@@ -15,7 +15,7 @@ pub enum StoreError {
     Io { path: PathBuf, source: std::io::Error },
     #[error("{}: строка {line}, колонка {column}: {msg}", path.display())]
     Parse { path: PathBuf, line: usize, column: usize, msg: String },
-    #[error("{}: schema {found:?}, ожидалась {want}", path.display())]
+    #[error("{}: {}, ожидалась schema {want}", path.display(), found.map_or("нет поля schema".to_owned(), |f| format!("schema {f}")))]
     Schema { path: PathBuf, found: Option<u32>, want: u32 },
 }
 
@@ -403,7 +403,9 @@ mod tests {
         let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema": 2}"#).unwrap();
         let r = load::<Counter>(p.clone(), 1);
-        assert!(matches!(r, Err(StoreError::Schema { found: Some(2), want: 1, .. })), "{:?}", r.err());
+        let e = r.err().unwrap();
+        assert!(matches!(e, StoreError::Schema { found: Some(2), want: 1, .. }), "{e:?}");
+        assert!(e.to_string().ends_with(": schema 2, ожидалась schema 1"), "{e}");
         assert_eq!(std::fs::read(&p).unwrap(), br#"{"schema": 2}"#);
     }
 
@@ -413,7 +415,9 @@ mod tests {
         let p = d.join("core.json");
         std::fs::write(&p, b"{}").unwrap();
         let r = load::<Counter>(p.clone(), 1);
-        assert!(matches!(r, Err(StoreError::Schema { found: None, want: 1, .. })), "{:?}", r.err());
+        let e = r.err().unwrap();
+        assert!(matches!(e, StoreError::Schema { found: None, want: 1, .. }), "{e:?}");
+        assert!(e.to_string().ends_with(": нет поля schema, ожидалась schema 1"), "{e}");
         assert_eq!(std::fs::read(&p).unwrap(), b"{}");
     }
 

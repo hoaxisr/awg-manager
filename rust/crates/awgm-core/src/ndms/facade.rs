@@ -55,7 +55,8 @@ impl Ndms {
 
 /// Заказ сохранения и «грязно» на любом исходе записи (rci B2, F1018): отказ NDMS,
 /// таймаут и обрыв (`Lost`) не значат «не применено». Через `Drop`, чтобы покрыть и
-/// отменённый вызов: брошенный future мог уже отправить POST.
+/// отменённый вызов: брошенный future мог уже отправить POST. Цена: запись, отменённая
+/// до отправки, тоже заказывает сохранение — одна запись флеша без изменений.
 struct Changed<'a>(&'a Ndms);
 
 impl Drop for Changed<'_> {
@@ -144,6 +145,7 @@ impl Running {
         let r = match tokio::time::timeout(SHUTDOWN_FLUSH_BOUND, self.ndms.saver.flush()).await {
             Ok(r) => r,
             Err(_) => {
+                // Печатается здесь и только здесь: `serve` сообщает лишь итог для кода выхода.
                 let e = SaveError(format!("остановка: сохранение не закончилось за {SHUTDOWN_FLUSH_BOUND:?}"));
                 eprintln!("{e}");
                 Err(e)
