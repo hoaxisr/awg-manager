@@ -267,7 +267,7 @@ async fn read_events(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::ndms) mod tests {
     use super::*;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -374,13 +374,13 @@ mod tests {
         assert!(e.to_string().contains("больше"), "{e:?}");
     }
 
-    fn sock_path() -> PathBuf {
+    pub(in crate::ndms) fn sock_path() -> PathBuf {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         std::env::temp_dir().join(format!("awgm-bus-{}-{}.sock", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)))
     }
 
     /// Фейк сокета шины: каждое принятое соединение уходит в канал (счётчик accept'ов).
-    fn listen(path: &Path) -> (mpsc::UnboundedReceiver<UnixStream>, JoinHandle<()>) {
+    pub(in crate::ndms) fn listen(path: &Path) -> (mpsc::UnboundedReceiver<UnixStream>, JoinHandle<()>) {
         let _ = std::fs::remove_file(path);
         let l = UnixListener::bind(path).unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
@@ -396,13 +396,13 @@ mod tests {
     }
 
     /// Слушателя нет: задача снята (сокет закрыт), файл удалён.
-    async fn unlisten(path: &Path, task: JoinHandle<()>) {
+    pub(in crate::ndms) async fn unlisten(path: &Path, task: JoinHandle<()>) {
         task.abort();
         let _ = task.await;
         let _ = std::fs::remove_file(path);
     }
 
-    async fn send_saved(c: &mut UnixStream, raise: &str) {
+    pub(in crate::ndms) async fn send_saved(c: &mut UnixStream, raise: &str) {
         let mut d = Vec::new();
         saved_doc(&mut d, raise);
         c.write_all(&d).await.unwrap();

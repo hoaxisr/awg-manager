@@ -1,0 +1,674 @@
+//! Сохранение конфигурации NDMS во флеш (rci B9, B11; ADR-0012). Правки склеиваются в
+//! одно сохранение; сохранение в полёте одно; конец полёта — событие `ConfigurationSaved`
+//! шины ndm, а не ответ POST. Пока полёт открыт, снос записи ждёт (D-N3).
+
+use serde_json::json;
+use std::time::Duration;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::{Instant, sleep_until};
+
+use super::bus::{Bus, BusState};
+use super::transport::Rci;
+use super::write::{post_checked, tolerate_none};
+
+/// Окно склейки: полёт — через 3 с после последнего заказа…
+pub const SAVE_WINDOW: Duration = Duration::from_secs(3);
+/// …но не позже 10 с от первого заказа окна.
+pub const SAVE_MAX_WAIT: Duration = Duration::from_secs(10);
+/// Потолок полёта при подключённой шине: событие потеряно — полёт закрывается с записью
+/// в журнал. Запись по стенду 4–10 с (К42), под нагрузкой событие +4,3–6,9 с от POST.
+pub const SAVE_EVENT_CAP: Duration = Duration::from_secs(30);
+/// Полёт без сигнала (шины нет, оборвалась, uptime не прочитан): верхняя граница
+/// записи по стенду (К42), считается от открытия полёта.
+pub const SAVE_FALLBACK: Duration = Duration::from_secs(10);
+/// Наше сохранение — не раньше 5 с после сноса записи: проход сохранения ≤~4 с после
+/// `removed` ловит недоразобранную запись (D-N3, dn3-round2-evidence §3). Сигнала
+/// «снятая запись разобрана» нет — это эвристика стенда.
+pub const SAVE_AFTER_REMOVAL: Duration = Duration::from_secs(5);
+/// Разрешение `/proc/uptime` (сотые): t0 усечён вниз до тика, POST лежит в
+/// [t0, t0+тик). Событие внутри тика может быть чужим сохранением, законченным до
+/// нашего POST, — полёт закрывает только raise ≥ t0+тик (F595 L2).
+pub const UPTIME_TICK: f64 = 0.01;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveStatus {
+    Idle,
+    Pending,
+    Saving,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("сохранение конфигурации: {0}")]
+pub struct SaveError(pub String);
+
+enum Cmd {
+    Request,
+    Hold(oneshot::Sender<()>),
+    Release,
+    Flush(oneshot::Sender<Result<(), SaveError>>),
+}
+
+/// Координатор сохранения. Состояние — у одной задачи-владельца; ручки шлют ей команды.
+#[derive(Clone)]
+pub struct Saver {
+    cmds: mpsc::UnboundedSender<Cmd>,
+    status: watch::Receiver<SaveStatus>,
+}
+
+/// Удержание сохранения на время сноса записи: пока живо, полёт не стартует; после
+/// `drop` — пауза `SAVE_AFTER_REMOVAL` до следующего сохранения.
+pub struct RemovalHold {
+    cmds: mpsc::UnboundedSender<Cmd>,
+}
+
+impl Drop for RemovalHold {
+    fn drop(&mut self) {
+        // Задача-владелец живёт, пока жив хоть один отправитель, — включая этот.
+        let _ = self.cmds.send(Cmd::Release);
+    }
+}
+
+/// uptime ядра из `/proc/uptime` (первое поле) — тот же домен часов, что `raise_time`
+/// шины. procfs — память ядра, не флеш: блокирующее чтение мгновенно.
+pub fn read_uptime() -> Option<f64> {
+    std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()
+}
+
+/// Заказы, ещё не покрытые полётом.
+struct Batch {
+    first: Instant,
+    last: Instant,
+    /// `flush()`: стартовать, не дожидаясь окна.
+    now: bool,
+}
+
+impl Batch {
+    fn due(&self) -> Instant {
+        if self.now { self.first } else { (self.last + SAVE_WINDOW).min(self.first + SAVE_MAX_WAIT) }
+    }
+}
+
+type Waiter = oneshot::Sender<Result<(), SaveError>>;
+
+/// Запускает задачу-владельца (нужен tokio-рантайм). Задача живёт, пока жив хоть один
+/// клон `Saver` или `RemovalHold`; заказ, не дождавшийся полёта к этому моменту,
+/// теряется — остановка обязана звать `flush()`.
+pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
+    let (cmds, mut rx) = mpsc::unbounded_channel();
+    let (status_tx, status) = watch::channel(SaveStatus::Idle);
+    tokio::spawn(async move {
+        let mut batch: Option<Batch> = None;
+        let mut holds = 0usize;
+        let mut quiet_until: Option<Instant> = None;
+        let mut flight = None;
+        // Ждут конца текущего полёта: flush без нового заказа и удержания.
+        let mut on_end: Vec<Waiter> = Vec::new();
+        let mut hold_waiters: Vec<oneshot::Sender<()>> = Vec::new();
+        // flush с заказом: ждут полёта, который этот заказ покроет.
+        let mut on_next: Vec<Waiter> = Vec::new();
+        loop {
+            let start_at = match &batch {
+                Some(b) if flight.is_none() && holds == 0 => Some(b.due().max(quiet_until.unwrap_or(b.first))),
+                _ => None,
+            };
+            if start_at.is_some_and(|at| at <= Instant::now()) {
+                // Полёт покрывает все заказы до своего POST.
+                batch = None;
+                on_end.append(&mut on_next);
+                status_tx.send_replace(SaveStatus::Saving);
+                flight = Some(Box::pin(fly(rci.clone(), bus.clone(), uptime)));
+                continue;
+            }
+            tokio::select! {
+                cmd = rx.recv() => match cmd {
+                    None => return,
+                    Some(Cmd::Request) => {
+                        let now = Instant::now();
+                        match batch.as_mut() {
+                            Some(b) => b.last = now,
+                            None => batch = Some(Batch { first: now, last: now, now: false }),
+                        }
+                        if flight.is_none() {
+                            status_tx.send_replace(SaveStatus::Pending);
+                        }
+                    }
+                    Some(Cmd::Hold(reply)) => {
+                        holds += 1;
+                        if flight.is_some() {
+                            hold_waiters.push(reply);
+                        } else {
+                            let _ = reply.send(());
+                        }
+                    }
+                    Some(Cmd::Release) => {
+                        holds = holds.saturating_sub(1);
+                        quiet_until = Some(Instant::now() + SAVE_AFTER_REMOVAL);
+                    }
+                    Some(Cmd::Flush(reply)) => match batch.as_mut() {
+                        Some(b) => {
+                            b.now = true;
+                            on_next.push(reply);
+                        }
+                        None if flight.is_some() => on_end.push(reply),
+                        // F982: правок нет — флеш не трогаем.
+                        None => { let _ = reply.send(Ok(())); }
+                    },
+                },
+                r = async {
+                    match flight.as_mut() {
+                        Some(f) => f.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    flight = None;
+                    let r = r.map_err(SaveError);
+                    status_tx.send_replace(match &r {
+                        Ok(()) if batch.is_some() => SaveStatus::Pending,
+                        Ok(()) => SaveStatus::Idle,
+                        Err(e) => {
+                            // Без повтора (ADR-0012): следующий заказ пробует снова.
+                            eprintln!("{e}");
+                            SaveStatus::Failed(e.0.clone())
+                        }
+                    });
+                    for w in on_end.drain(..) {
+                        let _ = w.send(r.clone());
+                    }
+                    for h in hold_waiters.drain(..) {
+                        let _ = h.send(());
+                    }
+                }
+                () = async {
+                    match start_at {
+                        Some(at) => sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
+            }
+        }
+    });
+    Saver { cmds, status }
+}
+
+/// Один полёт: POST сохранения и ожидание его конца. `Err` — текст отказа POST.
+async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Result<(), String> {
+    // Полёт — причина попытки подключения шины (ADR-0012). Верим ответу: `state()` мог
+    // ещё не дойти до подписчика.
+    let bus_up = bus.reconnect().await == BusState::Up;
+    // Подписка до POST: событие нашей записи не должно пройти мимо.
+    let mut events = bus.subscribe();
+    let mut state = bus.state();
+    let t0 = uptime();
+    let opened = Instant::now();
+    post_checked(&rci, &json!({"system":{"configuration":{"save":{}}}}), tolerate_none)
+        .await
+        .map_err(|e| e.to_string())?;
+    match t0 {
+        Some(t0) if bus_up => {
+            let cap = sleep_until(opened + SAVE_EVENT_CAP);
+            tokio::pin!(cap);
+            let down = state.wait_for(|s| *s == BusState::Down);
+            tokio::pin!(down);
+            loop {
+                tokio::select! {
+                    ev = events.recv() => match ev {
+                        Ok(e) if e.raise_time >= t0 + UPTIME_TICK => return Ok(()),
+                        // Сохранение, законченное до нашего POST.
+                        Ok(_) => {}
+                        // Отставание теряет события, возможно и наше, — дальше ждём потолок.
+                        Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => {
+                            eprintln!("сохранение: шина ndm остановлена — конец через {SAVE_FALLBACK:?} от открытия");
+                            break;
+                        }
+                    },
+                    _ = &mut down => {
+                        // Событие промежутка потеряно: ndm не досылает.
+                        eprintln!("сохранение: шина ndm отключилась во время полёта — конец через {SAVE_FALLBACK:?} от открытия");
+                        break;
+                    }
+                    () = &mut cap => {
+                        eprintln!("сохранение: ConfigurationSaved не пришло за {SAVE_EVENT_CAP:?} — считается законченным");
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        _ => eprintln!(
+            "сохранение: конец не виден (шина ndm {}, uptime {}) — конец через {SAVE_FALLBACK:?} от открытия",
+            if bus_up { "подключена" } else { "не подключена" },
+            if t0.is_some() { "прочитан" } else { "не прочитан" },
+        ),
+    }
+    sleep_until(opened + SAVE_FALLBACK).await;
+    Ok(())
+}
+
+impl Saver {
+    /// Заказ сохранения; не блокирует.
+    pub fn request(&self) {
+        let _ = self.cmds.send(Cmd::Request);
+    }
+
+    /// Ждёт конца текущего полёта; новый полёт не стартует, пока жив `RemovalHold`.
+    pub async fn hold_for_removal(&self) -> RemovalHold {
+        let (reply, done) = oneshot::channel();
+        let _ = self.cmds.send(Cmd::Hold(reply));
+        // Удержание создано до ожидания: отменённый вызов снимает его своим `drop`.
+        let hold = RemovalHold { cmds: self.cmds.clone() };
+        let _ = done.await;
+        hold
+    }
+
+    /// Для остановки: заказ есть — полёт сразу (без окна, но после удержаний и паузы
+    /// сноса) и его конец; заказа нет — конец текущего полёта или сразу `Ok`.
+    pub async fn flush(&self) -> Result<(), SaveError> {
+        let (reply, done) = oneshot::channel();
+        if self.cmds.send(Cmd::Flush(reply)).is_err() {
+            return Err(SaveError("координатор остановлен".to_owned()));
+        }
+        done.await.unwrap_or_else(|_| Err(SaveError("координатор остановлен".to_owned())))
+    }
+
+    pub fn status(&self) -> watch::Receiver<SaveStatus> {
+        self.status.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ndms::bus::tests::{listen, send_saved, sock_path, unlisten};
+    use crate::ndms::bus::{self, BusState};
+    use crate::ndms::transport::tests::{read_req, resp};
+    use crate::ndms::transport::{self, RciConfig};
+    use serde_json::Value;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::{TcpListener, UnixStream};
+    use tokio::task::JoinHandle;
+
+    /// uptime перед POST в тестах: события считаются от него.
+    const T0: f64 = 100.0;
+
+    fn up() -> Option<f64> {
+        Some(T0)
+    }
+
+    fn no_up() -> Option<f64> {
+        None
+    }
+
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Ok,
+        After(Duration),
+        StatusError,
+        Silent,
+    }
+
+    /// Ответ NDMS с отказом, вложенным в дерево (форма B1).
+    const SAVE_ERROR: &str =
+        r#"{"system":{"configuration":{"save":{"status":[{"status":"error","code":"1","message":"flash busy"}]}}}}"#;
+
+    /// Фейк RCI: каждый POST сохранения — момент приёма в канал; ответ задаёт `reply`.
+    struct FakeRci {
+        rci: Rci,
+        posts: mpsc::UnboundedReceiver<Instant>,
+        reply: Arc<Mutex<Reply>>,
+    }
+
+    async fn fake_rci(reply: Reply) -> FakeRci {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (tx, posts) = mpsc::unbounded_channel();
+        let reply = Arc::new(Mutex::new(reply));
+        let r = reply.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let (tx, r) = (tx.clone(), r.clone());
+                tokio::spawn(async move {
+                    while let Some((head, body)) = read_req(&mut s).await {
+                        assert!(head.starts_with("post /rci/ http/1.1"), "{head}");
+                        let body: Value = serde_json::from_slice(&body).unwrap();
+                        assert_eq!(body, json!({"system":{"configuration":{"save":{}}}}));
+                        let _ = tx.send(Instant::now());
+                        let mode = *r.lock().unwrap();
+                        let text = match mode {
+                            Reply::Ok => "{}",
+                            Reply::After(d) => {
+                                tokio::time::sleep(d).await;
+                                "{}"
+                            }
+                            Reply::StatusError => SAVE_ERROR,
+                            Reply::Silent => std::future::pending().await,
+                        };
+                        s.write_all(resp("200 OK", "", text).as_bytes()).await.unwrap();
+                    }
+                });
+            }
+        });
+        FakeRci { rci: transport::spawn(RciConfig { addr, ..RciConfig::router() }), posts, reply }
+    }
+
+    /// Шина с подключённым фейком ndm: `conn` — наш конец соединения шины.
+    struct UpBus {
+        bus: Bus,
+        conn: UnixStream,
+        path: PathBuf,
+        listener: JoinHandle<()>,
+    }
+
+    async fn up_bus() -> UpBus {
+        let path = sock_path();
+        let (mut acc, listener) = listen(&path);
+        let bus = bus::spawn(path.clone());
+        let conn = within(acc.recv()).await.unwrap();
+        within(bus.state().wait_for(|s| *s == BusState::Up)).await.unwrap();
+        UpBus { bus, conn, path, listener }
+    }
+
+    /// Шина без сокета: стартовая попытка и `reconnect()` отказывают — `Down`.
+    async fn down_bus() -> Bus {
+        let path = sock_path();
+        let _ = std::fs::remove_file(&path);
+        bus::spawn(path)
+    }
+
+    /// Ожидание с границей: на паузе время доходит до неё, только когда ждать больше
+    /// нечего, — неверная реализация даёт красный, а не зависший тест.
+    async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(120), f).await.expect("не дождались")
+    }
+
+    async fn status(s: &mut watch::Receiver<SaveStatus>, f: impl FnMut(&SaveStatus) -> bool) -> Instant {
+        within(s.wait_for(f)).await.unwrap();
+        Instant::now()
+    }
+
+    fn idle(s: &SaveStatus) -> bool {
+        *s == SaveStatus::Idle
+    }
+
+    fn failed(s: &SaveStatus) -> bool {
+        matches!(s, SaveStatus::Failed(_))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_coalesces_within_3s() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let start = Instant::now();
+        for i in 0..5 {
+            if i > 0 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            saver.request();
+        }
+        let at = within(f.posts.recv()).await.unwrap();
+        assert_eq!(at - start, Duration::from_secs(7));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(f.posts.try_recv().is_err(), "второй POST");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_max_wait_10s() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let start = Instant::now();
+        let s = saver.clone();
+        let ticker = tokio::spawn(async move {
+            loop {
+                s.request();
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+        let at = within(f.posts.recv()).await.unwrap();
+        assert_eq!(at - start, Duration::from_secs(10));
+        ticker.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_one_in_flight() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let mut b = up_bus().await;
+        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
+        saver.request();
+        let first = within(f.posts.recv()).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        saver.request();
+        // Окно второго заказа кончается на 4-й секунде полёта; полёт открыт до 5-й.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(f.posts.try_recv().is_err(), "второй POST во время полёта");
+        send_saved(&mut b.conn, "102").await;
+        // Конец первого полёта и старт второго — в один шаг (окно уже истекло).
+        let second = within(f.posts.recv()).await.unwrap();
+        assert_eq!(second - first, Duration::from_secs(5));
+        unlisten(&b.path, b.listener).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_ends_on_saved_event_not_post_reply() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let mut b = up_bus().await;
+        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
+        let mut st = saver.status();
+        saver.request();
+        let post = within(f.posts.recv()).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(*st.borrow(), SaveStatus::Saving);
+        send_saved(&mut b.conn, "104.5").await;
+        let end = status(&mut st, idle).await;
+        assert_eq!(end - post, Duration::from_secs(1));
+        unlisten(&b.path, b.listener).await;
+    }
+
+    // [мутация] Событие с raise в тике t0 — чужое сохранение, законченное до POST.
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_stale_event_does_not_close_flight() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let mut b = up_bus().await;
+        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
+        let mut st = saver.status();
+        saver.request();
+        let post = within(f.posts.recv()).await.unwrap();
+        send_saved(&mut b.conn, "100.005").await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(*st.borrow(), SaveStatus::Saving, "полёт закрыт чужим событием");
+        send_saved(&mut b.conn, "102").await;
+        let end = status(&mut st, idle).await;
+        assert_eq!(end - post, Duration::from_secs(2));
+        unlisten(&b.path, b.listener).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_cap_30s_without_event() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let b = up_bus().await;
+        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
+        let mut st = saver.status();
+        saver.request();
+        let post = within(f.posts.recv()).await.unwrap();
+        let end = status(&mut st, idle).await;
+        assert_eq!(end - post, SAVE_EVENT_CAP);
+        assert_eq!(*b.bus.state().borrow(), BusState::Up);
+        unlisten(&b.path, b.listener).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_no_bus_ends_10s_after_open() {
+        let mut f = fake_rci(Reply::After(Duration::from_secs(4))).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let mut st = saver.status();
+        saver.request();
+        let post = within(f.posts.recv()).await.unwrap();
+        let end = status(&mut st, idle).await;
+        assert_eq!(end - post, SAVE_FALLBACK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_no_uptime_ends_10s_after_open() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let mut b = up_bus().await;
+        let saver = spawn(f.rci.clone(), b.bus.clone(), no_up);
+        let mut st = saver.status();
+        saver.request();
+        let post = within(f.posts.recv()).await.unwrap();
+        // Без t0 событие не отличить от чужого — полёт им не закрывается.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        send_saved(&mut b.conn, "5000").await;
+        let end = status(&mut st, idle).await;
+        assert_eq!(end - post, SAVE_FALLBACK);
+        unlisten(&b.path, b.listener).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_bus_down_mid_flight_falls_back() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let b = up_bus().await;
+        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
+        let mut st = saver.status();
+        saver.request();
+        let post = within(f.posts.recv()).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        unlisten(&b.path, b.listener).await;
+        drop(b.conn);
+        within(b.bus.state().wait_for(|s| *s == BusState::Down)).await.unwrap();
+        let end = status(&mut st, idle).await;
+        assert_eq!(end - post, SAVE_FALLBACK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_flight_start_reconnects_bus() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let path = sock_path();
+        let _ = std::fs::remove_file(&path);
+        let bus = bus::spawn(path.clone());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(*bus.state().borrow(), BusState::Down);
+        let (mut acc, l) = listen(&path);
+        let saver = spawn(f.rci.clone(), bus.clone(), up);
+        let mut st = saver.status();
+        saver.request();
+        let post = within(f.posts.recv()).await.unwrap();
+        let mut c = within(acc.recv()).await.unwrap();
+        assert_eq!(*bus.state().borrow(), BusState::Up);
+        send_saved(&mut c, "103").await;
+        let end = status(&mut st, idle).await;
+        assert_eq!(end - post, Duration::ZERO);
+        assert!(acc.try_recv().is_err(), "попытка сверх одной");
+        unlisten(&path, l).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_post_transport_failure_no_retry_next_request_tries() {
+        let mut f = fake_rci(Reply::Silent).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let mut st = saver.status();
+        saver.request();
+        within(f.posts.recv()).await.unwrap();
+        status(&mut st, failed).await;
+        *f.reply.lock().unwrap() = Reply::Ok;
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        assert!(f.posts.try_recv().is_err(), "повтор без заказа");
+        assert!(failed(&st.borrow()));
+        saver.request();
+        within(f.posts.recv()).await.unwrap();
+        status(&mut st, idle).await;
+    }
+
+    // [мутация] Отказ во вложенном status — конец полёта сразу, а не ожидание события.
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_save_status_error_is_failed() {
+        let mut f = fake_rci(Reply::StatusError).await;
+        let b = up_bus().await;
+        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
+        let mut st = saver.status();
+        saver.request();
+        let post = within(f.posts.recv()).await.unwrap();
+        let end = status(&mut st, failed).await;
+        assert_eq!(end - post, Duration::ZERO);
+        match &*st.borrow() {
+            SaveStatus::Failed(m) => assert!(m.contains("flash busy"), "{m}"),
+            s => panic!("{s:?}"),
+        }
+        unlisten(&b.path, b.listener).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b9_no_save_during_removal_hold_then_5s_pause() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let hold = within(saver.hold_for_removal()).await;
+        saver.request();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(f.posts.try_recv().is_err(), "POST при живом удержании");
+        let released = Instant::now();
+        drop(hold);
+        let at = within(f.posts.recv()).await.unwrap();
+        assert_eq!(at - released, SAVE_AFTER_REMOVAL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b9_hold_waits_for_flight_end() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let mut b = up_bus().await;
+        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
+        saver.request();
+        within(f.posts.recv()).await.unwrap();
+        let s = saver.clone();
+        let hold = tokio::spawn(async move {
+            let h = s.hold_for_removal().await;
+            (Instant::now(), h)
+        });
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!hold.is_finished(), "удержание прошло во время полёта");
+        let sent = Instant::now();
+        send_saved(&mut b.conn, "102").await;
+        let (at, _h) = within(hold).await.unwrap();
+        assert_eq!(at, sent);
+        unlisten(&b.path, b.listener).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_flush_without_changes_is_noop() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let start = Instant::now();
+        saver.flush().await.unwrap();
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(f.posts.try_recv().is_err(), "POST без правок");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_flush_starts_pending_and_waits_for_end() {
+        let mut f = fake_rci(Reply::Ok).await;
+        let mut b = up_bus().await;
+        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
+        let start = Instant::now();
+        saver.request();
+        let s = saver.clone();
+        let flush = tokio::spawn(async move { s.flush().await });
+        let post = within(f.posts.recv()).await.unwrap();
+        assert_eq!(post - start, Duration::ZERO, "flush ждал окна");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!flush.is_finished(), "flush вернулся до конца полёта");
+        send_saved(&mut b.conn, "102").await;
+        within(flush).await.unwrap().unwrap();
+        unlisten(&b.path, b.listener).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b11_flush_reports_failure() {
+        let f = fake_rci(Reply::StatusError).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        saver.request();
+        let e = within(saver.flush()).await.unwrap_err();
+        assert!(e.to_string().contains("flash busy"), "{e}");
+    }
+}
