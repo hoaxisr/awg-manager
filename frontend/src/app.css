@@ -1923,6 +1923,23 @@ input.api-key-input {
 .kv-link-danger:not(:disabled) {
 	color: var(--color-error);
 }
+/* Подраздел с таблицей («Точки входа», «Клиенты»): заголовок h3 и кнопка справа. */
+.kv-sub {
+	margin-top: 22px;
+}
+.kv-sub-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 8px 12px;
+}
+.kv-sub-title {
+	margin: 0;
+	font-size: 16px;
+	font-weight: 700;
+	color: var(--color-text-primary);
+}
 /* Пустое состояние раздела: серая плашка с пояснением. */
 .kv-plate {
 	display: flex;

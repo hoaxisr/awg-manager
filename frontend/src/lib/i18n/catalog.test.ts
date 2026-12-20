@@ -42,7 +42,7 @@ const ALLOWED: Record<string, { lines: number; reason: string }> = {
 	'/src/lib/components/subscriptions/SubscriptionGroupModal.svelte': { lines: 2, reason: 'пример регулярки по именам серверов' },
 	'/src/lib/components/routing/singboxRouter/InlineRuleListEditor.svelte': { lines: 1, reason: 'пример домена *.рф' },
 	'/src/lib/components/servers/PeerConfModal.svelte': { lines: 1, reason: 'регулярка очистки имени файла' },
-	'/src/lib/components/servers/XrayEndpointModal.svelte': { lines: 4, reason: 'имена маршрутов по умолчанию — данные на роутере' },
+	'/src/lib/components/servers/vless/VlessEndpointEditor.svelte': { lines: 4, reason: 'имена точек входа по умолчанию — данные на роутере' },
 	'/src/lib/components/servers/telegram-proxy/TgProxyAddUserModal.svelte': { lines: 1, reason: 'имя пользователя по умолчанию — данные на роутере' },
 	'/src/lib/components/servers/telegram-proxy/TgProxySettingsModal.svelte': { lines: 1, reason: 'описание домена по умолчанию — данные на роутере' },
 	'/src/lib/utils/deviceProxyInstance.ts': { lines: 1, reason: 'имя прокси по умолчанию — данные на роутере' },

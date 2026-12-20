@@ -1,140 +1,70 @@
 <script lang="ts">
+	// Окно сброса сервера VLESS к заводскому состоянию; по выбору — и доменов
+	// KeenDNS VLESS. Монтируется при открытии: выбор каждый раз начинается с «нет».
 	import { api } from '$lib/api/client';
-	import { m } from '$lib/i18n';
+	import { m, uiText, type UiText } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
-	import { Button, Modal } from '$lib/components/ui';
-	import { AlertTriangle, Trash2 } from 'lucide-svelte';
+	import { Button, Modal, Toggle } from '$lib/components/ui';
 
-	// Подтверждение сброса сервера VLESS к заводскому состоянию.
 	interface Props {
-		open: boolean;
+		onclose: () => void;
 		/** Сброс прошёл: владелец забывает прежнее состояние и перечитывает данные. */
 		ondone: () => Promise<void> | void;
 	}
 
-	let { open = $bindable(false), ondone }: Props = $props();
+	let { onclose, ondone }: Props = $props();
 
-	let resetDeleteKeenDNS = $state(false);
-	let resetLoading = $state(false);
+	let deleteKeenDns = $state(false);
+	let busy = $state(false);
+	let error = $state<UiText>('');
 
-	// Каждое открытие начинается с невыбранного удаления KeenDNS.
-	$effect(() => {
-		if (open) resetDeleteKeenDNS = false;
-	});
-
-	async function executeFactoryReset() {
-		resetLoading = true;
+	async function reset(): Promise<void> {
+		if (busy) return;
+		busy = true;
+		error = '';
 		try {
-			const res = await api.resetVlessServer({ delete_keendns: resetDeleteKeenDNS });
-			open = false;
-			await ondone();
+			const res = await api.resetVlessServer({ delete_keendns: deleteKeenDns });
 			notifications.success(m.server_reset_vless_success());
 			if (res.keendns_deleted?.length) {
-				notifications.info(
-					m.server_reset_keendns_deleted({ domains: res.keendns_deleted.join(', ') }),
-				);
+				notifications.info(m.server_reset_keendns_deleted({ domains: res.keendns_deleted.join(', ') }));
 			}
 			if (res.keendns_skipped?.length) {
-				notifications.warning(
-					m.server_reset_keendns_skipped({ domains: res.keendns_skipped.join(', ') }),
-				);
+				notifications.warning(m.server_reset_keendns_skipped({ domains: res.keendns_skipped.join(', ') }));
 			}
-			if (res.warnings?.length) {
-				notifications.warning(res.warnings.join('; '));
-			}
+			if (res.warnings?.length) notifications.warning(res.warnings.join('; '));
+			onclose();
+			await ondone();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.common_error());
+			const msg = e instanceof Error ? e.message : m.common_error();
+			error = () => m.servers_vless_save_failed({ error: msg });
 		} finally {
-			resetLoading = false;
+			busy = false;
 		}
 	}
 </script>
 
 <Modal
-	bind:open
+	open
 	title={m.server_reset_vless_modal_title()}
-	onclose={() => { if (!resetLoading) open = false; }}
-	size="sm"
+	description={m.server_reset_vless_modal_body()}
+	variant="editor"
+	width="560px"
+	closeOnBackdrop={false}
+	onclose={() => !busy && onclose()}
 >
-	<div class="confirm-content">
-		<AlertTriangle size={32} class="confirm-icon text-danger mb-3" />
-		<p class="confirm-p">{m.server_reset_vless_modal_body()}</p>
-		<label class="reset-keendns-check">
-			<input type="checkbox" bind:checked={resetDeleteKeenDNS} class="checkbox-input" />
-			<div class="reset-keendns-text">
-				<span class="reset-keendns-label">{m.server_reset_vless_keendns_label()}</span>
-				<span class="reset-keendns-hint">{m.server_reset_vless_keendns_hint()}</span>
-			</div>
-		</label>
-	</div>
+	<Toggle
+		label={m.server_reset_vless_keendns_label()}
+		help={m.server_reset_vless_keendns_hint()}
+		checked={deleteKeenDns}
+		disabled={busy}
+		onchange={(v) => (deleteKeenDns = v)}
+	/>
+	{#if error}
+		<p class="field-callout-warn" role="alert">{uiText(error)}</p>
+	{/if}
 
 	{#snippet actions()}
-		<Button variant="secondary" onclick={() => (open = false)} disabled={resetLoading}>
-			{m.common_cancel()}
-		</Button>
-		<Button variant="danger" onclick={executeFactoryReset} disabled={resetLoading}>
-			<Trash2 size={14} class="mr-1" />
-			{resetLoading ? m.server_reset_progress() : m.server_reset_confirm_button()}
-		</Button>
+		<Button variant="danger" onclick={reset} loading={busy}>{m.server_reset_confirm_button()}</Button>
+		<Button variant="ghost" disabled={busy} onclick={onclose}>{m.common_cancel()}</Button>
 	{/snippet}
 </Modal>
-
-<style>
-	.checkbox-input {
-		width: 18px;
-		height: 18px;
-		flex-shrink: 0;
-		margin-top: 2px;
-		accent-color: var(--color-accent);
-		cursor: pointer;
-	}
-
-	.confirm-content {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		text-align: center;
-		padding: 0.5rem 0;
-		gap: 10px;
-	}
-
-	.confirm-p {
-		font-size: 13px;
-		color: var(--color-text-primary);
-		margin: 0;
-		line-height: 1.45;
-	}
-
-	.reset-keendns-check {
-		display: flex;
-		align-items: flex-start;
-		gap: 10px;
-		width: 100%;
-		text-align: left;
-		padding: 10px 12px;
-		background: var(--color-bg-secondary);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		cursor: pointer;
-	}
-
-	.reset-keendns-text {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		flex: 1 1 0;
-		min-width: 0;
-	}
-
-	.reset-keendns-label {
-		font-size: 12.5px;
-		font-weight: 600;
-		color: var(--color-text-primary);
-	}
-
-	.reset-keendns-hint {
-		font-size: 11.5px;
-		color: var(--color-text-muted);
-		line-height: 1.35;
-	}
-</style>
