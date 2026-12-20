@@ -15,9 +15,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 pub const IP: &str = "/opt/sbin/ip";
-#[cfg_attr(test, expect(dead_code, reason = "P3: первые вызовы — задачи 12–13"))]
 pub const AWG: &str = "/opt/sbin/awg";
-#[cfg_attr(test, expect(dead_code, reason = "P3: первые вызовы — задачи 12–13"))]
 pub const WG: &str = "/opt/bin/wg";
 pub const INSMOD: &str = "insmod";
 pub const RMMOD: &str = "rmmod";
