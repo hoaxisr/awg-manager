@@ -167,7 +167,7 @@
 	<div class="card">
 		<SettingsSectionLabel label="Sing-box" icon={Blocks} tone="purple" header />
 		<ComponentRow
-			label="Sing-box"
+			label={m.singbox_package_label()}
 			running={!singboxStatusLoading && singboxInstalled && singboxRunning}
 			ariaLabel={singboxStatusLoading
 				? m.settings_integrations_singbox_loading_aria()

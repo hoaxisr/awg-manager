@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { awgTags as awgTagStore } from '$lib/stores/awgTags';
 	import { m } from '$lib/i18n';
 	import { formatAutolistBytes, formatAutolistDuration, formatAutolistTime } from './time';
 	import { autolistStatus } from '$lib/stores/autolist';
@@ -23,6 +24,7 @@
 	import RecheckModal from './RecheckModal.svelte';
 	import type {
 		AWGTagInfo,
+		AWGOutboundInterface,
 		AutolistBatchFailure,
 		AutolistCandidate,
 		AutolistCandidateState,
@@ -839,6 +841,7 @@
 	let exclusionRuleSets = $state<SingboxRouterRuleSet[]>([]);
 	// Каталог туннелей (те же три источника, что у TunnelCatalog сателлита):
 	// managed AWG, standalone sing-box и подписки.
+	let awgInterfaces = $state<AWGOutboundInterface[]>([]);
 	let awgTagInfos = $state<AWGTagInfo[]>([]);
 	let singboxTunnels = $state<SingboxTunnel[]>([]);
 	let subscriptions = $state<Subscription[]>([]);
@@ -848,7 +851,7 @@
 	async function fetchProbeResources() {
 		if (probeResourcesFetched || probeResourcesLoading) return;
 		probeResourcesLoading = true;
-		const [dns, globals, ifaces, ruleSets, awgTags, sbTunnels, subs] = await Promise.allSettled([
+		const [dns, globals, ifaces, ruleSets, awgTags, sbTunnels, subs, available] = await Promise.allSettled([
 			api.singboxRouterListDNSServers(),
 			api.singboxRouterGetDNSGlobals(),
 			api.getAllInterfaces(),
@@ -856,7 +859,9 @@
 			api.getAWGTags(),
 			api.singboxListTunnels(),
 			api.listSubscriptions(),
+			api.getAWGOutboundInterfaces(),
 		]);
+		if (available.status === 'fulfilled') awgInterfaces = available.value;
 		if (dns.status === 'fulfilled') dnsServers = dns.value;
 		if (globals.status === 'fulfilled') dnsGlobals = globals.value;
 		if (ifaces.status === 'fulfilled') interfaces = ifaces.value;
@@ -881,6 +886,7 @@
 	 */
 	let tunnelInterfaceOptions = $derived(
 		buildTunnelInterfaceOptions({
+			awgInterfaces,
 			awgTagInfos,
 			singboxTunnels,
 			subscriptions,
@@ -897,7 +903,24 @@
 	let autoAddAvailable = $derived((cfgDraft.tunnelProbe ?? false) === true);
 
 	/** Туннель обязателен: сохранение без явного выбора запрещено. */
-	let targetChosen = $derived((cfgDraft.targetInterface ?? '').trim() !== '');
+	let pendingAwg = $derived(tunnelInterfaceOptions.find((o) => o.value === cfgDraft.targetInterface && o.needsOutbound));
+	let targetChosen = $derived(!!cfgDraft.targetInterface?.trim() && !pendingAwg && !probeResourcesLoading);
+	let linking = $state(false);
+
+	async function linkAwg(iface: string) {
+		if (linking || !awgInterfaces.some((i) => i.up && i.name === iface)) return;
+		linking = true;
+		try {
+			await api.addAWGOutbound({ tag: 'awg-' + iface, bind_interface: iface });
+			await awgTagStore.refetch();
+		} catch (e) {
+			notifications.error(errorMessage(e, m.autolist_cfg_save_err()));
+		} finally {
+			probeResourcesFetched = false;
+			await fetchProbeResources();
+			linking = false;
+		}
+	}
 
 	async function openSettings() {
 		const generation = ++cfgLoadGeneration;
@@ -1204,7 +1227,7 @@
 	<header class="autolist-header">
 		<div class="autolist-title-block">
 			<div class="autolist-title-row">
-				<h1 class="autolist-title">{m.autolist_tab_title()}</h1>
+
 				{#if running}
 					<span class="autolist-pill is-running">
 						<StatusDot variant="success" size="sm" />
@@ -1635,7 +1658,12 @@
 							onchange={(v) => (cfgDraft = { ...cfgDraft, targetInterface: v })}
 							fullWidth
 						/>
-						{#if cfgLoadSucceeded && !targetChosen}
+						{#if pendingAwg}
+							<p>{m.autolist_link_required()}</p>
+							<Button loading={linking} disabled={linking} onclick={() => pendingAwg && linkAwg(pendingAwg.value)}>
+								{m.autolist_link_awg({ iface: pendingAwg.value })}
+							</Button>
+						{:else if cfgLoadSucceeded && !targetChosen}
 							<span class="text-xs text-warning font-medium">{m.autolist_cfg_target_required()}</span>
 						{:else}
 							<span class="text-xs opacity-60">{m.autolist_cfg_target_hint()}</span>
@@ -1855,6 +1883,9 @@
 	onsaved={afterListMutation}
 	onfetchresources={() => void fetchProbeResources()}
 	{awgTagInfos}
+	{awgInterfaces}
+	onlink={linkAwg}
+	linking={linking || probeResourcesLoading}
 	{singboxTunnels}
 	{subscriptions}
 	{interfaces}
@@ -1992,13 +2023,6 @@
 		align-items: center;
 		gap: 0.625rem;
 		flex-wrap: wrap;
-	}
-	.autolist-title {
-		margin: 0;
-		font-size: var(--fs-h3, 1.125rem);
-		font-weight: 600;
-		color: var(--text-primary);
-		line-height: 1.25;
 	}
 	.autolist-pill {
 		display: inline-flex;

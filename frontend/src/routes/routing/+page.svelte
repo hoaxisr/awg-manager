@@ -3,7 +3,7 @@
     import { onMount, onDestroy } from 'svelte';
     import { get } from 'svelte/store';
     import { selectedView } from '$lib/components/layout/navPreferences';
-    import { activeNavItemId,byId } from '$lib/components/layout/navMenu';
+    import { activeNavItemId, byId } from '$lib/components/layout/navMenu';
     import { beforeNavigate, goto } from '$app/navigation';
     import { browser } from '$app/environment';
     import { page } from '$app/stores';
@@ -405,36 +405,43 @@
         const items = [...tabItems];
         for (const target of [explicit, activeTab]) {
             if (!target || !ROUTING_TABS.includes(target as RoutingTab) || tabsInclude(items, target)) continue;
-            const key = target === 'fakeip' ? 'deviceproxy' : target;
+            const key = target === 'fakeip' ? 'singbox' : target;
             items.push({ id: target, label: byId.get(key)?.label() ?? target });
         }
         return items;
     });
+    const deviceProxy = $derived(activeTab === 'fakeip' && $page.url.searchParams.get('chip') === 'inbounds');
+    const showModes = $derived(!deviceProxy && (activeTab === 'singbox' || activeTab === 'fakeip'));
+
+    function selectMode(id: string) {
+        if (id === activeTab || modeSwitchBusy(get(modeSwitch))) return;
+        const url = new URL($page.url);
+        url.searchParams.set('tab', id);
+        // Nested views belong to the previous mode.
+        url.searchParams.delete('chip');
+        void goto(url, { keepFocus: true, noScroll: true });
+    }
+
     const sectionTitle = $derived(byId.get(activeNavItemId($page.url, activeTab) ?? '')?.label() ?? m.nav_routing());
 </script>
 
 <svelte:head>
-    <title>{m.nav_routing()} - AWG Manager</title>
+    <title>{sectionTitle} - AWG Manager</title>
 </svelte:head>
 
 <PageContainer width="full">
     <div class="routing-page">
     <PageHeader title={sectionTitle}>
         {#snippet actions()}
-            <!-- TODO Phase 1: warning variant for missing>0 -->
-            <Button
-                variant="secondary"
-                size="md"
-                onclick={handleRefresh}
-                disabled={refreshing}
-                loading={refreshing}
-            >
-                {#if missing.length > 0}
-                    {m.routing_page_load_missing({ count: missing.length })}
-                {:else}
-                    {m.common_refresh()}
-                {/if}
-            </Button>
+            {#if activeTab !== 'policy' && activeTab !== 'autolist'}
+                <Button variant="secondary" size="md" onclick={handleRefresh} disabled={refreshing} loading={refreshing}>
+                    {#if missing.length > 0}
+                        {m.routing_page_load_missing({ count: missing.length })}
+                    {:else}
+                        {m.common_refresh()}
+                    {/if}
+                </Button>
+            {/if}
             <IconButton
                 size="md"
                 variant={favoriteTab === activeTab ? 'warm' : 'default'}
@@ -448,6 +455,7 @@
     </PageHeader>
 
     <Tabs
+        headless
         tabs={visibleTabs}
         active={activeTab}
         onchange={(id) => requestTab(id)}
@@ -458,6 +466,15 @@
         restoreMemory={restoreTabMemory}
         defaultTab={defaultTab}
     />
+
+    {#if showModes}
+        <Tabs
+            tabs={[{ id: 'singbox', label: 'TProxy', badge: singboxRuleCount }, { id: 'fakeip', label: 'FakeIP' }]}
+            active={activeTab}
+            onchange={selectMode}
+            disabled={modeSwitchBusy($modeSwitch)}
+        />
+    {/if}
 
     {#if unavailable}
         {#if loadingTarget}<LoadingSpinner />
@@ -492,7 +509,7 @@
     {:else if activeTab === 'singbox'}
         <SingboxRouterRedesignPage />
     {:else if activeTab === 'fakeip'}
-        <FakeIPTab />
+        <FakeIPTab {deviceProxy} />
     {:else if activeTab === 'autolist'}
         <AutolistTab {policyDevices} />
     {/if}

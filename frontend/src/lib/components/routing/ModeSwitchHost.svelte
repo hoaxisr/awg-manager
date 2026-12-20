@@ -9,6 +9,22 @@
 	import SwitchProgress from '$lib/components/fakeip/SwitchProgress.svelte';
 	import { modeSwitch } from '$lib/stores/modeSwitch';
 	import { fakeipTransition } from '$lib/stores/fakeipTransition';
+	import { singboxStatus } from '$lib/stores/singbox';
+	import { singboxRouter } from '$lib/stores/singboxRouter';
+
+	let closing = false;
+	async function closeProgress() {
+		if (closing || !$fakeipTransition?.done) return;
+		closing = true;
+		try {
+			// A transition may finish between two polls. Refresh both the process
+			// and the persisted mode before revealing the underlying page.
+			await Promise.allSettled([singboxStatus.refetch(), singboxRouter.reloadSettings()]);
+			modeSwitch.closeProgress();
+		} finally {
+			closing = false;
+		}
+	}
 </script>
 
 <ConfirmSwitch
@@ -23,5 +39,5 @@
 <SwitchProgress
 	open={$modeSwitch.phase === 'running'}
 	transitionState={$fakeipTransition}
-	onClose={() => modeSwitch.closeProgress()}
+	onClose={closeProgress}
 />

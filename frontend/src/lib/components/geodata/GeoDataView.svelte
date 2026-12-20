@@ -390,7 +390,6 @@
 <div class="geo-pane">
 	<header class="pane-header">
 		<div class="pane-title">
-			<h2>{m.geodata_title()}</h2>
 			<span class="pane-meta">{m.geodata_files_count({ count: files.length })}</span>
 		</div>
 
@@ -655,11 +654,6 @@
 
 	.pane-actions :global(.btn) {
 		min-width: 150px;
-	}
-	.pane-header h2 {
-		margin: 0;
-		font-size: 1.0625rem;
-		color: var(--text-primary);
 	}
 	.pane-meta {
 		color: var(--text-muted);

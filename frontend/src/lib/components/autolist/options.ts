@@ -1,6 +1,7 @@
 import { m } from '$lib/i18n';
 import type {
 	AWGTagInfo,
+	AWGOutboundInterface,
 	RouterInterface,
 	SingboxRouterDNSServer,
 	SingboxRouterDNSGlobals,
@@ -9,6 +10,7 @@ import type {
 } from '$lib/types';
 
 export interface AutolistTunnelOption {
+	needsOutbound?: boolean;
 	value: string;
 	label: string;
 	description?: string;
@@ -23,6 +25,7 @@ export interface AutolistDnsOption {
 
 interface TunnelCatalogInput {
 	awgTagInfos: AWGTagInfo[];
+	awgInterfaces?: AWGOutboundInterface[];
 	singboxTunnels: SingboxTunnel[];
 	subscriptions: Subscription[];
 	interfaces: RouterInterface[];
@@ -40,7 +43,7 @@ interface TunnelCatalogInput {
  */
 export function buildTunnelInterfaceOptions(input: TunnelCatalogInput): AutolistTunnelOption[] {
 	/** Накопитель по kernel-имени; label — человеческое имя или ''. */
-	const byValue = new Map<string, { value: string; label: string; description?: string }>();
+	const byValue = new Map<string, AutolistTunnelOption>();
 	const add = (value: string, human: string, description?: string) => {
 		const existing = byValue.get(value);
 		if (!existing) byValue.set(value, { value, label: human, description });
@@ -51,6 +54,11 @@ export function buildTunnelInterfaceOptions(input: TunnelCatalogInput): Autolist
 	for (const t of input.awgTagInfos) {
 		if (!t.iface) continue;
 		add(t.iface, t.label, m.autolist_cfg_target_kind_awg());
+	}
+	// An AWG interface alone is not a usable target for the satellite.
+	for (const i of input.awgInterfaces ?? []) {
+		if (!i.up || !i.name || byValue.has(i.name)) continue;
+		byValue.set(i.name, { value: i.name, label: i.label, description: m.autolist_unbound(), needsOutbound: true });
 	}
 	// Standalone sing-box: интерфейс существует, только пока процесс поднят.
 	for (const t of input.singboxTunnels) {

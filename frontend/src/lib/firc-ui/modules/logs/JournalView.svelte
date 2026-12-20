@@ -11,6 +11,7 @@
   import { dnsStats } from "../../data/dnsstats.svelte";
   import {
     journal,
+    cancelJournalPoll,
     pollEvents,
     type DnsEvent,
     type JournalEvent,
@@ -234,6 +235,7 @@
 
   onDestroy(() => {
     if (timer) clearInterval(timer);
+    cancelJournalPoll();
     if (captureTimer) clearTimeout(captureTimer);
   });
 

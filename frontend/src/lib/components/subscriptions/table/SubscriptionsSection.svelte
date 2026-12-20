@@ -197,9 +197,6 @@
 
 {#snippet emptyBlock()}
 	<p>{m.subscriptions_tab_empty_title()}</p>
-	<Button variant="primary" size="md" iconBefore={createIcon} onclick={onadd}>
-		{m.subscriptions_tab_add()}
-	</Button>
 {/snippet}
 
 {#snippet rowMenu(row: TunnelRowView, close: () => void)}
@@ -242,7 +239,7 @@
 	<!-- Поиск без совпадений: раздел скрыт, как и остальные. -->
 {:else}
 	<TunnelSection
-		title={m.subscriptions_section_title()}
+		title={m.subscriptions_sources()}
 		description={m.subscriptions_section_desc()}
 		{count}
 		actions={headerActions}

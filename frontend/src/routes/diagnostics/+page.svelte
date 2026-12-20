@@ -8,6 +8,7 @@
 	import type { DiagnosticsTargetSeed } from '$lib/stores/diagnostics';
 	import { PageContainer, PageHeader } from '$lib/components/layout';
 	import { byId, activeNavItemId } from '$lib/components/layout/navMenu';
+	import { Button } from '$lib/components/ui';
 	import { LogsTerminal } from '$lib/components/diagnostics';
 
 	import ConnectionsTab from './ConnectionsTab.svelte';
@@ -100,15 +101,22 @@
 	});
 
 	const selected = $derived(byId.get(activeNavItemId($page.url) ?? '')?.label() ?? tabLabels[activeTab]);
-	const pageTitle = $derived(m.diag_page_title({ section: tabLabels[activeTab] }));
 </script>
 
 <svelte:head>
-	<title>{pageTitle} - AWG Manager</title>
+	<title>{selected} - AWG Manager</title>
 </svelte:head>
 
 <PageContainer width="full">
-	<PageHeader title={selected} />
+	<PageHeader title={selected}>
+		{#snippet actions()}
+			{#if activeTab === 'keendns'}
+				<Button variant="secondary" onclick={() => goto('/servers?type=dispatcher')}>
+					{m.servers_ext_lbl_dispatcher_rail_title()}
+				</Button>
+			{/if}
+		{/snippet}
+	</PageHeader>
 
 	{#if activeTab === 'logs'}
 		<!-- Журнал — только действия приложения; логи sing-box смотрятся на своих

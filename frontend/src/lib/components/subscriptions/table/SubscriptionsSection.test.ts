@@ -131,11 +131,11 @@ describe('SubscriptionsSection', () => {
 		expect(h.check).not.toHaveBeenCalled();
 	});
 
-	it('пусто: кнопка добавления в сером блоке', async () => {
+	it('пусто: одна кнопка добавления в заголовке', async () => {
 		const { props } = mount([]);
 		const buttons = screen.getAllByRole('button', { name: 'Добавить подписку' });
-		expect(buttons).toHaveLength(2);
-		await fireEvent.click(buttons[1]);
+		expect(buttons).toHaveLength(1);
+		await fireEvent.click(buttons[0]);
 		expect(props.onadd).toHaveBeenCalled();
 	});
 

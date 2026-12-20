@@ -352,7 +352,6 @@
 					class:led-warning={overallStatusState === 'partial'}
 					class:led-stopped={overallStatusState === 'stopped'}
 				></span>
-				<h2 class="title">{EXTERNAL_ACCESS_LABELS.telegramTitle}</h2>
 				{#if loading && !status}
 					<span class="badge badge-neutral">{m.servers_tg_loading()}</span>
 				{:else if !isConfigured && !loading}
@@ -559,12 +558,6 @@
 		flex-wrap: wrap;
 	}
 
-	.title {
-		font-size: 16px;
-		font-weight: 600;
-		color: var(--color-text-primary);
-		margin: 0;
-	}
 
 	.subtitle {
 		font-size: 12px;

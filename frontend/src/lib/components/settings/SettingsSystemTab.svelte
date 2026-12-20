@@ -1,4 +1,4 @@
-<!-- Вкладка «Система»: сведения о роутере и резервное копирование. -->
+<!-- Вкладка «Система»: сведения о роутере. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api/client';
@@ -8,8 +8,8 @@
 	import { systemInfo } from '$lib/stores/system';
 	import type { SystemInfo } from '$lib/types';
 	import { startVisiblePoll } from '$lib/utils/visiblePoll';
-	import BackupRestoreCard from './BackupRestoreCard.svelte';
-	import SnapshotsSection from './SnapshotsSection.svelte';
+
+
 	import SystemInfoGrid from './SystemInfoGrid.svelte';
 
 	let fetched = $state.raw<SystemInfo | null>(null);
@@ -37,23 +37,14 @@
 	onMount(() => startVisiblePoll(fetchSystemInfo, 120_000));
 </script>
 
-<div class="settings-columns">
-	<div class="settings-column">
-		{#if info}
-			<SystemInfoGrid
-				systemInfo={info}
-				{refreshing}
-				lastUpdated={updatedAt}
-			/>
-		{:else}
-			<LoadingSpinner size="md" />
-		{/if}
-	</div>
-	<div class="settings-column">
-		<div class="settings-block" id="settings-backup">
-			<BackupRestoreCard>
-				<SnapshotsSection />
-			</BackupRestoreCard>
-		</div>
-	</div>
+<div class="settings-column">
+	{#if info}
+		<SystemInfoGrid
+			systemInfo={info}
+			{refreshing}
+			lastUpdated={updatedAt}
+		/>
+	{:else}
+		<LoadingSpinner size="md" />
+	{/if}
 </div>

@@ -8,7 +8,8 @@
 	import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
 	import { fircStatus, fircStatusError, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { LoadingSpinner } from '$lib/components/layout';
-	import { Badge, Button, IconButton, StatusDot, Toggle } from '$lib/components/ui';
+	import { pauseJournal } from '$lib/firc-ui/data/events.svelte';
+	import { Badge, Button, ConfirmModal, IconButton, StatusDot, Toggle } from '$lib/components/ui';
 	import { FircCatalogButton, FircStateCard, type FircStateCardAction } from '$lib/components/firc';
 	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
 	import { RoutesMigrationModal } from '$lib/components/routesmigrate';
@@ -20,6 +21,7 @@
 	// Начальная подвкладка — из ссылки «Открыть» на странице туннелей (?firc=tunnels).
 	let fircUiTab = $state<FircSubTab>(fircSubTab($page.url.searchParams.get('firc')));
 	let busy = $state(false);
+	let confirmSwitch = $state(false);
 
 	let migration = $state<RoutesMigrationState | null>(null);
 	let reportOpen = $state(false);
@@ -61,7 +63,7 @@
 		try {
 			const next = await fn();
 			if (next) fircStatus.set(next);
-			if (ok) notifications.success(ok);
+			if (ok && !confirmSwitch) notifications.success(ok);
 		} catch (e) {
 			notifications.error((e as Error).message || m.firc_router_daemon_control_failed());
 		} finally {
@@ -69,10 +71,30 @@
 		}
 	}
 
-	function control(action: FircControlAction) {
+	function control(action: FircControlAction, stopBox = false) {
 		const ok = action === 'start' ? m.firc_router_daemon_started() : action === 'stop' ? m.firc_router_daemon_stopped() : undefined;
 		return run(async () => {
-			const next = await api.fircControl(action);
+			const resume = pauseJournal();
+			let next: FircStatus;
+			try {
+				if (stopBox) await api.singboxControl('stop');
+				next = await api.fircControl(action);
+			} catch (e) {
+				if (!stopBox && action === 'start' && (e as { body?: { code?: string } })?.body?.code === 'SINGBOX_ACTIVE') {
+					confirmSwitch = true;
+					return;
+				}
+				if (stopBox) {
+					const actual = await api.fircGetStatus().catch(() => null);
+					if (actual) fircStatus.set(actual);
+					if (actual && !actual.selected && !actual.running && !actual.conflict) {
+						await api.singboxControl('start');
+					}
+				}
+				throw e;
+			} finally {
+				resume();
+			}
 			// Смена движка меняет и настройки sing-box: их стор подсказок не слушает.
 			if (action !== 'restart') void singboxRouterStore.reloadSettings();
 			return next;
@@ -98,7 +120,7 @@
 	<div class="firc-panel">
 		<header class="firc-strip">
 			<div class="firc-strip-title">
-				<h1 class="title">{m.firc_router_title()}</h1>
+				<h2 class="title">{m.firc_router_title()}</h2>
 				<Badge variant={st.state === 'ready' ? 'default' : st.state === 'unsupported' ? 'warning' : 'muted'} size="xs" mono>
 					{STATE_LABEL[st.state](st)}
 				</Badge>
@@ -138,9 +160,9 @@
 			{#if ready && !st.conflict}
 				<div class="firc-webui">
 					<Toggle checked={st.webUi.enabled} onchange={setWebUi} disabled={busy} label={m.firc_pkg_webui()} ariaLabel={m.firc_pkg_webui()} size="sm" />
-					{#if !st.webUi.enabled}
+					{#if st.running && !st.webUi.enabled}
 						<span class="firc-webui-hint">{m.firc_pkg_webui_off_hint()}</span>
-					{:else if webUrl}
+					{:else if st.running && webUrl}
 						<a class="firc-webui-hint" href={webUrl} target="_blank" rel="noopener noreferrer">{m.firc_pkg_webui_open({ port: st.webUi.port ?? 0 })}</a>
 					{/if}
 				</div>
@@ -157,10 +179,27 @@
 			<FircStateCard kind="unsupported" status={st} {busy} onaction={stateCardAction} />
 		{/if}
 
-		{#if ready}
+		{#if ready && !st.running}
+			<p role="status">{m.firc_editor_stopped()}</p>
+		{:else if ready}
 			<FircUiRoot bind:tab={fircUiTab} tabs={['groups', 'tunnels', 'logs', 'settings']} />
 		{/if}
 	</div>
+{/if}
+
+{#if confirmSwitch}
+	<ConfirmModal
+		open
+		title={m.firc_switch_action()}
+		message={m.firc_switch_confirm()}
+		confirmLabel={m.firc_switch_action()}
+		{busy}
+		onConfirm={() => {
+			confirmSwitch = false;
+			return control('start', true);
+		}}
+		onClose={() => (confirmSwitch = false)}
+	/>
 {/if}
 
 {#if migration?.report}

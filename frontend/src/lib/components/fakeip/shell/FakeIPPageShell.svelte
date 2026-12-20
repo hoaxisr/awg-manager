@@ -8,10 +8,9 @@
       → контент под-страницы (Snippet-слот).
 
   СЧЁТЧИКИ ЧИПОВ — реальные источники (честно):
-    - Inbounds      — tun-in (1, движок-управляемый) + длина deviceProxyInstances.
     - Outbounds     — Status.outboundAwgCount + outboundCompositeCount → «5 + 3».
     - Rule sets     — Status.ruleSetCount.
-    - DNS           — длина fakeipConfig.dnsRules.
+    - DNS           — длина fakeipConfig.dnsServers.
     - Маршруты      — Status.ruleCount.
     - Соединения    — liveConnectionsSnapshot.connectionsTotal (Clash WS),
                       тот же источник, что у sb-router LiveConnectionsChip.
@@ -36,7 +35,6 @@
 	import type { TunStack } from '$lib/types';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
 	import { fakeipConfig } from '$lib/stores/fakeipConfig';
-	import { deviceProxyInstances } from '$lib/stores/deviceproxy';
 	import {
 		bindLiveConnectionsStore,
 		liveConnectionsSnapshot,
@@ -98,13 +96,10 @@
 	});
 
 	const status = singboxRouter.status;
-	const dnsRules = fakeipConfig.dnsRules;
+	const dnsServers = fakeipConfig.dnsServers;
 	const options = fakeipConfig.options;
 	const outbounds = fakeipConfig.outbounds;
 	const connSnapshot = liveConnectionsSnapshot;
-	// Inbounds badge: tun-in (always 1 in fakeip mode) + device-proxy instances.
-	// Polling store auto-fetches on first subscribe ($-access below).
-	const dpInstances = deviceProxyInstances;
 
 	// Доступность restart — движок запущен (live) или Clash недоступен, но демон
 	// жив (clash-down). При 'stopped'/'not-fakeip' перезапускать нечего.
@@ -118,13 +113,10 @@
 		// enrichment, поэтому tunnels/subscriptions тут не нужны (null).
 		const atomic = buildAtomicEgresses($options, null, null).length;
 		const composite = partitionOutbounds($outbounds).composite.length;
-		// Inbounds = tun-in (1, движок-управляемый) + device-proxy-инстансы.
-		const dpCount = $dpInstances.data?.length ?? 0;
 		return {
-			inbounds: 1 + dpCount,
 			outbounds: composite > 0 ? `${atomic} + ${composite}` : atomic,
 			rulesets: st?.ruleSetCount,
-			dns: $dnsRules.length,
+			dns: $dnsServers.length,
 			routes: st?.ruleCount,
 			connections: formatCompactCount($connSnapshot.connectionsTotal),
 		};

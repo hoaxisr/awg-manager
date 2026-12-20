@@ -37,7 +37,7 @@ function open(href: string) {
 	nav.page.set({ url: new URL(href, 'http://router:2222') });
 	return render(Page);
 }
-const activeTab = (c: Element) => c.querySelector('.overflow-tabs .tab.active:not([tabindex])')?.textContent?.trim();
+const activeTab = (c: Element) => c.querySelector('.overflow-tabs .tab.active:not([tabindex])')?.textContent?.trim() ?? c.querySelector('h1')?.textContent?.trim();
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -112,6 +112,24 @@ describe('страница настроек: вкладки', () => {
 		// Не отскочила назад, когда Tabs и страница дописали адрес.
 		await new Promise((r) => setTimeout(r, 20));
 		expect(activeTab(container)).toBe(after);
+	});
+
+	it.each([
+		['/settings?tab=updates', 'Обновления'],
+		['/settings?tab=components', 'Компоненты'],
+		['/settings?tab=access', 'Доступ к панели'],
+		['/settings?tab=backup', 'Резервные копии'],
+		['/settings?tab=system#settings-backup', 'Резервные копии'],
+	])('opens %s without duplicate section controls', async (href, title) => {
+		const { container } = open(href);
+		await waitFor(() => expect(container.querySelector('h1')?.textContent).toBe(title));
+		expect(container.querySelector('.overflow-tabs')).toBeNull();
+	});
+
+	it('keeps only local settings tabs', () => {
+		const { container } = open('/settings');
+		expect(Array.from(container.querySelectorAll('.overflow-tabs .tab:not([tabindex])'), (el) =>
+			el.textContent?.trim())).toEqual(['Общие', 'Журнал и проверки', 'Система']);
 	});
 
 	// Опросы и подписки вкладки живут, пока она смонтирована.

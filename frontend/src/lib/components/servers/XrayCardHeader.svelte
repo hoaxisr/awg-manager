@@ -30,7 +30,6 @@
 				class:led-warning={needsCheck}
 				class:led-stopped={!status?.running && !needsCheck}
 			></span>
-			<h2 class="title">{EXTERNAL_ACCESS_LABELS.vlessTitle}</h2>
 			{#if loading && !status}
 				<span class="badge badge-neutral">{m.servers_xray_loading()}</span>
 			{:else if !isConfigured && !loading}
@@ -132,12 +131,6 @@
 		flex-wrap: wrap;
 	}
 
-	.title {
-		font-size: 16px;
-		font-weight: 600;
-		color: var(--color-text-primary);
-		margin: 0;
-	}
 
 	.subtitle {
 		font-size: 12px;

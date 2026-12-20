@@ -48,7 +48,7 @@ describe('RoutingCard', () => {
 		expect(row('Sing-box').getAttribute('href')).toBe('/routing?tab=singbox');
 		expect(row('Прокси для устройств').textContent).toMatch(/работает/);
 		expect(row('Прокси для устройств').textContent).toMatch(/выбранный туннель · warp/);
-		expect(screen.getByRole('link', { name: 'Вся маршрутизация' }).getAttribute('href')).toBe('/routing');
+		expect(screen.getAllByRole('link')).toHaveLength(3);
 		expect(row('Прокси для устройств').getAttribute('href')).toBe('/routing?tab=fakeip&chip=inbounds');
 	});
 

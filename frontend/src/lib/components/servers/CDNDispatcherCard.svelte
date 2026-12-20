@@ -167,7 +167,6 @@
 			</div>
 			<div>
 				<div class="title-row">
-					<h2 class="title">{m.servers_cdn_title({ port: listenPort })}</h2>
 					{#if config}
 						<span
 							class="badge"
@@ -343,12 +342,6 @@
 		gap: 0.5rem;
 	}
 
-	.title {
-		font-size: 1.25rem;
-		font-weight: 600;
-		color: var(--color-text-primary);
-		margin: 0;
-	}
 
 	.subtitle {
 		font-size: 0.875rem;

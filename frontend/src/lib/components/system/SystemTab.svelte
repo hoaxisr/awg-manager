@@ -24,12 +24,12 @@
 		{ id: 'processes', label: m.system_tab_processes() },
 	]);
 
-	const views = $derived.by(() => {
-		if ($poniesUnlocked || $page.url.searchParams.get('view') === 'ponies') {
-			return [...baseViews, { id: 'ponies' as SystemView, label: m.system_tab_ponies() }];
-		}
-		return baseViews;
-	});
+	// The unlocked extra view is local to the current tool.
+	let returnView = $state<SystemView>('files');
+	const views = $derived([
+		baseViews.find((item) => item.id === returnView) ?? baseViews[0],
+		{ id: 'ponies', label: m.system_tab_ponies() },
+	]);
 
 	function initialView(): SystemView {
 		const v = $page.url.searchParams.get('view');
@@ -49,9 +49,10 @@
 			}
 		} else if (v === 'files' || v === 'services' || v === 'packages' || v === 'terminal' || v === 'ports' || v === 'processes') {
 			activeView = v;
-		} else if (!$page.url.searchParams.has('view')) {
+		} else {
 			activeView = 'files';
 		}
+		if (activeView !== 'ponies') returnView = activeView;
 	});
 
 	function setView(id: SystemView) {

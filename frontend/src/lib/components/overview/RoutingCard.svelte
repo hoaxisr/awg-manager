@@ -76,7 +76,6 @@
 		</li>
 	{/each}
 </ul>
-<a class="all" href="/routing">{m.overview_routing_all()}</a>
 </div>
 
 <style>
@@ -120,14 +119,5 @@
 			grid-template-columns: minmax(0, 1fr);
 			gap: 0.25rem;
 		}
-	}
-	.all {
-		display: inline-block;
-		margin-top: 0.5rem;
-		color: var(--color-accent);
-		text-decoration: none;
-	}
-	.all:hover {
-		text-decoration: underline;
 	}
 </style>

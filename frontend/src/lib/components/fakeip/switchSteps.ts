@@ -90,7 +90,7 @@ const disableSteps = (): UIStepDef[] => [
 	{
 		milestone: 'readiness',
 		title: m.fakeip_step_restart_title(),
-		detail: m.fakeip_step_restart_detail_inbounds(),
+		detail: m.fakeip_step_restart_detail_plain(),
 	},
 	{
 		milestone: 'ready',

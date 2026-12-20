@@ -7,6 +7,7 @@ const { api, fircUiRoot, pageUrl } = vi.hoisted(() => ({
 	pageUrl: { value: new URL('http://localhost/routing?tab=firc') },
 	api: {
 		fircControl: vi.fn(),
+		singboxControl: vi.fn(),
 		fircPackageOp: vi.fn(),
 		fircSetWebUi: vi.fn(),
 		routesMigrationGet: vi.fn(),
@@ -124,6 +125,28 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 	});
 
 	// N5-1, вариант A: legacy по одним файлам — переезд по «Перенести настройки».
+	it('не запрашивает редактор до запуска fircd', async () => {
+		setStatus(base({ running: false }));
+		render(FircRouterPanel);
+		expect(screen.getByText(m.firc_editor_stopped())).toBeInTheDocument();
+		expect(fircUiRoot).not.toHaveBeenCalled();
+		expect(v1Calls()).toHaveLength(0);
+		setStatus(base({ running: true }));
+		expect(await screen.findByTestId('firc-ui-root')).toBeInTheDocument();
+	});
+
+	it('предлагает остановить sing-box перед переключением только после отказа SINGBOX_ACTIVE', async () => {
+		setStatus(base({}));
+		api.fircControl.mockRejectedValueOnce({ body: { code: 'SINGBOX_ACTIVE' } });
+		render(FircRouterPanel);
+		await fireEvent.click(screen.getByRole('button', { name: m.firc_router_start() }));
+		const confirm = await screen.findByRole('button', { name: m.firc_switch_action() });
+		expect(api.singboxControl).not.toHaveBeenCalled();
+		await fireEvent.click(confirm);
+		expect(api.singboxControl).toHaveBeenCalledWith('stop');
+		expect(api.fircControl).toHaveBeenCalledTimes(2);
+	});
+
 	it('ready: копия mt-c смонтирована, переключатель веб-интерфейса в полосе', async () => {
 		setStatus(base({ state: 'ready', selected: true, running: true }));
 		render(FircRouterPanel);
@@ -201,7 +224,7 @@ describe('начальная подвкладка редактора firc', () =
 		['?tab=firc&firc=bogus', 'groups'],
 	])('%s -> %s', (query, expected) => {
 		pageUrl.value = new URL(`http://localhost/routing${query}`);
-		setStatus(base({}));
+		setStatus(base({ running: true }));
 		render(FircRouterPanel);
 		expect(fircUiRoot.mock.calls[0][1]).toMatchObject({ tab: expected });
 	});

@@ -36,7 +36,7 @@ const TABLE: [string, string][] = [
 	['updates', '/settings?tab=updates'],
 	['components', '/settings?tab=components'],
 	['access', '/settings?tab=access'],
-	['backup', '/settings?tab=system#settings-backup'],
+	['backup', '/settings?tab=backup'],
 ];
 
 afterEach(() => locale.set('ru'));
@@ -62,6 +62,7 @@ describe('navMenu', () => {
 	it.each([
 		['/settings?tab=system', 'settings'],
 		['/settings?tab=system#settings-backup', 'backup'],
+		['/settings?tab=backup', 'backup'],
 		['/servers?type=dispatcher', 'srv-external'],
 		['/routing?tab=fakeip&chip=inbounds', 'deviceproxy'],
 	])('keeps the correct sidebar entry for %s', (url, expected) => {

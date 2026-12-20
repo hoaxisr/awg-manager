@@ -104,7 +104,7 @@
 <div class="hero">
 	<div class="hero-titles">
 		<div class="kick">SING-BOX · FAKEIP + TUN ROUTER</div>
-		<h1 class="htitle">{title}</h1>
+		<h2 class="htitle">{title}</h2>
 		<div class="hsub">{facts}</div>
 	</div>
 

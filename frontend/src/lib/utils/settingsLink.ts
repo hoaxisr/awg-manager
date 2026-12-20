@@ -1,4 +1,4 @@
-export const SETTINGS_TABS = ['general', 'updates', 'components', 'access', 'logs', 'system'] as const;
+export const SETTINGS_TABS = ['general', 'updates', 'components', 'access', 'logs', 'system', 'backup'] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 export interface SettingsLink {
@@ -16,7 +16,7 @@ export const LOGGING_SETTINGS_HREF = '/settings#logging';
 /**
  * Глубокая ссылка на настройки → вкладка и блок на ней. Ссылки старше вкладок
  * (закладки, тосты, бейдж версии) вкладку не называют — её знает только эта
- * функция. null — обычный адрес (`/settings`, `?tab=…`): ведёт сам `Tabs`.
+ * функция. null — обычный адрес (`/settings`, `?tab=…`): разбирается по параметру tab.
  */
 export function resolveSettingsLink(url: URL): SettingsLink | null {
 	const listenConfirm = url.hash.match(/listen-confirm=([0-9a-f]{16,})/)?.[1];
@@ -26,7 +26,7 @@ export function resolveSettingsLink(url: URL): SettingsLink | null {
 		return { tab: 'updates', anchor: 'downloads' };
 	}
 	if (url.hash === '#awgm-update') return { tab: 'updates', anchor: 'awgm-update' };
-	if (url.hash === '#settings-backup') return { tab: 'system', anchor: 'settings-backup' };
+	if (url.hash === '#settings-backup') return { tab: 'backup', anchor: 'settings-backup' };
 	if (url.hash === '#logging') return { tab: 'logs', anchor: 'logging' };
 	return null;
 }

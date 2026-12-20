@@ -8,11 +8,11 @@
 	import { legacySubscriptionsHref, legacyTunnelsHref } from '$lib/utils/legacyRoutes';
 	import { m } from '$lib/i18n';
 
-	const CARDS: Record<OverviewCardId, { title: () => string; href: string }> = {
+	const CARDS: Record<OverviewCardId, { title: () => string; href?: string }> = {
 		tunnels: { title: m.overview_title_tunnels, href: '/tunnels' },
-		system: { title: m.overview_title_system, href: '/diagnostics?tab=system' },
+		system: { title: m.overview_title_system },
 		traffic: { title: m.overview_title_traffic, href: '/traffic' },
-		routing: { title: m.overview_title_routing, href: '/routing' },
+		routing: { title: m.overview_title_routing },
 	};
 
 	onMount(() => {

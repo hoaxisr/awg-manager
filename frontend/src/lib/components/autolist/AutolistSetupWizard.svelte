@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
@@ -10,6 +11,7 @@
 	import { TriangleAlert } from 'lucide-svelte';
 	import type {
 		AWGTagInfo,
+		AWGOutboundInterface,
 		AutolistConfig,
 		RouterInterface,
 		SingboxRouterDNSServer,
@@ -27,6 +29,9 @@
 		/** fetchProbeResources вкладки: каталог туннелей, DNS и rule-sets. */
 		onfetchresources: () => void;
 		awgTagInfos: AWGTagInfo[];
+		awgInterfaces?: AWGOutboundInterface[];
+		onlink?: (iface: string) => Promise<void>;
+		linking?: boolean;
 		singboxTunnels: SingboxTunnel[];
 		subscriptions: Subscription[];
 		interfaces: RouterInterface[];
@@ -40,6 +45,9 @@
 		onclose,
 		onsaved,
 		onfetchresources,
+		awgInterfaces = [],
+		onlink,
+		linking = false,
 		awgTagInfos,
 		singboxTunnels,
 		subscriptions,
@@ -92,7 +100,8 @@
 		current = 0;
 		skipWarningOpen = false;
 		skipAcknowledged = false;
-		onfetchresources();
+		// Refreshing the outbound catalog must not reload the saved config over the draft.
+		untrack(() => onfetchresources());
 		void (async () => {
 			try {
 				const cfg = await api.getAutolistConfig();
@@ -138,10 +147,22 @@
 				],
 	);
 
+	let tunnelOptions = $derived(
+		buildTunnelInterfaceOptions({
+			awgInterfaces,
+			awgTagInfos,
+			singboxTunnels,
+			subscriptions,
+			interfaces,
+			current: draft.targetInterface,
+		}),
+	);
+
 	/** Гейт перехода «Дальше»: туннель обязателен, риски — явное согласие. */
+	let pendingAwg = $derived(tunnelOptions.find((o) => o.value === draft.targetInterface && o.needsOutbound));
 	let canNext = $derived.by(() => {
 		if (loading || !baseCfg) return false;
-		if (current === 0) return draft.targetInterface !== '';
+		if (current === 0) return draft.targetInterface !== '' && !pendingAwg && !linking;
 		if (current === 3 && draft.autoAdd) return draft.riskAcknowledged;
 		return true;
 	});
@@ -176,16 +197,6 @@
 		draft = { ...draft, excludeDomains: [...new Set(domains)] };
 	}
 
-	let tunnelOptions = $derived(
-		buildTunnelInterfaceOptions({
-			awgTagInfos,
-			singboxTunnels,
-			subscriptions,
-			interfaces,
-			current: draft.targetInterface,
-		}),
-	);
-
 	let observeOptions = $derived([
 		{ value: 'sites', label: m.autolist_wizard_observe_sites(), description: m.autolist_wizard_observe_sites_desc() },
 		{ value: 'sites-udp', label: m.autolist_wizard_observe_udp(), description: m.autolist_wizard_observe_udp_desc() },
@@ -201,7 +212,7 @@
 	let exclusionRuleSetOptions = $derived(exclusionRuleSets.map((rs) => ({ value: rs.tag, label: rs.tag })));
 
 	let emptyExclusions = $derived(draft.excludeDomains.length === 0 && draft.excludeRuleSets.length === 0);
-	let finishDisabled = $derived(!baseCfg || busy || (skipWarningOpen && !skipAcknowledged));
+	let finishDisabled = $derived(!baseCfg || !!pendingAwg || linking || busy || (skipWarningOpen && !skipAcknowledged));
 
 	$effect(() => {
 		if (!emptyExclusions) {
@@ -271,7 +282,14 @@
 									onchange={(v) => (draft = { ...draft, targetInterface: v })}
 									fullWidth
 								/>
-								<span class="text-xs opacity-60">{m.autolist_wizard_tunnel_required()}</span>
+								{#if pendingAwg}
+									<p>{m.autolist_link_required()}</p>
+									<Button loading={linking} disabled={linking} onclick={() => onlink?.(draft.targetInterface)}>
+										{m.autolist_link_awg({ iface: draft.targetInterface })}
+									</Button>
+								{:else}
+									<span class="text-xs opacity-60">{m.autolist_wizard_tunnel_required()}</span>
+								{/if}
 							</div>
 							<div class="flex flex-col gap-1.5">
 								<span class="text-sm font-medium">{m.autolist_wizard_observe_label()}</span>

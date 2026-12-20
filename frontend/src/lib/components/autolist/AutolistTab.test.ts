@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AutolistTab from './AutolistTab.svelte';
 import { m } from '$lib/i18n';
 import { locale } from '$lib/i18n';
 import { api } from '$lib/api/client';
+import { awgTags as awgTagStore } from '$lib/stores/awgTags';
 import { autolistStatus } from '$lib/stores/autolist';
 import { notifications } from '$lib/stores/notifications';
 import type {
@@ -113,6 +114,7 @@ const emptyResources = () => {
 /** Каталог туннелей пуст: сами источники задаёт тест. */
 const emptyTunnelCatalog = () => {
 	vi.spyOn(api, 'getAWGTags').mockResolvedValue([]);
+	vi.spyOn(api, 'getAWGOutboundInterfaces').mockResolvedValue([]);
 	vi.spyOn(api, 'singboxListTunnels').mockResolvedValue([]);
 	vi.spyOn(api, 'listSubscriptions').mockResolvedValue([]);
 };
@@ -1194,6 +1196,7 @@ describe('AutolistTab — tunnel interface options from the tunnel catalog', () 
 			catalog.targetInterface === undefined ? fullConfig : { ...fullConfig, targetInterface: catalog.targetInterface },
 		);
 		vi.spyOn(api, 'getAWGTags').mockResolvedValue(catalog.awgTags ?? []);
+		if (!vi.isMockFunction(api.getAWGOutboundInterfaces)) vi.spyOn(api, 'getAWGOutboundInterfaces').mockResolvedValue([]);
 		vi.spyOn(api, 'singboxListTunnels').mockResolvedValue(catalog.singboxTunnels ?? []);
 		vi.spyOn(api, 'listSubscriptions').mockResolvedValue((catalog.subscriptions ?? []) as never);
 		vi.spyOn(api, 'getAllInterfaces').mockResolvedValue(catalog.ifaces ?? []);
@@ -1215,6 +1218,24 @@ describe('AutolistTab — tunnel interface options from the tunnel catalog', () 
 	function optionLabels(panel: HTMLElement): string[] {
 		return Array.from(panel.querySelectorAll('.option-label')).map((el) => el.textContent ?? '');
 	}
+
+	it('requires explicit binding of an active AWG interface before saving it', async () => {
+		vi.spyOn(api, 'getAWGOutboundInterfaces').mockResolvedValue([
+			{ name: 'opkgtun10', label: 'WARP HEL', kind: 'managed', up: true },
+		]);
+		const refreshTags = vi.spyOn(awgTagStore, 'refetch');
+		const add = vi.spyOn(api, 'addAWGOutbound').mockResolvedValue(undefined);
+		const panel = await openTargetListbox();
+		expect(optionLabels(panel)).toContain('WARP HEL (opkgtun10)');
+		await fireEvent.click(screen.getByText('WARP HEL (opkgtun10)'));
+		expect(add).not.toHaveBeenCalled();
+		const link = await screen.findByRole('button', { name: m.autolist_link_awg({ iface: 'opkgtun10' }) });
+		vi.mocked(api.getAWGTags).mockResolvedValue([{ tag: 'awg-opkgtun10', label: 'WARP HEL', kind: 'managed', iface: 'opkgtun10' }]);
+		await fireEvent.click(link);
+		expect(add).toHaveBeenCalledWith({ tag: 'awg-opkgtun10', bind_interface: 'opkgtun10' });
+		await waitFor(() => expect(refreshTags).toHaveBeenCalled());
+		await waitFor(() => expect(screen.queryByText(m.autolist_link_required())).toBeNull());
+	});
 
 	it('offers the managed AWG interface (opkgtun) even when all-interfaces lacks it', async () => {
 		const panel = await openTargetListbox({
@@ -1288,6 +1309,32 @@ describe('AutolistTab — tunnel interface options from the tunnel catalog', () 
 });
 
 describe('AutolistTab — setup required', () => {
+	it('keeps the wizard selection when creating a missing AWG outbound', async () => {
+		const setupStatus: AutolistStatus = { ...runningStatus, running: false, enabled: true, setupRequired: true };
+		vi.spyOn(api, 'getAutolistStatus').mockResolvedValue(setupStatus);
+		vi.spyOn(api, 'getAutolistConfig').mockResolvedValue({ ...fullConfig, targetInterface: '' });
+		emptyResources();
+		vi.spyOn(api, 'getAWGOutboundInterfaces').mockResolvedValue([
+			{ name: 'opkgtun10', label: 'WARP HEL', kind: 'managed', up: true },
+		]);
+		const refreshTags = vi.spyOn(awgTagStore, 'refetch');
+		const add = vi.spyOn(api, 'addAWGOutbound').mockResolvedValue(undefined);
+
+		render(AutolistTab);
+		await fireEvent.click(await screen.findByRole('button', { name: m.autolist_setup_start() }));
+		await fireEvent.click(await screen.findByText(m.autolist_cfg_target_placeholder()));
+		await fireEvent.click(await screen.findByText('WARP HEL (opkgtun10)'));
+		const next = () => screen.getByRole('button', { name: m.proxy_wizard_next() });
+		expect(next().hasAttribute('disabled')).toBe(true);
+		const link = await screen.findByRole('button', { name: m.autolist_link_awg({ iface: 'opkgtun10' }) });
+		vi.mocked(api.getAWGTags).mockResolvedValue([{ tag: 'awg-opkgtun10', label: 'WARP HEL', kind: 'managed', iface: 'opkgtun10' }]);
+		await fireEvent.click(link);
+		expect(add).toHaveBeenCalledWith({ tag: 'awg-opkgtun10', bind_interface: 'opkgtun10' });
+		await waitFor(() => expect(refreshTags).toHaveBeenCalled());
+		await waitFor(() => expect(next().hasAttribute('disabled')).toBe(false));
+		expect(screen.getByText('WARP HEL (opkgtun10)')).toBeTruthy();
+	});
+
 	it('shows the setup card with the wizard launch instead of the usual stopped content', async () => {
 		const setupStatus: AutolistStatus = { ...runningStatus, running: false, enabled: true, setupRequired: true };
 		vi.spyOn(api, 'getAutolistStatus').mockResolvedValue(setupStatus);
@@ -1300,7 +1347,7 @@ describe('AutolistTab — setup required', () => {
 		expect(screen.queryByText(m.autolist_not_running())).toBeNull();
 		expect(screen.queryByRole('button', { name: m.autolist_settings() })).toBeNull();
 
-		await fireEvent.click(screen.getByRole('button', { name: m.autolist_setup_start() }));
+		await fireEvent.click(await screen.findByRole('button', { name: m.autolist_setup_start() }));
 		// Wizard открылся и запросил конфиг.
 		await vi.waitFor(() => expect(api.getAutolistConfig).toHaveBeenCalled());
 		await screen.findByText(m.autolist_wizard_title());

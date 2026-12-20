@@ -7,7 +7,7 @@
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { systemInfo } from '$lib/stores/system';
 	import { page } from '$app/stores';
-	import { serverTypes } from '$lib/components/layout/navMenu';
+	import { byId, serverTypes } from '$lib/components/layout/navMenu';
 	import { serverIndicators } from '$lib/components/layout/navIndicators';
 	import { selectedView } from '$lib/components/layout/navPreferences';
 	import { goto } from '$app/navigation';
@@ -190,7 +190,7 @@
 		),
 	);
 
-	let hasServers = $derived(railItems.length > 0);
+	const wireguardItems = $derived(railItems.filter((item) => serverTypes[item.kind] === 'wireguard'));
 
 	const requestedItems = $derived(railItems.filter((item) => serverTypes[item.kind] === requested));
 	const wgEmpty = $derived(requested === 'wireguard' && !requestedItems.length);
@@ -208,6 +208,19 @@
 		const item = railItems.find((i) => i.id === activeId);
 		return item && snap.data ? serverTypes[item.kind] : undefined;
 	});
+	const section = $derived(wgEmpty ? 'wireguard' : activeType ?? requested);
+	const backTo = $derived.by(() => {
+		if (section !== 'dispatcher') return undefined;
+		const from = $page.url.searchParams.get('from');
+		return from === 'vless' || from === 'telegram' ? '/servers?type=' + from : '/diagnostics?tab=keendns';
+	});
+	const isWireguard = $derived(section === 'wireguard');
+	const sectionTitle = $derived(
+		section === 'dispatcher'
+			? m.servers_ext_lbl_dispatcher_rail_title()
+			: byId.get('srv-' + section)?.label() ?? m.nav_servers(),
+	);
+
 	$effect(() => {
 		if (!activeType) return;
 		if (activeType === 'wireguard') {
@@ -223,7 +236,6 @@
 		return () => serverIndicators.set({});
 	});
 	function setActiveId(id: string) {
-		preferredId = id;
 		const kind = railItems.find((i) => i.id === id)?.kind;
 		const type = kind
 			? serverTypes[kind]
@@ -232,8 +244,15 @@
 				: id.startsWith(MANAGED_PREFIX)
 					? 'wireguard'
 					: undefined;
-		if (!type || type === requested) return;
+		if (!type) return;
+		if (type === 'wireguard') preferredId = id;
+		if (type === requested) return;
 		const url = new URL($page.url);
+		if (type === 'dispatcher' && (section === 'telegram' || section === 'vless')) {
+			url.searchParams.set('from', section);
+		} else {
+			url.searchParams.delete('from');
+		}
 		url.searchParams.set('type', type);
 		void goto(url, { keepFocus: true, noScroll: true });
 	}
@@ -290,18 +309,24 @@
 </script>
 
 <svelte:head>
-	<title>{m.servers_page_title()}</title>
+	<title>{sectionTitle} · {m.servers_page_title()}</title>
 </svelte:head>
 
 <PageContainer width="full">
-	<PageHeader title={m.nav_servers()}>
+	<PageHeader title={sectionTitle} {backTo}>
 		{#snippet actions()}
-			<ManagedServerBackupToolbar showExport={hasServers} />
+			{#if isWireguard}
+				<ManagedServerBackupToolbar showExport={wireguardItems.length > 0} />
+			{:else if section === 'vless' || section === 'telegram'}
+				<Button variant="secondary" onclick={() => setActiveId('__dispatcher__')}>
+					{m.servers_ext_lbl_dispatcher_rail_title()}
+				</Button>
+			{/if}
 			<StoreStatusBadge store={servers} />
 		{/snippet}
 	</PageHeader>
 
-	<ManagedServerDriftBanner />
+	{#if isWireguard}<ManagedServerDriftBanner />{/if}
 
 	{#if loading}
 		<ServersPageSkeleton count={$serversSkeletonCount} />
@@ -321,12 +346,14 @@
 		</EmptyState>
 	{:else}
 		<div class="layout">
-			<ServerRail
-				items={railItems}
-				activeId={activeId}
-				onSelect={setActiveId}
-				onCreate={openCreate}
-			/>
+			{#if isWireguard}
+				<ServerRail
+					items={wireguardItems}
+					activeId={activeId}
+					onSelect={setActiveId}
+					onCreate={openCreate}
+				/>
+			{/if}
 			<main class="detail">
 				{#if activeItem?.kind === 'managed' && activeManaged}
 					<ManagedServerCard
