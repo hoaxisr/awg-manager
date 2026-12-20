@@ -14,6 +14,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use cli::USAGE;
 use data::{CORE_SCHEMA, CoreData};
 use ndms::facade::{self, NdmsConfig};
 use ndms::firmware::{self, COMPONENTS_XML};
@@ -25,7 +26,6 @@ use tokio::sync::oneshot;
 /// Версия выпуска из файла VERSION (через build.rs или AWGM_VERSION сборщика).
 pub(crate) const VERSION: &str = env!("AWGM_VERSION");
 
-use cli::USAGE;
 
 /// Каталог данных по умолчанию — общий с Go 2.x (global-constraints): на стенде — `--data-dir`.
 const DATA_DIR: &str = "/opt/etc/awg-manager";

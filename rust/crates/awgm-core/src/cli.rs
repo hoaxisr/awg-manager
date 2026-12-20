@@ -121,8 +121,9 @@ async fn save(flags: &Flags) -> Result<(), String> {
     saver.request();
     // flush — полёт сразу, без окна склейки, и ожидание его конца.
     saver.flush().await.map_err(|e| e.to_string())?;
-    // Заказ ушёл в канал раньше flush: полёт был, причина закрытия записана до ответа flush.
-    let close: SaveClose = saver.last_close().expect("полёт был: заказ предшествовал flush");
+    // Заказ ушёл в канал раньше flush: полёт был, и причина записана до ответа flush.
+    // Пусто — нарушение этого порядка: отказ, а не тихий успех.
+    let close: SaveClose = saver.last_close().ok_or("сохранение: полёт закрыт без причины")?;
     println!("saved in {:.1}s, closed by {close}", t.elapsed().as_secs_f64());
     Ok(())
 }

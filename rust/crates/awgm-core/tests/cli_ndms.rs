@@ -94,7 +94,8 @@ fn cli_ndms_post_status_error_exits_nonzero() {
     );
     let o = run(&["ndms", "post", r#"{"interface":{}}"#, "--rci", &addr.to_string()]);
     assert!(!o.status.success(), "{}", all_text(&o));
-    assert!(all_text(&o).contains("flash busy"), "{}", all_text(&o));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("flash busy"), "{err}");
 }
 
 #[test]
