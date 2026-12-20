@@ -202,6 +202,8 @@ mod tests {
         HangUp,
         /// Батч из двух: второй элемент — отказ.
         BatchPartial,
+        /// Батч из трёх: отказы в первом и третьем с разным текстом.
+        BatchTwoRejected,
     }
 
     type OnList = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
@@ -284,6 +286,7 @@ mod tests {
                                 Mode::Ok => "{}".to_owned(),
                                 Mode::StatusError => STATUS_ERROR.to_owned(),
                                 Mode::BatchPartial => format!("[{{}},{STATUS_ERROR}]"),
+                                Mode::BatchTwoRejected => format!("[{STATUS_ERROR},{{}},{}]", STATUS_ERROR.replace("boom", "bang")),
                                 Mode::Silent => {
                                     tokio::time::sleep(Duration::from_secs(30)).await;
                                     return;
@@ -467,6 +470,19 @@ mod tests {
         f.set(Mode::HangUp);
         r.ndms.write(&json!({"interface":{}}), tolerate_none).await.unwrap_err();
         assert!(crate::log::take_warns().is_empty(), "сбой транспорта в W");
+    }
+
+    // Батч с несколькими отказами — одна W-строка со всеми отказами (`[i] msg; [j] msg`).
+    #[tokio::test]
+    async fn rci_b1_batch_rejections_one_warn_line() {
+        let (f, d) = (fake().await, Dirs::new());
+        let r = started(&f, &d).await;
+        crate::log::take_warns();
+        f.set(Mode::BatchTwoRejected);
+        r.ndms.write_batch(&[json!({"a":{}}), json!({"b":{}}), json!({"c":{}})], tolerate_none).await.unwrap_err();
+        let w: Vec<_> = crate::log::take_warns().into_iter().filter(|l| l.contains("отклонена")).collect();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("[0] boom; [2] bang"), "{w:?}");
     }
 
     // Отменённая запись могла уйти в NDMS: заказ и «грязно» — и на отмене.
