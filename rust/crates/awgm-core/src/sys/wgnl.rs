@@ -139,12 +139,16 @@ fn head<const N: usize>(b: &[u8], what: &'static str) -> Result<[u8; N], WgError
     b.get(..N).and_then(|h| h.try_into().ok()).ok_or(WgError::Malformed(what))
 }
 
-/// Ошибка ядра (отрицательный errno в NLMSG_ERROR/NLMSG_DONE); 0 — не ошибка.
+/// Ошибка ядра (отрицательный errno в NLMSG_ERROR/NLMSG_DONE); 0 — не ошибка,
+/// положительный код ядро не шлёт.
 fn errno(body: &[u8], o: Order) -> Result<(), WgError> {
     match o.u32(head(body, "код ошибки")?) as i32 {
         0 => Ok(()),
+        e if e > 0 => Err(WgError::Malformed("положительный код ошибки")),
         e if e.wrapping_neg() == libc::ENOENT => Err(WgError::NoFamily),
-        e if e.wrapping_neg() == libc::ENODEV => Err(WgError::NoDevice),
+        // EOPNOTSUPP: устройство есть, но другого семейства (wireguard ↔ amneziawg) —
+        // для вызывающего это «устройства этого семейства нет».
+        e if e.wrapping_neg() == libc::ENODEV || e.wrapping_neg() == libc::EOPNOTSUPP => Err(WgError::NoDevice),
         e => Err(WgError::Io(io::Error::from_raw_os_error(e.wrapping_neg()))),
     }
 }
@@ -194,18 +198,20 @@ fn parse_peer(mut buf: &[u8], o: Order) -> Result<Part, WgError> {
         let (ty, v) = next_attr(&mut buf, o)?;
         match ty {
             WGPEER_A_PUBLIC_KEY => key = Some(exact(v, "длина ключа")?),
-            WGPEER_A_ENDPOINT => p.endpoint = Some(endpoint(v, o)?),
+            // Значение неожиданной длины пропускается (поле остаётся None/0), как в wg-tools:
+            // иное ядро не роняет весь дамп. Ключ — нет: без него пир не опознать.
+            WGPEER_A_ENDPOINT => p.endpoint = endpoint(v, o),
             // Ядро кладёт __kernel_timespec (16 байт); 8 байт — timespec 32-битного ядра.
             WGPEER_A_LAST_HANDSHAKE_TIME => {
                 let secs = match v.len() {
-                    16 => o.u64(head(v, "рукопожатие")?) as i64,
-                    8 => i64::from(o.u32(head(v, "рукопожатие")?) as i32),
-                    _ => return Err(WgError::Malformed("длина рукопожатия")),
+                    16 => o.u64(exact(&v[..8], "рукопожатие")?) as i64,
+                    8 => i64::from(o.u32(exact(&v[..4], "рукопожатие")?) as i32),
+                    _ => continue,
                 };
                 p.handshake = Some(u64::try_from(secs).unwrap_or(0));
             }
-            WGPEER_A_RX_BYTES => p.rx = Some(o.u64(exact(v, "rx")?)),
-            WGPEER_A_TX_BYTES => p.tx = Some(o.u64(exact(v, "tx")?)),
+            WGPEER_A_RX_BYTES => p.rx = exact(v, "rx").ok().map(|b| o.u64(b)),
+            WGPEER_A_TX_BYTES => p.tx = exact(v, "tx").ok().map(|b| o.u64(b)),
             _ => {}
         }
     }
@@ -218,21 +224,22 @@ fn exact<const N: usize>(v: &[u8], what: &'static str) -> Result<[u8; N], WgErro
 }
 
 /// `sockaddr_in`/`sockaddr_in6`: семейство — порядок хоста, порт и адрес — сетевой.
-fn endpoint(v: &[u8], o: Order) -> Result<SocketAddr, WgError> {
-    let family = o.u16(head(v, "endpoint")?);
-    let port = u16::from_be_bytes(head(&v[2..], "endpoint")?);
+/// Иное семейство или длина — `None`.
+fn endpoint(v: &[u8], o: Order) -> Option<SocketAddr> {
+    let family = o.u16(v.get(..2)?.try_into().ok()?);
+    let port = u16::from_be_bytes(v.get(2..4)?.try_into().ok()?);
     match (i32::from(family), v.len()) {
         (libc::AF_INET, 16) => {
-            let ip: [u8; 4] = head(&v[4..], "endpoint")?;
-            Ok(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(ip), port)))
+            let ip: [u8; 4] = v[4..8].try_into().ok()?;
+            Some(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(ip), port)))
         }
         (libc::AF_INET6, 28) => {
-            let flowinfo = u32::from_be_bytes(head(&v[4..], "endpoint")?);
-            let ip: [u8; 16] = head(&v[8..], "endpoint")?;
-            let scope = o.u32(head(&v[24..], "endpoint")?);
-            Ok(SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from(ip), port, flowinfo, scope)))
+            let flowinfo = u32::from_be_bytes(v[4..8].try_into().ok()?);
+            let ip: [u8; 16] = v[8..24].try_into().ok()?;
+            let scope = o.u32(v[24..28].try_into().ok()?);
+            Some(SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from(ip), port, flowinfo, scope)))
         }
-        _ => Err(WgError::Malformed("endpoint")),
+        _ => None,
     }
 }
 
@@ -634,6 +641,36 @@ mod tests {
         }
     }
 
+    // Значение неожиданной длины — поле пропущено, остальное разобрано, дамп не отвергнут.
+    #[test]
+    fn rci_b16_unexpected_attr_length_skipped() {
+        for o in [LE, BE] {
+            let odd = peer(o, 0, KEY_A, &[
+                attr(o, WGPEER_A_ENDPOINT, &sin(o, [1, 2, 3, 4], 51820)[..12]),
+                attr(o, WGPEER_A_LAST_HANDSHAKE_TIME, &[1u8; 12]),
+                attr(o, WGPEER_A_RX_BYTES, &u32b(o, 9)),
+                attr(o, WGPEER_A_TX_BYTES, &u64b(o, TX)),
+            ]);
+            let v6_short = peer(o, 1, KEY_B, &[
+                attr(o, WGPEER_A_ENDPOINT, &sin6(o, v6(), 443)[..24]),
+                attr(o, WGPEER_A_LAST_HANDSHAKE_TIME, &ts16(o, HS)),
+                attr(o, WGPEER_A_RX_BYTES, &u64b(o, RX)),
+                attr(o, WGPEER_A_TX_BYTES, &[0u8; 4]),
+            ]);
+            let ok = peer(o, 2, KEY_C, &[attr(o, WGPEER_A_ENDPOINT, &sin(o, [5, 6, 7, 8], 1000)), attr(o, WGPEER_A_RX_BYTES, &u64b(o, 3))]);
+            let got = parse_dump_in(&[device(o, &[odd, v6_short, ok]), done(o)].concat(), o).unwrap();
+            assert_eq!(
+                got,
+                vec![
+                    PeerStat { public_key: KEY_A, endpoint: None, last_handshake: None, rx: 0, tx: TX },
+                    PeerStat { public_key: KEY_B, endpoint: None, last_handshake: Some(HS), rx: RX, tx: 0 },
+                    PeerStat { public_key: KEY_C, endpoint: Some("5.6.7.8:1000".parse().unwrap()), last_handshake: None, rx: 3, tx: 0 },
+                ],
+                "{o:?}"
+            );
+        }
+    }
+
     #[test]
     fn rci_b16_truncated_or_garbage_is_malformed_not_panic() {
         for o in [LE, BE] {
@@ -679,6 +716,11 @@ mod tests {
                 Err(WgError::Io(e)) => assert_eq!(e.raw_os_error(), Some(libc::EPERM)),
                 other => panic!("{other:?}"),
             }
+            // Устройство другого семейства (wireguard ↔ amneziawg).
+            assert!(matches!(parse_dump_in(&err(o, libc::EOPNOTSUPP), o), Err(WgError::NoDevice)), "{o:?}");
+            // Положительный код ядро не шлёт.
+            assert!(matches!(parse_dump_in(&msg(o, NLMSG_ERROR, 0, &u32b(o, 5)), o), Err(WgError::Malformed(_))));
+            assert!(matches!(parse_family(&msg(o, NLMSG_ERROR, 0, &u32b(o, 5)), o), Err(WgError::Malformed(_))));
             // Код i32::MIN: смена знака переполнилась бы.
             assert!(matches!(parse_dump_in(&msg(o, NLMSG_ERROR, 0, &u32b(o, 0x8000_0000)), o), Err(WgError::Io(_))));
             // Ошибка дампа в NLMSG_DONE (netlink_dump кладёт её туда).
@@ -757,7 +799,12 @@ mod tests {
     // ответ ядра разобран, а не сбой сокета или разбора.
     #[test]
     fn rci_b16_socket_cloexec_and_live_roundtrip() {
-        let s = Sock::open().unwrap();
+        let s = match Sock::open() {
+            Ok(s) => s,
+            // Песочница без netlink (seccomp, контейнер): проверять нечего — тест пропускается.
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EPERM)) => return,
+            Err(e) => panic!("{e}"),
+        };
         // SAFETY: fd открыт и принадлежит `s`; F_GETFD не принимает указателей.
         let fl = unsafe { libc::fcntl(s.0.as_raw_fd(), libc::F_GETFD) };
         assert!(fl >= 0 && fl & libc::FD_CLOEXEC != 0, "{fl}");
