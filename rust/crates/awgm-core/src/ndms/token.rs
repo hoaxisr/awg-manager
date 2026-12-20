@@ -232,7 +232,7 @@ fn parse_generated(out: &str) -> Option<(Option<&str>, String)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::ndms) mod tests {
     use super::*;
     use crate::ndms::transport::tests::{read_req, resp};
     use crate::ndms::transport::{Rci, RciConfig, spawn};
@@ -674,7 +674,7 @@ Core::Security::Authenticator: Added a token for user \"admin\".
 
     /// Прод-часть файла без комментариев: до `#[cfg(test)]`; `//` вне строкового литерала —
     /// до конца строки. `'"'` — символ, а не начало строки.
-    fn prod_code(src: &str) -> String {
+    pub(in crate::ndms) fn prod_code(src: &str) -> String {
         let prod = src.split("#[cfg(test)]").next().unwrap_or_default();
         let mut code = String::new();
         for line in prod.lines() {
@@ -699,7 +699,7 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         code
     }
 
-    fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    pub(in crate::ndms) fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
             if p.is_dir() {
