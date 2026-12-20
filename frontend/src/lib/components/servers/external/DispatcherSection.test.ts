@@ -149,6 +149,15 @@ describe('DispatcherSection: окно доменов', () => {
 		expect(props.onsaved).not.toHaveBeenCalled();
 	});
 
+	it('окно домена: переключатели вровень с полями, без места под спиннер', async () => {
+		mount();
+		await openEditor();
+		await fireEvent.click(within(dialog()).getByRole('button', { name: m.servers_cdn_add_route() }));
+		const editor = await screen.findByRole('dialog', { name: m.servers_cdn_modal_add_title() });
+		expect(within(editor).getByLabelText(m.servers_cdn_field_enabled())).toBeTruthy();
+		expect(editor.querySelector('.toggle-spinner-slot')).toBeNull();
+	});
+
 	it('новый домен: пустой, с протоколом и повтор отклоняются; верный попадает в список', async () => {
 		mount();
 		await openEditor();

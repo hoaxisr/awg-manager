@@ -153,6 +153,12 @@ describe('WgPeerEditor: новый клиент нашего сервера', ()
 });
 
 describe('WgPeerEditor: правка клиента нашего сервера', () => {
+	it('переключатель DNS роутера вровень с полями: без места под спиннер', () => {
+		managedEdit(managedPeer(), '192.168.1.1');
+		expect(screen.getByLabelText(m.servers_peer_router_dns({ ip: '192.168.1.1' }))).toBeTruthy();
+		expect(document.querySelector('.toggle-spinner-slot')).toBeNull();
+	});
+
 	it('сигнатура сверх лимита — «Сохранить» недоступна, в пределах — доступна', async () => {
 		managedEdit(managedPeer({ i1: 'x'.repeat(3501) }));
 		expect(saveBtn().disabled).toBe(true);

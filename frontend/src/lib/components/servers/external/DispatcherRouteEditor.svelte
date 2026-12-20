@@ -78,17 +78,19 @@
 	<h3 class="editor-group-title">{m.servers_cdn_field_services()}</h3>
 	<Toggle
 		size="sm"
+		spinner="none"
 		label="{m.servers_cdn_proxy_word()} VLESS (XHTTP) · {xrayPathPrefix}/*"
 		checked={draft.route_xray}
 		onchange={(on) => (draft.route_xray = on)}
 	/>
 	<Toggle
 		size="sm"
+		spinner="none"
 		label="{m.servers_cdn_proxy_word()} {m.servers_cdn_tg_proxy()} {m.servers_cdn_tg_paths_hint()}"
 		checked={draft.route_telegram}
 		onchange={(on) => (draft.route_telegram = on)}
 	/>
-	<Toggle size="sm" label={m.servers_cdn_field_enabled()} checked={draft.enabled} onchange={(on) => (draft.enabled = on)} />
+	<Toggle size="sm" spinner="none" label={m.servers_cdn_field_enabled()} checked={draft.enabled} onchange={(on) => (draft.enabled = on)} />
 
 	{#snippet actions(cancel)}
 		<Button variant="primary" onclick={save}>{isNew ? m.common_add() : m.common_apply()}</Button>

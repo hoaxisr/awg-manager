@@ -227,6 +227,7 @@
 	{#if routerIP}
 		<Toggle
 			label={m.servers_peer_router_dns({ ip: routerIP })}
+			spinner="none"
 			help={routerDnsHint()}
 			checked={draft.useRouterDNS}
 			size="sm"
