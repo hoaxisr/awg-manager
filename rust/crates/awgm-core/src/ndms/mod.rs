@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+pub mod bus;
 pub mod firmware;
 mod scgi;
 pub mod token;
