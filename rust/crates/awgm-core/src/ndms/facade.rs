@@ -180,7 +180,7 @@ mod tests {
     use crate::ndms::bus::tests::{listen, send_saved};
     use crate::ndms::hooks::{SCRIPT_NAME, SPOOL_FILE};
     use crate::ndms::save::SaveStatus;
-    use crate::ndms::token::tests::prod_sources;
+    use crate::testutil::prod_sources;
     use crate::ndms::transport::tests::{read_req, resp};
     use crate::ndms::transport::RciError;
     use crate::ndms::write::tolerate_none;

@@ -342,6 +342,21 @@ fn parse_list(v: &Value, at: Instant) -> Result<BTreeMap<String, Iface>, RciErro
     Ok(map)
 }
 
+/// Тот же разбор, что у списка, — для фейка и тестов вне модуля (`resolved` приватно).
+#[cfg(test)]
+pub(crate) fn map_from_fixture(json: &str) -> BTreeMap<String, Iface> {
+    parse_list(&serde_json::from_str(json).unwrap(), Instant::now()).unwrap()
+}
+
+#[cfg(test)]
+impl Iface {
+    /// Ответ резолвера, как после списка с именем ядра `name`.
+    #[expect(dead_code, reason = "потребитель — тесты P3 (имя ядра туннеля)")]
+    pub(crate) fn with_kernel(self, name: &str) -> Iface {
+        Iface { resolved: Some(name.to_owned()), ..self }
+    }
+}
+
 /// Резолвер имён ядра (форма Go `query/interfaces.go:832-857`): один id — одиночная команда,
 /// больше — один POST массивом (по одному — 22 запроса, ~0,6 с на стенде). Имя в теле POST,
 /// не в URI: `/` в id NDMS принял бы за разделитель пути (B4). Сбой транспорта или ответ
@@ -382,7 +397,7 @@ fn candidate(id: &str, reply: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use crate::ndms::hooks::HookKind;
-    use crate::ndms::token::tests::prod_sources;
+    use crate::testutil::prod_sources;
     use crate::ndms::transport::tests::{read_req, resp};
     use crate::ndms::transport::{self, RciConfig};
     use crate::testutil::TmpDir;

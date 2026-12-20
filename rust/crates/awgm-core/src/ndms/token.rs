@@ -247,13 +247,13 @@ fn parse_generated(out: &str) -> Option<(Option<&str>, String)> {
 #[cfg(test)]
 pub(in crate::ndms) mod tests {
     use super::*;
+    use crate::testutil::{prod_code, prod_sources};
     use crate::ndms::transport::tests::{read_req, resp};
     use crate::ndms::transport::{Rci, RciConfig, spawn};
     use serde_json::json;
     use std::collections::VecDeque;
     use std::net::SocketAddr;
     use std::os::unix::process::ExitStatusExt;
-    use std::path::Path;
     use std::sync::Mutex;
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
@@ -730,66 +730,6 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         assert!(matches!(e, Err(NdmcError::NoSuchCommand)), "{e:?}");
         let e = output("c", &out(1, "")).unwrap_err();
         assert!(matches!(&e, NdmcError::Failed { detail, .. } if detail.ends_with(": boom")), "{e:?}");
-    }
-
-    /// Прод-часть файла без комментариев: до тестового модуля (`#[cfg(test)]`, за которым
-    /// строка `… mod tests {`), а не до первого `#[cfg(test)]` — в main.rs он стоит у
-    /// `mod testutil;` в начале файла. `//` вне строкового литерала — до конца строки.
-    /// `'"'` — символ, а не начало строки.
-    pub(in crate::ndms) fn prod_code(src: &str) -> String {
-        let lines: Vec<&str> = src.lines().collect();
-        let end = lines
-            .windows(2)
-            .position(|w| w[0].trim() == "#[cfg(test)]" && w[1].trim_end().ends_with("mod tests {"))
-            .unwrap_or(lines.len());
-        let mut code = String::new();
-        for line in &lines[..end] {
-            let b = line.as_bytes();
-            let (mut i, mut in_str, mut end) = (0, false, b.len());
-            while i < b.len() {
-                match b[i] {
-                    b'\\' if in_str => i += 1,
-                    b'"' => in_str = !in_str,
-                    b'\'' if !in_str && b[i..].starts_with(b"'\"'") => i += 2,
-                    b'/' if !in_str && b[i..].starts_with(b"//") => {
-                        end = i;
-                        break;
-                    }
-                    _ => {}
-                }
-                i += 1;
-            }
-            code.push_str(&line[..end]);
-            code.push('\n');
-        }
-        code
-    }
-
-    /// Прод-код всех файлов крейта: (путь от `src/`, код). Проверка `main.rs` — гард видит
-    /// прод-код и за ранним `#[cfg(test)] mod testutil;` (раньше файл резался на нём).
-    pub(in crate::ndms) fn prod_sources() -> Vec<(String, String)> {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        rust_files(&src, &mut files);
-        let out: Vec<(String, String)> = files
-            .iter()
-            .map(|f| (f.strip_prefix(&src).unwrap().to_string_lossy().into_owned(), prod_code(&std::fs::read_to_string(f).unwrap())))
-            .collect();
-        assert!(out.len() > 3, "{files:?}");
-        let main = out.iter().find(|(rel, _)| rel == "main.rs").expect("main.rs не найден");
-        assert!(main.1.contains("async fn serve("), "сканер не видит прод-код main.rs");
-        out
-    }
-
-    pub(in crate::ndms) fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-        for e in std::fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                rust_files(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                out.push(p);
-            }
-        }
     }
 
     #[test]

@@ -769,7 +769,7 @@ mod tests {
     #[test]
     fn rci_b11_save_payload_only_in_coordinator() {
         let (mut found, mut saw_save) = (Vec::new(), false);
-        for (rel, code) in crate::ndms::token::tests::prod_sources() {
+        for (rel, code) in crate::testutil::prod_sources() {
             let code: String = code.split_whitespace().collect();
             for needle in ["\"configuration\":{\"save\"", "configurationsave"] {
                 if !code.contains(needle) {

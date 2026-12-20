@@ -371,46 +371,14 @@ pub(in crate::ndms) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::TcpListener;
     use tokio::time::Instant;
 
     fn cfg(addr: SocketAddr) -> RciConfig {
         RciConfig { addr, ..RciConfig::router() }
     }
 
-    /// Один запрос: голова в нижнем регистре и тело по Content-Length. `None` — клиент закрыл.
-    pub(in crate::ndms) async fn read_req(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 4096];
-        let end = loop {
-            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                break i + 4;
-            }
-            let n = s.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-        };
-        let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
-        let len: usize = head
-            .lines()
-            .find_map(|l| l.strip_prefix("content-length:"))
-            .map_or(0, |v| v.trim().parse().unwrap());
-        let mut body = buf[end..].to_vec();
-        while body.len() < len {
-            let n = s.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            body.extend_from_slice(&chunk[..n]);
-        }
-        Some((head, body))
-    }
-
-    pub(in crate::ndms) fn resp(status: &str, headers: &str, body: &str) -> String {
-        format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\n{headers}\r\n{body}", body.len())
-    }
+    pub(in crate::ndms) use crate::testutil::{read_req, resp};
 
     /// Сервер с keep-alive: на каждый запрос — ответ `f(голова)`; головы копятся по порядку.
     async fn serve(f: fn(&str) -> String) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
@@ -759,7 +727,7 @@ pub(in crate::ndms) mod tests {
     #[test]
     fn rci_only_transport_connects_to_79() {
         let (mut found, mut saw_transport, mut saw_scgi) = (Vec::new(), false, false);
-        for (rel, code) in crate::ndms::token::tests::prod_sources() {
+        for (rel, code) in crate::testutil::prod_sources() {
             for needle in ["TcpStream", "hyper::client", "LOCALHOST, 79)", "\"http://", "ndm.scgi.socket", "UnixStream::connect"] {
                 if !code.contains(needle) {
                     continue;

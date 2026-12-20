@@ -1,0 +1,90 @@
+22:27:49 273125.24 hook Hook { kind: IfLayerChanged, id: "OpkgTun14", system_name: "opkgtun14", layer: "ctrl", level: "running", address: "" }
+22:27:50 273125.62 hook Hook { kind: IfLayerChanged, id: "OpkgTun14", system_name: "opkgtun14", layer: "ctrl", level: "disabled", address: "" }
+22:27:50 273125.67 hook Hook { kind: IfCreated, id: "OpkgTun14", system_name: "opkgtun14", layer: "", level: "", address: "" }
+22:27:51 273126.94 hook Hook { kind: IfDestroyed, id: "OpkgTun14", system_name: "opkgtun14", layer: "", level: "", address: "" }
+22:31:25 273341.25 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ctrl", level: "running", address: "" }
+22:31:26 273341.72 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ctrl", level: "disabled", address: "" }
+22:31:26 273341.79 hook Hook { kind: IfCreated, id: "Wireguard2", system_name: "nwg2", layer: "", level: "", address: "" }
+22:31:26 273341.96 hook Hook { kind: IfIpChanged, id: "Wireguard2", system_name: "nwg2", layer: "", level: "", address: "172.16.0.3" }
+22:31:28 273343.52 hook Hook { kind: IfIpChanged, id: "Wireguard2", system_name: "nwg2", layer: "", level: "", address: "172.16.0.3" }
+22:31:28 273343.61 hook Hook { kind: IfIpChanged, id: "Wireguard2", system_name: "nwg2", layer: "", level: "", address: "172.16.0.3" }
+22:31:28 273343.84 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "conf", level: "running", address: "" }
+22:31:28 273344.05 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "link", level: "pending", address: "" }
+22:31:28 273344.20 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ipv4", level: "pending", address: "" }
+22:31:29 273344.31 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ctrl", level: "pending", address: "" }
+22:31:31 273346.71 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "link", level: "running", address: "" }
+22:31:31 273346.81 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ipv4", level: "running", address: "" }
+22:31:31 273346.85 hook Hook { kind: IfIpChanged, id: "Wireguard2", system_name: "nwg2", layer: "", level: "", address: "172.16.0.3" }
+22:31:31 273346.96 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ctrl", level: "running", address: "" }
+22:31:34 273350.22 ConfigurationSaved raise_time=273350.222753
+22:31:50 273366.27 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ctrl", level: "disabled", address: "" }
+22:31:51 273366.43 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ipv4", level: "disabled", address: "" }
+22:31:51 273366.59 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "link", level: "disabled", address: "" }
+22:31:51 273366.80 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "conf", level: "disabled", address: "" }
+22:31:51 273366.93 ConfigurationSaved raise_time=273366.252535
+22:31:53 273369.01 hook Hook { kind: IfIpChanged, id: "Wireguard2", system_name: "nwg2", layer: "", level: "", address: "172.16.0.3" }
+22:31:53 273369.11 hook Hook { kind: IfIpChanged, id: "Wireguard2", system_name: "nwg2", layer: "", level: "", address: "172.16.0.3" }
+22:31:54 273369.74 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "conf", level: "running", address: "" }
+22:31:54 273369.87 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "link", level: "pending", address: "" }
+22:31:54 273370.00 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ipv4", level: "pending", address: "" }
+22:31:54 273370.14 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ctrl", level: "pending", address: "" }
+22:31:55 273370.97 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "link", level: "running", address: "" }
+22:31:55 273371.07 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ipv4", level: "running", address: "" }
+22:31:55 273371.11 hook Hook { kind: IfIpChanged, id: "Wireguard2", system_name: "nwg2", layer: "", level: "", address: "172.16.0.3" }
+22:31:55 273371.21 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ctrl", level: "running", address: "" }
+22:32:00 273376.18 ConfigurationSaved raise_time=273376.178436
+22:32:11 273386.61 hook Hook { kind: IfDestroyed, id: "Wireguard2", system_name: "nwg2", layer: "", level: "", address: "" }
+22:32:20 273396.06 ConfigurationSaved raise_time=273396.059593
+22:32:22 273398.00 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ctrl", level: "running", address: "" }
+22:32:23 273398.44 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ctrl", level: "disabled", address: "" }
+22:32:23 273398.55 hook Hook { kind: IfCreated, id: "Wireguard2", system_name: "nwg2", layer: "", level: "", address: "" }
+22:32:24 273399.97 hook Hook { kind: IfIpChanged, id: "Wireguard2", system_name: "nwg2", layer: "", level: "", address: "10.10.0.1" }
+22:32:25 273401.20 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "conf", level: "running", address: "" }
+22:32:26 273401.32 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "link", level: "pending", address: "" }
+22:32:26 273401.46 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ipv4", level: "pending", address: "" }
+22:32:26 273401.64 hook Hook { kind: IfLayerChanged, id: "Wireguard2", system_name: "nwg2", layer: "ctrl", level: "pending", address: "" }
+22:32:30 273405.72 ConfigurationSaved raise_time=273405.721521
+22:32:35 273410.63 hook Hook { kind: IfDestroyed, id: "Wireguard2", system_name: "nwg2", layer: "", level: "", address: "" }
+22:32:42 273417.75 ConfigurationSaved raise_time=273417.745488
+22:32:43 273418.71 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ctrl", level: "disabled", address: "" }
+22:32:43 273418.83 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ipv4", level: "disabled", address: "" }
+22:32:43 273418.97 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "link", level: "disabled", address: "" }
+22:32:43 273419.13 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "conf", level: "disabled", address: "" }
+22:32:46 273421.69 hook Hook { kind: IfIpChanged, id: "Wireguard1", system_name: "nwg1", layer: "", level: "", address: "172.16.0.2" }
+22:32:46 273421.80 hook Hook { kind: IfIpChanged, id: "Wireguard1", system_name: "nwg1", layer: "", level: "", address: "172.16.0.2" }
+22:32:47 273422.36 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "conf", level: "running", address: "" }
+22:32:47 273422.49 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "link", level: "pending", address: "" }
+22:32:47 273422.61 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ipv4", level: "pending", address: "" }
+22:32:47 273422.73 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ctrl", level: "pending", address: "" }
+22:32:53 273428.80 ConfigurationSaved raise_time=273428.801993
+22:32:54 273429.68 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "link", level: "running", address: "" }
+22:32:54 273429.78 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ipv4", level: "running", address: "" }
+22:32:54 273429.82 hook Hook { kind: IfIpChanged, id: "Wireguard1", system_name: "nwg1", layer: "", level: "", address: "172.16.0.2" }
+22:32:54 273429.97 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ctrl", level: "running", address: "" }
+22:36:13 273628.99 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ctrl", level: "disabled", address: "" }
+22:36:13 273629.13 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ipv4", level: "disabled", address: "" }
+22:36:13 273629.27 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "link", level: "disabled", address: "" }
+22:36:14 273629.41 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "conf", level: "disabled", address: "" }
+22:36:18 273633.41 hook Hook { kind: IfIpChanged, id: "Wireguard1", system_name: "nwg1", layer: "", level: "", address: "172.16.0.2" }
+22:36:18 273633.51 hook Hook { kind: IfIpChanged, id: "Wireguard1", system_name: "nwg1", layer: "", level: "", address: "172.16.0.2" }
+22:36:18 273634.10 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "conf", level: "running", address: "" }
+22:36:18 273634.22 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "link", level: "pending", address: "" }
+22:36:19 273634.37 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ipv4", level: "pending", address: "" }
+22:36:19 273634.50 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ctrl", level: "pending", address: "" }
+22:36:20 273636.06 ConfigurationSaved raise_time=273636.055393
+22:36:25 273640.52 ConfigurationSaved raise_time=273640.517284
+22:36:25 273640.98 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ctrl", level: "disabled", address: "" }
+22:36:25 273641.12 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ipv4", level: "disabled", address: "" }
+22:36:25 273641.30 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "link", level: "disabled", address: "" }
+22:36:26 273641.41 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "conf", level: "disabled", address: "" }
+22:36:27 273642.98 hook Hook { kind: IfIpChanged, id: "Wireguard1", system_name: "nwg1", layer: "", level: "", address: "172.16.0.2" }
+22:36:27 273643.08 hook Hook { kind: IfIpChanged, id: "Wireguard1", system_name: "nwg1", layer: "", level: "", address: "172.16.0.2" }
+22:36:28 273643.62 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "conf", level: "running", address: "" }
+22:36:28 273643.74 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "link", level: "pending", address: "" }
+22:36:28 273643.89 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ipv4", level: "pending", address: "" }
+22:36:28 273644.01 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ctrl", level: "pending", address: "" }
+22:36:34 273650.09 ConfigurationSaved raise_time=273650.088617
+22:36:37 273653.25 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "link", level: "running", address: "" }
+22:36:38 273653.35 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ipv4", level: "running", address: "" }
+22:36:38 273653.40 hook Hook { kind: IfIpChanged, id: "Wireguard1", system_name: "nwg1", layer: "", level: "", address: "172.16.0.2" }
+22:36:38 273653.52 hook Hook { kind: IfLayerChanged, id: "Wireguard1", system_name: "nwg1", layer: "ctrl", level: "running", address: "" }
