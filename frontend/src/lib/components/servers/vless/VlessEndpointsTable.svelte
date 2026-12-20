@@ -201,7 +201,9 @@
 <div class="kv-sub">
 	<div class="kv-sub-head">
 		<h3 class="kv-sub-title">{m.servers_vless_endpoints_title()}</h3>
-		<Button size="sm" onclick={onadd}>{m.servers_vless_endpoints_add()}</Button>
+		<div class="kv-sub-tools">
+			<Button size="sm" onclick={onadd}>{m.servers_vless_endpoints_add()}</Button>
+		</div>
 	</div>
 	<p class="kv-desc">{m.servers_vless_endpoints_desc()}</p>
 

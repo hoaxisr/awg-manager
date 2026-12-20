@@ -179,9 +179,9 @@
 	}
 </script>
 
-<div class="wg-clients">
-	<div class="wg-clients-head">
-		<h3 class="wg-clients-title">
+<div class="kv-sub">
+	<div class="kv-sub-head">
+		<h3 class="kv-sub-title">
 			{m.servers_wg_clients_title()}
 			{#if clients.length}
 				<span class="kv-muted">
@@ -191,7 +191,7 @@
 				</span>
 			{/if}
 		</h3>
-		<div class="wg-clients-tools">
+		<div class="kv-sub-tools">
 			{#if clients.length}
 				<Input
 					type="search"
@@ -271,41 +271,3 @@
 		onClose={() => !busy && (confirm = null)}
 	/>
 {/if}
-
-<style>
-	.wg-clients {
-		margin-top: 22px;
-	}
-	.wg-clients-head {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		margin-bottom: 8px;
-	}
-	.wg-clients-tools {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-	.wg-clients-title {
-		margin: 0;
-		font-size: 16px;
-		font-weight: 700;
-		color: var(--color-text-primary);
-	}
-	.wg-clients-title .kv-muted {
-		margin-left: 8px;
-		font-weight: 400;
-	}
-	/* Телефон: заголовок сверху, поиск и кнопка под ним с переносом. */
-	@media (max-width: 760px) {
-		.wg-clients-head {
-			flex-direction: column;
-			align-items: stretch;
-		}
-		.wg-clients-tools {
-			flex-wrap: wrap;
-		}
-	}
-</style>

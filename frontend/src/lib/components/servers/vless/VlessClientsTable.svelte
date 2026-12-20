@@ -106,7 +106,9 @@
 <div class="kv-sub">
 	<div class="kv-sub-head">
 		<h3 class="kv-sub-title">{m.servers_vless_clients_title()}</h3>
-		<Button size="sm" onclick={onadd}>{m.servers_vless_clients_add()}</Button>
+		<div class="kv-sub-tools">
+			<Button size="sm" onclick={onadd}>{m.servers_vless_clients_add()}</Button>
+		</div>
 	</div>
 
 	{#if clients.length === 0}
