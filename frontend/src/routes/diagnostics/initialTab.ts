@@ -1,6 +1,6 @@
-export type ActiveTab = 'logs' | 'monitoring' | 'connections' | 'checks' | 'dns' | 'system' | 'keendns';
+export type ActiveTab = 'logs' | 'monitoring' | 'connections' | 'checks' | 'dns' | 'system';
 
-const TABS: readonly ActiveTab[] = ['monitoring', 'connections', 'checks', 'dns', 'system', 'keendns'];
+const TABS: readonly ActiveTab[] = ['monitoring', 'connections', 'checks', 'dns', 'system'];
 
 /** Вкладка по `?tab=`. «Окружение» (`about`) влито в отчёт — старые ссылки ведут туда. */
 export function initialDiagnosticsTab(tab: string | null): ActiveTab {

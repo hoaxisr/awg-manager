@@ -1,10 +1,10 @@
 // Раздел «Серверы»: четыре страницы вместо одной с рельсом. Голый /servers —
-// на WireGuard; у каждой страницы скелетон, пока данных нет, и EmptyState на ошибке.
+// на WireGuard; у WireGuard, VLESS и Telegram скелетон, пока данных нет, и EmptyState на ошибке
+// («Внешний доступ» — external/page.test.ts).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { isRedirect } from '@sveltejs/kit';
-import { tick, type Component } from 'svelte';
-import { invalidateResource } from '$lib/stores/storeRegistry';
+import type { Component } from 'svelte';
 import { m } from '$lib/i18n';
 import type { PollingState } from '$lib/stores/polling';
 import type { ServersSnapshot } from '$lib/stores/servers';
@@ -45,7 +45,6 @@ import { load as diagnosticsLoad } from '../diagnostics/+page';
 import Wireguard from './wireguard/+page.svelte';
 import Vless from './vless/+page.svelte';
 import Telegram from './telegram/+page.svelte';
-import External from './external/+page.svelte';
 
 function redirectOf(fn: () => unknown): unknown {
 	try {
@@ -237,11 +236,10 @@ describe('WireGuard', () => {
 	});
 });
 
-type StatusMethod = 'getXrayServerStatus' | 'getTgWebProxyStatus' | 'getDispatcherConfig';
+type StatusMethod = 'getXrayServerStatus' | 'getTgWebProxyStatus';
 const STATUS_PAGES: [string, Component, StatusMethod][] = [
 	['VLESS', Vless, 'getXrayServerStatus'],
 	['Telegram', Telegram, 'getTgWebProxyStatus'],
-	['Внешний доступ', External, 'getDispatcherConfig'],
 ];
 
 describe.each(STATUS_PAGES)('%s', (_name, Page, method) => {
@@ -257,46 +255,5 @@ describe.each(STATUS_PAGES)('%s', (_name, Page, method) => {
 		await waitFor(() => expect(screen.getByText('status 502')).toBeTruthy());
 		expect(screen.getByText(m.servers_page_load_error())).toBeTruthy();
 		expect(skeleton(container)).toBeNull();
-	});
-});
-
-describe('Внешний доступ: диспетчер', () => {
-	const subtitle = () => screen.queryByText(m.servers_cdn_subtitle());
-
-	it('остановлен и без маршрутов — раздела нет, мастер есть', async () => {
-		api.getDispatcherConfig = vi.fn().mockResolvedValue({ running: false, routes: [] });
-		render(External);
-		await waitFor(() => expect(screen.getByRole('button', { name: m.servers_ext_lbl_wizard_button() })).toBeTruthy());
-		expect(subtitle()).toBeNull();
-	});
-
-	it('?focus=dispatcher — раздел виден', async () => {
-		api.getDispatcherConfig = vi.fn().mockResolvedValue({ running: false, routes: [] });
-		stores.page.set({ url: new URL('http://router/servers/external?focus=dispatcher') });
-		render(External);
-		await waitFor(() => expect(subtitle()).not.toBeNull());
-	});
-
-	it('запущен — раздел виден без focus', async () => {
-		api.getDispatcherConfig = vi.fn().mockResolvedValue({ running: true, routes: [] });
-		render(External);
-		await waitFor(() => expect(subtitle()).not.toBeNull());
-	});
-
-	it('показанный раздел не пропадает, когда диспетчер остановили', async () => {
-		api.getDispatcherConfig = vi.fn().mockResolvedValue({ running: true, routes: [] });
-		render(External);
-		await waitFor(() => expect(subtitle()).not.toBeNull());
-		// Перечитывание отдаёт управляемый промис: дождаться его, затем tick() —
-		// к этому моменту IngressData уже присвоил running:false и DOM обновлён.
-		let resolveReload!: (v: unknown) => void;
-		const reload = vi.fn(() => new Promise((r) => (resolveReload = r)));
-		api.getDispatcherConfig = reload;
-		invalidateResource('servers.ingress');
-		await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
-		resolveReload({ running: false, routes: [] });
-		await reload.mock.results[0].value;
-		await tick();
-		expect(subtitle()).not.toBeNull();
 	});
 });

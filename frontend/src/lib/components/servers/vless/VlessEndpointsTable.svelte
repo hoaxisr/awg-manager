@@ -12,7 +12,14 @@
 	import type { TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
 	import { getVlessPresetLabel } from '../external-access/connectionLabels';
 	import { effectiveXHTTPDisplay, endpointSchemeLabel, getEndpointScheme, realityDestHost } from '../xrayEndpointModel';
-	import { writeVlessEndpoints, type VlessEndpointTarget } from './vlessData';
+	import {
+		canDeleteVlessEndpoint,
+		hasVlessReality,
+		removeVlessEndpoint,
+		VLESS_REALITY_KEY as REALITY,
+		writeVlessEndpoints,
+		type VlessEndpointTarget,
+	} from './vlessData';
 
 	interface Props {
 		config: XrayConfig;
@@ -27,9 +34,7 @@
 
 	let { config, endpoints, tuning, realityState, onadd, onedit, onchanged }: Props = $props();
 
-	const REALITY = 'reality';
-
-	const hasReality = $derived(Boolean(realityState?.settings?.public_key || realityState?.settings?.enabled));
+	const hasReality = $derived(hasVlessReality(realityState));
 	const realityOn = $derived(Boolean(realityState?.settings?.enabled));
 	const uplink = $derived(tuning?.uplink_method || config.uplink_method || 'POST');
 
@@ -160,14 +165,7 @@
 		}
 	}
 
-	// Последнюю точку входа и последнюю включённую удалить нельзя: сервер
-	// остался бы без рабочего адреса.
-	function canDelete(key: string): boolean {
-		const total = endpoints.length + (hasReality ? 1 : 0);
-		const enabled = endpoints.filter((e) => e.enabled).length + (realityOn ? 1 : 0);
-		const on = key === REALITY ? realityOn : Boolean(endpoints.find((e) => e.id === key)?.enabled);
-		return total > 1 && !(on && enabled <= 1);
-	}
+	const canDelete = (key: string) => canDeleteVlessEndpoint(key, endpoints, realityState);
 
 	let confirmKey = $state<string | null>(null);
 	let busy = $state(false);
@@ -178,14 +176,9 @@
 		if (!key || busy) return;
 		busy = true;
 		try {
-			if (key === REALITY) {
-				await api.updateXrayReality({ reset: true });
-				notifications.success(m.servers_xray_reality_deleted());
-			} else {
-				const name = confirmEp ? nameOf(confirmEp) : key;
-				await writeVlessEndpoints((list) => list.filter((e) => e.id !== key));
-				notifications.success(m.servers_xray_route_deleted({ name }));
-			}
+			const name = confirmEp ? nameOf(confirmEp) : key;
+			await removeVlessEndpoint(key);
+			notifications.success(key === REALITY ? m.servers_xray_reality_deleted() : m.servers_xray_route_deleted({ name }));
 			confirmKey = null;
 			onchanged();
 		} catch (e) {

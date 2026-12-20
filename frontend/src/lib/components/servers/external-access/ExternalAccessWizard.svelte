@@ -985,8 +985,14 @@
 			stopPolling();
 			stopJobPoll = startVisiblePoll(() => pollJob(res.job_id), 750);
 		} catch (e) {
+			// «Нужно восстановление» бэкенд помечает кодом, текст у него английский.
+			const code = (e as { body?: { code?: unknown } }).body?.code;
 			notifications.error(
-				e instanceof Error ? e.message : m.servers_ext_wiz_err_apply_start()
+				code === 'RECOVERY_REQUIRED'
+					? m.servers_ext_wiz_err_recovery()
+					: e instanceof Error
+						? e.message
+						: m.servers_ext_wiz_err_apply_start()
 			);
 		} finally {
 			planLoading = false;
@@ -1090,14 +1096,17 @@
 	}
 </script>
 
+<!-- Окно в виде роутерного редактора: заголовок и описание, кнопки слева,
+     на телефоне — на весь экран. Шаги и запросы — прежние. -->
 <Modal
 	{open}
 	title={draft.isEditMode ? m.servers_ext_wiz_title_edit() : m.servers_ext_wiz_title_new()}
+	description={m.servers_ext_wiz_subtitle()}
+	variant="editor"
+	width="min(80vw, 900px)"
 	{onclose}
-	width="820px"
 >
 	<div class="ext-wizard">
-		<p class="wizard-subtitle">{m.servers_ext_wiz_subtitle()}</p>
 		<WizardSteps
 			steps={STEPS.map((label) => label())}
 			current={stepIndex}
@@ -1261,13 +1270,6 @@
 {/snippet}
 
 <style>
-	.wizard-subtitle {
-		font-size: 0.75rem;
-		color: var(--color-text-muted);
-		margin: 0 0 0.75rem;
-		line-height: 1.4;
-	}
-
 	/* Подвал не уходит ниже сгиба: прокручивается содержимое шага. Отступ
 	   закрывает нижний padding тела модалки, иначе под подвалом видна прокрутка. */
 	.ext-wizard :global(> .foot) {
@@ -1450,14 +1452,29 @@
 		line-height: 1.4;
 	}
 
+	/* Поля шагов — как поле роутера (ui/Input): белое, рамка 1px, радиус 3px, высота 40px. */
 	:where(.ext-wizard) :global(.text-input),
 	:where(.ext-wizard) :global(.select-input) {
-		padding: 8px 11px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--color-border);
-		background: var(--color-bg-secondary);
-		color: var(--color-text-primary);
-		font-size: 13px;
+		box-sizing: border-box;
+		height: 40px;
+		padding: 0 12px;
+		border-radius: 3px;
+		border: 1px solid var(--ndwu-color-gray-20);
+		background: var(--ndwu-color-gray-0);
+		color: var(--ndwu-color-gray-80);
+		font-size: 14px;
+		transition: border-color var(--t-fast) ease;
+	}
+
+	:where(.ext-wizard) :global(.text-input:hover:not(:disabled):not(:focus)),
+	:where(.ext-wizard) :global(.select-input:hover:not(:disabled):not(:focus)) {
+		border-color: var(--ndwu-color-brand-30);
+	}
+
+	:where(.ext-wizard) :global(.text-input:focus),
+	:where(.ext-wizard) :global(.select-input:focus) {
+		outline: none;
+		border-color: var(--ndwu-color-brand-50);
 	}
 
 	:where(.ext-wizard) :global(.mono) {

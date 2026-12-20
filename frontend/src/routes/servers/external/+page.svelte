@@ -1,18 +1,31 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { page } from '$app/stores';
-	import { PageContainer, PageHeader, EmptyState } from '$lib/components/layout';
-	import { Button } from '$lib/components/ui';
-	import { CDNDispatcherCard, ExternalAccessWizard, ServersPageSkeleton } from '$lib/components/servers';
-	import { EXTERNAL_ACCESS_LABELS } from '$lib/components/servers/external-access/connectionLabels';
+	import { api } from '$lib/api/client';
+	import { PageContainer, PageHeader } from '$lib/components/layout';
+	import { ExternalAccessWizard } from '$lib/components/servers';
+	import KeenDnsSection from '$lib/components/servers/external/KeenDnsSection.svelte';
+	import PublishedTable from '$lib/components/servers/external/PublishedTable.svelte';
+	import DispatcherSection from '$lib/components/servers/external/DispatcherSection.svelte';
 	import { IngressData } from '$lib/components/servers/ingressData.svelte';
+	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 
 	const data = new IngressData();
 
+	// Разведка KeenDNS — один запрос за открытие страницы, без опроса.
+	let discovery = $state<KeenDNSDiscovery | null>(null);
+	let discoveryError = $state('');
+
 	onMount(() => {
 		const unsub = data.subscribe();
+		void data.loadXray();
+		void data.loadTg();
 		void data.loadDispatcher();
+		api.getWizardKeenDNS('xray').then(
+			(d) => (discovery = d),
+			(e) => (discoveryError = e instanceof Error ? e.message : m.common_error()),
+		);
 		return unsub;
 	});
 
@@ -22,15 +35,23 @@
 	// или на страницу перешли «к диспетчеру» из настроек VLESS/Telegram.
 	// Показанный раз раздел остаётся до ухода со страницы: иначе «Стоп»
 	// убрал бы карточку из-под руки вместе с кнопкой запуска.
+	const focusDispatcher = $derived($page.url.searchParams.get('focus') === 'dispatcher');
 	let dispatcherPinned = $state(false);
 	let showDispatcher = $derived(
 		dispatcherPinned ||
-			$page.url.searchParams.get('focus') === 'dispatcher' ||
+			focusDispatcher ||
 			!!data.dispatcher?.running ||
 			(data.dispatcher?.routes?.length ?? 0) > 0,
 	);
 	$effect(() => {
 		if (showDispatcher) dispatcherPinned = true;
+	});
+
+	// Переход «к диспетчеру» (в том числе с этой же страницы, из окна Telegram) — к разделу.
+	$effect(() => {
+		if (focusDispatcher && data.dispatcher) {
+			void tick().then(() => document.getElementById('dispatcher')?.scrollIntoView?.({ block: 'start' }));
+		}
 	});
 </script>
 
@@ -39,32 +60,40 @@
 </svelte:head>
 
 <PageContainer width="full">
-	<PageHeader title={m.nav_item_srv_external()} description={EXTERNAL_ACCESS_LABELS.sectionSubtitle}>
-		{#snippet actions()}
-			<Button variant="primary" size="md" onclick={() => (wizardOpen = true)}>
-				{EXTERNAL_ACCESS_LABELS.wizardButton}
-			</Button>
-		{/snippet}
-	</PageHeader>
+	<PageHeader title={m.nav_item_srv_external()} description={m.servers_ext_page_desc()} />
+
+	<KeenDnsSection {discovery} error={discoveryError} />
+
+	<PublishedTable
+		xrayStatus={data.xray}
+		xrayError={data.xray ? '' : (data.loadError.xray ?? '')}
+		tgStatus={data.tg}
+		tgError={data.tg ? '' : (data.loadError.tg ?? '')}
+		keendnsDiscovery={discovery}
+		onadd={() => (wizardOpen = true)}
+		onopenwizard={() => (wizardOpen = true)}
+		onrefreshxray={() => data.loadXray()}
+		onrefreshtg={() => data.loadTg()}
+	/>
 
 	{#if data.dispatcher}
 		{#if showDispatcher}
-			<CDNDispatcherCard
-				onStatusChange={(running) => {
-					if (data.dispatcher) data.dispatcher = { ...data.dispatcher, running };
-				}}
-			/>
+			<DispatcherSection config={data.dispatcher} onsaved={() => void data.loadDispatcher()} />
 		{/if}
 	{:else if data.loadError.dispatcher}
-		<EmptyState title={m.servers_page_load_error()} description={data.loadError.dispatcher} />
-	{:else}
-		<ServersPageSkeleton count={1} />
+		<!-- Нужен ли раздел, без конфига не узнать: причину показываем всегда. -->
+		<div class="kv-plate">
+			<b>{m.servers_page_load_error()}</b>
+			<span>{data.loadError.dispatcher}</span>
+		</div>
 	{/if}
 
 	<ExternalAccessWizard
 		bind:open={wizardOpen}
 		onclose={() => {
 			wizardOpen = false;
+			void data.loadXray();
+			void data.loadTg();
 			void data.loadDispatcher();
 		}}
 		onapplied={() => void data.loadDispatcher()}

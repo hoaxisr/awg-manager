@@ -218,7 +218,7 @@ func (h *TgWebProxyHandler) UpdateConfig(w http.ResponseWriter, r *http.Request)
 		return update(body.Config)
 	}); err != nil {
 		if isTgRecovery(err) {
-			writeTgRecovery(w, err)
+			h.writeTgRecovery(w, err)
 			return
 		}
 		if errors.Is(err, tgwebproxy.ErrOperationInProgress) {
@@ -295,7 +295,7 @@ func (h *TgWebProxyHandler) RevealSecret(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err != nil {
-		writeRevealError(w, err)
+		h.writeRevealError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
@@ -339,14 +339,18 @@ func isTgRecovery(err error) bool {
 		errors.Is(err, tgwebproxy.ErrJournalPending)
 }
 
-func writeTgRecovery(w http.ResponseWriter, err error) {
+// writeTgRecovery: отказ мог сам перевести сервис в восстановление (сбой
+// отката, журнал) — подсказка servers.ingress уходит до ответа, чтобы
+// страница показала плашку восстановления сразу.
+func (h *TgWebProxyHandler) writeTgRecovery(w http.ResponseWriter, err error) {
+	h.publishIngress("tg-recovery")
 	response.ErrorWithStatus(w, http.StatusServiceUnavailable, err.Error(), codeRecoveryRequired)
 }
 
-func writeRevealError(w http.ResponseWriter, err error) {
+func (h *TgWebProxyHandler) writeRevealError(w http.ResponseWriter, err error) {
 	switch {
 	case isTgRecovery(err):
-		writeTgRecovery(w, err)
+		h.writeTgRecovery(w, err)
 	case errors.Is(err, tgwebproxy.ErrUserNotFound):
 		WriteError(w, http.StatusNotFound, err.Error())
 	default:
@@ -432,7 +436,7 @@ func (h *TgWebProxyHandler) Action(w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		if isTgRecovery(err) {
-			writeTgRecovery(w, err)
+			h.writeTgRecovery(w, err)
 			return
 		}
 		if errors.Is(err, tgwebproxy.ErrOperationInProgress) {

@@ -217,4 +217,41 @@ describe('ExternalAccessWizard', () => {
 		expect(button(m.common_apply())).toBeNull();
 		expect(api.createWizardPlan).not.toHaveBeenCalled();
 	});
+
+	// Отказ «нужно восстановление» приходит кодом — показываем свой текст, не английский.
+	it('применение в восстановлении — переведённое сообщение по коду ответа', async () => {
+		const raw = 'system in recovery_required state: manual intervention required';
+		vi.mocked(api.applyWizardPlan).mockRejectedValueOnce(
+			Object.assign(new Error(raw), { status: 503, body: { error: true, message: raw, code: 'RECOVERY_REQUIRED' } })
+		);
+		mount();
+		await toReview();
+		await fireEvent.click(button(m.common_apply())!);
+		await waitFor(() => expect(notifications.error).toHaveBeenCalledWith(m.servers_ext_wiz_err_recovery()));
+	});
+
+	// Мутация: снять в realityStep2Valid условие «сайт — IP, SNI пуст».
+	it('Reality с сайтом-IP без SNI — «Далее» недоступна, пока SNI не указан', async () => {
+		vi.mocked(api.getXrayReality).mockResolvedValue({
+			settings: { enabled: true, port: 2053, transport: 'tcp', dest: '203.0.113.5:443', server_names: [], public_key: 'PBK', short_ids: ['ab'], fingerprint: 'chrome', public_host: '198.51.100.7' },
+			runtime: { running: true, active_conns: 0 }, server_enabled: true, clients_count: 0, wan_port_open: true,
+			network: { public_host: '198.51.100.7', white_ip: true, gray_ip: false }, dest_presets: [], port_candidates: [], suggested_port: 2053,
+		} as unknown as XrayRealityState);
+		render(ExternalAccessWizard, {
+			props: {
+				open: true, initialKind: 'xray', onclose: vi.fn(),
+				initialInput: {
+					xrayConfig: { enabled: true, public_domain: '', endpoints: [], clients: [] } as unknown as XrayConfig,
+					xrayStatus: null, xrayTuning: null, tgConfig: null, tgStatus: null, dispatcherConfig: null,
+				},
+			},
+		});
+		await next();
+		await next();
+		const sni = await screen.findByLabelText<HTMLInputElement>(/^SNI \(serverName\)/);
+		expect(screen.getByText(m.servers_xray_reality_sni_required_ip())).toBeTruthy();
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+		await fireEvent.input(sni, { target: { value: 'www.example.com' } });
+		await waitFor(() => expect(button(m.proxy_wizard_next())?.disabled).toBe(false));
+	});
 });

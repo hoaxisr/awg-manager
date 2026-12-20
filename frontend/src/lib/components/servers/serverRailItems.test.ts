@@ -41,7 +41,6 @@ describe('dispatcher labels', () => {
 		const ru = (await import('../../../../messages/ru.json')).default as unknown as Record<string, string>;
 		const en = (await import('../../../../messages/en.json')).default as unknown as Record<string, string>;
 		const keys = [
-			'servers_cdn_title',
 			'servers_ext_lbl_dispatcher_rail_title',
 			'servers_tg_settings_dispatcher',
 			'servers_xray_incoming_connections',

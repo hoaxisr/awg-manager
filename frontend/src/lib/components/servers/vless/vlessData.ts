@@ -47,8 +47,34 @@ export async function loadVlessData(): Promise<VlessData> {
 	};
 }
 
-export async function loadVlessEndpointContext(): Promise<VlessEndpointContext> {
-	return (await loadVlessData()).context;
+/** Ключ строки прямого Reality в таблицах точек входа: в списке точек его нет. */
+export const VLESS_REALITY_KEY = 'reality';
+
+/** Reality настроен (есть ключ) или включён — у него есть строка. */
+export function hasVlessReality(rs: XrayRealityState | null): boolean {
+	return Boolean(rs?.settings?.public_key || rs?.settings?.enabled);
+}
+
+/**
+ * Последнюю точку входа и последнюю включённую удалить нельзя: сервер
+ * остался бы без рабочего адреса.
+ */
+export function canDeleteVlessEndpoint(
+	key: string,
+	endpoints: XrayEndpointConfig[],
+	realityState: XrayRealityState | null,
+): boolean {
+	const realityOn = Boolean(realityState?.settings?.enabled);
+	const total = endpoints.length + (hasVlessReality(realityState) ? 1 : 0);
+	const enabled = endpoints.filter((e) => e.enabled).length + (realityOn ? 1 : 0);
+	const on = key === VLESS_REALITY_KEY ? realityOn : Boolean(endpoints.find((e) => e.id === key)?.enabled);
+	return total > 1 && !(on && enabled <= 1);
+}
+
+/** Удалить точку входа поверх свежего конфига; Reality — сбросом его настроек. */
+export async function removeVlessEndpoint(key: string): Promise<void> {
+	if (key === VLESS_REALITY_KEY) await api.updateXrayReality({ reset: true });
+	else await writeVlessEndpoints((list) => list.filter((e) => e.id !== key));
 }
 
 /** Записать поля конфига поверх свежего чтения. */
