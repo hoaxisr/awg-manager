@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import type { WireguardServerConfig, WireguardServerPeerConfig, ASCParams, ASCParamsExtended } from '$lib/types';
-	import { Modal, Button } from '$lib/components/ui';
+	import { untrack } from 'svelte';
+	import { Modal, Button, Dropdown } from '$lib/components/ui';
 	import { asc3ConfLines, headerProtectionKey } from '$lib/utils/asc3Conf';
 
 	interface Props {
@@ -16,12 +17,16 @@
 		 * внутри туннеля мы перестали, он давал третий ответ на один вопрос.
 		 */
 		routerIP?: string;
+		/** Выбор клиента в окне («Конфигурация по ключу» из раздела сервера); `peer` — выбранный сначала. */
+		peers?: WireguardServerPeerConfig[];
 		onclose: () => void;
 	}
 
-	let { open = $bindable(false), serverConfig, peer, ascParams, wanIP, routerIP = '', onclose }: Props = $props();
+	let { open = $bindable(false), serverConfig, peer: initialPeer, ascParams, wanIP, routerIP = '', peers, onclose }: Props = $props();
 
 	let privateKey = $state('');
+	let selectedKey = $state(untrack(() => initialPeer.publicKey));
+	const peer = $derived(peers?.find((p) => p.publicKey === selectedKey) ?? initialPeer);
 
 	function generateConf(): string {
 		const lines: string[] = [
@@ -88,6 +93,15 @@
 
 <Modal {open} title={m.servers_confgen_title({ peer: peer.description || m.servers_confgen_peer_fallback() })} size="lg" {onclose}>
 	<div class="conf-form">
+		{#if peers}
+			<Dropdown
+				label={m.servers_wg_confgen_peer()}
+				value={selectedKey}
+				options={peers.map((p) => ({ value: p.publicKey, label: p.description ? `${p.description} — ${p.address}` : p.address }))}
+				fullWidth
+				onchange={(v) => (selectedKey = v)}
+			/>
+		{/if}
 		<div class="form-field">
 			<label class="field-label" for="private-key">{m.servers_confgen_private_key_label()}</label>
 			<input

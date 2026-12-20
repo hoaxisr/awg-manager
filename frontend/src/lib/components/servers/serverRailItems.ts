@@ -25,11 +25,6 @@ export function managedRailId(iface: string): string {
 	return MANAGED_PREFIX + iface;
 }
 
-/** System servers in the rail are built-in VPN Server or user-marked interfaces only. */
-export function isMarkedSystemServer(server: { builtIn?: boolean; description: string }): boolean {
-	return !(server.builtIn ?? server.description === 'Wireguard VPN Server');
-}
-
 /** Последний выбранный пункт рейла — переживает перезагрузку страницы. */
 const ACTIVE_SERVER_STORAGE_KEY = 'awgm:servers:activeId';
 

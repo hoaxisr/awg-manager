@@ -5,18 +5,15 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { servers } from '$lib/stores/servers';
 	import { systemInfo } from '$lib/stores/system';
-	import { goto } from '$app/navigation';
 	import { PageContainer, PageHeader, EmptyState } from '$lib/components/layout';
 	import { StoreStatusBadge, Button } from '$lib/components/ui';
 	import {
-		ServerCard,
-		ManagedServerCard,
-		CreateManagedServerModal,
 		ManagedServerBackupToolbar,
 		ManagedServerDriftBanner,
 		ServersPageSkeleton,
 	} from '$lib/components/servers';
-	import { isMarkedSystemServer } from '$lib/components/servers/serverRailItems';
+	import WgServerSection from '$lib/components/servers/wireguard/WgServerSection.svelte';
+	import WgServerEditor from '$lib/components/servers/wireguard/WgServerEditor.svelte';
 	import { IngressData } from '$lib/components/servers/ingressData.svelte';
 	import { dedupBy } from '$lib/utils/dedupBy';
 	import { serversSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
@@ -28,6 +25,8 @@
 		const unsubIngress = data.subscribe();
 		void data.loadIngressSettings();
 		void data.loadLanSegments();
+		// Один запрос на страницу: адрес для клиентов во всех разделах и окнах.
+		void api.getWANIP().then((ip) => (wanIP = ip)).catch(() => {});
 		return () => {
 			unsubServers();
 			unsubIngress();
@@ -45,7 +44,9 @@
 	let routerIP = $derived($systemInfo.data?.routerIP ?? '');
 	let serverCount = $derived(managedServers.length + serverList.length);
 
-	let createManagedOpen = $state(false);
+	let wanIP = $state('');
+	// Открытое окно сервера; id null — создание.
+	let editing = $state<{ kind: 'managed' | 'system'; id: string | null } | null>(null);
 
 	// Память формы скелетона: число серверов прошлого визита.
 	$effect(() => {
@@ -60,7 +61,7 @@
 		return [...ports];
 	});
 
-	async function toggleIngress(ref: string, enabled: boolean) {
+	async function setIngress(ref: string, enabled: boolean) {
 		await data.ingressLock(async () => {
 			const s = await api.singboxRouterGetSettings();
 			const set = new Set(s.ingressInterfaces ?? []);
@@ -82,14 +83,6 @@
 		}
 	}
 
-	function onManagedCreated() {
-		notifications.success(m.servers_page_created());
-		servers.invalidate();
-	}
-
-	function openManagedASC(serverId: string) {
-		goto(`/servers/managed-asc?id=${encodeURIComponent(serverId)}`);
-	}
 </script>
 
 <svelte:head>
@@ -99,7 +92,7 @@
 <PageContainer width="full">
 	<PageHeader title={m.nav_item_srv_wireguard()} description={m.servers_wireguard_page_desc()}>
 		{#snippet actions()}
-			<Button variant="primary" size="md" onclick={() => (createManagedOpen = true)}>{m.servers_page_add()}</Button>
+			<Button variant="primary" size="md" onclick={() => (editing = { kind: 'managed', id: null })}>{m.servers_page_add()}</Button>
 			<ManagedServerBackupToolbar showExport={managedServers.length > 0} />
 			<StoreStatusBadge store={servers} />
 		{/snippet}
@@ -117,47 +110,40 @@
 	{:else if serverCount === 0}
 		<EmptyState title={m.servers_page_empty_title()} description={m.servers_page_empty_desc()} />
 	{:else}
-		<div class="server-list">
-			{#each managedServers as server (server.interfaceName)}
-				<ManagedServerCard
-					{server}
-					stats={managedStatsMap[server.interfaceName] ?? null}
-					{routerIP}
-					onOpenASC={() => openManagedASC(server.interfaceName)}
-					ingressEnabled={data.singboxIngress.includes(`managed:${server.interfaceName}`)}
-					onToggleIngress={(iface, enabled) => toggleIngress(`managed:${iface}`, enabled)}
-					lanSegmentOptions={data.lanSegments}
-					activeEngine={data.engine}
-				/>
-			{/each}
-			{#each serverList as server (server.id)}
-				<ServerCard
-					{server}
-					isMarked={isMarkedSystemServer(server)}
-					onUnmark={unmarkServer}
-					ingressEnabled={data.singboxIngress.includes(`iface:${server.interfaceName}`) ||
-						data.singboxIngress.includes(`iface:${server.id}`)}
-					onToggleIngress={(iface, enabled) => toggleIngress(`iface:${iface}`, enabled)}
-					activeEngine={data.engine}
-					{routerIP}
-				/>
-			{/each}
-		</div>
+		{#each managedServers as server (server.interfaceName)}
+			<WgServerSection
+				kind="managed"
+				{server}
+				stats={managedStatsMap[server.interfaceName] ?? null}
+				{wanIP}
+				{routerIP}
+				onconfigure={() => (editing = { kind: 'managed', id: server.interfaceName })}
+			/>
+		{/each}
+		{#each serverList as server (server.id)}
+			<WgServerSection
+				kind="system"
+				{server}
+				{wanIP}
+				{routerIP}
+				onconfigure={() => (editing = { kind: 'system', id: server.id })}
+				onunmark={unmarkServer}
+			/>
+		{/each}
 	{/if}
 
-	<CreateManagedServerModal
-		bind:open={createManagedOpen}
-		existingListenPorts={occupiedListenPorts}
-		supportsAwg31={!!$systemInfo.data?.supportsWireguardASC3}
-		onclose={() => (createManagedOpen = false)}
-		onCreated={onManagedCreated}
-	/>
+	{#if editing}
+		<WgServerEditor
+			kind={editing.kind}
+			serverId={editing.id}
+			ingressRefs={data.singboxIngress}
+			engine={data.engine}
+			lanSegmentOptions={data.lanSegments}
+			{wanIP}
+			existingListenPorts={occupiedListenPorts}
+			supportsAwg31={!!$systemInfo.data?.supportsWireguardASC3}
+			{setIngress}
+			onclose={() => (editing = null)}
+		/>
+	{/if}
 </PageContainer>
-
-<style>
-	.server-list {
-		display: flex;
-		flex-direction: column;
-		gap: 1rem;
-	}
-</style>

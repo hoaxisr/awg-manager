@@ -1,7 +1,7 @@
 // Раздел «Серверы»: четыре страницы вместо одной с рельсом. Голый /servers —
 // на WireGuard; у каждой страницы скелетон, пока данных нет, и EmptyState на ошибке.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { isRedirect } from '@sveltejs/kit';
 import { tick, type Component } from 'svelte';
 import { invalidateResource } from '$lib/stores/storeRegistry';
@@ -142,6 +142,76 @@ describe('WireGuard', () => {
 		serversState({ status: 'fresh', data: { servers: [], managed: [dup, dup], managedStats: {} } });
 		expect(() => render(Wireguard)).not.toThrow();
 		expect(screen.queryByText(m.servers_page_empty_title())).toBeNull();
+	});
+
+	const home: ManagedServer = {
+		interfaceName: 'Wireguard5',
+		description: 'Дом',
+		address: '10.9.0.1',
+		mask: '255.255.255.0',
+		listenPort: 51821,
+		policy: '',
+		peers: [],
+	};
+	const vpnServer: WireguardServer = {
+		id: 'Wireguard0',
+		interfaceName: 'Wireguard0',
+		description: 'Wireguard VPN Server',
+		builtIn: true,
+		status: 'up',
+		connected: true,
+		mtu: 1420,
+		address: '172.16.6.1',
+		mask: '255.255.255.0',
+		publicKey: 'pub',
+		listenPort: 41495,
+		peers: [],
+	};
+
+	it('разделы: сначала наши, затем системные', () => {
+		serversState({ status: 'fresh', data: { servers: [vpnServer], managed: [home], managedStats: {} } });
+		render(Wireguard);
+		const titles = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent ?? '');
+		expect(titles).toHaveLength(2);
+		expect(titles[0]).toContain('Дом');
+		expect(titles[1]).toContain('Wireguard VPN Server');
+	});
+
+	it('WAN IP запрашивается один раз на страницу', () => {
+		api.getWANIP = vi.fn().mockResolvedValue('203.0.113.7');
+		const other = { ...home, interfaceName: 'Wireguard6', listenPort: 51822 };
+		serversState({ status: 'fresh', data: { servers: [vpnServer], managed: [home, other], managedStats: {} } });
+		render(Wireguard);
+		expect(api.getWANIP).toHaveBeenCalledTimes(1);
+	});
+
+	it('шапка: «Добавить сервер», экспорт и импорт, баннер дрейфа', async () => {
+		api.managedServerDrift = vi.fn().mockResolvedValue({ drift: [{ interfaceName: 'Wireguard9' }] });
+		serversState({ status: 'fresh', data: { servers: [], managed: [home], managedStats: {} } });
+		render(Wireguard);
+		expect(screen.getByRole('button', { name: m.servers_page_add() })).toBeTruthy();
+		expect(screen.getByRole('button', { name: m.servers_backup_import() })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: m.common_export() }));
+		expect(await screen.findByText(m.servers_backup_private_keys_note())).toBeTruthy();
+		expect(await screen.findByText(m.servers_drift_detected({ count: 1 }))).toBeTruthy();
+	});
+
+	it('«Добавить сервер» открывает окно создания', async () => {
+		serversState({ status: 'fresh', data: { servers: [], managed: [], managedStats: {} } });
+		render(Wireguard);
+		await fireEvent.click(screen.getByRole('button', { name: m.servers_page_add() }));
+		expect(await screen.findByText(m.servers_wg_editor_create_title())).toBeTruthy();
+	});
+
+	it('StoreStatusBadge — при повторных сбоях стора', () => {
+		serversState({
+			status: 'error',
+			error: 'servers 500',
+			consecutiveFailures: 3,
+			data: { servers: [], managed: [home], managedStats: {} },
+		});
+		render(Wireguard);
+		expect(screen.getByRole('button', { name: m.ui_store_status_retry() })).toBeTruthy();
 	});
 
 	it('грузит настройки входящих и сегменты LAN, но не VLESS/Telegram/диспетчер', () => {
