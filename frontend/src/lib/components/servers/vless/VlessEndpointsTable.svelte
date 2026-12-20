@@ -160,9 +160,13 @@
 		}
 	}
 
-	// Последнюю точку входа удалить нельзя: сервер остался бы без адреса.
+	// Последнюю точку входа и последнюю включённую удалить нельзя: сервер
+	// остался бы без рабочего адреса.
 	function canDelete(key: string): boolean {
-		return key === REALITY ? endpoints.length > 0 : endpoints.length > 1 || hasReality;
+		const total = endpoints.length + (hasReality ? 1 : 0);
+		const enabled = endpoints.filter((e) => e.enabled).length + (realityOn ? 1 : 0);
+		const on = key === REALITY ? realityOn : Boolean(endpoints.find((e) => e.id === key)?.enabled);
+		return total > 1 && !(on && enabled <= 1);
 	}
 
 	let confirmKey = $state<string | null>(null);

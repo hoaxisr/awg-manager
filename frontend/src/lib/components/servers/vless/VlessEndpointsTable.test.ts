@@ -121,6 +121,21 @@ describe('VlessEndpointsTable: меню', () => {
 		expect(menuItems()).toEqual([m.common_edit()]);
 	});
 
+	it('последнюю включённую точку удалить нельзя: Reality выключен — у XHTTP пункта нет', async () => {
+		mount([pub], reality({ enabled: false }));
+		await openMenu('Home');
+		expect(menuItems()).toEqual([m.common_edit()]);
+		cleanup();
+		// Выключенную точку при включённом Reality удалить можно, Reality — нет.
+		mount([ep({ enabled: false })], reality());
+		await openMenu('Home');
+		expect(menuItems()).toEqual([m.common_edit(), m.common_delete()]);
+		cleanup();
+		mount([ep({ enabled: false })], reality());
+		await openMenu(m.servers_xray_reality_row_name());
+		expect(menuItems()).toEqual([m.common_edit()]);
+	});
+
 	it('«Удалить»: подтверждение → список из свежего конфига без этой точки', async () => {
 		const foreign = ep({ id: 'ep-new', name: 'Added elsewhere' });
 		api.getXrayServerConfig.mockResolvedValue(config({ endpoints: [pub, cdn, foreign], listen_port: 9100 }));
