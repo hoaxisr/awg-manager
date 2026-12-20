@@ -672,12 +672,18 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         assert!(matches!(&e, NdmcError::Failed { detail, .. } if detail.ends_with(": boom")), "{e:?}");
     }
 
-    /// Прод-часть файла без комментариев: до `#[cfg(test)]`; `//` вне строкового литерала —
-    /// до конца строки. `'"'` — символ, а не начало строки.
+    /// Прод-часть файла без комментариев: до тестового модуля (`#[cfg(test)]`, за которым
+    /// строка `… mod tests {`), а не до первого `#[cfg(test)]` — в main.rs он стоит у
+    /// `mod testutil;` в начале файла. `//` вне строкового литерала — до конца строки.
+    /// `'"'` — символ, а не начало строки.
     pub(in crate::ndms) fn prod_code(src: &str) -> String {
-        let prod = src.split("#[cfg(test)]").next().unwrap_or_default();
+        let lines: Vec<&str> = src.lines().collect();
+        let end = lines
+            .windows(2)
+            .position(|w| w[0].trim() == "#[cfg(test)]" && w[1].trim_end().ends_with("mod tests {"))
+            .unwrap_or(lines.len());
         let mut code = String::new();
-        for line in prod.lines() {
+        for line in &lines[..end] {
             let b = line.as_bytes();
             let (mut i, mut in_str, mut end) = (0, false, b.len());
             while i < b.len() {
@@ -699,6 +705,22 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         code
     }
 
+    /// Прод-код всех файлов крейта: (путь от `src/`, код). Проверка `main.rs` — гард видит
+    /// прод-код и за ранним `#[cfg(test)] mod testutil;` (раньше файл резался на нём).
+    pub(in crate::ndms) fn prod_sources() -> Vec<(String, String)> {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        let out: Vec<(String, String)> = files
+            .iter()
+            .map(|f| (f.strip_prefix(&src).unwrap().to_string_lossy().into_owned(), prod_code(&std::fs::read_to_string(f).unwrap())))
+            .collect();
+        assert!(out.len() > 3, "{files:?}");
+        let main = out.iter().find(|(rel, _)| rel == "main.rs").expect("main.rs не найден");
+        assert!(main.1.contains("async fn serve("), "сканер не видит прод-код main.rs");
+        out
+    }
+
     pub(in crate::ndms) fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
@@ -712,14 +734,8 @@ Core::Security::Authenticator: Added a token for user \"admin\".
 
     #[test]
     fn rci_b5_ndmc_only_from_token() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        rust_files(&src, &mut files);
-        assert!(files.len() > 3, "{files:?}");
         let mut found = Vec::new();
-        for f in files {
-            let code = prod_code(&std::fs::read_to_string(&f).unwrap());
-            let rel = f.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
+        for (rel, code) in prod_sources() {
             for needle in ["/bin/ndmc", "tokio::process", "process::Command", "\"ndmc\""] {
                 if code.contains(needle) {
                     found.push((rel.clone(), needle));
@@ -730,5 +746,8 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         assert_eq!(found, vec![own("/bin/ndmc"), own("tokio::process"), own("process::Command")]);
         // Сам вырезатель: `//` внутри литерала — не комментарий.
         assert_eq!(prod_code("let u = \"http://x\"; // c\nlet q = '\"'; // d\n"), "let u = \"http://x\"; \nlet q = '\"'; \n");
+        // Режется только тестовый модуль, а не первый `#[cfg(test)]` файла.
+        let src = "#[cfg(test)]\nmod testutil;\nfn prod() {}\n#[cfg(test)]\npub(crate) mod tests {\nfn t() {}\n}\n";
+        assert_eq!(prod_code(src), "#[cfg(test)]\nmod testutil;\nfn prod() {}\n");
     }
 }

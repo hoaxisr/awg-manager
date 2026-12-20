@@ -162,7 +162,7 @@ mod tests {
     use crate::ndms::bus::tests::{listen, send_saved};
     use crate::ndms::hooks::{SCRIPT_NAME, SPOOL_FILE};
     use crate::ndms::save::SaveStatus;
-    use crate::ndms::token::tests::{prod_code, rust_files};
+    use crate::ndms::token::tests::prod_sources;
     use crate::ndms::transport::tests::{read_req, resp};
     use crate::ndms::transport::RciError;
     use crate::ndms::write::tolerate_none;
@@ -563,15 +563,9 @@ mod tests {
 
     #[test]
     fn rci_post_checked_called_only_from_facade_and_cli() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        rust_files(&src, &mut files);
-        assert!(files.len() > 3, "{files:?}");
         let mut found = Vec::new();
         let mut saw_facade = false;
-        for f in files {
-            let code = prod_code(&std::fs::read_to_string(&f).unwrap());
-            let rel = f.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
+        for (rel, code) in prod_sources() {
             for needle in ["post_checked(", "post_batch_checked("] {
                 if !code.contains(needle) {
                     continue;

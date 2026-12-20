@@ -376,7 +376,7 @@ fn candidate(id: &str, reply: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use crate::ndms::hooks::HookKind;
-    use crate::ndms::token::tests::{prod_code, rust_files};
+    use crate::ndms::token::tests::prod_sources;
     use crate::ndms::transport::tests::{read_req, resp};
     use crate::ndms::transport::{self, RciConfig};
     use crate::testutil::TmpDir;
@@ -936,18 +936,12 @@ mod tests {
 
     #[test]
     fn rci_b12_no_by_name_interface_reads() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        rust_files(&src, &mut files);
-        assert!(files.len() > 3, "{files:?}");
         let mut found = Vec::new();
-        for f in files {
+        for (rel, code) in prod_sources() {
             // Путь в CLI даёт человек — это не чтение ядра.
-            if f.file_name().is_some_and(|n| n == "cli.rs") {
+            if rel == "cli.rs" {
                 continue;
             }
-            let code = prod_code(&std::fs::read_to_string(&f).unwrap());
-            let rel = f.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
             for (i, _) in code.match_indices("show/interface") {
                 let lit = code[..i].ends_with('"') && code[i..].starts_with("show/interface/\"");
                 found.push((rel.clone(), if lit { "list literal" } else { "show/interface" }));

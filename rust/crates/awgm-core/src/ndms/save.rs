@@ -706,15 +706,9 @@ mod tests {
     // не видит (ни склейки, ни паузы после сноса, ни ожидания события).
     #[test]
     fn rci_b11_save_payload_only_in_coordinator() {
-        use crate::ndms::token::tests::{prod_code, rust_files};
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        rust_files(&src, &mut files);
-        assert!(files.len() > 3, "{files:?}");
         let (mut found, mut saw_save) = (Vec::new(), false);
-        for f in files {
-            let code: String = prod_code(&std::fs::read_to_string(&f).unwrap()).split_whitespace().collect();
-            let rel = f.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
+        for (rel, code) in crate::ndms::token::tests::prod_sources() {
+            let code: String = code.split_whitespace().collect();
             for needle in ["\"configuration\":{\"save\"", "configurationsave"] {
                 if !code.contains(needle) {
                     continue;

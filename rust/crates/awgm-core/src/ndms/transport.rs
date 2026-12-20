@@ -751,15 +751,8 @@ pub(in crate::ndms) mod tests {
     /// «obsoleted unauthenticated» на 5.2), без SCGI-обхода 5.01.C.9 и мимо очереди.
     #[test]
     fn rci_only_transport_connects_to_79() {
-        use crate::ndms::token::tests::{prod_code, rust_files};
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        rust_files(&src, &mut files);
-        assert!(files.len() > 3, "{files:?}");
         let (mut found, mut saw_transport) = (Vec::new(), false);
-        for f in files {
-            let code = prod_code(&std::fs::read_to_string(&f).unwrap());
-            let rel = f.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
+        for (rel, code) in crate::ndms::token::tests::prod_sources() {
             for needle in ["TcpStream", "hyper::client", "LOCALHOST, 79)", "\"http://"] {
                 if !code.contains(needle) {
                     continue;
