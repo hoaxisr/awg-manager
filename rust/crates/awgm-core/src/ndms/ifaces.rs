@@ -216,6 +216,8 @@ impl State {
     /// Следующий полёт, если кто-то ждёт и ни один не летит. Повтора по таймеру нет:
     /// полёт начинается только по ждущему вызову. `known` — id, о которых резолвер уже спрашивали.
     fn start(&mut self) -> Option<(u64, HashSet<String>)> {
+        // Вызывающий бросил ожидание — список ради него не нужен.
+        self.waiters.retain(|(_, r)| !r.is_closed());
         if self.flying.is_some() || self.waiters.is_empty() {
             return None;
         }
@@ -325,12 +327,15 @@ fn parse_list(v: &Value, at: Instant) -> Result<BTreeMap<String, Iface>, RciErro
 /// не той формы — `None`, не запоминается ничего.
 async fn resolve(rci: &Rci, todo: &[&String]) -> Option<Vec<(String, Option<String>)>> {
     let cmd = |id: &str| json!({"show": {"interface": {"system-name": {"name": id}}}});
+    let post = |body: Value| async move {
+        rci.post(&body).await.map_err(|e| eprintln!("резолвер имён ядра: {e} — спросит следующий список")).ok()
+    };
     let replies = match todo {
         [] => return Some(Vec::new()),
-        [id] => vec![rci.post(&cmd(id)).await.ok()?],
+        [id] => vec![post(cmd(id)).await?],
         _ => {
             let body = Value::Array(todo.iter().map(|id| cmd(id)).collect());
-            match rci.post(&body).await.ok()? {
+            match post(body).await? {
                 Value::Array(a) if a.len() == todo.len() => a,
                 _ => return None,
             }
@@ -686,7 +691,7 @@ mod tests {
         assert_eq!(f.gets(), 1);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn rci_b14_hook_during_list_marks_dirty() {
         let f = fake(one_iface()).await;
         let d = TmpDir::new("ifaces");
@@ -705,6 +710,22 @@ mod tests {
         assert_eq!(f.gets(), 2, "хук во время списка — ещё один список");
         ifs.snapshot(Duration::MAX).await.unwrap();
         assert_eq!(f.gets(), 2, "ровно один");
+    }
+
+    #[tokio::test]
+    async fn rci_b12_abandoned_snapshot_starts_no_list() {
+        let f = fake(kn1810()).await;
+        let d = TmpDir::new("ifaces");
+        let ifs = f.ifaces(&d);
+        // Один опрос отправляет запрос владельцу; ожидание брошено до его обработки.
+        let mut fut = Box::pin(ifs.snapshot(Duration::MAX));
+        let polled = std::future::poll_fn(|cx| std::task::Poll::Ready(fut.as_mut().poll(cx).is_pending())).await;
+        assert!(polled);
+        drop(fut);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(f.gets(), 0);
+        ifs.snapshot(Duration::MAX).await.unwrap();
+        assert_eq!(f.gets(), 1, "контроль: живой вызов списка дождался");
     }
 
     #[test]
