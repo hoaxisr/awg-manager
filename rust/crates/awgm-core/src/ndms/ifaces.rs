@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -36,6 +36,8 @@ pub struct Iface {
 }
 
 type Map = Arc<BTreeMap<String, Iface>>;
+/// id, снятые хуком `ifdestroyed` во время полёта: полёт их резолвер не спрашивает.
+type Gone = Arc<Mutex<HashSet<String>>>;
 type Reply = oneshot::Sender<Result<Map, RciError>>;
 
 enum Cmd {
@@ -76,11 +78,11 @@ pub fn spawn(rci: Rci, sysfs: PathBuf) -> Ifaces {
                 Cmd::Confirm(reply) => st.confirm(reply),
                 Cmd::Listed(seq, res) => st.listed(seq, res),
             }
-            if let Some((seq, known)) = st.start() {
+            if let Some((seq, known, gone)) = st.start() {
                 let (rci, back) = (rci.clone(), back.clone());
                 // Владелец не ждёт RCI сам: хуки и вызовы обслуживаются и во время списка.
                 tokio::spawn(async move {
-                    let res = fetch(&rci, known).await;
+                    let res = fetch(&rci, known, &gone).await;
                     if let Some(tx) = back.upgrade() {
                         let _ = tx.send(Cmd::Listed(seq, res));
                     }
@@ -140,6 +142,8 @@ struct State {
     /// Метка «грязно»: годится список с номером не меньше. Карта чистая, пока `applied >= need`.
     need: u64,
     flying: Option<u64>,
+    /// Снятые во время текущего полёта; новый набор на каждый полёт.
+    gone: Gone,
     /// Ждущие и минимальный номер списка, который им годится.
     waiters: Vec<(u64, Reply)>,
 }
@@ -155,6 +159,7 @@ impl Default for State {
             applied: 0,
             need: 1,
             flying: None,
+            gone: Gone::default(),
             waiters: Vec::new(),
         }
     }
@@ -175,6 +180,10 @@ impl State {
         // старыми данными: следующий snapshot спросит ещё один список (по причине, не по таймеру).
         if self.flying.is_some() {
             self.mark_dirty();
+            if h.kind == HookKind::IfDestroyed {
+                // Мьютекс не держится через await ни здесь, ни в полёте — паники под ним нет.
+                self.gone.lock().unwrap_or_else(PoisonError::into_inner).insert(h.id.clone());
+            }
         }
         match h.kind {
             // Существование правит только список: запись кладёт и убирает только он.
@@ -217,7 +226,7 @@ impl State {
 
     /// Следующий полёт, если кто-то ждёт и ни один не летит. Повтора по таймеру нет:
     /// полёт начинается только по ждущему вызову. `known` — id, о которых резолвер уже спрашивали.
-    fn start(&mut self) -> Option<(u64, HashSet<String>)> {
+    fn start(&mut self) -> Option<(u64, HashSet<String>, Gone)> {
         // Вызывающий бросил ожидание — список ради него не нужен.
         self.waiters.retain(|(_, r)| !r.is_closed());
         if self.flying.is_some() || self.waiters.is_empty() {
@@ -226,7 +235,8 @@ impl State {
         let seq = self.next;
         self.next += 1;
         self.flying = Some(seq);
-        Some((seq, self.names.keys().cloned().collect()))
+        self.gone = Gone::default();
+        Some((seq, self.names.keys().cloned().collect(), self.gone.clone()))
     }
 
     fn listed(&mut self, seq: u64, res: Result<Listed, RciError>) {
@@ -279,11 +289,14 @@ fn dup(e: &RciError) -> RciError {
     }
 }
 
-/// Полный список и имена ядра для id, о которых резолвер ещё не спрашивали (B17).
-async fn fetch(rci: &Rci, known: HashSet<String>) -> Result<Listed, RciError> {
+/// Полный список и имена ядра для id, о которых резолвер ещё не спрашивали (B17). id,
+/// снятый хуком, пока шёл список, не спрашивается: записи уже нет, вопрос — E в журнале
+/// роутера. Хук, пришедший после POST резолвера, не ловится — окно сужено, не закрыто.
+async fn fetch(rci: &Rci, known: HashSet<String>, gone: &Mutex<HashSet<String>>) -> Result<Listed, RciError> {
     let at = Instant::now();
     let map = parse_list(&rci.get(LIST).await?, at)?;
-    let todo: Vec<&String> = map.keys().filter(|id| !known.contains(*id)).collect();
+    let gone = gone.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let todo: Vec<&String> = map.keys().filter(|id| !known.contains(*id) && !gone.contains(*id)).collect();
     let names = resolve(rci, &todo).await;
     Ok(Listed { at, map, names })
 }
@@ -532,7 +545,7 @@ mod tests {
         let mut st = State::default();
         let (tx, _rx) = oneshot::channel();
         st.snapshot(Duration::MAX, tx);
-        let (seq, _) = st.start().unwrap();
+        let (seq, ..) = st.start().unwrap();
         st.listed(seq, Ok(Listed { at: Instant::now(), map: parse_list(v, Instant::now()).unwrap(), names: None }));
         assert!(!st.dirty());
         st
@@ -654,7 +667,7 @@ mod tests {
         st.mark_dirty();
         let (tx, _rx) = oneshot::channel();
         st.snapshot(Duration::MAX, tx);
-        let (seq, _) = st.start().unwrap();
+        let (seq, ..) = st.start().unwrap();
         assert_eq!(seq, 2);
         let two = with(kn1810(), "New0", json!({"id": "New0"}));
         st.listed(2, Ok(Listed { at: Instant::now(), map: parse_list(&two, Instant::now()).unwrap(), names: None }));
@@ -712,6 +725,61 @@ mod tests {
         assert_eq!(f.gets(), 2, "хук во время списка — ещё один список");
         ifs.snapshot(Duration::MAX).await.unwrap();
         assert_eq!(f.gets(), 2, "ровно один");
+    }
+
+    // Go Snapshot_JoinerSurvivesLeaderCancel / JoinersAfterLeaderCancel_OneList: первый
+    // вызывающий бросил ожидание посреди списка — остальные получают тот же список без
+    // нового GET и без ошибки.
+    #[tokio::test]
+    async fn rci_b14_joiners_survive_first_caller_drop() {
+        let f = fake(kn1810()).await;
+        let d = TmpDir::new("ifaces");
+        let ifs = f.ifaces(&d);
+        f.hold.send_replace(true);
+        let snap = |ifs: &Ifaces| {
+            let ifs = ifs.clone();
+            tokio::spawn(async move { ifs.snapshot(Duration::MAX).await })
+        };
+        let first = snap(&ifs);
+        let mut gets = f.gets.clone();
+        tokio::time::timeout(Duration::from_secs(10), gets.wait_for(|n| *n == 1)).await.expect("список не начат").unwrap();
+        let rest: Vec<_> = (0..5).map(|_| snap(&ifs)).collect();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        f.hold.send_replace(false);
+        let mut maps = Vec::new();
+        for r in rest {
+            maps.push(r.await.unwrap().expect("присоединившийся получил ошибку"));
+        }
+        assert_eq!(maps[0].len(), 11);
+        assert!(maps.iter().all(|m| Arc::ptr_eq(m, &maps[0])), "не один и тот же список");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(f.gets(), 1, "новый GET после ухода первого");
+    }
+
+    // Go RefreshList_SkipsIDDestroyedInFlight: id, снятый хуком, пока список в полёте,
+    // резолвер не спрашивает — запись уже снята, вопрос по имени даёт E в журнале роутера.
+    #[tokio::test]
+    async fn rci_b17_id_destroyed_in_flight_not_resolved() {
+        let f = fake(with(kn1810(), "Gone", json!({"id": "UsbQmi1"}))).await;
+        let d = TmpDir::new("ifaces");
+        let ifs = f.ifaces(&d);
+        f.hold.send_replace(true);
+        let first = tokio::spawn({
+            let ifs = ifs.clone();
+            async move { ifs.snapshot(Duration::MAX).await }
+        });
+        let mut gets = f.gets.clone();
+        tokio::time::timeout(Duration::from_secs(10), gets.wait_for(|n| *n == 1)).await.expect("список не начат").unwrap();
+        ifs.apply(hook(HookKind::IfDestroyed, "UsbQmi1", "", "", ""));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        f.hold.send_replace(false);
+        first.await.unwrap().unwrap();
+        let posts = f.posts();
+        assert_eq!(posts.len(), 1, "контроль: резолвер спрошен об остальных");
+        assert!(!posts[0].to_string().contains("UsbQmi1"), "снятый в полёте id спрошен: {}", posts[0]);
+        assert_eq!(posts[0].as_array().unwrap().len(), 11);
     }
 
     #[tokio::test]
