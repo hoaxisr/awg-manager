@@ -45,7 +45,6 @@ pub struct Created {
     kernel: String,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "P3: подключается в задаче 16"))]
 impl Created {
     pub fn id(&self) -> &str {
         &self.id
@@ -76,7 +75,6 @@ pub enum Removed {
     AlreadyAbsent,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "API записи для P3 (туннели); в serve ещё не вызывается"))]
 impl Ndms {
     pub fn ifaces(&self) -> &Ifaces {
         &self.ifaces

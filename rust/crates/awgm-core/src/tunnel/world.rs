@@ -44,7 +44,6 @@ pub struct World {
     pub sysfs: PathBuf,
     /// В проде — `/proc`.
     pub proc: PathBuf,
-    #[cfg_attr(test, expect(dead_code, reason = "читают задачи 11–14"))]
     pub release: Option<Release>,
 }
 

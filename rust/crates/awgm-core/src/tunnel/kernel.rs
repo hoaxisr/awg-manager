@@ -91,35 +91,35 @@ pub async fn retarget(
     op.report(r)
 }
 
-/// Шаг с учётом ушедшего: все команды NDMS и ядра — через него.
-struct Op<'a> {
-    w: &'a World,
-    id: &'a TunnelId,
+/// Шаг с учётом ушедшего: все команды NDMS и ядра — через него (и nativewg-бэкенда).
+pub(super) struct Op<'a> {
+    pub(super) w: &'a World,
+    pub(super) id: &'a TunnelId,
     any: AtomicBool,
-    updown: Option<bool>,
+    pub(super) updown: Option<bool>,
 }
 
 impl<'a> Op<'a> {
-    fn new(w: &'a World, id: &'a TunnelId) -> Self {
+    pub(super) fn new(w: &'a World, id: &'a TunnelId) -> Self {
         Op { w, id, any: AtomicBool::new(false), updown: None }
     }
 
-    fn report<T>(self, result: Result<T, Reason>) -> Report<T> {
+    pub(super) fn report<T>(self, result: Result<T, Reason>) -> Report<T> {
         Report { result, sent: Sent { any: self.any.into_inner(), updown: self.updown } }
     }
 
     /// Команда в NDMS сейчас уйдёт (запись, создание, снос).
-    fn mark(&self) {
+    pub(super) fn mark(&self) {
         self.any.store(true, Ordering::Relaxed);
     }
 
-    async fn write(&self, body: &Value, tolerate: Tolerate) -> Result<Value, Reason> {
+    pub(super) async fn write(&self, body: &Value, tolerate: Tolerate) -> Result<Value, Reason> {
         self.mark();
         self.w.ndms.write(body, tolerate).await.map_err(Reason::from)
     }
 
     /// `own.up`/`own.down` — по правилу `Sent::updown`.
-    async fn updown(&mut self, body: &Value, dir: bool) -> Result<(), Reason> {
+    pub(super) async fn updown(&mut self, body: &Value, dir: bool) -> Result<(), Reason> {
         self.mark();
         let r = self.w.ndms.write(body, tolerate_none).await;
         if may_apply(&r) {
@@ -134,7 +134,7 @@ impl<'a> Op<'a> {
     }
 
     /// Свой раздел записи; мутатор получает id туннеля.
-    async fn save(
+    pub(super) async fn save(
         &self,
         f: impl FnOnce(&mut CoreData, &TunnelId) -> Result<(), RecordError> + Send + 'static,
     ) -> Result<(), Reason> {
@@ -161,11 +161,11 @@ impl Runner for Op<'_> {
 
 /// Команда могла примениться: принята, ответа нет (обрыв, таймаут) или ответ не той
 /// формы — отказом NDMS это не доказано (осторожная сторона).
-fn may_apply<T>(r: &Result<T, WriteError>) -> bool {
+pub(super) fn may_apply<T>(r: &Result<T, WriteError>) -> bool {
     matches!(r, Ok(_) | Err(WriteError::Transport(_) | WriteError::Shape { .. }))
 }
 
-fn kernel(e: ExecError) -> Reason {
+pub(super) fn kernel(e: ExecError) -> Reason {
     Reason::Kernel(e.to_string())
 }
 
@@ -173,11 +173,11 @@ fn no_route(e: RouteError) -> Reason {
     Reason::Kernel(format!("нет маршрута до endpoint: {e}"))
 }
 
-fn tunnel<'d>(d: &'d CoreData, id: &TunnelId) -> Result<&'d Tunnel, Reason> {
+pub(super) fn tunnel<'d>(d: &'d CoreData, id: &TunnelId) -> Result<&'d Tunnel, Reason> {
     d.tunnels.get(id).ok_or_else(|| Reason::Kernel(RecordError::NotFound(id.clone()).to_string()))
 }
 
-async fn confirm(w: &World, ndms_id: &str) -> Result<Option<Iface>, Reason> {
+pub(super) async fn confirm(w: &World, ndms_id: &str) -> Result<Option<Iface>, Reason> {
     w.ndms.ifaces().confirm(ndms_id).await.map_err(|e| Reason::Ndms(e.to_string()))
 }
 
@@ -639,7 +639,7 @@ async fn swap(op: &Op<'_>, k: &str, tun: bool) -> Result<(), Reason> {
 
 /// Серверы имён, поставленные нами (`dns_set`), — по признаку, а не по тому, слали ли
 /// `down` (ревью N10). Записи нет — её серверы ушли вместе с ней. Неснятые остаются в наборе.
-async fn drop_dns(op: &Op<'_>, own: Option<&OwnedIface>) -> Result<(), Reason> {
+pub(super) async fn drop_dns(op: &Op<'_>, own: Option<&OwnedIface>) -> Result<(), Reason> {
     let set = tunnel(&op.w.store.get(), op.id)?.dns_set().to_vec();
     if set.is_empty() {
         return Ok(());
@@ -771,7 +771,7 @@ async fn retarget_steps(
 }
 
 /// `a.b.c.d/p` → адрес и маска.
-fn v4(prefix: &str) -> Option<(Ipv4Addr, Ipv4Addr)> {
+pub(super) fn v4(prefix: &str) -> Option<(Ipv4Addr, Ipv4Addr)> {
     let (a, p) = prefix.split_once('/')?;
     let a: Ipv4Addr = a.parse().ok()?;
     let p: u32 = p.parse().ok()?;
