@@ -43,6 +43,17 @@ type TransactionCoordinator struct {
 	baseDir string // e.g. /opt/etc/awg-manager/tproxy
 	// syncDir fsyncs the journal directory; nil = fsyncDir. Tests inject failures.
 	syncDir func(dir string) error
+	// removeJournal unlinks the journal; nil = os.Remove. Tests inject failures.
+	removeJournal func(path string) error
+	// warn reports problems that do not fail the operation; nil = silent.
+	warn func(msg string)
+}
+
+func (tc *TransactionCoordinator) unlinkJournal() error {
+	if tc.removeJournal != nil {
+		return tc.removeJournal(tc.manifestPath())
+	}
+	return os.Remove(tc.manifestPath())
 }
 
 func NewTransactionCoordinator(baseDir string) *TransactionCoordinator {
@@ -172,10 +183,8 @@ func (tc *TransactionCoordinator) ExecuteTransaction(
 	}
 	_ = os.Chmod(tc.baseDir, 0700)
 
-	if _, err := os.Lstat(tc.manifestPath()); err == nil {
-		return ErrJournalPending
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("stat manifest: %w", err)
+	if err := tc.dropSettledJournalLocked(); err != nil {
+		return err
 	}
 
 	stagingDir := filepath.Join(tc.baseDir, "staging."+txID)
@@ -338,8 +347,12 @@ func (tc *TransactionCoordinator) ExecuteTransaction(
 		return fmt.Errorf("write committed manifest failed: %w (rolled back successfully)", err)
 	}
 
-	// 9. Unlink journal and fsync baseDir
-	_ = os.Remove(tc.manifestPath())
+	// 9. Unlink journal and fsync baseDir. The change is committed either way;
+	// a journal left behind is dropped by the next transaction's
+	// dropSettledJournalLocked or by StartupReconcile.
+	if err := tc.unlinkJournal(); err != nil && !os.IsNotExist(err) && tc.warn != nil {
+		tc.warn(fmt.Sprintf("remove committed journal %s: %v", txID, err))
+	}
 	_ = fsyncDir(tc.baseDir)
 
 	// 10. Clean up staging and backup
@@ -407,8 +420,10 @@ func (tc *TransactionCoordinator) performRollbackLocked(manifest *TransactionMan
 	}
 
 	// Rollback fully verified and successful: clean up journal and staging/backup
-	if err := os.Remove(tc.manifestPath()); err != nil && !os.IsNotExist(err) {
-		rollbackErrs = append(rollbackErrs, fmt.Errorf("rollback remove manifest: %w", err))
+	if err := tc.unlinkJournal(); err != nil && !os.IsNotExist(err) {
+		// The journal still points at the backups: keep them, or the next
+		// reconcile finds the journal without its backups and cannot finish.
+		return fmt.Errorf("%w: cleanup: rollback remove manifest: %w", ErrRollbackFailed, err)
 	}
 	if err := fsyncDir(tc.baseDir); err != nil {
 		rollbackErrs = append(rollbackErrs, fmt.Errorf("rollback fsync base dir after manifest removal: %w", err))
@@ -430,11 +445,39 @@ func (tc *TransactionCoordinator) performRollbackLocked(manifest *TransactionMan
 	return nil
 }
 
+// dropSettledJournalLocked: a journal left by an earlier transaction blocks a
+// new one, unless it needs no rollback — "staged" (targets untouched) or
+// "committed" with uniform targets (only its unlink failed). Those are cleaned
+// up the way StartupReconcile does; anything else is ErrJournalPending.
+func (tc *TransactionCoordinator) dropSettledJournalLocked() error {
+	raw, err := os.ReadFile(tc.manifestPath())
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read manifest: %w", err)
+	}
+	var m TransactionManifest
+	if json.Unmarshal(raw, &m) != nil || (m.Phase != PhaseStaged && m.Phase != PhaseCommitted) {
+		return ErrJournalPending
+	}
+	if err := tc.reconcileLocked(nil); err != nil {
+		return fmt.Errorf("%w: %v", ErrJournalPending, err)
+	}
+	if _, err := os.Lstat(tc.manifestPath()); !os.IsNotExist(err) {
+		return ErrJournalPending
+	}
+	return nil
+}
+
 // StartupReconcile checks for uncommitted transactions after power outage or crash.
 func (tc *TransactionCoordinator) StartupReconcile(hook ProcessLifecycleHook) error {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
+	return tc.reconcileLocked(hook)
+}
 
+func (tc *TransactionCoordinator) reconcileLocked(hook ProcessLifecycleHook) error {
 	manifestData, err := os.ReadFile(tc.manifestPath())
 	if err != nil {
 		if os.IsNotExist(err) {

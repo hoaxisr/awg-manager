@@ -65,6 +65,7 @@ type Service struct {
 	csrfSecret           []byte
 	closeOnce            sync.Once
 	healthWg             sync.WaitGroup
+	healthStarted        bool
 	isClosed             bool
 	stopCh               chan struct{}
 }
@@ -122,10 +123,8 @@ func New(dataDir string, onReload func()) *Service {
 	// 4. Background routines only start if healthy
 	s.mu.Lock()
 	s.scheduleLegacyExpiryLocked()
+	s.startHealthWorkerLocked()
 	s.mu.Unlock()
-
-	s.healthWg.Add(1)
-	go s.runBackgroundHealthWorker()
 
 	if s.config.Enabled && s.config.IsWebEnabled() && s.mux != nil {
 		_ = s.mux.StartWithSecrets(s.config.ListenPort, s.config.GetEndpoints(), s.config.ActiveSecrets())
@@ -303,7 +302,10 @@ func (s *Service) GetCSRFSecret() []byte {
 func (s *Service) loadAndMigrateConfig() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadAndMigrateConfigLocked()
+}
 
+func (s *Service) loadAndMigrateConfigLocked() error {
 	defSecret, err := randomHexSecret(s.randReader)
 	if err != nil {
 		return fmt.Errorf("generate default secret: %w", err)
@@ -712,12 +714,63 @@ func (s *Service) applyLocked(newCfg Config, userEdit bool) error {
 	return nil
 }
 
+// RetryRecovery — недеструктивный выход из восстановления: та же сверка
+// журнала, что на старте (StartupReconcile: откат по бэкапам, проверка хешей),
+// затем ключи и конфиг с диска и запуск воркеров, как при старте демона. Не
+// помогла — восстановление остаётся с причиной, файлы и бэкапы не трогаются.
+func (s *Service) RetryRecovery() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.recoveryRequired {
+		return nil
+	}
+	fail := func(stage string, err error) error {
+		s.lastStartupError = fmt.Sprintf("retry recovery: %s failed: %v", stage, err)
+		return fmt.Errorf("%w: %s: %v", ErrRecoveryRequired, stage, err)
+	}
+	if err := s.tc.StartupReconcile(s.workers); err != nil {
+		return fail("reconcile", err)
+	}
+	if err := s.ensureTokenKey(); err != nil {
+		return fail("ensure token key", err)
+	}
+	if err := s.ensureCSRFKey(); err != nil {
+		return fail("ensure csrf key", err)
+	}
+	if err := s.loadAndMigrateConfigLocked(); err != nil {
+		return fail("load/migrate config", err)
+	}
+	s.recoveryRequired = false
+	s.lastStartupError = ""
+	s.scheduleLegacyExpiryLocked()
+	s.startHealthWorkerLocked()
+	err := s.startConfiguredLocked()
+	s.notifyReload()
+	return err
+}
+
+// startHealthWorkerLocked запускает фоновую проверку один раз: на старте в
+// восстановлении её не было.
+func (s *Service) startHealthWorkerLocked() {
+	if s.healthStarted || s.isClosed || s.stopCh == nil {
+		return
+	}
+	s.healthStarted = true
+	s.healthWg.Add(1)
+	go s.runBackgroundHealthWorker()
+}
+
 // SetAppLogger подключает журнал приложения.
 func (s *Service) SetAppLogger(appLogger logging.AppLogger) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.appLog = logging.NewScopedLogger(appLogger, logging.GroupServer, logging.SubFirewall)
 	s.workerLog = logging.NewScopedLogger(appLogger, logging.GroupServer, logging.SubProxy)
+	if s.tc != nil {
+		workerLog := s.workerLog
+		s.tc.warn = func(msg string) { workerLog.Warn("transaction", "telegram", msg) }
+	}
 }
 
 // SyncDirectWANFirewall reconciles Keenetic's WAN firewall rule with the current config under s.mu.
@@ -1623,7 +1676,10 @@ func (s *Service) StartConfigured() error {
 	if s.recoveryRequired {
 		return ErrRecoveryRequired
 	}
+	return s.startConfiguredLocked()
+}
 
+func (s *Service) startConfiguredLocked() error {
 	if !s.config.Enabled {
 		_ = s.syncDirectWANFirewallLocked(s.config)
 		return nil
