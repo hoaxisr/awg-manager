@@ -372,23 +372,26 @@ impl Reader {
             return Ok(true);
         }
         if sf.pos >= self.cap {
-            self.rotate();
+            // Отказ уже в журнале (если впервые) — читаем текущий дальше.
+            let _ = self.rotate();
         }
         Ok(false)
     }
 
     /// rename в `.1`, не truncate: строка, пришедшая между проверкой размера и усечением,
     /// пропала бы; писатель на старом дескрипторе дописывает в `.1`, который дочитывается.
-    fn rotate(&mut self) {
+    /// `true` — отказ напечатан в журнал (один раз на серию отказов; тест считает строки).
+    fn rotate(&mut self) -> bool {
         let mut old = self.path.as_os_str().to_owned();
         old.push(".1");
         if let Err(e) = std::fs::rename(&self.path, &old) {
             // Читаем текущий дальше: он лишь растёт сверх cap.
-            if !self.rotate_warned {
-                eprintln!("хуки ndm: ротация {}: {e}", self.path.display());
-                self.rotate_warned = true;
+            if self.rotate_warned {
+                return false;
             }
-            return;
+            eprintln!("хуки ndm: ротация {}: {e}", self.path.display());
+            self.rotate_warned = true;
+            return true;
         }
         self.rotate_warned = false;
         if let Some(prev) = &self.prev
@@ -402,6 +405,7 @@ impl Reader {
             Ok(f) => self.cur = Some(SpoolFile::new(f, 0)),
             Err(e) => eprintln!("хуки ndm: открытие {}: {e}", self.path.display()),
         }
+        false
     }
 }
 
@@ -715,13 +719,17 @@ mod tests {
         let mut r = Reader { dir: d.to_path_buf(), path: path.clone(), cap: 1, cur: Some(SpoolFile::new(open_spool(&path).unwrap(), 0)), prev: None, rotate_warned: false, tx };
         let old = d.join(format!("{SPOOL_FILE}.1"));
         std::fs::create_dir_all(old.join("x")).unwrap();
-        r.rotate();
-        assert!(r.rotate_warned);
-        r.rotate();
-        assert!(r.rotate_warned && r.prev.is_none(), "повторный отказ сменил состояние");
+        let warned = (0..5).filter(|_| r.rotate()).count();
+        assert_eq!(warned, 1, "предупреждений за серию отказов");
+        assert!(r.prev.is_none(), "отказ сменил состояние");
         std::fs::remove_dir_all(&old).unwrap();
-        r.rotate();
-        assert!(!r.rotate_warned && r.prev.is_some() && old.is_file());
+        assert!(!r.rotate());
+        assert!(r.prev.is_some() && old.is_file());
+        // Новая серия отказов — снова одно предупреждение.
+        std::fs::remove_file(&old).unwrap();
+        std::fs::create_dir_all(old.join("x")).unwrap();
+        let warned = (0..3).filter(|_| r.rotate()).count();
+        assert_eq!(warned, 1, "после успешной ротации");
     }
 
     /// Go TestHookScript_NoForks: пустой PATH ловит внешние утилиты, но не `$(…)`/backtick
