@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -234,5 +235,63 @@ func TestPermissions_Strict0600_0700(t *testing.T) {
 	// Under Unix-like systems, perm is 0600; on Windows it should at least not fail
 	if fi.Mode().IsDir() {
 		t.Errorf("target is dir, expected file")
+	}
+}
+
+// commitBlockingHook passes readiness, then makes every further manifest write
+// fail: a non-empty directory in place of the journal cannot be renamed over.
+type commitBlockingHook struct {
+	mockProcessHook
+	tc *TransactionCoordinator
+}
+
+func (h *commitBlockingHook) CheckReadiness(cfg Config) error {
+	p := h.tc.manifestPath()
+	if err := os.Remove(p); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(p, "blocker"), 0700); err != nil {
+		return err
+	}
+	return nil
+}
+
+func TestTransaction_CommittedManifestFailureRollsBack(t *testing.T) {
+	tempDir := t.TempDir()
+	tc := NewTransactionCoordinator(filepath.Join(tempDir, "tx"))
+	targets := filepath.Join(tempDir, "targets")
+	_ = os.MkdirAll(targets, 0700)
+	target1 := filepath.Join(targets, "settings.json")
+	target2 := filepath.Join(targets, "config.toml")
+	_ = os.WriteFile(target1, []byte("old_settings"), 0600)
+
+	files := []FilePayload{
+		{TargetPath: target1, Content: []byte("new_settings"), Mode: 0600},
+		{TargetPath: target2, Content: []byte("new_config"), Mode: 0600},
+	}
+	hook := &commitBlockingHook{tc: tc}
+
+	err := tc.ExecuteTransaction("tx-commit", files, hook, Config{Enabled: true}, nil)
+	if err == nil {
+		t.Fatal("expected error when the committed manifest cannot be written")
+	}
+	if !strings.Contains(err.Error(), "write committed manifest failed") {
+		t.Errorf("unexpected error: %v", err)
+	}
+	if !hook.applyCalled {
+		t.Fatal("workers were never applied: the failure was injected too early")
+	}
+	if !hook.restoreCalled {
+		t.Error("worker states were not restored")
+	}
+	if d, _ := os.ReadFile(target1); string(d) != "old_settings" {
+		t.Errorf("target1 not rolled back: %q", d)
+	}
+	if _, err := os.Stat(target2); !os.IsNotExist(err) {
+		t.Error("target2 (new file) not removed on rollback")
+	}
+	// The journal could not be marked, so backups stay for StartupReconcile.
+	if _, err := os.Stat(filepath.Join(tempDir, "tx", "backup.tx-commit")); err != nil {
+		t.Errorf("backup removed although the rollback could not update the journal: %v", err)
 	}
 }

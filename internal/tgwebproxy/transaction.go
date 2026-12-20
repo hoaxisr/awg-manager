@@ -308,10 +308,15 @@ func (tc *TransactionCoordinator) ExecuteTransaction(
 		}
 	}
 
-	// 8. Transition manifest to "committed"
+	// 8. Transition manifest to "committed". Without it the caller keeps the old
+	// config, so files and workers must not stay on the new one: roll back.
 	manifest.Phase = PhaseCommitted
 	if err := tc.writeManifestAtomic(manifest); err != nil {
-		return fmt.Errorf("write committed manifest: %w", err)
+		rbErr := tc.performRollbackLocked(manifest, hook)
+		if rbErr != nil {
+			return fmt.Errorf("write committed manifest failed (%w) and rollback failed: %v", err, rbErr)
+		}
+		return fmt.Errorf("write committed manifest failed: %w (rolled back successfully)", err)
 	}
 
 	// 9. Unlink journal and fsync baseDir
@@ -328,12 +333,16 @@ func (tc *TransactionCoordinator) ExecuteTransaction(
 
 // performRollbackLocked restores previous files and worker states without destroying backup on failure.
 func (tc *TransactionCoordinator) performRollbackLocked(manifest *TransactionManifest, hook ProcessLifecycleHook) error {
+	var rollbackErrs []error
+
+	// The journal mark is not a precondition: a failed manifest write is often
+	// why we are rolling back at all, and the journal left on disk ("applying"
+	// or "committed" with backups kept) is still handled by StartupReconcile.
+	// Restore anyway; the error keeps manifest and backups for that retry.
 	manifest.Phase = PhaseRollingBack
 	if err := tc.writeManifestAtomic(manifest); err != nil {
-		return fmt.Errorf("set rollback phase in manifest: %w", err)
+		rollbackErrs = append(rollbackErrs, fmt.Errorf("set rollback phase in manifest: %w", err))
 	}
-
-	var rollbackErrs []error
 
 	for _, mf := range manifest.Files {
 		targetDir := filepath.Dir(mf.TargetPath)
