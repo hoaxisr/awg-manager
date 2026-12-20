@@ -729,7 +729,9 @@ func (s *Service) RetryRecovery() error {
 		s.lastStartupError = fmt.Sprintf("retry recovery: %s failed: %v", stage, err)
 		return fmt.Errorf("%w: %s: %v", ErrRecoveryRequired, stage, err)
 	}
-	if err := s.tc.StartupReconcile(s.workers); err != nil {
+	// Без хука: сверка воркеров не трогает. Не помогла — работающие остаются
+	// (ruling T7); помогла — их приводит к конфигу запуск ниже.
+	if err := s.tc.StartupReconcile(nil); err != nil {
 		return fail("reconcile", err)
 	}
 	if err := s.ensureTokenKey(); err != nil {
@@ -745,6 +747,14 @@ func (s *Service) RetryRecovery() error {
 	s.lastStartupError = ""
 	s.scheduleLegacyExpiryLocked()
 	s.startHealthWorkerLocked()
+	if !s.config.Enabled && s.workers != nil {
+		// startConfiguredLocked выключенный конфиг не трогает, а воркеры могли
+		// остаться от неудавшейся транзакции.
+		if err := s.workers.ApplyWorkers(s.config); err != nil {
+			s.notifyReload()
+			return fmt.Errorf("stop workers of disabled config: %w", err)
+		}
+	}
 	err := s.startConfiguredLocked()
 	s.notifyReload()
 	return err
@@ -1633,6 +1643,8 @@ func (s *Service) FactoryReset(ctx context.Context) error {
 	_ = s.syncDirectWANFirewallLocked(defCfg)
 	s.recoveryRequired = false
 	s.lastStartupError = ""
+	// Восстановление со старта: фоновой проверки не было — как при обычном старте.
+	s.startHealthWorkerLocked()
 
 	s.upstreamMu.Lock()
 	s.cachedUpstreamStatus = "ok"
