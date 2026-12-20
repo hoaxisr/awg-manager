@@ -25,6 +25,8 @@ pub fn tolerate_missing_interface(msg: &str) -> bool {
 
 /// Ложный отказ при снятии маршрута — маршрут снят (rci B10). Коды разные
 /// (`0xcffd0198`, на 5.02.C.2 у маршрута по умолчанию — `0xcffd01af`), текст один.
+/// Только для снятия маршрута (`default_route(no)` и т. п.); у команды добавления тот же
+/// текст — настоящий отказ, терпеть его нельзя.
 pub fn tolerate_file_exists(msg: &str) -> bool {
     msg.to_ascii_lowercase().contains("file exists")
 }

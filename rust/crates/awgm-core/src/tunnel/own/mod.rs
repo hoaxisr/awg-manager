@@ -32,11 +32,17 @@ pub enum Claim<'a> {
 
 /// Наша ли запись `iface` для туннеля `id`. Иначе `Foreign(<id записи NDMS>)` (B1).
 pub fn prove(iface: Iface, id: &TunnelId, claim: Claim<'_>) -> Result<OwnedIface, Reason> {
-    let labelled = || link::owner(&iface.description).as_ref() == Some(id);
+    let owner = link::owner(&iface.description);
+    let labelled = || owner.as_ref() == Some(id);
     let ours = match claim {
-        // Живое amneziawg под записью создаём только мы — и только у kernel-туннеля.
+        // Метка есть — решает только она: чужая метка — довод против, даже при живом
+        // amneziawg. Метки нет — живое amneziawg под kernel-записью создаём только мы (B1).
         Claim::Link { link, amneziawg } => {
-            iface.id == link.ndms() && (labelled() || (link.backend() == Backend::Kernel && amneziawg))
+            iface.id == link.ndms()
+                && match &owner {
+                    Some(o) => o == id,
+                    None => link.backend() == Backend::Kernel && amneziawg,
+                }
         }
         // Описание пустое — запись только что создана и ещё не помечена (Р22).
         Claim::Creating(n) => iface.id == n && (iface.description.is_empty() || labelled()),
@@ -143,25 +149,37 @@ pub fn peer_keepalive(key: &str, v: Option<&str>) -> Value {
     json!({"key": key, "keepalive-interval": keepalive(v)})
 }
 
-/// NDMS принимает интервал числом (стенд 5.02.C.2); диапазон AWG 3.0 `A-B` — нижней
-/// границей, как 2.x. Запись проверена (`N` | `A-B`, 1..65535); нечисловое ушло бы
-/// строкой и получило бы отказ NDMS, а не тихую подмену.
+/// NDMS принимает интервал только числом (стенд 5.02.C.2); диапазон AWG 3.0 `A-B` —
+/// нижней границей, паритет с 2.x (`types.go` `Effective`).
 fn keepalive(v: Option<&str>) -> Value {
     match v {
         None => json!({"no": true}),
         Some(v) => {
             let low = v.split_once('-').map_or(v, |(a, _)| a);
-            json!({"interval": low.parse::<u16>().map_or(json!(v), |n| json!(n))})
+            // Инвариант: запись проверяет keepalive (`N` | `A-B`, 1..65535, задача 3).
+            let n: u16 = low.parse().expect("keepalive проверен записью");
+            json!({"interval": n})
         }
     }
 }
 
-/// `allowed` — пары (адрес, маска); `psk: None` — без поля.
-pub fn peer_full(key: &str, psk: Option<&str>, endpoint: &str, allowed: &[(String, String)], ka: Option<&str>) -> Value {
+/// PSK пира в полной правке: поле пира в RCI инкрементальное — без поля прежний ключ
+/// остаётся, снять — только `{"no":true}` (стенд 5.02.C.2, 21.12).
+#[derive(Debug, Clone, Copy)]
+pub enum Psk<'a> {
+    Keep,
+    Set(&'a str),
+    Remove,
+}
+
+/// `allowed` — пары (адрес, маска).
+pub fn peer_full(key: &str, psk: Psk<'_>, endpoint: &str, allowed: &[(String, String)], ka: Option<&str>) -> Value {
     let allow: Vec<Value> = allowed.iter().map(|(a, m)| json!({"address": a, "mask": m})).collect();
     let mut p = json!({"key": key, "endpoint": {"address": endpoint}, "allow-ips": allow, "keepalive-interval": keepalive(ka)});
-    if let Some(psk) = psk {
-        p["preshared-key"] = json!(psk);
+    match psk {
+        Psk::Keep => {}
+        Psk::Set(k) => p["preshared-key"] = json!(k),
+        Psk::Remove => p["preshared-key"] = json!({"no": true}),
     }
     p
 }
@@ -174,7 +192,7 @@ mod tests {
     use crate::data::CoreData;
     use crate::ndms::forms as ndms_forms;
     use crate::ndms::ifaces::map_from_fixture;
-    use crate::tunnel::record::{self, AwgInterface, AwgParams, AwgPeer, TunnelCreate, WanRef};
+    use crate::tunnel::record;
 
     const FORMS: &str = include_str!("../testdata/forms-5.02.C.2.json");
     const REPLIES: &str = include_str!("../testdata/replies-5.02.C.2.json");
@@ -223,7 +241,7 @@ mod tests {
             ("peer_keepalive_off", forms::peer(N, peer_keepalive(K, None))),
             ("peer_connect_via", forms::peer(N, peer_connect(K, Some("PPPoE0")))),
             ("peer_connect_true", forms::peer(N, peer_connect(K, None))),
-            ("peer_full", forms::peer(N, peer_full(K, Some(K), ep, &allowed, Some("25")))),
+            ("peer_full", forms::peer(N, peer_full(K, Psk::Set(K), ep, &allowed, Some("25")))),
             ("ip_global", forms::ip_global(N)),
             ("no_ip_global", forms::no_ip_global(N)),
             ("name_server", forms::name_server(N, ns, false)),
@@ -242,8 +260,21 @@ mod tests {
         for (name, body) in &ours {
             assert_eq!(*body, fixture_body(&fixture, name), "{name}");
         }
+        // PSK: со стенда сняты частичные правки пира; сверяется поле `preshared-key`,
+        // которое `peer_full` несёт в полной правке.
+        for (name, psk) in [("psk_set", Psk::Set(K)), ("psk_no", Psk::Remove)] {
+            let snap = &fixture_body(&fixture, name)["interface"][N]["wireguard"]["peer"][0];
+            assert_eq!(snap["key"], json!(K), "{name}");
+            let full = peer_full(K, psk, ep, &allowed, None);
+            assert_eq!(full["preshared-key"], snap["preshared-key"], "{name}");
+        }
+        assert!(peer_full(K, Psk::Keep, ep, &allowed, None).get("preshared-key").is_none());
+        // Смена ключа пира — один батч: снять старого, создать нового (Р14, B13).
+        let swap = json!([forms::peer(N, peer_no(K)), forms::peer(N, peer_full(K, Psk::Keep, ep, &allowed, None))]);
+        assert_eq!(swap, fixture_body(&fixture, "peer_swap"), "peer_swap");
         // Обратно: каждая снятая форма покрыта — фикстура не расходится с таблицей молча.
-        let covered: BTreeSet<&str> = ours.iter().map(|(n, _)| *n).collect();
+        let mut covered: BTreeSet<&str> = ours.iter().map(|(n, _)| *n).collect();
+        covered.extend(["psk_set", "psk_no", "peer_swap"]);
         let snapped: BTreeSet<&str> = fixture.as_object().unwrap().keys().map(String::as_str).filter(|k| *k != "_meta").collect();
         assert_eq!(covered, snapped);
         // `peer_no` снят только на отсутствующем ключе (ответ «no input», журнал пуст).
@@ -296,6 +327,8 @@ mod tests {
             assert_eq!(ok(iface("OpkgTun3", d), lk(false)), foreign, "{d:?}");
         }
         assert_eq!(ok(iface("OpkgTun3", "Home VPN"), lk(true)), Ok("OpkgTun3".into()));
+        // Чужая метка перевешивает живое amneziawg.
+        assert_eq!(ok(iface("OpkgTun3", "home [awgm:t-bbbbbb]"), lk(true)), foreign);
         assert_eq!(ok(iface("OpkgTun3", ""), Claim::Link { link: &w, amneziawg: true }), foreign);
         assert_eq!(
             ok(iface("OpkgTun4", "home [awgm:t-aaaaaa]"), lk(true)),
@@ -322,28 +355,7 @@ mod tests {
     fn enabled_proof() -> EnabledProof {
         let mut d = CoreData::default();
         let id = tid("t-aaaaaa");
-        let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-        let c = TunnelCreate {
-            name: "t".into(),
-            backend: Backend::Kernel,
-            default_route: false,
-            wan: WanRef::Auto,
-            interface: AwgInterface {
-                private_key: key.into(),
-                addresses: vec!["10.0.0.2/32".into()],
-                mtu: 1420,
-                dns: vec![],
-                awg: AwgParams::default(),
-            },
-            peer: AwgPeer {
-                public_key: key.into(),
-                preshared_key: None,
-                endpoint: "192.0.2.1:51820".into(),
-                allowed_ips: vec!["0.0.0.0/0".into()],
-                persistent_keepalive: None,
-            },
-        };
-        record::create(&mut d, id.clone(), c, 1).unwrap();
+        record::create(&mut d, id.clone(), record::sample("t"), 1).unwrap();
         record::set_enabled(&mut d, &id, true).unwrap();
         record::enabled_proof(&d, &id).unwrap()
     }

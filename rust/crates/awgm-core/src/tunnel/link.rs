@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::record::{Backend, TunnelId};
+use super::record::{Backend, Records, TunnelId};
 use crate::ndms::ifaces::Iface;
 
 /// Описание NDMS длиннее — пустое описание (tunnels B2, F531).
@@ -60,20 +60,25 @@ pub fn owner(description: &str) -> Option<TunnelId> {
 /// Индексы OpkgTun, которые берёт ядро (ADR-0010).
 pub const OPKGTUN_POOL: std::ops::Range<u32> = 0..16;
 
-/// Младший свободный `OpkgTun<N>`: нет записи NDMS с таким id и нет устройства
-/// `opkgtun<N>` — живое устройство без записи создание не переживёт (rci B7).
-pub fn free_opkgtun(listed: &BTreeMap<String, Iface>, device_exists: &dyn Fn(&str) -> bool) -> Option<String> {
+/// Младший свободный `OpkgTun<N>`: нет записи NDMS с таким id, нет устройства
+/// `opkgtun<N>` — живое устройство без записи создание не переживёт (rci B7), — и id
+/// не держит `link` другого туннеля: запись могла пропасть мимо нас (потерянный
+/// IfDestroyed), и новый туннель на том же id стал бы «чужим» для прежнего (F517).
+pub fn free_opkgtun(listed: &BTreeMap<String, Iface>, records: &Records, device_exists: &dyn Fn(&str) -> bool) -> Option<String> {
+    let linked = |id: &str| records.iter().any(|(_, t)| t.link().is_some_and(|l| l.ndms() == id));
     OPKGTUN_POOL
         .map(|n| (format!("OpkgTun{n}"), format!("opkgtun{n}")))
-        .find(|(id, dev)| !listed.contains_key(id) && !device_exists(dev))
+        .find(|(id, dev)| !listed.contains_key(id) && !linked(id) && !device_exists(dev))
         .map(|(id, _)| id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::CoreData;
     use crate::ndms::ifaces::map_from_fixture;
     use crate::testutil::prod_sources;
+    use crate::tunnel::record;
 
     const KN1810: &str = include_str!("../ndms/testdata/show_interface_kn1810.json");
 
@@ -115,13 +120,30 @@ mod tests {
         let mut i = m["OpkgTun10"].clone();
         i.id = "OpkgTun0".into();
         m.insert(i.id.clone(), i);
-        assert_eq!(free_opkgtun(&m, &|d| d == "opkgtun1").as_deref(), Some("OpkgTun2"));
+        let none = Records::default();
+        assert_eq!(free_opkgtun(&m, &none, &|d| d == "opkgtun1").as_deref(), Some("OpkgTun2"));
         for n in OPKGTUN_POOL {
             let mut i = m["OpkgTun10"].clone();
             i.id = format!("OpkgTun{n}");
             m.insert(i.id.clone(), i);
         }
-        assert_eq!(free_opkgtun(&m, &|_| false), None);
+        assert_eq!(free_opkgtun(&m, &none, &|_| false), None);
+    }
+
+    // Мутация: без проверки `link` записей → OpkgTun2, красный.
+    #[test]
+    fn tunnels_f517_free_opkgtun_skips_ids_linked_by_records() {
+        let mut m = map_from_fixture(KN1810);
+        let mut i = m["OpkgTun10"].clone();
+        i.id = "OpkgTun0".into();
+        m.insert(i.id.clone(), i);
+        let mut d = CoreData::default();
+        for (n, t) in ["t-aaaaaa", "t-bbbbbb"].into_iter().enumerate() {
+            record::create(&mut d, id(t), record::sample(&format!("tun{n}")), 1).unwrap();
+        }
+        let l = Link::from_system(Backend::Kernel, "OpkgTun1".into(), "opkgtun1".into());
+        record::set_link(&mut d, &id("t-aaaaaa"), Some(l)).unwrap();
+        assert_eq!(free_opkgtun(&m, &d.tunnels, &|d| d == "opkgtun2").as_deref(), Some("OpkgTun3"));
     }
 
     const NAMES: [&str; 4] = ["OpkgTun", "opkgtun", "Wireguard", "nwg"];

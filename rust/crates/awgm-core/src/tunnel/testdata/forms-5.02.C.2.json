@@ -458,5 +458,100 @@
     }
    }
   }
+ },
+ "psk_set": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "wireguard": {
+      "peer": [
+       {
+        "key": "<KEY>",
+        "preshared-key": "<KEY>"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": set preshared key for peer \"<KEY>\"."
+  ],
+  "date": "2026-12-21 00:42",
+  "note": "тело — по описанию пробы P контролёром (сырой записи нет); принято"
+ },
+ "psk_no": {
+  "body": {
+   "interface": {
+    "<N>": {
+     "wireguard": {
+      "peer": [
+       {
+        "key": "<KEY>",
+        "preshared-key": {
+         "no": true
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<N>\": reset preshared key for peer \"<KEY>\"."
+  ],
+  "date": "2026-12-21 00:42",
+  "note": "строка preshared-key пропала из running-config; parse «… no preshared-key» тоже работает"
+ },
+ "peer_swap": {
+  "body": [
+   {
+    "interface": {
+     "<N>": {
+      "wireguard": {
+       "peer": [
+        {
+         "key": "<KEY>",
+         "no": true
+        }
+       ]
+      }
+     }
+    }
+   },
+   {
+    "interface": {
+     "<N>": {
+      "wireguard": {
+       "peer": [
+        {
+         "key": "<KEY>",
+         "endpoint": {
+          "address": "192.0.2.1:51820"
+         },
+         "allow-ips": [
+          {
+           "address": "10.250.250.0",
+           "mask": "255.255.255.252"
+          }
+         ],
+         "keepalive-interval": {
+          "no": true
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  ],
+  "message": [
+   "\"<N>\": removed peer \"<KEY>\".",
+   "created peer",
+   "reset persistent keepalive interval"
+  ],
+  "rc": 0,
+  "date": "2026-12-21 00:42",
+  "note": "батч; ключи старого и нового пира разные, оба — <KEY>; второе и третье сообщение — по описанию контролёра, дословный текст не записан"
  }
 }

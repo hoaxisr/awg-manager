@@ -595,6 +595,32 @@ fn is_endpoint(s: &str) -> bool {
     host_ok && number(port).is_some_and(|p| (1..=65535).contains(&p))
 }
 
+/// Годная заготовка туннеля для тестов соседних модулей `tunnel/`.
+#[cfg(test)]
+pub(in crate::tunnel) fn sample(name: &str) -> TunnelCreate {
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    TunnelCreate {
+        name: name.into(),
+        backend: Backend::Kernel,
+        default_route: false,
+        wan: WanRef::Auto,
+        interface: AwgInterface {
+            private_key: key.into(),
+            addresses: vec!["10.0.0.2/32".into()],
+            mtu: 1420,
+            dns: vec![],
+            awg: AwgParams::default(),
+        },
+        peer: AwgPeer {
+            public_key: key.into(),
+            preshared_key: None,
+            endpoint: "192.0.2.1:51820".into(),
+            allowed_ips: vec!["0.0.0.0/0".into()],
+            persistent_keepalive: None,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
