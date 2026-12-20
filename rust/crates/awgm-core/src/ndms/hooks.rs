@@ -222,6 +222,15 @@ impl Drop for SpoolReader {
         if let Err(e) = std::fs::remove_dir_all(&self.dir) {
             eprintln!("хуки ndm: удаление {}: {e}", self.dir.display());
         }
+        // Каталог над spool (`/var/run/awgm-core`) — ядра: создан им же (`recursive`), иначе
+        // остаётся пустым после каждой остановки. `remove_dir` снимает только пустой — чужое
+        // содержимое оставляет вместе с каталогом; выше одного уровня не поднимаемся.
+        if let Some(parent) = self.dir.parent()
+            && let Err(e) = std::fs::remove_dir(parent)
+            && !matches!(e.kind(), io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound)
+        {
+            eprintln!("хуки ndm: удаление {}: {e}", parent.display());
+        }
     }
 }
 
@@ -609,6 +618,119 @@ mod tests {
         assert!(d.join(SPOOL_FILE).exists());
         r.stop().await;
         assert!(!d.exists());
+    }
+
+    /// Стенд: после остановки оставался пустой `/var/run/awgm-core`. Каталог над spool — наш:
+    /// снимается, если пуст; чужое в нём остаётся вместе с каталогом; выше не поднимаемся.
+    #[tokio::test]
+    async fn rci_b13_stop_removes_empty_spool_parent() {
+        let t = TmpDir::new("stop-parent");
+        let root = t.join("awgm-core");
+        let (r, _rx) = spawn_reader(root.join("hooks")).unwrap();
+        r.stop().await;
+        assert!(!root.exists(), "пустой каталог над spool остался");
+        assert!(t.exists(), "снесён каталог выше нашего");
+
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("foreign"), b"x").unwrap();
+        let (r, _rx) = spawn_reader(root.join("hooks")).unwrap();
+        drop(r);
+        assert!(!root.join("hooks").exists());
+        assert_eq!(std::fs::read(root.join("foreign")).unwrap(), b"x", "чужой файл тронут");
+    }
+
+    /// Go TestSpool_OrderPreserved: порядок строк файла = порядок Hook, много строк подряд
+    /// (больше ёмкости канала — читатель ждёт потребителя, строки ждут в файле).
+    #[tokio::test]
+    async fn rci_b13_spool_order_preserved() {
+        let d = TmpDir::new("order");
+        let (r, mut rx) = spawn_reader(d.to_path_buf()).unwrap();
+        let f = d.join(SPOOL_FILE);
+        let n = HOOKS_CAP * 3;
+        for i in 0..n {
+            append(&f, &line(&format!("I{i}")));
+        }
+        for i in 0..n {
+            assert_eq!(recv(&mut rx).await.id, format!("I{i}"));
+        }
+        silent(&mut rx).await;
+        r.stop().await;
+    }
+
+    /// Go TestSpool_RotationNotBlockedByPartial: недописанная строка не держит ротацию.
+    #[tokio::test]
+    async fn rci_b13_rotation_not_blocked_by_partial_line() {
+        let d = TmpDir::new("rot-partial");
+        let (r, mut rx) = spawn_reader_with(d.to_path_buf(), 1 << 10).unwrap();
+        let f = d.join(SPOOL_FILE);
+        append(&f, &format!("type=ifcreated&id={}", "A".repeat(2 << 10)));
+        let old = d.join(format!("{SPOOL_FILE}.1"));
+        for _ in 0..200 {
+            if old.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(old.exists(), "ротации не было: недописанная строка держит её");
+        append(&f, &line("After"));
+        assert_eq!(recv(&mut rx).await.id, "After");
+        silent(&mut rx).await;
+        r.stop().await;
+    }
+
+    /// Go TestSpool_RotateFailureWarnedOnce: отказ ротации не останавливает чтение текущего
+    /// файла; после снятия препятствия ротация проходит.
+    #[tokio::test]
+    async fn rci_b13_rotation_failure_keeps_reading() {
+        let d = TmpDir::new("rot-fail");
+        let (r, mut rx) = spawn_reader_with(d.to_path_buf(), 1).unwrap();
+        let f = d.join(SPOOL_FILE);
+        let old = d.join(format!("{SPOOL_FILE}.1"));
+        // Непустой каталог на месте `.1` — rename файла поверх него отказывает.
+        std::fs::create_dir_all(old.join("x")).unwrap();
+        for i in 0..5 {
+            append(&f, &line(&format!("I{i}")));
+            assert_eq!(recv(&mut rx).await.id, format!("I{i}"));
+        }
+        std::fs::remove_dir_all(&old).unwrap();
+        append(&f, &line("I5"));
+        assert_eq!(recv(&mut rx).await.id, "I5");
+        for _ in 0..200 {
+            if old.is_file() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(old.is_file(), "ротация после снятия препятствия не прошла");
+        r.stop().await;
+    }
+
+    /// Журнал отказа ротации — один раз на серию отказов (флаг `rotate_warned`, им гейтится
+    /// eprintln); успешная ротация флаг сбрасывает.
+    #[test]
+    fn rci_b13_rotation_failure_warned_once() {
+        let d = TmpDir::new("rot-warn");
+        let path = d.join(SPOOL_FILE);
+        let (tx, _rx) = mpsc::channel(1);
+        let mut r = Reader { dir: d.to_path_buf(), path: path.clone(), cap: 1, cur: Some(SpoolFile::new(open_spool(&path).unwrap(), 0)), prev: None, rotate_warned: false, tx };
+        let old = d.join(format!("{SPOOL_FILE}.1"));
+        std::fs::create_dir_all(old.join("x")).unwrap();
+        r.rotate();
+        assert!(r.rotate_warned);
+        r.rotate();
+        assert!(r.rotate_warned && r.prev.is_none(), "повторный отказ сменил состояние");
+        std::fs::remove_dir_all(&old).unwrap();
+        r.rotate();
+        assert!(!r.rotate_warned && r.prev.is_some() && old.is_file());
+    }
+
+    /// Go TestHookScript_NoForks: пустой PATH ловит внешние утилиты, но не `$(…)`/backtick
+    /// со встроенными командами — проверка текста шаблона.
+    #[test]
+    fn rci_b13_hook_script_no_forks() {
+        for bad in ["$(", "`", "curl", "wget", "sed", "awk", "/opt/sbin/ip"] {
+            assert!(!SCRIPT_TEMPLATE.contains(bad), "в хук-скрипте {bad:?}");
+        }
     }
 
     /// §6: порванная запись без `\n` не растит буфер без границы и не съедает следующую строку.
