@@ -6,6 +6,7 @@ use std::pin::Pin;
 
 pub mod bus;
 pub mod firmware;
+pub mod hooks;
 pub mod save;
 mod scgi;
 pub mod token;
