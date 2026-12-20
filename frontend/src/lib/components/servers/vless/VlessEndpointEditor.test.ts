@@ -6,6 +6,7 @@ import { m } from '$lib/i18n';
 import type { XrayEndpointConfig } from '$lib/types';
 import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 import type { VlessEndpointContext, VlessEndpointTarget } from './vlessData';
+import { VLESS_PRESET_LABELS } from '../external-access/connectionLabels';
 import { config, ep, reality } from './vlessFixtures.test-util';
 
 const api = vi.hoisted(() => ({
@@ -170,6 +171,54 @@ describe('VlessEndpointEditor: точка входа', () => {
 		await fireEvent.input(screen.getByLabelText(m.servers_vless_ep_name()), { target: { value: 'Typed' } });
 		await rerender({ target: edit(ep({ name: 'From SSE' })), context: ctx({ endpoints: [ep({ name: 'From SSE' })] }) });
 		expect(screen.getByLabelText<HTMLInputElement>(m.servers_vless_ep_name()).value).toBe('Typed');
+	});
+});
+
+describe('VlessEndpointEditor: транспорт XHTTP', () => {
+	const savedEndpoint = async () => {
+		await save();
+		await waitFor(() => expect(api.updateXrayServerConfig).toHaveBeenCalledTimes(1));
+		return sentEndpoints()[0];
+	};
+
+	beforeEach(() => {
+		api.getXrayServerConfig.mockResolvedValue(config({ endpoints: [ep()] }));
+		api.updateXrayServerConfig.mockResolvedValue(config());
+	});
+
+	it('без сырых select и полей: профиль, блок и потоки — радиокнопки', async () => {
+		const { container } = mount(edit(ep()));
+		expect(container.ownerDocument.querySelector('select')).toBeNull();
+		await fireEvent.click(screen.getByRole('radio', { name: m.servers_xray_tr_fp_title() }));
+		expect(screen.getByRole('radiogroup', { name: m.servers_xray_tr_chunk_label() })).toBeTruthy();
+		expect(screen.getByRole('radiogroup', { name: m.servers_xray_tr_ways_label() })).toBeTruthy();
+	});
+
+	it('FiniteProto: блок и потоки попадают в точку', async () => {
+		mount(edit(ep()));
+		await fireEvent.click(screen.getByRole('radio', { name: m.servers_xray_tr_fp_title() }));
+		await fireEvent.click(screen.getByRole('radio', { name: m.servers_xray_tr_chunk256() }));
+		await fireEvent.click(screen.getByRole('radio', { name: m.servers_xray_tr_ways2() }));
+		const sent = await savedEndpoint();
+		expect(sent.mode).toBe('finiteproto');
+		expect(sent.xhttp_tuning).toMatchObject({ fp_chunk_bytes: 262144, fp_max_ways: 2 });
+	});
+
+	it('свой профиль: X-Padding и Xmux правятся полем и переключателем', async () => {
+		mount(edit(ep()));
+		await fireEvent.click(screen.getByRole('radio', { name: VLESS_PRESET_LABELS.custom.title }));
+		await fireEvent.input(screen.getByLabelText(m.servers_xray_tr_padding_label()), { target: { value: '200-300' } });
+		await fireEvent.click(screen.getByRole('checkbox', { name: m.servers_xray_tr_xmux_label() }));
+		const sent = await savedEndpoint();
+		expect(sent.xhttp_tuning).toMatchObject({ preset: 'custom', x_padding_bytes: '200-300', enable_xmux: true });
+	});
+
+	it('готовый профиль: параметры только для чтения, «Расширенные» раскрывают их', async () => {
+		mount(edit(ep()));
+		expect(screen.queryByText(m.servers_xray_tr_padding_label())).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: m.servers_xray_tr_advanced() }));
+		expect(screen.getByText(m.servers_xray_tr_padding_label())).toBeTruthy();
+		expect(screen.queryByLabelText(m.servers_xray_tr_padding_label())).toBeNull();
 	});
 });
 
