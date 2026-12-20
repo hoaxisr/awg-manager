@@ -89,6 +89,9 @@ pub enum RciError {
     Http { op: String, status: u16, detail: Option<String> },
     #[error("{op}: {msg}")]
     Body { op: String, msg: String },
+    /// Путь не разбирается в URI (CLI `ndms get` берёт его у человека): запрос не отправлен.
+    #[error("{op}: негодный путь: {msg}")]
+    BadPath { op: String, msg: String },
     #[error("rci: транспорт остановлен")]
     Closed,
 }
@@ -205,12 +208,7 @@ impl Rci {
         let op = format!("{method} {uri}");
         let uri: Uri = match uri.parse() {
             Ok(u) => u,
-            Err(e) => {
-                // Пути — константы нашего кода, отказ разбора — ошибка программы: в тестах
-                // падаем сразу, в сборке отдаём ошибку вместо паники (вариант Body — без нового).
-                debug_assert!(false, "rci path {uri:?}: {e}");
-                return Err(RciError::Body { op, msg: format!("путь: {e}") });
-            }
+            Err(e) => return Err(RciError::BadPath { op, msg: e.to_string() }),
         };
         let (start, mut started) = oneshot::channel();
         let (reply, answer) = oneshot::channel();
@@ -503,7 +501,7 @@ pub(in crate::ndms) mod tests {
         // проходит по новому соединению, без ошибки». Саму проверку `is_closed()` перед
         // отправкой он не держит и держать не может: без неё закрытое соединение даёт отказ
         // `ready()`/неотправленный запрос и тот же переход на новое соединение — снаружи
-        // неотличимо. Гонка: FIN придёт после записи второго GET — тогда это «обрыв после
+        // неотличимо. Гонка: FIN или RST придёт после записи второго GET — тогда это «обрыв после
         // отправки GET», одна повторная отправка на новом соединении; сервер второй запрос
         // на первом соединении не читает, поэтому accept всё равно ровно 2.
         tokio::spawn(async move {
@@ -513,6 +511,8 @@ pub(in crate::ndms) mod tests {
                 if read_req(&mut s).await.is_some() {
                     s.write_all(resp("200 OK", "", "{}").as_bytes()).await.unwrap();
                 }
+                // shutdown, а не drop: EOF сразу (implementer-common).
+                let _ = s.shutdown().await;
             }
         });
         let rci = spawn(cfg(addr));
@@ -537,6 +537,8 @@ pub(in crate::ndms) mod tests {
                     }
                     s.write_all(resp("200 OK", "", r#"{"ok":1}"#).as_bytes()).await.unwrap();
                 }
+                // shutdown, а не drop: EOF сразу (implementer-common).
+                let _ = s.shutdown().await;
             }
         });
         (addr, seen)
@@ -749,21 +751,25 @@ pub(in crate::ndms) mod tests {
 
     /// Go TestNoDirectRCICallers: запрос к :79 мимо транспорта ушёл бы без токена (W
     /// «obsoleted unauthenticated» на 5.2), без SCGI-обхода 5.01.C.9 и мимо очереди.
+    /// SCGI-сокет — тот же RCI (обход 5.01.C.9): прямое подключение к нему тоже мимо очереди.
+    /// `UnixStream::connect` — ещё и у шины (свой сокет событий, не RCI).
     #[test]
     fn rci_only_transport_connects_to_79() {
-        let (mut found, mut saw_transport) = (Vec::new(), false);
+        let (mut found, mut saw_transport, mut saw_scgi) = (Vec::new(), false, false);
         for (rel, code) in crate::ndms::token::tests::prod_sources() {
-            for needle in ["TcpStream", "hyper::client", "LOCALHOST, 79)", "\"http://"] {
+            for needle in ["TcpStream", "hyper::client", "LOCALHOST, 79)", "\"http://", "ndm.scgi.socket", "UnixStream::connect"] {
                 if !code.contains(needle) {
                     continue;
                 }
-                match rel.as_str() {
-                    "ndms/transport.rs" => saw_transport = true,
+                match (rel.as_str(), needle) {
+                    ("ndms/transport.rs", _) => saw_transport = true,
+                    ("ndms/scgi.rs", "UnixStream::connect") => saw_scgi = true,
+                    ("ndms/bus.rs", "UnixStream::connect") => {}
                     _ => found.push((rel.clone(), needle)),
                 }
             }
         }
-        assert!(saw_transport, "сканер не видит транспорт");
+        assert!(saw_transport && saw_scgi, "сканер не видит транспорт или SCGI");
         assert!(found.is_empty(), "соединение с RCI мимо транспорта: {found:?}");
     }
 }

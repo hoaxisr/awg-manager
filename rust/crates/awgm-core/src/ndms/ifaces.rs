@@ -290,6 +290,7 @@ fn dup(e: &RciError) -> RciError {
             RciError::Http { op: op.clone(), status: *status, detail: detail.clone() }
         }
         RciError::Body { op, msg } => RciError::Body { op: op.clone(), msg: msg.clone() },
+        RciError::BadPath { op, msg } => RciError::BadPath { op: op.clone(), msg: msg.clone() },
         RciError::Closed => RciError::Closed,
     }
 }

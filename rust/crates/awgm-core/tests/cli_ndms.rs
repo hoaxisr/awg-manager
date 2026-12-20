@@ -129,3 +129,16 @@ fn cli_ndms_get_connect_refused_exits_nonzero() {
     assert!(!o.status.success());
     assert!(all_text(&o).contains(&addr.to_string()), "{}", all_text(&o));
 }
+
+// Путь набирает человек: негодный — ошибка с кодом ≠ 0 и без запроса, а не паника
+// (в отладочной сборке `debug_assert!` ронял процесс).
+#[test]
+fn cli_ndms_get_bad_path_exits_nonzero_without_request() {
+    let (addr, seen) = fake_rci("{}");
+    let o = run(&["ndms", "get", "show version", "--rci", &addr.to_string()]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(err.contains("негодный путь"), "{err}");
+    assert!(seen.lock().unwrap().is_empty());
+}
