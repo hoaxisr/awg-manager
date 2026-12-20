@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
 import { clearServerVerification } from '$lib/stores/serverVerification';
+import { invalidateResource } from '$lib/stores/storeRegistry';
 import type { XrayConfig, XrayStatus } from '$lib/types';
 import type { EgressOption } from '$lib/types/serverWizard';
 import { config, reality, status } from './vlessFixtures.test-util';
@@ -98,6 +99,16 @@ describe('VlessServerSection: плашки', () => {
 		expect(screen.queryByText(m.servers_xray_loading())).toBeNull();
 	});
 
+	it('пакет не установлен — без плашки «не настроен»', async () => {
+		setup(config({ enabled: false, public_domain: '', endpoints: [], clients: [] }));
+		mount(status({ installed: false, running: false }));
+		await screen.findByText(m.servers_vless_not_installed_title());
+		await waitFor(() => expect(api.getXrayReality).toHaveBeenCalled());
+		await new Promise((r) => setTimeout(r, 0));
+		expect(screen.queryByText(m.servers_vless_unconfigured())).toBeNull();
+		expect(screen.queryByRole('status', { name: m.servers_xray_loading() })).toBeNull();
+	});
+
 	it('пакет не установлен — плашка и «Повторить»', async () => {
 		setup();
 		const props = mount(status({ installed: false, running: false }));
@@ -129,6 +140,20 @@ describe('VlessServerSection: плашки', () => {
 		mount();
 		expect(await screen.findByText(/config 500/)).toBeTruthy();
 		expect(screen.queryByRole('heading', { name: new RegExp(`^${m.servers_vless_server_title()}`) })).toBeNull();
+	});
+});
+
+describe('VlessServerSection: загрузка', () => {
+	it('подсказка servers.ingress во время первой загрузки не оставляет скелет', async () => {
+		setup();
+		let release!: (v: unknown) => void;
+		api.getWizardCapabilities.mockReturnValue(new Promise((r) => (release = r)));
+		mount();
+		await waitFor(() => expect(api.getWizardCapabilities).toHaveBeenCalled());
+		invalidateResource('servers.ingress');
+		await waitFor(() => expect(api.getXrayServerConfig.mock.calls.length).toBeGreaterThan(1));
+		release({ egress_options: [], keendns: null });
+		expect(await serverHeading()).toBeTruthy();
 	});
 });
 

@@ -74,6 +74,8 @@
 	// Конфиг меняют правки и рантайм; выходы — при открытии страницы и окна
 	// «Выход» и после правок.
 	async function reload(): Promise<void> {
+		// Первая загрузка ещё идёт: перечитать целиком, иначе её выходы отброшены.
+		if (!config) return load();
 		const my = ++seq;
 		try {
 			const c = await api.getTgWebProxyConfig();

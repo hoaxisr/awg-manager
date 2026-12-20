@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
 import { clearServerVerification } from '$lib/stores/serverVerification';
+import { invalidateResource } from '$lib/stores/storeRegistry';
 import type { TgWebProxyConfig, TgWebProxyStatus, TelegramUser } from '$lib/types';
 import { EXTERNAL_ACCESS_LABELS, formatShortEgressSummary } from '../external-access/connectionLabels';
 import { tgConfig, tgReveal, tgStatus, tgUser } from './tgFixtures.test-util';
@@ -244,6 +245,21 @@ describe('TgProxySection: раздел «Прокси»', () => {
 		mount(tgStatus(), cfg);
 		await heading();
 		expect(within(row(m.servers_tg_row_egress())).queryByText(m.servers_tg_tunnel_unavailable())).toBeNull();
+	});
+
+	it('подсказка servers.ingress во время первой загрузки не теряет список выходов', async () => {
+		const cfg = tgConfig({ upstream_device: 'nwg1', upstreams: [{ id: 'up-1', type: 'direct', device: 'nwg1', weight: 10, enabled: true }] });
+		let release!: (v: unknown) => void;
+		api.getWizardCapabilities.mockReturnValue(new Promise((r) => (release = r)));
+		mount(tgStatus(), cfg);
+		await waitFor(() => expect(api.getWizardCapabilities).toHaveBeenCalled());
+		invalidateResource('servers.ingress');
+		await waitFor(() => expect(api.getTgWebProxyConfig.mock.calls.length).toBeGreaterThan(1));
+		release({ egress_options: [{ id: 'awg1', kind: 'interface', name: 'Office', iface: 'nwg1', available: false }], keendns: null });
+		await heading();
+		await waitFor(() =>
+			expect(within(row(m.servers_tg_row_egress())).getByText(m.servers_tg_tunnel_unavailable())).toBeTruthy(),
+		);
 	});
 
 	it('окно «Выход» перечитывает список выходов при открытии', async () => {

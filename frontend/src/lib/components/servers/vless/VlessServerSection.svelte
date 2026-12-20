@@ -64,6 +64,8 @@
 
 	// Конфиг и Reality — то, что меняют правки и рантайм; разведку мастера не повторяем.
 	async function reload(): Promise<void> {
+		// Первая загрузка ещё идёт: перечитать целиком, иначе её ответ отброшен, а этот некуда положить.
+		if (!data) return load();
 		const my = ++seq;
 		try {
 			const [config, realityState] = await Promise.all([
@@ -290,7 +292,9 @@
 	</div>
 {/if}
 
-{#if !data}
+{#if !status.installed}
+	<!-- Без пакета — только плашка «не установлен» выше. -->
+{:else if !data}
 	{#if loadError}
 		<div class="kv-plate"><b>{m.servers_page_load_error()}</b><span>{loadError}</span></div>
 	{:else}
