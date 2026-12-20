@@ -55,6 +55,8 @@ version = "3.0.0"
 dependencies = [
  "axum",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "serde",
  "serde_json",
  "thiserror",

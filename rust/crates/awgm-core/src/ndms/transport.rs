@@ -1,0 +1,549 @@
+//! Транспорт RCI: HTTP/1.1 к ndm по одному соединению (Р2). Запросы идут строго
+//! по одному через очередь задачи-владельца — как их и так обрабатывает сам ndm.
+//! Повтор только по причине (Р5): запрос не ушёл в соединение или ушёл GET.
+
+use super::{Firmware, Ndmc};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper::client::conn::http1::{self, SendRequest};
+use hyper::{Method, Request, StatusCode, Uri, header};
+use hyper_util::rt::TokioIo;
+use serde_json::Value;
+use std::fmt;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+/// От отправки запроса в соединение до конца тела ответа (`show running-config` ~0,9 с).
+pub const RCI_TIMEOUT: Duration = Duration::from_secs(30);
+/// От постановки в очередь до отправки: больше `RCI_TIMEOUT`, чтобы пережить
+/// один зависший запрос впереди.
+pub const RCI_QUEUE_TIMEOUT: Duration = Duration::from_secs(45);
+
+pub struct RciConfig {
+    pub addr: SocketAddr,
+    pub timeout: Duration,
+    pub queue_timeout: Duration,
+    pub scgi_socket: PathBuf,
+    pub ndmc: Option<Arc<dyn Ndmc>>,
+    pub firmware: Option<Firmware>,
+}
+
+impl RciConfig {
+    pub fn router() -> Self {
+        Self {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 79)),
+            timeout: RCI_TIMEOUT,
+            queue_timeout: RCI_QUEUE_TIMEOUT,
+            scgi_socket: PathBuf::from("/var/run/ndm.scgi.socket"),
+            ndmc: None,
+            firmware: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Queue,
+    Reply,
+}
+
+impl fmt::Display for Stage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Stage::Queue => "истёк срок очереди",
+            Stage::Reply => "истёк срок ответа",
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RciError {
+    #[error("rci {addr}: {source}")]
+    Connect { addr: SocketAddr, source: io::Error },
+    /// Запрос отправлен, соединение оборвалось до ответа: команда могла примениться.
+    #[error("{op}: соединение оборвалось до ответа")]
+    Lost { op: String },
+    #[error("{op}: {stage}")]
+    Timeout { op: String, stage: Stage },
+    /// `detail` — заголовок `X-Detail` (код ошибки ndm, например `0x2312`).
+    #[error("{op}: HTTP {status}{}", detail.as_ref().map(|d| format!(" ({d})")).unwrap_or_default())]
+    Http { op: String, status: u16, detail: Option<String> },
+    #[error("{op}: {msg}")]
+    Body { op: String, msg: String },
+    #[error("rci: транспорт остановлен")]
+    Closed,
+}
+
+/// Запрос в очереди владельца.
+struct Req {
+    call: Call,
+    /// Владелец взял запрос в работу; закрыт вызывающим — запрос не отправляется.
+    start: oneshot::Sender<()>,
+    reply: oneshot::Sender<Result<Value, RciError>>,
+}
+
+struct Call {
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+    op: String,
+}
+
+impl Call {
+    fn build(&self, addr: SocketAddr) -> Request<Full<Bytes>> {
+        let mut b = Request::builder()
+            .method(self.method.clone())
+            .uri(self.uri.clone())
+            .header(header::HOST, addr.to_string())
+            // По User-Agent наш запрос узнаётся в `show authentication session` роутера.
+            .header(header::USER_AGENT, concat!("awgm-core/", env!("AWGM_VERSION")));
+        if self.method == Method::POST {
+            b = b.header(header::CONTENT_TYPE, "application/json");
+        }
+        // Метод, Uri и значения заголовков уже валидны по типу или постоянны: сборка не отказывает.
+        b.body(Full::new(self.body.clone())).expect("valid request parts")
+    }
+}
+
+#[derive(Clone)]
+pub struct Rci {
+    jobs: mpsc::UnboundedSender<Req>,
+    queue_timeout: Duration,
+}
+
+/// Запускает задачу-владельца соединения (нужен tokio-рантайм). Соединение
+/// открывается лениво, при первом запросе.
+pub fn spawn(cfg: RciConfig) -> Rci {
+    let (jobs, mut rx) = mpsc::unbounded_channel::<Req>();
+    let queue_timeout = cfg.queue_timeout;
+    tokio::spawn(async move {
+        let mut conn: Option<Conn> = None;
+        while let Some(Req { call, start, reply }) = rx.recv().await {
+            // Вызывающий уже отказался по сроку очереди — запрос не отправляем вовсе.
+            if start.send(()).is_err() {
+                continue;
+            }
+            let r = match tokio::time::timeout(cfg.timeout, exchange(cfg.addr, &mut conn, &call)).await {
+                Ok(r) => r,
+                Err(_) => {
+                    // Опоздавший ответ не должен достаться следующему запросу: соединение закрываем.
+                    conn = None;
+                    Err(RciError::Timeout { op: call.op, stage: Stage::Reply })
+                }
+            };
+            let _ = reply.send(r);
+        }
+    });
+    Rci { jobs, queue_timeout }
+}
+
+impl Rci {
+    /// `GET /rci/<path>`.
+    pub async fn get(&self, path: &str) -> Result<Value, RciError> {
+        self.call(Method::GET, format!("/rci/{path}"), Bytes::new()).await
+    }
+
+    /// `POST /rci/` — без слеша ndm отвечает 405. Только внутри `ndms`: запись идёт через фасад.
+    pub(in crate::ndms) async fn post(&self, body: &Value) -> Result<Value, RciError> {
+        // Value сериализуется всегда: ключи — строки. to_vec не экранирует HTML.
+        let body = serde_json::to_vec(body).expect("Value serializes");
+        self.call(Method::POST, "/rci/".to_owned(), body.into()).await
+    }
+
+    async fn call(&self, method: Method, uri: String, body: Bytes) -> Result<Value, RciError> {
+        let op = format!("{method} {uri}");
+        let uri: Uri = uri.parse().map_err(|e| RciError::Body { op: op.clone(), msg: format!("путь: {e}") })?;
+        let (start, mut started) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        let req = Req { call: Call { method, uri, body, op: op.clone() }, start, reply };
+        self.jobs.send(req).map_err(|_| RciError::Closed)?;
+        match tokio::time::timeout(self.queue_timeout, &mut started).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return Err(RciError::Closed),
+            Err(_) => {
+                // close() до проверки: после него владелец запрос уже не возьмёт, а сигнал,
+                // пришедший раньше, try_recv ещё отдаст — гонки «отказались, но отправлено» нет.
+                started.close();
+                if started.try_recv().is_err() {
+                    return Err(RciError::Timeout { op, stage: Stage::Queue });
+                }
+            }
+        }
+        answer.await.map_err(|_| RciError::Closed)?
+    }
+}
+
+struct Conn {
+    send: SendRequest<Full<Bytes>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Conn {
+    /// Сокет закрывается сразу, а не когда hyper заметит брошенный `SendRequest`.
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn connect(addr: SocketAddr) -> Result<Conn, RciError> {
+    let err = |source| RciError::Connect { addr, source };
+    let tcp = TcpStream::connect(addr).await.map_err(err)?;
+    let (send, conn) = http1::handshake(TokioIo::new(tcp)).await.map_err(|e| err(io::Error::other(e)))?;
+    // Ошибка соединения доходит до запроса через SendRequest; здесь её некому отдать.
+    let task = tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    Ok(Conn { send, task })
+}
+
+/// Чем кончилась попытка, не давшая ответа.
+enum Fail {
+    /// Запрос не ушёл в соединение — повторять безопасно.
+    Unsent,
+    /// Запрос ушёл, соединение оборвалось до конца ответа.
+    Dropped,
+    Other(RciError),
+}
+
+async fn exchange(addr: SocketAddr, conn: &mut Option<Conn>, req: &Call) -> Result<Value, RciError> {
+    let (status, detail, body) = match attempt(addr, conn, req.build(addr)).await {
+        Ok(r) => r,
+        Err(Fail::Other(e)) => return Err(e),
+        // Р5: отправленный POST не повторяется никогда — команда могла примениться.
+        Err(Fail::Dropped) if req.method == Method::POST => return Err(RciError::Lost { op: req.op.clone() }),
+        // Неотправленный запрос или оборванный GET — одна повторная отправка на новом соединении, сразу.
+        Err(Fail::Unsent | Fail::Dropped) => {
+            *conn = None;
+            match attempt(addr, conn, req.build(addr)).await {
+                Ok(r) => r,
+                Err(Fail::Other(e)) => return Err(e),
+                Err(Fail::Dropped) => return Err(RciError::Lost { op: req.op.clone() }),
+                Err(Fail::Unsent) => {
+                    let source = io::Error::new(io::ErrorKind::NotConnected, "соединение закрылось до отправки");
+                    return Err(RciError::Connect { addr, source });
+                }
+            }
+        }
+    };
+    if !status.is_success() {
+        return Err(RciError::Http { op: req.op.clone(), status: status.as_u16(), detail });
+    }
+    serde_json::from_slice(&body).map_err(|e| RciError::Body { op: req.op.clone(), msg: e.to_string() })
+}
+
+async fn attempt(
+    addr: SocketAddr,
+    conn: &mut Option<Conn>,
+    req: Request<Full<Bytes>>,
+) -> Result<(StatusCode, Option<String>, Bytes), Fail> {
+    // Р5: закрытое соединение открывается заново до отправки.
+    if conn.as_ref().is_none_or(|c| c.send.is_closed()) {
+        *conn = Some(connect(addr).await.map_err(Fail::Other)?);
+    }
+    // Инвариант: строкой выше соединение открыто или функция уже вернулась.
+    let c = conn.as_mut().expect("connection opened above");
+    if c.send.ready().await.is_err() {
+        return Err(Fail::Unsent);
+    }
+    let res = match c.send.try_send_request(req).await {
+        Ok(res) => res,
+        // hyper возвращает запрос, только если тот не был записан в соединение.
+        Err(mut e) => return Err(if e.take_message().is_some() { Fail::Unsent } else { Fail::Dropped }),
+    };
+    let status = res.status();
+    let detail = res.headers().get("x-detail").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let body = res.into_body().collect().await.map_err(|_| Fail::Dropped)?.to_bytes();
+    Ok((status, detail, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::Instant;
+
+    fn cfg(addr: SocketAddr) -> RciConfig {
+        RciConfig { addr, ..RciConfig::router() }
+    }
+
+    /// Один запрос: голова в нижнем регистре и тело по Content-Length. `None` — клиент закрыл.
+    async fn read_req(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let end = loop {
+            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break i + 4;
+            }
+            let n = s.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        };
+        let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
+        let len: usize = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .map_or(0, |v| v.trim().parse().unwrap());
+        let mut body = buf[end..].to_vec();
+        while body.len() < len {
+            let n = s.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        Some((head, body))
+    }
+
+    fn resp(status: &str, headers: &str, body: &str) -> String {
+        format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\n{headers}\r\n{body}", body.len())
+    }
+
+    /// Сервер с keep-alive: на каждый запрос — ответ `f(голова)`; головы копятся по порядку.
+    async fn serve(f: fn(&str) -> String) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let h = heads.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let h = h.clone();
+                tokio::spawn(async move {
+                    while let Some((head, _)) = read_req(&mut s).await {
+                        h.lock().unwrap().push(head.clone());
+                        s.write_all(f(&head).as_bytes()).await.unwrap();
+                    }
+                });
+            }
+        });
+        (addr, heads)
+    }
+
+    #[tokio::test]
+    async fn rci_get_returns_json() {
+        let (addr, _) = serve(|head| {
+            if head.starts_with("get /rci/show/version/ http/1.1") {
+                resp("200 OK", "", r#"{"release":"5.02.C.2.0-1"}"#)
+            } else {
+                resp("404 Not Found", "", "")
+            }
+        })
+        .await;
+        let v = spawn(cfg(addr)).get("show/version/").await.unwrap();
+        assert_eq!(v, json!({"release": "5.02.C.2.0-1"}));
+    }
+
+    #[tokio::test]
+    async fn rci_post_hits_trailing_slash() {
+        let (addr, _) = serve(|head| {
+            if head.starts_with("post /rci/ http/1.1") {
+                resp("200 OK", "", "{}")
+            } else {
+                resp("405 Method Not Allowed", "", "")
+            }
+        })
+        .await;
+        let v = spawn(cfg(addr)).post(&json!({"system": {}})).await.unwrap();
+        assert_eq!(v, json!({}));
+    }
+
+    #[tokio::test]
+    async fn rci_sends_host_user_agent_content_type() {
+        let (addr, heads) = serve(|_| resp("200 OK", "", "{}")).await;
+        let rci = spawn(cfg(addr));
+        rci.get("show/version/").await.unwrap();
+        rci.post(&json!({})).await.unwrap();
+        let heads = heads.lock().unwrap().clone();
+        let ua = format!("\r\nuser-agent: awgm-core/{}\r\n", crate::VERSION.to_lowercase());
+        let host = format!("\r\nhost: {addr}\r\n");
+        let ct = "\r\ncontent-type: application/json\r\n";
+        assert!(heads[0].contains(&ua) && heads[0].contains(&host), "{}", heads[0]);
+        assert!(!heads[0].contains(ct), "{}", heads[0]);
+        assert!(heads[1].contains(&ua) && heads[1].contains(&host) && heads[1].contains(ct), "{}", heads[1]);
+    }
+
+    #[tokio::test]
+    async fn rci_http_error_carries_x_detail() {
+        let (addr, _) = serve(|_| resp("403 Forbidden", "x-detail: 0x9999\r\n", "")).await;
+        let e = spawn(cfg(addr)).get("show/version/").await.unwrap_err();
+        assert!(
+            matches!(&e, RciError::Http { status: 403, detail: Some(d), .. } if d == "0x9999"),
+            "{e:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rci_body_not_json_is_error() {
+        let (addr, _) = serve(|_| resp("200 OK", "", "oops")).await;
+        let e = spawn(cfg(addr)).get("show/version/").await.unwrap_err();
+        assert!(matches!(e, RciError::Body { .. }), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn rci_reconnects_after_connection_drop() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let a = accepts.clone();
+        // Слушатель живёт весь тест; каждое соединение — один ответ и закрытие.
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                a.fetch_add(1, SeqCst);
+                if read_req(&mut s).await.is_some() {
+                    s.write_all(resp("200 OK", "", "{}").as_bytes()).await.unwrap();
+                }
+            }
+        });
+        let rci = spawn(cfg(addr));
+        rci.get("show/version/").await.unwrap();
+        rci.get("show/version/").await.unwrap();
+        assert_eq!(accepts.load(SeqCst), 2);
+    }
+
+    /// Сервер дочитывает каждый запрос и рвёт соединение без ответа; `answer_from` —
+    /// с какого по счёту запроса (с 1) отвечать. Возвращает счётчик запросов.
+    async fn drop_server(answer_from: usize) -> (SocketAddr, Arc<AtomicUsize>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let n = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                while read_req(&mut s).await.is_some() {
+                    if n.fetch_add(1, SeqCst) + 1 < answer_from {
+                        break;
+                    }
+                    s.write_all(resp("200 OK", "", r#"{"ok":1}"#).as_bytes()).await.unwrap();
+                }
+            }
+        });
+        (addr, seen)
+    }
+
+    #[tokio::test]
+    async fn rci_post_not_resent_after_dispatch() {
+        let (addr, seen) = drop_server(usize::MAX).await;
+        let e = spawn(cfg(addr)).post(&json!({"interface": {}})).await.unwrap_err();
+        assert!(matches!(e, RciError::Lost { .. }), "{e:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(seen.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn rci_get_resent_once_after_dispatch_drop() {
+        let (addr, seen) = drop_server(2).await;
+        let v = spawn(cfg(addr)).get("show/version/").await.unwrap();
+        assert_eq!(v, json!({"ok": 1}));
+        assert_eq!(seen.load(SeqCst), 2);
+
+        let (addr, seen) = drop_server(usize::MAX).await;
+        let e = spawn(cfg(addr)).get("show/version/").await.unwrap_err();
+        assert!(matches!(e, RciError::Lost { .. }), "{e:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(seen.load(SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_timeout_drops_connection() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let late = Arc::new(tokio::sync::Notify::new());
+        let (a, lt) = (accepts.clone(), late.clone());
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let n = a.fetch_add(1, SeqCst) + 1;
+                let lt = lt.clone();
+                tokio::spawn(async move {
+                    if n == 1 {
+                        // Первое соединение молчит, а после срока дописывает опоздавший ответ
+                        // и дальше на всё отвечает им же.
+                        read_req(&mut s).await;
+                        lt.notified().await;
+                        let _ = s.write_all(resp("200 OK", "", r#"{"late":true}"#).as_bytes()).await;
+                        while read_req(&mut s).await.is_some() {
+                            let _ = s.write_all(resp("200 OK", "", r#"{"late":true}"#).as_bytes()).await;
+                        }
+                    } else {
+                        while read_req(&mut s).await.is_some() {
+                            s.write_all(resp("200 OK", "", r#"{"n":2}"#).as_bytes()).await.unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        let c = cfg(addr);
+        let timeout = c.timeout;
+        let rci = spawn(c);
+        let t0 = Instant::now();
+        let e = rci.get("show/version/").await.unwrap_err();
+        assert!(matches!(e, RciError::Timeout { stage: Stage::Reply, .. }), "{e:?}");
+        assert!(t0.elapsed() >= timeout && t0.elapsed() < timeout + Duration::from_secs(1), "{:?}", t0.elapsed());
+        late.notify_one();
+        tokio::task::yield_now().await;
+        let v = rci.get("show/version/").await.unwrap();
+        assert_eq!(v, json!({"n": 2}));
+        assert_eq!(accepts.load(SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_queue_wait_bounded_and_unsent() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let n = seen.clone();
+        // Ни на что не отвечает; соединения держит до конца теста.
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let n = n.clone();
+                tokio::spawn(async move {
+                    while read_req(&mut s).await.is_some() {
+                        n.fetch_add(1, SeqCst);
+                    }
+                });
+            }
+        });
+        let c = RciConfig { timeout: Duration::from_secs(30), queue_timeout: Duration::from_secs(5), ..cfg(addr) };
+        let (timeout, queue_timeout) = (c.timeout, c.queue_timeout);
+        let rci = spawn(c);
+        let first = tokio::spawn({
+            let rci = rci.clone();
+            async move { rci.get("show/running-config/").await }
+        });
+        while seen.load(SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        let t0 = Instant::now();
+        let e = rci.get("show/version/").await.unwrap_err();
+        assert!(matches!(e, RciError::Timeout { stage: Stage::Queue, .. }), "{e:?}");
+        assert!(t0.elapsed() >= queue_timeout && t0.elapsed() < timeout, "{:?}", t0.elapsed());
+        let e = first.await.unwrap().unwrap_err();
+        assert!(matches!(e, RciError::Timeout { stage: Stage::Reply, .. }), "{e:?}");
+        tokio::time::sleep(timeout).await;
+        assert_eq!(seen.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn rci_connect_refused_is_connect_error() {
+        let addr = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let e = spawn(cfg(addr)).get("show/version/").await.unwrap_err();
+        assert!(matches!(e, RciError::Connect { .. }), "{e:?}");
+        assert!(e.to_string().contains(&addr.to_string()), "{e}");
+    }
+}

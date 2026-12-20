@@ -4,6 +4,9 @@ mod http;
 mod data;
 #[allow(dead_code)]
 mod store;
+// Канал к NDMS подключает `serve` в P2 Task 10; до тех пор он не используется.
+#[allow(dead_code)]
+mod ndms;
 
 use std::process::ExitCode;
 

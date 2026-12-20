@@ -1,0 +1,29 @@
+//! Канал к NDMS: транспорт RCI (ADR-0012). Писать в NDMS мимо этого модуля нельзя —
+//! `Rci::post` виден только внутри `ndms` (порт `TestNoDirectRCICallers`).
+
+use std::future::Future;
+use std::pin::Pin;
+
+pub mod transport;
+
+/// Версия прошивки: от неё зависит выпуск токена RCI (Р1, задача 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Firmware {
+    pub major: u32,
+    pub minor: u32,
+}
+
+/// Второй канал к NDMS — `ndmc -c` (rci B5); поведение — в задаче 3.
+pub trait Ndmc: Send + Sync {
+    fn run<'a>(&'a self, cmd: &'a str) -> Pin<Box<dyn Future<Output = Result<String, NdmcError>> + Send + 'a>>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum NdmcError {
+    #[error("ndmc: нет такой команды")]
+    NoSuchCommand,
+    #[error("ndmc -c {cmd:?}: {detail}")]
+    Failed { cmd: String, detail: String },
+    #[error("ndmc -c {cmd:?}: нет ответа")]
+    Timeout { cmd: String },
+}

@@ -5,12 +5,14 @@ edition.workspace = true
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-tokio = { version = "1", features = ["rt", "net", "sync"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 serde_json = "1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros"] }
+tokio = { version = "1", features = ["macros", "test-util", "io-util"] }
 tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"
