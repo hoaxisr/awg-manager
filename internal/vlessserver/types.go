@@ -345,8 +345,17 @@ func SynthesizeEndpoints(cfg Config) []EndpointConfig {
 
 // NormalizeEndpoints normalizes cfg.Endpoints (if non-empty) and synchronizes top-level cfg.PublicDomain
 // with the comma-separated union of enabled endpoint domains.
+//
+// nil Endpoints means "not given" and is left alone. A non-nil empty list means
+// "no XHTTP endpoints": PublicDomain is derived from them, so it is cleared too,
+// otherwise SynthesizeEndpoints would bring the deleted endpoint back.
 func NormalizeEndpoints(cfg *Config) {
-	if cfg == nil || len(cfg.Endpoints) == 0 {
+	if cfg == nil || cfg.Endpoints == nil {
+		return
+	}
+	if len(cfg.Endpoints) == 0 {
+		cfg.Endpoints = nil
+		cfg.PublicDomain = ""
 		return
 	}
 	cfg.Endpoints = SynthesizeEndpoints(*cfg)
