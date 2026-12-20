@@ -76,6 +76,10 @@ impl OwnedIface {
         forms::ipv6_address(self.id(), addr)
     }
 
+    pub fn clear_ipv6(&self) -> Value {
+        forms::clear_ipv6(self.id())
+    }
+
     pub fn mtu_mss(&self, mtu: u16) -> Value {
         forms::mtu_mss(self.id(), mtu)
     }
@@ -172,10 +176,14 @@ pub enum Psk<'a> {
     Remove,
 }
 
-/// `allowed` — пары (адрес, маска).
-pub fn peer_full(key: &str, psk: Psk<'_>, endpoint: &str, allowed: &[(String, String)], ka: Option<&str>) -> Value {
+/// `allowed` — пары (адрес, маска). `endpoint: None` — поле не шлётся: у пира остаётся
+/// прежний адрес (поле инкрементальное), резолв не нужен.
+pub fn peer_full(key: &str, psk: Psk<'_>, endpoint: Option<&str>, allowed: &[(String, String)], ka: Option<&str>) -> Value {
     let allow: Vec<Value> = allowed.iter().map(|(a, m)| json!({"address": a, "mask": m})).collect();
-    let mut p = json!({"key": key, "endpoint": {"address": endpoint}, "allow-ips": allow, "keepalive-interval": keepalive(ka)});
+    let mut p = json!({"key": key, "allow-ips": allow, "keepalive-interval": keepalive(ka)});
+    if let Some(e) = endpoint {
+        p["endpoint"] = json!({"address": e});
+    }
     match psk {
         Psk::Keep => {}
         Psk::Set(k) => p["preshared-key"] = json!(k),
@@ -241,7 +249,7 @@ mod tests {
             ("peer_keepalive_off", forms::peer(N, peer_keepalive(K, None))),
             ("peer_connect_via", forms::peer(N, peer_connect(K, Some("PPPoE0")))),
             ("peer_connect_true", forms::peer(N, peer_connect(K, None))),
-            ("peer_full", forms::peer(N, peer_full(K, Psk::Set(K), ep, &allowed, Some("25")))),
+            ("peer_full", forms::peer(N, peer_full(K, Psk::Set(K), Some(ep), &allowed, Some("25")))),
             ("ip_global", forms::ip_global(N)),
             ("no_ip_global", forms::no_ip_global(N)),
             ("name_server", forms::name_server(N, ns, false)),
@@ -265,12 +273,14 @@ mod tests {
         for (name, psk) in [("psk_set", Psk::Set(K)), ("psk_no", Psk::Remove)] {
             let snap = &fixture_body(&fixture, name)["interface"][N]["wireguard"]["peer"][0];
             assert_eq!(snap["key"], json!(K), "{name}");
-            let full = peer_full(K, psk, ep, &allowed, None);
+            let full = peer_full(K, psk, Some(ep), &allowed, None);
             assert_eq!(full["preshared-key"], snap["preshared-key"], "{name}");
         }
-        assert!(peer_full(K, Psk::Keep, ep, &allowed, None).get("preshared-key").is_none());
+        assert!(peer_full(K, Psk::Keep, Some(ep), &allowed, None).get("preshared-key").is_none());
+        // Без endpoint — поля нет (прежний ключ, R2).
+        assert!(peer_full(K, Psk::Keep, None, &allowed, None).get("endpoint").is_none());
         // Смена ключа пира — один батч: снять старого, создать нового (Р14, B13).
-        let swap = json!([forms::peer(N, peer_no(K)), forms::peer(N, peer_full(K, Psk::Keep, ep, &allowed, None))]);
+        let swap = json!([forms::peer(N, peer_no(K)), forms::peer(N, peer_full(K, Psk::Keep, Some(ep), &allowed, None))]);
         assert_eq!(swap, fixture_body(&fixture, "peer_swap"), "peer_swap");
         // Обратно: каждая снятая форма покрыта — фикстура не расходится с таблицей молча.
         let mut covered: BTreeSet<&str> = ours.iter().map(|(n, _)| *n).collect();
@@ -301,6 +311,17 @@ mod tests {
     fn rci_b10_ipv6_address_replaces_with_no_then_block() {
         let b = forms::ipv6_address(N, "fd00::2".parse().unwrap());
         assert_eq!(b["interface"][N]["ipv6"]["address"], json!([{"no": true}, {"block": "fd00::2/128"}]));
+    }
+
+    // Мутация: снятие не той формой (`{"no":true}` объектом, без массива) → красный.
+    #[test]
+    fn rci_b10_clear_ipv6_is_captured_no_element() {
+        let fixture: Value = serde_json::from_str(FORMS).unwrap();
+        let mut want = fixture_body(&fixture, "ipv6_address");
+        let a = want["interface"][N]["ipv6"]["address"].as_array_mut().unwrap();
+        a.truncate(1);
+        assert_eq!(a[0], json!({"no": true}));
+        assert_eq!(forms::clear_ipv6(N), want);
     }
 
     #[test]

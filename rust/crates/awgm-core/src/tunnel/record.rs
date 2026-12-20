@@ -507,6 +507,11 @@ fn check(t: &Tunnel) -> Result<(), RecordError> {
     if t.backend == Backend::NativeWg && matches!(t.wan, WanRef::Tunnel(_)) {
         return bad("nativewg через туннель", &t.name);
     }
+    // Маршрут по умолчанию через nativewg бэкенд не ставит и не снимает (R4): флаг молча
+    // ничего бы не делал.
+    if t.backend == Backend::NativeWg && t.default_route {
+        return bad("маршрут по умолчанию у nativewg не поддерживается", &t.name);
+    }
     Ok(())
 }
 
@@ -736,7 +741,8 @@ mod tests {
         create(&mut d, i.clone(), TunnelCreate { backend: Backend::NativeWg, ..new("x") }, 7).unwrap();
         owned_all(&mut d, &i);
         let before = d.tunnels.get(&i).unwrap().clone();
-        edit(&mut d, &i, full_edit()).unwrap();
+        // `default_route` у nativewg запрещён (R4); его правка — в tunnels_r4_….
+        edit(&mut d, &i, TunnelEdit { default_route: None, ..full_edit() }).unwrap();
         let t = d.tunnels.get(&i).unwrap();
         assert!(t.enabled());
         assert_eq!(t.link().map(|l| (l.backend(), l.ndms(), l.kernel())), Some((Backend::Kernel, "OpkgTun3", "opkgtun3")));
@@ -747,7 +753,6 @@ mod tests {
         assert_eq!(t.created_at(), before.created_at());
         // Правимые — новые.
         assert_eq!(t.name(), "renamed");
-        assert!(t.default_route());
         assert_eq!(t.wan(), &WanRef::Iface("PPPoE0".into()));
         assert_eq!(t.interface().mtu, 1280);
         assert_eq!(t.interface().private_key, KEY_C);
@@ -1009,6 +1014,24 @@ mod tests {
         let e = TunnelEdit { wan: Some(WanRef::Tunnel(id("t-aaaaaa"))), ..TunnelEdit::default() };
         assert!(matches!(edit(&mut d, &id("t-bbbbbb"), e), Err(RecordError::Invalid(_))));
         assert_eq!(d.tunnels.get(&id("t-bbbbbb")).unwrap().wan(), &WanRef::Auto);
+    }
+
+    // Мутация: без проверки default_route у nativewg → красный.
+    #[test]
+    fn tunnels_r4_nativewg_default_route_rejected() {
+        let mut d = with(&[]);
+        let c = TunnelCreate { backend: Backend::NativeWg, default_route: true, ..new("n") };
+        assert!(matches!(create(&mut d, id("t-bbbbbb"), c, 2), Err(RecordError::Invalid(_))));
+        let c = TunnelCreate { backend: Backend::NativeWg, ..new("n") };
+        create(&mut d, id("t-bbbbbb"), c, 2).unwrap();
+        let e = TunnelEdit { default_route: Some(true), ..TunnelEdit::default() };
+        assert!(matches!(edit(&mut d, &id("t-bbbbbb"), e), Err(RecordError::Invalid(_))));
+        assert!(!d.tunnels.get(&id("t-bbbbbb")).unwrap().default_route());
+        // kernel — можно, и правка флага применяется.
+        create(&mut d, id("t-cccccc"), new("k"), 2).unwrap();
+        let e = TunnelEdit { default_route: Some(true), ..TunnelEdit::default() };
+        edit(&mut d, &id("t-cccccc"), e).unwrap();
+        assert!(d.tunnels.get(&id("t-cccccc")).unwrap().default_route());
     }
 
     #[test]

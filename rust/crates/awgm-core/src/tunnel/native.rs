@@ -127,6 +127,14 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>) -> Result<(), Rea
     if t.link().is_some() {
         return Ok(());
     }
+    // Своя запись с меткой без `link` (падение между батчем настроек и `set_link`, Р22) —
+    // принимается, а не импортируется вторая рядом с ней.
+    let map = w.ndms.ifaces().confirm_all().await.map_err(|e| Reason::Ndms(e.to_string()))?;
+    if let Some(i) = map.values().find(|i| i.kind == "Wireguard" && link::owner(&i.description).as_ref() == Some(op.id)) {
+        let k = w.ndms.ifaces().kernel_name(i).ok_or_else(|| Reason::Ndms(format!("{}: нет имени ядра", i.id)))?;
+        let l = Link::from_system(Backend::NativeWg, i.id.clone(), k);
+        return op.save(move |d, id| record::set_link(d, id, Some(l))).await;
+    }
     if !w.release.as_ref().is_some_and(|r| r.supports_nativewg()) {
         // Версия не прочитана — тоже отказ: импорт на прошивке без ASC 3.x поднял бы
         // туннель без обфускации (Q6).
@@ -148,7 +156,10 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>) -> Result<(), Rea
     // Р22: метка — до `link`; `link` без метки после падения доказал бы свою запись чужой.
     // Падение между импортом и меткой — сирота без метки (названная потеря Р22).
     if let Err(e) = settle(op, t, &name).await {
-        discard(op, &name).await;
+        // Записи уже нет — `no interface` по отсутствующей дал бы E в журнале роутера.
+        if e != Reason::RemovedExternally {
+            discard(op, &name).await;
+        }
         return Err(e);
     }
     let l = Link::from_system(Backend::NativeWg, name.clone(), created.kernel().to_owned());
@@ -203,6 +214,10 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>) -> Result<Started, Reas
     let t = tunnel(&snap, op.id)?;
     // Адрес — до любой команды: отказ `Dns` не создаёт запись.
     let ep = route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.map_err(Reason::Dns)?;
+    // Намерение снято, пока ждали резолв, — не создавать запись под отменённый старт.
+    if record::enabled_proof(&w.store.get(), op.id).is_none() {
+        return Ok(Started::Withdrawn);
+    }
     // `link` нет — запись создаёт только команда пользователя «Запустить» (таблица причин
     // задачи 12); сюда без неё не приходят.
     ensure_steps(op, Some(ep)).await?;
@@ -304,15 +319,18 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
     let t = tunnel(&snap, op.id)?;
     let (i, oi) = (t.interface(), old.interface());
     let peer_changed = t.peer() != old.peer();
-    if t.name() == old.name() && i == oi && !peer_changed {
+    if t.name() == old.name() && i == oi && !peer_changed && t.wan() == old.wan() {
         return Ok(());
     }
     // Записи нет в `link` — правка уйдёт с импортом.
     let Some(l) = t.link() else { return Ok(()) };
     // Обращение к отсутствующей записи создало бы её (rci B8).
     let own = claim(op, l).await?.ok_or(Reason::RemovedExternally)?;
-    // Пира без endpoint не ставим (B13): не разрешилось — отказ до любой команды.
-    let ep = if peer_changed {
+    // Новый пир без endpoint не ставим (B13): не разрешилось — отказ до любой команды. При
+    // прежнем ключе endpoint не шлётся (у пира остаётся свой) — DNS правку не держит (R2).
+    let swapped = t.peer().public_key != old.peer().public_key;
+    let running = own.iface().conf == "running";
+    let ep = if swapped {
         Some(route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.map_err(Reason::Dns)?)
     } else {
         None
@@ -323,6 +341,10 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
     }
     if i.addresses != oi.addresses {
         cmds.extend(addresses(&own, t));
+        // Последний IPv6 убран — замена его не снимет (R5).
+        if !i.addresses.iter().any(|a| is_v6(a)) && oi.addresses.iter().any(|a| is_v6(a)) {
+            cmds.push(own.clear_ipv6());
+        }
     }
     if i.mtu != oi.mtu {
         cmds.push(own.mtu_mss(i.mtu));
@@ -347,8 +369,12 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
     let ns = cmds.len();
     cmds.extend(gone.iter().map(|a| own.name_server(*a, true)));
     cmds.extend(new.iter().map(|a| own.name_server(*a, false)));
-    if let Some(ep) = ep {
+    if peer_changed {
         cmds.extend(peer_cmds(&own, t, old, ep));
+    }
+    // Привязка к WAN у работающей — сразу (M4); у нового пира `connect` уже в `peer_cmds`.
+    if t.wan() != old.wan() && running && !swapped {
+        cmds.push(own.peer(own::peer_connect(&t.peer().public_key, via_of(t))));
     }
     // Изменилось только то, что живёт от старта (DNS выключенной записи), — слать нечего.
     if cmds.is_empty() {
@@ -368,7 +394,7 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
     r?;
     if let Some(ep) = ep
         && ep.is_ipv6()
-        && own.iface().conf == "running"
+        && running
     {
         wg_endpoint(op, l.kernel(), &t.peer().public_key, ep).await?;
     }
@@ -377,7 +403,8 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
 
 /// Пир целиком. Сменился ключ — `peer no` старого в том же батче (B13) и `connect` нового:
 /// у свежего пира его нет, а старт идёт только при следующем запуске.
-fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: SocketAddr) -> Vec<Value> {
+/// `ep` — только у нового пира (сменился ключ); у прежнего endpoint не шлётся.
+fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>) -> Vec<Value> {
     let (p, op) = (t.peer(), old.peer());
     let swapped = p.public_key != op.public_key;
     let psk = match (&op.preshared_key, &p.preshared_key) {
@@ -390,21 +417,30 @@ fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: SocketAddr) -> Vec<
         (None, None) => Psk::Keep,
     };
     let allowed = allowed_ips(&p.allowed_ips);
-    let full = own::peer_full(&p.public_key, psk, &ndms_endpoint(ep), &allowed, p.persistent_keepalive.as_deref());
+    let ep = ep.map(ndms_endpoint);
+    let full = own::peer_full(&p.public_key, psk, ep.as_deref(), &allowed, p.persistent_keepalive.as_deref());
     let mut cmds = Vec::new();
     if swapped {
         cmds.push(own.peer(own::peer_no(&op.public_key)));
     }
     cmds.push(own.peer(full));
     if swapped {
-        let via = match t.wan() {
-            WanRef::Iface(v) => Some(v.as_str()),
-            // `Tunnel` у nativewg запись не принимает (Р26).
-            WanRef::Auto | WanRef::Tunnel(_) => None,
-        };
-        cmds.push(own.peer(own::peer_connect(&p.public_key, via)));
+        cmds.push(own.peer(own::peer_connect(&p.public_key, via_of(t))));
     }
     cmds
+}
+
+/// `connect` пира по привязке записи: `Iface` — через него, `Auto` — через любой WAN.
+fn via_of(t: &Tunnel) -> Option<&str> {
+    match t.wan() {
+        WanRef::Iface(v) => Some(v.as_str()),
+        // `Tunnel` у nativewg запись не принимает (Р26).
+        WanRef::Auto | WanRef::Tunnel(_) => None,
+    }
+}
+
+fn is_v6(prefix: &str) -> bool {
+    prefix.split_once('/').is_some_and(|(a, _)| a.parse::<std::net::Ipv6Addr>().is_ok())
 }
 
 /// `allow-ips` NDMS: IPv4 — маска точками (стенд 5.02.C.2); IPv6 — длиной префикса, как в
@@ -430,7 +466,8 @@ async fn retarget_steps(op: &mut Op<'_>, ep: SocketAddr, via: Option<&str>) -> R
     let key = &t.peer().public_key;
     let cmds = [own.peer(own::peer_endpoint(key, &ndms_endpoint(ep))), own.peer(own::peer_connect(key, via))];
     op.batch(&cmds, None).await?;
-    if ep.is_ipv6() {
+    // Устройство `nwgN` есть только у поднятой записи (как в `apply_edit`).
+    if ep.is_ipv6() && own.iface().conf == "running" {
         wg_endpoint(op, l.kernel(), key, ep).await?;
     }
     Ok(())
@@ -447,7 +484,7 @@ mod tests {
     use crate::sys::exec::{Recorder, Reply as Run, WG};
     use crate::testutil::{FakeNdms, Reply, TmpDir};
     use crate::tunnel::link::Link;
-    use crate::tunnel::record::{self, Backend, PeerEdit, RecordError, TunnelCreate, TunnelEdit, sample};
+    use crate::tunnel::record::{self, Backend, PeerEdit, RecordError, TunnelCreate, TunnelEdit, WanRef, sample};
     use crate::tunnel::route::{FakeResolve, Resolve};
     use crate::tunnel::world::{Sent, test_world};
     use serde_json::{Value, json};
@@ -1102,5 +1139,129 @@ mod tests {
         // Запись уже есть — проверки прошивки нет.
         let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
         assert_eq!(super::ensure_record(&x.w, &x.id).await.result, Ok(()));
+    }
+
+    fn edit_iface(old: &Tunnel, f: impl FnOnce(&mut record::InterfaceEdit)) -> TunnelEdit {
+        let i = old.interface();
+        let mut e = record::InterfaceEdit {
+            private_key: None,
+            addresses: i.addresses.clone(),
+            mtu: i.mtu,
+            dns: i.dns.clone(),
+            awg: i.awg.clone(),
+        };
+        f(&mut e);
+        TunnelEdit { interface: Some(e), ..TunnelEdit::default() }
+    }
+
+    // Мутация: без поиска своей метки в списке → импорт второй записи, красный.
+    #[tokio::test]
+    async fn tunnels_r22_native_labelled_leftover_adopted_without_import() {
+        let x = fresh(tun_with(|_| {})).await;
+        x.f.set_iface("Wireguard5", json!({"description": LABEL}));
+        x.f.rule("\"name\":\"Wireguard5\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg5"}}}"#));
+        std::fs::create_dir_all(x.w.sysfs.join("nwg5")).unwrap();
+        let r = x.ensure().await;
+        assert_eq!(r.result, Ok(()));
+        assert!(x.posts().is_empty(), "{:?}", x.posts());
+        assert_eq!(x.t().link().map(|l| (l.ndms(), l.kernel())), Some(("Wireguard5", "nwg5")));
+        // Чужая метка — не своя: импорт.
+        let x = fresh(tun_with(|_| {})).await;
+        x.f.set_iface("Wireguard5", json!({"description": "tun [awgm:t-bbbbbb]"}));
+        assert_eq!(x.ensure().await.result, Ok(()));
+        assert!(x.posts().iter().any(is_import));
+        assert_eq!(x.t().link().map(|l| l.ndms().to_owned()), Some(N.into()));
+    }
+
+    // Мутация: резолв и endpoint при прежнем ключе → `Dns`, красный.
+    #[tokio::test]
+    async fn tunnels_r2_native_edit_same_key_no_endpoint_no_dns() {
+        let x = linked(tun_with(|c| c.peer.endpoint = "vpn.example.com:51820".into()), LABEL, "running").await;
+        let old = x.edit(|p| p.allowed_ips = vec!["10.0.0.0/8".into()]).await;
+        let r = apply_edit(&x.w, &x.id, &old).await;
+        assert_eq!(r.result, Ok(()));
+        let b = x.posts()[0].clone();
+        let want = peer_b(json!({"key": KEY, "allow-ips": [{"address": "10.0.0.0", "mask": "255.0.0.0"}], "keepalive-interval": {"no": true}}));
+        assert_eq!(b, json!([want]));
+    }
+
+    // Мутация: без `clear_ipv6` при снятии последнего IPv6 → красный.
+    #[tokio::test]
+    async fn tunnels_r5_native_edit_removing_ipv6_clears_it() {
+        let x = linked(tun_with(|c| c.interface.addresses = vec!["10.0.0.2/32".into(), "fd00::2/128".into()]), LABEL, "running").await;
+        let old = x.t();
+        let e = edit_iface(&old, |e| e.addresses = vec!["10.0.0.2/32".into()]);
+        x.owned(move |d, id| record::edit(d, id, e)).await;
+        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+        let b = x.posts()[0].as_array().unwrap().clone();
+        assert!(b.contains(&iface_b(json!({"ipv6": {"address": [{"no": true}]}}))), "{b:?}");
+        // IPv6 остался (сменился) — замена, без отдельного снятия.
+        let x = linked(tun_with(|c| c.interface.addresses = vec!["10.0.0.2/32".into(), "fd00::2/128".into()]), LABEL, "running").await;
+        let old = x.t();
+        let e = edit_iface(&old, |e| e.addresses = vec!["10.0.0.2/32".into(), "fd00::3/128".into()]);
+        x.owned(move |d, id| record::edit(d, id, e)).await;
+        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+        let b = x.posts()[0].as_array().unwrap().clone();
+        assert!(!b.contains(&iface_b(json!({"ipv6": {"address": [{"no": true}]}}))), "{b:?}");
+    }
+
+    // Мутация: снос и при `RemovedExternally` → `no interface` по отсутствующей, красный.
+    #[tokio::test]
+    async fn tunnels_m1_native_settle_absent_sends_no_remove() {
+        let x = fresh(tun_with(|_| {})).await;
+        let (r, ()) = tokio::join!(super::ensure_record(&x.w, &x.id), async {
+            while !x.f.posts().iter().any(is_import) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // Запись пропала сразу после импорта.
+            x.f.drop_iface(N);
+            x.hook();
+        });
+        assert_eq!(r.result, Err(Reason::RemovedExternally));
+        assert!(!x.posts().contains(&remove_b()), "{:?}", x.posts());
+        assert!(x.t().link().is_none());
+    }
+
+    // Мутация: без проверки намерения до импорта → POST импорта, красный.
+    #[tokio::test]
+    async fn tunnels_m2_native_withdrawn_before_import() {
+        let x = fresh(tun_with(|_| {})).await;
+        x.owned(|d, id| record::set_enabled(d, id, false)).await;
+        let r = x.start(None).await;
+        assert_eq!(r.result, Ok(Started::Withdrawn));
+        assert!(x.posts().is_empty(), "{:?}", x.posts());
+        assert!(x.t().link().is_none());
+    }
+
+    // Мутация: `wg set` и у выключенной → красный.
+    #[tokio::test]
+    async fn tunnels_m3_native_retarget_v6_wg_set_only_when_running() {
+        let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
+        let ep: SocketAddr = "[2001:db8::9]:51820".parse().unwrap();
+        assert_eq!(retarget(&x.w, &x.id, ep, None).await.result, Ok(()));
+        assert!(x.rec.lines().is_empty(), "{:?}", x.rec.lines());
+        assert_eq!(x.posts().len(), 1);
+    }
+
+    // Мутация: смена WAN без `connect` / и у выключенной → красный.
+    #[tokio::test]
+    async fn tunnels_m4_native_wan_change_updates_connect() {
+        for (conf, sent) in [("running", true), ("disabled", false)] {
+            let x = linked(tun_with(|_| {}), LABEL, conf).await;
+            let old = x.t();
+            let e = TunnelEdit { wan: Some(WanRef::Iface("PPPoE0".into())), ..TunnelEdit::default() };
+            x.owned(move |d, id| record::edit(d, id, e)).await;
+            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+            let want = if sent { vec![json!([peer_b(json!({"key": KEY, "connect": {"via": "PPPoE0"}}))])] } else { vec![] };
+            assert_eq!(x.posts(), want, "{conf}");
+            // Обратно на «любой WAN».
+            let old = x.t();
+            let e = TunnelEdit { wan: Some(WanRef::Auto), ..TunnelEdit::default() };
+            x.owned(move |d, id| record::edit(d, id, e)).await;
+            x.f.clear();
+            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+            let want = if sent { vec![json!([peer_b(json!({"key": KEY, "connect": true}))])] } else { vec![] };
+            assert_eq!(x.posts(), want, "{conf}");
+        }
     }
 }

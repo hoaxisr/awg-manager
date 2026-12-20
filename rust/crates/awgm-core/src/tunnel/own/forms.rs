@@ -23,6 +23,12 @@ pub(super) fn ipv6_address(n: &str, addr: Ipv6Addr) -> Value {
     json!({"interface": {n: {"ipv6": {"address": [{"no": true}, {"block": format!("{addr}/128")}]}}}})
 }
 
+/// Снять все IPv6-адреса: первый элемент `ipv6_address`, принятый на стенде («cleared
+/// addresses»), без нового блока.
+pub(super) fn clear_ipv6(n: &str) -> Value {
+    json!({"interface": {n: {"ipv6": {"address": [{"no": true}]}}}})
+}
+
 pub(super) fn mtu_mss(n: &str, mtu: u16) -> Value {
     json!({"interface": {n: {"ip": {"mtu": mtu, "tcp": {"adjust-mss": {"pmtu": true}}}}}})
 }

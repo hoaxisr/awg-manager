@@ -49,11 +49,9 @@ pub fn setconf(t: &Tunnel, endpoint: Option<SocketAddr>) -> String {
 pub fn import(t: &Tunnel, endpoint: SocketAddr) -> String {
     let i = t.interface();
     let mut b = format!("[Interface]\nPrivateKey = {}\n", i.private_key);
+    // Без `DNS`: импорт поставил бы серверы имён мимо `dns_set` — их ставит старт и снимает
+    // стоп (ревью N10), у выключенной записи их быть не должно.
     b += &format!("Address = {}\nMTU = {}\n", i.addresses.join(", "), i.mtu);
-    if !i.dns.is_empty() {
-        let dns: Vec<String> = i.dns.iter().map(|a| a.to_string()).collect();
-        b += &format!("DNS = {}\n", dns.join(", "));
-    }
     write_awg(&mut b, &i.awg, split_tags);
     // Диапазон строгий парсер NDMS отвергает вместе с файлом; нижняя граница ≥ 1 (record).
     // Без ключа NDMS ставит 15 (стенд 5.02.C.2) — выключенный пишем явным 0.
@@ -556,8 +554,7 @@ mod tests {
             c.peer.endpoint = "vpn.example.com:51820".into();
         });
         let want = format!(
-            "[Interface]\nPrivateKey = {KEY}\nAddress = 10.0.0.2/32, fd00::2/128\nMTU = 1420\n\
-             DNS = 1.1.1.1, 2606:4700::1111\n\n\
+            "[Interface]\nPrivateKey = {KEY}\nAddress = 10.0.0.2/32, fd00::2/128\nMTU = 1420\n\n\
              [Peer]\nPublicKey = {KEY}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:1\nPersistentKeepalive = 0\n"
         );
         assert_eq!(import(&t, sa(NDMS_ENDPOINT_PLACEHOLDER)), want);
