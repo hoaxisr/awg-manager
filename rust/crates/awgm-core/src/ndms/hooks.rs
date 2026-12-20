@@ -165,16 +165,32 @@ pub struct SpoolReader {
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
     dir: PathBuf,
+    /// Каталог над spool создан этим читателем — и снимается им при остановке.
+    parent_created: bool,
+    /// Дескриптор каталога над spool с `flock`: закрывается после сноса (поле, а не Drop-тело).
+    _lock: File,
 }
 
 /// Запускает читателя spool: создаёт каталог (признак «ядро читает» для скрипта) и файл,
 /// встаёт в конец файла — пропущенное до старта покрывает полный список интерфейсов.
+/// Spool — у одного читателя: второй (`ndms watch` рядом с `serve`) отказывает до того, как
+/// что-либо создаст или откроет, иначе его остановка снесла бы каталог работающего.
 pub fn spawn_reader(spool_dir: PathBuf) -> io::Result<(SpoolReader, mpsc::Receiver<Hook>)> {
     spawn_reader_with(spool_dir, SPOOL_CAP)
 }
 
 pub fn spawn_reader_with(spool_dir: PathBuf, cap: u64) -> io::Result<(SpoolReader, mpsc::Receiver<Hook>)> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o755).create(&spool_dir)?;
+    let Some(parent) = spool_dir.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("spool {}: нет каталога над ним", spool_dir.display())));
+    };
+    let parent_created = std::fs::symlink_metadata(parent).is_err();
+    std::fs::DirBuilder::new().recursive(true).mode(0o755).create(parent)?;
+    let lock = lock_exclusive(parent)?;
+    match std::fs::DirBuilder::new().mode(0o755).create(&spool_dir) {
+        // Остался после SIGKILL прежнего читателя: замок отпущен вместе с процессом.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        r => r?,
+    }
     let path = spool_dir.join(SPOOL_FILE);
     let mut f = open_spool(&path)?;
     let pos = f.seek(SeekFrom::End(0))?;
@@ -195,7 +211,24 @@ pub fn spawn_reader_with(spool_dir: PathBuf, cap: u64) -> io::Result<(SpoolReade
             _ = r.run(ino) => {}
         }
     });
-    Ok((SpoolReader { stop: Some(stop), task: Some(task), dir: spool_dir }, rx))
+    Ok((SpoolReader { stop: Some(stop), task: Some(task), dir: spool_dir, parent_created, _lock: lock }, rx))
+}
+
+/// `flock(LOCK_EX|LOCK_NB)` на каталоге над spool. Замок на нём, а не на самом spool:
+/// открытый дескриптор каталога откладывает IN_DELETE_SELF до своего закрытия (проверено
+/// inotifywait), и снос spool снаружи не дошёл бы до читателя. Упавший процесс отпускает
+/// замок сам — оставшийся после SIGKILL каталог перезапуску не мешает.
+fn lock_exclusive(dir: &Path) -> io::Result<File> {
+    let f = File::open(dir)?;
+    // SAFETY: fd открыт и принадлежит `f` на время вызова; flock не принимает указателей.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::WouldBlock {
+            return Err(io::Error::new(e.kind(), format!("spool {}: занят другим процессом awgm-core", dir.display())));
+        }
+        return Err(e);
+    }
+    Ok(f)
 }
 
 impl SpoolReader {
@@ -222,10 +255,12 @@ impl Drop for SpoolReader {
         if let Err(e) = std::fs::remove_dir_all(&self.dir) {
             crate::log::warn(format_args!("хуки ndm: удаление {}: {e}", self.dir.display()));
         }
-        // Каталог над spool (`/var/run/awgm-core`) — ядра: создан им же (`recursive`), иначе
-        // остаётся пустым после каждой остановки. `remove_dir` снимает только пустой — чужое
-        // содержимое оставляет вместе с каталогом; выше одного уровня не поднимаемся.
-        if let Some(parent) = self.dir.parent()
+        // Каталог над spool (`/var/run/awgm-core`) снимается, только если создан этим читателем:
+        // иначе он оставался бы пустым после каждой остановки. Существовавший до старта — не
+        // наш. `remove_dir` снимает только пустой — чужое содержимое оставляет вместе с
+        // каталогом; выше одного уровня не поднимаемся.
+        if self.parent_created
+            && let Some(parent) = self.dir.parent()
             && let Err(e) = std::fs::remove_dir(parent)
             && !matches!(e.kind(), io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound)
         {
@@ -305,7 +340,8 @@ impl Reader {
             // SAFETY: fd открыт (им владеет `ino`), evbuf — записываемый буфер указанной длины.
             let r = guard.try_io(|fd| match unsafe { libc::read(fd.as_raw_fd(), evbuf.as_mut_ptr().cast(), evbuf.len()) } {
                 n if n < 0 => Err(io::Error::last_os_error()),
-                n => Ok(n),
+                // Ветка выше отсекла отрицательные: приведение без потерь.
+                n => Ok(n as usize),
             });
             match r {
                 Err(_would_block) => continue,
@@ -313,12 +349,14 @@ impl Reader {
                     crate::log::error(format_args!("хуки ndm: чтение inotify: {e}"));
                     return;
                 }
-                // Содержимое событий не разбирается: каталог наш, в нём только spool и `.1`,
-                // так что любое событие (и IN_Q_OVERFLOW тоже) значит «дочитать файлы».
-                Ok(Ok(_)) => {
-                    // Каталог снесли снаружи (IN_DELETE_SELF): watch снят, событий больше не
-                    // будет — задача кончается, канал закрывается, потребитель это видит.
-                    if !self.dir.exists() {
+                // Из событий смотрится только маска сноса каталога: каталог наш, в нём только
+                // spool и `.1`, так что любое другое событие значит «дочитать файлы».
+                Ok(Ok(n)) => {
+                    // Каталог снесли снаружи (IN_DELETE_SELF, за ним IN_IGNORED): watch снят,
+                    // событий больше не будет — задача кончается, канал закрывается, потребитель
+                    // это видит. По событию, а не по `exists()`: каталог, созданный заново до
+                    // пробуждения, — другой инод, и watch на него не стоит.
+                    if dir_removed(&evbuf[..n]) {
                         crate::log::error(format_args!("хуки ndm: каталог spool {} исчез — чтение остановлено", self.dir.display()));
                         return;
                     }
@@ -407,6 +445,23 @@ impl Reader {
         }
         false
     }
+}
+
+/// В пачке событий inotify есть снос самого каталога watch. Переполнение очереди
+/// (IN_Q_OVERFLOW) могло бы потерять это событие, но на каталоге из двух файлов, который
+/// читатель дочитывает на каждом пробуждении, очередь в 16384 события не набирается.
+fn dir_removed(buf: &[u8]) -> bool {
+    const HEAD: usize = std::mem::size_of::<libc::inotify_event>();
+    let u32_at = |i: usize| u32::from_ne_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]);
+    let mut i = 0;
+    // Раскладка inotify_event: wd i32, mask u32, cookie u32, len u32, затем имя длины len.
+    while i + HEAD <= buf.len() {
+        if u32_at(i + 4) & (libc::IN_DELETE_SELF | libc::IN_IGNORED) != 0 {
+            return true;
+        }
+        i += HEAD + u32_at(i + 12) as usize;
+    }
+    false
 }
 
 fn unlinked(sf: &SpoolFile) -> bool {
@@ -534,8 +589,9 @@ mod tests {
 
     #[tokio::test]
     async fn rci_b13_empty_and_garbage_lines_skipped() {
-        let d = TmpDir::new("garbage");
-        let (r, mut rx) = spawn_reader(d.to_path_buf()).unwrap();
+        let t = TmpDir::new("garbage");
+        let d = t.join("hooks");
+        let (r, mut rx) = spawn_reader(d.clone()).unwrap();
         // Стартовый drain прошёл: дальше строки приходят только по событию inotify.
         silent(&mut rx).await;
         let f = d.join(SPOOL_FILE);
@@ -549,8 +605,9 @@ mod tests {
 
     #[tokio::test]
     async fn rci_b13_partial_line_buffered() {
-        let d = TmpDir::new("partial");
-        let (r, mut rx) = spawn_reader(d.to_path_buf()).unwrap();
+        let t = TmpDir::new("partial");
+        let d = t.join("hooks");
+        let (r, mut rx) = spawn_reader(d.clone()).unwrap();
         let f = d.join(SPOOL_FILE);
         let full = "type=ifipchanged&id=Wireguard3&system_name=nwg3&layer=ipv6&level=running&address=fe80::3%br0&t=7\n";
         let (a, b) = full.split_at(40);
@@ -575,8 +632,9 @@ mod tests {
 
     #[tokio::test]
     async fn rci_b13_rotation_keeps_lines_of_writer_on_old_fd() {
-        let d = TmpDir::new("rotate");
-        let (r, mut rx) = spawn_reader_with(d.to_path_buf(), 64).unwrap();
+        let t = TmpDir::new("rotate");
+        let d = t.join("hooks");
+        let (r, mut rx) = spawn_reader_with(d.clone(), 64).unwrap();
         let f = d.join(SPOOL_FILE);
         let old = d.join(format!("{SPOOL_FILE}.1"));
         let first_ino = ino(&f);
@@ -603,9 +661,11 @@ mod tests {
 
     #[tokio::test]
     async fn rci_b13_reader_starts_at_end() {
-        let d = TmpDir::new("end");
+        let t = TmpDir::new("end");
+        let d = t.join("hooks");
+        std::fs::create_dir(&d).unwrap();
         append(&d.join(SPOOL_FILE), &line("Before"));
-        let (r, mut rx) = spawn_reader(d.to_path_buf()).unwrap();
+        let (r, mut rx) = spawn_reader(d.clone()).unwrap();
         // Стартовый drain прошёл и ничего не отдал; «After» может прийти только по inotify.
         silent(&mut rx).await;
         append(&d.join(SPOOL_FILE), &line("After"));
@@ -618,7 +678,7 @@ mod tests {
     async fn rci_b13_stop_removes_spool_dir() {
         let t = TmpDir::new("stop");
         let d = t.join("hooks");
-        let (r, _rx) = spawn_reader(d.to_path_buf()).unwrap();
+        let (r, _rx) = spawn_reader(d.clone()).unwrap();
         assert!(d.join(SPOOL_FILE).exists());
         r.stop().await;
         assert!(!d.exists());
@@ -643,12 +703,64 @@ mod tests {
         assert_eq!(std::fs::read(root.join("foreign")).unwrap(), b"x", "чужой файл тронут");
     }
 
+    /// M-6: каталог над spool, существовавший до старта, — не наш: остановка его не снимает,
+    /// даже пустой.
+    // Мутация: снос родителя без отметки «создан здесь» → красный.
+    #[tokio::test]
+    async fn rci_b13_stop_keeps_preexisting_spool_parent() {
+        let t = TmpDir::new("keep-parent");
+        let root = t.join("run");
+        std::fs::create_dir(&root).unwrap();
+        let (r, _rx) = spawn_reader(root.join("hooks")).unwrap();
+        r.stop().await;
+        assert!(!root.join("hooks").exists());
+        assert!(root.is_dir(), "снят каталог, который создал не читатель");
+    }
+
+    /// I-1: второй читатель того же spool (`ndms watch` рядом с `serve`) отказывает на старте
+    /// и ничего не трогает: первый читает дальше, каталог на месте.
+    // Мутация: без flock → второй стартует, красный.
+    #[tokio::test]
+    async fn rci_b13_second_reader_refused_first_keeps_reading() {
+        let t = TmpDir::new("second");
+        let d = t.join("hooks");
+        let (r, mut rx) = spawn_reader(d.clone()).unwrap();
+        let e = spawn_reader(d.clone()).err().expect("второй читатель стартовал");
+        assert!(e.to_string().contains("занят другим процессом awgm-core"), "{e}");
+        assert!(d.join(SPOOL_FILE).exists(), "каталог spool снят вторым");
+        append(&d.join(SPOOL_FILE), &line("Still"));
+        assert_eq!(recv(&mut rx).await.id, "Still");
+        r.stop().await;
+        // Остановленный отпускает spool: следующий стартует.
+        let (r, _rx) = spawn_reader(d.clone()).unwrap();
+        r.stop().await;
+    }
+
+    /// M-7: каталог снесли и тут же создали заново (до пробуждения читателя): watch остался на
+    /// старом иноде, событий больше не будет — читатель обязан кончиться по событию сноса,
+    /// а не по `exists()` (новый каталог есть).
+    // Мутация: проверка `exists()` вместо маски события → канал не закрывается, красный.
+    #[tokio::test]
+    async fn rci_b13_spool_dir_recreated_ends_reader() {
+        let t = TmpDir::new("recreated-dir");
+        let d = t.join("hooks");
+        let (r, mut rx) = spawn_reader(d.clone()).unwrap();
+        silent(&mut rx).await;
+        // Без await между шагами: читатель просыпается уже при новом каталоге.
+        std::fs::remove_dir_all(&d).unwrap();
+        std::fs::create_dir(&d).unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+        assert!(matches!(end, Ok(None)), "канал не закрылся: {end:?}");
+        r.stop().await;
+    }
+
     /// Go TestSpool_OrderPreserved: порядок строк файла = порядок Hook, много строк подряд
     /// (больше ёмкости канала — читатель ждёт потребителя, строки ждут в файле).
     #[tokio::test]
     async fn rci_b13_spool_order_preserved() {
-        let d = TmpDir::new("order");
-        let (r, mut rx) = spawn_reader(d.to_path_buf()).unwrap();
+        let t = TmpDir::new("order");
+        let d = t.join("hooks");
+        let (r, mut rx) = spawn_reader(d.clone()).unwrap();
         let f = d.join(SPOOL_FILE);
         let n = HOOKS_CAP * 3;
         for i in 0..n {
@@ -664,8 +776,9 @@ mod tests {
     /// Go TestSpool_RotationNotBlockedByPartial: недописанная строка не держит ротацию.
     #[tokio::test]
     async fn rci_b13_rotation_not_blocked_by_partial_line() {
-        let d = TmpDir::new("rot-partial");
-        let (r, mut rx) = spawn_reader_with(d.to_path_buf(), 1 << 10).unwrap();
+        let t = TmpDir::new("rot-partial");
+        let d = t.join("hooks");
+        let (r, mut rx) = spawn_reader_with(d.clone(), 1 << 10).unwrap();
         let f = d.join(SPOOL_FILE);
         append(&f, &format!("type=ifcreated&id={}", "A".repeat(2 << 10)));
         let old = d.join(format!("{SPOOL_FILE}.1"));
@@ -686,8 +799,9 @@ mod tests {
     /// файла; после снятия препятствия ротация проходит.
     #[tokio::test]
     async fn rci_b13_rotation_failure_keeps_reading() {
-        let d = TmpDir::new("rot-fail");
-        let (r, mut rx) = spawn_reader_with(d.to_path_buf(), 1).unwrap();
+        let t = TmpDir::new("rot-fail");
+        let d = t.join("hooks");
+        let (r, mut rx) = spawn_reader_with(d.clone(), 1).unwrap();
         let f = d.join(SPOOL_FILE);
         let old = d.join(format!("{SPOOL_FILE}.1"));
         // Непустой каталог на месте `.1` — rename файла поверх него отказывает.
@@ -791,8 +905,9 @@ mod tests {
     /// следующего события (новый файл открывается в том же проходе).
     #[tokio::test]
     async fn rci_b13_recreated_spool_file_read_at_once() {
-        let d = TmpDir::new("recreate");
-        let (r, mut rx) = spawn_reader(d.to_path_buf()).unwrap();
+        let t = TmpDir::new("recreate");
+        let d = t.join("hooks");
+        let (r, mut rx) = spawn_reader(d.clone()).unwrap();
         silent(&mut rx).await;
         // Без await между шагами: задача читателя не успевает проснуться, события копятся.
         std::fs::remove_file(d.join(SPOOL_FILE)).unwrap();

@@ -227,6 +227,23 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), f).await.expect("не дождались")
     }
 
+    // I-1: `ndms watch` рядом с работающим `serve` — отказ на старте; скрипты не ставятся,
+    // spool владельца не снимается, владелец читает дальше.
+    #[tokio::test]
+    async fn cli_watch_refused_while_spool_owned_touches_nothing() {
+        let d = TmpDir::new("cli-watch-busy");
+        let spool = d.join("spool");
+        let (owner, mut rx) = hooks::spawn_reader(spool.clone()).unwrap();
+        let paths = WatchPaths { spool_dir: spool.clone(), ndm_dir: d.join("ndm"), bus_socket: d.join("no-bus.sock") };
+        let e = within(watch(paths, |_| {}, std::future::pending())).await.unwrap_err();
+        assert!(e.contains("занят другим процессом awgm-core"), "{e}");
+        assert!(!d.join("ndm").exists(), "скрипты поставлены");
+        let mut f = std::fs::OpenOptions::new().append(true).open(spool.join(SPOOL_FILE)).unwrap();
+        std::io::Write::write_all(&mut f, b"type=ifcreated&id=Owner&system_name=x&layer=&level=&address=\n").unwrap();
+        assert_eq!(within(rx.recv()).await.unwrap().id, "Owner");
+        owner.stop().await;
+    }
+
     // watch на временных каталогах: реальные /opt/etc/ndm и /var/run не трогаются.
     #[tokio::test]
     async fn cli_watch_prints_hooks_and_saved_then_stops_reader() {
