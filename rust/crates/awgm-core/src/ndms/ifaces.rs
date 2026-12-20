@@ -187,7 +187,12 @@ impl State {
         }
         match h.kind {
             // Существование правит только список: запись кладёт и убирает только он.
-            HookKind::IfCreated | HookKind::IfDestroyed => self.mark_dirty(),
+            HookKind::IfCreated => self.mark_dirty(),
+            // Ответ резолвера — о снятой записи: id, созданный заново, спрашивается снова.
+            HookKind::IfDestroyed => {
+                self.names.remove(&h.id);
+                self.mark_dirty();
+            }
             HookKind::IfLayerChanged => self.edit(&h.id, |i| match h.layer.as_str() {
                 "conf" => i.conf = h.level.clone(),
                 "link" => i.link_up = h.level == "running",
@@ -866,6 +871,27 @@ mod tests {
         ifs.snapshot(Duration::MAX).await.unwrap();
         assert_eq!(f.gets(), 3);
         assert_eq!(f.posts().len(), 2, "новых id нет — резолвер молчит");
+    }
+
+    // Снятый и созданный заново id — новая запись NDMS: прежний ответ резолвера не годен,
+    // спрашивается заново.
+    #[tokio::test]
+    async fn rci_b17_destroyed_id_forgets_kernel_name() {
+        let f = fake(kn1810()).await;
+        let d = TmpDir::new("ifaces");
+        f.kernel.lock().unwrap().insert("PPPoE0".into(), "ppp0".into());
+        for k in ["ppp0", "ppp1"] {
+            std::fs::write(d.join(k), "").unwrap();
+        }
+        let ifs = f.ifaces(&d);
+        let m = ifs.snapshot(Duration::MAX).await.unwrap();
+        assert_eq!(ifs.kernel_name(&m["PPPoE0"]).as_deref(), Some("ppp0"));
+        f.kernel.lock().unwrap().insert("PPPoE0".into(), "ppp1".into());
+        ifs.apply(hook(HookKind::IfDestroyed, "PPPoE0", "", "", ""));
+        ifs.apply(created("PPPoE0"));
+        let m = ifs.snapshot(Duration::MAX).await.unwrap();
+        assert_eq!(f.posts().last(), Some(&sys_name_cmd("PPPoE0")));
+        assert_eq!(ifs.kernel_name(&m["PPPoE0"]).as_deref(), Some("ppp1"));
     }
 
     #[tokio::test]
