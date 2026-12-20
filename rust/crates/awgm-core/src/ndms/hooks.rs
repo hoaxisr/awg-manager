@@ -167,8 +167,8 @@ pub struct SpoolReader {
     dir: PathBuf,
     /// Каталог над spool создан этим читателем — и снимается им при остановке.
     parent_created: bool,
-    /// Дескриптор каталога над spool с `flock`: закрывается после сноса (поле, а не Drop-тело).
-    _lock: File,
+    /// Дескриптор каталога над spool с `flock`: отпускается в конце Drop, после сноса.
+    lock: File,
 }
 
 /// Запускает читателя spool: создаёт каталог (признак «ядро читает» для скрипта) и файл,
@@ -211,7 +211,7 @@ pub fn spawn_reader_with(spool_dir: PathBuf, cap: u64) -> io::Result<(SpoolReade
             _ = r.run(ino) => {}
         }
     });
-    Ok((SpoolReader { stop: Some(stop), task: Some(task), dir: spool_dir, parent_created, _lock: lock }, rx))
+    Ok((SpoolReader { stop: Some(stop), task: Some(task), dir: spool_dir, parent_created, lock }, rx))
 }
 
 /// `flock(LOCK_EX|LOCK_NB)` на каталоге над spool. Замок на нём, а не на самом spool:
@@ -277,6 +277,11 @@ impl Drop for SpoolReader {
         {
             crate::log::warn(format_args!("хуки ndm: удаление {}: {e}", parent.display()));
         }
+        // Замок снимается явно, а не закрытием: flock — на открытом файле, а дочерний процесс,
+        // порождённый в это время (ndmc), держит копию дескриптора до exec, и close не отпустил
+        // бы замок — перезапуск сразу после stop получил бы «занят». LOCK_UN отпускает для всех.
+        // SAFETY: fd открыт и принадлежит `self.lock`; flock не принимает указателей.
+        unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 
