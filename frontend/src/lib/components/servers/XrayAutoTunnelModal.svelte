@@ -201,17 +201,6 @@
 		gap: 1rem;
 	}
 
-
-
-
-
-
-
-
-
-
-
-
 	.guide-box {
 		background: var(--color-bg-primary);
 		border: 1px solid var(--color-border);

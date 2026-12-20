@@ -454,10 +454,6 @@
 		gap: 0.75rem;
 	}
 
-
-
-
-
 	.content-preview {
 		background: var(--color-bg-primary);
 		border: 1px solid var(--color-border);
