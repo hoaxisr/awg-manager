@@ -203,7 +203,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 fn sync_dir(path: &Path) {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
-        eprintln!("store: fsync каталога {}: {e}", dir.display());
+        crate::log::warn(format_args!("store: fsync каталога {}: {e}", dir.display()));
     }
 }
 

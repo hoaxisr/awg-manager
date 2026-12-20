@@ -348,7 +348,7 @@ fn parse_list(v: &Value, at: Instant) -> Result<BTreeMap<String, Iface>, RciErro
 async fn resolve(rci: &Rci, todo: &[&String]) -> Option<Vec<(String, Option<String>)>> {
     let cmd = |id: &str| json!({"show": {"interface": {"system-name": {"name": id}}}});
     let post = |body: Value| async move {
-        rci.post(&body).await.map_err(|e| eprintln!("резолвер имён ядра: {e} — спросит следующий список")).ok()
+        rci.post(&body).await.map_err(|e| crate::log::warn(format_args!("резолвер имён ядра: {e} — спросит следующий список"))).ok()
     };
     let replies = match todo {
         [] => return Some(Vec::new()),

@@ -170,10 +170,10 @@ pub fn spawn(path: PathBuf) -> Bus {
                     // Новый Vec, а не clear: буфер мог дорасти до MAX_DOC — не держать его всю жизнь.
                     buf = Vec::new();
                     if std::mem::take(&mut delivered) {
-                        eprintln!("шина ndm: {why}; переподключение");
+                        crate::log::warn(format_args!("шина ndm: {why}; переподключение"));
                         conn = connect(&path).await;
                     } else {
-                        eprintln!("шина ndm: {why}; соединение не дало ни одного документа — ждём reconnect()");
+                        crate::log::warn(format_args!("шина ndm: {why}; соединение не дало ни одного документа — ждём reconnect()"));
                         conn = None;
                     }
                 }
@@ -219,11 +219,11 @@ async fn connect(path: &Path) -> Option<UnixStream> {
     match tokio::time::timeout(BUS_CONNECT_TIMEOUT, UnixStream::connect(path)).await {
         Ok(Ok(s)) => Some(s),
         Ok(Err(e)) => {
-            eprintln!("шина ndm: подключение {}: {e}", path.display());
+            crate::log::warn(format_args!("шина ndm: подключение {}: {e}", path.display()));
             None
         }
         Err(_) => {
-            eprintln!("шина ndm: подключение {}: нет ответа за {BUS_CONNECT_TIMEOUT:?}", path.display());
+            crate::log::warn(format_args!("шина ndm: подключение {}: нет ответа за {BUS_CONNECT_TIMEOUT:?}", path.display()));
             None
         }
     }

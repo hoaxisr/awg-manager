@@ -113,7 +113,7 @@ pub fn install(ndm_dir: &Path, spool_file: &Path) -> io::Result<()> {
     for d in HOOK_DIRS {
         let path = ndm_dir.join(d).join(SCRIPT_NAME);
         if let Err(e) = install_one(&path, body.as_bytes()) {
-            eprintln!("хуки ndm: установка {}: {e}", path.display());
+            crate::log::error(format_args!("хуки ndm: установка {}: {e}", path.display()));
             first.get_or_insert(io::Error::new(e.kind(), format!("{}: {e}", path.display())));
         }
     }
@@ -154,7 +154,7 @@ fn install_one(path: &Path, body: &[u8]) -> io::Result<()> {
     }
     // Сбой fsync каталога после rename не отменяет установку (Р4): скрипт уже на месте.
     if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
-        eprintln!("хуки ndm: fsync каталога {}: {e}", dir.display());
+        crate::log::warn(format_args!("хуки ndm: fsync каталога {}: {e}", dir.display()));
     }
     Ok(())
 }
@@ -209,7 +209,7 @@ impl SpoolReader {
         if let Some(task) = self.task.take()
             && let Err(e) = task.await
         {
-            eprintln!("хуки ndm: задача чтения: {e}");
+            crate::log::error(format_args!("хуки ndm: задача чтения: {e}"));
         }
     }
 }
@@ -220,7 +220,7 @@ impl Drop for SpoolReader {
             task.abort();
         }
         if let Err(e) = std::fs::remove_dir_all(&self.dir) {
-            eprintln!("хуки ndm: удаление {}: {e}", self.dir.display());
+            crate::log::warn(format_args!("хуки ndm: удаление {}: {e}", self.dir.display()));
         }
         // Каталог над spool (`/var/run/awgm-core`) — ядра: создан им же (`recursive`), иначе
         // остаётся пустым после каждой остановки. `remove_dir` снимает только пустой — чужое
@@ -229,7 +229,7 @@ impl Drop for SpoolReader {
             && let Err(e) = std::fs::remove_dir(parent)
             && !matches!(e.kind(), io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound)
         {
-            eprintln!("хуки ndm: удаление {}: {e}", parent.display());
+            crate::log::warn(format_args!("хуки ndm: удаление {}: {e}", parent.display()));
         }
     }
 }
@@ -298,7 +298,7 @@ impl Reader {
             let mut guard = match ino.readable().await {
                 Ok(g) => g,
                 Err(e) => {
-                    eprintln!("хуки ndm: inotify: {e}");
+                    crate::log::error(format_args!("хуки ndm: inotify: {e}"));
                     return;
                 }
             };
@@ -310,7 +310,7 @@ impl Reader {
             match r {
                 Err(_would_block) => continue,
                 Ok(Err(e)) => {
-                    eprintln!("хуки ndm: чтение inotify: {e}");
+                    crate::log::error(format_args!("хуки ndm: чтение inotify: {e}"));
                     return;
                 }
                 // Содержимое событий не разбирается: каталог наш, в нём только spool и `.1`,
@@ -319,7 +319,7 @@ impl Reader {
                     // Каталог снесли снаружи (IN_DELETE_SELF): watch снят, событий больше не
                     // будет — задача кончается, канал закрывается, потребитель это видит.
                     if !self.dir.exists() {
-                        eprintln!("хуки ndm: каталог spool {} исчез — чтение остановлено", self.dir.display());
+                        crate::log::error(format_args!("хуки ndm: каталог spool {} исчез — чтение остановлено", self.dir.display()));
                         return;
                     }
                     if self.drain().await.is_err() {
@@ -360,7 +360,7 @@ impl Reader {
                 Ok(f) => self.cur = Some(SpoolFile::new(f, 0)),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
                 Err(e) => {
-                    eprintln!("хуки ndm: открытие {}: {e}", self.path.display());
+                    crate::log::warn(format_args!("хуки ndm: открытие {}: {e}", self.path.display()));
                     return Ok(false);
                 }
             }
@@ -389,7 +389,7 @@ impl Reader {
             if self.rotate_warned {
                 return false;
             }
-            eprintln!("хуки ndm: ротация {}: {e}", self.path.display());
+            crate::log::warn(format_args!("хуки ndm: ротация {}: {e}", self.path.display()));
             self.rotate_warned = true;
             return true;
         }
@@ -397,13 +397,13 @@ impl Reader {
         if let Some(prev) = &self.prev
             && !prev.buf.is_empty()
         {
-            eprintln!("хуки ndm: выброшена недописанная строка ({} байт) прежнего {}.1", prev.buf.len(), self.path.display());
+            crate::log::warn(format_args!("хуки ndm: выброшена недописанная строка ({} байт) прежнего {}.1", prev.buf.len(), self.path.display()));
         }
         self.prev = self.cur.take();
         // Не открылся — откроется на следующем событии; скрипт создаст файл сам (`>>`).
         match open_spool(&self.path) {
             Ok(f) => self.cur = Some(SpoolFile::new(f, 0)),
-            Err(e) => eprintln!("хуки ndm: открытие {}: {e}", self.path.display()),
+            Err(e) => crate::log::warn(format_args!("хуки ndm: открытие {}: {e}", self.path.display())),
         }
         false
     }
@@ -421,7 +421,7 @@ async fn drain_file(sf: &mut SpoolFile, tx: &mpsc::Sender<Hook>) -> Result<(), (
             Ok(0) => return Ok(()),
             Ok(n) => n,
             Err(e) => {
-                eprintln!("хуки ndm: чтение spool: {e}");
+                crate::log::warn(format_args!("хуки ndm: чтение spool: {e}"));
                 return Ok(());
             }
         };
@@ -444,7 +444,7 @@ fn take_lines(sf: &mut SpoolFile) -> Vec<Hook> {
             continue; // конец порванной записи, начало которой уже выброшено
         }
         if line.len() > MAX_PENDING_LINE {
-            eprintln!("хуки ndm: выброшена строка длиннее {MAX_PENDING_LINE} байт");
+            crate::log::warn(format_args!("хуки ndm: выброшена строка длиннее {MAX_PENDING_LINE} байт"));
             continue;
         }
         if line.is_empty() {
@@ -452,12 +452,12 @@ fn take_lines(sf: &mut SpoolFile) -> Vec<Hook> {
         }
         match std::str::from_utf8(line).ok().and_then(parse_line) {
             Some(h) => out.push(h),
-            None => eprintln!("хуки ndm: негодная строка {:?}", String::from_utf8_lossy(line)),
+            None => crate::log::warn(format_args!("хуки ndm: негодная строка {:?}", String::from_utf8_lossy(line))),
         }
     }
     sf.buf.drain(..start);
     if sf.buf.len() > MAX_PENDING_LINE {
-        eprintln!("хуки ndm: выброшена недописанная строка длиннее {MAX_PENDING_LINE} байт");
+        crate::log::warn(format_args!("хуки ndm: выброшена недописанная строка длиннее {MAX_PENDING_LINE} байт"));
         sf.buf.clear();
         sf.skip = true;
     } else if sf.skip {

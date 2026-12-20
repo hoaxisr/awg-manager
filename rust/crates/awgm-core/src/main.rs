@@ -147,7 +147,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let served = match bounded_after(server.into_future(), fired, HTTP_DRAIN_BOUND).await {
         Some(r) => r.map_err(|e| format!("serve {}: {e}", a.listen)),
         None => {
-            eprintln!("остановка: HTTP-соединения не закрылись за {HTTP_DRAIN_BOUND:?} — сохранение их не ждёт");
+            crate::log::warn(format_args!("остановка: HTTP-соединения не закрылись за {HTTP_DRAIN_BOUND:?} — сохранение их не ждёт"));
             Ok(())
         }
     };

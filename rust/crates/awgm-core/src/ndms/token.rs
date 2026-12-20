@@ -124,7 +124,7 @@ impl Token {
         } else if self.failed {
             // Второй сбой подряд — до перезапуска процесса без токена (решение владельца 20.12):
             // 5.2 пока пускает без него, ценой W в журнале роутера.
-            eprintln!("rci: второй сбой выпуска токена подряд — токен отключён до перезапуска");
+            crate::log::error(format_args!("rci: второй сбой выпуска токена подряд — токен отключён до перезапуска"));
             self.ndmc = None;
         } else {
             self.failed = true;
@@ -139,7 +139,7 @@ async fn issue(ndmc: &dyn Ndmc) -> Option<String> {
     let out = match ndmc.run(&format!("authentication token generate {TOKEN_DESCRIPTION}")).await {
         Ok(out) => out,
         Err(e) => {
-            eprintln!("rci: выпуск токена: {e}");
+            crate::log::warn(format_args!("rci: выпуск токена: {e}"));
             return None;
         }
     };
@@ -153,7 +153,7 @@ async fn issue(ndmc: &dyn Ndmc) -> Option<String> {
         }
         None => {
             // Выпущен, но не разобран: снять, иначе каждый заход оставлял бы бессрочный admin-токен.
-            eprintln!("rci: выпуск токена: вывод generate не разобран");
+            crate::log::warn(format_args!("rci: выпуск токена: вывод generate не разобран"));
             revoke_ours(ndmc, None).await;
             None
         }
@@ -165,7 +165,7 @@ async fn revoke_ours(ndmc: &dyn Ndmc, keep: Option<&str>) {
     let out = match ndmc.run("show authentication token").await {
         Ok(out) => out,
         Err(e) => {
-            eprintln!("rci: список токенов: {e}");
+            crate::log::warn(format_args!("rci: список токенов: {e}"));
             return;
         }
     };
@@ -174,7 +174,7 @@ async fn revoke_ours(ndmc: &dyn Ndmc, keep: Option<&str>) {
             continue;
         }
         if let Err(e) = ndmc.run(&format!("authentication token delete {id}")).await {
-            eprintln!("rci: снятие токена {id}: {e}");
+            crate::log::warn(format_args!("rci: снятие токена {id}: {e}"));
             return;
         }
     }

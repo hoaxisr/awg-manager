@@ -132,7 +132,7 @@ pub async fn start(cfg: NdmsConfig) -> Result<Running, StartError> {
     });
     // Р6: ndm мог ещё грузиться — карта остаётся «грязной», следующий snapshot спросит снова.
     if let Err(e) = ifaces.snapshot(Duration::ZERO).await {
-        eprintln!("ndms: первый список интерфейсов: {e}");
+        crate::log::warn(format_args!("ndms: первый список интерфейсов: {e}"));
     }
     let spool_file = cfg.spool_dir.join(hooks::SPOOL_FILE);
     let ndm_dir = cfg.ndm_dir;
@@ -157,7 +157,7 @@ impl Running {
             Err(_) => {
                 // Печатается здесь и только здесь: `serve` сообщает лишь итог для кода выхода.
                 let e = SaveError(format!("остановка: сохранение не закончилось за {SHUTDOWN_FLUSH_BOUND:?}"));
-                eprintln!("{e}");
+                crate::log::error(&e);
                 Err(e)
             }
         };
@@ -452,7 +452,7 @@ mod tests {
     async fn rci_b1_rejection_logged_once_as_warn() {
         let (f, d) = (fake().await, Dirs::new());
         let r = started(&f, &d).await;
-        let warns = || crate::log::take_warns().into_iter().filter(|l| l.contains("boom")).collect::<Vec<_>>();
+        let warns = || crate::log::take_lines().into_iter().filter(|l| l.contains("boom")).collect::<Vec<_>>();
         warns();
         f.set(Mode::StatusError);
         r.ndms.write(&json!({"interface":{}}), tolerate_none).await.unwrap_err();
@@ -469,7 +469,7 @@ mod tests {
         assert_eq!(warns().len(), 1);
         f.set(Mode::HangUp);
         r.ndms.write(&json!({"interface":{}}), tolerate_none).await.unwrap_err();
-        assert!(crate::log::take_warns().is_empty(), "сбой транспорта в W");
+        assert!(!crate::log::take_lines().iter().any(|l| l.starts_with("W ")), "сбой транспорта в W");
     }
 
     // Батч с несколькими отказами — одна W-строка со всеми отказами (`[i] msg; [j] msg`).
@@ -477,10 +477,10 @@ mod tests {
     async fn rci_b1_batch_rejections_one_warn_line() {
         let (f, d) = (fake().await, Dirs::new());
         let r = started(&f, &d).await;
-        crate::log::take_warns();
+        crate::log::take_lines();
         f.set(Mode::BatchTwoRejected);
         r.ndms.write_batch(&[json!({"a":{}}), json!({"b":{}}), json!({"c":{}})], tolerate_none).await.unwrap_err();
-        let w: Vec<_> = crate::log::take_warns().into_iter().filter(|l| l.contains("отклонена")).collect();
+        let w: Vec<_> = crate::log::take_lines().into_iter().filter(|l| l.contains("отклонена")).collect();
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(w[0].contains("[0] boom; [2] bang"), "{w:?}");
     }
@@ -612,6 +612,25 @@ mod tests {
         assert!(e.is_err());
         assert_eq!(t.elapsed(), SHUTDOWN_FLUSH_BOUND);
         assert!(!d.spool().exists());
+    }
+
+    /// Журнал ядра — только через `log` (уровень в начале строки, P4 подменит приёмник в одном
+    /// месте); `eprintln!` — в самом `log.rs` и один раз в `main.rs`, итог выхода.
+    // Мутация: `eprintln!` вместо `log::warn` в любом прод-файле → красный.
+    #[test]
+    fn log_eprintln_only_in_log_and_main_exit() {
+        let mut found = Vec::new();
+        for (rel, code) in prod_sources() {
+            let n = code.matches("eprintln!").count();
+            let allowed = match rel.as_str() {
+                "log.rs" | "main.rs" => 1,
+                _ => 0,
+            };
+            if n != allowed {
+                found.push((rel, n));
+            }
+        }
+        assert!(found.is_empty(), "печать мимо log: {found:?}");
     }
 
     #[test]

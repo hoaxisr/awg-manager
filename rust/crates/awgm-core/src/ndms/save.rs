@@ -225,7 +225,7 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
                         Ok(()) => SaveStatus::Idle,
                         Err(e) => {
                             // Без повтора (ADR-0012): следующий заказ пробует снова.
-                            eprintln!("{e}");
+                            crate::log::error(e);
                             SaveStatus::Failed(e.0.clone())
                         }
                     });
@@ -279,7 +279,7 @@ async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>, bus_warned: Arc<At
                         // Отставание теряет события, возможно и наше, — дальше ждём потолок.
                         Err(RecvError::Lagged(_)) => {}
                         Err(RecvError::Closed) => {
-                            eprintln!("сохранение: шина ndm остановлена — конец через {SAVE_FALLBACK:?} от открытия");
+                            crate::log::warn(format_args!("сохранение: шина ndm остановлена — конец через {SAVE_FALLBACK:?} от открытия"));
                             break;
                         }
                     },
@@ -291,7 +291,7 @@ async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>, bus_warned: Arc<At
                         break;
                     }
                     () = &mut cap => {
-                        eprintln!("сохранение: ConfigurationSaved не пришло за {SAVE_EVENT_CAP:?} — считается законченным");
+                        crate::log::warn(format_args!("сохранение: ConfigurationSaved не пришло за {SAVE_EVENT_CAP:?} — считается законченным"));
                         return Ok(SaveClose::Cap);
                     }
                 }
@@ -306,7 +306,7 @@ async fn fly(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>, bus_warned: Arc<At
         }
         // Шина есть, uptime нет: событие не отличить от чужого. procfs не читается — сбой
         // каждого полёта, пишется каждый раз.
-        _ => eprintln!("сохранение: uptime не прочитан — конец через {SAVE_FALLBACK:?} от открытия"),
+        _ => crate::log::warn(format_args!("сохранение: uptime не прочитан — конец через {SAVE_FALLBACK:?} от открытия")),
     }
     sleep_until(opened + SAVE_FALLBACK).await;
     Ok(SaveClose::Fallback)
@@ -625,7 +625,7 @@ mod tests {
         // его не повторяет. Мутация: без отметки в ветке `down` → 2 строки, красный.
         saver.request();
         within(saver.flush()).await.unwrap();
-        let w: Vec<_> = crate::log::take_warns().into_iter().filter(|l| l.contains("шина ndm")).collect();
+        let w: Vec<_> = crate::log::take_lines().into_iter().filter(|l| l.contains("сохранение: шина ndm")).collect();
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(w[0].contains("во время полёта"), "{w:?}");
     }
@@ -662,7 +662,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let bus = bus::spawn(path.clone());
         let saver = spawn(f.rci.clone(), bus.clone(), up);
-        let warns = || crate::log::take_warns().into_iter().filter(|l| l.contains("шина ndm")).count();
+        let warns = || crate::log::take_lines().into_iter().filter(|l| l.contains("сохранение: шина ndm")).count();
         warns();
         for _ in 0..2 {
             saver.request();
