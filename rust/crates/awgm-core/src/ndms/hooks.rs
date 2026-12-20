@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
@@ -57,21 +57,23 @@ const HOOKS_CAP: usize = 64;
 /// Строка spool: пары через `&`, ключ до первого `=`. Значения сырые, без percent-декодирования:
 /// скрипт пишет их как есть, а `%` в IPv6 с зоной (`fe80::1%br0`) декодер отверг бы или исказил.
 /// `t=` (аптайм в момент хука) — диагностика, не разбирается.
+/// Повтор ключа — побеждает первое значение (как `url.Values.Get` в Go 2.x).
 pub fn parse_line(line: &str) -> Option<Hook> {
-    let (mut kind, mut id, mut system_name, mut layer, mut level, mut address) = ("", "", "", "", "", "");
+    let [mut kind, mut id, mut system_name, mut layer, mut level, mut address] = [None::<&str>; 6];
     for kv in line.split('&') {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-        match k {
-            "type" => kind = v,
-            "id" => id = v,
-            "system_name" => system_name = v,
-            "layer" => layer = v,
-            "level" => level = v,
-            "address" => address = v,
-            _ => {}
-        }
+        let slot = match k {
+            "type" => &mut kind,
+            "id" => &mut id,
+            "system_name" => &mut system_name,
+            "layer" => &mut layer,
+            "level" => &mut level,
+            "address" => &mut address,
+            _ => continue,
+        };
+        slot.get_or_insert(v);
     }
-    let kind = match kind {
+    let kind = match kind.unwrap_or_default() {
         "ifcreated" => HookKind::IfCreated,
         "ifdestroyed" => HookKind::IfDestroyed,
         "iflayerchanged" => HookKind::IfLayerChanged,
@@ -80,23 +82,33 @@ pub fn parse_line(line: &str) -> Option<Hook> {
     };
     Some(Hook {
         kind,
-        id: id.into(),
-        system_name: system_name.into(),
-        layer: layer.into(),
-        level: level.into(),
-        address: address.into(),
+        id: id.unwrap_or_default().into(),
+        system_name: system_name.unwrap_or_default().into(),
+        layer: layer.unwrap_or_default().into(),
+        level: level.unwrap_or_default().into(),
+        address: address.unwrap_or_default().into(),
     })
 }
 
-pub fn render_script(spool_file: &Path) -> String {
-    SCRIPT_TEMPLATE.replace("@SPOOL@", &spool_file.to_string_lossy())
+/// Путь подставляется в шаблон как есть, без кавычек (шаблон дословный): допускаются только
+/// `[A-Za-z0-9/._-]` — пробел или метасимвол shell сломал бы `>>` или стал бы командой.
+pub fn render_script(spool_file: &Path) -> io::Result<String> {
+    let p = spool_file.as_os_str().as_bytes();
+    if p.is_empty() || !p.iter().all(|&b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("путь spool {:?}: допустимы только [A-Za-z0-9/._-]", spool_file),
+        ));
+    }
+    // Проверено выше: путь — ASCII.
+    Ok(SCRIPT_TEMPLATE.replace("@SPOOL@", &spool_file.to_string_lossy()))
 }
 
 /// Ставит `50-awgm-core.sh` во все каталоги хуков. Совпавшее содержимое не переписывается
 /// (флеш), только права; иначе `.part` → fsync → rename. Чужие файлы каталогов не трогаются.
 /// Все каталоги пробуются; наружу — первая ошибка.
 pub fn install(ndm_dir: &Path, spool_file: &Path) -> io::Result<()> {
-    let body = render_script(spool_file);
+    let body = render_script(spool_file)?;
     let mut first = None;
     for d in HOOK_DIRS {
         let path = ndm_dir.join(d).join(SCRIPT_NAME);
@@ -113,7 +125,13 @@ fn install_one(path: &Path, body: &[u8]) -> io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
     let exec = std::fs::Permissions::from_mode(0o755);
     match std::fs::read(path) {
-        Ok(cur) if cur == body => return std::fs::set_permissions(path, exec),
+        // Права трогаются, только если сбиты: chmod пишет ctime в инод на флеше на каждом старте.
+        Ok(cur) if cur == body => {
+            if std::fs::metadata(path)?.permissions().mode() & 0o7777 == 0o755 {
+                return Ok(());
+            }
+            return std::fs::set_permissions(path, exec);
+        }
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
@@ -141,9 +159,11 @@ fn install_one(path: &Path, body: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Читатель spool. `stop()` — упорядоченная остановка (дожидается задачи); брошенный без
+/// `stop()` читатель (Drop) снимает задачу и так же синхронно сносит каталог spool.
 pub struct SpoolReader {
-    stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    stop: Option<oneshot::Sender<()>>,
+    task: Option<JoinHandle<()>>,
     dir: PathBuf,
 }
 
@@ -159,29 +179,45 @@ pub fn spawn_reader_with(spool_dir: PathBuf, cap: u64) -> io::Result<(SpoolReade
     let mut f = open_spool(&path)?;
     let pos = f.seek(SeekFrom::End(0))?;
     // Каталог, а не файл: после ротации запись в `.1` и новый файл — события того же watch.
-    let fd = inotify_watch(&spool_dir, libc::IN_MODIFY | libc::IN_CREATE)?;
+    // IN_DELETE и IN_DELETE_SELF — чтобы снос каталога снаружи разбудил читателя: удаление
+    // файла внутри будит, читатель отпускает удалённый файл (см. `drain`), после чего ядро
+    // доставляет IN_DELETE_SELF (пока файл внутри открыт, удаление каталога отложено).
+    let fd = inotify_watch(&spool_dir, libc::IN_MODIFY | libc::IN_CREATE | libc::IN_DELETE | libc::IN_DELETE_SELF)?;
     // SAFETY: fd — открытый OwnedFd, переданный AsyncFd во владение: он не закрывается и не
     // подменяется, пока жив AsyncFd, а `as_raw_fd` у OwnedFd всегда возвращает один и тот же fd.
     let ino = unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }?;
     let (tx, rx) = mpsc::channel(HOOKS_CAP);
     let (stop, stopped) = oneshot::channel();
-    let mut r = Reader { path, cap, cur: Some(SpoolFile::new(f, pos)), prev: None, rotate_warned: false, tx };
+    let mut r = Reader { dir: spool_dir.clone(), path, cap, cur: Some(SpoolFile::new(f, pos)), prev: None, rotate_warned: false, tx };
     let task = tokio::spawn(async move {
         tokio::select! {
             _ = stopped => {}
             _ = r.run(ino) => {}
         }
     });
-    Ok((SpoolReader { stop, task, dir: spool_dir }, rx))
+    Ok((SpoolReader { stop: Some(stop), task: Some(task), dir: spool_dir }, rx))
 }
 
 impl SpoolReader {
     /// Останавливает чтение и сносит каталог spool: скрипт пишет, только пока каталог есть,
     /// так что остановленное ядро строк не копит.
-    pub async fn stop(self) {
-        let _ = self.stop.send(());
-        if let Err(e) = self.task.await {
+    /// Каталог сносит Drop в конце.
+    pub async fn stop(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(task) = self.task.take()
+            && let Err(e) = task.await
+        {
             eprintln!("хуки ndm: задача чтения: {e}");
+        }
+    }
+}
+
+impl Drop for SpoolReader {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
         }
         if let Err(e) = std::fs::remove_dir_all(&self.dir) {
             eprintln!("хуки ndm: удаление {}: {e}", self.dir.display());
@@ -230,6 +266,7 @@ impl SpoolFile {
 }
 
 struct Reader {
+    dir: PathBuf,
     path: PathBuf,
     cap: u64,
     cur: Option<SpoolFile>,
@@ -270,6 +307,12 @@ impl Reader {
                 // Содержимое событий не разбирается: каталог наш, в нём только spool и `.1`,
                 // так что любое событие (и IN_Q_OVERFLOW тоже) значит «дочитать файлы».
                 Ok(Ok(_)) => {
+                    // Каталог снесли снаружи (IN_DELETE_SELF): watch снят, событий больше не
+                    // будет — задача кончается, канал закрывается, потребитель это видит.
+                    if !self.dir.exists() {
+                        eprintln!("хуки ndm: каталог spool {} исчез — чтение остановлено", self.dir.display());
+                        return;
+                    }
                     if self.drain().await.is_err() {
                         return;
                     }
@@ -280,13 +323,21 @@ impl Reader {
 
     /// Дочитывает прежний файл, потом текущий; текущий, доросший до cap, ротирует.
     /// `Err` — потребитель ушёл, читать незачем.
+    ///
+    /// Удалённый (nlink 0) и дочитанный файл закрывается: открытый дескриптор держал бы
+    /// каталог, и снос каталога снаружи не дошёл бы до нас событием IN_DELETE_SELF.
+    /// Без файла читатель ждёт: скрипт создаст его сам (`>>`, событие IN_CREATE).
     async fn drain(&mut self) -> Result<(), ()> {
         if let Some(sf) = &mut self.prev {
             drain_file(sf, &self.tx).await?;
+            if unlinked(sf) {
+                self.prev = None;
+            }
         }
         if self.cur.is_none() {
-            match open_spool(&self.path) {
+            match File::open(&self.path) {
                 Ok(f) => self.cur = Some(SpoolFile::new(f, 0)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(e) => {
                     eprintln!("хуки ndm: открытие {}: {e}", self.path.display());
                     return Ok(());
@@ -295,7 +346,9 @@ impl Reader {
         }
         let Some(sf) = &mut self.cur else { return Ok(()) };
         drain_file(sf, &self.tx).await?;
-        if sf.pos >= self.cap {
+        if unlinked(sf) {
+            self.cur = None;
+        } else if sf.pos >= self.cap {
             self.rotate();
         }
         Ok(())
@@ -327,6 +380,10 @@ impl Reader {
             Err(e) => eprintln!("хуки ndm: открытие {}: {e}", self.path.display()),
         }
     }
+}
+
+fn unlinked(sf: &SpoolFile) -> bool {
+    sf.f.metadata().is_ok_and(|m| m.nlink() == 0)
 }
 
 /// Файл на tmpfs читается малыми кусками прямо в задаче: это не флеш, ждать нечего.
@@ -452,6 +509,8 @@ mod tests {
     async fn rci_b13_empty_and_garbage_lines_skipped() {
         let d = TmpDir::new("garbage");
         let (r, mut rx) = spawn_reader(d.to_path_buf()).unwrap();
+        // Стартовый drain прошёл: дальше строки приходят только по событию inotify.
+        silent(&mut rx).await;
         let f = d.join(SPOOL_FILE);
         let mut bytes = b"\n\ngarbage\ntype=bogus&id=Z\n\xff\xfe&=\n".to_vec();
         bytes.extend_from_slice(line("Good").as_bytes());
@@ -520,6 +579,8 @@ mod tests {
         let d = TmpDir::new("end");
         append(&d.join(SPOOL_FILE), &line("Before"));
         let (r, mut rx) = spawn_reader(d.to_path_buf()).unwrap();
+        // Стартовый drain прошёл и ничего не отдал; «After» может прийти только по inotify.
+        silent(&mut rx).await;
         append(&d.join(SPOOL_FILE), &line("After"));
         assert_eq!(recv(&mut rx).await.id, "After");
         silent(&mut rx).await;
@@ -553,9 +614,89 @@ mod tests {
     }
 
     #[test]
+    fn rci_b13_duplicate_key_first_wins() {
+        let h = parse_line("type=ifcreated&id=A&type=bogus&id=B&address=1&address=2").unwrap();
+        assert_eq!((h.kind, h.id.as_str(), h.address.as_str()), (HookKind::IfCreated, "A", "1"));
+        assert_eq!(parse_line("type=bogus&type=ifcreated&id=A"), None);
+    }
+
+    #[tokio::test]
+    async fn rci_b13_drop_removes_spool_dir() {
+        let t = TmpDir::new("drop");
+        let d = t.join("hooks");
+        let (r, _rx) = spawn_reader(d.clone()).unwrap();
+        assert!(d.exists());
+        drop(r);
+        assert!(!d.exists());
+    }
+
+    #[tokio::test]
+    async fn rci_b13_spool_dir_removed_ends_reader() {
+        let t = TmpDir::new("gone");
+        let d = t.join("hooks");
+        let (r, mut rx) = spawn_reader(d.clone()).unwrap();
+        silent(&mut rx).await;
+        std::fs::remove_dir_all(&d).unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+        assert!(matches!(end, Ok(None)), "канал не закрылся: {end:?}");
+        r.stop().await;
+    }
+
+    /// Снос в два шага с паузой (файлы, затем каталог) — как чужой `rm -rf`, между шагами
+    /// которого читатель успел проснуться: удалённые файлы (текущий и `.1`) должны быть отпущены, иначе
+    /// открытый дескриптор держит каталог и IN_DELETE_SELF не приходит.
+    #[tokio::test]
+    async fn rci_b13_spool_file_then_dir_removed_ends_reader() {
+        let t = TmpDir::new("gone2");
+        let d = t.join("hooks");
+        // cap мал: первая строка ротирует файл, и открытыми оказываются оба — `.1` и новый.
+        let (r, mut rx) = spawn_reader_with(d.clone(), 64).unwrap();
+        append(&d.join(SPOOL_FILE), &line("First"));
+        assert_eq!(recv(&mut rx).await.id, "First");
+        silent(&mut rx).await;
+        assert!(d.join(format!("{SPOOL_FILE}.1")).exists());
+        std::fs::remove_file(d.join(SPOOL_FILE)).unwrap();
+        std::fs::remove_file(d.join(format!("{SPOOL_FILE}.1"))).unwrap();
+        silent(&mut rx).await;
+        std::fs::remove_dir(&d).unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+        assert!(matches!(end, Ok(None)), "канал не закрылся: {end:?}");
+        r.stop().await;
+    }
+
+    #[test]
+    fn rci_b13_spool_path_outside_charset_rejected() {
+        for bad in ["/var/run/a b/ndm-hooks", "/tmp/$(reboot)", "/tmp/x;y", "/tmp/\u{43f}", "/tmp/a'b", ""] {
+            let e = render_script(Path::new(bad)).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+        let ndm = TmpDir::new("badpath");
+        assert!(install(&ndm, Path::new("/tmp/a b/ndm-hooks")).is_err());
+        assert_eq!(std::fs::read_dir(&*ndm).unwrap().count(), 0, "при негодном пути ничего не ставится");
+        assert!(render_script(Path::new("/var/run/awgm-core/hooks/ndm-hooks.x_1-2")).is_ok());
+    }
+
+    #[test]
+    fn rci_b13_install_unchanged_keeps_ctime() {
+        let ndm = TmpDir::new("ctime");
+        let spool = Path::new("/var/run/awgm-core/hooks/ndm-hooks");
+        install(&ndm, spool).unwrap();
+        let ctime = |p: &Path| {
+            let m = std::fs::metadata(p).unwrap();
+            (m.ctime(), m.ctime_nsec())
+        };
+        let before: Vec<_> = HOOK_DIRS.iter().map(|d| ctime(&ndm.join(d).join(SCRIPT_NAME))).collect();
+        // ctime на tmpfs/ext4 идёт грубыми часами ядра (тик до 10 мс): пауза больше тика.
+        std::thread::sleep(Duration::from_millis(50));
+        install(&ndm, spool).unwrap();
+        let after: Vec<_> = HOOK_DIRS.iter().map(|d| ctime(&ndm.join(d).join(SCRIPT_NAME))).collect();
+        assert_eq!(before, after, "инод скрипта тронут");
+    }
+
+    #[test]
     fn rci_b13_script_rendered_with_own_spool() {
         let p = Path::new("/var/run/awgm-core/hooks/ndm-hooks");
-        let s = render_script(p);
+        let s = render_script(p).unwrap();
         assert!(!s.contains("@SPOOL@"));
         assert!(s.contains(">> /var/run/awgm-core/hooks/ndm-hooks\n"));
         assert!(!s.contains("awg-manager/"));
@@ -569,7 +710,7 @@ mod tests {
         let hook_dir = root.join("ifcreated.d");
         std::fs::create_dir_all(&hook_dir).unwrap();
         let script = hook_dir.join(SCRIPT_NAME);
-        std::fs::write(&script, render_script(&spool)).unwrap();
+        std::fs::write(&script, render_script(&spool).unwrap()).unwrap();
         // Пустой PATH: любая внешняя утилита в скрипте упала бы «not found».
         let run = || {
             std::process::Command::new("/bin/sh")
@@ -595,8 +736,6 @@ mod tests {
         assert_eq!((h.kind, h.id.as_str(), h.system_name.as_str()), (HookKind::IfCreated, "X", "y"));
     }
 
-    const DIRS: [&str; 4] = ["ifcreated.d", "ifdestroyed.d", "iflayerchanged.d", "ifipchanged.d"];
-
     #[test]
     fn rci_b13_install_writes_four_scripts_0755() {
         let ndm = TmpDir::new("install");
@@ -606,9 +745,9 @@ mod tests {
         std::fs::write(&foreign, b"#!/bin/sh\n# go 2.x\n").unwrap();
         let foreign_ino = ino(&foreign);
         install(&ndm, spool).unwrap();
-        for d in DIRS {
+        for d in HOOK_DIRS {
             let p = ndm.join(d).join(SCRIPT_NAME);
-            assert_eq!(std::fs::read_to_string(&p).unwrap(), render_script(spool), "{d}");
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), render_script(spool).unwrap(), "{d}");
             assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o755, "{d}");
         }
         assert_eq!(std::fs::read(&foreign).unwrap(), b"#!/bin/sh\n# go 2.x\n");
@@ -620,11 +759,11 @@ mod tests {
         let ndm = TmpDir::new("idem");
         let spool = Path::new("/var/run/awgm-core/hooks/ndm-hooks");
         install(&ndm, spool).unwrap();
-        let inos: Vec<u64> = DIRS.iter().map(|d| ino(&ndm.join(d).join(SCRIPT_NAME))).collect();
+        let inos: Vec<u64> = HOOK_DIRS.iter().map(|d| ino(&ndm.join(d).join(SCRIPT_NAME))).collect();
         let bent = ndm.join("ifdestroyed.d").join(SCRIPT_NAME);
         std::fs::set_permissions(&bent, std::fs::Permissions::from_mode(0o600)).unwrap();
         install(&ndm, spool).unwrap();
-        for (d, i) in DIRS.iter().zip(inos) {
+        for (d, i) in HOOK_DIRS.iter().zip(inos) {
             let p = ndm.join(d).join(SCRIPT_NAME);
             assert_eq!(ino(&p), i, "{d}: файл переписан");
             assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o755, "{d}");
@@ -640,7 +779,7 @@ mod tests {
         std::fs::write(&p, b"#!/bin/sh\n# old\n").unwrap();
         let before = ino(&p);
         install(&ndm, spool).unwrap();
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), render_script(spool));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), render_script(spool).unwrap());
         assert_ne!(ino(&p), before);
         let names: Vec<String> = std::fs::read_dir(p.parent().unwrap())
             .unwrap()
