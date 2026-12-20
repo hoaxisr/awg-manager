@@ -24,7 +24,8 @@
 	let { label, help = '', name, value, options, disabled = false, controlled = false, onchange }: Props = $props();
 
 	const labelId = $props.id();
-	const helpId = (v: T) => `${labelId}-help-${v}`;
+	// Значение варианта в id не кладём: в нём могут быть пробелы (describedby делит по ним).
+	const helpId = (v: T) => `${labelId}-help-${options.findIndex((o) => o.value === v)}`;
 	let root = $state<HTMLDivElement | null>(null);
 
 	function pick(v: T): void {

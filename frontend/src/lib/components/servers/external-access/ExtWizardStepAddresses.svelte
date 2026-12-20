@@ -7,7 +7,7 @@
 	import type { ExternalAccessWizardDraft, validateKeenDNSLabelClient } from './externalAccessModel';
 	import KeenDnsAddressBox from './KeenDnsAddressBox.svelte';
 	import RealityFields from '../reality/RealityFields.svelte';
-	import PortField from '../PortField.svelte';
+	import PortField, { isValidPort } from '../PortField.svelte';
 	import { AlertTriangle, ChevronDown, ChevronUp } from 'lucide-svelte';
 
 	type KeenDNSMode = 'manual' | 'existing' | 'create';
@@ -445,9 +445,9 @@
 			{m.servers_ext_wiz_s3_direct_port()}: {directPortError}
 		</span>
 	{/if}
-	{#if !showAdvancedAddresses && wantXray && !isRealityOnly && !draft.publicPort}
+	{#if !showAdvancedAddresses && wantXray && !isRealityOnly && !isValidPort(draft.publicPort)}
 		<span class="field-error" role="alert">
-			{m.servers_ext_wiz_s3_public_port()}: {m.servers_port_required()}
+			{m.servers_ext_wiz_s3_public_port()}: {draft.publicPort ? m.servers_port_range({ min: '1', max: '65535' }) : m.servers_port_required()}
 		</span>
 	{/if}
 

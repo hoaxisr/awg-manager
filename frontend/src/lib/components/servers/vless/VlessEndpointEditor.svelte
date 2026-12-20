@@ -13,7 +13,7 @@
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 	import RealityFields from '../reality/RealityFields.svelte';
 	import XrayEndpointTransport from '../XrayEndpointTransport.svelte';
-	import PortField from '../PortField.svelte';
+	import PortField, { isValidPort } from '../PortField.svelte';
 	import {
 		coerceXHTTPTuningForMode,
 		createDefaultTuning,
@@ -316,8 +316,8 @@
 			domainError = () => m.servers_xray_ep_domain_required();
 			return;
 		}
-		// Пустой порт — ошибка видна в поле, запроса нет (а не молча 443).
-		if (!draft.public_port) return;
+		// Негодный порт — ошибка видна в поле, запроса нет (а не молча 443).
+		if (!isValidPort(draft.public_port)) return;
 		busy = true;
 		try {
 			const ep = $state.snapshot(draft) as XrayEndpointConfig;

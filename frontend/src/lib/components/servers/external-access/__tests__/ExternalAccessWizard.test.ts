@@ -7,6 +7,8 @@ import type { PreflightResponse, ServerPlanRecord, WizardPlanRequest } from '$li
 import type { TgWebProxyConfig, TgWebProxyStatus, XrayConfig, XrayStatus } from '$lib/types';
 import type { XrayRealityState } from '$lib/types/xray';
 import ExternalAccessWizard from '../ExternalAccessWizard.svelte';
+import connectionSource from '../ExtWizardStepConnection.svelte?raw';
+import { ruleFor } from '$lib/test-utils/cssRules';
 
 vi.mock('$lib/api/client', () => ({
 	api: {
@@ -356,7 +358,9 @@ describe('ExternalAccessWizard', () => {
 		await fireEvent.click(await screen.findByRole('button', { name: m.servers_ext_wiz_s2_change_scheme() }));
 		const toggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: m.servers_ext_wiz_s2_reality_also() });
 		expect(toggle.checked).toBe(false);
-		await fireEvent.click(screen.getByText(m.servers_ext_wiz_s2_reality_also()));
+		const title = screen.getByText(m.servers_ext_wiz_s2_reality_also());
+		expect(ruleFor(connectionSource, '.reality-opt-body', title.closest('.reality-opt-body'))).toMatch(/cursor:\s*pointer/);
+		await fireEvent.click(title);
 		await waitFor(() => expect(toggle.checked).toBe(true));
 	});
 
@@ -389,5 +393,18 @@ describe('ExternalAccessWizard', () => {
 		await next();
 		const alert = await screen.findByRole('alert');
 		expect(alert.textContent).toContain(m.servers_ext_wiz_s3_direct_port_dispatcher({ port: 9009 }));
+	});
+
+	it('публичный порт 70000 — «Далее» недоступна, свёрнутый блок называет диапазон', async () => {
+		render(ExternalAccessWizard, { props: { open: true, initialKind: 'xray', onclose: vi.fn(), initialInput: xrayInput() } });
+		await next();
+		await next();
+		await settled();
+		const toggle = screen.getByRole('button', { name: m.servers_ext_wiz_s3_advanced() });
+		await fireEvent.click(toggle);
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.servers_ext_wiz_s3_public_port()), { target: { value: '70000' } });
+		await waitFor(() => expect(button(m.proxy_wizard_next())?.disabled).toBe(true));
+		await fireEvent.click(toggle);
+		expect(screen.getByRole('alert').textContent).toContain(m.servers_port_range({ min: '1', max: '65535' }));
 	});
 });

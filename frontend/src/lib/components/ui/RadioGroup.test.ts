@@ -36,6 +36,16 @@ describe('RadioGroup', () => {
 		expect(screen.queryByRole('button', { name: (n) => n.includes('Beta') })).toBeNull();
 	});
 
+	it('per-option help id does not carry the raw value (spaces would split describedby)', () => {
+		render(RadioGroup, {
+			label: 'Pick', name: 'pick', value: 'a b', onchange: vi.fn(),
+			options: [{ value: 'a b', label: 'Alpha', help: 'About alpha' }],
+		});
+		const ref = screen.getByLabelText<HTMLInputElement>('Alpha').getAttribute('aria-describedby') ?? '';
+		expect(ref).not.toMatch(/\s/);
+		expect(document.getElementById(ref)?.textContent).toBe('About alpha');
+	});
+
 	it('names the group by its visible caption, not a duplicate aria-label', () => {
 		render(RadioGroup, { label: 'Pick', name: 'pick', value: 'a', options, onchange: vi.fn() });
 		const group = screen.getByRole('radiogroup', { name: 'Pick' });

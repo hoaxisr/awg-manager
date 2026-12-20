@@ -37,7 +37,7 @@
 		withApplied,
 		type WgServerDraft,
 	} from './wgServerSave';
-	import PortField from '../PortField.svelte';
+	import PortField, { isValidPort } from '../PortField.svelte';
 
 	interface Props {
 		kind: 'managed' | 'system';
@@ -254,8 +254,8 @@
 	async function save(): Promise<void> {
 		saveError = '';
 		endpointError = isValidEndpointHost(draft.endpoint) ? '' : () => m.servers_edit_endpoint_invalid();
-		// Пустой порт — поле уже показывает ошибку, запроса нет.
-		if (endpointError || busy || !draft.listenPort) return;
+		// Негодный порт — поле уже показывает ошибку, запроса нет.
+		if (endpointError || busy || !isValidPort(draft.listenPort)) return;
 		busy = true;
 		const current = $state.snapshot(draft) as WgServerDraft;
 		const base = baseline;

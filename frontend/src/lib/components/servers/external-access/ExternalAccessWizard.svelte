@@ -38,6 +38,7 @@
 	import ExtWizardStepAddresses from './ExtWizardStepAddresses.svelte';
 	import ExtWizardStepEgress from './ExtWizardStepEgress.svelte';
 	import ExtWizardStepVerify from './ExtWizardStepVerify.svelte';
+	import { isValidPort } from '../PortField.svelte';
 	import type { XrayRealityState, XrayRealityTransport } from '$lib/types/xray';
 	import { realityDestIsIp } from '../xrayEndpointModel';
 
@@ -839,8 +840,10 @@
 					return false;
 				}
 			}
-			// Пустой публичный порт — ошибка в поле, дальше не идём (а не молча 443).
-			if (wantXray && !draft.publicPort) return false;
+			// Негодный публичный порт — ошибка в поле, дальше не идём (а не молча 443).
+			if (wantXray && !isValidPort(draft.publicPort)) return false;
+			// Порт источника необязателен (0 — порт диспетчера), но введённый — годный.
+			if (draft.originPort && !isValidPort(draft.originPort)) return false;
 			return realityStep2Valid;
 		}
 		if (stepIndex === 3) {
