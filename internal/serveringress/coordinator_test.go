@@ -1855,6 +1855,7 @@ func TestApplyXrayConfig_EndpointsAbsentVsEmpty(t *testing.T) {
 
 	absent := xraySvc.GetConfig()
 	absent.Endpoints = nil
+	absent.PublicDomain = "other.example" // производное поле: при точках не правится
 	if err := coord.ApplyXrayConfig(ctx, absent); err != nil {
 		t.Fatalf("absent: %v", err)
 	}

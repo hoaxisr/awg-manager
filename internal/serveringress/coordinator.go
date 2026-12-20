@@ -1171,11 +1171,11 @@ func (c *Coordinator) ApplyXrayConfig(ctx context.Context, cfg vlessserver.Confi
 			return ErrRecoveryRequired
 		}
 		// Кандидат заменяет конфиг целиком: без поля endpoints список бы стёрся.
-		// Отсутствие — «не менять», [] — «удалить все» (NormalizeEndpoints).
-		if cfg.Endpoints == nil && c.xraySvc != nil {
-			cfg.Endpoints = c.xraySvc.GetConfig().Endpoints
+		var stored []vlessserver.EndpointConfig
+		if c.xraySvc != nil {
+			stored = c.xraySvc.GetConfig().Endpoints
 		}
-		vlessserver.NormalizeEndpoints(&cfg)
+		vlessserver.ResolveEndpoints(&cfg, stored)
 		desired := c.topologyForXrayConfig(cfg)
 		return c.applyLocked(ctx, txID, desired, &cfg, nil)
 	})

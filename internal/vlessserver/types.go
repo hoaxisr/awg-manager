@@ -343,6 +343,16 @@ func SynthesizeEndpoints(cfg Config) []EndpointConfig {
 	return out
 }
 
+// ResolveEndpoints applies the endpoints contract of a whole-config write, the
+// same on the service and the coordinator path: absent (nil) keeps the stored
+// list, [] deletes all, and public_domain then follows the list (NormalizeEndpoints).
+func ResolveEndpoints(cfg *Config, stored []EndpointConfig) {
+	if cfg.Endpoints == nil {
+		cfg.Endpoints = append([]EndpointConfig(nil), stored...)
+	}
+	NormalizeEndpoints(cfg)
+}
+
 // NormalizeEndpoints normalizes cfg.Endpoints (if non-empty) and synchronizes top-level cfg.PublicDomain
 // with the comma-separated union of enabled endpoint domains.
 //

@@ -469,6 +469,7 @@ func (s *Service) UpdateConfig(cfg Config) error {
 	if s.recoveryRequired {
 		return ErrRecoveryRequired
 	}
+	ResolveEndpoints(&cfg, s.config.Endpoints)
 	if err := validateConfigTransports(cfg); err != nil {
 		return err
 	}
@@ -557,11 +558,9 @@ func (s *Service) UpdateConfig(cfg Config) error {
 			}
 		}
 	}
-	if cfg.Endpoints != nil { // [] — удалить все точки, см. NormalizeEndpoints
-		s.config.Endpoints = make([]EndpointConfig, len(cfg.Endpoints))
-		copy(s.config.Endpoints, cfg.Endpoints)
-		NormalizeEndpoints(&s.config)
-	}
+	// Список уже разрешён ResolveEndpoints (nil — точек нет или их удалили).
+	s.config.Endpoints = cfg.Endpoints
+	NormalizeEndpoints(&s.config)
 
 	if err := s.saveConfig(); err != nil {
 		return err

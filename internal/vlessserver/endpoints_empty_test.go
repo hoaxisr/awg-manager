@@ -14,6 +14,7 @@ func TestUpdateConfig_EndpointsAbsentVsEmpty(t *testing.T) {
 
 	absent := svc.GetConfig()
 	absent.Endpoints = nil
+	absent.PublicDomain = "other.example" // производное поле: при точках не правится
 	if err := svc.UpdateConfig(absent); err != nil {
 		t.Fatalf("absent: %v", err)
 	}
