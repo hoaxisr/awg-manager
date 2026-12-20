@@ -732,10 +732,10 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         assert!(matches!(&e, NdmcError::Failed { detail, .. } if detail.ends_with(": boom")), "{e:?}");
     }
 
-    #[test]
-    fn rci_b5_ndmc_only_from_token() {
+    /// Места запуска процессов в прод-коде: (файл, игла), по порядку файлов.
+    fn exec_sites(sources: Vec<(String, String)>) -> Vec<(String, &'static str)> {
         let mut found = Vec::new();
-        for (rel, code) in prod_sources() {
+        for (rel, code) in sources {
             for needle in ["/bin/ndmc", "tokio::process", "process::Command", "\"ndmc\""] {
                 if code.contains(needle) {
                     found.push((rel.clone(), needle));
@@ -744,6 +744,21 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         }
         // Порядок файлов у read_dir не задан.
         found.sort();
+        found
+    }
+
+    #[test]
+    fn rci_b5_ndmc_only_from_token() {
+        // Самотест сканера: подложенное нарушение вне token.rs находится.
+        let planted = vec![(
+            "tunnel/x.rs".to_owned(),
+            prod_code("use tokio::process::Command;\nfn f() { Command::new(\"ndmc\"); }\n"),
+        )];
+        assert_eq!(
+            exec_sites(planted),
+            vec![("tunnel/x.rs".to_owned(), "\"ndmc\""), ("tunnel/x.rs".to_owned(), "process::Command"), ("tunnel/x.rs".to_owned(), "tokio::process")]
+        );
+        let found = exec_sites(prod_sources());
         let at = |f: &str, n| (f.to_owned(), n);
         assert_eq!(
             found,

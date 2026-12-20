@@ -1,8 +1,9 @@
 //! Внешние команды (`ip`, `awg`, `insmod`): единственное место ядра, кроме ndmc
 //! (`ndms/token.rs`), которое запускает процессы (страж `rci_b5_ndmc_only_from_token`).
 //!
-//! stdin в текст ошибки и в журнал не попадает никогда: через него идут ключи (`awg
-//! setconf <dev> /dev/stdin`, B8). Ошибка несёт строку команды и stderr — их и печатают.
+//! Через stdin идут ключи (`awg setconf <dev> /dev/stdin`, B8), поэтому сам stdin в ошибку
+//! не кладём, а из stderr вырезаем его слова: `awg setconf` эхом печатает неразобранную
+//! строку и ключ (amneziawg-tools config.c). Ошибка несёт строку команды и stderr.
 
 use std::future::Future;
 use std::io;
@@ -25,6 +26,11 @@ pub const RMMOD: &str = "rmmod";
 pub const EXEC_TIMEOUT: Duration = Duration::from_secs(10);
 /// stderr в ошибке — для строки журнала: длиннее не печатаем.
 const STDERR_MAX: usize = 512;
+/// Потолок stdout и stderr: выводы ip/awg — единицы КиБ; больше — не наш случай.
+const OUTPUT_MAX: u64 = 1024 * 1024;
+/// Слова stdin короче — не секрет (`=`, `Peer`), а вырезание задело бы обычный текст.
+const SECRET_MIN: usize = 8;
+const REDACTED: &str = "<скрыто>";
 
 pub struct Cmd {
     pub program: &'static str,
@@ -55,6 +61,9 @@ pub enum ExecError {
     Timeout { line: String },
     #[error("{line}: код {code}: {stderr}")]
     Failed { line: String, code: i32, stderr: String },
+    /// Вывод больше `OUTPUT_MAX`: процесс убит, обрезанный вывод не отдаём.
+    #[error("{line}: вывод больше 1 МиБ")]
+    TooLong { line: String },
 }
 
 pub trait Runner: Send + Sync {
@@ -92,29 +101,65 @@ async fn exec(timeout: Duration, cmd: &Cmd) -> Result<Output, ExecError> {
         }
         Ok::<_, io::Error>(())
     };
-    let all = async { tokio::join!(feed, read_all(stdout), read_all(stderr), child.wait()) };
-    let Ok((fed, out, err, status)) = tokio::time::timeout(timeout, all).await else {
-        // SIGKILL и ожидание: ни процесса, ни зомби. Ошибка — процесс уже вышел сам.
-        let _ = child.kill().await;
-        return Err(ExecError::Timeout { line: cmd.line() });
+    // Ошибка записи stdin не прерывает ожидание: при ненулевом коде важнее `Failed`.
+    let feed = async { Ok::<_, Fail>(feed.await) };
+    let wait = async { child.wait().await.map_err(Fail::Io) };
+    // try_join: переполнение прерывает ожидание сразу — ребёнок, которого перестали
+    // читать, встал бы на полной трубе до срока.
+    let all = async { tokio::try_join!(feed, read_all(stdout), read_all(stderr), wait) };
+    let r = tokio::time::timeout(timeout, all).await;
+    let (fed, out, err, status) = match r {
+        Ok(Ok(v)) => v,
+        failed => {
+            // SIGKILL и ожидание: ни процесса, ни зомби. Ошибка — процесс уже вышел сам.
+            let _ = child.kill().await;
+            return Err(match failed {
+                Err(_) => ExecError::Timeout { line: cmd.line() },
+                Ok(Err(Fail::TooLong)) => ExecError::TooLong { line: cmd.line() },
+                Ok(Err(Fail::Io(e))) => io(e),
+                Ok(Ok(_)) => unreachable!("разобрано выше"),
+            });
+        }
     };
-    let status = status.map_err(io)?;
-    let (out, err) = (out.map_err(io)?, err.map_err(io)?);
+    let stderr = redact(&String::from_utf8_lossy(&err), cmd.stdin.as_deref());
     if !status.success() {
         let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-        return Err(ExecError::Failed { line: cmd.line(), code, stderr: clip(String::from_utf8_lossy(&err).trim()) });
+        return Err(ExecError::Failed { line: cmd.line(), code, stderr: clip(stderr.trim()) });
     }
     // Код 0, но ввод не дошёл целиком (закрыл stdin раньше): применён неполный ввод — отказ.
     fed.map_err(io)?;
-    Ok(Output { stdout: String::from_utf8_lossy(&out).into_owned(), stderr: String::from_utf8_lossy(&err).into_owned() })
+    Ok(Output { stdout: String::from_utf8_lossy(&out).into_owned(), stderr })
 }
 
-async fn read_all(r: Option<impl AsyncRead + Unpin>) -> io::Result<Vec<u8>> {
+enum Fail {
+    Io(io::Error),
+    TooLong,
+}
+
+async fn read_all(r: Option<impl AsyncRead + Unpin>) -> Result<Vec<u8>, Fail> {
     let mut buf = Vec::new();
-    if let Some(mut r) = r {
-        r.read_to_end(&mut buf).await?;
+    if let Some(r) = r {
+        r.take(OUTPUT_MAX + 1).read_to_end(&mut buf).await.map_err(Fail::Io)?;
+    }
+    if buf.len() as u64 > OUTPUT_MAX {
+        return Err(Fail::TooLong);
     }
     Ok(buf)
+}
+
+/// Слова stdin (по пробелам и `=`, не короче `SECRET_MIN`) в тексте заменены на `REDACTED`.
+/// Длинные — первыми: слово, входящее в другое, не оставит хвост длинного.
+fn redact(text: &str, stdin: Option<&[u8]>) -> String {
+    let Some(stdin) = stdin else { return text.to_owned() };
+    let stdin = String::from_utf8_lossy(stdin);
+    let mut words: Vec<&str> =
+        stdin.split(|c: char| c.is_whitespace() || c == '=').filter(|w| w.len() >= SECRET_MIN).collect();
+    words.sort_by_key(|w| std::cmp::Reverse(w.len()));
+    let mut out = text.to_owned();
+    for w in words {
+        out = out.replace(w, REDACTED);
+    }
+    out
 }
 
 /// Не длиннее `STDERR_MAX` байт, по границе символа.
@@ -261,16 +306,49 @@ mod tests {
         assert!(matches!(&e, ExecError::Failed { stderr, .. } if stderr.len() == STDERR_MAX), "{e:?}");
     }
 
+    // I1: `awg setconf` эхом печатает в stderr строку и ключ, которые не разобрал
+    // (amneziawg-tools config.c: «Key is not the correct length or format: `%s'»,
+    // «Line unrecognized: `%s'»).
+    #[tokio::test]
+    async fn tunnels_exec_stdin_secrets_redacted_from_stderr() {
+        let cmd = sh("cat >&2; exit 1", Some(b"[Interface]\nPrivateKey = SECRETSECRETKEY=\n"));
+        let e = RUN.run(&cmd).await.unwrap_err();
+        let text = e.to_string();
+        assert!(!text.contains("SECRETSECRETKEY"), "{text}");
+        // Имена полей не короче SECRET_MIN режутся тоже — правило одно для всех слов stdin.
+        assert!(text.contains("<скрыто> = <скрыто>"), "{text}");
+        // Без пробелов вокруг `=`: эхо одного значения ключа тоже вырезается.
+        let e = RUN.run(&sh("sed 's/^PrivateKey=//' >&2; exit 1", Some(b"PrivateKey=SECRETKEYVALUE2="))).await.unwrap_err();
+        assert!(!e.to_string().contains("SECRETKEYVALUE2"), "{e}");
+        // Успешный вызов: stderr без секретов и там.
+        let ok = RUN.run(&sh("cat >&2", Some(b"Key = SECRETSECRETKEY="))).await.unwrap();
+        assert!(!ok.stderr.contains("SECRETSECRETKEY"), "{}", ok.stderr);
+    }
+
+    // M2: вывод больше потолка — отказ, а не молча обрезанный вывод; ребёнок убит.
+    #[tokio::test]
+    async fn tunnels_exec_output_over_cap_is_error() {
+        // Последний — не умирает от закрытой трубы: ждать его выхода нельзя, только убить.
+        let deaf = "trap '' PIPE; while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done";
+        for script in ["head -c 2000000 /dev/zero", "head -c 2000000 /dev/zero >&2", "yes", deaf] {
+            let e = RUN.run(&sh(script, None)).await.unwrap_err();
+            assert!(matches!(&e, ExecError::TooLong { line } if line.contains(script)), "{script}: {e:?}");
+        }
+        let out = RUN.run(&sh(&format!("head -c {OUTPUT_MAX} /dev/zero"), None)).await.unwrap();
+        assert_eq!(out.stdout.len(), OUTPUT_MAX as usize, "ровно потолок — не отказ");
+    }
+
     #[tokio::test]
     async fn tunnels_exec_timeout_kills_child() {
         let d = TmpDir::new("exec");
         let pidfile = d.join("pid");
-        let run = SysRunner { timeout: Duration::from_millis(100) };
+        // Срок с запасом на старт `sh` под нагрузкой: pid должен успеть попасть в файл.
+        let run = SysRunner { timeout: Duration::from_secs(2) };
         // `exec`: pid оболочки становится pid `sleep`.
         let cmd = sh(&format!("echo $$ > {}; exec sleep 60", pidfile.display()), None);
         let e = run.run(&cmd).await.unwrap_err();
         assert!(matches!(&e, ExecError::Timeout { line } if line.contains("sleep 60")), "{e:?}");
-        let pid = std::fs::read_to_string(&pidfile).unwrap();
+        let pid = std::fs::read_to_string(&pidfile).expect("sh не успел записать pid за срок");
         // Убит и подобран: ни процесса, ни зомби.
         assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists(), "pid {pid} жив");
     }

@@ -33,6 +33,9 @@ pub enum KmodError {
 }
 
 impl Kmod {
+    /// `/sys/module/<имя>` появляется ещё в состоянии COMING (init модуля не закончен).
+    /// Нам этого хватает: модуль грузит один владелец (`ensure` в задаче туннеля), и к
+    /// возврату его же insmod init уже завершён.
     pub fn loaded(&self) -> bool {
         self.sys_module.join(MODULE).exists()
     }
