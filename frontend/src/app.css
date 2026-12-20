@@ -1864,7 +1864,9 @@ input.api-key-input {
 }
 .kv-row {
 	display: grid;
-	grid-template-columns: minmax(7rem, 200px) 1fr;
+	/* Подпись не шире 40% строки: на телефоне колонке значения иначе остаётся
+	   ~130 px, и переключатель с плашкой или адрес в неё не помещаются. */
+	grid-template-columns: minmax(7rem, min(200px, 40%)) 1fr;
 	align-items: center;
 	gap: 12px;
 	min-height: 34px;
@@ -1884,6 +1886,8 @@ input.api-key-input {
 .kv-mono {
 	font-family: var(--font-mono);
 	font-size: 13px;
+	/* Длинный адрес или домен переносится, а не вылезает из колонки. */
+	overflow-wrap: anywhere;
 }
 .kv-muted {
 	font-size: 12px;

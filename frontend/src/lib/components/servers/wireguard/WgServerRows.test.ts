@@ -1,9 +1,11 @@
 // Строки раздела сервера WireGuard. Основные случаи managed (адрес, endpoint,
 // WAN IP, выход с сегментами, политика, сводка Jc, посторонний ACL) проверяет
 // WgServerSection.test; здесь — ветки, которые там не видны.
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
+import { ruleFor } from '$lib/test-utils/cssRules';
 import type { ManagedServer, WireguardServer } from '$lib/types';
 
 const api = vi.hoisted(() => ({ getManagedServerASC: vi.fn() }));
@@ -64,6 +66,13 @@ describe('WgServerRows: системный', () => {
 	it('адреса нет (сервер выключен) — прочерк, не «/0»', () => {
 		render(WgServerRows, { props: { kind: 'system', server: system({ address: '', mask: '' }), ...common } });
 		expect(value(m.servers_wg_row_address())).toBe(`— · ${m.servers_wg_port({ port: 41495 })}`);
+	});
+
+	it('длинный адрес для клиентов переносится, а не вылезает из колонки (телефон)', () => {
+		render(WgServerRows, { props: { kind: 'system', server: system(), ...common, clientHost: 'impod.netcraze.pro' } });
+		const appCss = readFileSync(`${process.cwd()}/src/app.css`, 'utf8');
+		const el = screen.getByText(m.servers_wg_row_endpoint()).closest('.kv-row')!.querySelector('.kv-mono');
+		expect(ruleFor(appCss, '.kv-mono', el)).toMatch(/overflow-wrap:\s*anywhere/);
 	});
 
 	it('без NAT; политика не прочитана — «неизвестно»', () => {
