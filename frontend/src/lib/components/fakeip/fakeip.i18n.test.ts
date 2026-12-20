@@ -82,7 +82,7 @@ describe('fakeip i18n', () => {
 		expect(humanLabel('off')).toBe('Выключен');
 		expect(formatDelay(0)).toBe('таймаут');
 		expect(stepDefsFor('off', 'tproxy')[0].title).toBe('Снят предыдущий режим');
-		expect(switchConsequences('fakeip-tun', 'off')[0]).toMatch(/^Снятие fakeip/);
+		expect(switchConsequences('fakeip-tun', 'off')[0]).toMatch(/^Отключение FakeIP снимет маршруты NDMS/);
 
 		locale.set('en');
 		flushSync();
@@ -90,6 +90,7 @@ describe('fakeip i18n', () => {
 		expect(humanLabel('off')).toBe('Off');
 		expect(formatDelay(0)).toBe('timeout');
 		expect(stepDefsFor('off', 'tproxy')[0].title).toBe('Previous mode removed');
+		expect(switchConsequences('fakeip-tun', 'off')[0]).toMatch(/^Disabling FakeIP removes NDMS routes/);
 		expect(switchConsequences('off', 'off')).toEqual(['Routing is disabled.']);
 	});
 });
