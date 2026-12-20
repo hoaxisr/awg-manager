@@ -1193,6 +1193,7 @@
 	"servers_wg_nat_label": "NAT для клиентов",
 	"servers_wg_ingress_label": "Обрабатывать правилами sing-box",
 	"servers_wg_save_partial": "Сохранено не всё: {error}. Уже применённое осталось в силе.",
+	"servers_wg_save_failed": "Не сохранено: {error}.",
 	"servers_wg_saved": "Настройки сервера сохранены",
 	"servers_wg_confgen_peer": "Клиент",
 	"servers_wg_nat_help_full": "Интернет и домашняя сеть — клиент выходит в интернет с внешним IP роутера{wan}, в LAN виден не как отдельное устройство, а как роутер{router}.",

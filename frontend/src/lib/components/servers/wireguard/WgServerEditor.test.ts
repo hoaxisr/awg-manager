@@ -143,6 +143,33 @@ describe('WgServerEditor: managed', () => {
 		expect(api.setManagedServerNATMode).toHaveBeenCalledTimes(2);
 	});
 
+	it('упал первый же шаг — «Не сохранено», без «уже применённое осталось в силе»', async () => {
+		api.setManagedServerNATMode.mockRejectedValueOnce(new Error('NAT занят'));
+		const { onclose } = mount();
+		await fireEvent.click(radio(m.servers_wg_nat_none()));
+		await save();
+		await waitFor(() => expect(screen.getByText(m.servers_wg_save_failed({ error: 'NAT занят' }))).toBeTruthy());
+		expect(screen.queryByText(m.servers_wg_save_partial({ error: 'NAT занят' }))).toBeNull();
+		expect(onclose).not.toHaveBeenCalled();
+	});
+
+	it('список политик ещё не пришёл или не прочитался — выбранная показана как есть', async () => {
+		setStore(snapshot({ managed: [managed({ policy: 'Policy7' })] }));
+		api.getManagedServerPolicies.mockImplementationOnce(() => new Promise(() => {}));
+		mount();
+		const field = () => screen.getByLabelText<HTMLButtonElement>(m.servers_policy_title());
+		expect(field().textContent).toContain('Policy7');
+		expect(field().textContent).not.toContain(m.servers_policy_missing({ policy: 'Policy7' }));
+		cleanup();
+
+		api.getManagedServerPolicies.mockRejectedValueOnce(new Error('rci'));
+		mount();
+		await waitFor(() => expect(api.getManagedServerPolicies).toHaveBeenCalledTimes(2));
+		await new Promise((r) => setTimeout(r, 0));
+		expect(field().textContent).toContain('Policy7');
+		expect(field().textContent).not.toContain(m.servers_policy_missing({ policy: 'Policy7' }));
+	});
+
 	it('«Отмена» с правками спрашивает «Отменить изменения?»', async () => {
 		const { onclose } = mount();
 		await fireEvent.click(radio(m.servers_wg_nat_internet()));
@@ -373,7 +400,9 @@ describe('WgServerEditor: системный', () => {
 		await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(m.servers_wg_nat_label()).disabled).toBe(true));
 		await save();
 		const error = m.servers_wg_unsent_unread({ fields: m.servers_wg_nat_label() });
-		await waitFor(() => expect(screen.getByText(m.servers_wg_save_partial({ error }))).toBeTruthy());
+		// Ничего не применилось — без «уже применённое осталось в силе».
+		await waitFor(() => expect(screen.getByText(m.servers_wg_save_failed({ error }))).toBeTruthy());
+		expect(screen.queryByText(m.servers_wg_save_partial({ error }))).toBeNull();
 		expect(onclose).not.toHaveBeenCalled();
 		expect(api.setWireguardServerNATEnabled).not.toHaveBeenCalled();
 	});

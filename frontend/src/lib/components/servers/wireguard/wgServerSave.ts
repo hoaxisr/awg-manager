@@ -305,10 +305,10 @@ export async function saveSystemServer(
 	};
 	const applied: WgSaveGroup[] = [];
 	const res = await runGroups(groups, id, applied, step);
-	// Правку, которую не отправили, нельзя выдать за «Сохранено».
-	if (res.ok && unsent.length) {
-		const fields = unsent.map((g) => (g === 'nat' ? m.servers_wg_nat_label() : m.servers_policy_title())).join(', ');
-		return { ok: false, id, error: m.servers_wg_unsent_unread({ fields }), applied };
-	}
-	return res;
+	if (!unsent.length) return res;
+	// Правку, которую не отправили, нельзя выдать за «Сохранено» — и нельзя
+	// умолчать о ней, если упал и другой шаг.
+	const fields = unsent.map((g) => (g === 'nat' ? m.servers_wg_nat_label() : m.servers_policy_title())).join(', ');
+	const held = m.servers_wg_unsent_unread({ fields });
+	return { ok: false, id, error: res.ok ? held : `${res.error}; ${held}`, applied };
 }

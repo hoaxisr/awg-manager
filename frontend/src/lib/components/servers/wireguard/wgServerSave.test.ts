@@ -289,6 +289,18 @@ describe('saveSystemServer', () => {
 		});
 	});
 
+	it('упал шаг и придержана непрочитанная правка — сообщение называет оба', async () => {
+		const { d, api } = sysDeps({ natKnown: false });
+		api.setWireguardServerPolicy.mockRejectedValueOnce(new Error('policy busy'));
+		const res = await saveSystemServer(saved({ natMode: 'none', policy: 'P' }), saved(), d);
+		expect(res).toEqual({
+			ok: false,
+			id: 'Wireguard0',
+			error: `policy busy; ${m.servers_wg_unsent_unread({ fields: m.servers_wg_nat_label() })}`,
+			applied: [],
+		});
+	});
+
 	it('не прочитано, но и не изменено — обычный успех', async () => {
 		const { d } = sysDeps({ natKnown: false, policyKnown: false });
 		expect(await saveSystemServer(saved({ endpoint: 'a.example.com' }), saved(), d)).toEqual({ ok: true, id: 'Wireguard0' });

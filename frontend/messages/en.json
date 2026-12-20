@@ -1173,6 +1173,7 @@
 	"servers_wg_nat_label": "NAT for clients",
 	"servers_wg_ingress_label": "Process with sing-box rules",
 	"servers_wg_save_partial": "Not everything was saved: {error}. What was already applied stays in effect.",
+	"servers_wg_save_failed": "Not saved: {error}.",
 	"servers_wg_saved": "Server settings saved",
 	"servers_wg_confgen_peer": "Client",
 	"servers_wg_nat_help_full": "Internet and home network — the client reaches the internet with the router's external IP{wan}; in the LAN it appears not as a separate device but as the router{router}.",

@@ -127,6 +127,9 @@
 	let saveError = $state<UiText>('');
 	let endpointError = $state<UiText>('');
 	let policies = $state<{ id: string; description: string }[]>([]);
+	// «Отсутствует» — только по прочитанному списку: пока его нет (или чтение
+	// упало), выбранная политика показывается как есть.
+	let policiesLoaded = $state(false);
 
 	const natKnown = $derived(kind === 'managed' || (systemLive?.natModeKnown ?? true));
 	const policyKnown = $derived(kind === 'managed' || (systemLive?.policyKnown ?? true));
@@ -176,7 +179,10 @@
 	onMount(() => {
 		void api
 			.getManagedServerPolicies()
-			.then((p) => (policies = p))
+			.then((p) => {
+				policies = p;
+				policiesLoaded = true;
+			})
 			.catch(() => (policies = []));
 		if (!creating) return;
 		void api
@@ -209,7 +215,7 @@
 		);
 		return [
 			{ value: 'none', label: m.servers_policy_default() },
-			...orphans.map((p) => ({ value: p, label: m.servers_policy_missing({ policy: p }) })),
+			...orphans.map((p) => ({ value: p, label: policiesLoaded ? m.servers_policy_missing({ policy: p }) : p })),
 			...known,
 		];
 	});
@@ -283,7 +289,10 @@
 				id = res.id;
 			}
 			const error = res.error;
-			saveError = () => m.servers_wg_save_partial({ error });
+			// Ничего не применилось — не говорить «уже применённое осталось в силе».
+			saveError = res.applied.length
+				? () => m.servers_wg_save_partial({ error })
+				: () => m.servers_wg_save_failed({ error });
 			// Перечитать: разделы покажут то, что реально на роутере.
 			servers.invalidate();
 		} finally {
