@@ -99,18 +99,22 @@ async fn bounded_after<F: Future>(fut: F, fired: oneshot::Receiver<()>, bound: D
     tokio::time::timeout(bound, fut).await.ok()
 }
 
+/// Без каталога первое сохранение core.json упало бы уже после старта.
+fn create_data_dir(dir: &Path) -> Result<(), String> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("каталог данных {}: {e}", dir.display()))
+}
+
 async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let rci_addr = a.rci.map(|v| v.parse::<SocketAddr>().map_err(|e| format!("--rci {v}: {e}"))).transpose()?;
     // Чтение core.json и components.xml — блокирующее, но до того, как рантайм занят
     // работой: задач ещё нет, ждать некому.
     // Битый или чужой файл — отказ старта до NDMS, файл не трогаем (ADR-0011).
     let _store = store::load::<CoreData>(a.data_dir.join(CORE_FILE), CORE_SCHEMA).map_err(|e| e.to_string())?;
-    // Без каталога первое сохранение core.json упало бы уже после старта.
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&a.data_dir)
-        .map_err(|e| format!("каталог данных {}: {e}", a.data_dir.display()))?;
+    create_data_dir(&a.data_dir)?;
     // Токен — только ядру и только на ≥ 5.02 (Р1, решает Token по версии).
     let mut rci = RciConfig {
         firmware: firmware::read(Path::new(COMPONENTS_XML)),
@@ -154,6 +158,29 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
 mod tests {
     use super::*;
     use tokio::time::Instant;
+
+    // storage B1 (Go AtomicWrite…Parent…): каталог данных и недостающие родители — 0700.
+    #[test]
+    fn data_dir_created_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = crate::testutil::TmpDir::new("datadir");
+        let d = t.join("a/b");
+        create_data_dir(&d).unwrap();
+        for p in [t.join("a"), d.clone()] {
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o700, "{p:?}");
+        }
+        create_data_dir(&d).unwrap();
+    }
+
+    // На месте родителя файл — отказ старта с путём, а не паника или молчание.
+    #[test]
+    fn data_dir_parent_is_file_errors_with_path() {
+        let t = crate::testutil::TmpDir::new("datadir-file");
+        std::fs::write(t.join("f"), b"").unwrap();
+        let d = t.join("f/data");
+        let e = create_data_dir(&d).unwrap_err();
+        assert!(e.contains(&d.display().to_string()), "{e}");
+    }
 
     // Мутация: без границы после сигнала → внешний timeout, красный.
     #[tokio::test(start_paused = true)]
