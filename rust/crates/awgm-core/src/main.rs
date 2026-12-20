@@ -8,7 +8,7 @@ mod testutil;
 
 use std::future::IntoFuture;
 use std::net::SocketAddr;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -99,13 +99,18 @@ async fn bounded_after<F: Future>(fut: F, fired: oneshot::Receiver<()>, bound: D
     tokio::time::timeout(bound, fut).await.ok()
 }
 
-/// Без каталога первое сохранение core.json упало бы уже после старта.
+/// Без каталога первое сохранение core.json упало бы уже после старта. Созданным нами
+/// каталогам 0700 ставится явно: `mode` у `DirBuilder` режется umask. Существующий не
+/// трогается — его делит Go 2.x.
 fn create_data_dir(dir: &Path) -> Result<(), String> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|e| format!("каталог данных {}: {e}", dir.display()))
+    let err = |e: std::io::Error| format!("каталог данных {}: {e}", dir.display());
+    let missing: Vec<&Path> =
+        dir.ancestors().take_while(|p| !p.as_os_str().is_empty() && std::fs::symlink_metadata(p).is_err()).collect();
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(err)?;
+    for p in missing {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).map_err(err)?;
+    }
+    Ok(())
 }
 
 async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
@@ -166,10 +171,19 @@ mod tests {
         let t = crate::testutil::TmpDir::new("datadir");
         let d = t.join("a/b");
         create_data_dir(&d).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
         for p in [t.join("a"), d.clone()] {
-            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o700, "{p:?}");
+            assert_eq!(mode(&p), 0o700, "{p:?}");
         }
         create_data_dir(&d).unwrap();
+        // Существующий каталог (2.x делит его с ядром) и родитель над созданным не трогаются.
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&*t, std::fs::Permissions::from_mode(0o751)).unwrap();
+        create_data_dir(&d).unwrap();
+        create_data_dir(&t.join("c")).unwrap();
+        assert_eq!(mode(&d), 0o755);
+        assert_eq!(mode(&t), 0o751);
+        assert_eq!(mode(&t.join("c")), 0o700);
     }
 
     // На месте родителя файл — отказ старта с путём, а не паника или молчание.
