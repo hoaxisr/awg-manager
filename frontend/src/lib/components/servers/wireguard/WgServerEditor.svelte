@@ -252,11 +252,20 @@
 	);
 	const endpointUnknown = $derived(wanFailed && !resolveClientEndpointHost(draft.endpoint, keenDns, ''));
 
+	// Диапазон поля MTU; бэкенд границ не проверяет (0 = по умолчанию), поэтому здесь.
+	const MTU_MIN = 1280;
+	const MTU_MAX = 1500;
+	const mtuError = $derived(
+		kind === 'managed' && !(Number.isInteger(draft.mtu) && draft.mtu >= MTU_MIN && draft.mtu <= MTU_MAX)
+			? m.servers_edit_mtu_range({ min: MTU_MIN, max: MTU_MAX })
+			: '',
+	);
+
 	async function save(): Promise<void> {
 		saveError = '';
 		endpointError = isValidEndpointHost(draft.endpoint) ? '' : () => m.servers_edit_endpoint_invalid();
 		// Негодный порт — поле уже показывает ошибку, запроса нет.
-		if (endpointError || busy || !isValidPort(draft.listenPort)) return;
+		if (endpointError || mtuError || busy || !isValidPort(draft.listenPort)) return;
 		busy = true;
 		const current = $state.snapshot(draft) as WgServerDraft;
 		const base = baseline;
@@ -325,9 +334,10 @@
 				label="MTU"
 				id="wg-srv-mtu"
 				type="number"
-				min="1280"
-				max="1500"
+				min={String(MTU_MIN)}
+				max={String(MTU_MAX)}
 				help={m.servers_edit_mtu_hint()}
+				error={mtuError}
 				fullWidth
 				value={String(draft.mtu)}
 				oninput={(v) => (draft.mtu = Number(v))}

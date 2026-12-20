@@ -289,9 +289,32 @@ describe('WgServerEditor: managed', () => {
 		expect(screen.getByText(m.servers_edit_endpoint_invalid())).toBeTruthy();
 		expect(api.updateManagedServer).not.toHaveBeenCalled();
 	});
+
+	it.each([
+		['пустое', ''],
+		['меньше 1280', '1000'],
+		['больше 1500', '99999'],
+	])('MTU %s — ошибка у поля, запроса нет', async (_name, value) => {
+		mount();
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>('MTU'), { target: { value } });
+		await save();
+		expect(screen.getByText(m.servers_edit_mtu_range({ min: 1280, max: 1500 }))).toBeTruthy();
+		expect(api.updateManagedServer).not.toHaveBeenCalled();
+	});
 });
 
 describe('WgServerEditor: создание', () => {
+	it('MTU вне диапазона — сервер не создаётся', async () => {
+		mount({ serverId: null });
+		await waitFor(() =>
+			expect(screen.getByLabelText<HTMLInputElement>(m.servers_edit_label_ip()).value).toBe('10.9.0.1'),
+		);
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>('MTU'), { target: { value: '99999' } });
+		await save();
+		expect(screen.getByText(m.servers_edit_mtu_range({ min: 1280, max: 1500 }))).toBeTruthy();
+		expect(api.createManagedServer).not.toHaveBeenCalled();
+	});
+
 	it('подсказка свободного адреса, свободный порт, после сбоя — правка созданного', async () => {
 		api.createManagedServer.mockResolvedValue({ interfaceName: 'Wireguard7' });
 		api.setManagedServerNATMode.mockRejectedValueOnce(new Error('NAT занят'));

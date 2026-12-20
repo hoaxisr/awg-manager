@@ -1209,6 +1209,7 @@
 	"servers_edit_endpoint_hint": "IP address or domain name that clients use to connect to the server. If empty, the router’s external IP (WAN) is used",
 	"servers_edit_wan_detecting": "Detecting WAN IP...",
 	"servers_edit_mtu_hint": "Applied to the server interface and client configs",
+	"servers_edit_mtu_range": "MTU must be {min}–{max}",
 	"servers_create_gen_asc": "Generate ASC parameters",
 	"servers_create_asc_hint": "If enabled, the server immediately gets random obfuscation parameters. If disabled, you can configure them later on the obfuscation page.",
 	"servers_create_awg31": "AWG 3.1 protocol",
