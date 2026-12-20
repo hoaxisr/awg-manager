@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-tokio = { version = "1", features = ["rt", "net", "sync", "time", "process", "io-util"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "process", "io-util", "signal"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 libc = "0.2"

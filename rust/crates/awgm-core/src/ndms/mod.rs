@@ -5,6 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 pub mod bus;
+pub mod facade;
 pub mod firmware;
 pub mod hooks;
 pub mod ifaces;

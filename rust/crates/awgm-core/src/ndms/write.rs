@@ -96,6 +96,7 @@ pub(crate) async fn post_batch_checked(
 }
 
 /// NDMS подтвердил создание интерфейса `name`: фраза `"<name>" interface created` в `message` (B6).
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — P3 (создание интерфейса, rci B6)"))]
 pub fn created(resp: &Value, name: &str) -> bool {
     let phrase = format!("\"{name}\" interface created");
     let mut found = false;

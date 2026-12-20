@@ -126,12 +126,14 @@ where
     T: Serialize + Clone + Send + Sync + 'static,
 {
     /// Снимок состояния; не ждёт задачу и не отказывает.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребители core.json — P3/P4"))]
     pub fn get(&self) -> Arc<T> {
         self.snap.borrow().clone()
     }
 
     /// Мутатор получает клон. `Err` мутатора — `Rejected`, ничего не меняется.
     /// Равные байты сериализации — `Unchanged`, диск не трогается.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребители core.json — P3/P4"))]
     pub async fn update<E>(
         &self,
         f: impl FnOnce(&mut T) -> Result<(), E> + Send + 'static,

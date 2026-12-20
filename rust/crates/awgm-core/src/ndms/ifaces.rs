@@ -107,12 +107,14 @@ impl Ifaces {
     }
 
     /// Всегда свежий полный список (rci B12): перед решением о записи.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — P3 (решение о записи, rci B12)"))]
     pub async fn confirm(&self, id: &str) -> Result<Option<Iface>, RciError> {
         Ok(self.ask(Cmd::Confirm).await?.get(id).cloned())
     }
 
     /// Имя ядра — ответ резолвера, если устройство есть в sysfs в момент вызова: после
     /// списка оно могло исчезнуть (hotplug, снос). `stat` по sysfs — не флеш.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — P3 (имя ядра туннеля, rci B17)"))]
     pub fn kernel_name(&self, iface: &Iface) -> Option<String> {
         let name = iface.resolved.as_ref()?;
         std::fs::symlink_metadata(self.sysfs.join(name)).is_ok().then(|| name.clone())
