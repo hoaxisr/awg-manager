@@ -5,6 +5,7 @@
 	import { m, uiText, type UiText } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
 	import { Button, Modal, Toggle } from '$lib/components/ui';
+	import { tgErrorText } from './tgProxyModel';
 
 	interface Props {
 		onclose: () => void;
@@ -35,7 +36,7 @@
 			onclose();
 			await ondone();
 		} catch (e) {
-			const msg = e instanceof Error ? e.message : m.common_error();
+			const msg = tgErrorText(e, m.common_error());
 			error = () => m.servers_tg_save_failed({ error: msg });
 		} finally {
 			busy = false;

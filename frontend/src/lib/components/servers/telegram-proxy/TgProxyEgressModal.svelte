@@ -15,6 +15,7 @@
 		primaryDirectDevice,
 		upstreamsDraftError,
 		type EgressChoice,
+		tgErrorText,
 	} from './tgProxyModel';
 
 	interface Props {
@@ -55,7 +56,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			const msg = e instanceof Error ? e.message : m.servers_tg_egress_save_error();
+			const msg = tgErrorText(e, m.servers_tg_egress_save_error());
 			error = () => m.servers_tg_save_failed({ error: msg });
 		} finally {
 			busy = false;

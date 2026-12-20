@@ -7,7 +7,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import type { TelegramUser } from '$lib/types';
 	import { Button, EditorShell, Input } from '$lib/components/ui';
-	import { isValidSecretInput } from '../telegram-proxy/tgProxyModel';
+	import { isValidSecretInput, tgErrorText } from '../telegram-proxy/tgProxyModel';
 
 	interface Props {
 		/** Переименовать этого пользователя; null — создать нового. */
@@ -66,7 +66,7 @@
 			onclose();
 		} catch (e) {
 			const msg =
-				e instanceof Error ? e.message : target ? m.servers_tg_user_rename_error() : m.servers_tg_user_add_error();
+				tgErrorText(e, target ? m.servers_tg_user_rename_error() : m.servers_tg_user_add_error());
 			saveError = () => m.servers_tg_save_failed({ error: msg });
 		} finally {
 			busy = false;

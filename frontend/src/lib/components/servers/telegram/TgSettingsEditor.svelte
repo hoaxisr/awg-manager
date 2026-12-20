@@ -26,6 +26,7 @@
 		primaryDirectDevice,
 		upstreamsDraftError,
 		type EgressEntry,
+		tgErrorText,
 	} from '../telegram-proxy/tgProxyModel';
 	import TgDiagnostics from './TgDiagnostics.svelte';
 	import TgEndpointsFields from './TgEndpointsFields.svelte';
@@ -86,7 +87,7 @@
 			saved = fromConfig(c);
 			draft = structuredClone(saved);
 		} catch (e) {
-			loadError = e instanceof Error ? e.message : m.servers_tg_load_error();
+			loadError = tgErrorText(e, m.servers_tg_load_error());
 		}
 	});
 
@@ -174,7 +175,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			const error = e instanceof Error ? e.message : m.servers_tg_settings_save_error();
+			const error = tgErrorText(e, m.servers_tg_settings_save_error());
 			saveError = () => m.servers_tg_save_failed({ error });
 		} finally {
 			busy = false;
@@ -226,7 +227,7 @@
 			// Кэш сканеров не трогает ссылки и секреты: раскрытое остаётся годным.
 			onsaved(action === 'clear_scanner_cache');
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : SECURITY[action].fail());
+			notifications.error(tgErrorText(e, SECURITY[action].fail()));
 		} finally {
 			acting = false;
 		}

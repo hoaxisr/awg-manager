@@ -329,3 +329,28 @@ describe('TgSettingsEditor: замечания ревью', () => {
 		}
 	});
 });
+
+describe('TgSettingsEditor: восстановление', () => {
+	it.each([
+		'recovery_required: service requires manual or successful recovery before mutating configuration',
+		'recovery required: coordinator has pending recovery or conflict',
+	])('отказ «%s» — переведённый текст, не английский', async (raw) => {
+		setup();
+		api.updateTgWebProxyConfig.mockRejectedValue(new Error(raw));
+		const { props } = await mount();
+		await fireEvent.input(input(m.servers_tg_direct_host_label()), { target: { value: 'other.example.com' } });
+		await save();
+		expect(await screen.findByText(m.servers_tg_save_failed({ error: m.servers_tg_recovery_error() }))).toBeTruthy();
+		expect(screen.queryByText(raw, { exact: false })).toBeNull();
+		expect(props.onclose).not.toHaveBeenCalled();
+	});
+
+	it('прочие ошибки — как есть', async () => {
+		setup();
+		api.updateTgWebProxyConfig.mockRejectedValue(new Error('port in use'));
+		await mount();
+		await fireEvent.input(input(m.servers_tg_direct_host_label()), { target: { value: 'other.example.com' } });
+		await save();
+		expect(await screen.findByText(m.servers_tg_save_failed({ error: 'port in use' }))).toBeTruthy();
+	});
+});

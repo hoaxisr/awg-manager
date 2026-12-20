@@ -33,6 +33,7 @@
 		partialReason,
 		shortEgressSummary,
 		type EgressEntry,
+		tgErrorText,
 	} from '../telegram-proxy/tgProxyModel';
 	import TgSettingsEditor from './TgSettingsEditor.svelte';
 	import TgUserNameEditor from './TgUserNameEditor.svelte';
@@ -66,7 +67,7 @@
 				: fallbackEgressEntries(c.upstream_device);
 			loadError = '';
 		} catch (e) {
-			if (my === seq) loadError = e instanceof Error ? e.message : m.servers_tg_load_error();
+			if (my === seq) loadError = tgErrorText(e, m.servers_tg_load_error());
 		}
 	}
 
@@ -112,13 +113,18 @@
 	const egressDown = $derived(egressUnavailable(config, egressOptions));
 
 	const overall = $derived(overallState(config, status, expectsMt, expectsWeb));
-	const reason = $derived(partialReason(overall, config, status, expectsMt, expectsWeb));
-	const badge = $derived<{ state: 'ok' | 'off' | 'warn'; text: string }>(
-		overall === 'running'
-			? { state: 'ok', text: EXTERNAL_ACCESS_LABELS.statusRunning }
-			: overall === 'partial'
-				? { state: 'warn', text: EXTERNAL_ACCESS_LABELS.statusPartial }
-				: { state: 'off', text: EXTERNAL_ACCESS_LABELS.statusStopped },
+	// В восстановлении бэкенд гасит все флаги «онлайн», а процессы после сбоя
+	// отката могут работать: не «Остановлен», а «Нужно восстановление».
+	const recovery = $derived(Boolean(status.recovery_required));
+	const reason = $derived(recovery ? '' : partialReason(overall, config, status, expectsMt, expectsWeb));
+	const badge = $derived<{ state: 'ok' | 'off' | 'warn' | 'err'; text: string }>(
+		recovery
+			? { state: 'err', text: m.servers_tg_recovery_title() }
+			: overall === 'running'
+				? { state: 'ok', text: EXTERNAL_ACCESS_LABELS.statusRunning }
+				: overall === 'partial'
+					? { state: 'warn', text: EXTERNAL_ACCESS_LABELS.statusPartial }
+					: { state: 'off', text: EXTERNAL_ACCESS_LABELS.statusStopped },
 	);
 	const wanState = $derived(directWanState(config?.scenario, config?.direct_host, config?.direct_port));
 	const webCount = $derived(
@@ -196,7 +202,7 @@
 			await changed();
 		} catch (e) {
 			notifications.error(
-				e instanceof Error ? e.message : kind === 'restart' ? m.servers_tg_restart_error() : m.servers_tg_power_error(),
+				tgErrorText(e, kind === 'restart' ? m.servers_tg_restart_error() : m.servers_tg_power_error()),
 			);
 		} finally {
 			acting = false;
@@ -234,7 +240,7 @@
 			await tick();
 			await reveal?.afterUserDeleted(target.id);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_tg_user_delete_error());
+			notifications.error(tgErrorText(e, m.servers_tg_user_delete_error()));
 		} finally {
 			deleting = false;
 		}
@@ -254,6 +260,19 @@
 		await changed();
 	}
 </script>
+
+{#if recovery}
+	<!-- Независимо от «настроен»: в стартовом восстановлении конфиг пустой. -->
+	<div class="kv-plate">
+		<b>{m.servers_tg_recovery_title()}</b>
+		<span>{status.last_startup_error || m.servers_tg_recovery_desc()}</span>
+		<div class="kv-links">
+			<button type="button" class="kv-link kv-link-danger" onclick={() => (resetOpen = true)}>
+				{m.server_reset_confirm_button()}
+			</button>
+		</div>
+	</div>
+{/if}
 
 {#if !status.installed}
 	<div class="kv-plate">

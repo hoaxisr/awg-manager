@@ -533,3 +533,50 @@ describe('TgProxySection: ссылки и QR (жизненный цикл рас
 		expect(notify.error).not.toHaveBeenCalled();
 	});
 });
+
+describe('TgProxySection: восстановление', () => {
+	const recoveryStatus = (over: Partial<TgWebProxyStatus> = {}) =>
+		tgStatus({
+			running: false,
+			direct_online: false,
+			webproxy_online: false,
+			raw_online: false,
+			recovery_required: true,
+			last_startup_error: 'transaction failed: rollback_failed',
+			...over,
+		});
+	const plate = () =>
+		screen.getByText(m.servers_tg_recovery_title(), { selector: '.kv-plate b' }).closest('.kv-plate') as HTMLElement;
+
+	it('настроен: плашка с причиной и сбросом; состояние — «Нужно восстановление», не «Остановлен»', async () => {
+		api.resetTgWebProxy.mockResolvedValue({ server: 'tgwebproxy', reset: true, dispatcher_reset: false });
+		mount(recoveryStatus());
+		const h2 = await heading();
+		expect(within(h2).getByText(m.servers_tg_recovery_title())).toBeTruthy();
+		expect(within(h2).queryByText(EXTERNAL_ACCESS_LABELS.statusStopped)).toBeNull();
+		expect(within(plate()).getByText('transaction failed: rollback_failed')).toBeTruthy();
+		await fireEvent.click(within(plate()).getByRole('button', { name: m.server_reset_confirm_button() }));
+		expect(await screen.findByRole('dialog', { name: m.server_reset_tg_modal_title() })).toBeTruthy();
+	});
+
+	it('не настроен (стартовое восстановление) — плашка всё равно есть; без причины — общий текст', async () => {
+		mount(
+			recoveryStatus({ last_startup_error: undefined }),
+			tgConfig({ enabled: false, direct_host: '', public_hostname: '', endpoints: [] }),
+		);
+		await screen.findByText(m.servers_tg_unconfigured_title());
+		expect(within(plate()).getByText(m.servers_tg_recovery_desc())).toBeTruthy();
+	});
+
+	it('конфиг не прочитался — плашка восстановления всё равно есть', async () => {
+		mount(recoveryStatus(), null);
+		await screen.findByText(m.servers_page_load_error());
+		expect(within(plate()).getByRole('button', { name: m.server_reset_confirm_button() })).toBeTruthy();
+	});
+
+	it('без recovery_required плашки нет', async () => {
+		mount(tgStatus());
+		await heading();
+		expect(screen.queryByText(m.servers_tg_recovery_title())).toBeNull();
+	});
+});

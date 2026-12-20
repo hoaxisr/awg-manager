@@ -8,6 +8,7 @@
 	import { Button, RowMenuItem } from '$lib/components/ui';
 	import TunnelTable from '$lib/components/tunnels/table/TunnelTable.svelte';
 	import type { TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
+	import { tgErrorText } from '../telegram-proxy/tgProxyModel';
 
 	interface Props {
 		users: TelegramUser[];
@@ -56,7 +57,7 @@
 			);
 			onchanged();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_tg_user_toggle_error());
+			notifications.error(tgErrorText(e, m.servers_tg_user_toggle_error()));
 		} finally {
 			const next = new Set(toggling);
 			next.delete(u.id);

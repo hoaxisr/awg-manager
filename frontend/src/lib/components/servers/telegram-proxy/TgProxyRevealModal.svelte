@@ -18,7 +18,7 @@
 	import { Button, Dropdown, Modal, Tabs, type DropdownOption } from '$lib/components/ui';
 	import { EXTERNAL_ACCESS_LABELS } from '../external-access/connectionLabels';
 	import TgProxyRevealLinks from './TgProxyRevealLinks.svelte';
-	import { isValidSecretInput } from './tgProxyModel';
+	import { isValidSecretInput, tgErrorText } from './tgProxyModel';
 
 	interface Props {
 		users: TelegramUser[];
@@ -133,7 +133,7 @@
 			}
 			await updateRevealQR();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_tg_reveal_error());
+			notifications.error(tgErrorText(e, m.servers_tg_reveal_error()));
 			close();
 		} finally {
 			revealLoading = false;
@@ -167,7 +167,7 @@
 				syncRevealSecretInput();
 				await updateRevealQR();
 			} catch (e) {
-				notifications.error(e instanceof Error ? e.message : m.servers_tg_reveal_error());
+				notifications.error(tgErrorText(e, m.servers_tg_reveal_error()));
 				close();
 			}
 		} else {
@@ -270,7 +270,7 @@
 					regenerate ? { user_id: targetId, regenerate_secret: true } : { user_id: targetId, secret: cleaned }
 				);
 			} catch (e) {
-				notifications.error(e instanceof Error ? e.message : m.tg_user_secret_error());
+				notifications.error(tgErrorText(e, m.tg_user_secret_error()));
 				return;
 			}
 			// Секрет уже сменён: родитель узнаёт об этом, даже если повторный
@@ -283,7 +283,7 @@
 				syncRevealSecretInput();
 				await updateRevealQR();
 			} catch (e) {
-				notifications.error(e instanceof Error ? e.message : m.servers_tg_reveal_error());
+				notifications.error(tgErrorText(e, m.servers_tg_reveal_error()));
 			}
 			await onsecretchanged(status);
 		} finally {
