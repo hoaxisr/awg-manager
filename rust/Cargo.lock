@@ -55,17 +55,25 @@ version = "3.0.0"
 dependencies = [
  "axum",
  "http-body-util",
+ "serde_json",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "awgm-fetch"
+version = "3.0.0"
+dependencies = [
+ "http-body-util",
  "hyper",
  "hyper-util",
  "rcgen",
  "rustls",
  "rustls-rustcrypto",
- "serde_json",
  "thiserror",
  "time",
  "tokio",
  "tokio-rustls",
- "tower",
  "webpki-roots",
 ]
 

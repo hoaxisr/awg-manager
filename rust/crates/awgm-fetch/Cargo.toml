@@ -1,0 +1,23 @@
+[package]
+name = "awgm-fetch"
+version.workspace = true
+edition.workspace = true
+
+# Помощник загрузок по HTTPS (модули, обновления). Отдельный бинарь, чтобы TLS
+# (~1,3 МБ на mipsel) не сидел в ядре постоянно — решение владельца 20.12.
+[dependencies]
+tokio = { version = "1", features = ["rt", "net", "time", "io-util", "fs"] }
+thiserror = "2"
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+# Чистый Rust: на mips нет готовых ring/aws-lc (как в ibbur).
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "tls12", "zeroize"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "sync"] }
+rcgen = "0.13"
+time = "0.3"

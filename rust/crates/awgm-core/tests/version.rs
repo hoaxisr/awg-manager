@@ -1,12 +1,9 @@
 use std::process::Command;
 
 #[test]
-fn version_flag_prints_version() {
-    let out = Command::new(env!("CARGO_BIN_EXE_awgm-core"))
-        .arg("--version")
-        .output()
-        .unwrap();
+fn version_flag_prints_version_file() {
+    let out = Command::new(env!("CARGO_BIN_EXE_awgm-core")).arg("--version").output().unwrap();
     assert!(out.status.success());
-    let expected = option_env!("AWGM_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
-    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected);
+    let file = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../VERSION")).unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), file.trim());
 }

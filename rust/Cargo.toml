@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/awgm-core"]
+members = ["crates/awgm-core", "crates/awgm-fetch"]
 
 [workspace.package]
 version = "3.0.0"

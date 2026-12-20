@@ -5,19 +5,10 @@ edition.workspace = true
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-tokio = { version = "1", features = ["rt", "net", "macros", "time", "io-util", "fs"] }
+tokio = { version = "1", features = ["rt", "net"] }
 serde_json = "1"
-thiserror = "2"
-hyper = { version = "1", default-features = false, features = ["client", "http1"] }
-hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
-http-body-util = "0.1"
-# Чистый Rust: на mips нет готовых ring/aws-lc (как в ibbur).
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
-rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "tls12", "zeroize"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
-webpki-roots = "1"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["macros"] }
 tower = { version = "0.5", features = ["util"] }
-rcgen = "0.13"
-time = "0.3"
+http-body-util = "0.1"
