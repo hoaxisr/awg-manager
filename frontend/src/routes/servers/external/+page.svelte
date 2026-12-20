@@ -80,9 +80,9 @@
 
 	<PublishedTable
 		xrayStatus={data.xray}
-		xrayError={data.xray ? '' : (data.loadError.xray ?? '')}
+		xrayError={data.loadError.xray ?? ''}
 		tgStatus={data.tg}
-		tgError={data.tg ? '' : (data.loadError.tg ?? '')}
+		tgError={data.loadError.tg ?? ''}
 		keendnsDiscovery={discovery}
 		onadd={() => (wizardOpen = true)}
 		onopenwizard={() => (wizardOpen = true)}

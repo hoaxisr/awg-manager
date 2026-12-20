@@ -97,6 +97,18 @@ describe('/servers/external', () => {
 		expect(screen.getByRole('heading', { name: 'KeenDNS' })).toBeTruthy();
 	});
 
+	it('перечитывание статуса упало — прежние строки остаются, причина видна', async () => {
+		render(Page);
+		await waitFor(() => expect(screen.getAllByRole('row').length).toBeGreaterThan(1));
+		const rows = screen.getAllByRole('row').length;
+		api.getXrayServerStatus.mockRejectedValue(new Error('xray 502'));
+		api.getTgWebProxyStatus.mockRejectedValue(new Error('tg 502'));
+		invalidateResource('servers.ingress');
+		expect(await screen.findByText('xray 502')).toBeTruthy();
+		expect(screen.getByText('tg 502')).toBeTruthy();
+		expect(screen.getAllByRole('row').length).toBe(rows);
+	});
+
 	it('«Добавить» открывает мастер', async () => {
 		render(Page);
 		await waitFor(() => expect(h.wizard).not.toBeNull());
