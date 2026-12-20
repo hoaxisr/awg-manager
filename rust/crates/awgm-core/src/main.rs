@@ -1,6 +1,7 @@
 mod cli;
 mod data;
 mod http;
+mod log;
 mod ndms;
 mod store;
 #[cfg(test)]

@@ -44,13 +44,23 @@ impl Ndms {
     /// Единственный путь записи в NDMS для ядра (`post_checked` вне `ndms/` — только CLI).
     pub async fn write(&self, body: &Value, tolerate: Tolerate) -> Result<Value, WriteError> {
         let _changed = Changed(self);
-        post_checked(&self.rci, body, tolerate).await
+        warn_rejected(post_checked(&self.rci, body, tolerate).await)
     }
 
     pub async fn write_batch(&self, cmds: &[Value], tolerate: Tolerate) -> Result<Vec<Value>, WriteError> {
         let _changed = Changed(self);
-        post_batch_checked(&self.rci, cmds, tolerate).await
+        warn_rejected(post_batch_checked(&self.rci, cmds, tolerate).await)
     }
+}
+
+/// Отказ NDMS (нетерпимый `status: error`) — одна W-строка с текстом NDMS (решение владельца
+/// 20.12): вызывающий может ошибку проглотить, а журнал роутера её уже записал. Терпимые
+/// отказы до сюда не доходят (`Ok`), сбой транспорта — не отказ NDMS.
+fn warn_rejected<T>(r: Result<T, WriteError>) -> Result<T, WriteError> {
+    if let Err(e @ (WriteError::Status { .. } | WriteError::Batch { .. })) = &r {
+        crate::log::warn(format_args!("запись отклонена: {e}"));
+    }
+    r
 }
 
 /// Заказ сохранения и «грязно» на любом исходе записи (rci B2, F1018): отказ NDMS,
@@ -430,6 +440,33 @@ mod tests {
         }
         pending(&r.ndms).await;
         dirty(&r.ndms, &f).await;
+    }
+
+    // Решение владельца 20.12: отказ NDMS на записи — одна W-строка фасада с текстом NDMS;
+    // терпимый отказ и сбой транспорта (не отказ NDMS) — без W.
+    // Мутация: без журнала в write (или в write_batch) → красный.
+    #[tokio::test]
+    async fn rci_b1_rejection_logged_once_as_warn() {
+        let (f, d) = (fake().await, Dirs::new());
+        let r = started(&f, &d).await;
+        let warns = || crate::log::take_warns().into_iter().filter(|l| l.contains("boom")).collect::<Vec<_>>();
+        warns();
+        f.set(Mode::StatusError);
+        r.ndms.write(&json!({"interface":{}}), tolerate_none).await.unwrap_err();
+        let w = warns();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].starts_with("W "), "{w:?}");
+        fn boom(m: &str) -> bool {
+            m == "boom"
+        }
+        r.ndms.write(&json!({"interface":{}}), boom).await.unwrap();
+        assert_eq!(warns(), Vec::<String>::new(), "терпимый отказ в W");
+        f.set(Mode::BatchPartial);
+        r.ndms.write_batch(&[json!({"a":{}}), json!({"b":{}})], tolerate_none).await.unwrap_err();
+        assert_eq!(warns().len(), 1);
+        f.set(Mode::HangUp);
+        r.ndms.write(&json!({"interface":{}}), tolerate_none).await.unwrap_err();
+        assert!(crate::log::take_warns().is_empty(), "сбой транспорта в W");
     }
 
     // Отменённая запись могла уйти в NDMS: заказ и «грязно» — и на отмене.
