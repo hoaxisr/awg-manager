@@ -18,9 +18,11 @@ const MAX_TAG: u64 = 1000;
 /// Больше — не спасаемый конфиг (`parse_int` awg_proxy сдаётся на 100000): оставляем как
 /// есть, пусть отвергнет получатель; заодно не разворачиваем `<r 10^15>` в память.
 const MAX_SPLITTABLE_TAG: u64 = 100_000;
-/// Сумма I1–I5 в символах для `awg setconf`: буфер netlink модуля 4096 байт, стенд 08.09 —
-/// 3790 проходит, 3792 молча ломает чтение интерфейса (`awg show`).
-const KERNEL_I_MAX: usize = 3700;
+/// Сумма I1–I5 в байтах для `awg setconf`: device-атрибуты идут в 4096-байтный буфер
+/// netlink непроверяемым `mnl_attr_put_strz`. Стенд (Go `signature/generate.go`,
+/// `MaxSignatureChars`): с полным набором 3.1 и пиром 3710 проходит, 3720 — `awg show`
+/// отвечает `Message too large`. 3500 — с запасом; байты, а не символы: в буфер идут байты.
+const KERNEL_I_MAX: usize = 3500;
 /// Модуль берёт nonce header protection из первых 12 байт Sx-паддинга; конфиг без
 /// S-ключей он принимает молча, и туннель встаёт мёртвым — проверяем сами.
 const HP_MIN_PADDING: u32 = 12;
@@ -28,6 +30,10 @@ const DEFAULT_ALLOWED_IPS: &str = "0.0.0.0/0, ::/0";
 
 /// Текст для `awg setconf`/`syncconf`: без `Address`/`DNS`/`MTU` (их ставит NDMS) и без
 /// `ListenPort`; endpoint — только адрес из аргумента, имя хоста в ядро не идёт.
+///
+/// Годен для свежего устройства (холодный старт: сначала `del`+`add`, задача 12/B6) или
+/// для сверки с устройством той же записи. Атрибуты, уже стоящие на устройстве, текст
+/// снять не может: незаданные I1–I5, S3/S4 и параметры 3.x просто не пишутся (#1210).
 pub fn setconf(t: &Tunnel, endpoint: Option<SocketAddr>) -> String {
     let i = t.interface();
     let mut b = format!("[Interface]\nPrivateKey = {}\n", i.private_key);
@@ -63,10 +69,10 @@ pub fn asc(p: &AwgParams) -> Option<Value> {
     if ver == Ver::Wg {
         return None;
     }
-    // H — как в записи, без дефолтов: так шлёт Go 2.x (`buildASCJSON`).
+    // Незаданный H — дефолт 1/2/3/4, как в setconf (Go слал пустую строку).
     let mut v = json!({
         "jc": p.jc, "jmin": p.jmin, "jmax": p.jmax, "s1": p.s1, "s2": p.s2,
-        "h1": p.h1, "h2": p.h2, "h3": p.h3, "h4": p.h4,
+        "h1": header(&p.h1, 1), "h2": header(&p.h2, 2), "h3": header(&p.h3, 3), "h4": header(&p.h4, 4),
     });
     if ver == Ver::Awg10 {
         return Some(v);
@@ -86,8 +92,8 @@ pub fn asc(p: &AwgParams) -> Option<Value> {
             "disable-cookies": u8::from(p.disable_cookies),
         });
         for (key, val) in awg3_ranges(p) {
-            // Форму проверил `check` до записи; непроверенная запись (файл правили
-            // руками) уходит нулём — «не задано», а не отказом всего ASC.
+            // Форму `check` проверяет до записи и непарсящееся отвергает; сюда оно может
+            // дойти лишь в обход `check` (файл правили руками) — уходит нулём.
             let (lo, hi) = if val.is_empty() { (0, 0) } else { u16_range(val).unwrap_or((0, 0)) };
             x[format!("{key}-start")] = json!(lo);
             x[format!("{key}-end")] = json!(hi);
@@ -107,14 +113,21 @@ pub fn check(t: &Tunnel, release: Option<&Release>) -> Result<(), String> {
         }
         Backend::NativeWg => {}
         Backend::Kernel => {
-            let n: usize = [&p.i1, &p.i2, &p.i3, &p.i4, &p.i5].iter().map(|s| s.chars().count()).sum();
+            let n: usize = [&p.i1, &p.i2, &p.i3, &p.i4, &p.i5].iter().map(|s| s.len()).sum();
             if n > KERNEL_I_MAX {
                 return Err(format!(
-                    "I1–I5: {n} символов, больше {KERNEL_I_MAX} — модуль ядра не прочитает интерфейс (буфер netlink 4096)"
+                    "I1–I5: {n} байт, больше {KERNEL_I_MAX} — модуль ядра не прочитает интерфейс (буфер netlink 4096)"
                 ));
             }
         }
     }
+    // `awg` читает их parse_uint16: больше — setconf отвергается целиком.
+    for (name, v) in [("Jc", p.jc), ("Jmin", p.jmin), ("Jmax", p.jmax), ("S1", p.s1), ("S2", p.s2), ("S3", p.s3), ("S4", p.s4)] {
+        if v > u32::from(u16::MAX) {
+            return Err(format!("{name} = {v}: больше 65535"));
+        }
+    }
+    check_tags(p)?;
     check_awg3(p)?;
     check_headers(p)?;
     if let Some(k) = t.peer().persistent_keepalive.as_deref().filter(|k| !record::is_keepalive(k)) {
@@ -134,7 +147,9 @@ enum Ver {
 }
 
 /// Версия AWG по параметрам — порт Go `ClassifyAWGVersion`; старшая перекрывает младшие.
-/// Допущение Go сохранено: Jc/S без I, диапазонов и всех четырёх H — обычный WireGuard.
+/// Отступление от Go: там Jc/S без I, диапазонов и всех четырёх H считались обычным
+/// WireGuard, и junk-пакеты молча терялись. Здесь обфускация есть, если задано хоть
+/// что-то; S3/S4 без I — расширенный набор (иначе ASC их бы не донёс).
 fn version(p: &AwgParams) -> Ver {
     let is_range = |h: &str| h.split_once('-').is_some_and(|(a, b)| digits(a) && digits(b));
     if p.random_trailers || p.disable_cookies {
@@ -143,13 +158,20 @@ fn version(p: &AwgParams) -> Ver {
         Ver::Awg3
     } else if [&p.h1, &p.h2, &p.h3, &p.h4].iter().any(|h| is_range(h)) {
         Ver::Awg20
-    } else if has_i(p) {
+    } else if has_i(p) || p.s3 != 0 || p.s4 != 0 {
         Ver::Awg15
-    } else if [&p.h1, &p.h2, &p.h3, &p.h4].iter().all(|h| !h.is_empty()) {
+    } else if [p.jc, p.jmin, p.jmax, p.s1, p.s2].iter().any(|n| *n != 0)
+        || [&p.h1, &p.h2, &p.h3, &p.h4].iter().any(|h| !h.trim().is_empty())
+    {
         Ver::Awg10
     } else {
         Ver::Wg
     }
+}
+
+/// Незаданный H — дефолт устройства 1/2/3/4.
+fn header(v: &str, n: u8) -> String {
+    if v.trim().is_empty() { n.to_string() } else { v.to_owned() }
 }
 
 fn has_i(p: &AwgParams) -> bool {
@@ -174,8 +196,6 @@ fn write_awg(b: &mut String, p: &AwgParams, sig: impl Fn(&str) -> String) {
     if version(p) == Ver::Wg {
         return;
     }
-    // Незаданный H — дефолт устройства 1/2/3/4.
-    let h = |v: &str, n: u8| if v.trim().is_empty() { n.to_string() } else { v.to_owned() };
     *b += &format!(
         "Jc = {}\nJmin = {}\nJmax = {}\nS1 = {}\nS2 = {}\nH1 = {}\nH2 = {}\nH3 = {}\nH4 = {}\n",
         p.jc,
@@ -183,10 +203,10 @@ fn write_awg(b: &mut String, p: &AwgParams, sig: impl Fn(&str) -> String) {
         p.jmax,
         p.s1,
         p.s2,
-        h(&p.h1, 1),
-        h(&p.h2, 2),
-        h(&p.h3, 3),
-        h(&p.h4, 4)
+        header(&p.h1, 1),
+        header(&p.h2, 2),
+        header(&p.h3, 3),
+        header(&p.h4, 4)
     );
     if p.s3 > 0 || p.s4 > 0 || has_i(p) {
         *b += &format!("S3 = {}\nS4 = {}\n", p.s3, p.s4);
@@ -298,6 +318,44 @@ fn u16_range(v: &str) -> Option<(u16, u16)> {
     let (lo, hi) = v.split_once('-').unwrap_or((v, v));
     let (lo, hi) = (u16(lo)?, u16(hi)?);
     (lo <= hi).then_some((lo, hi))
+}
+
+/// Порт Go `signature.CheckTags`: у `<r>`/`<rc>`/`<rd>` (регистр не важен) — десятичный
+/// размер 0…100000. Строку I1–I5 отдаём ядру и NDMS дословно; стенд 08.09: в смеси
+/// `<b 0x0102><r -1>` принимается с rc=0, а в модуле остаётся отрицательная длина.
+/// Разбор — как `<(\w+)(?:\s+([^>]*))?>`.
+fn check_tags(p: &AwgParams) -> Result<(), String> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let ws = |c: char| matches!(c, '\t' | '\n' | '\x0c' | '\r' | ' ');
+    for (slot, spec) in [("I1", &p.i1), ("I2", &p.i2), ("I3", &p.i3), ("I4", &p.i4), ("I5", &p.i5)] {
+        let mut rest = spec.as_str();
+        while let Some(at) = rest.find('<') {
+            rest = &rest[at + 1..];
+            let name_len = rest.len() - rest.trim_start_matches(word).len();
+            let (name, after) = rest.split_at(name_len);
+            let arg = if name.is_empty() {
+                None
+            } else if let Some(r) = after.strip_prefix('>') {
+                Some(("", r))
+            } else if after.starts_with(ws) {
+                after.split_once('>')
+            } else {
+                None
+            };
+            // Нет совпадения — поиск со следующего символа, как у FindAll.
+            let Some((arg, r)) = arg else { continue };
+            rest = r;
+            let tag = name.to_ascii_lowercase();
+            if !matches!(tag.as_str(), "r" | "rc" | "rd") {
+                continue;
+            }
+            let arg = arg.trim();
+            if !(digits(arg) && arg.parse::<u64>().is_ok_and(|n| n <= MAX_SPLITTABLE_TAG)) {
+                return Err(format!("{slot}: неверный тег <{tag} {arg}> — размер 0…{MAX_SPLITTABLE_TAG}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Порт Go `ValidateAWG3`.
@@ -644,28 +702,87 @@ mod tests {
         assert_eq!(check(&kernel, Some(&release(0, 'C', 9))), Ok(()));
     }
 
-    // Мутация: байты вместо символов / `<` вместо `<=` → красный.
+    // Мутация: символы вместо байт / `>=` вместо `>` → красный.
     #[test]
-    fn tunnels_kernel_i_fields_over_3700_rejected() {
-        let with = |backend, n: usize| {
+    fn tunnels_kernel_i_fields_over_3500_bytes_rejected() {
+        let with = |backend, i4: String, n: usize| {
             tunnel(|c| {
                 c.backend = backend;
-                // Пять слотов, кириллица: длина в символах, а не в байтах.
                 c.interface.awg = AwgParams {
-                    i1: "я".repeat(1000),
-                    i2: "я".repeat(1000),
-                    i3: "я".repeat(1000),
-                    i4: "a".repeat(600),
-                    i5: "a".repeat(n - 3600),
+                    i1: "a".repeat(1000),
+                    i2: "a".repeat(1000),
+                    i3: "a".repeat(1000),
+                    i4,
+                    i5: "a".repeat(n),
                     ..AwgParams::default()
                 };
             })
         };
         let r = release(2, 'C', 2);
-        assert_eq!(check(&with(Backend::Kernel, 3700), Some(&r)), Ok(()));
-        let e = check(&with(Backend::Kernel, 3701), Some(&r)).unwrap_err();
-        assert!(e.contains("3700") && e.contains("3701"), "{e}");
-        assert_eq!(check(&with(Backend::NativeWg, 3701), Some(&r)), Ok(()));
+        assert_eq!(check(&with(Backend::Kernel, "a".repeat(400), 100), Some(&r)), Ok(()));
+        let e = check(&with(Backend::Kernel, "a".repeat(400), 101), Some(&r)).unwrap_err();
+        assert!(e.contains("3500") && e.contains("3501"), "{e}");
+        // Кириллица: 3251 символ, 3502 байта — в буфер netlink идут байты.
+        let e = check(&with(Backend::Kernel, "я".repeat(251), 0), Some(&r)).unwrap_err();
+        assert!(e.contains("3502"), "{e}");
+        assert_eq!(check(&with(Backend::Kernel, "я".repeat(200), 100), Some(&r)), Ok(()));
+        assert_eq!(check(&with(Backend::NativeWg, "a".repeat(400), 101), Some(&r)), Ok(()));
+    }
+
+    // Мутация: без check_tags / без верхней границы → красный. Случаи — Go `CheckTags`.
+    #[test]
+    fn tunnels_conf_signature_tags_checked_both_backends() {
+        let r = release(2, 'C', 2);
+        for backend in [Backend::Kernel, Backend::NativeWg] {
+            let with = |i1: &str| {
+                check(&tunnel(|c| {
+                    c.backend = backend;
+                    c.interface.awg = AwgParams { jc: 3, i1: i1.into(), ..AwgParams::default() };
+                }), Some(&r))
+            };
+            for bad in ["<r>", "<r x>", "<r 100001>", "<b 0x0102><r -1>", "<R +5>", "<rc 5x>", "<rd>", "<r <b 0x01>"] {
+                assert!(with(bad).is_err(), "{backend:?} {bad:?}");
+            }
+            for ok in ["<r 100000>", "<rc 0>", "<rd 5>", "<R  7 >", "<b 0x01><t><c>", "<rx 5>", "< r 5>", "<r5>", "<r 5"] {
+                assert_eq!(with(ok), Ok(()), "{backend:?} {ok:?}");
+            }
+        }
+    }
+
+    // Мутация: прежняя классификация Go (без всех четырёх H — WireGuard) → красный.
+    #[test]
+    fn tunnels_conf_junk_only_is_obfuscation_with_default_h() {
+        let p = AwgParams { jc: 4, jmin: 40, jmax: 70, s1: 15, s2: 20, ..AwgParams::default() };
+        let s = setconf(&tunnel(|c| c.interface.awg = p.clone()), None);
+        assert!(s.contains("Jc = 4\nJmin = 40\nJmax = 70\nS1 = 15\nS2 = 20\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n"), "{s}");
+        assert!(!s.contains("S3"), "{s}");
+        assert_eq!(
+            asc(&p),
+            Some(json!({"jc": 4, "jmin": 40, "jmax": 70, "s1": 15, "s2": 20, "h1": "1", "h2": "2", "h3": "3", "h4": "4"}))
+        );
+        // Один H — тоже обфускация; пустые в ASC — дефолтами, не "".
+        let v = asc(&AwgParams { h2: "7".into(), ..AwgParams::default() }).unwrap();
+        assert_eq!((v["h1"].clone(), v["h2"].clone(), v["h4"].clone()), (json!("1"), json!("7"), json!("4")));
+        // I без H: расширенный набор с дефолтными H.
+        let v = asc(&AwgParams { i1: "<b 0x01>".into(), ..AwgParams::default() }).unwrap();
+        assert_eq!((v["h3"].clone(), v["i1"].clone()), (json!("3"), json!("<b 0x01>")));
+        // S3 без I — расширенный набор, иначе ASC S3 не донёс бы.
+        assert_eq!(asc(&AwgParams { s3: 12, ..AwgParams::default() }).unwrap()["s3"], json!(12));
+    }
+
+    // Мутация: без проверки u16 → красный.
+    #[test]
+    fn tunnels_conf_junk_params_u16() {
+        let r = release(2, 'C', 2);
+        let with = |p: AwgParams| check(&tunnel(|c| c.interface.awg = p), Some(&r));
+        assert_eq!(with(AwgParams { jc: 65535, jmin: 65535, jmax: 65535, ..AwgParams::default() }), Ok(()));
+        for p in [
+            AwgParams { jc: 65536, ..AwgParams::default() },
+            AwgParams { jmax: 65536, ..AwgParams::default() },
+            AwgParams { s4: 70000, ..AwgParams::default() },
+        ] {
+            assert!(with(p.clone()).is_err_and(|e| e.contains("65535")), "{p:?}");
+        }
     }
 
     // Случаи — Go `validate_{headers,awg3,keepalive}_test.go`.
