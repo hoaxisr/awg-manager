@@ -308,7 +308,7 @@ impl Saver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ndms::bus::tests::{listen, send_saved, sock_path, unlisten};
+    use crate::ndms::bus::tests::{hang_up, listen, send_saved, sock_path, unlisten};
     use crate::testutil::TmpDir;
     use crate::ndms::bus::{self, BusState};
     use crate::ndms::transport::tests::{read_req, resp};
@@ -566,7 +566,7 @@ mod tests {
         let post = within(f.posts.recv()).await.unwrap();
         tokio::time::sleep(Duration::from_secs(3)).await;
         unlisten(&b.path, b.listener).await;
-        drop(b.conn);
+        hang_up(b.conn).await;
         within(b.bus.state().wait_for(|s| *s == BusState::Down)).await.unwrap();
         let end = status(&mut st, idle).await;
         assert_eq!(end - post, SAVE_FALLBACK);

@@ -736,7 +736,12 @@ pub(in crate::ndms) mod tests {
 
     #[tokio::test]
     async fn rci_connect_refused_is_connect_error() {
-        let addr = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        // Порт держит сокет без listen: connect получает RST, а ядро не отдаст порт
+        // фейку параллельного теста. Освобождённый порт (bind → drop) отдать могло — запрос
+        // тогда уходил в чужой фейк.
+        let sock = tokio::net::TcpSocket::new_v4().unwrap();
+        sock.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = sock.local_addr().unwrap();
         let e = spawn(cfg(addr)).get("show/version/").await.unwrap_err();
         assert!(matches!(e, RciError::Connect { .. }), "{e:?}");
         assert!(e.to_string().contains(&addr.to_string()), "{e}");

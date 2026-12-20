@@ -405,6 +405,15 @@ pub(in crate::ndms) mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    /// Обрыв со стороны ndm. Через `shutdown`, а не `drop`: close() снимает сокет, только
+    /// когда закрыта последняя копия fd, а копии всех fd процесса держит любой дочерний
+    /// процесс, порождённый параллельным тестом, — до своего exec. EOF тогда приходит
+    /// позже, и время на паузе успевает уйти к границе `within`. `shutdown` действует на
+    /// сам сокет: читатель видит EOF сразу.
+    pub(in crate::ndms) async fn hang_up(mut c: UnixStream) {
+        c.shutdown().await.unwrap();
+    }
+
     pub(in crate::ndms) async fn send_saved(c: &mut UnixStream, raise: &str) {
         let mut d = Vec::new();
         saved_doc(&mut d, raise);
@@ -471,7 +480,7 @@ pub(in crate::ndms) mod tests {
         send_saved(&mut c1, "1").await;
         assert_eq!(within(sub.recv()).await.unwrap(), SavedEvent { raise_time: 1.0 });
         let t0 = Instant::now();
-        drop(c1);
+        hang_up(c1).await;
         let mut c2 = within(acc.recv()).await.unwrap();
         // Время на паузе двигается только к сроку таймера: пауза перед попыткой сдвинула бы его.
         assert_eq!(t0.elapsed(), Duration::ZERO);
@@ -494,7 +503,7 @@ pub(in crate::ndms) mod tests {
         send_saved(&mut c1, "1").await;
         within(sub.recv()).await.unwrap();
         unlisten(&path, l).await;
-        drop(c1);
+        hang_up(c1).await;
         wait(&bus, BusState::Down).await;
         let (mut acc2, l2) = listen(&path);
         tokio::time::sleep(Duration::from_secs(600)).await;
@@ -523,7 +532,7 @@ pub(in crate::ndms) mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(acc.try_recv().is_err(), "reconnect при Up подключился заново");
         unlisten(&path, l).await;
-        drop(c);
+        hang_up(c).await;
         wait(&bus, BusState::Down).await;
         // Подключение к удалённому файлу отказывает сразу: проверяется только «не дольше
         // срока», ветка таймаута подключения (сокет есть, но не принимает) здесь не задета.
@@ -558,8 +567,8 @@ pub(in crate::ndms) mod tests {
         let mut c1 = within(acc.recv()).await.unwrap();
         send_saved(&mut c1, "1").await;
         within(sub.recv()).await.unwrap();
-        drop(c1);
-        drop(within(acc.recv()).await.unwrap());
+        hang_up(c1).await;
+        hang_up(within(acc.recv()).await.unwrap()).await;
         wait(&bus, BusState::Down).await;
         tokio::time::sleep(Duration::from_secs(600)).await;
         assert!(acc.try_recv().is_err(), "переподключение без документа");
