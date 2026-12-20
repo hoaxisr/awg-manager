@@ -76,6 +76,8 @@ fn serve_refuses_foreign_schema() {
     let (err, core) = refused("schema", br#"{"schema": 99}"#);
     assert!(err.contains(&core.display().to_string()), "{err}");
     assert!(err.contains("schema 99, ожидалась schema 1"), "{err}");
+    // Отказ serve — строка журнала с уровнем, как остальные строки ядра.
+    assert!(err.starts_with("E "), "{err}");
 }
 
 #[test]
@@ -107,4 +109,13 @@ fn serve_fails_on_busy_port() {
     let mut err = String::new();
     std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
     assert!(err.contains(&addr), "{err}");
+    assert!(err.starts_with("E "), "{err}");
+}
+
+// Текст usage — не строка журнала: без уровня.
+#[test]
+fn serve_bad_args_prints_bare_usage() {
+    let o = Command::new(env!("CARGO_BIN_EXE_awgm-core")).args(["serve"]).output().unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).starts_with("usage: "), "{o:?}");
 }

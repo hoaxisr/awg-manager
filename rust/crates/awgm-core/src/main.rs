@@ -62,11 +62,19 @@ fn main() -> ExitCode {
             Ok(())
         }
         ["serve", rest @ ..] => match parse_serve(rest) {
-            Some(a) => tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("tokio runtime")
-                .block_on(serve(a)),
+            Some(a) => {
+                let r = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("tokio runtime")
+                    .block_on(serve(a));
+                // Отказ serve — строка журнала ядра с уровнем; usage и вывод CLI — без него.
+                if let Err(e) = r {
+                    log::error(e);
+                    return ExitCode::FAILURE;
+                }
+                Ok(())
+            }
             None => Err(USAGE.to_owned()),
         },
         ["ndms", rest @ ..] => cli::run(rest),
@@ -75,7 +83,7 @@ fn main() -> ExitCode {
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            // stderr — журнал ядра (пока нет своего): init-скрипт направляет его в файл/syslog.
+            // Текст usage и отказы CLI стенда — как есть, без уровня журнала.
             eprintln!("{e}");
             ExitCode::FAILURE
         }
