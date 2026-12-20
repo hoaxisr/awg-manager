@@ -316,6 +316,17 @@ describe('WgServerEditor: managed', () => {
 });
 
 describe('WgServerEditor: создание', () => {
+	// Пустое место под спиннер слева от переключателя сдвигало строку
+	// «Генерировать ASC-параметры» вправо от полей (стенд).
+	it('переключатели вровень с полями: без места под спиннер', async () => {
+		mount({ serverId: null, supportsAwg31: true });
+		const gen = screen.getByLabelText<HTMLInputElement>(m.servers_create_gen_asc());
+		if (!gen.checked) await fireEvent.click(gen);
+		expect(screen.getByLabelText(m.servers_create_awg31())).toBeTruthy();
+		expect(document.querySelectorAll('.toggle-group')).toHaveLength(3);
+		expect(document.querySelector('.toggle-spinner-slot')).toBeNull();
+	});
+
 	it('MTU вне диапазона — сервер не создаётся', async () => {
 		mount({ serverId: null });
 		await waitFor(() =>
@@ -402,6 +413,14 @@ describe('WgServerEditor: создание', () => {
 });
 
 describe('WgServerEditor: системный', () => {
+	it('переключатели NAT и правил вровень с полями: без места под спиннер', () => {
+		setStore(snapshot({ servers: [system()] }));
+		mount({ kind: 'system', serverId: 'Wireguard0' });
+		expect(screen.getByLabelText(m.servers_wg_nat_label())).toBeTruthy();
+		expect(screen.getByLabelText(m.servers_wg_ingress_label())).toBeTruthy();
+		expect(document.querySelector('.toggle-spinner-slot')).toBeNull();
+	});
+
 	it('NAT и политика заблокированы, пока не прочитаны', () => {
 		setStore(snapshot({ servers: [system({ natModeKnown: false, policyKnown: false })] }));
 		mount({ kind: 'system', serverId: 'Wireguard0' });

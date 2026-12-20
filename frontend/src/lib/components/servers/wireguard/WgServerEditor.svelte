@@ -365,6 +365,7 @@
 	{#if creating}
 		<Toggle
 			label={m.servers_create_gen_asc()}
+			spinner="none"
 			help={m.servers_create_asc_hint()}
 			checked={draft.generateAsc}
 			onchange={(v) => (draft.generateAsc = v)}
@@ -373,6 +374,7 @@
 		{#if draft.generateAsc}
 			<Toggle
 				label={m.servers_create_awg31()}
+				spinner="none"
 				hint={supportsAwg31 ? m.servers_create_awg31_hint() : m.servers_create_awg31_unsupported()}
 				checked={draft.awg31}
 				disabled={!supportsAwg31}
@@ -424,6 +426,7 @@
 	{:else}
 		<Toggle
 			label={m.servers_wg_nat_label()}
+			spinner="none"
 			help={natOn ? m.servers_card_nat_on_desc() : m.servers_card_nat_off_desc()}
 			checked={natOn}
 			disabled={!natOpen}
@@ -453,6 +456,7 @@
 	{:else}
 		<Toggle
 			label={m.servers_wg_ingress_label()}
+			spinner="none"
 			help={m.servers_card_ingress_desc()}
 			hint={ingressOpen ? '' : m.servers_wg_ingress_unread()}
 			checked={draft.ingress}
