@@ -44,7 +44,12 @@ pub async fn resolve_endpoint(dns: &dyn Resolve, endpoint: &str) -> Result<Socke
     let bad = || format!("{endpoint}: не host:port");
     let (host, port) = endpoint.rsplit_once(':').ok_or_else(bad)?;
     let port: u16 = port.parse().map_err(|_| bad())?;
-    let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    let host = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(h) => h,
+        // IPv6 без скобок с портом (`2001:db8::1:51820`) неоднозначен: где кончается адрес.
+        None if host.contains(':') => return Err(bad()),
+        None => host,
+    };
     if host.is_empty() {
         return Err(bad());
     }
@@ -61,6 +66,10 @@ pub enum RouteError {
     /// Путь до endpoint ведёт в сам туннель: маршрут дал бы петлю.
     #[error("маршрут до endpoint ведёт в туннель {dev}")]
     Loop { dev: String },
+    /// Тот же адрес уже ведёт другой туннель в другое устройство: `replace` перезаписал
+    /// бы его строку (ключ main — префикс и метрика).
+    #[error("{ip}: маршрут до endpoint уже ведёт в {dev}")]
+    Conflict { ip: IpAddr, dev: String },
     #[error("{0}: недопустимый адрес endpoint")]
     BadTarget(IpAddr),
     /// Ответ `ip route get` без `dev`.
@@ -71,6 +80,8 @@ pub enum RouteError {
 }
 
 /// Маршрут до endpoint через WAN (B16): путь — `ip route get` с источником WAN (F612).
+/// `others` — маршруты других туннелей (без своего): тот же адрес в то же устройство —
+/// строка общая (F130), в другое — `Conflict` без команд.
 pub async fn set(
     run: &dyn Runner,
     ip: IpAddr,
@@ -78,8 +89,10 @@ pub async fn set(
     wan_dev: &str,
     src: Option<IpAddr>,
     tunnel_dev: &str,
+    others: &[&EndpointRoute],
 ) -> Result<EndpointRoute, RouteError> {
     check_target(ip)?;
+    check_shared(ip, wan_dev, others)?;
     let mut get = vec!["route".to_owned(), "get".to_owned(), ip.to_string()];
     if let Some(src) = src {
         get.extend(["from".to_owned(), src.to_string()]);
@@ -104,16 +117,25 @@ pub async fn set(
 
 /// Маршрут до endpoint в интерфейс родителя (B18) и страховочный `unreachable`: лёг
 /// родитель — пакеты к endpoint не уходят мимо него в main.
-pub async fn set_via_parent(run: &dyn Runner, ip: IpAddr, parent_dev: &str) -> Result<EndpointRoute, RouteError> {
-    // Проверка адреса — как у `set`: маршрут на loopback/link-local ломает роутер и здесь.
+/// `others` — как у `set`.
+pub async fn set_via_parent(
+    run: &dyn Runner,
+    ip: IpAddr,
+    parent_dev: &str,
+    others: &[&EndpointRoute],
+) -> Result<EndpointRoute, RouteError> {
+    // Проверки — как у `set`: маршрут на loopback/link-local ломает роутер и здесь, чужая
+    // строка того же адреса перезаписалась бы и здесь.
     check_target(ip)?;
+    check_shared(ip, parent_dev, others)?;
     run.run(&ip_cmd(ip, args(&["route", "replace", &host(ip), "dev", parent_dev]))).await?;
     run.run(&ip_cmd(ip, args(&["route", "replace", "unreachable", &host(ip), "metric", GUARD_METRIC]))).await?;
     Ok(EndpointRoute { ip, dev: parent_dev.to_owned(), wan: None, guard: true })
 }
 
 /// Снимает свою строку (B17). Тот же адрес держит другой туннель — строка общая и
-/// остаётся (F130).
+/// остаётся (F130). `others` — маршруты других туннелей; свой маршрут туда класть нельзя:
+/// он «держал бы» сам себя, и строка не снялась бы никогда.
 pub async fn unset(run: &dyn Runner, r: &EndpointRoute, others: &[&EndpointRoute]) -> Result<(), RouteError> {
     let shared: Vec<&&EndpointRoute> = others.iter().filter(|o| o.ip == r.ip).collect();
     if !shared.is_empty() {
@@ -140,13 +162,23 @@ async fn del(run: &dyn Runner, ip: IpAddr, a: Vec<String>) -> Result<(), RouteEr
     }
 }
 
-/// F227/F230: маршрут на такой адрес ломает роутер или не имеет смысла.
+fn check_shared(ip: IpAddr, dev: &str, others: &[&EndpointRoute]) -> Result<(), RouteError> {
+    match others.iter().find(|o| o.ip == ip && o.dev != dev) {
+        Some(o) => Err(RouteError::Conflict { ip, dev: o.dev.clone() }),
+        None => Ok(()),
+    }
+}
+
+/// F227/F230: маршрут на такой адрес ломает роутер или не имеет смысла. Набор — как Go
+/// `netutil.SkipHostRoute`: loopback, link-local unicast и multicast, unspecified.
 fn check_target(ip: IpAddr) -> Result<(), RouteError> {
     let bad = ip.is_loopback()
         || ip.is_unspecified()
         || match ip {
-            IpAddr::V4(v4) => v4.is_link_local(),
-            IpAddr::V6(v6) => v6.is_unicast_link_local(),
+            // 224.0.0.0/24 — link-local multicast (Go `IsLinkLocalMulticast`).
+            IpAddr::V4(v4) => v4.is_link_local() || v4.octets()[..3] == [224, 0, 0],
+            // ffX2::/16 — multicast с областью link-local, флаги X любые (как Go).
+            IpAddr::V6(v6) => v6.is_unicast_link_local() || v6.segments()[0] & 0xff0f == 0xff02,
         };
     if bad { Err(RouteError::BadTarget(ip)) } else { Ok(()) }
 }
@@ -210,7 +242,7 @@ mod tests {
     async fn tunnels_b16_route_argv_exact() {
         let rec = Recorder::default();
         rec.rule("route get", Reply::Ok("203.0.113.5 via 10.0.0.1 dev ppp0 src 10.0.0.2 uid 0 \n    cache \n"));
-        let r = set(&rec, ip("203.0.113.5"), "PPPoE0", "ppp0", Some(ip("10.0.0.2")), "opkgtun3").await.unwrap();
+        let r = set(&rec, ip("203.0.113.5"), "PPPoE0", "ppp0", Some(ip("10.0.0.2")), "opkgtun3", &[]).await.unwrap();
         assert_eq!(
             rec.lines(),
             [
@@ -223,7 +255,7 @@ mod tests {
         // Точка-точка: без `via`. IPv6: `-6` и `/128`. Без источника — без `from`.
         let rec = Recorder::default();
         rec.rule("route get", Reply::Ok("2001:db8::5 from :: dev ppp0 proto kernel src 2001:db8::2 metric 256 pref medium"));
-        set(&rec, ip("2001:db8::5"), "PPPoE0", "ppp0", None, "opkgtun3").await.unwrap();
+        set(&rec, ip("2001:db8::5"), "PPPoE0", "ppp0", None, "opkgtun3", &[]).await.unwrap();
         assert_eq!(
             rec.lines(),
             ["/opt/sbin/ip -6 route get 2001:db8::5 oif ppp0", "/opt/sbin/ip -6 route replace 2001:db8::5/128 dev ppp0"]
@@ -233,14 +265,14 @@ mod tests {
         for out in ["", "garbage", "203.0.113.5 via 10.0.0.1 dev"] {
             let rec = Recorder::default();
             rec.rule("route get", Reply::Ok(out));
-            let e = set(&rec, ip("203.0.113.5"), "PPPoE0", "ppp0", None, "opkgtun3").await.unwrap_err();
+            let e = set(&rec, ip("203.0.113.5"), "PPPoE0", "ppp0", None, "opkgtun3", &[]).await.unwrap_err();
             assert!(matches!(e, RouteError::NoGateway(_)), "{out:?}: {e:?}");
             assert_eq!(rec.lines().len(), 1, "{out:?}");
         }
         // Отказ `route get` — Exec, replace нет.
         let rec = Recorder::default();
         rec.rule("route get", Reply::Fail);
-        let e = set(&rec, ip("203.0.113.5"), "PPPoE0", "ppp0", None, "opkgtun3").await.unwrap_err();
+        let e = set(&rec, ip("203.0.113.5"), "PPPoE0", "ppp0", None, "opkgtun3", &[]).await.unwrap_err();
         assert!(matches!(e, RouteError::Exec(_)), "{e:?}");
         assert_eq!(rec.lines().len(), 1);
     }
@@ -250,7 +282,7 @@ mod tests {
     async fn tunnels_b16_route_into_tunnel_is_loop() {
         let rec = Recorder::default();
         rec.rule("route get", Reply::Ok("203.0.113.5 dev opkgtun3 src 10.8.0.2"));
-        let e = set(&rec, ip("203.0.113.5"), "PPPoE0", "ppp0", None, "opkgtun3").await.unwrap_err();
+        let e = set(&rec, ip("203.0.113.5"), "PPPoE0", "ppp0", None, "opkgtun3", &[]).await.unwrap_err();
         assert!(matches!(&e, RouteError::Loop { dev } if dev == "opkgtun3"), "{e:?}");
         assert!(!rec.lines().iter().any(|l| l.contains("replace")), "{:?}", rec.lines());
     }
@@ -258,11 +290,11 @@ mod tests {
     // Мутация: без `check_target` / без link-local → команды есть, красный.
     #[tokio::test]
     async fn tunnels_b16_bad_targets_run_nothing() {
-        for t in ["127.0.0.1", "169.254.1.1", "0.0.0.0", "fe80::1", "::", "::1"] {
+        for t in ["127.0.0.1", "169.254.1.1", "0.0.0.0", "fe80::1", "::", "::1", "224.0.0.251", "ff02::1", "ff12::1"] {
             let rec = Recorder::default();
-            let e = set(&rec, ip(t), "PPPoE0", "ppp0", None, "opkgtun3").await.unwrap_err();
+            let e = set(&rec, ip(t), "PPPoE0", "ppp0", None, "opkgtun3", &[]).await.unwrap_err();
             assert!(matches!(e, RouteError::BadTarget(a) if a == ip(t)), "{t}: {e:?}");
-            let e = set_via_parent(&rec, ip(t), "opkgtun1").await.unwrap_err();
+            let e = set_via_parent(&rec, ip(t), "opkgtun1", &[]).await.unwrap_err();
             assert!(matches!(e, RouteError::BadTarget(_)), "{t}: {e:?}");
             assert!(rec.lines().is_empty(), "{t}: {:?}", rec.lines());
         }
@@ -301,15 +333,33 @@ mod tests {
         let unrelated = wan_route("203.0.113.9");
         unset(&rec, &wan_route("203.0.113.5"), &[&unrelated, &other]).await.unwrap();
         assert!(rec.lines().is_empty(), "{:?}", rec.lines());
+        // Постановка: тот же адрес в то же устройство — общая строка, ставится.
+        let put = Recorder::default();
+        put.rule("route get", Reply::Ok("203.0.113.5 via 10.0.0.1 dev ppp0"));
+        set(&put, ip("203.0.113.5"), "PPPoE0", "ppp0", None, "opkgtun3", &[&other]).await.unwrap();
+        assert_eq!(put.lines().len(), 2);
         // Чужой адрес в `others` — своя строка снимается.
         unset(&rec, &wan_route("203.0.113.5"), &[&unrelated]).await.unwrap();
         assert_eq!(rec.lines().len(), 1);
     }
 
+    // Мутация: без `check_shared` → команды есть, красный.
+    #[tokio::test]
+    async fn tunnels_b16_shared_ip_other_dev_is_conflict() {
+        let other = wan_route("203.0.113.5");
+        let rec = Recorder::default();
+        rec.rule("route get", Reply::Ok("203.0.113.5 via 10.0.0.1 dev eth3"));
+        let e = set(&rec, ip("203.0.113.5"), "ISP", "eth3", None, "opkgtun3", &[&other]).await.unwrap_err();
+        assert!(matches!(&e, RouteError::Conflict { dev, .. } if dev == "ppp0"), "{e:?}");
+        let e = set_via_parent(&rec, ip("203.0.113.5"), "opkgtun1", &[&other]).await.unwrap_err();
+        assert!(matches!(e, RouteError::Conflict { .. }), "{e:?}");
+        assert!(rec.lines().is_empty(), "{:?}", rec.lines());
+    }
+
     #[tokio::test]
     async fn tunnels_b18_parent_route_with_unreachable_guard() {
         let rec = Recorder::default();
-        let r = set_via_parent(&rec, ip("203.0.113.5"), "opkgtun1").await.unwrap();
+        let r = set_via_parent(&rec, ip("203.0.113.5"), "opkgtun1", &[]).await.unwrap();
         assert_eq!(r, EndpointRoute { ip: ip("203.0.113.5"), dev: "opkgtun1".into(), wan: None, guard: true });
         assert_eq!(
             rec.lines(),
@@ -356,7 +406,8 @@ mod tests {
         }
         // Усечённый и мусорный ввод — отказ без DNS.
         let before = dns.calls();
-        for ep in ["", "vpn.example", "vpn.example:", ":51820", "vpn.example:99999", "[]:1", "vpn.example:x"] {
+        let bad = ["", "vpn.example", "vpn.example:", ":51820", "vpn.example:99999", "[]:1", "vpn.example:x", "2001:db8::1:51820"];
+        for ep in bad {
             assert!(resolve_endpoint(&dns, ep).await.is_err(), "{ep:?}");
         }
         assert_eq!(dns.calls(), before);

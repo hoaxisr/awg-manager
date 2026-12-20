@@ -146,7 +146,29 @@ mod tests {
         assert_eq!(free_opkgtun(&m, &d.tunnels, &|d| d == "opkgtun2").as_deref(), Some("OpkgTun3"));
     }
 
-    const NAMES: [&str; 4] = ["OpkgTun", "opkgtun", "Wireguard", "nwg"];
+    const NAMES: [&str; 7] = ["OpkgTun", "opkgtun", "Wireguard", "nwg", "wg", "awg", "t2s"];
+
+    /// Р17: единственное исключение — тело `fn vpn_by_kernel_name` в `tunnel/wan.rs`.
+    /// Вырезается ровно оно (до парной скобки), остальной файл проверяется.
+    const R17_FILE: &str = "tunnel/wan.rs";
+    const R17_FN: &str = "fn vpn_by_kernel_name(";
+
+    fn without_r17_fn(code: &str) -> String {
+        let Some(at) = code.find(R17_FN) else { return code.to_owned() };
+        let Some(open) = code[at..].find('{').map(|i| at + i) else { return code.to_owned() };
+        let mut depth = 0;
+        for (i, c) in code[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => continue,
+            }
+            if depth == 0 {
+                return format!("{}{}", &code[..at], &code[open + i + 1..]);
+            }
+        }
+        code.to_owned()
+    }
 
     /// Сборка имени форматированием (`OpkgTun{…}`) и разбор строкой
     /// (`strip_prefix("OpkgTun…`, …). Сравнение `type == "Wireguard"` — не разбор.
@@ -178,11 +200,16 @@ mod tests {
         assert!(!name_violations(r#"id.strip_prefix( "Wireguard")"#).is_empty());
         assert!(!name_violations(r#"d.starts_with("nwg")"#).is_empty());
         assert!(name_violations(r#"if t == "Wireguard" { x.starts_with("Proxy") }"#).is_empty());
+        // Исключение Р17: литерал внутри `vpn_by_kernel_name` пропущен, снаружи — пойман.
+        let r17 = r#"fn vpn_by_kernel_name(n: &str) -> bool { if n.is_empty() { return false } n.starts_with("wg") }
+            fn other(n: &str) -> bool { n.starts_with("awg") }"#;
+        assert_eq!(name_violations(&without_r17_fn(r17)), [r#"starts_with("awg"#]);
         let mut bad = Vec::new();
         for (rel, code) in prod_sources() {
             if rel == "tunnel/link.rs" {
                 continue;
             }
+            let code = if rel == R17_FILE { without_r17_fn(&code) } else { code };
             for v in name_violations(&code) {
                 bad.push(format!("{rel}: {v}"));
             }
