@@ -169,6 +169,11 @@ impl State {
     }
 
     fn hook(&mut self, h: Hook) {
+        // Список в воздухе мог быть снят до события хука и при применении затрёт правку
+        // старыми данными: следующий snapshot спросит ещё один список (по причине, не по таймеру).
+        if self.flying.is_some() {
+            self.mark_dirty();
+        }
         match h.kind {
             // Существование правит только список: запись кладёт и убирает только он.
             HookKind::IfCreated | HookKind::IfDestroyed => self.mark_dirty(),
@@ -679,6 +684,27 @@ mod tests {
         ifs.apply(layer("Wireguard3", "link", "running"));
         assert!(ifs.snapshot(Duration::MAX).await.unwrap()["Wireguard3"].link_up);
         assert_eq!(f.gets(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_b14_hook_during_list_marks_dirty() {
+        let f = fake(one_iface()).await;
+        let d = TmpDir::new("ifaces");
+        let ifs = f.ifaces(&d);
+        f.hold.send_replace(true);
+        let first = tokio::spawn({
+            let ifs = ifs.clone();
+            async move { ifs.snapshot(Duration::MAX).await }
+        });
+        let mut gets = f.gets.clone();
+        tokio::time::timeout(Duration::from_secs(10), gets.wait_for(|n| *n == 1)).await.expect("список не начат").unwrap();
+        ifs.apply(layer("Wireguard3", "link", "running"));
+        f.hold.send_replace(false);
+        first.await.unwrap().unwrap();
+        ifs.snapshot(Duration::MAX).await.unwrap();
+        assert_eq!(f.gets(), 2, "хук во время списка — ещё один список");
+        ifs.snapshot(Duration::MAX).await.unwrap();
+        assert_eq!(f.gets(), 2, "ровно один");
     }
 
     #[test]
