@@ -181,7 +181,10 @@
 							<td class="col-text" class:col-phone={col.phone}>{glueUnits(cell ?? '')}</td>
 						{/if}
 					{:else if col.id === 'traffic'}
-						<td class="col-traffic row-line2">{glueUnits(row.traffic ?? '')}</td>
+						<!-- Каждое значение — неразрывно: иначе «бит/с» рвётся после «/». -->
+						<td class="col-traffic row-line2">
+							{#each glueUnits(row.traffic ?? '').split(' ') as part, i (i)}{#if i}{' '}{/if}<span class="rate-part">{part}</span>{/each}
+						</td>
 					{/if}
 				{/each}
 				<td class="col-menu">
@@ -313,6 +316,10 @@
 		vertical-align: middle;
 	}
 
+	.rate-part {
+		white-space: nowrap;
+	}
+
 	.activity {
 		display: inline-block;
 		width: 8px;
@@ -436,7 +443,7 @@
 
 		tbody tr .col-traffic {
 			grid-area: traffic;
-			/* Значения склеены glueUnits — перенос только между ↓ и ↑. */
+			/* Значения неразрывны (.rate-part) — перенос только между ↓ и ↑. */
 			font-size: 12px;
 			color: var(--color-text-muted);
 		}

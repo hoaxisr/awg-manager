@@ -60,7 +60,7 @@ describe('TunnelTable', () => {
 		expect(screen.getByText('AmneziaWG 2.0')).toBeTruthy();
 		expect(screen.getByText('nl.example:51820')).toBeTruthy();
 		expect(screen.getByText('Подключён')).toBeTruthy();
-		expect(screen.getByText('↓ 12 Мбит/с ↑ 1 Мбит/с')).toBeTruthy();
+		expect(document.querySelector('td.col-traffic')!.textContent).toBe('↓\u00a012\u00a0Мбит/с ↑\u00a01\u00a0Мбит/с');
 	});
 
 	it('переключатель вызывает onchange и уважает disabled', async () => {
@@ -133,6 +133,16 @@ describe('TunnelTable', () => {
 		expect(l1.join(' ')).toContain('Подключён');
 		expect(l2.join(' ')).toContain('AmneziaWG 2.0');
 		expect(l2.join(' ').replace(/\u00a0/g, ' ')).toContain('↓ 12 Мбит/с');
+	});
+
+	// Стенд 390 px: «↓ 0 бит/с ↑ 0 бит/с» рвалось внутри значения («бит/» | «с»):
+	// перенос возможен только между значениями.
+	it('скорость: каждое значение не рвётся, перенос только между ↓ и ↑', () => {
+		mount([row({ traffic: '↓ 0 бит/с ↑ 0 бит/с' })]);
+		const parts = [...document.querySelectorAll('td.col-traffic .rate-part')];
+		expect(parts.map((p) => p.textContent)).toEqual(['↓\u00a00\u00a0бит/с', '↑\u00a00\u00a0бит/с']);
+		expect(ruleFor(tableSource, '.rate-part', parts[0])).toMatch(/white-space:\s*nowrap/);
+		expect(document.querySelector('td.col-traffic')!.textContent).toBe('↓\u00a00\u00a0бит/с ↑\u00a00\u00a0бит/с');
 	});
 
 	it('клик по заголовку с sortKey вызывает onsort(sortKey)', async () => {
