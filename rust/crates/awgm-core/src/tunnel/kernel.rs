@@ -807,7 +807,7 @@ pub(super) fn v4(prefix: &str) -> Option<(Ipv4Addr, Ipv4Addr)> {
     Some((a, Ipv4Addr::from(mask)))
 }
 
-fn has_v6(t: &Tunnel) -> bool {
+pub(super) fn has_v6(t: &Tunnel) -> bool {
     t.interface().addresses.iter().any(|a| a.split_once('/').is_some_and(|(a, _)| a.parse::<std::net::Ipv6Addr>().is_ok()))
 }
 

@@ -286,7 +286,7 @@ fn addresses(own: &OwnedIface, t: &Tunnel) -> Vec<Value> {
 }
 
 /// IPv6-endpoint — в ядро по имени `nwgN` (B12): NDMS его не принимает.
-async fn wg_endpoint(op: &Op<'_>, k: &str, key: &str, ep: SocketAddr) -> Result<(), Reason> {
+pub(super) async fn wg_endpoint(op: &Op<'_>, k: &str, key: &str, ep: SocketAddr) -> Result<(), Reason> {
     let cmd = Cmd { program: WG, args: ["set", k, "peer", key, "endpoint", &ep.to_string()].map(str::to_owned).to_vec(), stdin: None };
     op.run(&cmd).await.map(drop).map_err(kernel::kernel)
 }
