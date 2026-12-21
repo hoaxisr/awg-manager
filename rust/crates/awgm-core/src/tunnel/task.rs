@@ -550,10 +550,32 @@ impl Task {
             // nativewg: запись и есть конфигурация — принимать нечего.
             Event::Boot if kernel => self.start(t, map, DevKind::Amneziawg, true, false, false).await,
             // DDNS мог смениться, пока ядро не работало: один перерезолв (финальное ревью).
-            Event::Boot => self.reresolve(t, map).await,
+            // Активный WAN nativewg ядру после рестарта неизвестен — текущий выбор, иначе
+            // failback (I4) не с чем сравнить (ре-ревью).
+            Event::Boot => {
+                let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
+                self.mem.send_if_modified(|m| {
+                    let fill = m.active_wan.is_none() && picked.is_some();
+                    if fill {
+                        m.active_wan = picked;
+                    }
+                    fill
+                });
+                self.reresolve(t, map).await
+            }
             Event::Wan(WanChange::Down(id)) if kernel => self.wan_down(id, t, map).await,
-            // Q8, Р6: перерезолв по смене WAN.
-            Event::Wan(WanChange::Up(_) | WanChange::Addr(_)) => self.reresolve(t, map).await,
+            // Q8, Р6: перерезолв по смене WAN; kernel — только авто-режим или привязка к этому
+            // WAN (ре-ревью: маршрут туннеля на другом WAN событие не касается).
+            Event::Wan(WanChange::Up(id) | WanChange::Addr(id)) => {
+                let ours = match t.wan() {
+                    WanRef::Auto => true,
+                    WanRef::Iface(w) => w == id,
+                    WanRef::Tunnel(_) => false,
+                };
+                if !kernel || ours {
+                    self.reresolve(t, map).await
+                }
+            }
             // B18, F806: маршрут ребёнка — в поднявшегося родителя.
             Event::ParentUp if kernel && matches!(t.wan(), WanRef::Tunnel(_)) => match self.endpoint(t).await {
                 Ok(ep) => self.retarget(t, map, ep, true).await,
@@ -3542,6 +3564,48 @@ mod tests {
             assert_eq!(x.posts().iter().any(|p| p.to_string().contains("192.0.2.1:51820")), moved, "{:?}", x.posts());
             assert_eq!(x.ups(), Vec::<bool>::new());
             assert_eq!(x.reason(), None);
+        }
+    }
+
+    // Ре-ревью: nativewg после рестарта ядра — активный WAN из текущего выбора, failback
+    // работает. Мутация: `Boot` без заполнения → активный неизвестен, `connect` нет, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_boot_native_fills_active_wan_failback_works() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        let ep = "192.0.2.1:51820".parse().unwrap();
+        x.wg.set("nwg2", vec![PeerStat { public_key: PEER_KEY, endpoint: Some(ep), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+        x.isp2(false);
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        assert_eq!(x.mem().active_wan.as_deref(), Some("ISP2"));
+        assert!(x.posts().is_empty(), "{:?}", x.posts());
+        let mut map = map_from_fixture(KN1810);
+        let mut i = map["PPPoE0"].clone();
+        i.id = "ISP2".into();
+        map.insert("ISP2".into(), i);
+        map.get_mut("PPPoE0").unwrap().priority = 10;
+        let ch = x.wan.lock().unwrap().update(&map, &BTreeSet::new(), &|_| Some("eth3".into()));
+        assert_eq!(ch, [WanChange::Up("PPPoE0".into())]);
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert_eq!(x.mem().active_wan.as_deref(), Some("PPPoE0"));
+        assert!(x.posts().iter().any(|p| p.to_string().contains("\"connect\":true")), "{:?}", x.posts());
+    }
+
+    // Ре-ревью: kernel, привязанный к другому WAN, на `Wan(Up|Addr)` чужого WAN не трогается;
+    // привязанный к этому — маршрут заново. Мутация: перерезолв на любой WAN → команды, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_kernel_reresolve_only_own_or_auto_wan() {
+        for (bound, touched) in [("ISP2", false), ("PPPoE0", true)] {
+            let mut x = fx(Be::K, "disabled", None, |c| c.wan = WanRef::Iface(bound.into())).await;
+            x.isp2(true);
+            x.converge().await;
+            x.f.clear();
+            x.lines_from = x.rec.lines().len();
+            x.ev(Event::Wan(WanChange::Addr("PPPoE0".into())));
+            x.sync().await;
+            assert_eq!(has(&x.lines(), "route replace"), touched, "{bound}: {:?}", x.lines());
         }
     }
 
