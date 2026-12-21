@@ -17,6 +17,7 @@ use super::link;
 use super::native;
 use super::observe::{Mem, admin_up};
 use super::own::{self, Claim};
+use super::conf;
 use super::reason::Reason;
 use super::record::{self, Backend, Tunnel, TunnelId, WanRef};
 use super::route;
@@ -105,7 +106,7 @@ pub(in crate::tunnel) fn spawn(
 ) -> TaskHandle {
     let (events, rx) = mpsc::unbounded_channel();
     let (mem_tx, mem) = watch::channel(Mem::default());
-    let task = Task { id, w, wan, notify, mem: mem_tx, window: Window::default(), settle_at: None, on_cmd: None, rev: 0, pending: None };
+    let task = Task { id, w, wan, notify, mem: mem_tx, window: Window::default(), settle_at: None, on_cmd: None, rev: 0 };
     tokio::spawn(task.run(rx));
     TaskHandle { events, mem }
 }
@@ -126,9 +127,6 @@ struct Task {
     /// `intent_rev` записи на момент последнего факта, решающего о выключении не нами
     /// (шаг с командами, встречный хук строк 6–7): запись намерения — только при нём (I3).
     rev: u64,
-    /// Правка не применилась: хранилище держит новую запись, NDMS — эту. Повтор — по
-    /// событию таблицы причин (причина видна в состоянии), различия — от неё (CARRY 11/12).
-    pending: Option<Box<Tunnel>>,
 }
 
 /// Куда ведёт маршрут до endpoint: WAN (у kernel — его устройство и адрес) или родитель.
@@ -299,31 +297,34 @@ impl Task {
     async fn step(&mut self, ev: &Event, t: &Tunnel) {
         let reason = self.mem.borrow().reason.clone();
         let retry = reason.as_ref().is_some_and(|r| r.retry_on(ev, self.busy()));
-        // Правка (Р14) и повтор неприменённой: NDMS держит `pending` — различия от неё.
-        let was_pending = self.pending.is_some();
-        let old = match ev {
-            Event::Edited(old) => Some(self.pending.take().unwrap_or_else(|| old.clone())),
-            _ if retry => self.pending.take(),
-            _ => None,
-        };
-        // Неприменённая правка применилась — шаг как после правки (повод старта).
-        let mut forced = false;
-        if let Some(old) = old {
-            match self.edit(&old, t).await {
+        let kernel = t.backend() == Backend::Kernel;
+        // Неприменённая правка (`stale`, переживает рестарт): полное применение из записи —
+        // по событию таблицы причин и по поводам шага (CARRY 11/12). Это попытка: её отказ
+        // шаг не держит — «Стоп» гасит, «Старт» стартует.
+        let reapplied = t.stale()
+            && (retry || matches!(ev, Event::Enable | Event::Disable | Event::Boot | Event::Edited(_) | Event::KmodLoaded))
+            && match self.reapply(t).await {
+                Ok(()) => true,
                 Err(r) => {
-                    self.pending = Some(old);
+                    crate::log::warn(format_args!("туннель {}: запись не применена заново: {r}", self.id));
+                    self.set_reason(Some(r));
+                    false
+                }
+            };
+        // Правка (Р14) — по различиям с прежней записью, если NDMS её держит. После полного
+        // применения у kernel различия ещё нужны: перезапуск (`interface`/`peer`), WAN.
+        if let Event::Edited(old) = ev
+            && (!t.stale() || (reapplied && kernel))
+        {
+            match self.edit(old, t).await {
+                Err(r) => {
+                    self.set_stale(true).await;
                     return self.set_reason(Some(r));
                 }
                 Ok(true) => return,
-                Ok(false) if was_pending => {
-                    self.set_reason(None);
-                    forced = true;
-                }
                 Ok(false) => {}
             }
         }
-        let reason = self.mem.borrow().reason.clone();
-        let retry = !forced && reason.as_ref().is_some_and(|r| r.retry_on(ev, self.busy()));
         if !t.enabled() {
             // Поднятый не нами без `Disable` не трогается (Р5). Решение «гасить ли» — внутри
             // `stop` по свежему списку (rci B8): по карте с потерянным хуком нужный стоп
@@ -345,8 +346,7 @@ impl Task {
             }
             return;
         }
-        let kernel = t.backend() == Backend::Kernel;
-        let trigger = forced
+        let trigger = reapplied
             || match &reason {
                 Some(_) => retry,
                 None => matches!(ev, Event::Enable | Event::Boot | Event::Edited(_) | Event::KmodLoaded),
@@ -372,7 +372,11 @@ impl Task {
         let dev = self.dev(t);
         let iface = t.link().and_then(|l| map.get(l.ndms()));
         let up = admin_up(t, iface, &dev);
-        // Поднят: повтор причины — старт (ревью T6), иначе — события поднятого.
+        // Поднят и запись применена заново — приём (`syncconf`; причину снимет факт старта,
+        // ревью I3); повтор причины — старт (ревью T6); иначе — события поднятого.
+        if up && reapplied {
+            return self.start(t, &map, dev, true, false, false).await;
+        }
         if up && !(trigger && reason.is_some()) {
             return self.running(ev, t, &map).await;
         }
@@ -382,7 +386,7 @@ impl Task {
         if matches!(ev, Event::Boot) && iface.is_some_and(|i| i.conf != "running") {
             crate::log::info(format_args!("туннель {}: намерение «включён», интерфейс выключен — поднимаю", self.id));
         }
-        let cold = matches!(ev, Event::Enable | Event::Edited(_) | Event::KmodLoaded) || forced;
+        let cold = matches!(ev, Event::Enable | Event::Edited(_) | Event::KmodLoaded) || reapplied;
         self.start(t, &map, dev, up, cold, matches!(ev, Event::ParentUp)).await;
     }
 
@@ -506,11 +510,38 @@ impl Task {
             Ok(ep) => ep,
             Err(e) => return crate::log::warn(format_args!("туннель {}: перерезолв endpoint: {e}", self.id)),
         };
-        // Память пуста (рестарт ядра) — у kernel адрес маршрута до endpoint.
-        let known = self.mem.borrow().endpoint.map(|e| e.ip()).or_else(|| t.endpoint_route().map(|r| r.ip));
+        // Память пуста (рестарт ядра): kernel — адрес маршрута до endpoint; nativewg — адрес
+        // пира в ядре (без DNS), он же — в память.
+        let mut known = self.mem.borrow().endpoint.map(|e| e.ip());
+        if known.is_none() {
+            known = match t.backend() {
+                Backend::Kernel => t.endpoint_route().map(|r| r.ip),
+                Backend::NativeWg => {
+                    let live = self.live_endpoint(t).await;
+                    self.mem.send_if_modified(|m| {
+                        let fill = m.endpoint.is_none() && live.is_some();
+                        if fill {
+                            m.endpoint = live;
+                        }
+                        fill
+                    });
+                    live.map(|e| e.ip())
+                }
+            };
+        }
         if known != Some(ep.ip()) {
             self.retarget(t, map, ep, false).await;
         }
+    }
+
+    /// Адрес пира записи в устройстве `nwgN`; заглушка NDMS (B12) — не адрес.
+    async fn live_endpoint(&self, t: &Tunnel) -> Option<SocketAddr> {
+        let l = t.link()?;
+        let (wg, dev) = (self.w.wg.clone(), l.kernel().to_owned());
+        let peers = tokio::task::spawn_blocking(move || wg.peers(Family::Wireguard, &dev)).await.ok()?.ok()?;
+        let key = &t.peer().public_key;
+        let ep = peers.iter().find(|p| forms::base64(&p.public_key) == *key)?.endpoint?;
+        (ep.to_string() != conf::NDMS_ENDPOINT_PLACEHOLDER).then_some(ep)
     }
 
     /// Адрес, на котором туннель работает: память шага, иначе (рестарт ядра) — резолв.
@@ -540,10 +571,20 @@ impl Task {
         };
         self.stepped(r.sent, t);
         match r.result {
-            Ok(()) => self.mem.send_modify(|m| {
-                m.endpoint = Some(ep);
-                m.active_wan = wan_id;
-            }),
+            Ok(()) => {
+                // Снимаются только причины пути (ревью I4): отказ записи ретаргет не чинит.
+                let path = matches!(
+                    self.mem.borrow().reason,
+                    Some(Reason::Kernel(_) | Reason::WanDown | Reason::ParentDown | Reason::Dns(_))
+                );
+                if path {
+                    self.set_reason(None);
+                }
+                self.mem.send_modify(|m| {
+                    m.endpoint = Some(ep);
+                    m.active_wan = wan_id;
+                });
+            }
             Err(e) => self.step_failed(Some(e), r.sent),
         }
     }
@@ -584,26 +625,54 @@ impl Task {
         }
     }
 
-    /// kernel: имя — описание; `default_route` — поставить/снять; `wan` у поднятого —
-    /// перенацеливание; `interface`/`peer` у включённого — стоп и холодный старт.
-    async fn kernel_edit(&mut self, old: &Tunnel, t: &Tunnel) -> Result<bool, Reason> {
-        let name = t.name() != old.name();
-        let dr = t.default_route() != old.default_route();
-        let wan = t.wan() != old.wan();
-        let body = t.interface() != old.interface() || t.peer() != old.peer();
-        let Some(l) = t.link() else { return Ok(false) };
-        // Отступление от брифа («при `!enabled` — только описание»): `default_route` тоже —
-        // это настройка записи, а не работы. Старт ставит маршрут по умолчанию, но не
-        // снимает: снятый у выключенного остался бы в записи и ожил бы при старте.
-        if !(name || dr || (t.enabled() && (wan || body))) {
-            return Ok(false);
+    /// Полное применение записи (`stale`): всё из хранилища, без прежней записи. Применено —
+    /// `stale` снят.
+    async fn reapply(&mut self, t: &Tunnel) -> Result<(), Reason> {
+        let r = match t.backend() {
+            // kernel: в NDMS только описание и маршрут по умолчанию; конфигурацию устройства
+            // у поднятого применит приём (`syncconf`) шага, у лежащего — старт.
+            Backend::Kernel => match t.link() {
+                None => Ok(()),
+                Some(l) => match self.kernel_own(t, l).await {
+                    Ok((own, up)) => self.kernel_record(t, &own, up, true, true).await,
+                    Err(e) => Err(e),
+                },
+            },
+            Backend::NativeWg => {
+                let r = native::reapply(&self.w, &self.id).await;
+                self.stepped(r.sent, t);
+                r.result
+            }
+        };
+        if r.is_ok() {
+            self.set_stale(false).await;
         }
-        // Ревью I4: запись доказанно наша — до любой команды; обращение к отсутствующей
-        // создало бы её (rci B8).
+        r
+    }
+
+    async fn set_stale(&self, on: bool) {
+        let id = self.id.clone();
+        if let Err(e) = self.w.store.update(move |d| record::set_stale(d, &id, on)).await {
+            crate::log::warn(format_args!("туннель {}: признак «не применено» не записан: {e}", self.id));
+        }
+    }
+
+    /// Запись kernel по `link`, доказанно наша, и поднят ли интерфейс. Ревью I4: до любой
+    /// команды; обращение к отсутствующей создало бы её (rci B8).
+    async fn kernel_own(&self, t: &Tunnel, l: &link::Link) -> Result<(own::OwnedIface, bool), Reason> {
         let iface = kernel::confirm(&self.w, l.ndms()).await?.ok_or(Reason::RemovedExternally)?;
         let dev = self.dev(t);
         let up = admin_up(t, Some(&iface), &dev);
         let own = own::prove(iface, &self.id, Claim::Link { link: l, amneziawg: dev == DevKind::Amneziawg })?;
+        Ok((own, up))
+    }
+
+    /// Описание и маршрут по умолчанию записи kernel. Маршрут (ревью I2, Р16): снятие —
+    /// всегда (снятие отсутствующего тихо, стенд); постановка — только у поднятого
+    /// включённого с маршрутом до endpoint, иначе её сделает шаг 11 старта.
+    async fn kernel_record(&mut self, t: &Tunnel, own: &own::OwnedIface, up: bool, name: bool, dr: bool) -> Result<(), Reason> {
+        let set = t.default_route() && t.enabled() && up && t.endpoint_route().is_some();
+        let dr = dr && (set || !t.default_route());
         let op = kernel::Op::new(&self.w, &self.id);
         let r = async {
             if name {
@@ -621,7 +690,23 @@ impl Task {
         .await;
         let r = op.report(r);
         self.stepped(r.sent, t);
-        r.result?;
+        r.result
+    }
+
+    /// kernel: имя — описание; `default_route` — снять/поставить (`kernel_record`); `wan` у
+    /// поднятого — перенацеливание; `interface`/`peer` у включённого — стоп и холодный старт.
+    async fn kernel_edit(&mut self, old: &Tunnel, t: &Tunnel) -> Result<bool, Reason> {
+        let name = t.name() != old.name();
+        // Постановку у выключенного делает старт (Р16): запись для неё не нужна.
+        let dr = t.default_route() != old.default_route() && (t.enabled() || !t.default_route());
+        let wan = t.wan() != old.wan();
+        let body = t.interface() != old.interface() || t.peer() != old.peer();
+        let Some(l) = t.link() else { return Ok(false) };
+        if !(name || dr || (t.enabled() && (wan || body))) {
+            return Ok(false);
+        }
+        let (own, up) = self.kernel_own(t, l).await?;
+        self.kernel_record(t, &own, up, name, dr).await?;
         if !t.enabled() {
             return Ok(false);
         }
@@ -636,6 +721,8 @@ impl Task {
         if wan && up {
             let ep = self.endpoint(t).await.map_err(Reason::Dns)?;
             let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
+            // Отказ перенацеливания ставит причину пути сам и правку неприменённой не делает:
+            // запись NDMS правка не трогает, путь повторит таблица причин (`start(Adopt)`).
             self.retarget(t, &map, ep, false).await;
             return Ok(true);
         }
@@ -3130,9 +3217,21 @@ mod tests {
         }
     }
 
-    // CARRY задачи 11/12: неприменённая правка (хранилище — новая запись, NDMS — прежняя)
-    // видна причиной и применяется заново по событию таблицы, без таймера. Мутация: без
-    // `pending` (повтор — обычный шаг) → описание не дослано, красный.
+    // --- Неприменённая правка (`stale`), ревью задачи 14 ---
+
+    impl Fx {
+        async fn stale(&self, on: bool) {
+            self.owned(move |d, id| record::set_stale(d, id, on)).await;
+        }
+
+        fn batch_text(&self) -> String {
+            self.posts().iter().map(Value::to_string).collect::<Vec<_>>().join("\n")
+        }
+    }
+
+    // CARRY задачи 11/12: неприменённая правка видна причиной, переживает время без
+    // повтора и применяется заново по событию таблицы. Мутация: `stale` не повод повтора по
+    // таблице → описание не дослано, красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_failed_edit_reapplied_by_event() {
         for be in [Be::K, Be::N] {
@@ -3141,19 +3240,232 @@ mod tests {
             x.f.rule("description", Reply::Transport);
             x.edit(x.rename()).await;
             assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{be:?}: {:?}", x.reason());
+            assert!(x.t().stale(), "{be:?}");
             assert_eq!(x.posts().len(), 1);
             x.f.clear_rules();
-            // Время само не повторяет.
             tokio::time::sleep(Duration::from_secs(3600)).await;
             x.sync().await;
             assert_eq!(x.posts().len(), 1, "{be:?}");
             x.ev(Event::World);
             x.sync().await;
-            let posts = x.posts();
-            assert_eq!(posts.len(), 2, "{be:?}: {posts:?}");
-            assert!(posts[1].to_string().contains("renamed"), "{posts:?}");
+            assert!(x.posts()[1].to_string().contains("renamed"), "{be:?}: {:?}", x.posts());
+            assert!(!x.t().stale(), "{be:?}");
+            // Причину снял факт приёма (ревью I3), а не применение.
             assert_eq!(x.reason(), None, "{be:?}");
-            assert!(x.ups().is_empty() && x.lines().is_empty(), "{be:?}: {:?}", x.lines());
+            assert!(x.ups().is_empty(), "{be:?}: {:?}", x.posts());
         }
+    }
+
+    // C1: детерминированный отказ полного применения не держит шаг. Мутация: отказ
+    // применения — конец шага → `up:false` не ушёл, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_c1_stale_rejected_disable_still_stops() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "running", Some("amneziawg"), |_| {}).await;
+            x.adopted().await;
+            x.f.rule("description", Reply::Status("nope"));
+            x.edit(x.rename()).await;
+            assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{be:?}: {:?}", x.reason());
+            assert!(x.t().stale());
+            x.intent(false).await;
+            x.ev(Event::Disable);
+            x.sync().await;
+            assert_eq!(x.ups(), [false], "{be:?}: {:?}", x.posts());
+            assert!(x.t().stale(), "{be:?}");
+        }
+    }
+
+    // I1: признак в записи переживает рестарт; `Boot` новой задачи применяет запись целиком.
+    // Мутация: `Boot` не повод полного применения → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i1_stale_survives_restart_boot_full_apply() {
+        let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+        let e = x.rename();
+        x.owned(move |d, id| record::edit(d, id, e)).await;
+        x.stale(true).await;
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        let text = x.batch_text();
+        assert!(text.contains("renamed [awgm:t-aaaaaa]"), "{text}");
+        assert!(text.contains(r#""ip":{"route""#), "снятие маршрута по умолчанию: {text}");
+        assert!(has(&x.lines(), "syncconf"), "{:?}", x.lines());
+        assert!(x.ups().is_empty());
+        assert!(!x.t().stale());
+        assert_eq!(x.reason(), None);
+
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        let e = x.rename();
+        x.owned(move |d, id| record::edit(d, id, e)).await;
+        x.stale(true).await;
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        let text = x.batch_text();
+        for part in ["renamed [awgm:t-aaaaaa]", "\"mtu\"", PRIV, "allow-ips"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(!x.t().stale());
+        assert_eq!(x.reason(), None);
+    }
+
+    // I1: частичная смена ключа — `peer no` только для живых ключей устройства, кроме ключа
+    // записи. Мутация: `peer no` и для ключа записи / прежнего ключа из правки → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i1_native_partial_key_swap_peer_no_live_only() {
+        let new_key = [0x10u8; 32];
+        let new_b64 = forms::base64(&new_key);
+        let old_b64 = forms::base64(&PEER_KEY);
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        let p = x.t().peer().clone();
+        let k = new_b64.clone();
+        x.owned(move |d, id| {
+            let e = record::PeerEdit {
+                public_key: k,
+                preshared_key: None,
+                endpoint: p.endpoint,
+                allowed_ips: p.allowed_ips,
+                persistent_keepalive: p.persistent_keepalive,
+            };
+            record::edit(d, id, record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() })
+        })
+        .await;
+        x.stale(true).await;
+        let stat = |k: [u8; 32]| PeerStat { public_key: k, endpoint: None, last_handshake: None, rx: 0, tx: 0 };
+        x.wg.set("nwg2", vec![stat(PEER_KEY), stat(new_key)]);
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        let text = x.batch_text();
+        let no = |k: &str| text.matches(&format!(r#"{{"key":"{k}","no":true}}"#)).count();
+        assert_eq!((no(&old_b64), no(&new_b64)), (1, 0), "{text}");
+        assert!(!x.t().stale());
+        // Устройства нет — дампа нет, `peer no` не шлётся вовсе.
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.stale(true).await;
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        assert!(!x.batch_text().contains(r#"=","no":true}"#), "{}", x.batch_text());
+    }
+
+    // I2 (Р16): постановку маршрута по умолчанию у выключенного делает старт; снятие —
+    // всегда. Мутация: постановка и у выключенного → POST, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i2_default_route_set_only_by_start_when_disabled() {
+        let mut x = fx(Be::K, "disabled", Some("tun"), |_| {}).await;
+        x.intent(false).await;
+        x.go();
+        x.edit(record::TunnelEdit { default_route: Some(true), ..record::TunnelEdit::default() }).await;
+        assert_eq!(x.sent(), (0, 0), "{:?}", x.posts());
+        let mut x = fx(Be::K, "disabled", Some("tun"), |c| c.default_route = true).await;
+        x.intent(false).await;
+        x.go();
+        x.edit(record::TunnelEdit { default_route: Some(false), ..record::TunnelEdit::default() }).await;
+        let posts = x.posts();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(posts[0].to_string().contains(r#""no":true"#), "{posts:?}");
+    }
+
+    /// Другой туннель держит адрес endpoint в другом устройстве — маршрут не встаёт (Р16).
+    async fn conflict(x: &Fx, on: bool) {
+        let other: TunnelId = "t-cccccc".parse().unwrap();
+        x.owned(move |d, _| {
+            if d.tunnels.get(&other).is_none() {
+                record::create(d, other.clone(), sample("other"), 1)?;
+            }
+            let r = on.then(|| EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false });
+            record::set_endpoint_route(d, &other, r)
+        })
+        .await;
+    }
+
+    // I3: после полного применения поднятого — приём (`start(Adopt)`); чужая причина
+    // остаётся, пока её не снимет факт. Мутация: снять причину вместо приёма → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i3_reapply_keeps_foreign_reason_until_adopt_fixes() {
+        let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+        conflict(&x, true).await;
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+        x.stale(true).await;
+        x.ev(Event::Boot);
+        x.sync().await;
+        assert!(!x.t().stale());
+        assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+        conflict(&x, false).await;
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert_eq!(x.reason(), None);
+    }
+
+    // I4: успешное перенацеливание снимает только причины пути. Мутации: не снимать ни
+    // одной / снимать любую → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i4_retarget_clears_only_path_reasons() {
+        let parent: TunnelId = PARENT.parse().unwrap();
+        let x = child_with(&parent, "running", "running", Some("amneziawg")).await;
+        conflict(&x, true).await;
+        x.ev(Event::Boot);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+        conflict(&x, false).await;
+        x.ev(Event::ParentUp);
+        x.sync().await;
+        assert_eq!(x.reason(), None, "{:?}", x.lines());
+        // Отказ записи (правка имени отвергнута) перенацеливание не снимает.
+        x.f.rule("description", Reply::Status("nope"));
+        x.edit(x.rename()).await;
+        assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
+        let lines = x.lines().len();
+        x.ev(Event::ParentUp);
+        x.sync().await;
+        assert!(has(&x.lines()[lines..], "set opkgtun3 peer"), "{:?}", x.lines());
+        assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
+    }
+
+    // M1: nativewg после рестарта — адрес пира из ядра, без DNS: первый WAN не перенацеливает
+    // на тот же адрес. Мутация: без адреса из ядра → POST, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_m1_native_endpoint_from_kernel_after_restart() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        let ep = "192.0.2.1:51820".parse().unwrap();
+        x.wg.set("nwg2", vec![PeerStat { public_key: PEER_KEY, endpoint: Some(ep), last_handshake: None, rx: 0, tx: 0 }]);
+        x.go();
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert_eq!(x.sent(), (0, 0), "{:?}", x.posts());
+        assert_eq!(x.mem().endpoint, Some(ep));
+    }
+
+    // M5: стражи выключенного kernel — каждый своим тестом. Мутация раннего (запись нужна и
+    // для `interface` выключенного) → лишний свежий список, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_m5_disabled_kernel_body_edit_reads_no_record() {
+        let mut x = fx(Be::K, "disabled", Some("tun"), |_| {}).await;
+        x.intent(false).await;
+        x.go();
+        x.sync().await;
+        let gets = x.gets();
+        x.edit(x.new_mtu()).await;
+        assert_eq!(x.gets(), gets);
+        assert_eq!(x.sent(), (0, 0));
+    }
+
+    // Мутация позднего (после описания — перезапуск и у выключенного) → стоп/старт, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_m5_disabled_kernel_name_and_body_edit_no_restart() {
+        let mut x = fx(Be::K, "disabled", Some("tun"), |_| {}).await;
+        x.intent(false).await;
+        x.go();
+        let mut e = x.new_mtu();
+        e.name = Some("renamed".into());
+        x.edit(e).await;
+        let posts = x.posts();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(posts[0].to_string().contains("renamed"));
+        assert!(x.lines().is_empty() && x.ups().is_empty(), "{:?}", x.lines());
     }
 }

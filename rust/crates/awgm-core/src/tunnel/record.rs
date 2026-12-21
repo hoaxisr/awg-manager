@@ -190,6 +190,10 @@ struct Owned {
     /// Серверы имён, поставленные в NDMS и ещё не снятые.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dns: Vec<IpAddr>,
+    /// Правка не применилась: в NDMS может быть прежняя (или частично новая) запись. Снимает
+    /// только полное применение из записи (задача туннеля); переживает рестарт ядра.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stale: bool,
 }
 
 impl Owned {
@@ -260,6 +264,9 @@ impl Tunnel {
     }
     pub fn dns_set(&self) -> &[IpAddr] {
         &self.owned.dns
+    }
+    pub fn stale(&self) -> bool {
+        self.owned.stale
     }
 }
 
@@ -473,6 +480,11 @@ pub(in crate::tunnel) fn set_endpoint_route(
     r: Option<EndpointRoute>,
 ) -> Result<(), RecordError> {
     record_mut(d, id)?.owned.endpoint_route = r;
+    Ok(())
+}
+
+pub(in crate::tunnel) fn set_stale(d: &mut CoreData, id: &TunnelId, stale: bool) -> Result<(), RecordError> {
+    record_mut(d, id)?.owned.stale = stale;
     Ok(())
 }
 

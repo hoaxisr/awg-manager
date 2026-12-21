@@ -15,9 +15,11 @@ use super::record::{self, Backend, Tunnel, TunnelId, WanRef};
 use super::route;
 use super::world::{Report, World};
 use crate::ndms::facade::CreateError;
+use crate::ndms::forms;
 use crate::ndms::ifaces::Iface;
 use crate::ndms::write::{WriteError, tolerate_none};
 use crate::sys::exec::{Cmd, Runner, WG};
+use crate::sys::wgnl::Family;
 
 /// Запись в NDMS, если её нет (B11): импорт `.conf`, затем настройки по подтверждённому
 /// имени. Не отменять (не класть в `select!`): брошенный после POST импорта шаг оставит
@@ -381,17 +383,7 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
             None => own.no_asc(),
         });
     }
-    // DNS живёт от старта до стопа: у поднятой записи — разница с поставленным (`dns_set`).
-    let set = t.dns_set();
-    let dns_live = !set.is_empty() || own.iface().conf == "running";
-    let (gone, new): (Vec<IpAddr>, Vec<IpAddr>) = if dns_live && i.dns != oi.dns {
-        (set.iter().filter(|a| !i.dns.contains(a)).copied().collect(), i.dns.iter().filter(|a| !set.contains(a)).copied().collect())
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    let ns = cmds.len();
-    cmds.extend(gone.iter().map(|a| own.name_server(*a, true)));
-    cmds.extend(new.iter().map(|a| own.name_server(*a, false)));
+    let dns = Dns::plan(&own, t, &mut cmds, i.dns != oi.dns);
     if peer_changed {
         cmds.extend(peer_cmds(&own, t, old, ep));
     }
@@ -404,16 +396,7 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
         return Ok(());
     }
     let r = op.batch(&cmds, None).await;
-    if dns_live && i.dns != oi.dns {
-        // Снятый — только принятый; поставленный — и без ответа (мог встать).
-        let f = failed(&r);
-        let ok = |n: usize| f.as_ref().is_some_and(|f| !f.contains(&n));
-        let maybe = |n: usize| f.as_ref().is_none_or(|f| !f.contains(&n));
-        let mut next: Vec<IpAddr> =
-            set.iter().filter(|a| gone.iter().position(|g| g == *a).is_none_or(|p| !ok(ns + p))).copied().collect();
-        next.extend(new.iter().enumerate().filter(|(n, _)| maybe(ns + gone.len() + n)).map(|(_, a)| *a));
-        op.save(move |d, id| record::set_dns(d, id, next)).await?;
-    }
+    dns.save(op, t, &r).await?;
     r?;
     if let Some(ep) = ep
         && ep.is_ipv6()
@@ -422,6 +405,96 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
         wg_endpoint(op, l.kernel(), &t.peer().public_key, ep).await?;
     }
     Ok(())
+}
+
+/// Полное применение записи (задача туннеля: правка не применилась, `stale`): все
+/// настройки из хранилища, без прежней записи — NDMS мог принять батч частично. Ключи пиров
+/// устройства, кроме ключа записи, снимаются: остаток неприменённой смены ключа; ключей
+/// нет в дампе — `peer no` не шлётся (отсутствующий не снимаем). Endpoint и `connect` —
+/// за стартом/перенацеливанием. PSK записи нет — прежний не снимается: снятие
+/// отсутствующего на стенде не проверено, его отказ держал бы `stale` вечно.
+pub async fn reapply(w: &World, id: &TunnelId) -> Report<()> {
+    let mut op = Op::new(w, id);
+    let r = reapply_steps(&mut op).await;
+    op.report(r)
+}
+
+async fn reapply_steps(op: &mut Op<'_>) -> Result<(), Reason> {
+    let w = op.w;
+    let snap = w.store.get();
+    let t = tunnel(&snap, op.id)?;
+    // Записи нет в `link` — запись соберёт импорт старта из хранилища.
+    let Some(l) = t.link() else { return Ok(()) };
+    let own = claim(op, l).await?.ok_or(Reason::RemovedExternally)?;
+    let (i, p) = (t.interface(), t.peer());
+    let (wg, dev) = (w.wg.clone(), l.kernel().to_owned());
+    // Устройства нет (запись выключена) — дампа нет, снимать по нему нечего.
+    let live = tokio::task::spawn_blocking(move || wg.peers(Family::Wireguard, &dev)).await.ok().and_then(Result::ok);
+    let mut cmds: Vec<Value> = live
+        .iter()
+        .flatten()
+        .map(|s| forms::base64(&s.public_key))
+        .filter(|k| *k != p.public_key)
+        .map(|k| own.peer(own::peer_no(&k)))
+        .collect();
+    cmds.push(own.set_description(&link::description(t.name(), op.id)));
+    cmds.extend(addresses(&own, t));
+    cmds.push(own.mtu_mss(i.mtu));
+    cmds.push(own.private_key(&i.private_key));
+    cmds.push(match conf::asc(&i.awg) {
+        Some(a) => own.asc(a),
+        None => own.no_asc(),
+    });
+    let dns = Dns::plan(&own, t, &mut cmds, true);
+    let psk = p.preshared_key.as_deref().map_or(Psk::Keep, Psk::Set);
+    let allowed = allowed_ips(&p.allowed_ips);
+    cmds.push(own.peer(own::peer_full(&p.public_key, psk, None, &allowed, p.persistent_keepalive.as_deref())));
+    let r = op.batch(&cmds, None).await;
+    dns.save(op, t, &r).await?;
+    r?;
+    Ok(())
+}
+
+/// Серверы имён живут от старта до стопа (`dns_set`): у поднятой записи (или с
+/// поставленными) — разница поставленного с записью.
+struct Dns {
+    /// Индекс первой команды в батче.
+    ns: usize,
+    gone: Vec<IpAddr>,
+    new: Vec<IpAddr>,
+    live: bool,
+}
+
+impl Dns {
+    /// Команды — в конец `cmds`; `changed` — серверы записи могли смениться.
+    fn plan(own: &OwnedIface, t: &Tunnel, cmds: &mut Vec<Value>, changed: bool) -> Dns {
+        let (set, want) = (t.dns_set(), &t.interface().dns);
+        let live = changed && (!set.is_empty() || own.iface().conf == "running");
+        let (gone, new): (Vec<IpAddr>, Vec<IpAddr>) = if live {
+            (set.iter().filter(|a| !want.contains(a)).copied().collect(), want.iter().filter(|a| !set.contains(a)).copied().collect())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let ns = cmds.len();
+        cmds.extend(gone.iter().map(|a| own.name_server(*a, true)));
+        cmds.extend(new.iter().map(|a| own.name_server(*a, false)));
+        Dns { ns, gone, new, live }
+    }
+
+    /// Снятый — только принятый; поставленный — и без ответа (мог встать).
+    async fn save<T>(self, op: &Op<'_>, t: &Tunnel, r: &Result<T, WriteError>) -> Result<(), Reason> {
+        if !self.live {
+            return Ok(());
+        }
+        let Dns { ns, gone, new, .. } = self;
+        let f = failed(r);
+        let ok = |n: usize| f.as_ref().is_some_and(|f| !f.contains(&n));
+        let maybe = |n: usize| f.as_ref().is_none_or(|f| !f.contains(&n));
+        let mut next: Vec<IpAddr> =
+            t.dns_set().iter().filter(|a| gone.iter().position(|g| g == *a).is_none_or(|p| !ok(ns + p))).copied().collect();
+        next.extend(new.iter().enumerate().filter(|(n, _)| maybe(ns + gone.len() + n)).map(|(_, a)| *a));
+        op.save(move |d, id| record::set_dns(d, id, next)).await
+    }
 }
 
 /// Пир целиком. Сменился ключ — `peer no` старого в том же батче (B13) и `connect` нового:
