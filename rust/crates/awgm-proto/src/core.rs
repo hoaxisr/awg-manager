@@ -18,6 +18,8 @@ use crate::ndms::{CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
 use crate::tunnel::{Tunnel, TunnelId};
 use crate::{HEADER_MODULE, VERSION};
 
+/// Срока на запросы нет: смерть ядра закрывает сокет, вызов кончается обрывом
+/// (`Transport`), поток событий — `CoreGone` (MODULES.md §2).
 #[derive(Debug, Clone)]
 pub struct Core {
     sock: PathBuf,
@@ -36,12 +38,37 @@ pub enum CoreError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoreGone;
 
+impl std::fmt::Display for CoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CoreError::Api { status, body } => write!(f, "ядро отказало: {status} {}: {}", body.code, body.message),
+            CoreError::Transport(e) => write!(f, "обмен с ядром не удался: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for CoreError {}
+
+impl std::fmt::Display for CoreGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("поток событий ядра оборвался и не восстановился")
+    }
+}
+
+impl std::error::Error for CoreGone {}
+
+/// Предел кадра SSE, байт. События ядра несут только id и короткие поля (сотни байт);
+/// кадр без разделителя длиннее предела — поток сломан, а не повод копить память.
+pub const FRAME_MAX: usize = 4096;
+
 /// Открытый `GET /events`.
 pub struct Events {
     core: Core,
     body: Incoming,
     /// Принятое, но ещё не разобранное (кадр SSE может прийти частями).
     buf: Vec<u8>,
+    /// Начало буфера, уже просмотренное без разделителя: поиск идёт только по новому хвосту.
+    seen: usize,
 }
 
 impl Core {
@@ -67,7 +94,7 @@ impl Core {
         if resp.status() != hyper::StatusCode::OK {
             return Err(CoreGone);
         }
-        Ok(Events { core: self.clone(), body: resp.into_body(), buf: Vec::new() })
+        Ok(Events { core: self.clone(), body: resp.into_body(), buf: Vec::new(), seen: 0 })
     }
 
     pub async fn publish(&self, p: &Publish) -> Result<(), CoreError> {
@@ -88,7 +115,7 @@ impl Core {
 
     /// `path` — путь RCI без ведущего `/`, например `show/rc/interface/Wireguard2`.
     pub async fn ndms_rci(&self, path: &str) -> Result<serde_json::Value, CoreError> {
-        self.json(Method::GET, &format!("/ndms/rci/{path}"), None::<&()>).await
+        self.json(Method::GET, &format!("/ndms/rci/{}", path_arg(path)?), None::<&()>).await
     }
 
     pub async fn ndms_write(&self, req: &WriteReq) -> Result<WriteReply, CoreError> {
@@ -100,7 +127,7 @@ impl Core {
     }
 
     pub async fn ndms_delete_iface(&self, id: &str) -> Result<(), CoreError> {
-        self.call(Method::DELETE, &format!("/ndms/interfaces/{id}"), None::<&()>).await.map(drop)
+        self.call(Method::DELETE, &format!("/ndms/interfaces/{}", path_arg(id)?), None::<&()>).await.map(drop)
     }
 
     async fn json<T: DeserializeOwned>(&self, method: Method, path: &str, body: Option<&impl Serialize>) -> Result<T, CoreError> {
@@ -139,6 +166,15 @@ impl Core {
     }
 }
 
+/// Аргумент, подставляемый в путь: `?`, `#`, пробелы и управляющие символы сменили бы смысл
+/// запроса — отказ без запроса. Остальное сверяет ядро.
+fn path_arg(s: &str) -> Result<&str, CoreError> {
+    match s.chars().find(|c| matches!(c, '?' | '#') || c.is_whitespace() || c.is_control()) {
+        Some(c) => Err(CoreError::Transport(format!("{s:?}: символ {c:?} в пути недопустим"))),
+        None => Ok(s),
+    }
+}
+
 impl Events {
     /// Следующее известное событие. Комментарии и незнакомые имена пропускаются. Обрыв —
     /// одно немедленное переподключение (первым придёт новый `connected`); не вышло или новый
@@ -149,27 +185,38 @@ impl Events {
             if let Some(e) = self.take() {
                 return Ok(e);
             }
-            match self.body.frame().await {
-                Some(Ok(f)) => {
-                    if let Ok(d) = f.into_data() {
-                        self.buf.extend_from_slice(&d);
+            // В буфере после `take` — только незаконченный кадр.
+            let broken = self.buf.len() > FRAME_MAX
+                || match self.body.frame().await {
+                    Some(Ok(f)) => {
+                        if let Ok(d) = f.into_data() {
+                            self.buf.extend_from_slice(&d);
+                        }
+                        false
                     }
+                    Some(Err(_)) | None => true,
+                };
+            if broken {
+                if reconnected {
+                    return Err(CoreGone);
                 }
-                Some(Err(_)) | None => {
-                    if reconnected {
-                        return Err(CoreGone);
-                    }
-                    reconnected = true;
-                    *self = self.core.events().await?;
-                }
+                reconnected = true;
+                *self = self.core.events().await?;
             }
         }
     }
 
     /// Первое известное событие из полных кадров буфера; разобранные кадры снимаются.
+    /// Разделитель — `\n\n`: так пишет ядро (`\r\n` не принимается; CARRY задачам 8/10).
     fn take(&mut self) -> Option<CoreEvent> {
-        while let Some(end) = self.buf.windows(2).position(|w| w == b"\n\n") {
-            let frame: Vec<u8> = self.buf.drain(..end + 2).collect();
+        loop {
+            let from = self.seen.saturating_sub(1);
+            let Some(i) = self.buf[from..].windows(2).position(|w| w == b"\n\n") else {
+                self.seen = self.buf.len();
+                return None;
+            };
+            self.seen = 0;
+            let frame: Vec<u8> = self.buf.drain(..from + i + 2).collect();
             let frame = String::from_utf8_lossy(&frame);
             let (mut name, mut data) = (None, Vec::new());
             for line in frame.lines() {
@@ -179,11 +226,13 @@ impl Events {
                     data.push(v.strip_prefix(' ').unwrap_or(v));
                 }
             }
-            if let Some(e) = name.and_then(|n| CoreEvent::parse(n, &data.join("\n"))) {
-                return Some(e);
+            let Some(name) = name else { continue };
+            match CoreEvent::parse(name, &data.join("\n")) {
+                Some(Ok(e)) => return Some(e),
+                Some(Err(why)) => crate::log::warn(format!("событие ядра {name} пропущено: {why}")),
+                None => {}
             }
         }
-        None
     }
 }
 
@@ -305,9 +354,9 @@ mod tests {
         assert_eq!(fake.requests()[0].body, json!({ "version": VERSION }));
     }
 
-    // Кадры приходят и по одному, и по два в куске, и кадр — двумя кусками. Мутации: брать
-    // последний полный кадр буфера (`rposition`); чистить буфер после отданного события —
-    // красный.
+    // Кадры приходят и по одному, и по два в куске, и кадр — двумя кусками (в том числе по
+    // разделителю). Мутации: брать последний полный кадр буфера (`rposition`); чистить буфер
+    // после отданного события; искать с `seen` без отступа на байт — красный.
     #[tokio::test]
     async fn events_first_is_connected_then_emitted_in_order() {
         let (_s, fake, core) = setup().await;
@@ -324,6 +373,10 @@ mod tests {
         assert_eq!(ev.next().await, Ok(b));
         assert_eq!(ev.next().await, Ok(c));
         assert_eq!(ev.next().await, Ok(CoreEvent::Viewers { present: false }));
+        // Разделитель `\n\n` разрезан между кусками.
+        fake.emit_raw("event: viewers\ndata: {\"present\":true}\n");
+        fake.emit_raw("\n");
+        assert_eq!(ev.next().await, Ok(CoreEvent::Viewers { present: true }));
     }
 
     // Мутация: цикл переподключений → `GET /events` больше на ≥ 2; без переподключения — первый
@@ -391,6 +444,48 @@ mod tests {
         fake.emit(v.clone());
         assert_eq!(ev.next().await, Ok(v));
         assert_eq!(count(&fake, "GET", "/events"), 1);
+        // Незнакомое имя — молча; известное с негодным телом — `W` с именем, событие пропущено.
+        assert_eq!(crate::log::take_lines(), Vec::<String>::new());
+        fake.emit_raw("event: viewers\ndata: {\"present\":1}\n\n");
+        fake.emit(CoreEvent::Viewers { present: false });
+        assert_eq!(ev.next().await, Ok(CoreEvent::Viewers { present: false }));
+        let lines = crate::log::take_lines();
+        assert!(matches!(lines.as_slice(), [l] if l.starts_with("W ") && l.contains("viewers")), "{lines:?}");
+    }
+
+    // Кадр длиннее предела без разделителя — обрыв: одно переподключение, новый `connected`.
+    // Мутация: снять проверку предела → `next()` ждёт конца кадра вечно (тест висит).
+    #[tokio::test]
+    async fn events_oversized_frame_is_broken_stream() {
+        let (_s, fake, core) = setup().await;
+        let mut ev = core.events().await.unwrap();
+        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        fake.emit_raw(&format!("event: viewers\ndata: \"{}", "x".repeat(FRAME_MAX)));
+        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        assert_eq!(count(&fake, "GET", "/events"), 2);
+    }
+
+    // Мутация: снять проверку → запрос уходит (запись в фейке), красный.
+    #[tokio::test]
+    async fn path_args_rejected_before_request() {
+        let (_s, fake, core) = setup().await;
+        for bad in ["a?b", "a#b", "a b", "a\tb", "a\u{1}b", "a\nb"] {
+            assert!(matches!(core.ndms_rci(bad).await, Err(CoreError::Transport(_))), "{bad:?}");
+            assert!(matches!(core.ndms_delete_iface(bad).await, Err(CoreError::Transport(_))), "{bad:?}");
+        }
+        assert_eq!(fake.requests(), vec![]);
+    }
+
+    // Мутация: пустой текст у варианта → красный.
+    #[test]
+    fn errors_display_readable() {
+        let api = CoreError::Api { status: 403, body: ErrorBody { code: "not_owned".into(), message: "чужой".into(), details: None } };
+        let s = api.to_string();
+        assert!(s.contains("403") && s.contains("not_owned") && s.contains("чужой"), "{s}");
+        assert!(CoreError::Transport("обрыв".into()).to_string().contains("обрыв"));
+        assert!(!CoreGone.to_string().is_empty());
+        let _: &dyn std::error::Error = &api;
+        let _: &dyn std::error::Error = &CoreGone;
     }
 
     #[test]

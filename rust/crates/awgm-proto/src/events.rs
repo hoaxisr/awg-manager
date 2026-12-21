@@ -7,6 +7,9 @@ use serde_json::Value;
 use crate::name::ModuleName;
 use crate::tunnel::TunnelId;
 
+/// Имена всех вариантов `CoreEvent` (полноту держит `core_event_sse_roundtrip`).
+pub const NAMES: [&str; 6] = ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers"];
+
 /// Событие ядра для модуля. Имя SSE — `name()`, тело — `data()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", content = "data")]
@@ -43,10 +46,15 @@ impl CoreEvent {
         v["data"].take()
     }
 
-    /// Разбор пары SSE `event`/`data`; незнакомое имя или негодное тело — `None`.
-    pub fn parse(name: &str, data: &str) -> Option<CoreEvent> {
-        let data: Value = serde_json::from_str(data).ok()?;
-        serde_json::from_value(serde_json::json!({ "event": name, "data": data })).ok()
+    /// Разбор пары SSE `event`/`data`: незнакомое имя — `None`, известное с негодным телом —
+    /// `Some(Err(причина))`.
+    pub fn parse(name: &str, data: &str) -> Option<Result<CoreEvent, String>> {
+        if !NAMES.contains(&name) {
+            return None;
+        }
+        let r = serde_json::from_str::<Value>(data)
+            .and_then(|data| serde_json::from_value(serde_json::json!({ "event": name, "data": data })));
+        Some(r.map_err(|e| e.to_string()))
     }
 }
 
@@ -135,10 +143,13 @@ mod tests {
         ];
         for (e, name, data) in all {
             assert_eq!((e.name(), e.data()), (name, data), "{e:?}");
-            assert_eq!(CoreEvent::parse(e.name(), &e.data().to_string()), Some(e));
+            assert!(NAMES.contains(&e.name()), "{e:?}");
+            assert_eq!(CoreEvent::parse(e.name(), &e.data().to_string()), Some(Ok(e)));
         }
+        assert_eq!(NAMES.len(), 6);
         assert_eq!(CoreEvent::parse("nope", "{}"), None);
-        assert_eq!(CoreEvent::parse("viewers", "not json"), None);
+        assert!(matches!(CoreEvent::parse("viewers", "not json"), Some(Err(_))));
+        assert!(matches!(CoreEvent::parse("viewers", r#"{"present":1}"#), Some(Err(_))));
         let states = [
             (ModuleState::Stopped, "stopped"),
             (ModuleState::Starting, "starting"),
