@@ -87,8 +87,6 @@ impl Op<'_> {
             && may_apply_at(&r, i)
         {
             self.updown = Some(dir);
-            // Отказ батча с принятым `up` — отказ другого элемента, не её.
-            self.lost = !matches!(r, Ok(_) | Err(WriteError::Batch { .. }));
         }
         r
     }
@@ -298,7 +296,7 @@ async fn stop_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     // Записи нет — серверы имён ушли вместе с ней; набор — забыть.
     let Some(l) = tunnel(&snap, op.id)?.link() else { return drop_dns(op, None).await };
     match claim(op, l).await? {
-        Some(own) => teardown(op, &own).await,
+        Some(own) => teardown(op, &own, true).await,
         // Записи нет — её серверы имён ушли вместе с ней.
         None => drop_dns(op, None).await,
     }
@@ -306,9 +304,15 @@ async fn stop_steps(op: &mut Op<'_>) -> Result<(), Reason> {
 
 /// `down` — только у поднятой (в том числе не нами, ревью N6); отказ возвращается (F1020).
 /// Серверы имён — по признаку «поставлено нами», а не по тому, слали ли `down` (ревью N10).
-async fn teardown(op: &mut Op<'_>, own: &OwnedIface) -> Result<(), Reason> {
+/// `last` — после `teardown` шаг ничего не шлёт (остановка, не снос).
+async fn teardown(op: &mut Op<'_>, own: &OwnedIface, last: bool) -> Result<(), Reason> {
     if own.iface().conf == "running" {
-        op.updown(&own.down(), false).await?;
+        // `down` — последняя команда, если снимать нечего (`Sent::lost`, ревью I1).
+        let last = last && tunnel(&op.w.store.get(), op.id)?.dns_set().is_empty();
+        if let Err(e) = op.updown(&own.down(), false).await {
+            op.lost = last && op.updown == Some(false);
+            return Err(e);
+        }
     }
     drop_dns(op, Some(own)).await
 }
@@ -324,7 +328,7 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     };
     // После последней проверки, способной отказать без команд (B10).
     let hold = w.ndms.saver().hold_for_removal().await;
-    teardown(op, &own).await?;
+    teardown(op, &own, false).await?;
     op.mark();
     w.ndms.remove(own.id(), &hold).await?;
     drop(hold);

@@ -209,8 +209,16 @@ pub struct Tunnel {
     interface: AwgInterface,
     peer: AwgPeer,
     created_at: u64,
+    /// Номер правки намерения: растёт в том же мутаторе, что и `enabled`. Выключение не
+    /// нами пишется, только если намерение не менялось с принятого факта (ревью I3).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    intent_rev: u64,
     #[serde(default, skip_serializing_if = "Owned::is_empty")]
     owned: Owned,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Tunnel {
@@ -237,6 +245,9 @@ impl Tunnel {
     }
     pub fn created_at(&self) -> u64 {
         self.created_at
+    }
+    pub fn intent_rev(&self) -> u64 {
+        self.intent_rev
     }
     pub fn link(&self) -> Option<&Link> {
         self.owned.link.as_ref()
@@ -350,6 +361,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, now: u64) -> Resu
         interface,
         peer,
         created_at: now,
+        intent_rev: 0,
         owned: Owned::default(),
     };
     check(&t)?;
@@ -360,9 +372,9 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, now: u64) -> Resu
 
 /// Запись с применённой правкой, без сохранения. Разбор без `..`: новое поле не
 /// компилируется, пока его не отнесли к правимым или защищённым (storage B12).
-/// Защищены: `enabled`, `backend`, `created_at`, `owned`.
+/// Защищены: `enabled`, `backend`, `created_at`, `intent_rev`, `owned`.
 pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
-    let Tunnel { name, enabled, backend, default_route, wan, interface, peer, created_at, owned } = t.clone();
+    let Tunnel { name, enabled, backend, default_route, wan, interface, peer, created_at, intent_rev, owned } = t.clone();
     let TunnelEdit { name: e_name, default_route: e_default_route, wan: e_wan, interface: e_interface, peer: e_peer } =
         e;
     let interface = match e_interface {
@@ -398,6 +410,7 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
         interface,
         peer,
         created_at,
+        intent_rev,
         owned,
     };
     check(&t)?;
@@ -412,8 +425,21 @@ pub fn edit(d: &mut CoreData, id: &TunnelId, e: TunnelEdit) -> Result<(), Record
 }
 
 pub fn set_enabled(d: &mut CoreData, id: &TunnelId, on: bool) -> Result<(), RecordError> {
-    record_mut(d, id)?.enabled = on;
+    let t = record_mut(d, id)?;
+    t.enabled = on;
+    t.intent_rev = t.intent_rev.wrapping_add(1);
     Ok(())
+}
+
+/// Выключение не нами (Р25): намерение снимается, только если оно включено и не менялось
+/// с `rev` — иначе правки нет (`Changed::Unchanged`): «Включить» между фактом и записью
+/// не затирается (ревью I3).
+pub fn disable_external(d: &mut CoreData, id: &TunnelId, rev: u64) -> Result<(), RecordError> {
+    let t = record(&d.tunnels, id)?;
+    if !t.enabled || t.intent_rev != rev {
+        return Ok(());
+    }
+    set_enabled(d, id, false)
 }
 
 /// Единственный отказ удаления — дети (ADR-0010).

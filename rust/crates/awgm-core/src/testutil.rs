@@ -177,6 +177,8 @@ struct FakeState {
     /// Записи списка по ключу фикстуры (ключ ≠ `id`: у портов он «0», «1»).
     list: serde_json::Map<String, Value>,
     rules: Vec<(String, Reply)>,
+    /// Задержка ответа на GET списка интерфейсов.
+    list_delay: Duration,
 }
 
 /// Фейк RCI роутера (`127.0.0.1:0`). `conf` записи списка — `summary.layer.conf` фикстуры
@@ -323,6 +325,11 @@ impl FakeNdms {
         self.st.lock().unwrap().rules.push((body_contains.to_owned(), reply));
     }
 
+    /// Ответ на каждый GET списка — не раньше чем через `d`.
+    pub(crate) fn list_delay(&self, d: Duration) {
+        self.st.lock().unwrap().list_delay = d;
+    }
+
     pub(crate) fn clear_rules(&self) {
         self.st.lock().unwrap().rules.clear();
     }
@@ -352,7 +359,7 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>) {
                 if g.rules.iter().any(|(_, r)| matches!(r, Reply::FailList)) && path.starts_with("/rci/show/interface") {
                     Some((Duration::ZERO, None))
                 } else {
-                    Some((Duration::ZERO, Some(Value::Object(g.list.clone()).to_string())))
+                    Some((g.list_delay, Some(Value::Object(g.list.clone()).to_string())))
                 }
             } else {
                 let cmds: Vec<Value> = match &body {

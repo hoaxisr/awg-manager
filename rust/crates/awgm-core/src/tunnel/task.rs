@@ -21,6 +21,7 @@ use super::route;
 use super::wan::{WanChange, WanModel, WanWait};
 use super::window::{HookVerdict, Settled, Window};
 use super::world::{Report, Sent, World};
+use crate::store::Changed;
 use crate::ndms::hooks::{Hook, HookKind};
 use crate::ndms::ifaces::Iface;
 use crate::sys::netdev::{self, DevKind};
@@ -100,7 +101,7 @@ pub(in crate::tunnel) fn spawn(
 ) -> TaskHandle {
     let (events, rx) = mpsc::unbounded_channel();
     let (mem_tx, mem) = watch::channel(Mem::default());
-    let task = Task { id, w, wan, notify, mem: mem_tx, window: Window::default(), settle_at: None, on_cmd: None };
+    let task = Task { id, w, wan, notify, mem: mem_tx, window: Window::default(), settle_at: None, on_cmd: None, rev: 0 };
     tokio::spawn(task.run(rx));
     TaskHandle { events, mem }
 }
@@ -118,15 +119,25 @@ struct Task {
     /// Причина `Ndms` — обрыв самой команды `up` (`true`) / `down` (`false`): хук или проба
     /// с её уровнем её снимает. Отказ другого элемента шага — `None` (ревью T7).
     on_cmd: Option<bool>,
+    /// `intent_rev` записи на момент последнего факта, решающего о выключении не нами
+    /// (шаг с командами, встречный хук строк 6–7): запись намерения — только при нём (I3).
+    rev: u64,
 }
 
 impl Task {
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Event>) {
         let mut next = None;
         loop {
-            let ev = match next.take() {
-                Some(ev) => ev,
-                None => {
+            // Наступившая проба — раньше очереди: поток событий не отодвигает её (ревью M5).
+            let due = self.settle_at.filter(|(at, _)| *at <= Instant::now());
+            let ev = match (due, next.take()) {
+                (Some((_, g)), next_ev) => {
+                    self.settle_at = None;
+                    next = next_ev;
+                    Event::Settle(g)
+                }
+                (None, Some(ev)) => ev,
+                (None, None) => {
                     let settle = self.settle_at;
                     let due = async {
                         match settle {
@@ -178,7 +189,7 @@ impl Task {
                     Backend::NativeWg => native::remove(&self.w, &self.id).await,
                 };
                 // Отказ — отчёт в окно, как у любого шага (ревью T5).
-                self.stepped(r.sent);
+                self.stepped(r.sent, t);
                 let done = r.result.is_ok();
                 let _ = reply.send(r.result);
                 if done {
@@ -195,7 +206,7 @@ impl Task {
             // Р13: запись nativewg — сразу при создании туннеля; kernel — при первом запуске.
             Event::Created if t.backend() == Backend::NativeWg => {
                 let r = native::ensure_record(&self.w, &self.id).await;
-                self.stepped(r.sent);
+                self.stepped(r.sent, t);
                 self.set_reason(r.result.err());
             }
             Event::Created => {}
@@ -218,9 +229,10 @@ impl Task {
     }
 
     /// Отчёт шага: ушла хоть одна команда — своё окно с этого момента и проба в его конце.
-    fn stepped(&mut self, sent: Sent) {
+    fn stepped(&mut self, sent: Sent, t: &Tunnel) {
         let now = Instant::now();
         if let Some(g) = self.window.stepped(sent, now) {
+            self.rev = t.intent_rev();
             self.settle_at = Some((now + OWN_WINDOW, g));
         }
     }
@@ -257,7 +269,7 @@ impl Task {
             Backend::Kernel => kernel::stop(&self.w, &self.id).await,
             Backend::NativeWg => native::stop(&self.w, &self.id).await,
         };
-        self.stepped(r.sent);
+        self.stepped(r.sent, t);
         r
     }
 
@@ -355,7 +367,7 @@ impl Task {
     }
 
     async fn started(&mut self, t: &Tunnel, report: Report<Started>, wan_id: Option<String>) {
-        self.stepped(report.sent);
+        self.stepped(report.sent, t);
         match report.result {
             Ok(Started::Up(ep)) => {
                 self.mem.send_modify(|m| {
@@ -381,8 +393,6 @@ impl Task {
                 {
                     crate::log::warn(format_args!("туннель {}: остановка недонастроенной записи: {e}", self.id));
                 }
-                // Гасили — `cmd` теперь `down`, и обрыв `up` остаётся причиной: `on_cmd`
-                // помнит направление, хук `down` её не снимет.
                 self.step_failed(Some(r), report.sent);
             }
         }
@@ -396,9 +406,14 @@ impl Task {
         }
         let running = h.level == "running";
         match self.window.conf_hook(running, t.enabled(), Instant::now()) {
+            // Встречный хук (строки 6–7) — факт, по которому решится выключение не нами.
+            HookVerdict::Absorbed if !running => self.rev = t.intent_rev(),
             HookVerdict::Nothing | HookVerdict::Absorbed => {}
             HookVerdict::Confirmed => self.applied(running),
-            HookVerdict::SettleAfter(d, g) => self.settle_at = Some((Instant::now() + d, g)),
+            HookVerdict::SettleAfter(d, g) => {
+                self.rev = t.intent_rev();
+                self.settle_at = Some((Instant::now() + d, g));
+            }
             HookVerdict::ExternalUp => self.external_up(&h.id),
         }
     }
@@ -413,11 +428,16 @@ impl Task {
         if self.window.stale(g) {
             return;
         }
-        let ndms = t.link().map(|l| l.ndms().to_owned());
-        let probe = match &ndms {
-            // Записи нет — не довод: снос не нами разбирает B21.
-            Some(n) => self.w.ndms.ifaces().confirm(n).await.ok().flatten().map(|i| i.conf == "running"),
-            None => None,
+        // Записи нет (или `link` уже снят) — пробы нет вовсе: снос не нами разбирает B21, и
+        // строка 2 не должна затирать его причину (ревью I2).
+        let Some(ndms) = t.link().map(|l| l.ndms().to_owned()) else { return };
+        let probe = match self.w.ndms.ifaces().confirm(&ndms).await {
+            Ok(Some(i)) => Some(i.conf == "running"),
+            Ok(None) => return,
+            Err(e) => {
+                crate::log::warn(format_args!("туннель {}: проба {ndms} не удалась: {e}", self.id));
+                None
+            }
         };
         let enabled = t.enabled();
         match self.window.settle(g, enabled, probe) {
@@ -428,23 +448,27 @@ impl Task {
                 let what = if enabled { "интерфейс не поднялся" } else { "интерфейс не остановился" };
                 self.set_reason(Some(Reason::Ndms(what.into())));
             }
-            Settled::ExternalDown => self.external_down(ndms.as_deref().unwrap_or("-")).await,
-            Settled::ExternalUp => self.external_up(ndms.as_deref().unwrap_or("-")),
+            Settled::ExternalDown => self.external_down(&ndms).await,
+            Settled::ExternalUp => self.external_up(&ndms),
         }
     }
 
     /// Р25: выключен не нами — намерение «выключен», команд нет (у kernel устройство,
     /// маршрут и DNS остаются до явного «Стоп»/«Старт»/удаления).
     async fn external_down(&mut self, ndms: &str) {
-        let id = self.id.clone();
-        match self.w.store.update(move |d| record::set_enabled(d, &id, false)).await {
-            Ok(_) => {
+        let (id, rev) = (self.id.clone(), self.rev);
+        match self.w.store.update(move |d| record::disable_external(d, &id, rev)).await {
+            // Намерение сменили после факта (или уже выключено) — их решение сильнее (I3).
+            Ok(Changed::Unchanged) => {}
+            Ok(Changed::Written) => {
                 crate::log::info(format_args!("туннель {}: интерфейс {ndms} выключен не нами — намерение «выключен»", self.id));
                 // Отступление от брифа: причина старта при выключенном намерении — не ошибка,
                 // а её повтор по таблице послал бы «Стоп» с командами (Р25: команд нет).
                 self.set_reason(None);
             }
-            // Повторов нет: следующий хук `conf` разберёт заново.
+            // Повторов нет (таймера нет): намерение остаётся «включён». Встречный хук автомат
+            // уже израсходовал — это выключение заново не разбирается; разберётся только
+            // следующее (новый хук `conf disabled`, строки 6–7) или действие пользователя.
             Err(e) => crate::log::warn(format_args!("туннель {}: намерение «выключен» не записано: {e}", self.id)),
         }
     }
@@ -485,7 +509,7 @@ impl Task {
             Backend::Kernel => kernel::forget_link(&self.w, &self.id, ndms).await,
             Backend::NativeWg => native::forget_link(&self.w, &self.id, ndms).await,
         };
-        self.stepped(r.sent);
+        self.stepped(r.sent, t);
         // Уборка не прошла — `link` на месте, остаток снимет следующий `stop`.
         self.set_reason(Some(r.result.err().unwrap_or(Reason::RemovedExternally)));
     }
@@ -2180,8 +2204,9 @@ mod tests {
         crate::log::take_lines();
         x.after_window().await;
         assert!(!x.t().enabled());
+        // Только W отказа пробы (ревью I2): ни «не нами», ни записи намерения.
         let lines = logged("", "t-aaaaaa");
-        assert!(lines.is_empty(), "{lines:?}");
+        assert!(lines.iter().all(|l| l.starts_with("W ") && l.contains("проба")), "{lines:?}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -2279,5 +2304,125 @@ mod tests {
         x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
         x.sync().await;
         assert_eq!(x.sent(), before, "{:?}", x.lines());
+    }
+
+    // --- Ревью задачи 13 ---
+
+    // I1: у kernel за `down` идут подмена устройства и снятие своего — обрыв `down` и хук
+    // его подтверждения причину не снимают, повтор по таблице доснимает маршрут и DNS.
+    // Мутация: `lost` по любому обрыву `updown` → причина снята, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i1_kernel_cut_down_keeps_reason_and_owned() {
+        let mut x = fx(Be::K, "disabled", None, |c| c.interface.dns = vec!["1.1.1.1".parse().unwrap()]).await;
+        x.settled().await;
+        assert!(x.t().endpoint_route().is_some() && !x.t().dns_set().is_empty());
+        x.f.rule("\"up\":false", Reply::Transport);
+        x.intent(false).await;
+        x.ev(Event::Disable);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        x.disabled_burst().await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        assert!(x.t().endpoint_route().is_some() && !x.t().dns_set().is_empty());
+        x.after_window().await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.reason(), None);
+        let t = x.t();
+        assert!(t.endpoint_route().is_none() && t.dns_set().is_empty(), "{:?}", x.lines());
+    }
+
+    // I1: за `up` kernel ставит маршрут (шаг 10) — обрыв `up` и хук `conf running` причину
+    // не снимают; повтор по таблице ставит маршрут. Мутация: `lost` у kernel → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i1_kernel_cut_up_keeps_reason() {
+        let mut x = fx(Be::K, "disabled", None, |_| {}).await;
+        x.f.rule("\"up\":true", Reply::Transport);
+        x.go();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        x.hooks(Be::K.burst(110..=113, 110..=113), true).await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        assert!(x.t().endpoint_route().is_none());
+        x.f.clear_rules();
+        x.after_window().await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.reason(), None);
+        assert!(x.t().endpoint_route().is_some(), "{:?}", x.lines());
+    }
+
+    // I2: запись снесена не нами во время ожидания пробы — пробы нет, причина B21 и
+    // намерение остаются. Мутация: `Ok(None)` / нет `link` → строка 2 → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i2_destroyed_before_settle_keeps_removed_externally() {
+        for hooked in [true, false] {
+            let mut x = fx(Be::N, "running", None, |_| {}).await;
+            x.go();
+            crate::log::take_lines();
+            x.disabled_burst().await;
+            x.f.drop_iface(Be::N.ndms());
+            if hooked {
+                x.ev(Event::Hook(Hook {
+                    kind: HookKind::IfDestroyed,
+                    id: Be::N.ndms().into(),
+                    system_name: Be::N.kernel().into(),
+                    layer: String::new(),
+                    level: String::new(),
+                    address: String::new(),
+                }));
+                x.sync().await;
+                assert_eq!(x.reason(), Some(Reason::RemovedExternally));
+            }
+            x.after_window().await;
+            assert!(x.t().enabled(), "hooked={hooked}");
+            assert!(logged("I ", NOT_US_DOWN).is_empty(), "hooked={hooked}");
+            if hooked {
+                assert_eq!(x.reason(), Some(Reason::RemovedExternally));
+            }
+        }
+    }
+
+    // I3: намерение сменили после встречного хука — выключение не нами его не затирает.
+    // Мутация: запись без сверки `intent_rev` → `enabled == false`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i3_enable_after_fact_not_overwritten() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.go();
+        crate::log::take_lines();
+        x.disabled_burst().await;
+        // «Включить» до пробы.
+        x.intent(true).await;
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(x.t().enabled());
+        assert!(logged("I ", NOT_US_DOWN).is_empty());
+    }
+
+    // M5: проба, чей срок наступил, пока задача была занята, идёт раньше очереди.
+    // Мутация: без проверки срока перед очередью → проба после `Probe`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_m5_due_settle_runs_before_queued_events() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.converge().await;
+        let t0 = Instant::now();
+        tokio::time::sleep(OWN_WINDOW - Duration::from_secs(1)).await;
+        x.f.list_delay(Duration::from_secs(3));
+        let gets = x.gets();
+        // Свежий список по `IfDestroyed` своей (запись на месте — ничего) держит задачу
+        // через срок пробы.
+        x.ev(Event::Hook(Hook {
+            kind: HookKind::IfDestroyed,
+            id: Be::N.ndms().into(),
+            system_name: Be::N.kernel().into(),
+            layer: String::new(),
+            level: String::new(),
+            address: String::new(),
+        }));
+        tokio::time::sleep_until(t0 + OWN_WINDOW + Duration::from_millis(500)).await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.gets(), gets + 2);
     }
 }

@@ -99,6 +99,8 @@ pub(super) struct Op<'a> {
     pub(super) id: &'a TunnelId,
     any: AtomicBool,
     pub(super) updown: Option<bool>,
+    /// `Sent::lost`. У kernel за `up`/`down` всегда идут свои шаги (маршрут, подмена
+    /// устройства, серверы имён) — не ставится никогда; ставит nativewg.
     pub(super) lost: bool,
 }
 
@@ -127,7 +129,6 @@ impl<'a> Op<'a> {
         let r = self.w.ndms.write(body, tolerate_none).await;
         if may_apply(&r) {
             self.updown = Some(dir);
-            self.lost = r.is_err();
         }
         r.map(drop).map_err(Reason::from)
     }
