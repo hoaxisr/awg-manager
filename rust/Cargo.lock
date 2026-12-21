@@ -115,8 +115,12 @@ name = "awgm-proto"
 version = "3.0.0"
 dependencies = [
  "awgm-proto",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
