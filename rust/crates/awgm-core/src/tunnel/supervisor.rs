@@ -545,6 +545,8 @@ async fn read_hooks(mut hooks: mpsc::Receiver<Hook>, out: mpsc::UnboundedSender<
 #[derive(Default)]
 struct Boot {
     started: bool,
+    /// id своих записей, снесённых до снятия `link` (B21).
+    gone: BTreeSet<String>,
     waiting: Vec<TunnelId>,
     deadline: Option<Instant>,
 }
@@ -637,8 +639,25 @@ impl Boot {
         let snap = x.w.store.get();
         // Список — только на появление чужой записи: модели WAN нужны её тип и уровень
         // безопасности. Свои (`link`/`creating`) WAN не бывают (П5); снос карта убирает сама.
-        let own = |id: &str| snap.tunnels.iter().any(|(_, t)| t.link().is_some_and(|l| l.ndms() == id) || t.creating() == Some(id));
-        let exist = batch.iter().any(|h| h.kind == HookKind::IfCreated && !own(&h.id));
+        let linked = |id: &str| snap.tunnels.iter().any(|(_, t)| t.link().is_some_and(|l| l.ndms() == id));
+        let creating = |id: &str| snap.tunnels.iter().any(|(_, t)| t.creating() == Some(id));
+        // Своя запись, снесённая до снятия `link` (B21 впереди): новая с тем же id — уже не
+        // наша (пользователь создал свою), модели WAN нужен список. `imported` — свой
+        // `ifcreated` в полёте импорта nativewg, до `set_link`.
+        self.gone.retain(|id| linked(id));
+        let mut exist = false;
+        for h in &batch {
+            match h.kind {
+                HookKind::IfDestroyed if linked(&h.id) => {
+                    self.gone.insert(h.id.clone());
+                }
+                HookKind::IfCreated => {
+                    let gone = self.gone.remove(&h.id);
+                    exist |= !(creating(&h.id) || x.w.ndms.imported(&h.id) || (linked(&h.id) && !gone));
+                }
+                _ => {}
+            }
+        }
         let ifaces = x.w.ndms.ifaces();
         let map = if exist { ifaces.snapshot(Duration::MAX).await } else { ifaces.current().await };
         if let Ok(map) = map {
@@ -1614,6 +1633,25 @@ mod tests {
         assert_eq!(x.f.gets("/rci/show/interface"), gets + 1);
     }
 
+    // Ревизия П5 (п.4): своя запись снесена, `link` ещё не снят (B21 впереди), и та же id
+    // создана снова — это уже чужая (пользователь создал свою), модели WAN нужен список.
+    // Мутация: без учёта сноса → `link` признаёт её своей, списка нет, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_p5_recreated_id_after_own_destroy_is_foreign() {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
+        x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
+        x.go();
+        x.sync().await;
+        let gets = x.f.gets("/rci/show/interface");
+        let h = |kind| Hook { kind, ..layer("Wireguard2", "nwg2", "", "") };
+        x.hook(h(HookKind::IfDestroyed)).await;
+        x.hook(h(HookKind::IfCreated)).await;
+        x.sync().await;
+        // Один — свежая проверка B21 в задаче, второй — список супервизора.
+        assert_eq!(x.f.gets("/rci/show/interface") - gets, 2, "{:?}", x.f.requests());
+    }
+
     // Ревью M1: приём закрыт — стоящий в очереди `Enable` не разбирается. Мутация: без
     // проверки `is_closed` в задаче → `up:true`, красный.
     #[tokio::test(start_paused = true)]
@@ -1755,11 +1793,13 @@ mod tests {
     // создание 0, правка 1, 10 × список туннелей 0, стоп 1, старт 1, снос 1. Первый старт
     // после создания — 2: хук `ifcreated` своей записи делает карту грязной (появление кладёт
     // в карту только список), её снимает предпроверка шага, затем свежая проверка записи.
-    // Мутации: П1–П5 по отдельности → больше GET, красный.
+    // Мутации: П1–П5 по отдельности, без `imported` или без его снятия сносом → GET не те, красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_list_gets_per_op_nativewg() {
         let mut x = sx().await;
-        x.f.rule("\"import\"", Reply::Imported { created: "Wireguard2", intersects: "" });
+        // NDMS шлёт `ifcreated` до ответа импорта: свой хук приходит раньше `set_link`.
+        let imported = Reply::Imported { created: "Wireguard2", intersects: "" };
+        x.f.rule("\"import\"", Reply::Delay(Duration::from_secs(1), Box::new(imported)));
         x.f.rule("\"name\":\"Wireguard2\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg2"}}}"#));
         std::fs::create_dir_all(x.w.sysfs.join("nwg2")).unwrap();
         x.go();
@@ -1806,7 +1846,11 @@ mod tests {
         x.f.drop_iface("Wireguard2");
         x.ndm(ex(HookKind::IfDestroyed, "")).await;
         let delete = lists(&x) - g;
-        assert_eq!((create, start, edit, list, stop, restart, delete), (0, 2, 1, 0, 1, 1, 1));
+        // Тот же id после сноса — уже чужой (пользователь): засчитанное импорту снято.
+        let g = lists(&x);
+        x.ndm(ex(HookKind::IfCreated, "")).await;
+        let foreign = lists(&x) - g;
+        assert_eq!((create, start, edit, list, stop, restart, delete, foreign), (0, 2, 1, 0, 1, 1, 1, 1));
     }
 
     #[tokio::test(start_paused = true)]

@@ -2,6 +2,7 @@
 //! только `Ndms::write`/`write_batch`: каждая заказывает сохранение и метит карту «грязной».
 
 use serde_json::Value;
+use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,7 +37,17 @@ pub struct Ndms {
 
 /// Наблюдатели `ifcreated`: id (`None` — все) и копия хука. Брошенный приёмник убирается
 /// насосом. Хук наблюдатель не поглощает: оригинал идёт дальше в приёмник `start` (Р10).
-type Watchers = Arc<Mutex<Vec<(Option<String>, mpsc::UnboundedSender<Hook>)>>>;
+type Watchers = Arc<Mutex<Watch>>;
+
+#[derive(Default)]
+struct Watch {
+    /// (id, хук уже засчитан импорту, приёмник).
+    list: Vec<(Option<String>, bool, mpsc::UnboundedSender<Hook>)>,
+    /// Записи, чей `ifcreated` пришёл в полёте импорта (`None`-наблюдатель, первый хук на
+    /// импорт): свои до `set_link` (П5). Снимает `ifdestroyed`. Цена: чужая запись,
+    /// созданная в тот же миг раньше своей, сочтётся своей — WAN без неё до следующего списка.
+    imported: HashSet<String>,
+}
 
 /// Запись NDMS, создание которой подтверждено; строится только фасадом.
 #[derive(Debug)]
@@ -153,11 +164,16 @@ impl Ndms {
         Ok(if write::status_errors(&r).is_empty() { Removed::Gone } else { Removed::AlreadyAbsent })
     }
 
+    /// `ifcreated` записи `id` пришёл в полёте импорта (см. `Watch::imported`).
+    pub fn imported(&self, id: &str) -> bool {
+        self.watchers.lock().unwrap_or_else(PoisonError::into_inner).imported.contains(id)
+    }
+
     fn watch_created(&self, id: Option<&str>) -> mpsc::UnboundedReceiver<Hook> {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut w = self.watchers.lock().unwrap_or_else(PoisonError::into_inner);
-        w.retain(|(_, tx)| !tx.is_closed());
-        w.push((id.map(str::to_owned), tx));
+        w.list.retain(|(_, _, tx)| !tx.is_closed());
+        w.list.push((id.map(str::to_owned), false, tx));
         rx
     }
 
@@ -297,12 +313,22 @@ pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), S
             // «После применения»: команды владельцу карты идут одной очередью — вызов
             // карты, сделанный получившим хук, встаёт за этим хуком.
             pump.apply(h.clone());
-            if h.kind == HookKind::IfCreated {
-                let mut w = pump_watchers.lock().unwrap_or_else(PoisonError::into_inner);
-                w.retain(|(_, tx)| !tx.is_closed());
-                for (_, tx) in w.iter().filter(|(id, _)| id.as_ref().is_none_or(|id| *id == h.id)) {
-                    let _ = tx.send(h.clone());
+            match h.kind {
+                HookKind::IfCreated => {
+                    let mut w = pump_watchers.lock().unwrap_or_else(PoisonError::into_inner);
+                    w.list.retain(|(_, _, tx)| !tx.is_closed());
+                    if let Some((_, spent, _)) = w.list.iter_mut().find(|(id, spent, _)| id.is_none() && !*spent) {
+                        *spent = true;
+                        w.imported.insert(h.id.clone());
+                    }
+                    for (_, _, tx) in w.list.iter().filter(|(id, _, _)| id.as_ref().is_none_or(|id| *id == h.id)) {
+                        let _ = tx.send(h.clone());
+                    }
                 }
+                HookKind::IfDestroyed => {
+                    pump_watchers.lock().unwrap_or_else(PoisonError::into_inner).imported.remove(&h.id);
+                }
+                _ => {}
             }
             if let Some(tx) = &out
                 && tx.send(h).await.is_err()
