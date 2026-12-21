@@ -6,13 +6,15 @@
 //! **Подтверждена** — её уровень пришёл хуком `conf` или показан пробой. **Ушла** — после
 //! подтверждения хук `conf` против намерения: интерфейс покинул заданное командой состояние.
 //! «В силе» — есть и не ушла. Без `cmd`: **встречный хук** — `conf disabled` при включённом
-//! намерении; **встречный подъём** — `conf running` при выключенном вне своего окна; **W
-//! выдана** — подъём не нами уже отмечен в журнале.
+//! намерении; **встречный подъём** — хук `conf running` при выключенном, кроме эха нашего
+//! неподтверждённого `down`; **W выдана** — подъём не нами уже отмечен в журнале.
 //!
-//! Включение не нами (решение владельца 21.12, пересмотр Р5; Go `decide.go` #183) —
-//! симметрично Р25: встречный подъём вне своего окна и проба через `CONF_SETTLE` всё ещё
-//! `running` → намерение «включён». Подъём в своём окне (после нашего «Стоп» NDMS мог
-//! поднять запись сам, F1023) и найденный только пробой — по-прежнему W и `external`.
+//! Включение не нами (решения владельца 21.12 (а) и (б), пересмотр Р5; Go `decide.go`
+//! #183) — симметрично Р25, доказательство — хук NDMS `conf running`: встречный подъём и
+//! проба через `CONF_SETTLE` всё ещё `running` → намерение «включён». Своё окно гасит только
+//! эхо направления нашей последней команды `up`/`down`: подъём после подтверждённого
+//! `down` и подъём в окне правки — встречные. Подъём, найденный только пробой, без хука —
+//! не доказательство: W и `external`.
 
 use std::time::Duration;
 
@@ -52,7 +54,6 @@ pub enum HookVerdict {
     Absorbed,
     /// Проба через срок с этим поколением.
     SettleAfter(Duration, u64),
-    ExternalUp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +95,11 @@ impl Window {
     /// Конец окна неподтверждённой команды в силе.
     pub fn unconfirmed(&self) -> Option<Instant> {
         self.cmd.filter(|c| !c.confirmed && !c.gone).and(self.until)
+    }
+
+    /// Встречный подъём ждёт пробы — наблюдение показывает `starting` (решение 21.12 (б)).
+    pub fn raising(&self) -> bool {
+        self.counter_up
     }
 
     pub fn busy(&self, now: Instant) -> bool {
@@ -154,13 +160,9 @@ impl Window {
                 Some(c) => c.gone = true,
                 None => {}
             }
-            // Вне своего окна — встречный подъём: решит проба через срок.
-            if !busy {
-                self.counter_up = true;
-                return HookVerdict::SettleAfter(CONF_SETTLE, self.next());
-            }
-            self.warned = true;
-            return HookVerdict::ExternalUp;
+            // Встречный подъём (решение владельца 21.12 (б)): решит проба через срок.
+            self.counter_up = true;
+            return HookVerdict::SettleAfter(CONF_SETTLE, self.next());
         }
         // 6–7. Выключен при включённом намерении.
         self.counter = true;
@@ -181,6 +183,9 @@ impl Window {
         if self.stale(generation) {
             return Settled::Stale;
         }
+        // Встречный подъём расходуется любой пробой: не устоял или проба не удалась — не
+        // доказательство (иначе `starting` висел бы до следующей пробы).
+        let raised = std::mem::take(&mut self.counter_up);
         let settled = self.cmd.is_none_or(|c| c.confirmed);
         let Some(running) = probe else {
             // 2. «Грань в силе» (B20): встречный хук без пробы.
@@ -218,8 +223,7 @@ impl Window {
         }
         // 8.
         self.cmd = None;
-        if self.counter_up {
-            self.counter_up = false;
+        if raised {
             return Settled::ExternalEnable;
         }
         let first = !self.warned;
@@ -329,16 +333,10 @@ mod tests {
                                 *wrn = false;
                             }
                         };
-                        // Подъём (строки 3, 5): вне окна — встречный, проба через срок; в
-                        // окне — W.
-                        let raised = |wrn: &mut bool, ctr_up: &mut bool| {
-                            if busy {
-                                *wrn = true;
-                                HookVerdict::ExternalUp
-                            } else {
-                                *ctr_up = true;
-                                HookVerdict::SettleAfter(CONF_SETTLE, 8)
-                            }
+                        // Подъём (строки 3, 5) — встречный, в окне и вне его: проба через срок.
+                        let raised = |_: &mut bool, ctr_up: &mut bool| {
+                            *ctr_up = true;
+                            HookVerdict::SettleAfter(CONF_SETTLE, 8)
                         };
                         let want = match row {
                             1 => {
@@ -375,7 +373,7 @@ mod tests {
                         };
                         assert_eq!(v, want, "{ctx}");
                         assert_eq!((w.cmd, w.counter, w.counter_up, w.warned), (c, ctr, ctr_up, wrn), "{ctx}");
-                        let next = row == 7 || (matches!(row, 3 | 5) && !busy);
+                        let next = matches!(row, 3 | 5 | 7);
                         assert_eq!(w.generation, if next { 8 } else { 7 }, "{ctx}");
                     }
                     for probe in [None, Some(false), Some(true)] {
@@ -387,7 +385,8 @@ mod tests {
                         let row = settle_row(cmd, counter, counter_up, enabled, probe);
                         rows_settle.insert(row);
                         let ctx = format!("settle row {row}: {cmd:?} counter={counter} counter_up={counter_up} warned={warned} en={enabled} probe={probe:?}");
-                        let (mut c, mut ctr, mut ctr_up, mut wrn) = (cmd, counter, counter_up, warned);
+                        // Встречный подъём расходуется любой не устаревшей пробой.
+                        let (mut c, mut ctr, ctr_up, mut wrn) = (cmd, counter, false, warned);
                         let want = match row {
                             "2" | "6" => {
                                 c = None;
@@ -403,7 +402,6 @@ mod tests {
                                 if p {
                                     ctr = false;
                                 } else {
-                                    ctr_up = false;
                                     wrn = false;
                                 }
                                 Settled::Agreed
@@ -415,7 +413,6 @@ mod tests {
                             "7" | "9" => Settled::NotApplied,
                             "8e" => {
                                 c = None;
-                                ctr_up = false;
                                 Settled::ExternalEnable
                             }
                             "8" => {

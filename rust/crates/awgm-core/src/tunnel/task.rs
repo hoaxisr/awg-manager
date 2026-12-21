@@ -315,10 +315,11 @@ impl Task {
 
     /// Неподтверждённая наша команда — в память для наблюдения (приёмка задачи 17).
     fn show_unconfirmed(&mut self) {
-        let u = self.window.unconfirmed();
+        let (u, raising) = (self.window.unconfirmed(), self.window.raising());
         self.mem.send_if_modified(|m| {
-            let changed = m.unconfirmed != u;
+            let changed = m.unconfirmed != u || m.raising != raising;
             m.unconfirmed = u;
+            m.raising = raising;
             changed
         });
     }
@@ -902,13 +903,12 @@ impl Task {
                 self.rev = t.intent_rev();
                 self.settle_at = Some((Instant::now() + d, g));
             }
-            HookVerdict::ExternalUp => self.external_up(&h.id),
         }
     }
 
-    /// Р5: поднятый не нами при намерении «выключен», не доказанный встречным подъёмом вне
-    /// своего окна (старт ядра, подъём в своём окне — F1023, найденный только пробой) — одна
-    /// W, ни команд, ни правки намерения. Доказанный — `external_enable`.
+    /// Р5: поднятый не нами при намерении «выключен» без доказательства — хука `conf running`
+    /// (старт ядра: spool пропущенного не хранит; подъём, найденный только пробой) — одна W,
+    /// ни команд, ни правки намерения. Доказанный — `external_enable`.
     fn external_up(&self, ndms: &str) {
         crate::log::warn(format_args!("туннель {}: интерфейс {ndms} поднят не нами, намерение «выключен» не меняется", self.id));
     }
@@ -2550,12 +2550,15 @@ mod tests {
         tokio::time::sleep_until(t0 + Duration::from_secs(50)).await;
         x.ev(Event::World);
         x.sync().await;
-        assert_eq!(x.posts().len(), posts, "{:?}", x.posts());
-        assert_eq!(logged("W ", NOT_US_UP).len(), 1);
+        // Подъём после подтверждённого `down` — включение не нами (21.12 (б)): ни второго
+        // `up:false`, ни `up:true`.
+        let _ = posts;
+        assert_eq!(x.ups(), [true, false], "{:?}", x.posts());
+        assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1);
     }
 
     /// F1023: после нашей остановки — подъём не нами из записи стенда (`lines` записи
-    /// `Wireguard1`), фейк показывает `running` с 4-й секунды.
+    /// `Wireguard1`), фейк показывает `running` с хука `conf running`.
     async fn f1023(be: Be, lines: std::ops::RangeInclusive<usize>) {
         let mut x = fx(be, "disabled", None, |_| {}).await;
         x.settled().await;
@@ -2566,28 +2569,33 @@ mod tests {
         let (posts, cmds) = x.sent();
         crate::log::take_lines();
         let t0 = Instant::now();
-        let mut shown = false;
         for (at, h) in cap(lines, "Wireguard1", be) {
             tokio::time::sleep_until(t0 + at).await;
-            if !shown && at >= Duration::from_secs(4) {
+            if h.layer == "conf" && h.level == "running" {
                 x.conf("running");
-                shown = true;
             }
             x.w.ndms.ifaces().apply(h.clone());
             x.ev(Event::Hook(h));
             x.sync().await;
-            assert!(!x.t().enabled(), "{be:?}");
         }
         x.after_window().await;
         x.ev(Event::World);
         x.sync().await;
-        assert_eq!(x.sent(), (posts, cmds), "{be:?}: {:?} {:?}", x.posts(), x.lines());
-        assert!(!x.t().enabled(), "{be:?}");
-        assert_eq!(logged("W ", NOT_US_UP).len(), 1, "{be:?}");
-        assert_eq!(x.observed().await, State::External, "{be:?}");
+        // Решение владельца 21.12 (б): хук `conf running` после подтверждённого `down` —
+        // доказательство включения не нами. nativewg — без второго `up`; kernel над `tun` —
+        // холодный старт (B9: `down`+`up`), принято владельцем.
+        assert!(x.t().enabled(), "{be:?}");
+        assert_eq!(x.reason(), None, "{be:?}");
+        assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1, "{be:?}");
+        assert!(logged("W ", NOT_US_UP).is_empty(), "{be:?}");
+        if be == Be::N {
+            assert_eq!(x.ups(), [true, false], "{be:?}: {:?}", x.posts());
+            let _ = (posts, cmds);
+        }
+        assert_ne!(x.observed().await, State::External, "{be:?}");
     }
 
-    // Мутации: (а) шаг `stop` на `pending`-хук; (б) `set_enabled(true)` в конце окна.
+    // Мутации: шаг `stop` на `pending`-хук; подъём в своём окне гасится → красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_f1023_capture_external_up_after_our_stop() {
         for be in [Be::K, Be::N] {
@@ -2628,7 +2636,12 @@ mod tests {
                 Be::K => cap(110..=110, "OpkgTun0", Be::K),
             };
             x.hooks(up, true).await;
-            assert_eq!(x.observed().await, State::External, "{be:?}");
+            // Встречный подъём ждёт пробы — `starting` (решение 21.12 (б)), затем намерение
+            // «включён». Мутация: без `raising` в наблюдении → `External`, красный.
+            assert_eq!(x.observed().await, State::Starting, "{be:?}");
+            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+            x.sync().await;
+            assert!(x.t().enabled(), "{be:?}");
         }
     }
 
@@ -2680,6 +2693,50 @@ mod tests {
         }
     }
 
+    // Своё окно гасит только эхо направления нашей последней `up`/`down` (решение 21.12
+    // (б)): правка остановленной nativewg открывает окно, но включение из веб-морды в нём —
+    // включение не нами. Мутация: подъём в своём окне → W без правки намерения, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r5_edit_window_does_not_suppress_external_enable() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.intent(false).await;
+        x.go();
+        let before = x.posts().len();
+        x.edit(x.new_mtu()).await;
+        assert!(x.posts().len() > before, "правка без команд — окна нет: {:?}", x.posts());
+        crate::log::take_lines();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        x.conf("running");
+        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(x.t().enabled());
+        assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1);
+        assert!(logged("W ", NOT_US_UP).is_empty());
+        assert!(x.ups().is_empty(), "{:?}", x.posts());
+    }
+
+    // Эхо до подтверждения нашего `down` — наше (решение 21.12 (б)): хук `conf running`
+    // запоздал, NDMS применил `down` позже, его хук потерян — решает проба конца окна.
+    // Мутация: без строки 4 `conf_hook` → эхо = встречный подъём, намерение «включён», красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r5_echo_before_down_confirmed_is_ours() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.settled().await;
+        x.intent(false).await;
+        x.ev(Event::Disable);
+        x.sync().await;
+        assert_eq!(x.ups(), [true, false]);
+        crate::log::take_lines();
+        x.hooks(cap(11..=11, "Wireguard2", Be::N), true).await;
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.conf("disabled");
+        x.after_window().await;
+        assert!(!x.t().enabled());
+        assert!(logged("I ", NOT_US_ENABLE).is_empty());
+        assert_eq!(x.ups(), [true, false], "{:?}", x.posts());
+    }
+
     // Встречный подъём, а через секунды снова `disabled` (отскок) — проба видит `disabled`,
     // намерение прежнее, W нет. Мутация: `ExternalEnable` до пробы вместе с подъёмом, не
     // снятым отскоком → красный (каждая по отдельности — `tunnels_window_truth_table`).
@@ -2700,7 +2757,7 @@ mod tests {
     }
 
     // Подъём, найденный только пробой конца своего окна (хук потерян), — не доказательство
-    // включения не нами (F1023): одна W, намерение прежнее.
+    // включения не нами (решение 21.12 (б), п. 3): одна W, намерение прежнее.
     #[tokio::test(start_paused = true)]
     async fn tunnels_r5_window_probe_raise_without_hook_only_w() {
         let mut x = fx(Be::N, "running", None, |_| {}).await;

@@ -54,6 +54,9 @@ pub struct Mem {
     /// задача). Пока так — решает намерение: «Стоп» записан до того, как задача его
     /// разобрала (стенд: GET сразу после 204 показывал `external`).
     pub busy: bool,
+    /// Встречный подъём ждёт пробы (`CONF_SETTLE`): `starting`, не `external` (решение
+    /// владельца 21.12 (б)).
+    pub raising: bool,
 }
 
 /// Административное состояние (ревью C1): без слоя `link` и без рукопожатия. kernel —
@@ -85,7 +88,7 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
             let running = iface.is_some_and(|i| i.conf == "running");
             if t.enabled() && admin_up(t, iface, &dev) {
                 if handshake.is_some_and(fresh) { State::Running } else { State::Starting }
-            } else if t.enabled() && mem.busy {
+            } else if (t.enabled() && mem.busy) || (running && mem.raising) {
                 // «Старт» записан, шаг ещё идёт (финальное ревью, minor): не `Stopped`.
                 State::Starting
             } else if !t.enabled() && running && !mem.busy && mem.unconfirmed.is_none_or(|u| Instant::now() >= u) {
