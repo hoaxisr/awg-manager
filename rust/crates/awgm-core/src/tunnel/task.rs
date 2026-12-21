@@ -370,8 +370,8 @@ impl Task {
     async fn destroyed(&mut self, t: &Tunnel, ndms: &str) {
         let Ok(None) = self.w.ndms.ifaces().confirm(ndms).await else { return };
         let r = match t.backend() {
-            Backend::Kernel => kernel::forget_link(&self.w, &self.id).await,
-            Backend::NativeWg => native::forget_link(&self.w, &self.id).await,
+            Backend::Kernel => kernel::forget_link(&self.w, &self.id, ndms).await,
+            Backend::NativeWg => native::forget_link(&self.w, &self.id, ndms).await,
         };
         self.stepped(r.sent);
         // Уборка не прошла — `link` на месте, остаток снимет следующий `stop`.
@@ -1331,6 +1331,69 @@ mod tests {
             x.sync().await;
             assert!(x.dns_calls() > 3, "{be:?}: повторов не было");
             assert_eq!(x.f.gets("/rci/show/interface"), gets, "{be:?}");
+        }
+    }
+
+    // Хук создания/сноса чужого интерфейса метит карту грязной: предпроверки всех задач
+    // делят один список. Мутация: `confirm_all` → по списку на задачу, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b14_dirty_map_one_shared_list() {
+        let mut x = fx(Be::N, "disabled", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+        x.dns(&[]);
+        let other: TunnelId = PARENT.parse().unwrap();
+        let o = other.clone();
+        x.owned(move |d, _| {
+            let mut c = sample("other");
+            c.backend = Backend::NativeWg;
+            c.peer.endpoint = format!("{HOST}:51820");
+            record::create(d, o.clone(), c, 1)?;
+            record::set_enabled(d, &o, true)
+        })
+        .await;
+        x.go();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let second = spawn(other, x.w.clone(), x.wan.clone(), tx);
+        let sync2 = || async {
+            let (t, r) = oneshot::channel();
+            second.events.send(Event::Probe(t)).unwrap();
+            r.await.unwrap();
+        };
+        x.ev(Event::Enable);
+        second.events.send(Event::Enable).unwrap();
+        x.sync().await;
+        sync2().await;
+        assert!(matches!(second.mem.borrow().reason, Some(Reason::Dns(_))));
+        for kind in [HookKind::IfCreated, HookKind::IfDestroyed] {
+            let gets = x.f.gets("/rci/show/interface");
+            let calls = x.dns_calls();
+            let h = Hook { kind, id: "Other9".into(), system_name: "eth9".into(), layer: String::new(), level: String::new(), address: String::new() };
+            x.w.ndms.ifaces().apply(h);
+            for _ in 0..3 {
+                x.ev(Event::World);
+                second.events.send(Event::World).unwrap();
+                x.sync().await;
+                sync2().await;
+            }
+            assert_eq!(x.dns_calls(), calls + 6, "{kind:?}: повторы шли");
+            assert!(x.f.gets("/rci/show/interface") <= gets + 1, "{kind:?}");
+        }
+    }
+
+    // Решение ревью: `link` сменился до уборки — `forget_link` не трогает ничего.
+    // Мутация: без сверки `link` с id снесённой → красный.
+    #[tokio::test]
+    async fn tunnels_b21_forget_checks_link_still_destroyed_id() {
+        for be in [Be::K, Be::N] {
+            let x = fx(be, "running", Some("amneziawg"), |_| {}).await;
+            leftovers(&x).await;
+            let r = match be {
+                Be::K => kernel::forget_link(&x.w, &x.id, "OpkgTun9").await,
+                Be::N => native::forget_link(&x.w, &x.id, "Wireguard9").await,
+            };
+            assert_eq!((r.result, r.sent), (Ok(()), Sent::default()), "{be:?}");
+            let t = x.t();
+            assert!(t.link().is_some() && t.endpoint_route().is_some() && !t.dns_set().is_empty(), "{be:?}");
+            assert_eq!(x.sent(), (0, 0));
         }
     }
 

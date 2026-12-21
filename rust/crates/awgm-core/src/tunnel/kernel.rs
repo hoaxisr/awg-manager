@@ -687,16 +687,17 @@ async fn release(op: &Op<'_>, own: Option<&OwnedIface>) -> Result<(), Reason> {
 }
 
 /// Запись NDMS снесена не нами (B21): своё в ядре и `owned` убирается, затем `link`
-/// снимается. В NDMS — ни одной команды.
-pub async fn forget_link(w: &World, id: &TunnelId) -> Report<()> {
+/// снимается. В NDMS — ни одной команды. `ndms` — id снесённой записи: `link` к этому
+/// моменту мог смениться (пересоздание) — тогда не трогается ничего.
+pub async fn forget_link(w: &World, id: &TunnelId, ndms: &str) -> Report<()> {
     let mut op = Op::new(w, id);
-    let r = forget_steps(&mut op).await;
+    let r = forget_steps(&mut op, ndms).await;
     op.report(r)
 }
 
-async fn forget_steps(op: &mut Op<'_>) -> Result<(), Reason> {
+async fn forget_steps(op: &mut Op<'_>, ndms: &str) -> Result<(), Reason> {
     let snap = op.w.store.get();
-    let Some(l) = tunnel(&snap, op.id)?.link() else { return release(op, None).await };
+    let Some(l) = tunnel(&snap, op.id)?.link().filter(|l| l.ndms() == ndms) else { return Ok(()) };
     teardown(op, l.kernel(), None).await?;
     op.save(|d, id| record::set_link(d, id, None)).await
 }

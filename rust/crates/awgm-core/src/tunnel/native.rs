@@ -42,10 +42,13 @@ pub async fn stop(w: &World, id: &TunnelId) -> Report<()> {
 }
 
 /// Запись NDMS снесена не нами (B21): серверы имён ушли с ней — набор забывается, затем
-/// снимается `link`. Команд нет.
-pub async fn forget_link(w: &World, id: &TunnelId) -> Report<()> {
+/// снимается `link`. Команд нет. `link` уже не на `ndms` (сменился) — не трогается ничего.
+pub async fn forget_link(w: &World, id: &TunnelId, ndms: &str) -> Report<()> {
     let op = Op::new(w, id);
     let r = async {
+        if tunnel(&w.store.get(), id)?.link().is_none_or(|l| l.ndms() != ndms) {
+            return Ok(());
+        }
         drop_dns(&op, None).await?;
         op.save(|d, id| record::set_link(d, id, None)).await
     }
