@@ -51,7 +51,7 @@ pub enum Changed {
 
 /// Работа для задачи-владельца: выполняется в `spawn_blocking` над текущим снимком.
 /// `&mut Vec<u8>` — байты текущего состояния: правка сравнивается с ними без повторной сериализации.
-type Job<T> = Box<dyn FnOnce(&Arc<T>, &mut Vec<u8>, &Path, &watch::Sender<Arc<T>>, Warn) + Send>;
+type Job<T> = Box<dyn FnOnce(&Arc<T>, &mut Vec<u8>, &Path, &watch::Sender<Arc<T>>) + Send>;
 
 /// Куда сообщить о сбое, не отменяющем правку (fsync каталога): у ядра и модуля журналы свои.
 type Warn = fn(&dyn std::fmt::Display);
@@ -59,11 +59,13 @@ type Warn = fn(&dyn std::fmt::Display);
 pub struct StoreHandle<T> {
     jobs: mpsc::UnboundedSender<Job<T>>,
     snap: watch::Receiver<Arc<T>>,
+    /// Задан один раз в `load`; job берёт его из `update`, задача-владелец о нём не знает.
+    warn: Warn,
 }
 
 impl<T> Clone for StoreHandle<T> {
     fn clone(&self) -> Self {
-        Self { jobs: self.jobs.clone(), snap: self.snap.clone() }
+        Self { jobs: self.jobs.clone(), snap: self.snap.clone(), warn: self.warn }
     }
 }
 
@@ -110,7 +112,7 @@ where
             // в release `panic = "abort"` завершает процесс. Байты при панике теряются —
             // следующая правка просто не найдёт совпадения и запишется.
             if let Ok(b) = tokio::task::spawn_blocking(move || {
-                job(&cur, &mut b, &p, &tx, warn);
+                job(&cur, &mut b, &p, &tx);
                 b
             })
             .await
@@ -119,7 +121,7 @@ where
             }
         }
     });
-    Ok(StoreHandle { jobs, snap })
+    Ok(StoreHandle { jobs, snap, warn })
 }
 
 fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8], want: u32) -> Result<T, StoreError> {
@@ -170,7 +172,8 @@ where
         E: Send + 'static,
     {
         let (reply, answer) = oneshot::channel();
-        let job: Job<T> = Box::new(move |cur, bytes_cur, path, tx, warn| {
+        let warn = self.warn;
+        let job: Job<T> = Box::new(move |cur, bytes_cur, path, tx| {
             let r = apply(cur, bytes_cur, path, tx, warn, f);
             let _ = reply.send(r);
         });
