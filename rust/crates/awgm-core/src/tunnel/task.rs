@@ -1478,6 +1478,34 @@ mod tests {
         assert_eq!(x.reason(), None);
     }
 
+    // GAP (Go Delete_ListError_KeepsDevice, Stop_ListError_*): список не прочитан — «Стоп» и
+    // удаление ни одной команды не шлют; устройство, `link` и намерение-удаление на месте.
+    // Мутация: проверка записи по карте вместо свежего списка / снос при ошибке списка →
+    // команды, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_list_error_stop_and_delete_keep_device() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "running", Some("amneziawg"), |_| {}).await;
+            x.go();
+            x.sync().await;
+            x.f.rule("", Reply::FailList);
+            x.intent(false).await;
+            x.ev(Event::Disable);
+            x.sync().await;
+            assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{be:?}: {:?}", x.reason());
+            let (tx, rx) = oneshot::channel();
+            x.ev(Event::Delete(tx));
+            assert!(matches!(rx.await.unwrap(), Err(Reason::Ndms(_))), "{be:?}");
+            x.sync().await;
+            assert_eq!(x.sent(), (0, 0), "{be:?}: {:?} {:?}", x.posts(), x.lines());
+            assert!(x.t().link().is_some(), "{be:?}");
+            assert!(!x.closed(), "{be:?}");
+            if be == Be::K {
+                assert_eq!(netdev::kind(&x.w.sysfs, be.kernel()), DevKind::Amneziawg);
+            }
+        }
+    }
+
     // --- Режим старта kernel (ревью I3) ---
 
     // Мутация: всегда `Adopt` / всегда `Cold` → красный.
