@@ -143,7 +143,7 @@ async fn bounded_after<F: Future>(fut: F, fired: oneshot::Receiver<()>, bound: D
 /// Без каталога первое сохранение core.json упало бы уже после старта. Созданным нами
 /// каталогам 0700 ставится явно: `mode` у `DirBuilder` режется umask. Существующий не
 /// трогается — его делит Go 2.x.
-fn create_data_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn create_data_dir(dir: &Path) -> Result<(), String> {
     let err = |e: std::io::Error| format!("каталог данных {}: {e}", dir.display());
     let missing: Vec<&Path> =
         dir.ancestors().take_while(|p| !p.as_os_str().is_empty() && std::fs::symlink_metadata(p).is_err()).collect();
@@ -350,9 +350,9 @@ mod tests {
     }
 
     // Всё P3 подключено к `serve`: метки — у `Saver::status` (потребитель — P4), у входов
-    // сервера core.sock (`bind`, `router`, `serve` — подключаются к `serve` в задаче 10) и у
-    // частей, чьи потребители — надзор модулей (задача 9): `tap` шины, `Tunnels::is_up`,
-    // каталог модуля. Мутация: вернуть метку на `tunnel/mod.rs` → красный.
+    // сервера core.sock (`bind`, `router`, `serve`) и надзора модулей (`spawn`, `ModuleInfo`,
+    // `list`, `state`, `sock`, `start`, `reset`, `shutdown`) — подключаются к `serve` в
+    // задаче 10. Мутация: вернуть метку на `tunnel/mod.rs` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
         let planted = [("x.rs".to_owned(), "#[allow(dead_code)]\nfn f() {}\n#![cfg_attr(not(test), expect(dead_code))]\n".to_owned())];
@@ -360,13 +360,18 @@ mod tests {
         let mut found = dead_code_markers(&crate::testutil::prod_sources());
         found.sort();
         let mut want = [
-            ("bus.rs", "pub fn tap("),
             ("coresock.rs", "pub fn bind("),
             ("coresock.rs", "pub fn router("),
             ("coresock.rs", "pub async fn serve("),
-            ("module/mod.rs", "pub dir: PathBuf,"),
+            ("module/mod.rs", "pub struct ModuleInfo {"),
+            ("module/mod.rs", "pub fn spawn("),
+            ("module/mod.rs", "pub fn list("),
+            ("module/mod.rs", "pub fn state("),
+            ("module/mod.rs", "pub fn sock("),
+            ("module/mod.rs", "pub async fn start("),
+            ("module/mod.rs", "pub async fn reset("),
+            ("module/mod.rs", "pub async fn shutdown("),
             ("ndms/save.rs", "pub fn status("),
-            ("tunnel/supervisor.rs", "pub async fn is_up("),
         ];
         want.sort();
         assert_eq!(found.len(), want.len(), "{found:?}");

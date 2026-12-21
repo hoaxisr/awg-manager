@@ -1,23 +1,48 @@
-//! Модули ядра: реестр установленных (манифесты, pid процессов). Надзор за процессами,
-//! действия и список — задача 9; здесь — то, что нужно `core.sock` для опознания.
+//! Модули ядра: реестр установленных (манифесты, состояние, pid процессов), действия и список.
+//! Процесс модуля, сроки и коды выхода ведёт задача-владелец (`sup.rs`); здесь — то, что
+//! читают `core.sock` (опознание по pid) и HTTP (список, действия).
 
+mod sup;
+
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use awgm_proto::events::Dep;
+use awgm_proto::events::{Dep, ModuleState};
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use crate::bus::Bus;
+use crate::tunnel::supervisor::Tunnels;
+use sup::Cmd;
 
 /// Установленный модуль: манифест и каталог распакованного архива.
 pub struct Installed {
     pub manifest: Arc<Manifest>,
-    #[expect(dead_code, reason = "`AWGM_MODULE_DIR` при запуске — надзор (задача 9)")]
     pub dir: PathBuf,
 }
 
-#[derive(Clone)]
-pub struct Modules {
-    x: Arc<Vec<(Installed, Option<i32>)>>,
+/// Каталоги модулей: `run` — сокеты и рабочие каталоги (`/var/run/awgm-core`), `data` —
+/// файлы данных (`<data-dir>/modules`, общий с модулем ядра, В11).
+pub struct Paths {
+    pub run: PathBuf,
+    pub data: PathBuf,
+}
+
+/// Строка списка модулей (`GET /api/modules`, В9).
+#[derive(Debug, Clone)]
+#[cfg_attr(not(test), expect(dead_code, reason = "поля читает HTTP `/api/modules` (задача 10)"))]
+pub struct ModuleInfo {
+    pub manifest: Arc<Manifest>,
+    pub state: ModuleState,
+    pub reason: Option<String>,
+    pub waiting_for: Option<Dep>,
+    pub stderr_tail: Vec<String>,
+    /// «Запустить» применимо (F3): `stopped`/`failed` и ожидание по `/blocked`; ожидание
+    /// `requires.modules` — нет (П16).
+    pub startable: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,31 +51,206 @@ pub enum ReadyError {
     VersionMismatch,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ActionError {
+    NotFound,
+    Conflict(ModuleState),
+    /// Модули остановлены (`shutdown`).
+    Closed,
+    /// Файл данных не удалён.
+    Io(String),
+}
+
+/// То, что видят читатели реестра; пишет только задача-владелец модуля.
+pub(crate) struct Shared {
+    state: ModuleState,
+    reason: Option<String>,
+    waiting_for: Option<Dep>,
+    startable: bool,
+    tail: VecDeque<String>,
+    pid: Option<i32>,
+}
+
+impl Shared {
+    fn new(pid: Option<i32>) -> Shared {
+        Shared { state: ModuleState::Stopped, reason: None, waiting_for: None, startable: false, tail: VecDeque::new(), pid }
+    }
+}
+
+pub(crate) struct Slot {
+    installed: Installed,
+    sock: PathBuf,
+    sh: Mutex<Shared>,
+}
+
+/// Замок не держится через `await`; отравление — паника в коротком участке, данные годны.
+fn lock(m: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Clone)]
+pub struct Modules {
+    x: Arc<Inner>,
+}
+
+struct Inner {
+    /// По имени: порядок списка.
+    slots: Arc<[Slot]>,
+    /// Очереди задач-владельцев, по индексу `slots`; `None` — реестр без процессов (тесты).
+    txs: Vec<Option<mpsc::UnboundedSender<Cmd>>>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// Задача-владелец на каждый модуль; запуск — в ней. `tap` шины берётся здесь, до возврата:
+/// события после `spawn` владелец не пропустит.
+#[cfg_attr(not(test), expect(dead_code, reason = "подключается к `serve` в задаче 10"))]
+pub fn spawn(mut installed: Vec<Installed>, paths: Paths, bus: Bus, tunnels: Tunnels) -> Modules {
+    installed.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
+    let slots: Arc<[Slot]> = installed
+        .into_iter()
+        .map(|i| {
+            let sock = paths.run.join(awgm_proto::module_sock_file(&i.manifest.name));
+            Slot { installed: i, sock, sh: Mutex::new(Shared::new(None)) }
+        })
+        .collect();
+    let paths = Arc::new(paths);
+    let mut txs = Vec::with_capacity(slots.len());
+    let mut tasks = Vec::with_capacity(slots.len());
+    for me in 0..slots.len() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        txs.push(Some(tx));
+        let owner = sup::Owner::new(me, slots.clone(), paths.clone(), bus.clone(), tunnels.clone(), rx, bus.tap());
+        tasks.push(tokio::spawn(owner.run()));
+    }
+    Modules { x: Arc::new(Inner { slots, txs, tasks: Mutex::new(tasks) }) }
+}
+
 impl Modules {
-    fn find(&self, name: &str) -> Option<&(Installed, Option<i32>)> {
-        self.x.iter().find(|(i, _)| i.manifest.name.as_str() == name)
+    fn find(&self, name: &str) -> Option<usize> {
+        self.x.slots.iter().position(|s| s.installed.manifest.name.as_str() == name)
+    }
+
+    fn slot(&self, name: &str) -> Option<&Slot> {
+        self.find(name).map(|i| &self.x.slots[i])
     }
 
     pub fn manifest(&self, name: &str) -> Option<Arc<Manifest>> {
-        self.find(name).map(|(i, _)| i.manifest.clone())
+        self.slot(name).map(|s| s.installed.manifest.clone())
     }
 
-    /// pid процесса модуля, запущенного ядром; `None` — не запущен.
+    /// pid процесса модуля, запущенного ядром; `None` — не запущен. Владелец снимает pid под
+    /// тем же замком, что и подбирает процесс: повторно выданный номер опознание не пройдёт.
     pub fn pid(&self, name: &str) -> Option<i32> {
-        self.find(name).and_then(|(_, pid)| *pid)
+        self.slot(name).and_then(|s| lock(&s.sh).pid)
     }
 
-    /// `POST /ready`: версия модуля — версия ядра (выпуск один). Переход в `running` — задача 9.
-    pub async fn ready(&self, _name: &ModuleName, version: &str) -> Result<(), ReadyError> {
-        if version == crate::VERSION { Ok(()) } else { Err(ReadyError::VersionMismatch) }
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — HTTP `/api/modules` (задача 10)"))]
+    pub fn list(&self) -> Vec<ModuleInfo> {
+        self.x
+            .slots
+            .iter()
+            .map(|s| {
+                let sh = lock(&s.sh);
+                ModuleInfo {
+                    manifest: s.installed.manifest.clone(),
+                    state: sh.state,
+                    reason: sh.reason.clone(),
+                    waiting_for: sh.waiting_for.clone(),
+                    stderr_tail: sh.tail.iter().cloned().collect(),
+                    startable: sh.startable,
+                }
+            })
+            .collect()
     }
 
-    /// `POST /blocked`: регистрация ожидания зависимости — задача 9.
-    pub async fn blocked(&self, _name: &ModuleName, _dep: Dep) {}
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — прокси `/api/m` (задача 10)"))]
+    pub fn state(&self, name: &str) -> Option<ModuleState> {
+        self.slot(name).map(|s| lock(&s.sh).state)
+    }
 
-    /// Реестр без процессов: манифесты и заданные pid. Тесты `coresock_*`; задача 9 его сохраняет.
+    /// Путь `mod-<имя>.sock`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — прокси `/api/m` (задача 10)"))]
+    pub fn sock(&self, name: &str) -> Option<PathBuf> {
+        self.slot(name).map(|s| s.sock.clone())
+    }
+
+    /// Команда владельцу и его ответ; владельца нет (остановлены) — `Closed`.
+    async fn act(&self, name: &str, cmd: fn(oneshot::Sender<Result<(), ActionError>>) -> Cmd) -> Result<(), ActionError> {
+        let i = self.find(name).ok_or(ActionError::NotFound)?;
+        let (tx, rx) = oneshot::channel();
+        let sent = self.x.txs[i].as_ref().is_some_and(|t| t.send(cmd(tx)).is_ok());
+        if !sent {
+            return Err(ActionError::Closed);
+        }
+        rx.await.unwrap_or(Err(ActionError::Closed))
+    }
+
+    /// «Запустить»: `stopped`/`failed`, ожидание по `/blocked`. Ожидание `requires.modules` —
+    /// `Conflict` (П16).
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — HTTP `/api/modules` (задача 10)"))]
+    pub async fn start(&self, name: &str) -> Result<(), ActionError> {
+        self.act(name, Cmd::Start).await
+    }
+
+    /// «Сбросить настройки модуля»: только без процесса; удаляет `<имя>.json`, состояние не
+    /// меняется.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — HTTP `/api/modules` (задача 10)"))]
+    pub async fn reset(&self, name: &str) -> Result<(), ActionError> {
+        self.act(name, Cmd::Reset).await
+    }
+
+    /// Остановка всех модулей одновременно; ожидание зависимостей и запуск по событию
+    /// прекращаются.
+    #[cfg_attr(not(test), expect(dead_code, reason = "подключается к `serve` в задаче 10"))]
+    pub async fn shutdown(self) {
+        for tx in self.x.txs.iter().flatten() {
+            let _ = tx.send(Cmd::Shutdown);
+        }
+        let tasks = std::mem::take(&mut *self.x.tasks.lock().unwrap_or_else(PoisonError::into_inner));
+        for t in tasks {
+            let _ = t.await;
+        }
+    }
+
+    /// `POST /ready`: версия модуля — версия ядра (выпуск один); переход `starting → running`
+    /// сделан к возврату.
+    pub async fn ready(&self, name: &ModuleName, version: &str) -> Result<(), ReadyError> {
+        if version != crate::VERSION {
+            return Err(ReadyError::VersionMismatch);
+        }
+        let Some(tx) = self.find(name.as_str()).and_then(|i| self.x.txs[i].as_ref()) else { return Ok(()) };
+        let (ack, done) = oneshot::channel();
+        if tx.send(Cmd::Ready(ack)).is_ok() {
+            let _ = done.await;
+        }
+        Ok(())
+    }
+
+    /// `POST /blocked`: ожидание зависимости регистрируется сейчас (П7), состояние зависимости
+    /// читает владелец.
+    pub async fn blocked(&self, name: &ModuleName, dep: Dep) {
+        if let Some(tx) = self.find(name.as_str()).and_then(|i| self.x.txs[i].as_ref()) {
+            let _ = tx.send(Cmd::Blocked(dep));
+        }
+    }
+
+    /// Владельцы разобрали всё, что пришло до вызова, включая проверки туннелей в полёте.
+    #[cfg(test)]
+    pub(crate) async fn sync(&self) {
+        for tx in self.x.txs.iter().flatten() {
+            let (ack, done) = oneshot::channel();
+            if tx.send(Cmd::Sync(ack)).is_ok() {
+                let _ = done.await;
+            }
+        }
+    }
+
+    /// Реестр без процессов: манифесты и заданные pid. Тесты `coresock_*`.
     #[cfg(test)]
     pub(crate) fn fixed(mods: Vec<(Installed, Option<i32>)>) -> Modules {
-        Modules { x: Arc::new(mods) }
+        let slots: Arc<[Slot]> =
+            mods.into_iter().map(|(i, pid)| Slot { installed: i, sock: PathBuf::new(), sh: Mutex::new(Shared::new(pid)) }).collect();
+        let txs = slots.iter().map(|_| None).collect();
+        Modules { x: Arc::new(Inner { slots, txs, tasks: Mutex::default() }) }
     }
 }

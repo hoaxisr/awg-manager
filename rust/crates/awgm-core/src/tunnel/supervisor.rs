@@ -300,7 +300,6 @@ impl Tunnels {
 
     /// Зависимость модуля `tunnel` (C1 ревью): включён и интерфейс поднят в NDMS
     /// (`admin_up`) по карте хуков; рукопожатие не читается.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — надзор модулей (задача 9)"))]
     pub async fn is_up(&self, id: &TunnelId) -> bool {
         let Some(map) = self.map().await else { return false };
         self.x.w.store.get().tunnels.get(id).is_some_and(|t| t.enabled() && self.x.admin_up(t, &map))

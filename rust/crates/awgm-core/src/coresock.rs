@@ -40,7 +40,7 @@ use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit};
 use crate::tunnel::supervisor::{TunnelError, Tunnels};
 
 /// Предел `sun_path` (с завершающим нулём): путь в 108 байт и длиннее не привязать.
-const SUN_PATH_MAX: usize = 108;
+pub(crate) const SUN_PATH_MAX: usize = 108;
 
 pub struct CoreSock {
     pub tunnels: Tunnels,

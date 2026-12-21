@@ -1,0 +1,1401 @@
+//! Задача-владелец модуля (MODULES.md §4): процесс, stderr, сроки, коды выхода, ожидание
+//! зависимостей. Состояние модуля меняет только она; каждая смена — `module.changed` на шине.
+//! Сроков, кроме двух границ (`READY_BOUND`, `STOP_BOUND`), нет; перезапуск — один и сразу.
+//!
+//! Выход процесса узнаётся по SIGCHLD и `waitid(WNOWAIT)` — без подбора. Подбор и снятие pid
+//! из реестра — под одним замком (`reap`): номер, выданный заново после подбора, опознание
+//! на `core.sock` не пройдёт. Группе SIGKILL уходит до подбора: зомби-лидер держит номер
+//! группы, и `kill(-pid)` не попадёт в чужую группу.
+
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::process::{Child, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use awgm_proto::events::{CoreEvent, Dep, DepKind, ModuleState};
+use awgm_proto::manifest::Manifest;
+use awgm_proto::name::ModuleName;
+use awgm_proto::{CORE_SOCK_FILE, env, exit, module_run_dir};
+use tokio::net::unix::pipe;
+use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep_until};
+
+use super::{ActionError, Paths, Shared, Slot, lock};
+use crate::bus::{Bus, Event};
+use crate::coresock::SUN_PATH_MAX;
+use crate::log;
+use crate::tunnel::record::TunnelId;
+use crate::tunnel::supervisor::Tunnels;
+
+/// Срок от запуска до `POST /ready`.
+pub const READY_BOUND: Duration = Duration::from_secs(60);
+/// Срок от SIGTERM до SIGKILL группе.
+pub const STOP_BOUND: Duration = Duration::from_secs(5);
+/// Строк stderr в памяти (П9).
+pub const STDERR_TAIL: usize = 50;
+/// Строка stderr длиннее режется, остаток до `\n` отбрасывается.
+pub const STDERR_LINE_MAX: usize = 4096;
+
+pub(crate) enum Cmd {
+    Ready(oneshot::Sender<()>),
+    Blocked(Dep),
+    Start(oneshot::Sender<Result<(), ActionError>>),
+    Reset(oneshot::Sender<Result<(), ActionError>>),
+    Shutdown,
+    #[cfg(test)]
+    Sync(oneshot::Sender<()>),
+}
+
+/// Почему модуль в `waiting`.
+enum Wait {
+    /// `requires.modules`: первый из списка не в `running`.
+    Requires(Dep),
+    /// `POST /blocked` и выход с 69.
+    Blocked(Dep),
+}
+
+#[derive(Clone, Copy)]
+enum Why {
+    Deadline,
+    Shutdown,
+}
+
+/// Наша остановка: SIGTERM отправлен, `kill_at` — SIGKILL группе (`None` — уже).
+struct Stop {
+    kill_at: Option<Instant>,
+    why: Why,
+}
+
+/// Процесс модуля этого запуска.
+struct Run {
+    child: Child,
+    pid: i32,
+    chld: Signal,
+    err: pipe::Receiver,
+    err_open: bool,
+    /// Недочитанная строка stderr; `skip` — строка уже отрезана, ждём `\n`.
+    line: Vec<u8>,
+    skip: bool,
+    ready: bool,
+    deadline: Option<Instant>,
+    stop: Option<Stop>,
+    /// `POST /blocked` этого запуска и «зависимость уже выполнена».
+    blocked: Option<(Dep, bool)>,
+}
+
+enum RunEv {
+    Chld,
+    Stderr,
+    Deadline,
+    Kill,
+}
+
+impl Run {
+    async fn next(&mut self) -> RunEv {
+        let now = Instant::now();
+        let (deadline, kill) = (self.deadline, self.stop.as_ref().and_then(|s| s.kill_at));
+        tokio::select! {
+            _ = self.chld.recv() => RunEv::Chld,
+            _ = self.err.readable(), if self.err_open => RunEv::Stderr,
+            _ = sleep_until(deadline.unwrap_or(now)), if deadline.is_some() => RunEv::Deadline,
+            _ = sleep_until(kill.unwrap_or(now)), if kill.is_some() => RunEv::Kill,
+        }
+    }
+
+    /// Полные строки из куска stderr; строка не длиннее `STDERR_LINE_MAX`.
+    fn feed(&mut self, mut b: &[u8]) -> Vec<String> {
+        let mut out = Vec::new();
+        while !b.is_empty() {
+            let nl = b.iter().position(|&c| c == b'\n');
+            let (seg, end) = match nl {
+                Some(i) => (&b[..i], true),
+                None => (b, false),
+            };
+            b = nl.map_or(&[][..], |i| &b[i + 1..]);
+            if self.skip {
+                self.skip = !end;
+                continue;
+            }
+            let room = STDERR_LINE_MAX - self.line.len();
+            self.line.extend_from_slice(&seg[..seg.len().min(room)]);
+            if seg.len() > room || end {
+                out.push(text(std::mem::take(&mut self.line)));
+                self.skip = seg.len() > room && !end;
+            }
+        }
+        out
+    }
+
+    /// После выхода лидера: всё, что он записал, уже в трубе — дочитать без ожидания (не
+    /// больше, чем в трубе сейчас: сбежавший из группы писатель не задержит), и хвост без `\n`.
+    fn drain(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut left = if self.err_open { buffered(&self.err) } else { 0 };
+        let mut buf = [0u8; STDERR_LINE_MAX];
+        while left > 0 {
+            // `try_read` tokio отвечает `WouldBlock` по кэшу готовности, не спросив ядро: байты
+            // в трубе уже есть, читаем дескриптор напрямую (он неблокирующий).
+            let want = left.min(STDERR_LINE_MAX);
+            // SAFETY: запись не больше `want` байт в живой `buf`; дескриптор жив (`self.err`).
+            let n = unsafe { libc::read(self.err.as_raw_fd(), buf.as_mut_ptr().cast(), want) };
+            let Ok(n @ 1..) = usize::try_from(n) else { break };
+            left -= n.min(left);
+            out.extend(self.feed(&buf[..n]));
+        }
+        if !self.skip && !self.line.is_empty() {
+            out.push(text(std::mem::take(&mut self.line)));
+        }
+        out
+    }
+}
+
+/// Байты строки — текст с заменой не-UTF-8; замена может удлинить строку, граница — по
+/// символу.
+fn text(b: Vec<u8>) -> String {
+    let mut s = String::from_utf8_lossy(&b).into_owned();
+    let mut n = s.len().min(STDERR_LINE_MAX);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    s.truncate(n);
+    s
+}
+
+/// Байт в трубе сейчас (`FIONREAD`); отказ — 0.
+fn buffered(r: &pipe::Receiver) -> usize {
+    let mut n: libc::c_int = 0;
+    // SAFETY: FIONREAD пишет один `int` по переданному указателю; дескриптор жив (`r`).
+    let rc = unsafe { libc::ioctl(r.as_raw_fd(), libc::FIONREAD, &mut n) };
+    if rc == 0 { usize::try_from(n).unwrap_or(0) } else { 0 }
+}
+
+/// Процесс вышел (зомби) — без подбора. Отказ `waitid` (процесса нет среди детей) — тоже
+/// «вышел»: дальше `reap` даст статус или его отсутствие.
+fn exited(pid: i32) -> bool {
+    // SAFETY: `siginfo_t` — POD, нули — допустимое значение; ядро заполняет его в `waitid`.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: указатель на живой `info`; WNOWAIT оставляет процесс неподобранным.
+    let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+    // SAFETY: после успешного `waitid` поле `si_pid` определено (0 — состояние не менялось).
+    rc != 0 || unsafe { info.si_pid() } != 0
+}
+
+/// Подбор процесса и снятие pid из реестра — под одним замком: между ними `Modules::pid`
+/// не прочитает номер, который ядро могло выдать заново.
+fn reap(child: &mut Child, sh: &Mutex<Shared>) -> Option<ExitStatus> {
+    let mut s = lock(sh);
+    s.pid = None;
+    child.try_wait().ok().flatten()
+}
+
+/// `target` > 0 — процесс, < 0 — группа.
+fn kill(target: i32, sig: libc::c_int) {
+    // SAFETY: kill(2) без указателей; ESRCH (процесса или группы уже нет) — не ошибка.
+    unsafe { libc::kill(target, sig) };
+}
+
+pub(crate) struct Owner {
+    me: usize,
+    slots: Arc<[Slot]>,
+    paths: Arc<Paths>,
+    bus: Bus,
+    tunnels: Tunnels,
+    rx: mpsc::UnboundedReceiver<Cmd>,
+    /// Без границы буфера: разбор — без ожиданий снаружи (проверка туннеля — в `checks`).
+    tap: mpsc::UnboundedReceiver<Arc<Event>>,
+    run: Option<Run>,
+    wait: Option<Wait>,
+    /// Проверки «туннель поднят» в полёте: итог — в цикл владельца.
+    checks: JoinSet<(Dep, bool)>,
+    closing: bool,
+    #[cfg(test)]
+    syncs: Vec<oneshot::Sender<()>>,
+}
+
+async fn next_run(run: &mut Option<Run>) -> RunEv {
+    match run {
+        Some(r) => r.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+impl Owner {
+    pub(crate) fn new(
+        me: usize,
+        slots: Arc<[Slot]>,
+        paths: Arc<Paths>,
+        bus: Bus,
+        tunnels: Tunnels,
+        rx: mpsc::UnboundedReceiver<Cmd>,
+        tap: mpsc::UnboundedReceiver<Arc<Event>>,
+    ) -> Owner {
+        Owner {
+            me,
+            slots,
+            paths,
+            bus,
+            tunnels,
+            rx,
+            tap,
+            run: None,
+            wait: None,
+            checks: JoinSet::new(),
+            closing: false,
+            #[cfg(test)]
+            syncs: Vec::new(),
+        }
+    }
+
+    pub(crate) async fn run(mut self) {
+        self.begin();
+        while !(self.closing && self.run.is_none()) {
+            tokio::select! {
+                // Все `Modules` брошены без `shutdown` — то же, что остановка.
+                cmd = self.rx.recv(), if !self.closing => self.on_cmd(cmd.unwrap_or(Cmd::Shutdown)),
+                Some(e) = self.tap.recv() => self.on_event(&e),
+                Some(r) = self.checks.join_next(), if !self.checks.is_empty() => {
+                    if let Ok((dep, true)) = r {
+                        self.met(&dep);
+                    }
+                    #[cfg(test)]
+                    if self.checks.is_empty() {
+                        self.syncs.drain(..).for_each(|s| {
+                            let _ = s.send(());
+                        });
+                    }
+                }
+                ev = next_run(&mut self.run) => self.on_run(ev),
+            }
+        }
+    }
+
+    fn slot(&self) -> &Slot {
+        &self.slots[self.me]
+    }
+
+    fn manifest(&self) -> Arc<Manifest> {
+        self.slot().installed.manifest.clone()
+    }
+
+    fn name(&self) -> &ModuleName {
+        &self.slot().installed.manifest.name
+    }
+
+    fn data_file(&self) -> PathBuf {
+        self.paths.data.join(format!("{}.json", self.name()))
+    }
+
+    fn peer_state(&self, name: &str) -> Option<ModuleState> {
+        self.slots.iter().find(|s| s.installed.manifest.name.as_str() == name).map(|s| lock(&s.sh).state)
+    }
+
+    fn state(&self) -> ModuleState {
+        lock(&self.slot().sh).state
+    }
+
+    /// Смена состояния: `waiting_for` и `startable` — из `wait`; событие на шину.
+    fn set(&self, state: ModuleState, reason: Option<String>) {
+        use ModuleState::*;
+        let (waiting_for, startable) = match (state, &self.wait) {
+            (Waiting, Some(Wait::Blocked(d))) => (Some(d.clone()), true),
+            (Waiting, Some(Wait::Requires(d))) => (Some(d.clone()), false),
+            (Stopped | Failed, _) => (None, true),
+            _ => (None, false),
+        };
+        if let (Failed, Some(r)) = (state, &reason) {
+            log::error(format_args!("модуль {}: {r}", self.name()));
+        }
+        {
+            let mut s = lock(&self.slot().sh);
+            s.state = state;
+            s.reason = reason;
+            s.waiting_for = waiting_for;
+            s.startable = startable;
+        }
+        self.bus.publish(Event::Core(CoreEvent::ModuleChanged { name: self.name().clone(), state }));
+    }
+
+    fn failed(&self, reason: impl Into<String>) {
+        self.set(ModuleState::Failed, Some(reason.into()));
+    }
+
+    /// Старт ядра и «Запустить» из `stopped`/`failed`: версия, `requires`, затем запуск.
+    fn begin(&mut self) {
+        let m = self.manifest();
+        if m.version != crate::VERSION {
+            return self.set(ModuleState::Outdated, None);
+        }
+        // В6(а): до первого потребителя.
+        if m.requires.kmod {
+            return self.failed("requires.kmod не поддержан");
+        }
+        if let Some(x) = m.requires.modules.iter().find(|x| self.peer_state(x.as_str()).is_none()) {
+            return self.failed(format!("нет модуля {x}"));
+        }
+        self.requires_or_launch();
+    }
+
+    /// Все `requires.modules` в `running` — запуск, иначе `waiting` на первом из остальных.
+    fn requires_or_launch(&mut self) {
+        let m = self.manifest();
+        let Some(x) = m.requires.modules.iter().find(|x| self.peer_state(x.as_str()) != Some(ModuleState::Running)) else {
+            return self.launch();
+        };
+        let dep = Dep { kind: DepKind::Module, id: x.to_string() };
+        if !matches!(&self.wait, Some(Wait::Requires(d)) if *d == dep) {
+            self.wait = Some(Wait::Requires(dep));
+            self.set(ModuleState::Waiting, None);
+        }
+    }
+
+    fn launch(&mut self) {
+        self.wait = None;
+        lock(&self.slot().sh).tail.clear();
+        match self.spawn_proc() {
+            Ok(run) => {
+                lock(&self.slot().sh).pid = Some(run.pid);
+                self.run = Some(run);
+                self.set(ModuleState::Starting, None);
+            }
+            Err(e) => self.failed(e),
+        }
+    }
+
+    /// Каталоги (П6), окружение §0 и `PATH`, процесс в своей группе; stderr — труба.
+    fn spawn_proc(&self) -> Result<Run, String> {
+        let slot = self.slot();
+        let (m, dir, sock) = (&slot.installed.manifest, &slot.installed.dir, &slot.sock);
+        let len = sock.as_os_str().len();
+        if len >= SUN_PATH_MAX {
+            return Err(format!("{}: путь сокета {len} байт, предел sun_path — меньше {SUN_PATH_MAX}", sock.display()));
+        }
+        crate::create_data_dir(&self.paths.data)?;
+        let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+        let run_dir = self.paths.run.join(module_run_dir(&m.name));
+        match std::fs::remove_dir_all(&run_dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&run_dir, e)),
+            _ => {}
+        }
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&run_dir).map_err(|e| io(&run_dir, e))?;
+        // `mode` у `DirBuilder` режется umask.
+        std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| io(&run_dir, e))?;
+        // До запуска: SIGCHLD этого процесса не пройдёт мимо.
+        let chld = signal(SignalKind::child()).map_err(|e| format!("SIGCHLD: {e}"))?;
+        let (r, w) = std::io::pipe().map_err(|e| format!("труба stderr: {e}"))?;
+        let err = pipe::Receiver::from_owned_fd(OwnedFd::from(r)).map_err(|e| format!("труба stderr: {e}"))?;
+        let bin = dir.join(&m.bin);
+        let mut cmd = Command::new(&bin);
+        cmd.process_group(0)
+            .env_clear()
+            .env(env::CORE_SOCK, self.paths.run.join(CORE_SOCK_FILE))
+            .env(env::MODULE_SOCK, sock)
+            .env(env::RUN_DIR, &run_dir)
+            .env(env::DATA_FILE, self.data_file())
+            .env(env::MODULE_DIR, dir)
+            .env(env::CORE_VERSION, crate::VERSION)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(w);
+        if let Some(p) = std::env::var_os("PATH") {
+            cmd.env("PATH", p);
+        }
+        let child = cmd.spawn().map_err(|e| io(&bin, e))?;
+        // Конец записи закрывается с `cmd`: дальше он только у процессов модуля.
+        drop(cmd);
+        let pid = child.id() as i32;
+        let deadline = Some(Instant::now() + READY_BOUND);
+        Ok(Run { child, pid, chld, err, err_open: true, line: Vec::new(), skip: false, ready: false, deadline, stop: None, blocked: None })
+    }
+
+    fn on_cmd(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Ready(ack) => {
+                self.on_ready();
+                let _ = ack.send(());
+            }
+            Cmd::Blocked(dep) => self.on_blocked(dep),
+            Cmd::Start(reply) => {
+                let r = self.start();
+                let _ = reply.send(r);
+            }
+            Cmd::Reset(reply) => {
+                let r = self.reset();
+                let _ = reply.send(r);
+            }
+            Cmd::Shutdown => {
+                self.closing = true;
+                self.stop(Why::Shutdown);
+            }
+            #[cfg(test)]
+            Cmd::Sync(ack) => {
+                while let Ok(e) = self.tap.try_recv() {
+                    self.on_event(&e);
+                }
+                if self.checks.is_empty() {
+                    let _ = ack.send(());
+                } else {
+                    self.syncs.push(ack);
+                }
+            }
+        }
+    }
+
+    fn on_ready(&mut self) {
+        let Some(r) = self.run.as_mut().filter(|r| r.stop.is_none() && !r.ready) else { return };
+        r.ready = true;
+        r.deadline = None;
+        self.set(ModuleState::Running, None);
+    }
+
+    /// П7: ожидание — с этого момента; `module` читается сразу, `tunnel` — проверкой в полёте,
+    /// `iface` — только хук после регистрации.
+    fn on_blocked(&mut self, dep: Dep) {
+        let met = dep.kind == DepKind::Module && self.peer_state(&dep.id) == Some(ModuleState::Running);
+        let Some(r) = self.run.as_mut().filter(|r| r.stop.is_none()) else { return };
+        r.blocked = Some((dep.clone(), met));
+        if dep.kind == DepKind::Tunnel {
+            self.check(dep);
+        }
+    }
+
+    /// Зависимость `tunnel` (C1): включён и интерфейс поднят (`is_up`); ответ — в цикл.
+    fn check(&mut self, dep: Dep) {
+        let t = self.tunnels.clone();
+        self.checks.spawn(async move {
+            // Негодный id — такого туннеля нет и не будет.
+            let up = match dep.id.parse::<TunnelId>() {
+                Ok(id) => t.is_up(&id).await,
+                Err(_) => false,
+            };
+            (dep, up)
+        });
+    }
+
+    /// Ждём эту зависимость: `/blocked` живого запуска (ещё не выполнена) или `waiting`.
+    fn awaited(&self) -> Option<&Dep> {
+        match (&self.run, &self.wait) {
+            (Some(r), _) => r.blocked.as_ref().filter(|(_, met)| !met).map(|(d, _)| d),
+            (None, Some(Wait::Blocked(d))) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// Зависимость выполнена: у живого — пометка, в `waiting` — запуск.
+    fn met(&mut self, dep: &Dep) {
+        if self.awaited() != Some(dep) {
+            return;
+        }
+        match self.run.as_mut().and_then(|r| r.blocked.as_mut()) {
+            Some(b) => b.1 = true,
+            None => self.launch(),
+        }
+    }
+
+    /// События шины — без ожиданий: `tap` без границы.
+    fn on_event(&mut self, e: &Event) {
+        let Event::Core(c) = e else { return };
+        match c {
+            CoreEvent::IfaceChanged { id, .. } => self.met(&Dep { kind: DepKind::Iface, id: id.clone() }),
+            // Неизвестный или уже удалённый id — `is_up` даст «нет».
+            CoreEvent::TunnelChanged { id } => {
+                let dep = Dep { kind: DepKind::Tunnel, id: id.to_string() };
+                if self.awaited() == Some(&dep) {
+                    self.check(dep);
+                }
+            }
+            CoreEvent::ModuleChanged { name, state: ModuleState::Running } => {
+                self.met(&Dep { kind: DepKind::Module, id: name.to_string() });
+                if matches!(self.wait, Some(Wait::Requires(_))) && self.manifest().requires.modules.contains(name) {
+                    self.requires_or_launch();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start(&mut self) -> Result<(), ActionError> {
+        if self.closing {
+            return Err(ActionError::Closed);
+        }
+        match (self.state(), &self.wait) {
+            (ModuleState::Stopped | ModuleState::Failed, _) => self.begin(),
+            (ModuleState::Waiting, Some(Wait::Blocked(_))) => self.launch(),
+            (s, _) => return Err(ActionError::Conflict(s)),
+        }
+        Ok(())
+    }
+
+    /// Только без процесса; файла нет — успех. Чужие файлы каталога (`amneziawg.ko`, В11) не
+    /// трогаются.
+    fn reset(&self) -> Result<(), ActionError> {
+        if self.closing {
+            return Err(ActionError::Closed);
+        }
+        if self.run.is_some() {
+            return Err(ActionError::Conflict(self.state()));
+        }
+        let f = self.data_file();
+        match std::fs::remove_file(&f) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(ActionError::Io(format!("{}: {e}", f.display()))),
+            _ => Ok(()),
+        }
+    }
+
+    /// SIGTERM процессу, через `STOP_BOUND` — SIGKILL группе. Идущая остановка не меняется.
+    fn stop(&mut self, why: Why) {
+        let Some(r) = self.run.as_mut().filter(|r| r.stop.is_none()) else { return };
+        kill(r.pid, libc::SIGTERM);
+        r.deadline = None;
+        r.stop = Some(Stop { kill_at: Some(Instant::now() + STOP_BOUND), why });
+    }
+
+    fn on_run(&mut self, ev: RunEv) {
+        let name = self.name().clone();
+        let Some(r) = self.run.as_mut() else { return };
+        match ev {
+            RunEv::Stderr => {
+                let mut buf = [0u8; STDERR_LINE_MAX];
+                let lines = match r.err.try_read(&mut buf) {
+                    Ok(0) => {
+                        r.err_open = false;
+                        Vec::new()
+                    }
+                    Ok(n) => r.feed(&buf[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Vec::new(),
+                    Err(_) => {
+                        r.err_open = false;
+                        Vec::new()
+                    }
+                };
+                lines.into_iter().for_each(|l| self.line(l));
+            }
+            RunEv::Deadline => {
+                log::warn(format_args!("модуль {name}: не готов за {} с, остановка", READY_BOUND.as_secs()));
+                self.stop(Why::Deadline);
+            }
+            RunEv::Kill => {
+                if let Some(s) = r.stop.as_mut() {
+                    s.kill_at = None;
+                }
+                kill(-r.pid, libc::SIGKILL);
+            }
+            // SIGCHLD общий для всех детей ядра: решает `exited`.
+            RunEv::Chld if exited(r.pid) => self.on_exit(),
+            RunEv::Chld => {}
+        }
+    }
+
+    /// Строка stderr: уровень по префиксу (без него — `I`), метка модуля, хвост в памяти.
+    fn line(&self, text: String) {
+        let name = self.name();
+        if let Some(t) = text.strip_prefix("E ") {
+            log::error(format_args!("[{name}] {t}"));
+        } else if let Some(t) = text.strip_prefix("W ") {
+            log::warn(format_args!("[{name}] {t}"));
+        } else {
+            log::info(format_args!("[{name}] {}", text.strip_prefix("I ").unwrap_or(&text)));
+        }
+        let mut s = lock(&self.slot().sh);
+        if s.tail.len() == STDERR_TAIL {
+            s.tail.pop_front();
+        }
+        s.tail.push_back(text);
+    }
+
+    fn on_exit(&mut self) {
+        let Some(mut r) = self.run.take() else { return };
+        // П5: исполнитель не переживает модуль — после любого конца, не только по границе.
+        kill(-r.pid, libc::SIGKILL);
+        r.drain().into_iter().for_each(|l| self.line(l));
+        let status = reap(&mut r.child, &self.slot().sh);
+        // Упавший модуль оставил бы свой сокет.
+        let sock = &self.slot().sock;
+        if let Err(e) = std::fs::remove_file(sock)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn(format_args!("{}: {e}", sock.display()));
+        }
+        if let Some(s) = r.stop {
+            return match s.why {
+                Why::Deadline => self.failed(format!("не готов за {} с", READY_BOUND.as_secs())),
+                Why::Shutdown => self.set(ModuleState::Stopped, None),
+            };
+        }
+        let code = status.and_then(|s| s.code());
+        let is = |c: u8| code == Some(i32::from(c));
+        if is(exit::OK) {
+            self.set(ModuleState::Stopped, None);
+        } else if is(exit::CONFIG) {
+            let last_e = lock(&self.slot().sh).tail.iter().rev().find_map(|l| l.strip_prefix("E ").map(str::to_owned));
+            self.failed(last_e.unwrap_or_else(|| format!("код {}", exit::CONFIG)));
+        } else if is(exit::BLOCKED) {
+            // В10: без `/blocked` ждать нечего.
+            match r.blocked {
+                None => self.failed(format!("код {} без /blocked", exit::BLOCKED)),
+                Some((_, true)) => self.launch(),
+                Some((dep, false)) => {
+                    self.wait = Some(Wait::Blocked(dep));
+                    self.set(ModuleState::Waiting, None);
+                }
+            }
+        } else if is(exit::CORE_GONE) {
+            // В10: при живом ядре — сбой модуля, перезапуск его не лечит.
+            self.failed("модуль потерял поток событий");
+        } else {
+            let how = match (code, status.and_then(|s| s.signal())) {
+                (Some(c), _) => format!("код {c}"),
+                (None, Some(s)) => format!("сигнал {s}"),
+                (None, None) => "статус выхода не получен".to_owned(),
+            };
+            if r.ready {
+                // Один немедленный перезапуск; новый запуск — без `ready`.
+                log::warn(format_args!("модуль {}: упал после готовности ({how}), перезапуск", self.name()));
+                self.launch();
+            } else {
+                self.failed(how);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::CoreData;
+    use crate::module::{Installed, ModuleInfo, Modules, ReadyError};
+    use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
+    use crate::testutil::{FakeNdms, TmpDir};
+    use crate::tunnel::observe::State;
+    use crate::tunnel::record::{self, TunnelCreate};
+    use crate::tunnel::supervisor;
+    use crate::tunnel::world::{World, test_world};
+    use awgm_proto::events::HookName;
+    use serde_json::{Value, json};
+    use std::collections::{BTreeMap, VecDeque};
+    use std::os::unix::ffi::OsStrExt;
+    use ModuleState::*;
+
+    const KN1810: &str = include_str!("../ndms/testdata/show_interface_kn1810.json");
+    /// Скрипт ждёт код выхода от теста (`say`).
+    const WAIT_CMD: &str = r#"read c < "$AWGM_MODULE_DIR/cmd"; exit "$c""#;
+    /// Скрипт сообщает свой pid (`up`) и живёт, пока его не убьют.
+    const UP_SLEEP: &str = r#"echo $$ > "$AWGM_MODULE_DIR/up"; exec sleep 1000"#;
+
+    fn mkfifo(p: &Path) {
+        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+        // SAFETY: строка с завершающим нулём живёт до конца вызова.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "{p:?}");
+    }
+
+    /// Модуль-скрипт `<d>/<name>/run.sh`: первая строка — запись в счётчик запусков `count`;
+    /// в каталоге FIFO `up` (скрипт → тест) и `cmd` (тест → скрипт).
+    fn module(d: &Path, name: &str, body: &str) -> Installed {
+        let dir = d.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("run.src");
+        std::fs::write(&src, format!("#!/bin/sh\necho run >> \"$AWGM_MODULE_DIR/count\"\n{body}\n")).unwrap();
+        // Исполняемый файл пишет `install`, не этот процесс: копия нашего дескриптора записи в
+        // чужом `fork` параллельного теста дала бы ETXTBSY при запуске.
+        let ok = Command::new("install").arg("-m755").arg(&src).arg(dir.join("run.sh")).status().unwrap();
+        assert!(ok.success());
+        mkfifo(&dir.join("up"));
+        mkfifo(&dir.join("cmd"));
+        let mut m = crate::grant::manifest(&[]);
+        m.name = name.parse().unwrap();
+        m.bin = "run.sh".into();
+        Installed { manifest: Arc::new(m), dir }
+    }
+
+    fn edit(i: Installed, f: impl FnOnce(&mut Manifest)) -> Installed {
+        let mut m = Manifest::clone(&i.manifest);
+        f(&mut m);
+        Installed { manifest: Arc::new(m), dir: i.dir }
+    }
+
+    fn paths(d: &Path) -> Paths {
+        Paths { run: d.join("run"), data: d.join("data") }
+    }
+
+    struct Mx {
+        f: FakeNdms,
+        d: TmpDir,
+        w: World,
+        t: Tunnels,
+        m: Modules,
+        tap: mpsc::UnboundedReceiver<Arc<Event>>,
+        /// Смены других модулей, прочитанные `next`.
+        seen: VecDeque<(ModuleName, ModuleState)>,
+        _hooks: mpsc::Sender<Hook>,
+    }
+
+    /// Мир на `FakeNdms`, туннели и модули; `seed` — `core.json` до старта.
+    async fn mx_on(f: FakeNdms, d: TmpDir, seed: Option<Value>, p: Paths, mods: Vec<Installed>) -> Mx {
+        if let Some(v) = seed {
+            std::fs::write(d.join("core.json"), v.to_string()).unwrap();
+        }
+        let (w, _rec, _dns, _wg) = test_world(&f, &d).await;
+        let (hooks, rx) = mpsc::channel(HOOKS_CAP);
+        let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
+        let tap = w.bus.tap();
+        let m = crate::module::spawn(mods, p, w.bus.clone(), t.clone());
+        Mx { f, d, w, t, m, tap, seen: VecDeque::new(), _hooks: hooks }
+    }
+
+    async fn mx(mods: impl FnOnce(&Path) -> Vec<Installed>) -> Mx {
+        let d = TmpDir::new("mod");
+        let mods = mods(&d);
+        let p = paths(&d);
+        mx_on(FakeNdms::start(KN1810).await, d, None, p, mods).await
+    }
+
+    impl Mx {
+        /// Следующая смена состояния модуля `name` по событию `module.changed`.
+        async fn next(&mut self, name: &str) -> ModuleState {
+            if let Some(i) = self.seen.iter().position(|(n, _)| n.as_str() == name) {
+                return self.seen.remove(i).unwrap().1;
+            }
+            loop {
+                let e = self.tap.recv().await.unwrap();
+                if let Event::Core(CoreEvent::ModuleChanged { name: n, state }) = &*e {
+                    if n.as_str() == name {
+                        return *state;
+                    }
+                    self.seen.push_back((n.clone(), *state));
+                }
+            }
+        }
+
+        fn count(&self, name: &str) -> usize {
+            std::fs::read_to_string(self.d.join(name).join("count")).map_or(0, |s| s.lines().count())
+        }
+
+        async fn ready(&self, name: &str) {
+            self.m.ready(&name.parse().unwrap(), crate::VERSION).await.unwrap();
+        }
+
+        async fn blocked(&self, name: &str, kind: DepKind, id: &str) {
+            self.m.blocked(&name.parse().unwrap(), Dep { kind, id: id.into() }).await;
+        }
+
+        /// Код выхода скрипту, ждущему `cmd`.
+        async fn say(&self, name: &str, code: &str) {
+            let p = self.d.join(name).join("cmd");
+            let code = format!("{code}\n");
+            tokio::task::spawn_blocking(move || std::fs::write(p, code).unwrap()).await.unwrap();
+        }
+
+        /// Строка из `up` (pid); чтение в `spawn_blocking` держит приостановленные часы.
+        async fn up(&self, name: &str) -> i32 {
+            read_fifo(self.d.join(name).join("up")).await.trim().parse().unwrap()
+        }
+
+        fn info(&self, name: &str) -> ModuleInfo {
+            self.m.list().into_iter().find(|i| i.manifest.name.as_str() == name).unwrap()
+        }
+
+        fn reason(&self, name: &str) -> String {
+            self.info(name).reason.unwrap_or_default()
+        }
+
+        fn publish(&self, e: CoreEvent) {
+            self.w.bus.publish(Event::Core(e));
+        }
+
+        async fn fin(self) {
+            self.m.shutdown().await;
+        }
+    }
+
+    async fn read_fifo(p: PathBuf) -> String {
+        tokio::task::spawn_blocking(move || std::fs::read_to_string(p).unwrap()).await.unwrap()
+    }
+
+    fn alive(pid: i32) -> bool {
+        // SAFETY: kill(2) с сигналом 0 — только проверка существования.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// Ждать конца чужого (не своего ребёнка) процесса: pidfd читаем, когда процесс вышел.
+    async fn wait_dead(pid: i32) {
+        tokio::task::spawn_blocking(move || {
+            // SAFETY: системный вызов без указателей.
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as libc::c_int;
+            if fd < 0 {
+                return;
+            }
+            let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            // SAFETY: один живой `pollfd`, затем закрытие своего дескриптора.
+            unsafe {
+                libc::poll(&mut p, 1, -1);
+                libc::close(fd);
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Удержание приостановленных часов: пока задача в полёте, рантайм их сам не переводит.
+    fn hold() -> std::sync::mpsc::Sender<()> {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || {
+            let _ = rx.recv();
+        });
+        tx
+    }
+
+    fn mode(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+
+    // П6, §0. Мутация: без `env_clear` → в файле `HOME`, красный.
+    #[tokio::test]
+    async fn module_env_and_run_dir() {
+        let mut x = mx(|d| {
+            std::fs::create_dir_all(d.join("run/mod-hello")).unwrap();
+            std::fs::write(d.join("run/mod-hello/stale"), "x").unwrap();
+            vec![module(d, "hello", r#"env > "$AWGM_RUN_DIR/env""#)]
+        })
+        .await;
+        assert_eq!(x.next("hello").await, Starting);
+        assert_eq!(x.next("hello").await, Stopped);
+        let d = &x.d;
+        let run = d.join("run/mod-hello");
+        let s = |p: PathBuf| p.display().to_string();
+        let want: BTreeMap<&str, String> = [
+            (env::CORE_SOCK, s(d.join("run/core.sock"))),
+            (env::MODULE_SOCK, s(d.join("run/mod-hello.sock"))),
+            (env::RUN_DIR, s(run.clone())),
+            (env::DATA_FILE, s(d.join("data/hello.json"))),
+            (env::MODULE_DIR, s(d.join("hello"))),
+            (env::CORE_VERSION, crate::VERSION.to_owned()),
+            ("PATH", std::env::var("PATH").unwrap()),
+        ]
+        .into();
+        let text = std::fs::read_to_string(run.join("env")).unwrap();
+        let got: BTreeMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).collect();
+        for (k, v) in &want {
+            assert_eq!(got.get(k), Some(&v.as_str()), "{k}: {text}");
+        }
+        // Остальное — то, что ставит сам `sh`.
+        let extra: Vec<&&str> = got.keys().filter(|k| !want.contains_key(*k) && !["PWD", "SHLVL", "_"].contains(*k)).collect();
+        assert!(extra.is_empty(), "{extra:?}");
+        assert_eq!(mode(&run), 0o700);
+        assert!(!run.join("stale").exists());
+        x.fin().await;
+    }
+
+    // Мутация: не снимать pid после конца → красный.
+    #[tokio::test]
+    async fn module_pid_registered_while_alive() {
+        let mut x = mx(|d| vec![module(d, "hello", &format!(r#"echo $$ > "$AWGM_MODULE_DIR/up"; {WAIT_CMD}"#))]).await;
+        assert_eq!(x.next("hello").await, Starting);
+        let pid = x.up("hello").await;
+        assert_eq!(x.m.pid("hello"), Some(pid));
+        x.say("hello", "0").await;
+        assert_eq!(x.next("hello").await, Stopped);
+        assert_eq!(x.m.pid("hello"), None);
+        assert!(!alive(pid));
+        x.fin().await;
+    }
+
+    // Повторно выданный номер не пройдёт опознание: pid снимается под тем же замком, что и
+    // подбор, а до подбора номер держит зомби. Мутация: не снимать pid в `reap` → красный.
+    #[test]
+    fn module_pid_cleared_with_reap() {
+        let mut child = Command::new("sh").args(["-c", "exit 3"]).spawn().unwrap();
+        let pid = child.id() as i32;
+        let sh = Mutex::new(Shared::new(Some(pid)));
+        // SAFETY: `siginfo_t` — POD; waitid с WNOWAIT ждёт выхода, не подбирая.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            assert_eq!(libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT), 0);
+        }
+        assert!(exited(pid));
+        assert!(alive(pid), "зомби держит номер");
+        assert_eq!(lock(&sh).pid, Some(pid));
+        assert_eq!(reap(&mut child, &sh).and_then(|s| s.code()), Some(3));
+        assert_eq!(lock(&sh).pid, None);
+        assert!(!alive(pid));
+        let mut live = Command::new("sleep").arg("1000").spawn().unwrap();
+        assert!(!exited(live.id() as i32));
+        live.kill().unwrap();
+        live.wait().unwrap();
+    }
+
+    // Мутация: принимать любую версию → `ready("0.0.0")` даёт `Running`, красный.
+    #[tokio::test]
+    async fn module_ready_moves_to_running() {
+        let mut x = mx(|d| vec![module(d, "hello", WAIT_CMD)]).await;
+        assert_eq!(x.next("hello").await, Starting);
+        assert_eq!(x.m.ready(&"hello".parse().unwrap(), "0.0.0").await, Err(ReadyError::VersionMismatch));
+        assert_eq!(x.m.state("hello"), Some(Starting));
+        x.ready("hello").await;
+        assert_eq!(x.m.state("hello"), Some(Running));
+        assert_eq!(x.next("hello").await, Running);
+        x.fin().await;
+    }
+
+    // Мутация: перезапуск на 78 → после `Starting` снова `Starting`, а не `Failed`; красный.
+    #[tokio::test]
+    async fn module_exit_codes() {
+        let body = r#"c=$(cat "$AWGM_MODULE_DIR/code")
+[ "$c" = 78 ] && echo "E порт 443 занят" >&2
+exit "$c""#;
+        let mut x = mx(|d| {
+            let m = module(d, "hello", body);
+            std::fs::write(d.join("hello/code"), "0").unwrap();
+            vec![m]
+        })
+        .await;
+        assert_eq!(x.next("hello").await, Starting);
+        assert_eq!(x.next("hello").await, Stopped);
+        assert_eq!(x.count("hello"), 1);
+        let cases = [("78", "порт 443 занят"), ("69", "код 69 без /blocked"), ("75", "модуль потерял поток событий")];
+        for (n, (code, reason)) in cases.into_iter().enumerate() {
+            std::fs::write(x.d.join("hello/code"), code).unwrap();
+            x.m.start("hello").await.unwrap();
+            assert_eq!(x.next("hello").await, Starting, "{code}");
+            assert_eq!(x.next("hello").await, Failed, "{code}");
+            assert_eq!(x.reason("hello"), reason);
+            assert_eq!(x.count("hello"), n + 2, "{code}: второй запуск");
+        }
+        x.fin().await;
+    }
+
+    // Мутация: перезапуск без условия `ready` → после второго `kill -9` снова `Starting`
+    // (3 строки), красный.
+    #[tokio::test]
+    async fn module_crash_after_ready_restarts_once() {
+        let mut x = mx(|d| vec![module(d, "hello", UP_SLEEP)]).await;
+        assert_eq!(x.next("hello").await, Starting);
+        let p1 = x.up("hello").await;
+        x.ready("hello").await;
+        assert_eq!(x.next("hello").await, Running);
+        kill(p1, libc::SIGKILL);
+        assert_eq!(x.next("hello").await, Starting);
+        let p2 = x.up("hello").await;
+        assert_eq!(x.count("hello"), 2);
+        kill(p2, libc::SIGKILL);
+        assert_eq!(x.next("hello").await, Failed);
+        assert_eq!(x.reason("hello"), "сигнал 9");
+        assert_eq!(x.count("hello"), 2);
+        // `ready` нового запуска возвращает кредит.
+        x.m.start("hello").await.unwrap();
+        assert_eq!(x.next("hello").await, Starting);
+        let p3 = x.up("hello").await;
+        x.ready("hello").await;
+        assert_eq!(x.next("hello").await, Running);
+        kill(p3, libc::SIGKILL);
+        assert_eq!(x.next("hello").await, Starting);
+        x.up("hello").await;
+        assert_eq!(x.count("hello"), 4);
+        x.fin().await;
+    }
+
+    // Мутация: перезапуск при любом падении → `Starting`, красный.
+    #[tokio::test]
+    async fn module_crash_before_ready_fails() {
+        let mut x = mx(|d| vec![module(d, "hello", "exit 1")]).await;
+        assert_eq!(x.next("hello").await, Starting);
+        assert_eq!(x.next("hello").await, Failed);
+        assert_eq!(x.reason("hello"), "код 1");
+        assert_eq!(x.count("hello"), 1);
+        x.fin().await;
+    }
+
+    // Мутации: без срока или срок длиннее → `Failed` не приходит (часы удержаны), тест висит;
+    // срок короче → строка «не готов» раньше `READY_BOUND`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn module_ready_bound_60s() {
+        let mut x = mx(|d| vec![module(d, "hello", "exec sleep 1000")]).await;
+        assert_eq!(x.next("hello").await, Starting);
+        let t0 = Instant::now();
+        let pid = x.m.pid("hello").unwrap();
+        crate::log::take_lines();
+        let h = hold();
+        tokio::time::advance(READY_BOUND - Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert!(!crate::log::take_lines().iter().any(|l| l.contains("не готов")));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(x.next("hello").await, Failed);
+        assert_eq!(t0.elapsed(), READY_BOUND);
+        assert_eq!(x.reason("hello"), "не готов за 60 с");
+        assert!(!alive(pid));
+        drop(h);
+        x.fin().await;
+    }
+
+    // Мутация: `kill(pid)` вместо `kill(-pid)` (оба места) → ребёнок жив, `wait_dead` висит.
+    #[tokio::test(start_paused = true)]
+    async fn module_stop_sigterm_then_group_kill_after_5s() {
+        let body = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM
+sleep 1000 &
+echo $! > "$AWGM_MODULE_DIR/up"
+while :; do wait; done"#;
+        let mut x = mx(|d| {
+            let m = module(d, "hello", body);
+            mkfifo(&d.join("hello/term"));
+            vec![m]
+        })
+        .await;
+        assert_eq!(x.next("hello").await, Starting);
+        // Сразу: иначе `READY_BOUND` истечёт на автопереводе часов.
+        x.ready("hello").await;
+        assert_eq!(x.next("hello").await, Running);
+        let kid = x.up("hello").await;
+        let pid = x.m.pid("hello").unwrap();
+        // Чтение `term` держит часы до SIGTERM; к его приходу владелец уже взвёл границу.
+        let term = read_fifo(x.d.join("hello/term"));
+        let t0 = Instant::now();
+        let sd = tokio::spawn(x.m.clone().shutdown());
+        assert_eq!(term.await, "t\n");
+        let h = hold();
+        tokio::time::advance(STOP_BOUND).await;
+        sd.await.unwrap();
+        assert_eq!(t0.elapsed(), STOP_BOUND);
+        drop(h);
+        assert!(!alive(pid));
+        wait_dead(kid).await;
+        assert_eq!(x.next("hello").await, Stopped);
+    }
+
+    // Review Focus 1, П5. Мутация: группе SIGKILL только по границе → ребёнок жив,
+    // `wait_dead` висит.
+    #[tokio::test]
+    async fn module_group_killed_after_exit() {
+        let body = r#"sleep 1000 &
+echo $! > "$AWGM_MODULE_DIR/up"
+[ -e "$AWGM_MODULE_DIR/stay" ] && while :; do wait; done
+exit 0"#;
+        let mut x = mx(|d| vec![module(d, "hello", body)]).await;
+        assert_eq!(x.next("hello").await, Starting);
+        let kid = x.up("hello").await;
+        assert_eq!(x.next("hello").await, Stopped);
+        wait_dead(kid).await;
+        // Упавший после `ready` модуль — то же.
+        std::fs::write(x.d.join("hello/stay"), "").unwrap();
+        x.m.start("hello").await.unwrap();
+        assert_eq!(x.next("hello").await, Starting);
+        let kid = x.up("hello").await;
+        x.ready("hello").await;
+        assert_eq!(x.next("hello").await, Running);
+        kill(x.m.pid("hello").unwrap(), libc::SIGKILL);
+        assert_eq!(x.next("hello").await, Starting);
+        x.up("hello").await;
+        wait_dead(kid).await;
+        x.fin().await;
+    }
+
+    fn create_body(name: &str) -> Value {
+        json!({
+            "name": name, "backend": "nativewg", "defaultRoute": false, "wan": "auto",
+            "interface": {"privateKey": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=", "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
+                "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0,
+                        "h1": "", "h2": "", "h3": "", "h4": ""}},
+            "peer": {"publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "endpoint": "192.0.2.1:51820", "allowedIps": ["0.0.0.0/0"]}
+        })
+    }
+
+    const A: &str = "t-aaaaaa";
+
+    /// `conf` интерфейса туннеля `A` (`Wireguard2`): в фейке и хуком в карте.
+    fn conf(x: &Mx, level: &str) {
+        let state = if level == "running" { "up" } else { "down" };
+        x.f.set_iface("Wireguard2", json!({"state": state, "summary": {"layer": {"conf": level}}, "conf-layer": level}));
+        let h = Hook {
+            kind: HookKind::IfLayerChanged,
+            id: "Wireguard2".into(),
+            system_name: "nwg2".into(),
+            layer: "conf".into(),
+            level: level.into(),
+            address: String::new(),
+        };
+        x.w.ndms.ifaces().apply(h);
+    }
+
+    /// Ждёт и запускается: `iface` — только свой хук; `module` — его `running`; `tunnel` —
+    /// включён и `conf: running` без рукопожатия; события о неизвестном и удалённом туннеле
+    /// не ломают ожидание. Мутации: запуск на любой хук → красный; `tunnel` по
+    /// `state == running` → последний случай висит.
+    #[tokio::test]
+    async fn module_blocked_then_dependency_event_starts() {
+        let f = FakeNdms::start(KN1810).await;
+        f.set_iface("Wireguard2", json!({"description": "tun [awgm:t-aaaaaa]", "state": "up", "summary": {"layer": {"conf": "running"}}, "conf-layer": "running"}));
+        let mut data = CoreData::default();
+        let id: TunnelId = A.parse().unwrap();
+        record::create(&mut data, id.clone(), serde_json::from_value::<TunnelCreate>(create_body("tun")).unwrap(), None, 1).unwrap();
+        let mut seed = serde_json::to_value(&data).unwrap();
+        seed["tunnels"][A]["owned"] = json!({"link": {"backend": "nativewg", "ndms": "Wireguard2", "kernel": "nwg2"}});
+        let d = TmpDir::new("mod");
+        let mods = vec![module(&d, "hello", WAIT_CMD)];
+        let p = paths(&d);
+        let mut x = mx_on(f, d, Some(seed), p, mods).await;
+        let changed = |n: &str, h| CoreEvent::IfaceChanged { id: n.into(), hook: h };
+
+        assert_eq!(x.next("hello").await, Starting);
+        x.blocked("hello", DepKind::Iface, "Wireguard2").await;
+        x.say("hello", "69").await;
+        assert_eq!(x.next("hello").await, Waiting);
+        let i = x.info("hello");
+        assert_eq!(i.waiting_for, Some(Dep { kind: DepKind::Iface, id: "Wireguard2".into() }));
+        assert!(i.startable);
+        x.publish(changed("Wireguard3", HookName::IfLayerChanged));
+        x.m.sync().await;
+        assert_eq!((x.m.state("hello"), x.count("hello")), (Some(Waiting), 1));
+        x.publish(changed("Wireguard2", HookName::IfLayerChanged));
+        assert_eq!(x.next("hello").await, Starting);
+
+        x.blocked("hello", DepKind::Module, "ro").await;
+        x.say("hello", "69").await;
+        assert_eq!(x.next("hello").await, Waiting);
+        x.publish(CoreEvent::ModuleChanged { name: "ro".parse().unwrap(), state: Stopped });
+        x.publish(CoreEvent::ModuleChanged { name: "other".parse().unwrap(), state: Running });
+        x.m.sync().await;
+        assert_eq!((x.m.state("hello"), x.count("hello")), (Some(Waiting), 2));
+        x.publish(CoreEvent::ModuleChanged { name: "ro".parse().unwrap(), state: Running });
+        assert_eq!(x.next("hello").await, Starting);
+
+        // Туннель выключен (интерфейс поднят).
+        x.blocked("hello", DepKind::Tunnel, A).await;
+        x.say("hello", "69").await;
+        assert_eq!(x.next("hello").await, Waiting);
+        x.publish(CoreEvent::TunnelChanged { id: id.clone() });
+        x.publish(CoreEvent::TunnelChanged { id: "t-zzzzzz".parse().unwrap() });
+        x.publish(CoreEvent::TunnelDeleted { id: id.clone() });
+        x.m.sync().await;
+        assert_eq!((x.m.state("hello"), x.count("hello")), (Some(Waiting), 3));
+        // Включён, запись NDMS `disabled`.
+        conf(&x, "disabled");
+        let rid = id.clone();
+        x.w.store.update(move |d| record::set_enabled(d, &rid, true)).await.unwrap();
+        x.publish(CoreEvent::TunnelChanged { id: id.clone() });
+        x.m.sync().await;
+        assert_eq!((x.m.state("hello"), x.count("hello")), (Some(Waiting), 3));
+        // Включён и `conf: running`, рукопожатия нет.
+        conf(&x, "running");
+        assert_eq!(x.t.view(&id).await.unwrap().observed.state, State::Starting);
+        x.publish(CoreEvent::TunnelChanged { id: id.clone() });
+        assert_eq!(x.next("hello").await, Starting);
+        x.say("hello", "0").await;
+        assert_eq!(x.next("hello").await, Stopped);
+        assert_eq!(x.count("hello"), 4);
+        x.fin().await;
+    }
+
+    // П7. Мутация: не читать состояние `module` при `/blocked` → `Waiting`, красный.
+    #[tokio::test]
+    async fn module_blocked_dependency_already_running_starts_at_exit() {
+        let mut x = mx(|d| vec![module(d, "hello", WAIT_CMD), module(d, "ro", WAIT_CMD)]).await;
+        assert_eq!(x.next("ro").await, Starting);
+        x.ready("ro").await;
+        assert_eq!(x.next("ro").await, Running);
+        assert_eq!(x.next("hello").await, Starting);
+        x.blocked("hello", DepKind::Module, "ro").await;
+        x.say("hello", "69").await;
+        assert_eq!(x.next("hello").await, Starting);
+        x.say("hello", "0").await;
+        assert_eq!(x.next("hello").await, Stopped);
+        assert_eq!(x.count("hello"), 2);
+        x.fin().await;
+    }
+
+    // П16. Мутация: запускать `user` сразу → первое событие `user` — `Starting`, красный.
+    #[tokio::test]
+    async fn module_requires_order() {
+        let mut x = mx(|d| {
+            let req = |n: &str| vec![n.parse::<ModuleName>().unwrap()];
+            vec![
+                module(d, "base", WAIT_CMD),
+                edit(module(d, "user", WAIT_CMD), |m| m.requires.modules = req("base")),
+                edit(module(d, "lost", WAIT_CMD), |m| m.requires.modules = req("nosuch")),
+            ]
+        })
+        .await;
+        assert_eq!(x.next("base").await, Starting);
+        assert_eq!(x.next("user").await, Waiting);
+        let i = x.info("user");
+        assert_eq!(i.state, Waiting);
+        assert_eq!(i.waiting_for, Some(Dep { kind: DepKind::Module, id: "base".into() }));
+        assert!(!i.startable);
+        assert_eq!(x.m.start("user").await, Err(ActionError::Conflict(Waiting)));
+        assert_eq!(x.count("user"), 0);
+        assert_eq!(x.next("lost").await, Failed);
+        assert_eq!(x.reason("lost"), "нет модуля nosuch");
+        x.ready("base").await;
+        assert_eq!(x.next("base").await, Running);
+        assert_eq!(x.next("user").await, Starting);
+        // Счётчик записан до чтения `cmd`: после ответа на `say`.
+        x.say("user", "0").await;
+        assert_eq!(x.next("user").await, Stopped);
+        assert_eq!(x.count("user"), 1);
+        x.fin().await;
+    }
+
+    // Review Focus 2. Мутация: без проверки длины → процесс запущен, красный.
+    #[tokio::test]
+    async fn module_long_sock_path_fails_with_length() {
+        let d = TmpDir::new("mod");
+        let name = "hellohellohello1";
+        let file = awgm_proto::module_sock_file(&name.parse().unwrap());
+        let run_len = SUN_PATH_MAX - 1 - file.len();
+        let run = d.join("r".repeat(run_len - d.as_os_str().len() - 1));
+        let sock = run.join(&file);
+        assert_eq!(sock.as_os_str().len(), SUN_PATH_MAX);
+        assert!(run.join(CORE_SOCK_FILE).as_os_str().len() < SUN_PATH_MAX);
+        let mods = vec![module(&d, name, "exit 0")];
+        let p = Paths { run, data: d.join("data") };
+        let mut x = mx_on(FakeNdms::start(KN1810).await, d, None, p, mods).await;
+        assert_eq!(x.next(name).await, Failed);
+        let r = x.reason(name);
+        assert!(r.contains(&sock.display().to_string()) && r.contains("108"), "{r}");
+        assert_eq!(x.count(name), 0);
+        x.fin().await;
+    }
+
+    // Мутация: не удалять сокет после конца → красный.
+    #[tokio::test]
+    async fn module_socket_file_removed_after_crash() {
+        let mut x = mx(|d| vec![module(d, "hello", &format!(r#": > "$AWGM_MODULE_SOCK"; {UP_SLEEP}"#))]).await;
+        assert_eq!(x.next("hello").await, Starting);
+        let pid = x.up("hello").await;
+        let sock = x.m.sock("hello").unwrap();
+        assert!(sock.exists());
+        kill(pid, libc::SIGKILL);
+        assert_eq!(x.next("hello").await, Failed);
+        assert!(!sock.exists());
+        x.fin().await;
+    }
+
+    // Мутация: отказ отправки владельцу как успех → красный.
+    #[tokio::test]
+    async fn module_actions_after_shutdown_closed() {
+        let mut x = mx(|d| vec![module(d, "hello", "exit 0")]).await;
+        assert_eq!(x.next("hello").await, Starting);
+        assert_eq!(x.next("hello").await, Stopped);
+        let f = x.d.join("data/hello.json");
+        std::fs::write(&f, "{}").unwrap();
+        let m = x.m.clone();
+        x.m.clone().shutdown().await;
+        assert_eq!(m.start("hello").await, Err(ActionError::Closed));
+        assert_eq!(m.reset("hello").await, Err(ActionError::Closed));
+        assert_eq!(m.start("nosuch").await, Err(ActionError::NotFound));
+        assert!(f.exists());
+    }
+
+    // Мутация: без сверки версии → запуск, красный.
+    #[tokio::test]
+    async fn module_outdated_never_started() {
+        let mut x = mx(|d| vec![edit(module(d, "hello", "exit 0"), |m| m.version = "0.0.1".into())]).await;
+        assert_eq!(x.next("hello").await, Outdated);
+        assert_eq!(x.count("hello"), 0);
+        assert_eq!(x.m.start("hello").await, Err(ActionError::Conflict(Outdated)));
+        assert_eq!(x.m.reset("hello").await, Ok(()));
+        assert_eq!(x.count("hello"), 0);
+        x.fin().await;
+    }
+
+    // В11. Мутация: разрешить сброс в `Running` → файл удалён, красный.
+    #[tokio::test]
+    async fn module_reset_deletes_only_own_file_when_stopped() {
+        let mut x = mx(|d| vec![module(d, "hello", WAIT_CMD)]).await;
+        assert_eq!(x.next("hello").await, Starting);
+        x.say("hello", "1").await;
+        assert_eq!(x.next("hello").await, Failed);
+        let data = x.d.join("data");
+        let own = data.join("hello.json");
+        for f in ["hello.json", "other.json", "amneziawg.ko"] {
+            std::fs::write(data.join(f), "x").unwrap();
+        }
+        x.m.reset("hello").await.unwrap();
+        assert!(!own.exists() && data.join("other.json").exists() && data.join("amneziawg.ko").exists());
+        assert_eq!((x.m.state("hello"), x.count("hello")), (Some(Failed), 1));
+        x.m.reset("hello").await.unwrap();
+        // В `Waiting` — тоже.
+        x.m.start("hello").await.unwrap();
+        assert_eq!(x.next("hello").await, Starting);
+        x.blocked("hello", DepKind::Iface, "Wireguard9").await;
+        x.say("hello", "69").await;
+        assert_eq!(x.next("hello").await, Waiting);
+        std::fs::write(&own, "x").unwrap();
+        x.m.reset("hello").await.unwrap();
+        assert!(!own.exists());
+        assert_eq!(x.m.state("hello"), Some(Waiting));
+        // В `Running` — нет.
+        x.m.start("hello").await.unwrap();
+        assert_eq!(x.next("hello").await, Starting);
+        x.ready("hello").await;
+        std::fs::write(&own, "x").unwrap();
+        assert_eq!(x.m.reset("hello").await, Err(ActionError::Conflict(Running)));
+        assert!(own.exists());
+        x.fin().await;
+    }
+
+    fn journal() -> Vec<String> {
+        crate::log::take_lines().into_iter().filter(|l| l.contains("[hello]")).collect()
+    }
+
+    // П9. Мутация: уровень всегда `I` → красный.
+    #[tokio::test]
+    async fn module_stderr_levels_tail_and_label() {
+        let body = r#"printf 'E a\nW b\nI c\nd\n' >&2
+i=0; while [ $i -lt 60 ]; do echo "I n$i" >&2; i=$((i+1)); done"#;
+        let mut x = mx(|d| vec![module(d, "hello", body)]).await;
+        crate::log::take_lines();
+        assert_eq!(x.next("hello").await, Starting);
+        assert_eq!(x.next("hello").await, Stopped);
+        let lines = journal();
+        assert_eq!(lines[..4], ["E [hello] a", "W [hello] b", "I [hello] c", "I [hello] d"]);
+        assert_eq!(lines.len(), 64);
+        let tail = x.info("hello").stderr_tail;
+        assert_eq!(tail.len(), STDERR_TAIL);
+        assert_eq!((tail[0].as_str(), tail[49].as_str()), ("I n10", "I n59"));
+        x.fin().await;
+    }
+
+    // Review Focus 3. Мутация: без границы длины строки → первая строка 1 МиБ, красный.
+    #[tokio::test]
+    async fn module_stderr_flood_is_bounded() {
+        let body = r#"head -c 1048576 /dev/zero | tr '\0' a >&2
+printf '\n\377\376\nE конец\n' >&2"#;
+        let mut x = mx(|d| vec![module(d, "hello", body)]).await;
+        crate::log::take_lines();
+        assert_eq!(x.next("hello").await, Starting);
+        assert_eq!(x.next("hello").await, Stopped);
+        let lines = journal();
+        assert_eq!(lines.len(), 3, "{:?}", lines.iter().map(|l| l.len()).collect::<Vec<_>>());
+        assert_eq!(lines[0], format!("I [hello] {}", "a".repeat(STDERR_LINE_MAX)));
+        assert_eq!(lines[1], "I [hello] \u{FFFD}\u{FFFD}");
+        assert_eq!(lines[2], "E [hello] конец");
+        assert_eq!(x.info("hello").stderr_tail.len(), 3);
+        x.fin().await;
+    }
+
+    // Мутация: причина без пути → красный.
+    #[tokio::test]
+    async fn module_missing_binary_fails_with_text() {
+        let mut x = mx(|d| vec![edit(module(d, "hello", "exit 0"), |m| m.bin = "nope".into())]).await;
+        assert_eq!(x.next("hello").await, Failed);
+        let r = x.reason("hello");
+        assert!(r.contains(&x.d.join("hello/nope").display().to_string()), "{r}");
+        x.fin().await;
+    }
+
+    // Мутация: не создавать каталог данных → красный.
+    #[tokio::test]
+    async fn module_data_dir_created_0700() {
+        let mut x = mx(|d| {
+            assert!(!d.join("data").exists());
+            vec![module(d, "hello", "exit 0")]
+        })
+        .await;
+        assert_eq!(x.next("hello").await, Starting);
+        assert_eq!(mode(&x.d.join("data")), 0o700);
+        x.fin().await;
+    }
+}
