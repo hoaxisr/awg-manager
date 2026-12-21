@@ -3,7 +3,7 @@
 Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
 `cmd/awg-manager/wiring_firc*.go`, `internal/backup`, связанные подсистемы;
 внешний сервис — `hoaxisr/firc`. Статус: на решении; B3–B4 приняты
-для реализации PR-1, остальные пункты ждут решений по Q1–Q10.
+для PR-1, B34 принят для PR-3, остальные пункты ждут решений по Q1–Q10.
 
 ## Назначение
 
@@ -235,6 +235,23 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
   вторая операция получает 409 и ничего не меняет. Чтения статуса доступны.
   Отказы: обрыв HTTP-клиента не отменяет уже начатую системную операцию.
 
+- **B34 — Локальный разбор пакета и метаданных не имеет побочных эффектов.**
+  Источник: `internal/fircpkg/pkgops.go`, `pkgops_test.go`. Результат: модуль
+  читает версию из `control.tar.gz/control` локального `.ipk`, разбирает
+  записи `opkg info` и выбирает самую новую запись с `Filename`, проверяет
+  локальный файл потоковым SHA-256 и необязательным размером. Вложенный
+  `control` и `control.tar.gz` читаются не более 1 MiB каждый; внешний
+  `data.tar.gz` не распаковывается; число заголовков tar ограничено.
+  Отказы: ошибка I/O, отсутствие члена архива, повреждённый gzip/tar,
+  отсутствие `Version`, неверный формат SHA-256, несовпадение размера или
+  хеша возвращаются разными ошибками без изменения файлов. Размер отсутствует
+  только как `None`; отрицательный `Size` из Go также даёт `None`.
+  Чтение фидов, построение URL, `DownloadCandidate`, вызовы `opkg`, сеть и
+  загрузка не входят в B34. Намеренные отличия от Go: число заголовков tar
+  ограничено 1024; нечисловой `Size` — ошибка разбора; неверный формат
+  SHA-256 отклоняется отдельной ошибкой до чтения файла; файл проверяется
+  потоково, без чтения целиком в память; размер представлен только `Option`.
+
 ## Старт, остановка, удаление
 
 - **Старт модуля.** Прочитать служебный файл, открыть сокет, дождаться
@@ -381,16 +398,12 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
   ядра без доказанной необходимости. Рекомендация: (б) после подтверждения
   на роутере. Решение: — .
 
-- **Q6 — Пакетная сеть и проверка.** Где: `internal/fircpkg/pkgops.go`,
-  `internal/updater`, `MODULES.md` §8. Чем грозит: `opkg update` и установка
-  зависимостей ходят в сеть мимо `awgm-fetch`, а менеджер модулей ядра не
-  управляет `opkg`. Варианты: (а) разрешить модулю существующий `opkg`-
-  контур — последствие: исключение из правила загрузок; (б) скачивать
-  проверенный `ipk` через `awgm-fetch`/каталог панели и ставить локально,
-  зависимости — существующим `opkg` — последствие: нужен источник
-  зависимостей; (в) расширить менеджер модулей ядра операциями `opkg` —
-  последствие: работа ядра. Рекомендация: (б) с явным правилом для
-  зависимостей. Решение: — .
+- **Q6 — Пакетная сеть и проверка (закрыт частично).** Где:
+  `internal/fircpkg/pkgops.go`, `internal/updater`, `MODULES.md` §8.
+  Решено: пакет загружается через `awgm-fetch`; отдельный сетевой загрузчик
+  внутри Rust-модуля и старый `wget` fallback не переносятся. Открыто:
+  семантика обновления индексов `opkg` и получения зависимостей пакета.
+  Решение по открытой части: — .
 
 - **Q7 — Бэкап внешних файлов.** Где: `internal/backup/backup.go`,
   `internal/api/backup.go`. Чем грозит: backup ядра умеет только каталог
@@ -545,13 +558,13 @@ MCP-модуля; **не нужен** — удалённая совместим�
 | `TestOps_RefusedInWrongState` | B4, B33 |
 | `TestOps_SecondOpIsBusy` | B33 |
 | `TestOps_OnFinishedCalledOnErrorToo` | B18, B33 |
-| `TestOpkgAvailable` | B4, Q6 |
-| `TestOpkgDownload_PrimaryNoVersion` | B4/Q6 |
-| `TestOpkgDownload_Primary` | B4/Q6 |
-| `TestOpkgDownload_FallbackByFilename` | B4/Q6 |
-| `TestOpkgDownload_FallbackChecksSum` | B4/Q6 |
-| `TestOpkgDownload_NotInFeeds` | B4/Q6 |
-| `TestOpkgDownload_FallbackRejectsPathInFilename` | B4/Q6 |
+| `TestOpkgAvailable` | частично: локальный выбор записи — B34; запуск `opkg info` — Q6/PR-7 |
+| `TestOpkgDownload_PrimaryNoVersion` | частично: отсутствие Version — B34; загрузка и удаление файла — Q6/PR-7 |
+| `TestOpkgDownload_Primary` | частично: IPKVersion — B34; `opkg download` — Q6/PR-7 |
+| `TestOpkgDownload_FallbackByFilename` | не перенесён: фиды и URL отложены; пакет загружается через `awgm-fetch`, fallback не нужен |
+| `TestOpkgDownload_FallbackChecksSum` | частично: локальная проверка SHA-256/размера — B34; `wget` и перебор фидов не переносятся |
+| `TestOpkgDownload_NotInFeeds` | частично: отсутствие подходящей записи — B34; загрузка по фидам — Q6/PR-7 |
+| `TestOpkgDownload_FallbackRejectsPathInFilename` | не перенесён: имя из фида и его проверка относятся к отложенному fallback |
 | `TestManager_ProgressPublishThrottled` | не нужен: время-зависимое прореживание запрещено; B18/B20 |
 
 ### `internal/fircpkg/webui_test.go`
