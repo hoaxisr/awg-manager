@@ -63,7 +63,7 @@ pub(crate) async fn test_world(
 
     let sysfs = dir.join("sysfs");
     let proc = dir.join("proc");
-    let kmod = Kmod { dir: dir.join("modules"), sys_module: dir.join("sys_module"), model: Some("KN-1810".into()) };
+    let kmod = Kmod::new(dir.join("modules"), dir.join("sys_module"), Some("KN-1810".into()));
     for d in [&sysfs, &proc, &kmod.sys_module.join(crate::sys::kmod::MODULE)] {
         std::fs::create_dir_all(d).unwrap();
     }

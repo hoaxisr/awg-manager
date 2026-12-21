@@ -18,6 +18,10 @@ pub struct Kmod {
     pub sys_module: PathBuf,
     /// Модель из `/etc/components.xml`; `None` — не прочиталась.
     pub model: Option<String>,
+    /// `ensure` и `reload` по одному (финальное ревью I1): две задачи kernel после
+    /// перезагрузки роутера иначе обе шлют `insmod`, проигравшая получает EEXIST и стоит
+    /// в `NoModule` до действия пользователя.
+    gate: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +37,10 @@ pub enum KmodError {
 }
 
 impl Kmod {
+    pub fn new(dir: PathBuf, sys_module: PathBuf, model: Option<String>) -> Kmod {
+        Kmod { dir, sys_module, model, gate: tokio::sync::Mutex::new(()) }
+    }
+
     /// `/sys/module/<имя>` появляется ещё в состоянии COMING (init модуля не закончен).
     /// Нам этого хватает: модуль грузит один владелец (`ensure` в задаче туннеля), и к
     /// возврату его же insmod init уже завершён.
@@ -55,6 +63,11 @@ impl Kmod {
     }
 
     pub async fn ensure(&self, run: &dyn Runner) -> Result<(), KmodError> {
+        let _g = self.gate.lock().await;
+        self.ensure_gated(run).await
+    }
+
+    async fn ensure_gated(&self, run: &dyn Runner) -> Result<(), KmodError> {
         if self.loaded() {
             return Ok(());
         }
@@ -68,15 +81,20 @@ impl Kmod {
         if marker != model {
             return Err(KmodError::ForeignModel { marker, model: model.to_owned() });
         }
-        run.run(&Cmd { program: INSMOD, args: vec![ko.to_string_lossy().into_owned()], stdin: None }).await?;
-        Ok(())
+        match run.run(&Cmd { program: INSMOD, args: vec![ko.to_string_lossy().into_owned()], stdin: None }).await {
+            // Отказ, а модуль в ядре (EEXIST: загрузил не мы) — цель достигнута.
+            Err(_) if self.loaded() => Ok(()),
+            r => r.map(drop).map_err(KmodError::from),
+        }
     }
 
     /// Q11: выгрузка и загрузка с диска; kernel-туннели к этому моменту остановлены
-    /// вызывающим. Выгрузка не удалась — загрузки нет.
+    /// вызывающим. Выгрузка не удалась — загрузки нет. Под тем же замком, что `ensure`:
+    /// старт, поднявший модуль между `rmmod` и `insmod`, сорвал бы перезагрузку.
     pub async fn reload(&self, run: &dyn Runner) -> Result<(), KmodError> {
+        let _g = self.gate.lock().await;
         run.run(&Cmd { program: RMMOD, args: vec![MODULE.to_owned()], stdin: None }).await?;
-        self.ensure(run).await
+        self.ensure_gated(run).await
     }
 }
 
@@ -100,7 +118,7 @@ mod tests {
 
     fn fx(model: Option<&str>, marker: Option<&str>) -> Fx {
         let d = TmpDir::new("kmod");
-        let k = Kmod { dir: d.join("modules"), sys_module: d.join("sys_module"), model: model.map(str::to_owned) };
+        let k = Kmod::new(d.join("modules"), d.join("sys_module"), model.map(str::to_owned));
         std::fs::create_dir_all(&k.dir).unwrap();
         std::fs::create_dir_all(&k.sys_module).unwrap();
         std::fs::write(k.dir.join("amneziawg.ko"), b"\x7fELF").unwrap();
@@ -213,5 +231,49 @@ mod tests {
         rec.rule("amneziawg", Reply::Fail);
         assert!(matches!(f.k.reload(&rec).await, Err(KmodError::Exec(_))));
         assert_eq!(rec.lines(), vec!["rmmod amneziawg".to_owned()]);
+    }
+
+    /// `insmod` как в ядре: модуль уже в `/sys/module` — EEXIST, иначе он появляется.
+    /// Уступает рантайму до ответа — второй вызов успевает начаться (`Recorder` синхронен).
+    struct Insmod {
+        sys_module: PathBuf,
+        calls: std::sync::atomic::AtomicUsize,
+        /// Модуль загружает кто-то другой, а этот `insmod` получает EEXIST.
+        foreign: bool,
+    }
+
+    impl Runner for Insmod {
+        fn run<'a>(&'a self, _: &'a Cmd) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::sys::exec::Output, ExecError>> + Send + 'a>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                let m = self.sys_module.join(MODULE);
+                let eexist = || ExecError::Failed { line: "insmod".into(), code: 1, stderr: "File exists".into() };
+                if m.exists() {
+                    return Err(eexist());
+                }
+                std::fs::create_dir_all(&m).unwrap();
+                if self.foreign {
+                    return Err(eexist());
+                }
+                Ok(crate::sys::exec::Output { stdout: String::new() })
+            })
+        }
+    }
+
+    // Финальное ревью I1: две задачи kernel после перезагрузки роутера грузят модуль разом —
+    // обе получают Ok, `insmod` один. Мутации: без замка → второй EEXIST, красный; без
+    // повторной проверки после отказа → `foreign` красный.
+    #[tokio::test]
+    async fn tunnels_i1_kmod_concurrent_ensure_one_insmod() {
+        let f = fx(Some("KN-1810"), Some("KN-1810"));
+        let run = Insmod { sys_module: f.k.sys_module.clone(), calls: Default::default(), foreign: false };
+        let (a, b) = tokio::join!(f.k.ensure(&run), f.k.ensure(&run));
+        assert!(a.is_ok() && b.is_ok(), "{a:?} {b:?}");
+        assert_eq!(run.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let f = fx(Some("KN-1810"), Some("KN-1810"));
+        let run = Insmod { sys_module: f.k.sys_module.clone(), calls: Default::default(), foreign: true };
+        assert!(f.k.ensure(&run).await.is_ok());
     }
 }

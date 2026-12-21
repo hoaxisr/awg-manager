@@ -199,11 +199,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let env = TunnelEnv {
         store,
         proc: under(root, "/proc"),
-        kmod: Kmod {
-            dir: a.data_dir.join("modules"),
-            sys_module: under(root, "/sys/module"),
-            model: release.as_ref().map(|r| r.model.clone()),
-        },
+        kmod: Kmod::new(a.data_dir.join("modules"), under(root, "/sys/module"), release.as_ref().map(|r| r.model.clone())),
         release,
         rand: Box::new(rand),
     };
@@ -314,7 +310,7 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
     TunnelEnv {
         store: store::load::<CoreData>(dir.join(CORE_FILE), CORE_SCHEMA).unwrap(),
         proc: dir.join("proc"),
-        kmod: Kmod { dir: dir.join("modules"), sys_module: dir.join("sys_module"), model: None },
+        kmod: Kmod::new(dir.join("modules"), dir.join("sys_module"), None),
         release: None,
         rand: Box::new(std::fs::File::open("/dev/urandom").unwrap()),
     }
