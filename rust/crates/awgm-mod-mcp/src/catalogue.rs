@@ -84,7 +84,8 @@ pub enum Route<'a> {
     /// Ответ `describe_tool`.
     Answer(String),
     /// Отказ — результат с `isError`, а не ошибка протокола: модель читает причину.
-    Refused(String),
+    /// `tool` — настоящий инструмент для журнала (B10, B32); `None` — до него не дошло.
+    Refused { tool: Option<&'a str>, why: String },
     Run { entry: &'a Entry, arguments: JsonObject },
 }
 
@@ -206,34 +207,38 @@ impl Catalogue {
         } else if let Some(via) = Tier::ALL.into_iter().find(|t| t.tool() == name) {
             match self.unwrap_call(via, arguments) {
                 Ok(r) => r,
-                Err(why) => return Some(Route::Refused(why)),
+                Err((tool, why)) => return Some(Route::Refused { tool, why }),
             }
         } else {
             (self.entries.get(name)?, arguments)
         };
         Some(match refusal(entry, read_only_key) {
-            Some(why) => Route::Refused(why),
+            Some(why) => Route::Refused { tool: Some(&entry.tool.name), why },
             None => Route::Run { entry, arguments },
         })
     }
 
-    fn unwrap_call(&self, via: Tier, arguments: JsonObject) -> Result<(&Entry, JsonObject), String> {
-        let CallIn { name, arguments } = serde_json::from_value(Value::Object(arguments)).map_err(|e| {
-            format!(
-                "{via} needs \"name\" (a tool from its list) and, when the tool takes any, \"arguments\" (an object): {e}. \
-                 Nothing was run."
-            )
+    /// Ошибка — настоящий инструмент, если он известен, и причина отказа.
+    fn unwrap_call(&self, via: Tier, arguments: JsonObject) -> Result<(&Entry, JsonObject), (Option<&str>, String)> {
+        // Текст serde в отказ не идёт: он цитирует присланное, а там бывает конфигурация с ключом.
+        let CallIn { name, arguments } = serde_json::from_value(Value::Object(arguments)).map_err(|_| {
+            let why = format!(
+                "{via} needs \"name\" (a tool from its list) and, when the tool takes any, \"arguments\" (a JSON object, not \
+                 a string), and nothing else. Nothing was run."
+            );
+            (None, why)
         })?;
         let Some(entry) = self.entries.get(&name) else {
-            return Err(format!(
+            let why = format!(
                 "There is no tool {name:?}. The names are in the descriptions of {CALL_READ}, {CALL_CHANGE} and \
                  {CALL_SENSITIVE}. Nothing was run."
-            ));
+            );
+            return Err((None, why));
         };
         // Точное совпадение в обе стороны: пользователь одобрял именно то, что показал клиент.
         let tier = entry.tier();
         if tier != via {
-            return Err(format!("Tool {name:?} runs through {tier}, not {via}. Nothing was run."));
+            return Err((Some(&entry.tool.name), format!("Tool {name:?} runs through {tier}, not {via}. Nothing was run.")));
         }
         Ok((entry, arguments.unwrap_or_default()))
     }
@@ -242,14 +247,16 @@ impl Catalogue {
         let names = match serde_json::from_value(Value::Object(arguments)) {
             Ok(DescribeIn { names }) if !names.is_empty() => names,
             _ => {
-                return Route::Refused(format!(
+                let why = format!(
                     "{DESCRIBE} needs \"names\": a list of tool names from the descriptions of {CALL_READ}, {CALL_CHANGE} \
                      and {CALL_SENSITIVE}."
-                ));
+                );
+                return Route::Refused { tool: None, why };
             }
         };
         if names.len() > DESCRIBE_MAX {
-            return Route::Refused(format!("{DESCRIBE} takes at most {DESCRIBE_MAX} names per call, got {}.", names.len()));
+            let why = format!("{DESCRIBE} takes at most {DESCRIBE_MAX} names per call, got {}.", names.len());
+            return Route::Refused { tool: None, why };
         }
         let (mut tools, mut unknown) = (Vec::new(), Vec::new());
         for n in &names {
@@ -321,8 +328,12 @@ mod tests {
     }
 
     fn refused(r: Option<Route>) -> String {
+        refused_tool(r).1
+    }
+
+    fn refused_tool(r: Option<Route>) -> (Option<String>, String) {
         match r {
-            Some(Route::Refused(s)) => s,
+            Some(Route::Refused { tool, why }) => (tool.map(str::to_owned), why),
             r => panic!("не отказ: {r:?}"),
         }
     }
@@ -389,7 +400,8 @@ mod tests {
                 if via == right {
                     assert_eq!(ran(r), (tool.to_owned(), args(json!({"id": 1}))));
                 } else {
-                    let why = refused(r);
+                    let (named, why) = refused_tool(r);
+                    assert_eq!(named.as_deref(), Some(tool));
                     assert!(why.contains(right.tool()) && why.contains("Nothing was run"), "{why}");
                 }
             }
@@ -416,6 +428,20 @@ mod tests {
         }
     }
 
+    // B30. Мутация: добавить в отказ текст ошибки serde → красный.
+    #[test]
+    fn b30_refusal_does_not_quote_the_request() {
+        let c = cat();
+        for bad in [
+            json!({"name": "remove_route", "arguments": "PrivateKey = SECRET"}),
+            json!({"name": "remove_route", "SECRET": 1}),
+            json!({"name": ["SECRET"]}),
+        ] {
+            let why = refused(c.route(CALL_SENSITIVE, args(bad), false));
+            assert!(!why.contains("SECRET"), "{why}");
+        }
+    }
+
     #[test]
     fn b31_unlisted_tool_runs_by_its_own_name() {
         let c = cat();
@@ -434,7 +460,8 @@ mod tests {
                 if ["list_tunnels", "get_tunnel"].contains(&tool.as_str()) {
                     assert_eq!(ran(r).0, *tool);
                 } else {
-                    let why = refused(r);
+                    let (named, why) = refused_tool(r);
+                    assert_eq!(named.as_ref(), Some(tool));
                     assert!(why.contains("read-only") && why.contains("Nothing was changed"), "{why}");
                     assert_eq!(why.contains("credentials"), tool == "export_config", "{why}");
                 }

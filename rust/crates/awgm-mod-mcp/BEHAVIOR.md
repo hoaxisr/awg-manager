@@ -85,7 +85,8 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 - **B29** — вызов через чужой `call_*` отказан в обе стороны, в тексте — правильный. Источник:
   `compact.go:391`.
 - **B30** — негодное тело `call_*`, неизвестное имя, `arguments` не объект — отказ, ничего не запущено.
-  Источник: `TestCompact_BadProxyRequestsAreRefused`.
+  Присланное в отказ не попадает: в аргументах бывает конфигурация с ключом. Источник:
+  `TestCompact_BadProxyRequestsAreRefused`.
 - **B31** — инструмент вне списка вызывается и своим именем. Источник:
   `TestCompact_UnlistedToolIsStillCallableByName`.
 - **B32** — срок, область ключа и журнал видят имя настоящего инструмента, а не `call_*`. Источник:
