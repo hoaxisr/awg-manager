@@ -443,7 +443,7 @@ mod tests {
         f(&mut c);
         let mut d = CoreData::default();
         let id: TunnelId = "t-aaaaaa".parse().unwrap();
-        record::create(&mut d, id.clone(), c, 1).unwrap();
+        record::create(&mut d, id.clone(), c, None, 1).unwrap();
         d.tunnels.get(&id).unwrap().clone()
     }
 

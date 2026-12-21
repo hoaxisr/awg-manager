@@ -65,6 +65,7 @@ impl From<TunnelError> for ApiError {
     fn from(e: TunnelError) -> ApiError {
         let code = match &e {
             TunnelError::Record(RecordError::NotFound(_)) => Code::NotFound,
+            TunnelError::Record(RecordError::NotOwned(_)) => Code::NotOwned,
             TunnelError::Record(RecordError::Exists(_) | RecordError::HasChildren { .. }) => Code::Conflict,
             TunnelError::Record(RecordError::UnknownParent(_) | RecordError::Cycle(_) | RecordError::Invalid(_)) => Code::InvalidBody,
             TunnelError::Store(_) => Code::Internal,
@@ -123,6 +124,7 @@ pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
         rx: o.rx,
         tx: o.tx,
         stale: o.stale,
+        created_by: t.created_by().cloned(),
     }
 }
 
@@ -196,6 +198,7 @@ mod tests {
         _f: FakeNdms,
         d: TmpDir,
         w: World,
+        t: Tunnels,
         app: Router,
         _hooks: mpsc::Sender<Hook>,
     }
@@ -207,7 +210,7 @@ mod tests {
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
-        Hx { _f: f, d, w, app: router(t), _hooks: hooks }
+        Hx { _f: f, d, w, t: t.clone(), app: router(t), _hooks: hooks }
     }
 
     fn create_body(name: &str, wan: Value) -> Value {
@@ -347,6 +350,23 @@ mod tests {
         assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
         let (s, v) = x.call("POST", "/api/tunnels/t-zzzzzz/start", None).await;
         assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")));
+    }
+
+    // Задача 8а: пользователь правит и удаляет и модульный туннель; правка создателя не
+    // трогает. Мутация: правка пересобирает запись без `created_by` → красный.
+    #[tokio::test]
+    async fn http_user_edit_keeps_creator() {
+        let x = hx().await;
+        let c: TunnelCreate = serde_json::from_value(create_body("mod", json!("auto"))).unwrap();
+        let hello = "hello".parse().unwrap();
+        let id = x.t.create_by(&crate::grant::granted(), &hello, c).await.unwrap().to_string();
+        let path = format!("/api/tunnels/{id}");
+        let (s, v) = x.call("PUT", &path, Some(json!({"name": "renamed"}))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+        assert_eq!((&x.disk()["tunnels"][&id]["name"], &x.disk()["tunnels"][&id]["createdBy"]), (&json!("renamed"), &json!("hello")));
+        let (s, v) = x.call("DELETE", &path, None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+        assert!(x.disk()["tunnels"].get(&id).is_none());
     }
 
     #[tokio::test]

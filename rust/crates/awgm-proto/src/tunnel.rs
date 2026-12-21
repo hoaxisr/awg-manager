@@ -8,6 +8,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::name::ModuleName;
+
 const ID_PREFIX: &str = "t-";
 const ID_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 const ID_LEN: usize = 6;
@@ -164,6 +166,9 @@ pub struct Tunnel {
     pub tx: u64,
     /// Правка не применена.
     pub stale: bool,
+    /// Модуль-создатель (право `tunnels.write`); нет ключа — туннель создан пользователем.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<ModuleName>,
 }
 
 /// Интерфейс без `privateKey`; поля — как у тела правки.
@@ -242,6 +247,7 @@ mod tests {
             rx: 1,
             tx: 2,
             stale: true,
+            created_by: None,
         };
         let want = concat!(
             r#"{"id":"t-aaaaaa","name":"n","enabled":false,"backend":"nativewg","defaultRoute":true,"wan":"auto","#,
@@ -252,6 +258,11 @@ mod tests {
         );
         assert_eq!(serde_json::to_string(&t).unwrap(), want);
         assert_eq!(serde_json::from_str::<Tunnel>(want).unwrap(), t);
+        // Создатель-модуль (задача 8а) — последним ключом; без него форма прежняя.
+        let t = Tunnel { created_by: Some("hello".parse().unwrap()), ..t };
+        let want = format!("{}{}", want.strip_suffix('}').unwrap(), r#","createdBy":"hello"}"#);
+        assert_eq!(serde_json::to_string(&t).unwrap(), want);
+        assert_eq!(serde_json::from_str::<Tunnel>(&want).unwrap(), t);
     }
 
     // Мутация: сдвиг не на 5 бит в `from_u30` → id вне формата или не тот, красный.

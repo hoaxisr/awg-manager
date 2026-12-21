@@ -199,7 +199,7 @@ mod tests {
         m.insert(i.id.clone(), i);
         let mut d = CoreData::default();
         for (n, t) in ["t-aaaaaa", "t-bbbbbb"].into_iter().enumerate() {
-            record::create(&mut d, id(t), record::sample(&format!("tun{n}")), 1).unwrap();
+            record::create(&mut d, id(t), record::sample(&format!("tun{n}")), None, 1).unwrap();
         }
         let l = Link::from_system(Backend::Kernel, "OpkgTun1".into(), "opkgtun1".into());
         record::set_link(&mut d, &id("t-aaaaaa"), Some(l)).unwrap();

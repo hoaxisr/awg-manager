@@ -61,7 +61,7 @@ mod tests {
 
     fn rename(id: &TunnelId, name: &str) -> impl FnOnce(&mut CoreData) -> Result<(), RecordError> + Send + 'static {
         let (id, name) = (id.clone(), name.to_owned());
-        move |d| record::edit(d, &id, TunnelEdit { name: Some(name), ..TunnelEdit::default() })
+        move |d| record::edit(d, &id, TunnelEdit { name: Some(name), ..TunnelEdit::default() }, None)
     }
 
     // Мутация: `TunnelChanged` на каждую запись снимка (без сравнения) → лишнее событие,
@@ -75,8 +75,8 @@ mod tests {
         let (ra, rb) = (a.clone(), b.clone());
         w.store
             .update(move |d| {
-                record::create(d, ra, sample("a"), 1)?;
-                record::create(d, rb, sample("b"), 1)
+                record::create(d, ra, sample("a"), None, 1)?;
+                record::create(d, rb, sample("b"), None, 1)
             })
             .await
             .unwrap();

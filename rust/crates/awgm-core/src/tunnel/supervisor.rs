@@ -22,7 +22,9 @@ use super::wan::{WanChange, WanModel};
 use super::world::World;
 use crate::bus::Event as BusEvent;
 use crate::data::CoreData;
+use crate::grant::{Granted, TunnelsWrite};
 use awgm_proto::events::{CoreEvent, HookName};
+use awgm_proto::name::ModuleName;
 use crate::ndms::hooks::{Hook, HookKind};
 use crate::ndms::ifaces::Iface;
 use crate::store::UpdateError;
@@ -148,10 +150,17 @@ impl Tunnels {
     /// Запись (выключенная) и задача; `Created` — nativewg сразу делает запись NDMS (Р13).
     pub async fn create(&self, c: TunnelCreate) -> Result<TunnelId, TunnelError> {
         let me = self.clone();
-        self.x.detached(async move { me.create_body(c).await }).await
+        self.x.detached(async move { me.create_body(c, None).await }).await
     }
 
-    async fn create_body(&self, c: TunnelCreate) -> Result<TunnelId, TunnelError> {
+    /// Создание модулем с правом `tunnels.write`: создатель записи — `module` (ставит ядро,
+    /// не тело).
+    pub async fn create_by(&self, _g: &Granted<TunnelsWrite>, module: &ModuleName, c: TunnelCreate) -> Result<TunnelId, TunnelError> {
+        let (me, by) = (self.clone(), module.clone());
+        self.x.detached(async move { me.create_body(c, Some(by)).await }).await
+    }
+
+    async fn create_body(&self, c: TunnelCreate, by: Option<ModuleName>) -> Result<TunnelId, TunnelError> {
         self.x.open()?;
         let id = {
             let snap = self.x.w.store.get();
@@ -168,7 +177,7 @@ impl Tunnels {
             .w
             .store
             .update(move |d| {
-                record::create(d, rid.clone(), c, now)?;
+                record::create(d, rid.clone(), c, by, now)?;
                 check(d, &rid, release.as_ref())
             })
             .await?;
@@ -181,10 +190,17 @@ impl Tunnels {
     /// (вызов отменён — разрыв HTTP) осталась бы неприменённой и без `stale`.
     pub async fn edit(&self, id: &TunnelId, e: TunnelEdit) -> Result<(), TunnelError> {
         let (me, id) = (self.clone(), id.clone());
-        self.x.detached(async move { me.edit_body(&id, e).await }).await
+        self.x.detached(async move { me.edit_body(&id, e, None).await }).await
     }
 
-    async fn edit_body(&self, id: &TunnelId, e: TunnelEdit) -> Result<(), TunnelError> {
+    /// Правка модулем с правом `tunnels.write` — только созданного им (`NotOwned` из
+    /// мутатора: запись не меняется, задаче события нет).
+    pub async fn edit_by(&self, _g: &Granted<TunnelsWrite>, module: &ModuleName, id: &TunnelId, e: TunnelEdit) -> Result<(), TunnelError> {
+        let (me, id, by) = (self.clone(), id.clone(), module.clone());
+        self.x.detached(async move { me.edit_body(&id, e, Some(by)).await }).await
+    }
+
+    async fn edit_body(&self, id: &TunnelId, e: TunnelEdit, by: Option<ModuleName>) -> Result<(), TunnelError> {
         self.x.open()?;
         let (rid, release) = (id.clone(), self.x.w.release.clone());
         // Прежняя запись — та, на которую легла правка (из мутатора, не из снимка до него):
@@ -195,7 +211,7 @@ impl Tunnels {
             .store
             .update(move |d| {
                 let old = d.tunnels.get(&rid).cloned().ok_or_else(|| RecordError::NotFound(rid.clone()))?;
-                record::edit(d, &rid, e)?;
+                record::edit(d, &rid, e, by.as_ref())?;
                 check(d, &rid, release.as_ref())?;
                 let _ = tx.send(old);
                 Ok(())
@@ -423,7 +439,7 @@ impl Tunnels {
 
     /// Тестовая точка синхронизации: цикл и все задачи разобрали пришедшее до неё.
     #[cfg(test)]
-    async fn sync(&self) {
+    pub(crate) async fn sync(&self) {
         let (tx, rx) = oneshot::channel();
         if self.x.msgs.send(Msg::Probe(tx)).is_ok() {
             let _ = rx.await;
@@ -837,7 +853,7 @@ mod tests {
             edit(&mut c);
             let l = Link::from_system(be, ndms, kernel.clone());
             self.owned(id, move |d, id| {
-                record::create(d, id.clone(), c, 1)?;
+                record::create(d, id.clone(), c, None, 1)?;
                 record::set_enabled(d, id, true)?;
                 record::set_link(d, id, Some(l))
             })
@@ -1622,7 +1638,7 @@ mod tests {
         until(closed).await;
         let l = Link::from_system(Backend::Kernel, "OpkgTun4".into(), "opkgtun4".into());
         x.owned(B, move |d, id| {
-            record::create(d, id.clone(), sample("tun"), 1)?;
+            record::create(d, id.clone(), sample("tun"), None, 1)?;
             record::set_enabled(d, id, true)?;
             record::set_link(d, id, Some(l))
         })

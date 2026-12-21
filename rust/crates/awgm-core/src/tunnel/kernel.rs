@@ -884,7 +884,7 @@ mod tests {
         async fn seed(&self, c: TunnelCreate, link: Option<(&str, &str)>) {
             let l = link.map(|(n, k)| Link::from_system(Backend::Kernel, n.into(), k.into()));
             self.owned(move |d, id| {
-                record::create(d, id.clone(), c, 1)?;
+                record::create(d, id.clone(), c, None, 1)?;
                 record::set_enabled(d, id, true)?;
                 record::set_link(d, id, l)
             })
@@ -1740,7 +1740,7 @@ mod tests {
         let o = other.clone();
         x.w.store
             .update(move |d| {
-                record::create(d, o.clone(), sample("two"), 1)?;
+                record::create(d, o.clone(), sample("two"), None, 1)?;
                 record::set_enabled(d, &o, true)
             })
             .await

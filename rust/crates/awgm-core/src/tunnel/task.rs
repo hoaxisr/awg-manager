@@ -1287,7 +1287,7 @@ mod tests {
         edit(&mut c);
         let l = Link::from_system(be.backend(), be.ndms().into(), be.kernel().into());
         x.owned(move |d, id| {
-            record::create(d, id.clone(), c, 1)?;
+            record::create(d, id.clone(), c, None, 1)?;
             record::set_enabled(d, id, true)?;
             record::set_link(d, id, Some(l))
         })
@@ -1804,7 +1804,7 @@ mod tests {
     fn sample_tunnel() -> Tunnel {
         let mut d = CoreData::default();
         let id: TunnelId = "t-aaaaaa".parse().unwrap();
-        record::create(&mut d, id.clone(), sample("tun"), 1).unwrap();
+        record::create(&mut d, id.clone(), sample("tun"), None, 1).unwrap();
         d.tunnels.get(&id).unwrap().clone()
     }
 
@@ -1907,7 +1907,7 @@ mod tests {
         let other: TunnelId = PARENT.parse().unwrap();
         let o = other.clone();
         x.owned(move |d, _| {
-            record::create(d, o.clone(), sample("other"), 1)?;
+            record::create(d, o.clone(), sample("other"), None, 1)?;
             let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false };
             record::set_endpoint_route(d, &o, Some(r))
         })
@@ -2042,11 +2042,11 @@ mod tests {
         let p = parent.clone();
         // Запись ребёнка уже есть — `wan` правкой (родитель создаётся первым).
         x.owned(move |d, id| {
-            record::create(d, p.clone(), sample("par"), 1)?;
+            record::create(d, p.clone(), sample("par"), None, 1)?;
             record::set_enabled(d, &p, true)?;
             record::set_link(d, &p, Some(Link::from_system(Backend::Kernel, "OpkgTun4".into(), "opkgtun4".into())))?;
             let e = record::TunnelEdit { wan: Some(WanRef::Tunnel(p.clone())), ..record::TunnelEdit::default() };
-            record::edit(d, id, e)
+            record::edit(d, id, e, None)
         })
         .await;
         x.go();
@@ -2234,7 +2234,7 @@ mod tests {
             let mut c = sample("other");
             c.backend = Backend::NativeWg;
             c.peer.endpoint = format!("{HOST}:51820");
-            record::create(d, o.clone(), c, 1)?;
+            record::create(d, o.clone(), c, None, 1)?;
             record::set_enabled(d, &o, true)
         })
         .await;
@@ -3289,7 +3289,7 @@ mod tests {
         // Маршрут не встаёт (Р16): интерфейс поднят, причина `Kernel`.
         let other: TunnelId = PARENT.parse().unwrap();
         x.owned(move |d, _| {
-            record::create(d, other.clone(), sample("other"), 1)?;
+            record::create(d, other.clone(), sample("other"), None, 1)?;
             let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false };
             record::set_endpoint_route(d, &other, Some(r))
         })
@@ -3507,7 +3507,7 @@ mod tests {
         /// Правка записи и событие `Edited` с прежней.
         async fn edit(&self, e: record::TunnelEdit) {
             let old = self.t();
-            self.owned(move |d, id| record::edit(d, id, e)).await;
+            self.owned(move |d, id| record::edit(d, id, e, None)).await;
             self.ev(Event::Edited(Box::new(old)));
             self.sync().await;
         }
@@ -4152,7 +4152,7 @@ mod tests {
     async fn tunnels_i1_stale_survives_restart_boot_full_apply() {
         let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
         let e = x.rename();
-        x.owned(move |d, id| record::edit(d, id, e)).await;
+        x.owned(move |d, id| record::edit(d, id, e, None)).await;
         x.stale(true).await;
         x.go();
         x.ev(Event::Boot);
@@ -4167,7 +4167,7 @@ mod tests {
 
         let mut x = fx(Be::N, "running", None, |_| {}).await;
         let e = x.rename();
-        x.owned(move |d, id| record::edit(d, id, e)).await;
+        x.owned(move |d, id| record::edit(d, id, e, None)).await;
         x.stale(true).await;
         x.go();
         x.ev(Event::Boot);
@@ -4198,7 +4198,7 @@ mod tests {
                 allowed_ips: p.allowed_ips,
                 persistent_keepalive: p.persistent_keepalive,
             };
-            record::edit(d, id, record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() })
+            record::edit(d, id, record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }, None)
         })
         .await;
         x.stale(true).await;
@@ -4311,7 +4311,7 @@ mod tests {
         let other: TunnelId = "t-cccccc".parse().unwrap();
         x.owned(move |d, _| {
             if d.tunnels.get(&other).is_none() {
-                record::create(d, other.clone(), sample("other"), 1)?;
+                record::create(d, other.clone(), sample("other"), None, 1)?;
             }
             let r = on.then(|| EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false });
             record::set_endpoint_route(d, &other, r)
@@ -4504,7 +4504,7 @@ mod tests {
             persistent_keepalive: p.persistent_keepalive,
         };
         let old = x.t();
-        x.owned(move |d, id| record::edit(d, id, record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() })).await;
+        x.owned(move |d, id| record::edit(d, id, record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }, None)).await;
         x.hold();
         x.ev(Event::Edited(Box::new(old)));
         x.sync().await;

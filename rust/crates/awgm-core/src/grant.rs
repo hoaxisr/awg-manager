@@ -8,6 +8,7 @@ use awgm_proto::manifest::{Capability, Manifest};
 pub struct NdmsRead;
 pub struct NdmsWrite;
 pub struct TunnelsRead;
+pub struct TunnelsWrite;
 
 pub trait Cap {
     const CAP: Capability;
@@ -23,6 +24,10 @@ impl Cap for NdmsWrite {
 
 impl Cap for TunnelsRead {
     const CAP: Capability = Capability::TunnelsRead;
+}
+
+impl Cap for TunnelsWrite {
+    const CAP: Capability = Capability::TunnelsWrite;
 }
 
 /// Поле приватное: вне этого модуля значение строит только `from_manifest`.
@@ -49,7 +54,7 @@ pub(crate) fn manifest(caps: &[&str]) -> Manifest {
 /// Право для тестов фасада: из манифеста со всеми правами.
 #[cfg(test)]
 pub(crate) fn granted<C: Cap>() -> Granted<C> {
-    Granted::from_manifest(&manifest(&["tunnels.read", "ndms.read", "ndms.write"])).unwrap()
+    Granted::from_manifest(&manifest(&["tunnels.read", "tunnels.write", "ndms.read", "ndms.write"])).unwrap()
 }
 
 #[cfg(test)]
@@ -61,6 +66,7 @@ mod tests {
     fn granted_only_from_manifest_with_capability() {
         let m = manifest(&["tunnels.read"]);
         assert!(Granted::<TunnelsRead>::from_manifest(&m).is_some());
+        assert!(Granted::<TunnelsWrite>::from_manifest(&m).is_none());
         assert!(Granted::<NdmsWrite>::from_manifest(&m).is_none());
         assert!(Granted::<NdmsRead>::from_manifest(&m).is_none());
         let m = manifest(&["ndms.read", "ndms.write"]);

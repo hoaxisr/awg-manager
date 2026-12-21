@@ -57,6 +57,8 @@ pub struct Requires {
 pub enum Capability {
     #[serde(rename = "tunnels.read")]
     TunnelsRead,
+    #[serde(rename = "tunnels.write")]
+    TunnelsWrite,
     #[serde(rename = "ndms.read")]
     NdmsRead,
     #[serde(rename = "ndms.write")]
@@ -67,6 +69,7 @@ impl Capability {
     pub fn as_str(self) -> &'static str {
         match self {
             Capability::TunnelsRead => "tunnels.read",
+            Capability::TunnelsWrite => "tunnels.write",
             Capability::NdmsRead => "ndms.read",
             Capability::NdmsWrite => "ndms.write",
         }
@@ -304,5 +307,11 @@ mod tests {
         // Закрытый список прав.
         let src = with(|v| v["capabilities"][0] = json!("ndms.admin"));
         assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(e)) if e.contains("ndms.admin")));
+        // `tunnels.write` — в списке (задача 8а); `tunnels.delete` — нет.
+        let m = Manifest::parse(&with(|v| v["capabilities"][0] = json!("tunnels.write"))).unwrap();
+        assert_eq!(m.capabilities[0], Capability::TunnelsWrite);
+        assert_eq!(Capability::TunnelsWrite.as_str(), "tunnels.write");
+        let src = with(|v| v["capabilities"][0] = json!("tunnels.delete"));
+        assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(e)) if e.contains("tunnels.delete")));
     }
 }

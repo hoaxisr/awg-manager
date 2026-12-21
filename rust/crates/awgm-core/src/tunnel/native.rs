@@ -678,7 +678,7 @@ mod tests {
         async fn seed(&self, c: TunnelCreate, link: bool) {
             let l = link.then(|| Link::from_system(Backend::NativeWg, N.into(), K.into()));
             self.owned(move |d, id| {
-                record::create(d, id.clone(), c, 1)?;
+                record::create(d, id.clone(), c, None, 1)?;
                 record::set_enabled(d, id, true)?;
                 record::set_link(d, id, l)
             })
@@ -764,7 +764,7 @@ mod tests {
             };
             f(&mut pe);
             let e = TunnelEdit { peer: Some(pe), ..TunnelEdit::default() };
-            self.owned(move |d, id| record::edit(d, id, e)).await;
+            self.owned(move |d, id| record::edit(d, id, e, None)).await;
             old
         }
     }
@@ -1282,7 +1282,7 @@ mod tests {
             }),
             ..TunnelEdit::default()
         };
-        x.owned(move |d, id| record::edit(d, id, e)).await;
+        x.owned(move |d, id| record::edit(d, id, e, None)).await;
         assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
         assert!(x.posts().is_empty(), "{:?}", x.posts());
     }
@@ -1321,7 +1321,7 @@ mod tests {
             }),
             ..TunnelEdit::default()
         };
-        x.owned(move |d, id| record::edit(d, id, e)).await;
+        x.owned(move |d, id| record::edit(d, id, e, None)).await;
         let old2 = x.edit(|p| p.preshared_key = Some(String::new())).await;
         assert!(old2.peer().preshared_key.is_some());
         assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
@@ -1416,7 +1416,7 @@ mod tests {
         let x = linked(tun_with(|c| c.interface.addresses = vec!["10.0.0.2/32".into(), "fd00::2/128".into()]), LABEL, "running").await;
         let old = x.t();
         let e = edit_iface(&old, |e| e.addresses = vec!["10.0.0.2/32".into()]);
-        x.owned(move |d, id| record::edit(d, id, e)).await;
+        x.owned(move |d, id| record::edit(d, id, e, None)).await;
         assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
         let b = x.posts()[0].as_array().unwrap().clone();
         assert!(b.contains(&iface_b(json!({"ipv6": {"address": [{"no": true}]}}))), "{b:?}");
@@ -1424,7 +1424,7 @@ mod tests {
         let x = linked(tun_with(|c| c.interface.addresses = vec!["10.0.0.2/32".into(), "fd00::2/128".into()]), LABEL, "running").await;
         let old = x.t();
         let e = edit_iface(&old, |e| e.addresses = vec!["10.0.0.2/32".into(), "fd00::3/128".into()]);
-        x.owned(move |d, id| record::edit(d, id, e)).await;
+        x.owned(move |d, id| record::edit(d, id, e, None)).await;
         assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
         let b = x.posts()[0].as_array().unwrap().clone();
         assert!(!b.contains(&iface_b(json!({"ipv6": {"address": [{"no": true}]}}))), "{b:?}");
@@ -1458,14 +1458,14 @@ mod tests {
             let x = linked(tun_with(|_| {}), LABEL, conf).await;
             let old = x.t();
             let e = TunnelEdit { wan: Some(WanRef::Iface("PPPoE0".into())), ..TunnelEdit::default() };
-            x.owned(move |d, id| record::edit(d, id, e)).await;
+            x.owned(move |d, id| record::edit(d, id, e, None)).await;
             assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
             let want = if sent { vec![json!([peer_b(json!({"key": KEY, "connect": {"via": "PPPoE0"}}))])] } else { vec![] };
             assert_eq!(x.posts(), want, "{conf}");
             // Обратно на «любой WAN».
             let old = x.t();
             let e = TunnelEdit { wan: Some(WanRef::Auto), ..TunnelEdit::default() };
-            x.owned(move |d, id| record::edit(d, id, e)).await;
+            x.owned(move |d, id| record::edit(d, id, e, None)).await;
             x.f.clear();
             assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
             let want = if sent { vec![json!([peer_b(json!({"key": KEY, "connect": true}))])] } else { vec![] };

@@ -112,6 +112,20 @@ impl Core {
         self.json(Method::GET, &format!("/tunnels/{id}"), None::<&()>).await
     }
 
+    /// Тело — как у `POST /api/tunnels`; создатель — вызывающий модуль (ставит ядро).
+    pub async fn create_tunnel(&self, body: &serde_json::Value) -> Result<TunnelId, CoreError> {
+        #[derive(serde::Deserialize)]
+        struct Created {
+            id: TunnelId,
+        }
+        self.json::<Created>(Method::POST, "/tunnels", Some(body)).await.map(|c| c.id)
+    }
+
+    /// Правка своего туннеля; чужой — `403 not_owned`.
+    pub async fn edit_tunnel(&self, id: &TunnelId, body: &serde_json::Value) -> Result<(), CoreError> {
+        self.call(Method::PUT, &format!("/tunnels/{id}"), Some(body)).await.map(drop)
+    }
+
     pub async fn ndms_interfaces(&self) -> Result<Vec<IfaceOut>, CoreError> {
         self.json(Method::GET, "/ndms/interfaces", None::<&()>).await
     }
@@ -337,6 +351,24 @@ mod tests {
         assert_eq!(r[3].body, json!({"resource":"hello.note","reason":"r"}));
         assert_eq!(r[8].body, json!({"cmds":[{}],"tolerate":[]}));
         assert_eq!(r[9].body, json!({"class":"Wireguard","ownId":"srv-1","description":"d"}));
+    }
+
+    // Мутация: тело не как есть / другой путь или метод / id не из `{"id"}` → красный.
+    #[tokio::test]
+    async fn core_create_edit_tunnel_paths() {
+        let (_s, fake, core) = setup().await;
+        fake.rule("POST", "/tunnels", 201, json!({"id": "t-abcdef"}));
+        fake.rule("PUT", "/tunnels/", 204, json!(null));
+        let body = json!({"name": "x", "peer": {"endpoint": "e:1"}});
+        let id = core.create_tunnel(&body).await.unwrap();
+        assert_eq!(id, "t-abcdef".parse::<TunnelId>().unwrap());
+        let edit = json!({"name": "y"});
+        core.edit_tunnel(&id, &edit).await.unwrap();
+        let got: Vec<(String, String, serde_json::Value)> = fake.requests().into_iter().map(|r| (r.method, r.path, r.body)).collect();
+        assert_eq!(got, [("POST".to_owned(), "/tunnels".to_owned(), body), ("PUT".to_owned(), "/tunnels/t-abcdef".to_owned(), edit)]);
+        fake.rule("PUT", "/tunnels/", 403, json!({"code": "not_owned", "message": "чужой"}));
+        let e = core.edit_tunnel(&id, &json!({})).await.unwrap_err();
+        assert!(matches!(e, CoreError::Api { status: 403, ref body } if body.code == "not_owned"), "{e:?}");
     }
 
     // Мутация: тело ошибки → `Transport` / потеря `details` → красный.

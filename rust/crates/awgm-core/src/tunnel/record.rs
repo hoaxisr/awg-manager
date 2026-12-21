@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use awgm_proto::name::ModuleName;
 pub use awgm_proto::tunnel::{AwgParams, Backend, TunnelId, WanRef};
 use serde::{Deserialize, Serialize};
 
@@ -105,6 +106,10 @@ pub struct Tunnel {
     interface: AwgInterface,
     peer: AwgPeer,
     created_at: u64,
+    /// Модуль-создатель (право `tunnels.write`); `None` — создан пользователем. Ставит
+    /// только `create`, правка не трогает.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created_by: Option<ModuleName>,
     /// Номер правки намерения: растёт в том же мутаторе, что и `enabled`. Выключение не
     /// нами пишется, только если намерение не менялось с принятого факта (ревью I3).
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -138,6 +143,9 @@ impl Tunnel {
     }
     pub fn peer(&self) -> &AwgPeer {
         &self.peer
+    }
+    pub fn created_by(&self) -> Option<&ModuleName> {
+        self.created_by.as_ref()
     }
     pub fn intent_rev(&self) -> u64 {
         self.intent_rev
@@ -235,6 +243,8 @@ pub enum RecordError {
     Cycle(TunnelId),
     #[error("неверное значение: {0}")]
     Invalid(String),
+    #[error("туннель {0} создан не этим модулем")]
+    NotOwned(TunnelId),
 }
 
 /// Доказательство «туннель включён» на момент проверки (Р5).
@@ -245,7 +255,8 @@ pub fn enabled_proof(d: &CoreData, id: &TunnelId) -> Option<EnabledProof> {
     d.tunnels.get(id).filter(|t| t.enabled).map(|_| EnabledProof(()))
 }
 
-pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, now: u64) -> Result<(), RecordError> {
+/// `by` — модуль-создатель (`None` — пользователь).
+pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<ModuleName>, now: u64) -> Result<(), RecordError> {
     if d.tunnels.0.contains_key(&id) {
         return Err(RecordError::Exists(id));
     }
@@ -260,6 +271,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, now: u64) -> Resu
         interface,
         peer,
         created_at: now,
+        created_by: by,
         intent_rev: 0,
         owned: Owned::default(),
     };
@@ -271,9 +283,10 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, now: u64) -> Resu
 
 /// Запись с применённой правкой, без сохранения. Разбор без `..`: новое поле не
 /// компилируется, пока его не отнесли к правимым или защищённым (storage B12).
-/// Защищены: `enabled`, `backend`, `created_at`, `intent_rev`, `owned`.
+/// Защищены: `enabled`, `backend`, `created_at`, `created_by`, `intent_rev`, `owned`.
 pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
-    let Tunnel { name, enabled, backend, default_route, wan, interface, peer, created_at, intent_rev, owned } = t.clone();
+    let Tunnel { name, enabled, backend, default_route, wan, interface, peer, created_at, created_by, intent_rev, owned } =
+        t.clone();
     let TunnelEdit { name: e_name, default_route: e_default_route, wan: e_wan, interface: e_interface, peer: e_peer } =
         e;
     let interface = match e_interface {
@@ -309,6 +322,7 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
         interface,
         peer,
         created_at,
+        created_by,
         intent_rev,
         owned,
     };
@@ -316,8 +330,15 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
     Ok(t)
 }
 
-pub fn edit(d: &mut CoreData, id: &TunnelId, e: TunnelEdit) -> Result<(), RecordError> {
-    let next = edited(record(&d.tunnels, id)?, &e)?;
+/// `by` — правящий модуль: правит только созданное им (`NotOwned`, запись не меняется);
+/// `None` — пользователь, правит любой. Владение сверяется с записью, которую меняет правка:
+/// функция зовётся в мутаторе хранилища — снимок до него не участвует.
+pub fn edit(d: &mut CoreData, id: &TunnelId, e: TunnelEdit, by: Option<&ModuleName>) -> Result<(), RecordError> {
+    let cur = record(&d.tunnels, id)?;
+    if by.is_some_and(|m| cur.created_by.as_ref() != Some(m)) {
+        return Err(RecordError::NotOwned(id.clone()));
+    }
+    let next = edited(cur, &e)?;
     check_parent(&d.tunnels, id, &next.wan)?;
     *record_mut(d, id)? = next;
     Ok(())
@@ -626,7 +647,7 @@ mod tests {
     fn with(ids: &[&str]) -> CoreData {
         let mut d = CoreData::default();
         for (n, i) in ids.iter().enumerate() {
-            create(&mut d, id(i), new(&format!("tun{n}")), 1_700_000_000 + n as u64).unwrap();
+            create(&mut d, id(i), new(&format!("tun{n}")), None, 1_700_000_000 + n as u64).unwrap();
         }
         d
     }
@@ -675,9 +696,9 @@ mod tests {
         let dir = TmpDir::new("t3-b5");
         let p = dir.join("core.json");
         let h = store::load::<CoreData>(p.clone(), CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
-        h.update(|d| create(d, id("t-aaaaaa"), new("first"), 1)).await.unwrap();
+        h.update(|d| create(d, id("t-aaaaaa"), new("first"), None, 1)).await.unwrap();
         let before = std::fs::read(&p).unwrap();
-        let r = h.update(|d| create(d, id("t-aaaaaa"), new("second"), 2)).await;
+        let r = h.update(|d| create(d, id("t-aaaaaa"), new("second"), None, 2)).await;
         assert!(matches!(r, Err(UpdateError::Rejected(RecordError::Exists(ref i))) if *i == id("t-aaaaaa")), "{r:?}");
         assert_eq!(std::fs::read(&p).unwrap(), before);
         assert_eq!(h.get().tunnels.get(&id("t-aaaaaa")).unwrap().name(), "first");
@@ -701,7 +722,7 @@ mod tests {
         let mut d = CoreData::default();
         let mut c = new("x");
         c.peer.allowed_ips = vec!["10.0.0.2/24".into(), "fd00:0250::1/64".into(), "0.0.0.0/0".into()];
-        create(&mut d, i.clone(), c, 7).unwrap();
+        create(&mut d, i.clone(), c, None, 7).unwrap();
         assert_eq!(d.tunnels.get(&i).unwrap().peer().allowed_ips, ["10.0.0.0/24", "fd00:250::/64", "0.0.0.0/0"]);
         let p = d.tunnels.get(&i).unwrap().peer().clone();
         let pe = PeerEdit {
@@ -711,7 +732,7 @@ mod tests {
             allowed_ips: vec!["192.168.77.1/16".into(), "fd00:0250::/64".into(), "10.1.2.3/32".into()],
             persistent_keepalive: None,
         };
-        edit(&mut d, &i, TunnelEdit { peer: Some(pe), ..TunnelEdit::default() }).unwrap();
+        edit(&mut d, &i, TunnelEdit { peer: Some(pe), ..TunnelEdit::default() }, None).unwrap();
         assert_eq!(d.tunnels.get(&i).unwrap().peer().allowed_ips, ["192.168.0.0/16", "fd00:250::/64", "10.1.2.3/32"]);
     }
 
@@ -721,11 +742,11 @@ mod tests {
         let i = id("t-aaaaaa");
         let mut d = CoreData::default();
         // NativeWg — не значение по умолчанию: подмена `backend` в правке видна.
-        create(&mut d, i.clone(), TunnelCreate { backend: Backend::NativeWg, ..new("x") }, 7).unwrap();
+        create(&mut d, i.clone(), TunnelCreate { backend: Backend::NativeWg, ..new("x") }, None, 7).unwrap();
         owned_all(&mut d, &i);
         let before = d.tunnels.get(&i).unwrap().clone();
         // `default_route` у nativewg запрещён (R4); его правка — в tunnels_r4_….
-        edit(&mut d, &i, TunnelEdit { default_route: None, ..full_edit() }).unwrap();
+        edit(&mut d, &i, TunnelEdit { default_route: None, ..full_edit() }, None).unwrap();
         let t = d.tunnels.get(&i).unwrap();
         assert!(t.enabled());
         assert_eq!(t.link().map(|l| (l.backend(), l.ndms(), l.kernel())), Some((Backend::Kernel, "OpkgTun3", "opkgtun3")));
@@ -752,7 +773,7 @@ mod tests {
             let p = dir.join("core.json");
             let h = store::load::<CoreData>(p.clone(), CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
             let i = id("t-aaaaaa");
-            h.update(move |d| create(d, i, new("x"), 1)).await.unwrap();
+            h.update(move |d| create(d, i, new("x"), None, 1)).await.unwrap();
             let i = id("t-aaaaaa");
             let set = {
                 let i = i.clone();
@@ -760,7 +781,7 @@ mod tests {
             };
             let ed = {
                 let i = i.clone();
-                move |d: &mut CoreData| edit(d, &i, full_edit())
+                move |d: &mut CoreData| edit(d, &i, full_edit(), None)
             };
             if link_first {
                 h.update(set).await.unwrap();
@@ -779,8 +800,8 @@ mod tests {
     #[test]
     fn storage_b11_remove_refuses_parent_with_children() {
         let mut d = with(&["t-aaaaaa"]);
-        create(&mut d, id("t-bbbbbb"), child("b", "t-aaaaaa"), 2).unwrap();
-        create(&mut d, id("t-cccccc"), child("c", "t-aaaaaa"), 3).unwrap();
+        create(&mut d, id("t-bbbbbb"), child("b", "t-aaaaaa"), None, 2).unwrap();
+        create(&mut d, id("t-cccccc"), child("c", "t-aaaaaa"), None, 3).unwrap();
         let r = remove(&mut d, &id("t-aaaaaa"));
         assert_eq!(
             r,
@@ -822,7 +843,7 @@ mod tests {
         let before = d.clone();
         let m = id("t-zzzzzz");
         let nf = Err(RecordError::NotFound(m.clone()));
-        assert_eq!(edit(&mut d, &m, full_edit()), nf);
+        assert_eq!(edit(&mut d, &m, full_edit(), None), nf);
         assert_eq!(set_enabled(&mut d, &m, true), nf);
         assert_eq!(remove(&mut d, &m), nf);
         assert_eq!(set_link(&mut d, &m, Some(link())), nf);
@@ -840,14 +861,14 @@ mod tests {
         let mut e = full_edit();
         e.interface.as_mut().unwrap().private_key = None;
         e.peer.as_mut().unwrap().preshared_key = None;
-        edit(&mut d, &i, e).unwrap();
+        edit(&mut d, &i, e, None).unwrap();
         let t = d.tunnels.get(&i).unwrap();
         assert_eq!(t.interface().mtu, 1280);
         assert_eq!(t.interface().private_key, KEY_A);
         assert_eq!(t.peer().preshared_key.as_deref(), Some(KEY_C));
         let mut e = full_edit();
         e.peer.as_mut().unwrap().preshared_key = Some(String::new());
-        edit(&mut d, &i, e).unwrap();
+        edit(&mut d, &i, e, None).unwrap();
         assert_eq!(d.tunnels.get(&i).unwrap().peer().preshared_key, None);
     }
 
@@ -855,19 +876,19 @@ mod tests {
     fn tunnels_b2_name_empty_or_over_256_bytes_rejected() {
         for n in [String::new(), "  ".into(), "a".repeat(257)] {
             let mut d = CoreData::default();
-            let r = create(&mut d, id("t-aaaaaa"), new(&n), 1);
+            let r = create(&mut d, id("t-aaaaaa"), new(&n), None, 1);
             assert!(matches!(r, Err(RecordError::Invalid(_))), "{n:?}: {r:?}");
             assert_eq!(d.tunnels.len(), 0);
         }
         let mut d = with(&["t-aaaaaa"]);
         let i = id("t-aaaaaa");
-        let r = edit(&mut d, &i, TunnelEdit { name: Some(" ".into()), ..TunnelEdit::default() });
+        let r = edit(&mut d, &i, TunnelEdit { name: Some(" ".into()), ..TunnelEdit::default() }, None);
         assert!(matches!(r, Err(RecordError::Invalid(_))), "{r:?}");
-        create(&mut d, id("t-bbbbbb"), new(&"a".repeat(256)), 1).unwrap();
+        create(&mut d, id("t-bbbbbb"), new(&"a".repeat(256)), None, 1).unwrap();
         // Хранится обрезанное имя.
-        create(&mut d, id("t-cccccc"), new(" x "), 1).unwrap();
+        create(&mut d, id("t-cccccc"), new(" x "), None, 1).unwrap();
         assert_eq!(d.tunnels.get(&id("t-cccccc")).unwrap().name(), "x");
-        edit(&mut d, &i, TunnelEdit { name: Some(" y ".into()), ..TunnelEdit::default() }).unwrap();
+        edit(&mut d, &i, TunnelEdit { name: Some(" y ".into()), ..TunnelEdit::default() }, None).unwrap();
         assert_eq!(d.tunnels.get(&i).unwrap().name(), "y");
     }
 
@@ -909,20 +930,20 @@ mod tests {
         for (what, f) in bad {
             let mut c = new("x");
             f(&mut c);
-            let r = create(&mut CoreData::default(), id("t-aaaaaa"), c, 1);
+            let r = create(&mut CoreData::default(), id("t-aaaaaa"), c, None, 1);
             assert!(matches!(r, Err(RecordError::Invalid(_))), "{what}: {r:?}");
         }
         let mut c = new("x");
         c.interface.mtu = 576;
         c.peer.endpoint = "[2001:db8::1]:65535".into();
         c.peer.preshared_key = None;
-        create(&mut CoreData::default(), id("t-aaaaaa"), c, 1).unwrap();
+        create(&mut CoreData::default(), id("t-aaaaaa"), c, None, 1).unwrap();
         let ok = ["1.2.3.4:1", "vpn-1.Example.net:51820", "x:443", "1.2.3.example:443", "a.b2:443", &format!("{}.b:443", "a".repeat(63))];
         for ep in ok {
             let mut c = new("x");
             c.peer.endpoint = ep.to_owned();
             c.wan = WanRef::Iface("PPPoE0".into());
-            create(&mut CoreData::default(), id("t-aaaaaa"), c, 1).unwrap_or_else(|e| panic!("{ep}: {e}"));
+            create(&mut CoreData::default(), id("t-aaaaaa"), c, None, 1).unwrap_or_else(|e| panic!("{ep}: {e}"));
         }
     }
 
@@ -932,7 +953,7 @@ mod tests {
         let with_ka = |k: &str| {
             let mut c = new("x");
             c.peer.persistent_keepalive = Some(k.into());
-            create(&mut CoreData::default(), id("t-aaaaaa"), c, 1)
+            create(&mut CoreData::default(), id("t-aaaaaa"), c, None, 1)
         };
         for k in ["0", "", "x", "25s", "30-20", "1-65536", "65536", "0-5", "-5", "5-", "025", "1-2-3", " 25"] {
             assert!(matches!(with_ka(k), Err(RecordError::Invalid(_))), "{k:?}");
@@ -942,7 +963,7 @@ mod tests {
         }
         let mut c = new("x");
         c.peer.persistent_keepalive = None;
-        create(&mut CoreData::default(), id("t-aaaaaa"), c, 1).unwrap();
+        create(&mut CoreData::default(), id("t-aaaaaa"), c, None, 1).unwrap();
     }
 
     #[test]
@@ -967,36 +988,36 @@ mod tests {
     #[test]
     fn tunnels_q12_wan_cycle_and_unknown_parent_rejected() {
         let mut d = with(&["t-aaaaaa"]);
-        create(&mut d, id("t-bbbbbb"), child("b", "t-aaaaaa"), 2).unwrap();
-        create(&mut d, id("t-cccccc"), child("c", "t-bbbbbb"), 3).unwrap();
+        create(&mut d, id("t-bbbbbb"), child("b", "t-aaaaaa"), None, 2).unwrap();
+        create(&mut d, id("t-cccccc"), child("c", "t-bbbbbb"), None, 3).unwrap();
         let before = d.clone();
         let via = |p: &str| TunnelEdit { wan: Some(WanRef::Tunnel(id(p))), ..TunnelEdit::default() };
         let a = id("t-aaaaaa");
-        assert_eq!(edit(&mut d, &a, via("t-cccccc")), Err(RecordError::Cycle(a.clone())));
-        assert_eq!(edit(&mut d, &a, via("t-aaaaaa")), Err(RecordError::Cycle(a.clone())));
-        assert_eq!(edit(&mut d, &a, via("t-zzzzzz")), Err(RecordError::UnknownParent(id("t-zzzzzz"))));
+        assert_eq!(edit(&mut d, &a, via("t-cccccc"), None), Err(RecordError::Cycle(a.clone())));
+        assert_eq!(edit(&mut d, &a, via("t-aaaaaa"), None), Err(RecordError::Cycle(a.clone())));
+        assert_eq!(edit(&mut d, &a, via("t-zzzzzz"), None), Err(RecordError::UnknownParent(id("t-zzzzzz"))));
         assert_eq!(
-            create(&mut d, id("t-dddddd"), child("d", "t-zzzzzz"), 4),
+            create(&mut d, id("t-dddddd"), child("d", "t-zzzzzz"), None, 4),
             Err(RecordError::UnknownParent(id("t-zzzzzz")))
         );
         assert_eq!(
-            create(&mut d, id("t-dddddd"), child("d", "t-dddddd"), 4),
+            create(&mut d, id("t-dddddd"), child("d", "t-dddddd"), None, 4),
             Err(RecordError::Cycle(id("t-dddddd")))
         );
         assert_eq!(d, before);
         // Перевесить внука на корень — не цикл.
-        edit(&mut d, &id("t-cccccc"), via("t-aaaaaa")).unwrap();
+        edit(&mut d, &id("t-cccccc"), via("t-aaaaaa"), None).unwrap();
     }
 
     #[test]
     fn tunnels_r26_nativewg_via_tunnel_rejected() {
         let mut d = with(&["t-aaaaaa"]);
         let c = TunnelCreate { backend: Backend::NativeWg, ..child("n", "t-aaaaaa") };
-        assert!(matches!(create(&mut d, id("t-bbbbbb"), c, 2), Err(RecordError::Invalid(_))));
+        assert!(matches!(create(&mut d, id("t-bbbbbb"), c, None, 2), Err(RecordError::Invalid(_))));
         let c = TunnelCreate { backend: Backend::NativeWg, ..new("n") };
-        create(&mut d, id("t-bbbbbb"), c, 2).unwrap();
+        create(&mut d, id("t-bbbbbb"), c, None, 2).unwrap();
         let e = TunnelEdit { wan: Some(WanRef::Tunnel(id("t-aaaaaa"))), ..TunnelEdit::default() };
-        assert!(matches!(edit(&mut d, &id("t-bbbbbb"), e), Err(RecordError::Invalid(_))));
+        assert!(matches!(edit(&mut d, &id("t-bbbbbb"), e, None), Err(RecordError::Invalid(_))));
         assert_eq!(d.tunnels.get(&id("t-bbbbbb")).unwrap().wan(), &WanRef::Auto);
     }
 
@@ -1005,16 +1026,16 @@ mod tests {
     fn tunnels_r4_nativewg_default_route_rejected() {
         let mut d = with(&[]);
         let c = TunnelCreate { backend: Backend::NativeWg, default_route: true, ..new("n") };
-        assert!(matches!(create(&mut d, id("t-bbbbbb"), c, 2), Err(RecordError::Invalid(_))));
+        assert!(matches!(create(&mut d, id("t-bbbbbb"), c, None, 2), Err(RecordError::Invalid(_))));
         let c = TunnelCreate { backend: Backend::NativeWg, ..new("n") };
-        create(&mut d, id("t-bbbbbb"), c, 2).unwrap();
+        create(&mut d, id("t-bbbbbb"), c, None, 2).unwrap();
         let e = TunnelEdit { default_route: Some(true), ..TunnelEdit::default() };
-        assert!(matches!(edit(&mut d, &id("t-bbbbbb"), e), Err(RecordError::Invalid(_))));
+        assert!(matches!(edit(&mut d, &id("t-bbbbbb"), e, None), Err(RecordError::Invalid(_))));
         assert!(!d.tunnels.get(&id("t-bbbbbb")).unwrap().default_route());
         // kernel — можно, и правка флага применяется.
-        create(&mut d, id("t-cccccc"), new("k"), 2).unwrap();
+        create(&mut d, id("t-cccccc"), new("k"), None, 2).unwrap();
         let e = TunnelEdit { default_route: Some(true), ..TunnelEdit::default() };
-        edit(&mut d, &id("t-cccccc"), e).unwrap();
+        edit(&mut d, &id("t-cccccc"), e, None).unwrap();
         assert!(d.tunnels.get(&id("t-cccccc")).unwrap().default_route());
     }
 
@@ -1028,6 +1049,42 @@ mod tests {
         set_enabled(&mut d, &i, false).unwrap();
         assert!(enabled_proof(&d, &i).is_none());
         assert!(enabled_proof(&d, &id("t-zzzzzz")).is_none());
+    }
+
+    fn module(s: &str) -> ModuleName {
+        s.parse().unwrap()
+    }
+
+    // Задача 8а, F12: владение проверяется в `edit` — по записи, которую правка меняет (под
+    // мутатором хранилища), а не по снимку до него. Мутация: снять проверку в `edit` →
+    // чужая и пользовательская записи правятся, красный.
+    #[test]
+    fn record_edit_ownership_checked_under_mutator() {
+        let (mine, theirs, user) = (id("t-aaaaaa"), id("t-bbbbbb"), id("t-cccccc"));
+        let mut d = CoreData::default();
+        create(&mut d, mine.clone(), new("mine"), Some(module("hello")), 1).unwrap();
+        create(&mut d, theirs.clone(), new("theirs"), Some(module("other")), 1).unwrap();
+        create(&mut d, user.clone(), new("user"), None, 1).unwrap();
+        let before = d.clone();
+        let hello = module("hello");
+        for i in [&theirs, &user] {
+            assert_eq!(edit(&mut d, i, full_edit(), Some(&hello)), Err(RecordError::NotOwned(i.clone())), "{i}");
+        }
+        assert_eq!(d, before);
+        // Нет записи — `NotFound`, а не `NotOwned`.
+        let z = id("t-zzzzzz");
+        assert_eq!(edit(&mut d, &z, full_edit(), Some(&hello)), Err(RecordError::NotFound(z)));
+        // Своя — правится; правка (модулем и пользователем) создателя не трогает.
+        edit(&mut d, &mine, full_edit(), Some(&hello)).unwrap();
+        assert_eq!(d.tunnels.get(&mine).unwrap().name(), "renamed");
+        edit(&mut d, &theirs, TunnelEdit { name: Some("u".into()), ..TunnelEdit::default() }, None).unwrap();
+        assert_eq!(d.tunnels.get(&mine).unwrap().created_by(), Some(&hello));
+        assert_eq!(d.tunnels.get(&theirs).unwrap().created_by(), Some(&module("other")));
+        assert_eq!(d.tunnels.get(&user).unwrap().created_by(), None);
+        // В `core.json` — ключ `createdBy` только у модульных записей.
+        let v: serde_json::Value = serde_json::from_slice(&json(&d)).unwrap();
+        assert_eq!(v["tunnels"]["t-aaaaaa"]["createdBy"], "hello");
+        assert!(v["tunnels"]["t-cccccc"].get("createdBy").is_none(), "{v}");
     }
 
     // `core.json`, записанный тестом `http_tunnels_crud_roundtrip` до переезда типов в
