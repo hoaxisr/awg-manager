@@ -16,6 +16,6 @@ pub use package::{
     is_supported,
 };
 pub use process::{
-    FircdProcess, LaunchRefused, LaunchSpec, MINIMUM_EXTERNAL_LIFECYCLE_VERSION, ShutdownError,
-    SpawnError, TerminateError, WaitError,
+    ExitInfo, FircdProcess, LaunchRefused, LaunchSpec, MINIMUM_EXTERNAL_LIFECYCLE_VERSION,
+    ReadyError, ShutdownError, SpawnError, TerminateError, WaitError,
 };
