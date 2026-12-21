@@ -80,10 +80,13 @@ struct Load {
 }
 
 impl Load {
-    fn enter(&self) {
-        if self.n.fetch_add(1, Ordering::SeqCst) == 0 {
-            self.changed();
-        }
+    /// Плюс одна работа; `true` — задача простаивала (переход 0→1, уведомляет вызывающий).
+    /// Счёт растёт до постановки события: задача не может вычесть его раньше, чем прибавили.
+    /// Уведомление о 0→1 уходит до разбора события, и его порядок с уведомлениями задачи
+    /// держит только FIFO канала `notify`: «начало работы» отправлено раньше, чем задача
+    /// успеет разобрать событие и прислать своё.
+    fn enter(&self) -> bool {
+        self.n.fetch_add(1, Ordering::SeqCst) == 0
     }
 
     /// `true` — работы не осталось.
@@ -123,12 +126,13 @@ impl TaskHandle {
     /// `false` — задача кончилась.
     pub fn send(&self, ev: Event) -> bool {
         let counted = counted(&ev);
-        if counted {
-            self.load.enter();
-        }
+        let idle = counted && self.load.enter();
         let sent = self.events.send(ev).is_ok();
         if counted && !sent {
+            // Задача кончилась: счёт назад, уведомления нет.
             self.load.leave();
+        } else if idle {
+            self.load.changed();
         }
         sent
     }
@@ -247,7 +251,9 @@ impl Task {
                     self.settle_at = None;
                     next = next_ev;
                     // Проба — тоже шаг: на её время задача не простаивает.
-                    self.load.enter();
+                    if self.load.enter() {
+                        self.load.changed();
+                    }
                     Event::Settle(g)
                 }
                 (None, Some(ev)) => ev,
@@ -270,7 +276,9 @@ impl Task {
                         },
                         g = due => {
                             self.settle_at = None;
-                            self.load.enter();
+                            if self.load.enter() {
+                                self.load.changed();
+                            }
                             Event::Settle(g)
                         }
                     }
@@ -1431,7 +1439,8 @@ mod tests {
         }
 
         /// Очередь задачи не пуста, пока держим (F2): опустения нет — уведомления после
-        /// `hold` — только о памяти. Своё «начало работы» отброшено.
+        /// `hold` — только о памяти. Своего «начала работы» удержание не шлёт; пришедшее до
+        /// него отброшено.
         fn hold(&mut self) {
             self.h.as_ref().unwrap().load.enter();
             self.changes();
@@ -2180,6 +2189,12 @@ mod tests {
         assert_eq!(rx.await.unwrap(), Ok(()));
         until(|| x.closed()).await;
         assert!(x.posts().iter().any(|p| p == &json!({"interface": {"Wireguard2": {"no": true}}})), "{:?}", x.posts());
+        // Кончившейся задаче событие не доходит — и `tunnel.changed` о «начале работы» нет.
+        // Мутация: уведомление до проверки итога отправки → красный.
+        x.changes();
+        assert!(!x.h.as_ref().unwrap().send(Event::World));
+        assert_eq!(x.changes(), 0);
+        assert!(!x.mem().busy);
     }
 
     // Ревью I1 (B14): предпроверки задачи — по карте, хуки и `World` в списки не
