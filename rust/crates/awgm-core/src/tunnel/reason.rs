@@ -3,7 +3,6 @@
 use crate::ndms::write::WriteError;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[cfg_attr(test, expect(dead_code, reason = "остальные варианты строят задачи 12–16"))]
 pub enum Reason {
     #[error("нет модуля ядра: {0}")]
     NoModule(String),

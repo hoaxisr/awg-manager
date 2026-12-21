@@ -1,0 +1,111 @@
+//! Состояние туннеля — наблюдение в момент запроса (global-constraints: без кэшей): карта
+//! NDMS, устройство ядра, рукопожатие. Ни одной записи в NDMS.
+
+use std::net::SocketAddr;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use super::reason::Reason;
+use super::record::{Backend, Tunnel, TunnelId, WanRef};
+use super::world::World;
+use crate::ndms::ifaces::Iface;
+use crate::sys::netdev::{self, DevKind};
+use crate::sys::wgnl::{self, Family};
+
+/// Рукопожатие моложе — `Running`, иначе `Starting`.
+pub const HANDSHAKE_FRESH: Duration = Duration::from_secs(180);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    Stopped,
+    Starting,
+    Running,
+    /// Поднят не нами при намерении «выключен» (Р5).
+    External,
+    Error(Reason),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observed {
+    pub state: State,
+    pub active_wan: Option<String>,
+    pub endpoint: Option<SocketAddr>,
+    /// Unix-секунды последнего рукопожатия.
+    pub handshake: Option<u64>,
+    pub rx: u64,
+    pub tx: u64,
+}
+
+/// Память задачи, видимая наружу: последняя причина отказа и наблюдаемое шагом.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Mem {
+    pub reason: Option<Reason>,
+    pub active_wan: Option<String>,
+    pub endpoint: Option<SocketAddr>,
+}
+
+/// Административное состояние (ревью C1): без слоя `link` и без рукопожатия. kernel —
+/// ещё и устройство amneziawg: запись NDMS, поднятая над `tun`, трафик не ведёт.
+pub fn admin_up(t: &Tunnel, iface: Option<&Iface>, dev: &DevKind) -> bool {
+    let Some(i) = iface else { return false };
+    i.conf == "running" && (t.backend() == Backend::NativeWg || *dev == DevKind::Amneziawg)
+}
+
+/// Карта — `snapshot(Duration::MAX)`: её ведут хуки, отдельного списка на запрос нет.
+pub async fn observe(w: &World, _id: &TunnelId, t: &Tunnel, mem: &Mem) -> Observed {
+    let (handshake, rx, tx) = counters(w, t).await;
+    let state = match (w.ndms.ifaces().snapshot(Duration::MAX).await, &mem.reason) {
+        // Р19: вычисляется на каждый запрос, в `mem` не попадает.
+        (Err(_), _) => State::Error(Reason::Ndms("NDMS не отвечает".into())),
+        (Ok(_), Some(r)) => State::Error(r.clone()),
+        (Ok(map), None) => {
+            let iface = t.link().and_then(|l| map.get(l.ndms()));
+            let dev = t.link().map_or(DevKind::Absent, |l| netdev::kind(&w.sysfs, l.kernel()));
+            let running = iface.is_some_and(|i| i.conf == "running");
+            if t.enabled() && admin_up(t, iface, &dev) {
+                if handshake.is_some_and(fresh) { State::Running } else { State::Starting }
+            } else if !t.enabled() && running {
+                // Устройство не спрашивается (ревью N6): после нашего «Стоп» у kernel оно
+                // `tun`, и поднятая не нами запись иначе не была бы видна.
+                State::External
+            } else {
+                State::Stopped
+            }
+        }
+    };
+    Observed { state, active_wan: active_wan(t, mem), endpoint: mem.endpoint, handshake, rx, tx }
+}
+
+fn fresh(hs: u64) -> bool {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    now.saturating_sub(hs) < HANDSHAKE_FRESH.as_secs()
+}
+
+/// Рукопожатие (последнее по пирам) и счётчики: kernel — устройства, nativewg — сумма по
+/// пирам. Ошибка netlink — рукопожатия нет, состояние от неё не зависит.
+async fn counters(w: &World, t: &Tunnel) -> (Option<u64>, u64, u64) {
+    let Some(l) = t.link() else { return (None, 0, 0) };
+    let family = match t.backend() {
+        Backend::Kernel => Family::Amneziawg,
+        Backend::NativeWg => Family::Wireguard,
+    };
+    let (wg, dev) = (w.wg.clone(), l.kernel().to_owned());
+    let peers = tokio::task::spawn_blocking(move || wg.peers(family, &dev)).await.ok().and_then(Result::ok);
+    let handshake = peers.as_ref().and_then(|p| p.iter().filter_map(|p| p.last_handshake).max());
+    let (rx, tx) = match t.backend() {
+        Backend::Kernel => wgnl::iface_bytes(&w.sysfs, l.kernel()).unwrap_or_default(),
+        Backend::NativeWg => peers.iter().flatten().fold((0, 0), |(rx, tx), p| (rx + p.rx, tx + p.tx)),
+    };
+    (handshake, rx, tx)
+}
+
+/// Память пуста (рестарт ядра) — kernel: WAN маршрута до endpoint; nativewg: явная привязка.
+/// У nativewg с `Auto` WAN выбирает прошивка, ядро его не знает — `None`.
+fn active_wan(t: &Tunnel, mem: &Mem) -> Option<String> {
+    mem.active_wan.clone().or_else(|| match t.backend() {
+        Backend::Kernel => t.endpoint_route().and_then(|r| r.wan.clone()),
+        Backend::NativeWg => match t.wan() {
+            WanRef::Iface(i) => Some(i.clone()),
+            WanRef::Auto | WanRef::Tunnel(_) => None,
+        },
+    })
+}

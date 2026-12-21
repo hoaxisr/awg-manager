@@ -37,7 +37,6 @@ pub struct World {
     pub store: StoreHandle<CoreData>,
     pub run: Arc<dyn Runner>,
     pub dns: Arc<dyn Resolve>,
-    #[cfg_attr(test, expect(dead_code, reason = "читают задачи 11–14"))]
     pub wg: Arc<dyn WgRead>,
     pub kmod: Arc<Kmod>,
     /// В проде — `/sys/class/net`.
