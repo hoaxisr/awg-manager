@@ -8,13 +8,29 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub const ID_PREFIX: &str = "t-";
-pub const ID_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
-pub const ID_LEN: usize = 6;
+const ID_PREFIX: &str = "t-";
+const ID_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+const ID_LEN: usize = 6;
 
 /// ID туннеля: `t-` и 6 символов base32 (30 бит).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TunnelId(String);
+
+impl TunnelId {
+    /// ID из младших 30 бит `v` (6 символов по 5 бит, старший — первым); старшие 2 бита
+    /// отбрасываются. Розыгрыш и проверку занятости ведёт ядро.
+    pub fn from_u30(mut v: u32) -> TunnelId {
+        let mut s = String::with_capacity(ID_PREFIX.len() + ID_LEN);
+        s.push_str(ID_PREFIX);
+        let mut c = [0u8; ID_LEN];
+        for b in c.iter_mut().rev() {
+            *b = ID_ALPHABET[(v & 31) as usize];
+            v >>= 5;
+        }
+        s.extend(c.iter().map(|&b| char::from(b)));
+        TunnelId(s)
+    }
+}
 
 /// Строка — не ID туннеля.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,5 +218,49 @@ mod tests {
         let v: Value = serde_json::from_str(EXAMPLE).unwrap();
         let t: Tunnel = serde_json::from_value(v.clone()).unwrap();
         assert_eq!(serde_json::to_value(&t).unwrap(), v);
+    }
+
+    // Все необязательные поля пусты: ключи опущены, `link` — `null`; строка целиком держит и
+    // порядок ключей. Мутация: снять `skip_serializing_if` у `reason` (или добавить у `link`).
+    #[test]
+    fn tunnel_json_optionals_none() {
+        let t = Tunnel {
+            id: TunnelId::from_u30(0),
+            name: "n".into(),
+            enabled: false,
+            backend: Backend::NativeWg,
+            default_route: true,
+            wan: WanRef::Auto,
+            interface: TunnelInterface { addresses: vec![], mtu: 1420, dns: vec![], awg: AwgParams::default() },
+            peer: TunnelPeer { public_key: "k".into(), endpoint: "e:1".into(), allowed_ips: vec![], persistent_keepalive: None },
+            link: None,
+            state: TunnelState::Stopped,
+            reason: None,
+            active_wan: None,
+            endpoint: None,
+            handshake: None,
+            rx: 1,
+            tx: 2,
+            stale: true,
+        };
+        let want = concat!(
+            r#"{"id":"t-aaaaaa","name":"n","enabled":false,"backend":"nativewg","defaultRoute":true,"wan":"auto","#,
+            r#""interface":{"addresses":[],"mtu":1420,"dns":[],"awg":{"qlen":0,"jc":0,"jmin":0,"jmax":0,"#,
+            r#""s1":0,"s2":0,"s3":0,"s4":0,"h1":"","h2":"","h3":"","h4":""}},"#,
+            r#""peer":{"publicKey":"k","endpoint":"e:1","allowedIps":[]},"link":null,"state":"stopped","#,
+            r#""rx":1,"tx":2,"stale":true}"#
+        );
+        assert_eq!(serde_json::to_string(&t).unwrap(), want);
+        assert_eq!(serde_json::from_str::<Tunnel>(want).unwrap(), t);
+    }
+
+    // Мутация: сдвиг не на 5 бит в `from_u30` → id вне формата или не тот, красный.
+    #[test]
+    fn tunnel_id_from_u30_is_valid() {
+        for (v, s) in [(0, "t-aaaaaa"), (4, "t-aaaaae"), (1 << 5, "t-aaaaba"), (u32::MAX, "t-777777"), (1 << 30, "t-aaaaaa")] {
+            let id = TunnelId::from_u30(v);
+            assert_eq!(id.to_string(), s);
+            assert_eq!(s.parse::<TunnelId>().unwrap(), id);
+        }
     }
 }

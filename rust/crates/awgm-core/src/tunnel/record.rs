@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use awgm_proto::tunnel::{ID_ALPHABET, ID_LEN, ID_PREFIX, TunnelIdError};
 pub use awgm_proto::tunnel::{AwgParams, Backend, TunnelId, WanRef};
 use serde::{Deserialize, Serialize};
 
@@ -27,23 +26,10 @@ pub fn generate_id(rand: &mut dyn Read, taken: &dyn Fn(&TunnelId) -> bool) -> io
     loop {
         let mut b = [0u8; 4];
         rand.read_exact(&mut b)?;
-        let mut v = u32::from_be_bytes(b) >> 2;
-        let mut s = [0u8; ID_LEN];
-        for c in s.iter_mut().rev() {
-            *c = ID_ALPHABET[(v & 31) as usize];
-            v >>= 5;
-        }
-        // Символы — из ASCII-алфавита формата: from_utf8_lossy ничего не заменит, разбор не откажет.
-        let id = format!("{ID_PREFIX}{}", String::from_utf8_lossy(&s)).parse().expect("id из алфавита формата");
+        let id = TunnelId::from_u30(u32::from_be_bytes(b) >> 2);
         if !taken(&id) {
             return Ok(id);
         }
-    }
-}
-
-impl From<TunnelIdError> for RecordError {
-    fn from(e: TunnelIdError) -> RecordError {
-        RecordError::Invalid(e.to_string())
     }
 }
 
