@@ -1142,7 +1142,7 @@ mod tests {
         }
 
         async fn observed(&self) -> State {
-            observe(&self.w, &self.id, &self.t(), &self.mem()).await.state
+            observe(&self.w, &self.t(), &self.mem()).await.state
         }
 
         fn closed(&self) -> bool {
@@ -1726,7 +1726,7 @@ mod tests {
 
     /// Наблюдение без задачи: память пуста.
     async fn obs(x: &Fx) -> State {
-        observe(&x.w, &x.id, &x.t(), &Mem::default()).await.state
+        observe(&x.w, &x.t(), &Mem::default()).await.state
     }
 
     // Мутация: `External` только при устройстве amneziawg → красный (kernel с `tun`).
@@ -1778,11 +1778,11 @@ mod tests {
     async fn tunnels_observe_wg_error_is_not_state_error() {
         // У фейка нет устройства — `WgError::NoDevice`.
         let x = fx(Be::N, "running", None, |_| {}).await;
-        let o = observe(&x.w, &x.id, &x.t(), &Mem::default()).await;
+        let o = observe(&x.w, &x.t(), &Mem::default()).await;
         assert_eq!((o.state, o.handshake, o.rx, o.tx), (State::Starting, None, 0, 0));
         // nativewg — сумма по пирам, рукопожатие — последнее.
         x.wg.set(Be::N.kernel(), vec![peer(Some(5), 10, 20), peer(Some(7), 1, 2)]);
-        let o = observe(&x.w, &x.id, &x.t(), &Mem::default()).await;
+        let o = observe(&x.w, &x.t(), &Mem::default()).await;
         assert_eq!((o.handshake, o.rx, o.tx), (Some(7), 11, 22));
         // kernel — счётчики устройства.
         let x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
@@ -1790,7 +1790,7 @@ mod tests {
         std::fs::create_dir_all(&st).unwrap();
         std::fs::write(st.join("rx_bytes"), "100\n").unwrap();
         std::fs::write(st.join("tx_bytes"), "200\n").unwrap();
-        let o = observe(&x.w, &x.id, &x.t(), &Mem::default()).await;
+        let o = observe(&x.w, &x.t(), &Mem::default()).await;
         assert_eq!((o.state, o.handshake, o.rx, o.tx), (State::Starting, None, 100, 200));
     }
 
@@ -1802,15 +1802,15 @@ mod tests {
             record::set_endpoint_route(d, id, Some(r))
         })
         .await;
-        let o = observe(&x.w, &x.id, &x.t(), &Mem::default()).await;
+        let o = observe(&x.w, &x.t(), &Mem::default()).await;
         assert_eq!(o.active_wan.as_deref(), Some("PPPoE0"));
         let mem = Mem { active_wan: Some("ISP2".into()), ..Mem::default() };
-        assert_eq!(observe(&x.w, &x.id, &x.t(), &mem).await.active_wan.as_deref(), Some("ISP2"));
+        assert_eq!(observe(&x.w, &x.t(), &mem).await.active_wan.as_deref(), Some("ISP2"));
         // nativewg: явная привязка — её id; `Auto` — неизвестен.
         let x = fx(Be::N, "running", None, |c| c.wan = WanRef::Iface("PPPoE0".into())).await;
-        assert_eq!(observe(&x.w, &x.id, &x.t(), &Mem::default()).await.active_wan.as_deref(), Some("PPPoE0"));
+        assert_eq!(observe(&x.w, &x.t(), &Mem::default()).await.active_wan.as_deref(), Some("PPPoE0"));
         let x = fx(Be::N, "running", None, |_| {}).await;
-        assert_eq!(observe(&x.w, &x.id, &x.t(), &Mem::default()).await.active_wan, None);
+        assert_eq!(observe(&x.w, &x.t(), &Mem::default()).await.active_wan, None);
     }
 
     // --- Жизнь задачи ---
@@ -3430,7 +3430,7 @@ mod tests {
         x.sync().await;
         assert_eq!(x.ups(), [false]);
         assert_eq!(x.reason(), None);
-        let o = observe(&x.w, &x.id, &x.t(), &x.mem()).await;
+        let o = observe(&x.w, &x.t(), &x.mem()).await;
         assert!(o.stale);
         assert_eq!(o.state, State::Stopped);
     }

@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::reason::Reason;
-use super::record::{Backend, Tunnel, TunnelId, WanRef};
+use super::record::{Backend, Tunnel, WanRef};
 use super::world::World;
 use crate::ndms::ifaces::Iface;
 use crate::sys::netdev::{self, DevKind};
@@ -54,7 +54,7 @@ pub fn admin_up(t: &Tunnel, iface: Option<&Iface>, dev: &DevKind) -> bool {
 }
 
 /// Карта — `snapshot(Duration::MAX)`: её ведут хуки, отдельного списка на запрос нет.
-pub async fn observe(w: &World, _id: &TunnelId, t: &Tunnel, mem: &Mem) -> Observed {
+pub async fn observe(w: &World, t: &Tunnel, mem: &Mem) -> Observed {
     let (handshake, rx, tx) = counters(w, t).await;
     let state = match (w.ndms.ifaces().snapshot(Duration::MAX).await, &mem.reason) {
         // Р19: вычисляется на каждый запрос, в `mem` не попадает.

@@ -10,21 +10,31 @@ mod testutil;
 mod tunnel;
 
 use std::future::IntoFuture;
+use std::io::Read;
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cli::USAGE;
 use data::{CORE_SCHEMA, CoreData};
+use ndms::bus::BUS_SOCKET;
 use ndms::facade::{self, NdmsConfig};
-use ndms::firmware::{self, COMPONENTS_XML};
+use ndms::firmware::{self, COMPONENTS_XML, Release};
+use ndms::hooks::{NDM_DIR, SPOOL_DIR};
 use ndms::token::SysNdmc;
 use ndms::transport::RciConfig;
+use store::StoreHandle;
+use sys::exec::{EXEC_TIMEOUT, SysRunner};
+use sys::kmod::Kmod;
+use sys::wgnl::Netlink;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
+use tunnel::route::SysResolve;
+use tunnel::supervisor;
+use tunnel::world::World;
 
 /// Версия выпуска из файла VERSION (через build.rs или AWGM_VERSION сборщика).
 pub(crate) const VERSION: &str = env!("AWGM_VERSION");
@@ -37,11 +47,12 @@ struct ServeArgs<'a> {
     listen: &'a str,
     data_dir: PathBuf,
     rci: Option<&'a str>,
+    sys_root: PathBuf,
 }
 
 /// Флаги `serve` парами, каждый не больше раза; `--listen` обязателен.
 fn parse_serve<'a>(args: &[&'a str]) -> Option<ServeArgs<'a>> {
-    let (mut listen, mut data_dir, mut rci) = (None, None, None);
+    let (mut listen, mut data_dir, mut rci, mut sys_root) = (None, None, None, None);
     let mut it = args.iter();
     while let Some(&flag) = it.next() {
         let v = *it.next()?;
@@ -49,10 +60,22 @@ fn parse_serve<'a>(args: &[&'a str]) -> Option<ServeArgs<'a>> {
             "--listen" if listen.is_none() => listen = Some(v),
             "--data-dir" if data_dir.is_none() => data_dir = Some(PathBuf::from(v)),
             "--rci" if rci.is_none() => rci = Some(v),
+            "--sys-root" if sys_root.is_none() => sys_root = Some(PathBuf::from(v)),
             _ => return None,
         }
     }
-    Some(ServeArgs { listen: listen?, data_dir: data_dir.unwrap_or_else(|| PathBuf::from(DATA_DIR)), rci })
+    Some(ServeArgs {
+        listen: listen?,
+        data_dir: data_dir.unwrap_or_else(|| PathBuf::from(DATA_DIR)),
+        rci,
+        sys_root: sys_root.unwrap_or_else(|| PathBuf::from("/")),
+    })
+}
+
+/// Системный путь под `--sys-root` (на роутере — `/`, путь не меняется).
+fn under(root: &Path, abs: impl AsRef<Path>) -> PathBuf {
+    let abs = abs.as_ref();
+    root.join(abs.strip_prefix("/").unwrap_or(abs))
 }
 
 fn main() -> ExitCode {
@@ -80,6 +103,7 @@ fn main() -> ExitCode {
             None => Err(USAGE.to_owned()),
         },
         ["ndms", rest @ ..] => cli::run(rest),
+        ["api", rest @ ..] => cli::api(rest),
         _ => Err(USAGE.to_owned()),
     };
     match r {
@@ -125,59 +149,129 @@ fn create_data_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Окружение туннелей, кроме канала NDMS (его даёт старт канала в `serve_with`).
+pub(crate) struct TunnelEnv {
+    pub store: StoreHandle<CoreData>,
+    pub proc: PathBuf,
+    pub kmod: Kmod,
+    pub release: Option<Release>,
+    /// Источник id туннелей (`/dev/urandom`).
+    pub rand: Box<dyn Read + Send>,
+}
+
 async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
+    // Р2: API без авторизации — только loopback; отказ до любых действий.
+    let listen: SocketAddr = a.listen.parse().map_err(|e| format!("--listen {}: {e}", a.listen))?;
+    if !listen.ip().is_loopback() {
+        return Err(format!("--listen {listen}: API без авторизации — только loopback (127.0.0.1, ::1)"));
+    }
     let rci_addr = a.rci.map(|v| v.parse::<SocketAddr>().map_err(|e| format!("--rci {v}: {e}"))).transpose()?;
+    let root = &a.sys_root;
+    let components = under(root, COMPONENTS_XML);
+    // Q6: < 5.0 — отказ до NDMS. Версия не прочиталась (нет файла, модели, стадии) — старт:
+    // отказывать нечем, а без версии nativewg отказывает сам (Unsupported), модуль ядра не
+    // грузится (UnknownModel) — kernel-туннели получат причину, ничего не уйдёт в систему.
+    let release = firmware::read_release(&components);
+    if release.as_ref().is_some_and(|r| !r.supported()) {
+        return Err("KeeneticOS < 5.0 не поддерживается".to_owned());
+    }
+    let unknown_release = release.is_none();
     // Чтение core.json и components.xml — блокирующее, но до того, как рантайм занят
     // работой: задач ещё нет, ждать некому.
     // Битый или чужой файл — отказ старта до NDMS, файл не трогаем (ADR-0011).
-    let _store = store::load::<CoreData>(a.data_dir.join(CORE_FILE), CORE_SCHEMA).map_err(|e| e.to_string())?;
+    let store = store::load::<CoreData>(a.data_dir.join(CORE_FILE), CORE_SCHEMA).map_err(|e| e.to_string())?;
     create_data_dir(&a.data_dir)?;
+    let rand = std::fs::File::open("/dev/urandom").map_err(|e| format!("/dev/urandom: {e}"))?;
     // Токен — только ядру и только на ≥ 5.02 (Р1, решает Token по версии).
+    let router = RciConfig::router();
     let mut rci = RciConfig {
-        firmware: firmware::read(Path::new(COMPONENTS_XML)),
+        firmware: firmware::read(&components),
         ndmc: Some(Arc::new(SysNdmc)),
-        ..RciConfig::router()
+        scgi_socket: under(root, &router.scgi_socket),
+        ..router
     };
     if let Some(addr) = rci_addr {
         rci.addr = addr;
     }
+    let env = TunnelEnv {
+        store,
+        proc: under(root, "/proc"),
+        kmod: Kmod {
+            dir: a.data_dir.join("modules"),
+            sys_module: under(root, "/sys/module"),
+            model: release.as_ref().map(|r| r.model.clone()),
+        },
+        release,
+        rand: Box::new(rand),
+    };
+    let cfg = NdmsConfig {
+        rci,
+        bus_socket: under(root, BUS_SOCKET),
+        spool_dir: under(root, SPOOL_DIR),
+        ndm_dir: under(root, NDM_DIR),
+        sysfs: under(root, "/sys/class/net"),
+        ..NdmsConfig::router()
+    };
     // Обработчики — до старта канала: сигнал во время старта не убивает процесс мимо shutdown.
     let mut term = signal(SignalKind::terminate()).map_err(|e| format!("SIGTERM: {e}"))?;
     let mut int = signal(SignalKind::interrupt()).map_err(|e| format!("SIGINT: {e}"))?;
     // Порт — до канала: занятый порт не должен ставить скрипты хуков и трогать NDMS.
-    let l = tokio::net::TcpListener::bind(a.listen).await.map_err(|e| format!("listen {}: {e}", a.listen))?;
+    let l = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
+    // После отказов старта: их строка — первая и единственная.
+    if unknown_release {
+        log::warn(format_args!("версия прошивки не прочитана ({}): nativewg и модуль ядра недоступны", components.display()));
+    }
     let stop = async move {
         tokio::select! {
             _ = term.recv() => {}
             _ = int.recv() => {}
         }
     };
-    serve_with(l, NdmsConfig { rci, ..NdmsConfig::router() }, stop).await
+    serve_with(l, cfg, env, stop).await
 }
 
-/// Канал NDMS и HTTP до `stop` или до конца читателя хуков. Порядок: старт канала (`stop` во
-/// время старта бросает его: Drop читателя снимает spool) → HTTP → дренаж с границей →
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Канал NDMS, туннели и HTTP до `stop` или до конца читателя хуков. Порядок: старт канала
+/// (`stop` во время старта бросает его: Drop читателя снимает spool) → туннели → HTTP →
+/// дренаж с границей → остановка туннелей (B23: идущие шаги дожидаются, команд нет) →
 /// сохранение несохранённого и снятие spool. Конец читателя — та же остановка, но код ≠ 0:
 /// без хуков карта молча устаревает (Р6).
 pub(crate) async fn serve_with(
     l: tokio::net::TcpListener,
     cfg: NdmsConfig,
+    env: TunnelEnv,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
     let addr = l.local_addr().map_err(|e| format!("listen: {e}"))?;
     let mut stop = Box::pin(stop);
-    // Приёмник хуков брошен: потребителя в serve ещё нет (P4) — насос ведёт карту, наружу ничего.
-    let (running, _) = tokio::select! {
+    let sysfs = cfg.sysfs.clone();
+    let (running, hooks) = tokio::select! {
         r = facade::start(cfg) => r.map_err(|e| e.to_string())?,
         () = &mut stop => {
             log::info("остановка во время старта канала NDMS: старт брошен");
             return Ok(());
         }
     };
+    let w = World {
+        ndms: running.ndms.clone(),
+        store: env.store,
+        run: Arc::new(SysRunner { timeout: EXEC_TIMEOUT }),
+        dns: Arc::new(SysResolve),
+        wg: Arc::new(Netlink),
+        kmod: Arc::new(env.kmod),
+        sysfs,
+        proc: env.proc,
+        release: env.release,
+    };
+    let tunnels = supervisor::spawn(w, hooks, env.rand, unix_now);
     let reader_end = running.reader_end();
     let (fired_tx, fired) = oneshot::channel();
     let (died_tx, mut died) = oneshot::channel();
-    let server = axum::serve(l, http::router()).with_graceful_shutdown(async move {
+    log::info(format_args!("HTTP: {addr}"));
+    let server = axum::serve(l, http::router(tunnels.clone())).with_graceful_shutdown(async move {
         tokio::select! {
             () = stop => {}
             () = reader_end => {
@@ -194,6 +288,7 @@ pub(crate) async fn serve_with(
             Ok(())
         }
     };
+    tunnels.shutdown().await;
     // Причину (граница или отказ полёта) уже напечатали фасад и координатор сохранения —
     // здесь только итог для кода выхода, без повтора текста.
     let saved = running
@@ -207,10 +302,54 @@ pub(crate) async fn serve_with(
     served.and(saved).and(hooks)
 }
 
+/// Окружение туннелей в каталоге теста: пустой `core.json`, модуля ядра нет, версия неизвестна.
+#[cfg(test)]
+pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
+    TunnelEnv {
+        store: store::load::<CoreData>(dir.join(CORE_FILE), CORE_SCHEMA).unwrap(),
+        proc: dir.join("proc"),
+        kmod: Kmod { dir: dir.join("modules"), sys_module: dir.join("sys_module"), model: None },
+        release: None,
+        rand: Box::new(std::fs::File::open("/dev/urandom").unwrap()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::time::Instant;
+
+    /// Метки `dead_code` (`expect`/`allow`) в коде: файл и строка за меткой.
+    fn dead_code_markers(files: &[(String, String)]) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (rel, code) in files {
+            let lines: Vec<&str> = code.lines().collect();
+            for (i, l) in lines.iter().enumerate() {
+                if l.contains("expect(dead_code") || l.contains("allow(dead_code") {
+                    out.push((rel.clone(), lines.get(i + 1).map_or(String::new(), |n| n.trim().to_owned())));
+                }
+            }
+        }
+        out
+    }
+
+    // Всё P3 подключено к `serve`: метка осталась одна — у `Saver::status` (потребитель — P4).
+    // Мутация: вернуть метку на `tunnel/mod.rs` → красный.
+    #[test]
+    fn p3_no_dead_code_markers_left() {
+        let planted = [("x.rs".to_owned(), "#[allow(dead_code)]\nfn f() {}\n#![cfg_attr(not(test), expect(dead_code))]\n".to_owned())];
+        assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
+        let found = dead_code_markers(&crate::testutil::prod_sources());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, "ndms/save.rs", "{found:?}");
+        assert!(found[0].1.starts_with("pub fn status("), "{found:?}");
+    }
+
+    #[test]
+    fn serve_sys_root_prefixes_system_paths() {
+        assert_eq!(under(Path::new("/"), COMPONENTS_XML), PathBuf::from("/etc/components.xml"));
+        assert_eq!(under(Path::new("/r"), SPOOL_DIR), PathBuf::from("/r/var/run/awgm-core/hooks"));
+    }
 
     // storage B1 (Go AtomicWrite…Parent…): каталог данных и недостающие родители — 0700.
     #[test]

@@ -247,9 +247,6 @@ impl Tunnel {
     pub fn peer(&self) -> &AwgPeer {
         &self.peer
     }
-    pub fn created_at(&self) -> u64 {
-        self.created_at
-    }
     pub fn intent_rev(&self) -> u64 {
         self.intent_rev
     }
@@ -286,12 +283,10 @@ impl Records {
     pub fn len(&self) -> usize {
         self.0.len()
     }
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TunnelCreate {
     pub name: String,
     pub backend: Backend,
@@ -301,7 +296,9 @@ pub struct TunnelCreate {
     pub peer: AwgPeer,
 }
 
-#[derive(Debug, Clone, Default)]
+/// Тело `PUT` (Р21): нет поля — прежнее значение; `Option` без поля — `None`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TunnelEdit {
     pub name: Option<String>,
     pub default_route: Option<bool>,
@@ -310,7 +307,8 @@ pub struct TunnelEdit {
     pub peer: Option<PeerEdit>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InterfaceEdit {
     /// `None` — оставить прежний (Р21).
     pub private_key: Option<String>,
@@ -320,7 +318,8 @@ pub struct InterfaceEdit {
     pub awg: AwgParams,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PeerEdit {
     pub public_key: String,
     /// `None` — оставить прежний; `Some("")` — снять (Р21).
@@ -790,7 +789,7 @@ mod tests {
         assert_eq!(t.dns_set(), before.dns_set());
         assert!(t.stale());
         assert_eq!(t.backend(), before.backend());
-        assert_eq!(t.created_at(), before.created_at());
+        assert_eq!(t.created_at, before.created_at);
         // Правимые — новые.
         assert_eq!(t.name(), "renamed");
         assert_eq!(t.wan(), &WanRef::Iface("PPPoE0".into()));
@@ -846,7 +845,7 @@ mod tests {
         remove(&mut d, &id("t-bbbbbb")).unwrap();
         remove(&mut d, &id("t-cccccc")).unwrap();
         remove(&mut d, &id("t-aaaaaa")).unwrap();
-        assert!(d.tunnels.is_empty());
+        assert_eq!(d.tunnels.len(), 0);
     }
 
     #[tokio::test]
@@ -913,7 +912,7 @@ mod tests {
             let mut d = CoreData::default();
             let r = create(&mut d, id("t-aaaaaa"), new(&n), 1);
             assert!(matches!(r, Err(RecordError::Invalid(_))), "{n:?}: {r:?}");
-            assert!(d.tunnels.is_empty());
+            assert_eq!(d.tunnels.len(), 0);
         }
         let mut d = with(&["t-aaaaaa"]);
         let i = id("t-aaaaaa");

@@ -47,7 +47,6 @@ impl Cmd {
 #[derive(Debug)]
 pub struct Output {
     pub stdout: String,
-    pub stderr: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -119,14 +118,14 @@ async fn exec(timeout: Duration, cmd: &Cmd) -> Result<Output, ExecError> {
             });
         }
     };
-    let stderr = redact(&String::from_utf8_lossy(&err), cmd.stdin.as_deref());
     if !status.success() {
+        let stderr = redact(&String::from_utf8_lossy(&err), cmd.stdin.as_deref());
         let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
         return Err(ExecError::Failed { line: cmd.line(), code, stderr: clip(stderr.trim()) });
     }
     // Код 0, но ввод не дошёл целиком (закрыл stdin раньше): применён неполный ввод — отказ.
     fed.map_err(io)?;
-    Ok(Output { stdout: String::from_utf8_lossy(&out).into_owned(), stderr })
+    Ok(Output { stdout: String::from_utf8_lossy(&out).into_owned() })
 }
 
 enum Fail {
@@ -242,7 +241,7 @@ mod recorder {
             if let Some(sysfs) = &self.sysfs {
                 fake_sysfs(sysfs, cmd);
             }
-            Ok(Output { stdout: stdout.to_owned(), stderr: String::new() })
+            Ok(Output { stdout: stdout.to_owned() })
         }
     }
 
@@ -299,7 +298,7 @@ mod tests {
         assert!(!text.contains("SECRET"), "{text}");
 
         let ok = RUN.run(&sh("echo out; echo warn >&2", None)).await.unwrap();
-        assert_eq!((ok.stdout.as_str(), ok.stderr.as_str()), ("out\n", "warn\n"));
+        assert_eq!(ok.stdout, "out\n");
 
         let e = RUN.run(&Cmd { program: "/nonexistent/awgm-x", args: vec![], stdin: None }).await.unwrap_err();
         assert!(matches!(e, ExecError::Spawn { program: "/nonexistent/awgm-x", .. }), "{e:?}");
@@ -331,9 +330,6 @@ mod tests {
         let e = RUN.run(&sh("printf '%510s' '' | tr ' ' x >&2; cat >&2; exit 1", Some(b"SECRETSECRETKEY"))).await.unwrap_err();
         let ExecError::Failed { stderr, .. } = &e else { panic!("{e:?}") };
         assert_eq!(*stderr, format!("{}<", "x".repeat(510)));
-        // Успешный вызов: stderr без секретов и там.
-        let ok = RUN.run(&sh("cat >&2", Some(b"Key = SECRETSECRETKEY="))).await.unwrap();
-        assert!(!ok.stderr.contains("SECRETSECRETKEY"), "{}", ok.stderr);
     }
 
     // M2: вывод больше потолка — отказ, а не молча обрезанный вывод; ребёнок убит.

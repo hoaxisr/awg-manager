@@ -27,7 +27,6 @@ pub struct Release {
     pub model: String,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "P3: подключается в задаче 16"))]
 impl Release {
     /// Q6: на ≥ 5.02.A.11 nativewg — прошивочный WireGuard NDMS с ASC.
     pub fn supports_nativewg(&self) -> bool {
@@ -46,7 +45,6 @@ pub fn read(path: &Path) -> Option<Firmware> {
 }
 
 /// `Release` из корня `<components>`; нет стадии, сборки или модели — `None`.
-#[cfg_attr(not(test), expect(dead_code, reason = "P3: подключается в задаче 16"))]
 pub fn read_release(path: &Path) -> Option<Release> {
     let xml = read_text(path)?;
     let fw = parse(&xml)?;

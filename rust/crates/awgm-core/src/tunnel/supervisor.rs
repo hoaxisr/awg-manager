@@ -8,7 +8,7 @@ use std::io::Read;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -30,9 +30,6 @@ use crate::sys::netdev;
 /// туннели получат `Boot` (B22). Одиночное ожидание, не повтор.
 pub const GATEWAY_STABLE: Duration = Duration::from_secs(5);
 
-/// Подписчиков `deleted` единицы (P4: шина SSE); отставший теряет старые id, память не растёт.
-const DELETED_CAP: usize = 16;
-
 #[derive(Debug, Clone)]
 pub struct TunnelView {
     pub id: TunnelId,
@@ -40,7 +37,8 @@ pub struct TunnelView {
     pub observed: Observed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct KmodStatus {
     pub loaded: bool,
     pub loaded_version: Option<String>,
@@ -93,7 +91,6 @@ struct Inner {
     msgs: mpsc::UnboundedSender<Msg>,
     rand: Mutex<Box<dyn Read + Send>>,
     now: fn() -> u64,
-    deleted: broadcast::Sender<TunnelId>,
     /// Удаления в полёте.
     deleting: Mutex<BTreeSet<TunnelId>>,
     /// Читатель приёмника хуков и цикл супервизора.
@@ -122,7 +119,6 @@ pub fn spawn(w: World, hooks: mpsc::Receiver<Hook>, rand: Box<dyn Read + Send>, 
         msgs: msgs.clone(),
         rand: Mutex::new(rand),
         now,
-        deleted: broadcast::channel(DELETED_CAP).0,
         deleting: Mutex::new(BTreeSet::new()),
         jobs: Mutex::new(None),
     });
@@ -200,9 +196,9 @@ impl Tunnels {
         self.x.send(id, if on { Event::Enable } else { Event::Disable })
     }
 
-    /// B25: дети — отказ до любой команды; снос задачей; запись удаляется после сноса,
-    /// `deleted` — после записи. Р24: запись NDMS переименована пользователем — туннель
-    /// забывается без команд в NDMS.
+    /// B25: дети — отказ до любой команды; снос задачей; запись удаляется после сноса;
+    /// событие `tunnel.deleted` (ADR-0010) — с шиной SSE (P4), потребителя пока нет.
+    /// Р24: запись NDMS переименована пользователем — туннель забывается без команд в NDMS.
     pub async fn delete(&self, id: &TunnelId) -> Result<(), TunnelError> {
         let (me, id) = (self.clone(), id.clone());
         detached(async move { me.delete_body(&id).await }).await
@@ -259,7 +255,6 @@ impl Tunnels {
         if let Some(t) = lock(&self.x.tasks).as_mut() {
             t.remove(id);
         }
-        let _ = self.x.deleted.send(id.clone());
         Ok(())
     }
 
@@ -281,12 +276,7 @@ impl Tunnels {
 
     async fn observed(&self, id: &TunnelId, t: &Tunnel) -> TunnelView {
         let mem = self.x.mem(id);
-        TunnelView { id: id.clone(), tunnel: t.clone(), observed: observe(&self.x.w, id, t, &mem).await }
-    }
-
-    /// Событие `tunnel.deleted` (ADR-0010).
-    pub fn deleted(&self) -> broadcast::Receiver<TunnelId> {
-        self.x.deleted.subscribe()
+        TunnelView { id: id.clone(), tunnel: t.clone(), observed: observe(&self.x.w, t, &mem).await }
     }
 
     pub fn kmod(&self) -> KmodStatus {
@@ -926,23 +916,14 @@ mod tests {
 
     // --- Удаление (B25, Р24, B11) ---
 
-    // Мутация: `deleted` до удаления записи → подписчик видит запись, красный.
+    // Снос до удаления записи.
     #[tokio::test(start_paused = true)]
     async fn tunnels_b25_delete_order_and_event_after() {
         let mut x = sx().await;
         x.add(A, Backend::NativeWg, 2, "running", None, |_| {}).await;
         x.go();
         x.sync().await;
-        let mut sub = x.t().deleted();
-        let store = x.w.store.clone();
-        let seen = tokio::spawn(async move {
-            let got = sub.recv().await.unwrap();
-            (got.clone(), store.get().tunnels.get(&got).is_none())
-        });
         x.t().delete(&id(A)).await.unwrap();
-        let (got, gone) = seen.await.unwrap();
-        assert_eq!(got, id(A));
-        assert!(gone, "событие раньше удаления записи");
         assert!(x.posts().iter().any(|p| p == &json!({"interface": {"Wireguard2": {"no": true}}})), "{:?}", x.posts());
         assert!(x.rec_of(A).is_none());
     }
@@ -954,11 +935,9 @@ mod tests {
         x.f.rule("\"no\":true", Reply::Status("interface is busy"));
         x.go();
         x.sync().await;
-        let mut sub = x.t().deleted();
         let r = x.t().delete(&id(A)).await;
         assert!(matches!(r, Err(TunnelError::Failed(Reason::Rejected(_)))), "{r:?}");
         assert!(x.rec_of(A).is_some());
-        assert!(matches!(sub.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
     }
 
     // Мутация: отказ `Foreign` как прочий → запись остаётся, красный.
@@ -978,14 +957,12 @@ mod tests {
         x.sync().await;
         assert!(matches!(x.state(A).await, State::Error(Reason::Foreign(_))), "{:?}", x.state(A).await);
         x.reset();
-        let mut sub = x.t().deleted();
         crate::log::take_lines();
         x.t().delete(&id(A)).await.unwrap();
         assert_eq!(x.posts(), Vec::<Value>::new());
         let lines = x.lines();
         assert!(has(&lines, "route del 192.0.2.1/32 dev ppp0"), "{lines:?}");
         assert!(x.rec_of(A).is_none());
-        assert_eq!(sub.try_recv().unwrap(), id(A));
         let w = logged("W ", "оставлена пользователю");
         assert_eq!(w.len(), 1);
         // Ревью M2: свои серверы имён на чужой записи не снимаются — их список пользователю.

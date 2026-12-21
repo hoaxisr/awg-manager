@@ -149,10 +149,6 @@ pub fn peer_no(key: &str) -> Value {
 }
 
 /// `None` — выключить: `{"no":true}`, ноль значением прошивка отвергает (rci B10).
-pub fn peer_keepalive(key: &str, v: Option<&str>) -> Value {
-    json!({"key": key, "keepalive-interval": keepalive(v)})
-}
-
 /// NDMS принимает интервал только числом (стенд 5.02.C.2); диапазон AWG 3.0 `A-B` —
 /// нижней границей, паритет с 2.x (`types.go` `Effective`).
 fn keepalive(v: Option<&str>) -> Value {
@@ -245,8 +241,6 @@ mod tests {
             ("no_asc", forms::no_asc(N)),
             ("private_key", forms::private_key(N, K)),
             ("peer_endpoint", forms::peer(N, peer_endpoint(K, ep))),
-            ("peer_keepalive_on", forms::peer(N, peer_keepalive(K, Some("25")))),
-            ("peer_keepalive_off", forms::peer(N, peer_keepalive(K, None))),
             ("peer_connect_via", forms::peer(N, peer_connect(K, Some("PPPoE0")))),
             ("peer_connect_true", forms::peer(N, peer_connect(K, None))),
             ("peer_full", forms::peer(N, peer_full(K, Psk::Set(K), Some(ep), &allowed, Some("25")))),
@@ -277,6 +271,12 @@ mod tests {
             assert_eq!(full["preshared-key"], snap["preshared-key"], "{name}");
         }
         assert!(peer_full(K, Psk::Keep, Some(ep), &allowed, None).get("preshared-key").is_none());
+        // keepalive: со стенда сняты частичные правки пира; `peer_full` несёт то же поле.
+        for (name, ka) in [("peer_keepalive_on", Some("25")), ("peer_keepalive_off", None)] {
+            let snap = &fixture_body(&fixture, name)["interface"][N]["wireguard"]["peer"][0];
+            assert_eq!(snap["key"], json!(K), "{name}");
+            assert_eq!(peer_full(K, Psk::Keep, None, &allowed, ka)["keepalive-interval"], snap["keepalive-interval"], "{name}");
+        }
         // Без endpoint — поля нет (прежний ключ, R2).
         assert!(peer_full(K, Psk::Keep, None, &allowed, None).get("endpoint").is_none());
         // Смена ключа пира — один батч: снять старого, создать нового (Р14, B13).
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(swap, fixture_body(&fixture, "peer_swap"), "peer_swap");
         // Обратно: каждая снятая форма покрыта — фикстура не расходится с таблицей молча.
         let mut covered: BTreeSet<&str> = ours.iter().map(|(n, _)| *n).collect();
-        covered.extend(["psk_set", "psk_no", "peer_swap"]);
+        covered.extend(["psk_set", "psk_no", "peer_keepalive_on", "peer_keepalive_off", "peer_swap"]);
         let snapped: BTreeSet<&str> = fixture.as_object().unwrap().keys().map(String::as_str).filter(|k| *k != "_meta").collect();
         assert_eq!(covered, snapped);
         // `peer_no` снят только на отсутствующем ключе (ответ «no input», журнал пуст).
@@ -296,7 +296,7 @@ mod tests {
     // Мутация: `interval: 0` вместо `no` → красный.
     #[test]
     fn rci_b10_keepalive_off_is_no_form() {
-        let p = peer_keepalive(K, None);
+        let p = peer_full(K, Psk::Keep, None, &[], None);
         assert_eq!(p["keepalive-interval"], json!({"no": true}));
         assert!(!p.to_string().contains("\"interval\""), "{p}");
     }
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn rci_b10_keepalive_range_sent_as_lower_bound() {
         // NDMS принимает интервал числом; диапазон AWG 3.0 — нижней границей (как 2.x).
-        assert_eq!(peer_keepalive(K, Some("20-30"))["keepalive-interval"], json!({"interval": 20}));
+        assert_eq!(peer_full(K, Psk::Keep, None, &[], Some("20-30"))["keepalive-interval"], json!({"interval": 20}));
     }
 
     #[test]
