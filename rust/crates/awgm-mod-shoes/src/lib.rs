@@ -14,8 +14,8 @@ mod supervise;
 mod testdir;
 
 pub use config::{
-    Apply, ConfigError, Controller, Dns, EngineConfig, FakeIp, Rewrite, Rule, RuleSet,
-    RuleSetFormat, Secret, Target, Tun, Tunnel, apply_kind, render,
+    Apply, ConfigError, Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, Rewrite, Rule,
+    RuleSet, RuleSetFormat, Secret, Target, Tun, Tunnel, apply_kind, render,
 };
 pub use engine::{DetectError, EngineInfo, MINIMUM_VERSION, UnsupportedReason, Version, detect};
 pub use process::{

@@ -25,6 +25,9 @@ const FAKE_DNS_PLACEHOLDER: &str = "awgm-fake.invalid";
 /// collide with one; the name shoes would generate, `tun-<n>`, could.
 const TUN_NAME: &str = "awgm.tun";
 
+/// Start of the name of the group around each tunnel. Tags have no dot.
+pub(crate) const GROUP_PREFIX: &str = "via.";
+
 /// Names the controller keeps for itself.
 const RESERVED_TAGS: [&str; 3] = ["DIRECT", "REJECT", "GLOBAL"];
 
@@ -35,6 +38,9 @@ pub struct EngineConfig {
     pub controller: Controller,
     pub dns: Dns,
     pub tunnels: Vec<Tunnel>,
+    /// Groups the routing model has. None is rendered so far: a configuration
+    /// with one is refused rather than run without it.
+    pub groups: Vec<Group>,
     /// Ordered: the first matching rule decides, as in sing-box.
     pub rules: Vec<Rule>,
     /// Where a flow goes when no rule matches.
@@ -111,6 +117,23 @@ pub struct Tunnel {
     pub tag: String,
     /// Kernel interface to bind outgoing sockets to, e.g. `opkgtun3`.
     pub interface: String,
+}
+
+/// A group of outbounds under one tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    pub tag: String,
+    pub kind: GroupKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupKind {
+    Selector,
+    UrlTest,
+    LoadBalance,
+    /// The first member that works, in order. shoes has no such group, and its
+    /// url-test is no substitute: it takes the fastest member.
+    Fallback,
 }
 
 /// One routing rule. Filled kinds of condition must all hold (`sources`, the
@@ -198,6 +221,10 @@ pub enum ConfigError {
     DuplicateTunnelTag {
         tag: String,
     },
+    UnsupportedGroup {
+        tag: String,
+        kind: GroupKind,
+    },
     EmptyRule {
         rule: usize,
     },
@@ -222,10 +249,7 @@ impl fmt::Display for ConfigError {
                 write!(f, "{} is not an absolute UTF-8 path", path.display())
             }
             Self::InvalidSecret => {
-                write!(
-                    f,
-                    "the controller secret is empty or has control characters"
-                )
+                write!(f, "the controller secret is not printable ASCII text")
             }
             Self::NoDnsServers => write!(f, "no DNS server is set"),
             Self::InvalidDnsServer { value } => write!(f, "{value:?} is not a DNS server URL"),
@@ -248,6 +272,18 @@ impl fmt::Display for ConfigError {
             Self::InvalidFakeRange { value } => write!(f, "{value:?} is not a Fake DNS range"),
             Self::InvalidTunnelTag { tag } => write!(f, "{tag:?} is not a tunnel tag"),
             Self::DuplicateTunnelTag { tag } => write!(f, "tunnel tag {tag:?} is used twice"),
+            Self::UnsupportedGroup { tag, kind } => match kind {
+                GroupKind::Fallback => write!(
+                    f,
+                    "group {tag:?}: shoes has no fallback groups, which take the first working member in order"
+                ),
+                GroupKind::Selector | GroupKind::UrlTest | GroupKind::LoadBalance => {
+                    write!(
+                        f,
+                        "group {tag:?}: the shoes module does not set up groups yet"
+                    )
+                }
+            },
             Self::EmptyRule { rule } => write!(f, "rule {rule} has no condition"),
             Self::UnknownTunnel { tag } => write!(f, "there is no tunnel {tag:?}"),
             Self::InvalidCidr { rule, value } => {
@@ -299,8 +335,17 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
     let device = interface(&config.tun.device)?;
     let socket = absolute(&config.controller.socket)?;
     let secret = config.controller.secret.expose();
-    if secret.is_empty() || secret.chars().any(char::is_control) {
+    // It has to survive the Authorization header, which shoes reads as ASCII
+    // and HTTP trims.
+    let printable = secret.bytes().all(|byte| matches!(byte, b' '..=b'~'));
+    if secret.is_empty() || !printable || secret.trim() != secret {
         return Err(ConfigError::InvalidSecret);
+    }
+    if let Some(group) = config.groups.first() {
+        return Err(ConfigError::UnsupportedGroup {
+            tag: group.tag.clone(),
+            kind: group.kind,
+        });
     }
 
     let mut tags: Vec<&str> = Vec::new();
@@ -412,7 +457,7 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
 }
 
 fn group_name(tag: &str) -> String {
-    format!("via.{tag}")
+    format!("{GROUP_PREFIX}{tag}")
 }
 
 /// Appends one policy: a condition and where its flows go.
@@ -848,6 +893,7 @@ pub(crate) mod tests {
                 fake_ip: None,
             },
             tunnels: Vec::new(),
+            groups: Vec::new(),
             rules: Vec::new(),
             fallback: Target::Direct,
         }
@@ -1315,10 +1361,11 @@ pub(crate) mod tests {
             edit(|c| c.controller.secret = Secret::new("")),
             ConfigError::InvalidSecret
         );
-        assert_eq!(
-            edit(|c| c.controller.secret = Secret::new("a\nb")),
-            ConfigError::InvalidSecret
-        );
+        for secret in ["a\nb", "a ", "\u{e9}"] {
+            let mut config = minimal();
+            config.controller.secret = Secret::new(secret);
+            assert_eq!(error(&config), ConfigError::InvalidSecret);
+        }
         assert_eq!(edit(|c| c.dns.servers.clear()), ConfigError::NoDnsServers);
         for server in ["192.168.1.1", "udp://", "system", "tls://a b"] {
             let mut config = minimal();
@@ -1454,5 +1501,32 @@ pub(crate) mod tests {
         wanted = running.clone();
         wanted.tun.device = "opkgtun1".to_owned();
         assert_eq!(apply_kind(&running, &wanted), Apply::Restart);
+    }
+
+    // B31: a group is refused with its tag and the reason, never left out.
+    #[test]
+    fn b31_groups_are_refused() {
+        let refused = |kind| {
+            let mut config = minimal();
+            config.groups = vec![Group {
+                tag: "g-1".to_owned(),
+                kind,
+            }];
+            error(&config).to_string()
+        };
+        assert_eq!(
+            refused(GroupKind::Fallback),
+            "group \"g-1\": shoes has no fallback groups, which take the first working member in order"
+        );
+        for kind in [
+            GroupKind::Selector,
+            GroupKind::UrlTest,
+            GroupKind::LoadBalance,
+        ] {
+            assert_eq!(
+                refused(kind),
+                "group \"g-1\": the shoes module does not set up groups yet"
+            );
+        }
     }
 }
