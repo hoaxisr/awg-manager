@@ -14,7 +14,7 @@ use super::reason::Reason;
 use super::record::{self, Backend, Tunnel, TunnelId, WanRef};
 use super::route;
 use super::world::{Report, World};
-use crate::ndms::facade::CreateError;
+use crate::ndms::facade::{CreateError, Created};
 use crate::ndms::forms;
 use crate::ndms::ifaces::Iface;
 use crate::ndms::write::{WriteError, tolerate_none};
@@ -26,7 +26,8 @@ use crate::sys::wgnl::Family;
 /// запись без настроек и без сноса (контракт `Ndms::import_wireguard`).
 pub async fn ensure_record(w: &World, id: &TunnelId) -> Report<()> {
     let mut op = Op::new(w, id);
-    let r = ensure_steps(&mut op, None).await;
+    // Туннель только что создан — своей записи с меткой быть не может: без списка (П3).
+    let r = ensure_steps(&mut op, None, false).await;
     op.report(r)
 }
 
@@ -137,8 +138,9 @@ fn placeholder() -> SocketAddr {
     conf::NDMS_ENDPOINT_PLACEHOLDER.parse().expect("заглушка — ip:port")
 }
 
-/// `ep` — уже разрешённый адрес (старт); `None` — разрешить здесь.
-async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>) -> Result<(), Reason> {
+/// `ep` — уже разрешённый адрес (старт); `None` — разрешить здесь. `resume` — искать свою
+/// запись без `link` (Р22): у старта — да, у только что созданного туннеля — нет (П3).
+async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool) -> Result<(), Reason> {
     let w = op.w;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
@@ -147,7 +149,7 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>) -> Result<(), Rea
     }
     // Своя запись с меткой без `link` (падение между батчем настроек и `set_link`, Р22) —
     // принимается, а не импортируется вторая рядом с ней.
-    let map = w.ndms.ifaces().confirm_all().await.map_err(|e| Reason::Ndms(e.to_string()))?;
+    let map = if resume { w.ndms.ifaces().confirm_all().await.map_err(|e| Reason::Ndms(e.to_string()))? } else { Default::default() };
     if let Some(i) = map.values().find(|i| i.kind == "Wireguard" && link::owner(&i.description).as_ref() == Some(op.id)) {
         let k = w.ndms.ifaces().kernel_name(i).ok_or_else(|| Reason::Ndms(format!("{}: нет имени ядра", i.id)))?;
         let l = Link::from_system(Backend::NativeWg, i.id.clone(), k);
@@ -173,11 +175,11 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>) -> Result<(), Rea
     let name = created.id().to_owned();
     // Р22: метка — до `link`; `link` без метки после падения доказал бы свою запись чужой.
     // Падение между импортом и меткой — сирота без метки (названная потеря Р22).
-    if let Err(e) = settle(op, t, &name).await {
-        // Записи уже нет — `no interface` по отсутствующей дал бы E в журнале роутера.
-        if e != Reason::RemovedExternally {
-            discard(op, &name).await;
-        }
+    // П4 (решение владельца 21.12): списка после подтверждённого создания нет. Цена: запись,
+    // снесённую не нами в эти миллисекунды, батч настроек не отличит (rci B8 — обращение к
+    // отсутствующей могло создать её заново); отказ батча — снос созданного.
+    if let Err(e) = settle(op, t, &created).await {
+        discard(op, &name).await;
         return Err(e);
     }
     let l = Link::from_system(Backend::NativeWg, name.clone(), created.kernel().to_owned());
@@ -192,9 +194,8 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>) -> Result<(), Rea
 /// оставляет запись выключенной (стенд 5.02.C.2), `up:false` выключенной не вредит.
 /// keepalive — из записи: импорт ставит 15 и без `PersistentKeepalive` (стенд 5.02.C.2,
 /// приёмка задачи 17), а старт его не шлёт.
-async fn settle(op: &mut Op<'_>, t: &Tunnel, name: &str) -> Result<(), Reason> {
-    let iface = confirm(op.w, name).await?.ok_or(Reason::RemovedExternally)?;
-    let own = own::prove(iface, op.id, Claim::Created(name))?;
+async fn settle(op: &mut Op<'_>, t: &Tunnel, created: &Created) -> Result<(), Reason> {
+    let own = own::created(created, "Wireguard");
     let p = t.peer();
     let cmds = [
         own.describe(&link::description(t.name(), op.id)),
@@ -246,7 +247,7 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>) -> Result<Started, Reas
     }
     // `link` нет — запись создаётся здесь, при любом поводе старта (`Enable`, повтор
     // причины по таблице задачи 12 и т. д.).
-    ensure_steps(op, Some(ep)).await?;
+    ensure_steps(op, Some(ep), true).await?;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
     let l = t.link().ok_or_else(|| Reason::Kernel("link пропал после создания".into()))?;
@@ -703,6 +704,16 @@ mod tests {
 
         async fn ensure(&self) -> Report<()> {
             self.with_hook(super::ensure_record(&self.w, &self.id)).await
+        }
+
+        /// Создание записи из старта (`resume`, Р22) — без самого старта.
+        async fn ensure_resume(&self) -> Report<()> {
+            self.with_hook(async {
+                let mut op = Op::new(&self.w, &self.id);
+                let r = super::ensure_steps(&mut op, None, true).await;
+                op.report(r)
+            })
+            .await
         }
 
         /// Шаг рядом с «NDMS»: на POST импорта — хук `ifcreated`; шаг кончился без
@@ -1361,21 +1372,22 @@ mod tests {
         TunnelEdit { interface: Some(e), ..TunnelEdit::default() }
     }
 
-    // Мутация: без поиска своей метки в списке → импорт второй записи, красный.
+    // Мутация: без поиска своей метки в списке → импорт второй записи, красный. Поиск —
+    // только у старта: при создании туннеля списка нет (П3).
     #[tokio::test]
     async fn tunnels_r22_native_labelled_leftover_adopted_without_import() {
         let x = fresh(tun_with(|_| {})).await;
         x.f.set_iface("Wireguard5", json!({"description": LABEL}));
         x.f.rule("\"name\":\"Wireguard5\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg5"}}}"#));
         std::fs::create_dir_all(x.w.sysfs.join("nwg5")).unwrap();
-        let r = x.ensure().await;
+        let r = x.ensure_resume().await;
         assert_eq!(r.result, Ok(()));
         assert!(x.posts().is_empty(), "{:?}", x.posts());
         assert_eq!(x.t().link().map(|l| (l.ndms(), l.kernel())), Some(("Wireguard5", "nwg5")));
         // Чужая метка — не своя: импорт.
         let x = fresh(tun_with(|_| {})).await;
         x.f.set_iface("Wireguard5", json!({"description": "tun [awgm:t-bbbbbb]"}));
-        assert_eq!(x.ensure().await.result, Ok(()));
+        assert_eq!(x.ensure_resume().await.result, Ok(()));
         assert!(x.posts().iter().any(is_import));
         assert_eq!(x.t().link().map(|l| l.ndms().to_owned()), Some(N.into()));
     }
@@ -1410,23 +1422,6 @@ mod tests {
         assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
         let b = x.posts()[0].as_array().unwrap().clone();
         assert!(!b.contains(&iface_b(json!({"ipv6": {"address": [{"no": true}]}}))), "{b:?}");
-    }
-
-    // Мутация: снос и при `RemovedExternally` → `no interface` по отсутствующей, красный.
-    #[tokio::test]
-    async fn tunnels_m1_native_settle_absent_sends_no_remove() {
-        let x = fresh(tun_with(|_| {})).await;
-        let (r, ()) = tokio::join!(super::ensure_record(&x.w, &x.id), async {
-            while !x.f.posts().iter().any(is_import) {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            // Запись пропала сразу после импорта.
-            x.f.drop_iface(N);
-            x.hook();
-        });
-        assert_eq!(r.result, Err(Reason::RemovedExternally));
-        assert!(!x.posts().contains(&remove_b()), "{:?}", x.posts());
-        assert!(x.t().link().is_none());
     }
 
     // Мутация: без проверки намерения до импорта → POST импорта, красный.

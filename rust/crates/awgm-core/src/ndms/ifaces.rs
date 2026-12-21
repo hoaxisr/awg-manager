@@ -37,6 +37,28 @@ pub struct Iface {
     resolved: Option<String>,
 }
 
+impl Iface {
+    /// Запись, создание которой подтвердил фасад (`Created`), без свежего списка (П4,
+    /// решение владельца 21.12): только что созданная NDMS-запись пуста и выключена до
+    /// нашего `up` (стенд 21.12: `conf` disabled после `ifcreated`).
+    pub(crate) fn created(id: &str, kind: &str, kernel: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            description: String::new(),
+            state: String::new(),
+            link_up: false,
+            conf: "disabled".to_owned(),
+            ipv4: String::new(),
+            address: String::new(),
+            security_level: String::new(),
+            priority: 0,
+            fetched_at: Instant::now(),
+            resolved: Some(kernel.to_owned()),
+        }
+    }
+}
+
 type Map = Arc<BTreeMap<String, Iface>>;
 /// id, снятые хуком `ifdestroyed` во время полёта: полёт их резолвер не спрашивает.
 type Gone = Arc<Mutex<HashSet<String>>>;
@@ -265,12 +287,19 @@ impl State {
             self.edit(&h.id, |i| i.resolved = Some(name.to_owned()));
         }
         match h.kind {
-            // Существование правит только список: запись кладёт и убирает только он.
+            // Существование правит только список: запись кладёт только он.
             HookKind::IfCreated => self.mark_dirty(),
             // Ответ резолвера — о снятой записи: id, созданный заново, спрашивается снова.
+            // Вне полёта запись просто убирается — список ради сноса не нужен (решение
+            // владельца 21.12: списки — на чужое появление); в полёте его ответ мог быть снят
+            // до сноса — «грязно».
             HookKind::IfDestroyed => {
                 self.names.remove(&h.id);
-                self.mark_dirty();
+                if self.flying.is_some() {
+                    self.mark_dirty();
+                } else if self.map.contains_key(&h.id) {
+                    Arc::make_mut(&mut self.map).remove(&h.id);
+                }
             }
             HookKind::IfLayerChanged | HookKind::IfIpChanged => {
                 if self.map.contains_key(&h.id) {
@@ -738,15 +767,15 @@ mod tests {
 
     #[tokio::test]
     async fn rci_b14_exist_hooks_mark_dirty_only() {
-        // Хук существования не правит карту: только «грязно».
+        // Появление карту не правит: только «грязно». Снос вне полёта — запись убрана,
+        // списка не нужно (решение владельца 21.12). Мутация: снос → «грязно» → красный.
         let mut st = listed_state(&kn1810());
         let before = st.map.clone();
         st.hook(created("New0"));
         assert!(Arc::ptr_eq(&before, &st.map) && st.dirty());
         let mut st = listed_state(&kn1810());
-        let before = st.map.clone();
         st.hook(hook(HookKind::IfDestroyed, "PPPoE0", "", "", ""));
-        assert!(Arc::ptr_eq(&before, &st.map) && st.dirty());
+        assert!(!st.map.contains_key("PPPoE0") && !st.dirty());
 
         // Снаружи: следующий snapshot — второй список.
         let f = fake(kn1810()).await;
@@ -761,7 +790,7 @@ mod tests {
         f.set_list(without(kn1810(), "PPPoE0"));
         ifs.apply(hook(HookKind::IfDestroyed, "PPPoE0", "", "", ""));
         let m = ifs.snapshot(Duration::MAX).await.unwrap();
-        assert_eq!(f.gets(), 3);
+        assert_eq!(f.gets(), 2);
         assert!(!m.contains_key("PPPoE0"));
     }
 

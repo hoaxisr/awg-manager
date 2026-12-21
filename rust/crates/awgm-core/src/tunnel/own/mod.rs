@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::link::{self, Link};
 use super::reason::Reason;
 use super::record::{Backend, EnabledProof, TunnelId};
+use crate::ndms::facade::Created;
 use crate::ndms::ifaces::Iface;
 
 /// Запись NDMS, доказанно наша.
@@ -27,8 +28,6 @@ pub enum Claim<'a> {
     /// `owned.creating`: создание прервалось до записи `link` (Р22). `held` — устройство
     /// ядра записи — `tun` с живым держателем.
     Creating { name: &'a str, held: bool },
-    /// id из ответа фасада этой же операции.
-    Created(&'a str),
 }
 
 /// Наша ли запись `iface` для туннеля `id`. Иначе `Foreign(<id записи NDMS>)` (B1).
@@ -53,9 +52,14 @@ pub fn prove(iface: Iface, id: &TunnelId, claim: Claim<'_>) -> Result<OwnedIface
                 && (labelled()
                     || (iface.description.is_empty() && iface.conf != "running" && iface.address.is_empty() && !held))
         }
-        Claim::Created(n) => iface.id == n,
     };
     if ours { Ok(OwnedIface { iface }) } else { Err(Reason::Foreign(iface.id)) }
+}
+
+/// Запись, только что созданная этой операцией: `Created` строит лишь фасад после
+/// подтверждения (хук `ifcreated` или список), второй список не нужен (П4).
+pub fn created(c: &Created, kind: &str) -> OwnedIface {
+    OwnedIface { iface: Iface::created(c.id(), kind, c.kernel()) }
 }
 
 impl OwnedIface {
@@ -376,9 +380,6 @@ mod tests {
             ok(iface("OpkgTun4", "home [awgm:t-aaaaaa]"), lk(true)),
             Err(Reason::Foreign("OpkgTun4".into()))
         );
-        // Created — по id ответа, описания нет (импорт пишет имя файла).
-        assert_eq!(ok(iface("Wireguard2", "awgm-probe"), Claim::Created("Wireguard2")), Ok("Wireguard2".into()));
-        assert_eq!(ok(iface("Wireguard3", ""), Claim::Created("Wireguard2")), Err(Reason::Foreign("Wireguard3".into())));
     }
 
     // Мутация: без проверки описания / без проверки id → красный. Финальное ревью I5:
@@ -426,7 +427,7 @@ mod tests {
 
     #[test]
     fn tunnels_b1_owned_methods_address_own_id_only() {
-        let o = prove(iface("OpkgTun3", ""), &tid("t-aaaaaa"), Claim::Created("OpkgTun3")).unwrap();
+        let o = OwnedIface { iface: iface("OpkgTun3", "") };
         assert_eq!(o.iface().id, "OpkgTun3");
         let v4 = |s: &str| s.parse::<Ipv4Addr>().unwrap();
         let bodies = [

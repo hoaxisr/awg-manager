@@ -16,7 +16,7 @@ use super::record::{self, Backend, EndpointRoute, RecordError, Tunnel, TunnelId}
 use super::route::{self, RouteError};
 use super::world::{Report, Sent, World};
 use crate::data::CoreData;
-use crate::ndms::facade::CreateError;
+use crate::ndms::facade::{CreateError, Created};
 use crate::ndms::forms::tolerate_file_exists;
 use crate::ndms::ifaces::Iface;
 use crate::ndms::write::{Tolerate, WriteError, tolerate_none};
@@ -375,7 +375,7 @@ async fn create(op: &Op<'_>, t: &Tunnel, name: &str, want: Option<&str>) -> Resu
         Err(e) => return Err(create_failed(op, name, e).await),
     };
     let k = created.kernel().to_owned();
-    match describe_created(op, t, name, &k, want).await {
+    match describe_created(op, t, &created, want).await {
         Ok(own) => Ok(Claimed { own, dev: k, created_now: true }),
         Err(e) => {
             discard(op, name, &k, None).await;
@@ -384,14 +384,14 @@ async fn create(op: &Op<'_>, t: &Tunnel, name: &str, want: Option<&str>) -> Resu
     }
 }
 
-async fn describe_created(op: &Op<'_>, t: &Tunnel, name: &str, k: &str, want: Option<&str>) -> Result<OwnedIface, Reason> {
+async fn describe_created(op: &Op<'_>, t: &Tunnel, created: &Created, want: Option<&str>) -> Result<OwnedIface, Reason> {
+    let (name, k) = (created.id(), created.kernel());
     if let Some(want) = want
         && want != k
     {
         return Err(Reason::Rejected(format!("{name}: устройство {k}, а не {want}")));
     }
-    let iface = confirm(op.w, name).await?.ok_or(Reason::RemovedExternally)?;
-    let own = own::prove(iface, op.id, Claim::Created(name))?;
+    let own = own::created(created, "OpkgTun");
     link_described(op, t, &own, k).await?;
     Ok(own)
 }
@@ -1030,6 +1030,16 @@ mod tests {
         x.seed(c, None).await;
         let (r, ()) = tokio::join!(x.start(StartMode::Cold), x.ndms_creates("OpkgTun0", "opkgtun0"));
         (x, r)
+    }
+
+    // Решение владельца 21.12 (П4): первый старт kernel с созданием — у бэкенда один
+    // список (выбор свободного `OpkgTun`, B8); после подтверждённого создания списка нет.
+    // Мутация: подтверждение созданного свежим списком → два, красный.
+    #[tokio::test]
+    async fn tunnels_kernel_first_start_one_backend_list() {
+        let (x, r) = cold(tun_with(|_| {})).await;
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))), "{:?}", r.result);
+        assert_eq!(x.f.gets("/rci/show/interface/"), 1);
     }
 
     // Мутация: шаг вне порядка B8 (устройство после настроек, `up` до `link set up`,
