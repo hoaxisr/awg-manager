@@ -45,6 +45,9 @@ pub struct Ndms {
     inflight: Arc<watch::Sender<Inflight>>,
     /// В проде — `/sys/class/net`: устройства `opkgtun<N>` при выборе номера модулю.
     sysfs: Arc<PathBuf>,
+    /// Клон внутри единицы «в полёте» `create_guest` (ревью I2): его записи закрытие приёма
+    /// не отклоняет — остановка и так ждёт конца единицы.
+    held: bool,
 }
 
 #[derive(Default)]
@@ -170,7 +173,7 @@ impl Ndms {
     /// Учёт записи в полёте (R001); приём закрыт остановкой — `Closed`, запись не уходит.
     fn changed(&self) -> Result<Changed<'_>, WriteError> {
         let opened = self.inflight.send_if_modified(|s| {
-            if s.closed {
+            if s.closed && !self.held {
                 return false;
             }
             s.n += 1;
@@ -327,6 +330,10 @@ impl Ndms {
         if cmds.is_empty() {
             return Err(GuestError::Invalid("cmds: пусто".to_owned()));
         }
+        // Пустая подстрока терпела бы любой отказ.
+        if tolerate.iter().any(String::is_empty) {
+            return Err(GuestError::Invalid("tolerate: пустая строка".to_owned()));
+        }
         if let Some(why) = guest::refuse(cmds) {
             return Err(GuestError::Invalid(why));
         }
@@ -375,27 +382,39 @@ impl Ndms {
         let label = labeled(description, module, own)
             .ok_or_else(|| GuestError::Invalid(format!("описание с меткой длиннее {DESCRIPTION_MAX} байт")))?;
         let _flight = self.creation_flight().await;
-        let listed = self.ifaces.confirm_all().await.map_err(guest_rci)?;
+        // Одна единица «в полёте» на всё создание — POST, подтверждение, метка (ревью I2):
+        // остановка ждёт её конца, и закрытие приёма не оставит запись без метки.
+        let _unit = self.changed().map_err(guest_write)?;
+        let n = Ndms { held: true, ..self.clone() };
+        let listed = n.ifaces.confirm_all().await.map_err(guest_rci)?;
         let devs = crate::sys::netdev::names(&self.sysfs).map_err(|e| GuestError::Internal(format!("{}: {e}", self.sysfs.display())))?;
         let id = link::guest_free(class, &listed, taken, &|d| devs.iter().any(|x| x == d));
-        let hooks = self.post_create(&id).await.map_err(|e| match e {
+        let hooks = n.post_create(&id).await.map_err(|e| match e {
             CreateError::Write(e) => guest_write(e),
             CreateError::NotCreated { messages } => GuestError::Rejected(messages.into_iter().map(|m| (0, m)).collect()),
             CreateError::NoFreeIndex => GuestError::Unavailable(e.to_string()),
             // `post_create` подтверждения не ждёт.
             e @ CreateError::Unconfirmed { .. } => GuestError::Internal(e.to_string()),
         })?;
-        // Не подтвердилась — `Timeout`, ничего не сносится (план, задача 6): ответа о
-        // результате нет, модуль увидит запись в списке.
-        let Some(kernel) = self.confirmed(&id, hooks).await else { return Err(GuestError::Timeout) };
-        if let Err(e) = self.write(&forms::describe(&id, &label), tolerate_none).await {
-            let hold = self.saver.hold_for_removal().await;
-            if let Err(r) = self.remove(&id, &hold).await {
-                crate::log::warn(format_args!("[{module}] {id} без метки не снесена: {r}"));
-            }
+        // Не подтвердилась — снос (ревью, minor 5): запись создана нами (фраза), без метки
+        // модуль её не снимет; отсутствующая терпится.
+        let Some(kernel) = n.confirmed(&id, hooks).await else {
+            n.discard_guest(module, &id).await;
+            return Err(GuestError::Timeout);
+        };
+        if let Err(e) = n.write(&forms::describe(&id, &label), tolerate_none).await {
+            n.discard_guest(module, &id).await;
             return Err(guest_write(e));
         }
         Ok(Created { id, kernel })
+    }
+
+    /// Снос записи модуля, созданной без метки (П8, ревью I2): под удержанием сохранения.
+    async fn discard_guest(&self, module: &ModuleName, id: &str) {
+        let hold = self.saver.hold_for_removal().await;
+        if let Err(r) = self.remove(id, &hold).await {
+            crate::log::warn(format_args!("[{module}] {id} без метки не снесена: {r}"));
+        }
     }
 
     /// `DELETE /ndms/interfaces/{id}`: владелец — по метке в свежем списке.
@@ -593,6 +612,7 @@ impl Ndms {
             flight: Arc::default(),
             inflight: Arc::new(watch::channel(Inflight::default()).0),
             sysfs: Arc::new(sysfs),
+            held: false,
         }
     }
 }
@@ -1658,6 +1678,49 @@ mod tests {
         assert_eq!(cmds(&c.f), sent);
     }
 
+    // Ревью I1: метку владельца пишет только ядро. Мутация: без отказа на `[awgm:` → POST
+    // описания с чужой меткой уходит, красный.
+    #[tokio::test]
+    async fn guest_forged_label_refused() {
+        let f = FakeNdms::start(KN1810).await;
+        f.set_iface("OpkgTun0", json!({"description":"tun [awgm:t-aaaaaa]"}));
+        let c = chan_on(f).await;
+        for cmd in [
+            json!({"interface":{"OpkgTun0":{"description":"x [awgm:hello/a]"}}}),
+            json!({"parse":"interface OpkgTun0 description x [awgm:hello/a]"}),
+        ] {
+            assert!(matches!(gw(&c, std::slice::from_ref(&cmd), &[]).await, Err(GuestError::Invalid(_))), "{cmd}");
+        }
+        assert!(c.f.posts().is_empty(), "{:?}", c.f.posts());
+        // Интерфейс туннеля ядра модулю не снять.
+        assert_eq!(c.r.ndms.remove_guest(&granted(), &hello(), "OpkgTun0").await, Err(GuestError::NotOwned));
+        assert!(cmds(&c.f).is_empty());
+    }
+
+    // Ревью I3: обходы В4 и сокращения ключей. Мутация на каждое правило `refuse` — свой
+    // случай красный (`guest_refuse_rules`); здесь — что ни один не доходит до NDMS.
+    #[tokio::test]
+    async fn guest_write_v4_bypass_refused() {
+        let c = chan_wg2().await;
+        for cmd in [
+            json!({"show":{"interface":{}}}),
+            json!({"show":{"interface":{"Wireguard2":{}}}}),
+            json!({"parse":"show interface"}),
+            json!({"parse":"sh int"}),
+            json!({"parse":["show interface"]}),
+            json!({"int":{"Wireguard2":{"no":true}}}),
+            json!({"Interface":{"Wireguard2":{"No":true}}}),
+            json!({"parse":"interface \"Wireguard2\" up"}),
+        ] {
+            assert!(matches!(gw(&c, std::slice::from_ref(&cmd), &[]).await, Err(GuestError::Invalid(_))), "{cmd}");
+        }
+        assert!(c.f.posts().is_empty(), "{:?}", c.f.posts());
+        for p in ["sho/interface", "show/rc/interface", "SH/rc/int/"] {
+            assert!(matches!(c.r.ndms.read_guest(&granted(), p).await, Err(GuestError::Invalid(_))), "{p}");
+        }
+        assert!(c.f.requests().is_empty());
+    }
+
     // Мутация: `any` вместо `all` → терпим один из двух — `Ok`, красный.
     #[tokio::test]
     async fn guest_write_tolerate_requires_every_failure() {
@@ -1675,6 +1738,10 @@ mod tests {
             other => panic!("{other:?}"),
         }
         gw(&c, &cmds[..1], &["boom"]).await.unwrap();
+        let n = c.f.posts().len();
+        // Пустая подстрока терпела бы любой отказ. Мутация: без проверки → `Ok`, красный.
+        assert!(matches!(gw(&c, &cmds[..1], &["x", ""]).await, Err(GuestError::Invalid(_))));
+        assert_eq!(c.f.posts().len(), n);
     }
 
     // Мутация: заказ сохранения только на `Ok` → `Pending` не наступает, красный.
@@ -1756,9 +1823,10 @@ mod tests {
         assert_eq!(cmds(&c.f), vec![forms::create("Wireguard1")]);
     }
 
-    // Мутация: позвать прежний путь со сносом неподтверждённой (`create`) → `no` в POST, красный.
+    // Ревью задачи 6 (minor 5): не подтвердилась — `Timeout` и снос под той же единицей.
+    // Мутация: без сноса → `no` нет, красный.
     #[tokio::test(start_paused = true)]
-    async fn guest_create_unconfirmed_removes_nothing() {
+    async fn guest_create_unconfirmed_removes_created() {
         let c = chan().await;
         // Фраза есть, а в список фейка запись не попадает (`Raw` список не меняет).
         c.f.rule(
@@ -1768,7 +1836,7 @@ mod tests {
         assert_eq!(create_wg(&c, "x").await.unwrap_err(), GuestError::Timeout);
         tokio::time::sleep(Duration::from_secs(600)).await;
         let posts = cmds(&c.f);
-        assert_eq!(posts, vec![forms::create("Wireguard1")], "{posts:?}");
+        assert_eq!(posts, vec![forms::create("Wireguard1"), forms::remove("Wireguard1")], "{posts:?}");
     }
 
     // П8. Мутация: без сноса при отказе метки → `no` нет, красный.
@@ -1783,38 +1851,62 @@ mod tests {
         assert!(cmds(&c.f).contains(&json!({"interface":{"Wireguard2":{"no":true}}})), "{:?}", cmds(&c.f));
     }
 
-    // Review Focus 5. Мутация: `create_guest` без `creation_flight` → модуль создаёт
-    // `Wireguard2`, пока импорт ждёт свой хук, и хук модуля уходит в кредит импорта, красный.
-    #[tokio::test]
+    // Review Focus 5. Импорт ждёт подтверждения под замком (хука нет — `CREATE_CONFIRM` по
+    // приостановленным часам, затем список и снос): создание модуля идёт только после, и его
+    // `ifcreated` не может уйти в кредит импорта. Мутация: `create_guest` без
+    // `creation_flight` → POST модуля в полёте импорта, красный.
+    #[tokio::test(start_paused = true)]
     async fn guest_create_serialized_with_import() {
         let c = chan().await;
         c.f.rule("import", Reply::Imported { created: "Wireguard1", intersects: "" });
-        c.f.rule(&forms::create("Wireguard2").to_string(), Reply::Created("Wireguard2"));
+        for id in ["Wireguard1", "Wireguard2"] {
+            c.f.rule(&forms::create(id).to_string(), Reply::Created(id));
+        }
         let n = c.r.ndms.clone();
         let import = tokio::spawn(async move { n.import_wireguard(b"[Interface]\n", "a.conf", wg, &n.creation_flight().await).await });
         first_post(&c.f).await;
+        let import_at = c.f.requests().into_iter().find(|r| r.body.to_string().contains("import")).unwrap().at;
+        let guest = create_wg(&c, "").await;
+        assert!(matches!(within(import).await.unwrap(), Err(CreateError::Unconfirmed { .. })));
+        assert_eq!(guest.unwrap_err(), GuestError::Timeout);
+        let creates: Vec<_> = c
+            .f
+            .requests()
+            .into_iter()
+            .filter(|r| r.body["interface"].as_object().is_some_and(|o| o.len() == 1 && o.values().all(|v| *v == json!({}))))
+            .collect();
+        assert_eq!(creates.len(), 1, "{creates:?}");
+        assert!(creates[0].at >= import_at + CREATE_CONFIRM, "POST модуля в полёте импорта");
+        let id = creates[0].body["interface"].as_object().unwrap().keys().next().unwrap().clone();
+        assert!(!c.r.ndms.imported(&id));
+    }
+
+    // Ревью I2: остановка во время `create_guest` ждёт всё создание; метка ложится, хотя
+    // приём уже закрыт. Подтверждение — списком через `CREATE_CONFIRM` (часы приостановлены,
+    // хука нет): между POST создания и меткой есть промежуток без записей в полёте.
+    // Мутация: внутренние записи под закрытием отклоняются → метка `Closed`, красный; без
+    // единицы на всё создание → сохранение остановки в промежутке, до метки, красный.
+    #[tokio::test(start_paused = true)]
+    async fn guest_create_survives_shutdown() {
+        let f = FakeNdms::start(KN1810).await;
+        f.rule(&forms::create("Wireguard1").to_string(), Reply::Created("Wireguard1"));
+        f.rule(r#""name":"Wireguard1""#, Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg1"}}}"#));
+        let c = chan_on(f).await;
+        std::fs::create_dir(c._d.join("sysfs").join("nwg1")).unwrap();
         let n = c.r.ndms.clone();
-        let guest = tokio::spawn(async move { n.create_guest(&granted(), &hello(), IfaceClass::Wireguard, &own_id("srv-1"), "", &no_taken).await });
-        // Импорт ждёт свой хук под замком. Отсутствие продвижения модуля проверяется только
-        // окном: снаружи не видно «модуль стоит на замке» (как rci_r23_full_receiver_backpressures_spool).
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let released = tokio::time::Instant::now();
-        let body = forms::create("Wireguard2");
-        // Модуль уже создал (мутация) — хук импорта придержан до хука модуля.
-        let early = !c.f.posts().contains(&body);
-        if early {
-            c.sp.push(&hk(HookKind::IfCreated, "Wireguard1", "nwg1"));
-        }
+        let guest = tokio::spawn(async move { n.create_guest(&granted(), &hello(), IfaceClass::Wireguard, &own_id("srv-1"), "srv", &no_taken).await });
+        let body = forms::create("Wireguard1");
         until(async || c.f.posts().contains(&body)).await;
-        c.sp.push(&hk(HookKind::IfCreated, "Wireguard2", "nwg2"));
-        assert_eq!(within(guest).await.unwrap().unwrap().id(), "Wireguard2");
-        assert!(!c.r.ndms.imported("Wireguard2"), "запись модуля в кредите импорта");
-        let created_at = c.f.requests().into_iter().find(|r| r.body == body).unwrap().at;
-        assert!(created_at >= released, "POST модуля в полёте импорта");
-        if !early {
-            c.sp.push(&hk(HookKind::IfCreated, "Wireguard1", "nwg1"));
-        }
-        assert_eq!(within(import).await.unwrap().unwrap().id(), "Wireguard1");
+        let sd = tokio::spawn(c.r.shutdown());
+        assert_eq!(guest.await.unwrap().unwrap().kernel(), "nwg1");
+        // Без `within`: граница сохранения без шины (`SAVE_FALLBACK`) длиннее его потолка.
+        sd.await.unwrap().unwrap();
+        let done = tokio::time::Instant::now();
+        let reqs = c.f.requests();
+        let label = json!({"interface":{"Wireguard1":{"description":"srv [awgm:hello/srv-1]"}}});
+        let label_at = reqs.iter().find(|r| r.body == label).expect("метки нет").at;
+        // Сохранение остановки — после метки (метка во флеше к концу остановки).
+        assert!(reqs.iter().any(|r| r.body == save_body() && r.at >= label_at && r.at <= done), "сохранение остановки до метки");
     }
 
     #[tokio::test]

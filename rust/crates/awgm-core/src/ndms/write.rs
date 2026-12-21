@@ -144,15 +144,30 @@ fn leaves(v: &Value, path: &str, key: &str, out: &mut Vec<String>) {
     match v {
         Value::Object(o) if !o.is_empty() => {
             for (k, c) in o {
-                let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                let e = escape(k);
+                let p = if path.is_empty() { e } else { format!("{path}.{e}") };
                 leaves(c, &p, k, out);
             }
         }
         Value::Array(a) if !a.is_empty() => a.iter().for_each(|c| leaves(c, path, key, out)),
         Value::Bool(b) => out.push(format!("{path}={b}")),
-        Value::String(s) if key == "interface" || (key == "parse" && !secret_words(s)) => out.push(format!("{path}={s}")),
+        Value::String(s) if key == "interface" || (key == "parse" && !secret_words(s)) => out.push(format!("{path}={}", escape(s))),
         _ => out.push(path.to_owned()),
     }
+}
+
+/// Управляющие символы ключей и значений — экранированными: payload модуля не должен
+/// начинать в журнале новую строку (подделка строки журнала).
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn secret_words(s: &str) -> bool {
@@ -353,5 +368,13 @@ mod tests {
         let f = intolerable(&resp, tolerate_none);
         assert_eq!(f, vec!["unable to set private key <ключ>"]);
         assert!(!messages(&resp)[0].contains(K));
+    }
+
+    // Мутация: без `escape` → перевод строки в строке журнала, красный.
+    #[test]
+    fn rci_post_line_escapes_control_chars() {
+        let l = post_line(&[json!({"interface":{"Wireguard2\nI fake":{"up":true}}}), json!({"parse":"ip x\r\u{1b}[2J"})]);
+        assert_eq!(l, r"ndms: POST interface.Wireguard2\nI fake.up=true,parse=ip x\r\u{1b}[2J");
+        assert!(!l.chars().any(char::is_control), "{l:?}");
     }
 }

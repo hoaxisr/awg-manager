@@ -5,31 +5,46 @@ use serde_json::Value;
 
 use super::write::walk;
 
-/// Отказ payload'у `POST /ndms/write`: снос интерфейса формой (`interface.<id>.no` прямо у
-/// объекта интерфейса, на любой глубине) или строкой `parse` (`no interface …`, П15); строка
-/// `parse` с переводом строки — целиком. `no` глубже (снятие пира) — не отказ.
+/// Начало метки владельца: модульную метку пишет только ядро (`create_guest`), туннельную —
+/// только туннель ядра.
+const LABEL_OPEN: &str = "[awgm:";
+
+/// Отказ payload'у `POST /ndms/write` — строго, на границе доверия к модулю (ревью задачи 6):
+/// NDMS принимает сокращения команд и ключей (П15), поэтому ключ — «команда», если он любое
+/// непустое начало слова без учёта регистра.
+/// - метка `[awgm:` в любом ключе или строке (подделка владельца, ревью I1);
+/// - `show` верхним ключом команды и `parse` с первым токеном `show` (чтение мимо В4);
+/// - снос интерфейса: ключ `no` прямо у объекта интерфейса (на любой глубине самого объекта
+///   `interface`; `no` глубже — снятие пира — не отказ) или `parse` `no interface …` (П15);
+/// - `parse` не строкой, с переводом строки или с кавычкой `"` (токены не делятся надёжно).
 pub fn refuse(cmds: &[Value]) -> Option<String> {
     let mut why = None;
     for c in cmds {
+        if strings(c, &mut |t| t.contains(LABEL_OPEN)) {
+            return Some(format!("метка {LABEL_OPEN}…] — только у ядра"));
+        }
+        if let Value::Object(top) = c
+            && let Some(k) = top.keys().find(|k| cmd(k, "show"))
+        {
+            return Some(format!("{k}: чтение — GET /ndms/rci"));
+        }
         walk(c, &mut |o| {
             if why.is_some() {
                 return;
             }
-            if let Some(Value::Object(ifs)) = o.get("interface")
-                // Ключ `no` с любым значением, а не только `true`: что NDMS делает с иным
-                // значением, не проверено, — строже формулировки задачи.
-                && let Some(id) = ifs.iter().find(|(_, v)| v.get("no").is_some()).map(|(id, _)| id)
-            {
-                why = Some(format!("снос интерфейса {id} — только DELETE /ndms/interfaces"));
-            }
-            if let Some(Value::String(p)) = o.get("parse") {
-                if p.contains(['\n', '\r']) {
-                    why = Some("parse: перевод строки запрещён".to_owned());
+            for (k, v) in o {
+                if cmd(k, "interface")
+                    && let Value::Object(ifs) = v
+                    && let Some(id) = ifs.iter().find(|(_, v)| v.as_object().is_some_and(|o| o.keys().any(|k| cmd(k, "no")))).map(|(id, _)| id)
+                {
+                    why = Some(format!("снос интерфейса {id} — только DELETE /ndms/interfaces"));
                     return;
                 }
-                let t: Vec<&str> = p.split_ascii_whitespace().collect();
-                if t.first().is_some_and(|w| w.eq_ignore_ascii_case("no")) && t.get(1).is_some_and(|w| interface_cmd(w)) {
-                    why = Some("parse: снос интерфейса — только DELETE /ndms/interfaces".to_owned());
+                if cmd(k, "parse") {
+                    why = parse_refused(v);
+                    if why.is_some() {
+                        return;
+                    }
                 }
             }
         });
@@ -37,8 +52,37 @@ pub fn refuse(cmds: &[Value]) -> Option<String> {
     why
 }
 
-/// Id интерфейсов, к которым обращается payload (В5): все ключи каждого объекта
-/// `interface` и второй токен строки `parse`, чей первый токен — команда интерфейса (П15).
+fn parse_refused(v: &Value) -> Option<String> {
+    let Value::String(p) = v else { return Some("parse: нужна строка".to_owned()) };
+    if p.contains(['\n', '\r']) {
+        return Some("parse: перевод строки запрещён".to_owned());
+    }
+    if p.contains('"') {
+        return Some("parse: кавычки запрещены".to_owned());
+    }
+    let t: Vec<&str> = p.split_ascii_whitespace().collect();
+    if t.first().is_some_and(|w| cmd(w, "show")) {
+        return Some("parse show: чтение — GET /ndms/rci".to_owned());
+    }
+    if t.first().is_some_and(|w| cmd(w, "no")) && t.get(1).is_some_and(|w| cmd(w, "interface")) {
+        return Some("parse: снос интерфейса — только DELETE /ndms/interfaces".to_owned());
+    }
+    None
+}
+
+/// Есть ли ключ или строковое значение, для которого `f` истинно (обход на любой глубине).
+fn strings(v: &Value, f: &mut impl FnMut(&str) -> bool) -> bool {
+    match v {
+        Value::String(s) => f(s),
+        Value::Array(a) => a.iter().any(|c| strings(c, f)),
+        Value::Object(o) => o.iter().any(|(k, c)| f(k) || strings(c, f)),
+        _ => false,
+    }
+}
+
+/// Id интерфейсов, к которым обращается payload (В5): все ключи каждого объекта под ключом
+/// интерфейса (любое начало слова `interface`) и второй токен строки `parse`, чей первый
+/// токен — команда интерфейса (П15).
 pub fn interfaces_addressed(cmds: &[Value]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |id: &str| {
@@ -48,15 +92,21 @@ pub fn interfaces_addressed(cmds: &[Value]) -> Vec<String> {
     };
     for c in cmds {
         walk(c, &mut |o| {
-            if let Some(Value::Object(ifs)) = o.get("interface") {
-                ifs.keys().for_each(|id| add(id));
-            }
-            if let Some(Value::String(p)) = o.get("parse") {
-                let mut t = p.split_ascii_whitespace();
-                if t.next().is_some_and(interface_cmd)
-                    && let Some(id) = t.next()
+            for (k, v) in o {
+                if cmd(k, "interface")
+                    && let Value::Object(ifs) = v
                 {
-                    add(id);
+                    ifs.keys().for_each(|id| add(id));
+                }
+                if cmd(k, "parse")
+                    && let Value::String(p) = v
+                {
+                    let mut t = p.split_ascii_whitespace();
+                    if t.next().is_some_and(|w| cmd(w, "interface"))
+                        && let Some(id) = t.next()
+                    {
+                        add(id);
+                    }
                 }
             }
         });
@@ -64,16 +114,17 @@ pub fn interfaces_addressed(cmds: &[Value]) -> Vec<String> {
     out
 }
 
-/// Команда интерфейса NDMS: любое непустое начало слова `interface` без учёта регистра
-/// (П15, стенд 21.12: `in`, `int`, `inter` приняты).
-fn interface_cmd(w: &str) -> bool {
-    !w.is_empty() && "interface".starts_with(&w.to_ascii_lowercase())
+/// `w` — команда `word` NDMS: любое непустое начало слова без учёта регистра (П15, стенд
+/// 21.12: `in`, `int`, `inter` приняты как `interface`).
+fn cmd(w: &str, word: &str) -> bool {
+    !w.is_empty() && word.starts_with(&w.to_ascii_lowercase())
 }
 
 /// Путь `GET /ndms/rci/<path>` (В4): белый список — непустой, сегменты из
-/// `[A-Za-z0-9_.-]`, не `.` и не `..`; `show/interface` закрыт целиком (с именем и без).
-/// Второй сегмент сверяется как команда интерфейса (любое начало слова, П15): сокращение
-/// пути NDMS на GET не проверено — строже формулировки задачи.
+/// `[A-Za-z0-9_.-]`, не `.` и не `..`; закрыты `show/interface` целиком (с именем и без) и
+/// `show/rc/interface` без имени — В4 открывает только конфигурацию одного интерфейса.
+/// Сегменты-команды сверяются как начало слова (П15): сокращение пути RCI на GET не
+/// проверено — строгая форма покрывает оба ответа.
 pub fn read_allowed(path: &str) -> Result<(), String> {
     if path.is_empty() {
         return Err("пустой путь".to_owned());
@@ -83,8 +134,14 @@ pub fn read_allowed(path: &str) -> Result<(), String> {
     if let Some(bad) = segs.iter().find(|s| !ok(s)) {
         return Err(format!("сегмент пути {bad:?}: нужно [A-Za-z0-9_.-], не «.» и не «..»"));
     }
-    if segs[0].eq_ignore_ascii_case("show") && segs.get(1).is_some_and(|s| interface_cmd(s)) {
-        return Err("список интерфейсов через RCI закрыт: GET /ndms/interfaces".to_owned());
+    if cmd(segs[0], "show") {
+        let at = |i: usize, word: &str| segs.get(i).is_some_and(|s| cmd(s, word));
+        if at(1, "interface") {
+            return Err("список интерфейсов через RCI закрыт: GET /ndms/interfaces".to_owned());
+        }
+        if at(1, "rc") && at(2, "interface") && segs.len() < 4 {
+            return Err("конфигурация интерфейсов — только по имени интерфейса".to_owned());
+        }
     }
     Ok(())
 }
@@ -106,6 +163,21 @@ mod tests {
             json!({"parse":"no int Wireguard2"}),
             json!({"parse":"interface Wireguard2 up\nno interface Wireguard2"}),
             json!({"parse":"ip route\r"}),
+            // I1: подделка метки — значением, ключом, в `parse`.
+            json!({"interface":{"OpkgTun0":{"description":"x [awgm:t-aaaaaa]"}}}),
+            json!({"parse":"interface OpkgTun0 description x [awgm:hello/a]"}),
+            json!({"x":{"[awgm:k":1}}),
+            // I3: чтение мимо В4, сокращения ключей, `parse` не строкой и с кавычками.
+            json!({"show":{"interface":{}}}),
+            json!({"Sh":{"interface":{"Wireguard2":{}}}}),
+            json!({"parse":"show interface"}),
+            json!({"parse":"sh int"}),
+            json!({"parse":["no interface Wireguard2"]}),
+            json!({"Pars":"no int Wireguard2"}),
+            json!({"int":{"Wireguard2":{"no":true}}}),
+            json!({"Interface":{"Wireguard2":{"No":true}}}),
+            json!({"interface":{"Wireguard2":{"n":{}}}}),
+            json!({"parse":"interface \"Wireguard2\" up"}),
         ] {
             assert!(refuse(&[json!({}), c.clone()]).is_some(), "{c}");
         }
@@ -115,6 +187,8 @@ mod tests {
             json!({"parse":"interface Wireguard2 up"}),
             json!({"parse":"no ip route 1.2.3.4 Wireguard2"}),
             json!({"parse":"no"}),
+            json!({"x":{"show":1}}),
+            json!({"interface":{"Wireguard2":{"description":"awgm: x"}}}),
         ] {
             assert_eq!(refuse(std::slice::from_ref(&c)), None, "{c}");
         }
@@ -129,14 +203,15 @@ mod tests {
             json!({"x":{"interface":{"wireguard":{"import":"…"}}}}),
             json!({"ip":{"route":{"interface":"Wireguard4"}}}),
             json!({"parse":"interface Wireguard2"}),
+            json!({"Int":{"Wireguard5":{}}}),
         ];
-        assert_eq!(interfaces_addressed(&cmds), ["OpkgTun1", "Wireguard2", "Wireguard9", "wireguard"]);
+        assert_eq!(interfaces_addressed(&cmds), ["OpkgTun1", "Wireguard2", "Wireguard9", "wireguard", "Wireguard5"]);
     }
 
     // Мутация: чёрный список вместо белого → `show/a b` пропущен, красный.
     #[test]
     fn guest_read_allowed_rules() {
-        for p in ["show/interface", "show/interface/", "Show/Interface/Wireguard2", "show/int", "show/../x", "show/./x", "show/a b", "show/x?y=1", "", "/show/version", "show//version"] {
+        for p in ["show/interface", "show/interface/", "Show/Interface/Wireguard2", "show/int", "show/../x", "show/./x", "show/a b", "show/x?y=1", "", "/show/version", "show//version", "sho/interface", "SH/Int/x", "show/rc/interface", "show/rc/interface/", "s/r/i"] {
             assert!(read_allowed(p).is_err(), "{p:?}");
         }
         for p in ["show/rc/interface/Wireguard2/wireguard/peer", "show/version", "show/ip/route", "show/system.x_y-1"] {

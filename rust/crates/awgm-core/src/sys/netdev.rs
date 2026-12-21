@@ -74,6 +74,7 @@ mod tests {
         }
     }
 
+    // Мутация: `names` отдаёт пустой перечень → красный.
     #[test]
     fn netdev_names_lists_sysfs() {
         let d = TmpDir::new("netdev-names");
