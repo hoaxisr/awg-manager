@@ -303,6 +303,7 @@ impl Task {
         // шаг не держит — «Стоп» гасит, «Старт» стартует.
         let reapplied = t.stale()
             && (retry || matches!(ev, Event::Enable | Event::Disable | Event::Boot | Event::Edited(_) | Event::KmodLoaded))
+            && !self.external(t).await
             && match self.reapply(t).await {
                 Ok(()) => true,
                 Err(r) => {
@@ -648,6 +649,19 @@ impl Task {
             self.set_stale(false).await;
         }
         r
+    }
+
+    /// Р5: поднят не нами при намерении «выключен» — не трогаем, и полным применением тоже
+    /// (`stale` остаётся). Карта не прочитана — тоже не трогаем.
+    async fn external(&self, t: &Tunnel) -> bool {
+        if t.enabled() {
+            return false;
+        }
+        let Some(l) = t.link() else { return false };
+        match self.w.ndms.ifaces().snapshot(Duration::MAX).await {
+            Ok(map) => map.get(l.ndms()).is_some_and(|i| i.conf == "running"),
+            Err(_) => true,
+        }
     }
 
     async fn set_stale(&self, on: bool) {
@@ -3271,6 +3285,44 @@ mod tests {
             x.ev(Event::Disable);
             x.sync().await;
             assert_eq!(x.ups(), [false], "{be:?}: {:?}", x.posts());
+            assert!(x.t().stale(), "{be:?}");
+        }
+    }
+
+    // C1, вариант «Старт»: отказ полного применения не держит старт. Мутация: отказ —
+    // конец шага → `up:true` не ушёл, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_c1_stale_rejected_enable_still_starts() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "disabled", None, |_| {}).await;
+            x.intent(false).await;
+            x.f.rule("description", Reply::Status("nope"));
+            x.go();
+            x.edit(x.rename()).await;
+            assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{be:?}: {:?}", x.reason());
+            assert!(x.t().stale());
+            x.intent(true).await;
+            x.ev(Event::Enable);
+            x.sync().await;
+            assert_eq!(x.ups(), [true], "{be:?}: {:?}", x.posts());
+            assert!(x.t().stale(), "{be:?}");
+        }
+    }
+
+    // Р5: поднятый не нами при «выключен» полным применением не трогается ни по одному
+    // поводу; `stale` остаётся. Мутация: без проверки → POST, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r5_external_running_not_reapplied() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "running", Some("amneziawg"), |_| {}).await;
+            x.intent(false).await;
+            x.stale(true).await;
+            x.go();
+            x.ev(Event::Boot);
+            x.ev(Event::KmodLoaded);
+            x.sync().await;
+            x.edit(x.rename()).await;
+            assert_eq!(x.sent(), (0, 0), "{be:?}: {:?}", x.posts());
             assert!(x.t().stale(), "{be:?}");
         }
     }

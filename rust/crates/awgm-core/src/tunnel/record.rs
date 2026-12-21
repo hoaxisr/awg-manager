@@ -768,6 +768,7 @@ mod tests {
         set_endpoint_route(d, i, Some(route())).unwrap();
         set_creating(d, i, Some("OpkgTun4".into())).unwrap();
         set_dns(d, i, vec!["10.0.0.1".parse().unwrap()]).unwrap();
+        set_stale(d, i, true).unwrap();
     }
 
     // Мутация: edited сбрасывает `owned`/`enabled` → красный.
@@ -787,6 +788,7 @@ mod tests {
         assert_eq!(t.endpoint_route(), Some(&route()));
         assert_eq!(t.creating(), Some("OpkgTun4"));
         assert_eq!(t.dns_set(), before.dns_set());
+        assert!(t.stale());
         assert_eq!(t.backend(), before.backend());
         assert_eq!(t.created_at(), before.created_at());
         // Правимые — новые.
