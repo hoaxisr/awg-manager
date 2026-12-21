@@ -347,7 +347,7 @@ mod tests {
     }
 
     // Всё P3 подключено к `serve`: метки — у `Saver::status` (потребитель — P4) и у частей
-    // P4a, чьи потребители — надзор модулей и `/api/events` (задачи 9, 10): шина целиком и
+    // P4a, чьи потребители — core.sock и надзор модулей (задачи 8, 9): поштучно в шине и
     // `Tunnels::is_up`. Мутация: вернуть метку на `tunnel/mod.rs` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
@@ -355,7 +355,19 @@ mod tests {
         assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
         let mut found = dead_code_markers(&crate::testutil::prod_sources());
         found.sort();
-        let want = [("bus.rs", ""), ("ndms/save.rs", "pub fn status("), ("tunnel/supervisor.rs", "pub async fn is_up(")];
+        let mut want = [
+            ("bus.rs", "Invalidated {"),
+            ("bus.rs", "Stream {"),
+            ("bus.rs", "Module,"),
+            ("bus.rs", "pub fn instance_id("),
+            ("bus.rs", "pub fn subscribe("),
+            ("bus.rs", "pub fn tap("),
+            ("bus.rs", "pub fn viewers("),
+            ("bus.rs", "pub async fn recv("),
+            ("ndms/save.rs", "pub fn status("),
+            ("tunnel/supervisor.rs", "pub async fn is_up("),
+        ];
+        want.sort();
         assert_eq!(found.len(), want.len(), "{found:?}");
         for ((file, next), (wf, wn)) in found.iter().zip(want) {
             assert!(file == wf && next.starts_with(wn), "{found:?}");

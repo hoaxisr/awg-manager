@@ -2,10 +2,10 @@
 //! подписчиков (модули, панель) и для надзора модулей (`tap`). Буфер подписчика —
 //! `EVENTS_CAP`: переполненный подписчик удаляется (поток закрывается), а не теряет события
 //! молча. Счёт подписчиков панели даёт `viewers` (только переходы 0↔1).
-// Потребители `subscribe`/`tap`/`viewers` — надзор модулей и `/api/events` (задачи 9, 10);
-// до них часть шины не вызывается вне тестов. `expect` снимется ошибкой сборки, как только
-// потребитель появится.
-#![cfg_attr(not(test), expect(dead_code))]
+//!
+//! Метки «мёртвого кода» (`expect`) — у частей, чьи потребители — core.sock и надзор модулей
+//! (задачи 8, 9): появится потребитель — `expect` не исполнится, сборка упадёт, метка
+//! снимается.
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,12 +20,15 @@ pub const EVENTS_CAP: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Core(CoreEvent),
+    #[cfg_attr(not(test), expect(dead_code, reason = "публикует core.sock `POST /events` (задача 8)"))]
     Invalidated { resource: String, reason: String },
+    #[cfg_attr(not(test), expect(dead_code, reason = "публикует core.sock `POST /events` (задача 8)"))]
     Stream { name: String, data: serde_json::Value },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubKind {
+    #[cfg_attr(not(test), expect(dead_code, reason = "подписчик — core.sock `GET /events` (задача 8)"))]
     Module,
     Panel,
 }
@@ -51,6 +54,20 @@ impl Subs {
     fn panels(&self) -> usize {
         self.list.iter().filter(|(_, k, _)| *k == SubKind::Panel).count()
     }
+
+    /// Рассылка под замком; переполненная последняя панель — `viewers: false` (циклом).
+    fn deliver(&mut self, e: Event) {
+        let mut next = Some(e);
+        while let Some(e) = next.take() {
+            let e = Arc::new(e);
+            let panels = self.panels();
+            self.list.retain(|(_, _, tx)| tx.try_send(e.clone()).is_ok());
+            self.taps.retain(|tx| tx.send(e.clone()).is_ok());
+            if panels > 0 && self.panels() == 0 {
+                next = Some(Event::Core(CoreEvent::Viewers { present: false }));
+            }
+        }
+    }
 }
 
 /// Мьютекс шины не держится через `await`; отравление — паника в коротком участке, список
@@ -64,6 +81,7 @@ impl Bus {
         Bus { x: Arc::new(Inner { instance_id, subs: Mutex::new(Subs::default()) }) }
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "`connected` на core.sock (задача 8)"))]
     pub fn instance_id(&self) -> &str {
         &self.x.instance_id
     }
@@ -71,37 +89,27 @@ impl Bus {
     /// Каждому подписчику — `try_send`; буфер полон — подписчик удаляется: его `recv` после
     /// вычитки буфера даёт `None`. Последний подписчик панели удалён так — `viewers: false`.
     pub fn publish(&self, e: Event) {
-        let mut s = lock(&self.x.subs);
-        let mut next = Some(e);
-        while let Some(e) = next.take() {
-            let e = Arc::new(e);
-            let panels = s.panels();
-            s.list.retain(|(_, _, tx)| tx.try_send(e.clone()).is_ok());
-            s.taps.retain(|tx| tx.send(e.clone()).is_ok());
-            if panels > 0 && s.panels() == 0 {
-                next = Some(Event::Core(CoreEvent::Viewers { present: false }));
-            }
-        }
+        lock(&self.x.subs).deliver(e);
     }
 
-    /// Подписка с буфером `EVENTS_CAP`. Первый подписчик панели — `viewers: true`.
+    /// Подписка с буфером `EVENTS_CAP`. Первый подписчик панели — `viewers: true` под тем же
+    /// замком, что и добавление: между ними чужой публикации нет.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — core.sock `GET /events` (задача 8)"))]
     pub fn subscribe(&self, kind: SubKind) -> Sub {
         let (tx, rx) = mpsc::channel(EVENTS_CAP);
-        let (id, first) = {
-            let mut s = lock(&self.x.subs);
-            let id = s.next;
-            s.next += 1;
-            let first = kind == SubKind::Panel && s.panels() == 0;
-            s.list.push((id, kind, tx));
-            (id, first)
-        };
+        let mut s = lock(&self.x.subs);
+        let id = s.next;
+        s.next += 1;
+        let first = kind == SubKind::Panel && s.panels() == 0;
+        s.list.push((id, kind, tx));
         if first {
-            self.publish(Event::Core(CoreEvent::Viewers { present: true }));
+            s.deliver(Event::Core(CoreEvent::Viewers { present: true }));
         }
         Sub { rx, id, bus: self.clone() }
     }
 
     /// Все события без границы буфера — внутренний потребитель (надзор модулей), не клиент.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — надзор модулей (задача 9)"))]
     pub fn tap(&self) -> mpsc::UnboundedReceiver<Arc<Event>> {
         let (tx, rx) = mpsc::unbounded_channel();
         lock(&self.x.subs).taps.push(tx);
@@ -109,20 +117,19 @@ impl Bus {
     }
 
     /// Есть подписчик панели.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — core.sock `GET /events` (задача 8)"))]
     pub fn viewers(&self) -> bool {
         lock(&self.x.subs).panels() > 0
     }
 
-    /// Отписка `Sub`: удалённый уже (переполнение) — ничего.
+    /// Отписка `Sub`: удалённый уже (переполнение) — ничего. Последняя панель — `viewers:
+    /// false` под тем же замком.
     fn unsubscribe(&self, id: u64) {
-        let last_panel = {
-            let mut s = lock(&self.x.subs);
-            let Some(at) = s.list.iter().position(|(i, _, _)| *i == id) else { return };
-            let (_, kind, _) = s.list.remove(at);
-            kind == SubKind::Panel && s.panels() == 0
-        };
-        if last_panel {
-            self.publish(Event::Core(CoreEvent::Viewers { present: false }));
+        let mut s = lock(&self.x.subs);
+        let Some(at) = s.list.iter().position(|(i, _, _)| *i == id) else { return };
+        let (_, kind, _) = s.list.remove(at);
+        if kind == SubKind::Panel && s.panels() == 0 {
+            s.deliver(Event::Core(CoreEvent::Viewers { present: false }));
         }
     }
 }
@@ -136,6 +143,7 @@ pub struct Sub {
 
 impl Sub {
     /// `None` — поток закрыт ядром (переполнение).
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — core.sock `GET /events` (задача 8)"))]
     pub async fn recv(&mut self) -> Option<Arc<Event>> {
         self.rx.recv().await
     }

@@ -538,7 +538,11 @@ impl Inner {
     /// Хуки пачки на шину: `iface.changed` — каждый; хук интерфейса туннеля (любой слой,
     /// у nativewg `link` — переход `starting ↔ running`, В12) — ещё и `tunnel.changed`.
     /// Хук к этому моменту применён к карте (контракт насоса `facade::start`): читающий по
-    /// событию видит новое состояние.
+    /// событию видит новое состояние. `tunnel.changed` — только по интерфейсу из `link`
+    /// записи; хуки интерфейса в `creating` (импорт nativewg, создание OpkgTun — `link` ещё
+    /// нет) покрывают уведомления задачи: начало работы, смена памяти, опустение очереди.
+    /// С уведомлением «начало работы» это событие не дублирует: занятая задача начала работы
+    /// не шлёт, а хук должен дойти сразу, не после её очереди.
     fn publish_hooks(&self, batch: &[Hook]) {
         let snap = self.w.store.get();
         for h in batch {
@@ -2003,11 +2007,13 @@ mod tests {
         x.hook(layer("PPPoE0", "ppp0", "link", "running")).await;
         x.hook(layer("Wireguard2", "nwg2", "ipv4", "running")).await;
         x.sync().await;
-        assert_eq!(drained(&mut tap), [iface_changed("PPPoE0"), iface_changed("Wireguard2"), changed(A), changed(A)]);
+        // Хук, начало работы задачи, опустение её очереди.
+        assert_eq!(drained(&mut tap), [iface_changed("PPPoE0"), iface_changed("Wireguard2"), changed(A), changed(A), changed(A)]);
     }
 
-    // Опустение очереди задачи без смены памяти и записи → ровно одно `tunnel.changed` на
-    // шине (уведомление задачи → цикл супервизора). Мутация: не слать на опустении → 0.
+    // Событие задаче без смены памяти и записи → ровно два `tunnel.changed` на шине (начало
+    // работы и опустение; уведомление задачи → цикл супервизора). Мутация: не слать на
+    // опустении → одно, красный.
     #[tokio::test(start_paused = true)]
     async fn tunnel_changed_when_queue_drains_published() {
         let mut x = sx().await;
@@ -2018,7 +2024,8 @@ mod tests {
         let mut tap = x.w.bus.tap();
         x.t().x.send(&id(A), Event::World).unwrap();
         x.sync().await;
-        assert_eq!(drained(&mut tap), [changed(A)]);
+        // Начало работы из простоя и опустение очереди.
+        assert_eq!(drained(&mut tap), [changed(A), changed(A)]);
     }
 
     // Решение о зависимости (C1): «поднят» — включён и интерфейс поднят в NDMS, рукопожатие
@@ -2046,8 +2053,8 @@ mod tests {
     }
 
     /// Хук своего интерфейса: на шине `iface.changed`, затем `tunnel.changed` от хука —
-    /// состояние читается по его получении; после разбора — ещё одно, опустение очереди
-    /// задачи. Без `tunnel.changed` от хука на шине осталось бы одно — красный.
+    /// состояние читается по его получении; после разбора — ещё два: начало работы задачи и
+    /// опустение её очереди. Без `tunnel.changed` от хука их было бы два вместо трёх.
     async fn state_on_changed(x: &Sx, tap: &mut Tap, i: &str, h: Hook) -> State {
         let ndms = h.id.clone();
         x.hook(h).await;
@@ -2055,7 +2062,7 @@ mod tests {
         assert_eq!(next(tap).await, changed(i));
         let st = x.state(i).await;
         x.sync().await;
-        assert_eq!(drained(tap), [changed(i)]);
+        assert_eq!(drained(tap), [changed(i), changed(i)]);
         st
     }
 
