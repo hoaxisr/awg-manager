@@ -14,7 +14,6 @@
 	import ChecksTab from './ChecksTab.svelte';
 	import { initialDiagnosticsTab, legacyTabRedirect, type ActiveTab } from './initialTab';
 	import DnsInfoTab from './DnsInfoTab.svelte';
-	import KeenDnsCloudTab from './KeenDnsCloudTab.svelte';
 	import { MonitoringTab } from '$lib/components/pingcheck';
 
 	function singboxKind(protocol: string, security?: string): string {
@@ -35,7 +34,6 @@
 		checks: m.diag_tab_checks(),
 		dns: m.diag_tab_dns(),
 		system: m.diag_tab_system(),
-		keendns: m.diag_tab_keendns(),
 	});
 
 	const diagnosticsTabs = $derived<{ id: ActiveTab; label: string }[]>([
@@ -43,7 +41,6 @@
 		{ id: 'monitoring', label: tabLabels.monitoring },
 		{ id: 'connections', label: tabLabels.connections },
 		{ id: 'checks', label: tabLabels.checks },
-		{ id: 'keendns', label: tabLabels.keendns },
 		{ id: 'dns', label: tabLabels.dns },
 		{ id: 'system', label: tabLabels.system },
 	]);
@@ -141,8 +138,6 @@
 		<ConnectionsTab />
 	{:else if activeTab === 'checks'}
 		<ChecksTab {tunnels} />
-	{:else if activeTab === 'keendns'}
-		<KeenDnsCloudTab />
 	{:else if activeTab === 'dns'}
 		<DnsInfoTab />
 	{:else if activeTab === 'system'}

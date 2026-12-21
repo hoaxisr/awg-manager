@@ -910,3 +910,39 @@ func TestWGServerStore_InvalidateResetsSystemTunnelsList(t *testing.T) {
 		t.Fatalf("stale sysList after Invalidate: %+v", list)
 	}
 }
+
+// Выключенный сервер: `show interface` не отдаёт address/mask, адрес берётся
+// из записи дерева rc, которое и так читается для пиров (стенд: «/0»).
+func TestWGServerStore_DownServerAddressFromRC(t *testing.T) {
+	fg := newFakeGetter()
+	fg.SetJSON("/show/interface/", `{
+		"Wireguard1": {
+			"id": "Wireguard1",
+			"interface-name": "nwg1",
+			"type": "Wireguard",
+			"description": "ourserver",
+			"state": "down",
+			"connected": "no",
+			"mtu": 1420,
+			"wireguard": {"public-key": "SRVKEY1=", "listen-port": 51821}
+		}
+	}`)
+	fg.SetRC("Wireguard1", sampleWGRCInterfaceJSON)
+	fg.SetJSON("/show/interface/system-name?name=Wireguard1", `"nwg1"`)
+
+	s := NewWGServerStore(fg, NopLogger(), NewInterfaceStore(fg, NopLogger()))
+	servers, err := s.List(context.Background())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(servers) != 1 || servers[0].Address != "10.0.1.1" || servers[0].Mask != "255.255.255.0" {
+		t.Fatalf("List address = %+v, want 10.0.1.1/255.255.255.0 from rc", servers)
+	}
+	srv, err := s.Get(context.Background(), "Wireguard1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if srv.Address != "10.0.1.1" || srv.Mask != "255.255.255.0" {
+		t.Fatalf("Get address = %q/%q, want 10.0.1.1/255.255.255.0 from rc", srv.Address, srv.Mask)
+	}
+}

@@ -1,8 +1,10 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { ChevronDown, ChevronRight, Eye, EyeOff, Lock } from 'lucide-svelte';
+	import { ChevronDown, ChevronRight, Copy, Eye, EyeOff, Lock } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
 	import { glueUnits } from '$lib/utils/format';
+	import { copyToClipboard } from '$lib/utils/clipboard';
+	import { notifications } from '$lib/stores/notifications';
 	import { Toggle, TableSortHeader, RowMenu, Badge } from '$lib/components/ui';
 	import WarpAutopilotBadge from '../WarpAutopilotBadge.svelte';
 	import type { TunnelColumn, TunnelRowView } from './types';
@@ -15,6 +17,8 @@
 		onsort?: (key: string) => void;
 		/** Ключ сортировки колонки «Имя»; нет — заголовок без сортировки. */
 		nameSortKey?: string;
+		/** Заголовок колонки имени; по умолчанию «Имя». */
+		nameLabel?: string;
 		/** Содержимое меню ⋮; получает строку и close(). */
 		menu?: Snippet<[TunnelRowView, () => void]>;
 		/** Содержимое раскрытой строки (row.expand.open). */
@@ -23,7 +27,12 @@
 	}
 
 	const uid = $props.id();
-	let { columns, rows, sortBy, sortAsc = true, onsort, nameSortKey, menu: rowMenu, expansion, ariaLabel }: Props = $props();
+	async function copyValue(value: string): Promise<void> {
+		if (await copyToClipboard(value)) notifications.success(m.common_copied());
+		else notifications.error(m.tunnels_copy_failed());
+	}
+
+	let { columns, rows, sortBy, sortAsc = true, onsort, nameSortKey, nameLabel, menu: rowMenu, expansion, ariaLabel }: Props = $props();
 </script>
 
 <table class="tunnel-table" aria-label={ariaLabel}>
@@ -33,14 +42,14 @@
 			<th class="col-name">
 				{#if nameSortKey && onsort}
 					<TableSortHeader
-						label={m.tunnels_col_name()}
+						label={nameLabel ?? m.tunnels_col_name()}
 						sortKey={nameSortKey}
 						activeSortKey={sortBy ?? null}
 						{sortAsc}
 						onchange={onsort}
 					/>
 				{:else}
-					{m.tunnels_col_name()}
+					{nameLabel ?? m.tunnels_col_name()}
 				{/if}
 			</th>
 			{#each columns as col (col.id === 'text' ? col.key : col.id)}
@@ -99,10 +108,26 @@
 					{#if row.locked}
 						<span class="lock" title={m.tunnels_lock_on_toast()}><Lock size={13} aria-hidden="true" /></span>
 					{/if}
+					{#if row.activity}
+						{@const label = row.activity === 'online' ? m.tunnels_activity_online() : m.tunnels_activity_offline()}
+						<span class="activity activity-{row.activity}" role="img" aria-label={label} title={label}></span>
+					{/if}
 					{#if row.onopen}
 						<button type="button" class="name-link" onclick={row.onopen}>{row.name}</button>
 					{:else}
 						<span class="name-text">{row.name}</span>
+					{/if}
+					{#if row.copy}
+						{@const value = row.copy}
+						<button
+							type="button"
+							class="copy-btn"
+							aria-label="{m.common_copy()}: {row.name}"
+							title={m.common_copy()}
+							onclick={() => copyValue(value)}
+						>
+							<Copy size={12} aria-hidden="true" />
+						</button>
 					{/if}
 					{#if row.notDefaultRoute}
 						<span class="name-badge">
@@ -116,11 +141,11 @@
 				{#each columns as col (col.id === 'text' ? col.key : col.id)}
 					{#if col.id === 'type'}
 						<td class="col-type row-line2">
-							<span>{row.type}</span>
+							<span>{row.type ?? ''}</span>
 							{#if row.typeSub}<span class="sub"> · {row.typeSub}</span>{/if}
 						</td>
 					{:else if col.id === 'server'}
-						<td class="col-server">
+						<td class="col-server" class:col-phone={col.phone}>
 							{#if row.server}
 								{#if !row.server.hidden}
 									<span>{row.server.host}{row.server.port ? ':' + row.server.port : ''}</span>
@@ -143,20 +168,23 @@
 							{/if}
 						</td>
 					{:else if col.id === 'node'}
-						<td class="col-node sub">{row.node ?? ''}</td>
+						<td class="col-node sub" class:col-phone={col.phone}>{row.node ?? ''}</td>
 					{:else if col.id === 'state'}
-						<td class="col-state row-line1" title={row.state.title ?? row.state.label}>
-							<span class="state tone-{row.state.tone}">{glueUnits(row.state.label)}</span>
+						<td class="col-state row-line1" title={row.state?.title ?? row.state?.label}>
+							{#if row.state}<span class="state tone-{row.state.tone}">{glueUnits(row.state.label)}</span>{/if}
 						</td>
 					{:else if col.id === 'text'}
 						{@const cell = row.cells?.[col.key]}
 						{#if typeof cell === 'object'}
-							<td class="col-text" title={cell.title}><span class="state tone-{cell.tone}">{glueUnits(cell.text)}</span></td>
+							<td class="col-text" class:col-phone={col.phone} title={cell.title}><span class="state tone-{cell.tone}">{glueUnits(cell.text)}</span></td>
 						{:else}
-							<td class="col-text">{glueUnits(cell ?? '')}</td>
+							<td class="col-text" class:col-phone={col.phone}>{glueUnits(cell ?? '')}</td>
 						{/if}
 					{:else if col.id === 'traffic'}
-						<td class="col-traffic row-line2">{glueUnits(row.traffic ?? '')}</td>
+						<!-- Каждое значение — неразрывно: иначе «бит/с» рвётся после «/». -->
+						<td class="col-traffic row-line2">
+							{#each glueUnits(row.traffic ?? '').split(' ') as part, i (i)}{#if i}{' '}{/if}<span class="rate-part">{part}</span>{/each}
+						</td>
 					{/if}
 				{/each}
 				<td class="col-menu">
@@ -276,7 +304,8 @@
 		color: var(--color-text-muted);
 	}
 
-	.eye {
+	.eye,
+	.copy-btn {
 		display: inline-flex;
 		margin-left: 6px;
 		padding: 2px;
@@ -285,6 +314,24 @@
 		color: var(--color-text-muted);
 		cursor: pointer;
 		vertical-align: middle;
+	}
+
+	.rate-part {
+		white-space: nowrap;
+	}
+
+	.activity {
+		display: inline-block;
+		width: 8px;
+		height: 8px;
+		margin-right: 6px;
+		border-radius: 50%;
+		vertical-align: middle;
+		background: var(--color-text-muted);
+	}
+
+	.activity-online {
+		background: var(--color-success);
 	}
 
 	.state.tone-success {
@@ -306,9 +353,9 @@
 	/* Телефон: 760 = TUNNEL_MOBILE_LAYOUT_MAX_WIDTH_PX; CSS константу не импортирует. Строка = [переключатель | две линии | ⋮]. */
 	@media (max-width: 760px) {
 		thead,
-		.col-server,
-		.col-node,
-		.col-text {
+		.col-server:not(.col-phone),
+		.col-node:not(.col-phone),
+		.col-text:not(.col-phone) {
 			display: none;
 		}
 
@@ -348,16 +395,27 @@
 			grid-area: toggle;
 		}
 
+		/* Имя сжимается с многоточием, точка, замок и кнопка копирования сохраняют размер. */
 		tbody tr .col-name {
 			grid-area: name;
+			display: flex;
+			align-items: center;
 			min-width: 0;
 			overflow: hidden;
-			text-overflow: ellipsis;
 			white-space: nowrap;
+		}
+
+		.activity {
+			flex: none;
+		}
+
+		.copy-btn {
+			flex: none;
 		}
 
 		.name-link,
 		.name-text {
+			min-width: 0;
 			max-width: 100%;
 			overflow: hidden;
 			text-overflow: ellipsis;
@@ -385,13 +443,24 @@
 
 		tbody tr .col-traffic {
 			grid-area: traffic;
-			/* Значения склеены glueUnits — перенос только между ↓ и ↑. */
+			/* Значения неразрывны (.rate-part) — перенос только между ↓ и ↑. */
 			font-size: 12px;
 			color: var(--color-text-muted);
 		}
 
 		tbody tr .col-menu {
 			grid-area: menu;
+		}
+
+		/* phone:true — отдельная строка под именем; на всю ширину между переключателем и ⋮. */
+		tbody tr .col-phone {
+			grid-column: 2 / 4;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+			font-size: 12px;
+			color: var(--color-text-muted);
 		}
 	}
 </style>

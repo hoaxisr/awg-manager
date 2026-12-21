@@ -5,7 +5,7 @@ import { awgConnectivityCheckEnabled, awgPingStatusNote, awgShowConnectivityRow 
 import type { AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
 import type { TunnelListItem, SystemTunnel, ExternalTunnel } from '$lib/types';
 import { externalActive, externalStatusLabel, isManagedTunnelOn, managedRouteMeta, systemStatusLabel } from '../tunnelPageSelectors';
-import type { RowTone, TunnelRowView } from '../table/types';
+import type { RowTone, TunnelRowViewFull } from '../table/types';
 
 type Connectivity = { connected: boolean; latency: number | null };
 
@@ -85,7 +85,7 @@ function server(
 	id: string,
 	h: { toggleEndpointVisible: AwgRowHandlers['toggleEndpointVisible'] },
 	view: AwgRowView,
-): TunnelRowView['server'] {
+): TunnelRowViewFull['server'] {
 	if (!endpoint) return undefined;
 	return { ...splitEndpoint(endpoint), hidden: !view.endpointVisible(scope, id), ontoggle: () => h.toggleEndpointVisible(scope, id) };
 }
@@ -94,7 +94,7 @@ function latencyTitle(conn: Connectivity | undefined): string | undefined {
 	return conn?.latency != null ? m.tunnels_state_latency({ ms: conn.latency }) : undefined;
 }
 
-function awgState(t: TunnelListItem, conn: Connectivity | undefined, checking: boolean): TunnelRowView['state'] {
+function awgState(t: TunnelListItem, conn: Connectivity | undefined, checking: boolean): TunnelRowViewFull['state'] {
 	const title = latencyTitle(conn);
 	const dot = awgManagedStatusDot(t, conn);
 	const tone = DOT_TONE[dot.variant] ?? 'muted';
@@ -116,7 +116,7 @@ function rateText(rate: { rx: number; tx: number }): string {
 	return `↓ ${formatBitRate(rate.rx)} ↑ ${formatBitRate(rate.tx)}`;
 }
 
-export function awgRows(list: TunnelListItem[], h: AwgRowHandlers, view: AwgRowView): TunnelRowView[] {
+export function awgRows(list: TunnelListItem[], h: AwgRowHandlers, view: AwgRowView): TunnelRowViewFull[] {
 	return list.map((t) => {
 		const loading = view.toggleLoading[t.id] ?? false;
 		return {
@@ -157,10 +157,10 @@ export function awgMenuFlags(t: TunnelListItem, view: AwgRowView) {
 	};
 }
 
-export function systemRows(list: SystemTunnel[], h: SystemRowHandlers, view: AwgRowView): TunnelRowView[] {
+export function systemRows(list: SystemTunnel[], h: SystemRowHandlers, view: AwgRowView): TunnelRowViewFull[] {
 	return list.map((t) => {
 		const conn = t.status === 'up' ? view.connectivity.get(t.id) : undefined;
-		let state: TunnelRowView['state'];
+		let state: TunnelRowViewFull['state'];
 		if (t.status !== 'up') state = { label: systemStatusLabel(t), tone: 'muted' };
 		else if (conn && !conn.connected) state = { label: m.tunnels_card_status_no_link(), tone: 'danger' };
 		else if (view.pingChecking[t.id]) state = { label: m.ping_status_checking(), tone: t.peer?.online ? 'success' : 'warning' };
@@ -177,7 +177,7 @@ export function systemRows(list: SystemTunnel[], h: SystemRowHandlers, view: Awg
 	});
 }
 
-export function externalRows(list: ExternalTunnel[], h: ExternalRowHandlers, view: AwgRowView): TunnelRowView[] {
+export function externalRows(list: ExternalTunnel[], h: ExternalRowHandlers, view: AwgRowView): TunnelRowViewFull[] {
 	return list.map((t) => ({
 		key: t.interfaceName,
 		name: t.interfaceName,

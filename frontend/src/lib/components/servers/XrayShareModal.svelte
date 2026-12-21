@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { Modal, Button } from '$lib/components/ui';
+	import { Modal, Button, Tabs } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
@@ -38,9 +38,34 @@
 	let links = $state<XrayShareLinks | null>(null);
 	let loading = $state(false);
 	let copyAllLoading = $state(false);
-	let activeTab = $state<'vless' | 'finiteproto' | 'happ' | 'singbox' | 'mihomo'>('vless');
+	type FormatTab = 'vless' | 'finiteproto' | 'happ' | 'singbox' | 'mihomo';
+	let activeTab = $state<FormatTab>('vless');
 	let isPrimaryFinite = $derived(Boolean(links?.vless_url?.includes('mode=finiteproto')));
 	let isReality = $derived(Boolean(links?.vless_url?.includes('security=reality')));
+
+	// Форматы — переключатель вида внутри окна (canonical Tabs), не формы.
+	let formatTabs = $derived(
+		links
+			? [
+					{
+						id: 'vless',
+						label: isPrimaryFinite ? 'VLESS URL (FiniteProto v2)' : isReality ? 'VLESS URL (Reality)' : 'VLESS URL (XHTTP)',
+					},
+					...(links.finiteproto_url && !isPrimaryFinite ? [{ id: 'finiteproto', label: 'FiniteProto v2' }] : []),
+					{ id: 'happ', label: isReality ? 'JSON (Xray / Happ)' : m.servers_xray_share_tab_xhttp_json() },
+					...(links.singbox_json ? [{ id: 'singbox', label: 'Sing-box' }] : []),
+					{ id: 'mihomo', label: 'Clash YAML' },
+				]
+			: [],
+	);
+
+	function selectTab(id: string) {
+		activeTab = id as FormatTab;
+		if (!links) return;
+		if (id === 'vless') generateQR(links.vless_url);
+		else if (id === 'finiteproto' && links.finiteproto_url) generateQR(links.finiteproto_url);
+		else if (id === 'happ') generateQR(links.happ_json);
+	}
 
 	let qrDataUrl = $state('');
 	let qrGenerating = $state(false);
@@ -320,7 +345,14 @@
 	}
 </script>
 
-<Modal bind:open title={m.servers_xray_share_title({ name: clientRemark || m.servers_xray_client_fallback() })} {onclose} size="lg">
+<Modal
+	bind:open
+	title={m.servers_xray_share_title({ name: clientRemark || m.servers_xray_client_fallback() })}
+	description={m.servers_vless_share_desc()}
+	variant="editor"
+	width="min(80vw, 1100px)"
+	{onclose}
+>
 	{#if loading}
 		<div class="loading-box">{m.servers_xray_share_loading()}</div>
 	{:else if links}
@@ -340,52 +372,7 @@
 					onroutechange={(val) => void onRouteChange(val)}
 				/>
 
-				<div class="tabs">
-					<button
-						type="button"
-						class="tab"
-						class:active={activeTab === 'vless'}
-						onclick={() => { activeTab = 'vless'; if (links) generateQR(links.vless_url); }}
-					>
-						{isPrimaryFinite ? 'VLESS URL (FiniteProto v2)' : isReality ? 'VLESS URL (Reality)' : 'VLESS URL (XHTTP)'}
-					</button>
-					{#if links.finiteproto_url && !isPrimaryFinite}
-						<button
-							type="button"
-							class="tab"
-							class:active={activeTab === 'finiteproto'}
-							onclick={() => { activeTab = 'finiteproto'; if (links?.finiteproto_url) generateQR(links.finiteproto_url); }}
-						>
-							FiniteProto v2
-						</button>
-					{/if}
-					<button
-						type="button"
-						class="tab"
-						class:active={activeTab === 'happ'}
-						onclick={() => { activeTab = 'happ'; if (links) generateQR(links.happ_json); }}
-					>
-						{isReality ? 'JSON (Xray / Happ)' : m.servers_xray_share_tab_xhttp_json()}
-					</button>
-					{#if links.singbox_json}
-						<button
-							type="button"
-							class="tab"
-							class:active={activeTab === 'singbox'}
-							onclick={() => { activeTab = 'singbox'; }}
-						>
-							Sing-box
-						</button>
-					{/if}
-					<button
-						type="button"
-						class="tab"
-						class:active={activeTab === 'mihomo'}
-						onclick={() => { activeTab = 'mihomo'; }}
-					>
-						Clash YAML
-					</button>
-				</div>
+				<Tabs tabs={formatTabs} active={activeTab} onchange={selectTab} />
 
 				<div class="content-preview">
 					{#if activeTab === 'vless'}
@@ -440,7 +427,7 @@
 	{/if}
 
 	{#snippet actions()}
-		<Button variant="secondary" onclick={onclose}>{m.common_close()}</Button>
+		<Button variant="ghost" onclick={onclose}>{m.common_close()}</Button>
 	{/snippet}
 </Modal>
 
@@ -465,36 +452,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.75rem;
-	}
-
-	.tabs {
-		display: flex;
-		gap: 4px;
-		border-bottom: 1px solid var(--color-border);
-		padding-bottom: 4px;
-		flex-wrap: wrap;
-	}
-
-	.tab {
-		background: transparent;
-		border: none;
-		border-radius: var(--radius-sm);
-		padding: 6px 12px;
-		font-size: 12px;
-		font-weight: 500;
-		color: var(--color-text-muted);
-		cursor: pointer;
-		transition: all var(--t-fast) ease;
-	}
-
-	.tab:hover {
-		color: var(--color-text-primary);
-		background: var(--color-bg-hover);
-	}
-
-	.tab.active {
-		color: var(--color-accent);
-		background: var(--color-accent-tint);
 	}
 
 	.content-preview {

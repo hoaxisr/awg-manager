@@ -6,7 +6,7 @@ import { isAutoSelectMode, subscriptionModeLabel } from '$lib/utils/subscription
 import { subscriptionName } from '$lib/utils/subscriptionMember';
 import { protocolLabel } from '$lib/utils/singboxProtocol';
 import type { Subscription, SubscriptionGroup } from '$lib/types';
-import type { RowTone, TunnelRowView } from '$lib/components/tunnels/table/types';
+import type { RowTone, TunnelRowViewFull } from '$lib/components/tunnels/table/types';
 
 export interface ServerView {
 	tag: string;
@@ -116,7 +116,7 @@ export function canPickActive(sub: Subscription): boolean {
 	return !isAutoSelectMode(sub.mode);
 }
 
-function activeState(sub: Subscription, activeName: string | null, delayMs: number | null): TunnelRowView['state'] {
+function activeState(sub: Subscription, activeName: string | null, delayMs: number | null): TunnelRowViewFull['state'] {
 	if (!sub.enabled) return { label: m.subscriptions_card_feed_off(), tone: 'muted' };
 	let label = '—';
 	if (activeName) {
@@ -140,7 +140,7 @@ export function subscriptionRowView(
 		ontoggle: () => void;
 		onexpand: () => void;
 	},
-): TunnelRowView {
+): TunnelRowViewFull {
 	const isGroup = sub.isInline || (!sub.isFile && !sub.url?.trim());
 	const updated = sub.lastFetched ? formatRelativeTime(new Date(sub.lastFetched)) : '—';
 	return {
@@ -167,7 +167,7 @@ export function serverGroupRowView(
 	g: SubscriptionGroup,
 	subs: Subscription[],
 	ctx: { busy: boolean; onopen: () => void; ontoggle: () => void },
-): TunnelRowView {
+): TunnelRowViewFull {
 	const used = new Set(g.useSubscriptionIds);
 	return {
 		key: `group:${g.id}`,

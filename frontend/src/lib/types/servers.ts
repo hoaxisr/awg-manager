@@ -429,6 +429,10 @@ export interface TgWebProxyStatus {
 	legacy_active?: boolean;
 	legacy_expires_at?: string;
 	legacy_expired_pending_reconcile?: boolean;
+	/** Правки запрещены до сброса: откат или разбор журнала не удался. */
+	recovery_required?: boolean;
+	/** Причина recovery_required (старт или сбой отката). */
+	last_startup_error?: string;
 	/** Сбой правила WAN-файрвола прямого порта MTProto. */
 	direct_wan_error?: string;
 	/** Connection links are intentionally absent; use revealTgWebProxySecret(). */

@@ -550,7 +550,17 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 }
 
 // DeletePeer removes a peer from the managed server.
-func (s *Service) DeletePeer(ctx context.Context, id, pubkey string) error {
+func (s *Service) DeletePeer(ctx context.Context, id, pubkey string) (err error) {
+	// Учёт трафика снимается после LockPeerSubnets (defer выше — значит позже):
+	// forget ждёт блокировку сервера, которую может держать GetStats в чтении
+	// роутера, и правки сетей стояли бы всё это время. Запись уже без пира, и
+	// параллельное наблюдение его не заведёт (observeStored сверяется с ней).
+	// id сервера = имя интерфейса — ключ учёта.
+	defer func() {
+		if err == nil {
+			s.traffic.forget(id, pubkey)
+		}
+	}()
 	// I1: снятие маршрутов → пира → записи под той же блокировкой, что правка
 	// сетей: иначе сверка параллельной правки легла бы на уходящего пира.
 	defer s.LockPeerSubnets()()
@@ -636,6 +646,10 @@ func (s *Service) TogglePeer(ctx context.Context, id, pubkey string, enabled boo
 
 	ifaceName := server.InterfaceName
 
+	// connect:false/true обнуляет счётчики пира — свежее наблюдение до него.
+	// До LockPeerSubnets: блокировку сервера может держать GetStats на всё
+	// чтение роутера, правки сетей не должны её ждать (как forget в DeletePeer).
+	s.observeLive(ctx, server)
 	// Под блокировкой удаления: проверка наличия пира в rciSetPeerConnect не
 	// устареет до поста (connect на отсутствующий ключ NDMS создаёт пира).
 	defer s.LockPeerSubnets()()

@@ -38,7 +38,9 @@
 	import ExtWizardStepAddresses from './ExtWizardStepAddresses.svelte';
 	import ExtWizardStepEgress from './ExtWizardStepEgress.svelte';
 	import ExtWizardStepVerify from './ExtWizardStepVerify.svelte';
+	import { isValidPort } from '../portValidation';
 	import type { XrayRealityState, XrayRealityTransport } from '$lib/types/xray';
+	import { realityDestIsIp } from '../xrayEndpointModel';
 
 	interface Props {
 		open: boolean;
@@ -134,6 +136,20 @@
 		wantTg && (draft.tgScenario === 'dual' || draft.tgScenario === 'cdn_http')
 	);
 	let isTgDirectOnly = $derived(isTgDirectOnlyDraft(draft));
+
+	// Сервис в восстановлении правки не примет (бэкенд откажет на «Применить»):
+	// говорим об этом на первом шаге и дальше не пускаем.
+	let serviceRecovery = $state({ xray: false, tg: false });
+	let recoveryBlock = $derived.by<string>(() => {
+		if (caps?.recovery_required) return m.servers_ext_wiz_err_recovery();
+		// «Отключить другой сервис» тоже пишет его конфиг.
+		const disableOther = draft.disableOtherService;
+		const touchesXray = wantXray || (draft.selectedKind === 'tgwebproxy' && disableOther);
+		const touchesTg = wantTg || (draft.selectedKind === 'xray' && disableOther);
+		if (touchesXray && serviceRecovery.xray) return m.servers_ext_wiz_recovery_service({ service: 'VLESS' });
+		if (touchesTg && serviceRecovery.tg) return m.servers_ext_wiz_recovery_service({ service: 'Telegram' });
+		return '';
+	});
 	let detectedMtprotoWhiteIP = $derived(
 		(realityState?.network?.white_ip
 			? realityState.network.external_ip || realityState.network.wan_address || ''
@@ -167,7 +183,7 @@
 	let isDirectHostCloudKeenDNS = $derived(
 		isCloudKeenDNSHost(effectiveDirectHost, keenDNSBaseDomain, keenDNSBaseIsDirect)
 	);
-	let isDirectPortInvalid = $derived(wantTgDirect && !isValidMtprotoDirectPort(draft.directPort));
+	let isDirectPortInvalid = $derived(wantTgDirect && !isValidMtprotoDirectPort(draft.directPort, draft.dispatcherPort));
 	let isRealityPublicHostCloudKeenDNS = $derived(
 		usesReality &&
 			Boolean(realityPublicHost.trim()) &&
@@ -354,6 +370,7 @@
 		realityResultLink = '';
 		realityResultError = null;
 		realityNetChecking = false;
+		serviceRecovery = { xray: false, tg: false };
 
 		initializing = true;
 		try {
@@ -362,6 +379,10 @@
 				api.getXrayReality(false).catch(() => null),
 			]);
 			if (seq !== initSeq || !open) return;
+			serviceRecovery = {
+				xray: Boolean(input.xrayStatus?.recovery_required),
+				tg: Boolean(input.tgStatus?.recovery_required),
+			};
 
 			const draftInput: ExternalAccessInput = {
 				...input,
@@ -759,12 +780,13 @@
 				Number(realityPort) >= 1024 &&
 				Number(realityPort) <= 65535 &&
 				Boolean(realityDest.trim()) &&
+				!(realityDestIsIp(realityDest) && !realityServerName.trim()) &&
 				!isRealityPublicHostCloudKeenDNS &&
 				!realityPublicHostRequired)
 	);
 
 	let canProceedStep = $derived.by(() => {
-		if (stepIndex === 0) return true;
+		if (stepIndex === 0) return !recoveryBlock;
 		if (stepIndex === 1) {
 			if (step2NeedsNATConfirm && !draft.confirmDirectBehindNAT) {
 				return false;
@@ -780,7 +802,7 @@
 				return Boolean(
 					draft.directHost.trim() &&
 						effectiveTlsDomain &&
-						isValidMtprotoDirectPort(draft.directPort)
+						isValidMtprotoDirectPort(draft.directPort, draft.dispatcherPort)
 				);
 			}
 			if (draft.keendnsMode === 'create') {
@@ -813,11 +835,15 @@
 				if (
 					!dHost ||
 					!effectiveTlsDomain ||
-					!isValidMtprotoDirectPort(draft.directPort)
+					!isValidMtprotoDirectPort(draft.directPort, draft.dispatcherPort)
 				) {
 					return false;
 				}
 			}
+			// Негодный публичный порт — ошибка в поле, дальше не идём (а не молча 443).
+			if (wantXray && !isValidPort(draft.publicPort)) return false;
+			// Порт источника необязателен (0 — порт диспетчера), но введённый — годный.
+			if (draft.originPort && !isValidPort(draft.originPort)) return false;
 			return realityStep2Valid;
 		}
 		if (stepIndex === 3) {
@@ -983,8 +1009,14 @@
 			stopPolling();
 			stopJobPoll = startVisiblePoll(() => pollJob(res.job_id), 750);
 		} catch (e) {
+			// «Нужно восстановление» бэкенд помечает кодом, текст у него английский.
+			const code = (e as { body?: { code?: unknown } }).body?.code;
 			notifications.error(
-				e instanceof Error ? e.message : m.servers_ext_wiz_err_apply_start()
+				code === 'RECOVERY_REQUIRED'
+					? m.servers_ext_wiz_err_recovery()
+					: e instanceof Error
+						? e.message
+						: m.servers_ext_wiz_err_apply_start()
 			);
 		} finally {
 			planLoading = false;
@@ -1088,14 +1120,17 @@
 	}
 </script>
 
+<!-- Окно в виде роутерного редактора: заголовок и описание, кнопки слева,
+     на телефоне — на весь экран. Шаги и запросы — прежние. -->
 <Modal
 	{open}
 	title={draft.isEditMode ? m.servers_ext_wiz_title_edit() : m.servers_ext_wiz_title_new()}
+	description={m.servers_ext_wiz_subtitle()}
+	variant="editor"
+	width="min(80vw, 900px)"
 	{onclose}
-	width="820px"
 >
 	<div class="ext-wizard">
-		<p class="wizard-subtitle">{m.servers_ext_wiz_subtitle()}</p>
 		<WizardSteps
 			steps={STEPS.map((label) => label())}
 			current={stepIndex}
@@ -1112,6 +1147,9 @@
 						: undefined}
 		>
 			{#if stepIndex === 0}
+				{#if recoveryBlock}
+					<p class="field-callout-warn" role="alert">{recoveryBlock}</p>
+				{/if}
 				<ExtWizardStepServices
 					bind:draft
 					{wantTg}
@@ -1259,13 +1297,6 @@
 {/snippet}
 
 <style>
-	.wizard-subtitle {
-		font-size: 0.75rem;
-		color: var(--color-text-muted);
-		margin: 0 0 0.75rem;
-		line-height: 1.4;
-	}
-
 	/* Подвал не уходит ниже сгиба: прокручивается содержимое шага. Отступ
 	   закрывает нижний padding тела модалки, иначе под подвалом видна прокрутка. */
 	.ext-wizard :global(> .foot) {
@@ -1434,7 +1465,8 @@
 		min-width: 0;
 	}
 
-	:where(.ext-wizard) :global(.field-label) {
+	/* Подпись вопроса шага; не .field-label — так зовётся плавающая подпись ui/Input. */
+	:where(.ext-wizard) :global(.step-label) {
 		font-size: 12.5px;
 		font-weight: 500;
 		color: var(--color-text-primary);
@@ -1442,42 +1474,8 @@
 		line-height: 1.35;
 	}
 
-	:where(.ext-wizard) :global(.field-hint) {
-		font-size: 11px;
-		color: var(--color-text-muted);
-		line-height: 1.4;
-	}
-
-	:where(.ext-wizard) :global(.text-input),
-	:where(.ext-wizard) :global(.select-input) {
-		padding: 8px 11px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--color-border);
-		background: var(--color-bg-secondary);
-		color: var(--color-text-primary);
-		font-size: 13px;
-	}
-
 	:where(.ext-wizard) :global(.mono) {
 		font-family: var(--font-mono);
-	}
-
-	:where(.ext-wizard) :global(.checkbox-row) {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-		font-size: 12px;
-		line-height: 1.4;
-		margin-bottom: 0;
-		color: var(--color-text-secondary);
-		cursor: pointer;
-	}
-
-	:where(.ext-wizard) :global(.checkbox-row input[type='checkbox']) {
-		margin-top: 2px;
-		flex-shrink: 0;
-		accent-color: var(--color-accent);
-		cursor: pointer;
 	}
 
 	:where(.ext-wizard) :global(.advanced-toggle) {

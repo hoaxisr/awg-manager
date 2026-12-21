@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { signatureHostPresetOptions } from '$lib/utils/protocols';
-	import { Button, Dropdown, Input, Toggle } from '$lib/components/ui';
+	import { Button, Dropdown, Input, Toggle, EditorShell } from '$lib/components/ui';
 	import type { DropdownOption } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpAWGParams, WarpSignatureHostPreset } from '$lib/types/warpscout';
@@ -19,7 +19,6 @@
 		sanitizeConfig,
 		sectionEqual,
 	} from '../warpscoutUi';
-	import WarpEditorShell from './WarpEditorShell.svelte';
 
 	interface Props {
 		st: FreeVpnState;
@@ -219,7 +218,7 @@
 	}
 </script>
 
-<WarpEditorShell
+<EditorShell
 	title={m.warpscout_awg_pop_title()}
 	description={m.freevpn_drawer_desc_obf()}
 	{dirty}
@@ -381,7 +380,7 @@
 		</Button>
 		<Button variant="ghost" disabled={st.saving} onclick={cancel}>{m.common_cancel()}</Button>
 	{/snippet}
-</WarpEditorShell>
+</EditorShell>
 
 <style>
 	.awg-nums {

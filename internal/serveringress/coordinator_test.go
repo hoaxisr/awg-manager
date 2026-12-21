@@ -1841,3 +1841,34 @@ func TestCoordinatorRealXrayIntegration_RouterOutboundIsDirect(t *testing.T) {
 		t.Fatalf("xhttpd egress modes = %v, want last direct", modes)
 	}
 }
+
+// Тот же контракт через координатор (боевой путь PUT /servers/vless).
+func TestApplyXrayConfig_EndpointsAbsentVsEmpty(t *testing.T) {
+	dataDir := t.TempDir()
+	xraySvc := vlessserver.New(dataDir, nil)
+	coord := New(dataDir, xraySvc, &mockDispatcher{}, &mockTgWebProxy{})
+	ctx := context.Background()
+	ep := vlessserver.EndpointConfig{ID: "ep-1", Enabled: true, PublicDomain: "vless.example.keenetic.pro"}
+	if err := coord.ApplyXrayConfig(ctx, vlessserver.Config{ListenPort: 9008, Endpoints: []vlessserver.EndpointConfig{ep}}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	absent := xraySvc.GetConfig()
+	absent.Endpoints = nil
+	absent.PublicDomain = "other.example" // производное поле: при точках не правится
+	if err := coord.ApplyXrayConfig(ctx, absent); err != nil {
+		t.Fatalf("absent: %v", err)
+	}
+	if got := xraySvc.GetConfig(); len(got.Endpoints) != 1 || got.PublicDomain != ep.PublicDomain {
+		t.Fatalf("absent endpoints must keep the list, got %d endpoints, domain %q", len(got.Endpoints), got.PublicDomain)
+	}
+
+	empty := xraySvc.GetConfig()
+	empty.Endpoints = []vlessserver.EndpointConfig{}
+	if err := coord.ApplyXrayConfig(ctx, empty); err != nil {
+		t.Fatalf("empty: %v", err)
+	}
+	if got := xraySvc.GetConfig(); len(got.Endpoints) != 0 || got.PublicDomain != "" {
+		t.Fatalf("endpoints: [] must delete all, got %d endpoints, domain %q", len(got.Endpoints), got.PublicDomain)
+	}
+}

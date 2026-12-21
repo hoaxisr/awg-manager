@@ -23,17 +23,22 @@ export interface TunnelRowView {
 	onopen?: () => void;
 	/** Значок замка у имени. */
 	locked?: boolean;
+	/** Точка у имени: есть активность или нет; со скрытым текстом для чтения с экрана. */
+	activity?: 'online' | 'offline';
+	/** Кнопка копирования этого значения рядом с именем. */
+	copy?: string;
 	/** Нет — колонка переключателя пустая. */
 	toggle?: TunnelRowToggle;
-	/** «AmneziaWG 2.0», «ядро». */
-	type: string;
+	/** «AmneziaWG 2.0», «ядро». Нет — ячейка пустая. */
+	type?: string;
 	typeSub?: string;
 	/** Красный значок «not default»: интерфейс может не работать в политиках доступа. */
 	notDefaultRoute?: boolean;
 	/** Автопилот WARP: значок у имени, ведёт в диагностику. */
 	warpAutopilot?: WarpAutopilotInfo;
 	server?: { host: string; port?: string; hidden: boolean; ontoggle: () => void };
-	state: { label: string; tone: RowTone; title?: string };
+	/** Нет — ячейка пустая. */
+	state?: { label: string; tone: RowTone; title?: string };
 	/** «↓ 12 Мбит/с ↑ 1 Мбит/с». */
 	traffic?: string;
 	/** Активный узел; на телефоне не показывается. */
@@ -44,12 +49,21 @@ export interface TunnelRowView {
 	expand?: { open: boolean; ontoggle: () => void };
 }
 
+/** Строка, у которой type и state заданы всегда (туннели, подписки, WARP): читать их можно без проверки. */
+export type TunnelRowViewFull = TunnelRowView & Required<Pick<TunnelRowView, 'type' | 'state'>>;
+
 interface TunnelColumnBase {
 	label: string;
 	sortKey?: string;
 }
 
+/** Колонка видна на телефоне отдельной строкой (одна строка, многоточие). У type/state/traffic своя область сетки. */
+interface PhoneOptIn {
+	phone?: boolean;
+}
+
 export type TunnelColumn =
-	| (TunnelColumnBase & { id: 'type' | 'server' | 'node' | 'state' | 'traffic' })
+	| (TunnelColumnBase & { id: 'type' | 'state' | 'traffic' })
+	| (TunnelColumnBase & PhoneOptIn & { id: 'server' | 'node' })
 	/** 'text': key — ключ в row.cells, уникален среди колонок. */
-	| (TunnelColumnBase & { id: 'text'; key: string });
+	| (TunnelColumnBase & PhoneOptIn & { id: 'text'; key: string });

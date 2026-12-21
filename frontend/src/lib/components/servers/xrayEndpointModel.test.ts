@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { coerceXHTTPTuningForMode, createDefaultTuning, effectiveXHTTPDisplay, modeOnSchemeSwitch } from './xrayEndpointModel';
+import {
+	coerceXHTTPTuningForMode,
+	createDefaultTuning,
+	effectiveXHTTPDisplay,
+	modeOnSchemeSwitch,
+	realityCamouflage,
+	realityDestIsIp,
+} from './xrayEndpointModel';
 
 describe('xhttp mode coercion', () => {
 	it('coerces GET tuning on stream-one; endpoint without mode stays packet-up like the backend', () => {
@@ -52,5 +59,19 @@ describe('modeOnSchemeSwitch', () => {
 	});
 	it('never touches finiteproto', () => {
 		expect(modeOnSchemeSwitch('finiteproto', 'external_https', 'direct')).toBe('finiteproto');
+	});
+});
+
+describe('Reality: сайт-маскировка', () => {
+	it('IP-адрес сайта распознаётся (v4, v6 в скобках), домен — нет', () => {
+		expect(realityDestIsIp('1.2.3.4:443')).toBe(true);
+		expect(realityDestIsIp('[2001:db8::1]:443')).toBe(true);
+		expect(realityDestIsIp('www.microsoft.com:443')).toBe(false);
+		expect(realityDestIsIp('')).toBe(false);
+	});
+
+	it('маскировка для сводки: SNI, иначе хост сайта без порта', () => {
+		expect(realityCamouflage('a.example', 'www.microsoft.com:443')).toBe('a.example');
+		expect(realityCamouflage('  ', 'www.microsoft.com:443')).toBe('www.microsoft.com');
 	});
 });

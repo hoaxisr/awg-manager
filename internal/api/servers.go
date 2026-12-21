@@ -99,8 +99,8 @@ type WireguardServerDTO struct {
 type ManagedPeerStatsDTO struct {
 	PublicKey     string `json:"publicKey" example:"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF="`
 	Endpoint      string `json:"endpoint" example:"5.6.7.8:54321"`
-	RxBytes       int64  `json:"rxBytes" example:"2097152"`
-	TxBytes       int64  `json:"txBytes" example:"1048576"`
+	RxBytes       int64  `json:"rxBytes" example:"2097152"` // накопленный итог: переживает обнуления счётчика роутера, в памяти демона
+	TxBytes       int64  `json:"txBytes" example:"1048576"` // накопленный итог, как rxBytes
 	LastHandshake string `json:"lastHandshake" example:"2024-01-15T10:30:00Z"`
 	Online        bool   `json:"online" example:"true"`
 }

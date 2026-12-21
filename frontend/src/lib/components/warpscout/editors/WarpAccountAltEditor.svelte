@@ -1,13 +1,12 @@
 <script lang="ts">
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button, ConfirmModal, Tabs } from '$lib/components/ui';
+	import { Button, ConfirmModal, Tabs, EditorShell } from '$lib/components/ui';
 	import type { Tab } from '$lib/components/ui/tabs-model';
 	import { notifications } from '$lib/stores/notifications';
 	import WarpAccountImportForm from '../WarpAccountImportForm.svelte';
 	import WarpAccountProxyForm from '../WarpAccountProxyForm.svelte';
 	import { warpErrorMessage } from '../warpscoutUi';
-	import WarpEditorShell from './WarpEditorShell.svelte';
 
 	interface Props {
 		hasExistingAccount: boolean;
@@ -86,7 +85,7 @@
 	}
 </script>
 
-<WarpEditorShell
+<EditorShell
 	title={m.warpscout_alt_modal_title()}
 	description={m.freevpn_drawer_desc_alt()}
 	{dirty}
@@ -118,7 +117,7 @@
 		{/if}
 		<Button variant="ghost" disabled={busy} onclick={cancel}>{m.common_cancel()}</Button>
 	{/snippet}
-</WarpEditorShell>
+</EditorShell>
 
 <ConfirmModal
 	open={confirmImport}

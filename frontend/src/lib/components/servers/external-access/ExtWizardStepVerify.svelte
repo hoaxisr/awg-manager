@@ -2,6 +2,7 @@
 	// Шаг 5 мастера внешнего доступа: сводка перед применением, ход применения
 	// и результат с данными подключения.
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { Input } from '$lib/components/ui';
 	import type {
 		EgressOption,
 		JobStatusResponse,
@@ -11,6 +12,7 @@
 	} from '$lib/types/serverWizard';
 	import type { XrayRealityState, XrayRealityTransport } from '$lib/types/xray';
 	import { formatDomainList, type ExternalAccessWizardDraft } from './externalAccessModel';
+	import { realityCamouflage } from '../xrayEndpointModel';
 	import { EXTERNAL_ACCESS_LABELS, cleanTunnelDisplayName } from './connectionLabels';
 	import PreflightList from '../wizard/PreflightList.svelte';
 	import PlanSummary from '../wizard/PlanSummary.svelte';
@@ -149,7 +151,7 @@
 				</div>
 				<div class="summary-row-item">
 					<span class="sum-label">{m.servers_ext_wiz_s5_camouflage()}</span>
-					<span class="sum-val mono">{realityServerName.trim() || realityDest.trim()}</span>
+					<span class="sum-val mono">{realityCamouflage(realityServerName, realityDest)}</span>
 				</div>
 				<div class="summary-row-item">
 					<span class="sum-label">{m.servers_ext_wiz_s5_inet_vless()}</span>
@@ -293,19 +295,13 @@
 		{#if wantXray}
 			{#if draft.existingClientCount === 0}
 				<div class="first-device-box">
-					<label class="field-label" for="wiz-first-device">
-						{m.servers_ext_wiz_s5_first_device()}
-					</label>
-					<input
-						id="wiz-first-device"
-						type="text"
-						class="text-input"
+					<Input
+						label={m.servers_ext_wiz_s5_first_device()}
+						help={m.servers_ext_wiz_s5_first_device_hint()}
+						fullWidth
 						bind:value={draft.clientRemark}
 						placeholder={m.servers_ext_wiz_my_phone()}
 					/>
-					<span class="field-hint">
-						{m.servers_ext_wiz_s5_first_device_hint()}
-					</span>
 				</div>
 			{:else}
 				<div class="preserve-note">
@@ -422,7 +418,7 @@
 		{/if}
 		{#if !isRealityOnly}
 			<div style="margin-top: 14px;">
-				<ConnectionChecks kind={draft.selectedKind} autoRun={true} />
+				<ConnectionChecks kind={draft.selectedKind} autoRun={true} dispatcherPort={draft.dispatcherPort} />
 			</div>
 		{/if}
 	{/if}

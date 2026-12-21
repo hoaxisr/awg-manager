@@ -343,10 +343,29 @@ func SynthesizeEndpoints(cfg Config) []EndpointConfig {
 	return out
 }
 
+// ResolveEndpoints applies the endpoints contract of a whole-config write, the
+// same on the service and the coordinator path: absent (nil) keeps the stored
+// list, [] deletes all, and public_domain then follows the list (NormalizeEndpoints).
+func ResolveEndpoints(cfg *Config, stored []EndpointConfig) {
+	if cfg.Endpoints == nil {
+		cfg.Endpoints = append([]EndpointConfig(nil), stored...)
+	}
+	NormalizeEndpoints(cfg)
+}
+
 // NormalizeEndpoints normalizes cfg.Endpoints (if non-empty) and synchronizes top-level cfg.PublicDomain
 // with the comma-separated union of enabled endpoint domains.
+//
+// nil Endpoints means "not given" and is left alone. A non-nil empty list means
+// "no XHTTP endpoints": PublicDomain is derived from them, so it is cleared too,
+// otherwise SynthesizeEndpoints would bring the deleted endpoint back.
 func NormalizeEndpoints(cfg *Config) {
-	if cfg == nil || len(cfg.Endpoints) == 0 {
+	if cfg == nil || cfg.Endpoints == nil {
+		return
+	}
+	if len(cfg.Endpoints) == 0 {
+		cfg.Endpoints = nil
+		cfg.PublicDomain = ""
 		return
 	}
 	cfg.Endpoints = SynthesizeEndpoints(*cfg)

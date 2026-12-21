@@ -1,5 +1,5 @@
 // Модель бокового меню: шесть разделов по рубрикам веб-интерфейса роутера.
-// Адреса пунктов — текущие страницы и вкладки панели (новых маршрутов шаг 1 не вводит).
+// Адреса пунктов — страницы и вкладки панели.
 import { m } from '$lib/i18n';
 import type { NdwIconName } from '$lib/components/ui/NdwIcon.svelte';
 
@@ -45,10 +45,10 @@ export const NAV_SECTIONS: NavSection[] = [
 		label: m.nav_section_servers,
 		icon: 'router',
 		items: [
-			{ id: 'srv-wireguard', label: m.nav_item_srv_wireguard, href: '/servers' },
-			{ id: 'srv-vless', label: m.nav_item_srv_vless, href: '/servers' },
-			{ id: 'srv-telegram', label: m.nav_item_srv_telegram, href: '/servers' },
-			{ id: 'srv-external', label: m.nav_item_srv_external, href: '/diagnostics?tab=keendns' },
+			{ id: 'srv-wireguard', label: m.nav_item_srv_wireguard, href: '/servers/wireguard' },
+			{ id: 'srv-vless', label: m.nav_item_srv_vless, href: '/servers/vless' },
+			{ id: 'srv-telegram', label: m.nav_item_srv_telegram, href: '/servers/telegram' },
+			{ id: 'srv-external', label: m.nav_item_srv_external, href: '/servers/external' },
 		],
 	},
 	{

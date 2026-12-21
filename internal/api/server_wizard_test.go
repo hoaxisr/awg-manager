@@ -94,6 +94,10 @@ func (m mockFileInfoTest) IsDir() bool        { return false }
 func (m mockFileInfoTest) Sys() interface{}   { return nil }
 
 func setupTestWizardHandler(t *testing.T) (*ServerWizardHandler, *auth.SessionStore, string) {
+	return setupTestWizardHandlerTg(t, tgwebproxy.Status{Installed: true, Running: false})
+}
+
+func setupTestWizardHandlerTg(t *testing.T, tgStatus tgwebproxy.Status) (*ServerWizardHandler, *auth.SessionStore, string) {
 	sessions := auth.NewSessionStore(func() time.Duration { return 1 * time.Hour })
 	t.Cleanup(sessions.Stop)
 	sessionID, err := sessions.Create("root")
@@ -107,7 +111,7 @@ func setupTestWizardHandler(t *testing.T) (*ServerWizardHandler, *auth.SessionSt
 	}
 	tg := &mockTgComp{
 		cfg: tgwebproxy.PublicConfig{Enabled: false, ListenPort: 8085},
-		st:  tgwebproxy.Status{Installed: true, Running: false},
+		st:  tgStatus,
 	}
 	disp := &mockDispComp{
 		cfg: cdndispatcher.Config{ListenAddr: ":9009"},
@@ -639,5 +643,56 @@ func TestServerWizardHandler_AuthDisabled_EndToEndAndCSRF(t *testing.T) {
 	handler.Apply(wApplyOldToken, reqApplyOldToken, "tgwebproxy")
 	if wApplyOldToken.Code != http.StatusForbidden {
 		t.Errorf("expected 403 when auth-disabled token used after auth re-enabled, got %d", wApplyOldToken.Code)
+	}
+}
+
+// Telegram в восстановлении: применение плана отказывает кодом
+// RECOVERY_REQUIRED (клиент показывает свой текст), а не общим SERVER_ERROR.
+func TestServerWizardHandler_ApplyRefusesTelegramInRecovery(t *testing.T) {
+	handler, _, sessionID := setupTestWizardHandlerTg(t, tgwebproxy.Status{Installed: true, RecoveryRequired: true})
+
+	body, _ := json.Marshal(serverwizard.WizardPlanRequest{
+		Kind: "tgwebproxy", Scenario: "dual", DirectHost: "192.168.1.1", PublicDomain: "cdn.example.com",
+		DirectPort: 8443, ListenPort: 8085, CdnProfileID: "cdn_get", TlsDomain: "ya.ru",
+	})
+	reqPlan := httptest.NewRequest(http.MethodPost, "/api/servers/tgwebproxy/wizard/plan", bytes.NewReader(body))
+	reqPlan.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionID})
+	wPlan := httptest.NewRecorder()
+	handler.Plan(wPlan, reqPlan, "tgwebproxy")
+	if wPlan.Code != http.StatusOK {
+		t.Fatalf("plan: %d %s", wPlan.Code, wPlan.Body.String())
+	}
+	var plan struct {
+		Data serverwizard.ServerPlanRecord `json:"data"`
+	}
+	_ = json.Unmarshal(wPlan.Body.Bytes(), &plan)
+
+	reqCSRF := httptest.NewRequest(http.MethodGet, "/api/servers/tgwebproxy/wizard/csrf", nil)
+	reqCSRF.Host = "router.local"
+	reqCSRF.Header.Set("Origin", "http://router.local")
+	reqCSRF.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionID})
+	wCSRF := httptest.NewRecorder()
+	handler.GetCSRFToken(wCSRF, reqCSRF)
+	var csrf struct {
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(wCSRF.Body.Bytes(), &csrf)
+
+	applyBody, _ := json.Marshal(serverwizard.ApplyRequest{PlanID: plan.Data.PlanID})
+	reqApply := httptest.NewRequest(http.MethodPost, "/api/servers/tgwebproxy/wizard/apply", bytes.NewReader(applyBody))
+	reqApply.Host = "router.local"
+	reqApply.Header.Set("Origin", "http://router.local")
+	reqApply.Header.Set("X-CSRF-Token", csrf.Data.Token)
+	reqApply.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionID})
+	wApply := httptest.NewRecorder()
+	handler.Apply(wApply, reqApply, "tgwebproxy")
+	var res struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(wApply.Body.Bytes(), &res)
+	if wApply.Code != http.StatusServiceUnavailable || res.Code != serverwizard.ErrCodeRecoveryRequired {
+		t.Fatalf("want 503 RECOVERY_REQUIRED, got %d %s", wApply.Code, wApply.Body.String())
 	}
 }

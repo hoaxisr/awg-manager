@@ -13,7 +13,7 @@ import type {
 } from '$lib/types/warpscout';
 import { defaultFilters, formatTime, humanizeSwapReason } from '../warpscoutUi';
 import sectionSource from './WarpProfilesSection.svelte?raw';
-import shellSource from '../editors/WarpEditorShell.svelte?raw';
+import shellSource from '$lib/components/ui/EditorShell.svelte?raw';
 import { phoneBlock, phoneGrid, ruleFor } from '$lib/test-utils/cssRules';
 
 // Панель Dropdown читает ResizeObserver при открытии; в jsdom его нет.
@@ -308,7 +308,7 @@ describe('WarpProfilesSection', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'WARP A' }));
 		await fireEvent.input(intervalInput(), { target: { value: '90' } });
 		await fireEvent.click(within(dialog()).getByRole('button', { name: m.common_cancel() }));
-		expect(screen.getByText(m.freevpn_discard_title())).toBeTruthy();
+		expect(screen.getByText(m.editor_discard_title())).toBeTruthy();
 		expect(api.warpscoutSaveConfig).not.toHaveBeenCalled();
 	});
 

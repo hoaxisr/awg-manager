@@ -7,7 +7,6 @@
 @import './lib/styles/ndw-tokens.css';
 @import './lib/styles/route-actions.css';
 @import './lib/styles/tunnel-layout.css';
-@import './lib/components/servers/serverCardShared.css';
 @import './lib/components/sb-router/outboundTone.css';
 
 /* ─── Self-hosted Roboto (Latin + Cyrillic subsets); 600/700 — синтетический жирный от 500 ─── */
@@ -1865,7 +1864,9 @@ input.api-key-input {
 }
 .kv-row {
 	display: grid;
-	grid-template-columns: minmax(7rem, 200px) 1fr;
+	/* Подпись не шире 40% строки: на телефоне колонке значения иначе остаётся
+	   ~130 px, и переключатель с плашкой или адрес в неё не помещаются. */
+	grid-template-columns: minmax(7rem, min(200px, 40%)) 1fr;
 	align-items: center;
 	gap: 12px;
 	min-height: 34px;
@@ -1885,6 +1886,8 @@ input.api-key-input {
 .kv-mono {
 	font-family: var(--font-mono);
 	font-size: 13px;
+	/* Длинный адрес или домен переносится, а не вылезает из колонки. */
+	overflow-wrap: anywhere;
 }
 .kv-muted {
 	font-size: 12px;
@@ -1923,6 +1926,43 @@ input.api-key-input {
 }
 .kv-link-danger:not(:disabled) {
 	color: var(--color-error);
+}
+/* Подраздел с таблицей («Точки входа», «Клиенты»): заголовок h3 (счётчик —
+   .kv-muted внутри) и справа инструменты (.kv-sub-tools: поиск, кнопка). */
+.kv-sub {
+	margin-top: 22px;
+}
+.kv-sub-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 8px;
+}
+.kv-sub-tools {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.kv-sub-title {
+	margin: 0;
+	font-size: 16px;
+	font-weight: 700;
+	color: var(--color-text-primary);
+}
+.kv-sub-title .kv-muted {
+	margin-left: 8px;
+	font-weight: 400;
+}
+/* Телефон: заголовок сверху, инструменты под ним с переносом. */
+@media (max-width: 760px) {
+	.kv-sub-head {
+		flex-direction: column;
+		align-items: stretch;
+	}
+	.kv-sub-tools {
+		flex-wrap: wrap;
+	}
 }
 /* Пустое состояние раздела: серая плашка с пояснением. */
 .kv-plate {

@@ -28,6 +28,8 @@
 		currentFingerprint?: string;
 		autoRun?: boolean;
 		compact?: boolean;
+		/** Порт диспетчера для подписи «Маршрут :порт»; не знаем — без номера. */
+		dispatcherPort?: number;
 	}
 
 	let {
@@ -35,6 +37,7 @@
 		currentFingerprint = '',
 		autoRun = false,
 		compact = false,
+		dispatcherPort,
 	}: Props = $props();
 
 	let loading = $state(false);
@@ -86,7 +89,8 @@
 	const CATEGORY_LABELS: Record<VerificationErrorCategory, () => string> = {
 		dns: () => 'DNS',
 		tls: () => 'TLS / SNI',
-		http_origin: m.servers_wizard_checks_cat_http_origin,
+		http_origin: () =>
+			dispatcherPort ? m.servers_wizard_checks_cat_http_origin({ port: dispatcherPort }) : m.servers_wizard_checks_cat_http_origin_any(),
 		auth: m.servers_wizard_checks_cat_auth,
 		egress: m.servers_wizard_checks_cat_egress,
 		timeout: m.servers_wizard_checks_cat_timeout,

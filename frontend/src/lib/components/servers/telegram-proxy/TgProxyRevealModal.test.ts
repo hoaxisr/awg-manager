@@ -8,6 +8,15 @@ const notify = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api: apiMock }));
 vi.mock('$lib/utils/qrSvg', () => qrMock);
 vi.mock('$lib/stores/notifications', () => ({ notifications: notify }));
+// Dropdown и Tabs меряют себя через ResizeObserver — в jsdom его нет.
+vi.stubGlobal(
+	'ResizeObserver',
+	class {
+		observe() {}
+		unobserve() {}
+		disconnect() {}
+	},
+);
 
 import TgProxyRevealModal from './TgProxyRevealModal.svelte';
 import { EXTERNAL_ACCESS_LABELS } from '../external-access/connectionLabels';

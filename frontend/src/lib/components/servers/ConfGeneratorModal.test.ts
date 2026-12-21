@@ -1,6 +1,19 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/svelte';
+// Панель выбора клиента (Dropdown) следит за размером; в jsdom ResizeObserver нет.
+vi.hoisted(() => {
+	Object.defineProperty(globalThis, 'ResizeObserver', {
+		writable: true,
+		configurable: true,
+		value: class {
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		},
+	});
+});
 import ConfGeneratorModal from './ConfGeneratorModal.svelte';
+import { m } from '$lib/i18n';
 import type { ASCParams } from '$lib/types';
 
 const serverConfig = { publicKey: 'SRV=', listenPort: 51820, mtu: 1376, address: '10.0.0.1', peers: [] };
@@ -10,7 +23,7 @@ const asc = (o: Record<string, unknown>) => o as unknown as ASCParams;
 
 async function preview(ascParams: ASCParams): Promise<string> {
 	render(ConfGeneratorModal, {
-		open: true, serverConfig, peer, ascParams, wanIP: '203.0.113.1', onclose: () => {},
+		open: true, serverConfig, peer, ascParams, endpointHost: '203.0.113.1', onclose: () => {},
 	});
 	const input = document.querySelector('#private-key') as HTMLInputElement;
 	await fireEvent.input(input, { target: { value: 'PRIV=' } });
@@ -46,5 +59,28 @@ describe('ConfGeneratorModal', () => {
 		}));
 		for (const want of ['H1 = 1\n', 'H2 = 2\n', 'H3 = 3\n', 'H4 = 4\n']) expect(conf).toContain(want);
 		expect(conf).not.toContain('S3 =');
+	});
+
+	it('смена клиента сбрасывает введённый приватный ключ', async () => {
+		const other = { ...peer, publicKey: 'PUB2=', description: 'laptop', address: '10.0.0.3' };
+		const { getByLabelText, getByRole } = render(ConfGeneratorModal, {
+			open: true, serverConfig, peer, peers: [peer, other], ascParams: null, endpointHost: 'vpn.example.com', onclose: () => {},
+		});
+		const input = document.querySelector('#private-key') as HTMLInputElement;
+		await fireEvent.input(input, { target: { value: 'PRIV=' } });
+		await fireEvent.click(getByLabelText(m.servers_wg_confgen_peer()));
+		await fireEvent.click(getByRole('option', { name: 'laptop — 10.0.0.3' }));
+		expect((document.querySelector('#private-key') as HTMLInputElement).value).toBe('');
+		expect(document.querySelector('.conf-preview')).toBeNull();
+	});
+
+	it('адрес сервера неизвестен — предупреждение, без «Endpoint = :порт», скачать нельзя', async () => {
+		const { getByText, getByRole } = render(ConfGeneratorModal, {
+			open: true, serverConfig, peer, ascParams: null, endpointHost: '', onclose: () => {},
+		});
+		await fireEvent.input(document.querySelector('#private-key') as HTMLInputElement, { target: { value: 'PRIV=' } });
+		expect(getByText(m.servers_wg_confgen_no_endpoint())).toBeTruthy();
+		expect(document.querySelector('.conf-preview')).toBeNull();
+		expect((getByRole('button', { name: m.servers_confgen_download() }) as HTMLButtonElement).disabled).toBe(true);
 	});
 });

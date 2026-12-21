@@ -1,6 +1,7 @@
 // Чистая логика маршрутов (эндпоинтов) VLESS: общая для списка маршрутов и
 // окна их настройки в карточке сервера.
 import { m } from '$lib/i18n';
+import { isIPv4, isIPv6 } from '$lib/utils/cidr';
 import type { XHTTPPreset, XHTTPTuning, XrayEndpointConfig } from '$lib/types';
 
 export type EndpointScheme = 'cdn' | 'keendns_public' | 'keendns_cloud' | 'reality';
@@ -10,6 +11,17 @@ export function realityDestHost(d?: string): string {
 	const v = (d || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
 	const idx = v.lastIndexOf(':');
 	return idx > 0 ? v.slice(0, idx) : v;
+}
+
+/** Сайт-маскировка задан IP-адресом: SNI из него не вывести, его надо указать. */
+export function realityDestIsIp(d?: string): boolean {
+	const host = realityDestHost(d).replace(/^\[|\]$/g, '');
+	return isIPv4(host) || isIPv6(host);
+}
+
+/** Чем маскируется Reality в сводке: SNI, иначе хост сайта без порта. */
+export function realityCamouflage(serverName: string, dest: string): string {
+	return serverName.trim() || realityDestHost(dest);
 }
 
 /**
@@ -63,15 +75,18 @@ export function getEndpointScheme(ep: XrayEndpointConfig): Exclude<EndpointSchem
 	return 'keendns_public';
 }
 
-/** Подпись и класс бейджа схемы — вычисляется при показе, следует за языком. */
-export function getEndpointBadge(ep: XrayEndpointConfig): { label: string; cls: string } {
-	if (ep.connection_way === 'external_https') {
-		return { label: m.servers_xray_scheme_cdn(), cls: 'badge-info' };
+/** Подпись способа точки входа — вычисляется при показе, следует за языком. */
+export function endpointSchemeLabel(scheme: EndpointScheme): string {
+	switch (scheme) {
+		case 'cdn':
+			return m.servers_vless_scheme_cdn();
+		case 'keendns_cloud':
+			return m.servers_vless_scheme_keendns_cloud();
+		case 'reality':
+			return m.servers_vless_scheme_reality();
+		default:
+			return m.servers_vless_scheme_keendns_public();
 	}
-	if (ep.origin_type === 'cloud_address') {
-		return { label: m.servers_xray_scheme_keendns_cloud(), cls: 'badge-purple' };
-	}
-	return { label: m.servers_xray_scheme_keendns_public(), cls: 'badge-success' };
 }
 
 export function createDefaultTuning(preset: XHTTPPreset = 'live_low_latency'): XHTTPTuning {

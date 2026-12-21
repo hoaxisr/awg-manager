@@ -2,7 +2,7 @@ import { m } from '$lib/i18n';
 import { formatBitRate, formatDuration } from '$lib/utils/format';
 import type { FircClient } from '$lib/api/clientFirc';
 import type { FircRouteState, FircRouteTunnel } from '$lib/types/firc';
-import type { RowTone, TunnelRowView } from '../table/types';
+import type { RowTone, TunnelRowViewFull } from '../table/types';
 
 export function fircStateView(state: FircRouteState | undefined, now: number): { label: string; tone: RowTone } {
 	if (!state) return { label: m.tunnels_firc_state_none(), tone: 'muted' };
@@ -51,7 +51,7 @@ export function fircRouteRows(
 	tunnels: FircRouteTunnel[],
 	states: FircRouteState[],
 	opts: { now: number; query: string; busy: boolean; ontoggle: (id: string) => void; onopen: (id: string) => void },
-): TunnelRowView[] {
+): TunnelRowViewFull[] {
 	const byId = new Map(states.map((s) => [s.id, s]));
 	const q = opts.query.trim().toLowerCase();
 	return tunnels

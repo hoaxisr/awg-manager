@@ -265,6 +265,35 @@ func (h *ManagedServerHandler) TogglePeer(w http.ResponseWriter, r *http.Request
 	h.writeServersSnapshot(w, r)
 }
 
+// ResetPeerTraffic zeroes the accumulated traffic total of a peer.
+// POST /api/managed-servers/{id}/peers/{pubkey}/traffic-reset
+//
+//	@Summary		Reset managed-server peer traffic total
+//	@Description	Zeroes the in-memory accumulated rx/tx total of the peer (managedStats rxBytes/txBytes). Router counters are not touched.
+//	@Tags			managed-servers
+//	@Produce		json
+//	@Security		CookieAuth
+//	@Param			id		path		string	true	"Server id"
+//	@Param			pubkey	path		string	true	"Peer public key (URL-encoded)"
+//	@Success		200		{object}	ServersAllResponse
+//	@Failure		400		{object}	APIErrorEnvelope	"Any failure (code RESET_TRAFFIC_FAILED)"
+//	@Failure		405		{object}	APIErrorEnvelope
+//	@Router			/managed-servers/{id}/peers/{pubkey}/traffic-reset [post]
+func (h *ManagedServerHandler) ResetPeerTraffic(w http.ResponseWriter, r *http.Request, id, pubkey string) {
+	if r.Method != http.MethodPost {
+		response.MethodNotAllowed(w)
+		return
+	}
+	if err := h.svc.ResetPeerTraffic(r.Context(), id, pubkey); err != nil {
+		response.Error(w, err.Error(), "RESET_TRAFFIC_FAILED")
+		return
+	}
+	// Роутер не менялся — кэш серверов не сбрасываем (InvalidateCache), итог
+	// живёт в памяти службы и попадает в снимок через GetStats.
+	h.publishServerUpdated()
+	h.writeServersSnapshot(w, r)
+}
+
 // PeerConf returns the WireGuard client .conf file for a peer.
 // GET /api/managed-servers/{id}/peers/{pubkey}/conf
 //

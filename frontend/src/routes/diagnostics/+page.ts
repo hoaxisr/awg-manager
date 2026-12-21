@@ -1,7 +1,10 @@
 import { redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 
-// WARP-сканер переехал на свою страницу: старая закладка — туда, до монтирования.
+// Переехавшие вкладки — WARP-сканер и «Облако через туннель» (keendns):
+// старая закладка ведёт на новое место, до монтирования.
 export const load: PageLoad = ({ url }) => {
-	if (url.searchParams.get('tab') === 'warpscout') redirect(307, '/free-vpn');
+	const tab = url.searchParams.get('tab');
+	if (tab === 'warpscout') redirect(307, '/free-vpn');
+	if (tab === 'keendns') redirect(307, '/servers/external');
 };

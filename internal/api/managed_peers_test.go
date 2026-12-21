@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -172,5 +174,49 @@ func TestToManagedServerResponse_PeerCarriesSubnets(t *testing.T) {
 		if !strings.Contains(string(raw), want) {
 			t.Fatalf("нет %s: %s", want, raw)
 		}
+	}
+}
+
+// «Сбросить счётчик»: POST по пути пира зовёт службу, публикует servers и
+// отвечает снимком (как соседние мутации пира); другой метод — 405 без вызова;
+// отказ службы (неизвестный пир) — ошибка без публикации.
+func TestManagedPeerTrafficReset_Route(t *testing.T) {
+	pk := "AB/CD+EF" + strings.Repeat("a", 35) + "="
+	path := "/api/managed-servers/Wireguard3/peers/" + url.PathEscape(pk) + "/traffic-reset"
+
+	svc := &recManagedSvc{}
+	h, p := newManagedSubtreeHarness(t, svc)
+	rr := perform(h.Subtree, http.MethodPost, path, "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("POST: код=%d тело=%s", rr.Code, rr.Body.String())
+	}
+	if got, want := svc.journal(), []string{"ResetPeerTraffic:Wireguard3:" + pk}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("журнал службы = %v, ожидался %v", got, want)
+	}
+	if pub := p.invalidated(); !reflect.DeepEqual(pub, []string{"servers/managed-mutation"}) {
+		t.Fatalf("публикации = %v", pub)
+	}
+	data, _ := decodeJSONBody(t, rr)["data"].(map[string]any)
+	if _, ok := data["managedStats"]; !ok {
+		t.Fatalf("ответ без снимка серверов: %s", rr.Body.String())
+	}
+
+	svc = &recManagedSvc{}
+	h, p = newManagedSubtreeHarness(t, svc)
+	if rr := perform(h.Subtree, http.MethodGet, path, ""); rr.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET: код=%d", rr.Code)
+	}
+	if len(svc.journal()) != 0 || len(p.invalidated()) != 0 {
+		t.Fatalf("GET дошёл до службы: %v %v", svc.journal(), p.invalidated())
+	}
+
+	svc = &recManagedSvc{err: errors.New("peer not found: x")}
+	h, p = newManagedSubtreeHarness(t, svc)
+	rr = perform(h.Subtree, http.MethodPost, path, "")
+	if body := decodeJSONBody(t, rr); rr.Code != http.StatusBadRequest || body["code"] != "RESET_TRAFFIC_FAILED" {
+		t.Fatalf("отказ: код=%d тело=%s", rr.Code, rr.Body.String())
+	}
+	if pub := p.invalidated(); len(pub) != 0 {
+		t.Fatalf("отказ опубликован: %v", pub)
 	}
 }

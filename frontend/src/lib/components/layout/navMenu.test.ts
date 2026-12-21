@@ -12,10 +12,10 @@ const TABLE: [string, string][] = [
 	['tunnels', '/tunnels'],
 	['subscriptions', '/subscriptions'],
 	['freevpn', '/free-vpn'],
-	['srv-wireguard', '/servers'],
-	['srv-vless', '/servers'],
-	['srv-telegram', '/servers'],
-	['srv-external', '/diagnostics?tab=keendns'],
+	['srv-wireguard', '/servers/wireguard'],
+	['srv-vless', '/servers/vless'],
+	['srv-telegram', '/servers/telegram'],
+	['srv-external', '/servers/external'],
 	['deviceproxy', '/routing?tab=fakeip&chip=inbounds'],
 	['clientvpn', '/routing?tab=clientvpn'],
 	['policy', '/routing?tab=policy'],
@@ -65,6 +65,14 @@ describe('navMenu', () => {
 		expect(at('/tunnels')).toBe('tunnels');
 		expect(at('/tunnels?tab=xray')).toBe('tunnels');
 		expect(at('/free-vpn?tab=autopilot')).toBe('freevpn');
+	});
+
+	it('у каждой из четырёх страниц «Серверов» — свой пункт', () => {
+		expect(at('/servers/wireguard')).toBe('srv-wireguard');
+		expect(at('/servers/vless')).toBe('srv-vless');
+		expect(at('/servers/telegram')).toBe('srv-telegram');
+		expect(at('/servers/external')).toBe('srv-external');
+		expect(at('/servers/external?focus=dispatcher')).toBe('srv-external');
 	});
 
 	it('подсветка следует за фактическим URL после отскока', () => {
