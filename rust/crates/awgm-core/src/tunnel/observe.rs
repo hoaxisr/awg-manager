@@ -1,5 +1,6 @@
 //! Состояние туннеля — наблюдение в момент запроса (global-constraints: без кэшей): карта
-//! NDMS, устройство ядра, рукопожатие. Ни одной записи в NDMS.
+//! NDMS (у nativewg — и слой `link`), устройство ядра, рукопожатие (kernel). Ни одной записи
+//! в NDMS.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -14,7 +15,7 @@ use crate::ndms::ifaces::Iface;
 use crate::sys::netdev::{self, DevKind};
 use crate::sys::wgnl::{self, Family};
 
-/// Рукопожатие моложе — `Running`, иначе `Starting`.
+/// kernel: рукопожатие моложе — `Running`, иначе `Starting`.
 pub const HANDSHAKE_FRESH: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +88,15 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
             let dev = t.link().map_or(DevKind::Absent, |l| netdev::kind(&w.sysfs, l.kernel()));
             let running = iface.is_some_and(|i| i.conf == "running");
             if t.enabled() && admin_up(t, iface, &dev) {
-                if handshake.is_some_and(fresh) { State::Running } else { State::Starting }
+                let running = match t.backend() {
+                    // В12: слой `link` ведёт хук NDMS (`link running` — после рукопожатия,
+                    // `pending` — без него ~186 с); переход сопровождается `tunnel.changed`.
+                    Backend::NativeWg => iface.is_some_and(|i| i.link_up),
+                    // `link` у OpkgTun `running` сразу на `up` — не годится; рукопожатие
+                    // читается в момент запроса. Событие о переходе нет до R005.
+                    Backend::Kernel => handshake.is_some_and(fresh),
+                };
+                if running { State::Running } else { State::Starting }
             } else if (t.enabled() && mem.busy) || (running && mem.raising) {
                 // «Старт» записан, шаг ещё идёт (финальное ревью, minor): не `Stopped`.
                 State::Starting

@@ -63,6 +63,7 @@ dependencies = [
  "awgm-proto",
  "awgm-store",
  "axum",
+ "futures-core",
  "http-body-util",
  "hyper",
  "hyper-util",

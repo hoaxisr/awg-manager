@@ -65,6 +65,9 @@ pub(in crate::tunnel) enum Event {
 /// Уведомление супервизору.
 pub(in crate::tunnel) enum Notice {
     Up(TunnelId),
+    /// Наблюдаемое туннеля могло смениться (П2): память задачи изменилась или очередь
+    /// опустела после разбора — `tunnel.changed`.
+    Changed(TunnelId),
 }
 
 pub(in crate::tunnel) struct TaskHandle {
@@ -80,6 +83,11 @@ pub(in crate::tunnel) struct TaskHandle {
 impl TaskHandle {
     /// `false` — задача кончилась.
     pub fn send(&self, ev: Event) -> bool {
+        // Проба теста — не работа задачи: ни `busy`, ни опустение очереди (П2) её не видят.
+        #[cfg(test)]
+        if matches!(ev, Event::Probe(_)) {
+            return self.events.send(ev).is_ok();
+        }
         self.pending.fetch_add(1, Ordering::SeqCst);
         let sent = self.events.send(ev).is_ok();
         if !sent {
@@ -248,10 +256,19 @@ impl Task {
                 }
             }
             let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
+            #[cfg(test)]
+            let counted = !matches!(ev, Event::Probe(_));
+            #[cfg(not(test))]
+            let counted = true;
             let flow = self.handle(ev, &t).await;
-            self.pending.fetch_sub(1, Ordering::SeqCst);
+            let drained = counted && self.pending.fetch_sub(1, Ordering::SeqCst) == 1;
             if flow.is_break() {
                 return;
+            }
+            // П2: очередь опустела — `busy` снят, состояние могло смениться. Кончившаяся
+            // задача (снос) не шлёт: о ней скажет `tunnel.deleted`.
+            if drained {
+                let _ = self.notify.send(Notice::Changed(self.id.clone()));
             }
         }
     }
@@ -318,10 +335,18 @@ impl Task {
         self.show_unconfirmed();
     }
 
+    /// Запись памяти: `f` отвечает, изменила ли она что-нибудь; изменила — `tunnel.changed`
+    /// (П2). Других путей записи `mem` нет.
+    fn change_mem(&mut self, f: impl FnOnce(&mut Mem) -> bool) {
+        if self.mem.send_if_modified(f) {
+            let _ = self.notify.send(Notice::Changed(self.id.clone()));
+        }
+    }
+
     /// Неподтверждённая наша команда — в память для наблюдения (приёмка задачи 17).
     fn show_unconfirmed(&mut self) {
         let (u, raising) = (self.window.unconfirmed(), self.window.raising());
-        self.mem.send_if_modified(|m| {
+        self.change_mem(|m| {
             let changed = m.unconfirmed != u || m.raising != raising;
             m.unconfirmed = u;
             m.raising = raising;
@@ -345,7 +370,7 @@ impl Task {
 
     fn set_reason(&mut self, r: Option<Reason>) {
         self.on_cmd = None;
-        self.mem.send_if_modified(|m| {
+        self.change_mem(|m| {
             let changed = m.reason != r;
             m.reason = r;
             changed
@@ -570,7 +595,7 @@ impl Task {
             // failback (I4) не с чем сравнить (ре-ревью).
             Event::Boot => {
                 let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
-                self.mem.send_if_modified(|m| {
+                self.change_mem(|m| {
                     let fill = m.active_wan.is_none() && picked.is_some();
                     if fill {
                         m.active_wan = picked;
@@ -654,7 +679,7 @@ impl Task {
                 Backend::Kernel => t.endpoint_route().map(|r| r.ip),
                 Backend::NativeWg => {
                     let live = self.live_endpoint(t).await;
-                    self.mem.send_if_modified(|m| {
+                    self.change_mem(|m| {
                         let fill = m.endpoint.is_none() && live.is_some();
                         if fill {
                             m.endpoint = live;
@@ -724,9 +749,11 @@ impl Task {
                 if path {
                     self.set_reason(None);
                 }
-                self.mem.send_modify(|m| {
+                self.change_mem(|m| {
+                    let changed = m.endpoint != Some(ep) || m.active_wan != wan_id;
                     m.endpoint = Some(ep);
                     m.active_wan = wan_id;
+                    changed
                 });
             }
             Err(e) => self.step_failed(Some(e), r.sent),
@@ -766,7 +793,7 @@ impl Task {
                 self.stepped(r.sent, t);
                 // Новый адрес — в память: прежний сравнивал бы перерезолв не с тем (minor).
                 if let Ok(Some(ep)) = r.result {
-                    self.mem.send_modify(|m| m.endpoint = Some(ep));
+                    self.change_mem(|m| m.endpoint.replace(ep) != Some(ep));
                 }
                 r.result.map(|_| false)
             }
@@ -894,13 +921,15 @@ impl Task {
         self.stepped(report.sent, t);
         match report.result {
             Ok(Started::Up(ep)) => {
-                self.mem.send_modify(|m| {
+                self.change_mem(|m| {
+                    let before = m.clone();
                     m.reason = None;
                     m.active_wan = wan_id;
                     // `None` — приём работающего без DNS: живёт на прежнем адресе.
                     if ep.is_some() {
                         m.endpoint = ep;
                     }
+                    *m != before
                 });
                 let _ = self.notify.send(Notice::Up(self.id.clone()));
             }
@@ -1350,8 +1379,38 @@ mod tests {
             self.h.as_ref().unwrap().events.is_closed()
         }
 
+        /// Пришло `Up` этой задачи (`Changed` пропускаются).
         fn notice_up(&mut self) -> bool {
-            matches!(self.notices.as_mut().unwrap().try_recv(), Ok(Notice::Up(id)) if id == self.id)
+            loop {
+                match self.notices.as_mut().unwrap().try_recv() {
+                    Ok(Notice::Up(id)) => return id == self.id,
+                    Ok(Notice::Changed(_)) => {}
+                    Err(_) => return false,
+                }
+            }
+        }
+
+        /// `Changed` этой задачи, пришедшие до `at`. Часы приостановлены: время идёт, только
+        /// когда всё ждёт, — к `at` разобрано всё, что не ждёт ответа фейка позже `at`.
+        async fn changes_until(&mut self, at: Instant) -> usize {
+            let (id, rx) = (self.id.clone(), self.notices.as_mut().unwrap());
+            let mut n = 0;
+            while let Ok(Some(m)) = tokio::time::timeout_at(at, rx.recv()).await {
+                if matches!(m, Notice::Changed(c) if c == id) {
+                    n += 1;
+                }
+            }
+            n
+        }
+
+        /// Хвост очереди (F2): снос с ответом фейка через 1 с. Пока он ждёт, очередь не
+        /// пуста — уведомления до `t0 + 500 мс` — о памяти, не об опустении и не о сносе.
+        fn delete_tail(&self) {
+            let (tx, _rx) = oneshot::channel();
+            // Тело сноса записи целиком: `{"no":true}` бывает и глубже (снятие keepalive).
+            let rm = json!({"interface": {self.be.ndms(): {"no": true}}}).to_string();
+            self.f.rule(&rm, Reply::Delay(Duration::from_secs(1), Box::new(Reply::Ok)));
+            self.ev(Event::Delete(tx));
         }
 
         /// Свести: старт по `Enable` до конца шага.
@@ -1990,9 +2049,18 @@ mod tests {
         assert_eq!(obs(&x).await, State::Stopped);
         refresh("running");
         assert_eq!(obs(&x).await, State::Starting);
+        // В12: nativewg — по слою `link`, рукопожатие состояние не решает.
         x.wg.set(Be::N.kernel(), vec![peer(Some(now_unix() - 10), 1, 2)]);
+        assert_eq!(obs(&x).await, State::Starting);
+        let link = |l: &str| {
+            x.f.set_iface(Be::N.ndms(), json!({"link": l}));
+            x.w.ndms.ifaces().mark_dirty();
+        };
+        link("up");
         assert_eq!(obs(&x).await, State::Running);
         x.wg.set(Be::N.kernel(), vec![peer(Some(now_unix() - 200), 1, 2)]);
+        assert_eq!(obs(&x).await, State::Running);
+        link("down");
         assert_eq!(obs(&x).await, State::Starting);
         refresh("disabled");
         assert_eq!(obs(&x).await, State::Stopped);
@@ -4295,5 +4363,118 @@ mod tests {
         assert_eq!(posts.len(), 1, "{posts:?}");
         assert!(posts[0].to_string().contains("renamed"));
         assert!(x.lines().is_empty() && x.ups().is_empty(), "{:?}", x.lines());
+    }
+
+    // --- tunnel.changed от задачи (П2, F2) ---
+
+    // Смена памяти (`send_if_modified`, Boot nativewg: активный WAN) видна до опустения
+    // очереди: перенацеливание после неё ждёт ответа фейка. Повтор того же события памяти не
+    // меняет — одно уведомление, об опустении. Мутации: без уведомления о памяти → 0 до
+    // ответа фейка; уведомление без проверки итога `send_if_modified` → 2 на повторе;
+    // без уведомления на опустении → 0 на повторе. Красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_changed_on_task_memory_change() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.f.rule("\"connect\"", Reply::Delay(Duration::from_secs(1), Box::new(Reply::Ok)));
+        x.go();
+        let t0 = Instant::now();
+        x.ev(Event::Boot);
+        assert_eq!(x.changes_until(t0 + Duration::from_millis(500)).await, 1);
+        assert_eq!(x.mem().active_wan.as_deref(), Some("PPPoE0"));
+        // Ответ фейка: адрес в память (727) и опустение.
+        assert_eq!(x.changes_until(t0 + Duration::from_secs(2)).await, 2);
+        assert_eq!(x.mem().endpoint, Some("192.0.2.1:51820".parse().unwrap()));
+        x.ev(Event::Boot);
+        assert_eq!(x.changes_until(t0 + Duration::from_secs(3)).await, 1);
+
+        // Адрес пира из ядра (657) — тот же, что в записи: перенацеливания нет; оба
+        // заполнения памяти — до хвоста очереди.
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        let ep = "192.0.2.1:51820".parse().unwrap();
+        x.wg.set(Be::N.kernel(), vec![PeerStat { public_key: [0; 32], endpoint: Some(ep), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+        x.go();
+        let t0 = Instant::now();
+        x.ev(Event::Boot);
+        x.delete_tail();
+        assert_eq!(x.changes_until(t0 + Duration::from_millis(500)).await, 2);
+        assert_eq!(x.mem().endpoint, Some(ep));
+    }
+
+    // Опустение очереди без смены памяти и записи — ровно одно уведомление. Мутация: не слать
+    // на опустевшей очереди → 0, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_changed_when_queue_drains() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.intent(false).await;
+        x.go();
+        let t0 = Instant::now();
+        let before = x.mem();
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.changes_until(t0 + Duration::from_secs(1)).await, 1);
+        assert_eq!(x.mem(), before);
+        assert_eq!(x.sent(), (0, 0));
+    }
+
+    // Причина, активный WAN, адрес и снятие причины (места 348, 727, 769, 897) — каждое со
+    // своим уведомлением до опустения очереди (хвост — снос, ждущий фейка). Мутация: любое из
+    // мест без уведомления → счёт до ответа фейка меньше, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_changed_on_reason_wan_endpoint_change() {
+        // Отказ шага ставит причину.
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.f.rule("\"up\":true", Reply::Status("busy"));
+        x.go();
+        let t0 = Instant::now();
+        x.ev(Event::Enable);
+        x.delete_tail();
+        assert_eq!(x.changes_until(t0 + Duration::from_millis(500)).await, 1);
+        assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
+
+        // Снятие причины удачным стартом (897): неподтверждённый `up` и сама причина.
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.f.rule("\"up\":true", Reply::Status("busy"));
+        x.go();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert!(x.reason().is_some());
+        x.f.clear_rules();
+        let t0 = Instant::now();
+        x.changes_until(t0).await;
+        x.ev(Event::Enable);
+        x.delete_tail();
+        assert_eq!(x.changes_until(t0 + Duration::from_millis(500)).await, 2);
+        assert_eq!(x.reason(), None);
+
+        // Смена активного WAN (727): failover nativewg на ISP2.
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.converge().await;
+        x.isp2(false);
+        let t0 = Instant::now();
+        x.changes_until(t0).await;
+        x.ev(Event::Wan(WanChange::Up("ISP2".into())));
+        x.delete_tail();
+        assert_eq!(x.changes_until(t0 + Duration::from_millis(500)).await, 1);
+        assert_eq!(x.mem().active_wan.as_deref(), Some("ISP2"));
+
+        // Новый адрес правкой (769).
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.converge().await;
+        let p = x.t().peer().clone();
+        let e = record::PeerEdit {
+            public_key: p.public_key,
+            preshared_key: None,
+            endpoint: "192.0.2.9:51820".into(),
+            allowed_ips: p.allowed_ips,
+            persistent_keepalive: p.persistent_keepalive,
+        };
+        let old = x.t();
+        x.owned(move |d, id| record::edit(d, id, record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() })).await;
+        let t0 = Instant::now();
+        x.changes_until(t0).await;
+        x.ev(Event::Edited(Box::new(old)));
+        x.delete_tail();
+        assert_eq!(x.changes_until(t0 + Duration::from_millis(500)).await, 1);
+        assert_eq!(x.mem().endpoint, Some("192.0.2.9:51820".parse().unwrap()));
     }
 }

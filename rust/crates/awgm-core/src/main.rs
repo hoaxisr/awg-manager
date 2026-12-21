@@ -1,4 +1,5 @@
 mod apiclient;
+mod bus;
 mod cli;
 mod data;
 mod http;
@@ -158,6 +159,7 @@ pub(crate) struct TunnelEnv {
     pub release: Option<Release>,
     /// Источник id туннелей (`/dev/urandom`).
     pub rand: Box<dyn Read + Send>,
+    pub bus: bus::Bus,
 }
 
 async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
@@ -184,7 +186,11 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     // Битый или чужой файл — отказ старта до NDMS, файл не трогаем (ADR-0011).
     let store = store::load::<CoreData>(a.data_dir.join(CORE_FILE), CORE_SCHEMA, |m| log::warn(m)).map_err(|e| e.to_string())?;
     create_data_dir(&a.data_dir)?;
-    let rand = std::fs::File::open("/dev/urandom").map_err(|e| format!("/dev/urandom: {e}"))?;
+    let mut rand = std::fs::File::open("/dev/urandom").map_err(|e| format!("/dev/urandom: {e}"))?;
+    // Номер экземпляра ядра (`connected`): модуль по нему видит рестарт ядра.
+    let mut instance = [0u8; 8];
+    rand.read_exact(&mut instance).map_err(|e| format!("/dev/urandom: {e}"))?;
+    let instance_id: String = instance.iter().map(|b| format!("{b:02x}")).collect();
     // Токен — только ядру и только на ≥ 5.02 (Р1, решает Token по версии).
     let router = RciConfig::router();
     let mut rci = RciConfig {
@@ -202,6 +208,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         kmod: Kmod::new(a.data_dir.join("modules"), under(root, "/sys/module"), release.as_ref().map(|r| r.model.clone())),
         release,
         rand: Box::new(rand),
+        bus: bus::Bus::new(instance_id),
     };
     let cfg = NdmsConfig {
         rci,
@@ -267,7 +274,10 @@ pub(crate) async fn serve_with(
         sysfs,
         proc: env.proc,
         release: env.release,
+        bus: env.bus,
     };
+    // Задача кончается вместе с хранилищем: держит только приёмник снимков.
+    tunnel::events::spawn(w.store.subscribe(), w.bus.clone());
     let tunnels = supervisor::spawn(w, hooks, env.rand, unix_now);
     let reader_end = running.reader_end();
     let (fired_tx, fired) = oneshot::channel();
@@ -313,6 +323,7 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
         kmod: Kmod::new(dir.join("modules"), dir.join("sys_module"), None),
         release: None,
         rand: Box::new(std::fs::File::open("/dev/urandom").unwrap()),
+        bus: bus::Bus::new("test".into()),
     }
 }
 
@@ -335,16 +346,20 @@ mod tests {
         out
     }
 
-    // Всё P3 подключено к `serve`: метка осталась одна — у `Saver::status` (потребитель — P4).
-    // Мутация: вернуть метку на `tunnel/mod.rs` → красный.
+    // Всё P3 подключено к `serve`: метки — у `Saver::status` (потребитель — P4) и у частей
+    // P4a, чьи потребители — надзор модулей и `/api/events` (задачи 9, 10): шина целиком и
+    // `Tunnels::is_up`. Мутация: вернуть метку на `tunnel/mod.rs` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
         let planted = [("x.rs".to_owned(), "#[allow(dead_code)]\nfn f() {}\n#![cfg_attr(not(test), expect(dead_code))]\n".to_owned())];
         assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
-        let found = dead_code_markers(&crate::testutil::prod_sources());
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].0, "ndms/save.rs", "{found:?}");
-        assert!(found[0].1.starts_with("pub fn status("), "{found:?}");
+        let mut found = dead_code_markers(&crate::testutil::prod_sources());
+        found.sort();
+        let want = [("bus.rs", ""), ("ndms/save.rs", "pub fn status("), ("tunnel/supervisor.rs", "pub async fn is_up(")];
+        assert_eq!(found.len(), want.len(), "{found:?}");
+        for ((file, next), (wf, wn)) in found.iter().zip(want) {
+            assert!(file == wf && next.starts_with(wn), "{found:?}");
+        }
     }
 
     #[test]
