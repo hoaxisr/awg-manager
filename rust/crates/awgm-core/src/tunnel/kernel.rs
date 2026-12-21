@@ -99,15 +99,16 @@ pub(super) struct Op<'a> {
     pub(super) id: &'a TunnelId,
     any: AtomicBool,
     pub(super) updown: Option<bool>,
+    pub(super) lost: bool,
 }
 
 impl<'a> Op<'a> {
     pub(super) fn new(w: &'a World, id: &'a TunnelId) -> Self {
-        Op { w, id, any: AtomicBool::new(false), updown: None }
+        Op { w, id, any: AtomicBool::new(false), updown: None, lost: false }
     }
 
     pub(super) fn report<T>(self, result: Result<T, Reason>) -> Report<T> {
-        Report { result, sent: Sent { any: self.any.into_inner(), updown: self.updown } }
+        Report { result, sent: Sent { any: self.any.into_inner(), updown: self.updown, lost: self.lost } }
     }
 
     /// Команда в NDMS сейчас уйдёт (запись, создание, снос).
@@ -126,6 +127,7 @@ impl<'a> Op<'a> {
         let r = self.w.ndms.write(body, tolerate_none).await;
         if may_apply(&r) {
             self.updown = Some(dir);
+            self.lost = r.is_err();
         }
         r.map(drop).map_err(Reason::from)
     }
@@ -1043,7 +1045,7 @@ mod tests {
         }))
         .await;
         assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
-        assert_eq!(r.sent, Sent { any: true, updown: Some(true) });
+        assert_eq!(r.sent, Sent { any: true, updown: Some(true), lost: false });
         let n = "OpkgTun0";
         assert_eq!(
             x.ribbon(),
@@ -1166,7 +1168,7 @@ mod tests {
         x.f.rule(&s(remove_b("OpkgTun3")), Reply::Transport);
         let r = super::remove(&x.w, &x.id).await;
         assert!(matches!(r.result, Err(Reason::Ndms(_))), "{:?}", r.result);
-        assert_eq!(r.sent, Sent { any: true, updown: Some(false) });
+        assert_eq!(r.sent, Sent { any: true, updown: Some(false), lost: false });
     }
 
     // Мутация: без списка — номер по старой карте / создание без проверки → красный.

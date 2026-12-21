@@ -1,6 +1,7 @@
-//! Задача туннеля (часть 1): события по одному, в порядке прихода; шаг `start`/`stop` —
-//! только по поводу; повтор отказа — только по событию из таблицы причин (Q3, ADR-0013),
-//! таймера повтора нет.
+//! Задача туннеля: события по одному, в порядке прихода; шаг `start`/`stop` — только по
+//! поводу; повтор отказа — только по событию из таблицы причин (Q3, ADR-0013), таймера
+//! повтора нет. Своё окно и переключатель не от нас (задача 13) решает автомат `Window`;
+//! единственный таймер — его проба `Settle`, она команд не шлёт.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -15,9 +16,10 @@ use super::kernel::{self, StartMode, Started, WanDev};
 use super::native;
 use super::observe::{Mem, admin_up};
 use super::reason::Reason;
-use super::record::{Backend, Tunnel, TunnelId, WanRef};
+use super::record::{self, Backend, Tunnel, TunnelId, WanRef};
 use super::route;
 use super::wan::{WanChange, WanModel, WanWait};
+use super::window::{HookVerdict, Settled, Window};
 use super::world::{Report, Sent, World};
 use crate::ndms::hooks::{Hook, HookKind};
 use crate::ndms::ifaces::Iface;
@@ -45,7 +47,7 @@ pub(in crate::tunnel) enum Event {
     KmodLoaded,
     /// Остановить, намерение не менять.
     Suspend(oneshot::Sender<Result<(), Reason>>),
-    #[cfg_attr(test, expect(dead_code, reason = "поколение читает задача 13"))]
+    /// Проба своего интерфейса на поколение окна; шлёт сама задача по сроку.
     Settle(u64),
     Delete(oneshot::Sender<Result<(), Reason>>),
     /// Тестовая точка синхронизации: ответ — все события до неё разобраны.
@@ -98,7 +100,7 @@ pub(in crate::tunnel) fn spawn(
 ) -> TaskHandle {
     let (events, rx) = mpsc::unbounded_channel();
     let (mem_tx, mem) = watch::channel(Mem::default());
-    let task = Task { id, w, wan, notify, mem: mem_tx, own_until: None };
+    let task = Task { id, w, wan, notify, mem: mem_tx, window: Window::default(), settle_at: None, on_cmd: None };
     tokio::spawn(task.run(rx));
     TaskHandle { events, mem }
 }
@@ -109,8 +111,13 @@ struct Task {
     wan: Arc<std::sync::Mutex<WanModel>>,
     notify: mpsc::UnboundedSender<Notice>,
     mem: watch::Sender<Mem>,
-    /// Конец своего окна (задача 13 переносит поле в `Window`).
-    own_until: Option<Instant>,
+    window: Window,
+    /// Срок и поколение отложенной пробы — одно ожидание: новое поколение делает прежнее
+    /// устаревшим.
+    settle_at: Option<(Instant, u64)>,
+    /// Причина `Ndms` — обрыв самой команды `up` (`true`) / `down` (`false`): хук или проба
+    /// с её уровнем её снимает. Отказ другого элемента шага — `None` (ревью T7).
+    on_cmd: Option<bool>,
 }
 
 impl Task {
@@ -119,10 +126,29 @@ impl Task {
         loop {
             let ev = match next.take() {
                 Some(ev) => ev,
-                None => match rx.recv().await {
-                    Some(ev) => ev,
-                    None => return,
-                },
+                None => {
+                    let settle = self.settle_at;
+                    let due = async {
+                        match settle {
+                            Some((at, g)) => {
+                                tokio::time::sleep_until(at).await;
+                                g
+                            }
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        ev = rx.recv() => match ev {
+                            Some(ev) => ev,
+                            None => return,
+                        },
+                        g = due => {
+                            self.settle_at = None;
+                            Event::Settle(g)
+                        }
+                    }
+                }
             };
             // Р23: подряд стоящие в очереди `World` — одно.
             if matches!(ev, Event::World) {
@@ -162,7 +188,7 @@ impl Task {
             Event::Suspend(reply) => {
                 // Ревью I2: повтор — только `KmodLoaded`/`Enable` (таблица); хуки собственной
                 // остановки шага не дают.
-                let r = self.stop(t).await;
+                let r = self.stop(t).await.result;
                 self.set_reason(Some(r.clone().err().unwrap_or_else(|| Reason::NoModule("перезагрузка модуля".into()))));
                 let _ = reply.send(r);
             }
@@ -172,27 +198,49 @@ impl Task {
                 self.stepped(r.sent);
                 self.set_reason(r.result.err());
             }
-            Event::Created | Event::Settle(_) => {}
+            Event::Created => {}
+            Event::Settle(g) => self.settle(g, t).await,
             Event::Hook(h) if h.kind == HookKind::IfDestroyed && t.link().is_some_and(|l| l.ndms() == h.id) => {
                 self.destroyed(t, &h.id).await;
             }
-            ev => self.step(&ev, t).await,
+            ev => {
+                if let Event::Hook(h) = &ev {
+                    self.conf_hook(h, t);
+                }
+                self.step(&ev, t).await;
+            }
         }
         ControlFlow::Continue(())
     }
 
     fn busy(&self) -> bool {
-        self.own_until.is_some_and(|u| Instant::now() < u)
+        self.window.busy(Instant::now())
     }
 
-    /// Отчёт шага: ушла хоть одна команда — своё окно с этого момента.
+    /// Отчёт шага: ушла хоть одна команда — своё окно с этого момента и проба в его конце.
     fn stepped(&mut self, sent: Sent) {
-        if sent.any {
-            self.own_until = Some(Instant::now() + OWN_WINDOW);
+        let now = Instant::now();
+        if let Some(g) = self.window.stepped(sent, now) {
+            self.settle_at = Some((now + OWN_WINDOW, g));
         }
     }
 
-    fn set_reason(&self, r: Option<Reason>) {
+    /// Причина — отказ шага с отчётом `sent`: обрыв самой команды `up`/`down` помечается.
+    fn step_failed(&mut self, r: Option<Reason>, sent: Sent) {
+        let on_cmd = if matches!(r, Some(Reason::Ndms(_))) && sent.lost { sent.updown } else { None };
+        self.set_reason(r);
+        self.on_cmd = on_cmd;
+    }
+
+    /// Команда `up` (`true`) / `down` (`false`) применилась: её обрыв — не причина.
+    fn applied(&mut self, up: bool) {
+        if self.on_cmd == Some(up) {
+            self.set_reason(None);
+        }
+    }
+
+    fn set_reason(&mut self, r: Option<Reason>) {
+        self.on_cmd = None;
         self.mem.send_if_modified(|m| {
             let changed = m.reason != r;
             m.reason = r;
@@ -204,13 +252,13 @@ impl Task {
         t.link().map_or(DevKind::Absent, |l| netdev::kind(&self.w.sysfs, l.kernel()))
     }
 
-    async fn stop(&mut self, t: &Tunnel) -> Result<(), Reason> {
+    async fn stop(&mut self, t: &Tunnel) -> Report<()> {
         let r = match t.backend() {
             Backend::Kernel => kernel::stop(&self.w, &self.id).await,
             Backend::NativeWg => native::stop(&self.w, &self.id).await,
         };
         self.stepped(r.sent);
-        r.result
+        r
     }
 
     /// Шаг по событию: только повод запускает `start`/`stop`, остальное — наблюдение.
@@ -222,7 +270,8 @@ impl Task {
             // `stop` по свежему списку (rci B8): по карте с потерянным хуком нужный стоп
             // пропустился бы. Гасить нечего — команд нет, причина снимается.
             if matches!(ev, Event::Disable) || retry {
-                match self.stop(t).await {
+                let r = self.stop(t).await;
+                match r.result {
                     // Запись чужая (переименована, Р24) — команд не было; выключенному
                     // туннелю это не ошибка: W, состояние `Stopped`.
                     Err(Reason::Foreign(n)) => {
@@ -230,7 +279,7 @@ impl Task {
                         self.set_reason(None);
                     }
                     // Отказ — причина; намерение не меняется (F1020).
-                    r => self.set_reason(r.err()),
+                    res => self.step_failed(res.err(), r.sent),
                 }
             }
             return;
@@ -328,12 +377,75 @@ impl Task {
                 if t.backend() == Backend::NativeWg
                     && matches!(r, Reason::Rejected(_) | Reason::Ndms(_))
                     && report.sent.updown == Some(true)
-                    && let Err(e) = self.stop(t).await
+                    && let Err(e) = self.stop(t).await.result
                 {
                     crate::log::warn(format_args!("туннель {}: остановка недонастроенной записи: {e}", self.id));
                 }
-                self.set_reason(Some(r));
+                // Гасили — `cmd` теперь `down`, и обрыв `up` остаётся причиной: `on_cmd`
+                // помнит направление, хук `down` её не снимет.
+                self.step_failed(Some(r), report.sent);
             }
+        }
+    }
+
+    /// Хук слоя `conf` своего интерфейса — в автомат окна.
+    fn conf_hook(&mut self, h: &Hook, t: &Tunnel) {
+        let own = t.link().is_some_and(|l| l.ndms() == h.id);
+        if h.kind != HookKind::IfLayerChanged || h.layer != "conf" || !own {
+            return;
+        }
+        let running = h.level == "running";
+        match self.window.conf_hook(running, t.enabled(), Instant::now()) {
+            HookVerdict::Nothing | HookVerdict::Absorbed => {}
+            HookVerdict::Confirmed => self.applied(running),
+            HookVerdict::SettleAfter(d, g) => self.settle_at = Some((Instant::now() + d, g)),
+            HookVerdict::ExternalUp => self.external_up(&h.id),
+        }
+    }
+
+    /// Р5: поднятый не нами при намерении «выключен» — одна W, ни команд, ни правки намерения.
+    fn external_up(&self, ndms: &str) {
+        crate::log::warn(format_args!("туннель {}: интерфейс {ndms} поднят не нами, намерение «выключен» не меняется", self.id));
+    }
+
+    /// Проба своего интерфейса на поколение окна — свежий список (rci B12).
+    async fn settle(&mut self, g: u64, t: &Tunnel) {
+        if self.window.stale(g) {
+            return;
+        }
+        let ndms = t.link().map(|l| l.ndms().to_owned());
+        let probe = match &ndms {
+            // Записи нет — не довод: снос не нами разбирает B21.
+            Some(n) => self.w.ndms.ifaces().confirm(n).await.ok().flatten().map(|i| i.conf == "running"),
+            None => None,
+        };
+        let enabled = t.enabled();
+        match self.window.settle(g, enabled, probe) {
+            Settled::Stale | Settled::Unknown | Settled::Own | Settled::Seen => {}
+            Settled::Agreed => self.applied(enabled),
+            // Намерение прежнее (ревью C2); повтор — по таблице причин.
+            Settled::NotApplied => {
+                let what = if enabled { "интерфейс не поднялся" } else { "интерфейс не остановился" };
+                self.set_reason(Some(Reason::Ndms(what.into())));
+            }
+            Settled::ExternalDown => self.external_down(ndms.as_deref().unwrap_or("-")).await,
+            Settled::ExternalUp => self.external_up(ndms.as_deref().unwrap_or("-")),
+        }
+    }
+
+    /// Р25: выключен не нами — намерение «выключен», команд нет (у kernel устройство,
+    /// маршрут и DNS остаются до явного «Стоп»/«Старт»/удаления).
+    async fn external_down(&mut self, ndms: &str) {
+        let id = self.id.clone();
+        match self.w.store.update(move |d| record::set_enabled(d, &id, false)).await {
+            Ok(_) => {
+                crate::log::info(format_args!("туннель {}: интерфейс {ndms} выключен не нами — намерение «выключен»", self.id));
+                // Отступление от брифа: причина старта при выключенном намерении — не ошибка,
+                // а её повтор по таблице послал бы «Стоп» с командами (Р25: команд нет).
+                self.set_reason(None);
+            }
+            // Повторов нет: следующий хук `conf` разберёт заново.
+            Err(e) => crate::log::warn(format_args!("туннель {}: намерение «выключен» не записано: {e}", self.id)),
         }
     }
 
@@ -397,11 +509,12 @@ mod tests {
     use crate::ndms::ifaces::map_from_fixture;
     use crate::sys::exec::{AWG, IP, Recorder, Reply as Run};
     use crate::sys::wgnl::{FakeWg, PeerStat};
-    use crate::testutil::{FakeNdms, Reply, TmpDir, hookcap};
+    use crate::testutil::{FakeNdms, Reply, Req, TmpDir, hookcap};
     use crate::tunnel::link::Link;
     use crate::tunnel::observe::{State, observe};
     use crate::tunnel::record::{self, EndpointRoute, RecordError, TunnelCreate, sample};
     use crate::tunnel::route::FakeResolve;
+    use crate::tunnel::window::CONF_SETTLE;
     use crate::tunnel::world::test_world;
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
@@ -1525,5 +1638,646 @@ mod tests {
         assert_eq!(x.ups(), [true, false]);
         assert!(matches!(x.reason(), Some(Reason::Rejected(ref m)) if m.contains("bad address")), "{:?}", x.reason());
         assert!(!x.notice_up());
+    }
+
+    // --- Своё окно, `Settle`, переключатель не от нас (задача 13) ---
+
+    /// Хуки захвата по записи `from`, переименованные в свою запись.
+    fn cap(lines: std::ops::RangeInclusive<usize>, from: &str, be: Be) -> Vec<(Duration, Hook)> {
+        hookcap(lines, Some((from, be.ndms(), be.kernel())))
+    }
+
+    /// Строки журнала уровня `level` с подстрокой.
+    fn logged(level: &str, pat: &str) -> Vec<String> {
+        crate::log::take_lines().into_iter().filter(|l| l.starts_with(level) && l.contains(pat)).collect()
+    }
+
+    const NOT_US_UP: &str = "поднят не нами";
+    const NOT_US_DOWN: &str = "выключен не нами";
+
+    impl Fx {
+        /// Сведён и подтверждён: `Enable`, хук `conf running`, конец окна (`Settle`: `Agreed`).
+        async fn settled(&mut self) {
+            self.converge().await;
+            let hs = match self.be {
+                Be::N => cap(11..=11, "Wireguard2", Be::N),
+                Be::K => cap(110..=110, "OpkgTun0", Be::K),
+            };
+            self.hooks(hs, true).await;
+            tokio::time::sleep(OWN_WINDOW + Duration::from_secs(1)).await;
+            self.sync().await;
+            assert_eq!(self.reason(), None);
+        }
+
+        /// Пачка «выключено» стенда (строки 20–23 / 114–117), список отражает.
+        async fn disabled_burst(&self) {
+            self.hooks(self.be.burst(20..=23, 114..=117), true).await;
+        }
+
+        /// Конец своего окна прошёл, `Settle` разобран.
+        async fn after_window(&self) {
+            tokio::time::sleep(OWN_WINDOW + Duration::from_secs(1)).await;
+            self.sync().await;
+        }
+
+        fn gets(&self) -> usize {
+            self.f.gets("/rci/show/interface")
+        }
+
+        fn kmod_gone(&self) {
+            std::fs::remove_dir_all(self.w.kmod.sys_module.join(crate::sys::kmod::MODULE)).unwrap();
+        }
+    }
+
+    // Мутации: убрать строку 5 `settle` → `ExternalDown`; подтверждение только по намерению.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_n1_suspend_then_insmod_fails_keeps_intent_and_reason() {
+        let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+        x.go();
+        let (tx, rx) = oneshot::channel();
+        x.ev(Event::Suspend(tx));
+        assert_eq!(rx.await.unwrap(), Ok(()));
+        x.disabled_burst().await;
+        x.kmod_gone();
+        x.ev(Event::KmodLoaded);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::NoModule(_))), "{:?}", x.reason());
+        x.after_window().await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        x.sync().await;
+        assert!(x.t().enabled());
+        assert!(matches!(x.reason(), Some(Reason::NoModule(_))), "{:?}", x.reason());
+    }
+
+    // kernel-старт: шаг 3 послал `down`, батч шага 4 отвергнут, `up` не ушёл. Мутация: без
+    // строки 5 `settle` → `NotApplied`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_n1_kernel_start_down_then_wan_down_keeps_reason() {
+        let mut x = fx(Be::K, "running", Some("tun"), |_| {}).await;
+        x.f.rule("\"mask\"", Reply::Status("bad address"));
+        x.go();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert_eq!(x.ups(), [false]);
+        assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
+        x.after_window().await;
+        assert!(x.t().enabled());
+        assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
+        assert_eq!(x.ups(), [false]);
+    }
+
+    // Мутация: `Agreed` не подтверждает → `NotApplied` → намерение остаётся, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_n1_lost_confirm_hook_then_user_disables_in_webui() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "disabled", None, |_| {}).await;
+            x.converge().await;
+            // Хук подтверждения потерян; конец окна — проба `running`.
+            x.after_window().await;
+            assert_eq!(x.reason(), None);
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            let posts = x.posts().len();
+            crate::log::take_lines();
+            x.disabled_burst().await;
+            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+            x.sync().await;
+            assert!(!x.t().enabled(), "{be:?}");
+            assert_eq!(x.posts().len(), posts, "{be:?}: {:?}", x.posts());
+            assert_eq!(logged("I ", NOT_US_DOWN).len(), 1, "{be:?}");
+        }
+    }
+
+    // Мутация: `conf running` не сбрасывает встречный хук → `ExternalDown`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_t1_bounce_in_window_then_probe_fails_keeps_intent() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "disabled", None, |_| {}).await;
+            x.converge().await;
+            let posts = x.posts().len();
+            x.hooks(cap(11..=11, "Wireguard2", be), true).await;
+            // Отскок (B20): строки 23 и 27 с их задержками.
+            x.hooks(cap(23..=27, "Wireguard2", be), true).await;
+            x.f.rule("", Reply::FailList);
+            x.after_window().await;
+            assert!(x.t().enabled(), "{be:?}");
+            assert_eq!(x.posts().len(), posts, "{be:?}");
+        }
+    }
+
+    // Мутация: поколение только при `updown` → окна без `up`/`down` не разбираются, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_t2_window_without_updown_still_settles() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "disabled", Some("amneziawg"), |_| {}).await;
+            *x.wan.lock().unwrap() = WanModel::default();
+            x.go();
+            x.ev(Event::Enable);
+            x.sync().await;
+            assert_eq!((x.reason(), x.sent()), (Some(Reason::WanDown), (0, 0)));
+            // Интерфейс поднялся (NDMS), затем WAN: приём работающего без `up`/`down`.
+            x.hooks(cap(11..=11, "Wireguard2", be), true).await;
+            x.wan.lock().unwrap().update(&map_from_fixture(KN1810), &BTreeSet::new(), &|_| Some("eth3".into()));
+            x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+            x.sync().await;
+            let t0 = Instant::now();
+            assert_eq!(x.reason(), None, "{be:?}");
+            assert!(x.ups().is_empty(), "{be:?}: {:?}", x.posts());
+            if be == Be::K {
+                assert!(has(&x.lines(), "syncconf"), "{:?}", x.lines());
+            } else {
+                assert!(!x.posts().is_empty());
+            }
+            let (posts, gets) = (x.posts().len(), x.gets());
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            x.disabled_burst().await;
+            tokio::time::sleep_until(t0 + OWN_WINDOW - Duration::from_secs(1)).await;
+            x.sync().await;
+            assert_eq!(x.gets(), gets, "{be:?}");
+            assert!(x.t().enabled());
+            tokio::time::sleep_until(t0 + OWN_WINDOW + Duration::from_secs(1)).await;
+            x.sync().await;
+            assert_eq!(x.gets(), gets + 1, "{be:?}");
+            assert!(!x.t().enabled(), "{be:?}");
+            assert_eq!(x.posts().len(), posts);
+        }
+    }
+
+    // Мутация: строка 1 `conf_hook` и для ушедшей команды → W нет, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_t3_external_up_after_external_down_logs_w() {
+        for via_stop in [false, true] {
+            let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+            x.settled().await;
+            let posts = x.posts().len();
+            x.disabled_burst().await;
+            if via_stop {
+                // «Стоп» по уже выключенной: `down` не уходит.
+                x.intent(false).await;
+                x.ev(Event::Disable);
+                x.sync().await;
+            }
+            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+            x.sync().await;
+            assert!(!x.t().enabled(), "via_stop={via_stop}");
+            crate::log::take_lines();
+            x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
+            x.after_window().await;
+            x.ev(Event::World);
+            x.sync().await;
+            assert_eq!(logged("W ", NOT_US_UP).len(), 1, "via_stop={via_stop}");
+            assert_eq!(x.observed().await, State::External);
+            assert_eq!(x.posts().len(), posts, "via_stop={via_stop}: {:?}", x.posts());
+        }
+    }
+
+    // Мутация: без строки 5 `settle` → `ExternalDown`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_t5_failed_delete_is_not_external_down() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.f.rule(r#"{"interface":{"Wireguard2":{"no":true}}}"#, Reply::Transport);
+        x.go();
+        crate::log::take_lines();
+        let (tx, rx) = oneshot::channel();
+        x.ev(Event::Delete(tx));
+        assert!(rx.await.unwrap().is_err());
+        assert_eq!(x.ups(), [false]);
+        x.disabled_burst().await;
+        x.after_window().await;
+        assert!(x.t().enabled());
+        assert!(logged("I ", NOT_US_DOWN).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_t5_import_raising_interface_is_not_external_up() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.f.drop_iface(Be::N.ndms());
+        x.f.rule("\"import\"", Reply::Imported { created: "Wireguard2", intersects: "" });
+        x.owned(|d, id| {
+            record::set_link(d, id, None)?;
+            record::set_enabled(d, id, false)
+        })
+        .await;
+        x.go();
+        crate::log::take_lines();
+        x.ev(Event::Created);
+        // Хук `ifcreated` на POST импорта — подтверждение создания (контракт фасада).
+        until(|| x.posts().iter().any(|p| p.to_string().contains("\"import\""))).await;
+        let line = "type=ifcreated&id=Wireguard2&system_name=nwg2&layer=&level=&address=&t=0.00\n";
+        let spool = x._d.join("spool").join(crate::ndms::hooks::SPOOL_FILE);
+        std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(spool).unwrap(), line.as_bytes()).unwrap();
+        x.sync().await;
+        assert_eq!(x.reason(), None);
+        assert!(x.t().link().is_some());
+        // Импорт поднял запись, затем её гасит наш `down`.
+        x.hooks(cap(11..=11, "Wireguard2", Be::N), true).await;
+        x.hooks(cap(23..=23, "Wireguard2", Be::N), true).await;
+        x.after_window().await;
+        assert!(logged("W ", NOT_US_UP).is_empty());
+    }
+
+    // Ревью T7 с решением ревью задачи 12: недонастроенный батч nativewg гасится, и `cmd` —
+    // этот `down`; хук его подтверждения причину `Rejected` не снимает. kernel: `down`
+    // шага 3 подтверждён, причина `Ndms` от батча шага 4 — не от команды, остаётся.
+    // Мутация: `Confirmed` снимает любую причину / любую `Ndms` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_t7_confirm_keeps_reason_of_other_batch_item() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.f.rule("\"mask\"", Reply::Status("bad address"));
+        x.go();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert_eq!(x.ups(), [true, false]);
+        x.hooks(cap(23..=23, "Wireguard2", Be::N), true).await;
+        assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
+
+        let mut x = fx(Be::K, "running", Some("tun"), |_| {}).await;
+        x.f.rule("\"global\"", Reply::Transport);
+        x.go();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert_eq!(x.ups(), [false]);
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        x.disabled_burst().await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+    }
+
+    // Мутация: отклонённый `down` становится `cmd` → `NotApplied`, повтор, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_t4_rejected_stop_does_not_become_cmd() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.settled().await;
+        x.f.rule("\"up\":false", Reply::Status("busy"));
+        x.intent(false).await;
+        crate::log::take_lines();
+        let t0 = Instant::now();
+        x.ev(Event::Disable);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Rejected(_))));
+        let posts = x.posts().len();
+        x.after_window().await;
+        assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
+        tokio::time::sleep_until(t0 + Duration::from_secs(50)).await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.posts().len(), posts);
+        // Поднят нашей командой — не «не нами».
+        assert!(logged("W ", NOT_US_UP).is_empty());
+    }
+
+    // Мутация: подтверждённая команда причину `Ndms` не снимает → второй `up:false`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_n4_confirmed_stop_clears_ndms_reason() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.settled().await;
+        x.f.rule("\"up\":false", Reply::Transport);
+        x.intent(false).await;
+        let t0 = Instant::now();
+        x.ev(Event::Disable);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        let posts = x.posts().len();
+        x.disabled_burst().await;
+        assert_eq!(x.reason(), None);
+        crate::log::take_lines();
+        x.hooks(cap(68..=73, "Wireguard1", Be::N), true).await;
+        tokio::time::sleep_until(t0 + Duration::from_secs(50)).await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.posts().len(), posts, "{:?}", x.posts());
+        assert_eq!(logged("W ", NOT_US_UP).len(), 1);
+    }
+
+    /// F1023: после нашей остановки — подъём не нами из записи стенда (`lines` записи
+    /// `Wireguard1`), фейк показывает `running` с 4-й секунды.
+    async fn f1023(be: Be, lines: std::ops::RangeInclusive<usize>) {
+        let mut x = fx(be, "disabled", None, |_| {}).await;
+        x.settled().await;
+        x.intent(false).await;
+        x.ev(Event::Disable);
+        x.sync().await;
+        assert_eq!(x.ups(), [true, false], "{be:?}");
+        let (posts, cmds) = x.sent();
+        crate::log::take_lines();
+        let t0 = Instant::now();
+        let mut shown = false;
+        for (at, h) in cap(lines, "Wireguard1", be) {
+            tokio::time::sleep_until(t0 + at).await;
+            if !shown && at >= Duration::from_secs(4) {
+                x.conf("running");
+                shown = true;
+            }
+            x.w.ndms.ifaces().apply(h.clone());
+            x.ev(Event::Hook(h));
+            x.sync().await;
+            assert!(!x.t().enabled(), "{be:?}");
+        }
+        x.after_window().await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.sent(), (posts, cmds), "{be:?}: {:?} {:?}", x.posts(), x.lines());
+        assert!(!x.t().enabled(), "{be:?}");
+        assert_eq!(logged("W ", NOT_US_UP).len(), 1, "{be:?}");
+        assert_eq!(x.observed().await, State::External, "{be:?}");
+    }
+
+    // Мутации: (а) шаг `stop` на `pending`-хук; (б) `set_enabled(true)` в конце окна.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_f1023_capture_external_up_after_our_stop() {
+        for be in [Be::K, Be::N] {
+            f1023(be, 64..=73).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_f1023_second_capture_same_result() {
+        for be in [Be::K, Be::N] {
+            f1023(be, 76..=90).await;
+        }
+    }
+
+    // Мутация: `ExternalUp` без W → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r5_external_up_outside_window_no_action_one_w() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.intent(false).await;
+        x.go();
+        crate::log::take_lines();
+        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
+        x.after_window().await;
+        assert_eq!(x.sent(), (0, 0));
+        assert!(!x.t().enabled());
+        assert_eq!(logged("W ", NOT_US_UP).len(), 1);
+        assert_eq!(x.observed().await, State::External);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r5_each_external_up_logs_once() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.intent(false).await;
+        x.go();
+        crate::log::take_lines();
+        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
+        x.hooks(cap(20..=23, "Wireguard2", Be::N), true).await;
+        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
+        assert_eq!(logged("W ", NOT_US_UP).len(), 2);
+
+        // Подъём с потерянным хуком находит `Settle` в конце окна нашей остановки.
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.go();
+        x.intent(false).await;
+        x.ev(Event::Disable);
+        x.sync().await;
+        x.disabled_burst().await;
+        crate::log::take_lines();
+        x.conf("running");
+        x.after_window().await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(logged("W ", NOT_US_UP).len(), 1);
+        assert_eq!(x.ups(), [false]);
+    }
+
+    // Мутация: проба сразу (без `CONF_SETTLE`) / без пробы → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_c1_external_disable_settles_to_intent_off() {
+        for be in [Be::K, Be::N] {
+            for dirty in [false, true] {
+                let mut x = fx(be, "running", Some("amneziawg"), |_| {}).await;
+                x.go();
+                if dirty {
+                    x.w.ndms.ifaces().mark_dirty();
+                }
+                crate::log::take_lines();
+                // Последний хук пачки — `conf disabled`.
+                x.disabled_burst().await;
+                let at = Instant::now();
+                let reqs = x.f.requests().len();
+                tokio::time::sleep_until(at + CONF_SETTLE - Duration::from_millis(100)).await;
+                x.sync().await;
+                assert_eq!(x.f.requests().len(), reqs, "{be:?} dirty={dirty}");
+                assert!(x.t().enabled());
+                tokio::time::sleep_until(at + CONF_SETTLE + Duration::from_millis(100)).await;
+                x.sync().await;
+                let new: Vec<Req> = x.f.requests()[reqs..].to_vec();
+                assert_eq!(new.len(), 1, "{be:?} dirty={dirty}: {new:?}");
+                assert_eq!(new[0].method, "GET");
+                assert!(!x.t().enabled(), "{be:?} dirty={dirty}");
+                assert_eq!(logged("I ", NOT_US_DOWN).len(), 1);
+                assert_eq!(x.sent(), (0, 0));
+            }
+        }
+    }
+
+    // Мутация: выключение по хуку без пробы → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b20_interface_bounce_keeps_intent() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "running", Some("amneziawg"), |_| {}).await;
+            x.go();
+            // Строки 20–34: NDMS поднял сам.
+            x.hooks(cap(20..=34, "Wireguard2", be), true).await;
+            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+            x.sync().await;
+            assert!(x.t().enabled(), "{be:?}");
+            assert_eq!(x.sent(), (0, 0));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b20_bounce_inside_own_window_absorbed() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.converge().await;
+        let t0 = Instant::now();
+        let gets = x.gets();
+        x.hooks(cap(23..=27, "Wireguard2", Be::N), true).await;
+        tokio::time::sleep_until(t0 + OWN_WINDOW - Duration::from_secs(1)).await;
+        x.sync().await;
+        assert_eq!(x.gets(), gets);
+        x.after_window().await;
+        assert_eq!(x.gets(), gets + 1);
+        assert!(x.t().enabled());
+        assert_eq!(x.reason(), None);
+    }
+
+    // Мутация: `Rejected` отказанной остановки заменяется пробой / `up:true` от нас → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_c2_failed_stop_plus_window_keeps_intent_off() {
+        for (reply, not_stopped) in [(Reply::Status("busy"), false), (Reply::Transport, true)] {
+            let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+            x.settled().await;
+            x.f.rule("\"up\":false", reply);
+            x.intent(false).await;
+            crate::log::take_lines();
+            x.ev(Event::Disable);
+            x.sync().await;
+            x.after_window().await;
+            assert!(!x.t().enabled());
+            let r = x.observed().await;
+            if not_stopped {
+                assert!(matches!(&r, State::Error(Reason::Ndms(m)) if m.contains("не остановился")), "{r:?}");
+            } else {
+                assert!(matches!(r, State::Error(Reason::Rejected(_))), "{r:?}");
+            }
+            assert_eq!(x.ups(), [true, false]);
+            assert!(logged("W ", NOT_US_UP).is_empty());
+        }
+    }
+
+    // Мутация: `NotApplied` не ставит причину → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_c2_up_not_applied_is_error_intent_on() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.f.rule("\"up\":true", Reply::Raw("{}"));
+        x.go();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert_eq!(x.reason(), None);
+        x.after_window().await;
+        assert!(x.t().enabled());
+        assert!(matches!(x.reason(), Some(Reason::Ndms(ref m)) if m.contains("не поднялся")), "{:?}", x.reason());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_c2_stop_not_applied_is_error() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.f.rule("\"up\":false", Reply::Raw("{}"));
+        x.go();
+        x.intent(false).await;
+        crate::log::take_lines();
+        x.ev(Event::Disable);
+        x.sync().await;
+        x.after_window().await;
+        assert!(!x.t().enabled());
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        assert!(logged("W ", NOT_US_UP).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b20_probe_error_edge_stands_only_for_confirmed_down() {
+        // Подтверждённый подъём + встречный хук, проба упала → «грань в силе».
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.settled().await;
+        x.f.rule("", Reply::FailList);
+        x.disabled_burst().await;
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(!x.t().enabled());
+        // Без встречного хука — ничего.
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.converge().await;
+        x.hooks(cap(11..=11, "Wireguard2", Be::N), true).await;
+        x.f.rule("", Reply::FailList);
+        x.after_window().await;
+        assert!(x.t().enabled());
+        // Намерение «выключен» — ничего.
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.go();
+        x.intent(false).await;
+        x.ev(Event::Disable);
+        x.sync().await;
+        x.disabled_burst().await;
+        x.f.rule("", Reply::FailList);
+        crate::log::take_lines();
+        x.after_window().await;
+        assert!(!x.t().enabled());
+        let lines = logged("", "t-aaaaaa");
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b20_stale_settle_generation_dropped() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.converge().await;
+        let t0 = Instant::now();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        x.intent(false).await;
+        x.ev(Event::Disable);
+        x.intent(true).await;
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert_eq!(x.ups(), [true, false, true]);
+        let gets = x.gets();
+        tokio::time::sleep_until(t0 + OWN_WINDOW + Duration::from_secs(5)).await;
+        x.sync().await;
+        assert_eq!(x.gets(), gets);
+        tokio::time::sleep_until(t0 + Duration::from_secs(10) + OWN_WINDOW + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert_eq!(x.gets(), gets + 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_intent_write_failure_keeps_intent() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.go();
+        std::fs::create_dir(x._d.join("core.json.part")).unwrap();
+        crate::log::take_lines();
+        x.disabled_burst().await;
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(x.t().enabled());
+        assert_eq!(logged("W ", "намерение").len(), 1);
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert!(logged("W ", "").is_empty());
+        assert_eq!(x.sent(), (0, 0));
+    }
+
+    // Отступления от брифа (`window.rs`, строка 6 `settle`; `external_down`): отказ старта
+    // до `up` после выключения не нами — не новое выключение не нами. Мутации: без них
+    // по старому встречному хуку / по пробе без `cmd` намерение снова снимается → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_reenable_after_external_down_failed_start_keeps_intent() {
+        let mut x = fx(Be::K, "disabled", None, |_| {}).await;
+        x.settled().await;
+        x.disabled_burst().await;
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(!x.t().enabled());
+        x.intent(true).await;
+        x.f.rule("\"global\"", Reply::Transport);
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        assert_eq!(x.ups(), [true]);
+        x.after_window().await;
+        assert!(x.t().enabled());
+        // Проба не удалась — по старому встречному хуку тоже ничего.
+        x.ev(Event::Enable);
+        x.sync().await;
+        x.f.rule("", Reply::FailList);
+        x.after_window().await;
+        assert!(x.t().enabled());
+    }
+
+    // Отступление от брифа (`external_down`): причина снимается вместе с намерением — её
+    // повтор по таблице послал бы «Стоп» с командами (Р25). Мутация: причина остаётся →
+    // `Wan` даёт команды, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_external_down_clears_reason_no_commands() {
+        let mut x = fx(Be::K, "disabled", None, |_| {}).await;
+        // Маршрут не встаёт (Р16): интерфейс поднят, причина `Kernel`.
+        let other: TunnelId = PARENT.parse().unwrap();
+        x.owned(move |d, _| {
+            record::create(d, other.clone(), sample("other"), 1)?;
+            let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false };
+            record::set_endpoint_route(d, &other, Some(r))
+        })
+        .await;
+        x.go();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+        x.hooks(cap(110..=110, "OpkgTun0", Be::K), true).await;
+        x.after_window().await;
+        x.disabled_burst().await;
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(!x.t().enabled());
+        assert_eq!(x.reason(), None);
+        let before = x.sent();
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert_eq!(x.sent(), before, "{:?}", x.lines());
     }
 }

@@ -12,6 +12,7 @@ pub mod record;
 pub mod route;
 mod task;
 pub mod wan;
+mod window;
 pub mod world;
 
 #[cfg(test)]
